@@ -289,6 +289,16 @@ export interface PairAgentBridge {
   respondApproval(sessionId: string, requestId: string, decision: ApprovalDecision): void;
   respondAsk(sessionId: string, requestId: string, answer: string): void;
   spawn(request: AgentSpawnRequest): Promise<{ ok: boolean; error?: string }>;
+  /** 跨代分页读取（旧代 jsonl 由 Main 推导与校验边界） */
+  readPriorGenerationPage?(
+    sessionId: string,
+    cursor: { genIndex: number; beforeIndex?: number }
+  ): Promise<
+    | { ok: true; entries: unknown[]; cursor: { genIndex: number; beforeIndex?: number } | null }
+    | { ok: false; code: 'not-found' | 'unavailable'; error: string }
+  >;
+  /** 返回某会话最近旧代的起始游标；未换代返回 null */
+  priorGenerationInitialCursor?(sessionId: string): { genIndex: number } | null;
 }
 
 let agentBridge: PairAgentBridge | null = null;
@@ -1116,12 +1126,56 @@ async function handleFrame(
       // 结构已校验；交 renderer 的会话 store / electronAPI（与桌面同一路径）
       onQueueAction?.(command);
       break;
-    case 'history':
+    case 'history': {
       // 只服务当前订阅会话：其它会话的正文本就不该下发
       if (command.sessionId !== conn.subscribedId) return;
+      const revision = conn.syncRevision;
+      const subscribedId = conn.subscribedId;
+      const rawCursor = command.cursor;
+      const validCursor =
+        rawCursor &&
+        typeof rawCursor.genIndex === 'number' &&
+        Number.isInteger(rawCursor.genIndex) &&
+        rawCursor.genIndex >= 0 &&
+        (rawCursor.beforeIndex === undefined ||
+          (typeof rawCursor.beforeIndex === 'number' &&
+            Number.isInteger(rawCursor.beforeIndex) &&
+            rawCursor.beforeIndex >= 0))
+          ? {
+              genIndex: rawCursor.genIndex,
+              ...(rawCursor.beforeIndex !== undefined
+                ? { beforeIndex: rawCursor.beforeIndex }
+                : {}),
+            }
+          : null;
+      const fallbackCursor =
+        validCursor ??
+        (command.beforeIndex <= 0
+          ? (agentBridge?.priorGenerationInitialCursor?.(subscribedId) ?? null)
+          : null);
+      if (fallbackCursor && agentBridge?.readPriorGenerationPage) {
+        void agentBridge
+          .readPriorGenerationPage(subscribedId, fallbackCursor)
+          .then((result) => {
+            if (!result.ok) return;
+            void send(
+              conn,
+              {
+                type: 'prior-history',
+                sessionId: subscribedId,
+                entries: result.entries,
+                cursor: result.cursor,
+              },
+              () => conn.syncRevision === revision && conn.subscribedId === subscribedId
+            );
+          })
+          .catch(() => {});
+        break;
+      }
       conn.pendingHistory = command.beforeIndex;
       snapshotForPhone(command.sessionId, false);
       break;
+    }
     case 'bot-catalog-request':
     case 'bot-send':
     case 'bot-chat-open':
@@ -1593,16 +1647,38 @@ function forwardSnapshot(event: RendererAgentEvent): void {
     if (conn.pendingHistory !== undefined) {
       if (session && Array.isArray(session.messages)) {
         const page = sliceHistory(session.messages, conn.pendingHistory);
-        void send(
-          conn,
-          {
-            type: 'history',
-            sessionId: subscribedId,
-            baseIndex: page.baseIndex,
-            messages: page.messages,
-          },
-          () => conn.syncRevision === revision && conn.subscribedId === subscribedId
-        );
+        if (page.messages.length === 0) {
+          const initialCursor = agentBridge?.priorGenerationInitialCursor?.(subscribedId) ?? null;
+          if (initialCursor && agentBridge?.readPriorGenerationPage) {
+            void agentBridge
+              .readPriorGenerationPage(subscribedId, initialCursor)
+              .then((result) => {
+                if (!result.ok) return;
+                void send(
+                  conn,
+                  {
+                    type: 'prior-history',
+                    sessionId: subscribedId,
+                    entries: result.entries,
+                    cursor: result.cursor,
+                  },
+                  () => conn.syncRevision === revision && conn.subscribedId === subscribedId
+                );
+              })
+              .catch(() => {});
+          }
+        } else {
+          void send(
+            conn,
+            {
+              type: 'history',
+              sessionId: subscribedId,
+              baseIndex: page.baseIndex,
+              messages: page.messages,
+            },
+            () => conn.syncRevision === revision && conn.subscribedId === subscribedId
+          );
+        }
       }
       conn.pendingHistory = undefined;
       if (!(sync?.sessionId === subscribedId && !sync.answered)) {
@@ -1629,6 +1705,42 @@ function forwardSnapshot(event: RendererAgentEvent): void {
         },
         () => isCurrentSync(conn, sync.revision, subscribedId)
       );
+      // 首屏/重连时附带旧代游标；当前代不足一页（含 0 条）自动补发上一代尾部窗口避免空屏
+      const initialPriorCursor = agentBridge?.priorGenerationInitialCursor?.(subscribedId) ?? null;
+      if (initialPriorCursor && !conn.deskGuest) {
+        const currentCount = Array.isArray(session?.messages) ? session.messages.length : 0;
+        if (currentCount < 8 && agentBridge?.readPriorGenerationPage) {
+          void agentBridge
+            .readPriorGenerationPage(subscribedId, initialPriorCursor)
+            .then((result) => {
+              if (!result.ok) return;
+              void send(
+                conn,
+                {
+                  type: 'prior-history',
+                  sessionId: subscribedId,
+                  entries: result.entries,
+                  cursor: result.cursor,
+                  replace: true,
+                },
+                () => isCurrentSync(conn, sync.revision, subscribedId)
+              );
+            })
+            .catch(() => {});
+        } else {
+          void send(
+            conn,
+            {
+              type: 'prior-history',
+              sessionId: subscribedId,
+              entries: [],
+              cursor: initialPriorCursor,
+              replace: true,
+            },
+            () => isCurrentSync(conn, sync.revision, subscribedId)
+          );
+        }
+      }
       continue;
     }
 

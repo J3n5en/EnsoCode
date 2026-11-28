@@ -1833,6 +1833,11 @@ function wirePairAgentBridge(): void {
       if (identity) respondAsk(identity, requestId, answer);
     },
     spawn: (request) => spawnRootFromMain(request),
+    readPriorGenerationPage: (sessionId, cursor) => readPriorGenerationPage(sessionId, cursor),
+    priorGenerationInitialCursor: (sessionId) => {
+      const prev = sourceAuthority?.conversation(sessionId)?.previousSessionFiles;
+      return prev && prev.length > 0 ? { genIndex: prev.length - 1 } : null;
+    },
   });
 }
 
