@@ -22,11 +22,11 @@ const anchoredToastManager = Toast.createToastManager();
  * 只写 data-behind:pointer-events-none 的话，展开后后面那条看得见却点不到 × 和操作按钮。
  */
 export const TOAST_CONTENT_CLASS =
-  'pointer-events-auto relative px-3.5 py-3 text-sm transition-opacity duration-250 data-behind:pointer-events-none data-behind:opacity-0 data-expanded:opacity-100';
+  'pointer-events-auto relative px-3.5 py-3 text-sm transition-opacity duration-250 data-behind:not-data-expanded:pointer-events-none data-behind:opacity-0 data-expanded:opacity-100';
 
 /** 关闭按钮：图标 16px，触屏把命中区向外扩到约 38px */
 export const TOAST_CLOSE_CLASS =
-  'absolute right-2 top-2 shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground';
+  'absolute right-2 top-2 shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground pointer-coarse:after:absolute pointer-coarse:after:-inset-2.5';
 
 type BaseToastObject = ReturnType<typeof Toast.useToastManager>['toasts'][number];
 type BaseToastAddOptions = Parameters<typeof toastManager.add>[0];
