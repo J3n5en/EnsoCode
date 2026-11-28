@@ -79,7 +79,8 @@ export function GeneralSettings() {
         <CaCertSection />
       </SettingsSection>
 
-      <ConfigSyncSettings />
+      {/* 导入导出要在宿主桌面弹文件对话框，config-sync:* 远端一律不可调 */}
+      {!isRemoteClient() && <ConfigSyncSettings />}
       <FileOpeningSettings />
       <UpdateSection />
 
@@ -498,6 +499,8 @@ function UpdateSection() {
     };
   }, []);
   const server = host?.host === 'server' ? host : null;
+  // updater:* 只开放给无界面服务端（remoteRenderer/channels.ts），远程连桌面宿主时这里的更新操作都会被拒
+  const hostOnly = isRemoteClient() && !server;
   const canDownload = host?.host === 'desktop' || (server !== null && server.mode !== 'manual');
   const hasNotes =
     (status?.status === 'available' || status?.status === 'downloaded') && !!status.info;
@@ -596,7 +599,7 @@ function UpdateSection() {
     >
       <SettingsSelect
         value={autoRestartForUpdate}
-        disabled={!autoUpdate}
+        disabled={hostOnly || !autoUpdate}
         onValueChange={(value) => {
           if (!isAutoRestartMode(value)) return;
           setAutoRestartForUpdate(value);
@@ -627,7 +630,11 @@ function UpdateSection() {
           </>
         }
         description={
-          text ? (
+          hostOnly ? (
+            t(
+              'Updates for the host computer are checked and installed in EnsoCode on that computer.'
+            )
+          ) : text ? (
             <span className={cn('block', !status?.manualInstall && 'truncate')}>{text}</span>
           ) : undefined
         }
@@ -637,7 +644,7 @@ function UpdateSection() {
             {t('Release notes')}
           </SettingsButton>
         )}
-        {status?.manualInstall ? (
+        {hostOnly ? null : status?.manualInstall ? (
           <ManualInstallActions manualInstall={status.manualInstall} />
         ) : applying ? (
           <SettingsButton variant="default" disabled>
@@ -712,7 +719,7 @@ function UpdateSection() {
       >
         <SettingsSwitch
           checked={server?.mode === 'manual' ? false : autoUpdate}
-          disabled={server?.mode === 'manual'}
+          disabled={hostOnly || server?.mode === 'manual'}
           onCheckedChange={(checked) => {
             setAutoUpdate(checked);
             void window.electronAPI.updater.setAutoUpdateEnabled(checked);

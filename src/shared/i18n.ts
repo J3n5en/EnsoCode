@@ -275,6 +275,8 @@ export const zhTranslations: Record<string, string> = {
   'Application update settings': '应用更新设置',
   'Current version': '当前版本',
   'Check for updates': '检查更新',
+  'Updates for the host computer are checked and installed in EnsoCode on that computer.':
+    '宿主电脑的更新请在宿主电脑上的 EnsoCode 里检查和安装',
   'Checking for updates…': '正在检查更新…',
   'Checking…': '检查中…',
   'New version {{version}} found': '发现新版本 {{version}}',

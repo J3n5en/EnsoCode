@@ -185,7 +185,10 @@ describe('远程客户端的更新小节', () => {
     );
     expect(checkButton()).toBeUndefined();
     expect(container.textContent).toContain('宿主电脑的更新请在宿主电脑上的 EnsoCode 里检查和安装');
-    expect(container.querySelector('[role="switch"]')?.hasAttribute('disabled')).toBe(true);
+    const autoUpdateSwitch = container.querySelector(
+      '[data-settings-row="general.automatic-updates"] [role="switch"]'
+    );
+    expect(autoUpdateSwitch?.hasAttribute('disabled')).toBe(true);
     expect(container.querySelector('[data-testid="config-sync"]')).toBeNull();
     expect(harness.check).not.toHaveBeenCalled();
     expect(harness.toast).not.toHaveBeenCalled();
