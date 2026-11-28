@@ -5067,24 +5067,42 @@ function isPreparingStallCandidate(conversation: Conversation): boolean {
   );
 }
 
-/** 兜底：准备超时降级为空态 + 重试；生成态（running）不在此列 */
+/**
+ * 生成态但没有任何正文：时间线同样显示「正在读取历史…」，但尾窗/快照回包若在远程链路
+ * 切后台、切链时丢了，只有切走再切回才会重拉。这里只做静默自动重拉，不降级为空态。
+ */
+function isRunningEmptyCandidate(conversation: Conversation): boolean {
+  return (
+    !conversation.syncStalled &&
+    !conversation.queuedStart &&
+    conversation.status === 'running' &&
+    conversation.messages.length === 0
+  );
+}
+
+/** 兜底：准备超时降级为空态 + 重试；生成态（running）空正文只自动重拉、不降级 */
 function watchPreparingStall(state: SessionsState, viewed: string | null): void {
   const conversation = viewed ? state.conversations[viewed] : undefined;
-  const candidate = conversation && isPreparingStallCandidate(conversation) ? viewed : null;
-  if (candidate === preparingStallId) return;
+  const stalling = conversation ? isPreparingStallCandidate(conversation) : false;
+  const runningEmpty = conversation ? isRunningEmptyCandidate(conversation) : false;
+  const candidate = viewed && (stalling || runningEmpty) ? viewed : null;
+  const key = candidate ? `${candidate}\0${stalling ? 'loading' : 'running'}` : null;
+  if (key === preparingStallId) return;
   if (preparingStallTimer) clearTimeout(preparingStallTimer);
   if (preparingAutoRetryTimer) clearTimeout(preparingAutoRetryTimer);
   preparingStallTimer = null;
   preparingAutoRetryTimer = null;
-  preparingStallId = candidate;
+  preparingStallId = key;
   if (!candidate) return;
+  const stillCandidate = (latest: Conversation) =>
+    stalling ? isPreparingStallCandidate(latest) : isRunningEmptyCandidate(latest);
   // 6s 仍在准备且没正文：自动清掉可能挂死的尾窗去重位并静默补拉一次尾窗 + 快照，
   // 等价于用户手动切走再切回，避免远程链路切后台恢复后一直停在「正在读取历史…」
   preparingAutoRetryTimer = setTimeout(() => {
     preparingAutoRetryTimer = null;
     const current = useSessionsStore.getState();
     const latest = current.conversations[candidate];
-    if (viewedFromState(current) !== candidate || !latest || !isPreparingStallCandidate(latest)) {
+    if (viewedFromState(current) !== candidate || !latest || !stillCandidate(latest)) {
       return;
     }
     if (!latest.parentId && needsHistoryHydration(latest)) {
@@ -5096,6 +5114,7 @@ function watchPreparingStall(state: SessionsState, viewed: string | null): void 
       void window.electronAPI.agent.requestSnapshot(candidate);
     }
   }, PARENT_TAIL_RETRY_MS);
+  if (!stalling) return;
   preparingStallTimer = setTimeout(() => {
     preparingStallTimer = null;
     preparingStallId = null;
