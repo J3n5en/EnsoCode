@@ -42,6 +42,8 @@ export interface HeadlessDelivery {
   kind: 'prompt' | 'steer';
   text: string;
   images?: HeadlessQueuedMessage['images'];
+  /** 出自排队消息时带它的 id：Main 据此拒收别的驱动方已投过的同一条 */
+  queuedId?: string;
 }
 
 export function emptyHeadlessRuntime(): HeadlessSessionRuntime {
@@ -110,7 +112,12 @@ export function flushHeadlessQueue(runtime: HeadlessSessionRuntime): {
   if (!taken) return { runtime };
   return {
     runtime: { ...taken.runtime, status: 'running' },
-    deliver: { kind: 'prompt', text: taken.item.text, images: taken.item.images },
+    deliver: {
+      kind: 'prompt',
+      text: taken.item.text,
+      images: taken.item.images,
+      queuedId: taken.item.id,
+    },
   };
 }
 
@@ -219,6 +226,7 @@ export function applyHeadlessQueueAction(
           kind: running ? 'steer' : 'prompt',
           text: taken.item.text,
           images: taken.item.images,
+          queuedId: taken.item.id,
         },
       };
     }

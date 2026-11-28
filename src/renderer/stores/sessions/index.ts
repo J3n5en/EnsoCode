@@ -38,7 +38,7 @@ import type {
   TitleSummaryInput,
   TurnDigest,
 } from '@shared/types/agent';
-import { STALE_SESSION_ERROR } from '@shared/types/agent';
+import { DUPLICATE_QUEUED_DELIVERY, STALE_SESSION_ERROR } from '@shared/types/agent';
 import type { AgentDispatchResult, AgentDispatchTask } from '@shared/types/mentions';
 import type { PairCreatedSession } from '@shared/types/pair';
 import type {
@@ -2328,13 +2328,29 @@ export const useSessionsStore = create<SessionsState>()(
             | { kind: 'goal' };
         }
       ): Promise<string | null> {
+        const { restore } = rollback;
+        // 出自排队消息的投递带上它的 id，Main 据此拒收别的驱动方已投过的同一条
+        const queued = restore.kind === 'queue' ? ([restore.item.id] as const) : ([] as const);
         const result = await (mode === 'steer'
-          ? window.electronAPI.agent.steer(id, text, images, rollback.deliveryId)
-          : window.electronAPI.agent.prompt(id, text, images, rollback.deliveryId)
+          ? window.electronAPI.agent.steer(id, text, images, rollback.deliveryId, ...queued)
+          : window.electronAPI.agent.prompt(id, text, images, rollback.deliveryId, ...queued)
         ).catch(rejectedAction);
         if (result.ok) return null;
+        if (result.error === DUPLICATE_QUEUED_DELIVERY) {
+          // 上一个驱动方已投过这条（交接时本地队列副本没跟上）：收回回显，不退回队列，接着泵下一条
+          set((state) => {
+            const current = state.conversations[id];
+            if (!current) return state;
+            return patch(state, id, {
+              messages: current.messages.filter(
+                (message) => message.deliveryId !== rollback.deliveryId
+              ),
+            });
+          });
+          if (mode === 'prompt' && isLeaderRenderer()) flushQueue(id);
+          return null;
+        }
         const error = result.error ?? 'send failed';
-        const { restore } = rollback;
         set((state) => {
           const current = state.conversations[id];
           if (!current) return state;

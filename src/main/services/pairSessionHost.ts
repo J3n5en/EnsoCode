@@ -26,12 +26,13 @@ import {
   shouldAbortStalledGeneration,
 } from '@shared/stallTimeout';
 import { cleanTitleSummarySource, extractRepresentativeTitle } from '@shared/titleSource';
-import type {
-  AgentActionResult,
-  AgentSpawnRequest,
-  AttachedImage,
-  RendererAgentEvent,
-  TitleSummaryInput,
+import {
+  type AgentActionResult,
+  type AgentSpawnRequest,
+  type AttachedImage,
+  DUPLICATE_QUEUED_DELIVERY,
+  type RendererAgentEvent,
+  type TitleSummaryInput,
 } from '@shared/types/agent';
 import type { PairCreatedSession, PairQueueAction, PairSessionConfig } from '@shared/types/pair';
 import { splitUnattendedPrefix } from '@shared/unattendedNote';
@@ -48,8 +49,21 @@ export interface PairSessionHostAgent {
   isAlive(sessionId: string): boolean;
   requestSnapshot(sessionId: string): void;
   spawn(request: AgentSpawnRequest): Promise<{ ok: boolean; error?: string }>;
-  prompt(sessionId: string, text: string, images?: AttachedImage[]): void;
-  steer(sessionId: string, text: string, images?: AttachedImage[]): void;
+  /** queuedId：出自排队消息时带上，Main 拒收已投过的同一条（DUPLICATE_QUEUED_DELIVERY） */
+  prompt(
+    sessionId: string,
+    text: string,
+    images?: AttachedImage[],
+    queuedId?: string
+  ): AgentActionResult | undefined;
+  steer(
+    sessionId: string,
+    text: string,
+    images?: AttachedImage[],
+    queuedId?: string
+  ): AgentActionResult | undefined;
+  /** worker 事件流汇总出的主会话自身实时状态；状态不明的会话据此判断能不能投递 */
+  liveStatus(sessionId: string): 'idle' | 'running';
   abort(sessionId: string): void;
   setModel(sessionId: string, providerId: string, modelId: string): void;
   setReasoning(sessionId: string, enabled: boolean, level?: string): void;
@@ -165,15 +179,30 @@ function sameQueued(
   );
 }
 
+/**
+ * 没进运行时表的会话：worker 活着时按 Main 实时状态播种，不能一律当空闲，
+ * 否则它正在跑时新排队项会被轮中投递。
+ */
+function unseenRuntime(
+  sessionId: string,
+  persisted: Record<string, unknown> | null
+): HeadlessSessionRuntime {
+  const alive = agent?.isAlive(sessionId) === true;
+  return {
+    ...emptyHeadlessRuntime(),
+    started: alive,
+    status: alive && agent ? agent.liveStatus(sessionId) : 'idle',
+    goal: parsePersistedGoal(persisted?.goal),
+  };
+}
+
 function runtimeOf(sessionId: string): HeadlessSessionRuntime {
   const current = runtimes.get(sessionId);
   if (current) return current;
   const persisted = isMainDriven(sessionId) ? null : readPersistedConversation(sessionId);
   const seeded: HeadlessSessionRuntime = {
-    ...emptyHeadlessRuntime(),
-    started: agent?.isAlive(sessionId) === true,
+    ...unseenRuntime(sessionId, persisted),
     queued: parsePersistedQueued(persisted?.queuedMessages),
-    goal: parsePersistedGoal(persisted?.goal),
   };
   runtimes.set(sessionId, seeded);
   return seeded;
@@ -189,11 +218,7 @@ function handleHeadlessConversationsMerged(patch: ConversationsPatch): void {
     const previous = runtimes.get(sessionId);
     if (previous && sameQueued(previous.queued, nextQueued)) continue;
     const known = new Set((previous?.queued ?? []).map((item) => item.id));
-    const base: HeadlessSessionRuntime = previous ?? {
-      ...emptyHeadlessRuntime(),
-      started: agent?.isAlive(sessionId) === true,
-      goal: parsePersistedGoal(persisted?.goal),
-    };
+    const base = previous ?? unseenRuntime(sessionId, persisted);
     const updated: HeadlessSessionRuntime = { ...base, queued: nextQueued };
     if (nextQueued.some((item) => !known.has(item.id))) {
       const flushed = flushHeadlessQueue(updated);
@@ -252,8 +277,23 @@ function pushCatalog(sessionId: string, runtime: HeadlessSessionRuntime, extra?:
 }
 
 function deliver(sessionId: string, delivery: HeadlessDelivery): void {
-  if (delivery.kind === 'steer') agent?.steer(sessionId, delivery.text, delivery.images);
-  else agent?.prompt(sessionId, delivery.text, delivery.images);
+  const { text, images, queuedId } = delivery;
+  const result =
+    delivery.kind === 'steer'
+      ? agent?.steer(sessionId, text, images, queuedId)
+      : agent?.prompt(sessionId, text, images, queuedId);
+  if (delivery.kind !== 'prompt' || result?.error !== DUPLICATE_QUEUED_DELIVERY) return;
+  // 别的驱动方已投过这条（交接时队列副本没跟上）：它没开新轮。按实时状态回退，
+  // 空闲就接着泵下一条；还在跑就等那一轮收束，不并发投递
+  const runtime = runtimeOf(sessionId);
+  const flushed = flushHeadlessQueue({
+    ...runtime,
+    status: agent?.liveStatus(sessionId) ?? 'idle',
+  });
+  setRuntime(sessionId, flushed.runtime);
+  persistRuntime(sessionId, flushed.runtime);
+  pushCatalog(sessionId, flushed.runtime);
+  if (flushed.deliver) deliver(sessionId, flushed.deliver);
 }
 
 /** Main 的派出驱动者拥有这些会话的排队与目标：headless 宿主让出，否则轮次收束会各发一遍 */

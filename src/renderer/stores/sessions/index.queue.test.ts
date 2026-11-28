@@ -1,4 +1,8 @@
-import type { RendererAgentEvent, SourceAuthorityProjection } from '@shared/types/agent';
+import {
+  DUPLICATE_QUEUED_DELIVERY,
+  type RendererAgentEvent,
+  type SourceAuthorityProjection,
+} from '@shared/types/agent';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const leaderControl = vi.hoisted(() => {
@@ -115,7 +119,13 @@ describe('typed Agent child projection', () => {
     }));
     await pending;
 
-    expect(agentPrompt).toHaveBeenCalledWith('parent', 'urgent', undefined, expect.any(String));
+    expect(agentPrompt).toHaveBeenCalledWith(
+      'parent',
+      'urgent',
+      undefined,
+      expect.any(String),
+      expect.any(String)
+    );
     const echo = sessionsModule.useSessionsStore
       .getState()
       .conversations.parent.messages.find((message) => message.optimistic);
@@ -146,7 +156,13 @@ describe('typed Agent child projection', () => {
     await sessionsModule.useSessionsStore.getState().interruptAndSendQueued('parent', 'q1');
 
     expect(agentAbort).toHaveBeenCalledWith('parent');
-    expect(agentPrompt).toHaveBeenCalledWith('parent', 'urgent', undefined, expect.any(String));
+    expect(agentPrompt).toHaveBeenCalledWith(
+      'parent',
+      'urgent',
+      undefined,
+      expect.any(String),
+      expect.any(String)
+    );
     const conversation = sessionsModule.useSessionsStore.getState().conversations.parent;
     expect(conversation.queuedMessages).toHaveLength(0);
     expect(conversation.messages.some((message) => message.optimistic)).toBe(true);
@@ -275,7 +291,13 @@ describe('typed Agent child projection', () => {
     pushRemoteQueue('parent', [{ id: 'q-remote', text: 'from pwa' }]);
 
     expect(agentPrompt).toHaveBeenCalledTimes(1);
-    expect(agentPrompt).toHaveBeenCalledWith('parent', 'from pwa', undefined, expect.any(String));
+    expect(agentPrompt).toHaveBeenCalledWith(
+      'parent',
+      'from pwa',
+      undefined,
+      expect.any(String),
+      expect.any(String)
+    );
     const conversation = sessionsModule.useSessionsStore.getState().conversations.parent;
     expect(conversation.queuedMessages).toEqual([]);
     expect(conversation.messages.some((message) => message.optimistic)).toBe(true);
@@ -361,7 +383,13 @@ describe('typed Agent child projection', () => {
     onConversationsResync?.();
 
     await vi.waitFor(() =>
-      expect(agentPrompt).toHaveBeenCalledWith('parent', 'from disk', undefined, expect.any(String))
+      expect(agentPrompt).toHaveBeenCalledWith(
+        'parent',
+        'from disk',
+        undefined,
+        expect.any(String),
+        expect.any(String)
+      )
     );
   });
 
@@ -381,7 +409,13 @@ describe('typed Agent child projection', () => {
 
     sessionsModule.useSessionsStore.getState().enqueueMessage('parent', 'from phone');
 
-    expect(agentPrompt).toHaveBeenCalledWith('parent', 'from phone', undefined, expect.any(String));
+    expect(agentPrompt).toHaveBeenCalledWith(
+      'parent',
+      'from phone',
+      undefined,
+      expect.any(String),
+      expect.any(String)
+    );
     expect(sessionsModule.useSessionsStore.getState().conversations.parent.queuedMessages).toEqual(
       []
     );
@@ -426,7 +460,13 @@ describe('typed Agent child projection', () => {
     store.sendQueuedNow('parent', 'q1');
 
     await vi.waitFor(() =>
-      expect(agentPrompt).toHaveBeenCalledWith('parent', 'after', images, expect.any(String))
+      expect(agentPrompt).toHaveBeenCalledWith(
+        'parent',
+        'after',
+        images,
+        expect.any(String),
+        expect.any(String)
+      )
     );
   });
 
@@ -628,6 +668,7 @@ describe('typed Agent child projection', () => {
         'parent',
         'after compact',
         undefined,
+        expect.any(String),
         expect.any(String)
       )
     );
@@ -747,7 +788,13 @@ describe('typed Agent child projection', () => {
 
     onAgentEvent?.({ type: 'turn-completed', identity, seq: 2, turnId: 't2' });
     await vi.waitFor(() =>
-      expect(agentPrompt).toHaveBeenCalledWith('parent', 'later', undefined, expect.any(String))
+      expect(agentPrompt).toHaveBeenCalledWith(
+        'parent',
+        'later',
+        undefined,
+        expect.any(String),
+        expect.any(String)
+      )
     );
   });
 
@@ -820,6 +867,7 @@ describe('typed Agent child projection', () => {
         'parent',
         'wait for compact',
         undefined,
+        expect.any(String),
         expect.any(String)
       )
     );
@@ -872,6 +920,7 @@ describe('typed Agent child projection', () => {
         'parent',
         'after reload',
         undefined,
+        expect.any(String),
         expect.any(String)
       )
     );
@@ -921,6 +970,7 @@ describe('typed Agent child projection', () => {
         'parent',
         'after restart',
         undefined,
+        expect.any(String),
         expect.any(String)
       )
     );
@@ -1431,6 +1481,7 @@ describe('leader 切换时补泵错过的排队消息', () => {
       'parent',
       'send after promote',
       undefined,
+      expect.any(String),
       expect.any(String)
     );
     expect(sessionsModule.useSessionsStore.getState().conversations.parent.queuedMessages).toEqual(
@@ -1496,6 +1547,7 @@ describe('leader 切换时补泵错过的排队消息', () => {
       'parent',
       'after compact',
       undefined,
+      expect.any(String),
       expect.any(String)
     );
   });
@@ -1540,5 +1592,45 @@ describe('leader 切换时补泵错过的排队消息', () => {
     leaderControl.set(true);
 
     expect(agentPrompt).not.toHaveBeenCalled();
+  });
+
+  it('上一个驱动方已投过 q1（写回没跟上）：升为 leader 补泵被 Main 判重拒收，丢掉回显接着投 q2', async () => {
+    seedRunningWithQueue([
+      { id: 'q1', text: 'delivered elsewhere' },
+      { id: 'q2', text: 'next one' },
+    ]);
+    agentPrompt.mockImplementationOnce(async () => ({
+      ok: false,
+      error: DUPLICATE_QUEUED_DELIVERY,
+    }));
+    leaderControl.set(false);
+    onAgentEvent?.({
+      type: 'status',
+      identity: { sessionId: 'parent', generation: 'pg-leader' },
+      seq: 1,
+      status: 'idle',
+    });
+    onAgentEvent?.({
+      type: 'turn-completed',
+      identity: { sessionId: 'parent', generation: 'pg-leader' },
+      seq: 2,
+      turnId: 't1',
+    });
+
+    leaderControl.set(true);
+    await vi.waitFor(() => expect(agentPrompt).toHaveBeenCalledTimes(2));
+
+    expect((agentPrompt.mock.calls as unknown[][]).map((call) => [call[1], call[4]])).toEqual([
+      ['delivered elsewhere', 'q1'],
+      ['next one', 'q2'],
+    ]);
+    const parent = sessionsModule.useSessionsStore.getState().conversations.parent;
+    expect(parent.queuedMessages).toEqual([]);
+    expect(parent.status).not.toBe('failed');
+    expect(parent.error).toBeUndefined();
+    const echoed = parent.messages
+      .filter((message) => message.role === 'user' && message.optimistic)
+      .map((message) => message.content.map((part) => ('text' in part ? part.text : '')).join(''));
+    expect(echoed).toEqual(['next one']);
   });
 });
