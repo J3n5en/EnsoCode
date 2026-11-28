@@ -2546,6 +2546,30 @@ describe('待办', () => {
     });
   });
 
+  it('更新待办支持修改与清空 projectId / dueAt，并校验项目可见性', async () => {
+    const h = harness({
+      todos: [{ id: 't1', text: '看构建', dueAt: 5_000, createdAt: 1, updatedAt: 1 }],
+    });
+    expect(
+      await call(h.handlers.todo_item_add, { text: '越界项目', projectId: 'unknown-proj' })
+    ).toEqual({ ok: false, error: 'not-found' });
+    expect(
+      await call(h.handlers.todo_item_update, { todoId: 't1', projectId: 'unknown-proj' })
+    ).toEqual({ ok: false, error: 'not-found' });
+
+    const moved = await call(h.handlers.todo_item_update, {
+      todoId: 't1',
+      projectId: 'p1',
+      dueAt: null,
+    });
+    expect(moved.ok).toBe(true);
+    expect(h.todos[0]).toMatchObject({ id: 't1', projectId: 'p1', dueAt: undefined });
+
+    const cleared = await call(h.handlers.todo_item_update, { todoId: 't1', projectId: null });
+    expect(cleared.ok).toBe(true);
+    expect(h.todos[0]?.projectId).toBeUndefined();
+  });
+
   it('派出待办直接建会话：不传 worktree 时默认开，带上待办 id', async () => {
     const h = harness({
       todos: [{ id: 't1', text: '看构建', projectId: 'p1', createdAt: 1, updatedAt: 1 }],

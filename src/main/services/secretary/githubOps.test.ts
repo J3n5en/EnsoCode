@@ -390,6 +390,24 @@ describe('github_delete_branch', () => {
     }
   );
 
+  it('refuses the repository default branch detected via origin/HEAD', async () => {
+    const h = cleanBranchHarness();
+    h.answerGit((_cwd, args) => {
+      if (args[0] === 'remote')
+        return { code: 0, stdout: 'git@github.com:Owner/repo.git\n', stderr: '' };
+      if (args[0] === 'symbolic-ref') return { code: 0, stdout: 'origin/develop\n', stderr: '' };
+      return { code: 0, stdout: '', stderr: '' };
+    });
+    const handlers = createSecretaryGithubOpsHandlers(h.ports);
+    const result = await handlers.github_delete_branch(
+      { repo: 'Owner/repo', branch: 'develop' },
+      ctx
+    );
+    expect(result).toEqual({ ok: false, error: 'protected-branch: develop' });
+    expect(h.gitCalls.some((call) => call.args[0] === 'push')).toBe(false);
+    expect(h.audits.at(-1)).toMatchObject({ ok: false, detail: 'protected-branch' });
+  });
+
   it('refuses a branch with open PRs and names them', async () => {
     const h = cleanBranchHarness();
     h.answerGh(() => ({

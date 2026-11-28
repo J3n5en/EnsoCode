@@ -188,9 +188,10 @@ export function syncSystemSchedules(
   }
 
   for (const todo of todos) {
-    // 已经到期或已完成的待办不再提醒
-    if (todo.doneAt !== undefined || todo.dueAt === undefined || todo.dueAt <= now) continue;
+    if (todo.doneAt !== undefined || todo.dueAt === undefined) continue;
     const before = previous.get(todoReminderId(todo.id));
+    // 刚新建就已过期的待办不生成提醒；但此前已排好、应用离线期间错过的提醒必须保留，交给 fireDue 补投一次
+    if (todo.dueAt <= now && !before) continue;
     desired.push({
       id: todoReminderId(todo.id),
       name: `待办提醒：${todo.text}`,

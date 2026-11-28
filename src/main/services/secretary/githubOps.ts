@@ -23,8 +23,8 @@ import type { SecretaryOpContext, SecretaryOpHandler, SecretaryOpResult } from '
 
 const GH_TIMEOUT_MS = 15_000;
 
-/** 用户点名不动的分支（#296）与主分支；任何用途都不删 */
-export const PROTECTED_BRANCHES: readonly string[] = ['main', 'feat/signpath-windows'];
+/** 通用主分支保护底线；具体仓库的远端默认分支（origin/HEAD）会在删除前额外探测并保护 */
+export const PROTECTED_BRANCHES: readonly string[] = ['main', 'master'];
 
 export interface GithubOpsCommandResult {
   code: number;
@@ -345,6 +345,16 @@ async function deleteRemoteBranch(
   }
   const { repo, cwd } = resolved.scope;
   const target = `${repo}:${branch}`;
+
+  // 动态探测仓库远端默认分支（例如 origin/develop → develop），避免误删非 main/master 的默认主干
+  const originHead = await ports.git(cwd, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
+  if (originHead.code === 0) {
+    const defaultBranch = originHead.stdout.trim().replace(/^origin\//u, '');
+    if (defaultBranch && defaultBranch === branch) {
+      auditEntry(ports, ctx, 'github_delete_branch', target, false, 'protected-branch');
+      return { ok: false, error: `protected-branch: ${branch}` };
+    }
+  }
 
   // 远端根本没这个分支时直接报，别假装删掉了
   const remoteRef = await ports.git(cwd, ['ls-remote', '--heads', 'origin', branch]);

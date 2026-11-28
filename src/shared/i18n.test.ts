@@ -398,7 +398,7 @@ describe('秘书初次设置与设置页文案', () => {
       'Patrol on',
       'Patrol off',
       'Clean up without asking',
-      "Off by default. When on, this secretary's cleanup deletes immediately, with no confirmation card: merged local branches and their worktrees. Sessions are only archived, never deleted. Unmerged branches, branches in use, feat/secretary-agent, main, the current branch and worktrees with uncommitted changes are still refused or skipped.",
+      "Off by default. When on, this secretary's cleanup deletes immediately, with no confirmation card: merged local branches and their worktrees. Sessions are only archived, never deleted. Unmerged branches, branches in use, base branches (default branch, main, master), the current branch and worktrees with uncommitted changes are still refused or skipped.",
       'Cleanup without confirmation',
       'Cleanup asks first',
       'Up to {{n}} at a time',

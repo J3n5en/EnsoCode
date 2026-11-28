@@ -344,10 +344,25 @@ describe('系统定时', () => {
     expect(h.state.schedules[0].at).toBe(iso(at(20)));
   });
 
-  it('已经到期的待办不再生成提醒', () => {
+  it('已经到期的待办不再生成提醒，但此前已排好且离线错过的提醒保留待补投', () => {
     const h = harness([], at(19));
     syncSystemSchedules(h.ports, profile(), [todo({ dueAt: at(18) })]);
     expect(h.state.schedules).toEqual([]);
+
+    // 之前 9 点时已排好 18 点提醒，离线到 19 点再同步时应保留，直到 fireDue 补投一次
+    const offline = harness([], at(9));
+    syncSystemSchedules(offline.ports, profile(), [todo({ dueAt: at(18) })]);
+    expect(offline.state.schedules).toHaveLength(1);
+    offline.state.now = at(19);
+    syncSystemSchedules(offline.ports, profile(), [todo({ dueAt: at(18) })]);
+    expect(offline.state.schedules).toHaveLength(1);
+    const fired = fireDue(offline.state.schedules, at(19));
+    expect(fired.updates).toHaveLength(1);
+    expect(fired.schedules).toEqual([]);
+    offline.state.schedules = fired.schedules;
+    // 补投消费后再次同步不再重复生成
+    syncSystemSchedules(offline.ports, profile(), [todo({ dueAt: at(18) })]);
+    expect(offline.state.schedules).toEqual([]);
   });
 
   it('保留用户自己建的定时，没有变化时不写盘', () => {

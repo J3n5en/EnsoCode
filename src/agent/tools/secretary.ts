@@ -34,6 +34,8 @@ interface OpSpec {
   booleans?: readonly string[];
   /** 字符串数组键：模型只给一个字符串时包成单元素数组，别让 schema 拒掉 */
   arrays?: readonly string[];
+  /** 允许传 null 表示显式清空的可选键：归一化时不删掉 null */
+  nullable?: readonly string[];
   aliases?: Record<string, string>;
 }
 
@@ -247,6 +249,7 @@ const SPECS: Record<SecretaryOp, OpSpec> = {
     keys: ['todoId', 'text', 'dueAt', 'projectId', 'done'],
     numbers: ['dueAt'],
     booleans: ['done'],
+    nullable: ['dueAt', 'projectId'],
     aliases: { id: 'todoId', title: 'text', content: 'text' },
   },
   todo_item_dispatch: {
@@ -333,6 +336,7 @@ const SPECS: Record<SecretaryOp, OpSpec> = {
       'persona',
     ],
     numbers: ['maxRunningDispatches'],
+    nullable: ['addressAs', 'dailyBriefAt'],
     aliases: { displayName: 'name', language: 'replyLanguage', about: 'persona' },
   },
   skill_propose: {
@@ -406,8 +410,11 @@ export function normalizeSecretaryParams(op: SecretaryOp, raw: unknown): unknown
     const kept = value.filter((entry: unknown) => typeof entry !== 'string' || entry.trim() !== '');
     params[key] = kept.length > 0 ? kept : undefined;
   }
-  for (const key of spec.keys)
-    if (params[key] === null || params[key] === undefined || params[key] === '') delete params[key];
+  const nullable = new Set(spec.nullable ?? []);
+  for (const key of spec.keys) {
+    if (params[key] === undefined || params[key] === '') delete params[key];
+    else if (params[key] === null && !nullable.has(key)) delete params[key];
+  }
   return params;
 }
 
@@ -938,7 +945,7 @@ const SCHEMAS: Record<
   },
   cleanup_list: {
     description:
-      'List what dispatches left behind: local branches starting with feat/, fix/ or chore/ that are already merged into feat/secretary-agent or main (a squash-merged branch counts when a merged GitHub PR has the same head commit), the worktrees of those branches under the session worktree root, and dispatched sessions that reached goal-complete and have been idle for more than a day. Read-only: nothing is deleted. By default it returns a compact summary you can read in full: total, a count per kind, the estimated space a cleanup frees, and the first 5 of each kind with only id, name and size, so pass those ids straight to cleanup_apply. Pass detail: true for the full rows (merged refs, paths, last activity, blocked reason), 20 per page; add page to turn pages. kind narrows it to branch, worktree or session. Items that cannot be cleaned carry a blocked code and are refused by cleanup_apply. sizesPending means some sizes are still being measured in the background and show up on a later call; incomplete lists repos the scan skipped because it ran out of time; warnings explain both.',
+      'List what dispatches left behind: local feature branches (feat/, fix/, chore/, refactor/, docs/, enso/) that are already merged into the repository default branch, main or master (a squash-merged branch counts when a merged GitHub PR has the same head commit), the worktrees of those branches under the session worktree root, and dispatched sessions that reached goal-complete and have been idle for more than a day. Read-only: nothing is deleted. By default it returns a compact summary you can read in full: total, a count per kind, the estimated space a cleanup frees, and the first 5 of each kind with only id, name and size, so pass those ids straight to cleanup_apply. Pass detail: true for the full rows (merged refs, paths, last activity, blocked reason), 20 per page; add page to turn pages. kind narrows it to branch, worktree or session. Items that cannot be cleaned carry a blocked code and are refused by cleanup_apply. sizesPending means some sizes are still being measured in the background and show up on a later call; incomplete lists repos the scan skipped because it ran out of time; warnings explain both.',
     parameters: object({
       projectId: id('Optional: only this project'),
       kind: {
@@ -960,7 +967,7 @@ const SCHEMAS: Record<
   },
   cleanup_apply: {
     description:
-      'Delete the given cleanup_list ids. When this secretary\'s "Clean up without asking" setting is off (the default), nothing is deleted by this call: it returns { status: "awaiting_confirmation", proposalId } and the user confirms on a card that lists every item. When that setting is on, the same deletions happen immediately with no card: the result is { status: "applied", total, deleted, archived, skipped, items }, where each item has id, kind, name and result (deleted, archived or skipped) plus reason when it was skipped, and your reply must list what was deleted, archived and skipped. A deleted worktree is gone from git at once; background: "free-space" means its disk space is still being freed in the background, so say so instead of reporting the space as already free. Pass ids from cleanup_list (the compact summary ids work as they are), or all: true to clean every item that is cleanable right now without collecting ids yourself. Only merged branches are accepted; an unmerged branch, the current branch, feat/secretary-agent, main and any branch a worktree uses are refused with a reason and nothing is deleted. A worktree with uncommitted changes is skipped and reported. Sessions are archived, never deleted.',
+      'Delete the given cleanup_list ids. When this secretary\'s "Clean up without asking" setting is off (the default), nothing is deleted by this call: it returns { status: "awaiting_confirmation", proposalId } and the user confirms on a card that lists every item. When that setting is on, the same deletions happen immediately with no card: the result is { status: "applied", total, deleted, archived, skipped, items }, where each item has id, kind, name and result (deleted, archived or skipped) plus reason when it was skipped, and your reply must list what was deleted, archived and skipped. A deleted worktree is gone from git at once; background: "free-space" means its disk space is still being freed in the background, so say so instead of reporting the space as already free. Pass ids from cleanup_list (the compact summary ids work as they are), or all: true to clean every item that is cleanable right now without collecting ids yourself. Only merged branches are accepted; an unmerged branch, the current branch, the repository default branch, main, master and any branch a worktree uses are refused with a reason and nothing is deleted. A worktree with uncommitted changes is skipped and reported. Sessions are archived, never deleted.',
     parameters: object({
       ids: {
         type: 'array',
@@ -1006,13 +1013,19 @@ const SCHEMAS: Record<
     ),
   },
   todo_item_update: {
-    description: 'Update or complete a todo item.',
+    description: 'Update or complete a todo item. Pass null for dueAt or projectId to clear them.',
     parameters: object(
       {
         todoId: id('Todo id'),
         text: { type: 'string', minLength: 1, maxLength: 500 },
-        dueAt: { type: 'integer', minimum: 0 },
-        projectId: id('Move the todo to this project'),
+        dueAt: {
+          anyOf: [{ type: 'integer', minimum: 0 }, { type: 'null' }],
+          description: 'Optional due time (epoch ms), or null to clear',
+        },
+        projectId: {
+          anyOf: [id('Move the todo to this project'), { type: 'null' }],
+          description: 'Move the todo to this project, or null to unassign',
+        },
         done: { type: 'boolean' },
       },
       ['todoId']
@@ -1215,7 +1228,7 @@ const SCHEMAS: Record<
   },
   github_delete_branch: {
     description:
-      "Delete one remote branch of a visible project directly, without dispatching a session. Only the remote branch goes away (git push origin --delete); local branches are never touched. Hard refusals, all audited: the protected branches main and feat/signpath-windows, any branch that is the head of an open pull request (the result names the PR numbers), and branches that do not exist on the remote. Use it after a merged PR whose remote branch was not auto-deleted. repo is the owner/repo of a visible project (must match the project's git origin); omit it only when exactly one of your visible projects has a GitHub origin.",
+      "Delete one remote branch of a visible project directly, without dispatching a session. Only the remote branch goes away (git push origin --delete); local branches are never touched. Hard refusals, all audited: protected branches (main, master and the repository's default branch), any branch that is the head of an open pull request (the result names the PR numbers), and branches that do not exist on the remote. Use it after a merged PR whose remote branch was not auto-deleted. repo is the owner/repo of a visible project (must match the project's git origin); omit it only when exactly one visible project has a GitHub origin.",
     parameters: object(
       {
         repo: {
@@ -1284,13 +1297,19 @@ const SCHEMAS: Record<
       cleanupSkipConfirm: {
         type: 'boolean',
         description:
-          'Clean up without asking: cleanup_apply deletes immediately instead of opening a confirmation card. Off by default. It only skips the confirmation; unmerged branches, branches in use, feat/secretary-agent, main, the current branch and worktrees with uncommitted changes are still refused or skipped. Sessions are archived, never deleted.',
+          'Clean up without asking: cleanup_apply deletes immediately instead of opening a confirmation card. Off by default. It only skips the confirmation; unmerged branches, branches in use, base branches (default branch, main, master), the current branch and worktrees with uncommitted changes are still refused or skipped. Sessions are archived, never deleted.',
       },
-      addressAs: { type: 'string', minLength: 1, maxLength: 64 },
+      addressAs: {
+        anyOf: [{ type: 'string', minLength: 1, maxLength: 64 }, { type: 'null' }],
+        description: 'How to address the user, or null to clear',
+      },
       replyLanguage: { type: 'string', enum: ['ui', 'zh', 'en'] },
       style: { type: 'string', enum: ['concise', 'detailed'] },
       notify: { type: 'string', enum: ['needs-user', 'with-done', 'off'] },
-      dailyBriefAt: { type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d$' },
+      dailyBriefAt: {
+        anyOf: [{ type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d$' }, { type: 'null' }],
+        description: 'Daily brief clock (HH:MM), or null to disable',
+      },
       persona: { type: 'string', maxLength: 4000, description: 'Extra persona text' },
     }),
   },

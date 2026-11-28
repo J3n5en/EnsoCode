@@ -2682,6 +2682,12 @@ export function createSecretaryDispatchHandlers(
           ? params.dueAt
           : undefined;
       const projectId = stringParam(params, 'projectId');
+      if (projectId) {
+        const profile = await profileOf(ports);
+        const projects = visibleProjects(await ports.projects(), profile);
+        if (!projects.some((project) => project.projectId === projectId))
+          return auditFailure(ports, ctx, 'todo_item_add', 'not-found', projectId);
+      }
       const todo: SecretaryTodo = {
         id: ports.newId(),
         text,
@@ -2726,11 +2732,23 @@ export function createSecretaryDispatchHandlers(
           : typeof params.dueAt === 'number' && Number.isFinite(params.dueAt)
             ? params.dueAt
             : undefined;
+      const projectId = params.projectId === null ? null : stringParam(params, 'projectId');
+      if (typeof projectId === 'string') {
+        const profile = await profileOf(ports);
+        const projects = visibleProjects(await ports.projects(), profile);
+        if (!projects.some((project) => project.projectId === projectId))
+          return auditFailure(ports, ctx, 'todo_item_update', 'not-found', projectId);
+      }
       const next: SecretaryTodo = {
         ...todo,
         updatedAt: now,
         ...(text ? { text } : {}),
         ...(dueAt === null ? { dueAt: undefined } : dueAt !== undefined ? { dueAt } : {}),
+        ...(projectId === null
+          ? { projectId: undefined }
+          : projectId !== undefined
+            ? { projectId }
+            : {}),
         ...(done === undefined ? {} : { doneAt: done ? (todo.doneAt ?? now) : undefined }),
       };
       ports.saveTodos(todos.map((candidate) => (candidate.id === todoId ? next : candidate)));
