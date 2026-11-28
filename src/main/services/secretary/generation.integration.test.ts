@@ -199,4 +199,122 @@ describe('PR5 换代集成防线', () => {
     host.onAgentEvent({ type: 'turn-completed', identity: id, seq: 8, turnId: 't3' }, []);
     expect(sendFlush).not.toHaveBeenCalled();
   });
+
+  it('flush 回合中排进来的用户消息照常回到手机，不被当成 flush 屏蔽', () => {
+    const { host, contact } = flushHarness();
+    const id = { sessionId: 'sec-home', generation: 'g1' };
+    host.onAgentEvent({ type: 'turn-completed', identity: id, seq: 1, turnId: 't1' }, []);
+    host.onAgentEvent(
+      { type: 'delivery-settled', identity: id, seq: 2, deliveryId: 'flush-1' },
+      []
+    );
+    host.onAgentEvent(
+      {
+        type: 'message-upsert',
+        identity: id,
+        seq: 3,
+        index: 4,
+        message: { role: 'user', content: [{ type: 'text', text: SECRETARY_FLUSH_PROMPT }] },
+      },
+      []
+    );
+    host.onAgentEvent({ type: 'status', identity: id, seq: 4, status: 'running' }, []);
+    // 主人从手机发来的话被 followUp 并进同一轮
+    host.onAgentEvent(
+      {
+        type: 'message-upsert',
+        identity: id,
+        seq: 5,
+        index: 5,
+        message: { role: 'user', content: [{ type: 'text', text: '帮我看下 #700 合了没' }] },
+      },
+      []
+    );
+    host.onAgentEvent(
+      {
+        type: 'message-upsert',
+        identity: id,
+        seq: 6,
+        index: 6,
+        message: { role: 'assistant', content: [{ type: 'text', text: '#700 已合并' }] },
+      },
+      []
+    );
+    host.onAgentEvent({ type: 'status', identity: id, seq: 7, status: 'idle' }, []);
+    host.onAgentEvent(
+      {
+        type: 'turn-completed',
+        identity: id,
+        seq: 8,
+        turnId: 't2',
+        digest: {
+          firstUserText: SECRETARY_FLUSH_PROMPT,
+          userText: '帮我看下 #700 合了没',
+          assistantText: '#700 已合并',
+        },
+      },
+      []
+    );
+    expect(contact.onTurnReply).toHaveBeenCalledWith('sec-home', '#700 已合并', expect.anything());
+    expect(contact.onTurnSilent).not.toHaveBeenCalled();
+  });
 });
+
+function flushHarness() {
+  let genState: SecretaryGenerationState = initialGenerationState(0);
+  const contact = {
+    onTurnStart: vi.fn(),
+    onTurnEnd: vi.fn(),
+    onTurnSilent: vi.fn(),
+    onTurnReply: vi.fn(),
+    onToolCall: vi.fn(),
+    onAskRequest: vi.fn(),
+    onAskResolved: vi.fn(),
+  };
+  const dispatchFile = {
+    version: 1 as const,
+    dispatched: {},
+    outbox: [],
+    activity: [],
+    proposals: {},
+    relays: {},
+    pending: {},
+    named: [] as string[],
+  };
+  const ports: SecretaryHostPorts = {
+    enabled: () => true,
+    file: () => structuredClone(dispatchFile),
+    peekFile: () => dispatchFile,
+    save: () => {},
+    rows: () => ({}),
+    conversations: () => [],
+    projects: () => [],
+    status: () => ({ state: 'idle', pendingAsks: 0, pendingApprovals: 0 }),
+    alive: () => true,
+    prompt: vi.fn(() => ({ ok: true })),
+    resume: async () => ({ ok: true }),
+    newId: () => 'flush-1',
+    profile: () => null,
+    todos: () => [],
+    saveTodos: () => {},
+    schedules: () => [],
+    saveSchedules: () => {},
+    notify: () => {},
+    contact: contact as unknown as SecretaryHostPorts['contact'],
+    isSecretaryConversation: (id) => id === 'sec-home',
+    publish: () => {},
+    now: () => 10_000,
+    generation: {
+      enabled: () => true,
+      state: () => genState,
+      saveState: (next) => {
+        genState = next;
+      },
+      occupancy: () => ({ used: 250_000, contextWindow: 1_000_000 }),
+      sendFlush: vi.fn(() => ({ ok: true })),
+      buildBrief: async () => '<secretary-brief>ok</secretary-brief>',
+      rotate: vi.fn(async () => ({ ok: true })),
+    },
+  };
+  return { host: createSecretaryHost(ports), contact, state: () => genState };
+}

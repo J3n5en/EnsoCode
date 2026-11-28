@@ -1130,6 +1130,11 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
         const text = messageText(event.message);
         lastUserText.set(conversationId, text);
         if (isSecretaryFlushText(text)) flushTurns.add(conversationId);
+        else if (flushTurns.has(conversationId) && !isPureSessionUpdate(text)) {
+          // flush 跑着时用户的话会排进同一轮（followUp）：这一轮从此是在回用户，照常同步到手机
+          flushTurns.delete(conversationId);
+          contact.onTurnStart(conversationId);
+        }
       }
       if (flushTurns.has(conversationId)) return;
       if (event.message.role === 'assistant' && contact.onToolCall) {
