@@ -94,6 +94,7 @@ import { openSecretaryTarget } from '../services/secretary/links';
 import { reportPeerTodos, setPeerDeliveryListener } from '../services/secretary/peers';
 import { secretaryProfileFor } from '../services/secretary/profile';
 import { projectAliasesFromSettings } from '../services/secretary/projectLabel';
+import { proposalRemoteTier } from '../services/secretary/proposals';
 import {
   cancelQueuedSession,
   createQueuedSessions,
@@ -716,11 +717,13 @@ function syncWaitingCards(secretaryId: string, state: SecretaryState): void {
   contacts?.service(secretaryId)?.syncPendingCards(
     pending.map((proposal) => {
       const title = proposalCardTitle(proposal);
+      const desktopOnly = proposalRemoteTier(proposal) === 'desktop';
       return {
         id: proposal.id,
         kind: proposal.kind,
         conversationId: proposal.secretaryConversationId,
         ...(title ? { title } : {}),
+        ...(desktopOnly ? { desktopOnly: true } : {}),
       };
     })
   );
@@ -921,8 +924,27 @@ export function registerSecretaryHandlers(): void {
   contacts = createSecretaryContacts({
     delivery: (ctx) => hostPortsFor(ctx),
     publish: broadcastState,
-    // 确认卡在手机上确认时走与界面同一条路径；审批不在这个入口
-    resolveProposal: (proposalId, action) => resolveProposalAnywhere(proposalId, action),
+    // 确认卡在手机上确认时先做高/低风险分级，高风险提案（执行代码/扩权设置）拒绝在手机直接确认
+    resolveProposal: (proposalId, action) => {
+      if (action === 'confirm') {
+        const owner = secretaryOfProposal(proposalId);
+        const proposal = owner
+          ? new SecretaryStore(owner.dir).dispatch().proposals[proposalId]
+          : null;
+        if (proposal && proposalRemoteTier(proposal) === 'desktop') {
+          appendAudit(owner!.dir, {
+            at: Date.now(),
+            secretaryConversationId: proposal.secretaryConversationId,
+            op: 'remote_proposal_confirm',
+            targetId: proposalId,
+            ok: false,
+            detail: 'desktop-only',
+          });
+          return Promise.resolve({ ok: false, error: 'desktop-only' });
+        }
+      }
+      return resolveProposalAnywhere(proposalId, action);
+    },
     // 「在应用里打开」：与深链同一条路，聚焦窗口并把工作台滚到那张卡
     openInApp: (target) => openSecretaryTarget(target),
   });
