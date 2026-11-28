@@ -65,7 +65,9 @@ vi.mock('@/components/ui/select', () => ({
   SelectPopup: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   SelectItem: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
-vi.mock('./ConfigSyncSettings', () => ({ ConfigSyncSettings: () => null }));
+vi.mock('./ConfigSyncSettings', () => ({
+  ConfigSyncSettings: () => <div data-testid="config-sync" />,
+}));
 vi.mock('./FileOpeningSettings', () => ({ FileOpeningSettings: () => null }));
 vi.mock('@/stores/sessions', () => ({
   useSessionsStore: (select?: (state: Record<string, unknown>) => unknown) =>
@@ -163,5 +165,36 @@ describe('检查更新按钮有进行中状态和结果提示', () => {
     harness.check.mockResolvedValue(result);
     await act(async () => checkButton()?.click());
     expect(harness.toast).toHaveBeenCalledWith(expect.objectContaining(toast));
+  });
+});
+
+/** 远程界面（PWA / 手机 / 桌面节点层）：updater:* 只开放给无界面服务端，桌面宿主一律拒绝 */
+describe('远程客户端的更新小节', () => {
+  const renderRemote = async (getState: () => Promise<unknown>) => {
+    await act(async () => root.unmount());
+    const api = (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI;
+    api.remote = {};
+    api.updater = { ...(api.updater as object), getState };
+    root = createRoot(container);
+    await act(async () => root.render(<GeneralSettings />));
+  };
+
+  it('连桌面宿主：不给检查更新按钮、说明去宿主上更新，开关禁用，配置迁移不显示', async () => {
+    await renderRemote(() =>
+      Promise.reject(new Error("Channel 'updater:getState' is not available remotely"))
+    );
+    expect(checkButton()).toBeUndefined();
+    expect(container.textContent).toContain('宿主电脑的更新请在宿主电脑上的 EnsoCode 里检查和安装');
+    expect(container.querySelector('[role="switch"]')?.hasAttribute('disabled')).toBe(true);
+    expect(container.querySelector('[data-testid="config-sync"]')).toBeNull();
+    expect(harness.check).not.toHaveBeenCalled();
+    expect(harness.toast).not.toHaveBeenCalled();
+  });
+
+  it('连无界面服务端：照常检查更新', async () => {
+    await renderRemote(async () => ({ host: 'server', status: null, mode: 'npm' }));
+    await act(async () => checkButton()?.click());
+    expect(harness.check).toHaveBeenCalledTimes(1);
+    expect(container.textContent).not.toContain('宿主电脑的更新请在宿主电脑上');
   });
 });
