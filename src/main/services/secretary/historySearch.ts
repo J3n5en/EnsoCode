@@ -164,10 +164,12 @@ export function indexSessionJsonl(raw: string): IndexedHistoryMessage[] {
     } else if (inFlushTurn) {
       continue;
     }
+    // 先整条脱敏再建索引：片段截取不会把密钥切成认不出的半截，搜索也命中不了密钥本身
+    const safe = redactSecrets(text);
     out.push({
       role,
-      text,
-      lower: text.toLowerCase(),
+      text: safe,
+      lower: safe.toLowerCase(),
       timestamp: parseEntryTimestamp(entry),
     });
   }
@@ -245,7 +247,7 @@ export async function searchSecretaryHistory(
         break outer;
       }
       const excerpt = buildExcerpt(msg.text, hitAt, needle.length);
-      const safe = wrapUntrusted('secretary-history', redactSecrets(excerpt));
+      const safe = wrapUntrusted('secretary-history', excerpt);
       matches.push({
         generation: gen.generation,
         current: gen.current,

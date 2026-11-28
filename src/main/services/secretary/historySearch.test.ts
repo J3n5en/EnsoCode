@@ -218,6 +218,30 @@ describe('history_search', () => {
     expect(snippet.length).toBeLessThan(800);
   });
 
+  it('片段窗口切在密钥中间时也不漏出密钥尾部，且不能用密钥本身搜到', async () => {
+    const g1 = path.join(dir, 'gen1.jsonl');
+    const secret = `ghp_${'A1b2C3d4E5'.repeat(4).slice(0, 36)}`;
+    // 密钥开头落在片段窗口（命中点前 300 字）之外，窗口里只剩后半截
+    const text = `${'x'.repeat(100)} ${secret}${' '.repeat(300 - (secret.length - 8))}NEEDLE`;
+    writeFileSync(g1, jsonl([msgEntry('m1', null, 'user', text, 1000)]));
+
+    const res = await searchSecretaryHistory({
+      sessionDir: dir,
+      previousSessionFiles: [g1],
+      query: 'NEEDLE',
+    });
+    expect(res.matches).toHaveLength(1);
+    expect(res.matches[0].snippet).not.toContain(secret.slice(8));
+
+    clearHistorySearchCache();
+    const bySecret = await searchSecretaryHistory({
+      sessionDir: dir,
+      previousSessionFiles: [g1],
+      query: secret.slice(4),
+    });
+    expect(bySecret.matches).toHaveLength(0);
+  });
+
   it('旧代索引按文件缓存二次查询不重读磁盘，当前代每次现读不缓存', async () => {
     const oldFile = path.join(dir, 'old.jsonl');
     const curFile = path.join(dir, 'cur.jsonl');
