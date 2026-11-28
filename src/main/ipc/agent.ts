@@ -1037,7 +1037,20 @@ export function promptRootFromMain(
   return promptSession(identity, text, images, deliveryId, undefined, ownerInput, rejectWhenBusy);
 }
 
-/** Main 侧就地换代：通知 worker 切新 sessionFile，成功后立即同步 registry 与 agentSessionIndex */
+/**
+ * 换代落权威记录只认 worker 的 session-rotated 事件，不等 rotate 命令回包：rotate 排在长压缩
+ * 后面时 Main 那头已超时放弃，worker 照样会切文件，回包没人收也不能让权威记录停在旧代。
+ * 新文件必须是 sessions 目录下的根会话 jsonl。
+ */
+export function applySessionRotated(
+  event: Extract<AgentWorkerEvent, { type: 'session-rotated' }>
+): boolean {
+  if ('parent' in event.identity) return false;
+  if (!rootSessionFile(agentSessionDir(), event.sessionFile)) return false;
+  return sourceAuthority?.rotateSessionFile(event.identity.sessionId, event.sessionFile) ?? false;
+}
+
+/** Main 侧就地换代：通知 worker 切新 sessionFile；权威记录与索引由 session-rotated 事件同步 */
 export async function rotateRootFromMain(
   sessionId: string,
   brief: string
@@ -1048,8 +1061,6 @@ export async function rotateRootFromMain(
   if (!result.ok || !result.sessionFile) {
     return { ok: false, error: result.error ?? 'rotate-session failed' };
   }
-  sourceAuthority?.rotateSessionFile(sessionId, result.sessionFile);
-  agentSessionIndex.updateSessionFile(identity, result.sessionFile);
   return { ok: true, sessionFile: result.sessionFile };
 }
 
@@ -2554,6 +2565,7 @@ export function registerAgentHandlers(): void {
         ).catch(() => {});
       }
     }
+    if (workerEvent.type === 'session-rotated') applySessionRotated(workerEvent);
     if (workerEvent.type === 'parent-ready') {
       coldResumeReady(workerEvent.identity.sessionId);
       // 重启 / worker 退出打断、父会话还不知情的子代理 Run：父会话回来后补一次通知

@@ -407,14 +407,6 @@ export class AgentSessionIndex {
       : undefined;
   }
 
-  /** 换代成功后同步更新运行时会话文件指针与消息下标水位 */
-  updateSessionFile(identity: SessionIdentity, sessionFile: string): void {
-    const current = this.sessions.get(identity.sessionId);
-    if (!current || !isSameGeneration(current.identity, identity)) return;
-    current.sessionFile = sessionFile;
-    current.lastMessageIndex = undefined;
-  }
-
   /** 最近一次 session-meta 的运行时读数；会话释放、换 generation 或从没观察到 session-meta 时为 undefined */
   sessionMeta(
     sessionId: string
