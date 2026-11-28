@@ -1335,6 +1335,11 @@ function agentSessionDir(): string {
   return path.join(app.getPath('userData'), 'agent', 'sessions');
 }
 
+/** Main 内部推导根会话 jsonl 目录，供秘书 history_search 等跨代校验使用 */
+export function getAgentSessionDir(): string {
+  return agentSessionDir();
+}
+
 /** 根会话 pi jsonl：直接位于 sessions 目录下的 .jsonl，且不是 child 的 enso- safe journal */
 function rootSessionFile(sessionDir: string, file: string): string | null {
   const resolved = resolveParentHistoryFile(sessionDir, file);

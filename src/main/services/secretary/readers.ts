@@ -35,6 +35,12 @@ import {
 import type { SessionHistoryStats } from '../sessionHistoryStats';
 import { currentBranch, repoIsClean } from '../worktree/service';
 import { autoArchived } from './autoArchive';
+import {
+  HISTORY_SEARCH_LIMIT_DEFAULT,
+  HISTORY_SEARCH_LIMIT_MAX,
+  type HistorySearchResult,
+  searchSecretaryHistory,
+} from './historySearch';
 import { leftoverReason, taskIsPersistent } from './leftover';
 import { projectAliasesFromSettings, secretaryProjectNames } from './projectLabel';
 import { readRepoDiff } from './repoDiff';
@@ -125,6 +131,12 @@ export interface SecretaryReadPorts {
   claims?(): MaybePromise<readonly SecretaryClaimView[]>;
   /** 需求线程；缺省表示没有 */
   threads?(): MaybePromise<readonly SecretaryDemandThreadView[]>;
+  /** 在当前秘书家会话的所有代（含旧代与当前代）中按关键词检索正文 */
+  searchOwnHistory?(
+    conversationId: string,
+    query: string,
+    limit: number
+  ): MaybePromise<HistorySearchResult | null>;
 }
 
 export interface SecretaryReadHandlers {
@@ -136,6 +148,7 @@ export interface SecretaryReadHandlers {
   claims_list: SecretaryOpHandler;
   threads_list: SecretaryOpHandler;
   session_read: SecretaryOpHandler;
+  history_search: SecretaryOpHandler;
   session_tasks: SecretaryOpHandler;
   session_activity: SecretaryOpHandler;
   session_stats: SecretaryOpHandler;
@@ -726,6 +739,21 @@ export function createSecretaryReadHandlers(ports: SecretaryReadPorts): Secretar
       };
     },
 
+    async history_search(params, ctx) {
+      const query = stringParam(params, 'query');
+      if (!query) return invalidArguments;
+      const conversationId = ctx.secretaryConversationId;
+      if (!conversationId || !ports.searchOwnHistory) return notFound;
+      const limit = countParam(
+        params.limit,
+        HISTORY_SEARCH_LIMIT_DEFAULT,
+        HISTORY_SEARCH_LIMIT_MAX
+      );
+      const result = await ports.searchOwnHistory(conversationId, query, limit);
+      if (!result) return notFound;
+      return { ok: true, result };
+    },
+
     async session_stats(params) {
       const conversationId = stringParam(params, 'conversationId');
       if (!conversationId) return invalidArguments;
@@ -1013,6 +1041,18 @@ export function readPortsFor(
     async threads() {
       const rows = await (await import('../../ipc/settings')).readPersistedConversations();
       return secretaryDemandThreadViews(rows);
+    },
+    async searchOwnHistory(conversationId, query, limit) {
+      const agentIpc = await import('../../ipc/agent');
+      const conv = agentIpc.getSourceAuthorityRegistry()?.conversation(conversationId);
+      if (!conv) return null;
+      return searchSecretaryHistory({
+        sessionDir: agentIpc.getAgentSessionDir(),
+        previousSessionFiles: conv.previousSessionFiles ?? [],
+        currentSessionFile: conv.sessionFile,
+        query,
+        limit,
+      });
     },
   };
 }

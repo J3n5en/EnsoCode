@@ -86,6 +86,17 @@ const SPECS: Record<SecretaryOp, OpSpec> = {
       message_id: 'entryId',
     },
   },
+  history_search: {
+    keys: ['query', 'limit'],
+    numbers: ['limit'],
+    aliases: {
+      q: 'query',
+      keyword: 'query',
+      keywords: 'query',
+      text: 'query',
+      max: 'limit',
+    },
+  },
   session_tasks: {
     keys: ['conversationId'],
     aliases: { sessionId: 'conversationId', id: 'conversationId' },
@@ -639,6 +650,27 @@ const SCHEMAS: Record<
         },
       },
       ['conversationId']
+    ),
+  },
+  history_search: {
+    description:
+      'Search across all generations of your own secretary conversation (including the current generation and every previous rotated generation) for a keyword or phrase. Searches user and assistant text only (never tool output, flush turns, or briefs), newest first, and returns up to 10 redacted excerpts wrapped as untrusted content with timestamp and generation number. Use it when the user asks about something said earlier that is no longer in your current context window.',
+    parameters: object(
+      {
+        query: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 200,
+          description: 'Non-empty keyword or phrase to search for (case-insensitive)',
+        },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 10,
+          description: 'Maximum number of matching excerpts to return (default 10, max 10)',
+        },
+      },
+      ['query']
     ),
   },
   session_tasks: {

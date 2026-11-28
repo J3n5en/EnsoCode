@@ -4562,6 +4562,7 @@ export const zhTranslations: Record<string, string> = {
   '{{count}} files total, only the first ones are listed': '共 {{count}} 个文件，只列出前一部分',
   '+{{added}} −{{deleted}}': '+{{added}} −{{deleted}}',
   'Search memory {{query}} · {{count}}': '搜索记忆 {{query}} · {{count}} 条',
+  'Search history {{query}} · {{count}}': '检索历史 {{query}} · {{count}} 条',
   'Delete memory {{title}}': '删除记忆 {{title}}',
   'Save memory {{title}}': '记住 {{title}}',
   'Memory not written': '没有写入记忆',
