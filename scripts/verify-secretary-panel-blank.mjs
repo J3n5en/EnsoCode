@@ -533,7 +533,12 @@ function blankErrors(m) {
   }
   if (m.tabs.length !== 1) errors.push(`标签应只有秘书一个，实际 ${JSON.stringify(m.tabs)}`);
   const shown = m.containers.some(
-    (c) => c.visibleChildren > 0 && c.textLength > 0 && c.secretary && c.secretary.w > 0 && c.secretary.h > 0
+    (c) =>
+      c.visibleChildren > 0 &&
+      c.textLength > 0 &&
+      c.secretary &&
+      c.secretary.w > 0 &&
+      c.secretary.h > 0
   );
   if (!shown) {
     errors.push(`秘书面板内容不可见 .dv-content-container=${JSON.stringify(m.containers)}`);
@@ -579,7 +584,9 @@ async function main() {
     if (size.v !== 'visible') throw new Error(`visibility=${size.v}，焦点模拟没生效`);
     await freezeMotion(cdp);
     const scene = await bootSecretaryConversation(cdp);
-    log(`秘书会话 ${scene.id} via=${scene.createdVia} project=${scene.projectId} pluginIds=${JSON.stringify(scene.pluginIds)}`);
+    log(
+      `秘书会话 ${scene.id} via=${scene.createdVia} project=${scene.projectId} pluginIds=${JSON.stringify(scene.pluginIds)}`
+    );
 
     // 基线：秘书面板已激活且内容可见，否则场景本身不成立
     const baseline = await waitFor(
@@ -592,7 +599,9 @@ async function main() {
       log(`基线 ${JSON.stringify(await cdp.eval(measureExpr()).catch(String))}`);
       throw error;
     });
-    log(`基线 tabs=${JSON.stringify(baseline.tabs)} containers=${JSON.stringify(baseline.containers)}`);
+    log(
+      `基线 tabs=${JSON.stringify(baseline.tabs)} containers=${JSON.stringify(baseline.containers)}`
+    );
 
     // 真实恢复链路：布局里秘书面板激活、同组排在它后面一个 renderer:'always' 的插件面板
     const restored = await cdp.eval(`(() => {
@@ -635,7 +644,9 @@ async function main() {
     })()`);
     if (!restored.ok) throw new Error(restored.error);
     await sleep(300);
-    log(`fromJSON views=${JSON.stringify(restored.views)} → ${JSON.stringify(await cdp.eval(measureExpr()))}`);
+    log(
+      `fromJSON views=${JSON.stringify(restored.views)} → ${JSON.stringify(await cdp.eval(measureExpr()))}`
+    );
 
     // 真实清理链路：globalTabs 换个新引用，让 SidePanel 的 secretaryPluginPanelsToClose effect 重跑；
     // enso.ghost 不在档案 pluginIds 里，它会把插件标签关掉。关不掉才退回直接 close
@@ -651,7 +662,9 @@ async function main() {
     ).catch(() => null);
     if (!gone) {
       closedBy = 'api.close';
-      await cdp.eval(`(() => { window.__dockviewApi.getPanel(${JSON.stringify(GHOST)})?.api.close(); return true; })()`);
+      await cdp.eval(
+        `(() => { window.__dockviewApi.getPanel(${JSON.stringify(GHOST)})?.api.close(); return true; })()`
+      );
     }
     await sleep(600);
     const final = await cdp.eval(measureExpr());
