@@ -111,6 +111,7 @@ import {
   resumesAfterQuit,
   retrySession,
   rewindSession,
+  rotateSession,
   sendAgentCommand,
   sendBrowserResultToSession,
   sendComputerResultToSession,
@@ -221,7 +222,10 @@ import type { RestartManifestEntry } from '../services/restartManifest';
 import { ContactStore, hasContactRoutes } from '../services/secretary/contact/store';
 import { secretaryToolDescriptors, secretaryToolsDir } from '../services/secretary/customTools';
 import { forgetDispatchSession, notifySecretaryChanged } from '../services/secretary/dispatch';
-import { secretaryEnabled } from '../services/secretary/enabled';
+import {
+  secretaryContextGenerationsEnabled,
+  secretaryEnabled,
+} from '../services/secretary/enabled';
 import { unfollowTargetEverywhere } from '../services/secretary/following';
 import { isSecretaryConversation, isSecretaryProject } from '../services/secretary/identity';
 import {
@@ -941,6 +945,7 @@ function secretarySystemPrompt(
     uiLanguage: normalizeLocale(typeof language === 'string' ? language : undefined),
     contactBound: contactBoundFor(ctx),
     ...(colleagues.length > 0 ? { colleagues } : {}),
+    ...(secretaryContextGenerationsEnabled() ? { contextGenerations: true } : {}),
   });
 }
 
@@ -1023,11 +1028,29 @@ export function promptRootFromMain(
   deliveryId: string,
   images?: AttachedImage[],
   /** 只有经过 owner 身份核验的入口（秘书联系方式里绑定的本人）才传 */
-  ownerInput?: true
+  ownerInput?: true,
+  /** 忙即拒：用于 <secretary-flush>，不排队 */
+  rejectWhenBusy?: true
 ): AgentActionResult {
   const identity = exactIdentity(sessionId);
   if (!identity) return { ok: false, error: STALE_SESSION_ERROR };
-  return promptSession(identity, text, images, deliveryId, undefined, ownerInput);
+  return promptSession(identity, text, images, deliveryId, undefined, ownerInput, rejectWhenBusy);
+}
+
+/** Main 侧就地换代：通知 worker 切新 sessionFile，成功后立即同步 registry 与 agentSessionIndex */
+export async function rotateRootFromMain(
+  sessionId: string,
+  brief: string
+): Promise<{ ok: boolean; sessionFile?: string; error?: string }> {
+  const identity = exactIdentity(sessionId);
+  if (!identity) return { ok: false, error: STALE_SESSION_ERROR };
+  const result = await rotateSession(identity, brief);
+  if (!result.ok || !result.sessionFile) {
+    return { ok: false, error: result.error ?? 'rotate-session failed' };
+  }
+  sourceAuthority?.rotateSessionFile(sessionId, result.sessionFile);
+  agentSessionIndex.updateSessionFile(identity, result.sessionFile);
+  return { ok: true, sessionFile: result.sessionFile };
 }
 
 /** Main 侧插话：与用户自己插话同一条 steer 通道，pi 在当前工具调用结束后读到它 */
@@ -3039,6 +3062,7 @@ export function registerAgentHandlers(): void {
       broadcastAgentEvent(rendererEvent);
       return;
     }
+    if (workerEvent.type === 'rotate-session-result') return;
     broadcastAgentEvent(workerEvent);
   });
 

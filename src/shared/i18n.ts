@@ -2461,6 +2461,9 @@ export const zhTranslations: Record<string, string> = {
   'Context compacted': '上下文已压缩',
   'Started a new context': '已开启新上下文',
   'Started a new context · {{time}}': '已开启新上下文 · {{time}}',
+  'Context generations': '上下文分代',
+  'Start a fresh context file with a brief when the secretary conversation grows large, keeping a continuous timeline across generations. Turn off to fall back to standard compaction; existing history remains readable.':
+    '当秘书会话上下文较长时，自动整理记忆并带着状态简报开启新一代上下文文件，桌面与手机保持连续时间线。关闭后退回原生压缩，已分代的历史仍可完整翻阅。',
   '{{kind}} · {{before}} → {{after}} · freed {{percent}}%':
     '{{kind}} · {{before}} → {{after}} · 释放 {{percent}}%',
   'Context compacted ({{tokens}} tokens before)': '上下文已压缩（压缩前 {{tokens}} tokens）',

@@ -577,7 +577,7 @@ export function applyAgentEvent(
                   {
                     ...message,
                     deliveryRejected: true,
-                    ...(event.reason ? { rejectedReason: event.reason } : {}),
+                    ...(event.reason === 'turn-stuck' ? { rejectedReason: event.reason } : {}),
                   },
                 ]
             : [message]
