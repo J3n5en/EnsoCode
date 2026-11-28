@@ -206,6 +206,25 @@ describe('releaseSwipe 松手结论', () => {
     expect(releaseSwipe(flickClose, 45)).toMatchObject({ panel: 'left', open: false });
   });
 
+  it('touchmove 稀疏（主线程忙）时甩动仍按速度判定', () => {
+    // 采样间隔约 50ms、末次移动到松手又隔 48ms：按松手时刻截窗只剩一个采样
+    const sparse = drag(closed, 4, [
+      [46, 34],
+      [77, 49],
+      [130, 64],
+    ]);
+    expect(progressOf(sparse)).toBeLessThan(0.5);
+    expect(releaseSwipe(sparse, 178)).toMatchObject({ panel: 'left', open: true });
+  });
+
+  it('手指停住超过速度窗口再松手视为静止', () => {
+    const rested = drag(closed, 4, [
+      [0, 34],
+      [30, 64],
+    ]);
+    expect(releaseSwipe(rested, 200)).toEqual({ panel: 'left', open: false, velocity: 0 });
+  });
+
   it('未认领（轻点、竖滑）松手不动面板', () => {
     expect(releaseSwipe(beginSwipe(closed, 5, 100), 10)).toBeNull();
     expect(releaseSwipe(drag(closed, 5, [[0, 6, 140]]), 10)).toBeNull();

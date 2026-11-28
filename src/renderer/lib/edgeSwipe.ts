@@ -88,12 +88,17 @@ export function swipeProgress(intent: SwipeIntent, dx: number, size: number): nu
   return clamp01(start + (openDirection(intent.panel) * dx) / size);
 }
 
-/** 最近窗口内的横向速度（px/ms）；窗口内不足两个采样视为静止 */
+/**
+ * 松手前最后一段移动的横向速度（px/ms）。窗口以最后一个采样为终点而不是以松手时刻：
+ * 主线程忙时 touchmove 会被合并、间隔拉长，按松手时刻截窗会只剩一个采样，甩动被误判成静止。
+ * 手指停住超过一个窗口再松手才算静止。
+ */
 export function swipeVelocity(samples: readonly SwipeSample[], now: number): number {
-  const recent = samples.filter((s) => s.t >= now - EDGE_SWIPE_VELOCITY_WINDOW_MS);
+  const last = samples[samples.length - 1];
+  if (!last || now - last.t > EDGE_SWIPE_VELOCITY_WINDOW_MS) return 0;
+  const recent = samples.filter((s) => s.t >= last.t - EDGE_SWIPE_VELOCITY_WINDOW_MS);
   if (recent.length < 2) return 0;
   const first = recent[0];
-  const last = recent[recent.length - 1];
   const dt = last.t - first.t;
   return dt > 0 ? (last.x - first.x) / dt : 0;
 }
