@@ -275,8 +275,9 @@ export const zhTranslations: Record<string, string> = {
   'Application update settings': '应用更新设置',
   'Current version': '当前版本',
   'Check for updates': '检查更新',
-  'Updates for the host computer are checked and installed in EnsoCode on that computer.':
-    '宿主电脑的更新请在宿主电脑上的 EnsoCode 里检查和安装',
+  'Restart EnsoCode on the host computer to update?': '重启宿主电脑上的 EnsoCode 来更新？',
+  'EnsoCode on the host computer will restart. Running sessions may be interrupted, and the connection will drop briefly.':
+    '宿主电脑上的 EnsoCode 会重启，正在运行的会话可能被打断，连接会短暂断开。',
   'Checking for updates…': '正在检查更新…',
   'Checking…': '检查中…',
   'New version {{version}} found': '发现新版本 {{version}}',

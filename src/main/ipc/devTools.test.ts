@@ -94,7 +94,7 @@ describe('WINDOW_OPEN_DEV_TOOLS', () => {
   });
 
   it('只在本机可用：远程浏览器与远程节点界面都调不到', () => {
-    expect(isRemoteChannelAllowed(IPC_CHANNELS.WINDOW_OPEN_DEV_TOOLS, true, true)).toBe(false);
+    expect(isRemoteChannelAllowed(IPC_CHANNELS.WINDOW_OPEN_DEV_TOOLS, true)).toBe(false);
     expect(parseLocalCall(IPC_CHANNELS.WINDOW_OPEN_DEV_TOOLS, '[]')).toBeNull();
   });
 });

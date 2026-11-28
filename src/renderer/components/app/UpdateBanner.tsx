@@ -1,15 +1,14 @@
-import type { UpdateStatus } from '@shared/types/updater';
+import type { UpdaterState, UpdateStatus } from '@shared/types/updater';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Download, RotateCw, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { heightVariants, heightVariantsReduced, usePrefersReducedMotion } from '@/lib/motion';
-import { isRemoteClient } from '@/lib/remoteClient';
 import { BannerBar } from './BannerBar';
 import { ManualInstallActions } from './ManualInstallActions';
 import { ReleaseNotesDialog } from './ReleaseNotesDialog';
 import { useRestartOverlayStore } from './restartOverlayStore';
-import { restartToUpdate } from './restartToUpdate';
+import { useRestartToUpdate } from './useRestartToUpdate';
 
 /** 主窗口顶部更新横幅:发现新版(桌面)可看日志再下载,下载完成后提示重启(可关闭) */
 export function UpdateBanner() {
@@ -17,8 +16,9 @@ export function UpdateBanner() {
   const reduceMotion = usePrefersReducedMotion();
   const [status, setStatus] = useState<UpdateStatus | null>(null);
   const [dismissed, setDismissed] = useState(false);
-  const [desktop, setDesktop] = useState(false);
+  const [host, setHost] = useState<UpdaterState['host'] | null>(null);
   const [notesOpen, setNotesOpen] = useState(false);
+  const restart = useRestartToUpdate(host);
   // 已经在等命令结束后安装：同一位置的等待条接替横幅，不叠两条
   const installPending = useRestartOverlayStore(
     (view) => view.state?.phase === 'waiting' && view.state.exit === 'update'
@@ -33,10 +33,10 @@ export function UpdateBanner() {
       // 服务端 manual 模式不能下载,发现新版只交给设置页
       window.electronAPI.updater
         .getState()
-        .then((state) => alive && setDesktop(state.host === 'desktop'))
+        .then((state) => alive && setHost(state.host))
         .catch(() => {});
     };
-    if (!isRemoteClient()) syncHostKind();
+    syncHostKind();
     const off = window.electronAPI.updater.onStatus((next) => {
       setStatus(next);
       if (next.status !== 'checking' && next.status !== 'not-available') {
@@ -53,9 +53,15 @@ export function UpdateBanner() {
   if (!status) return null;
   // 横幅隐藏（下载失败 / 检查中 / 已关闭）时对话框照常挂着：开着的不会被卸载，关着的也不会在之后自己弹出
   const notes = (
-    <ReleaseNotesDialog key="notes" open={notesOpen} onOpenChange={setNotesOpen} status={status} />
+    <ReleaseNotesDialog
+      key="notes"
+      open={notesOpen}
+      onOpenChange={setNotesOpen}
+      status={status}
+      host={host}
+    />
   );
-  const isAvailable = status.status === 'available' && desktop;
+  const isAvailable = status.status === 'available' && host === 'desktop';
   const visible =
     !dismissed &&
     !installPending &&
@@ -125,7 +131,7 @@ export function UpdateBanner() {
               {isDownloaded && (
                 <button
                   type="button"
-                  onClick={() => void restartToUpdate(t)}
+                  onClick={restart.request}
                   className="shrink-0 rounded-md bg-primary px-2.5 py-1 text-primary-foreground transition-colors hover:bg-primary/90"
                 >
                   {t('Restart to update')}
@@ -144,6 +150,7 @@ export function UpdateBanner() {
         )}
       </AnimatePresence>
       {notes}
+      {restart.confirm}
     </>
   );
 }

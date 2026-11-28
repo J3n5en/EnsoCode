@@ -16,7 +16,7 @@ import electronUpdater from 'electron-updater';
 import { waitWithExitDialog } from '../../ipc/appRestart';
 import { needsQuitCheckpoint } from '../../ipc/sessionIndex';
 import { flushSettings, readLocale, writeTrayReenterAfterUpdate } from '../../ipc/settings';
-import { sendToWindow } from '../../windows/createAppWindow';
+import { sendToAllWindows } from '../../windows/createAppWindow';
 import { cancelAgentQuitCheckpoint, prepareAgentWorkerForQuit } from '../agentHost';
 import { quitWatchdog } from '../appQuitWatchdog';
 import { markExitForUpdate } from '../exitInterruptHost';
@@ -67,6 +67,7 @@ class AutoUpdaterService {
   private manualInstallOnly = false;
   private localBuildReady: Promise<void> | null = null;
   private availableInfo: electronUpdater.UpdateInfo | undefined;
+  private lastStatus: UpdateStatus | null = null;
 
   init(
     window: BrowserWindow,
@@ -236,9 +237,13 @@ class AutoUpdaterService {
   private sendStatus(status: UpdateStatus): void {
     // 下载完成后不再发别的状态,避免更新提示被后续检查冲掉
     if (this.updateDownloaded && status.status !== 'downloaded') return;
-    for (const win of BrowserWindow.getAllWindows()) {
-      sendToWindow(win, IPC_CHANNELS.UPDATER_STATUS, status);
-    }
+    this.lastStatus = status;
+    // 远端界面也要收到：它们能替宿主检查、下载、重启安装
+    sendToAllWindows(IPC_CHANNELS.UPDATER_STATUS, status);
+  }
+
+  currentStatus(): UpdateStatus | null {
+    return this.lastStatus;
   }
 
   async checkForUpdates(): Promise<UpdateCheckResult> {

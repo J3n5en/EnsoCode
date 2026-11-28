@@ -17,7 +17,7 @@ import { AnimatePresence, MotionGlobalConfig, motion, useReducedMotion } from 'f
 import * as React from 'react';
 import { ManualInstallActions } from '@/components/app/ManualInstallActions';
 import { ReleaseNotesDialog } from '@/components/app/ReleaseNotesDialog';
-import { restartToUpdate } from '@/components/app/restartToUpdate';
+import { useRestartToUpdate } from '@/components/app/useRestartToUpdate';
 import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
@@ -499,8 +499,7 @@ function UpdateSection() {
     };
   }, []);
   const server = host?.host === 'server' ? host : null;
-  // updater:* 只开放给无界面服务端（remoteRenderer/channels.ts），远程连桌面宿主时这里的更新操作都会被拒
-  const hostOnly = isRemoteClient() && !server;
+  const restart = useRestartToUpdate(host?.host);
   const canDownload = host?.host === 'desktop' || (server !== null && server.mode !== 'manual');
   const hasNotes =
     (status?.status === 'available' || status?.status === 'downloaded') && !!status.info;
@@ -599,7 +598,7 @@ function UpdateSection() {
     >
       <SettingsSelect
         value={autoRestartForUpdate}
-        disabled={hostOnly || !autoUpdate}
+        disabled={!autoUpdate}
         onValueChange={(value) => {
           if (!isAutoRestartMode(value)) return;
           setAutoRestartForUpdate(value);
@@ -630,11 +629,7 @@ function UpdateSection() {
           </>
         }
         description={
-          hostOnly ? (
-            t(
-              'Updates for the host computer are checked and installed in EnsoCode on that computer.'
-            )
-          ) : text ? (
+          text ? (
             <span className={cn('block', !status?.manualInstall && 'truncate')}>{text}</span>
           ) : undefined
         }
@@ -644,14 +639,14 @@ function UpdateSection() {
             {t('Release notes')}
           </SettingsButton>
         )}
-        {hostOnly ? null : status?.manualInstall ? (
+        {status?.manualInstall ? (
           <ManualInstallActions manualInstall={status.manualInstall} />
         ) : applying ? (
           <SettingsButton variant="default" disabled>
             {t('Updating…')}
           </SettingsButton>
         ) : status?.status === 'downloaded' ? (
-          <SettingsButton variant="default" onClick={() => void restartToUpdate(t)}>
+          <SettingsButton variant="default" onClick={restart.request}>
             {t('Restart to update')}
           </SettingsButton>
         ) : canDownload && status?.status === 'available' ? (
@@ -672,7 +667,9 @@ function UpdateSection() {
           onOpenChange={setNotesOpen}
           status={status}
           canDownload={canDownload}
+          host={host?.host}
         />
+        {restart.confirm}
       </SettingsRow>
       {server?.canRestart && (
         <SettingsRow
@@ -719,7 +716,7 @@ function UpdateSection() {
       >
         <SettingsSwitch
           checked={server?.mode === 'manual' ? false : autoUpdate}
-          disabled={hostOnly || server?.mode === 'manual'}
+          disabled={server?.mode === 'manual'}
           onCheckedChange={(checked) => {
             setAutoUpdate(checked);
             void window.electronAPI.updater.setAutoUpdateEnabled(checked);
