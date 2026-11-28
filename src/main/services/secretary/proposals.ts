@@ -15,6 +15,7 @@ export const HIGH_RISK_PROFILE_FIELDS = [
   'cleanupSkipConfirm',
   'maxRunningDispatches',
   'trustedPluginIds',
+  'trustedToolNames',
 ] as const;
 
 export function proposalRemoteTier(proposal: SecretaryProposal): ProposalRemoteTier {

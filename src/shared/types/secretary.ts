@@ -27,6 +27,11 @@ export interface SecretaryProfile {
    * 这些插件的非只读工具不再逐次确认；受保护动作底线照常拦。只能在设置页改，秘书提案不能动它。
    */
   trustedPluginIds?: string[];
+  /**
+   * owner 在设置页里信任的秘书自造工具 slug 名（缺省或空 = 一个都不信任）。完全放行档下（不论本轮由谁触发），
+   * 这些非只读自造工具不再逐次确认；切出完全放行档立即回到逐次确认。只能在设置页改，秘书提案不能动它。
+   */
+  trustedToolNames?: string[];
   /** 勾选给秘书用的全局 Enso skill id；未勾选的不加载 */
   skillIds?: string[];
   /** 秘书自有 skill 里被停用的目录名：文件还在，只是不进会话 */

@@ -693,6 +693,12 @@ const electronAPI = {
       secretaryId?: string
     ): Promise<{ ok: true; name: string } | { ok: false; error: string }> =>
       ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_TOOL_DELETE, { name }, secretaryId),
+    /** 提案确认前或工具管理页隔离试跑自造工具草案（不落盘、最多 15 秒） */
+    testTool: (
+      request: { draft: SecretaryToolDraft; args?: Record<string, unknown> },
+      secretaryId?: string
+    ): Promise<{ ok: true; output: string } | { ok: false; error: string }> =>
+      ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_TOOL_TEST, request, secretaryId),
     revokeTakeover: (
       conversationId: string
     ): Promise<{ ok: true } | { ok: false; error: string }> =>

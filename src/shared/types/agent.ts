@@ -1548,6 +1548,8 @@ export type AgentCommand =
        * 这些插件的非只读工具不再逐次确认，受保护动作底线照常生效。
        */
       secretaryTrustedPluginIds?: string[];
+      /** 仅秘书会话：owner 信任的秘书自造工具名（my_<slug>）；完全放行档下（不论本轮由谁触发）免逐次确认 */
+      secretaryTrustedToolNames?: string[];
       /** 仅秘书会话：按当前环境裁剪后允许下发的内置秘书工具名子集；缺省按全量 SECRETARY_OPS */
       secretaryOps?: string[];
       /** 期望的 Plan 模式；与会话 jsonl 折叠结果不同时由 worker 追加切换条目 */
@@ -4281,6 +4283,7 @@ const agentCommandParsers = {
         'botWriteLock',
         'protectedActions',
         'secretaryTrustedPluginIds',
+        'secretaryTrustedToolNames',
         'secretaryOps',
         'planMode',
         'instanceId',
@@ -4383,6 +4386,15 @@ const agentCommandParsers = {
           value.secretaryTrustedPluginIds.length <= 500 &&
           value.secretaryTrustedPluginIds.every(
             (entry) => typeof entry === 'string' && entry.length > 0 && entry.length <= 256
+          )
+        )) ||
+      (value.secretaryTrustedToolNames !== undefined &&
+        !(
+          value.secretaryMode === true &&
+          Array.isArray(value.secretaryTrustedToolNames) &&
+          value.secretaryTrustedToolNames.length <= 500 &&
+          value.secretaryTrustedToolNames.every(
+            (entry) => typeof entry === 'string' && entry.length > 0 && entry.length <= 128
           )
         )) ||
       (value.secretaryOps !== undefined &&

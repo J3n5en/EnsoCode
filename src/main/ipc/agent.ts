@@ -916,6 +916,8 @@ function secretarySpawnOptions(
   pluginIds: string[];
   /** 勾选且被信任的插件；没勾选的插件不进会话，信任它也没有意义 */
   trustedPluginIds: string[];
+  /** owner 信任的秘书自造工具名（my_<slug>），只保留当前存在的工具 */
+  trustedToolNames: string[];
   skillIds: string[];
   /** 启用的自有 skill 目录：停用的不挂，改了要释放会话 */
   skillDirs: string[];
@@ -939,13 +941,22 @@ function secretarySpawnOptions(
     disabledSkills,
     ownSkillNames
   );
+  const tools = secretaryToolDescriptors(secretaryToolsDir(ctx));
+  const trustedToolSet = new Set(profile?.trustedToolNames ?? []);
+  const trustedToolNames = tools
+    .filter((tool) => {
+      const slug = tool.name.slice(3).replace(/_/gu, '-');
+      return trustedToolSet.has(slug) || trustedToolSet.has(tool.name);
+    })
+    .map((tool) => tool.name);
   return {
     systemPrompt: secretarySystemPrompt(ctx, store, profile),
     pluginIds,
     trustedPluginIds: (profile?.trustedPluginIds ?? []).filter((id) => pluginIds.includes(id)),
+    trustedToolNames,
     skillIds: profile?.skillIds ?? [],
     skillDirs: [...ownSkillDirs, ...builtinSkillDirs],
-    tools: secretaryToolDescriptors(secretaryToolsDir(ctx)),
+    tools,
     ops: resolveSecretaryOps({ hasColleagues, contactBound, historySearchAvailable }),
   };
 }

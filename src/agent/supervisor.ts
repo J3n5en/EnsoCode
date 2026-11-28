@@ -2215,7 +2215,8 @@ export class SessionSupervisor {
           command.dcgExemptRules,
           command.dcgExtraPacks,
           command.secretaryTrustedPluginIds,
-          command.secretaryOps
+          command.secretaryOps,
+          command.secretaryTrustedToolNames
         );
         if (command.forkFrom) this.injectForkTranscript(command.identity, command.forkFrom);
         return;
@@ -2946,7 +2947,8 @@ export class SessionSupervisor {
     dcgExemptRules: readonly string[] = [],
     dcgExtraPacks: readonly string[] = [],
     secretaryTrustedPluginIds: readonly string[] = [],
-    secretaryOps?: readonly string[]
+    secretaryOps?: readonly string[],
+    secretaryTrustedToolNames: readonly string[] = []
   ): Promise<void> {
     const sessionId = identity.sessionId;
     const sessionEditMode = resolveEditMode(requestedEditMode, hashlineEditEnabled);
@@ -3805,6 +3807,7 @@ export class SessionSupervisor {
     const ownerGate = new OwnerGate();
     // 秘书资料里信任的插件：只认 Main 本次下发的描述符，按工具名定
     const trustedPluginIds = new Set(secretaryMode ? secretaryTrustedPluginIds : []);
+    const trustedCustomTools = new Set(secretaryMode ? secretaryTrustedToolNames : []);
     const trustedPluginTools = new Set(
       pluginToolDescriptors
         .filter((descriptor) => trustedPluginIds.has(descriptor.pluginId))
@@ -3819,10 +3822,16 @@ export class SessionSupervisor {
           )
         : []),
       ...(secretary ? [createSilenceTurnTool()] : []),
-      // 秘书自造工具：名字与参数结构由 Main 下发，非只读的每次都要人确认
+      // 秘书自造工具：名字与参数结构由 Main 下发，非只读的每次都要人确认；
+      // 除非 owner 在设置页显式信任了该工具（full 档下改走常规审批，切出 full 档立即回到逐次确认）
       ...(secretary
         ? createSecretaryCustomTools(secretary, secretaryToolDescriptors).map((tool) =>
-            withMandatoryApproval(gate, 'mcp', tool)
+            withMandatoryApproval(
+              gate,
+              'mcp',
+              tool,
+              secretaryMode && trustedCustomTools.has(tool.name)
+            )
           )
         : []),
       // 秘书没有 read：SKILL.md 只能按本次加载的 skill 表读

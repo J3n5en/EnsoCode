@@ -1671,6 +1671,8 @@ export function spawnSession(
       pluginIds?: readonly string[];
       /** 秘书资料里信任的插件 id：完全放行档下其工具不再逐次确认 */
       trustedPluginIds?: readonly string[];
+      /** 秘书资料里信任的自造工具名（my_<slug>）：完全放行档且本轮由 owner 亲手触发时不再逐次确认 */
+      trustedToolNames?: readonly string[];
       /** 勾选给秘书的全局 skill id */
       skillIds?: readonly string[];
       /** 秘书自有 skill 的目录（已按启用状态筛过），总是挂上 */
@@ -1927,6 +1929,9 @@ export function spawnSession(
     ...(secretary ? { secretaryMode: true } : {}),
     ...(secretary?.trustedPluginIds?.length
       ? { secretaryTrustedPluginIds: [...secretary.trustedPluginIds] }
+      : {}),
+    ...(secretary?.trustedToolNames?.length
+      ? { secretaryTrustedToolNames: [...secretary.trustedToolNames] }
       : {}),
     ...(secretary?.ops ? { secretaryOps: [...secretary.ops] } : {}),
     ...(options?.bot?.groupTasks ? { botGroupTasks: true } : {}),

@@ -218,6 +218,8 @@ export function parseProfile(value: unknown): SecretaryProfile | null {
   // 信任名单缺省不落盘：没有这个字段的旧档案一个都不信任
   const trustedPluginIds = texts(value.trustedPluginIds);
   if (trustedPluginIds.length > 0) profile.trustedPluginIds = trustedPluginIds;
+  const trustedToolNames = texts(value.trustedToolNames);
+  if (trustedToolNames.length > 0) profile.trustedToolNames = trustedToolNames;
   const addressAs = text(value.addressAs);
   if (addressAs) profile.addressAs = addressAs;
   if (typeof value.dailyBriefAt === 'string' && CLOCK_RE.test(value.dailyBriefAt))
@@ -291,6 +293,12 @@ export function parseProfileDraft(value: unknown): ProfileDraftResult {
       return { ok: false, error: 'invalid trustedPluginIds' };
     }
     draft.trustedPluginIds = texts(value.trustedPluginIds);
+  }
+  if (value.trustedToolNames !== undefined) {
+    if (!validIdList(value.trustedToolNames)) {
+      return { ok: false, error: 'invalid trustedToolNames' };
+    }
+    draft.trustedToolNames = texts(value.trustedToolNames);
   }
   if (value.skillIds !== undefined) {
     if (!validIdList(value.skillIds)) return { ok: false, error: 'invalid skillIds' };

@@ -36,7 +36,7 @@ import {
   findBuiltinSecretarySkill,
 } from '../services/secretary/builtinSkills';
 import { managerOfSync } from '../services/secretary/crossSecretary';
-import { secretaryToolFor } from '../services/secretary/customTools';
+import { secretaryToolFor, testSecretaryTool } from '../services/secretary/customTools';
 import { buildDaily, dailyPortsFor, parseDailyRequest } from '../services/secretary/daily';
 import { appendDailyRecord, readDailyRecords } from '../services/secretary/dailyLog';
 import { mainSessionDefaultsFor } from '../services/secretary/defaults';
@@ -1409,6 +1409,34 @@ export function registerSecretaryHandlers(): void {
       const ctx = resolveSecretaryRequest(secretaryId);
       if (!ctx) return NO_SECRETARY;
       return secretaryToolFor(ctx).remove(request, null);
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.SECRETARY_TOOL_TEST,
+    async (event, request: unknown, secretaryId: unknown) => {
+      if (!isProfileEditor(event.sender.id)) return { ok: false, error: 'invalid sender' };
+      if (!secretaryEnabled()) return { ok: false, error: 'disabled' };
+      const ctx = resolveSecretaryRequest(secretaryId);
+      if (!ctx) return NO_SECRETARY;
+      if (!request || typeof request !== 'object' || Array.isArray(request)) {
+        return { ok: false, error: 'invalid request' };
+      }
+      const { draft, args } = request as { draft?: unknown; args?: unknown };
+      const outcome = await testSecretaryTool(draft, args);
+      const name =
+        draft && typeof draft === 'object' && typeof (draft as { name?: unknown }).name === 'string'
+          ? (draft as { name: string }).name
+          : undefined;
+      appendAudit(ctx.dir, {
+        at: Date.now(),
+        secretaryConversationId: null,
+        op: 'tool_test',
+        ...(name ? { targetId: name } : {}),
+        ok: outcome.ok,
+        ...(outcome.ok ? {} : { detail: outcome.error.slice(0, 300) }),
+      });
+      return outcome;
     }
   );
 
