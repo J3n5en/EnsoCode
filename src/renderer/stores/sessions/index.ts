@@ -93,6 +93,7 @@ import { startQueuedSession } from '@/lib/queuedSessionApi';
 import { isLeaderRenderer } from '@/lib/rendererRole';
 import {
   noteSourceAuthorityProjection,
+  peekSourceAuthority,
   readSharedSourceAuthority,
 } from '@/lib/sourceAuthorityCache';
 import { readMaterializedProviders } from '@/stores/modelDirectory/useProviders';
@@ -1986,6 +1987,10 @@ export const useSessionsStore = create<SessionsState>()(
           return;
         }
 
+        // 换代：本地挪进旧代的只是已加载的那一截（可能缺开头、游标还是旧的），set 落地后按权威记录重取
+        if (event.type === 'session-rotated') {
+          queueMicrotask(() => void ensurePriorGenerations(id, true));
+        }
         set((state) => {
           const conversation = state.conversations[id];
           if (!conversation) return state;
@@ -4808,7 +4813,52 @@ window.electronAPI.sourceAuthority.onChanged((projection) => {
   const conversations = useSessionsStore.getState().conversations;
   const next = remapConversationProjectIds(conversations, projection.conversations);
   if (next !== conversations) useSessionsStore.setState({ conversations: next });
+  const viewed = viewedFromState(useSessionsStore.getState());
+  if (viewed) void ensurePriorGenerations(viewed);
 });
+
+const priorGenerationsInFlight = new Set<string>();
+const priorGenerationsForceAgain = new Set<string>();
+
+/**
+ * 有旧代的根会话补齐跨代游标。正文若先由 worker 快照填上（或冷驱逐后热回来），尾窗补水不会跑，
+ * priorGenerations 就一直缺、翻不到旧代。只看权威记录里有旧代的会话，普通会话不发 IPC。
+ * force：换代后按权威记录整份重取（本地挪进旧代的只是已加载的那一截）。
+ */
+async function ensurePriorGenerations(conversationId: string, force = false): Promise<void> {
+  const conversation = useSessionsStore.getState().conversations[conversationId];
+  if (!conversation || conversation.parentId) return;
+  if (!force && conversation.priorGenerations) return;
+  const authority = peekSourceAuthority()?.conversations.find(
+    (candidate) => candidate.conversationId === conversationId
+  );
+  if (!force && !authority?.previousSessionFiles?.length) return;
+  const read = window.electronAPI.agent.readParentHistoryTail;
+  if (!read) return;
+  if (priorGenerationsInFlight.has(conversationId)) {
+    // 在途的可能是换代前发出的普通补齐：换代的强制重取排到它之后
+    if (force) priorGenerationsForceAgain.add(conversationId);
+    return;
+  }
+  priorGenerationsInFlight.add(conversationId);
+  try {
+    const result = await read(conversationId);
+    const priorGenerations = result.ok ? result.priorGenerations : undefined;
+    if (!priorGenerations) return;
+    useSessionsStore.setState((state) => {
+      const current = state.conversations[conversationId];
+      if (!current || current.parentId || (!force && current.priorGenerations)) return state;
+      return patch(state, conversationId, { priorGenerations });
+    });
+  } catch {
+    // 读不到旧代保持现状，下次切进来再试
+  } finally {
+    priorGenerationsInFlight.delete(conversationId);
+    if (priorGenerationsForceAgain.delete(conversationId)) {
+      void ensurePriorGenerations(conversationId, true);
+    }
+  }
+}
 
 // 标题总结开关关闭：在飞与失败残留一起清掉，否则转圈/红叹号会在关闭后继续挂在侧栏
 useSettingsStore.subscribe((state, previous) => {
@@ -5030,6 +5080,7 @@ useSessionsStore.subscribe((state) => {
     // 历史补水不受 failed 门控：红字与历史同屏，而不是只剩红字
     if (conversation.parentId) loadViewedChildHistory(viewed);
     else if (needsHistoryHydration(conversation)) void hydrateParentHistoryTail(viewed);
+    else void ensurePriorGenerations(viewed);
     // worker 若还持有，快照比尾窗完整（审批 / 进行中轮次）；回空则由 sessionId 路由收回 started
     if (needsWorkerSnapshot(conversation)) void window.electronAPI.agent.requestSnapshot(viewed);
   }
@@ -5054,6 +5105,7 @@ export function peekConversation(
   if (conversation && viewedFromState(state) !== conversationId) {
     if (conversation.parentId) loadViewedChildHistory(conversationId);
     else if (needsHistoryHydration(conversation)) void hydrateParentHistoryTail(conversationId);
+    else void ensurePriorGenerations(conversationId);
     if (!options?.readOnly && needsWorkerSnapshot(conversation))
       void window.electronAPI.agent.requestSnapshot(conversationId);
   }
