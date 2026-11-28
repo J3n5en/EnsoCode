@@ -56,6 +56,21 @@ vi.mock('@/components/ui/dialog', async () => {
     DialogTitle: Wrap,
   };
 });
+vi.mock('@/components/ui/alert-dialog', async () => {
+  const { createElement: h } = await import('react');
+  const Wrap = ({ children }: { children?: ReactNode }) => h('div', null, children);
+  return {
+    AlertDialog: ({ open, children }: { open: boolean; children?: ReactNode }) =>
+      open ? h('div', { role: 'alertdialog' }, children) : null,
+    AlertDialogClose: ({ children }: { children?: ReactNode }) =>
+      h('button', { type: 'button' }, children),
+    AlertDialogDescription: Wrap,
+    AlertDialogFooter: Wrap,
+    AlertDialogHeader: Wrap,
+    AlertDialogPopup: Wrap,
+    AlertDialogTitle: Wrap,
+  };
+});
 
 let root: Root;
 let container: HTMLElement;
@@ -83,7 +98,10 @@ function Host({ initial }: { initial: UpdateStatus }) {
   return createElement(ReleaseNotesDialog, { open, onOpenChange: setOpen, status });
 }
 
-async function render(element: ReturnType<typeof createElement>): Promise<void> {
+async function render(
+  element: ReturnType<typeof createElement>,
+  api: Record<string, unknown> = {}
+): Promise<void> {
   const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
   vi.stubGlobal('window', window);
   vi.stubGlobal('document', window.document);
@@ -97,6 +115,7 @@ async function render(element: ReturnType<typeof createElement>): Promise<void> 
       removeEventListener: () => {},
     }),
     electronAPI: {
+      ...api,
       updater: {
         downloadUpdate,
         quitAndInstall,
@@ -219,5 +238,22 @@ describe('UpdateBanner', () => {
     expect(restartLabel()).toBeDefined();
     await act(async () => useRestartOverlayStore.setState({ state: null }));
     expect(restartLabel()).toBeDefined();
+  });
+
+  it('远程连桌面宿主：横幅上的重启更新先确认，确认后才安装', async () => {
+    const restartIn = (scope: ParentNode | null) =>
+      [...(scope?.querySelectorAll('button') ?? [])].find(
+        (b) => b.textContent === 'Restart to update'
+      );
+    const confirm = () => container.querySelector('[role="alertdialog"]');
+    await render(createElement(UpdateBanner), { remote: {} });
+    await act(async () => push({ ...available, status: 'downloaded' } as UpdateStatus));
+    await act(async () => restartIn(container)?.click());
+    expect(quitAndInstall).not.toHaveBeenCalled();
+    expect(confirm()?.textContent).toContain(
+      'EnsoCode on the host computer will restart. Running sessions may be interrupted, and the connection will drop briefly.'
+    );
+    await act(async () => restartIn(confirm())?.click());
+    expect(quitAndInstall).toHaveBeenCalledTimes(1);
   });
 });
