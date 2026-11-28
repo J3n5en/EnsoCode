@@ -1,10 +1,19 @@
 import type { CatalogEntry } from '@enso/pair';
+import type { ConversationsPatch } from '@shared/conversationsPatch';
 import type { RendererAgentEvent } from '@shared/types/agent';
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   rows: {} as Record<string, Record<string, unknown>>,
   catalog: [] as unknown[],
+  mergedListeners: new Set<(patch: ConversationsPatch) => void>(),
+}));
+
+vi.mock('./remoteRenderer/conversationSync', () => ({
+  onConversationsMerged: (listener: (patch: ConversationsPatch) => void) => {
+    mocks.mergedListeners.add(listener);
+    return () => mocks.mergedListeners.delete(listener);
+  },
 }));
 
 vi.mock('../ipc/settings', () => ({
@@ -367,6 +376,58 @@ describe('Main 驱动的派出会话', () => {
     const agent = fakeAgent();
     setPairHeadless(true);
     applyPairQueueActionHeadless({ type: 'enqueue', sessionId: SID, text: 'from phone' });
+    expect(agent.prompt).not.toHaveBeenCalled();
+  });
+});
+
+describe('headless 队列与磁盘补丁同步', () => {
+  it('会话尚未进入 pairCatalog 时，接管后回读磁盘上的 queuedMessages 并在轮次结束自动投递', () => {
+    mocks.catalog = [];
+    mocks.rows[SID] = {
+      id: SID,
+      projectId: 'p',
+      queuedMessages: [{ id: 'q-disk', text: 'from disk before catalog' }],
+    };
+    const agent = fakeAgent({ isAlive: () => true });
+    setPairHeadless(true);
+
+    handlePairHeadlessAgentEvent(event({ type: 'turn-completed', turnId: 't1' }));
+
+    expect(agent.prompt).toHaveBeenCalledTimes(1);
+    expect(agent.prompt).toHaveBeenCalledWith(SID, 'from disk before catalog', undefined);
+    expect(mocks.rows[SID].queuedMessages).toEqual([]);
+  });
+
+  it('headless 态下经写回合并到达的新排队项：空闲立即投递，运行中等收束，只改字不误发', () => {
+    const emitMerged = (queuedMessages: { id: string; text: string }[]) => {
+      mocks.rows[SID] = { ...mocks.rows[SID], queuedMessages };
+      const patch: ConversationsPatch = {
+        upserts: { [SID]: { set: { queuedMessages }, unset: [] } },
+        removes: [],
+      };
+      for (const listener of mocks.mergedListeners) listener(patch);
+    };
+
+    const agent = fakeAgent({ isAlive: () => true });
+    mocks.catalog = [{ id: SID, title: '', status: 'idle' } as unknown as CatalogEntry];
+    setPairHeadless(true);
+
+    // 1. 空闲态收到新排队项 → 立即投递
+    emitMerged([{ id: 'q1', text: 'arrived while idle' }]);
+    expect(agent.prompt).toHaveBeenCalledTimes(1);
+    expect(agent.prompt).toHaveBeenCalledWith(SID, 'arrived while idle', undefined);
+    expect(mocks.rows[SID].queuedMessages).toEqual([]);
+
+    // 2. 运行中收到新排队项 → 先保留，等 turn-completed 投递
+    (agent.prompt as Mock).mockClear();
+    handlePairHeadlessAgentEvent(status('running'));
+    emitMerged([{ id: 'q2', text: 'arrived while running' }]);
+    expect(agent.prompt).not.toHaveBeenCalled();
+
+    // 3. 轮次被中断：q2 留着；之后仅改字不触发投递
+    handlePairHeadlessAgentEvent(event({ type: 'turn-completed', turnId: 't2', aborted: true }));
+    expect(agent.prompt).not.toHaveBeenCalled();
+    emitMerged([{ id: 'q2', text: 'edited after abort' }]);
     expect(agent.prompt).not.toHaveBeenCalled();
   });
 });

@@ -101,7 +101,7 @@ export function goalContinueText(objective: string): string {
   );
 }
 
-function flushQueue(runtime: HeadlessSessionRuntime): {
+export function flushHeadlessQueue(runtime: HeadlessSessionRuntime): {
   runtime: HeadlessSessionRuntime;
   deliver?: HeadlessDelivery;
 } {
@@ -173,7 +173,7 @@ export function onHeadlessIdle(
     abortRequested: false,
   };
   if (runtime.abortRequested) return { runtime: next };
-  const queued = flushQueue(next);
+  const queued = flushHeadlessQueue(next);
   if (queued.deliver || options?.awaitingReminder) return queued;
   return continueGoal(queued.runtime, options?.autoTurnLimit);
 }
@@ -191,7 +191,7 @@ export function applyHeadlessQueueAction(
         text: action.text,
         ...(action.images?.length ? { images: action.images } : {}),
       };
-      return flushQueue({ ...runtime, queued: [...runtime.queued, item] });
+      return flushHeadlessQueue({ ...runtime, queued: [...runtime.queued, item] });
     }
     case 'queue-remove':
       return {

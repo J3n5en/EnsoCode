@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { CatalogEntry } from '@enso/pair';
+import type { ConversationsPatch } from '@shared/conversationsPatch';
 import {
   catalogEntryFromPairSession,
   catalogQueued,
@@ -10,7 +11,9 @@ import {
   applyHeadlessGoalSignal,
   applyHeadlessQueueAction,
   emptyHeadlessRuntime,
+  flushHeadlessQueue,
   type HeadlessDelivery,
+  type HeadlessQueuedMessage,
   type HeadlessSessionRuntime,
   onHeadlessIdle,
 } from '@shared/pair/headlessQueue';
@@ -34,6 +37,7 @@ import type { PairCreatedSession, PairQueueAction, PairSessionConfig } from '@sh
 import { splitUnattendedPrefix } from '@shared/unattendedNote';
 import { patchConversationsState, readPersistedConversation } from '../ipc/settings';
 import { getPairCatalog, getPairProjects, mutatePairCatalog } from './pairHost';
+import { onConversationsMerged } from './remoteRenderer/conversationSync';
 
 export interface PairSessionHostAgent {
   isAlive(sessionId: string): boolean;
@@ -84,6 +88,7 @@ const beats = new Map<string, StallBeat>();
 const waitingIds = new Map<string, { approvals: Set<string>; asks: Set<string> }>();
 const titleBaselines = new Map<string, string>();
 let stallTimer: ReturnType<typeof setInterval> | null = null;
+let stopMergedSync: (() => void) | null = null;
 
 export function configurePairSessionHost(next: PairSessionHostAgent): void {
   agent = next;
@@ -93,6 +98,8 @@ export function setPairHeadless(active: boolean): void {
   headless = active;
   if (stallTimer) clearInterval(stallTimer);
   stallTimer = null;
+  stopMergedSync?.();
+  stopMergedSync = null;
   beats.clear();
   waitingIds.clear();
   titleBaselines.clear();
@@ -102,6 +109,7 @@ export function setPairHeadless(active: boolean): void {
     return;
   }
   seedRuntimes();
+  stopMergedSync = onConversationsMerged(handleHeadlessConversationsMerged);
   stallTimer = setInterval(stallTick, 1000);
   stallTimer.unref?.();
 }
@@ -126,12 +134,77 @@ export function headlessIdleBlocks(): {
   return { queuedCount, pendingAskCount, pendingApprovalCount };
 }
 
+function parsePersistedQueued(value: unknown): HeadlessQueuedMessage[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is HeadlessQueuedMessage =>
+    Boolean(item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string')
+  );
+}
+
+function parsePersistedGoal(value: unknown): HeadlessSessionRuntime['goal'] {
+  return value && typeof value === 'object' ? (value as HeadlessSessionRuntime['goal']) : undefined;
+}
+
+function sameQueued(
+  a: readonly HeadlessQueuedMessage[],
+  b: readonly HeadlessQueuedMessage[]
+): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (item, index) =>
+        item.id === b[index]?.id &&
+        item.text === b[index]?.text &&
+        (item.images?.length ?? 0) === (b[index]?.images?.length ?? 0)
+    )
+  );
+}
+
 function runtimeOf(sessionId: string): HeadlessSessionRuntime {
   const current = runtimes.get(sessionId);
   if (current) return current;
-  const seeded = emptyHeadlessRuntime();
+  const persisted = isMainDriven(sessionId) ? null : readPersistedConversation(sessionId);
+  const seeded: HeadlessSessionRuntime = {
+    ...emptyHeadlessRuntime(),
+    started: agent?.isAlive(sessionId) === true,
+    queued: parsePersistedQueued(persisted?.queuedMessages),
+    goal: parsePersistedGoal(persisted?.goal),
+  };
   runtimes.set(sessionId, seeded);
   return seeded;
+}
+
+function handleHeadlessConversationsMerged(patch: ConversationsPatch): void {
+  if (!headless) return;
+  for (const [sessionId, row] of Object.entries(patch.upserts)) {
+    if (isMainDriven(sessionId)) continue;
+    if (!('queuedMessages' in row.set) && !row.unset.includes('queuedMessages')) continue;
+    const persisted = readPersistedConversation(sessionId);
+    const nextQueued = parsePersistedQueued(persisted?.queuedMessages);
+    const previous = runtimes.get(sessionId);
+    if (previous && sameQueued(previous.queued, nextQueued)) continue;
+    const known = new Set((previous?.queued ?? []).map((item) => item.id));
+    const base: HeadlessSessionRuntime = previous ?? {
+      ...emptyHeadlessRuntime(),
+      started: agent?.isAlive(sessionId) === true,
+      goal: parsePersistedGoal(persisted?.goal),
+    };
+    const updated: HeadlessSessionRuntime = { ...base, queued: nextQueued };
+    if (nextQueued.some((item) => !known.has(item.id))) {
+      const flushed = flushHeadlessQueue(updated);
+      setRuntime(sessionId, flushed.runtime);
+      if (flushed.deliver) {
+        persistRuntime(sessionId, flushed.runtime);
+        pushCatalog(sessionId, flushed.runtime);
+        deliver(sessionId, flushed.deliver);
+      } else {
+        pushCatalog(sessionId, updated);
+      }
+      continue;
+    }
+    setRuntime(sessionId, updated);
+    pushCatalog(sessionId, updated);
+  }
 }
 
 function setRuntime(sessionId: string, runtime: HeadlessSessionRuntime): void {
@@ -187,24 +260,9 @@ function seedRuntimes(): void {
     if (isMainDriven(entry.id)) continue;
     const persisted = readPersistedConversation(entry.id);
     const queued = Array.isArray(persisted?.queuedMessages)
-      ? persisted.queuedMessages.filter(
-          (
-            item
-          ): item is {
-            id: string;
-            text: string;
-            images?: HeadlessSessionRuntime['queued'][number]['images'];
-          } =>
-            Boolean(
-              item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string'
-            )
-        )
+      ? parsePersistedQueued(persisted.queuedMessages)
       : (entry.queued ?? []).map((item) => ({ id: item.id, text: item.text }));
-    const goal =
-      entry.goal ??
-      (persisted?.goal && typeof persisted.goal === 'object'
-        ? (persisted.goal as HeadlessSessionRuntime['goal'])
-        : undefined);
+    const goal = entry.goal ?? parsePersistedGoal(persisted?.goal);
     runtimes.set(entry.id, {
       status: entry.status,
       started: agent?.isAlive(entry.id) === true || entry.status === 'running',
