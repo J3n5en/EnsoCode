@@ -94,6 +94,7 @@ import {
 import { looksLikeRefusal } from '@shared/refusalRetry';
 import { REMINDER_MAX_DELAY_MS, REMINDERS_FILE, toReminderSummary } from '@shared/reminders';
 import type { RequestBodyUsage } from '@shared/requestBodyUsage';
+import { SECRETARY_BRIEF_CUSTOM_TYPE } from '@shared/secretary/generation';
 import { turnCalledSilenceTurn, turnRequestedSilence } from '@shared/secretary/silence';
 import { isSecretaryToolAllowed, type SecretaryInvokeOp } from '@shared/secretary/tools';
 import { computeStats, toUsageTotals } from '@shared/sessionStats';
@@ -6042,7 +6043,7 @@ export class SessionSupervisor {
       if (!newSessionFile) {
         throw new Error('SessionManager.newSession did not return a session file.');
       }
-      manager.appendCustomMessageEntry('secretary-brief', command.brief, false);
+      manager.appendCustomMessageEntry(SECRETARY_BRIEF_CUSTOM_TYPE, command.brief, false);
       flushRotatedSessionFile(manager, newSessionFile);
 
       // 同步重置 pi agent 内存消息为含简报的新上下文

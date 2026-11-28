@@ -11,7 +11,7 @@ import type {
 import { projectMessage } from '../../agent/projection';
 import { sessionEntryToContextMessages } from '../../agent/sessionEntryMessages';
 import {
-  stripHiddenCustomMessages,
+  stripSecretaryBriefMessages,
   withPrivacyMask,
   withUserEntryIds,
 } from '../../agent/transcript';
@@ -28,7 +28,7 @@ export function displayMessages(
 ): unknown[] {
   const raw = branch.flatMap(sessionEntryToContextMessages);
   const shown = withPrivacyMask(withUserEntryIds(raw, branch), branch);
-  if (!options.messageIds) return stripHiddenCustomMessages(shown);
+  if (!options.messageIds) return stripSecretaryBriefMessages(shown);
   const ids = new Map<unknown, string>();
   for (const entry of branch)
     if (entry.type === 'message' && entry.id) ids.set(entry.message, entry.id);
@@ -39,7 +39,7 @@ export function displayMessages(
       ? { ...message, messageId }
       : message;
   });
-  return stripHiddenCustomMessages(withIds);
+  return stripSecretaryBriefMessages(withIds);
 }
 
 export function resolveParentHistoryFile(
