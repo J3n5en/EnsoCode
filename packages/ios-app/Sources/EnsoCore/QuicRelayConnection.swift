@@ -33,6 +33,11 @@ public protocol QuicRelayConnectionDelegate: AnyObject {
     func quicConnection(_ id: String, didReceiveControlText text: String)
     func quicConnection(_ id: String, didReceiveBinaryFrame data: Data, lane: EnsoQuicLane)
     func quicConnection(_ id: String, didCloseWithCode code: Int, reason: String)
+    func quicConnection(_ id: String, didUpdateDiagnostic detail: String)
+}
+
+public extension QuicRelayConnectionDelegate {
+    func quicConnection(_ id: String, didUpdateDiagnostic detail: String) {}
 }
 
 /// 基于 Apple 原生 `Network.framework` (`NWProtocolQUIC` + `NWMultiplexGroup` + `NWConnectionGroup`)
@@ -141,9 +146,12 @@ public final class QuicRelayConnection: @unchecked Sendable {
     private func handleGroupState(_ state: NWConnectionGroup.State) {
         switch state {
         case .ready:
+            delegate?.quicConnection(config.id, didUpdateDiagnostic: "group-ready")
             if !streamsOpened {
                 openAllStreams()
             }
+        case .waiting(let error):
+            delegate?.quicConnection(config.id, didUpdateDiagnostic: "group-waiting:\(error)")
         case .failed(let error):
             finishClose(code: 1006, reason: "quic-failed:\(error)")
         case .cancelled:
@@ -185,6 +193,11 @@ public final class QuicRelayConnection: @unchecked Sendable {
         stream.stateUpdateHandler = { [weak self] state in
             guard let self, !self.closed else { return }
             switch state {
+            case .waiting(let error):
+                self.delegate?.quicConnection(
+                    self.config.id,
+                    didUpdateDiagnostic: "stream-\(kind.rawValue)-waiting:\(error)"
+                )
             case .ready:
                 switch kind {
                 case .control:
