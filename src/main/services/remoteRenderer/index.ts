@@ -46,18 +46,11 @@ import {
   staleRemoteSenders,
 } from './senders';
 
-let hostControl = false;
-
 /** 秘书清单由 IPC 注册处注入（避免与 secretary/ipc 模块成环）；未注入时 prime 是空操作 */
 let secretaryIdProvider: () => readonly string[] = () => [];
 
 export function setRemoteSecretaryIdProvider(provider: () => readonly string[]): void {
   secretaryIdProvider = provider;
-}
-
-/** 无界面服务端把自身的更新/重启开放给已配对的浏览器 */
-export function allowRemoteHostControl(): void {
-  hostControl = true;
 }
 
 const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
@@ -292,7 +285,7 @@ async function runPrefetch(
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
     if (!PREFETCH_READ_CHANNELS.has(item.ch)) continue;
-    if (!isRemoteChannelAllowed(item.ch, leader, hostControl)) continue;
+    if (!isRemoteChannelAllowed(item.ch, leader)) continue;
     const handler = registeredHandler(item.ch);
     if (!handler) continue;
     const task = (async () => {
@@ -398,7 +391,7 @@ async function invoke(link: RemoteLink, command: Extract<RemoteToHost, { type: '
   if (!sender.accept(command.id)) return;
   const fail = (error: string) =>
     sender.post({ type: 'rpc-result', cid: command.cid, id: command.id, ok: false, error });
-  if (!isRemoteChannelAllowed(command.ch, isLeader(sender), hostControl)) {
+  if (!isRemoteChannelAllowed(command.ch, isLeader(sender))) {
     return fail(`Channel '${command.ch}' is not available remotely`);
   }
   const handler = registeredHandler(command.ch);
@@ -436,7 +429,7 @@ async function invoke(link: RemoteLink, command: Extract<RemoteToHost, { type: '
 function emit(link: RemoteLink, command: Extract<RemoteToHost, { type: 'rpc-send' }>): void {
   const sender = getRemoteSender(link.pairId, command.cid);
   if (!sender?.online || !sender.accept(command.id)) return;
-  if (!isRemoteChannelAllowed(command.ch, isLeader(sender), hostControl)) return;
+  if (!isRemoteChannelAllowed(command.ch, isLeader(sender))) return;
   const decoded = decodeRemoteValue<unknown>(command.args);
   const args = Array.isArray(decoded) ? decoded : [];
   const event = fakeEvent(sender);

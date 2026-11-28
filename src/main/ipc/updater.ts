@@ -11,10 +11,12 @@ function isUpdaterEnabled(): boolean {
 }
 
 export function registerUpdaterHandlers(): void {
-  ipcMain.handle(
-    IPC_CHANNELS.UPDATER_GET_STATE,
-    (): UpdaterState => ({ host: 'desktop', status: null })
-  );
+  // 带上当前状态：设置页晚打开、远端后连上，也能看到下载中 / 已下载
+  ipcMain.handle(IPC_CHANNELS.UPDATER_GET_STATE, async (): Promise<UpdaterState> => {
+    if (!isUpdaterEnabled()) return { host: 'desktop', status: null };
+    const { autoUpdaterService } = await import('../services/updater/AutoUpdater');
+    return { host: 'desktop', status: autoUpdaterService.currentStatus() };
+  });
 
   try {
     discardLegacyInterruptedSessions(app.getPath('userData'));

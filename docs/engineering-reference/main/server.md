@@ -60,7 +60,7 @@ app 路径来自 `ENSO_DATA_DIR`（默认 `~/.enso-server`）与 `ENSO_APP_ROOT`
 
 ## 更新与重启
 
-服务端复用桌面的 `updater:*` 通道（多了 `getState` / `restart`），这些通道只有服务端会开放给远端（`allowRemoteHostControl`）；远端连桌面宿主时仍然拒绝。
+服务端复用桌面的 `updater:*` 通道（多了 `restart`）。远端连服务端或桌面宿主都能用这些通道检查、下载、重启安装（`remoteRenderer/channels.ts` 的 `HOST_UPDATE`）；远端连桌面宿主时，重启安装前渲染层先二次确认（`useRestartToUpdate`）。
 
 - 新版本以 npm registry 上 `@ensocode/server` 的 dist-tag 为准（`ENSO_NPM_REGISTRY` 可改）。更新渠道（`updateChannel` 设置，`enso-server update --channel` 或设置页切换）：`stable` 只查 `latest`；`beta` 查 `beta` 与 `latest` 取较新。切回 `stable` 不降级（beta 通道下载的预发布版本作废），等下一个正式版。
 - 只有装在可写的全局 `node_modules` 下时才走 `npm` 模式；npx 缓存、源码目录下运行是 `manual`，只报告新版本。

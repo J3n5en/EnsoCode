@@ -8,6 +8,7 @@ const m = vi.hoisted(() => ({
   channels: [] as string[],
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   check: vi.fn(),
+  status: null as unknown,
 }));
 vi.mock('electron', () => ({
   app: { getPath: () => m.userData },
@@ -19,7 +20,7 @@ vi.mock('electron', () => ({
   },
 }));
 vi.mock('../services/updater/AutoUpdater', () => ({
-  autoUpdaterService: { checkForUpdates: () => m.check() },
+  autoUpdaterService: { checkForUpdates: () => m.check(), currentStatus: () => m.status },
 }));
 
 import { registerUpdaterHandlers } from './updater';
@@ -45,6 +46,22 @@ describe('更新重启的会话恢复只走 restart-manifest', () => {
 });
 
 describe('检查更新 IPC 把结构化结果交回渲染层', () => {
+  it('getState 带上当前更新状态：后连上的远端也能看到已下载、下载中', async () => {
+    m.userData = mkdtempSync(path.join(tmpdir(), 'enso-updater-ipc-'));
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+    registerUpdaterHandlers();
+    m.status = { status: 'downloaded', info: { version: '9.9.9' } };
+    await expect(m.handlers.get('updater:getState')?.({})).resolves.toEqual({
+      host: 'desktop',
+      status: { status: 'downloaded', info: { version: '9.9.9' } },
+    });
+    m.status = null;
+    await expect(m.handlers.get('updater:getState')?.({})).resolves.toEqual({
+      host: 'desktop',
+      status: null,
+    });
+  });
+
   it('Linux 非 AppImage 返回 unsupported，不调用检查', async () => {
     m.userData = mkdtempSync(path.join(tmpdir(), 'enso-updater-ipc-'));
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
