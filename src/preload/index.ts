@@ -664,11 +664,11 @@ const electronAPI = {
       secretaryId?: string
     ): Promise<{ ok: true; name: string } | { ok: false; error: string }> =>
       ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_SKILL_DELETE, { name }, secretaryId),
-    /** 启用或停用：自有写档案的停用名单，全局改勾选；都走档案同一条写入路径 */
+    /** 启用或停用：自有与内置 SOP 写档案的停用名单，全局改勾选；都走档案同一条写入路径 */
     setSkillEnabled: (
       request: {
         id: string;
-        source: 'own' | 'global';
+        source: 'own' | 'builtin' | 'global';
         enabled: boolean;
       },
       secretaryId?: string
@@ -678,7 +678,7 @@ const electronAPI = {
     readSkill: (
       request: {
         id: string;
-        source: 'own' | 'global';
+        source: 'own' | 'builtin' | 'global';
       },
       secretaryId?: string
     ): Promise<{ ok: true; body: string } | { ok: false; error: string }> =>

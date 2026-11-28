@@ -105,12 +105,25 @@ export function SecretarySkillsPanel({ secretaryId }: { secretaryId?: string } =
     );
   }
 
-  const groups: { key: 'own' | 'global'; title: string; items: SecretarySkillView[] }[] = [
+  const groups: {
+    key: 'own' | 'builtin' | 'global';
+    title: string;
+    items: SecretarySkillView[];
+  }[] = [
     {
       key: 'own',
       title: t('Own skills'),
       items: skills.filter((skill) => skill.source === 'own'),
     },
+    ...(skills.some((skill) => skill.source === 'builtin')
+      ? [
+          {
+            key: 'builtin' as const,
+            title: t('Built-in SOP skills'),
+            items: skills.filter((skill) => skill.source === 'builtin'),
+          },
+        ]
+      : []),
     {
       key: 'global',
       title: t('Shared global skills'),

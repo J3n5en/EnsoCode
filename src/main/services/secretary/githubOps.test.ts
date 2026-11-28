@@ -408,6 +408,77 @@ describe('github_delete_branch', () => {
     expect(h.audits.at(-1)).toMatchObject({ ok: false, detail: 'protected-branch' });
   });
 
+  it('github_pr_list 与 github_pr_view 返回脱敏并包裹 untrusted 的 PR 与 CI checks', async () => {
+    const h = cleanBranchHarness();
+    h.answerGh((args) => {
+      if (args[1] === 'list') {
+        return {
+          code: 0,
+          stdout: JSON.stringify([
+            {
+              number: 42,
+              title: 'feat: upgrade sk-1234567890abcdef12345678',
+              state: 'OPEN',
+              isDraft: false,
+              headRefName: 'feat/up',
+              baseRefName: 'main',
+              author: { login: 'alice' },
+              updatedAt: '2026-11-29T00:00:00Z',
+              mergeStateStatus: 'CLEAN',
+              url: 'https://github.com/Owner/repo/pull/42',
+            },
+          ]),
+          stderr: '',
+        };
+      }
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          number: 42,
+          title: 'feat: upgrade',
+          body: 'PR body with secret sk-1234567890abcdef12345678',
+          state: 'OPEN',
+          isDraft: false,
+          headRefName: 'feat/up',
+          baseRefName: 'main',
+          author: { login: 'alice' },
+          mergeStateStatus: 'CLEAN',
+          reviewDecision: 'APPROVED',
+          statusCheckRollup: [
+            { name: 'typecheck', status: 'COMPLETED', conclusion: 'SUCCESS' },
+            { name: 'test', status: 'COMPLETED', conclusion: 'FAILURE' },
+          ],
+          url: 'https://github.com/Owner/repo/pull/42',
+          comments: [
+            { author: { login: 'bob' }, body: 'looks good', createdAt: '2026-11-29T01:00:00Z' },
+          ],
+        }),
+        stderr: '',
+      };
+    });
+    const handlers = createSecretaryGithubOpsHandlers(h.ports);
+    const listed = await handlers.github_pr_list({ repo: 'Owner/repo', state: 'open' }, ctx);
+    expect(listed.ok).toBe(true);
+    if (listed.ok) {
+      const pulls = (listed.result as { pulls: Array<{ title: string }> }).pulls;
+      expect(pulls[0]?.title).toContain('<untrusted-content source="github-pr:Owner/repo#42">');
+      expect(pulls[0]?.title).not.toContain('sk-1234567890abcdef12345678');
+    }
+
+    const viewed = await handlers.github_pr_view({ repo: 'Owner/repo', number: 42 }, ctx);
+    expect(viewed.ok).toBe(true);
+    if (viewed.ok) {
+      const res = viewed.result as { checks: unknown[]; reviewDecision?: string; body?: string };
+      expect(res.reviewDecision).toBe('APPROVED');
+      expect(res.checks).toEqual([
+        { name: 'typecheck', status: 'COMPLETED', conclusion: 'SUCCESS' },
+        { name: 'test', status: 'COMPLETED', conclusion: 'FAILURE' },
+      ]);
+      expect(res.body).toContain('<untrusted-content');
+      expect(res.body).not.toContain('sk-1234567890abcdef12345678');
+    }
+  });
+
   it('refuses a branch with open PRs and names them', async () => {
     const h = cleanBranchHarness();
     h.answerGh(() => ({

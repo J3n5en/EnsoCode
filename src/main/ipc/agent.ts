@@ -223,6 +223,7 @@ import { remoteCandidates } from '../services/remoteModels';
 import { webContentsOrRemote } from '../services/remoteRenderer/lookup';
 import { broadcastToRenderers, isMainRenderer } from '../services/renderers';
 import type { RestartManifestEntry } from '../services/restartManifest';
+import { materializeBuiltinSkills } from '../services/secretary/builtinSkills';
 import { ContactStore, hasContactRoutes } from '../services/secretary/contact/store';
 import { secretaryToolDescriptors, secretaryToolsDir } from '../services/secretary/customTools';
 import { forgetDispatchSession, notifySecretaryChanged } from '../services/secretary/dispatch';
@@ -930,12 +931,20 @@ function secretarySpawnOptions(
   const conv = sessionId ? sourceAuthority?.conversation(sessionId) : undefined;
   const historySearchAvailable =
     secretaryContextGenerationsEnabled() || (conv?.previousSessionFiles?.length ?? 0) > 0;
+  const disabledSkills = profile?.disabledSkillNames ?? [];
+  const ownSkillDirs = secretarySkillDirs(secretarySkillsDir(ctx), disabledSkills);
+  const ownSkillNames = new Set(ownSkillDirs.map((dir) => path.basename(dir)));
+  const builtinSkillDirs = materializeBuiltinSkills(
+    path.join(app.getPath('userData'), 'secretary', 'builtin-skills'),
+    disabledSkills,
+    ownSkillNames
+  );
   return {
     systemPrompt: secretarySystemPrompt(ctx, store, profile),
     pluginIds,
     trustedPluginIds: (profile?.trustedPluginIds ?? []).filter((id) => pluginIds.includes(id)),
     skillIds: profile?.skillIds ?? [],
-    skillDirs: secretarySkillDirs(secretarySkillsDir(ctx), profile?.disabledSkillNames ?? []),
+    skillDirs: [...ownSkillDirs, ...builtinSkillDirs],
     tools: secretaryToolDescriptors(secretaryToolsDir(ctx)),
     ops: resolveSecretaryOps({ hasColleagues, contactBound, historySearchAvailable }),
   };

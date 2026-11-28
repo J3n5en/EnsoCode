@@ -245,13 +245,13 @@ export interface SecretarySkillDraft {
  * 正文只给用户看，不进秘书的指令。
  */
 export interface SecretarySkillView {
-  /** own 是目录名，global 是设置里的 skill id */
+  /** own / builtin 是目录名（slug），global 是设置里的 skill id */
   id: string;
   name: string;
   description: string;
-  source: 'own' | 'global';
+  source: 'own' | 'builtin' | 'global';
   enabled: boolean;
-  /** own 的正文随列表一起给；global 展开时再读 */
+  /** own / builtin 的正文随列表给出；global 展开时再读 */
   body?: string;
 }
 

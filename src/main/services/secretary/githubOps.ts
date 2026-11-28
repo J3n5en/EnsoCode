@@ -12,8 +12,10 @@
  */
 import { execFile } from 'node:child_process';
 import { parseProfile } from '@shared/secretary/parse';
+import { wrapUntrusted } from '@shared/secretary/transcript';
 import type { ProjectAuthority } from '@shared/types/agent';
 import type { SecretaryAuditEntry, SecretaryProfile } from '@shared/types/secretary';
+import { redactSecrets } from '../memory/distill';
 import { appendAudit } from './audit';
 import { visibleProjects } from './readers';
 import { runGit } from './repoStatus';
@@ -418,8 +420,196 @@ async function deleteRemoteBranch(
   return { ok: true, result: { repo, branch, deleted: 'remote' } };
 }
 
+const PR_LIST_STATES = ['open', 'closed', 'merged', 'all'] as const;
+const PR_BODY_MAX = 4000;
+const PR_COMMENT_MAX = 600;
+const PR_COMMENTS_KEEP = 5;
+
+function authorLogin(value: unknown): string | undefined {
+  if (!isRecord(value)) return undefined;
+  return typeof value.login === 'string' && value.login.trim() ? value.login.trim() : undefined;
+}
+
+function summarizeChecks(raw: unknown): Array<{
+  name: string;
+  status?: string;
+  conclusion?: string;
+}> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<{ name: string; status?: string; conclusion?: string }> = [];
+  for (const item of raw.slice(0, 30)) {
+    if (!isRecord(item)) continue;
+    const name =
+      (typeof item.name === 'string' && item.name) ||
+      (typeof item.context === 'string' && item.context) ||
+      'check';
+    const status =
+      typeof item.status === 'string'
+        ? item.status
+        : typeof item.state === 'string'
+          ? item.state
+          : undefined;
+    const conclusion = typeof item.conclusion === 'string' ? item.conclusion : undefined;
+    out.push({
+      name: redactSecrets(name).slice(0, 120),
+      ...(status ? { status } : {}),
+      ...(conclusion ? { conclusion } : {}),
+    });
+  }
+  return out;
+}
+
+async function listPullRequests(
+  ports: GithubOpsPorts,
+  params: Record<string, unknown>
+): Promise<SecretaryOpResult> {
+  const repoInput = stringParam(params, 'repo');
+  const projectId = stringParam(params, 'projectId');
+  const state = stringParam(params, 'state') ?? 'open';
+  if (!(PR_LIST_STATES as readonly string[]).includes(state)) return invalidArguments;
+  const limitRaw =
+    typeof params.limit === 'number' && Number.isFinite(params.limit) ? params.limit : 10;
+  const limit = Math.min(30, Math.max(1, Math.floor(limitRaw)));
+  const author = stringParam(params, 'author');
+  if (author && !/^[A-Za-z0-9-]{1,100}$/u.test(author)) return invalidArguments;
+
+  const resolved = await resolveGithubScope(ports, {
+    ...(repoInput ? { repo: repoInput } : {}),
+    ...(projectId ? { projectId } : {}),
+  });
+  if (!resolved.ok) return { ok: false, error: resolved.error };
+  const { repo } = resolved.scope;
+
+  const args = [
+    'pr',
+    'list',
+    '--repo',
+    repo,
+    '--state',
+    state,
+    '--limit',
+    String(limit),
+    ...(author ? ['--author', author] : []),
+    '--json',
+    'number,title,state,isDraft,headRefName,baseRefName,author,updatedAt,mergeStateStatus,url',
+  ];
+  const listed = await ports.gh(args);
+  if (!listed) return { ok: false, error: 'gh-unavailable' };
+  if (listed.code !== 0) return { ok: false, error: cliDetail(listed) };
+  const body = parseJson(listed.stdout);
+  if (!Array.isArray(body)) return { ok: false, error: 'gh-output-unparseable' };
+
+  const pulls = body
+    .filter(
+      (entry): entry is Record<string, unknown> =>
+        isRecord(entry) && typeof entry.number === 'number'
+    )
+    .map((entry) => {
+      const num = entry.number as number;
+      const source = `github-pr:${repo}#${num}`;
+      const title = typeof entry.title === 'string' ? entry.title : '';
+      const login = authorLogin(entry.author);
+      return {
+        number: num,
+        title: wrapUntrusted(source, redactSecrets(title).slice(0, 300)),
+        state: typeof entry.state === 'string' ? entry.state : undefined,
+        isDraft: entry.isDraft === true,
+        headRefName: typeof entry.headRefName === 'string' ? entry.headRefName : undefined,
+        baseRefName: typeof entry.baseRefName === 'string' ? entry.baseRefName : undefined,
+        ...(login ? { author: wrapUntrusted(source, login) } : {}),
+        updatedAt: typeof entry.updatedAt === 'string' ? entry.updatedAt : undefined,
+        mergeStateStatus:
+          typeof entry.mergeStateStatus === 'string' ? entry.mergeStateStatus : undefined,
+        url: typeof entry.url === 'string' ? entry.url : undefined,
+      };
+    });
+  return { ok: true, result: { repo, state, pulls } };
+}
+
+async function viewPullRequest(
+  ports: GithubOpsPorts,
+  params: Record<string, unknown>
+): Promise<SecretaryOpResult> {
+  const number = prNumber(params.number);
+  if (!number) return invalidArguments;
+  const repoInput = stringParam(params, 'repo');
+  const projectId = stringParam(params, 'projectId');
+  const resolved = await resolveGithubScope(ports, {
+    ...(repoInput ? { repo: repoInput } : {}),
+    ...(projectId ? { projectId } : {}),
+  });
+  if (!resolved.ok) return { ok: false, error: resolved.error };
+  const { repo } = resolved.scope;
+
+  const viewed = await ports.gh([
+    'pr',
+    'view',
+    String(number),
+    '--repo',
+    repo,
+    '--json',
+    'number,title,body,state,isDraft,headRefName,baseRefName,author,mergeStateStatus,reviewDecision,statusCheckRollup,url,comments',
+  ]);
+  if (!viewed) return { ok: false, error: 'gh-unavailable' };
+  if (viewed.code !== 0) return { ok: false, error: cliDetail(viewed) };
+  const pr = parseJson(viewed.stdout);
+  if (!isRecord(pr)) return { ok: false, error: 'gh-output-unparseable' };
+
+  const source = `github-pr:${repo}#${number}`;
+  const rawBody = typeof pr.body === 'string' ? redactSecrets(pr.body) : '';
+  const bodyTruncated = rawBody.length > PR_BODY_MAX;
+  const bodyText = bodyTruncated ? `${rawBody.slice(0, PR_BODY_MAX)}…` : rawBody;
+  const login = authorLogin(pr.author);
+  const rawComments = Array.isArray(pr.comments) ? pr.comments : [];
+  const comments = rawComments
+    .slice(-PR_COMMENTS_KEEP)
+    .filter((entry): entry is Record<string, unknown> => isRecord(entry))
+    .map((entry) => {
+      const commentAuthor = authorLogin(entry.author);
+      const commentBody = typeof entry.body === 'string' ? redactSecrets(entry.body) : '';
+      return {
+        ...(commentAuthor ? { author: wrapUntrusted(source, commentAuthor) } : {}),
+        createdAt: typeof entry.createdAt === 'string' ? entry.createdAt : undefined,
+        body: wrapUntrusted(
+          source,
+          commentBody.length > PR_COMMENT_MAX
+            ? `${commentBody.slice(0, PR_COMMENT_MAX)}…`
+            : commentBody
+        ),
+      };
+    });
+
+  return {
+    ok: true,
+    result: {
+      repo,
+      number,
+      title: wrapUntrusted(
+        source,
+        redactSecrets(typeof pr.title === 'string' ? pr.title : '').slice(0, 300)
+      ),
+      state: typeof pr.state === 'string' ? pr.state : undefined,
+      isDraft: pr.isDraft === true,
+      headRefName: typeof pr.headRefName === 'string' ? pr.headRefName : undefined,
+      baseRefName: typeof pr.baseRefName === 'string' ? pr.baseRefName : undefined,
+      ...(login ? { author: wrapUntrusted(source, login) } : {}),
+      mergeStateStatus: typeof pr.mergeStateStatus === 'string' ? pr.mergeStateStatus : undefined,
+      reviewDecision: typeof pr.reviewDecision === 'string' ? pr.reviewDecision : undefined,
+      checks: summarizeChecks(pr.statusCheckRollup),
+      url: typeof pr.url === 'string' ? pr.url : undefined,
+      ...(bodyText
+        ? {
+            body: wrapUntrusted(source, bodyText),
+            ...(bodyTruncated ? { bodyTruncated: true } : {}),
+          }
+        : {}),
+      ...(comments.length > 0 ? { comments, totalComments: rawComments.length } : {}),
+    },
+  };
+}
+
 export type SecretaryGithubOpsHandlers = Record<
-  'github_merge_pr' | 'github_delete_branch',
+  'github_pr_list' | 'github_pr_view' | 'github_merge_pr' | 'github_delete_branch',
   SecretaryOpHandler
 >;
 
@@ -427,6 +617,8 @@ export function createSecretaryGithubOpsHandlers(
   ports: GithubOpsPorts
 ): SecretaryGithubOpsHandlers {
   return {
+    github_pr_list: (params) => listPullRequests(ports, params),
+    github_pr_view: (params) => viewPullRequest(ports, params),
     github_merge_pr: (params, ctx) => mergePullRequest(ports, params, ctx),
     github_delete_branch: (params, ctx) => deleteRemoteBranch(ports, params, ctx),
   };

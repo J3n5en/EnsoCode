@@ -4383,6 +4383,7 @@ export const zhTranslations: Record<string, string> = {
   'Secretary skills': '秘书自有技能',
   'Global skills': '全局技能',
   'Own skills': '秘书专属',
+  'Built-in SOP skills': '内置 SOP',
   'Shared global skills': '全局共享',
   'Nothing here yet': '这里还没有',
   'The secretary has no skills yet. Ask it to propose one.': '还没有技能，可以让秘书提议一个。',

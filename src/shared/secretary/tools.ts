@@ -60,6 +60,8 @@ export const SECRETARY_OPS = [
   'tool_propose',
   'secretary_list',
   'secretary_message',
+  'github_pr_list',
+  'github_pr_view',
   'github_merge_pr',
   'github_delete_branch',
 ] as const;

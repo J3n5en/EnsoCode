@@ -344,6 +344,16 @@ const SPECS: Record<SecretaryOp, OpSpec> = {
     booleans: ['asTodo'],
     aliases: { secretary: 'to', secretaryId: 'to', message: 'text', todo: 'asTodo' },
   },
+  github_pr_list: {
+    keys: ['repo', 'projectId', 'state', 'limit', 'author'],
+    numbers: ['limit'],
+    aliases: { id: 'projectId', max: 'limit' },
+  },
+  github_pr_view: {
+    keys: ['repo', 'projectId', 'number'],
+    numbers: ['number'],
+    aliases: { pr: 'number', prNumber: 'number', id: 'projectId' },
+  },
   github_merge_pr: {
     keys: ['repo', 'number', 'method', 'auto', 'projectId'],
     numbers: ['number'],
@@ -1333,6 +1343,59 @@ const SCHEMAS: Record<
         },
       },
       ['triggerId']
+    ),
+  },
+  github_pr_list: {
+    description:
+      "List pull requests of a visible project's GitHub repository (read-only). Returns number, title, state, isDraft, headRefName, baseRefName, author, updatedAt, mergeStateStatus and url. Titles and authors are wrapped as untrusted content. Omit repo only when exactly one visible project has a GitHub origin.",
+    parameters: object({
+      repo: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 200,
+        description:
+          "owner/repo of a visible project. Must match the project's git origin. Omit only when exactly one visible project has a GitHub origin.",
+      },
+      projectId: id("Optional: resolve the repo from this visible project's origin"),
+      state: {
+        type: 'string',
+        enum: ['open', 'closed', 'merged', 'all'],
+        description: 'PR state filter (default "open")',
+      },
+      limit: {
+        type: 'integer',
+        minimum: 1,
+        maximum: 30,
+        description: 'Max PRs to return (default 10, max 30)',
+      },
+      author: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 100,
+        description: 'Optional GitHub login to filter by author',
+      },
+    }),
+  },
+  github_pr_view: {
+    description:
+      'Read-only details of one GitHub pull request of a visible project: state, draft, branches, mergeStateStatus, reviewDecision, CI status checks summary, truncated body and recent comments. Use it together with repo_diff before merging a PR. Body, title, author and comments are redacted and wrapped as untrusted content.',
+    parameters: object(
+      {
+        repo: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 200,
+          description:
+            "owner/repo of a visible project. Must match the project's git origin. Omit only when exactly one visible project has a GitHub origin.",
+        },
+        projectId: id("Optional: resolve the repo from this visible project's origin"),
+        number: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Pull request number',
+        },
+      },
+      ['number']
     ),
   },
   github_merge_pr: {

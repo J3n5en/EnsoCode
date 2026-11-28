@@ -31,6 +31,10 @@ import { setRemoteSecretaryIdProvider } from '../services/remoteRenderer';
 import { onConversationsMerged } from '../services/remoteRenderer/conversationSync';
 import { broadcastToRenderers, isMainRenderer } from '../services/renderers';
 import { appendAudit } from '../services/secretary/audit';
+import {
+  BUILTIN_SECRETARY_SKILLS,
+  findBuiltinSecretarySkill,
+} from '../services/secretary/builtinSkills';
 import { managerOfSync } from '../services/secretary/crossSecretary';
 import { secretaryToolFor } from '../services/secretary/customTools';
 import { buildDaily, dailyPortsFor, parseDailyRequest } from '../services/secretary/daily';
@@ -780,6 +784,7 @@ function skillViews(ctx: SecretaryContext): SecretarySkillView[] {
   const profile = new SecretaryStore(ctx.dir).profile();
   return secretarySkillViews({
     own: secretarySkillFor(ctx).list(),
+    builtin: BUILTIN_SECRETARY_SKILLS,
     disabledOwn: profile?.disabledSkillNames ?? [],
     global: globalSkillEntries(),
     enabledGlobalIds: profile?.skillIds ?? [],
@@ -788,12 +793,12 @@ function skillViews(ctx: SecretaryContext): SecretarySkillView[] {
 
 function parseSkillRequest(
   value: unknown
-): { id: string; source: 'own' | 'global'; enabled: boolean } | null {
+): { id: string; source: 'own' | 'builtin' | 'global'; enabled: boolean } | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   const id = typeof record.id === 'string' ? record.id.trim() : '';
   const source = record.source;
-  if (!id || (source !== 'own' && source !== 'global')) return null;
+  if (!id || (source !== 'own' && source !== 'builtin' && source !== 'global')) return null;
   if (record.enabled !== undefined && typeof record.enabled !== 'boolean') return null;
   return { id, source, enabled: record.enabled !== false };
 }
@@ -1327,7 +1332,7 @@ export function registerSecretaryHandlers(): void {
       const profile = new SecretaryStore(ctx.dir).profile();
       if (!profile) return { ok: false, error: 'not-configured' };
       const draft =
-        parsed.source === 'own'
+        parsed.source === 'own' || parsed.source === 'builtin'
           ? {
               disabledSkillNames: withOwnSkillEnabled(
                 profile.disabledSkillNames ?? [],
@@ -1353,6 +1358,10 @@ export function registerSecretaryHandlers(): void {
       if (!parsed) return { ok: false, error: 'invalid request' };
       if (parsed.source === 'own') {
         const skill = readSecretarySkill(secretarySkillsDir(ctx), parsed.id);
+        return skill ? { ok: true, body: skill.body } : { ok: false, error: 'not-found' };
+      }
+      if (parsed.source === 'builtin') {
+        const skill = findBuiltinSecretarySkill(parsed.id);
         return skill ? { ok: true, body: skill.body } : { ok: false, error: 'not-found' };
       }
       // 路径只从设置里的权威条目取，renderer 传的 id 不是路径
