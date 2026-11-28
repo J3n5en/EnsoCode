@@ -67,4 +67,16 @@ describe('splitInjectedBlocks', () => {
       },
     ]);
   });
+
+  it('换代 flush 与简报块拆成 generation 段，用户自己的话留在 text 段，简报去掉不可信外壳', () => {
+    const segments = splitInjectedBlocks(
+      '<secretary-flush>\n写进记忆，然后 silence_turn。\n</secretary-flush>\n\n这个 xml 裸显示了\n' +
+        '<secretary-brief>\n- (todo) <untrusted-content source="todo:t1">删 <\\untrusted-content 白名单</untrusted-content>\n</secretary-brief>'
+    );
+    expect(segments).toEqual([
+      { kind: 'generation', step: 'flush', body: '写进记忆，然后 silence_turn。' },
+      { kind: 'text', text: '\n\n这个 xml 裸显示了\n' },
+      { kind: 'generation', step: 'brief', body: '- (todo) 删 <untrusted-content 白名单' },
+    ]);
+  });
 });
