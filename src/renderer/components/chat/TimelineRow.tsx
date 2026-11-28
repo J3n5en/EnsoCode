@@ -650,6 +650,22 @@ function InjectedSegments({
             />
           );
         }
+        if (segment.kind === 'generation') {
+          const flush = segment.step === 'flush';
+          return (
+            <FoldedInjectedCard
+              key={key}
+              enso={flush ? 'secretary-flush-card' : 'secretary-brief-card'}
+              icon={History}
+              title={
+                flush
+                  ? t('Context refresh: saving notes before starting a fresh context')
+                  : t('Context snapshot carried over from the previous generation')
+              }
+              body={segment.body}
+            />
+          );
+        }
         return <SyntheticNotice key={key} tag={segment.tag} body={segment.body} />;
       })}
     </>
