@@ -1350,7 +1350,9 @@ describe('repo_status', () => {
     expect(page1.worktrees).toHaveLength(10);
     expect(page1.worktreesTotal).toBe(12);
     expect(page1.worktreesHasMore).toBe(true);
-    expect(page1.worktreesNote).toBe('共 12 条，已显示 10');
+    expect(page1.worktreesNote).toBe(
+      '共 12 条，已显示 10（主检出、本次查询的 worktree 在前，其余按创建时间新到旧）'
+    );
 
     const page2 = await run(handlers(repo).repo_status, {
       projectId: 'p1',
