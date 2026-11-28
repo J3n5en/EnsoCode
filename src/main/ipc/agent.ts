@@ -36,6 +36,9 @@ import {
   isDeliveryId,
   type McpStatusPush,
   type ParentHistoryTailResult,
+  type PriorGenerationCursor,
+  type PriorGenerationPageResult,
+  type PriorGenerationsState,
   type ProjectedMessage,
   parseAgentCommand,
   parseConversationAuthorityRequest,
@@ -266,6 +269,7 @@ import {
   type HistoryProjectionOptions,
   projectAll,
   projectWindow,
+  readPriorGenerationPageFromFiles,
   resolveParentHistoryFile,
 } from '../services/sessionHistoryTail';
 import {
@@ -699,8 +703,12 @@ function removeConversationFiles(conversation: {
   conversationId: string;
   projectId: string;
   sessionFile?: string;
+  previousSessionFiles?: readonly string[];
 }): void {
   const project = sourceAuthority?.project(conversation.projectId);
+  const authority = sourceAuthority?.conversation(conversation.conversationId);
+  const sessionFile = authority?.sessionFile ?? conversation.sessionFile;
+  const previousSessionFiles = conversation.previousSessionFiles ?? authority?.previousSessionFiles;
   peekExtensionPlugins()?.forgetSession(conversation.conversationId);
   peekEventClaimStore()?.releaseSession(conversation.conversationId);
   getSecretaryImageStore()?.remove(conversation.conversationId);
@@ -708,7 +716,8 @@ function removeConversationFiles(conversation: {
   removeConversationSessionFiles({
     sessionDir: path.join(app.getPath('userData'), 'agent', 'sessions'),
     conversationId: conversation.conversationId,
-    ...(conversation.sessionFile ? { sessionFile: conversation.sessionFile } : {}),
+    ...(sessionFile ? { sessionFile } : {}),
+    ...(previousSessionFiles?.length ? { previousSessionFiles } : {}),
     ...(project?.kind === 'scratch' ? { scratchRoot: project.canonicalPath } : {}),
   });
 }
@@ -1180,10 +1189,13 @@ function persistedConversationForResume(
 ): PersistedPairConversation | null {
   const projectId = typeof row.projectId === 'string' ? row.projectId : '';
   if (!projectId) return null;
+  const authoritativeFile = sourceAuthority?.conversation(sessionId)?.sessionFile;
+  const sessionFile =
+    authoritativeFile ?? (typeof row.sessionFile === 'string' ? row.sessionFile : undefined);
   return {
     sessionId,
     projectId,
-    ...(typeof row.sessionFile === 'string' ? { sessionFile: row.sessionFile } : {}),
+    ...(sessionFile ? { sessionFile } : {}),
     ...(typeof row.lastProviderId === 'string' ? { lastProviderId: row.lastProviderId } : {}),
     ...(typeof row.lastModelId === 'string' ? { lastModelId: row.lastModelId } : {}),
     ...(typeof row.reasoningEnabled === 'boolean'
@@ -1352,8 +1364,8 @@ function authoritativeResumeFile(
       .conversations.some(
         (other) =>
           other.conversationId !== sessionId &&
-          other.sessionFile !== undefined &&
-          sameSessionFile(other.sessionFile, file)
+          ((other.sessionFile !== undefined && sameSessionFile(other.sessionFile, file)) ||
+            Boolean(other.previousSessionFiles?.some((prev) => sameSessionFile(prev, file))))
       );
   return file && !claimed ? { file } : null;
 }
@@ -1546,14 +1558,69 @@ async function remoteDistillCompletion(
     });
 }
 
+/** 冷开首屏当前代可见消息不足这么多条时，自动补拉上一代尾部窗口避免空屏 */
+const COLD_OPEN_PRIOR_MIN_MESSAGES = 8;
+
+function authoritativeSessionFile(conversationId: string): string | undefined {
+  const fromRegistry = sourceAuthority?.conversation(conversationId)?.sessionFile;
+  if (typeof fromRegistry === 'string' && fromRegistry.length > 0) return fromRegistry;
+  const persisted = agentSessionIndex.persistedConversation(conversationId);
+  return typeof persisted?.sessionFile === 'string' ? persisted.sessionFile : undefined;
+}
+
+export async function readPriorGenerationPage(
+  conversationId: string,
+  cursor: PriorGenerationCursor
+): Promise<PriorGenerationPageResult> {
+  const authority = sourceAuthority?.conversation(conversationId);
+  const previousSessionFiles = authority?.previousSessionFiles ?? [];
+  if (previousSessionFiles.length === 0) {
+    return { ok: true, entries: [], cursor: null };
+  }
+  const sessionDir = path.join(app.getPath('userData'), 'agent', 'sessions');
+  return readPriorGenerationPageFromFiles(
+    sessionDir,
+    previousSessionFiles,
+    cursor,
+    (file) => displayHistory(file, sessionDir),
+    { currentSessionFile: authority?.sessionFile }
+  );
+}
+
 async function readParentHistoryTail(
   conversationId: string,
   beforeIndex?: number
 ): Promise<ParentHistoryTailResult> {
-  const persisted = agentSessionIndex.persistedConversation(conversationId);
-  const sessionFile =
-    typeof persisted?.sessionFile === 'string' ? persisted.sessionFile : undefined;
-  return readSessionHistoryFile(sessionFile, beforeIndex);
+  const sessionFile = authoritativeSessionFile(conversationId);
+  const tail = await readSessionHistoryFile(sessionFile, beforeIndex);
+  if (beforeIndex !== undefined) return tail;
+
+  const previousSessionFiles = sourceAuthority?.conversation(conversationId)?.previousSessionFiles;
+  if (!previousSessionFiles || previousSessionFiles.length === 0) return tail;
+
+  const lastGenCursor: PriorGenerationCursor = { genIndex: previousSessionFiles.length - 1 };
+  // 当前代有足够可见消息：只需带上旧代起点游标，翻到顶再按需拉取
+  if (tail.ok && tail.messages.length >= COLD_OPEN_PRIOR_MIN_MESSAGES) {
+    return {
+      ...tail,
+      priorGenerations: { pages: [], cursor: lastGenCursor },
+    };
+  }
+
+  // 当前代可见消息不足一页（含 0 条或刚换代尚无可见消息）：自动补拉上一代尾部窗口
+  const prior = await readPriorGenerationPage(conversationId, lastGenCursor);
+  if (!prior.ok) return tail;
+  const priorGenerations: PriorGenerationsState = {
+    pages: prior.entries,
+    cursor: prior.cursor,
+  };
+  if (tail.ok) {
+    return { ...tail, priorGenerations };
+  }
+  if (prior.entries.length > 0 || prior.cursor !== null) {
+    return { ok: true, messages: [], baseIndex: 0, priorGenerations };
+  }
+  return tail;
 }
 
 const historyMemo = createFileMemo<unknown[]>({
@@ -3117,6 +3184,35 @@ export function registerAgentHandlers(): void {
       typeof rawBefore === 'number' && Number.isFinite(rawBefore) ? rawBefore : undefined;
     return await readParentHistoryTail(conversationId, beforeIndex);
   });
+
+  ipcMain.handle(
+    IPC_CHANNELS.AGENT_PRIOR_GENERATION_PAGE,
+    async (_event, request: unknown): Promise<PriorGenerationPageResult> => {
+      const record = asRecord(request);
+      const conversationId = record?.conversationId;
+      const cursorRecord = asRecord(record?.cursor);
+      const rawGenIndex = cursorRecord?.genIndex;
+      const rawBefore = cursorRecord?.beforeIndex;
+      if (
+        !isNonEmptyString(conversationId) ||
+        typeof rawGenIndex !== 'number' ||
+        !Number.isInteger(rawGenIndex) ||
+        rawGenIndex < 0
+      ) {
+        return { ok: false, code: 'unavailable', error: 'Invalid prior generation cursor.' };
+      }
+      if (
+        rawBefore !== undefined &&
+        (typeof rawBefore !== 'number' || !Number.isInteger(rawBefore) || rawBefore < 0)
+      ) {
+        return { ok: false, code: 'unavailable', error: 'Invalid prior generation beforeIndex.' };
+      }
+      return await readPriorGenerationPage(conversationId, {
+        genIndex: rawGenIndex,
+        ...(rawBefore !== undefined ? { beforeIndex: rawBefore } : {}),
+      });
+    }
+  );
 
   // 标题总结：渲染层只传 conversationId + 输入（首条即时 / 每轮滚动）；模型与凭证由 Main 从设置自读。
   // 回退链（独立标题模型 → 全局默认 → 会话模型）上全部可解析的候选一次性下发，worker 依次尝试。

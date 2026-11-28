@@ -777,6 +777,9 @@ export const IPC_PRODUCT_COVERAGE = {
   AGENT_PARENT_HISTORY_TAIL: excluded(
     'Read-only parent jsonl tail/page for cold-open UI; no spawn, no execution rights.'
   ),
+  AGENT_PRIOR_GENERATION_PAGE: excluded(
+    'Read-only prior generation jsonl page for cross-generation UI timeline; path stays in Main.'
+  ),
   AGENT_SUMMARIZE_TITLE: excluded(
     'Fire-and-forget conversation title summarization; single LLM completion, no execution rights.'
   ),

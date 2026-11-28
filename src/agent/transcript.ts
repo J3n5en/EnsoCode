@@ -8,6 +8,19 @@ import {
 import { OM_FOLDED } from './continuousMemory/vendor/session-ledger/types';
 import { sessionEntryToContextMessages } from './sessionEntryMessages';
 
+/** display:false 的 custom_message 仅进入 LLM 上下文，不在桌面/手机时间线展示 */
+export function isHiddenCustomMessage(message: unknown): boolean {
+  if (!message || typeof message !== 'object') return false;
+  const record = message as { role?: unknown; display?: unknown };
+  return record.role === 'custom' && record.display === false;
+}
+
+/** 读盘与 worker 实时投影共用同一条隐藏过滤，确保两边 baseIndex 对齐 */
+export function stripHiddenCustomMessages<T>(messages: readonly T[]): T[] {
+  if (!messages.some(isHiddenCustomMessage)) return [...messages];
+  return messages.filter((message) => !isHiddenCustomMessage(message));
+}
+
 /**
  * 渲染层要的是完整对话记录，而 pi 的 `session.messages` 是 LLM 上下文视图：
  * compaction 之后只剩 summary + 保留段 + 新消息，之前的历史被丢掉。
@@ -27,17 +40,25 @@ export function transcriptMessages(
       break;
     }
   }
-  if (compactionIndex < 0)
-    return withPrivacyMask(withUserEntryIds(contextMessages, branch), branch);
+  if (compactionIndex < 0) {
+    return stripHiddenCustomMessages(
+      withPrivacyMask(withUserEntryIds(contextMessages, branch), branch)
+    );
+  }
   const compaction = branch[compactionIndex] as Extract<SessionEntry, { type: 'compaction' }>;
   const keptIndex = compaction.firstKeptEntryId
     ? branch.findIndex((entry) => entry.id === compaction.firstKeptEntryId)
     : -1;
   const cut = keptIndex >= 0 && keptIndex < compactionIndex ? keptIndex : compactionIndex;
   const summarized = branch.slice(0, cut).flatMap(sessionEntryToContextMessages);
-  return withPrivacyMask(
-    withUserEntryIds(stampCompactionFromHook([...summarized, ...contextMessages], branch), branch),
-    branch
+  return stripHiddenCustomMessages(
+    withPrivacyMask(
+      withUserEntryIds(
+        stampCompactionFromHook([...summarized, ...contextMessages], branch),
+        branch
+      ),
+      branch
+    )
   );
 }
 

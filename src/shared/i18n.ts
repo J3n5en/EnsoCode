@@ -2459,6 +2459,8 @@ export const zhTranslations: Record<string, string> = {
   'Loading…': '加载中…',
   '(no log available)': '(暂无日志)',
   'Context compacted': '上下文已压缩',
+  'Started a new context': '已开启新上下文',
+  'Started a new context · {{time}}': '已开启新上下文 · {{time}}',
   '{{kind}} · {{before}} → {{after}} · freed {{percent}}%':
     '{{kind}} · {{before}} → {{after}} · 释放 {{percent}}%',
   'Context compacted ({{tokens}} tokens before)': '上下文已压缩（压缩前 {{tokens}} tokens）',

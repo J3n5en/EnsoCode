@@ -148,6 +148,7 @@ import {
   emptyProjection,
   isVisibleGenerationOutput,
   joinsMidStream,
+  prependPriorGenerationPage,
   rewindTruncatedNeedsSnapshotResync,
   type SessionProjection,
   type TimelineMessage,
@@ -2059,6 +2060,14 @@ export const useSessionsStore = create<SessionsState>()(
                   lastModelId: event.model.modelId,
                 }
               : {}),
+            ...(event.type === 'session-rotated'
+              ? {
+                  sessionFile: event.sessionFile,
+                  compaction: undefined,
+                  compactionNoticeAt: undefined,
+                  occupancy: undefined,
+                }
+              : {}),
             ...(event.type === 'child-ready'
               ? {
                   started: true,
@@ -2079,10 +2088,13 @@ export const useSessionsStore = create<SessionsState>()(
               MESSAGE_CACHE_TTL_MS,
               hotSessionIds(state.conversations)
             ) &&
-            (next.messages.length > 0 || next.customEntries.length > 0)
+            (next.messages.length > 0 ||
+              next.customEntries.length > 0 ||
+              Boolean(next.priorGenerations))
               ? {
                   messages: [],
                   customEntries: [],
+                  priorGenerations: undefined,
                   lastActiveAt: bodyLastActiveAt(next.messages, conversation.lastActiveAt),
                   historyBaseIndex: undefined,
                   historyLoading: undefined,
@@ -3859,28 +3871,68 @@ export const useSessionsStore = create<SessionsState>()(
         async loadOlderHistory(id) {
           if (olderHistoryInFlight.has(id)) return;
           const conversation = get().conversations[id];
-          const beforeIndex = conversation?.historyBaseIndex;
-          if (!conversation || conversation.parentId || !beforeIndex || beforeIndex <= 0) return;
-          const read = window.electronAPI.agent.readParentHistoryTail;
-          if (!read) return;
+          if (!conversation || conversation.parentId) return;
+          const beforeIndex = conversation.historyBaseIndex;
+          const priorCursor = conversation.priorGenerations?.cursor ?? null;
+
+          // 优先在当前代内向上翻页
+          if (beforeIndex && beforeIndex > 0) {
+            const read = window.electronAPI.agent.readParentHistoryTail;
+            if (!read) return;
+            olderHistoryInFlight.add(id);
+            set((state) => patch(state, id, { historyLoading: true }));
+            try {
+              const result = await read(id, beforeIndex);
+              if (!result.ok || result.messages.length === 0) return;
+              const latest = get().conversations[id];
+              if (!latest || latest.historyBaseIndex !== beforeIndex) return;
+              set((state) => {
+                const current = state.conversations[id];
+                if (!current) return state;
+                const next = applyHistoryPage(current, {
+                  baseIndex: result.baseIndex,
+                  messages: result.messages,
+                });
+                return next === current ? state : patch(state, id, next);
+              });
+            } catch {
+              // 翻页失败保持已有尾窗，下次到顶再试
+            } finally {
+              olderHistoryInFlight.delete(id);
+              if (get().conversations[id]) {
+                set((state) => patch(state, id, { historyLoading: undefined }));
+              }
+            }
+            return;
+          }
+
+          // 当前代已到顶（baseIndex 为 0）：若有旧代游标则跨代拉取一页
+          if (!priorCursor) return;
+          const readPrior = window.electronAPI.agent.loadPriorGenerationPage;
+          if (!readPrior) return;
           olderHistoryInFlight.add(id);
           set((state) => patch(state, id, { historyLoading: true }));
           try {
-            const result = await read(id, beforeIndex);
-            if (!result.ok || result.messages.length === 0) return;
+            const result = await readPrior(id, priorCursor);
+            if (!result.ok) return;
             const latest = get().conversations[id];
-            if (!latest || latest.historyBaseIndex !== beforeIndex) return;
+            const latestCursor = latest?.priorGenerations?.cursor ?? null;
+            if (
+              !latest ||
+              !latestCursor ||
+              latestCursor.genIndex !== priorCursor.genIndex ||
+              latestCursor.beforeIndex !== priorCursor.beforeIndex
+            ) {
+              return;
+            }
             set((state) => {
               const current = state.conversations[id];
               if (!current) return state;
-              const next = applyHistoryPage(current, {
-                baseIndex: result.baseIndex,
-                messages: result.messages,
-              });
-              return next === current ? state : patch(state, id, next);
+              const next = prependPriorGenerationPage(current, result.entries, result.cursor);
+              return patch(state, id, next);
             });
           } catch {
-            // 翻页失败保持已有尾窗，下次到顶再试
+            // 跨代翻页失败保留当前游标，下次到顶再试
           } finally {
             olderHistoryInFlight.delete(id);
             if (get().conversations[id]) {
@@ -4777,7 +4829,12 @@ async function hydrateParentHistoryTail(conversationId: string): Promise<void> {
     parentTailInFlightAt.delete(conversationId);
   }
   const current = useSessionsStore.getState().conversations[conversationId];
-  if (!current || current.parentId || hasAuthoritativeMessages(current.messages)) return;
+  if (
+    !current ||
+    current.parentId ||
+    hasAuthoritativeMessages(current.messages, current.priorGenerations)
+  )
+    return;
   const read = window.electronAPI.agent.readParentHistoryTail;
   if (!read) return;
   parentTailInFlight.add(conversationId);
@@ -4785,12 +4842,22 @@ async function hydrateParentHistoryTail(conversationId: string): Promise<void> {
   parentTailInFlightAt.set(conversationId, attemptAt);
   try {
     const result = await read(conversationId);
-    if (!result.ok || result.messages.length === 0) {
+    const hasPrior = Boolean(
+      result.ok &&
+        result.priorGenerations &&
+        (result.priorGenerations.pages.length > 0 || result.priorGenerations.cursor !== null)
+    );
+    if (!result.ok || (result.messages.length === 0 && !hasPrior)) {
       markParentHistoryAttempted(conversationId);
       return;
     }
     const latest = useSessionsStore.getState().conversations[conversationId];
-    if (!latest || latest.parentId || hasAuthoritativeMessages(latest.messages)) return;
+    if (
+      !latest ||
+      latest.parentId ||
+      hasAuthoritativeMessages(latest.messages, latest.priorGenerations)
+    )
+      return;
     const optimistic = latest.messages.filter((message) => message.optimistic);
     useSessionsStore.setState({
       conversations: {
@@ -4799,6 +4866,8 @@ async function hydrateParentHistoryTail(conversationId: string): Promise<void> {
           ...latest,
           messages: optimistic.length > 0 ? [...result.messages, ...optimistic] : result.messages,
           historyBaseIndex: result.baseIndex > 0 ? result.baseIndex : undefined,
+          ...(result.priorGenerations ? { priorGenerations: result.priorGenerations } : {}),
+          ...(result.messages.length === 0 && hasPrior ? { historyLoadAttempted: true } : {}),
         },
       },
     });

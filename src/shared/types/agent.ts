@@ -1152,6 +1152,8 @@ export interface ConversationAuthority {
   lifecycle: 'draft' | 'ready' | 'ended';
   version: number;
   sessionFile?: string;
+  /** 换代前的旧代会话 jsonl 路径，从旧到新排列（只存在 registry，不进 settings.json） */
+  previousSessionFiles?: string[];
   selection?: DefaultModelRef & { revision: number };
   forkedFrom?: ConversationForkOrigin;
   bot?: ConversationBotBinding;
@@ -1335,8 +1337,40 @@ export type ConversationReloadResult =
   | { ok: true; source: 'tail'; messages: ProjectedMessage[]; baseIndex: number }
   | { ok: false; error: string };
 
+export interface PriorGenerationCursor {
+  /** 在 previousSessionFiles 中的下标（0 为最早一代） */
+  genIndex: number;
+  /** 下次从该代中此绝对消息下标之前读取；缺省表示读取该代尾部 */
+  beforeIndex?: number;
+}
+
+export interface GenerationDividerMessage {
+  kind: 'generation';
+  /** 开启新一代的时刻（epoch ms），用于展示「已开启新上下文 · 时间」 */
+  at: number;
+  /** 分隔对应的旧代编号（从 1 起），用于稳定渲染 key */
+  generationIndex?: number;
+}
+
+export type PriorGenerationEntry = ProjectedMessage | GenerationDividerMessage;
+
+export interface PriorGenerationsState {
+  pages: PriorGenerationEntry[];
+  cursor: PriorGenerationCursor | null;
+}
+
+export type PriorGenerationPageResult =
+  | { ok: true; entries: PriorGenerationEntry[]; cursor: PriorGenerationCursor | null }
+  | { ok: false; code: 'not-found' | 'unavailable'; error: string };
+
 export type ParentHistoryTailResult =
-  | { ok: true; messages: ProjectedMessage[]; baseIndex: number; projectId?: string }
+  | {
+      ok: true;
+      messages: ProjectedMessage[];
+      baseIndex: number;
+      projectId?: string;
+      priorGenerations?: PriorGenerationsState;
+    }
   | { ok: false; code: 'not-found' | 'unavailable'; error: string };
 
 export interface ChildRunSummary {
@@ -2263,6 +2297,15 @@ export type AgentWorkerEvent =
   | PluginMcpResultEvent
   | PluginAgentWorkerEvent
   | ParentLifecycleEvent
+  /** 会话就地换代：conversationId 与 generation 不变，只切换 sessionFile */
+  | {
+      type: 'session-rotated';
+      identity: SessionIdentity;
+      seq: number;
+      sessionFile: string;
+      previousSessionFile?: string;
+      at: number;
+    }
   | ChildLifecycleEvent
   | {
       type: 'workspace-branch-context-consumed';
@@ -5797,6 +5840,17 @@ const agentWorkerEventParsers = {
     'any',
     (value: Record<string, unknown>): AgentWorkerEvent | null => {
       return parseAgentSessionCustomEntry(value.entry)
+        ? (value as unknown as AgentWorkerEvent)
+        : null;
+    }
+  ),
+  'session-rotated': requireEventIdentity(
+    'parent',
+    (value: Record<string, unknown>): AgentWorkerEvent | null => {
+      return isNonEmptyString(value.sessionFile) &&
+        typeof value.at === 'number' &&
+        Number.isFinite(value.at) &&
+        (value.previousSessionFile === undefined || isNonEmptyString(value.previousSessionFile))
         ? (value as unknown as AgentWorkerEvent)
         : null;
     }
