@@ -837,6 +837,8 @@ export const zhTranslations: Record<string, string> = {
   'Scheduled: {{summary}}': '定时：{{summary}}',
   'Session updates': '会话更新',
   'Session updates: {{summary}}': '会话更新：{{summary}}',
+  'Context refresh: saving notes before starting a fresh context': '上下文换代：先把要记的写进记忆',
+  'Context snapshot carried over from the previous generation': '上一代上下文的交接简报',
   '{{count}} thinking steps': '{{count}} 段思考',
   Activity: '过程',
   'After you send a new message, fold earlier turns down to the question, timestamp and duration; the latest turn stays expanded':
