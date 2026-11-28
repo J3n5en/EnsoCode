@@ -109,12 +109,20 @@ describe('parsePorcelainZ', () => {
     });
   });
 
-  it('超过上限时只列前 N 条，总数照实给', () => {
+  it('超过上限时只列前 N 条，总数照实给，并支持 offset/limit 翻页与截断提示', () => {
     const entries = Array.from({ length: REPO_STATUS_FILE_MAX + 5 }, (_, index) => `?? f${index}`);
     const parsed = parsePorcelainZ(`${entries.join('\0')}\0`);
     expect(parsed.total).toBe(REPO_STATUS_FILE_MAX + 5);
     expect(parsed.files).toHaveLength(REPO_STATUS_FILE_MAX);
     expect(parsed.files[0]).toEqual({ status: '??', path: 'f0' });
+    expect(parsed.hasMore).toBe(true);
+    expect(parsed.note).toBe(`共 ${REPO_STATUS_FILE_MAX + 5} 条，已显示 ${REPO_STATUS_FILE_MAX}`);
+
+    const page2 = parsePorcelainZ(`${entries.join('\0')}\0`, REPO_STATUS_FILE_MAX, 10);
+    expect(page2.offset).toBe(REPO_STATUS_FILE_MAX);
+    expect(page2.files).toHaveLength(5);
+    expect(page2.files[0]).toEqual({ status: '??', path: `f${REPO_STATUS_FILE_MAX}` });
+    expect(page2.hasMore).toBeUndefined();
   });
 });
 

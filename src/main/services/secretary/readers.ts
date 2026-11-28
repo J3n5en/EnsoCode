@@ -41,6 +41,10 @@ import { readRepoDiff } from './repoDiff';
 import {
   REPO_STATUS_COMMIT_DEFAULT,
   REPO_STATUS_COMMIT_MAX,
+  REPO_STATUS_FILE_LIMIT_MAX,
+  REPO_STATUS_FILE_MAX,
+  REPO_STATUS_WORKTREE_DEFAULT,
+  REPO_STATUS_WORKTREE_MAX,
   type RepoScopeCandidate,
   type RepoStatusDeps,
   type RepoStatusSnapshot,
@@ -56,7 +60,7 @@ export { projectAliasesFromSettings };
 
 const DEFAULT_SESSION_LIMIT = 50;
 const MAX_SESSION_LIMIT = 100;
-const DEFAULT_READ_LIMIT = 10;
+const DEFAULT_READ_LIMIT = 6;
 const MAX_READ_LIMIT = 30;
 
 /** 秘书没有工作区的三种伪项目：没有可派活的目录，也不该出现在它的项目清单里 */
@@ -363,6 +367,9 @@ function presentRepoStatus(
     ...(snapshot.contains ? { contains: snapshot.contains } : {}),
     changes: {
       total: snapshot.changes.total,
+      ...(snapshot.changes.offset !== undefined ? { offset: snapshot.changes.offset } : {}),
+      ...(snapshot.changes.hasMore ? { hasMore: true } : {}),
+      ...(snapshot.changes.note ? { note: snapshot.changes.note } : {}),
       files: snapshot.changes.files.map((file) => ({
         status: file.status,
         path: redactSecrets(file.path),
@@ -374,6 +381,16 @@ function presentRepoStatus(
       branch: worktree.branch === null ? null : redactSecrets(worktree.branch),
       head: worktree.head,
     })),
+    ...(snapshot.worktreesMeta
+      ? {
+          worktreesTotal: snapshot.worktreesMeta.total,
+          ...(snapshot.worktreesMeta.offset > 0
+            ? { worktreesOffset: snapshot.worktreesMeta.offset }
+            : {}),
+          ...(snapshot.worktreesMeta.hasMore ? { worktreesHasMore: true } : {}),
+          ...(snapshot.worktreesMeta.note ? { worktreesNote: snapshot.worktreesMeta.note } : {}),
+        }
+      : {}),
   };
 }
 
@@ -569,6 +586,18 @@ export function createSecretaryReadHandlers(ports: SecretaryReadPorts): Secretar
       const readable = page.ok
         ? projectReadableMessages(page.messages, { limit, baseIndex: page.baseIndex })
         : { messages: [], hasMore: false };
+      const windowReadableTotal =
+        page.ok && readable.hasMore
+          ? projectReadableMessages(page.messages, {
+              limit: Math.max(1, page.messages.length),
+              baseIndex: page.baseIndex,
+            }).messages.length
+          : 0;
+      const messagesNote = readable.hasMore
+        ? page.ok && page.baseIndex === 0
+          ? `共 ${windowReadableTotal} 条，已显示 ${readable.messages.length}`
+          : `共 ${Math.max(windowReadableTotal, readable.messages.length)}+ 条，已显示 ${readable.messages.length}`
+        : undefined;
       const source = `session:${conversationId}`;
       const goal = await goalResultOf(source, conversationId);
       const messages = readable.messages.map((message) => ({
@@ -594,6 +623,7 @@ export function createSecretaryReadHandlers(ports: SecretaryReadPorts): Secretar
           messages,
           hasMore: readable.hasMore,
           ...(readable.hasMore ? { nextBefore } : {}),
+          ...(messagesNote ? { note: messagesNote } : {}),
           ...(page.ok ? {} : { historyError: page.code }),
           // 挂着自定提醒：会话在等自己定的时间点，不是卡住
           ...(reminders.length > 0
@@ -790,6 +820,22 @@ export function createSecretaryReadHandlers(ports: SecretaryReadPorts): Secretar
       const limit = countParam(params.limit, REPO_STATUS_COMMIT_DEFAULT, REPO_STATUS_COMMIT_MAX);
       const base = stringParam(params, 'base');
       const contains = stringParam(params, 'contains');
+      const filesOffset =
+        params.filesOffset !== undefined ? offsetParam(params.filesOffset) : undefined;
+      const filesLimit =
+        params.filesLimit !== undefined
+          ? countParam(params.filesLimit, REPO_STATUS_FILE_MAX, REPO_STATUS_FILE_LIMIT_MAX)
+          : undefined;
+      const worktreesOffset =
+        params.worktreesOffset !== undefined ? offsetParam(params.worktreesOffset) : undefined;
+      const worktreesLimit =
+        params.worktreesLimit !== undefined
+          ? countParam(
+              params.worktreesLimit,
+              REPO_STATUS_WORKTREE_DEFAULT,
+              REPO_STATUS_WORKTREE_MAX
+            )
+          : undefined;
       const scope = await repoScopeOf(params);
       if ('error' in scope) return { ok: false, error: scope.error };
       const outcome = await readRepoStatus(ports.repo, {
@@ -797,6 +843,10 @@ export function createSecretaryReadHandlers(ports: SecretaryReadPorts): Secretar
         limit,
         ...(base ? { base } : {}),
         ...(contains ? { contains } : {}),
+        ...(filesOffset !== undefined ? { filesOffset } : {}),
+        ...(filesLimit !== undefined ? { filesLimit } : {}),
+        ...(worktreesOffset !== undefined ? { worktreesOffset } : {}),
+        ...(worktreesLimit !== undefined ? { worktreesLimit } : {}),
       });
       if (!outcome.ok) return { ok: false, error: outcome.code };
       return {
