@@ -95,6 +95,7 @@ import { builtinRelayUrl, dialRelayUrl, publicRelayUrl } from './pairBuiltinRela
 import { PAIR_DIRECT_ENABLED, PAIR_STUN_SERVERS } from './pairDirectConfig';
 import { isDirectPeerAvailable, mainDirectPeerFactory, preloadDirectPeer } from './pairDirectPeer';
 import { nodeFrameCodec } from './pairFrameCodec';
+import { currentPageAnswer, priorCursorAnswer } from './pairHistoryFrames';
 import { flushChangedMeta, requestPairMeta } from './pairMetaFlush';
 import { startPairNetworkWatch } from './pairNetworkWatch';
 import {
@@ -1148,28 +1149,12 @@ async function handleFrame(
                 : {}),
             }
           : null;
-      const fallbackCursor =
-        validCursor ??
-        (command.beforeIndex <= 0
-          ? (agentBridge?.priorGenerationInitialCursor?.(subscribedId) ?? null)
-          : null);
-      if (fallbackCursor && agentBridge?.readPriorGenerationPage) {
-        void agentBridge
-          .readPriorGenerationPage(subscribedId, fallbackCursor)
-          .then((result) => {
-            if (!result.ok) return;
-            void send(
-              conn,
-              {
-                type: 'prior-history',
-                sessionId: subscribedId,
-                entries: result.entries,
-                cursor: result.cursor,
-              },
-              () => conn.syncRevision === revision && conn.subscribedId === subscribedId
-            );
-          })
-          .catch(() => {});
+      const readPage = agentBridge?.readPriorGenerationPage;
+      if (validCursor && readPage) {
+        const current = () => conn.syncRevision === revision && conn.subscribedId === subscribedId;
+        void priorCursorAnswer(subscribedId, validCursor, (cursor) =>
+          readPage(subscribedId, cursor)
+        ).then((frame) => send(conn, frame, current));
         break;
       }
       conn.pendingHistory = command.beforeIndex;
@@ -1647,38 +1632,20 @@ function forwardSnapshot(event: RendererAgentEvent): void {
     if (conn.pendingHistory !== undefined) {
       if (session && Array.isArray(session.messages)) {
         const page = sliceHistory(session.messages, conn.pendingHistory);
-        if (page.messages.length === 0) {
-          const initialCursor = agentBridge?.priorGenerationInitialCursor?.(subscribedId) ?? null;
-          if (initialCursor && agentBridge?.readPriorGenerationPage) {
-            void agentBridge
-              .readPriorGenerationPage(subscribedId, initialCursor)
-              .then((result) => {
-                if (!result.ok) return;
-                void send(
-                  conn,
-                  {
-                    type: 'prior-history',
-                    sessionId: subscribedId,
-                    entries: result.entries,
-                    cursor: result.cursor,
-                  },
-                  () => conn.syncRevision === revision && conn.subscribedId === subscribedId
-                );
-              })
-              .catch(() => {});
-          }
-        } else {
-          void send(
-            conn,
-            {
-              type: 'history',
-              sessionId: subscribedId,
-              baseIndex: page.baseIndex,
-              messages: page.messages,
-            },
-            () => conn.syncRevision === revision && conn.subscribedId === subscribedId
-          );
-        }
+        const readPage = agentBridge?.readPriorGenerationPage;
+        const answer = currentPageAnswer(
+          subscribedId,
+          page,
+          page.messages.length === 0
+            ? (agentBridge?.priorGenerationInitialCursor?.(subscribedId) ?? null)
+            : null,
+          readPage ? (cursor) => readPage(subscribedId, cursor) : undefined
+        );
+        const current = () => conn.syncRevision === revision && conn.subscribedId === subscribedId;
+        void send(conn, answer.history, current);
+        void answer.prior?.then((frame) => {
+          if (frame) void send(conn, frame, current);
+        });
       }
       conn.pendingHistory = undefined;
       if (!(sync?.sessionId === subscribedId && !sync.answered)) {
@@ -1808,6 +1775,33 @@ function forwardSnapshot(event: RendererAgentEvent): void {
   }
 }
 
+/**
+ * 秘书换代后手机端收口：
+ * - 补一条 messages-truncated(length 0)：不认 session-rotated 的旧手机 / 旧 iOS 壳也会清空当前代，
+ *   新一代从 index 0 写入时不会和旧代残留混排（新手机已把它们挪进旧代，裁剪是空操作）；
+ * - 给订阅着的新手机按权威记录重推上一代尾页与游标（replace），只加载过半截历史时也不会缺口。
+ */
+function afterSessionRotated(event: RendererAgentEvent, sessionId: string): void {
+  const identity = (event as { identity?: unknown }).identity;
+  forwardAgentEvent({
+    type: 'messages-truncated',
+    identity,
+    seq: (event as { seq?: number }).seq ?? 0,
+    length: 0,
+  } as unknown as RendererAgentEvent);
+  const cursor = agentBridge?.priorGenerationInitialCursor?.(sessionId) ?? null;
+  const readPage = agentBridge?.readPriorGenerationPage;
+  if (!cursor || !readPage) return;
+  for (const conn of connections.values()) {
+    if (!conn.phoneOnline || conn.deskGuest || conn.subscribedId !== sessionId) continue;
+    const revision = conn.syncRevision;
+    const current = () => conn.syncRevision === revision && conn.subscribedId === sessionId;
+    void priorCursorAnswer(sessionId, cursor, (next) => readPage(sessionId, next)).then((frame) => {
+      if (frame.type === 'prior-history') void send(conn, { ...frame, replace: true }, current);
+    });
+  }
+}
+
 const approvalPushNotifications = new ApprovalNotificationGate();
 
 /** agentHost 事件出口：所有会话事件先入日志，再按订阅规则下发。 */
@@ -1874,6 +1868,7 @@ export function forwardAgentEvent(event: RendererAgentEvent): void {
       () => conn.syncRevision === revision && conn.subscribedId === subscribedId
     );
   }
+  if (e.type === 'session-rotated' && flatSessionId) afterSessionRotated(event, flatSessionId);
 }
 
 /** renderer 推来的目录/项目/provider（provider 已剥 apiKey/baseUrl） */
