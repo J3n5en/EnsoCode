@@ -41,6 +41,8 @@ export interface SchedulePorts {
     summary: string;
     secretaryConversationId: string | null;
   }): void;
+  /** 立即触发一条定时（放入 outbox 并安排投递）；测试可省略 */
+  runNow?(update: SecretaryUpdate): void;
 }
 
 /** 系统定时重算只需要读写与时钟，回传宿主不必带审计与 id 生成 */
@@ -58,8 +60,9 @@ function ownedConversation(id: string | null | undefined): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
-/** 一次性按 at，cron 按 lastFiredAt（没有则创建时间）之后的下一次 */
+/** 一次性按 at，cron 按 lastFiredAt（没有则创建时间）之后的下一次；暂停时返回 undefined */
 export function nextRunAt(schedule: SecretarySchedule): number | undefined {
+  if (schedule.enabled === false) return undefined;
   if ('at' in schedule && schedule.at) {
     const time = Date.parse(schedule.at);
     return Number.isNaN(time) ? undefined : time;
@@ -123,6 +126,7 @@ export function scheduleView(schedule: SecretarySchedule): SecretaryScheduleView
     id: schedule.id,
     name: schedule.name,
     prompt: schedule.prompt,
+    enabled: schedule.enabled !== false,
   };
   if ('at' in schedule && schedule.at) view.at = schedule.at;
   if ('cron' in schedule && schedule.cron) view.cron = schedule.cron;
@@ -263,7 +267,7 @@ export function removeSchedule(
 }
 
 export type SecretaryScheduleHandlers = Record<
-  'schedule_add' | 'schedule_list' | 'schedule_remove',
+  'schedule_add' | 'schedule_update' | 'schedule_list' | 'schedule_remove' | 'schedule_run_now',
   SecretaryOpHandler
 >;
 
@@ -277,6 +281,7 @@ export function createSecretaryScheduleHandlers(ports: SchedulePorts): Secretary
       const cronRaw = stringParam(params, 'cron');
       if (Boolean(atRaw) === Boolean(cronRaw))
         return auditFailure(ports, ctx, 'schedule_add', 'exactly-one-of-at-or-cron');
+      const enabled = typeof params.enabled === 'boolean' ? params.enabled : true;
       const now = ports.now();
       const id = ports.newId();
       const secretaryConversationId = ownedConversation(ctx.secretaryConversationId);
@@ -291,6 +296,7 @@ export function createSecretaryScheduleHandlers(ports: SchedulePorts): Secretary
           prompt,
           createdAt: now,
           at: new Date(time).toISOString(),
+          ...(!enabled ? { enabled: false } : {}),
           ...(secretaryConversationId ? { secretaryConversationId } : {}),
         };
       } else {
@@ -304,6 +310,7 @@ export function createSecretaryScheduleHandlers(ports: SchedulePorts): Secretary
           prompt,
           createdAt: now,
           cron: parsed.source,
+          ...(!enabled ? { enabled: false } : {}),
           ...(secretaryConversationId ? { secretaryConversationId } : {}),
         };
       }
@@ -325,8 +332,79 @@ export function createSecretaryScheduleHandlers(ports: SchedulePorts): Secretary
       const next = nextRunAt(schedule);
       return {
         ok: true,
-        result: { scheduleId: id, ...(next !== undefined ? { nextRunAt: next } : {}) },
+        result: {
+          scheduleId: id,
+          enabled,
+          ...(next !== undefined ? { nextRunAt: next } : {}),
+        },
       };
+    },
+
+    schedule_update(params, ctx) {
+      const scheduleId = stringParam(params, 'scheduleId');
+      if (!scheduleId) return invalidArguments;
+      const schedules = ports.schedules();
+      const existing = schedules.find((candidate) => candidate.id === scheduleId);
+      if (!existing) return auditFailure(ports, ctx, 'schedule_update', 'not-found', scheduleId);
+      if (existing.system)
+        return auditFailure(ports, ctx, 'schedule_update', 'system-schedule', scheduleId);
+      const name = stringParam(params, 'name') ?? existing.name;
+      const prompt = stringParam(params, 'prompt') ?? existing.prompt;
+      const atRaw = stringParam(params, 'at');
+      const cronRaw = stringParam(params, 'cron');
+      if (atRaw && cronRaw)
+        return auditFailure(ports, ctx, 'schedule_update', 'exactly-one-of-at-or-cron', scheduleId);
+      const enabled =
+        typeof params.enabled === 'boolean' ? params.enabled : existing.enabled !== false;
+      const now = ports.now();
+      let timing: { at: string } | { cron: string };
+      if (atRaw) {
+        const time = Date.parse(atRaw);
+        if (Number.isNaN(time))
+          return auditFailure(ports, ctx, 'schedule_update', 'invalid-at', scheduleId);
+        if (time <= now)
+          return auditFailure(ports, ctx, 'schedule_update', 'at-in-past', scheduleId);
+        timing = { at: new Date(time).toISOString() };
+      } else if (cronRaw) {
+        const cron = parseCron(cronRaw)?.source ?? parseScheduleText(cronRaw);
+        const parsed = cron ? parseCron(cron) : undefined;
+        if (!parsed || nextRun(parsed, now) === undefined)
+          return auditFailure(ports, ctx, 'schedule_update', 'invalid-cron', scheduleId);
+        timing = { cron: parsed.source };
+      } else if ('at' in existing && existing.at) {
+        timing = { at: existing.at };
+      } else {
+        timing = { cron: existing.cron as string };
+      }
+      const nextSchedule: SecretarySchedule = {
+        id: existing.id,
+        name,
+        prompt,
+        createdAt: existing.createdAt,
+        // 从暂停恢复 cron 时将 lastFiredAt 推到 now，避免立刻补发过去错过的周期
+        ...(existing.enabled === false && enabled && 'cron' in timing
+          ? { lastFiredAt: now }
+          : existing.lastFiredAt !== undefined
+            ? { lastFiredAt: existing.lastFiredAt }
+            : {}),
+        ...(!enabled ? { enabled: false } : {}),
+        ...(existing.secretaryConversationId
+          ? { secretaryConversationId: existing.secretaryConversationId }
+          : {}),
+        ...timing,
+      };
+      ports.saveSchedules(
+        schedules.map((candidate) => (candidate.id === scheduleId ? nextSchedule : candidate))
+      );
+      ports.publish();
+      ports.audit({
+        at: now,
+        secretaryConversationId: ctx.secretaryConversationId,
+        op: 'schedule_update',
+        targetId: scheduleId,
+        ok: true,
+      });
+      return { ok: true, result: { schedule: scheduleView(nextSchedule) } };
     },
 
     schedule_list() {
@@ -337,6 +415,35 @@ export function createSecretaryScheduleHandlers(ports: SchedulePorts): Secretary
       const scheduleId = stringParam(params, 'scheduleId');
       if (!scheduleId) return invalidArguments;
       return removeSchedule(ports, scheduleId, ctx);
+    },
+
+    schedule_run_now(params, ctx) {
+      const scheduleId = stringParam(params, 'scheduleId');
+      if (!scheduleId) return invalidArguments;
+      const target = ports.schedules().find((candidate) => candidate.id === scheduleId);
+      if (!target) return auditFailure(ports, ctx, 'schedule_run_now', 'not-found', scheduleId);
+      const now = ports.now();
+      const update: SecretaryUpdate = {
+        ...scheduleUpdate(target, now),
+        key: `schedule-now:${target.id}:${now}:${ports.newId()}`,
+        ...(ownedConversation(ctx.secretaryConversationId)
+          ? { secretaryConversationId: ownedConversation(ctx.secretaryConversationId) }
+          : {}),
+      };
+      if (!ports.runNow)
+        return auditFailure(ports, ctx, 'schedule_run_now', 'run-now-unavailable', scheduleId);
+      ports.runNow(update);
+      ports.audit({
+        at: now,
+        secretaryConversationId: ctx.secretaryConversationId,
+        op: 'schedule_run_now',
+        targetId: scheduleId,
+        ok: true,
+      });
+      return {
+        ok: true,
+        result: { scheduleId: target.id, name: target.name, queued: true, key: update.key },
+      };
     },
   };
 }
@@ -362,6 +469,13 @@ export function schedulePortsFor(ctx: SecretaryContext): SchedulePorts {
         },
         followDepsFor(ctx.dir)
       );
+    },
+    runNow: (update) => {
+      const s = store();
+      const file = s.dispatch();
+      file.outbox.push(update);
+      s.saveDispatch(file);
+      notifySecretaryChanged();
     },
   };
 }

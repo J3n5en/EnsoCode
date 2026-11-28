@@ -430,10 +430,46 @@ export function secretaryToolFor(ctx: SecretaryContext): SecretaryToolService {
 }
 
 export function toolHandlersFor(ctx: SecretaryContext): {
+  tool_list: SecretaryOpHandler;
+  tool_read: SecretaryOpHandler;
   tool_propose: SecretaryOpHandler;
   tool_run: SecretaryOpHandler;
 } {
   return {
+    tool_list: () => {
+      const tools = secretaryToolFor(ctx)
+        .list()
+        .map((tool) => ({
+          name: tool.name,
+          toolName: secretaryToolDescriptor(tool).name,
+          description: tool.description,
+          runtime: tool.runtime,
+          readOnly: tool.readOnly,
+          timeoutSec: tool.timeoutSec ?? TOOL_TIMEOUT_DEFAULT,
+          parameters: tool.parameters,
+        }));
+      return { ok: true, result: { tools } };
+    },
+    tool_read: (params) => {
+      const raw = typeof params.name === 'string' ? params.name.trim() : '';
+      const slug = raw.startsWith('my_') ? raw.slice(3).replace(/_/gu, '-') : raw;
+      if (!isSecretarySlug(slug)) return { ok: false, error: 'invalid arguments' };
+      const draft = readSecretaryTool(secretaryToolsDir(ctx), slug);
+      if (!draft) return { ok: false, error: 'not-found' };
+      return {
+        ok: true,
+        result: {
+          name: draft.name,
+          toolName: secretaryToolDescriptor(draft).name,
+          description: draft.description,
+          runtime: draft.runtime,
+          readOnly: draft.readOnly,
+          timeoutSec: draft.timeoutSec ?? TOOL_TIMEOUT_DEFAULT,
+          parameters: draft.parameters,
+          code: wrapUntrusted(`tool:${draft.name}`, redactSecrets(draft.code)),
+        },
+      };
+    },
     tool_propose: (params, op) => secretaryToolFor(ctx).propose(params, op),
     tool_run: (params, op) => secretaryToolFor(ctx).run(params, op),
   };

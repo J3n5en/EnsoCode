@@ -230,7 +230,8 @@ function conversationPorts(): Omit<SessionFactoryPorts, 'defaults'> {
 function sessionFactoryPorts(credentialKeys: ReadonlySet<string>): SessionFactoryPorts {
   return {
     ...conversationPorts(),
-    defaults: (projectId, model) => mainSessionDefaultsFor(projectId, credentialKeys, model),
+    defaults: (projectId, model, presetId) =>
+      mainSessionDefaultsFor(projectId, credentialKeys, model, presetId),
   };
 }
 

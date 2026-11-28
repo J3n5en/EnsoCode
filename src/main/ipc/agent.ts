@@ -13,6 +13,7 @@ import { treeWorkRunning } from '@shared/pair/sessionActivity';
 import { providerKeyFor } from '@shared/providers/providerKey';
 import { projectSafeJournal } from '@shared/safeJournalProjection';
 import { appendInboundImageLines } from '@shared/secretary/inboundImages';
+import { resolveSecretaryOps, type SecretaryOp } from '@shared/secretary/tools';
 import { resolveSshTarget } from '@shared/ssh';
 import {
   cleanToolBatchLabel,
@@ -835,7 +836,7 @@ function spawnBoundSessionOnce(
       credentialKeys,
       remoteConfigFor(request.sessionId),
       projectIdFor(request.sessionId),
-      { secretary: secretarySpawnOptions(secretary) }
+      { secretary: secretarySpawnOptions(secretary, request.sessionId) }
     );
   }
   // 派发/跟踪记录是权威：任何入口恢复 worker 都按它补上提问转交，不看渲染层传参
@@ -906,7 +907,10 @@ function pluginSecretaryName(projectId: string): string | null {
 /**
  * 模型每轮看到的都是最新配置；插件与技能勾选在 spawn 时定死，改了要释放会话。
  */
-function secretarySpawnOptions(ctx: SecretaryContext): {
+function secretarySpawnOptions(
+  ctx: SecretaryContext,
+  sessionId?: string
+): {
   systemPrompt: string;
   pluginIds: string[];
   /** 勾选且被信任的插件；没勾选的插件不进会话，信任它也没有意义 */
@@ -915,10 +919,17 @@ function secretarySpawnOptions(ctx: SecretaryContext): {
   /** 启用的自有 skill 目录：停用的不挂，改了要释放会话 */
   skillDirs: string[];
   tools: SecretaryToolDescriptor[];
+  /** 按当前环境裁剪后的内置秘书工具名子集 */
+  ops: SecretaryOp[];
 } {
   const store = new SecretaryStore(ctx.dir);
   const profile = store.profile();
   const pluginIds = profile?.pluginIds ?? [];
+  const hasColleagues = secretaryContexts().some((other) => other.id !== ctx.id);
+  const contactBound = contactBoundFor(ctx);
+  const conv = sessionId ? sourceAuthority?.conversation(sessionId) : undefined;
+  const historySearchAvailable =
+    secretaryContextGenerationsEnabled() || (conv?.previousSessionFiles?.length ?? 0) > 0;
   return {
     systemPrompt: secretarySystemPrompt(ctx, store, profile),
     pluginIds,
@@ -926,6 +937,7 @@ function secretarySpawnOptions(ctx: SecretaryContext): {
     skillIds: profile?.skillIds ?? [],
     skillDirs: secretarySkillDirs(secretarySkillsDir(ctx), profile?.disabledSkillNames ?? []),
     tools: secretaryToolDescriptors(secretaryToolsDir(ctx)),
+    ops: resolveSecretaryOps({ hasColleagues, contactBound, historySearchAvailable }),
   };
 }
 

@@ -5,6 +5,9 @@ import { SILENCE_TURN_TOOL } from './silence';
 export const SECRETARY_OPS = [
   'project_list',
   'project_info',
+  'model_list',
+  'preset_list',
+  'board_snapshot',
   'repo_status',
   'repo_diff',
   'session_list',
@@ -28,6 +31,7 @@ export const SECRETARY_OPS = [
   'needs_user_escalate',
   'session_answer',
   'session_takeover_propose',
+  'proposal_cancel',
   'image_view',
   'contact_send_file',
   'cleanup_list',
@@ -35,10 +39,14 @@ export const SECRETARY_OPS = [
   'todo_list',
   'todo_item_add',
   'todo_item_update',
+  'todo_item_remove',
+  'todo_item_reopen',
   'todo_item_dispatch',
   'schedule_add',
+  'schedule_update',
   'schedule_list',
   'schedule_remove',
+  'schedule_run_now',
   'trigger_list',
   'trigger_create',
   'trigger_update',
@@ -47,6 +55,8 @@ export const SECRETARY_OPS = [
   'trigger_test',
   'secretary_profile_propose',
   'skill_propose',
+  'tool_list',
+  'tool_read',
   'tool_propose',
   'secretary_list',
   'secretary_message',
@@ -55,6 +65,30 @@ export const SECRETARY_OPS = [
 ] as const;
 
 export type SecretaryOp = (typeof SECRETARY_OPS)[number];
+
+const SECRETARY_OP_SET: ReadonlySet<string> = new Set(SECRETARY_OPS);
+
+export function isSecretaryOp(value: unknown): value is SecretaryOp {
+  return typeof value === 'string' && SECRETARY_OP_SET.has(value);
+}
+
+/** 按当前秘书环境条件裁剪无关工具，降低固定前缀 token 开销并减少误选 */
+export interface SecretaryOpsContext {
+  hasColleagues: boolean;
+  contactBound: boolean;
+  historySearchAvailable: boolean;
+}
+
+export function resolveSecretaryOps(ctx: SecretaryOpsContext): SecretaryOp[] {
+  const hidden = new Set<SecretaryOp>();
+  if (!ctx.hasColleagues) {
+    hidden.add('secretary_list');
+    hidden.add('secretary_message');
+  }
+  if (!ctx.contactBound) hidden.add('contact_send_file');
+  if (!ctx.historySearchAvailable) hidden.add('history_search');
+  return SECRETARY_OPS.filter((op) => !hidden.has(op));
+}
 
 /**
  * session_send 的投递方式：queue 排在目标会话当前回合之后（默认），

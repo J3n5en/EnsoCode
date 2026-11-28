@@ -96,7 +96,11 @@ import { REMINDER_MAX_DELAY_MS, REMINDERS_FILE, toReminderSummary } from '@share
 import type { RequestBodyUsage } from '@shared/requestBodyUsage';
 import { SECRETARY_BRIEF_CUSTOM_TYPE } from '@shared/secretary/generation';
 import { turnCalledSilenceTurn, turnRequestedSilence } from '@shared/secretary/silence';
-import { isSecretaryToolAllowed, type SecretaryInvokeOp } from '@shared/secretary/tools';
+import {
+  isSecretaryToolAllowed,
+  type SecretaryInvokeOp,
+  type SecretaryOp,
+} from '@shared/secretary/tools';
 import { computeStats, toUsageTotals } from '@shared/sessionStats';
 import type { SmartCompactMode } from '@shared/smartCompactMode';
 import { buildSshShellCommand, shellQuote } from '@shared/ssh';
@@ -2210,7 +2214,8 @@ export class SessionSupervisor {
           command.askRelay,
           command.dcgExemptRules,
           command.dcgExtraPacks,
-          command.secretaryTrustedPluginIds
+          command.secretaryTrustedPluginIds,
+          command.secretaryOps
         );
         if (command.forkFrom) this.injectForkTranscript(command.identity, command.forkFrom);
         return;
@@ -2940,7 +2945,8 @@ export class SessionSupervisor {
     askRelay?: { name: string },
     dcgExemptRules: readonly string[] = [],
     dcgExtraPacks: readonly string[] = [],
-    secretaryTrustedPluginIds: readonly string[] = []
+    secretaryTrustedPluginIds: readonly string[] = [],
+    secretaryOps?: readonly string[]
   ): Promise<void> {
     const sessionId = identity.sessionId;
     const sessionEditMode = resolveEditMode(requestedEditMode, hashlineEditEnabled);
@@ -3806,7 +3812,12 @@ export class SessionSupervisor {
     );
     const sessionTools = [
       ...buildCoreTools(),
-      ...(secretary ? createSecretaryTools(secretary) : []),
+      ...(secretary
+        ? createSecretaryTools(
+            secretary,
+            secretaryOps ? (secretaryOps as readonly SecretaryOp[]) : undefined
+          )
+        : []),
       ...(secretary ? [createSilenceTurnTool()] : []),
       // 秘书自造工具：名字与参数结构由 Main 下发，非只读的每次都要人确认
       ...(secretary

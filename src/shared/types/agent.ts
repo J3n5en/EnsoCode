@@ -99,7 +99,12 @@ import { parseRequestBodyUsage, type RequestBodyUsage } from '../requestBodyUsag
 import { parseRtkToolStats, type RtkToolStats } from '../rtk';
 import { parseSecretaryToolDescriptors } from '../secretary/customTools';
 import { type GoalResult, parseGoalResult } from '../secretary/goalResult';
-import { SECRETARY_INTERNAL_OPS, SECRETARY_OPS, type SecretaryInvokeOp } from '../secretary/tools';
+import {
+  isSecretaryOp,
+  SECRETARY_INTERNAL_OPS,
+  SECRETARY_OPS,
+  type SecretaryInvokeOp,
+} from '../secretary/tools';
 import { resolveShellLimits, type ShellLimits } from '../shellLimits';
 import { parseSmartCompactMode, type SmartCompactMode } from '../smartCompactMode';
 import { parseSshTimeoutSeconds } from '../sshTimeout';
@@ -1543,6 +1548,8 @@ export type AgentCommand =
        * 这些插件的非只读工具不再逐次确认，受保护动作底线照常生效。
        */
       secretaryTrustedPluginIds?: string[];
+      /** 仅秘书会话：按当前环境裁剪后允许下发的内置秘书工具名子集；缺省按全量 SECRETARY_OPS */
+      secretaryOps?: string[];
       /** 期望的 Plan 模式；与会话 jsonl 折叠结果不同时由 worker 追加切换条目 */
       planMode?: boolean;
     }
@@ -4274,6 +4281,7 @@ const agentCommandParsers = {
         'botWriteLock',
         'protectedActions',
         'secretaryTrustedPluginIds',
+        'secretaryOps',
         'planMode',
         'instanceId',
         'forkFrom',
@@ -4376,6 +4384,13 @@ const agentCommandParsers = {
           value.secretaryTrustedPluginIds.every(
             (entry) => typeof entry === 'string' && entry.length > 0 && entry.length <= 256
           )
+        )) ||
+      (value.secretaryOps !== undefined &&
+        !(
+          value.secretaryMode === true &&
+          Array.isArray(value.secretaryOps) &&
+          value.secretaryOps.length <= 200 &&
+          value.secretaryOps.every(isSecretaryOp)
         )) ||
       (value.instanceId !== undefined && !isUuid(value.instanceId)) ||
       (value.forkFrom !== undefined && !isNonEmptyString(value.forkFrom))

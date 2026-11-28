@@ -1677,6 +1677,8 @@ export function spawnSession(
       skillDirs?: readonly string[];
       /** 秘书自造工具的描述符：worker 只按这些确切名字挂工具 */
       tools?: readonly SecretaryToolDescriptor[];
+      /** 按环境裁剪后的内置秘书工具子集；缺省下发全量 */
+      ops?: readonly string[];
     };
     /**
      * Main 给这次 spawn 的实例号（目前只有 Bot 宿主传）：随 spawn-parent 下发，之后同会话的 prompt / steer /
@@ -1926,6 +1928,7 @@ export function spawnSession(
     ...(secretary?.trustedPluginIds?.length
       ? { secretaryTrustedPluginIds: [...secretary.trustedPluginIds] }
       : {}),
+    ...(secretary?.ops ? { secretaryOps: [...secretary.ops] } : {}),
     ...(options?.bot?.groupTasks ? { botGroupTasks: true } : {}),
     ...(options?.bot?.groupTasks && options.bot.discussMode ? { botDiscussMode: true } : {}),
     ...(options?.bot?.routines ? { botRoutines: true } : {}),

@@ -362,9 +362,12 @@ const DISPATCH_OPS = [
   'needs_user_escalate',
   'session_answer',
   'session_takeover_propose',
+  'proposal_cancel',
   'todo_list',
   'todo_item_add',
   'todo_item_update',
+  'todo_item_remove',
+  'todo_item_reopen',
   'todo_item_dispatch',
 ] as const;
 
@@ -867,6 +870,8 @@ function draftFromParams(params: Record<string, unknown>): DispatchDraft | null 
   if (goal) draft.goal = goal;
   const model = modelParam(params.model);
   if (model) draft.model = model;
+  const presetId = stringParam(params, 'presetId');
+  if (presetId) draft.presetId = presetId;
   const todoId = stringParam(params, 'todoId');
   if (todoId) draft.todoId = todoId;
   const base = baseFromParams(params);
@@ -992,6 +997,7 @@ async function executeDispatch(
       ? { model: { providerId: draft.model.providerId, modelId: draft.model.modelId } }
       : {}),
     ...(draft.model?.thinkingLevel ? { thinkingLevel: draft.model.thinkingLevel } : {}),
+    ...(draft.presetId ? { presetId: draft.presetId } : {}),
     ...(draft.goal ? { goal: draft.goal } : {}),
     ...(draft.checkout ? { checkout: draft.checkout } : {}),
     ...(draft.baseRef ? { baseRef: draft.baseRef } : {}),
@@ -2673,6 +2679,36 @@ export function createSecretaryDispatchHandlers(
       };
     },
 
+    async proposal_cancel(params, ctx) {
+      const proposalId = stringParam(params, 'proposalId');
+      if (!proposalId) return invalidArguments;
+      const file = ports.dispatchFile();
+      const proposal = file.proposals[proposalId];
+      if (!proposal) return auditFailure(ports, ctx, 'proposal_cancel', 'not-found', proposalId);
+      if (proposal.status !== 'pending') {
+        return auditFailure(
+          ports,
+          ctx,
+          'proposal_cancel',
+          `proposal-not-pending:${proposal.status}`,
+          proposalId
+        );
+      }
+      const now = ports.now();
+      file.proposals[proposalId] = { ...proposal, status: 'rejected', updatedAt: now };
+      ports.saveDispatch(file);
+      ports.audit({
+        at: now,
+        secretaryConversationId: ctx.secretaryConversationId,
+        op: 'proposal_cancel',
+        targetId: proposalId,
+        ok: true,
+        detail: proposal.kind,
+      });
+      notifySecretaryChanged();
+      return { ok: true, result: { proposalId, kind: proposal.kind, status: 'cancelled' } };
+    },
+
     async todo_item_add(params, ctx) {
       const text = stringParam(params, 'text');
       if (!text) return invalidArguments;
@@ -2766,6 +2802,44 @@ export function createSecretaryDispatchHandlers(
       };
     },
 
+    async todo_item_remove(params, ctx) {
+      const todoId = stringParam(params, 'todoId');
+      if (!todoId) return invalidArguments;
+      const todos = await ports.todos();
+      const target = todos.find((candidate) => candidate.id === todoId);
+      if (!target) return auditFailure(ports, ctx, 'todo_item_remove', 'not-found', todoId);
+      const now = ports.now();
+      ports.saveTodos(todos.filter((candidate) => candidate.id !== todoId));
+      ports.audit({
+        at: now,
+        secretaryConversationId: ctx.secretaryConversationId,
+        op: 'todo_item_remove',
+        targetId: todoId,
+        ok: true,
+      });
+      notifySecretaryChanged();
+      return { ok: true, result: { todoId, removed: true } };
+    },
+
+    async todo_item_reopen(params, ctx) {
+      const todoId = stringParam(params, 'todoId');
+      if (!todoId) return invalidArguments;
+      const todos = await ports.todos();
+      const now = ports.now();
+      const opened = reopenTodo(todos, todoId, now);
+      if (!opened.found) return auditFailure(ports, ctx, 'todo_item_reopen', 'not-found', todoId);
+      if (opened.changed) ports.saveTodos(opened.todos);
+      ports.audit({
+        at: now,
+        secretaryConversationId: ctx.secretaryConversationId,
+        op: 'todo_item_reopen',
+        targetId: todoId,
+        ok: true,
+      });
+      notifySecretaryChanged();
+      return { ok: true, result: { todoId, reopened: opened.changed } };
+    },
+
     async todo_item_dispatch(params, ctx) {
       const todoId = stringParam(params, 'todoId');
       if (!todoId || !ctx.secretaryConversationId) return invalidArguments;
@@ -2783,9 +2857,11 @@ export function createSecretaryDispatchHandlers(
       const worktree = typeof params.worktree === 'boolean' ? params.worktree : true;
       const base = baseFromParams(params);
       const goal = stringParam(params, 'goal') ?? todoDefaultGoal(todo.text);
+      const presetId = stringParam(params, 'presetId');
       const draft: DispatchDraft = {
         projectId,
         prompt: todoDispatchPrompt(todo.text, stringParam(params, 'prompt')),
+        ...(presetId ? { presetId } : {}),
         // 不给标题时会话按 prompt 开头起名，prompt 常以共同背景开头，几个会话会重名
         ...(title ? { title } : {}),
         ...(goal ? { goal } : {}),

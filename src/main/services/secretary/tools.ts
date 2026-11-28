@@ -53,6 +53,9 @@ export function secretaryHandlersFor(
 ): HandlerMap {
   const restricted = profile !== undefined;
   const dispatchPorts = dispatchPortsFor(ctx);
+  const dispatches = createSecretaryDispatchHandlers(
+    profile ? { ...dispatchPorts, profile } : dispatchPorts
+  );
   const schedules = scheduleHandlersFor(ctx);
   const profiles = profileHandlersFor(ctx);
   const skills = skillHandlersFor(ctx);
@@ -62,14 +65,21 @@ export function secretaryHandlersFor(
     image_view: imageViewHandlerFor(ctx.dir),
     contact_send_file: denyWhenRestricted(contactSendFileHandlerFor(ctx.dir), restricted),
     ...cleanupHandlersFor(ctx, profile),
-    ...createSecretaryDispatchHandlers(profile ? { ...dispatchPorts, profile } : dispatchPorts),
+    ...dispatches,
+    proposal_cancel: denyWhenRestricted(dispatches.proposal_cancel, restricted),
+    todo_item_remove: denyWhenRestricted(dispatches.todo_item_remove, restricted),
+    todo_item_reopen: denyWhenRestricted(dispatches.todo_item_reopen, restricted),
     schedule_list: schedules.schedule_list,
     schedule_add: denyWhenRestricted(schedules.schedule_add, restricted),
+    schedule_update: denyWhenRestricted(schedules.schedule_update, restricted),
     schedule_remove: denyWhenRestricted(schedules.schedule_remove, restricted),
+    schedule_run_now: denyWhenRestricted(schedules.schedule_run_now, restricted),
     ...createSecretaryTriggerHandlers(ctx, { restricted }),
     ...githubOpsHandlersFor(ctx, profile),
     secretary_profile_propose: denyWhenRestricted(profiles.secretary_profile_propose, restricted),
     skill_propose: denyWhenRestricted(skills.skill_propose, restricted),
+    tool_list: customTools.tool_list,
+    tool_read: customTools.tool_read,
     tool_propose: denyWhenRestricted(customTools.tool_propose, restricted),
     tool_run: customTools.tool_run,
     ...peerHandlersFor(ctx),

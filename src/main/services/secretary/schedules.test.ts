@@ -292,6 +292,44 @@ describe('schedule_list 与 schedule_remove', () => {
     expect(result.ok).toBe(false);
     expect(h.state.audit[0]).toMatchObject({ op: 'schedule_remove', ok: false });
   });
+
+  it('schedule_update 支持修改内容、暂停与恢复，暂停的定时不会被 fireDue 触发', async () => {
+    const h = harness([cron({ id: 's2', cron: '0 10 * * *' })], at(9));
+    const handlers = createSecretaryScheduleHandlers(h.ports);
+    const paused = await handlers.schedule_update(
+      { scheduleId: 's2', name: '改名', enabled: false },
+      { secretaryConversationId: 'sec1' }
+    );
+    expect(paused.ok).toBe(true);
+    expect(h.state.schedules[0]).toMatchObject({ name: '改名', enabled: false });
+    expect(fireDue(h.state.schedules, at(10)).updates).toEqual([]);
+
+    h.state.now = at(11);
+    const resumed = await handlers.schedule_update(
+      { scheduleId: 's2', enabled: true },
+      { secretaryConversationId: 'sec1' }
+    );
+    expect(resumed.ok).toBe(true);
+    expect(h.state.schedules[0].enabled).toBeUndefined();
+    // 恢复时 lastFiredAt 推到当前时间，不会补发暂停期间错过的 10 点
+    expect(fireDue(h.state.schedules, at(11)).updates).toEqual([]);
+  });
+
+  it('schedule_run_now 立即将定时入队投递且不删除原定时', async () => {
+    const queued: unknown[] = [];
+    const h = harness([cron({ id: 's2' })], at(9));
+    const handlers = createSecretaryScheduleHandlers({
+      ...h.ports,
+      runNow: (update) => queued.push(update),
+    });
+    const res = await handlers.schedule_run_now(
+      { scheduleId: 's2' },
+      { secretaryConversationId: 'sec1' }
+    );
+    expect(res.ok).toBe(true);
+    expect(queued).toHaveLength(1);
+    expect(h.state.schedules).toHaveLength(1);
+  });
 });
 
 describe('系统定时', () => {

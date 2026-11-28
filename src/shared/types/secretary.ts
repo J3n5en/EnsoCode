@@ -83,6 +83,8 @@ export interface DispatchDraft {
   title?: string;
   goal?: string;
   model?: DispatchModelRef;
+  /** 可选预设 id；未传跟随默认预设 */
+  presetId?: string;
   worktree: boolean;
   todoId?: string;
   /** 基线：从项目的哪个现有检出、哪个 ref 起新分支。只在 worktree 为真时生效 */
@@ -587,6 +589,8 @@ export type SecretarySchedule = {
   prompt: string;
   createdAt: number;
   lastFiredAt?: number;
+  /** false 表示已暂停，不触发；缺省按启用 */
+  enabled?: boolean;
   /** 创建这条定时的秘书会话。到点投回这里；没有则投到最近活跃会话。系统定时不带 */
   secretaryConversationId?: string;
   system?: 'daily-brief' | { todoId: string };
@@ -602,6 +606,8 @@ export interface SecretaryScheduleView {
   prompt: string;
   at?: string;
   cron?: string;
+  /** false 表示已暂停，缺省视为启用 */
+  enabled?: boolean;
   nextRunAt?: number;
   lastFiredAt?: number;
   secretaryConversationId?: string;

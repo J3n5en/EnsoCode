@@ -368,6 +368,8 @@ function parseDraft(value: unknown): DispatchDraft | undefined {
   if (goal) draft.goal = goal;
   const model = parseDispatchModelRef(value.model);
   if (model) draft.model = model;
+  const presetId = text(value.presetId);
+  if (presetId) draft.presetId = presetId;
   const todoId = text(value.todoId);
   if (todoId) draft.todoId = todoId;
   const checkout = text(value.checkout);
@@ -1018,6 +1020,7 @@ export function parseSchedules(value: unknown): SecretarySchedule[] {
       : { id, name, prompt, createdAt, cron: cron as string };
     const lastFiredAt = time(item.lastFiredAt);
     if (lastFiredAt !== undefined) schedule.lastFiredAt = lastFiredAt;
+    if (item.enabled === false) schedule.enabled = false;
     const secretaryConversationId = text(item.secretaryConversationId);
     if (secretaryConversationId) schedule.secretaryConversationId = secretaryConversationId;
     if (item.system === 'daily-brief') schedule.system = 'daily-brief';
