@@ -265,7 +265,12 @@ import {
 import { readHarnessRuleFiles, resolveHarnessSkillRoots } from './harnessAssets';
 import { type ContextMessage, sanitizeContextMessages } from './imageContext';
 import { localReadOperations } from './localReadOperations';
-import { installLongCacheRetention } from './longCacheRetention';
+import {
+  installLongCacheRetention,
+  isSecretaryCacheSession,
+  registerSecretaryCacheSession,
+  unregisterSecretaryCacheSession,
+} from './longCacheRetention';
 import { McpManager } from './mcp';
 import { partitionMcpNamespaces } from './mcpNames';
 import { MCP_SERVER_REGISTRY_DIR } from './mcpStdio';
@@ -1666,6 +1671,7 @@ export class SessionSupervisor {
     managed.unsubscribe();
     try {
       releaseOauthPoolSession(managed.session.sessionId);
+      unregisterSecretaryCacheSession(managed.session.sessionId);
       managed.session.dispose();
     } catch {}
     this.sessions.delete(parentId);
@@ -3982,7 +3988,11 @@ export class SessionSupervisor {
         : SessionManager.create(cwd, this.options.sessionDir),
     });
     ownerGate.syncFromMessages(session.messages);
-    installLongCacheRetention(session.agent, this.isLongCacheRetention);
+    if (secretaryMode) registerSecretaryCacheSession(session.sessionId);
+    installLongCacheRetention(
+      session.agent,
+      secretaryMode ? () => true : this.isLongCacheRetention
+    );
     const codemodeTools = codemodeHost.activeToolNames();
     const cursorBridge = isCursorModel(piModel)
       ? attachCursorBridgeToSession(
@@ -7049,7 +7059,10 @@ export class SessionSupervisor {
       installOauthPoolSelector(runtime, this.selectOauthPool);
       installStreamGuard(runtime);
       installStableToolOrder(runtime);
-      installLongCacheRetention(runtime, this.isLongCacheRetention);
+      installLongCacheRetention(
+        runtime,
+        (options) => this.isLongCacheRetention() || isSecretaryCacheSession(options?.sessionId)
+      );
       return runtime;
     })();
     return this.runtimePromise;
