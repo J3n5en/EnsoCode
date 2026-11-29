@@ -472,6 +472,40 @@ describe('expandSchemaRefs', () => {
     });
   });
 
+  it('菱形引用总展开量有上限，不随层数指数膨胀', () => {
+    const diamond = (levels: number, width: number) => {
+      const $defs: Record<string, unknown> = { [`D${levels}`]: { type: 'string' } };
+      for (let i = levels - 1; i >= 0; i--) {
+        const next = { $ref: `#/$defs/D${i + 1}` };
+        const properties = Object.fromEntries(
+          ['a', 'b', 'c'].slice(0, width).map((name) => [name, next])
+        );
+        $defs[`D${i}`] = { type: 'object', properties };
+      }
+      return expandSchemaRefs({
+        type: 'object',
+        properties: { root: { $ref: '#/$defs/D0' } },
+        $defs,
+      });
+    };
+    const out = diamond(15, 2);
+    const json = JSON.stringify(out);
+    expect(json.includes('"$ref"')).toBe(false);
+    // 不设总量上限时这里是 2^15 份展开、数 MB
+    expect(json.length).toBeLessThan(200_000);
+    // 3 路 16 层不设上限是 3^16 份展开，会挂死
+    expect(JSON.stringify(diamond(16, 3)).length).toBeLessThan(200_000);
+    // 靠近根的引用照常展开
+    expect(out).toMatchObject({
+      properties: {
+        root: {
+          type: 'object',
+          properties: { a: { type: 'object' }, b: { type: 'object' } },
+        },
+      },
+    });
+  });
+
   it('悬空引用被删掉', () => {
     const out = expandSchemaRefs({
       type: 'object',
