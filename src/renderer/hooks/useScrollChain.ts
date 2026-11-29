@@ -8,10 +8,9 @@ import * as React from 'react';
  * 主动把 deltaY 交给最近的 ScrollArea viewport，滚动始终连续。
  */
 export function useScrollChain<T extends HTMLElement = HTMLDivElement>() {
-  const ref = React.useRef<T | null>(null);
-
-  React.useEffect(() => {
-    const element = ref.current;
+  // callback ref 跟着真实 DOM 节点绑定：列表常在拉取数据后才渲染，挂载时跑一次的 effect 拿不到它。
+  // React 19 在节点卸载/替换时调用返回的清理函数。
+  return React.useCallback((element: T | null) => {
     if (!element) return;
     const onWheel = (event: WheelEvent) => {
       if (!event.deltaY) return;
@@ -27,6 +26,4 @@ export function useScrollChain<T extends HTMLElement = HTMLDivElement>() {
     element.addEventListener('wheel', onWheel, { passive: false });
     return () => element.removeEventListener('wheel', onWheel);
   }, []);
-
-  return ref;
 }

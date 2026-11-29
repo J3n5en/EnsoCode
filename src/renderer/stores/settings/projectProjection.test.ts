@@ -151,6 +151,46 @@ describe('project authority projection write guard', () => {
     expect(alpha).toEqual(local);
   });
 
+  // Main 启动时把重复项目并入保留项目：重复项目的别名、信任列表等补到保留项目上，保留项目自己的值优先。
+  it('启动合并后，重复项目的本地设置补到保留项目，保留项目已有的字段不被覆盖', () => {
+    settingsModule.useSettingsStore.setState({
+      projects: [
+        { id: 'keep', name: 'proj', path: 'C:\\proj', groupId: 'work' },
+        {
+          id: 'dup',
+          name: 'proj',
+          path: 'c:\\proj',
+          alias: '主仓',
+          groupId: 'other',
+          trustedProjectCode: ['.pi/extensions/a.ts'],
+        },
+      ],
+    });
+    projectionListener?.({
+      projects: [
+        { projectId: 'keep', canonicalPath: 'C:\\proj', state: 'active', version: 1 },
+        {
+          projectId: 'dup',
+          canonicalPath: 'c:\\proj',
+          state: 'removed',
+          version: 2,
+          mergedInto: 'keep',
+        },
+      ],
+      conversations: [],
+    } as SourceAuthorityProjection);
+    expect(settingsModule.useSettingsStore.getState().projects).toEqual([
+      {
+        id: 'keep',
+        name: 'proj',
+        path: 'C:\\proj',
+        alias: '主仓',
+        groupId: 'work',
+        trustedProjectCode: ['.pi/extensions/a.ts'],
+      },
+    ]);
+  });
+
   // 投影按 registry 的插入顺序下发，本地数组顺序可能不同（项目删除后重建会错位）。
   // 顺序差异不是内容变化，按索引比对会让每次广播都重写整个数组。
   it('treats a reordered projection with the same projects as unchanged', async () => {

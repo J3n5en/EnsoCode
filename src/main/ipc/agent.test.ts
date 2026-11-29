@@ -222,6 +222,7 @@ vi.mock('../services/sessionImport', () => ({
 }));
 
 vi.mock('./worktree', () => ({
+  adoptMergedProjectWorktrees: vi.fn(),
   sessionWorktree: mocks.sessionWorktree,
   sessionWorktreeBusy: mocks.sessionWorktreeBusy,
   shareSessionWorktree: mocks.shareSessionWorktree,

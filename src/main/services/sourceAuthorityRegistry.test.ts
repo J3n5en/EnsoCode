@@ -575,6 +575,114 @@ describe('SourceAuthorityRegistry', () => {
     expect(reloaded.project(duplicateId)?.state).toBe('removed');
   });
 
+  it('Windows 本地项目按盘符大小写与分隔符归一身份，路径组件大小写仍区分', () => {
+    const root = temporary();
+    const registryFile = path.join(root, 'registry.json');
+    const ids = [
+      '11111111-1111-4111-8111-111111111111',
+      '22222222-2222-4222-8222-222222222222',
+      '55555555-5555-4555-8555-555555555555',
+    ];
+    const conversationId = '33333333-3333-4333-8333-333333333333';
+    // 目录离线（realpath 失败）时身份只能来自字面路径；realpath 本身也原样保留盘符大小写
+    const paths = ['C:\\offline\\project', 'c:/offline//project/', 'C:\\offline\\Project'];
+    writeFileSync(
+      registryFile,
+      JSON.stringify({
+        migrationVersion: 1,
+        projects: paths.map((canonicalPath, i) => ({
+          projectId: ids[i],
+          canonicalPath,
+          state: 'active',
+          version: 1,
+        })),
+        conversations: [
+          { conversationId, projectId: ids[1], kind: 'root', lifecycle: 'draft', version: 1 },
+        ],
+      })
+    );
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      const registry = new SourceAuthorityRegistry({ registryFile });
+      expect(registry.project(ids[0])?.state).toBe('active');
+      expect(registry.project(ids[1])?.state).toBe('removed');
+      expect(registry.project(ids[2])?.state).toBe('active');
+      expect(registry.conversation(conversationId)?.projectId).toBe(ids[0]);
+      expect(registry.project(ids[1])?.mergedInto).toBe(ids[0]);
+      expect(registry.mergedProjects()).toEqual([
+        { projectId: ids[1], keeper: expect.objectContaining({ projectId: ids[0] }) },
+      ]);
+      // 重启再读：结果不变，合并记录还在（worktree 迁移据此重算）
+      const before = readFileSync(registryFile, 'utf8');
+      const reloaded = new SourceAuthorityRegistry({ registryFile });
+      expect(readFileSync(registryFile, 'utf8')).toBe(before);
+      expect(reloaded.conversation(conversationId)?.projectId).toBe(ids[0]);
+      expect(reloaded.mergedProjects().map((merged) => merged.projectId)).toEqual([ids[1]]);
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
+  it.each(['darwin', 'linux'])(
+    '%s 上大小写不同的本地路径仍是两个项目（大小写敏感文件系统上是不同目录）',
+    (platformName) => {
+      const root = temporary();
+      const registryFile = path.join(root, 'registry.json');
+      const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
+      const paths = ['/offline/Project', '/offline/project'];
+      writeFileSync(
+        registryFile,
+        JSON.stringify({
+          migrationVersion: 1,
+          projects: paths.map((canonicalPath, i) => ({
+            projectId: ids[i],
+            canonicalPath,
+            state: 'active',
+            version: 1,
+          })),
+          conversations: [],
+        })
+      );
+      const before = readFileSync(registryFile, 'utf8');
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+      Object.defineProperty(process, 'platform', { value: platformName });
+      try {
+        const registry = new SourceAuthorityRegistry({ registryFile });
+        expect(registry.projection().projects.map((project) => project.state)).toEqual([
+          'active',
+          'active',
+        ]);
+        expect(registry.mergedProjects()).toEqual([]);
+        expect(readFileSync(registryFile, 'utf8')).toBe(before);
+      } finally {
+        if (platform) Object.defineProperty(process, 'platform', platform);
+      }
+    }
+  );
+
+  it.skipIf(process.platform !== 'win32')(
+    'Windows 再次添加盘符大小写不同的同一目录复用项目',
+    () => {
+      const root = temporary();
+      const projectPath = path.join(root, 'project');
+      mkdirSync(projectPath);
+      const registry = new SourceAuthorityRegistry({
+        registryFile: path.join(root, 'registry.json'),
+      });
+      const created = registry.createProject({ requestId: 'p1', path: projectPath });
+      expect(created.accepted).toBe(true);
+      for (const drive of [projectPath[0].toLowerCase(), projectPath[0].toUpperCase()]) {
+        const again = registry.createProject({
+          requestId: 'p2',
+          path: `${drive}${projectPath.slice(1)}`.replaceAll('\\', '/'),
+        });
+        expect(again).toEqual(created);
+      }
+      expect(registry.projection().projects).toHaveLength(1);
+    }
+  );
+
   it('treats a symlink and its realpath as the same local project', () => {
     const root = temporary();
     const projectPath = path.join(root, 'project');

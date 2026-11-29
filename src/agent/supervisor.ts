@@ -303,6 +303,7 @@ import {
 import { withPathHints } from './pathHints';
 import { PendingNotificationStore } from './pendingNotifications';
 import { type PersonaHolder, personaExtension } from './personaExtension';
+import { piDocsAvailabilityExtensions } from './piDocsPrompt';
 import { createSubmitPlanTool, PlanController, withPlanGate } from './planMode';
 import {
   childPluginEventPlan,
@@ -826,6 +827,7 @@ function createSessionResourceLoader(options: {
       ...(options.exploreFold ? [exploreFoldExtension(options.exploreFold)] : []),
       ...(options.turnDiscard ? [turnDiscardExtension(options.turnDiscard)] : []),
       ...(options.reminders ? [systemReminderExtension(options.reminders)] : []),
+      ...piDocsAvailabilityExtensions(),
       ...(options.remoteSsh
         ? [
             {
@@ -2085,8 +2087,11 @@ export class SessionSupervisor {
     this.pendingCommands.set(scopeId, (this.pendingCommands.get(scopeId) ?? 0) + 1);
     const spawning = command.type === 'spawn-parent' ? command.identity : undefined;
     if (spawning) this.spawning.set(spawning.sessionId, spawning);
+    // dismiss-child 与同一 child 的 spawn-child 同门排队：Main 等 ready 超时后的清理若抢在
+    // 建会话落地之前执行就是 no-op，之后落地的 child 无人认领。
+    const gateKey = command.type === 'dismiss-child' ? command.child.sessionId : identity.sessionId;
     void this.gate
-      .run(identity.sessionId, () => this.execute(command))
+      .run(gateKey, () => this.execute(command))
       .finally(() => {
         const count = (this.pendingCommands.get(scopeId) ?? 1) - 1;
         if (count) this.pendingCommands.set(scopeId, count);
@@ -5215,8 +5220,9 @@ export class SessionSupervisor {
 
   /** 会话正忙时先攒着：中途重建工具表会碰到还在执行的工具。 */
   private sessionAcceptsMcpTools(managed: ManagedSession): boolean {
-    if (managed.status === 'running' || managed.session.isStreaming) return false;
-    return managed.session.isIdle !== false;
+    if (managed.session.isStreaming) return false;
+    // agent_settled 时 SDK 已空闲，但 running 投影要到 completeTurn 才收口：以 SDK 的状态为准
+    return managed.session.isIdle ?? managed.status !== 'running';
   }
 
   private deliverMcpTools(sessionId: string, tools: readonly ToolDefinition[]): void {

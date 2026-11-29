@@ -550,7 +550,8 @@ function UpdateSection() {
             "This local build is signed differently from the release and can't install updates automatically. Download it manually."
           );
         }
-        return server && status.error
+        // 下载后安装器的错误（如签名校验失败）也走这里：桌面端同样要看到真实原因
+        return status.error
           ? t('Update failed: {{error}}', { error: status.error })
           : t('Update check failed');
       default:
