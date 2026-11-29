@@ -1,6 +1,7 @@
 import { readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { conversationCwd } from '@shared/conversationCwd';
+import { forgetCursorSdkSession } from '../../agent/cursorSdk/sessionStore';
 import { removeSessionTempDir } from '../../agent/sessionTempDir';
 import { removeChildRuns } from './childRunCatalog';
 import { removePastedTextFiles } from './pastedTextFiles';
@@ -71,6 +72,8 @@ export function removeConversationSessionFiles(
   }
   removePastedTextFiles(root, id);
   removeChildRuns(root, id);
+  // Cursor SDK 本地副本：<agent 数据目录>/cursor-sdk-store/<会话> 与 sessions/cursor-sdk-sessions.json 条目
+  forgetCursorSdkSession(root, path.dirname(root), id);
   // 未投递的完成通知：pending-notifications/<encodeURIComponent(sessionId)>.json
   const pendingRoot = path.join(root, 'pending-notifications');
   let pendingEntries: string[] = [];

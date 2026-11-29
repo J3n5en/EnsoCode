@@ -315,4 +315,72 @@ describe('cursorSdk sessionBridge', () => {
     expect(sent[3]).not.toContain('<enso_instructions>');
     expect(created).toBe(2);
   });
+
+  it('keeps each EnsoCode session in its own SDK store directory so deletion can drop it', async () => {
+    const dir = makeTempDir();
+    const storeRoots: string[] = [];
+    const passedStores: unknown[] = [];
+    const makeAgent = (agentId: string): CursorSdkAgent => ({
+      agentId,
+      close: () => {},
+      summarize: async () => {
+        throw new Error('unused');
+      },
+      async send() {
+        return {
+          id: 'run',
+          agentId,
+          status: 'running',
+          cancel: async () => {},
+          async *stream() {
+            yield { type: 'status', status: 'running' };
+          },
+          wait: async () => ({ id: 'run', status: 'finished', result: 'done' }),
+        };
+      },
+    });
+    const fakeModule: CursorSdkModule = {
+      JsonlLocalAgentStore: class {
+        constructor(rootDir: string) {
+          storeRoots.push(rootDir);
+        }
+      },
+      configureCursorSdk: () => {},
+      Cursor: { me: async () => ({ apiKeyName: 'test' }), models: { list: async () => [] } },
+      Agent: {
+        create: async (opts) => {
+          passedStores.push((opts as { local?: { store?: unknown } }).local?.store);
+          return makeAgent('agent');
+        },
+        resume: async (agentId) => makeAgent(agentId),
+      },
+    };
+    const runOne = async (ensoSessionId: string) => {
+      const { session, messages } = createFakeSession([]);
+      attachCursorSdkBridgeToSession(session as never, {
+        ensoSessionId,
+        cwd: dir,
+        sessionDir: path.join(dir, 'sessions'),
+        agentDataDir: dir,
+        planActive: () => false,
+        loadSdk: async () => fakeModule,
+      });
+      messages.push({ role: 'user', content: [{ type: 'text', text: 'hi' }] });
+      const stream = session.agent.streamFunction(
+        { id: 'composer-2.5', provider: 'custom-cursor', api: CURSOR_SDK_API_ID },
+        { messages: [...messages] },
+        { apiKey: 'grok_test_key', convertToLlm: (x: unknown) => x }
+      );
+      await stream.result();
+    };
+
+    await runOne('parent-1');
+    await runOne('parent-1::cw-a');
+
+    expect(storeRoots).toEqual([
+      path.join(dir, 'cursor-sdk-store', 'parent-1'),
+      path.join(dir, 'cursor-sdk-store', encodeURIComponent('parent-1::cw-a')),
+    ]);
+    expect(passedStores[0]).not.toBe(passedStores[1]);
+  });
 });

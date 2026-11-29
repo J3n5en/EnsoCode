@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -44,6 +52,35 @@ describe('removeConversationSessionFiles', () => {
     expect(existsSync(coworkerFile)).toBe(false);
     expect(existsSync(otherParent)).toBe(true);
     expect(existsSync(otherCoworker)).toBe(true);
+  });
+
+  it('删除该会话及其子会话的 Cursor SDK 本地副本（store 目录与映射条目），保留其他会话的', () => {
+    const other = '22222222-2222-4222-8222-222222222222';
+    const ids = [CONVERSATION_ID, `${CONVERSATION_ID}::cw-abc`, other];
+    const storeRoot = path.join(root, 'agent', 'cursor-sdk-store');
+    for (const id of ids) {
+      const dir = path.join(storeRoot, encodeURIComponent(id));
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, 'agents.ndjson'), '{}\n');
+    }
+    const mapFile = path.join(sessionDir, 'cursor-sdk-sessions.json');
+    const entry = { agentId: 'a', assistantTurns: 1, keyFingerprint: 'k' };
+    writeFileSync(mapFile, JSON.stringify(Object.fromEntries(ids.map((id) => [id, entry]))));
+
+    removeConversationSessionFiles({ sessionDir, conversationId: CONVERSATION_ID });
+
+    expect(readdirSync(storeRoot)).toEqual([encodeURIComponent(other)]);
+    expect(Object.keys(JSON.parse(readFileSync(mapFile, 'utf8')))).toEqual([other]);
+  });
+
+  it('没有 Cursor SDK 本地副本或映射文件损坏时不抛错，也不改写损坏的映射', () => {
+    const mapFile = path.join(sessionDir, 'cursor-sdk-sessions.json');
+    expect(() =>
+      removeConversationSessionFiles({ sessionDir, conversationId: CONVERSATION_ID })
+    ).not.toThrow();
+    writeFileSync(mapFile, '{not json');
+    removeConversationSessionFiles({ sessionDir, conversationId: CONVERSATION_ID });
+    expect(readFileSync(mapFile, 'utf8')).toBe('{not json');
   });
 
   it('sessionFile 落在 sessions 目录外时拒绝删除（防穿越）', () => {
