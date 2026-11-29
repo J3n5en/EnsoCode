@@ -46,10 +46,13 @@ function checkFor(
 export function GoalResultFacts({
   view,
   detail = false,
+  compact = false,
   hideNeedsUser = false,
 }: {
   view: GoalResultView;
   detail?: boolean;
+  /** 看板卡片精简态：只留人关心的 PR 链接与截图数，隐藏 commit sha 与宿主核验标签 */
+  compact?: boolean;
   hideNeedsUser?: boolean;
 }) {
   const { t } = useI18n();
@@ -59,6 +62,19 @@ export function GoalResultFacts({
     !detail && !hideNeedsUser && hasNeedsUser(view)
       ? (result.needsUser ?? []).filter((s) => s.trim())
       : [];
+  const prs = result.prs ?? [];
+  const commits = compact ? [] : (result.commits ?? []);
+  const checks = compact ? [] : (view.checks ?? []);
+  if (
+    !detail &&
+    needsUser.length === 0 &&
+    prs.length === 0 &&
+    commits.length === 0 &&
+    shots === 0 &&
+    checks.length === 0
+  ) {
+    return null;
+  }
   return (
     <div data-enso="secretary-goal-result" className="flex flex-col gap-1.5 text-[11.5px]">
       {detail && result.summary && <p className="text-[13px]">{result.summary}</p>}
@@ -72,7 +88,7 @@ export function GoalResultFacts({
             {t('Needs the user')}: {needsUser[0]}
           </span>
         )}
-        {(result.prs ?? []).map((pr) => (
+        {prs.map((pr) => (
           <a
             key={`${pr.repo}#${pr.number}`}
             href={`https://github.com/${pr.repo}/pull/${pr.number}`}
@@ -84,13 +100,13 @@ export function GoalResultFacts({
             {detail && pr.state ? ` ${pr.state}` : ''}
           </a>
         ))}
-        {(result.commits ?? []).map((sha) => (
+        {commits.map((sha) => (
           <span key={sha} title={sha} className={cn(CHIP, 'font-mono')}>
             {shortSha(sha)}
           </span>
         ))}
         {shots > 0 && <span className={CHIP}>{t('{{count}} screenshots', { count: shots })}</span>}
-        {(view.checks ?? []).map((check) => (
+        {checks.map((check) => (
           <span
             key={`${check.kind}:${check.ref}:${check.status}:${check.detail ?? ''}`}
             data-enso="secretary-goal-check"

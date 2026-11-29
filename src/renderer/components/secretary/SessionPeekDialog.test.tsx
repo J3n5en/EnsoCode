@@ -228,7 +228,7 @@ describe('SessionPeekDialog', () => {
     expect(q('[data-enso="session-peek-project"]')?.textContent).toBe('enso-code');
     expect(q('[data-enso="session-peek-branch"]')?.textContent).toBe('feat/login');
     expect(q('[data-enso="session-peek-goal"]')?.textContent).toContain('登录拆三步');
-    expect(q('[data-enso="session-peek-goal"]')?.textContent).toContain('3/25');
+    expect(q('[data-enso="session-peek-goal"]')?.textContent).not.toContain('3/25');
     expect(q('[data-enso="peek-timeline"]')?.textContent).toBe('c1');
     expect(h.calls).toContainEqual({ name: 'peek', args: 'c1' });
   });

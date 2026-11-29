@@ -110,7 +110,7 @@ export function SecretarySidebarSection({
   runningOrigins,
   divider = true,
   secretaryId,
-  keepAvatar = false,
+  keepAvatar = true,
   children,
 }: SecretarySectionActions & {
   view: SecretarySectionView;

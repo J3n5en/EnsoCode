@@ -129,14 +129,14 @@ describe('SecretaryProposalRow', () => {
     h.resolving = false;
   });
 
-  it('待确认：显示项目名、首句、worktree 与两个按钮', () => {
+  it('待确认：显示项目名、首句、worktree、展开正文入口与两个按钮', () => {
     const html = render();
     expect(html).toContain('>enso<');
     expect(html).toContain('把登录页的报错修掉');
     expect(html).not.toContain('第二行不该出现在卡片上');
     expect(html).toContain('[Isolated worktree]');
     expect(html).toContain('[Waiting for your confirmation]');
-    expect(buttons(html)).toEqual(['[Confirm dispatch]', '[Reject]']);
+    expect(buttons(html)).toEqual(['[Show the content]', '[Confirm dispatch]', '[Reject]']);
     expect(html).not.toContain('disabled=""');
   });
 
@@ -169,16 +169,16 @@ describe('SecretaryProposalRow', () => {
   it('执行中与终态只显示状态，不再给按钮', () => {
     const executing = render({ status: 'executing' });
     expect(executing).toContain('[Creating the session…]');
-    expect(buttons(executing)).toEqual([]);
+    expect(buttons(executing)).toEqual(['[Show the content]']);
 
     const succeeded = render({ status: 'succeeded' });
     expect(succeeded).toContain('[Session created]');
-    expect(buttons(succeeded)).toEqual([]);
+    expect(buttons(succeeded)).toEqual(['[Show the content]']);
 
     const failed = render({ status: 'failed', error: 'project is not visible' });
     expect(failed).toContain('[Failed]');
     expect(failed).toContain('project is not visible');
-    expect(buttons(failed)).toEqual([]);
+    expect(buttons(failed)).toEqual(['[Show the content]']);
 
     expect(render({ status: 'rejected' })).toContain('[Rejected]');
     expect(render({ status: 'expired' })).toContain('[Expired]');

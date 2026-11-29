@@ -304,7 +304,7 @@ describe('设置 → 秘书 → 插件：完全放行时信任插件', () => {
     expect(
       getTranslation(
         'zh',
-        'When on, the secretary calls this plugin’s tools (including sending messages as you) without asking first while it is in Full access, no matter who started the turn: you, a session report, a trigger, or someone else’s message (such as a Telegram group member). Protected action confirmation still applies. Off by default.'
+        'Off by default. In Full access, calls this plugin’s tools without asking first on any turn; protected actions still ask.'
       )
     ).toContain('默认关闭');
   });
