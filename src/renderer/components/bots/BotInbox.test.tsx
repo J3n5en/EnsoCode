@@ -117,3 +117,47 @@ describe('BotInbox 提问卡片的自定义回复', () => {
     expect(harness.respondAsk.mock.calls).toEqual([['conv-1', 'ask-1', 'main']]);
   });
 });
+
+describe('BotInbox 的扩展提问', () => {
+  const show = async (request: Record<string, unknown>) => {
+    (harness.item as { request: unknown }).request = request;
+    await act(async () => root.render(createElement(BotInbox)));
+  };
+  const click = (label: string) =>
+    act(async () => {
+      const button = [...container.querySelectorAll('button')].find(
+        (node) => node.textContent === label
+      );
+      if (!button) throw new Error(`Missing button ${label}`);
+      button.dispatchEvent(new window.Event('click', { bubbles: true }));
+    });
+  afterEach(() => {
+    (harness.item as { request: unknown }).request = {
+      requestId: 'ask-1',
+      question: 'Which branch?',
+    };
+  });
+
+  it('confirm 没有自定义回复框，Cancel 答空串', async () => {
+    await show({
+      requestId: 'ask-1',
+      question: 'Delete?',
+      options: ['Yes', 'No'],
+      extension: { kind: 'confirm' },
+    });
+    expect(container.querySelector('input')).toBeNull();
+    await click('Cancel');
+    expect(harness.respondAsk.mock.calls).toEqual([['conv-1', 'ask-1', '']]);
+  });
+
+  it('select 的选项逐字回传', async () => {
+    await show({
+      requestId: 'ask-1',
+      question: 'Pick',
+      options: [' a ', 'b'],
+      extension: { kind: 'select' },
+    });
+    await click(' a ');
+    expect(harness.respondAsk.mock.calls).toEqual([['conv-1', 'ask-1', ' a ']]);
+  });
+});

@@ -18,6 +18,7 @@ export const PLUGIN_EVENTS = [
   'ask_resolved',
   'approval_request',
   'approval_resolved',
+  'session_open',
 ] as const;
 export type PluginEventName = (typeof PLUGIN_EVENTS)[number];
 
@@ -28,6 +29,7 @@ export const HOST_PLUGIN_EVENTS = [
   'ask_resolved',
   'approval_request',
   'approval_resolved',
+  'session_open',
 ] as const satisfies readonly PluginEventName[];
 export const isHostPluginEvent = (event: string): boolean =>
   (HOST_PLUGIN_EVENTS as readonly string[]).includes(event);

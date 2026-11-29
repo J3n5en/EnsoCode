@@ -17,7 +17,7 @@ import type {
   McpServerSpawnConfig,
   McpWorkerEvent,
 } from '@shared/types/agent';
-import { assignMcpToolNames, mcpNamespaceName, oneLine } from './mcpNames';
+import { assignMcpToolNames, mcpNamespaceName, mcpToolLabel, oneLine } from './mcpNames';
 import { createStdioTransport } from './mcpStdio';
 
 const INSTRUCTIONS_MAX = 2000;
@@ -694,7 +694,7 @@ export class McpManager {
     const annotations = toAnnotations(tool.annotations);
     return {
       name,
-      label: `${server.name}: ${tool.name}`,
+      label: mcpToolLabel(server.name, tool.name),
       description: tool.description ?? `MCP tool ${tool.name} from ${server.name}`,
       // MCP inputSchema 是标准 JSON Schema，TypeBox 的 TSchema 结构同源，直接透传
       parameters: tool.inputSchema as ToolDefinition['parameters'],

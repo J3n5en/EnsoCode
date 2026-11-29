@@ -1265,6 +1265,7 @@ export const IPC_PRODUCT_COVERAGE = {
   EXTENSION_PLUGINS_DISCARD: excluded('Enso 插件安装取消：丢弃暂存。'),
   EXTENSION_PLUGINS_SET_ENABLED: excluded('Enso 插件启用 / 停用开关。'),
   EXTENSION_PLUGINS_SET_CROSS_SESSION_INJECT: excluded('Enso 插件跨会话注入消息的授权开关。'),
+  EXTENSION_PLUGINS_SET_PHONE_PUSH: excluded('Enso 插件通知是否推到手机的开关。'),
   EXTENSION_PLUGINS_SET_DEV_WATCH: excluded('Enso 插件开发模式：目录来源改动后自动重装。'),
   EXTENSION_PLUGINS_APPROVE_PENDING: excluded('Enso 插件更新扩大授权后的重新同意。'),
   EXTENSION_PLUGINS_REJECT_PENDING: excluded('Enso 插件更新扩大授权后的拒绝，保留旧版本。'),

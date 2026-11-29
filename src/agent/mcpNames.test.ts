@@ -1,5 +1,30 @@
 import { describe, expect, it } from 'vitest';
-import { assignMcpToolNames, mcpNamespaceName, partitionMcpNamespaces } from './mcpNames';
+import {
+  assignMcpToolNames,
+  mcpNamespaceName,
+  mcpToolLabel,
+  partitionMcpNamespaces,
+  withoutMcpServers,
+} from './mcpNames';
+
+describe('withoutMcpServers', () => {
+  const tool = (server: string, name: string) => ({ name, label: mcpToolLabel(server, name) });
+  const tools = [
+    tool('plugin-x-board', 'post'),
+    tool('plugin-x-board-extra', 'read'),
+    tool('github', 'pr'),
+  ];
+
+  it('只去掉所列服务的工具，名字前缀相同的别的服务不受影响', () => {
+    expect(withoutMcpServers(tools, ['plugin-x-board']).map((t) => t.name)).toEqual(['read', 'pr']);
+  });
+
+  it('不列服务时原样返回（新数组）', () => {
+    const out = withoutMcpServers(tools, []);
+    expect(out).toEqual(tools);
+    expect(out).not.toBe(tools);
+  });
+});
 
 describe('mcpNamespaceName', () => {
   it('非 [A-Za-z0-9_] 字符统一成 _，作为 codemode 标识符可直接调用', () => {

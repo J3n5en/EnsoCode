@@ -512,4 +512,28 @@ describe('子会话插件能力', () => {
     expect(parentHandlers!.has('input')).toBe(true);
     expect(parentHandlers!.has('tool_result')).toBe(true);
   });
+
+  it('session_open 只追加给主会话的工具，子会话不继承', async () => {
+    const ctx = setup();
+    const sessionTool = { ...pluginTool, name: 'plugin_example-demo__board' };
+    ctx.supervisor.handleCommand({
+      type: 'spawn-parent',
+      identity: parent,
+      cwd: '/workspace',
+      model,
+      approvalMode: ctx.approvalMode,
+      pluginTools: [pluginTool, sessionTool],
+      sessionPluginTools: [sessionTool.name],
+      sessionEnv: { BOARD_ID: 'b1' },
+    });
+    await waitFor(ctx.events, 'parent-ready');
+    const parentTools = (
+      mocks.createAgentSession.mock.calls[0][0] as { customTools: ChildTool[] }
+    ).customTools.map((tool) => tool.name);
+    expect(parentTools).toEqual(expect.arrayContaining([pluginTool.name, sessionTool.name]));
+    const worker = await spawnChild(ctx, typed('worker', 'all', 4).command);
+    const names = worker.tools.map((tool) => tool.name);
+    expect(names).toContain(pluginTool.name);
+    expect(names).not.toContain(sessionTool.name);
+  });
 });

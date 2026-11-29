@@ -488,6 +488,39 @@ describe('pairHost session-sync 接线', () => {
     });
   });
 
+  it('首轮快照请求丢失后，手机 10s 后的同号重试会再次索要快照', async () => {
+    let metaCalls = vi.mocked(requestPairMeta).mock.calls.length;
+    // receive 只送达密文帧，host 异步解密处理；subscribe 处理完会请求一次目录
+    const subscribeLost = async (): Promise<void> => {
+      await receive({ type: 'subscribe', sessionId: 's1', sync: { requestId: 'lost' } });
+      metaCalls += 1;
+      await vi.waitFor(() => expect(requestPairMeta).toHaveBeenCalledTimes(metaCalls));
+    };
+    await subscribeLost();
+    expect(hostMocks.requestSnapshot).toHaveBeenCalledTimes(1);
+    // onopen + peer-joined 抢跑的毫秒级重复属于同一批突发，只打一次 worker
+    await subscribeLost();
+    expect(hostMocks.requestSnapshot).toHaveBeenCalledTimes(1);
+
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 10_000);
+    try {
+      await subscribeLost();
+    } finally {
+      clock.mockRestore();
+    }
+    expect(hostMocks.requestSnapshot).toHaveBeenCalledTimes(2);
+
+    // 补要的快照仍按最初 requestId 兑现，手机不需要换号
+    forwardAgentEvent(snapshotEvent());
+    await vi.waitFor(() => expect(hostMocks.socket?.send).toHaveBeenCalledTimes(1));
+    expect((await sentPayloads())[0]).toMatchObject({
+      type: 'session-sync',
+      mode: 'snapshot',
+      requestId: 'lost',
+    });
+  });
+
   it('桌面自发快照只通知版本失效，不重发已完成请求的正文快照', async () => {
     await receive({ type: 'subscribe', sessionId: 's1', sync: { requestId: 'initial' } });
     await vi.waitFor(() => expect(hostMocks.requestSnapshot).toHaveBeenCalledTimes(1));

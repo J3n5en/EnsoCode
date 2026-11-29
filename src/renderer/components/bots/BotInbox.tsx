@@ -373,11 +373,11 @@ function InboxCard({
         decision
       )
     );
-  const reply = (text: string) =>
-    text.trim() &&
-    run(
-      window.electronAPI.agent.respondAsk(item.conversationId, item.request.requestId, text.trim())
-    );
+  const send = (text: string) =>
+    run(window.electronAPI.agent.respondAsk(item.conversationId, item.request.requestId, text));
+  // pi 扩展的提问原样回传（选项要逐字对上），confirm/select 不收自由输入，另有「取消」答空串
+  const extension = item.kind === 'ask' ? item.request.extension : undefined;
+  const reply = (text: string) => text.trim() && send(extension ? text : text.trim());
   const reviewing = item.kind === 'approval' && item.request.phase === 'reviewing';
 
   return (
@@ -459,23 +459,32 @@ function InboxCard({
                 disabled={busy}
                 onClick={() => reply(option)}
               >
-                {option}
+                {extension?.kind === 'confirm' ? t(option) : option}
               </Button>
             ))}
-            <Input
-              className="h-7 w-48"
-              value={answer}
-              placeholder={t('Custom answer…')}
-              onChange={(event) => setAnswer(event.target.value)}
-              onKeyDown={(event) => {
-                // 输入法回车只是确认候选词；发送中再按回车会重复回复（按钮已按 busy 禁用）
-                if (event.nativeEvent.isComposing || busy) return;
-                if (event.key === 'Enter') reply(answer);
-              }}
-            />
-            <Button size="xs" disabled={busy || !answer.trim()} onClick={() => reply(answer)}>
-              {t('Reply')}
-            </Button>
+            {extension?.kind !== 'confirm' && extension?.kind !== 'select' && (
+              <>
+                <Input
+                  className="h-7 w-48"
+                  value={answer}
+                  placeholder={extension?.placeholder || t('Custom answer…')}
+                  onChange={(event) => setAnswer(event.target.value)}
+                  onKeyDown={(event) => {
+                    // 输入法回车只是确认候选词；发送中再按回车会重复回复（按钮已按 busy 禁用）
+                    if (event.nativeEvent.isComposing || busy) return;
+                    if (event.key === 'Enter') reply(answer);
+                  }}
+                />
+                <Button size="xs" disabled={busy || !answer.trim()} onClick={() => reply(answer)}>
+                  {t('Reply')}
+                </Button>
+              </>
+            )}
+            {extension && (
+              <Button size="xs" variant="ghost" disabled={busy} onClick={() => send('')}>
+                {t('Cancel')}
+              </Button>
+            )}
           </>
         )}
       </div>

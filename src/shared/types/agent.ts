@@ -66,6 +66,11 @@ import {
   parsePluginInjectSender,
   parsePluginMessageSource,
 } from '../extensionPlugins/protocol';
+import {
+  isSessionEnvNameAllowed,
+  isSessionEnvValue,
+  SESSION_ENV_MAX,
+} from '../extensionPlugins/sessionOpen';
 import { parsePluginToolName } from '../extensionPlugins/toolName';
 import type { PluginEventPlan, PluginToolDescriptor } from '../extensionPlugins/types';
 import { type ImageGenerationConfig, parseImageGenerationConfig } from '../imageGeneration';
@@ -377,6 +382,9 @@ function withAskLink(value: Record<string, unknown>): Record<string, unknown> {
     : rest;
 }
 
+export const EXTENSION_PROMPT_KINDS = ['confirm', 'select', 'input'] as const;
+export type ExtensionPromptKind = (typeof EXTENSION_PROMPT_KINDS)[number];
+
 /** agent 向用户的提问（ask_user 工具,阻塞等答复） */
 export interface AskRequestInfo {
   requestId: string;
@@ -391,6 +399,8 @@ export interface AskRequestInfo {
   relay?: { name: string };
   /** 秘书在替这条派出会话的 needsUser 问用户 */
   relatesTo?: AskRelatesTo;
+  /** 来自 pi 扩展 ctx.ui 的提问：confirm/select 只能点列出的选项，input 只能填文本；空字符串答复 = 取消 */
+  extension?: { kind: ExtensionPromptKind; placeholder?: string };
   /** 渲染层投影：提问已收尾，用来在原会话里留一行状态；worker 不下发 */
   answered?: { by: AskAnswerBy; name?: string; answer?: string };
 }
@@ -1104,6 +1114,8 @@ export interface ProjectAuthority {
   sshConnectionName?: string;
   state: 'active' | 'removed';
   version: number;
+  /** 启动时按身份并入另一条的重复项目（state 为 removed）：worktree 登记与渲染侧项目设置据此迁到保留的那条 */
+  mergedInto?: string;
 }
 
 export type ProjectAuthorityProjection = ProjectAuthority;
@@ -1481,6 +1493,12 @@ export type AgentCommand =
       mcpServers?: McpServerSpawnConfig[];
       /** 已启用 Enso 插件的 agent 工具；执行经 plugin-tool-invoke 回到 Main */
       pluginTools?: PluginToolDescriptor[];
+      /** pluginTools 里由 session_open 只追加给本会话的工具名；子会话不继承 */
+      sessionPluginTools?: string[];
+      /** mcpServers 里由 session_open 只追加给本会话的服务名；子会话不继承 */
+      sessionMcpServers?: string[];
+      /** session_open 注入本会话本地 shell 的环境变量；不覆盖已有变量，子会话不继承 */
+      sessionEnv?: Record<string, string>;
       /** 秘书自造工具；名字、描述与参数结构由 Main 下发，执行经 secretary-invoke 回到 Main */
       secretaryTools?: SecretaryToolDescriptor[];
       /** 已启用 Enso 插件的 workflow 预设文件（绝对路径，已按插件预设圈定） */
@@ -4217,6 +4235,12 @@ const parseIdentityOnlyCommand = (value: Record<string, unknown>): AgentCommand 
     ? (value as unknown as AgentCommand)
     : null;
 };
+/** session_open 追加项的名字清单（工具名上限 64，MCP 服务名带插件前缀放宽到 200） */
+const isSessionNameList = (value: unknown, maxLength: number): boolean =>
+  Array.isArray(value) &&
+  value.length <= 200 &&
+  value.every((name) => typeof name === 'string' && name.length > 0 && name.length <= maxLength);
+
 const agentCommandParsers = {
   'oauth-pool-result': (value: Record<string, unknown>): AgentCommand | null => {
     return hasOnlyKeys(value, ['type', 'requestId', 'accountKey', 'selectionReceipt', 'error']) &&
@@ -4263,6 +4287,9 @@ const agentCommandParsers = {
         'skillPaths',
         'mcpServers',
         'pluginTools',
+        'sessionPluginTools',
+        'sessionMcpServers',
+        'sessionEnv',
         'secretaryTools',
         'workflowPresetFiles',
         'pluginEvents',
@@ -4317,6 +4344,17 @@ const agentCommandParsers = {
           )
         )) ||
       (value.pluginTools !== undefined && !isPluginToolList(value.pluginTools)) ||
+      (value.sessionPluginTools !== undefined &&
+        !isSessionNameList(value.sessionPluginTools, 64)) ||
+      (value.sessionMcpServers !== undefined && !isSessionNameList(value.sessionMcpServers, 200)) ||
+      (value.sessionEnv !== undefined &&
+        !(
+          isRecord(value.sessionEnv) &&
+          Object.keys(value.sessionEnv).length <= SESSION_ENV_MAX &&
+          Object.entries(value.sessionEnv).every(
+            ([key, entry]) => isSessionEnvNameAllowed(key) && isSessionEnvValue(entry)
+          )
+        )) ||
       (value.secretaryTools !== undefined &&
         parseSecretaryToolDescriptors(value.secretaryTools) === null) ||
       (value.workflowPresetFiles !== undefined &&
@@ -4774,7 +4812,7 @@ const agentCommandParsers = {
     return hasOnlyKeys(value, ['type', 'identity', 'requestId', 'answer', 'by', 'name']) &&
       parseAnySessionIdentity(value.identity) &&
       isNonEmptyString(value.requestId) &&
-      isNonEmptyString(value.answer) &&
+      typeof value.answer === 'string' &&
       (value.by === undefined || value.by === 'user' || value.by === 'relay') &&
       (value.name === undefined || isNonEmptyString(value.name))
       ? (value as unknown as AgentCommand)
@@ -5096,6 +5134,25 @@ export function parseAgentCommand(value: unknown): AgentCommand | null {
 
 const isOptionalTimestamp = (value: unknown): boolean =>
   value === undefined || (typeof value === 'number' && Number.isFinite(value));
+
+/** 扩展提问的形状：confirm/select 没有选项就点不出任何答案 */
+function isValidAskExtension(ask: Record<string, unknown>): boolean {
+  const extension = ask.extension;
+  if (extension === undefined) return true;
+  if (
+    !isRecord(extension) ||
+    !(EXTENSION_PROMPT_KINDS as readonly unknown[]).includes(extension.kind) ||
+    (extension.placeholder !== undefined && typeof extension.placeholder !== 'string')
+  ) {
+    return false;
+  }
+  if (extension.kind === 'input') return true;
+  return (
+    Array.isArray(ask.options) &&
+    ask.options.length > 0 &&
+    ask.options.every((option) => typeof option === 'string')
+  );
+}
 
 const DEFERRED_SESSION_KEYS = new Set([
   'identity',
@@ -5824,7 +5881,8 @@ const agentWorkerEventParsers = {
           (Array.isArray(value.ask.options) &&
             value.ask.options.includes(value.ask.recommended))) &&
         (value.ask.relay === undefined ||
-          (isRecord(value.ask.relay) && isNonEmptyString(value.ask.relay.name)))
+          (isRecord(value.ask.relay) && isNonEmptyString(value.ask.relay.name))) &&
+        isValidAskExtension(value.ask)
         ? (value as unknown as AgentWorkerEvent)
         : null;
     }

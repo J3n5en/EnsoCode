@@ -205,17 +205,20 @@ export async function setPluginConfig(
 const HOST_LOG_ID = 'extension-plugins';
 
 /**
+ * 默认读内存里的最近日志；`{ file: true }` 读日志文件末尾。
  * 日志文件名直接由 id 拼出（<root>/logs/<id>.log），不经登记表查找，
  * 所以 id 必须是插件 id 形态（不含 `/`、`..`），只有宿主日志单独放行。
  * 插件可能把 token 打进日志：打码后才出 Main，面板显示和复制都拿不到原文。
  */
 export async function readPluginLogs(
-  plugins: { logs(id: string): Promise<string> },
-  id: unknown
+  plugins: { logs(id: string, options: { file: boolean }): Promise<string> },
+  id: unknown,
+  options?: unknown
 ): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
   const logId = id === HOST_LOG_ID ? HOST_LOG_ID : parsePluginId(id);
   if (!logId) return { ok: false, error: '参数不合法' };
-  return { ok: true, text: redactSecrets(await plugins.logs(logId)) };
+  const file = isRecord(options) && options.file === true;
+  return { ok: true, text: redactSecrets(await plugins.logs(logId, { file })) };
 }
 
 export async function savePluginArtifact(
@@ -347,6 +350,11 @@ export function registerExtensionPluginHandlers(): void {
     }
   );
 
+  ipcMain.handle(IPC_CHANNELS.EXTENSION_PLUGINS_SET_PHONE_PUSH, (_e, id: unknown, on: unknown) => {
+    if (!isId(id) || typeof on !== 'boolean') return { ok: false, error: '参数不合法' };
+    return plugins().setPhonePush(id, on);
+  });
+
   ipcMain.handle(IPC_CHANNELS.EXTENSION_PLUGINS_SET_DEV_WATCH, (_e, id: unknown, on: unknown) => {
     if (!isId(id) || typeof on !== 'boolean') return { ok: false, error: '参数不合法' };
     return plugins().setDevWatch(id, on);
@@ -376,8 +384,8 @@ export function registerExtensionPluginHandlers(): void {
     return setPluginConfig(plugins(), id, patch);
   });
 
-  ipcMain.handle(IPC_CHANNELS.EXTENSION_PLUGINS_LOGS, (_e, id: unknown) =>
-    readPluginLogs(plugins(), id)
+  ipcMain.handle(IPC_CHANNELS.EXTENSION_PLUGINS_LOGS, (_e, id: unknown, options: unknown) =>
+    readPluginLogs(plugins(), id, options)
   );
 
   ipcMain.handle(IPC_CHANNELS.EXTENSION_PLUGINS_CALL, async (e, raw: unknown) => {

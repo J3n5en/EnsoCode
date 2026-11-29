@@ -263,6 +263,7 @@ export const PLUGIN_HOST_APIS = [
   'fs.readText',
   'fs.writeText',
   'net.fetch',
+  /** 系统通知并推手机；args { title, body, key?, open? }，返回 { status } */
   'ui.notify',
   /** 推一条事件到本插件已打开的侧栏页面；args { name, data, sessionId? } */
   'ui.viewEvent',
@@ -395,10 +396,7 @@ export type MainToPluginHost =
       pluginRoot: string;
       main: string;
       dataDir: string;
-      /** 缺省关闭。只影响 console 采集，不影响宿主错误帧 */
-      loggingEnabled?: boolean;
     }
-  | { t: 'set-logging'; enabled: boolean }
   | {
       t: 'call';
       id: string;

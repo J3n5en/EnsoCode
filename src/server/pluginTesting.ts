@@ -17,6 +17,7 @@ export async function mountMain(activate, options = {}) {
     const fn = host[api];
     if (typeof fn === 'function') return fn(...args);
     if (api === 'config.get') return options.config ?? {};
+    if (api === 'ui.notify') return Promise.resolve({ status: 'sent' });
     return undefined;
   };
 
