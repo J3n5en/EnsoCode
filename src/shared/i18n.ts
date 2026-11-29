@@ -1170,8 +1170,8 @@ export const zhTranslations: Record<string, string> = {
   'Cursor SDK runtime required': '需要安装 Cursor SDK 运行时',
   'Cursor SDK v{{version}} installed': 'Cursor SDK v{{version}} 已安装',
   'Cursor SDK is not supported on this platform.': '当前平台暂不支持 Cursor SDK。',
-  'Runs models via official @cursor/sdk local mode while keeping EnsoCode tools and approvals (~9 MB download).':
-    '通过官方 @cursor/sdk Local 模式获取模型响应，同时完整保留 EnsoCode 工具与审批能力（约 9 MB 下载）。',
+  'Runs models via official @cursor/sdk local mode while keeping EnsoCode tools and approvals (~10–12 MB download, varies by platform).':
+    '通过官方 @cursor/sdk Local 模式获取模型响应，同时完整保留 EnsoCode 工具与审批能力（约 10–12 MB 下载，随平台不同）。',
   'Install Cursor SDK': '安装 Cursor SDK',
   'Installing Cursor SDK...': '正在安装 Cursor SDK...',
   'Failed to install Cursor SDK': '安装 Cursor SDK 失败',
