@@ -21,6 +21,7 @@ import {
   TOOL_STDERR_MAX,
   TOOL_TIMEOUT_DEFAULT,
 } from '@shared/secretary/customTools';
+import { STALE_PROPOSAL_ERROR, sameToolVersion } from '@shared/secretary/proposalDiff';
 import { isSecretarySlug } from '@shared/secretary/skills';
 import { wrapUntrusted } from '@shared/secretary/transcript';
 import type {
@@ -295,7 +296,12 @@ export interface SecretaryToolPorts {
 
 export interface SecretaryToolService {
   propose(params: Record<string, unknown>, ctx: SecretaryOpContext): Promise<SecretaryOpResult>;
-  save(draft: unknown, secretaryConversationId: string | null): Promise<ToolSaveResult>;
+  /** base 是提案创建时的旧版本（新建为 undefined）：盘上已不是它就不写，免得盖掉别处的改动 */
+  save(
+    draft: unknown,
+    secretaryConversationId: string | null,
+    base: { previous?: SecretaryToolDraft }
+  ): Promise<ToolSaveResult>;
   remove(request: unknown, secretaryConversationId: string | null): Promise<ToolSaveResult>;
   list(): SecretaryToolDraft[];
   run(params: Record<string, unknown>, ctx: SecretaryOpContext): Promise<SecretaryOpResult>;
@@ -374,11 +380,15 @@ export function createSecretaryTools(ports: SecretaryToolPorts): SecretaryToolSe
       };
     },
 
-    async save(draft, secretaryConversationId) {
+    async save(draft, secretaryConversationId, base) {
       const parsed = parseSecretaryToolDraft(draft);
       if (!parsed.ok) {
         audit('tool_save', secretaryConversationId, false, parsed.error);
         return parsed;
+      }
+      if (!sameToolVersion(readSecretaryTool(ports.dir(), parsed.draft.name), base.previous)) {
+        audit('tool_save', secretaryConversationId, false, 'stale-base', parsed.draft.name);
+        return { ok: false, error: STALE_PROPOSAL_ERROR };
       }
       try {
         writeSecretaryTool(ports.dir(), parsed.draft);
