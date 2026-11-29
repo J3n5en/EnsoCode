@@ -447,6 +447,39 @@ describe('SecretaryWorkbench 单一待办列表与去重', () => {
       '第二行是旧格式里混写的详细要求'
     );
   });
+
+  // 真实场景：中文输入法按回车确认候选词时 keydown 是 key=Enter、isComposing=true，不能当成保存
+  it('编辑待办时输入法组字中按回车不保存，组字结束后回车才保存', async () => {
+    h.board = {
+      needsYou: [],
+      running: [],
+      todos: [{ id: 't1', text: '修看板排序', createdAt: 1, updatedAt: 2 }],
+      done: [],
+    };
+    await render(<SecretaryWorkbench name="小安" />);
+    act(() => {
+      (container.querySelector('button[aria-label="[Edit]"]') as HTMLElement).click();
+    });
+    const press = (isComposing: boolean) =>
+      act(() => {
+        const input = container.querySelector('[data-enso="secretary-todo-edit-title"]');
+        if (!input) throw new Error('Missing todo edit input');
+        const event = new window.Event('keydown', { bubbles: true, cancelable: true });
+        Object.defineProperties(event, {
+          key: { value: 'Enter' },
+          isComposing: { value: isComposing },
+        });
+        input.dispatchEvent(event);
+      });
+    press(true);
+    expect(h.calls.filter((call) => call.name === 'mutateTodo')).toEqual([]);
+    expect(container.querySelector('[data-enso="secretary-todo-editor"]')).not.toBeNull();
+    press(false);
+    expect(h.calls.filter((call) => call.name === 'mutateTodo')).toEqual([
+      { name: 'mutateTodo', args: { action: 'update', todoId: 't1', text: '修看板排序' } },
+    ]);
+    expect(container.querySelector('[data-enso="secretary-todo-editor"]')).toBeNull();
+  });
 });
 
 describe('SecretaryWorkbench 上游健康横幅', () => {

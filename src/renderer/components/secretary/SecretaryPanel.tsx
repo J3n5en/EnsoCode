@@ -165,7 +165,7 @@ export function SecretaryPanel({ projectId }: { projectId?: string } = {}) {
           data-enso="secretary-panel-nav"
           className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3 py-1.5"
         >
-          <div className="inline-flex items-center rounded-lg bg-muted/70 p-0.5">
+          <div className="inline-flex shrink-0 items-center rounded-lg bg-muted/70 p-0.5">
             {(['workbench', 'daily'] as const).map((key) => {
               const active = tab === key;
               const label = key === 'workbench' ? t('Workbench') : t('Daily board');
@@ -178,7 +178,7 @@ export function SecretaryPanel({ projectId }: { projectId?: string } = {}) {
                   data-active={active || undefined}
                   onClick={() => setTab(key)}
                   className={cn(
-                    'inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[12px] transition-colors',
+                    'inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[12px] whitespace-nowrap transition-colors',
                     active
                       ? 'bg-background font-medium text-foreground shadow-xs'
                       : 'text-muted-foreground hover:text-foreground'
@@ -203,7 +203,7 @@ export function SecretaryPanel({ projectId }: { projectId?: string } = {}) {
               aria-label={t('All secretaries')}
               value={tab === 'daily' && filterId === 'all' ? 'own' : filterId}
               onChange={(event) => setFilterId(event.target.value)}
-              className="max-w-[132px] truncate rounded-md border border-border/70 bg-transparent px-2 py-0.5 text-[11.5px] text-muted-foreground outline-none hover:text-foreground"
+              className="max-w-[132px] min-w-0 truncate rounded-md border border-border/70 bg-transparent px-2 py-0.5 text-[11.5px] text-muted-foreground outline-none hover:text-foreground"
             >
               <option value="own">{view.name}</option>
               {tab === 'workbench' && <option value="all">{t('All secretaries')}</option>}

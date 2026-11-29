@@ -1,5 +1,6 @@
 import { formatReminderClock, formatReminderTooltip } from '@shared/reminders';
 import { queuedStartOf, queuePositions } from '@shared/secretary/queuedSession';
+import { SECRETARY_TODO_DETAIL_MAX } from '@shared/secretary/tools';
 import {
   NEEDS_YOU_RESULTS,
   type PendingDispatch,
@@ -401,6 +402,7 @@ function TodoRow({ todo, secretaryId }: { todo: SecretaryBoardTodo; secretaryId?
           placeholder={t('Add a to-do')}
           onChange={(event) => setDraft({ ...draft, title: event.target.value })}
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
             if (event.key === 'Escape') setDraft(null);
             if (event.key === 'Enter') saveEdit();
           }}
@@ -409,10 +411,12 @@ function TodoRow({ todo, secretaryId }: { todo: SecretaryBoardTodo; secretaryId?
         <textarea
           data-enso="secretary-todo-edit-detail"
           rows={2}
+          maxLength={SECRETARY_TODO_DETAIL_MAX}
           value={draft.detail}
           placeholder={t('Details (optional)')}
           onChange={(event) => setDraft({ ...draft, detail: event.target.value })}
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
             if (event.key === 'Escape') setDraft(null);
             if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) saveEdit();
           }}
@@ -601,6 +605,7 @@ function TodoComposer({ onClose, secretaryId }: { onClose: () => void; secretary
         placeholder={t('Add a to-do')}
         onChange={(event) => setText(event.target.value)}
         onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
           if (event.key === 'Escape') onClose();
           if (event.key === 'Enter') submit();
         }}
@@ -610,10 +615,12 @@ function TodoComposer({ onClose, secretaryId }: { onClose: () => void; secretary
         <textarea
           data-enso="secretary-todo-detail-input"
           rows={2}
+          maxLength={SECRETARY_TODO_DETAIL_MAX}
           value={detail}
           placeholder={t('Details (optional)')}
           onChange={(event) => setDetail(event.target.value)}
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
             if (event.key === 'Escape') onClose();
             if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) submit();
           }}

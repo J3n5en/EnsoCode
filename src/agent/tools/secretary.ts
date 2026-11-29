@@ -7,6 +7,7 @@ import {
   SECRETARY_OPS,
   SECRETARY_SEND_MODES,
   SECRETARY_SESSION_MESSAGE_MAX,
+  SECRETARY_TODO_DETAIL_MAX,
   type SecretaryOp,
 } from '@shared/secretary/tools';
 import { THINKING_LEVELS } from '@shared/types/agentConstants';
@@ -1132,7 +1133,7 @@ const SCHEMAS: Record<
         detail: {
           type: 'string',
           minLength: 1,
-          maxLength: 4000,
+          maxLength: SECRETARY_TODO_DETAIL_MAX,
           description:
             'Optional detailed notes, background, paths or acceptance criteria (collapsed by default, included when dispatching)',
         },
@@ -1155,7 +1156,10 @@ const SCHEMAS: Record<
           description: 'Short one-line title',
         },
         detail: {
-          anyOf: [{ type: 'string', minLength: 1, maxLength: 4000 }, { type: 'null' }],
+          anyOf: [
+            { type: 'string', minLength: 1, maxLength: SECRETARY_TODO_DETAIL_MAX },
+            { type: 'null' },
+          ],
           description: 'Optional detailed notes or background, or null to clear',
         },
         dueAt: {

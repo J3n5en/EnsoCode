@@ -236,6 +236,15 @@ describe('secretary tools', () => {
         notes: '详细背景与路径',
       })
     ).toEqual({ text: '短标题', detail: '详细背景与路径' });
+    // 显式 detail 优先，别名只在 detail 缺省时补位
+    expect(
+      normalizeSecretaryParams('todo_item_update', {
+        id: 't1',
+        detail: '显式详情',
+        description: '别名详情',
+        body: '另一份别名',
+      })
+    ).toEqual({ todoId: 't1', detail: '显式详情' });
     expect(
       normalizeSecretaryParams('secretary_profile_propose', {
         addressAs: null,

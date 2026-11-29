@@ -118,6 +118,8 @@ export const SECRETARY_ATTACHMENT_MAX = 5;
 export const SECRETARY_ATTACHMENT_PATH_MAX = 1024;
 /** contact_send_file 的说明文字上限；超过渠道自己的 caption 上限时由渠道另发一条 */
 export const SECRETARY_CONTACT_CAPTION_MAX = 2000;
+/** 待办详情上限：工具 schema、界面输入框与 IPC 校验共用，派发时整段拼进首条消息 */
+export const SECRETARY_TODO_DETAIL_MAX = 4000;
 
 /**
  * 秘书会话可见工具的唯一来源：worker 装配时按名字做允许列表，白名单外的一律不可见。

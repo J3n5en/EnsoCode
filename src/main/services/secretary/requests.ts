@@ -1,5 +1,6 @@
 import { checkAvatarImage } from '@shared/bots/cardPng';
 import { parseProfile } from '@shared/secretary/parse';
+import { SECRETARY_TODO_DETAIL_MAX } from '@shared/secretary/tools';
 import type { AttachedImage, ConversationAuthority, ProjectAuthority } from '@shared/types/agent';
 import type {
   DispatchDraft,
@@ -164,6 +165,7 @@ export function parseTodoMutateRequest(value: unknown): SecretaryTodoMutate | nu
     const text = nonEmpty(value.text);
     if (!text) return null;
     const detail = nonEmpty(value.detail);
+    if (detail && detail.length > SECRETARY_TODO_DETAIL_MAX) return null;
     const dueAt = time(value.dueAt);
     const projectId = nonEmpty(value.projectId);
     return {
@@ -184,6 +186,7 @@ export function parseTodoMutateRequest(value: unknown): SecretaryTodoMutate | nu
         : typeof value.detail === 'string'
           ? (nonEmpty(value.detail) ?? null)
           : undefined;
+    if (detail && detail.length > SECRETARY_TODO_DETAIL_MAX) return null;
     const done = typeof value.done === 'boolean' ? value.done : undefined;
     const dueAt = value.dueAt === null ? null : time(value.dueAt);
     if (text === undefined && detail === undefined && done === undefined && dueAt === undefined) {
