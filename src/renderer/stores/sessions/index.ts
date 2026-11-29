@@ -2,7 +2,6 @@ import type { AgentTypeKey } from '@shared/builtinAgents';
 import { coalesceRuns } from '@shared/coalesceRuns';
 import { parseCompactCommand } from '@shared/compactCommand';
 import { conversationCwd } from '@shared/conversationCwd';
-import { diffConversations } from '@shared/conversationsPatch';
 import {
   type DefaultModelRef,
   defaultApprovalMode,
@@ -163,12 +162,12 @@ import {
   readCurrentRememberedActive,
 } from './remoteActive';
 import {
-  applyConversationsPatchToState,
   applySequencedConversationsPatch,
   conversationsAppliedSeq,
   flushBufferedConversationsPatches,
   queueConversationsPatch,
   resetConversationsAppliedSeq,
+  resyncConversationsState,
 } from './remotePatch';
 import { isSecretaryOwned } from './secretaryOwned';
 import { isPairViewed, nextUnread } from './unread';
@@ -4244,10 +4243,14 @@ export const useSessionsStore = create<SessionsState>()(
           // 停止 = 用户接管：本轮收束不再自动续跑，活动目标一并暂停（可手动恢复），在跑的子代理一并停掉
           // 只有在跑的轮次会回流收束来消费中断标记；空闲压缩中停止不置，否则标记残留吞掉下一轮
           const goal = conversation.goal;
+          const pauseGoal = Boolean(goal && (goal.status === 'active' || waitingUpstream));
+          // 派出会话的目标归 Main：写回里的 goal 差量会被丢掉，暂停要走 goalAction
+          const mainDriven = conversation.driver === 'main';
+          if (mainDriven && pauseGoal) mainGoalAction(id, 'pause');
           set((state) =>
             patch(state, id, {
               ...(conversation.status === 'running' ? { abortRequested: true } : {}),
-              ...(goal && (goal.status === 'active' || waitingUpstream)
+              ...(goal && pauseGoal && !mainDriven
                 ? {
                     goal: {
                       ...goal,
@@ -4744,10 +4747,12 @@ export const useSessionsStore = create<SessionsState>()(
           // 用户接管：中断本轮不自动续跑，活动目标一并暂停（与 abort 一致）。
           // 空闲压缩中（sendQueuedNow 会等压完）同样先中断压缩；没有轮次收束，不置中断标记
           const goal = conversation.goal;
+          const mainDriven = conversation.driver === 'main';
+          if (mainDriven && goal?.status === 'active') mainGoalAction(conversationId, 'pause');
           set((state) =>
             patch(state, conversationId, {
               ...(running ? { abortRequested: true } : {}),
-              ...(goal?.status === 'active'
+              ...(goal?.status === 'active' && !mainDriven
                 ? { goal: { ...goal, status: 'paused' as const, note: 'stopped by user' } }
                 : {}),
             })
@@ -5259,10 +5264,9 @@ window.electronAPI.settings?.onConversationsResync?.(() => {
     .readConversations()
     .then(({ value, seq }) => {
       resetConversationsAppliedSeq(seq);
-      const disk = diffConversations(undefined, value);
       const before = useSessionsStore.getState().conversations;
-      useSessionsStore.setState((state) => applyConversationsPatchToState(state, disk));
-      pumpArrivedQueues(before, Object.keys(disk.upserts));
+      useSessionsStore.setState((state) => resyncConversationsState(state, value));
+      pumpArrivedQueues(before, Object.keys(useSessionsStore.getState().conversations));
     })
     .catch(() => {});
 });

@@ -73,6 +73,8 @@ export interface DispatchDriverPorts {
   onUpstreamWaiting?(conversationId: string, retry: GoalUpstreamRetry): void;
   /** 退避窗口耗尽最终失败时通知上层 */
   onUpstreamExhausted?(conversationId: string, error: string): void;
+  /** 派发记录已报 goal-complete：行上的 active 目标是没关上的旧目标，交给巡检报，不自动续跑 */
+  goalReportedComplete?(conversationId: string): boolean;
 }
 
 export interface DispatchDriver {
@@ -80,6 +82,11 @@ export interface DispatchDriver {
   observe(event: RendererAgentEvent): void;
   /** 用户排队消息经账本写回 Main 后补投 */
   onConversationsMerged(patch: ConversationsPatch): void;
+  /**
+   * 低频兜底：空闲、目标 active、没有排队消息与待处理项、没有续跑在途的派出会话补一次续跑。
+   * 连续两次都看到同一个空闲目标才动手，刚收束、冷启动续跑这类短暂状态不误触发。返回补投了的会话。
+   */
+  reviveIdleGoals(conversationIds: readonly string[]): string[];
   goalAction(
     conversationId: string,
     action: GoalAction,
@@ -236,6 +243,10 @@ export function createDispatchDriver(ports: DispatchDriverPorts): DispatchDriver
   const inflight = new Map<string, InflightDelivery>();
   /** 用户显式停止/暂停过的会话：除非用户重新恢复或下发新目标，否则绝不再自动重试 */
   const userStopped = new Set<string>();
+  /** 上一轮被中断（用户停止、插话立即发送）：兜底巡检不替用户把它续起来，等下一轮真正收束 */
+  const interrupted = new Set<string>();
+  /** 兜底巡检上一次看到的空闲目标：连续两次看到同一个才补续跑 */
+  const idleGoalSeen = new Map<string, string>();
   /** 自己写回触发的合并回调不能再投递，否则同一条消息发两遍 */
   let saving = false;
 
@@ -456,6 +467,17 @@ export function createDispatchDriver(ports: DispatchDriverPorts): DispatchDriver
   function settle(conversationId: string, runtime: HeadlessSessionRuntime): void {
     if (!runtime.started || runtime.status !== 'idle') return;
     pump(conversationId, runtime, !continued.has(conversationId));
+  }
+
+  /** 轮次收束之外补续跑的前提：用户没停过、上一轮没被中断、这段空闲没续过、没有在途投递与待处理项 */
+  function revivable(conversationId: string, runtime: HeadlessSessionRuntime): boolean {
+    if (userStopped.has(conversationId) || interrupted.has(conversationId)) return false;
+    if (continued.has(conversationId) || runtime.compaction) return false;
+    if (runtime.pendingApprovals + runtime.pendingAsks > 0) return false;
+    for (const delivery of inflight.values()) {
+      if (delivery.conversationId === conversationId) return false;
+    }
+    return true;
   }
 
   /** 排队消息照投；goal 续跑一轮只投一次，且后台任务还在跑时不投 */
@@ -725,6 +747,8 @@ export function createDispatchDriver(ports: DispatchDriverPorts): DispatchDriver
           : runtime;
       if (event.awaitingReminder) awaitingReminder.add(conversationId);
       else awaitingReminder.delete(conversationId);
+      if (event.aborted) interrupted.add(conversationId);
+      else interrupted.delete(conversationId);
       // 中断的轮不续跑、不泵队列；压缩中的收束等压缩结束事件再收
       if (event.aborted || compacting.get(conversationId)) {
         // 本轮还没投过：压缩结束时允许补投一次
@@ -760,17 +784,60 @@ export function createDispatchDriver(ports: DispatchDriverPorts): DispatchDriver
 
     onConversationsMerged(patch) {
       if (saving) return;
+      // 排队消息到了要泵；目标被别的 Main 路径改成 active（如恢复已关闭的目标）也要判一次续跑
       const ids = Object.entries(patch.upserts)
-        .filter(([, row]) => Array.isArray(row.set.queuedMessages))
+        .filter(
+          ([, row]) =>
+            Array.isArray(row.set.queuedMessages) ||
+            Object.hasOwn(row.set, 'goal') ||
+            row.unset.includes('goal')
+        )
         .map(([conversationId]) => conversationId);
       if (ids.length === 0) return;
       // 通知早于写回方落盘：此刻改行会被随后的整份写入覆盖，消息留在盘上下一轮再投一遍
       queueMicrotask(() => {
         for (const conversationId of ids) {
           const runtime = runtimeOf(conversationId);
-          if (runtime && runtime.queued.length > 0) settle(conversationId, runtime);
+          if (!runtime) continue;
+          if (runtime.queued.length > 0) settle(conversationId, runtime);
+          else if (runtime.goal?.status === 'active' && revivable(conversationId, runtime))
+            settle(conversationId, runtime);
         }
       });
+    },
+
+    reviveIdleGoals(conversationIds) {
+      const revived: string[] = [];
+      const seen = new Set(conversationIds);
+      for (const conversationId of idleGoalSeen.keys()) {
+        if (!seen.has(conversationId)) idleGoalSeen.delete(conversationId);
+      }
+      for (const conversationId of conversationIds) {
+        const runtime = runtimeOf(conversationId);
+        const goal = runtime?.goal;
+        if (
+          !runtime ||
+          goal?.status !== 'active' ||
+          !runtime.started ||
+          runtime.status !== 'idle' ||
+          runtime.queued.length > 0 ||
+          !revivable(conversationId, runtime) ||
+          ports.goalReportedComplete?.(conversationId) === true
+        ) {
+          idleGoalSeen.delete(conversationId);
+          continue;
+        }
+        const stamp = JSON.stringify(goal);
+        if (idleGoalSeen.get(conversationId) !== stamp) {
+          idleGoalSeen.set(conversationId, stamp);
+          continue;
+        }
+        idleGoalSeen.delete(conversationId);
+        const before = continued.has(conversationId);
+        settle(conversationId, runtime);
+        if (!before && continued.has(conversationId)) revived.push(conversationId);
+      }
+      return revived;
     },
 
     attachGoal(conversationId, text, replaceable = []) {
@@ -782,6 +849,7 @@ export function createDispatchDriver(ports: DispatchDriverPorts): DispatchDriver
       const trimmed = text.trim();
       if (!trimmed) return { ok: false, error: 'empty goal' };
       userStopped.delete(conversationId);
+      interrupted.delete(conversationId);
       ports.upstreamRecovery?.cancel(conversationId);
       save(conversationId, {
         ...runtime,
@@ -799,6 +867,7 @@ export function createDispatchDriver(ports: DispatchDriverPorts): DispatchDriver
         ports.upstreamRecovery?.cancel(conversationId);
       } else {
         userStopped.delete(conversationId);
+        interrupted.delete(conversationId);
         ports.upstreamRecovery?.cancel(conversationId);
       }
       // 恢复即重置安全计数：人已过目（与 renderer 的 resumeGoal 同口径）
@@ -838,6 +907,8 @@ export function createDispatchDriver(ports: DispatchDriverPorts): DispatchDriver
 
     forget(conversationId) {
       userStopped.add(conversationId);
+      interrupted.delete(conversationId);
+      idleGoalSeen.delete(conversationId);
       ports.upstreamRecovery?.cancel(conversationId);
       awaiting.delete(conversationId);
       pending.delete(conversationId);

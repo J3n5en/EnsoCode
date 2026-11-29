@@ -22,7 +22,11 @@ function harness(row: Record<string, unknown> = {}): Harness {
   return harnessAt(row);
 }
 
-function harnessAt(row: Record<string, unknown> = {}, clock?: { now: number }): Harness {
+function harnessAt(
+  row: Record<string, unknown> = {},
+  clock?: { now: number },
+  extra: Partial<DispatchDriverPorts> = {}
+): Harness {
   const rows: Record<string, Record<string, unknown>> = {
     [SID]: {
       id: SID,
@@ -59,6 +63,7 @@ function harnessAt(row: Record<string, unknown> = {}, clock?: { now: number }): 
     newId: () => `id-${++seq}`,
     audit: (entry) => audits.push(entry),
     now: () => clock?.now ?? Date.now(),
+    ...extra,
   };
   return { rows, statuses, alive, prompts, audits, driver: createDispatchDriver(ports), promptOk };
 }
@@ -771,5 +776,99 @@ describe('排队会话', () => {
     // 本轮结束时子代理仍在跑：绝不误触发 goal-continuation
     driver.observe(turnCompleted(digest('收到了，继续等子代理')));
     expect(prompts).toHaveLength(1);
+  });
+});
+
+describe('空闲目标兜底续跑', () => {
+  const continuations = (h: Harness) =>
+    h.prompts.filter((entry) => entry.delivery.text.includes('<goal-continuation>'));
+
+  it('合并补丁把 goal 改回 active：空闲会话判一次续跑', async () => {
+    const h = harness({ goal: { text: 'ship it', status: 'paused', autoTurns: 0 } });
+    h.rows[SID].goal = { text: 'ship it', status: 'active', autoTurns: 0, noProgressRuns: 0 };
+    h.driver.onConversationsMerged({
+      upserts: { [SID]: { set: { goal: h.rows[SID].goal }, unset: [] } },
+      removes: [],
+    });
+    await Promise.resolve();
+    expect(continuations(h)).toHaveLength(1);
+    expect(goalOf(h)).toMatchObject({ status: 'active', autoTurns: 1 });
+  });
+
+  it('合并补丁改了 goal 但这段空闲已经续过一次：不重复投', async () => {
+    const h = harness();
+    h.driver.observe(turnCompleted(digest('step one')));
+    expect(continuations(h)).toHaveLength(1);
+    h.statuses[SID].state = 'idle';
+    h.driver.onConversationsMerged({
+      upserts: { [SID]: { set: { goal: goalOf(h) }, unset: [] } },
+      removes: [],
+    });
+    await Promise.resolve();
+    expect(continuations(h)).toHaveLength(1);
+  });
+
+  it('定时检查连续两次看到同一个空闲目标才补一次续跑，之后不再重复', () => {
+    const h = harness();
+    expect(h.driver.reviveIdleGoals([SID])).toEqual([]);
+    expect(h.prompts).toHaveLength(0);
+    expect(h.driver.reviveIdleGoals([SID])).toEqual([SID]);
+    expect(continuations(h)).toHaveLength(1);
+    // 续跑投出后 worker 还没回事件：这段空闲已续过，第三次不再投
+    expect(h.driver.reviveIdleGoals([SID])).toEqual([]);
+    expect(h.driver.reviveIdleGoals([SID])).toEqual([]);
+    expect(continuations(h)).toHaveLength(1);
+  });
+
+  it('两次之间目标变了就重新计数', () => {
+    const h = harness();
+    h.driver.reviveIdleGoals([SID]);
+    h.rows[SID].goal = { text: 'ship it', status: 'active', autoTurns: 3, noProgressRuns: 0 };
+    expect(h.driver.reviveIdleGoals([SID])).toEqual([]);
+    expect(h.driver.reviveIdleGoals([SID])).toEqual([SID]);
+  });
+
+  it.each([
+    ['会话在跑', (h: Harness) => (h.statuses[SID].state = 'running')],
+    ['有待回答的提问', (h: Harness) => (h.statuses[SID].pendingAsks = 1)],
+    ['有待审批', (h: Harness) => (h.statuses[SID].pendingApprovals = 1)],
+    ['还有排队消息', (h: Harness) => (h.rows[SID].queuedMessages = [{ id: 'q', text: 'x' }])],
+    ['worker 不在', (h: Harness) => (h.alive[SID] = false)],
+    [
+      '目标不是 active',
+      (h: Harness) => (h.rows[SID].goal = { text: 'ship it', status: 'paused', autoTurns: 0 }),
+    ],
+    ['不是 Main 驱动', (h: Harness) => (h.rows[SID].driver = undefined)],
+    [
+      '用户停过（行上目标又被写回 active）',
+      (h: Harness) => {
+        h.driver.goalAction(SID, 'pause');
+        h.rows[SID].goal = { ...goalOf(h), status: 'active' };
+      },
+    ],
+  ])('%s时不补续跑', (_label, arrange) => {
+    const h = harness();
+    arrange(h);
+    h.driver.reviveIdleGoals([SID]);
+    h.driver.reviveIdleGoals([SID]);
+    expect(continuations(h)).toHaveLength(0);
+  });
+
+  it('上一轮被用户中断：不替用户续起来，等下一轮正常收束', () => {
+    const h = harness();
+    h.driver.observe(turnCompleted({ aborted: true }));
+    h.driver.reviveIdleGoals([SID]);
+    h.driver.reviveIdleGoals([SID]);
+    expect(continuations(h)).toHaveLength(0);
+
+    h.driver.observe(turnCompleted(digest('user turn')));
+    expect(continuations(h)).toHaveLength(1);
+  });
+
+  it('派发记录已报 goal-complete：行上的 active 目标交给巡检，不自动续跑', () => {
+    const h = harnessAt({}, undefined, { goalReportedComplete: () => true });
+    h.driver.reviveIdleGoals([SID]);
+    h.driver.reviveIdleGoals([SID]);
+    expect(h.prompts).toHaveLength(0);
   });
 });

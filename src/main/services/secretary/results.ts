@@ -392,6 +392,23 @@ export function goalStatusOf(row: Record<string, unknown> | undefined): string |
   return typeof status === 'string' ? status : undefined;
 }
 
+/**
+ * 目标已报完成（非手动标记、之后没被重新唤起），会话行上的目标却仍是 active：
+ * 完成后目标没有关闭（例如被过期缓存写回）。session_send 重新派发会清掉 lastResult，不算。
+ * 看板卡片、巡检与侧栏「目标未关闭」共用这一个口径。
+ */
+export function goalMismatchOf(
+  record: Pick<DispatchRecord, 'lastResult' | 'reopenedAt'>,
+  row: Record<string, unknown> | undefined
+): boolean {
+  return (
+    record.lastResult?.kind === 'goal-complete' &&
+    record.lastResult.manual !== true &&
+    record.reopenedAt === undefined &&
+    goalStatusOf(row) === 'active'
+  );
+}
+
 /** 已经收口的结果：目标做完、报错、被中断。再空闲就是真的结束了 */
 export const SETTLED_RESULTS: ReadonlySet<SecretaryResultKind> = new Set([
   'goal-complete',
@@ -663,6 +680,7 @@ export function buildBoard(file: SecretaryDispatchFile, input: BoardInput): Secr
     const stalled =
       going &&
       record.patrol &&
+      record.patrol.reason !== 'goal-mismatch' &&
       record.patrol.turn === record.turn &&
       record.lastEventAt <= record.patrol.at
         ? { reason: record.patrol.reason, at: record.patrol.at }
@@ -700,6 +718,7 @@ export function buildBoard(file: SecretaryDispatchFile, input: BoardInput): Secr
         ? { subagents: boardSubagents(input.subagents?.[record.conversationId]) }
         : {}),
       ...(stalled ? { stalled } : {}),
+      ...(goalMismatchOf(record, row) ? { goalMismatch: true as const } : {}),
       ...(!going && record.leftoverTasks
         ? { leftoverTasks: { count: record.leftoverTasks.count } }
         : {}),

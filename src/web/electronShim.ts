@@ -88,6 +88,16 @@ const optimisticFreshJson = new Map<string, string>();
 const unavailable = (channel: string) =>
   new Error(`Channel '${channel}' is not available remotely`);
 
+/**
+ * 缓存里的会话表序号可能来自旧的启动周期，也可能早于缓存之后的补丁：乐观水合不能沿用。
+ * 清零后 Main 会拒收它的写回，校对完的整份重读再给出真实序号。
+ */
+function withoutCachedSeq(channel: string, result: unknown): unknown {
+  if (channel !== IPC_CHANNELS.CONVERSATIONS_READ) return result;
+  if (!result || typeof result !== 'object' || !('seq' in result)) return result;
+  return { ...result, seq: 0 };
+}
+
 /** 编码态参数 → 编码态结果 */
 async function rawInvoke(channel: string, encodedArgs: unknown[]): Promise<unknown> {
   return JSON.parse(await frame.invoke(channel, JSON.stringify(encodedArgs)));
@@ -126,7 +136,9 @@ function startOptimisticVerify(
     .then((freshJson) => {
       const latestHash = host.__ensoRemoteReads?.get(key)?.h;
       const changed = latestHash !== undefined && latestHash !== cachedHash;
-      if (!changed) {
+      // 会话表乐观水合时确认号被清零（见下）：没变也要整份重读一次，拿到本次启动周期的真实序号
+      const reread = changed || channel === IPC_CHANNELS.CONVERSATIONS_READ;
+      if (!reread) {
         const expanded = () => expandRemoteWireResult(channel, JSON.parse(freshJson));
         const seed = writeSeedOf(channel, expanded());
         if (seed) writes.seedLazy(seed.name, () => writeSeedOf(channel, expanded())?.value);
@@ -135,7 +147,7 @@ function startOptimisticVerify(
       }
       pendingOptimisticStores.delete(storeKey);
       remoteBridge.optimistic?.onVerified?.(channel, changed);
-      if (changed) {
+      if (reread) {
         const eventChannel = OPTIMISTIC_RESYNC_EVENT[channel];
         if (eventChannel) emitLocalChannel(eventChannel, []);
       }
@@ -181,7 +193,9 @@ async function invokeEncoded(channel: string, args: unknown[]): Promise<unknown>
         optimisticServedKeys.add(key);
         startOptimisticVerify(channel, key, encoded, optimisticStore, cached.h);
         remoteBridge.optimistic.onHydrated?.(channel);
-        return decodeRemoteValue(expandRemoteWireResult(channel, JSON.parse(cached.json)));
+        return decodeRemoteValue(
+          withoutCachedSeq(channel, expandRemoteWireResult(channel, JSON.parse(cached.json)))
+        );
       }
     }
     const json = await reads.readJson(key, (hash) =>

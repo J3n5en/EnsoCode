@@ -2656,6 +2656,9 @@ export const zhTranslations: Record<string, string> = {
   'Clear goal': '清除目标',
   'Waiting for upstream recovery': '等待上游恢复',
   'Waiting for upstream recovery · next {{time}}': '等待上游恢复 · 下次 {{time}}',
+  'Goal not closed': '目标未关闭',
+  'The goal was reported complete but is still open on this session':
+    '目标已报完成，但会话上的目标没有关闭',
   'Quota exhausted': '额度用完',
   'Quota exhausted · next {{time}}': '额度用完 · 下次 {{time}}',
   'Stop auto-retry': '停止自动重试',

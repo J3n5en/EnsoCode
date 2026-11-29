@@ -145,8 +145,14 @@ export interface PendingDispatch {
  * 自动巡检的异常类型：同一会话同一次停住只推一次，恢复后清除。
  * goal-idle-stalled：goal 会话空闲、没有后台任务、最后一条不是完成汇报（默认 3 分钟）；
  * idle-stalled：空闲 20 分钟兜底（典型是后台任务卡住）；running-stalled：运行 30 分钟没有事件。
+ * goal-mismatch：目标已报完成，会话行上的目标却仍是 active（没有关闭）。
  */
-export const PATROL_REASONS = ['goal-idle-stalled', 'idle-stalled', 'running-stalled'] as const;
+export const PATROL_REASONS = [
+  'goal-idle-stalled',
+  'idle-stalled',
+  'running-stalled',
+  'goal-mismatch',
+] as const;
 
 export type PatrolReason = (typeof PATROL_REASONS)[number];
 
@@ -767,6 +773,8 @@ export type SecretaryCard =
       subagents?: readonly SecretarySubagentView[];
       /** 巡检判定停住：进行中列表标「已停住」，会话有了新活动就消失 */
       stalled?: { reason: PatrolReason; at: number };
+      /** 目标已报完成（非手动、未重新唤起），会话行上的目标却仍是 active：侧栏标「目标未关闭」 */
+      goalMismatch?: true;
       /** 已收口但还有没结束的后台任务：完成列显示「已完成（有遗留任务）」 */
       leftoverTasks?: { count: number };
       /** 用户手动标记完成：完成列的卡片据此给「撤销标记」 */

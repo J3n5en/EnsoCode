@@ -16,6 +16,7 @@ import {
   countsAsRunning,
   enqueueUpdate,
   formatSessionUpdates,
+  goalMismatchOf,
   pendingUpdate,
   proposalUpdate,
   reportLastText,
@@ -814,6 +815,62 @@ describe('在跑计数', () => {
     );
     const resumedCard = resumed.running[0];
     expect(resumedCard?.kind === 'session' ? resumedCard.stalled : undefined).toBeUndefined();
+  });
+
+  describe('目标已报完成却没关闭', () => {
+    const complete = { kind: 'goal-complete' as const, turn: 0, at: 5 };
+    const activeRow = { title: '打包安装', sessionFile: '/tmp/c1', goal: { status: 'active' } };
+
+    it('goalMismatchOf：只认非手动、未重新唤起的 goal-complete 加上 active 目标', () => {
+      expect(goalMismatchOf(record({ lastResult: complete }), activeRow)).toBe(true);
+      expect(goalMismatchOf(record({ lastResult: { ...complete, manual: true } }), activeRow)).toBe(
+        false
+      );
+      expect(goalMismatchOf(record({ lastResult: complete, reopenedAt: 6 }), activeRow)).toBe(
+        false
+      );
+      // 目标已关闭（清掉或停在别的状态）、或者没有结果：不算
+      expect(goalMismatchOf(record({ lastResult: complete }), { title: 'x' })).toBe(false);
+      for (const status of ['completed', 'paused', 'waiting', 'blocked']) {
+        expect(
+          goalMismatchOf(record({ lastResult: complete }), { ...activeRow, goal: { status } })
+        ).toBe(false);
+      }
+      expect(
+        goalMismatchOf(record({ lastResult: { kind: 'failed', turn: 0, at: 5 } }), activeRow)
+      ).toBe(false);
+      expect(goalMismatchOf(record(), activeRow)).toBe(false);
+      expect(goalMismatchOf(record({ lastResult: complete }), undefined)).toBe(false);
+      expect(goalMismatchOf(record({ lastResult: complete }), { goal: 'active' })).toBe(false);
+    });
+
+    it('看板卡片带 goalMismatch，结果仍是 goal-complete；目标关了就不带', () => {
+      const mismatched = record({
+        lastState: 'idle',
+        lastResult: complete,
+        patrol: { reason: 'goal-mismatch', turn: 0, at: 6 },
+      });
+      const flagged = buildBoard(emptyFile({ dispatched: { c1: mismatched } }), {
+        rows: { c1: activeRow },
+        statuses: { c1: idle },
+        projects,
+        todos: [],
+      });
+      const cards = [...flagged.running, ...flagged.needsYou, ...flagged.done];
+      expect(cards).toHaveLength(1);
+      expect(cards[0]).toMatchObject({ result: 'goal-complete', goalMismatch: true });
+      // goal-mismatch 的巡检记录不是停住
+      expect(cards[0]).not.toHaveProperty('stalled');
+      const closed = buildBoard(emptyFile({ dispatched: { c1: mismatched } }), {
+        rows: { c1: { title: '打包安装', sessionFile: '/tmp/c1' } },
+        statuses: { c1: idle },
+        projects,
+        todos: [],
+      });
+      const closedCards = [...closed.running, ...closed.needsYou, ...closed.done];
+      expect(closedCards[0]).toMatchObject({ result: 'goal-complete' });
+      expect(closedCards[0]).not.toHaveProperty('goalMismatch');
+    });
   });
 
   function board(

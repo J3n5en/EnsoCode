@@ -52,3 +52,26 @@ export function takeoverOf(
   }
   return null;
 }
+
+/**
+ * 任一秘书看板上，这个会话的卡片带 goalMismatch（目标已报完成却没关闭）。
+ * focused 是当前聚焦秘书的状态：它可能比 states 里的那份新，一起看。
+ */
+export function goalMismatchIn(
+  states: Record<string, SecretaryState>,
+  focused: SecretaryState | undefined,
+  conversationId: string
+): boolean {
+  const boards = [
+    ...(focused ? [focused.board] : []),
+    ...Object.values(states).map((s) => s.board),
+  ];
+  return boards.some((board) =>
+    sessionCards(board).some(
+      (card) =>
+        card.kind === 'session' &&
+        card.conversationId === conversationId &&
+        card.goalMismatch === true
+    )
+  );
+}

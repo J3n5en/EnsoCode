@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { applyConversationsPatchToState } from './remotePatch';
+import { applyConversationsPatchToState, resyncConversationsState } from './remotePatch';
 import { setPairViewedSession } from './unread';
 
 type Row = Record<string, unknown>;
@@ -22,6 +22,36 @@ const state = (conversations: Record<string, Row>, order: string[], activeId: st
 });
 
 describe('applyConversationsPatchToState', () => {
+  it('resync 以内存为基线：磁盘上已删掉的字段在内存里也删掉，运行态与只在内存里的会话保留', () => {
+    const messages = [{ role: 'user', text: 'hi' }];
+    const goal = { text: 'ship', status: 'active', autoTurns: 0, noProgressRuns: 0 };
+    const before = state(
+      {
+        a: row('a', { goal, pinned: true, started: true, status: 'running', messages }),
+        btw: row('btw', { btwParentId: 'a' }),
+      },
+      ['a'],
+      'a'
+    );
+    const disk = { state: { conversations: { a: row('a', { title: 'renamed' }) }, order: ['a'] } };
+
+    const next = resyncConversationsState(before, disk);
+
+    expect(next.conversations.a).not.toHaveProperty('goal');
+    expect(next.conversations.a).not.toHaveProperty('pinned');
+    expect(next.conversations.a.title).toBe('renamed');
+    expect(next.conversations.a.status).toBe('running');
+    expect(next.conversations.a.messages).toBe(messages);
+    expect(next.conversations.btw).toBe(before.conversations.btw);
+  });
+
+  it('resync 读不到会话表时不动内存', () => {
+    const before = state({ a: row('a', { pinned: true }) }, ['a'], 'a');
+    const next = resyncConversationsState(before, undefined);
+    expect(next.conversations.a).toEqual(before.conversations.a);
+    expect(next.order).toEqual(['a']);
+  });
+
   it('merges only non-runtime fields into existing conversations', () => {
     const messages = [{ role: 'user', text: 'hi' }];
     const before = state(
