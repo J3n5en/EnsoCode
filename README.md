@@ -233,6 +233,8 @@ The public default is `https://enso-relay.j3.do`. To run your own, see [packages
 
 Point **Settings → Devices → Relay URL** at your instance.
 
+iOS app push (APNs), QUIC, and why self-signed builds get no push: [docs/self-host-relay.md](docs/self-host-relay.md) (Chinese).
+
 </details>
 
 ---

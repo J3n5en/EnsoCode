@@ -39,6 +39,8 @@ Set **Settings → Devices → Relay URL** to that URL. Public HTTPS: Caddy, Ngi
 
 Env: `RELAY_LISTEN`, `RELAY_DB`, `RELAY_TLS_CERT`, `RELAY_TLS_KEY`.
 
+APNs push (`RELAY_APNS_*`) and QUIC (`--quic-listen`) setup and troubleshooting: [`docs/self-host-relay.md`](../../docs/self-host-relay.md) (Chinese).
+
 ## Auto-update
 
 GitHub Release builds (version via ldflags) check for a newer release at startup, then every 4 hours. A newer binary is SHA256-checked against `enso-relay-checksums.txt`, replaced, and restarted in-place with `exec` (same PID; systemd-friendly).
