@@ -125,6 +125,9 @@ class AutoUpdaterService {
         this.localBuild && isCodeSignatureError(error.message)
           ? this.fallBackToManualInstall()
           : undefined;
+      // 下载完成之后检查已停，错误只会来自原生安装器（如 Squirrel 校验签名失败）：
+      // 已下载的包装不上，撤掉待重启状态，否则错误被 downloaded 吞掉、「重启更新」点了没反应
+      if (this.updateDownloaded && !installing) this.dropDownloadedUpdate();
       this.sendStatus({
         status: 'error',
         error: error.message,
@@ -226,6 +229,15 @@ class AutoUpdaterService {
           : dialog.showMessageBox({ type: 'error', message: text });
       })
       .catch((error: unknown) => console.error('[updater] 恢复窗口失败:', error));
+  }
+
+  /** 已下载的更新被原生安装器拒绝：不再提示重启，也不在退出时拿它重试安装 */
+  private dropDownloadedUpdate(): void {
+    this.updateDownloaded = false;
+    this.downloadedInfo = undefined;
+    autoUpdater.autoInstallOnAppQuit = false;
+    this.idleGate.markFailed();
+    this.clearIdleTimer();
   }
 
   private applyAutoDownload(): void {

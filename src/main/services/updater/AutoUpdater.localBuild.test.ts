@@ -152,16 +152,20 @@ describe('本地 --dir 构建的自动更新', () => {
 
   it('正式包（有 app-update.yml）：不改 feed、不查签名，错误原样上报', async () => {
     m.signature = 'adhoc';
-    await initService(true);
+    const service = await initService(true);
     expect(m.updater.updateConfigPath).toBeUndefined();
     expect(m.inspect).not.toHaveBeenCalled();
     expect(m.updater.autoDownload).toBe(true);
     m.handlers.get('update-available')?.(INFO);
     expect(m.sent.at(-1)).toEqual({ status: 'available', info: { version: '0.3.12' } });
     m.handlers.get('update-downloaded')?.(INFO);
-    m.handlers.get('error')?.(new Error(SIGNATURE_ERROR));
-    // 下载完成后不再发别的状态（原行为）
     expect(m.sent.at(-1)?.status).toBe('downloaded');
+    // 下载完成后 Squirrel 校验/准备安装失败：错误必须可见，不能被 downloaded 状态吞掉
+    m.handlers.get('error')?.(new Error(SIGNATURE_ERROR));
+    expect(m.sent.at(-1)).toEqual({ status: 'error', error: SIGNATURE_ERROR });
+    // 「重启更新」不再是点了没反应的按钮，退出时也不再拿坏掉的更新重试安装
+    expect(await service.requestRestart()).toEqual({ ok: false, reason: 'not-downloaded' });
+    expect(m.updater.autoInstallOnAppQuit).toBe(false);
   });
 
   it('本地构建同样遵守所选渠道，运行中可切换且不允许降级', async () => {
