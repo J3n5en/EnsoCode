@@ -188,10 +188,8 @@ export class PairClient {
   private freshSessionId: string | null = null;
   private syncTimer: ReturnType<typeof setTimeout> | null = null;
   private receiveQueue = Promise.resolve();
-  /** 高低优先级发送队列：ctrl（审批/中止/小 RPC）始终先于 bulk（大分片）加密与发送 */
-  private ctrlSendQueue: (() => Promise<void>)[] = [];
-  private bulkSendQueue: (() => Promise<void>)[] = [];
-  private sendDraining = false;
+  /** 严格 FIFO：bulk 只有桌面隧道的分片在用，它后面的小帧（如粘贴后的回车）不能插队 */
+  private sendQueue = Promise.resolve();
   private lastRelayRtt: number | null = null;
   private cacheReady = false;
   private cacheLoading = false;
@@ -932,23 +930,8 @@ export class PairClient {
     );
   }
 
-  private enqueueSend(task: () => Promise<void>, bulk: boolean): void {
-    (bulk ? this.bulkSendQueue : this.ctrlSendQueue).push(task);
-    if (this.sendDraining) return;
-    this.sendDraining = true;
-    void (async () => {
-      try {
-        while (this.ctrlSendQueue.length > 0 || this.bulkSendQueue.length > 0) {
-          const next = this.ctrlSendQueue.shift() ?? this.bulkSendQueue.shift();
-          if (!next) break;
-          try {
-            await next();
-          } catch {}
-        }
-      } finally {
-        this.sendDraining = false;
-      }
-    })();
+  private enqueueSend(task: () => Promise<void>): void {
+    this.sendQueue = this.sendQueue.then(task).catch(() => {});
   }
 
   /** bulk：直连具备独立 pair-bulk DataChannel 时优先走直连 bulk，否则走中继 bulk 车道避免堵主通道 */
@@ -967,7 +950,7 @@ export class PairClient {
       // 直连优先（bulk 走独立 pair-bulk）；背压/刚好断掉时无缝退回中继
       if (this.direct.send(frame, bulk ? { bulk: true } : undefined)) return;
       this.sendFrameViaRelay(frame, bulk ? 'bulk' : 'ctrl');
-    }, bulk);
+    });
   }
 
   /** 超限帧本地拦下并回报：中继 CF 版会静默丢弃、Go 版直接断连，发出去只会白发或打断连接 */
@@ -1003,7 +986,7 @@ export class PairClient {
       const frame = await this.replay.seal(this.contentKey, command);
       if (this.closed || this.revoked || this.overRelayLimit(frame, command)) return;
       this.sendFrameViaRelay(frame, lane);
-    }, lane === 'bulk');
+    });
   }
 
   private setSync(next: SyncTracking): void {

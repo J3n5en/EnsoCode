@@ -1296,7 +1296,7 @@ describe('PairClient Bot 帧', () => {
     expect(heartbeatMock.probe).toHaveBeenCalledWith(VISIBILITY_PROBE_MS);
   });
 
-  it('发送队列高优 ctrl 帧可插队排在尚未加密的 bulk 帧之前', async () => {
+  it('发送队列严格 FIFO：bulk 分片后面的小帧不插队', async () => {
     const socket = await start();
     socket.sent.length = 0;
 
@@ -1310,16 +1310,16 @@ describe('PairClient Bot 帧', () => {
       return new TextEncoder().encode(JSON.stringify(payload));
     });
 
-    // 第一条 bulk 占住当前加密槽，随后排队第二条 bulk 和一条高优 ctrl（abort）
+    // 第一条 bulk 占住当前加密槽，随后排队第二条 bulk 和一条 ctrl
     client.send({ type: 'presence', visible: false }, { bulk: true });
     client.send({ type: 'presence', visible: true }, { bulk: true });
     client.send({ type: 'abort', sessionId: 's1' });
 
+    await settle();
     expect(calls).toBe(1);
     releaseFirst();
     await settle();
 
-    // 高优 abort 应插队到第二条 bulk 之前发出
-    expect(socket.sent.map((item) => item.type)).toEqual(['presence', 'abort', 'presence']);
+    expect(socket.sent.map((item) => item.type)).toEqual(['presence', 'presence', 'abort']);
   });
 });
