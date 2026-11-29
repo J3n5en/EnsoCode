@@ -1,5 +1,14 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -390,4 +399,73 @@ describe('rebuildSessionWorktree', () => {
     expect(rebuilt.baseCommit).toBe(record.baseCommit);
     expect(runGit(rebuilt.path, 'rev-parse', 'HEAD')).toBe(record.baseCommit);
   });
+});
+
+describe('.worktreeinclude 接线', () => {
+  const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+
+  beforeEach(() => {
+    writeFileSync(join(repo, '.gitignore'), '.env\n');
+    writeFileSync(join(repo, '.worktreeinclude'), '.env\n');
+    runGit(repo, 'add', '.gitignore', '.worktreeinclude');
+    runGit(repo, 'commit', '-q', '-m', 'include');
+    writeFileSync(join(repo, '.env'), 'TOKEN=local\n');
+  });
+
+  it('新建 worktree 后复制被忽略的清单文件并记日志', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const record = await createSessionWorktree({
+        repoPath: repo,
+        conversationId: 'c-include',
+        projectId: 'p1',
+        root,
+      });
+      expect(readFileSync(join(record.path, '.env'), 'utf8')).toBe('TOKEN=local\n');
+      expect(log).toHaveBeenCalledWith(
+        `[worktree] .worktreeinclude copied 1 files into ${record.path} (0 already present)`
+      );
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('重建 worktree 也复制', async () => {
+    const record = await createSessionWorktree({
+      repoPath: repo,
+      conversationId: 'c-include-rebuild',
+      projectId: 'p1',
+      root,
+    });
+    rmSync(record.path, { recursive: true, force: true });
+    runGit(repo, 'worktree', 'prune');
+
+    const rebuilt = await rebuildSessionWorktree(record, root);
+    expect(readFileSync(join(rebuilt.path, '.env'), 'utf8')).toBe('TOKEN=local\n');
+  });
+
+  it.skipIf(process.platform === 'win32' || isRoot)(
+    '复制出错只记警告，worktree 照常创建',
+    async () => {
+      chmodSync(join(repo, '.worktreeinclude'), 0o000);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const record = await createSessionWorktree({
+          repoPath: repo,
+          conversationId: 'c-include-fail',
+          projectId: 'p1',
+          root,
+        });
+        expect(runGit(record.path, 'branch', '--show-current')).toBe(record.branch);
+        expect(existsSync(join(record.path, '.env'))).toBe(false);
+        expect(warn).toHaveBeenCalledWith(
+          '[worktree] .worktreeinclude copy failed (non-fatal):',
+          expect.any(Error)
+        );
+      } finally {
+        warn.mockRestore();
+        chmodSync(join(repo, '.worktreeinclude'), 0o644);
+      }
+    }
+  );
 });
