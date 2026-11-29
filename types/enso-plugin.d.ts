@@ -28,6 +28,10 @@ import type {
   PluginInjectImage,
   PluginToolResult,
 } from '../src/shared/extensionPlugins/protocol';
+import type {
+  SessionOpenPayload,
+  SessionOpenResult,
+} from '../src/shared/extensionPlugins/sessionOpen';
 import type { StatusPatch } from '../src/shared/extensionPlugins/statusItems';
 
 export type {
@@ -41,6 +45,8 @@ export type {
   PluginInjectImage,
   PluginSlotName,
   PluginToolResult,
+  SessionOpenPayload,
+  SessionOpenResult,
 };
 
 /** 作者编写的 enso-plugin.json。解析后的 `engines.enso` 会变成 `ExtensionPluginManifest.ensoRange`。 */
@@ -508,6 +514,8 @@ export interface EnsoEventData {
   ask_request: AskRequestPayload;
   /** Enso 派发：提问收尾；by 缺省表示取消 */
   ask_resolved: AskResolvedPayload;
+  /** Enso 派发：主会话打开前，需 `contributes.sessionOpen`；处理函数返回 `SessionOpenResult` */
+  session_open: SessionOpenPayload;
 }
 
 export type EnsoToolResult = string | Pick<PluginToolResult, 'content' | 'details'>;

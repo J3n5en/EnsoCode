@@ -72,6 +72,28 @@ vi.mock('./extensionPlugins', async (importOriginal) => ({
       },
     ],
     toolsForSpawn: () => [],
+    sessionOpenFor: () => ({
+      tools: [
+        {
+          name: 'plugin_enso-tgclient__board',
+          description: '看板',
+          parameters: { type: 'object' },
+          pluginId: 'enso.tgclient',
+        },
+      ],
+      mcpServers: [
+        {
+          name: 'plugin-enso-tgclient-session',
+          description: '插件',
+          transport: 'stdio',
+          command: 'node',
+          args: ['session.js'],
+          env: {},
+        },
+      ],
+      env: { BOARD_ID: 'b1' },
+      systemPromptAppend: 'SESSION OPEN APPEND',
+    }),
     eventPlanForSpawn: () => null,
     agentTypesForSpawn: () => [],
   }),
@@ -105,4 +127,9 @@ it('秘书会话不挂插件的 MCP 与 workflow，即使插件已被勾选', ()
   expect(command.workflowPresetFiles).toBeUndefined();
   // 勾选的插件仍按 id 下发 skill
   expect(command.skillPaths).toEqual(['/plugins/skill', '/userdata/secretary/workspace/skills']);
+  // session_open 追加的工具、环境变量与提示词照常下发，MCP 仍不挂
+  expect(command.pluginTools?.map((tool) => tool.name)).toEqual(['plugin_enso-tgclient__board']);
+  expect(command.sessionPluginTools).toEqual(['plugin_enso-tgclient__board']);
+  expect(command.sessionEnv).toEqual({ BOARD_ID: 'b1' });
+  expect(command.systemPromptAppend).toContain('SESSION OPEN APPEND');
 });

@@ -11,6 +11,11 @@ import {
   type PluginEventSubscription,
 } from './events';
 import {
+  isSessionEnvNameAllowed,
+  type PluginSessionOpenContrib,
+  SESSION_ENV_MAX,
+} from './sessionOpen';
+import {
   MAX_STATUS_ITEMS,
   MAX_STATUS_TEXT,
   MAX_STATUS_TOOLTIP,
@@ -43,6 +48,7 @@ export const EXTENSION_PLUGIN_PERMISSIONS = [
   'session.create',
   'agent.run',
   'secretary.contact',
+  'session.open',
 ] as const;
 export type ExtensionPluginPermission = (typeof EXTENSION_PLUGIN_PERMISSIONS)[number];
 
@@ -256,6 +262,8 @@ export interface ExtensionPluginManifest {
     themes: PluginThemeContrib[];
     /** 秘书联系方式渠道；没声明时缺省 */
     contactChannels?: PluginContactChannelContrib[];
+    /** 会话打开时按会话追加的工具、MCP 服务与环境变量名；没声明时缺省 */
+    sessionOpen?: PluginSessionOpenContrib;
     /** 运行期可额外注册的工具 / 命令上限 */
     dynamic: { tools: number; commands: number };
   };
@@ -1001,6 +1009,36 @@ export function parseExtensionPluginManifest(
     ),
   };
 
+  let sessionOpen: PluginSessionOpenContrib | undefined;
+  if (contrib.sessionOpen !== undefined) {
+    const so = contrib.sessionOpen;
+    if (!isRecord(so)) errors.push('contributes.sessionOpen 不合法');
+    else {
+      const names = (key: string, max: number, check: (name: string) => boolean): string[] => {
+        const value = so[key];
+        if (value === undefined) return [];
+        if (
+          !Array.isArray(value) ||
+          value.length > max ||
+          !value.every((name) => typeof name === 'string' && check(name))
+        ) {
+          errors.push(`contributes.sessionOpen.${key} 不合法`);
+          return [];
+        }
+        if (new Set(value).size !== value.length)
+          errors.push(`contributes.sessionOpen.${key} 有重复项`);
+        return [...new Set(value as string[])];
+      };
+      sessionOpen = {
+        tools: names('tools', 50, (name) => agentTools.some((tool) => tool.name === name)),
+        mcpServers: names('mcpServers', 50, (name) =>
+          mcpServers.some((server) => server.name === name)
+        ),
+        env: names('env', SESSION_ENV_MAX, isSessionEnvNameAllowed),
+      };
+    }
+  }
+
   const need = (present: boolean, permission: ExtensionPluginPermission, label: string) => {
     if (present && !permissions.includes(permission))
       errors.push(`${label} 需要权限 ${permission}`);
@@ -1041,6 +1079,11 @@ export function parseExtensionPluginManifest(
   need(mcp.tools.length > 0, 'mcp.call', 'mcp.tools');
   if (permissions.includes('mcp.call') && mcp.tools.length === 0)
     errors.push('mcp.call 需要在 mcp.tools 里列出要调用的工具');
+  need(sessionOpen !== undefined, 'session.open', 'contributes.sessionOpen');
+  if (permissions.includes('session.open') && contrib.sessionOpen === undefined)
+    errors.push('session.open 需要声明 contributes.sessionOpen');
+  if (contrib.sessionOpen !== undefined && !main)
+    errors.push('contributes.sessionOpen 需要 main 来响应 session_open');
   if (
     !main &&
     (agentTools.length > 0 ||
@@ -1097,6 +1140,7 @@ export function parseExtensionPluginManifest(
         exports: exportsList,
         themes,
         ...(contactChannels.length > 0 ? { contactChannels } : {}),
+        ...(sessionOpen ? { sessionOpen } : {}),
         dynamic,
       },
     },
@@ -1111,6 +1155,8 @@ export function workflowFileId(path: string): string {
 
 function parseEventSubscription(raw: unknown): PluginEventSubscription | null {
   if (!isRecord(raw) || !(PLUGIN_EVENTS as readonly unknown[]).includes(raw.event)) return null;
+  // session_open 由 contributes.sessionOpen 声明，不走 events
+  if (raw.event === 'session_open') return null;
   const event = raw.event as PluginEventName;
   const mode = raw.mode ?? 'observe';
   if (mode !== 'observe' && mode !== 'intercept') return null;

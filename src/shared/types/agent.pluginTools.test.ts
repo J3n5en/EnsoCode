@@ -552,3 +552,39 @@ describe('插件工具协议', () => {
     });
   });
 });
+
+describe('session_open 下发字段', () => {
+  const base = { type: 'spawn-parent', identity: parent, cwd: '/repo', model };
+
+  it('spawn-parent 接受 sessionPluginTools 与 sessionEnv', () => {
+    expect(
+      parseAgentCommand({
+        ...base,
+        pluginTools: [tool],
+        sessionPluginTools: [tool.name],
+        sessionEnv: { BOARD_ID: 'b1', TEAM: '' },
+      })
+    ).not.toBeNull();
+    expect(parseAgentCommand({ ...base, sessionPluginTools: [], sessionEnv: {} })).not.toBeNull();
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['工具名非数组', { sessionPluginTools: 'x' }],
+    ['工具名空串', { sessionPluginTools: [''] }],
+    ['工具名超长', { sessionPluginTools: ['x'.repeat(65)] }],
+    ['工具名过多', { sessionPluginTools: Array.from({ length: 201 }, (_, i) => `t${i}`) }],
+    ['env 非对象', { sessionEnv: ['BOARD_ID'] }],
+    ['env 敏感键', { sessionEnv: { PATH: '/evil' } }],
+    ['env 小写敏感键', { sessionEnv: { ld_preload: 'x' } }],
+    ['env 键不合法', { sessionEnv: { 'A-B': 'x' } }],
+    ['env 值非字符串', { sessionEnv: { BOARD_ID: 1 } }],
+    ['env 值含 NUL', { sessionEnv: { BOARD_ID: 'a\0b' } }],
+    ['env 值超长', { sessionEnv: { BOARD_ID: 'x'.repeat(4097) } }],
+    [
+      'env 过多',
+      { sessionEnv: Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`V${i}`, 'v'])) },
+    ],
+  ])('spawn-parent 拒绝：%s', (_label, patch) => {
+    expect(parseAgentCommand({ ...base, ...patch })).toBeNull();
+  });
+});

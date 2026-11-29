@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
+import type { SessionIdentity } from '@shared/builtinAgents';
 import {
   applyInterceptResult,
   BEFORE_COMPACT_TIMEOUT_MS,
@@ -55,6 +56,14 @@ import {
   type PluginToolResult,
   pluginFailureLogLevel,
 } from '@shared/extensionPlugins/protocol';
+import {
+  type PluginSessionInjection,
+  parseSessionOpenResult,
+  SESSION_ENV_MAX,
+  SESSION_OPEN_APPEND_MAX,
+  SESSION_OPEN_TIMEOUT_MS,
+  type SessionOpenPayload,
+} from '@shared/extensionPlugins/sessionOpen';
 import { mergeStatusItems, type StatusPatch } from '@shared/extensionPlugins/statusItems';
 import { parsePluginToolName, pluginToolName } from '@shared/extensionPlugins/toolName';
 import type {
@@ -226,6 +235,8 @@ export interface ExtensionPluginServiceOptions {
   market?: PluginMarket;
   /** 拉起动态工具时单个插件的等待上限，测试可缩短 */
   prepareTimeoutMs?: number;
+  /** session_open 单个插件的等待上限，测试可缩短 */
+  sessionOpenTimeoutMs?: number;
   /** 缺省开启。返回 false 时市场更新只提示，不安装 */
   autoUpdatePlugins?: () => boolean;
   /** 缺省关闭。返回 true 时才把插件日志放进缓冲并写盘 */
@@ -285,6 +296,11 @@ export class ExtensionPluginService {
   private readonly textCache = new Map<string, { ok: true; content: string } | { ok: false }>();
   private readonly configCache = new Map<string, Record<string, ConfigValue>>();
   private readonly prepareFailed = new Set<string>();
+  /** session_open 的结果按会话记一代；byPlugin 为 null 表示这一代还在询问 */
+  private readonly sessionOpens = new Map<
+    string,
+    { generation: string; byPlugin: Map<string, PluginSessionInjection> | null }
+  >();
   private readonly countedSpawns = new WeakSet<Promise<unknown>>();
   private readonly lastSpawn = new WeakMap<PluginProcess, Promise<unknown>>();
   private readonly idTails = new Map<string, Promise<void>>();
@@ -1111,10 +1127,16 @@ export class ExtensionPluginService {
 
   /** ids 只给秘书这类按勾选圈定的会话用；不传就是全部已启用插件 */
   toolsForSpawn(ids?: readonly string[]): PluginToolDescriptor[] {
-    return this.enabled(ids).flatMap(({ id, manifest }) => [
-      ...manifest.contributes.agentTools.map((tool) => this.describeTool(id, tool)),
-      ...this.dynamic.toolsFor(id).map((tool) => this.describeTool(id, tool)),
-    ]);
+    return this.enabled(ids).flatMap(({ id, manifest }) => {
+      // sessionOpen 列出的工具只给 session_open 选中它的会话
+      const scoped = manifest.contributes.sessionOpen?.tools ?? [];
+      return [
+        ...manifest.contributes.agentTools
+          .filter((tool) => !scoped.includes(tool.name))
+          .map((tool) => this.describeTool(id, tool)),
+        ...this.dynamic.toolsFor(id).map((tool) => this.describeTool(id, tool)),
+      ];
+    });
   }
 
   /**
@@ -1290,23 +1312,147 @@ export class ExtensionPluginService {
   /** 服务名加 `plugin-<id>-` 前缀；`${ENSO_PLUGIN_ROOT}` 展开为安装目录，env 只含清单字面量 */
   mcpServersForSpawn(activePresetId?: string): McpServerSpawnConfig[] {
     return this.enabled().flatMap(({ id, dir, manifest }) => {
-      const pluginRoot = pluginPackagePath(this.options.root, id, dir);
-      const expand = (value: string) => value.replaceAll(PLUGIN_ROOT_TOKEN, pluginRoot);
       const names = this.contributedMcp(id, manifest, activePresetId);
+      const scoped = manifest.contributes.sessionOpen?.mcpServers ?? [];
       return manifest.contributes.mcpServers
-        .filter((server) => names.has(server.name))
-        .map((s) => ({
-          name: `plugin-${id.replaceAll('.', '-')}-${s.name}`,
-          description: `${manifest.name} 插件`,
-          transport: 'stdio' as const,
-          command: expand(s.command),
-          args: s.args.map(expand),
-          env: {
-            ...Object.fromEntries(Object.entries(s.env).map(([k, v]) => [k, expand(v)])),
-            ENSO_PLUGIN_ROOT: pluginRoot,
-          },
-        }));
+        .filter((server) => names.has(server.name) && !scoped.includes(server.name))
+        .map((server) => this.mcpSpawnConfig({ id, dir, manifest }, server));
     });
+  }
+
+  private mcpSpawnConfig(
+    { id, dir, manifest }: Loaded & { id: string },
+    server: ExtensionPluginManifest['contributes']['mcpServers'][number]
+  ): McpServerSpawnConfig {
+    const pluginRoot = pluginPackagePath(this.options.root, id, dir);
+    const expand = (value: string) => value.replaceAll(PLUGIN_ROOT_TOKEN, pluginRoot);
+    return {
+      name: `plugin-${id.replaceAll('.', '-')}-${server.name}`,
+      description: `${manifest.name} 插件`,
+      transport: 'stdio' as const,
+      command: expand(server.command),
+      args: server.args.map(expand),
+      env: {
+        ...Object.fromEntries(Object.entries(server.env).map(([k, v]) => [k, expand(v)])),
+        ENSO_PLUGIN_ROOT: pluginRoot,
+      },
+    };
+  }
+
+  /**
+   * 主会话打开前询问声明了 sessionOpen 的插件，按会话与代次记下结果。插件并行询问，
+   * 各自限时（含冷启动）；超时、抛错或熔断中的插件跳过，不阻塞打开会话。不抛错。
+   */
+  async openSession(input: {
+    identity: SessionIdentity;
+    payload: SessionOpenPayload;
+    projectRoot: string | null;
+    /** 秘书会话：只问它勾选的插件 */
+    secretaryPluginIds?: readonly string[];
+  }): Promise<void> {
+    const { sessionId, generation } = input.identity;
+    let targets: (Loaded & { id: string })[];
+    try {
+      targets = this.isDisposed
+        ? []
+        : this.enabled(input.secretaryPluginIds).filter(
+            (entry) => entry.manifest.contributes.sessionOpen && entry.manifest.main
+          );
+    } catch {
+      targets = [];
+    }
+    if (targets.length === 0) {
+      this.sessionOpens.set(sessionId, { generation, byPlugin: new Map() });
+      return;
+    }
+    // 后开始的询问为准，晚到的旧结果不覆盖；同一代次重问期间沿用上次结果
+    const previous = this.sessionOpens.get(sessionId);
+    const entry: { generation: string; byPlugin: Map<string, PluginSessionInjection> | null } = {
+      generation,
+      byPlugin: previous?.generation === generation ? previous.byPlugin : null,
+    };
+    this.sessionOpens.set(sessionId, entry);
+    const timeoutMs = this.options.sessionOpenTimeoutMs ?? SESSION_OPEN_TIMEOUT_MS;
+    const results = new Map<string, PluginSessionInjection>();
+    await Promise.all(
+      targets.map(async ({ id, manifest }) => {
+        const declared = manifest.contributes.sessionOpen;
+        if (!declared || this.interceptBreaker(id, 'session_open') === 'open') return;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const value = await Promise.race([
+            this.invoke(
+              id,
+              'event.dispatch',
+              { event: 'session_open', data: input.payload },
+              {
+                sessionId,
+                projectRoot: input.projectRoot,
+                gesture: false,
+                timeoutMs,
+                kind: 'event',
+              }
+            ),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error('超时')), timeoutMs);
+              timer.unref?.();
+            }),
+          ]);
+          results.set(id, parseSessionOpenResult(value, declared));
+          this.settleIntercept(id, 'session_open', true, manifest.name);
+        } catch (error) {
+          this.appendLog(
+            id,
+            'warn',
+            `session_open 失败，本会话跳过该插件：${error instanceof Error ? error.message : String(error)}`
+          );
+          this.settleIntercept(id, 'session_open', false, manifest.name);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      })
+    );
+    if (this.sessionOpens.get(sessionId) === entry) entry.byPlugin = results;
+  }
+
+  /** 本会话这一代次由 session_open 追加的能力；没问过或代次不符返回 null */
+  sessionOpenFor(
+    identity: SessionIdentity,
+    ids?: readonly string[]
+  ): {
+    tools: PluginToolDescriptor[];
+    mcpServers: McpServerSpawnConfig[];
+    env: Record<string, string>;
+    systemPromptAppend?: string;
+  } | null {
+    const state = this.sessionOpens.get(identity.sessionId);
+    if (!state?.byPlugin || state.generation !== identity.generation) return null;
+    const tools: PluginToolDescriptor[] = [];
+    const mcpServers: McpServerSpawnConfig[] = [];
+    const env: Record<string, string> = {};
+    const appends: string[] = [];
+    const entries = this.enabled(ids).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    for (const entry of entries) {
+      const injection = state.byPlugin.get(entry.id);
+      const declared = entry.manifest.contributes.sessionOpen;
+      if (!injection || !declared) continue;
+      for (const tool of entry.manifest.contributes.agentTools)
+        if (declared.tools.includes(tool.name) && injection.tools.includes(tool.name))
+          tools.push(this.describeTool(entry.id, tool));
+      for (const server of entry.manifest.contributes.mcpServers)
+        if (declared.mcpServers.includes(server.name) && injection.mcpServers.includes(server.name))
+          mcpServers.push(this.mcpSpawnConfig(entry, server));
+      for (const [key, value] of Object.entries(injection.env))
+        if (
+          declared.env.includes(key) &&
+          !(key in env) &&
+          Object.keys(env).length < SESSION_ENV_MAX
+        )
+          env[key] = value;
+      if (injection.systemPromptAppend) appends.push(injection.systemPromptAppend);
+    }
+    const append = appends.join('\n\n').slice(0, SESSION_OPEN_APPEND_MAX);
+    return { tools, mcpServers, env, ...(append ? { systemPromptAppend: append } : {}) };
   }
 
   /**
@@ -1409,11 +1555,22 @@ export class ExtensionPluginService {
     onProgress?: (text: string) => void;
     /** 子会话发起时的来源；sessionId 仍是所属主会话 */
     agent?: PluginAgentSource;
+    /** 主会话的代次；sessionOpen 工具据此核对是否发给了这一代 */
+    generation?: string;
   }): Promise<PluginToolOutcome> {
     const parsed = parsePluginToolName(input.toolName);
     if (!parsed) throw pluginError('NOT_FOUND', `不是插件工具：${input.toolName}`);
     const manifest = this.enabledManifest(parsed.pluginId);
     if (!manifest) throw pluginError('PLUGIN_DISABLED', '插件未启用');
+    if (manifest.contributes.sessionOpen?.tools.includes(parsed.toolName)) {
+      const state = this.sessionOpens.get(input.sessionId);
+      const granted =
+        !input.agent &&
+        state?.byPlugin?.get(parsed.pluginId)?.tools.includes(parsed.toolName) === true &&
+        (input.generation === undefined || state.generation === input.generation);
+      if (!granted)
+        throw pluginError('NOT_FOUND', `工具 ${parsed.toolName} 没有在会话打开时追加给这个会话`);
+    }
     const declared =
       manifest.contributes.agentTools.find((tool) => tool.name === parsed.toolName) ??
       this.dynamic.toolsFor(parsed.pluginId).find((tool) => tool.name === parsed.toolName);
@@ -1527,6 +1684,7 @@ export class ExtensionPluginService {
   /** 会话删除：插件不再据它判定可见范围 */
   forgetSession(sessionId: string): void {
     this.gate.forgetSession(sessionId);
+    this.sessionOpens.delete(sessionId);
     peekEventClaimStore()?.releaseSession(sessionId);
   }
 

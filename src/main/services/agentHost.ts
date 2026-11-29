@@ -1777,13 +1777,35 @@ export function spawnSession(
       );
   const mcpServers = enabledMcpServers(preset);
   const mcpNames = new Set(mcpServers.map((server) => server.name));
+  // session_open 为这一代次追加的能力；秘书照旧不挂插件 MCP
+  const sessionOpen = extensionPlugins?.sessionOpenFor(identity, secretaryPluginIds) ?? null;
   for (const server of secretary
     ? []
-    : pluginPresetScopes.flatMap((id) => extensionPlugins?.mcpServersForSpawn(id) ?? [])) {
+    : [
+        ...pluginPresetScopes.flatMap((id) => extensionPlugins?.mcpServersForSpawn(id) ?? []),
+        ...(sessionOpen?.mcpServers ?? []),
+      ]) {
     if (!mcpNames.has(server.name)) mcpServers.push(server);
     mcpNames.add(server.name);
   }
   const pluginTools = extensionPlugins?.toolsForSpawn(secretaryPluginIds) ?? [];
+  const pluginToolNames = new Set(pluginTools.map((tool) => tool.name));
+  const sessionPluginTools: string[] = [];
+  for (const tool of sessionOpen?.tools ?? []) {
+    if (pluginToolNames.has(tool.name)) continue;
+    pluginToolNames.add(tool.name);
+    pluginTools.push(tool);
+    sessionPluginTools.push(tool.name);
+  }
+  const sessionEnv = sessionOpen?.env ?? {};
+  // 预设/插件尾段在前，session_open 追加段居中，调用方（headless run 等宿主）注入的追加段在后
+  const systemPromptAppend = [
+    promptKit.systemPromptAppend,
+    sessionOpen?.systemPromptAppend,
+    request.systemPromptAppend,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
   const subagentModels =
     options?.omitDispatchTools || secretary
       ? []
@@ -1898,6 +1920,8 @@ export function spawnSession(
     ...(skillPaths.length > 0 ? { skillPaths } : {}),
     ...(mcpServers.length > 0 ? { mcpServers } : {}),
     ...(pluginTools.length > 0 ? { pluginTools } : {}),
+    ...(sessionPluginTools.length > 0 ? { sessionPluginTools } : {}),
+    ...(Object.keys(sessionEnv).length > 0 ? { sessionEnv } : {}),
     ...(secretary?.tools?.length ? { secretaryTools: [...secretary.tools] } : {}),
     ...(workflowPresetFiles.length > 0 ? { workflowPresetFiles } : {}),
     ...(pluginEvents ? { pluginEvents } : {}),
@@ -1915,14 +1939,7 @@ export function spawnSession(
     ...(remote ? { remote } : {}),
     ...(options?.rolePrompt ? { rolePrompt: options.rolePrompt } : {}),
     ...(promptKit.systemPrompt ? { systemPrompt: promptKit.systemPrompt } : {}),
-    // 预设/插件尾段在前，调用方（headless run 等宿主）注入的追加段在后
-    ...([promptKit.systemPromptAppend, request.systemPromptAppend].filter(Boolean).length > 0
-      ? {
-          systemPromptAppend: [promptKit.systemPromptAppend, request.systemPromptAppend]
-            .filter(Boolean)
-            .join('\n\n'),
-        }
-      : {}),
+    ...(systemPromptAppend ? { systemPromptAppend } : {}),
     ...(promptKit.systemPromptBoost ? { systemPromptBoost: promptKit.systemPromptBoost } : {}),
     ...(promptKit.refusalRetryPrompt ? { refusalRetryPrompt: promptKit.refusalRetryPrompt } : {}),
     ...(options?.bot ? { botMode: true } : {}),

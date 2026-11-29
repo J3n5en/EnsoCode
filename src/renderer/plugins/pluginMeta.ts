@@ -27,6 +27,7 @@ const LABELS: Record<ExtensionPluginPermission, string> = {
   'session.create': '在你点击时于本项目新建会话',
   'agent.run': '用当前会话的模型运行只读代理（可读项目文件与对话内容，不能修改）',
   'secretary.contact': '作为秘书的联系方式：收发你与秘书之间的消息（里程碑、提问、确认卡提示）',
+  'session.open': '会话打开时按会话追加工具、MCP、环境变量与提示词',
 };
 
 export function pluginPermissionLabel(permission: string): string {

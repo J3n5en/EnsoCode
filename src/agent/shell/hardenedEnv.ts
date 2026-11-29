@@ -40,12 +40,20 @@ const BASH_ONLY = new Set(['PS1', 'PROMPT_COMMAND']);
 
 export type HardenedShell = 'bash' | 'powershell';
 
-/** 在调用方 env 之上覆盖硬化键；其它键原样保留，不改动传入对象 */
+/**
+ * 在调用方 env 之上覆盖硬化键；其它键原样保留，不改动传入对象。
+ * extra（插件按会话注入）只补 base 里没有的键（大小写不敏感），硬化键仍然最后覆盖
+ */
 export function hardenedEnv(
   base: NodeJS.ProcessEnv,
-  options: { shell: HardenedShell }
+  options: { shell: HardenedShell; extra?: Readonly<Record<string, string>> }
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...base };
+  if (options.extra) {
+    const present = new Set(Object.keys(base).map((key) => key.toUpperCase()));
+    for (const [key, value] of Object.entries(options.extra))
+      if (!present.has(key.toUpperCase())) env[key] = value;
+  }
   for (const [key, value] of Object.entries(HARDENED_ENV)) {
     if (options.shell !== 'bash' && BASH_ONLY.has(key)) continue;
     env[key] = value;
@@ -63,12 +71,16 @@ export function hardenedEnv(
 }
 
 /** 包装本地 bash / powershell operations：每次 exec 都跑在硬化 env 里（远程 operations 不经过这里） */
-export function withHardenedEnv(inner: BashOperations, shell: HardenedShell): BashOperations {
+export function withHardenedEnv(
+  inner: BashOperations,
+  shell: HardenedShell,
+  extra?: Readonly<Record<string, string>>
+): BashOperations {
   return {
     exec(command, cwd, options) {
       return inner.exec(command, cwd, {
         ...options,
-        env: hardenedEnv(options.env ?? process.env, { shell }),
+        env: hardenedEnv(options.env ?? process.env, { shell, ...(extra ? { extra } : {}) }),
       });
     },
   };

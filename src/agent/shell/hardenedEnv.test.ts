@@ -105,6 +105,24 @@ describe('hardenedEnv', () => {
     expect(env.BASH_ENV).toBe('');
     expect(env.ENV).toBe('');
   });
+
+  it('extra 只补 base 里没有的键（大小写不敏感），硬化键仍然最后覆盖', () => {
+    const base = { PATH: '/usr/bin', Board_Id: 'user' };
+    const env = hardenedEnv(base, {
+      shell: 'bash',
+      extra: { BOARD_ID: 'plugin', TEAM: 't1', path: '/evil', NO_COLOR: '0' },
+    });
+    expect(env.Board_Id).toBe('user');
+    expect(env).not.toHaveProperty('BOARD_ID');
+    expect(env).not.toHaveProperty('path');
+    expect(env.PATH).toBe('/usr/bin');
+    expect(env.TEAM).toBe('t1');
+    expect(env.NO_COLOR).toBe('1');
+    expect(base).not.toHaveProperty('TEAM');
+    expect(hardenedEnv(base, { shell: 'bash', extra: {} })).toEqual(
+      hardenedEnv(base, { shell: 'bash' })
+    );
+  });
 });
 
 describe('withHardenedEnv', () => {
@@ -136,5 +154,14 @@ describe('withHardenedEnv', () => {
     await withHardenedEnv(inner, 'bash').exec('true', '/', { onData: () => {} });
     expect(seen[0]?.PATH).toBe(process.env.PATH);
     expect(seen[0]?.NO_COLOR).toBe('1');
+  });
+
+  it('extra 交给每次 exec，调用方已有的键不被覆盖', async () => {
+    const { inner, seen } = capture();
+    await withHardenedEnv(inner, 'bash', { BOARD_ID: 'b1', PI_SESSION_ID: 'x' }).exec('true', '/', {
+      onData: () => {},
+      env: { PI_SESSION_ID: 's1' },
+    });
+    expect(seen[0]).toMatchObject({ PI_SESSION_ID: 's1', BOARD_ID: 'b1' });
   });
 });

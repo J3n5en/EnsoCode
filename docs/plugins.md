@@ -126,10 +126,11 @@
 | `session.create` | 要新建会话 | `enso.session.create` |
 | `agent.run` | 要用会话的模型跑只读代理 | `enso.agent.run`，见「只读代理」 |
 | `secretary.contact` | 要做秘书的联系方式渠道（如微信） | `enso.contact.*`，见「秘书联系方式」 |
+| `session.open` | 有 `contributes.sessionOpen` | 主会话打开时按会话追加工具、MCP 服务、shell 环境变量与 system prompt 片段，见「会话打开时按会话追加能力」 |
 
 主题的 CSS 不进上表，也不要往 `permissions` 里写一个样式权限，未知名字会被拒绝。任一 `themes` 项带了 `css`，安装和更新对话框会多出「修改界面样式：主题 CSS 可改变应用任意界面」。这项从无到有时要重新同意。只提供调色板的主题没有这项。调色板、派生变量和锚点见 [主题](theming.md)。
 
-升级时如果权限、文件范围、域名、MCP 工具、透传变量、可调用的插件、拦截事件变多，改成常驻，或新带了 `renderer`，需要重新确认。
+升级时如果权限、文件范围、域名、MCP 工具、透传变量、会话打开时注入的环境变量名、可调用的插件、拦截事件变多，改成常驻，或新带了 `renderer`，需要重新确认。
 
 安装时展示的是这些权限，但插件的 `main` 本身是完整的 Node 进程，权限只约束它能向 Enso 申请的能力，不约束它自己的代码。只安装你信任的插件。
 
@@ -165,6 +166,7 @@ Enso 安装插件时只复制目录，不会执行 `npm install`，也不会在�
 - `exports`：`{ name, timeoutMs? }`，允许其他插件调用的方法。
 - `dynamic`：`{ tools?, commands? }`，运行期最多能额外注册多少工具（0–50）和命令（0–20），缺省都是 0。
 - `contactChannels`：`{ id, title, icon?, settingsView? }`，需要 `secretary.contact`。秘书联系方式页多一张渠道卡片；`settingsView` 是插件内的 `.html` 登录页（如扫码），嵌在卡片里，需要 `ui.view`。见「秘书联系方式」。
+- `sessionOpen`：`{ tools?, mcpServers?, env? }`，需要 `session.open` 和 `main`。`tools` 只能写本插件 `agentTools` 里的工具名，`mcpServers` 只能写本插件 `mcpServers` 里的服务名，各最多 50 个；`env` 是可注入会话 shell 的环境变量名，最多 32 个，不能是敏感或改变行为的变量。见「会话打开时按会话追加能力」。
 - `themes`：`{ id, name, path, css? }`。一项一个主题。`id` 不含 `/`，并匹配 `^[a-z][a-z0-9-]{0,31}$`，和插件 id 组成 `<插件 id>/<主题 id>`。`path` 与可选的 `css` 是插件目录内的相对路径，规则与其他路径相同。`path` 必须以 `.json` 结尾，`css` 必须以 `.css` 结尾。见 [主题](theming.md)。
 
 同一类贡献里的 `id` 或 `name` 不能重复。
@@ -366,6 +368,47 @@ Agent 用 `subagent` 工具派出的子代理和 coworker（下称子会话）�
 - **生命周期**：子会话建好后发 `session_start`（`reason` 是 `startup` 或 `resume`）；被解雇时发 `session_end`（`reason: 'dismissed'`），所属主会话被释放时发 `session_end`（`reason: 'parent_ended'`）。Agent 进程退出时不再发事件。
 - **收敛**：子会话被中断、解雇、随主会话释放，或 Agent 进程退出时，它正在进行的插件工具调用被取消，插件侧的 `ctx.signal` abort；之后这个子会话不再发事件，晚到的工具结果和检查结果被丢弃。被中断、解雇或随主会话释放时，还在等检查的工具调用按拦下结束，不会在之后执行。插件侧的这次检查仍按上面的时限结束。
 - **限制**：与主会话相同。工具结果 1MB、按声明超时（最长 600 秒）；每次调用各自计时，不同子会话之间不互相等待，并发量受同时在岗的子会话数上限约束，不另设上限。
+
+### 会话打开时按会话追加能力
+
+有些工具只对少数会话有意义（看板、协作、群聊桥接），全局挂上会挤占每个会话的上下文。在清单里把它们列进 `contributes.sessionOpen`，Enso 在主会话打开前发 `session_open`，插件按会话决定这一次要追加什么。需要 `session.open`。
+
+```json
+{
+  "permissions": ["agent.tool", "mcp.server", "session.open"],
+  "contributes": {
+    "agentTools": [{ "name": "board_post", "description": "发到看板", "parameters": { "type": "object" } }],
+    "mcpServers": [{ "name": "board", "command": "node", "args": ["${ENSO_PLUGIN_ROOT}/mcp.mjs"], "env": {} }],
+    "sessionOpen": { "tools": ["board_post"], "mcpServers": ["board"], "env": ["BOARD_ID"] }
+  }
+}
+```
+
+```js
+export function activate(enso) {
+  enso.events.on('session_open', async (data) => {
+    const board = await findBoard(data.projectId);
+    if (!board) return null; // 这个会话什么都不加
+    return {
+      tools: ['board_post'],
+      mcpServers: ['board'],
+      env: { BOARD_ID: board.id },
+      systemPromptAppend: `你在看板 ${board.name} 上协作。`,
+    };
+  });
+}
+```
+
+`data` 是 `{ sessionId, generation, projectId, cwd, presetId, secretary, resumed, parentSessionId }`：`generation` 是会话这一代的标识，`resumed` 表示从历史恢复，`parentSessionId` 只有 btw 旁支会话才有，是它所属的主会话，其余为 `null`。不在清单 `events` 里声明 `session_open`，写进 `events` 会被拒绝。
+
+- **只认声明过的名字**：返回值里不在 `sessionOpen` 对应列表里的工具名、服务名、变量名被忽略，不合法的部分丢弃，不报错。返回 `null` 或不返回表示不追加。
+- **不再全局生效**：列进 `sessionOpen.tools` / `sessionOpen.mcpServers` 的工具和服务不再挂给所有会话，只挂给 `session_open` 选中它们的会话；没列的照旧全局生效。会话没拿到某个工具时调用它会以 `NOT_FOUND` 失败。
+- **时限**：每个插件限时 3 秒（含拉起插件进程），所有插件并行询问，合计也约 3 秒。超时或抛错的插件在这个会话里跳过，会话照常打开，原因写进插件日志。连续失败 3 次后熔断 30 秒，期间不再询问，与拦截事件的熔断一致。
+- **按会话与代次记**：结果按会话和这一代 `generation` 记下。会话换代时重新询问；Agent 进程崩溃后按同一代恢复时沿用上次结果，不再询问；应用重启后恢复的会话重新询问。会话删除时清掉。
+- **子会话不继承**：子代理与 coworker 不发 `session_open`，也拿不到这些工具和环境变量（其余插件工具照旧继承，见「子代理与 coworker」）；它们调用这些工具会被拒绝。Bot 会话不发。btw 旁支会话会发，带 `parentSessionId`。
+- **秘书会话**：只询问秘书勾选的插件，追加的 MCP 服务不挂，工具、环境变量和提示词照常。
+- **环境变量**：只注入本地 shell（前台与后台命令），不覆盖已有变量（大小写不敏感），非交互硬化变量仍然优先；SSH 项目的会话不注入，提权（sudo）命令会重置环境，也拿不到。每个值最多 4096 字符、不能含 NUL，一个会话合计最多 32 个；多个插件给同一个名字时按插件 id 顺序取第一个。`PATH`、`HOME`、`SHELL`、`LANG`、`LC_*`、`TERM`、`NODE_OPTIONS`、`LD_*`、`DYLD_*`、`GIT_*`、`SSH_*`、`HTTP(S)_PROXY`、`PYTHON*`、`ENSO_*` 等会改变 shell、工具链或宿主行为、或带凭据的变量不能声明。
+- **提示词**：`systemPromptAppend` 接在预设尾段之后，多个插件按 id 顺序用空行拼接，合计最多 16K 字符。
 
 ### 向会话发消息
 

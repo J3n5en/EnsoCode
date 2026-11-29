@@ -708,6 +708,42 @@ function preparePluginsForSpawn(): Promise<void> {
   }
 }
 
+/**
+ * 主会话打开前询问插件 session_open，结果按会话代次记在插件服务里，spawn 时取用。
+ * 载荷只认 Main 权威记录；btw 旁支会话按所属主会话取项目。Bot 会话不问。失败不阻塞会话启动。
+ */
+export function openPluginSession(
+  identity: SessionIdentity,
+  request: AgentSpawnRequest,
+  parentSessionId?: string
+): Promise<void> {
+  try {
+    const authorityId = parentSessionId ?? identity.sessionId;
+    const conversation = sourceAuthority?.conversation(authorityId);
+    if (conversation?.bot || sourceAuthority?.conversation(identity.sessionId)?.bot)
+      return Promise.resolve();
+    return getExtensionPlugins()
+      .openSession({
+        identity,
+        payload: {
+          sessionId: identity.sessionId,
+          generation: identity.generation,
+          projectId: conversation?.projectId ?? null,
+          cwd: request.cwd,
+          presetId: request.presetId ?? null,
+          secretary: isSecretaryConversation(identity.sessionId),
+          resumed: Boolean(request.resumeFile),
+          parentSessionId: parentSessionId ?? null,
+        },
+        projectRoot: pluginProjectRoot(authorityId),
+        ...pluginSecretaryAudience(identity.sessionId),
+      })
+      .catch(() => undefined);
+  } catch {
+    return Promise.resolve();
+  }
+}
+
 function removeConversationFiles(conversation: {
   conversationId: string;
   projectId: string;
@@ -1003,11 +1039,13 @@ export async function spawnRootFromMain(
   };
   agentSessionIndex.prepareParent(identity);
   let credentialKeys: ReadonlySet<string>;
+  const pluginsOpened = openPluginSession(identity, request);
   try {
     credentialKeys = await readStoredOauthCredentialKeys();
   } catch {
     return { ok: false, error: 'model credentials unavailable' };
   }
+  await pluginsOpened;
   return spawnBoundSession(identity, request, credentialKeys);
 }
 
@@ -1037,13 +1075,16 @@ export async function resumeRootFromRestartManifest(
   const identity = { sessionId: entry.sessionId, generation: entry.generation };
   agentSessionIndex.prepareParent(identity);
   let credentialKeys: ReadonlySet<string>;
+  const resumeRequest = { ...parsed, resumeFile: resume.file };
+  const pluginsOpened = openPluginSession(identity, resumeRequest);
   try {
     credentialKeys = await readStoredOauthCredentialKeys();
     await preparePluginsForSpawn();
   } catch {
     return { ok: false, error: 'model credentials unavailable' };
   }
-  return spawnBoundSession(identity, { ...parsed, resumeFile: resume.file }, credentialKeys);
+  await pluginsOpened;
+  return spawnBoundSession(identity, resumeRequest, credentialKeys);
 }
 
 /** 冷启动：叫醒子代理 Run 被重启打断、却不在续跑名单里的父会话，就绪后由 recoverOwner 补通知 */
@@ -3036,6 +3077,7 @@ export function registerAgentHandlers(): void {
           sessionId,
           projectRoot: pluginProjectRoot(sessionId),
           ...(workerEvent.agent ? { agent: workerEvent.agent } : {}),
+          ...(workerEvent.agent ? {} : { generation: identity.generation }),
           signal: controller.signal,
           onProgress: (text: string) => {
             if (typeof text !== 'string' || text.length > 16 * 1024) return;
@@ -3419,9 +3461,12 @@ export function registerAgentHandlers(): void {
     agentSessionIndex.prepareParent(identity);
     let credentialKeys: ReadonlySet<string>;
     const pluginsReady = preparePluginsForSpawn();
+    // 与凭据读取、动态工具准备并行；载荷的 cwd 已是权威记录
+    const pluginsOpened = openPluginSession(identity, resumable);
     try {
       credentialKeys = await readStoredOauthCredentialKeys();
       await pluginsReady;
+      await pluginsOpened;
     } catch {
       return { ok: false, error: 'model credentials unavailable' };
     }
