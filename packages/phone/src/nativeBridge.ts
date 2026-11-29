@@ -292,14 +292,21 @@ export async function requestNativeQrScan(): Promise<string | null> {
   return scan();
 }
 
-export function hasNativePip(): boolean {
+/** 画中画只属于 iOS 原生壳：浏览器、主屏 PWA、安卓、桌面浏览器一律视为不存在 */
+function nativePipBridge(): EnsoNativeBridge | null {
   const bridge = getNativeBridge();
-  return Boolean(bridge?.pip && typeof bridge.startPip === 'function');
+  return bridge?.platform === 'ios' && bridge.pip && typeof bridge.startPip === 'function'
+    ? bridge
+    : null;
+}
+
+export function hasNativePip(): boolean {
+  return nativePipBridge() !== null;
 }
 
 function callPip(invoke: (bridge: EnsoNativeBridge) => void): void {
-  const bridge = getNativeBridge();
-  if (!bridge?.pip) return;
+  const bridge = nativePipBridge();
+  if (!bridge) return;
   try {
     invoke(bridge);
   } catch {}
@@ -347,7 +354,7 @@ function parsePipStatus(raw: unknown): NativePipStatus | null {
 }
 
 export function subscribeNativePipState(cb: (status: NativePipStatus) => void): () => void {
-  const bridge = getNativeBridge();
+  const bridge = nativePipBridge();
   if (!bridge?.onPipState) return () => {};
   if (pipBoundBridge !== bridge) {
     pipBoundBridge = bridge;
