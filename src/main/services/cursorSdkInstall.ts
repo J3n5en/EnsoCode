@@ -20,6 +20,9 @@ import {
 export { CURSOR_SDK_PACKAGES, cursorSdkPlatformPackage };
 
 const TAR_BLOCK = 512;
+/** 卡住的 registry 要能超时，才会落到下一个镜像；正文 ~5 MB，慢链路也给足时间 */
+const RESPONSE_TIMEOUT_MS = 20_000;
+const BODY_TIMEOUT_MS = 300_000;
 const DEFAULT_REGISTRIES = [
   'https://registry.npmjs.org',
   'https://registry.npmmirror.com',
@@ -49,7 +52,8 @@ export async function installCursorSdk(
     arch?: string;
     registries?: readonly string[];
     packagesOverride?: readonly CursorSdkPackageSpec[];
-    fetch?: (url: string) => Promise<Response>;
+    fetch?: (url: string, init: { signal: AbortSignal }) => Promise<Response>;
+    timeouts?: { responseMs: number; bodyMs: number };
   } = {}
 ): Promise<string> {
   const agentDataDir = opts.agentDataDir ?? cursorSdkAgentDataDir();
@@ -67,7 +71,9 @@ export async function installCursorSdk(
     (configuredRegistry
       ? [configuredRegistry, ...DEFAULT_REGISTRIES.filter((r) => r !== configuredRegistry)]
       : DEFAULT_REGISTRIES);
-  const fetchImpl = opts.fetch ?? ((url: string) => net.fetch(url));
+  const fetchImpl =
+    opts.fetch ?? ((url: string, init: { signal: AbortSignal }) => net.fetch(url, init));
+  const timeouts = opts.timeouts ?? { responseMs: RESPONSE_TIMEOUT_MS, bodyMs: BODY_TIMEOUT_MS };
 
   const base = cursorSdkBaseDir(agentDataDir);
   fs.mkdirSync(base, { recursive: true });
@@ -77,7 +83,7 @@ export async function installCursorSdk(
   try {
     await Promise.all(
       packages.map(async (pkg) => {
-        const bytes = await downloadVerifiedTarball(pkg, registries, fetchImpl);
+        const bytes = await downloadVerifiedTarball(pkg, registries, fetchImpl, timeouts);
         const pkgDest = safeJoinPackageDest(path.join(tmp, 'node_modules'), pkg.name);
         fs.mkdirSync(pkgDest, { recursive: true });
         unpackNpmTar(gunzipSync(bytes), pkgDest, platform !== 'win32');
@@ -114,22 +120,34 @@ export async function uninstallCursorSdk(
 async function downloadVerifiedTarball(
   pkg: CursorSdkPackageSpec,
   registries: readonly string[],
-  fetchImpl: (url: string) => Promise<Response>
+  fetchImpl: (url: string, init: { signal: AbortSignal }) => Promise<Response>,
+  timeouts: { responseMs: number; bodyMs: number }
 ): Promise<Buffer> {
   let lastError: unknown;
   for (const rawRegistry of registries) {
     const registry = rawRegistry.replace(/\/+$/, '');
     const url = `${registry}${pkg.tarballPath}`;
+    const controller = new AbortController();
+    const abortAfter = (ms: number, phase: string) =>
+      setTimeout(
+        () => controller.abort(new Error(`${pkg.name} ${phase} timed out from ${registry}`)),
+        ms
+      );
+    let timer = abortAfter(timeouts.responseMs, 'response');
     try {
-      const response = await fetchImpl(url);
+      const response = await fetchImpl(url, { signal: controller.signal });
       if (!response.ok) {
         throw new Error(`${pkg.name} download failed from ${registry}: HTTP ${response.status}`);
       }
+      clearTimeout(timer);
+      timer = abortAfter(timeouts.bodyMs, 'download');
       const bytes = Buffer.from(await response.arrayBuffer());
       verifySha512Integrity(bytes, pkg.integrity, pkg.name);
       return bytes;
     } catch (error) {
-      lastError = error;
+      lastError = controller.signal.aborted ? controller.signal.reason : error;
+    } finally {
+      clearTimeout(timer);
     }
   }
   throw lastError instanceof Error ? lastError : new Error(`Failed to download ${pkg.name}`);

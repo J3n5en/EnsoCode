@@ -211,4 +211,55 @@ describe('cursorSdkInstall', () => {
 
     expect(isCursorSdkInstalled(root, 'win32', 'x64')).toBe(false);
   });
+
+  it('falls back to the next registry when the first one never answers', async () => {
+    const root = makeTempDir();
+    const bundle = buildTgz({ 'package.json': '{"name":"@cursor/sdk"}' });
+    const hits: string[] = [];
+    const dest = await installCursorSdk({
+      agentDataDir: root,
+      platform: 'win32',
+      arch: 'x64',
+      packagesOverride: [
+        { name: '@cursor/sdk', tarballPath: '/sdk.tgz', integrity: bundle.integrity },
+      ],
+      registries: ['https://stalled.example', 'https://mirror.example'],
+      timeouts: { responseMs: 50, bodyMs: 1000 },
+      fetch: (url, init) => {
+        hits.push(url);
+        if (url.startsWith('https://stalled.example')) {
+          return new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal.reason), {
+              once: true,
+            });
+          });
+        }
+        return Promise.resolve(new Response(new Uint8Array(bundle.tgz), { status: 200 }));
+      },
+    });
+
+    expect(hits).toEqual(['https://stalled.example/sdk.tgz', 'https://mirror.example/sdk.tgz']);
+    expect(fs.existsSync(path.join(dest, 'node_modules', '@cursor', 'sdk', 'package.json'))).toBe(
+      true
+    );
+  });
+
+  it('reports a timeout when every registry stalls', async () => {
+    await expect(
+      installCursorSdk({
+        agentDataDir: makeTempDir(),
+        platform: 'win32',
+        arch: 'x64',
+        packagesOverride: [{ name: '@cursor/sdk', tarballPath: '/sdk.tgz', integrity: 'sha512-x' }],
+        registries: ['https://stalled.example'],
+        timeouts: { responseMs: 20, bodyMs: 1000 },
+        fetch: (_url, init) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal.reason), {
+              once: true,
+            });
+          }),
+      })
+    ).rejects.toThrow(/timed out/);
+  });
 });
