@@ -949,7 +949,7 @@ describe('看图与清理卡片', () => {
     );
     expect(card.title).toBe('查看 shot.png');
     const block = card.blocks.find((entry) => entry.kind === 'image');
-    expect(block).toMatchObject({ path: '/tmp/shot.png', alt: 'shot.png' });
+    expect(block).toMatchObject({ alt: 'shot.png' });
     // 图片字节按引用交给缩略图，不在这里拼 data URL
     expect(block && block.kind === 'image' ? block.image : null).toBe(image);
     const text = cardPlainText(card);
@@ -958,7 +958,7 @@ describe('看图与清理卡片', () => {
     expect(text).toContain('2 KB');
   });
 
-  it('image_view 结果里没有图片字节时，只留工具回报的路径，不认参数里的路径', () => {
+  it('image_view 结果里没有图片字节时留一个空图块显示占位，标题用工具回报的路径', () => {
     const card = renderToolCall(
       call(
         'image_view',
@@ -968,8 +968,9 @@ describe('看图与清理卡片', () => {
       ctx('zh')
     );
     const block = card.blocks.find((entry) => entry.kind === 'image');
-    expect(block).toMatchObject({ path: '/private/tmp/shot.png' });
+    expect(block).toEqual({ kind: 'image', alt: 'shot.png' });
     expect(block && block.kind === 'image' ? block.image : 'x').toBeUndefined();
+    expect(cardPlainText(card)).toContain('/private/tmp/shot.png');
 
     const unparsed = renderToolCall(
       call('image_view', { path: '/tmp/shot.png' }, 'opened'),

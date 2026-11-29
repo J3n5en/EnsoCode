@@ -1349,19 +1349,14 @@ register('image_view', (call, ctx) => {
   const args = rec(call.args);
   const error = errorText(call, ctx);
   const facts = error ? null : parseImageViewFacts(call.output);
-  // 标题可以用参数里的路径；取图只认工具校验后回报的路径
+  // 标题可以用参数里的路径；图只用结果里的字节，没有字节时块里显示「图片无法显示」
   const target = facts?.path ?? str(args?.path) ?? '';
   const { width, height, size } = facts ?? { width: null, height: null, size: null };
   const name = target ? fileName(target) : ctx.t('Not set');
   const blocks: ToolCardBlock[] = [];
   if (error) blocks.push({ kind: 'error', text: error });
   else if (call.image || facts?.path)
-    blocks.push({
-      kind: 'image',
-      ...(call.image ? { image: call.image } : {}),
-      ...(facts?.path ? { path: facts.path } : {}),
-      alt: name,
-    });
+    blocks.push({ kind: 'image', ...(call.image ? { image: call.image } : {}), alt: name });
   const rows: { label: string; value: string }[] = [];
   if (facts?.path) rows.push({ label: ctx.t('Path'), value: facts.path });
   if (width && height) rows.push({ label: ctx.t('Dimensions'), value: `${width} × ${height}` });

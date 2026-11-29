@@ -5,17 +5,9 @@ import { parseImageViewFacts, type ToolImage, toolImageSrc } from '@/lib/toolIma
 import { ZoomableImage } from './ZoomableImage';
 
 /** 工具结果的缩略图：只在挂载（展开）时拼 data URL；没有图或加载失败显示文字，不出破图 */
-export function ToolImagePreview({
-  image,
-  path,
-  alt,
-}: {
-  image?: ToolImage;
-  path?: string | null;
-  alt?: string;
-}) {
+export function ToolImagePreview({ image, alt }: { image?: ToolImage; alt?: string }) {
   const { t } = useI18n();
-  const src = useMemo(() => toolImageSrc(image, path, true), [image, path]);
+  const src = useMemo(() => toolImageSrc(image), [image]);
   const [failed, setFailed] = useState(false);
   if (!src || failed) {
     return (
@@ -48,7 +40,7 @@ export function ImageViewResult({ image, output }: { image?: ToolImage; output: 
     rows.push([t('File size'), formatBytes(facts.size)]);
   return (
     <div data-slot="image-view" className="space-y-2 px-3 py-2">
-      <ToolImagePreview image={image} path={facts?.path} alt={facts?.path ?? ''} />
+      <ToolImagePreview image={image} alt={facts?.path ?? ''} />
       {rows.length > 0 ? (
         <dl className="space-y-0.5 text-xs">
           {rows.map(([label, value]) => (
