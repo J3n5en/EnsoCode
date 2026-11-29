@@ -1276,13 +1276,14 @@ describe('PairClient Bot 帧', () => {
     expect(Socket.all[3].url).not.toContain('relayEpoch=');
   });
 
-  it('QUIC 通道退后台超阈值或切网时不盲拆，优先短探活保留连接迁移', async () => {
+  it('QUIC 通道退后台 30s 或切网时不盲拆走短探活；超 45s 冻结窗口直接重连', async () => {
     const socket = (await start()) as Socket & { transportKind?: 'ws' | 'quic' };
     socket.transportKind = 'quic';
     heartbeatMock.probe.mockClear();
 
+    // 后台 30s（< 45s）：保留 QUIC 连接迁移，优先短探活
     client.conceal();
-    vi.setSystemTime(Date.now() + FOREGROUND_STALE_HIDDEN_MS + 30_000);
+    vi.setSystemTime(Date.now() + 30_000);
     client.nudge('visibility');
     await settle();
     expect(Socket.all).toHaveLength(1);
@@ -1294,6 +1295,14 @@ describe('PairClient Bot 帧', () => {
     await settle();
     expect(Socket.all).toHaveLength(1);
     expect(heartbeatMock.probe).toHaveBeenCalledWith(VISIBILITY_PROBE_MS);
+
+    // 后台 55s（>= 45s）：iOS 几乎必已回收 UDP socket，直接 replaceRelay 不干等探活
+    client.conceal();
+    vi.setSystemTime(Date.now() + 55_000);
+    client.nudge('visibility');
+    await settle();
+    expect(Socket.all).toHaveLength(2);
+    expect(socket.readyState).toBe(3);
   });
 
   it('发送队列严格 FIFO：bulk 分片后面的小帧不插队', async () => {

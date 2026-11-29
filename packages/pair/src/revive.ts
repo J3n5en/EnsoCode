@@ -58,14 +58,18 @@ export function shouldReplaceOnNudge(
 
 /** 后台超过这个时长，iOS 多半已冻死 TCP，回前台不必再等 ping。 */
 export const FOREGROUND_STALE_HIDDEN_MS = 15_000;
+/** QUIC 虽支持连接迁移，但 iOS 后台挂起接近 60s idleTimeout 后系统会回收 UDP 套接字，超过 45s 直接重连更快。 */
+export const QUIC_FOREGROUND_STALE_HIDDEN_MS = 45_000;
 
 export function isForegroundSocketStale(
   hiddenMs: number,
-  thresholdMs = FOREGROUND_STALE_HIDDEN_MS,
+  thresholdMs?: number,
   transportKind: 'ws' | 'quic' | null = null
 ): boolean {
-  if (transportKind === 'quic') return false;
-  return hiddenMs >= thresholdMs;
+  const effectiveThreshold =
+    thresholdMs ??
+    (transportKind === 'quic' ? QUIC_FOREGROUND_STALE_HIDDEN_MS : FOREGROUND_STALE_HIDDEN_MS);
+  return hiddenMs >= effectiveThreshold;
 }
 
 export const RELAY_CONNECT_TIMEOUT_MS = 8_000;

@@ -111,14 +111,31 @@ describe('attachHeartbeat 周期探测容错', () => {
     const ws = new FakeWs();
     const onDead = vi.fn();
     const hb = attachHeartbeat(ws as unknown as WebSocket, onDead);
-    expect(VISIBILITY_PROBE_MS).toBe(1_000);
-    expect(adaptiveProbeTimeoutMs(null)).toBe(1_000);
-    expect(adaptiveProbeTimeoutMs(40)).toBe(1_000);
+    expect(VISIBILITY_PROBE_MS).toBe(600);
+    expect(adaptiveProbeTimeoutMs(null)).toBe(600);
+    expect(adaptiveProbeTimeoutMs(40)).toBe(600);
     expect(adaptiveProbeTimeoutMs(400)).toBe(1_450);
     expect(adaptiveProbeTimeoutMs(2_000)).toBe(2_500);
     hb.probe(VISIBILITY_PROBE_MS);
 
-    vi.advanceTimersByTime(999);
+    vi.advanceTimersByTime(599);
+    expect(onDead).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(onDead).toHaveBeenCalledOnce();
+  });
+
+  it('重复调用 probe 绝不把已在途更早到期的 deadline 往后推迟', () => {
+    const ws = new FakeWs();
+    const onDead = vi.fn();
+    const hb = attachHeartbeat(ws as unknown as WebSocket, onDead);
+    hb.probe(600);
+
+    // 模拟 visibility 后 280ms 再次收到 native-fg 触发重复 probe(600)
+    vi.advanceTimersByTime(280);
+    hb.probe(600);
+
+    // 仍应按第一次 probe 的剩余 320ms 到期判死，而不是被重置成新的 600ms
+    vi.advanceTimersByTime(319);
     expect(onDead).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     expect(onDead).toHaveBeenCalledOnce();

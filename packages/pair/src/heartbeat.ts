@@ -12,11 +12,11 @@
 
 const HEARTBEAT_INTERVAL_MS = 15_000;
 const HEARTBEAT_TIMEOUT_MS = 8_000;
-/** 回前台探活基准超时：兼顾蜂窝 RRC 唤醒与跨境中继，避免 400ms 误杀健康链路 */
-export const VISIBILITY_PROBE_MS = 1_000;
+/** 回前台探活基准超时：低延迟下 600ms 尽快判死重连，高延迟/弱网由 adaptiveProbeTimeoutMs 放宽至 2.5s */
+export const VISIBILITY_PROBE_MS = 600;
 const ADAPTIVE_PROBE_MAX_MS = 2_500;
 
-/** 根据历史 RTT 自适应放宽回前台探活超时，低延迟保持 1s，高延迟/弱网放宽至最多 2.5s */
+/** 根据历史 RTT 自适应放宽回前台探活超时，低延迟保持 600ms，高延迟/弱网放宽至最多 2.5s */
 export function adaptiveProbeTimeoutMs(lastRttMs: number | null | undefined): number {
   if (typeof lastRttMs !== 'number' || !Number.isFinite(lastRttMs) || lastRttMs < 0) {
     return VISIBILITY_PROBE_MS;
@@ -43,6 +43,7 @@ export function attachHeartbeat(
   let intervalMs = options?.intervalMs ?? HEARTBEAT_INTERVAL_MS;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let deadline: ReturnType<typeof setTimeout> | null = null;
+  let deadlineAt: number | null = null;
   let pingAt: number | null = null;
   let misses = 0;
   let stopped = false;
@@ -61,18 +62,26 @@ export function attachHeartbeat(
   const alive = (): void => {
     if (deadline) clearTimeout(deadline);
     deadline = null;
+    deadlineAt = null;
     misses = 0;
   };
   const ping = (timeoutMs: number, maxMisses: number): void => {
     if (stopped || ws.readyState !== 1) return;
     clearIdle();
-    pingAt = Date.now();
+    const now = Date.now();
+    // 已有更早到期的手动探活 deadline 在途时绝不往后推迟（避免连续 visibility/focus/native-fg 重复拉长判死时间）
+    if (maxMisses === 1 && deadline && deadlineAt !== null && deadlineAt <= now + timeoutMs) {
+      return;
+    }
+    pingAt = now;
     try {
       ws.send('ping');
     } catch {}
     if (deadline) clearTimeout(deadline);
+    deadlineAt = now + timeoutMs;
     deadline = setTimeout(() => {
       deadline = null;
+      deadlineAt = null;
       if (stopped) return;
       misses += 1;
       if (misses < maxMisses) {
