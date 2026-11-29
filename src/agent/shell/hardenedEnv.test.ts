@@ -123,6 +123,29 @@ describe('hardenedEnv', () => {
       hardenedEnv(base, { shell: 'bash' })
     );
   });
+
+  it.each(['/bin/bash', '/bin/zsh'].filter((shell) => existsSync(shell)))(
+    'extra 的值经进程环境原样传给 %s，换行与 shell 元字符不会被执行',
+    (shell) => {
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'enso-extra-env-'));
+      try {
+        const marker = path.join(dir, 'pwned');
+        const value = `a$(touch ${marker})\`touch ${marker}\`;touch ${marker}\n"'$HOME\\`;
+        const env = hardenedEnv(
+          { PATH: process.env.PATH ?? '' },
+          {
+            shell: 'bash',
+            extra: { BOARD_ID: value },
+          }
+        );
+        const run = spawnSync(shell, ['-c', 'printf %s "$BOARD_ID"'], { env, encoding: 'utf8' });
+        expect(run.stdout).toBe(value);
+        expect(existsSync(marker)).toBe(false);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  );
 });
 
 describe('withHardenedEnv', () => {

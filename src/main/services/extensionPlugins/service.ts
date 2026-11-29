@@ -61,10 +61,10 @@ import {
   type SessionBadgeSnapshot,
 } from '@shared/extensionPlugins/sessionBadges';
 import {
+  formatSessionOpenAppends,
   type PluginSessionInjection,
   parseSessionOpenResult,
   SESSION_ENV_MAX,
-  SESSION_OPEN_APPEND_MAX,
   SESSION_OPEN_TIMEOUT_MS,
   type SessionOpenPayload,
 } from '@shared/extensionPlugins/sessionOpen';
@@ -1463,7 +1463,7 @@ export class ExtensionPluginService {
     const tools: PluginToolDescriptor[] = [];
     const mcpServers: McpServerSpawnConfig[] = [];
     const env: Record<string, string> = {};
-    const appends: string[] = [];
+    const appends: { pluginId: string; text: string }[] = [];
     const entries = this.enabled(ids).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     for (const entry of entries) {
       const injection = state.byPlugin.get(entry.id);
@@ -1482,9 +1482,10 @@ export class ExtensionPluginService {
           Object.keys(env).length < SESSION_ENV_MAX
         )
           env[key] = value;
-      if (injection.systemPromptAppend) appends.push(injection.systemPromptAppend);
+      if (injection.systemPromptAppend)
+        appends.push({ pluginId: entry.id, text: injection.systemPromptAppend });
     }
-    const append = appends.join('\n\n').slice(0, SESSION_OPEN_APPEND_MAX);
+    const append = formatSessionOpenAppends(appends);
     return { tools, mcpServers, env, ...(append ? { systemPromptAppend: append } : {}) };
   }
 

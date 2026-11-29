@@ -165,7 +165,9 @@ describe('session_open 按会话追加能力', () => {
     expect(result?.mcpServers.map((server) => server.name)).toEqual(['plugin-example-alpha-srv']);
     expect(result?.mcpServers[0]).toMatchObject({ command: 'node', args: ['srv.js'] });
     expect(result?.env).toEqual({ BOARD_ID: 'b-s1' });
-    expect(result?.systemPromptAppend).toBe('append from /repo');
+    expect(result?.systemPromptAppend).toContain(
+      '<plugin-session-context plugin="example.alpha">\nappend from /repo\n</plugin-session-context>'
+    );
   });
 
   it('代次不符或会话删除后返回 null', async () => {
@@ -294,7 +296,10 @@ describe('session_open 按会话追加能力', () => {
     await open(service, 's1', 'g1');
     const result = service.sessionOpenFor({ sessionId: 's1', generation: 'g1' });
     expect(result?.env).toEqual({ BOARD_ID: 'alpha' });
-    expect(result?.systemPromptAppend).toBe('A\n\nB');
+    const append = result?.systemPromptAppend ?? '';
+    expect(append).toContain('plugin="example.alpha">\nA\n<');
+    expect(append).toContain('plugin="example.beta">\nB\n<');
+    expect(append.indexOf('example.alpha')).toBeLessThan(append.indexOf('example.beta'));
   });
 
   it('声明 sessionOpen 却没申请 session.open 时拒绝安装', async () => {
