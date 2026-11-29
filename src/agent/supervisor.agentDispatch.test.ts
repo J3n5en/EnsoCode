@@ -103,7 +103,7 @@ vi.mock('@earendil-works/pi-coding-agent', async (importOriginal) => {
 });
 
 import type { BackgroundTaskManager } from './backgroundTasks';
-import { SessionSupervisor } from './supervisor';
+import { EXTENSION_UI_ABORT_GRACE_MS, SessionSupervisor } from './supervisor';
 
 const parent = {
   sessionId: 'parent',
@@ -299,6 +299,131 @@ describe('SessionSupervisor deterministic child lifecycle', () => {
       ]);
     } finally {
       release.resolve();
+      await supervisor.shutdown();
+      rmSync(sessionDir, { recursive: true, force: true });
+    }
+  });
+
+  it('pi 扩展 ctx.ui：abort 收尾期间与 session_shutdown 里不弹卡，abort 收完恢复', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const sessionDir = mkdtempSync(path.join(tmpdir(), 'enso-extension-ui-'));
+    type Ui = { confirm(title: string, message: string): Promise<boolean> };
+    let ui: Ui = { confirm: async () => false };
+    let shutdownAnswer: boolean | undefined;
+    mocks.createAgentSession.mockImplementation(async (options: Record<string, unknown>) => ({
+      session: Object.assign(session(options), {
+        extensionRunner: {
+          getUIContext: () => ui,
+          setUIContext: (next: Ui) => {
+            ui = next;
+          },
+          hasHandlers: (event: string) => event === 'session_shutdown',
+          emit: async () => {
+            shutdownAnswer = await ui.confirm('Save before quit?', '');
+          },
+        },
+      }),
+    }));
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: sessionDir,
+      sessionDir,
+    });
+    const release = Promise.withResolvers<void>();
+    const asked = () => events.filter((event) => event.type === 'ask-request');
+    try {
+      supervisor.handleCommand({
+        type: 'spawn-parent',
+        identity: parent,
+        cwd: '/workspace',
+        model,
+      });
+      await waitFor(events, 'parent-ready');
+      const current = mocks.sessions[0] as unknown as ReturnType<typeof session>;
+      current.abort.mockImplementationOnce(async () => {
+        await release.promise;
+        return undefined;
+      });
+      supervisor.handleCommand({ type: 'abort', identity: parent });
+      expect(await ui.confirm('Proceed?', '')).toBe(false);
+      expect(asked()).toEqual([]);
+
+      release.resolve();
+      await settle();
+      const answer = ui.confirm('Proceed?', '');
+      await settleUntil(() => asked().length === 1);
+      const [request] = asked() as Extract<AgentWorkerEvent, { type: 'ask-request' }>[];
+      expect(request.ask).toMatchObject({ options: ['Yes', 'No'], extension: { kind: 'confirm' } });
+      supervisor.handleCommand({
+        type: 'ask-respond',
+        identity: parent,
+        requestId: request.ask.requestId,
+        answer: 'Yes',
+      });
+      expect(await answer).toBe(true);
+
+      supervisor.handleCommand({ type: 'release-parent', identity: parent });
+      await waitFor(events, 'parent-ended');
+      expect(shutdownAnswer).toBe(false);
+      expect(asked()).toHaveLength(1);
+    } finally {
+      release.resolve();
+      await supervisor.shutdown();
+      rmSync(sessionDir, { recursive: true, force: true });
+    }
+  });
+
+  it('pi 扩展 ctx.ui：abort() 一直不结束时，限时后照样能弹卡', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const sessionDir = mkdtempSync(path.join(tmpdir(), 'enso-extension-ui-hang-'));
+    type Ui = { confirm(title: string, message: string): Promise<boolean> };
+    let ui: Ui = { confirm: async () => false };
+    mocks.createAgentSession.mockImplementation(async (options: Record<string, unknown>) => ({
+      session: Object.assign(session(options), {
+        extensionRunner: {
+          getUIContext: () => ui,
+          setUIContext: (next: Ui) => {
+            ui = next;
+          },
+          hasHandlers: () => false,
+          emit: async () => undefined,
+        },
+      }),
+    }));
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: sessionDir,
+      sessionDir,
+    });
+    const asked = () => events.filter((event) => event.type === 'ask-request');
+    let clock: { mockRestore(): void } | undefined;
+    try {
+      supervisor.handleCommand({
+        type: 'spawn-parent',
+        identity: parent,
+        cwd: '/workspace',
+        model,
+      });
+      await waitFor(events, 'parent-ready');
+      const current = mocks.sessions[0] as unknown as ReturnType<typeof session>;
+      current.abort.mockImplementationOnce(() => new Promise<undefined>(() => {}));
+      supervisor.handleCommand({ type: 'abort', identity: parent });
+      expect(await ui.confirm('Proceed?', '')).toBe(false);
+      expect(asked()).toEqual([]);
+      const abortedAt = Date.now();
+      clock = vi.spyOn(Date, 'now').mockReturnValue(abortedAt + EXTENSION_UI_ABORT_GRACE_MS);
+      const answer = ui.confirm('Proceed?', '');
+      await settleUntil(() => asked().length === 1);
+      const [request] = asked() as Extract<AgentWorkerEvent, { type: 'ask-request' }>[];
+      supervisor.handleCommand({
+        type: 'ask-respond',
+        identity: parent,
+        requestId: request.ask.requestId,
+        answer: 'Yes',
+      });
+      expect(await answer).toBe(true);
+    } finally {
+      clock?.mockRestore();
       await supervisor.shutdown();
       rmSync(sessionDir, { recursive: true, force: true });
     }

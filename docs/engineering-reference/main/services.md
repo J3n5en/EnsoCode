@@ -323,6 +323,28 @@ Pi 1.5 升级保留 TypeBox schema，`Type` / `Static` 从 `typebox` 直接导�
 `settingsPresetPrompts.test.ts`。配置导入为正文分配新 UUID，不覆盖本机同 ID 正文；旧导入
 正文保留给设置备份恢复使用。
 
+## pi 扩展的 ctx.ui 提问走 ask_user 卡片
+
+pi 扩展（用户/项目扩展与 pi 包）调 `ctx.ui.confirm / select / input` 时，复用 `AskManager`
+→ `ask-request` → `AskBar` 这条链路。`registerManagedSession` 用 `bindExtensionUI`
+（`src/agent/extensionUI.ts`）调 `runner.setUIContext`，只换这三个方法，notify / editor /
+custom / widget 仍是 pi 的空实现。不调 `session.bindExtensions`：它会重发 `session_start`
+并重新发现资源，这些生命周期由 supervisor 自己驱动。Enso 不调 `session.reload()`，runner
+不会重建，所以只绑一次。
+
+- 提问带 `extension: { kind, placeholder? }`。confirm 的选项固定为 `Yes` / `No`；select 的选项
+  为空、重复或含空串时直接返回 `undefined`，不弹卡。
+- 答复按原样比对，不去空白。空串表示取消，所以 IPC 与 `ask-respond` 收任意字符串；普通
+  提问的空白答复由 `AskManager.respond` 忽略，行为和以前一样。
+- 超时、取消、扩展自己的 `signal`、会话中止、无人值守、截止后才到的答复，一律按取消处理：
+  confirm 返回 `false`，select / input 返回 `undefined`。扩展提问没有默认答案，也不转给秘书。
+- `ManagedSession.extensionUIClosed` 是关卡令牌。abort 期间临时设置，`session.abort()` 收尾后
+  只清自己设的那个；释放和解雇时设置后不再清，`session_shutdown` 钩子里的提问因此不会挡住释放。
+
+降级：插件 / Telegram 侧的提问消费方和旧版手机端看到的仍是普通提问，可以自由输入。
+confirm / select 收到选项以外的答复按取消处理。回归见 `extensionUI.test.ts`（真实 pi 会话）
+和 `supervisor.agentDispatch.test.ts`。
+
 ## 扫描器的三件套结构
 
 `providerScan/` 和 `assetScan/` 都是同一套形状，新增扫描来源时照此扩展：

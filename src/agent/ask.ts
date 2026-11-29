@@ -4,6 +4,7 @@ import {
   type AskAnswerBy,
   type AskRelatesTo,
   type AskRequestInfo,
+  type ExtensionPromptKind,
   parseAskRelatesTo,
 } from '@shared/types/agent';
 
@@ -63,10 +64,14 @@ export class AskManager {
       timeoutMs?: number;
       defaultAnswer?: string;
       relatesTo?: AskRelatesTo;
+      /** pi 扩展 ctx.ui 的提问：不转秘书、没有默认答案，空答复也收（= 取消） */
+      extension?: { kind: ExtensionPromptKind; placeholder?: string };
     } = {}
   ): Promise<string> {
-    const relay = this.relay;
+    const extension = opts.extension;
+    const relay = extension ? undefined : this.relay;
     if (this.autoReject && !relay) return Promise.reject(new Error(ASK_NO_USER_ERROR));
+    const defaultAnswer = extension ? undefined : opts.defaultAnswer;
     // 转交的提问一定有超时：秘书不回也不能把会话永久卡住
     const timeoutMs = opts.timeoutMs ?? (relay ? ASK_RELAY_TIMEOUT_MS : undefined);
     const requestId = `ask-${++counter}-${Date.now().toString(36)}`;
@@ -75,11 +80,10 @@ export class AskManager {
       requestId,
       question,
       ...(options && options.length > 0 ? { options } : {}),
-      ...(opts.defaultAnswer && options?.includes(opts.defaultAnswer)
-        ? { recommended: opts.defaultAnswer }
-        : {}),
+      ...(defaultAnswer && options?.includes(defaultAnswer) ? { recommended: defaultAnswer } : {}),
       ...(relay ? { relay } : {}),
       ...(opts.relatesTo ? { relatesTo: opts.relatesTo } : {}),
+      ...(extension ? { extension } : {}),
       ...(timeoutMs
         ? { expiresAt: Date.now() + timeoutMs }
         : this.humanTimeoutMs
@@ -90,6 +94,8 @@ export class AskManager {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const settle = (fn: () => void, resolution?: AskResolution) => {
         if (timer) clearTimeout(timer);
+        // 答完就摘监听：扩展可能跨多次提问共用一个 signal，晚到的 abort 不能再收尾一遍已答的提问
+        opts.signal?.removeEventListener('abort', onAbort);
         this.pending.delete(requestId);
         this.onResolved(
           requestId,
@@ -104,11 +110,10 @@ export class AskManager {
         resolve: (answer, resolution) => settle(() => resolve(answer), resolution),
         reject: (error) => settle(() => reject(error)),
         expire: () => {
-          opts.signal?.removeEventListener('abort', onAbort);
           settle(
             () =>
-              opts.defaultAnswer
-                ? resolve(`${opts.defaultAnswer} (auto-selected: no response in time)`)
+              defaultAnswer
+                ? resolve(`${defaultAnswer} (auto-selected: no response in time)`)
                 : reject(new Error(relay ? ASK_NO_USER_ERROR : ASK_TIMEOUT_ERROR)),
             { by: 'timeout' }
           );
@@ -119,11 +124,10 @@ export class AskManager {
       // 超时:有默认答案则视为选中(无人值守不永久卡死),否则取消
       if (timeoutMs && timeoutMs > 0) {
         timer = setTimeout(() => {
-          opts.signal?.removeEventListener('abort', onAbort);
           settle(
             () =>
-              opts.defaultAnswer
-                ? resolve(`${opts.defaultAnswer} (auto-selected: no response in time)`)
+              defaultAnswer
+                ? resolve(`${defaultAnswer} (auto-selected: no response in time)`)
                 : reject(new Error(relay ? ASK_NO_USER_ERROR : 'question timed out')),
             { by: 'timeout' }
           );
@@ -140,6 +144,15 @@ export class AskManager {
   ): void {
     const entry = this.pending.get(requestId);
     if (!entry) return;
+    if (entry.info.extension) {
+      // 截止后才到的答复不算数：按超时收尾，免得迟到的「Yes」放行
+      if (entry.info.expiresAt !== undefined && Date.now() >= entry.info.expiresAt) {
+        entry.expire();
+        return;
+      }
+    } else if (!answer.trim()) {
+      return;
+    }
     entry.resolve(answer, {
       by: meta?.by ?? 'user',
       answer,

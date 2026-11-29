@@ -3721,7 +3721,8 @@ export function registerAgentHandlers(): void {
     IPC_CHANNELS.AGENT_ASK_RESPOND,
     (_event, sessionId: unknown, requestId: unknown, answer: unknown): AgentActionResult => {
       const identity = exactIdentity(sessionId);
-      if (!identity || !isNonEmptyString(requestId) || !isNonEmptyString(answer)) {
+      // 空字符串是扩展提问的「取消」；普通提问的空答复由 worker 的 AskManager 忽略
+      if (!identity || !isNonEmptyString(requestId) || typeof answer !== 'string') {
         return { ok: false, error: 'invalid ask response or stale session generation' };
       }
       return respondAsk(identity, requestId, answer);
