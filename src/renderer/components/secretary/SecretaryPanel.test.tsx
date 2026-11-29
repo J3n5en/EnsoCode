@@ -3,6 +3,7 @@ import { parseHTML } from 'linkedom';
 import { act, createElement, type ReactElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { touchDeclarations } from '@/components/ui/touchCss.testUtils';
 
 const translate = (key: string, params?: Record<string, string | number>) =>
   params
@@ -430,6 +431,60 @@ describe('SecretaryPanel', () => {
     expect(rows[0].querySelector('[data-slot="hover-actions"]')).toBeNull();
     rows[1].setAttribute('data-probe', 'own');
     layered('[data-probe="own"]', ['[Delete]']);
+  });
+
+  it('点行内操作只执行操作本身，不展开或收起这一行；点标题照旧展开收起', async () => {
+    h.board = h.secretary.board = board({
+      todos: [
+        {
+          id: 't1',
+          text: '写周报',
+          detail: '本周三个版本的发布说明',
+          createdAt: NOW,
+          updatedAt: NOW,
+        },
+      ],
+    });
+    await render(<SecretaryPanel />);
+    await flush();
+    const expanded = () =>
+      container.querySelector('[data-enso="secretary-todo-toggle"]')?.getAttribute('aria-expanded');
+    expect(expanded()).toBe('false');
+    click('[data-enso="secretary-todo-dispatch"]');
+    click('[data-enso="secretary-todo"] button[aria-label="[Delete]"]');
+    expect(h.calls).toContainEqual({
+      name: 'mutateTodo',
+      args: { action: 'dispatch', todoId: 't1' },
+    });
+    expect(h.calls).toContainEqual({
+      name: 'mutateTodo',
+      args: { action: 'remove', todoId: 't1' },
+    });
+    expect(expanded()).toBe('false');
+    expect(container.querySelector('[data-enso="secretary-todo-detail"]')).toBeNull();
+    click('[data-enso="secretary-todo-toggle"]');
+    expect(expanded()).toBe('true');
+    click('[data-enso="secretary-todo-toggle"]');
+    expect(expanded()).toBe('false');
+    click('[data-enso="secretary-todo"] button[aria-label="[Edit]"]');
+    expect(container.querySelector('[data-enso="secretary-todo-editor"]')).not.toBeNull();
+  });
+
+  it('触屏上待办操作常显并排进行内，标题在按钮前截断，不伸到按钮下面', async () => {
+    h.board = h.secretary.board = board({
+      todos: [{ id: 't1', text: '写周报', createdAt: NOW, updatedAt: NOW }],
+    });
+    await render(<SecretaryPanel />);
+    await flush();
+    const layer = container.querySelector(
+      '[data-enso="secretary-todo"] [data-slot="hover-actions"]'
+    ) as HTMLElement;
+    const touch = await touchDeclarations(layer.className);
+    expect(touch.opacity).toBe('100%');
+    expect(touch['pointer-events']).toBe('auto');
+    expect(touch.position).toBe('static');
+    expect(touch['flex-shrink']).toBe('0');
+    expect(touch['background-image']).toBe('none');
   });
 
   it('点圆形勾选框把待办标记完成', async () => {
