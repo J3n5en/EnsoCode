@@ -11,6 +11,7 @@ const harness = vi.hoisted(() => ({
   artifacts: vi.fn(),
   list: vi.fn(),
   setDevWatch: vi.fn(async () => ({ ok: true })),
+  setPhonePush: vi.fn(async () => ({ ok: true })),
   configGet: vi.fn(async () => ({ ok: true as const, fields: [] as unknown[] })),
   marketStage: vi.fn(),
   restage: vi.fn(),
@@ -219,6 +220,7 @@ beforeEach(async () => {
         artifactsList: harness.artifacts,
         configGet: harness.configGet,
         setDevWatch: harness.setDevWatch,
+        setPhonePush: harness.setPhonePush,
         marketStage: harness.marketStage,
         restage: harness.restage,
         commit: harness.commit,
@@ -310,6 +312,23 @@ describe('ExtensionPluginsSection', () => {
     await act(async () => detailsToggle().click());
     await act(async () => byLabel('开发模式：目录改动后自动重装').click());
     expect(harness.setDevWatch).toHaveBeenCalledWith('local.missionops', false);
+  });
+
+  it('申请了通知的插件可单独关掉推手机，没申请的不显示开关', async () => {
+    harness.list.mockResolvedValue([{ ...plugin, phonePush: true }]);
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render();
+    await act(async () => detailsToggle().click());
+    await act(async () => byLabel('通知推到手机').click());
+    expect(harness.setPhonePush).toHaveBeenCalledWith('local.missionops', false);
+
+    harness.list.mockResolvedValue([plugin]);
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render();
+    await act(async () => detailsToggle().click());
+    expect(container.textContent).not.toContain('通知推到手机');
   });
 
   it('日志、配置、产出都开在弹窗层，不插进页面', async () => {

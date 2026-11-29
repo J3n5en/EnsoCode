@@ -4,7 +4,7 @@ const LABELS: Record<ExtensionPluginPermission, string> = {
   'agent.tool': '运行 Agent 工具',
   'ui.slot': '在界面挂载组件',
   'ui.view': '打开侧栏页面',
-  'ui.notify': '发送系统通知',
+  'ui.notify': '发送系统通知（也推到已配对的手机）',
   'composer.draft': '读写输入框草稿',
   'fs.read': '读取声明的文件',
   'fs.write': '写入声明的文件',

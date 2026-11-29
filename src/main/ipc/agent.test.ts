@@ -151,6 +151,8 @@ vi.mock('../services/desktopHooks', async (importOriginal) => {
       maybeNotifyBot: mocks.maybeNotifyBot,
       notifySecretary: vi.fn(async () => {}),
       setViewedSession: vi.fn(),
+      notifyPlugin: vi.fn(() => false),
+      focusSession: vi.fn(async () => {}),
     },
   });
   return actual;
@@ -171,6 +173,7 @@ vi.mock('../services/agentDispatchService', async () => {
 });
 vi.mock('../services/pairHost', () => ({
   forwardAgentEvent: vi.fn(),
+  pushToBackgroundPhones: vi.fn(),
   setPairAgentBridge: mocks.setPairAgentBridge,
   refreshPowerKeepAlive: vi.fn(),
 }));
