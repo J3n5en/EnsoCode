@@ -186,6 +186,10 @@ renderer 侧的 `messages` 不可依赖。
   `Conversation.historyLoading`（手机走 `onHistoryPending`）。
   `partialize` / `evictColdMessages` 必须剥掉，避免冷开或挤出缓存后顶部一直转圈。
 - 字段的兼容性约束见 [../shared/types.md](../shared/types.md) 的"持久化类型的演进"。
+- 输入框草稿不进会话 store，也不进 `settings.json`：`src/renderer/lib/composerDrafts.ts`
+  按会话 id 写 `localStorage`（键 `enso-composer-draft:<id>`），每次输入同步写穿，
+  最多 30 条按最后编辑时间淘汰，单条超 10 万字符只留内存。图片 base64 只在内存。
+  删除会话由 `removeConversation` 一并清掉；旁路（isolated）输入框只留内存。
 
 高频会话事件使用 `createElectronPersistStorage()` 对象级入口，在 JSON 编解码和
 contextBridge 复制之前合并写入；不能在 `createJSONStorage` 后再排队字符串。
