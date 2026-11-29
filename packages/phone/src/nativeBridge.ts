@@ -35,6 +35,8 @@ export interface EnsoNativeBridge {
   onQuicOpen?(cb: (id: string) => void): void;
   onQuicControl?(cb: (id: string, text: string) => void): void;
   onQuicBinary?(cb: (id: string, base64: string) => void): void;
+  /** 微批二进制帧回调：一次跨桥调用投递同一时间窗内的多帧，降低高频 evalJS 开销 */
+  onQuicBinaryBatch?(cb: (id: string, frames: string[]) => void): void;
   onQuicClose?(cb: (id: string, code: number, reason: string) => void): void;
   onQuicDiag?(cb: (id: string, detail: string) => void): void;
   /** 原生 AVFoundation 扫码；用户取消返回 null */
@@ -177,11 +179,16 @@ interface QuicEndpoint {
 
 /** 同一中继的 /healthz QUIC 探测结果缓存（5 分钟内复用） */
 const QUIC_PROBE_TTL_MS = 5 * 60_000;
+/** 持久化到 localStorage 的 QUIC 端点缓存：冷启动直接跳过串行 /healthz RTT，后台静默刷新 */
+const QUIC_PERSIST_CACHE_KEY = 'enso-quic-health-cache-v1';
+const QUIC_PERSIST_TTL_MS = 24 * 60 * 60_000;
 /** /healthz 网络/解析失败的短缓存：避免冷启动短暂波动把 QUIC 封杀 5 分钟 */
 const QUIC_PROBE_FAIL_TTL_MS = 15_000;
-/** Happy Eyeballs：100ms RTT 蜂窝/跨境网络下 QUIC 握手+开三流约 300~600ms，留足窗口防误回落 WSS */
+/** Happy Eyeballs 并行竞速延迟：QUIC 先跑 450ms，未就绪时并行拉起 WSS 竞速（不先杀 QUIC） */
+export const QUIC_RACE_WS_DELAY_MS = 450;
+/** Happy Eyeballs 最终兜底超时：100ms+ 蜂窝/跨境网络下 QUIC 握手+开三流最晚 1.5s，超时停掉 QUIC 记冷却 */
 export const QUIC_HAPPY_EYEBALLS_MS = 1_500;
-/** UDP 被封连续超时后的短冷却：期间直接走 WSS，避免每次重连都白等 1.5s */
+/** UDP 被封连续超时后的短冷却：期间直接走 WSS，避免每次重连都白等 */
 const QUIC_FAILURE_COOLDOWN_MS = 60_000;
 const QUIC_BULK_BYTES = 16 * 1024;
 
@@ -196,6 +203,45 @@ interface RelayHealthInfo {
 const endpointCache = new Map<string, RelayHealthInfo>();
 const quicCooldownUntil = new Map<string, number>();
 let quicConnSeq = 0;
+
+function readPersistedHealth(relayKey: string, now: number): RelayHealthInfo | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(QUIC_PERSIST_CACHE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, RelayHealthInfo>;
+    const entry = map?.[relayKey];
+    if (!entry || typeof entry !== 'object' || typeof entry.at !== 'number') return null;
+    if (!entry.ok || now - entry.at > QUIC_PERSIST_TTL_MS) return null;
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedHealth(relayKey: string, info: RelayHealthInfo): void {
+  if (!info.ok) return;
+  try {
+    if (typeof localStorage === 'undefined') return;
+    let map: Record<string, RelayHealthInfo> = {};
+    const raw = localStorage.getItem(QUIC_PERSIST_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') map = parsed as Record<string, RelayHealthInfo>;
+    }
+    map[relayKey] = info;
+    // 只保留最近 8 个中继记录
+    const keys = Object.keys(map);
+    if (keys.length > 8) {
+      for (const k of keys
+        .sort((a, b) => (map[a]?.at ?? 0) - (map[b]?.at ?? 0))
+        .slice(0, keys.length - 8)) {
+        delete map[k];
+      }
+    }
+    localStorage.setItem(QUIC_PERSIST_CACHE_KEY, JSON.stringify(map));
+  } catch {}
+}
 
 export function getNativeBridge(): EnsoNativeBridge | null {
   if (typeof window === 'undefined') return null;
@@ -326,6 +372,12 @@ function bytesToBase64(bytes: Uint8Array): string {
 }
 
 function base64ToArrayBuffer(b64: string): ArrayBuffer {
+  const fromBase64 = (Uint8Array as unknown as { fromBase64?: (input: string) => Uint8Array })
+    .fromBase64;
+  if (typeof fromBase64 === 'function') {
+    const bytes = fromBase64(b64);
+    return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+  }
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
@@ -409,6 +461,7 @@ async function probeRelayHealth(
       reason: endpoint ? 'ok' : `no-quic(apns=${body.apns === true})`,
     };
     endpointCache.set(normalized, info);
+    writePersistedHealth(normalized, info);
     return info;
   } catch (err) {
     const errMsg = err instanceof Error ? `${err.name}:${err.message}` : String(err ?? 'unknown');
@@ -461,15 +514,21 @@ function ensureQuicWired(native: EnsoNativeBridge): void {
   native.onQuicOpen?.((id) => quicRegistry.get(id)?.onOpen());
   native.onQuicControl?.((id, text) => quicRegistry.get(id)?.onControl(text));
   native.onQuicBinary?.((id, base64) => quicRegistry.get(id)?.onBinary(base64));
+  native.onQuicBinaryBatch?.((id, frames) => {
+    const entry = quicRegistry.get(id);
+    if (!entry || !Array.isArray(frames)) return;
+    for (const base64 of frames) entry.onBinary(base64);
+  });
   native.onQuicClose?.((id, code, reason) => quicRegistry.get(id)?.onClose(code, reason));
   native.onQuicDiag?.((id, detail) => quicRegistry.get(id)?.onDiag?.(detail));
 }
 
 /**
- * 复合 RelaySocketLike：
- * - 优先探测中继 `/healthz`，若开启 QUIC 则通过 iOS `NWProtocolQUIC` 发起连接；
- * - 若中继不支持 QUIC（如 CF Workers），或 QUIC 在 250ms Happy Eyeballs 窗口内未就绪，
- *   自动平滑回落标准 WebSocket，上层 PairClient 零感知。
+ * 复合 RelaySocketLike（RFC 8305 并行 Happy Eyeballs）：
+ * - 冷启动优先复用 localStorage 持久化的 /healthz QUIC 端点（同时后台静默刷新），消除串行 HTTP RTT；
+ * - QUIC 先发起建连；超过 QUIC_RACE_WS_DELAY_MS（450ms）未就绪时并行拉起 WSS 竞速，谁先连上用谁并关掉另一条；
+ * - 超过 QUIC_HAPPY_EYEBALLS_MS（1500ms）QUIC 仍未就绪则停掉 QUIC 并记短冷却；
+ * - pending 阶段收到 revoked / close(1008|4001) 直接终态收口，不误进 QUIC 冷却或回落 WSS。
  */
 class HappyEyeballsRelaySocket implements RelaySocketLike {
   readyState = 0; // CONNECTING
@@ -484,6 +543,7 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
   private active: 'pending' | 'quic' | 'ws' | 'closed' = 'pending';
   private quicId: string | null = null;
   private ws: RelaySocketLike | null = null;
+  private raceTimer: ReturnType<typeof setTimeout> | null = null;
   private fallbackTimer: ReturnType<typeof setTimeout> | null = null;
   private listeners = new Map<string, Set<(event: unknown) => void>>();
   private lastNativeDiag: string | null = null;
@@ -537,24 +597,68 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
     this.dispatch('error', { type: 'error' });
   }
 
+  private clearTimers(): void {
+    if (this.raceTimer) {
+      clearTimeout(this.raceTimer);
+      this.raceTimer = null;
+    }
+    if (this.fallbackTimer) {
+      clearTimeout(this.fallbackTimer);
+      this.fallbackTimer = null;
+    }
+  }
+
+  private closePendingQuic(code: number, reason: string): void {
+    if (!this.quicId) return;
+    const id = this.quicId;
+    this.quicId = null;
+    quicRegistry.delete(id);
+    this.native.closeQuic?.(id, code, reason);
+  }
+
+  private closePendingWs(): void {
+    const ws = this.ws;
+    if (!ws) return;
+    this.ws = null;
+    ws.onopen = null;
+    ws.onmessage = null;
+    ws.onclose = null;
+    ws.onerror = null;
+    try {
+      ws.close(1000, 'quic-won');
+    } catch {}
+  }
+
   private async start(): Promise<void> {
+    const now = Date.now();
     const cooledUntil = quicCooldownUntil.get(this.relayKey) ?? 0;
-    if (Date.now() < cooledUntil) {
-      this.transportDetail = `cooldown(${Math.max(1, Math.ceil((cooledUntil - Date.now()) / 1000))}s)`;
-      this.fallbackToWs();
+    if (now < cooledUntil) {
+      this.transportDetail = `cooldown(${Math.max(1, Math.ceil((cooledUntil - now) / 1000))}s)`;
+      this.startWs(true);
       return;
     }
-    const health = await probeRelayHealth(this.relayKey);
+    // 优先使用内存或持久化缓存跳过串行 /healthz RTT；命中持久化缓存时后台静默刷新
+    let health: RelayHealthInfo | null = endpointCache.get(this.relayKey) ?? null;
+    const memTtl = health?.ok ? QUIC_PROBE_TTL_MS : QUIC_PROBE_FAIL_TTL_MS;
+    if (!health || now - health.at >= memTtl) {
+      const persisted = readPersistedHealth(this.relayKey, now);
+      if (persisted?.endpoint) {
+        health = persisted;
+        void probeRelayHealth(this.relayKey, { fresh: true }).catch(() => {});
+      } else {
+        health = await probeRelayHealth(this.relayKey);
+      }
+    }
     if (this.active !== 'pending') return;
     const endpoint = health?.endpoint ?? null;
     if (!endpoint) {
       this.transportDetail = `probe-${health?.reason ?? 'null'}`;
-      this.fallbackToWs();
+      this.startWs(true);
       return;
     }
     if (!this.native.openQuic) {
       this.transportDetail = 'no-open-quic';
-      this.fallbackToWs();
+      this.startWs(true);
       return;
     }
     const id = `q-${++quicConnSeq}`;
@@ -564,7 +668,8 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
     quicRegistry.set(id, {
       onOpen: () => {
         if (this.active !== 'pending' || this.quicId !== id) return;
-        this.clearFallbackTimer();
+        this.clearTimers();
+        this.closePendingWs();
         quicCooldownUntil.delete(this.relayKey);
         this.active = 'quic';
         this.transportKind = 'quic';
@@ -572,21 +677,31 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
         this.emitOpen();
       },
       onControl: (text) => {
-        if (this.active !== 'quic' || this.quicId !== id) return;
-        // 心跳兼容：QUIC 控制流 {"type":"pong"} 映射为 PairClient/attachHeartbeat 期望的 "pong"
+        if (this.quicId !== id || (this.active !== 'quic' && this.active !== 'pending')) return;
+        // 心跳与终态控制帧：即使在 pending 态（control 流早于 ctrl 流到达）收到 revoked/close 也立即收口
         try {
-          const parsed = JSON.parse(text) as { type?: string };
+          const parsed = JSON.parse(text) as { type?: string; code?: number; reason?: string };
           if (parsed.type === 'pong') {
-            this.emitMessage({ data: 'pong' });
+            if (this.active === 'quic') this.emitMessage({ data: 'pong' });
+            return;
+          }
+          if (parsed.type === 'revoked') {
+            this.closePendingQuic(1008, 'revoked');
+            this.closePendingWs();
+            if (this.active === 'quic') this.emitMessage({ data: text });
+            this.finishClose(1008, 'revoked');
             return;
           }
           if (parsed.type === 'close') {
-            const info = parsed as { code?: number; reason?: string };
-            this.finishClose(info.code ?? 1000, info.reason ?? '');
+            const code = parsed.code ?? 1000;
+            const reason = parsed.reason ?? '';
+            this.closePendingQuic(code, reason);
+            this.closePendingWs();
+            this.finishClose(code, reason);
             return;
           }
         } catch {}
-        this.emitMessage({ data: text });
+        if (this.active === 'quic') this.emitMessage({ data: text });
       },
       onBinary: (base64) => {
         if (this.active !== 'quic' || this.quicId !== id) return;
@@ -595,13 +710,19 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
       onClose: (code, reason) => {
         quicRegistry.delete(id);
         if (this.active === 'pending') {
-          // 建连阶段 QUIC 失败 → 立即回落 WSS，并短时冷却避免反复空等
-          this.clearFallbackTimer();
+          if (code === 1008 || code === 4001 || reason === 'revoked' || reason === 'replaced') {
+            this.quicId = null;
+            this.closePendingWs();
+            this.finishClose(code, reason);
+            return;
+          }
+          // 建连阶段 QUIC 失败 → 立即回落（或继续已有竞速的）WSS，并短时冷却避免反复空等
+          this.clearTimers();
           this.quicId = null;
           const diag = this.lastNativeDiag ? `;${this.lastNativeDiag}` : '';
           this.transportDetail = `quic-close(${code},${reason || 'empty'}${diag})`;
           quicCooldownUntil.set(this.relayKey, Date.now() + QUIC_FAILURE_COOLDOWN_MS);
-          this.fallbackToWs();
+          this.startWs(true);
           return;
         }
         if (this.active === 'quic') {
@@ -617,18 +738,22 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
       },
     });
 
+    // 并行竞速：450ms 后 QUIC 仍未就绪则并行拉起 WSS（不拆 QUIC），谁先连上用谁
+    this.raceTimer = setTimeout(() => {
+      this.raceTimer = null;
+      if (this.active !== 'pending' || this.ws) return;
+      this.startWs(false);
+    }, QUIC_RACE_WS_DELAY_MS);
+
+    // 最终兜底：1500ms 后 QUIC 仍未就绪则放弃 QUIC、记冷却并交由 WSS
     this.fallbackTimer = setTimeout(() => {
+      this.fallbackTimer = null;
       if (this.active !== 'pending') return;
-      const staleId = this.quicId;
-      this.quicId = null;
-      if (staleId) {
-        quicRegistry.delete(staleId);
-        this.native.closeQuic?.(staleId, 1000, 'happy-eyeballs-fallback');
-      }
+      this.closePendingQuic(1000, 'happy-eyeballs-fallback');
       const diag = this.lastNativeDiag ? `;${this.lastNativeDiag}` : '';
       this.transportDetail = `quic-timeout(${QUIC_HAPPY_EYEBALLS_MS}ms${diag})`;
       quicCooldownUntil.set(this.relayKey, Date.now() + QUIC_FAILURE_COOLDOWN_MS);
-      this.fallbackToWs();
+      this.startWs(true);
     }, QUIC_HAPPY_EYEBALLS_MS);
 
     this.native.openQuic({
@@ -646,29 +771,44 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
     });
   }
 
-  private clearFallbackTimer(): void {
-    if (this.fallbackTimer) {
-      clearTimeout(this.fallbackTimer);
-      this.fallbackTimer = null;
-    }
-  }
-
-  private fallbackToWs(): void {
+  /** 启动或切入 WSS：exclusive=true 表示放弃 QUIC 仅用 WSS；false 表示与 QUIC 并行竞速 */
+  private startWs(exclusive: boolean): void {
     if (this.active !== 'pending') return;
-    this.clearFallbackTimer();
-    this.active = 'ws';
-    this.transportKind = 'ws';
+    if (exclusive) {
+      this.clearTimers();
+      this.active = 'ws';
+      this.transportKind = 'ws';
+      if (this.ws) {
+        if (this.ws.readyState === 1) this.emitOpen();
+        return;
+      }
+    } else if (this.ws) {
+      return;
+    }
     let ws: RelaySocketLike;
     try {
       ws = browserWebSocketFactory(this.params);
     } catch {
-      this.finishClose(1006, 'ws-create-failed');
+      if (exclusive || !this.quicId) this.finishClose(1006, 'ws-create-failed');
       return;
     }
     ws.binaryType = this.binaryType;
     this.ws = ws;
     ws.onopen = () => {
-      if (this.ws !== ws || this.active !== 'ws') return;
+      if (this.ws !== ws) return;
+      if (this.active === 'pending') {
+        // 并行竞速中 WSS 先胜出：关闭慢 QUIC 并记短冷却
+        this.clearTimers();
+        if (this.quicId) {
+          this.closePendingQuic(1000, 'ws-won-race');
+          const diag = this.lastNativeDiag ? `;${this.lastNativeDiag}` : '';
+          this.transportDetail = `ws-won-race(${diag ? diag.slice(1) : 'quic-slow'})`;
+          quicCooldownUntil.set(this.relayKey, Date.now() + QUIC_FAILURE_COOLDOWN_MS);
+        }
+        this.active = 'ws';
+        this.transportKind = 'ws';
+      }
+      if (this.active !== 'ws') return;
       this.emitOpen();
     };
     ws.onmessage = (event) => {
@@ -676,7 +816,23 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
       this.emitMessage(event);
     };
     ws.onclose = (event) => {
-      if (this.ws !== ws || this.active !== 'ws') return;
+      if (this.ws !== ws) return;
+      if (this.active === 'pending') {
+        // 竞速期间 WSS 失败：若 QUIC 还在拨号则静默丢弃 WSS 等 QUIC；若收到终态 1008/4001 直接收口
+        this.ws = null;
+        if (
+          event.code === 1008 ||
+          event.code === 4001 ||
+          event.reason === 'revoked' ||
+          event.reason === 'replaced' ||
+          !this.quicId
+        ) {
+          this.closePendingQuic(event.code, event.reason);
+          this.finishClose(event.code, event.reason);
+        }
+        return;
+      }
+      if (this.active !== 'ws') return;
       this.finishClose(event.code, event.reason);
     };
     ws.onerror = () => {
@@ -687,7 +843,7 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
 
   private finishClose(code: number, reason: string): void {
     if (this.active === 'closed') return;
-    this.clearFallbackTimer();
+    this.clearTimers();
     this.active = 'closed';
     this.readyState = 3;
     const event = { code, reason };
@@ -722,21 +878,16 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
 
   close(code = 1000, reason = ''): void {
     if (this.active === 'closed') return;
-    this.clearFallbackTimer();
-    const prev = this.active;
+    this.clearTimers();
     this.active = 'closed';
     this.readyState = 3;
-    if (this.quicId) {
-      const id = this.quicId;
-      this.quicId = null;
-      quicRegistry.delete(id);
-      this.native.closeQuic?.(id, code, reason);
-    }
-    if (prev === 'ws' && this.ws) {
-      try {
-        this.ws.close(code, reason);
-      } catch {}
+    this.closePendingQuic(code, reason);
+    if (this.ws) {
+      const ws = this.ws;
       this.ws = null;
+      try {
+        ws.close(code, reason);
+      } catch {}
     }
   }
 }

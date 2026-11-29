@@ -67,7 +67,12 @@ export {
   revokePairing,
   startHostPairing,
 } from './handshake';
-export { attachHeartbeat, type Heartbeat, VISIBILITY_PROBE_MS } from './heartbeat';
+export {
+  adaptiveProbeTimeoutMs,
+  attachHeartbeat,
+  type Heartbeat,
+  VISIBILITY_PROBE_MS,
+} from './heartbeat';
 export {
   pairProjectDisplayName,
   pairProjectListLabel,

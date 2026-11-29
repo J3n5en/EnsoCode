@@ -20,6 +20,7 @@ import {
 import { PREFETCH_READ_CHANNELS } from '@shared/remoteDelta';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { type ConnState, PairClient } from '../client';
+import { attachPageLifecycle } from '../pageLifecycle';
 import type { PhoneCacheStore } from '../sessionCache';
 import { gapResyncDelay, needsRehello, stallDelay } from './stall';
 
@@ -182,6 +183,8 @@ export class DeskTunnel {
   >();
   private prefetchReady = new Map<string, Map<string, { h: string; data: unknown; at: number }>>();
   private prefetchHits = 0;
+  private watchTimer: ReturnType<typeof setInterval> | null = null;
+  private stopLifecycle: (() => void) | null = null;
   /** 本次页面加载：宿主据此回收旧页面遗留的 renderer */
   private readonly page = crypto.randomUUID();
   /** 链路诊断：缺口、重新 hello、换链等关键时刻（壳挂到 window.__deskTrace，排查卡顿用） */
@@ -236,8 +239,16 @@ export class DeskTunnel {
     this.client.send(message);
   }
 
-  /** 取消配对前停链：不再重连，也不再往这台的存储里写 */
+  /** 取消配对前停链：不再重连、清理定时器与监听，也不再往这台的存储里写 */
   stop(): void {
+    if (this.watchTimer) {
+      clearInterval(this.watchTimer);
+      this.watchTimer = null;
+    }
+    this.stopLifecycle?.();
+    this.stopLifecycle = null;
+    for (const pending of this.assets.values()) clearInterval(pending.retry);
+    this.assets.clear();
     this.client.close();
   }
 
@@ -251,38 +262,25 @@ export class DeskTunnel {
   start(): void {
     const client = this.client;
     client.connect();
-    setInterval(() => this.watch(), WATCH_MS);
-    const visible = () => document.visibilityState === 'visible';
-    document.addEventListener('visibilitychange', () => {
-      this.note(document.visibilityState);
-      if (visible()) client.nudge('visibility');
-      else client.conceal();
-      client.send({ type: 'presence', visible: visible() });
-    });
-    window.addEventListener('online', () => {
-      if (visible()) client.nudge('online');
-    });
-    window.addEventListener('pageshow', (event) => {
-      if (visible()) client.nudge(event.persisted ? 'online' : 'visibility');
-    });
-    window.addEventListener('focus', () => {
-      if (visible()) client.nudge('visibility');
-    });
-    window.addEventListener('pagehide', (event) => {
-      client.conceal();
-      // 真卸载（刷新/离开）尽力告别；进 bfcache 的页面可能回来，不发
-      if (!event.persisted && this.online)
-        for (const cid of this.slots.keys()) this.post({ type: 'rpc-bye', cid });
-    });
-    window.addEventListener('enso:background', () => {
-      this.note('native-bg');
-      client.conceal();
-      client.send({ type: 'presence', visible: false });
-    });
-    window.addEventListener('enso:foreground', () => {
-      this.note('native-fg');
-      client.nudge('visibility');
-      client.send({ type: 'presence', visible: true });
+    if (!this.watchTimer) this.watchTimer = setInterval(() => this.watch(), WATCH_MS);
+    this.stopLifecycle?.();
+    this.stopLifecycle = attachPageLifecycle({
+      onForeground: (reason, source) => {
+        this.note(source);
+        client.nudge(reason);
+        client.send({ type: 'presence', visible: true });
+      },
+      onBackground: (source) => {
+        this.note(source);
+        client.conceal();
+        if (source !== 'pagehide') client.send({ type: 'presence', visible: false });
+      },
+      onPageHide: (persisted) => {
+        // 真卸载（刷新/离开）尽力告别；进 bfcache 的页面可能回来，不发
+        if (!persisted && this.online) {
+          for (const cid of this.slots.keys()) this.post({ type: 'rpc-bye', cid });
+        }
+      },
     });
   }
 

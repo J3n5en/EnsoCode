@@ -57,6 +57,7 @@ import {
 } from './nativeBridge';
 import { OutboxBar } from './OutboxBar';
 import { PairScreen } from './PairScreen';
+import { attachPageLifecycle } from './pageLifecycle';
 import {
   buildPipSnapshotFromGuestView,
   createTrailingThrottle,
@@ -554,70 +555,24 @@ export function App() {
     });
     clientRef.current = client;
     client.connect();
-    // 切后台时系统会掐死或冻结 socket 且不触发 close：回前台/网络恢复立即探活。
-    // 退后台瞬间赶在冻结前上报不可见：桌面据此把关键事件转系统推送
-    //（半开 socket 不会 close，光靠 peer-left 桌面要很久才知道手机不在看）
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        client.nudge('visibility');
-        client.send({ type: 'presence', visible: true });
-        clearBadge();
-      } else {
-        client.conceal();
-        client.send({ type: 'presence', visible: false });
-        client.flushCache();
-      }
-    };
     // 回到前台即清角标：待处理项在列表里看得到
     const clearBadge = () =>
       navigator.serviceWorker?.controller?.postMessage({ type: 'badge-clear' });
     clearBadge();
-    const onOnline = () => {
-      if (document.visibilityState === 'visible') {
-        client.nudge('online');
+    const stopLifecycle = attachPageLifecycle({
+      onForeground: (reason) => {
+        client.nudge(reason);
         client.send({ type: 'presence', visible: true });
         clearBadge();
-      }
-    };
-    const onPageShow = (event: PageTransitionEvent) => {
-      if (document.visibilityState !== 'visible') return;
-      // bfcache 回来的 socket 几乎一定是半开，当网络恢复拆掉
-      client.nudge(event.persisted ? 'online' : 'visibility');
-      client.send({ type: 'presence', visible: true });
-      clearBadge();
-    };
-    const onFocus = () => {
-      if (document.visibilityState === 'visible') client.nudge('visibility');
-    };
-    const onPageHide = () => {
-      client.conceal();
-      client.flushCache();
-    };
-    const onNativeForeground = () => {
-      client.nudge('visibility');
-      client.send({ type: 'presence', visible: true });
-      clearBadge();
-    };
-    const onNativeBackground = () => {
-      client.conceal();
-      client.send({ type: 'presence', visible: false });
-      client.flushCache();
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('online', onOnline);
-    window.addEventListener('pageshow', onPageShow);
-    window.addEventListener('focus', onFocus);
-    window.addEventListener('pagehide', onPageHide);
-    window.addEventListener('enso:foreground', onNativeForeground);
-    window.addEventListener('enso:background', onNativeBackground);
+      },
+      onBackground: (source) => {
+        client.conceal();
+        if (source !== 'pagehide') client.send({ type: 'presence', visible: false });
+        client.flushCache();
+      },
+    });
     return () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('online', onOnline);
-      window.removeEventListener('pageshow', onPageShow);
-      window.removeEventListener('focus', onFocus);
-      window.removeEventListener('pagehide', onPageHide);
-      window.removeEventListener('enso:foreground', onNativeForeground);
-      window.removeEventListener('enso:background', onNativeBackground);
+      stopLifecycle();
       if (botRefreshRef.current) clearTimeout(botRefreshRef.current);
       botRefreshRef.current = null;
       client.close();
