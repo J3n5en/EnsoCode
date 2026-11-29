@@ -259,16 +259,34 @@ const SPECS: Record<SecretaryOp, OpSpec> = {
     booleans: ['includeDone'],
   },
   todo_item_add: {
-    keys: ['text', 'dueAt', 'projectId'],
+    keys: ['text', 'detail', 'dueAt', 'projectId'],
     numbers: ['dueAt'],
-    aliases: { title: 'text', content: 'text', todo: 'text' },
+    aliases: {
+      title: 'text',
+      content: 'text',
+      todo: 'text',
+      description: 'detail',
+      note: 'detail',
+      notes: 'detail',
+      details: 'detail',
+      body: 'detail',
+    },
   },
   todo_item_update: {
-    keys: ['todoId', 'text', 'dueAt', 'projectId', 'done'],
+    keys: ['todoId', 'text', 'detail', 'dueAt', 'projectId', 'done'],
     numbers: ['dueAt'],
     booleans: ['done'],
-    nullable: ['dueAt', 'projectId'],
-    aliases: { id: 'todoId', title: 'text', content: 'text' },
+    nullable: ['detail', 'dueAt', 'projectId'],
+    aliases: {
+      id: 'todoId',
+      title: 'text',
+      content: 'text',
+      description: 'detail',
+      note: 'detail',
+      notes: 'detail',
+      details: 'detail',
+      body: 'detail',
+    },
   },
   todo_item_remove: {
     keys: ['todoId'],
@@ -1101,10 +1119,23 @@ const SCHEMAS: Record<
     }),
   },
   todo_item_add: {
-    description: 'Add an item to the todo column of the secretary board.',
+    description:
+      'Add an item to the todo column of the secretary board. Keep text as a short one-line title; put background, paths, or requirements in detail.',
     parameters: object(
       {
-        text: { type: 'string', minLength: 1, maxLength: 500 },
+        text: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 500,
+          description: 'Short one-line title displayed in the to-do list',
+        },
+        detail: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 4000,
+          description:
+            'Optional detailed notes, background, paths or acceptance criteria (collapsed by default, included when dispatching)',
+        },
         dueAt: { type: 'integer', minimum: 0, description: 'Optional due time, epoch ms' },
         projectId: id('Optional project this todo belongs to'),
       },
@@ -1112,11 +1143,21 @@ const SCHEMAS: Record<
     ),
   },
   todo_item_update: {
-    description: 'Update or complete a todo item. Pass null for dueAt or projectId to clear them.',
+    description:
+      'Update or complete a todo item. Pass null for detail, dueAt or projectId to clear them.',
     parameters: object(
       {
         todoId: id('Todo id'),
-        text: { type: 'string', minLength: 1, maxLength: 500 },
+        text: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 500,
+          description: 'Short one-line title',
+        },
+        detail: {
+          anyOf: [{ type: 'string', minLength: 1, maxLength: 4000 }, { type: 'null' }],
+          description: 'Optional detailed notes or background, or null to clear',
+        },
         dueAt: {
           anyOf: [{ type: 'integer', minimum: 0 }, { type: 'null' }],
           description: 'Optional due time (epoch ms), or null to clear',

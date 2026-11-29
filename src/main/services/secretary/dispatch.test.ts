@@ -2570,6 +2570,38 @@ describe('待办', () => {
     expect(h.todos[0]?.projectId).toBeUndefined();
   });
 
+  it('待办支持 detail 写入、更新、清空，todo_list 按不可信内容包裹，派发时拼入 prompt', async () => {
+    const h = harness();
+    const added = await call(h.handlers.todo_item_add, {
+      text: '重做顶栏',
+      detail: '去掉更多菜单，工具图标平铺到第一行',
+      projectId: 'p1',
+    });
+    expect(added).toEqual({
+      ok: true,
+      result: {
+        todoId: 'id-1',
+        text: '重做顶栏',
+        detail: '去掉更多菜单，工具图标平铺到第一行',
+        projectId: 'p1',
+      },
+    });
+    const listed = (await run(h.handlers.todo_list, {})) as {
+      todos: { id: string; text: string; detail?: string }[];
+    };
+    expect(listed.todos[0]?.detail).toContain('<untrusted-content source="todo:id-1:detail">');
+    expect(listed.todos[0]?.detail).toContain('去掉更多菜单，工具图标平铺到第一行');
+
+    const dispatched = await call(h.handlers.todo_item_dispatch, { todoId: 'id-1' });
+    expect(dispatched.ok).toBe(true);
+    expect(h.created[0]?.title).toBe('重做顶栏');
+    expect(h.created[0]?.prompt).toBe('重做顶栏\n\n去掉更多菜单，工具图标平铺到第一行');
+
+    const cleared = await call(h.handlers.todo_item_update, { todoId: 'id-1', detail: null });
+    expect(cleared.ok).toBe(true);
+    expect(h.todos[0]?.detail).toBeUndefined();
+  });
+
   it('todo_item_remove 删除待办，todo_item_reopen 复位失败或已完成待办', async () => {
     const h = harness({
       todos: [

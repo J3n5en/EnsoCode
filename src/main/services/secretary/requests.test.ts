@@ -3,6 +3,7 @@ import {
   parseAvatarRequest,
   parseDismissPendingRequest,
   parseQueuedStartRequest,
+  parseTodoMutateRequest,
 } from './requests';
 
 const bytes = (text: string) => Uint8Array.from(text, (char) => char.charCodeAt(0));
@@ -70,5 +71,37 @@ describe('parseQueuedStartRequest', () => {
         followUp: { text: 'x', images: [{ data: 'AAAA', mimeType: 'text/plain' }] },
       })
     ).toBeNull();
+  });
+});
+
+describe('parseTodoMutateRequest', () => {
+  it('add 支持可选 detail；update 支持修改与清空 detail', () => {
+    expect(
+      parseTodoMutateRequest({ action: 'add', text: ' 修标题 ', detail: ' 补充背景 ' })
+    ).toEqual({
+      action: 'add',
+      text: '修标题',
+      detail: '补充背景',
+    });
+    expect(parseTodoMutateRequest({ action: 'add', text: '短待办', detail: '   ' })).toEqual({
+      action: 'add',
+      text: '短待办',
+    });
+    expect(parseTodoMutateRequest({ action: 'update', todoId: 't1', detail: '详细说明' })).toEqual({
+      action: 'update',
+      todoId: 't1',
+      detail: '详细说明',
+    });
+    expect(parseTodoMutateRequest({ action: 'update', todoId: 't1', detail: null })).toEqual({
+      action: 'update',
+      todoId: 't1',
+      detail: null,
+    });
+    expect(parseTodoMutateRequest({ action: 'update', todoId: 't1', detail: '  ' })).toEqual({
+      action: 'update',
+      todoId: 't1',
+      detail: null,
+    });
+    expect(parseTodoMutateRequest({ action: 'update', todoId: 't1' })).toBeNull();
   });
 });

@@ -12,6 +12,7 @@ import { formatRetryClock } from '@shared/upstreamRecovery';
 import {
   ArrowUpRight,
   CheckCircle2,
+  ChevronRight,
   Coffee,
   Pencil,
   Plus,
@@ -328,30 +329,114 @@ function AttentionCard({ card }: { card: SecretarySessionCard }) {
   );
 }
 
+/** 旧待办没有 detail 字段且单行过长时，超过该长度默认折叠为一行、点击原地展开 */
+const LEGACY_LONG_TEXT_THRESHOLD = 36;
+
+function todoDisplay(todo: Pick<SecretaryBoardTodo, 'text' | 'detail'>): {
+  title: string;
+  detail?: string;
+  expandable: boolean;
+} {
+  const explicitDetail = todo.detail?.trim();
+  const rawText = todo.text.trim();
+  if (explicitDetail) {
+    return { title: rawText, detail: explicitDetail, expandable: true };
+  }
+  const lines = rawText.split('\n');
+  if (lines.length > 1) {
+    const firstIndex = lines.findIndex((line) => line.trim().length > 0);
+    const title = firstIndex >= 0 ? lines[firstIndex].trim() : rawText;
+    const rest = lines
+      .slice(firstIndex + 1)
+      .join('\n')
+      .trim();
+    if (rest) return { title, detail: rest, expandable: true };
+  }
+  return {
+    title: rawText,
+    expandable: rawText.length > LEGACY_LONG_TEXT_THRESHOLD,
+  };
+}
+
 function TodoRow({ todo, secretaryId }: { todo: SecretaryBoardTodo; secretaryId?: string }) {
   const { t, locale } = useI18n();
   const conversations = useSessionsStore((state) => state.conversations);
-  const [draft, setDraft] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [draft, setDraft] = useState<{ title: string; detail: string } | null>(null);
   const phase = todo.phase ?? 'todo';
+  const display = todoDisplay(todo);
   // 会话已删也打开弹窗：由弹窗说明原因，而不是一个点不动的按钮
   const openable = Boolean(todo.conversationId);
+
+  const saveEdit = () => {
+    if (!draft) return;
+    const nextTitle = draft.title.trim();
+    const nextDetail = draft.detail.trim();
+    const prevDetail = todo.detail?.trim() ?? '';
+    if (nextTitle) {
+      mutateTodo(
+        {
+          action: 'update',
+          todoId: todo.id,
+          text: nextTitle,
+          ...(nextDetail !== prevDetail ? { detail: nextDetail || null } : {}),
+        },
+        secretaryId
+      );
+    }
+    setDraft(null);
+  };
+
   if (draft !== null) {
     return (
-      <div className="rounded-lg border border-border px-2.5 py-1.5">
+      <div
+        data-enso="secretary-todo-editor"
+        className="flex flex-col gap-1.5 rounded-lg border border-border px-2.5 py-2"
+      >
         <input
           // biome-ignore lint/a11y/noAutofocus: 点编辑就是要改这条
           autoFocus
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
+          data-enso="secretary-todo-edit-title"
+          value={draft.title}
+          placeholder={t('Add a to-do')}
+          onChange={(event) => setDraft({ ...draft, title: event.target.value })}
           onKeyDown={(event) => {
             if (event.key === 'Escape') setDraft(null);
-            if (event.key !== 'Enter') return;
-            const text = draft.trim();
-            if (text) mutateTodo({ action: 'update', todoId: todo.id, text }, secretaryId);
-            setDraft(null);
+            if (event.key === 'Enter') saveEdit();
           }}
           className="w-full bg-transparent text-[13px] outline-none"
         />
+        <textarea
+          data-enso="secretary-todo-edit-detail"
+          rows={2}
+          value={draft.detail}
+          placeholder={t('Details (optional)')}
+          onChange={(event) => setDraft({ ...draft, detail: event.target.value })}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') setDraft(null);
+            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) saveEdit();
+          }}
+          className="w-full resize-none border-t border-border/60 bg-transparent pt-1.5 text-[12px] leading-relaxed text-muted-foreground outline-none placeholder:text-subtle-foreground"
+        />
+        <div className="flex items-center justify-end gap-1.5">
+          <button
+            type="button"
+            data-enso="secretary-todo-edit-cancel"
+            onClick={() => setDraft(null)}
+            className="rounded px-2 py-0.5 text-[11.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            {t('Cancel')}
+          </button>
+          <button
+            type="button"
+            data-enso="secretary-todo-edit-save"
+            disabled={!draft.title.trim()}
+            onClick={saveEdit}
+            className="rounded bg-primary px-2 py-0.5 text-[11.5px] text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-40"
+          >
+            {t('Save')}
+          </button>
+        </div>
       </div>
     );
   }
@@ -373,7 +458,41 @@ function TodoRow({ todo, secretaryId }: { todo: SecretaryBoardTodo; secretaryId?
         )}
       />
       <div className="min-w-0 flex-1">
-        <p className="text-[13px]">{todo.text}</p>
+        {display.expandable ? (
+          <button
+            type="button"
+            data-enso="secretary-todo-toggle"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((value) => !value)}
+            className="group/todo flex w-full items-start gap-1 text-left"
+          >
+            <span
+              className={cn(
+                'min-w-0 flex-1 text-[13px] leading-snug break-words',
+                !expanded && 'line-clamp-1'
+              )}
+            >
+              {display.title}
+            </span>
+            <ChevronRight
+              aria-hidden
+              className={cn(
+                'mt-[3px] size-3 shrink-0 text-subtle-foreground transition-transform group-hover/todo:text-foreground',
+                expanded && 'rotate-90'
+              )}
+            />
+          </button>
+        ) : (
+          <p className="text-[13px] leading-snug break-words">{display.title}</p>
+        )}
+        {expanded && display.detail && (
+          <p
+            data-enso="secretary-todo-detail"
+            className="mt-1 rounded-md bg-muted/50 px-2 py-1.5 text-[12px] leading-relaxed whitespace-pre-wrap break-words text-muted-foreground"
+          >
+            {display.detail}
+          </p>
+        )}
         {phase === 'problem' && todo.problem && (
           <p data-enso="secretary-todo-problem" className="mt-0.5 text-[11.5px] text-destructive">
             {t(PROBLEM_LABEL[todo.problem])}
@@ -434,7 +553,7 @@ function TodoRow({ todo, secretaryId }: { todo: SecretaryBoardTodo; secretaryId?
           type="button"
           title={t('Edit')}
           aria-label={t('Edit')}
-          onClick={() => setDraft(todo.text)}
+          onClick={() => setDraft({ title: display.title, detail: display.detail ?? '' })}
           className={ACTION_CLASS}
         >
           <Pencil className="h-3.5 w-3.5" />
@@ -456,26 +575,83 @@ function TodoRow({ todo, secretaryId }: { todo: SecretaryBoardTodo; secretaryId?
 function TodoComposer({ onClose, secretaryId }: { onClose: () => void; secretaryId?: string }) {
   const { t } = useI18n();
   const [text, setText] = useState('');
+  const [detail, setDetail] = useState('');
+  const [showDetail, setShowDetail] = useState(false);
   const submit = () => {
     const trimmed = text.trim();
-    if (trimmed) mutateTodo({ action: 'add', text: trimmed }, secretaryId);
+    const trimmedDetail = detail.trim();
+    if (trimmed) {
+      mutateTodo(
+        { action: 'add', text: trimmed, ...(trimmedDetail ? { detail: trimmedDetail } : {}) },
+        secretaryId
+      );
+    }
     onClose();
   };
   return (
-    <div className="rounded-lg border border-border px-2.5 py-1.5">
+    <div
+      data-enso="secretary-todo-composer"
+      className="flex flex-col gap-1.5 rounded-lg border border-border px-2.5 py-2"
+    >
       <input
         // biome-ignore lint/a11y/noAutofocus: 点了新增就是要输入
         autoFocus
+        data-enso="secretary-todo-input"
         value={text}
         placeholder={t('Add a to-do')}
         onChange={(event) => setText(event.target.value)}
-        onBlur={submit}
         onKeyDown={(event) => {
           if (event.key === 'Escape') onClose();
           if (event.key === 'Enter') submit();
         }}
         className="w-full bg-transparent text-[13px] outline-none"
       />
+      {showDetail && (
+        <textarea
+          data-enso="secretary-todo-detail-input"
+          rows={2}
+          value={detail}
+          placeholder={t('Details (optional)')}
+          onChange={(event) => setDetail(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') onClose();
+            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) submit();
+          }}
+          className="w-full resize-none border-t border-border/60 bg-transparent pt-1.5 text-[12px] leading-relaxed text-muted-foreground outline-none placeholder:text-subtle-foreground"
+        />
+      )}
+      <div className="flex items-center justify-between gap-2">
+        {!showDetail ? (
+          <button
+            type="button"
+            data-enso="secretary-todo-composer-detail-toggle"
+            onClick={() => setShowDetail(true)}
+            className="text-[11.5px] text-subtle-foreground transition-colors hover:text-foreground"
+          >
+            + {t('Add details')}
+          </button>
+        ) : (
+          <span />
+        )}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded px-2 py-0.5 text-[11.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            {t('Cancel')}
+          </button>
+          <button
+            type="button"
+            data-enso="secretary-todo-composer-save"
+            disabled={!text.trim()}
+            onClick={submit}
+            className="rounded bg-primary px-2 py-0.5 text-[11.5px] text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-40"
+          >
+            {t('Save')}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -507,15 +683,20 @@ function EmptyState({ name, onAdd }: { name: string; onAdd: () => void }) {
 }
 
 /** 极简工作台：只保留「等你处理 / 进行中 / 待办」三块，去掉流水账与给 Agent 看的内部信息 */
-export function SecretaryWorkbench({ name, secretaryId }: { name: string; secretaryId?: string }) {
+export function SecretaryWorkbench({
+  name,
+  secretaryId,
+  filterId = 'own',
+}: {
+  name: string;
+  secretaryId?: string;
+  filterId?: string;
+}) {
   const { t } = useI18n();
   const ownBoard = useSecretaryStore((s) =>
     secretaryId ? (s.states[secretaryId]?.board ?? s.secretary.board) : s.secretary.board
   );
   const upstreamHealth = useSessionsStore((s) => s.upstreamHealth) ?? [];
-  const secretaries = useSecretaryStore((s) => s.secretaries);
-  /** 多个秘书时保留一个极简范围下拉：默认当前秘书，可切到全部或指定秘书 */
-  const [filterId, setFilterId] = useState<string>('own');
   const [overviewBoards, setOverviewBoards] = useState<
     { secretaryId: string; name: string | null; board: SecretaryBoard }[] | null
   >(null);
@@ -621,27 +802,6 @@ export function SecretaryWorkbench({ name, secretaryId }: { name: string; secret
               )}
             </div>
           ))}
-        </div>
-      )}
-      {secretaries.length > 1 && (
-        <div className="flex items-center justify-end">
-          <select
-            data-enso="secretary-board-filter"
-            aria-label={t('All secretaries')}
-            value={filterId}
-            onChange={(event) => setFilterId(event.target.value)}
-            className="rounded-md border border-border/70 bg-transparent px-2 py-0.5 text-[11.5px] text-muted-foreground outline-none hover:text-foreground"
-          >
-            <option value="own">{name}</option>
-            <option value="all">{t('All secretaries')}</option>
-            {secretaries
-              .filter((entry) => entry.id !== secretaryId)
-              .map((entry) => (
-                <option key={entry.id} value={entry.id}>
-                  {entry.name ?? t('Secretary')}
-                </option>
-              ))}
-          </select>
         </div>
       )}
       {board.needsYou.length > 0 && (

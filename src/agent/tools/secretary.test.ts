@@ -225,10 +225,17 @@ describe('secretary tools', () => {
     expect(
       normalizeSecretaryParams('todo_item_update', {
         todoId: 't1',
+        detail: null,
         dueAt: null,
         projectId: null,
       })
-    ).toEqual({ todoId: 't1', dueAt: null, projectId: null });
+    ).toEqual({ todoId: 't1', detail: null, dueAt: null, projectId: null });
+    expect(
+      normalizeSecretaryParams('todo_item_add', {
+        title: '短标题',
+        notes: '详细背景与路径',
+      })
+    ).toEqual({ text: '短标题', detail: '详细背景与路径' });
     expect(
       normalizeSecretaryParams('secretary_profile_propose', {
         addressAs: null,
