@@ -28,6 +28,7 @@ import type {
   PluginInjectImage,
   PluginToolResult,
 } from '../src/shared/extensionPlugins/protocol';
+import type { SessionBadgeInput } from '../src/shared/extensionPlugins/sessionBadges';
 import type { StatusPatch } from '../src/shared/extensionPlugins/statusItems';
 
 export type {
@@ -456,6 +457,17 @@ export interface EnsoHostApi {
   'agent.run': (input: EnsoAgentRunInput) => Promise<{ text: string; model?: string }>;
   /** 内部接口，作者用 `signal` 取消 */
   'agent.cancel': (input: { runId: string }) => Promise<boolean>;
+  /**
+   * 改清单 `sessionBadges` 声明过的槽位，需 `session.badge`；badge 为 null 清掉。
+   * 会话须是发起会话或可见会话（同 `session.status`）；一次最多 50 条，和侧栏事件共用每秒 20 次。
+   */
+  'session.setBadges': (updates: SessionBadgeInput[]) => Promise<void>;
+  /** 需 `session.metadata`；会话可见规则同 `session.status`，没存过返回 null */
+  'session.getMetadata': (sessionId: string) => Promise<unknown>;
+  /** value 须能 JSON 序列化，序列化后不超过 8KB；null 删除。每插件合计不超过 1MB；写入和侧栏事件共用每秒 20 次 */
+  'session.setMetadata': (sessionId: string, value: unknown) => Promise<void>;
+  /** 本插件存过元数据的全部会话 */
+  'session.listMetadata': () => Promise<Record<string, unknown>>;
 }
 
 export interface EnsoAgentRunInput {
@@ -597,6 +609,10 @@ export interface EnsoMain {
      * 返回取消订阅函数；进程退出、插件停用或卸载后自动失效。
      */
     onTurnEnd(listener: (event: { sessionId: string }) => void): EnsoDisposable;
+    setBadges: EnsoHostApi['session.setBadges'];
+    getMetadata: EnsoHostApi['session.getMetadata'];
+    setMetadata: EnsoHostApi['session.setMetadata'];
+    listMetadata: EnsoHostApi['session.listMetadata'];
   };
   claims: {
     claim: EnsoHostApi['claims.claim'];

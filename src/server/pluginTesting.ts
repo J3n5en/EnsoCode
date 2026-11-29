@@ -67,6 +67,10 @@ export async function mountMain(activate, options = {}) {
         turnEndListeners.add(entry);
         return () => turnEndListeners.delete(entry);
       },
+      setBadges: (...args) => call('session.setBadges', args),
+      getMetadata: (...args) => call('session.getMetadata', args),
+      setMetadata: (...args) => call('session.setMetadata', args),
+      listMetadata: (...args) => call('session.listMetadata', args),
     },
     composer: {
       readDraft: (...args) => call('composer.readDraft', args),

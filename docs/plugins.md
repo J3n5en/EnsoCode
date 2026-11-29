@@ -126,6 +126,8 @@
 | `session.create` | 要新建会话 | `enso.session.create` |
 | `agent.run` | 要用会话的模型跑只读代理 | `enso.agent.run`，见「只读代理」 |
 | `secretary.contact` | 要做秘书的联系方式渠道（如微信） | `enso.contact.*`，见「秘书联系方式」 |
+| `session.badge` | 要在侧栏会话行上显示徽标 | 清单 `sessionBadges` 与 `enso.session.setBadges`，见「会话徽标」 |
+| `session.metadata` | 要为会话保存自己的数据 | `enso.session.getMetadata` / `setMetadata` / `listMetadata`，见「会话元数据」 |
 
 主题的 CSS 不进上表，也不要往 `permissions` 里写一个样式权限，未知名字会被拒绝。任一 `themes` 项带了 `css`，安装和更新对话框会多出「修改界面样式：主题 CSS 可改变应用任意界面」。这项从无到有时要重新同意。只提供调色板的主题没有这项。调色板、派生变量和锚点见 [主题](theming.md)。
 
@@ -165,6 +167,7 @@ Enso 安装插件时只复制目录，不会执行 `npm install`，也不会在�
 - `exports`：`{ name, timeoutMs? }`，允许其他插件调用的方法。
 - `dynamic`：`{ tools?, commands? }`，运行期最多能额外注册多少工具（0–50）和命令（0–20），缺省都是 0。
 - `contactChannels`：`{ id, title, icon?, settingsView? }`，需要 `secretary.contact`。秘书联系方式页多一张渠道卡片；`settingsView` 是插件内的 `.html` 登录页（如扫码），嵌在卡片里，需要 `ui.view`。见「秘书联系方式」。
+- `sessionBadges`：`{ id, title, view? }`，最多 3 个，需要 `session.badge` 和 `main`。每项是侧栏会话行上的一个徽标槽位，`title` 最长 40 字符；`view` 是本插件 `views` 里的 id，点击徽标时切到该会话并打开这个侧栏页面。见「会话徽标」。
 - `themes`：`{ id, name, path, css? }`。一项一个主题。`id` 不含 `/`，并匹配 `^[a-z][a-z0-9-]{0,31}$`，和插件 id 组成 `<插件 id>/<主题 id>`。`path` 与可选的 `css` 是插件目录内的相对路径，规则与其他路径相同。`path` 必须以 `.json` 结尾，`css` 必须以 `.css` 结尾。见 [主题](theming.md)。
 
 同一类贡献里的 `id` 或 `name` 不能重复。
@@ -251,6 +254,8 @@ export async function activate(enso) {
 | `session.onTurnEnd(listener)` | 需要 `session.read` 或 `session.readAll`。主会话一轮结束时回调 `listener({ sessionId })`，返回取消订阅函数，见「回合结束」 |
 | `session.focus(sessionId)` | 需要 `session.focus`。切换到同项目的会话（子会话切到所属主会话的对应标签），当前在 Bot 模式时先切回 Code 视图。只能在用户操作触发的调用里用（同草稿的 30 秒手势）；会话不在本项目返回 `NOT_FOUND`，调用不属于任何会话返回 `NO_SESSION`。同时有 `session.readAll` 时，目标可以是含秘书会话的全局列表里的任意会话，调用也可以不属于任何会话（如不绑会话的全局侧栏页面），目标不在全局列表里返回 `NOT_FOUND`；用户手势照样必需 |
 | `session.create({ text? })` | 需要 `session.create`。在发起会话的项目里新建会话并切过去，返回 `{ sessionId }`。`text`（不超过 32KB）只填进新会话的输入框，由用户确认后发送。只能在用户操作触发的调用里用 |
+| `session.setBadges(updates)` | 需要 `session.badge`。改侧栏会话行上的徽标，见「会话徽标」 |
+| `session.getMetadata(sessionId)` / `session.setMetadata(sessionId, value)` / `session.listMetadata()` | 需要 `session.metadata`。读写本插件的会话元数据，见「会话元数据」 |
 | `host.capabilities()` | 返回 `{ host: 'desktop' \| 'server', hostVersion, notify, mcp, clipboard, openExternal, composer }`，用来在桌面和服务端之间降级 |
 | `agent.run(input)` | 见「只读代理」 |
 | `triggers.register(name, handlers)` | `handlers.candidates(query, ctx)` 与 `handlers.pick(item, ctx)` |
@@ -421,6 +426,23 @@ Agent 用 `subagent` 工具派出的子代理和 coworker（下称子会话）�
 ### 状态项
 
 `enso.ui.status.update(id, { text?, tooltip?, tone?, visible? })` 改清单 `statusItems` 里声明过的项，没声明的 id 会被拒绝。`tone` 是 `neutral`（缺省）、`accent`、`success`、`warning`、`danger`；`visible: false` 隐藏。不需要权限，也不需要在宿主发起的调用里，常驻进程和定时任务都能直接更新；和侧栏事件共用每秒 20 次的上限。更新只保存在内存里，应用重启后回到清单里的值。
+
+### 会话徽标
+
+`enso.session.setBadges([{ sessionId, id, badge }])` 改清单 `sessionBadges` 声明过的槽位。`badge` 是 `{ text | count, tone?, tooltip? }` 或 `null`（清掉）：`text` 去首尾空白后 1–16 字符，`count` 是非负整数（超过 99 显示 `99+`，为 0 不显示），两者二选一；`tone` 同状态项，缺省 `neutral`；`tooltip` 最长 120 字符，缺省「插件名 · 槽位 title」。子会话 id 归并到所属主会话。
+
+- 范围：挂徽标的会话须是发起调用的会话，或在可见列表里（同 `session.status`：`session.read` 看同项目，`session.readAll` 看所有项目与秘书会话），否则整批 `NOT_FOUND`；清掉（`badge: null`）不看范围。常驻进程不在调用里，要给会话挂徽标需要 `session.readAll`。
+- 上限：一次最多 50 条，每插件同时最多给 500 个会话挂徽标（超出整批 `QUOTA`），和侧栏事件共用每秒 20 次。
+- 生命周期：只在内存，应用重启后清空；插件停用、卸载或会话删除时一并清掉。换版后清单里没有了的槽位不再显示。
+
+### 会话元数据
+
+`enso.session.setMetadata(sessionId, value)` 为会话存一份只属于本插件的数据，`getMetadata(sessionId)` 读回（没存过为 `null`），`listMetadata()` 返回本插件存过的全部 `{ [sessionId]: value }`。宿主不解读内容，插件之间互相看不到。
+
+- `value` 须能 JSON 序列化，序列化后不超过 8KB；传 `null` 删除。每插件合计不超过 1MB，超出报 `TOO_LARGE`。
+- 读写的会话范围同会话徽标，删除不看范围。子会话 id 归并到所属主会话。
+- 写入（含删除）和侧栏事件共用每秒 20 次，超出报 `RATE_LIMITED`；读取不限。
+- 落盘保存，应用重启后还在；停用保留，卸载时删除，会话删除时删掉对应的键。
 
 ### 产出文件
 
@@ -609,6 +631,8 @@ iframe 只有 `allow-scripts`，没有 `allow-modals`，`alert`、`confirm`、`p
 | 工具进度 | 每 200ms 一次，单条 16K 字符 |
 | 产出文件 | 单个 50MB，每插件 200 个 |
 | 侧栏页面状态 | 每插件 1MB |
+| 会话徽标 | 每插件 3 个槽位、500 个会话；一次 50 条；文字 16 字符，提示 120 字符 |
+| 会话元数据 | 每会话 8KB，每插件 1MB |
 | 会话拦截 | 每插件 5 秒，合计 25 秒；`before_compact` 10 秒；子代理与 coworker 只拦 `tool_call`，每插件 2 秒、合计 5 秒（单独计时），其余事件只通知、不等待 |
 | 注入消息 | 32K 字符；每插件 10 秒 5 条 |
 | 只读代理 | 任务 64K 字符，角色 32K 字符；10 秒–20 分钟，缺省 10 分钟；每插件同时 2 个 |

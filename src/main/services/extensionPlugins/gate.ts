@@ -25,6 +25,11 @@ import {
   parsePluginInjectImages,
   parsePluginInjectSender,
 } from '@shared/extensionPlugins/protocol';
+import {
+  parseBadgeSessionId,
+  parseBadgeUpdates,
+  type SessionBadgeUpdate,
+} from '@shared/extensionPlugins/sessionBadges';
 import { parseStatusPatch, type StatusPatch } from '@shared/extensionPlugins/statusItems';
 import type { SpawnModelConfig } from '@shared/types/agent';
 import {
@@ -373,6 +378,21 @@ export interface GateDeps {
     op: SessionUiOp,
     payload: Record<string, unknown>
   ): Promise<unknown>;
+  /** 侧栏会话徽标；updates 已校验，要挂徽标的会话已过可见规则 */
+  sessionBadges?(
+    pluginId: string,
+    updates: SessionBadgeUpdate[]
+  ): { ok: true } | { ok: false; error: string };
+  /** 插件自己的会话元数据；宿主不解读内容，大小由存储把关 */
+  sessionMetadata?: {
+    get(pluginId: string, sessionId: string): unknown;
+    set(
+      pluginId: string,
+      sessionId: string,
+      value: unknown
+    ): { ok: true } | { ok: false; code: 'INVALID_ARGS' | 'TOO_LARGE'; error: string };
+    list(pluginId: string): Record<string, unknown>;
+  };
 }
 
 export type SessionAttempt =
@@ -1300,7 +1320,78 @@ export class PluginHostGate {
           throw pluginError('CREATE_FAILED', '新建会话失败');
         return { sessionId: id };
       }
+      case 'session.setBadges': {
+        permit('session.badge');
+        const parsed = parseBadgeUpdates(manifest.contributes.sessionBadges ?? [], a.updates);
+        if (!parsed.ok) throw pluginError('INVALID_ARGS', parsed.error);
+        if (!this.deps.sessionBadges) throw pluginError('UNSUPPORTED', '当前环境不能更新会话徽标');
+        this.admitViewEvent(pluginId);
+        // 清除只动自己的徽标，不看可见范围；挂上去的会话必须可见
+        const visible = this.sessionVisibility(manifest, optionalInvocation()?.sessionId ?? null);
+        const hidden = parsed.updates.find((u) => u.badge !== null && !visible(u.sessionId));
+        if (hidden) throw pluginError('NOT_FOUND', `没有这个会话：${hidden.sessionId}`);
+        const result = this.deps.sessionBadges(pluginId, parsed.updates);
+        if (!result.ok) throw pluginError('QUOTA', result.error);
+        return null;
+      }
+      case 'session.getMetadata':
+      case 'session.setMetadata': {
+        permit('session.metadata');
+        const store = this.deps.sessionMetadata;
+        if (!store) throw pluginError('UNSUPPORTED', '当前环境不能保存会话元数据');
+        const sessionId = parseBadgeSessionId(a.sessionId);
+        if (!sessionId) throw pluginError('INVALID_ARGS', 'sessionId 不合法');
+        if (api === 'session.setMetadata' && a.value === undefined)
+          throw pluginError('INVALID_ARGS', 'value 须是 JSON 值，删除请传 null');
+        // 每次写都整文件落盘，和徽标、侧栏事件共用每秒 20 次
+        if (api === 'session.setMetadata') this.admitViewEvent(pluginId);
+        // 删除只动自己的数据，和 listMetadata 能列出的范围一致；读写要求会话可见
+        const deleting = api === 'session.setMetadata' && a.value === null;
+        if (
+          !deleting &&
+          !this.sessionVisibility(manifest, optionalInvocation()?.sessionId ?? null)(sessionId)
+        )
+          throw pluginError('NOT_FOUND', '没有这个会话');
+        if (api === 'session.getMetadata') return store.get(pluginId, sessionId);
+        const result = store.set(pluginId, sessionId, a.value);
+        if (!result.ok) throw pluginError(result.code, result.error);
+        return null;
+      }
+      case 'session.listMetadata': {
+        permit('session.metadata');
+        const store = this.deps.sessionMetadata;
+        if (!store) throw pluginError('UNSUPPORTED', '当前环境不能保存会话元数据');
+        return store.list(pluginId);
+      }
     }
+  }
+
+  /**
+   * 会话徽标与元数据的可见范围，同 session.status：发起会话（按根会话），
+   * 或 session.read 下与发起会话同项目、session.readAll 下所有项目与秘书会话。
+   */
+  private sessionVisibility(
+    manifest: ExtensionPluginManifest,
+    current: string | null
+  ): (sessionId: string) => boolean {
+    const sessions = this.deps.sessions;
+    const currentRoot = current?.split('::')[0] ?? null;
+    let ids: Set<string> | null = null;
+    return (sessionId) => {
+      if (sessionId === currentRoot) return true;
+      if (!sessions) return false;
+      ids ??= new Set(
+        [
+          ...(current !== null && manifest.permissions.includes('session.read')
+            ? sessions.list(current)
+            : []),
+          ...(manifest.permissions.includes('session.readAll')
+            ? (sessions.listAll?.({ includeSecretary: true }) ?? [])
+            : []),
+        ].map((s) => s.id)
+      );
+      return ids.has(sessionId);
+    };
   }
 
   /** 会话没在运行时让发起窗口拉起它（有历史就恢复），再在就绪期限内重试 */

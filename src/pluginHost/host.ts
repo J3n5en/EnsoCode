@@ -522,6 +522,11 @@ export function runPluginHost(
           hostCall('session.openChildRun', { parentId, childId }),
         create: (input?: unknown) => hostCall('session.create', input ?? {}),
         onTurnEnd,
+        setBadges: (updates: unknown) => hostCall('session.setBadges', { updates }),
+        getMetadata: (sessionId: string) => hostCall('session.getMetadata', { sessionId }),
+        setMetadata: (sessionId: string, value: unknown) =>
+          hostCall('session.setMetadata', { sessionId, value }),
+        listMetadata: () => hostCall('session.listMetadata', {}),
       },
       claims: {
         claim: (input: unknown) => hostCall('claims.claim', input ?? {}),
