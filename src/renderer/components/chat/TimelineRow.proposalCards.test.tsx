@@ -117,4 +117,12 @@ describe('同一轮里的多张确认卡', () => {
     expect(markup).toContain('小安');
     expect(confirmButtons(markup)).toBe(2);
   });
+
+  it('第二次调用复用了同一张卡（同一个 proposalId）时只画一张', () => {
+    const markup = renderTurn([
+      propose('t1', 'skill_propose', 'sk-a'),
+      propose('t2', 'skill_propose', 'sk-a'),
+    ]);
+    expect(cardCount(markup)).toBe(1);
+  });
 });
