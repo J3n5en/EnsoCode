@@ -1,5 +1,5 @@
 import type { SecretaryScheduleView } from '@shared/types/secretary';
-import { ArrowLeft, Brain, CalendarClock, ContactRound, Settings, Zap } from 'lucide-react';
+import { ArrowLeft, Brain, CalendarClock, ContactRound, Settings, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SettingsSection } from '@/components/settings/kit';
 import { useI18n } from '@/i18n';
@@ -26,7 +26,7 @@ const TOOL_VIEWS: {
   { key: 'schedules', label: 'Schedules', icon: CalendarClock },
   { key: 'memory', label: 'Memory', icon: Brain },
   { key: 'contact', label: 'Contacts', icon: ContactRound },
-  { key: 'skills', label: 'Skills', icon: Zap },
+  { key: 'skills', label: 'Skills', icon: Sparkles },
 ];
 
 const HEADER_BTN_CLASS =
