@@ -2179,8 +2179,13 @@ function activityAnchor(row: TimelineItem): string {
   return row.kind === 'tool-group' && row.children[0] ? row.children[0].key : row.key;
 }
 
+/** 直接摆在时间线上的图（生成图、image_view 看到的图）不折进过程组 */
+function showsImageInline(item: TimelineItem): boolean {
+  return item.kind === 'tool' && Boolean(item.generatedImages?.length || item.image);
+}
+
 function isActivityMember(item: TimelineItem, readableCards: boolean): boolean {
-  if (item.kind === 'tool' && item.generatedImages?.length) return false;
+  if (showsImageInline(item)) return false;
   if (item.kind === 'tool' && usesToolCard(item.name, readableCards)) return false;
   if (item.kind === 'thinking' || item.kind === 'tool-group') return true;
   if (item.kind !== 'tool') return false;
@@ -2381,7 +2386,7 @@ function foldPrepared(
   const inSegment = (s: TimelineItem, index: number): boolean =>
     !cardTool(s) &&
     !heldOpen(s) &&
-    !(s.kind === 'tool' && s.generatedImages?.length) &&
+    !showsImageInline(s) &&
     (s.kind === 'thinking' ||
       (s.kind === 'tool-group' && activityAt(index)) ||
       (s.kind === 'tool' &&
@@ -2610,12 +2615,15 @@ function foldSecretaryTurn(
   }
   if (!foldToolOnly || rest.some(isSubstantialReply)) return turn;
   let failed = false;
+  let viewedImage = false;
   let count = 0;
   visitTools(rest, (tool) => {
     count += 1;
     if (tool.state !== 'ok') failed = true;
+    if (tool.image) viewedImage = true;
   });
-  if (failed || count < 1) return turn;
+  // 看过的图要留在时间线上给用户看，这一轮不收成纯工具组
+  if (failed || viewedImage || count < 1) return turn;
   const foreign = rest.some(
     (item) => item.kind !== 'tool' && item.kind !== 'thinking' && item.kind !== 'tool-group'
   );

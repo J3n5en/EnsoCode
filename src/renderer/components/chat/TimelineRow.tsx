@@ -3114,6 +3114,8 @@ function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
   // 消息类工具展开显示发出的正文（投递回执已在 timeline 剥掉）；出错时只显示错误输出
   const sentMessage = item.state === 'error' ? null : item.sentMessage;
   const hasImage = Boolean(item.imagePath) && item.state !== 'error';
+  // image_view 成功看到的图默认摆在时间线上，和 edit 的 diff 一样点行头收起
+  const showsViewedImage = item.name === 'image_view' && item.state === 'ok' && Boolean(item.image);
   const labelKey = TOOL_LABEL_KEYS[item.name];
   const mcp = parseMcpToolName(item.name);
   // 空清单是「清空」而不是产物：不画 0/0 卡片，收成一行
@@ -3139,7 +3141,7 @@ function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
   // 主线程阻塞几秒白屏
   const autoExpand =
     expandLiveEdits && (hasDiff || hasWrite || hasImage) && item.state === 'running';
-  const [expanded, setExpanded] = useState(autoExpand);
+  const [expanded, setExpanded] = useState(autoExpand || showsViewedImage);
   const [userOpened, setUserOpened] = useState(false);
   const rowRef = useRef<HTMLDivElement>(null);
   const hold = useToolHold();
@@ -3181,6 +3183,10 @@ function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
     previouslyHadFileChanges.current = hasFileChanges;
     if (autoExpand || (expandLiveEdits && appliedChangesArrived)) setExpanded(true);
   }, [autoExpand, expandLiveEdits, hasFileChanges, item]);
+  // 只在图到达时展开一次：用户收起后，同一行重新投影不会再弹开
+  useEffect(() => {
+    if (showsViewedImage) setExpanded(true);
+  }, [showsViewedImage]);
 
   if (item.todos && item.todos.length > 0) return <TodoRow todos={item.todos} />;
   if (item.name.startsWith('goal_')) return <GoalSignalRow item={item} />;

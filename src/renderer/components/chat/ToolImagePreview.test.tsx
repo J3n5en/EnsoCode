@@ -1,6 +1,9 @@
-import { createElement } from 'react';
+import { REMOTE_LOCAL_IMAGE_PREFIX_KEY } from '@shared/localImage';
+import { parseHTML } from 'linkedom';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TimelineItem } from '@/stores/sessions/timeline';
 import { TimelineRow } from './TimelineRow';
 import { ImageViewResult, ToolImagePreview } from './ToolImagePreview';
@@ -41,15 +44,35 @@ describe('image_view 详情', () => {
     expect(html).toContain('2 KB');
   });
 
-  it('结果里没有图片字节时按工具回报的路径走 local-image 通道', () => {
+  it('结果里没有图片字节时显示占位文字，不按回报的路径回头读宿主文件', () => {
     const html = renderToStaticMarkup(createElement(ImageViewResult, { output }));
-    expect(html).toContain('src="local-image://posix/tmp/shot.png"');
+    expect(html).toContain('Image unavailable');
+    expect(html).not.toContain('<img');
+    expect(html).not.toContain('local-image');
   });
 
   it('既没有图片也没有路径时显示文字，不出破图', () => {
-    const html = renderToStaticMarkup(createElement(ToolImagePreview, { path: null, alt: 'x' }));
+    const html = renderToStaticMarkup(createElement(ToolImagePreview, { alt: 'x' }));
     expect(html).toContain('Image unavailable');
     expect(html).not.toContain('<img');
+  });
+});
+
+describe('远程客户端取图', () => {
+  afterEach(() => {
+    delete (globalThis as Record<string, unknown>)[REMOTE_LOCAL_IMAGE_PREFIX_KEY];
+  });
+
+  it('远程桌面里也只用随消息到达的字节，不经 /desk/li 隧道按路径取宿主文件', () => {
+    (globalThis as Record<string, unknown>)[REMOTE_LOCAL_IMAGE_PREFIX_KEY] = '/desk/li/pair-1/';
+    const withBytes = renderToStaticMarkup(createElement(ImageViewResult, { image, output }));
+    expect(withBytes).toContain(`src="data:image/png;base64,${image.data}"`);
+    expect(withBytes).not.toContain('/desk/li/');
+
+    const withoutBytes = renderToStaticMarkup(createElement(ImageViewResult, { output }));
+    expect(withoutBytes).not.toContain('/desk/li/');
+    expect(withoutBytes).not.toContain('<img');
+    expect(withoutBytes).toContain('Image unavailable');
   });
 });
 
@@ -70,22 +93,81 @@ function imageViewItem(state: 'ok' | 'error', withImage: boolean): TimelineItem 
   } as TimelineItem;
 }
 
-describe('折叠时不解码图片', () => {
-  it.each([false, true])('secretarySession=%s：收起的行里没有图片数据', (secretarySession) => {
+describe('image_view 的图默认摆在时间线上', () => {
+  it.each([false, true])('secretarySession=%s：成功行默认展开出图', (secretarySession) => {
     const html = renderToStaticMarkup(
       createElement(TimelineRow, { item: imageViewItem('ok', true), secretarySession })
     );
-    expect(html).not.toContain(image.data);
-    expect(html).not.toContain('<img');
+    expect(html).toContain(`src="data:image/png;base64,${image.data}"`);
+    expect(html).toContain('max-h-64');
     expect(html).toContain(secretarySession ? 'data-enso="tool-card"' : 'data-enso="tool-row"');
   });
 
-  it('失败行只显示工具返回的错误文字', () => {
-    const html = renderToStaticMarkup(
-      createElement(TimelineRow, { item: imageViewItem('error', false) })
+  it.each([false, true])(
+    'secretarySession=%s：失败行只显示错误文字，不出图',
+    (secretarySession) => {
+      const html = renderToStaticMarkup(
+        createElement(TimelineRow, { item: imageViewItem('error', false), secretarySession })
+      );
+      expect(html).toContain(secretarySession ? 'data-enso="tool-card"' : 'data-enso="tool-row"');
+      if (!secretarySession) expect(html).toContain('path is out of scope');
+      expect(html).not.toContain('<img');
+      expect(html).not.toContain('Image unavailable');
+    }
+  );
+});
+
+describe('收起与直播到达', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function mount() {
+    const dom = parseHTML('<html><body><div id="root"></div></body></html>');
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.document);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    vi.stubGlobal('cancelAnimationFrame', () => undefined);
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      }
     );
-    expect(html).toContain('data-enso="tool-row"');
-    expect(html).toContain('path is out of scope');
-    expect(html).not.toContain('<img');
-  });
+    const container = dom.document.getElementById('root') as unknown as HTMLElement;
+    const root = createRoot(container);
+    const render = (item: TimelineItem, secretarySession: boolean) =>
+      act(async () => root.render(createElement(TimelineRow, { item, secretarySession })));
+    return { container, root, render };
+  }
+
+  const running = (): TimelineItem =>
+    ({ ...imageViewItem('ok', false), state: 'running', output: null }) as TimelineItem;
+
+  it.each([
+    [false, 'button'],
+    [true, '[data-enso="tool-card-expand"]'],
+  ])(
+    'secretarySession=%s：结果后到也展开；点行头收起后，同一行再投影不再弹开',
+    async (secretarySession, header) => {
+      const { container, root, render } = mount();
+      await render(running(), secretarySession);
+      expect(container.querySelector('img')).toBeNull();
+
+      await render(imageViewItem('ok', true), secretarySession);
+      expect(container.querySelector('img')?.getAttribute('src')).toBe(
+        `data:image/png;base64,${image.data}`
+      );
+
+      await act(async () => (container.querySelector(header) as unknown as HTMLElement).click());
+      expect(container.querySelector('img')).toBeNull();
+
+      await render(
+        { ...imageViewItem('ok', true), durationMs: 2 } as TimelineItem,
+        secretarySession
+      );
+      expect(container.querySelector('img')).toBeNull();
+      await act(async () => root.unmount());
+    }
+  );
 });
