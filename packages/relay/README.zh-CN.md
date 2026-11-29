@@ -17,6 +17,8 @@
 
 协议兼容，客户端不用改。更细的 Go 运行说明见 [`../relay-go/README.zh-CN.md`](../relay-go/README.zh-CN.md)。
 
+需要 iOS App 推送（APNs）或 QUIC 时，见 [`docs/self-host-relay.md`](../../docs/self-host-relay.md)。
+
 ---
 
 ## 方式一：Cloudflare Worker（推荐）

@@ -233,6 +233,8 @@ node out/server/index.js run --prompt "..." --cwd . --output-format json
 
 桌面端 **设置 → 设备 → 中继地址** 改成你的 URL。
 
+iOS App 推送（APNs）、QUIC，以及自签包为什么收不到推送，见 [docs/self-host-relay.md](docs/self-host-relay.md)。
+
 </details>
 
 ---

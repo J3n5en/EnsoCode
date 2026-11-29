@@ -39,6 +39,8 @@ enso-relay
 
 对应环境变量：`RELAY_LISTEN`、`RELAY_DB`、`RELAY_TLS_CERT`、`RELAY_TLS_KEY`。
 
+APNs 推送（`RELAY_APNS_*`）和 QUIC（`--quic-listen`）的配置与排错见 [`docs/self-host-relay.md`](../../docs/self-host-relay.md)。
+
 ## 自动更新
 
 GitHub Release 构建（带版本 ldflags）默认开启：启动时检查最新 Release，之后每 4 小时再查。发现新版本会校验 `enso-relay-checksums.txt` 的 SHA256，替换二进制并以同一 PID `exec` 重启（适合 systemd）。
