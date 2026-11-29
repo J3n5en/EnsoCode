@@ -553,4 +553,12 @@ describe('notifyPlugin', () => {
     notifyPlugin({ title: 'a2', body: '', tag: 't' });
     expect(instances[0]?.closed).toBe(false);
   });
+
+  it('tag 表最多记 100 条：超出后最早的那条被忘掉，不再被同 tag 的新通知关掉', () => {
+    for (let i = 0; i <= 100; i += 1) notifyPlugin({ title: `c${i}`, body: '', tag: `cap:${i}` });
+    notifyPlugin({ title: 'c1 again', body: '', tag: 'cap:1' });
+    notifyPlugin({ title: 'c0 again', body: '', tag: 'cap:0' });
+    expect(instances[0]?.closed).toBe(false);
+    expect(instances[1]?.closed).toBe(true);
+  });
 });

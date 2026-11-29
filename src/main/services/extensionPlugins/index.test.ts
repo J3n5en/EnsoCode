@@ -3,8 +3,31 @@ import {
   deliverPluginNotification,
   pluginHostCapabilities,
   pluginHostEnv,
+  pluginViewOnOpen,
   wakePluginSession,
 } from './index';
+
+describe('pluginViewOnOpen', () => {
+  const target = { sessionId: 's1', view: { viewId: 'inbox', title: '旧标题' } };
+  const manifest = (permissions: string[], views: { id: string; title: string }[]) =>
+    ({ permissions, contributes: { views } }) as unknown as Parameters<typeof pluginViewOnOpen>[0];
+
+  it('点开时插件已停用、没了 ui.view、或页面已从清单删掉：只切会话不开页面', () => {
+    expect(pluginViewOnOpen(null, target)).toBeNull();
+    expect(pluginViewOnOpen(undefined, target)).toBeNull();
+    expect(pluginViewOnOpen(manifest([], [{ id: 'inbox', title: 'x' }]), target)).toBeNull();
+    expect(
+      pluginViewOnOpen(manifest(['ui.view'], [{ id: 'other', title: 'x' }]), target)
+    ).toBeNull();
+    expect(pluginViewOnOpen(manifest(['ui.view'], []), { sessionId: 's1' })).toBeNull();
+  });
+
+  it('页面还在时按当前清单打开（标题取当前清单）', () => {
+    expect(
+      pluginViewOnOpen(manifest(['ui.view'], [{ id: 'inbox', title: '收件箱' }]), target)
+    ).toEqual({ viewId: 'inbox', title: '收件箱' });
+  });
+});
 
 describe('deliverPluginNotification', () => {
   const outlets = (desktopSupported = true) => {
@@ -39,6 +62,19 @@ describe('deliverPluginNotification', () => {
     });
     out.desktop.mock.calls[0]?.[0].onClick?.();
     expect(out.open).toHaveBeenCalledWith('a.b', target);
+  });
+
+  it('点开时目标会话已删、页面打不开：错误被吞掉只记日志，不抛出', async () => {
+    const out = outlets();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    out.open.mockRejectedValueOnce(new Error('会话不在本窗口'));
+    deliverPluginNotification(
+      { pluginId: 'a.b', title: 't', body: '', open: { sessionId: 'gone' }, phone: false },
+      out
+    );
+    expect(() => out.desktop.mock.calls[0]?.[0].onClick?.()).not.toThrow();
+    await vi.waitFor(() => expect(warn).toHaveBeenCalled());
+    warn.mockRestore();
   });
 
   it('手机载荷的 sessionId 恒为空：旧 SW 拿它当 tag，插件通知绝不和会话审批通知同组', () => {

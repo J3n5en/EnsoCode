@@ -158,7 +158,8 @@ export async function sendPush(pairId: string, payload: PushPayload): Promise<vo
       // 审批类通知过期没意义，1 小时足够
       TTL: 3600,
     });
-    console.log(`[push] sent "${payload.title}" to ${pairId}`);
+    // 标题可能来自插件或会话名，带用户数据：日志只记长度
+    console.log(`[push] sent (title ${payload.title.length} chars) to ${pairId}`);
   } catch (error) {
     const statusCode = (error as { statusCode?: number }).statusCode;
     if (statusCode === 404 || statusCode === 410) {

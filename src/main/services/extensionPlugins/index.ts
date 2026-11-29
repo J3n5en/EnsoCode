@@ -9,6 +9,7 @@ import {
   shell,
   utilityProcess,
 } from '@platform';
+import type { ExtensionPluginManifest } from '@shared/extensionPlugins/manifest';
 import type { PluginHostCapabilities } from '@shared/extensionPlugins/protocol';
 import { isHeadlessRun } from '@shared/headlessRun';
 import { IPC_CHANNELS } from '@shared/types/ipc';
@@ -143,13 +144,22 @@ export function deliverPluginNotification(
   return true;
 }
 
-/** 点开插件通知：先切到会话，再打开本插件的侧栏页面（点开时插件已停用或没了这个页面就只切会话） */
+/** 点开时再查一次：插件已停用、没了 ui.view 或清单里没了这个页面，返回 null（只切会话） */
+export function pluginViewOnOpen(
+  manifest: ExtensionPluginManifest | null | undefined,
+  target: PluginNotifyTarget
+): { viewId: string; title: string } | null {
+  if (!target.view || !manifest?.permissions.includes('ui.view')) return null;
+  const viewId = target.view.viewId;
+  const view = manifest.contributes.views.find((v) => v.id === viewId);
+  return view ? { viewId: view.id, title: view.title } : null;
+}
+
+/** 点开插件通知：先切到会话，再打开本插件的侧栏页面 */
 async function openPluginNotification(pluginId: string, target: PluginNotifyTarget): Promise<void> {
   await notifyDesktop().focusSession(target.sessionId);
-  const view = target.view;
-  const manifest = service?.enabledManifest(pluginId);
-  if (!view || !manifest?.permissions.includes('ui.view')) return;
-  if (!manifest.contributes.views.some((v) => v.id === view.viewId)) return;
+  const view = pluginViewOnOpen(service?.enabledManifest(pluginId), target);
+  if (!view) return;
   await getDraftBroker().request(
     localMainContents()?.id ?? null,
     target.sessionId,
