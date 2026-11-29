@@ -1,5 +1,6 @@
 import {
   type ConversationsPatch,
+  diffConversations,
   mergeConversationOrder,
   parseConversationsPatch,
   type SequencedConversationsPatch,
@@ -49,6 +50,14 @@ export function applyConversationsPatchToState<C extends object>(
   const order = [...added, ...base];
   const activeId = state.activeId && !exists(state.activeId) ? (order[0] ?? null) : state.activeId;
   return { conversations, order, activeId };
+}
+
+/** 写回被拒或校对发现磁盘变了：整份重读后把磁盘行补回内存 */
+export function resyncConversationsState<C extends object>(
+  state: PatchTarget<C>,
+  disk: unknown
+): PatchTarget<C> {
+  return applyConversationsPatchToState(state, diffConversations(undefined, disk));
 }
 
 /** 已应用补丁的序号，persist 写回时作为确认号上报给 Main */

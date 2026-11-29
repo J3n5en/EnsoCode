@@ -1,6 +1,7 @@
 import { applyConversationsPatch, diffConversations } from '@shared/conversationsPatch';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { resyncConversationsState } from '../../../renderer/stores/sessions/remotePatch';
 
 interface FakePeer {
   id: number;
@@ -326,5 +327,42 @@ describe('会话账本', () => {
 
     expect(sync.mergeConversationsWrite(desktop, disk, undefined, 0)).toBeUndefined();
     expect(desktop.signals).toEqual([]);
+  });
+});
+
+describe('远端旧缓存回写已清除的 goal', () => {
+  const goal = { text: 'ship it', status: 'active', autoTurns: 0, noProgressRuns: 0 };
+
+  it('iframe 重建用旧缓存乐观水合、校对后 resync 再写回：Main 已清掉的 goal 不会回到磁盘', () => {
+    const desktop = peer();
+    const remote = peer();
+    peers.local = desktop;
+    peers.remote = [remote];
+    const created = blob({ c1: row('c1', { driver: 'main', goal }) }, ['c1']);
+    // 远端页面整份读过一次：页面缓存里留着这份带 goal 的会话表
+    const cachedRead = sync.readConversationsFor(remote, created);
+
+    // goal_complete 被接受：Main 清掉 goal 并推补丁；远端 iframe 正在重建，没收到
+    const cleared = sync.applyMainConversationsPatch(created, {
+      upserts: { c1: { set: {}, unset: ['goal'] } },
+      removes: [],
+    });
+    expect((cleared as Blob).state.conversations.c1).not.toHaveProperty('goal');
+
+    // 重建后先用缓存水合，后台校对读到新值，触发 resync 重读并对齐内存
+    const memory = { ...(cachedRead.value as Blob).state };
+    const verified = sync.readConversationsFor(remote, cleared);
+    const resynced = resyncConversationsState(memory, verified.value);
+
+    // 远端随后任何一次写回都带着它的内存
+    const written = sync.mergeConversationsWrite(
+      remote,
+      cleared,
+      { state: resynced, version: 3 },
+      verified.seq
+    ) as Blob;
+
+    expect(written.state.conversations.c1).not.toHaveProperty('goal');
+    expect(desktop.sent.some((patch) => JSON.stringify(patch).includes('"goal"'))).toBe(false);
   });
 });

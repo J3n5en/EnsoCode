@@ -2,7 +2,6 @@ import type { AgentTypeKey } from '@shared/builtinAgents';
 import { coalesceRuns } from '@shared/coalesceRuns';
 import { parseCompactCommand } from '@shared/compactCommand';
 import { conversationCwd } from '@shared/conversationCwd';
-import { diffConversations } from '@shared/conversationsPatch';
 import {
   type DefaultModelRef,
   defaultApprovalMode,
@@ -163,12 +162,12 @@ import {
   readCurrentRememberedActive,
 } from './remoteActive';
 import {
-  applyConversationsPatchToState,
   applySequencedConversationsPatch,
   conversationsAppliedSeq,
   flushBufferedConversationsPatches,
   queueConversationsPatch,
   resetConversationsAppliedSeq,
+  resyncConversationsState,
 } from './remotePatch';
 import { isSecretaryOwned } from './secretaryOwned';
 import { isPairViewed, nextUnread } from './unread';
@@ -5259,10 +5258,9 @@ window.electronAPI.settings?.onConversationsResync?.(() => {
     .readConversations()
     .then(({ value, seq }) => {
       resetConversationsAppliedSeq(seq);
-      const disk = diffConversations(undefined, value);
       const before = useSessionsStore.getState().conversations;
-      useSessionsStore.setState((state) => applyConversationsPatchToState(state, disk));
-      pumpArrivedQueues(before, Object.keys(disk.upserts));
+      useSessionsStore.setState((state) => resyncConversationsState(state, value));
+      pumpArrivedQueues(before, Object.keys(useSessionsStore.getState().conversations));
     })
     .catch(() => {});
 });
