@@ -4,7 +4,7 @@
 
 - **多独立双向流**：`control (0x00)` + `ctrl (0x01)` + `bulk (0x02)`，彻底消除大包与小 RPC 之间的传输层队头阻塞；
 - **0-RTT 与 Wi-Fi ↔ 5G 连接迁移**：由 iOS Network.framework 原生支持；
-- **250ms Happy Eyeballs 自动回落**：连接 Cloudflare Workers 中继或被运营商封锁 UDP 443 时无感切回 WSS；
+- **Happy Eyeballs 自动回落**：QUIC 450ms 未就绪时并行拉起 WSS 竞速，1500ms 仍未就绪则放弃 QUIC；连接 Cloudflare Workers 中继、未开 QUIC 的中继或被运营商封锁 UDP 时无感切回 WSS；
 - **嵌入式本地 HTTP 代理（`LocalWebServer`）**：将 App Bundle 内的前端静态资源托管在 `http://127.0.0.1:<port>`，并缓存/代理 `/desk/*` 加密隧道资源，在 WKWebView 缺少 Service Worker 时完整运行 Desk 完整版；
 - **原生 AVFoundation 二维码扫码**与系统持久存储（不再受 iOS Safari 7 天未访问清理影响）。
 
@@ -34,3 +34,16 @@ xcodebuild -project packages/ios-app/EnsoCode.xcodeproj \
 ## CI 产物
 
 GitHub Actions 的 `iOS IPA` 工作流（`.github/workflows/ios-ipa.yml`）在 main 推送、相关 PR 或手动触发时产出 `EnsoCode-<版本>-<构建号>-<短sha>-unsigned.ipa` artifact。Beta 工作流也复用它，把 `EnsoCode-<内测版本>-ios-<版本>-<构建号>-unsigned.ipa` 作为内测 Release 的 asset 与桌面安装包一起发布。它是未签名的 ipa，不能直接安装，需要自行重签（AltStore、Sideloadly 或企业证书等）。
+
+## 自签包收不到推送
+
+iOS App 只适合自用。自签或巨魔安装的包配官方默认中继收不到推送，原因有好几层：
+
+- 官方中继没开 APNs（`/healthz` 返回 `apns:false`）。
+- 未签名包和巨魔伪签名拿不到 device token。
+- 重签换了团队，会触发 `InvalidProviderToken`。
+- development profile 给的是 sandbox token，会触发 `BadDeviceToken`。
+- 免费个人账号没有推送能力。
+- 改了 bundle id，topic 对不上。
+
+要推送，用 PWA（Safari 添加到主屏幕，走 Web Push，与签名无关），或者用同团队签名的 TestFlight 包配自建中继。每一层的代码依据、自建中继的 APNs 配置和 QUIC 启用方法见 [`docs/self-host-relay.md`](../../docs/self-host-relay.md)。

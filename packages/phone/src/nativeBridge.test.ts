@@ -13,6 +13,7 @@ import {
   registerNativeDeskFetcher,
   requestNativeQrScan,
   resolveNativePushGatewayOrigin,
+  setNativePipAspect,
   setNativePipAuto,
   startNativePip,
   stopNativePip,
@@ -925,6 +926,52 @@ describe('nativeBridge 画中画', () => {
     expect(hasNativePip()).toBe(false);
     setBridge({ platform: 'ios', pip: true, startPip: () => {} });
     expect(hasNativePip()).toBe(true);
+  });
+
+  it('非 iOS 原生壳（浏览器 / 主屏 PWA / 安卓 / 桌面）没有画中画，也不碰任何原生画中画接口', () => {
+    const makeBridge = (platform: string) => ({
+      platform,
+      pip: true,
+      startPip: vi.fn(),
+      stopPip: vi.fn(),
+      setPipAuto: vi.fn(),
+      setPipAspect: vi.fn(),
+      updatePipState: vi.fn(),
+      onPipState: vi.fn(),
+    });
+    const exercise = () => {
+      startNativePip();
+      stopNativePip();
+      setNativePipAuto(true);
+      setNativePipAspect('square');
+      pushNativePipState(snapshot);
+      const listener = vi.fn();
+      subscribeNativePipState(listener)();
+      return listener;
+    };
+
+    setBridge(undefined);
+    expect(hasNativePip()).toBe(false);
+    expect(exercise()).not.toHaveBeenCalled();
+
+    for (const platform of ['android', 'web', '']) {
+      const bridge = makeBridge(platform);
+      setBridge(bridge);
+      expect(hasNativePip()).toBe(false);
+      expect(exercise()).not.toHaveBeenCalled();
+      for (const fn of Object.values(bridge)) {
+        if (typeof fn === 'function') expect(fn).not.toHaveBeenCalled();
+      }
+    }
+
+    const ios = makeBridge('ios');
+    setBridge(ios);
+    expect(hasNativePip()).toBe(true);
+    exercise();
+    expect(ios.startPip).toHaveBeenCalledTimes(1);
+    expect(ios.setPipAspect).toHaveBeenCalledWith('square');
+    expect(ios.updatePipState).toHaveBeenCalledWith(snapshot);
+    expect(ios.onPipState).toHaveBeenCalledTimes(1);
   });
 
   it('start / stop / setAuto / push 原样转给原生，原生抛错不外泄', () => {
