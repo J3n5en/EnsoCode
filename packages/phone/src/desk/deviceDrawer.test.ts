@@ -47,10 +47,12 @@ function setup({
   wide = false,
   list = [device('a'), device('b')],
   pip,
+  link = onlineLink,
 }: {
   wide?: boolean;
   list?: StoredDevice[];
   pip?: DeviceDrawerHost['pip'];
+  link?: RemoteLinkStatus;
 } = {}) {
   const host: DeviceDrawerHost = {
     doc: document,
@@ -63,7 +65,7 @@ function setup({
       pairNew: vi.fn(),
       exitDesk: vi.fn(),
     },
-    link: () => onlineLink,
+    link: () => link,
     onLink: () => () => {},
     togglePush: vi.fn(),
     theme: () => null,
@@ -81,6 +83,29 @@ describe('resolveDrawerLayout', () => {
     expect(resolveDrawerLayout(390, false)).toBe('phone');
     expect(resolveDrawerLayout(900, true)).toBe('phone');
     expect(resolveDrawerLayout(1440, false)).toBe('desktop');
+  });
+});
+
+describe('createDeviceDrawer 当前桌面不在线', () => {
+  it('列出本机存的设备，点另一台就切过去，点当前这台不动', () => {
+    const { host, drawer } = setup({
+      list: [device('a'), device('b'), device('c')],
+      link: { ...onlineLink, state: 'host-offline', rttMs: null } as RemoteLinkStatus,
+    });
+    drawer.open();
+    const line = (label: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>('.dd-line')].find(
+        (b) => b.querySelector('.dd-grow')?.textContent === label
+      );
+    expect(line('a')?.getAttribute('aria-current')).toBe('true');
+    expect(line('b')).toBeDefined();
+    expect(line('c')).toBeDefined();
+
+    line('a')?.click();
+    expect(host.devices.switchTo).not.toHaveBeenCalled();
+    line('c')?.click();
+    expect(host.devices.switchTo).toHaveBeenCalledWith('c');
+    drawer.close();
   });
 });
 
