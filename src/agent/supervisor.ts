@@ -50,6 +50,10 @@ import { appendCappedLog } from '@shared/cappedLog';
 import { WORKSPACE_WRITE_TOOL_ID } from '@shared/childProfileTools';
 import { type CompactStrategy, resolveCompactStrategy } from '@shared/compactStrategy';
 import {
+  type ContinuousMemoryTrigger,
+  DEFAULT_CONTINUOUS_MEMORY_TRIGGER,
+} from '@shared/continuousMemoryTrigger';
+import {
   PLUGIN_AGENT_ARGS_MAX_CHARS,
   PLUGIN_AGENT_OUTPUT_MAX_CHARS,
   PLUGIN_AGENT_TEXT_MAX_CHARS,
@@ -226,6 +230,7 @@ import {
   cancelContinuousMemory,
   continuousMemoryInlineExtension,
 } from './continuousMemory/extension';
+import { takeContinuousMemoryTrigger } from './continuousMemory/triggerRecord';
 import { CURSOR_PROVIDER_ID, loadCursorProvider } from './cursor/loadProvider';
 import {
   attachCursorBridgeToSession,
@@ -775,6 +780,8 @@ function createSessionResourceLoader(options: {
   smartCompactMode?: SmartCompactMode;
   /** 已打开会话共用；设置变更后原地改，下一次压缩读最新模型 */
   compactRoute?: EnsoCompactOptions;
+  /** 持续记忆触发点；每轮结束时现读 */
+  continuousMemoryTrigger?: () => ContinuousMemoryTrigger;
   /** 仅普通 parent：替换 pi 默认提示词开头的角色段落；会强制整段提示词，故排在扩展最后。 */
   persona?: PersonaHolder;
   /** skills/cwd 之后的真尾 */
@@ -854,6 +861,7 @@ function createSessionResourceLoader(options: {
                 model: options.smartCompactSummaryModel,
                 mode: options.smartCompactMode,
                 compact: options.compactRoute,
+                trigger: options.continuousMemoryTrigger,
               })
             ),
           ]
@@ -1177,6 +1185,8 @@ export class SessionSupervisor {
   private approvalReviewer: ApprovalReviewerSource | undefined;
   /** 所有已打开会话的压缩摘要路线；设置变更时原地改 */
   private readonly compactRoute: EnsoCompactOptions = {};
+  private continuousMemoryTrigger: ContinuousMemoryTrigger = DEFAULT_CONTINUOUS_MEMORY_TRIGGER;
+  private readonly currentContinuousMemoryTrigger = () => this.continuousMemoryTrigger;
   private maxActiveCoworkers = DEFAULT_MAX_ACTIVE_COWORKERS;
   private autoRetryLimit = DEFAULT_AUTO_RETRY_LIMIT;
   private longCacheRetention = false;
@@ -1893,6 +1903,10 @@ export class SessionSupervisor {
     }
     if (command.type === 'set-compact-route') {
       this.publishCompactRoute(command.model, command.mode);
+      return;
+    }
+    if (command.type === 'set-continuous-memory-trigger') {
+      this.continuousMemoryTrigger = command.trigger;
       return;
     }
     if (command.type === 'set-max-active-coworkers') {
@@ -3107,6 +3121,7 @@ export class SessionSupervisor {
         ? {
             compactStrategy,
             compactRoute: this.compactRoute,
+            continuousMemoryTrigger: this.currentContinuousMemoryTrigger,
             smartCompactSummaryModel,
             smartCompactMode,
           }
@@ -5526,6 +5541,7 @@ export class SessionSupervisor {
       }
       case 'compaction_start':
         managed.compaction = 'running';
+        this.logCompactStart(managed, event.reason);
         this.options.emit({
           type: 'compaction',
           identity: managed.identity,
@@ -6616,6 +6632,28 @@ export class SessionSupervisor {
     appendCappedLog(
       path.join(this.options.dataDir, AGENT_COMPACTION_LOG),
       `compact-cancel session=${managed.identity.sessionId} ${JSON.stringify(cancel)}`
+    );
+  }
+
+  /** 记下这次压缩的来由与当时生效的阈值：pi 把扩展发起的压缩也算 manual，持续记忆另行标出 */
+  private logCompactStart(
+    managed: ManagedSession,
+    reason: 'manual' | 'threshold' | 'overflow'
+  ): void {
+    const trigger = takeContinuousMemoryTrigger(managed.session.sessionManager);
+    if (!this.options.dataDir) return;
+    const usage = managed.session.getContextUsage?.();
+    const facts =
+      reason === 'manual' && trigger
+        ? { source: 'continuous-memory', ...trigger, contextTokens: usage?.tokens ?? null }
+        : {
+            source: reason,
+            contextTokens: usage?.tokens ?? null,
+            ...piCompactThreshold(managed.session),
+          };
+    appendCappedLog(
+      path.join(this.options.dataDir, AGENT_COMPACTION_LOG),
+      `compact-start session=${managed.identity.sessionId} ${JSON.stringify(facts)}`
     );
   }
 
@@ -8097,6 +8135,24 @@ export async function resolveSessionModel(runtime: ModelRuntime, model: SpawnMod
 /** 上下文上限按最近一次实际响应的模型；虚拟模型首个响应前用其声明的上限。 */
 function limitsModelOf(session: AgentSession) {
   return session.routedModel?.model ?? session.model;
+}
+
+/** pi 自动压缩的口径：窗口减去 reserveTokens（见 pi compaction shouldCompact） */
+function piCompactThreshold(session: AgentSession): {
+  contextWindow: number | null;
+  reserveTokens: number | null;
+  threshold: number | null;
+} {
+  const model = limitsModelOf(session);
+  const contextWindow = positiveContextWindow(model) ?? null;
+  const settings = session.settingsManager as AgentSession['settingsManager'] | undefined;
+  const reserveTokens = settings?.getCompactionSettings(model).reserveTokens ?? null;
+  return {
+    contextWindow,
+    reserveTokens,
+    threshold:
+      contextWindow === null || reserveTokens === null ? null : contextWindow - reserveTokens,
+  };
 }
 
 type CatalogModel = ReturnType<ModelRuntime['getModels']>[number];

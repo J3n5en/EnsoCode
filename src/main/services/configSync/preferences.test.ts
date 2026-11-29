@@ -283,6 +283,27 @@ describe('config sync portable preference contract', () => {
     );
   });
 
+  it('导入持续记忆触发设置时真正写进状态', () => {
+    const result = planImport(
+      {
+        ...baseState(),
+        continuousMemoryTrigger: { mode: 'ratio', ratio: 0.5, tokens: 81_000 },
+      },
+      bundle({ continuousMemoryTrigger: { mode: 'calibrated', ratio: 0.6, tokens: 120_000 } }),
+      'merge'
+    );
+
+    expect(result.state).toMatchObject({
+      continuousMemoryTrigger: { mode: 'calibrated', ratio: 0.6, tokens: 120_000 },
+    });
+    expect(result.summary).toContainEqual(
+      expect.objectContaining({
+        category: 'settings',
+        fields: expect.arrayContaining(['continuousMemoryTrigger']),
+      })
+    );
+  });
+
   it('旧 hashline 开关载荷经 codec 迁移后覆盖 canonical 模式，新枚举优先', () => {
     const current = { ...baseState(), editMode: 'apply_patch' };
     const legacy = validateBundle(bundle({ hashlineEditEnabled: true }));

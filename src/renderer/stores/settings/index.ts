@@ -14,6 +14,10 @@ import {
 } from '@shared/chatTypography';
 import { normalizeComposerToolbar } from '@shared/composerToolbar';
 import {
+  DEFAULT_CONTINUOUS_MEMORY_TRIGGER,
+  normalizeContinuousMemoryTrigger,
+} from '@shared/continuousMemoryTrigger';
+import {
   assessDefaultModel,
   type DefaultModelRef,
   oauthCredentialBlock,
@@ -224,6 +228,7 @@ const initialState = {
   smartCompactEnabled: false,
   smartCompactModel: null as import('@shared/defaultModel').DefaultModelRef | null,
   smartCompactMode: 'auto' as import('@shared/smartCompactMode').SmartCompactMode,
+  continuousMemoryTrigger: DEFAULT_CONTINUOUS_MEMORY_TRIGGER,
   memoryEmbeddingModel: 'local:qwen3-0.6b-gguf',
   memoryEmbeddingAutoDownload: false,
   memoryModelIdleMinutes: DEFAULT_MEMORY_MODEL_IDLE_MINUTES,
@@ -517,6 +522,13 @@ export const useSettingsStore = create<SettingsState>()(
         set({
           smartCompactMode: parseSmartCompactMode(smartCompactMode) ?? 'auto',
         }),
+      setContinuousMemoryTrigger: (patch) =>
+        set((state) => ({
+          continuousMemoryTrigger: normalizeContinuousMemoryTrigger({
+            ...state.continuousMemoryTrigger,
+            ...patch,
+          }),
+        })),
       setAutoUpdate: (autoUpdate) => set({ autoUpdate }),
       setAutoRestartForUpdate: (autoRestartForUpdate) => set({ autoRestartForUpdate }),
       setUpdateChannel: (updateChannel) => set({ updateChannel }),
@@ -1298,6 +1310,10 @@ export const useSettingsStore = create<SettingsState>()(
         const smartCompactMode = parseSmartCompactMode(s.smartCompactMode) ?? 'auto';
         if (smartCompactMode !== s.smartCompactMode) {
           useSettingsStore.setState({ smartCompactMode });
+        }
+        const continuousMemoryTrigger = normalizeContinuousMemoryTrigger(s.continuousMemoryTrigger);
+        if (JSON.stringify(continuousMemoryTrigger) !== JSON.stringify(s.continuousMemoryTrigger)) {
+          useSettingsStore.setState({ continuousMemoryTrigger });
         }
         const accentColor = resolveAccentColor(s.accentColor);
         if (accentColor !== s.accentColor) {

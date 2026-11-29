@@ -3,12 +3,24 @@ import {
   type CompactStrategy,
   resolveCompactStrategy,
 } from '@shared/compactStrategy';
+import {
+  type ContinuousMemoryTriggerMode,
+  continuousMemoryThreshold,
+} from '@shared/continuousMemoryTrigger';
+import type { Locale } from '@shared/i18n';
 import { SMART_COMPACT_MODES, type SmartCompactMode } from '@shared/smartCompactMode';
 import { MODEL_PICKER_FORM_TRIGGER_CLASS, ModelPicker } from '@/components/chat/ModelPicker';
 import { useI18n } from '@/i18n';
 import { useOneShotProviders } from '@/stores/modelDirectory/useProviders';
 import { useSettingsStore } from '@/stores/settings';
-import { SettingsButton, SettingsRow, SettingsSelect } from './kit';
+import {
+  SettingsButton,
+  SettingsRow,
+  SettingsSegmented,
+  SettingsSelect,
+  SettingsStepper,
+  SettingsSubRow,
+} from './kit';
 import { NewSessionBadge } from './NewSessionBadge';
 
 const MODE_LABEL: Record<SmartCompactMode, string> = {
@@ -24,6 +36,82 @@ const STRATEGY_LABEL: Record<CompactStrategy, string> = {
   'codex-native': 'Codex native compaction',
   'continuous-memory': 'Continuous memory (experimental)',
 };
+
+const TRIGGER_MODE_LABEL: Record<ContinuousMemoryTriggerMode, string> = {
+  ratio: 'Share of window',
+  calibrated: 'Fixed threshold',
+};
+
+/** 换算提示用：中文按「万」，英文按 K / M */
+function formatTokens(locale: Locale, tokens: number): string {
+  if (locale === 'zh') {
+    return tokens >= 10_000 ? `${Math.round(tokens / 1_000) / 10} 万` : String(tokens);
+  }
+  if (tokens >= 1_000_000) return `${Math.round(tokens / 100_000) / 10}M`;
+  return tokens >= 1_000 ? `${Math.round(tokens / 1_000)}K` : String(tokens);
+}
+
+/** 持续记忆的二级选项：触发模式 + 比例 / 固定阈值 */
+function ContinuousMemoryTriggerRows() {
+  const { t, locale } = useI18n();
+  const trigger = useSettingsStore((state) => state.continuousMemoryTrigger);
+  const setTrigger = useSettingsStore((state) => state.setContinuousMemoryTrigger);
+  const at = (window: number) => formatTokens(locale, continuousMemoryThreshold(trigger, window));
+  return (
+    <div data-continuous-memory-trigger={trigger.mode}>
+      <SettingsSubRow
+        rowId="runtime.continuous-memory-trigger"
+        label={t('Compaction trigger')}
+        description={t(
+          'Counts estimated conversation tokens (characters / 4) since the last compaction. The system prompt and tool schemas are not counted, so real context use runs higher. Open conversations pick up changes when their next turn ends.'
+        )}
+      >
+        <SettingsSegmented
+          value={trigger.mode}
+          onValueChange={(mode) => setTrigger({ mode })}
+          options={(['ratio', 'calibrated'] as const).map((value) => ({
+            value,
+            label: t(TRIGGER_MODE_LABEL[value]),
+          }))}
+        />
+      </SettingsSubRow>
+      {trigger.mode === 'ratio' ? (
+        <SettingsSubRow
+          rowId="runtime.continuous-memory-ratio"
+          label={t('Share of window (%)')}
+          description={t(
+            'With a 1M window this compacts at about {{oneMillion}} estimated tokens, with a 200K window at about {{twoHundredK}}. Falls back to the fixed threshold when the window is unknown.',
+            { oneMillion: at(1_000_000), twoHundredK: at(200_000) }
+          )}
+        >
+          <SettingsStepper
+            value={Math.round(trigger.ratio * 100)}
+            min={10}
+            max={95}
+            step={5}
+            onValueChange={(percent) => setTrigger({ ratio: percent / 100 })}
+          />
+        </SettingsSubRow>
+      ) : (
+        <SettingsSubRow
+          rowId="runtime.continuous-memory-tokens"
+          label={t('Fixed threshold (estimated tokens)')}
+          description={t(
+            'Compacts at the same point whatever the window size. 81000 matches the upstream default.'
+          )}
+        >
+          <SettingsStepper
+            value={trigger.tokens}
+            min={10_000}
+            max={2_000_000}
+            step={1_000}
+            onValueChange={(tokens) => setTrigger({ tokens: Math.round(tokens) })}
+          />
+        </SettingsSubRow>
+      )}
+    </div>
+  );
+}
 
 /** 验证式智能压缩：策略 + 档位 + 独立摘要模型（null = 跟随当前会话模型）。 */
 export function SmartCompactPicker() {
@@ -88,6 +176,8 @@ export function SmartCompactPicker() {
           </SettingsRow>
         </div>
       )}
+
+      {strategy === 'continuous-memory' && <ContinuousMemoryTriggerRows />}
 
       {enabled && (
         <div className="px-4 py-3 max-sm:px-3">

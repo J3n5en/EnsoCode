@@ -794,6 +794,17 @@ export const zhTranslations: Record<string, string> = {
   'Continuous memory (experimental)': '持续记忆（实验性）',
   'Summary model': '摘要模型',
   'Background memory model': '后台记忆模型',
+  'Compaction trigger': '触发模式',
+  'Share of window': '按窗口比例',
+  'Fixed threshold': '固定阈值',
+  'Counts estimated conversation tokens (characters / 4) since the last compaction. The system prompt and tool schemas are not counted, so real context use runs higher. Open conversations pick up changes when their next turn ends.':
+    '按上次压缩以来对话的估算 token（字符数 / 4）计，不含系统提示和工具 schema，实际上下文占用会比它高。已打开的对话在下一轮结束时用新设置。',
+  'Share of window (%)': '窗口比例（%）',
+  'With a 1M window this compacts at about {{oneMillion}} estimated tokens, with a 200K window at about {{twoHundredK}}. Falls back to the fixed threshold when the window is unknown.':
+    '1M 窗口约在估算 {{oneMillion}} token 时压缩，200K 窗口约在 {{twoHundredK}} 时压缩。窗口未知时按固定阈值。',
+  'Fixed threshold (estimated tokens)': '固定阈值（估算 token）',
+  'Compacts at the same point whatever the window size. 81000 matches the upstream default.':
+    '不管窗口多大都在同一个点压缩。81000 与上游默认值相同。',
   'Compaction mode': '压缩档位',
   'Auto (by usage)': '自动（按占用）',
   Fast: '快速',

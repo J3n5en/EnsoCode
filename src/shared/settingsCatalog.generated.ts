@@ -899,6 +899,27 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     description:
       'Mode changes summary budget and how much recent tail to keep. It does not decide whether compact runs.',
   },
+  {
+    id: 'runtime.continuous-memory-ratio',
+    category: 'runtime',
+    title: 'Share of window (%)',
+    description:
+      'With a 1M window this compacts at about {{oneMillion}} estimated tokens, with a 200K window at about {{twoHundredK}}. Falls back to the fixed threshold when the window is unknown.',
+  },
+  {
+    id: 'runtime.continuous-memory-tokens',
+    category: 'runtime',
+    title: 'Fixed threshold (estimated tokens)',
+    description:
+      'Compacts at the same point whatever the window size. 81000 matches the upstream default.',
+  },
+  {
+    id: 'runtime.continuous-memory-trigger',
+    category: 'runtime',
+    title: 'Compaction trigger',
+    description:
+      'Counts estimated conversation tokens (characters / 4) since the last compaction. The system prompt and tool schemas are not counted, so real context use runs higher. Open conversations pick up changes when their next turn ends.',
+  },
   { id: 'runtime.root', category: 'runtime', title: 'Runtime & sessions' },
   { id: 'runtime.sessions-worktrees', category: 'runtime', title: 'Sessions & worktrees' },
   { id: 'secretary.actions', category: 'secretary', title: 'Actions' },
