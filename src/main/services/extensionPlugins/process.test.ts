@@ -160,6 +160,48 @@ describe('PluginProcess', () => {
     expect(onLog).toHaveBeenLastCalledWith('warn', '进程意外退出 code=3', 'lifecycle');
   });
 
+  it.each([true, false])(
+    'mirrorOutput=%s：开发时 stdout/stderr 原样镜像到终端，日志照记',
+    async (mirror) => {
+      const onLog = vi.fn();
+      const out = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      try {
+        let piped: (FakeChild & { stdout: PassThrough; stderr: PassThrough }) | null = null;
+        const s = setup({
+          onLog,
+          mirrorOutput: mirror,
+          fork: () => {
+            const child = Object.assign(new FakeChild(), {
+              stdout: new PassThrough(),
+              stderr: new PassThrough(),
+            });
+            piped = child;
+            queueMicrotask(() => child.emit('spawn'));
+            return child as never;
+          },
+        });
+        const ready = s.proc.ready();
+        await flush();
+        if (!piped) throw new Error('no child');
+        const child: FakeChild & { stdout: PassThrough; stderr: PassThrough } = piped;
+        child.reply({ t: 'ready', registered });
+        await ready;
+        child.stdout.write('dev-out\n');
+        child.stderr.write('dev-err\n');
+        await flush();
+        const written = (spy: typeof out) => spy.mock.calls.map((call) => String(call[0]));
+        expect(written(out)).toEqual(mirror ? ['dev-out\n'] : []);
+        expect(written(err)).toEqual(mirror ? ['dev-err\n'] : []);
+        expect(onLog).toHaveBeenCalledWith('info', 'dev-out', 'stdout');
+        expect(onLog).toHaveBeenCalledWith('warn', 'dev-err', 'stderr');
+      } finally {
+        out.mockRestore();
+        err.mockRestore();
+      }
+    }
+  );
+
   it('主动停止的退出记为预期；加载失败记下原因', async () => {
     const onLog = vi.fn();
     const s = setup({ onLog });

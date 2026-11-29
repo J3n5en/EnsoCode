@@ -199,6 +199,8 @@ export function getExtensionPlugins(): ExtensionPluginService {
     capabilities,
     sessionBridge: () => sessionBridge,
     fork: (modulePath, args, options) => utilityProcess.fork(modulePath, args, options),
+    // 开发时插件 stdout 也照常出现在终端；打包后只进日志
+    mirrorPluginOutput: !app.isPackaged,
     autoUpdatePlugins: () => {
       const persisted = readSettings()?.['enso-settings'] as
         | { state?: { pluginAutoUpdate?: unknown } }

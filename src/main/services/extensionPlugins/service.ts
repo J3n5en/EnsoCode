@@ -237,8 +237,10 @@ export interface ExtensionPluginServiceOptions {
   prepareTimeoutMs?: number;
   /** 缺省开启。返回 false 时市场更新只提示，不安装 */
   autoUpdatePlugins?: () => boolean;
-  /** 缺省关闭。返回 true 时才把插件日志放进缓冲并写盘 */
+  /** 缺省关闭。返回 true 时才把插件日志写盘；内存里的最近日志始终记录 */
   pluginLoggingEnabled?: () => boolean;
+  /** 开发时把插件进程的 stdout/stderr 也写到终端；缺省不写 */
+  mirrorPluginOutput?: boolean;
   /** 开发模式的目录监听；缺省 fs.watch 递归监听，测试可替换 */
   devWatch?: (dir: string, onChange: () => void) => { close(): void };
   /** 开发模式里改动停下多久才重装，缺省 400ms */
@@ -2183,6 +2185,7 @@ export class ExtensionPluginService {
           onExit(unexpected);
         },
         onLog: (level, message, source) => this.appendLog(manifest.id, level, message, source),
+        mirrorOutput: this.options.mirrorPluginOutput === true,
       },
       (pending) => {
         this.lastSpawn.set(proc, pending);

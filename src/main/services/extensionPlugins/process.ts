@@ -30,6 +30,8 @@ export interface PluginProcessDeps {
   onExit(info: { unexpected: boolean }): void;
   /** console、stdout/stderr 与进程起停；开关由 Main 决定是否落盘 */
   onLog?(level: PluginLogLevel, message: string, source: PluginLogSource): void;
+  /** 开发时把子进程 stdout/stderr 原样也写到 Main 的终端；生产缺省不写 */
+  mirrorOutput?: boolean;
   idleMs?: number;
   readyTimeoutMs?: number;
   /** 常驻进程不因空闲退出 */
@@ -250,6 +252,10 @@ export class PluginProcess {
       drainLines(child.stdout, (line) => log('info', line, 'stdout')),
       drainLines(child.stderr, (line) => log('warn', line, 'stderr')),
     ];
+    if (this.deps.mirrorOutput) {
+      child.stdout?.on('data', (chunk: Buffer | string) => process.stdout.write(chunk));
+      child.stderr?.on('data', (chunk: Buffer | string) => process.stderr.write(chunk));
+    }
     return new Promise<PluginRegistrations>((resolve, reject) => {
       let settled = false;
       const fail = (message: string) => {

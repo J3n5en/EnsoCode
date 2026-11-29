@@ -314,7 +314,7 @@ export function activate(enso) {
 ## 打包与依赖
 
 - 安装只复制目录，不跑 `npm install`，也不编译。依赖由作者打包进插件：把 `main.mjs` 和依赖用 esbuild 打成单文件最干净；只能原样带 `node_modules` 时，确认里面没有 `.node` 原生模块，并且不要用 `pack`（它排除 `node_modules`），直接安装目录或自己打 zip。
-- 插件包最多 5000 个文件、合计 200MB，依赖多时文件数通常先到上限。`pack` 还排除隐藏文件、`test/`、zip 和 `enso-testing.mjs`。
+- 插件包最多 5000 个文件、合计 200MB，依赖多时文件数通常先到上限。`pack` 还排除隐藏文件、`test/`、zip、`enso-testing.mjs` 和 `jsconfig.json`。
 
 ## 常见坑
 

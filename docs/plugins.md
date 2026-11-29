@@ -16,14 +16,14 @@
 - 插件系统正式发布前登记格式可能变更且不做兼容：启动时读到旧格式或字段不全的登记记录会丢弃，并清理这些插件的包、数据、配置、产出、页面状态和日志。设置页和 `enso-server plugin list` 会列出被丢弃的插件 id，重新安装后自动消失；提示保存在磁盘上，重启不会丢，点「知道了」或 `enso-server plugin notice-dismiss` 清除。
 - 登记表本身读不出（不是 JSON 或结构不对，比如磁盘损坏、同步冲突、手改）时不删除任何插件文件：原文另存为数据目录下的 `extension-plugins/registry.json.unreadable`，插件列表暂时为空，设置页和 `plugin list` 会提示。每次写登记表前还会把上一份留成 `registry.json.bak`。磁盘上有包目录、登记表里却没有的插件只记日志，不自动删除。
 - 10 分钟内非预期崩溃 3 次，插件会被自动停用，状态变成 `crashed`，重新启用即可。停用原因会显示在设置页和 `enso-server plugin list` 里。
-- 日志：`main.mjs` 里的 `console.*` 输出、进程的 stdout/stderr、处理器抛出的异常，以及进程起停、崩溃停用、熔断、重启、启停和更新等事件都会记下来。每个插件在内存里保留最近 500 条（单条超过 2000 字截断），「记录插件日志」关闭时也记，应用重启后丢失。开关开启后同时写入日志文件：单个文件超过 1MB 轮转一次，每个插件每秒最多落盘 100 行，超出的直接丢弃并额外记一条「已丢弃 N 行」。卸载时内存记录和日志文件一起删除。设置页插件行的日志面板默认显示内存里的最近记录，可切到日志文件；`enso-server plugin logs <id>` 看最近记录，加 `--file` 看日志文件末尾。两条路径都先给密钥打码。
+- 日志：`main.mjs` 里的 `console.*` 输出、进程的 stdout/stderr、处理器抛出的异常，以及进程起停、崩溃停用、熔断、重启、启停和更新等事件都会记下来。每个插件在内存里保留最近 500 条（单条超过 2000 字截断），「记录插件日志」关闭时也记，应用重启后丢失。开关开启后同时写入日志文件：单个文件超过 1MB 轮转一次，每个插件每秒最多落盘 100 行，超出的直接丢弃并额外记一条「已丢弃 N 行」。卸载时内存记录和日志文件一起删除。设置页插件行的日志面板默认显示内存里的最近记录，可切到日志文件；`enso-server plugin logs <id>` 看最近记录，加 `--file` 看日志文件末尾。两条路径都先给密钥打码。桌面端开发版（未打包）里插件的 stdout/stderr 还会原样打到启动它的终端。
 - 远程使用：手机 PWA 的完整模式跑的是同一套界面，插件的挂点、补全、命令和侧栏页面都能用；安装、启停、授权、配置、看日志和重新安装只能在本机界面或服务端 CLI 上做。手机精简模式不加载插件界面，插件工具仍由桌面端的 Agent 正常调用。
 - 有配置项的插件：设置页插件行的齿轮按钮，或 `enso-server plugin config <id>`（查看）/ `enso-server plugin config <id> key=value`（设置；`key=` 留空会在终端里提示输入，不进 shell 历史；`--unset key` 清除）。
 
 ### 开发工具
 
 - 开发模式：从目录安装的插件，在设置页插件详情里打开「开发模式」，或 `enso-server plugin dev <id>`（`dev-off` 关闭）。目录里的文件改动停下约 400ms 后自动从来源重装；隐藏文件、`node_modules` 和 zip 的改动不算。授权没变大时直接替换，变大时停下并在插件行显示错误，需要「从来源重新安装」走确认。开关只在内存里，重启后关闭。
-- 打包：`enso-server plugin pack <目录> [--out <zip>]` 先按安装时的规则校验清单，再把目录打成 zip，排除隐藏文件、`node_modules`、`test/`、zip 和 `enso-testing.mjs`。条目按路径排序、时间戳固定，同样的内容得到同样的 sha256，输出里给出大小和哈希。
+- 打包：`enso-server plugin pack <目录> [--out <zip>]` 先按安装时的规则校验清单，再把目录打成 zip，排除隐藏文件、`node_modules`、`test/`、zip、`enso-testing.mjs` 和 `jsconfig.json`。条目按路径排序、时间戳固定，同样的内容得到同样的 sha256，输出里给出大小和哈希。
 - 测试：`init` 生成的插件已经带好 `enso-testing.mjs` 和调用 `hello` 工具的 `test/main.test.mjs`；已有插件用 `enso-server plugin testing <目录>` 写入零依赖的 `enso-testing.mjs` 和示例 `test/main.test.mjs`。`mountMain(activate, { config?, host? })` 用一个假的 `enso` 调起 `activate`，返回 `tool(name, args, ctx?)`、`command(id, ctx?)`、`fire(event, data, ctx?)`、`schedule(id)`、`method(name, args, ctx?)`、`turnEnd(sessionId)` 去调注册的处理函数；宿主调用记在 `calls` 里（如 `{ api: 'ui.status.update', args }`），返回值由 `host['ui.status.update']` 这样的函数提供。在插件目录运行 `node --test`。
 
 ## 清单 `enso-plugin.json`
