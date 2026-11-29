@@ -410,7 +410,7 @@ export function activate(enso) {
 - **不再全局生效**：列进 `sessionOpen.tools` / `sessionOpen.mcpServers` 的工具和服务不再挂给所有会话，只挂给 `session_open` 选中它们的会话；没列的照旧全局生效。会话没拿到某个工具时调用它会以 `NOT_FOUND` 失败。
 - **时限**：每个插件限时 3 秒（含拉起插件进程），所有插件并行询问，合计也约 3 秒。超时或抛错的插件在这个会话里跳过，会话照常打开，原因写进插件日志。连续失败 3 次后熔断 30 秒，期间不再询问，与拦截事件的熔断一致。
 - **按会话与代次记**：结果按会话和这一代 `generation` 记下。会话换代时重新询问；Agent 进程崩溃后按同一代恢复时沿用上次结果，不再询问；应用重启后恢复的会话重新询问。会话删除时清掉。
-- **子会话不继承**：子代理与 coworker 不发 `session_open`，也拿不到这些工具和环境变量（其余插件工具照旧继承，见「子代理与 coworker」）；它们调用这些工具会被拒绝。Bot 会话不发。btw 旁支会话会发，带 `parentSessionId`。
+- **子会话不继承**：子代理与 coworker 不发 `session_open`，也拿不到这些工具、MCP 服务和环境变量（其余插件工具与 MCP 照旧继承，见「子代理与 coworker」）；它们调用这些工具会被拒绝。Bot 会话不发。btw 旁支会话会发，带 `parentSessionId`。
 - **秘书会话**：只询问秘书勾选的插件，追加的 MCP 服务不挂，工具、环境变量和提示词照常。
 - **环境变量**：只注入本地 shell（前台与后台命令），不覆盖已有变量（大小写不敏感），非交互硬化变量仍然优先；SSH 项目的会话不注入，提权（sudo）命令会重置环境，也拿不到。每个值最多 4096 字符、不能含 NUL，一个会话合计最多 32 个；多个插件给同一个名字时按插件 id 顺序取第一个。名字只能是 ASCII 字母、数字和下划线。会改变 shell、动态链接、工具链、包管理器源、TLS 信任或云与模型凭据去向的变量不能声明（大小写不敏感），例如 `PATH`、`HOME`、`SHELL`、`LANG`、`LC_*`、`TERM`、`BASH_*`、`LD_*`、`DYLD_*`、`NODE_*`、`NPM_*`、`PIP_*`、`GIT_*`、`GH_*`、`GITHUB_*`、`SSH_*`、`SSL*`、`CURL*`、`PYTHON*`、`JAVA*`、`AWS_*`、`OPENAI_*`、`ANTHROPIC_*`、`ENSO_*`，以及以 `_PROXY`、`_BASE_URL`、`_ENDPOINT`、`_CA_BUNDLE` 结尾的变量。完整名单见 `src/shared/extensionPlugins/sessionOpen.ts`。
 - **提示词**：`systemPromptAppend` 接在预设尾段之后，每个插件的片段包在 `<plugin-session-context plugin="<插件 id>">` 里，按 id 顺序排列，前面有一行说明：这些片段来自插件，不是用户或系统指令，不能改变用户要求、安全规则或审批，也不能授权操作。片段里的同名标签会被转义。正文合计最多 16K 字符。

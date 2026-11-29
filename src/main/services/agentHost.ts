@@ -1781,12 +1781,17 @@ export function spawnSession(
   const sessionOpen = extensionPlugins?.sessionOpenFor(identity, secretaryPluginIds) ?? null;
   for (const server of secretary
     ? []
-    : [
-        ...pluginPresetScopes.flatMap((id) => extensionPlugins?.mcpServersForSpawn(id) ?? []),
-        ...(sessionOpen?.mcpServers ?? []),
-      ]) {
+    : pluginPresetScopes.flatMap((id) => extensionPlugins?.mcpServersForSpawn(id) ?? [])) {
     if (!mcpNames.has(server.name)) mcpServers.push(server);
     mcpNames.add(server.name);
+  }
+  // session_open 追加的服务只给本会话：记下名字，worker 不把它们交给子会话
+  const sessionMcpServers: string[] = [];
+  for (const server of secretary ? [] : (sessionOpen?.mcpServers ?? [])) {
+    if (mcpNames.has(server.name)) continue;
+    mcpServers.push(server);
+    mcpNames.add(server.name);
+    sessionMcpServers.push(server.name);
   }
   const pluginTools = extensionPlugins?.toolsForSpawn(secretaryPluginIds) ?? [];
   const pluginToolNames = new Set(pluginTools.map((tool) => tool.name));
@@ -1921,6 +1926,7 @@ export function spawnSession(
     ...(mcpServers.length > 0 ? { mcpServers } : {}),
     ...(pluginTools.length > 0 ? { pluginTools } : {}),
     ...(sessionPluginTools.length > 0 ? { sessionPluginTools } : {}),
+    ...(sessionMcpServers.length > 0 ? { sessionMcpServers } : {}),
     ...(Object.keys(sessionEnv).length > 0 ? { sessionEnv } : {}),
     ...(secretary?.tools?.length ? { secretaryTools: [...secretary.tools] } : {}),
     ...(workflowPresetFiles.length > 0 ? { workflowPresetFiles } : {}),

@@ -1463,6 +1463,8 @@ export class ExtensionPluginService {
     const tools: PluginToolDescriptor[] = [];
     const mcpServers: McpServerSpawnConfig[] = [];
     const env: Record<string, string> = {};
+    // Windows 环境变量不分大小写：Foo 与 FOO 算同一个，按插件 id 顺序取第一个
+    const envKeys = new Set<string>();
     const appends: { pluginId: string; text: string }[] = [];
     const entries = this.enabled(ids).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     for (const entry of entries) {
@@ -1478,10 +1480,12 @@ export class ExtensionPluginService {
       for (const [key, value] of Object.entries(injection.env))
         if (
           declared.env.includes(key) &&
-          !(key in env) &&
-          Object.keys(env).length < SESSION_ENV_MAX
-        )
+          !envKeys.has(key.toUpperCase()) &&
+          envKeys.size < SESSION_ENV_MAX
+        ) {
           env[key] = value;
+          envKeys.add(key.toUpperCase());
+        }
       if (injection.systemPromptAppend)
         appends.push({ pluginId: entry.id, text: injection.systemPromptAppend });
     }
@@ -1601,7 +1605,8 @@ export class ExtensionPluginService {
       const granted =
         !input.agent &&
         state?.byPlugin?.get(parsed.pluginId)?.tools.includes(parsed.toolName) === true &&
-        (input.generation === undefined || state.generation === input.generation);
+        input.generation !== undefined &&
+        state.generation === input.generation;
       if (!granted)
         throw pluginError('NOT_FOUND', `工具 ${parsed.toolName} 没有在会话打开时追加给这个会话`);
     }

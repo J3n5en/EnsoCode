@@ -277,7 +277,7 @@ import {
   unregisterSecretaryCacheSession,
 } from './longCacheRetention';
 import { McpManager } from './mcp';
-import { partitionMcpNamespaces } from './mcpNames';
+import { partitionMcpNamespaces, withoutMcpServers } from './mcpNames';
 import { MCP_SERVER_REGISTRY_DIR } from './mcpStdio';
 import { createMessageCoworkerTool } from './messageCoworker';
 import { createMessageMainTool } from './messageMain';
@@ -2232,7 +2232,8 @@ export class SessionSupervisor {
           command.secretaryOps,
           command.secretaryTrustedToolNames,
           command.sessionPluginTools,
-          command.sessionEnv
+          command.sessionEnv,
+          command.sessionMcpServers
         );
         if (command.forkFrom) this.injectForkTranscript(command.identity, command.forkFrom);
         return;
@@ -2977,7 +2978,9 @@ export class SessionSupervisor {
     /** pluginToolDescriptors 里只属于本会话（session_open）的工具：子会话不继承 */
     sessionPluginToolNames: readonly string[] = [],
     /** session_open 注入本地 shell 的变量：只给父会话，子会话不继承 */
-    sessionEnv?: Readonly<Record<string, string>>
+    sessionEnv?: Readonly<Record<string, string>>,
+    /** mcpServers 里只属于本会话（session_open）的服务：子会话不继承 */
+    sessionMcpServerNames: readonly string[] = []
   ): Promise<void> {
     const sessionId = identity.sessionId;
     const sessionEditMode = resolveEditMode(requestedEditMode, hashlineEditEnabled);
@@ -3390,6 +3393,12 @@ export class SessionSupervisor {
     };
     const wrapMcpTools = (toolGate: ApprovalGate): Def[] =>
       mcpTools.map((tool) => withApproval(toolGate, 'mcp', tool));
+    /** 子会话的 MCP：去掉 session_open 只追加给本会话的服务 */
+    const parentOnlyMcp = (server: string) => sessionMcpServerNames.includes(server);
+    const wrapChildMcpTools = (toolGate: ApprovalGate): Def[] =>
+      withoutMcpServers(mcpTools, sessionMcpServerNames).map((tool) =>
+        withApproval(toolGate, 'mcp', tool)
+      );
     /** 按需 MCP：首次 codemode / tool_search 调用时连接，工具经同一套审批与装饰后动态注册 */
     const deferredMcpLoader =
       (toolGate: ApprovalGate, finish: (tools: Def[]) => Def[]) =>
@@ -3480,7 +3489,7 @@ export class SessionSupervisor {
         const typed = Boolean(resolved || agentType);
         const childCodemode = new CodemodeHost({
           codemode: toolEnabled('isolated_sandbox'),
-          deferredServers: typed ? [] : deferredMcp,
+          deferredServers: typed ? [] : deferredMcp.filter((server) => !parentOnlyMcp(server.name)),
         });
         const selectedSkillPaths = resolved?.skillPaths ?? agentType?.skillPaths ?? [];
         const branchContext = this.branchContextExtension(() =>
@@ -3562,7 +3571,7 @@ export class SessionSupervisor {
                     ]
                   : []),
               ]),
-          ...(typed ? typeMcpTools : wrapMcpTools(childGate)),
+          ...(typed ? typeMcpTools : wrapChildMcpTools(childGate)),
           ...childPluginTools,
           ...(extraTools as Def[]),
           ...(childExploreFold ? createExploreFoldTools(childExploreFold) : []),

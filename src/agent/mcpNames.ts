@@ -13,6 +13,21 @@ const serverSlug = (serverName: string): string =>
 /** `mcp__<server>`：只含 [A-Za-z0-9_]，即 codemode 脚本里的标识符（同 pi 0.99.2 / Codex） */
 export const mcpNamespaceName = (serverName: string): string => `mcp__${serverSlug(serverName)}`;
 
+/** MCP 工具的 label：「服务名: 工具名」。工具名超长会截断带哈希，按服务筛工具认 label 不认工具名 */
+export const mcpToolLabel = (serverName: string, toolName: string): string =>
+  `${serverName}: ${toolName}`;
+
+/** 去掉属于这些服务的 MCP 工具（如子会话去掉 session_open 只追加给父会话的服务） */
+export function withoutMcpServers<T extends { label?: string }>(
+  tools: readonly T[],
+  serverNames: readonly string[]
+): T[] {
+  if (serverNames.length === 0) return [...tools];
+  return tools.filter(
+    (tool) => !serverNames.some((server) => tool.label?.startsWith(mcpToolLabel(server, '')))
+  );
+}
+
 const isBidiControl = (code: number): boolean =>
   (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
 

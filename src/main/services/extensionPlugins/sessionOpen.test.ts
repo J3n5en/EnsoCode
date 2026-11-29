@@ -71,7 +71,7 @@ function createService(sessionOpenTimeoutMs = 3_000) {
   return service;
 }
 
-const manifest = (id: string, patch: Record<string, unknown> = {}) =>
+const manifest = (id: string, patch: Record<string, unknown> = {}, env = ['BOARD_ID']) =>
   JSON.stringify({
     schemaVersion: 1,
     id,
@@ -88,7 +88,7 @@ const manifest = (id: string, patch: Record<string, unknown> = {}) =>
         { name: 'srv', command: 'node', args: ['srv.js'], env: {} },
         { name: 'always', command: 'node', args: ['always.js'], env: {} },
       ],
-      sessionOpen: { tools: ['board'], mcpServers: ['srv'], env: ['BOARD_ID'] },
+      sessionOpen: { tools: ['board'], mcpServers: ['srv'], env },
     },
     ...patch,
   });
@@ -100,9 +100,14 @@ const mainWith = (onOpen: string) => `export function activate(enso) {
   enso.tools.register('lookup', async () => 'lookup ok');
 }`;
 
-async function install(service: ExtensionPluginService, id: string, onOpen: string) {
+async function install(
+  service: ExtensionPluginService,
+  id: string,
+  onOpen: string,
+  env?: string[]
+) {
   const dir = temp('plugin-src-');
-  const files = { 'enso-plugin.json': manifest(id), 'main.mjs': mainWith(onOpen) };
+  const files = { 'enso-plugin.json': manifest(id, {}, env), 'main.mjs': mainWith(onOpen) };
   for (const [rel, content] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, rel)), { recursive: true });
     writeFileSync(join(dir, rel), content);
@@ -248,7 +253,8 @@ describe('session_open 按会话追加能力', () => {
         ...extra,
       });
     await expect(call({ generation: 'g1' })).resolves.toMatchObject({ content: 'board ok' });
-    await expect(call({})).resolves.toMatchObject({ content: 'board ok' });
+    // 主会话调用必须带代次：缺了就不认，不退化成「问过就行」
+    await expect(call({})).rejects.toMatchObject({ code: 'NOT_FOUND' });
     const agent = { kind: 'subagent' as const, sessionId: 's1::child', name: 'scout' };
     await expect(call({ agent })).rejects.toMatchObject({ code: 'NOT_FOUND' });
     await expect(call({ generation: 'g0' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
@@ -300,6 +306,16 @@ describe('session_open 按会话追加能力', () => {
     expect(append).toContain('plugin="example.alpha">\nA\n<');
     expect(append).toContain('plugin="example.beta">\nB\n<');
     expect(append.indexOf('example.alpha')).toBeLessThan(append.indexOf('example.beta'));
+  });
+
+  it('不同插件给只差大小写的变量名：按 id 顺序只留第一个（Windows 不分大小写）', async () => {
+    const service = createService();
+    await install(service, 'example.beta', "return { env: { BOARD_ID: 'beta' } };");
+    await install(service, 'example.alpha', "return { env: { Board_Id: 'alpha' } };", ['Board_Id']);
+    await open(service, 's1', 'g1');
+    expect(service.sessionOpenFor({ sessionId: 's1', generation: 'g1' })?.env).toEqual({
+      Board_Id: 'alpha',
+    });
   });
 
   it('声明 sessionOpen 却没申请 session.open 时拒绝安装', async () => {

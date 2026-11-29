@@ -132,4 +132,23 @@ it('秘书会话不挂插件的 MCP 与 workflow，即使插件已被勾选', ()
   expect(command.sessionPluginTools).toEqual(['plugin_enso-tgclient__board']);
   expect(command.sessionEnv).toEqual({ BOARD_ID: 'b1' });
   expect(command.systemPromptAppend).toContain('SESSION OPEN APPEND');
+  expect(command.sessionMcpServers).toBeUndefined();
+});
+
+it('普通会话挂上 session_open 的 MCP，并标出哪些只属于本会话（子会话不继承）', () => {
+  fork.posted.length = 0;
+  const result = spawnSession(
+    { sessionId: 'plain', generation: '22222222-2222-4222-8222-222222222222' },
+    { sessionId: 'plain', providerId: 'p', modelId: 'm', cwd: '/workspace' },
+    new Set()
+  );
+  expect(result.ok).toBe(true);
+  const command = fork.posted.find(
+    (entry) => (entry as AgentCommand).type === 'spawn-parent'
+  ) as Extract<AgentCommand, { type: 'spawn-parent' }>;
+  expect(command.mcpServers?.map((server) => server.name)).toEqual([
+    'plugin-enso-tgclient-srv',
+    'plugin-enso-tgclient-session',
+  ]);
+  expect(command.sessionMcpServers).toEqual(['plugin-enso-tgclient-session']);
 });

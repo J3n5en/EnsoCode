@@ -566,6 +566,9 @@ describe('session_open 下发字段', () => {
       })
     ).not.toBeNull();
     expect(parseAgentCommand({ ...base, sessionPluginTools: [], sessionEnv: {} })).not.toBeNull();
+    expect(
+      parseAgentCommand({ ...base, sessionMcpServers: ['plugin-example-demo-board'] })
+    ).not.toBeNull();
   });
 
   it.each<[string, Record<string, unknown>]>([
@@ -573,6 +576,8 @@ describe('session_open 下发字段', () => {
     ['工具名空串', { sessionPluginTools: [''] }],
     ['工具名超长', { sessionPluginTools: ['x'.repeat(65)] }],
     ['工具名过多', { sessionPluginTools: Array.from({ length: 201 }, (_, i) => `t${i}`) }],
+    ['MCP 服务名非数组', { sessionMcpServers: 'plugin-x' }],
+    ['MCP 服务名空串', { sessionMcpServers: [''] }],
     ['env 非对象', { sessionEnv: ['BOARD_ID'] }],
     ['env 敏感键', { sessionEnv: { PATH: '/evil' } }],
     ['env 小写敏感键', { sessionEnv: { ld_preload: 'x' } }],
