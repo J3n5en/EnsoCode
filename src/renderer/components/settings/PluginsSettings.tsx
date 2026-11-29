@@ -72,7 +72,7 @@ import { PluginReadmeDialog } from './PluginReadmeDialog';
 import { RegistryNoticeBanner } from './RegistryNoticeBanner';
 
 /** 插件配置表单：密钥不回显，留空保持不变 */
-function ExtensionPluginConfigForm({ pluginId }: { pluginId: string }) {
+export function ExtensionPluginConfigForm({ pluginId }: { pluginId: string }) {
   const { t } = useI18n();
   const [fields, setFields] = React.useState<ExtensionPluginConfigField[]>([]);
   const [draft, setDraft] = React.useState<Record<string, string | boolean | null>>({});
@@ -675,6 +675,7 @@ function ExtensionPluginRow({
   onReinstall,
   onPanel,
   onGuide,
+  onOpenSettingsPage,
 }: {
   plugin: ExtensionPluginSummary;
   themeErrors?: readonly string[];
@@ -686,9 +687,14 @@ function ExtensionPluginRow({
   onReinstall: () => void;
   onPanel: (kind: 'config' | 'logs' | 'artifacts') => void;
   onGuide: () => void;
+  onOpenSettingsPage?: (pluginId: string) => void;
 }) {
   const { t } = useI18n();
   const summary = capabilitySummary(plugin);
+  const canOpenPage =
+    plugin.state === 'enabled' &&
+    plugin.settingsPage !== undefined &&
+    onOpenSettingsPage !== undefined;
   return (
     <div data-plugin-id={plugin.id}>
       <SettingsExpandableRow
@@ -832,13 +838,13 @@ function ExtensionPluginRow({
             >
               <FileText className="size-4" />
             </SettingsButton>
-            {plugin.configurable && (
+            {(plugin.configurable || canOpenPage) && (
               <SettingsButton
                 size="icon"
                 variant="ghost"
                 aria-label={t('Configure')}
                 title={t('Configure')}
-                onClick={() => onPanel('config')}
+                onClick={() => (canOpenPage ? onOpenSettingsPage?.(plugin.id) : onPanel('config'))}
               >
                 <Settings2 className="size-4" />
               </SettingsButton>
@@ -941,6 +947,7 @@ export function EnsoPluginsSettings({
   onFocusPluginConsumed,
   requestedMarketQuery = null,
   onRequestedMarketQueryConsumed,
+  onOpenSettingsPage,
 }: {
   requestedInstallUrl?: string | null;
   onRequestedInstallUrlConsumed?: () => void;
@@ -949,6 +956,8 @@ export function EnsoPluginsSettings({
   /** 深链带搜索词：直接打开市场并按它筛选 */
   requestedMarketQuery?: string | null;
   onRequestedMarketQueryConsumed?: () => void;
+  /** 点插件行的齿轮：有设置页时打开它，而不是弹配置对话框 */
+  onOpenSettingsPage?: (pluginId: string) => void;
 } = {}) {
   const { t } = useI18n();
   const pluginAutoUpdate = useSettingsStore((state) => state.pluginAutoUpdate !== false);
@@ -1343,6 +1352,7 @@ export function EnsoPluginsSettings({
               onReinstall={() => void restage(plugin.id)}
               onPanel={(kind) => setPanel({ kind, pluginId: plugin.id, pluginName: plugin.name })}
               onGuide={() => setGuide({ id: plugin.id, name: plugin.name, from: 'installed' })}
+              onOpenSettingsPage={onOpenSettingsPage}
             />
           ))}
         </SettingsSection>

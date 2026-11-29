@@ -165,6 +165,7 @@ Enso 安装插件时只复制目录，不会执行 `npm install`，也不会在�
 - `exports`：`{ name, timeoutMs? }`，允许其他插件调用的方法。
 - `dynamic`：`{ tools?, commands? }`，运行期最多能额外注册多少工具（0–50）和命令（0–20），缺省都是 0。
 - `contactChannels`：`{ id, title, icon?, settingsView? }`，需要 `secretary.contact`。秘书联系方式页多一张渠道卡片；`settingsView` 是插件内的 `.html` 登录页（如扫码），嵌在卡片里，需要 `ui.view`。见「秘书联系方式」。
+- `settingsPage`：`{ title?, icon?, entry }`，需要 `ui.view`。设置里多一个插件自己的页面。见「插件设置页」。
 - `themes`：`{ id, name, path, css? }`。一项一个主题。`id` 不含 `/`，并匹配 `^[a-z][a-z0-9-]{0,31}$`，和插件 id 组成 `<插件 id>/<主题 id>`。`path` 与可选的 `css` 是插件目录内的相对路径，规则与其他路径相同。`path` 必须以 `.json` 结尾，`css` 必须以 `.css` 结尾。见 [主题](theming.md)。
 
 同一类贡献里的 `id` 或 `name` 不能重复。
@@ -571,6 +572,20 @@ iframe 只有 `allow-scripts`，没有 `allow-modals`，`alert`、`confirm`、`p
 - `enso.file.update(text)`：把新内容交回编辑区，标签变成未保存，由用户保存。查看器拿不到磁盘路径，也不能直接写文件。
 
 一个文件被多个查看器匹配时，后缀更长的排前面；文件名正好等于后缀（如 `.csv`）不算匹配。插件停用后，打开中的文件回到编辑器。
+
+## 插件设置页
+
+`settingsPage` 给插件在设置里加一个页面，入口在「设置 › 工具与扩展 › Enso 插件」下面，作为它的子项；插件列表里这一行的齿轮按钮也打开这个页面。
+
+- `title`：侧栏里的名字，最长 40 个字符，缺省用插件的 `name`。
+- `icon`：插件内的图片（svg / png / jpg / webp），缺省用插件的 `icon`。
+- `entry`：插件内的 `.html` 页面。
+
+页面和侧栏页面跑在同一种沙箱 iframe 里，`window.enso` 的能力都一样，没有额外的接口。设置页不对应任何会话，`enso.session` 是 `null`。和侧栏页面一样，从这里发起的调用算用户操作。
+
+清单同时声明了 `configuration` 时，页面上方是宿主生成的配置表单，下方是插件的页面。插件停用或卸载后，入口跟着消失，打开中的页面回到插件列表。
+
+权限只要 `ui.view`。更新后新声明 `settingsPage` 而原来没有 `ui.view` 时，和其他授权扩大一样，要用户重新同意才切到新版本。
 
 ## skill 与 MCP
 

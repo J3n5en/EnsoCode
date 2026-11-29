@@ -206,6 +206,33 @@ describe('ExtensionPluginService', () => {
     expect(service.assetPath('example.theme', '../registry.json')).toBeNull();
   });
 
+  it('设置页摘要：标题与图标缺省用插件自己的 name / icon', async () => {
+    const page = (id: string, extra: Record<string, unknown>, settingsPage: unknown) =>
+      JSON.stringify({
+        schemaVersion: 1,
+        id,
+        name: 'Board',
+        version: '1.0.0',
+        permissions: ['ui.view'],
+        contributes: { settingsPage },
+        ...extra,
+      });
+    await install({
+      'enso-plugin.json': page('example.fallback', { icon: 'icon.svg' }, { entry: 'page.html' }),
+      'icon.svg': '<svg/>',
+      'page.html': '<p/>',
+    });
+    await install({
+      'enso-plugin.json': page('example.titled', {}, { title: 'Board 设置', entry: 'page.html' }),
+      'page.html': '<p/>',
+    });
+    const pages = Object.fromEntries(service.list().map((p) => [p.id, p.settingsPage]));
+    expect(pages).toEqual({
+      'example.fallback': { title: 'Board', icon: 'icon.svg', entry: 'page.html' },
+      'example.titled': { title: 'Board 设置', entry: 'page.html' },
+    });
+  });
+
   it('主题引用的文件缺失时拒绝暂存', async () => {
     const result = await service.stage({
       kind: 'dir',

@@ -327,6 +327,29 @@ describe('ExtensionPluginsSection', () => {
     expect(harness.artifacts).toHaveBeenCalledWith('local.missionops');
   });
 
+  it('有设置页的插件点齿轮打开设置页，不弹配置框；停用后不再给入口', async () => {
+    const open = vi.fn();
+    const settingsPage = { title: 'Ops', entry: 'page.html' };
+    harness.list.mockResolvedValue([{ ...plugin, configurable: false, settingsPage }]);
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await act(async () => root.render(<PluginsSettings onOpenSettingsPage={open} />));
+    await act(async () => byLabel('Configure').click());
+    expect(open).toHaveBeenCalledWith('local.missionops');
+    expect(container.querySelector('[data-dialog="open"]')).toBeNull();
+
+    harness.list.mockResolvedValue([
+      { ...plugin, state: 'disabled', configurable: false, settingsPage },
+    ]);
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await act(async () => root.render(<PluginsSettings onOpenSettingsPage={open} />));
+    const gear = [...container.querySelectorAll('button')].find(
+      (element) => element.getAttribute('aria-label') === 'Configure'
+    );
+    expect(gear).toBeUndefined();
+  });
+
   it('multiline 的字符串配置用多行框，普通字符串仍是单行', async () => {
     harness.configGet.mockResolvedValue({
       ok: true,

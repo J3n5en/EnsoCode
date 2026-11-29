@@ -468,6 +468,9 @@ export class ExtensionPluginService {
           hasRenderer: manifest.renderer !== undefined,
           ...(manifest.renderer ? { renderer: manifest.renderer } : {}),
           configurable: manifest.contributes.configuration.length > 0,
+          ...(manifest.contributes.settingsPage
+            ? { settingsPage: settingsPageView(manifest.contributes.settingsPage, manifest) }
+            : {}),
           presets: manifest.contributes.presets.map((preset) => ({
             id: pluginPresetId(record.id, preset.id),
             name: preset.name,
@@ -2773,6 +2776,15 @@ class TrackedPluginProcess extends PluginProcess {
 /** 本地路径不下发给界面，只给类型；链接本来就是用户填的，可以显示 */
 const sourceView = (source: PluginInstallSource): ExtensionPluginSummary['source'] =>
   source.kind === 'url' ? { kind: 'url', url: source.url } : { kind: source.kind };
+
+/** 设置页标题 / 图标缺省用插件自己的 name / icon */
+const settingsPageView = (
+  page: NonNullable<ExtensionPluginManifest['contributes']['settingsPage']>,
+  manifest: ExtensionPluginManifest
+): NonNullable<ExtensionPluginSummary['settingsPage']> => {
+  const icon = page.icon ?? manifest.icon;
+  return { title: page.title ?? manifest.name, ...(icon ? { icon } : {}), entry: page.entry };
+};
 
 const updateFields = (update: { version?: string; error?: string } | undefined) => ({
   ...(update?.version ? { availableVersion: update.version } : {}),

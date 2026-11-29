@@ -19,6 +19,7 @@ const harness = vi.hoisted(() => ({
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock('@/hooks/useViewport', () => ({ useIsMobile: () => harness.mobile }));
 vi.mock('@/hooks/useSettingsCatalog', () => ({ useSettingsCatalog: () => [] }));
+vi.mock('@/plugins/PluginView', () => ({ PluginFrame: () => null }));
 vi.mock('@/stores/settings', () => {
   const state = { disabledBuiltinTools: [], botModeEnabled: false, secretaryEnabled: false };
   const useSettingsStore = (select: (s: typeof state) => unknown) => select(state);
@@ -146,7 +147,10 @@ beforeEach(() => {
       cb(0);
       return 1;
     },
-    electronAPI: { sshConnections: { list: async () => [] } },
+    electronAPI: {
+      sshConnections: { list: async () => [] },
+      extensionPlugins: { list: async () => [], onChanged: () => () => {} },
+    },
   });
   harness.mobile = false;
   container = dom.document.getElementById('root') as unknown as HTMLElement;

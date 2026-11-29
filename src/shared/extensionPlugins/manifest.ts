@@ -110,6 +110,15 @@ export interface PluginContactChannelContrib {
   /** 插件内 .html 相对路径：设置卡片里嵌的登录页（如扫码） */
   settingsView?: string;
 }
+/** 设置页：设置侧栏「Enso 插件」下多一项，页面跑在侧栏页面同款沙箱里 */
+export interface PluginSettingsPageContrib {
+  /** 侧栏标签，缺省用插件 name；最长 40 */
+  title?: string;
+  /** 插件内图片相对路径（svg/png/jpg/webp），缺省用插件 icon */
+  icon?: string;
+  /** 插件内 .html 相对路径 */
+  entry: string;
+}
 /** 主题：path 是调色板 JSON，css 可选且可改任意界面（grant.styles） */
 export interface PluginThemeContrib {
   id: string;
@@ -256,6 +265,8 @@ export interface ExtensionPluginManifest {
     themes: PluginThemeContrib[];
     /** 秘书联系方式渠道；没声明时缺省 */
     contactChannels?: PluginContactChannelContrib[];
+    /** 插件设置页；没声明时缺省 */
+    settingsPage?: PluginSettingsPageContrib;
     /** 运行期可额外注册的工具 / 命令上限 */
     dynamic: { tools: number; commands: number };
   };
@@ -608,6 +619,26 @@ export function parseExtensionPluginManifest(
       });
   }
   uniqueIds(contactChannels, '联系方式渠道');
+
+  let settingsPage: PluginSettingsPageContrib | undefined;
+  const sp = contrib.settingsPage;
+  if (sp !== undefined) {
+    if (
+      !isRecord(sp) ||
+      (sp.title !== undefined && !isNonEmptyString(sp.title, 40)) ||
+      (sp.icon !== undefined &&
+        (!isPluginRelativePath(sp.icon) || !/\.(svg|png|jpe?g|webp)$/i.test(sp.icon))) ||
+      !isPluginRelativePath(sp.entry) ||
+      !sp.entry.endsWith('.html')
+    )
+      errors.push('设置页不合法');
+    else
+      settingsPage = {
+        ...(typeof sp.title === 'string' ? { title: sp.title.trim() } : {}),
+        ...(typeof sp.icon === 'string' ? { icon: sp.icon } : {}),
+        entry: sp.entry,
+      };
+  }
 
   const fileViewers: PluginFileViewerContrib[] = [];
   for (const v of list('fileViewers')) {
@@ -1032,6 +1063,7 @@ export function parseExtensionPluginManifest(
     'ui.view',
     'contactChannels.settingsView'
   );
+  need(settingsPage !== undefined, 'ui.view', 'settingsPage');
   if (permissions.includes('secretary.contact') && !main)
     errors.push('secretary.contact 需要 main 来收发消息');
   need(mcpServers.length > 0, 'mcp.server', 'mcpServers');
@@ -1097,6 +1129,7 @@ export function parseExtensionPluginManifest(
         exports: exportsList,
         themes,
         ...(contactChannels.length > 0 ? { contactChannels } : {}),
+        ...(settingsPage ? { settingsPage } : {}),
         dynamic,
       },
     },

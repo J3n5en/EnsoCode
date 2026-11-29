@@ -37,6 +37,8 @@ import { useSettingsCatalog } from '@/hooks/useSettingsCatalog';
 import { useIsMobile } from '@/hooks/useViewport';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
+import { PluginIcon } from '@/plugins/PluginIcon';
+import { usePluginSettingsPages } from '@/plugins/settingsPages';
 import { useSettingsStore } from '@/stores/settings';
 import { AgentTypesSettings } from './AgentTypesSettings';
 import { AppearanceSettings } from './AppearanceSettings';
@@ -57,6 +59,7 @@ import { McpSettings } from './McpSettings';
 import { MemoryKnowledge } from './MemoryKnowledge';
 import { MemoryLibrary } from './MemoryLibrary';
 import { MemorySettings } from './MemorySettings';
+import { PluginSettingsPage } from './PluginSettingsPage';
 import { EnsoPluginsSettings } from './PluginsSettings';
 import { PresetsSettings } from './PresetsSettings';
 import { PrivacySettings } from './PrivacySettings';
@@ -171,6 +174,8 @@ export function SettingsContent({
   const [flashRowId, setFlashRowId] = React.useState<string | null>(null);
   const [pluginInstallUrl, setPluginInstallUrl] = React.useState<string | null>(null);
   const [focusPluginId, setFocusPluginId] = React.useState<string | null>(null);
+  /** 「Enso 插件」下打开的插件设置页；不进分类与深链，只在本视图里记 */
+  const [pluginPageId, setPluginPageId] = React.useState<string | null>(null);
   const [marketQuery, setMarketQuery] = React.useState<string | null>(null);
   // 提炼写入记忆后让记忆库重新拉数据（两个组件各自持有列表）
   const [memoryRevision, setMemoryRevision] = React.useState(0);
@@ -210,8 +215,24 @@ export function SettingsContent({
   );
   const openCategory = (category: SettingsCategory) => {
     setActiveCategory(category);
+    setPluginPageId(null);
     setMobileList(false);
   };
+  const openPluginPage = (pluginId: string) => {
+    setActiveCategory('plugins');
+    setPluginPageId(pluginId);
+    setMobileList(false);
+  };
+  const pluginPages = usePluginSettingsPages();
+  const activePluginPage =
+    activeCategory === 'plugins'
+      ? pluginPages.find((page) => page.pluginId === pluginPageId)
+      : undefined;
+  // 插件停用 / 卸载后页面没了：忘掉它，重新启用时不跳回去
+  React.useEffect(() => {
+    if (pluginPageId !== null && !pluginPages.some((page) => page.pluginId === pluginPageId))
+      setPluginPageId(null);
+  }, [pluginPageId, pluginPages]);
   const disabledBuiltinTools = useSettingsStore((state) => state.disabledBuiltinTools);
   const botModeEnabled = useSettingsStore((state) => state.botModeEnabled);
   const secretaryEnabled = useSettingsStore((state) => state.secretaryEnabled);
@@ -226,6 +247,7 @@ export function SettingsContent({
   React.useEffect(() => {
     if (!link) return;
     setActiveCategory(link.category);
+    setPluginPageId(null);
     setFlashRowId(link.rowId);
     if (link.pluginInstallUrl) setPluginInstallUrl(link.pluginInstallUrl);
     setFocusPluginId(link.pluginId ?? null);
@@ -430,7 +452,7 @@ export function SettingsContent({
                             'flex w-full items-center gap-2 rounded-md px-3 text-sm transition-colors',
                             isMobile ? 'py-3' : 'py-1.5',
                             category.sub && 'pl-8',
-                            activeCategory === category.id && !isMobile
+                            activeCategory === category.id && !activePluginPage && !isMobile
                               ? 'bg-background text-foreground shadow-xs'
                               : 'text-muted-foreground hover:bg-background/60 hover:text-foreground'
                           )}
@@ -439,6 +461,34 @@ export function SettingsContent({
                           {t(category.label)}
                           {isMobile && <ChevronRight className="ml-auto h-4 w-4 opacity-60" />}
                         </button>
+                        {category.id === 'plugins' &&
+                          !settingsQuery.trim() &&
+                          pluginPages.map((page) => (
+                            <button
+                              type="button"
+                              key={page.pluginId}
+                              data-enso="settings-plugin-page"
+                              data-plugin-id={page.pluginId}
+                              onClick={() => openPluginPage(page.pluginId)}
+                              className={cn(
+                                'mt-0.5 flex w-full items-center gap-2 rounded-md px-3 pl-8 text-sm transition-colors',
+                                isMobile ? 'py-3' : 'py-1.5',
+                                activePluginPage?.pluginId === page.pluginId && !isMobile
+                                  ? 'bg-background text-foreground shadow-xs'
+                                  : 'text-muted-foreground hover:bg-background/60 hover:text-foreground'
+                              )}
+                            >
+                              <PluginIcon
+                                pluginId={page.pluginId}
+                                icon={page.icon}
+                                className="h-4 w-4 shrink-0"
+                              />
+                              <span className="truncate">{page.title}</span>
+                              {isMobile && (
+                                <ChevronRight className="ml-auto h-4 w-4 shrink-0 opacity-60" />
+                              )}
+                            </button>
+                          ))}
                         {category.hits.map((hit) => (
                           <button
                             type="button"
@@ -521,7 +571,7 @@ export function SettingsContent({
                 className="sticky top-0 z-10 -mx-4 mb-3 flex min-h-11 w-[calc(100%+2rem)] items-center gap-1 border-b border-border/70 bg-background/95 px-2 py-2.5 text-sm font-medium backdrop-blur-md"
               >
                 <ChevronLeft className="h-5 w-5 text-muted-foreground" />
-                {activeLabel ? t(activeLabel) : null}
+                {activePluginPage?.title ?? (activeLabel ? t(activeLabel) : null)}
               </button>
             )}
             {activeCategory === 'general' && <GeneralSettings />}
@@ -534,16 +584,20 @@ export function SettingsContent({
             {activeCategory === 'runtime' && <RuntimeSettings />}
             {activeCategory === 'providers' && <ProvidersSettings revealRowId={flashRowId} />}
             {activeCategory === 'skills' && <SkillsSettings />}
-            {activeCategory === 'plugins' && (
-              <EnsoPluginsSettings
-                requestedInstallUrl={pluginInstallUrl}
-                onRequestedInstallUrlConsumed={() => setPluginInstallUrl(null)}
-                focusPluginId={focusPluginId}
-                onFocusPluginConsumed={() => setFocusPluginId(null)}
-                requestedMarketQuery={marketQuery}
-                onRequestedMarketQueryConsumed={() => setMarketQuery(null)}
-              />
-            )}
+            {activeCategory === 'plugins' &&
+              (activePluginPage ? (
+                <PluginSettingsPage page={activePluginPage} />
+              ) : (
+                <EnsoPluginsSettings
+                  requestedInstallUrl={pluginInstallUrl}
+                  onRequestedInstallUrlConsumed={() => setPluginInstallUrl(null)}
+                  focusPluginId={focusPluginId}
+                  onFocusPluginConsumed={() => setFocusPluginId(null)}
+                  requestedMarketQuery={marketQuery}
+                  onRequestedMarketQueryConsumed={() => setMarketQuery(null)}
+                  onOpenSettingsPage={openPluginPage}
+                />
+              ))}
             {activeCategory === 'mcp' && <McpSettings />}
             {activeCategory === 'instructions' && <InstructionsSettings />}
             {activeCategory === 'presets' && <PresetsSettings />}
