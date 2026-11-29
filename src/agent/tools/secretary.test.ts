@@ -221,6 +221,20 @@ describe('secretary tools', () => {
       name: 'n',
       prompt: 'p',
     });
+    // 允许显式清空的可选字段必须保留 null，不能在归一化阶段被删掉
+    expect(
+      normalizeSecretaryParams('todo_item_update', {
+        todoId: 't1',
+        dueAt: null,
+        projectId: null,
+      })
+    ).toEqual({ todoId: 't1', dueAt: null, projectId: null });
+    expect(
+      normalizeSecretaryParams('secretary_profile_propose', {
+        addressAs: null,
+        dailyBriefAt: null,
+      })
+    ).toEqual({ addressAs: null, dailyBriefAt: null });
     // 非对象原样返回，交给 schema 拒绝
     expect(normalizeSecretaryParams('project_list', 'nope')).toBe('nope');
   });

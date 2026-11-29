@@ -96,7 +96,11 @@ import { REMINDER_MAX_DELAY_MS, REMINDERS_FILE, toReminderSummary } from '@share
 import type { RequestBodyUsage } from '@shared/requestBodyUsage';
 import { SECRETARY_BRIEF_CUSTOM_TYPE } from '@shared/secretary/generation';
 import { turnCalledSilenceTurn, turnRequestedSilence } from '@shared/secretary/silence';
-import { isSecretaryToolAllowed, type SecretaryInvokeOp } from '@shared/secretary/tools';
+import {
+  isSecretaryToolAllowed,
+  type SecretaryInvokeOp,
+  type SecretaryOp,
+} from '@shared/secretary/tools';
 import { computeStats, toUsageTotals } from '@shared/sessionStats';
 import type { SmartCompactMode } from '@shared/smartCompactMode';
 import { buildSshShellCommand, shellQuote } from '@shared/ssh';
@@ -247,7 +251,6 @@ import {
 import { omitNamedTools } from './disallowedTools';
 import { createNormalizedEditTool } from './editTool';
 import { type CompactCancel, formatCompactCancel, takeCompactCancel } from './ensoCompact/cancel';
-import { textOf } from './ensoCompact/serialize';
 import type { EnsoCompactOptions } from './ensoCompact/types';
 import {
   createExploreFoldState,
@@ -634,11 +637,6 @@ interface ManagedSession {
   /** 已入 pi steer 队列、尚未上屏的投递回执，与 pi 队列同序 */
   /** detach：Bot 插话结算时交回 Main；withdraw：用户在模型取用前撤回 */
   steerDeliveries?: { id: string | null; detach?: () => boolean; withdraw?: () => boolean }[];
-  /**
-   * Main 标记为 owner 亲手输入的投递：deliveryId → 原文。上屏时 id 对得上、正文也含原文，
-   * 才算 owner 触发的这一轮；回执错位时宁可当成不是 owner。
-   */
-  ownerDeliveries?: Map<string, string>;
   pendingBranch?: string;
   pendingBranchRequestId?: string;
   pendingVerifications?: number;
@@ -2216,7 +2214,9 @@ export class SessionSupervisor {
           command.askRelay,
           command.dcgExemptRules,
           command.dcgExtraPacks,
-          command.secretaryTrustedPluginIds
+          command.secretaryTrustedPluginIds,
+          command.secretaryOps,
+          command.secretaryTrustedToolNames
         );
         if (command.forkFrom) this.injectForkTranscript(command.identity, command.forkFrom);
         return;
@@ -2325,7 +2325,6 @@ export class SessionSupervisor {
           this.emitDeliveryRejected(managed, command.deliveryId, 'busy');
           return;
         }
-        if (command.ownerInput) this.noteOwnerInput(managed, command.deliveryId, command.text);
         managed.plan?.supersede();
         // 非提醒来源的输入：提醒连续链从头算
         this.reminders.resetChain(managed.identity.sessionId);
@@ -2364,8 +2363,6 @@ export class SessionSupervisor {
       }
       case 'steer': {
         const managed = this.must(command.identity);
-        if (command.ownerInput && command.deliveryId)
-          this.noteOwnerInput(managed, command.deliveryId, command.text);
         if (command.activeOnly && command.deliveryId) {
           await this.steerActive(managed, command.text, command.images, command.deliveryId);
           return;
@@ -2949,7 +2946,9 @@ export class SessionSupervisor {
     askRelay?: { name: string },
     dcgExemptRules: readonly string[] = [],
     dcgExtraPacks: readonly string[] = [],
-    secretaryTrustedPluginIds: readonly string[] = []
+    secretaryTrustedPluginIds: readonly string[] = [],
+    secretaryOps?: readonly string[],
+    secretaryTrustedToolNames: readonly string[] = []
   ): Promise<void> {
     const sessionId = identity.sessionId;
     const sessionEditMode = resolveEditMode(requestedEditMode, hashlineEditEnabled);
@@ -3805,23 +3804,34 @@ export class SessionSupervisor {
             }
           )
         : undefined;
+    const ownerGate = new OwnerGate();
     // 秘书资料里信任的插件：只认 Main 本次下发的描述符，按工具名定
     const trustedPluginIds = new Set(secretaryMode ? secretaryTrustedPluginIds : []);
-    const ownerGate = new OwnerGate({ trustedPlugins: trustedPluginIds });
+    const trustedCustomTools = new Set(secretaryMode ? secretaryTrustedToolNames : []);
     const trustedPluginTools = new Set(
       pluginToolDescriptors
         .filter((descriptor) => trustedPluginIds.has(descriptor.pluginId))
         .map((descriptor) => descriptor.name)
     );
-    const ownerTurn = { ownerTurn: () => ownerGate.isOwnerInputTurn() };
     const sessionTools = [
       ...buildCoreTools(),
-      ...(secretary ? createSecretaryTools(secretary) : []),
+      ...(secretary
+        ? createSecretaryTools(
+            secretary,
+            secretaryOps ? (secretaryOps as readonly SecretaryOp[]) : undefined
+          )
+        : []),
       ...(secretary ? [createSilenceTurnTool()] : []),
-      // 秘书自造工具：名字与参数结构由 Main 下发，非只读的每次都要人确认
+      // 秘书自造工具：名字与参数结构由 Main 下发，非只读的每次都要人确认；
+      // 除非 owner 在设置页显式信任了该工具（full 档下改走常规审批，切出 full 档立即回到逐次确认）
       ...(secretary
         ? createSecretaryCustomTools(secretary, secretaryToolDescriptors).map((tool) =>
-            withMandatoryApproval(gate, 'mcp', tool)
+            withMandatoryApproval(
+              gate,
+              'mcp',
+              tool,
+              secretaryMode && trustedCustomTools.has(tool.name)
+            )
           )
         : []),
       // 秘书没有 read：SKILL.md 只能按本次加载的 skill 表读
@@ -3873,14 +3883,9 @@ export class SessionSupervisor {
             untrusted: secretaryMode,
           }).map((tool) =>
             // 秘书会话里的插件工具可能以用户身份往外发消息：非只读的每次都要人确认，
-            // 除非 owner 信任了这个插件（仍要 full 档、owner 亲手触发，底线照常）
+            // 除非 owner 信任了这个插件且会话是 full 档（底线照常）
             secretaryMode
-              ? withMandatoryApproval(
-                  gate,
-                  'mcp',
-                  tool,
-                  trustedPluginTools.has(tool.name) ? ownerTurn : undefined
-                )
+              ? withMandatoryApproval(gate, 'mcp', tool, trustedPluginTools.has(tool.name))
               : withApproval(gate, 'mcp', tool)
           )
         : []),
@@ -5289,11 +5294,8 @@ export class SessionSupervisor {
         return;
       }
       case 'message_start': {
+        managed.ownerGate?.observeMessage(event.message);
         const deliveryId = event.message.role === 'user' ? this.takeDelivery(managed) : null;
-        managed.ownerGate?.observeMessage(
-          event.message,
-          deliveryId !== null && this.takeOwnerInput(managed, deliveryId, event.message)
-        );
         const index = managed.messages.length;
         const message = projectMessage(event.message);
         if (message?.role === 'assistant') {
@@ -6274,7 +6276,6 @@ export class SessionSupervisor {
     reason?: 'turn-stuck' | 'busy'
   ): void {
     if (!deliveryId) return;
-    managed.ownerDeliveries?.delete(deliveryId);
     this.options.emit({
       type: 'delivery-rejected',
       identity: managed.identity,
@@ -6376,27 +6377,6 @@ export class SessionSupervisor {
     const slot = managed.promptDelivery ?? managed.steerDeliveries?.shift();
     managed.promptDelivery = undefined;
     return slot?.id ?? null;
-  }
-
-  /** Main 标了 owner 亲手输入的投递：记下原文，上屏时核对 */
-  private noteOwnerInput(managed: ManagedSession, deliveryId: string, text: string): void {
-    managed.ownerDeliveries ??= new Map();
-    const pending = managed.ownerDeliveries;
-    pending.set(deliveryId, text);
-    // 被 input hook 吃掉、从没上屏的投递不会被取走：只留最近的若干条
-    while (pending.size > OWNER_DELIVERY_LIMIT) {
-      const oldest = pending.keys().next().value;
-      if (oldest === undefined) break;
-      pending.delete(oldest);
-    }
-  }
-
-  /** 这条上屏的 user 消息是不是 owner 亲手输入：投递号对得上，且正文确实含原文 */
-  private takeOwnerInput(managed: ManagedSession, deliveryId: string, message: unknown): boolean {
-    const text = managed.ownerDeliveries?.get(deliveryId);
-    if (text === undefined) return false;
-    managed.ownerDeliveries?.delete(deliveryId);
-    return userMessageText(message).includes(text);
   }
 
   /** 子代理预算 Run 每完成一次模型请求记一笔：到软预算提示一次，到 1.5 倍中止并强制交出。 */
@@ -7616,14 +7596,6 @@ export class SessionSupervisor {
 
 /** 投影 idle 但 pi 仍 streaming 时，等它真正空闲的上限；超时视为僵尸轮 */
 const ZOMBIE_TURN_WAIT_MS = 5_000;
-/** 等着上屏核对的 owner 输入最多留几条 */
-const OWNER_DELIVERY_LIMIT = 32;
-
-function userMessageText(message: unknown): string {
-  return message && typeof message === 'object'
-    ? textOf((message as { content?: unknown }).content)
-    : '';
-}
 /** 子代理 Run 等自己后台任务的时限，从第一次持有起算 */
 export const AGENT_RUN_HOLD_LIMIT_MS = 10 * 60_000;
 /** 流式增量下发间隔：约 20 帧/秒，肉眼连贯，长回复的 IPC 与 markdown 重算降一个量级 */

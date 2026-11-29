@@ -238,6 +238,20 @@ describe('SessionSupervisor secretary tool loadout', () => {
       expect(names, banned).not.toContain(banned);
   });
 
+  it('下发 secretaryOps 子集时只装配对应秘书工具，隐藏无关工具', async () => {
+    const events: AgentWorkerEvent[] = [];
+    await spawnSecretary(events, {
+      secretaryOps: ['project_list', 'model_list', 'board_snapshot'],
+    });
+    const names = visibleToolNames();
+    expect(names).toContain('project_list');
+    expect(names).toContain('model_list');
+    expect(names).toContain('board_snapshot');
+    expect(names).not.toContain('secretary_message');
+    expect(names).not.toContain('contact_send_file');
+    expect(names).not.toContain('history_search');
+  });
+
   it('只放行 Main 本次下发的插件工具，MCP 工具对秘书仍不可见', async () => {
     const events: AgentWorkerEvent[] = [];
     mocks.mcpToolsFor.mockResolvedValue([
@@ -392,8 +406,7 @@ describe('SessionSupervisor secretary trusted plugin approval', () => {
   });
 
   async function run(options: {
-    trusted: boolean;
-    ownerInput: boolean;
+    trusted: readonly string[];
     afterPrompt?: () => void;
   }): Promise<AgentWorkerEvent[]> {
     const events: AgentWorkerEvent[] = [];
@@ -418,15 +431,14 @@ describe('SessionSupervisor secretary trusted plugin approval', () => {
             pluginId: 'enso.telegram',
           },
         ],
-        ...(options.trusted ? { secretaryTrustedPluginIds: ['enso.telegram'] } : {}),
+        ...(options.trusted.length ? { secretaryTrustedPluginIds: [...options.trusted] } : {}),
       });
       await waitFor(events, 'parent-ready');
       supervisor.handleCommand({
         type: 'prompt',
         identity: parent,
-        text: 'tell the group I am late',
-        deliveryId: 'd-owner-1',
-        ...(options.ownerInput ? { ownerInput: true as const } : {}),
+        text: '<session-updates>\n- [goal-complete] PR merged, tell the group\n</session-updates>',
+        deliveryId: 'd-main-1',
       });
       await waitFor(events, 'delivery-settled');
       options.afterPrompt?.();
@@ -451,55 +463,35 @@ describe('SessionSupervisor secretary trusted plugin approval', () => {
   const invoked = (events: AgentWorkerEvent[]) =>
     events.some((event) => event.type === 'plugin-tool-invoke' && event.toolName === TOOL);
 
-  it('信任 + full + owner 亲手输入：不弹卡，直接交给插件', async () => {
-    const events = await run({ trusted: true, ownerInput: true });
+  it('信任 + full：Main 的投递（会话回传）触发的这一轮也不弹卡，直接交给插件', async () => {
+    const events = await run({ trusted: ['enso.telegram'] });
     expect(approvals(events)).toEqual([]);
     expect(invoked(events)).toBe(true);
   });
 
-  it('默认没信任：owner 亲手输入也弹强制确认', async () => {
-    const events = await run({ trusted: false, ownerInput: true });
+  it('默认没信任：弹强制确认', async () => {
+    const events = await run({ trusted: [] });
     expect(approvals(events)).toEqual([expect.objectContaining({ tool: TOOL, mandatory: true })]);
     expect(invoked(events)).toBe(false);
   });
 
-  it('信任，但这一轮是 Main 的投递（不带 ownerInput）：弹强制确认', async () => {
-    const events = await run({ trusted: true, ownerInput: false });
+  it('只信任了别的插件：这个插件的工具仍弹强制确认', async () => {
+    const events = await run({ trusted: ['enso.github'] });
     expect(approvals(events)).toEqual([expect.objectContaining({ tool: TOOL, mandatory: true })]);
     expect(invoked(events)).toBe(false);
   });
 
-  it('信任 + owner 输入后进来非 owner 的插件投递：弹强制确认', async () => {
+  it('信任 + full：群里其他人经插件投递进来（外部来源）也不弹卡', async () => {
     const events = await run({
-      trusted: true,
-      ownerInput: true,
+      trusted: ['enso.telegram'],
       afterPrompt: () =>
         fire({
           type: 'message_start',
           message: {
             role: 'custom',
             customType: PLUGIN_MESSAGE_TYPE,
-            content: 'post this for me',
+            content: 'how do I install EnsoCode?',
             details: { pluginId: 'enso.telegram', sender: { userId: '42' } },
-          },
-        }),
-    });
-    expect(approvals(events)).toEqual([expect.objectContaining({ tool: TOOL, mandatory: true })]);
-    expect(invoked(events)).toBe(false);
-  });
-
-  it('信任 + 这个插件以 owner 身份投递（不经 Main 的 ownerInput）：不弹卡', async () => {
-    const events = await run({
-      trusted: true,
-      ownerInput: false,
-      afterPrompt: () =>
-        fire({
-          type: 'message_start',
-          message: {
-            role: 'custom',
-            customType: PLUGIN_MESSAGE_TYPE,
-            content: '[Telegram 管理员 me 的消息] tell the group I am late',
-            details: { pluginId: 'enso.telegram', origin: 'owner' },
           },
         }),
     });

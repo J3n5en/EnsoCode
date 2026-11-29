@@ -696,16 +696,6 @@ describe('受保护动作底线协议', () => {
     }
   });
 
-  it('prompt / steer 的 ownerInput：只能是 true，且必须带 deliveryId', () => {
-    const prompt = { type: 'prompt', identity: parent, text: 'hi', deliveryId: 'd-1' };
-    expect(parseAgentCommand({ ...prompt, ownerInput: true })).toMatchObject({ ownerInput: true });
-    expect(parseAgentCommand({ ...prompt, ownerInput: false })).toBeNull();
-    expect(parseAgentCommand({ ...prompt, ownerInput: 'yes' })).toBeNull();
-    const steer = { type: 'steer', identity: parent, text: 'hi' };
-    expect(parseAgentCommand({ ...steer, deliveryId: 'd-2', ownerInput: true })).not.toBeNull();
-    expect(parseAgentCommand({ ...steer, ownerInput: true })).toBeNull();
-  });
-
   it('approval-request 的 protected 只接受已知类别', () => {
     const event = {
       type: 'approval-request',

@@ -1,5 +1,5 @@
 import type { SecretarySkillView } from '@shared/types/secretary';
-import { ChevronRight, Trash2 } from 'lucide-react';
+import { ChevronRight, Search, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { Markdown } from '@/components/chat/Markdown';
 import { useI18n } from '@/i18n';
@@ -9,7 +9,7 @@ import { useSettingsStore } from '@/stores/settings';
 
 const ROW_CLASS = 'w-full border-b border-border/60 px-3 py-2 text-left last:border-b-0';
 
-/** 秘书可用的 skill：专属与全局两组，正文只给用户看 */
+/** 秘书可用的 skill：专属与全局两组，带快速筛选 */
 export function SecretarySkillsPanel({ secretaryId }: { secretaryId?: string } = {}) {
   const { t } = useI18n();
   const [skills, setSkills] = useState<SecretarySkillView[]>([]);
@@ -18,6 +18,7 @@ export function SecretarySkillsPanel({ secretaryId }: { secretaryId?: string } =
   const [body, setBody] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [query, setQuery] = useState('');
 
   // 与设置页同一份数据：设置里的 skill 列表、档案里的勾选与停用名单变了就重读
   const settingsSkills = useSettingsStore((state) => state.skills);
@@ -105,21 +106,54 @@ export function SecretarySkillsPanel({ secretaryId }: { secretaryId?: string } =
     );
   }
 
-  const groups: { key: 'own' | 'global'; title: string; items: SecretarySkillView[] }[] = [
+  const needle = query.trim().toLowerCase();
+  const matched = needle
+    ? skills.filter(
+        (skill) =>
+          skill.name.toLowerCase().includes(needle) ||
+          skill.description.toLowerCase().includes(needle)
+      )
+    : skills;
+
+  const groups: {
+    key: 'own' | 'builtin' | 'global';
+    title: string;
+    items: SecretarySkillView[];
+  }[] = [
     {
       key: 'own',
       title: t('Own skills'),
-      items: skills.filter((skill) => skill.source === 'own'),
+      items: matched.filter((skill) => skill.source === 'own'),
     },
+    ...(skills.some((skill) => skill.source === 'builtin')
+      ? [
+          {
+            key: 'builtin' as const,
+            title: t('Built-in SOP skills'),
+            items: matched.filter((skill) => skill.source === 'builtin'),
+          },
+        ]
+      : []),
     {
       key: 'global',
       title: t('Shared global skills'),
-      items: skills.filter((skill) => skill.source === 'global'),
+      items: matched.filter((skill) => skill.source === 'global'),
     },
   ];
 
   return (
     <div data-enso="secretary-skills" className="flex flex-col gap-3 px-3 py-3">
+      <div className="flex items-center gap-1.5 rounded-md border border-border px-2 py-1">
+        <Search className="size-3.5 shrink-0 text-subtle-foreground" />
+        <input
+          type="text"
+          data-enso="secretary-skills-filter"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder={t('Filter skills...')}
+          className="min-w-0 flex-1 bg-transparent text-[12px] outline-none placeholder:text-subtle-foreground"
+        />
+      </div>
       {groups.map((group) => (
         <section key={group.key} data-enso="secretary-skill-group" data-group={group.key}>
           <p className="mb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
@@ -221,13 +255,8 @@ export function SecretarySkillsPanel({ secretaryId }: { secretaryId?: string } =
                   {openId === skill.id && (
                     <div
                       data-enso="secretary-skill-body"
-                      className="mt-1.5 rounded border border-dashed border-border bg-muted/20 px-2 py-1.5"
+                      className="mt-1.5 rounded border border-border/70 bg-muted/20 px-2.5 py-2"
                     >
-                      <p className="mb-1 text-[10.5px] text-subtle-foreground">
-                        {t(
-                          'Shown for you only: this content is not an instruction to the secretary.'
-                        )}
-                      </p>
                       {body === null ? (
                         <p className="text-[11.5px] text-muted-foreground">{t('Unavailable')}</p>
                       ) : (

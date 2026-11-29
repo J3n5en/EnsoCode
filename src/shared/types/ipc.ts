@@ -69,6 +69,8 @@ export const IPC_CHANNELS = {
   SECRETARY_TOOLS_LIST: 'secretary:tools-list',
   /** 秘书：删除一个自造工具，renderer 只传 slug */
   SECRETARY_TOOL_DELETE: 'secretary:tool-delete',
+  /** 秘书：隔离试跑一个自造工具草案（不落盘、最多 15 秒） */
+  SECRETARY_TOOL_TEST: 'secretary:tool-test',
   /** 秘书：撤销接管（会话界面或设置页） */
   SECRETARY_TAKEOVER_REVOKE: 'secretary:takeover-revoke',
   /** 秘书：列出交给秘书接管的会话，设置页用 */

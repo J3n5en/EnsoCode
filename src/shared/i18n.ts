@@ -275,6 +275,9 @@ export const zhTranslations: Record<string, string> = {
   'Application update settings': '应用更新设置',
   'Current version': '当前版本',
   'Check for updates': '检查更新',
+  'Restart EnsoCode on the host computer to update?': '重启宿主电脑上的 EnsoCode 来更新？',
+  'EnsoCode on the host computer will restart. Running sessions may be interrupted, and the connection will drop briefly.':
+    '宿主电脑上的 EnsoCode 会重启，正在运行的会话可能被打断，连接会短暂断开。',
   'Checking for updates…': '正在检查更新…',
   'Checking…': '检查中…',
   'New version {{version}} found': '发现新版本 {{version}}',
@@ -837,6 +840,8 @@ export const zhTranslations: Record<string, string> = {
   'Scheduled: {{summary}}': '定时：{{summary}}',
   'Session updates': '会话更新',
   'Session updates: {{summary}}': '会话更新：{{summary}}',
+  'Context refresh: saving notes before starting a fresh context': '上下文换代：先把要记的写进记忆',
+  'Context snapshot carried over from the previous generation': '上一代上下文的交接简报',
   '{{count}} thinking steps': '{{count}} 段思考',
   Activity: '过程',
   'After you send a new message, fold earlier turns down to the question, timestamp and duration; the latest turn stays expanded':
@@ -4288,6 +4293,8 @@ export const zhTranslations: Record<string, string> = {
   'From a to-do': '来自待办',
   'One-off': '一次性',
   Workbench: '工作台',
+  'Back to workbench': '返回工作台',
+  '{{count}} completed today': '今日已交付 {{count}} 项',
   // 秘书看板（日报）：按天回看
   'Daily board': '看板',
   'Previous day': '前一天',
@@ -4343,13 +4350,31 @@ export const zhTranslations: Record<string, string> = {
   'Dispatch worktree': '派出会话 worktree',
   'Running dispatches at most': '进行中派出会话上限',
   'Watch running sessions automatically': '自动巡检进行中的会话',
+  'Checks active sessions periodically and only notifies you if one stalls or leaves background tasks running.':
+    '定期巡检进行中的会话，只在停住或遗留后台任务时提醒你。',
   'While anything is running the secretary checks it and only reports an anomaly: a goal session idle for 3 minutes with an unfinished goal and no live background task, idle for 20 minutes with a background task that never woke it, or running for 30 minutes without any event. Every hour it also reports background tasks left running in finished sessions; nothing is killed. Nothing is sent when all is well.':
     '只要有会话在跑，秘书就定期检查，只在发现异常时推一条：goal 会话空闲 3 分钟、目标没完成且没有在跑的后台任务；空闲 20 分钟、后台任务一直没叫醒它；或运行 30 分钟没有任何事件。每小时还会汇报已完成会话里遗留的后台任务，不杀进程。一切正常时什么都不推。',
   'Patrol on': '巡检开',
   'Patrol off': '巡检关',
   'Clean up without asking': '清理不用确认',
-  "Off by default. When on, this secretary's cleanup deletes immediately, with no confirmation card: merged local branches and their worktrees. Sessions are only archived, never deleted. Unmerged branches, branches in use, feat/secretary-agent, main, the current branch and worktrees with uncommitted changes are still refused or skipped.":
-    '默认关。打开后，这个秘书的清理直接删除，不再弹确认卡：已合并的本地分支，以及对应的 worktree。会话只是归档，不会删除。没合并的分支、正在使用的分支、feat/secretary-agent、main、当前分支，以及有未提交改动的 worktree，照旧拒绝或跳过。',
+  'Deletes merged local branches and their worktrees without a confirmation card; active, unmerged, or dirty worktrees are always skipped.':
+    '跳过确认卡直接清理已合并的本地分支与 worktree；未合并、使用中或有未提交改动的一律跳过。',
+  'Off by default. In Full access, calls this plugin’s tools without asking first on any turn; protected actions still ask.':
+    '默认关闭。完全放行时，任意轮次都直接调用该插件工具，不再逐次确认；受保护动作照常拦。',
+  'Check a plugin to give the secretary its agent tools and skills. Non-read-only tools ask for approval unless trusted below.':
+    '勾选后秘书可使用该插件的工具和技能；非只读工具默认逐次询问，除非在下方开启信任。',
+  'Skills the secretary may use. New proposals always wait for your confirmation.':
+    '秘书可使用的技能；新增或修改提案都需你确认后才写入。',
+  'Custom Python/Node tools created by the secretary. Non-read-only tools ask for approval on every call.':
+    '秘书自建的 Python / Node 工具；非只读工具每次调用都会询问确认。',
+  'On by default. Confirm dispatch, skill, tool, takeover and cleanup cards on your phone.':
+    '默认开启。可在手机上直接确认派发、技能、工具、接管与清理卡片。',
+  'Off by default. Approve routine edits and commands from private chat; high-risk actions still require the desktop.':
+    '默认关闭。可在私聊中审批常规改动与命令，高风险操作仍需在电脑端确认。',
+  'Off by default. Show typing indicator and step progress before the final reply.':
+    '默认关闭。在最终回复前展示输入状态与步骤进度。',
+  "Off by default. When on, this secretary's cleanup deletes immediately, with no confirmation card: merged local branches and their worktrees. Sessions are only archived, never deleted. Unmerged branches, branches in use, base branches (default branch, main, master), the current branch and worktrees with uncommitted changes are still refused or skipped.":
+    '默认关。打开后，这个秘书的清理直接删除，不再弹确认卡：已合并的本地分支，以及对应的 worktree。会话只是归档，不会删除。没合并的分支、正在使用的分支、基线分支（默认分支、main、master）、当前分支，以及有未提交改动的 worktree，照旧拒绝或跳过。',
   'Cleanup without confirmation': '清理不用确认',
   'Cleanup asks first': '清理先确认',
   'One page: name, avatar, visible projects and patrol. Every field has a default.':
@@ -4369,13 +4394,14 @@ export const zhTranslations: Record<string, string> = {
   '{{n}} tools': '{{n}} 个工具',
   'Sends messages': '会投递消息',
   'Trust this plugin in Full access': '完全放行时信任这个插件',
-  'When on, the secretary calls this plugin’s tools (including sending messages as you) without asking first, every time. It applies only in Full access and only to turns started by you: typed in the app, sent from your paired phone or bound Telegram contact, or delivered by this or another trusted plugin as coming from you (such as Telegram Bot admins). Session reports, colleague messages, triggers and other plugins’ deliveries still ask. Protected action confirmation still applies. Off by default.':
-    '打开后，秘书调用这个插件的工具（包括以你的身份发消息）以后都不再逐次问你。只在「完全放行」档、且这一轮由你发起时生效：在应用里输入、从配对手机或绑定的 Telegram 联系方式发来，或由这个或另一个被信任的插件以你的身份投递（例如 Telegram Bot 的管理员）。会话回传、同事消息、触发器和其他插件投递进来的轮次仍然要确认。「受保护动作确认」照常生效。默认关闭。',
+  'When on, the secretary calls this plugin’s tools (including sending messages as you) without asking first while it is in Full access, no matter who started the turn: you, a session report, a trigger, or someone else’s message (such as a Telegram group member). Protected action confirmation still applies. Off by default.':
+    '打开后，秘书在「完全放行」档下调用这个插件的工具（包括以你的身份发消息）不再逐次问你，不管这一轮由谁触发：你自己、会话回传、触发器，或别人发来的消息（例如 Telegram 群成员）。「受保护动作确认」照常生效。默认关闭。',
   'Skills the secretary may use. It proposes new ones in the chat; you confirm before anything is written.':
     '秘书可以用的技能。新技能由它在聊天里提案，你确认后才写盘。',
   'Secretary skills': '秘书自有技能',
   'Global skills': '全局技能',
   'Own skills': '秘书专属',
+  'Built-in SOP skills': '内置 SOP',
   'Shared global skills': '全局共享',
   'Nothing here yet': '这里还没有',
   'The secretary has no skills yet. Ask it to propose one.': '还没有技能，可以让秘书提议一个。',

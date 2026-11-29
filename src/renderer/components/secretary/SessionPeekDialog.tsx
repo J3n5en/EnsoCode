@@ -157,7 +157,6 @@ export function SessionPeekDialog() {
       {goal && (
         <p data-enso="session-peek-goal" className="truncate text-[12px] text-muted-foreground">
           {t('Goal')} · {goal.text} · {t(GOAL_LABEL[goal.status])}
-          {goal.status === 'active' && goal.autoTurns > 0 ? ` · ${goal.autoTurns}/25` : ''}
         </p>
       )}
     </div>

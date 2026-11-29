@@ -17,7 +17,7 @@ import { AnimatePresence, MotionGlobalConfig, motion, useReducedMotion } from 'f
 import * as React from 'react';
 import { ManualInstallActions } from '@/components/app/ManualInstallActions';
 import { ReleaseNotesDialog } from '@/components/app/ReleaseNotesDialog';
-import { restartToUpdate } from '@/components/app/restartToUpdate';
+import { useRestartToUpdate } from '@/components/app/useRestartToUpdate';
 import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
@@ -79,7 +79,8 @@ export function GeneralSettings() {
         <CaCertSection />
       </SettingsSection>
 
-      <ConfigSyncSettings />
+      {/* 导入导出要在宿主桌面弹文件对话框，config-sync:* 远端一律不可调 */}
+      {!isRemoteClient() && <ConfigSyncSettings />}
       <FileOpeningSettings />
       <UpdateSection />
 
@@ -498,6 +499,7 @@ function UpdateSection() {
     };
   }, []);
   const server = host?.host === 'server' ? host : null;
+  const restart = useRestartToUpdate(host?.host);
   const canDownload = host?.host === 'desktop' || (server !== null && server.mode !== 'manual');
   const hasNotes =
     (status?.status === 'available' || status?.status === 'downloaded') && !!status.info;
@@ -644,7 +646,7 @@ function UpdateSection() {
             {t('Updating…')}
           </SettingsButton>
         ) : status?.status === 'downloaded' ? (
-          <SettingsButton variant="default" onClick={() => void restartToUpdate(t)}>
+          <SettingsButton variant="default" onClick={restart.request}>
             {t('Restart to update')}
           </SettingsButton>
         ) : canDownload && status?.status === 'available' ? (
@@ -665,7 +667,9 @@ function UpdateSection() {
           onOpenChange={setNotesOpen}
           status={status}
           canDownload={canDownload}
+          host={host?.host}
         />
+        {restart.confirm}
       </SettingsRow>
       {server?.canRestart && (
         <SettingsRow

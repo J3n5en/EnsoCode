@@ -273,7 +273,7 @@ describe('保存后的副作用', () => {
     expect(h.released).toEqual(['sec-1', 'sec-1']);
   });
 
-  it('秘书不能经提案信任插件', async () => {
+  it('秘书不能经提案信任插件或自造工具', async () => {
     const h = harness({ profile: { ...baseProfile(), pluginIds: ['enso.telegram'] } });
     expect(
       await h.service.propose(
@@ -281,8 +281,24 @@ describe('保存后的副作用', () => {
         { secretaryConversationId: 'sec-1' }
       )
     ).toEqual({ ok: false, error: 'trustedPluginIds can only be changed in settings' });
+    expect(
+      await h.service.propose(
+        { trustedToolNames: ['my-script'], name: '小秘' },
+        { secretaryConversationId: 'sec-1' }
+      )
+    ).toEqual({ ok: false, error: 'trustedToolNames can only be changed in settings' });
     expect(h.file.proposals).toEqual({});
     expect(h.saved?.trustedPluginIds).toBeUndefined();
+    expect(h.saved?.trustedToolNames).toBeUndefined();
+  });
+
+  it('信任自造工具名单：设置页保存落盘并释放会话，清空后不落盘', async () => {
+    const h = harness({ profile: baseProfile() });
+    await h.service.save({ trustedToolNames: ['report-gen'] }, null);
+    expect(h.saved?.trustedToolNames).toEqual(['report-gen']);
+    expect(h.released).toEqual(['sec-1']);
+    await h.service.save({ trustedToolNames: [] }, null);
+    expect(h.saved && 'trustedToolNames' in h.saved).toBe(false);
   });
 
   it('releaseSessions 直接释放空闲会话，忙的留到本轮结束', async () => {

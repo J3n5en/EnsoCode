@@ -26,6 +26,7 @@ const DEFAULT_OWNED_FILES = [
   'persona.md',
   'avatar.png',
   'dispatch.json',
+  'outbox.json',
   'todos.json',
   'schedules.json',
   'triggers.json',

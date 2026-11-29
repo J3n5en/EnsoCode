@@ -530,6 +530,10 @@ export function Sidebar({
     });
   };
   const [secretaryRevealed, setSecretaryRevealed] = useState(false);
+  const [secretaryRevealedIds, setSecretaryRevealedIds] = useState<Record<string, boolean>>({});
+  const toggleSecretaryRevealed = (secretaryId: string) => {
+    setSecretaryRevealedIds((prev) => ({ ...prev, [secretaryId]: !prev[secretaryId] }));
+  };
   /** 非 null 时弹出重来确认框，值是要重来的秘书 id（单秘书时为 null 语义走默认） */
   const [secretaryResetId, setSecretaryResetId] = useState<string | null>(null);
   const secretaryIds = useMemo(
@@ -1289,7 +1293,12 @@ export function Sidebar({
                 secretaryEntries.map((entry, index) => {
                   const folded = secretaryFolds.includes(entry.id);
                   const ids = secretaryConversationIds(entry.projectId, order, conversations);
-                  const shown = folded ? [] : ids.slice(0, SECRETARY_VISIBLE_LIMIT);
+                  const revealed = Boolean(secretaryRevealedIds[entry.id]);
+                  const shown = folded
+                    ? []
+                    : revealed
+                      ? ids
+                      : ids.slice(0, SECRETARY_VISIBLE_LIMIT);
                   return (
                     <SecretarySidebarSection
                       key={entry.id}
@@ -1334,6 +1343,22 @@ export function Sidebar({
                           onRemove={(conversationId) => void openRemoveConversation(conversationId)}
                         />
                       ))}
+                      {!folded && ids.length > SECRETARY_VISIBLE_LIMIT && (
+                        <div className="flex items-center gap-1 px-2">
+                          <button
+                            type="button"
+                            data-enso="secretary-show-more"
+                            onClick={() => toggleSecretaryRevealed(entry.id)}
+                            className={SHOW_MORE_CLASS}
+                          >
+                            {revealed
+                              ? t('Collapse')
+                              : t('Show {{n}} more', {
+                                  n: ids.length - SECRETARY_VISIBLE_LIMIT,
+                                })}
+                          </button>
+                        </div>
+                      )}
                     </SecretarySidebarSection>
                   );
                 })}

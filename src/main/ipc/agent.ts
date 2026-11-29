@@ -13,6 +13,7 @@ import { treeWorkRunning } from '@shared/pair/sessionActivity';
 import { providerKeyFor } from '@shared/providers/providerKey';
 import { projectSafeJournal } from '@shared/safeJournalProjection';
 import { appendInboundImageLines } from '@shared/secretary/inboundImages';
+import { resolveSecretaryOps, type SecretaryOp } from '@shared/secretary/tools';
 import { resolveSshTarget } from '@shared/ssh';
 import {
   cleanToolBatchLabel,
@@ -222,6 +223,7 @@ import { remoteCandidates } from '../services/remoteModels';
 import { webContentsOrRemote } from '../services/remoteRenderer/lookup';
 import { broadcastToRenderers, isMainRenderer } from '../services/renderers';
 import type { RestartManifestEntry } from '../services/restartManifest';
+import { materializeBuiltinSkills } from '../services/secretary/builtinSkills';
 import { ContactStore, hasContactRoutes } from '../services/secretary/contact/store';
 import { secretaryToolDescriptors, secretaryToolsDir } from '../services/secretary/customTools';
 import { forgetDispatchSession, notifySecretaryChanged } from '../services/secretary/dispatch';
@@ -835,7 +837,7 @@ function spawnBoundSessionOnce(
       credentialKeys,
       remoteConfigFor(request.sessionId),
       projectIdFor(request.sessionId),
-      { secretary: secretarySpawnOptions(secretary) }
+      { secretary: secretarySpawnOptions(secretary, request.sessionId) }
     );
   }
   // 派发/跟踪记录是权威：任何入口恢复 worker 都按它补上提问转交，不看渲染层传参
@@ -906,26 +908,56 @@ function pluginSecretaryName(projectId: string): string | null {
 /**
  * 模型每轮看到的都是最新配置；插件与技能勾选在 spawn 时定死，改了要释放会话。
  */
-function secretarySpawnOptions(ctx: SecretaryContext): {
+function secretarySpawnOptions(
+  ctx: SecretaryContext,
+  sessionId?: string
+): {
   systemPrompt: string;
   pluginIds: string[];
   /** 勾选且被信任的插件；没勾选的插件不进会话，信任它也没有意义 */
   trustedPluginIds: string[];
+  /** owner 信任的秘书自造工具名（my_<slug>），只保留当前存在的工具 */
+  trustedToolNames: string[];
   skillIds: string[];
   /** 启用的自有 skill 目录：停用的不挂，改了要释放会话 */
   skillDirs: string[];
   tools: SecretaryToolDescriptor[];
+  /** 按当前环境裁剪后的内置秘书工具名子集 */
+  ops: SecretaryOp[];
 } {
   const store = new SecretaryStore(ctx.dir);
   const profile = store.profile();
   const pluginIds = profile?.pluginIds ?? [];
+  const hasColleagues = secretaryContexts().some((other) => other.id !== ctx.id);
+  const contactBound = contactBoundFor(ctx);
+  const conv = sessionId ? sourceAuthority?.conversation(sessionId) : undefined;
+  const historySearchAvailable =
+    secretaryContextGenerationsEnabled() || (conv?.previousSessionFiles?.length ?? 0) > 0;
+  const disabledSkills = profile?.disabledSkillNames ?? [];
+  const ownSkillDirs = secretarySkillDirs(secretarySkillsDir(ctx), disabledSkills);
+  const ownSkillNames = new Set(ownSkillDirs.map((dir) => path.basename(dir)));
+  const builtinSkillDirs = materializeBuiltinSkills(
+    path.join(app.getPath('userData'), 'secretary', 'builtin-skills'),
+    disabledSkills,
+    ownSkillNames
+  );
+  const tools = secretaryToolDescriptors(secretaryToolsDir(ctx));
+  const trustedToolSet = new Set(profile?.trustedToolNames ?? []);
+  const trustedToolNames = tools
+    .filter((tool) => {
+      const slug = tool.name.slice(3).replace(/_/gu, '-');
+      return trustedToolSet.has(slug) || trustedToolSet.has(tool.name);
+    })
+    .map((tool) => tool.name);
   return {
     systemPrompt: secretarySystemPrompt(ctx, store, profile),
     pluginIds,
     trustedPluginIds: (profile?.trustedPluginIds ?? []).filter((id) => pluginIds.includes(id)),
+    trustedToolNames,
     skillIds: profile?.skillIds ?? [],
-    skillDirs: secretarySkillDirs(secretarySkillsDir(ctx), profile?.disabledSkillNames ?? []),
-    tools: secretaryToolDescriptors(secretaryToolsDir(ctx)),
+    skillDirs: [...ownSkillDirs, ...builtinSkillDirs],
+    tools,
+    ops: resolveSecretaryOps({ hasColleagues, contactBound, historySearchAvailable }),
   };
 }
 
@@ -1030,14 +1062,12 @@ export function promptRootFromMain(
   text: string,
   deliveryId: string,
   images?: AttachedImage[],
-  /** 只有经过 owner 身份核验的入口（秘书联系方式里绑定的本人）才传 */
-  ownerInput?: true,
   /** 忙即拒：用于 <secretary-flush>，不排队 */
   rejectWhenBusy?: true
 ): AgentActionResult {
   const identity = exactIdentity(sessionId);
   if (!identity) return { ok: false, error: STALE_SESSION_ERROR };
-  return promptSession(identity, text, images, deliveryId, undefined, ownerInput, rejectWhenBusy);
+  return promptSession(identity, text, images, deliveryId, undefined, rejectWhenBusy);
 }
 
 /**
@@ -1859,8 +1889,7 @@ function wirePairAgentBridge(): void {
       const rejected = botControlError(sessionId);
       if (rejected) return rejected;
       const identity = exactIdentity(sessionId);
-      // 配对手机是 owner 本人的设备
-      if (identity) promptSession(identity, text, images, randomUUID(), undefined, true);
+      if (identity) promptSession(identity, text, images, randomUUID());
     },
     steer: (sessionId, text, images) => {
       const rejected = botControlError(sessionId);
@@ -1988,7 +2017,7 @@ function wirePairSessionHost(): void {
       const identity = exactIdentity(sessionId);
       if (!identity) return { ok: false, error: STALE_SESSION_ERROR };
       return deliverQueuedOnce(identity.sessionId, queuedId, () =>
-        promptSession(identity, text, images, randomUUID(), undefined, true)
+        promptSession(identity, text, images, randomUUID())
       );
     },
     steer: (sessionId, text, images, queuedId) => {
@@ -3442,15 +3471,12 @@ export function registerAgentHandlers(): void {
       if (agentSessionIndex.isDetached(identity))
         return { ok: false, error: DETACHED_SESSION_ERROR };
       const typedImages = images as { data: string; mimeType: string }[] | undefined;
-      // 应用输入框：owner 本人在桌前输入
       return deliverQueuedOnce(identity.sessionId, queuedId, () =>
         promptSession(
           identity,
           withSecretaryImagePaths(identity.sessionId, text as string, typedImages),
           typedImages,
-          deliveryId,
-          undefined,
-          true
+          deliveryId
         )
       );
     }
@@ -3485,9 +3511,7 @@ export function registerAgentHandlers(): void {
           identity,
           withSecretaryImagePaths(identity.sessionId, text as string, typedImages),
           typedImages,
-          deliveryId,
-          undefined,
-          true
+          deliveryId
         )
       );
     }

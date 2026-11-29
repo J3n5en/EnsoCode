@@ -29,17 +29,19 @@ export interface GlobalSkillRef {
 }
 
 /**
- * 设置页与右侧面板共用的一份视图：自有在前，全局在后。
- * 自有的正文随列表给出（本来就在秘书目录里），全局展开时再读。
+ * 设置页与右侧面板共用的一份视图：自有在前，内置 SOP 在中，全局在后。
+ * 自有与内置的正文随列表给出，全局展开时再读；同名自有 skill 覆盖内置 skill。
  */
 export function secretarySkillViews(input: {
   own: readonly SecretarySkillDraft[];
+  builtin?: readonly SecretarySkillDraft[];
   disabledOwn: readonly string[];
   global: readonly GlobalSkillRef[];
   enabledGlobalIds: readonly string[];
 }): SecretarySkillView[] {
   const disabled = new Set(input.disabledOwn);
   const enabledIds = new Set(input.enabledGlobalIds);
+  const ownNames = new Set(input.own.map((skill) => skill.name));
   return [
     ...input.own.map((skill) => ({
       id: skill.name,
@@ -49,6 +51,16 @@ export function secretarySkillViews(input: {
       enabled: !disabled.has(skill.name),
       body: skill.body,
     })),
+    ...(input.builtin ?? [])
+      .filter((skill) => !ownNames.has(skill.name))
+      .map((skill) => ({
+        id: skill.name,
+        name: skill.name,
+        description: skill.description,
+        source: 'builtin' as const,
+        enabled: !disabled.has(skill.name),
+        body: skill.body,
+      })),
     ...input.global.map((skill) => ({
       id: skill.id,
       name: skill.name,

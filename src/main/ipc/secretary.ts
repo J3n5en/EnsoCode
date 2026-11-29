@@ -31,8 +31,12 @@ import { setRemoteSecretaryIdProvider } from '../services/remoteRenderer';
 import { onConversationsMerged } from '../services/remoteRenderer/conversationSync';
 import { broadcastToRenderers, isMainRenderer } from '../services/renderers';
 import { appendAudit } from '../services/secretary/audit';
+import {
+  BUILTIN_SECRETARY_SKILLS,
+  findBuiltinSecretarySkill,
+} from '../services/secretary/builtinSkills';
 import { managerOfSync } from '../services/secretary/crossSecretary';
-import { secretaryToolFor } from '../services/secretary/customTools';
+import { secretaryToolFor, testSecretaryTool } from '../services/secretary/customTools';
 import { buildDaily, dailyPortsFor, parseDailyRequest } from '../services/secretary/daily';
 import { appendDailyRecord, readDailyRecords } from '../services/secretary/dailyLog';
 import { mainSessionDefaultsFor } from '../services/secretary/defaults';
@@ -90,6 +94,7 @@ import { openSecretaryTarget } from '../services/secretary/links';
 import { reportPeerTodos, setPeerDeliveryListener } from '../services/secretary/peers';
 import { secretaryProfileFor } from '../services/secretary/profile';
 import { projectAliasesFromSettings } from '../services/secretary/projectLabel';
+import { proposalRemoteTier } from '../services/secretary/proposals';
 import {
   cancelQueuedSession,
   createQueuedSessions,
@@ -230,7 +235,8 @@ function conversationPorts(): Omit<SessionFactoryPorts, 'defaults'> {
 function sessionFactoryPorts(credentialKeys: ReadonlySet<string>): SessionFactoryPorts {
   return {
     ...conversationPorts(),
-    defaults: (projectId, model) => mainSessionDefaultsFor(projectId, credentialKeys, model),
+    defaults: (projectId, model, presetId) =>
+      mainSessionDefaultsFor(projectId, credentialKeys, model, presetId),
   };
 }
 
@@ -526,14 +532,7 @@ function hostPortsFor(
         };
       },
       sendFlush: (conversationId, deliveryId) =>
-        promptRootFromMain(
-          conversationId,
-          SECRETARY_FLUSH_PROMPT,
-          deliveryId,
-          undefined,
-          undefined,
-          true
-        ),
+        promptRootFromMain(conversationId, SECRETARY_FLUSH_PROMPT, deliveryId, undefined, true),
       buildBrief: async (conversationId, now) => {
         const currentStore = store();
         const file = currentStore.dispatchView();
@@ -718,11 +717,13 @@ function syncWaitingCards(secretaryId: string, state: SecretaryState): void {
   contacts?.service(secretaryId)?.syncPendingCards(
     pending.map((proposal) => {
       const title = proposalCardTitle(proposal);
+      const desktopOnly = proposalRemoteTier(proposal) === 'desktop';
       return {
         id: proposal.id,
         kind: proposal.kind,
         conversationId: proposal.secretaryConversationId,
         ...(title ? { title } : {}),
+        ...(desktopOnly ? { desktopOnly: true } : {}),
       };
     })
   );
@@ -786,6 +787,7 @@ function skillViews(ctx: SecretaryContext): SecretarySkillView[] {
   const profile = new SecretaryStore(ctx.dir).profile();
   return secretarySkillViews({
     own: secretarySkillFor(ctx).list(),
+    builtin: BUILTIN_SECRETARY_SKILLS,
     disabledOwn: profile?.disabledSkillNames ?? [],
     global: globalSkillEntries(),
     enabledGlobalIds: profile?.skillIds ?? [],
@@ -794,12 +796,12 @@ function skillViews(ctx: SecretaryContext): SecretarySkillView[] {
 
 function parseSkillRequest(
   value: unknown
-): { id: string; source: 'own' | 'global'; enabled: boolean } | null {
+): { id: string; source: 'own' | 'builtin' | 'global'; enabled: boolean } | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   const id = typeof record.id === 'string' ? record.id.trim() : '';
   const source = record.source;
-  if (!id || (source !== 'own' && source !== 'global')) return null;
+  if (!id || (source !== 'own' && source !== 'builtin' && source !== 'global')) return null;
   if (record.enabled !== undefined && typeof record.enabled !== 'boolean') return null;
   return { id, source, enabled: record.enabled !== false };
 }
@@ -922,8 +924,27 @@ export function registerSecretaryHandlers(): void {
   contacts = createSecretaryContacts({
     delivery: (ctx) => hostPortsFor(ctx),
     publish: broadcastState,
-    // 确认卡在手机上确认时走与界面同一条路径；审批不在这个入口
-    resolveProposal: (proposalId, action) => resolveProposalAnywhere(proposalId, action),
+    // 确认卡在手机上确认时先做高/低风险分级，高风险提案（执行代码/扩权设置）拒绝在手机直接确认
+    resolveProposal: (proposalId, action) => {
+      if (action === 'confirm') {
+        const owner = secretaryOfProposal(proposalId);
+        const proposal = owner
+          ? new SecretaryStore(owner.dir).dispatch().proposals[proposalId]
+          : null;
+        if (proposal && proposalRemoteTier(proposal) === 'desktop') {
+          appendAudit(owner!.dir, {
+            at: Date.now(),
+            secretaryConversationId: proposal.secretaryConversationId,
+            op: 'remote_proposal_confirm',
+            targetId: proposalId,
+            ok: false,
+            detail: 'desktop-only',
+          });
+          return Promise.resolve({ ok: false, error: 'desktop-only' });
+        }
+      }
+      return resolveProposalAnywhere(proposalId, action);
+    },
     // 「在应用里打开」：与深链同一条路，聚焦窗口并把工作台滚到那张卡
     openInApp: (target) => openSecretaryTarget(target),
   });
@@ -1333,7 +1354,7 @@ export function registerSecretaryHandlers(): void {
       const profile = new SecretaryStore(ctx.dir).profile();
       if (!profile) return { ok: false, error: 'not-configured' };
       const draft =
-        parsed.source === 'own'
+        parsed.source === 'own' || parsed.source === 'builtin'
           ? {
               disabledSkillNames: withOwnSkillEnabled(
                 profile.disabledSkillNames ?? [],
@@ -1361,6 +1382,10 @@ export function registerSecretaryHandlers(): void {
         const skill = readSecretarySkill(secretarySkillsDir(ctx), parsed.id);
         return skill ? { ok: true, body: skill.body } : { ok: false, error: 'not-found' };
       }
+      if (parsed.source === 'builtin') {
+        const skill = findBuiltinSecretarySkill(parsed.id);
+        return skill ? { ok: true, body: skill.body } : { ok: false, error: 'not-found' };
+      }
       // 路径只从设置里的权威条目取，renderer 传的 id 不是路径
       const entry = globalSkillEntries().find((skill) => skill.id === parsed.id);
       const body = entry ? readGlobalSkillBody(entry.path) : null;
@@ -1384,6 +1409,34 @@ export function registerSecretaryHandlers(): void {
       const ctx = resolveSecretaryRequest(secretaryId);
       if (!ctx) return NO_SECRETARY;
       return secretaryToolFor(ctx).remove(request, null);
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.SECRETARY_TOOL_TEST,
+    async (event, request: unknown, secretaryId: unknown) => {
+      if (!isProfileEditor(event.sender.id)) return { ok: false, error: 'invalid sender' };
+      if (!secretaryEnabled()) return { ok: false, error: 'disabled' };
+      const ctx = resolveSecretaryRequest(secretaryId);
+      if (!ctx) return NO_SECRETARY;
+      if (!request || typeof request !== 'object' || Array.isArray(request)) {
+        return { ok: false, error: 'invalid request' };
+      }
+      const { draft, args } = request as { draft?: unknown; args?: unknown };
+      const outcome = await testSecretaryTool(draft, args);
+      const name =
+        draft && typeof draft === 'object' && typeof (draft as { name?: unknown }).name === 'string'
+          ? (draft as { name: string }).name
+          : undefined;
+      appendAudit(ctx.dir, {
+        at: Date.now(),
+        secretaryConversationId: null,
+        op: 'tool_test',
+        ...(name ? { targetId: name } : {}),
+        ok: outcome.ok,
+        ...(outcome.ok ? {} : { detail: outcome.error.slice(0, 300) }),
+      });
+      return outcome;
     }
   );
 

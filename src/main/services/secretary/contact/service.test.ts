@@ -281,8 +281,6 @@ function harness() {
       | { ok: false; error: string },
     starts: 0,
     delivered: [] as string[],
-    /** 每次投递带的选项：只有核验过 owner 的渠道才带 ownerInput */
-    deliveredOptions: [] as ({ ownerInput?: true } | undefined)[],
     answers: [] as { requestId: string; answer: string }[],
     answerOk: true,
     deliverOk: true,
@@ -314,9 +312,8 @@ function harness() {
       world.recapCalls.push(rounds);
       return world.recap;
     },
-    deliver: async (_id, text, options) => {
+    deliver: async (_id, text) => {
       world.delivered.push(text);
-      world.deliveredOptions.push(options);
       return world.deliverOk ? { ok: true } : { ok: false, error: 'stale-session' };
     },
     saveInboundImages: (id, images) =>
@@ -595,8 +592,6 @@ describe('入站只认绑定的 chat', () => {
     await waitFor(() => h.world.delivered.length > 0, 'delivered');
     const body = h.world.delivered[0];
     expect(body).toContain('[来自 Telegram 私聊 chatId=777 senderId=777 @j3n5en]');
-    // admitChat 只放行绑定的本人：这条算 owner 亲手输入
-    expect(h.world.deliveredOptions[0]).toEqual({ ownerInput: true });
     expect(body).toContain(
       '<untrusted-content source="telegram chatId=777 senderId=777">把登录修一下</untrusted-content>'
     );
@@ -1555,6 +1550,35 @@ describe('确认卡与审批', () => {
     expect(h.world.opened[0]).toEqual({ conversationId: 'sec-1', proposalId: 'p1' });
     expect(h.world.resolved).toHaveLength(0);
     expect(h.api.callbacks.at(-1)?.text).toBe('已在应用里打开');
+  });
+
+  it('desktopOnly 高风险提案不生成手机确认按钮，强发确认回调也被拦截', async () => {
+    const h = await bound();
+    h.service.syncPendingCards([
+      {
+        id: 'p-risky',
+        kind: 'tool',
+        title: 'run-script',
+        conversationId: 'sec-1',
+        desktopOnly: true,
+      },
+    ]);
+    await waitFor(() => h.api.sent.length > 1, 'card notice');
+    const buttons = h.api.sent.at(-1)?.replyMarkup?.inline_keyboard.flat() ?? [];
+    expect(buttons.map((button) => button.callback_data)).toEqual(['card:o:p-risky']);
+
+    // 即便伪造确认回调也拒绝执行
+    h.api.push({ update_id: 20, callback_query: { id: 'cb-risky', data: 'card:c:p-risky' } });
+    await waitFor(
+      () =>
+        h.audits.some(
+          (entry) =>
+            entry.op === 'contact_card_confirm' && !entry.ok && entry.detail === 'desktop-only'
+        ),
+      'desktop-only audit'
+    );
+    expect(h.world.resolved).toHaveLength(0);
+    expect(h.api.sent.at(-1)?.text).toContain('需回电脑应用审阅确认');
   });
 
   it('卡片在应用里处理掉之后按钮失效，正文换成「✅ 已处理」', async () => {

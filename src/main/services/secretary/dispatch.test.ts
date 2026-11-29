@@ -2546,6 +2546,105 @@ describe('待办', () => {
     });
   });
 
+  it('更新待办支持修改与清空 projectId / dueAt，并校验项目可见性', async () => {
+    const h = harness({
+      todos: [{ id: 't1', text: '看构建', dueAt: 5_000, createdAt: 1, updatedAt: 1 }],
+    });
+    expect(
+      await call(h.handlers.todo_item_add, { text: '越界项目', projectId: 'unknown-proj' })
+    ).toEqual({ ok: false, error: 'not-found' });
+    expect(
+      await call(h.handlers.todo_item_update, { todoId: 't1', projectId: 'unknown-proj' })
+    ).toEqual({ ok: false, error: 'not-found' });
+
+    const moved = await call(h.handlers.todo_item_update, {
+      todoId: 't1',
+      projectId: 'p1',
+      dueAt: null,
+    });
+    expect(moved.ok).toBe(true);
+    expect(h.todos[0]).toMatchObject({ id: 't1', projectId: 'p1', dueAt: undefined });
+
+    const cleared = await call(h.handlers.todo_item_update, { todoId: 't1', projectId: null });
+    expect(cleared.ok).toBe(true);
+    expect(h.todos[0]?.projectId).toBeUndefined();
+  });
+
+  it('todo_item_remove 删除待办，todo_item_reopen 复位失败或已完成待办', async () => {
+    const h = harness({
+      todos: [
+        {
+          id: 't1',
+          text: '失败的活',
+          problem: 'failed',
+          conversationId: 'c1',
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        { id: 't2', text: '误建待办', createdAt: 1, updatedAt: 1 },
+      ],
+    });
+    const reopened = await call(h.handlers.todo_item_reopen, { todoId: 't1' });
+    expect(reopened).toEqual({ ok: true, result: { todoId: 't1', reopened: true } });
+    expect(h.todos[0]?.problem).toBeUndefined();
+    expect(h.todos[0]?.conversationId).toBeUndefined();
+
+    const removed = await call(h.handlers.todo_item_remove, { todoId: 't2' });
+    expect(removed).toEqual({ ok: true, result: { todoId: 't2', removed: true } });
+    expect(h.todos.map((t) => t.id)).toEqual(['t1']);
+  });
+
+  it('proposal_cancel 撤回待确认提案并拒绝非 pending 提案', async () => {
+    const h = harness({
+      file: {
+        version: 1,
+        dispatched: {},
+        named: [],
+        outbox: [],
+        proposals: {
+          p1: {
+            id: 'p1',
+            secretaryConversationId: 'sec-1',
+            createdAt: 1,
+            updatedAt: 1,
+            status: 'pending',
+            kind: 'profile',
+            draft: { name: '新名' },
+          },
+          p2: {
+            id: 'p2',
+            secretaryConversationId: 'sec-1',
+            createdAt: 1,
+            updatedAt: 1,
+            status: 'succeeded',
+            kind: 'profile',
+            draft: { name: '旧名' },
+          },
+        },
+      },
+    });
+    expect(await call(h.handlers.proposal_cancel, { proposalId: 'p1' })).toEqual({
+      ok: true,
+      result: { proposalId: 'p1', kind: 'profile', status: 'cancelled' },
+    });
+    expect(h.file.proposals.p1.status).toBe('rejected');
+    expect(await call(h.handlers.proposal_cancel, { proposalId: 'p2' })).toEqual({
+      ok: false,
+      error: 'proposal-not-pending:succeeded',
+    });
+  });
+
+  it('session_create 透传 presetId 到建会话请求', async () => {
+    const h = harness();
+    const res = await call(h.handlers.session_create, {
+      projectId: 'p1',
+      prompt: '做代码审查',
+      presetId: 'review-preset',
+    });
+    expect(res.ok).toBe(true);
+    expect(h.created[0]?.presetId).toBe('review-preset');
+  });
+
   it('派出待办直接建会话：不传 worktree 时默认开，带上待办 id', async () => {
     const h = harness({
       todos: [{ id: 't1', text: '看构建', projectId: 'p1', createdAt: 1, updatedAt: 1 }],

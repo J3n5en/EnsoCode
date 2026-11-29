@@ -41,7 +41,7 @@ vi.mock('../../ipc/settings', () => ({
   writeTrayReenterAfterUpdate: vi.fn(),
 }));
 vi.mock('../../windows/createAppWindow', () => ({
-  sendToWindow: (_win: unknown, _channel: string, status: UpdateStatus) => m.sent.push(status),
+  sendToAllWindows: (_channel: string, status: UpdateStatus) => m.sent.push(status),
 }));
 vi.mock('../exitInterruptHost', () => ({ markExitForUpdate: vi.fn() }));
 vi.mock('./idleRestartSnapshot', () => ({ currentIdleRestartObservation: () => ({}) }));

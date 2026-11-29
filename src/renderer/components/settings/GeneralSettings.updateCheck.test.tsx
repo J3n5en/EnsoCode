@@ -9,6 +9,7 @@ import { GeneralSettings } from './GeneralSettings';
 
 const harness = vi.hoisted(() => ({
   check: vi.fn<() => Promise<UpdateCheckResult | undefined>>(),
+  quitAndInstall: vi.fn(),
   toast: vi.fn(),
 }));
 
@@ -65,7 +66,24 @@ vi.mock('@/components/ui/select', () => ({
   SelectPopup: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   SelectItem: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
-vi.mock('./ConfigSyncSettings', () => ({ ConfigSyncSettings: () => null }));
+vi.mock('@/components/ui/alert-dialog', () => {
+  const Wrap = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
+  return {
+    AlertDialog: ({ open, children }: { open: boolean; children?: ReactNode }) =>
+      open ? <div role="alertdialog">{children}</div> : null,
+    AlertDialogClose: ({ children }: { children?: ReactNode }) => (
+      <button type="button">{children}</button>
+    ),
+    AlertDialogDescription: Wrap,
+    AlertDialogFooter: Wrap,
+    AlertDialogHeader: Wrap,
+    AlertDialogPopup: Wrap,
+    AlertDialogTitle: Wrap,
+  };
+});
+vi.mock('./ConfigSyncSettings', () => ({
+  ConfigSyncSettings: () => <div data-testid="config-sync" />,
+}));
 vi.mock('./FileOpeningSettings', () => ({ FileOpeningSettings: () => null }));
 vi.mock('@/stores/sessions', () => ({
   useSessionsStore: (select?: (state: Record<string, unknown>) => unknown) =>
@@ -98,6 +116,7 @@ beforeEach(async () => {
         onStatus: () => () => {},
         checkForUpdates: harness.check,
         downloadUpdate: vi.fn(),
+        quitAndInstall: harness.quitAndInstall,
         setAutoUpdateEnabled: vi.fn(),
         setAutoRestartMode: vi.fn(),
         setChannel: vi.fn(),
@@ -163,5 +182,54 @@ describe('检查更新按钮有进行中状态和结果提示', () => {
     harness.check.mockResolvedValue(result);
     await act(async () => checkButton()?.click());
     expect(harness.toast).toHaveBeenCalledWith(expect.objectContaining(toast));
+  });
+});
+
+/** 远程界面（PWA / 手机 / 桌面节点层）与本机一样能给宿主更新；连桌面宿主时安装前先确认 */
+describe('远程客户端的更新小节', () => {
+  const renderRemote = async (getState: () => Promise<unknown>) => {
+    await act(async () => root.unmount());
+    const api = (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI;
+    api.remote = {};
+    api.updater = { ...(api.updater as object), getState };
+    root = createRoot(container);
+    await act(async () => root.render(<GeneralSettings />));
+  };
+
+  const restartButton = (scope: ParentNode = container) =>
+    [...scope.querySelectorAll('button')].find((b) => b.textContent === '重启更新');
+  const confirmDialog = () => container.querySelector('[role="alertdialog"]');
+  const downloaded = { status: 'downloaded', info: { version: '9.9.9' } };
+
+  it('连桌面宿主：能检查更新，开关可用，配置迁移仍不显示', async () => {
+    await renderRemote(async () => ({ host: 'desktop', status: null }));
+    await act(async () => checkButton()?.click());
+    expect(harness.check).toHaveBeenCalledTimes(1);
+    const autoUpdateSwitch = container.querySelector(
+      '[data-settings-row="general.automatic-updates"] [role="switch"]'
+    );
+    expect(autoUpdateSwitch?.hasAttribute('disabled')).toBe(false);
+    expect(container.querySelector('[data-testid="config-sync"]')).toBeNull();
+  });
+
+  it('连桌面宿主：重启更新先弹确认，确认后才安装', async () => {
+    await renderRemote(async () => ({ host: 'desktop', status: downloaded }));
+    await act(async () => restartButton()?.click());
+    expect(harness.quitAndInstall).not.toHaveBeenCalled();
+    expect(confirmDialog()?.textContent).toContain(
+      '宿主电脑上的 EnsoCode 会重启，正在运行的会话可能被打断，连接会短暂断开'
+    );
+    await act(async () => restartButton(confirmDialog() as ParentNode)?.click());
+    expect(harness.quitAndInstall).toHaveBeenCalledTimes(1);
+  });
+
+  it('连无界面服务端：照常检查更新，重启更新不额外确认', async () => {
+    await renderRemote(async () => ({ host: 'server', status: null, mode: 'npm' }));
+    await act(async () => checkButton()?.click());
+    expect(harness.check).toHaveBeenCalledTimes(1);
+    await renderRemote(async () => ({ host: 'server', status: downloaded, mode: 'npm' }));
+    await act(async () => restartButton()?.click());
+    expect(confirmDialog()).toBeNull();
+    expect(harness.quitAndInstall).toHaveBeenCalledTimes(1);
   });
 });

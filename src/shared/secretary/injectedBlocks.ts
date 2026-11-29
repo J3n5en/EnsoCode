@@ -2,7 +2,7 @@ import { unescapeUntrusted } from './transcript';
 
 /** 聊天里系统注入的整块标签。不是通用 XML 解析器。 */
 const TAG =
-  'agent-notification|goal-continuation|coworker-hired|coworker-dismissed|background-task-update|session-updates|secretary-schedule|secretary-message|secretary-trigger';
+  'agent-notification|goal-continuation|coworker-hired|coworker-dismissed|background-task-update|session-updates|secretary-schedule|secretary-message|secretary-trigger|secretary-flush|secretary-brief';
 const BLOCK = new RegExp(`<(${TAG})>\\n?([\\s\\S]*?)\\n?</\\1>`, 'g');
 const INSTRUCTIONS = /\n(?=Work toward this goal autonomously\.|Continue working toward it\.)/;
 
@@ -12,6 +12,7 @@ export type InjectedSegment =
   | { kind: 'updates'; raw: string }
   | { kind: 'schedule'; raw: string }
   | { kind: 'trigger'; raw: string }
+  | { kind: 'generation'; step: 'flush' | 'brief'; body: string }
   | { kind: 'notice'; tag: string; body: string };
 
 export function goalHeadline(goal: string): string {
@@ -49,6 +50,12 @@ export function splitInjectedBlocks(text: string): InjectedSegment[] | null {
     else if (tag === 'secretary-schedule') segments.push({ kind: 'schedule', raw: match[0] });
     else if (tag === 'secretary-trigger') segments.push({ kind: 'trigger', raw: match[0] });
     else if (tag === 'session-updates') segments.push({ kind: 'updates', raw: match[0] });
+    else if (tag === 'secretary-flush' || tag === 'secretary-brief')
+      segments.push({
+        kind: 'generation',
+        step: tag === 'secretary-flush' ? 'flush' : 'brief',
+        body: unwrapUntrusted(body).trim(),
+      });
     else segments.push({ kind: 'notice', tag, body });
     cursor = index + match[0].length;
   }
@@ -57,8 +64,14 @@ export function splitInjectedBlocks(text: string): InjectedSegment[] | null {
   return segments;
 }
 
-const WRAPPER_LINE =
-  /^<\/?(?:agent-notification|goal-continuation|coworker-hired|coworker-dismissed|background-task-update|session-updates|secretary-schedule|secretary-message|secretary-trigger)>$/;
+const WRAPPER_LINE = new RegExp(`^</?(?:${TAG})>$`);
+
+function unwrapUntrusted(text: string): string {
+  return text.replace(
+    /<untrusted-content source="[^"\n]*">([\s\S]*?)<\/untrusted-content>/g,
+    (_, innerText: string) => unescapeUntrusted(innerText)
+  );
+}
 
 export interface FoldedInjected {
   summary: string;
@@ -119,12 +132,7 @@ export function triggerFolds(raw: string): FoldedInjected[] {
     const name = head?.[1]?.trim() ?? '';
     const source = head?.[2]?.trim() ?? '';
     const rest = head ? chunk.slice(head[0].length).trim() : chunk.trim();
-    const cleaned = rest
-      .replace(
-        /<untrusted-content source="[^"\n]*">([\s\S]*?)<\/untrusted-content>/g,
-        (_, innerText: string) => unescapeUntrusted(innerText)
-      )
-      .trim();
+    const cleaned = unwrapUntrusted(rest).trim();
     const summaryBase = [name, source].filter(Boolean).join(' · ');
     const firstBodyLine = cleaned
       .split('\n')

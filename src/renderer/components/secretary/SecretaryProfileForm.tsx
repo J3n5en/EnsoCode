@@ -161,6 +161,8 @@ export interface SecretaryProfileFormProps {
   onCancel?: () => void;
   /** 设置页另有独立的派发上限控件 */
   hideMaxRunning?: boolean;
+  /** 欢迎页精简模式：隐藏高级自动化开关，直接沿用安全默认值 */
+  compact?: boolean;
 }
 
 /** 一页平铺的档案表单：欢迎页、设置页与配置卡片的就地修改共用同一份 */
@@ -173,6 +175,7 @@ export function SecretaryProfileForm({
   allowDefaults = false,
   onCancel,
   hideMaxRunning = false,
+  compact = false,
 }: SecretaryProfileFormProps) {
   const { t } = useI18n();
   const [draft, dispatch] = React.useReducer(formReducer, initialDraft);
@@ -234,20 +237,24 @@ export function SecretaryProfileForm({
           />
         </Field>
       )}
-      <SwitchField
-        enso="secretary-form-patrol"
-        label="Watch running sessions automatically"
-        hint="While anything is running the secretary checks it and only reports an anomaly: a goal session idle for 3 minutes with an unfinished goal and no live background task, idle for 20 minutes with a background task that never woke it, or running for 30 minutes without any event. Every hour it also reports background tasks left running in finished sessions; nothing is killed. Nothing is sent when all is well."
-        checked={draft.patrolEnabled ?? true}
-        onChange={(patrolEnabled) => patch({ patrolEnabled })}
-      />
-      <SwitchField
-        enso="secretary-form-cleanup-skip-confirm"
-        label="Clean up without asking"
-        hint="Off by default. When on, this secretary's cleanup deletes immediately, with no confirmation card: merged local branches and their worktrees. Sessions are only archived, never deleted. Unmerged branches, branches in use, feat/secretary-agent, main, the current branch and worktrees with uncommitted changes are still refused or skipped."
-        checked={draft.cleanupSkipConfirm ?? false}
-        onChange={(cleanupSkipConfirm) => patch({ cleanupSkipConfirm })}
-      />
+      {!compact && (
+        <>
+          <SwitchField
+            enso="secretary-form-patrol"
+            label="Watch running sessions automatically"
+            hint="Checks active sessions periodically and only notifies you if one stalls or leaves background tasks running."
+            checked={draft.patrolEnabled ?? true}
+            onChange={(patrolEnabled) => patch({ patrolEnabled })}
+          />
+          <SwitchField
+            enso="secretary-form-cleanup-skip-confirm"
+            label="Clean up without asking"
+            hint="Deletes merged local branches and their worktrees without a confirmation card; active, unmerged, or dirty worktrees are always skipped."
+            checked={draft.cleanupSkipConfirm ?? false}
+            onChange={(cleanupSkipConfirm) => patch({ cleanupSkipConfirm })}
+          />
+        </>
+      )}
 
       {error ? <p className="text-xs text-destructive">{error}</p> : null}
 

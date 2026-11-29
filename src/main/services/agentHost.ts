@@ -1669,14 +1669,18 @@ export function spawnSession(
     secretary?: {
       systemPrompt: string;
       pluginIds?: readonly string[];
-      /** 秘书资料里信任的插件 id：完全放行档且本轮由 owner 亲手触发时，其工具不再逐次确认 */
+      /** 秘书资料里信任的插件 id：完全放行档下其工具不再逐次确认 */
       trustedPluginIds?: readonly string[];
+      /** 秘书资料里信任的自造工具名（my_<slug>）：完全放行档且本轮由 owner 亲手触发时不再逐次确认 */
+      trustedToolNames?: readonly string[];
       /** 勾选给秘书的全局 skill id */
       skillIds?: readonly string[];
       /** 秘书自有 skill 的目录（已按启用状态筛过），总是挂上 */
       skillDirs?: readonly string[];
       /** 秘书自造工具的描述符：worker 只按这些确切名字挂工具 */
       tools?: readonly SecretaryToolDescriptor[];
+      /** 按环境裁剪后的内置秘书工具子集；缺省下发全量 */
+      ops?: readonly string[];
     };
     /**
      * Main 给这次 spawn 的实例号（目前只有 Bot 宿主传）：随 spawn-parent 下发，之后同会话的 prompt / steer /
@@ -1926,6 +1930,10 @@ export function spawnSession(
     ...(secretary?.trustedPluginIds?.length
       ? { secretaryTrustedPluginIds: [...secretary.trustedPluginIds] }
       : {}),
+    ...(secretary?.trustedToolNames?.length
+      ? { secretaryTrustedToolNames: [...secretary.trustedToolNames] }
+      : {}),
+    ...(secretary?.ops ? { secretaryOps: [...secretary.ops] } : {}),
     ...(options?.bot?.groupTasks ? { botGroupTasks: true } : {}),
     ...(options?.bot?.groupTasks && options.bot.discussMode ? { botDiscussMode: true } : {}),
     ...(options?.bot?.routines ? { botRoutines: true } : {}),
@@ -2549,8 +2557,6 @@ export function promptSession(
   deliveryId: string,
   /** 带新消息的断点续跑：worker 先移出未完成的最后一条 assistant 再 prompt */
   resume?: true,
-  /** owner 亲手输入（应用输入框、配对手机、秘书联系方式里绑定的本人）；Main 自己的投递不带 */
-  ownerInput?: true,
   /** 忙即拒：用于 <secretary-flush>，不排队直接回 delivery-rejected('busy') */
   rejectWhenBusy?: true
 ): { ok: boolean; error?: string } {
@@ -2561,7 +2567,6 @@ export function promptSession(
     ...(images?.length ? { images } : {}),
     deliveryId,
     ...(resume ? { resume } : {}),
-    ...(ownerInput ? { ownerInput } : {}),
     ...(rejectWhenBusy ? { rejectWhenBusy } : {}),
     ...instanceField(identity),
   });
@@ -2630,9 +2635,7 @@ export function steerSession(
   text: string,
   images?: AttachedImage[],
   deliveryId?: string,
-  activeOnly?: true,
-  /** 同 promptSession；没有 deliveryId 时 worker 核对不了，不带 */
-  ownerInput?: true
+  activeOnly?: true
 ): { ok: boolean; error?: string } {
   return sendAgentCommand({
     type: 'steer',
@@ -2641,7 +2644,6 @@ export function steerSession(
     ...(images?.length ? { images } : {}),
     ...(deliveryId ? { deliveryId } : {}),
     ...(activeOnly ? { activeOnly } : {}),
-    ...(ownerInput && deliveryId ? { ownerInput } : {}),
     ...instanceField(identity),
   });
 }

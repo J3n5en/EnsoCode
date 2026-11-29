@@ -432,13 +432,12 @@ export function createSecretaryContacts(deps: SecretaryContactDeps): SecretaryCo
         return collected;
       },
       // 手机发来的话进秘书会话：worker 已被回收就先恢复，再投
-      deliver: (conversationId, text, options) =>
+      deliver: (conversationId, text) =>
         deliverToSecretary(
           {
             alive: isRootSessionAlive,
             resume: resumeRootFromMain,
-            prompt: (id, body) =>
-              promptRootFromMain(id, body, randomUUID(), undefined, options?.ownerInput),
+            prompt: (id, body) => promptRootFromMain(id, body, randomUUID()),
           },
           conversationId,
           text

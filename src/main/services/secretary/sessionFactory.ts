@@ -37,6 +37,8 @@ export interface MainSessionRequest {
   title?: string;
   model?: ModelRef;
   thinkingLevel?: ThinkingLevel;
+  /** 可选预设 id；未传按全局默认预设 */
+  presetId?: string;
   worktree: boolean;
   /** 基线：从项目的哪个现有检出、哪个 ref 起新分支。只在 worktree 为真时生效 */
   checkout?: string;
@@ -83,7 +85,11 @@ export interface SessionFactoryPorts {
   createConversation(projectId: string, projectVersion: number): ConversationAuthority | undefined;
   removeConversation(id: string): void;
   /** model 是调用方显式指定的模型（已校验）；不给时按 项目 > 分组 > 全局 默认解析，不可用即报错 */
-  defaults(projectId: string, model?: DefaultModelRef): MainSessionDefaultsResult;
+  defaults(
+    projectId: string,
+    model?: DefaultModelRef,
+    presetId?: string
+  ): MainSessionDefaultsResult;
   createWorktree(
     conversationId: string,
     projectId: string,
@@ -199,7 +205,7 @@ export async function createSessionFromMain(
   if (project?.state !== 'active' || (project.kind ?? 'local') !== 'local') {
     return { ok: false, error: 'project is not an active local project' };
   }
-  const resolved = ports.defaults(request.projectId, request.model);
+  const resolved = ports.defaults(request.projectId, request.model, request.presetId);
   if (!resolved.ok) return resolved;
   const defaults = resolved.value;
   const title = (request.title?.trim() || extractRepresentativeTitle(prompt)).slice(0, 80);
@@ -364,6 +370,8 @@ export interface MainSessionDefaultsInput {
   presets: readonly { id: string }[];
   /** 调用方显式指定的模型：已在派发前校验，直接用，不再看默认模型 */
   model?: DefaultModelRef;
+  /** 调用方显式指定的预设：存在则覆盖默认预设，不存在则报错 */
+  presetId?: string;
 }
 
 type ScopedReasoningSource = {
@@ -411,13 +419,26 @@ export function mainSessionDefaults(input: MainSessionDefaultsInput): MainSessio
       : { defaultReasoningEnabled: input.defaultReasoningEnabled }),
     ...(input.defaultThinkingLevel ? { defaultThinkingLevel: input.defaultThinkingLevel } : {}),
   });
-  const wantedPresetId = input.defaultPresetId;
-  const presetId =
-    wantedPresetId !== 'default' &&
-    (input.presets.some((preset) => preset.id === wantedPresetId) ||
-      isPluginPresetId(wantedPresetId))
-      ? wantedPresetId
-      : undefined;
+  let presetId: string | undefined;
+  if (input.presetId !== undefined) {
+    const requested = input.presetId.trim();
+    if (
+      requested !== 'default' &&
+      !input.presets.some((preset) => preset.id === requested) &&
+      !isPluginPresetId(requested)
+    ) {
+      return { ok: false, error: `unknown preset: ${requested}` };
+    }
+    presetId = requested === 'default' ? undefined : requested;
+  } else {
+    const wantedPresetId = input.defaultPresetId;
+    presetId =
+      wantedPresetId !== 'default' &&
+      (input.presets.some((preset) => preset.id === wantedPresetId) ||
+        isPluginPresetId(wantedPresetId))
+        ? wantedPresetId
+        : undefined;
+  }
   return {
     ok: true,
     value: {

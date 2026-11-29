@@ -34,7 +34,7 @@ vi.mock('../../ipc/settings', () => ({
   readLocale: () => 'zh',
   writeTrayReenterAfterUpdate: vi.fn(),
 }));
-vi.mock('../../windows/createAppWindow', () => ({ sendToWindow: vi.fn() }));
+vi.mock('../../windows/createAppWindow', () => ({ sendToAllWindows: vi.fn() }));
 vi.mock('../exitInterruptHost', () => ({ markExitForUpdate: vi.fn() }));
 vi.mock('../appQuitWatchdog', () => ({
   quitWatchdog: { begin: vi.fn(), step: vi.fn(), cancel: vi.fn() },

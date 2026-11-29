@@ -19,7 +19,9 @@ import type {
 } from '@shared/types/agent';
 import { parseDemandStatus } from '@shared/types/demandThreads';
 import type {
+  SecretaryBoard,
   SecretaryClaimView,
+  SecretaryDaily,
   SecretaryDemandThreadView,
   SecretaryProfile,
 } from '@shared/types/secretary';
@@ -35,6 +37,7 @@ import {
 import type { SessionHistoryStats } from '../sessionHistoryStats';
 import { currentBranch, repoIsClean } from '../worktree/service';
 import { autoArchived } from './autoArchive';
+import type { SecretaryModelCatalog, SecretaryPresetItem } from './defaults';
 import {
   HISTORY_SEARCH_LIMIT_DEFAULT,
   HISTORY_SEARCH_LIMIT_MAX,
@@ -137,11 +140,22 @@ export interface SecretaryReadPorts {
     query: string,
     limit: number
   ): MaybePromise<HistorySearchResult | null>;
+  /** 可用模型与可见项目默认模型清单；缺省返回空 */
+  models?(visibleProjectIds: readonly string[]): MaybePromise<SecretaryModelCatalog>;
+  /** 可用预设清单；缺省返回空 */
+  presets?(): MaybePromise<readonly SecretaryPresetItem[]>;
+  /** 当前秘书工作台与今日汇总快照；缺省返回 null */
+  boardSnapshot?(): MaybePromise<{ board: SecretaryBoard; daily?: SecretaryDaily } | null>;
+  /** 本秘书派发或接管跟踪的会话 id 集合（供 session_list mineOnly 过滤） */
+  managedSessionIds?(): MaybePromise<ReadonlySet<string>>;
 }
 
 export interface SecretaryReadHandlers {
   project_list: SecretaryOpHandler;
   project_info: SecretaryOpHandler;
+  model_list: SecretaryOpHandler;
+  preset_list: SecretaryOpHandler;
+  board_snapshot: SecretaryOpHandler;
   repo_status: SecretaryOpHandler;
   repo_diff: SecretaryOpHandler;
   session_list: SecretaryOpHandler;
@@ -476,15 +490,163 @@ export function createSecretaryReadHandlers(ports: SecretaryReadPorts): Secretar
       };
     },
 
+    async model_list() {
+      const { projects } = await collect(ports);
+      const visibleIds = projects.map((project) => project.projectId);
+      const catalog = ports.models
+        ? await ports.models(visibleIds)
+        : { providers: [], virtualModels: [], projectDefaults: [] };
+      return { ok: true, result: catalog };
+    },
+
+    async preset_list() {
+      const presets = ports.presets ? await ports.presets() : [];
+      return { ok: true, result: { presets } };
+    },
+
+    async board_snapshot(params) {
+      const projectId = stringParam(params, 'projectId');
+      const includeDone = params.includeDone === true;
+      const { projects } = await collect(ports);
+      const visibleIds = new Set(projects.map((project) => project.projectId));
+      if (projectId && !visibleIds.has(projectId)) return notFound;
+      const snap = ports.boardSnapshot ? await ports.boardSnapshot() : null;
+      if (!snap) return { ok: false, error: 'board-unavailable' };
+      const { board, daily } = snap;
+      const matchProject = (pid: string | undefined) => {
+        if (pid && !visibleIds.has(pid)) return false;
+        if (projectId && pid !== projectId) return false;
+        return true;
+      };
+      const projectOfCard = (card: SecretaryBoard['running'][number]): string | undefined => {
+        if (card.kind === 'session') return card.projectId;
+        if (card.kind === 'pending') return card.pending.projectId;
+        if (card.proposal.kind === 'dispatch' || card.proposal.kind === 'takeover')
+          return card.proposal.draft.projectId;
+        return undefined;
+      };
+      const summarizeSession = (
+        card: Extract<SecretaryBoard['running'][number], { kind: 'session' }>
+      ) => ({
+        conversationId: card.conversationId,
+        projectId: card.projectId,
+        projectName: card.projectName,
+        title: wrapUntrusted(`session:${card.conversationId}`, redactSecrets(card.title)),
+        state: card.state,
+        ...(card.queuePosition !== undefined ? { queuePosition: card.queuePosition } : {}),
+        ...(card.queueFailed ? { queueFailed: card.queueFailed } : {}),
+        ...(card.result ? { result: card.result } : {}),
+        ...(card.stalled ? { stalled: card.stalled } : {}),
+        ...(card.triage ? { triage: true } : {}),
+        ...(card.needsUser?.length ? { needsUserCount: card.needsUser.length } : {}),
+        ...(card.takeover ? { takeover: true } : {}),
+      });
+      const allCards = [...board.needsYou, ...board.running, ...board.done];
+      const needsYouSessions = board.needsYou
+        .filter(
+          (card): card is Extract<typeof card, { kind: 'session' }> =>
+            card.kind === 'session' && matchProject(card.projectId)
+        )
+        .map(summarizeSession);
+      const withSecretary = board.done
+        .filter(
+          (card): card is Extract<typeof card, { kind: 'session' }> =>
+            card.kind === 'session' && card.triage === true && matchProject(card.projectId)
+        )
+        .map(summarizeSession);
+      const runningSessions = board.running
+        .filter(
+          (card): card is Extract<typeof card, { kind: 'session' }> =>
+            card.kind === 'session' && matchProject(card.projectId)
+        )
+        .map(summarizeSession);
+      const pending = allCards
+        .filter(
+          (card): card is Extract<typeof card, { kind: 'pending' }> =>
+            card.kind === 'pending' && matchProject(card.pending.projectId)
+        )
+        .map((card) => ({
+          pendingId: card.pending.id,
+          projectId: card.pending.projectId,
+          projectName: card.projectName,
+          status: card.pending.status,
+          after: card.pending.after,
+          ...(card.pending.problem ? { problem: card.pending.problem } : {}),
+          ...(card.pending.failedDependency
+            ? { failedDependency: card.pending.failedDependency }
+            : {}),
+          title: wrapUntrusted(
+            `pending:${card.pending.id}`,
+            redactSecrets(card.pending.draft.title ?? card.pending.draft.prompt.slice(0, 80))
+          ),
+        }));
+      const proposals = allCards
+        .filter(
+          (card): card is Extract<typeof card, { kind: 'proposal' }> =>
+            card.kind === 'proposal' && matchProject(projectOfCard(card))
+        )
+        .map((card) => ({
+          proposalId: card.proposal.id,
+          kind: card.proposal.kind,
+          status: card.proposal.status,
+          createdAt: card.proposal.createdAt,
+          ...(card.projectName ? { projectName: card.projectName } : {}),
+        }));
+      const todos = board.todos.filter((todo) => matchProject(todo.projectId));
+      const todoCounts = {
+        todo: todos.filter((t) => (t.phase ?? 'todo') === 'todo').length,
+        active: todos.filter((t) => t.phase === 'active').length,
+        problem: todos.filter((t) => t.phase === 'problem').length,
+      };
+      const done = includeDone
+        ? board.done
+            .filter(
+              (card): card is Extract<typeof card, { kind: 'session' }> =>
+                card.kind === 'session' && !card.triage && matchProject(card.projectId)
+            )
+            .slice(0, 10)
+            .map(summarizeSession)
+        : undefined;
+      return {
+        ok: true,
+        result: {
+          needsYou: needsYouSessions,
+          withSecretary,
+          running: runningSessions,
+          pending,
+          proposals,
+          todoCounts,
+          ...(daily ? { daily: { day: daily.day, counts: daily.counts } } : {}),
+          ...(done ? { done } : {}),
+        },
+      };
+    },
+
     async session_list(params) {
       const projectId = stringParam(params, 'projectId');
       const limit = countParam(params.limit, DEFAULT_SESSION_LIMIT, MAX_SESSION_LIMIT);
+      const stateFilter = stringParam(params, 'state');
+      const mineOnly = params.mineOnly === true;
+      const query = stringParam(params, 'query')?.toLowerCase();
+      const validStates: ReadonlySet<string> = new Set([
+        'running',
+        'idle',
+        'waiting',
+        'error',
+        'not-started',
+        'queued',
+      ]);
+      if (stateFilter && !validStates.has(stateFilter)) return invalidArguments;
       const { projects, sessions } = await collect(ports);
       if (projectId && !projects.some((project) => project.projectId === projectId))
         return notFound;
-      const scoped = projectId
-        ? sessions.filter((session) => session.projectId === projectId)
-        : sessions;
+      const managed = mineOnly ? ((await ports.managedSessionIds?.()) ?? new Set<string>()) : null;
+      const scoped = sessions.filter((session) => {
+        if (projectId && session.projectId !== projectId) return false;
+        if (managed && !managed.has(session.conversationId)) return false;
+        if (query && !session.title.toLowerCase().includes(query)) return false;
+        return true;
+      });
       const held = new Map<string, string[]>();
       for (const claim of (await ports.claims?.()) ?? []) {
         const keys = held.get(claim.sessionId) ?? [];
@@ -492,8 +654,11 @@ export function createSecretaryReadHandlers(ports: SecretaryReadPorts): Secretar
         held.set(claim.sessionId, keys);
       }
       const rows = [];
-      for (const session of scoped.slice(0, limit)) {
+      for (const session of scoped) {
+        if (rows.length >= limit) break;
         const status = await ports.status(session.conversationId);
+        const state = sessionState(session, status);
+        if (stateFilter && state !== stateFilter) continue;
         const subagents = presentSubagents(
           (await ports.subagents?.(session.conversationId)) ?? [],
           `session:${session.conversationId}`
@@ -503,7 +668,7 @@ export function createSecretaryReadHandlers(ports: SecretaryReadPorts): Secretar
           conversationId: session.conversationId,
           projectId: session.projectId,
           title: session.title,
-          state: sessionState(session, status),
+          state,
           ...queueFields(session),
           ...(session.archived ? { archived: true } : {}),
           pending: { approvals: status.pendingApprovals, asks: status.pendingAsks },
@@ -1054,6 +1219,26 @@ export function readPortsFor(
         limit,
       });
     },
+    models: async (visibleProjectIds) => {
+      const { listSecretaryModels } = await import('./defaults');
+      return listSecretaryModels(visibleProjectIds);
+    },
+    presets: async () => {
+      const { listSecretaryPresets } = await import('./defaults');
+      return listSecretaryPresets();
+    },
+    boardSnapshot: async () => {
+      const { dispatchPortsFor, secretaryBoard } = await import('./dispatch');
+      const { buildDaily, dailyPortsFor } = await import('./daily');
+      const { dayKey } = await import('@shared/secretary/daily');
+      const [board, daily] = await Promise.all([
+        secretaryBoard(dispatchPortsFor(ctx)),
+        buildDaily(dailyPortsFor(ctx), dayKey(Date.now())).catch(() => undefined),
+      ]);
+      return { board, ...(daily ? { daily } : {}) };
+    },
+    managedSessionIds: () =>
+      new Set(Object.keys(new SecretaryStore(ctx.dir).dispatchView().dispatched)),
   };
 }
 
