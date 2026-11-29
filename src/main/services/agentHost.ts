@@ -28,6 +28,7 @@ import {
   WORKSPACE_WRITE_TOOL_ID,
 } from '@shared/childProfileTools';
 import { resolveCompactStrategy } from '@shared/compactStrategy';
+import { normalizeContinuousMemoryTrigger } from '@shared/continuousMemoryTrigger';
 import {
   type DefaultModelRef,
   type ModelCredentialContext,
@@ -431,6 +432,7 @@ export function startAgentWorker(options: { restartCheckpointFile?: string } = {
     // 先于积压的 spawn 命令送达：新会话的工具描述按设置生成
     pushShellLimits();
     pushImageGenerationConfig();
+    pushContinuousMemoryTrigger();
     pushMcpWarmup();
     pushPinnedSessions(true);
     if (snapshotPending !== false) {
@@ -3518,6 +3520,15 @@ export function pushMaxActiveCoworkers(): void {
   worker.postMessage({
     type: 'set-max-active-coworkers',
     limit: normalizeMaxActiveCoworkers(readSettingsState()?.maxActiveCoworkers),
+  } satisfies AgentCommand);
+}
+
+/** 持续记忆触发点：worker 就绪时先于 spawn 下发，设置变更时再推；已打开会话下一轮结束时读到 */
+export function pushContinuousMemoryTrigger(): void {
+  if (!worker || !workerReady) return;
+  worker.postMessage({
+    type: 'set-continuous-memory-trigger',
+    trigger: normalizeContinuousMemoryTrigger(readSettingsState()?.continuousMemoryTrigger),
   } satisfies AgentCommand);
 }
 

@@ -27,6 +27,10 @@ import {
   parseCapabilityResult,
 } from '../capabilities/types';
 import { type CompactStrategy, parseCompactStrategy } from '../compactStrategy';
+import {
+  type ContinuousMemoryTrigger,
+  parseContinuousMemoryTrigger,
+} from '../continuousMemoryTrigger';
 import { isDcgRuleId } from '../dcgRuleMemory';
 import type { DefaultModelRef } from '../defaultModel';
 import type { ExitKind } from '../exitInterrupt';
@@ -1716,6 +1720,8 @@ export type AgentCommand =
     }
   /** 已打开会话的压缩摘要模型。缺省 model 表示改跟会话模型 */
   | { type: 'set-compact-route'; model?: SpawnModelConfig; mode?: SmartCompactMode }
+  /** 持续记忆主动压缩的触发点；已打开会话下一轮结束时生效 */
+  | { type: 'set-continuous-memory-trigger'; trigger: ContinuousMemoryTrigger }
   | { type: 'set-max-active-coworkers'; limit: number }
   /** 自动重试次数：0 关闭，-1 无限 */
   | { type: 'set-auto-retry-limit'; limit: number }
@@ -4714,6 +4720,12 @@ const agentCommandParsers = {
       (value.model === undefined || parseSpawnModelConfig(value.model) !== null) &&
       (value.mode === undefined || parseSmartCompactMode(value.mode) !== null)
       ? (value as unknown as AgentCommand)
+      : null;
+  },
+  'set-continuous-memory-trigger': (value: Record<string, unknown>): AgentCommand | null => {
+    const trigger = parseContinuousMemoryTrigger(value.trigger);
+    return hasExactKeys(value, ['type', 'trigger']) && trigger
+      ? { type: 'set-continuous-memory-trigger', trigger }
       : null;
   },
   'set-max-active-coworkers': (value: Record<string, unknown>): AgentCommand | null => {

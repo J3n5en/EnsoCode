@@ -89,6 +89,7 @@ export const CONFIG_SYNC_FIELD_POLICY = {
   smartCompactEnabled: { mode: 'portable' },
   smartCompactModel: { mode: 'portable' },
   smartCompactMode: { mode: 'portable' },
+  continuousMemoryTrigger: { mode: 'portable' },
   memoryEmbeddingModel: { mode: 'portable' },
   memoryEmbeddingAutoDownload: {
     mode: 'excluded',

@@ -99,6 +99,8 @@ enso config get providers.<id>            # apiKey、Authorization 等显示为 
 
 `longCacheRetention`（布尔，默认 `false`）打开后，会话请求（主会话、子代理、coworker、秘书、插件 agent.run）对 Anthropic Messages 接口的模型使用 1 小时 prompt cache，其余接口和标题等一次性辅助请求仍用默认 5 分钟；从下一次请求起生效，无需重启。
 
+`continuousMemoryTrigger`（对象，默认 `{"mode":"ratio","ratio":0.5,"tokens":81000}`）是压缩策略为「持续记忆」时主动压缩的触发点，按估算源 token（字符数 / 4，不含系统提示和工具 schema）计。`mode` 为 `ratio` 时阈值是会话模型上下文窗口 × `ratio`，`ratio` 取 (0, 1) 开区间；窗口未知或 `mode` 为 `calibrated` 时用 `tokens`（正整数）。三个字段必须齐全，不合法的写入会被拒绝。用户在 pi 的 `settings.json`（`<userData>/agent/pi-agent/settings.json` 或项目 `.pi/settings.json`）的 `observational-memory` 里写过任一 `compactAfterTokens*` 键时，以那边为准，这个设置不生效。新会话立即生效，已打开的会话在下一轮结束时生效，无需重启；参与配置同步。每次压缩开始时 `agent/compaction.log` 记一行 `compact-start`，写明来源（`continuous-memory` / `threshold` / `overflow` / `manual`）和当时生效的阈值。
+
 `agy`（对象，`added` 布尔、`binaryPath` 字符串、`skipPermissions` 布尔，默认 false、空路径和 false）是本机 Antigravity CLI 是否已添加、路径和跳过权限开关。`added` 为 false 时 agy cli 不出现在服务商和模型清单里；缺 `added` 的旧对象按已添加处理。路径和执行类设置，CLI 不可写，只在设置页改。
 
 `recentModels` 是模型选择器「最近使用」列表：`{ providerId, modelId }` 数组，最近的在前，最多 10 条且不重复；不符合的整体写入会被拒绝。它只存 id，不是密钥、路径或执行入口，热生效，不参与配置同步（引用本机 provider id）。

@@ -90,6 +90,7 @@ vi.mock('@earendil-works/pi-coding-agent', async (importOriginal) => {
 });
 
 import { CheckpointManager } from './checkpoint/manager';
+import { recordContinuousMemoryTrigger } from './continuousMemory/triggerRecord';
 import { recordCompactCancel } from './ensoCompact/cancel';
 import { SessionSupervisor, shouldCompactAfterModelSwitch } from './supervisor';
 
@@ -385,6 +386,63 @@ describe('SessionSupervisor compact failure', () => {
     expect(log).toContain('parent');
     expect(log).toContain('uncompressible');
     expect(log).toContain('111616');
+    await supervisor.shutdown();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it('压缩开始时把来源与生效阈值写进压缩日志：持续记忆触发与 pi 阈值分开记', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const dataDir = mkdtempSync(path.join(tmpdir(), 'enso-compact-data-'));
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-compact-')),
+      dataDir,
+    });
+    supervisor.handleCommand({ type: 'spawn-parent', identity: parent, cwd: '/workspace', model });
+    await waitFor(events, 'parent-ready');
+    const parentSession = mocks.sessions[0] as ReturnType<typeof session>;
+    Object.assign(parentSession, {
+      model: { id: 'model', contextWindow: 1_000_000 },
+      getContextUsage: () => ({ tokens: 201_047, contextWindow: 1_000_000, percent: 20 }),
+      settingsManager: { getCompactionSettings: () => ({ reserveTokens: 16_384 }) },
+    });
+
+    recordContinuousMemoryTrigger(parentSession.sessionManager as object, {
+      estimatedTokens: 500_100,
+      threshold: 500_000,
+      mode: 'ratio',
+      contextWindow: 1_000_000,
+      userConfig: false,
+    });
+    parentSession.emit({ type: 'compaction_start', reason: 'manual' });
+    parentSession.emit({ type: 'compaction_end', aborted: true });
+    parentSession.emit({ type: 'compaction_start', reason: 'threshold' });
+    parentSession.emit({ type: 'compaction_end', aborted: true });
+    parentSession.emit({ type: 'compaction_start', reason: 'manual' });
+    parentSession.emit({ type: 'compaction_end', aborted: true });
+    await settle();
+
+    const starts = readFileSync(path.join(dataDir, AGENT_COMPACTION_LOG), 'utf8')
+      .split('\n')
+      .filter((line) => line.includes('compact-start session=parent'))
+      .map((line) => JSON.parse(line.slice(line.indexOf('{'))));
+    expect(starts).toEqual([
+      expect.objectContaining({
+        source: 'continuous-memory',
+        threshold: 500_000,
+        estimatedTokens: 500_100,
+        mode: 'ratio',
+        contextTokens: 201_047,
+      }),
+      expect.objectContaining({
+        source: 'threshold',
+        contextWindow: 1_000_000,
+        reserveTokens: 16_384,
+        threshold: 983_616,
+      }),
+      expect.objectContaining({ source: 'manual' }),
+    ]);
     await supervisor.shutdown();
     rmSync(dataDir, { recursive: true, force: true });
   });

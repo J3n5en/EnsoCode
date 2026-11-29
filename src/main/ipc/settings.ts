@@ -102,6 +102,7 @@ export const SETTINGS_STATE_FIELDS = [
   'smartCompactEnabled',
   'smartCompactModel',
   'smartCompactMode',
+  'continuousMemoryTrigger',
   'autoUpdate',
   'autoRestartForUpdate',
   'updateChannel',
@@ -604,6 +605,7 @@ function scheduleWrite(
         async ({
           pushApprovalReviewer,
           pushCompactRoute,
+          pushContinuousMemoryTrigger,
           pushMaxActiveCoworkers,
           pushAutoRetryLimit,
           pushLongCacheRetention,
@@ -618,6 +620,7 @@ function scheduleWrite(
         }) => {
           pushApprovalReviewer(await readStoredOauthCredentialKeys());
           pushCompactRoute(await readStoredOauthCredentialKeys());
+          pushContinuousMemoryTrigger();
           pushMaxActiveCoworkers();
           pushAutoRetryLimit();
           pushLongCacheRetention();
@@ -742,6 +745,7 @@ export function commitSettingsTransaction(
       async ({
         pushApprovalReviewer,
         pushCompactRoute,
+        pushContinuousMemoryTrigger,
         pushMaxActiveCoworkers,
         pushAutoRetryLimit,
         pushLongCacheRetention,
@@ -756,6 +760,7 @@ export function commitSettingsTransaction(
       }) => {
         pushApprovalReviewer(await readStoredOauthCredentialKeys());
         pushCompactRoute(await readStoredOauthCredentialKeys());
+        pushContinuousMemoryTrigger();
         pushMaxActiveCoworkers();
         pushAutoRetryLimit();
         pushLongCacheRetention();

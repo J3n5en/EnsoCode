@@ -1,0 +1,182 @@
+import type { ContinuousMemoryTrigger } from '@shared/continuousMemoryTrigger';
+import { parseHTML } from 'linkedom';
+import { act, type ReactNode, useSyncExternalStore } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const harness = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  const store = {
+    state: {} as Record<string, unknown>,
+    set(patch: Record<string, unknown>) {
+      store.state = { ...store.state, ...patch };
+      for (const listener of listeners) listener();
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+  return { store };
+});
+
+function initialState() {
+  const { store } = harness;
+  return {
+    compactStrategy: 'standard',
+    smartCompactEnabled: false,
+    smartCompactModel: null,
+    smartCompactMode: 'auto',
+    continuousMemoryTrigger: {
+      mode: 'ratio',
+      ratio: 0.5,
+      tokens: 81_000,
+    } as ContinuousMemoryTrigger,
+    setCompactStrategy: (compactStrategy: string) => store.set({ compactStrategy }),
+    setSmartCompactModel: vi.fn(),
+    setSmartCompactMode: vi.fn(),
+    setContinuousMemoryTrigger: (patch: Partial<ContinuousMemoryTrigger>) =>
+      store.set({
+        continuousMemoryTrigger: {
+          ...(store.state.continuousMemoryTrigger as ContinuousMemoryTrigger),
+          ...patch,
+        },
+      }),
+  };
+}
+
+vi.mock('@/i18n', () => ({
+  useI18n: () => ({
+    locale: 'en',
+    t: (key: string, params?: Record<string, string | number>) =>
+      key.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(params?.[name] ?? '')),
+  }),
+}));
+vi.mock('@/stores/settings', () => ({
+  useSettingsStore: (select: (state: Record<string, unknown>) => unknown) =>
+    select(useSyncExternalStore(harness.store.subscribe, () => harness.store.state)),
+}));
+vi.mock('@/stores/modelDirectory/useProviders', () => ({ useOneShotProviders: () => [] }));
+vi.mock('@/components/chat/ModelPicker', () => ({
+  MODEL_PICKER_FORM_TRIGGER_CLASS: 'form-trigger',
+  ModelPicker: () => null,
+}));
+vi.mock('./NewSessionBadge', () => ({ NewSessionBadge: () => null }));
+vi.mock('./kit', () => {
+  const Row = ({
+    children,
+    rowId,
+    description,
+  }: {
+    children?: ReactNode;
+    rowId?: string;
+    description?: ReactNode;
+  }) => (
+    <div data-settings-row={rowId}>
+      <p data-description="true">{description}</p>
+      {children}
+    </div>
+  );
+  return {
+    SettingsRow: Row,
+    SettingsSubRow: Row,
+    SettingsButton: ({ children }: { children?: ReactNode }) => (
+      <button type="button">{children}</button>
+    ),
+    SettingsSelect: ({
+      value,
+      onValueChange,
+      options,
+    }: {
+      value: string;
+      onValueChange: (value: string) => void;
+      options: { value: string }[];
+    }) => (
+      <div data-select={value}>
+        {options.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            data-strategy={option.value}
+            onClick={() => onValueChange(option.value)}
+          />
+        ))}
+      </div>
+    ),
+    SettingsSegmented: ({
+      value,
+      onValueChange,
+      options,
+    }: {
+      value: string;
+      onValueChange: (value: string) => void;
+      options: { value: string }[];
+    }) => (
+      <div data-segmented={value}>
+        {options.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            data-mode={option.value}
+            onClick={() => onValueChange(option.value)}
+          />
+        ))}
+      </div>
+    ),
+    SettingsStepper: ({ value }: { value: number }) => <output data-stepper={value} />,
+  };
+});
+
+import { SmartCompactPicker } from './SmartCompactPicker';
+
+let root: Root;
+let container: HTMLElement;
+const q = (selector: string) => container.querySelector(selector);
+const click = async (selector: string) => {
+  await act(async () => (q(selector) as HTMLElement).click());
+};
+
+beforeEach(async () => {
+  const dom = parseHTML('<html><body><div id="root"></div></body></html>');
+  vi.stubGlobal('window', dom.window);
+  vi.stubGlobal('document', dom.document);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  harness.store.state = initialState();
+  container = dom.document.getElementById('root') as unknown as HTMLElement;
+  root = createRoot(container);
+  await act(async () => root.render(<SmartCompactPicker />));
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  vi.unstubAllGlobals();
+});
+
+describe('SmartCompactPicker continuous memory options', () => {
+  it('选持续记忆时展开触发选项，切走后收起', async () => {
+    expect(q('[data-continuous-memory-trigger]')).toBeNull();
+    await click('[data-strategy="continuous-memory"]');
+    expect(
+      q('[data-continuous-memory-trigger]')?.getAttribute('data-continuous-memory-trigger')
+    ).toBe('ratio');
+    await click('[data-strategy="smart"]');
+    expect(q('[data-continuous-memory-trigger]')).toBeNull();
+  });
+
+  it('比例模式显示百分比与窗口换算，切到固定阈值后只显示阈值', async () => {
+    await click('[data-strategy="continuous-memory"]');
+    const ratioRow = q('[data-settings-row="runtime.continuous-memory-ratio"]');
+    expect(ratioRow?.querySelector('[data-stepper]')?.getAttribute('data-stepper')).toBe('50');
+    expect(ratioRow?.textContent).toContain('about 500K');
+    expect(ratioRow?.textContent).toContain('about 100K');
+    expect(q('[data-settings-row="runtime.continuous-memory-tokens"]')).toBeNull();
+
+    await click('[data-mode="calibrated"]');
+    expect(q('[data-settings-row="runtime.continuous-memory-ratio"]')).toBeNull();
+    expect(
+      q('[data-settings-row="runtime.continuous-memory-tokens"] [data-stepper]')?.getAttribute(
+        'data-stepper'
+      )
+    ).toBe('81000');
+  });
+});

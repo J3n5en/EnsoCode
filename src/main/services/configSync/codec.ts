@@ -9,6 +9,7 @@ import { isReservedAgentTypeName } from '@shared/builtinAgents';
 import { isStoredChatTypography } from '@shared/chatTypography';
 import { parseCompactStrategy } from '@shared/compactStrategy';
 import { isStoredComposerToolbar } from '@shared/composerToolbar';
+import { parseContinuousMemoryTrigger } from '@shared/continuousMemoryTrigger';
 import { isPluginPresetId } from '@shared/extensionPlugins/preset';
 import { parseOauthAccountPool } from '@shared/oauthAccountPool';
 import { parseProviderHeaders } from '@shared/providers/providerHeaders';
@@ -81,6 +82,7 @@ const STATE_KEYS = [
   'compactStrategy',
   'smartCompactEnabled',
   'smartCompactMode',
+  'continuousMemoryTrigger',
   'memoryEmbeddingModel',
   'memoryDistillEnabled',
   'memoryKgEnabled',
@@ -1087,6 +1089,11 @@ export function validateBundle(
     parseSmartCompactMode(state.smartCompactMode) === null
   )
     throw new Error('Invalid state.smartCompactMode');
+  if (
+    state.continuousMemoryTrigger !== undefined &&
+    parseContinuousMemoryTrigger(state.continuousMemoryTrigger) === null
+  )
+    throw new Error('Invalid state.continuousMemoryTrigger');
   if (
     state.defaultThinkingLevel !== undefined &&
     !THINKING_LEVELS.includes(state.defaultThinkingLevel as (typeof THINKING_LEVELS)[number])

@@ -1,4 +1,5 @@
 import { isStoredComposerToolbar } from '@shared/composerToolbar';
+import { parseContinuousMemoryTrigger } from '@shared/continuousMemoryTrigger';
 import { MEMORY_DISTILL_WINDOW_MINUTES } from '@shared/memory/distillWindow';
 import {
   hasApiKeyProviderCredentials,
@@ -288,6 +289,8 @@ function validateField(field: string, value: unknown): string | null {
   if (field === 'language' && value !== 'en' && value !== 'zh') return 'language must be en or zh';
   if (field === 'longCacheRetention' && typeof value !== 'boolean')
     return 'longCacheRetention must be a boolean';
+  if (field === 'continuousMemoryTrigger' && parseContinuousMemoryTrigger(value) === null)
+    return 'continuousMemoryTrigger must be { mode: "ratio" | "calibrated", ratio: number in (0, 1), tokens: positive integer }';
   if (field === 'secretaryContextGenerationsEnabled' && typeof value !== 'boolean')
     return 'secretaryContextGenerationsEnabled must be a boolean';
   if (field === 'quoteSelectionButton' && typeof value !== 'boolean')

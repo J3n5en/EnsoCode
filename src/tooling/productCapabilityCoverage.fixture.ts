@@ -106,6 +106,9 @@ export const SETTINGS_DATA_COVERAGE = {
   smartCompactMode: excluded(
     'Verified smart compaction mode is a desktop session preference, not an Enso capability.'
   ),
+  continuousMemoryTrigger: excluded(
+    'Continuous memory compaction trigger is a desktop session preference, not an Enso capability.'
+  ),
   autoUpdate: surfaces('general.automatic-updates'),
   autoRestartForUpdate: excluded('Device auto-restart update policy; not an Enso capability.'),
   updateChannel: excluded('Device update channel policy; not an Enso capability.'),
@@ -323,6 +326,9 @@ export const SETTINGS_ACTION_COVERAGE = {
   ),
   setSmartCompactMode: excluded(
     'Verified smart compaction mode is a desktop session preference, not an Enso capability.'
+  ),
+  setContinuousMemoryTrigger: excluded(
+    'Continuous memory compaction trigger is a desktop session preference, not an Enso capability.'
   ),
   setAutoUpdate: surfaces('general.automatic-updates'),
   setAutoRestartForUpdate: excluded('Device auto-restart update policy; not an Enso capability.'),
