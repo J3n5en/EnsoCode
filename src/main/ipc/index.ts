@@ -10,6 +10,7 @@ import { registerBtwHandlers } from './btw';
 import { registerCaCertHandlers } from './caCert';
 import { registerChangesHandlers } from './changes';
 import { registerCompactionHandlers } from './compaction';
+import { registerCursorSdkHandlers } from './cursorSdk';
 import { registerDcgHandlers } from './dcg';
 import { registerElevationHandlers } from './elevation';
 import { registerExtensionPluginHandlers } from './extensionPlugins';
@@ -75,5 +76,6 @@ export function registerIpcHandlers(): void {
   registerPairBotHandlers();
   registerAppBadgeHandlers();
   registerDcgHandlers();
+  registerCursorSdkHandlers();
   registerElevationHandlers();
 }

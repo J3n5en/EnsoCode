@@ -1,5 +1,9 @@
 import { commitPendingModel, mergeFetchedModels } from '@shared/modelEntry';
-import { baseUrlAfterApiChange, isClassifierOnlyProvider } from '@shared/providerCatalog';
+import {
+  baseUrlAfterApiChange,
+  DEFAULT_BASE_URLS,
+  isClassifierOnlyProvider,
+} from '@shared/providerCatalog';
 import {
   isProviderModelRefreshIntervalHours,
   MAX_PROVIDER_MODEL_REFRESH_INTERVAL_HOURS,
@@ -18,9 +22,21 @@ import {
   proxyUrlHasCredentials,
 } from '@shared/providers/providerProxy';
 import { isValidProxyUrl } from '@shared/proxy';
-import type { ModelEntry, ModelMeta, ModelProvider } from '@shared/types';
+import type { CursorSdkStatus, ModelEntry, ModelMeta, ModelProvider } from '@shared/types';
 import { MODEL_API_KINDS } from '@shared/types/llm';
-import { CircleCheck, CircleX, Eye, EyeOff, ListPlus, Loader2, Plus, X, Zap } from 'lucide-react';
+import {
+  CircleCheck,
+  CircleX,
+  Download,
+  Eye,
+  EyeOff,
+  ListPlus,
+  Loader2,
+  Plus,
+  Trash2,
+  X,
+  Zap,
+} from 'lucide-react';
 import * as React from 'react';
 import { Button } from '@/components/ui/button';
 import {
@@ -181,6 +197,27 @@ export function ProviderApiForm({
   const [errorDetail, setErrorDetail] = React.useState<string | null>(null);
   const [expandedId, setExpandedId] = React.useState<string | null>(null);
   const [catalogMeta, setCatalogMeta] = React.useState<Record<string, ModelMeta>>({});
+  const [cursorSdkStatus, setCursorSdkStatus] = React.useState<CursorSdkStatus | null>(null);
+  const [cursorSdkBusy, setCursorSdkBusy] = React.useState<'install' | 'uninstall' | null>(null);
+  const isCursorSdk = !oauth && (api === 'cursor-sdk' || catalogId === 'cursor');
+
+  React.useEffect(() => {
+    if (!isCursorSdk) return;
+    const sdkApi = window.electronAPI?.cursorSdk;
+    if (!sdkApi || typeof sdkApi.status !== 'function') return;
+    let cancelled = false;
+    void sdkApi
+      .status()
+      .then((next) => {
+        if (!cancelled) setCursorSdkStatus(next);
+      })
+      .catch(() => {
+        /* 状态探测失败不阻断表单渲染 */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isCursorSdk]);
 
   React.useEffect(() => {
     if (!oauth) return;
@@ -226,14 +263,16 @@ export function ProviderApiForm({
   const availableTestModel = models.some((model) => model.id === testModel)
     ? testModel
     : (models.find(isEnabled)?.id ?? models[0]?.id ?? '');
-  const headers = normalizeProviderHeaders(headerRows);
-  const headerNameInvalid = headerRows.some(
-    (row) => row.name.trim() !== '' && !HEADER_NAME_RE.test(row.name.trim())
-  );
-  const headerValueInvalid = headerRows.some((row) => {
-    const value = row.value.trim();
-    return value !== '' && !isSendableHeaderValue(value);
-  });
+  const headers = isCursorSdk ? undefined : normalizeProviderHeaders(headerRows);
+  const headerNameInvalid =
+    !isCursorSdk &&
+    headerRows.some((row) => row.name.trim() !== '' && !HEADER_NAME_RE.test(row.name.trim()));
+  const headerValueInvalid =
+    !isCursorSdk &&
+    headerRows.some((row) => {
+      const value = row.value.trim();
+      return value !== '' && !isSendableHeaderValue(value);
+    });
   const headersInvalid = headerNameInvalid || headerValueInvalid;
   const proxyInvalid = !oauth && proxyMode === 'custom' && !isValidProxyUrl(proxyUrl);
   // 代理账密与 API Key 一样默认遮住
@@ -260,12 +299,54 @@ export function ProviderApiForm({
     );
   };
 
+  const effectiveApi: ModelProvider['api'] = isCursorSdk ? 'cursor-sdk' : api;
+  const effectiveBaseUrl = isCursorSdk ? DEFAULT_BASE_URLS['cursor-sdk'] : baseUrl.trim();
+  const cursorSdkReady = !isCursorSdk || cursorSdkStatus?.installed === true;
+
   const apiConfig = {
-    api,
+    api: effectiveApi,
     apiKey: apiKey.trim(),
-    baseUrl: baseUrl.trim(),
+    baseUrl: effectiveBaseUrl,
     ...(headers ? { headers } : {}),
     ...(proxy ? { proxy } : {}),
+  };
+
+  const handleInstallCursorSdk = async () => {
+    const sdkApi = window.electronAPI?.cursorSdk;
+    if (!sdkApi || cursorSdkBusy) return;
+    setCursorSdkBusy('install');
+    setStatus(null);
+    try {
+      const result = await sdkApi.install();
+      setCursorSdkStatus(result.status);
+      if (!result.ok) {
+        const text = result.error ?? t('Failed to install Cursor SDK');
+        setStatus({ ok: false, text });
+        setErrorDetail(text);
+      }
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error);
+      setStatus({ ok: false, text });
+      setErrorDetail(text);
+    } finally {
+      setCursorSdkBusy(null);
+    }
+  };
+
+  const handleUninstallCursorSdk = async () => {
+    const sdkApi = window.electronAPI?.cursorSdk;
+    if (!sdkApi || cursorSdkBusy) return;
+    setCursorSdkBusy('uninstall');
+    setStatus(null);
+    try {
+      const result = await sdkApi.uninstall();
+      setCursorSdkStatus(result.status);
+      if (!result.ok && result.error) {
+        setStatus({ ok: false, text: result.error });
+      }
+    } finally {
+      setCursorSdkBusy(null);
+    }
   };
 
   /** 选了自定义代理但地址无效时不发请求，展开高级区让错误可见 */
@@ -370,38 +451,105 @@ export function ProviderApiForm({
 
         {!oauth && (
           <>
-            <Field>
-              <FieldLabel>{t('API Type')}</FieldLabel>
-              <Select
-                items={API_KIND_LABELS}
-                value={api}
-                onValueChange={(value) => {
-                  const nextApi = value as ModelProvider['api'];
-                  setBaseUrl((current) => baseUrlAfterApiChange(nextApi, current));
-                  setApi(nextApi);
-                }}
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectPopup zIndex={Z_INDEX.DROPDOWN_IN_MODAL}>
-                  {MODEL_API_KINDS.map((kind) => (
-                    <SelectItem key={kind} value={kind}>
-                      {API_KIND_LABELS[kind]}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            </Field>
+            {catalogId !== 'cursor' && (
+              <Field>
+                <FieldLabel>{t('API Type')}</FieldLabel>
+                <Select
+                  items={API_KIND_LABELS}
+                  value={api}
+                  onValueChange={(value) => {
+                    const nextApi = value as ModelProvider['api'];
+                    setBaseUrl((current) => baseUrlAfterApiChange(nextApi, current));
+                    setApi(nextApi);
+                  }}
+                >
+                  <SelectTrigger className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectPopup zIndex={Z_INDEX.DROPDOWN_IN_MODAL}>
+                    {MODEL_API_KINDS.map((kind) => (
+                      <SelectItem key={kind} value={kind}>
+                        {API_KIND_LABELS[kind]}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </Field>
+            )}
 
-            <Field>
-              <FieldLabel>{t('Base URL')}</FieldLabel>
-              <Input
-                value={baseUrl}
-                onChange={(event) => setBaseUrl(event.target.value)}
-                placeholder="https://..."
-              />
-            </Field>
+            {isCursorSdk ? (
+              <div
+                data-slot="cursor-sdk-runtime"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-md bg-muted/40 px-3 py-2.5"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex items-center gap-1.5 text-xs font-medium">
+                    {cursorSdkStatus?.installed ? (
+                      <>
+                        <CircleCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-500" />
+                        <span>
+                          {t('Cursor SDK v{{version}} installed', {
+                            version: cursorSdkStatus.version,
+                          })}
+                        </span>
+                      </>
+                    ) : (
+                      <span>{t('Cursor SDK runtime required')}</span>
+                    )}
+                  </div>
+                  <p className="text-muted-foreground text-xs">
+                    {cursorSdkStatus?.supported === false
+                      ? t('Cursor SDK is not supported on this platform.')
+                      : t(
+                          'Runs models via official @cursor/sdk local mode while keeping EnsoCode tools and approvals (~9 MB download).'
+                        )}
+                  </p>
+                </div>
+                {cursorSdkStatus?.supported !== false &&
+                  (cursorSdkStatus?.installed ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={cursorSdkBusy !== null || busy !== null}
+                      onClick={() => void handleUninstallCursorSdk()}
+                    >
+                      {cursorSdkBusy === 'uninstall' ? (
+                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                      )}
+                      {t('Uninstall')}
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={cursorSdkBusy !== null || busy !== null}
+                      onClick={() => void handleInstallCursorSdk()}
+                    >
+                      {cursorSdkBusy === 'install' ? (
+                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Download className="mr-1.5 h-3.5 w-3.5" />
+                      )}
+                      {cursorSdkBusy === 'install'
+                        ? t('Installing Cursor SDK...')
+                        : t('Install Cursor SDK')}
+                    </Button>
+                  ))}
+              </div>
+            ) : (
+              <Field>
+                <FieldLabel>{t('Base URL')}</FieldLabel>
+                <Input
+                  value={baseUrl}
+                  onChange={(event) => setBaseUrl(event.target.value)}
+                  placeholder="https://..."
+                />
+              </Field>
+            )}
 
             <Field>
               <FieldLabel>{t('API Key')}</FieldLabel>
@@ -562,84 +710,88 @@ export function ProviderApiForm({
                     </SettingsSubRow>
                   )}
                 </div>
-                <SettingsSubRow rowId="providers.request-headers" label={t('Request headers')}>
-                  <SettingsButton
-                    variant="ghost"
-                    onClick={() =>
-                      setHeaderRows((current) => [
-                        ...current,
-                        { key: crypto.randomUUID(), name: '', value: '' },
-                      ])
-                    }
-                  >
-                    + {t('Add header')}
-                  </SettingsButton>
-                </SettingsSubRow>
-                {(headerRows.length > 0 || headerValueInvalid) && (
-                  <div className="space-y-2 border-border border-b py-2 pl-10">
-                    {headerRows.map((row) => {
-                      const nameInvalid =
-                        row.name.trim() !== '' && !HEADER_NAME_RE.test(row.name.trim());
-                      const valueInvalid =
-                        row.value.trim() !== '' && !isSendableHeaderValue(row.value.trim());
-                      return (
-                        <div key={row.key} className="flex min-w-0 items-center gap-2">
-                          <Input
-                            value={row.name}
-                            placeholder="Header-Name"
-                            aria-invalid={nameInvalid || undefined}
-                            spellCheck={false}
-                            className="min-w-0 flex-1"
-                            onChange={(event) =>
-                              setHeaderRows((current) =>
-                                current.map((entry) =>
-                                  entry.key === row.key
-                                    ? { ...entry, name: event.target.value }
-                                    : entry
-                                )
-                              )
-                            }
-                          />
-                          <Input
-                            value={row.value}
-                            aria-invalid={valueInvalid || undefined}
-                            spellCheck={false}
-                            className="min-w-0 flex-1"
-                            onChange={(event) =>
-                              setHeaderRows((current) =>
-                                current.map((entry) =>
-                                  entry.key === row.key
-                                    ? { ...entry, value: event.target.value }
-                                    : entry
-                                )
-                              )
-                            }
-                          />
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="shrink-0"
-                            aria-label={t('Remove header')}
-                            onClick={() =>
-                              setHeaderRows((current) =>
-                                current.filter((entry) => entry.key !== row.key)
-                              )
-                            }
-                          >
-                            <X className="h-4 w-4" />
-                          </Button>
-                        </div>
-                      );
-                    })}
-                    {headerValueInvalid ? (
-                      <p role="alert" className="text-destructive-text text-xs">
-                        {t(
-                          'Header values can only contain tab and single-byte characters (no Chinese, newlines, or NUL).'
-                        )}
-                      </p>
-                    ) : null}
-                  </div>
+                {!isCursorSdk && (
+                  <>
+                    <SettingsSubRow rowId="providers.request-headers" label={t('Request headers')}>
+                      <SettingsButton
+                        variant="ghost"
+                        onClick={() =>
+                          setHeaderRows((current) => [
+                            ...current,
+                            { key: crypto.randomUUID(), name: '', value: '' },
+                          ])
+                        }
+                      >
+                        + {t('Add header')}
+                      </SettingsButton>
+                    </SettingsSubRow>
+                    {(headerRows.length > 0 || headerValueInvalid) && (
+                      <div className="space-y-2 border-border border-b py-2 pl-10">
+                        {headerRows.map((row) => {
+                          const nameInvalid =
+                            row.name.trim() !== '' && !HEADER_NAME_RE.test(row.name.trim());
+                          const valueInvalid =
+                            row.value.trim() !== '' && !isSendableHeaderValue(row.value.trim());
+                          return (
+                            <div key={row.key} className="flex min-w-0 items-center gap-2">
+                              <Input
+                                value={row.name}
+                                placeholder="Header-Name"
+                                aria-invalid={nameInvalid || undefined}
+                                spellCheck={false}
+                                className="min-w-0 flex-1"
+                                onChange={(event) =>
+                                  setHeaderRows((current) =>
+                                    current.map((entry) =>
+                                      entry.key === row.key
+                                        ? { ...entry, name: event.target.value }
+                                        : entry
+                                    )
+                                  )
+                                }
+                              />
+                              <Input
+                                value={row.value}
+                                aria-invalid={valueInvalid || undefined}
+                                spellCheck={false}
+                                className="min-w-0 flex-1"
+                                onChange={(event) =>
+                                  setHeaderRows((current) =>
+                                    current.map((entry) =>
+                                      entry.key === row.key
+                                        ? { ...entry, value: event.target.value }
+                                        : entry
+                                    )
+                                  )
+                                }
+                              />
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="shrink-0"
+                                aria-label={t('Remove header')}
+                                onClick={() =>
+                                  setHeaderRows((current) =>
+                                    current.filter((entry) => entry.key !== row.key)
+                                  )
+                                }
+                              >
+                                <X className="h-4 w-4" />
+                              </Button>
+                            </div>
+                          );
+                        })}
+                        {headerValueInvalid ? (
+                          <p role="alert" className="text-destructive-text text-xs">
+                            {t(
+                              'Header values can only contain tab and single-byte characters (no Chinese, newlines, or NUL).'
+                            )}
+                          </p>
+                        ) : null}
+                      </div>
+                    )}
+                  </>
                 )}
               </SettingsExpandableRow>
             </div>
@@ -665,7 +817,7 @@ export function ProviderApiForm({
                 variant="ghost"
                 size="sm"
                 className="h-6 gap-1 px-2 text-xs"
-                disabled={busy !== null}
+                disabled={busy !== null || cursorSdkBusy !== null || !cursorSdkReady}
                 onClick={handleFetchModels}
               >
                 {busy === 'fetch' ? (
@@ -776,7 +928,7 @@ export function ProviderApiForm({
               type="button"
               variant="outline"
               size="sm"
-              disabled={busy !== null}
+              disabled={busy !== null || cursorSdkBusy !== null || !cursorSdkReady}
               onClick={handleTest}
             >
               {busy === 'test' ? (
@@ -842,9 +994,9 @@ export function ProviderApiForm({
               onSave(
                 {
                   name: name.trim(),
-                  api,
+                  api: effectiveApi,
                   apiKey: apiKey.trim(),
-                  baseUrl: baseUrl.trim(),
+                  baseUrl: effectiveBaseUrl,
                   models: commitPendingModel(models, newModel),
                   headers,
                   proxy,

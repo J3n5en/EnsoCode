@@ -1,5 +1,6 @@
 import type { Api, Provider } from '@earendil-works/pi-ai';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { CURSOR_SDK_API_ID } from '@shared/cursorSdk/constants';
 import { findCatalogModelById, resolveCustomModelCapabilities } from '@shared/modelCatalog';
 import { type ModelDirectorySnapshot, parseModelDirectorySnapshot } from '@shared/modelDirectory';
 import { findModelsDevModel, mergeCatalogEntry } from '@shared/modelsDevCatalog';
@@ -17,6 +18,7 @@ import {
   type ModelThinkingLevelOverride,
 } from '@shared/types/llm';
 import { version } from '../../package.json';
+import { streamCursorSdk } from './cursorSdk/provider';
 import { resolveCustomModelCompat, selectCatalogEntryForCompat } from './customModelCompat';
 import { modelsDevModelsFromEnv } from './modelsDevCache';
 import { withOpenAIResponsesRouting } from './openaiResponsesRouting';
@@ -288,6 +290,15 @@ export function registerCustomProviderModels(
     apiKey: provider.apiKey,
     headers: providerRequestHeaders(provider.headers),
     models: [...known.values()],
+    ...(provider.api === CURSOR_SDK_API_ID
+      ? {
+          streamSimple: (model, context, opts) =>
+            streamCursorSdk(model, context, {
+              ...opts,
+              apiKey: opts?.apiKey || provider.apiKey,
+            }),
+        }
+      : {}),
   });
   const registered = runtime.getProvider(providerId);
   if (!registered) throw new Error(`provider not found after register: ${providerId}`);

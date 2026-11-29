@@ -245,6 +245,7 @@ import type {
   DesignTopLeftRect,
   DesignXyRect,
 } from '@shared/types/browser';
+import type { CursorSdkActionResult, CursorSdkStatus } from '@shared/types/cursorSdk';
 import type {
   DcgActionResult,
   DcgRuleExemption,
@@ -1046,6 +1047,14 @@ const electronAPI = {
     listExemptions: (): Promise<DcgRuleExemption[]> =>
       ipcRenderer.invoke(IPC_CHANNELS.DCG_EXEMPTIONS_LIST),
     clearExemptions: (): Promise<boolean> => ipcRenderer.invoke(IPC_CHANNELS.DCG_EXEMPTIONS_CLEAR),
+  },
+
+  cursorSdk: {
+    status: (): Promise<CursorSdkStatus> => ipcRenderer.invoke(IPC_CHANNELS.CURSOR_SDK_STATUS),
+    install: (): Promise<CursorSdkActionResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.CURSOR_SDK_INSTALL),
+    uninstall: (): Promise<CursorSdkActionResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.CURSOR_SDK_UNINSTALL),
   },
 
   providers: {

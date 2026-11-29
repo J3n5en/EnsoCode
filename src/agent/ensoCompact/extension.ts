@@ -4,6 +4,7 @@ import type {
   SessionBeforeCompactEvent,
 } from '@earendil-works/pi-coding-agent';
 import { AGY_API_ID, AGY_PROVIDER_ID } from '@shared/agy/constants';
+import { CURSOR_SDK_API_ID } from '@shared/cursorSdk/constants';
 import { directModelFor } from '../virtualModels';
 import { type EvictedItem, selectKeptBoundary } from './budget';
 import { recordCompactCancel } from './cancel';
@@ -200,8 +201,12 @@ export function createEnsoCompactHandler(options: EnsoCompactOptions = {}) {
         tokensBefore,
       },
     });
-    // agy 不接摘要请求（它自己管上下文）：不去试，直接本地确定性兜底
-    if (model.provider === AGY_PROVIDER_ID || model.api === AGY_API_ID) {
+    // agy / cursor-sdk 不接摘要请求（它们自己管上下文）：不去试，直接本地确定性兜底
+    if (
+      model.provider === AGY_PROVIDER_ID ||
+      model.api === AGY_API_ID ||
+      model.api === CURSOR_SDK_API_ID
+    ) {
       return finish(assembleFallback(facts, [], previousSummary));
     }
     const preferSingle = estimateTextTokens(transcript) < singlePassMaxTokens;

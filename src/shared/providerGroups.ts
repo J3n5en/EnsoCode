@@ -17,6 +17,7 @@ export const CUSTOM_VENDOR_ID = '__custom';
 const VENDOR_BY_HOST: Readonly<Record<string, string>> = {
   'api.anthropic.com': 'anthropic',
   'api.openai.com': 'openai',
+  'api.cursor.com': 'cursor',
   'generativelanguage.googleapis.com': 'google',
   'api.deepseek.com': 'deepseek',
   'api.x.ai': 'xai',
@@ -45,6 +46,7 @@ const VENDOR_BY_HOST_SUFFIX: readonly (readonly [string, string])[] = [
 const VENDOR_LABELS: Readonly<Record<string, string>> = {
   anthropic: 'Anthropic',
   openai: 'OpenAI',
+  cursor: 'Cursor',
   google: 'Google',
   deepseek: 'DeepSeek',
   xai: 'xAI',

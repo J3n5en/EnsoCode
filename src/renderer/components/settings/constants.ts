@@ -10,6 +10,7 @@ export const API_KIND_LABELS: Record<ModelApiKind, string> = {
   'anthropic-messages': 'Anthropic',
   'google-generative-ai': 'Gemini',
   'typesafe-system-one': 'TypeSafe System One',
+  'cursor-sdk': 'Cursor SDK (Local)',
   ollama: 'Ollama',
 };
 

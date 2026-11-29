@@ -1164,6 +1164,17 @@ export const zhTranslations: Record<string, string> = {
   'Sign in in your browser and use your subscription account.': '在浏览器中登录并使用订阅账号。',
   'Configure an endpoint and key, then fetch or test its models.':
     '配置端点和密钥后，再拉取或测试模型。',
+  'API Key (Cursor SDK Local)': 'API Key（Cursor SDK Local）',
+  'Use a Cursor API key via @cursor/sdk local mode with EnsoCode tools.':
+    '使用 Cursor API Key，通过官方 @cursor/sdk Local 模式调用模型并保留 EnsoCode 工具。',
+  'Cursor SDK runtime required': '需要安装 Cursor SDK 运行时',
+  'Cursor SDK v{{version}} installed': 'Cursor SDK v{{version}} 已安装',
+  'Cursor SDK is not supported on this platform.': '当前平台暂不支持 Cursor SDK。',
+  'Runs models via official @cursor/sdk local mode while keeping EnsoCode tools and approvals (~9 MB download).':
+    '通过官方 @cursor/sdk Local 模式获取模型响应，同时完整保留 EnsoCode 工具与审批能力（约 9 MB 下载）。',
+  'Install Cursor SDK': '安装 Cursor SDK',
+  'Installing Cursor SDK...': '正在安装 Cursor SDK...',
+  'Failed to install Cursor SDK': '安装 Cursor SDK 失败',
   'Authorization failed': '授权失败',
   'Authorizing {{provider}}': '正在授权 {{provider}}',
   'Enter this code in your browser': '请在浏览器中输入此代码',
