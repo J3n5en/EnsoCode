@@ -585,11 +585,13 @@ describe('settings广播策略', () => {
     const sender = { sender: owner.webContents };
     type Conversations = { state: { conversations: Record<string, unknown>; order: string[] } };
 
+    // 写回要带本次启动周期内的确认号：先读一次拿到起点
+    const initial = (await read(sender)) as { seq: number };
     await write(
       sender,
       'enso-conversations',
       { state: { conversations: { a: { id: 'a', title: 'x' } }, order: ['a'] } },
-      0
+      initial.seq
     );
     const first = (await read(sender)) as { value: Conversations; seq: number };
     expect(first.value.state.conversations).toHaveProperty('a');

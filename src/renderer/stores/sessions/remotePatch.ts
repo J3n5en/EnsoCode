@@ -52,12 +52,26 @@ export function applyConversationsPatchToState<C extends object>(
   return { conversations, order, activeId };
 }
 
-/** 写回被拒或校对发现磁盘变了：整份重读后把磁盘行补回内存 */
+/**
+ * 写回被拒或校对发现磁盘变了：整份重读后以当前内存为基线求差，磁盘上没有的字段在内存里也删掉，
+ * 否则旧内存里 Main 已清掉的字段（如 goal）留着，下次写回又被当成本端改动落盘。
+ * 只在内存里的会话（btw、刚建还没落盘的）不删；运行态字段不参与比较。
+ */
 export function resyncConversationsState<C extends object>(
   state: PatchTarget<C>,
   disk: unknown
 ): PatchTarget<C> {
-  return applyConversationsPatchToState(state, diffConversations(undefined, disk));
+  const persisted: Record<string, Record<string, unknown>> = {};
+  for (const [id, conversation] of Object.entries(state.conversations)) {
+    const row: Record<string, unknown> = { ...(conversation as Record<string, unknown>) };
+    for (const key of RUNTIME_KEYS) delete row[key];
+    persisted[id] = row;
+  }
+  const patch = diffConversations(
+    { state: { conversations: persisted, order: state.order } },
+    disk
+  );
+  return applyConversationsPatchToState(state, { ...patch, removes: [] });
 }
 
 /** 已应用补丁的序号，persist 写回时作为确认号上报给 Main */

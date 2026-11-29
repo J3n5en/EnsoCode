@@ -240,7 +240,8 @@ describe('electronShim 乐观缓存水合与写入门禁', () => {
     const sRes = await ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_READ);
     expect(sRes).toEqual({ 'enso-settings': { state: { theme: 'light' }, version: 1 } });
     const cRes = await ipcRenderer.invoke(IPC_CHANNELS.CONVERSATIONS_READ);
-    expect(cRes).toEqual({ seq: 5, value: { state: { order: ['c1'], conversations: {} } } });
+    // 缓存里的序号可能来自旧启动周期：乐观水合清零，Main 会拒收带它的写回
+    expect(cRes).toEqual({ seq: 0, value: { state: { order: ['c1'], conversations: {} } } });
     expect(onOptimistic).toHaveBeenCalled();
 
     // 后台校对尚未完成前，写回 SETTINGS_WRITE_KEY 必须被门禁拒绝（绝不发给宿主覆盖最新状态）
@@ -303,6 +304,49 @@ describe('electronShim 乐观缓存水合与写入门禁', () => {
     );
 
     ipcRenderer.removeListener(IPC_CHANNELS.SETTINGS_CHANGED, settingsChanged);
+    ipcRenderer.removeListener(IPC_CHANNELS.CONVERSATIONS_RESYNC, convResync);
+    remoteBridge.optimistic = undefined;
+  });
+
+  it('会话表校对没变也整份重读一次：乐观水合清零的确认号换回真实序号', async () => {
+    vi.resetModules();
+    const { ipcRenderer, remoteBridge } = await import('./electronShim');
+    const reads = (
+      window.parent as unknown as { __ensoRemoteReads: Map<string, { h: string; json: string }> }
+    ).__ensoRemoteReads;
+    const cached = { seq: 9, value: { state: { order: ['c1'], conversations: {} } } };
+    reads.set(`${IPC_CHANNELS.CONVERSATIONS_READ}\0[]`, {
+      h: 'h-same',
+      json: JSON.stringify(cached),
+    });
+    let releaseConv!: (v: string) => void;
+    invoke.mockClear();
+    invoke.mockImplementation((ch: string) =>
+      ch === IPC_CHANNELS.CONVERSATIONS_READ
+        ? new Promise<string>((r) => {
+            releaseConv = r;
+          })
+        : Promise.resolve('true')
+    );
+    const convResync = vi.fn();
+    ipcRenderer.on(IPC_CHANNELS.CONVERSATIONS_RESYNC, convResync);
+    const onVerified = vi.fn();
+    remoteBridge.optimistic = { enabled: true, onVerified };
+
+    expect(await ipcRenderer.invoke(IPC_CHANNELS.CONVERSATIONS_READ)).toEqual({
+      ...cached,
+      seq: 0,
+    });
+    releaseConv(JSON.stringify({ __ensoCached: { h: 'h-same', same: 1 } }));
+    await vi.waitFor(() =>
+      expect(onVerified).toHaveBeenCalledWith(IPC_CHANNELS.CONVERSATIONS_READ, false)
+    );
+    expect(convResync).toHaveBeenCalledTimes(1);
+
+    const reads0 = invoke.mock.calls.length;
+    expect(await ipcRenderer.invoke(IPC_CHANNELS.CONVERSATIONS_READ)).toEqual(cached);
+    expect(invoke.mock.calls.length).toBe(reads0);
+
     ipcRenderer.removeListener(IPC_CHANNELS.CONVERSATIONS_RESYNC, convResync);
     remoteBridge.optimistic = undefined;
   });

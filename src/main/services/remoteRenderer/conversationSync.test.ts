@@ -53,12 +53,15 @@ const insert = (id: string, order: string[]) => ({
 });
 
 let sync: typeof import('./conversationSync');
+/** 本次加载的启动序号：读回拿到它，没确认过后续补丁的写回就带它 */
+let boot = 0;
 
 beforeEach(async () => {
   peers.local = null;
   peers.remote = [];
   vi.resetModules();
   sync = await import('./conversationSync');
+  boot = sync.conversationsPatchSeq();
 });
 
 describe('会话账本', () => {
@@ -76,12 +79,12 @@ describe('会话账本', () => {
     const disk = blob({ a: row('a'), b: row('b') }, ['a', 'b']);
     sync.readConversationsFor(desktop, disk);
     const value = { ...disk, state: { ...disk.state, activeId: 'b' } };
-    const merged = sync.mergeConversationsWrite(desktop, disk, value, 0) as Blob;
+    const merged = sync.mergeConversationsWrite(desktop, disk, value, boot) as Blob;
     expect(merged.state.activeId).toBe('b');
 
     const solo = peer();
     peers.local = solo;
-    const first = sync.mergeConversationsWrite(solo, undefined, value, 0) as Blob;
+    const first = sync.mergeConversationsWrite(solo, undefined, value, boot) as Blob;
     expect(first.version).toBe(3);
     expect(first.state.activeId).toBe('b');
   });
@@ -94,7 +97,7 @@ describe('会话账本', () => {
     const disk = blob({ a: row('a'), b: row('b') }, ['a', 'b']);
     sync.readConversationsFor(phone, disk);
     const value = { ...disk, state: { ...disk.state, activeId: 'b' } };
-    const merged = sync.mergeConversationsWrite(phone, disk, value, 0) as Blob;
+    const merged = sync.mergeConversationsWrite(phone, disk, value, boot) as Blob;
     expect(merged.state.activeId).toBe('a');
   });
 
@@ -102,12 +105,12 @@ describe('会话账本', () => {
     const desktop = peer();
     peers.local = desktop;
     const disk = blob({ a: row('a') }, ['a']);
-    expect(sync.readConversationsFor(desktop, disk)).toEqual({ value: disk, seq: 0 });
+    expect(sync.readConversationsFor(desktop, disk)).toEqual({ value: disk, seq: boot });
 
     const inserted = sync.applyMainConversationsPatch(disk, insert('m', ['m', 'a']));
-    expect(desktop.sent).toEqual([{ ...insert('m', ['m', 'a']), seq: 1 }]);
+    expect(desktop.sent).toEqual([{ ...insert('m', ['m', 'a']), seq: boot + 1 }]);
 
-    expect(sync.mergeConversationsWrite(desktop, inserted, disk, 0)).toEqual(inserted);
+    expect(sync.mergeConversationsWrite(desktop, inserted, disk, boot)).toEqual(inserted);
   });
 
   it('先回放已确认的补丁再求差量，renderer 的删除才会落到磁盘', () => {
@@ -134,8 +137,8 @@ describe('会话账本', () => {
     const desktopValue = blob({ a: row('a'), d: row('d') }, ['d', 'a']);
     const browserValue = blob({ a: row('a'), r: row('r') }, ['r', 'a']);
 
-    const afterDesktop = sync.mergeConversationsWrite(desktop, disk, desktopValue, 0);
-    const afterBrowser = sync.mergeConversationsWrite(browser, afterDesktop, browserValue, 0);
+    const afterDesktop = sync.mergeConversationsWrite(desktop, disk, desktopValue, boot);
+    const afterBrowser = sync.mergeConversationsWrite(browser, afterDesktop, browserValue, boot);
 
     const sequential = applyConversationsPatch(
       applyConversationsPatch(disk, diffConversations(disk, desktopValue)),
@@ -156,7 +159,7 @@ describe('会话账本', () => {
       desktop,
       inserted,
       blob({ a: row('a', { pinned: true }) }, ['a']),
-      0
+      boot
     ) as Blob;
     expect(merged.state.conversations.m).toEqual(row('m'));
     expect(merged.state.conversations.a.pinned).toBe(true);
@@ -171,7 +174,7 @@ describe('会话账本', () => {
     const inserted = sync.applyMainConversationsPatch(disk, insert('m', ['m', 'a']));
 
     const reread = sync.readConversationsFor(desktop, inserted);
-    expect(reread).toEqual({ value: inserted, seq: 1 });
+    expect(reread).toEqual({ value: inserted, seq: boot + 1 });
 
     const second = sync.applyMainConversationsPatch(inserted, insert('n', ['n', 'm', 'a']));
     expect(sync.mergeConversationsWrite(desktop, second, inserted, reread.seq)).toEqual(second);
@@ -185,7 +188,7 @@ describe('会话账本', () => {
     const inserted = sync.applyMainConversationsPatch(disk, insert('m', ['m', 'a']));
 
     sync.noteConversationsRead(desktop, inserted);
-    const merged = sync.mergeConversationsWrite(desktop, inserted, disk, 0) as Blob;
+    const merged = sync.mergeConversationsWrite(desktop, inserted, disk, boot) as Blob;
     expect(merged.state.conversations.m).toEqual(row('m'));
   });
 
@@ -198,11 +201,11 @@ describe('会话账本', () => {
     const off = sync.onConversationsMerged((patch) => seen.push(patch));
 
     const pinned = blob({ a: row('a', { pinned: true }) }, ['a']);
-    sync.mergeConversationsWrite(desktop, disk, pinned, 0);
+    sync.mergeConversationsWrite(desktop, disk, pinned, boot);
     expect(seen).toEqual([diffConversations(disk, pinned)]);
 
     off();
-    sync.mergeConversationsWrite(desktop, pinned, disk, 1);
+    sync.mergeConversationsWrite(desktop, pinned, disk, boot);
     expect(seen).toHaveLength(1);
   });
 
@@ -216,7 +219,7 @@ describe('会话账本', () => {
     sync.readConversationsFor(desktop, disk);
     sync.noteConversationsRead(browser, disk);
 
-    const merged = sync.mergeConversationsWrite(browser, disk, blob({}, []), 0);
+    const merged = sync.mergeConversationsWrite(browser, disk, blob({}, []), boot);
 
     expect(merged).toBe(disk);
     expect(desktop.sent).toEqual([]);
@@ -238,7 +241,7 @@ describe('会话账本', () => {
     const seen: unknown[] = [];
     const off = sync.onConversationsMerged((patch) => seen.push(patch));
 
-    const merged = sync.mergeConversationsWrite(browser, disk, blob({ x: row('x') }, ['x']), 0);
+    const merged = sync.mergeConversationsWrite(browser, disk, blob({ x: row('x') }, ['x']), boot);
     off();
 
     expect(merged).toBe(disk);
@@ -254,7 +257,7 @@ describe('会话账本', () => {
       'b',
       'c',
     ]);
-    const after = sync.mergeConversationsWrite(browser, disk, resynced, 0) as Blob;
+    const after = sync.mergeConversationsWrite(browser, disk, resynced, boot) as Blob;
     expect(Object.keys(after.state.conversations).sort()).toEqual(['a', 'b', 'c', 'x']);
     warn.mockRestore();
   });
@@ -281,7 +284,7 @@ describe('会话账本', () => {
     const disk = blob({ a: row('a'), b: row('b') }, ['a', 'b']);
     sync.readConversationsFor(desktop, disk);
 
-    const merged = sync.mergeConversationsWrite(desktop, disk, blob({ b: row('b') }, ['b']), 0);
+    const merged = sync.mergeConversationsWrite(desktop, disk, blob({ b: row('b') }, ['b']), boot);
     expect((merged as Blob).state.order).toEqual(['b']);
     expect(desktop.signals).toEqual([]);
   });
@@ -293,7 +296,7 @@ describe('会话账本', () => {
     sync.readConversationsFor(desktop, disk);
 
     const removed = sync.applyMainConversationsPatch(disk, { upserts: {}, removes: ['a'] });
-    const merged = sync.mergeConversationsWrite(desktop, removed, blob({}, []), 0) as Blob;
+    const merged = sync.mergeConversationsWrite(desktop, removed, blob({}, []), boot) as Blob;
 
     expect(merged.state.conversations).toEqual({});
     expect(merged.state.order).toEqual([]);
@@ -312,7 +315,7 @@ describe('会话账本', () => {
       desktop,
       inserted,
       blob({ r: row('r') }, ['r']),
-      0
+      boot
     ) as Blob;
 
     expect(merged.state.order).toEqual(['m', 'r']);
@@ -355,6 +358,7 @@ describe('远端旧缓存回写已清除的 goal', () => {
     const resynced = resyncConversationsState(memory, verified.value);
 
     // 远端随后任何一次写回都带着它的内存
+    const pushed = desktop.sent.length;
     const written = sync.mergeConversationsWrite(
       remote,
       cleared,
@@ -363,6 +367,135 @@ describe('远端旧缓存回写已清除的 goal', () => {
     ) as Blob;
 
     expect(written.state.conversations.c1).not.toHaveProperty('goal');
-    expect(desktop.sent.some((patch) => JSON.stringify(patch).includes('"goal"'))).toBe(false);
+    expect(desktop.sent.slice(pushed).some((patch) => JSON.stringify(patch).includes('goal'))).toBe(
+      false
+    );
+  });
+
+  it('派出会话的 goal 只认 Main：写回里的 goal 差量丢弃，并给写回方推回磁盘值', () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const desktop = peer();
+    const remote = peer();
+    peers.local = desktop;
+    peers.remote = [remote];
+    const disk = blob({ c1: row('c1', { driver: 'main' }), d: row('d') }, ['c1', 'd']);
+    const { seq } = sync.readConversationsFor(remote, disk);
+
+    // 旧内存：派出会话带着已清掉的 goal，同时改了标题；普通会话也设了 goal
+    const stale = blob(
+      { c1: row('c1', { driver: 'main', goal, title: 'renamed' }), d: row('d', { goal }) },
+      ['c1', 'd']
+    );
+    const written = sync.mergeConversationsWrite(remote, disk, stale, seq) as Blob;
+
+    expect(written.state.conversations.c1).not.toHaveProperty('goal');
+    expect(written.state.conversations.c1.title).toBe('renamed');
+    expect(written.state.conversations.d.goal).toEqual(goal);
+    expect(remote.sent).toEqual([
+      { upserts: { c1: { set: {}, unset: ['goal'] } }, removes: [], seq: boot + 1 },
+    ]);
+    expect(desktop.sent).toHaveLength(1);
+    expect(JSON.stringify(desktop.sent[0].upserts)).not.toContain('"c1":{"set":{"goal"');
+    expect(String(info.mock.calls[0]?.[0])).toContain(`sender=${remote.id}`);
+    expect(String(info.mock.calls[0]?.[0])).toContain('ids=c1');
+
+    // 写回方应用并确认纠正补丁后，内存与磁盘一致，再写回不再带 goal 差量，也不再记日志
+    info.mockClear();
+    const corrected = blob(
+      { c1: row('c1', { driver: 'main', title: 'renamed' }), d: row('d', { goal }) },
+      ['c1', 'd']
+    );
+    const again = sync.mergeConversationsWrite(remote, written, corrected, boot + 1) as Blob;
+    expect(again.state.conversations.c1).not.toHaveProperty('goal');
+    expect(again).toEqual(written);
+    expect(info).not.toHaveBeenCalled();
+    info.mockRestore();
+  });
+
+  it('派出会话行上 Main 设的 goal 不会被写回删掉，写回方被推回磁盘上的 goal', () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const remote = peer();
+    peers.remote = [remote];
+    const disk = blob({ c1: row('c1', { driver: 'main', goal }) }, ['c1']);
+    const { seq } = sync.readConversationsFor(remote, disk);
+    const written = sync.mergeConversationsWrite(
+      remote,
+      disk,
+      blob({ c1: row('c1', { driver: 'main' }) }, ['c1']),
+      seq
+    ) as Blob;
+    expect(written.state.conversations.c1.goal).toEqual(goal);
+    expect(remote.sent).toEqual([
+      { upserts: { c1: { set: { goal }, unset: [] } }, removes: [], seq: boot + 1 },
+    ]);
+    vi.restoreAllMocks();
+  });
+
+  it('写回改了派出会话的排队条数时记一条 info，带 sender 与序号', () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const remote = peer();
+    peers.remote = [remote];
+    const disk = blob({ c1: row('c1', { driver: 'main' }) }, ['c1']);
+    const { seq } = sync.readConversationsFor(remote, disk);
+    const queued = [{ id: 'q1', text: 'next' }];
+    const written = sync.mergeConversationsWrite(
+      remote,
+      disk,
+      blob({ c1: row('c1', { driver: 'main', queuedMessages: queued }) }, ['c1']),
+      seq
+    ) as Blob;
+    expect(written.state.conversations.c1.queuedMessages).toEqual(queued);
+    expect(info).toHaveBeenCalledTimes(1);
+    expect(String(info.mock.calls[0]?.[0])).toMatch(
+      new RegExp(`sender=${remote.id} ack=${seq} seq=${seq} id=c1 0→1`)
+    );
+    info.mockRestore();
+  });
+});
+
+describe('补丁序号带启动周期', () => {
+  const disk = blob({ a: row('a') }, ['a']);
+  const renamed = blob({ a: row('a', { title: 'renamed' }) }, ['a']);
+
+  it.each([
+    ['旧周期或乐观水合清零的确认号', () => 0],
+    ['低于本次启动起点的确认号', () => boot - 1],
+    ['大于已发出最大序号的确认号', () => boot + 1],
+  ])('%s的写回拒收，磁盘不动并要求整份重读', (_label, ack) => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const remote = peer();
+    const desktop = peer();
+    peers.local = desktop;
+    peers.remote = [remote];
+    sync.readConversationsFor(remote, disk);
+
+    expect(sync.mergeConversationsWrite(remote, disk, renamed, ack())).toBe(disk);
+    expect(remote.signals).toEqual([IPC_CHANNELS.CONVERSATIONS_RESYNC]);
+    expect(desktop.sent).toEqual([]);
+    expect(String(info.mock.calls[0]?.[0])).toContain(`sender=${remote.id} ack=${ack()}`);
+    info.mockRestore();
+  });
+
+  it('Main 重启后序号接着变大：远端拿着上个周期的高确认号也不会丢新补丁，旧确认号的写回被拒', async () => {
+    const remote = peer();
+    peers.remote = [remote];
+    for (let i = 0; i < 5; i++) {
+      sync.applyMainConversationsPatch(disk, insert(`m${i}`, [`m${i}`, 'a']));
+    }
+    const lastOfOldBoot = (remote.sent.at(-1) as { seq: number }).seq;
+
+    vi.useFakeTimers({ now: Date.now() + 1 });
+    vi.resetModules();
+    const restarted = await import('./conversationSync');
+    vi.useRealTimers();
+    const fresh = peer();
+    peers.remote = [fresh];
+    restarted.applyMainConversationsPatch(disk, insert('n', ['n', 'a']));
+    expect((fresh.sent[0] as { seq: number }).seq).toBeGreaterThan(lastOfOldBoot);
+
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    expect(restarted.mergeConversationsWrite(fresh, disk, renamed, lastOfOldBoot)).toBe(disk);
+    expect(fresh.signals).toEqual([IPC_CHANNELS.CONVERSATIONS_RESYNC]);
+    info.mockRestore();
   });
 });
