@@ -1,7 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import path from 'node:path';
 import { type AgentToolResult, runToolCall } from '@earendil-works/pi-agent-core';
 import {
   type AssistantMessage,
@@ -29,6 +28,8 @@ import {
   loadCursorSdkModule,
 } from './sdkLoader';
 import {
+  cursorSdkSessionMapPath,
+  cursorSdkSessionStoreDir,
   fingerprintCursorApiKey,
   readCursorSdkSession,
   writeCursorSdkSession,
@@ -76,23 +77,26 @@ export interface CursorSdkSessionBridge {
 }
 
 const boundBridge = new AsyncLocalStorage<CursorSdkSessionBridge>();
-const storesByDir = new Map<string, unknown>();
+const configuredSdks = new WeakSet<object>();
 
 export function getCursorSdkBridge(): CursorSdkSessionBridge | undefined {
   return boundBridge.getStore();
 }
 
-function getOrCreateLocalStore(sdk: CursorSdkModule, agentDataDir: string): unknown {
-  const storeDir = path.join(agentDataDir, 'cursor-sdk-store');
-  let store = storesByDir.get(storeDir);
-  if (!store) {
-    fs.mkdirSync(storeDir, { recursive: true });
-    store = new sdk.JsonlLocalAgentStore(storeDir);
+/**
+ * 每个 EnsoCode 会话一个 store 目录：删除会话时整目录删掉即可，不必改写别的会话共用的 ndjson。
+ * JsonlLocalAgentStore 只记 rootDir、写入按进程串行，每轮新建一个实例即可；store 显式传给
+ * create/resume，不设全局默认 store。
+ */
+function openSessionStore(sdk: CursorSdkModule, agentDataDir: string, ensoSessionId: string) {
+  if (!configuredSdks.has(sdk)) {
     // 走 HTTP/1.1 SSE，使流请求经过 Node 全局 fetch / undici 代理路由器（兼容全局代理与单渠道自定义代理）
-    sdk.configureCursorSdk({ local: { store, useHttp1ForAgent: true } });
-    storesByDir.set(storeDir, store);
+    sdk.configureCursorSdk({ local: { useHttp1ForAgent: true } });
+    configuredSdks.add(sdk);
   }
-  return store;
+  const storeDir = cursorSdkSessionStoreDir(agentDataDir, ensoSessionId);
+  fs.mkdirSync(storeDir, { recursive: true });
+  return new sdk.JsonlLocalAgentStore(storeDir);
 }
 
 export function attachCursorSdkBridgeToSession(
@@ -108,7 +112,7 @@ export function attachCursorSdkBridgeToSession(
   }
 ): CursorSdkSessionBridge {
   const tools = new Map<string, ToolCard>();
-  const storeFile = path.join(options.sessionDir, 'cursor-sdk-sessions.json');
+  const storeFile = cursorSdkSessionMapPath(options.sessionDir);
   const resumable = options.resumable !== false;
   let activeTurn: CursorSdkTurnHooks | undefined;
   let activeRun: CursorSdkRun | undefined;
@@ -208,7 +212,7 @@ export function attachCursorSdkBridgeToSession(
       const sdk = await (options.loadSdk
         ? options.loadSdk()
         : loadCursorSdkModule(options.agentDataDir));
-      const store = getOrCreateLocalStore(sdk, options.agentDataDir);
+      const store = openSessionStore(sdk, options.agentDataDir, options.ensoSessionId);
       const planMode = options.planActive();
       const mode: 'agent' | 'plan' = planMode ? 'plan' : 'agent';
       const systemAppend = ensoSystemAppend(getCurrentSystemPrompt(input.messages as never));
@@ -345,13 +349,16 @@ export function attachCursorSdkBridgeToSession(
             };
           }
 
-          if (resumable) {
+          // 斜杠命令透传时 instructions / 历史都没发：新建的 agent 不记映射（下一轮重建并补发历史），
+          // 续接的 agent 保留上次记下的已发送状态，下一轮照样补发 instructions
+          if (resumable && !(builtPrompt.passthrough && !resumedExisting)) {
+            const sent = builtPrompt.passthrough && saved ? saved : undefined;
             writeCursorSdkSession(storeFile, options.ensoSessionId, {
               agentId: sdkAgent.agentId,
               assistantTurns: priorTurns + 1,
               keyFingerprint,
-              sentMode: mode,
-              sentAppend: systemAppend,
+              sentMode: sent ? sent.sentMode : mode,
+              sentAppend: sent ? sent.sentAppend : systemAppend,
             });
           }
           return { stopReason: 'stop', usage };

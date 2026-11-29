@@ -246,4 +246,141 @@ describe('cursorSdk sessionBridge', () => {
     expect(resumedCalls).toHaveLength(1);
     expect(resumedCalls[0]?.agentId).toBe('sdk-agent-1');
   });
+
+  it('delivers instructions and prior history on the turn after a slash-command passthrough', async () => {
+    const dir = makeTempDir();
+    const sent: string[] = [];
+    let created = 0;
+    const makeAgent = (agentId: string): CursorSdkAgent => ({
+      agentId,
+      close: () => {},
+      summarize: async () => {
+        throw new Error('unused');
+      },
+      async send(msg, sendOpts) {
+        sent.push(typeof msg === 'string' ? msg : msg.text);
+        return {
+          id: 'run',
+          agentId,
+          status: 'running',
+          cancel: async () => {},
+          async *stream() {
+            await sendOpts?.onDelta?.({ update: { type: 'text-delta', text: 'reply' } });
+            yield { type: 'status', status: 'running' };
+          },
+          wait: async () => ({ id: 'run', status: 'finished' }),
+        };
+      },
+    });
+    const fakeModule: CursorSdkModule = {
+      JsonlLocalAgentStore: class {},
+      configureCursorSdk: () => {},
+      Cursor: { me: async () => ({ apiKeyName: 'test' }), models: { list: async () => [] } },
+      Agent: {
+        create: async () => makeAgent(`sdk-agent-${++created}`),
+        resume: async (agentId) => makeAgent(agentId),
+      },
+    };
+    const { session, messages } = createFakeSession([]);
+    attachCursorSdkBridgeToSession(session as never, {
+      ensoSessionId: 'enso-slash',
+      cwd: dir,
+      sessionDir: dir,
+      agentDataDir: dir,
+      planActive: () => false,
+      loadSdk: async () => fakeModule,
+    });
+    const model = { id: 'composer-2.5', provider: 'custom-cursor', api: CURSOR_SDK_API_ID };
+    const turn = async (text: string) => {
+      messages.push({ role: 'user', content: [{ type: 'text', text }] });
+      const stream = session.agent.streamFunction(
+        model,
+        { messages: [...messages] },
+        { apiKey: 'grok_test_key', convertToLlm: (x: unknown) => x }
+      );
+      messages.push((await stream.result()) as unknown as Record<string, unknown>);
+    };
+
+    await turn('/tmp/notes.txt what is in this file');
+    await turn('continue');
+
+    expect(sent[0]).toBe('/tmp/notes.txt what is in this file');
+    expect(sent[1]).toContain('<enso_instructions>');
+    expect(sent[1]).toContain('<prior_conversation>');
+    expect(sent[1]).toContain('/tmp/notes.txt what is in this file');
+
+    await turn('/compact-like command');
+    await turn('and then?');
+    expect(sent[2]).toBe('/compact-like command');
+    expect(sent[3]).not.toContain('<enso_instructions>');
+    expect(created).toBe(2);
+  });
+
+  it('keeps each EnsoCode session in its own SDK store directory so deletion can drop it', async () => {
+    const dir = makeTempDir();
+    const storeRoots: string[] = [];
+    const passedStores: unknown[] = [];
+    const makeAgent = (agentId: string): CursorSdkAgent => ({
+      agentId,
+      close: () => {},
+      summarize: async () => {
+        throw new Error('unused');
+      },
+      async send() {
+        return {
+          id: 'run',
+          agentId,
+          status: 'running',
+          cancel: async () => {},
+          async *stream() {
+            yield { type: 'status', status: 'running' };
+          },
+          wait: async () => ({ id: 'run', status: 'finished', result: 'done' }),
+        };
+      },
+    });
+    const fakeModule: CursorSdkModule = {
+      JsonlLocalAgentStore: class {
+        constructor(rootDir: string) {
+          storeRoots.push(rootDir);
+        }
+      },
+      configureCursorSdk: () => {},
+      Cursor: { me: async () => ({ apiKeyName: 'test' }), models: { list: async () => [] } },
+      Agent: {
+        create: async (opts) => {
+          passedStores.push((opts as { local?: { store?: unknown } }).local?.store);
+          return makeAgent('agent');
+        },
+        resume: async (agentId) => makeAgent(agentId),
+      },
+    };
+    const runOne = async (ensoSessionId: string) => {
+      const { session, messages } = createFakeSession([]);
+      attachCursorSdkBridgeToSession(session as never, {
+        ensoSessionId,
+        cwd: dir,
+        sessionDir: path.join(dir, 'sessions'),
+        agentDataDir: dir,
+        planActive: () => false,
+        loadSdk: async () => fakeModule,
+      });
+      messages.push({ role: 'user', content: [{ type: 'text', text: 'hi' }] });
+      const stream = session.agent.streamFunction(
+        { id: 'composer-2.5', provider: 'custom-cursor', api: CURSOR_SDK_API_ID },
+        { messages: [...messages] },
+        { apiKey: 'grok_test_key', convertToLlm: (x: unknown) => x }
+      );
+      await stream.result();
+    };
+
+    await runOne('parent-1');
+    await runOne('parent-1::cw-a');
+
+    expect(storeRoots).toEqual([
+      path.join(dir, 'cursor-sdk-store', 'parent-1'),
+      path.join(dir, 'cursor-sdk-store', encodeURIComponent('parent-1::cw-a')),
+    ]);
+    expect(passedStores[0]).not.toBe(passedStores[1]);
+  });
 });

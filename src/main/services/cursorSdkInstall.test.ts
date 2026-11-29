@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   cursorSdkEntryFile,
   cursorSdkInstallDir,
@@ -210,5 +210,122 @@ describe('cursorSdkInstall', () => {
     ).rejects.toThrow(/escapes/i);
 
     expect(isCursorSdkInstalled(root, 'win32', 'x64')).toBe(false);
+  });
+
+  it('falls back to the next registry when the first one never answers', async () => {
+    const root = makeTempDir();
+    const bundle = buildTgz({ 'package.json': '{"name":"@cursor/sdk"}' });
+    const hits: string[] = [];
+    const dest = await installCursorSdk({
+      agentDataDir: root,
+      platform: 'win32',
+      arch: 'x64',
+      packagesOverride: [
+        { name: '@cursor/sdk', tarballPath: '/sdk.tgz', integrity: bundle.integrity },
+      ],
+      registries: ['https://stalled.example', 'https://mirror.example'],
+      timeouts: { responseMs: 50, bodyMs: 1000 },
+      fetch: (url, init) => {
+        hits.push(url);
+        if (url.startsWith('https://stalled.example')) {
+          return new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal.reason), {
+              once: true,
+            });
+          });
+        }
+        return Promise.resolve(new Response(new Uint8Array(bundle.tgz), { status: 200 }));
+      },
+    });
+
+    expect(hits).toEqual(['https://stalled.example/sdk.tgz', 'https://mirror.example/sdk.tgz']);
+    expect(fs.existsSync(path.join(dest, 'node_modules', '@cursor', 'sdk', 'package.json'))).toBe(
+      true
+    );
+  });
+
+  it('reports a timeout when every registry stalls', async () => {
+    await expect(
+      installCursorSdk({
+        agentDataDir: makeTempDir(),
+        platform: 'win32',
+        arch: 'x64',
+        packagesOverride: [{ name: '@cursor/sdk', tarballPath: '/sdk.tgz', integrity: 'sha512-x' }],
+        registries: ['https://stalled.example'],
+        timeouts: { responseMs: 20, bodyMs: 1000 },
+        fetch: (_url, init) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal.reason), {
+              once: true,
+            });
+          }),
+      })
+    ).rejects.toThrow(/timed out/);
+  });
+
+  describe('upgrade order', () => {
+    const bundle = buildTgz({ 'package.json': '{"name":"@cursor/sdk","version":"new"}' });
+    const install = (root: string) =>
+      installCursorSdk({
+        agentDataDir: root,
+        platform: 'win32',
+        arch: 'x64',
+        packagesOverride: [
+          { name: '@cursor/sdk', tarballPath: '/sdk.tgz', integrity: bundle.integrity },
+        ],
+        registries: ['https://registry.example'],
+        fetch: async () => new Response(new Uint8Array(bundle.tgz), { status: 200 }),
+      });
+    const seedVersion = (root: string, version: string) => {
+      const dir = cursorSdkInstallDir(root, version);
+      fs.mkdirSync(path.join(dir, 'node_modules', '@cursor', 'sdk'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'node_modules', '@cursor', 'sdk', 'package.json'), 'old');
+      fs.writeFileSync(path.join(dir, '.ready'), 'old');
+      return dir;
+    };
+    const failTmpRename = () => {
+      const real = fs.renameSync;
+      return vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        if (path.basename(String(from)).startsWith('.tmp-')) {
+          throw Object.assign(new Error('EPERM: rename'), { code: 'EPERM' });
+        }
+        real(from, to);
+      });
+    };
+    afterEach(() => vi.restoreAllMocks());
+
+    it('keeps the previous version when moving the new one into place fails', async () => {
+      const root = makeTempDir();
+      const older = seedVersion(root, '0.0.1');
+      const current = seedVersion(root, CURSOR_SDK_PACKAGES.version);
+      failTmpRename();
+
+      await expect(install(root)).rejects.toThrow(/EPERM/);
+
+      expect(fs.existsSync(path.join(older, '.ready'))).toBe(true);
+      expect(
+        fs.readFileSync(
+          path.join(current, 'node_modules', '@cursor', 'sdk', 'package.json'),
+          'utf8'
+        )
+      ).toBe('old');
+      expect(fs.readdirSync(path.dirname(current)).sort()).toEqual(
+        ['0.0.1', CURSOR_SDK_PACKAGES.version].sort()
+      );
+    });
+
+    it('replaces the same version and removes older ones only after the new one is in place', async () => {
+      const root = makeTempDir();
+      seedVersion(root, '0.0.1');
+      const current = seedVersion(root, CURSOR_SDK_PACKAGES.version);
+
+      const dest = await install(root);
+
+      expect(dest).toBe(current);
+      expect(
+        fs.readFileSync(path.join(dest, 'node_modules', '@cursor', 'sdk', 'package.json'), 'utf8')
+      ).toContain('"version":"new"');
+      expect(fs.readdirSync(path.dirname(dest))).toEqual([CURSOR_SDK_PACKAGES.version]);
+    });
   });
 });

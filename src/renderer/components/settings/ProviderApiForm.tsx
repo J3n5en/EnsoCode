@@ -501,7 +501,7 @@ export function ProviderApiForm({
                     {cursorSdkStatus?.supported === false
                       ? t('Cursor SDK is not supported on this platform.')
                       : t(
-                          'Runs models via official @cursor/sdk local mode while keeping EnsoCode tools and approvals (~9 MB download).'
+                          'Runs models via official @cursor/sdk local mode while keeping EnsoCode tools and approvals (~10–12 MB download, varies by platform).'
                         )}
                   </p>
                 </div>
