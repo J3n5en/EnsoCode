@@ -1,6 +1,15 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   parseSecretaryToolDraft,
@@ -107,12 +116,13 @@ export function secretaryToolDescriptors(dir: string): SecretaryToolDescriptor[]
  * 子进程只拿到最小的环境：Main 的环境变量里有 API key 与凭据路径。
  * node 工具靠 Electron 自带的 node 运行，所以要 ELECTRON_RUN_AS_NODE。
  */
-function toolEnv(runtime: SecretaryToolRuntime): NodeJS.ProcessEnv {
+function toolEnv(runtime: SecretaryToolRuntime, dataDir?: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const key of ['PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR']) {
     const value = process.env[key];
     if (value) env[key] = value;
   }
+  if (dataDir) env.ENSO_TOOL_DATA_DIR = dataDir;
   if (runtime === 'node') env.ELECTRON_RUN_AS_NODE = '1';
   return env;
 }
@@ -161,6 +171,12 @@ export function runSecretaryTool(
   options: ToolRunOptions = {}
 ): Promise<ToolRunOutcome> {
   const toolDir = path.join(dir, draft.name);
+  const dataDir = path.join(toolDir, 'data');
+  try {
+    mkdirSync(dataDir, { recursive: true });
+  } catch {
+    // 无法建数据目录时不阻断纯计算工具运行
+  }
   const script = path.join(toolDir, secretaryToolScriptFile(draft.runtime));
   const command =
     draft.runtime === 'node'
@@ -171,7 +187,7 @@ export function runSecretaryTool(
     let settled = false;
     const child = spawn(command, [script], {
       cwd: toolDir,
-      env: toolEnv(draft.runtime),
+      env: toolEnv(draft.runtime, dataDir),
       detached: process.platform !== 'win32',
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -231,6 +247,36 @@ export function runSecretaryTool(
     child.stdin?.on('error', () => {});
     child.stdin?.end(JSON.stringify(args ?? {}));
   });
+}
+
+/**
+ * 提案确认前或工具管理页的隔离试跑：把草案写进临时目录执行一次，结束后立刻清理。
+ * 超时上限收窄到 15 秒，输出统一脱敏。
+ */
+export async function testSecretaryTool(
+  draftInput: unknown,
+  args: unknown = {},
+  options: ToolRunOptions = {}
+): Promise<ToolRunOutcome> {
+  const parsed = parseSecretaryToolDraft(draftInput);
+  if (!parsed.ok) return { ok: false, error: parsed.error };
+  if (args !== undefined && (typeof args !== 'object' || args === null || Array.isArray(args))) {
+    return { ok: false, error: 'arguments must be a JSON object' };
+  }
+  const tempRoot = mkdtempSync(path.join(tmpdir(), 'enso-sec-tool-test-'));
+  try {
+    const draft: SecretaryToolDraft = {
+      ...parsed.draft,
+      timeoutSec: Math.min(parsed.draft.timeoutSec ?? 15, 15),
+    };
+    writeSecretaryTool(tempRoot, draft);
+    const outcome = await runSecretaryTool(tempRoot, draft, args ?? {}, options);
+    return outcome.ok
+      ? { ok: true, output: redactSecrets(outcome.output) }
+      : { ok: false, error: redactSecrets(outcome.error) };
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
 }
 
 /** Main 侧的工具写入数据源；测试注入假实现，生产走文件末尾的 secretaryToolPorts */
@@ -430,10 +476,46 @@ export function secretaryToolFor(ctx: SecretaryContext): SecretaryToolService {
 }
 
 export function toolHandlersFor(ctx: SecretaryContext): {
+  tool_list: SecretaryOpHandler;
+  tool_read: SecretaryOpHandler;
   tool_propose: SecretaryOpHandler;
   tool_run: SecretaryOpHandler;
 } {
   return {
+    tool_list: () => {
+      const tools = secretaryToolFor(ctx)
+        .list()
+        .map((tool) => ({
+          name: tool.name,
+          toolName: secretaryToolDescriptor(tool).name,
+          description: tool.description,
+          runtime: tool.runtime,
+          readOnly: tool.readOnly,
+          timeoutSec: tool.timeoutSec ?? TOOL_TIMEOUT_DEFAULT,
+          parameters: tool.parameters,
+        }));
+      return { ok: true, result: { tools } };
+    },
+    tool_read: (params) => {
+      const raw = typeof params.name === 'string' ? params.name.trim() : '';
+      const slug = raw.startsWith('my_') ? raw.slice(3).replace(/_/gu, '-') : raw;
+      if (!isSecretarySlug(slug)) return { ok: false, error: 'invalid arguments' };
+      const draft = readSecretaryTool(secretaryToolsDir(ctx), slug);
+      if (!draft) return { ok: false, error: 'not-found' };
+      return {
+        ok: true,
+        result: {
+          name: draft.name,
+          toolName: secretaryToolDescriptor(draft).name,
+          description: draft.description,
+          runtime: draft.runtime,
+          readOnly: draft.readOnly,
+          timeoutSec: draft.timeoutSec ?? TOOL_TIMEOUT_DEFAULT,
+          parameters: draft.parameters,
+          code: wrapUntrusted(`tool:${draft.name}`, redactSecrets(draft.code)),
+        },
+      };
+    },
     tool_propose: (params, op) => secretaryToolFor(ctx).propose(params, op),
     tool_run: (params, op) => secretaryToolFor(ctx).run(params, op),
   };

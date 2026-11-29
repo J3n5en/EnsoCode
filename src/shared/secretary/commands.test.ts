@@ -54,6 +54,7 @@ describe('命令解析', () => {
       'feed',
       'todo',
       'schedules',
+      'proposals',
       'following',
       'last',
       'sync',

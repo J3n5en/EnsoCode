@@ -1552,6 +1552,35 @@ describe('确认卡与审批', () => {
     expect(h.api.callbacks.at(-1)?.text).toBe('已在应用里打开');
   });
 
+  it('desktopOnly 高风险提案不生成手机确认按钮，强发确认回调也被拦截', async () => {
+    const h = await bound();
+    h.service.syncPendingCards([
+      {
+        id: 'p-risky',
+        kind: 'tool',
+        title: 'run-script',
+        conversationId: 'sec-1',
+        desktopOnly: true,
+      },
+    ]);
+    await waitFor(() => h.api.sent.length > 1, 'card notice');
+    const buttons = h.api.sent.at(-1)?.replyMarkup?.inline_keyboard.flat() ?? [];
+    expect(buttons.map((button) => button.callback_data)).toEqual(['card:o:p-risky']);
+
+    // 即便伪造确认回调也拒绝执行
+    h.api.push({ update_id: 20, callback_query: { id: 'cb-risky', data: 'card:c:p-risky' } });
+    await waitFor(
+      () =>
+        h.audits.some(
+          (entry) =>
+            entry.op === 'contact_card_confirm' && !entry.ok && entry.detail === 'desktop-only'
+        ),
+      'desktop-only audit'
+    );
+    expect(h.world.resolved).toHaveLength(0);
+    expect(h.api.sent.at(-1)?.text).toContain('需回电脑应用审阅确认');
+  });
+
   it('卡片在应用里处理掉之后按钮失效，正文换成「✅ 已处理」', async () => {
     const h = await bound();
     h.service.syncPendingCards([card]);

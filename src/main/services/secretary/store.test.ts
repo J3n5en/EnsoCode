@@ -4,6 +4,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -219,6 +220,28 @@ describe('SecretaryStore', () => {
     expect(saved.dispatched.c1?.turn).toBe(0);
     expect(saved.inflight?.attempt).toBe(1);
     expect(new SecretaryStore(dir, now).dispatch()).toEqual(saved);
+  });
+
+  it('冷热分离：仅 outbox / inflight 变动时不重写 dispatch.json，只写 outbox.json', () => {
+    const first = store.saveDispatch({
+      version: 1,
+      dispatched: {},
+      named: ['c1'],
+      proposals: {},
+      outbox: [],
+    });
+    const mainPath = join(dir, 'dispatch.json');
+    const hotPath = join(dir, 'outbox.json');
+    const mainInoBefore = statSync(mainPath).ino;
+    const hotInoBefore = statSync(hotPath).ino;
+
+    store.saveDispatch({
+      ...first,
+      outbox: [{ key: 'k1', at: 2, text: '完成', kind: 'turn-ended', conversationId: 'c1' }],
+    });
+    expect(statSync(mainPath).ino).toBe(mainInoBefore);
+    expect(statSync(hotPath).ino).not.toBe(hotInoBefore);
+    expect(new SecretaryStore(dir, now).dispatch().outbox).toHaveLength(1);
   });
 
   it('keeps the untracked list on disk across restarts', () => {

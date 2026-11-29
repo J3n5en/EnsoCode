@@ -17,6 +17,7 @@ export type ContactCommandName =
   | 'feed'
   | 'todo'
   | 'schedules'
+  | 'proposals'
   | 'memory'
   | 'following'
   | 'last'
@@ -52,6 +53,7 @@ export const CONTACT_COMMANDS: readonly ContactCommandSpec[] = [
   { name: 'feed', zh: '最近的动态，底部可翻更早', en: 'Recent activity, with an older button' },
   { name: 'todo', zh: '未完成的待办', en: 'Open todos' },
   { name: 'schedules', zh: '定时任务与下次运行时间', en: 'Scheduled tasks and next run' },
+  { name: 'proposals', zh: '待确认的提案清单与风险分级', en: 'Pending confirmation proposals' },
   {
     name: 'following',
     zh: '手机关注的任务；/following clear 全清',
@@ -553,14 +555,47 @@ export function formatSchedulesMessage(
   for (const schedule of input.schedules) {
     const when = schedule.human ?? schedule.cron ?? schedule.at ?? '';
     const next =
-      schedule.nextRunAt !== undefined
+      schedule.enabled === false
         ? zh
-          ? `下次 ${formatClock(schedule.nextRunAt)}`
-          : `next ${formatClock(schedule.nextRunAt)}`
-        : zh
-          ? '下次时间未定'
-          : 'next run unknown';
+          ? '已暂停'
+          : 'paused'
+        : schedule.nextRunAt !== undefined
+          ? zh
+            ? `下次 ${formatClock(schedule.nextRunAt)}`
+            : `next ${formatClock(schedule.nextRunAt)}`
+          : zh
+            ? '下次时间未定'
+            : 'next run unknown';
     lines.push(`▸ ${escapeHtml(shortText(schedule.name, 50))} · ${escapeHtml(when)} · ${next}`);
+  }
+  return fitLines(lines, lang);
+}
+
+export interface ContactProposalRow {
+  id: string;
+  kind: string;
+  title?: string;
+  desktopOnly: boolean;
+}
+
+/** /proposals：列出待确认提案，并标注是否支持手机确认 */
+export function formatProposalsMessage(
+  lang: ContactLang,
+  proposals: readonly ContactProposalRow[]
+): string {
+  const zh = lang === 'zh';
+  if (proposals.length === 0) return zh ? '没有待确认的提案。' : 'No pending proposals.';
+  const lines = [`<b>${zh ? '待确认提案' : 'Pending proposals'} ${proposals.length}</b>`];
+  for (const item of proposals) {
+    const tag = item.desktopOnly
+      ? zh
+        ? '需电脑确认'
+        : 'desktop only'
+      : zh
+        ? '可手机确认'
+        : 'remote ok';
+    const label = item.title ? `${item.kind}: ${shortText(item.title, 50)}` : item.kind;
+    lines.push(`▸ ${escapeHtml(label)} · ${tag}`);
   }
   return fitLines(lines, lang);
 }

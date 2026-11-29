@@ -27,6 +27,11 @@ export interface SecretaryProfile {
    * 这些插件的非只读工具不再逐次确认；受保护动作底线照常拦。只能在设置页改，秘书提案不能动它。
    */
   trustedPluginIds?: string[];
+  /**
+   * owner 在设置页里信任的秘书自造工具 slug 名（缺省或空 = 一个都不信任）。完全放行档下（不论本轮由谁触发），
+   * 这些非只读自造工具不再逐次确认；切出完全放行档立即回到逐次确认。只能在设置页改，秘书提案不能动它。
+   */
+  trustedToolNames?: string[];
   /** 勾选给秘书用的全局 Enso skill id；未勾选的不加载 */
   skillIds?: string[];
   /** 秘书自有 skill 里被停用的目录名：文件还在，只是不进会话 */
@@ -83,6 +88,8 @@ export interface DispatchDraft {
   title?: string;
   goal?: string;
   model?: DispatchModelRef;
+  /** 可选预设 id；未传跟随默认预设 */
+  presetId?: string;
   worktree: boolean;
   todoId?: string;
   /** 基线：从项目的哪个现有检出、哪个 ref 起新分支。只在 worktree 为真时生效 */
@@ -243,13 +250,13 @@ export interface SecretarySkillDraft {
  * 正文只给用户看，不进秘书的指令。
  */
 export interface SecretarySkillView {
-  /** own 是目录名，global 是设置里的 skill id */
+  /** own / builtin 是目录名（slug），global 是设置里的 skill id */
   id: string;
   name: string;
   description: string;
-  source: 'own' | 'global';
+  source: 'own' | 'builtin' | 'global';
   enabled: boolean;
-  /** own 的正文随列表一起给；global 展开时再读 */
+  /** own / builtin 的正文随列表给出；global 展开时再读 */
   body?: string;
 }
 
@@ -587,6 +594,8 @@ export type SecretarySchedule = {
   prompt: string;
   createdAt: number;
   lastFiredAt?: number;
+  /** false 表示已暂停，不触发；缺省按启用 */
+  enabled?: boolean;
   /** 创建这条定时的秘书会话。到点投回这里；没有则投到最近活跃会话。系统定时不带 */
   secretaryConversationId?: string;
   system?: 'daily-brief' | { todoId: string };
@@ -602,6 +611,8 @@ export interface SecretaryScheduleView {
   prompt: string;
   at?: string;
   cron?: string;
+  /** false 表示已暂停，缺省视为启用 */
+  enabled?: boolean;
   nextRunAt?: number;
   lastFiredAt?: number;
   secretaryConversationId?: string;

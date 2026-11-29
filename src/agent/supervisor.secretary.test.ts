@@ -238,6 +238,20 @@ describe('SessionSupervisor secretary tool loadout', () => {
       expect(names, banned).not.toContain(banned);
   });
 
+  it('下发 secretaryOps 子集时只装配对应秘书工具，隐藏无关工具', async () => {
+    const events: AgentWorkerEvent[] = [];
+    await spawnSecretary(events, {
+      secretaryOps: ['project_list', 'model_list', 'board_snapshot'],
+    });
+    const names = visibleToolNames();
+    expect(names).toContain('project_list');
+    expect(names).toContain('model_list');
+    expect(names).toContain('board_snapshot');
+    expect(names).not.toContain('secretary_message');
+    expect(names).not.toContain('contact_send_file');
+    expect(names).not.toContain('history_search');
+  });
+
   it('只放行 Main 本次下发的插件工具，MCP 工具对秘书仍不可见', async () => {
     const events: AgentWorkerEvent[] = [];
     mocks.mcpToolsFor.mockResolvedValue([

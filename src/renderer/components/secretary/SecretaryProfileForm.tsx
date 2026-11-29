@@ -244,7 +244,7 @@ export function SecretaryProfileForm({
       <SwitchField
         enso="secretary-form-cleanup-skip-confirm"
         label="Clean up without asking"
-        hint="Off by default. When on, this secretary's cleanup deletes immediately, with no confirmation card: merged local branches and their worktrees. Sessions are only archived, never deleted. Unmerged branches, branches in use, feat/secretary-agent, main, the current branch and worktrees with uncommitted changes are still refused or skipped."
+        hint="Off by default. When on, this secretary's cleanup deletes immediately, with no confirmation card: merged local branches and their worktrees. Sessions are only archived, never deleted. Unmerged branches, branches in use, base branches (default branch, main, master), the current branch and worktrees with uncommitted changes are still refused or skipped."
         checked={draft.cleanupSkipConfirm ?? false}
         onChange={(cleanupSkipConfirm) => patch({ cleanupSkipConfirm })}
       />

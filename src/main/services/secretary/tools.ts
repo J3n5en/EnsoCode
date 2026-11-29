@@ -33,27 +33,55 @@ export type SecretaryOpHandler = (
 
 type HandlerMap = Record<SecretaryInvokeOp, SecretaryOpHandler>;
 
+const RESTRICTED_OP_ERROR: SecretaryOpResult = {
+  ok: false,
+  error: 'forbidden in downgraded colleague turn',
+};
+
+function denyWhenRestricted(handler: SecretaryOpHandler, restricted: boolean): SecretaryOpHandler {
+  if (!restricted) return handler;
+  return () => RESTRICTED_OP_ERROR;
+}
+
 /**
  * 一个秘书的全部 op。profile 缺省读它自己的档案；降权回合传收窄后的档案，
- * 读写工具看到的可见项目与接管范围就都是交集。
+ * 读写工具看到的可见项目与接管范围就都是交集，且禁止通过同事消息持久化定时、发文件或篡改配置/技能/工具。
  */
 export function secretaryHandlersFor(
   ctx: SecretaryContext,
   profile?: () => SecretaryProfile | null
 ): HandlerMap {
+  const restricted = profile !== undefined;
   const dispatchPorts = dispatchPortsFor(ctx);
+  const dispatches = createSecretaryDispatchHandlers(
+    profile ? { ...dispatchPorts, profile } : dispatchPorts
+  );
+  const schedules = scheduleHandlersFor(ctx);
+  const profiles = profileHandlersFor(ctx);
+  const skills = skillHandlersFor(ctx);
+  const customTools = toolHandlersFor(ctx);
   return {
     ...createSecretaryReadHandlers(readPortsFor(ctx, profile)),
     image_view: imageViewHandlerFor(ctx.dir),
-    contact_send_file: contactSendFileHandlerFor(ctx.dir),
+    contact_send_file: denyWhenRestricted(contactSendFileHandlerFor(ctx.dir), restricted),
     ...cleanupHandlersFor(ctx, profile),
-    ...createSecretaryDispatchHandlers(profile ? { ...dispatchPorts, profile } : dispatchPorts),
-    ...scheduleHandlersFor(ctx),
-    ...createSecretaryTriggerHandlers(ctx, { restricted: profile !== undefined }),
+    ...dispatches,
+    proposal_cancel: denyWhenRestricted(dispatches.proposal_cancel, restricted),
+    todo_item_remove: denyWhenRestricted(dispatches.todo_item_remove, restricted),
+    todo_item_reopen: denyWhenRestricted(dispatches.todo_item_reopen, restricted),
+    schedule_list: schedules.schedule_list,
+    schedule_add: denyWhenRestricted(schedules.schedule_add, restricted),
+    schedule_update: denyWhenRestricted(schedules.schedule_update, restricted),
+    schedule_remove: denyWhenRestricted(schedules.schedule_remove, restricted),
+    schedule_run_now: denyWhenRestricted(schedules.schedule_run_now, restricted),
+    ...createSecretaryTriggerHandlers(ctx, { restricted }),
     ...githubOpsHandlersFor(ctx, profile),
-    ...profileHandlersFor(ctx),
-    ...skillHandlersFor(ctx),
-    ...toolHandlersFor(ctx),
+    secretary_profile_propose: denyWhenRestricted(profiles.secretary_profile_propose, restricted),
+    skill_propose: denyWhenRestricted(skills.skill_propose, restricted),
+    tool_list: customTools.tool_list,
+    tool_read: customTools.tool_read,
+    tool_propose: denyWhenRestricted(customTools.tool_propose, restricted),
+    tool_run: customTools.tool_run,
     ...peerHandlersFor(ctx),
   };
 }
