@@ -27,7 +27,7 @@ function render(text: string): string {
 }
 
 describe('TelegramInboundCard', () => {
-  it('显示发送者与时间，默认收起', () => {
+  it('显示发送者与时间，正文默认直接展开展示，不再藏在折叠块里', () => {
     const html = render(
       wrapInboundMessage(TELEGRAM_INBOUND, 'zh', {
         senderName: '@jas0n_Ng',
@@ -39,8 +39,8 @@ describe('TelegramInboundCard', () => {
     expect(html).toContain('来自 Telegram');
     expect(html).toContain('@jas0n_Ng');
     expect(html).toContain('14:32');
-    expect(html).toContain('<details');
-    expect(html).not.toContain('open=""');
+    expect(html).toContain('现在你还缺少什么能力呢？');
+    expect(html).not.toContain('<details');
   });
 
   it('正文按 markdown 渲染，不露包裹层与标签', () => {
@@ -54,15 +54,6 @@ describe('TelegramInboundCard', () => {
     expect(html).toContain('**重点**');
     expect(html).not.toContain('untrusted-content');
     expect(html).not.toContain('用户本人从手机发来');
-  });
-
-  it('收起的预览只取第一行', () => {
-    const html = render(
-      wrapInboundMessage(TELEGRAM_INBOUND, 'zh', { text: '## 标题行\n\n正文在这里' })
-    );
-    const summary = html.slice(html.indexOf('<summary'), html.indexOf('</summary>'));
-    expect(summary).toContain('标题行');
-    expect(summary).not.toContain('正文在这里');
   });
 
   it('随消息落盘的图片显示成标签，收不下的显示成提示', () => {

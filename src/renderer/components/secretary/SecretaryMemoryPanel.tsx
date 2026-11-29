@@ -1,7 +1,8 @@
 import type { MemoryDetail, MemoryListItem } from '@shared/memory/dto';
-import { Lock } from 'lucide-react';
+import { Lock, Search } from 'lucide-react';
 import type * as React from 'react';
 import { useEffect, useState } from 'react';
+import { Markdown } from '@/components/chat/Markdown';
 import {
   MemoryDeleteDialog,
   MemoryEditDialog,
@@ -71,6 +72,7 @@ export function SecretaryMemoryPanel({ secretaryId }: { secretaryId?: string } =
   const spaceId = projectId ? secretarySpaceId(projectId) : null;
   const [own, setOwn] = useState<MemoryListItem[]>([]);
   const [others, setOthers] = useState<MemoryListItem[]>([]);
+  const [query, setQuery] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
   const [editId, setEditId] = useState<string | null>(null);
   const [deleteIds, setDeleteIds] = useState<string[] | null>(null);
@@ -112,24 +114,47 @@ export function SecretaryMemoryPanel({ secretaryId }: { secretaryId?: string } =
     </MemoryRow>
   );
 
+  const needle = query.trim().toLowerCase();
+  const matches = (item: MemoryListItem) =>
+    !needle ||
+    item.title.toLowerCase().includes(needle) ||
+    (item.contentSummary?.toLowerCase().includes(needle) ?? false);
+  const shownOwn = own.filter(matches);
+  const shownOthers = others.filter(matches);
+
   return (
     <div data-enso="secretary-memory" className="flex w-full flex-col gap-2 px-3 py-3">
+      {(own.length > 0 || others.length > 0) && (
+        <div className="flex items-center gap-1.5 rounded-md border border-border px-2 py-1">
+          <Search className="size-3.5 shrink-0 text-subtle-foreground" />
+          <input
+            type="text"
+            data-enso="secretary-memory-filter"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={t('Search...')}
+            className="min-w-0 flex-1 bg-transparent text-[12px] outline-none placeholder:text-subtle-foreground"
+          />
+        </div>
+      )}
       <section className="flex w-full flex-col">
         <h3 className="px-1.5 pb-1 text-[12px] text-subtle-foreground">
           {t('{{name}} remembers', { name })}
-          {own.length > 0 && <span className="ml-1 tabular-nums">{own.length}</span>}
+          {shownOwn.length > 0 && <span className="ml-1 tabular-nums">{shownOwn.length}</span>}
         </h3>
         {own.length === 0 ? (
           <p className="px-1.5 py-2 text-[12px] text-muted-foreground">
             {t('The secretary has not saved anything yet.')}
           </p>
+        ) : shownOwn.length === 0 ? (
+          <p className="px-1.5 py-2 text-[12px] text-muted-foreground">{t('No results')}</p>
         ) : (
-          own.map((item) =>
+          shownOwn.map((item) =>
             row(item, formatRelativeTime(Date.parse(item.updatedAt), locale), false)
           )
         )}
       </section>
-      {others.length > 0 && (
+      {shownOthers.length > 0 && (
         <section className="flex w-full flex-col">
           <h3 className="flex items-center gap-1.5 px-1.5 pb-0.5 text-[12px] text-subtle-foreground">
             {t('From your projects')}
@@ -138,7 +163,7 @@ export function SecretaryMemoryPanel({ secretaryId }: { secretaryId?: string } =
           <p className="px-1.5 pb-1 text-[11.5px] text-subtle-foreground">
             {t('{{name}} can read these but not change them', { name })}
           </p>
-          {others.map((item) => row(item, item.spaceLabel, true))}
+          {shownOthers.map((item) => row(item, item.spaceLabel, true))}
         </section>
       )}
       <MemoryEditDialog memoryId={editId} onClose={() => setEditId(null)} />
@@ -212,9 +237,11 @@ function MemoryDetailPane({
           {t('Close')}
         </button>
       </div>
-      <pre className="mt-1 max-h-64 overflow-auto text-[12px] whitespace-pre-wrap text-muted-foreground">
-        {detail?.content}
-      </pre>
+      {detail?.content ? (
+        <div className="mt-1.5 max-h-64 overflow-auto text-[12px] text-muted-foreground">
+          <Markdown text={detail.content} />
+        </div>
+      ) : null}
     </div>
   );
 }

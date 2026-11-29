@@ -17,6 +17,9 @@ vi.mock('@/i18n', () => ({
     locale: 'zh',
   }),
 }));
+vi.mock('@/components/chat/Markdown', () => ({
+  Markdown: ({ text }: { text: string }) => <div data-enso="markdown">{text}</div>,
+}));
 vi.mock('@/stores/secretary', () => ({
   focusedSecretaryId: () => undefined,
   secretaryIdOfProject: () => null,

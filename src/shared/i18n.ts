@@ -4350,11 +4350,29 @@ export const zhTranslations: Record<string, string> = {
   'Dispatch worktree': '派出会话 worktree',
   'Running dispatches at most': '进行中派出会话上限',
   'Watch running sessions automatically': '自动巡检进行中的会话',
+  'Checks active sessions periodically and only notifies you if one stalls or leaves background tasks running.':
+    '定期巡检进行中的会话，只在停住或遗留后台任务时提醒你。',
   'While anything is running the secretary checks it and only reports an anomaly: a goal session idle for 3 minutes with an unfinished goal and no live background task, idle for 20 minutes with a background task that never woke it, or running for 30 minutes without any event. Every hour it also reports background tasks left running in finished sessions; nothing is killed. Nothing is sent when all is well.':
     '只要有会话在跑，秘书就定期检查，只在发现异常时推一条：goal 会话空闲 3 分钟、目标没完成且没有在跑的后台任务；空闲 20 分钟、后台任务一直没叫醒它；或运行 30 分钟没有任何事件。每小时还会汇报已完成会话里遗留的后台任务，不杀进程。一切正常时什么都不推。',
   'Patrol on': '巡检开',
   'Patrol off': '巡检关',
   'Clean up without asking': '清理不用确认',
+  'Deletes merged local branches and their worktrees without a confirmation card; active, unmerged, or dirty worktrees are always skipped.':
+    '跳过确认卡直接清理已合并的本地分支与 worktree；未合并、使用中或有未提交改动的一律跳过。',
+  'Off by default. In Full access, calls this plugin’s tools without asking first on any turn; protected actions still ask.':
+    '默认关闭。完全放行时，任意轮次都直接调用该插件工具，不再逐次确认；受保护动作照常拦。',
+  'Check a plugin to give the secretary its agent tools and skills. Non-read-only tools ask for approval unless trusted below.':
+    '勾选后秘书可使用该插件的工具和技能；非只读工具默认逐次询问，除非在下方开启信任。',
+  'Skills the secretary may use. New proposals always wait for your confirmation.':
+    '秘书可使用的技能；新增或修改提案都需你确认后才写入。',
+  'Custom Python/Node tools created by the secretary. Non-read-only tools ask for approval on every call.':
+    '秘书自建的 Python / Node 工具；非只读工具每次调用都会询问确认。',
+  'On by default. Confirm dispatch, skill, tool, takeover and cleanup cards on your phone.':
+    '默认开启。可在手机上直接确认派发、技能、工具、接管与清理卡片。',
+  'Off by default. Approve routine edits and commands from private chat; high-risk actions still require the desktop.':
+    '默认关闭。可在私聊中审批常规改动与命令，高风险操作仍需在电脑端确认。',
+  'Off by default. Show typing indicator and step progress before the final reply.':
+    '默认关闭。在最终回复前展示输入状态与步骤进度。',
   "Off by default. When on, this secretary's cleanup deletes immediately, with no confirmation card: merged local branches and their worktrees. Sessions are only archived, never deleted. Unmerged branches, branches in use, base branches (default branch, main, master), the current branch and worktrees with uncommitted changes are still refused or skipped.":
     '默认关。打开后，这个秘书的清理直接删除，不再弹确认卡：已合并的本地分支，以及对应的 worktree。会话只是归档，不会删除。没合并的分支、正在使用的分支、基线分支（默认分支、main、master）、当前分支，以及有未提交改动的 worktree，照旧拒绝或跳过。',
   'Cleanup without confirmation': '清理不用确认',

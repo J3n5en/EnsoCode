@@ -1,10 +1,13 @@
+import { secretaryAvatarUrl } from '@shared/localImage';
 import { takeoverOf } from '@shared/secretary/origin';
 import type { SecretaryTakeoverView } from '@shared/types/secretary';
 import { UserRoundCheck, X } from 'lucide-react';
 import { useState } from 'react';
 import { addToast } from '@/components/ui/toast';
+import { Tooltip, TooltipPopup, TooltipTrigger } from '@/components/ui/tooltip';
 import { useI18n } from '@/i18n';
 import { useSecretaryStore } from '@/stores/secretary';
+import { SecretaryFace } from './SecretaryFace';
 
 export function useTakeover(conversationId: string): SecretaryTakeoverView | undefined {
   return useSecretaryStore(
@@ -14,32 +17,64 @@ export function useTakeover(conversationId: string): SecretaryTakeoverView | und
   );
 }
 
-function useTakeoverName(conversationId: string | undefined): string {
+function useTakeoverOwner(conversationId: string | undefined): {
+  secretaryId?: string;
+  name: string;
+  color?: string;
+  image?: string;
+} {
   const { t } = useI18n();
-  const name = useSecretaryStore((state) => {
-    const owner = conversationId ? takeoverOf(state.states, conversationId)?.secretaryId : null;
-    const id = owner ?? state.focusedId;
-    const owned = id ? state.states[id] : undefined;
+  const ownerId = useSecretaryStore((state) => {
+    const found = conversationId ? takeoverOf(state.states, conversationId)?.secretaryId : null;
+    return found ?? state.focusedId ?? undefined;
+  });
+  const face = useSecretaryStore((state) => {
+    const owned = ownerId ? state.states[ownerId] : undefined;
+    const summary = ownerId ? state.secretaries.find((entry) => entry.id === ownerId) : undefined;
     return (
-      (id && state.focusedId === id ? state.secretary.profile?.name : owned?.profile?.name) ??
-      state.secretaries.find((entry) => entry.id === id)?.name ??
-      state.secretary.profile?.name
+      (ownerId && state.focusedId === ownerId ? state.secretary.profile : owned?.profile) ??
+      summary ??
+      state.secretary.profile
     );
   });
-  return name?.trim() || t('Secretary');
+  const avatar = face?.avatar ?? undefined;
+  return {
+    secretaryId: ownerId,
+    name: face?.name?.trim() || t('Secretary'),
+    color: avatar?.color,
+    image: avatar?.imageVersion
+      ? secretaryAvatarUrl(avatar.imageVersion, avatar.imageHash, ownerId)
+      : undefined,
+  };
 }
 
-/** 侧栏标识：与「由秘书派出」同款，用户一眼知道秘书在管它 */
+/** 侧栏标识：与「由秘书派出」统一成 14px 小头像，不再用文字胶囊挤占会话标题，悬停写明接管秘书 */
 export function SecretaryTakeoverBadge({ conversationId }: { conversationId?: string } = {}) {
   const { t } = useI18n();
-  const name = useTakeoverName(conversationId);
+  const owner = useTakeoverOwner(conversationId);
+  const label = t('Managed by {{name}}', { name: owner.name });
   return (
-    <span
-      data-enso="secretary-takeover"
-      className="shrink-0 rounded bg-primary/10 px-1 text-[10px] text-primary group-hover:hidden"
-    >
-      {t('Managed by {{name}}', { name })}
-    </span>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span
+            data-enso="secretary-takeover"
+            role="img"
+            aria-label={label}
+            className="relative flex size-3.5 shrink-0 items-center justify-center group-hover:hidden"
+          />
+        }
+      >
+        <SecretaryFace
+          name={owner.name}
+          color={owner.color}
+          image={owner.image}
+          enso="secretary-takeover-face"
+          className="size-3.5 rounded-[4px] text-[8px] ring-1 ring-primary/50"
+        />
+      </TooltipTrigger>
+      <TooltipPopup side="top">{label}</TooltipPopup>
+    </Tooltip>
   );
 }
 
@@ -51,7 +86,7 @@ export function SecretaryTakeoverControl({ conversationId }: { conversationId: s
   const { t } = useI18n();
   const takeover = useTakeover(conversationId);
   const [busy, setBusy] = useState(false);
-  const name = useTakeoverName(conversationId);
+  const { name } = useTakeoverOwner(conversationId);
 
   const run = async (action: () => Promise<{ ok: true } | { ok: false; error: string }>) => {
     setBusy(true);

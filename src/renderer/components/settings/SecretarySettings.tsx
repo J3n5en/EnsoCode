@@ -330,7 +330,7 @@ function PluginPicker({
                   <span className="text-foreground">{t('Trust this plugin in Full access')}</span>
                   <span className="mt-0.5 block text-muted-foreground">
                     {t(
-                      'When on, the secretary calls this plugin’s tools (including sending messages as you) without asking first while it is in Full access, no matter who started the turn: you, a session report, a trigger, or someone else’s message (such as a Telegram group member). Protected action confirmation still applies. Off by default.'
+                      'Off by default. In Full access, calls this plugin’s tools without asking first on any turn; protected actions still ask.'
                     )}
                   </span>
                 </span>
@@ -988,97 +988,6 @@ function SecretaryProfileSettings({ onDelete }: { onDelete?: () => void }) {
         </div>
       </SettingsSection>
 
-      <SettingsSection
-        title={t('Concurrent dispatch limit')}
-        description={t(
-          'The most dispatched sessions the secretary may run at the same time. Dispatches beyond the limit wait in line and start on their own when a slot frees up.'
-        )}
-        rowId="secretary.dispatchLimit"
-      >
-        {profile ? (
-          <div className="px-4 py-3 max-sm:px-3">
-            <SaveChips
-              enso="secretary-dispatch-limit"
-              value={String(profile.maxRunningDispatches)}
-              options={DISPATCH_LIMIT_OPTIONS}
-              onPick={async (value) => {
-                const maxRunningDispatches = Number(value);
-                if (busy || maxRunningDispatches === profile.maxRunningDispatches) return false;
-                return save({ maxRunningDispatches });
-              }}
-            />
-          </div>
-        ) : (
-          <p className="px-4 py-3 text-xs text-muted-foreground max-sm:px-3">
-            {t('The secretary has not been set up yet.')}
-          </p>
-        )}
-      </SettingsSection>
-
-      <SettingsSection
-        title={t('Plugins')}
-        description={t(
-          'Check a plugin to give the secretary its agent tools and skills. Tools that are not read-only ask for your approval on every call, unless you trust the plugin below.'
-        )}
-        rowId="secretary.plugins"
-      >
-        {profile ? (
-          <PluginPicker
-            pluginIds={profile.pluginIds ?? []}
-            trustedPluginIds={profile.trustedPluginIds ?? []}
-            busy={busy}
-            onChange={(next) => void save(next)}
-          />
-        ) : (
-          <p className="px-4 py-3 text-xs text-muted-foreground max-sm:px-3">
-            {t('The secretary has not been set up yet.')}
-          </p>
-        )}
-      </SettingsSection>
-
-      <SettingsSection
-        title={t('Skills')}
-        description={t(
-          'Skills the secretary may use. It proposes new ones in the chat; you confirm before anything is written.'
-        )}
-        rowId="secretary.skills"
-      >
-        {profile ? (
-          <div className="space-y-3">
-            <div>
-              <p className="px-4 pt-3 pb-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase max-sm:px-3">
-                {t('Secretary skills')}
-              </p>
-              <OwnSkills busy={busy} />
-            </div>
-            <GlobalSkillPicker
-              skillIds={profile.skillIds ?? []}
-              onChange={(skillIds) => void save({ skillIds })}
-            />
-          </div>
-        ) : (
-          <p className="px-4 py-3 text-xs text-muted-foreground max-sm:px-3">
-            {t('The secretary has not been set up yet.')}
-          </p>
-        )}
-      </SettingsSection>
-
-      <SettingsSection
-        title={t('Tools')}
-        description={t(
-          'Python or Node tools the secretary builds for itself. It proposes them in the chat; you confirm before anything is written. Read-only tools run directly, anything else asks for your approval on every call.'
-        )}
-        rowId="secretary.tools"
-      >
-        {profile ? (
-          <OwnTools busy={busy} />
-        ) : (
-          <p className="px-4 py-3 text-xs text-muted-foreground max-sm:px-3">
-            {t('The secretary has not been set up yet.')}
-          </p>
-        )}
-      </SettingsSection>
-
       {profile ? (
         <SettingsSection
           title={t('Style and interruptions')}
@@ -1150,6 +1059,33 @@ function SecretaryProfileSettings({ onDelete }: { onDelete?: () => void }) {
       ) : null}
 
       <SettingsSection
+        title={t('Concurrent dispatch limit')}
+        description={t(
+          'The most dispatched sessions the secretary may run at the same time. Dispatches beyond the limit wait in line and start on their own when a slot frees up.'
+        )}
+        rowId="secretary.dispatchLimit"
+      >
+        {profile ? (
+          <div className="px-4 py-3 max-sm:px-3">
+            <SaveChips
+              enso="secretary-dispatch-limit"
+              value={String(profile.maxRunningDispatches)}
+              options={DISPATCH_LIMIT_OPTIONS}
+              onPick={async (value) => {
+                const maxRunningDispatches = Number(value);
+                if (busy || maxRunningDispatches === profile.maxRunningDispatches) return false;
+                return save({ maxRunningDispatches });
+              }}
+            />
+          </div>
+        ) : (
+          <p className="px-4 py-3 text-xs text-muted-foreground max-sm:px-3">
+            {t('The secretary has not been set up yet.')}
+          </p>
+        )}
+      </SettingsSection>
+
+      <SettingsSection
         title={t('Sessions it may take over')}
         description={t(
           'Which sessions the secretary may message and stop without asking you first. Everything else still needs a confirmation card from the secretary.'
@@ -1178,6 +1114,70 @@ function SecretaryProfileSettings({ onDelete }: { onDelete?: () => void }) {
       >
         <Takeovers locale={locale} />
         <Untracked />
+      </SettingsSection>
+
+      <SettingsSection
+        title={t('Plugins')}
+        description={t(
+          'Check a plugin to give the secretary its agent tools and skills. Non-read-only tools ask for approval unless trusted below.'
+        )}
+        rowId="secretary.plugins"
+      >
+        {profile ? (
+          <PluginPicker
+            pluginIds={profile.pluginIds ?? []}
+            trustedPluginIds={profile.trustedPluginIds ?? []}
+            busy={busy}
+            onChange={(next) => void save(next)}
+          />
+        ) : (
+          <p className="px-4 py-3 text-xs text-muted-foreground max-sm:px-3">
+            {t('The secretary has not been set up yet.')}
+          </p>
+        )}
+      </SettingsSection>
+
+      <SettingsSection
+        title={t('Skills')}
+        description={t(
+          'Skills the secretary may use. New proposals always wait for your confirmation.'
+        )}
+        rowId="secretary.skills"
+      >
+        {profile ? (
+          <div className="space-y-3">
+            <div>
+              <p className="px-4 pt-3 pb-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase max-sm:px-3">
+                {t('Secretary skills')}
+              </p>
+              <OwnSkills busy={busy} />
+            </div>
+            <GlobalSkillPicker
+              skillIds={profile.skillIds ?? []}
+              onChange={(skillIds) => void save({ skillIds })}
+            />
+          </div>
+        ) : (
+          <p className="px-4 py-3 text-xs text-muted-foreground max-sm:px-3">
+            {t('The secretary has not been set up yet.')}
+          </p>
+        )}
+      </SettingsSection>
+
+      <SettingsSection
+        title={t('Tools')}
+        description={t(
+          'Custom Python/Node tools created by the secretary. Non-read-only tools ask for approval on every call.'
+        )}
+        rowId="secretary.tools"
+      >
+        {profile ? (
+          <OwnTools busy={busy} />
+        ) : (
+          <p className="px-4 py-3 text-xs text-muted-foreground max-sm:px-3">
+            {t('The secretary has not been set up yet.')}
+          </p>
+        )}
       </SettingsSection>
 
       <SettingsSection title={t('Scheduled tasks')} rowId="secretary.schedules">
