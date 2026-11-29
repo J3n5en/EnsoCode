@@ -335,7 +335,7 @@ self.addEventListener('push', (event) => {
     body: payload.body,
     icon: '/icons/icon-192.png',
     badge: '/icons/icon-192.png',
-    tag: payload.sessionId || 'enso',
+    tag: payload.tag || payload.sessionId || 'enso',
     data: { sessionId: payload.sessionId, pending: payload.pending === true },
   });
   // 角标数未处理的审批和提问（同 tag 的通知会合并，按现存通知计）

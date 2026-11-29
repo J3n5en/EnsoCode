@@ -4,7 +4,7 @@ import { buildNotificationCopy, type NotificationLocale } from '@shared/notifica
 import { shouldSilenceTurn } from '@shared/secretary/silence';
 import type { RendererAgentEvent } from '@shared/types/agent';
 import { IPC_CHANNELS } from '@shared/types/ipc';
-import { app, BrowserWindow, type Notification } from 'electron';
+import { app, BrowserWindow, Notification } from 'electron';
 import { showSystemNotification } from '../desktop/systemNotification';
 import { readSettings } from '../ipc/settings';
 import { getWindowWebContents, sendToWindow } from '../windows/createAppWindow';
@@ -90,13 +90,32 @@ async function localUiInFront(): Promise<boolean> {
 }
 
 /** 点击通知：聚焦（托盘模式下重建）主窗口，renderer 加载完再切到对应会话 */
-async function focusSession(sessionId: string): Promise<void> {
+export async function focusSession(sessionId: string): Promise<void> {
   const { focusMainWindow } = await import('../windows/MainWindow');
   const win = focusMainWindow();
   const send = () => sendToWindow(win, IPC_CHANNELS.NOTIFICATION_FOCUS_SESSION, sessionId);
   const contents = getWindowWebContents(win);
-  if (contents.isLoading()) contents.once('did-finish-load', send);
-  else send();
+  if (!contents.isLoading()) return send();
+  await new Promise<void>((resolve) => {
+    contents.once('did-finish-load', () => {
+      send();
+      resolve();
+    });
+    contents.once('destroyed', () => resolve());
+  });
+}
+
+function retain(notification: Notification, onClick: () => void): void {
+  const release = () => liveNotifications.delete(notification);
+  notification.on('click', () => {
+    release();
+    onClick();
+  });
+  notification.on('close', release);
+  liveNotifications.add(notification);
+  if (liveNotifications.size > MAX_LIVE_NOTIFICATIONS) {
+    liveNotifications.delete(liveNotifications.values().next().value as Notification);
+  }
 }
 
 function notify(
@@ -108,17 +127,37 @@ function notify(
 ): void {
   // 未打包的 mac 走 osascript：无点击跳转，但至少可见（Electron 的 'failed' 事件只在 Windows 上有）
   const notification = showSystemNotification({ title, body, icon, osascriptWhenUnsigned: true });
-  if (!notification) return;
-  const release = () => liveNotifications.delete(notification);
-  notification.on('click', () => {
-    release();
-    onClick();
-  });
-  notification.on('close', release);
-  liveNotifications.add(notification);
-  if (liveNotifications.size > MAX_LIVE_NOTIFICATIONS) {
-    liveNotifications.delete(liveNotifications.values().next().value as Notification);
+  if (notification) retain(notification, onClick);
+}
+
+/** 插件通知还在通知中心里的那条（按 tag）：同 tag 的新通知先关掉它。点开或关掉就忘，最多记 100 个 */
+const pluginNotificationsByTag = new Map<string, Notification>();
+
+export function notifyPlugin(input: {
+  title: string;
+  body: string;
+  tag?: string;
+  onClick?: () => void;
+}): boolean {
+  if (!Notification.isSupported()) return false;
+  const { tag } = input;
+  if (tag) pluginNotificationsByTag.get(tag)?.close();
+  const notification = showSystemNotification({ title: input.title, body: input.body });
+  if (!notification) return true;
+  retain(notification, input.onClick ?? (() => {}));
+  if (tag) {
+    pluginNotificationsByTag.delete(tag);
+    pluginNotificationsByTag.set(tag, notification);
+    const forget = () => {
+      if (pluginNotificationsByTag.get(tag) === notification) pluginNotificationsByTag.delete(tag);
+    };
+    notification.on('close', forget);
+    notification.on('click', forget);
+    if (pluginNotificationsByTag.size > MAX_LIVE_NOTIFICATIONS) {
+      pluginNotificationsByTag.delete(pluginNotificationsByTag.keys().next().value as string);
+    }
   }
+  return true;
 }
 
 interface NotificationContent {

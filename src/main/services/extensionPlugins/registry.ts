@@ -118,13 +118,15 @@ export function readRegistry(root: string): RegistryRead {
     }
     if (seen.has(item.id)) continue;
     seen.add(item.id);
-    const { lastError, source, grant, pending, ...rest } = item;
+    const { lastError, source, grant, pending, phonePush, ...rest } = item;
     plugins.push({
       ...rest,
       grant: withStyles(grant),
       ...(pending ? { pending: { ...pending, grant: withStyles(pending.grant) } } : {}),
       ...(lastError && isLastError(lastError) ? { lastError } : {}),
       ...(isSource(source) ? { source } : {}),
+      // 只记「关掉」；其它值都按缺省推手机
+      ...(phonePush === false ? { phonePush } : {}),
     });
   }
   return { version: REGISTRY_VERSION, plugins, discarded, unreadable: false };

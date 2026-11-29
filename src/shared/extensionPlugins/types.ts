@@ -58,6 +58,8 @@ export interface ExtensionPluginSummary {
   interceptBreakers?: { event: string; until: number }[];
   /** 申请了 agent.inject 时：用户是否允许向非发起会话注入 */
   crossSessionInject?: boolean;
+  /** 申请了 ui.notify 时：通知是否也推到手机 */
+  phonePush?: boolean;
   pendingVersion?: string;
   pendingPermissions?: ExtensionPluginPermission[];
   /** 待授权版本新带了界面模块（当前授权里没有） */

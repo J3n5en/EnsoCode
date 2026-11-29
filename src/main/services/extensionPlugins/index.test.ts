@@ -1,5 +1,69 @@
 import { describe, expect, it, vi } from 'vitest';
-import { pluginHostCapabilities, pluginHostEnv, wakePluginSession } from './index';
+import {
+  deliverPluginNotification,
+  pluginHostCapabilities,
+  pluginHostEnv,
+  wakePluginSession,
+} from './index';
+
+describe('deliverPluginNotification', () => {
+  const outlets = (desktopSupported = true) => {
+    const desktop = vi.fn(
+      (_input: { title: string; body: string; tag?: string; onClick?: () => void }) =>
+        desktopSupported
+    );
+    const phone = vi.fn();
+    const open = vi.fn(async () => {});
+    return { desktop, phone, open };
+  };
+
+  it('key 成为桌面与手机共用的 tag，点开交给目标；手机按目标会话跳转', () => {
+    const out = outlets();
+    const target = { sessionId: 's1', view: { viewId: 'inbox', title: '收件箱' } };
+    expect(
+      deliverPluginNotification(
+        { pluginId: 'a.b', title: 't', body: 'b', key: 'build', open: target, phone: true },
+        out
+      )
+    ).toBe(true);
+    expect(out.desktop).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 't', body: 'b', tag: 'plugin:a.b:build' })
+    );
+    expect(out.phone).toHaveBeenCalledWith({
+      title: 't',
+      body: 'b',
+      sessionId: 's1',
+      pending: false,
+      tag: 'plugin:a.b:build',
+    });
+    out.desktop.mock.calls[0]?.[0].onClick?.();
+    expect(out.open).toHaveBeenCalledWith('a.b', target);
+  });
+
+  it('没有 key 时桌面不分组，手机每条单独一个 tag，不顶掉会话通知', () => {
+    const out = outlets();
+    const input = { pluginId: 'a.b', title: 't', body: '', phone: true };
+    deliverPluginNotification(input, out);
+    deliverPluginNotification(input, out);
+    expect(out.desktop.mock.calls[0]?.[0]).toEqual({ title: 't', body: '' });
+    const tags = out.phone.mock.calls.map(([payload]) => payload.tag as string);
+    expect(new Set(tags).size).toBe(2);
+    expect(tags.every((tag) => tag.startsWith('plugin:a.b:'))).toBe(true);
+    expect(out.phone.mock.calls[0]?.[0]).toMatchObject({ sessionId: '' });
+  });
+
+  it('用户关掉推手机时只发桌面；没有桌面通知时有推送通道也算送达', () => {
+    const off = outlets();
+    deliverPluginNotification({ pluginId: 'a.b', title: 't', body: '', phone: false }, off);
+    expect(off.phone).not.toHaveBeenCalled();
+
+    const server = outlets(false);
+    const input = { pluginId: 'a.b', title: 't', body: '', phone: true };
+    expect(deliverPluginNotification(input, server)).toBe(true);
+    expect(deliverPluginNotification(input, { ...server, phone: null })).toBe(false);
+    expect(deliverPluginNotification({ ...input, phone: false }, server)).toBe(false);
+  });
+});
 
 describe('wakePluginSession', () => {
   it('窗口能拉起会话就不走 Main 恢复', async () => {

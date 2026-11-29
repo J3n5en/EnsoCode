@@ -896,6 +896,22 @@ function ExtensionPluginRow({
             />
           </SettingsSubRow>
         )}
+        {plugin.phonePush !== undefined && (
+          <SettingsSubRow
+            rowId={`plugins.phonePush-${plugin.id}`}
+            label="通知推到手机"
+            description="手机离线或在后台时，把这个插件的通知推到已配对的手机"
+          >
+            <SettingsSwitch
+              checked={plugin.phonePush}
+              onCheckedChange={(on) =>
+                void window.electronAPI.extensionPlugins.setPhonePush(plugin.id, on).then((res) => {
+                  if (!res.ok && res.error) addToast({ title: res.error });
+                })
+              }
+            />
+          </SettingsSubRow>
+        )}
         {plugin.devWatch !== undefined && (
           <SettingsSubRow
             rowId={`plugins.devWatch-${plugin.id}`}

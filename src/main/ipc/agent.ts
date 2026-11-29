@@ -187,6 +187,7 @@ import {
   peekExtensionPlugins,
   pluginOwnerBindings,
   setPluginAskAnswerer,
+  setPluginPhonePush,
   setPluginSessionDirectory,
   setPluginSessionResume,
 } from '../services/extensionPlugins';
@@ -211,7 +212,11 @@ import {
   scheduleMemoryDistill,
 } from '../services/memoryHost';
 import { readStoredOauthCredentialKeys } from '../services/oauthProviders';
-import { forwardAgentEvent, setPairAgentBridge } from '../services/pairHost';
+import {
+  forwardAgentEvent,
+  pushToBackgroundPhones,
+  setPairAgentBridge,
+} from '../services/pairHost';
 import {
   configurePairSessionHost,
   handlePairHeadlessAgentEvent,
@@ -2267,6 +2272,7 @@ export function registerAgentHandlers(): void {
   setPluginSessionResume(async (sessionId) =>
     isSecretaryConversation(sessionId) ? resumeRootFromMain(sessionId) : null
   );
+  setPluginPhonePush(pushToBackgroundPhones);
   // 插件替用户回答提问：与桌面端、手机端同一条路径，谁先答算谁的
   setPluginAskAnswerer((sessionId, requestId, answer) => {
     const result = answerAskAsUserFromMain(sessionId, requestId, answer);

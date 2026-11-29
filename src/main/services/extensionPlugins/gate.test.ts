@@ -450,6 +450,18 @@ describe('PluginHostGate', () => {
     });
   });
 
+  it('没送出去的通知不记 key、不占额度，恢复后同 key 照常发', async () => {
+    let up = false;
+    deps.notify = () => up;
+    gate = new PluginHostGate(deps);
+    const send = () => gate.handle('a.b', 'ui.notify', { title: 't', key: 'k' }, undefined);
+    for (let i = 0; i < 12; i++)
+      await expect(send()).rejects.toMatchObject({ code: 'UNSUPPORTED' });
+    up = true;
+    await expect(send()).resolves.toEqual({ status: 'sent' });
+    await expect(send()).resolves.toEqual({ status: 'deduplicated' });
+  });
+
   it('静音会话的 ui.notify 不弹系统通知，取消静音后恢复', async () => {
     const notify = vi.fn(() => true);
     deps.notify = notify;
@@ -463,7 +475,7 @@ describe('PluginHostGate', () => {
     });
     await expect(
       gate.handle('a.b', 'ui.notify', { title: 't', body: 'b' }, muted)
-    ).resolves.toBeNull();
+    ).resolves.toEqual({ status: 'muted' });
     expect(notify).not.toHaveBeenCalled();
     const open = gate.invocations.create({
       pluginId: 'a.b',
@@ -471,8 +483,193 @@ describe('PluginHostGate', () => {
       projectRoot: null,
       gesture: false,
     });
-    await expect(gate.handle('a.b', 'ui.notify', { title: 't' }, open)).resolves.toBeNull();
+    await expect(gate.handle('a.b', 'ui.notify', { title: 't' }, open)).resolves.toEqual({
+      status: 'sent',
+    });
     expect(notify).toHaveBeenCalledOnce();
+  });
+
+  describe('ui.notify 去重、限流与点开目标', () => {
+    const send = (args: Record<string, unknown>, inv?: string) =>
+      gate.handle('a.b', 'ui.notify', { title: 't', ...args }, inv);
+
+    it('旧调用只带标题和正文照常送达，交给宿主的是完整通知', async () => {
+      await expect(send({ body: 'b' })).resolves.toEqual({ status: 'sent' });
+      expect(deps.notify).toHaveBeenCalledWith({
+        pluginId: 'a.b',
+        title: 't',
+        body: 'b',
+        phone: true,
+      });
+    });
+
+    it('同 key 60 秒内只发一次，过期后再发；不同 key 互不影响', async () => {
+      await expect(send({ key: ' build ' })).resolves.toEqual({ status: 'sent' });
+      now += 59_999;
+      await expect(send({ key: 'build' })).resolves.toEqual({ status: 'deduplicated' });
+      await expect(send({ key: 'deploy' })).resolves.toEqual({ status: 'sent' });
+      now += 1;
+      await expect(send({ key: 'build' })).resolves.toEqual({ status: 'sent' });
+      expect(vi.mocked(deps.notify).mock.calls.map(([n]) => n.key)).toEqual([
+        'build',
+        'deploy',
+        'build',
+      ]);
+    });
+
+    it('key 不合法时拒绝且不占额度', async () => {
+      for (const key of ['', '   ', 'x'.repeat(129), 3]) {
+        await expect(send({ key })).rejects.toMatchObject({ code: 'INVALID_ARGS' });
+      }
+      await expect(send({ key: 'x'.repeat(128) })).resolves.toEqual({ status: 'sent' });
+      expect(deps.notify).toHaveBeenCalledOnce();
+    });
+
+    it('每个插件连发 10 条后限流，每 6 秒补 1 条；被去重的不占额度', async () => {
+      deps.manifest = (id) => (id === 'a.b' || id === 'c.d' ? manifest({ id }) : null);
+      gate = new PluginHostGate(deps);
+      for (let i = 0; i < 10; i++) await expect(send({})).resolves.toEqual({ status: 'sent' });
+      await expect(send({})).resolves.toEqual({ status: 'rate_limited' });
+      await expect(gate.handle('c.d', 'ui.notify', { title: 't' }, undefined)).resolves.toEqual({
+        status: 'sent',
+      });
+      now += 5_999;
+      await expect(send({})).resolves.toEqual({ status: 'rate_limited' });
+      now += 1;
+      await expect(send({ key: 'k' })).resolves.toEqual({ status: 'sent' });
+      await expect(send({ key: 'k' })).resolves.toEqual({ status: 'deduplicated' });
+      await expect(send({})).resolves.toEqual({ status: 'rate_limited' });
+      now += 600_000;
+      for (let i = 0; i < 10; i++) await expect(send({})).resolves.toEqual({ status: 'sent' });
+      await expect(send({})).resolves.toEqual({ status: 'rate_limited' });
+    });
+
+    it('停用插件后清掉额度与 key', async () => {
+      for (let i = 0; i < 9; i++) await send({});
+      await send({ key: 'k' });
+      await expect(send({})).resolves.toEqual({ status: 'rate_limited' });
+      gate.forgetPlugin('a.b');
+      await expect(send({ key: 'k' })).resolves.toEqual({ status: 'sent' });
+    });
+
+    it('静音会话不占额度', async () => {
+      deps.sessionMuted = () => true;
+      gate = new PluginHostGate(deps);
+      for (let i = 0; i < 12; i++)
+        await expect(send({}, agentCall())).resolves.toEqual({ status: 'muted' });
+      deps.sessionMuted = () => false;
+      await expect(send({}, agentCall())).resolves.toEqual({ status: 'sent' });
+    });
+
+    it('点开目标指向已静音的会话时也不弹', async () => {
+      deps.sessionMuted = (id) => id === 's1::cw-a';
+      gate = new PluginHostGate(deps);
+      await expect(send({ open: { sessionId: 's1::cw-a' } }, agentCall())).resolves.toEqual({
+        status: 'muted',
+      });
+      await expect(send({ open: { sessionId: 's1' } }, agentCall())).resolves.toEqual({
+        status: 'sent',
+      });
+    });
+
+    it('用户关掉推手机时通知只标记不推手机', async () => {
+      deps.phonePush = (id) => id !== 'a.b';
+      gate = new PluginHostGate(deps);
+      await send({});
+      expect(vi.mocked(deps.notify).mock.calls[0]?.[0]).toMatchObject({ phone: false });
+    });
+
+    it('点开目标：发起会话及其子会话不需要额外权限', async () => {
+      await expect(send({ open: { sessionId: 's1' } }, agentCall())).resolves.toEqual({
+        status: 'sent',
+      });
+      await send({ open: { sessionId: 's1::cw-a' } }, agentCall());
+      expect(vi.mocked(deps.notify).mock.calls.map(([n]) => n.open)).toEqual([
+        { sessionId: 's1' },
+        { sessionId: 's1::cw-a' },
+      ]);
+    });
+
+    it('点开目标：别的会话要 session.read 且同项目，readAll 可跨项目', async () => {
+      deps.sessions = {
+        list: () => [{ id: 's1' }, { id: 's2' }] as never,
+        listAll: () => [{ id: 's1' }, { id: 's2' }, { id: 'far' }] as never,
+        status: vi.fn() as never,
+      };
+      gate = new PluginHostGate(deps);
+      await expect(send({ open: { sessionId: 's2' } }, agentCall())).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+      });
+      expect(deps.notify).not.toHaveBeenCalled();
+
+      deps.manifest = () => manifest({ permissions: ['ui.notify', 'session.read'] });
+      gate = new PluginHostGate(deps);
+      await expect(send({ open: { sessionId: 's2' } }, agentCall())).resolves.toEqual({
+        status: 'sent',
+      });
+      await expect(send({ open: { sessionId: 'far' } }, agentCall())).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+      });
+      // 常驻进程没有发起会话：只能指向它用过的会话所在项目
+      await expect(send({ open: { sessionId: 's2' } })).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+      });
+      gate.noteSession('a.b', 's1');
+      await expect(send({ open: { sessionId: 's2' } })).resolves.toEqual({ status: 'sent' });
+
+      deps.manifest = () => manifest({ permissions: ['ui.notify', 'session.readAll'] });
+      gate = new PluginHostGate(deps);
+      await expect(send({ open: { sessionId: 'far' } })).resolves.toEqual({ status: 'sent' });
+    });
+
+    it('别的插件的调用 id 不能借来当发起会话', async () => {
+      const foreign = gate.invocations.create({
+        pluginId: 'x.y',
+        sessionId: 's9',
+        projectRoot: null,
+        gesture: false,
+      });
+      await expect(send({ open: { sessionId: 's9' } }, foreign)).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+      });
+    });
+
+    it('点开目标：本插件清单里的侧栏页面，落在发起主会话或指定会话', async () => {
+      const views = [{ id: 'inbox', title: '收件箱' }];
+      deps.manifest = () =>
+        manifest({
+          permissions: ['ui.notify', 'ui.view'],
+          contributes: { ...manifest().contributes, views } as never,
+        });
+      gate = new PluginHostGate(deps);
+      const child = gate.invocations.create({
+        pluginId: 'a.b',
+        sessionId: 's1::cw-a',
+        projectRoot: null,
+        gesture: false,
+      });
+      await send({ open: { viewId: 'inbox' } }, child);
+      expect(vi.mocked(deps.notify).mock.calls[0]?.[0].open).toEqual({
+        sessionId: 's1',
+        view: { viewId: 'inbox', title: '收件箱' },
+      });
+      await expect(send({ open: { viewId: 'other' } }, child)).rejects.toMatchObject({
+        code: 'INVALID_ARGS',
+      });
+      await expect(send({ open: { viewId: 'inbox' } })).rejects.toMatchObject({
+        code: 'NO_SESSION',
+      });
+    });
+
+    it('没有 ui.view 不能把侧栏页面当目标；open 形状不对时拒绝', async () => {
+      await expect(send({ open: { viewId: 'inbox' } }, agentCall())).rejects.toMatchObject({
+        code: 'PERMISSION_DENIED',
+      });
+      for (const open of [null, 'session', {}, { sessionId: '' }, { sessionId: 7 }]) {
+        await expect(send({ open }, agentCall())).rejects.toMatchObject({ code: 'INVALID_ARGS' });
+      }
+      expect(deps.notify).not.toHaveBeenCalled();
+    });
   });
 
   it('ui.statusUpdate 只能改清单声明过的状态项，不需要调用上下文', async () => {

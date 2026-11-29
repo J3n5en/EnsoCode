@@ -71,7 +71,9 @@ it('code session notices wait for a recreated window to load before opening the 
   env.loading = true;
   maybeNotify({ ...event, seq: 3, ask: { ...event.ask, requestId: 'code-2' } });
   env.click();
-  await vi.waitFor(() => expect(env.onceLoad).toHaveBeenCalledOnce());
+  await vi.waitFor(() =>
+    expect(env.onceLoad).toHaveBeenCalledWith('did-finish-load', expect.any(Function))
+  );
   expect(env.send).not.toHaveBeenCalled();
   const [name, onLoad] = env.onceLoad.mock.calls[0] as [string, () => void];
   expect(name).toBe('did-finish-load');

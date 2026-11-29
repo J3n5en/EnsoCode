@@ -21,6 +21,8 @@ export interface PushPayload {
   sessionId: string;
   /** true 表示待处理项（审批/提问）：service worker 据它计角标，不再靠标题文字匹配 */
   pending: boolean;
+  /** 通知栏分组：同 tag 替换旧通知；缺省按 sessionId */
+  tag?: string;
 }
 
 /** 推送语言跟随桌面设置，与系统通知一致 */

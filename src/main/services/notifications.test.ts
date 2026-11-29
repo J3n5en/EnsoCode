@@ -2,13 +2,20 @@ import type { RendererAgentEvent } from '@shared/types/agent';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalGate } from '../../agent/approval';
 
-const { notifications, windows, execFileCalls, appState, settingsState } = vi.hoisted(() => ({
-  notifications: [] as { title: string; body: string }[],
-  windows: [] as { isFocused: () => boolean }[],
-  execFileCalls: [] as unknown[][],
-  appState: { isPackaged: true },
-  settingsState: { current: undefined as Record<string, unknown> | undefined },
-}));
+const { notifications, instances, windows, execFileCalls, appState, settingsState } = vi.hoisted(
+  () => ({
+    notifications: [] as { title: string; body: string }[],
+    instances: [] as {
+      title: string;
+      closed: boolean;
+      emit: (event: string) => void;
+    }[],
+    windows: [] as { isFocused: () => boolean }[],
+    execFileCalls: [] as unknown[][],
+    appState: { isPackaged: true },
+    settingsState: { current: undefined as Record<string, unknown> | undefined },
+  })
+);
 
 vi.mock('node:child_process', () => ({
   execFile: (...args: unknown[]) => {
@@ -19,10 +26,24 @@ vi.mock('node:child_process', () => ({
 vi.mock('electron', () => {
   class Notification {
     static isSupported = () => true;
+    title: string;
+    closed = false;
+    private readonly handlers = new Map<string, (() => void)[]>();
     constructor(options: { title: string; body: string }) {
       notifications.push({ title: options.title, body: options.body });
+      this.title = options.title;
+      instances.push(this);
     }
-    on() {}
+    on(event: string, handler: () => void) {
+      this.handlers.set(event, [...(this.handlers.get(event) ?? []), handler]);
+    }
+    emit(event: string) {
+      for (const handler of this.handlers.get(event) ?? []) handler();
+    }
+    close() {
+      this.closed = true;
+      this.emit('close');
+    }
     show() {}
   }
   return {
@@ -51,6 +72,7 @@ import {
   maybeNotify,
   maybeNotifyBot,
   notifyFromNode,
+  notifyPlugin,
   setLocalLayerVisible,
   setViewedSession,
 } from './notifications';
@@ -494,4 +516,41 @@ describe.each(['session', 'bot'] as const)('%s approval notifications', (surface
       expect(notifications).toHaveLength(0);
     });
   }
+});
+
+describe('notifyPlugin', () => {
+  beforeEach(() => {
+    instances.length = 0;
+    appState.isPackaged = true;
+  });
+
+  it('同 tag 的新通知关掉通知中心里的旧通知，不同 tag 和无 tag 的互不影响', () => {
+    expect(notifyPlugin({ title: 'a1', body: '', tag: 'plugin:a.b:k' })).toBe(true);
+    notifyPlugin({ title: 'other', body: '', tag: 'plugin:a.b:x' });
+    notifyPlugin({ title: 'plain', body: '' });
+    notifyPlugin({ title: 'a2', body: '', tag: 'plugin:a.b:k' });
+    expect(instances.map((n) => [n.title, n.closed])).toEqual([
+      ['a1', true],
+      ['other', false],
+      ['plain', false],
+      ['a2', false],
+    ]);
+  });
+
+  it('用户关掉的通知不会被下一条同 tag 的再关一次；点击走调用方的跳转', () => {
+    const onClick = vi.fn();
+    notifyPlugin({ title: 'a1', body: '', tag: 't', onClick });
+    instances[0]?.emit('close');
+    notifyPlugin({ title: 'a2', body: '', tag: 't', onClick });
+    expect(instances[0]?.closed).toBe(false);
+    instances[1]?.emit('click');
+    expect(onClick).toHaveBeenCalledOnce();
+  });
+
+  it('点开过的通知被忘掉，下一条同 tag 的不再去关它', () => {
+    notifyPlugin({ title: 'a1', body: '', tag: 't' });
+    instances[0]?.emit('click');
+    notifyPlugin({ title: 'a2', body: '', tag: 't' });
+    expect(instances[0]?.closed).toBe(false);
+  });
 });

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import {
   app,
@@ -12,13 +13,15 @@ import type { PluginHostCapabilities } from '@shared/extensionPlugins/protocol';
 import { isHeadlessRun } from '@shared/headlessRun';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { readSettings } from '../../ipc/settings';
+import { type NotifyDesktop, notifyDesktop } from '../desktopHooks';
 import { setNativeAgentTypeSource } from '../pluginRuntime';
+import type { PushPayload } from '../pushNotifier';
 import { remoteLeaderId } from '../remoteRenderer/senders';
 import { broadcastToRenderers, localMainContents, rendererById } from '../renderers';
 import { isSessionMuted } from '../sessionMuteGate';
 import { BUILTIN_MARKET } from './builtinMarket';
 import { DraftBroker } from './draftBroker';
-import type { GateDeps } from './gate';
+import type { GateDeps, PluginNotification, PluginNotifyTarget } from './gate';
 import type { OwnerBindings } from './injectTrust';
 import { envMarketSources, marketPublicKeys, PluginMarket } from './market';
 import { pluginError } from './process';
@@ -88,6 +91,70 @@ let askAnswerer: PluginAskAnswerer | null = null;
 
 export function setPluginAskAnswerer(answerer: PluginAskAnswerer | null): void {
   askAnswerer = answerer;
+}
+
+/** 推给离线或在后台的手机；由持有配对连接的 agent IPC 注入 */
+export type PluginPhonePush = (payload: PushPayload) => void;
+
+let phonePush: PluginPhonePush | null = null;
+
+export function setPluginPhonePush(push: PluginPhonePush | null): void {
+  phonePush = push;
+}
+
+/**
+ * 插件通知分发到桌面与手机。key 落成通知 tag：同 key 的新通知替换旧的；
+ * 没有 key 的手机通知各占一条，不和会话通知（tag 为 sessionId）互相顶掉。
+ * 有推送通道就算送达，哪怕此刻没有在后台的手机。
+ */
+export function deliverPluginNotification(
+  input: PluginNotification,
+  out: {
+    desktop: NotifyDesktop['notifyPlugin'];
+    phone: PluginPhonePush | null;
+    open: (pluginId: string, target: PluginNotifyTarget) => Promise<void>;
+  }
+): boolean {
+  const { pluginId, title, body, open } = input;
+  const tag = input.key !== undefined ? `plugin:${pluginId}:${input.key}` : undefined;
+  const desktop = out.desktop({
+    title,
+    body,
+    ...(tag ? { tag } : {}),
+    ...(open
+      ? {
+          onClick: () =>
+            void out.open(pluginId, open).catch((error) => {
+              console.warn('[plugins] notification open failed', error);
+            }),
+        }
+      : {}),
+  });
+  if (!input.phone || !out.phone) return desktop;
+  out.phone({
+    title,
+    body,
+    sessionId: open?.sessionId ?? '',
+    pending: false,
+    tag: tag ?? `plugin:${pluginId}:${randomUUID()}`,
+  });
+  return true;
+}
+
+/** 点开插件通知：先切到会话，再打开本插件的侧栏页面（点开时插件已停用或没了这个页面就只切会话） */
+async function openPluginNotification(pluginId: string, target: PluginNotifyTarget): Promise<void> {
+  await notifyDesktop().focusSession(target.sessionId);
+  const view = target.view;
+  const manifest = service?.enabledManifest(pluginId);
+  if (!view || !manifest?.permissions.includes('ui.view')) return;
+  if (!manifest.contributes.views.some((v) => v.id === view.viewId)) return;
+  await getDraftBroker().request(
+    localMainContents()?.id ?? null,
+    target.sessionId,
+    'openPluginView',
+    { pluginId, ...view },
+    SESSION_UI_TIMEOUT_MS
+  );
 }
 
 /**
@@ -237,11 +304,12 @@ export function getExtensionPlugins(): ExtensionPluginService {
           contactBridge.setStatus(pluginId, channelId, input);
         },
       },
-      notify: (title, body) => {
-        if (!notification.isSupported()) return false;
-        notification.show({ title, body });
-        return true;
-      },
+      notify: (input) =>
+        deliverPluginNotification(input, {
+          desktop: (options) => notifyDesktop().notifyPlugin(options),
+          phone: phonePush,
+          open: openPluginNotification,
+        }),
       sessionMuted: (sessionId) => isSessionMuted(sessionId),
       answerAsk: (sessionId, requestId, answer) =>
         askAnswerer

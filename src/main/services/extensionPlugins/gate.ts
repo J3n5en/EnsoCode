@@ -48,6 +48,7 @@ import {
   parseClaimLabel,
   parseClaimSubscribedAt,
 } from '@shared/types/eventClaims';
+import { PluginNotifyThrottle } from './notifyThrottle';
 import { pluginError } from './process';
 
 export const GESTURE_TTL_MS = 30_000;
@@ -205,12 +206,31 @@ export interface McpToolInfo {
   description: string;
 }
 
+/** 插件通知点开后去哪：会话，或该会话里本插件的侧栏页面 */
+export interface PluginNotifyTarget {
+  sessionId: string;
+  view?: { viewId: string; title: string };
+}
+
+export interface PluginNotification {
+  pluginId: string;
+  title: string;
+  body: string;
+  /** 同 key 的新通知替换通知中心 / 手机通知栏里的旧通知 */
+  key?: string;
+  open?: PluginNotifyTarget;
+  /** 用户没有关掉这个插件的推手机 */
+  phone: boolean;
+}
+
 export interface GateDeps {
   /** 已启用插件的清单；未启用返回 null */
   manifest(pluginId: string): ExtensionPluginManifest | null;
   fetch(url: string, init: RequestInit): Promise<Response>;
-  /** 不支持系统通知时返回 false */
-  notify(title: string, body: string): boolean;
+  /** 桌面和手机都送不到时返回 false */
+  notify(input: PluginNotification): boolean;
+  /** 用户是否允许该插件的通知推到手机；缺省允许 */
+  phonePush?(pluginId: string): boolean;
   /** 发起会话已静音时，ui.notify 直接成功但不弹系统通知 */
   sessionMuted?(sessionId: string): boolean;
   composer(
@@ -541,11 +561,13 @@ export class PluginHostGate {
   readonly invocations: InvocationTable;
   private readonly injects = new Map<string, number[]>();
   private readonly viewEvents = new Map<string, number[]>();
+  private readonly notifyThrottle: PluginNotifyThrottle;
   /** 插件被调用或注入过的主会话（新的在后）；常驻进程没有发起会话，回合结束按它们判定同项目 */
   private readonly anchors = new Map<string, string[]>();
 
   constructor(private readonly deps: GateDeps) {
     this.invocations = new InvocationTable(deps.now);
+    this.notifyThrottle = new PluginNotifyThrottle(deps.now);
   }
 
   noteSession(pluginId: string, sessionId: string): void {
@@ -565,6 +587,7 @@ export class PluginHostGate {
 
   forgetPlugin(pluginId: string): void {
     this.anchors.delete(pluginId);
+    this.notifyThrottle.forget(pluginId);
   }
 
   /** 回合结束推送的可见性：readAll 看所有项目；session.read 只看与插件用过的会话同项目的 */
@@ -610,6 +633,53 @@ export class PluginHostGate {
       throw pluginError('RATE_LIMITED', '侧栏事件过于频繁');
     recent.push(now);
     this.viewEvents.set(pluginId, recent);
+  }
+
+  /**
+   * 通知点开的目标。会话须是插件看得到的：发起会话（含其子会话），session.read 下的同项目会话，
+   * 或 readAll 下的任意会话；常驻进程没有发起会话时按 canSeeSession。viewId 须在清单 views 里。
+   */
+  private notifyTarget(
+    pluginId: string,
+    manifest: ExtensionPluginManifest,
+    raw: unknown,
+    current: string | null
+  ): PluginNotifyTarget {
+    if (!isRecord(raw)) throw pluginError('INVALID_ARGS', 'open 不合法');
+    const { sessionId, viewId } = raw;
+    if (
+      sessionId !== undefined &&
+      (typeof sessionId !== 'string' || sessionId.length === 0 || sessionId.length > 256)
+    )
+      throw pluginError('INVALID_ARGS', 'open.sessionId 不合法');
+    if (sessionId === undefined && viewId === undefined)
+      throw pluginError('INVALID_ARGS', 'open 需要 sessionId 或 viewId');
+    if (sessionId !== undefined) {
+      const root = sessionId.split('::')[0];
+      const currentRoot = current?.split('::')[0];
+      const readable =
+        manifest.permissions.includes('session.read') ||
+        manifest.permissions.includes('session.readAll');
+      const visible =
+        root === currentRoot ||
+        (current !== null &&
+          readable &&
+          (this.deps.sessions?.list(current) ?? []).some((s) => s.id === root)) ||
+        this.canSeeSession(pluginId, root);
+      if (!visible) throw pluginError('NOT_FOUND', 'open.sessionId 不存在或插件无权访问');
+    }
+    if (viewId === undefined) return { sessionId: sessionId as string };
+    if (!manifest.permissions.includes('ui.view'))
+      throw pluginError('PERMISSION_DENIED', '插件未获授权：ui.view');
+    const view =
+      typeof viewId === 'string'
+        ? manifest.contributes.views.find((v) => v.id === viewId)
+        : undefined;
+    if (!view) throw pluginError('INVALID_ARGS', 'open.viewId 不合法或未在清单 views 中声明');
+    const target = ((sessionId as string | undefined) ?? current)?.split('::')[0];
+    if (!target)
+      throw pluginError('NO_SESSION', '调用不属于任何会话，open.viewId 须配 open.sessionId');
+    return { sessionId: target, view: { viewId: view.id, title: view.title } };
   }
 
   /**
@@ -699,11 +769,34 @@ export class PluginHostGate {
         if (typeof a.title !== 'string' || a.title.length === 0 || a.title.length > 200)
           throw pluginError('INVALID_ARGS', 'title 不合法');
         const body = typeof a.body === 'string' ? a.body.slice(0, 1000) : '';
-        const sessionId = this.invocations.get(invocationId)?.sessionId;
-        if (sessionId && this.deps.sessionMuted?.(sessionId)) return null;
-        if (!this.deps.notify(a.title, body))
+        let key: string | undefined;
+        if (a.key !== undefined) {
+          key = typeof a.key === 'string' ? a.key.trim() : '';
+          if (key.length === 0 || key.length > 128) throw pluginError('INVALID_ARGS', 'key 不合法');
+        }
+        const inv = this.invocations.get(invocationId);
+        const sessionId = inv?.pluginId === pluginId ? (inv.sessionId ?? null) : null;
+        const open =
+          a.open === undefined
+            ? undefined
+            : this.notifyTarget(pluginId, manifest, a.open, sessionId);
+        const muted = [sessionId, open?.sessionId].some((id) => id && this.deps.sessionMuted?.(id));
+        if (muted) return { status: 'muted' };
+        const status = this.notifyThrottle.admit(pluginId, key);
+        if (status !== 'sent') return { status };
+        const delivered = this.deps.notify({
+          pluginId,
+          title: a.title,
+          body,
+          ...(key !== undefined ? { key } : {}),
+          ...(open ? { open } : {}),
+          phone: this.deps.phonePush?.(pluginId) ?? true,
+        });
+        if (!delivered) {
+          this.notifyThrottle.refund(pluginId, key);
           throw pluginError('UNSUPPORTED', '当前环境不支持系统通知');
-        return null;
+        }
+        return { status };
       }
       case 'ui.viewEvent': {
         permit('ui.view');

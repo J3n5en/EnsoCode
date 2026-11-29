@@ -257,7 +257,7 @@ export async function activate(enso) {
 | `renderer.handle(method, handler)` | 供渲染模块和侧栏页面调用，`handler(args, ctx)` |
 | `fs.readText(path)` / `fs.writeText(path, text)` | 路径相对当前会话的项目根 |
 | `net.fetch(url, init?)` | 见下 |
-| `ui.notify(title, body?)` | 系统通知 |
+| `ui.notify(title, body?, options?)` | 系统通知，并推到手机，见「通知」 |
 | `ui.view.emit(name, data?, options?)` | 推一条事件到本插件已打开的侧栏页面。需要 `ui.view`，不需要用户手势，也不需要在宿主发起的调用里，所以 Agent 工具、常驻进程和定时任务都能调。`name` 是小写字母开头、最长 64 的 `a-z` `0-9` `.` `_` `-`；`data` 须可 JSON 序列化，不超过 256KB。传入 `options.sessionId`（子会话自动归并到所属主会话）时仅投递给绑定到该会话的侧栏实例，其余会话与空白草稿页在宿主侧拦截；全局页面跟随当前会话，只在该会话处于前台时收到，切过去时不补发；缺省则广播到本插件全部已打开的侧栏页面。没打开侧栏时直接丢掉。每插件每秒最多 20 条 |
 | `ui.view.emitToSession(sessionId, name, data?)` | 等价于 `ui.view.emit(name, data, { sessionId })`，显式按会话定向推送（漏传或空 `sessionId` 会以 `INVALID_ARGS` 拒绝，不退化为全局广播） |
 | `ui.view.open(viewId?)` | 打开当前会话的右侧栏并创建或聚焦本插件的侧栏页面（`viewId` 缺省取清单 `views` 的第一项）。全局页面会加进所有会话。需要 `ui.view`，不需要用户手势 |
@@ -551,6 +551,24 @@ iframe 只有 `allow-scripts`，没有 `allow-modals`，`alert`、`confirm`、`p
 ```
 
 从侧栏页面发起的调用算用户操作，所以在这里可以改草稿。页面不能直接发系统通知，需要的话在 `main.mjs` 的处理函数里调 `enso.ui.notify`。
+
+### 通知
+
+`enso.ui.notify(title, body?, options?)` 需要 `ui.notify`，不需要用户手势，也不需要在宿主发起的调用里，所以常驻进程和定时任务都能调。`title` 1–200 字，`body` 超过 1000 字截断。
+
+```js
+const { status } = await enso.ui.notify('构建完成', 'main 分支 #128 通过', {
+  key: 'build:main',
+  open: { viewId: 'builds' },
+});
+```
+
+- `options.key`：去重键，去掉首尾空白后 1–128 字。同一插件同一 key 60 秒内只发第一条，之后的返回 `deduplicated`；过了 60 秒再发，新通知替换通知中心和手机通知栏里的旧通知。
+- `options.open`：点开通知去哪。`{ sessionId }` 切到该会话，会话须是插件看得到的：发起调用的会话及其子会话不需要额外权限；别的会话要 `session.read` 且同项目（常驻进程按它用过的会话判定同项目），或 `session.readAll`；否则 `NOT_FOUND`。`{ viewId, sessionId? }` 切到会话后打开本插件的侧栏页面，`viewId` 须在清单 `views` 里且有 `ui.view`；`sessionId` 缺省取发起调用的主会话，都没有时 `NO_SESSION`。手机上点开都跳到该会话。不传 `open` 时点开不跳转。
+- 频率：每个插件最多连发 10 条，之后每 6 秒补 1 条，超出返回 `rate_limited`。去重掉的、静音会话里的不计入。
+- 返回 `{ status }`：`sent`、`deduplicated`、`rate_limited`，或 `muted`（发起会话已静音，不弹也不推）。参数不合法照常抛 `INVALID_ARGS`。
+- 推手机：手机离线或在后台、并且开着推送时，通知也经 Web Push 推到已配对的手机，与会话通知同一条通道。用户可以在设置的插件详情里按插件关掉「通知推到手机」，缺省开。服务器模式没有桌面通知，只推手机。
+- 旧写法 `ui.notify(title, body)` 不变，只是返回值从 `undefined` 变成 `{ status }`。
 
 ### 全局侧栏页面
 

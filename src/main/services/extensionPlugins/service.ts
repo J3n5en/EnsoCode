@@ -400,6 +400,7 @@ export class ExtensionPluginService {
       },
       crossSessionInject: (pluginId) =>
         this.records.find((r) => r.id === pluginId)?.crossSessionInject === true,
+      phonePush: (pluginId) => this.records.find((r) => r.id === pluginId)?.phonePush !== false,
       onInjectDenied: (pluginId) => this.noteInjectDenied(pluginId),
       callPlugin: (callerId, targetId, name, args, depth, caller) =>
         this.callExport(callerId, targetId, name, args, depth, caller),
@@ -500,6 +501,9 @@ export class ExtensionPluginService {
             : {}),
           ...(record.grant.permissions.includes('agent.inject')
             ? { crossSessionInject: record.crossSessionInject }
+            : {}),
+          ...(record.grant.permissions.includes('ui.notify')
+            ? { phonePush: record.phonePush !== false }
             : {}),
           ...(record.pending && pending
             ? {
@@ -808,6 +812,18 @@ export class ExtensionPluginService {
     record.crossSessionInject = allowed;
     this.persist();
     this.injectDeniedNotified.delete(id);
+    return { ok: true };
+  }
+
+  /** 开关插件通知推手机；只对申请了 ui.notify 的插件有效 */
+  setPhonePush(id: string, on: boolean): { ok: boolean; error?: string } {
+    const record = this.records.find((r) => r.id === id);
+    if (!record) return { ok: false, error: '插件未安装' };
+    if (!record.grant.permissions.includes('ui.notify'))
+      return { ok: false, error: '插件没有申请 ui.notify' };
+    if (on) delete record.phonePush;
+    else record.phonePush = false;
+    this.persist();
     return { ok: true };
   }
 

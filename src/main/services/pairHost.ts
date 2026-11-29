@@ -134,6 +134,7 @@ import {
   clearPushSubscription,
   getVapidPublicKey,
   hasPushSubscription,
+  type PushPayload,
   sendPush,
   setPushSubscription,
 } from './pushNotifier';
@@ -1818,6 +1819,15 @@ function afterSessionRotated(event: RendererAgentEvent, sessionId: string): void
 }
 
 const approvalPushNotifications = new ApprovalNotificationGate();
+
+/** 插件通知推手机：与会话事件同口径，只推离线或在后台、已订阅推送的设备 */
+export function pushToBackgroundPhones(payload: PushPayload): void {
+  for (const conn of connections.values()) {
+    if (conn.phoneOnline && conn.phoneVisible) continue;
+    if (!hasPushSubscription(conn.device.pairId)) continue;
+    void sendPush(conn.device.pairId, payload);
+  }
+}
 
 /** agentHost 事件出口：所有会话事件先入日志，再按订阅规则下发。 */
 export function forwardAgentEvent(event: RendererAgentEvent): void {

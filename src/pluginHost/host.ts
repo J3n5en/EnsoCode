@@ -582,8 +582,13 @@ export function runPluginHost(
         fetch: (url: string, init?: unknown) => hostCall('net.fetch', { url, init: init ?? {} }),
       },
       ui: {
-        notify: (title: string, body?: string) =>
-          hostCall('ui.notify', { title, body: body ?? '' }),
+        notify: (title: string, body?: string, options?: { key?: string; open?: unknown }) =>
+          hostCall('ui.notify', {
+            title,
+            body: body ?? '',
+            ...(options?.key !== undefined ? { key: options.key } : {}),
+            ...(options?.open !== undefined ? { open: options.open } : {}),
+          }),
         view: {
           emit: (name: string, data?: unknown, options?: { sessionId?: string }) =>
             hostCall('ui.viewEvent', {

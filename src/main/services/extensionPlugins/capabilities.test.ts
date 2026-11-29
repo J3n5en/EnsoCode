@@ -77,6 +77,7 @@ function createService(
     sessions?: {
       list(origin: string): { id: string; title: string; updatedAt: number; state: 'idle' }[];
     };
+    notify?: (input: unknown) => boolean;
   } = {}
 ) {
   const root = temp('plugins-root-');
@@ -92,7 +93,7 @@ function createService(
     pluginLoggingEnabled: () => true,
     gate: {
       fetch: vi.fn(),
-      notify: () => true,
+      notify: extra.notify ?? (() => true),
       composer: async () => null,
       mcpTools: async () => [],
       mcpCall: async () => ({ content: '', isError: false }),
@@ -767,6 +768,62 @@ describe('插件能力', () => {
     });
     expect(service.setCrossSessionInject('example.demo', true).ok).toBe(false);
     expect(service.list()[0]?.crossSessionInject).toBeUndefined();
+  });
+
+  it('插件通知经真宿主带上 key 与点开目标；推手机开关按插件落盘，缺省开', async () => {
+    const notify = vi.fn(() => true);
+    const { service, root } = createService(undefined, { notify });
+    await install(service, {
+      'enso-plugin.json': manifest({ permissions: ['agent.tool', 'ui.notify'] }),
+      'main.mjs': `export function activate(enso) {
+        enso.tools.register('lookup', async (args) => {
+          const r = await enso.ui.notify('构建完成', 'ok', { key: args.key, open: { sessionId: 's1' } });
+          return r.status;
+        });
+      }`,
+    });
+    await service.setEnabled('example.demo', true);
+    const send = async (key: string) =>
+      (
+        await service.callTool({
+          toolName: 'plugin_example-demo__lookup',
+          args: { key },
+          sessionId: 's1',
+          projectRoot: null,
+        })
+      ).content;
+    expect(await send('build')).toBe('sent');
+    expect(await send('build')).toBe('deduplicated');
+    expect(notify).toHaveBeenCalledExactlyOnceWith({
+      pluginId: 'example.demo',
+      title: '构建完成',
+      body: 'ok',
+      key: 'build',
+      open: { sessionId: 's1' },
+      phone: true,
+    });
+    expect(service.list()[0]?.phonePush).toBe(true);
+    expect(service.setPhonePush('example.demo', false)).toEqual({ ok: true });
+    expect(JSON.parse(readFileSync(join(root, 'registry.json'), 'utf8')).plugins[0].phonePush).toBe(
+      false
+    );
+    expect(service.list()[0]?.phonePush).toBe(false);
+    expect(await send('deploy')).toBe('sent');
+    expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ phone: false }));
+    expect(service.setPhonePush('example.demo', true)).toEqual({ ok: true });
+    expect(
+      JSON.parse(readFileSync(join(root, 'registry.json'), 'utf8')).plugins[0]
+    ).not.toHaveProperty('phonePush');
+  });
+
+  it('没有 ui.notify 的插件没有推手机开关', async () => {
+    const { service } = createService();
+    await install(service, {
+      'enso-plugin.json': manifest(),
+      'main.mjs': `export function activate(enso) { enso.tools.register('lookup', () => 'x'); }`,
+    });
+    expect(service.setPhonePush('example.demo', false).ok).toBe(false);
+    expect(service.list()[0]?.phonePush).toBeUndefined();
   });
 
   it.each([
