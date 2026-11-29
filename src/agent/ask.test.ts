@@ -254,4 +254,17 @@ describe('空答复与扩展提问', () => {
     manager.expire(infos[0].requestId);
     await expect(run).rejects.toThrow();
   });
+
+  it('共用的 signal 晚于答复才中止：已答的提问不再收尾第二次', async () => {
+    const { manager, infos, resolved } = make();
+    const controller = new AbortController();
+    const run = manager.ask('Proceed?', ['Yes', 'No'], {
+      signal: controller.signal,
+      extension: { kind: 'confirm' },
+    });
+    manager.respond(infos[0].requestId, 'Yes');
+    await expect(run).resolves.toBe('Yes');
+    controller.abort();
+    expect(resolved).toHaveLength(1);
+  });
 });

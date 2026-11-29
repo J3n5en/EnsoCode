@@ -94,6 +94,8 @@ export class AskManager {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const settle = (fn: () => void, resolution?: AskResolution) => {
         if (timer) clearTimeout(timer);
+        // 答完就摘监听：扩展可能跨多次提问共用一个 signal，晚到的 abort 不能再收尾一遍已答的提问
+        opts.signal?.removeEventListener('abort', onAbort);
         this.pending.delete(requestId);
         this.onResolved(
           requestId,
@@ -108,7 +110,6 @@ export class AskManager {
         resolve: (answer, resolution) => settle(() => resolve(answer), resolution),
         reject: (error) => settle(() => reject(error)),
         expire: () => {
-          opts.signal?.removeEventListener('abort', onAbort);
           settle(
             () =>
               defaultAnswer
@@ -123,7 +124,6 @@ export class AskManager {
       // 超时:有默认答案则视为选中(无人值守不永久卡死),否则取消
       if (timeoutMs && timeoutMs > 0) {
         timer = setTimeout(() => {
-          opts.signal?.removeEventListener('abort', onAbort);
           settle(
             () =>
               defaultAnswer

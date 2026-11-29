@@ -175,10 +175,10 @@ it('select：只认逐字一致的选项；非选项与取消都得 undefined', 
   expect(h.asks.snapshot()).toEqual([]);
 });
 
-it('select 选项为空、重复或含空串时直接 undefined，不弹卡', async () => {
+it('select 选项为空、重复、含空串或空白项时直接 undefined，不弹卡', async () => {
   const h = await setup();
   h.bind();
-  for (const options of [[], ['a', 'a'], ['a', ''], 'a' as unknown as string[]]) {
+  for (const options of [[], ['a', 'a'], ['a', ''], ['a', '  '], 'a' as unknown as string[]]) {
     expect((await h.probe((ui) => ui.select('Pick', options))).result).toBeUndefined();
   }
   expect(h.infos).toEqual([]);
