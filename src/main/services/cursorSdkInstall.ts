@@ -92,12 +92,20 @@ export async function installCursorSdk(
 
     fs.writeFileSync(path.join(tmp, CURSOR_SDK_READY_MARKER), new Date().toISOString(), 'utf8');
     const dest = cursorSdkInstallDir(agentDataDir, CURSOR_SDK_PACKAGES.version);
+    // 新版先就位再删旧版：同版本先挪开留作回滚，新版 rename 失败就挪回来，用户手里始终有一版 SDK
+    const previous = fs.existsSync(dest) ? path.join(base, `.old-${randomUUID()}`) : undefined;
+    if (previous) fs.renameSync(dest, previous);
+    try {
+      fs.renameSync(tmp, dest);
+    } catch (error) {
+      if (previous) fs.renameSync(previous, dest);
+      throw error;
+    }
     for (const entry of fs.readdirSync(base)) {
-      if (!entry.startsWith('.tmp-')) {
+      if (entry !== path.basename(dest) && !entry.startsWith('.tmp-')) {
         fs.rmSync(path.join(base, entry), { recursive: true, force: true });
       }
     }
-    fs.renameSync(tmp, dest);
     resetCursorSdkLoaderForTests();
     return dest;
   } finally {
