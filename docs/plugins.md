@@ -573,7 +573,8 @@ iframe 只有 `allow-scripts`，没有 `allow-modals`，`alert`、`confirm`、`p
 - 授权按 origin（`scheme://host[:port]`）：安装和更新对话框列出要嵌入的 origin，新增 origin 要重新确认；同一 origin 换路径或参数不用。
 - 页面跑在 `sandbox="allow-scripts allow-same-origin allow-forms"` 的 iframe 里，保留它自己的 origin（登录状态、WebSocket 照常），整块面板只放这一个 iframe，不加载插件的任何文件。
 - 外部页面里没有 `window.enso`，宿主不和它通信，`enso.ui.view.emit` 也不会送到它那里。
-- 桌面端由主进程把关：子 frame 只能导航到已启用插件已同意的 origin，跳去别的 origin 会被拦下；插件停用后这些 origin 不再放行。
+- 桌面端由主进程把关：子 frame 只能导航到已启用插件已同意的 origin，跳去别的 origin（链接、`location` 赋值、服务端重定向、页面里再嵌的 frame）会被拦下；插件停用后这些 origin 不再放行。
+- 和界面同源的地址不会嵌入（开发环境的 dev server、手机 PWA 的中继地址），否则 `allow-same-origin` 会让外部页面摸到主界面。
 - `scope`、`enso.ui.view.open` / `close` 与普通侧栏页面一样。手机 PWA 里打开时，`127.0.0.1` 指的是手机自己，不是桌面那台机器。
 
 ## 文件查看器

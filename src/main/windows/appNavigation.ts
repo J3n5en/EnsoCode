@@ -67,14 +67,20 @@ export function attachNavigationGuard(
   allowed: (url: string) => boolean,
   isEmbedAllowed?: (url: string) => boolean
 ): void {
+  const frameAllowed = (url: string) =>
+    url === 'about:srcdoc' || url === 'about:blank' || allowed(url) || !!isEmbedAllowed?.(url);
   contents.on('will-navigate', (event) => {
     if (allowed(event.url)) return;
     event.preventDefault();
     openExternalWebUrl(event.url);
   });
-  // dev server 下同源 302 只走 will-redirect，不走 will-navigate。主 frame 与 will-navigate 同一策略
+  // dev server 下同源 302 只走 will-redirect，不走 will-navigate。主 frame 与 will-navigate 同一策略；
+  // 子 frame 与 will-frame-navigate 同一策略，否则已同意的外部页面一个 302 就能把子 frame 带去别处
   contents.on('will-redirect', (event) => {
-    if (!event.isMainFrame) return;
+    if (!event.isMainFrame) {
+      if (!frameAllowed(event.url)) event.preventDefault();
+      return;
+    }
     if (allowed(event.url)) return;
     event.preventDefault();
     openExternalWebUrl(event.url);
@@ -82,8 +88,6 @@ export function attachNavigationGuard(
   contents.on('will-frame-navigate', (event) => {
     // 主 frame 交给 will-navigate；子 frame 的内容可能是插件脚本，拦下但不替它打开浏览器
     if (event.isMainFrame) return;
-    if (event.url === 'about:srcdoc' || event.url === 'about:blank' || allowed(event.url)) return;
-    if (isEmbedAllowed?.(event.url)) return;
-    event.preventDefault();
+    if (!frameAllowed(event.url)) event.preventDefault();
   });
 }

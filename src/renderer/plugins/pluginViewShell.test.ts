@@ -17,7 +17,7 @@ interface FakeElement {
 }
 
 /** 跑外层壳脚本（第二段 script）：记录它建了哪些元素、往内层转发了什么 */
-function bootOuterShell() {
+function bootOuterShell(origin = 'null') {
   const script = SHELL_HTML.match(/<script>([\s\S]*?)<\/script>\s*<\/body>/)?.[1];
   if (!script) throw new Error('找不到外层壳脚本');
   const body: FakeElement[] = [];
@@ -52,11 +52,12 @@ function bootOuterShell() {
   };
   const window = {
     parent,
+    location: { origin },
     addEventListener: (type: string, listener: (event: unknown) => void) => {
       if (type === 'message') listeners.push(listener);
     },
   };
-  runInContext(script, createContext({ window, document, URL, String }));
+  runInContext(script, createContext({ window, document, location: window.location, URL, String }));
   const inner = body[0];
   if (!inner) throw new Error('壳页面没有建内层页面');
   const dispatch = (event: unknown) => {
@@ -134,6 +135,24 @@ describe('壳页面', () => {
       expect(shell.innerWindow?.postMessage).not.toHaveBeenCalled();
     }
   );
+
+  // dev server 与 PWA 的界面本身是 http(s)：同源的外部页面带 allow-same-origin 就能摸到主界面
+  // （window.top.electronAPI、中继登录态），这种地址一律不嵌
+  it.each([
+    ['http://localhost:5173', 'http://localhost:5173/index.html'],
+    ['https://relay.example.com', 'https://RELAY.example.com:443/'],
+  ])('embed 和界面同源（%s）时什么都不渲染', (origin, embed) => {
+    const shell = bootOuterShell(origin);
+    shell.init({ embed });
+    expect(shell.body).toEqual([]);
+    expect(shell.head.map((meta) => meta.attrs.content)).toEqual(["frame-src 'none'"]);
+  });
+
+  it('界面是 file:// 时嵌入本机 http 页面不受影响', () => {
+    const shell = bootOuterShell('null');
+    shell.init({ embed: 'http://localhost:5173/' });
+    expect(shell.body.map((frame) => frame.src)).toEqual(['http://localhost:5173/']);
+  });
 });
 
 function bootShell(

@@ -280,11 +280,13 @@
         meta.setAttribute('content', `frame-src ${sources}`);
         document.head.append(meta);
       };
+      // 和界面同源的地址不嵌：dev server、PWA 的界面本身是 http(s)，带 allow-same-origin 就能摸到主界面
       const embedUrl = (value) => {
         if (typeof value !== 'string') return null;
         try {
           const url = new URL(value);
-          return url.protocol === 'http:' || url.protocol === 'https:' ? url : null;
+          if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+          return url.origin === location.origin ? null : url;
         } catch {
           return null;
         }

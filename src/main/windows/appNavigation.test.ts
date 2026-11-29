@@ -202,6 +202,20 @@ describe('attachAppNavigationGuard', () => {
         fire('will-frame-navigate', { url: 'http://127.0.0.1:6080/vnc.html', isMainFrame: false })
       ).toHaveBeenCalled();
     });
+
+    // 已同意的页面 302 到别处只走 will-redirect；它自己再建的子 frame 不受壳页面 CSP 管，只剩这道
+    it('子 frame 被服务端重定向到未同意的 origin 时拦下，且不替它打开浏览器', () => {
+      const open = vi.spyOn(shell, 'openExternal').mockResolvedValue();
+      const { contents, fire } = fakeContents();
+      attachAppNavigationGuard(contents, PROD, approved);
+      for (const url of ['https://evil.example/', 'data:text/html,hi', 'file:///etc/passwd']) {
+        expect(fire('will-redirect', { url, isMainFrame: false }), url).toHaveBeenCalled();
+      }
+      for (const url of ['http://127.0.0.1:6080/other.html', `${RENDERER}/plugin-view.html`]) {
+        expect(fire('will-redirect', { url, isMainFrame: false }), url).not.toHaveBeenCalled();
+      }
+      expect(open).not.toHaveBeenCalled();
+    });
   });
 
   // dev server 下同源 302 走 will-redirect，不走 will-navigate

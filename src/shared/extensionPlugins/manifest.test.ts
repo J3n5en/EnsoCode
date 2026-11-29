@@ -234,6 +234,9 @@ describe('parseExtensionPluginManifest', () => {
       expect(origin('https://Desk.Example.com/')).toBe('https://desk.example.com');
       expect(origin('https://desk.example.com:443/a')).toBe('https://desk.example.com');
       expect(origin('http://localhost:8080')).toBe('http://localhost:8080');
+      // 安装对话框展示的就是主进程比较的：IDN 转 punycode，127.1 补全
+      expect(origin('http://例え.jp/')).toBe('http://xn--r8jz45g.jp');
+      expect(origin('http://127.1:6080/')).toBe('http://127.0.0.1:6080');
     });
 
     it('缺 ui.embed 或 ui.view 时拒绝，错误里点名权限', () => {
@@ -253,6 +256,7 @@ describe('parseExtensionPluginManifest', () => {
     it.each([
       'javascript:alert(1)',
       'data:text/html,<p>x</p>',
+      'blob:http://a.example.com/x',
       'file:///etc/passwd',
       'ftp://a.example.com/',
       '/vnc.html',
