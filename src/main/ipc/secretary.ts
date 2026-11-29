@@ -899,7 +899,22 @@ export function registerSecretaryHandlers(): void {
       if (typeof row?.lastProviderId === 'string' && row.lastProviderId) return row.lastProviderId;
       return getSourceAuthorityRegistry()?.conversation(conversationId)?.selection?.providerId;
     },
+    goalReportedComplete: (conversationId) =>
+      secretaryContexts().some((ctx) => {
+        const result = new SecretaryStore(ctx.dir).dispatchView().dispatched[conversationId]
+          ?.lastResult;
+        return result?.kind === 'goal-complete' && result.manual !== true;
+      }),
   });
+  // 低频兜底：续跑只在 worker 事件时判，事件错过了（或目标被别的路径改回 active）就没人再推它
+  const reviveTimer = setInterval(() => {
+    const ids = Object.entries(readPersistedConversations())
+      .filter(([, row]) => row.driver === 'main' && row.goal !== undefined)
+      .map(([id]) => id);
+    const revived = driver?.reviveIdleGoals(ids) ?? [];
+    if (revived.length > 0) console.info(`[secretary] 补续跑空闲目标 ${revived.join(',')}`);
+  }, 60_000);
+  reviveTimer.unref?.();
   setUpstreamSessionWakeHandler((conversationId, reason) => {
     const outcome = driver?.wakeUpstream(conversationId, reason);
     // delivered / dropped 都按「已处理」交给布尔语义：dropped 时返回 false，
