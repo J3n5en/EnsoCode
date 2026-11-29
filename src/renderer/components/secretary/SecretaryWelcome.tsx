@@ -136,6 +136,7 @@ export function SecretaryWelcome() {
             busy={busy}
             error={error}
             allowDefaults
+            compact
             onCancel={() => setMode('choose')}
           />
         )}

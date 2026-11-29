@@ -170,13 +170,13 @@ describe('SecretarySkillsPanel', () => {
     expect(api.removeSkill).not.toHaveBeenCalled();
   });
 
-  it('点开看正文：自有的随列表给，全局的按需读，正文标成只给用户看', async () => {
+  it('点开看正文：自有的随列表给，全局的按需读，不再出现防御性免责文案', async () => {
     await act(async () => {
       part('deploy-check', '[data-enso="secretary-skill-expand"]').click();
     });
     await flush();
     const ownBody = rowOf('deploy-check')?.querySelector('[data-enso="secretary-skill-body"]');
-    expect(ownBody?.textContent).toContain('Shown for you only');
+    expect(ownBody?.textContent).not.toContain('Shown for you only');
     expect(ownBody?.querySelector('[data-enso="markdown"]')?.textContent).toContain(
       '# deploy-check'
     );

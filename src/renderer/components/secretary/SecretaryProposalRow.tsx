@@ -83,6 +83,7 @@ export function SecretaryProposalRow({
   prominent?: boolean;
 }) {
   const { t } = useI18n();
+  const [promptOpen, setPromptOpen] = React.useState(false);
   const proposal = useSecretaryStore((state) => state.secretary.proposals[proposalId]);
   // 提案属于哪个秘书会话就可能不在「当前看着的」秘书状态里：从全部秘书的状态里兜底
   const fallback = useSecretaryStore((state) =>
@@ -126,6 +127,9 @@ export function SecretaryProposalRow({
   const project = projects.find((entry) => entry.id === card.draft.projectId);
   const failed = card.status === 'failed';
   const model = modelLabel(providers, card.draft.model, virtualModels);
+  const title = dispatchTitle(card);
+  const fullPrompt = card.draft.prompt.trim();
+  const hasMorePrompt = fullPrompt.length > 0 && fullPrompt !== title;
 
   return (
     <div data-enso="secretary-proposal" className={cardClass(prominent)}>
@@ -138,7 +142,7 @@ export function SecretaryProposalRow({
             {projectDisplayName(project)}
           </span>
         )}
-        <span className="min-w-0 flex-1 truncate">{dispatchTitle(card)}</span>
+        <span className="min-w-0 flex-1 truncate">{title}</span>
         <span className="shrink-0 rounded bg-muted px-1.5 text-[10px] text-muted-foreground">
           {card.draft.worktree ? t('Isolated worktree') : t('Project checkout')}
         </span>
@@ -161,6 +165,27 @@ export function SecretaryProposalRow({
           ids={card.draft.after}
           className="mt-1 block text-[11px] text-muted-foreground"
         />
+      )}
+      {hasMorePrompt && (
+        <div className="mt-1">
+          <button
+            type="button"
+            data-enso="secretary-proposal-prompt-toggle"
+            aria-expanded={promptOpen}
+            onClick={() => setPromptOpen((prev) => !prev)}
+            className="text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+          >
+            {promptOpen ? t('Collapse') : t('Show the content')}
+          </button>
+          {promptOpen && (
+            <pre
+              data-enso="secretary-proposal-prompt"
+              className="mt-1 max-h-48 overflow-auto rounded border border-border/60 bg-background/40 px-2 py-1.5 whitespace-pre-wrap text-[11.5px] text-muted-foreground"
+            >
+              {fullPrompt}
+            </pre>
+          )}
+        </div>
       )}
       <div className="mt-1.5 flex items-center gap-1.5">
         <span className={cn('text-[11px]', failed ? 'text-destructive' : 'text-muted-foreground')}>

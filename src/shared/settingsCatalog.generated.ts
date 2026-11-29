@@ -943,7 +943,7 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     category: 'secretary',
     title: 'Plugins',
     description:
-      'Check a plugin to give the secretary its agent tools and skills. Tools that are not read-only ask for your approval on every call, unless you trust the plugin below.',
+      'Check a plugin to give the secretary its agent tools and skills. Non-read-only tools ask for approval unless trusted below.',
   },
   {
     id: 'secretary.profile',
@@ -970,8 +970,7 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     id: 'secretary.skills',
     category: 'secretary',
     title: 'Skills',
-    description:
-      'Skills the secretary may use. It proposes new ones in the chat; you confirm before anything is written.',
+    description: 'Skills the secretary may use. New proposals always wait for your confirmation.',
   },
   {
     id: 'secretary.style',
@@ -999,7 +998,7 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     category: 'secretary',
     title: 'Tools',
     description:
-      'Python or Node tools the secretary builds for itself. It proposes them in the chat; you confirm before anything is written. Read-only tools run directly, anything else asks for your approval on every call.',
+      'Custom Python/Node tools created by the secretary. Non-read-only tools ask for approval on every call.',
   },
   {
     id: 'secretary.trigger-instruction',
