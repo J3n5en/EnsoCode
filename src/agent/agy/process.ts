@@ -25,16 +25,21 @@ export function startAgyProcess(options: {
   });
   let stopping = false;
   let rpc: JsonRpcConnection;
-  const stop = () => {
-    if (stopping) return Promise.resolve();
-    stopping = true;
-    rpc?.close();
+  const closeStdin = () => {
     try {
       child.stdin?.end();
     } catch {
       // 管道已关
     }
-    return stopOwned(child);
+  };
+  const stop = () => {
+    if (stopping) return Promise.resolve();
+    stopping = true;
+    rpc?.close();
+    // Windows 先 taskkill /T 再关 stdin：agy 收到 EOF 抢先退出的话，/T 就找不到它的 MCP 子进程树
+    if (process.platform === 'win32') return stopWindowsTree(child).then(closeStdin);
+    closeStdin();
+    return stopProcessGroup(child.pid).then(() => undefined);
   };
   rpc = createJsonRpcConnection(
     (line) => {
@@ -53,19 +58,16 @@ export function startAgyProcess(options: {
   return { rpc, kill: stop };
 }
 
-function stopOwned(child: ChildProcess): Promise<void> {
-  if (process.platform === 'win32') {
-    if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
-    // TerminateProcess 是异步的：等进程真正退出，调用方随后才能删它的 cwd
-    const exited = new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, 2_000);
-      child.once('exit', () => {
-        clearTimeout(timer);
-        resolve();
-      });
+function stopWindowsTree(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  // TerminateProcess 是异步的：等进程真正退出（最多 2s），调用方随后才能删它的 cwd
+  const exited = new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, 2_000);
+    child.once('exit', () => {
+      clearTimeout(timer);
+      resolve();
     });
-    killProcessTree(child, 'SIGTERM');
-    return exited;
-  }
-  return stopProcessGroup(child.pid).then(() => undefined);
+  });
+  killProcessTree(child, 'SIGTERM');
+  return exited;
 }
