@@ -345,13 +345,16 @@ export function attachCursorSdkBridgeToSession(
             };
           }
 
-          if (resumable) {
+          // 斜杠命令透传时 instructions / 历史都没发：新建的 agent 不记映射（下一轮重建并补发历史），
+          // 续接的 agent 保留上次记下的已发送状态，下一轮照样补发 instructions
+          if (resumable && !(builtPrompt.passthrough && !resumedExisting)) {
+            const sent = builtPrompt.passthrough && saved ? saved : undefined;
             writeCursorSdkSession(storeFile, options.ensoSessionId, {
               agentId: sdkAgent.agentId,
               assistantTurns: priorTurns + 1,
               keyFingerprint,
-              sentMode: mode,
-              sentAppend: systemAppend,
+              sentMode: sent ? sent.sentMode : mode,
+              sentAppend: sent ? sent.sentAppend : systemAppend,
             });
           }
           return { stopReason: 'stop', usage };

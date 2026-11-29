@@ -11,6 +11,8 @@ export interface CursorSdkPromptImage {
 export interface BuiltCursorSdkPrompt {
   text: string;
   images: CursorSdkPromptImage[];
+  /** 斜杠命令原样透传：这一轮没带 instructions 和 prior_conversation，调用方不能把它们记成已发送 */
+  passthrough?: true;
 }
 
 const DEFAULT_MODE_INSTRUCTIONS = `## EnsoCode interaction mode: Default
@@ -113,7 +115,7 @@ export function buildCursorSdkPrompt(input: {
   const images = trailingUsers.flatMap((msg) => imagesOfContent(msg.content));
 
   if (text.trimStart().startsWith('/')) {
-    return { text, images };
+    return { text, images, passthrough: true };
   }
 
   const sections: string[] = [];

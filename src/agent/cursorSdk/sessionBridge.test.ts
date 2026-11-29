@@ -246,4 +246,73 @@ describe('cursorSdk sessionBridge', () => {
     expect(resumedCalls).toHaveLength(1);
     expect(resumedCalls[0]?.agentId).toBe('sdk-agent-1');
   });
+
+  it('delivers instructions and prior history on the turn after a slash-command passthrough', async () => {
+    const dir = makeTempDir();
+    const sent: string[] = [];
+    let created = 0;
+    const makeAgent = (agentId: string): CursorSdkAgent => ({
+      agentId,
+      close: () => {},
+      summarize: async () => {
+        throw new Error('unused');
+      },
+      async send(msg, sendOpts) {
+        sent.push(typeof msg === 'string' ? msg : msg.text);
+        return {
+          id: 'run',
+          agentId,
+          status: 'running',
+          cancel: async () => {},
+          async *stream() {
+            await sendOpts?.onDelta?.({ update: { type: 'text-delta', text: 'reply' } });
+            yield { type: 'status', status: 'running' };
+          },
+          wait: async () => ({ id: 'run', status: 'finished' }),
+        };
+      },
+    });
+    const fakeModule: CursorSdkModule = {
+      JsonlLocalAgentStore: class {},
+      configureCursorSdk: () => {},
+      Cursor: { me: async () => ({ apiKeyName: 'test' }), models: { list: async () => [] } },
+      Agent: {
+        create: async () => makeAgent(`sdk-agent-${++created}`),
+        resume: async (agentId) => makeAgent(agentId),
+      },
+    };
+    const { session, messages } = createFakeSession([]);
+    attachCursorSdkBridgeToSession(session as never, {
+      ensoSessionId: 'enso-slash',
+      cwd: dir,
+      sessionDir: dir,
+      agentDataDir: dir,
+      planActive: () => false,
+      loadSdk: async () => fakeModule,
+    });
+    const model = { id: 'composer-2.5', provider: 'custom-cursor', api: CURSOR_SDK_API_ID };
+    const turn = async (text: string) => {
+      messages.push({ role: 'user', content: [{ type: 'text', text }] });
+      const stream = session.agent.streamFunction(
+        model,
+        { messages: [...messages] },
+        { apiKey: 'grok_test_key', convertToLlm: (x: unknown) => x }
+      );
+      messages.push((await stream.result()) as unknown as Record<string, unknown>);
+    };
+
+    await turn('/tmp/notes.txt what is in this file');
+    await turn('continue');
+
+    expect(sent[0]).toBe('/tmp/notes.txt what is in this file');
+    expect(sent[1]).toContain('<enso_instructions>');
+    expect(sent[1]).toContain('<prior_conversation>');
+    expect(sent[1]).toContain('/tmp/notes.txt what is in this file');
+
+    await turn('/compact-like command');
+    await turn('and then?');
+    expect(sent[2]).toBe('/compact-like command');
+    expect(sent[3]).not.toContain('<enso_instructions>');
+    expect(created).toBe(2);
+  });
 });
