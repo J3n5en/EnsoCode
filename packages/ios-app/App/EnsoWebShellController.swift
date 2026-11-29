@@ -21,6 +21,8 @@ final class EnsoWebShellController: NSObject, ObservableObject {
     let webView: WKWebView
     private let bridgeHandler = WeakScriptMessageHandler()
     private var server: LocalWebServer?
+    /// 串行：连着两次切前台（Face ID、控制中心）时重建不能交叠，否则会漏监听或换端口（换 origin 丢 localStorage）
+    private let serverMaintenanceQueue = DispatchQueue(label: "com.ensocode.webshell.server", qos: .userInitiated)
     private var quicConnections: [String: QuicRelayConnection] = [:]
     private var pendingDeskFetches: [String: (LocalProxyAsset) -> Void] = [:]
     private var deskFetchSeq: UInt64 = 0
@@ -192,7 +194,7 @@ final class EnsoWebShellController: NSObject, ObservableObject {
         EnsoPushManager.shared.clearBadge()
 
         if let server {
-            DispatchQueue.global(qos: .userInitiated).async { [weak self, server] in
+            serverMaintenanceQueue.async { [weak self, server] in
                 let needRestart = !server.isRunning || bgDuration >= 10 || !server.probeListening()
                 if needRestart {
                     _ = try? server.ensureRunning(forceRestart: true)
