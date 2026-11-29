@@ -21,8 +21,13 @@ export interface PushPayload {
   sessionId: string;
   /** true 表示待处理项（审批/提问）：service worker 据它计角标，不再靠标题文字匹配 */
   pending: boolean;
-  /** 通知栏分组：同 tag 替换旧通知；缺省按 sessionId */
+  /** 通知栏分组：同 tag 替换旧通知；缺省按 sessionId（新 SW 才读） */
   tag?: string;
+  /**
+   * 点开后要切到的会话，只有新 SW 读。插件通知把目标放这里、sessionId 留空：
+   * 旧 SW 按 sessionId 分组，留空就落进 'enso' 组，永远顶不掉会话的审批通知
+   */
+  openSessionId?: string;
 }
 
 /** 推送语言跟随桌面设置，与系统通知一致 */

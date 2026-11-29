@@ -17,7 +17,7 @@ describe('deliverPluginNotification', () => {
     return { desktop, phone, open };
   };
 
-  it('key 成为桌面与手机共用的 tag，点开交给目标；手机按目标会话跳转', () => {
+  it('key 成为桌面与手机共用的 tag，点开交给目标；手机的跳转目标只放 openSessionId', () => {
     const out = outlets();
     const target = { sessionId: 's1', view: { viewId: 'inbox', title: '收件箱' } };
     expect(
@@ -32,12 +32,38 @@ describe('deliverPluginNotification', () => {
     expect(out.phone).toHaveBeenCalledWith({
       title: 't',
       body: 'b',
-      sessionId: 's1',
+      sessionId: '',
       pending: false,
       tag: 'plugin:a.b:build',
+      openSessionId: 's1',
     });
     out.desktop.mock.calls[0]?.[0].onClick?.();
     expect(out.open).toHaveBeenCalledWith('a.b', target);
+  });
+
+  it('手机载荷的 sessionId 恒为空：旧 SW 拿它当 tag，插件通知绝不和会话审批通知同组', () => {
+    const out = outlets();
+    const cases = [
+      { key: 's1', open: { sessionId: 's1' } },
+      { open: { sessionId: 's1::cw-a', view: { viewId: 'v', title: 'v' } } },
+      { key: 'x' },
+      {},
+    ];
+    for (const extra of cases)
+      deliverPluginNotification(
+        { pluginId: 'a.b', title: 't', body: '', phone: true, ...extra },
+        out
+      );
+    for (const [payload] of out.phone.mock.calls) {
+      expect(payload.sessionId).toBe('');
+      expect(payload.tag).toMatch(/^plugin:a\.b:/);
+    }
+    expect(out.phone.mock.calls.map(([p]) => p.openSessionId)).toEqual([
+      's1',
+      's1::cw-a',
+      undefined,
+      undefined,
+    ]);
   });
 
   it('没有 key 时桌面不分组，手机每条单独一个 tag，不顶掉会话通知', () => {

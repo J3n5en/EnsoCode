@@ -336,7 +336,11 @@ self.addEventListener('push', (event) => {
     icon: '/icons/icon-192.png',
     badge: '/icons/icon-192.png',
     tag: payload.tag || payload.sessionId || 'enso',
-    data: { sessionId: payload.sessionId, pending: payload.pending === true },
+    // 插件通知的 sessionId 为空、点开目标在 openSessionId（旧 SW 不读，旧手机上点开只回首页）
+    data: {
+      sessionId: payload.sessionId || payload.openSessionId || '',
+      pending: payload.pending === true,
+    },
   });
   // 角标数未处理的审批和提问（同 tag 的通知会合并，按现存通知计）
   const badge = notify.then(() => syncBadge());

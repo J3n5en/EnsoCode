@@ -6,6 +6,11 @@ import { injectShellManifest } from './shellPrecache';
 
 const ORIGIN = 'https://relay.test';
 const SOURCE = fs.readFileSync(path.resolve(import.meta.dirname, '../public/sw.js'), 'utf8');
+/** 插件通知改动之前（acbf4ee1e）的 push 处理：只认 sessionId 当 tag，不读 tag / openSessionId */
+const OLD_PUSH_SOURCE = SOURCE.replace(
+  /tag: payload\.tag \|\| payload\.sessionId \|\| 'enso',[\s\S]*?pending: payload\.pending === true,\n\s*\},/,
+  "tag: payload.sessionId || 'enso',\n    data: { sessionId: payload.sessionId, pending: payload.pending === true },"
+);
 const V1 = 'aaaaaaaaaaaaaaaa';
 const V2 = 'bbbbbbbbbbbbbbbb';
 const V3 = 'cccccccccccccccc';
@@ -79,13 +84,19 @@ function boot(
     caches: FakeCaches;
     net: ReturnType<typeof relay>;
     posted: unknown[];
-    notifications?: { title: string; data?: { pending?: boolean } }[];
+    notifications?: { title: string; tag?: string; data?: { pending?: boolean } }[];
     badge?: number | null;
-  }
+    /** 按浏览器语义同 tag 替换；老用例按追加计 */
+    replaceByTag?: boolean;
+  },
+  source = SOURCE
 ) {
-  const source = version ? injectShellManifest(SOURCE, version, FILES) : SOURCE;
+  const script = version ? injectShellManifest(source, version, FILES) : source;
   const listeners: Record<string, ((e: unknown) => void)[]> = {};
-  const shown: { title: string; options: { data?: { pending?: boolean } } }[] = [];
+  const shown: {
+    title: string;
+    options: { tag?: string; data?: { pending?: boolean; sessionId?: string } };
+  }[] = [];
   const self = {
     location: { origin: ORIGIN },
     addEventListener: (t: string, fn: (e: unknown) => void) => {
@@ -101,14 +112,24 @@ function boot(
             env.posted.push(m);
             ports?.[0]?.postMessage({ status: 404, mime: 'text/plain', body: new Uint8Array() });
           },
+          focus: async () => {},
         },
       ],
     },
     registration: {
-      showNotification: async (title: string, options: { data?: { pending?: boolean } }) => {
+      showNotification: async (
+        title: string,
+        options: { tag?: string; data?: { pending?: boolean } }
+      ) => {
         shown.push({ title, options });
         if (env.notifications) {
-          env.notifications.push({ title, data: options.data });
+          // 和浏览器一样：同 tag 的新通知替换旧的
+          const list = env.notifications;
+          const same = env.replaceByTag
+            ? list.findIndex((n) => options.tag !== undefined && n.tag === options.tag)
+            : -1;
+          if (same !== -1) list.splice(same, 1);
+          list.push({ title, tag: options.tag, data: options.data });
         }
       },
       getNotifications: async () =>
@@ -121,7 +142,7 @@ function boot(
       },
     },
   };
-  vm.runInNewContext(source, {
+  vm.runInNewContext(script, {
     self,
     caches: env.caches,
     fetch: env.net,
@@ -174,6 +195,8 @@ function boot(
       });
       return shown[shown.length - 1];
     },
+    click: (data: Record<string, unknown>) =>
+      dispatch('notificationclick', { notification: { data, close: () => {} } }),
   };
 }
 
@@ -232,6 +255,44 @@ describe('sw.js 推送角标', () => {
       pending: true,
     });
     expect(shown?.options?.data).toEqual({ sessionId: 's9', pending: true });
+  });
+
+  const approval = { title: '修复登录 · 需要审批', body: 'bash', sessionId: 's1', pending: true };
+  const plugin = {
+    title: '构建完成',
+    body: 'main',
+    sessionId: '',
+    pending: false,
+    tag: 'plugin:a.b:s1',
+    openSessionId: 's1',
+  };
+
+  it('新 SW：插件通知按自己的 tag 分组，点开切到 openSessionId，审批通知还在', async () => {
+    const env = { ...pushEnv(), replaceByTag: true };
+    const sw = boot(V1, env);
+    await sw.push(approval);
+    const shown = await sw.push(plugin);
+    expect(shown?.options.tag).toBe('plugin:a.b:s1');
+    expect(shown?.options.data).toEqual({ sessionId: 's1', pending: false });
+    expect(env.notifications.map((n) => n.title)).toEqual([approval.title, plugin.title]);
+    expect(env.badge).toBe(1);
+    await sw.click(shown?.options.data ?? {});
+    expect(env.posted).toContainEqual({ type: 'open-session', sessionId: 's1' });
+  });
+
+  it('旧 SW：插件通知落进 enso 组，顶不掉会话审批通知；点开只回首页', async () => {
+    expect(OLD_PUSH_SOURCE).not.toBe(SOURCE);
+    const env = { ...pushEnv(), replaceByTag: true };
+    const sw = boot(V1, env, OLD_PUSH_SOURCE);
+    await sw.push(approval);
+    const first = await sw.push(plugin);
+    await sw.push({ ...plugin, tag: 'plugin:a.b:other', openSessionId: 's2' });
+    expect(first?.options.tag).toBe('enso');
+    expect(env.notifications.map((n) => n.tag)).toEqual(['s1', 'enso']);
+    expect(env.notifications[0]).toMatchObject({ title: approval.title, data: { pending: true } });
+    expect(env.badge).toBe(1);
+    await sw.click(first?.options.data ?? {});
+    expect(env.posted).toContainEqual({ type: 'open-session', sessionId: '' });
   });
 });
 

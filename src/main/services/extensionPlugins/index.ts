@@ -104,7 +104,8 @@ export function setPluginPhonePush(push: PluginPhonePush | null): void {
 
 /**
  * 插件通知分发到桌面与手机。key 落成通知 tag：同 key 的新通知替换旧的；
- * 没有 key 的手机通知各占一条，不和会话通知（tag 为 sessionId）互相顶掉。
+ * 没有 key 的手机通知各占一条。手机载荷的 sessionId 恒为空、目标放 openSessionId：
+ * 旧 SW 只认 sessionId 当 tag，这样插件通知在旧手机上也绝不会和会话审批通知同组。
  * 有推送通道就算送达，哪怕此刻没有在后台的手机。
  */
 export function deliverPluginNotification(
@@ -134,9 +135,10 @@ export function deliverPluginNotification(
   out.phone({
     title,
     body,
-    sessionId: open?.sessionId ?? '',
+    sessionId: '',
     pending: false,
     tag: tag ?? `plugin:${pluginId}:${randomUUID()}`,
+    ...(open?.sessionId ? { openSessionId: open.sessionId } : {}),
   });
   return true;
 }
