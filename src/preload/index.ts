@@ -2561,6 +2561,14 @@ const electronAPI = {
       ipcRenderer.on(IPC_CHANNELS.EXTENSION_PLUGINS_VIEW_EVENT, listener);
       return () => ipcRenderer.removeListener(IPC_CHANNELS.EXTENSION_PLUGINS_VIEW_EVENT, listener);
     },
+    sessionBadges: (): Promise<SessionBadgeSnapshot> =>
+      ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_PLUGINS_SESSION_BADGES),
+    onSessionBadges: (callback: (snapshot: SessionBadgeSnapshot) => void): (() => void) => {
+      const listener = (_e: unknown, snapshot: SessionBadgeSnapshot) => callback(snapshot);
+      ipcRenderer.on(IPC_CHANNELS.EXTENSION_PLUGINS_SESSION_BADGES_CHANGED, listener);
+      return () =>
+        ipcRenderer.removeListener(IPC_CHANNELS.EXTENSION_PLUGINS_SESSION_BADGES_CHANGED, listener);
+    },
     respondDraft: (
       response:
         | { requestId: string; ok: true; value: unknown }
@@ -2579,6 +2587,7 @@ contextBridge.exposeInMainWorld('electronAPI', electronAPI);
 
 import type { ComputerAllowedApp, ComputerCapabilities } from '@shared/computer/types';
 import type { PluginArtifactInfo } from '@shared/extensionPlugins/protocol';
+import type { SessionBadgeSnapshot } from '@shared/extensionPlugins/sessionBadges';
 import type {
   ExtensionPluginConfigField,
   ExtensionPluginInstallPreview,

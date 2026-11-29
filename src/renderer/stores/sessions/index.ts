@@ -88,6 +88,7 @@ import { projectSafeJournal } from '@shared/safeJournalProjection';
 import { isBuiltinToolEnabledForProject } from '@shared/types/builtinTools';
 import { create } from 'zustand';
 import { persist, type StorageValue } from 'zustand/middleware';
+import { composerDrafts } from '@/lib/composerDrafts';
 import { startQueuedSession } from '@/lib/queuedSessionApi';
 import { isLeaderRenderer, onLeaderRendererChanged } from '@/lib/rendererRole';
 import {
@@ -3385,6 +3386,9 @@ export const useSessionsStore = create<SessionsState>()(
             id,
             ...(conversation.coworkerIds ?? []),
           ]);
+          composerDrafts.delete(id);
+          for (const coworkerId of conversation.coworkerIds ?? [])
+            composerDrafts.delete(coworkerId);
           set((state) => {
             const conversations = { ...state.conversations };
             for (const coworkerId of conversation.coworkerIds ?? []) {

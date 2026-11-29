@@ -32,6 +32,7 @@ import {
 } from '@/hooks/useMentionSearch';
 import { useIsMobile } from '@/hooks/useViewport';
 import { useI18n } from '@/i18n';
+import { composerDraftHasContent, composerDrafts as drafts } from '@/lib/composerDrafts';
 import { effectiveKeybindings, eventToBinding, formatBinding } from '@/lib/keybindings';
 import { setUnsentDraft } from '@/lib/unsentDraft';
 import { cn } from '@/lib/utils';
@@ -127,19 +128,6 @@ interface ComposerProps {
   savePastedText?: (text: string) => Promise<PastedTextFileResult>;
 }
 
-interface ComposerDraft {
-  segments: MentionSegment[];
-  images: AttachedImage[];
-  slashes: string[];
-  recipient?: AgentTypeMentionCandidate;
-}
-
-const drafts = new Map<string, ComposerDraft>();
-
-const draftHasContent = (draft: ComposerDraft): boolean =>
-  draft.images.length > 0 ||
-  draft.segments.some((segment) => segment.type !== 'text' || segment.text.trim() !== '');
-
 const isTouchRemote = (): boolean =>
   Boolean(window.electronAPI?.remote) && window.matchMedia?.('(pointer: coarse)').matches === true;
 
@@ -179,7 +167,11 @@ export function Composer({
   const [images, setImages] = useState<AttachedImage[]>([]);
   const [slashes, setSlashes] = useState<string[]>([]);
   const [recipient, setRecipient] = useState<AgentTypeMentionCandidate | undefined>();
-  const prevFocusKeyRef = useRef(focusKey);
+  /** 编辑器当前内容所属的会话；首次挂载为空，让挂载时也走一遍草稿恢复 */
+  const prevFocusKeyRef = useRef<string | undefined>(undefined);
+  const restoringDraftRef = useRef(false);
+  const draftMetaRef = useRef({ images, slashes, recipient });
+  draftMetaRef.current = { images, slashes, recipient };
   const [dragging, setDragging] = useState(false);
 
   // 侧栏拖入(dnd-kit):会话/项目行落到输入区插 mention chip。
@@ -288,6 +280,10 @@ export function Composer({
   /** 编辑器每次输入/光标变化回流：同步 query 与派生态，重置弹窗选中 */
   const handleEditorState = useCallback(
     (state: MentionEditorState) => {
+      const key = prevFocusKeyRef.current;
+      if (key && !restoringDraftRef.current) {
+        drafts.set(key, { segments: state.segments, ...draftMetaRef.current }, !isolated);
+      }
       if (state.plainText.trim() || state.hasMentions) onActivate?.();
       setEditorPlain(state.plainText);
       setEditorHasMentions(state.hasMentions);
@@ -314,8 +310,24 @@ export function Composer({
       setSkillQuery(state.skillQuery);
       setPluginQuery(state.pluginQuery);
     },
-    [onActivate]
+    [onActivate, isolated]
   );
+
+  // 图片、斜杠命令、收件人变化也写穿；文本由 handleEditorState 每次输入写
+  useEffect(() => {
+    const key = prevFocusKeyRef.current;
+    if (!key) return;
+    drafts.set(
+      key,
+      { segments: editorRef.current?.getSegments() ?? [], images, slashes, recipient },
+      !isolated
+    );
+  }, [images, slashes, recipient, isolated]);
+
+  const forgetSentDraft = useCallback(() => {
+    const key = prevFocusKeyRef.current;
+    if (key) drafts.delete(key);
+  }, []);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: focusKey is a switch signal; values are captured at switch time.
   useEffect(() => {
@@ -328,16 +340,26 @@ export function Composer({
           slashes,
           recipient,
         };
-        drafts.set(previous, saved);
-        setUnsentDraft(`draft:${previous}`, draftHasContent(saved));
+        drafts.set(previous, saved, !isolated);
+        setUnsentDraft(`draft:${previous}`, composerDraftHasContent(saved));
       }
       const draft = focusKey ? drafts.get(focusKey) : undefined;
       // 存着的草稿回到编辑器，由下面按编辑器内容报
       if (focusKey) setUnsentDraft(`draft:${focusKey}`, false);
       const prefill = focusKey ? takePendingDraft(focusKey) : undefined;
+      prevFocusKeyRef.current = focusKey;
+      // 预填会经 handleEditorState 写进新会话，先换成新会话的元数据，免得带上上一个会话的
+      draftMetaRef.current = {
+        images: draft?.images ?? [],
+        slashes: draft?.slashes ?? [],
+        recipient: draft?.recipient,
+      };
+      // 预填要写进新会话的草稿；原样还原的不必回写
+      restoringDraftRef.current = !prefill;
       editorRef.current?.setSegments(
         prefill ? [{ type: 'text', text: prefill }] : (draft?.segments ?? [])
       );
+      restoringDraftRef.current = false;
       boundIds.current = new Set(
         (draft?.segments ?? [])
           .filter((segment) => segment.type === 'ui-element' && segment.imageId)
@@ -346,7 +368,6 @@ export function Composer({
       setImages(draft?.images ?? []);
       setSlashes(draft?.slashes ?? []);
       setRecipient(draft?.recipient);
-      prevFocusKeyRef.current = focusKey;
       setMentionQuery(null);
       setSlashQuery(null);
       setSkillQuery(null);
@@ -480,8 +501,9 @@ export function Composer({
       setMentionQuery(null);
       setSlashQuery(null);
       setSkillQuery(null);
+      forgetSentDraft();
     },
-    [images, onSend, recipient, slashes]
+    [images, onSend, recipient, slashes, forgetSentDraft]
   );
 
   /** 插件命令选中即执行，不进草稿；其它斜杠命令变成芯片随消息发送 */
@@ -594,6 +616,7 @@ export function Composer({
     setMentionQuery(null);
     setSlashQuery(null);
     setSkillQuery(null);
+    forgetSentDraft();
   };
 
   const ingestFiles = useCallback((files: File[]) => {

@@ -262,6 +262,17 @@ export function registerExtensionPluginHandlers(): void {
     plugins().onNotice((notice) =>
       broadcastToRenderers(IPC_CHANNELS.EXTENSION_PLUGINS_NOTICE, notice)
     );
+    // 徽标内容变了，或启停、换版改了投影结果，都推一次；内容没变不推
+    let lastBadges = '';
+    const pushBadges = () => {
+      const snapshot = plugins().sessionBadgeSnapshot();
+      const key = JSON.stringify(snapshot);
+      if (key === lastBadges) return;
+      lastBadges = key;
+      broadcastToRenderers(IPC_CHANNELS.EXTENSION_PLUGINS_SESSION_BADGES_CHANGED, snapshot);
+    };
+    plugins().onChange(pushBadges);
+    plugins().onSessionBadgesChange(pushBadges);
   }
 
   ipcMain.handle(IPC_CHANNELS.EXTENSION_PLUGINS_LIST, () => plugins().list());
@@ -432,6 +443,10 @@ export function registerExtensionPluginHandlers(): void {
   ipcMain.handle(
     IPC_CHANNELS.EXTENSION_PLUGINS_VIEW_STATE_SET,
     (_e, pluginId: unknown, patch: unknown) => setPluginViewState(plugins(), pluginId, patch)
+  );
+
+  ipcMain.handle(IPC_CHANNELS.EXTENSION_PLUGINS_SESSION_BADGES, () =>
+    plugins().sessionBadgeSnapshot()
   );
 }
 

@@ -338,6 +338,14 @@ export const PLUGIN_HOST_APIS = [
   'agent.run',
   /** 取消本插件发起的代理；args { runId } */
   'agent.cancel',
+  /** 改侧栏会话行上的徽标；args { updates: [{ sessionId, id, badge | null }] }，需 session.badge */
+  'session.setBadges',
+  /** 读本插件存的会话元数据；args { sessionId }，返回值或 null，需 session.metadata */
+  'session.getMetadata',
+  /** 写本插件的会话元数据；args { sessionId, value }，value 为 null 删除，需 session.metadata */
+  'session.setMetadata',
+  /** 列出本插件存过的全部会话元数据；返回 { [sessionId]: value }，需 session.metadata */
+  'session.listMetadata',
 ] as const;
 export type PluginHostApi = (typeof PLUGIN_HOST_APIS)[number];
 
