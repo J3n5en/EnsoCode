@@ -534,7 +534,7 @@ func TestWSReplaceDoesNotBroadcastOffline(t *testing.T) {
 	host2 := dialWS(t, hs, pairID, roleHost, hostToken)
 	_, _, err := host1.ReadMessage()
 	ce, ok := err.(*websocket.CloseError)
-	if !ok || ce.Code != websocket.CloseNormalClosure {
+	if !ok || ce.Code != closeReplacedCode || ce.Text != "replaced" {
 		t.Fatalf("replaced close %v", err)
 	}
 	if got := readJSONType(t, guest, time.Second); got != "host-online" {

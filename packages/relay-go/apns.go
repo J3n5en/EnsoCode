@@ -33,10 +33,12 @@ const (
 )
 
 type apnsGateway struct {
-	privKey *ecdsa.PrivateKey
-	keyID   string
-	teamID  string
-	topic   string
+	privKey      *ecdsa.PrivateKey
+	keyID        string
+	teamID       string
+	topic        string
+	publicOrigin string
+	trustProxy   bool
 
 	client       *http.Client
 	prodBaseURL  string
@@ -52,6 +54,8 @@ type apnsConfig struct {
 	KeyID         string
 	TeamID        string
 	Topic         string
+	PublicOrigin  string
+	TrustProxy    *bool
 }
 
 func loadAPNSConfigFromEnv() (*apnsConfig, error) {
@@ -79,11 +83,14 @@ func loadAPNSConfigFromEnv() (*apnsConfig, error) {
 	if topic == "" {
 		topic = defaultAPNSTopic
 	}
+	trustProxy := envBool("RELAY_TRUST_PROXY", true)
 	return &apnsConfig{
 		PrivateKeyPEM: pemStr,
 		KeyID:         keyID,
 		TeamID:        teamID,
 		Topic:         topic,
+		PublicOrigin:  strings.TrimRight(strings.TrimSpace(os.Getenv("RELAY_APNS_PUBLIC_ORIGIN")), "/"),
+		TrustProxy:    &trustProxy,
 	}, nil
 }
 
@@ -99,17 +106,23 @@ func newAPNSGateway(cfg *apnsConfig) (*apnsGateway, error) {
 	if topic == "" {
 		topic = defaultAPNSTopic
 	}
+	trustProxy := true
+	if cfg.TrustProxy != nil {
+		trustProxy = *cfg.TrustProxy
+	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.ForceAttemptHTTP2 = true
 	return &apnsGateway{
-		privKey:     priv,
-		keyID:       strings.TrimSpace(cfg.KeyID),
-		teamID:      strings.TrimSpace(cfg.TeamID),
-		topic:       topic,
-		client:      &http.Client{Transport: tr, Timeout: 15 * time.Second},
-		prodBaseURL: "https://api.push.apple.com",
-		sandBaseURL: "https://api.sandbox.push.apple.com",
-		now:         time.Now,
+		privKey:      priv,
+		keyID:        strings.TrimSpace(cfg.KeyID),
+		teamID:       strings.TrimSpace(cfg.TeamID),
+		topic:        topic,
+		publicOrigin: strings.TrimRight(strings.TrimSpace(cfg.PublicOrigin), "/"),
+		trustProxy:   trustProxy,
+		client:       &http.Client{Transport: tr, Timeout: 15 * time.Second},
+		prodBaseURL:  "https://api.push.apple.com",
+		sandBaseURL:  "https://api.sandbox.push.apple.com",
+		now:          time.Now,
 	}, nil
 }
 
@@ -212,22 +225,24 @@ func parseVapidAuth(header string) (jwtToken, pubKeyB64 string, ok bool) {
 	return jwtToken, pubKeyB64, jwtToken != "" && pubKeyB64 != ""
 }
 
-func requestOriginFromHTTP(r *http.Request) string {
+func requestOriginFromHTTP(r *http.Request, trustProxy bool) string {
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	if fp := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0]); fp != "" {
-		scheme = strings.TrimSuffix(fp, ":")
-	}
 	host := r.Host
-	if fh := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]); fh != "" {
-		host = fh
+	if trustProxy {
+		if fp := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0]); fp != "" {
+			scheme = strings.TrimSuffix(fp, ":")
+		}
+		if fh := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]); fh != "" {
+			host = fh
+		}
 	}
 	return scheme + "://" + host
 }
 
-func verifyVapidHTTP(r *http.Request, expectedHash string, now time.Time) (int, string) {
+func verifyVapidHTTP(r *http.Request, expectedHash string, expectedAud string, now time.Time) (int, string) {
 	jwtToken, pubB64, ok := parseVapidAuth(r.Header.Get("Authorization"))
 	if !ok {
 		return http.StatusUnauthorized, "missing vapid authorization"
@@ -272,7 +287,6 @@ func verifyVapidHTTP(r *http.Request, expectedHash string, now time.Time) (int, 
 	if claims.Exp < nowSec-vapidClockSkewSec || claims.Exp > nowSec+vapidMaxExpSec {
 		return http.StatusUnauthorized, "vapid jwt expired"
 	}
-	expectedAud := requestOriginFromHTTP(r)
 	if strings.TrimSuffix(claims.Aud, "/") != expectedAud {
 		return http.StatusUnauthorized, "vapid aud mismatch"
 	}
@@ -289,6 +303,13 @@ func verifyVapidHTTP(r *http.Request, expectedHash string, now time.Time) (int, 
 		return http.StatusUnauthorized, "invalid vapid signature"
 	}
 	return 0, ""
+}
+
+func (g *apnsGateway) expectedAud(r *http.Request) string {
+	if g.publicOrigin != "" {
+		return g.publicOrigin
+	}
+	return requestOriginFromHTTP(r, g.trustProxy)
 }
 
 func (s *Server) handleAPNSPush(w http.ResponseWriter, r *http.Request, envName, deviceToken string) {
@@ -311,7 +332,7 @@ func (s *Server) handleAPNSPush(w http.ResponseWriter, r *http.Request, envName,
 	}
 
 	now := s.apns.now()
-	if code, msg := verifyVapidHTTP(r, expectedHash, now); code != 0 {
+	if code, msg := verifyVapidHTTP(r, expectedHash, s.apns.expectedAud(r), now); code != 0 {
 		writeJSON(w, code, map[string]string{"error": msg})
 		return
 	}

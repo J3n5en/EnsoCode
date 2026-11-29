@@ -23,8 +23,14 @@ type frame struct {
 // 重连后的目录 / 快照、完整版回前台按 seq 补发的上千条保留帧）就把只是稍慢的手机
 // 拆掉、陷入反复重连。
 const (
-	peerQueueFrames = 4096
-	peerQueueBytes  = 16 * maxFrameBytes
+	peerQueueFrames   = 4096
+	peerQueueBytes    = 16 * maxFrameBytes
+	quicCtlQueueSize  = 256
+	quicBulkQueueSize = 1024
+
+	closeReplacedCode = 4001
+	wsPingPeriod      = 30 * time.Second
+	wsPongWait        = 75 * time.Second
 
 	hotBufMaxBytes  = 1024 * 1024
 	hotBufMaxFrames = 512
@@ -41,7 +47,11 @@ type peer struct {
 	id        uint64
 	role      string
 	closer    io.Closer
+	multiLane bool
 	send      chan frame
+	ctlSend   chan frame
+	ctrlSend  chan frame
+	bulkSend  chan frame
 	done      chan struct{}
 	kill      chan struct{} // abort 关掉它，writePump 不必干等下一轮 ping
 	closeOnce sync.Once
@@ -64,7 +74,34 @@ func newPeerWithCloser(role string, closer io.Closer) *peer {
 	}
 }
 
+func newQuicPeer(role string, closer io.Closer) *peer {
+	return &peer{
+		id:        peerSeq.Add(1),
+		role:      role,
+		closer:    closer,
+		multiLane: true,
+		ctlSend:   make(chan frame, quicCtlQueueSize),
+		ctrlSend:  make(chan frame, peerQueueFrames),
+		bulkSend:  make(chan frame, quicBulkQueueSize),
+		done:      make(chan struct{}),
+		kill:      make(chan struct{}),
+	}
+}
+
 var peerSeq atomic.Uint64
+
+func (p *peer) targetQueue(fr frame) chan frame {
+	if !p.multiLane {
+		return p.send
+	}
+	if fr.closeCode != 0 || fr.messageType == websocket.TextMessage {
+		return p.ctlSend
+	}
+	if len(fr.data) >= quicBulkThreshold {
+		return p.bulkSend
+	}
+	return p.ctrlSend
+}
 
 // trySend 绝不阻塞调用方：调用方多是对端的读循环，它一卡住，同循环里的
 // ping→pong 也停了，对端心跳会误判死链（CF 版 send 同样不阻塞）。
@@ -81,8 +118,9 @@ func (p *peer) trySend(fr frame) {
 		p.abort()
 		return
 	}
+	ch := p.targetQueue(fr)
 	select {
-	case p.send <- fr:
+	case ch <- fr:
 	case <-p.done:
 		p.queued.Add(-n)
 	default:
@@ -118,7 +156,7 @@ func (p *peer) close(code int, reason string) {
 }
 
 func (p *peer) writePump(conn *websocket.Conn) {
-	ticker := time.NewTicker(60 * time.Second)
+	ticker := time.NewTicker(wsPingPeriod)
 	defer func() {
 		ticker.Stop()
 		close(p.done)
@@ -299,7 +337,7 @@ func (h *hub) joinWithResume(pairID, role string, p *peer, sinceEpoch string, si
 	h.mu.Unlock()
 
 	if stale != nil {
-		stale.close(websocket.CloseNormalClosure, "replaced")
+		stale.close(closeReplacedCode, "replaced")
 	}
 	if role == roleHost {
 		if other != nil {

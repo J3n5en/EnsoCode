@@ -2,6 +2,7 @@
  * 内置 web：同一端口提供手机 PWA、桌面 renderer 资源包与中继协议（/v1/pair/*）。
  * 行为对齐 packages/relay-go，手机端与宿主端代码无需区分内置还是公共中继。
  */
+import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import path from 'node:path';
@@ -36,11 +37,14 @@ export interface RelayServer {
 }
 
 type Role = 'host' | 'guest';
-type Message = Record<string, string>;
+type Message = Record<string, unknown>;
 
 const IMMUTABLE = 'public, max-age=31536000, immutable';
 const INCOMPRESSIBLE = new Set(['.woff2', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.mp3']);
 const PING_MS = 30_000;
+const HOT_BUF_MAX_BYTES = 1024 * 1024;
+const HOT_BUF_MAX_FRAMES = 512;
+const HOT_BUF_TTL_MS = 90_000;
 
 const mime = (file: string): string =>
   file.endsWith('.webmanifest') ? 'application/manifest+json' : assetMime(file);
@@ -79,27 +83,123 @@ function deviceName(raw: string): string {
   return name || 'phone';
 }
 
-/** 每个 pairId 一间房，宿主与手机各一个连接；同角色新连接顶掉旧的 */
-class Hub {
-  private readonly rooms = new Map<string, Partial<Record<Role, WebSocket>>>();
+interface HotFrame {
+  seq: number;
+  data: Buffer;
+  at: number;
+}
 
-  join(pairId: string, role: Role, ws: WebSocket): void {
-    const room = this.rooms.get(pairId) ?? {};
+interface Room {
+  host?: WebSocket;
+  guest?: WebSocket;
+  epoch: string;
+  hostSeq: number;
+  hotBuf: HotFrame[];
+  hotBytes: number;
+}
+
+/** 每个 pairId 一间房，宿主与手机各一个连接；同角色新连接顶掉旧的，支持密文热缓冲续传 */
+class Hub {
+  private readonly rooms = new Map<string, Room>();
+  private epochCounter = 0;
+
+  constructor(private readonly now: () => number) {}
+
+  private nextEpoch(): string {
+    this.epochCounter += 1;
+    return `${randomBytes(8).toString('hex')}-${this.epochCounter.toString(36)}`;
+  }
+
+  private clearHotBuf(room: Room): void {
+    room.hotBuf = [];
+    room.hotBytes = 0;
+  }
+
+  private pruneHotBuf(room: Room, at: number): void {
+    let drop = 0;
+    while (drop < room.hotBuf.length && at - room.hotBuf[drop].at > HOT_BUF_TTL_MS) {
+      room.hotBytes -= room.hotBuf[drop].data.byteLength;
+      drop += 1;
+    }
+    if (drop > 0) {
+      if (drop === room.hotBuf.length) this.clearHotBuf(room);
+      else room.hotBuf = room.hotBuf.slice(drop);
+    }
+  }
+
+  private appendHotBuf(room: Room, data: Buffer, at: number): void {
+    room.hostSeq += 1;
+    this.pruneHotBuf(room, at);
+    if (data.byteLength > HOT_BUF_MAX_BYTES) {
+      this.clearHotBuf(room);
+      return;
+    }
+    const copy = Buffer.from(data);
+    room.hotBuf.push({ seq: room.hostSeq, data: copy, at });
+    room.hotBytes += copy.byteLength;
+    let drop = 0;
+    while (room.hotBuf.length - drop > HOT_BUF_MAX_FRAMES || room.hotBytes > HOT_BUF_MAX_BYTES) {
+      room.hotBytes -= room.hotBuf[drop].data.byteLength;
+      drop += 1;
+    }
+    if (drop > 0) room.hotBuf = room.hotBuf.slice(drop);
+  }
+
+  join(
+    pairId: string,
+    role: Role,
+    ws: WebSocket,
+    resume?: { relayEpoch?: string; sinceRelaySeq?: number }
+  ): void {
+    const room = this.rooms.get(pairId) ?? { epoch: '', hostSeq: 0, hotBuf: [], hotBytes: 0 };
     this.rooms.set(pairId, room);
     const stale = room[role];
     room[role] = ws;
     stale?.close(4001, 'replaced');
     const other = room[role === 'host' ? 'guest' : 'host'];
     if (role === 'host') {
+      room.epoch = this.nextEpoch();
+      room.hostSeq = 0;
+      this.clearHotBuf(room);
       if (other) {
-        send(other, { type: 'host-online' });
+        send(other, { type: 'host-online', relayEpoch: room.epoch, relaySeq: 0 });
         send(ws, { type: 'peer-joined' });
       }
-    } else if (other) {
-      send(other, { type: 'peer-joined' });
-      send(ws, { type: 'host-online' });
-    } else {
+      return;
+    }
+    if (!other) {
       send(ws, { type: 'host-offline' });
+      return;
+    }
+    this.pruneHotBuf(room, this.now());
+    const hostOnline: Message = {
+      type: 'host-online',
+      relayEpoch: room.epoch,
+      relaySeq: room.hostSeq,
+    };
+    const replay: HotFrame[] = [];
+    const sinceEpoch = resume?.relayEpoch ?? '';
+    const sinceSeq = resume?.sinceRelaySeq;
+    if (
+      sinceEpoch !== '' &&
+      sinceEpoch === room.epoch &&
+      typeof sinceSeq === 'number' &&
+      Number.isSafeInteger(sinceSeq) &&
+      sinceSeq >= 0 &&
+      sinceSeq < room.hostSeq &&
+      room.hotBuf.length > 0 &&
+      room.hotBuf[0].seq <= sinceSeq + 1
+    ) {
+      for (const entry of room.hotBuf) {
+        if (entry.seq > sinceSeq) replay.push(entry);
+      }
+      if (replay.length > 0) hostOnline.replayedFrom = sinceSeq;
+    }
+    send(other, { type: 'peer-joined' });
+    send(ws, hostOnline);
+    for (const entry of replay) {
+      if (ws.readyState !== ws.OPEN) break;
+      ws.send(entry.data, { binary: true });
     }
   }
 
@@ -107,13 +207,21 @@ class Hub {
     const room = this.rooms.get(pairId);
     if (room?.[role] !== ws) return;
     delete room[role];
+    if (role === 'host') {
+      room.epoch = '';
+      room.hostSeq = 0;
+      this.clearHotBuf(room);
+    }
     const other = room[role === 'host' ? 'guest' : 'host'];
     if (other) send(other, { type: role === 'host' ? 'host-offline' : 'peer-left' });
     else this.rooms.delete(pairId);
   }
 
   forward(pairId: string, from: Role, data: Buffer, binary: boolean): void {
-    const dst = this.rooms.get(pairId)?.[from === 'host' ? 'guest' : 'host'];
+    const room = this.rooms.get(pairId);
+    if (!room) return;
+    if (from === 'host' && binary) this.appendHotBuf(room, data, this.now());
+    const dst = room[from === 'host' ? 'guest' : 'host'];
     if (dst && dst.readyState === dst.OPEN) dst.send(data, { binary });
   }
 
@@ -135,7 +243,7 @@ function send(ws: WebSocket, message: Message): void {
 export function createRelayServer(options: RelayServerOptions): RelayServer {
   const { store, staticDir, desk } = options;
   const now = options.now ?? Date.now;
-  const hub = new Hub();
+  const hub = new Hub(now);
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
   const gzipped = new Map<string, Buffer>();
 
@@ -234,7 +342,8 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
     cors(res);
     res.writeHead(200, {
       'Content-Type': mime(hit.rel),
-      'Cache-Control': hit.rel.endsWith('.html') ? 'no-cache' : IMMUTABLE,
+      // 仅 assets/ 下带内容哈希；sw.js、manifest.webmanifest、HTML 每次必须再验证
+      'Cache-Control': hit.rel.startsWith('assets/') ? IMMUTABLE : 'no-cache',
     });
     res.end(req.method === 'HEAD' ? undefined : hit.data);
   }
@@ -318,7 +427,14 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
         hub.leave(pairId, role, ws);
       });
       ws.on('error', () => ws.terminate());
-      hub.join(pairId, role, ws);
+      const rawEpoch = searchParams.get('relayEpoch') ?? '';
+      const relayEpoch = rawEpoch.length <= 64 ? rawEpoch : '';
+      const sinceStr = searchParams.get('sinceRelaySeq');
+      const parsedSince =
+        sinceStr !== null && /^\d+$/.test(sinceStr) ? Number(sinceStr) : Number.NaN;
+      const sinceRelaySeq =
+        Number.isSafeInteger(parsedSince) && parsedSince >= 0 ? parsedSince : undefined;
+      hub.join(pairId, role, ws, { relayEpoch, sinceRelaySeq });
     });
   });
 
