@@ -1432,11 +1432,16 @@ const LOCAL_PROJECT_KEYS = [
   'trustedProjectCode',
 ] as const satisfies readonly (keyof ProjectEntry)[];
 
-function localProjectFields(previous: ProjectEntry | undefined): Partial<ProjectEntry> {
+/** 保留项目自己的值优先；它没有的字段由并入它的重复项目补上（启动合并后别名、信任列表等不丢） */
+function localProjectFields(
+  previous: ProjectEntry | undefined,
+  merged: readonly ProjectEntry[] = []
+): Partial<ProjectEntry> {
   const local: Partial<ProjectEntry> = {};
-  if (!previous) return local;
-  for (const key of LOCAL_PROJECT_KEYS) {
-    if (previous[key] !== undefined) Object.assign(local, { [key]: previous[key] });
+  for (const source of [...merged].reverse().concat(previous ?? [])) {
+    for (const key of LOCAL_PROJECT_KEYS) {
+      if (source[key] !== undefined) Object.assign(local, { [key]: source[key] });
+    }
   }
   return local;
 }
@@ -1445,6 +1450,12 @@ function applyProjectAuthorityProjection(projection: SourceAuthorityProjection):
   const previousById = new Map(
     useSettingsStore.getState().projects.map((project) => [project.id, project])
   );
+  const mergedInto = new Map<string, ProjectEntry[]>();
+  for (const project of projection.projects) {
+    const previous = previousById.get(project.projectId);
+    if (project.state !== 'removed' || !project.mergedInto || !previous) continue;
+    mergedInto.set(project.mergedInto, [...(mergedInto.get(project.mergedInto) ?? []), previous]);
+  }
   const next = projection.projects
     .filter((project) => project.state === 'active')
     .map((project) => {
@@ -1453,7 +1464,7 @@ function applyProjectAuthorityProjection(projection: SourceAuthorityProjection):
         id: project.projectId,
         name: projectNameFromPath(project.canonicalPath),
         path: project.canonicalPath,
-        ...localProjectFields(previous),
+        ...localProjectFields(previous, mergedInto.get(project.projectId)),
         ...(project.kind === 'ssh'
           ? {
               kind: 'ssh' as const,

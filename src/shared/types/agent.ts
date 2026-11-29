@@ -1092,6 +1092,8 @@ export interface ProjectAuthority {
   sshConnectionName?: string;
   state: 'active' | 'removed';
   version: number;
+  /** 启动时按身份并入另一条的重复项目（state 为 removed）：worktree 登记与渲染侧项目设置据此迁到保留的那条 */
+  mergedInto?: string;
 }
 
 export type ProjectAuthorityProjection = ProjectAuthority;

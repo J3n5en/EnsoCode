@@ -609,10 +609,57 @@ describe('SourceAuthorityRegistry', () => {
       expect(registry.project(ids[1])?.state).toBe('removed');
       expect(registry.project(ids[2])?.state).toBe('active');
       expect(registry.conversation(conversationId)?.projectId).toBe(ids[0]);
+      expect(registry.project(ids[1])?.mergedInto).toBe(ids[0]);
+      expect(registry.mergedProjects()).toEqual([
+        { projectId: ids[1], keeper: expect.objectContaining({ projectId: ids[0] }) },
+      ]);
+      // 重启再读：结果不变，合并记录还在（worktree 迁移据此重算）
+      const before = readFileSync(registryFile, 'utf8');
+      const reloaded = new SourceAuthorityRegistry({ registryFile });
+      expect(readFileSync(registryFile, 'utf8')).toBe(before);
+      expect(reloaded.conversation(conversationId)?.projectId).toBe(ids[0]);
+      expect(reloaded.mergedProjects().map((merged) => merged.projectId)).toEqual([ids[1]]);
     } finally {
       if (platform) Object.defineProperty(process, 'platform', platform);
     }
   });
+
+  it.each(['darwin', 'linux'])(
+    '%s 上大小写不同的本地路径仍是两个项目（大小写敏感文件系统上是不同目录）',
+    (platformName) => {
+      const root = temporary();
+      const registryFile = path.join(root, 'registry.json');
+      const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
+      const paths = ['/offline/Project', '/offline/project'];
+      writeFileSync(
+        registryFile,
+        JSON.stringify({
+          migrationVersion: 1,
+          projects: paths.map((canonicalPath, i) => ({
+            projectId: ids[i],
+            canonicalPath,
+            state: 'active',
+            version: 1,
+          })),
+          conversations: [],
+        })
+      );
+      const before = readFileSync(registryFile, 'utf8');
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+      Object.defineProperty(process, 'platform', { value: platformName });
+      try {
+        const registry = new SourceAuthorityRegistry({ registryFile });
+        expect(registry.projection().projects.map((project) => project.state)).toEqual([
+          'active',
+          'active',
+        ]);
+        expect(registry.mergedProjects()).toEqual([]);
+        expect(readFileSync(registryFile, 'utf8')).toBe(before);
+      } finally {
+        if (platform) Object.defineProperty(process, 'platform', platform);
+      }
+    }
+  );
 
   it.skipIf(process.platform !== 'win32')(
     'Windows 再次添加盘符大小写不同的同一目录复用项目',

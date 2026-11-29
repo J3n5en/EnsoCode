@@ -157,6 +157,16 @@ export class SourceAuthorityRegistry {
     return value ? this.copyConversation(value) : undefined;
   }
 
+  /** 启动合并掉的重复项目及其仍有效的保留项目；每次启动都能重算，供 worktree 登记补迁 */
+  mergedProjects(): { projectId: string; keeper: ProjectAuthority }[] {
+    return [...this.projects.values()].flatMap((project) => {
+      const keeper = project.mergedInto ? this.projects.get(project.mergedInto) : undefined;
+      return project.state === 'removed' && keeper?.state === 'active'
+        ? [{ projectId: project.projectId, keeper: { ...keeper } }]
+        : [];
+    });
+  }
+
   createProject(
     request: CreateProjectAuthorityRequest
   ): AuthorityMutationResult<ProjectAuthorityProjection> {
@@ -743,6 +753,7 @@ export class SourceAuthorityRegistry {
       }
       project.state = 'removed';
       project.version += 1;
+      project.mergedInto = keeper.projectId;
       remap.set(project.projectId, keeper.projectId);
       changed = true;
     }

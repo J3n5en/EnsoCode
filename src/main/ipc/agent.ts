@@ -314,6 +314,7 @@ import {
   readSshTimeoutSeconds,
 } from './settings';
 import {
+  adoptMergedProjectWorktrees,
   removeRegisteredWorktree,
   sessionWorktree,
   sessionWorktreeBusy,
@@ -2289,6 +2290,11 @@ export function registerAgentHandlers(): void {
     },
   });
   sourceAuthority.ensureScratchProject(path.join(app.getPath('userData'), 'scratch'));
+  try {
+    adoptMergedProjectWorktrees();
+  } catch (error) {
+    console.warn('[worktree] 合并项目的 worktree 登记迁移失败，下次启动重试', error);
+  }
   // 每个秘书一个隐藏项目：按路径幂等，default 仍是 userData/secretary/workspace
   ensureSecretaryProjects();
   const secretaryImages = new SecretaryImageStore({
