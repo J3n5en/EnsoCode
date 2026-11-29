@@ -449,6 +449,38 @@ describe('ExtensionPluginService', () => {
     expect(service.list()[0]?.pendingVersion).toBeUndefined();
   });
 
+  it('更新新加设置页而原来没有 ui.view：挂起等同意，同意前没有设置页入口', async () => {
+    await install({ 'enso-plugin.json': manifest(), 'main.mjs': mainJs });
+    await service.setEnabled('example.demo', true);
+    const preview = await service.stage({
+      kind: 'dir',
+      path: writePlugin({
+        'enso-plugin.json': manifest({
+          version: '2.0.0',
+          permissions: ['agent.tool', 'ui.view'],
+          contributes: {
+            agentTools: [{ name: 'lookup', description: '查询', parameters: { type: 'object' } }],
+            settingsPage: { entry: 'page.html' },
+          },
+        }),
+        'main.mjs': mainJs,
+        'page.html': '<p/>',
+      }),
+    });
+    if (!preview.ok) throw new Error(preview.error);
+    expect(preview.preview).toMatchObject({ expands: true, addedPermissions: ['ui.view'] });
+    await service.commit(preview.preview.token);
+    expect(service.list()[0]).toMatchObject({ version: '1.0.0', pendingVersion: '2.0.0' });
+    expect(service.list()[0]?.settingsPage).toBeUndefined();
+    expect(service.assetPath('example.demo', 'page.html')).toBeNull();
+    await service.approvePending('example.demo');
+    expect(service.list()[0]).toMatchObject({
+      version: '2.0.0',
+      settingsPage: { title: 'Demo', entry: 'page.html' },
+    });
+    expect(service.assetPath('example.demo', 'page.html')).not.toBeNull();
+  });
+
   it('跨会话注入被拒只通知一次，切换开关后可以再通知', async () => {
     await install({
       'enso-plugin.json': manifest({

@@ -66,6 +66,7 @@ const plugin = (over: Partial<ExtensionPluginSummary>): ExtensionPluginSummary =
   ({
     id: 'acme.board',
     name: 'Acme Board',
+    build: 'b1',
     state: 'enabled',
     configurable: true,
     settingsPage: { title: 'Board settings', entry: 'settings.html' },
@@ -189,5 +190,20 @@ describe('插件设置页', () => {
     await act(async () => navButton('Enso plugins')?.click());
     expect(container.querySelector('iframe')).toBeNull();
     expect(container.querySelector('[data-page="plugins"]')).toBeTruthy();
+  });
+
+  it('插件换版后打开中的页面重建，列表只是刷新时不重建', async () => {
+    await render();
+    await act(async () => entry()?.click());
+    const before = container.querySelector('iframe');
+    const form = container.querySelector('[data-config-form]');
+    await act(async () => changed?.());
+    expect(container.querySelector('iframe')).toBe(before);
+    plugins = [plugin({ build: 'b2' })];
+    await act(async () => changed?.());
+    const after = container.querySelector('iframe');
+    expect(after).toBeTruthy();
+    expect(after).not.toBe(before);
+    expect(container.querySelector('[data-config-form]')).not.toBe(form);
   });
 });

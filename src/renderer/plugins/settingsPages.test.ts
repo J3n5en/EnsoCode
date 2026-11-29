@@ -6,6 +6,7 @@ const plugin = (over: Partial<ExtensionPluginSummary>): ExtensionPluginSummary =
   ({
     id: 'acme.board',
     name: 'Acme Board',
+    build: 'b1',
     state: 'enabled',
     configurable: false,
     ...over,
@@ -31,6 +32,7 @@ describe('pluginSettingsPages', () => {
       {
         pluginId: 'b.on',
         pluginName: 'B',
+        build: 'b1',
         title: 'B 设置',
         icon: 'gear.svg',
         entry: 'b.html',
@@ -39,6 +41,7 @@ describe('pluginSettingsPages', () => {
       {
         pluginId: 'a.on',
         pluginName: 'Acme Board',
+        build: 'b1',
         title: 'Board',
         entry: 'page.html',
         configurable: false,

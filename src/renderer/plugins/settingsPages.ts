@@ -5,6 +5,8 @@ import { useEffect, useState } from 'react';
 export interface PluginSettingsPageRef {
   pluginId: string;
   pluginName: string;
+  /** 安装代号：换版、重装后变，打开中的页面按它重建，不留旧版本的 iframe */
+  build: string;
   title: string;
   icon?: string;
   entry: string;
@@ -21,6 +23,7 @@ export function pluginSettingsPages(list: ExtensionPluginSummary[]): PluginSetti
       {
         pluginId: plugin.id,
         pluginName: plugin.name,
+        build: plugin.build,
         title: page.title,
         ...(page.icon ? { icon: page.icon } : {}),
         entry: page.entry,
