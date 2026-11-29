@@ -40,6 +40,7 @@ function isGrant(v: unknown): boolean {
     isStringArray(v.intercepts) &&
     typeof v.resident === 'boolean' &&
     (v.styles === undefined || typeof v.styles === 'boolean') &&
+    (v.viewEmbeds === undefined || isStringArray(v.viewEmbeds)) &&
     (v.sessionEnv === undefined || isStringArray(v.sessionEnv)) &&
     Array.isArray(v.mcp) &&
     v.mcp.every(
@@ -122,8 +123,8 @@ export function readRegistry(root: string): RegistryRead {
     const { lastError, source, grant, pending, phonePush, ...rest } = item;
     plugins.push({
       ...rest,
-      grant: withStyles(grant),
-      ...(pending ? { pending: { ...pending, grant: withStyles(pending.grant) } } : {}),
+      grant: withLateFields(grant),
+      ...(pending ? { pending: { ...pending, grant: withLateFields(pending.grant) } } : {}),
       ...(lastError && isLastError(lastError) ? { lastError } : {}),
       ...(isSource(source) ? { source } : {}),
       // 只记「关掉」；其它值都按缺省推手机
@@ -136,8 +137,12 @@ export function readRegistry(root: string): RegistryRead {
 const isLastError = (v: unknown) =>
   v === undefined || (isRecord(v) && typeof v.at === 'number' && typeof v.message === 'string');
 
-/** styles 晚于登记表版本加入：旧授权没同意过主题 CSS */
-const withStyles = (grant: PluginRecord['grant']) => ({ ...grant, styles: grant.styles === true });
+/** styles、viewEmbeds 晚于登记表版本加入：旧授权没同意过主题 CSS，也没同意过外部页面 */
+const withLateFields = (grant: PluginRecord['grant']) => ({
+  ...grant,
+  styles: grant.styles === true,
+  viewEmbeds: grant.viewEmbeds ?? [],
+});
 
 /** 只认绝对路径、http(s) 链接与市场插件 id；其它一律当作没有记录来源 */
 function isSource(v: unknown): v is NonNullable<PluginRecord['source']> {

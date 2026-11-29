@@ -21,6 +21,8 @@ import type {
 import type {
   ExtensionPluginManifest,
   ExtensionPluginPermission,
+  PluginEmbedViewContrib,
+  PluginEntryViewContrib,
 } from '../src/shared/extensionPlugins/manifest';
 import type {
   PluginAgentRunEvent,
@@ -52,6 +54,15 @@ export type {
   SessionOpenResult,
 };
 
+/**
+ * 清单里的侧栏页面，`entry` 与 `embed` 恰有其一：
+ * - `entry`：插件目录内的 `.html`，跑在沙箱 iframe 里，页面里有 `window.enso`（见 `EnsoView`）。
+ * - `embed`：宿主直接嵌入的外部 http(s) 绝对地址（不含账号密码，最长 2048 字符），如本机 noVNC。
+ *   需要 `ui.view` 和 `ui.embed`；用户按 origin（scheme://host[:port]）同意，同 origin 换路径或参数不用重新同意。
+ *   外部页面里没有 `window.enso`，也不和插件通信。
+ */
+export type EnsoPluginViewContrib = PluginEntryViewContrib | Omit<PluginEmbedViewContrib, 'origin'>;
+
 /** 作者编写的 enso-plugin.json。解析后的 `engines.enso` 会变成 `ExtensionPluginManifest.ensoRange`。 */
 export type EnsoPluginManifest = Omit<
   ExtensionPluginManifest,
@@ -75,8 +86,9 @@ export type EnsoPluginManifest = Omit<
   resident?: boolean;
   env?: string[];
   interop?: { call?: string[] };
-  contributes?: Omit<Partial<ExtensionPluginManifest['contributes']>, 'dynamic'> & {
+  contributes?: Omit<Partial<ExtensionPluginManifest['contributes']>, 'dynamic' | 'views'> & {
     dynamic?: { tools?: number; commands?: number };
+    views?: EnsoPluginViewContrib[];
   };
 };
 
@@ -754,7 +766,10 @@ export interface EnsoUi {
   };
 }
 
-/** 侧栏 iframe 里的 `window.enso`。`theme` 随宿主主题更新，`onTheme` 订阅变化并返回取消函数。 */
+/**
+ * 侧栏 iframe 里的 `window.enso`。`theme` 随宿主主题更新，`onTheme` 订阅变化并返回取消函数。
+ * 只有 `entry` 页面有；`embed` 外部页面是别人的站点，宿主不注入任何接口。
+ */
 export interface EnsoView {
   readonly theme: 'light' | 'dark';
   onTheme(listener: (theme: 'light' | 'dark') => void): () => void;

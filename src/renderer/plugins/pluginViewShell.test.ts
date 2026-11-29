@@ -1,7 +1,159 @@
 import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { viewSessionPush, viewThemePush } from './viewBridge';
+
+const SHELL_HTML = readFileSync(new URL('../public/plugin-view.html', import.meta.url), 'utf8');
+
+interface FakeElement {
+  tag: string;
+  attrs: Record<string, string>;
+  src: string;
+  srcdoc: string;
+  textContent: string;
+  contentWindow: { postMessage: ReturnType<typeof vi.fn> } | null;
+  setAttribute(name: string, value: string): void;
+  remove(): void;
+}
+
+/** 跑外层壳脚本（第二段 script）：记录它建了哪些元素、往内层转发了什么 */
+function bootOuterShell(origin = 'null') {
+  const script = SHELL_HTML.match(/<script>([\s\S]*?)<\/script>\s*<\/body>/)?.[1];
+  if (!script) throw new Error('找不到外层壳脚本');
+  const body: FakeElement[] = [];
+  const head: FakeElement[] = [];
+  const make = (tag: string): FakeElement => ({
+    tag,
+    attrs: {},
+    src: '',
+    srcdoc: '',
+    textContent: '',
+    contentWindow: tag === 'iframe' ? { postMessage: vi.fn() } : null,
+    setAttribute(name, value) {
+      this.attrs[name] = value;
+    },
+    remove() {
+      for (const list of [body, head]) {
+        const at = list.indexOf(this);
+        if (at >= 0) list.splice(at, 1);
+      }
+      this.contentWindow = null;
+    },
+  });
+  const listeners: ((event: unknown) => void)[] = [];
+  const parent = { postMessage: vi.fn() };
+  const bridge = make('script');
+  bridge.textContent = '/* bridge */';
+  const document = {
+    getElementById: (id: string) => (id === 'enso-view-bridge' ? bridge : null),
+    createElement: make,
+    body: { append: (el: FakeElement) => body.push(el) },
+    head: { append: (el: FakeElement) => head.push(el) },
+  };
+  const window = {
+    parent,
+    location: { origin },
+    addEventListener: (type: string, listener: (event: unknown) => void) => {
+      if (type === 'message') listeners.push(listener);
+    },
+  };
+  runInContext(script, createContext({ window, document, location: window.location, URL, String }));
+  const inner = body[0];
+  if (!inner) throw new Error('壳页面没有建内层页面');
+  const dispatch = (event: unknown) => {
+    for (const listener of listeners) listener(event);
+  };
+  const port = { close: vi.fn() };
+  return {
+    body,
+    head,
+    inner,
+    innerWindow: inner.contentWindow,
+    parent,
+    init(data: Record<string, unknown>) {
+      dispatch({ source: parent, data: { type: 'enso-view-init', ...data }, ports: [port] });
+    },
+    port,
+  };
+}
+
+describe('壳页面', () => {
+  const cspOf = (html: string) =>
+    html.match(/http-equiv="Content-Security-Policy"\s+content="([^"]*)"/)?.[1] ?? '';
+
+  it('壳页面自身的 CSP 允许 http(s) 子 frame', () => {
+    expect(cspOf(SHELL_HTML)).toContain('frame-src about: http: https:');
+  });
+
+  it('内层插件页面的 CSP 默认全禁，不能建任何 frame', () => {
+    const shell = bootOuterShell();
+    const csp = cspOf(shell.inner.srcdoc);
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).not.toMatch(/frame-src|child-src/);
+    expect(csp).not.toMatch(/https?:|\*/);
+    expect(shell.inner.attrs.sandbox).toBe('allow-scripts');
+  });
+
+  it('entry 页面：初始化照旧转发给内层沙箱，壳页面收紧回只许 about: 子 frame', () => {
+    const shell = bootOuterShell();
+    shell.init({ html: '<p>x</p>' });
+    expect(shell.body).toEqual([shell.inner]);
+    expect(shell.innerWindow?.postMessage).toHaveBeenCalledWith(
+      { type: 'enso-view-init', html: '<p>x</p>' },
+      '*',
+      [shell.port]
+    );
+    expect(shell.head.map((meta) => meta.attrs.content)).toEqual(['frame-src about:']);
+  });
+
+  it('embed 页面：只渲染一个外部 iframe，不创建插件页面', () => {
+    const shell = bootOuterShell();
+    const url = 'http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale';
+    shell.init({ embed: url });
+    expect(shell.body).toHaveLength(1);
+    const [frame] = shell.body;
+    expect(frame).not.toBe(shell.inner);
+    expect(frame?.tag).toBe('iframe');
+    expect(frame?.src).toBe(url);
+    expect(frame?.attrs.sandbox).toBe('allow-scripts allow-same-origin allow-forms');
+    expect(shell.innerWindow?.postMessage).not.toHaveBeenCalled();
+    // 壳页面只许这个 origin 的子 frame
+    expect(shell.head.map((meta) => meta.attrs.content)).toEqual([
+      'frame-src http://127.0.0.1:6080',
+    ]);
+    // 再来一次初始化不会叠第二个
+    shell.init({ embed: 'https://other.example.com/' });
+    expect(shell.body).toEqual([frame]);
+  });
+
+  it.each(['javascript:alert(1)', 'data:text/html,x', 'file:///etc/passwd', '/vnc.html', 1])(
+    'embed 不是 http(s) 绝对地址（%j）时什么都不渲染',
+    (embed) => {
+      const shell = bootOuterShell();
+      shell.init({ embed, html: '<p>x</p>' });
+      expect(shell.body).toEqual([]);
+      expect(shell.innerWindow?.postMessage).not.toHaveBeenCalled();
+    }
+  );
+
+  // dev server 与 PWA 的界面本身是 http(s)：同源的外部页面带 allow-same-origin 就能摸到主界面
+  // （window.top.electronAPI、中继登录态），这种地址一律不嵌
+  it.each([
+    ['http://localhost:5173', 'http://localhost:5173/index.html'],
+    ['https://relay.example.com', 'https://RELAY.example.com:443/'],
+  ])('embed 和界面同源（%s）时什么都不渲染', (origin, embed) => {
+    const shell = bootOuterShell(origin);
+    shell.init({ embed });
+    expect(shell.body).toEqual([]);
+    expect(shell.head.map((meta) => meta.attrs.content)).toEqual(["frame-src 'none'"]);
+  });
+
+  it('界面是 file:// 时嵌入本机 http 页面不受影响', () => {
+    const shell = bootOuterShell('null');
+    shell.init({ embed: 'http://localhost:5173/' });
+    expect(shell.body.map((frame) => frame.src)).toEqual(['http://localhost:5173/']);
+  });
+});
 
 function bootShell(
   file?: { rel: string; text: string },

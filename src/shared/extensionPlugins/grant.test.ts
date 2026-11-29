@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { grantExpands, type PluginGrant } from './grant';
+import { grantExpands, grantOf, type PluginGrant } from './grant';
+import { parseExtensionPluginManifest } from './manifest';
 
 const grant = (patch: Partial<PluginGrant> = {}): PluginGrant => ({
   permissions: ['agent.tool', 'fs.read', 'net.fetch', 'mcp.server'],
@@ -14,6 +15,7 @@ const grant = (patch: Partial<PluginGrant> = {}): PluginGrant => ({
   intercepts: [],
   resident: false,
   styles: false,
+  viewEmbeds: ['http://127.0.0.1:6080'],
   ...patch,
 });
 
@@ -57,7 +59,57 @@ describe('grantExpands', () => {
     ['新增拦截事件', { intercepts: ['tool_call'] }],
     ['改为常驻', { resident: true }],
     ['主题开始带 CSS', { styles: true }],
+    ['嵌入新的外部页面 origin', { viewEmbeds: ['http://127.0.0.1:6080', 'https://a.example.com'] }],
+    ['嵌入页面换了端口', { viewEmbeds: ['http://127.0.0.1:6081'] }],
   ])('%s 算扩大', (_label, patch) => {
     expect(grantExpands(grant(), grant(patch))).toBe(true);
+  });
+
+  it('去掉嵌入页面不算扩大', () => {
+    expect(grantExpands(grant(), grant({ viewEmbeds: [] }))).toBe(false);
+  });
+});
+
+describe('grantOf viewEmbeds', () => {
+  const embedManifest = (embeds: string[]) => {
+    const result = parseExtensionPluginManifest(
+      {
+        schemaVersion: 1,
+        id: 'example.desk',
+        name: 'Desk',
+        version: '1.0.0',
+        permissions: ['ui.view', 'ui.embed'],
+        contributes: {
+          views: [
+            { id: 'notes', title: 'Notes', entry: 'notes.html' },
+            ...embeds.map((embed, i) => ({ id: `v${i}`, title: `V${i}`, embed })),
+          ],
+        },
+      },
+      '0.2.12'
+    );
+    if (!result.ok) throw new Error(result.errors.join('; '));
+    return result.manifest;
+  };
+
+  it('按 origin 去重排序，entry 页面不计', () => {
+    expect(
+      grantOf(
+        embedManifest([
+          'https://b.example.com/x',
+          'http://127.0.0.1:6080/vnc.html',
+          'https://b.example.com/y?z=1',
+        ])
+      ).viewEmbeds
+    ).toEqual(['http://127.0.0.1:6080', 'https://b.example.com']);
+    expect(grantOf(embedManifest([])).viewEmbeds).toEqual([]);
+  });
+
+  it('同一 origin 只改路径或参数不算扩大', () => {
+    const before = grantOf(embedManifest(['http://127.0.0.1:6080/vnc.html?autoconnect=1']));
+    const after = grantOf(embedManifest(['http://127.0.0.1:6080/other.html?resize=scale#x']));
+    expect(grantExpands(before, after)).toBe(false);
+    const moved = grantOf(embedManifest(['http://localhost:6080/vnc.html']));
+    expect(grantExpands(before, moved)).toBe(true);
   });
 });

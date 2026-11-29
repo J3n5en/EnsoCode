@@ -225,6 +225,92 @@ describe('parseExtensionPluginManifest', () => {
     ]);
   });
 
+  describe('views.embed 外部页面', () => {
+    const withEmbed = (view: Record<string, unknown>, permissions = ['ui.view', 'ui.embed']) => ({
+      ...base(),
+      permissions: ['agent.tool', ...permissions],
+      contributes: { ...base().contributes, views: [{ id: 'desktop', title: '桌面', ...view }] },
+    });
+    const embedErrors = (view: Record<string, unknown>) =>
+      errorsOf(withEmbed(view)).filter((e) => e.includes('侧栏页面'));
+
+    it('同时申请 ui.view 与 ui.embed 时接受，并得出 origin', () => {
+      const result = parseExtensionPluginManifest(
+        withEmbed({ embed: 'http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale' }),
+        '0.2.12'
+      );
+      expect(result.ok && result.manifest.contributes.views).toEqual([
+        {
+          id: 'desktop',
+          title: '桌面',
+          embed: 'http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale',
+          origin: 'http://127.0.0.1:6080',
+          scope: 'session',
+        },
+      ]);
+    });
+
+    it('origin 不带结尾斜杠、主机名小写、默认端口省略', () => {
+      const origin = (embed: string) => {
+        const result = parseExtensionPluginManifest(withEmbed({ embed }), '0.2.12');
+        return result.ok ? result.manifest.contributes.views[0]?.origin : result.errors;
+      };
+      expect(origin('https://Desk.Example.com/')).toBe('https://desk.example.com');
+      expect(origin('https://desk.example.com:443/a')).toBe('https://desk.example.com');
+      expect(origin('http://localhost:8080')).toBe('http://localhost:8080');
+      // 安装对话框展示的就是主进程比较的：IDN 转 punycode，127.1 补全
+      expect(origin('http://例え.jp/')).toBe('http://xn--r8jz45g.jp');
+      expect(origin('http://127.1:6080/')).toBe('http://127.0.0.1:6080');
+    });
+
+    it('缺 ui.embed 或 ui.view 时拒绝，错误里点名权限', () => {
+      expect(errorsOf(withEmbed({ embed: 'https://a.example.com/' }, ['ui.view']))).toContain(
+        'views.embed 需要权限 ui.embed'
+      );
+      expect(errorsOf(withEmbed({ embed: 'https://a.example.com/' }, ['ui.embed']))).toContain(
+        'views 需要权限 ui.view'
+      );
+    });
+
+    it('entry 与 embed 必须二选一', () => {
+      expect(embedErrors({ entry: 'a.html', embed: 'https://a.example.com/' })).not.toEqual([]);
+      expect(embedErrors({})).not.toEqual([]);
+    });
+
+    it.each([
+      'javascript:alert(1)',
+      'data:text/html,<p>x</p>',
+      'blob:http://a.example.com/x',
+      'file:///etc/passwd',
+      'ftp://a.example.com/',
+      '/vnc.html',
+      'vnc.html',
+      '//a.example.com/x',
+      'http://user:pass@a.example.com/',
+      'http://user@a.example.com/',
+      ' http://a.example.com/',
+      'http://a.example.com/\nx',
+      'http://',
+      `https://a.example.com/${'x'.repeat(2048)}`,
+      '',
+      42,
+    ])('拒绝 embed %j', (embed) => {
+      expect(embedErrors({ embed })).not.toEqual([]);
+    });
+
+    it('2048 字符以内的地址接受', () => {
+      const prefix = 'https://a.example.com/';
+      expect(embedErrors({ embed: prefix + 'x'.repeat(2048 - prefix.length) })).toEqual([]);
+    });
+
+    it('entry 页面照旧，不带 embed / origin', () => {
+      const result = parseExtensionPluginManifest(withEmbed({ entry: 'd.html' }), '0.2.12');
+      expect(result.ok && result.manifest.contributes.views).toEqual([
+        { id: 'desktop', title: '桌面', entry: 'd.html', scope: 'session' },
+      ]);
+    });
+  });
+
   it('接受图片 icon，拒绝越界路径和非图片', () => {
     const result = parseExtensionPluginManifest({ ...base(), icon: 'assets/icon.svg' }, '0.2.12');
     expect(result.ok && result.manifest.icon).toBe('assets/icon.svg');

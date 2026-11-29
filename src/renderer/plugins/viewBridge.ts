@@ -104,14 +104,21 @@ export function viewThemeNotice(data: unknown): 'light' | 'dark' | null {
   return record.theme === 'dark' || record.theme === 'light' ? record.theme : null;
 }
 
-export interface PluginViewRef {
+/** entry 是插件自带的页面，embed 是外部 http(s) 页面；两者恰有其一 */
+export type PluginViewRef = {
   pluginId: string;
   pluginName: string;
   id: string;
   title: string;
-  entry: string;
   /** global：所有会话共用一个常驻实例 */
   scope?: 'global' | 'session';
+} & PluginViewSource;
+
+export type PluginViewSource = { entry: string; embed?: never } | { embed: string; entry?: never };
+
+/** 只取页面来源，交给 PluginFrame */
+export function pluginViewSource(view: PluginViewSource): PluginViewSource {
+  return view.embed !== undefined ? { embed: view.embed } : { entry: view.entry };
 }
 
 let views: PluginViewRef[] = [];

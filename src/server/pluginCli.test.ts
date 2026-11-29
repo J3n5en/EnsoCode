@@ -28,6 +28,7 @@ const preview: ExtensionPluginInstallPreview = {
   fsRead: [],
   fsWrite: [],
   netDomains: ['api.example.com'],
+  viewEmbeds: [],
   mcpServers: [],
   mcpTools: [],
   env: ['GITHUB_TOKEN'],
@@ -175,6 +176,13 @@ describe('enso-server plugin', () => {
     const text = formatInstallPreview({ ...preview, permissions: [] });
     expect(text).toContain('修改界面样式');
     expect(text).not.toContain('权限：无');
+  });
+
+  it('有外部页面时列出 origin，没有时不加这一行', () => {
+    expect(formatInstallPreview({ ...preview, viewEmbeds: ['http://127.0.0.1:6080'] })).toContain(
+      '嵌入的外部页面：http://127.0.0.1:6080'
+    );
+    expect(formatInstallPreview(preview)).not.toContain('嵌入的外部页面');
   });
 
   it('list 提示登记表问题，notice-dismiss 确认后不再提示', async () => {

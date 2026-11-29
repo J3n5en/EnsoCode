@@ -106,6 +106,7 @@
 | `agent.tool` | 有 `agentTools` | 注册 Agent 工具 |
 | `ui.slot` | 有 `renderer` 或 `triggers` | 渲染模块、补全来源 |
 | `ui.view` | 有 `views` | 侧栏页面，以及 `enso.ui.view.emit` / `emitToSession` |
+| `ui.embed` | 有 `embed` 页面的 `views` | 侧栏里嵌入清单声明的外部 http(s) 页面（如本机 noVNC），按 origin 授权。要和 `ui.view` 一起声明 |
 | `ui.notify` | 要发系统通知 | `enso.ui.notify` |
 | `composer.draft` | 要读写输入框 | `enso.composer.*` |
 | `fs.read` / `fs.write` | 声明了对应范围 | 读写当前会话的项目文件 |
@@ -132,7 +133,7 @@
 
 主题的 CSS 不进上表，也不要往 `permissions` 里写一个样式权限，未知名字会被拒绝。任一 `themes` 项带了 `css`，安装和更新对话框会多出「修改界面样式：主题 CSS 可改变应用任意界面」。这项从无到有时要重新同意。只提供调色板的主题没有这项。调色板、派生变量和锚点见 [主题](theming.md)。
 
-升级时如果权限、文件范围、域名、MCP 工具、透传变量、会话打开时注入的环境变量名、可调用的插件、拦截事件变多，改成常驻，或新带了 `renderer`，需要重新确认。
+升级时如果权限、文件范围、域名、外部页面的 origin、MCP 工具、透传变量、会话打开时注入的环境变量名、可调用的插件、拦截事件变多，改成常驻，或新带了 `renderer`，需要重新确认。外部页面同一个 origin 只改路径或参数不用重新确认。
 
 安装时展示的是这些权限，但插件的 `main` 本身是完整的 Node 进程，权限只约束它能向 Enso 申请的能力，不约束它自己的代码。只安装你信任的插件。
 
@@ -151,7 +152,7 @@ Enso 安装插件时只复制目录，不会执行 `npm install`，也不会在�
 - `agentTools`：`{ name, description, parameters, timeoutMs?, readOnly? }`。`timeoutMs` 是 1000 到 600000 的整数，缺省 60 秒。`readOnly: true` 声明这个工具不改动任何东西（只查询），宿主不核实；模型只用过只读工具的一轮可以用 `turn_discard` 丢弃，写操作或发消息的工具不要标。`name` 匹配 `^[a-z][a-z0-9_]*$`，不能含 `__`。`description` 最长 1024 字符。`parameters` 必须是 `type` 为 `object` 的 JSON Schema。模型看到的工具名是 `plugin_<id>__<name>`，其中 id 的 `.` 换成 `-`，总长不超过 64 字符。
 - `commands`：`{ id, title, key? }`。`id` 匹配 `^[a-z][a-z0-9-]{0,31}$`。启用后出现在输入框的 `/` 菜单里，名字是 `/<插件 id>:<命令 id>`，选中立即执行，不进草稿也不发消息。执行算用户操作，可以改草稿；侧栏等独立输入框里 `ctx.sessionId` 为 `null`。失败时界面提示错误信息。
   - `key` 是默认快捷键，如 `mod+shift+k`：修饰键按 `mod`、`ctrl`、`alt`、`shift` 顺序写，至少一个不是 `shift`；`mod` 在 macOS 是 ⌘，其他平台是 Ctrl。按下时对当前会话执行，`ctx.sessionId` 为当前标签的会话。内置快捷键优先，多个插件抢同一个键时先装的生效；用户可以在设置的快捷键页改键或删除。
-- `views`：`{ id, title, entry, scope? }`。`title` 最长 40 字符，`entry` 必须是 `.html`。`scope` 是 `"session"`（缺省）或 `"global"`，其他值按 `"session"` 处理，见下文「全局侧栏页面」。
+- `views`：`{ id, title, entry, scope? }` 或 `{ id, title, embed, scope? }`，`entry` 和 `embed` 恰有其一，两个都写或都不写会被拒绝。`title` 最长 40 字符，`entry` 必须是 `.html`。`embed` 是外部页面的 http(s) 绝对地址，最长 2048 字符，不能带账号密码，需要 `ui.view` 和 `ui.embed`，见下文「外部页面」。`scope` 是 `"session"`（缺省）或 `"global"`，其他值按 `"session"` 处理，见下文「全局侧栏页面」。
 - `fileViewers`：`{ id, title, entry, extensions, default? }`，需要 `ui.view`。`extensions` 是 1 到 32 个小写、带点的后缀，如 `.csv`、`.excalidraw.json`；`default: true` 时匹配的文件默认用它打开，否则只在文件标签右上角给出切换按钮。见下文「文件查看器」。
 - `statusItems`：`{ id, text, tooltip?, command? }`，最多 8 个，不需要权限。显示在主输入框底栏右侧，`text` 最长 24 字符，`tooltip` 最长 200。`command` 是本插件 `commands` 里的 id，点击时对当前会话执行。见下文「状态项」。
 - `triggers`：`{ symbol, name }`。`symbol` 只能是 `#`，`@` 和 `/` 归 Enso 自己用。
@@ -596,7 +597,7 @@ export function onLoad(enso) {
 
 ## 侧栏页面
 
-`views` 里声明的 HTML 跑在 `sandbox="allow-scripts"` 的 iframe 里，和主界面不同源，拿不到主界面的任何接口，也不能加载外部资源。承载它的外层框架不能再加 sandbox：PWA 完整模式靠 Service Worker 取界面文件，没有 `allow-same-origin` 的沙箱 iframe 不会走 Service Worker，壳页面会是空的。页面里用相对路径引用的插件内文件——`<script src>`、`<link rel="stylesheet" href>`、`<img src>`——会在打开时内联进页面（脚本和样式转成内联，图片转成 `data:`），路径相对页面所在目录；绝对路径、带协议的 URL 和超出插件目录的引用保持原样，不会加载。脚本里的 `import` 不会被解析，需要先打包成单文件。
+`views` 里声明的 HTML 跑在 `sandbox="allow-scripts"` 的 iframe 里，和主界面不同源，拿不到主界面的任何接口，也不能加载外部资源或再嵌入任何 frame——页面自己的 CSP 是 `default-src 'none'` 且没有 `frame-src`，回落到全禁（壳页面另有一条只许 `about:` 的 `frame-src` 兜底）；要显示外部页面用 `embed`，见下文「外部页面」。承载它的外层框架不能再加 sandbox：PWA 完整模式靠 Service Worker 取界面文件，没有 `allow-same-origin` 的沙箱 iframe 不会走 Service Worker，壳页面会是空的。页面里用相对路径引用的插件内文件——`<script src>`、`<link rel="stylesheet" href>`、`<img src>`——会在打开时内联进页面（脚本和样式转成内联，图片转成 `data:`），路径相对页面所在目录；绝对路径、带协议的 URL 和超出插件目录的引用保持原样，不会加载。脚本里的 `import` 不会被解析，需要先打包成单文件。
 
 页面里用 `window.enso`：
 
@@ -648,6 +649,28 @@ const { status } = await enso.ui.notify('构建完成', 'main 分支 #128 通过
 - 没开关过侧栏的会话有全局标签时会自动显示侧栏；用户主动收起过侧栏的会话不会被强制打开。手机布局下不自动打开。
 - 页面里的 `enso.call` 和 `renderer.handle` 的 `ctx.sessionId` 跟着当前会话走；用 `enso.session` / `enso.onSession` 跟踪当前会话。
 - 用户可以在标签右键菜单里用「在所有会话中显示」改作用域，用户的选择优先于清单。
+
+### 外部页面
+
+`embed` 页面不写 HTML，由宿主把声明的地址直接放进侧栏，适合本机远程桌面（noVNC、WebRTC）或本地服务自带的网页界面：
+
+```json
+{
+  "permissions": ["ui.view", "ui.embed"],
+  "contributes": {
+    "views": [
+      { "id": "desktop", "title": "远程桌面", "embed": "http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale" }
+    ]
+  }
+}
+```
+
+- 授权按 origin（`scheme://host[:port]`）：安装和更新对话框列出要嵌入的 origin，新增 origin 要重新确认；同一 origin 换路径或参数不用。
+- 页面跑在 `sandbox="allow-scripts allow-same-origin allow-forms"` 的 iframe 里，保留它自己的 origin（登录状态、WebSocket 照常），整块面板只放这一个 iframe，不加载插件的任何文件。
+- 外部页面里没有 `window.enso`，宿主不和它通信，`enso.ui.view.emit` 也不会送到它那里。
+- 桌面端由主进程把关：子 frame 只能导航到已启用插件已同意的 origin，跳去别的 origin（链接、`location` 赋值、服务端重定向、页面里再嵌的 frame）会被拦下；插件停用后这些 origin 不再放行。
+- 和界面同源的地址不会嵌入（开发环境的 dev server、手机 PWA 的中继地址），否则 `allow-same-origin` 会让外部页面摸到主界面。
+- `scope`、`enso.ui.view.open` / `close` 与普通侧栏页面一样。手机 PWA 里打开时，`127.0.0.1` 指的是手机自己，不是桌面那台机器。
 
 ## 文件查看器
 
@@ -710,6 +733,7 @@ const { status } = await enso.ui.notify('构建完成', 'main 分支 #128 通过
 | 工具进度 | 每 200ms 一次，单条 16K 字符 |
 | 产出文件 | 单个 50MB，每插件 200 个 |
 | 侧栏页面状态 | 每插件 1MB |
+| 外部页面地址 | http(s) 绝对地址，最长 2048 字符，不带账号密码 |
 | 会话徽标 | 每插件 3 个槽位、500 个会话；一次 50 条；文字 16 字符，提示 120 字符 |
 | 会话元数据 | 每会话 8KB，每插件 1MB |
 | 会话拦截 | 每插件 5 秒，合计 25 秒；`before_compact` 10 秒；子代理与 coworker 只拦 `tool_call`，每插件 2 秒、合计 5 秒（单独计时），其余事件只通知、不等待 |

@@ -5,6 +5,8 @@ import { inlinePluginViewHtml } from './inlineAssets';
 import {
   createViewBridge,
   decodeUtf8Base64,
+  type PluginViewSource,
+  pluginViewSource,
   shouldDeliverViewEvent,
   usePluginViews,
   viewEventPush,
@@ -26,6 +28,7 @@ function documentTheme(): 'light' | 'dark' {
  * 不经过 Service Worker，PWA 完整模式会向中继要壳页面并得到空文档。
  * 壳页面内部再用 sandbox="allow-scripts" 的 srcdoc iframe 跑插件页面（不同源、无 preload），
  * 页面只能经 MessagePort 调本插件的 renderer.call。
+ * embed 页面不跑插件页面：壳页面直接嵌入声明的外部地址，子 frame 导航由 Main 按已同意的 origin 放行。
  */
 export function PluginView({
   pluginId,
@@ -45,7 +48,12 @@ export function PluginView({
       </div>
     );
   return (
-    <PluginFrame pluginId={pluginId} entry={view.entry} title={view.title} sessionId={sessionId} />
+    <PluginFrame
+      pluginId={pluginId}
+      {...pluginViewSource(view)}
+      title={view.title}
+      sessionId={sessionId}
+    />
   );
 }
 
@@ -59,16 +67,16 @@ export interface PluginFrameFile {
 export function PluginFrame({
   pluginId,
   entry,
+  embed,
   title,
   sessionId,
   file,
 }: {
   pluginId: string;
-  entry: string;
   title: string;
   sessionId: string | null;
   file?: PluginFrameFile;
-}) {
+} & PluginViewSource) {
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [error, setError] = useState<string | null>(null);
   const sessionRef = useRef(sessionId);
@@ -88,6 +96,20 @@ export function PluginFrame({
     const frame = frameRef.current;
     if (!frame) return;
     setError(null);
+    if (embed !== undefined) {
+      // 外部页面：不取插件文件、不接桥，壳页面收到地址后自己嵌入
+      const onEmbedReady = (event: MessageEvent) => {
+        if (event.source !== frame.contentWindow || event.data?.type !== 'enso-view-ready') return;
+        frame.contentWindow?.postMessage({ type: 'enso-view-init', embed }, '*');
+      };
+      window.addEventListener('message', onEmbedReady);
+      frame.src = new URL(SHELL, document.baseURI).href;
+      return () => {
+        window.removeEventListener('message', onEmbedReady);
+        frame.removeAttribute('src');
+      };
+    }
+    if (entry === undefined) return;
     let disposed = false;
     let channel: MessageChannel | null = null;
     const pushTheme = () => {
@@ -183,7 +205,7 @@ export function PluginFrame({
       channelRef.current = null;
       frame.removeAttribute('src');
     };
-  }, [pluginId, entry]);
+  }, [pluginId, entry, embed]);
 
   // 全局页面跨会话常驻：当前会话变了告诉页面，不重载
   useEffect(() => {

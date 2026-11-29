@@ -41,6 +41,7 @@ import {
   type PluginPresetContrib,
   parseExtensionPluginManifest,
   parsePluginModelChoice,
+  viewEmbedOrigin,
 } from '@shared/extensionPlugins/manifest';
 import { parsePluginPresetId, pluginPresetId } from '@shared/extensionPlugins/preset';
 import {
@@ -494,11 +495,11 @@ export class ExtensionPluginService {
             description,
           })),
           commands: manifest.contributes.commands,
-          views: manifest.contributes.views.map(({ id, title, entry, scope }) => ({
-            id,
-            title,
-            entry,
-            scope: scope ?? 'session',
+          views: manifest.contributes.views.map((view) => ({
+            id: view.id,
+            title: view.title,
+            ...(view.embed !== undefined ? { embed: view.embed } : { entry: view.entry }),
+            scope: view.scope ?? 'session',
           })),
           fileViewers: manifest.contributes.fileViewers,
           statusItems: mergeStatusItems(
@@ -576,6 +577,15 @@ export class ExtensionPluginService {
     return record?.state === 'enabled' ? this.load(record.id, record.dir) : null;
   }
 
+  /** 子 frame 导航放行：地址的 origin 在某个已启用插件已同意的 viewEmbeds 里 */
+  embedAllowed(url: string): boolean {
+    const origin = viewEmbedOrigin(url);
+    if (!origin) return false;
+    return this.records.some(
+      (record) => record.state === 'enabled' && record.grant.viewEmbeds.includes(origin)
+    );
+  }
+
   async stage(source: PluginInstallSource, version?: string) {
     this.sweepStaged();
     const result =
@@ -598,6 +608,7 @@ export class ExtensionPluginService {
       fsRead: m.fs.read,
       fsWrite: m.fs.write,
       netDomains: m.net.domains,
+      viewEmbeds: grant.viewEmbeds,
       mcpServers: grant.mcp,
       mcpTools: m.mcp.tools,
       env: m.env,
