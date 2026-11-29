@@ -817,6 +817,9 @@ export const IPC_CHANNELS = {
   EXTENSION_PLUGINS_VIEW_STATE_SET: 'extension-plugins:view-state-set',
   /** 桌面专用：配置项选择文件或目录，只把路径字符串交回界面 */
   EXTENSION_PLUGINS_PICK_PATH: 'extension-plugins:pick-path',
+  /** 侧栏会话徽标快照：invoke 取全量，changed 推全量 */
+  EXTENSION_PLUGINS_SESSION_BADGES: 'extension-plugins:session-badges',
+  EXTENSION_PLUGINS_SESSION_BADGES_CHANGED: 'extension-plugins:session-badges-changed',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];

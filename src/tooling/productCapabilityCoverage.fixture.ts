@@ -1294,6 +1294,10 @@ export const IPC_PRODUCT_COVERAGE = {
   EXTENSION_PLUGINS_VIEW_STATE_GET: excluded('Enso 插件侧栏页面状态读取，替代 localStorage。'),
   EXTENSION_PLUGINS_VIEW_STATE_SET: excluded('Enso 插件侧栏页面状态写入，按插件 id 存在 Main。'),
   EXTENSION_PLUGINS_PICK_PATH: excluded('桌面专用：插件配置项选择文件或目录。'),
+  EXTENSION_PLUGINS_SESSION_BADGES: excluded('Enso 插件侧栏会话徽标快照读取，不收参数。'),
+  EXTENSION_PLUGINS_SESSION_BADGES_CHANGED: excluded(
+    'Enso 插件侧栏会话徽标变化的跨窗口推送，带全量快照。'
+  ),
   AGY_AUTH_STATUS: excluded('本机 agy 登录探测，只在设置页打开或重新检测时调用。'),
   AGY_CACHED_MODELS: excluded('本机 agy 模型清单的只读缓存，启动时填 picker，不探测。'),
 } satisfies Record<keyof typeof IPC_CHANNELS, CoverageDisposition>;

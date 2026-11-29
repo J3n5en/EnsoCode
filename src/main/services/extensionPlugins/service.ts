@@ -57,6 +57,10 @@ import {
   pluginFailureLogLevel,
 } from '@shared/extensionPlugins/protocol';
 import {
+  projectSessionBadges,
+  type SessionBadgeSnapshot,
+} from '@shared/extensionPlugins/sessionBadges';
+import {
   type PluginSessionInjection,
   parseSessionOpenResult,
   SESSION_ENV_MAX,
@@ -117,6 +121,8 @@ import {
   readRegistry,
   writeRegistry,
 } from './registry';
+import { SessionBadgeBoard } from './sessionBadges';
+import { SessionMetadataStore } from './sessionMetadata';
 import { ViewStateStore } from './viewState';
 
 // biome-ignore lint/suspicious/noTemplateCurlyInString: 清单里的占位符字面量
@@ -130,6 +136,8 @@ const COMMAND_TIMEOUT_MS = 60_000;
 const SCHEDULE_TIMEOUT_MS = 60_000;
 const PREPARE_TIMEOUT_MS = 5_000;
 const CHANGE_DEBOUNCE_MS = 150;
+/** 徽标合批推送；侧栏只重画内容变了的行 */
+const BADGE_DEBOUNCE_MS = 50;
 const DEV_RELOAD_DELAY_MS = 400;
 /** 隐藏文件、依赖目录和打包产物的改动不触发重装 */
 const DEV_IGNORED = /(^|[\\/])(\.[^\\/]*|node_modules)([\\/]|$)|\.zip$/;
@@ -340,6 +348,11 @@ export class ExtensionPluginService {
   >();
   /** 运行期状态项补丁，重启应用后回到清单值 */
   private readonly statusState = new Map<string, Record<string, StatusPatch>>();
+  /** 侧栏会话徽标，只在内存 */
+  private readonly badgeBoard = new SessionBadgeBoard();
+  private readonly badgeListeners = new Set<() => void>();
+  private badgeTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly sessionMetadata: SessionMetadataStore;
   private readonly progressTaps = new Map<string, (text: string) => void>();
   private readonly gateManifests = new Map<string, ExtensionPluginManifest>();
   private readonly trialing = new Set<string>();
@@ -368,6 +381,7 @@ export class ExtensionPluginService {
     this.artifacts = new ArtifactStore(options.root);
     this.logger = new PluginLogger(options.root);
     this.viewState = new ViewStateStore(options.root);
+    this.sessionMetadata = new SessionMetadataStore(options.root);
     const registry = readRegistry(options.root);
     this.records = registry.plugins;
     this.gate = new PluginHostGate({
@@ -431,6 +445,13 @@ export class ExtensionPluginService {
           openExternal: false,
           composer: true,
         },
+      sessionBadges: (pluginId, updates) => {
+        const result = this.badgeBoard.apply(pluginId, updates);
+        if (!result.ok) return result;
+        if (result.changed) this.badgesChanged();
+        return { ok: true };
+      },
+      sessionMetadata: this.sessionMetadata,
     });
     this.settleRegistry(registry.discarded, registry.unreadable);
   }
@@ -781,6 +802,7 @@ export class ExtensionPluginService {
       if (!enabled) {
         this.stopProcess(id);
         this.gate.forgetPlugin(id);
+        if (this.badgeBoard.clearPlugin(id)) this.badgesChanged();
       } else {
         this.recentErrors.delete(id);
         this.prepareFailed.delete(id);
@@ -936,6 +958,7 @@ export class ExtensionPluginService {
       this.persist();
       this.stopProcess(id);
       this.gate.forgetPlugin(id);
+      if (this.badgeBoard.clearPlugin(id)) this.badgesChanged();
       this.removeLocalFiles(id);
       await this.logger.discard(id);
       rmSync(this.logPath(id), { force: true });
@@ -970,6 +993,7 @@ export class ExtensionPluginService {
     rmSync(this.configPath(id), { force: true });
     this.artifacts.removePlugin(id);
     this.viewState.remove(id);
+    this.sessionMetadata.remove(id);
   }
 
   /**
@@ -1695,6 +1719,8 @@ export class ExtensionPluginService {
     this.gate.forgetSession(sessionId);
     this.sessionOpens.delete(sessionId);
     peekEventClaimStore()?.releaseSession(sessionId);
+    if (this.badgeBoard.forgetSession(sessionId)) this.badgesChanged();
+    this.sessionMetadata.forgetSession(sessionId);
   }
 
   async intercept<E extends PluginInterceptEvent>(input: {
@@ -1857,6 +1883,27 @@ export class ExtensionPluginService {
     return this.viewState.set(pluginId, patch);
   }
 
+  /** 侧栏徽标快照：只含已启用、仍有 session.badge 且槽位仍在清单里的 */
+  sessionBadgeSnapshot(): SessionBadgeSnapshot {
+    return projectSessionBadges(this.badgeBoard.view, (id) => this.enabledManifest(id));
+  }
+
+  /** 徽标内容变化（合批后）；启用状态与清单变化走 onChange，订阅方两者都要听 */
+  onSessionBadgesChange(listener: () => void): () => void {
+    this.badgeListeners.add(listener);
+    return () => this.badgeListeners.delete(listener);
+  }
+
+  private badgesChanged(): void {
+    if (this.isDisposed || this.badgeTimer) return;
+    this.badgeTimer = setTimeout(() => {
+      this.badgeTimer = null;
+      if (this.isDisposed) return;
+      for (const listener of this.badgeListeners) listener();
+    }, BADGE_DEBOUNCE_MS);
+    this.badgeTimer.unref?.();
+  }
+
   /** 启动后拉起常驻插件并挂上定时任务；重复调用只同步一次 */
   startBackground(): void {
     this.background = true;
@@ -1957,6 +2004,7 @@ export class ExtensionPluginService {
     if (recent.length < CRASH_LIMIT) return;
     this.crashes.delete(id);
     this.stopProcess(id);
+    if (this.badgeBoard.clearPlugin(id)) this.badgesChanged();
     const result = this.apply(id, { type: 'crash' });
     if (!result.ok) return;
     const index = this.records.findIndex((r) => r.id === id);

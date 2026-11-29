@@ -11,6 +11,11 @@ import {
   type PluginEventSubscription,
 } from './events';
 import {
+  MAX_SESSION_BADGE_SLOTS,
+  MAX_SESSION_BADGE_TITLE,
+  type PluginSessionBadgeContrib,
+} from './sessionBadges';
+import {
   isSessionEnvNameAllowed,
   type PluginSessionOpenContrib,
   SESSION_ENV_MAX,
@@ -49,6 +54,8 @@ export const EXTENSION_PLUGIN_PERMISSIONS = [
   'agent.run',
   'secretary.contact',
   'session.open',
+  'session.badge',
+  'session.metadata',
 ] as const;
 export type ExtensionPluginPermission = (typeof EXTENSION_PLUGIN_PERMISSIONS)[number];
 
@@ -264,6 +271,8 @@ export interface ExtensionPluginManifest {
     contactChannels?: PluginContactChannelContrib[];
     /** 会话打开时按会话追加的工具、MCP 服务与环境变量名；没声明时缺省 */
     sessionOpen?: PluginSessionOpenContrib;
+    /** 侧栏会话行徽标槽位；没声明时缺省 */
+    sessionBadges?: PluginSessionBadgeContrib[];
     /** 运行期可额外注册的工具 / 命令上限 */
     dynamic: { tools: number; commands: number };
   };
@@ -670,6 +679,28 @@ export function parseExtensionPluginManifest(
   }
   uniqueIds(statusItems, '状态项');
 
+  const sessionBadges: PluginSessionBadgeContrib[] = [];
+  const badgeRaw = list('sessionBadges');
+  if (badgeRaw.length > MAX_SESSION_BADGE_SLOTS)
+    errors.push(`sessionBadges 最多 ${MAX_SESSION_BADGE_SLOTS} 个`);
+  for (const b of badgeRaw.slice(0, MAX_SESSION_BADGE_SLOTS)) {
+    if (
+      !isRecord(b) ||
+      typeof b.id !== 'string' ||
+      !LOCAL_ID.test(b.id) ||
+      !isNonEmptyString(b.title, MAX_SESSION_BADGE_TITLE) ||
+      (b.view !== undefined && (typeof b.view !== 'string' || !views.some((v) => v.id === b.view)))
+    )
+      errors.push('会话徽标不合法');
+    else
+      sessionBadges.push({
+        id: b.id,
+        title: (b.title as string).trim(),
+        ...(b.view !== undefined ? { view: b.view as string } : {}),
+      });
+  }
+  uniqueIds(sessionBadges, '会话徽标');
+
   const themes: PluginThemeContrib[] = [];
   for (const theme of list('themes')) {
     if (
@@ -1072,6 +1103,8 @@ export function parseExtensionPluginManifest(
   );
   if (permissions.includes('secretary.contact') && !main)
     errors.push('secretary.contact 需要 main 来收发消息');
+  need(sessionBadges.length > 0, 'session.badge', 'sessionBadges');
+  if (sessionBadges.length > 0 && !main) errors.push('sessionBadges 需要 main 来更新徽标');
   need(mcpServers.length > 0, 'mcp.server', 'mcpServers');
   need(fs.read.length > 0, 'fs.read', 'fs.read');
   need(fs.write.length > 0, 'fs.write', 'fs.write');
@@ -1141,6 +1174,7 @@ export function parseExtensionPluginManifest(
         themes,
         ...(contactChannels.length > 0 ? { contactChannels } : {}),
         ...(sessionOpen ? { sessionOpen } : {}),
+        ...(sessionBadges.length > 0 ? { sessionBadges } : {}),
         dynamic,
       },
     },

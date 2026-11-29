@@ -195,6 +195,7 @@ import { openSecretarySettings } from '@/lib/secretarySettingsLink';
 import { formatRelativeTime } from '@/lib/time';
 import { cn } from '@/lib/utils';
 import { Z_INDEX } from '@/lib/z-index';
+import { PluginSessionBadges } from '@/plugins/sessionBadges';
 import { openSettings } from '@/stores/appView';
 import { closeBackgroundTasks } from '@/stores/backgroundTasksView';
 import { useSecretaryStore } from '@/stores/secretary';
@@ -3138,6 +3139,7 @@ function ConversationRow({
         <SessionTabCounts conversationId={id} />
         <SubagentMarker conversationId={id} />
         <BackgroundTaskMarker conversationId={id} />
+        <PluginSessionBadges conversationId={id} />
         <SecretaryDispatchBadge count={dispatchRunning} />
         {!renaming && goalMismatch && (
           <span
