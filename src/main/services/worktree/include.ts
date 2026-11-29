@@ -87,10 +87,12 @@ export async function copyWorktreeIncludes(
   if (!manifest?.isFile()) return { kind: 'none' };
 
   const listed = await findIncludedFiles(source, includeFile);
-  const ignored = (await checkIgnore(source, [], listed)).sort();
-  if (ignored.length > limits.maxFiles) {
-    return { kind: 'over-limit', files: ignored.length, bytes: null, limits };
+  // 候选都来自 ls-files --ignored 或整体被忽略的目录，下面的 check-ignore 只是复核；
+  // 先按候选数判超限，误写 node_modules/ 时不必把几万条路径再喂给 check-ignore
+  if (listed.length > limits.maxFiles) {
+    return { kind: 'over-limit', files: listed.length, bytes: null, limits };
   }
+  const ignored = (await checkIgnore(source, [], listed)).sort();
 
   const sourceRoot = await realpath(source);
   const worktreeRoot = await realpath(worktree);
@@ -138,8 +140,8 @@ async function planSkip(
     // 坏链接或复制前被删
     return 'not-file';
   }
-  // .git 里有远端凭据等仓库内部数据，经符号链接也不复制
-  if (!isInside(sourceRoot, from) || relative(sourceRoot, from).split(sep)[0] === '.git') {
+  // .git 里有远端凭据等仓库内部数据，经符号链接也不复制；嵌套仓库的 .git 同样算
+  if (!isInside(sourceRoot, from) || relative(sourceRoot, from).split(sep).includes('.git')) {
     return 'outside-repo';
   }
   if (!info.isFile()) return 'not-file';

@@ -266,10 +266,15 @@ describe('copyWorktreeIncludes 安全边界', () => {
   posixOnly('经符号链接指向 .git 内部的文件不复制', async () => {
     await writeSource({ '.gitignore': '*.env\n', '.worktreeinclude': '*.env\n' });
     await symlink('.git/config', join(source, 'config.env'));
+    await writeSource({ 'vendor/lib/.git/config': '[remote]' });
+    await symlink('vendor/lib/.git/config', join(source, 'nested.env'));
     expect(await run()).toEqual({
       kind: 'copied',
       copied: [],
-      skipped: [{ path: 'config.env', reason: 'outside-repo' }],
+      skipped: [
+        { path: 'config.env', reason: 'outside-repo' },
+        { path: 'nested.env', reason: 'outside-repo' },
+      ],
     });
   });
 
