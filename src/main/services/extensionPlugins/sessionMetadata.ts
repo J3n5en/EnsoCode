@@ -51,13 +51,14 @@ export class SessionMetadataStore {
       if (!next.delete(sessionId)) return { ok: true };
     } else next.set(sessionId, encoded);
     const text = serialize(next);
-    if (Buffer.byteLength(text) > MAX_SESSION_METADATA_FILE_BYTES)
+    // 删除只会变小，不拦；否则文件一旦超限（如手改过）连删都删不掉
+    if (encoded !== undefined && Buffer.byteLength(text) > MAX_SESSION_METADATA_FILE_BYTES)
       return { ok: false, code: 'TOO_LARGE', error: '本插件的会话元数据合计超过 1MB' };
     this.write(pluginId, next, text);
     return { ok: true };
   }
 
-  /** 会话删除：所有插件里删掉这个会话的键 */
+  /** 会话删除：所有插件里删掉这个会话的键；单个插件写盘失败跳过，不阻断删会话 */
   forgetSession(sessionId: string): void {
     let names: string[];
     try {
@@ -72,7 +73,11 @@ export class SessionMetadataStore {
       if (!current.has(sessionId)) continue;
       const next = new Map(current);
       next.delete(sessionId);
-      this.write(pluginId, next, serialize(next));
+      try {
+        this.write(pluginId, next, serialize(next));
+      } catch {
+        // 磁盘错误时保留这个插件的旧值，下次删同一会话或插件写入时再收敛
+      }
     }
   }
 

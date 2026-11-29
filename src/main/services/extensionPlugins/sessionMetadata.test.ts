@@ -83,6 +83,30 @@ describe('SessionMetadataStore', () => {
     expect(existsSync(file('c.d'))).toBe(false);
   });
 
+  it('删会话时某个插件写盘失败不抛，其余插件照删', () => {
+    const store = new SessionMetadataStore(root);
+    store.set('a.b', 'gone', 1);
+    store.set('a.b', 'kept', 1);
+    store.set('c.d', 'gone', 2);
+    // 临时文件位置被目录占住，a.b 的写入必然失败
+    mkdirSync(`${file('a.b')}.${process.pid}.tmp`);
+    expect(() => store.forgetSession('gone')).not.toThrow();
+    expect(store.list('a.b')).toEqual({ gone: 1, kept: 1 });
+    expect(store.list('c.d')).toEqual({});
+    expect(existsSync(file('c.d'))).toBe(false);
+  });
+
+  it('文件超过 1MB 时仍能删除', () => {
+    mkdirSync(join(root, 'session-metadata'), { recursive: true });
+    const big = 'x'.repeat(1024 * 1024 + 10);
+    writeFileSync(file('a.b'), JSON.stringify({ version: 1, sessions: { s1: big, s2: 1 } }));
+    const store = new SessionMetadataStore(root);
+    expect(store.set('a.b', 's2', 2)).toMatchObject({ ok: false, code: 'TOO_LARGE' });
+    expect(store.set('a.b', 's2', null)).toEqual({ ok: true });
+    expect(store.set('a.b', 's1', null)).toEqual({ ok: true });
+    expect(existsSync(file('a.b'))).toBe(false);
+  });
+
   it('remove 删掉插件文件；坏文件按空处理', () => {
     const store = new SessionMetadataStore(root);
     store.set('a.b', 's1', 1);
