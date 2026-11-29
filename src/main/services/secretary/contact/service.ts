@@ -176,6 +176,8 @@ export interface ContactCardRef {
   title?: string;
   /** 卡片属于哪个秘书会话：深链与「在应用里打开」都回到这里 */
   conversationId?: string;
+  /** 高风险提案（如自造代码工具、修改接管范围/可见项目等）：必须在电脑应用内确认 */
+  desktopOnly?: boolean;
 }
 
 /** 手机关注里的定时到点了：推一次就结束关注 */
@@ -1687,7 +1689,8 @@ export class ContactService implements SecretaryContactPort, RemoteApprovalSink 
       return entry;
     });
     for (const peer of targets) {
-      const confirmable = this.prefsOf(peer.channelId).cardConfirm;
+      const hasConfirmable = shown.some((card) => !card.desktopOnly);
+      const confirmable = this.prefsOf(peer.channelId).cardConfirm && hasConfirmable;
       const buttons = this.hasButtons(peer);
       const asButton = this.urlButtonFor(peer, link);
       let message: ChannelMessage;
@@ -1698,16 +1701,18 @@ export class ContactService implements SecretaryContactPort, RemoteApprovalSink 
           ...(confirmable ? { confirmable: true } : {}),
           ...(link && !asButton ? { link } : {}),
         });
-        const rows: ChannelButton[][] = shown.map((card) => [
-          {
-            text: cardConfirmButtonText(lang, card.kind, card.title),
-            data: cardCallbackData(card.id, 'confirm'),
-          },
-        ]);
-        // 确认前想先看全文：一张卡时并排，多张卡时单独一行
+        const rows: ChannelButton[][] = shown
+          .filter((card) => !card.desktopOnly)
+          .map((card) => [
+            {
+              text: cardConfirmButtonText(lang, card.kind, card.title),
+              data: cardCallbackData(card.id, 'confirm'),
+            },
+          ]);
+        // 确认前想先看全文：一张卡时并排，多张卡时单独一行；全是 desktopOnly 时只留「在应用里打开」
         if (first) {
           const open = this.openButton(peer, lang, first.id, link);
-          if (shown.length === 1) rows[0]?.push(open);
+          if (rows.length === 1 && shown.length === 1) rows[0]?.push(open);
           else rows.push([open]);
         }
         message = { text, buttons: rows };
@@ -2062,6 +2067,16 @@ export class ContactService implements SecretaryContactPort, RemoteApprovalSink 
       }
       return;
     }
+    if (action === 'confirm' && card?.desktopOnly) {
+      this.audit('contact_card_confirm', false, 'desktop-only');
+      await ack(
+        lang === 'zh'
+          ? '该提案涉及代码或权限变更，必须在电脑应用内确认'
+          : 'This high-risk proposal must be confirmed in the desktop app'
+      );
+      await this.replyDesktopOnly(peer, lang, id, card);
+      return;
+    }
     if (!this.prefsOf(peer.channelId).cardConfirm) {
       // 开关关着：只提醒回应用处理，绝不执行
       const op = action === 'confirm' ? 'contact_card_confirm' : 'contact_card_reject';
@@ -2106,6 +2121,14 @@ export class ContactService implements SecretaryContactPort, RemoteApprovalSink 
         text: cardSettledText(lang, action, card?.label ?? this.fallbackLabel(lang)),
       });
       this.audit('contact_card_result', sent.ok, sent.ok ? action : sent.error);
+    } else if (result.error === 'desktop-only') {
+      await ack(
+        lang === 'zh'
+          ? '该提案涉及代码或权限变更，必须在电脑应用内确认'
+          : 'This high-risk proposal must be confirmed in the desktop app'
+      );
+      await this.replyDesktopOnly(peer, lang, id, card);
+      return;
     } else {
       await ack(lang === 'zh' ? '这张卡已经处理过了' : 'That card is gone');
       if (!this.hasButtons(peer)) {
@@ -2115,6 +2138,25 @@ export class ContactService implements SecretaryContactPort, RemoteApprovalSink 
       }
     }
     if (card) await this.settleCard(card, action);
+  }
+
+  /** 高风险提案点「确认」时：说明原因并给「在应用里打开」入口，绝不在手机执行 */
+  private async replyDesktopOnly(
+    peer: Peer,
+    lang: ContactLang,
+    id: string,
+    card: TrackedCard | undefined
+  ): Promise<void> {
+    const link = card?.conversationId ? proposalDeepLink(card.conversationId, id) : undefined;
+    const text =
+      lang === 'zh'
+        ? '该提案涉及可执行代码或权限范围变更，需回电脑应用审阅确认。'
+        : 'This proposal involves executable code or permission changes and must be confirmed in the desktop app.';
+    const message: ChannelMessage = this.hasButtons(peer)
+      ? { text, buttons: [[this.openButton(peer, lang, id, link)]] }
+      : { text: link ? `${text}\n${deepLinkLine(lang, link)}` : text };
+    const sent = await this.post(peer, 'sendText', message);
+    this.audit('contact_card_readonly', sent.ok, sent.ok ? 'desktop-only' : sent.error);
   }
 
   /** 重启后内存里没有卡片记录：收尾文案只能给一句泛的 */

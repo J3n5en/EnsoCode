@@ -42,11 +42,18 @@ import type { SecretaryOpHandler, SecretaryOpResult } from './tools';
 
 type MaybePromise<T> = T | Promise<T>;
 
-/** 只有这些前缀的分支算秘书派发留下的 */
-export const CLEANUP_BRANCH_PREFIXES = ['feat/', 'fix/', 'chore/'] as const;
+/** 这些前缀的本地分支视作任务/派发分支（基线分支永不进清单） */
+export const CLEANUP_BRANCH_PREFIXES = [
+  'feat/',
+  'fix/',
+  'chore/',
+  'refactor/',
+  'docs/',
+  'enso/',
+] as const;
 
-/** 合进这两个基线之一才算做完 */
-export const CLEANUP_BASE_BRANCHES = ['feat/secretary-agent', 'main'] as const;
+/** 兜底基线分支；每个仓库还会通过 origin/HEAD 自动探测自己的默认分支 */
+export const CLEANUP_BASE_BRANCHES = ['main', 'master'] as const;
 
 /** 会话要空闲超过一天才进清单 */
 export const CLEANUP_IDLE_MS = 24 * 60 * 60 * 1000;
@@ -125,6 +132,8 @@ export interface CleanupPorts {
 export interface CleanupRepo {
   root: string;
   currentBranch: string | null;
+  /** 该仓库实际识别到的基线分支（origin/HEAD 默认分支 + main/master） */
+  baseBranches: string[];
   /** 本地分支里符合前缀的 */
   branches: Array<{ name: string; mergedInto: string[]; lastActivityAt?: number }>;
   /** 该仓库的 worktree（不含检出目录本身） */
@@ -159,7 +168,7 @@ export async function readCleanupRepo(
 ): Promise<CleanupRepo | null> {
   const top = await gitOut(ports, root, ['rev-parse', '--show-toplevel']);
   if (!top) return null;
-  const [currentRaw, refsRaw, worktreeRaw, pulls, ...mergedRaw] = await Promise.all([
+  const [currentRaw, refsRaw, worktreeRaw, pulls, originHeadRaw] = await Promise.all([
     gitOut(ports, top, ['rev-parse', '--abbrev-ref', 'HEAD']),
     gitOut(ports, top, [
       'for-each-ref',
@@ -168,11 +177,18 @@ export async function readCleanupRepo(
     ]),
     gitOut(ports, top, ['worktree', 'list', '--porcelain']),
     ports.mergedPulls(top).catch(() => null),
-    // 基线不存在时 git 报错，gitOut 给 null，等于没有这个基线
-    ...CLEANUP_BASE_BRANCHES.map((base) =>
-      gitOut(ports, top, ['for-each-ref', '--format=%(refname)', `--merged=${HEADS}${base}`, HEADS])
-    ),
+    gitOut(ports, top, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']),
   ]);
+  const detectedDefault = originHeadRaw?.trim().replace(/^origin\//u, '') || null;
+  const baseBranches = [
+    ...new Set<string>([...(detectedDefault ? [detectedDefault] : []), ...CLEANUP_BASE_BRANCHES]),
+  ];
+  const mergedRaw = await Promise.all(
+    // 基线不存在时 git 报错，gitOut 给 null，等于没有这个基线
+    baseBranches.map((base) =>
+      gitOut(ports, top, ['for-each-ref', '--format=%(refname)', `--merged=${HEADS}${base}`, HEADS])
+    )
+  );
   const currentBranch = currentRaw && currentRaw !== 'HEAD' ? currentRaw : null;
   const tips = new Map<string, string>();
   const lastActivity = new Map<string, number>();
@@ -186,7 +202,7 @@ export async function readCleanupRepo(
     if (Number.isFinite(seconds) && seconds > 0) lastActivity.set(name, seconds * 1000);
   }
   const ancestry = new Map<string, Set<string>>();
-  CLEANUP_BASE_BRANCHES.forEach((base, index) => {
+  baseBranches.forEach((base, index) => {
     const raw = mergedRaw[index];
     if (!tips.has(base) || raw === null || raw === undefined) return;
     ancestry.set(base, new Set(raw.split('\n').map((line) => headName(line.trim()) ?? '')));
@@ -211,8 +227,8 @@ export async function readCleanupRepo(
   const branches: CleanupRepo['branches'] = [];
   for (const name of tips.keys()) {
     if (!CLEANUP_BRANCH_PREFIXES.some((prefix) => name.startsWith(prefix))) continue;
-    // 基线自己带 feat/ 前缀，永远不进清单
-    if ((CLEANUP_BASE_BRANCHES as readonly string[]).includes(name)) continue;
+    // 基线分支永远不进清单
+    if (baseBranches.includes(name)) continue;
     const lastActivityAt = lastActivity.get(name);
     branches.push({
       name,
@@ -226,6 +242,7 @@ export async function readCleanupRepo(
   return {
     root: top,
     currentBranch,
+    baseBranches,
     branches,
     worktrees,
     merged,
@@ -635,7 +652,7 @@ export async function selectCleanupItems(
   if (refused.length > 0)
     return {
       ok: false,
-      error: `refused, nothing was deleted: ${refused.join('; ')}. A branch is only deleted when it is merged into ${CLEANUP_BASE_BRANCHES.join(' or ')}, is not the current branch, and no worktree uses it.`,
+      error: `refused, nothing was deleted: ${refused.join('; ')}. A branch is only deleted when it is merged into a base branch (the repository default branch, ${CLEANUP_BASE_BRANCHES.join(' or ')}), is not the current branch, and no worktree uses it.`,
     };
   if (selected.length === 0) return { ok: false, error: 'nothing to clean up' };
   return { ok: true, items: selected };
@@ -850,7 +867,7 @@ async function applyCleanupItems(
         .filter((branch): branch is string => !!branch)
     );
     const merged = repo.merged.get(item.name) ?? [];
-    const reason = (CLEANUP_BASE_BRANCHES as readonly string[]).includes(item.name)
+    const reason = repo.baseBranches.includes(item.name)
       ? 'base-branch'
       : item.name === repo.currentBranch
         ? 'current-branch'

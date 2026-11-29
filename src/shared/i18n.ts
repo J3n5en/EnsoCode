@@ -4355,8 +4355,8 @@ export const zhTranslations: Record<string, string> = {
   'Patrol on': '巡检开',
   'Patrol off': '巡检关',
   'Clean up without asking': '清理不用确认',
-  "Off by default. When on, this secretary's cleanup deletes immediately, with no confirmation card: merged local branches and their worktrees. Sessions are only archived, never deleted. Unmerged branches, branches in use, feat/secretary-agent, main, the current branch and worktrees with uncommitted changes are still refused or skipped.":
-    '默认关。打开后，这个秘书的清理直接删除，不再弹确认卡：已合并的本地分支，以及对应的 worktree。会话只是归档，不会删除。没合并的分支、正在使用的分支、feat/secretary-agent、main、当前分支，以及有未提交改动的 worktree，照旧拒绝或跳过。',
+  "Off by default. When on, this secretary's cleanup deletes immediately, with no confirmation card: merged local branches and their worktrees. Sessions are only archived, never deleted. Unmerged branches, branches in use, base branches (default branch, main, master), the current branch and worktrees with uncommitted changes are still refused or skipped.":
+    '默认关。打开后，这个秘书的清理直接删除，不再弹确认卡：已合并的本地分支，以及对应的 worktree。会话只是归档，不会删除。没合并的分支、正在使用的分支、基线分支（默认分支、main、master）、当前分支，以及有未提交改动的 worktree，照旧拒绝或跳过。',
   'Cleanup without confirmation': '清理不用确认',
   'Cleanup asks first': '清理先确认',
   'One page: name, avatar, visible projects and patrol. Every field has a default.':
@@ -4383,6 +4383,7 @@ export const zhTranslations: Record<string, string> = {
   'Secretary skills': '秘书自有技能',
   'Global skills': '全局技能',
   'Own skills': '秘书专属',
+  'Built-in SOP skills': '内置 SOP',
   'Shared global skills': '全局共享',
   'Nothing here yet': '这里还没有',
   'The secretary has no skills yet. Ask it to propose one.': '还没有技能，可以让秘书提议一个。',

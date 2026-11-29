@@ -36,9 +36,13 @@ function readAvatarBytes(file: string): Uint8Array | null {
 
 /**
  * dispatch.json 动辄近 1MB，秘书每个流式事件要读好几次：按文件签名复用解析结果。
- * 写入都是原子改名（inode 必变），别处改写也能按签名认出来。
+ * outbox / inflight 独立落盘到轻量热文件 outbox.json：高频状态流转时若冷主体未变，
+ * 直接跳过重写近 1MB 的 dispatch.json，仅原子写几 KB 的热文件。
  */
-const dispatchCache = new Map<string, { sig: string; file: SecretaryDispatchFile }>();
+const dispatchCache = new Map<
+  string,
+  { sig: string; bodyJson: string; hotJson: string; file: SecretaryDispatchFile }
+>();
 
 function fileSignature(path: string): string | null {
   try {
@@ -47,6 +51,26 @@ function fileSignature(path: string): string | null {
   } catch {
     return null;
   }
+}
+
+interface OutboxHotFile {
+  version: 1;
+  outbox: SecretaryDispatchFile['outbox'];
+  inflight?: SecretaryDispatchFile['inflight'];
+}
+
+function splitDispatch(parsed: SecretaryDispatchFile): {
+  body: SecretaryDispatchFile;
+  hot: OutboxHotFile;
+} {
+  const { outbox, inflight, ...rest } = parsed;
+  const body: SecretaryDispatchFile = { ...rest, outbox: [] };
+  const hot: OutboxHotFile = {
+    version: 1,
+    outbox,
+    ...(inflight ? { inflight } : {}),
+  };
+  return { body, hot };
 }
 
 /** userData/secretary/{profile.json, persona.md, avatar.png, dispatch.json, todos.json, schedules.json} */
@@ -128,24 +152,73 @@ export class SecretaryStore {
 
   /** 只读视图，与缓存共用同一个对象：调用方不得修改，要改用 dispatch() */
   dispatchView(): Readonly<SecretaryDispatchFile> {
-    const path = this.file('dispatch.json');
-    const sig = fileSignature(path);
-    const hit = dispatchCache.get(path);
+    const mainPath = this.file('dispatch.json');
+    const hotPath = this.file('outbox.json');
+    const mainSig = fileSignature(mainPath);
+    const hotSig = fileSignature(hotPath);
+    const sig = mainSig || hotSig ? `${mainSig ?? ''}|${hotSig ?? ''}` : null;
+    const hit = dispatchCache.get(mainPath);
     if (sig && hit?.sig === sig) return hit.file;
-    const file = parseDispatchFile(readJson(path));
-    if (sig) dispatchCache.set(path, { sig, file });
-    else dispatchCache.delete(path);
+
+    const rawMain = readJson(mainPath);
+    const rawHot = hotSig ? readJson(hotPath) : null;
+    const mergedRaw =
+      rawHot && typeof rawHot === 'object' && !Array.isArray(rawHot)
+        ? {
+            ...(rawMain && typeof rawMain === 'object' && !Array.isArray(rawMain) ? rawMain : {}),
+            outbox: (rawHot as Record<string, unknown>).outbox ?? [],
+            inflight: (rawHot as Record<string, unknown>).inflight,
+          }
+        : rawMain;
+    const file = parseDispatchFile(mergedRaw);
+    if (sig) {
+      const { body, hot } = splitDispatch(file);
+      dispatchCache.set(mainPath, {
+        sig,
+        bodyJson: JSON.stringify(body),
+        hotJson: JSON.stringify(hot),
+        file,
+      });
+    } else {
+      dispatchCache.delete(mainPath);
+    }
     return file;
   }
 
   saveDispatch(file: SecretaryDispatchFile): SecretaryDispatchFile {
     const parsed = parseDispatchFile(file);
-    const path = this.file('dispatch.json');
-    writeJsonAtomic(path, parsed);
-    const sig = fileSignature(path);
+    const mainPath = this.file('dispatch.json');
+    const hotPath = this.file('outbox.json');
+    const { body, hot } = splitDispatch(parsed);
+    const bodyJson = JSON.stringify(body);
+    const hotJson = JSON.stringify(hot);
+    const cached = dispatchCache.get(mainPath);
+    const currentMainSig = fileSignature(mainPath);
+    const currentHotSig = fileSignature(hotPath);
+    const currentSig =
+      currentMainSig || currentHotSig ? `${currentMainSig ?? ''}|${currentHotSig ?? ''}` : null;
+    const cacheFresh = Boolean(currentSig && cached?.sig === currentSig);
+
+    if (!cacheFresh || !currentMainSig || cached?.bodyJson !== bodyJson) {
+      writeJsonAtomic(mainPath, body);
+    }
+    if (!cacheFresh || !currentHotSig || cached?.hotJson !== hotJson) {
+      writeJsonAtomic(hotPath, hot);
+    }
+    const nextMainSig = fileSignature(mainPath);
+    const nextHotSig = fileSignature(hotPath);
+    const nextSig = nextMainSig || nextHotSig ? `${nextMainSig ?? ''}|${nextHotSig ?? ''}` : null;
     // 按 JSON 往返存：与重新读盘得到的完全一致（undefined 字段一并去掉）
-    if (sig) dispatchCache.set(path, { sig, file: JSON.parse(JSON.stringify(parsed)) });
-    else dispatchCache.delete(path);
+    if (nextSig) {
+      dispatchCache.set(mainPath, {
+        sig: nextSig,
+        bodyJson,
+        hotJson,
+        file: JSON.parse(JSON.stringify(parsed)),
+      });
+    } else {
+      dispatchCache.delete(mainPath);
+    }
     return parsed;
   }
 

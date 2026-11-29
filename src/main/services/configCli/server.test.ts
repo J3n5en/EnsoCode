@@ -337,8 +337,13 @@ describe('config CLI socket', () => {
       ok: false,
       error: 'Unknown settings field: notASetting',
     });
-    // 秘书信任插件写在秘书档案里，不是设置字段：本机进程不能经 CLI 给秘书放开确认
-    for (const key of ['trustedPluginIds', 'secretaryTrustedPluginIds']) {
+    // 秘书信任插件与信任工具写在秘书档案里，不是设置字段：本机进程不能经 CLI 给秘书放开确认
+    for (const key of [
+      'trustedPluginIds',
+      'secretaryTrustedPluginIds',
+      'trustedToolNames',
+      'secretaryTrustedToolNames',
+    ]) {
       expect(await config({ action: 'set', key, value: ['enso.telegram'] })).toMatchObject({
         ok: false,
         error: `Unknown settings field: ${key}`,

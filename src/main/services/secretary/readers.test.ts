@@ -1657,6 +1657,87 @@ describe('等子代理的可见性', () => {
 });
 
 describe('readPortsFor 逐行查询派发记录', () => {
+  it('model_list / preset_list / board_snapshot 与 session_list 过滤按口径返回', async () => {
+    const handlers = createSecretaryReadHandlers(
+      makePorts({
+        projects: () => [project()],
+        conversations: () => [conversation('s1', 'p1'), conversation('s2', 'p1')],
+        rows: () => ({
+          s1: row({ title: '修构建失败', lastActiveAt: 2000 }),
+          s2: row({ title: '优化文档', lastActiveAt: 1000 }),
+        }),
+        status: (id) =>
+          id === 's1'
+            ? { state: 'running', pendingAsks: 0, pendingApprovals: 0 }
+            : { state: 'idle', pendingAsks: 0, pendingApprovals: 0 },
+        managedSessionIds: () => new Set(['s1']),
+        models: async (ids) => ({
+          providers: [
+            { providerId: 'prov-1', providerName: 'Anthropic', models: ['claude-sonnet'] },
+          ],
+          virtualModels: [{ providerId: 'enso-virtual', modelId: 'auto', name: 'Auto' }],
+          projectDefaults: ids.map((projectId) => ({
+            projectId,
+            providerId: 'prov-1',
+            modelId: 'claude-sonnet',
+          })),
+        }),
+        presets: () => [{ id: 'code-review', name: '代码审查', isDefault: false }],
+        boardSnapshot: () => ({
+          board: {
+            needsYou: [],
+            running: [
+              {
+                kind: 'pending',
+                projectName: 'alpha',
+                pending: {
+                  id: 'pend-1',
+                  projectId: 'p1',
+                  secretaryConversationId: 'sec-1',
+                  createdAt: 100,
+                  updatedAt: 100,
+                  status: 'waiting',
+                  after: ['s1'],
+                  draft: { projectId: 'p1', prompt: '下一步发布', worktree: true },
+                },
+              },
+            ],
+            todos: [{ id: 't1', text: '跟进', createdAt: 1, updatedAt: 1, phase: 'todo' }],
+            done: [],
+          },
+        }),
+      })
+    );
+
+    const models = await run(handlers.model_list);
+    expect(models.providers).toHaveLength(1);
+    expect(models.projectDefaults).toEqual([
+      { projectId: 'p1', providerId: 'prov-1', modelId: 'claude-sonnet' },
+    ]);
+
+    const presets = await run(handlers.preset_list);
+    expect(presets.presets).toEqual([{ id: 'code-review', name: '代码审查', isDefault: false }]);
+
+    const snap = await run(handlers.board_snapshot);
+    expect(snap.pending).toEqual([expect.objectContaining({ pendingId: 'pend-1', after: ['s1'] })]);
+    expect(snap.todoCounts).toEqual({ todo: 1, active: 0, problem: 0 });
+
+    const onlyRunning = await run(handlers.session_list, { state: 'running' });
+    expect(
+      (onlyRunning.sessions as Array<{ conversationId: string }>).map((s) => s.conversationId)
+    ).toEqual(['s1']);
+
+    const onlyMine = await run(handlers.session_list, { mineOnly: true });
+    expect(
+      (onlyMine.sessions as Array<{ conversationId: string }>).map((s) => s.conversationId)
+    ).toEqual(['s1']);
+
+    const byQuery = await run(handlers.session_list, { query: '文档' });
+    expect(
+      (byQuery.sessions as Array<{ conversationId: string }>).map((s) => s.conversationId)
+    ).toEqual(['s2']);
+  });
+
   it('autoArchived / goalResult 读缓存视图，不按行深拷贝整份 dispatch.json', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'enso-readers-ports-'));
     try {

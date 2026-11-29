@@ -17,6 +17,7 @@ import {
   type SecretaryToolPorts,
   secretaryToolDescriptors,
   type ToolRunOutcome,
+  testSecretaryTool,
   writeSecretaryTool,
 } from './customTools';
 
@@ -412,6 +413,31 @@ describe('tool_run', () => {
     expect(result.ok && String((result.result as { output: string }).output)).not.toContain(
       'AKIAABCDEFGHIJKLMNOP'
     );
+  });
+
+  it('testSecretaryTool 在临时目录隔离试跑、暴露 ENSO_TOOL_DATA_DIR 并脱敏输出', async () => {
+    const tested = await testSecretaryTool(
+      {
+        name: 'echo-data-dir',
+        description: 'test tool',
+        runtime: 'node',
+        parameters: { type: 'object', properties: { msg: { type: 'string' } } },
+        readOnly: true,
+        code: `
+          import { existsSync, readFileSync } from 'node:fs';
+          const input = JSON.parse(readFileSync(0, 'utf8'));
+          const hasDir = Boolean(process.env.ENSO_TOOL_DATA_DIR && existsSync(process.env.ENSO_TOOL_DATA_DIR));
+          process.stdout.write(JSON.stringify({ msg: input.msg, hasDir, secret: 'sk-1234567890abcdef12345678' }));
+        `,
+      },
+      { msg: 'hi' }
+    );
+    expect(tested.ok).toBe(true);
+    if (tested.ok) {
+      expect(tested.output).toContain('"msg":"hi"');
+      expect(tested.output).toContain('"hasDir":true');
+      expect(tested.output).not.toContain('sk-1234567890abcdef12345678');
+    }
   });
 
   it('失败带不可信的 stderr，未知名字直接拒绝', async () => {
