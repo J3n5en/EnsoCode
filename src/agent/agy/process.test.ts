@@ -31,6 +31,14 @@ function start() {
   return { agy, proc };
 }
 
+function recordStdinEnd(agy: FakeChild, order: string[]) {
+  const end = agy.stdin.end.bind(agy.stdin);
+  vi.spyOn(agy.stdin, 'end').mockImplementation(((...args: Parameters<typeof end>) => {
+    order.push('stdin.end');
+    return end(...args);
+  }) as typeof agy.stdin.end);
+}
+
 afterEach(() => {
   if (realPlatform) Object.defineProperty(process, 'platform', realPlatform);
   spawn.mockReset();
@@ -46,14 +54,18 @@ describe('startAgyProcess', () => {
 
   it.each(['darwin', 'linux'] as const)('%s 仍 detached，停止时按进程组清理', async (platform) => {
     onPlatform(platform);
+    const order: string[] = [];
     const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+      order.push('group SIGTERM');
       throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
     });
-    const { proc } = start();
+    const { agy, proc } = start();
+    recordStdinEnd(agy, order);
     expect(spawn.mock.calls[0][2]).toMatchObject({ detached: true });
     await proc.kill();
     expect(kill).toHaveBeenCalledWith(-4242, 'SIGTERM');
     expect(spawn).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(['stdin.end', 'group SIGTERM']);
   });
 
   it('Windows 停止时用 taskkill /T 杀整棵进程树，并等 agy 真正退出', async () => {
@@ -72,6 +84,23 @@ describe('startAgyProcess', () => {
     agy.emit('exit', 1, null);
     await stopping;
     expect(stopped).toBe(true);
+  });
+
+  it('Windows 先 taskkill /T，等 agy 退出后才关 stdin，免得 agy 收 EOF 抢先退出、MCP 子进程成孤儿', async () => {
+    onPlatform('win32');
+    const { agy, proc } = start();
+    const order: string[] = [];
+    recordStdinEnd(agy, order);
+    spawn.mockImplementation((file: string) => {
+      order.push(/taskkill\.exe$/i.test(file) ? 'taskkill' : file);
+      return new EventEmitter();
+    });
+    const stopping = proc.kill();
+    expect(order).toEqual(['taskkill']);
+    agy.exitCode = 1;
+    agy.emit('exit', 1, null);
+    await stopping;
+    expect(order).toEqual(['taskkill', 'stdin.end']);
   });
 
   it('Windows 上 agy 已退出时不再 taskkill', async () => {
