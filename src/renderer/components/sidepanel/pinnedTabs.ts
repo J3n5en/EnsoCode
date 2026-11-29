@@ -48,6 +48,7 @@ export function planPinnedPanels(input: {
   openPanelIds: readonly string[];
   secretary: boolean;
   workflowAvailable: boolean;
+  browserAvailable: boolean;
   pluginViews: readonly PinnedPluginView[];
   secretaryPluginIds: readonly string[] | null;
 }): PinnedPanelPlan[] {
@@ -67,7 +68,7 @@ export function planPinnedPanels(input: {
       if (ids.includes('files')) continue;
       plans.push({ kind: 'files' });
       ids.push('files');
-    } else if (tab === 'browser') {
+    } else if (tab === 'browser' && input.browserAvailable) {
       if (hasPanel(ids, (id) => id === 'browser' || id.startsWith('browser:'))) continue;
       plans.push({ kind: 'browser' });
       ids.push('browser:planned');

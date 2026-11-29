@@ -1,5 +1,6 @@
 import type { ExtensionPluginSummary } from '@shared/extensionPlugins/types';
 import {
+  isBuiltinToolEnabledForProject,
   isWorkflowAvailable,
   projectDisabledBuiltinTools,
   resolveDisabledBuiltinTools,
@@ -58,6 +59,19 @@ export function selectWorkflowAvailable(
     resolveDisabledBuiltinTools(state.disabledBuiltinTools, {
       disabledBuiltinTools: projectDisabledBuiltinTools(state.projects, projectId),
     })
+  );
+}
+
+/** 浏览器 tab 跟随该项目生效的内置工具「浏览器」开关（项目覆盖优先于全局） */
+export function selectBrowserAvailable(
+  state: Pick<SettingsState, 'disabledBuiltinTools' | 'projects'>,
+  projectId: string | undefined
+): boolean {
+  return isBuiltinToolEnabledForProject(
+    state.disabledBuiltinTools,
+    state.projects,
+    projectId,
+    'browser'
   );
 }
 
@@ -490,6 +504,7 @@ export function addSidePanelBrowser(opts?: {
   if (!ownerId) return;
   const conversation = sessions.conversations[ownerId];
   if (!conversation) return;
+  if (!selectBrowserAvailable(useSettingsStore.getState(), conversation.projectId)) return;
   const dockId = resolveSidePanelDockConversationId(sessions.conversations, ownerId);
   const api = docks.get(dockId);
   useSidePanelStore.getState().ensureOpen(dockId);
@@ -511,12 +526,14 @@ export function addSidePanelBrowser(opts?: {
   });
 }
 
-/** 聊天网页链接：在会话所属 dock 新开内置浏览器 tab；会话不存在返回 null，由调用方回落系统浏览器 */
+/** 聊天网页链接：在会话所属 dock 新开内置浏览器 tab；会话不存在或浏览器已关返回 null，由调用方回落系统浏览器 */
 export function openSidePanelBrowserUrl(
   conversationId: string,
   url: string
 ): Promise<{ ok: boolean; error?: string }> | null {
-  if (!useSessionsStore.getState().conversations[conversationId]) return null;
+  const conversation = useSessionsStore.getState().conversations[conversationId];
+  if (!conversation) return null;
+  if (!selectBrowserAvailable(useSettingsStore.getState(), conversation.projectId)) return null;
   const tabId = `browser:${crypto.randomUUID()}`;
   addSidePanelBrowser({ conversationId, tabId, title: new URL(url).host });
   return window.electronAPI.browser.navigate(tabId, conversationId, url);
