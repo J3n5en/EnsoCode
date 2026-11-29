@@ -584,12 +584,29 @@ async function main() {
         ).catch(() => null),
       { timeout: 20_000, label: '插件页面在沙箱里渲染出来' }
     );
-    const csp = await srcdocEval(
-      cdp,
-      `document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content ?? null`
+    const renderedFile = `${PREFIX}rendered.png`;
+    await shoot(cdp, renderedFile, 1280, 860);
+    log(`  ${renderedFile}`);
+    // 插件 HTML 换掉了 srcdoc 的文档，meta 不一定还在：按行为断言——不透明源，且 CSP 拦网络请求。
+    // 不用 eval 判断：CDP 的 Runtime.evaluate 求值期间会临时放开字符串生成代码。
+    const isolation = JSON.parse(
+      await srcdocEval(
+        cdp,
+        `new Promise((resolve) => {
+          const done = (violated) => resolve(JSON.stringify({ origin: self.origin, violated }));
+          document.addEventListener('securitypolicyviolation', (event) => done(event.violatedDirective), { once: true });
+          fetch('http://127.0.0.1:9/csp-probe').catch(() => {});
+          setTimeout(() => done(null), 3000);
+        })`
+      )
     );
-    log(`  inner csp ${csp}`);
-    assert(typeof csp === 'string' && csp.includes("default-src 'none'"), '内层页面带宿主 CSP');
+    log(`  inner isolation ${JSON.stringify(isolation)}`);
+    assert(isolation.origin === 'null', '内层页面是不透明源');
+    assert(
+      typeof isolation.violated === 'string' &&
+        /^(connect-src|default-src)/.test(isolation.violated),
+      '内层页面受宿主 CSP 约束（网络请求被拦）'
+    );
     const page = await cdp.eval(`(() => {
       const content = document.querySelector('[data-enso="settings-content"]');
       const outer = content.querySelector('[data-enso="plugin-settings-page-view"] iframe');
