@@ -1151,6 +1151,9 @@ describe('插件能力', () => {
     expect(running()).toEqual(['a.a', 'a.b', 'a.c', 'a.d', 'a.e']);
     expect(service.list().find((item) => item.id === 'a.f')?.lastError?.message).toContain('上限');
     children[offset]?.emit('exit', 1);
+    const crashLog = await service.logs('a.a');
+    expect(crashLog).toContain('[warn] [lifecycle] 进程意外退出 code=1');
+    expect(crashLog).toContain('[lifecycle] 常驻进程将在 5 秒后重启');
     await vi.advanceTimersByTimeAsync(5_000);
     expect(children.length).toBe(offset + 6);
     expect(running()).toContain('a.a');

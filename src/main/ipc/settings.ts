@@ -549,19 +549,11 @@ function scheduleWrite(
     ) {
       void import('./bots').then(({ syncBotDiscussMode }) => syncBotDiscussMode()).catch(() => {});
     }
-    const nextPluginLogging = settingsStateOf(data).pluginLoggingEnabled === true;
     const nextAppLogging = settingsStateOf(data).appLoggingEnabled === true;
     if (isAppLoggingEnabled() !== nextAppLogging) {
       setAppLoggingEnabled(nextAppLogging);
       void import('../services/agentHost')
         .then(({ pushAppLogging }) => pushAppLogging())
-        .catch(() => {});
-    }
-    if ((settingsStateOf(previous).pluginLoggingEnabled === true) !== nextPluginLogging) {
-      void import('../services/extensionPlugins')
-        .then(({ peekExtensionPlugins }) =>
-          peekExtensionPlugins()?.setLoggingEnabled(nextPluginLogging)
-        )
         .catch(() => {});
     }
 
@@ -896,9 +888,6 @@ export function reloadSettingsFromDisk(): boolean {
   const data = readSettings();
   if (data !== null) {
     const ok = scheduleWrite(data, undefined, 'all-renderers');
-    void import('../services/extensionPlugins')
-      .then(({ peekExtensionPlugins }) => peekExtensionPlugins()?.syncLoggingEnabled())
-      .catch(() => {});
     return ok;
   }
   providerModelRefresh?.sync();

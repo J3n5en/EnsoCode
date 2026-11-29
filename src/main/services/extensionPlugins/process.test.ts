@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import type { MainToPluginHost } from '@shared/extensionPlugins/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PluginProcess, type PluginProcessDeps } from './process';
@@ -110,9 +111,73 @@ describe('PluginProcess', () => {
     s.child().reply({ t: 'log', level: 'error', message: 'boom' });
     s.child().reply({ t: 'log', level: 'nope', message: 'x' });
     s.child().reply({ t: 'log', level: 'info', message: 42 });
-    expect(onLog.mock.calls).toEqual([
-      ['error', 'boom'],
-      ['info', 'x'],
+    expect(onLog.mock.calls.filter((call) => call[2] === 'console')).toEqual([
+      ['error', 'boom', 'console'],
+      ['info', 'x', 'console'],
+    ]);
+  });
+
+  it('stdout/stderr 用管道一直读走，按行记下，不完整的最后一行在退出时补记', async () => {
+    const onLog = vi.fn();
+    const forks: unknown[] = [];
+    let piped: (FakeChild & { stdout: PassThrough; stderr: PassThrough }) | null = null;
+    const s = setup({
+      onLog,
+      fork: (_path, _args, options) => {
+        forks.push(options);
+        const child = Object.assign(new FakeChild(), {
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+        });
+        piped = child;
+        queueMicrotask(() => child.emit('spawn'));
+        return child as never;
+      },
+    });
+    const ready = s.proc.ready();
+    await flush();
+    if (!piped) throw new Error('no child');
+    const child: FakeChild & { stdout: PassThrough; stderr: PassThrough } = piped;
+    child.reply({ t: 'ready', registered });
+    await ready;
+    expect(forks).toEqual([expect.objectContaining({ stdio: 'pipe' })]);
+    const euro = Buffer.from('€');
+    child.stdout.write(Buffer.concat([Buffer.from('one\r\ntw'), euro.subarray(0, 1)]));
+    child.stdout.write(Buffer.concat([euro.subarray(1), Buffer.from('o\n\nthr')])); // 多字节字符被拆在两块里
+    child.stderr.write('warn-a\nwarn-');
+    await flush();
+    child.emit('exit', 3);
+    await flush();
+    const output = onLog.mock.calls.filter((call) => call[2] === 'stdout' || call[2] === 'stderr');
+    expect(output).toEqual([
+      ['info', 'one', 'stdout'],
+      ['info', 'tw€o', 'stdout'],
+      ['warn', 'warn-a', 'stderr'],
+      ['info', 'thr', 'stdout'],
+      ['warn', 'warn-', 'stderr'],
+    ]);
+    expect(onLog).toHaveBeenCalledWith('info', '进程已启动 pid=1', 'lifecycle');
+    expect(onLog).toHaveBeenLastCalledWith('warn', '进程意外退出 code=3', 'lifecycle');
+  });
+
+  it('主动停止的退出记为预期；加载失败记下原因', async () => {
+    const onLog = vi.fn();
+    const s = setup({ onLog });
+    const failing = s.proc.ready();
+    await flush();
+    s.child().reply({ t: 'init-error', message: 'boom' });
+    await expect(failing).rejects.toMatchObject({ code: 'PLUGIN_INIT_FAILED' });
+    expect(onLog).toHaveBeenCalledWith('warn', '加载失败：boom', 'lifecycle');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(onLog).toHaveBeenCalledWith('info', '进程退出 code=0', 'lifecycle');
+
+    onLog.mockClear();
+    await readyProcess(s);
+    s.proc.stop();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(onLog.mock.calls.filter((call) => call[2] === 'lifecycle')).toEqual([
+      ['info', '进程已启动 pid=1', 'lifecycle'],
+      ['info', '进程退出 code=0', 'lifecycle'],
     ]);
   });
 

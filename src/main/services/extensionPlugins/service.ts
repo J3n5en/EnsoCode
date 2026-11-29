@@ -102,7 +102,8 @@ import {
   stagePlugin,
 } from './install';
 import { applyPluginAction, type PluginAction, type PluginRecord } from './lifecycle';
-import { DEFAULT_LOG_TAIL_BYTES, PluginLogger } from './log';
+import { PluginLogger } from './log';
+import { type PluginLogSource, PluginLogTail, sourcedMessage } from './logTail';
 import { marketIconUrl, type PluginMarket } from './market';
 import { type PluginLogLevel, PluginProcess, pluginError } from './process';
 import { type ReadmeResult, readPackageReadme } from './readme';
@@ -319,6 +320,7 @@ export class ExtensionPluginService {
   private readonly injectDeniedNotified = new Set<string>();
   private changeTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly logger: PluginLogger;
+  private readonly logTail = new PluginLogTail();
   /** 检查更新的结果，只在内存；装上不低于该版本的包后清掉 */
   private readonly updates = new Map<string, { version?: string; error?: string }>();
   private updateTimer: NodeJS.Timeout | null = null;
@@ -743,11 +745,20 @@ export class ExtensionPluginService {
           crossSessionInject: false,
           source,
         });
+        this.appendLog(manifest.id, 'info', `已安装 ${manifest.version}`, 'lifecycle');
       } else {
         const stalePending = existing.pending?.dir;
         const expands = grantExpands(existing.grant, grant);
         const oldDir = existing.dir;
         this.apply(existing.id, { type: 'update', version: manifest.version, dir, grant, expands });
+        this.appendLog(
+          existing.id,
+          'info',
+          expands
+            ? `新版本 ${manifest.version} 授权扩大，等待确认`
+            : `已更新到 ${manifest.version}`,
+          'lifecycle'
+        );
         this.setSource(existing.id, source);
         if (stalePending) removePackage(this.options.root, existing.id, stalePending);
         const available = this.updates.get(existing.id)?.version;
@@ -783,7 +794,10 @@ export class ExtensionPluginService {
         this.prepareFailed.delete(id);
       }
       const result = this.applyAndPersist(id, { type: enabled ? 'enable' : 'disable' });
-      if (result.ok) this.syncBackground();
+      if (result.ok) {
+        this.appendLog(id, 'info', enabled ? '已启用' : '已停用', 'lifecycle');
+        this.syncBackground();
+      }
       return result;
     });
   }
@@ -886,6 +900,7 @@ export class ExtensionPluginService {
     const committed = await this.commit(staged.preview.token);
     if (!committed.ok) return fail(`开发模式重装失败：${committed.error}`);
     this.recentErrors.delete(id);
+    this.appendLog(id, 'info', '开发模式：已按来源目录重装', 'lifecycle');
   }
 
   private closeDevWatch(id: string): void {
@@ -936,6 +951,7 @@ export class ExtensionPluginService {
       if (this.badgeBoard.clearPlugin(id)) this.badgesChanged();
       this.removeLocalFiles(id);
       await this.logger.discard(id);
+      this.logTail.discard(id);
       rmSync(this.logPath(id), { force: true });
       rmSync(`${this.logPath(id)}.1`, { force: true });
       this.recentErrors.delete(id);
@@ -993,6 +1009,7 @@ export class ExtensionPluginService {
         if (this.records.some((r) => r.id === id)) continue;
         this.removeLocalFiles(id);
         this.logger.discard(id);
+        this.logTail.discard(id);
         rmSync(this.logPath(id), { force: true });
         rmSync(`${this.logPath(id)}.1`, { force: true });
       }
@@ -1653,7 +1670,12 @@ export class ExtensionPluginService {
     const state = this.interceptFailures.get(key) ?? { failures: 0, openUntil: 0 };
     if (ok) {
       if (!this.interceptFailures.delete(key) || state.openUntil === 0) return;
-      this.appendLog(pluginId, 'info', `插件 ${name} 的 ${breakerLabel(event)} 检查已恢复`);
+      this.appendLog(
+        pluginId,
+        'info',
+        `插件 ${name} 的 ${breakerLabel(event)} 检查已恢复`,
+        'lifecycle'
+      );
       this.touch();
       return;
     }
@@ -1664,7 +1686,8 @@ export class ExtensionPluginService {
     this.appendLog(
       pluginId,
       'warn',
-      `插件 ${name} 的 ${breakerLabel(event)} 检查连续失败，已临时放行 ${INTERCEPT_BREAKER_MS / 1000} 秒`
+      `插件 ${name} 的 ${breakerLabel(event)} 检查连续失败，已临时放行 ${INTERCEPT_BREAKER_MS / 1000} 秒`,
+      'lifecycle'
     );
     this.touch();
   }
@@ -1840,6 +1863,12 @@ export class ExtensionPluginService {
     if (this.badgeBoard.clearPlugin(id)) this.badgesChanged();
     const result = this.apply(id, { type: 'crash' });
     if (!result.ok) return;
+    this.appendLog(
+      id,
+      'warn',
+      `${CRASH_WINDOW_MS / 60_000} 分钟内异常退出 ${CRASH_LIMIT} 次，已熔断停用`,
+      'lifecycle'
+    );
     const index = this.records.findIndex((r) => r.id === id);
     const record = this.records[index];
     if (record)
@@ -1851,32 +1880,34 @@ export class ExtensionPluginService {
     this.syncBackground();
   }
 
-  /** 插件进程的输出与异常，落在 Main 私有目录；超过 1MB 轮转一次 */
-  appendLog(id: string, level: PluginLogLevel, message: string): void {
+  /**
+   * 一条日志的唯一入口：总是进内存末尾；开了日志开关才落 Main 私有目录（超过 1MB 轮转一次）。
+   * 宿主自己记的说明走默认来源，和插件 console 一样不加前缀。
+   */
+  appendLog(
+    id: string,
+    level: PluginLogLevel,
+    message: string,
+    source: PluginLogSource = 'console'
+  ): void {
     if (level === 'error') this.recordError(id, message);
-    if (!this.isPluginLoggingEnabled()) return;
-    this.logger.append(id, level, message);
+    this.logTail.push(id, { at: Date.now(), level, source, text: message });
+    // dispose 已经刷过盘：之后迟到的进程退出等记录只进内存，不再起新的写入
+    if (this.isDisposed || !this.isPluginLoggingEnabled()) return;
+    this.logger.append(id, level, sourcedMessage(source, message));
   }
 
   isPluginLoggingEnabled(): boolean {
     return this.options.pluginLoggingEnabled?.() === true;
   }
 
-  setLoggingEnabled(enabled: boolean): void {
-    for (const proc of this.processes.values()) proc.setLoggingEnabled(enabled);
-  }
-
-  syncLoggingEnabled(): void {
-    this.setLoggingEnabled(this.isPluginLoggingEnabled());
-  }
-
   recordError(id: string, message: string): void {
     this.recentErrors.set(id, { at: Date.now(), message: message.slice(0, MAX_ERROR_CHARS) });
   }
 
-  /** 日志末尾；没有日志返回空串 */
-  logs(id: string, maxBytes = DEFAULT_LOG_TAIL_BYTES): Promise<string> {
-    return this.logger.read(id, maxBytes);
+  /** 默认是内存里的最近日志；file 时读日志文件末尾。没有日志返回空串 */
+  async logs(id: string, options: { file?: boolean } = {}): Promise<string> {
+    return options.file ? this.logger.read(id) : this.logTail.text(id);
   }
 
   /** 启动后稍等检查一次，之后每天一次；只查已启用的插件 */
@@ -2144,7 +2175,6 @@ export class ExtensionPluginService {
           return null;
         },
         onExit: ({ unexpected }) => {
-          if (unexpected) this.appendLog(manifest.id, 'warn', '插件进程意外退出');
           if (this.turnEndWatchers.get(manifest.id) === proc)
             this.turnEndWatchers.delete(manifest.id);
           if (this.processes.get(manifest.id) === proc) this.cancelAgentRuns(manifest.id);
@@ -2152,8 +2182,7 @@ export class ExtensionPluginService {
             this.touch();
           onExit(unexpected);
         },
-        onLog: (level, message) => this.appendLog(manifest.id, level, message),
-        loggingEnabled: () => this.isPluginLoggingEnabled(),
+        onLog: (level, message, source) => this.appendLog(manifest.id, level, message, source),
       },
       (pending) => {
         this.lastSpawn.set(proc, pending);
@@ -2489,6 +2518,7 @@ export class ExtensionPluginService {
       this.startResident(id);
     }, RESIDENT_RESTART_MS);
     this.residentTimers.set(id, timer);
+    this.appendLog(id, 'info', `常驻进程将在 ${RESIDENT_RESTART_MS / 1000} 秒后重启`, 'lifecycle');
   }
 
   private cancelRestart(id: string): void {
@@ -2676,6 +2706,12 @@ export class ExtensionPluginService {
     else if (++state.failures >= BREAKER_FAILURES) {
       state.failures = 0;
       state.openUntil = Date.now() + BREAKER_COOLDOWN_MS;
+      this.appendLog(
+        pluginId,
+        'warn',
+        `界面调用连续失败 ${BREAKER_FAILURES} 次，暂停 ${BREAKER_COOLDOWN_MS / 1000} 秒`,
+        'lifecycle'
+      );
     }
   }
 

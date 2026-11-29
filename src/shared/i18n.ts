@@ -2368,9 +2368,12 @@ export const zhTranslations: Record<string, string> = {
   'Off by default. Record plugin console output and runtime logs to disk. Startup failures and crashes are still shown.':
     '默认关闭。开启后将插件控制台输出与运行日志写入磁盘；关闭时启动失败和崩溃等错误状态仍会显示。',
   'Plugin logging is off': '插件日志未开启',
-  'New plugin logs are not recorded while off. Existing log files are kept.':
-    '当前不会记录新的插件日志，已有日志文件不会删除。',
+  'Only recent logs are kept in memory while off and are lost on restart. Existing log files are kept.':
+    '关闭时只在内存里保留最近的日志，重启后丢失；已有日志文件不会删除。',
   'Enable plugin logging': '开启插件日志',
+  'Log source': '日志来源',
+  'Recent (memory)': '最近（内存）',
+  'Log file': '日志文件',
   'Record app logs': '记录应用日志',
   'Off by default. Write main process and agent logs to disk. Files needed for restart recovery are always kept.':
     '默认关闭。开启后将主进程与 Agent 日志写入磁盘；重启恢复等功能需要的文件始终照常保存。',

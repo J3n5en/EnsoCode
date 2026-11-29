@@ -442,11 +442,28 @@ describe('ExtensionPluginLogs', () => {
     harness.pluginLoggingEnabled = true;
   });
 
-  it('开关关闭但已有历史日志时同时保留未开启提示与历史日志查看', async () => {
+  it('开关关闭时仍显示内存里的最近日志，并说明只在内存、重启丢失', async () => {
     harness.pluginLoggingEnabled = false;
     await openLogs(LOG);
     expect(container.textContent).toContain('Plugin logging is off');
+    expect(container.textContent).toContain('Only recent logs are kept in memory');
     expect(lines()).toHaveLength(4);
+    harness.pluginLoggingEnabled = true;
+  });
+
+  it('切到日志文件读文件末尾；开关关闭且文件为空时不显示空白日志区', async () => {
+    harness.pluginLoggingEnabled = false;
+    await openLogs(LOG);
+    expect(harness.logs).toHaveBeenLastCalledWith('local.missionops');
+    harness.logs.mockResolvedValue({ ok: true, text: '' });
+    const fileOption = [...container.querySelectorAll('[role="radio"]')].find(
+      (el) => el.textContent === 'Log file'
+    ) as HTMLElement;
+    await act(async () => fileOption.click());
+    expect(harness.logs).toHaveBeenLastCalledWith('local.missionops', { file: true });
+    expect(fileOption.getAttribute('aria-checked')).toBe('true');
+    expect(lines()).toHaveLength(0);
+    expect(container.textContent).not.toContain('No logs yet');
     harness.pluginLoggingEnabled = true;
   });
 });

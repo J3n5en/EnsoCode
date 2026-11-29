@@ -395,10 +395,7 @@ export type MainToPluginHost =
       pluginRoot: string;
       main: string;
       dataDir: string;
-      /** 缺省关闭。只影响 console 采集，不影响宿主错误帧 */
-      loggingEnabled?: boolean;
     }
-  | { t: 'set-logging'; enabled: boolean }
   | {
       t: 'call';
       id: string;

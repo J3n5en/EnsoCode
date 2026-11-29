@@ -26,7 +26,7 @@ export const PLUGIN_USAGE = `用法: enso-server plugin <action>
   inject-anywhere <id>         允许插件向任意运行中的会话发消息（默认只能发到发起调用的会话）
   inject-current <id>          恢复为只能发到发起调用的会话
   check                        检查 GitHub 安装的插件有没有新版本
-  logs <id>                    插件进程日志末尾（console 输出与异常）
+  logs <id> [--file]           插件最近的日志（console、stdout/stderr、进程起停，只在内存）；--file 读日志文件末尾
   config <id>                  查看配置项（密钥只显示是否已设置）
   config <id> key=value ...    设置；key= 留空则在终端里输入（不进 shell 历史）
            [--unset key]       清除某项
@@ -171,7 +171,11 @@ export async function runPluginCommand(args: string[], deps: PluginCliDeps): Pro
     return;
   }
   if (action === 'logs' && target) {
-    const reply = ensureOk(await deps.call({ cmd: 'plugin', action: 'logs', id: target }));
+    if (flags.some((flag) => flag !== '--file')) throw new Error(PLUGIN_USAGE);
+    const file = flags.includes('--file');
+    const reply = ensureOk(
+      await deps.call({ cmd: 'plugin', action: 'logs', id: target, ...(file ? { file } : {}) })
+    );
     deps.log(String(reply.text ?? '') || '（暂无日志）');
     return;
   }

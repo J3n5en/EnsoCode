@@ -114,6 +114,22 @@ describe('enso-server plugin', () => {
     expect(out.join('\n')).toContain('line-b');
   });
 
+  it('logs --file：读日志文件；其他参数报用法错误且不发命令', async () => {
+    const { call, deps: d } = deps();
+    await runPluginCommand(['logs', 'demo.hello', '--file'], d);
+    expect(call).toHaveBeenLastCalledWith({
+      cmd: 'plugin',
+      action: 'logs',
+      id: 'demo.hello',
+      file: true,
+    });
+    call.mockClear();
+    await expect(runPluginCommand(['logs', 'demo.hello', '--files'], d)).rejects.toThrow(
+      'logs <id> [--file]'
+    );
+    expect(call).not.toHaveBeenCalled();
+  });
+
   it('列表里带上最近错误', () => {
     const summary = {
       id: 'demo.hello',

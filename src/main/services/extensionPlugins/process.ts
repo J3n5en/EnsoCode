@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 import type {
   MainToPluginHost,
   PluginAgentRunEvent,
@@ -9,6 +10,7 @@ import type {
 } from '@shared/extensionPlugins/protocol';
 import { PLUGIN_HOST_APIS } from '@shared/extensionPlugins/protocol';
 import type { WorkerForkOptions, WorkerProcess } from '../../platform/types';
+import type { PluginLogSource } from './logTail';
 
 export type { PluginLogLevel };
 export type PluginError = Error & { code: string; userMessage?: string; expected?: true };
@@ -26,9 +28,8 @@ export interface PluginProcessDeps {
     invocationId: string | undefined
   ): Promise<unknown>;
   onExit(info: { unexpected: boolean }): void;
-  onLog?(level: PluginLogLevel, message: string): void;
-  /** 缺省关闭。init 与运行中切换都读调用当下的值 */
-  loggingEnabled?: () => boolean;
+  /** console、stdout/stderr 与进程起停；开关由 Main 决定是否落盘 */
+  onLog?(level: PluginLogLevel, message: string, source: PluginLogSource): void;
   idleMs?: number;
   readyTimeoutMs?: number;
   /** 常驻进程不因空闲退出 */
@@ -52,6 +53,8 @@ const STOP_FORCE_MS = 5_000;
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
 
 const LOG_LEVELS: readonly unknown[] = ['debug', 'info', 'warn', 'error'];
+/** 没有换行的输出攒到这么长就先记一条，免得缓冲无限增长 */
+const MAX_PARTIAL_CHARS = 8192;
 
 /** 一个插件一个进程：按需拉起、闲置退出；超时先 cancel 再失败，晚到结果丢弃 */
 export class PluginProcess {
@@ -225,10 +228,6 @@ export class PluginProcess {
     return this.stopWait;
   }
 
-  setLoggingEnabled(enabled: boolean): void {
-    if (this.child) this.post({ t: 'set-logging', enabled });
-  }
-
   private post(message: MainToPluginHost): void {
     try {
       this.child?.postMessage(message);
@@ -242,14 +241,22 @@ export class PluginProcess {
     const child = this.deps.fork(this.deps.hostPath, [], {
       serviceName: `enso-plugin-${this.deps.init.pluginId}`,
       env: this.deps.env,
+      stdio: 'pipe',
     });
     this.child = child;
+    const log = (level: PluginLogLevel, message: string, source: PluginLogSource) =>
+      this.deps.onLog?.(level, message, source);
+    const flushOutput = [
+      drainLines(child.stdout, (line) => log('info', line, 'stdout')),
+      drainLines(child.stderr, (line) => log('warn', line, 'stderr')),
+    ];
     return new Promise<PluginRegistrations>((resolve, reject) => {
       let settled = false;
       const fail = (message: string) => {
         if (settled) return;
         settled = true;
         clearTimeout(readyTimer);
+        log('warn', `加载失败：${message}`, 'lifecycle');
         reject(pluginError('PLUGIN_INIT_FAILED', message));
         this.beginStop();
       };
@@ -257,13 +264,14 @@ export class PluginProcess {
         () => fail('插件加载超时'),
         this.deps.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS
       );
-      child.once('spawn', () =>
-        this.post({
-          t: 'init',
-          ...this.deps.init,
-          loggingEnabled: this.deps.loggingEnabled?.() === true,
-        })
-      );
+      child.once('spawn', () => {
+        log(
+          'info',
+          typeof child.pid === 'number' ? `进程已启动 pid=${child.pid}` : '进程已启动',
+          'lifecycle'
+        );
+        this.post({ t: 'init', ...this.deps.init });
+      });
       child.on('message', (raw: unknown) => {
         if (!isRecord(raw)) return;
         if (raw.t === 'ready' && !settled) {
@@ -279,9 +287,15 @@ export class PluginProcess {
         }
         this.onMessage(raw);
       });
-      child.on('exit', () => {
+      child.on('exit', (code?: unknown) => {
         if (this.child !== child) return;
         const unexpected = !this.stopping;
+        for (const flush of flushOutput) flush();
+        log(
+          unexpected ? 'warn' : 'info',
+          `进程${unexpected ? '意外' : ''}退出 code=${typeof code === 'number' ? code : '?'}`,
+          'lifecycle'
+        );
         this.child = null;
         this.readyPromise = null;
         this.clearIdle();
@@ -300,7 +314,7 @@ export class PluginProcess {
     if (message.t === 'log') {
       if (typeof message.message !== 'string') return;
       const level = LOG_LEVELS.includes(message.level) ? (message.level as PluginLogLevel) : 'info';
-      this.deps.onLog?.(level, message.message);
+      this.deps.onLog?.(level, message.message, 'console');
       return;
     }
     if (message.t === 'res' && typeof message.id === 'string') {
@@ -368,4 +382,37 @@ export class PluginProcess {
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = null;
   }
+}
+
+/** 一直读走输出（管道写满会卡住子进程），按行交出；返回的 flush 交出最后不完整的一行 */
+function drainLines(
+  stream: NodeJS.ReadableStream | null | undefined,
+  onLine: (line: string) => void
+): () => void {
+  if (!stream) return () => {};
+  const decoder = new StringDecoder('utf8');
+  let partial = '';
+  const emit = (line: string) => {
+    const text = line.endsWith('\r') ? line.slice(0, -1) : line;
+    if (text.trim()) onLine(text);
+  };
+  const flush = () => {
+    partial += decoder.end();
+    const rest = partial;
+    partial = '';
+    emit(rest);
+  };
+  stream.on('data', (chunk: Buffer | string) => {
+    partial += typeof chunk === 'string' ? chunk : decoder.write(chunk);
+    const lines = partial.split('\n');
+    partial = lines.pop() ?? '';
+    for (const line of lines) emit(line);
+    if (partial.length >= MAX_PARTIAL_CHARS) {
+      emit(partial);
+      partial = '';
+    }
+  });
+  stream.once('end', flush);
+  stream.once('error', () => {});
+  return flush;
 }

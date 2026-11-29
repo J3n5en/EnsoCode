@@ -703,25 +703,26 @@ describe('ExtensionPluginService', () => {
       service.recordError('example.demo', 'segfault');
       for (let i = 0; i < 3; i++) service.recordCrash('example.demo');
       expect(readRegistry(root).plugins[0]?.lastError?.message).toBe('segfault');
+      expect(await service.logs('example.demo')).toContain(
+        '[warn] [lifecycle] 10 分钟内异常退出 3 次，已熔断停用'
+      );
       await service.setEnabled('example.demo', true);
       expect(service.list()[0]?.lastError).toBeUndefined();
       expect(readRegistry(root).plugins[0]?.lastError).toBeUndefined();
     });
 
-    it('日志只返回末尾，卸载时删除', async () => {
+    it('内存末尾与日志文件都能读，卸载时一起删除', async () => {
       pluginLogging = true;
       await install({ 'enso-plugin.json': manifest(), 'main.mjs': mainJs });
-      for (let i = 0; i < 80; i++)
-        service.appendLog('example.demo', 'info', `line-${i}-${'x'.repeat(80)}`);
-      const tail = await service.logs('example.demo', 4096);
-      expect(tail.length).toBeLessThanOrEqual(4096);
-      expect(tail).toContain('line-79');
-      expect(tail).not.toContain('line-0-');
+      for (let i = 0; i < 80; i++) service.appendLog('example.demo', 'info', `line-${i}`);
+      expect(await service.logs('example.demo')).toContain('[info] line-79\n');
+      expect(await service.logs('example.demo', { file: true })).toContain('[info] line-79\n');
       await service.uninstall('example.demo');
       expect(await service.logs('example.demo')).toBe('');
+      expect(await service.logs('example.demo', { file: true })).toBe('');
     });
 
-    it('默认关闭时不记录插件日志（不进缓冲也不写盘），但宿主错误状态与崩溃记录仍然可见', async () => {
+    it('默认关闭时只记内存末尾、不写盘，宿主错误状态与崩溃记录仍然可见', async () => {
       await install({ 'enso-plugin.json': withCommand(), 'main.mjs': noisy });
       await service.setEnabled('example.demo', true);
       service.appendLog('example.demo', 'info', 'ordinary-log-when-off');
@@ -729,7 +730,14 @@ describe('ExtensionPluginService', () => {
       await expect(
         service.callUi({ ...call, method: 'command.run', payload: { id: 'bad' } })
       ).rejects.toThrow('kaput');
-      expect(await service.logs('example.demo')).toBe('');
+      await vi.waitFor(async () => {
+        expect(await service.logs('example.demo')).toContain('kaput');
+      });
+      const recent = await service.logs('example.demo');
+      expect(recent).toContain('[info] ordinary-log-when-off\n');
+      expect(recent).toContain('[info] [lifecycle] 已启用\n');
+      expect(recent).toContain('[lifecycle] 进程已启动');
+      expect(await service.logs('example.demo', { file: true })).toBe('');
       expect(existsSync(join(root, 'logs', 'example.demo.log'))).toBe(false);
       expect(service.list()[0]?.lastError?.message).toContain('kaput');
       for (let i = 0; i < 3; i++) service.recordCrash('example.demo');
@@ -737,7 +745,7 @@ describe('ExtensionPluginService', () => {
       expect(readRegistry(root).plugins[0]?.lastError?.message).toContain('kaput');
     });
 
-    it('动态开启日志开关立即生效且无需重启插件，再次关闭后保留已有日志文件', async () => {
+    it('日志开关只决定写不写盘，切换即生效；内存末尾一直在记，关闭后保留已有日志文件', async () => {
       let loggingEnabled = false;
       const dynamicRoot = temp('plugins-log-toggle-');
       const toggled = create({
@@ -765,25 +773,30 @@ describe('ExtensionPluginService', () => {
       await toggled.setEnabled('example.demo', true);
 
       toggled.appendLog('example.demo', 'info', 'before-enable');
-      expect(await toggled.logs('example.demo')).toBe('');
+      expect(await toggled.logs('example.demo', { file: true })).toBe('');
       expect(existsSync(join(dynamicRoot, 'logs', 'example.demo.log'))).toBe(false);
 
       loggingEnabled = true;
-      toggled.setLoggingEnabled(true);
-      toggled.appendLog('example.demo', 'info', 'after-enable');
-      expect(await toggled.logs('example.demo')).toContain('after-enable');
+      toggled.appendLog('example.demo', 'warn', 'after-enable', 'stderr');
+      expect(await toggled.logs('example.demo', { file: true })).toContain(
+        '[warn] [stderr] after-enable'
+      );
       expect(existsSync(join(dynamicRoot, 'logs', 'example.demo.log'))).toBe(true);
 
       loggingEnabled = false;
-      toggled.setLoggingEnabled(false);
       toggled.appendLog('example.demo', 'info', 'after-disable');
-      const content = await toggled.logs('example.demo');
+      const content = await toggled.logs('example.demo', { file: true });
       expect(content).toContain('after-enable');
       expect(content).not.toContain('after-disable');
+      expect(content).not.toContain('before-enable');
       expect(existsSync(join(dynamicRoot, 'logs', 'example.demo.log'))).toBe(true);
+      const recent = await toggled.logs('example.demo');
+      expect(recent).toContain('[info] before-enable');
+      expect(recent).toContain('[warn] [stderr] after-enable');
+      expect(recent).toContain('[info] after-disable');
     });
 
-    it('同一运行中进程的 console.log 随开关热切换，关闭后保留已有日志文件', async () => {
+    it('运行中进程的 console.log 一直进内存末尾，只有开关打开时写盘', async () => {
       const saved = {
         log: console.log,
         info: console.info,
@@ -797,22 +810,14 @@ describe('ExtensionPluginService', () => {
         private handler: (message: unknown) => void = () => {};
         constructor() {
           super();
-          let enabled = false;
           const send = (message: unknown) => queueMicrotask(() => this.emit('message', message));
-          captureConsole(console, send, () => enabled);
-          runPluginHost(
-            {
-              send,
-              onMessage: (handler) => {
-                this.handler = handler;
-              },
+          captureConsole(console, send);
+          runPluginHost({
+            send,
+            onMessage: (handler) => {
+              this.handler = handler;
             },
-            {
-              onLoggingChange: (next) => {
-                enabled = next;
-              },
-            }
-          );
+          });
           queueMicrotask(() => this.emit('spawn'));
         }
         postMessage(message: unknown) {
@@ -874,20 +879,24 @@ describe('ExtensionPluginService', () => {
         const sayOnce = () =>
           toggled.callUi({ ...call, method: 'command.run', payload: { id: 'say' } });
         await expect(sayOnce()).resolves.toBeNull();
-        expect(await toggled.logs('example.demo')).toBe('');
+        await vi.waitFor(async () => {
+          expect(await toggled.logs('example.demo')).toContain('[info] tick-1\n');
+        });
         expect(existsSync(join(dynamicRoot, 'logs', 'example.demo.log'))).toBe(false);
 
         loggingEnabled = true;
-        toggled.setLoggingEnabled(true);
         await sayOnce();
-        const enabledLog = await toggled.logs('example.demo');
-        expect(enabledLog).toContain('tick-2');
-        expect(enabledLog).not.toContain('tick-1');
+        await vi.waitFor(async () => {
+          expect(await toggled.logs('example.demo', { file: true })).toContain('tick-2');
+        });
+        expect(await toggled.logs('example.demo', { file: true })).not.toContain('tick-1');
 
         loggingEnabled = false;
-        toggled.setLoggingEnabled(false);
         await sayOnce();
-        const disabledLog = await toggled.logs('example.demo');
+        await vi.waitFor(async () => {
+          expect(await toggled.logs('example.demo')).toContain('tick-3');
+        });
+        const disabledLog = await toggled.logs('example.demo', { file: true });
         expect(disabledLog).toContain('tick-2');
         expect(disabledLog).not.toContain('tick-3');
         expect(existsSync(join(dynamicRoot, 'logs', 'example.demo.log'))).toBe(true);

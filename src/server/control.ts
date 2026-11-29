@@ -25,7 +25,8 @@ export type PluginControlCommand =
   | { cmd: 'plugin'; action: (typeof PLUGIN_TOKEN_ACTIONS)[number]; token: string }
   | { cmd: 'plugin'; action: (typeof PLUGIN_ID_ACTIONS)[number]; id: string }
   | { cmd: 'plugin'; action: 'config-get'; id: string }
-  | { cmd: 'plugin'; action: 'logs'; id: string }
+  /** 默认是内存里的最近日志；file 读日志文件末尾 */
+  | { cmd: 'plugin'; action: 'logs'; id: string; file?: boolean }
   | { cmd: 'plugin'; action: 'restage'; id: string }
   | { cmd: 'plugin'; action: 'config-set'; id: string; values: Record<string, string | null> };
 
@@ -54,7 +55,14 @@ function parsePluginCommand(
   };
   if (action === 'list' || action === 'check' || action === 'notice-dismiss')
     return { cmd: 'plugin', action };
-  if (action === 'config-get' || action === 'logs' || action === 'restage') {
+  if (action === 'logs') {
+    const id = text('id');
+    if (!id) return { error: 'plugin logs requires id' };
+    return input.file === true
+      ? { cmd: 'plugin', action, id, file: true }
+      : { cmd: 'plugin', action, id };
+  }
+  if (action === 'config-get' || action === 'restage') {
     const id = text('id');
     return id ? { cmd: 'plugin', action, id } : { error: `plugin ${action} requires id` };
   }

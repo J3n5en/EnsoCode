@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { PluginLogger } from '../services/extensionPlugins/log';
+import { PluginLogTail } from '../services/extensionPlugins/logTail';
 import {
   deletePluginArtifact,
   listPluginArtifacts,
@@ -166,14 +167,26 @@ describe('插件 IPC 入参', () => {
     // 审计 J5d：日志文件名直接由 id 拼出（<root>/logs/<id>.log），旧校验只限长度，
     // '../../secret' 就能读到 logs 目录外任意 .log；远端与本机同样可调。
     const withLogger = async (
-      run: (plugins: { logs: (id: string) => Promise<string> }, tmp: string) => Promise<void>
+      run: (
+        plugins: { logs: (id: string, options: { file: boolean }) => Promise<string> },
+        tmp: string
+      ) => Promise<void>
     ) => {
       const tmp = mkdtempSync(join(tmpdir(), 'enso-plugin-logs-'));
       try {
         const logger = new PluginLogger(join(tmp, 'root'));
         logger.append('enso.example.notes', 'info', '插件已启动');
         logger.append('extension-plugins', 'warn', '宿主日志');
-        await run({ logs: vi.fn((id: string) => logger.read(id)) }, tmp);
+        const tail = new PluginLogTail();
+        tail.push('enso.example.notes', { at: 0, level: 'info', source: 'stderr', text: '内存' });
+        await run(
+          {
+            logs: vi.fn(async (id: string, options: { file: boolean }) =>
+              options.file ? logger.read(id) : tail.text(id)
+            ),
+          },
+          tmp
+        );
       } finally {
         rmSync(tmp, { recursive: true, force: true });
       }
@@ -192,14 +205,33 @@ describe('插件 IPC 入参', () => {
 
     it('合法插件 id 与宿主日志照常读取', async () => {
       await withLogger(async (plugins) => {
-        await expect(readPluginLogs(plugins, 'enso.example.notes')).resolves.toMatchObject({
+        await expect(
+          readPluginLogs(plugins, 'enso.example.notes', { file: true })
+        ).resolves.toMatchObject({
           ok: true,
           text: expect.stringContaining('插件已启动'),
         });
-        await expect(readPluginLogs(plugins, 'extension-plugins')).resolves.toMatchObject({
+        await expect(
+          readPluginLogs(plugins, 'extension-plugins', { file: true })
+        ).resolves.toMatchObject({
           ok: true,
           text: expect.stringContaining('宿主日志'),
         });
+      });
+    });
+
+    it('默认读内存末尾，只有 file 恰为 true 才读日志文件', async () => {
+      await withLogger(async (plugins) => {
+        for (const options of [undefined, null, 'file', { file: 'yes' }, { file: 1 }, [true]]) {
+          const result = await readPluginLogs(plugins, 'enso.example.notes', options);
+          expect(result).toEqual({
+            ok: true,
+            text: '1970-01-01T00:00:00.000Z [info] [stderr] 内存\n',
+          });
+        }
+        const file = await readPluginLogs(plugins, 'enso.example.notes', { file: true });
+        expect(file.ok && file.text).toContain('插件已启动');
+        expect(file.ok && file.text).not.toContain('内存');
       });
     });
 

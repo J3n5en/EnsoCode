@@ -2477,8 +2477,12 @@ const electronAPI = {
       id: string
     ): Promise<{ ok: true; fields: ExtensionPluginConfigField[] } | { ok: false; error: string }> =>
       ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_PLUGINS_CONFIG_GET, id),
-    logs: (id: string): Promise<{ ok: true; text: string } | { ok: false; error: string }> =>
-      ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_PLUGINS_LOGS, id),
+    /** 默认是内存里的最近日志；file 读日志文件末尾 */
+    logs: (
+      id: string,
+      options?: { file?: boolean }
+    ): Promise<{ ok: true; text: string } | { ok: false; error: string }> =>
+      ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_PLUGINS_LOGS, id, options),
     /** 省略的键不变，null 清除 */
     configSet: (
       id: string,

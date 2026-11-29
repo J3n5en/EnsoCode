@@ -114,6 +114,17 @@ describe('parseControlCommand', () => {
       id: 'a.b',
     });
     const parse = (v: unknown) => parseControlCommand(JSON.stringify(v));
+    expect(parse({ cmd: 'plugin', action: 'logs', id: 'a.b', file: true })).toEqual({
+      cmd: 'plugin',
+      action: 'logs',
+      id: 'a.b',
+      file: true,
+    });
+    expect(parse({ cmd: 'plugin', action: 'logs', id: 'a.b', file: 'yes' })).toEqual({
+      cmd: 'plugin',
+      action: 'logs',
+      id: 'a.b',
+    });
     expect(parse({ cmd: 'plugin', action: 'config-get', id: 'a.b' })).toEqual({
       cmd: 'plugin',
       action: 'config-get',
