@@ -206,6 +206,33 @@ describe('ExtensionPluginService', () => {
     expect(service.assetPath('example.theme', '../registry.json')).toBeNull();
   });
 
+  it('设置页摘要：标题与图标缺省用插件自己的 name / icon', async () => {
+    const page = (id: string, extra: Record<string, unknown>, settingsPage: unknown) =>
+      JSON.stringify({
+        schemaVersion: 1,
+        id,
+        name: 'Board',
+        version: '1.0.0',
+        permissions: ['ui.view'],
+        contributes: { settingsPage },
+        ...extra,
+      });
+    await install({
+      'enso-plugin.json': page('example.fallback', { icon: 'icon.svg' }, { entry: 'page.html' }),
+      'icon.svg': '<svg/>',
+      'page.html': '<p/>',
+    });
+    await install({
+      'enso-plugin.json': page('example.titled', {}, { title: 'Board 设置', entry: 'page.html' }),
+      'page.html': '<p/>',
+    });
+    const pages = Object.fromEntries(service.list().map((p) => [p.id, p.settingsPage]));
+    expect(pages).toEqual({
+      'example.fallback': { title: 'Board', icon: 'icon.svg', entry: 'page.html' },
+      'example.titled': { title: 'Board 设置', entry: 'page.html' },
+    });
+  });
+
   it('主题引用的文件缺失时拒绝暂存', async () => {
     const result = await service.stage({
       kind: 'dir',
@@ -420,6 +447,38 @@ describe('ExtensionPluginService', () => {
     await service.approvePending('example.demo');
     expect(service.list()[0]).toMatchObject({ version: '2.0.0', state: 'enabled' });
     expect(service.list()[0]?.pendingVersion).toBeUndefined();
+  });
+
+  it('更新新加设置页而原来没有 ui.view：挂起等同意，同意前没有设置页入口', async () => {
+    await install({ 'enso-plugin.json': manifest(), 'main.mjs': mainJs });
+    await service.setEnabled('example.demo', true);
+    const preview = await service.stage({
+      kind: 'dir',
+      path: writePlugin({
+        'enso-plugin.json': manifest({
+          version: '2.0.0',
+          permissions: ['agent.tool', 'ui.view'],
+          contributes: {
+            agentTools: [{ name: 'lookup', description: '查询', parameters: { type: 'object' } }],
+            settingsPage: { entry: 'page.html' },
+          },
+        }),
+        'main.mjs': mainJs,
+        'page.html': '<p/>',
+      }),
+    });
+    if (!preview.ok) throw new Error(preview.error);
+    expect(preview.preview).toMatchObject({ expands: true, addedPermissions: ['ui.view'] });
+    await service.commit(preview.preview.token);
+    expect(service.list()[0]).toMatchObject({ version: '1.0.0', pendingVersion: '2.0.0' });
+    expect(service.list()[0]?.settingsPage).toBeUndefined();
+    expect(service.assetPath('example.demo', 'page.html')).toBeNull();
+    await service.approvePending('example.demo');
+    expect(service.list()[0]).toMatchObject({
+      version: '2.0.0',
+      settingsPage: { title: 'Demo', entry: 'page.html' },
+    });
+    expect(service.assetPath('example.demo', 'page.html')).not.toBeNull();
   });
 
   it('跨会话注入被拒只通知一次，切换开关后可以再通知', async () => {

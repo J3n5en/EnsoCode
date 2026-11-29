@@ -37,6 +37,8 @@ export interface ExtensionPluginSummary {
   renderer?: string;
   /** 清单声明了配置项 */
   configurable: boolean;
+  /** 清单 settingsPage；title / icon 已按插件 name / icon 补齐 */
+  settingsPage?: { title: string; icon?: string; entry: string };
   /** 插件自带的预设；id 是会话里使用的 plugin:<插件 id>:<预设 id> */
   presets: {
     id: string;

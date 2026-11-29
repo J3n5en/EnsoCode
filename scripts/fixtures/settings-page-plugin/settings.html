@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="zh-CN">
+  <body style="font: 13px system-ui; padding: 16px">
+    <h3 style="margin: 0 0 8px">扫码登录（验收）</h3>
+    <p id="status">未登录</p>
+    <button id="login" type="button">登录</button>
+    <script>
+      document.getElementById('login').onclick = async () => {
+        const res = await window.enso.call('status');
+        document.getElementById('status').textContent = `已登录：${res.account}`;
+      };
+    </script>
+  </body>
+</html>

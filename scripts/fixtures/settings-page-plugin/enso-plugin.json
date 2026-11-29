@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "enso.settingsdemo",
+  "name": "设置页示例",
+  "version": "1.0.0",
+  "description": "插件设置页验收用：配置项表单在上，自定义登录页在下。",
+  "main": "main.mjs",
+  "permissions": ["ui.view"],
+  "contributes": {
+    "configuration": [
+      { "key": "token", "title": "访问令牌", "secret": true },
+      { "key": "region", "title": "区域", "type": "enum", "options": ["cn", "us"], "default": "cn" }
+    ],
+    "settingsPage": { "title": "账号登录", "entry": "settings.html" }
+  }
+}
