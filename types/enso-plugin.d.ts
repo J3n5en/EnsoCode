@@ -3,6 +3,8 @@
 import type * as React from 'react';
 import type { PluginSlotName } from '../src/renderer/plugins/registry';
 import type {
+  ApprovalRequestPayload,
+  ApprovalResolvedPayload,
   AskRequestPayload,
   AskResolvedPayload,
   BeforeAgentStartPayload,
@@ -546,6 +548,10 @@ export interface EnsoEventData {
   ask_request: AskRequestPayload;
   /** Enso 派发：提问收尾；by 缺省表示取消 */
   ask_resolved: AskResolvedPayload;
+  /** Enso 派发：看得见的主会话出现工具审批卡（只通知，不能批准）；subagent 表示子代理或 coworker 发起 */
+  approval_request: ApprovalRequestPayload;
+  /** Enso 派发：审批收尾，只发给已推送过 approval_request 的那张卡 */
+  approval_resolved: ApprovalResolvedPayload;
   /** Enso 派发：主会话打开前，需 `contributes.sessionOpen`；处理函数返回 `SessionOpenResult` */
   session_open: SessionOpenPayload;
 }

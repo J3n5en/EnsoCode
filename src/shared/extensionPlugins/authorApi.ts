@@ -30,6 +30,8 @@ import type {
   EventClaimView,
 } from '../types/eventClaims';
 import type {
+  ApprovalRequestPayload,
+  ApprovalResolvedPayload,
   AskRequestPayload,
   AskResolvedPayload,
   ToolCallPayload,
@@ -66,6 +68,8 @@ const checks = [
   true as Assert<Equals<EnsoEventData['tool_result'], ToolResultPayload>>,
   true as Assert<Equals<EnsoEventData['ask_request'], AskRequestPayload>>,
   true as Assert<Equals<EnsoEventData['ask_resolved'], AskResolvedPayload>>,
+  true as Assert<Equals<EnsoEventData['approval_request'], ApprovalRequestPayload>>,
+  true as Assert<Equals<EnsoEventData['approval_resolved'], ApprovalResolvedPayload>>,
   true as Assert<Equals<PublicManifest, ExtensionPluginManifest>>,
   true as Assert<Equals<AuthorKeys, ParsedKeys>>,
 ];
