@@ -1,6 +1,6 @@
 import type { SecretaryBoard, SecretaryCard, SecretaryProposal } from '@shared/types/secretary';
 import { parseHTML } from 'linkedom';
-import { act, createElement, type ReactElement, type ReactNode } from 'react';
+import { act, createElement, type ReactElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   board: null as unknown as SecretaryBoard,
   calls: [] as { name: string; args: unknown }[],
   schedules: [] as Record<string, unknown>[],
+  secretaries: [] as { id: string; name: string | null; order: number }[],
   stateListeners: [] as (() => void)[],
   // 稳定引用：真实 store 只在推送时换对象，每次渲染新建会让订阅它的 effect 反复触发
   secretary: {} as Record<string, unknown>,
@@ -22,24 +23,6 @@ vi.mock('@/i18n', () => ({ useI18n: () => ({ t: translate, locale: 'zh' }) }));
 vi.mock('@/plugins/PluginIcon', () => ({ PluginIcon: () => null }));
 vi.mock('@/plugins/PluginView', () => ({ PluginFrame: () => null }));
 vi.mock('qrcode', () => ({ default: { toDataURL: async () => '' } }));
-vi.mock('@/components/ui/menu', () => ({
-  Menu: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-  MenuTrigger: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
-    <button type="button" {...rest}>
-      {children}
-    </button>
-  ),
-  MenuPopup: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-  MenuItem: ({
-    children,
-    onClick,
-    ...rest
-  }: { children?: ReactNode; onClick?: () => void } & Record<string, unknown>) => (
-    <button type="button" onClick={onClick} {...rest}>
-      {children}
-    </button>
-  ),
-}));
 vi.mock('@/components/ui/switch', () => ({
   Switch: ({
     checked,
@@ -79,7 +62,7 @@ vi.mock('@/stores/secretary', () => ({
   useSecretaryStore: (selector: (state: unknown) => unknown) =>
     selector({
       secretary: h.secretary,
-      secretaries: [],
+      secretaries: h.secretaries,
       states: {},
       focusedId: null,
       resolving: {},
@@ -167,6 +150,7 @@ beforeEach(() => {
   vi.stubGlobal('document', dom.document);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   h.calls = [];
+  h.secretaries = [];
   h.stateListeners = [];
   useSessionPeek.setState({ conversationId: null, from: null });
   h.schedules = [
@@ -327,7 +311,11 @@ describe('SecretaryPanel', () => {
     expect(h.calls.filter((call) => call.name === 'reload')).toHaveLength(2);
   });
 
-  it('顶部显示名字、摘要、更多菜单与设置入口，不再折叠展开重复的进行中列表', async () => {
+  it('顶部平铺 4 个工具图标 + 设置入口，无更多折叠菜单，第二行放工作台/看板切换与多秘书范围', async () => {
+    h.secretaries = [
+      { id: 'sec-1', name: '小安', order: 0 },
+      { id: 'sec-2', name: '小助', order: 1 },
+    ];
     h.board = h.secretary.board = board({
       needsYou: [proposalCard],
       running: [sessionCard('c1')],
@@ -336,12 +324,29 @@ describe('SecretaryPanel', () => {
     await flush();
     expect(text('[data-enso="secretary-panel"]')).toContain('小安');
     expect(text('[data-enso="secretary-summary"]')).toBe('1 waiting · 1 running');
-    expect(container.querySelector('[data-enso="secretary-panel-more"]')).not.toBeNull();
+    expect(container.querySelector('[data-enso="secretary-panel-more"]')).toBeNull();
     expect(container.querySelector('[data-enso="secretary-panel-settings"]')).not.toBeNull();
     expect(container.querySelector('[data-enso="secretary-running-toggle"]')).toBeNull();
+    expect(
+      [...container.querySelectorAll('[data-enso="secretary-panel-tools"] [data-tab]')].map((el) =>
+        el.getAttribute('data-tab')
+      )
+    ).toEqual(['schedules', 'memory', 'contact', 'skills']);
+    expect(text('[data-enso="secretary-schedules-count"]')).toBe('2');
+    // 第二行左侧分段切换 + 右侧多秘书范围下拉
+    expect(
+      [...container.querySelectorAll('[data-enso="secretary-panel-nav"] [data-tab]')].map((el) =>
+        el.getAttribute('data-tab')
+      )
+    ).toEqual(['workbench', 'daily']);
+    expect(
+      container.querySelector(
+        '[data-enso="secretary-panel-nav"] [data-enso="secretary-board-filter"]'
+      )
+    ).not.toBeNull();
   });
 
-  it('工作台首屏只留等你处理、进行中、待办和底部今日交付入口，去掉问候/战报/计数卡/时间线', async () => {
+  it('工作台首屏只留等你处理、进行中、待办，第二行分段切看板并显示今日交付计数', async () => {
     h.board = h.secretary.board = board({
       needsYou: [proposalCard],
       running: [
@@ -363,6 +368,7 @@ describe('SecretaryPanel', () => {
     expect(workbench?.textContent).not.toContain('Today ');
     expect(container.querySelector('[data-enso="secretary-stat"]')).toBeNull();
     expect(container.querySelector('[data-enso="secretary-feed"]')).toBeNull();
+    expect(container.querySelector('[data-enso="secretary-panel-daily-link"]')).toBeNull();
     expect(container.querySelector('[data-enso="secretary-needs-you"]')?.textContent).toContain(
       '重构登录流程'
     );
@@ -376,14 +382,12 @@ describe('SecretaryPanel', () => {
     expect(runningText).not.toContain('feat/x');
     expect(runningText).not.toContain('opus');
     expect(runningText).not.toContain('内部工具输出正文');
-    // 底部交付入口显示今日完成条数，点击可直达看板
-    const dailyLink = container.querySelector('[data-enso="secretary-panel-daily-link"]');
-    expect(dailyLink?.textContent).toContain('1 completed today');
-    click('[data-enso="secretary-panel-daily-link"]');
+    // 第二行看板标签带今日交付计数，点击直切看板再切回工作台
+    expect(text('[data-enso="secretary-daily-completed-count"]')).toBe('1');
+    click('[data-enso="secretary-panel-tab"][data-tab="daily"]');
     await flush();
     expect(container.querySelector('[data-enso="secretary-daily"]')).not.toBeNull();
-    expect(container.querySelector('[data-enso="secretary-panel-back"]')).not.toBeNull();
-    click('[data-enso="secretary-panel-back"]');
+    click('[data-enso="secretary-panel-tab"][data-tab="workbench"]');
     await flush();
     expect(container.querySelector('[data-enso="secretary-workbench"]')).not.toBeNull();
   });

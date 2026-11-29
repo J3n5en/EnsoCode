@@ -129,6 +129,10 @@ beforeEach(() => {
         h.calls.push({ name: 'dismissPending', args: pendingId });
         return { ok: true };
       },
+      mutateTodo: async (request: unknown) => {
+        h.calls.push({ name: 'mutateTodo', args: request });
+        return { ok: true, todoId: 't1' };
+      },
       onStateChanged: () => () => {},
     },
     agent: {
@@ -378,6 +382,103 @@ describe('SecretaryWorkbench 单一待办列表与去重', () => {
       '[The session was stopped]'
     );
     expect(todoRows[1]?.textContent).toContain('记一条普通待办');
+  });
+
+  it('待办默认只显单行标题，带 detail 或旧多行文本点击原地展开详情', async () => {
+    const longSingleLine =
+      '这是一条历史遗留的非常长的单行待办文本用来确认未拆分详情时也会折叠为单行并可点击展开';
+    h.board = {
+      needsYou: [],
+      running: [],
+      todos: [
+        {
+          id: 't-detail',
+          text: '重做秘书顶栏',
+          detail: '去掉更多菜单，工具图标直接放第一行',
+          createdAt: 1,
+          updatedAt: 2,
+        },
+        {
+          id: 't-legacy-multiline',
+          text: '修看板排序\n第二行是旧格式里混写的详细要求',
+          createdAt: 1,
+          updatedAt: 2,
+        },
+        {
+          id: 't-legacy-long',
+          text: longSingleLine,
+          createdAt: 1,
+          updatedAt: 2,
+        },
+        {
+          id: 't-short',
+          text: '写周报',
+          createdAt: 1,
+          updatedAt: 2,
+        },
+      ],
+      done: [],
+    };
+    await render(<SecretaryWorkbench name="小安" />);
+    const rows = Array.from(container.querySelectorAll('[data-enso="secretary-todo"]'));
+    expect(rows).toHaveLength(4);
+    // 默认折叠：detail 与旧多行剩余内容都不展示
+    expect(container.querySelector('[data-enso="secretary-todo-detail"]')).toBeNull();
+    expect(rows[0]?.textContent).toContain('重做秘书顶栏');
+    expect(rows[0]?.textContent).not.toContain('去掉更多菜单');
+    expect(rows[1]?.textContent).toContain('修看板排序');
+    expect(rows[1]?.textContent).not.toContain('第二行是旧格式');
+    // 短待办不需要展开按钮；长单行待办给展开按钮
+    expect(rows[2]?.querySelector('[data-enso="secretary-todo-toggle"]')).not.toBeNull();
+    expect(rows[3]?.querySelector('[data-enso="secretary-todo-toggle"]')).toBeNull();
+
+    // 点击第一条展开 detail
+    act(() => {
+      (rows[0].querySelector('[data-enso="secretary-todo-toggle"]') as HTMLElement).click();
+    });
+    expect(rows[0].querySelector('[data-enso="secretary-todo-detail"]')?.textContent).toBe(
+      '去掉更多菜单，工具图标直接放第一行'
+    );
+    // 点击第二条展开旧多行剩余部分
+    act(() => {
+      (rows[1].querySelector('[data-enso="secretary-todo-toggle"]') as HTMLElement).click();
+    });
+    expect(rows[1].querySelector('[data-enso="secretary-todo-detail"]')?.textContent).toBe(
+      '第二行是旧格式里混写的详细要求'
+    );
+  });
+
+  // 真实场景：中文输入法按回车确认候选词时 keydown 是 key=Enter、isComposing=true，不能当成保存
+  it('编辑待办时输入法组字中按回车不保存，组字结束后回车才保存', async () => {
+    h.board = {
+      needsYou: [],
+      running: [],
+      todos: [{ id: 't1', text: '修看板排序', createdAt: 1, updatedAt: 2 }],
+      done: [],
+    };
+    await render(<SecretaryWorkbench name="小安" />);
+    act(() => {
+      (container.querySelector('button[aria-label="[Edit]"]') as HTMLElement).click();
+    });
+    const press = (isComposing: boolean) =>
+      act(() => {
+        const input = container.querySelector('[data-enso="secretary-todo-edit-title"]');
+        if (!input) throw new Error('Missing todo edit input');
+        const event = new window.Event('keydown', { bubbles: true, cancelable: true });
+        Object.defineProperties(event, {
+          key: { value: 'Enter' },
+          isComposing: { value: isComposing },
+        });
+        input.dispatchEvent(event);
+      });
+    press(true);
+    expect(h.calls.filter((call) => call.name === 'mutateTodo')).toEqual([]);
+    expect(container.querySelector('[data-enso="secretary-todo-editor"]')).not.toBeNull();
+    press(false);
+    expect(h.calls.filter((call) => call.name === 'mutateTodo')).toEqual([
+      { name: 'mutateTodo', args: { action: 'update', todoId: 't1', text: '修看板排序' } },
+    ]);
+    expect(container.querySelector('[data-enso="secretary-todo-editor"]')).toBeNull();
   });
 });
 

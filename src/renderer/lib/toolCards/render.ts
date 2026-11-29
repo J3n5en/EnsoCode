@@ -564,7 +564,9 @@ register('todo_item_add', (call, ctx) => {
   const args = rec(call.args);
   const output = rec(parseJson(call.output));
   const text = str(output?.text) ?? str(args?.text) ?? ctx.t('Not set');
+  const detail = str(output?.detail) ?? str(args?.detail);
   const rows = [
+    ...(detail ? [{ label: ctx.t('Details'), value: detail }] : []),
     ...(typeof output?.dueAt === 'number' || typeof args?.dueAt === 'number'
       ? [{ label: ctx.t('Due time'), value: formatStamp(Number(output?.dueAt ?? args?.dueAt)) }]
       : []),
@@ -623,6 +625,13 @@ register('todo_item_update', (call, ctx) => {
           after: String(after.text ?? ''),
         });
       }
+    }
+    if (String(before.detail ?? '') !== String(after.detail ?? '')) {
+      diffs.push({
+        label: ctx.t('Details'),
+        before: str(before.detail) ?? ctx.t('Not set'),
+        after: str(after.detail) ?? ctx.t('Not set'),
+      });
     }
     if ((before.dueAt ?? null) !== (after.dueAt ?? null)) {
       diffs.push({

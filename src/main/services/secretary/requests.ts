@@ -1,5 +1,6 @@
 import { checkAvatarImage } from '@shared/bots/cardPng';
 import { parseProfile } from '@shared/secretary/parse';
+import { SECRETARY_TODO_DETAIL_MAX } from '@shared/secretary/tools';
 import type { AttachedImage, ConversationAuthority, ProjectAuthority } from '@shared/types/agent';
 import type {
   DispatchDraft,
@@ -163,11 +164,14 @@ export function parseTodoMutateRequest(value: unknown): SecretaryTodoMutate | nu
   if (value.action === 'add') {
     const text = nonEmpty(value.text);
     if (!text) return null;
+    const detail = nonEmpty(value.detail);
+    if (detail && detail.length > SECRETARY_TODO_DETAIL_MAX) return null;
     const dueAt = time(value.dueAt);
     const projectId = nonEmpty(value.projectId);
     return {
       action: 'add',
       text,
+      ...(detail ? { detail } : {}),
       ...(dueAt !== undefined ? { dueAt } : {}),
       ...(projectId ? { projectId } : {}),
     };
@@ -176,13 +180,23 @@ export function parseTodoMutateRequest(value: unknown): SecretaryTodoMutate | nu
     const todoId = nonEmpty(value.todoId);
     if (!todoId) return null;
     const text = nonEmpty(value.text);
+    const detail =
+      value.detail === null
+        ? null
+        : typeof value.detail === 'string'
+          ? (nonEmpty(value.detail) ?? null)
+          : undefined;
+    if (detail && detail.length > SECRETARY_TODO_DETAIL_MAX) return null;
     const done = typeof value.done === 'boolean' ? value.done : undefined;
     const dueAt = value.dueAt === null ? null : time(value.dueAt);
-    if (text === undefined && done === undefined && dueAt === undefined) return null;
+    if (text === undefined && detail === undefined && done === undefined && dueAt === undefined) {
+      return null;
+    }
     return {
       action: 'update',
       todoId,
       ...(text !== undefined ? { text } : {}),
+      ...(detail !== undefined ? { detail } : {}),
       ...(done !== undefined ? { done } : {}),
       ...(dueAt !== undefined ? { dueAt } : {}),
     };
