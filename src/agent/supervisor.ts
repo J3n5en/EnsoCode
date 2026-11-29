@@ -277,7 +277,7 @@ import {
   unregisterSecretaryCacheSession,
 } from './longCacheRetention';
 import { McpManager } from './mcp';
-import { partitionMcpNamespaces } from './mcpNames';
+import { partitionMcpNamespaces, withoutMcpServers } from './mcpNames';
 import { MCP_SERVER_REGISTRY_DIR } from './mcpStdio';
 import { createMessageCoworkerTool } from './messageCoworker';
 import { createMessageMainTool } from './messageMain';
@@ -2230,7 +2230,10 @@ export class SessionSupervisor {
           command.dcgExtraPacks,
           command.secretaryTrustedPluginIds,
           command.secretaryOps,
-          command.secretaryTrustedToolNames
+          command.secretaryTrustedToolNames,
+          command.sessionPluginTools,
+          command.sessionEnv,
+          command.sessionMcpServers
         );
         if (command.forkFrom) this.injectForkTranscript(command.identity, command.forkFrom);
         return;
@@ -2971,7 +2974,13 @@ export class SessionSupervisor {
     dcgExtraPacks: readonly string[] = [],
     secretaryTrustedPluginIds: readonly string[] = [],
     secretaryOps?: readonly string[],
-    secretaryTrustedToolNames: readonly string[] = []
+    secretaryTrustedToolNames: readonly string[] = [],
+    /** pluginToolDescriptors 里只属于本会话（session_open）的工具：子会话不继承 */
+    sessionPluginToolNames: readonly string[] = [],
+    /** session_open 注入本地 shell 的变量：只给父会话，子会话不继承 */
+    sessionEnv?: Readonly<Record<string, string>>,
+    /** mcpServers 里只属于本会话（session_open）的服务：子会话不继承 */
+    sessionMcpServerNames: readonly string[] = []
   ): Promise<void> {
     const sessionId = identity.sessionId;
     const sessionEditMode = resolveEditMode(requestedEditMode, hashlineEditEnabled);
@@ -3282,7 +3291,8 @@ export class SessionSupervisor {
       toolGate: ApprovalGate,
       cp?: CheckpointManager,
       writeScope?: readonly string[],
-      foregroundSessionId = sessionId
+      foregroundSessionId = sessionId,
+      shellEnv?: Readonly<Record<string, string>>
     ): Def[] => {
       const guarded = (definition: Def): Def => (cp ? withCheckpoint(definition, cp) : definition);
       const claimContext = { owner: sessionId, cwd };
@@ -3343,6 +3353,7 @@ export class SessionSupervisor {
             remote: Boolean(remoteOps),
             preference: windowsLocalShell,
             operations: remoteOps?.bash,
+            ...(shellEnv && !remoteOps ? { env: shellEnv } : {}),
           }) as unknown as Def,
           {
             binaryPath: process.env.ENSO_RTK_PATH,
@@ -3355,7 +3366,9 @@ export class SessionSupervisor {
         this.bgTasks,
         foregroundSessionId,
         cwd,
-        backgroundTransform
+        backgroundTransform,
+        undefined,
+        remoteOps ? undefined : shellEnv
       );
       // 提权只在本机 bash：远程会话的 sudo 在远端，连不上本机 askpass 服务
       const elevation = remoteOps ? null : prepareElevation();
@@ -3380,6 +3393,12 @@ export class SessionSupervisor {
     };
     const wrapMcpTools = (toolGate: ApprovalGate): Def[] =>
       mcpTools.map((tool) => withApproval(toolGate, 'mcp', tool));
+    /** 子会话的 MCP：去掉 session_open 只追加给本会话的服务 */
+    const parentOnlyMcp = (server: string) => sessionMcpServerNames.includes(server);
+    const wrapChildMcpTools = (toolGate: ApprovalGate): Def[] =>
+      withoutMcpServers(mcpTools, sessionMcpServerNames).map((tool) =>
+        withApproval(toolGate, 'mcp', tool)
+      );
     /** 按需 MCP：首次 codemode / tool_search 调用时连接，工具经同一套审批与装饰后动态注册 */
     const deferredMcpLoader =
       (toolGate: ApprovalGate, finish: (tools: Def[]) => Def[]) =>
@@ -3391,7 +3410,7 @@ export class SessionSupervisor {
       };
     const buildCoreTools = (): Def[] => [
       ...(toolEnabled(WORKSPACE_WRITE_TOOL_ID)
-        ? buildBaseTools(gate, checkpoints)
+        ? buildBaseTools(gate, checkpoints, undefined, undefined, sessionEnv)
         : readOnlyTools(gate)),
       ...wrapMcpTools(gate),
     ];
@@ -3427,7 +3446,9 @@ export class SessionSupervisor {
               resolved?.displayName ?? agentType?.name,
               resolved?.tools === 'readonly' || agentType?.tools === 'readonly'
                 ? []
-                : pluginToolDescriptors,
+                : pluginToolDescriptors.filter(
+                    (tool) => !sessionPluginToolNames.includes(tool.name)
+                  ),
               childPluginEventPlan(pluginEventPlan)
             )
           : undefined;
@@ -3468,7 +3489,7 @@ export class SessionSupervisor {
         const typed = Boolean(resolved || agentType);
         const childCodemode = new CodemodeHost({
           codemode: toolEnabled('isolated_sandbox'),
-          deferredServers: typed ? [] : deferredMcp,
+          deferredServers: typed ? [] : deferredMcp.filter((server) => !parentOnlyMcp(server.name)),
         });
         const selectedSkillPaths = resolved?.skillPaths ?? agentType?.skillPaths ?? [];
         const branchContext = this.branchContextExtension(() =>
@@ -3550,7 +3571,7 @@ export class SessionSupervisor {
                     ]
                   : []),
               ]),
-          ...(typed ? typeMcpTools : wrapMcpTools(childGate)),
+          ...(typed ? typeMcpTools : wrapChildMcpTools(childGate)),
           ...childPluginTools,
           ...(extraTools as Def[]),
           ...(childExploreFold ? createExploreFoldTools(childExploreFold) : []),

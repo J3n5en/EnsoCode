@@ -66,6 +66,11 @@ import {
   parsePluginInjectSender,
   parsePluginMessageSource,
 } from '../extensionPlugins/protocol';
+import {
+  isSessionEnvNameAllowed,
+  isSessionEnvValue,
+  SESSION_ENV_MAX,
+} from '../extensionPlugins/sessionOpen';
 import { parsePluginToolName } from '../extensionPlugins/toolName';
 import type { PluginEventPlan, PluginToolDescriptor } from '../extensionPlugins/types';
 import { type ImageGenerationConfig, parseImageGenerationConfig } from '../imageGeneration';
@@ -1476,6 +1481,12 @@ export type AgentCommand =
       mcpServers?: McpServerSpawnConfig[];
       /** 已启用 Enso 插件的 agent 工具；执行经 plugin-tool-invoke 回到 Main */
       pluginTools?: PluginToolDescriptor[];
+      /** pluginTools 里由 session_open 只追加给本会话的工具名；子会话不继承 */
+      sessionPluginTools?: string[];
+      /** mcpServers 里由 session_open 只追加给本会话的服务名；子会话不继承 */
+      sessionMcpServers?: string[];
+      /** session_open 注入本会话本地 shell 的环境变量；不覆盖已有变量，子会话不继承 */
+      sessionEnv?: Record<string, string>;
       /** 秘书自造工具；名字、描述与参数结构由 Main 下发，执行经 secretary-invoke 回到 Main */
       secretaryTools?: SecretaryToolDescriptor[];
       /** 已启用 Enso 插件的 workflow 预设文件（绝对路径，已按插件预设圈定） */
@@ -4210,6 +4221,12 @@ const parseIdentityOnlyCommand = (value: Record<string, unknown>): AgentCommand 
     ? (value as unknown as AgentCommand)
     : null;
 };
+/** session_open 追加项的名字清单（工具名上限 64，MCP 服务名带插件前缀放宽到 200） */
+const isSessionNameList = (value: unknown, maxLength: number): boolean =>
+  Array.isArray(value) &&
+  value.length <= 200 &&
+  value.every((name) => typeof name === 'string' && name.length > 0 && name.length <= maxLength);
+
 const agentCommandParsers = {
   'oauth-pool-result': (value: Record<string, unknown>): AgentCommand | null => {
     return hasOnlyKeys(value, ['type', 'requestId', 'accountKey', 'selectionReceipt', 'error']) &&
@@ -4256,6 +4273,9 @@ const agentCommandParsers = {
         'skillPaths',
         'mcpServers',
         'pluginTools',
+        'sessionPluginTools',
+        'sessionMcpServers',
+        'sessionEnv',
         'secretaryTools',
         'workflowPresetFiles',
         'pluginEvents',
@@ -4310,6 +4330,17 @@ const agentCommandParsers = {
           )
         )) ||
       (value.pluginTools !== undefined && !isPluginToolList(value.pluginTools)) ||
+      (value.sessionPluginTools !== undefined &&
+        !isSessionNameList(value.sessionPluginTools, 64)) ||
+      (value.sessionMcpServers !== undefined && !isSessionNameList(value.sessionMcpServers, 200)) ||
+      (value.sessionEnv !== undefined &&
+        !(
+          isRecord(value.sessionEnv) &&
+          Object.keys(value.sessionEnv).length <= SESSION_ENV_MAX &&
+          Object.entries(value.sessionEnv).every(
+            ([key, entry]) => isSessionEnvNameAllowed(key) && isSessionEnvValue(entry)
+          )
+        )) ||
       (value.secretaryTools !== undefined &&
         parseSecretaryToolDescriptors(value.secretaryTools) === null) ||
       (value.workflowPresetFiles !== undefined &&

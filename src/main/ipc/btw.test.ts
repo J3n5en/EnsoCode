@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   currentIdentity: vi.fn(),
   sessionFile: vi.fn(),
   cleanup: vi.fn(),
+  openPluginSession: vi.fn(async () => undefined),
 }));
 
 vi.mock('electron', () => ({
@@ -56,6 +57,7 @@ vi.mock('../services/sessionFileCleanup', () => ({
 }));
 vi.mock('./agent', () => ({
   getSourceAuthorityRegistry: () => ({ conversation: mocks.authorityConversation }),
+  openPluginSession: mocks.openPluginSession,
   resolveConversationWorkspace: mocks.workspace,
 }));
 vi.mock('./sessionIndex', () => ({
@@ -185,6 +187,12 @@ describe('btw IPC', () => {
     ).resolves.toEqual({ ok: true });
     expect(mocks.prepareParent).toHaveBeenCalled();
     expect(mocks.linkBtw).toHaveBeenCalledWith('btw-1', 'parent-1');
+    // 旁支会话打开前问插件 session_open，带上所属主会话
+    expect(mocks.openPluginSession).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'btw-1' }),
+      expect.objectContaining({ sessionId: 'btw-1', cwd: '/repo' }),
+      'parent-1'
+    );
     expect(mocks.spawnSession).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: 'btw-1' }),
       expect.objectContaining({

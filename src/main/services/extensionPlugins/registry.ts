@@ -40,6 +40,7 @@ function isGrant(v: unknown): boolean {
     isStringArray(v.intercepts) &&
     typeof v.resident === 'boolean' &&
     (v.styles === undefined || typeof v.styles === 'boolean') &&
+    (v.sessionEnv === undefined || isStringArray(v.sessionEnv)) &&
     Array.isArray(v.mcp) &&
     v.mcp.every(
       (s) =>

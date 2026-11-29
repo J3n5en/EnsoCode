@@ -1,4 +1,5 @@
 import type { PluginArtifactInfo } from '@shared/extensionPlugins/protocol';
+import { describeSessionOpen } from '@shared/extensionPlugins/sessionOpen';
 import type {
   ExtensionPluginConfigField,
   ExtensionPluginInstallPreview,
@@ -594,6 +595,12 @@ function InstallPreviewDetails({ preview }: { preview: ExtensionPluginInstallPre
         <p className="text-muted-foreground text-xs">
           {t('Host MCP tools it may call')}：
           <span className="font-mono">{preview.mcpTools.join(', ')}</span>
+        </p>
+      )}
+      {preview.sessionOpen && describeSessionOpen(preview.sessionOpen) && (
+        <p className="text-xs">
+          会话打开时按会话追加：
+          <span className="font-mono">{describeSessionOpen(preview.sessionOpen)}</span>
         </p>
       )}
       {preview.warnings.map((warning) => (

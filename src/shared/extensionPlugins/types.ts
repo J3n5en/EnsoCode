@@ -145,6 +145,8 @@ export interface ExtensionPluginInstallPreview {
   addedPermissions?: ExtensionPluginPermission[];
   /** 相对已同意的授权是否扩大；新安装恒为 true */
   expands: boolean;
+  /** 清单 contributes.sessionOpen：会话打开时可能按会话追加的名字 */
+  sessionOpen?: { tools: string[]; mcpServers: string[]; env: string[] };
 }
 
 /** 会话下发给 worker 的插件工具描述 */

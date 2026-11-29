@@ -200,6 +200,7 @@ function readDeclared(pluginRoot: string, pluginId: string): Declared {
         if (isRecord(item) && typeof item.event === 'string') eventNames.add(item.event);
       }
     }
+    if (isRecord(contrib.sessionOpen)) eventNames.add('session_open');
     return {
       known: true,
       pluginId: typeof raw.id === 'string' ? raw.id : pluginId,

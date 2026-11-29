@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isPluginId, parseExtensionPluginManifest } from '@shared/extensionPlugins/manifest';
+import { describeSessionOpen } from '@shared/extensionPlugins/sessionOpen';
 import type {
   ExtensionPluginConfigField,
   ExtensionPluginInstallPreview,
@@ -62,6 +63,9 @@ export function formatInstallPreview(p: ExtensionPluginInstallPreview): string {
     `  MCP：${list(p.mcpServers.map((m) => `${m.name}: ${[m.command, ...m.args].join(' ')}`))}`,
     `  可调用的宿主 MCP 工具：${list(p.mcpTools)}`,
     `  环境变量：${list(p.env)}`,
+    ...(p.sessionOpen
+      ? [`  会话打开时按会话追加：${describeSessionOpen(p.sessionOpen) || '无'}`]
+      : []),
     `  可调用插件：${list(p.interop)}`,
     `  常驻：${p.resident ? '是' : '否'}`,
     `  事件：${list(p.events.map((event) => `${event.event}（${event.mode}${event.failClosed ? '，失败即拒绝' : ''}）`))}`,

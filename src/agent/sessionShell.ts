@@ -46,6 +46,8 @@ export function createSessionCommandTool(input: {
   remote?: boolean;
   preference?: WindowsLocalShell;
   operations?: BashOperations;
+  /** 插件 session_open 注入的变量：只补本地 shell 里没有的键；远程 operations 忽略 */
+  env?: Readonly<Record<string, string>>;
   /** 测试注入；缺省与执行阶段相同的 pi 解析顺序（pwsh 优先，回落 Windows PowerShell） */
   resolvePowerShell?: () => { shell: string };
 }): ReturnType<typeof createBashToolDefinition> {
@@ -62,7 +64,7 @@ export function createSessionCommandTool(input: {
         ? createLocalBashOperations
         : () => withFileBackedExec(createLocalBashOperations());
   // 远程 operations 由 ssh 执行器负责环境，不套本地硬化
-  const operations = input.operations ?? withHardenedEnv(local(), kind);
+  const operations = input.operations ?? withHardenedEnv(local(), kind, input.env);
   const options = { operations: withDetachableExec(operations) };
   if (kind === 'bash') return createBashToolDefinition(input.cwd, options);
   const definition = createPowerShellToolDefinition(input.cwd, options);

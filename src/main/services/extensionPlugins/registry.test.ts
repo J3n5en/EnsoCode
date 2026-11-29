@@ -177,4 +177,26 @@ describe('插件登记表', () => {
     ]);
     expect(read.discarded).toEqual(['a.s']);
   });
+
+  it('授权里的 sessionEnv 可缺省，是字符串数组时读回，类型不对的记录丢弃', () => {
+    const root = tempRoot();
+    writeFileSync(
+      join(root, 'registry.json'),
+      JSON.stringify({
+        version: 2,
+        plugins: [
+          { ...valid, grant: { ...valid.grant, sessionEnv: ['BOARD_ID'] } },
+          { ...valid, id: 'a.n' },
+          { ...valid, id: 'a.x', grant: { ...valid.grant, sessionEnv: 'BOARD_ID' } },
+          { ...valid, id: 'a.y', grant: { ...valid.grant, sessionEnv: [1] } },
+        ],
+      })
+    );
+    const read = readRegistry(root);
+    expect(read.plugins.map((p) => [p.id, p.grant.sessionEnv])).toEqual([
+      ['example.demo', ['BOARD_ID']],
+      ['a.n', undefined],
+    ]);
+    expect(read.discarded).toEqual(['a.x', 'a.y']);
+  });
 });
