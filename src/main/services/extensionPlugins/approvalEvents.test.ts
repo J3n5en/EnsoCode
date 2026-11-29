@@ -122,6 +122,16 @@ describe('PluginApprovalEvents', () => {
     expect(long.data.summary).toContain('[REDACTED]');
   });
 
+  it('限长切口处的半截密钥被前面的脱敏挤进前 500 字符时也不漏', () => {
+    const mapper = new PluginApprovalEvents();
+    // 前一段长密钥脱敏后只剩 [REDACTED]，第 2000 字符处的密钥只剩 sk- 加 6 个字符，认不出
+    const summary = `echo sk-${'a'.repeat(1982)} sk-bcdefghijklmnopqrstuvwxyz0123456789 tail`;
+    const [item] = mapper.observe(request(root, 'cut', { summary }), notBot);
+    if (item?.event !== 'approval_request') throw new Error('expected approval_request');
+    expect(item.data.summary).not.toContain('sk-bcd');
+    expect(item.data.summary).toBe('echo [REDACTED] ');
+  });
+
   it('空 summary 原样给出', () => {
     const mapper = new PluginApprovalEvents();
     const [item] = mapper.observe(request(root, 'e', { summary: '' }), notBot);

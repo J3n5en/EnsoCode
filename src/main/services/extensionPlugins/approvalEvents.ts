@@ -24,9 +24,14 @@ const rootOf = (sessionId: string) => {
   return sep === -1 ? sessionId : sessionId.slice(0, sep);
 };
 
-/** 先限长再脱敏（约束正则开销），脱敏后才截断：被截成两半的密钥不会漏出未打码的前半 */
+/**
+ * 先限长再脱敏（约束正则开销），脱敏后才截断：被截成两半的密钥不会漏出未打码的前半。
+ * 限长切口处的半截 token 认不出是密钥，脱敏缩短后可能落进前 500 字符，所以切掉它
+ */
 export function approvalSummary(raw: string): string {
-  const redacted = redactSecrets(raw.slice(0, APPROVAL_SUMMARY_MAX * 4));
+  const limit = APPROVAL_SUMMARY_MAX * 4;
+  const head = raw.length > limit ? raw.slice(0, limit).replace(/\S+$/, '') : raw;
+  const redacted = redactSecrets(head);
   return redacted.length > APPROVAL_SUMMARY_MAX
     ? `${redacted.slice(0, APPROVAL_SUMMARY_MAX - 1)}…`
     : redacted;
