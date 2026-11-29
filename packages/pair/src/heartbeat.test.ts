@@ -111,14 +111,14 @@ describe('attachHeartbeat 周期探测容错', () => {
     const ws = new FakeWs();
     const onDead = vi.fn();
     const hb = attachHeartbeat(ws as unknown as WebSocket, onDead);
-    expect(VISIBILITY_PROBE_MS).toBe(600);
-    expect(adaptiveProbeTimeoutMs(null)).toBe(600);
-    expect(adaptiveProbeTimeoutMs(40)).toBe(600);
+    expect(VISIBILITY_PROBE_MS).toBe(1_000);
+    expect(adaptiveProbeTimeoutMs(null)).toBe(1_000);
+    expect(adaptiveProbeTimeoutMs(40)).toBe(1_000);
     expect(adaptiveProbeTimeoutMs(400)).toBe(1_450);
     expect(adaptiveProbeTimeoutMs(2_000)).toBe(2_500);
     hb.probe(VISIBILITY_PROBE_MS);
 
-    vi.advanceTimersByTime(599);
+    vi.advanceTimersByTime(999);
     expect(onDead).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     expect(onDead).toHaveBeenCalledOnce();
@@ -137,6 +137,35 @@ describe('attachHeartbeat 周期探测容错', () => {
     // 仍应按第一次 probe 的剩余 320ms 到期判死，而不是被重置成新的 600ms
     vi.advanceTimersByTime(319);
     expect(onDead).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(onDead).toHaveBeenCalledOnce();
+  });
+
+  it('周期心跳 deadline 在途时 probe 仍按 probe 的超时判死，不被拖成再探 8s', () => {
+    const ws = new FakeWs();
+    const onDead = vi.fn();
+    const hb = attachHeartbeat(ws as unknown as WebSocket, onDead);
+    // 周期 ping 的 8s deadline 在 t=8000 到期，那一轮只是第 1 次未命中
+    vi.advanceTimersByTime(7_500);
+    hb.probe(1_000);
+    vi.advanceTimersByTime(999);
+    expect(onDead).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(onDead).toHaveBeenCalledOnce();
+  });
+
+  it('事件循环冻结导致在途 deadline 已过期时，probe 重新计时而不是沿用过期的判死', () => {
+    const ws = new FakeWs();
+    const onDead = vi.fn();
+    const hb = attachHeartbeat(ws as unknown as WebSocket, onDead);
+    hb.probe(1_000);
+    vi.advanceTimersByTime(500);
+    // 退后台挂起：墙钟走了 30s，计时器没机会触发，回前台再探一次
+    vi.setSystemTime(Date.now() + 30_000);
+    hb.probe(1_000);
+    vi.advanceTimersByTime(999);
+    expect(onDead).not.toHaveBeenCalled();
+    expect(ws.sent.filter((s) => s === 'ping').length).toBe(3);
     vi.advanceTimersByTime(1);
     expect(onDead).toHaveBeenCalledOnce();
   });

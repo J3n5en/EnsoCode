@@ -764,4 +764,45 @@ describe('DeskTunnel', () => {
       vi.stubGlobal('document', origDocument);
     }
   });
+
+  it('低优通道超时收口只拒绝它自己，同 slot 在途的主通道请求照常兑现', async () => {
+    const origWindow = globalThis.window;
+    const origDocument = globalThis.document;
+    vi.stubGlobal('window', { addEventListener: () => {}, removeEventListener: () => {} });
+    vi.stubGlobal('document', {
+      visibilityState: 'visible',
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+    try {
+      const { tunnel, frame, cid } = createOnlineTunnel();
+      tunnel.start();
+      const bg = frame.invoke('worktree:list', JSON.stringify([]));
+      const bgRejected = expect(bg).rejects.toThrow('remote-invoke-timeout');
+      await vi.advanceTimersByTimeAsync(29_000);
+      const main = frame.invoke('settings:read', '[]');
+      await vi.advanceTimersByTimeAsync(3_000);
+      await bgRejected;
+
+      const req = mockState.sent
+        .filter(
+          (m): m is Extract<PhoneToHost, { type: 'rpc-invoke' }> =>
+            m.type === 'rpc-invoke' && m.ch === 'settings:read'
+        )
+        .at(-1);
+      expect(req).toBeDefined();
+      mockState.events?.onRemoteFrame?.({
+        type: 'rpc-result',
+        cid,
+        id: req!.id,
+        ok: true,
+        data: { ok: true },
+      });
+      await expect(main).resolves.toBe(JSON.stringify({ ok: true }));
+      tunnel.stop();
+    } finally {
+      vi.stubGlobal('window', origWindow);
+      vi.stubGlobal('document', origDocument);
+    }
+  });
 });

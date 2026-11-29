@@ -194,17 +194,8 @@ const QUIC_FAILURE_COOLDOWN_MS = 60_000;
 export const QUIC_TRANSIENT_COOLDOWN_MS = 5_000;
 const QUIC_BULK_BYTES = 16 * 1024;
 
-function isTransientQuicFailure(reason: string, diag: string | null): boolean {
-  const text = `${reason} ${diag ?? ''}`;
-  return (
-    text.includes('POSIXErrorCode(rawValue: 12)') ||
-    text.includes('Cannot allocate memory') ||
-    text.includes('POSIXErrorCode(rawValue: 50)') ||
-    text.includes('POSIXErrorCode(rawValue: 51)') ||
-    text.includes('Network is down') ||
-    text.includes('Network is unreachable')
-  );
-}
+/** 只看最终失败原因：等待期诊断里残留的 ENETDOWN 不能把随后的 TLS/握手失败洗成瞬态 */
+const TRANSIENT_QUIC_FAILURE = /POSIXErrorCode\(rawValue: (?:12|50|51)\)/;
 /**
  * 竞速输家可能已在中继注册：它的握手晚到会把胜者以 4001 顶掉。这段时间内的 4001
  * 是自己顶自己，按普通断线重连，不能让 PairClient 停在「已在其他页面打开」。
@@ -768,7 +759,7 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
           this.quicId = null;
           const diag = this.lastNativeDiag ? `;${this.lastNativeDiag}` : '';
           this.transportDetail = `quic-close(${code},${reason || 'empty'}${diag})`;
-          const cooldownMs = isTransientQuicFailure(reason, this.lastNativeDiag)
+          const cooldownMs = TRANSIENT_QUIC_FAILURE.test(reason)
             ? QUIC_TRANSIENT_COOLDOWN_MS
             : QUIC_FAILURE_COOLDOWN_MS;
           quicCooldownUntil.set(this.relayKey, Date.now() + cooldownMs);

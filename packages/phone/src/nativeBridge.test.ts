@@ -624,6 +624,67 @@ describe('nativeBridge (iOS 原生壳桥接 + QUIC Happy Eyeballs 回落)', () =
     sock3.close();
   });
 
+  it('等待期诊断里出现过 ENETDOWN，但最终是 TLS 等真实失败时仍冷却 60s', async () => {
+    let closeCb: ((id: string, code: number, reason: string) => void) | null = null;
+    let diagCb: ((id: string, detail: string) => void) | null = null;
+    class FakeWS {
+      readyState = 0;
+      binaryType = '';
+      onopen = null;
+      onmessage = null;
+      onclose = null;
+      onerror = null;
+      send() {}
+      close() {}
+    }
+    (globalThis as Record<string, unknown>).WebSocket = FakeWS;
+    const nativeMock = {
+      platform: 'ios' as const,
+      quic: true,
+      deskProxy: true,
+      openQuic: vi.fn(),
+      closeQuic: vi.fn(),
+      onQuicOpen: () => {},
+      onQuicControl: () => {},
+      onQuicBinary: () => {},
+      onQuicClose: (cb: (id: string, code: number, reason: string) => void) => {
+        closeCb = cb;
+      },
+      onQuicDiag: (cb: (id: string, detail: string) => void) => {
+        diagCb = cb;
+      },
+    };
+    (window as unknown as Record<string, unknown>).__ensoNative = nativeMock;
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ ok: true, quic: true, quicPort: 443, alpn: 'enso-pair/1' }), {
+          status: 200,
+        })
+    ) as unknown as typeof fetch;
+    const open = () =>
+      createNativeOrBrowserRelaySocket({
+        relayUrl: 'https://real-fail-ios.example.com',
+        wsUrl: 'wss://real-fail-ios.example.com/v1/pair/p9?role=guest&token=t9',
+        pairId: 'p9',
+        role: 'guest',
+        token: 't9',
+      });
+
+    const sock1 = open();
+    await vi.advanceTimersByTimeAsync(10);
+    const id1 = nativeMock.openQuic.mock.calls[0][0].id as string;
+    diagCb?.(id1, 'group-waiting:POSIXErrorCode(rawValue: 50): Network is down');
+    closeCb?.(id1, 1006, 'quic-failed:-9836: bad protocol version');
+    expect(sock1.transportKind).toBe('ws');
+    sock1.close();
+
+    await vi.advanceTimersByTimeAsync(6_000);
+    const sock2 = open();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(nativeMock.openQuic).toHaveBeenCalledTimes(1);
+    sock2.close();
+  });
+
   it('兼容 attachHeartbeat 的 addEventListener/removeEventListener（WSS 回落与 QUIC 路径都不抛异常）', async () => {
     const sent: unknown[] = [];
     let fakeWs: {
