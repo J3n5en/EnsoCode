@@ -712,13 +712,19 @@ type SchemaRecord = Record<string, unknown>;
 const isSchemaRecord = (value: unknown): value is SchemaRecord =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
-/** 防菱形引用指数膨胀：超过这个嵌套深度的引用直接退化 */
+/** 引用嵌套深度上限：超过的引用直接退化 */
 const MAX_REF_DEPTH = 16;
+/**
+ * 一份 schema 里引用展开的总次数上限。菱形引用（多个字段引用同一定义、层层如此）
+ * 不成环也不超深度，展开量却随层数指数增长；超出时整体降低展开深度重来。
+ */
+const MAX_REF_EXPANSIONS = 512;
 
 /**
  * Gemini 不认 `$defs`/`definitions`/`$ref`，只删定义会留下悬空 `$ref` 被后端 400，
  * 所以先把根上的本地引用内联展开。环、过深或解析不到的引用退化成宽松 schema `{}`；
- * `$ref` 的兄弟字段覆盖在展开结果之上。
+ * `$ref` 的兄弟字段覆盖在展开结果之上。总展开次数超预算时逐级降低深度，
+ * 让靠近根的引用保持展开、深处的统一退化。
  */
 export function expandSchemaRefs(schema: unknown): unknown {
   if (!isSchemaRecord(schema)) return schema;
@@ -734,23 +740,41 @@ export function expandSchemaRefs(schema: unknown): unknown {
     }
     return node;
   };
-  const walk = (value: unknown, stack: readonly string[]): unknown => {
-    if (Array.isArray(value)) return value.map((entry) => walk(entry, stack));
-    if (!isSchemaRecord(value)) return value;
-    const out: SchemaRecord = {};
-    const ref = value.$ref;
-    if (typeof ref === 'string' && !stack.includes(ref) && stack.length < MAX_REF_DEPTH) {
-      const target = resolve(ref);
-      if (isSchemaRecord(target)) Object.assign(out, walk(target, [...stack, ref]));
-    }
-    for (const [key, raw] of Object.entries(value)) {
-      if (key === '$ref' && typeof raw === 'string') continue;
-      if (value === schema && (key === '$defs' || key === 'definitions')) continue;
-      out[key] = walk(raw, stack);
-    }
-    return out;
+  const expandWithin = (maxDepth: number): unknown => {
+    let expansions = 0;
+    const walk = (value: unknown, stack: readonly string[]): unknown => {
+      if (Array.isArray(value)) return value.map((entry) => walk(entry, stack));
+      if (!isSchemaRecord(value)) return value;
+      const out: SchemaRecord = {};
+      const ref = value.$ref;
+      if (
+        typeof ref === 'string' &&
+        !stack.includes(ref) &&
+        stack.length < maxDepth &&
+        expansions <= MAX_REF_EXPANSIONS
+      ) {
+        const target = resolve(ref);
+        if (isSchemaRecord(target)) {
+          expansions += 1;
+          Object.assign(out, walk(target, [...stack, ref]));
+        }
+      }
+      for (const [key, raw] of Object.entries(value)) {
+        if (key === '$ref' && typeof raw === 'string') continue;
+        if (value === schema && (key === '$defs' || key === 'definitions')) continue;
+        out[key] = walk(raw, stack);
+      }
+      return out;
+    };
+    const out = walk(schema, []);
+    return expansions <= MAX_REF_EXPANSIONS ? out : undefined;
   };
-  return walk(schema, []);
+  // 深度 0 不展开任何引用，必在预算内
+  for (let depth = MAX_REF_DEPTH; depth > 0; depth--) {
+    const out = expandWithin(depth);
+    if (out !== undefined) return out;
+  }
+  return expandWithin(0);
 }
 
 export function normalizeToolSchema(value: unknown): unknown {

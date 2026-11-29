@@ -382,6 +382,9 @@ function withAskLink(value: Record<string, unknown>): Record<string, unknown> {
     : rest;
 }
 
+export const EXTENSION_PROMPT_KINDS = ['confirm', 'select', 'input'] as const;
+export type ExtensionPromptKind = (typeof EXTENSION_PROMPT_KINDS)[number];
+
 /** agent 向用户的提问（ask_user 工具,阻塞等答复） */
 export interface AskRequestInfo {
   requestId: string;
@@ -396,6 +399,8 @@ export interface AskRequestInfo {
   relay?: { name: string };
   /** 秘书在替这条派出会话的 needsUser 问用户 */
   relatesTo?: AskRelatesTo;
+  /** 来自 pi 扩展 ctx.ui 的提问：confirm/select 只能点列出的选项，input 只能填文本；空字符串答复 = 取消 */
+  extension?: { kind: ExtensionPromptKind; placeholder?: string };
   /** 渲染层投影：提问已收尾，用来在原会话里留一行状态；worker 不下发 */
   answered?: { by: AskAnswerBy; name?: string; answer?: string };
 }
@@ -1097,6 +1102,8 @@ export interface ProjectAuthority {
   sshConnectionName?: string;
   state: 'active' | 'removed';
   version: number;
+  /** 启动时按身份并入另一条的重复项目（state 为 removed）：worktree 登记与渲染侧项目设置据此迁到保留的那条 */
+  mergedInto?: string;
 }
 
 export type ProjectAuthorityProjection = ProjectAuthority;
@@ -4787,7 +4794,7 @@ const agentCommandParsers = {
     return hasOnlyKeys(value, ['type', 'identity', 'requestId', 'answer', 'by', 'name']) &&
       parseAnySessionIdentity(value.identity) &&
       isNonEmptyString(value.requestId) &&
-      isNonEmptyString(value.answer) &&
+      typeof value.answer === 'string' &&
       (value.by === undefined || value.by === 'user' || value.by === 'relay') &&
       (value.name === undefined || isNonEmptyString(value.name))
       ? (value as unknown as AgentCommand)
@@ -5109,6 +5116,25 @@ export function parseAgentCommand(value: unknown): AgentCommand | null {
 
 const isOptionalTimestamp = (value: unknown): boolean =>
   value === undefined || (typeof value === 'number' && Number.isFinite(value));
+
+/** 扩展提问的形状：confirm/select 没有选项就点不出任何答案 */
+function isValidAskExtension(ask: Record<string, unknown>): boolean {
+  const extension = ask.extension;
+  if (extension === undefined) return true;
+  if (
+    !isRecord(extension) ||
+    !(EXTENSION_PROMPT_KINDS as readonly unknown[]).includes(extension.kind) ||
+    (extension.placeholder !== undefined && typeof extension.placeholder !== 'string')
+  ) {
+    return false;
+  }
+  if (extension.kind === 'input') return true;
+  return (
+    Array.isArray(ask.options) &&
+    ask.options.length > 0 &&
+    ask.options.every((option) => typeof option === 'string')
+  );
+}
 
 const DEFERRED_SESSION_KEYS = new Set([
   'identity',
@@ -5828,7 +5854,8 @@ const agentWorkerEventParsers = {
           (Array.isArray(value.ask.options) &&
             value.ask.options.includes(value.ask.recommended))) &&
         (value.ask.relay === undefined ||
-          (isRecord(value.ask.relay) && isNonEmptyString(value.ask.relay.name)))
+          (isRecord(value.ask.relay) && isNonEmptyString(value.ask.relay.name))) &&
+        isValidAskExtension(value.ask)
         ? (value as unknown as AgentWorkerEvent)
         : null;
     }

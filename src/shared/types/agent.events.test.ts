@@ -845,4 +845,42 @@ describe('等人超时协议', () => {
       parseAgentWorkerEvent({ ...ask, ask: { requestId: 'q', question: 'q', recommended: 'a' } })
     ).toBeNull();
   });
+
+  it('ask-request 的扩展提问：kind 合法，confirm/select 必须带选项，placeholder 只能是字符串', () => {
+    const ask = (extra: Record<string, unknown>) => ({
+      type: 'ask-request',
+      identity: parent,
+      seq: 4,
+      ask: { requestId: 'q', question: 'q', ...extra },
+    });
+    for (const valid of [
+      ask({ options: ['Yes', 'No'], extension: { kind: 'confirm' } }),
+      ask({ options: ['a'], extension: { kind: 'select' } }),
+      ask({ extension: { kind: 'input', placeholder: 'name' } }),
+      ask({ extension: { kind: 'input' } }),
+    ]) {
+      expect(parseAgentWorkerEvent(valid)).toEqual(valid);
+    }
+    for (const invalid of [
+      ask({ extension: { kind: 'confirm' } }),
+      ask({ options: [], extension: { kind: 'select' } }),
+      ask({ options: [1], extension: { kind: 'select' } }),
+      ask({ options: ['a'], extension: { kind: 'editor' } }),
+      ask({ extension: { kind: 'input', placeholder: 3 } }),
+      ask({ extension: 'input' }),
+    ]) {
+      expect(parseAgentWorkerEvent(invalid)).toBeNull();
+    }
+  });
+
+  it('ask-respond 收任意字符串答复，空串是扩展提问的取消', () => {
+    const respond = { type: 'ask-respond', identity: parent, requestId: 'q', answer: '' };
+    expect(parseAgentCommand(respond)).toEqual(respond);
+    expect(parseAgentCommand({ ...respond, answer: '  x ' })).toEqual({
+      ...respond,
+      answer: '  x ',
+    });
+    expect(parseAgentCommand({ ...respond, answer: undefined })).toBeNull();
+    expect(parseAgentCommand({ ...respond, answer: 1 })).toBeNull();
+  });
 });

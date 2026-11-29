@@ -314,6 +314,7 @@ import {
   readSshTimeoutSeconds,
 } from './settings';
 import {
+  adoptMergedProjectWorktrees,
   removeRegisteredWorktree,
   sessionWorktree,
   sessionWorktreeBusy,
@@ -2330,6 +2331,11 @@ export function registerAgentHandlers(): void {
     },
   });
   sourceAuthority.ensureScratchProject(path.join(app.getPath('userData'), 'scratch'));
+  try {
+    adoptMergedProjectWorktrees();
+  } catch (error) {
+    console.warn('[worktree] 合并项目的 worktree 登记迁移失败，下次启动重试', error);
+  }
   // 每个秘书一个隐藏项目：按路径幂等，default 仍是 userData/secretary/workspace
   ensureSecretaryProjects();
   const secretaryImages = new SecretaryImageStore({
@@ -3766,7 +3772,8 @@ export function registerAgentHandlers(): void {
     IPC_CHANNELS.AGENT_ASK_RESPOND,
     (_event, sessionId: unknown, requestId: unknown, answer: unknown): AgentActionResult => {
       const identity = exactIdentity(sessionId);
-      if (!identity || !isNonEmptyString(requestId) || !isNonEmptyString(answer)) {
+      // 空字符串是扩展提问的「取消」；普通提问的空答复由 worker 的 AskManager 忽略
+      if (!identity || !isNonEmptyString(requestId) || typeof answer !== 'string') {
         return { ok: false, error: 'invalid ask response or stale session generation' };
       }
       return respondAsk(identity, requestId, answer);

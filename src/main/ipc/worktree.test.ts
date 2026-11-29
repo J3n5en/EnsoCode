@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   root: '',
   project: vi.fn(),
   conversation: vi.fn(),
+  mergedProjects: vi.fn((): unknown[] => []),
   currentIdentity: vi.fn(),
   isAlive: vi.fn((_id: string) => false),
   treeRunning: vi.fn((_id: string) => false),
@@ -36,7 +37,11 @@ vi.mock('../services/renderers', async (importOriginal) => ({
   isMainRenderer: (id: number) => id === 1,
 }));
 vi.mock('./agent', () => ({
-  getSourceAuthorityRegistry: () => ({ project: mocks.project, conversation: mocks.conversation }),
+  getSourceAuthorityRegistry: () => ({
+    project: mocks.project,
+    conversation: mocks.conversation,
+    mergedProjects: mocks.mergedProjects,
+  }),
 }));
 vi.mock('./sessionIndex', () => ({
   agentSessionIndex: {
@@ -285,6 +290,24 @@ describe('shared lifecycle', () => {
     mocks.status.mockResolvedValue({ exists: false, dirty: false, ahead: 0 });
     await invoke(IPC_CHANNELS.WORKTREE_REBUILD, 'source');
     expect(readRegistry().get('target')?.path).toBe('/rebuilt');
+  });
+  it('启动合并重复项目后，会话的 worktree 登记跟到保留项目，仍可操作', async () => {
+    // 会话已被权威表迁到保留项目 k（同一目录，盘符大小写不同）
+    const keeper = { projectId: 'k', canonicalPath: '/Repo', state: 'active' };
+    mocks.project.mockImplementation((id: string) => (id === 'k' ? keeper : undefined));
+    mocks.conversation.mockImplementation((id: string) => ({
+      conversationId: id,
+      projectId: 'k',
+      kind: 'root',
+      lifecycle: 'ready',
+    }));
+    expect((await invoke('worktree:rename', 'source', 'x')).ok).toBe(false);
+    mocks.mergedProjects.mockReturnValue([{ projectId: 'p', keeper }]);
+    const { adoptMergedProjectWorktrees } = await import('./worktree');
+    adoptMergedProjectWorktrees();
+    adoptMergedProjectWorktrees();
+    expect(readRegistry().get('source')).toEqual({ ...record, projectId: 'k', repoPath: '/Repo' });
+    expect((await invoke('worktree:rename', 'source', 'x')).ok).toBe(true);
   });
 });
 
