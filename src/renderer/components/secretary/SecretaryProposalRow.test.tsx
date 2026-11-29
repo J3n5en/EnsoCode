@@ -122,13 +122,14 @@ async function mount(proposalId: string) {
   const container = window.document.getElementById('root') as unknown as HTMLElement;
   const root: Root = createRoot(container);
   await act(async () => root.render(createElement(SecretaryProposalRow, { proposalId })));
-  const settle = async () => {
-    for (let i = 0; i < 20; i += 1) {
+  // 等的是 Suspense 真的落地（占位消失），不是固定几拍：文件里第一次挂载要冷加载 diff 块，慢机器上耗时没有上限
+  const settle = () =>
+    vi.waitFor(async () => {
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
-    }
-  };
+      expect(container.textContent).not.toContain('[Loading diff…]');
+    });
   await settle();
   const diffs = () =>
     [...container.querySelectorAll('[data-enso="mock-edit-diff"]')].map((el) => ({
