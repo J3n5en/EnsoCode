@@ -1443,8 +1443,64 @@ describe('自动巡检', () => {
     const h = harness({});
     idleWithGoal(h);
     h.state.file.dispatched.c1.lastResult = { kind: 'goal-complete', turn: 0, at: 0 };
+    // goal_complete 被接受后 Main 会清掉行上的目标
+    delete h.state.rows.c1.goal;
     h.host.tick(60 * MINUTE);
     expect(h.state.file.outbox).toEqual([]);
+    expect(h.state.file.dispatched.c1.patrol).toBeUndefined();
+  });
+
+  it('目标已报完成、行上的目标却还是 active：报一条 goal-mismatch，lastResult 保持 goal-complete', () => {
+    const h = harness({});
+    idleWithGoal(h);
+    h.state.file.dispatched.c1.lastResult = { kind: 'goal-complete', turn: 0, at: 0 };
+    h.host.tick(3 * MINUTE + 1);
+    expect(h.state.file.outbox).toHaveLength(1);
+    expect(h.state.file.outbox[0]).toMatchObject({
+      key: 'c1|goal-mismatch|0',
+      kind: 'stalled',
+      conversationId: 'c1',
+    });
+    expect(h.state.file.outbox[0].text).toContain('目标已报完成，会话行上的目标却仍是 active');
+    expect(h.state.file.dispatched.c1.lastResult).toMatchObject({ kind: 'goal-complete' });
+    expect(h.state.file.dispatched.c1.patrol).toMatchObject({ reason: 'goal-mismatch', turn: 0 });
+    // 同一轮不重复报
+    h.host.tick(30 * MINUTE);
+    expect(h.state.file.outbox.map((update) => update.key)).toEqual(['c1|goal-mismatch|0']);
+    expect(h.state.file.dispatched.c1.lastResult).toMatchObject({ kind: 'goal-complete' });
+  });
+
+  it('手动标完成或已被重新唤起的会话不报 goal-mismatch', () => {
+    const manual = harness({});
+    idleWithGoal(manual);
+    manual.state.file.dispatched.c1.lastResult = {
+      kind: 'goal-complete',
+      turn: 0,
+      at: 0,
+      manual: true,
+    };
+    manual.host.tick(60 * MINUTE);
+    expect(manual.state.file.outbox).toEqual([]);
+    expect(manual.state.file.dispatched.c1.patrol).toBeUndefined();
+  });
+
+  it('回传队列里还压着这个会话的完成结果时先不报，免得把完成汇报挤掉', () => {
+    const h = harness({});
+    idleWithGoal(h);
+    h.state.file.dispatched.c1.lastResult = { kind: 'goal-complete', turn: 0, at: 0 };
+    const pending = {
+      key: 'c1|goal-complete|0',
+      at: 0,
+      kind: 'goal-complete' as const,
+      conversationId: 'c1',
+      secretaryConversationId: h.state.file.dispatched.c1.secretaryConversationId,
+      text: '完成',
+      deliverAt: 24 * 60 * MINUTE,
+    };
+    h.state.file.outbox = [pending];
+    h.host.tick(3 * MINUTE + 1);
+    expect(h.state.file.outbox.map((update) => update.key)).toContain('c1|goal-complete|0');
+    expect(h.state.file.outbox.map((update) => update.key)).not.toContain('c1|goal-mismatch|0');
     expect(h.state.file.dispatched.c1.patrol).toBeUndefined();
   });
 

@@ -82,6 +82,7 @@ import {
   classify,
   countsAsRunning,
   enqueueUpdate,
+  goalMismatchOf,
   goalStatusOf,
   isUrgentUpdate,
   linkedTodoSession,
@@ -1030,6 +1031,8 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
     const live = records.filter(
       (record) =>
         countsAsRunning(record, rows[record.conversationId], statuses[record.conversationId]) ||
+        // 目标已报完成、行上的目标却还是 active：结果已收口、不算在跑，巡检仍要报出来
+        goalMismatchOf(record, rows[record.conversationId]) ||
         // 发过消息后没有任何可见回复：记录还标着运行中，但会话其实已空闲，
         // 不在「在跑」口径里，3 分钟兜底仍要看着它
         (record.sentAt !== undefined &&
@@ -1073,11 +1076,16 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
         ...(reminderPending(record.conversationId, now) ? { reminderPending: true } : {}),
         ...(upstreamRetryOf(rows[record.conversationId]) ? { upstreamWaiting: true } : {}),
         ...(ports.subagentsRunning?.(record.conversationId) ? { subagentsRunning: true } : {}),
+        ...(goalMismatchOf(record, row) ? { goalMismatch: true } : {}),
       };
     });
     for (const anomaly of patrolAnomalies(facts, now)) {
       const record = file.dispatched[anomaly.conversationId];
       if (!record) continue;
+      if (anomaly.reason === 'goal-mismatch') {
+        if (reportGoalMismatch(file, record, now)) changed = true;
+        continue;
+      }
       record.patrol = { reason: anomaly.reason, turn: record.turn, at: now };
       const goalStatus = goalStatusOf(rows[record.conversationId]);
       recordResult(
@@ -1097,6 +1105,42 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
       changed = true;
     }
     return changed;
+  }
+
+  /**
+   * 目标已报完成却没关闭：只推一条提醒，不改 lastResult——走 recordResult('stalled')
+   * 会把 goal-complete 覆盖掉，卡片跳回进行中。回传队列里还有这个会话没投出去的结果时先不报，
+   * 否则同一会话只留最新一条的替换会把完成汇报挤掉；下次巡检再报。
+   */
+  function reportGoalMismatch(
+    file: SecretaryDispatchFile,
+    record: DispatchRecord,
+    now: number
+  ): boolean {
+    if (
+      file.outbox.some(
+        (entry) => 'conversationId' in entry && entry.conversationId === record.conversationId
+      )
+    )
+      return false;
+    record.patrol = { reason: 'goal-mismatch', turn: record.turn, at: now };
+    const goalStatus = goalStatusOf(ports.rows()[record.conversationId]);
+    const { update } = recordUpdate(
+      record,
+      'stalled',
+      now,
+      patrolStallDetail({
+        reason: 'goal-mismatch',
+        idleMinutes: (now - record.lastEventAt) / 60_000,
+        ...(goalStatus ? { goalStatus } : {}),
+      })
+    );
+    // 与停住提醒分开去重：同一轮报过 stalled 也要能再报这一条
+    update.key = `${record.conversationId}|goal-mismatch|${record.turn}`;
+    update.deliverAt = now + (ports.profile()?.updateWindowMs ?? UPDATE_WINDOW_MS);
+    armCoalesce(update.deliverAt, now);
+    file.outbox = enqueueUpdate(file.outbox, update);
+    return true;
   }
 
   /** 到点的定时进回传队列，与结果共用一次投递；返回是否改了 dispatch 文件 */

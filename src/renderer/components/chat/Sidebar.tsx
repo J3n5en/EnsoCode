@@ -28,6 +28,7 @@ import {
 } from '@shared/projectGroups';
 import { projectDisplayName, projectNameFromPath } from '@shared/projectName';
 import { formatReminderTooltip, hasPendingReminder } from '@shared/reminders';
+import { goalMismatchIn } from '@shared/secretary/origin';
 import { conversationThemeState } from '@shared/theme/themeState';
 import type { Project } from '@shared/types';
 import type { SessionWorktree, WorktreeStatus } from '@shared/types/worktree';
@@ -3014,6 +3015,9 @@ function ConversationRow({
   );
   const [renaming, setRenaming] = useState(false);
   const takenOver = useTakeover(id) !== undefined;
+  const goalMismatch = useSecretaryStore((state) =>
+    goalMismatchIn(state.states, state.secretary, id)
+  );
   const worktree = useSessionsStore((state) => state.conversations[id]?.worktree);
   const workspaceBusy = useSessionsStore((state) =>
     Boolean(state.conversations[id]?.workspaceMigrating)
@@ -3135,6 +3139,15 @@ function ConversationRow({
         <SubagentMarker conversationId={id} />
         <BackgroundTaskMarker conversationId={id} />
         <SecretaryDispatchBadge count={dispatchRunning} />
+        {!renaming && goalMismatch && (
+          <span
+            data-enso="sidebar-goal-mismatch"
+            className="inline-flex shrink-0 items-center rounded bg-amber-500/15 px-1 py-px text-[10px] text-amber-600 dark:text-amber-400"
+            title={t('The goal was reported complete but is still open on this session')}
+          >
+            {t('Goal not closed')}
+          </span>
+        )}
         <ReminderMarker
           conversationId={id}
           running={conversation.status === 'running' || Boolean(conversation.spawning)}
