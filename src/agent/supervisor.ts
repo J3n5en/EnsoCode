@@ -257,6 +257,7 @@ import {
   createExploreFoldTools,
   exploreFoldExtension,
 } from './exploreFold';
+import { bindExtensionUI } from './extensionUI';
 import { withForkPrefix } from './forkPrefix';
 import { OperationGate } from './gate';
 import { createGoalTools } from './goal';
@@ -593,6 +594,8 @@ interface ManagedSession {
   upsertPending?: number;
   gate: ApprovalGate;
   asks: AskManager;
+  /** 设了就不再给 pi 扩展的 ctx.ui 弹提问卡：abort 期间临时设、释放/解雇后永久设（各自的令牌） */
+  extensionUIClosed?: symbol;
   pendingTaskReminders: string[];
   /** 子会话自己起的后台任务的完成通知：只搭它的下一条工具结果，不为此唤起新回合 */
   childTaskNotices?: string[];
@@ -1634,6 +1637,7 @@ export class SessionSupervisor {
       if (!id.startsWith(`${parentId}::`)) continue;
       this.closeChildPlugins(child, 'parent_ended');
       child.gate.cancelAll();
+      child.extensionUIClosed = Symbol('released');
       child.asks.cancelAll();
       cancelContinuousMemory(child.session.sessionManager);
       try {
@@ -1652,6 +1656,8 @@ export class SessionSupervisor {
     for (const controller of managed.workflowRuns?.values() ?? []) controller.abort();
     managed.workflowRuns?.clear();
     managed.gate.cancelAll();
+    // session_shutdown 钩子里的提问不能弹卡挡住释放
+    managed.extensionUIClosed = Symbol('released');
     managed.asks.cancelAll();
     cancelContinuousMemory(managed.session.sessionManager);
     managed.browser?.cancelAll('Session released');
@@ -2830,6 +2836,9 @@ export class SessionSupervisor {
         const retrying = managed.session.isRetrying;
         if (managed.status === 'running') this.withdrawQueuedPrompts(managed);
         managed.gate.cancelAll();
+        // 中止收尾期间扩展再问也不弹卡；收尾完只放开自己设的令牌，之后的释放不会被重新打开
+        const uiClosed = Symbol('abort');
+        managed.extensionUIClosed = uiClosed;
         managed.asks.cancelAll();
         cancelContinuousMemory(managed.session.sessionManager);
         managed.browser?.cancelAll('Browser action aborted');
@@ -2872,7 +2881,12 @@ export class SessionSupervisor {
           managed.status = 'idle';
           this.emitStatus(managed);
         }
-        void managed.session.abort().catch(() => {});
+        void managed.session
+          .abort()
+          .catch(() => {})
+          .finally(() => {
+            if (managed.extensionUIClosed === uiClosed) managed.extensionUIClosed = undefined;
+          });
         return;
       }
       case 'release-parent':
@@ -4257,6 +4271,16 @@ export class SessionSupervisor {
     });
     this.installRestartBoundary(managed);
     this.sessions.set(identity.sessionId, managed);
+    // Enso 不调 session.reload()（它会重建 runner），绑一次就够
+    if (session.extensionRunner) {
+      bindExtensionUI(
+        session.extensionRunner,
+        managed.asks,
+        () =>
+          this.sessions.get(identity.sessionId) === managed &&
+          managed.extensionUIClosed === undefined
+      );
+    }
     const parentId = opts.childIdentity?.parent.sessionId ?? opts.parentId;
     if (parentId) {
       const parent = this.sessions.get(parentId);
@@ -4962,6 +4986,7 @@ export class SessionSupervisor {
       this.reminders.cancelAll(coworkerId);
       this.closeChildPlugins(managed, 'dismissed');
       managed.gate.cancelAll();
+      managed.extensionUIClosed = Symbol('dismissed');
       managed.asks.cancelAll();
       cancelContinuousMemory(managed.session.sessionManager);
       try {
