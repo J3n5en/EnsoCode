@@ -77,7 +77,7 @@ The two regions manage accounts separately and can fetch their respective model 
 | Mode | What it does |
 | :--- | :--- |
 | **Projects & sessions** | Several local repos in the sidebar. Each conversation has its own timeline, model, preset, pin, and archive state. |
-| **Git worktree isolation** | Work on the main copy by default, or switch to an `enso/*` worktree for parallel branches. |
+| **Git worktree isolation** | Work on the main copy by default, or switch to an `enso/*` worktree for parallel branches. A [`.worktreeinclude`](docs/worktree-include.md) file brings ignored local files such as `.env` along. |
 | **Subagents** | One-shot workers (`scout`, `tester`, `reviewer`, `worker`, …) in isolated context. They return a report and exit. |
 | **Coworkers** | Long-lived peers in their own tabs. Watch, steer, or chat without stuffing the parent context. |
 | **Background processes** | Dev servers, watchers, and long builds sit as live capsules above the composer. |
