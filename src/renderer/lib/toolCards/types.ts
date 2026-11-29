@@ -48,7 +48,7 @@ export type ToolCardBlock =
     }
   | { kind: 'session'; id: string; label: string }
   /** 缩略图：优先用结果里的图片字节，没有时才用工具回报的路径；展开时才解码 */
-  | { kind: 'image'; image?: ToolImage; path?: string; alt?: string };
+  | { kind: 'image'; image?: ToolImage; alt?: string };
 
 export interface ToolCardView {
   name: string;

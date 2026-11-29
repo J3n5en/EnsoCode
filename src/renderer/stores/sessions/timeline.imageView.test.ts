@@ -19,7 +19,7 @@ const CALLS = {
   v: { id: 'v', name: 'image_view', arguments: { path: '/tmp/shot.png' } },
 };
 
-function turn(secretarySession: boolean, order: (keyof typeof CALLS)[]) {
+function turn(secretarySession: boolean, order: (keyof typeof CALLS)[], reply = true) {
   const calls = order.map((id) => CALLS[id]);
   const results: Record<string, { content: unknown[]; isError?: boolean }> = {
     b: { content: [{ type: 'text', text: 'a.txt' }] },
@@ -39,7 +39,7 @@ function turn(secretarySession: boolean, order: (keyof typeof CALLS)[]) {
           ...results[call.id],
         },
       ]),
-      { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+      ...(reply ? [{ role: 'assistant', content: [{ type: 'text', text: 'done' }] }] : []),
     ] as Parameters<typeof buildTimeline>[0],
     false,
     [],
@@ -60,8 +60,8 @@ describe('image_view 的图片进时间线', () => {
     expect(refused?.image).toBeUndefined();
   });
 
-  it('普通会话：bash、MCP、image_view 都是工具行，完成后归进同一个「已工作」组', () => {
-    const items = turn(false, ['b', 'v', 'm', 'w']);
+  it('普通会话：都是工具行；完成后 bash、MCP 收进「已工作」组，看到的图留在组外', () => {
+    const items = turn(false, ['b', 'm', 'v', 'w']);
     for (const item of tools(items)) expect(item.args).toBeUndefined();
     const folded = foldTimeline(items, false, new Set(), { collapseCompletedActivity: true });
     const groups = folded.filter(
@@ -69,24 +69,34 @@ describe('image_view 的图片进时间线', () => {
     );
     expect(groups).toHaveLength(1);
     expect(groups[0]?.activity).toBeDefined();
-    expect(groups[0]?.count).toBe(3);
     expect(tools(groups[0]?.children ?? []).map((item) => item.name)).toEqual([
       'bash',
-      'image_view',
       'mcp__srv__lookup',
     ]);
-    // 失败的那次照旧留在组外，按工具行显示错误
-    expect(tools(folded)).toMatchObject([{ name: 'image_view', state: 'error' }]);
+    // 成功的那次带着图留在组外；失败的照旧按工具行显示错误
+    expect(tools(folded)).toMatchObject([
+      { name: 'image_view', state: 'ok', image: { data: png.data } },
+      { name: 'image_view', state: 'error' },
+    ]);
     expect(tools(items).every((item) => item.cardPeers === undefined)).toBe(true);
   });
 
-  it('普通会话默认折叠：四个调用进同一个工具组', () => {
-    const folded = foldTimeline(turn(false, ['b', 'm', 'v', 'w']), false, new Set());
+  it('普通会话默认折叠：其余调用进同一个工具组，看到的图钉在组外', () => {
+    const folded = foldTimeline(turn(false, ['b', 'm', 'w', 'v']), false, new Set());
     const group = folded.find(
       (item): item is Extract<TimelineItem, { kind: 'tool-group' }> => item.kind === 'tool-group'
     );
-    expect(group?.count).toBe(4);
-    expect(folded.some((item) => item.kind === 'tool')).toBe(false);
+    expect(group?.count).toBe(3);
+    expect(tools(folded)).toMatchObject([{ name: 'image_view', state: 'ok' }]);
+  });
+
+  it('秘书纯工具轮：看过图的一轮不收成工具组', () => {
+    const opts = { readableToolCards: true, foldToolOnlyTurns: true };
+    const plain = foldTimeline(turn(true, ['b', 'm'], false), false, new Set(), opts);
+    expect(plain.some((item) => item.kind === 'tool-group')).toBe(true);
+    const withImage = foldTimeline(turn(true, ['b', 'v'], false), false, new Set(), opts);
+    expect(withImage.some((item) => item.kind === 'tool-group')).toBe(false);
+    expect(tools(withImage).find((item) => item.name === 'image_view')?.image).toBeDefined();
   });
 
   it('秘书会话：连续 image_view 并成一张卡片，后续几次的图片也跟着', () => {
