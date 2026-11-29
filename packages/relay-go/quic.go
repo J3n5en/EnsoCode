@@ -26,9 +26,11 @@ const (
 	// Matches packages/pair/src/direct/link.ts BULK_THRESHOLD_BYTES
 	quicBulkThreshold = 16 * 1024
 
-	quicHandshakeTimeout = 10 * time.Second
-	quicWriteTimeout     = 10 * time.Second
+	quicMaxStreamsPerConn = 6
+	quicWriteTimeout      = 10 * time.Second
 )
+
+var quicHandshakeTimeout = 10 * time.Second
 
 type quicHello struct {
 	PairID        string  `json:"pairId"`
@@ -182,6 +184,12 @@ func (q *quicServer) handleConn(conn *quic.Conn) {
 	)
 
 	peerReady := make(chan struct{})
+	var readyOnce sync.Once
+	closeReady := func() {
+		readyOnce.Do(func() { close(peerReady) })
+	}
+	defer closeReady()
+
 	var (
 		peerPairID string
 		peerRole   string
@@ -193,6 +201,7 @@ func (q *quicServer) handleConn(conn *quic.Conn) {
 	defer cancelAccept()
 
 	go func() {
+		accepted := 0
 		for {
 			st, err := conn.AcceptStream(acceptCtx)
 			if err != nil {
@@ -201,6 +210,11 @@ func (q *quicServer) handleConn(conn *quic.Conn) {
 					close(helloCh)
 				})
 				return
+			}
+			accepted++
+			if accepted > quicMaxStreamsPerConn {
+				_ = st.Close()
+				continue
 			}
 			go func(stream *quic.Stream) {
 				_ = stream.SetReadDeadline(time.Now().Add(quicHandshakeTimeout))
@@ -221,6 +235,7 @@ func (q *quicServer) handleConn(conn *quic.Conn) {
 							helloErr = err
 							close(helloCh)
 						})
+						_ = stream.Close()
 						return
 					}
 					var h quicHello
@@ -229,9 +244,15 @@ func (q *quicServer) handleConn(conn *quic.Conn) {
 							helloErr = err
 							close(helloCh)
 						})
+						_ = stream.Close()
 						return
 					}
 					mu.Lock()
+					if ctlStream != nil {
+						mu.Unlock()
+						_ = stream.Close()
+						return
+					}
 					ctlStream = stream
 					hello = h
 					mu.Unlock()
@@ -244,6 +265,11 @@ func (q *quicServer) handleConn(conn *quic.Conn) {
 					q.readControlStream(stream, joinedPeer)
 				case quicStreamCtrl:
 					mu.Lock()
+					if ctrlLane != nil {
+						mu.Unlock()
+						_ = stream.Close()
+						return
+					}
 					ctrlLane = stream
 					mu.Unlock()
 					<-peerReady
@@ -253,6 +279,11 @@ func (q *quicServer) handleConn(conn *quic.Conn) {
 					q.readDataStream(stream, peerPairID, peerRole, joinedPeer)
 				case quicStreamBulk:
 					mu.Lock()
+					if bulkLane != nil {
+						mu.Unlock()
+						_ = stream.Close()
+						return
+					}
 					bulkLane = stream
 					mu.Unlock()
 					<-peerReady
@@ -275,20 +306,19 @@ func (q *quicServer) handleConn(conn *quic.Conn) {
 		return
 	}
 	if helloErr != nil || ctlStream == nil {
-		close(peerReady)
 		return
 	}
 
 	if hello.Role != roleHost && hello.Role != roleGuest {
 		_ = writeQuicFrame(ctlStream, []byte(`{"type":"error","error":"bad role"}`))
-		close(peerReady)
 		return
 	}
 	st, err := q.srv.store.get(hello.PairID)
 	if err != nil || !tokenValid(st, hello.Role, hello.Token) {
 		_ = writeQuicFrame(ctlStream, []byte(`{"type":"revoked"}`))
+		_ = writeQuicFrame(ctlStream, []byte(`{"type":"close","code":1008,"reason":"revoked"}`))
 		_ = ctlStream.Close()
-		close(peerReady)
+		closeReady()
 		time.Sleep(50 * time.Millisecond)
 		return
 	}
@@ -305,13 +335,13 @@ func (q *quicServer) handleConn(conn *quic.Conn) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	p := newPeerWithCloser(hello.Role, quicConnCloser{conn: conn})
+	p := newQuicPeer(hello.Role, quicConnCloser{conn: conn})
 	peerPairID = hello.PairID
 	peerRole = hello.Role
 	joinedPeer = p
-	close(peerReady)
+	closeReady()
 
-	// Per-stream mutexes so ctrl/bulk writes never block each other.
+	// Per-stream mutexes and dedicated write pumps so bulk congestion never blocks control/ctrl streams.
 	var (
 		ctlWriteMu  sync.Mutex
 		ctrlWriteMu sync.Mutex
@@ -328,15 +358,15 @@ func (q *quicServer) handleConn(conn *quic.Conn) {
 	}
 
 	pumpDone := make(chan struct{})
+	var pumpWG sync.WaitGroup
+	pumpWG.Add(3)
+
+	// Control stream pump: JSON control frames, pong, close/revoked.
 	go func() {
-		defer func() {
-			close(p.done)
-			close(pumpDone)
-			_ = conn.CloseWithError(0, "pump-done")
-		}()
+		defer pumpWG.Done()
 		for {
 			select {
-			case fr, ok := <-p.send:
+			case fr, ok := <-p.ctlSend:
 				if !ok {
 					return
 				}
@@ -358,27 +388,11 @@ func (q *quicServer) handleConn(conn *quic.Conn) {
 					case <-conn.Context().Done():
 					case <-time.After(150 * time.Millisecond):
 					}
+					p.abort()
 					return
 				}
-				if fr.messageType == websocket.TextMessage {
-					if err := writeToStream(ctlStream, &ctlWriteMu, fr.data); err != nil {
-						return
-					}
-					continue
-				}
-				mu.Lock()
-				cLane := ctrlLane
-				bLane := bulkLane
-				mu.Unlock()
-				if len(fr.data) >= quicBulkThreshold && bLane != nil {
-					if err := writeToStream(bLane, &bulkWriteMu, fr.data); err != nil {
-						return
-					}
-				} else if cLane != nil {
-					if err := writeToStream(cLane, &ctrlWriteMu, fr.data); err != nil {
-						return
-					}
-				} else {
+				if err := writeToStream(ctlStream, &ctlWriteMu, fr.data); err != nil {
+					p.abort()
 					return
 				}
 			case <-p.kill:
@@ -387,6 +401,76 @@ func (q *quicServer) handleConn(conn *quic.Conn) {
 				return
 			}
 		}
+	}()
+
+	// Ctrl lane pump: small encrypted RPC/event frames.
+	go func() {
+		defer pumpWG.Done()
+		for {
+			select {
+			case fr, ok := <-p.ctrlSend:
+				if !ok {
+					return
+				}
+				p.queued.Add(-int64(len(fr.data)))
+				if p.dead.Load() {
+					return
+				}
+				mu.Lock()
+				cLane := ctrlLane
+				mu.Unlock()
+				if err := writeToStream(cLane, &ctrlWriteMu, fr.data); err != nil {
+					p.abort()
+					return
+				}
+			case <-p.kill:
+				return
+			case <-q.ctx.Done():
+				return
+			}
+		}
+	}()
+
+	// Bulk lane pump: large encrypted frames (>= quicBulkThreshold), isolated from ctrl/control.
+	go func() {
+		defer pumpWG.Done()
+		for {
+			select {
+			case fr, ok := <-p.bulkSend:
+				if !ok {
+					return
+				}
+				p.queued.Add(-int64(len(fr.data)))
+				if p.dead.Load() {
+					return
+				}
+				mu.Lock()
+				bLane := bulkLane
+				cLane := ctrlLane
+				mu.Unlock()
+				var err error
+				if bLane != nil {
+					err = writeToStream(bLane, &bulkWriteMu, fr.data)
+				} else {
+					err = writeToStream(cLane, &ctrlWriteMu, fr.data)
+				}
+				if err != nil {
+					p.abort()
+					return
+				}
+			case <-p.kill:
+				return
+			case <-q.ctx.Done():
+				return
+			}
+		}
+	}()
+
+	go func() {
+		pumpWG.Wait()
+		close(p.done)
+		close(pumpDone)
+		_ = conn.CloseWithError(0, "pump-done")
 	}()
 
 	relayEpoch := hello.RelayEpoch

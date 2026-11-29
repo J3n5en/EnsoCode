@@ -289,11 +289,17 @@ func (s *Server) readPump(conn *websocket.Conn, pairID, role string, p *peer) {
 		p.close(websocket.CloseGoingAway, "")
 		_ = conn.Close()
 	}()
+	_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
+	conn.SetPongHandler(func(string) error {
+		_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
+		return nil
+	})
 	for {
 		mt, data, err := conn.ReadMessage()
 		if err != nil {
 			return
 		}
+		_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
 		if mt == websocket.TextMessage && string(data) == "ping" {
 			p.trySend(frame{messageType: websocket.TextMessage, data: []byte("pong")})
 			continue

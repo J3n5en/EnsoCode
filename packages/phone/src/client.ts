@@ -1,4 +1,5 @@
 import {
+  adaptiveProbeTimeoutMs,
   attachHeartbeat,
   backoffDelay,
   type CatalogEntry,
@@ -39,7 +40,6 @@ import {
   sealFrameV2,
   shouldReplaceOnNudge,
   toWebSocketUrl,
-  VISIBILITY_PROBE_MS,
 } from '@enso/pair';
 import {
   applyGuestEvent,
@@ -94,6 +94,8 @@ export type BotSendResultFrame = Extract<HostToPhone, { type: 'bot-send-result' 
 const RELAY_FRAME_LIMIT = 1_000_000;
 /** host 处理 peer-joined 最多落后中继这么久 */
 const RESET_RELAY_ONLY_MS = 3_000;
+const RELAY_HEARTBEAT_NORMAL_MS = 15_000;
+const RELAY_HEARTBEAT_DIRECT_MS = 35_000;
 
 export interface ClientEvents {
   onState(state: ConnState): void;
@@ -186,7 +188,9 @@ export class PairClient {
   private freshSessionId: string | null = null;
   private syncTimer: ReturnType<typeof setTimeout> | null = null;
   private receiveQueue = Promise.resolve();
+  /** 严格 FIFO：bulk 只有桌面隧道的分片在用，它后面的小帧（如粘贴后的回车）不能插队 */
   private sendQueue = Promise.resolve();
+  private lastRelayRtt: number | null = null;
   private cacheReady = false;
   private cacheLoading = false;
   private cacheTimer: ReturnType<typeof setTimeout> | null = null;
@@ -231,6 +235,9 @@ export class PairClient {
       sendSignal: (signal) => this.sendViaRelay(signal as PhoneToHost),
       onFrame: (frame) => this.enqueueFrame(frame),
       onTransportChange: (t) => {
+        this.heartbeat?.setIntervalMs?.(
+          t === 'direct' ? RELAY_HEARTBEAT_DIRECT_MS : RELAY_HEARTBEAT_NORMAL_MS
+        );
         if (t === 'relay' && this.ws?.readyState !== 1 && !this.revoked && !this.closed) {
           this.events.onState('offline');
         }
@@ -379,7 +386,14 @@ export class PairClient {
         closed(null);
       },
       (ms) => {
+        this.lastRelayRtt = ms;
         if (this.direct.transport() === 'relay') this.events.onRtt?.(ms);
+      },
+      {
+        intervalMs:
+          this.direct.transport() === 'direct'
+            ? RELAY_HEARTBEAT_DIRECT_MS
+            : RELAY_HEARTBEAT_NORMAL_MS,
       }
     );
     connectTimer = setTimeout(() => {
@@ -468,7 +482,7 @@ export class PairClient {
     };
   }
 
-  /** 回前台只探活；网络恢复拆半开链，死链立即重连 */
+  /** 回前台只探活；网络恢复拆半开链，死链立即重连；QUIC 优先短探活以保留连接迁移 */
   nudge(reason: NudgeReason = 'visibility'): void {
     if (this.closed || this.revoked) return;
     // 已经在连：别把刚发起的握手掐掉再开第二条
@@ -478,10 +492,12 @@ export class PairClient {
     }
     const hiddenMs = this.hiddenAt === null ? 0 : Date.now() - this.hiddenAt;
     this.hiddenAt = null;
+    const kind = this.ws?.transportKind ?? null;
     const stale =
-      (reason === 'visibility' || reason === 'resume') && isForegroundSocketStale(hiddenMs);
+      (reason === 'visibility' || reason === 'resume') &&
+      isForegroundSocketStale(hiddenMs, undefined, kind);
     const replace =
-      stale || shouldReplaceOnNudge(reason, this.ws !== null, this.ws?.readyState ?? null);
+      stale || shouldReplaceOnNudge(reason, this.ws !== null, this.ws?.readyState ?? null, kind);
     // 直连信令必须走活着的中继。先拆 socket 再发 offer 会把这一轮丢进 15s 超时。
     // 只是回前台且直连还在：先探活，通就留着（重协商会丢掉在途帧），不通由探活超时切回中继
     if (reason === 'online' || reason === 'network-change' || (stale && !this.direct.probe())) {
@@ -492,9 +508,11 @@ export class PairClient {
       this.replaceRelay();
       return;
     }
-    this.heartbeat?.probe(
-      reason === 'visibility' || reason === 'resume' ? VISIBILITY_PROBE_MS : undefined
-    );
+    const probeMs =
+      reason === 'visibility' || reason === 'resume' || kind === 'quic'
+        ? adaptiveProbeTimeoutMs(this.lastRelayRtt)
+        : undefined;
+    this.heartbeat?.probe(probeMs);
   }
 
   private flushDirectRestart(): void {
@@ -912,23 +930,27 @@ export class PairClient {
     );
   }
 
-  /** bulk：大分片优先走中继，避免塞满 DataChannel 触发直连重建而丢帧 */
+  private enqueueSend(task: () => Promise<void>): void {
+    this.sendQueue = this.sendQueue.then(task).catch(() => {});
+  }
+
+  /** bulk：直连具备独立 pair-bulk DataChannel 时优先走直连 bulk，否则走中继 bulk 车道避免堵主通道 */
   send(command: PhoneToHost, opts?: { bulk?: boolean }): void {
     if (!this.canSend()) return;
-    if ((opts?.bulk || Date.now() < this.relayOnlyUntil) && this.ws?.readyState === 1) {
-      this.sendViaRelay(command, opts?.bulk ? 'bulk' : 'ctrl');
+    const bulk = opts?.bulk === true;
+    const relayOnly = Date.now() < this.relayOnlyUntil;
+    if ((relayOnly || (bulk && !this.direct.hasBulk())) && this.ws?.readyState === 1) {
+      this.sendViaRelay(command, bulk ? 'bulk' : 'ctrl');
       return;
     }
-    this.sendQueue = this.sendQueue
-      .then(async () => {
-        if (this.closed || this.revoked) return;
-        const frame = await this.replay.seal(this.contentKey, command);
-        if (this.closed || this.revoked || this.overRelayLimit(frame, command)) return;
-        // 直连优先；背压/刚好断掉时无缝退回中继
-        if (this.direct.send(frame)) return;
-        this.sendFrameViaRelay(frame, opts?.bulk ? 'bulk' : 'ctrl');
-      })
-      .catch(() => {});
+    this.enqueueSend(async () => {
+      if (this.closed || this.revoked) return;
+      const frame = await this.replay.seal(this.contentKey, command);
+      if (this.closed || this.revoked || this.overRelayLimit(frame, command)) return;
+      // 直连优先（bulk 走独立 pair-bulk）；背压/刚好断掉时无缝退回中继
+      if (this.direct.send(frame, bulk ? { bulk: true } : undefined)) return;
+      this.sendFrameViaRelay(frame, bulk ? 'bulk' : 'ctrl');
+    });
   }
 
   /** 超限帧本地拦下并回报：中继 CF 版会静默丢弃、Go 版直接断连，发出去只会白发或打断连接 */
@@ -941,7 +963,10 @@ export class PairClient {
 
   private sendFrameViaRelay(frame: Uint8Array, lane: 'ctrl' | 'bulk' = 'ctrl'): void {
     if (this.ws?.readyState !== 1) return;
-    const buf = frame.slice().buffer as ArrayBuffer;
+    const buf =
+      frame.byteOffset === 0 && frame.byteLength === frame.buffer.byteLength
+        ? (frame.buffer as ArrayBuffer)
+        : (frame.slice().buffer as ArrayBuffer);
     if (this.ws.sendOnLane) {
       this.ws.sendOnLane(buf, lane);
       return;
@@ -956,14 +981,12 @@ export class PairClient {
   }
 
   private sendViaRelay(command: PhoneToHost, lane: 'ctrl' | 'bulk' = 'ctrl'): void {
-    this.sendQueue = this.sendQueue
-      .then(async () => {
-        if (this.closed || this.revoked) return;
-        const frame = await this.replay.seal(this.contentKey, command);
-        if (this.closed || this.revoked || this.overRelayLimit(frame, command)) return;
-        this.sendFrameViaRelay(frame, lane);
-      })
-      .catch(() => {});
+    this.enqueueSend(async () => {
+      if (this.closed || this.revoked) return;
+      const frame = await this.replay.seal(this.contentKey, command);
+      if (this.closed || this.revoked || this.overRelayLimit(frame, command)) return;
+      this.sendFrameViaRelay(frame, lane);
+    });
   }
 
   private setSync(next: SyncTracking): void {
@@ -1039,8 +1062,8 @@ export class PairClient {
   private armSyncRetry(command: PhoneToHost, requestId: string): void {
     this.syncTimer = setTimeout(() => {
       if (this.closed || this.revoked || this.pendingSync?.requestId !== requestId) return;
-      // 重试沿用 requestId：慢快照仍可兑现，不被不断换号的重试饿死。
-      this.send(command);
+      // 离线时不空发，仅在通道可发时沿用原 requestId 重试
+      if (this.canSend()) this.send(command);
       this.armSyncRetry(command, requestId);
     }, 10_000);
   }

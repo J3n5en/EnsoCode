@@ -125,6 +125,65 @@ final class EnsoCoreTests: XCTestCase {
         let (a3, resp3) = try await URLSession.shared.data(from: server.baseURL)
         XCTAssertEqual((resp3 as? HTTPURLResponse)?.statusCode, 200)
         XCTAssertEqual(String(data: a3, encoding: .utf8), "<!doctype html><title>Enso</title>")
+
+        // 3. 桌面升级后跨版本复用带内容指纹的静态大文件，不二次回源
+        XCTAssertEqual(
+            LocalWebServer.extractFingerprintedAssetKey(from: "r/assets/vendor-Ab12Cd34.js"),
+            "fp/assets/vendor-Ab12Cd34.js"
+        )
+        XCTAssertNil(LocalWebServer.extractFingerprintedAssetKey(from: "r/index.html"))
+        let fpV1 = URL(string: "http://127.0.0.1:\(port)/desk/r/p1/v1/assets/vendor-Ab12Cd34.js")!
+        let fpV2 = URL(string: "http://127.0.0.1:\(port)/desk/r/p1/v2/assets/vendor-Ab12Cd34.js")!
+        let (f1, _) = try await URLSession.shared.data(from: fpV1)
+        XCTAssertEqual(String(data: f1, encoding: .utf8), "/*r/assets/vendor-Ab12Cd34.js*/")
+        XCTAssertEqual(fetchCount, 2)
+        let (f2, _) = try await URLSession.shared.data(from: fpV2)
+        XCTAssertEqual(String(data: f2, encoding: .utf8), "/*r/assets/vendor-Ab12Cd34.js*/")
+        XCTAssertEqual(fetchCount, 2) // 跨版本直接命中指纹缓存，零回源
+    }
+
+    @available(macOS 13.0, iOS 16.0, *)
+    func testLocalWebServerInFlightDedupeAndCacheQuotaPrune() async throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("enso-localweb-dedupe-\(UUID().uuidString)")
+        let webDir = tmp.appendingPathComponent("web")
+        let cacheDir = tmp.appendingPathComponent("cache")
+        try FileManager.default.createDirectory(at: webDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let server = LocalWebServer(webRoot: webDir, cacheRoot: cacheDir, maxCacheBytes: 1_000)
+        let lock = NSLock()
+        var fetchCalls = 0
+        server.deskAssetFetcher = { path, done in
+            lock.lock()
+            fetchCalls += 1
+            lock.unlock()
+            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(40)) {
+                done(LocalProxyAsset(status: 200, mime: "application/octet-stream", body: Data(repeating: 0x41, count: 600)))
+            }
+        }
+        let port = try server.start()
+        defer { server.stop() }
+
+        // 并发请求同一路径：只触发一次回源
+        let urlA = URL(string: "http://127.0.0.1:\(port)/desk/r/p1/v1/assets/chunk1.bin")!
+        async let rA1 = URLSession.shared.data(from: urlA)
+        async let rA2 = URLSession.shared.data(from: urlA)
+        let (d1, _) = try await rA1
+        let (d2, _) = try await rA2
+        XCTAssertEqual(d1.count, 600)
+        XCTAssertEqual(d2.count, 600)
+        XCTAssertEqual(fetchCalls, 1)
+
+        // 再写第二个 600B 资产超过 1000B 配额，pruneCacheSync 应自动淘汰较旧的 chunk1
+        try await Task.sleep(nanoseconds: 20_000_000)
+        let urlB = URL(string: "http://127.0.0.1:\(port)/desk/r/p1/v1/assets/chunk2.bin")!
+        let (d3, _) = try await URLSession.shared.data(from: urlB)
+        XCTAssertEqual(d3.count, 600)
+        server.pruneCacheSync()
+        let remaining = try FileManager.default.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension != "mime" }
+        XCTAssertEqual(remaining.count, 1)
     }
 
     /// 真实跨语言互通验证：Swift `NWProtocolQUIC` 客户端直连 Go `quic-go` 中继（经由环境变量注入端口与凭据）。

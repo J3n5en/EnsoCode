@@ -14,6 +14,7 @@ import type { PhoneCacheData, PhoneCacheStore } from './sessionCache';
 
 const heartbeatMock = vi.hoisted(() => ({
   probe: vi.fn(),
+  setIntervalMs: vi.fn(),
   onDead: null as (() => void) | null,
 }));
 vi.mock('./theme', () => ({ setHostTheme: vi.fn() }));
@@ -32,7 +33,11 @@ vi.mock('@enso/pair', async (original) => ({
   ),
   attachHeartbeat: (_ws: unknown, onDead: () => void) => {
     heartbeatMock.onDead = onDead;
-    return { stop() {}, probe: heartbeatMock.probe };
+    return {
+      stop() {},
+      probe: heartbeatMock.probe,
+      setIntervalMs: heartbeatMock.setIntervalMs,
+    };
   },
 }));
 
@@ -1269,5 +1274,52 @@ describe('PairClient Bot 帧', () => {
     client.nudge('visibility');
     await settle();
     expect(Socket.all[3].url).not.toContain('relayEpoch=');
+  });
+
+  it('QUIC 通道退后台超阈值或切网时不盲拆，优先短探活保留连接迁移', async () => {
+    const socket = (await start()) as Socket & { transportKind?: 'ws' | 'quic' };
+    socket.transportKind = 'quic';
+    heartbeatMock.probe.mockClear();
+
+    client.conceal();
+    vi.setSystemTime(Date.now() + FOREGROUND_STALE_HIDDEN_MS + 30_000);
+    client.nudge('visibility');
+    await settle();
+    expect(Socket.all).toHaveLength(1);
+    expect(socket.readyState).toBe(1);
+    expect(heartbeatMock.probe).toHaveBeenCalledWith(VISIBILITY_PROBE_MS);
+
+    heartbeatMock.probe.mockClear();
+    client.nudge('online');
+    await settle();
+    expect(Socket.all).toHaveLength(1);
+    expect(heartbeatMock.probe).toHaveBeenCalledWith(VISIBILITY_PROBE_MS);
+  });
+
+  it('发送队列严格 FIFO：bulk 分片后面的小帧不插队', async () => {
+    const socket = await start();
+    socket.sent.length = 0;
+
+    let releaseFirst!: () => void;
+    let calls = 0;
+    vi.mocked(sealFrame).mockImplementationOnce(async (_key, payload) => {
+      calls += 1;
+      await new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      return new TextEncoder().encode(JSON.stringify(payload));
+    });
+
+    // 第一条 bulk 占住当前加密槽，随后排队第二条 bulk 和一条 ctrl
+    client.send({ type: 'presence', visible: false }, { bulk: true });
+    client.send({ type: 'presence', visible: true }, { bulk: true });
+    client.send({ type: 'abort', sessionId: 's1' });
+
+    await settle();
+    expect(calls).toBe(1);
+    releaseFirst();
+    await settle();
+
+    expect(socket.sent.map((item) => item.type)).toEqual(['presence', 'presence', 'abort']);
   });
 });

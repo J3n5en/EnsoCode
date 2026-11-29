@@ -303,6 +303,10 @@ func TestQuicAuthRejectedAndRevoke(t *testing.T) {
 	if msg["type"] != "revoked" {
 		t.Fatalf("expected revoked for bad token, got %+v", msg)
 	}
+	closeMsg := readQuicControl(t, bad.ctl)
+	if closeMsg["type"] != "close" || closeMsg["code"] != float64(1008) || closeMsg["reason"] != "revoked" {
+		t.Fatalf("expected close 1008 revoked, got %+v", closeMsg)
+	}
 
 	// Valid guest, then HTTP DELETE revokes active QUIC peer
 	good := dialTestQuicClient(t, qs.Addr().String(), quicHello{
@@ -454,5 +458,104 @@ func TestReloadingCertHotReloadAndFallback(t *testing.T) {
 	x3, _ := x509.ParseCertificate(c3.Certificate[0])
 	if x3.Subject.CommonName != "renewed.example.com" {
 		t.Fatalf("expected fallback CN renewed.example.com, got %s", x3.Subject.CommonName)
+	}
+}
+
+func TestQuicMultiLaneIsolationAndReplacedCode4001(t *testing.T) {
+	ts, srv := testServer(t)
+	qs, err := startQuicServer(srv, "127.0.0.1:0", generateTestTLSConfig(t))
+	if err != nil {
+		t.Fatalf("start quic server: %v", err)
+	}
+	defer qs.Close()
+
+	pairID, hostToken, guestToken := pairOnURL(t, ts.URL)
+	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http")
+	hostWS, _, err := websocket.DefaultDialer.Dial(wsBase+"/v1/pair/"+pairID+"?role=host&token="+hostToken, nil)
+	if err != nil {
+		t.Fatalf("dial host ws: %v", err)
+	}
+	defer hostWS.Close()
+
+	qc1 := dialTestQuicClient(t, qs.Addr().String(), quicHello{
+		PairID: pairID,
+		Role:   roleGuest,
+		Token:  guestToken,
+	})
+	defer qc1.close()
+	_ = readQuicControl(t, qc1.ctl) // host-online
+	_ = readControlJSON(t, hostWS, 3*time.Second)
+
+	// Flood bulk frames without reading qc1.bulk; control ping/pong and ctrl frames must still flow immediately.
+	bulkPayload := bytes.Repeat([]byte("X"), quicBulkThreshold+256)
+	for i := 0; i < 8; i++ {
+		if err := hostWS.WriteMessage(websocket.BinaryMessage, bulkPayload); err != nil {
+			t.Fatalf("write bulk %d: %v", i, err)
+		}
+	}
+	smallPayload := []byte("urgent-ctrl")
+	if err := hostWS.WriteMessage(websocket.BinaryMessage, smallPayload); err != nil {
+		t.Fatalf("write small: %v", err)
+	}
+	if got := readQuicData(t, qc1.ctrl); !bytes.Equal(got, smallPayload) {
+		t.Fatalf("expected small ctrl payload immediately, got %q", string(got))
+	}
+	if err := writeQuicFrame(qc1.ctl, []byte(`{"type":"ping","id":99}`)); err != nil {
+		t.Fatalf("write ping: %v", err)
+	}
+	if pong := readQuicControl(t, qc1.ctl); pong["type"] != "pong" || pong["id"] != float64(99) {
+		t.Fatalf("expected pong even while bulk unread, got %+v", pong)
+	}
+
+	// Replacing guest sends close code 4001 ("replaced") on qc1.ctl.
+	qc2 := dialTestQuicClient(t, qs.Addr().String(), quicHello{
+		PairID: pairID,
+		Role:   roleGuest,
+		Token:  guestToken,
+	})
+	defer qc2.close()
+	closeMsg := readQuicControl(t, qc1.ctl)
+	if closeMsg["type"] != "close" || closeMsg["code"] != float64(closeReplacedCode) || closeMsg["reason"] != "replaced" {
+		t.Fatalf("expected replaced close 4001, got %+v", closeMsg)
+	}
+}
+
+func TestQuicHandshakeTimeoutClosesConnCleanly(t *testing.T) {
+	_, srv := testServer(t)
+	origTimeout := quicHandshakeTimeout
+	quicHandshakeTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { quicHandshakeTimeout = origTimeout })
+
+	qs, err := startQuicServer(srv, "127.0.0.1:0", generateTestTLSConfig(t))
+	if err != nil {
+		t.Fatalf("start quic server: %v", err)
+	}
+	defer qs.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	conn, err := quic.DialAddr(ctx, qs.Addr().String(), &tls.Config{
+		InsecureSkipVerify: true,
+		NextProtos:         []string{quicALPN},
+		MinVersion:         tls.VersionTLS13,
+	}, &quic.Config{MaxIdleTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.CloseWithError(0, "done")
+
+	// Open ctrl stream (which waits on peerReady) without ever sending control hello.
+	st, err := conn.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatalf("open ctrl stream: %v", err)
+	}
+	if _, err := st.Write([]byte{quicStreamCtrl}); err != nil {
+		t.Fatalf("write stream kind: %v", err)
+	}
+
+	select {
+	case <-conn.Context().Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected server to close idle unauthenticated QUIC connection after handshake timeout")
 	}
 }
