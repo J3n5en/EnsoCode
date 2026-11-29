@@ -257,6 +257,7 @@ import {
   createExploreFoldTools,
   exploreFoldExtension,
 } from './exploreFold';
+import { bindExtensionUI } from './extensionUI';
 import { withForkPrefix } from './forkPrefix';
 import { OperationGate } from './gate';
 import { createGoalTools } from './goal';
@@ -276,7 +277,7 @@ import {
   unregisterSecretaryCacheSession,
 } from './longCacheRetention';
 import { McpManager } from './mcp';
-import { partitionMcpNamespaces } from './mcpNames';
+import { partitionMcpNamespaces, withoutMcpServers } from './mcpNames';
 import { MCP_SERVER_REGISTRY_DIR } from './mcpStdio';
 import { createMessageCoworkerTool } from './messageCoworker';
 import { createMessageMainTool } from './messageMain';
@@ -302,6 +303,7 @@ import {
 import { withPathHints } from './pathHints';
 import { PendingNotificationStore } from './pendingNotifications';
 import { type PersonaHolder, personaExtension } from './personaExtension';
+import { piDocsAvailabilityExtensions } from './piDocsPrompt';
 import { createSubmitPlanTool, PlanController, withPlanGate } from './planMode';
 import {
   childPluginEventPlan,
@@ -593,6 +595,11 @@ interface ManagedSession {
   upsertPending?: number;
   gate: ApprovalGate;
   asks: AskManager;
+  /**
+   * 设了就不再给 pi 扩展的 ctx.ui 弹提问卡：abort 期间带 until 临时关，释放/解雇后永久关。
+   * 每次设的都是新对象，abort 收尾只清自己那一个，不会把之后的释放重新打开
+   */
+  extensionUIClosed?: { until?: number };
   pendingTaskReminders: string[];
   /** 子会话自己起的后台任务的完成通知：只搭它的下一条工具结果，不为此唤起新回合 */
   childTaskNotices?: string[];
@@ -820,6 +827,7 @@ function createSessionResourceLoader(options: {
       ...(options.exploreFold ? [exploreFoldExtension(options.exploreFold)] : []),
       ...(options.turnDiscard ? [turnDiscardExtension(options.turnDiscard)] : []),
       ...(options.reminders ? [systemReminderExtension(options.reminders)] : []),
+      ...piDocsAvailabilityExtensions(),
       ...(options.remoteSsh
         ? [
             {
@@ -1634,6 +1642,7 @@ export class SessionSupervisor {
       if (!id.startsWith(`${parentId}::`)) continue;
       this.closeChildPlugins(child, 'parent_ended');
       child.gate.cancelAll();
+      child.extensionUIClosed = {};
       child.asks.cancelAll();
       cancelContinuousMemory(child.session.sessionManager);
       try {
@@ -1652,6 +1661,8 @@ export class SessionSupervisor {
     for (const controller of managed.workflowRuns?.values() ?? []) controller.abort();
     managed.workflowRuns?.clear();
     managed.gate.cancelAll();
+    // session_shutdown 钩子里的提问不能弹卡挡住释放
+    managed.extensionUIClosed = {};
     managed.asks.cancelAll();
     cancelContinuousMemory(managed.session.sessionManager);
     managed.browser?.cancelAll('Session released');
@@ -2076,8 +2087,11 @@ export class SessionSupervisor {
     this.pendingCommands.set(scopeId, (this.pendingCommands.get(scopeId) ?? 0) + 1);
     const spawning = command.type === 'spawn-parent' ? command.identity : undefined;
     if (spawning) this.spawning.set(spawning.sessionId, spawning);
+    // dismiss-child 与同一 child 的 spawn-child 同门排队：Main 等 ready 超时后的清理若抢在
+    // 建会话落地之前执行就是 no-op，之后落地的 child 无人认领。
+    const gateKey = command.type === 'dismiss-child' ? command.child.sessionId : identity.sessionId;
     void this.gate
-      .run(identity.sessionId, () => this.execute(command))
+      .run(gateKey, () => this.execute(command))
       .finally(() => {
         const count = (this.pendingCommands.get(scopeId) ?? 1) - 1;
         if (count) this.pendingCommands.set(scopeId, count);
@@ -2216,7 +2230,10 @@ export class SessionSupervisor {
           command.dcgExtraPacks,
           command.secretaryTrustedPluginIds,
           command.secretaryOps,
-          command.secretaryTrustedToolNames
+          command.secretaryTrustedToolNames,
+          command.sessionPluginTools,
+          command.sessionEnv,
+          command.sessionMcpServers
         );
         if (command.forkFrom) this.injectForkTranscript(command.identity, command.forkFrom);
         return;
@@ -2830,6 +2847,10 @@ export class SessionSupervisor {
         const retrying = managed.session.isRetrying;
         if (managed.status === 'running') this.withdrawQueuedPrompts(managed);
         managed.gate.cancelAll();
+        // 中止收尾期间扩展再问也不弹卡。abort() 等工具真正停下，工具不理 signal 时永远不结束，
+        // 所以只关一段时限，免得这个会话从此再也不弹扩展卡片
+        const uiClosed = { until: Date.now() + EXTENSION_UI_ABORT_GRACE_MS };
+        managed.extensionUIClosed = uiClosed;
         managed.asks.cancelAll();
         cancelContinuousMemory(managed.session.sessionManager);
         managed.browser?.cancelAll('Browser action aborted');
@@ -2872,7 +2893,12 @@ export class SessionSupervisor {
           managed.status = 'idle';
           this.emitStatus(managed);
         }
-        void managed.session.abort().catch(() => {});
+        void managed.session
+          .abort()
+          .catch(() => {})
+          .finally(() => {
+            if (managed.extensionUIClosed === uiClosed) managed.extensionUIClosed = undefined;
+          });
         return;
       }
       case 'release-parent':
@@ -2948,7 +2974,13 @@ export class SessionSupervisor {
     dcgExtraPacks: readonly string[] = [],
     secretaryTrustedPluginIds: readonly string[] = [],
     secretaryOps?: readonly string[],
-    secretaryTrustedToolNames: readonly string[] = []
+    secretaryTrustedToolNames: readonly string[] = [],
+    /** pluginToolDescriptors 里只属于本会话（session_open）的工具：子会话不继承 */
+    sessionPluginToolNames: readonly string[] = [],
+    /** session_open 注入本地 shell 的变量：只给父会话，子会话不继承 */
+    sessionEnv?: Readonly<Record<string, string>>,
+    /** mcpServers 里只属于本会话（session_open）的服务：子会话不继承 */
+    sessionMcpServerNames: readonly string[] = []
   ): Promise<void> {
     const sessionId = identity.sessionId;
     const sessionEditMode = resolveEditMode(requestedEditMode, hashlineEditEnabled);
@@ -3100,13 +3132,14 @@ export class SessionSupervisor {
           });
         }
       },
-      (requestId) => {
+      (requestId, outcome) => {
         if (managedRef) {
           this.options.emit({
             type: 'approval-resolved',
             identity: managedRef.identity,
             seq: ++managedRef.seq,
             requestId,
+            outcome,
           });
         }
       },
@@ -3259,7 +3292,8 @@ export class SessionSupervisor {
       toolGate: ApprovalGate,
       cp?: CheckpointManager,
       writeScope?: readonly string[],
-      foregroundSessionId = sessionId
+      foregroundSessionId = sessionId,
+      shellEnv?: Readonly<Record<string, string>>
     ): Def[] => {
       const guarded = (definition: Def): Def => (cp ? withCheckpoint(definition, cp) : definition);
       const claimContext = { owner: sessionId, cwd };
@@ -3320,6 +3354,7 @@ export class SessionSupervisor {
             remote: Boolean(remoteOps),
             preference: windowsLocalShell,
             operations: remoteOps?.bash,
+            ...(shellEnv && !remoteOps ? { env: shellEnv } : {}),
           }) as unknown as Def,
           {
             binaryPath: process.env.ENSO_RTK_PATH,
@@ -3332,7 +3367,9 @@ export class SessionSupervisor {
         this.bgTasks,
         foregroundSessionId,
         cwd,
-        backgroundTransform
+        backgroundTransform,
+        undefined,
+        remoteOps ? undefined : shellEnv
       );
       // 提权只在本机 bash：远程会话的 sudo 在远端，连不上本机 askpass 服务
       const elevation = remoteOps ? null : prepareElevation();
@@ -3357,6 +3394,12 @@ export class SessionSupervisor {
     };
     const wrapMcpTools = (toolGate: ApprovalGate): Def[] =>
       mcpTools.map((tool) => withApproval(toolGate, 'mcp', tool));
+    /** 子会话的 MCP：去掉 session_open 只追加给本会话的服务 */
+    const parentOnlyMcp = (server: string) => sessionMcpServerNames.includes(server);
+    const wrapChildMcpTools = (toolGate: ApprovalGate): Def[] =>
+      withoutMcpServers(mcpTools, sessionMcpServerNames).map((tool) =>
+        withApproval(toolGate, 'mcp', tool)
+      );
     /** 按需 MCP：首次 codemode / tool_search 调用时连接，工具经同一套审批与装饰后动态注册 */
     const deferredMcpLoader =
       (toolGate: ApprovalGate, finish: (tools: Def[]) => Def[]) =>
@@ -3368,7 +3411,7 @@ export class SessionSupervisor {
       };
     const buildCoreTools = (): Def[] => [
       ...(toolEnabled(WORKSPACE_WRITE_TOOL_ID)
-        ? buildBaseTools(gate, checkpoints)
+        ? buildBaseTools(gate, checkpoints, undefined, undefined, sessionEnv)
         : readOnlyTools(gate)),
       ...wrapMcpTools(gate),
     ];
@@ -3404,7 +3447,9 @@ export class SessionSupervisor {
               resolved?.displayName ?? agentType?.name,
               resolved?.tools === 'readonly' || agentType?.tools === 'readonly'
                 ? []
-                : pluginToolDescriptors,
+                : pluginToolDescriptors.filter(
+                    (tool) => !sessionPluginToolNames.includes(tool.name)
+                  ),
               childPluginEventPlan(pluginEventPlan)
             )
           : undefined;
@@ -3445,7 +3490,7 @@ export class SessionSupervisor {
         const typed = Boolean(resolved || agentType);
         const childCodemode = new CodemodeHost({
           codemode: toolEnabled('isolated_sandbox'),
-          deferredServers: typed ? [] : deferredMcp,
+          deferredServers: typed ? [] : deferredMcp.filter((server) => !parentOnlyMcp(server.name)),
         });
         const selectedSkillPaths = resolved?.skillPaths ?? agentType?.skillPaths ?? [];
         const branchContext = this.branchContextExtension(() =>
@@ -3527,7 +3572,7 @@ export class SessionSupervisor {
                     ]
                   : []),
               ]),
-          ...(typed ? typeMcpTools : wrapMcpTools(childGate)),
+          ...(typed ? typeMcpTools : wrapChildMcpTools(childGate)),
           ...childPluginTools,
           ...(extraTools as Def[]),
           ...(childExploreFold ? createExploreFoldTools(childExploreFold) : []),
@@ -4257,6 +4302,16 @@ export class SessionSupervisor {
     });
     this.installRestartBoundary(managed);
     this.sessions.set(identity.sessionId, managed);
+    // Enso 不调 session.reload()（它会重建 runner），绑一次就够
+    if (session.extensionRunner) {
+      bindExtensionUI(session.extensionRunner, managed.asks, () => {
+        const closed = managed.extensionUIClosed;
+        return (
+          this.sessions.get(identity.sessionId) === managed &&
+          (closed === undefined || (closed.until !== undefined && Date.now() >= closed.until))
+        );
+      });
+    }
     const parentId = opts.childIdentity?.parent.sessionId ?? opts.parentId;
     if (parentId) {
       const parent = this.sessions.get(parentId);
@@ -4558,13 +4613,14 @@ export class SessionSupervisor {
           request,
         });
       },
-      (requestId) => {
+      (requestId, outcome) => {
         if (!managedRef) return;
         this.options.emit({
           type: 'approval-resolved',
           identity,
           seq: ++managedRef.seq,
           requestId,
+          outcome,
         });
       },
       parent.gate.floorOptions
@@ -4746,7 +4802,7 @@ export class SessionSupervisor {
           });
         }
       },
-      (requestId) => {
+      (requestId, outcome) => {
         const managed = this.sessions.get(coworkerId);
         if (managed) {
           this.options.emit({
@@ -4754,6 +4810,7 @@ export class SessionSupervisor {
             identity: managed.identity,
             seq: ++managed.seq,
             requestId,
+            outcome,
           });
         }
       },
@@ -4962,6 +5019,7 @@ export class SessionSupervisor {
       this.reminders.cancelAll(coworkerId);
       this.closeChildPlugins(managed, 'dismissed');
       managed.gate.cancelAll();
+      managed.extensionUIClosed = {};
       managed.asks.cancelAll();
       cancelContinuousMemory(managed.session.sessionManager);
       try {
@@ -5186,8 +5244,9 @@ export class SessionSupervisor {
 
   /** 会话正忙时先攒着：中途重建工具表会碰到还在执行的工具。 */
   private sessionAcceptsMcpTools(managed: ManagedSession): boolean {
-    if (managed.status === 'running' || managed.session.isStreaming) return false;
-    return managed.session.isIdle !== false;
+    if (managed.session.isStreaming) return false;
+    // agent_settled 时 SDK 已空闲，但 running 投影要到 completeTurn 才收口：以 SDK 的状态为准
+    return managed.session.isIdle ?? managed.status !== 'running';
   }
 
   private deliverMcpTools(sessionId: string, tools: readonly ToolDefinition[]): void {
@@ -7607,6 +7666,8 @@ const RESTART_ASK_CANCELLED =
   'The app restarted before the user answered this question. Ask again if you still need the answer.';
 /** 重启收尾中止回复后等它落进会话文件的上限：加上等转后台命令的 1s 仍在 Main 终止 worker 的 3s 内 */
 const RESTART_ABORT_SETTLE_MS = 1_500;
+/** 中止后多久不给 pi 扩展弹提问卡：盖住收尾钩子，又不让卡死的 abort() 把卡片永久关掉 */
+export const EXTENSION_UI_ABORT_GRACE_MS = 10_000;
 
 /** 会话停在被中止的回复上（重启收尾中止模型请求后 pi 写下的 stopReason=aborted） */
 function endsWithAbortedReply(messages: readonly unknown[]): boolean {

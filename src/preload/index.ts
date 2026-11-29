@@ -2465,6 +2465,8 @@ const electronAPI = {
       allowed: boolean
     ): Promise<{ ok: boolean; error?: string }> =>
       ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_PLUGINS_SET_CROSS_SESSION_INJECT, id, allowed),
+    setPhonePush: (id: string, on: boolean): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_PLUGINS_SET_PHONE_PUSH, id, on),
     setDevWatch: (id: string, on: boolean): Promise<{ ok: boolean; error?: string }> =>
       ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_PLUGINS_SET_DEV_WATCH, id, on),
     approvePending: (id: string): Promise<{ ok: boolean; error?: string }> =>
@@ -2477,8 +2479,12 @@ const electronAPI = {
       id: string
     ): Promise<{ ok: true; fields: ExtensionPluginConfigField[] } | { ok: false; error: string }> =>
       ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_PLUGINS_CONFIG_GET, id),
-    logs: (id: string): Promise<{ ok: true; text: string } | { ok: false; error: string }> =>
-      ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_PLUGINS_LOGS, id),
+    /** 默认是内存里的最近日志；file 读日志文件末尾 */
+    logs: (
+      id: string,
+      options?: { file?: boolean }
+    ): Promise<{ ok: true; text: string } | { ok: false; error: string }> =>
+      ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_PLUGINS_LOGS, id, options),
     /** 省略的键不变，null 清除 */
     configSet: (
       id: string,

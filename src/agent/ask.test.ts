@@ -203,3 +203,68 @@ describe('无人值守：没人能回答提问', () => {
     manager.cancelAll();
   });
 });
+
+describe('空答复与扩展提问', () => {
+  it('普通提问忽略空白答复，提问继续挂着等真答复', async () => {
+    const { manager, infos, resolved } = make();
+    const run = manager.ask('用哪个分支？');
+    manager.respond(infos[0].requestId, '');
+    manager.respond(infos[0].requestId, '   ');
+    expect(resolved).toEqual([]);
+    expect(manager.snapshot()).toHaveLength(1);
+    manager.respond(infos[0].requestId, 'main');
+    await expect(run).resolves.toBe('main');
+  });
+
+  it('扩展提问收空串（= 取消），且带上 extension', async () => {
+    const { manager, infos } = make();
+    const run = manager.ask('Name', undefined, {
+      extension: { kind: 'input', placeholder: 'x' },
+    });
+    expect(infos[0].extension).toEqual({ kind: 'input', placeholder: 'x' });
+    manager.respond(infos[0].requestId, '');
+    await expect(run).resolves.toBe('');
+  });
+
+  it('扩展提问不转秘书、不带推荐项；无人值守即使有秘书也直接失败', async () => {
+    const { manager, infos } = make();
+    manager.relay = { name: '小秘' };
+    const run = manager.ask('Proceed?', ['Yes', 'No'], {
+      extension: { kind: 'confirm' },
+      defaultAnswer: 'Yes',
+    });
+    expect(infos[0].relay).toBeUndefined();
+    expect(infos[0].recommended).toBeUndefined();
+    expect(infos[0].expiresAt).toBeUndefined();
+    manager.respond(infos[0].requestId, 'No');
+    await expect(run).resolves.toBe('No');
+    manager.autoReject = true;
+    await expect(
+      manager.ask('Proceed?', ['Yes', 'No'], { extension: { kind: 'confirm' } })
+    ).rejects.toThrow(ASK_NO_USER_ERROR);
+    expect(infos).toHaveLength(1);
+  });
+
+  it('扩展提问超时不按默认答案选中', async () => {
+    const { manager, infos } = make(600_000);
+    const run = manager.ask('Proceed?', ['Yes', 'No'], {
+      extension: { kind: 'confirm' },
+      defaultAnswer: 'Yes',
+    });
+    manager.expire(infos[0].requestId);
+    await expect(run).rejects.toThrow();
+  });
+
+  it('共用的 signal 晚于答复才中止：已答的提问不再收尾第二次', async () => {
+    const { manager, infos, resolved } = make();
+    const controller = new AbortController();
+    const run = manager.ask('Proceed?', ['Yes', 'No'], {
+      signal: controller.signal,
+      extension: { kind: 'confirm' },
+    });
+    manager.respond(infos[0].requestId, 'Yes');
+    await expect(run).resolves.toBe('Yes');
+    controller.abort();
+    expect(resolved).toHaveLength(1);
+  });
+});

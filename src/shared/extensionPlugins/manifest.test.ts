@@ -56,6 +56,30 @@ describe('parseExtensionPluginManifest', () => {
     ).not.toEqual([]);
   });
 
+  it('approval_request / approval_resolved 只能观察：要 agent.observe，拦截型一律拒绝', () => {
+    const withEvents = (events: unknown, permissions: string[]) => ({
+      ...base(),
+      permissions: ['agent.tool', ...permissions],
+      contributes: { ...base().contributes, events },
+    });
+    const observe = [
+      { event: 'approval_request' },
+      { event: 'approval_resolved', mode: 'observe' },
+    ];
+    expect(errorsOf(withEvents(observe, ['agent.observe']))).toEqual([]);
+    expect(errorsOf(withEvents(observe, []))).not.toEqual([]);
+    for (const event of ['approval_request', 'approval_resolved']) {
+      expect(
+        errorsOf(withEvents([{ event, mode: 'intercept' }], ['agent.intercept', 'agent.observe'])),
+        event
+      ).not.toEqual([]);
+      expect(
+        errorsOf(withEvents([{ event, mode: 'intercept', failClosed: true }], ['agent.intercept'])),
+        event
+      ).not.toEqual([]);
+    }
+  });
+
   it('statusItems 声明输入框底栏状态项，command 必须是本插件命令', () => {
     const withItems = (statusItems: unknown) => ({
       ...base(),

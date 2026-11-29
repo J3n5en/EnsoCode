@@ -16,6 +16,8 @@ export interface PluginGrant {
   resident: boolean;
   /** 有主题带 CSS：可以改变应用任意界面 */
   styles: boolean;
+  /** 会话打开时可注入 shell 的环境变量名；没声明时缺省 */
+  sessionEnv?: string[];
 }
 
 export function grantOf(manifest: ExtensionPluginManifest): PluginGrant {
@@ -40,6 +42,9 @@ export function grantOf(manifest: ExtensionPluginManifest): PluginGrant {
       .sort(),
     resident: manifest.resident,
     styles: manifest.contributes.themes.some((theme) => theme.css !== undefined),
+    ...(manifest.contributes.sessionOpen?.env.length
+      ? { sessionEnv: [...manifest.contributes.sessionOpen.env].sort() }
+      : {}),
   };
 }
 
@@ -60,6 +65,7 @@ export function grantExpands(previous: PluginGrant, next: PluginGrant): boolean 
   if (grew(previous.env, next.env)) return true;
   if (grew(previous.interop, next.interop)) return true;
   if (grew(previous.intercepts, next.intercepts)) return true;
+  if (grew(previous.sessionEnv ?? [], next.sessionEnv ?? [])) return true;
   if (next.resident && !previous.resident) return true;
   if (next.styles && !previous.styles) return true;
   return next.renderer && !previous.renderer;

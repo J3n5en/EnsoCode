@@ -18,7 +18,10 @@ interface TestCtx {
 }
 
 interface TestEnso {
-  ui: { status: { update: (text: string) => unknown } };
+  ui: {
+    status: { update: (text: string) => unknown };
+    notify: (title: string, body?: string, options?: unknown) => Promise<unknown>;
+  };
   config: { get: () => unknown };
   fs: { readText: (path: string) => unknown };
   tools: {
@@ -113,6 +116,15 @@ describe('PLUGIN_TESTING_SOURCE', () => {
     expect(mounted.calls).toContainEqual({ api: 'config.get', args: [] });
     expect(await mounted.enso.fs.readText('a.txt')).toBe('read:a.txt');
     expect(mounted.calls).toContainEqual({ api: 'fs.readText', args: ['a.txt'] });
+  });
+
+  it('ui.notify 缺省按已送达返回，旧插件解构 status 不会崩', async () => {
+    const mountMain = await loadHarness();
+    const mounted = await mountMain(async () => {});
+    await expect(mounted.enso.ui.notify('t', 'b', { key: 'k' })).resolves.toEqual({
+      status: 'sent',
+    });
+    expect(mounted.calls).toContainEqual({ api: 'ui.notify', args: ['t', 'b', { key: 'k' }] });
   });
 
   it('调用未注册的 handler 时报错', async () => {

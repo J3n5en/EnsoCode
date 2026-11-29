@@ -98,9 +98,11 @@ import {
 } from './services/memoryHost';
 import { registerNodeSettingsProtocolHandler } from './services/nodeRemote';
 import {
+  focusSession,
   maybeNotify,
   maybeNotifyBot,
   notifyBotChat,
+  notifyPlugin,
   notifySecretary,
   setViewedSession,
 } from './services/notifications';
@@ -341,7 +343,14 @@ if (!gotTheLock) {
         closeBrowser: (key) => browserHost.closeSession(key),
         notifyChat: (chatId, build) => notifyBotChat(chatId, build),
       },
-      notify: { maybeNotify, maybeNotifyBot, notifySecretary, setViewedSession },
+      notify: {
+        maybeNotify,
+        maybeNotifyBot,
+        notifySecretary,
+        setViewedSession,
+        notifyPlugin,
+        focusSession,
+      },
       file: {
         openPdf: openBotPdfWindow,
         openWorkspacePdf: openDesktopPdfWindow,

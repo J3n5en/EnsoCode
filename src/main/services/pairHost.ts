@@ -134,6 +134,7 @@ import {
   clearPushSubscription,
   getVapidPublicKey,
   hasPushSubscription,
+  type PushPayload,
   sendPush,
   setPushSubscription,
 } from './pushNotifier';
@@ -149,6 +150,12 @@ import { readSessionReminders } from './sessionReminders';
 
 const gzipAsync = promisify(gzip);
 const RESET_RELAY_ONLY_MS = 3_000;
+/**
+ * 同一未答 sync 的重复订阅在这个窗口内视为同一批突发（socket onopen 与 peer-joined 抢跑），
+ * 只打一次 worker。窗口外的重复订阅（手机每 10s 的定时重试）必须重新要快照：
+ * 首轮请求可能丢在 resume/spawn 线上，只能靠重试自愈。
+ */
+const SYNC_BURST_DEDUPE_MS = 1_500;
 
 /**
  * 手机第二屏 host：跑在 main，不依赖窗口焦点。
@@ -188,6 +195,8 @@ interface Connection {
     revision: number;
     answered?: boolean;
   };
+  /** 上一次为未答 sync 要快照的时刻：只有突发窗口内的重复订阅才不再要 */
+  syncAskedAt?: number;
   syncRevision: number;
   syncLiveRevision?: number;
   /** 该连接用过 session-sync；之后 live 事件带 cursor，不受 pendingSync 应答影响 */
@@ -1054,7 +1063,8 @@ async function handleFrame(
         Boolean(command.sync) &&
         conn.pendingSync !== undefined &&
         !conn.pendingSync.answered &&
-        conn.pendingSync.sessionId === command.sessionId;
+        conn.pendingSync.sessionId === command.sessionId &&
+        Date.now() - (conn.syncAskedAt ?? 0) < SYNC_BURST_DEDUPE_MS;
       const revision = ++conn.syncRevision;
       conn.subscribedId = command.sessionId;
       conn.sinceIndex = command.sync ? undefined : command.sinceIndex;
@@ -1090,6 +1100,7 @@ async function handleFrame(
           conn.pendingSync.answered = true;
           conn.syncLiveRevision = revision;
         } else if (!waiting) {
+          conn.syncAskedAt = Date.now();
           snapshotForPhone(sessionId, true);
         }
       } else if (command.sessionId) {
@@ -1818,6 +1829,15 @@ function afterSessionRotated(event: RendererAgentEvent, sessionId: string): void
 }
 
 const approvalPushNotifications = new ApprovalNotificationGate();
+
+/** 插件通知推手机：与会话事件同口径，只推离线或在后台、已订阅推送的设备 */
+export function pushToBackgroundPhones(payload: PushPayload): void {
+  for (const conn of connections.values()) {
+    if (conn.phoneOnline && conn.phoneVisible) continue;
+    if (!hasPushSubscription(conn.device.pairId)) continue;
+    void sendPush(conn.device.pairId, payload);
+  }
+}
 
 /** agentHost 事件出口：所有会话事件先入日志，再按订阅规则下发。 */
 export function forwardAgentEvent(event: RendererAgentEvent): void {

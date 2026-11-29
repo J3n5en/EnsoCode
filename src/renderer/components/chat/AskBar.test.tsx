@@ -1,5 +1,6 @@
 import { parseHTML } from 'linkedom';
-import { createElement } from 'react';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { AskBar } from './AskBar';
@@ -126,5 +127,112 @@ describe('AskBar', () => {
     expect(card?.className.split(/\s+/)).toContain('flex-col');
     expect(body?.parentElement).toBe(card);
     expect(body?.className).toContain('[overflow-wrap:anywhere]');
+  });
+
+  it('普通提问不带取消按钮，照旧有输入框', () => {
+    const { document } = parseHTML(render([ask]));
+    expect(document.querySelector('[data-enso="ask-cancel"]')).toBeNull();
+    expect(document.querySelector('[data-enso="ask"] input')).toBeTruthy();
+  });
+});
+
+describe('AskBar 扩展提问', () => {
+  const confirm = {
+    requestId: 'c',
+    question: 'Delete?',
+    options: ['Yes', 'No'],
+    extension: { kind: 'confirm' },
+  };
+
+  /** 真挂载一次：点按钮、敲输入框，看 onAnswer 收到什么 */
+  async function mount(asks: unknown[]) {
+    const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('document', window.document);
+    vi.stubGlobal('HTMLInputElement', window.HTMLInputElement);
+    vi.stubGlobal('HTMLButtonElement', window.HTMLButtonElement);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      }
+    );
+    const onAnswer = vi.fn();
+    const container = window.document.getElementById('root') as unknown as HTMLElement;
+    const root = createRoot(container);
+    await act(async () =>
+      root.render(createElement(AskBar, { asks: asks as never, onAnswer, autoFocus: false }))
+    );
+    const button = (text: string) => {
+      const found = [...container.querySelectorAll('button')].find(
+        (node) => node.textContent?.endsWith(text) ?? false
+      );
+      if (!found) throw new Error(`Missing button ${text}`);
+      return found;
+    };
+    const click = (node: Element) =>
+      act(async () => {
+        node.dispatchEvent(new window.Event('click', { bubbles: true }));
+      });
+    const cleanup = async () => {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    };
+    return { container, onAnswer, button, click, cleanup, window };
+  }
+
+  it('confirm：只有 Yes / No / Cancel，没有输入框', () => {
+    const { document } = parseHTML(render([confirm]));
+    const card = document.querySelector('[data-enso="ask"]');
+    expect(card?.querySelector('input')).toBeNull();
+    const labels = [...(card?.querySelectorAll('button') ?? [])].map((node) => node.textContent);
+    expect(labels).toEqual(['Later', '1Yes', '2No', 'Cancel']);
+  });
+
+  it('Cancel 答空串；选项逐字回传不去空白', async () => {
+    const cancel = await mount([confirm]);
+    try {
+      await cancel.click(cancel.button('Cancel'));
+      expect(cancel.onAnswer.mock.calls).toEqual([['c', '']]);
+    } finally {
+      await cancel.cleanup();
+    }
+    const select = await mount([
+      { requestId: 's', question: 'Pick', options: [' a ', 'b'], extension: { kind: 'select' } },
+    ]);
+    try {
+      expect(select.container.querySelector('input')).toBeNull();
+      await select.click(select.button(' a '));
+      expect(select.onAnswer.mock.calls).toEqual([['s', ' a ']]);
+    } finally {
+      await select.cleanup();
+    }
+  });
+
+  it('input：占位提示取自扩展，空输入发不出去，Cancel 答空串', async () => {
+    const h = await mount([
+      { requestId: 'i', question: 'Name?', extension: { kind: 'input', placeholder: 'your name' } },
+    ]);
+    try {
+      const input = h.container.querySelector('input');
+      expect(input?.getAttribute('placeholder')).toBe('your name');
+      const enter = () =>
+        act(async () => {
+          const event = new h.window.Event('keydown', { bubbles: true, cancelable: true });
+          Object.defineProperties(event, {
+            key: { value: 'Enter' },
+            isComposing: { value: false },
+          });
+          input?.dispatchEvent(event);
+        });
+      await enter();
+      expect(h.onAnswer).not.toHaveBeenCalled();
+      await h.click(h.button('Cancel'));
+      expect(h.onAnswer.mock.calls).toEqual([['i', '']]);
+    } finally {
+      await h.cleanup();
+    }
   });
 });

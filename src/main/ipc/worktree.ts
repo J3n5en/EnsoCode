@@ -91,6 +91,13 @@ export function sessionWorktree(conversationId: string): SessionWorktree | undef
   return ensureRegistry().get(conversationId);
 }
 
+/** 启动时把并入别处的重复项目的 worktree 登记改挂保留项目；只看持久化的合并记录，可重复执行 */
+export function adoptMergedProjectWorktrees(): void {
+  for (const { projectId, keeper } of getSourceAuthorityRegistry()?.mergedProjects() ?? []) {
+    ensureRegistry().reassignProject(projectId, keeper.projectId, keeper.canonicalPath);
+  }
+}
+
 export function sessionWorktreeBusy(conversationId: string): boolean {
   const rootId = agentSessionIndex.workspaceRoot(conversationId);
   const record = sessionWorktree(rootId);

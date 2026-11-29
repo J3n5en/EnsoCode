@@ -87,6 +87,28 @@ describe('插件登记表', () => {
     expect(read.discarded).toEqual(['a.b', 'a.c', 'a.d', 'a.e']);
   });
 
+  it('推手机开关只保留「关掉」；缺省或脏值都按开处理，记录不丢', () => {
+    const root = tempRoot();
+    writeFileSync(
+      join(root, 'registry.json'),
+      JSON.stringify({
+        version: 2,
+        plugins: [
+          { ...valid, phonePush: false },
+          { ...valid, id: 'a.b', phonePush: 'no' },
+          { ...valid, id: 'a.c', phonePush: true },
+        ],
+      })
+    );
+    const read = readRegistry(root);
+    expect(read.plugins.map((p) => [p.id, p.phonePush])).toEqual([
+      ['example.demo', false],
+      ['a.b', undefined],
+      ['a.c', undefined],
+    ]);
+    expect(read.discarded).toEqual([]);
+  });
+
   it('旧版本登记表整份丢弃，并列出被丢弃的插件 id', () => {
     const root = tempRoot();
     writeFileSync(
@@ -176,5 +198,27 @@ describe('插件登记表', () => {
       ['example.demo', false, false],
     ]);
     expect(read.discarded).toEqual(['a.s']);
+  });
+
+  it('授权里的 sessionEnv 可缺省，是字符串数组时读回，类型不对的记录丢弃', () => {
+    const root = tempRoot();
+    writeFileSync(
+      join(root, 'registry.json'),
+      JSON.stringify({
+        version: 2,
+        plugins: [
+          { ...valid, grant: { ...valid.grant, sessionEnv: ['BOARD_ID'] } },
+          { ...valid, id: 'a.n' },
+          { ...valid, id: 'a.x', grant: { ...valid.grant, sessionEnv: 'BOARD_ID' } },
+          { ...valid, id: 'a.y', grant: { ...valid.grant, sessionEnv: [1] } },
+        ],
+      })
+    );
+    const read = readRegistry(root);
+    expect(read.plugins.map((p) => [p.id, p.grant.sessionEnv])).toEqual([
+      ['example.demo', ['BOARD_ID']],
+      ['a.n', undefined],
+    ]);
+    expect(read.discarded).toEqual(['a.x', 'a.y']);
   });
 });

@@ -24,7 +24,11 @@ import {
 import { readStoredOauthCredentialKeys } from '../services/oauthProviders';
 import { isMainRenderer } from '../services/renderers';
 import { removeConversationSessionFiles } from '../services/sessionFileCleanup';
-import { getSourceAuthorityRegistry, resolveConversationWorkspace } from './agent';
+import {
+  getSourceAuthorityRegistry,
+  openPluginSession,
+  resolveConversationWorkspace,
+} from './agent';
 import { agentSessionIndex } from './sessionIndex';
 import { readSettings } from './settings';
 
@@ -106,26 +110,27 @@ export function registerBtwHandlers(): void {
     agentSessionIndex.prepareParent(identity);
     agentSessionIndex.linkBtw(parsed.sessionId, parsed.parentConversationId);
     let credentialKeys: ReadonlySet<string>;
+    const spawnRequest = {
+      sessionId: parsed.sessionId,
+      providerId: parsed.providerId,
+      modelId: parsed.modelId,
+      cwd: workspace.cwd,
+      reasoningEnabled: parsed.reasoningEnabled,
+      thinkingLevel: parsed.thinkingLevel,
+      approvalMode: parsed.approvalMode ?? 'full',
+      ...(parsed.presetId ? { presetId: parsed.presetId } : {}),
+      ...(parsed.loadLocalSkills === undefined ? {} : { loadLocalSkills: parsed.loadLocalSkills }),
+    };
+    const pluginsOpened = openPluginSession(identity, spawnRequest, parsed.parentConversationId);
     try {
       credentialKeys = await readStoredOauthCredentialKeys();
     } catch {
       return { ok: false, error: 'model credentials unavailable' };
     }
+    await pluginsOpened;
     return spawnSession(
       identity,
-      {
-        sessionId: parsed.sessionId,
-        providerId: parsed.providerId,
-        modelId: parsed.modelId,
-        cwd: workspace.cwd,
-        reasoningEnabled: parsed.reasoningEnabled,
-        thinkingLevel: parsed.thinkingLevel,
-        approvalMode: parsed.approvalMode ?? 'full',
-        ...(parsed.presetId ? { presetId: parsed.presetId } : {}),
-        ...(parsed.loadLocalSkills === undefined
-          ? {}
-          : { loadLocalSkills: parsed.loadLocalSkills }),
-      },
+      spawnRequest,
       credentialKeys,
       workspace.remote,
       workspace.projectId,

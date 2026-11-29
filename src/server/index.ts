@@ -10,6 +10,7 @@ import { setAppLoggingEnabled } from '@shared/appLogFile';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import type { UpdateStatus } from '@shared/types/updater';
 import { registerIpcHandlers } from '../main/ipc';
+import { readPluginLogs } from '../main/ipc/extensionPlugins';
 import { patchSettingsState, readSettings, startProviderModelRefresh } from '../main/ipc/settings';
 import {
   agentWorkerAlive,
@@ -159,7 +160,7 @@ async function handlePlugin(command: PluginControlCommand): Promise<unknown> {
     case 'restage':
       return plugins.restage(command.id);
     case 'logs':
-      return { ok: true, text: await plugins.logs(command.id) };
+      return readPluginLogs(plugins, command.id, { file: command.file === true });
     case 'config-set':
       return plugins.setConfig(command.id, command.values);
   }

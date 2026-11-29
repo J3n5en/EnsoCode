@@ -187,9 +187,11 @@ import {
   peekExtensionPlugins,
   pluginOwnerBindings,
   setPluginAskAnswerer,
+  setPluginPhonePush,
   setPluginSessionDirectory,
   setPluginSessionResume,
 } from '../services/extensionPlugins';
+import { PluginApprovalEvents } from '../services/extensionPlugins/approvalEvents';
 import { resolvePluginInjectDelivery } from '../services/extensionPlugins/injectTrust';
 import {
   pluginAskEvent,
@@ -211,7 +213,11 @@ import {
   scheduleMemoryDistill,
 } from '../services/memoryHost';
 import { readStoredOauthCredentialKeys } from '../services/oauthProviders';
-import { forwardAgentEvent, setPairAgentBridge } from '../services/pairHost';
+import {
+  forwardAgentEvent,
+  pushToBackgroundPhones,
+  setPairAgentBridge,
+} from '../services/pairHost';
 import {
   configurePairSessionHost,
   handlePairHeadlessAgentEvent,
@@ -314,6 +320,7 @@ import {
   readSshTimeoutSeconds,
 } from './settings';
 import {
+  adoptMergedProjectWorktrees,
   removeRegisteredWorktree,
   sessionWorktree,
   sessionWorktreeBusy,
@@ -371,6 +378,7 @@ let secretaryDriverObserver:
   | null = null;
 // 写进恢复清单的会话新实例接着跑：退出时 worker 没了也不算失败
 const pluginSessionStates = new SessionStateTracker((rootId) => resumesAfterQuit(rootId));
+const pluginApprovalEvents = new PluginApprovalEvents();
 const selectionClockOwners = new WeakSet<RendererContents>();
 
 function watchSelectionClock(sender: RendererContents): void {
@@ -605,6 +613,7 @@ function broadcastAgentEvent(event: RendererAgentEvent): void {
   publishPluginSessionStatus(changes);
   publishPluginTurnEnd(event);
   publishPluginAsk(event);
+  publishPluginApprovals(event);
 }
 
 /** 主会话的提问与收尾推给订阅了且看得见该会话的插件（可见性由 service 判） */
@@ -619,6 +628,30 @@ function publishPluginAsk(event: RendererAgentEvent): void {
         error instanceof Error ? error.message : error
       );
     });
+}
+
+/** 审批卡出现与收尾推给订阅了且看得见该主会话的插件；只通知，映射出错也不影响事件广播 */
+function publishPluginApprovals(event: RendererAgentEvent): void {
+  try {
+    const items = pluginApprovalEvents.observe(event, (id) =>
+      Boolean(sourceAuthority?.conversation(id)?.bot)
+    );
+    for (const item of items) {
+      void getExtensionPlugins()
+        .dispatchEvent({ ...item, projectRoot: pluginProjectRoot(item.sessionId) })
+        .catch((error: unknown) => {
+          console.warn(
+            `[plugins] ${item.event} failed:`,
+            error instanceof Error ? error.message : error
+          );
+        });
+    }
+  } catch (error) {
+    console.warn(
+      '[plugins] approval events failed:',
+      error instanceof Error ? error.message : error
+    );
+  }
 }
 
 /** 主会话一轮结束（完成、失败、中止各只发一次）时通知订阅了 onTurnEnd 的插件进程 */
@@ -702,6 +735,42 @@ function preparePluginsForSpawn(): Promise<void> {
   try {
     return getExtensionPlugins()
       .prepareForSpawn()
+      .catch(() => undefined);
+  } catch {
+    return Promise.resolve();
+  }
+}
+
+/**
+ * 主会话打开前询问插件 session_open，结果按会话代次记在插件服务里，spawn 时取用。
+ * 载荷只认 Main 权威记录；btw 旁支会话按所属主会话取项目。Bot 会话不问。失败不阻塞会话启动。
+ */
+export function openPluginSession(
+  identity: SessionIdentity,
+  request: AgentSpawnRequest,
+  parentSessionId?: string
+): Promise<void> {
+  try {
+    const authorityId = parentSessionId ?? identity.sessionId;
+    const conversation = sourceAuthority?.conversation(authorityId);
+    if (conversation?.bot || sourceAuthority?.conversation(identity.sessionId)?.bot)
+      return Promise.resolve();
+    return getExtensionPlugins()
+      .openSession({
+        identity,
+        payload: {
+          sessionId: identity.sessionId,
+          generation: identity.generation,
+          projectId: conversation?.projectId ?? null,
+          cwd: request.cwd,
+          presetId: request.presetId ?? null,
+          secretary: isSecretaryConversation(identity.sessionId),
+          resumed: Boolean(request.resumeFile),
+          parentSessionId: parentSessionId ?? null,
+        },
+        projectRoot: pluginProjectRoot(authorityId),
+        ...pluginSecretaryAudience(identity.sessionId),
+      })
       .catch(() => undefined);
   } catch {
     return Promise.resolve();
@@ -1003,11 +1072,13 @@ export async function spawnRootFromMain(
   };
   agentSessionIndex.prepareParent(identity);
   let credentialKeys: ReadonlySet<string>;
+  const pluginsOpened = openPluginSession(identity, request);
   try {
     credentialKeys = await readStoredOauthCredentialKeys();
   } catch {
     return { ok: false, error: 'model credentials unavailable' };
   }
+  await pluginsOpened;
   return spawnBoundSession(identity, request, credentialKeys);
 }
 
@@ -1037,13 +1108,16 @@ export async function resumeRootFromRestartManifest(
   const identity = { sessionId: entry.sessionId, generation: entry.generation };
   agentSessionIndex.prepareParent(identity);
   let credentialKeys: ReadonlySet<string>;
+  const resumeRequest = { ...parsed, resumeFile: resume.file };
+  const pluginsOpened = openPluginSession(identity, resumeRequest);
   try {
     credentialKeys = await readStoredOauthCredentialKeys();
     await preparePluginsForSpawn();
   } catch {
     return { ok: false, error: 'model credentials unavailable' };
   }
-  return spawnBoundSession(identity, { ...parsed, resumeFile: resume.file }, credentialKeys);
+  await pluginsOpened;
+  return spawnBoundSession(identity, resumeRequest, credentialKeys);
 }
 
 /** 冷启动：叫醒子代理 Run 被重启打断、却不在续跑名单里的父会话，就绪后由 recoverOwner 补通知 */
@@ -2267,6 +2341,7 @@ export function registerAgentHandlers(): void {
   setPluginSessionResume(async (sessionId) =>
     isSecretaryConversation(sessionId) ? resumeRootFromMain(sessionId) : null
   );
+  setPluginPhonePush(pushToBackgroundPhones);
   // 插件替用户回答提问：与桌面端、手机端同一条路径，谁先答算谁的
   setPluginAskAnswerer((sessionId, requestId, answer) => {
     const result = answerAskAsUserFromMain(sessionId, requestId, answer);
@@ -2289,6 +2364,11 @@ export function registerAgentHandlers(): void {
     },
   });
   sourceAuthority.ensureScratchProject(path.join(app.getPath('userData'), 'scratch'));
+  try {
+    adoptMergedProjectWorktrees();
+  } catch (error) {
+    console.warn('[worktree] 合并项目的 worktree 登记迁移失败，下次启动重试', error);
+  }
   // 每个秘书一个隐藏项目：按路径幂等，default 仍是 userData/secretary/workspace
   ensureSecretaryProjects();
   const secretaryImages = new SecretaryImageStore({
@@ -3036,6 +3116,7 @@ export function registerAgentHandlers(): void {
           sessionId,
           projectRoot: pluginProjectRoot(sessionId),
           ...(workerEvent.agent ? { agent: workerEvent.agent } : {}),
+          ...(workerEvent.agent ? {} : { generation: identity.generation }),
           signal: controller.signal,
           onProgress: (text: string) => {
             if (typeof text !== 'string' || text.length > 16 * 1024) return;
@@ -3419,9 +3500,12 @@ export function registerAgentHandlers(): void {
     agentSessionIndex.prepareParent(identity);
     let credentialKeys: ReadonlySet<string>;
     const pluginsReady = preparePluginsForSpawn();
+    // 与凭据读取、动态工具准备并行；载荷的 cwd 已是权威记录
+    const pluginsOpened = openPluginSession(identity, resumable);
     try {
       credentialKeys = await readStoredOauthCredentialKeys();
       await pluginsReady;
+      await pluginsOpened;
     } catch {
       return { ok: false, error: 'model credentials unavailable' };
     }
@@ -3721,7 +3805,8 @@ export function registerAgentHandlers(): void {
     IPC_CHANNELS.AGENT_ASK_RESPOND,
     (_event, sessionId: unknown, requestId: unknown, answer: unknown): AgentActionResult => {
       const identity = exactIdentity(sessionId);
-      if (!identity || !isNonEmptyString(requestId) || !isNonEmptyString(answer)) {
+      // 空字符串是扩展提问的「取消」；普通提问的空答复由 worker 的 AskManager 忽略
+      if (!identity || !isNonEmptyString(requestId) || typeof answer !== 'string') {
         return { ok: false, error: 'invalid ask response or stale session generation' };
       }
       return respondAsk(identity, requestId, answer);

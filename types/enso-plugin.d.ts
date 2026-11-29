@@ -3,6 +3,8 @@
 import type * as React from 'react';
 import type { PluginSlotName } from '../src/renderer/plugins/registry';
 import type {
+  ApprovalRequestPayload,
+  ApprovalResolvedPayload,
   AskRequestPayload,
   AskResolvedPayload,
   BeforeAgentStartPayload,
@@ -29,6 +31,10 @@ import type {
   PluginToolResult,
 } from '../src/shared/extensionPlugins/protocol';
 import type { SessionBadgeInput } from '../src/shared/extensionPlugins/sessionBadges';
+import type {
+  SessionOpenPayload,
+  SessionOpenResult,
+} from '../src/shared/extensionPlugins/sessionOpen';
 import type { StatusPatch } from '../src/shared/extensionPlugins/statusItems';
 
 export type {
@@ -42,6 +48,8 @@ export type {
   PluginInjectImage,
   PluginSlotName,
   PluginToolResult,
+  SessionOpenPayload,
+  SessionOpenResult,
 };
 
 /** 作者编写的 enso-plugin.json。解析后的 `engines.enso` 会变成 `ExtensionPluginManifest.ensoRange`。 */
@@ -364,12 +372,32 @@ export type EnsoDemandPrRouteResult =
       error?: string;
     };
 
+/** `ui.notify` 的可选项 */
+export interface EnsoNotifyOptions {
+  /** 去重键（去掉首尾空白后 1–128 字）：同 key 60 秒内只发一次，之后的新通知替换通知中心和手机上的旧通知 */
+  key?: string;
+  /**
+   * 点开通知去哪。`sessionId` 须是插件看得到的会话；`viewId` 须在清单 `views` 里且有 `ui.view`，
+   * 页面开在 `sessionId`（缺省发起调用的主会话）旁。手机上点开都跳到该会话
+   */
+  open?: { sessionId: string; viewId?: string } | { sessionId?: string; viewId: string };
+}
+
+/** `sent` 已交给桌面 / 手机；`deduplicated` 同 key 60 秒内发过；`rate_limited` 超出频率；`muted` 发起会话已静音 */
+export interface EnsoNotifyResult {
+  status: 'sent' | 'deduplicated' | 'rate_limited' | 'muted';
+}
+
 /** 每个 `PluginHostApi` 在作者侧的对应函数。动态注册走 contrib.*，进度走 `ctx.progress`。 */
 export interface EnsoHostApi {
   'fs.readText': (path: string) => Promise<string>;
   'fs.writeText': (path: string, text: string) => Promise<void>;
   'net.fetch': (url: string, init?: EnsoFetchInit) => Promise<EnsoFetchResponse>;
-  'ui.notify': (title: string, body?: string) => Promise<void>;
+  'ui.notify': (
+    title: string,
+    body?: string,
+    options?: EnsoNotifyOptions
+  ) => Promise<EnsoNotifyResult>;
   'ui.viewEvent': (name: string, data?: unknown, options?: { sessionId?: string }) => Promise<void>;
   'ui.viewOpen': (input?: string | { viewId?: string; sessionId?: string }) => Promise<void>;
   'ui.viewClose': (input?: string | { viewId?: string; sessionId?: string }) => Promise<void>;
@@ -520,6 +548,12 @@ export interface EnsoEventData {
   ask_request: AskRequestPayload;
   /** Enso 派发：提问收尾；by 缺省表示取消 */
   ask_resolved: AskResolvedPayload;
+  /** Enso 派发：看得见的主会话出现工具审批卡（只通知，不能批准）；subagent 表示子代理或 coworker 发起 */
+  approval_request: ApprovalRequestPayload;
+  /** Enso 派发：审批收尾，只发给已推送过 approval_request 的那张卡 */
+  approval_resolved: ApprovalResolvedPayload;
+  /** Enso 派发：主会话打开前，需 `contributes.sessionOpen`；处理函数返回 `SessionOpenResult` */
+  session_open: SessionOpenPayload;
 }
 
 export type EnsoToolResult = string | Pick<PluginToolResult, 'content' | 'details'>;
