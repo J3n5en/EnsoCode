@@ -302,6 +302,7 @@ import {
 import { withPathHints } from './pathHints';
 import { PendingNotificationStore } from './pendingNotifications';
 import { type PersonaHolder, personaExtension } from './personaExtension';
+import { piDocsAvailabilityExtensions } from './piDocsPrompt';
 import { createSubmitPlanTool, PlanController, withPlanGate } from './planMode';
 import {
   childPluginEventPlan,
@@ -820,6 +821,7 @@ function createSessionResourceLoader(options: {
       ...(options.exploreFold ? [exploreFoldExtension(options.exploreFold)] : []),
       ...(options.turnDiscard ? [turnDiscardExtension(options.turnDiscard)] : []),
       ...(options.reminders ? [systemReminderExtension(options.reminders)] : []),
+      ...piDocsAvailabilityExtensions(),
       ...(options.remoteSsh
         ? [
             {
