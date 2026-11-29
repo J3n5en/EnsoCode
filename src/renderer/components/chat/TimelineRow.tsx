@@ -1574,13 +1574,22 @@ export const TimelineRow = memo(function TimelineRow({
         />
       );
     case 'tool': {
-      const proposalId = secretaryProposalId(item);
+      // 连续同名调用并成一行（cardPeers），每次调用的待确认提案都要有自己的卡；复用同一张卡的只画一次
+      const proposalIds = [
+        ...new Set(
+          [item, ...(item.cardPeers ?? []).map((peer) => ({ ...peer, name: item.name }))].flatMap(
+            (call) => secretaryProposalId(call) ?? []
+          )
+        ),
+      ];
       const card = usesToolCard(item.name, secretaryChat);
       const body = (
         <>
           <PluginToolCardSlot name={item.name} output={item.output} state={item.state} />
           {card ? <ToolCallCards item={item} framed={secretaryChat} /> : <ToolRow item={item} />}
-          {proposalId ? <SecretaryProposalRow proposalId={proposalId} /> : null}
+          {proposalIds.map((id) => (
+            <SecretaryProposalRow key={id} proposalId={id} />
+          ))}
           {item.pluginArtifacts ? (
             <PluginArtifactsCard
               artifacts={item.pluginArtifacts}
