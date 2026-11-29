@@ -170,6 +170,7 @@ const stagedPreview = {
   schedules: [],
   mcpServers: [],
   mcpTools: [],
+  viewEmbeds: [],
   warnings: [],
 };
 
@@ -559,6 +560,20 @@ describe('插件市场安装', () => {
     expect(line('session.readAll')).toContain('Added');
     expect(line('agent.tool')).not.toContain('Added');
     expect(marketDialog()?.textContent).toContain('This update asks for more than');
+  });
+
+  it('安装确认里列出要嵌入的外部页面 origin 与 ui.embed 权限', async () => {
+    harness.marketStage.mockResolvedValue({
+      ok: true,
+      preview: {
+        ...stagedPreview,
+        permissions: ['ui.view', 'ui.embed'],
+        viewEmbeds: ['http://127.0.0.1:6080'],
+      },
+    });
+    await openAndInstall();
+    expect(marketDialog()?.textContent).toContain('label:ui.embed');
+    expect(marketDialog()?.textContent).toContain('http://127.0.0.1:6080');
   });
 
   it('扩大授权的升级确认后进入待授权，市场按待授权状态刷新', async () => {

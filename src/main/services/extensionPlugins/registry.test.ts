@@ -32,6 +32,7 @@ const valid = {
     intercepts: [],
     resident: false,
     styles: false,
+    viewEmbeds: [],
   },
   installedAt: 1,
   crossSessionInject: false,
@@ -176,5 +177,39 @@ describe('插件登记表', () => {
       ['example.demo', false, false],
     ]);
     expect(read.discarded).toEqual(['a.s']);
+  });
+
+  it('缺 viewEmbeds 的旧授权按没有嵌入页面读入，类型不对的记录丢弃', () => {
+    const root = tempRoot();
+    const { viewEmbeds: _viewEmbeds, ...legacyGrant } = valid.grant;
+    writeFileSync(
+      join(root, 'registry.json'),
+      JSON.stringify({
+        version: 2,
+        plugins: [
+          {
+            ...valid,
+            grant: legacyGrant,
+            pending: {
+              version: '2.0.0',
+              dir: 'next',
+              grant: { ...valid.grant, viewEmbeds: ['http://127.0.0.1:6080'] },
+            },
+          },
+          { ...valid, id: 'a.s', grant: { ...valid.grant, viewEmbeds: 'http://127.0.0.1:6080' } },
+          { ...valid, id: 'a.t', grant: { ...valid.grant, viewEmbeds: [6080] } },
+          {
+            ...valid,
+            id: 'a.u',
+            pending: { version: '2.0.0', dir: 'next', grant: { ...valid.grant, viewEmbeds: {} } },
+          },
+        ],
+      })
+    );
+    const read = readRegistry(root);
+    expect(
+      read.plugins.map((p) => [p.id, p.grant.viewEmbeds, p.pending?.grant.viewEmbeds])
+    ).toEqual([['example.demo', [], ['http://127.0.0.1:6080']]]);
+    expect(read.discarded).toEqual(['a.s', 'a.t', 'a.u']);
   });
 });

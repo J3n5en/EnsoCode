@@ -370,6 +370,65 @@ describe('ExtensionPluginService', () => {
     expect(service.list()[0]?.pendingVersion).toBeUndefined();
   });
 
+  it('外部页面：预览列出 origin，更新新增 ui.embed 挂起待授权；只放行已启用插件已同意的 origin', async () => {
+    const desk = (version: string, embed?: string) =>
+      manifest({
+        version,
+        permissions: ['agent.tool', 'ui.view', ...(embed ? ['ui.embed'] : [])],
+        contributes: {
+          agentTools: [{ name: 'lookup', description: '查询', parameters: { type: 'object' } }],
+          views: [
+            { id: 'notes', title: 'Notes', entry: 'notes.html' },
+            ...(embed ? [{ id: 'desk', title: '桌面', embed }] : []),
+          ],
+        },
+      });
+    const fresh = await install({
+      'enso-plugin.json': desk('1.0.0'),
+      'notes.html': '<p>n</p>',
+      'main.mjs': mainJs,
+    });
+    expect(fresh.viewEmbeds).toEqual([]);
+    await service.setEnabled('example.demo', true);
+    const preview = await service.stage({
+      kind: 'dir',
+      path: writePlugin({
+        'enso-plugin.json': desk('2.0.0', 'http://127.0.0.1:6080/vnc.html?autoconnect=1'),
+        'notes.html': '<p>n</p>',
+        'main.mjs': mainJs,
+      }),
+    });
+    if (!preview.ok) throw new Error(preview.error);
+    expect(preview.preview).toMatchObject({
+      expands: true,
+      addedPermissions: ['ui.embed'],
+      viewEmbeds: ['http://127.0.0.1:6080'],
+    });
+    await service.commit(preview.preview.token);
+    expect(readRegistry(root).plugins[0]?.pending?.grant.viewEmbeds).toEqual([
+      'http://127.0.0.1:6080',
+    ]);
+    // 待授权的版本还没同意：不放行
+    expect(service.embedAllowed('http://127.0.0.1:6080/vnc.html')).toBe(false);
+    await service.approvePending('example.demo');
+    expect(service.list()[0]?.views).toEqual([
+      { id: 'notes', title: 'Notes', entry: 'notes.html', scope: 'session' },
+      {
+        id: 'desk',
+        title: '桌面',
+        embed: 'http://127.0.0.1:6080/vnc.html?autoconnect=1',
+        scope: 'session',
+      },
+    ]);
+    expect(service.embedAllowed('http://127.0.0.1:6080/vnc.html?autoconnect=1')).toBe(true);
+    expect(service.embedAllowed('http://127.0.0.1:6080/other/page')).toBe(true);
+    expect(service.embedAllowed('http://127.0.0.1:6081/vnc.html')).toBe(false);
+    expect(service.embedAllowed('https://127.0.0.1:6080/vnc.html')).toBe(false);
+    expect(service.embedAllowed('not a url')).toBe(false);
+    await service.setEnabled('example.demo', false);
+    expect(service.embedAllowed('http://127.0.0.1:6080/vnc.html')).toBe(false);
+  });
+
   it('跨会话注入被拒只通知一次，切换开关后可以再通知', async () => {
     await install({
       'enso-plugin.json': manifest({

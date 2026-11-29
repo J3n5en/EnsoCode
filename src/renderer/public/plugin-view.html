@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; frame-src about:"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; frame-src about: http: https:"
     />
     <style>
       html,
@@ -270,12 +270,46 @@
       const csp =
         "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:";
       let ready = false;
+      let started = false;
+      // 静态 CSP 为外部页面放开了 http(s) 子 frame，初始化时再按页面种类叠一条收紧（CSP 只能叠加收紧）：
+      // 插件页面回到只许 about:，外部页面只许声明的 origin。插件页面连 frame 都建不了靠的是它自己那条
+      // default-src 'none'（没有 frame-src，回落到全禁）；这里管的是本页自己建的 frame。
+      const restrictFrames = (sources) => {
+        const meta = document.createElement('meta');
+        meta.setAttribute('http-equiv', 'Content-Security-Policy');
+        meta.setAttribute('content', `frame-src ${sources}`);
+        document.head.append(meta);
+      };
+      const embedUrl = (value) => {
+        if (typeof value !== 'string') return null;
+        try {
+          const url = new URL(value);
+          return url.protocol === 'http:' || url.protocol === 'https:' ? url : null;
+        } catch {
+          return null;
+        }
+      };
       window.addEventListener('message', (event) => {
         // 插件页面和桥在同一个窗口，能再发 ready；只转发第一次，避免冲掉已经接上的端口
         if (event.source === inner.contentWindow && event.data?.type === 'enso-view-ready') {
           if (ready) return;
           ready = true;
           window.parent.postMessage({ type: 'enso-view-ready' }, '*');
+          return;
+        }
+        // 外部页面（views.embed）：不跑插件页面，整块面板只放这一个 iframe；导航授权由 Main 按已同意的 origin 把关
+        if (event.source === window.parent && event.data?.type === 'enso-view-init' && event.data.embed !== undefined) {
+          if (started) return;
+          started = true;
+          inner.remove();
+          const url = embedUrl(event.data.embed);
+          // CSP 的 host-source 写不了 IPv6 字面量，这种地址退回只限协议
+          restrictFrames(!url ? "'none'" : url.hostname.startsWith('[') ? url.protocol : url.origin);
+          if (!url) return;
+          const frame = document.createElement('iframe');
+          frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
+          frame.src = url.href;
+          document.body.append(frame);
           return;
         }
         const port = event.ports?.[0];
@@ -286,6 +320,8 @@
           !inner.contentWindow
         )
           return;
+        if (!started) restrictFrames('about:');
+        started = true;
         inner.contentWindow.postMessage(event.data, '*', [port]);
       });
       document.body.append(inner);

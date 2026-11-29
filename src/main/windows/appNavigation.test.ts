@@ -161,6 +161,49 @@ describe('attachAppNavigationGuard', () => {
     }
   });
 
+  describe('插件外部页面（views.embed）', () => {
+    const approved = (url: string) => new URL(url).origin === 'http://127.0.0.1:6080';
+
+    it('子 frame 去已同意的 origin 放行，其它 origin 照旧拦下', () => {
+      const open = vi.spyOn(shell, 'openExternal').mockResolvedValue();
+      const { contents, fire } = fakeContents();
+      attachAppNavigationGuard(contents, PROD, approved);
+      expect(
+        fire('will-frame-navigate', {
+          url: 'http://127.0.0.1:6080/vnc.html?autoconnect=1',
+          isMainFrame: false,
+        })
+      ).not.toHaveBeenCalled();
+      for (const url of ['http://127.0.0.1:6081/vnc.html', 'https://evil.example/']) {
+        expect(fire('will-frame-navigate', { url, isMainFrame: false }), url).toHaveBeenCalled();
+      }
+      // 应用自身页面与 srcdoc 仍放行
+      expect(
+        fire('will-frame-navigate', { url: `${RENDERER}/plugin-view.html`, isMainFrame: false })
+      ).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+    });
+
+    it('主 frame 不因外部页面放行而改变：去已同意的 origin 也拦下并交给浏览器', () => {
+      const open = vi.spyOn(shell, 'openExternal').mockResolvedValue();
+      const { contents, fire } = fakeContents();
+      attachAppNavigationGuard(contents, PROD, approved);
+      const url = 'http://127.0.0.1:6080/vnc.html';
+      expect(fire('will-navigate', { url, isMainFrame: true })).toHaveBeenCalled();
+      expect(fire('will-redirect', { url, isMainFrame: true })).toHaveBeenCalled();
+      expect(open).toHaveBeenCalledWith(url);
+      expect(fire('will-navigate', { url: PROD, isMainFrame: true })).not.toHaveBeenCalled();
+    });
+
+    it('没有传判定时与原来一致：外部子 frame 一律拦下', () => {
+      const { contents, fire } = fakeContents();
+      attachAppNavigationGuard(contents, PROD);
+      expect(
+        fire('will-frame-navigate', { url: 'http://127.0.0.1:6080/vnc.html', isMainFrame: false })
+      ).toHaveBeenCalled();
+    });
+  });
+
   // dev server 下同源 302 走 will-redirect，不走 will-navigate
   it('主 frame 被重定向到外站时拦下，并交给系统浏览器', () => {
     const open = vi.spyOn(shell, 'openExternal').mockResolvedValue();

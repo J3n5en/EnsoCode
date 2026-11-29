@@ -16,9 +16,7 @@ export interface ExtensionPluginSummary {
   permissions: ExtensionPluginPermission[];
   tools: { name: string; description: string }[];
   commands: { id: string; title: string; key?: string }[];
-  /** entry 是安装目录内的相对路径，渲染层经 asset 通道取内容 */
-  /** scope：global 的页面所有会话共用一个常驻实例 */
-  views: { id: string; title: string; entry: string; scope?: 'global' | 'session' }[];
+  views: ExtensionPluginViewSummary[];
   /** 按扩展名打开文件的查看器；entry 同 views */
   fileViewers: {
     id: string;
@@ -74,6 +72,17 @@ export interface ExtensionPluginSummary {
   updateCheckError?: string;
 }
 
+/**
+ * 侧栏页面：entry 是安装目录内的相对路径，渲染层经 asset 通道取内容；
+ * embed 是宿主直接嵌入的外部 http(s) 页面。两者恰有其一。
+ * scope：global 的页面所有会话共用一个常驻实例
+ */
+export type ExtensionPluginViewSummary = {
+  id: string;
+  title: string;
+  scope?: 'global' | 'session';
+} & ({ entry: string; embed?: never } | { embed: string; entry?: never });
+
 /** 插件市场里的一项，带本机安装状态 */
 export interface ExtensionPluginMarketEntry {
   id: string;
@@ -127,6 +136,8 @@ export interface ExtensionPluginInstallPreview {
   fsRead: string[];
   fsWrite: string[];
   netDomains: string[];
+  /** 侧栏外部页面的 origin */
+  viewEmbeds: string[];
   mcpServers: { name: string; command: string; args: string[]; envKeys: string[] }[];
   /** 允许调用的宿主 MCP 工具名 */
   mcpTools: string[];

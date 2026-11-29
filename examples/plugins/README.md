@@ -34,6 +34,8 @@ skills/            可选，随插件下发给新会话的 skill
   样式用 CSS 变量（`var(--border)`、`var(--muted-foreground)` 等）跟随主题。
 - 侧栏页面在 `sandbox="allow-scripts"` 的 iframe 里运行，不能访问网络与外部资源，
   只能通过 `window.enso.call(method, args)` 调本插件 `enso.renderer.handle` 注册的方法。
+- 要在侧栏显示外部网页（如本机 noVNC），`views` 里写 `embed`（http(s) 地址）代替 `entry`，
+  并申请 `ui.view` 与 `ui.embed`；外部页面没有 `window.enso`。
 
 ## prompt-enhance 的前置条件
 

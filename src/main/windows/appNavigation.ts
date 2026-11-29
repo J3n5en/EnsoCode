@@ -48,15 +48,24 @@ export function openExternalWebUrl(url: string): void {
  * 挂在加载应用页面的 webContents 上，只拦页面自己发起的跳转（链接点击、location 赋值、iframe src）。
  * hash 变化与 Main 侧 loadURL / reload 不触发这些事件；页面内 location.reload() 会触发，
  * 目标仍是本页，照常放行。
+ * isEmbedAllowed：子 frame 额外放行的地址（插件侧栏外部页面已同意的 origin）；主 frame 不受影响。
  */
-export function attachAppNavigationGuard(contents: WebContents, appUrl: string): void {
-  attachNavigationGuard(contents, (url) => isAppNavigationAllowed(url, appUrl));
+export function attachAppNavigationGuard(
+  contents: WebContents,
+  appUrl: string,
+  isEmbedAllowed?: (url: string) => boolean
+): void {
+  attachNavigationGuard(contents, (url) => isAppNavigationAllowed(url, appUrl), isEmbedAllowed);
 }
 
-/** 主 frame 只许去 allowed 放行的页面；子 frame 另外放行 srcdoc / 空白页（插件页面与产物预览靠 srcdoc iframe 承载） */
+/**
+ * 主 frame 只许去 allowed 放行的页面；子 frame 另外放行 srcdoc / 空白页（插件页面与产物预览靠 srcdoc iframe 承载），
+ * 以及 isEmbedAllowed 放行的外部页面
+ */
 export function attachNavigationGuard(
   contents: WebContents,
-  allowed: (url: string) => boolean
+  allowed: (url: string) => boolean,
+  isEmbedAllowed?: (url: string) => boolean
 ): void {
   contents.on('will-navigate', (event) => {
     if (allowed(event.url)) return;
@@ -74,6 +83,7 @@ export function attachNavigationGuard(
     // 主 frame 交给 will-navigate；子 frame 的内容可能是插件脚本，拦下但不替它打开浏览器
     if (event.isMainFrame) return;
     if (event.url === 'about:srcdoc' || event.url === 'about:blank' || allowed(event.url)) return;
+    if (isEmbedAllowed?.(event.url)) return;
     event.preventDefault();
   });
 }

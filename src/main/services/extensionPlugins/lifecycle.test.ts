@@ -15,6 +15,7 @@ const grant = (permissions: string[] = ['agent.tool']): PluginGrant => ({
   intercepts: [],
   resident: false,
   styles: false,
+  viewEmbeds: [],
 });
 
 const record = (patch: Partial<PluginRecord> = {}): PluginRecord => ({

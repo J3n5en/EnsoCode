@@ -58,6 +58,7 @@ export function formatInstallPreview(p: ExtensionPluginInstallPreview): string {
     `  可读：${list(p.fsRead)}`,
     `  可写：${list(p.fsWrite)}`,
     `  网络：${list(p.netDomains)}`,
+    ...(p.viewEmbeds.length > 0 ? [`  嵌入的外部页面：${list(p.viewEmbeds)}`] : []),
     `  工具：${list(p.tools.map((t) => `${t.name}（${t.description}）`))}`,
     `  MCP：${list(p.mcpServers.map((m) => `${m.name}: ${[m.command, ...m.args].join(' ')}`))}`,
     `  可调用的宿主 MCP 工具：${list(p.mcpTools)}`,

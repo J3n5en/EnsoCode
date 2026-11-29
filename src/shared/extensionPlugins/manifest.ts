@@ -22,6 +22,7 @@ export const EXTENSION_PLUGIN_PERMISSIONS = [
   'agent.tool',
   'ui.slot',
   'ui.view',
+  'ui.embed',
   'ui.notify',
   'composer.draft',
   'fs.read',
@@ -83,13 +84,27 @@ export function isPluginKeyBinding(value: unknown): value is string {
   }
   return parts.some((part) => part !== 'shift') && KEY_NAME.test(key);
 }
-export interface PluginViewContrib {
+interface PluginViewBase {
   id: string;
   title: string;
-  entry: string;
   /** global：所有会话共用一个常驻实例；不写或非法值按 session */
   scope?: PluginViewScope;
 }
+/** 插件自带的 HTML 页面，跑在沙箱 srcdoc iframe 里 */
+export interface PluginEntryViewContrib extends PluginViewBase {
+  entry: string;
+  embed?: never;
+  origin?: never;
+}
+/** 宿主直接嵌入的外部页面（如本机 noVNC）；按 origin 授权 */
+export interface PluginEmbedViewContrib extends PluginViewBase {
+  /** 规范化后的 http(s) 绝对地址 */
+  embed: string;
+  /** scheme://host[:port]，授权与导航放行都按它比较 */
+  origin: string;
+  entry?: never;
+}
+export type PluginViewContrib = PluginEntryViewContrib | PluginEmbedViewContrib;
 export type PluginViewScope = 'global' | 'session';
 /** 按扩展名打开文件的查看器；页面和侧栏页面一样跑在沙箱 iframe 里 */
 export interface PluginFileViewerContrib {
@@ -279,6 +294,37 @@ export function pluginDomainAllowed(domains: readonly string[], hostname: string
   return domains.some((domain) =>
     domain.startsWith('*.') ? host.endsWith(domain.slice(1)) : domain === host
   );
+}
+
+export const MAX_VIEW_EMBED_URL = 2048;
+
+/**
+ * 侧栏外部页面地址：http(s) 绝对地址，不带账号密码，不含空白与控制字符，最长 2048。
+ * 返回规范化地址和 origin（scheme://host[:port]，默认端口省略，无结尾斜杠）；不合法返回 null。
+ */
+export function parseViewEmbedUrl(value: unknown): { url: string; origin: string } | null {
+  if (typeof value !== 'string' || value.length > MAX_VIEW_EMBED_URL) return null;
+  if (!/^https?:\/\/[^/]/i.test(value) || /[\s\p{Cc}]/u.test(value)) return null;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  if (!url.hostname || url.username || url.password) return null;
+  if (url.href.length > MAX_VIEW_EMBED_URL) return null;
+  return { url: url.href, origin: url.origin };
+}
+
+/** 任意地址的 http(s) origin；其它协议或解析不了返回 null */
+export function viewEmbedOrigin(value: string): string | null {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.origin : null;
+  } catch {
+    return null;
+  }
 }
 const ENGINE = /^>=(\d+)\.(\d+)\.(\d+)$/;
 const METHOD = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
@@ -572,17 +618,36 @@ export function parseExtensionPluginManifest(
       !isRecord(v) ||
       typeof v.id !== 'string' ||
       !LOCAL_ID.test(v.id) ||
-      !isNonEmptyString(v.title, 40) ||
-      !isPluginRelativePath(v.entry) ||
-      !v.entry.endsWith('.html')
-    )
+      !isNonEmptyString(v.title, 40)
+    ) {
       errors.push('侧栏页面不合法');
+      continue;
+    }
+    const scope = v.scope === 'global' ? 'global' : 'session';
+    if (v.embed !== undefined) {
+      const embed = parseViewEmbedUrl(v.embed);
+      if (v.entry !== undefined) errors.push(`侧栏页面 ${v.id} 只能声明 entry 或 embed 其中之一`);
+      else if (!embed)
+        errors.push(
+          `侧栏页面 ${v.id} 的 embed 不合法：须为 http(s) 绝对地址，不含账号密码，最长 ${MAX_VIEW_EMBED_URL} 字符`
+        );
+      else
+        views.push({
+          id: v.id,
+          title: v.title as string,
+          embed: embed.url,
+          origin: embed.origin,
+          scope,
+        });
+      continue;
+    }
+    if (!isPluginRelativePath(v.entry) || !v.entry.endsWith('.html')) errors.push('侧栏页面不合法');
     else
       views.push({
         id: v.id,
         title: v.title as string,
         entry: v.entry,
-        scope: v.scope === 'global' ? 'global' : 'session',
+        scope,
       });
   }
   uniqueIds(views, '侧栏页面');
@@ -1025,6 +1090,11 @@ export function parseExtensionPluginManifest(
   need(renderer !== undefined, 'ui.slot', 'renderer');
   need(triggers.length > 0, 'ui.slot', 'triggers');
   need(views.length > 0, 'ui.view', 'views');
+  need(
+    views.some((view) => view.embed !== undefined),
+    'ui.embed',
+    'views.embed'
+  );
   need(fileViewers.length > 0, 'ui.view', 'fileViewers');
   need(contactChannels.length > 0, 'secretary.contact', 'contactChannels');
   need(

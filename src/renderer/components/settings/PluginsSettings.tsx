@@ -596,6 +596,11 @@ function InstallPreviewDetails({ preview }: { preview: ExtensionPluginInstallPre
           <span className="font-mono">{preview.mcpTools.join(', ')}</span>
         </p>
       )}
+      {preview.viewEmbeds.length > 0 && (
+        <p className="text-xs">
+          嵌入的外部页面：<span className="font-mono">{preview.viewEmbeds.join(', ')}</span>
+        </p>
+      )}
       {preview.warnings.map((warning) => (
         <p key={warning} className="text-muted-foreground text-xs">
           {warning}

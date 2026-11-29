@@ -11,7 +11,7 @@ import { useSessionsStore } from '@/stores/sessions';
 import { useSidePanelShown, useSidePanelStore } from '@/stores/sidePanel';
 import { pluginPanelId } from '@/stores/sidePanel/globalTabs';
 import { PluginFrame } from '../../plugins/PluginView';
-import { usePluginViews } from '../../plugins/viewBridge';
+import { pluginViewSource, usePluginViews } from '../../plugins/viewBridge';
 
 /**
  * 全局插件页面的常驻层：每个全局页面只建一个 iframe，叠到当前会话 dock 里同 id 面板的占位块上。
@@ -207,7 +207,7 @@ export function GlobalPluginLayer() {
           <div key={panelId} data-global-plugin={panelId} style={style}>
             <PluginFrame
               pluginId={view.pluginId}
-              entry={view.entry}
+              {...pluginViewSource(view)}
               title={view.title}
               sessionId={activeId}
             />

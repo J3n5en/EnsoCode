@@ -12,6 +12,7 @@ import {
   type WebContents,
   WebContentsView,
 } from 'electron';
+import { peekExtensionPlugins } from '../services/extensionPlugins';
 import { sendToRemoteRenderers } from '../services/remoteRenderer/senders';
 import { attachAppNavigationGuard, openExternalWebUrl } from './appNavigation';
 import { shouldReloadRenderer } from './rendererGone';
@@ -145,8 +146,13 @@ function attachWebContentsHandlers(win: BrowserWindow, contents: WebContents, en
     openExternalWebUrl(url);
     return { action: 'deny' };
   });
-  // 页面带完整 preload：同窗跳到外站等于把 window.electronAPI 交给对方
-  attachAppNavigationGuard(contents, rendererUrl(entry));
+  // 页面带完整 preload：同窗跳到外站等于把 window.electronAPI 交给对方。
+  // 子 frame 另外放行已启用插件已同意嵌入的外部页面 origin（views.embed）
+  attachAppNavigationGuard(
+    contents,
+    rendererUrl(entry),
+    (url) => peekExtensionPlugins()?.embedAllowed(url) ?? false
+  );
 
   let goneAt = 0;
   let goneCount = 0;
