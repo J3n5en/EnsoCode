@@ -203,4 +203,44 @@ describe('新会话 Preparing 收敛', () => {
     expect(parent().syncStalled).toBeUndefined();
     expect(chatTimelineActivity(parent())).toBeNull();
   });
+
+  it('生成态但正文为空（回包在切后台时丢失）：6 秒自动重拉快照与尾窗，且不降级为空态', async () => {
+    vi.useFakeTimers();
+    readParentHistoryTail.mockImplementation(() => new Promise<ParentHistoryTailResult>(() => {}));
+    sessionsModule.useSessionsStore.setState((state) => ({
+      conversations: {
+        ...state.conversations,
+        parent: { ...state.conversations.parent, started: true, status: 'running' },
+      },
+    }));
+    expect(chatTimelineActivity(parent())).toBe('working');
+    requestSnapshot.mockClear();
+    const tailCallsBefore = readParentHistoryTail.mock.calls.length;
+
+    await vi.advanceTimersByTimeAsync(6_100);
+    expect(requestSnapshot).toHaveBeenCalledWith('parent');
+    expect(readParentHistoryTail.mock.calls.length).toBeGreaterThan(tailCallsBefore);
+
+    await vi.advanceTimersByTimeAsync(PREPARING_STALL_MS * 2);
+    expect(parent().syncStalled).toBeUndefined();
+    expect(chatTimelineActivity(parent())).toBe('working');
+  });
+
+  it('生成态已有正文时不会触发自动重拉', async () => {
+    vi.useFakeTimers();
+    sessionsModule.useSessionsStore.setState((state) => ({
+      conversations: {
+        ...state.conversations,
+        parent: {
+          ...state.conversations.parent,
+          started: true,
+          status: 'running',
+          messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] } as never],
+        },
+      },
+    }));
+    requestSnapshot.mockClear();
+    await vi.advanceTimersByTimeAsync(6_100);
+    expect(requestSnapshot).not.toHaveBeenCalled();
+  });
 });

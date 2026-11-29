@@ -659,4 +659,76 @@ describe('DeskTunnel', () => {
       vi.stubGlobal('document', origDocument);
     }
   });
+
+  it('rehello-watch 把挂住的幂等读换新 id 重发（防宿主同 id 去重吞掉），写请求保持原 id', async () => {
+    const origWindow = globalThis.window;
+    const origDocument = globalThis.document;
+    vi.stubGlobal('window', { addEventListener: () => {} });
+    vi.stubGlobal('document', { visibilityState: 'visible', addEventListener: () => {} });
+    try {
+      const { tunnel, frame, cid } = createOnlineTunnel();
+      tunnel.start();
+      const invokes = () =>
+        mockState.sent.filter(
+          (m): m is Extract<PhoneToHost, { type: 'rpc-invoke' }> => m.type === 'rpc-invoke'
+        );
+      const read = frame.invoke('worktree:list', JSON.stringify([]));
+      const write = frame.invoke('settings:write-key', JSON.stringify(['k', 'v']));
+      const readId = invokes().find((m) => m.ch === 'worktree:list')!.id;
+      const writeId = invokes().find((m) => m.ch === 'settings:write-key')!.id;
+
+      await vi.advanceTimersByTimeAsync(22_000);
+      expect(tunnel.trace.some((line) => line.includes('rehello-watch'))).toBe(true);
+      mockState.sent = [];
+      mockState.events?.onRemoteFrame?.({
+        type: 'rpc-ready',
+        cid,
+        ok: true,
+        resumed: true,
+        version: 'v1',
+        platform: 'darwin',
+        leader: true,
+        replay: true,
+      });
+      const resentRead = invokes().find((m) => m.ch === 'worktree:list');
+      const resentWrite = invokes().find((m) => m.ch === 'settings:write-key');
+      expect(resentRead?.id).toBeDefined();
+      expect(resentRead?.id).not.toBe(readId);
+      expect(resentWrite?.id).toBe(writeId);
+
+      // 旧 id 的迟到回包被忽略；新 id 回包兑现
+      let settled = false;
+      void read.then(() => {
+        settled = true;
+      });
+      mockState.events?.onRemoteFrame?.({
+        type: 'rpc-result',
+        cid,
+        id: readId,
+        ok: true,
+        data: [],
+      });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      mockState.events?.onRemoteFrame?.({
+        type: 'rpc-result',
+        cid,
+        id: resentRead!.id,
+        ok: true,
+        data: ['wt'],
+      });
+      await expect(read).resolves.toBe(JSON.stringify(['wt']));
+      mockState.events?.onRemoteFrame?.({
+        type: 'rpc-result',
+        cid,
+        id: writeId,
+        ok: true,
+        data: 1,
+      });
+      await expect(write).resolves.toBe('1');
+    } finally {
+      vi.stubGlobal('window', origWindow);
+      vi.stubGlobal('document', origDocument);
+    }
+  });
 });
