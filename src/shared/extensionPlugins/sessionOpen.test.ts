@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { grantExpands, grantOf } from './grant';
 import { parseExtensionPluginManifest } from './manifest';
 import {
+  describeSessionOpen,
   isSessionEnvNameAllowed,
   parseSessionOpenResult,
   SESSION_ENV_MAX,
@@ -10,6 +11,14 @@ import {
 } from './sessionOpen';
 
 const declared = { tools: ['board'], mcpServers: ['srv'], env: ['BOARD_ID', 'TEAM'] };
+
+describe('describeSessionOpen', () => {
+  it('只列声明了的类别，全空时为空串', () => {
+    expect(describeSessionOpen(declared)).toBe('工具 board；MCP srv；环境变量 BOARD_ID, TEAM');
+    expect(describeSessionOpen({ tools: [], mcpServers: [], env: ['X'] })).toBe('环境变量 X');
+    expect(describeSessionOpen({ tools: [], mcpServers: [], env: [] })).toBe('');
+  });
+});
 
 describe('parseSessionOpenResult', () => {
   it.each([null, undefined, 'x', 1, [], true])('非对象返回空追加：%j', (raw) => {

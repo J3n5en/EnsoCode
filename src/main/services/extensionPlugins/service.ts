@@ -588,6 +588,15 @@ export class ExtensionPluginService {
           }
         : {}),
       expands: existing ? grantExpands(existing.grant, grant) : true,
+      ...(m.contributes.sessionOpen
+        ? {
+            sessionOpen: {
+              tools: [...m.contributes.sessionOpen.tools],
+              mcpServers: [...m.contributes.sessionOpen.mcpServers],
+              env: [...m.contributes.sessionOpen.env],
+            },
+          }
+        : {}),
     };
     return { ok: true as const, preview };
   }

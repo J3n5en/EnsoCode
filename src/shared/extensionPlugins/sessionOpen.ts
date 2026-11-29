@@ -59,6 +59,17 @@ export function isSessionEnvNameAllowed(name: string): boolean {
   return ENV_NAME.test(name) && !DENIED_ENV.test(name);
 }
 
+/** 安装确认里的一行：会话打开时可能追加的工具、MCP 服务与环境变量名；都没声明时为空串 */
+export function describeSessionOpen(contrib: PluginSessionOpenContrib): string {
+  return [
+    contrib.tools.length > 0 ? `工具 ${contrib.tools.join(', ')}` : '',
+    contrib.mcpServers.length > 0 ? `MCP ${contrib.mcpServers.join(', ')}` : '',
+    contrib.env.length > 0 ? `环境变量 ${contrib.env.join(', ')}` : '',
+  ]
+    .filter(Boolean)
+    .join('；');
+}
+
 export function isSessionEnvValue(value: unknown): value is string {
   return (
     typeof value === 'string' && value.length <= SESSION_ENV_VALUE_MAX && !value.includes('\0')

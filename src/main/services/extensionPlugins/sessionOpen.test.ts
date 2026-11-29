@@ -309,4 +309,19 @@ describe('session_open 按会话追加能力', () => {
     expect(preview.ok).toBe(false);
     expect(preview.ok ? '' : preview.error).toContain('session.open');
   });
+
+  it('安装预览带上 sessionOpen 声明的工具、MCP 与环境变量名', async () => {
+    const service = createService();
+    const dir = temp('plugin-src-');
+    writeFileSync(join(dir, 'enso-plugin.json'), manifest('example.alpha'));
+    writeFileSync(join(dir, 'main.mjs'), mainWith('return {};'));
+    const preview = await service.stage({ kind: 'dir', path: dir });
+    if (!preview.ok) throw new Error(preview.error);
+    expect(preview.preview.sessionOpen).toEqual({
+      tools: ['board'],
+      mcpServers: ['srv'],
+      env: ['BOARD_ID'],
+    });
+    expect(preview.preview.permissions).toContain('session.open');
+  });
 });

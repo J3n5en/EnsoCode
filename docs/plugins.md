@@ -166,7 +166,7 @@ Enso 安装插件时只复制目录，不会执行 `npm install`，也不会在�
 - `exports`：`{ name, timeoutMs? }`，允许其他插件调用的方法。
 - `dynamic`：`{ tools?, commands? }`，运行期最多能额外注册多少工具（0–50）和命令（0–20），缺省都是 0。
 - `contactChannels`：`{ id, title, icon?, settingsView? }`，需要 `secretary.contact`。秘书联系方式页多一张渠道卡片；`settingsView` 是插件内的 `.html` 登录页（如扫码），嵌在卡片里，需要 `ui.view`。见「秘书联系方式」。
-- `sessionOpen`：`{ tools?, mcpServers?, env? }`，需要 `session.open` 和 `main`。`tools` 只能写本插件 `agentTools` 里的工具名，`mcpServers` 只能写本插件 `mcpServers` 里的服务名，各最多 50 个；`env` 是可注入会话 shell 的环境变量名，最多 32 个，不能是敏感或改变行为的变量。见「会话打开时按会话追加能力」。
+- `sessionOpen`：`{ tools?, mcpServers?, env? }`，需要 `session.open` 和 `main`。`tools` 只能写本插件 `agentTools` 里的工具名，`mcpServers` 只能写本插件 `mcpServers` 里的服务名，各最多 50 个；`env` 是可注入会话 shell 的环境变量名，最多 32 个，不能是敏感或改变行为的变量。安装和更新确认会列出这三组名字。见「会话打开时按会话追加能力」。
 - `themes`：`{ id, name, path, css? }`。一项一个主题。`id` 不含 `/`，并匹配 `^[a-z][a-z0-9-]{0,31}$`，和插件 id 组成 `<插件 id>/<主题 id>`。`path` 与可选的 `css` 是插件目录内的相对路径，规则与其他路径相同。`path` 必须以 `.json` 结尾，`css` 必须以 `.css` 结尾。见 [主题](theming.md)。
 
 同一类贡献里的 `id` 或 `name` 不能重复。

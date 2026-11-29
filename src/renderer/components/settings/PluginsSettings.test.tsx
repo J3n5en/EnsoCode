@@ -561,6 +561,20 @@ describe('插件市场安装', () => {
     expect(marketDialog()?.textContent).toContain('This update asks for more than');
   });
 
+  it('安装确认列出 sessionOpen 声明的工具、MCP 与环境变量名', async () => {
+    harness.marketStage.mockResolvedValue({
+      ok: true,
+      preview: {
+        ...stagedPreview,
+        sessionOpen: { tools: ['board_post'], mcpServers: ['board'], env: ['BOARD_ID'] },
+      },
+    });
+    await openAndInstall();
+    const text = marketDialog()?.textContent ?? '';
+    expect(text).toContain('会话打开时按会话追加');
+    for (const name of ['board_post', 'board', 'BOARD_ID']) expect(text).toContain(name);
+  });
+
   it('扩大授权的升级确认后进入待授权，市场按待授权状态刷新', async () => {
     harness.marketStage.mockResolvedValue({
       ok: true,

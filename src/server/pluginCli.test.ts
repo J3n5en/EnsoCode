@@ -137,6 +137,15 @@ describe('enso-server plugin', () => {
     expect(text).toContain('sweep');
   });
 
+  it('安装预览列出 sessionOpen 声明的名字，没声明时不出现这一行', () => {
+    expect(formatInstallPreview(preview)).not.toContain('会话打开时按会话追加');
+    const text = formatInstallPreview({
+      ...preview,
+      sessionOpen: { tools: ['board_post'], mcpServers: [], env: ['BOARD_ID'] },
+    });
+    expect(text).toContain('会话打开时按会话追加：工具 board_post；环境变量 BOARD_ID');
+  });
+
   it('只带主题 CSS 时权限行不写「无」', () => {
     const text = formatInstallPreview({ ...preview, permissions: [] });
     expect(text).toContain('修改界面样式');
