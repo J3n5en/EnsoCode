@@ -57,6 +57,7 @@ import { DeskWidgetTracker } from '../widgetState';
 import { RelayBundle } from './bundle';
 import { watchDeskChrome } from './chrome';
 import { createDeviceDrawer, DESKTOP_DRAWER_QUERY } from './deviceDrawer';
+import { bindDeviceEntry, deviceEntrySpot, renderDeviceEntry } from './deviceEntry';
 import { createDeskDevices, toggleDeskPush } from './devices';
 import { formatDiagnostics } from './diagnostics';
 import { themeOfFrame, watchFrameTheme } from './drawerTheme';
@@ -120,6 +121,7 @@ function splash(html: string): void {
   $('frames').style.visibility = 'hidden';
   $('splash').style.display = 'flex';
   $('splash-text').innerHTML = html;
+  renderEntry();
 }
 
 /** 启动进度：只在仍处于加载阶段时更新，不覆盖错误结论 */
@@ -141,6 +143,7 @@ function fallback(html: string, link = '返回精简版'): void {
   saveUiMode('phone');
   splash(`${html}<a href="${PHONE_URL}">${link}</a>`);
   stopped = true;
+  renderEntry();
 }
 
 const STATE_TEXT: Record<ConnState, string> = {
@@ -166,6 +169,21 @@ let coverSavedAt: number | null = null;
 /** 已在线但 renderer 还没续上（回前台换链后）：别让界面看着像卡死 */
 let resuming = false;
 let lastState: ConnState = 'connecting';
+/** 壳的设备抽屉建好后才有：之前的启动画面不给入口 */
+let openDevices: (() => void) | null = null;
+
+function renderEntry(): void {
+  renderDeviceEntry(
+    document,
+    deviceEntrySpot({
+      stopped,
+      canOpen: openDevices !== null,
+      splash: $('splash').style.display !== 'none',
+      covered: syncing,
+      state: lastState,
+    })
+  );
+}
 
 function renderStatus(): void {
   const el = $('status');
@@ -181,9 +199,10 @@ function renderStatus(): void {
   const away =
     lastState === 'host-offline' ? '桌面不在线' : lastState === 'offline' ? '网络未连接' : null;
   const shown = away && syncing ? offlineSnapshotNote(coverSavedAt, new Date(), away) : text;
-  el.textContent = shown;
+  $('status-text').textContent = shown;
   // 启动画面已在说明进度时不再叠一个状态胶囊
-  el.style.display = shown && !loading ? 'block' : 'none';
+  el.style.display = shown && !loading ? 'flex' : 'none';
+  renderEntry();
 }
 
 function showState(state: ConnState): void {
@@ -522,6 +541,9 @@ async function main(): Promise<void> {
         }
       : undefined,
   });
+  openDevices = () => drawer.open();
+  bindDeviceEntry(document, openDevices);
+  renderEntry();
 
   const bridge: RemoteBridge = {
     platform: 'linux',
@@ -1059,6 +1081,7 @@ async function main(): Promise<void> {
   loading = true;
   $('splash').style.display = 'flex';
   $('frames').style.visibility = 'hidden';
+  renderStatus();
   mountFresh(download, cached?.version === current.version);
 }
 

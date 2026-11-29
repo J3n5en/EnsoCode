@@ -138,12 +138,28 @@
       #splash a {
         color: #8ab4ff;
       }
+      .devices-entry {
+        font: inherit;
+        color: inherit;
+        background: rgba(127, 127, 127, 0.18);
+        border: 1px solid rgba(127, 127, 127, 0.35);
+        border-radius: 999px;
+        padding: 8px 18px;
+        pointer-events: auto;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+      .devices-entry[hidden] {
+        display: none;
+      }
       #status {
         position: fixed;
         z-index: 10;
         left: 50%;
         top: calc(env(safe-area-inset-top) + 8px);
         transform: translateX(-50%);
+        align-items: center;
+        gap: 8px;
         padding: 4px 12px;
         border-radius: 999px;
         background: rgba(0, 0, 0, 0.72);
@@ -153,8 +169,17 @@
         pointer-events: none;
         white-space: nowrap;
         max-width: calc(100% - 32px);
+      }
+      #status-text {
+        min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
+      }
+      #status .devices-entry {
+        padding: 2px 10px;
+        margin-right: -6px;
+        background: rgba(255, 255, 255, 0.16);
+        border-color: rgba(255, 255, 255, 0.3);
       }
       html.kb-open #status {
         top: calc(var(--kb-top, 0px) + env(safe-area-inset-top) + 8px);
@@ -163,8 +188,14 @@
   </head>
   <body>
     <div id="frames"></div>
-    <div id="splash"><div id="splash-text">正在连接桌面…</div></div>
-    <div id="status"></div>
+    <div id="splash">
+      <div id="splash-text">正在连接桌面…</div>
+      <button id="splash-devices" class="devices-entry" type="button" hidden>切换设备</button>
+    </div>
+    <div id="status">
+      <span id="status-text"></span>
+      <button id="status-devices" class="devices-entry" type="button" hidden>切换设备</button>
+    </div>
     <script type="module" src="/src/desk/main.ts"></script>
   </body>
 </html>
