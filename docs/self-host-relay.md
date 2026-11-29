@@ -77,7 +77,7 @@ App 收到注册失败的回调，或者 12 秒内等不到 token，就返回 `s
 
 ### 重签改了 bundle id：topic 对不上
 
-重签工具常把 bundle id 改成你自己的。中继发送时用的 `apns-topic` 是 `RELAY_APNS_TOPIC`（CF 版 `APNS_TOPIC`），默认 `com.j3n5en.ensocode`（`packages/relay-go/apns.go:82`、`packages/relay/src/apns.ts:25`），见 `packages/relay-go/apns.go:426`。
+重签工具常把 bundle id 改成你自己的。中继发送时用的 `apns-topic` 是 `RELAY_APNS_TOPIC`（CF 版 `APNS_TOPIC`），默认是官方 App 的 bundle id（`packages/relay-go/apns.go:82`、`packages/relay/src/apns.ts:25`），见 `packages/relay-go/apns.go:426`。
 
 device token 属于新 bundle id，topic 却是旧的，Apple 拒绝这次发送。Apple 对「token 不属于这个 topic」返回 `DeviceTokenNotForTopic`，对 topic 本身无效返回 `BadTopic`。中继把 `DeviceTokenNotForTopic` 映射成 `410`（`packages/relay-go/apns.go:451`），后果和上一节一样，订阅被桌面端静默删掉。
 
@@ -102,7 +102,7 @@ APNs 配置只读环境变量，没有命令行参数（`packages/relay-go/apns.
 | `RELAY_APNS_TEAM_ID` | 是 | 签 App 的团队的 Team ID |
 | `RELAY_APNS_KEY_FILE` | 二选一 | `.p8` 文件路径。和 `RELAY_APNS_PRIVATE_KEY` 同时设置时优先用文件 |
 | `RELAY_APNS_PRIVATE_KEY` | 二选一 | `.p8` 的 PEM 内容。字面量 `\n` 会被换成换行 |
-| `RELAY_APNS_TOPIC` | 否 | App 的 bundle id，默认 `com.j3n5en.ensocode` |
+| `RELAY_APNS_TOPIC` | 否 | App 的 bundle id，默认是官方 App 的 bundle id |
 | `RELAY_APNS_PUBLIC_ORIGIN` | 反代时建议 | 中继对外的 origin，例如 `https://<your-domain>`，末尾的 `/` 会被去掉 |
 | `RELAY_TRUST_PROXY` | 否 | 是否信任 `X-Forwarded-Proto` / `X-Forwarded-Host`，默认 `true`。接受 `1`/`true`/`yes`/`on` 和 `0`/`false`/`no`/`off` |
 
@@ -154,7 +154,7 @@ cd packages/relay
 npx wrangler secret put APNS_PRIVATE_KEY   # 粘贴 .p8 的完整 PEM
 npx wrangler secret put APNS_KEY_ID
 npx wrangler secret put APNS_TEAM_ID
-npx wrangler secret put APNS_TOPIC         # 可选，默认 com.j3n5en.ensocode
+npx wrangler secret put APNS_TOPIC         # 可选，默认是官方 App 的 bundle id
 ```
 
 `isApnsConfigured` 的判定是 `APNS_PRIVATE_KEY`、`APNS_KEY_ID`、`APNS_TEAM_ID` 三个去掉首尾空白后都非空（`packages/relay/src/apns.ts:34`、`:47`）。它不校验 PEM 内容。私钥填错时 `/healthz` 照样是 `apns:true`，要等真正发推送时才失败。`APNS_PRIVATE_KEY` 里的字面量 `\n` 会被换成换行。
