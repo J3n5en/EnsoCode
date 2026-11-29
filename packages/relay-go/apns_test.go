@@ -170,4 +170,26 @@ func TestGoAPNSGatewayE2EAndVapid(t *testing.T) {
 	if w4.Code != http.StatusGone {
 		t.Fatalf("expected 410, got %d: %s", w4.Code, w4.Body.String())
 	}
+
+	// 5. TrustProxy=false 时拒绝伪造 X-Forwarded-Proto/Host；PublicOrigin 显式固定 aud
+	gw.trustProxy = false
+	reqSpoof := httptest.NewRequest(http.MethodPost, "http://internal.local/v1/push/apns/prod/"+tokenHex+"?k="+kHash, bytes.NewReader(ciphertext))
+	reqSpoof.Header.Set("X-Forwarded-Proto", "https")
+	reqSpoof.Header.Set("X-Forwarded-Host", "relay.example.com")
+	reqSpoof.Header.Set("Authorization", auth)
+	reqSpoof.Header.Set("Content-Encoding", "aes128gcm")
+	wSpoof := httptest.NewRecorder()
+	srv.ServeHTTP(wSpoof, reqSpoof)
+	if wSpoof.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when trustProxy=false and forwarded headers spoofed, got %d", wSpoof.Code)
+	}
+
+	apnsStatus = http.StatusOK
+	apnsRespBody = ""
+	gw.publicOrigin = "https://relay.example.com"
+	wPinned := httptest.NewRecorder()
+	srv.ServeHTTP(wPinned, reqSpoof)
+	if wPinned.Code != http.StatusCreated {
+		t.Fatalf("expected 201 when publicOrigin matches aud, got %d: %s", wPinned.Code, wPinned.Body.String())
+	}
 }

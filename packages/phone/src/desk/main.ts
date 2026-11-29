@@ -725,6 +725,8 @@ async function main(): Promise<void> {
   const deskImageUrl = (path: string) =>
     `${location.origin}/desk/li/${encodeURIComponent(device.pairId)}/${path.slice(3)}`;
   const fetchDeskImage = async (path: string): Promise<DeskAsset> => {
+    // 原生 iOS 壳由 LocalWebServer 落盘缓存 /desk/li/*，避免与浏览器 CacheStorage 存双份图片
+    if (nativeDeskProxy) return fetchDeskAsset(path);
     const url = deskImageUrl(path);
     const hit = cacheStorage
       ? await withTimeout(

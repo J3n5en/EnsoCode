@@ -9,7 +9,7 @@ final class EnsoPushManager: NSObject {
     static let shared = EnsoPushManager()
 
     private var currentTokenHex: String?
-    private var pendingTokenContinuations: [CheckedContinuation<String, Error>] = []
+    private var pendingTokenContinuations: [UUID: CheckedContinuation<String, Error>] = [:]
     private var onOpenSession: ((String) -> Void)?
     private var pendingSessionId: String?
 
@@ -37,7 +37,7 @@ final class EnsoPushManager: NSObject {
     func didRegisterForRemoteNotifications(deviceToken: Data) {
         let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
         currentTokenHex = hex
-        let waiters = pendingTokenContinuations
+        let waiters = Array(pendingTokenContinuations.values)
         pendingTokenContinuations.removeAll()
         for c in waiters {
             c.resume(returning: hex)
@@ -45,7 +45,7 @@ final class EnsoPushManager: NSObject {
     }
 
     func didFailToRegisterForRemoteNotifications(error: Error) {
-        let waiters = pendingTokenContinuations
+        let waiters = Array(pendingTokenContinuations.values)
         pendingTokenContinuations.removeAll()
         for c in waiters {
             c.resume(throwing: error)
@@ -107,16 +107,15 @@ final class EnsoPushManager: NSObject {
             return existing
         }
         UIApplication.shared.registerForRemoteNotifications()
+        let waiterId = UUID()
         return try await withCheckedThrowingContinuation { continuation in
-            self.pendingTokenContinuations.append(continuation)
+            self.pendingTokenContinuations[waiterId] = continuation
             Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: timeoutSeconds * 1_000_000_000)
-                guard let self, !self.pendingTokenContinuations.isEmpty else { return }
-                let waiters = self.pendingTokenContinuations
-                self.pendingTokenContinuations.removeAll()
-                for c in waiters {
-                    c.resume(throwing: URLError(.timedOut))
+                guard let self, let pending = self.pendingTokenContinuations.removeValue(forKey: waiterId) else {
+                    return
                 }
+                pending.resume(throwing: URLError(.timedOut))
             }
         }
     }

@@ -42,14 +42,17 @@ export function networkFingerprint(nics: NetworkInterfaceSnapshot): string {
  * 链路已死但 close 不来时：网络切换 / 重新上线拆旧 socket。
  * readyState 不是 OPEN（卡住的 CONNECTING / CLOSING / CLOSED）也拆：
  * 回前台只 ping 救不了从未 open 的半开链。
+ * QUIC 原生支持连接迁移（Wi-Fi ↔ 5G 不断连）：OPEN 态遇到网络变化优先探活，不盲拆。
  */
 export function shouldReplaceOnNudge(
   reason: NudgeReason,
   hasSocket: boolean,
-  readyState: number | null = null
+  readyState: number | null = null,
+  transportKind: 'ws' | 'quic' | null = null
 ): boolean {
   if (!hasSocket) return true;
   if (readyState !== null && readyState !== 1) return true;
+  if (transportKind === 'quic') return false;
   return reason === 'network-change' || reason === 'online';
 }
 
@@ -58,8 +61,10 @@ export const FOREGROUND_STALE_HIDDEN_MS = 15_000;
 
 export function isForegroundSocketStale(
   hiddenMs: number,
-  thresholdMs = FOREGROUND_STALE_HIDDEN_MS
+  thresholdMs = FOREGROUND_STALE_HIDDEN_MS,
+  transportKind: 'ws' | 'quic' | null = null
 ): boolean {
+  if (transportKind === 'quic') return false;
   return hiddenMs >= thresholdMs;
 }
 

@@ -171,8 +171,8 @@ describe('nativeBridge (iOS 原生壳桥接 + QUIC Happy Eyeballs 回落)', () =
     expect(new TextDecoder().decode(new Uint8Array(received[1] as ArrayBuffer))).toBe('hi');
   });
 
-  it('QUIC 超过 Happy Eyeballs 窗口未建连时自动回落到标准 WebSocket，并在冷却期内直走 WSS', async () => {
-    const wsCreated: string[] = [];
+  it('QUIC 超过并行竞速窗口拉起 WSS 竞速，超时回落 WSS 并在冷却期内直走 WSS', async () => {
+    const wsCreated: { url: string; closed: boolean; onopen: (() => void) | null }[] = [];
     class FakeWS {
       readyState = 0;
       binaryType = '';
@@ -180,11 +180,15 @@ describe('nativeBridge (iOS 原生壳桥接 + QUIC Happy Eyeballs 回落)', () =
       onmessage: ((e: { data: unknown }) => void) | null = null;
       onclose: ((e: { code: number; reason: string }) => void) | null = null;
       onerror: (() => void) | null = null;
+      private rec: { url: string; closed: boolean; onopen: (() => void) | null };
       constructor(url: string) {
-        wsCreated.push(url);
+        this.rec = { url, closed: false, onopen: null };
+        wsCreated.push(this.rec);
       }
       send() {}
-      close() {}
+      close() {
+        this.rec.closed = true;
+      }
     }
     (globalThis as Record<string, unknown>).WebSocket = FakeWS;
 
@@ -221,13 +225,21 @@ describe('nativeBridge (iOS 原生壳桥接 + QUIC Happy Eyeballs 回落)', () =
     expect(nativeMock.openQuic).toHaveBeenCalledTimes(1);
     expect(wsCreated).toHaveLength(0);
 
-    // 400ms 时（高 RTT 跨境/蜂窝正常握手耗时）仍等待 QUIC，不误回落
+    // 400ms 时仍只跑 QUIC，不拉起 WSS
     await vi.advanceTimersByTimeAsync(400);
     expect(wsCreated).toHaveLength(0);
+    expect(nativeMock.closeQuic).not.toHaveBeenCalled();
 
-    // 超过 1500ms Happy Eyeballs 窗口才回落 WSS
-    await vi.advanceTimersByTimeAsync(1_200);
-    expect(wsCreated).toEqual(['wss://blocked-udp.example.com/v1/pair/p2?role=guest&token=t2']);
+    // 450ms 后并行拉起 WSS 竞速，但不提前杀掉 QUIC
+    await vi.advanceTimersByTimeAsync(100);
+    expect(wsCreated).toHaveLength(1);
+    expect(nativeMock.closeQuic).not.toHaveBeenCalled();
+
+    // 超过 1500ms 兜底窗口后关掉 QUIC、切 WSS 并记冷却
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(wsCreated.map((w) => w.url)).toEqual([
+      'wss://blocked-udp.example.com/v1/pair/p2?role=guest&token=t2',
+    ]);
     expect(nativeMock.closeQuic).toHaveBeenCalledTimes(1);
     expect(sock.transportDetail).toContain('quic-timeout(1500ms');
     sock.close();
@@ -245,6 +257,214 @@ describe('nativeBridge (iOS 原生壳桥接 + QUIC Happy Eyeballs 回落)', () =
     expect(wsCreated).toHaveLength(2);
     expect(sock2.transportDetail).toMatch(/^cooldown\(\d+s\)$/);
     sock2.close();
+  });
+
+  it('并行竞速期间 QUIC 先 open 时关闭并发 WSS，且 pending 态收到 revoked 不进冷却直接 1008', async () => {
+    let openCb: ((id: string) => void) | null = null;
+    let controlCb: ((id: string, text: string) => void) | null = null;
+    let batchCb: ((id: string, frames: string[]) => void) | null = null;
+    let wsClosed = false;
+    const wsCreated: string[] = [];
+    class FakeWS {
+      readyState = 0;
+      binaryType = '';
+      onopen: (() => void) | null = null;
+      onmessage: ((e: { data: unknown }) => void) | null = null;
+      onclose: ((e: { code: number; reason: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(url: string) {
+        wsCreated.push(url);
+      }
+      send() {}
+      close() {
+        wsClosed = true;
+      }
+    }
+    (globalThis as Record<string, unknown>).WebSocket = FakeWS;
+
+    const nativeMock = {
+      platform: 'ios' as const,
+      quic: true,
+      deskProxy: true,
+      openQuic: vi.fn(),
+      closeQuic: vi.fn(),
+      onQuicOpen: (cb: (id: string) => void) => {
+        openCb = cb;
+      },
+      onQuicControl: (cb: (id: string, text: string) => void) => {
+        controlCb = cb;
+      },
+      onQuicBinary: () => {},
+      onQuicBinaryBatch: (cb: (id: string, frames: string[]) => void) => {
+        batchCb = cb;
+      },
+      onQuicClose: () => {},
+    };
+    (window as unknown as Record<string, unknown>).__ensoNative = nativeMock;
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ ok: true, quic: true, quicPort: 443, alpn: 'enso-pair/1' }), {
+          status: 200,
+        })
+    ) as unknown as typeof fetch;
+
+    // 1. 竞速开始后 QUIC 抢先完成 -> 关掉并行 WSS，且批量二进制回调按序投递
+    const sock = createNativeOrBrowserRelaySocket({
+      relayUrl: 'https://race-win.example.com',
+      wsUrl: 'wss://race-win.example.com/v1/pair/p5?role=guest&token=t5',
+      pairId: 'p5',
+      role: 'guest',
+      token: 't5',
+    });
+    const received: string[] = [];
+    sock.onmessage = (e) => {
+      if (e.data instanceof ArrayBuffer) {
+        received.push(new TextDecoder().decode(new Uint8Array(e.data)));
+      }
+    };
+    await vi.advanceTimersByTimeAsync(500);
+    expect(wsCreated).toHaveLength(1);
+    const id1 = (nativeMock.openQuic.mock.calls[0][0] as { id: string }).id;
+    openCb!(id1);
+    expect(wsClosed).toBe(true);
+    expect(sock.transportKind).toBe('quic');
+    batchCb!(id1, [btoa('m1'), btoa('m2')]);
+    expect(received).toEqual(['m1', 'm2']);
+    sock.close();
+
+    // 2. pending 态收到 control 流上的 revoked -> 立刻 1008 关闭，不回落 WSS、不进冷却
+    const sockRevoked = createNativeOrBrowserRelaySocket({
+      relayUrl: 'https://race-win.example.com',
+      wsUrl: 'wss://race-win.example.com/v1/pair/p6?role=guest&token=bad',
+      pairId: 'p6',
+      role: 'guest',
+      token: 'bad',
+    });
+    const closeEvents: { code: number; reason: string }[] = [];
+    sockRevoked.onclose = (ev) => closeEvents.push(ev);
+    await vi.advanceTimersByTimeAsync(10);
+    const id2 = (nativeMock.openQuic.mock.calls[1][0] as { id: string }).id;
+    controlCb!(id2, JSON.stringify({ type: 'revoked' }));
+    expect(closeEvents).toEqual([{ code: 1008, reason: 'revoked' }]);
+    expect(wsCreated).toHaveLength(1); // 没有多余 WSS 回落
+
+    // 下一次连接仍直接走 QUIC，说明没有被错误拉进冷却
+    const sockNext = createNativeOrBrowserRelaySocket({
+      relayUrl: 'https://race-win.example.com',
+      wsUrl: 'wss://race-win.example.com/v1/pair/p7?role=guest&token=ok',
+      pairId: 'p7',
+      role: 'guest',
+      token: 'ok',
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(nativeMock.openQuic).toHaveBeenCalledTimes(3);
+    sockNext.close();
+  });
+
+  it('竞速输家晚到中继顶掉胜者（4001）时按普通断线重连，宽限期外仍按顶替处理', async () => {
+    let openCb: ((id: string) => void) | null = null;
+    let controlCb: ((id: string, text: string) => void) | null = null;
+    let closeCb: ((id: string, code: number, reason: string) => void) | null = null;
+    const sockets: {
+      readyState: number;
+      onopen: (() => void) | null;
+      onclose: ((e: { code: number; reason: string }) => void) | null;
+    }[] = [];
+    class FakeWS {
+      readyState = 0;
+      binaryType = '';
+      onopen: (() => void) | null = null;
+      onmessage: ((e: { data: unknown }) => void) | null = null;
+      onclose: ((e: { code: number; reason: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() {
+        sockets.push(this);
+      }
+      send() {}
+      close() {}
+    }
+    (globalThis as Record<string, unknown>).WebSocket = FakeWS;
+    const nativeMock = {
+      platform: 'ios' as const,
+      quic: true,
+      deskProxy: true,
+      openQuic: vi.fn(),
+      closeQuic: vi.fn(),
+      onQuicOpen: (cb: (id: string) => void) => {
+        openCb = cb;
+      },
+      onQuicControl: (cb: (id: string, text: string) => void) => {
+        controlCb = cb;
+      },
+      onQuicBinary: () => {},
+      onQuicClose: (cb: (id: string, code: number, reason: string) => void) => {
+        closeCb = cb;
+      },
+    };
+    (window as unknown as Record<string, unknown>).__ensoNative = nativeMock;
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ ok: true, quic: true, quicPort: 443, alpn: 'enso-pair/1' }), {
+          status: 200,
+        })
+    ) as unknown as typeof fetch;
+    const open = (host: string) => {
+      const sock = createNativeOrBrowserRelaySocket({
+        relayUrl: `https://${host}`,
+        wsUrl: `wss://${host}/v1/pair/p?role=guest&token=t`,
+        pairId: 'p',
+        role: 'guest',
+        token: 't',
+      });
+      const closes: { code: number; reason: string }[] = [];
+      sock.onclose = (ev) => closes.push(ev);
+      return { sock, closes };
+    };
+    const quicIdAt = (i: number) => (nativeMock.openQuic.mock.calls[i][0] as { id: string }).id;
+
+    // 1. WSS 赢下竞速，被晚到的 QUIC hello 顶掉 -> 普通断线
+    const a = open('race-ws.example.com');
+    await vi.advanceTimersByTimeAsync(500);
+    sockets[0].readyState = 1;
+    sockets[0].onopen?.();
+    expect(a.sock.transportKind).toBe('ws');
+    sockets[0].onclose?.({ code: 4001, reason: 'replaced' });
+    expect(a.closes).toEqual([{ code: 1006, reason: 'race-replaced' }]);
+
+    // 2. QUIC 赢下竞速，被晚到的 WSS 升级顶掉 -> 普通断线
+    const b = open('race-quic.example.com');
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sockets).toHaveLength(2);
+    openCb!(quicIdAt(1));
+    expect(b.sock.transportKind).toBe('quic');
+    controlCb!(quicIdAt(1), JSON.stringify({ type: 'close', code: 4001, reason: 'replaced' }));
+    expect(b.closes).toEqual([{ code: 1006, reason: 'race-replaced' }]);
+
+    // 3. 竞速中 QUIC 先被自家 WSS 顶掉：丢掉 QUIC，继续用 WSS
+    const c = open('race-pending.example.com');
+    await vi.advanceTimersByTimeAsync(500);
+    closeCb!(quicIdAt(2), 4001, 'replaced');
+    expect(c.closes).toEqual([]);
+    sockets[2].readyState = 1;
+    sockets[2].onopen?.();
+    expect(c.sock.readyState).toBe(1);
+    expect(c.sock.transportKind).toBe('ws');
+
+    // 4. 宽限期之后的 4001 是真的被别的页面顶替
+    const d = open('race-late.example.com');
+    await vi.advanceTimersByTimeAsync(500);
+    openCb!(quicIdAt(3));
+    await vi.advanceTimersByTimeAsync(6_000);
+    closeCb!(quicIdAt(3), 4001, 'replaced');
+    expect(d.closes).toEqual([{ code: 4001, reason: 'replaced' }]);
+
+    // 5. 没有竞速（QUIC 450ms 内就绪）时 4001 立即按顶替处理
+    const e = open('no-race.example.com');
+    await vi.advanceTimersByTimeAsync(10);
+    openCb!(quicIdAt(4));
+    closeCb!(quicIdAt(4), 4001, 'replaced');
+    expect(e.closes).toEqual([{ code: 4001, reason: 'replaced' }]);
+    for (const s of [a, b, c, d, e]) s.sock.close();
   });
 
   it('wss:// 中继地址也能正常规范化探测 /healthz，并在 QUIC 原生层报错时记录 transportDetail', async () => {
