@@ -131,10 +131,17 @@ public final class QuicRelayConnection: @unchecked Sendable {
     public func sendBinary(_ data: Data, lane: EnsoQuicLane) {
         queue.async { [weak self] in
             guard let self, !self.closed else { return }
-            let target = (lane == .bulk ? self.bulkStream : self.ctrlStream) ?? self.ctrlStream
-            guard let stream = target else { return }
-            self.sendFrame(data, on: stream)
+            let useBulk = lane == .bulk && self.bulkStream != nil
+            guard let stream = useBulk ? self.bulkStream : self.ctrlStream else { return }
+            self.sendFrame(data, on: stream, isBulk: useBulk)
         }
+    }
+
+    private func dropBulkStream() {
+        guard let bulk = bulkStream else { return }
+        bulkStream = nil
+        bulk.cancel()
+        delegate?.quicConnection(config.id, didUpdateDiagnostic: "bulk-dropped-fallback-ctrl")
     }
 
     public func close(code: Int = 1000, reason: String = "closed") {
@@ -206,7 +213,9 @@ public final class QuicRelayConnection: @unchecked Sendable {
                     stream.send(content: header, completion: .contentProcessed { [weak self] error in
                         guard let self, !self.closed else { return }
                         if let error {
-                            if kind != .bulk {
+                            if kind == .bulk {
+                                self.dropBulkStream()
+                            } else {
                                 self.finishClose(code: 1006, reason: "stream-header:\(error)")
                             }
                             return
@@ -221,11 +230,15 @@ public final class QuicRelayConnection: @unchecked Sendable {
                     })
                 }
             case .failed(let error):
-                if kind != .bulk {
+                if kind == .bulk {
+                    self.dropBulkStream()
+                } else {
                     self.finishClose(code: 1006, reason: "stream-failed:\(error)")
                 }
             case .cancelled:
-                if kind != .bulk {
+                if kind == .bulk {
+                    self.dropBulkStream()
+                } else {
                     self.finishClose(code: 1000, reason: "stream-cancelled")
                 }
             default:
@@ -262,12 +275,15 @@ public final class QuicRelayConnection: @unchecked Sendable {
         delegate?.quicConnectionDidOpen(config.id)
     }
 
-    private func sendFrame(_ payload: Data, on stream: NWConnection) {
+    private func sendFrame(_ payload: Data, on stream: NWConnection, isBulk: Bool = false) {
         do {
             let framed = try QuicFrameCodec.encodeFrame(payload)
             stream.send(content: framed, completion: .contentProcessed { [weak self] error in
-                if let error {
-                    self?.finishClose(code: 1006, reason: "send-error:\(error)")
+                guard let self, let error else { return }
+                if isBulk {
+                    self.dropBulkStream()
+                } else {
+                    self.finishClose(code: 1006, reason: "send-error:\(error)")
                 }
             })
         } catch {
@@ -280,14 +296,20 @@ public final class QuicRelayConnection: @unchecked Sendable {
         stream.receive(minimumIncompleteLength: 4, maximumLength: 4) { [weak self] content, _, isComplete, error in
             guard let self, !self.closed else { return }
             if let error {
-                if kind != .bulk {
+                if kind == .bulk {
+                    self.dropBulkStream()
+                } else {
                     self.finishClose(code: 1006, reason: "read-hdr:\(error)")
                 }
                 return
             }
             guard let header = content, header.count == 4 else {
-                if isComplete && kind != .bulk {
-                    self.finishClose(code: 1000, reason: "eof")
+                if isComplete {
+                    if kind == .bulk {
+                        self.dropBulkStream()
+                    } else {
+                        self.finishClose(code: 1000, reason: "eof")
+                    }
                 }
                 return
             }
@@ -321,14 +343,20 @@ public final class QuicRelayConnection: @unchecked Sendable {
         stream.receive(minimumIncompleteLength: 1, maximumLength: maxRead) { [weak self] content, _, isComplete, error in
             guard let self, !self.closed else { return }
             if let error {
-                if kind != .bulk {
+                if kind == .bulk {
+                    self.dropBulkStream()
+                } else {
                     self.finishClose(code: 1006, reason: "read-body:\(error)")
                 }
                 return
             }
             guard let chunk = content, !chunk.isEmpty else {
-                if isComplete && kind != .bulk {
-                    self.finishClose(code: 1000, reason: "eof-body")
+                if isComplete {
+                    if kind == .bulk {
+                        self.dropBulkStream()
+                    } else {
+                        self.finishClose(code: 1000, reason: "eof-body")
+                    }
                 }
                 return
             }
@@ -337,7 +365,9 @@ public final class QuicRelayConnection: @unchecked Sendable {
             let left = remaining - chunk.count
             if left > 0 {
                 if isComplete {
-                    if kind != .bulk {
+                    if kind == .bulk {
+                        self.dropBulkStream()
+                    } else {
                         self.finishClose(code: 1000, reason: "eof-body")
                     }
                     return

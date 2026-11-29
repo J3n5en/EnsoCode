@@ -25,13 +25,21 @@ public final class LocalWebServer: @unchecked Sendable {
 
     private let webRoot: URL
     private let cacheRoot: URL
+    private let maxCacheBytes: Int
     private let queue = DispatchQueue(label: "com.ensocode.localweb")
+    private let cacheQueue = DispatchQueue(label: "com.ensocode.localweb.cache", qos: .utility)
     private let stateLock = NSLock()
     private var listener: NWListener?
     private var cancelGroup: DispatchGroup?
     private var assignedPort: UInt16 = 0
     private var running = false
+    private var inFlightDeskFetches: [String: [(LocalProxyAsset) -> Void]] = [:]
+    private var cacheWritesSincePrune = 0
     public var deskAssetFetcher: DeskAssetFetcher?
+
+    private static let keepAliveIdleTimeout: TimeInterval = 15.0
+    private static let defaultMaxCacheBytes = 150 * 1024 * 1024
+    private static let pruneEveryNWrites = 16
 
     public var port: UInt16 { assignedPort }
     public var baseURL: URL { URL(string: "http://127.0.0.1:\(assignedPort)/")! }
@@ -41,9 +49,10 @@ public final class LocalWebServer: @unchecked Sendable {
         return running
     }
 
-    public init(webRoot: URL, cacheRoot: URL) {
+    public init(webRoot: URL, cacheRoot: URL, maxCacheBytes: Int = 150 * 1024 * 1024) {
         self.webRoot = webRoot
         self.cacheRoot = cacheRoot
+        self.maxCacheBytes = max(0, maxCacheBytes)
         try? FileManager.default.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
     }
 
@@ -187,7 +196,19 @@ public final class LocalWebServer: @unchecked Sendable {
     }
 
     private func readRequest(from conn: NWConnection, buffer: Data) {
+        // 先检查粘包缓冲区中是否已有完整请求头（HTTP/1.1 Keep-Alive 连续请求）
+        if let headerRange = buffer.range(of: Data("\r\n\r\n".utf8)) {
+            let headerData = buffer.subdata(in: 0..<headerRange.lowerBound)
+            let leftover = buffer.subdata(in: headerRange.upperBound..<buffer.count)
+            routeRequest(headerData: headerData, leftover: leftover, on: conn)
+            return
+        }
+        let idleWork = DispatchWorkItem { [weak conn] in
+            conn?.cancel()
+        }
+        queue.asyncAfter(deadline: .now() + Self.keepAliveIdleTimeout, execute: idleWork)
         conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+            idleWork.cancel()
             guard let self else { return }
             if error != nil {
                 conn.cancel()
@@ -197,7 +218,8 @@ public final class LocalWebServer: @unchecked Sendable {
             if let data { next.append(data) }
             if let headerRange = next.range(of: Data("\r\n\r\n".utf8)) {
                 let headerData = next.subdata(in: 0..<headerRange.lowerBound)
-                self.routeRequest(headerData: headerData, on: conn)
+                let leftover = next.subdata(in: headerRange.upperBound..<next.count)
+                self.routeRequest(headerData: headerData, leftover: leftover, on: conn)
                 return
             }
             if isComplete || next.count > 65536 {
@@ -208,24 +230,42 @@ public final class LocalWebServer: @unchecked Sendable {
         }
     }
 
-    private func routeRequest(headerData: Data, on conn: NWConnection) {
-        guard let headerText = String(data: headerData, encoding: .utf8),
-              let firstLine = headerText.split(separator: "\r\n", maxSplits: 1).first
-        else {
-            sendResponse(status: 400, mime: "text/plain", body: Data("bad request".utf8), on: conn)
+    private static func wantsKeepAlive(headerLines: [Substring], httpVersion: Substring) -> Bool {
+        for line in headerLines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            if name == "connection" {
+                let val = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces).lowercased()
+                if val.contains("close") { return false }
+                if val.contains("keep-alive") { return true }
+            }
+        }
+        return httpVersion != "HTTP/1.0"
+    }
+
+    private func routeRequest(headerData: Data, leftover: Data, on conn: NWConnection) {
+        guard let headerText = String(data: headerData, encoding: .utf8) else {
+            sendResponse(status: 400, mime: "text/plain", body: Data("bad request".utf8), keepAlive: false, leftover: Data(), on: conn)
+            return
+        }
+        let lines = headerText.split(separator: "\r\n", omittingEmptySubsequences: false)
+        guard let firstLine = lines.first else {
+            sendResponse(status: 400, mime: "text/plain", body: Data("bad request".utf8), keepAlive: false, leftover: Data(), on: conn)
             return
         }
         let parts = firstLine.split(separator: " ")
         guard parts.count >= 2 else {
-            sendResponse(status: 400, mime: "text/plain", body: Data("bad request".utf8), on: conn)
+            sendResponse(status: 400, mime: "text/plain", body: Data("bad request".utf8), keepAlive: false, leftover: Data(), on: conn)
             return
         }
         let method = String(parts[0])
         let rawTarget = String(parts[1])
+        let httpVersion = parts.count >= 3 ? parts[2] : Substring("HTTP/1.1")
+        let keepAlive = Self.wantsKeepAlive(headerLines: lines, httpVersion: httpVersion)
         let pathOnly = rawTarget.split(separator: "?", maxSplits: 1).first.map(String.init) ?? "/"
 
         if method != "GET" && method != "HEAD" {
-            sendResponse(status: 405, mime: "text/plain", body: Data("method not allowed".utf8), on: conn)
+            sendResponse(status: 405, mime: "text/plain", body: Data("method not allowed".utf8), keepAlive: false, leftover: Data(), on: conn)
             return
         }
 
@@ -235,6 +275,8 @@ public final class LocalWebServer: @unchecked Sendable {
                 rawPath: pathOnly,
                 tunnelPath: deskTunnelPath,
                 headOnly: method == "HEAD",
+                keepAlive: keepAlive,
+                leftover: leftover,
                 on: conn
             )
             return
@@ -242,7 +284,7 @@ public final class LocalWebServer: @unchecked Sendable {
 
         // 2. 其余路径直接读 App Bundle 内的 phone dist 静态文件
         let decodedPath = pathOnly.removingPercentEncoding ?? pathOnly
-        serveStatic(path: decodedPath, headOnly: method == "HEAD", on: conn)
+        serveStatic(path: decodedPath, headOnly: method == "HEAD", keepAlive: keepAlive, leftover: leftover, on: conn)
     }
 
     /// 把浏览器请求的 `/desk/...` URL 转换为与 `packages/phone/public/sw.js` 完全一致的隧道资源路径：
@@ -267,46 +309,122 @@ public final class LocalWebServer: @unchecked Sendable {
         return nil
     }
 
-    private func handleDeskProxy(rawPath: String, tunnelPath: String, headOnly: Bool, on conn: NWConnection) {
+    /// 与 `sw.js` `FINGERPRINTED` 同口径：识别 `r/assets/<name>-<hash8+>.<ext>`，
+    /// 桌面升级换构建号后直接跨版本复用内容未变的静态大文件（字体/语法包/Mermaid 等）。
+    public static func extractFingerprintedAssetKey(from tunnelPath: String) -> String? {
+        guard tunnelPath.hasPrefix("r/assets/") else { return nil }
+        let file = String(tunnelPath.dropFirst("r/assets/".count))
+        guard !file.isEmpty, !file.contains("/"), !file.contains("..") else { return nil }
+        guard let dot = file.lastIndex(of: ".") else { return nil }
+        let ext = file[file.index(after: dot)...]
+        guard !ext.isEmpty, ext.allSatisfy({ $0.isASCII && ($0.isLowercase || $0.isNumber) }) else { return nil }
+        let stem = file[..<dot]
+        guard let dash = stem.lastIndex(of: "-") else { return nil }
+        let hash = stem[stem.index(after: dash)...]
+        guard hash.count >= 8, hash.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }) else {
+            return nil
+        }
+        return "fp/assets/\(file)"
+    }
+
+    private func loadCachedAsset(for key: String) -> (Data, String)? {
+        let dataURL = cacheURL(for: key)
+        let metaURL = dataURL.appendingPathExtension("mime")
+        guard let cachedData = try? Data(contentsOf: dataURL),
+              let cachedMime = try? String(contentsOf: metaURL, encoding: .utf8)
+        else { return nil }
+        // 更新访问/修改时间戳用于 LRU 淘汰
+        let now = Date()
+        try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: dataURL.path)
+        return (cachedData, cachedMime.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private func handleDeskProxy(
+        rawPath: String,
+        tunnelPath: String,
+        headOnly: Bool,
+        keepAlive: Bool,
+        leftover: Data,
+        on conn: NWConnection
+    ) {
         // 安全校验：禁止目录穿越
         let decoded = rawPath.removingPercentEncoding ?? rawPath
         guard !rawPath.contains(".."), !decoded.contains("..") else {
-            sendResponse(status: 400, mime: "text/plain", body: Data("invalid path".utf8), on: conn)
+            sendResponse(status: 400, mime: "text/plain", body: Data("invalid path".utf8), keepAlive: false, leftover: Data(), on: conn)
             return
         }
-        let cacheFile = cacheURL(for: rawPath)
-        let metaFile = cacheFile.appendingPathExtension("mime")
-        if let cachedData = try? Data(contentsOf: cacheFile),
-           let cachedMime = try? String(contentsOf: metaFile, encoding: .utf8)
+        let fpKey = Self.extractFingerprintedAssetKey(from: tunnelPath)
+        if let (cachedData, cachedMime) = loadCachedAsset(for: rawPath)
+            ?? fpKey.flatMap({ loadCachedAsset(for: $0) })
         {
             sendResponse(
                 status: 200,
-                mime: cachedMime.trimmingCharacters(in: .whitespacesAndNewlines),
+                mime: cachedMime,
                 body: headOnly ? Data() : cachedData,
                 contentLengthOverride: cachedData.count,
                 cacheControl: "public, max-age=31536000, immutable",
+                keepAlive: keepAlive,
+                leftover: leftover,
                 on: conn
             )
             return
         }
 
         guard let fetcher = deskAssetFetcher else {
-            sendResponse(status: 503, mime: "text/plain", body: Data("desk tunnel not ready".utf8), on: conn)
+            sendResponse(status: 503, mime: "text/plain", body: Data("desk tunnel not ready".utf8), keepAlive: false, leftover: Data(), on: conn)
             return
         }
-        fetcher(tunnelPath) { [weak self] asset in
+
+        let deliver: (LocalProxyAsset) -> Void = { [weak self] asset in
             guard let self else { return }
-            if asset.status == 200 && !asset.body.isEmpty {
-                self.saveCache(data: asset.body, mime: asset.mime, dataURL: cacheFile, metaURL: metaFile)
-            }
             self.sendResponse(
                 status: asset.status,
                 mime: asset.mime,
                 body: headOnly ? Data() : asset.body,
                 contentLengthOverride: asset.body.count,
                 cacheControl: asset.status == 200 ? "public, max-age=31536000, immutable" : "no-store",
+                keepAlive: keepAlive && asset.status < 500,
+                leftover: leftover,
                 on: conn
             )
+        }
+
+        // 同路径并发请求去重（例如 modulepreload 与 import 同时触发）
+        let dedupeKey = fpKey ?? rawPath
+        if var waiters = inFlightDeskFetches[dedupeKey] {
+            waiters.append(deliver)
+            inFlightDeskFetches[dedupeKey] = waiters
+            return
+        }
+        inFlightDeskFetches[dedupeKey] = [deliver]
+
+        fetcher(tunnelPath) { [weak self] asset in
+            guard let self else { return }
+            self.queue.async {
+                if asset.status == 200 && !asset.body.isEmpty {
+                    let cacheFile = self.cacheURL(for: rawPath)
+                    self.saveCache(
+                        data: asset.body,
+                        mime: asset.mime,
+                        dataURL: cacheFile,
+                        metaURL: cacheFile.appendingPathExtension("mime")
+                    )
+                    if let fpKey {
+                        let fpFile = self.cacheURL(for: fpKey)
+                        self.saveCache(
+                            data: asset.body,
+                            mime: asset.mime,
+                            dataURL: fpFile,
+                            metaURL: fpFile.appendingPathExtension("mime")
+                        )
+                    }
+                    self.maybeScheduleCachePrune()
+                }
+                let waiters = self.inFlightDeskFetches.removeValue(forKey: dedupeKey) ?? []
+                for cb in waiters {
+                    cb(asset)
+                }
+            }
         }
     }
 
@@ -321,11 +439,58 @@ public final class LocalWebServer: @unchecked Sendable {
         try? mime.data(using: .utf8)?.write(to: metaURL, options: .atomic)
     }
 
-    private func serveStatic(path: String, headOnly: Bool, on conn: NWConnection) {
+    private func maybeScheduleCachePrune() {
+        guard maxCacheBytes > 0 else { return }
+        cacheWritesSincePrune += 1
+        if cacheWritesSincePrune < Self.pruneEveryNWrites { return }
+        cacheWritesSincePrune = 0
+        cacheQueue.async { [weak self] in
+            self?.pruneCacheSync()
+        }
+    }
+
+    /// 按修改时间 LRU 淘汰超出 `maxCacheBytes` 配额的旧缓存项（含配对 `.mime` 文件）。
+    public func pruneCacheSync() {
+        guard maxCacheBytes > 0 else { return }
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]
+        guard let urls = try? fm.contentsOfDirectory(
+            at: cacheRoot,
+            includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles]
+        ) else { return }
+
+        struct Entry {
+            let url: URL
+            let size: Int
+            let mtime: Date
+        }
+        var entries: [Entry] = []
+        var total = 0
+        for url in urls {
+            if url.pathExtension == "mime" { continue }
+            guard let vals = try? url.resourceValues(forKeys: Set(keys)),
+                  vals.isRegularFile == true
+            else { continue }
+            let size = vals.fileSize ?? 0
+            total += size
+            entries.append(Entry(url: url, size: size, mtime: vals.contentModificationDate ?? .distantPast))
+        }
+        guard total > maxCacheBytes else { return }
+        entries.sort { $0.mtime < $1.mtime }
+        for entry in entries {
+            if total <= maxCacheBytes { break }
+            try? fm.removeItem(at: entry.url)
+            try? fm.removeItem(at: entry.url.appendingPathExtension("mime"))
+            total -= entry.size
+        }
+    }
+
+    private func serveStatic(path: String, headOnly: Bool, keepAlive: Bool, leftover: Data, on conn: NWConnection) {
         var rel = path.hasPrefix("/") ? String(path.dropFirst()) : path
         if rel.isEmpty { rel = "index.html" }
         if rel.contains("..") {
-            sendResponse(status: 400, mime: "text/plain", body: Data("bad path".utf8), on: conn)
+            sendResponse(status: 400, mime: "text/plain", body: Data("bad path".utf8), keepAlive: false, leftover: Data(), on: conn)
             return
         }
         var candidate = webRoot.appendingPathComponent(rel)
@@ -339,12 +504,12 @@ public final class LocalWebServer: @unchecked Sendable {
                     candidate = webRoot.appendingPathComponent("index.html")
                 }
             } else {
-                sendResponse(status: 404, mime: "text/plain", body: Data("not found".utf8), on: conn)
+                sendResponse(status: 404, mime: "text/plain", body: Data("not found".utf8), keepAlive: keepAlive, leftover: leftover, on: conn)
                 return
             }
         }
         guard let data = try? Data(contentsOf: candidate) else {
-            sendResponse(status: 404, mime: "text/plain", body: Data("not found".utf8), on: conn)
+            sendResponse(status: 404, mime: "text/plain", body: Data("not found".utf8), keepAlive: keepAlive, leftover: leftover, on: conn)
             return
         }
         let mime = Self.mimeType(for: candidate.pathExtension)
@@ -355,6 +520,8 @@ public final class LocalWebServer: @unchecked Sendable {
             body: headOnly ? Data() : data,
             contentLengthOverride: data.count,
             cacheControl: cc,
+            keepAlive: keepAlive,
+            leftover: leftover,
             on: conn
         )
     }
@@ -365,6 +532,8 @@ public final class LocalWebServer: @unchecked Sendable {
         body: Data,
         contentLengthOverride: Int? = nil,
         cacheControl: String = "no-cache",
+        keepAlive: Bool,
+        leftover: Data,
         on conn: NWConnection
     ) {
         let reason: String
@@ -375,19 +544,25 @@ public final class LocalWebServer: @unchecked Sendable {
         case 405: reason = "Method Not Allowed"
         case 502: reason = "Bad Gateway"
         case 503: reason = "Service Unavailable"
+        case 504: reason = "Gateway Timeout"
         default: reason = "Error"
         }
         let contentLength = contentLengthOverride ?? body.count
+        let connHeader = keepAlive ? "keep-alive\r\nKeep-Alive: timeout=15" : "close"
         let header =
             "HTTP/1.1 \(status) \(reason)\r\n" +
             "Content-Type: \(mime)\r\n" +
             "Content-Length: \(contentLength)\r\n" +
             "Cache-Control: \(cacheControl)\r\n" +
-            "Connection: close\r\n\r\n"
+            "Connection: \(connHeader)\r\n\r\n"
         var out = Data(header.utf8)
         out.append(body)
-        conn.send(content: out, completion: .contentProcessed { _ in
-            conn.cancel()
+        conn.send(content: out, completion: .contentProcessed { [weak self] error in
+            guard let self, error == nil, keepAlive else {
+                conn.cancel()
+                return
+            }
+            self.readRequest(from: conn, buffer: leftover)
         })
     }
 

@@ -27,6 +27,14 @@ final class EnsoWebShellController: NSObject, ObservableObject {
     private var pendingScanCallbackId: String?
     private var backgroundedAt: Date?
     private var started = false
+    private var webPageLoaded = false
+    private var pendingNotificationSessionId: String?
+    /// 按连接 id 微批聚合高频下行二进制帧，降低跨桥 callAsyncJavaScript 频次并保证 FIFO 顺序
+    private var pendingBinaryBatches: [String: [String]] = [:]
+    private var pendingBinaryBytes: [String: Int] = [:]
+    private var binaryFlushScheduled: Set<String> = []
+    private static let binaryBatchMaxFrames = 16
+    private static let binaryBatchMaxChars = 256 * 1024
 
     override init() {
         let config = WKWebViewConfiguration()
@@ -177,19 +185,25 @@ final class EnsoWebShellController: NSObject, ObservableObject {
 
     @objc private func appDidBecomeActive() {
         // iOS 长时间挂起后台可能回收或冻结监听端口（NWListener 仍可能假报 ready）：
-        // 后台超过 10s 或回环探活失败时直接重建同端口监听，确保切前台后的 iframe 重载必通。
+        // 将回环探活与重建放到后台并发队列，避免阻塞主线程 250~550ms 引起切前台掉帧。
         let bgDuration = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
         backgroundedAt = nil
-        if let server {
-            let needRestart = !server.isRunning || bgDuration >= 10 || !server.probeListening()
-            if needRestart {
-                _ = try? server.ensureRunning(forceRestart: true)
-            }
-        }
-        // 切回前台时立即通知前端触发原生 QUIC / WebRTC 探活与重连
         EnsoPiPController.shared.handleDidBecomeActive()
         EnsoPushManager.shared.clearBadge()
-        evalJS("window.dispatchEvent(new Event('enso:foreground'));")
+
+        if let server {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self, server] in
+                let needRestart = !server.isRunning || bgDuration >= 10 || !server.probeListening()
+                if needRestart {
+                    _ = try? server.ensureRunning(forceRestart: true)
+                }
+                DispatchQueue.main.async {
+                    self?.evalJS("window.dispatchEvent(new Event('enso:foreground'));")
+                }
+            }
+        } else {
+            evalJS("window.dispatchEvent(new Event('enso:foreground'));")
+        }
     }
 
     @objc private func appWillResignActive() {
@@ -198,8 +212,13 @@ final class EnsoWebShellController: NSObject, ObservableObject {
 
     func openSessionFromNotification(_ sessionId: String) {
         guard let sidLit = Self.jsStringLiteral(sessionId) else { return }
-        evalJS("window.dispatchEvent(new CustomEvent('enso:open-session', { detail: { sessionId: \(sidLit) } }));")
-        // 若当前在主壳页且尚未监听自定义事件，附带 query 参数确保冷启动也可定位会话
+        if webPageLoaded {
+            // 页面已挂载：仅派发切会话事件，不再 webView.load 重载页面打断已建立的 QUIC/WebRTC 连接
+            evalJS("window.dispatchEvent(new CustomEvent('enso:open-session', { detail: { sessionId: \(sidLit) } }));")
+            return
+        }
+        // 冷启动页面尚未加载完成：先暂存，didFinish 后立即派发；同时附带 query 参数兜底
+        pendingNotificationSessionId = sessionId
         if let url = webView.url, url.path == "/" || url.path == "/index.html" {
             var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
             var items = comps?.queryItems ?? []
@@ -260,7 +279,7 @@ final class EnsoWebShellController: NSObject, ObservableObject {
     (() => {
       if (window.__ensoNative) return;
       const post = (msg) => window.webkit?.messageHandlers?.ensoNative?.postMessage(msg);
-      let openCb = null, controlCb = null, binaryCb = null, closeCb = null, diagCb = null;
+      let openCb = null, controlCb = null, binaryCb = null, binaryBatchCb = null, closeCb = null, diagCb = null;
       const scanResolvers = new Map();
       let scanSeq = 0;
       const pushResolvers = new Map();
@@ -271,6 +290,15 @@ final class EnsoWebShellController: NSObject, ObservableObject {
         onOpen: (id) => { try { openCb && openCb(id); } catch {} },
         onControl: (id, text) => { try { controlCb && controlCb(id, text); } catch {} },
         onBinary: (id, b64) => { try { binaryCb && binaryCb(id, b64); } catch {} },
+        onBinaryBatch: (id, frames) => {
+          try {
+            if (binaryBatchCb) {
+              binaryBatchCb(id, frames);
+            } else if (binaryCb && Array.isArray(frames)) {
+              for (let i = 0; i < frames.length; i += 1) binaryCb(id, frames[i]);
+            }
+          } catch {}
+        },
         onClose: (id, code, reason) => { try { closeCb && closeCb(id, code, reason); } catch {} },
         onDiag: (id, detail) => { try { diagCb && diagCb(id, detail); } catch {} },
         resolveScan: (cbId, value) => {
@@ -304,6 +332,7 @@ final class EnsoWebShellController: NSObject, ObservableObject {
         onQuicOpen: (cb) => { openCb = cb; },
         onQuicControl: (cb) => { controlCb = cb; },
         onQuicBinary: (cb) => { binaryCb = cb; },
+        onQuicBinaryBatch: (cb) => { binaryBatchCb = cb; },
         onQuicClose: (cb) => { closeCb = cb; },
         onQuicDiag: (cb) => { diagCb = cb; },
         scanQr: () => new Promise((resolve) => {
@@ -481,17 +510,35 @@ extension EnsoWebShellController: WKScriptMessageHandler {
 }
 
 extension EnsoWebShellController: QuicRelayConnectionDelegate {
+    private func flushBinaryBatchOnMain(for id: String) {
+        binaryFlushScheduled.remove(id)
+        guard let frames = pendingBinaryBatches.removeValue(forKey: id), !frames.isEmpty else {
+            pendingBinaryBytes.removeValue(forKey: id)
+            return
+        }
+        pendingBinaryBytes.removeValue(forKey: id)
+        // callAsyncJavaScript 通过结构化 arguments 传参，避免大段 Base64 拼入 JS 源码反复编译转义
+        webView.callAsyncJavaScript(
+            "window.__ensoNativeInternal?.onBinaryBatch(id, frames);",
+            arguments: ["id": id, "frames": frames],
+            in: nil,
+            in: .page,
+            completionHandler: nil
+        )
+    }
+
     nonisolated func quicConnectionDidOpen(_ id: String) {
-        Task { @MainActor [weak self] in
+        DispatchQueue.main.async { [weak self] in
             guard let self, let idLit = Self.jsStringLiteral(id) else { return }
             self.evalJS("window.__ensoNativeInternal?.onOpen(\(idLit));")
         }
     }
 
     nonisolated func quicConnection(_ id: String, didReceiveControlText text: String) {
-        Task { @MainActor [weak self] in
-            guard let self,
-                  let idLit = Self.jsStringLiteral(id),
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.flushBinaryBatchOnMain(for: id)
+            guard let idLit = Self.jsStringLiteral(id),
                   let textLit = Self.jsStringLiteral(text)
             else { return }
             self.evalJS("window.__ensoNativeInternal?.onControl(\(idLit), \(textLit));")
@@ -500,18 +547,30 @@ extension EnsoWebShellController: QuicRelayConnectionDelegate {
 
     nonisolated func quicConnection(_ id: String, didReceiveBinaryFrame data: Data, lane: EnsoQuicLane) {
         let b64 = data.base64EncodedString()
-        Task { @MainActor [weak self] in
-            guard let self,
-                  let idLit = Self.jsStringLiteral(id),
-                  let b64Lit = Self.jsStringLiteral(b64)
-            else { return }
-            self.evalJS("window.__ensoNativeInternal?.onBinary(\(idLit), \(b64Lit));")
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            var list = self.pendingBinaryBatches[id] ?? []
+            list.append(b64)
+            self.pendingBinaryBatches[id] = list
+            let totalChars = (self.pendingBinaryBytes[id] ?? 0) + b64.count
+            self.pendingBinaryBytes[id] = totalChars
+            if list.count >= Self.binaryBatchMaxFrames || totalChars >= Self.binaryBatchMaxChars {
+                self.flushBinaryBatchOnMain(for: id)
+                return
+            }
+            if !self.binaryFlushScheduled.contains(id) {
+                self.binaryFlushScheduled.insert(id)
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(4)) { [weak self] in
+                    self?.flushBinaryBatchOnMain(for: id)
+                }
+            }
         }
     }
 
     nonisolated func quicConnection(_ id: String, didCloseWithCode code: Int, reason: String) {
-        Task { @MainActor [weak self] in
+        DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            self.flushBinaryBatchOnMain(for: id)
             self.quicConnections.removeValue(forKey: id)
             guard let idLit = Self.jsStringLiteral(id),
                   let reasonLit = Self.jsStringLiteral(reason)
@@ -521,7 +580,7 @@ extension EnsoWebShellController: QuicRelayConnectionDelegate {
     }
 
     nonisolated func quicConnection(_ id: String, didUpdateDiagnostic detail: String) {
-        Task { @MainActor [weak self] in
+        DispatchQueue.main.async { [weak self] in
             guard let self,
                   let idLit = Self.jsStringLiteral(id),
                   let detailLit = Self.jsStringLiteral(detail)
@@ -557,9 +616,20 @@ extension EnsoWebShellController: WKNavigationDelegate, WKUIDelegate {
         decisionHandler(.allow)
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        webPageLoaded = false
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        webPageLoaded = true
         // 页面（重）加载后补发一次画中画状态，前端 onPipState 可立即拿到 supported/active/auto
         publishPiPStatus(EnsoPiPController.shared.status)
+        if let sid = pendingNotificationSessionId {
+            pendingNotificationSessionId = nil
+            if let sidLit = Self.jsStringLiteral(sid) {
+                evalJS("window.dispatchEvent(new CustomEvent('enso:open-session', { detail: { sessionId: \(sidLit) } }));")
+            }
+        }
     }
 
     func webView(
