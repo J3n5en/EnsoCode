@@ -2,7 +2,14 @@ name: iOS IPA
 
 # 构建未签名的 iOS ipa 并传成 artifact：不导入证书/描述文件、不上传 TestFlight，装机前需自行重签。
 # 不是 PR 必需检查；PR 只在动到 iOS 壳及其前端时跑，main 上还覆盖被打进 WebApp 的桌面渲染层源码。
+# Beta 经 workflow_call 复用本工作流并传 version，产物改传成 release-ios artifact 并进内测 Release。
 on:
+  workflow_call:
+    inputs:
+      version:
+        description: 调用方 Release 的版本号（如 X.Y.Z-beta.N）；非空时 ipa 文件名带上它，并传成 release-ios artifact 供调用方组装 Release
+        type: string
+        default: ''
   push:
     branches: [main]
     paths:
@@ -22,7 +29,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ios-ipa-${{ github.ref }}
+  # 被调用时 github.workflow 是调用方的名字：Beta 里的这一轮和同一推送触发的独立 iOS IPA 不会互相取消
+  group: ${{ github.workflow }}-ios-ipa-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -77,6 +85,7 @@ jobs:
         id: ipa
         env:
           SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
           APP="$RUNNER_TEMP/EnsoCode.xcarchive/Products/Applications/EnsoCode.app"
           for appex in EnsoNotificationService EnsoWidgets; do
@@ -84,18 +93,31 @@ jobs:
           done
           VERSION=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Info.plist")
           BUILD=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$APP/Info.plist")
-          NAME="EnsoCode-${VERSION}-${BUILD}-${SHA:0:7}-unsigned"
+          # iOS 自己的版本号（project.yml 的 MARKETING_VERSION / CURRENT_PROJECT_VERSION）与桌面版本号无关，
+          # 进 Release 时两者都写进文件名：前半对上 Release tag，后半对上 TestFlight 构建号
+          if [ -n "$RELEASE_VERSION" ]; then
+            NAME="EnsoCode-${RELEASE_VERSION}-ios-${VERSION}-${BUILD}-unsigned"
+            ARTIFACT=release-ios
+            RETENTION=1
+          else
+            NAME="EnsoCode-${VERSION}-${BUILD}-${SHA:0:7}-unsigned"
+            ARTIFACT=$NAME
+            RETENTION=14
+          fi
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
           cp -R "$APP" "$RUNNER_TEMP/ipa/Payload/"
           (cd "$RUNNER_TEMP/ipa" && zip -qry "$NAME.ipa" Payload)
           ls -lh "$RUNNER_TEMP/ipa/$NAME.ipa"
-          echo "name=$NAME" >> "$GITHUB_OUTPUT"
-          echo "path=$RUNNER_TEMP/ipa/$NAME.ipa" >> "$GITHUB_OUTPUT"
+          {
+            echo "artifact=$ARTIFACT"
+            echo "retention=$RETENTION"
+            echo "path=$RUNNER_TEMP/ipa/$NAME.ipa"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Upload ipa
         uses: actions/upload-artifact@v6
         with:
-          name: ${{ steps.ipa.outputs.name }}
+          name: ${{ steps.ipa.outputs.artifact }}
           path: ${{ steps.ipa.outputs.path }}
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ steps.ipa.outputs.retention }}
