@@ -731,4 +731,37 @@ describe('DeskTunnel', () => {
       vi.stubGlobal('document', origDocument);
     }
   });
+
+  it('低优后台通道（worktree:list）挂起不触发主 slot rehello-watch，超过 30s 独立超时收口', async () => {
+    const origWindow = globalThis.window;
+    const origDocument = globalThis.document;
+    vi.stubGlobal('window', { addEventListener: () => {}, removeEventListener: () => {} });
+    vi.stubGlobal('document', {
+      visibilityState: 'visible',
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+    try {
+      const { tunnel, frame } = createOnlineTunnel();
+      tunnel.start();
+      mockState.sent = [];
+
+      const bgPromise = frame.invoke('worktree:list', JSON.stringify([]));
+      // 25s 内即使 worktree:list 没回包，也不应逼迫整个主 slot 发 rehello-watch
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(tunnel.trace.some((line) => line.includes('rehello-watch'))).toBe(false);
+      expect(hellos()).toHaveLength(0);
+
+      // 超过 30s 后低优请求独立超时 reject，记 bg-timeout
+      const rejection = expect(bgPromise).rejects.toThrow('remote-invoke-timeout');
+      await vi.advanceTimersByTimeAsync(7_000);
+      await rejection;
+      expect(tunnel.trace.some((line) => line.includes('bg-timeout'))).toBe(true);
+      expect(tunnel.trace.some((line) => line.includes('rehello-watch'))).toBe(false);
+      tunnel.stop();
+    } finally {
+      vi.stubGlobal('window', origWindow);
+      vi.stubGlobal('document', origDocument);
+    }
+  });
 });

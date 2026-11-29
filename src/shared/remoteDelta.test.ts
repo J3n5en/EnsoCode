@@ -310,6 +310,32 @@ describe('seedLazy 与 respondPrehashed 快路径', () => {
       { ch: 'settings:read', args: [], h: 'hs' },
       { ch: 'conversations:read', args: [], h: 'hc' },
     ]);
+
+    // 同通道多条历史参数：优先取最近写入（末尾）并按单通道配额截断
+    const multi = new Map<string, { h: string; json: string }>([
+      ['secretary:get-state\0["old-1"]', { h: 's1', json: '{}' }],
+      ['secretary:get-state\0["old-2"]', { h: 's2', json: '{}' }],
+      ['secretary:get-state\0["latest"]', { h: 's3', json: '{}' }],
+      ['projects:get-icons\0[["a"]]', { h: 'i1', json: '{}' }],
+      ['projects:get-icons\0[["b"]]', { h: 'i2', json: '{}' }],
+      ['agent:parent-history-tail\0["c1"]', { h: 't1', json: '{}' }],
+      ['agent:parent-history-tail\0["c2"]', { h: 't2', json: '{}' }],
+      ['agent:parent-history-tail\0["c3"]', { h: 't3', json: '{}' }],
+    ]);
+    const deduped = (
+      mod as unknown as {
+        collectPrefetchItems: (
+          s: typeof multi,
+          limit?: number
+        ) => { ch: string; args: unknown[]; h: string }[];
+      }
+    ).collectPrefetchItems(multi, 16);
+    expect(deduped).toEqual([
+      { ch: 'agent:parent-history-tail', args: ['c3'], h: 't3' },
+      { ch: 'agent:parent-history-tail', args: ['c2'], h: 't2' },
+      { ch: 'secretary:get-state', args: ['latest'], h: 's3' },
+      { ch: 'projects:get-icons', args: [['b']], h: 'i2' },
+    ]);
   });
 
   it('RemoteReadClient 在途超期后放行重试，不被挂死的旧请求永久锁死', async () => {

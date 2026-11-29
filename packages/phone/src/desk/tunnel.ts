@@ -96,6 +96,8 @@ const MAX_RECENT_SENDS = 200;
 const WATCH_MS = 2_000;
 /** 连续多少轮 rehello-watch 后仍无回包的挂死请求直接超时收口，避免每 60s 无限空转 */
 const MAX_PENDING_REHELLOS = 3;
+/** 低优后台通道（worktree:list 等）单次超时：直接收口，不因慢 git 命令逼迫整个主 slot 反复 rehello */
+const BACKGROUND_INVOKE_TIMEOUT_MS = 30_000;
 /**
  * 幂等只读通道：rehello-watch 时换新 req id 重发。宿主按 id 去重，原 id 若已被受理但
  * 回包在切链/切后台时丢失且不在重放窗口里，同 id 重发会被静默吞掉，请求就挂到超时。
@@ -331,6 +333,20 @@ export class DeskTunnel {
       const now = Date.now();
       let acked = false;
       for (const slot of this.slots.values()) {
+        // 先独立收口超时的低优后台请求（worktree:list 等），不让单个慢 git 命令拖着主 slot 反复 rehello
+        if (slot.ready) {
+          for (const [id, entry] of [...slot.pending]) {
+            const ch = entry.message.ch ?? '';
+            if (
+              BACKGROUND_IDLE_CHANNELS.has(ch) &&
+              now - entry.at >= BACKGROUND_INVOKE_TIMEOUT_MS
+            ) {
+              slot.pending.delete(id);
+              this.note(`bg-timeout ${slot.cid.slice(0, 4)} ${ch} ${now - entry.at}ms`);
+              entry.reject(new Error('remote-invoke-timeout'));
+            }
+          }
+        }
         let oldestId: number | undefined;
         let oldest:
           | {
@@ -342,6 +358,7 @@ export class DeskTunnel {
             }
           | undefined;
         for (const [id, entry] of slot.pending) {
+          if (BACKGROUND_IDLE_CHANNELS.has(entry.message.ch ?? '')) continue;
           if (!oldest || entry.at < oldest.at) {
             oldest = entry;
             oldestId = id;

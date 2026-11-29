@@ -308,6 +308,13 @@ export interface RemoteReadStore {
 
 export const MAX_REMOTE_PREFETCH_ITEMS = 16;
 
+/** 每个通道最多占用的 prefetch 名额：避免历史多参数条目（如 4 条 secretary:get-state）挤占首屏配额 */
+const PREFETCH_PER_CHANNEL_LIMIT: Readonly<Record<string, number>> = {
+  [IPC_CHANNELS.AGENT_PARENT_HISTORY_TAIL]: 2,
+  [IPC_CHANNELS.ASSETS_LIST_PROJECT_SKILLS]: 2,
+};
+const DEFAULT_PREFETCH_PER_CHANNEL = 1;
+
 export const PREFETCH_READ_CHANNELS: ReadonlySet<string> = new Set([
   IPC_CHANNELS.SETTINGS_READ,
   IPC_CHANNELS.CONVERSATIONS_READ,
@@ -341,17 +348,23 @@ export interface CollectedPrefetchItem {
   h: string;
 }
 
-/** 从本地持久化读缓存提取可走 rpc-hello 1-RTT 预校验的只读请求 */
+/** 从本地持久化读缓存提取可走 rpc-hello 1-RTT 预校验的只读请求（按最近写入优先 + 单通道配额去重） */
 export function collectPrefetchItems(
   store: RemoteReadStore,
   limit = MAX_REMOTE_PREFETCH_ITEMS
 ): CollectedPrefetchItem[] {
   const candidates: { ch: string; args: unknown[]; h: string; priority: number }[] = [];
-  for (const key of store.keys()) {
+  const perChannelCount = new Map<string, number>();
+  // store 按写入/命中顺序维护（最新在末尾），倒序遍历确保同通道优先保留最近使用的参数
+  const keys = [...store.keys()].reverse();
+  for (const key of keys) {
     const sep = key.indexOf('\0');
     if (sep <= 0) continue;
     const ch = key.slice(0, sep);
     if (!PREFETCH_READ_CHANNELS.has(ch)) continue;
+    const cap = PREFETCH_PER_CHANNEL_LIMIT[ch] ?? DEFAULT_PREFETCH_PER_CHANNEL;
+    const count = perChannelCount.get(ch) ?? 0;
+    if (count >= cap) continue;
     const entry = store.get(key);
     if (!entry || typeof entry.h !== 'string' || entry.h.length > 64) continue;
     let args: unknown;
@@ -361,6 +374,7 @@ export function collectPrefetchItems(
       continue;
     }
     if (!Array.isArray(args)) continue;
+    perChannelCount.set(ch, count + 1);
     const idx = PREFETCH_PRIORITY.indexOf(ch);
     candidates.push({ ch, args, h: entry.h, priority: idx === -1 ? 999 : idx });
   }
