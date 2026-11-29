@@ -4,6 +4,16 @@ import { shrinkRemoteAvatar } from './imageShrink';
 
 const bigBytes = (size = 200 * 1024) => new Uint8Array(size).fill(1);
 
+// 逐字节 memcmp 比较；toEqual 深比较几百 KB 的 Uint8Array 要逐元素走 equals，负载下单次就要秒级
+function expectUnchanged(
+  result: { contentType: string; body: Uint8Array },
+  contentType: string,
+  body: Uint8Array
+) {
+  expect(result.contentType).toBe(contentType);
+  expect(Buffer.compare(result.body, body)).toBe(0);
+}
+
 describe('shrinkRemoteAvatar', () => {
   it('非头像 URL、未超阈值（<=128KB）和 GIF/SVG 原样返回，不解码', () => {
     const fromBuffer = vi.fn();
@@ -11,18 +21,31 @@ describe('shrinkRemoteAvatar', () => {
     const large = bigBytes(200 * 1024);
     const small = bigBytes(128 * 1024);
 
-    expect(
-      shrinkRemoteAvatar('local-image://secretary-report/a.png', 'image/png', large, images)
-    ).toEqual({ contentType: 'image/png', body: large });
-    expect(
-      shrinkRemoteAvatar('local-image://secretary-avatar?s=default&v=1', 'image/png', small, images)
-    ).toEqual({ contentType: 'image/png', body: small });
-    expect(
-      shrinkRemoteAvatar('local-image://bot-avatar/b1?v=1', 'image/gif', large, images)
-    ).toEqual({ contentType: 'image/gif', body: large });
-    expect(
-      shrinkRemoteAvatar('local-image://bot-avatar/b1?v=1', 'image/svg+xml', large, images)
-    ).toEqual({ contentType: 'image/svg+xml', body: large });
+    expectUnchanged(
+      shrinkRemoteAvatar('local-image://secretary-report/a.png', 'image/png', large, images),
+      'image/png',
+      large
+    );
+    expectUnchanged(
+      shrinkRemoteAvatar(
+        'local-image://secretary-avatar?s=default&v=1',
+        'image/png',
+        small,
+        images
+      ),
+      'image/png',
+      small
+    );
+    expectUnchanged(
+      shrinkRemoteAvatar('local-image://bot-avatar/b1?v=1', 'image/gif', large, images),
+      'image/gif',
+      large
+    );
+    expectUnchanged(
+      shrinkRemoteAvatar('local-image://bot-avatar/b1?v=1', 'image/svg+xml', large, images),
+      'image/svg+xml',
+      large
+    );
     expect(fromBuffer).not.toHaveBeenCalled();
   });
 
@@ -70,8 +93,10 @@ describe('shrinkRemoteAvatar', () => {
 
   it('平台未提供 images、解码失败或压缩后未变小时回退原图', () => {
     const body = bigBytes(150 * 1024);
-    expect(shrinkRemoteAvatar('local-image://bot-avatar/b1?v=1', 'image/jpeg', body, null)).toEqual(
-      { contentType: 'image/jpeg', body }
+    expectUnchanged(
+      shrinkRemoteAvatar('local-image://bot-avatar/b1?v=1', 'image/jpeg', body, null),
+      'image/jpeg',
+      body
     );
 
     const largerOut = Buffer.alloc(200 * 1024, 9);
@@ -80,17 +105,21 @@ describe('shrinkRemoteAvatar', () => {
       resize: () => decoded,
       toJPEG: () => largerOut,
     };
-    expect(
+    expectUnchanged(
       shrinkRemoteAvatar('local-image://bot-avatar/b1?v=1', 'image/jpeg', body, {
         fromBuffer: () => decoded,
-      })
-    ).toEqual({ contentType: 'image/jpeg', body });
-    expect(
+      }),
+      'image/jpeg',
+      body
+    );
+    expectUnchanged(
       shrinkRemoteAvatar('local-image://bot-avatar/b1?v=1', 'image/jpeg', body, {
         fromBuffer: () => {
           throw new Error('decode failed');
         },
-      })
-    ).toEqual({ contentType: 'image/jpeg', body });
+      }),
+      'image/jpeg',
+      body
+    );
   });
 });
