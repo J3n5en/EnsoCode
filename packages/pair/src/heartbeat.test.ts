@@ -124,6 +124,52 @@ describe('attachHeartbeat 周期探测容错', () => {
     expect(onDead).toHaveBeenCalledOnce();
   });
 
+  it('重复调用 probe 绝不把已在途更早到期的 deadline 往后推迟', () => {
+    const ws = new FakeWs();
+    const onDead = vi.fn();
+    const hb = attachHeartbeat(ws as unknown as WebSocket, onDead);
+    hb.probe(600);
+
+    // 模拟 visibility 后 280ms 再次收到 native-fg 触发重复 probe(600)
+    vi.advanceTimersByTime(280);
+    hb.probe(600);
+
+    // 仍应按第一次 probe 的剩余 320ms 到期判死，而不是被重置成新的 600ms
+    vi.advanceTimersByTime(319);
+    expect(onDead).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(onDead).toHaveBeenCalledOnce();
+  });
+
+  it('周期心跳 deadline 在途时 probe 仍按 probe 的超时判死，不被拖成再探 8s', () => {
+    const ws = new FakeWs();
+    const onDead = vi.fn();
+    const hb = attachHeartbeat(ws as unknown as WebSocket, onDead);
+    // 周期 ping 的 8s deadline 在 t=8000 到期，那一轮只是第 1 次未命中
+    vi.advanceTimersByTime(7_500);
+    hb.probe(1_000);
+    vi.advanceTimersByTime(999);
+    expect(onDead).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(onDead).toHaveBeenCalledOnce();
+  });
+
+  it('事件循环冻结导致在途 deadline 已过期时，probe 重新计时而不是沿用过期的判死', () => {
+    const ws = new FakeWs();
+    const onDead = vi.fn();
+    const hb = attachHeartbeat(ws as unknown as WebSocket, onDead);
+    hb.probe(1_000);
+    vi.advanceTimersByTime(500);
+    // 退后台挂起：墙钟走了 30s，计时器没机会触发，回前台再探一次
+    vi.setSystemTime(Date.now() + 30_000);
+    hb.probe(1_000);
+    vi.advanceTimersByTime(999);
+    expect(onDead).not.toHaveBeenCalled();
+    expect(ws.sent.filter((s) => s === 'ping').length).toBe(3);
+    vi.advanceTimersByTime(1);
+    expect(onDead).toHaveBeenCalledOnce();
+  });
+
   it('stop() 之后不再触发 onDead', () => {
     const ws = new FakeWs();
     const onDead = vi.fn();

@@ -188,9 +188,14 @@ const QUIC_PROBE_FAIL_TTL_MS = 15_000;
 export const QUIC_RACE_WS_DELAY_MS = 450;
 /** Happy Eyeballs 最终兜底超时：100ms+ 蜂窝/跨境网络下 QUIC 握手+开三流最晚 1.5s，超时停掉 QUIC 记冷却 */
 export const QUIC_HAPPY_EYEBALLS_MS = 1_500;
-/** UDP 被封连续超时后的短冷却：期间直接走 WSS，避免每次重连都白等 */
+/** UDP 被封连续超时后的冷却：期间直接走 WSS，避免每次重连都白等 */
 const QUIC_FAILURE_COOLDOWN_MS = 60_000;
+/** iOS 冷启/后台唤醒瞬态网络未就绪（ENETDOWN 50 / ENOMEM 12）的短冷却：不因瞬态抖动封杀 QUIC 1 分钟 */
+export const QUIC_TRANSIENT_COOLDOWN_MS = 5_000;
 const QUIC_BULK_BYTES = 16 * 1024;
+
+/** 只看最终失败原因：等待期诊断里残留的 ENETDOWN 不能把随后的 TLS/握手失败洗成瞬态 */
+const TRANSIENT_QUIC_FAILURE = /POSIXErrorCode\(rawValue: (?:12|50|51)\)/;
 /**
  * 竞速输家可能已在中继注册：它的握手晚到会把胜者以 4001 顶掉。这段时间内的 4001
  * 是自己顶自己，按普通断线重连，不能让 PairClient 停在「已在其他页面打开」。
@@ -749,12 +754,15 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
             this.finishClose(code, reason);
             return;
           }
-          // 建连阶段 QUIC 失败 → 立即回落（或继续已有竞速的）WSS，并短时冷却避免反复空等
+          // 建连阶段 QUIC 失败 → 立即回落（或继续已有竞速的）WSS；瞬态系统网络未就绪只给短冷却
           this.clearTimers();
           this.quicId = null;
           const diag = this.lastNativeDiag ? `;${this.lastNativeDiag}` : '';
           this.transportDetail = `quic-close(${code},${reason || 'empty'}${diag})`;
-          quicCooldownUntil.set(this.relayKey, Date.now() + QUIC_FAILURE_COOLDOWN_MS);
+          const cooldownMs = TRANSIENT_QUIC_FAILURE.test(reason)
+            ? QUIC_TRANSIENT_COOLDOWN_MS
+            : QUIC_FAILURE_COOLDOWN_MS;
+          quicCooldownUntil.set(this.relayKey, Date.now() + cooldownMs);
           this.startWs(true);
           return;
         }

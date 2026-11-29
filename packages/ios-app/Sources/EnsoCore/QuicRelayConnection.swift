@@ -78,10 +78,12 @@ public final class QuicRelayConnection: @unchecked Sendable {
         let quicOptions = NWProtocolQUIC.Options(alpn: [config.alpn])
         quicOptions.direction = .bidirectional
         quicOptions.idleTimeout = 60_000
-        quicOptions.initialMaxData = 4 * 1024 * 1024
-        quicOptions.initialMaxStreamDataBidirectionalLocal = 2 * 1024 * 1024
-        quicOptions.initialMaxStreamDataBidirectionalRemote = 2 * 1024 * 1024
-        quicOptions.initialMaxStreamsBidirectional = 16
+        // 初始窗口保持克制（Network.framework 仍会按带宽自动调窗扩容），
+        // 避免 iOS 18 冷启/后台唤醒瞬态（如 TUN VPN 重建）因预分配过大缓冲触发 POSIXErrorCode(12) ENOMEM。
+        quicOptions.initialMaxData = 1024 * 1024
+        quicOptions.initialMaxStreamDataBidirectionalLocal = 512 * 1024
+        quicOptions.initialMaxStreamDataBidirectionalRemote = 512 * 1024
+        quicOptions.initialMaxStreamsBidirectional = 8
 
         let secOptions = quicOptions.securityProtocolOptions
         sec_protocol_options_set_min_tls_protocol_version(secOptions, .TLSv13)

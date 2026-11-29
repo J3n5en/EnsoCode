@@ -43,6 +43,8 @@ export function attachHeartbeat(
   let intervalMs = options?.intervalMs ?? HEARTBEAT_INTERVAL_MS;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let deadline: ReturnType<typeof setTimeout> | null = null;
+  /** 在途 deadline 到点即判死时记下到期时刻；周期探测的第 1 轮到点只会再探，记 null */
+  let fatalAt: number | null = null;
   let pingAt: number | null = null;
   let misses = 0;
   let stopped = false;
@@ -61,18 +63,24 @@ export function attachHeartbeat(
   const alive = (): void => {
     if (deadline) clearTimeout(deadline);
     deadline = null;
+    fatalAt = null;
     misses = 0;
   };
   const ping = (timeoutMs: number, maxMisses: number): void => {
     if (stopped || ws.readyState !== 1) return;
     clearIdle();
-    pingAt = Date.now();
+    const now = Date.now();
+    // 连续 visibility/focus/native-fg 不把更早的判死时刻往后推；已过期说明事件循环被冻结过，重新计时
+    if (fatalAt !== null && fatalAt > now && fatalAt <= now + timeoutMs) return;
+    pingAt = now;
     try {
       ws.send('ping');
     } catch {}
     if (deadline) clearTimeout(deadline);
+    fatalAt = misses + 1 >= maxMisses ? now + timeoutMs : null;
     deadline = setTimeout(() => {
       deadline = null;
+      fatalAt = null;
       if (stopped) return;
       misses += 1;
       if (misses < maxMisses) {

@@ -186,25 +186,23 @@ final class EnsoWebShellController: NSObject, ObservableObject {
     }
 
     @objc private func appDidBecomeActive() {
-        // iOS 长时间挂起后台可能回收或冻结监听端口（NWListener 仍可能假报 ready）：
-        // 将回环探活与重建放到后台并发队列，避免阻塞主线程 250~550ms 引起切前台掉帧。
+        // 立刻通知前端启动 QUIC/WebRTC 探活与重连（0ms 延迟），不再等待本地回环端口探活/重启完成
+        // （后者耗时 ~200-300ms，晚发 enso:foreground 会绕过去重窗口并拖慢断链恢复）。
         let bgDuration = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
         backgroundedAt = nil
         EnsoPiPController.shared.handleDidBecomeActive()
         EnsoPushManager.shared.clearBadge()
+        evalJS("window.dispatchEvent(new Event('enso:foreground'));")
 
+        // iOS 长时间挂起后台可能回收或冻结监听端口（NWListener 仍可能假报 ready）：
+        // 在后台串行队列并行执行回环探活与必要时的重建，避免阻塞主线程或网络恢复。
         if let server {
-            serverMaintenanceQueue.async { [weak self, server] in
+            serverMaintenanceQueue.async { [server] in
                 let needRestart = !server.isRunning || bgDuration >= 10 || !server.probeListening()
                 if needRestart {
                     _ = try? server.ensureRunning(forceRestart: true)
                 }
-                DispatchQueue.main.async {
-                    self?.evalJS("window.dispatchEvent(new Event('enso:foreground'));")
-                }
             }
-        } else {
-            evalJS("window.dispatchEvent(new Event('enso:foreground'));")
         }
     }
 

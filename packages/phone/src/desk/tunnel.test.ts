@@ -731,4 +731,78 @@ describe('DeskTunnel', () => {
       vi.stubGlobal('document', origDocument);
     }
   });
+
+  it('低优后台通道（worktree:list）挂起不触发主 slot rehello-watch，超过 30s 独立超时收口', async () => {
+    const origWindow = globalThis.window;
+    const origDocument = globalThis.document;
+    vi.stubGlobal('window', { addEventListener: () => {}, removeEventListener: () => {} });
+    vi.stubGlobal('document', {
+      visibilityState: 'visible',
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+    try {
+      const { tunnel, frame } = createOnlineTunnel();
+      tunnel.start();
+      mockState.sent = [];
+
+      const bgPromise = frame.invoke('worktree:list', JSON.stringify([]));
+      // 25s 内即使 worktree:list 没回包，也不应逼迫整个主 slot 发 rehello-watch
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(tunnel.trace.some((line) => line.includes('rehello-watch'))).toBe(false);
+      expect(hellos()).toHaveLength(0);
+
+      // 超过 30s 后低优请求独立超时 reject，记 bg-timeout
+      const rejection = expect(bgPromise).rejects.toThrow('remote-invoke-timeout');
+      await vi.advanceTimersByTimeAsync(7_000);
+      await rejection;
+      expect(tunnel.trace.some((line) => line.includes('bg-timeout'))).toBe(true);
+      expect(tunnel.trace.some((line) => line.includes('rehello-watch'))).toBe(false);
+      tunnel.stop();
+    } finally {
+      vi.stubGlobal('window', origWindow);
+      vi.stubGlobal('document', origDocument);
+    }
+  });
+
+  it('低优通道超时收口只拒绝它自己，同 slot 在途的主通道请求照常兑现', async () => {
+    const origWindow = globalThis.window;
+    const origDocument = globalThis.document;
+    vi.stubGlobal('window', { addEventListener: () => {}, removeEventListener: () => {} });
+    vi.stubGlobal('document', {
+      visibilityState: 'visible',
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+    try {
+      const { tunnel, frame, cid } = createOnlineTunnel();
+      tunnel.start();
+      const bg = frame.invoke('worktree:list', JSON.stringify([]));
+      const bgRejected = expect(bg).rejects.toThrow('remote-invoke-timeout');
+      await vi.advanceTimersByTimeAsync(29_000);
+      const main = frame.invoke('settings:read', '[]');
+      await vi.advanceTimersByTimeAsync(3_000);
+      await bgRejected;
+
+      const req = mockState.sent
+        .filter(
+          (m): m is Extract<PhoneToHost, { type: 'rpc-invoke' }> =>
+            m.type === 'rpc-invoke' && m.ch === 'settings:read'
+        )
+        .at(-1);
+      expect(req).toBeDefined();
+      mockState.events?.onRemoteFrame?.({
+        type: 'rpc-result',
+        cid,
+        id: req!.id,
+        ok: true,
+        data: { ok: true },
+      });
+      await expect(main).resolves.toBe(JSON.stringify({ ok: true }));
+      tunnel.stop();
+    } finally {
+      vi.stubGlobal('window', origWindow);
+      vi.stubGlobal('document', origDocument);
+    }
+  });
 });

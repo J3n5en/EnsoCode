@@ -177,6 +177,7 @@ export {
   parseResolvConfNameservers,
   parseScutilGlobalNameservers,
   pickRelayConnectAddress,
+  QUIC_FOREGROUND_STALE_HIDDEN_MS,
   RELAY_CONNECT_TIMEOUT_MS,
   type RelayHostAddress,
   serializeRelayHostCache,
