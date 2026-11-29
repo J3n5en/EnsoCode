@@ -188,6 +188,8 @@ renderer 侧的 `messages` 不可依赖。
 - 字段的兼容性约束见 [../shared/types.md](../shared/types.md) 的"持久化类型的演进"。
 - 输入框草稿不进会话 store，也不进 `settings.json`：`src/renderer/lib/composerDrafts.ts`
   按会话 id 写 `localStorage`（键 `enso-composer-draft:<id>`），每次输入同步写穿，
+  落盘部分和本 renderer 上次读写的一样就不写（光标移动、切走、还原都不刷新编辑时间，
+  也不会把另一个窗口已发出的草稿写回来）。
   最多 30 条按最后编辑时间淘汰，单条超 10 万字符只留内存。图片 base64 只在内存。
   删除会话由 `removeConversation` 一并清掉；旁路（isolated）输入框只留内存。
 

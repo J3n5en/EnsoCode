@@ -185,6 +185,41 @@ describe('composerDrafts 输入框草稿持久化', () => {
     expect(storage.data.size).toBe(0);
   });
 
+  it('另一个窗口已发出并清掉的草稿，本窗口原样回写不会把它写回来；真改了才写', () => {
+    const storage = memoryStorage();
+    const tabA = reload(storage);
+    const tabB = reload(storage);
+    tabA.set('a', text('要发出去的话'));
+    // B 打开同一会话，读到同一份草稿并原样还原
+    const shown = tabB.get('a');
+    expect(shown?.segments).toEqual([{ type: 'text', text: '要发出去的话' }]);
+    tabA.delete('a');
+    // B 点一下光标、切走保存、还原后回写元数据：内容没变
+    tabB.set('a', { segments: [{ type: 'text', text: '要发出去的话' }], images: [], slashes: [] });
+    tabB.set('a', { ...text('要发出去的话') });
+    expect(reload(storage).get('a')).toBeUndefined();
+
+    tabB.set('a', text('要发出去的话，再补一句'));
+    expect(reload(storage).get('a')?.segments).toEqual([
+      { type: 'text', text: '要发出去的话，再补一句' },
+    ]);
+  });
+
+  it('内容不变的回写不刷新编辑时间，淘汰仍按最后一次真实编辑', () => {
+    const storage = memoryStorage();
+    let clock = 0;
+    const drafts = createComposerDrafts({ storage: () => storage, now: () => ++clock, limit: 2 });
+    drafts.set('a', text('a'));
+    drafts.set('b', text('b'));
+    // 光标移动、keyup 等只是再报一遍同样内容
+    drafts.set('a', text('a'));
+    drafts.set('c', text('c'));
+    expect([...storage.data.keys()].sort()).toEqual([
+      'enso-composer-draft:b',
+      'enso-composer-draft:c',
+    ]);
+  });
+
   it('存储不可用或写满时不抛错，内存草稿照常', () => {
     const full: DraftStorage = {
       ...memoryStorage(),

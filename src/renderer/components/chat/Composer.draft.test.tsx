@@ -25,11 +25,16 @@ const storage = {
 let root: Root;
 let Composer: typeof import('./Composer').Composer;
 let handleDraftRequest: typeof import('../../plugins/draftBridge').handleDraftRequest;
+let prefillDraft: typeof import('../../plugins/draftBridge').prefillDraft;
 
 const stored = (key: string) => JSON.parse(local.get(`enso-composer-draft:${key}`) ?? 'null');
 const editorText = () => document.querySelector('[role="combobox"]')?.textContent ?? '';
 
-async function render(focusKey: string, onSend = vi.fn(() => true)) {
+async function render(
+  focusKey: string,
+  onSend = vi.fn(() => true),
+  extra: Partial<Parameters<typeof Composer>[0]> = {}
+) {
   await act(async () =>
     root.render(
       <Composer
@@ -40,6 +45,7 @@ async function render(focusKey: string, onSend = vi.fn(() => true)) {
         autoFocus={false}
         onSend={onSend}
         onAbort={() => {}}
+        {...extra}
       />
     )
   );
@@ -69,7 +75,7 @@ beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.resetModules();
   ({ Composer } = await import('./Composer'));
-  ({ handleDraftRequest } = await import('../../plugins/draftBridge'));
+  ({ handleDraftRequest, prefillDraft } = await import('../../plugins/draftBridge'));
   root = createRoot(document.getElementById('root') as unknown as HTMLElement);
 });
 
@@ -115,5 +121,65 @@ describe('Composer 草稿持久化', () => {
     expect(accepted).toHaveBeenCalledTimes(1);
     expect(stored('a')).toBeNull();
     expect(editorText()).toBe('');
+  });
+
+  it('另一个窗口发出同一会话的草稿后，本窗口切走不会把它写回磁盘', async () => {
+    await render('a');
+    await type('a', '两个窗口都看着的话');
+
+    // 第二个 renderer：独立的模块实例，共享同一份 localStorage
+    const other = document.createElement('div');
+    document.body.appendChild(other);
+    vi.resetModules();
+    const { Composer: OtherComposer } = await import('./Composer');
+    const otherRoot = createRoot(other as unknown as HTMLElement);
+    const renderOther = (focusKey: string) =>
+      act(async () =>
+        otherRoot.render(
+          <OtherComposer
+            focusKey={focusKey}
+            commands={[]}
+            running={false}
+            busy={false}
+            autoFocus={false}
+            onSend={() => true}
+            onAbort={() => {}}
+          />
+        )
+      );
+    await renderOther('a');
+    expect(other.textContent).toContain('两个窗口都看着的话');
+
+    await act(async () => {
+      (document.querySelector('button[aria-label="Send"]') as unknown as HTMLElement).click();
+    });
+    expect(stored('a')).toBeNull();
+
+    await renderOther('b');
+    await renderOther('a');
+    expect(stored('a')).toBeNull();
+    act(() => otherRoot.unmount());
+  });
+
+  it('切到带预填的新会话时，上一个会话的斜杠命令不会写进新会话', async () => {
+    await render('a', undefined, { injectedDraft: '/plan 先想一想' });
+    expect(stored('a').slashes).toEqual(['/plan']);
+
+    const writes: string[] = [];
+    const setItem = storage.setItem;
+    storage.setItem = (key, value) => {
+      if (key === 'enso-composer-draft:b') writes.push(value);
+      setItem(key, value);
+    };
+    try {
+      prefillDraft('b', '秘书派来的任务');
+      await render('b');
+    } finally {
+      storage.setItem = setItem;
+    }
+    expect(editorText()).toBe('秘书派来的任务');
+    expect(writes.length).toBeGreaterThan(0);
+    for (const value of writes) expect(JSON.parse(value).slashes).toEqual([]);
+    expect(stored('a').slashes).toEqual(['/plan']);
   });
 });

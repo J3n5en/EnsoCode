@@ -117,6 +117,26 @@ export const composerDraftHasContent = (draft: ComposerDraft): boolean =>
   draft.recipient !== undefined ||
   segmentsHaveContent(draft.segments);
 
+/** 会落盘的那部分草稿；图片之外都空时为 null */
+function durablePart(draft: ComposerDraft): Omit<StoredDraft, 'v' | 'at'> | null {
+  if (
+    !segmentsHaveContent(draft.segments) &&
+    draft.slashes.length === 0 &&
+    draft.recipient === undefined
+  )
+    return null;
+  return {
+    segments: draft.segments,
+    slashes: draft.slashes.slice(0, SLASH_MAX),
+    ...(draft.recipient ? { recipient: draft.recipient } : {}),
+  };
+}
+
+const durableBody = (draft: ComposerDraft): string | null => {
+  const part = durablePart(draft);
+  return part ? JSON.stringify(part) : null;
+};
+
 export interface ComposerDraftsOptions {
   storage: () => DraftStorage | undefined;
   now?: () => number;
@@ -124,14 +144,19 @@ export interface ComposerDraftsOptions {
   maxChars?: number;
 }
 
-/** 同步写穿：重载或退出时没有待 flush 的防抖，不会丢最后几个字 */
+/**
+ * 同步写穿：重载或退出时没有待 flush 的防抖，不会丢最后几个字。
+ * 只在落盘部分相对本 renderer 上次读写的版本变了才写：光标移动、切走保存、还原后回写
+ * 都是同一份内容，不刷新编辑时间，也不会把别的窗口已发出并清掉的草稿写回来。
+ */
 export function createComposerDrafts({
   storage,
   now = Date.now,
   limit = COMPOSER_DRAFT_LIMIT,
   maxChars = COMPOSER_DRAFT_MAX_CHARS,
 }: ComposerDraftsOptions) {
-  const memory = new Map<string, ComposerDraft>();
+  /** body 是这份草稿落盘部分的 JSON，和本 renderer 最后一次读到或写入的磁盘内容对应 */
+  const memory = new Map<string, { draft: ComposerDraft; body: string | null }>();
 
   const withStorage = (run: (store: DraftStorage) => void) => {
     try {
@@ -161,49 +186,43 @@ export function createComposerDrafts({
   return {
     get(focusKey: string): ComposerDraft | undefined {
       const current = memory.get(focusKey);
-      if (current) return current;
+      if (current) return current.draft;
       let draft: ComposerDraft | undefined;
       withStorage((store) => {
         const stored = parseStored(store.getItem(PREFIX + focusKey));
         if (!stored) return;
-        draft = {
+        const restored: ComposerDraft = {
           segments: stored.segments,
           images: [],
           slashes: stored.slashes,
           ...(stored.recipient ? { recipient: stored.recipient } : {}),
         };
-        if (composerDraftHasContent(draft)) memory.set(focusKey, draft);
-        else draft = undefined;
+        if (!composerDraftHasContent(restored)) return;
+        memory.set(focusKey, { draft: restored, body: durableBody(restored) });
+        draft = restored;
       });
       return draft;
     },
 
     /** persist=false 只留内存（旁路这类重载后就不存在的会话） */
     set(focusKey: string, draft: ComposerDraft, persist = true): void {
-      if (composerDraftHasContent(draft)) memory.set(focusKey, draft);
+      const previous = memory.get(focusKey);
+      const body = durableBody(draft);
+      if (composerDraftHasContent(draft)) memory.set(focusKey, { draft, body });
       else memory.delete(focusKey);
-      if (!persist) return;
+      if (!persist || (previous && previous.body === body)) return;
       const storageKey = PREFIX + focusKey;
+      const part = durablePart(draft);
       withStorage((store) => {
-        const durable =
-          segmentsHaveContent(draft.segments) ||
-          draft.slashes.length > 0 ||
-          draft.recipient !== undefined;
-        const json = durable
-          ? JSON.stringify({
-              v: 1,
-              at: now(),
-              segments: draft.segments,
-              slashes: draft.slashes.slice(0, SLASH_MAX),
-              ...(draft.recipient ? { recipient: draft.recipient } : {}),
-            } satisfies StoredDraft)
-          : null;
-        if (!json || json.length > maxChars) {
+        if (!part || body === null || body.length > maxChars) {
           store.removeItem(storageKey);
           return;
         }
         if (store.getItem(storageKey) === null) evict(store, storageKey);
-        store.setItem(storageKey, json);
+        store.setItem(
+          storageKey,
+          JSON.stringify({ v: 1, at: now(), ...part } satisfies StoredDraft)
+        );
       });
     },
 

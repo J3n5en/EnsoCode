@@ -348,6 +348,12 @@ export function Composer({
       if (focusKey) setUnsentDraft(`draft:${focusKey}`, false);
       const prefill = focusKey ? takePendingDraft(focusKey) : undefined;
       prevFocusKeyRef.current = focusKey;
+      // 预填会经 handleEditorState 写进新会话，先换成新会话的元数据，免得带上上一个会话的
+      draftMetaRef.current = {
+        images: draft?.images ?? [],
+        slashes: draft?.slashes ?? [],
+        recipient: draft?.recipient,
+      };
       // 预填要写进新会话的草稿；原样还原的不必回写
       restoringDraftRef.current = !prefill;
       editorRef.current?.setSegments(
