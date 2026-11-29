@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from 'node:child_process';
+import { killProcessTree } from '../killTree';
 import { createJsonRpcConnection, type JsonRpcConnection } from './connection';
 import { stopProcessGroup } from './processGroup';
 
@@ -13,10 +14,13 @@ export function startAgyProcess(options: {
   cwd: string;
   env: NodeJS.ProcessEnv;
 }): AgyProcess {
+  // Windows 下 detached 是 DETACHED_PROCESS：agy 没有控制台，它拉起的每个 MCP / 终端子进程都会新开可见 conhost。
+  // 不 detached + windowsHide 让 agy 拿到隐藏控制台，子进程继承；进程树由 taskkill /T 清理。
   const child = spawn(options.command, options.args, {
     cwd: options.cwd,
     env: options.env,
-    detached: true,
+    detached: process.platform !== 'win32',
+    windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let stopping = false;
@@ -60,11 +64,7 @@ function stopOwned(child: ChildProcess): Promise<void> {
         resolve();
       });
     });
-    try {
-      child.kill('SIGTERM');
-    } catch {
-      // 已经退出
-    }
+    killProcessTree(child, 'SIGTERM');
     return exited;
   }
   return stopProcessGroup(child.pid).then(() => undefined);
