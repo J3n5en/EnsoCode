@@ -191,6 +191,15 @@ export const QUIC_HAPPY_EYEBALLS_MS = 1_500;
 /** UDP 被封连续超时后的短冷却：期间直接走 WSS，避免每次重连都白等 */
 const QUIC_FAILURE_COOLDOWN_MS = 60_000;
 const QUIC_BULK_BYTES = 16 * 1024;
+/**
+ * 竞速输家可能已在中继注册：它的握手晚到会把胜者以 4001 顶掉。这段时间内的 4001
+ * 是自己顶自己，按普通断线重连，不能让 PairClient 停在「已在其他页面打开」。
+ */
+export const RACE_REPLACED_GRACE_MS = 5_000;
+
+function isReplacedClose(code: number, reason: string): boolean {
+  return code === 4001 || reason === 'replaced';
+}
 
 interface RelayHealthInfo {
   at: number;
@@ -545,6 +554,7 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
   private ws: RelaySocketLike | null = null;
   private raceTimer: ReturnType<typeof setTimeout> | null = null;
   private fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  private raceGraceUntil = 0;
   private listeners = new Map<string, Set<(event: unknown) => void>>();
   private lastNativeDiag: string | null = null;
   private readonly relayKey: string;
@@ -629,6 +639,11 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
     } catch {}
   }
 
+  /** 竞速时放弃了一条可能已到达中继的连接 */
+  private markRaceGrace(): void {
+    this.raceGraceUntil = Date.now() + RACE_REPLACED_GRACE_MS;
+  }
+
   private async start(): Promise<void> {
     const now = Date.now();
     const cooledUntil = quicCooldownUntil.get(this.relayKey) ?? 0;
@@ -669,6 +684,7 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
       onOpen: () => {
         if (this.active !== 'pending' || this.quicId !== id) return;
         this.clearTimers();
+        if (this.ws) this.markRaceGrace();
         this.closePendingWs();
         quicCooldownUntil.delete(this.relayKey);
         this.active = 'quic';
@@ -695,6 +711,11 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
           if (parsed.type === 'close') {
             const code = parsed.code ?? 1000;
             const reason = parsed.reason ?? '';
+            if (this.active === 'pending' && this.ws && isReplacedClose(code, reason)) {
+              // 并行的 WSS 已注册并顶掉了 QUIC：丢掉 QUIC，等 WSS
+              this.closePendingQuic(code, reason);
+              return;
+            }
             this.closePendingQuic(code, reason);
             this.closePendingWs();
             this.finishClose(code, reason);
@@ -710,7 +731,12 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
       onClose: (code, reason) => {
         quicRegistry.delete(id);
         if (this.active === 'pending') {
-          if (code === 1008 || code === 4001 || reason === 'revoked' || reason === 'replaced') {
+          if (this.quicId !== id) return;
+          if (this.ws && isReplacedClose(code, reason)) {
+            this.quicId = null;
+            return;
+          }
+          if (code === 1008 || reason === 'revoked' || isReplacedClose(code, reason)) {
             this.quicId = null;
             this.closePendingWs();
             this.finishClose(code, reason);
@@ -749,6 +775,7 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
     this.fallbackTimer = setTimeout(() => {
       this.fallbackTimer = null;
       if (this.active !== 'pending') return;
+      if (this.quicId) this.markRaceGrace();
       this.closePendingQuic(1000, 'happy-eyeballs-fallback');
       const diag = this.lastNativeDiag ? `;${this.lastNativeDiag}` : '';
       this.transportDetail = `quic-timeout(${QUIC_HAPPY_EYEBALLS_MS}ms${diag})`;
@@ -800,6 +827,7 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
         // 并行竞速中 WSS 先胜出：关闭慢 QUIC 并记短冷却
         this.clearTimers();
         if (this.quicId) {
+          this.markRaceGrace();
           this.closePendingQuic(1000, 'ws-won-race');
           const diag = this.lastNativeDiag ? `;${this.lastNativeDiag}` : '';
           this.transportDetail = `ws-won-race(${diag ? diag.slice(1) : 'quic-slow'})`;
@@ -818,15 +846,9 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
     ws.onclose = (event) => {
       if (this.ws !== ws) return;
       if (this.active === 'pending') {
-        // 竞速期间 WSS 失败：若 QUIC 还在拨号则静默丢弃 WSS 等 QUIC；若收到终态 1008/4001 直接收口
+        // 竞速期间 WSS 失败：若 QUIC 还在拨号则静默丢弃 WSS 等 QUIC（4001 也是被自家 QUIC 顶掉）；1008 直接收口
         this.ws = null;
-        if (
-          event.code === 1008 ||
-          event.code === 4001 ||
-          event.reason === 'revoked' ||
-          event.reason === 'replaced' ||
-          !this.quicId
-        ) {
+        if (event.code === 1008 || event.reason === 'revoked' || !this.quicId) {
           this.closePendingQuic(event.code, event.reason);
           this.finishClose(event.code, event.reason);
         }
@@ -843,6 +865,10 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
 
   private finishClose(code: number, reason: string): void {
     if (this.active === 'closed') return;
+    if (isReplacedClose(code, reason) && Date.now() < this.raceGraceUntil) {
+      code = 1006;
+      reason = 'race-replaced';
+    }
     this.clearTimers();
     this.active = 'closed';
     this.readyState = 3;
