@@ -27,6 +27,7 @@ describe('planPinnedPanels', () => {
     openPanelIds: [] as string[],
     secretary: false,
     workflowAvailable: true,
+    browserAvailable: true,
     pluginViews: views,
     secretaryPluginIds: null as readonly string[] | null,
   };
@@ -93,6 +94,20 @@ describe('planPinnedPanels', () => {
         pinnedTabs: ['workflow', 'plugin:notes:board', 'plugin:missing:view', 'nope'],
       })
     ).toEqual([]);
+  });
+
+  it('内置浏览器关掉时不补浏览器，普通会话和秘书会话都一样', () => {
+    const pinnedTabs = ['browser', 'files'];
+    expect(planPinnedPanels({ ...base, browserAvailable: false, pinnedTabs })).toEqual([
+      { kind: 'files' },
+    ]);
+    expect(
+      planPinnedPanels({ ...base, secretary: true, browserAvailable: false, pinnedTabs })
+    ).toEqual([]);
+    expect(planPinnedPanels({ ...base, pinnedTabs })).toEqual([
+      { kind: 'browser' },
+      { kind: 'files' },
+    ]);
   });
 
   it('脏的固定列表不会抛错', () => {

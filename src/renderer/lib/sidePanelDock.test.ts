@@ -5,13 +5,17 @@ import { resolveSidePanelDockConversationId } from './sidePanelDockId';
 const harness = vi.hoisted(() => ({
   uiByConversation: {} as Record<string, { open: boolean; width: number }>,
   setStateCalls: 0,
+  conversations: {} as Record<string, { projectId: string }>,
+  settings: { disabledBuiltinTools: [] as string[], projects: [] as unknown[] },
 }));
 
 vi.mock('@/stores/sessions', () => ({
-  useSessionsStore: { getState: () => ({ activeId: 'dock', conversations: {} }) },
+  useSessionsStore: {
+    getState: () => ({ activeId: 'dock', conversations: harness.conversations }),
+  },
 }));
 vi.mock('@/stores/settings', () => ({
-  useSettingsStore: { getState: () => ({ disabledBuiltinTools: [], projects: [] }) },
+  useSettingsStore: { getState: () => harness.settings },
 }));
 vi.mock('@/stores/sidePanel', () => ({
   useSidePanelStore: {
@@ -33,8 +37,10 @@ vi.mock('@/stores/sidePanel', () => ({
 }));
 
 import {
+  addSidePanelBrowser,
   bindSidePanelDock,
   disposeConversationResources,
+  openSidePanelBrowserUrl,
   watchSidePanelAutoCollapse,
 } from './sidePanelDock';
 import { type TerminalInstance, terminalInstances } from './terminalInstances';
@@ -95,6 +101,59 @@ describe('resolveSidePanelDockConversationId', () => {
 
   it('未知会话保持原 id', () => {
     expect(resolveSidePanelDockConversationId({}, 'missing')).toBe('missing');
+  });
+});
+
+describe('内置浏览器开关管住浏览器 tab', () => {
+  const navigate = vi.fn(async () => ({ ok: true }));
+  beforeEach(() => {
+    harness.conversations = { browserConv: { projectId: 'p1' } };
+    harness.settings = { disabledBuiltinTools: [], projects: [] };
+    navigate.mockClear();
+    vi.stubGlobal('window', { electronAPI: { browser: { navigate } } });
+  });
+
+  function browserPanels(dock: ReturnType<typeof fakeDock>): string[] {
+    return dock.api.panels.map((panel) => panel.id).filter((id) => id.startsWith('browser:'));
+  }
+
+  it('全局关掉浏览器：不新建 tab，网页链接交回调用方走系统浏览器', () => {
+    const dock = fakeDock();
+    bindSidePanelDock('browserConv', dock.api);
+    harness.settings = { disabledBuiltinTools: ['browser'], projects: [] };
+    addSidePanelBrowser({ conversationId: 'browserConv', tabId: 'browser:a' });
+    expect(openSidePanelBrowserUrl('browserConv', 'https://example.com/')).toBeNull();
+    expect(browserPanels(dock)).toEqual([]);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('项目覆盖关掉浏览器时同样不新建；项目覆盖打开时全局关也照常', () => {
+    const dock = fakeDock();
+    bindSidePanelDock('browserConv', dock.api);
+    harness.settings = {
+      disabledBuiltinTools: [],
+      projects: [{ id: 'p1', disabledBuiltinTools: ['browser'] }],
+    };
+    addSidePanelBrowser({ conversationId: 'browserConv', tabId: 'browser:a' });
+    expect(browserPanels(dock)).toEqual([]);
+    harness.settings = {
+      disabledBuiltinTools: ['browser'],
+      projects: [{ id: 'p1', disabledBuiltinTools: [] }],
+    };
+    addSidePanelBrowser({ conversationId: 'browserConv', tabId: 'browser:b' });
+    expect(browserPanels(dock)).toEqual(['browser:b']);
+  });
+
+  it('重新打开浏览器后恢复新建', () => {
+    const dock = fakeDock();
+    bindSidePanelDock('browserConv', dock.api);
+    harness.settings = { disabledBuiltinTools: ['browser'], projects: [] };
+    addSidePanelBrowser({ conversationId: 'browserConv', tabId: 'browser:a' });
+    harness.settings = { disabledBuiltinTools: [], projects: [] };
+    addSidePanelBrowser({ conversationId: 'browserConv', tabId: 'browser:a' });
+    expect(openSidePanelBrowserUrl('browserConv', 'https://example.com/')).not.toBeNull();
+    expect(browserPanels(dock)).toHaveLength(2);
+    expect(navigate).toHaveBeenCalledTimes(1);
   });
 });
 

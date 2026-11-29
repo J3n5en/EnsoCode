@@ -64,6 +64,7 @@ import {
   bindSidePanelDock,
   closeSidePanelBrowser,
   disposeConversationResources,
+  selectBrowserAvailable,
   selectIsSecretaryProject,
   selectWorkflowAvailable,
   setPluginPanelScope,
@@ -338,6 +339,10 @@ function Secretary(props: IDockviewPanelProps<{ conversationId?: string; project
 
 function useWorkflowAvailable(projectId: string | undefined): boolean {
   return useSettingsStore((state) => selectWorkflowAvailable(state, projectId));
+}
+
+function useBrowserAvailable(projectId: string | undefined): boolean {
+  return useSettingsStore((state) => selectBrowserAvailable(state, projectId));
 }
 
 /** 秘书会话只留浏览器、秘书面板与勾选插件的页面；开关关掉时与普通会话一样 */
@@ -630,7 +635,7 @@ function NewTabMenu({
   onNewTerminal?: () => void;
   onNewChanges?: () => void;
   onNewFiles?: () => void;
-  onNewBrowser: () => void;
+  onNewBrowser?: () => void;
   onNewBtw?: () => void;
   onNewWorkflow?: () => void;
   onNewSecretary?: () => void;
@@ -707,10 +712,12 @@ function NewTabMenu({
             {t('Files')}
           </MenuItem>
         ) : null}
-        <MenuItem onClick={onNewBrowser}>
-          <Globe className="h-4 w-4" />
-          {t('Browser')}
-        </MenuItem>
+        {onNewBrowser ? (
+          <MenuItem onClick={onNewBrowser}>
+            <Globe className="h-4 w-4" />
+            {t('Browser')}
+          </MenuItem>
+        ) : null}
         {onNewBtw ? (
           <MenuItem onClick={onNewBtw}>
             <MessageCircle className="h-4 w-4" />
@@ -754,6 +761,7 @@ function SidePanelHeaderActions({
   const fullscreen = useSidePanelStore((s) => s.fullscreen);
   const toggleFullscreen = useSidePanelStore((s) => s.toggleFullscreen);
   const workflowAvailable = useWorkflowAvailable(projectId);
+  const browserAvailable = useBrowserAvailable(projectId);
   const secretary = useSecretaryConversation(projectId);
   const secretaryPluginIds = useSecretaryPluginIds();
   const secretaryName = useSecretaryName();
@@ -830,8 +838,10 @@ function SidePanelHeaderActions({
                 ? undefined
                 : () => addFilesPanel(containerApi, conversationId, projectId, t('Files'))
             }
-            onNewBrowser={() =>
-              addBrowserPanel(containerApi, conversationId, projectId, t('Browser'))
+            onNewBrowser={
+              browserAvailable
+                ? () => addBrowserPanel(containerApi, conversationId, projectId, t('Browser'))
+                : undefined
             }
             onNewBtw={
               secretary
@@ -909,6 +919,7 @@ function Watermark(props: IWatermarkPanelProps) {
   const { t } = useI18n();
   const { conversationId, projectId } = useContext(PanelContext);
   const workflowAvailable = useWorkflowAvailable(projectId);
+  const browserAvailable = useBrowserAvailable(projectId);
   const secretary = useSecretaryConversation(projectId);
   const secretaryPluginIds = useSecretaryPluginIds();
   const secretaryName = useSecretaryName();
@@ -944,8 +955,10 @@ function Watermark(props: IWatermarkPanelProps) {
               ? undefined
               : () => addFilesPanel(props.containerApi, conversationId, projectId, t('Files'))
           }
-          onNewBrowser={() =>
-            addBrowserPanel(props.containerApi, conversationId, projectId, t('Browser'))
+          onNewBrowser={
+            browserAvailable
+              ? () => addBrowserPanel(props.containerApi, conversationId, projectId, t('Browser'))
+              : undefined
           }
           onNewBtw={
             secretary
@@ -1040,6 +1053,7 @@ function ConversationDock({
   const { t } = useI18n();
   const isDark = useIsDark();
   const workflowAvailable = useWorkflowAvailable(projectId);
+  const browserAvailable = useBrowserAvailable(projectId);
   const secretary = useSecretaryConversation(projectId);
   const secretaryPluginIds = useSecretaryPluginIds();
   const pluginViews = usePluginViews();
@@ -1070,6 +1084,13 @@ function ConversationDock({
   useEffect(() => {
     if (!workflowAvailable) dockApi?.getPanel('workflow')?.api.close();
   }, [dockApi, workflowAvailable]);
+  // 关掉内置浏览器时收起已开的浏览器 tab（关 tab 会回收宿主标签）；恢复布局带回来的也一并收掉
+  useEffect(() => {
+    if (!dockApi || browserAvailable) return;
+    for (const panel of [...dockApi.panels]) {
+      if (panel.id === 'browser' || panel.id.startsWith('browser:')) panel.api.close();
+    }
+  }, [dockApi, browserAvailable]);
   // 秘书设置里取消勾选插件：收起该插件已开的页面；恢复布局带回来的也一并收掉
   useEffect(() => {
     if (!dockApi || !secretary) return;
@@ -1097,6 +1118,7 @@ function ConversationDock({
       openPanelIds: api.panels.map((panel) => panel.id),
       secretary,
       workflowAvailable,
+      browserAvailable,
       pluginViews,
       secretaryPluginIds,
     });
@@ -1165,6 +1187,7 @@ function ConversationDock({
     if (wasEmpty && firstAddedId) dockApi.getPanel(firstAddedId)?.focus();
   }, [
     activeConversationId,
+    browserAvailable,
     conversationId,
     dockApi,
     pluginViews,
@@ -1290,6 +1313,13 @@ export function SidePanel({
   useEffect(() => {
     const stopReveal = window.electronAPI.browser.onReveal((event) => {
       if (botBrowserChatId(event.conversationId)) return;
+      const sessions = useSessionsStore.getState();
+      const projectId = sessions.conversations[event.conversationId]?.projectId;
+      // 浏览器已关：宿主恢复/揭示的标签没有地方显示，直接回收，免得留下看不见的标签
+      if (projectId && !selectBrowserAvailable(useSettingsStore.getState(), projectId)) {
+        if (!isRemoteClient()) void window.electronAPI.browser.closeTab(event.tabId);
+        return;
+      }
       addSidePanelBrowser({
         conversationId: event.conversationId,
         tabId: event.tabId,
