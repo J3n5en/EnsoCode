@@ -4529,6 +4529,8 @@ export const zhTranslations: Record<string, string> = {
   'Marked not done': '标为未完成',
   'Due time': '截止时间',
   'To-do text': '待办文字',
+  'Add details': '添加详情',
+  'Details (optional)': '详情（可选）',
   'Once at {{time}}': '一次，{{time}}',
   'List sessions in {{project}}': '列出 {{project}} 的会话',
   'List sessions': '列出会话',

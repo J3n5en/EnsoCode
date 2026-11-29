@@ -968,6 +968,8 @@ export function parseTodos(value: unknown): SecretaryTodo[] {
     const updatedAt = time(item.updatedAt);
     if (!id || !todoText || createdAt === undefined || updatedAt === undefined) continue;
     const todo: SecretaryTodo = { id, text: todoText, createdAt, updatedAt };
+    const detail = text(item.detail);
+    if (detail) todo.detail = detail;
     const dueAt = time(item.dueAt);
     if (dueAt !== undefined) todo.dueAt = dueAt;
     const projectId = text(item.projectId);

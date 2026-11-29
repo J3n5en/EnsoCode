@@ -996,3 +996,25 @@ describe('parseSchedules', () => {
     ]);
   });
 });
+
+describe('parseTodos detail', () => {
+  it('保留非空 detail 并丢弃空白或非法类型 detail', () => {
+    expect(
+      parseTodos([
+        {
+          id: 't1',
+          text: '修测试',
+          detail: '见 PR #708\n覆盖边界用例',
+          createdAt: 1,
+          updatedAt: 2,
+        },
+        { id: 't2', text: '无详情', detail: '   ', createdAt: 1, updatedAt: 2 },
+        { id: 't3', text: '坏类型', detail: 123, createdAt: 1, updatedAt: 2 },
+      ])
+    ).toEqual([
+      { id: 't1', text: '修测试', detail: '见 PR #708\n覆盖边界用例', createdAt: 1, updatedAt: 2 },
+      { id: 't2', text: '无详情', createdAt: 1, updatedAt: 2 },
+      { id: 't3', text: '坏类型', createdAt: 1, updatedAt: 2 },
+    ]);
+  });
+});

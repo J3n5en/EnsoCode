@@ -550,6 +550,8 @@ export interface SecretaryDispatchFile {
 export interface SecretaryTodo {
   id: string;
   text: string;
+  /** 可选详情（背景、路径、验收要求等）：列表默认折叠，展开或派发时使用 */
+  detail?: string;
   dueAt?: number;
   projectId?: string;
   createdAt: number;
@@ -582,8 +584,15 @@ export interface SecretaryBoardTodo extends SecretaryTodo {
 
 /** 界面对待办的操作；dispatch 是用户亲手点出，直接派发 */
 export type SecretaryTodoMutate =
-  | { action: 'add'; text: string; dueAt?: number; projectId?: string }
-  | { action: 'update'; todoId: string; text?: string; dueAt?: number | null; done?: boolean }
+  | { action: 'add'; text: string; detail?: string; dueAt?: number; projectId?: string }
+  | {
+      action: 'update';
+      todoId: string;
+      text?: string;
+      detail?: string | null;
+      dueAt?: number | null;
+      done?: boolean;
+    }
   | { action: 'remove'; todoId: string }
   | { action: 'reopen'; todoId: string }
   | { action: 'dispatch'; todoId: string; projectId?: string; prompt?: string };

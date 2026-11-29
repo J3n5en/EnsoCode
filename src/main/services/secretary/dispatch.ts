@@ -2601,6 +2601,9 @@ export function createSecretaryDispatchHandlers(
         todos.push({
           id: todo.id,
           text: wrapUntrusted(`todo:${todo.id}`, redactSecrets(todo.text)),
+          ...(todo.detail
+            ? { detail: wrapUntrusted(`todo:${todo.id}:detail`, redactSecrets(todo.detail)) }
+            : {}),
           status: phase,
           ...(todo.projectId ? { projectId: todo.projectId } : {}),
           ...(project ? { projectName: secretaryProjectName(project, aliases) } : {}),
@@ -2714,6 +2717,7 @@ export function createSecretaryDispatchHandlers(
     async todo_item_add(params, ctx) {
       const text = stringParam(params, 'text');
       if (!text) return invalidArguments;
+      const detail = stringParam(params, 'detail');
       const now = ports.now();
       const dueAt =
         typeof params.dueAt === 'number' && Number.isFinite(params.dueAt)
@@ -2729,6 +2733,7 @@ export function createSecretaryDispatchHandlers(
       const todo: SecretaryTodo = {
         id: ports.newId(),
         text,
+        ...(detail ? { detail } : {}),
         createdAt: now,
         updatedAt: now,
         ...(dueAt !== undefined ? { dueAt } : {}),
@@ -2749,6 +2754,7 @@ export function createSecretaryDispatchHandlers(
         result: {
           todoId: todo.id,
           text: todo.text,
+          ...(detail ? { detail } : {}),
           ...(dueAt !== undefined ? { dueAt } : {}),
           ...(projectId ? { projectId } : {}),
         },
@@ -2763,6 +2769,7 @@ export function createSecretaryDispatchHandlers(
       if (!todo) return auditFailure(ports, ctx, 'todo_item_update', 'not-found', todoId);
       const now = ports.now();
       const text = stringParam(params, 'text');
+      const detail = params.detail === null ? null : stringParam(params, 'detail');
       const done = typeof params.done === 'boolean' ? params.done : undefined;
       const dueAt =
         params.dueAt === null
@@ -2781,6 +2788,7 @@ export function createSecretaryDispatchHandlers(
         ...todo,
         updatedAt: now,
         ...(text ? { text } : {}),
+        ...(detail === null ? { detail: undefined } : detail !== undefined ? { detail } : {}),
         ...(dueAt === null ? { dueAt: undefined } : dueAt !== undefined ? { dueAt } : {}),
         ...(projectId === null
           ? { projectId: undefined }
@@ -2862,7 +2870,7 @@ export function createSecretaryDispatchHandlers(
       const presetId = stringParam(params, 'presetId');
       const draft: DispatchDraft = {
         projectId,
-        prompt: todoDispatchPrompt(todo.text, stringParam(params, 'prompt')),
+        prompt: todoDispatchPrompt(todo.text, stringParam(params, 'prompt'), todo.detail),
         ...(presetId ? { presetId } : {}),
         // 不给标题时会话按 prompt 开头起名，prompt 常以共同背景开头，几个会话会重名
         ...(title ? { title } : {}),
@@ -2886,12 +2894,14 @@ export function createSecretaryDispatchHandlers(
 /** 渲染要看出改了什么，不能只回一个 id */
 function todoSnapshot(todo: SecretaryTodo): {
   text: string;
+  detail?: string;
   done: boolean;
   dueAt?: number;
   projectId?: string;
 } {
   return {
     text: todo.text,
+    ...(todo.detail ? { detail: todo.detail } : {}),
     done: todo.doneAt !== undefined,
     ...(todo.dueAt !== undefined ? { dueAt: todo.dueAt } : {}),
     ...(todo.projectId ? { projectId: todo.projectId } : {}),
@@ -3444,6 +3454,7 @@ export async function mutateTodo(
     const result = await handlers.todo_item_add(
       {
         text: request.text,
+        ...(request.detail ? { detail: request.detail } : {}),
         ...(request.dueAt !== undefined ? { dueAt: request.dueAt } : {}),
         ...(request.projectId ? { projectId: request.projectId } : {}),
       },
@@ -3458,6 +3469,7 @@ export async function mutateTodo(
       {
         todoId: request.todoId,
         ...(request.text !== undefined ? { text: request.text } : {}),
+        ...(request.detail !== undefined ? { detail: request.detail } : {}),
         ...(request.dueAt !== undefined ? { dueAt: request.dueAt } : {}),
         ...(request.done !== undefined ? { done: request.done } : {}),
       },
