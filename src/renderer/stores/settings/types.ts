@@ -2,8 +2,8 @@ import type { ChatTypography } from '@shared/chatTypography';
 import type { CompactStrategy } from '@shared/compactStrategy';
 import type { ComposerToolbarSettings } from '@shared/composerToolbar';
 import type {
-  DefaultModelNotice,
   DefaultModelRef,
+  DeterministicModelUnavailability,
   OauthCredentialBlock,
 } from '@shared/defaultModel';
 import type { ContextMenuOpen, FileOpenRule } from '@shared/fileOpening';
@@ -39,25 +39,23 @@ export type DefaultModelRevalidation =
       status: 'unchanged';
       defaultModel: DefaultModelRef | null;
       writeback: false;
-      notice: null;
     }
   | ({
       status: 'deferred';
       defaultModel: DefaultModelRef | null;
       writeback: false;
-      notice: null;
     } & OauthCredentialBlock)
   | {
       status: 'stale';
       defaultModel: DefaultModelRef | null;
       writeback: false;
-      notice: null;
     }
   | {
-      status: 'sanitized';
-      defaultModel: DefaultModelRef | null;
-      writeback: true;
-      notice: DefaultModelNotice;
+      /** 默认模型确定不可用：原样保留，只标记原因，从不替换或清空 */
+      status: 'unavailable';
+      defaultModel: DefaultModelRef;
+      reason: DeterministicModelUnavailability;
+      writeback: false;
     };
 
 export type Theme = 'light' | 'dark' | 'system' | 'sync-terminal';
@@ -143,6 +141,8 @@ export interface SettingsState {
   rtkEnabled: boolean;
   /** 会话请求对 Anthropic Messages 模型用 1h prompt cache；缺省关，下一次请求生效。 */
   longCacheRetention: boolean;
+  /** 本机 agy CLI。binaryPath 空则从 PATH 查找。skipPermissions 默认关。 */
+  agy: AgySettings;
   /** 后台操作电脑时显示被操作窗口的画中画（macOS） */
   computerPreview: boolean;
   /** computer 操作任何 app 都不再询问（macOS），缺省关 */
@@ -155,6 +155,9 @@ export interface SettingsState {
 
   /** dcg 命令守卫：命中危险命令强制真人确认；需先安装二进制，新建或冷恢复会话生效。 */
   dcgEnabled: boolean;
+
+  /** dcg system.processes pack：拦截 pkill/killall/kill -1 等批量杀进程命令；需 dcg 0.17.2+，新建或冷恢复会话生效。 */
+  dcgProcessGuard: boolean;
 
   /** 文件编辑工具模式；缺省 apply_patch，新建或冷恢复会话生效。 */
   editMode: EditMode;
@@ -206,6 +209,8 @@ export interface SettingsState {
   dropShelfEnabled: boolean;
   /** 实验功能：秘书 Agent；缺省关，关闭时 Main 拒绝全部秘书 IPC、工具执行与会话 spawn */
   secretaryEnabled: boolean;
+  /** 实验功能：秘书上下文分代；缺省关，关闭后停止新换代，已有跨代历史照常可读 */
+  secretaryContextGenerationsEnabled: boolean;
   /** Bot 群聊智能选人的分类来源；null 走标题模型回退链 judge */
   botRouteClassifier: VirtualClassifierConfig | null;
   /** Bot 辅助任务（自动设置能力等）用的模型；null 跟随默认模型 */
@@ -427,11 +432,13 @@ export interface SettingsState {
   setExploreFoldEnabled: (value: boolean) => void;
   setRtkEnabled: (value: boolean) => void;
   setLongCacheRetention: (value: boolean) => void;
+  setAgy: (value: AgySettings) => void;
   setComputerPreview: (value: boolean) => void;
   setComputerAllowAllApps: (value: boolean) => void;
   setOpenLinksInBuiltinBrowser: (value: boolean) => void;
   setProtectedActionsInCode: (value: boolean) => void;
   setDcgEnabled: (value: boolean) => void;
+  setDcgProcessGuard: (value: boolean) => void;
   setMemoryEmbeddingModel: (value: string) => void;
   setMemoryEmbeddingAutoDownload: (value: boolean) => void;
   setMemoryModelIdleMinutes: (value: number) => void;
@@ -451,6 +458,7 @@ export interface SettingsState {
   setScratchSessionsEnabled: (value: boolean) => void;
   setDropShelfEnabled: (value: boolean) => void;
   setSecretaryEnabled: (value: boolean) => void;
+  setSecretaryContextGenerationsEnabled: (value: boolean) => void;
   setBotRouteClassifier: (value: VirtualClassifierConfig | null) => void;
   setBotAssistantModel: (value: DefaultModelRef | null) => void;
   setBotMaxRunningTurns: (value: number) => void;
@@ -584,6 +592,10 @@ export interface SettingsState {
   addSubagentModel: (entry: Omit<SubagentModelEntry, 'id'>) => SubagentModelEntry;
   updateSubagentModel: (id: string, updates: Partial<Omit<SubagentModelEntry, 'id'>>) => void;
   removeSubagentModel: (id: string) => void;
+  /** 原子替换整张列表（向导确认）；条目 id 由调用方生成 */
+  setSubagentModels: (entries: SubagentModelEntry[]) => void;
+  /** 与同一启用状态的最近邻居交换；到边界或 id 不存在时不变 */
+  moveSubagentModel: (id: string, direction: 'up' | 'down') => void;
   addVirtualModel: (entry: Omit<VirtualModelEntry, 'id'>) => VirtualModelEntry;
   updateVirtualModel: (id: string, updates: Partial<Omit<VirtualModelEntry, 'id'>>) => void;
   removeVirtualModel: (id: string) => void;
@@ -654,3 +666,5 @@ export interface SettingsState {
   setUsageModelPricing: (modelId: string, pricing: ModelPricing) => boolean;
   removeUsageModelPricing: (modelId: string) => void;
 }
+
+import type { AgySettings } from '@shared/agy/types';

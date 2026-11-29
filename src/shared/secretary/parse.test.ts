@@ -150,6 +150,23 @@ describe('parseProfileDraft', () => {
       error: 'invalid skillIds',
     });
   });
+
+  it('narrows the trusted plugin ids the same way and rejects non-lists', () => {
+    expect(parseProfileDraft({ trustedPluginIds: ['enso.telegram', 'enso.telegram'] })).toEqual({
+      ok: true,
+      draft: { trustedPluginIds: ['enso.telegram'] },
+    });
+    expect(parseProfileDraft({ trustedPluginIds: [] })).toEqual({
+      ok: true,
+      draft: { trustedPluginIds: [] },
+    });
+    for (const bad of [true, 'enso.telegram', [7], ['']]) {
+      expect(parseProfileDraft({ trustedPluginIds: bad }), JSON.stringify(bad)).toEqual({
+        ok: false,
+        error: 'invalid trustedPluginIds',
+      });
+    }
+  });
 });
 
 describe('parseProfile', () => {
@@ -157,6 +174,17 @@ describe('parseProfile', () => {
     expect(parseProfile(undefined)).toBeNull();
     expect(parseProfile([])).toBeNull();
     expect(parseProfile('{}')).toBeNull();
+  });
+
+  it('trusts no plugin unless the profile lists one; dirty entries are dropped', () => {
+    expect(parseProfile({})).not.toHaveProperty('trustedPluginIds');
+    expect(parseProfile({ trustedPluginIds: [] })).not.toHaveProperty('trustedPluginIds');
+    expect(parseProfile({ trustedPluginIds: 'enso.telegram' })).not.toHaveProperty(
+      'trustedPluginIds'
+    );
+    expect(parseProfile({ trustedPluginIds: ['enso.telegram', 7, ''] })?.trustedPluginIds).toEqual([
+      'enso.telegram',
+    ]);
   });
 
   it('fills every default for an empty record', () => {
@@ -965,6 +993,28 @@ describe('parseSchedules', () => {
       },
       { id: 's2', name: '简报', prompt: '简报', cron: '0 9 * * *', createdAt: 1 },
       { id: 's3', name: '旧定时', prompt: '没有会话字段', cron: '0 8 * * *', createdAt: 1 },
+    ]);
+  });
+});
+
+describe('parseTodos detail', () => {
+  it('保留非空 detail 并丢弃空白或非法类型 detail', () => {
+    expect(
+      parseTodos([
+        {
+          id: 't1',
+          text: '修测试',
+          detail: '见 PR #708\n覆盖边界用例',
+          createdAt: 1,
+          updatedAt: 2,
+        },
+        { id: 't2', text: '无详情', detail: '   ', createdAt: 1, updatedAt: 2 },
+        { id: 't3', text: '坏类型', detail: 123, createdAt: 1, updatedAt: 2 },
+      ])
+    ).toEqual([
+      { id: 't1', text: '修测试', detail: '见 PR #708\n覆盖边界用例', createdAt: 1, updatedAt: 2 },
+      { id: 't2', text: '无详情', createdAt: 1, updatedAt: 2 },
+      { id: 't3', text: '坏类型', createdAt: 1, updatedAt: 2 },
     ]);
   });
 });

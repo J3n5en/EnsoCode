@@ -16,6 +16,7 @@ import {
   withUpsertReset,
   writeSeedOf,
 } from '@shared/remoteDelta';
+import { expandRemoteWireResult } from '@shared/remoteWireCompact';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { decodeRemoteValue, encodeRemoteValue } from '../../packages/pair/src/remote';
 import { isRemoteChannelAllowed } from '../main/services/remoteRenderer/channels';
@@ -45,6 +46,8 @@ const CACHED_READS: ReadonlySet<string> = new Set([
   // 每 30s 轮询与启动高频读取的大包：没变直接回 same，避免反复重传百 KB 级列表
   IPC_CHANNELS.WORKTREE_LIST,
   IPC_CHANNELS.WORKTREE_STATUSES,
+  IPC_CHANNELS.PROJECTS_GET_ICON,
+  IPC_CHANNELS.PROJECTS_GET_ICONS,
   IPC_CHANNELS.EXTENSION_PLUGINS_LIST,
   // 秘书面板状态可达数百 KB：冷启动与重载没变直接回 same，变了走增量
   IPC_CHANNELS.SECRETARY_GET_STATE,
@@ -67,17 +70,98 @@ const writes = new RemoteWriteClient();
 const upserts = new UpsertDecoder();
 const shared = new Map<string, Promise<unknown>>();
 
+const OPTIMISTIC_READ_STORE_KEY: Readonly<Record<string, string>> = {
+  [IPC_CHANNELS.SETTINGS_READ]: 'enso-settings',
+  [IPC_CHANNELS.CONVERSATIONS_READ]: 'enso-conversations',
+};
+const OPTIMISTIC_RESYNC_EVENT: Readonly<Record<string, string>> = {
+  [IPC_CHANNELS.SETTINGS_READ]: IPC_CHANNELS.SETTINGS_CHANGED,
+  [IPC_CHANNELS.CONVERSATIONS_READ]: IPC_CHANNELS.CONVERSATIONS_RESYNC,
+};
+/** 本次 iframe 生命周期内已完成首次乐观返回的通道 key（同一通道仅首读走乐观，重读直接走线上校对） */
+const optimisticServedKeys = new Set<string>();
+/** 正在后台校对中的持久化 store 名：校对落地前拒收对应 SETTINGS_WRITE_KEY，防止用本地旧缓存覆盖宿主新状态 */
+const pendingOptimisticStores = new Set<string>();
+/** 后台校对刚拿到变更后暂存的新鲜 JSON，紧随其后的 resync 重读可直接消费一次，免再打一轮 RPC */
+const optimisticFreshJson = new Map<string, string>();
+
 const unavailable = (channel: string) =>
   new Error(`Channel '${channel}' is not available remotely`);
+
+/**
+ * 缓存里的会话表序号可能来自旧的启动周期，也可能早于缓存之后的补丁：乐观水合不能沿用。
+ * 清零后 Main 会拒收它的写回，校对完的整份重读再给出真实序号。
+ */
+function withoutCachedSeq(channel: string, result: unknown): unknown {
+  if (channel !== IPC_CHANNELS.CONVERSATIONS_READ) return result;
+  if (!result || typeof result !== 'object' || !('seq' in result)) return result;
+  return { ...result, seq: 0 };
+}
 
 /** 编码态参数 → 编码态结果 */
 async function rawInvoke(channel: string, encodedArgs: unknown[]): Promise<unknown> {
   return JSON.parse(await frame.invoke(channel, JSON.stringify(encodedArgs)));
 }
 
+async function fetchCachedWithPrefetch(
+  channel: string,
+  key: string,
+  encodedArgs: unknown[],
+  hash: string
+): Promise<unknown> {
+  const pending = remoteBridge.prefetch?.take(key, hash);
+  if (pending) {
+    const hit = await pending;
+    if (hit !== null && hit !== undefined) return hit;
+  }
+  return rawInvoke(channel, withIfNone(encodedArgs, hash));
+}
+
+function emitLocalChannel(channel: string, args: unknown[]): void {
+  const listeners = channelListeners.get(channel);
+  if (!listeners) return;
+  for (const fn of [...listeners]) fn(...args);
+}
+
+function startOptimisticVerify(
+  channel: string,
+  key: string,
+  encodedArgs: unknown[],
+  storeKey: string,
+  cachedHash: string
+): void {
+  pendingOptimisticStores.add(storeKey);
+  void reads
+    .readJson(key, (hash) => fetchCachedWithPrefetch(channel, key, encodedArgs, hash))
+    .then((freshJson) => {
+      const latestHash = host.__ensoRemoteReads?.get(key)?.h;
+      const changed = latestHash !== undefined && latestHash !== cachedHash;
+      // 会话表乐观水合时确认号被清零（见下）：没变也要整份重读一次，拿到本次启动周期的真实序号
+      const reread = changed || channel === IPC_CHANNELS.CONVERSATIONS_READ;
+      if (!reread) {
+        const expanded = () => expandRemoteWireResult(channel, JSON.parse(freshJson));
+        const seed = writeSeedOf(channel, expanded());
+        if (seed) writes.seedLazy(seed.name, () => writeSeedOf(channel, expanded())?.value);
+      } else {
+        optimisticFreshJson.set(key, freshJson);
+      }
+      pendingOptimisticStores.delete(storeKey);
+      remoteBridge.optimistic?.onVerified?.(channel, changed);
+      if (reread) {
+        const eventChannel = OPTIMISTIC_RESYNC_EVENT[channel];
+        if (eventChannel) emitLocalChannel(eventChannel, []);
+      }
+    })
+    .catch(() => {
+      pendingOptimisticStores.delete(storeKey);
+      remoteBridge.optimistic?.onVerified?.(channel, false);
+    });
+}
+
 async function invokeEncoded(channel: string, args: unknown[]): Promise<unknown> {
   const encoded = encodeRemoteValue(args) as unknown[];
   if (channel === IPC_CHANNELS.SETTINGS_WRITE_KEY && typeof args[0] === 'string') {
+    if (pendingOptimisticStores.has(args[0])) return false;
     // 第三个参数是会话写回的确认号，丢了宿主会当它什么补丁都没应用
     return writes.write(args[0], args[1] === undefined ? undefined : encoded[1], async (arg) =>
       decodeRemoteValue(
@@ -91,9 +175,38 @@ async function invokeEncoded(channel: string, args: unknown[]): Promise<unknown>
   }
   const key = `${channel}\0${JSON.stringify(encoded)}`;
   if (CACHED_READS.has(channel)) {
-    const result = await reads.read(key, (hash) => rawInvoke(channel, withIfNone(encoded, hash)));
+    const fresh = optimisticFreshJson.get(key);
+    if (fresh !== undefined) {
+      optimisticFreshJson.delete(key);
+      const expanded = () => expandRemoteWireResult(channel, JSON.parse(fresh));
+      const result = expanded();
+      const seed = writeSeedOf(channel, result);
+      if (seed) {
+        writes.seedLazy(seed.name, () => writeSeedOf(channel, expanded())?.value);
+      }
+      return decodeRemoteValue(result);
+    }
+    const optimisticStore = OPTIMISTIC_READ_STORE_KEY[channel];
+    if (optimisticStore && remoteBridge.optimistic?.enabled && !optimisticServedKeys.has(key)) {
+      const cached = host.__ensoRemoteReads?.get(key);
+      if (cached) {
+        optimisticServedKeys.add(key);
+        startOptimisticVerify(channel, key, encoded, optimisticStore, cached.h);
+        remoteBridge.optimistic.onHydrated?.(channel);
+        return decodeRemoteValue(
+          withoutCachedSeq(channel, expandRemoteWireResult(channel, JSON.parse(cached.json)))
+        );
+      }
+    }
+    const json = await reads.readJson(key, (hash) =>
+      fetchCachedWithPrefetch(channel, key, encoded, hash)
+    );
+    const expanded = () => expandRemoteWireResult(channel, JSON.parse(json));
+    const result = expanded();
     const seed = writeSeedOf(channel, result);
-    if (seed) writes.seed(seed.name, structuredClone(seed.value));
+    if (seed) {
+      writes.seedLazy(seed.name, () => writeSeedOf(channel, expanded())?.value);
+    }
     return decodeRemoteValue(result);
   }
   if (SHARED_READS.has(channel)) {
@@ -171,12 +284,11 @@ function rereadTarget(raw: unknown): string | null {
 /** 编解码都在本 iframe 的 realm 内完成；每个通道只订阅一次、解码一次再分发（同 Electron 语义） */
 export const remoteFrame = {
   invoke(channel: string, args: unknown[]): Promise<unknown> {
-    // 宿主控制通道交给宿主裁决（只有服务端开放）
-    if (!isRemoteChannelAllowed(channel, true, true)) return Promise.reject(unavailable(channel));
+    if (!isRemoteChannelAllowed(channel, true)) return Promise.reject(unavailable(channel));
     return invokeEncoded(channel, args);
   },
   send(channel: string, args: unknown[]): void {
-    if (!isRemoteChannelAllowed(channel, true, true)) return;
+    if (!isRemoteChannelAllowed(channel, true)) return;
     frame.send(channel, JSON.stringify(encodeRemoteValue(args)));
   },
   on(channel: string, listener: (...args: unknown[]) => void): () => void {
@@ -338,7 +450,9 @@ const local: Record<string, (...args: unknown[]) => unknown> = {
   [IPC_CHANNELS.APP_FLUSH_PERSIST_RESPONSE]: () => undefined,
   [IPC_CHANNELS.APP_RESTART_FORCE]: () => undefined,
   [IPC_CHANNELS.APP_RESTART_WAITING_GET]: () => null,
-  [IPC_CHANNELS.NOTIFICATION_ACTIVE_SESSION]: () => undefined,
+  [IPC_CHANNELS.NOTIFICATION_ACTIVE_SESSION]: (sessionId) => {
+    bridge.setViewedSession?.(typeof sessionId === 'string' && sessionId ? sessionId : null);
+  },
   [IPC_CHANNELS.NOTIFICATION_FOCUS_SESSION]: () => undefined,
 };
 

@@ -11,6 +11,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { app, ipcMain, type RendererContents } from '@platform';
+import { parseAgySettings } from '@shared/agy/settings';
 import { isAppLoggingEnabled, setAppLoggingEnabled } from '@shared/appLogFile';
 import { diffConversations, isEmptyConversationsStore } from '@shared/conversationsPatch';
 import {
@@ -56,6 +57,11 @@ function getSettingsPath(): string {
 
 // 内存缓存和防抖配置
 let cachedSettings: Record<string, unknown> | null = null;
+let settingsRev = 0;
+
+export function settingsRevision(): number {
+  return settingsRev;
+}
 let pendingWrite: NodeJS.Timeout | null = null;
 let maxWaitTimer: NodeJS.Timeout | null = null;
 let isDirty = false;
@@ -86,6 +92,7 @@ export const SETTINGS_STATE_FIELDS = [
   'exploreFoldEnabled',
   'rtkEnabled',
   'longCacheRetention',
+  'agy',
   'computerPreview',
   'computerAllowAllApps',
   'editMode',
@@ -195,12 +202,14 @@ export const SETTINGS_STATE_FIELDS = [
   'scratchSessionsEnabled',
   'dropShelfEnabled',
   'secretaryEnabled',
+  'secretaryContextGenerationsEnabled',
   'botMaxRunningTurns',
   'botDiscussModeEnabled',
   'botRouteClassifier',
   'botAssistantModel',
   'protectedActionsInCode',
   'dcgEnabled',
+  'dcgProcessGuard',
   'memoryKgEnabled',
   'memoryReconcileEnabled',
   'memoryDecayEnabled',
@@ -242,6 +251,7 @@ const CONFIG_SYNC_EXCLUDED_STATE_FIELDS = new Set<SettingsStateField>([
   'autoRestartForUpdate',
   'updateChannel',
   'longCacheRetention',
+  'agy',
   'pluginAutoUpdate',
   'pluginLoggingEnabled',
   'appLoggingEnabled',
@@ -278,12 +288,14 @@ const CONFIG_SYNC_EXCLUDED_STATE_FIELDS = new Set<SettingsStateField>([
   'scratchSessionsEnabled',
   'dropShelfEnabled',
   'secretaryEnabled',
+  'secretaryContextGenerationsEnabled',
   'botMaxRunningTurns',
   'botDiscussModeEnabled',
   'botRouteClassifier',
   'botAssistantModel',
   'protectedActionsInCode',
   'dcgEnabled',
+  'dcgProcessGuard',
   'onboarded',
   'headerSessionTabs',
   'headerRecentMinutes',
@@ -370,10 +382,12 @@ export function readSettings(): Record<string, unknown> | null {
     const settingsPath = getSettingsPath();
     if (existsSync(settingsPath)) {
       cachedSettings = JSON.parse(readFileSync(settingsPath, 'utf-8'));
+      settingsRev++;
       return cachedSettings;
     }
   } catch {}
   cachedSettings = null;
+  settingsRev++;
   return null;
 }
 
@@ -513,6 +527,7 @@ function scheduleWrite(
       }
     }
     cachedSettings = data;
+    settingsRev++;
     isDirty = true;
     providerModelRefresh?.sync();
     notifyMemoryEmbeddingSettings(data);
@@ -534,19 +549,11 @@ function scheduleWrite(
     ) {
       void import('./bots').then(({ syncBotDiscussMode }) => syncBotDiscussMode()).catch(() => {});
     }
-    const nextPluginLogging = settingsStateOf(data).pluginLoggingEnabled === true;
     const nextAppLogging = settingsStateOf(data).appLoggingEnabled === true;
     if (isAppLoggingEnabled() !== nextAppLogging) {
       setAppLoggingEnabled(nextAppLogging);
       void import('../services/agentHost')
         .then(({ pushAppLogging }) => pushAppLogging())
-        .catch(() => {});
-    }
-    if ((settingsStateOf(previous).pluginLoggingEnabled === true) !== nextPluginLogging) {
-      void import('../services/extensionPlugins')
-        .then(({ peekExtensionPlugins }) =>
-          peekExtensionPlugins()?.setLoggingEnabled(nextPluginLogging)
-        )
         .catch(() => {});
     }
 
@@ -600,6 +607,7 @@ function scheduleWrite(
           pushMaxActiveCoworkers,
           pushAutoRetryLimit,
           pushLongCacheRetention,
+          pushAgyConfig,
           pushPrivacyMasking,
           pushShellLimits,
           pushDisabledWorkflowPresets,
@@ -613,6 +621,7 @@ function scheduleWrite(
           pushMaxActiveCoworkers();
           pushAutoRetryLimit();
           pushLongCacheRetention();
+          pushAgyConfig();
           pushPrivacyMasking();
           pushShellLimits();
           pushDisabledWorkflowPresets();
@@ -716,6 +725,7 @@ export function commitSettingsTransaction(
   }
 
   cachedSettings = next;
+  settingsRev++;
   isDirty = false;
   providerModelRefresh?.sync();
   notifyMemoryEmbeddingSettings(next);
@@ -735,6 +745,7 @@ export function commitSettingsTransaction(
         pushMaxActiveCoworkers,
         pushAutoRetryLimit,
         pushLongCacheRetention,
+        pushAgyConfig,
         pushPrivacyMasking,
         pushShellLimits,
         pushDisabledWorkflowPresets,
@@ -748,6 +759,7 @@ export function commitSettingsTransaction(
         pushMaxActiveCoworkers();
         pushAutoRetryLimit();
         pushLongCacheRetention();
+        pushAgyConfig();
         pushPrivacyMasking();
         pushShellLimits();
         pushDisabledWorkflowPresets();
@@ -790,6 +802,8 @@ export function patchSettingsState(
     const config = parseContextMenuOpen(value);
     if (!config) return { ok: false, error: 'Invalid context menu opening' };
     targetValue = config;
+  } else if (targetField === 'agy') {
+    targetValue = parseAgySettings(value);
   }
   const current = readSettings() ?? {};
   const persisted =
@@ -870,12 +884,10 @@ export function reloadSettingsFromDisk(): boolean {
   maxWaitTimer = null;
   isDirty = false;
   cachedSettings = null;
+  settingsRev++;
   const data = readSettings();
   if (data !== null) {
     const ok = scheduleWrite(data, undefined, 'all-renderers');
-    void import('../services/extensionPlugins')
-      .then(({ peekExtensionPlugins }) => peekExtensionPlugins()?.syncLoggingEnabled())
-      .catch(() => {});
     return ok;
   }
   providerModelRefresh?.sync();

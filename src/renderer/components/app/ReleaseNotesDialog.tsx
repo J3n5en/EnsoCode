@@ -1,4 +1,4 @@
-import type { UpdateStatus } from '@shared/types/updater';
+import type { UpdaterState, UpdateStatus } from '@shared/types/updater';
 import { useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import rehypeRaw from 'rehype-raw';
@@ -18,7 +18,7 @@ import {
 } from '@/components/ui/dialog';
 import { useI18n } from '@/i18n';
 import { ManualInstallActions } from './ManualInstallActions';
-import { restartToUpdate } from './restartToUpdate';
+import { useRestartToUpdate } from './useRestartToUpdate';
 
 const REMARK_PLUGINS = [remarkGfm];
 // GitHub release 的 releaseNotes 是 HTML，先 raw 解析再按默认白名单清洗
@@ -30,13 +30,17 @@ export function ReleaseNotesDialog({
   onOpenChange,
   status,
   canDownload = true,
+  host,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   status: UpdateStatus | null;
   canDownload?: boolean;
+  /** 宿主类型：远程连桌面宿主时重启更新先确认 */
+  host?: UpdaterState['host'] | null;
 }) {
   const { t } = useI18n();
+  const restart = useRestartToUpdate(host);
   // downloading / error / checking 状态不带 info：沿用最近一次的版本信息，下载期间日志不清空
   const lastInfo = useRef(status?.info);
   if (status?.info) lastInfo.current = status.info;
@@ -59,7 +63,7 @@ export function ReleaseNotesDialog({
         onClick={() => {
           // 先关对话框，避免和重启等待蒙版叠在一起
           onOpenChange(false);
-          void restartToUpdate(t);
+          restart.request();
         }}
       >
         {t('Restart to update')}
@@ -73,39 +77,42 @@ export function ReleaseNotesDialog({
     ) : null;
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogPopup className="max-w-xl">
-        <DialogHeader>
-          <DialogTitle>
-            {t("What's new in {{version}}", { version: info?.version ?? '' })}
-          </DialogTitle>
-          {info?.releaseName && info.releaseName !== info.version && (
-            <DialogDescription>{info.releaseName}</DialogDescription>
-          )}
-        </DialogHeader>
-        <DialogPanel>
-          {notes ? (
-            <div className="text-sm">
-              <ReactMarkdown
-                remarkPlugins={REMARK_PLUGINS}
-                rehypePlugins={REHYPE_PLUGINS}
-                components={markdownComponents}
-              >
-                {notes}
-              </ReactMarkdown>
-            </div>
-          ) : (
-            <p className="text-sm text-muted-foreground">{t('No release notes provided.')}</p>
-          )}
-        </DialogPanel>
-        <DialogFooter>
-          {progress && (
-            <p className="mr-auto self-center text-xs text-muted-foreground">{progress}</p>
-          )}
-          <DialogClose render={<Button variant="outline" size="sm" />}>{t('Later')}</DialogClose>
-          {action}
-        </DialogFooter>
-      </DialogPopup>
-    </Dialog>
+    <>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogPopup className="max-w-xl">
+          <DialogHeader>
+            <DialogTitle>
+              {t("What's new in {{version}}", { version: info?.version ?? '' })}
+            </DialogTitle>
+            {info?.releaseName && info.releaseName !== info.version && (
+              <DialogDescription>{info.releaseName}</DialogDescription>
+            )}
+          </DialogHeader>
+          <DialogPanel>
+            {notes ? (
+              <div className="text-sm">
+                <ReactMarkdown
+                  remarkPlugins={REMARK_PLUGINS}
+                  rehypePlugins={REHYPE_PLUGINS}
+                  components={markdownComponents}
+                >
+                  {notes}
+                </ReactMarkdown>
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">{t('No release notes provided.')}</p>
+            )}
+          </DialogPanel>
+          <DialogFooter>
+            {progress && (
+              <p className="mr-auto self-center text-xs text-muted-foreground">{progress}</p>
+            )}
+            <DialogClose render={<Button variant="outline" size="sm" />}>{t('Later')}</DialogClose>
+            {action}
+          </DialogFooter>
+        </DialogPopup>
+      </Dialog>
+      {restart.confirm}
+    </>
   );
 }

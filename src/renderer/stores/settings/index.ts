@@ -1,4 +1,5 @@
 import { DEFAULT_ACCENT_COLOR, resolveAccentColor } from '@shared/accentColor';
+import { withAgyProvider } from '@shared/agy/settings';
 import { parseApprovalAllowThreshold } from '@shared/approvalReviewRecord';
 import { DEFAULT_AUTO_RETRY_LIMIT, normalizeAutoRetryLimit } from '@shared/autoRetry';
 import {
@@ -13,9 +14,9 @@ import {
 } from '@shared/chatTypography';
 import { normalizeComposerToolbar } from '@shared/composerToolbar';
 import {
+  assessDefaultModel,
   type DefaultModelRef,
   oauthCredentialBlock,
-  sanitizeDefaultModel,
 } from '@shared/defaultModel';
 import {
   type FileOpenRule,
@@ -83,6 +84,11 @@ import {
   clearTerminalThemeFromApp,
   isTerminalThemeDark,
 } from '@/lib/ghosttyTheme';
+import {
+  noteSourceAuthorityProjection,
+  readSharedSourceAuthority,
+} from '@/lib/sourceAuthorityCache';
+import { agyModelsFromState, useAgyAuthStore } from '@/stores/agyAuth';
 import { useModelDirectoryStore } from '@/stores/modelDirectory';
 import {
   type OauthCredentialSnapshot,
@@ -206,11 +212,13 @@ const initialState = {
   exploreFoldEnabled: false,
   rtkEnabled: true,
   longCacheRetention: false,
+  agy: EMPTY_AGY_SETTINGS,
   computerPreview: true,
   computerAllowAllApps: false,
   openLinksInBuiltinBrowser: true,
   protectedActionsInCode: false,
   dcgEnabled: false,
+  dcgProcessGuard: false,
   editMode: 'apply_patch' as import('@shared/types').EditMode,
   compactStrategy: 'standard' as import('@shared/compactStrategy').CompactStrategy,
   smartCompactEnabled: false,
@@ -237,6 +245,7 @@ const initialState = {
   scratchSessionsEnabled: false,
   dropShelfEnabled: false,
   secretaryEnabled: false,
+  secretaryContextGenerationsEnabled: false,
   botRouteClassifier: null as VirtualClassifierConfig | null,
   botAssistantModel: null as import('@shared/defaultModel').DefaultModelRef | null,
   botMaxRunningTurns: DEFAULT_BOT_MAX_RUNNING_TURNS,
@@ -341,7 +350,31 @@ export const useDefaultModelRevalidationStore = create<DefaultModelRevalidationS
   latest: null,
 }));
 
+/** 上一次记过日志的「不可用」键；只在进入 / 离开不可用时记，快照反复重验不刷屏 */
+let loggedUnavailableKey: string | null = null;
+
+function logDefaultModelTransition(result: DefaultModelRevalidation): void {
+  if (result.status === 'unavailable') {
+    const model = `${result.defaultModel.providerId}/${result.defaultModel.modelId}`;
+    const key = `${model}:${result.reason}`;
+    if (key === loggedUnavailableKey) return;
+    loggedUnavailableKey = key;
+    console.warn(
+      `[default-model] unavailable: ${model} reason=${result.reason} (kept, not substituted)`
+    );
+    return;
+  }
+  if (result.status === 'unchanged' && loggedUnavailableKey !== null) {
+    const model = result.defaultModel
+      ? `${result.defaultModel.providerId}/${result.defaultModel.modelId}`
+      : 'none';
+    console.info(`[default-model] available again: ${model}`);
+    loggedUnavailableKey = null;
+  }
+}
+
 function publishDefaultModelRevalidation(result: DefaultModelRevalidation): void {
+  logDefaultModelTransition(result);
   useDefaultModelRevalidationStore.setState({ latest: result });
 }
 
@@ -429,12 +462,18 @@ export const useSettingsStore = create<SettingsState>()(
       setExploreFoldEnabled: (exploreFoldEnabled) => set({ exploreFoldEnabled }),
       setRtkEnabled: (rtkEnabled) => set({ rtkEnabled }),
       setLongCacheRetention: (longCacheRetention) => set({ longCacheRetention }),
+      setAgy: (agy) => {
+        set({ agy });
+        // 添加 / 移除 agy cli 会改变默认模型能否解析
+        get().revalidateDefaultModel(useOauthCredentialStore.getState().snapshot);
+      },
       setComputerPreview: (computerPreview) => set({ computerPreview }),
       setComputerAllowAllApps: (computerAllowAllApps) => set({ computerAllowAllApps }),
       setOpenLinksInBuiltinBrowser: (openLinksInBuiltinBrowser) =>
         set({ openLinksInBuiltinBrowser }),
       setProtectedActionsInCode: (protectedActionsInCode) => set({ protectedActionsInCode }),
       setDcgEnabled: (dcgEnabled) => set({ dcgEnabled }),
+      setDcgProcessGuard: (dcgProcessGuard) => set({ dcgProcessGuard }),
       setMemoryEmbeddingModel: (memoryEmbeddingModel) => set({ memoryEmbeddingModel }),
       setMemoryEmbeddingAutoDownload: (memoryEmbeddingAutoDownload) =>
         set({ memoryEmbeddingAutoDownload }),
@@ -460,6 +499,8 @@ export const useSettingsStore = create<SettingsState>()(
       setScratchSessionsEnabled: (scratchSessionsEnabled) => set({ scratchSessionsEnabled }),
       setDropShelfEnabled: (dropShelfEnabled) => set({ dropShelfEnabled }),
       setSecretaryEnabled: (secretaryEnabled) => set({ secretaryEnabled }),
+      setSecretaryContextGenerationsEnabled: (secretaryContextGenerationsEnabled) =>
+        set({ secretaryContextGenerationsEnabled: secretaryContextGenerationsEnabled === true }),
       setBotRouteClassifier: (botRouteClassifier) => set({ botRouteClassifier }),
       setBotAssistantModel: (botAssistantModel) => set({ botAssistantModel }),
       setBotMaxRunningTurns: (value) =>
@@ -655,15 +696,14 @@ export const useSettingsStore = create<SettingsState>()(
             status: 'stale',
             defaultModel,
             writeback: false,
-            notice: null,
           };
           publishDefaultModelRevalidation(stale);
           return stale;
         }
 
         // 目录未覆盖默认模型所属的 OAuth 分区时（升级首启无缓存 / 发现从未成功），
-        // 物化视图只剩稀疏覆盖行，sanitize 会把默认模型误判成 model-missing 并写没。
-        // 与 OAuth 凭证未就绪同等对待：defer 不写回；目录到达后由订阅重验（见
+        // 物化视图只剩稀疏覆盖行，会把默认模型误判成 model-missing。
+        // 与 OAuth 凭证未就绪同等对待：defer 不标记；目录到达后由订阅重验（见
         // OauthCredentialBootstrap）。分区存在但 0 个模型同样视为冷态——
         // 每个 OAuth 厂商的 catalog 都至少有一个模型，空分区只能是发现未就绪。
         // 虚拟默认模型解析其全部成员引用，任一 OAuth 成员分区冷态即 defer。
@@ -690,7 +730,6 @@ export const useSettingsStore = create<SettingsState>()(
               status: 'deferred',
               defaultModel,
               writeback: false,
-              notice: null,
               ...(blocked ?? {
                 reason: 'oauth-credentials-loading' as const,
                 suggestedAction: 'wait-for-oauth-credentials' as const,
@@ -701,39 +740,23 @@ export const useSettingsStore = create<SettingsState>()(
           }
         }
 
-        const sanitized = sanitizeDefaultModel({
+        // 只体检不改写：不可用的默认原样保留并标出原因，绝不替换成别的模型（用户的选择只由用户改）。
+        // 服务商清单与 Main 的 providersFromSettings 同口径：已添加的 agy cli 也在内。
+        const assessed = assessDefaultModel({
           defaultModel,
-          providers: materializeProviders(
-            get().providers,
-            useModelDirectoryStore.getState().snapshot
+          providers: withAgyProvider(
+            materializeProviders(get().providers, useModelDirectoryStore.getState().snapshot),
+            get().agy,
+            agyModelsFromState(useAgyAuthStore.getState())
           ),
           credentials: oauthCredentialContext(snapshot),
           virtualModels: get().virtualModels,
         });
-        if (sanitized.status === 'unchanged') {
-          const unchanged: DefaultModelRevalidation = {
-            ...sanitized,
-            writeback: false,
-          };
-          publishDefaultModelRevalidation(unchanged);
-          return unchanged;
-        }
-        if (sanitized.status === 'deferred-oauth-unavailable') {
-          const deferred: DefaultModelRevalidation = {
-            ...sanitized,
-            status: 'deferred',
-            writeback: false,
-          };
-          publishDefaultModelRevalidation(deferred);
-          return deferred;
-        }
-
-        const result: DefaultModelRevalidation = {
-          ...sanitized,
-          writeback: true,
-        };
+        const result: DefaultModelRevalidation =
+          assessed.status === 'deferred-oauth-unavailable'
+            ? { ...assessed, status: 'deferred', writeback: false }
+            : { ...assessed, writeback: false };
         publishDefaultModelRevalidation(result);
-        set({ defaultModel: result.defaultModel });
         return result;
       },
 
@@ -891,6 +914,24 @@ export const useSettingsStore = create<SettingsState>()(
         set((state) => ({
           subagentModels: state.subagentModels.filter((entry) => entry.id !== id),
         })),
+
+      setSubagentModels: (subagentModels) => set({ subagentModels }),
+
+      moveSubagentModel: (id, direction) =>
+        set((state) => {
+          const list = state.subagentModels;
+          const from = list.findIndex((entry) => entry.id === id);
+          if (from < 0) return state;
+          const enabled = list[from].enabled !== false;
+          const step = direction === 'up' ? -1 : 1;
+          let to = from + step;
+          while (to >= 0 && to < list.length && (list[to].enabled !== false) !== enabled)
+            to += step;
+          if (to < 0 || to >= list.length) return state;
+          const next = [...list];
+          [next[from], next[to]] = [next[to], next[from]];
+          return { subagentModels: next };
+        }),
 
       addVirtualModel: (entry) => {
         const created = { ...entry, id: crypto.randomUUID() };
@@ -1315,6 +1356,9 @@ export const useSettingsStore = create<SettingsState>()(
         if (typeof s.botDiscussModeEnabled !== 'boolean') {
           useSettingsStore.setState({ botDiscussModeEnabled: false });
         }
+        if (typeof s.secretaryContextGenerationsEnabled !== 'boolean') {
+          useSettingsStore.setState({ secretaryContextGenerationsEnabled: false });
+        }
         if (typeof s.pluginAutoUpdate !== 'boolean') {
           useSettingsStore.setState({ pluginAutoUpdate: true });
         }
@@ -1388,11 +1432,16 @@ const LOCAL_PROJECT_KEYS = [
   'trustedProjectCode',
 ] as const satisfies readonly (keyof ProjectEntry)[];
 
-function localProjectFields(previous: ProjectEntry | undefined): Partial<ProjectEntry> {
+/** 保留项目自己的值优先；它没有的字段由并入它的重复项目补上（启动合并后别名、信任列表等不丢） */
+function localProjectFields(
+  previous: ProjectEntry | undefined,
+  merged: readonly ProjectEntry[] = []
+): Partial<ProjectEntry> {
   const local: Partial<ProjectEntry> = {};
-  if (!previous) return local;
-  for (const key of LOCAL_PROJECT_KEYS) {
-    if (previous[key] !== undefined) Object.assign(local, { [key]: previous[key] });
+  for (const source of [...merged].reverse().concat(previous ?? [])) {
+    for (const key of LOCAL_PROJECT_KEYS) {
+      if (source[key] !== undefined) Object.assign(local, { [key]: source[key] });
+    }
   }
   return local;
 }
@@ -1401,6 +1450,12 @@ function applyProjectAuthorityProjection(projection: SourceAuthorityProjection):
   const previousById = new Map(
     useSettingsStore.getState().projects.map((project) => [project.id, project])
   );
+  const mergedInto = new Map<string, ProjectEntry[]>();
+  for (const project of projection.projects) {
+    const previous = previousById.get(project.projectId);
+    if (project.state !== 'removed' || !project.mergedInto || !previous) continue;
+    mergedInto.set(project.mergedInto, [...(mergedInto.get(project.mergedInto) ?? []), previous]);
+  }
   const next = projection.projects
     .filter((project) => project.state === 'active')
     .map((project) => {
@@ -1409,7 +1464,7 @@ function applyProjectAuthorityProjection(projection: SourceAuthorityProjection):
         id: project.projectId,
         name: projectNameFromPath(project.canonicalPath),
         path: project.canonicalPath,
-        ...localProjectFields(previous),
+        ...localProjectFields(previous, mergedInto.get(project.projectId)),
         ...(project.kind === 'ssh'
           ? {
               kind: 'ssh' as const,
@@ -1455,10 +1510,13 @@ function sameProjectProjection(
 }
 
 async function refreshProjectAuthorityProjection(): Promise<void> {
-  applyProjectAuthorityProjection(await window.electronAPI.sourceAuthority.read());
+  applyProjectAuthorityProjection(await readSharedSourceAuthority());
 }
 
-window.electronAPI.sourceAuthority.onChanged(applyProjectAuthorityProjection);
+window.electronAPI.sourceAuthority.onChanged((projection) => {
+  noteSourceAuthorityProjection(projection);
+  applyProjectAuthorityProjection(projection);
+});
 void refreshProjectAuthorityProjection();
 
 // 跟随系统明暗变化
@@ -1493,3 +1551,11 @@ useModelDirectoryStore.subscribe((state, prev) => {
   if (state.snapshot === prev.snapshot) return;
   useSettingsStore.getState().revalidateDefaultModel(useOauthCredentialStore.getState().snapshot);
 });
+
+// agy 模型清单从 Main 缓存晚到 / 本窗口探测后变化：默认模型若是探测到的 agy 模型需要重验。
+useAgyAuthStore.subscribe((state, prev) => {
+  if (state.cachedModels === prev.cachedModels && state.status === prev.status) return;
+  useSettingsStore.getState().revalidateDefaultModel(useOauthCredentialStore.getState().snapshot);
+});
+
+import { EMPTY_AGY_SETTINGS } from '@shared/agy/types';

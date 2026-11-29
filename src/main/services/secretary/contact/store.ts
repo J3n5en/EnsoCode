@@ -37,7 +37,7 @@ export interface ContactFile {
   allowMemory: boolean;
   /**
    * 默认关闭：只发里程碑。打开后秘书会话里每一轮回复都镜像到手机，
-   * 静默回合只发一行摘要。解绑或换 bot 时自动关掉。
+   * 静默回合不打扰。解绑或换 bot 时自动关掉。
    */
   syncMirror: boolean;
   /** getUpdates 的游标：先落盘再处理，重启不重放已经产生过副作用的更新 */
@@ -416,7 +416,15 @@ export function withTelegramGroupTitle(
 }
 
 const CHANNEL_ID = /^[a-z0-9][a-z0-9._:-]{0,95}$/u;
-const PREF_KEYS = ['enabled', 'push', 'cardConfirm', 'syncMirror', 'memory'] as const;
+const PREF_KEYS = [
+  'enabled',
+  'push',
+  'cardConfirm',
+  'approvalRemote',
+  'syncMirror',
+  'showProgress',
+  'memory',
+] as const;
 
 function parseChannels(raw: unknown): ContactFile['channels'] {
   if (!isRecord(raw)) return {};
@@ -438,7 +446,9 @@ export function channelPrefs(file: ContactFile, id: string): SecretaryContactCha
       enabled: saved.enabled ?? true,
       push: saved.push ?? true,
       cardConfirm: file.allowCardConfirm,
+      approvalRemote: saved.approvalRemote ?? false,
       syncMirror: file.syncMirror,
+      showProgress: saved.showProgress ?? false,
       memory: file.allowMemory,
     };
   }
@@ -446,7 +456,9 @@ export function channelPrefs(file: ContactFile, id: string): SecretaryContactCha
     enabled: saved.enabled ?? false,
     push: saved.push ?? true,
     cardConfirm: saved.cardConfirm ?? false,
+    approvalRemote: saved.approvalRemote ?? false,
     syncMirror: saved.syncMirror ?? false,
+    showProgress: saved.showProgress ?? false,
     memory: saved.memory ?? false,
   };
 }

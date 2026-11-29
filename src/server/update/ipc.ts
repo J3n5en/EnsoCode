@@ -4,7 +4,6 @@ import { isUpdateChannel } from '@shared/updater/channel';
 import { isAutoRestartMode, resolveAutoRestartMode } from '@shared/updater/idleRestart';
 import { agentSessionIndex } from '../../main/ipc/sessionIndex';
 import { patchSettingsState, readSettings } from '../../main/ipc/settings';
-import { allowRemoteHostControl } from '../../main/services/remoteRenderer';
 import { broadcastToRenderers } from '../../main/services/renderers';
 import { globalNpmInstaller } from './npm';
 import { clearPendingUpdate, writePendingUpdate } from './pendingUpdate';
@@ -47,8 +46,6 @@ export function registerServerUpdater(): ServerUpdater {
     // 渠道是自己的设置项：在这里也落一份，即使渲染层落盘失败，重启后仍是所选渠道
     patchSettingsState('updateChannel', channel);
   });
-  allowRemoteHostControl();
-
   const state = (
     readSettings()?.['enso-settings'] as { state?: Record<string, unknown> } | undefined
   )?.state;

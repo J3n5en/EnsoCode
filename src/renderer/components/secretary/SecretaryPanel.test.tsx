@@ -1,9 +1,9 @@
-import { feedEvents, pageFeed } from '@shared/secretary/feed';
 import type { SecretaryBoard, SecretaryCard, SecretaryProposal } from '@shared/types/secretary';
 import { parseHTML } from 'linkedom';
 import { act, createElement, type ReactElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { touchDeclarations } from '@/components/ui/touchCss.testUtils';
 
 const translate = (key: string, params?: Record<string, string | number>) =>
   params
@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   board: null as unknown as SecretaryBoard,
   calls: [] as { name: string; args: unknown }[],
   schedules: [] as Record<string, unknown>[],
+  secretaries: [] as { id: string; name: string | null; order: number }[],
   stateListeners: [] as (() => void)[],
   // 稳定引用：真实 store 只在推送时换对象，每次渲染新建会让订阅它的 effect 反复触发
   secretary: {} as Record<string, unknown>,
@@ -62,7 +63,7 @@ vi.mock('@/stores/secretary', () => ({
   useSecretaryStore: (selector: (state: unknown) => unknown) =>
     selector({
       secretary: h.secretary,
-      secretaries: [],
+      secretaries: h.secretaries,
       states: {},
       focusedId: null,
       resolving: {},
@@ -150,6 +151,7 @@ beforeEach(() => {
   vi.stubGlobal('document', dom.document);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   h.calls = [];
+  h.secretaries = [];
   h.stateListeners = [];
   useSessionPeek.setState({ conversationId: null, from: null });
   h.schedules = [
@@ -211,10 +213,10 @@ beforeEach(() => {
         h.calls.push({ name: 'markResult', args: [conversationId, action] });
         return { ok: true };
       },
-      feed: async (query?: { before?: { at: number; id: string }; limit?: number }) => {
-        const page = pageFeed(feedEvents(h.secretary.board as SecretaryBoard), query ?? {});
-        return { ok: true, ...page };
-      },
+      daily: async () => ({
+        ok: true,
+        daily: { day: '2024-05-15', groups: [], counts: { dispatched: 0 } },
+      }),
       contactState: async () => ({
         enabled: true,
         channels: [
@@ -310,7 +312,11 @@ describe('SecretaryPanel', () => {
     expect(h.calls.filter((call) => call.name === 'reload')).toHaveLength(2);
   });
 
-  it('顶部显示名字与一行摘要，并留设置入口', async () => {
+  it('顶部平铺 4 个工具图标 + 设置入口，无更多折叠菜单，第二行放工作台/看板切换与多秘书范围', async () => {
+    h.secretaries = [
+      { id: 'sec-1', name: '小安', order: 0 },
+      { id: 'sec-2', name: '小助', order: 1 },
+    ];
     h.board = h.secretary.board = board({
       needsYou: [proposalCard],
       running: [sessionCard('c1')],
@@ -319,71 +325,72 @@ describe('SecretaryPanel', () => {
     await flush();
     expect(text('[data-enso="secretary-panel"]')).toContain('小安');
     expect(text('[data-enso="secretary-summary"]')).toBe('1 waiting · 1 running');
+    expect(container.querySelector('[data-enso="secretary-panel-more"]')).toBeNull();
     expect(container.querySelector('[data-enso="secretary-panel-settings"]')).not.toBeNull();
+    expect(container.querySelector('[data-enso="secretary-running-toggle"]')).toBeNull();
+    expect(
+      [...container.querySelectorAll('[data-enso="secretary-panel-tools"] [data-tab]')].map((el) =>
+        el.getAttribute('data-tab')
+      )
+    ).toEqual(['schedules', 'memory', 'contact', 'skills']);
+    expect(text('[data-enso="secretary-schedules-count"]')).toBe('2');
+    // 第二行左侧分段切换 + 右侧多秘书范围下拉
+    expect(
+      [...container.querySelectorAll('[data-enso="secretary-panel-nav"] [data-tab]')].map((el) =>
+        el.getAttribute('data-tab')
+      )
+    ).toEqual(['workbench', 'daily']);
+    expect(
+      container.querySelector(
+        '[data-enso="secretary-panel-nav"] [data-enso="secretary-board-filter"]'
+      )
+    ).not.toBeNull();
   });
 
-  it('工作台默认打开：问候、今日战报、三个计数与等你卡', async () => {
+  it('工作台首屏只留等你处理、进行中、待办，第二行分段切看板并显示今日交付计数', async () => {
     h.board = h.secretary.board = board({
       needsYou: [proposalCard],
-      running: [sessionCard('c1')],
+      running: [
+        sessionCard('c1', {
+          title: '跑全量测试',
+          branch: 'feat/x',
+          baseRef: 'main',
+          model: { providerId: 'anthropic', modelId: 'opus' },
+          lastText: '内部工具输出正文',
+        }),
+      ],
       todos: [{ id: 't1', text: '写周报', createdAt: NOW, updatedAt: NOW }],
       done: [sessionCard('c2', { state: 'idle', result: 'goal-complete', resultAt: NOW - 30_000 })],
     });
     await render(<SecretaryPanel />);
     await flush();
     const workbench = container.querySelector('[data-enso="secretary-workbench"]');
-    expect(workbench?.textContent).toContain('[Good afternoon]');
-    expect(workbench?.textContent).toContain('Today 2 dispatched, 1 completed, 0 failed');
-    const stats = [...container.querySelectorAll('[data-enso="secretary-stat"]')];
-    expect(stats.map((node) => node.textContent)).toEqual([
-      '1[Waiting on you]',
-      '1[In progress]',
-      '1[To do]',
-    ]);
-    expect(stats[0].getAttribute('data-warn')).toBe('true');
+    expect(workbench?.textContent).not.toContain('[Good afternoon]');
+    expect(workbench?.textContent).not.toContain('Today ');
+    expect(container.querySelector('[data-enso="secretary-stat"]')).toBeNull();
+    expect(container.querySelector('[data-enso="secretary-feed"]')).toBeNull();
+    expect(container.querySelector('[data-enso="secretary-panel-daily-link"]')).toBeNull();
     expect(container.querySelector('[data-enso="secretary-needs-you"]')?.textContent).toContain(
       '重构登录流程'
     );
     expect(container.querySelector('[data-enso="secretary-needs-you"]')?.textContent).toContain(
       '[Confirm dispatch]'
     );
-  });
-
-  it('今日战报：之前派出或接手的完成另起一句，不混进今天派出的完成数', async () => {
-    h.board = h.secretary.board = board({
-      done: [
-        sessionCard('today', { state: 'idle', result: 'goal-complete', resultAt: NOW - 30_000 }),
-        sessionCard('old', {
-          state: 'idle',
-          startedAt: NOW - 86_400_000,
-          result: 'goal-complete',
-          resultAt: NOW - 20_000,
-        }),
-      ],
-    });
-    await render(<SecretaryPanel />);
+    // 进行中行隐藏分支、模型与 lastText，只保留标题与项目/短状态
+    const runningText = text('[data-enso="secretary-workbench-running"]');
+    expect(runningText).toContain('跑全量测试');
+    expect(runningText).toContain('enso-code');
+    expect(runningText).not.toContain('feat/x');
+    expect(runningText).not.toContain('opus');
+    expect(runningText).not.toContain('内部工具输出正文');
+    // 第二行看板标签带今日交付计数，点击直切看板再切回工作台
+    expect(text('[data-enso="secretary-daily-completed-count"]')).toBe('1');
+    click('[data-enso="secretary-panel-tab"][data-tab="daily"]');
     await flush();
-    expect(text('[data-enso="secretary-workbench"]')).toContain(
-      'Today 1 dispatched, 1 completed, 0 failed; plus 1 earlier or taken over completed'
-    );
-  });
-
-  it('今天没派新活但完成了之前的，不说「还没派活」', async () => {
-    h.board = h.secretary.board = board({
-      done: [
-        sessionCard('old', {
-          state: 'idle',
-          startedAt: NOW - 86_400_000,
-          result: 'goal-complete',
-          resultAt: NOW - 20_000,
-        }),
-      ],
-    });
-    await render(<SecretaryPanel />);
+    expect(container.querySelector('[data-enso="secretary-daily"]')).not.toBeNull();
+    click('[data-enso="secretary-panel-tab"][data-tab="workbench"]');
     await flush();
-    expect(text('[data-enso="secretary-workbench"]')).toContain(
-      'No new dispatches today; 1 earlier or taken over completed'
-    );
+    expect(container.querySelector('[data-enso="secretary-workbench"]')).not.toBeNull();
   });
 
   it('全空时给空状态与记一条待办入口', async () => {
@@ -397,38 +404,7 @@ describe('SecretaryPanel', () => {
     expect(container.querySelector('input')).not.toBeNull();
   });
 
-  it('动态列出在跑的会话，hover 的停止按钮真的中止会话', async () => {
-    h.board = h.secretary.board = board({ running: [sessionCard('c1', { title: '跑全量测试' })] });
-    await render(<SecretaryPanel />);
-    await flush();
-    const feed = container.querySelector('[data-enso="secretary-feed"]');
-    expect(feed?.textContent).toContain('跑全量测试');
-    expect(feed?.textContent).toContain('[Started]');
-    click('[data-enso="secretary-feed-event"] button[aria-label="[Stop]"]');
-    await flush();
-    expect(h.calls).toContainEqual({
-      name: 'abort',
-      args: ['c1', { stopSubagents: true, cancelReminders: true }],
-    });
-  });
-
-  it('动态行点主体只展开，右侧图标才打开会话', async () => {
-    h.board = h.secretary.board = board({
-      running: [sessionCard('c1', { title: '跑全量测试', lastText: '第 3 步' })],
-    });
-    await render(<SecretaryPanel />);
-    await flush();
-    const expand = () => container.querySelector('[data-enso="secretary-feed-expand"]');
-    expect(expand()?.getAttribute('aria-expanded')).toBe('false');
-    click('[data-enso="secretary-feed-expand"]');
-    expect(expand()?.getAttribute('aria-expanded')).toBe('true');
-    expect(h.calls).not.toContainEqual({ name: 'selectConversation', args: 'c1' });
-    click('[data-enso="secretary-feed-open"]');
-    expect(h.calls).toContainEqual({ name: 'selectConversation', args: 'c1' });
-    expect(expand()?.getAttribute('aria-expanded')).toBe('true');
-  });
-
-  it('待办、动态、定时的行内操作都叠在悬停蒙版里，不占行宽', async () => {
+  it('待办与定时的行内操作都叠在悬停蒙版里，不占行宽', async () => {
     h.board = h.secretary.board = board({
       running: [sessionCard('c1', { title: '跑全量测试' })],
       todos: [{ id: 't1', text: '写周报', createdAt: NOW, updatedAt: NOW }],
@@ -446,18 +422,69 @@ describe('SecretaryPanel', () => {
         b.getAttribute('aria-label')
       );
       expect(inLayer).toEqual(labels);
-      // 蒙版外不再有操作按钮占位
-      const outside = [...row.querySelectorAll('button')].filter((b) => !layer.contains(b));
-      expect(outside.every((b) => !labels.includes(b.getAttribute('aria-label') ?? ''))).toBe(true);
     };
     layered('[data-enso="secretary-todo"]', ['[Dispatch]', '[Edit]', '[Delete]']);
-    layered('[data-enso="secretary-feed-event"]', ['[Stop]']);
+    layered('[data-enso="secretary-running-row"]', ['[Mark done]', '[Open session]']);
     click('[data-enso="secretary-panel-tab"][data-tab="schedules"]');
     await flush();
     const rows = container.querySelectorAll('[data-enso="secretary-schedule"]');
     expect(rows[0].querySelector('[data-slot="hover-actions"]')).toBeNull();
     rows[1].setAttribute('data-probe', 'own');
     layered('[data-probe="own"]', ['[Delete]']);
+  });
+
+  it('点行内操作只执行操作本身，不展开或收起这一行；点标题照旧展开收起', async () => {
+    h.board = h.secretary.board = board({
+      todos: [
+        {
+          id: 't1',
+          text: '写周报',
+          detail: '本周三个版本的发布说明',
+          createdAt: NOW,
+          updatedAt: NOW,
+        },
+      ],
+    });
+    await render(<SecretaryPanel />);
+    await flush();
+    const expanded = () =>
+      container.querySelector('[data-enso="secretary-todo-toggle"]')?.getAttribute('aria-expanded');
+    expect(expanded()).toBe('false');
+    click('[data-enso="secretary-todo-dispatch"]');
+    click('[data-enso="secretary-todo"] button[aria-label="[Delete]"]');
+    expect(h.calls).toContainEqual({
+      name: 'mutateTodo',
+      args: { action: 'dispatch', todoId: 't1' },
+    });
+    expect(h.calls).toContainEqual({
+      name: 'mutateTodo',
+      args: { action: 'remove', todoId: 't1' },
+    });
+    expect(expanded()).toBe('false');
+    expect(container.querySelector('[data-enso="secretary-todo-detail"]')).toBeNull();
+    click('[data-enso="secretary-todo-toggle"]');
+    expect(expanded()).toBe('true');
+    click('[data-enso="secretary-todo-toggle"]');
+    expect(expanded()).toBe('false');
+    click('[data-enso="secretary-todo"] button[aria-label="[Edit]"]');
+    expect(container.querySelector('[data-enso="secretary-todo-editor"]')).not.toBeNull();
+  });
+
+  it('触屏上待办操作常显并排进行内，标题在按钮前截断，不伸到按钮下面', async () => {
+    h.board = h.secretary.board = board({
+      todos: [{ id: 't1', text: '写周报', createdAt: NOW, updatedAt: NOW }],
+    });
+    await render(<SecretaryPanel />);
+    await flush();
+    const layer = container.querySelector(
+      '[data-enso="secretary-todo"] [data-slot="hover-actions"]'
+    ) as HTMLElement;
+    const touch = await touchDeclarations(layer.className);
+    expect(touch.opacity).toBe('100%');
+    expect(touch['pointer-events']).toBe('auto');
+    expect(touch.position).toBe('static');
+    expect(touch['flex-shrink']).toBe('0');
+    expect(touch['background-image']).toBe('none');
   });
 
   it('点圆形勾选框把待办标记完成', async () => {
@@ -473,7 +500,7 @@ describe('SecretaryPanel', () => {
     });
   });
 
-  it('进行中的待办显示会话并可放回待办', async () => {
+  it('脱离进行中的 active 待办仍显示会话并可放回待办', async () => {
     h.board = h.secretary.board = board({
       todos: [
         {
@@ -484,7 +511,7 @@ describe('SecretaryPanel', () => {
           phase: 'active',
           conversationId: 'c9',
           sessionTitle: '看构建',
-          sessionState: 'running',
+          sessionState: 'idle',
         },
       ],
     });
@@ -493,7 +520,7 @@ describe('SecretaryPanel', () => {
     const row = container.querySelector('[data-enso="secretary-todo"]');
     expect(row?.getAttribute('data-phase')).toBe('active');
     expect(row?.textContent).toContain('看构建');
-    expect(row?.textContent).toContain('[Running]');
+    expect(row?.textContent).toContain('[Idle]');
     click('[data-enso="secretary-todo-session"]');
     expect(useSessionPeek.getState().conversationId).toBe('c9');
     expect(h.calls.some((call) => call.name === 'selectConversation')).toBe(false);
@@ -504,7 +531,7 @@ describe('SecretaryPanel', () => {
     });
   });
 
-  it('进行中数字点开列出会话，条数与数字一致', async () => {
+  it('进行中列表按状态显示短标签，整行点击打开 SessionPeek，悬停可就地标完成', async () => {
     h.board = h.secretary.board = board({
       running: [
         sessionCard('c1', { title: '跑全量测试' }),
@@ -515,37 +542,7 @@ describe('SecretaryPanel', () => {
           backgroundRunning: true,
         }),
         sessionCard('c3', { title: '接管的活', state: 'idle', continuing: true, takeover: true }),
-      ],
-    });
-    await render(<SecretaryPanel />);
-    await flush();
-    expect(text('[data-enso="secretary-summary"]')).toContain('3 running');
-    expect(container.querySelector('[data-enso="secretary-running"]')).toBeNull();
-
-    click('[data-enso="secretary-running-toggle"]');
-    const rows = [
-      ...container.querySelectorAll(
-        '[data-enso="secretary-running"] [data-enso="secretary-running-row"]'
-      ),
-    ];
-    expect(rows).toHaveLength(3);
-    expect(text('[data-enso="secretary-running"]')).toContain('[In progress]3');
-    expect(rows[0].textContent).toContain('[Running]');
-    expect(rows[0].textContent).toContain('跑全量测试');
-    expect(rows[0].textContent).toContain('enso-code');
-    expect(rows[1].textContent).toContain('[Waiting on a background task]');
-    expect(rows[2].textContent).toContain('[Continuing]');
-    expect(rows[2].querySelector('[data-enso="secretary-running-takeover"]')?.textContent).toBe(
-      '[Taken over]'
-    );
-    expect(rows[0].querySelector('[data-enso="secretary-running-takeover"]')).toBeNull();
-    expect(rows[0].getAttribute('data-open')).toBe('false');
-  });
-
-  it('停住的会话在进行中列表标出已停住', async () => {
-    h.board = h.secretary.board = board({
-      running: [
-        sessionCard('c1', {
+        sessionCard('c4', {
           title: '打包安装',
           state: 'idle',
           continuing: true,
@@ -555,155 +552,33 @@ describe('SecretaryPanel', () => {
     });
     await render(<SecretaryPanel />);
     await flush();
-    click('[data-enso="secretary-running-toggle"]');
     const rows = [
       ...container.querySelectorAll(
-        '[data-enso="secretary-running"] [data-enso="secretary-running-row"]'
+        '[data-enso="secretary-workbench-running"] [data-enso="secretary-running-row"]'
       ),
     ];
-    expect(rows).toHaveLength(1);
-    expect(rows[0].querySelector('[data-enso="secretary-running-badge"]')?.textContent).toBe(
+    expect(rows).toHaveLength(4);
+    expect(rows[0].textContent).toContain('[Running]');
+    expect(rows[1].textContent).toContain('[Waiting on a background task]');
+    expect(rows[2].textContent).toContain('[Continuing]');
+    expect(rows[2].querySelector('[data-enso="secretary-running-takeover"]')?.textContent).toBe(
+      '[Taken over]'
+    );
+    expect(rows[3].querySelector('[data-enso="secretary-running-badge"]')?.textContent).toBe(
       '[Stalled, no activity]'
     );
-    expect(rows[0].textContent).toContain('打包安装');
-  });
 
-  it('正在等子代理的会话在进行中列表显示等子代理徽标与子代理名称和耗时', async () => {
-    h.board = h.secretary.board = board({
-      running: [
-        sessionCard('c1', {
-          title: '门禁修复',
-          state: 'running',
-          subagents: [
-            {
-              agentId: 'a1',
-              runId: 'r1',
-              title: '实现子代理',
-              elapsedMs: 5 * 60_000,
-              activity: 'bash pnpm test',
-            },
-          ],
-        }),
-      ],
-    });
-    await render(<SecretaryPanel />);
-    await flush();
-    click('[data-enso="secretary-running-toggle"]');
-    const rows = [
-      ...container.querySelectorAll(
-        '[data-enso="secretary-running"] [data-enso="secretary-running-row"]'
-      ),
-    ];
-    expect(rows).toHaveLength(1);
-    expect(rows[0].querySelector('[data-enso="secretary-running-badge"]')?.textContent).toBe(
-      '[Waiting on subagent]'
-    );
-    const subagentText =
-      rows[0].querySelector('[data-enso="secretary-running-subagents"]')?.textContent ?? '';
-    expect(subagentText).toContain('实现子代理');
-    expect(subagentText).toContain('5m');
-    expect(subagentText).toContain('bash pnpm test');
-  });
-
-  it('已完成或出错的会话不进进行中列表', async () => {
-    h.board = h.secretary.board = board({
-      running: [sessionCard('c1', { title: '在跑的活' })],
-      done: [
-        sessionCard('c2', {
-          title: '做完的活',
-          state: 'idle',
-          result: 'goal-complete',
-          resultAt: NOW - 1000,
-        }),
-        sessionCard('c3', {
-          title: '挂掉的活',
-          state: 'error',
-          result: 'failed',
-          resultAt: NOW - 1000,
-        }),
-      ],
-    });
-    await render(<SecretaryPanel />);
-    await flush();
-    click('[data-enso="secretary-running-toggle"]');
-    const rows = [
-      ...container.querySelectorAll(
-        '[data-enso="secretary-running"] [data-enso="secretary-running-row"]'
-      ),
-    ];
-    expect(rows).toHaveLength(1);
-    const list = container.querySelector('[data-enso="secretary-running"]')?.textContent ?? '';
-    expect(list).toContain('在跑的活');
-    expect(list).not.toContain('做完的活');
-    expect(list).not.toContain('挂掉的活');
-  });
-
-  it('进行中行点主体只展开，右侧图标弹窗看会话，关掉后展开状态不变', async () => {
-    h.board = h.secretary.board = board({
-      running: [sessionCard('c1', { title: '跑全量测试', lastText: '第 3 步' })],
-    });
-    await render(<SecretaryPanel />);
-    await flush();
-    click('[data-enso="secretary-running-toggle"]');
-    const expand = () =>
-      container.querySelector(
-        '[data-enso="secretary-running"] [data-enso="secretary-running-expand"]'
-      );
-    const row = () =>
-      container.querySelector(
-        '[data-enso="secretary-running"] [data-enso="secretary-running-row"]'
-      );
-    expect(expand()?.getAttribute('aria-expanded')).toBe('false');
-    expect(row()?.textContent).not.toContain('Started ');
-
-    click('[data-enso="secretary-running-expand"]');
-    expect(expand()?.getAttribute('aria-expanded')).toBe('true');
-    expect(row()?.getAttribute('data-open')).toBe('true');
-    expect(row()?.textContent).toContain('Started ');
-    expect(h.calls).not.toContainEqual({ name: 'selectConversation', args: 'c1' });
-
+    // 点行主体直接 Peek，不跳出会话
     click('[data-enso="secretary-running-open"]');
     expect(useSessionPeek.getState().conversationId).toBe('c1');
     expect(h.calls).not.toContainEqual({ name: 'selectConversation', args: 'c1' });
-    expect(expand()?.getAttribute('aria-expanded')).toBe('true');
 
-    act(() => useSessionPeek.getState().close());
-    expect(useSessionPeek.getState().conversationId).toBeNull();
-    expect(container.querySelector('[data-enso="secretary-running"]')).not.toBeNull();
-    expect(expand()?.getAttribute('aria-expanded')).toBe('true');
-  });
-
-  it('进行中行显示派发时实际用到的模型', async () => {
-    h.board = h.secretary.board = board({
-      running: [sessionCard('c1', { model: { providerId: 'anthropic', modelId: 'opus' } })],
-    });
-    await render(<SecretaryPanel />);
-    await flush();
-    click('[data-enso="secretary-running-toggle"]');
-    const model = container.querySelector(
-      '[data-enso="secretary-running"] [data-enso="secretary-running-model"]'
-    );
-    expect(model?.textContent).toContain('opus');
-  });
-
-  it('进行中行悬停可以就地标记完成，不占位置也不打开会话', async () => {
-    h.board = h.secretary.board = board({
-      running: [sessionCard('c1', { title: '跑全量测试' })],
-    });
-    await render(<SecretaryPanel />);
-    await flush();
-    click('[data-enso="secretary-running-toggle"]');
-    const row = container.querySelector(
-      '[data-enso="secretary-running"] [data-enso="secretary-running-row"]'
-    );
-    expect(row?.querySelector('[data-slot="hover-actions"]')).not.toBeNull();
-
+    // 悬停标记完成
     click('[data-enso="secretary-running-mark-done"]');
     expect(h.calls).toContainEqual({ name: 'markResult', args: ['c1', 'done'] });
-    expect(h.calls).not.toContainEqual({ name: 'selectConversation', args: 'c1' });
   });
 
-  it('没有进行中的会话时给一行空状态', async () => {
+  it('没有进行中的会话时 SecretaryRunningList 给一行空状态', async () => {
     await render(createElement(SecretaryRunningList));
     await flush();
     expect(text('[data-enso="secretary-running"]')).toBe('[In progress]0[Nothing running]');
@@ -712,33 +587,7 @@ describe('SecretaryPanel', () => {
     ).toBeNull();
   });
 
-  it('Main 推送新状态后展开的列表跟着变', async () => {
-    h.board = h.secretary.board = board({ running: [sessionCard('c1', { title: '第一件' })] });
-    await render(<SecretaryPanel />);
-    await flush();
-    click('[data-enso="secretary-running-toggle"]');
-    expect(
-      container.querySelectorAll(
-        '[data-enso="secretary-running"] [data-enso="secretary-running-row"]'
-      )
-    ).toHaveLength(1);
-
-    h.board = h.secretary.board = board({
-      running: [sessionCard('c1', { title: '第一件' }), sessionCard('c2', { title: '第二件' })],
-    });
-    await render(<SecretaryPanel />);
-    await flush();
-    const rows = [
-      ...container.querySelectorAll(
-        '[data-enso="secretary-running"] [data-enso="secretary-running-row"]'
-      ),
-    ];
-    expect(rows).toHaveLength(2);
-    expect(text('[data-enso="secretary-running"]')).toContain('[In progress]2');
-    expect(text('[data-enso="secretary-summary"]')).toContain('2 running');
-  });
-
-  it('联系方式标签直接管理：分组卡片里有主人身份与渠道，不再是占位跳转', async () => {
+  it('通过更多菜单进入联系方式可直接管理，并返回工作台', async () => {
     await render(<SecretaryPanel />);
     await flush();
     click('[data-enso="secretary-panel-tab"][data-tab="contact"]');
@@ -747,31 +596,19 @@ describe('SecretaryPanel', () => {
     expect(container.querySelector('[data-enso="secretary-contact-owner"]')).not.toBeNull();
     expect(container.querySelector('[data-settings-row="contacts.owner"]')).not.toBeNull();
     expect(container.querySelector('[data-settings-row="contacts.channels"]')).not.toBeNull();
-    expect(container.querySelector('[data-enso="secretary-contact-entry"]')).toBeNull();
-    expect(container.textContent).not.toContain('managed in Settings');
+    click('[data-enso="secretary-panel-back"]');
+    await flush();
+    expect(container.querySelector('[data-enso="secretary-contact"]')).toBeNull();
   });
 
-  it('标签切到记忆与定时，定时分系统与秘书定的两组', async () => {
+  it('通过更多菜单切到记忆与定时，定时随状态推送自动重读', async () => {
+    h.schedules = [];
     await render(<SecretaryPanel />);
     await flush();
     click('[data-enso="secretary-panel-tab"][data-tab="memory"]');
     expect(container.querySelector('[data-enso="secretary-memory"]')).not.toBeNull();
     expect(container.querySelector('[data-enso="secretary-workbench"]')).toBeNull();
-    click('[data-enso="secretary-panel-tab"][data-tab="schedules"]');
-    await flush();
-    const schedules = container.querySelector('[data-enso="secretary-schedules"]');
-    expect(schedules?.textContent).toContain('[System]');
-    expect(schedules?.textContent).toContain('每日晨报');
-    expect(schedules?.textContent).toContain('每周五汇总');
-    expect(schedules?.textContent).toContain('To add a schedule, just tell 小安');
-    const rows = [...container.querySelectorAll('[data-enso="secretary-schedule"]')];
-    expect(rows.map((row) => row.getAttribute('data-system'))).toEqual(['true', null]);
-  });
 
-  it('Main 推送后定时标签自动重读，新增与运行时间都不用手动刷新', async () => {
-    h.schedules = [];
-    await render(<SecretaryPanel />);
-    await flush();
     click('[data-enso="secretary-panel-tab"][data-tab="schedules"]');
     expect(container.querySelectorAll('[data-enso="secretary-schedule"]')).toHaveLength(0);
 
@@ -783,21 +620,5 @@ describe('SecretaryPanel', () => {
     });
     await flush();
     expect(text('[data-enso="secretary-schedules"]')).toContain('巡检');
-
-    h.schedules = [
-      {
-        id: 's3',
-        name: '巡检',
-        prompt: '看看',
-        cron: '*/10 * * * *',
-        lastFiredAt: NOW,
-        nextRunAt: NOW + 600_000,
-      },
-    ];
-    act(() => {
-      for (const listener of h.stateListeners) listener();
-    });
-    await flush();
-    expect(text('[data-enso="secretary-schedule"]')).toContain('Last run');
   });
 });

@@ -34,6 +34,9 @@ export function AskBar({ asks, onAnswer, clockOffset, autoFocus = true }: AskBar
   const folded = requestId !== undefined && later.has(requestId);
   const options = active?.options;
   const recommended = active?.recommended;
+  // pi 扩展的 confirm/select 只能点选项，input 只能填文本；都多一个「取消」（答空串）
+  const extension = active?.extension;
+  const showInput = extension?.kind !== 'confirm' && extension?.kind !== 'select';
   const focusAt = (index: number) => {
     const option = optionRefs.current[index];
     if (options && index < options.length && option) option.focus();
@@ -65,11 +68,15 @@ export function AskBar({ asks, onAnswer, clockOffset, autoFocus = true }: AskBar
   if (!active) return settled.length > 0 ? <SettledAsks asks={settled} /> : null;
   const disabled =
     responding === active.requestId || (remainingMs !== undefined && remainingMs <= 0);
-  const answer = (value: string) => {
-    if (!value.trim()) return;
+  const send = (value: string) => {
     setResponding(active.requestId);
     setText('');
-    onAnswer(active.requestId, value.trim());
+    onAnswer(active.requestId, value);
+  };
+  // 扩展提问原样回传（选项要逐字对上）；普通提问照旧去首尾空白
+  const answer = (value: string) => {
+    if (!value.trim()) return;
+    send(extension ? value : value.trim());
   };
   const fold = () =>
     setLater((prev) => (prev.has(active.requestId) ? prev : new Set(prev).add(active.requestId)));
@@ -115,9 +122,9 @@ export function AskBar({ asks, onAnswer, clockOffset, autoFocus = true }: AskBar
             return;
           }
           const target = event.target;
-          const count = (options?.length ?? 0) + 1;
+          const count = (options?.length ?? 0) + (showInput ? 1 : 0);
           const at =
-            target === inputRef.current
+            showInput && target === inputRef.current
               ? count - 1
               : optionRefs.current.indexOf(target as HTMLButtonElement);
           const next = at >= 0 ? askFocusMove(at, count, event.key) : null;
@@ -140,7 +147,7 @@ export function AskBar({ asks, onAnswer, clockOffset, autoFocus = true }: AskBar
             return;
           }
           // 焦点在选项上时开始打字：转进输入框（空格留给按钮自身）
-          if (target instanceof HTMLButtonElement && at >= 0) {
+          if (showInput && target instanceof HTMLButtonElement && at >= 0) {
             if (event.key === 'Process') {
               inputRef.current?.focus();
             } else if (
@@ -217,7 +224,9 @@ export function AskBar({ asks, onAnswer, clockOffset, autoFocus = true }: AskBar
                       {shortcut}
                     </span>
                   )}
-                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{option}</span>
+                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                    {extension?.kind === 'confirm' ? t(option) : option}
+                  </span>
                   {option === recommended && (
                     <span className="shrink-0 rounded bg-success/15 px-1.5 text-[10px] text-success">
                       {t('Recommended')}
@@ -229,26 +238,41 @@ export function AskBar({ asks, onAnswer, clockOffset, autoFocus = true }: AskBar
           </div>
         )}
         <div className="mt-2 flex shrink-0 items-center gap-1.5">
-          <input
-            ref={inputRef}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return;
-              if (e.key === 'Enter') answer(text);
-            }}
-            disabled={disabled}
-            placeholder={t('Type an answer…')}
-            className="h-7 min-w-0 flex-1 rounded-md border bg-transparent px-2 text-xs outline-none focus:ring-1 focus:ring-ring disabled:opacity-50"
-          />
-          <button
-            type="button"
-            disabled={disabled || !text.trim()}
-            onClick={() => answer(text)}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
-          >
-            <Send className="h-3.5 w-3.5" />
-          </button>
+          {showInput && (
+            <>
+              <input
+                ref={inputRef}
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.key === 'Enter') answer(text);
+                }}
+                disabled={disabled}
+                placeholder={extension?.placeholder || t('Type an answer…')}
+                className="h-7 min-w-0 flex-1 rounded-md border bg-transparent px-2 text-xs outline-none focus:ring-1 focus:ring-ring disabled:opacity-50"
+              />
+              <button
+                type="button"
+                disabled={disabled || !text.trim()}
+                onClick={() => answer(text)}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
+              >
+                <Send className="h-3.5 w-3.5" />
+              </button>
+            </>
+          )}
+          {extension && (
+            <button
+              type="button"
+              data-enso="ask-cancel"
+              disabled={disabled}
+              onClick={() => send('')}
+              className="ml-auto h-7 shrink-0 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
+            >
+              {t('Cancel')}
+            </button>
+          )}
         </div>
       </div>
     </>

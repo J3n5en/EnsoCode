@@ -5,12 +5,16 @@ import { SILENCE_TURN_TOOL } from './silence';
 export const SECRETARY_OPS = [
   'project_list',
   'project_info',
+  'model_list',
+  'preset_list',
+  'board_snapshot',
   'repo_status',
   'repo_diff',
   'session_list',
   'claims_list',
   'threads_list',
   'session_read',
+  'history_search',
   'session_tasks',
   'session_activity',
   'session_stats',
@@ -27,6 +31,7 @@ export const SECRETARY_OPS = [
   'needs_user_escalate',
   'session_answer',
   'session_takeover_propose',
+  'proposal_cancel',
   'image_view',
   'contact_send_file',
   'cleanup_list',
@@ -34,20 +39,58 @@ export const SECRETARY_OPS = [
   'todo_list',
   'todo_item_add',
   'todo_item_update',
+  'todo_item_remove',
+  'todo_item_reopen',
   'todo_item_dispatch',
   'schedule_add',
+  'schedule_update',
   'schedule_list',
   'schedule_remove',
+  'schedule_run_now',
+  'trigger_list',
+  'trigger_create',
+  'trigger_update',
+  'trigger_remove',
+  'trigger_rotate_token',
+  'trigger_test',
   'secretary_profile_propose',
   'skill_propose',
+  'tool_list',
+  'tool_read',
   'tool_propose',
   'secretary_list',
   'secretary_message',
+  'github_pr_list',
+  'github_pr_view',
   'github_merge_pr',
   'github_delete_branch',
 ] as const;
 
 export type SecretaryOp = (typeof SECRETARY_OPS)[number];
+
+const SECRETARY_OP_SET: ReadonlySet<string> = new Set(SECRETARY_OPS);
+
+export function isSecretaryOp(value: unknown): value is SecretaryOp {
+  return typeof value === 'string' && SECRETARY_OP_SET.has(value);
+}
+
+/** 按当前秘书环境条件裁剪无关工具，降低固定前缀 token 开销并减少误选 */
+export interface SecretaryOpsContext {
+  hasColleagues: boolean;
+  contactBound: boolean;
+  historySearchAvailable: boolean;
+}
+
+export function resolveSecretaryOps(ctx: SecretaryOpsContext): SecretaryOp[] {
+  const hidden = new Set<SecretaryOp>();
+  if (!ctx.hasColleagues) {
+    hidden.add('secretary_list');
+    hidden.add('secretary_message');
+  }
+  if (!ctx.contactBound) hidden.add('contact_send_file');
+  if (!ctx.historySearchAvailable) hidden.add('history_search');
+  return SECRETARY_OPS.filter((op) => !hidden.has(op));
+}
 
 /**
  * session_send 的投递方式：queue 排在目标会话当前回合之后（默认），
@@ -75,6 +118,8 @@ export const SECRETARY_ATTACHMENT_MAX = 5;
 export const SECRETARY_ATTACHMENT_PATH_MAX = 1024;
 /** contact_send_file 的说明文字上限；超过渠道自己的 caption 上限时由渠道另发一条 */
 export const SECRETARY_CONTACT_CAPTION_MAX = 2000;
+/** 待办详情上限：工具 schema、界面输入框与 IPC 校验共用，派发时整段拼进首条消息 */
+export const SECRETARY_TODO_DETAIL_MAX = 4000;
 
 /**
  * 秘书会话可见工具的唯一来源：worker 装配时按名字做允许列表，白名单外的一律不可见。

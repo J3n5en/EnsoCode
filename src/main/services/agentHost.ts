@@ -3,6 +3,8 @@ import { existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { agentWorkerPath, app, resourcesPath, utilityProcess, type WorkerProcess } from '@platform';
 import { describeAgentWorkerExit } from '@shared/agentWorkerExit';
+import { AGY_PROVIDER_ID } from '@shared/agy/constants';
+import { parseAgySettings, withAgyProvider } from '@shared/agy/settings';
 import { APP_LOGGING_ENV, isAppLoggingEnabled } from '@shared/appLogFile';
 import {
   type ApprovalAllowThreshold,
@@ -82,6 +84,7 @@ import {
   type SessionReloadResult,
   type SpawnModelConfig,
   type SubagentModelOption,
+  type SubagentSeedContext,
   type ThinkingLevel,
   type TitleSummaryInput,
   type VirtualClassifierCredentials,
@@ -150,11 +153,12 @@ import {
   isAgentWorkerGone,
   takeAgentWorkerCrash,
 } from './agentWorkerExit';
+import { cachedAgyModels, forgetAgyProbe } from './agyProbe';
 import { backgroundTaskStates } from './backgroundTaskTracker';
 import { type MemberAgentType, memberSpawnDescription } from './bots/botAgentType';
 import { BuiltinToolScopes, sessionDisabledTools, withoutKeepEnabled } from './builtinToolScopes';
 import { isComputerPlatformSupported } from './computer/support';
-import { DCG_VERSION, dcgRoot, installedDcgPath } from './dcgBinary';
+import { compareDcgVersions, DCG_VERSION, dcgRoot, resolveInstalledDcg } from './dcgBinary';
 import { activeDcgExemptRules } from './dcgRuleMemory';
 import { ensureElevationServer } from './elevation';
 import {
@@ -444,6 +448,7 @@ export function startAgentWorker(options: { restartCheckpointFile?: string } = {
     pushMaxActiveCoworkers();
     pushAutoRetryLimit();
     pushLongCacheRetention();
+    pushAgyConfig();
     pushPrivacyMasking();
     pushDisabledWorkflowPresets();
     pushModelDirectory();
@@ -550,7 +555,7 @@ export function startAgentWorker(options: { restartCheckpointFile?: string } = {
         pluginAgents.settle(event)
       )
         return;
-      if (settleCompletion(event) || settleChoice(event)) return;
+      if (settleCompletion(event) || settleChoice(event) || settleRotateSession(event)) return;
       onEvent?.(event);
     }
   });
@@ -598,6 +603,10 @@ export function startAgentWorker(options: { restartCheckpointFile?: string } = {
     for (const [id, p] of pendingCompletions) {
       pendingCompletions.delete(id);
       p.reject(new Error('agent worker exited'));
+    }
+    for (const [id, p] of pendingRotations) {
+      pendingRotations.delete(id);
+      p.resolve({ ok: false, error: 'agent worker exited' });
     }
     for (const [id, p] of pendingChoices) {
       pendingChoices.delete(id);
@@ -1660,12 +1669,18 @@ export function spawnSession(
     secretary?: {
       systemPrompt: string;
       pluginIds?: readonly string[];
+      /** 秘书资料里信任的插件 id：完全放行档下其工具不再逐次确认 */
+      trustedPluginIds?: readonly string[];
+      /** 秘书资料里信任的自造工具名（my_<slug>）：完全放行档且本轮由 owner 亲手触发时不再逐次确认 */
+      trustedToolNames?: readonly string[];
       /** 勾选给秘书的全局 skill id */
       skillIds?: readonly string[];
       /** 秘书自有 skill 的目录（已按启用状态筛过），总是挂上 */
       skillDirs?: readonly string[];
       /** 秘书自造工具的描述符：worker 只按这些确切名字挂工具 */
       tools?: readonly SecretaryToolDescriptor[];
+      /** 按环境裁剪后的内置秘书工具子集；缺省下发全量 */
+      ops?: readonly string[];
     };
     /**
      * Main 给这次 spawn 的实例号（目前只有 Bot 宿主传）：随 spawn-parent 下发，之后同会话的 prompt / steer /
@@ -1762,13 +1777,40 @@ export function spawnSession(
       );
   const mcpServers = enabledMcpServers(preset);
   const mcpNames = new Set(mcpServers.map((server) => server.name));
+  // session_open 为这一代次追加的能力；秘书照旧不挂插件 MCP
+  const sessionOpen = extensionPlugins?.sessionOpenFor(identity, secretaryPluginIds) ?? null;
   for (const server of secretary
     ? []
     : pluginPresetScopes.flatMap((id) => extensionPlugins?.mcpServersForSpawn(id) ?? [])) {
     if (!mcpNames.has(server.name)) mcpServers.push(server);
     mcpNames.add(server.name);
   }
+  // session_open 追加的服务只给本会话：记下名字，worker 不把它们交给子会话
+  const sessionMcpServers: string[] = [];
+  for (const server of secretary ? [] : (sessionOpen?.mcpServers ?? [])) {
+    if (mcpNames.has(server.name)) continue;
+    mcpServers.push(server);
+    mcpNames.add(server.name);
+    sessionMcpServers.push(server.name);
+  }
   const pluginTools = extensionPlugins?.toolsForSpawn(secretaryPluginIds) ?? [];
+  const pluginToolNames = new Set(pluginTools.map((tool) => tool.name));
+  const sessionPluginTools: string[] = [];
+  for (const tool of sessionOpen?.tools ?? []) {
+    if (pluginToolNames.has(tool.name)) continue;
+    pluginToolNames.add(tool.name);
+    pluginTools.push(tool);
+    sessionPluginTools.push(tool.name);
+  }
+  const sessionEnv = sessionOpen?.env ?? {};
+  // 预设/插件尾段在前，session_open 追加段居中，调用方（headless run 等宿主）注入的追加段在后
+  const systemPromptAppend = [
+    promptKit.systemPromptAppend,
+    sessionOpen?.systemPromptAppend,
+    request.systemPromptAppend,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
   const subagentModels =
     options?.omitDispatchTools || secretary
       ? []
@@ -1845,8 +1887,17 @@ export function spawnSession(
   const pluginEvents = extensionPlugins?.eventPlanForSpawn(secretaryPluginIds) ?? null;
   // worker 崩溃/退出后不自动拉起的话，所有会话都只能靠重启 app 恢复；在 spawn 入口按需重建
   if (!worker && workerExited) startAgentWorker();
-  const dcgPath = state?.dcgEnabled === true ? installedDcgPath(dcgRoot()) : null;
-  const dcgExemptRules = dcgPath ? activeDcgExemptRules(dcgRoot(), DCG_VERSION) : [];
+  const installedDcg = state?.dcgEnabled === true ? resolveInstalledDcg(dcgRoot()) : null;
+  const dcgPath = installedDcg?.path ?? null;
+  const dcgActiveVersion = installedDcg?.version ?? DCG_VERSION;
+  const dcgExemptRules = dcgPath ? activeDcgExemptRules(dcgRoot(), dcgActiveVersion) : [];
+  // system.processes pack 是 0.17.2 新增：旧版二进制不认识（直接放行一切），绝不能透传
+  const dcgExtraPacks =
+    dcgPath &&
+    state?.dcgProcessGuard === true &&
+    (compareDcgVersions(dcgActiveVersion, '0.17.2') ?? -1) >= 0
+      ? (['system.processes'] as const)
+      : null;
   const sent = sendAgentCommand({
     type: 'spawn-parent',
     identity,
@@ -1862,6 +1913,7 @@ export function spawnSession(
     rtkEnabled: state?.rtkEnabled !== false,
     ...(dcgPath ? { dcgPath } : {}),
     ...(dcgExemptRules.length > 0 ? { dcgExemptRules } : {}),
+    ...(dcgExtraPacks ? { dcgExtraPacks: [...dcgExtraPacks] } : {}),
     ...(exploreFoldEnabled ? { exploreFoldEnabled: true } : {}),
     editMode,
     ...(compactStrategy !== 'standard' ? { compactStrategy } : {}),
@@ -1873,6 +1925,9 @@ export function spawnSession(
     ...(skillPaths.length > 0 ? { skillPaths } : {}),
     ...(mcpServers.length > 0 ? { mcpServers } : {}),
     ...(pluginTools.length > 0 ? { pluginTools } : {}),
+    ...(sessionPluginTools.length > 0 ? { sessionPluginTools } : {}),
+    ...(sessionMcpServers.length > 0 ? { sessionMcpServers } : {}),
+    ...(Object.keys(sessionEnv).length > 0 ? { sessionEnv } : {}),
     ...(secretary?.tools?.length ? { secretaryTools: [...secretary.tools] } : {}),
     ...(workflowPresetFiles.length > 0 ? { workflowPresetFiles } : {}),
     ...(pluginEvents ? { pluginEvents } : {}),
@@ -1890,18 +1945,18 @@ export function spawnSession(
     ...(remote ? { remote } : {}),
     ...(options?.rolePrompt ? { rolePrompt: options.rolePrompt } : {}),
     ...(promptKit.systemPrompt ? { systemPrompt: promptKit.systemPrompt } : {}),
-    // 预设/插件尾段在前，调用方（headless run 等宿主）注入的追加段在后
-    ...([promptKit.systemPromptAppend, request.systemPromptAppend].filter(Boolean).length > 0
-      ? {
-          systemPromptAppend: [promptKit.systemPromptAppend, request.systemPromptAppend]
-            .filter(Boolean)
-            .join('\n\n'),
-        }
-      : {}),
+    ...(systemPromptAppend ? { systemPromptAppend } : {}),
     ...(promptKit.systemPromptBoost ? { systemPromptBoost: promptKit.systemPromptBoost } : {}),
     ...(promptKit.refusalRetryPrompt ? { refusalRetryPrompt: promptKit.refusalRetryPrompt } : {}),
     ...(options?.bot ? { botMode: true } : {}),
     ...(secretary ? { secretaryMode: true } : {}),
+    ...(secretary?.trustedPluginIds?.length
+      ? { secretaryTrustedPluginIds: [...secretary.trustedPluginIds] }
+      : {}),
+    ...(secretary?.trustedToolNames?.length
+      ? { secretaryTrustedToolNames: [...secretary.trustedToolNames] }
+      : {}),
+    ...(secretary?.ops ? { secretaryOps: [...secretary.ops] } : {}),
     ...(options?.bot?.groupTasks ? { botGroupTasks: true } : {}),
     ...(options?.bot?.groupTasks && options.bot.discussMode ? { botDiscussMode: true } : {}),
     ...(options?.bot?.routines ? { botRoutines: true } : {}),
@@ -2258,7 +2313,8 @@ export function spawnChildSession(
   identity: ChildSessionIdentity,
   cwd: string,
   config: ResolvedAgentTypeSpawnConfig,
-  resumeFile?: string
+  resumeFile?: string,
+  seedContext?: SubagentSeedContext
 ): { ok: boolean; error?: string } {
   if (resumeFile && !existsSync(resumeFile)) {
     return { ok: false, error: 'coworker 会话文件已丢失，无法恢复' };
@@ -2269,6 +2325,7 @@ export function spawnChildSession(
     cwd,
     config,
     ...(resumeFile ? { resumeFile } : {}),
+    ...(seedContext ? { seedContext } : {}),
   });
 }
 
@@ -2522,7 +2579,9 @@ export function promptSession(
   /** 未送达时 worker 按它回执 delivery-rejected；调用方没有自己的号就现生成一个 */
   deliveryId: string,
   /** 带新消息的断点续跑：worker 先移出未完成的最后一条 assistant 再 prompt */
-  resume?: true
+  resume?: true,
+  /** 忙即拒：用于 <secretary-flush>，不排队直接回 delivery-rejected('busy') */
+  rejectWhenBusy?: true
 ): { ok: boolean; error?: string } {
   return sendAgentCommand({
     type: 'prompt',
@@ -2531,7 +2590,66 @@ export function promptSession(
     ...(images?.length ? { images } : {}),
     deliveryId,
     ...(resume ? { resume } : {}),
+    ...(rejectWhenBusy ? { rejectWhenBusy } : {}),
     ...instanceField(identity),
+  });
+}
+
+export interface RotateSessionResult {
+  ok: boolean;
+  sessionFile?: string;
+  previousSessionFile?: string;
+  at?: number;
+  error?: string;
+}
+
+const pendingRotations = new Map<string, { resolve: (result: RotateSessionResult) => void }>();
+
+function settleRotateSession(event: AgentWorkerEvent): boolean {
+  if (event.type !== 'rotate-session-result') return false;
+  const pending = pendingRotations.get(event.requestId);
+  if (!pending) return true;
+  pendingRotations.delete(event.requestId);
+  pending.resolve({
+    ok: event.ok,
+    ...(event.sessionFile ? { sessionFile: event.sessionFile } : {}),
+    ...(event.previousSessionFile ? { previousSessionFile: event.previousSessionFile } : {}),
+    ...(event.at !== undefined ? { at: event.at } : {}),
+    ...(event.error ? { error: event.error } : {}),
+  });
+  return true;
+}
+
+/** 就地换代：通知 worker 切到新 sessionFile 并写入隐藏简报，返回新文件路径或 busy/error */
+export function rotateSession(
+  identity: SessionIdentity,
+  brief: string,
+  timeoutMs = 15_000
+): Promise<RotateSessionResult> {
+  const requestId = randomUUID();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      if (!pendingRotations.delete(requestId)) return;
+      resolve({ ok: false, error: 'rotate-session timed out' });
+    }, timeoutMs);
+    timer.unref?.();
+    pendingRotations.set(requestId, {
+      resolve: (result) => {
+        clearTimeout(timer);
+        resolve(result);
+      },
+    });
+    const posted = sendAgentCommand({
+      type: 'rotate-session',
+      identity,
+      requestId,
+      brief,
+    });
+    if (!posted.ok) {
+      pendingRotations.delete(requestId);
+      clearTimeout(timer);
+      resolve({ ok: false, error: posted.error ?? 'post failed' });
+    }
   });
 }
 
@@ -3419,6 +3537,19 @@ export function pushLongCacheRetention(): void {
   } satisfies AgentCommand);
 }
 
+export function pushAgyConfig(): void {
+  const agy = parseAgySettings(readSettingsState()?.agy);
+  // 移除 agy cli 时一并清掉探测落盘的模型清单（应用创建的本地副本）
+  if (!agy.added) forgetAgyProbe();
+  if (!worker || !workerReady) return;
+  worker.postMessage({
+    type: 'set-agy-config',
+    binaryPath: agy.binaryPath,
+    skipPermissions: agy.skipPermissions,
+    models: agy.added ? cachedAgyModels() : [],
+  } satisfies AgentCommand);
+}
+
 /** worker 跟随 Main 当前的应用日志开关 */
 export function pushAppLogging(): void {
   if (!worker || !workerReady) return;
@@ -3534,6 +3665,8 @@ export function customProvidersForWorker(): WorkerCustomProvider[] {
     const provider = item as Partial<ModelProvider>;
     if (provider.oauthAccountKey) continue;
     if (typeof provider.id !== 'string' || provider.id.length === 0) continue;
+    // agy cli 是 worker 内置 provider，设置里的条目只给选择器用，不能当自定义 API 供应商注册
+    if (provider.id === AGY_PROVIDER_ID) continue;
     if (typeof provider.name !== 'string') continue;
     if (
       typeof provider.api !== 'string' ||
@@ -3591,8 +3724,11 @@ export function providersFromSettings(): ModelProvider[] {
       )
     : [];
   // OAuth 条目的 models 只是稀疏覆盖；存在性、enabled 与凭证校验都看目录物化后的清单。
-  const materialized = materializeProviders(raw, getModelDirectorySnapshot());
-  return materialized;
+  return withAgyProvider(
+    materializeProviders(raw, getModelDirectorySnapshot()),
+    readSettingsState()?.agy,
+    cachedAgyModels()
+  );
 }
 
 export function modelRefForSpawnConfig(config: SpawnModelConfig): ModelRef {

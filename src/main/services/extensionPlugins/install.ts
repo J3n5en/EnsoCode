@@ -193,6 +193,8 @@ async function verifyReferences(
     manifest.renderer,
     manifest.icon,
     ...manifest.contributes.views.map((v) => v.entry),
+    manifest.contributes.settingsPage?.entry,
+    manifest.contributes.settingsPage?.icon,
     ...manifest.contributes.themes.flatMap((theme) => [theme.path, theme.css]),
     ...manifest.contributes.workflows,
   ].filter((p): p is string => typeof p === 'string');

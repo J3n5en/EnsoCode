@@ -25,4 +25,13 @@ describe('todoDispatchPrompt', () => {
   it('传入空白 prompt 时退回待办原文', () => {
     expect(todoDispatchPrompt('  修看板发送  ', '   ')).toBe('修看板发送');
   });
+
+  it('待办带 detail 时一并拼入首条消息与背景', () => {
+    expect(todoDispatchPrompt('修看板发送', undefined, '检查重试队列与错误文案')).toBe(
+      '修看板发送\n\n检查重试队列与错误文案'
+    );
+    expect(todoDispatchPrompt('修看板发送', '先查测试再修复', '检查重试队列与错误文案')).toBe(
+      '先查测试再修复\n\n待办原文（背景）：\n修看板发送\n\n检查重试队列与错误文案'
+    );
+  });
 });

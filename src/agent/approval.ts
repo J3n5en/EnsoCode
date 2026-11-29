@@ -5,6 +5,7 @@ import type {
   ApprovalDecision,
   ApprovalKind,
   ApprovalMode,
+  ApprovalOutcome,
   ApprovalRequestInfo,
   ProtectedActionCategory,
 } from '@shared/types/agent';
@@ -21,7 +22,7 @@ import { classifyProtectedTool } from './protectedActions';
 import { extractWriteTargetPaths } from './writeScope';
 
 /** no-approver：需要确认但本会话没人能确认（无人值守），不是用户拒绝 */
-type ApprovalResult = 'allow' | 'deny' | 'revise' | 'block' | 'cancel' | 'timeout' | 'no-approver';
+type ApprovalResult = ApprovalOutcome;
 
 const APPROVAL_REVISE_ERROR =
   'User asked for a safer command; this one was not run. Do not retry the same command. Use a safer command that still accomplishes the task, and say what you changed.';
@@ -109,7 +110,7 @@ export class ApprovalGate {
   constructor(
     public mode: ApprovalMode,
     private readonly onRequest: (info: ApprovalRequestInfo) => void,
-    private readonly onResolve: (requestId: string) => void,
+    private readonly onResolve: (requestId: string, outcome: ApprovalOutcome) => void,
     private readonly options?: ApprovalGateOptions
   ) {
     this.autoReject = options?.autoReject === true;
@@ -197,7 +198,7 @@ export class ApprovalGate {
         settled = true;
         this.pending.delete(requestId);
         signal?.removeEventListener('abort', onAbort);
-        this.onResolve(requestId);
+        this.onResolve(requestId, result);
         if (denial) reject(denial);
         else resolve(result);
       };
@@ -466,16 +467,24 @@ function withDcgWarning<T extends { details?: unknown }>(result: T, hit: Command
 /**
  * 秘书会话的插件工具：作者没声明只读的每次都要真人确认，不受会话档位与
  * 「本会话总是允许」影响——插件能以用户身份往外发消息，一次放行不能代表下一次。
+ *
+ * 例外：owner 在秘书资料里信任了这个插件（trusted），且档位是 full 时，不论本轮由谁触发都
+ * 改走常规审批：full 档本身免审，受保护动作底线与命令守卫照常拦。切出 full 档立即回到逐次确认。
  */
 export function withMandatoryApproval(
   gate: ApprovalGate,
   kind: ApprovalKind,
-  definition: ToolDefinition
+  definition: ToolDefinition,
+  trusted = false
 ): ToolDefinition {
   if (definition.annotations?.readOnlyHint === true) return definition;
+  const regular = trusted ? withApproval(gate, kind, definition) : undefined;
   return {
     ...definition,
     async execute(toolCallId, params, signal, onUpdate, ctx) {
+      if (regular && gate.mode === 'full') {
+        return regular.execute(toolCallId, params, signal, onUpdate, ctx);
+      }
       const result = await gate.ask(
         definition.name,
         kind,

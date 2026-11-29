@@ -22,6 +22,16 @@ export interface SecretaryProfile {
   takeoverScope: SecretaryTakeoverScope;
   /** 勾选给秘书用的 Enso 插件 id；插件停用或卸载后自动失效，不改写档案 */
   pluginIds?: string[];
+  /**
+   * owner 在设置页里信任的插件 id（缺省或空 = 一个都不信任）。完全放行档下（不论本轮由谁触发），
+   * 这些插件的非只读工具不再逐次确认；受保护动作底线照常拦。只能在设置页改，秘书提案不能动它。
+   */
+  trustedPluginIds?: string[];
+  /**
+   * owner 在设置页里信任的秘书自造工具 slug 名（缺省或空 = 一个都不信任）。完全放行档下（不论本轮由谁触发），
+   * 这些非只读自造工具不再逐次确认；切出完全放行档立即回到逐次确认。只能在设置页改，秘书提案不能动它。
+   */
+  trustedToolNames?: string[];
   /** 勾选给秘书用的全局 Enso skill id；未勾选的不加载 */
   skillIds?: string[];
   /** 秘书自有 skill 里被停用的目录名：文件还在，只是不进会话 */
@@ -78,6 +88,8 @@ export interface DispatchDraft {
   title?: string;
   goal?: string;
   model?: DispatchModelRef;
+  /** 可选预设 id；未传跟随默认预设 */
+  presetId?: string;
   worktree: boolean;
   todoId?: string;
   /** 基线：从项目的哪个现有检出、哪个 ref 起新分支。只在 worktree 为真时生效 */
@@ -133,8 +145,14 @@ export interface PendingDispatch {
  * 自动巡检的异常类型：同一会话同一次停住只推一次，恢复后清除。
  * goal-idle-stalled：goal 会话空闲、没有后台任务、最后一条不是完成汇报（默认 3 分钟）；
  * idle-stalled：空闲 20 分钟兜底（典型是后台任务卡住）；running-stalled：运行 30 分钟没有事件。
+ * goal-mismatch：目标已报完成，会话行上的目标却仍是 active（没有关闭）。
  */
-export const PATROL_REASONS = ['goal-idle-stalled', 'idle-stalled', 'running-stalled'] as const;
+export const PATROL_REASONS = [
+  'goal-idle-stalled',
+  'idle-stalled',
+  'running-stalled',
+  'goal-mismatch',
+] as const;
 
 export type PatrolReason = (typeof PATROL_REASONS)[number];
 
@@ -238,13 +256,13 @@ export interface SecretarySkillDraft {
  * 正文只给用户看，不进秘书的指令。
  */
 export interface SecretarySkillView {
-  /** own 是目录名，global 是设置里的 skill id */
+  /** own / builtin 是目录名（slug），global 是设置里的 skill id */
   id: string;
   name: string;
   description: string;
-  source: 'own' | 'global';
+  source: 'own' | 'builtin' | 'global';
   enabled: boolean;
-  /** own 的正文随列表一起给；global 展开时再读 */
+  /** own / builtin 的正文随列表给出；global 展开时再读 */
   body?: string;
 }
 
@@ -482,6 +500,15 @@ export type SecretaryUpdate = {
       hop: number;
       origins: string[];
     }
+  /** 本机触发器推来的外部事件：instruction 是用户预设说明，payload 与 source 按不可信内容包裹 */
+  | {
+      kind: 'trigger';
+      triggerId: string;
+      triggerName: string;
+      instruction?: string;
+      source?: string;
+      payload: string;
+    }
 );
 
 /** 右侧动态的一条历史：压掉、合并和静默处理的更新都留在这里 */
@@ -529,6 +556,8 @@ export interface SecretaryDispatchFile {
 export interface SecretaryTodo {
   id: string;
   text: string;
+  /** 可选详情（背景、路径、验收要求等）：列表默认折叠，展开或派发时使用 */
+  detail?: string;
   dueAt?: number;
   projectId?: string;
   createdAt: number;
@@ -561,8 +590,15 @@ export interface SecretaryBoardTodo extends SecretaryTodo {
 
 /** 界面对待办的操作；dispatch 是用户亲手点出，直接派发 */
 export type SecretaryTodoMutate =
-  | { action: 'add'; text: string; dueAt?: number; projectId?: string }
-  | { action: 'update'; todoId: string; text?: string; dueAt?: number | null; done?: boolean }
+  | { action: 'add'; text: string; detail?: string; dueAt?: number; projectId?: string }
+  | {
+      action: 'update';
+      todoId: string;
+      text?: string;
+      detail?: string | null;
+      dueAt?: number | null;
+      done?: boolean;
+    }
   | { action: 'remove'; todoId: string }
   | { action: 'reopen'; todoId: string }
   | { action: 'dispatch'; todoId: string; projectId?: string; prompt?: string };
@@ -573,6 +609,8 @@ export type SecretarySchedule = {
   prompt: string;
   createdAt: number;
   lastFiredAt?: number;
+  /** false 表示已暂停，不触发；缺省按启用 */
+  enabled?: boolean;
   /** 创建这条定时的秘书会话。到点投回这里；没有则投到最近活跃会话。系统定时不带 */
   secretaryConversationId?: string;
   system?: 'daily-brief' | { todoId: string };
@@ -588,6 +626,8 @@ export interface SecretaryScheduleView {
   prompt: string;
   at?: string;
   cron?: string;
+  /** false 表示已暂停，缺省视为启用 */
+  enabled?: boolean;
   nextRunAt?: number;
   lastFiredAt?: number;
   secretaryConversationId?: string;
@@ -603,6 +643,65 @@ export interface SecretarySummary {
   order: number;
 }
 
+/** 本机触发器持久化条目（存 triggers.json，不含 token 密钥） */
+export interface SecretaryTrigger {
+  id: string;
+  name: string;
+  enabled: boolean;
+  /** 用户预设的处理指令，注入时位于 <untrusted-content> 外层 */
+  instruction?: string;
+  /** 同一触发器短时间连续事件的合并窗口（毫秒，0 表示立即投递） */
+  coalesceMs: number;
+  /** 可选：固定投递到某条秘书会话；缺省投到最近活跃会话 */
+  secretaryConversationId?: string;
+  createdAt: number;
+  updatedAt: number;
+  lastFiredAt?: number;
+  fireCount: number;
+}
+
+/** 界面展示的触发器视图（不含 token 明文；token 只在创建/重置/显式复制时由 Main 返回） */
+export interface SecretaryTriggerView extends SecretaryTrigger {
+  httpUrl: string;
+  wsUrl: string;
+}
+
+export interface SecretaryTriggerCreateDraft {
+  name: string;
+  enabled: boolean;
+  instruction?: string;
+  coalesceMs: number;
+  secretaryConversationId?: string;
+}
+
+export interface SecretaryTriggerUpdatePatch {
+  name?: string;
+  enabled?: boolean;
+  instruction?: string | null;
+  coalesceMs?: number;
+  secretaryConversationId?: string | null;
+}
+
+export type SecretaryTriggerServerStatus = 'stopped' | 'listening' | 'error';
+
+/** 全局本机触发服务状态：只在有至少 1 条启用触发器且秘书开启时监听 127.0.0.1 */
+export interface SecretaryTriggerServerState {
+  host: '127.0.0.1';
+  /** 当前实际监听端口；未启动时为 configuredPort */
+  port: number;
+  configuredPort: number;
+  status: SecretaryTriggerServerStatus;
+  error?: string;
+  /** 当前所有秘书合计已启用的触发器数量 */
+  activeCount: number;
+}
+
+export interface SecretaryTriggerListResult {
+  ok: true;
+  server: SecretaryTriggerServerState;
+  triggers: SecretaryTriggerView[];
+}
+
 /** 删除秘书前的提醒：列出它正在管的东西，二次确认后才删 */
 export interface SecretaryDeletePreview {
   secretaryId: string;
@@ -610,6 +709,7 @@ export interface SecretaryDeletePreview {
   sessions: { conversationId: string; title: string; projectName: string; takeover: boolean }[];
   todos: { id: string; text: string }[];
   schedules: { id: string; name: string }[];
+  triggers?: { id: string; name: string }[];
   contacts: string[];
   memories: number;
 }
@@ -673,6 +773,8 @@ export type SecretaryCard =
       subagents?: readonly SecretarySubagentView[];
       /** 巡检判定停住：进行中列表标「已停住」，会话有了新活动就消失 */
       stalled?: { reason: PatrolReason; at: number };
+      /** 目标已报完成（非手动、未重新唤起），会话行上的目标却仍是 active：侧栏标「目标未关闭」 */
+      goalMismatch?: true;
       /** 已收口但还有没结束的后台任务：完成列显示「已完成（有遗留任务）」 */
       leftoverTasks?: { count: number };
       /** 用户手动标记完成：完成列的卡片据此给「撤销标记」 */
@@ -1001,7 +1103,7 @@ export interface SecretaryContactTelegram {
   allowMemory: boolean;
   /**
    * 默认关闭：只发里程碑。打开后秘书会话每一轮回复都镜像到手机，
-   * 静默回合只发一行摘要；解绑或换 bot 时自动关掉。
+   * 静默回合不打扰；解绑或换 bot 时自动关掉。
    */
   syncMirror: boolean;
   /**
@@ -1080,8 +1182,12 @@ export interface SecretaryContactChannelPrefs {
   push: boolean;
   /** 手机上直接确认卡片；审批永远不行 */
   cardConfirm: boolean;
+  /** 审批卡带批准/拒绝按钮（只限 Telegram 私聊、非高危）；关着只给回应用的入口 */
+  approvalRemote: boolean;
   /** 秘书每一轮回复都镜像过去 */
   syncMirror: boolean;
+  /** 显示处理过程：「正在输入…」、处理中占位与工具步骤，回复就绪时原地替换；关着只发最终回复 */
+  showProgress: boolean;
   /** 允许发记忆标题 */
   memory: boolean;
 }

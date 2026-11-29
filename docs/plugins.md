@@ -16,15 +16,15 @@
 - 插件系统正式发布前登记格式可能变更且不做兼容：启动时读到旧格式或字段不全的登记记录会丢弃，并清理这些插件的包、数据、配置、产出、页面状态和日志。设置页和 `enso-server plugin list` 会列出被丢弃的插件 id，重新安装后自动消失；提示保存在磁盘上，重启不会丢，点「知道了」或 `enso-server plugin notice-dismiss` 清除。
 - 登记表本身读不出（不是 JSON 或结构不对，比如磁盘损坏、同步冲突、手改）时不删除任何插件文件：原文另存为数据目录下的 `extension-plugins/registry.json.unreadable`，插件列表暂时为空，设置页和 `plugin list` 会提示。每次写登记表前还会把上一份留成 `registry.json.bak`。磁盘上有包目录、登记表里却没有的插件只记日志，不自动删除。
 - 10 分钟内非预期崩溃 3 次，插件会被自动停用，状态变成 `crashed`，重新启用即可。停用原因会显示在设置页和 `enso-server plugin list` 里。
-- 日志：`main.mjs` 里的 `console.*` 输出、处理器抛出的异常和进程意外退出都会记下来，在设置页插件行的日志按钮或 `enso-server plugin logs <id>` 里看。单个日志文件超过 1MB 轮转一次，卸载时删除。每个插件每秒最多落盘 100 行，超出的直接丢弃，并额外记一条「已丢弃 N 行」。
+- 日志：`main.mjs` 里的 `console.*` 输出、进程的 stdout/stderr、处理器抛出的异常，以及进程起停、崩溃停用、熔断、重启、启停和更新等事件都会记下来。每个插件在内存里保留最近 500 条（单条超过 2000 字截断），「记录插件日志」关闭时也记，应用重启后丢失。开关开启后同时写入日志文件：单个文件超过 1MB 轮转一次，每个插件每秒最多落盘 100 行，超出的直接丢弃并额外记一条「已丢弃 N 行」。卸载时内存记录和日志文件一起删除。设置页插件行的日志面板默认显示内存里的最近记录，可切到日志文件；`enso-server plugin logs <id>` 看最近记录，加 `--file` 看日志文件末尾。两条路径都先给密钥打码。桌面端开发版（未打包）里插件的 stdout/stderr 还会原样打到启动它的终端。
 - 远程使用：手机 PWA 的完整模式跑的是同一套界面，插件的挂点、补全、命令和侧栏页面都能用；安装、启停、授权、配置、看日志和重新安装只能在本机界面或服务端 CLI 上做。手机精简模式不加载插件界面，插件工具仍由桌面端的 Agent 正常调用。
 - 有配置项的插件：设置页插件行的齿轮按钮，或 `enso-server plugin config <id>`（查看）/ `enso-server plugin config <id> key=value`（设置；`key=` 留空会在终端里提示输入，不进 shell 历史；`--unset key` 清除）。
 
 ### 开发工具
 
 - 开发模式：从目录安装的插件，在设置页插件详情里打开「开发模式」，或 `enso-server plugin dev <id>`（`dev-off` 关闭）。目录里的文件改动停下约 400ms 后自动从来源重装；隐藏文件、`node_modules` 和 zip 的改动不算。授权没变大时直接替换，变大时停下并在插件行显示错误，需要「从来源重新安装」走确认。开关只在内存里，重启后关闭。
-- 打包：`enso-server plugin pack <目录> [--out <zip>]` 先按安装时的规则校验清单，再把目录打成 zip，排除隐藏文件、`node_modules`、`test/`、zip 和 `enso-testing.mjs`。条目按路径排序、时间戳固定，同样的内容得到同样的 sha256，输出里给出大小和哈希。
-- 测试：`enso-server plugin testing <目录>` 写入零依赖的 `enso-testing.mjs` 和示例 `test/main.test.mjs`。`mountMain(activate, { config?, host? })` 用一个假的 `enso` 调起 `activate`，返回 `tool(name, args, ctx?)`、`command(id, ctx?)`、`fire(event, data, ctx?)`、`schedule(id)`、`method(name, args, ctx?)`、`turnEnd(sessionId)` 去调注册的处理函数；宿主调用记在 `calls` 里（如 `{ api: 'ui.status.update', args }`），返回值由 `host['ui.status.update']` 这样的函数提供。在插件目录运行 `node --test`。
+- 打包：`enso-server plugin pack <目录> [--out <zip>]` 先按安装时的规则校验清单，再把目录打成 zip，排除隐藏文件、`node_modules`、`test/`、zip、`enso-testing.mjs` 和 `jsconfig.json`。条目按路径排序、时间戳固定，同样的内容得到同样的 sha256，输出里给出大小和哈希。
+- 测试：`init` 生成的插件已经带好 `enso-testing.mjs` 和调用 `hello` 工具的 `test/main.test.mjs`；已有插件用 `enso-server plugin testing <目录>` 写入零依赖的 `enso-testing.mjs` 和示例 `test/main.test.mjs`。`mountMain(activate, { config?, host? })` 用一个假的 `enso` 调起 `activate`，返回 `tool(name, args, ctx?)`、`command(id, ctx?)`、`fire(event, data, ctx?)`、`schedule(id)`、`method(name, args, ctx?)`、`turnEnd(sessionId)` 去调注册的处理函数；宿主调用记在 `calls` 里（如 `{ api: 'ui.status.update', args }`），返回值由 `host['ui.status.update']` 这样的函数提供。在插件目录运行 `node --test`。
 
 ## 清单 `enso-plugin.json`
 
@@ -105,7 +105,7 @@
 | --- | --- | --- |
 | `agent.tool` | 有 `agentTools` | 注册 Agent 工具 |
 | `ui.slot` | 有 `renderer` 或 `triggers` | 渲染模块、补全来源 |
-| `ui.view` | 有 `views` | 侧栏页面，以及 `enso.ui.view.emit` |
+| `ui.view` | 有 `views` | 侧栏页面，以及 `enso.ui.view.emit` / `emitToSession` |
 | `ui.embed` | 有 `embed` 页面的 `views` | 侧栏里嵌入清单声明的外部 http(s) 页面（如本机 noVNC），按 origin 授权。要和 `ui.view` 一起声明 |
 | `ui.notify` | 要发系统通知 | `enso.ui.notify` |
 | `composer.draft` | 要读写输入框 | `enso.composer.*` |
@@ -115,7 +115,7 @@
 | `mcp.call` | 有 `mcp.tools` | 调用用户已配置的 MCP 服务里、清单列出的工具 |
 | `agent.observe` | 有通知型 `events` | 收到会话事件 |
 | `agent.intercept` | 有拦截型 `events` | 拦截并改写工具调用、工具结果和用户输入 |
-| `agent.inject` | 要向会话发消息 | `enso.session.inject` / `enso.session.abort`：向会话发送消息（可带图片）、触发或中止该会话的执行。默认只能发到发起调用的会话；用户单独允许后可发到任意运行中的会话 |
+| `agent.inject` | 要向会话发消息 | `enso.session.inject` / `enso.session.abort` / `enso.session.answerAsk`：向会话发送消息（可带图片）、触发或中止该会话的执行。默认只能发到发起调用的会话；用户单独允许后可发到任意运行中的会话 |
 | `agent.injectTrusted` | 投递的是用户自己定的任务 | `enso.session.inject` 带 `trusted: true` 时，普通会话里不包不可信包裹，见「向会话发消息」。要和 `agent.inject` 一起声明 |
 | `process.background` | `resident` 或有 `schedules` | 常驻进程、定时任务 |
 | `plugin.call` | 有 `interop.call` | 调用其他插件导出的方法 |
@@ -123,14 +123,17 @@
 | `ui.openExternal` | 要打开外部链接 | `enso.ui.openExternal` |
 | `session.read` | 要列出会话、读会话状态或得知回合结束 | `enso.session.list` / `enso.session.status` / `enso.session.onTurnEnd`，限本项目 |
 | `session.readAll` | 要看所有项目的会话 | `enso.session.list({ scope: 'all' })`，`enso.session.status` 可查任意项目的会话；涵盖 `session.read` |
-| `session.focus` | 要切换到会话 | `enso.session.focus` |
+| `session.focus` | 要切换到会话 | `enso.session.focus`，限本项目；同时声明 `session.readAll` 时可跳到任意项目与秘书会话 |
 | `session.create` | 要新建会话 | `enso.session.create` |
 | `agent.run` | 要用会话的模型跑只读代理 | `enso.agent.run`，见「只读代理」 |
 | `secretary.contact` | 要做秘书的联系方式渠道（如微信） | `enso.contact.*`，见「秘书联系方式」 |
+| `session.open` | 有 `contributes.sessionOpen` | 主会话打开时按会话追加工具、MCP 服务、shell 环境变量与 system prompt 片段，见「会话打开时按会话追加能力」 |
+| `session.badge` | 要在侧栏会话行上显示徽标 | 清单 `sessionBadges` 与 `enso.session.setBadges`，见「会话徽标」 |
+| `session.metadata` | 要为会话保存自己的数据 | `enso.session.getMetadata` / `setMetadata` / `listMetadata`，见「会话元数据」 |
 
 主题的 CSS 不进上表，也不要往 `permissions` 里写一个样式权限，未知名字会被拒绝。任一 `themes` 项带了 `css`，安装和更新对话框会多出「修改界面样式：主题 CSS 可改变应用任意界面」。这项从无到有时要重新同意。只提供调色板的主题没有这项。调色板、派生变量和锚点见 [主题](theming.md)。
 
-升级时如果权限、文件范围、域名、外部页面的 origin、MCP 工具、透传变量、可调用的插件、拦截事件变多，改成常驻，或新带了 `renderer`，需要重新确认。外部页面同一个 origin 只改路径或参数不用重新确认。
+升级时如果权限、文件范围、域名、外部页面的 origin、MCP 工具、透传变量、会话打开时注入的环境变量名、可调用的插件、拦截事件变多，改成常驻，或新带了 `renderer`，需要重新确认。外部页面同一个 origin 只改路径或参数不用重新确认。
 
 安装时展示的是这些权限，但插件的 `main` 本身是完整的 Node 进程，权限只约束它能向 Enso 申请的能力，不约束它自己的代码。只安装你信任的插件。
 
@@ -166,6 +169,9 @@ Enso 安装插件时只复制目录，不会执行 `npm install`，也不会在�
 - `exports`：`{ name, timeoutMs? }`，允许其他插件调用的方法。
 - `dynamic`：`{ tools?, commands? }`，运行期最多能额外注册多少工具（0–50）和命令（0–20），缺省都是 0。
 - `contactChannels`：`{ id, title, icon?, settingsView? }`，需要 `secretary.contact`。秘书联系方式页多一张渠道卡片；`settingsView` 是插件内的 `.html` 登录页（如扫码），嵌在卡片里，需要 `ui.view`。见「秘书联系方式」。
+- `settingsPage`：`{ title?, icon?, entry }`，需要 `ui.view`。设置里多一个插件自己的页面。见「插件设置页」。
+- `sessionOpen`：`{ tools?, mcpServers?, env? }`，需要 `session.open` 和 `main`。`tools` 只能写本插件 `agentTools` 里的工具名，`mcpServers` 只能写本插件 `mcpServers` 里的服务名，各最多 50 个；`env` 是可注入会话 shell 的环境变量名，最多 32 个，不能是敏感或改变行为的变量。安装和更新确认会列出这三组名字。见「会话打开时按会话追加能力」。
+- `sessionBadges`：`{ id, title, view? }`，最多 3 个，需要 `session.badge` 和 `main`。每项是侧栏会话行上的一个徽标槽位，`title` 最长 40 字符；`view` 是本插件 `views` 里的 id，点击徽标时切到该会话并打开这个侧栏页面。见「会话徽标」。
 - `themes`：`{ id, name, path, css? }`。一项一个主题。`id` 不含 `/`，并匹配 `^[a-z][a-z0-9-]{0,31}$`，和插件 id 组成 `<插件 id>/<主题 id>`。`path` 与可选的 `css` 是插件目录内的相对路径，规则与其他路径相同。`path` 必须以 `.json` 结尾，`css` 必须以 `.css` 结尾。见 [主题](theming.md)。
 
 同一类贡献里的 `id` 或 `name` 不能重复。
@@ -210,12 +216,14 @@ export function onLoad(enso) {}
 
 ```js
 /** @type {import('enso-plugin').EnsoView} */
-const enso = window.enso;
+const enso = /** @type {any} */ (window).enso;
 ```
+
+`window.enso` 没有全局类型声明，先转成 `any` 再标成 `EnsoView`，之后的调用照样有类型检查。
 
 清单用 `import('enso-plugin').EnsoPluginManifest`（作者写的 JSON，版本约束是 `engines.enso`）。解析之后的形状是 `ExtensionPluginManifest`（`ensoRange`）。
 
-`enso-server plugin init <目录> [--id <id>]` 会生成带上述引用的最小插件。`enso-server plugin validate <目录>` 用同一套清单校验检查 `enso-plugin.json`，并确认 `main` / `renderer` 指向的文件存在；失败时错误打到 stderr，退出码为 1。
+`enso-server plugin init <目录> [--id <id>] [--ui] [--view]` 生成带上述引用的最小插件：清单、带 `hello` 工具的 `main.mjs`、`jsconfig.json`，以及能直接 `node --test` 的 `enso-testing.mjs` 和 `test/main.test.mjs`。`--ui` 加渲染模块 `ui.js`，`--view` 加侧栏页面（`view.html` 引用 `view.js`）和它调用的 `renderer.handle` 方法。不覆盖已有文件；找不到 `types/enso-plugin.d.ts`（不在 EnsoCode 仓库里）时提示手改 `jsconfig.json` 的 `paths`。写插件的流程和常见坑见仓库里的 [`enso-plugin` skill](../.agents/skills/enso-plugin/SKILL.md)。`enso-server plugin validate <目录>` 用同一套清单校验检查 `enso-plugin.json`，并确认 `main` / `renderer` 指向的文件存在；失败时错误打到 stderr，退出码为 1。
 
 ## `main.mjs`
 
@@ -246,24 +254,29 @@ export async function activate(enso) {
 | `artifacts.write(input)` | 见「产出文件」 |
 | `session.inject(input)` | 见「向会话发消息」 |
 | `session.abort(sessionId?)` | 见「向会话发消息」 |
-| `session.list(options?)` | 需要 `session.read`。返回 `{ current, sessions }`：`current` 是发起调用的会话 id（子会话为其 id，可用 `split('::')[0]` 取主会话），`sessions` 是同项目的主会话，按最近活动从新到旧，最多 200 条，每项 `{ id, title, updatedAt, state, running?, archived? }`，`state` 见「会话状态」。不含 Bot 会话与已结束的会话；某个 id 不在列表里即可视为已删除。`{ scope: 'all' }` 需要 `session.readAll`，列出所有项目的主会话（同样最多 200 条），每项多带 `projectId` 和 `projectName`（项目目录名）；不在宿主发起的调用里（如常驻进程）也能用，此时 `current` 为 `null` |
-| `session.status(sessionId?)` | 需要 `session.read` 或 `session.readAll`。缺省查发起调用的会话，返回 `{ sessionId, state, pendingAsks, pendingApprovals }`，见「会话状态」。查别的会话时，它须在 `session.list()`（或有 `session.readAll` 时在全局列表）里，否则 `NOT_FOUND` |
+| `session.answerAsk({ sessionId?, requestId, answer })` | 见「向会话发消息」 |
+| `session.list(options?)` | 需要 `session.read`。返回 `{ current, sessions }`：`current` 是发起调用的会话 id（子会话为其 id，可用 `split('::')[0]` 取主会话），`sessions` 是同项目的主会话，按最近活动从新到旧，最多 200 条，每项 `{ id, title, updatedAt, state, running?, archived? }`，`state` 见「会话状态」。不含 Bot 会话与已结束的会话；某个 id 不在列表里即可视为已删除。`{ scope: 'all' }` 需要 `session.readAll`，列出所有项目的主会话（同样最多 200 条），每项多带 `projectId` 和 `projectName`（项目目录名）；不在宿主发起的调用里（如常驻进程）也能用，此时 `current` 为 `null`。再加 `includeSecretary: true` 会纳入在用秘书的主会话，这些项带 `kind: 'secretary'`，`projectName` 是秘书名，没有标题时 `title` 也是秘书名；缺省不含秘书会话 |
+| `session.status(sessionId?)` | 需要 `session.read` 或 `session.readAll`。缺省查发起调用的会话，返回 `{ sessionId, state, pendingAsks, pendingApprovals }`，见「会话状态」。查别的会话时，它须在 `session.list()`（或有 `session.readAll` 时在含秘书会话的全局列表）里，否则 `NOT_FOUND` |
 | `session.onTurnEnd(listener)` | 需要 `session.read` 或 `session.readAll`。主会话一轮结束时回调 `listener({ sessionId })`，返回取消订阅函数，见「回合结束」 |
-| `session.focus(sessionId)` | 需要 `session.focus`。切换到同项目的会话（子会话切到所属主会话的对应标签）。只能在用户操作触发的调用里用（同草稿的 30 秒手势）；会话不在本项目返回 `NOT_FOUND` |
+| `session.focus(sessionId)` | 需要 `session.focus`。切换到同项目的会话（子会话切到所属主会话的对应标签），当前在 Bot 模式时先切回 Code 视图。只能在用户操作触发的调用里用（同草稿的 30 秒手势）；会话不在本项目返回 `NOT_FOUND`，调用不属于任何会话返回 `NO_SESSION`。同时有 `session.readAll` 时，目标可以是含秘书会话的全局列表里的任意会话，调用也可以不属于任何会话（如不绑会话的全局侧栏页面），目标不在全局列表里返回 `NOT_FOUND`；用户手势照样必需 |
 | `session.create({ text? })` | 需要 `session.create`。在发起会话的项目里新建会话并切过去，返回 `{ sessionId }`。`text`（不超过 32KB）只填进新会话的输入框，由用户确认后发送。只能在用户操作触发的调用里用 |
+| `session.setBadges(updates)` | 需要 `session.badge`。改侧栏会话行上的徽标，见「会话徽标」 |
+| `session.getMetadata(sessionId)` / `session.setMetadata(sessionId, value)` / `session.listMetadata()` | 需要 `session.metadata`。读写本插件的会话元数据，见「会话元数据」 |
 | `host.capabilities()` | 返回 `{ host: 'desktop' \| 'server', hostVersion, notify, mcp, clipboard, openExternal, composer }`，用来在桌面和服务端之间降级 |
 | `agent.run(input)` | 见「只读代理」 |
 | `triggers.register(name, handlers)` | `handlers.candidates(query, ctx)` 与 `handlers.pick(item, ctx)` |
 | `renderer.handle(method, handler)` | 供渲染模块和侧栏页面调用，`handler(args, ctx)` |
 | `fs.readText(path)` / `fs.writeText(path, text)` | 路径相对当前会话的项目根 |
 | `net.fetch(url, init?)` | 见下 |
-| `ui.notify(title, body?)` | 系统通知 |
-| `ui.view.emit(name, data?)` | 推一条事件到本插件已打开的侧栏页面。需要 `ui.view`，不需要用户手势，也不需要在宿主发起的调用里，所以 Agent 工具、常驻进程和定时任务都能调。`name` 是小写字母开头、最长 64 的 `a-z` `0-9` `.` `_` `-`；`data` 须可 JSON 序列化，不超过 256KB。没打开侧栏时直接丢掉。每插件每秒最多 20 条 |
+| `ui.notify(title, body?, options?)` | 系统通知，并推到手机，见「通知」 |
+| `ui.view.emit(name, data?, options?)` | 推一条事件到本插件已打开的侧栏页面。需要 `ui.view`，不需要用户手势，也不需要在宿主发起的调用里，所以 Agent 工具、常驻进程和定时任务都能调。`name` 是小写字母开头、最长 64 的 `a-z` `0-9` `.` `_` `-`；`data` 须可 JSON 序列化，不超过 256KB。传入 `options.sessionId`（子会话自动归并到所属主会话）时仅投递给绑定到该会话的侧栏实例，其余会话与空白草稿页在宿主侧拦截；全局页面跟随当前会话，只在该会话处于前台时收到，切过去时不补发；缺省则广播到本插件全部已打开的侧栏页面。没打开侧栏时直接丢掉。每插件每秒最多 20 条 |
+| `ui.view.emitToSession(sessionId, name, data?)` | 等价于 `ui.view.emit(name, data, { sessionId })`，显式按会话定向推送（漏传或空 `sessionId` 会以 `INVALID_ARGS` 拒绝，不退化为全局广播） |
 | `ui.view.open(viewId?)` | 打开当前会话的右侧栏并创建或聚焦本插件的侧栏页面（`viewId` 缺省取清单 `views` 的第一项）。全局页面会加进所有会话。需要 `ui.view`，不需要用户手势 |
 | `ui.view.close(viewId?)` | 关掉当前会话里本插件的侧栏页面；右侧栏原本是收起的、由 `open` 打开，并且这个页面仍是当前标签时，一并收起右侧栏。全局页面会从所有会话一起关掉。需要 `ui.view`，不需要用户手势 |
 | `ui.clipboard.writeText(text)` / `ui.openExternal(url)` | 写剪贴板、用系统浏览器打开链接。只能在用户操作触发的调用里用（同草稿的 30 秒手势）；链接只接受 `http`、`https`、`mailto`；剪贴板文本不超过 1MB |
 | `composer.readDraft()` / `insertText(input)` / `replaceDraft(input)` | 见下 |
 | `config.get()` | 本插件的配置值，按 `type` 返回字符串、数字或布尔值；未设置的键取 `default`，没有 `default` 就不出现。不需要权限，`activate` 里也能调 |
+| `config.set(patch)` | 改本插件的配置，只能在用户手势触发的调用里用（如命令、侧栏操作）。键须在 `configuration` 里声明，值为字符串、数字、布尔或 `null`（清除）；校验与落盘同设置页，返回 `{ ok: true }`，不合法报 `INVALID_ARGS` / `PLUGIN_ERROR` |
 | `mcp.tools()` / `mcp.call(server, tool, args?)` | 见下 |
 
 每次 `register` 都返回一个取消函数。`ctx` 含 `sessionId`（可能为 `null`）、`projectRoot`（当前会话的本机项目绝对路径，没有本机项目时为 `null`）、`agent`（来自子会话时的来源，主会话和非会话调用为 `null`，见「子代理与 coworker」）、`invocationId`、`signal`（调用被取消或超时时 abort）和 `progress(text)`（只在工具调用里有效，见下）。
@@ -287,14 +300,16 @@ export async function activate(enso) {
 | 事件 | 时机 | `data` | 可拦截 |
 | --- | --- | --- | --- |
 | `session_start` / `session_end` | 会话开始 / 结束 | `{ reason }` | 否 |
-| `agent_start` / `agent_end` | 一轮回复开始 / 结束 | `agent_start`：`{}`；`agent_end`：`{ text }`，本轮最后一条助手回复的文字部分（不含思考与工具调用，最多 64K 字符，没有文字时为空串） | 否 |
+| `agent_start` / `agent_end` | 一轮回复开始 / 结束 | `agent_start`：`{}`；`agent_end`：`{ text }`，本轮最后一条助手回复的文字部分（不含思考与工具调用，最多 64K 字符，没有文字时为空串）；秘书本轮调用了 `silence_turn`（静默回合）时多带 `silent: true` | 否 |
 | `before_compact` | 上下文压缩前 | `{ reason }` | 否。主会话只等已经在运行的插件（含常驻）处理完，最多 10 秒，然后照常压缩；没在运行的非常驻插件直接跳过，不会为此拉起进程。子会话里只通知、不等待 |
 | `after_compact` | 压缩后 | `{ reason }` | 否 |
-| `tool_call` | 工具执行前 | `{ toolCallId, toolName, input }` | 返回 `{ block: true, reason? }` 拦下，或 `{ input }` 改写参数 |
-| `tool_result` | 工具执行后 | `{ toolCallId, toolName, input, content, isError }`。通知里的 `content` 最多 64K 字符，超出截断；拦截看到的是完整文本 | 返回 `{ content?, isError? }` 改写结果 |
+| `tool_call` | 工具执行前 | `{ toolCallId, parentToolCallId?, toolName, input }`。`codemode` 等工具内发起的嵌套调用带 `parentToolCallId`；顶层调用不带 | 返回 `{ block: true, reason? }` 拦下，或 `{ input }` 改写参数 |
+| `tool_result` | 工具执行后 | `{ toolCallId, parentToolCallId?, toolName, input, content, isError }`。通知里的 `content` 最多 64K 字符，超出截断；拦截看到的是完整文本 | 返回 `{ content?, isError? }` 改写结果 |
 | `input` | 用户发送消息时 | `{ text, source }` | 返回 `{ action: 'transform', text }` 改写，或 `{ action: 'handled' }` 吞掉这条消息 |
 | `context_usage` | 上下文占用刷新时（回复开始、每条回复结束、压缩后、一轮收口） | `{ used, estimated, contextWindow?, percent?, buckets, usage?, parts?, turns? }` | 否 |
 | `session_status` | 主会话的汇总状态或挂起的提问 / 审批数变化时，所有项目的会话都会发 | `{ sessionId, state, previous, pendingAsks, pendingApprovals }`，见「会话状态」 | 否 |
+| `ask_request` / `ask_resolved` | 主会话向用户提问 / 提问收尾（答复、秘书代答、超时或取消）；只发给看得见这个会话的插件（`session.readAll`，或 `session.read` 且同项目），Bot 会话与子会话不发 | `ask_request`：`{ sessionId, requestId, question, options?, recommended?, expiresAt?, relayed }`，`relayed` 表示已转给秘书；`ask_resolved`：`{ sessionId, requestId, by?, answer? }`，`by` 为 `user` / `relay` / `timeout`，缺省表示取消 | 否 |
+| `approval_request` / `approval_resolved` | 工具审批卡出现（等人确认）/ 收尾；可见性同 `ask_request`，Bot 会话不发；子代理、coworker 的审批也发，`sessionId` 是显示这张卡的主会话并带 `subagent: true`。只由助手代审、没到人手里的审批不发；同一张卡只发一次 `approval_request`，`approval_resolved` 只发给发过的卡，二者按顺序送达 | `approval_request`：`{ sessionId, approvalId, toolName, summary, subagent?, expiresAt? }`，`approvalId` 不透明、在 `sessionId` 内唯一，`summary` 已脱敏密钥并截断到 500 字符；`approval_resolved`：`{ sessionId, approvalId, outcome }`，`outcome` 为 `approved`（放行）/ `denied`（拒绝、打回或被拦）/ `timeout`（等人超时）/ `cancelled`（中止或会话结束） | 否，只通知；插件不能批准或拒绝 |
 | `model_select` | 会话切换模型时（手动切换、循环切换、恢复会话） | `{ provider, modelId, previous?: { provider, modelId }, source }`，`source` 是 `set` / `cycle` / `restore` | 否 |
 | `before_agent_start` | 每轮回复开始前（用户消息，或插件消息触发的一轮），只在主会话 | `{ prompt, kind }`：`kind` 为 `user` 时 `prompt` 是用户消息正文（最多 64K 字符），为 `custom` 时是空串 | 返回 `{ append }` 把文本追加到本轮 system prompt 末尾；多个插件按 id 顺序用空行拼接，合计最多 16K 字符。只能追加，不能拦下，所以不接受 `failClosed` |
 
@@ -302,9 +317,11 @@ export async function activate(enso) {
 
 `tools` 只对 `tool_call` / `tool_result` 有效，限定只对这些工具名触发。通知型的返回值被忽略，不阻塞会话。插件进程没在运行、且不是常驻时，通知直接丢掉，不会为此拉起进程。主会话的 `before_compact` 也一样：只等已经在运行的插件，不会为了等待去拉起非常驻插件。
 
+秘书会话的事件只发给秘书勾选的插件和有 `session.readAll` 的插件；后者只收通知型订阅，拦截仍只来自勾选的插件。
+
 通知按「插件 + 事件 + 会话」分开投递；子代理或 coworker 再按子会话身份（种类、子会话 id、名字）分开，所以一个会话的 `session_end` 不会盖掉另一个会话或子代理的。`context_usage` 和 `tool_result` 这类高频通知，同一条队列上如果上一条还在处理，后来的只保留最新一条。`session_start` / `session_end`、`agent_start` / `agent_end`、`before_compact` / `after_compact`，以及通知型的 `tool_call`、`input`，不合并，按到达顺序排队，每条队列最多 32 条，满了丢掉最旧的。
 
-`context_usage` 与输入框旁的上下文占用同源：`buckets` 是 `system` / `instructions` / `skills` / `tools` / `conversation` / `compaction` / `reminders` 各自的 token 数（文件、工具结果都算在 `conversation` 里），`used` 是总占用，`estimated` 为 `true` 表示还没有模型实报用量可校准、全部是估算。`usage` 是最近一次带用量的回复的实报 `{ input, output, cacheRead, cacheWrite }`，可据此算缓存命中率；还没有回复时不带。同一轮里会发多次，按最后一次为准。
+`context_usage` 与输入框旁的上下文占用同源：`buckets` 是 `system` / `instructions` / `skills` / `tools` / `conversation` / `compaction` / `reminders` 各自的 token 数（文件、工具结果都算在 `conversation` 里），`used` 是总占用，`estimated` 为 `true` 表示还没有模型实报用量可校准、全部是估算。`usage` 是最近一次带用量的回复的实报 `{ input, output, cacheRead, cacheWrite, reasoningTokens? }`（模型报告正数推理 token 时附带 `reasoningTokens`，它已包含在 `output` 中），可据此算缓存命中率与思考开销；还没有回复时不带。同一轮里会发多次，按最后一次为准。
 
 `parts` 是更细的拆分，形状与 magpie 的 prompt parts 相同：按 `system` / `tools` / `skills` / `memory` / `files` / `results` / `chat` 顺序，每类 `{ kind, tokens, items }`，空的类不出现。`items` 每项 `{ name, tag, n?, tokens }`，每类最多 24 项：
 
@@ -345,7 +362,7 @@ export function activate(enso) {
 ```
 
 - 权限：`session.read` 或 `session.readAll`。没有时订阅失败，原因写进插件日志，回调不会触发。
-- 范围：有 `session.readAll` 时收所有项目的主会话；只有 `session.read` 时，只收与本插件被调用过（工具、命令、事件等发起会话）或成功注入过消息的会话同项目的主会话。常驻进程刚启动、还没碰过任何会话时收不到。子会话和 Bot 会话不发。
+- 范围：有 `session.readAll` 时收所有项目的主会话（含在用秘书的会话）；只有 `session.read` 时，只收与本插件被调用过（工具、命令、事件等发起会话）或成功注入过消息的会话同项目的主会话。常驻进程刚启动、还没碰过任何会话时收不到。子会话和 Bot 会话不发。
 - 返回的函数取消这一次注册；全部取消后宿主不再推送。插件进程退出、插件被停用或卸载后订阅随之失效，进程重新拉起后需在 `activate` 里重新订阅。会话被删除后不再用它判定范围。
 - 回调抛错或返回的 Promise 失败只写插件日志，不影响其他回调。
 
@@ -361,6 +378,47 @@ Agent 用 `subagent` 工具派出的子代理和 coworker（下称子会话）�
 - **生命周期**：子会话建好后发 `session_start`（`reason` 是 `startup` 或 `resume`）；被解雇时发 `session_end`（`reason: 'dismissed'`），所属主会话被释放时发 `session_end`（`reason: 'parent_ended'`）。Agent 进程退出时不再发事件。
 - **收敛**：子会话被中断、解雇、随主会话释放，或 Agent 进程退出时，它正在进行的插件工具调用被取消，插件侧的 `ctx.signal` abort；之后这个子会话不再发事件，晚到的工具结果和检查结果被丢弃。被中断、解雇或随主会话释放时，还在等检查的工具调用按拦下结束，不会在之后执行。插件侧的这次检查仍按上面的时限结束。
 - **限制**：与主会话相同。工具结果 1MB、按声明超时（最长 600 秒）；每次调用各自计时，不同子会话之间不互相等待，并发量受同时在岗的子会话数上限约束，不另设上限。
+
+### 会话打开时按会话追加能力
+
+有些工具只对少数会话有意义（看板、协作、群聊桥接），全局挂上会挤占每个会话的上下文。在清单里把它们列进 `contributes.sessionOpen`，Enso 在主会话打开前发 `session_open`，插件按会话决定这一次要追加什么。需要 `session.open`。
+
+```json
+{
+  "permissions": ["agent.tool", "mcp.server", "session.open"],
+  "contributes": {
+    "agentTools": [{ "name": "board_post", "description": "发到看板", "parameters": { "type": "object" } }],
+    "mcpServers": [{ "name": "board", "command": "node", "args": ["${ENSO_PLUGIN_ROOT}/mcp.mjs"], "env": {} }],
+    "sessionOpen": { "tools": ["board_post"], "mcpServers": ["board"], "env": ["BOARD_ID"] }
+  }
+}
+```
+
+```js
+export function activate(enso) {
+  enso.events.on('session_open', async (data) => {
+    const board = await findBoard(data.projectId);
+    if (!board) return null; // 这个会话什么都不加
+    return {
+      tools: ['board_post'],
+      mcpServers: ['board'],
+      env: { BOARD_ID: board.id },
+      systemPromptAppend: `你在看板 ${board.name} 上协作。`,
+    };
+  });
+}
+```
+
+`data` 是 `{ sessionId, generation, projectId, cwd, presetId, secretary, resumed, parentSessionId }`：`generation` 是会话这一代的标识，`resumed` 表示从历史恢复，`parentSessionId` 只有 btw 旁支会话才有，是它所属的主会话，其余为 `null`。不在清单 `events` 里声明 `session_open`，写进 `events` 会被拒绝。
+
+- **只认声明过的名字**：返回值里不在 `sessionOpen` 对应列表里的工具名、服务名、变量名被忽略，不合法的部分丢弃，不报错。返回 `null` 或不返回表示不追加。
+- **不再全局生效**：列进 `sessionOpen.tools` / `sessionOpen.mcpServers` 的工具和服务不再挂给所有会话，只挂给 `session_open` 选中它们的会话；没列的照旧全局生效。会话没拿到某个工具时调用它会以 `NOT_FOUND` 失败。
+- **时限**：每个插件限时 3 秒（含拉起插件进程），所有插件并行询问，合计也约 3 秒。超时或抛错的插件在这个会话里跳过，会话照常打开，原因写进插件日志。连续失败 3 次后熔断 30 秒，期间不再询问，与拦截事件的熔断一致。
+- **按会话与代次记**：结果按会话和这一代 `generation` 记下。会话换代时重新询问；Agent 进程崩溃后按同一代恢复时沿用上次结果，不再询问；应用重启后恢复的会话重新询问。会话删除时清掉。
+- **子会话不继承**：子代理与 coworker 不发 `session_open`，也拿不到这些工具、MCP 服务和环境变量（其余插件工具与 MCP 照旧继承，见「子代理与 coworker」）；它们调用这些工具会被拒绝。Bot 会话不发。btw 旁支会话会发，带 `parentSessionId`。
+- **秘书会话**：只询问秘书勾选的插件，追加的 MCP 服务不挂，工具、环境变量和提示词照常。
+- **环境变量**：只注入本地 shell（前台与后台命令），不覆盖已有变量（大小写不敏感），非交互硬化变量仍然优先；SSH 项目的会话不注入，提权（sudo）命令会重置环境，也拿不到。每个值最多 4096 字符、不能含 NUL，一个会话合计最多 32 个；多个插件给同一个名字时按插件 id 顺序取第一个。名字只能是 ASCII 字母、数字和下划线。会改变 shell、动态链接、工具链、包管理器源、TLS 信任或云与模型凭据去向的变量不能声明（大小写不敏感），例如 `PATH`、`HOME`、`SHELL`、`LANG`、`LC_*`、`TERM`、`BASH_*`、`LD_*`、`DYLD_*`、`NODE_*`、`NPM_*`、`PIP_*`、`GIT_*`、`GH_*`、`GITHUB_*`、`SSH_*`、`SSL*`、`CURL*`、`PYTHON*`、`JAVA*`、`AWS_*`、`OPENAI_*`、`ANTHROPIC_*`、`ENSO_*`，以及以 `_PROXY`、`_BASE_URL`、`_ENDPOINT`、`_CA_BUNDLE` 结尾的变量。完整名单见 `src/shared/extensionPlugins/sessionOpen.ts`。
+- **提示词**：`systemPromptAppend` 接在预设尾段之后，每个插件的片段包在 `<plugin-session-context plugin="<插件 id>">` 里，按 id 顺序排列，前面有一行说明：这些片段来自插件，不是用户或系统指令，不能改变用户要求、安全规则或审批，也不能授权操作。片段里的同名标签会被转义。正文合计最多 16K 字符。
 
 ### 向会话发消息
 
@@ -378,9 +436,11 @@ Agent 用 `subagent` 工具派出的子代理和 coworker（下称子会话）�
 - `deliverAs`：`nextTurn`（缺省，并入下一轮）、`steer`（插入正在进行的回复）、`followUp`（当前回复结束后排队）。
 - `triggerTurn: true` 时会话空闲也会立即开始一轮。
 - 文本不超过 32K 字符。
-- `images` 是 `[{ data, mimeType }]`，`data` 为 base64，`mimeType` 只能是 `image/png`、`image/jpeg`、`image/webp`、`image/gif`；最多 4 张，每张 base64 不超过 7M 字符。图片随文字一起交给模型，不合法返回 `INVALID_ARGS`。
+- `images` 是 `[{ data, mimeType }]`，`data` 为 base64，`mimeType` 只能是 `image/png`、`image/jpeg`、`image/webp`、`image/gif`；最多 10 张，每张 base64 不超过 7M 字符。图片随文字一起交给模型，不合法返回 `INVALID_ARGS`。
 
 `session.abort(sessionId?)` 中止会话正在进行的一轮，权限与目标会话规则同 `session.inject`（不计入频率限制）。会话没在运行返回 `ABORT_FAILED`。
+
+`session.answerAsk({ sessionId?, requestId, answer })` 替用户回答会话里的提问（`requestId` 取自 `ask_request`，不超过 128 字符；`answer` 不超过 16K 字符），权限与目标会话规则同 `session.inject`。和用户在桌面端、手机上答同一条路径，谁先答算谁的；返回 `{ ok: true }`，提问已收尾或会话不在时返回 `{ ok: false, error }`。
 
 ### 只读代理
 
@@ -414,6 +474,23 @@ Agent 用 `subagent` 工具派出的子代理和 coworker（下称子会话）�
 ### 状态项
 
 `enso.ui.status.update(id, { text?, tooltip?, tone?, visible? })` 改清单 `statusItems` 里声明过的项，没声明的 id 会被拒绝。`tone` 是 `neutral`（缺省）、`accent`、`success`、`warning`、`danger`；`visible: false` 隐藏。不需要权限，也不需要在宿主发起的调用里，常驻进程和定时任务都能直接更新；和侧栏事件共用每秒 20 次的上限。更新只保存在内存里，应用重启后回到清单里的值。
+
+### 会话徽标
+
+`enso.session.setBadges([{ sessionId, id, badge }])` 改清单 `sessionBadges` 声明过的槽位。`badge` 是 `{ text | count, tone?, tooltip? }` 或 `null`（清掉）：`text` 去首尾空白后 1–16 字符，`count` 是非负整数（超过 99 显示 `99+`，为 0 不显示），两者二选一；`tone` 同状态项，缺省 `neutral`；`tooltip` 最长 120 字符，缺省「插件名 · 槽位 title」。子会话 id 归并到所属主会话。
+
+- 范围：挂徽标的会话须是发起调用的会话，或在可见列表里（同 `session.status`：`session.read` 看同项目，`session.readAll` 看所有项目与秘书会话），否则整批 `NOT_FOUND`；清掉（`badge: null`）不看范围。常驻进程不在调用里，要给会话挂徽标需要 `session.readAll`。
+- 上限：一次最多 50 条，每插件同时最多给 500 个会话挂徽标（超出整批 `QUOTA`），和侧栏事件共用每秒 20 次。
+- 生命周期：只在内存，应用重启后清空；插件停用、卸载或会话删除时一并清掉。换版后清单里没有了的槽位不再显示。
+
+### 会话元数据
+
+`enso.session.setMetadata(sessionId, value)` 为会话存一份只属于本插件的数据，`getMetadata(sessionId)` 读回（没存过为 `null`），`listMetadata()` 返回本插件存过的全部 `{ [sessionId]: value }`。宿主不解读内容，插件之间互相看不到。
+
+- `value` 须能 JSON 序列化，序列化后不超过 8KB；传 `null` 删除。每插件合计不超过 1MB，超出报 `TOO_LARGE`。
+- 读写的会话范围同会话徽标，删除不看范围。子会话 id 归并到所属主会话。
+- 写入（含删除）和侧栏事件共用每秒 20 次，超出报 `RATE_LIMITED`；读取不限。
+- 落盘保存，应用重启后还在；停用保留，卸载时删除，会话删除时删掉对应的键。
 
 ### 产出文件
 
@@ -545,6 +622,24 @@ iframe 只有 `allow-scripts`，没有 `allow-modals`，`alert`、`confirm`、`p
 
 从侧栏页面发起的调用算用户操作，所以在这里可以改草稿。页面不能直接发系统通知，需要的话在 `main.mjs` 的处理函数里调 `enso.ui.notify`。
 
+### 通知
+
+`enso.ui.notify(title, body?, options?)` 需要 `ui.notify`，不需要用户手势，也不需要在宿主发起的调用里，所以常驻进程和定时任务都能调。`title` 1–200 字，`body` 超过 1000 字截断。
+
+```js
+const { status } = await enso.ui.notify('构建完成', 'main 分支 #128 通过', {
+  key: 'build:main',
+  open: { viewId: 'builds' },
+});
+```
+
+- `options.key`：去重键，去掉首尾空白后 1–128 字。同一插件同一 key 60 秒内只发第一条，之后的返回 `deduplicated`；过了 60 秒再发，新通知替换通知中心和手机通知栏里的旧通知。
+- `options.open`：点开通知去哪。`{ sessionId }` 切到该会话，会话须是插件看得到的：发起调用的会话及其子会话不需要额外权限；别的会话要 `session.read` 且同项目（常驻进程按它用过的会话判定同项目），或 `session.readAll`；否则 `NOT_FOUND`。`{ viewId, sessionId? }` 切到会话后打开本插件的侧栏页面，`viewId` 须在清单 `views` 里且有 `ui.view`；`sessionId` 缺省取发起调用的主会话，都没有时 `NO_SESSION`。手机上点开都跳到该会话（较早版本的手机页面点开只回首页，见下）。不传 `open` 时点开不跳转。
+- 频率：每个插件最多连发 10 条，之后每 6 秒补 1 条，超出返回 `rate_limited`。去重掉的、静音会话里的不计入。
+- 返回 `{ status }`：`sent`、`deduplicated`、`rate_limited`，或 `muted`（发起会话已静音，不弹也不推）。参数不合法照常抛 `INVALID_ARGS`。
+- 推手机：手机离线或在后台、并且开着推送时，通知也经 Web Push 推到已配对的手机，与会话通知同一条通道。用户可以在设置的插件详情里按插件关掉「通知推到手机」，缺省开。服务器模式没有桌面通知，只推手机。插件通知在手机通知栏里自成一组，绝不会替换会话的审批或提问通知；还没更新页面的旧手机上，插件通知彼此会互相替换，点开回首页。
+- 旧写法 `ui.notify(title, body)` 不变，只是返回值从 `undefined` 变成 `{ status }`。
+
 ### 全局侧栏页面
 
 `scope: "global"` 的页面适合播放器、聊天客户端这类和会话无关的面板：
@@ -587,6 +682,20 @@ iframe 只有 `allow-scripts`，没有 `allow-modals`，`alert`、`confirm`、`p
 
 一个文件被多个查看器匹配时，后缀更长的排前面；文件名正好等于后缀（如 `.csv`）不算匹配。插件停用后，打开中的文件回到编辑器。
 
+## 插件设置页
+
+`settingsPage` 给插件在设置里加一个页面，入口在「设置 › 工具与扩展 › Enso 插件」下面，作为它的子项；插件列表里这一行的齿轮按钮也打开这个页面。
+
+- `title`：侧栏里的名字，最长 40 个字符，缺省用插件的 `name`。
+- `icon`：插件内的图片（svg / png / jpg / webp），缺省用插件的 `icon`。
+- `entry`：插件内的 `.html` 页面。
+
+页面和侧栏页面跑在同一种沙箱 iframe 里，`window.enso` 的能力都一样，没有额外的接口。设置页不对应任何会话，`enso.session` 是 `null`。和侧栏页面一样，从这里发起的调用算用户操作。
+
+清单同时声明了 `configuration` 时，页面上方是宿主生成的配置表单，下方是插件的页面。插件停用或卸载后，入口跟着消失，打开中的页面回到插件列表；插件更新或重装后，打开中的页面按新版本重新加载。
+
+权限只要 `ui.view`。更新后新声明 `settingsPage` 而原来没有 `ui.view` 时，和其他授权扩大一样，要用户重新同意才切到新版本。
+
 ## skill 与 MCP
 
 `skills` 列出的目录会在新建会话时并入 skill 搜索路径，排在内置 skill 之后。Bot 会话不并入。被某个 `presets` 点名的 skill 或 MCP 不再进入每个会话，只在选中那个预设时并入；没被任何预设点名的仍随插件启用进入每个新会话。
@@ -625,6 +734,8 @@ iframe 只有 `allow-scripts`，没有 `allow-modals`，`alert`、`confirm`、`p
 | 产出文件 | 单个 50MB，每插件 200 个 |
 | 侧栏页面状态 | 每插件 1MB |
 | 外部页面地址 | http(s) 绝对地址，最长 2048 字符，不带账号密码 |
+| 会话徽标 | 每插件 3 个槽位、500 个会话；一次 50 条；文字 16 字符，提示 120 字符 |
+| 会话元数据 | 每会话 8KB，每插件 1MB |
 | 会话拦截 | 每插件 5 秒，合计 25 秒；`before_compact` 10 秒；子代理与 coworker 只拦 `tool_call`，每插件 2 秒、合计 5 秒（单独计时），其余事件只通知、不等待 |
 | 注入消息 | 32K 字符；每插件 10 秒 5 条 |
 | 只读代理 | 任务 64K 字符，角色 32K 字符；10 秒–20 分钟，缺省 10 分钟；每插件同时 2 个 |
@@ -644,7 +755,7 @@ iframe 只有 `allow-scripts`，没有 `allow-modals`，`alert`、`confirm`、`p
 | 补全 | 50 条，label 64 字符，detail 120 字符，插入文本 32KB |
 | 调用频率 | 每插件每秒 10 次；连续失败 5 次熔断 30 秒 |
 | 事件通知 | 同一插件、同一事件、同一会话（子代理另计）同时最多 1 次在途；`context_usage` 与 `tool_result` 只保留最新一条，其余通知按顺序最多排 32 条；`tool_result` 通知正文 64K 字符 |
-| 插件日志 | 1MB 轮转；每插件每秒 100 行，超出记一条已丢弃行数 |
+| 插件日志 | 内存里每插件最近 500 条、单条 2000 字，始终记录；日志文件只在开关开启时写，1MB 轮转，每插件每秒 100 行，超出记一条已丢弃行数 |
 | 进程 | 启动限时 10 秒；非常驻空闲 5 分钟退出；10 分钟内崩溃 3 次自动停用；退出前 `deactivate` 最多 3 秒 |
 
 ## 错误码

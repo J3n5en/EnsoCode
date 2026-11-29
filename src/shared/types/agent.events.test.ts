@@ -396,6 +396,40 @@ describe('tool-output 事件跨进程边界', () => {
     expect(parseAgentWorkerEvent({ ...event, output: 42 })).toBeNull();
     expect(parseAgentWorkerEvent({ ...event, identity: undefined })).toBeNull();
   });
+
+  it('可选 ended 只接受 ok / error', () => {
+    expect(parseAgentWorkerEvent({ ...event, ended: 'ok' })).toEqual({ ...event, ended: 'ok' });
+    expect(parseAgentWorkerEvent({ ...event, ended: 'error' })).toEqual({
+      ...event,
+      ended: 'error',
+    });
+    expect(parseAgentWorkerEvent({ ...event, ended: true })).toBeNull();
+    expect(parseAgentWorkerEvent({ ...event, ended: 'OK' })).toBeNull();
+  });
+
+  it('可选 todos 只随收口事件、按 todo 清单形状通过', () => {
+    const todos = [
+      { content: 'a', status: 'in_progress' },
+      { content: 'b', status: 'pending' },
+    ];
+    const ended = { ...event, ended: 'ok', todos };
+    expect(parseAgentWorkerEvent(ended)).toEqual(ended);
+    expect(parseAgentWorkerEvent({ ...event, ended: 'ok', todos: [] })).toEqual({
+      ...event,
+      ended: 'ok',
+      todos: [],
+    });
+    // 没收口的增量不带清单
+    expect(parseAgentWorkerEvent({ ...event, todos })).toBeNull();
+    expect(parseAgentWorkerEvent({ ...ended, todos: 'x' })).toBeNull();
+    expect(
+      parseAgentWorkerEvent({ ...ended, todos: [{ content: 'a', status: 'done' }] })
+    ).toBeNull();
+    expect(
+      parseAgentWorkerEvent({ ...ended, todos: [{ content: 1, status: 'pending' }] })
+    ).toBeNull();
+    expect(parseAgentWorkerEvent({ ...ended, todos: [null] })).toBeNull();
+  });
 });
 
 describe('MCP 旁路事件收窄', () => {
@@ -644,6 +678,24 @@ describe('受保护动作底线协议', () => {
     expect(parseAgentCommand({ ...base, protectedActions: 'yes' })).toBeNull();
   });
 
+  it('spawn-parent 携 secretaryTrustedPluginIds：只有秘书会话可带，且是非空 id 列表', () => {
+    const base = { type: 'spawn-parent', identity: parent, cwd: '/repo', model };
+    expect(
+      parseAgentCommand({
+        ...base,
+        secretaryMode: true,
+        secretaryTrustedPluginIds: ['enso.telegram'],
+      })
+    ).toMatchObject({ secretaryTrustedPluginIds: ['enso.telegram'] });
+    expect(parseAgentCommand({ ...base, secretaryTrustedPluginIds: ['enso.telegram'] })).toBeNull();
+    for (const bad of ['enso.telegram', [''], [1], [null]]) {
+      expect(
+        parseAgentCommand({ ...base, secretaryMode: true, secretaryTrustedPluginIds: bad }),
+        JSON.stringify(bad)
+      ).toBeNull();
+    }
+  });
+
   it('approval-request 的 protected 只接受已知类别', () => {
     const event = {
       type: 'approval-request',
@@ -656,6 +708,26 @@ describe('受保护动作底线协议', () => {
     expect(
       parseAgentWorkerEvent({ ...event, request: { ...event.request, protected: 'nuke' } })
     ).toBeNull();
+  });
+
+  it('approval-resolved 的 outcome 可缺省；不认识的结果只丢字段，收尾照常', () => {
+    const event = { type: 'approval-resolved', identity: parent, seq: 2, requestId: 'r1' };
+    expect(parseAgentWorkerEvent(event)).toEqual(event);
+    for (const outcome of [
+      'allow',
+      'deny',
+      'revise',
+      'block',
+      'cancel',
+      'timeout',
+      'no-approver',
+    ]) {
+      expect(parseAgentWorkerEvent({ ...event, outcome })).toEqual({ ...event, outcome });
+    }
+    for (const outcome of ['approved', '', null, 1, ['allow']]) {
+      expect(parseAgentWorkerEvent({ ...event, outcome }), JSON.stringify(outcome)).toEqual(event);
+    }
+    expect(parseAgentWorkerEvent({ ...event, requestId: '', outcome: 'allow' })).toBeNull();
   });
 
   it('approval-request 的 guard 只接受非空 ruleId / reason；spawn-parent 的 dcgPath 须为非空字符串', () => {
@@ -792,5 +864,43 @@ describe('等人超时协议', () => {
     expect(
       parseAgentWorkerEvent({ ...ask, ask: { requestId: 'q', question: 'q', recommended: 'a' } })
     ).toBeNull();
+  });
+
+  it('ask-request 的扩展提问：kind 合法，confirm/select 必须带选项，placeholder 只能是字符串', () => {
+    const ask = (extra: Record<string, unknown>) => ({
+      type: 'ask-request',
+      identity: parent,
+      seq: 4,
+      ask: { requestId: 'q', question: 'q', ...extra },
+    });
+    for (const valid of [
+      ask({ options: ['Yes', 'No'], extension: { kind: 'confirm' } }),
+      ask({ options: ['a'], extension: { kind: 'select' } }),
+      ask({ extension: { kind: 'input', placeholder: 'name' } }),
+      ask({ extension: { kind: 'input' } }),
+    ]) {
+      expect(parseAgentWorkerEvent(valid)).toEqual(valid);
+    }
+    for (const invalid of [
+      ask({ extension: { kind: 'confirm' } }),
+      ask({ options: [], extension: { kind: 'select' } }),
+      ask({ options: [1], extension: { kind: 'select' } }),
+      ask({ options: ['a'], extension: { kind: 'editor' } }),
+      ask({ extension: { kind: 'input', placeholder: 3 } }),
+      ask({ extension: 'input' }),
+    ]) {
+      expect(parseAgentWorkerEvent(invalid)).toBeNull();
+    }
+  });
+
+  it('ask-respond 收任意字符串答复，空串是扩展提问的取消', () => {
+    const respond = { type: 'ask-respond', identity: parent, requestId: 'q', answer: '' };
+    expect(parseAgentCommand(respond)).toEqual(respond);
+    expect(parseAgentCommand({ ...respond, answer: '  x ' })).toEqual({
+      ...respond,
+      answer: '  x ',
+    });
+    expect(parseAgentCommand({ ...respond, answer: undefined })).toBeNull();
+    expect(parseAgentCommand({ ...respond, answer: 1 })).toBeNull();
   });
 });

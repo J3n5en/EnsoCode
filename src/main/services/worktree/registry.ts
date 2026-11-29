@@ -146,6 +146,21 @@ export class WorktreeRegistry {
     return projectId ? all.filter((r) => r.projectId === projectId) : all;
   }
 
+  /** 重复项目并入保留项目后，原登记改挂保留项目，否则会话的 worktree 因项目不符被当成不可用 */
+  reassignProject(fromProjectId: string, toProjectId: string, repoPath: string): void {
+    const previous = this.list(fromProjectId);
+    if (previous.length === 0) return;
+    for (const record of previous) {
+      this.records.set(record.conversationId, { ...record, projectId: toProjectId, repoPath });
+    }
+    try {
+      this.flush();
+    } catch (error) {
+      for (const record of previous) this.records.set(record.conversationId, record);
+      throw error;
+    }
+  }
+
   private flush(): void {
     mkdirSync(dirname(this.filePath), { recursive: true });
     const entries = [...this.records.entries()];

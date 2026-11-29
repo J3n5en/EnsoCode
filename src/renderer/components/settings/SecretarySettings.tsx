@@ -31,6 +31,7 @@ import { SecretaryAvatar } from '@/components/secretary/SecretaryAvatar';
 import { SecretaryDeleteDialog } from '@/components/secretary/SecretaryDeleteDialog';
 import { SecretaryProfileForm } from '@/components/secretary/SecretaryProfileForm';
 import { SecretaryResetDialog } from '@/components/secretary/SecretaryResetDialog';
+import { SecretaryTriggerSection } from '@/components/secretary/SecretaryTriggerSection';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
@@ -177,7 +178,8 @@ function BlurControl({
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
         onBlur={commit}
-        className="w-full min-w-0 max-w-full"
+        // field-sizing-content 下 rows 不生效：空态高度和纵向拖拽挂在内层 textarea（见 #648）
+        className="w-full min-w-0 max-w-full [&_textarea]:min-h-24 [&_textarea]:resize-y"
       />
     );
   }
@@ -213,7 +215,7 @@ function BlurRow({
 }) {
   const { status, mark } = useSavedFlash();
   return (
-    <SettingsRow label={label} status={status}>
+    <SettingsRow label={label} status={status} layout={multiline ? 'stack' : 'row'}>
       <BlurControl
         value={value}
         multiline={multiline}
@@ -241,15 +243,20 @@ function formatWhen(at: number | undefined, locale: string): string {
   });
 }
 
-/** 勾选给秘书用的 Enso 插件：只列已安装且已启用的，停用后勾选自动失效 */
+/**
+ * 勾选给秘书用的 Enso 插件：只列已安装且已启用的，停用后勾选自动失效。
+ * 勾选的插件下面可以单独信任：默认不信任；取消勾选时信任一并撤掉。
+ */
 function PluginPicker({
   pluginIds,
+  trustedPluginIds,
   busy,
   onChange,
 }: {
   pluginIds: string[];
+  trustedPluginIds: string[];
   busy: boolean;
-  onChange: (pluginIds: string[]) => void;
+  onChange: (next: { pluginIds?: string[]; trustedPluginIds: string[] }) => void;
 }) {
   const { t } = useI18n();
   const [plugins, setPlugins] = React.useState<ExtensionPluginSummary[]>([]);
@@ -268,35 +275,70 @@ function PluginPicker({
     );
   return (
     <div>
-      {enabled.map((plugin) => (
-        <label
-          key={plugin.id}
-          className={cn('flex cursor-pointer flex-wrap items-center gap-2 text-sm', DIVIDER)}
-          data-enso="secretary-plugin-row"
-          data-plugin-id={plugin.id}
-        >
-          <Checkbox
-            checked={pluginIds.includes(plugin.id)}
-            disabled={busy}
-            onCheckedChange={(checked) =>
-              onChange(
-                checked === true
-                  ? [...pluginIds, plugin.id]
-                  : pluginIds.filter((id) => id !== plugin.id)
-              )
-            }
-          />
-          <span className="min-w-0 flex-1 truncate">{plugin.name}</span>
-          <span className="shrink-0 text-xs text-muted-foreground">
-            {t('{{n}} tools', { n: plugin.tools.length })}
-          </span>
-          {plugin.permissions.includes('agent.inject') ? (
-            <span className="shrink-0 rounded bg-muted px-1.5 text-[10px] text-muted-foreground">
-              {t('Sends messages')}
-            </span>
-          ) : null}
-        </label>
-      ))}
+      {enabled.map((plugin) => {
+        const picked = pluginIds.includes(plugin.id);
+        const trusted = picked && trustedPluginIds.includes(plugin.id);
+        return (
+          <div key={plugin.id} className={DIVIDER}>
+            <label
+              className="flex cursor-pointer flex-wrap items-center gap-2 text-sm"
+              data-enso="secretary-plugin-row"
+              data-plugin-id={plugin.id}
+            >
+              <Checkbox
+                checked={picked}
+                disabled={busy}
+                onCheckedChange={(checked) =>
+                  checked === true
+                    ? onChange({ pluginIds: [...pluginIds, plugin.id], trustedPluginIds })
+                    : onChange({
+                        pluginIds: pluginIds.filter((id) => id !== plugin.id),
+                        trustedPluginIds: trustedPluginIds.filter((id) => id !== plugin.id),
+                      })
+                }
+              />
+              <span className="min-w-0 flex-1 truncate">{plugin.name}</span>
+              <span className="shrink-0 text-xs text-muted-foreground">
+                {t('{{n}} tools', { n: plugin.tools.length })}
+              </span>
+              {plugin.permissions.includes('agent.inject') ? (
+                <span className="shrink-0 rounded bg-muted px-1.5 text-[10px] text-muted-foreground">
+                  {t('Sends messages')}
+                </span>
+              ) : null}
+            </label>
+            {picked && plugin.tools.length > 0 ? (
+              <label
+                className="mt-2 flex cursor-pointer items-start gap-2 pl-6 text-xs"
+                data-enso="secretary-plugin-trust"
+                data-plugin-id={plugin.id}
+              >
+                <Checkbox
+                  className="mt-0.5"
+                  checked={trusted}
+                  disabled={busy}
+                  onCheckedChange={(checked) =>
+                    onChange({
+                      trustedPluginIds:
+                        checked === true
+                          ? [...trustedPluginIds.filter((id) => id !== plugin.id), plugin.id]
+                          : trustedPluginIds.filter((id) => id !== plugin.id),
+                    })
+                  }
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="text-foreground">{t('Trust this plugin in Full access')}</span>
+                  <span className="mt-0.5 block text-muted-foreground">
+                    {t(
+                      'Off by default. In Full access, calls this plugin’s tools without asking first on any turn; protected actions still ask.'
+                    )}
+                  </span>
+                </span>
+              </label>
+            ) : null}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -946,96 +988,6 @@ function SecretaryProfileSettings({ onDelete }: { onDelete?: () => void }) {
         </div>
       </SettingsSection>
 
-      <SettingsSection
-        title={t('Concurrent dispatch limit')}
-        description={t(
-          'The most dispatched sessions the secretary may run at the same time. Dispatches beyond the limit wait in line and start on their own when a slot frees up.'
-        )}
-        rowId="secretary.dispatchLimit"
-      >
-        {profile ? (
-          <div className="px-4 py-3 max-sm:px-3">
-            <SaveChips
-              enso="secretary-dispatch-limit"
-              value={String(profile.maxRunningDispatches)}
-              options={DISPATCH_LIMIT_OPTIONS}
-              onPick={async (value) => {
-                const maxRunningDispatches = Number(value);
-                if (busy || maxRunningDispatches === profile.maxRunningDispatches) return false;
-                return save({ maxRunningDispatches });
-              }}
-            />
-          </div>
-        ) : (
-          <p className="px-4 py-3 text-xs text-muted-foreground max-sm:px-3">
-            {t('The secretary has not been set up yet.')}
-          </p>
-        )}
-      </SettingsSection>
-
-      <SettingsSection
-        title={t('Plugins')}
-        description={t(
-          'Check a plugin to give the secretary its agent tools and skills. Tools that are not read-only ask for your approval on every call.'
-        )}
-        rowId="secretary.plugins"
-      >
-        {profile ? (
-          <PluginPicker
-            pluginIds={profile.pluginIds ?? []}
-            busy={busy}
-            onChange={(pluginIds) => void save({ pluginIds })}
-          />
-        ) : (
-          <p className="px-4 py-3 text-xs text-muted-foreground max-sm:px-3">
-            {t('The secretary has not been set up yet.')}
-          </p>
-        )}
-      </SettingsSection>
-
-      <SettingsSection
-        title={t('Skills')}
-        description={t(
-          'Skills the secretary may use. It proposes new ones in the chat; you confirm before anything is written.'
-        )}
-        rowId="secretary.skills"
-      >
-        {profile ? (
-          <div className="space-y-3">
-            <div>
-              <p className="px-4 pt-3 pb-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase max-sm:px-3">
-                {t('Secretary skills')}
-              </p>
-              <OwnSkills busy={busy} />
-            </div>
-            <GlobalSkillPicker
-              skillIds={profile.skillIds ?? []}
-              onChange={(skillIds) => void save({ skillIds })}
-            />
-          </div>
-        ) : (
-          <p className="px-4 py-3 text-xs text-muted-foreground max-sm:px-3">
-            {t('The secretary has not been set up yet.')}
-          </p>
-        )}
-      </SettingsSection>
-
-      <SettingsSection
-        title={t('Tools')}
-        description={t(
-          'Python or Node tools the secretary builds for itself. It proposes them in the chat; you confirm before anything is written. Read-only tools run directly, anything else asks for your approval on every call.'
-        )}
-        rowId="secretary.tools"
-      >
-        {profile ? (
-          <OwnTools busy={busy} />
-        ) : (
-          <p className="px-4 py-3 text-xs text-muted-foreground max-sm:px-3">
-            {t('The secretary has not been set up yet.')}
-          </p>
-        )}
-      </SettingsSection>
-
       {profile ? (
         <SettingsSection
           title={t('Style and interruptions')}
@@ -1107,6 +1059,33 @@ function SecretaryProfileSettings({ onDelete }: { onDelete?: () => void }) {
       ) : null}
 
       <SettingsSection
+        title={t('Concurrent dispatch limit')}
+        description={t(
+          'The most dispatched sessions the secretary may run at the same time. Dispatches beyond the limit wait in line and start on their own when a slot frees up.'
+        )}
+        rowId="secretary.dispatchLimit"
+      >
+        {profile ? (
+          <div className="px-4 py-3 max-sm:px-3">
+            <SaveChips
+              enso="secretary-dispatch-limit"
+              value={String(profile.maxRunningDispatches)}
+              options={DISPATCH_LIMIT_OPTIONS}
+              onPick={async (value) => {
+                const maxRunningDispatches = Number(value);
+                if (busy || maxRunningDispatches === profile.maxRunningDispatches) return false;
+                return save({ maxRunningDispatches });
+              }}
+            />
+          </div>
+        ) : (
+          <p className="px-4 py-3 text-xs text-muted-foreground max-sm:px-3">
+            {t('The secretary has not been set up yet.')}
+          </p>
+        )}
+      </SettingsSection>
+
+      <SettingsSection
         title={t('Sessions it may take over')}
         description={t(
           'Which sessions the secretary may message and stop without asking you first. Everything else still needs a confirmation card from the secretary.'
@@ -1135,6 +1114,70 @@ function SecretaryProfileSettings({ onDelete }: { onDelete?: () => void }) {
       >
         <Takeovers locale={locale} />
         <Untracked />
+      </SettingsSection>
+
+      <SettingsSection
+        title={t('Plugins')}
+        description={t(
+          'Check a plugin to give the secretary its agent tools and skills. Non-read-only tools ask for approval unless trusted below.'
+        )}
+        rowId="secretary.plugins"
+      >
+        {profile ? (
+          <PluginPicker
+            pluginIds={profile.pluginIds ?? []}
+            trustedPluginIds={profile.trustedPluginIds ?? []}
+            busy={busy}
+            onChange={(next) => void save(next)}
+          />
+        ) : (
+          <p className="px-4 py-3 text-xs text-muted-foreground max-sm:px-3">
+            {t('The secretary has not been set up yet.')}
+          </p>
+        )}
+      </SettingsSection>
+
+      <SettingsSection
+        title={t('Skills')}
+        description={t(
+          'Skills the secretary may use. New proposals always wait for your confirmation.'
+        )}
+        rowId="secretary.skills"
+      >
+        {profile ? (
+          <div className="space-y-3">
+            <div>
+              <p className="px-4 pt-3 pb-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase max-sm:px-3">
+                {t('Secretary skills')}
+              </p>
+              <OwnSkills busy={busy} />
+            </div>
+            <GlobalSkillPicker
+              skillIds={profile.skillIds ?? []}
+              onChange={(skillIds) => void save({ skillIds })}
+            />
+          </div>
+        ) : (
+          <p className="px-4 py-3 text-xs text-muted-foreground max-sm:px-3">
+            {t('The secretary has not been set up yet.')}
+          </p>
+        )}
+      </SettingsSection>
+
+      <SettingsSection
+        title={t('Tools')}
+        description={t(
+          'Custom Python/Node tools created by the secretary. Non-read-only tools ask for approval on every call.'
+        )}
+        rowId="secretary.tools"
+      >
+        {profile ? (
+          <OwnTools busy={busy} />
+        ) : (
+          <p className="px-4 py-3 text-xs text-muted-foreground max-sm:px-3">
+            {t('The secretary has not been set up yet.')}
+          </p>
+        )}
       </SettingsSection>
 
       <SettingsSection title={t('Scheduled tasks')} rowId="secretary.schedules">
@@ -1167,6 +1210,8 @@ function SecretaryProfileSettings({ onDelete }: { onDelete?: () => void }) {
           </div>
         )}
       </SettingsSection>
+
+      <SecretaryTriggerSection secretaryId={secretaryId} locale={locale} />
 
       <SettingsSection
         title={t('Reset the secretary and start over')}

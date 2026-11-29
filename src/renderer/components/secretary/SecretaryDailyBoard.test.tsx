@@ -176,20 +176,20 @@ describe('SecretaryDailyBoard', () => {
     ).toBe(TODAY);
     expect(columns()).toEqual([
       { group: 'running', count: '1', cards: 1 },
-      { group: 'withSecretary', count: '0', cards: 0 },
-      { group: 'stopped', count: '0', cards: 0 },
       { group: 'needsYou', count: '1', cards: 1 },
       { group: 'done', count: '2', cards: 2 },
       { group: 'failed', count: '1', cards: 1 },
       { group: 'todos', count: '1', cards: 1 },
       { group: 'changes', count: '1', cards: 1 },
     ]);
-    // 没有「新派出」列：一张卡只在一列，派出数量进顶部统计
+    // 没有「新派出」列：一张卡只在一列，派出数量进顶部统计；空列隐藏不占位
     expect(columns().map((column) => column.group)).not.toContain('dispatched');
+    expect(columns().map((column) => column.group)).not.toContain('withSecretary');
+    expect(columns().map((column) => column.group)).not.toContain('stopped');
     expect(text('[data-enso="secretary-daily-stat"]')).toBe('[Dispatched] 2 · 2/7');
   });
 
-  it('完成卡片显示 PR 链接、短 sha、核验徽标和截图张数', async () => {
+  it('完成卡片精简展示 PR 链接与截图张数，不再在卡片上堆短 sha 与宿主核验标签', async () => {
     h.daily[TODAY] = daily({
       groups: [
         {
@@ -219,23 +219,18 @@ describe('SecretaryDailyBoard', () => {
     expect(facts?.querySelector('a')?.getAttribute('href')).toBe(
       'https://github.com/owner/x/pull/12'
     );
-    expect(facts?.textContent).toContain('abc1234');
+    expect(facts?.textContent).not.toContain('abc1234');
     expect(facts?.textContent).toContain('2');
-    expect(
-      [...(facts?.querySelectorAll('[data-enso="secretary-goal-check"]') ?? [])].map((node) =>
-        node.getAttribute('data-status')
-      )
-    ).toEqual(['verified', 'mismatch', 'unverifiable']);
+    expect(facts?.querySelectorAll('[data-enso="secretary-goal-check"]')).toHaveLength(0);
   });
 
-  it('空列照 kanban 显示图标和「暂无卡片」，不是整块隐藏', async () => {
+  it('全天无记录时隐藏 8 个空列，只显示干净的一行空态', async () => {
     h.daily[TODAY] = daily({ groups: [] });
     await render(createElement(SecretaryDailyBoard));
-    expect(columns().every((column) => column.count === '0' && column.cards === 0)).toBe(true);
-    expect(container.querySelectorAll('[data-enso="secretary-daily-empty-column"]')).toHaveLength(
-      8
+    expect(columns()).toEqual([]);
+    expect(container.querySelector('[data-enso="secretary-daily-empty"]')?.textContent).toBe(
+      '[Nothing happened this day]'
     );
-    expect(text('[data-enso="secretary-daily-empty-column"]')).toBe('[No cards yet]');
     expect(text('[data-enso="secretary-daily-stat"]')).toBe('[Dispatched] 2 · 0/0');
   });
 
@@ -352,22 +347,8 @@ describe('SecretaryDailyBoard', () => {
     expect(h.calls).not.toContainEqual({ name: 'selectConversation', args: 'c1' });
   });
 
-  it('分支与提交号有就显示成徽标，没有就不留空位', async () => {
+  it('看板卡片隐藏分支与提交号芯片，详情点进 Peek 再看', async () => {
     await render(createElement(SecretaryDailyBoard));
-    expect(text('[data-enso="secretary-daily-branch"]')).toBe('feat/login');
-    expect(text('[data-enso="secretary-daily-commit"]')).toBe('a1b2c3d4');
-    h.daily[TODAY] = daily({
-      groups: [
-        {
-          key: 'done',
-          items: [item({ branch: undefined, commit: undefined, detail: '只改了样式' })],
-        },
-      ],
-    });
-    await act(async () => {
-      for (const listener of h.stateListeners) listener();
-    });
-    await flush();
     expect(container.querySelector('[data-enso="secretary-daily-branch"]')).toBeNull();
     expect(container.querySelector('[data-enso="secretary-daily-commit"]')).toBeNull();
   });
@@ -487,13 +468,11 @@ describe('SecretaryDailyBoard', () => {
     }
   });
 
-  it('组为空时列还在，只是没有卡片', async () => {
+  it('组为空时不渲染空列，只显示有卡片的列', async () => {
     const groups: SecretaryDailyGroup[] = [{ key: 'failed', items: [item({ label: 'Failed' })] }];
     h.daily[TODAY] = daily({ groups });
     await render(createElement(SecretaryDailyBoard));
-    expect(columns()).toHaveLength(8);
-    expect(columns().find((column) => column.group === 'failed')?.cards).toBe(1);
-    expect(columns().find((column) => column.group === 'done')?.cards).toBe(0);
+    expect(columns()).toEqual([{ group: 'failed', count: '1', cards: 1 }]);
   });
 
   it('秘书处理中列渲染 goal-blocked 卡片，带 needsUser 的卡片在需要你列展示原因徽标', async () => {

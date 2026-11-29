@@ -11,6 +11,16 @@ import {
   type PluginEventSubscription,
 } from './events';
 import {
+  MAX_SESSION_BADGE_SLOTS,
+  MAX_SESSION_BADGE_TITLE,
+  type PluginSessionBadgeContrib,
+} from './sessionBadges';
+import {
+  isSessionEnvNameAllowed,
+  type PluginSessionOpenContrib,
+  SESSION_ENV_MAX,
+} from './sessionOpen';
+import {
   MAX_STATUS_ITEMS,
   MAX_STATUS_TEXT,
   MAX_STATUS_TOOLTIP,
@@ -44,6 +54,9 @@ export const EXTENSION_PLUGIN_PERMISSIONS = [
   'session.create',
   'agent.run',
   'secretary.contact',
+  'session.open',
+  'session.badge',
+  'session.metadata',
 ] as const;
 export type ExtensionPluginPermission = (typeof EXTENSION_PLUGIN_PERMISSIONS)[number];
 
@@ -124,6 +137,15 @@ export interface PluginContactChannelContrib {
   icon?: string;
   /** 插件内 .html 相对路径：设置卡片里嵌的登录页（如扫码） */
   settingsView?: string;
+}
+/** 设置页：设置侧栏「Enso 插件」下多一项，页面跑在侧栏页面同款沙箱里 */
+export interface PluginSettingsPageContrib {
+  /** 侧栏标签，缺省用插件 name；最长 40 */
+  title?: string;
+  /** 插件内图片相对路径（svg/png/jpg/webp），缺省用插件 icon */
+  icon?: string;
+  /** 插件内 .html 相对路径 */
+  entry: string;
 }
 /** 主题：path 是调色板 JSON，css 可选且可改任意界面（grant.styles） */
 export interface PluginThemeContrib {
@@ -271,6 +293,12 @@ export interface ExtensionPluginManifest {
     themes: PluginThemeContrib[];
     /** 秘书联系方式渠道；没声明时缺省 */
     contactChannels?: PluginContactChannelContrib[];
+    /** 插件设置页；没声明时缺省 */
+    settingsPage?: PluginSettingsPageContrib;
+    /** 会话打开时按会话追加的工具、MCP 服务与环境变量名；没声明时缺省 */
+    sessionOpen?: PluginSessionOpenContrib;
+    /** 侧栏会话行徽标槽位；没声明时缺省 */
+    sessionBadges?: PluginSessionBadgeContrib[];
     /** 运行期可额外注册的工具 / 命令上限 */
     dynamic: { tools: number; commands: number };
   };
@@ -674,6 +702,26 @@ export function parseExtensionPluginManifest(
   }
   uniqueIds(contactChannels, '联系方式渠道');
 
+  let settingsPage: PluginSettingsPageContrib | undefined;
+  const sp = contrib.settingsPage;
+  if (sp !== undefined) {
+    if (
+      !isRecord(sp) ||
+      (sp.title !== undefined && !isNonEmptyString(sp.title, 40)) ||
+      (sp.icon !== undefined &&
+        (!isPluginRelativePath(sp.icon) || !/\.(svg|png|jpe?g|webp)$/i.test(sp.icon))) ||
+      !isPluginRelativePath(sp.entry) ||
+      !sp.entry.endsWith('.html')
+    )
+      errors.push('设置页不合法');
+    else
+      settingsPage = {
+        ...(typeof sp.title === 'string' ? { title: sp.title.trim() } : {}),
+        ...(typeof sp.icon === 'string' ? { icon: sp.icon } : {}),
+        entry: sp.entry,
+      };
+  }
+
   const fileViewers: PluginFileViewerContrib[] = [];
   for (const v of list('fileViewers')) {
     if (
@@ -726,6 +774,28 @@ export function parseExtensionPluginManifest(
       });
   }
   uniqueIds(statusItems, '状态项');
+
+  const sessionBadges: PluginSessionBadgeContrib[] = [];
+  const badgeRaw = list('sessionBadges');
+  if (badgeRaw.length > MAX_SESSION_BADGE_SLOTS)
+    errors.push(`sessionBadges 最多 ${MAX_SESSION_BADGE_SLOTS} 个`);
+  for (const b of badgeRaw.slice(0, MAX_SESSION_BADGE_SLOTS)) {
+    if (
+      !isRecord(b) ||
+      typeof b.id !== 'string' ||
+      !LOCAL_ID.test(b.id) ||
+      !isNonEmptyString(b.title, MAX_SESSION_BADGE_TITLE) ||
+      (b.view !== undefined && (typeof b.view !== 'string' || !views.some((v) => v.id === b.view)))
+    )
+      errors.push('会话徽标不合法');
+    else
+      sessionBadges.push({
+        id: b.id,
+        title: (b.title as string).trim(),
+        ...(b.view !== undefined ? { view: b.view as string } : {}),
+      });
+  }
+  uniqueIds(sessionBadges, '会话徽标');
 
   const themes: PluginThemeContrib[] = [];
   for (const theme of list('themes')) {
@@ -1066,6 +1136,36 @@ export function parseExtensionPluginManifest(
     ),
   };
 
+  let sessionOpen: PluginSessionOpenContrib | undefined;
+  if (contrib.sessionOpen !== undefined) {
+    const so = contrib.sessionOpen;
+    if (!isRecord(so)) errors.push('contributes.sessionOpen 不合法');
+    else {
+      const names = (key: string, max: number, check: (name: string) => boolean): string[] => {
+        const value = so[key];
+        if (value === undefined) return [];
+        if (
+          !Array.isArray(value) ||
+          value.length > max ||
+          !value.every((name) => typeof name === 'string' && check(name))
+        ) {
+          errors.push(`contributes.sessionOpen.${key} 不合法`);
+          return [];
+        }
+        if (new Set(value).size !== value.length)
+          errors.push(`contributes.sessionOpen.${key} 有重复项`);
+        return [...new Set(value as string[])];
+      };
+      sessionOpen = {
+        tools: names('tools', 50, (name) => agentTools.some((tool) => tool.name === name)),
+        mcpServers: names('mcpServers', 50, (name) =>
+          mcpServers.some((server) => server.name === name)
+        ),
+        env: names('env', SESSION_ENV_MAX, isSessionEnvNameAllowed),
+      };
+    }
+  }
+
   const need = (present: boolean, permission: ExtensionPluginPermission, label: string) => {
     if (present && !permissions.includes(permission))
       errors.push(`${label} 需要权限 ${permission}`);
@@ -1102,8 +1202,11 @@ export function parseExtensionPluginManifest(
     'ui.view',
     'contactChannels.settingsView'
   );
+  need(settingsPage !== undefined, 'ui.view', 'settingsPage');
   if (permissions.includes('secretary.contact') && !main)
     errors.push('secretary.contact 需要 main 来收发消息');
+  need(sessionBadges.length > 0, 'session.badge', 'sessionBadges');
+  if (sessionBadges.length > 0 && !main) errors.push('sessionBadges 需要 main 来更新徽标');
   need(mcpServers.length > 0, 'mcp.server', 'mcpServers');
   need(fs.read.length > 0, 'fs.read', 'fs.read');
   need(fs.write.length > 0, 'fs.write', 'fs.write');
@@ -1111,6 +1214,11 @@ export function parseExtensionPluginManifest(
   need(mcp.tools.length > 0, 'mcp.call', 'mcp.tools');
   if (permissions.includes('mcp.call') && mcp.tools.length === 0)
     errors.push('mcp.call 需要在 mcp.tools 里列出要调用的工具');
+  need(sessionOpen !== undefined, 'session.open', 'contributes.sessionOpen');
+  if (permissions.includes('session.open') && contrib.sessionOpen === undefined)
+    errors.push('session.open 需要声明 contributes.sessionOpen');
+  if (contrib.sessionOpen !== undefined && !main)
+    errors.push('contributes.sessionOpen 需要 main 来响应 session_open');
   if (
     !main &&
     (agentTools.length > 0 ||
@@ -1167,6 +1275,9 @@ export function parseExtensionPluginManifest(
         exports: exportsList,
         themes,
         ...(contactChannels.length > 0 ? { contactChannels } : {}),
+        ...(settingsPage ? { settingsPage } : {}),
+        ...(sessionOpen ? { sessionOpen } : {}),
+        ...(sessionBadges.length > 0 ? { sessionBadges } : {}),
         dynamic,
       },
     },
@@ -1181,6 +1292,8 @@ export function workflowFileId(path: string): string {
 
 function parseEventSubscription(raw: unknown): PluginEventSubscription | null {
   if (!isRecord(raw) || !(PLUGIN_EVENTS as readonly unknown[]).includes(raw.event)) return null;
+  // session_open 由 contributes.sessionOpen 声明，不走 events
+  if (raw.event === 'session_open') return null;
   const event = raw.event as PluginEventName;
   const mode = raw.mode ?? 'observe';
   if (mode !== 'observe' && mode !== 'intercept') return null;

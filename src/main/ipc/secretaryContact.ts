@@ -6,7 +6,9 @@ import {
   type ContactRouteClaim,
   findRouteConflict,
 } from '@shared/secretary/contact';
+import { buildRecapTurns } from '@shared/secretary/recap';
 import { projectReadableMessages } from '@shared/secretary/transcript';
+import type { RendererAgentEvent } from '@shared/types/agent';
 import type { DemandThreadSource } from '@shared/types/demandThreads';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import type {
@@ -14,6 +16,7 @@ import type {
   SecretaryContactState,
   SecretaryProfile,
 } from '@shared/types/secretary';
+import { respondApproval } from '../services/agentHost';
 import {
   getExtensionPlugins,
   setPluginContactBridge,
@@ -49,6 +52,7 @@ import {
 } from '../services/secretary/dispatch';
 import { FollowingStore, setPhoneTurnChatProbe } from '../services/secretary/following';
 import { getSecretaryImageStore } from '../services/secretary/inboundImages';
+import { RemoteApprovalBridge } from '../services/secretary/remoteApprovalBridge';
 import { listSchedules, schedulePortsFor } from '../services/secretary/schedules';
 import {
   resolveSecretaryRequest,
@@ -64,7 +68,7 @@ import {
   readSessionHistoryFile,
   resumeRootFromMain,
 } from './agent';
-import { readSettingsState } from './settings';
+import { readPersistedConversation, readSettingsState } from './settings';
 
 let replyOrigin:
   | ((
@@ -113,6 +117,8 @@ export interface SecretaryContacts {
   start(): Promise<void>;
   stop(): Promise<void>;
   register(): void;
+  /** 全部会话的 agent 事件：审批进远程审批桥，由它发卡与收尾 */
+  observeAgentEvent(event: RendererAgentEvent): void;
 }
 
 function isEditor(webContentsId: number): boolean {
@@ -144,7 +150,15 @@ function readFlag(
   return typeof value === 'boolean' ? value : null;
 }
 
-const PREF_KEYS = ['enabled', 'push', 'cardConfirm', 'syncMirror', 'memory'] as const;
+const PREF_KEYS = [
+  'enabled',
+  'push',
+  'cardConfirm',
+  'approvalRemote',
+  'syncMirror',
+  'showProgress',
+  'memory',
+] as const;
 
 /** 渠道卡片上的开关：{ channelId, prefs: { enabled?, push?, ... } } */
 function readChannelPrefs(
@@ -290,6 +304,16 @@ export function createSecretaryContacts(deps: SecretaryContactDeps): SecretaryCo
     },
   });
   const services = new Map<string, ContactService>();
+  // 进程里只有一座桥：审批状态只在这里，每个秘书的联系方式服务各收一张卡，先按先赢
+  const remoteApprovals = new RemoteApprovalBridge({
+    respondApproval: (identity, requestId, decision) =>
+      respondApproval(identity, requestId, decision),
+    sinks: () => [...services.values()],
+    sessionTitle: (sessionId) => {
+      const title = readPersistedConversation(sessionId)?.title;
+      return typeof title === 'string' && title.trim() ? title.trim() : undefined;
+    },
+  });
   replyOrigin = async (source, text, secretaryId) => {
     const channelId =
       source.channel === 'tg' || source.channel === 'telegram'
@@ -371,24 +395,41 @@ export function createSecretaryContacts(deps: SecretaryContactDeps): SecretaryCo
       secretaryName: () => nameOf(ctx),
       secretaryConversationId: () => resolveTarget(delivery),
       startConversation: () => delivery.startConversation(),
-      // /last：读秘书会话的 jsonl 尾窗，按轮切好交回去；只读，不进会话
+      // /last：读秘书会话的 jsonl 尾窗，按轮切好交回去；新一代尚无真实对话时回落读上一代
       recentTurns: async (rounds) => {
         const conversationId = resolveTarget(delivery);
         if (!conversationId) return [];
         const conversation = delivery
           .conversations()
           .find((candidate) => candidate.conversationId === conversationId);
-        const page = await readSessionHistoryFile(conversation?.sessionFile);
-        if (!page.ok) return [];
-        // 一轮两条消息，留出系统回传与工具轮被跳过的余量
-        const readable = projectReadableMessages(page.messages, {
-          limit: rounds * 4 + 8,
-          baseIndex: page.baseIndex,
-        });
-        return readable.messages.map((message) => ({
-          role: message.role,
-          text: redactSecrets(message.text),
-        }));
+        const filesToTry = [
+          ...(conversation?.sessionFile ? [conversation.sessionFile] : []),
+          ...[...(conversation?.previousSessionFiles ?? [])].reverse().slice(0, 1),
+        ];
+        const collected: { role: 'user' | 'assistant'; text: string }[] = [];
+        for (const file of filesToTry) {
+          const page = await readSessionHistoryFile(file);
+          if (!page.ok || page.messages.length === 0) continue;
+          const readable = projectReadableMessages(page.messages, {
+            limit: rounds * 4 + 8,
+            baseIndex: page.baseIndex,
+          });
+          const mapped = readable.messages.map((message) => ({
+            role: message.role,
+            text: redactSecrets(message.text),
+          }));
+          if (mapped.length > 0) {
+            // 当前代已有足够可读消息就直接返回；若刚换代为空则继续回落上一代
+            if (collected.length === 0) {
+              collected.push(...mapped);
+              if (buildRecapTurns(collected, rounds).length > 0) break;
+            } else {
+              collected.unshift(...mapped);
+              break;
+            }
+          }
+        }
+        return collected;
       },
       // 手机发来的话进秘书会话：worker 已被回收就先恢复，再投
       deliver: (conversationId, text) =>
@@ -408,6 +449,8 @@ export function createSecretaryContacts(deps: SecretaryContactDeps): SecretaryCo
       answerAsk: (conversationId, requestId, answer) =>
         answerAskAsUserFromMain(conversationId, requestId, answer),
       resolveProposal: (proposalId, action) => deps.resolveProposal(proposalId, action),
+      resolveRemoteApproval: (key, action, options) =>
+        remoteApprovals.resolve(key, action, options),
       openInApp: (target) => deps.openInApp(target),
       // 手机关注的任务：派发与定时写、这里读与取消，重启后还在
       following: new FollowingStore(ctx.dir),
@@ -486,6 +529,8 @@ export function createSecretaryContacts(deps: SecretaryContactDeps): SecretaryCo
 
   const contacts: SecretaryContacts = {
     service: (secretaryId) => services.get(secretaryId),
+
+    observeAgentEvent: (event) => remoteApprovals.observe(event),
 
     async add(ctx) {
       if (services.has(ctx.id)) return;

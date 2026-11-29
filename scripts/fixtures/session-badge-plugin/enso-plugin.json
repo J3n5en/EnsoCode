@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "enso.badgeverify",
+  "name": "Badge Verify",
+  "version": "1.0.0",
+  "description": "会话徽标验收用：常驻进程给侧栏会话行挂徽标并写会话元数据。",
+  "main": "main.mjs",
+  "resident": true,
+  "permissions": [
+    "process.background",
+    "session.readAll",
+    "session.badge",
+    "session.metadata",
+    "ui.view"
+  ],
+  "contributes": {
+    "views": [{ "id": "board", "title": "看板", "entry": "board.html" }],
+    "sessionBadges": [
+      { "id": "inbox", "title": "未读" },
+      { "id": "column", "title": "看板列", "view": "board" },
+      { "id": "pr", "title": "PR 状态" }
+    ]
+  }
+}

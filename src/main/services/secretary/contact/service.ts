@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isNoUsableModelError, NO_USABLE_MODEL_ERROR } from '@shared/defaultModel';
 import { describeForwardedImages, type ForwardedImage } from '@shared/secretary/attachments';
 import {
   botCommands,
@@ -16,6 +17,10 @@ import {
 } from '@shared/secretary/commands';
 import {
   type AskSettledOutcome,
+  approvalButtonText,
+  approvalCallbackData,
+  approvalCallbackToast,
+  approvalSettledText,
   askCallbackData,
   askCallbackToast,
   askSettledLine,
@@ -37,8 +42,9 @@ import {
   formatFollowedScheduleMessage,
   formatMilestoneMessage,
   formatNeedsAppConfirmLine,
-  formatSilentTurnLine,
+  formatRemoteApprovalMessage,
   formatTestMessage,
+  parseApprovalCallbackData,
   parseAskCallbackData,
   parseCardCallbackData,
   parseFeedCallback,
@@ -60,7 +66,7 @@ import {
   recapEmptyText,
   recapUsageText,
 } from '@shared/secretary/recap';
-import { htmlToPlain } from '@shared/secretary/telegramHtml';
+import { escapeHtml, htmlToPlain, markdownToTelegramChunks } from '@shared/secretary/telegramHtml';
 import type { AskAnswerBy, AskRequestInfo } from '@shared/types/agent';
 import type {
   SecretaryAuditEntry,
@@ -74,6 +80,13 @@ import type {
 } from '@shared/types/secretary';
 import { type FollowedTask, type FollowingPort, followingViews } from '../following';
 import type { SavedInboundImage } from '../inboundImages';
+import type {
+  RemoteApprovalAction,
+  RemoteApprovalCard,
+  RemoteApprovalResult,
+  RemoteApprovalSettle,
+  RemoteApprovalSink,
+} from '../remoteApprovalBridge';
 import {
   type ChannelButton,
   type ChannelCaps,
@@ -163,13 +176,8 @@ export interface ContactCardRef {
   title?: string;
   /** 卡片属于哪个秘书会话：深链与「在应用里打开」都回到这里 */
   conversationId?: string;
-}
-
-export interface ContactCardWaitingInput {
-  count: number;
-  /** 审批：永远不能在手机上确认，只给一条回应用的入口 */
-  approval?: boolean;
-  conversationId?: string;
+  /** 高风险提案（如自造代码工具、修改接管范围/可见项目等）：必须在电脑应用内确认 */
+  desktopOnly?: boolean;
 }
 
 /** 手机关注里的定时到点了：推一次就结束关注 */
@@ -193,12 +201,12 @@ export interface SecretaryContactPort {
   onAskRequest(conversationId: string, ask: AskRequestInfo): void;
   /** 提问收尾（应用里答了、超时、作废）：手机那条消息跟着标成已回答或已过期 */
   onAskResolved(conversationId: string, requestId: string, resolution?: AskResolvedInfo): void;
-  /** 审批在应用里收尾：那条提示的按钮跟着失效 */
-  onApprovalResolved(conversationId: string): void;
   /** 回合开始：这一轮的回复会发到手机时点亮「正在输入…」 */
   onTurnStart(conversationId: string): void;
   /** 回合收尾（完成 / 出错 / 被停）：立刻停掉续发 */
   onTurnEnd(conversationId: string): void;
+  /** 回合里新调用了一个工具：打开「显示处理过程」的渠道原地刷新进度 */
+  onToolCall?(conversationId: string, toolName: string): void;
   /**
    * 秘书这一轮的正文。delivery 表示这一轮是系统回传注入的（派出会话的结果），
    * 不是用户亲手发的；turnId 用来保证同一轮只回推一次。
@@ -210,9 +218,8 @@ export interface SecretaryContactPort {
   ): void;
   /** 手机关注中的任务：结果一定要回推，不受 notify 降噪影响 */
   follows?(conversationId: string): boolean;
-  /** 静默回合：/sync 打开时只发一行摘要，正文不发 */
-  onTurnSilent(conversationId: string, updates: number): void;
-  onCardWaiting(input: ContactCardWaitingInput): void;
+  /** 静默回合：语义就是不打扰，什么消息都不发；只收掉「正在输入…」和未决状态 */
+  onTurnSilent(conversationId: string): void;
 }
 
 /** 联系方式服务用到的 Main 侧能力；全部注入，单测里换成假的 */
@@ -245,6 +252,12 @@ export interface ContactServicePorts {
     proposalId: string,
     action: 'confirm' | 'reject'
   ): Promise<{ ok: boolean; error?: string }>;
+  /** 审批按钮交给全局远程审批桥：放不放行只有桥说了算；缺省一律当已失效 */
+  resolveRemoteApproval?(
+    key: string,
+    action: RemoteApprovalAction,
+    options: { remoteEnabled: boolean }
+  ): RemoteApprovalResult;
   /** 手机上点「在应用里打开」：聚焦窗口并定位到这张卡（或这个会话） */
   openInApp(target: { conversationId?: string; proposalId?: string }): void;
   /** 出站失败只提示，不打断秘书；channelId 是失败的渠道，detail 是渠道给的原因 */
@@ -287,10 +300,14 @@ function describe(text: string): string {
 /** 消息没送进秘书会话：说清原因和下一步 */
 function undeliveredText(lang: ContactLang, error?: string): string {
   const zh = lang === 'zh';
-  if (error === 'no usable model' || error === 'no remembered model') {
-    return zh
+  if (isNoUsableModelError(error) || error === 'no remembered model') {
+    const text = zh
       ? '秘书还没配置可用的模型，这条消息没送到。在电脑上打开 设置 → 模型，添加或选一个默认模型后再发一次。'
       : "The secretary has no usable model yet, so this message wasn't delivered. On your computer, open Settings → Models, add or pick a default model, then send it again.";
+    // 默认模型配了但不可用：把点名模型与原因的那句也带上，用户才知道要修哪个
+    return error && error !== NO_USABLE_MODEL_ERROR && isNoUsableModelError(error)
+      ? `${text}\n${error}`
+      : text;
   }
   if (error === 'disabled') {
     return zh
@@ -329,7 +346,7 @@ interface PendingAsk {
   settled: boolean;
 }
 
-/** 已经发到手机上的确认卡（或审批提示）：处理掉之后各渠道一起收尾 */
+/** 已经发到手机上的确认卡：处理掉之后各渠道一起收尾 */
 interface TrackedCard extends ContactCardRef {
   sends: Delivery[];
   /** 「派发 修登录」：收尾时整条消息换成「✅ 已确认：…」 */
@@ -342,6 +359,14 @@ interface TrackedCard extends ContactCardRef {
   settled: boolean;
 }
 
+/** 发到绑定私聊的审批卡：收尾只认 key，「在应用里打开」回到发审批的会话 */
+interface ApprovalMessage {
+  conversationId: string;
+  /** 「修登录 · bash」：收尾时整条换成「✅ 已批准：…」 */
+  label: string;
+  sends: Delivery[];
+}
+
 type PostKind = 'sendText' | 'ask' | 'confirmCards' | 'approvalNotice';
 
 const MAX_PENDING_ASKS = 8;
@@ -351,6 +376,13 @@ const MAX_CARD_BUTTONS = 4;
 
 /** 「正在输入…」大多只亮约 5 秒：4 秒续一次，留出网络抖动 */
 const TYPING_REFRESH_MS = 4_000;
+/** 处理中占位的进度编辑节流：Telegram 编辑太频繁会被限流 */
+const PROGRESS_EDIT_MS = 3_000;
+/**
+ * 回合收尾（status 不再 running）先于 turn-completed 到达：等这么久还没有回复或静默，
+ * 就当这一轮中止了，删掉占位
+ */
+const PROGRESS_SETTLE_MS = 5_000;
 
 /** 推过一次就结束关注的里程碑：完成与失败；「需要你」这类还在等，继续跟 */
 const FOLLOW_END_KINDS: ReadonlySet<SecretaryResultKind> = new Set(['goal-complete', 'failed']);
@@ -375,9 +407,9 @@ function uniquePeers(peers: Iterable<Peer>): Peer[] {
  * 联系方式核心：秘书语义（里程碑、提问、确认卡、审批、关注、只读命令）在这里，
  * 渠道只负责收发。Telegram 是内置渠道，插件渠道经 ContactChannelRegistry 接进来。
  * 回复、正在输入、任务结果只回原来的联系人；主动推送发给所有打开推送且已连接的渠道，
- * 谁先答算谁的，其余渠道随后收尾。审批永远不能在手机上确认。
+ * 谁先答算谁的，其余渠道随后收尾。审批卡只发 Telegram 绑定私聊，放不放行由远程审批桥决定。
  */
-export class ContactService implements SecretaryContactPort {
+export class ContactService implements SecretaryContactPort, RemoteApprovalSink {
   readonly registry = new ContactChannelRegistry();
   /** 插件渠道的出站熔断：连续失败就暂停推送，界面上能看到原因 */
   private readonly outbound = new OutboundHealth();
@@ -389,8 +421,8 @@ export class ContactService implements SecretaryContactPort {
   private readonly cardsById = new Map<string, TrackedCard>();
   /** 提案 id → 已经提示过的那条消息：同一张卡只推一次，处理掉再收尾 */
   private readonly cardMessages = new Map<string, TrackedCard>();
-  /** 会话 id → 审批提示：审批在应用里收尾后清按钮 */
-  private readonly approvalCards = new Map<string, TrackedCard[]>();
+  /** 审批 key → 发出去的那条审批卡 */
+  private readonly approvals = new Map<string, ApprovalMessage>();
   /** 没按钮的渠道：联系人 → 最近一条提示里的卡片编号 */
   private readonly plainCards = new Map<string, string[]>();
   private slot = 1;
@@ -411,6 +443,8 @@ export class ContactService implements SecretaryContactPort {
     peers: Peer[];
     timer: ReturnType<typeof setTimeout>;
   } | null = null;
+  /** 打开「显示处理过程」时这一轮发出的处理中占位：轮末换成回复，静默或中止时删掉 */
+  private readonly progress = new Map<string, TurnProgress>();
   /** /feed 的翻页游标：按钮上只带短编号，重启后按钮失效即可 */
   private readonly feedCursors = new Map<string, FeedCursor>();
   private feedSeq = 1;
@@ -605,9 +639,8 @@ export class ContactService implements SecretaryContactPort {
     return false;
   }
 
-  /** 这个会话上还有手机上处理不了的卡或审批 */
+  /** 这个会话上还有手机上处理不了的卡 */
   private needsAppConfirm(conversationId: string): boolean {
-    if (this.approvalCards.has(conversationId)) return true;
     for (const card of this.cardsById.values()) {
       if (!card.settled && card.conversationId === conversationId) return true;
     }
@@ -625,6 +658,7 @@ export class ContactService implements SecretaryContactPort {
 
   async stop(): Promise<void> {
     this.stopTyping();
+    for (const conversationId of [...this.progress.keys()]) this.takeProgress(conversationId);
     await this.telegram.stop();
   }
 
@@ -863,9 +897,19 @@ export class ContactService implements SecretaryContactPort {
     if (!this.registry.get(channelId)) return { ok: false, error: 'not-found' };
     const caps = this.capsOf(channelId);
     const clean: Partial<SecretaryContactChannelPrefs> = {};
-    for (const key of ['enabled', 'push', 'cardConfirm', 'syncMirror', 'memory'] as const) {
+    for (const key of [
+      'enabled',
+      'push',
+      'cardConfirm',
+      'approvalRemote',
+      'syncMirror',
+      'showProgress',
+      'memory',
+    ] as const) {
       if (typeof patch[key] === 'boolean') clean[key] = patch[key];
     }
+    // 审批卡只发 Telegram 私聊：别的渠道没有这个开关
+    if (channelId !== TELEGRAM_CHANNEL_ID) delete clean.approvalRemote;
     // 一个插件渠道同一时间只归一个秘书：别的秘书已经打开了就不能再开
     if (
       clean.enabled === true &&
@@ -879,6 +923,7 @@ export class ContactService implements SecretaryContactPort {
     if (!caps) {
       delete clean.cardConfirm;
       delete clean.syncMirror;
+      delete clean.showProgress;
     }
     this.store.save(withChannelPrefs(this.store.file(), channelId, clean));
     const detail = Object.entries(clean)
@@ -886,6 +931,8 @@ export class ContactService implements SecretaryContactPort {
       .join(' ');
     if (detail) this.audit('contact_settings', true, detail);
     if (clean.syncMirror === false || clean.enabled === false) this.stopTyping();
+    // 关掉「显示处理过程」：这个渠道立刻不再亮「正在输入…」；进度编辑在编辑时按开关跳过
+    else if (clean.showProgress === false) this.stopTypingFor(channelId);
     if (clean.memory !== undefined) this.syncMenu(channelId);
     if (clean.enabled !== undefined && channelId === TELEGRAM_CHANNEL_ID) {
       void this.syncTelegramRunning();
@@ -1004,10 +1051,9 @@ export class ContactService implements SecretaryContactPort {
       }
     }
     for (const [id, card] of this.cardsById) if (dropCard(card)) this.cardsById.delete(id);
-    for (const [conversationId, list] of this.approvalCards) {
-      const rest = list.filter((card) => !dropCard(card));
-      if (rest.length > 0) this.approvalCards.set(conversationId, rest);
-      else this.approvalCards.delete(conversationId);
+    for (const [key, approval] of this.approvals) {
+      approval.sends = approval.sends.filter((send) => !hit(send.peer));
+      if (approval.sends.length === 0) this.approvals.delete(key);
     }
     for (const key of [...this.plainCards.keys()]) {
       if (key.startsWith(`${channelId}\u0000`)) this.plainCards.delete(key);
@@ -1416,30 +1462,65 @@ export class ContactService implements SecretaryContactPort {
   }
 
   /**
-   * 回合开始：这一轮的回复会发给谁（手机发起的那个人、打开镜像的渠道）就对谁点亮「正在输入…」。
+   * 回合开始：这一轮的回复会发给谁（手机发起的那个人、打开镜像的渠道），其中打开了
+   * 「显示处理过程」的渠道点亮「正在输入…」，能改旧消息的再发一条处理中占位。
    * 渠道没有正在输入就跳过；已有循环在跑时不重复起。
    */
   onTurnStart(conversationId: string): void {
-    if (this.typingLoop) return;
     const peers = uniquePeers([
       ...(this.awaitingReply.get(conversationId)?.values() ?? []),
       ...this.mirrorTargets(),
-    ]).filter((peer) => this.active(peer.channelId) && this.capsOf(peer.channelId)?.typing);
-    if (peers.length === 0) return;
+    ]).filter((peer) => this.active(peer.channelId) && this.prefsOf(peer.channelId).showProgress);
+    this.startPlaceholders(conversationId, peers);
+    if (this.typingLoop) return;
+    const typing = peers.filter((peer) => this.capsOf(peer.channelId)?.typing);
+    if (typing.length === 0) return;
     const timer = setTimeout(() => this.refreshTyping(), TYPING_REFRESH_MS);
-    this.typingLoop = { conversationId, peers, timer };
+    this.typingLoop = { conversationId, peers: typing, timer };
     void this.sendTyping();
   }
 
-  /** 回合收尾：完成、出错、被停都走这里，回复发出后不再续发 */
+  /**
+   * 回合收尾：完成、出错、被停都走这里，回复发出后不再续发。
+   * 占位先留着等回复或静默来收；一直没等到（中止、出错）就到点删掉。
+   */
   onTurnEnd(conversationId: string): void {
+    const progress = this.progress.get(conversationId);
+    if (progress && !progress.ended) {
+      progress.ended = true;
+      if (progress.editTimer) clearTimeout(progress.editTimer);
+      progress.editTimer = null;
+      progress.settleTimer = setTimeout(
+        () => this.dropPlaceholders(this.takeProgress(conversationId)),
+        PROGRESS_SETTLE_MS
+      );
+    }
     if (this.typingLoop?.conversationId !== conversationId) return;
     this.stopTyping();
+  }
+
+  /** 回合里新调用了一个工具：节流后把占位原地改成「第 N 步：工具名」 */
+  onToolCall(conversationId: string, toolName: string): void {
+    const progress = this.progress.get(conversationId);
+    if (!progress || progress.ended) return;
+    progress.steps += 1;
+    progress.tool = toolName;
+    if (progress.editTimer) return;
+    const wait = progress.editedAt + PROGRESS_EDIT_MS - this.ports.now();
+    if (wait <= 0) {
+      this.queueProgressEdit(progress);
+      return;
+    }
+    progress.editTimer = setTimeout(() => {
+      progress.editTimer = null;
+      this.queueProgressEdit(progress);
+    }, wait);
   }
 
   /**
    * 秘书这一轮的正文：回给发起这一轮的联系人、手机任务链上的联系人、打开镜像的渠道。
    * 同一轮只推一次；链上的任务都收口后这条链就断掉，应用里自己聊的不再误推。
+   * 发过处理中占位的联系人原地换成回复；没收到回复的占位删掉。
    */
   onTurnReply(
     conversationId: string,
@@ -1447,6 +1528,20 @@ export class ContactService implements SecretaryContactPort {
     options?: { delivery?: boolean; turnId?: string }
   ): void {
     this.onTurnEnd(conversationId);
+    const progress = this.takeProgress(conversationId);
+    try {
+      this.relayReply(conversationId, text, progress, options);
+    } finally {
+      this.dropPlaceholders(progress);
+    }
+  }
+
+  private relayReply(
+    conversationId: string,
+    text: string,
+    progress: TurnProgress | null,
+    options?: { delivery?: boolean; turnId?: string }
+  ): void {
     const fromPhone = [...(this.awaitingReply.get(conversationId)?.values() ?? [])];
     this.awaitingReply.delete(conversationId);
     const chained =
@@ -1467,86 +1562,81 @@ export class ContactService implements SecretaryContactPort {
       ? `${body}\n\n${formatNeedsAppConfirmLine(this.ports.lang())}`
       : body;
     for (const peer of origin) {
-      void this.post(peer, 'sendText', { text: payload }).then((sent) => {
+      void this.replyTo(peer, payload, progress).then((sent) => {
         this.audit('contact_reply', sent.ok, sent.ok ? undefined : sent.error);
       });
     }
     for (const peer of mirror) {
-      void this.post(peer, 'sendText', { text: payload }).then((sent) => {
+      void this.replyTo(peer, payload, progress).then((sent) => {
         this.audit('contact_mirror', sent.ok, sent.ok ? undefined : sent.error);
       });
     }
   }
 
-  /** 静默回合：正文是空的，打开镜像的渠道补一行摘要，让手机知道秘书看过 */
-  onTurnSilent(conversationId: string, updates: number): void {
-    // 静默就是不打扰：先收掉「正在输入…」，摘要发完也不再续
+  onTurnSilent(conversationId: string): void {
     this.onTurnEnd(conversationId);
-    // 手机发起的回合一定会回话，静默只可能来自系统回传
-    const fromPhone = this.awaitingReply.delete(conversationId);
+    this.dropPlaceholders(this.takeProgress(conversationId));
+    // 手机发起的回合一定会回话，静默只可能来自系统回传；这里只负责清掉未决状态
+    this.awaitingReply.delete(conversationId);
     this.prunePhoneChain(conversationId);
-    if (fromPhone) return;
-    for (const peer of this.mirrorTargets()) {
-      void this.post(peer, 'sendText', {
-        text: formatSilentTurnLine(this.ports.lang(), updates),
-      }).then((sent) => {
-        this.audit('contact_mirror', sent.ok, sent.ok ? 'silent' : sent.error);
-      });
-    }
   }
 
   /**
-   * 审批：永远不能在手机上确认，只给一条回应用的入口。
-   * 确认卡走 syncPendingCards，与界面状态同步。
+   * 审批卡只发 Telegram 绑定的私聊，不推群与话题：审批内容不给群成员看。
+   * 可远程且渠道开着远程审批才带批准/拒绝，否则只有回应用的入口。
    */
-  onCardWaiting(input: ContactCardWaitingInput): void {
-    const targets = this.pushTargets();
-    if (targets.length === 0 || input.count <= 0) return;
+  showApproval(card: RemoteApprovalCard): void {
+    const peerId = this.telegram.peerId();
+    const prefs = this.prefsOf(TELEGRAM_CHANNEL_ID);
+    if (!peerId || !prefs.push || !this.active(TELEGRAM_CHANNEL_ID)) return;
+    if (this.approvals.has(card.key)) return;
     const lang = this.ports.lang();
-    const link = input.conversationId ? conversationDeepLink(input.conversationId) : undefined;
-    const slot = this.slot++;
-    const entry: TrackedCard = {
-      id: `approval:${slot}`,
-      kind: 'dispatch',
-      sends: [],
-      label: lang === 'zh' ? '审批' : 'approval',
-      settled: false,
-      ...(input.conversationId ? { conversationId: input.conversationId } : {}),
+    const mode = card.tier === 'desktop' ? 'desktop' : prefs.approvalRemote ? 'remote' : 'off';
+    const button = (action: 'allow' | 'deny'): ChannelButton => ({
+      text: approvalButtonText(lang, action),
+      data: approvalCallbackData(card.key, action),
+    });
+    const open: ChannelButton = {
+      text: cardOpenButtonText(lang),
+      data: approvalCallbackData(card.key, 'open'),
     };
-    this.cardsById.set(entry.id, entry);
-    if (input.conversationId) {
-      const list = this.approvalCards.get(input.conversationId) ?? [];
-      list.push(entry);
-      this.approvalCards.set(input.conversationId, list);
-    }
-    for (const peer of targets) {
-      const asButton = this.urlButtonFor(peer, link);
-      const buttons = this.hasButtons(peer);
-      const text = formatCardWaitingMessage(lang, {
-        count: input.count,
-        ...(input.approval ? { approval: true } : {}),
-        // 做成 url 按钮的深链不再在正文里重复一遍
-        ...(link && !asButton ? { link } : {}),
-      });
-      // 审批永远只有一个回应用的入口：手机上不给确认按钮
-      const message: ChannelMessage = buttons
-        ? { text, buttons: [[this.openButton(peer, lang, entry.id, link)]] }
-        : { text };
-      const delivery: Delivery = { peer, messageId: null, ready: Promise.resolve() };
-      entry.sends.push(delivery);
-      delivery.ready = this.post(peer, 'approvalNotice', message).then((sent) => {
-        this.audit('contact_card_waiting', sent.ok, sent.ok ? 'approval' : sent.error);
-        if (sent.ok) delivery.messageId = sent.messageId ?? null;
-      });
-    }
+    const peer: Peer = { channelId: TELEGRAM_CHANNEL_ID, peerId };
+    const delivery: Delivery = { peer, messageId: null, ready: Promise.resolve() };
+    this.approvals.set(card.key, {
+      conversationId: card.conversationId,
+      label: card.title ? `${card.title} · ${card.tool}` : card.tool,
+      sends: [delivery],
+    });
+    const message: ChannelMessage = {
+      text: formatRemoteApprovalMessage(lang, {
+        ...(card.title ? { title: card.title } : {}),
+        tool: card.tool,
+        summary: card.summary,
+        mode,
+      }),
+      buttons: mode === 'remote' ? [[button('allow'), button('deny')], [open]] : [[open]],
+    };
+    delivery.ready = this.post(peer, 'approvalNotice', message).then((sent) => {
+      this.audit('contact_approval_card', sent.ok, sent.ok ? mode : sent.error);
+      if (sent.ok) delivery.messageId = sent.messageId ?? null;
+    });
   }
 
-  /** 审批在应用里答完了：各渠道上的那条提示一起收尾 */
-  onApprovalResolved(conversationId: string): void {
-    const list = this.approvalCards.get(conversationId);
-    if (!list) return;
-    this.approvalCards.delete(conversationId);
-    for (const entry of list) void this.settleCard(entry);
+  /** 桥说这条审批收尾了（哪边处理的都一样）：整条换成结果并清按钮 */
+  settleApproval(key: string, how: RemoteApprovalSettle): void {
+    const approval = this.approvals.get(key);
+    if (!approval) return;
+    this.approvals.delete(key);
+    const text = approvalSettledText(this.ports.lang(), how, approval.label);
+    for (const send of approval.sends) void this.settleMessage(send, text, how);
+  }
+
+  private async settleMessage(send: Delivery, text: string, detail: string): Promise<void> {
+    await send.ready;
+    const channel = this.registry.get(send.peer.channelId)?.channel;
+    if (!channel?.caps().edit || send.messageId === null) return;
+    const result = await channel.settle(send.peer.peerId, send.messageId, text);
+    this.audit('contact_approval_settled', result.ok, result.ok ? detail : result.error);
   }
 
   /**
@@ -1599,7 +1689,8 @@ export class ContactService implements SecretaryContactPort {
       return entry;
     });
     for (const peer of targets) {
-      const confirmable = this.prefsOf(peer.channelId).cardConfirm;
+      const hasConfirmable = shown.some((card) => !card.desktopOnly);
+      const confirmable = this.prefsOf(peer.channelId).cardConfirm && hasConfirmable;
       const buttons = this.hasButtons(peer);
       const asButton = this.urlButtonFor(peer, link);
       let message: ChannelMessage;
@@ -1610,16 +1701,18 @@ export class ContactService implements SecretaryContactPort {
           ...(confirmable ? { confirmable: true } : {}),
           ...(link && !asButton ? { link } : {}),
         });
-        const rows: ChannelButton[][] = shown.map((card) => [
-          {
-            text: cardConfirmButtonText(lang, card.kind, card.title),
-            data: cardCallbackData(card.id, 'confirm'),
-          },
-        ]);
-        // 确认前想先看全文：一张卡时并排，多张卡时单独一行
+        const rows: ChannelButton[][] = shown
+          .filter((card) => !card.desktopOnly)
+          .map((card) => [
+            {
+              text: cardConfirmButtonText(lang, card.kind, card.title),
+              data: cardCallbackData(card.id, 'confirm'),
+            },
+          ]);
+        // 确认前想先看全文：一张卡时并排，多张卡时单独一行；全是 desktopOnly 时只留「在应用里打开」
         if (first) {
           const open = this.openButton(peer, lang, first.id, link);
-          if (shown.length === 1) rows[0]?.push(open);
+          if (rows.length === 1 && shown.length === 1) rows[0]?.push(open);
           else rows.push([open]);
         }
         message = { text, buttons: rows };
@@ -1863,6 +1956,11 @@ export class ContactService implements SecretaryContactPort {
       await this.handleFollowCallback(peer, message.messageId, follow, ack);
       return;
     }
+    const approval = parseApprovalCallbackData(data);
+    if (approval) {
+      await this.handleApprovalAction(peer, message.messageId, approval.key, approval.action, ack);
+      return;
+    }
     const card = parseCardCallbackData(data);
     if (card) {
       await this.handleCardAction(peer, card.id, card.action, ack);
@@ -1900,8 +1998,46 @@ export class ContactService implements SecretaryContactPort {
   }
 
   /**
+   * 审批按钮：服务不知道审批状态，放不放行只问桥；桥不放行就只回提示，
+   * 不做任何乐观反馈。查无此卡（多半是重启前发的）就把那条原地改成已失效。
+   */
+  private async handleApprovalAction(
+    peer: Peer,
+    messageId: string | undefined,
+    key: string,
+    action: 'allow' | 'deny' | 'open',
+    ack: (text?: string) => Promise<void>
+  ): Promise<void> {
+    const lang = this.ports.lang();
+    if (action === 'open') {
+      const conversationId = this.approvals.get(key)?.conversationId;
+      this.ports.openInApp(conversationId ? { conversationId } : {});
+      this.audit('contact_approval_open', true, key);
+      await ack(approvalCallbackToast(lang, 'open'));
+      return;
+    }
+    const result: RemoteApprovalResult = this.ports.resolveRemoteApproval?.(key, action, {
+      remoteEnabled: this.prefsOf(peer.channelId).approvalRemote,
+    }) ?? { kind: 'unknown' };
+    this.audit(
+      action === 'allow' ? 'contact_approval_allow' : 'contact_approval_deny',
+      result.kind === 'resolved',
+      `${result.kind} ${key}`
+    );
+    const outcome =
+      result.kind === 'resolved' ? (result.action === 'allow' ? 'allowed' : 'denied') : result.kind;
+    await ack(approvalCallbackToast(lang, outcome));
+    if (result.kind !== 'unknown' || !messageId) return;
+    await this.settleMessage(
+      { peer, messageId, ready: Promise.resolve() },
+      approvalSettledText(lang, 'expired'),
+      'stale'
+    );
+  }
+
+  /**
    * 确认卡的动作：确认直接执行，打开只回到应用。
-   * 渠道关着手机确认时只提醒回应用处理；审批根本没有确认入口。
+   * 渠道关着手机确认时只提醒回应用处理。
    * 卡片已经处理过（哪边处理的都算）就只提示。
    */
   private async handleCardAction(
@@ -1922,11 +2058,6 @@ export class ContactService implements SecretaryContactPort {
       await ack(cardCallbackToast(lang, 'open'));
       return;
     }
-    // 审批永远不能在手机上确认
-    if (id.startsWith('approval:')) {
-      await ack(lang === 'zh' ? '审批只能在应用里处理' : 'Approvals stay in the app');
-      return;
-    }
     if (card?.settled) {
       await ack(lang === 'zh' ? '这张卡已经处理过了' : 'That card is gone');
       if (!this.hasButtons(peer)) {
@@ -1934,6 +2065,16 @@ export class ContactService implements SecretaryContactPort {
           text: lang === 'zh' ? '这张卡已经处理过了。' : 'That card is already handled.',
         });
       }
+      return;
+    }
+    if (action === 'confirm' && card?.desktopOnly) {
+      this.audit('contact_card_confirm', false, 'desktop-only');
+      await ack(
+        lang === 'zh'
+          ? '该提案涉及代码或权限变更，必须在电脑应用内确认'
+          : 'This high-risk proposal must be confirmed in the desktop app'
+      );
+      await this.replyDesktopOnly(peer, lang, id, card);
       return;
     }
     if (!this.prefsOf(peer.channelId).cardConfirm) {
@@ -1980,6 +2121,14 @@ export class ContactService implements SecretaryContactPort {
         text: cardSettledText(lang, action, card?.label ?? this.fallbackLabel(lang)),
       });
       this.audit('contact_card_result', sent.ok, sent.ok ? action : sent.error);
+    } else if (result.error === 'desktop-only') {
+      await ack(
+        lang === 'zh'
+          ? '该提案涉及代码或权限变更，必须在电脑应用内确认'
+          : 'This high-risk proposal must be confirmed in the desktop app'
+      );
+      await this.replyDesktopOnly(peer, lang, id, card);
+      return;
     } else {
       await ack(lang === 'zh' ? '这张卡已经处理过了' : 'That card is gone');
       if (!this.hasButtons(peer)) {
@@ -1989,6 +2138,25 @@ export class ContactService implements SecretaryContactPort {
       }
     }
     if (card) await this.settleCard(card, action);
+  }
+
+  /** 高风险提案点「确认」时：说明原因并给「在应用里打开」入口，绝不在手机执行 */
+  private async replyDesktopOnly(
+    peer: Peer,
+    lang: ContactLang,
+    id: string,
+    card: TrackedCard | undefined
+  ): Promise<void> {
+    const link = card?.conversationId ? proposalDeepLink(card.conversationId, id) : undefined;
+    const text =
+      lang === 'zh'
+        ? '该提案涉及可执行代码或权限范围变更，需回电脑应用审阅确认。'
+        : 'This proposal involves executable code or permission changes and must be confirmed in the desktop app.';
+    const message: ChannelMessage = this.hasButtons(peer)
+      ? { text, buttons: [[this.openButton(peer, lang, id, link)]] }
+      : { text: link ? `${text}\n${deepLinkLine(lang, link)}` : text };
+    const sent = await this.post(peer, 'sendText', message);
+    this.audit('contact_card_readonly', sent.ok, sent.ok ? 'desktop-only' : sent.error);
   }
 
   /** 重启后内存里没有卡片记录：收尾文案只能给一句泛的 */
@@ -2334,6 +2502,135 @@ export class ContactService implements SecretaryContactPort {
     clearTimeout(loop.timer);
   }
 
+  /** 只停一个渠道的「正在输入…」：别的渠道照常续发 */
+  private stopTypingFor(channelId: string): void {
+    const loop = this.typingLoop;
+    if (!loop) return;
+    loop.peers = loop.peers.filter((peer) => peer.channelId !== channelId);
+    if (loop.peers.length === 0) this.stopTyping();
+  }
+
+  // ---------- 处理中占位 ----------
+
+  /** 能原地改、能删、认 HTML 的渠道才发占位：否则轮末换不掉也删不掉 */
+  private canPlaceholder(channelId: string): boolean {
+    const channel = this.active(channelId);
+    if (!channel?.edit || !channel.deleteMessage) return false;
+    const caps = channel.caps();
+    return caps.edit && caps.format === 'html';
+  }
+
+  private startPlaceholders(conversationId: string, peers: Peer[]): void {
+    const current = this.progress.get(conversationId);
+    if (current && !current.ended) return;
+    // 上一轮收尾了却没等到回复：旧占位删掉，这一轮重新发
+    if (current) this.dropPlaceholders(this.takeProgress(conversationId));
+    const targets = peers.filter((peer) => this.canPlaceholder(peer.channelId));
+    if (targets.length === 0) return;
+    const text = progressText(this.ports.lang(), 0);
+    const placeholders = new Map<string, Placeholder>();
+    for (const peer of targets) {
+      const messageId = this.post(peer, 'sendText', { text })
+        .then((sent) => (sent.ok ? sent.messageId : undefined))
+        .catch(() => undefined);
+      placeholders.set(peerKey(peer), { peer, messageId });
+    }
+    this.progress.set(conversationId, {
+      placeholders,
+      steps: 0,
+      editedAt: this.ports.now(),
+      editTimer: null,
+      settleTimer: null,
+      ended: false,
+      queue: Promise.resolve(),
+    });
+  }
+
+  /** 这一轮的占位交给调用方收尾：从表里摘掉，定时器全停 */
+  private takeProgress(conversationId: string): TurnProgress | null {
+    const progress = this.progress.get(conversationId);
+    if (!progress) return null;
+    this.progress.delete(conversationId);
+    progress.ended = true;
+    if (progress.editTimer) clearTimeout(progress.editTimer);
+    if (progress.settleTimer) clearTimeout(progress.settleTimer);
+    progress.editTimer = null;
+    progress.settleTimer = null;
+    return progress;
+  }
+
+  /** 进度编辑排进队列；执行时渠道已关掉「显示处理过程」或回合已收尾就跳过 */
+  private queueProgressEdit(progress: TurnProgress): void {
+    progress.editedAt = this.ports.now();
+    const text = escapeHtml(progressText(this.ports.lang(), progress.steps, progress.tool));
+    progress.queue = progress.queue.then(async () => {
+      for (const { peer, messageId } of progress.placeholders.values()) {
+        if (progress.ended || !this.prefsOf(peer.channelId).showProgress) continue;
+        const id = await messageId;
+        const channel = this.active(peer.channelId);
+        if (!id || !channel?.edit) continue;
+        const result = await channel.edit(peer.peerId, id, { text, format: 'html' });
+        if (!result.ok) this.audit('contact_progress', false, result.error);
+      }
+    });
+  }
+
+  /**
+   * 回复一个联系人：有占位就原地换成第一片，其余分片接着发；
+   * 改不动就删掉占位再整条重发，手机上不留「⏳」。
+   */
+  private async replyTo(
+    peer: Peer,
+    payload: string,
+    progress: TurnProgress | null
+  ): Promise<ChannelSend> {
+    const key = peerKey(peer);
+    const placeholder = progress?.placeholders.get(key);
+    if (!progress || !placeholder) return this.post(peer, 'sendText', { text: payload });
+    // 同步摘掉：轮末统一删的只剩没收到回复的那些
+    progress.placeholders.delete(key);
+    await progress.queue;
+    const id = await placeholder.messageId;
+    const channel = this.active(peer.channelId);
+    if (id && channel?.edit) {
+      const [first, ...rest] = markdownToTelegramChunks(payload, channel.caps().maxChars);
+      const edited = first
+        ? await channel.edit(peer.peerId, id, { text: first.html, format: 'html' })
+        : null;
+      if (edited?.ok) {
+        this.audit('contact_outbound', true, describe(payload));
+        let sent: ChannelSend = { ok: true, messageId: id };
+        for (const chunk of rest) {
+          sent = await this.post(peer, 'sendText', { text: chunk.html, format: 'html' });
+          if (!sent.ok) break;
+        }
+        return sent;
+      }
+      await this.deletePlaceholder(peer, id);
+    }
+    return this.post(peer, 'sendText', { text: payload });
+  }
+
+  /** 没换成回复的占位一律删掉；删不掉只记审计 */
+  private dropPlaceholders(progress: TurnProgress | null): void {
+    if (!progress || progress.placeholders.size === 0) return;
+    const entries = [...progress.placeholders.values()];
+    progress.placeholders.clear();
+    void progress.queue.then(async () => {
+      for (const { peer, messageId } of entries) {
+        const id = await messageId;
+        if (id) await this.deletePlaceholder(peer, id);
+      }
+    });
+  }
+
+  private async deletePlaceholder(peer: Peer, messageId: string): Promise<void> {
+    const channel = this.registry.get(peer.channelId)?.channel;
+    if (!channel?.deleteMessage) return;
+    const result = await channel.deleteMessage(peer.peerId, messageId);
+    if (!result.ok) this.audit('contact_progress', false, `delete ${result.error}`);
+  }
+
   private audit(op: string, ok: boolean, detail?: string, conversationId?: string): void {
     this.ports.audit({
       at: this.ports.now(),
@@ -2343,6 +2640,31 @@ export class ContactService implements SecretaryContactPort {
       ...(detail ? { detail } : {}),
     });
   }
+}
+
+interface Placeholder {
+  peer: Peer;
+  /** 占位发出去后的消息 id；发不出去就是 undefined */
+  messageId: Promise<string | undefined>;
+}
+
+interface TurnProgress {
+  /** peerKey → 占位 */
+  placeholders: Map<string, Placeholder>;
+  steps: number;
+  tool?: string;
+  editedAt: number;
+  editTimer: ReturnType<typeof setTimeout> | null;
+  settleTimer: ReturnType<typeof setTimeout> | null;
+  ended: boolean;
+  /** 占位上的编辑排成一队：最终回复一定落在最后一次进度编辑之后 */
+  queue: Promise<void>;
+}
+
+function progressText(lang: ContactLang, steps: number, tool?: string): string {
+  if (lang === 'zh')
+    return steps > 0 && tool ? `⏳ 处理中…（第 ${steps} 步：${tool}）` : '⏳ 处理中…';
+  return steps > 0 && tool ? `⏳ Working… (step ${steps}: ${tool})` : '⏳ Working…';
 }
 
 function mediaKindLabel(lang: ContactLang, kind: ContactMediaInput['kind']): string {
@@ -2418,8 +2740,8 @@ function plainCardsText(
   lines.push(
     confirmable
       ? lang === 'zh'
-        ? '回复「确认 1」直接处理对应的卡；审批永远只能在应用里处理。'
-        : 'Reply "confirm 1" to handle that card. Approvals always stay in the app.'
+        ? '回复「确认 1」直接处理对应的卡。'
+        : 'Reply "confirm 1" to handle that card.'
       : lang === 'zh'
         ? '这个渠道关着手机确认，请回应用处理。'
         : 'Phone confirm is off for this channel; handle it in the app.'

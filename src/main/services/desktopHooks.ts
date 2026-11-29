@@ -34,6 +34,10 @@ export interface NotifyDesktop {
     dir?: string
   ): Promise<void>;
   setViewedSession(sessionId: string | null): void;
+  /** 插件通知；同 tag 的新通知替换旧的那条。不支持系统通知时返回 false */
+  notifyPlugin(input: { title: string; body: string; tag?: string; onClick?: () => void }): boolean;
+  /** 聚焦（必要时重建）主窗口并切到会话；切换已下发给加载完的窗口后 resolve */
+  focusSession(sessionId: string): Promise<void>;
 }
 
 export interface FileDesktop {
@@ -85,6 +89,8 @@ const notifyDesktopNoop: NotifyDesktop = {
   async maybeNotifyBot() {},
   async notifySecretary() {},
   setViewedSession() {},
+  notifyPlugin: () => false,
+  async focusSession() {},
 };
 
 const fileDesktopNoop: FileDesktop = {

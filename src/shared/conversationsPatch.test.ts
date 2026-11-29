@@ -149,4 +149,24 @@ describe('conversations patch', () => {
     expect(parseConversationsPatch({ upserts: {}, removes: [], seq: 1.5 })?.seq).toBe(0);
     expect(parseConversationsPatch({ upserts: {}, removes: [], seq: 'x' })?.seq).toBe(0);
   });
+
+  it('带启动周期的大序号原样解析：重启后的序号比旧周期大，renderer 不会把新补丁当成已应用', () => {
+    const seq = 1_764_400_000_000 * 1000 + 7;
+    expect(Number.isSafeInteger(seq)).toBe(true);
+    expect(parseConversationsPatch({ upserts: {}, removes: [], seq })?.seq).toBe(seq);
+  });
+
+  it('只有以旧值为基线求差才删得掉字段：空基线的差量只增不删', () => {
+    const goal = { text: 'ship', status: 'active' };
+    const memory = blob({ a: { id: 'a', goal } }, ['a']);
+    const disk = blob({ a: { id: 'a' } }, ['a']);
+    const fromEmpty = applyConversationsPatch(memory, diffConversations(undefined, disk));
+    const fromMemory = applyConversationsPatch(memory, diffConversations(memory, disk));
+    expect(
+      (fromEmpty as typeof memory).state.conversations.a as Record<string, unknown>
+    ).toHaveProperty('goal');
+    expect(
+      (fromMemory as typeof memory).state.conversations.a as Record<string, unknown>
+    ).not.toHaveProperty('goal');
+  });
 });

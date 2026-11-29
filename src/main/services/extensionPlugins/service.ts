@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
+import type { SessionIdentity } from '@shared/builtinAgents';
 import {
   applyInterceptResult,
   BEFORE_COMPACT_TIMEOUT_MS,
@@ -56,6 +57,18 @@ import {
   type PluginToolResult,
   pluginFailureLogLevel,
 } from '@shared/extensionPlugins/protocol';
+import {
+  projectSessionBadges,
+  type SessionBadgeSnapshot,
+} from '@shared/extensionPlugins/sessionBadges';
+import {
+  formatSessionOpenAppends,
+  type PluginSessionInjection,
+  parseSessionOpenResult,
+  SESSION_ENV_MAX,
+  SESSION_OPEN_TIMEOUT_MS,
+  type SessionOpenPayload,
+} from '@shared/extensionPlugins/sessionOpen';
 import { mergeStatusItems, type StatusPatch } from '@shared/extensionPlugins/statusItems';
 import { parsePluginToolName, pluginToolName } from '@shared/extensionPlugins/toolName';
 import type {
@@ -99,7 +112,8 @@ import {
   stagePlugin,
 } from './install';
 import { applyPluginAction, type PluginAction, type PluginRecord } from './lifecycle';
-import { DEFAULT_LOG_TAIL_BYTES, PluginLogger } from './log';
+import { PluginLogger } from './log';
+import { type PluginLogSource, PluginLogTail, sourcedMessage } from './logTail';
 import { marketIconUrl, type PluginMarket } from './market';
 import { type PluginLogLevel, PluginProcess, pluginError } from './process';
 import { type ReadmeResult, readPackageReadme } from './readme';
@@ -109,6 +123,8 @@ import {
   readRegistry,
   writeRegistry,
 } from './registry';
+import { SessionBadgeBoard } from './sessionBadges';
+import { SessionMetadataStore } from './sessionMetadata';
 import { ViewStateStore } from './viewState';
 
 // biome-ignore lint/suspicious/noTemplateCurlyInString: 清单里的占位符字面量
@@ -122,6 +138,8 @@ const COMMAND_TIMEOUT_MS = 60_000;
 const SCHEDULE_TIMEOUT_MS = 60_000;
 const PREPARE_TIMEOUT_MS = 5_000;
 const CHANGE_DEBOUNCE_MS = 150;
+/** 徽标合批推送；侧栏只重画内容变了的行 */
+const BADGE_DEBOUNCE_MS = 50;
 const DEV_RELOAD_DELAY_MS = 400;
 /** 隐藏文件、依赖目录和打包产物的改动不触发重装 */
 const DEV_IGNORED = /(^|[\\/])(\.[^\\/]*|node_modules)([\\/]|$)|\.zip$/;
@@ -223,14 +241,18 @@ export interface ExtensionPluginServiceOptions {
   capabilities?: PluginHostCapabilities;
   sessionBridge?: () => PluginSessionBridge | null;
   fork(modulePath: string, args: string[], options: WorkerForkOptions): WorkerProcess;
-  gate: Omit<GateDeps, 'manifest' | 'config'>;
+  gate: Omit<GateDeps, 'manifest' | 'config' | 'setConfig'>;
   market?: PluginMarket;
   /** 拉起动态工具时单个插件的等待上限，测试可缩短 */
   prepareTimeoutMs?: number;
+  /** session_open 单个插件的等待上限，测试可缩短 */
+  sessionOpenTimeoutMs?: number;
   /** 缺省开启。返回 false 时市场更新只提示，不安装 */
   autoUpdatePlugins?: () => boolean;
-  /** 缺省关闭。返回 true 时才把插件日志放进缓冲并写盘 */
+  /** 缺省关闭。返回 true 时才把插件日志写盘；内存里的最近日志始终记录 */
   pluginLoggingEnabled?: () => boolean;
+  /** 开发时把插件进程的 stdout/stderr 也写到终端；缺省不写 */
+  mirrorPluginOutput?: boolean;
   /** 开发模式的目录监听；缺省 fs.watch 递归监听，测试可替换 */
   devWatch?: (dir: string, onChange: () => void) => { close(): void };
   /** 开发模式里改动停下多久才重装，缺省 400ms */
@@ -259,6 +281,7 @@ interface Loaded {
 }
 
 interface ObserveJob {
+  event: PluginEventName;
   sessionId: string;
   projectRoot: string | null;
   data: unknown;
@@ -286,6 +309,11 @@ export class ExtensionPluginService {
   private readonly textCache = new Map<string, { ok: true; content: string } | { ok: false }>();
   private readonly configCache = new Map<string, Record<string, ConfigValue>>();
   private readonly prepareFailed = new Set<string>();
+  /** session_open 的结果按会话记一代；byPlugin 为 null 表示这一代还在询问 */
+  private readonly sessionOpens = new Map<
+    string,
+    { generation: string; byPlugin: Map<string, PluginSessionInjection> | null }
+  >();
   private readonly countedSpawns = new WeakSet<Promise<unknown>>();
   private readonly lastSpawn = new WeakMap<PluginProcess, Promise<unknown>>();
   private readonly idTails = new Map<string, Promise<void>>();
@@ -312,6 +340,9 @@ export class ExtensionPluginService {
   private readonly injectDeniedNotified = new Set<string>();
   private changeTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly logger: PluginLogger;
+  private readonly logTail = new PluginLogTail();
+  /** 卸载时停掉的进程：退出比卸载晚，之后的输出与退出记录不能把删掉的日志再写回来 */
+  private readonly silencedProcesses = new WeakSet<PluginProcess>();
   /** 检查更新的结果，只在内存；装上不低于该版本的包后清掉 */
   private readonly updates = new Map<string, { version?: string; error?: string }>();
   private updateTimer: NodeJS.Timeout | null = null;
@@ -325,6 +356,11 @@ export class ExtensionPluginService {
   >();
   /** 运行期状态项补丁，重启应用后回到清单值 */
   private readonly statusState = new Map<string, Record<string, StatusPatch>>();
+  /** 侧栏会话徽标，只在内存 */
+  private readonly badgeBoard = new SessionBadgeBoard();
+  private readonly badgeListeners = new Set<() => void>();
+  private badgeTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly sessionMetadata: SessionMetadataStore;
   private readonly progressTaps = new Map<string, (text: string) => void>();
   private readonly gateManifests = new Map<string, ExtensionPluginManifest>();
   private readonly trialing = new Set<string>();
@@ -353,12 +389,14 @@ export class ExtensionPluginService {
     this.artifacts = new ArtifactStore(options.root);
     this.logger = new PluginLogger(options.root);
     this.viewState = new ViewStateStore(options.root);
+    this.sessionMetadata = new SessionMetadataStore(options.root);
     const registry = readRegistry(options.root);
     this.records = registry.plugins;
     this.gate = new PluginHostGate({
       ...options.gate,
       manifest: (id) => this.gateManifests.get(id) ?? this.enabledManifest(id),
       config: (id) => this.pluginConfig(id),
+      setConfig: (id, patch) => this.setConfig(id, patch),
       progress: (invocationId, text) => this.progressTaps.get(invocationId)?.(text),
       statusUpdate: (pluginId, id, patch) => {
         const current = this.statusState.get(pluginId) ?? {};
@@ -400,6 +438,7 @@ export class ExtensionPluginService {
       },
       crossSessionInject: (pluginId) =>
         this.records.find((r) => r.id === pluginId)?.crossSessionInject === true,
+      phonePush: (pluginId) => this.records.find((r) => r.id === pluginId)?.phonePush !== false,
       onInjectDenied: (pluginId) => this.noteInjectDenied(pluginId),
       callPlugin: (callerId, targetId, name, args, depth, caller) =>
         this.callExport(callerId, targetId, name, args, depth, caller),
@@ -415,6 +454,13 @@ export class ExtensionPluginService {
           openExternal: false,
           composer: true,
         },
+      sessionBadges: (pluginId, updates) => {
+        const result = this.badgeBoard.apply(pluginId, updates);
+        if (!result.ok) return result;
+        if (result.changed) this.badgesChanged();
+        return { ok: true };
+      },
+      sessionMetadata: this.sessionMetadata,
     });
     this.settleRegistry(registry.discarded, registry.unreadable);
   }
@@ -468,6 +514,9 @@ export class ExtensionPluginService {
           hasRenderer: manifest.renderer !== undefined,
           ...(manifest.renderer ? { renderer: manifest.renderer } : {}),
           configurable: manifest.contributes.configuration.length > 0,
+          ...(manifest.contributes.settingsPage
+            ? { settingsPage: settingsPageView(manifest.contributes.settingsPage, manifest) }
+            : {}),
           presets: manifest.contributes.presets.map((preset) => ({
             id: pluginPresetId(record.id, preset.id),
             name: preset.name,
@@ -500,6 +549,9 @@ export class ExtensionPluginService {
             : {}),
           ...(record.grant.permissions.includes('agent.inject')
             ? { crossSessionInject: record.crossSessionInject }
+            : {}),
+          ...(record.grant.permissions.includes('ui.notify')
+            ? { phonePush: record.phonePush !== false }
             : {}),
           ...(record.pending && pending
             ? {
@@ -582,6 +634,15 @@ export class ExtensionPluginService {
           }
         : {}),
       expands: existing ? grantExpands(existing.grant, grant) : true,
+      ...(m.contributes.sessionOpen
+        ? {
+            sessionOpen: {
+              tools: [...m.contributes.sessionOpen.tools],
+              mcpServers: [...m.contributes.sessionOpen.mcpServers],
+              env: [...m.contributes.sessionOpen.env],
+            },
+          }
+        : {}),
     };
     return { ok: true as const, preview };
   }
@@ -732,11 +793,20 @@ export class ExtensionPluginService {
           crossSessionInject: false,
           source,
         });
+        this.appendLog(manifest.id, 'info', `已安装 ${manifest.version}`, 'lifecycle');
       } else {
         const stalePending = existing.pending?.dir;
         const expands = grantExpands(existing.grant, grant);
         const oldDir = existing.dir;
         this.apply(existing.id, { type: 'update', version: manifest.version, dir, grant, expands });
+        this.appendLog(
+          existing.id,
+          'info',
+          expands
+            ? `新版本 ${manifest.version} 授权扩大，等待确认`
+            : `已更新到 ${manifest.version}`,
+          'lifecycle'
+        );
         this.setSource(existing.id, source);
         if (stalePending) removePackage(this.options.root, existing.id, stalePending);
         const available = this.updates.get(existing.id)?.version;
@@ -766,12 +836,16 @@ export class ExtensionPluginService {
       if (!enabled) {
         this.stopProcess(id);
         this.gate.forgetPlugin(id);
+        if (this.badgeBoard.clearPlugin(id)) this.badgesChanged();
       } else {
         this.recentErrors.delete(id);
         this.prepareFailed.delete(id);
       }
       const result = this.applyAndPersist(id, { type: enabled ? 'enable' : 'disable' });
-      if (result.ok) this.syncBackground();
+      if (result.ok) {
+        this.appendLog(id, 'info', enabled ? '已启用' : '已停用', 'lifecycle');
+        this.syncBackground();
+      }
       return result;
     });
   }
@@ -818,6 +892,18 @@ export class ExtensionPluginService {
     record.crossSessionInject = allowed;
     this.persist();
     this.injectDeniedNotified.delete(id);
+    return { ok: true };
+  }
+
+  /** 开关插件通知推手机；只对申请了 ui.notify 的插件有效 */
+  setPhonePush(id: string, on: boolean): { ok: boolean; error?: string } {
+    const record = this.records.find((r) => r.id === id);
+    if (!record) return { ok: false, error: '插件未安装' };
+    if (!record.grant.permissions.includes('ui.notify'))
+      return { ok: false, error: '插件没有申请 ui.notify' };
+    if (on) delete record.phonePush;
+    else record.phonePush = false;
+    this.persist();
     return { ok: true };
   }
 
@@ -874,6 +960,7 @@ export class ExtensionPluginService {
     const committed = await this.commit(staged.preview.token);
     if (!committed.ok) return fail(`开发模式重装失败：${committed.error}`);
     this.recentErrors.delete(id);
+    this.appendLog(id, 'info', '开发模式：已按来源目录重装', 'lifecycle');
   }
 
   private closeDevWatch(id: string): void {
@@ -919,10 +1006,14 @@ export class ExtensionPluginService {
       if (!record) return { ok: false, error: '插件未安装' };
       this.records = this.records.filter((r) => r.id !== id);
       this.persist();
+      const running = this.processes.get(id);
+      if (running) this.silencedProcesses.add(running);
       this.stopProcess(id);
       this.gate.forgetPlugin(id);
+      if (this.badgeBoard.clearPlugin(id)) this.badgesChanged();
       this.removeLocalFiles(id);
       await this.logger.discard(id);
+      this.logTail.discard(id);
       rmSync(this.logPath(id), { force: true });
       rmSync(`${this.logPath(id)}.1`, { force: true });
       this.recentErrors.delete(id);
@@ -955,6 +1046,7 @@ export class ExtensionPluginService {
     rmSync(this.configPath(id), { force: true });
     this.artifacts.removePlugin(id);
     this.viewState.remove(id);
+    this.sessionMetadata.remove(id);
   }
 
   /**
@@ -979,6 +1071,7 @@ export class ExtensionPluginService {
         if (this.records.some((r) => r.id === id)) continue;
         this.removeLocalFiles(id);
         this.logger.discard(id);
+        this.logTail.discard(id);
         rmSync(this.logPath(id), { force: true });
         rmSync(`${this.logPath(id)}.1`, { force: true });
       }
@@ -1121,25 +1214,38 @@ export class ExtensionPluginService {
 
   /** ids 只给秘书这类按勾选圈定的会话用；不传就是全部已启用插件 */
   toolsForSpawn(ids?: readonly string[]): PluginToolDescriptor[] {
-    return this.enabled(ids).flatMap(({ id, manifest }) => [
-      ...manifest.contributes.agentTools.map((tool) => this.describeTool(id, tool)),
-      ...this.dynamic.toolsFor(id).map((tool) => this.describeTool(id, tool)),
-    ]);
+    return this.enabled(ids).flatMap(({ id, manifest }) => {
+      // sessionOpen 列出的工具只给 session_open 选中它的会话
+      const scoped = manifest.contributes.sessionOpen?.tools ?? [];
+      return [
+        ...manifest.contributes.agentTools
+          .filter((tool) => !scoped.includes(tool.name))
+          .map((tool) => this.describeTool(id, tool)),
+        ...this.dynamic.toolsFor(id).map((tool) => this.describeTool(id, tool)),
+      ];
+    });
   }
 
-  /** 无订阅且没有 agent.inject 时不给会话下发事件计划 */
+  /**
+   * 无订阅且没有 agent.inject 时不给会话下发事件计划。
+   * 秘书会话（传 ids）的拦截只算勾选的插件；session.readAll 插件的观察事件与任一插件的注入照样算。
+   */
   eventPlanForSpawn(ids?: readonly string[]): PluginEventPlan | null {
     const observe = new Set<string>();
     const intercept: { event: string; tools?: string[] }[] = [];
     let inject = false;
-    for (const { manifest } of this.enabled(ids)) {
+    const picked = new Set(this.enabled(ids).map((entry) => entry.id));
+    for (const { id, manifest } of this.enabled()) {
       if (manifest.permissions.includes('agent.inject')) inject = true;
+      const reads = manifest.permissions.includes('session.readAll');
+      if (!picked.has(id) && !reads) continue;
       for (const sub of manifest.contributes.events) {
         if (isHostPluginEvent(sub.event)) continue;
         if (sub.mode === 'observe') {
           observe.add(sub.event);
           continue;
         }
+        if (!picked.has(id)) continue;
         const existing = intercept.find((item) => item.event === sub.event);
         if (!existing) {
           intercept.push({ event: sub.event, ...(sub.tools ? { tools: [...sub.tools] } : {}) });
@@ -1293,23 +1399,152 @@ export class ExtensionPluginService {
   /** 服务名加 `plugin-<id>-` 前缀；`${ENSO_PLUGIN_ROOT}` 展开为安装目录，env 只含清单字面量 */
   mcpServersForSpawn(activePresetId?: string): McpServerSpawnConfig[] {
     return this.enabled().flatMap(({ id, dir, manifest }) => {
-      const pluginRoot = pluginPackagePath(this.options.root, id, dir);
-      const expand = (value: string) => value.replaceAll(PLUGIN_ROOT_TOKEN, pluginRoot);
       const names = this.contributedMcp(id, manifest, activePresetId);
+      const scoped = manifest.contributes.sessionOpen?.mcpServers ?? [];
       return manifest.contributes.mcpServers
-        .filter((server) => names.has(server.name))
-        .map((s) => ({
-          name: `plugin-${id.replaceAll('.', '-')}-${s.name}`,
-          description: `${manifest.name} 插件`,
-          transport: 'stdio' as const,
-          command: expand(s.command),
-          args: s.args.map(expand),
-          env: {
-            ...Object.fromEntries(Object.entries(s.env).map(([k, v]) => [k, expand(v)])),
-            ENSO_PLUGIN_ROOT: pluginRoot,
-          },
-        }));
+        .filter((server) => names.has(server.name) && !scoped.includes(server.name))
+        .map((server) => this.mcpSpawnConfig({ id, dir, manifest }, server));
     });
+  }
+
+  private mcpSpawnConfig(
+    { id, dir, manifest }: Loaded & { id: string },
+    server: ExtensionPluginManifest['contributes']['mcpServers'][number]
+  ): McpServerSpawnConfig {
+    const pluginRoot = pluginPackagePath(this.options.root, id, dir);
+    const expand = (value: string) => value.replaceAll(PLUGIN_ROOT_TOKEN, pluginRoot);
+    return {
+      name: `plugin-${id.replaceAll('.', '-')}-${server.name}`,
+      description: `${manifest.name} 插件`,
+      transport: 'stdio' as const,
+      command: expand(server.command),
+      args: server.args.map(expand),
+      env: {
+        ...Object.fromEntries(Object.entries(server.env).map(([k, v]) => [k, expand(v)])),
+        ENSO_PLUGIN_ROOT: pluginRoot,
+      },
+    };
+  }
+
+  /**
+   * 主会话打开前询问声明了 sessionOpen 的插件，按会话与代次记下结果。插件并行询问，
+   * 各自限时（含冷启动）；超时、抛错或熔断中的插件跳过，不阻塞打开会话。不抛错。
+   */
+  async openSession(input: {
+    identity: SessionIdentity;
+    payload: SessionOpenPayload;
+    projectRoot: string | null;
+    /** 秘书会话：只问它勾选的插件 */
+    secretaryPluginIds?: readonly string[];
+  }): Promise<void> {
+    const { sessionId, generation } = input.identity;
+    let targets: (Loaded & { id: string })[];
+    try {
+      targets = this.isDisposed
+        ? []
+        : this.enabled(input.secretaryPluginIds).filter(
+            (entry) => entry.manifest.contributes.sessionOpen && entry.manifest.main
+          );
+    } catch {
+      targets = [];
+    }
+    if (targets.length === 0) {
+      this.sessionOpens.set(sessionId, { generation, byPlugin: new Map() });
+      return;
+    }
+    // 后开始的询问为准，晚到的旧结果不覆盖；同一代次重问期间沿用上次结果
+    const previous = this.sessionOpens.get(sessionId);
+    const entry: { generation: string; byPlugin: Map<string, PluginSessionInjection> | null } = {
+      generation,
+      byPlugin: previous?.generation === generation ? previous.byPlugin : null,
+    };
+    this.sessionOpens.set(sessionId, entry);
+    const timeoutMs = this.options.sessionOpenTimeoutMs ?? SESSION_OPEN_TIMEOUT_MS;
+    const results = new Map<string, PluginSessionInjection>();
+    await Promise.all(
+      targets.map(async ({ id, manifest }) => {
+        const declared = manifest.contributes.sessionOpen;
+        if (!declared || this.interceptBreaker(id, 'session_open') === 'open') return;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const value = await Promise.race([
+            this.invoke(
+              id,
+              'event.dispatch',
+              { event: 'session_open', data: input.payload },
+              {
+                sessionId,
+                projectRoot: input.projectRoot,
+                gesture: false,
+                timeoutMs,
+                kind: 'event',
+              }
+            ),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error('超时')), timeoutMs);
+              timer.unref?.();
+            }),
+          ]);
+          results.set(id, parseSessionOpenResult(value, declared));
+          this.settleIntercept(id, 'session_open', true, manifest.name);
+        } catch (error) {
+          this.appendLog(
+            id,
+            'warn',
+            `session_open 失败，本会话跳过该插件：${error instanceof Error ? error.message : String(error)}`
+          );
+          this.settleIntercept(id, 'session_open', false, manifest.name);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      })
+    );
+    if (this.sessionOpens.get(sessionId) === entry) entry.byPlugin = results;
+  }
+
+  /** 本会话这一代次由 session_open 追加的能力；没问过或代次不符返回 null */
+  sessionOpenFor(
+    identity: SessionIdentity,
+    ids?: readonly string[]
+  ): {
+    tools: PluginToolDescriptor[];
+    mcpServers: McpServerSpawnConfig[];
+    env: Record<string, string>;
+    systemPromptAppend?: string;
+  } | null {
+    const state = this.sessionOpens.get(identity.sessionId);
+    if (!state?.byPlugin || state.generation !== identity.generation) return null;
+    const tools: PluginToolDescriptor[] = [];
+    const mcpServers: McpServerSpawnConfig[] = [];
+    const env: Record<string, string> = {};
+    // Windows 环境变量不分大小写：Foo 与 FOO 算同一个，按插件 id 顺序取第一个
+    const envKeys = new Set<string>();
+    const appends: { pluginId: string; text: string }[] = [];
+    const entries = this.enabled(ids).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    for (const entry of entries) {
+      const injection = state.byPlugin.get(entry.id);
+      const declared = entry.manifest.contributes.sessionOpen;
+      if (!injection || !declared) continue;
+      for (const tool of entry.manifest.contributes.agentTools)
+        if (declared.tools.includes(tool.name) && injection.tools.includes(tool.name))
+          tools.push(this.describeTool(entry.id, tool));
+      for (const server of entry.manifest.contributes.mcpServers)
+        if (declared.mcpServers.includes(server.name) && injection.mcpServers.includes(server.name))
+          mcpServers.push(this.mcpSpawnConfig(entry, server));
+      for (const [key, value] of Object.entries(injection.env))
+        if (
+          declared.env.includes(key) &&
+          !envKeys.has(key.toUpperCase()) &&
+          envKeys.size < SESSION_ENV_MAX
+        ) {
+          env[key] = value;
+          envKeys.add(key.toUpperCase());
+        }
+      if (injection.systemPromptAppend)
+        appends.push({ pluginId: entry.id, text: injection.systemPromptAppend });
+    }
+    const append = formatSessionOpenAppends(appends);
+    return { tools, mcpServers, env, ...(append ? { systemPromptAppend: append } : {}) };
   }
 
   /**
@@ -1412,11 +1647,23 @@ export class ExtensionPluginService {
     onProgress?: (text: string) => void;
     /** 子会话发起时的来源；sessionId 仍是所属主会话 */
     agent?: PluginAgentSource;
+    /** 主会话的代次；sessionOpen 工具据此核对是否发给了这一代 */
+    generation?: string;
   }): Promise<PluginToolOutcome> {
     const parsed = parsePluginToolName(input.toolName);
     if (!parsed) throw pluginError('NOT_FOUND', `不是插件工具：${input.toolName}`);
     const manifest = this.enabledManifest(parsed.pluginId);
     if (!manifest) throw pluginError('PLUGIN_DISABLED', '插件未启用');
+    if (manifest.contributes.sessionOpen?.tools.includes(parsed.toolName)) {
+      const state = this.sessionOpens.get(input.sessionId);
+      const granted =
+        !input.agent &&
+        state?.byPlugin?.get(parsed.pluginId)?.tools.includes(parsed.toolName) === true &&
+        input.generation !== undefined &&
+        state.generation === input.generation;
+      if (!granted)
+        throw pluginError('NOT_FOUND', `工具 ${parsed.toolName} 没有在会话打开时追加给这个会话`);
+    }
     const declared =
       manifest.contributes.agentTools.find((tool) => tool.name === parsed.toolName) ??
       this.dynamic.toolsFor(parsed.pluginId).find((tool) => tool.name === parsed.toolName);
@@ -1473,11 +1720,25 @@ export class ExtensionPluginService {
     data: unknown;
     /** 子会话事件：只投给通知型订阅，也不等 before_compact，避免并行子代理互相拖慢 */
     agent?: PluginAgentSource;
+    /** 秘书会话：只投给它勾选的插件与 session.readAll 插件 */
+    secretaryPluginIds?: readonly string[];
   }): Promise<void> {
-    const targets = this.enabled().filter((entry) =>
-      entry.manifest.contributes.events.some(
-        (sub) => sub.event === input.event && (!input.agent || sub.mode === 'observe')
-      )
+    const audience = input.secretaryPluginIds;
+    // 提问带会话正文：只给看得见这个会话的插件
+    const visibleOnly =
+      input.event === 'ask_request' ||
+      input.event === 'ask_resolved' ||
+      input.event === 'approval_request' ||
+      input.event === 'approval_resolved';
+    const targets = this.enabled().filter(
+      (entry) =>
+        (!audience ||
+          audience.includes(entry.id) ||
+          entry.manifest.permissions.includes('session.readAll')) &&
+        (!visibleOnly || this.gate.canSeeSession(entry.id, input.sessionId)) &&
+        entry.manifest.contributes.events.some(
+          (sub) => sub.event === input.event && (!input.agent || sub.mode === 'observe')
+        )
     );
     const wait = input.event === 'before_compact' && !input.agent;
     if (!wait) {
@@ -1520,7 +1781,10 @@ export class ExtensionPluginService {
   /** 会话删除：插件不再据它判定可见范围 */
   forgetSession(sessionId: string): void {
     this.gate.forgetSession(sessionId);
+    this.sessionOpens.delete(sessionId);
     peekEventClaimStore()?.releaseSession(sessionId);
+    if (this.badgeBoard.forgetSession(sessionId)) this.badgesChanged();
+    this.sessionMetadata.forgetSession(sessionId);
   }
 
   async intercept<E extends PluginInterceptEvent>(input: {
@@ -1534,6 +1798,8 @@ export class ExtensionPluginService {
      * 其余事件不询问插件直接放行。每次拦截从自己开始时计时，不占别的会话的预算。
      */
     agent?: PluginAgentSource;
+    /** 秘书会话：只询问它勾选的插件；拦截是能力，session.readAll 不放宽 */
+    secretaryPluginIds?: readonly string[];
   }): Promise<InterceptResult[E]> {
     const initial = initialInterceptState(input.event, input.payload);
     const child = input.agent !== undefined;
@@ -1545,14 +1811,17 @@ export class ExtensionPluginService {
     const breakerKey = child ? `${CHILD_BREAKER_PREFIX}${input.event}` : input.event;
     let targets: (Loaded & { id: string })[];
     try {
+      const audience = input.secretaryPluginIds;
       targets = this.enabled()
-        .filter((entry) =>
-          entry.manifest.contributes.events.some(
-            (sub) =>
-              sub.event === input.event &&
-              sub.mode === 'intercept' &&
-              interceptsTool(sub, input.payload)
-          )
+        .filter(
+          (entry) =>
+            (!audience || audience.includes(entry.id)) &&
+            entry.manifest.contributes.events.some(
+              (sub) =>
+                sub.event === input.event &&
+                sub.mode === 'intercept' &&
+                interceptsTool(sub, input.payload)
+            )
         )
         .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     } catch (error) {
@@ -1615,7 +1884,12 @@ export class ExtensionPluginService {
     const state = this.interceptFailures.get(key) ?? { failures: 0, openUntil: 0 };
     if (ok) {
       if (!this.interceptFailures.delete(key) || state.openUntil === 0) return;
-      this.appendLog(pluginId, 'info', `插件 ${name} 的 ${breakerLabel(event)} 检查已恢复`);
+      this.appendLog(
+        pluginId,
+        'info',
+        `插件 ${name} 的 ${breakerLabel(event)} 检查已恢复`,
+        'lifecycle'
+      );
       this.touch();
       return;
     }
@@ -1626,7 +1900,8 @@ export class ExtensionPluginService {
     this.appendLog(
       pluginId,
       'warn',
-      `插件 ${name} 的 ${breakerLabel(event)} 检查连续失败，已临时放行 ${INTERCEPT_BREAKER_MS / 1000} 秒`
+      `插件 ${name} 的 ${breakerLabel(event)} 检查连续失败，已临时放行 ${INTERCEPT_BREAKER_MS / 1000} 秒`,
+      'lifecycle'
     );
     this.touch();
   }
@@ -1676,6 +1951,27 @@ export class ExtensionPluginService {
     patch: Record<string, string | null>
   ): { ok: boolean; error?: string } {
     return this.viewState.set(pluginId, patch);
+  }
+
+  /** 侧栏徽标快照：只含已启用、仍有 session.badge 且槽位仍在清单里的 */
+  sessionBadgeSnapshot(): SessionBadgeSnapshot {
+    return projectSessionBadges(this.badgeBoard.view, (id) => this.enabledManifest(id));
+  }
+
+  /** 徽标内容变化（合批后）；启用状态与清单变化走 onChange，订阅方两者都要听 */
+  onSessionBadgesChange(listener: () => void): () => void {
+    this.badgeListeners.add(listener);
+    return () => this.badgeListeners.delete(listener);
+  }
+
+  private badgesChanged(): void {
+    if (this.isDisposed || this.badgeTimer) return;
+    this.badgeTimer = setTimeout(() => {
+      this.badgeTimer = null;
+      if (this.isDisposed) return;
+      for (const listener of this.badgeListeners) listener();
+    }, BADGE_DEBOUNCE_MS);
+    this.badgeTimer.unref?.();
   }
 
   /** 启动后拉起常驻插件并挂上定时任务；重复调用只同步一次 */
@@ -1778,8 +2074,15 @@ export class ExtensionPluginService {
     if (recent.length < CRASH_LIMIT) return;
     this.crashes.delete(id);
     this.stopProcess(id);
+    if (this.badgeBoard.clearPlugin(id)) this.badgesChanged();
     const result = this.apply(id, { type: 'crash' });
     if (!result.ok) return;
+    this.appendLog(
+      id,
+      'warn',
+      `${CRASH_WINDOW_MS / 60_000} 分钟内异常退出 ${CRASH_LIMIT} 次，已熔断停用`,
+      'lifecycle'
+    );
     const index = this.records.findIndex((r) => r.id === id);
     const record = this.records[index];
     if (record)
@@ -1791,32 +2094,34 @@ export class ExtensionPluginService {
     this.syncBackground();
   }
 
-  /** 插件进程的输出与异常，落在 Main 私有目录；超过 1MB 轮转一次 */
-  appendLog(id: string, level: PluginLogLevel, message: string): void {
+  /**
+   * 一条日志的唯一入口：总是进内存末尾；开了日志开关才落 Main 私有目录（超过 1MB 轮转一次）。
+   * 宿主自己记的说明走默认来源，和插件 console 一样不加前缀。
+   */
+  appendLog(
+    id: string,
+    level: PluginLogLevel,
+    message: string,
+    source: PluginLogSource = 'console'
+  ): void {
     if (level === 'error') this.recordError(id, message);
-    if (!this.isPluginLoggingEnabled()) return;
-    this.logger.append(id, level, message);
+    this.logTail.push(id, { at: Date.now(), level, source, text: message });
+    // dispose 已经刷过盘：之后迟到的进程退出等记录只进内存，不再起新的写入
+    if (this.isDisposed || !this.isPluginLoggingEnabled()) return;
+    this.logger.append(id, level, sourcedMessage(source, message));
   }
 
   isPluginLoggingEnabled(): boolean {
     return this.options.pluginLoggingEnabled?.() === true;
   }
 
-  setLoggingEnabled(enabled: boolean): void {
-    for (const proc of this.processes.values()) proc.setLoggingEnabled(enabled);
-  }
-
-  syncLoggingEnabled(): void {
-    this.setLoggingEnabled(this.isPluginLoggingEnabled());
-  }
-
   recordError(id: string, message: string): void {
     this.recentErrors.set(id, { at: Date.now(), message: message.slice(0, MAX_ERROR_CHARS) });
   }
 
-  /** 日志末尾；没有日志返回空串 */
-  logs(id: string, maxBytes = DEFAULT_LOG_TAIL_BYTES): Promise<string> {
-    return this.logger.read(id, maxBytes);
+  /** 默认是内存里的最近日志；file 时读日志文件末尾。没有日志返回空串 */
+  async logs(id: string, options: { file?: boolean } = {}): Promise<string> {
+    return options.file ? this.logger.read(id) : this.logTail.text(id);
   }
 
   /** 启动后稍等检查一次，之后每天一次；只查已启用的插件 */
@@ -2084,7 +2389,6 @@ export class ExtensionPluginService {
           return null;
         },
         onExit: ({ unexpected }) => {
-          if (unexpected) this.appendLog(manifest.id, 'warn', '插件进程意外退出');
           if (this.turnEndWatchers.get(manifest.id) === proc)
             this.turnEndWatchers.delete(manifest.id);
           if (this.processes.get(manifest.id) === proc) this.cancelAgentRuns(manifest.id);
@@ -2092,8 +2396,11 @@ export class ExtensionPluginService {
             this.touch();
           onExit(unexpected);
         },
-        onLog: (level, message) => this.appendLog(manifest.id, level, message),
-        loggingEnabled: () => this.isPluginLoggingEnabled(),
+        onLog: (level, message, source) => {
+          if (!this.silencedProcesses.has(proc))
+            this.appendLog(manifest.id, level, message, source);
+        },
+        mirrorOutput: this.options.mirrorPluginOutput === true,
       },
       (pending) => {
         this.lastSpawn.set(proc, pending);
@@ -2429,6 +2736,7 @@ export class ExtensionPluginService {
       this.startResident(id);
     }, RESIDENT_RESTART_MS);
     this.residentTimers.set(id, timer);
+    this.appendLog(id, 'info', `常驻进程将在 ${RESIDENT_RESTART_MS / 1000} 秒后重启`, 'lifecycle');
   }
 
   private cancelRestart(id: string): void {
@@ -2616,6 +2924,12 @@ export class ExtensionPluginService {
     else if (++state.failures >= BREAKER_FAILURES) {
       state.failures = 0;
       state.openUntil = Date.now() + BREAKER_COOLDOWN_MS;
+      this.appendLog(
+        pluginId,
+        'warn',
+        `界面调用连续失败 ${BREAKER_FAILURES} 次，暂停 ${BREAKER_COOLDOWN_MS / 1000} 秒`,
+        'lifecycle'
+      );
     }
   }
 
@@ -2661,6 +2975,7 @@ export class ExtensionPluginService {
     if (this.isDisposed) return;
     const key = observeLaneKey(id, input);
     const job: ObserveJob = {
+      event: input.event,
       sessionId: input.sessionId,
       projectRoot: input.projectRoot,
       data: input.data,
@@ -2680,15 +2995,10 @@ export class ExtensionPluginService {
     }
     if (lane.running) return;
     lane.running = true;
-    void this.drainObserve(id, input.event, lane, key);
+    void this.drainObserve(id, lane, key);
   }
 
-  private async drainObserve(
-    id: string,
-    event: PluginEventName,
-    lane: ObserveLane,
-    key: string
-  ): Promise<void> {
+  private async drainObserve(id: string, lane: ObserveLane, key: string): Promise<void> {
     while (true) {
       const job = lane.queue.shift();
       if (!job) {
@@ -2697,6 +3007,7 @@ export class ExtensionPluginService {
         return;
       }
       if (this.isDisposed || !this.canDeliverObserve(id)) continue;
+      const { event } = job;
       try {
         await this.invoke(
           id,
@@ -2762,6 +3073,15 @@ class TrackedPluginProcess extends PluginProcess {
 const sourceView = (source: PluginInstallSource): ExtensionPluginSummary['source'] =>
   source.kind === 'url' ? { kind: 'url', url: source.url } : { kind: source.kind };
 
+/** 设置页标题 / 图标缺省用插件自己的 name / icon */
+const settingsPageView = (
+  page: NonNullable<ExtensionPluginManifest['contributes']['settingsPage']>,
+  manifest: ExtensionPluginManifest
+): NonNullable<ExtensionPluginSummary['settingsPage']> => {
+  const icon = page.icon ?? manifest.icon;
+  return { title: page.title ?? manifest.name, ...(icon ? { icon } : {}), entry: page.entry };
+};
+
 const updateFields = (update: { version?: string; error?: string } | undefined) => ({
   ...(update?.version ? { availableVersion: update.version } : {}),
   ...(update?.error ? { updateCheckError: update.error } : {}),
@@ -2785,7 +3105,9 @@ const observeLaneKey = (
   const agent = input.agent
     ? `${input.agent.kind}\0${input.agent.sessionId}\0${input.agent.name}`
     : '';
-  return `${id}\0${input.event}\0${input.sessionId}\0${agent}`;
+  // 审批卡的出现与收尾共用一条队列：慢插件也不会先收到 resolved
+  const lane = input.event === 'approval_resolved' ? 'approval_request' : input.event;
+  return `${id}\0${lane}\0${input.sessionId}\0${agent}`;
 };
 
 /** 基础环境加上清单声明的变量；未声明的（包括密钥）不透传 */

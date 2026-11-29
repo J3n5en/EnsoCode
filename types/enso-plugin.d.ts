@@ -3,6 +3,10 @@
 import type * as React from 'react';
 import type { PluginSlotName } from '../src/renderer/plugins/registry';
 import type {
+  ApprovalRequestPayload,
+  ApprovalResolvedPayload,
+  AskRequestPayload,
+  AskResolvedPayload,
   BeforeAgentStartPayload,
   ContextUsagePayload,
   InputPayload,
@@ -28,6 +32,11 @@ import type {
   PluginInjectImage,
   PluginToolResult,
 } from '../src/shared/extensionPlugins/protocol';
+import type { SessionBadgeInput } from '../src/shared/extensionPlugins/sessionBadges';
+import type {
+  SessionOpenPayload,
+  SessionOpenResult,
+} from '../src/shared/extensionPlugins/sessionOpen';
 import type { StatusPatch } from '../src/shared/extensionPlugins/statusItems';
 
 export type {
@@ -41,6 +50,8 @@ export type {
   PluginInjectImage,
   PluginSlotName,
   PluginToolResult,
+  SessionOpenPayload,
+  SessionOpenResult,
 };
 
 /**
@@ -92,6 +103,8 @@ export interface EnsoSessionInfo {
   /** 仅 `list({ scope: 'all' })` 带；projectName 为项目目录名 */
   projectId?: string;
   projectName?: string;
+  /** 仅 `list({ scope: 'all', includeSecretary: true })` 列出的秘书会话带 `'secretary'`；其 projectName 为秘书名 */
+  kind?: 'normal' | 'secretary';
 }
 
 export type EnsoSessionStatus = PluginSessionStatus;
@@ -371,13 +384,33 @@ export type EnsoDemandPrRouteResult =
       error?: string;
     };
 
+/** `ui.notify` 的可选项 */
+export interface EnsoNotifyOptions {
+  /** 去重键（去掉首尾空白后 1–128 字）：同 key 60 秒内只发一次，之后的新通知替换通知中心和手机上的旧通知 */
+  key?: string;
+  /**
+   * 点开通知去哪。`sessionId` 须是插件看得到的会话；`viewId` 须在清单 `views` 里且有 `ui.view`，
+   * 页面开在 `sessionId`（缺省发起调用的主会话）旁。手机上点开都跳到该会话
+   */
+  open?: { sessionId: string; viewId?: string } | { sessionId?: string; viewId: string };
+}
+
+/** `sent` 已交给桌面 / 手机；`deduplicated` 同 key 60 秒内发过；`rate_limited` 超出频率；`muted` 发起会话已静音 */
+export interface EnsoNotifyResult {
+  status: 'sent' | 'deduplicated' | 'rate_limited' | 'muted';
+}
+
 /** 每个 `PluginHostApi` 在作者侧的对应函数。动态注册走 contrib.*，进度走 `ctx.progress`。 */
 export interface EnsoHostApi {
   'fs.readText': (path: string) => Promise<string>;
   'fs.writeText': (path: string, text: string) => Promise<void>;
   'net.fetch': (url: string, init?: EnsoFetchInit) => Promise<EnsoFetchResponse>;
-  'ui.notify': (title: string, body?: string) => Promise<void>;
-  'ui.viewEvent': (name: string, data?: unknown) => Promise<void>;
+  'ui.notify': (
+    title: string,
+    body?: string,
+    options?: EnsoNotifyOptions
+  ) => Promise<EnsoNotifyResult>;
+  'ui.viewEvent': (name: string, data?: unknown, options?: { sessionId?: string }) => Promise<void>;
   'ui.viewOpen': (input?: string | { viewId?: string; sessionId?: string }) => Promise<void>;
   'ui.viewClose': (input?: string | { viewId?: string; sessionId?: string }) => Promise<void>;
   'ui.statusUpdate': (id: string, patch: StatusPatch) => Promise<void>;
@@ -388,6 +421,8 @@ export interface EnsoHostApi {
     expect?: EnsoDraftExpect;
   }) => Promise<EnsoDraftRev>;
   'config.get': () => Promise<Record<string, string | number | boolean>>;
+  /** 只能在用户手势触发的调用里用；键须在清单 `configuration` 里声明，null 清除；落盘同设置页 */
+  'config.set': (patch: Record<string, string | number | boolean | null>) => Promise<{ ok: true }>;
   'mcp.tools': () => Promise<EnsoMcpTool[]>;
   'mcp.call': (
     server: string,
@@ -413,6 +448,12 @@ export interface EnsoHostApi {
   'threads.routePrEvent': (event: EnsoDemandPrEventInput) => Promise<EnsoDemandPrRouteResult>;
   'threads.list': (filter?: EnsoDemandThreadFilter) => Promise<EnsoDemandThreadView[]>;
   'session.abort': (sessionId?: string) => Promise<void>;
+  /** 替用户回答提问，需 `agent.inject`，跨会话授权同 `session.inject`；与桌面端同路径，谁先答算谁的 */
+  'session.answerAsk': (input: {
+    sessionId?: string;
+    requestId: string;
+    answer: string;
+  }) => Promise<{ ok: true } | { ok: false; error: string }>;
   'plugin.call': (pluginId: string, name: string, args?: unknown) => Promise<unknown>;
   'ui.clipboard': (text: string) => Promise<void>;
   'ui.openExternal': (url: string) => Promise<void>;
@@ -425,11 +466,21 @@ export interface EnsoHostApi {
   'contact.setStatus': (channelId: string, status: EnsoContactStatus) => Promise<void>;
   'session.list': {
     (options?: { scope?: 'project' }): Promise<{ current: string; sessions: EnsoSessionInfo[] }>;
-    /** 所有项目的会话，需 `session.readAll`；不在宿主发起的调用里时 current 为 null */
-    (options: { scope: 'all' }): Promise<{ current: string | null; sessions: EnsoSessionInfo[] }>;
+    /**
+     * 所有项目的会话，需 `session.readAll`；不在宿主发起的调用里时 current 为 null。
+     * includeSecretary 为 true 时含在用秘书的会话（`kind: 'secretary'`），缺省不含。
+     */
+    (options: {
+      scope: 'all';
+      includeSecretary?: boolean;
+    }): Promise<{ current: string | null; sessions: EnsoSessionInfo[] }>;
   };
   /** 缺省发起会话；别的会话须在可见列表里 */
   'session.status': (sessionId?: string) => Promise<EnsoSessionStatus>;
+  /**
+   * 需 `session.focus` 与用户手势。缺省只能跳到本项目的会话；
+   * 同时有 `session.readAll` 时可跳到任意项目与秘书会话，不绑会话的全局面板里也能用。
+   */
   'session.focus': (sessionId: string) => Promise<void>;
   /** 切到会话并展开某个子代理的详情；子代理不是标签页，靠 TaskBar 展开 */
   'session.focusSubagent': (sessionId: string, agentId: string) => Promise<void>;
@@ -446,6 +497,17 @@ export interface EnsoHostApi {
   'agent.run': (input: EnsoAgentRunInput) => Promise<{ text: string; model?: string }>;
   /** 内部接口，作者用 `signal` 取消 */
   'agent.cancel': (input: { runId: string }) => Promise<boolean>;
+  /**
+   * 改清单 `sessionBadges` 声明过的槽位，需 `session.badge`；badge 为 null 清掉。
+   * 会话须是发起会话或可见会话（同 `session.status`）；一次最多 50 条，和侧栏事件共用每秒 20 次。
+   */
+  'session.setBadges': (updates: SessionBadgeInput[]) => Promise<void>;
+  /** 需 `session.metadata`；会话可见规则同 `session.status`，没存过返回 null */
+  'session.getMetadata': (sessionId: string) => Promise<unknown>;
+  /** value 须能 JSON 序列化，序列化后不超过 8KB；null 删除。每插件合计不超过 1MB；写入和侧栏事件共用每秒 20 次 */
+  'session.setMetadata': (sessionId: string, value: unknown) => Promise<void>;
+  /** 本插件存过元数据的全部会话 */
+  'session.listMetadata': () => Promise<Record<string, unknown>>;
 }
 
 export interface EnsoAgentRunInput {
@@ -482,7 +544,8 @@ export interface EnsoEventData {
   session_start: { reason: string };
   session_end: { reason: string };
   agent_start: Record<string, never>;
-  agent_end: { text: string };
+  /** silent：秘书本轮调用了 silence_turn（静默回合），外部通道不必回传 */
+  agent_end: { text: string; silent?: true };
   before_compact: { reason: string };
   after_compact: { reason: string };
   tool_call: ToolCallPayload;
@@ -493,6 +556,16 @@ export interface EnsoEventData {
   model_select: ModelSelectPayload;
   /** 拦截时返回 `{ append }` 追加到本轮 system prompt；只在主会话触发 */
   before_agent_start: BeforeAgentStartPayload;
+  /** Enso 派发：看得见的主会话向用户提问；relayed 表示已转给秘书 */
+  ask_request: AskRequestPayload;
+  /** Enso 派发：提问收尾；by 缺省表示取消 */
+  ask_resolved: AskResolvedPayload;
+  /** Enso 派发：看得见的主会话出现工具审批卡（只通知，不能批准）；subagent 表示子代理或 coworker 发起 */
+  approval_request: ApprovalRequestPayload;
+  /** Enso 派发：审批收尾，只发给已推送过 approval_request 的那张卡 */
+  approval_resolved: ApprovalResolvedPayload;
+  /** Enso 派发：主会话打开前，需 `contributes.sessionOpen`；处理函数返回 `SessionOpenResult` */
+  session_open: SessionOpenPayload;
 }
 
 export type EnsoToolResult = string | Pick<PluginToolResult, 'content' | 'details'>;
@@ -572,6 +645,7 @@ export interface EnsoMain {
   session: {
     inject: EnsoHostApi['session.inject'];
     abort: EnsoHostApi['session.abort'];
+    answerAsk: EnsoHostApi['session.answerAsk'];
     list: EnsoHostApi['session.list'];
     status: EnsoHostApi['session.status'];
     focus: EnsoHostApi['session.focus'];
@@ -581,6 +655,10 @@ export interface EnsoMain {
      * 返回取消订阅函数；进程退出、插件停用或卸载后自动失效。
      */
     onTurnEnd(listener: (event: { sessionId: string }) => void): EnsoDisposable;
+    setBadges: EnsoHostApi['session.setBadges'];
+    getMetadata: EnsoHostApi['session.getMetadata'];
+    setMetadata: EnsoHostApi['session.setMetadata'];
+    listMetadata: EnsoHostApi['session.listMetadata'];
   };
   claims: {
     claim: EnsoHostApi['claims.claim'];
@@ -609,6 +687,8 @@ export interface EnsoMain {
     /** 推给本插件已打开的侧栏页面；页面用 `enso.on` 订阅。需要 `ui.view`，不需要用户手势 */
     view: {
       emit: EnsoHostApi['ui.viewEvent'];
+      /** 只推给绑定到指定会话的侧栏页面（等价于 `emit(name, data, { sessionId })`）。需要 `ui.view` */
+      emitToSession: (sessionId: string, name: string, data?: unknown) => Promise<void>;
       /** 打开右侧栏并创建或聚焦本插件的侧栏页面（缺省首个视图）。需要 `ui.view` */
       open: EnsoHostApi['ui.viewOpen'];
       /** 关掉本插件的侧栏页面；右侧栏是 `open` 为它打开的就一并收起。需要 `ui.view` */
@@ -624,7 +704,7 @@ export interface EnsoMain {
     insertText: EnsoHostApi['composer.insertText'];
     replaceDraft: EnsoHostApi['composer.replaceDraft'];
   };
-  config: { get: EnsoHostApi['config.get'] };
+  config: { get: EnsoHostApi['config.get']; set: EnsoHostApi['config.set'] };
   mcp: { tools: EnsoHostApi['mcp.tools']; call: EnsoHostApi['mcp.call'] };
 }
 

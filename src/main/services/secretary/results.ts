@@ -231,12 +231,16 @@ function formatLine(update: SecretaryUpdate): string {
 export function formatSessionUpdates(batch: readonly SecretaryUpdate[]): string {
   const blocks: string[] = [];
   const results = batch.filter(
-    (update) => update.kind !== 'schedule' && update.kind !== 'peer-message'
+    (update) =>
+      update.kind !== 'schedule' && update.kind !== 'peer-message' && update.kind !== 'trigger'
   );
   const schedules = batch.filter((update) => update.kind === 'schedule');
   const peers = batch.filter(
     (update): update is Extract<SecretaryUpdate, { kind: 'peer-message' }> =>
       update.kind === 'peer-message'
+  );
+  const triggers = batch.filter(
+    (update): update is Extract<SecretaryUpdate, { kind: 'trigger' }> => update.kind === 'trigger'
   );
   if (results.length > 0)
     blocks.push(`<session-updates>\n${results.map(formatLine).join('\n')}\n</session-updates>`);
@@ -253,6 +257,24 @@ export function formatSessionUpdates(batch: readonly SecretaryUpdate[]): string 
             `- [from ${update.fromName} secretaryId=${update.fromSecretaryId} chain=${update.chain} hop=${update.hop}]\n${wrapUntrusted(`secretary:${update.fromSecretaryId}`, redactSecrets(update.text))}`
         )
         .join('\n')}\n</secretary-message>`
+    );
+  // 本机触发器推来的外部事件：用户预设指令在外层，外部载荷脱敏后包成不可信内容
+  if (triggers.length > 0)
+    blocks.push(
+      `<secretary-trigger>\n${triggers
+        .map((update) => {
+          const safeName = update.triggerName.replace(/["\r\n]/gu, ' ').trim() || update.triggerId;
+          const sourceLabel = update.source ? ` (${update.source})` : '';
+          const head = `- [trigger id=${update.triggerId} name="${safeName}"]${sourceLabel}`;
+          const sourceAttr = update.source
+            ? `trigger:${update.triggerId} source=${update.source}`
+            : `trigger:${update.triggerId}`;
+          const lines = [head];
+          if (update.instruction) lines.push(`Instruction: ${update.instruction}`);
+          lines.push(wrapUntrusted(sourceAttr, redactSecrets(update.payload)));
+          return lines.join('\n');
+        })
+        .join('\n')}\n</secretary-trigger>`
     );
   return blocks.join('\n');
 }
@@ -368,6 +390,23 @@ export function goalStatusOf(row: Record<string, unknown> | undefined): string |
   if (!goal || typeof goal !== 'object' || Array.isArray(goal)) return undefined;
   const status = (goal as Record<string, unknown>).status;
   return typeof status === 'string' ? status : undefined;
+}
+
+/**
+ * 目标已报完成（非手动标记、之后没被重新唤起），会话行上的目标却仍是 active：
+ * 完成后目标没有关闭（例如被过期缓存写回）。session_send 重新派发会清掉 lastResult，不算。
+ * 看板卡片、巡检与侧栏「目标未关闭」共用这一个口径。
+ */
+export function goalMismatchOf(
+  record: Pick<DispatchRecord, 'lastResult' | 'reopenedAt'>,
+  row: Record<string, unknown> | undefined
+): boolean {
+  return (
+    record.lastResult?.kind === 'goal-complete' &&
+    record.lastResult.manual !== true &&
+    record.reopenedAt === undefined &&
+    goalStatusOf(row) === 'active'
+  );
 }
 
 /** 已经收口的结果：目标做完、报错、被中断。再空闲就是真的结束了 */
@@ -641,6 +680,7 @@ export function buildBoard(file: SecretaryDispatchFile, input: BoardInput): Secr
     const stalled =
       going &&
       record.patrol &&
+      record.patrol.reason !== 'goal-mismatch' &&
       record.patrol.turn === record.turn &&
       record.lastEventAt <= record.patrol.at
         ? { reason: record.patrol.reason, at: record.patrol.at }
@@ -678,6 +718,7 @@ export function buildBoard(file: SecretaryDispatchFile, input: BoardInput): Secr
         ? { subagents: boardSubagents(input.subagents?.[record.conversationId]) }
         : {}),
       ...(stalled ? { stalled } : {}),
+      ...(goalMismatchOf(record, row) ? { goalMismatch: true as const } : {}),
       ...(!going && record.leftoverTasks
         ? { leftoverTasks: { count: record.leftoverTasks.count } }
         : {}),

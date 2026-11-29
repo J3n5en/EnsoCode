@@ -47,7 +47,6 @@ describe('isRemoteChannelAllowed', () => {
       IPC_CHANNELS.DCG_EXEMPTIONS_CLEAR,
       'computer:anything',
       'browser:navigate',
-      'updater:check',
     ]) {
       expect(isRemoteChannelAllowed(ch, true)).toBe(false);
     }
@@ -82,17 +81,20 @@ describe('isRemoteChannelAllowed', () => {
     expect(isRemoteChannelAllowed(IPC_CHANNELS.PAIR_CATALOG, true)).toBe(true);
   });
 
-  it('opens host update/restart only when the host allows remote control', () => {
+  it('lets remote clients update the host, desktop or server alike', () => {
     for (const ch of [
       IPC_CHANNELS.UPDATER_GET_STATE,
       IPC_CHANNELS.UPDATER_CHECK,
+      IPC_CHANNELS.UPDATER_DOWNLOAD_UPDATE,
       IPC_CHANNELS.UPDATER_QUIT_AND_INSTALL,
-      IPC_CHANNELS.UPDATER_RESTART,
+      IPC_CHANNELS.UPDATER_SET_AUTO_UPDATE_ENABLED,
+      IPC_CHANNELS.UPDATER_SET_AUTO_RESTART_MODE,
       IPC_CHANNELS.UPDATER_SET_CHANNEL,
+      IPC_CHANNELS.UPDATER_RESTART,
     ]) {
-      expect(isRemoteChannelAllowed(ch, true)).toBe(false);
-      expect(isRemoteChannelAllowed(ch, false, true)).toBe(true);
+      expect(isRemoteChannelAllowed(ch, false)).toBe(true);
     }
-    expect(isRemoteChannelAllowed(IPC_CHANNELS.WINDOW_OPEN_DEV_TOOLS, true, true)).toBe(false);
+    expect(isRemoteChannelAllowed('updater:anythingElse', true)).toBe(false);
+    expect(isRemoteChannelAllowed(IPC_CHANNELS.WINDOW_OPEN_DEV_TOOLS, true)).toBe(false);
   });
 });

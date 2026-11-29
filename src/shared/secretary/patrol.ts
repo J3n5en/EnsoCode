@@ -38,6 +38,8 @@ export interface PatrolFacts {
   upstreamWaiting?: boolean;
   /** 名下有未结束的子代理 Run：结束时会自动通知唤醒父会话，不当成空闲停住 */
   subagentsRunning?: boolean;
+  /** 目标已报完成，会话行上的目标却仍是 active（口径见 goalMismatchOf） */
+  goalMismatch?: boolean;
 }
 
 export interface PatrolAnomaly {
@@ -58,6 +60,7 @@ const LIVE_GOALS: ReadonlySet<string> = new Set(['active', 'waiting']);
 /** 空闲类异常：3 分钟规则与 20 分钟兜底说同一件事，共用一条「已报过」记录 */
 const IDLE_REASONS: ReadonlySet<PatrolReason> = new Set(['idle-stalled', 'goal-idle-stalled']);
 const RUNNING_REASONS: ReadonlySet<PatrolReason> = new Set(['running-stalled']);
+const MISMATCH_REASONS: ReadonlySet<PatrolReason> = new Set(['goal-mismatch']);
 
 function reported(facts: PatrolFacts, reasons: ReadonlySet<PatrolReason>): boolean {
   if (facts.patrol?.turn !== facts.turn) return false;
@@ -91,9 +94,10 @@ export function looksLikeCompletionReport(text: string | undefined): boolean {
 }
 
 /**
- * 自动巡检的异常判定。只报两种：空闲卡住与运行卡住。
+ * 自动巡检的异常判定。报空闲卡住、运行卡住，以及「目标已报完成却没关闭」。
  * goal 会话空闲且没有后台任务时按停住阈值（3 分钟）就报，其余空闲情况按 20 分钟兜底。
  * 同一会话同一次停住只报一次；现有停滞检测已经报过的轮次不再报，避免两条推送说同一件事。
+ * 目标未关闭在已收口结果的跳过之前判定：结果是 goal-complete，后面的规则会把它吞掉。
  */
 export function patrolAnomalies(facts: readonly PatrolFacts[], now: number): PatrolAnomaly[] {
   const out: PatrolAnomaly[] = [];
@@ -107,6 +111,10 @@ export function patrolAnomalies(facts: readonly PatrolFacts[], now: number): Pat
     }
     if (entry.state !== 'idle') continue;
     if (entry.pending > 0) continue;
+    if (entry.goalMismatch === true && !reported(entry, MISMATCH_REASONS)) {
+      out.push({ conversationId: entry.conversationId, reason: 'goal-mismatch' });
+      continue;
+    }
     if (entry.reminderPending) continue;
     if (entry.upstreamWaiting) continue;
     if (entry.subagentsRunning) continue;
@@ -162,13 +170,15 @@ export function patrolStallDetail(input: {
 }): string {
   const minutes = Math.max(1, Math.round(input.idleMinutes));
   const head =
-    input.reason === 'goal-idle-stalled'
-      ? input.awaitingReply
-        ? `自动巡检：发了消息后 ${minutes} 分钟没有任何回复`
-        : `自动巡检：目标还没完成，会话却已空闲 ${minutes} 分钟`
-      : input.reason === 'idle-stalled'
-        ? `自动巡检：空闲超过 ${minutes} 分钟，目标还没完成，也没有待处理项`
-        : `自动巡检：运行超过 ${minutes} 分钟没有任何事件`;
+    input.reason === 'goal-mismatch'
+      ? '自动巡检：目标已报完成，会话行上的目标却仍是 active，没有关闭'
+      : input.reason === 'goal-idle-stalled'
+        ? input.awaitingReply
+          ? `自动巡检：发了消息后 ${minutes} 分钟没有任何回复`
+          : `自动巡检：目标还没完成，会话却已空闲 ${minutes} 分钟`
+        : input.reason === 'idle-stalled'
+          ? `自动巡检：空闲超过 ${minutes} 分钟，目标还没完成，也没有待处理项`
+          : `自动巡检：运行超过 ${minutes} 分钟没有任何事件`;
   const tail = [
     input.goalStatus ? `目标 ${input.goalStatus}` : undefined,
     input.backgroundRunning === undefined

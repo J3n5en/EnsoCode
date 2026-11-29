@@ -1,3 +1,4 @@
+import { isSessionOnlyProvider, withAgyProvider } from '@shared/agy/settings';
 import { type ModelDirectorySnapshot, materializeProviders } from '@shared/modelDirectory';
 import type { ModelProvider } from '@shared/types';
 import { useMemo } from 'react';
@@ -7,13 +8,20 @@ import {
   useOauthCredentialStore,
 } from '@/stores/oauthCredentials';
 import { useSettingsStore } from '@/stores/settings';
+import { agyModelsFromState, useAgyAuthStore } from '../agyAuth';
 import { useModelDirectoryStore } from './index';
 
 /** 目录未就绪时与 settings.providers 同形透传；就绪后 OAuth models 按目录合成。 */
 export function useMaterializedProviders(): ModelProvider[] {
   const providers = useSettingsStore((state) => state.providers);
+  const agy = useSettingsStore((state) => state.agy);
   const snapshot = useModelDirectoryStore((state) => state.snapshot);
-  return useMemo(() => materializeProviders(providers, snapshot), [providers, snapshot]);
+  const agyStatus = useAgyAuthStore((state) => state.status);
+  const agyCachedModels = useAgyAuthStore((state) => state.cachedModels);
+  return useMemo(() => {
+    const agyModels = agyModelsFromState({ status: agyStatus, cachedModels: agyCachedModels });
+    return withAgyProvider(materializeProviders(providers, snapshot), agy, agyModels);
+  }, [providers, agy, snapshot, agyStatus, agyCachedModels]);
 }
 
 /** picker / 默认模型共用口径：先物化目录，再按 OAuth 凭证筛可用条目。 */
@@ -21,6 +29,15 @@ export function useUsableProviders(): ModelProvider[] {
   const providers = useMaterializedProviders();
   const snapshot = useOauthCredentialStore((state) => state.snapshot);
   return useMemo(() => usableProvidersForOauthSnapshot(providers, snapshot), [providers, snapshot]);
+}
+
+/** 一次性请求（标题、提交信息、代审、压缩、记忆、插件）的 picker：去掉只能在会话里跑的 agy cli。 */
+export function useOneShotProviders(): ModelProvider[] {
+  const providers = useUsableProviders();
+  return useMemo(
+    () => providers.filter((provider) => !isSessionOnlyProvider(provider)),
+    [providers]
+  );
 }
 
 /**
@@ -40,10 +57,12 @@ export function useModelDirectorySnapshot(): ModelDirectorySnapshot | undefined 
   return useModelDirectoryStore((state) => state.snapshot);
 }
 
-/** 非组件调用点（store action / 目录同步）与 hook 同一物化口径。 */
+/** 非组件调用点（store action / 目录同步）与 hook 同一物化口径，含已添加的 agy cli。 */
 export function readMaterializedProviders(): ModelProvider[] {
-  return materializeProviders(
-    useSettingsStore.getState().providers,
-    useModelDirectoryStore.getState().snapshot
+  const settings = useSettingsStore.getState();
+  return withAgyProvider(
+    materializeProviders(settings.providers, useModelDirectoryStore.getState().snapshot),
+    settings.agy,
+    agyModelsFromState(useAgyAuthStore.getState())
   );
 }

@@ -52,14 +52,16 @@ vi.mock('@/stores/sessions', () => ({ useSessionsStore: () => null }));
 vi.mock('@/stores/settings', () => ({ useSettingsStore: () => undefined }));
 
 const render = (component: typeof SecretaryTakeoverBadge) =>
-  renderToStaticMarkup(createElement(component)).replace(/<[^>]*>/g, '');
+  labelOf(renderToStaticMarkup(createElement(component))) ?? '';
 const takeoverBadge = (conversationId?: string) =>
-  renderToStaticMarkup(
-    createElement(
-      SecretaryTakeoverBadge as (props: { conversationId?: string }) => React.ReactNode,
-      { conversationId }
+  labelOf(
+    renderToStaticMarkup(
+      createElement(
+        SecretaryTakeoverBadge as (props: { conversationId?: string }) => React.ReactNode,
+        { conversationId }
+      )
     )
-  ).replace(/<[^>]*>/g, '');
+  ) ?? '';
 const origin = (props: Parameters<typeof SecretaryOriginBadge>[0] = {}) =>
   renderToStaticMarkup(createElement(SecretaryOriginBadge, props));
 const labelOf = (html: string) => /aria-label="([^"]*)"/.exec(html)?.[1];

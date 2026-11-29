@@ -1,4 +1,5 @@
 import type { PluginArtifactInfo } from '@shared/extensionPlugins/protocol';
+import { describeSessionOpen } from '@shared/extensionPlugins/sessionOpen';
 import type {
   ExtensionPluginConfigField,
   ExtensionPluginInstallPreview,
@@ -62,6 +63,7 @@ import {
   SettingsPage,
   SettingsRow,
   SettingsSection,
+  SettingsSegmented,
   SettingsSubRow,
   SettingsSwitch,
 } from './kit';
@@ -72,7 +74,7 @@ import { PluginReadmeDialog } from './PluginReadmeDialog';
 import { RegistryNoticeBanner } from './RegistryNoticeBanner';
 
 /** 插件配置表单：密钥不回显，留空保持不变 */
-function ExtensionPluginConfigForm({ pluginId }: { pluginId: string }) {
+export function ExtensionPluginConfigForm({ pluginId }: { pluginId: string }) {
   const { t } = useI18n();
   const [fields, setFields] = React.useState<ExtensionPluginConfigField[]>([]);
   const [draft, setDraft] = React.useState<Record<string, string | boolean | null>>({});
@@ -282,13 +284,17 @@ function parseLogLines(text: string): LogLine[] | null {
 function ExtensionPluginLogs({ pluginId }: { pluginId: string }) {
   const { t } = useI18n();
   const pluginLoggingEnabled = useSettingsStore((state) => state.pluginLoggingEnabled === true);
+  /** recent：Main 内存里的最近日志，开关关闭也有；file：日志文件末尾 */
+  const [source, setSource] = React.useState<'recent' | 'file'>('recent');
   const [text, setText] = React.useState<string | null>(null);
   const [copied, setCopied] = React.useState(false);
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const load = React.useCallback(async () => {
-    const result = await window.electronAPI.extensionPlugins.logs(pluginId);
+    const api = window.electronAPI.extensionPlugins;
+    const result =
+      source === 'file' ? await api.logs(pluginId, { file: true }) : await api.logs(pluginId);
     setText(result.ok ? result.text : result.error);
-  }, [pluginId]);
+  }, [pluginId, source]);
   React.useEffect(() => {
     void load();
   }, [load]);
@@ -303,7 +309,7 @@ function ExtensionPluginLogs({ pluginId }: { pluginId: string }) {
     return () => clearTimeout(timer);
   }, [copied]);
   const lines = React.useMemo(() => (text ? parseLogLines(text) : null), [text]);
-  const showBody = pluginLoggingEnabled || (text !== null && text !== '');
+  const showBody = source === 'recent' || pluginLoggingEnabled || (text !== null && text !== '');
   React.useLayoutEffect(() => {
     const box = scrollRef.current;
     if (box && text) box.scrollTop = box.scrollHeight;
@@ -315,7 +321,9 @@ function ExtensionPluginLogs({ pluginId }: { pluginId: string }) {
           <div className="min-w-0">
             <p className="text-sm">{t('Plugin logging is off')}</p>
             <p className="text-muted-foreground text-xs">
-              {t('New plugin logs are not recorded while off. Existing log files are kept.')}
+              {t(
+                'Only recent logs are kept in memory while off and are lost on restart. Existing log files are kept.'
+              )}
             </p>
           </div>
           <SettingsButton onClick={() => openSettings({ category: 'logs', rowId: 'logs.root' })}>
@@ -326,6 +334,18 @@ function ExtensionPluginLogs({ pluginId }: { pluginId: string }) {
       <div className="flex items-center justify-between">
         <p className="text-sm">{t('Plugin logs')}</p>
         <div className="flex items-center gap-1">
+          <SettingsSegmented
+            value={source}
+            onValueChange={(next) => {
+              setText(null);
+              setSource(next);
+            }}
+            aria-label={t('Log source')}
+            options={[
+              { value: 'recent', label: t('Recent (memory)') },
+              { value: 'file', label: t('Log file') },
+            ]}
+          />
           <Button
             size="icon"
             variant="ghost"
@@ -601,6 +621,12 @@ function InstallPreviewDetails({ preview }: { preview: ExtensionPluginInstallPre
           嵌入的外部页面：<span className="font-mono">{preview.viewEmbeds.join(', ')}</span>
         </p>
       )}
+      {preview.sessionOpen && describeSessionOpen(preview.sessionOpen) && (
+        <p className="text-xs">
+          会话打开时按会话追加：
+          <span className="font-mono">{describeSessionOpen(preview.sessionOpen)}</span>
+        </p>
+      )}
       {preview.warnings.map((warning) => (
         <p key={warning} className="text-muted-foreground text-xs">
           {warning}
@@ -680,6 +706,7 @@ function ExtensionPluginRow({
   onReinstall,
   onPanel,
   onGuide,
+  onOpenSettingsPage,
 }: {
   plugin: ExtensionPluginSummary;
   themeErrors?: readonly string[];
@@ -691,9 +718,14 @@ function ExtensionPluginRow({
   onReinstall: () => void;
   onPanel: (kind: 'config' | 'logs' | 'artifacts') => void;
   onGuide: () => void;
+  onOpenSettingsPage?: (pluginId: string) => void;
 }) {
   const { t } = useI18n();
   const summary = capabilitySummary(plugin);
+  const canOpenPage =
+    plugin.state === 'enabled' &&
+    plugin.settingsPage !== undefined &&
+    onOpenSettingsPage !== undefined;
   return (
     <div data-plugin-id={plugin.id}>
       <SettingsExpandableRow
@@ -837,13 +869,13 @@ function ExtensionPluginRow({
             >
               <FileText className="size-4" />
             </SettingsButton>
-            {plugin.configurable && (
+            {(plugin.configurable || canOpenPage) && (
               <SettingsButton
                 size="icon"
                 variant="ghost"
                 aria-label={t('Configure')}
                 title={t('Configure')}
-                onClick={() => onPanel('config')}
+                onClick={() => (canOpenPage ? onOpenSettingsPage?.(plugin.id) : onPanel('config'))}
               >
                 <Settings2 className="size-4" />
               </SettingsButton>
@@ -901,6 +933,22 @@ function ExtensionPluginRow({
             />
           </SettingsSubRow>
         )}
+        {plugin.phonePush !== undefined && (
+          <SettingsSubRow
+            rowId={`plugins.phonePush-${plugin.id}`}
+            label="通知推到手机"
+            description="手机离线或在后台时，把这个插件的通知推到已配对的手机"
+          >
+            <SettingsSwitch
+              checked={plugin.phonePush}
+              onCheckedChange={(on) =>
+                void window.electronAPI.extensionPlugins.setPhonePush(plugin.id, on).then((res) => {
+                  if (!res.ok && res.error) addToast({ title: res.error });
+                })
+              }
+            />
+          </SettingsSubRow>
+        )}
         {plugin.devWatch !== undefined && (
           <SettingsSubRow
             rowId={`plugins.devWatch-${plugin.id}`}
@@ -946,6 +994,7 @@ export function EnsoPluginsSettings({
   onFocusPluginConsumed,
   requestedMarketQuery = null,
   onRequestedMarketQueryConsumed,
+  onOpenSettingsPage,
 }: {
   requestedInstallUrl?: string | null;
   onRequestedInstallUrlConsumed?: () => void;
@@ -954,6 +1003,8 @@ export function EnsoPluginsSettings({
   /** 深链带搜索词：直接打开市场并按它筛选 */
   requestedMarketQuery?: string | null;
   onRequestedMarketQueryConsumed?: () => void;
+  /** 点插件行的齿轮：有设置页时打开它，而不是弹配置对话框 */
+  onOpenSettingsPage?: (pluginId: string) => void;
 } = {}) {
   const { t } = useI18n();
   const pluginAutoUpdate = useSettingsStore((state) => state.pluginAutoUpdate !== false);
@@ -1348,6 +1399,7 @@ export function EnsoPluginsSettings({
               onReinstall={() => void restage(plugin.id)}
               onPanel={(kind) => setPanel({ kind, pluginId: plugin.id, pluginName: plugin.name })}
               onGuide={() => setGuide({ id: plugin.id, name: plugin.name, from: 'installed' })}
+              onOpenSettingsPage={onOpenSettingsPage}
             />
           ))}
         </SettingsSection>

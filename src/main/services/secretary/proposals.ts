@@ -5,6 +5,30 @@ import {
 } from '@shared/secretary/policy';
 import type { SecretaryDispatchFile, SecretaryProposal } from '@shared/types/secretary';
 
+/** 手机端提案确认风险分级：remote 允许手机直接确认，desktop 必须在桌面应用内审阅确认 */
+export type ProposalRemoteTier = 'remote' | 'desktop';
+
+/** 修改权限范围或放宽确认底线的档案字段：必须回电脑确认 */
+export const HIGH_RISK_PROFILE_FIELDS = [
+  'takeoverScope',
+  'visibleProjectIds',
+  'cleanupSkipConfirm',
+  'maxRunningDispatches',
+  'trustedPluginIds',
+  'trustedToolNames',
+] as const;
+
+export function proposalRemoteTier(proposal: SecretaryProposal): ProposalRemoteTier {
+  if (proposal.kind === 'tool') return 'desktop';
+  if (proposal.kind === 'profile') {
+    const draft = proposal.draft as Record<string, unknown>;
+    if (HIGH_RISK_PROFILE_FIELDS.some((field) => field in draft && draft[field] !== undefined)) {
+      return 'desktop';
+    }
+  }
+  return 'remote';
+}
+
 /** 落一张卡的结果：复用还是新建，以及要不要提示同类卡还没处理 */
 export interface SavedProposal {
   proposalId: string;

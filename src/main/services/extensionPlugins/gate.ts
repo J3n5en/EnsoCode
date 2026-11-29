@@ -16,6 +16,7 @@ import {
   PLUGIN_AGENT_RUN_ID,
   PLUGIN_AGENT_SYSTEM_MAX_CHARS,
   PLUGIN_INJECT_MAX_CHARS,
+  PLUGIN_INJECT_MAX_IMAGES,
   type PluginArtifactInfo,
   type PluginHostApi,
   type PluginHostCapabilities,
@@ -24,6 +25,11 @@ import {
   parsePluginInjectImages,
   parsePluginInjectSender,
 } from '@shared/extensionPlugins/protocol';
+import {
+  parseBadgeSessionId,
+  parseBadgeUpdates,
+  type SessionBadgeUpdate,
+} from '@shared/extensionPlugins/sessionBadges';
 import { parseStatusPatch, type StatusPatch } from '@shared/extensionPlugins/statusItems';
 import type { SpawnModelConfig } from '@shared/types/agent';
 import {
@@ -47,6 +53,7 @@ import {
   parseClaimLabel,
   parseClaimSubscribedAt,
 } from '@shared/types/eventClaims';
+import { PluginNotifyThrottle } from './notifyThrottle';
 import { pluginError } from './process';
 
 export const GESTURE_TTL_MS = 30_000;
@@ -65,6 +72,8 @@ const SENSITIVE_REQUEST_HEADERS = new Set([
 const MAX_MCP_ARGS_BYTES = 64 * 1024;
 const MAX_CALL_DEPTH = 3;
 const MAX_CLIPBOARD_BYTES = 1024 * 1024;
+/** session.answerAsk 的回答上限（字符） */
+const MAX_ASK_ANSWER_CHARS = 16 * 1024;
 const OPEN_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
 const INJECT_PER_WINDOW = 5;
 const INJECT_WINDOW_MS = 10_000;
@@ -180,6 +189,8 @@ export interface PluginSessionInfo {
   /** 仅跨项目列表（scope: 'all'）带项目标识；名称为项目目录名 */
   projectId?: string;
   projectName?: string;
+  /** 仅 includeSecretary 列出的秘书会话带 'secretary'；projectName 为秘书名 */
+  kind?: 'normal' | 'secretary';
 }
 
 /** 草稿请求的目标：会话 + 发起手势的窗口（webContents id），草稿只回写到发起窗口 */
@@ -200,12 +211,31 @@ export interface McpToolInfo {
   description: string;
 }
 
+/** 插件通知点开后去哪：会话，或该会话里本插件的侧栏页面 */
+export interface PluginNotifyTarget {
+  sessionId: string;
+  view?: { viewId: string; title: string };
+}
+
+export interface PluginNotification {
+  pluginId: string;
+  title: string;
+  body: string;
+  /** 同 key 的新通知替换通知中心 / 手机通知栏里的旧通知 */
+  key?: string;
+  open?: PluginNotifyTarget;
+  /** 用户没有关掉这个插件的推手机 */
+  phone: boolean;
+}
+
 export interface GateDeps {
   /** 已启用插件的清单；未启用返回 null */
   manifest(pluginId: string): ExtensionPluginManifest | null;
   fetch(url: string, init: RequestInit): Promise<Response>;
-  /** 不支持系统通知时返回 false */
-  notify(title: string, body: string): boolean;
+  /** 桌面和手机都送不到时返回 false */
+  notify(input: PluginNotification): boolean;
+  /** 用户是否允许该插件的通知推到手机；缺省允许 */
+  phonePush?(pluginId: string): boolean;
   /** 发起会话已静音时，ui.notify 直接成功但不弹系统通知 */
   sessionMuted?(sessionId: string): boolean;
   composer(
@@ -215,6 +245,11 @@ export interface GateDeps {
   ): Promise<unknown>;
   /** 插件自己的配置值（含密钥）；只交给插件进程，不进渲染层 */
   config(pluginId: string): Record<string, string | number | boolean>;
+  /** 写插件自己的配置；与设置页同路径落盘，键已按清单校验 */
+  setConfig?(
+    pluginId: string,
+    patch: Record<string, string | number | boolean | null>
+  ): Promise<{ ok: boolean; error?: string }>;
   mcpTools(target: McpTarget, signal: AbortSignal): Promise<McpToolInfo[]>;
   mcpCall(
     target: McpTarget,
@@ -261,6 +296,12 @@ export interface GateDeps {
   /** 取消本插件的代理；没有这个代理返回 false */
   agentCancel?(pluginId: string, runId: string): boolean;
   abort?(pluginId: string, sessionId: string): { ok: true } | { ok: false; error: string };
+  /** 替用户回答会话里的提问：与在应用里亲手答同一条路径，谁先答算谁的 */
+  answerAsk?(
+    sessionId: string,
+    requestId: string,
+    answer: string
+  ): { ok: true } | { ok: false; error: string };
   claims?: {
     claim(input: {
       key: string;
@@ -311,8 +352,8 @@ export interface GateDeps {
   ): Promise<unknown>;
   clipboard?(text: string): void;
   openExternal?(url: string): Promise<void> | void;
-  /** 把事件广播到该插件已打开的侧栏页面 */
-  viewEvent?(pluginId: string, name: string, data: unknown): void;
+  /** 把事件推到该插件已打开的侧栏页面；带 sessionId 时仅投递给绑定该会话的侧栏实例 */
+  viewEvent?(pluginId: string, name: string, data: unknown, sessionId?: string): void;
   /** 改输入框底栏的状态项；id 已校验在清单里 */
   statusUpdate?(pluginId: string, id: string, patch: StatusPatch): void;
   registerContrib?(pluginId: string, input: Record<string, unknown>): void;
@@ -348,8 +389,8 @@ export interface GateDeps {
   sessions?: {
     /** 与 sessionId 同项目的主会话；按最近活动排序 */
     list(sessionId: string): PluginSessionInfo[];
-    /** 所有项目的主会话 */
-    listAll?(): PluginSessionInfo[];
+    /** 所有项目的主会话；includeSecretary 时含在用秘书的主会话 */
+    listAll?(options?: { includeSecretary?: boolean }): PluginSessionInfo[];
     status?(sessionId: string): PluginSessionStatus;
   };
   sessionUi?(
@@ -357,6 +398,21 @@ export interface GateDeps {
     op: SessionUiOp,
     payload: Record<string, unknown>
   ): Promise<unknown>;
+  /** 侧栏会话徽标；updates 已校验，要挂徽标的会话已过可见规则 */
+  sessionBadges?(
+    pluginId: string,
+    updates: SessionBadgeUpdate[]
+  ): { ok: true } | { ok: false; error: string };
+  /** 插件自己的会话元数据；宿主不解读内容，大小由存储把关 */
+  sessionMetadata?: {
+    get(pluginId: string, sessionId: string): unknown;
+    set(
+      pluginId: string,
+      sessionId: string,
+      value: unknown
+    ): { ok: true } | { ok: false; code: 'INVALID_ARGS' | 'TOO_LARGE'; error: string };
+    list(pluginId: string): Record<string, unknown>;
+  };
 }
 
 export type SessionAttempt =
@@ -446,6 +502,25 @@ export class InvocationTable {
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** 非空、键都在清单 configuration 里、值是基本类型或 null；否则 null */
+function parseConfigPatch(
+  value: unknown,
+  manifest: ExtensionPluginManifest
+): Record<string, string | number | boolean | null> | null {
+  if (!isRecord(value)) return null;
+  const keys = new Set(manifest.contributes.configuration.map((field) => field.key));
+  const entries = Object.entries(value);
+  if (entries.length === 0) return null;
+  const patch: Record<string, string | number | boolean | null> = {};
+  for (const [key, v] of entries) {
+    if (!keys.has(key)) return null;
+    if (v !== null && typeof v !== 'string' && typeof v !== 'number' && typeof v !== 'boolean')
+      return null;
+    patch[key] = v;
+  }
+  return patch;
+}
 const within = (parent: string, child: string) => {
   const rel = relative(parent, child);
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
@@ -506,11 +581,13 @@ export class PluginHostGate {
   readonly invocations: InvocationTable;
   private readonly injects = new Map<string, number[]>();
   private readonly viewEvents = new Map<string, number[]>();
+  private readonly notifyThrottle: PluginNotifyThrottle;
   /** 插件被调用或注入过的主会话（新的在后）；常驻进程没有发起会话，回合结束按它们判定同项目 */
   private readonly anchors = new Map<string, string[]>();
 
   constructor(private readonly deps: GateDeps) {
     this.invocations = new InvocationTable(deps.now);
+    this.notifyThrottle = new PluginNotifyThrottle(deps.now);
   }
 
   noteSession(pluginId: string, sessionId: string): void {
@@ -530,6 +607,7 @@ export class PluginHostGate {
 
   forgetPlugin(pluginId: string): void {
     this.anchors.delete(pluginId);
+    this.notifyThrottle.forget(pluginId);
   }
 
   /** 回合结束推送的可见性：readAll 看所有项目；session.read 只看与插件用过的会话同项目的 */
@@ -539,7 +617,7 @@ export class PluginHostGate {
     if (!manifest || !sessions) return false;
     if (
       manifest.permissions.includes('session.readAll') &&
-      (sessions.listAll?.() ?? []).some((s) => s.id === sessionId)
+      (sessions.listAll?.({ includeSecretary: true }) ?? []).some((s) => s.id === sessionId)
     )
       return true;
     if (!manifest.permissions.includes('session.read')) return false;
@@ -575,6 +653,53 @@ export class PluginHostGate {
       throw pluginError('RATE_LIMITED', '侧栏事件过于频繁');
     recent.push(now);
     this.viewEvents.set(pluginId, recent);
+  }
+
+  /**
+   * 通知点开的目标。会话须是插件看得到的：发起会话（含其子会话），session.read 下的同项目会话，
+   * 或 readAll 下的任意会话；常驻进程没有发起会话时按 canSeeSession。viewId 须在清单 views 里。
+   */
+  private notifyTarget(
+    pluginId: string,
+    manifest: ExtensionPluginManifest,
+    raw: unknown,
+    current: string | null
+  ): PluginNotifyTarget {
+    if (!isRecord(raw)) throw pluginError('INVALID_ARGS', 'open 不合法');
+    const { sessionId, viewId } = raw;
+    if (
+      sessionId !== undefined &&
+      (typeof sessionId !== 'string' || sessionId.length === 0 || sessionId.length > 256)
+    )
+      throw pluginError('INVALID_ARGS', 'open.sessionId 不合法');
+    if (sessionId === undefined && viewId === undefined)
+      throw pluginError('INVALID_ARGS', 'open 需要 sessionId 或 viewId');
+    if (sessionId !== undefined) {
+      const root = sessionId.split('::')[0];
+      const currentRoot = current?.split('::')[0];
+      const readable =
+        manifest.permissions.includes('session.read') ||
+        manifest.permissions.includes('session.readAll');
+      const visible =
+        root === currentRoot ||
+        (current !== null &&
+          readable &&
+          (this.deps.sessions?.list(current) ?? []).some((s) => s.id === root)) ||
+        this.canSeeSession(pluginId, root);
+      if (!visible) throw pluginError('NOT_FOUND', 'open.sessionId 不存在或插件无权访问');
+    }
+    if (viewId === undefined) return { sessionId: sessionId as string };
+    if (!manifest.permissions.includes('ui.view'))
+      throw pluginError('PERMISSION_DENIED', '插件未获授权：ui.view');
+    const view =
+      typeof viewId === 'string'
+        ? manifest.contributes.views.find((v) => v.id === viewId)
+        : undefined;
+    if (!view) throw pluginError('INVALID_ARGS', 'open.viewId 不合法或未在清单 views 中声明');
+    const target = ((sessionId as string | undefined) ?? current)?.split('::')[0];
+    if (!target)
+      throw pluginError('NO_SESSION', '调用不属于任何会话，open.viewId 须配 open.sessionId');
+    return { sessionId: target, view: { viewId: view.id, title: view.title } };
   }
 
   /**
@@ -664,16 +789,51 @@ export class PluginHostGate {
         if (typeof a.title !== 'string' || a.title.length === 0 || a.title.length > 200)
           throw pluginError('INVALID_ARGS', 'title 不合法');
         const body = typeof a.body === 'string' ? a.body.slice(0, 1000) : '';
-        const sessionId = this.invocations.get(invocationId)?.sessionId;
-        if (sessionId && this.deps.sessionMuted?.(sessionId)) return null;
-        if (!this.deps.notify(a.title, body))
+        let key: string | undefined;
+        if (a.key !== undefined) {
+          key = typeof a.key === 'string' ? a.key.trim() : '';
+          if (key.length === 0 || key.length > 128) throw pluginError('INVALID_ARGS', 'key 不合法');
+        }
+        const inv = this.invocations.get(invocationId);
+        const sessionId = inv?.pluginId === pluginId ? (inv.sessionId ?? null) : null;
+        const open =
+          a.open === undefined
+            ? undefined
+            : this.notifyTarget(pluginId, manifest, a.open, sessionId);
+        const muted = [sessionId, open?.sessionId].some((id) => id && this.deps.sessionMuted?.(id));
+        if (muted) return { status: 'muted' };
+        const status = this.notifyThrottle.admit(pluginId, key);
+        if (status !== 'sent') return { status };
+        const delivered = this.deps.notify({
+          pluginId,
+          title: a.title,
+          body,
+          ...(key !== undefined ? { key } : {}),
+          ...(open ? { open } : {}),
+          phone: this.deps.phonePush?.(pluginId) ?? true,
+        });
+        if (!delivered) {
+          this.notifyThrottle.refund(pluginId, key);
           throw pluginError('UNSUPPORTED', '当前环境不支持系统通知');
-        return null;
+        }
+        return { status };
       }
       case 'ui.viewEvent': {
         permit('ui.view');
         if (typeof a.name !== 'string' || !VIEW_EVENT_NAME.test(a.name))
           throw pluginError('INVALID_ARGS', 'name 不合法');
+        let targetSessionId: string | undefined;
+        if (a.sessionId !== undefined) {
+          if (
+            typeof a.sessionId !== 'string' ||
+            a.sessionId.length === 0 ||
+            a.sessionId.length > 256
+          )
+            throw pluginError('INVALID_ARGS', 'sessionId 不合法');
+          const rootId = a.sessionId.split('::')[0];
+          if (rootId.length === 0) throw pluginError('INVALID_ARGS', 'sessionId 不合法');
+          targetSessionId = rootId;
+        }
         let encoded: string;
         try {
           encoded = JSON.stringify(a.data === undefined ? null : a.data);
@@ -684,7 +844,10 @@ export class PluginHostGate {
           throw pluginError('TOO_LARGE', '侧栏事件超过 256KB');
         if (!this.deps.viewEvent) throw pluginError('UNSUPPORTED', '当前环境不能更新侧栏');
         this.admitViewEvent(pluginId);
-        this.deps.viewEvent(pluginId, a.name, JSON.parse(encoded) as unknown);
+        const parsed = JSON.parse(encoded) as unknown;
+        if (targetSessionId !== undefined)
+          this.deps.viewEvent(pluginId, a.name, parsed, targetSessionId);
+        else this.deps.viewEvent(pluginId, a.name, parsed);
         return null;
       }
       case 'ui.statusUpdate': {
@@ -758,6 +921,15 @@ export class PluginHostGate {
       }
       case 'config.get':
         return this.deps.config(pluginId);
+      case 'config.set': {
+        gestured('修改插件配置');
+        const patch = parseConfigPatch(args, manifest);
+        if (!patch) throw pluginError('INVALID_ARGS', '配置须是清单声明过的键与基本类型值');
+        if (!this.deps.setConfig) throw pluginError('UNSUPPORTED', '当前环境不能修改配置');
+        const result = await this.deps.setConfig(pluginId, patch);
+        if (!result.ok) throw pluginError('PLUGIN_ERROR', result.error ?? '保存配置失败');
+        return { ok: true };
+      }
       case 'mcp.tools': {
         permit('mcp.call');
         const inv = invocation();
@@ -814,7 +986,10 @@ export class PluginHostGate {
           throw pluginError('INVALID_ARGS', 'text 不合法或超过 32K 字符');
         const images = parsePluginInjectImages(a.images);
         if (!images)
-          throw pluginError('INVALID_ARGS', 'images 不合法：最多 4 张 png/jpeg/webp/gif 的 base64');
+          throw pluginError(
+            'INVALID_ARGS',
+            `images 不合法：最多 ${PLUGIN_INJECT_MAX_IMAGES} 张 png/jpeg/webp/gif 的 base64`
+          );
         // nextTurn 只排队不触发，和 triggerTurn 互相矛盾；要触发一轮就得走 followUp
         const deliverAs = a.deliverAs ?? (a.triggerTurn === true ? 'followUp' : 'nextTurn');
         if (deliverAs !== 'steer' && deliverAs !== 'followUp' && deliverAs !== 'nextTurn')
@@ -925,6 +1100,21 @@ export class PluginHostGate {
         if (!result.ok) throw pluginError('ABORT_FAILED', result.error);
         this.deps.claims?.releaseSession?.(sessionId);
         return null;
+      }
+      case 'session.answerAsk': {
+        permit('agent.inject');
+        const sessionId = this.targetSession(pluginId, a, optionalInvocation());
+        if (typeof a.requestId !== 'string' || a.requestId.length === 0 || a.requestId.length > 128)
+          throw pluginError('INVALID_ARGS', 'requestId 不合法');
+        if (
+          typeof a.answer !== 'string' ||
+          a.answer.length === 0 ||
+          a.answer.length > MAX_ASK_ANSWER_CHARS
+        )
+          throw pluginError('INVALID_ARGS', 'answer 不合法或超过 16K 字符');
+        if (!this.deps.answerAsk) throw pluginError('UNSUPPORTED', '当前环境不能回答提问');
+        const result = this.deps.answerAsk(sessionId, a.requestId, a.answer);
+        return result.ok ? { ok: true } : { ok: false, error: result.error };
       }
       case 'claims.claim':
       case 'claims.renew':
@@ -1087,13 +1277,17 @@ export class PluginHostGate {
           }
         );
       case 'session.list': {
+        if (a.includeSecretary !== undefined && typeof a.includeSecretary !== 'boolean')
+          throw pluginError('INVALID_ARGS', 'includeSecretary 必须是布尔值');
         if (a.scope === 'all') {
           permit('session.readAll');
           if (!this.deps.sessions?.listAll)
             throw pluginError('UNSUPPORTED', '当前环境不能列出会话');
           return {
             current: optionalInvocation()?.sessionId ?? null,
-            sessions: this.deps.sessions.listAll(),
+            sessions: this.deps.sessions.listAll(
+              a.includeSecretary === true ? { includeSecretary: true } : undefined
+            ),
           };
         }
         if (a.scope !== undefined && a.scope !== 'project')
@@ -1121,7 +1315,7 @@ export class PluginHostGate {
             manifest.permissions.includes('session.read') &&
             sessions.list(current).some((s) => s.id === target)) ||
           (manifest.permissions.includes('session.readAll') &&
-            (sessions.listAll?.() ?? []).some((s) => s.id === target));
+            (sessions.listAll?.({ includeSecretary: true }) ?? []).some((s) => s.id === target));
         if (!visible) throw pluginError('NOT_FOUND', '没有这个会话');
         return sessions.status(target);
       }
@@ -1132,21 +1326,31 @@ export class PluginHostGate {
       case 'session.focus': {
         permit('session.focus');
         const inv = gestured('切换会话');
-        const current = sessionOf(inv);
+        // 有 readAll 的插件能看到所有项目与秘书会话，全局面板（不属于任何会话）也能跳
+        const readAll = manifest.permissions.includes('session.readAll');
+        const current = readAll ? inv.sessionId : sessionOf(inv);
         if (typeof a.sessionId !== 'string' || a.sessionId.length === 0 || a.sessionId.length > 256)
           throw pluginError('INVALID_ARGS', 'sessionId 不合法');
         const target = a.sessionId;
         // 会话列表只收根会话；coworker 和子代理的 id 是 `<根>::<子>`，
-        // 根在列表里就算本项目内的目标，具体怎么切由窗口按会话表决定。
-        const visible = this.deps.sessions?.list(current) ?? [];
+        // 根在列表里就算可见的目标，具体怎么切由窗口按会话表决定。
+        const sessions = this.deps.sessions;
+        const visible = [
+          ...(current ? (sessions?.list(current) ?? []) : []),
+          ...(readAll ? (sessions?.listAll?.({ includeSecretary: true }) ?? []) : []),
+        ];
         const rootId = target.split('::')[0];
-        const inProject =
+        const reachable =
           visible.some((session) => session.id === target) ||
           (rootId !== target && visible.some((session) => session.id === rootId));
-        if (!inProject) throw pluginError('NOT_FOUND', '会话不存在或不在本项目');
-        await sessionUi()({ sessionId: current, origin: inv.origin ?? null }, 'focusSession', {
-          sessionId: target,
-        });
+        if (!reachable)
+          throw pluginError('NOT_FOUND', readAll ? '会话不存在' : '会话不存在或不在本项目');
+        // 窗口按 payload 切会话；没有发起会话时 target 只占请求的会话位
+        await sessionUi()(
+          { sessionId: current ?? target, origin: inv.origin ?? null },
+          'focusSession',
+          { sessionId: target }
+        );
         return null;
       }
       case 'session.focusSubagent': {
@@ -1209,7 +1413,78 @@ export class PluginHostGate {
           throw pluginError('CREATE_FAILED', '新建会话失败');
         return { sessionId: id };
       }
+      case 'session.setBadges': {
+        permit('session.badge');
+        const parsed = parseBadgeUpdates(manifest.contributes.sessionBadges ?? [], a.updates);
+        if (!parsed.ok) throw pluginError('INVALID_ARGS', parsed.error);
+        if (!this.deps.sessionBadges) throw pluginError('UNSUPPORTED', '当前环境不能更新会话徽标');
+        this.admitViewEvent(pluginId);
+        // 清除只动自己的徽标，不看可见范围；挂上去的会话必须可见
+        const visible = this.sessionVisibility(manifest, optionalInvocation()?.sessionId ?? null);
+        const hidden = parsed.updates.find((u) => u.badge !== null && !visible(u.sessionId));
+        if (hidden) throw pluginError('NOT_FOUND', `没有这个会话：${hidden.sessionId}`);
+        const result = this.deps.sessionBadges(pluginId, parsed.updates);
+        if (!result.ok) throw pluginError('QUOTA', result.error);
+        return null;
+      }
+      case 'session.getMetadata':
+      case 'session.setMetadata': {
+        permit('session.metadata');
+        const store = this.deps.sessionMetadata;
+        if (!store) throw pluginError('UNSUPPORTED', '当前环境不能保存会话元数据');
+        const sessionId = parseBadgeSessionId(a.sessionId);
+        if (!sessionId) throw pluginError('INVALID_ARGS', 'sessionId 不合法');
+        if (api === 'session.setMetadata' && a.value === undefined)
+          throw pluginError('INVALID_ARGS', 'value 须是 JSON 值，删除请传 null');
+        // 每次写都整文件落盘，和徽标、侧栏事件共用每秒 20 次
+        if (api === 'session.setMetadata') this.admitViewEvent(pluginId);
+        // 删除只动自己的数据，和 listMetadata 能列出的范围一致；读写要求会话可见
+        const deleting = api === 'session.setMetadata' && a.value === null;
+        if (
+          !deleting &&
+          !this.sessionVisibility(manifest, optionalInvocation()?.sessionId ?? null)(sessionId)
+        )
+          throw pluginError('NOT_FOUND', '没有这个会话');
+        if (api === 'session.getMetadata') return store.get(pluginId, sessionId);
+        const result = store.set(pluginId, sessionId, a.value);
+        if (!result.ok) throw pluginError(result.code, result.error);
+        return null;
+      }
+      case 'session.listMetadata': {
+        permit('session.metadata');
+        const store = this.deps.sessionMetadata;
+        if (!store) throw pluginError('UNSUPPORTED', '当前环境不能保存会话元数据');
+        return store.list(pluginId);
+      }
     }
+  }
+
+  /**
+   * 会话徽标与元数据的可见范围，同 session.status：发起会话（按根会话），
+   * 或 session.read 下与发起会话同项目、session.readAll 下所有项目与秘书会话。
+   */
+  private sessionVisibility(
+    manifest: ExtensionPluginManifest,
+    current: string | null
+  ): (sessionId: string) => boolean {
+    const sessions = this.deps.sessions;
+    const currentRoot = current?.split('::')[0] ?? null;
+    let ids: Set<string> | null = null;
+    return (sessionId) => {
+      if (sessionId === currentRoot) return true;
+      if (!sessions) return false;
+      ids ??= new Set(
+        [
+          ...(current !== null && manifest.permissions.includes('session.read')
+            ? sessions.list(current)
+            : []),
+          ...(manifest.permissions.includes('session.readAll')
+            ? (sessions.listAll?.({ includeSecretary: true }) ?? [])
+            : []),
+        ].map((s) => s.id)
+      );
+      return ids.has(sessionId);
+    };
   }
 
   /** 会话没在运行时让发起窗口拉起它（有历史就恢复），再在就绪期限内重试 */

@@ -77,7 +77,7 @@ The two regions manage accounts separately and can fetch their respective model 
 | Mode | What it does |
 | :--- | :--- |
 | **Projects & sessions** | Several local repos in the sidebar. Each conversation has its own timeline, model, preset, pin, and archive state. |
-| **Git worktree isolation** | Work on the main copy by default, or switch to an `enso/*` worktree for parallel branches. |
+| **Git worktree isolation** | Work on the main copy by default, or switch to an `enso/*` worktree for parallel branches. A [`.worktreeinclude`](docs/worktree-include.md) file brings ignored local files such as `.env` along. |
 | **Subagents** | One-shot workers (`scout`, `tester`, `reviewer`, `worker`, …) in isolated context. They return a report and exit. |
 | **Coworkers** | Long-lived peers in their own tabs. Watch, steer, or chat without stuffing the parent context. |
 | **Background processes** | Dev servers, watchers, and long builds sit as live capsules above the composer. |
@@ -232,6 +232,8 @@ The public default is `https://enso-relay.j3.do`. To run your own, see [packages
 - **Go binary**: download `enso-relay-linux-amd64` / `enso-relay-linux-arm64` from the GitHub Release, `chmod +x`, run it.
 
 Point **Settings → Devices → Relay URL** at your instance.
+
+iOS app push (APNs), QUIC, and why self-signed builds get no push: [docs/self-host-relay.md](docs/self-host-relay.md) (Chinese).
 
 </details>
 

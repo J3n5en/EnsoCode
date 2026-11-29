@@ -9,9 +9,11 @@ import type { InterruptedTurn } from '@shared/exitInterrupt';
 import type { PluginSessionStatus, SessionStatusPayload } from '@shared/extensionPlugins/events';
 import { normalizeLocale } from '@shared/i18n';
 import { type PersistedPairConversation, planPairResume } from '@shared/pair/headlessResume';
+import { treeWorkRunning } from '@shared/pair/sessionActivity';
 import { providerKeyFor } from '@shared/providers/providerKey';
 import { projectSafeJournal } from '@shared/safeJournalProjection';
 import { appendInboundImageLines } from '@shared/secretary/inboundImages';
+import { resolveSecretaryOps, type SecretaryOp } from '@shared/secretary/tools';
 import { resolveSshTarget } from '@shared/ssh';
 import {
   cleanToolBatchLabel,
@@ -32,10 +34,14 @@ import {
   type ChildHistoryResult,
   type ChildRunListResult,
   type ConversationReloadResult,
+  DUPLICATE_QUEUED_DELIVERY,
   isApprovalDecision,
   isDeliveryId,
   type McpStatusPush,
   type ParentHistoryTailResult,
+  type PriorGenerationCursor,
+  type PriorGenerationPageResult,
+  type PriorGenerationsState,
   type ProjectedMessage,
   parseAgentCommand,
   parseConversationAuthorityRequest,
@@ -108,6 +114,7 @@ import {
   resumesAfterQuit,
   retrySession,
   rewindSession,
+  rotateSession,
   sendAgentCommand,
   sendBrowserResultToSession,
   sendComputerResultToSession,
@@ -179,10 +186,18 @@ import {
   getExtensionPlugins,
   peekExtensionPlugins,
   pluginOwnerBindings,
+  setPluginAskAnswerer,
+  setPluginPhonePush,
   setPluginSessionDirectory,
+  setPluginSessionResume,
 } from '../services/extensionPlugins';
+import { PluginApprovalEvents } from '../services/extensionPlugins/approvalEvents';
 import { resolvePluginInjectDelivery } from '../services/extensionPlugins/injectTrust';
-import { SessionStateTracker, turnEndSessionId } from '../services/extensionPlugins/sessionState';
+import {
+  pluginAskEvent,
+  SessionStateTracker,
+  turnEndSessionId,
+} from '../services/extensionPlugins/sessionState';
 import { listAllSessions, listProjectSessions } from '../services/extensionPlugins/sessions';
 import { resolveExternalRevealTarget, sessionWrittenPaths } from '../services/externalFileReveal';
 import { searchFiles } from '../services/fileSearch';
@@ -190,7 +205,7 @@ import { resolveLocalUnderCwd } from '../services/filesWorkspace';
 import { setSecretaryReportResolver } from '../services/localImageProtocol';
 import { clearMcpStatuses, recordMcpStatus } from '../services/mcpStatusCache';
 import { type Complete, redactSecrets } from '../services/memory/distill';
-import { memorySpaceContext, secretaryReadProjectIds } from '../services/memory/space';
+import { memorySpaceContext, secretaryProjectIds } from '../services/memory/space';
 import {
   configureMemoryDistill,
   invokeMemory,
@@ -198,21 +213,30 @@ import {
   scheduleMemoryDistill,
 } from '../services/memoryHost';
 import { readStoredOauthCredentialKeys } from '../services/oauthProviders';
-import { forwardAgentEvent, setPairAgentBridge } from '../services/pairHost';
+import {
+  forwardAgentEvent,
+  pushToBackgroundPhones,
+  setPairAgentBridge,
+} from '../services/pairHost';
 import {
   configurePairSessionHost,
   handlePairHeadlessAgentEvent,
   resetStallBeatsForSystemResume,
 } from '../services/pairSessionHost';
+import { claimQueuedDelivery, releaseQueuedDelivery } from '../services/queuedDeliveryLedger';
 import { planReminderWake, reminderResumeFromAuthority } from '../services/reminderWake';
 import { remoteCandidates } from '../services/remoteModels';
 import { webContentsOrRemote } from '../services/remoteRenderer/lookup';
 import { broadcastToRenderers, isMainRenderer } from '../services/renderers';
 import type { RestartManifestEntry } from '../services/restartManifest';
+import { materializeBuiltinSkills } from '../services/secretary/builtinSkills';
 import { ContactStore, hasContactRoutes } from '../services/secretary/contact/store';
 import { secretaryToolDescriptors, secretaryToolsDir } from '../services/secretary/customTools';
 import { forgetDispatchSession, notifySecretaryChanged } from '../services/secretary/dispatch';
-import { secretaryEnabled } from '../services/secretary/enabled';
+import {
+  secretaryContextGenerationsEnabled,
+  secretaryEnabled,
+} from '../services/secretary/enabled';
 import { unfollowTargetEverywhere } from '../services/secretary/following';
 import { isSecretaryConversation, isSecretaryProject } from '../services/secretary/identity';
 import {
@@ -260,6 +284,7 @@ import {
   type HistoryProjectionOptions,
   projectAll,
   projectWindow,
+  readPriorGenerationPageFromFiles,
   resolveParentHistoryFile,
 } from '../services/sessionHistoryTail';
 import {
@@ -295,6 +320,7 @@ import {
   readSshTimeoutSeconds,
 } from './settings';
 import {
+  adoptMergedProjectWorktrees,
   removeRegisteredWorktree,
   sessionWorktree,
   sessionWorktreeBusy,
@@ -352,6 +378,7 @@ let secretaryDriverObserver:
   | null = null;
 // 写进恢复清单的会话新实例接着跑：退出时 worker 没了也不算失败
 const pluginSessionStates = new SessionStateTracker((rootId) => resumesAfterQuit(rootId));
+const pluginApprovalEvents = new PluginApprovalEvents();
 const selectionClockOwners = new WeakSet<RendererContents>();
 
 function watchSelectionClock(sender: RendererContents): void {
@@ -585,29 +612,69 @@ function broadcastAgentEvent(event: RendererAgentEvent): void {
   }
   publishPluginSessionStatus(changes);
   publishPluginTurnEnd(event);
+  publishPluginAsk(event);
+  publishPluginApprovals(event);
+}
+
+/** 主会话的提问与收尾推给订阅了且看得见该会话的插件（可见性由 service 判） */
+function publishPluginAsk(event: RendererAgentEvent): void {
+  const ask = pluginAskEvent(event, (id) => Boolean(sourceAuthority?.conversation(id)?.bot));
+  if (!ask) return;
+  void getExtensionPlugins()
+    .dispatchEvent({ ...ask, projectRoot: pluginProjectRoot(ask.sessionId) })
+    .catch((error: unknown) => {
+      console.warn(
+        `[plugins] ${ask.event} failed:`,
+        error instanceof Error ? error.message : error
+      );
+    });
+}
+
+/** 审批卡出现与收尾推给订阅了且看得见该主会话的插件；只通知，映射出错也不影响事件广播 */
+function publishPluginApprovals(event: RendererAgentEvent): void {
+  try {
+    const items = pluginApprovalEvents.observe(event, (id) =>
+      Boolean(sourceAuthority?.conversation(id)?.bot)
+    );
+    for (const item of items) {
+      void getExtensionPlugins()
+        .dispatchEvent({ ...item, projectRoot: pluginProjectRoot(item.sessionId) })
+        .catch((error: unknown) => {
+          console.warn(
+            `[plugins] ${item.event} failed:`,
+            error instanceof Error ? error.message : error
+          );
+        });
+    }
+  } catch (error) {
+    console.warn(
+      '[plugins] approval events failed:',
+      error instanceof Error ? error.message : error
+    );
+  }
 }
 
 /** 主会话一轮结束（完成、失败、中止各只发一次）时通知订阅了 onTurnEnd 的插件进程 */
 function publishPluginTurnEnd(event: RendererAgentEvent): void {
   const sessionId = turnEndSessionId(event);
   if (!sessionId) return;
-  // 与其他插件事件一致：Bot 与秘书会话不发
-  if (sourceAuthority?.conversation(sessionId)?.bot || isSecretaryConversation(sessionId)) return;
+  // Bot 会话不发；秘书会话交给 canSeeSession（只有 session.readAll 看得见）
+  if (sourceAuthority?.conversation(sessionId)?.bot) return;
   peekExtensionPlugins()?.notifyTurnEnd(sessionId);
 }
 
 /** 主会话汇总状态变化时通知订阅了 session_status 的插件 */
 function publishPluginSessionStatus(changes: readonly SessionStatusPayload[]): void {
   for (const change of changes) {
-    // 与其他插件事件一致：Bot 与秘书会话不发
+    // 与其他插件事件一致：Bot 会话不发；秘书会话只发给它勾选的与 session.readAll 插件
     if (sourceAuthority?.conversation(change.sessionId)?.bot) continue;
-    if (isSecretaryConversation(change.sessionId)) continue;
     void getExtensionPlugins()
       .dispatchEvent({
         sessionId: change.sessionId,
         projectRoot: pluginProjectRoot(change.sessionId),
         event: 'session_status',
         data: change,
+        ...pluginSecretaryAudience(change.sessionId),
       })
       .catch((error: unknown) => {
         console.warn(
@@ -674,12 +741,52 @@ function preparePluginsForSpawn(): Promise<void> {
   }
 }
 
+/**
+ * 主会话打开前询问插件 session_open，结果按会话代次记在插件服务里，spawn 时取用。
+ * 载荷只认 Main 权威记录；btw 旁支会话按所属主会话取项目。Bot 会话不问。失败不阻塞会话启动。
+ */
+export function openPluginSession(
+  identity: SessionIdentity,
+  request: AgentSpawnRequest,
+  parentSessionId?: string
+): Promise<void> {
+  try {
+    const authorityId = parentSessionId ?? identity.sessionId;
+    const conversation = sourceAuthority?.conversation(authorityId);
+    if (conversation?.bot || sourceAuthority?.conversation(identity.sessionId)?.bot)
+      return Promise.resolve();
+    return getExtensionPlugins()
+      .openSession({
+        identity,
+        payload: {
+          sessionId: identity.sessionId,
+          generation: identity.generation,
+          projectId: conversation?.projectId ?? null,
+          cwd: request.cwd,
+          presetId: request.presetId ?? null,
+          secretary: isSecretaryConversation(identity.sessionId),
+          resumed: Boolean(request.resumeFile),
+          parentSessionId: parentSessionId ?? null,
+        },
+        projectRoot: pluginProjectRoot(authorityId),
+        ...pluginSecretaryAudience(identity.sessionId),
+      })
+      .catch(() => undefined);
+  } catch {
+    return Promise.resolve();
+  }
+}
+
 function removeConversationFiles(conversation: {
   conversationId: string;
   projectId: string;
   sessionFile?: string;
+  previousSessionFiles?: readonly string[];
 }): void {
   const project = sourceAuthority?.project(conversation.projectId);
+  const authority = sourceAuthority?.conversation(conversation.conversationId);
+  const sessionFile = authority?.sessionFile ?? conversation.sessionFile;
+  const previousSessionFiles = conversation.previousSessionFiles ?? authority?.previousSessionFiles;
   peekExtensionPlugins()?.forgetSession(conversation.conversationId);
   peekEventClaimStore()?.releaseSession(conversation.conversationId);
   getSecretaryImageStore()?.remove(conversation.conversationId);
@@ -687,7 +794,8 @@ function removeConversationFiles(conversation: {
   removeConversationSessionFiles({
     sessionDir: path.join(app.getPath('userData'), 'agent', 'sessions'),
     conversationId: conversation.conversationId,
-    ...(conversation.sessionFile ? { sessionFile: conversation.sessionFile } : {}),
+    ...(sessionFile ? { sessionFile } : {}),
+    ...(previousSessionFiles?.length ? { previousSessionFiles } : {}),
     ...(project?.kind === 'scratch' ? { scratchRoot: project.canonicalPath } : {}),
   });
 }
@@ -798,7 +906,7 @@ function spawnBoundSessionOnce(
       credentialKeys,
       remoteConfigFor(request.sessionId),
       projectIdFor(request.sessionId),
-      { secretary: secretarySpawnOptions(secretary) }
+      { secretary: secretarySpawnOptions(secretary, request.sessionId) }
     );
   }
   // 派发/跟踪记录是权威：任何入口恢复 worker 都按它补上提问转交，不看渲染层传参
@@ -848,25 +956,77 @@ function secretaryOfSession(sessionId: string): SecretaryContext | null {
   return id ? secretaryContext(id) : null;
 }
 
+/** 秘书会话的插件事件只给它勾选的插件（service 另加 session.readAll 插件）；普通会话不限 */
+function pluginSecretaryAudience(sessionId: string): { secretaryPluginIds?: string[] } {
+  if (!isSecretaryConversation(sessionId)) return {};
+  const ctx = secretaryOfSession(sessionId);
+  return {
+    secretaryPluginIds: (ctx && new SecretaryStore(ctx.dir).profile()?.pluginIds) || [],
+  };
+}
+
+/** 插件会话列表里秘书的展示名；秘书未启用或不是在用秘书的项目返回 null */
+function pluginSecretaryName(projectId: string): string | null {
+  if (!secretaryEnabled()) return null;
+  const id = secretaryIdOfProject(projectId);
+  const ctx = id ? secretaryContext(id) : null;
+  if (!ctx) return null;
+  return new SecretaryStore(ctx.dir).profile()?.name.trim() || ctx.id;
+}
+
 /**
  * 模型每轮看到的都是最新配置；插件与技能勾选在 spawn 时定死，改了要释放会话。
  */
-function secretarySpawnOptions(ctx: SecretaryContext): {
+function secretarySpawnOptions(
+  ctx: SecretaryContext,
+  sessionId?: string
+): {
   systemPrompt: string;
   pluginIds: string[];
+  /** 勾选且被信任的插件；没勾选的插件不进会话，信任它也没有意义 */
+  trustedPluginIds: string[];
+  /** owner 信任的秘书自造工具名（my_<slug>），只保留当前存在的工具 */
+  trustedToolNames: string[];
   skillIds: string[];
   /** 启用的自有 skill 目录：停用的不挂，改了要释放会话 */
   skillDirs: string[];
   tools: SecretaryToolDescriptor[];
+  /** 按当前环境裁剪后的内置秘书工具名子集 */
+  ops: SecretaryOp[];
 } {
   const store = new SecretaryStore(ctx.dir);
   const profile = store.profile();
+  const pluginIds = profile?.pluginIds ?? [];
+  const hasColleagues = secretaryContexts().some((other) => other.id !== ctx.id);
+  const contactBound = contactBoundFor(ctx);
+  const conv = sessionId ? sourceAuthority?.conversation(sessionId) : undefined;
+  const historySearchAvailable =
+    secretaryContextGenerationsEnabled() || (conv?.previousSessionFiles?.length ?? 0) > 0;
+  const disabledSkills = profile?.disabledSkillNames ?? [];
+  const ownSkillDirs = secretarySkillDirs(secretarySkillsDir(ctx), disabledSkills);
+  const ownSkillNames = new Set(ownSkillDirs.map((dir) => path.basename(dir)));
+  const builtinSkillDirs = materializeBuiltinSkills(
+    path.join(app.getPath('userData'), 'secretary', 'builtin-skills'),
+    disabledSkills,
+    ownSkillNames
+  );
+  const tools = secretaryToolDescriptors(secretaryToolsDir(ctx));
+  const trustedToolSet = new Set(profile?.trustedToolNames ?? []);
+  const trustedToolNames = tools
+    .filter((tool) => {
+      const slug = tool.name.slice(3).replace(/_/gu, '-');
+      return trustedToolSet.has(slug) || trustedToolSet.has(tool.name);
+    })
+    .map((tool) => tool.name);
   return {
     systemPrompt: secretarySystemPrompt(ctx, store, profile),
-    pluginIds: profile?.pluginIds ?? [],
+    pluginIds,
+    trustedPluginIds: (profile?.trustedPluginIds ?? []).filter((id) => pluginIds.includes(id)),
+    trustedToolNames,
     skillIds: profile?.skillIds ?? [],
-    skillDirs: secretarySkillDirs(secretarySkillsDir(ctx), profile?.disabledSkillNames ?? []),
-    tools: secretaryToolDescriptors(secretaryToolsDir(ctx)),
+    skillDirs: [...ownSkillDirs, ...builtinSkillDirs],
+    tools,
+    ops: resolveSecretaryOps({ hasColleagues, contactBound, historySearchAvailable }),
   };
 }
 
@@ -889,6 +1049,7 @@ function secretarySystemPrompt(
     uiLanguage: normalizeLocale(typeof language === 'string' ? language : undefined),
     contactBound: contactBoundFor(ctx),
     ...(colleagues.length > 0 ? { colleagues } : {}),
+    ...(secretaryContextGenerationsEnabled() ? { contextGenerations: true } : {}),
   });
 }
 
@@ -911,11 +1072,13 @@ export async function spawnRootFromMain(
   };
   agentSessionIndex.prepareParent(identity);
   let credentialKeys: ReadonlySet<string>;
+  const pluginsOpened = openPluginSession(identity, request);
   try {
     credentialKeys = await readStoredOauthCredentialKeys();
   } catch {
     return { ok: false, error: 'model credentials unavailable' };
   }
+  await pluginsOpened;
   return spawnBoundSession(identity, request, credentialKeys);
 }
 
@@ -945,13 +1108,16 @@ export async function resumeRootFromRestartManifest(
   const identity = { sessionId: entry.sessionId, generation: entry.generation };
   agentSessionIndex.prepareParent(identity);
   let credentialKeys: ReadonlySet<string>;
+  const resumeRequest = { ...parsed, resumeFile: resume.file };
+  const pluginsOpened = openPluginSession(identity, resumeRequest);
   try {
     credentialKeys = await readStoredOauthCredentialKeys();
     await preparePluginsForSpawn();
   } catch {
     return { ok: false, error: 'model credentials unavailable' };
   }
-  return spawnBoundSession(identity, { ...parsed, resumeFile: resume.file }, credentialKeys);
+  await pluginsOpened;
+  return spawnBoundSession(identity, resumeRequest, credentialKeys);
 }
 
 /** 冷启动：叫醒子代理 Run 被重启打断、却不在续跑名单里的父会话，就绪后由 recoverOwner 补通知 */
@@ -969,11 +1135,40 @@ export function promptRootFromMain(
   sessionId: string,
   text: string,
   deliveryId: string,
-  images?: AttachedImage[]
+  images?: AttachedImage[],
+  /** 忙即拒：用于 <secretary-flush>，不排队 */
+  rejectWhenBusy?: true
 ): AgentActionResult {
   const identity = exactIdentity(sessionId);
   if (!identity) return { ok: false, error: STALE_SESSION_ERROR };
-  return promptSession(identity, text, images, deliveryId);
+  return promptSession(identity, text, images, deliveryId, undefined, rejectWhenBusy);
+}
+
+/**
+ * 换代落权威记录只认 worker 的 session-rotated 事件，不等 rotate 命令回包：rotate 排在长压缩
+ * 后面时 Main 那头已超时放弃，worker 照样会切文件，回包没人收也不能让权威记录停在旧代。
+ * 新文件必须是 sessions 目录下的根会话 jsonl。
+ */
+export function applySessionRotated(
+  event: Extract<AgentWorkerEvent, { type: 'session-rotated' }>
+): boolean {
+  if ('parent' in event.identity) return false;
+  if (!rootSessionFile(agentSessionDir(), event.sessionFile)) return false;
+  return sourceAuthority?.rotateSessionFile(event.identity.sessionId, event.sessionFile) ?? false;
+}
+
+/** Main 侧就地换代：通知 worker 切新 sessionFile；权威记录与索引由 session-rotated 事件同步 */
+export async function rotateRootFromMain(
+  sessionId: string,
+  brief: string
+): Promise<{ ok: boolean; sessionFile?: string; error?: string }> {
+  const identity = exactIdentity(sessionId);
+  if (!identity) return { ok: false, error: STALE_SESSION_ERROR };
+  const result = await rotateSession(identity, brief);
+  if (!result.ok || !result.sessionFile) {
+    return { ok: false, error: result.error ?? 'rotate-session failed' };
+  }
+  return { ok: true, sessionFile: result.sessionFile };
 }
 
 /** Main 侧插话：与用户自己插话同一条 steer 通道，pi 在当前工具调用结束后读到它 */
@@ -1135,10 +1330,13 @@ function persistedConversationForResume(
 ): PersistedPairConversation | null {
   const projectId = typeof row.projectId === 'string' ? row.projectId : '';
   if (!projectId) return null;
+  const authoritativeFile = sourceAuthority?.conversation(sessionId)?.sessionFile;
+  const sessionFile =
+    authoritativeFile ?? (typeof row.sessionFile === 'string' ? row.sessionFile : undefined);
   return {
     sessionId,
     projectId,
-    ...(typeof row.sessionFile === 'string' ? { sessionFile: row.sessionFile } : {}),
+    ...(sessionFile ? { sessionFile } : {}),
     ...(typeof row.lastProviderId === 'string' ? { lastProviderId: row.lastProviderId } : {}),
     ...(typeof row.lastModelId === 'string' ? { lastModelId: row.lastModelId } : {}),
     ...(typeof row.reasoningEnabled === 'boolean'
@@ -1255,6 +1453,11 @@ function agentSessionDir(): string {
   return path.join(app.getPath('userData'), 'agent', 'sessions');
 }
 
+/** Main 内部推导根会话 jsonl 目录，供秘书 history_search 等跨代校验使用 */
+export function getAgentSessionDir(): string {
+  return agentSessionDir();
+}
+
 /** 根会话 pi jsonl：直接位于 sessions 目录下的 .jsonl，且不是 child 的 enso- safe journal */
 function rootSessionFile(sessionDir: string, file: string): string | null {
   const resolved = resolveParentHistoryFile(sessionDir, file);
@@ -1307,8 +1510,8 @@ function authoritativeResumeFile(
       .conversations.some(
         (other) =>
           other.conversationId !== sessionId &&
-          other.sessionFile !== undefined &&
-          sameSessionFile(other.sessionFile, file)
+          ((other.sessionFile !== undefined && sameSessionFile(other.sessionFile, file)) ||
+            Boolean(other.previousSessionFiles?.some((prev) => sameSessionFile(prev, file))))
       );
   return file && !claimed ? { file } : null;
 }
@@ -1501,14 +1704,69 @@ async function remoteDistillCompletion(
     });
 }
 
+/** 冷开首屏当前代可见消息不足这么多条时，自动补拉上一代尾部窗口避免空屏 */
+const COLD_OPEN_PRIOR_MIN_MESSAGES = 8;
+
+function authoritativeSessionFile(conversationId: string): string | undefined {
+  const fromRegistry = sourceAuthority?.conversation(conversationId)?.sessionFile;
+  if (typeof fromRegistry === 'string' && fromRegistry.length > 0) return fromRegistry;
+  const persisted = agentSessionIndex.persistedConversation(conversationId);
+  return typeof persisted?.sessionFile === 'string' ? persisted.sessionFile : undefined;
+}
+
+export async function readPriorGenerationPage(
+  conversationId: string,
+  cursor: PriorGenerationCursor
+): Promise<PriorGenerationPageResult> {
+  const authority = sourceAuthority?.conversation(conversationId);
+  const previousSessionFiles = authority?.previousSessionFiles ?? [];
+  if (previousSessionFiles.length === 0) {
+    return { ok: true, entries: [], cursor: null };
+  }
+  const sessionDir = path.join(app.getPath('userData'), 'agent', 'sessions');
+  return readPriorGenerationPageFromFiles(
+    sessionDir,
+    previousSessionFiles,
+    cursor,
+    (file) => displayHistory(file, sessionDir),
+    { currentSessionFile: authority?.sessionFile }
+  );
+}
+
 async function readParentHistoryTail(
   conversationId: string,
   beforeIndex?: number
 ): Promise<ParentHistoryTailResult> {
-  const persisted = agentSessionIndex.persistedConversation(conversationId);
-  const sessionFile =
-    typeof persisted?.sessionFile === 'string' ? persisted.sessionFile : undefined;
-  return readSessionHistoryFile(sessionFile, beforeIndex);
+  const sessionFile = authoritativeSessionFile(conversationId);
+  const tail = await readSessionHistoryFile(sessionFile, beforeIndex);
+  if (beforeIndex !== undefined) return tail;
+
+  const previousSessionFiles = sourceAuthority?.conversation(conversationId)?.previousSessionFiles;
+  if (!previousSessionFiles || previousSessionFiles.length === 0) return tail;
+
+  const lastGenCursor: PriorGenerationCursor = { genIndex: previousSessionFiles.length - 1 };
+  // 当前代有足够可见消息：只需带上旧代起点游标，翻到顶再按需拉取
+  if (tail.ok && tail.messages.length >= COLD_OPEN_PRIOR_MIN_MESSAGES) {
+    return {
+      ...tail,
+      priorGenerations: { pages: [], cursor: lastGenCursor },
+    };
+  }
+
+  // 当前代可见消息不足一页（含 0 条或刚换代尚无可见消息）：自动补拉上一代尾部窗口
+  const prior = await readPriorGenerationPage(conversationId, lastGenCursor);
+  if (!prior.ok) return tail;
+  const priorGenerations: PriorGenerationsState = {
+    pages: prior.entries,
+    cursor: prior.cursor,
+  };
+  if (tail.ok) {
+    return { ...tail, priorGenerations };
+  }
+  if (prior.entries.length > 0 || prior.cursor !== null) {
+    return { ok: true, messages: [], baseIndex: 0, priorGenerations };
+  }
+  return tail;
 }
 
 const historyMemo = createFileMemo<unknown[]>({
@@ -1693,6 +1951,14 @@ function cacheBotScreenshots(
 
 function wirePairAgentBridge(): void {
   setPairAgentBridge({
+    // 手机「等待后台任务」与完成推送的判据：根会话自身已报 idle 后树里还有没有活
+    backgroundWorkRunning: (sessionId) => {
+      const tree = pluginSessionStates.status(sessionId);
+      return (
+        treeWorkRunning(tree.state, backgroundTaskStates.tasksInTree(tree.sessionId)) ||
+        observedSubagentsRunning(tree.sessionId)
+      );
+    },
     prompt: (sessionId, text, images) => {
       const rejected = botControlError(sessionId);
       if (rejected) return rejected;
@@ -1720,6 +1986,11 @@ function wirePairAgentBridge(): void {
       if (identity) respondAsk(identity, requestId, answer);
     },
     spawn: (request) => spawnRootFromMain(request),
+    readPriorGenerationPage: (sessionId, cursor) => readPriorGenerationPage(sessionId, cursor),
+    priorGenerationInitialCursor: (sessionId) => {
+      const prev = sourceAuthority?.conversation(sessionId)?.previousSessionFiles;
+      return prev && prev.length > 0 ? { genIndex: prev.length - 1 } : null;
+    },
   });
 }
 
@@ -1792,6 +2063,21 @@ async function labelToolBatch(identity: SessionIdentity, digest: ToolBatchDigest
   }
 }
 
+/** 带排队 id 的投递先过账本：重复的拒收，没送到 worker 的撤销记账 */
+function deliverQueuedOnce(
+  sessionId: string,
+  queuedId: string | undefined,
+  send: () => AgentActionResult
+): AgentActionResult {
+  if (queuedId === undefined) return send();
+  if (!claimQueuedDelivery(sessionId, queuedId)) {
+    return { ok: false, error: DUPLICATE_QUEUED_DELIVERY };
+  }
+  const result = send();
+  if (!result.ok) releaseQueuedDelivery(sessionId, queuedId);
+  return result;
+}
+
 function wirePairSessionHost(): void {
   configurePairSessionHost({
     isAlive: (sessionId) => agentSessionIndex.isAlive(sessionId),
@@ -1799,17 +2085,28 @@ function wirePairSessionHost(): void {
       requestSnapshot(sessionId);
     },
     spawn: (request) => spawnRootFromMain(request),
-    prompt: (sessionId, text, images) => {
+    prompt: (sessionId, text, images, queuedId) => {
       const rejected = botControlError(sessionId);
       if (rejected) return rejected;
       const identity = exactIdentity(sessionId);
-      if (identity) promptSession(identity, text, images, randomUUID());
+      if (!identity) return { ok: false, error: STALE_SESSION_ERROR };
+      return deliverQueuedOnce(identity.sessionId, queuedId, () =>
+        promptSession(identity, text, images, randomUUID())
+      );
     },
-    steer: (sessionId, text, images) => {
+    steer: (sessionId, text, images, queuedId) => {
       const rejected = botControlError(sessionId);
       if (rejected) return rejected;
       const identity = exactIdentity(sessionId);
-      if (identity) steerSession(identity, text, images);
+      if (!identity) return { ok: false, error: STALE_SESSION_ERROR };
+      return deliverQueuedOnce(identity.sessionId, queuedId, () =>
+        steerSession(identity, text, images)
+      );
+    },
+    liveStatus: (sessionId) => {
+      const state = observedOwnSessionStatus(sessionId).state;
+      // waiting = 轮内挂着提问/审批，仍算在跑；error 是上一轮失败，worker 已能接新 prompt
+      return state === 'running' || state === 'waiting' ? 'running' : 'idle';
     },
     abort: (sessionId) => {
       const identity = exactIdentity(sessionId);
@@ -1940,6 +2237,7 @@ async function runAgentControl(
         ...(request.agentType ? { agentType: request.agentType } : {}),
         ...(request.model ? { model: request.model } : {}),
         ...(request.thinking ? { thinking: request.thinking } : {}),
+        ...(request.seedContext ? { seedContext: request.seedContext } : {}),
         ...(request.schema !== undefined ? { schema: request.schema } : {}),
         ...(request.gate ? { gate: request.gate } : {}),
       });
@@ -2030,12 +2328,24 @@ export function registerAgentHandlers(): void {
   });
   setPluginSessionDirectory({
     list: (origin) => listProjectSessions({ ...sessionSource(), origin }),
-    listAll: () =>
+    listAll: (options) =>
       listAllSessions({
         ...sessionSource(),
         projects: sourceAuthority?.projection().projects ?? [],
+        includeSecretary: options?.includeSecretary === true,
+        secretaryName: pluginSecretaryName,
       }),
     status: (sessionId) => observedSessionStatus(sessionId),
+  });
+  // 插件注入没打开的秘书会话：窗口里没有它，由 Main 按持久化记录恢复
+  setPluginSessionResume(async (sessionId) =>
+    isSecretaryConversation(sessionId) ? resumeRootFromMain(sessionId) : null
+  );
+  setPluginPhonePush(pushToBackgroundPhones);
+  // 插件替用户回答提问：与桌面端、手机端同一条路径，谁先答算谁的
+  setPluginAskAnswerer((sessionId, requestId, answer) => {
+    const result = answerAskAsUserFromMain(sessionId, requestId, answer);
+    return result.ok ? { ok: true } : { ok: false, error: result.error ?? '回答失败' };
   });
   wirePairAgentBridge();
   wirePairSessionHost();
@@ -2054,6 +2364,11 @@ export function registerAgentHandlers(): void {
     },
   });
   sourceAuthority.ensureScratchProject(path.join(app.getPath('userData'), 'scratch'));
+  try {
+    adoptMergedProjectWorktrees();
+  } catch (error) {
+    console.warn('[worktree] 合并项目的 worktree 登记迁移失败，下次启动重试', error);
+  }
   // 每个秘书一个隐藏项目：按路径幂等，default 仍是 userData/secretary/workspace
   ensureSecretaryProjects();
   const secretaryImages = new SecretaryImageStore({
@@ -2236,6 +2551,7 @@ export function registerAgentHandlers(): void {
           ...(input.agentType ? { agentType: input.agentType } : {}),
           ...(input.model ? { model: input.model } : {}),
           ...(input.thinking ? { thinking: input.thinking } : {}),
+          ...(input.seedContext ? { seedContext: input.seedContext } : {}),
         }),
       prompt: async (input) =>
         promptChildSession(
@@ -2395,6 +2711,7 @@ export function registerAgentHandlers(): void {
         ).catch(() => {});
       }
     }
+    if (workerEvent.type === 'session-rotated') applySessionRotated(workerEvent);
     if (workerEvent.type === 'parent-ready') {
       coldResumeReady(workerEvent.identity.sessionId);
       // 重启 / worker 退出打断、父会话还不知情的子代理 Run：父会话回来后补一次通知
@@ -2539,7 +2856,7 @@ export function registerAgentHandlers(): void {
       const conversation = sourceAuthority?.conversation(rootSessionId(identity));
       const project = conversation ? sourceAuthority?.project(conversation.projectId) : undefined;
       const projectId = project?.state === 'active' ? project.projectId : null;
-      // 秘书：projectId 是私有空间，可见项目只读
+      // 秘书：projectId 是私有空间，可见项目与 global 可读写（写共享空间记审计）
       const secretary = isSecretaryProject(project);
       const memory = conversation?.bot
         ? getBotServices()?.memory.context({ ...conversation, projectId })
@@ -2549,10 +2866,11 @@ export function registerAgentHandlers(): void {
               ? {
                   ...memorySpaceContext({ projectId }),
                   secretary: {
-                    readProjectIds: secretaryReadProjectIds(
+                    projectIds: secretaryProjectIds(
                       secretaryProfileForTurn(rootSessionId(identity)),
                       sourceAuthority?.projection().projects ?? []
                     ),
+                    sessionId: rootSessionId(identity),
                   },
                 }
               : memorySpaceContext({ projectId }),
@@ -2733,6 +3051,7 @@ export function registerAgentHandlers(): void {
           event: workerEvent.event,
           data: workerEvent.data,
           ...(workerEvent.agent ? { agent: workerEvent.agent } : {}),
+          ...pluginSecretaryAudience(sessionId),
         })
         .catch((error: unknown) => {
           console.warn('[plugins] event failed:', error instanceof Error ? error.message : error);
@@ -2760,6 +3079,7 @@ export function registerAgentHandlers(): void {
               projectRoot,
               event,
               data: payload,
+              ...pluginSecretaryAudience(sessionId),
             })
           : service.intercept({
               sessionId,
@@ -2767,6 +3087,7 @@ export function registerAgentHandlers(): void {
               event,
               payload,
               ...(agent ? { agent } : {}),
+              ...pluginSecretaryAudience(sessionId),
             });
       void Promise.resolve(task).then(
         (result) =>
@@ -2795,6 +3116,7 @@ export function registerAgentHandlers(): void {
           sessionId,
           projectRoot: pluginProjectRoot(sessionId),
           ...(workerEvent.agent ? { agent: workerEvent.agent } : {}),
+          ...(workerEvent.agent ? {} : { generation: identity.generation }),
           signal: controller.signal,
           onProgress: (text: string) => {
             if (typeof text !== 'string' || text.length > 16 * 1024) return;
@@ -2904,6 +3226,7 @@ export function registerAgentHandlers(): void {
       broadcastAgentEvent(rendererEvent);
       return;
     }
+    if (workerEvent.type === 'rotate-session-result') return;
     broadcastAgentEvent(workerEvent);
   });
 
@@ -3055,6 +3378,35 @@ export function registerAgentHandlers(): void {
     return await readParentHistoryTail(conversationId, beforeIndex);
   });
 
+  ipcMain.handle(
+    IPC_CHANNELS.AGENT_PRIOR_GENERATION_PAGE,
+    async (_event, request: unknown): Promise<PriorGenerationPageResult> => {
+      const record = asRecord(request);
+      const conversationId = record?.conversationId;
+      const cursorRecord = asRecord(record?.cursor);
+      const rawGenIndex = cursorRecord?.genIndex;
+      const rawBefore = cursorRecord?.beforeIndex;
+      if (
+        !isNonEmptyString(conversationId) ||
+        typeof rawGenIndex !== 'number' ||
+        !Number.isInteger(rawGenIndex) ||
+        rawGenIndex < 0
+      ) {
+        return { ok: false, code: 'unavailable', error: 'Invalid prior generation cursor.' };
+      }
+      if (
+        rawBefore !== undefined &&
+        (typeof rawBefore !== 'number' || !Number.isInteger(rawBefore) || rawBefore < 0)
+      ) {
+        return { ok: false, code: 'unavailable', error: 'Invalid prior generation beforeIndex.' };
+      }
+      return await readPriorGenerationPage(conversationId, {
+        genIndex: rawGenIndex,
+        ...(rawBefore !== undefined ? { beforeIndex: rawBefore } : {}),
+      });
+    }
+  );
+
   // 标题总结：渲染层只传 conversationId + 输入（首条即时 / 每轮滚动）；模型与凭证由 Main 从设置自读。
   // 回退链（独立标题模型 → 全局默认 → 会话模型）上全部可解析的候选一次性下发，worker 依次尝试。
   // 解析阶段失败同步返 error（渲染层当 title-failed 处理），不影响发消息。
@@ -3148,9 +3500,12 @@ export function registerAgentHandlers(): void {
     agentSessionIndex.prepareParent(identity);
     let credentialKeys: ReadonlySet<string>;
     const pluginsReady = preparePluginsForSpawn();
+    // 与凭据读取、动态工具准备并行；载荷的 cwd 已是权威记录
+    const pluginsOpened = openPluginSession(identity, resumable);
     try {
       credentialKeys = await readStoredOauthCredentialKeys();
       await pluginsReady;
+      await pluginsOpened;
     } catch {
       return { ok: false, error: 'model credentials unavailable' };
     }
@@ -3182,22 +3537,31 @@ export function registerAgentHandlers(): void {
       sessionId: unknown,
       text: unknown,
       images?: unknown,
-      deliveryId?: unknown
+      deliveryId?: unknown,
+      /** 泵出的排队消息 id：Main 据此拒收重复投递 */
+      queuedId?: unknown
     ): AgentActionResult => {
       const rejected = botControlError(sessionId);
       if (rejected) return rejected;
       const identity = exactIdentity(sessionId);
-      if (!identity || !isValidMessageInput(sessionId, text, images) || !isDeliveryId(deliveryId)) {
+      if (
+        !identity ||
+        !isValidMessageInput(sessionId, text, images) ||
+        !isDeliveryId(deliveryId) ||
+        (queuedId !== undefined && !isDeliveryId(queuedId))
+      ) {
         return { ok: false, error: 'invalid prompt or stale session generation' };
       }
       if (agentSessionIndex.isDetached(identity))
         return { ok: false, error: DETACHED_SESSION_ERROR };
       const typedImages = images as { data: string; mimeType: string }[] | undefined;
-      return promptSession(
-        identity,
-        withSecretaryImagePaths(identity.sessionId, text as string, typedImages),
-        typedImages,
-        deliveryId
+      return deliverQueuedOnce(identity.sessionId, queuedId, () =>
+        promptSession(
+          identity,
+          withSecretaryImagePaths(identity.sessionId, text as string, typedImages),
+          typedImages,
+          deliveryId
+        )
       );
     }
   );
@@ -3209,7 +3573,8 @@ export function registerAgentHandlers(): void {
       sessionId: unknown,
       text: unknown,
       images?: unknown,
-      deliveryId?: unknown
+      deliveryId?: unknown,
+      queuedId?: unknown
     ): AgentActionResult => {
       const rejected = botControlError(sessionId);
       if (rejected) return rejected;
@@ -3217,18 +3582,21 @@ export function registerAgentHandlers(): void {
       if (
         !identity ||
         !isValidMessageInput(sessionId, text, images) ||
-        (deliveryId !== undefined && !isDeliveryId(deliveryId))
+        (deliveryId !== undefined && !isDeliveryId(deliveryId)) ||
+        (queuedId !== undefined && !isDeliveryId(queuedId))
       ) {
         return { ok: false, error: 'invalid steer or stale session generation' };
       }
       if (agentSessionIndex.isDetached(identity))
         return { ok: false, error: DETACHED_SESSION_ERROR };
       const typedImages = images as { data: string; mimeType: string }[] | undefined;
-      return steerSession(
-        identity,
-        withSecretaryImagePaths(identity.sessionId, text as string, typedImages),
-        typedImages,
-        deliveryId
+      return deliverQueuedOnce(identity.sessionId, queuedId, () =>
+        steerSession(
+          identity,
+          withSecretaryImagePaths(identity.sessionId, text as string, typedImages),
+          typedImages,
+          deliveryId
+        )
       );
     }
   );
@@ -3437,7 +3805,8 @@ export function registerAgentHandlers(): void {
     IPC_CHANNELS.AGENT_ASK_RESPOND,
     (_event, sessionId: unknown, requestId: unknown, answer: unknown): AgentActionResult => {
       const identity = exactIdentity(sessionId);
-      if (!identity || !isNonEmptyString(requestId) || !isNonEmptyString(answer)) {
+      // 空字符串是扩展提问的「取消」；普通提问的空答复由 worker 的 AskManager 忽略
+      if (!identity || !isNonEmptyString(requestId) || typeof answer !== 'string') {
         return { ok: false, error: 'invalid ask response or stale session generation' };
       }
       return respondAsk(identity, requestId, answer);

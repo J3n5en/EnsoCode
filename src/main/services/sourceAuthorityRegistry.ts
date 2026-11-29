@@ -68,9 +68,20 @@ function projectIdentity(
   if (project.kind === 'ssh') return `ssh:${project.sshConnectionId}:${project.canonicalPath}`;
   if (project.kind === 'scratch') return `scratch:${project.canonicalPath}`;
   if (project.kind === 'secretary') return `secretary:${project.canonicalPath}`;
-  return project.kind === 'bot-home'
-    ? `bot-home:${project.canonicalPath}`
-    : `local:${project.canonicalPath}`;
+  if (project.kind === 'bot-home') return `bot-home:${project.canonicalPath}`;
+  return `local:${localPathIdentity(project.canonicalPath)}`;
+}
+
+/**
+ * Windows 上 fs.realpathSync 原样保留输入的盘符大小写与分隔符，`c:\x` 与 `C:\x` 会成两个项目。
+ * 身份只规范盘符和分隔符；路径组件保留大小写（Windows 目录可以开启大小写敏感）。
+ */
+function localPathIdentity(canonicalPath: string): string {
+  if (process.platform !== 'win32') return canonicalPath;
+  return path.win32
+    .normalize(canonicalPath)
+    .replace(/^[a-z]:/i, (drive) => drive.toLowerCase())
+    .replace(/\\+$/, '');
 }
 
 function normalizeStoredProject(project: ProjectAuthority): { canonicalPath: string } {
@@ -91,6 +102,11 @@ export class SourceAuthorityRegistry {
   private readonly projects = new Map<string, ProjectAuthority>();
   private readonly conversations = new Map<string, ConversationAuthority>();
   private readonly randomUuid: () => string;
+  private _revision = 0;
+
+  get revision(): number {
+    return this._revision;
+  }
 
   constructor(private readonly options: SourceAuthorityRegistryOptions) {
     this.randomUuid = options.randomUuid ?? randomUUID;
@@ -112,10 +128,7 @@ export class SourceAuthorityRegistry {
   projection(): SourceAuthorityProjection {
     return {
       projects: [...this.projects.values()].map((value) => this.hydrateProject(value)),
-      conversations: [...this.conversations.values()].map((value) => ({
-        ...value,
-        ...(value.selection ? { selection: { ...value.selection } } : {}),
-      })),
+      conversations: [...this.conversations.values()].map((value) => this.copyConversation(value)),
     };
   }
 
@@ -141,9 +154,17 @@ export class SourceAuthorityRegistry {
 
   conversation(conversationId: string): ConversationAuthority | undefined {
     const value = this.conversations.get(conversationId);
-    return value
-      ? { ...value, ...(value.selection ? { selection: { ...value.selection } } : {}) }
-      : undefined;
+    return value ? this.copyConversation(value) : undefined;
+  }
+
+  /** 启动合并掉的重复项目及其仍有效的保留项目；每次启动都能重算，供 worktree 登记补迁 */
+  mergedProjects(): { projectId: string; keeper: ProjectAuthority }[] {
+    return [...this.projects.values()].flatMap((project) => {
+      const keeper = project.mergedInto ? this.projects.get(project.mergedInto) : undefined;
+      return project.state === 'removed' && keeper?.state === 'active'
+        ? [{ projectId: project.projectId, keeper: { ...keeper } }]
+        : [];
+    });
   }
 
   createProject(
@@ -172,7 +193,7 @@ export class SourceAuthorityRegistry {
   ): AuthorityMutationResult<ProjectAuthorityProjection> {
     const canonicalPath = realpathSync(request.path);
     if (!statSync(canonicalPath).isDirectory()) throw new Error('Project path is not a directory.');
-    const existing = this.findActiveByIdentity(`local:${canonicalPath}`);
+    const existing = this.findActiveByIdentity(projectIdentity({ canonicalPath }));
     if (existing) return { accepted: true, value: { ...existing } };
     return this.insertProject({
       projectId: this.randomUuid(),
@@ -620,18 +641,52 @@ export class SourceAuthorityRegistry {
   ): void {
     const conversation = this.conversations.get(conversationId);
     if (!conversation || conversation.lifecycle === 'ended') return;
+    const sameModel =
+      conversation.selection?.providerId === model.providerId &&
+      conversation.selection?.modelId === model.modelId;
+    const sameFork =
+      !forkedFrom ||
+      (conversation.forkedFrom?.conversationId === forkedFrom.conversationId &&
+        conversation.forkedFrom?.entryId === forkedFrom.entryId);
+    // 幂等：相同 sessionFile 且元数据未变化时直接返回，不重复提交/入栈
+    if (
+      conversation.lifecycle === 'ready' &&
+      conversation.sessionFile === sessionFile &&
+      sameModel &&
+      sameFork
+    ) {
+      return;
+    }
     conversation.lifecycle = 'ready';
     conversation.sessionFile = sessionFile;
     if (forkedFrom) conversation.forkedFrom = { ...forkedFrom };
-    if (
-      !conversation.selection ||
-      conversation.selection.providerId !== model.providerId ||
-      conversation.selection.modelId !== model.modelId
-    ) {
+    if (!sameModel) {
       conversation.selection = { ...model, revision: (conversation.selection?.revision ?? 0) + 1 };
     }
     conversation.version += 1;
     this.commit();
+  }
+
+  /**
+   * 上下文换代：把当前 sessionFile 推入 previousSessionFiles（从旧到新），再切换到新文件。
+   * 幂等：新文件已经是当前 sessionFile 时什么都不做。
+   */
+  rotateSessionFile(conversationId: string, newSessionFile: string): boolean {
+    const conversation = this.conversations.get(conversationId);
+    if (!conversation || conversation.lifecycle === 'ended' || !newSessionFile) return false;
+    if (conversation.sessionFile === newSessionFile) return false;
+    const previous = conversation.previousSessionFiles
+      ? [...conversation.previousSessionFiles]
+      : [];
+    if (conversation.sessionFile && !previous.includes(conversation.sessionFile)) {
+      previous.push(conversation.sessionFile);
+    }
+    if (previous.length > 0) conversation.previousSessionFiles = previous;
+    conversation.lifecycle = 'ready';
+    conversation.sessionFile = newSessionFile;
+    conversation.version += 1;
+    this.commit();
+    return true;
   }
 
   private currentConversation(request: ConversationAuthorityRequest): ConversationAuthority | null {
@@ -649,6 +704,9 @@ export class SourceAuthorityRegistry {
   private copyConversation(value: ConversationAuthority): ConversationAuthorityProjection {
     return {
       ...value,
+      ...(value.previousSessionFiles
+        ? { previousSessionFiles: [...value.previousSessionFiles] }
+        : {}),
       ...(value.selection ? { selection: { ...value.selection } } : {}),
       ...(value.forkedFrom ? { forkedFrom: { ...value.forkedFrom } } : {}),
       ...(value.bot ? { bot: { ...value.bot } } : {}),
@@ -656,6 +714,7 @@ export class SourceAuthorityRegistry {
   }
 
   private commit(): void {
+    this._revision++;
     mkdirSync(path.dirname(this.options.registryFile), { recursive: true });
     const temporary = `${this.options.registryFile}.tmp`;
     const state: PersistedAuthority = {
@@ -694,6 +753,7 @@ export class SourceAuthorityRegistry {
       }
       project.state = 'removed';
       project.version += 1;
+      project.mergedInto = keeper.projectId;
       remap.set(project.projectId, keeper.projectId);
       changed = true;
     }
@@ -729,6 +789,15 @@ export class SourceAuthorityRegistry {
           this.projects.has(conversation.projectId) &&
           conversation.kind === 'root'
         ) {
+          if (conversation.previousSessionFiles !== undefined) {
+            const validPrev = Array.isArray(conversation.previousSessionFiles)
+              ? conversation.previousSessionFiles.filter(
+                  (item): item is string => typeof item === 'string' && item.length > 0
+                )
+              : [];
+            if (validPrev.length > 0) conversation.previousSessionFiles = validPrev;
+            else delete conversation.previousSessionFiles;
+          }
           this.conversations.set(conversation.conversationId, conversation);
         }
       }
@@ -748,11 +817,12 @@ export class SourceAuthorityRegistry {
       try {
         const canonicalPath = realpathSync(project.path);
         if (!statSync(canonicalPath).isDirectory()) continue;
+        const identity = localPathIdentity(canonicalPath);
         const existing = [...this.projects.values()].find(
           (candidate) =>
             candidate.state === 'active' &&
             candidate.kind !== 'ssh' &&
-            candidate.canonicalPath === canonicalPath
+            localPathIdentity(candidate.canonicalPath) === identity
         );
         if (existing) {
           if (existing.projectId !== project.id) remap.set(project.id, existing.projectId);

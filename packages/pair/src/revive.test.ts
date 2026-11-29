@@ -66,13 +66,23 @@ describe('shouldReplaceOnNudge', () => {
     expect(shouldReplaceOnNudge('visibility', true, 1)).toBe(false);
     expect(shouldReplaceOnNudge('resume', true, 1)).toBe(false);
   });
+
+  it('QUIC 连接支持连接迁移：OPEN 态遇到网络变化先探活不盲拆，非 OPEN 仍拆掉重连', () => {
+    expect(shouldReplaceOnNudge('network-change', true, 1, 'quic')).toBe(false);
+    expect(shouldReplaceOnNudge('online', true, 1, 'quic')).toBe(false);
+    expect(shouldReplaceOnNudge('online', true, 0, 'quic')).toBe(true);
+    expect(shouldReplaceOnNudge('online', false, null, 'quic')).toBe(true);
+  });
 });
 
 describe('isForegroundSocketStale', () => {
-  it('短暂切走不拆链，后台超过阈值才视为半开', () => {
+  it('短暂切走不拆链，后台超过阈值才视为半开；QUIC 使用 45s 阈值兼顾连接迁移与 iOS 冻结回收', () => {
     expect(isForegroundSocketStale(0)).toBe(false);
-    expect(isForegroundSocketStale(1_999)).toBe(false);
-    expect(isForegroundSocketStale(2_000)).toBe(true);
+    expect(isForegroundSocketStale(14_999)).toBe(false);
+    expect(isForegroundSocketStale(15_000)).toBe(true);
+    expect(isForegroundSocketStale(30_000, undefined, 'quic')).toBe(false);
+    expect(isForegroundSocketStale(44_999, undefined, 'quic')).toBe(false);
+    expect(isForegroundSocketStale(45_000, undefined, 'quic')).toBe(true);
   });
 });
 

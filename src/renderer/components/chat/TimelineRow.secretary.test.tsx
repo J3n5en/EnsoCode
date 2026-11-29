@@ -92,6 +92,45 @@ it('解析不了的回传也不露出标签名', () => {
   expect(out).not.toContain('第二行');
 });
 
+it('本机触发器事件收成一行折叠卡片，不露出标签和不可信外壳', () => {
+  const out = html(
+    user(
+      '<secretary-trigger>\n- [trigger id=trg-abc12345 name="微信售后群"] (参半群)\nInstruction: 汇总异常\n<untrusted-content source="trigger:trg-abc12345">客户反馈快递破损</untrusted-content>\n</secretary-trigger>'
+    )
+  );
+  expect(out).toContain('data-enso="secretary-trigger-card"');
+  expect(out).toContain('data-open="false"');
+  expect(out).toContain('Trigger: 微信售后群 · 参半群');
+  expect(out).not.toContain('<secretary-trigger>');
+  expect(out).not.toContain('<untrusted-content');
+});
+
+it('上下文换代的 flush 块收成折叠卡片，后面用户自己打的字照常显示', () => {
+  const out = html(
+    user(
+      '<secretary-flush>\n把本代中尚未落盘的口头指示、偏好和纠正写进记忆（用 preference/learning），更新待办，然后 silence_turn。\n</secretary-flush>\n\n这个 xml 裸显示了'
+    )
+  );
+  expect(out).toContain('data-enso="secretary-flush-card"');
+  expect(out).toContain('data-open="false"');
+  expect(out).toContain('这个 xml 裸显示了');
+  expect(out).not.toContain('secretary-flush&gt;');
+  expect(out).not.toContain('silence_turn');
+});
+
+it('换代简报收成折叠卡片，不露出标签和不可信外壳', () => {
+  const out = html(
+    user(
+      '<secretary-brief>\n快照时间：2026-11-28T18:12:58.363Z\n## 未完成待办 (1)\n- (todo) <untrusted-content source="todo:t1">发版后删白名单</untrusted-content>\n</secretary-brief>'
+    )
+  );
+  expect(out).toContain('data-enso="secretary-brief-card"');
+  expect(out).toContain('data-open="false"');
+  expect(out).not.toContain('secretary-brief&gt;');
+  expect(out).not.toContain('untrusted-content');
+  expect(out).not.toContain('发版后删白名单');
+});
+
 const IMG = '/Users/u/Library/Application Support/enso-code/bot-chats/secretary-images/c/ab12.png';
 const image = { type: 'image' as const, data: 'eA==', mimeType: 'image/png' };
 

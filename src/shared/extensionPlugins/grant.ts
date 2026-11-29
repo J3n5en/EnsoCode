@@ -18,6 +18,8 @@ export interface PluginGrant {
   styles: boolean;
   /** 侧栏外部页面的 origin（排序去重）；同 origin 换路径、参数不算扩大 */
   viewEmbeds: string[];
+  /** 会话打开时可注入 shell 的环境变量名；没声明时缺省 */
+  sessionEnv?: string[];
 }
 
 export function grantOf(manifest: ExtensionPluginManifest): PluginGrant {
@@ -45,6 +47,9 @@ export function grantOf(manifest: ExtensionPluginManifest): PluginGrant {
     viewEmbeds: [
       ...new Set(manifest.contributes.views.flatMap((view) => (view.origin ? [view.origin] : []))),
     ].sort(),
+    ...(manifest.contributes.sessionOpen?.env.length
+      ? { sessionEnv: [...manifest.contributes.sessionOpen.env].sort() }
+      : {}),
   };
 }
 
@@ -66,6 +71,7 @@ export function grantExpands(previous: PluginGrant, next: PluginGrant): boolean 
   if (grew(previous.interop, next.interop)) return true;
   if (grew(previous.intercepts, next.intercepts)) return true;
   if (grew(previous.viewEmbeds, next.viewEmbeds)) return true;
+  if (grew(previous.sessionEnv ?? [], next.sessionEnv ?? [])) return true;
   if (next.resident && !previous.resident) return true;
   if (next.styles && !previous.styles) return true;
   return next.renderer && !previous.renderer;

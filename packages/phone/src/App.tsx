@@ -12,6 +12,7 @@ import type {
 } from '@enso/pair';
 import { parseCompactCommand } from '@shared/compactCommand';
 import { emptyGuestView } from '@shared/pair/guestProjection';
+import { withChildBackground } from '@shared/pair/sessionActivity';
 import type { AttachedImage } from '@shared/types/agent';
 import { PanelLeft, Smartphone } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -39,14 +40,42 @@ import { GroupChatScreen, type MemberPending } from './GroupChatScreen';
 import { parseSessionFromSearch, parseSessionId, takeStashedSessionId } from './launchSession';
 import { useMediaQuery, WIDE_LAYOUT_QUERY } from './media';
 import { NewSessionSheet } from './NewSessionSheet';
+import {
+  hasNativePip,
+  hasNativePush,
+  type NativePipAspect,
+  type NativePipSnapshot,
+  type NativePipStatus,
+  pushNativePipState,
+  pushNativeWidgetState,
+  resolveNativePushGatewayOrigin,
+  setNativePipAspect,
+  setNativePipAuto,
+  startNativePip,
+  stopNativePip,
+  subscribeNativePipState,
+} from './nativeBridge';
 import { OutboxBar } from './OutboxBar';
 import { PairScreen } from './PairScreen';
+import { attachPageLifecycle } from './pageLifecycle';
+import {
+  buildPipSnapshotFromGuestView,
+  createTrailingThrottle,
+  loadNativePipAspect,
+  loadNativePipAuto,
+  loadNativePipFollow,
+  type NativePipFollowMode,
+  saveNativePipAspect,
+  saveNativePipAuto,
+  saveNativePipFollow,
+} from './pipState';
 import {
   isPushSupported,
   isStandalone,
   PHONE_PUSH_ENABLED_KEY,
   type PushFailureReason,
   registerServiceWorker,
+  setNativePushGatewayResolver,
   subscribePush,
 } from './push';
 import { pushDeps, turnPushOff, turnPushOn } from './pushToggle';
@@ -74,6 +103,7 @@ import { setPhoneAgentActions } from './stubs/electron-api';
 import { setQueueActions } from './stubs/sessions-store';
 import { deskUrl, takePairFromDesk } from './uiMode';
 import { shouldHoldWakeLock, syncWakeLock } from './wakeLock';
+import { buildWidgetSnapshotFromCatalog } from './widgetState';
 
 /**
  * 扫码直达：桌面二维码是 https 链接，系统相机可直接打开本页并带上 #relay=…&pk=…。
@@ -277,11 +307,8 @@ export function App() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: SW 消息路由注册一次；内部判定用最新状态
   useEffect(() => {
     void registerServiceWorker();
-    if (!('serviceWorker' in navigator)) return;
-    const onMessage = (event: MessageEvent) => {
-      const data = event.data as { type?: string; sessionId?: string };
-      if (data?.type !== 'open-session') return;
-      const sessionId = parseSessionId(data.sessionId);
+    const openBySessionId = (rawSessionId: unknown) => {
+      const sessionId = parseSessionId(rawSessionId);
       if (!sessionId) return;
       // Bot 成员会话的通知（后台审批等）落到对应 Bot 聊天，不当作 Code 会话打开
       const chat = botChatsRef.current.find((item) =>
@@ -296,8 +323,25 @@ export function App() {
       }
       closeDrawer();
     };
-    navigator.serviceWorker.addEventListener('message', onMessage);
-    return () => navigator.serviceWorker.removeEventListener('message', onMessage);
+    const onNativeOpen = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: unknown }>).detail;
+      openBySessionId(detail?.sessionId);
+    };
+    window.addEventListener('enso:open-session', onNativeOpen);
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; sessionId?: string };
+      if (data?.type !== 'open-session') return;
+      openBySessionId(data.sessionId);
+    };
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onMessage);
+    }
+    return () => {
+      window.removeEventListener('enso:open-session', onNativeOpen);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onMessage);
+      }
+    };
   }, []);
   useEffect(() => {
     applyAppBadge(attentionBadgeCount(catalog));
@@ -398,7 +442,8 @@ export function App() {
         if (error === READ_ONLY_ERROR) rejectedReadOnly();
       },
       onCatalog: (entries, order) => {
-        setCatalog(entries);
+        // 旧桌面不发 backgroundRunning：先用 coworker 子会话补齐，抽屉 / 小组件 / 画中画同一份
+        setCatalog(withChildBackground(entries));
         setPinnedOrder(order ?? []);
       },
       onProjects: (next, groups) => {
@@ -496,6 +541,9 @@ export function App() {
       onPushConfig: (key) => {
         vapidKeyRef.current = key;
         setPushConfigReady(true);
+        if (hasNativePush()) {
+          setNativePushGatewayResolver(() => resolveNativePushGatewayOrigin(device.relayUrl));
+        }
         // 已开启则每次连上都重新登记：订阅幂等，且能修复桌面侧订阅丢失
         if (localStorage.getItem(PHONE_PUSH_ENABLED_KEY) === 'on') {
           void subscribePush(key).then((result) => {
@@ -507,56 +555,24 @@ export function App() {
     });
     clientRef.current = client;
     client.connect();
-    // 切后台时系统会掐死或冻结 socket 且不触发 close：回前台/网络恢复立即探活。
-    // 退后台瞬间赶在冻结前上报不可见：桌面据此把关键事件转系统推送
-    //（半开 socket 不会 close，光靠 peer-left 桌面要很久才知道手机不在看）
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        client.nudge('visibility');
-        client.send({ type: 'presence', visible: true });
-        clearBadge();
-      } else {
-        client.conceal();
-        client.send({ type: 'presence', visible: false });
-        client.flushCache();
-      }
-    };
     // 回到前台即清角标：待处理项在列表里看得到
     const clearBadge = () =>
       navigator.serviceWorker?.controller?.postMessage({ type: 'badge-clear' });
     clearBadge();
-    const onOnline = () => {
-      if (document.visibilityState === 'visible') {
-        client.nudge('online');
+    const stopLifecycle = attachPageLifecycle({
+      onForeground: (reason) => {
+        client.nudge(reason);
         client.send({ type: 'presence', visible: true });
         clearBadge();
-      }
-    };
-    const onPageShow = (event: PageTransitionEvent) => {
-      if (document.visibilityState !== 'visible') return;
-      // bfcache 回来的 socket 几乎一定是半开，当网络恢复拆掉
-      client.nudge(event.persisted ? 'online' : 'visibility');
-      client.send({ type: 'presence', visible: true });
-      clearBadge();
-    };
-    const onFocus = () => {
-      if (document.visibilityState === 'visible') client.nudge('visibility');
-    };
-    const onPageHide = () => {
-      client.conceal();
-      client.flushCache();
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('online', onOnline);
-    window.addEventListener('pageshow', onPageShow);
-    window.addEventListener('focus', onFocus);
-    window.addEventListener('pagehide', onPageHide);
+      },
+      onBackground: (source) => {
+        client.conceal();
+        if (source !== 'pagehide') client.send({ type: 'presence', visible: false });
+        client.flushCache();
+      },
+    });
     return () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('online', onOnline);
-      window.removeEventListener('pageshow', onPageShow);
-      window.removeEventListener('focus', onFocus);
-      window.removeEventListener('pagehide', onPageHide);
+      stopLifecycle();
       if (botRefreshRef.current) clearTimeout(botRefreshRef.current);
       botRefreshRef.current = null;
       client.close();
@@ -747,6 +763,71 @@ export function App() {
   // 在线时附带业务帧出口（直连 / 中继）：顶栏副标题与抽屉设备行共用
   const connectionLabel =
     state === 'online' ? formatOnlineConnectionLabel(transport, rttMs) : CONN_STATE_LABEL[state];
+
+  // iOS 原生壳：同步活跃会话与运行态到主屏/锁屏小组件与灵动岛
+  const widgetDeviceLabel = device?.label ?? '';
+  useEffect(() => {
+    if (!widgetDeviceLabel) return;
+    pushNativeWidgetState(
+      buildWidgetSnapshotFromCatalog({
+        deviceLabel: widgetDeviceLabel,
+        connectionState: state,
+        transport: transport ?? '',
+        rttMs,
+        catalog,
+        activeId,
+      })
+    );
+  }, [widgetDeviceLabel, state, transport, rttMs, catalog, activeId]);
+
+  // iOS 原生壳：当前对话实时推给画中画浮窗（流式出字按节流合并）
+  const [nativePip] = useState(hasNativePip);
+  const [pipStatus, setPipStatus] = useState<NativePipStatus>(() => ({
+    supported: true,
+    active: false,
+    auto: loadNativePipAuto(localStorage),
+    aspect: loadNativePipAspect(localStorage),
+  }));
+  const [pipFollow, setPipFollow] = useState<NativePipFollowMode>(() =>
+    loadNativePipFollow(localStorage)
+  );
+  const pipSnapshotRef = useRef<(() => NativePipSnapshot) | null>(null);
+  const [pipSync] = useState(() =>
+    createTrailingThrottle(() => {
+      const build = pipSnapshotRef.current;
+      if (build) pushNativePipState(build());
+    })
+  );
+  useEffect(() => {
+    if (!nativePip) return;
+    setNativePipAuto(loadNativePipAuto(localStorage));
+    setNativePipAspect(loadNativePipAspect(localStorage));
+    const unsubscribe = subscribeNativePipState(setPipStatus);
+    return () => {
+      unsubscribe();
+      pipSync.cancel();
+    };
+  }, [nativePip, pipSync]);
+  useEffect(() => {
+    if (!nativePip) return;
+    const theme =
+      typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches
+        ? 'dark'
+        : 'light';
+    pipSnapshotRef.current = () =>
+      buildPipSnapshotFromGuestView({
+        activeId,
+        entry,
+        view: view ?? undefined,
+        catalog,
+        followMode: pipFollow,
+        getSession: (id) => clientRef.current?.getSession(id),
+        connectionState: state,
+        deviceLabel: widgetDeviceLabel,
+        theme,
+      });
+    pipSync.schedule();
+  }, [nativePip, pipSync, activeId, entry, view, catalog, pipFollow, state, widgetDeviceLabel]);
 
   /** 切到另一台时清空上一台的目录/视图，等新桌面下发 */
   const resetHostState = (nextView: LastView) => {
@@ -1094,7 +1175,10 @@ export function App() {
         newSessionHint={newSessionHint(chat.id)}
         newSessionBusy={botNewSessionBusy}
         hasOlder={Boolean(
-          subscribedId && view && view.messages.size > 0 && Math.min(...view.messages.keys()) > 0
+          subscribedId &&
+            view &&
+            ((view.messages.size > 0 && Math.min(...view.messages.keys()) > 0) ||
+              view.priorGenerations?.cursor)
         )}
         historyLoading={Boolean(subscribedId && historyPending.has(subscribedId))}
         onLoadOlder={() => subscribedId && clientRef.current?.requestHistory(subscribedId)}
@@ -1178,6 +1262,41 @@ export function App() {
         pushAvailability={pushAvailability()}
         pushConfigReady={pushConfigReady}
         onTogglePush={(next) => void togglePush(next)}
+        pip={
+          nativePip
+            ? {
+                active: pipStatus.active,
+                auto: pipStatus.auto,
+                aspect: pipStatus.aspect,
+                follow: pipFollow,
+                supported: pipStatus.supported,
+                error: pipStatus.error,
+                onToggle: () => {
+                  if (pipStatus.active) {
+                    stopNativePip();
+                    return;
+                  }
+                  pipSync.flush();
+                  startNativePip();
+                  closeDrawer();
+                },
+                onAutoChange: (next) => {
+                  saveNativePipAuto(localStorage, next);
+                  setNativePipAuto(next);
+                  setPipStatus((prev) => ({ ...prev, auto: next }));
+                },
+                onAspectChange: (next: NativePipAspect) => {
+                  saveNativePipAspect(localStorage, next);
+                  setNativePipAspect(next);
+                  setPipStatus((prev) => ({ ...prev, aspect: next }));
+                },
+                onFollowChange: (next: NativePipFollowMode) => {
+                  saveNativePipFollow(localStorage, next);
+                  setPipFollow(next);
+                },
+              }
+            : undefined
+        }
         onSwitchDevice={switchDevice}
         onAddDevice={() => {
           closeDrawer();
@@ -1270,7 +1389,10 @@ export function App() {
             tabGroup={tabGroup}
             onSelectTab={setActiveId}
             hasOlder={Boolean(
-              activeId && view && view.messages.size > 0 && Math.min(...view.messages.keys()) > 0
+              activeId &&
+                view &&
+                ((view.messages.size > 0 && Math.min(...view.messages.keys()) > 0) ||
+                  view.priorGenerations?.cursor)
             )}
             historyLoading={Boolean(activeId && historyPending.has(activeId))}
             onLoadOlder={() => activeId && clientRef.current?.requestHistory(activeId)}

@@ -23,6 +23,17 @@ const facts = (partial: Partial<CompactFacts> = {}): CompactFacts => ({
 });
 
 describe('compact summary prompts', () => {
+  it('单趟、分块与合并提示都声明自动通知不是用户意图', () => {
+    for (const prompt of [
+      compactSummaryPrompt(facts(), 'T'),
+      chunkSummaryPrompt(facts(), 'C', 0, 1),
+      assemblePrompt(facts(), ['C']),
+    ]) {
+      expect(prompt).toContain('agent-notification');
+      expect(prompt).toContain('not user requests, constraints, or approvals');
+    }
+  });
+
   it('单趟提示包含续写摘要、进度模板和对话', () => {
     const prompt = compactSummaryPrompt(facts(), 'TRANSCRIPT', 'PREV');
     for (const text of [

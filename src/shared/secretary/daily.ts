@@ -514,6 +514,7 @@ export function buildSecretaryDaily(input: DailyInput): SecretaryDaily {
       id: `todo:${todo.id}`,
       at,
       title: todo.text,
+      ...(todo.detail ? { detail: todo.detail } : {}),
       ...(added !== undefined ? { addedAt: added } : {}),
       ...(done !== undefined ? { doneAt: done } : {}),
       label: done !== undefined ? 'Done' : 'Added',

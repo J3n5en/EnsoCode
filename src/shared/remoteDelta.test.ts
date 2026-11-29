@@ -208,3 +208,169 @@ describe('流式消息增量', () => {
     expect(dec.decode(again.mark, again.message)).toEqual(msg(`${base}12`));
   });
 });
+
+describe('seedLazy 与 respondPrehashed 快路径', () => {
+  it('seedLazy 在首次写入前不求值，写入时按规范化顺序产出与 seed 一致的增量', async () => {
+    const sent: unknown[] = [];
+    const client = new RemoteWriteClient();
+    const bases = new RemoteWriteBases();
+    const initial = { b: 'x'.repeat(200), a: 1 };
+    const reorderedSameKeyOrderDiff = { a: 1, b: 'x'.repeat(200), c: 2 };
+    let clientLoads = 0;
+    let hostLoads = 0;
+
+    client.seedLazy('enso-conversations', () => {
+      clientLoads++;
+      return structuredClone(initial);
+    });
+    bases.seedLazy('enso-conversations', () => {
+      hostLoads++;
+      return structuredClone({ a: 1, b: 'x'.repeat(200) });
+    });
+
+    expect(clientLoads).toBe(0);
+    expect(hostLoads).toBe(0);
+
+    await client.write('enso-conversations', reorderedSameKeyOrderDiff, async (arg) => {
+      sent.push(arg);
+      const { value, commit } = bases.resolve('enso-conversations', arg);
+      expect(value).toEqual(reorderedSameKeyOrderDiff);
+      commit();
+      return true;
+    });
+
+    expect(clientLoads).toBe(1);
+    expect(hostLoads).toBe(1);
+    const mark = (sent[0] as { __ensoWrite: { ops?: unknown[]; v?: unknown } }).__ensoWrite;
+    expect(mark.ops).toBeDefined();
+    expect(mark.v).toBeUndefined();
+  });
+
+  it('respondPrehashed 跳过重复序列化，按 ifNone 返回 same / delta / full', () => {
+    const cache = new RemoteReadCache((json) => `h:${json.length}:${json.slice(0, 8)}`);
+    const v1 = { a: 1, pad: 'z'.repeat(200) };
+    const j1 = JSON.stringify(v1);
+    const h1 = `h:${j1.length}:${j1.slice(0, 8)}`;
+
+    expect(
+      (
+        cache as unknown as {
+          respondPrehashed(v: unknown, h: string, chars: number, ifNone: string): unknown;
+        }
+      ).respondPrehashed(v1, h1, j1.length, '')
+    ).toEqual({ __ensoCached: { h: h1, v: v1 } });
+
+    expect(
+      (
+        cache as unknown as {
+          respondPrehashed(v: unknown, h: string, chars: number, ifNone: string): unknown;
+        }
+      ).respondPrehashed(v1, h1, j1.length, h1)
+    ).toEqual({ __ensoCached: { h: h1, same: 1 } });
+
+    const v2 = { a: 2, pad: 'z'.repeat(200) };
+    const j2 = JSON.stringify(v2);
+    const h2 = `h:${j2.length}:${j2.slice(0, 8)}`;
+    const delta = (
+      cache as unknown as {
+        respondPrehashed(
+          v: unknown,
+          h: string,
+          chars: number,
+          ifNone: string
+        ): {
+          __ensoCached: { h: string; b?: string; ops?: unknown[] };
+        };
+      }
+    ).respondPrehashed(v2, h2, j2.length, h1);
+    expect(delta.__ensoCached.h).toBe(h2);
+    expect(delta.__ensoCached.b).toBe(h1);
+    expect(delta.__ensoCached.ops).toBeDefined();
+  });
+
+  it('collectPrefetchItems 按优先级挑选允许的只读缓存并忽略脏条目', async () => {
+    const mod = await import('./remoteDelta');
+    const store = new Map<string, { h: string; json: string }>([
+      ['worktree:list\0[]', { h: 'hw', json: '[]' }],
+      ['window:minimize\0[]', { h: 'hbad', json: 'null' }],
+      ['conversations:read\0[]', { h: 'hc', json: '{}' }],
+      ['settings:read\0[]', { h: 'hs', json: '{}' }],
+      ['broken-key', { h: 'hx', json: '{}' }],
+      ['settings:read\0{"not":"array"}', { h: 'hy', json: '{}' }],
+    ]);
+    const collected = (
+      mod as unknown as {
+        collectPrefetchItems: (
+          s: typeof store,
+          limit?: number
+        ) => { ch: string; args: unknown[]; h: string }[];
+      }
+    ).collectPrefetchItems(store, 2);
+    expect(collected).toEqual([
+      { ch: 'settings:read', args: [], h: 'hs' },
+      { ch: 'conversations:read', args: [], h: 'hc' },
+    ]);
+
+    // 同通道多条历史参数：优先取最近写入（末尾）并按单通道配额截断
+    const multi = new Map<string, { h: string; json: string }>([
+      ['secretary:get-state\0["old-1"]', { h: 's1', json: '{}' }],
+      ['secretary:get-state\0["old-2"]', { h: 's2', json: '{}' }],
+      ['secretary:get-state\0["latest"]', { h: 's3', json: '{}' }],
+      ['projects:get-icons\0[["a"]]', { h: 'i1', json: '{}' }],
+      ['projects:get-icons\0[["b"]]', { h: 'i2', json: '{}' }],
+      ['agent:parent-history-tail\0["c1"]', { h: 't1', json: '{}' }],
+      ['agent:parent-history-tail\0["c2"]', { h: 't2', json: '{}' }],
+      ['agent:parent-history-tail\0["c3"]', { h: 't3', json: '{}' }],
+    ]);
+    const deduped = (
+      mod as unknown as {
+        collectPrefetchItems: (
+          s: typeof multi,
+          limit?: number
+        ) => { ch: string; args: unknown[]; h: string }[];
+      }
+    ).collectPrefetchItems(multi, 16);
+    expect(deduped).toEqual([
+      { ch: 'agent:parent-history-tail', args: ['c3'], h: 't3' },
+      { ch: 'agent:parent-history-tail', args: ['c2'], h: 't2' },
+      { ch: 'secretary:get-state', args: ['latest'], h: 's3' },
+      { ch: 'projects:get-icons', args: [['b']], h: 'i2' },
+    ]);
+  });
+
+  it('RemoteReadClient 在途超期后放行重试，不被挂死的旧请求永久锁死', async () => {
+    let now = 1_000;
+    const store = new Map<string, { h: string; json: string }>();
+    const client = new RemoteReadClient(store, { inflightStaleMs: 5_000, now: () => now });
+    let calls = 0;
+    let resolveFirst!: (value: unknown) => void;
+
+    const first = client.readJson('agent:parent-history-tail\0["c1"]', () => {
+      calls += 1;
+      return new Promise((resolve) => {
+        resolveFirst = resolve;
+      });
+    });
+    // 5s 内并发调用继续复用同一请求
+    now = 3_000;
+    const deduped = client.readJson('agent:parent-history-tail\0["c1"]', () => {
+      calls += 1;
+      return Promise.resolve({ ok: true, messages: ['dup'] });
+    });
+    expect(calls).toBe(1);
+    expect(deduped).toBe(first);
+
+    // 超过 5s 后自动重试或手动重试放行新请求并成功返回
+    now = 6_500;
+    const retried = await client.readJson('agent:parent-history-tail\0["c1"]', async () => {
+      calls += 1;
+      return { ok: true, messages: ['fresh'] };
+    });
+    expect(calls).toBe(2);
+    expect(JSON.parse(retried)).toEqual({ ok: true, messages: ['fresh'] });
+
+    // 旧请求即便晚到也不应抛异常或破坏后续去重
+    resolveFirst({ ok: true, messages: ['late'] });
+    await expect(first).resolves.toBe(JSON.stringify({ ok: true, messages: ['late'] }));
+  });
+});

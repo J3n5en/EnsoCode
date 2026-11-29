@@ -5,7 +5,7 @@ const LABELS: Record<ExtensionPluginPermission, string> = {
   'ui.slot': '在界面挂载组件',
   'ui.view': '打开侧栏页面',
   'ui.embed': '在侧栏嵌入声明的外部页面（如本机远程桌面）',
-  'ui.notify': '发送系统通知',
+  'ui.notify': '发送系统通知（也推到已配对的手机）',
   'composer.draft': '读写输入框草稿',
   'fs.read': '读取声明的文件',
   'fs.write': '写入声明的文件',
@@ -28,6 +28,9 @@ const LABELS: Record<ExtensionPluginPermission, string> = {
   'session.create': '在你点击时于本项目新建会话',
   'agent.run': '用当前会话的模型运行只读代理（可读项目文件与对话内容，不能修改）',
   'secretary.contact': '作为秘书的联系方式：收发你与秘书之间的消息（里程碑、提问、确认卡提示）',
+  'session.open': '会话打开时按会话追加工具、MCP、环境变量与提示词',
+  'session.badge': '在侧栏会话行上显示徽标',
+  'session.metadata': '为会话保存插件自己的数据（每个会话不超过 8KB）',
 };
 
 export function pluginPermissionLabel(permission: string): string {

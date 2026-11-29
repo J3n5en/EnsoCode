@@ -45,8 +45,11 @@ const DENIED: ReadonlySet<string> = new Set([
   IPC_CHANNELS.EXTENSION_PLUGINS_PICK_PATH,
 ]);
 
-/** 宿主自身的更新/重启：只有无界面服务端开放（桌面宿主是用户本机，不让远端替它装更新） */
-const HOST_CONTROL: ReadonlySet<string> = new Set([
+/**
+ * 宿主自身的更新/重启：远端（PWA / 手机 / 桌面节点层）与本机一样可检查、下载、重启安装，
+ * 桌面宿主和无界面服务端都开放（用户决定）。远端连桌面宿主时，重启安装前由渲染层二次确认。
+ */
+const HOST_UPDATE: ReadonlySet<string> = new Set([
   IPC_CHANNELS.UPDATER_GET_STATE,
   IPC_CHANNELS.UPDATER_CHECK,
   IPC_CHANNELS.UPDATER_DOWNLOAD_UPDATE,
@@ -60,12 +63,8 @@ const HOST_CONTROL: ReadonlySet<string> = new Set([
 /** leader renderer 才需要的宿主桥接（pair 目录推送）；其余 pair:* 属配对管理，远端不可调 */
 const LEADER_ONLY: ReadonlySet<string> = new Set([IPC_CHANNELS.PAIR_CATALOG]);
 
-export function isRemoteChannelAllowed(
-  channel: string,
-  leader: boolean,
-  hostControl = false
-): boolean {
-  if (HOST_CONTROL.has(channel)) return hostControl;
+export function isRemoteChannelAllowed(channel: string, leader: boolean): boolean {
+  if (HOST_UPDATE.has(channel)) return true;
   if (LEADER_ONLY.has(channel)) return leader;
   if (DENIED.has(channel)) return false;
   return !DENIED_PREFIXES.some((prefix) => channel.startsWith(prefix));

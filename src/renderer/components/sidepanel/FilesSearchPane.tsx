@@ -11,7 +11,7 @@ import { FileTreeMenu } from './fileTreeMenu';
 export interface FilesSearchFileActions {
   local: boolean;
   onPreview: (rel: string) => void;
-  onBrowser: (rel: string) => void;
+  onBrowser?: (rel: string) => void;
   onCopyPath: (rel: string) => void;
   onCopyRel: (rel: string) => void;
   onCopyFile: (rel: string) => void;

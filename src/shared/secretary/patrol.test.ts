@@ -206,3 +206,43 @@ describe('等子代理期间不误判停住', () => {
     expect(patrolAnomalies([facts({ state: 'idle', subagentsRunning: true })], now)).toEqual([]);
   });
 });
+
+describe('目标已报完成却没关闭', () => {
+  const mismatch = (overrides: Partial<PatrolFacts> = {}) =>
+    facts({ result: 'goal-complete', goalMismatch: true, ...overrides });
+
+  it('结果已是 goal-complete 也照报 goal-mismatch，不被已收口的跳过吞掉', () => {
+    expect(patrolAnomalies([mismatch()], 1)).toEqual([
+      { conversationId: 'c1', reason: 'goal-mismatch' },
+    ]);
+    // 对照：没有 goalMismatch 的同样状态，什么都不报
+    expect(patrolAnomalies([facts({ result: 'goal-complete' })], PATROL_IDLE_MS + 1)).toEqual([]);
+  });
+
+  it('同一轮报过就不再报；进了新一轮或之后又动过才再报', () => {
+    const patrol = { reason: 'goal-mismatch' as const, turn: 0, at: 10 };
+    expect(patrolAnomalies([mismatch({ patrol, lastEventAt: 5 })], PATROL_IDLE_MS + 1)).toEqual([]);
+    expect(patrolAnomalies([mismatch({ patrol, turn: 1 })], 1)).toEqual([
+      { conversationId: 'c1', reason: 'goal-mismatch' },
+    ]);
+    expect(patrolAnomalies([mismatch({ patrol, lastEventAt: 11 })], 12)).toEqual([
+      { conversationId: 'c1', reason: 'goal-mismatch' },
+    ]);
+  });
+
+  it('别的原因报过不挡它；运行中、等用户时不报', () => {
+    const patrol = { reason: 'goal-idle-stalled' as const, turn: 0, at: 10 };
+    expect(patrolAnomalies([mismatch({ patrol })], 1)).toEqual([
+      { conversationId: 'c1', reason: 'goal-mismatch' },
+    ]);
+    expect(patrolAnomalies([mismatch({ state: 'running' })], 1)).toEqual([]);
+    expect(patrolAnomalies([mismatch({ pending: 1 })], 1)).toEqual([]);
+    expect(patrolAnomalies([mismatch({ state: 'waiting' })], 1)).toEqual([]);
+  });
+
+  it('推送正文点明目标没有关闭', () => {
+    expect(
+      patrolStallDetail({ reason: 'goal-mismatch', idleMinutes: 5, goalStatus: 'active' })
+    ).toBe('自动巡检：目标已报完成，会话行上的目标却仍是 active，没有关闭 · 目标 active');
+  });
+});

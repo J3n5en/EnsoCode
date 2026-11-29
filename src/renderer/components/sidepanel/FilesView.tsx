@@ -1,9 +1,10 @@
 import { useDraggable } from '@dnd-kit/core';
 import { Editor, type EditorOptions } from '@pierre/diffs/edit';
-import { EditProvider, File, Virtualizer } from '@pierre/diffs/react';
+import { EditProvider } from '@pierre/diffs/react';
 import { conversationCwd } from '@shared/conversationCwd';
 import type { FilesDirEntry } from '@shared/types';
 import type { ProjectedMessage } from '@shared/types/agent';
+import { isBuiltinToolEnabledForProject } from '@shared/types/builtinTools';
 import { ChevronLeft, ChevronRight, Code2, Eye, RefreshCw, Search } from 'lucide-react';
 import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
@@ -45,9 +46,11 @@ import {
 } from '../../plugins/fileViewers';
 import { PluginFrame } from '../../plugins/PluginView';
 import { FileImageViewer, isImageRel } from './FileImageViewer';
+import { FilesCodeView } from './FilesCodeView';
 import { FilesSearchPane } from './FilesSearchPane';
 import { fileTypeIcon, fileTypeIconClass } from './fileIcons';
 import { FileMarkdownPreview } from './filePreviewMarkdown';
+import { filesHighlightPool } from './filesHighlightPool';
 import { ancestorDirs, applyCompletedWrites } from './filesTreeRefresh';
 import {
   fileTabPathMenuItems,
@@ -187,6 +190,10 @@ export function FilesView({ conversationId, projectId }: FilesViewProps) {
   const project = useSettingsStore((s) => s.projects.find((p) => p.id === projectId));
   // 宿主桌面操作（定位、复制文件、内置浏览器）：SSH 项目与远程客户端都不可用
   const local = project?.kind !== 'ssh' && !window.electronAPI.remote;
+  // 内置工具里关了浏览器：右键菜单不再提供「在浏览器中打开」
+  const browserAvailable = useSettingsStore((s) =>
+    isBuiltinToolEnabledForProject(s.disabledBuiltinTools, s.projects, projectId, 'browser')
+  );
   const openDocsRef = useRef(openDocs);
   openDocsRef.current = openDocs;
   const activeRelRef = useRef(activeRel);
@@ -213,6 +220,8 @@ export function FilesView({ conversationId, projectId }: FilesViewProps) {
 
   useEffect(() => {
     let alive = true;
+    // 读盘期间先把高亮 worker 拉起来，打开源码时不再等它初始化
+    filesHighlightPool();
     ensureHighlighter().then(() => {
       if (alive) setReady(true);
     });
@@ -913,7 +922,7 @@ export function FilesView({ conversationId, projectId }: FilesViewProps) {
               menu={{
                 local,
                 onPreview: (rel) => void openPreview(rel),
-                onBrowser: (rel) => void openInBrowser(rel),
+                onBrowser: browserAvailable ? (rel) => void openInBrowser(rel) : undefined,
                 onCopyPath: (rel) =>
                   void window.electronAPI.workspaceFiles.copyPath({
                     ...req,
@@ -983,7 +992,7 @@ export function FilesView({ conversationId, projectId }: FilesViewProps) {
                     onToggleDir={toggleDir}
                     onOpen={openFile}
                     onPreview={openPreview}
-                    onBrowser={openInBrowser}
+                    onBrowser={browserAvailable ? openInBrowser : undefined}
                     onCopyPath={(rel) =>
                       void window.electronAPI.workspaceFiles.copyPath({
                         ...req,
@@ -1338,16 +1347,18 @@ export function FilesView({ conversationId, projectId }: FilesViewProps) {
                 />
               </div>
             ) : (
-              <Virtualizer style={{ height: '100%', overflow: 'auto' }}>
-                <File
-                  key={`${active.rel}:${active.version}`}
-                  file={{ name: fileName(active.rel), contents: active.draft }}
-                  disableWorkerPool
-                  edit
-                  editorOptions={editOptions}
-                  options={fileOptions}
-                />
-              </Virtualizer>
+              <FilesCodeView
+                key={`${active.rel}:${active.version}`}
+                name={fileName(active.rel)}
+                initialContents={active.draft}
+                revealLine={
+                  pendingLineRef.current?.rel === active.rel
+                    ? pendingLineRef.current.line
+                    : undefined
+                }
+                editorOptions={editOptions}
+                options={fileOptions}
+              />
             )}
           </div>
         </div>
@@ -1431,7 +1442,7 @@ type TreeHandlers = {
   onToggleDir: (rel: string) => void;
   onOpen: (rel: string) => void;
   onPreview: (rel: string) => void;
-  onBrowser: (rel: string) => void;
+  onBrowser?: (rel: string) => void;
   onCopyPath: (rel: string) => void;
   onCopyRel: (rel: string) => void;
   onCopyFile: (rel: string) => void;

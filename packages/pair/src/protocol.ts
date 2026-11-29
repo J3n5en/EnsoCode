@@ -40,6 +40,8 @@ export interface PushSubscriptionJson {
 
 /** host 声明的直连能力；guest 只在看到它时才发起 offer，旧桌面永不声明、旧 PWA 忽略字段 */
 export type DirectCapability = 'direct-v1';
+/** host 能力集合：直连与二进制加密帧 v2 */
+export type HostCapability = DirectCapability | 'frame-v2';
 
 export interface IceServerEntry {
   urls: string[];
@@ -54,6 +56,11 @@ export interface DirectCandidate {
 export const DIRECT_SIGNAL_MAX_CHARS = 16_384;
 
 export type PairSyncCursor = { epoch: string; seq: number };
+
+export interface PairPriorGenerationCursor {
+  genIndex: number;
+  beforeIndex?: number;
+}
 
 export type PairSessionSync = {
   type: 'session-sync';
@@ -74,8 +81,8 @@ export type PhoneToHost =
   | { type: 'abort'; sessionId: string }
   | { type: 'approval-respond'; sessionId: string; requestId: string; decision: ApprovalDecision }
   | { type: 'ask-respond'; sessionId: string; requestId: string; answer: string }
-  /** desk：完整模式，宿主只回 host-info/推送配置，不推目录与会话事件 */
-  | { type: 'snapshot'; desk?: true }
+  /** desk：完整模式，宿主只回 host-info/推送配置，不推目录与会话事件；v2：支持二进制加密帧 v2 */
+  | { type: 'snapshot'; desk?: true; v2?: true }
   | {
       type: 'subscribe';
       sessionId: string | null;
@@ -99,8 +106,13 @@ export type PhoneToHost =
   | { type: 'set-model'; sessionId: string; providerId: string; modelId: string }
   | { type: 'set-reasoning'; sessionId: string; enabled: boolean }
   | { type: 'set-thinking'; sessionId: string; level: ThinkingLevel }
-  /** 上滑分页：拉取 beforeIndex 之前的一页历史消息 */
-  | { type: 'history'; sessionId: string; beforeIndex: number }
+  /** 上滑分页：拉取 beforeIndex 之前的一页历史消息；带 cursor 时跨代读取旧代历史 */
+  | {
+      type: 'history';
+      sessionId: string;
+      beforeIndex: number;
+      cursor?: PairPriorGenerationCursor;
+    }
   /** 排队：轮次进行中发消息，与桌面同语义入队（不打断当前轮） */
   | { type: 'enqueue'; sessionId: string; text: string; images?: AttachedImage[] }
   | { type: 'queue-remove'; sessionId: string; messageId: string }
@@ -221,6 +233,7 @@ export const PHONE_COMMAND_TYPES = [
   'asset-get',
   'remote-ack',
   'part',
+  'bpart',
 ] as const satisfies readonly PhoneToHost['type'][];
 
 export function isPhoneCommand(value: unknown): value is PhoneToHost {
@@ -248,6 +261,11 @@ export interface CatalogEntry {
   queueFailed?: string;
   /** 空闲挂起：等提醒（未到点 remind_me）或等上游恢复；抽屉据此留在「活跃中」，旧客户端忽略 */
   parked?: 'reminder' | 'upstream';
+  /**
+   * 回合结束后后台命令 / 子代理 / coworker 仍在跑（桌面 conversationHasRunningChild 同口径），只发 true。
+   * 手机据此显示「等待后台任务」而不是已完成；旧客户端忽略，旧桌面缺省时手机回落到目录里的子会话状态。
+   */
+  backgroundRunning?: boolean;
   /** 完成后未查看：桌面绿点、手机灰点 */
   unread?: boolean;
   /** 挂起的 ask_user 数：抽屉「活跃中」与桌面 waiting 色点同口径 */
@@ -575,6 +593,14 @@ export type HostToPhone =
   | { type: 'push-config'; vapidPublicKey: string }
   /** history 命令的应答：baseIndex 之前拼接的一页消息，手机按绝对 index 合并 */
   | { type: 'history'; sessionId: string; baseIndex: number; messages: unknown[] }
+  /** 跨代分页应答（含消息与 kind:'generation' 分隔项 + 游标）；旧手机端无此分支会自动忽略 */
+  | {
+      type: 'prior-history';
+      sessionId: string;
+      entries: unknown[];
+      cursor: PairPriorGenerationCursor | null;
+      replace?: true;
+    }
   /**
    * host 自述：guest（另一台桌面）用 hostname 作默认节点名。
    * 旧版 PWA 的 switch 无 default 分支，未知帧直接忽略，因此可安全新增。
@@ -583,8 +609,8 @@ export type HostToPhone =
       type: 'host-info';
       hostname: string;
       appVersion: string;
-      /** 直连能力声明；缺省（旧桌面）即不支持 */
-      capabilities?: DirectCapability[];
+      /** 直连与协议能力声明；缺省（旧桌面）即仅支持 v1 */
+      capabilities?: HostCapability[];
       /** STUN 列表由 host 下发，guest 不硬编码，换地址只改桌面 */
       iceServers?: IceServerEntry[];
       /** 本设备被桌面设为只读：手机隐藏发送/审批等写操作（host 侧另有强制拦截） */

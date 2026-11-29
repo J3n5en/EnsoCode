@@ -9,6 +9,9 @@ import {
   type AskRequestInfo,
   type BackgroundTaskInfo,
   type DispatchMainEvent,
+  type PriorGenerationCursor,
+  type PriorGenerationEntry,
+  type PriorGenerationsState,
   type ProjectedMessage,
   type RendererAgentEvent,
   type SessionIdentity,
@@ -16,6 +19,7 @@ import {
   STALE_SESSION_ERROR,
   type SubagentInfo,
   shouldApplyDispatchMainEvent,
+  type TodoItem,
 } from '@shared/types/agent';
 import { splitUnattendedPrefix } from '@shared/unattendedNote';
 import type { ConversationStatus, InterruptedTurnState } from './interrupted';
@@ -199,6 +203,20 @@ export function applyHistoryPage(
   };
 }
 
+/** 跨代上滑分页：将旧代页面前置到 priorGenerations，更新下一页游标（null 表示已到最早一代）。 */
+export function prependPriorGenerationPage(
+  state: SessionProjection,
+  entries: readonly PriorGenerationEntry[],
+  cursor: PriorGenerationCursor | null
+): SessionProjection {
+  const existing = state.priorGenerations?.pages ?? [];
+  const pages = entries.length > 0 ? [...entries, ...existing] : existing;
+  return {
+    ...state,
+    priorGenerations: { pages, cursor },
+  };
+}
+
 function omitKeys<T>(
   record: Record<string, T>,
   keys: ReadonlySet<string | undefined>
@@ -291,8 +309,14 @@ export interface SessionProjection {
   toolStartedAt?: Record<string, number>;
   /** 运行中前台命令的超时截止 wall clock；工具收口 / 轮次收口即清空，不持久化 */
   toolDeadlineAt?: Record<string, number>;
+  /** 已收口但 toolResult 还没落地的工具（agy / Cursor 轮末才落盘）：卡片据此先转完成 / 失败；不持久化 */
+  toolEnded?: Record<string, 'ok' | 'error'>;
+  /** 同 toolEnded：已收口 todo 的清单（toolResult 落地前清单行 / 固定待办条用它）；不持久化 */
+  toolTodos?: Record<string, TodoItem[]>;
   /** 当前权威消息对应的 worker 绝对起点；全量快照缺省 */
   historyBaseIndex?: number;
+  /** 换代前的旧代消息段（含 kind:'generation' 分隔项）与上翻游标；与当前代 messages 分开存放，不持久化 */
+  priorGenerations?: PriorGenerationsState;
   /** 上滑翻页在途；不持久化 */
   historyLoading?: boolean;
   /** 仅父会话：Plan 模式（worker jsonl 折叠结果的投影；未 spawn 时记期望的开关） */
@@ -422,7 +446,10 @@ export function applyAgentEvent(
       toolOutputs: continuingRun ? omitKeys(state.toolOutputs, completedTools) : {},
       toolStartedAt: continuingRun ? omitKeys(state.toolStartedAt ?? {}, completedTools) : {},
       toolDeadlineAt: continuingRun ? omitKeys(state.toolDeadlineAt ?? {}, completedTools) : {},
+      toolEnded: continuingRun ? omitKeys(state.toolEnded ?? {}, completedTools) : {},
+      toolTodos: continuingRun ? omitKeys(state.toolTodos ?? {}, completedTools) : {},
       historyBaseIndex: keepPrefix ? localBase : snapBase > 0 ? snapBase : undefined,
+      ...(state.priorGenerations ? { priorGenerations: state.priorGenerations } : {}),
       ...(snapshot.planState ? { planState: snapshot.planState } : {}),
     };
   }
@@ -483,6 +510,33 @@ export function applyAgentEvent(
   switch (event.type) {
     case 'request-body':
       return { ...current, lastSeq: event.seq, requestBody: event.usage };
+    case 'session-rotated': {
+      // 原地换代：把当前代权威消息并入 priorGenerations 末尾并追加分隔行，再清空当前代，页面不闪空
+      const authoritative: ProjectedMessage[] = [];
+      const optimistic: TimelineMessage[] = [];
+      for (const message of current.messages) {
+        if (message.optimistic) optimistic.push(message);
+        else authoritative.push(message);
+      }
+      const existingPages = current.priorGenerations?.pages ?? [];
+      const nextPages: PriorGenerationEntry[] = [
+        ...existingPages,
+        ...authoritative,
+        { kind: 'generation', at: event.at },
+      ];
+      return {
+        ...current,
+        lastSeq: event.seq,
+        messages: optimistic,
+        customEntries: [],
+        historyBaseIndex: undefined,
+        priorGenerations: {
+          pages: nextPages,
+          cursor: current.priorGenerations?.cursor ?? null,
+        },
+        requestBody: undefined,
+      };
+    }
     case 'parent-ready':
     case 'child-ready':
       return {
@@ -523,7 +577,7 @@ export function applyAgentEvent(
                   {
                     ...message,
                     deliveryRejected: true,
-                    ...(event.reason ? { rejectedReason: event.reason } : {}),
+                    ...(event.reason === 'turn-stuck' ? { rejectedReason: event.reason } : {}),
                   },
                 ]
             : [message]
@@ -603,6 +657,14 @@ export function applyAgentEvent(
         settledId && current.toolDeadlineAt && settledId in current.toolDeadlineAt
           ? omitKeys(current.toolDeadlineAt, new Set([settledId]))
           : undefined;
+      const settledEnded =
+        settledId && current.toolEnded && settledId in current.toolEnded
+          ? omitKeys(current.toolEnded, new Set([settledId]))
+          : undefined;
+      const settledTodos =
+        settledId && current.toolTodos && settledId in current.toolTodos
+          ? omitKeys(current.toolTodos, new Set([settledId]))
+          : undefined;
       return {
         ...current,
         messages: [...authoritative, ...tail],
@@ -613,6 +675,8 @@ export function applyAgentEvent(
             }
           : {}),
         ...(settledDeadline ? { toolDeadlineAt: settledDeadline } : {}),
+        ...(settledEnded ? { toolEnded: settledEnded } : {}),
+        ...(settledTodos ? { toolTodos: settledTodos } : {}),
         lastOutputAt: hasOutput ? now : current.lastOutputAt,
         lastSeq: event.seq,
       };
@@ -729,9 +793,12 @@ export function applyAgentEvent(
       return { ...current, backgroundTasks: event.tasks, lastSeq: event.seq };
     case 'tool-output': {
       const startedAt = current.toolStartedAt?.[event.toolCallId] ?? event.startedAt;
+      // 收口事件没带正文时保留已有快照
+      const output =
+        event.ended && !event.output ? (current.toolOutputs[event.toolCallId] ?? '') : event.output;
       return {
         ...current,
-        toolOutputs: { ...current.toolOutputs, [event.toolCallId]: event.output },
+        toolOutputs: { ...current.toolOutputs, [event.toolCallId]: output },
         toolStartedAt:
           startedAt === undefined
             ? current.toolStartedAt
@@ -741,8 +808,14 @@ export function applyAgentEvent(
           : {
               toolDeadlineAt: { ...current.toolDeadlineAt, [event.toolCallId]: event.deadlineAt },
             }),
+        ...(event.ended
+          ? { toolEnded: { ...current.toolEnded, [event.toolCallId]: event.ended } }
+          : {}),
+        ...(event.ended && event.todos
+          ? { toolTodos: { ...current.toolTodos, [event.toolCallId]: event.todos } }
+          : {}),
         lastOutputAt:
-          event.output.trim() && event.output !== current.toolOutputs[event.toolCallId]
+          event.ended || (output.trim() && output !== current.toolOutputs[event.toolCallId])
             ? now
             : current.lastOutputAt,
         lastSeq: event.seq,
@@ -757,6 +830,8 @@ export function applyAgentEvent(
         toolOutputs: {},
         toolStartedAt: {},
         toolDeadlineAt: {},
+        toolEnded: {},
+        toolTodos: {},
         lastSeq: event.seq,
       };
     case 'messages-truncated': {
@@ -805,6 +880,8 @@ export function applyAgentEvent(
           toolOutputs: {},
           toolStartedAt: {},
           toolDeadlineAt: {},
+          toolEnded: {},
+          toolTodos: {},
           lastSeq: event.seq,
         };
       return {
@@ -816,6 +893,8 @@ export function applyAgentEvent(
         toolOutputs: {},
         toolStartedAt: {},
         toolDeadlineAt: {},
+        toolEnded: {},
+        toolTodos: {},
         lastSeq: event.seq,
       };
     case 'session-custom-entry':

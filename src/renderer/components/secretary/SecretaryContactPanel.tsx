@@ -444,7 +444,7 @@ function ChannelBody({
         hint={
           telegram
             ? t(
-                'On by default. A tap on your phone can confirm settings, skill, tool, takeover and cleanup cards. Those cards change which projects the secretary sees, what it may take over, which skills and tools it installs and what it cleans up. Approvals are never handled from Telegram.'
+                'On by default. Confirm dispatch, skill, tool, takeover and cleanup cards on your phone.'
               )
             : caps.buttons
               ? t('Off by default. Approvals are never handled from the phone.')
@@ -456,6 +456,18 @@ function ChannelBody({
         disabled={busy}
         onChange={(value) => onPrefs({ cardConfirm: value })}
       />
+      {telegram && (
+        <PrefRow
+          dataEnso="secretary-contact-approval-remote"
+          label={t('Approve from Telegram')}
+          hint={t(
+            'Off by default. Approve routine edits and commands from private chat; high-risk actions still require the desktop.'
+          )}
+          checked={prefs.approvalRemote}
+          disabled={busy}
+          onChange={(value) => onPrefs({ approvalRemote: value })}
+        />
+      )}
       <PrefRow
         dataEnso="secretary-contact-mirror"
         label={t('Mirror every reply')}
@@ -465,6 +477,14 @@ function ChannelBody({
         checked={prefs.syncMirror}
         disabled={busy}
         onChange={(value) => onPrefs({ syncMirror: value })}
+      />
+      <PrefRow
+        dataEnso="secretary-contact-progress"
+        label={t('Show progress')}
+        hint={t('Off by default. Show typing indicator and step progress before the final reply.')}
+        checked={prefs.showProgress}
+        disabled={busy}
+        onChange={(value) => onPrefs({ showProgress: value })}
       />
       <PrefRow
         dataEnso={telegram ? 'secretary-contact-allow-memory' : 'secretary-contact-memory'}
@@ -1004,7 +1024,7 @@ export function SecretaryContactPanel({
                 </div>
                 <p className="mt-1 text-[11.5px] text-muted-foreground">
                   {t(
-                    'Every reply in the secretary conversation is sent to your phone, not just milestones. Silent turns arrive as a one-line summary. Telegram messages are not end-to-end encrypted and stay on Telegram servers. Send /sync off in Telegram to stop.'
+                    'Every reply in the secretary conversation is sent to your phone, not just milestones. Silent turns stay quiet. Telegram messages are not end-to-end encrypted and stay on Telegram servers. Send /sync off in Telegram to stop.'
                   )}
                 </p>
               </>

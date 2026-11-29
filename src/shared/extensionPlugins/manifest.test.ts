@@ -56,6 +56,30 @@ describe('parseExtensionPluginManifest', () => {
     ).not.toEqual([]);
   });
 
+  it('approval_request / approval_resolved 只能观察：要 agent.observe，拦截型一律拒绝', () => {
+    const withEvents = (events: unknown, permissions: string[]) => ({
+      ...base(),
+      permissions: ['agent.tool', ...permissions],
+      contributes: { ...base().contributes, events },
+    });
+    const observe = [
+      { event: 'approval_request' },
+      { event: 'approval_resolved', mode: 'observe' },
+    ];
+    expect(errorsOf(withEvents(observe, ['agent.observe']))).toEqual([]);
+    expect(errorsOf(withEvents(observe, []))).not.toEqual([]);
+    for (const event of ['approval_request', 'approval_resolved']) {
+      expect(
+        errorsOf(withEvents([{ event, mode: 'intercept' }], ['agent.intercept', 'agent.observe'])),
+        event
+      ).not.toEqual([]);
+      expect(
+        errorsOf(withEvents([{ event, mode: 'intercept', failClosed: true }], ['agent.intercept'])),
+        event
+      ).not.toEqual([]);
+    }
+  });
+
   it('statusItems 声明输入框底栏状态项，command 必须是本插件命令', () => {
     const withItems = (statusItems: unknown) => ({
       ...base(),
@@ -925,5 +949,55 @@ describe('秘书联系方式渠道', () => {
     expect(pluginDomainAllowed(['*.weixin.qq.com'], 'weixin.qq.com')).toBe(false);
     expect(pluginDomainAllowed(['*.weixin.qq.com'], 'evilweixin.qq.com')).toBe(false);
     expect(pluginDomainAllowed(['api.example.com'], 'API.example.com')).toBe(true);
+  });
+});
+
+describe('设置页', () => {
+  const withPage = (settingsPage: unknown, permissions = ['agent.tool', 'ui.view']) => ({
+    ...base(),
+    permissions,
+    contributes: { ...base().contributes, settingsPage },
+  });
+  const pageOf = (raw: unknown) => {
+    const result = parseExtensionPluginManifest(raw, '0.2.12');
+    if (!result.ok) throw new Error(result.errors.join('; '));
+    return result.manifest.contributes.settingsPage;
+  };
+
+  it('合法的设置页：标题去空白，图标可选', () => {
+    expect(
+      pageOf(withPage({ title: '  看板设置 ', icon: 'img/gear.PNG', entry: 'ui/page.html' }))
+    ).toEqual({ title: '看板设置', icon: 'img/gear.PNG', entry: 'ui/page.html' });
+    expect(pageOf(withPage({ entry: 'page.html' }))).toEqual({ entry: 'page.html' });
+  });
+
+  it('没声明就没有设置页，也不要 ui.view', () => {
+    expect(pageOf(base())).toBeUndefined();
+  });
+
+  it('入口不是插件内 .html、图标格式不对、标题过长、不是对象都不认', () => {
+    for (const bad of [
+      { entry: 'page.js' },
+      { entry: '/abs/page.html' },
+      { entry: '../page.html' },
+      { entry: 'a/../../page.html' },
+      {},
+      { entry: 'page.html', icon: 'gear.gif' },
+      { entry: 'page.html', icon: '../gear.svg' },
+      { entry: 'page.html', title: 'x'.repeat(41) },
+      { entry: 'page.html', title: '   ' },
+      'page.html',
+      ['page.html'],
+      null,
+    ]) {
+      expect(errorsOf(withPage(bad)), JSON.stringify(bad)).toContain('设置页不合法');
+    }
+    expect(pageOf(withPage({ entry: 'page.html', title: 'x'.repeat(40) }))?.title).toHaveLength(40);
+  });
+
+  it('声明设置页要 ui.view', () => {
+    expect(errorsOf(withPage({ entry: 'page.html' }, ['agent.tool']))).toContain(
+      'settingsPage 需要权限 ui.view'
+    );
   });
 });

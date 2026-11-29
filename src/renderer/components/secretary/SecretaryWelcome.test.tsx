@@ -122,15 +122,16 @@ describe('SecretaryWelcome', () => {
     expect(h.closeWelcome).toHaveBeenCalledTimes(1);
   });
 
-  it('表单一页平铺：名字、头像、可见项目、并发上限与巡检都在，点开始写完整草案', async () => {
+  it('表单精简呈现：名字、头像、可见项目、并发上限，巡检与自动清理走默认不铺长文，点开始写完整草案', async () => {
     await click('Set up with a form');
     for (const enso of [
       'secretary-form-name',
       'secretary-form-visible-mode',
       'secretary-form-max-running',
-      'secretary-form-patrol',
     ])
       expect(container.querySelector(`[data-enso="${enso}"]`), enso).not.toBeNull();
+    expect(container.querySelector('[data-enso="secretary-form-patrol"]')).toBeNull();
+    expect(container.querySelector('[data-enso="secretary-form-cleanup-skip-confirm"]')).toBeNull();
     expect(container.querySelector('[data-enso="secretary-form-step"]')).toBeNull();
     expect(container.textContent).not.toContain('Next');
     expect(h.saveProfile).not.toHaveBeenCalled();

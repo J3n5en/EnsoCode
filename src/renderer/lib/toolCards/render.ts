@@ -564,7 +564,9 @@ register('todo_item_add', (call, ctx) => {
   const args = rec(call.args);
   const output = rec(parseJson(call.output));
   const text = str(output?.text) ?? str(args?.text) ?? ctx.t('Not set');
+  const detail = str(output?.detail) ?? str(args?.detail);
   const rows = [
+    ...(detail ? [{ label: ctx.t('Details'), value: detail }] : []),
     ...(typeof output?.dueAt === 'number' || typeof args?.dueAt === 'number'
       ? [{ label: ctx.t('Due time'), value: formatStamp(Number(output?.dueAt ?? args?.dueAt)) }]
       : []),
@@ -623,6 +625,13 @@ register('todo_item_update', (call, ctx) => {
           after: String(after.text ?? ''),
         });
       }
+    }
+    if (String(before.detail ?? '') !== String(after.detail ?? '')) {
+      diffs.push({
+        label: ctx.t('Details'),
+        before: str(before.detail) ?? ctx.t('Not set'),
+        after: str(after.detail) ?? ctx.t('Not set'),
+      });
     }
     if ((before.dueAt ?? null) !== (after.dueAt ?? null)) {
       diffs.push({
@@ -1349,19 +1358,14 @@ register('image_view', (call, ctx) => {
   const args = rec(call.args);
   const error = errorText(call, ctx);
   const facts = error ? null : parseImageViewFacts(call.output);
-  // 标题可以用参数里的路径；取图只认工具校验后回报的路径
+  // 标题可以用参数里的路径；图只用结果里的字节，没有字节时块里显示「图片无法显示」
   const target = facts?.path ?? str(args?.path) ?? '';
   const { width, height, size } = facts ?? { width: null, height: null, size: null };
   const name = target ? fileName(target) : ctx.t('Not set');
   const blocks: ToolCardBlock[] = [];
   if (error) blocks.push({ kind: 'error', text: error });
   else if (call.image || facts?.path)
-    blocks.push({
-      kind: 'image',
-      ...(call.image ? { image: call.image } : {}),
-      ...(facts?.path ? { path: facts.path } : {}),
-      alt: name,
-    });
+    blocks.push({ kind: 'image', ...(call.image ? { image: call.image } : {}), alt: name });
   const rows: { label: string; value: string }[] = [];
   if (facts?.path) rows.push({ label: ctx.t('Path'), value: facts.path });
   if (width && height) rows.push({ label: ctx.t('Dimensions'), value: `${width} × ${height}` });
@@ -1417,6 +1421,39 @@ register('memory_search', (call, ctx) => {
   return view(call, ctx.t('Search memory {{query}} · {{count}}', { query, count: hits.length }), [
     { kind: 'list', items: hits.map((hit) => ({ title: hit.title || shortId(hit.id) })) },
   ]);
+});
+
+register('history_search', (call, ctx) => {
+  const query = str(rec(call.args)?.query) ?? '';
+  const output = rec(parseJson(call.output));
+  const matches = Array.isArray(output?.matches) ? output.matches : [];
+  const error = errorText(call, ctx);
+  const blocks: ToolCardBlock[] = [];
+  if (error) blocks.push({ kind: 'error', text: error });
+  const items = matches.flatMap((entry) => {
+    const row = rec(entry);
+    const generation = typeof row?.generation === 'number' ? row.generation : undefined;
+    const role = str(row?.role);
+    const ts = typeof row?.timestamp === 'number' ? formatStamp(row.timestamp) : undefined;
+    const title = [role === 'user' ? ctx.t('User') : ctx.t('Assistant'), ts]
+      .filter(Boolean)
+      .join(' · ');
+    return [
+      {
+        title: title || (role === 'user' ? ctx.t('User') : ctx.t('Assistant')),
+        ...(generation !== undefined
+          ? { badge: `#${generation}`, badgeTone: 'neutral' as const }
+          : {}),
+      },
+    ];
+  });
+  if (items.length > 0) blocks.push({ kind: 'list', items });
+  return view(
+    call,
+    ctx.t('Search history {{query}} · {{count}}', { query, count: matches.length }),
+    blocks,
+    error ? { tone: 'error', label: ctx.t('Refused') } : undefined
+  );
 });
 
 register('memory_capture', (call, ctx) => {

@@ -136,6 +136,10 @@ describe('secretary tools', () => {
         limit: 5,
       }
     );
+    expect(normalizeSecretaryParams('history_search', { keyword: '  阈值  ', max: '4' })).toEqual({
+      query: '阈值',
+      limit: 4,
+    });
     expect(normalizeSecretaryParams('session_send', { conversationId: 'c1', text: 'hi' })).toEqual({
       conversationId: 'c1',
       message: 'hi',
@@ -217,6 +221,36 @@ describe('secretary tools', () => {
       name: 'n',
       prompt: 'p',
     });
+    // 允许显式清空的可选字段必须保留 null，不能在归一化阶段被删掉
+    expect(
+      normalizeSecretaryParams('todo_item_update', {
+        todoId: 't1',
+        detail: null,
+        dueAt: null,
+        projectId: null,
+      })
+    ).toEqual({ todoId: 't1', detail: null, dueAt: null, projectId: null });
+    expect(
+      normalizeSecretaryParams('todo_item_add', {
+        title: '短标题',
+        notes: '详细背景与路径',
+      })
+    ).toEqual({ text: '短标题', detail: '详细背景与路径' });
+    // 显式 detail 优先，别名只在 detail 缺省时补位
+    expect(
+      normalizeSecretaryParams('todo_item_update', {
+        id: 't1',
+        detail: '显式详情',
+        description: '别名详情',
+        body: '另一份别名',
+      })
+    ).toEqual({ todoId: 't1', detail: '显式详情' });
+    expect(
+      normalizeSecretaryParams('secretary_profile_propose', {
+        addressAs: null,
+        dailyBriefAt: null,
+      })
+    ).toEqual({ addressAs: null, dailyBriefAt: null });
     // 非对象原样返回，交给 schema 拒绝
     expect(normalizeSecretaryParams('project_list', 'nope')).toBe('nope');
   });

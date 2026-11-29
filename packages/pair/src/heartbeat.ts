@@ -12,38 +12,75 @@
 
 const HEARTBEAT_INTERVAL_MS = 15_000;
 const HEARTBEAT_TIMEOUT_MS = 8_000;
-/** 回前台探活：中继 pong 通常几十毫秒，半开链别干等 3s */
-export const VISIBILITY_PROBE_MS = 500;
+/** 回前台探活基准超时：兼顾蜂窝 RRC 唤醒与跨境中继，避免 400ms 误杀健康链路 */
+export const VISIBILITY_PROBE_MS = 1_000;
+const ADAPTIVE_PROBE_MAX_MS = 2_500;
+
+/** 根据历史 RTT 自适应放宽回前台探活超时，低延迟保持 1s，高延迟/弱网放宽至最多 2.5s */
+export function adaptiveProbeTimeoutMs(lastRttMs: number | null | undefined): number {
+  if (typeof lastRttMs !== 'number' || !Number.isFinite(lastRttMs) || lastRttMs < 0) {
+    return VISIBILITY_PROBE_MS;
+  }
+  return Math.round(
+    Math.min(ADAPTIVE_PROBE_MAX_MS, Math.max(VISIBILITY_PROBE_MS, lastRttMs * 3 + 250))
+  );
+}
 
 export interface Heartbeat {
   /** 立即探测一次（回前台/睡眠唤醒/网络恢复时用），不等下个周期 */
   probe(timeoutMs?: number): void;
+  /** 动态调整空闲心跳周期（如 WebRTC 直连活跃时放宽中继心跳以省电） */
+  setIntervalMs(ms: number): void;
   stop(): void;
 }
 
 export function attachHeartbeat(
   ws: WebSocket,
   onDead: () => void,
-  onRtt?: (ms: number) => void
+  onRtt?: (ms: number) => void,
+  options?: { intervalMs?: number }
 ): Heartbeat {
+  let intervalMs = options?.intervalMs ?? HEARTBEAT_INTERVAL_MS;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let deadline: ReturnType<typeof setTimeout> | null = null;
+  /** 在途 deadline 到点即判死时记下到期时刻；周期探测的第 1 轮到点只会再探，记 null */
+  let fatalAt: number | null = null;
   let pingAt: number | null = null;
   let misses = 0;
   let stopped = false;
+  const clearIdle = (): void => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = null;
+  };
+  const scheduleIdle = (): void => {
+    clearIdle();
+    if (stopped || ws.readyState !== 1) return;
+    idleTimer = setTimeout(() => {
+      idleTimer = null;
+      periodic();
+    }, intervalMs);
+  };
   const alive = (): void => {
     if (deadline) clearTimeout(deadline);
     deadline = null;
+    fatalAt = null;
     misses = 0;
   };
   const ping = (timeoutMs: number, maxMisses: number): void => {
     if (stopped || ws.readyState !== 1) return;
-    pingAt = Date.now();
+    clearIdle();
+    const now = Date.now();
+    // 连续 visibility/focus/native-fg 不把更早的判死时刻往后推；已过期说明事件循环被冻结过，重新计时
+    if (fatalAt !== null && fatalAt > now && fatalAt <= now + timeoutMs) return;
+    pingAt = now;
     try {
       ws.send('ping');
     } catch {}
     if (deadline) clearTimeout(deadline);
+    fatalAt = misses + 1 >= maxMisses ? now + timeoutMs : null;
     deadline = setTimeout(() => {
       deadline = null;
+      fatalAt = null;
       if (stopped) return;
       misses += 1;
       if (misses < maxMisses) {
@@ -67,18 +104,24 @@ export function attachHeartbeat(
       onRtt?.(Date.now() - pingAt);
       pingAt = null;
     }
+    // 刚收到流量或 pong，顺延下次空闲 ping，避免活跃传输期间发冗余心跳
+    scheduleIdle();
   };
   // 收到任何消息（含 pong、业务帧）都算存活；仅 pong 计 RTT
   ws.addEventListener('message', onMessage);
   const onOpen = (): void => periodic();
   ws.addEventListener('open', onOpen);
   if (ws.readyState === 1) periodic();
-  const timer = setInterval(periodic, HEARTBEAT_INTERVAL_MS);
   return {
     probe,
+    setIntervalMs(nextMs: number) {
+      if (!Number.isFinite(nextMs) || nextMs <= 0 || nextMs === intervalMs) return;
+      intervalMs = nextMs;
+      if (!deadline && ws.readyState === 1) scheduleIdle();
+    },
     stop() {
       stopped = true;
-      clearInterval(timer);
+      clearIdle();
       alive();
       pingAt = null;
       ws.removeEventListener('message', onMessage);

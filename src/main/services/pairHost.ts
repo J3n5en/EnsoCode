@@ -1,25 +1,31 @@
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 import {
   attachHeartbeat,
   backoffDelay,
   buildPairLink,
   type CatalogEntry,
   createFrameReplay,
+  createRemoteBinaryPartAssembler,
   createRemotePartAssembler,
   DEFAULT_RELAY_URL,
   DirectLink,
   type DirectSignal,
   type FrameReplay,
   fromBase64Url,
-  gzipRemoteJson,
   type Heartbeat,
   type HostAppearance,
+  type HostCapability,
   type HostPairSession,
   type HostToPhone,
   isConnectStuck,
+  isIncompressibleMime,
+  isRemoteBinaryPart,
   isRemotePart,
   isReplayHello,
+  openFrame,
   type PairedDevice,
   type PairScope,
   type PairSyncCursor,
@@ -29,10 +35,15 @@ import {
   type ProviderEntry,
   pollHostPairing,
   RELAY_CONNECT_TIMEOUT_MS,
+  REMOTE_BIN_PART_BYTES,
   REMOTE_GZIP_MIN_CHARS,
+  type RemoteBinaryPartAssembler,
   type RemotePartAssembler,
   revokePairing,
+  sealFrame,
+  sealFrameV2,
   shouldReplaceOnNudge,
+  splitRemoteBinaryFrame,
   splitRemoteFrame,
   startHostPairing,
   type TerminalPalette,
@@ -57,6 +68,7 @@ import {
   slimProjectsForPhone,
 } from '@shared/pair/metaSync';
 import { normalizeTimelinePrefs, type PairTimelinePrefs } from '@shared/pair/timelinePrefs';
+import { hasPendingReminder, rootIdOfReminder } from '@shared/reminders';
 import type {
   AgentSpawnRequest,
   ApprovalDecision,
@@ -83,6 +95,8 @@ import type { BotSessionAccess } from './pairBotFrames';
 import { builtinRelayUrl, dialRelayUrl, publicRelayUrl } from './pairBuiltinRelay';
 import { PAIR_DIRECT_ENABLED, PAIR_STUN_SERVERS } from './pairDirectConfig';
 import { isDirectPeerAvailable, mainDirectPeerFactory, preloadDirectPeer } from './pairDirectPeer';
+import { nodeFrameCodec } from './pairFrameCodec';
+import { currentPageAnswer, priorCursorAnswer } from './pairHistoryFrames';
 import { flushChangedMeta, requestPairMeta } from './pairMetaFlush';
 import { startPairNetworkWatch } from './pairNetworkWatch';
 import {
@@ -120,6 +134,7 @@ import {
   clearPushSubscription,
   getVapidPublicKey,
   hasPushSubscription,
+  type PushPayload,
   sendPush,
   setPushSubscription,
 } from './pushNotifier';
@@ -131,6 +146,16 @@ import {
   remoteLinkRevoked,
 } from './remoteRenderer/hostHooks';
 import { isSessionMuted } from './sessionMuteGate';
+import { readSessionReminders } from './sessionReminders';
+
+const gzipAsync = promisify(gzip);
+const RESET_RELAY_ONLY_MS = 3_000;
+/**
+ * 同一未答 sync 的重复订阅在这个窗口内视为同一批突发（socket onopen 与 peer-joined 抢跑），
+ * 只打一次 worker。窗口外的重复订阅（手机每 10s 的定时重试）必须重新要快照：
+ * 首轮请求可能丢在 resume/spawn 线上，只能靠重试自愈。
+ */
+const SYNC_BURST_DEDUPE_MS = 1_500;
 
 /**
  * 手机第二屏 host：跑在 main，不依赖窗口焦点。
@@ -170,6 +195,8 @@ interface Connection {
     revision: number;
     answered?: boolean;
   };
+  /** 上一次为未答 sync 要快照的时刻：只有突发窗口内的重复订阅才不再要 */
+  syncAskedAt?: number;
   syncRevision: number;
   syncLiveRevision?: number;
   /** 该连接用过 session-sync；之后 live 事件带 cursor，不受 pendingSync 应答影响 */
@@ -197,12 +224,18 @@ interface Connection {
   sendQueue: Promise<void>;
   /** 远程桌面上行大帧的分片重组 */
   remoteParts: RemotePartAssembler;
+  /** 远程桌面/配对 v2 二进制大帧的分片重组 */
+  remoteBinaryParts: RemoteBinaryPartAssembler;
   /** 远程桌面下行大帧的流控窗口 */
   remoteWindow: BulkWindow<HostToPhone>;
   /** 浏览器声明能解 gzip：大帧压缩后再发（桌面上行常是瓶颈） */
   remoteGzip: boolean;
+  /** 对端支持二进制加密帧 v2 */
+  remoteV2: boolean;
   /** 对端是完整模式（进房 snapshot 声明）：不推手机版目录/事件，跨重连保留，下次 snapshot 改写 */
   deskGuest: boolean;
+  /** peer-joined 后短时间内仅走中继，避开直连抢先于重放重置到达 */
+  relayOnlyUntil: number;
   /** 直连和中继共用：一帧只封一次 */
   replay: FrameReplay;
 }
@@ -268,12 +301,35 @@ export interface PairAgentBridge {
   respondApproval(sessionId: string, requestId: string, decision: ApprovalDecision): void;
   respondAsk(sessionId: string, requestId: string, answer: string): void;
   spawn(request: AgentSpawnRequest): Promise<{ ok: boolean; error?: string }>;
+  /** 跨代分页读取（旧代 jsonl 由 Main 推导与校验边界） */
+  readPriorGenerationPage?(
+    sessionId: string,
+    cursor: { genIndex: number; beforeIndex?: number }
+  ): Promise<
+    | { ok: true; entries: unknown[]; cursor: { genIndex: number; beforeIndex?: number } | null }
+    | { ok: false; code: 'not-found' | 'unavailable'; error: string }
+  >;
+  /** 返回某会话最近旧代的起始游标；未换代返回 null */
+  priorGenerationInitialCursor?(sessionId: string): { genIndex: number } | null;
+  /** 会话树里还有活：子代理 / coworker 在跑或等你、后台命令在跑（回合结束后也可能） */
+  backgroundWorkRunning?(sessionId: string): boolean;
 }
 
 let agentBridge: PairAgentBridge | null = null;
 
 export function setPairAgentBridge(bridge: PairAgentBridge): void {
   agentBridge = bridge;
+}
+
+/** 会话树里还有活（无渲染器时 headless 目录据此补 backgroundRunning） */
+export function pairBackgroundWorkRunning(sessionId: string): boolean {
+  return agentBridge?.backgroundWorkRunning?.(sessionId) === true;
+}
+
+/** 回合结束时会话还没收尾：树里还有活，或挂着未到点的 remind_me。此时不推「完成」 */
+function workContinuesAfterTurn(sessionId: string): boolean {
+  if (pairBackgroundWorkRunning(sessionId)) return true;
+  return hasPendingReminder(readSessionReminders(rootIdOfReminder(sessionId)), Date.now());
 }
 
 export function setPairSessionCreatedListener(
@@ -676,10 +732,19 @@ function openConnection(device: PairedDevice): void {
     receiveQueue: Promise.resolve(),
     sendQueue: Promise.resolve(),
     remoteParts: createRemotePartAssembler(),
+    remoteBinaryParts: createRemoteBinaryPartAssembler({ codec: nodeFrameCodec }),
     remoteWindow: new BulkWindow((frame) => sendRemoteFrame(conn, frame)),
     remoteGzip: false,
+    remoteV2: false,
     deskGuest: false,
-    replay: createFrameReplay(),
+    relayOnlyUntil: 0,
+    replay: createFrameReplay(
+      (key, payload, nonce) =>
+        conn.remoteV2
+          ? sealFrameV2(key, payload, { nonce, codec: nodeFrameCodec })
+          : sealFrame(key, payload, nonce),
+      (key, frame) => openFrame(key, frame, { codec: nodeFrameCodec })
+    ),
   };
   conn.direct = new DirectLink({
     role: 'host',
@@ -725,8 +790,10 @@ function clearConnectionSubscription(conn: Connection): void {
   conn.ioEpoch++;
   conn.syncRevision++;
   conn.remoteParts.clear();
+  conn.remoteBinaryParts.clear();
   conn.remoteWindow.reset();
   conn.remoteGzip = false;
+  conn.remoteV2 = false;
   remoteLinkDown(conn.device.pairId);
   conn.receiveQueue = Promise.resolve();
   conn.sendQueue = Promise.resolve();
@@ -812,6 +879,7 @@ function attachHostSocket(conn: Connection, ws: WebSocket, generation: number): 
         const control = JSON.parse(event.data) as { type?: string };
         if (control.type === 'peer-joined') {
           conn.replay.peerReset();
+          conn.relayOnlyUntil = Date.now() + RESET_RELAY_ONLY_MS;
           conn.phoneOnline = true;
           conn.phoneVisible = true;
           conn.direct.peerOnline(true);
@@ -940,7 +1008,12 @@ async function handleFrame(
   if (isRemotePart(payload)) {
     if (deviceScope(conn.device) !== 'operate') return;
     const assembled = conn.remoteParts.push(payload);
-    if (assembled === null || isRemotePart(assembled)) return;
+    if (assembled === null || isRemotePart(assembled) || isRemoteBinaryPart(assembled)) return;
+    payload = assembled;
+  } else if (isRemoteBinaryPart(payload)) {
+    if (deviceScope(conn.device) !== 'operate') return;
+    const assembled = await conn.remoteBinaryParts.push(payload);
+    if (assembled === null || isRemotePart(assembled) || isRemoteBinaryPart(assembled)) return;
     payload = assembled;
   }
   const parsed = parsePhoneCommand(payload);
@@ -990,7 +1063,8 @@ async function handleFrame(
         Boolean(command.sync) &&
         conn.pendingSync !== undefined &&
         !conn.pendingSync.answered &&
-        conn.pendingSync.sessionId === command.sessionId;
+        conn.pendingSync.sessionId === command.sessionId &&
+        Date.now() - (conn.syncAskedAt ?? 0) < SYNC_BURST_DEDUPE_MS;
       const revision = ++conn.syncRevision;
       conn.subscribedId = command.sessionId;
       conn.sinceIndex = command.sync ? undefined : command.sinceIndex;
@@ -1026,6 +1100,7 @@ async function handleFrame(
           conn.pendingSync.answered = true;
           conn.syncLiveRevision = revision;
         } else if (!waiting) {
+          conn.syncAskedAt = Date.now();
           snapshotForPhone(sessionId, true);
         }
       } else if (command.sessionId) {
@@ -1044,6 +1119,7 @@ async function handleFrame(
       // 只要目录；会话正文走 subscribe。peer-joined 已经 forget 过 catalog，
       // 这里再 forget 会把刚发出的 14kB 瘦目录再打一遍。
       conn.deskGuest = command.desk === true;
+      if (command.v2 === true) conn.remoteV2 = true;
       resyncGuestMeta(conn, false);
       break;
     case 'set-model': {
@@ -1077,12 +1153,40 @@ async function handleFrame(
       // 结构已校验；交 renderer 的会话 store / electronAPI（与桌面同一路径）
       onQueueAction?.(command);
       break;
-    case 'history':
+    case 'history': {
       // 只服务当前订阅会话：其它会话的正文本就不该下发
       if (command.sessionId !== conn.subscribedId) return;
+      const revision = conn.syncRevision;
+      const subscribedId = conn.subscribedId;
+      const rawCursor = command.cursor;
+      const validCursor =
+        rawCursor &&
+        typeof rawCursor.genIndex === 'number' &&
+        Number.isInteger(rawCursor.genIndex) &&
+        rawCursor.genIndex >= 0 &&
+        (rawCursor.beforeIndex === undefined ||
+          (typeof rawCursor.beforeIndex === 'number' &&
+            Number.isInteger(rawCursor.beforeIndex) &&
+            rawCursor.beforeIndex >= 0))
+          ? {
+              genIndex: rawCursor.genIndex,
+              ...(rawCursor.beforeIndex !== undefined
+                ? { beforeIndex: rawCursor.beforeIndex }
+                : {}),
+            }
+          : null;
+      const readPage = agentBridge?.readPriorGenerationPage;
+      if (validCursor && readPage) {
+        const current = () => conn.syncRevision === revision && conn.subscribedId === subscribedId;
+        void priorCursorAnswer(subscribedId, validCursor, (cursor) =>
+          readPage(subscribedId, cursor)
+        ).then((frame) => send(conn, frame, current));
+        break;
+      }
       conn.pendingHistory = command.beforeIndex;
       snapshotForPhone(command.sessionId, false);
       break;
+    }
     case 'bot-catalog-request':
     case 'bot-send':
     case 'bot-chat-open':
@@ -1143,9 +1247,11 @@ async function handleFrame(
       return;
     case 'remote-ack':
       conn.remoteGzip = command.gzip === true;
+      if (command.v2 === true) conn.remoteV2 = true;
       conn.remoteWindow.ack(command.bytes);
       return;
     case 'part':
+    case 'bpart':
       return;
     case 'spawn': {
       const check = checkSpawn(command, whitelist);
@@ -1234,8 +1340,15 @@ async function sendNow(
       releaseProviderFp();
       return false;
     }
-    // 直连优先；背压/刚好断掉时无缝退回中继。信令始终只走中继。
-    if (!relayOnly && conn.direct.send(frame)) return true;
+    // 直连优先；背压/刚好断掉/peer-joined 重放保护窗口内走中继。信令始终只走中继。
+    const forceRelay = relayOnly || (Date.now() < conn.relayOnlyUntil && conn.ws?.readyState === 1);
+    const isBulkFrame =
+      message.type === 'part' ||
+      message.type === 'bpart' ||
+      message.type === 'gzip' ||
+      message.type === 'asset';
+    if (!forceRelay && conn.direct.send(frame, isBulkFrame ? { bulk: true } : undefined))
+      return true;
     const ok = sendFrameViaRelay(conn, frame);
     if (!ok) releaseProviderFp();
     return ok;
@@ -1279,6 +1392,9 @@ function remoteLink(pairId: string): RemoteLink {
     get gzip() {
       return connections.get(pairId)?.remoteGzip === true;
     },
+    get v2() {
+      return connections.get(pairId)?.remoteV2 === true;
+    },
     send(message) {
       const conn = connections.get(pairId);
       if (!conn) return;
@@ -1287,12 +1403,31 @@ function remoteLink(pairId: string): RemoteLink {
         remoteLinkDown(pairId);
         return;
       }
-      const json = JSON.stringify(message);
       const group = bulkGroupOf(message);
+      if (conn.remoteV2) {
+        const rawBytes =
+          'bin' in message && message.bin instanceof Uint8Array
+            ? message.bin.byteLength + 512
+            : Buffer.byteLength(JSON.stringify(message));
+        if (rawBytes <= REMOTE_BIN_PART_BYTES) sendRemoteFrame(conn, message);
+        else sendRemoteBinaryParts(conn, message, group);
+        return;
+      }
+      const json = JSON.stringify(message);
+      const skipGzip = message.type === 'asset' && isIncompressibleMime(message.mime);
       // 压缩是异步的，可能与后续小帧换序：rpc 帧浏览器按 seq 重排，资源按 id 对应
-      if (conn.remoteGzip && json.length >= REMOTE_GZIP_MIN_CHARS) {
-        void gzipRemoteJson(json)
-          .then((packed) => sendRemoteMessage(conn, packed, group))
+      if (conn.remoteGzip && !skipGzip && json.length >= REMOTE_GZIP_MIN_CHARS) {
+        const { generation, ioEpoch } = conn;
+        void gzipAsync(Buffer.from(json))
+          .then((buf) => {
+            if (!connectionCurrent(conn, generation, ioEpoch)) return;
+            const b64 = buf.toString('base64');
+            if (b64.length + 24 < json.length) {
+              sendRemoteMessage(conn, { type: 'gzip' as const, data: b64 }, group);
+            } else {
+              sendRemoteMessage(conn, message, group);
+            }
+          })
           .catch((error) => console.warn('[pair] remote frame dropped', error));
       } else {
         sendRemoteMessage(conn, message, group);
@@ -1308,8 +1443,28 @@ function bulkGroupOf(message: HostToPhone): string | undefined {
   ) {
     return `rpc:${message.cid}:${message.seq}`;
   }
+  if (message.type === 'rpc-batch') {
+    const first = message.frames[0];
+    return first ? `rpc:${first.cid}:batch:${first.seq ?? 0}` : undefined;
+  }
   if (message.type === 'asset') return `asset:${message.id}`;
   return undefined;
+}
+
+function sendRemoteBinaryParts(conn: Connection, message: HostToPhone, group?: string): void {
+  const { generation, ioEpoch } = conn;
+  void splitRemoteBinaryFrame(message, randomUUID, { codec: nodeFrameCodec })
+    .then((frames) => {
+      if (!connectionCurrent(conn, generation, ioEpoch)) return;
+      if (group && frames.some((frame) => frame.type === 'bpart')) {
+        conn.remoteWindow.dropGroup(group);
+      }
+      for (const frame of frames) {
+        if (frame.type === 'bpart') conn.remoteWindow.push(frame, frame.bin.byteLength, group);
+        else sendRemoteFrame(conn, frame);
+      }
+    })
+    .catch((error) => console.warn('[pair] remote binary frame dropped', error));
 }
 
 function sendRemoteMessage(conn: Connection, message: HostToPhone, group?: string): void {
@@ -1328,7 +1483,10 @@ function sendRemoteMessage(conn: Connection, message: HostToPhone, group?: strin
 }
 
 function sendRemoteFrame(conn: Connection, frame: HostToPhone): void {
-  void enqueueSend(conn, frame, frame.type === 'part' && conn.ws?.readyState === 1);
+  const bulkPart = frame.type === 'part' || frame.type === 'bpart';
+  // WebRTC 已建立独立 pair-bulk 通道时允许分片走直连（背压打满自动回落中继），避免大帧强绕中继造成 seq 乱序缺口
+  const relayOnly = bulkPart && !conn.direct.hasBulk?.() && conn.ws?.readyState === 1;
+  void enqueueSend(conn, frame, relayOnly);
 }
 
 function sendFrameViaRelay(conn: Connection, frame: Uint8Array): boolean {
@@ -1383,10 +1541,12 @@ async function sendMeta(conn: Connection): Promise<void> {
   };
   const vapidPublicKey = getVapidPublicKey();
   const directReady = PAIR_DIRECT_ENABLED && isDirectPeerAvailable();
+  const capabilities: HostCapability[] = directReady ? ['direct-v1', 'frame-v2'] : ['frame-v2'];
   const hostInfo = {
     hostname: os.hostname(),
     appVersion: app.getVersion(),
-    ...(directReady ? { capabilities: ['direct-v1' as const], iceServers: PAIR_STUN_SERVERS } : {}),
+    capabilities,
+    ...(directReady ? { iceServers: PAIR_STUN_SERVERS } : {}),
     ...(deviceScope(conn.device) === 'read'
       ? { readOnly: true as const }
       : { remoteDesktop: true as const }),
@@ -1498,16 +1658,20 @@ function forwardSnapshot(event: RendererAgentEvent): void {
     if (conn.pendingHistory !== undefined) {
       if (session && Array.isArray(session.messages)) {
         const page = sliceHistory(session.messages, conn.pendingHistory);
-        void send(
-          conn,
-          {
-            type: 'history',
-            sessionId: subscribedId,
-            baseIndex: page.baseIndex,
-            messages: page.messages,
-          },
-          () => conn.syncRevision === revision && conn.subscribedId === subscribedId
+        const readPage = agentBridge?.readPriorGenerationPage;
+        const answer = currentPageAnswer(
+          subscribedId,
+          page,
+          page.messages.length === 0
+            ? (agentBridge?.priorGenerationInitialCursor?.(subscribedId) ?? null)
+            : null,
+          readPage ? (cursor) => readPage(subscribedId, cursor) : undefined
         );
+        const current = () => conn.syncRevision === revision && conn.subscribedId === subscribedId;
+        void send(conn, answer.history, current);
+        void answer.prior?.then((frame) => {
+          if (frame) void send(conn, frame, current);
+        });
       }
       conn.pendingHistory = undefined;
       if (!(sync?.sessionId === subscribedId && !sync.answered)) {
@@ -1534,6 +1698,42 @@ function forwardSnapshot(event: RendererAgentEvent): void {
         },
         () => isCurrentSync(conn, sync.revision, subscribedId)
       );
+      // 首屏/重连时附带旧代游标；当前代不足一页（含 0 条）自动补发上一代尾部窗口避免空屏
+      const initialPriorCursor = agentBridge?.priorGenerationInitialCursor?.(subscribedId) ?? null;
+      if (initialPriorCursor && !conn.deskGuest) {
+        const currentCount = Array.isArray(session?.messages) ? session.messages.length : 0;
+        if (currentCount < 8 && agentBridge?.readPriorGenerationPage) {
+          void agentBridge
+            .readPriorGenerationPage(subscribedId, initialPriorCursor)
+            .then((result) => {
+              if (!result.ok) return;
+              void send(
+                conn,
+                {
+                  type: 'prior-history',
+                  sessionId: subscribedId,
+                  entries: result.entries,
+                  cursor: result.cursor,
+                  replace: true,
+                },
+                () => isCurrentSync(conn, sync.revision, subscribedId)
+              );
+            })
+            .catch(() => {});
+        } else {
+          void send(
+            conn,
+            {
+              type: 'prior-history',
+              sessionId: subscribedId,
+              entries: [],
+              cursor: initialPriorCursor,
+              replace: true,
+            },
+            () => isCurrentSync(conn, sync.revision, subscribedId)
+          );
+        }
+      }
       continue;
     }
 
@@ -1601,7 +1801,43 @@ function forwardSnapshot(event: RendererAgentEvent): void {
   }
 }
 
+/**
+ * 秘书换代后手机端收口：
+ * - 补一条 messages-truncated(length 0)：不认 session-rotated 的旧手机 / 旧 iOS 壳也会清空当前代，
+ *   新一代从 index 0 写入时不会和旧代残留混排（新手机已把它们挪进旧代，裁剪是空操作）；
+ * - 给订阅着的新手机按权威记录重推上一代尾页与游标（replace），只加载过半截历史时也不会缺口。
+ */
+function afterSessionRotated(event: RendererAgentEvent, sessionId: string): void {
+  const identity = (event as { identity?: unknown }).identity;
+  forwardAgentEvent({
+    type: 'messages-truncated',
+    identity,
+    seq: (event as { seq?: number }).seq ?? 0,
+    length: 0,
+  } as unknown as RendererAgentEvent);
+  const cursor = agentBridge?.priorGenerationInitialCursor?.(sessionId) ?? null;
+  const readPage = agentBridge?.readPriorGenerationPage;
+  if (!cursor || !readPage) return;
+  for (const conn of connections.values()) {
+    if (!conn.phoneOnline || conn.deskGuest || conn.subscribedId !== sessionId) continue;
+    const revision = conn.syncRevision;
+    const current = () => conn.syncRevision === revision && conn.subscribedId === sessionId;
+    void priorCursorAnswer(sessionId, cursor, (next) => readPage(sessionId, next)).then((frame) => {
+      if (frame.type === 'prior-history') void send(conn, { ...frame, replace: true }, current);
+    });
+  }
+}
+
 const approvalPushNotifications = new ApprovalNotificationGate();
+
+/** 插件通知推手机：与会话事件同口径，只推离线或在后台、已订阅推送的设备 */
+export function pushToBackgroundPhones(payload: PushPayload): void {
+  for (const conn of connections.values()) {
+    if (conn.phoneOnline && conn.phoneVisible) continue;
+    if (!hasPushSubscription(conn.device.pairId)) continue;
+    void sendPush(conn.device.pairId, payload);
+  }
+}
 
 /** agentHost 事件出口：所有会话事件先入日志，再按订阅规则下发。 */
 export function forwardAgentEvent(event: RendererAgentEvent): void {
@@ -1625,6 +1861,15 @@ export function forwardAgentEvent(event: RendererAgentEvent): void {
   const flatSessionId = recorded?.sessionId ?? e.identity?.sessionId ?? e.sessionId;
   const outgoingEvent =
     recorded?.event ?? (flatSessionId ? { ...event, sessionId: flatSessionId } : event);
+  // 只在要推「完成」时才查：读提醒文件有 IO，每个事件一次足够
+  let workContinues: boolean | undefined;
+  const turnUnfinished = () => {
+    workContinues ??=
+      e.type === 'turn-completed' && flatSessionId !== undefined
+        ? workContinuesAfterTurn(flatSessionId)
+        : false;
+    return workContinues;
+  };
 
   for (const conn of connections.values()) {
     // 离线或锁屏/切后台（socket 半开不算离线）都转系统推送，只发通用文案
@@ -1635,7 +1880,8 @@ export function forwardAgentEvent(event: RendererAgentEvent): void {
           catalog.find((entry) => entry.id === flatSessionId)?.title ??
             (flatSessionId ? botPort?.sessionTitle(flatSessionId) : undefined),
           readNotifyMainAgentOnly(),
-          flatSessionId ? isSessionMuted(flatSessionId) : false
+          flatSessionId ? isSessionMuted(flatSessionId) : false,
+          turnUnfinished()
         );
         if (payload) void sendPush(conn.device.pairId, payload);
       }
@@ -1667,6 +1913,7 @@ export function forwardAgentEvent(event: RendererAgentEvent): void {
       () => conn.syncRevision === revision && conn.subscribedId === subscribedId
     );
   }
+  if (e.type === 'session-rotated' && flatSessionId) afterSessionRotated(event, flatSessionId);
 }
 
 /** renderer 推来的目录/项目/provider（provider 已剥 apiKey/baseUrl） */

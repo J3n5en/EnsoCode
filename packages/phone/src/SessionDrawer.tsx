@@ -12,6 +12,7 @@ import {
   orderProjectSessions,
   sortByActivity,
 } from '@shared/pair/drawerOrder';
+import { type PairSessionActivity, pairSessionActivity } from '@shared/pair/sessionActivity';
 import {
   ALL_GROUP_ID,
   filterProjectsByGroup,
@@ -24,6 +25,8 @@ import {
   Bell,
   BellOff,
   ChevronRight,
+  CircleHelp,
+  Clock,
   FolderGit2,
   Laptop,
   MessageSquarePlus,
@@ -32,6 +35,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
+  PictureInPicture2,
   Pin,
   Plus,
   Unplug,
@@ -113,6 +117,19 @@ interface Props {
   /** 已收到桌面的 push-config；旧版桌面不会发，此时开关禁用并提示升级 */
   pushConfigReady: boolean;
   onTogglePush(next: boolean): void;
+  /** iOS 原生壳的画中画实时对话浮窗；浏览器 / PWA 不传 */
+  pip?: {
+    active: boolean;
+    auto: boolean;
+    aspect?: 'portrait' | 'square' | 'landscape';
+    follow?: 'opened' | 'latest';
+    supported: boolean;
+    error?: string | null;
+    onToggle(): void;
+    onAutoChange(next: boolean): void;
+    onAspectChange?(aspect: 'portrait' | 'square' | 'landscape'): void;
+    onFollowChange?(mode: 'opened' | 'latest'): void;
+  };
   onClose(): void;
   onSelect(sessionId: string): void;
   onNewConversation(projectId: string): void;
@@ -147,6 +164,7 @@ export function SessionDrawer({
   pushAvailability,
   pushConfigReady,
   onTogglePush,
+  pip,
   onClose,
   onSelect,
   onNewConversation,
@@ -675,6 +693,108 @@ export function SessionDrawer({
             </div>
           )}
 
+          {!confirmUnpair && pip && (
+            <div className="px-2 py-1.5">
+              <button
+                type="button"
+                disabled={!pip.supported}
+                onClick={pip.onToggle}
+                className="flex w-full items-center gap-2 text-left text-sm disabled:opacity-50"
+              >
+                <PictureInPicture2 className="h-4 w-4 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1 text-muted-foreground">
+                  {pip.active ? '关闭画中画浮窗' : '开启画中画浮窗'}
+                </span>
+              </button>
+              <div className="mt-2 flex items-center gap-2 pl-6">
+                <span className="min-w-0 flex-1 text-muted-foreground text-sm">
+                  切后台自动画中画
+                </span>
+                <Switch
+                  checked={pip.auto}
+                  disabled={!pip.supported}
+                  onCheckedChange={pip.onAutoChange}
+                />
+              </div>
+              {pip.onAspectChange && (
+                <div className="mt-2 flex items-center gap-2 pl-6">
+                  <span className="min-w-0 flex-1 text-muted-foreground text-sm">浮窗比例</span>
+                  <div
+                    className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-muted p-0.5"
+                    role="group"
+                    aria-label="浮窗比例"
+                  >
+                    {(
+                      [
+                        { id: 'portrait', label: '竖屏大窗' },
+                        { id: 'square', label: '方形' },
+                        { id: 'landscape', label: '横屏' },
+                      ] as const
+                    ).map((opt) => {
+                      const selected = (pip.aspect ?? 'portrait') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={!pip.supported}
+                          aria-pressed={selected}
+                          onClick={() => pip.onAspectChange?.(opt.id)}
+                          className={cn(
+                            'rounded px-1.5 py-0.5 text-[11px] transition-colors',
+                            selected
+                              ? 'bg-background font-semibold text-foreground shadow-xs'
+                              : 'text-muted-foreground'
+                          )}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              {pip.onFollowChange && (
+                <div className="mt-2 flex items-center gap-2 pl-6">
+                  <span className="min-w-0 flex-1 text-muted-foreground text-sm">跟随会话</span>
+                  <div
+                    className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-muted p-0.5"
+                    role="group"
+                    aria-label="跟随会话"
+                  >
+                    {(
+                      [
+                        { id: 'opened', label: '当前打开' },
+                        { id: 'latest', label: '最新活跃' },
+                      ] as const
+                    ).map((opt) => {
+                      const selected = (pip.follow ?? 'opened') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={!pip.supported}
+                          aria-pressed={selected}
+                          onClick={() => pip.onFollowChange?.(opt.id)}
+                          className={cn(
+                            'rounded px-1.5 py-0.5 text-[11px] transition-colors',
+                            selected
+                              ? 'bg-background font-semibold text-foreground shadow-xs'
+                              : 'text-muted-foreground'
+                          )}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              <p className="mt-1 pl-6 text-[11px] text-muted-foreground">
+                {pip.error || '浮窗支持双指放大，切到其他 App 时实时同步对话'}
+              </p>
+            </div>
+          )}
+
           <div className="space-y-0.5">
             {devices.map((d) => {
               const isActive = d.pairId === activeDevicePairId;
@@ -789,7 +909,7 @@ function SessionRow({
     >
       <StatusDot
         status={session.status}
-        unread={session.unread}
+        activity={pairSessionActivity(session)}
         conversationId={session.id}
         queuePosition={session.queuePosition}
         queueFailed={session.queueFailed}
@@ -921,22 +1041,22 @@ function ProjectGroup({
   );
 }
 
-/** 与桌面 ConversationDot 同款 */
+/** 与桌面 ConversationStatusIndicator 同款；等后台任务是手机独有的空心脉冲圈 */
 function StatusDot({
   status,
-  unread,
+  activity,
   conversationId,
   queuePosition,
   queueFailed,
 }: {
   status: string;
-  unread?: boolean;
+  activity: PairSessionActivity;
   conversationId?: string;
   queuePosition?: number;
   queueFailed?: string;
 }) {
   const { t } = useI18n();
-  if (status === 'queued' && !queueFailed) {
+  if (activity === 'queued' && status === 'queued') {
     const title = t('Queued · #{{n}}, starts automatically when a slot opens', {
       n: queuePosition ?? 1,
     });
@@ -951,18 +1071,30 @@ function StatusDot({
       />
     );
   }
-  const running = status === 'running';
-  const failed = !running && (status === 'failed' || (status === 'queued' && Boolean(queueFailed)));
-  const showUnread = !running && !failed && unread === true;
+  if (activity === 'waiting' || activity === 'reminder') {
+    const waiting = activity === 'waiting';
+    const Icon = waiting ? CircleHelp : Clock;
+    const label = waiting ? '等你处理' : '等待提醒';
+    return (
+      <Icon
+        className={cn('h-3 w-3 shrink-0', waiting ? 'text-amber-500' : 'text-sky-500')}
+        aria-label={label}
+        data-tone={activity}
+      />
+    );
+  }
   return (
     <span
-      title={queueFailed}
+      title={activity === 'background' ? '等待后台任务' : queueFailed}
+      data-tone={activity}
       className={cn(
         'h-1.5 w-1.5 shrink-0 rounded-full',
-        running && 'animate-pulse bg-brand',
-        failed && 'bg-destructive',
-        showUnread && 'bg-green-500',
-        !running && !failed && !showUnread && 'bg-muted-foreground/30'
+        activity === 'running' && 'animate-pulse bg-brand',
+        activity === 'background' && 'animate-pulse border border-brand',
+        activity === 'failed' && 'bg-destructive',
+        activity === 'unread' && 'bg-green-500',
+        activity === 'queued' && 'bg-orange-500',
+        activity === 'idle' && 'bg-muted-foreground/30'
       )}
     />
   );

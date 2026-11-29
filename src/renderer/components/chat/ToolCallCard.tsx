@@ -1,5 +1,5 @@
 import { ChevronRight } from 'lucide-react';
-import { type CSSProperties, useState } from 'react';
+import { type CSSProperties, useEffect, useState } from 'react';
 import { useI18n } from '@/i18n';
 import {
   aggregateState,
@@ -22,6 +22,19 @@ import { StepDot } from './StepNode';
 import { ToolImagePreview } from './ToolImagePreview';
 
 type ToolItem = Extract<TimelineItem, { kind: 'tool' }>;
+
+/** 看图卡片默认展开，图直接摆在时间线上；点卡片头收起 */
+const showsImage = (card: ToolCardView): boolean =>
+  card.blocks.some((block) => block.kind === 'image');
+
+/** shown 变真时展开一次（直播里结果后到也算）；用户收起后不再自己打开 */
+function useOpenWhen(shown: boolean) {
+  const [open, setOpen] = useState(shown);
+  useEffect(() => {
+    if (shown) setOpen(true);
+  }, [shown]);
+  return [open, setOpen] as const;
+}
 
 function useToolCardLookup(): ToolCardLookup {
   const conversations = useSessionsStore((state) => state.conversations);
@@ -82,8 +95,8 @@ export function ToolCallCards({ item, framed = false }: { item: ToolItem; framed
     lookup,
   });
   const state = aggregateState(present.cards.map((card) => card.state));
-  // 和普通工具行一样默认收成一行，点开才看详情
-  const [open, setOpen] = useState(false);
+  // 和普通工具行一样默认收成一行，点开才看详情；带图的默认展开
+  const [open, setOpen] = useOpenWhen(present.cards.some(showsImage));
   const single = present.grouped ? null : (present.cards[0] ?? null);
   return (
     <div
@@ -166,7 +179,7 @@ function NestedCard({
   onOpen: (id: string) => void;
   framed: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useOpenWhen(showsImage(card));
   return (
     <div className="pl-5">
       <button
@@ -464,7 +477,7 @@ function Block({
   if (block.kind === 'image') {
     return (
       <div data-enso="tool-card-image">
-        <ToolImagePreview image={block.image} path={block.path} alt={block.alt} />
+        <ToolImagePreview image={block.image} alt={block.alt} />
       </div>
     );
   }

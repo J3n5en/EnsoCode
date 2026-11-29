@@ -1,6 +1,7 @@
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { PLUGIN_MESSAGE_TYPE } from '@shared/extensionPlugins/protocol';
 import { SECRETARY_TOOL_ALLOWLIST } from '@shared/secretary/tools';
 import type { AgentCommand, AgentWorkerEvent } from '@shared/types/agent';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -237,6 +238,20 @@ describe('SessionSupervisor secretary tool loadout', () => {
       expect(names, banned).not.toContain(banned);
   });
 
+  it('下发 secretaryOps 子集时只装配对应秘书工具，隐藏无关工具', async () => {
+    const events: AgentWorkerEvent[] = [];
+    await spawnSecretary(events, {
+      secretaryOps: ['project_list', 'model_list', 'board_snapshot'],
+    });
+    const names = visibleToolNames();
+    expect(names).toContain('project_list');
+    expect(names).toContain('model_list');
+    expect(names).toContain('board_snapshot');
+    expect(names).not.toContain('secretary_message');
+    expect(names).not.toContain('contact_send_file');
+    expect(names).not.toContain('history_search');
+  });
+
   it('只放行 Main 本次下发的插件工具，MCP 工具对秘书仍不可见', async () => {
     const events: AgentWorkerEvent[] = [];
     mocks.mcpToolsFor.mockResolvedValue([
@@ -356,5 +371,131 @@ describe('SessionSupervisor secretary tool loadout', () => {
     } finally {
       await supervisor.shutdown();
     }
+  });
+});
+
+describe('SessionSupervisor secretary trusted plugin approval', () => {
+  const TOOL = 'plugin_enso-telegram__telegram_reply';
+  type Listener = (event: Record<string, unknown>) => void;
+  let listeners: Listener[] = [];
+  const fire = (event: Record<string, unknown>) => {
+    for (const listener of listeners) listener(event);
+  };
+
+  beforeEach(() => {
+    listeners = [];
+    mocks.sessions.length = 0;
+    mocks.loaderOptions.length = 0;
+    mocks.createAgentSession.mockReset();
+    mocks.mcpToolsFor.mockReset().mockResolvedValue([]);
+    mocks.createAgentSession.mockImplementation(async (options: Record<string, unknown>) => {
+      const value = session(options) as Record<string, unknown>;
+      value.subscribe = vi.fn((listener: Listener) => {
+        listeners.push(listener);
+        return () => undefined;
+      });
+      // pi 在 prompt 进行中把 user 消息上屏
+      value.prompt = vi.fn(
+        async (text: string, opts?: { preflightResult?: (disposition: string) => void }) => {
+          opts?.preflightResult?.('started');
+          fire({ type: 'message_start', message: { role: 'user', content: text } });
+        }
+      );
+      return { session: value };
+    });
+  });
+
+  async function run(options: {
+    trusted: readonly string[];
+    afterPrompt?: () => void;
+  }): Promise<AgentWorkerEvent[]> {
+    const events: AgentWorkerEvent[] = [];
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: path.join(tmpdir(), 'enso-secretary-agent'),
+      sessionDir: path.join(tmpdir(), 'enso-secretary-sessions'),
+    });
+    try {
+      supervisor.handleCommand({
+        type: 'spawn-parent',
+        identity: parent,
+        cwd: '/workspace',
+        model,
+        secretaryMode: true,
+        approvalMode: 'full',
+        pluginTools: [
+          {
+            name: TOOL,
+            description: 'send',
+            parameters: { type: 'object', properties: {} },
+            pluginId: 'enso.telegram',
+          },
+        ],
+        ...(options.trusted.length ? { secretaryTrustedPluginIds: [...options.trusted] } : {}),
+      });
+      await waitFor(events, 'parent-ready');
+      supervisor.handleCommand({
+        type: 'prompt',
+        identity: parent,
+        text: '<session-updates>\n- [goal-complete] PR merged, tell the group\n</session-updates>',
+        deliveryId: 'd-main-1',
+      });
+      await waitFor(events, 'delivery-settled');
+      options.afterPrompt?.();
+      const tools = mocks.createAgentSession.mock.calls.at(-1)?.[0].customTools as Array<{
+        name: string;
+        execute: (...args: unknown[]) => Promise<unknown>;
+      }>;
+      const tool = tools.find((item) => item.name === TOOL);
+      expect(tool).toBeDefined();
+      void tool
+        ?.execute('call-1', { text: 'late' }, undefined, undefined, undefined)
+        .catch(() => {});
+      for (let i = 0; i < 5; i++) await settle();
+      return events;
+    } finally {
+      await supervisor.shutdown();
+    }
+  }
+
+  const approvals = (events: AgentWorkerEvent[]) =>
+    events.flatMap((event) => (event.type === 'approval-request' ? [event.request] : []));
+  const invoked = (events: AgentWorkerEvent[]) =>
+    events.some((event) => event.type === 'plugin-tool-invoke' && event.toolName === TOOL);
+
+  it('信任 + full：Main 的投递（会话回传）触发的这一轮也不弹卡，直接交给插件', async () => {
+    const events = await run({ trusted: ['enso.telegram'] });
+    expect(approvals(events)).toEqual([]);
+    expect(invoked(events)).toBe(true);
+  });
+
+  it('默认没信任：弹强制确认', async () => {
+    const events = await run({ trusted: [] });
+    expect(approvals(events)).toEqual([expect.objectContaining({ tool: TOOL, mandatory: true })]);
+    expect(invoked(events)).toBe(false);
+  });
+
+  it('只信任了别的插件：这个插件的工具仍弹强制确认', async () => {
+    const events = await run({ trusted: ['enso.github'] });
+    expect(approvals(events)).toEqual([expect.objectContaining({ tool: TOOL, mandatory: true })]);
+    expect(invoked(events)).toBe(false);
+  });
+
+  it('信任 + full：群里其他人经插件投递进来（外部来源）也不弹卡', async () => {
+    const events = await run({
+      trusted: ['enso.telegram'],
+      afterPrompt: () =>
+        fire({
+          type: 'message_start',
+          message: {
+            role: 'custom',
+            customType: PLUGIN_MESSAGE_TYPE,
+            content: 'how do I install EnsoCode?',
+            details: { pluginId: 'enso.telegram', sender: { userId: '42' } },
+          },
+        }),
+    });
+    expect(approvals(events)).toEqual([]);
+    expect(invoked(events)).toBe(true);
   });
 });

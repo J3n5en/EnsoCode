@@ -1,7 +1,12 @@
 import { CA_CERT_EXTENSIONS, type CaCertError, type CaCertStatus } from '@shared/caCert';
 import { isValidProxyUrl, type ProxyMode } from '@shared/proxy';
 import type { ShellIntegration } from '@shared/shellIntegration';
-import type { ServerUpdateMode, UpdaterState, UpdateStatus } from '@shared/types/updater';
+import type {
+  ServerUpdateMode,
+  UpdateCheckResult,
+  UpdaterState,
+  UpdateStatus,
+} from '@shared/types/updater';
 import {
   isPrereleaseVersion,
   manualInstallSpec,
@@ -12,10 +17,12 @@ import { AnimatePresence, MotionGlobalConfig, motion, useReducedMotion } from 'f
 import * as React from 'react';
 import { ManualInstallActions } from '@/components/app/ManualInstallActions';
 import { ReleaseNotesDialog } from '@/components/app/ReleaseNotesDialog';
-import { restartToUpdate } from '@/components/app/restartToUpdate';
+import { useRestartToUpdate } from '@/components/app/useRestartToUpdate';
 import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
+import { Spinner } from '@/components/ui/spinner';
+import { addToast } from '@/components/ui/toast';
 import { useI18n } from '@/i18n';
 import { heightVariants } from '@/lib/motion';
 import { isRemoteClient } from '@/lib/remoteClient';
@@ -72,7 +79,8 @@ export function GeneralSettings() {
         <CaCertSection />
       </SettingsSection>
 
-      <ConfigSyncSettings />
+      {/* 导入导出要在宿主桌面弹文件对话框，config-sync:* 远端一律不可调 */}
+      {!isRemoteClient() && <ConfigSyncSettings />}
       <FileOpeningSettings />
       <UpdateSection />
 
@@ -423,6 +431,36 @@ function serverModeText(
   );
 }
 
+function updateCheckToast(
+  result: UpdateCheckResult | undefined,
+  t: ReturnType<typeof useI18n>['t']
+): { type: 'success' | 'info' | 'warning' | 'error'; title: string } | null {
+  if (!result || typeof result !== 'object' || !('ok' in result)) return null;
+  if (!result.ok) {
+    return {
+      type: 'error',
+      title: t('Update check failed: {{error}}', {
+        error: result.error || t('Update check failed'),
+      }),
+    };
+  }
+  switch (result.status) {
+    case 'up-to-date':
+      return { type: 'success', title: t('You are up to date') };
+    case 'available':
+      return { type: 'info', title: t('A new version is available') };
+    case 'downloaded':
+      return { type: 'success', title: t('Update downloaded. Restart to install.') };
+    case 'unsupported':
+      return {
+        type: 'warning',
+        title: t('Automatic updates are not supported on this platform'),
+      };
+    default:
+      return null;
+  }
+}
+
 /** 打包时由 vite 注入的 app 版本(见 electron.vite.config.ts define);dev 下取 package.json */
 const APP_VERSION = import.meta.env.VITE_APP_VERSION ?? 'dev';
 
@@ -441,6 +479,7 @@ function UpdateSection() {
   const [host, setHost] = React.useState<UpdaterState | null>(null);
   const [confirmRestart, setConfirmRestart] = React.useState(false);
   const [notesOpen, setNotesOpen] = React.useState(false);
+  const [checking, setChecking] = React.useState(false);
 
   React.useEffect(() => {
     let alive = true;
@@ -460,6 +499,7 @@ function UpdateSection() {
     };
   }, []);
   const server = host?.host === 'server' ? host : null;
+  const restart = useRestartToUpdate(host?.host);
   const canDownload = host?.host === 'desktop' || (server !== null && server.mode !== 'manual');
   const hasNotes =
     (status?.status === 'available' || status?.status === 'downloaded') && !!status.info;
@@ -510,7 +550,8 @@ function UpdateSection() {
             "This local build is signed differently from the release and can't install updates automatically. Download it manually."
           );
         }
-        return server && status.error
+        // 下载后安装器的错误（如签名校验失败）也走这里：桌面端同样要看到真实原因
+        return status.error
           ? t('Update failed: {{error}}', { error: status.error })
           : t('Update check failed');
       default:
@@ -519,6 +560,26 @@ function UpdateSection() {
   };
   const text = statusText();
   const busy = status?.status === 'checking' || status?.status === 'downloading';
+
+  const runCheck = async () => {
+    if (checking) return;
+    setChecking(true);
+    try {
+      const result = await window.electronAPI.updater.checkForUpdates();
+      const toast = updateCheckToast(result, t);
+      if (toast) addToast(toast);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      addToast({
+        type: 'error',
+        title: t('Update check failed: {{error}}', {
+          error: message || t('Update check failed'),
+        }),
+      });
+    } finally {
+      setChecking(false);
+    }
+  };
 
   const autoRestartRow = (
     <SettingsSubRow
@@ -586,7 +647,7 @@ function UpdateSection() {
             {t('Updating…')}
           </SettingsButton>
         ) : status?.status === 'downloaded' ? (
-          <SettingsButton variant="default" onClick={() => void restartToUpdate(t)}>
+          <SettingsButton variant="default" onClick={restart.request}>
             {t('Restart to update')}
           </SettingsButton>
         ) : canDownload && status?.status === 'available' ? (
@@ -597,11 +658,9 @@ function UpdateSection() {
             {t('Download update')}
           </SettingsButton>
         ) : (
-          <SettingsButton
-            disabled={busy}
-            onClick={() => void window.electronAPI.updater.checkForUpdates()}
-          >
-            {t('Check for updates')}
+          <SettingsButton disabled={busy || checking} onClick={() => void runCheck()}>
+            {checking ? <Spinner className="size-3.5" /> : null}
+            {checking ? t('Checking…') : t('Check for updates')}
           </SettingsButton>
         )}
         <ReleaseNotesDialog
@@ -609,7 +668,9 @@ function UpdateSection() {
           onOpenChange={setNotesOpen}
           status={status}
           canDownload={canDownload}
+          host={host?.host}
         />
+        {restart.confirm}
       </SettingsRow>
       {server?.canRestart && (
         <SettingsRow

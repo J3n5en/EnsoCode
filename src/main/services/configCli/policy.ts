@@ -21,7 +21,7 @@ export const HIDDEN = '***';
 const SECRET_NAME =
   /api[-_]?key|secret|passw(?:or)?d|credential|authorization|cookie|token$|(?:^|[-_])token(?:[-_]|$)|^env$/i;
 /** 名字里含 secret 字样但不是密钥的字段（`secret` 子串匹配会误伤） */
-const NOT_SECRET_FIELDS = new Set(['secretaryEnabled']);
+const NOT_SECRET_FIELDS = new Set(['secretaryEnabled', 'secretaryContextGenerationsEnabled']);
 const PATH_OR_EXEC_NAME = /^(?:path|dir|root|cwd|command|args)$|(?:Path|Dir|Root)$/;
 const UNSAFE_SEGMENT = new Set(['__proto__', 'prototype', 'constructor']);
 
@@ -30,6 +30,7 @@ const READ_DENIED = new Set(['projects', 'projectGroups']);
 /** 写入即改文件路径或可执行入口；或与 Main 管理的本机文件配对、只能经设置页专用 IPC 改的标记 */
 const WRITE_DENIED = new Set([
   'worktreeRoot',
+  'agy',
   'backgroundImagePath',
   'backgroundFolderPath',
   'terminalShell',
@@ -287,12 +288,14 @@ function validateField(field: string, value: unknown): string | null {
   if (field === 'language' && value !== 'en' && value !== 'zh') return 'language must be en or zh';
   if (field === 'longCacheRetention' && typeof value !== 'boolean')
     return 'longCacheRetention must be a boolean';
+  if (field === 'secretaryContextGenerationsEnabled' && typeof value !== 'boolean')
+    return 'secretaryContextGenerationsEnabled must be a boolean';
   if (field === 'quoteSelectionButton' && typeof value !== 'boolean')
     return 'quoteSelectionButton must be a boolean';
   if (field === 'learnButtonEnabled' && typeof value !== 'boolean')
     return 'learnButtonEnabled must be a boolean';
   if (field === 'composerToolbar' && !isStoredComposerToolbar(value))
-    return 'composerToolbar must be { order, pinned } arrays of known toolbar item ids';
+    return 'composerToolbar must be { order, pinned } arrays of known toolbar item ids; order may also contain up to 5 unique spacer keys';
   if (field === 'pluginLoggingEnabled' && typeof value !== 'boolean')
     return 'pluginLoggingEnabled must be a boolean';
   if (field === 'appLoggingEnabled' && typeof value !== 'boolean')

@@ -78,6 +78,39 @@ describe('stagePlugin（目录来源）', () => {
     expect(existsSync(join(root, 'staging')) ? readdirSync(join(root, 'staging')) : []).toEqual([]);
   });
 
+  it('设置页引用的 html / 图标不存在时拒绝暂存', async () => {
+    const root = temp('root-');
+    const withPage = (settingsPage: unknown) =>
+      JSON.stringify({
+        ...manifest,
+        permissions: ['agent.tool', 'ui.view'],
+        contributes: { ...manifest.contributes, settingsPage },
+      });
+    const missingEntry = temp('src-');
+    writePlugin(missingEntry, {
+      'enso-plugin.json': withPage({ entry: 'page.html' }),
+      'main.js': '',
+    });
+    const missingIcon = temp('src-');
+    writePlugin(missingIcon, {
+      'enso-plugin.json': withPage({ entry: 'page.html', icon: 'page.svg' }),
+      'main.js': '',
+      'page.html': '<p/>',
+    });
+    const ok = temp('src-');
+    writePlugin(ok, {
+      'enso-plugin.json': withPage({ entry: 'page.html', icon: 'page.svg' }),
+      'main.js': '',
+      'page.html': '<p/>',
+      'page.svg': '<svg/>',
+    });
+    const entry = await stagePlugin(root, { kind: 'dir', path: missingEntry }, '0.2.12');
+    expect(entry.ok ? '' : entry.error).toContain('清单引用的文件不存在：page.html');
+    const icon = await stagePlugin(root, { kind: 'dir', path: missingIcon }, '0.2.12');
+    expect(icon.ok ? '' : icon.error).toContain('清单引用的文件不存在：page.svg');
+    expect((await stagePlugin(root, { kind: 'dir', path: ok }, '0.2.12')).ok).toBe(true);
+  });
+
   it('拒绝包含符号链接的插件目录', async () => {
     const src = temp('src-');
     const root = temp('root-');

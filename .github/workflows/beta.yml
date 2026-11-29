@@ -1,6 +1,6 @@
 name: Beta
 
-# 内测渠道：main 每次推送自动构建桌面端，发成 GitHub 预发布（永不标 Latest），只保留最近 5 个。
+# 内测渠道：main 每次推送自动构建桌面端与未签名 iOS ipa，发成 GitHub 预发布（永不标 Latest），只保留最近 5 个。
 # 版本号 <package.json 的下一个 patch>-beta.<N> 只在 CI 里算，不提交回仓库；
 # N 是 HEAD 相对当前正式版 tag 的 first-parent 提交数，每个正式版之后从 1 重新数（见 scripts/beta-release.mjs）。
 # 正式版仍由手动推 vX.Y.Z tag 走 Build；预发布 tag 不触发 Build / Publish Server / Relay Docker。
@@ -117,8 +117,19 @@ jobs:
       release-artifacts: true
     secrets: inherit
 
+  # 未签名 iOS ipa：与 desktop 并行，不串在桌面打包后面。release needs 它，ipa 没出来就不发布，
+  # 避免先发布再补 asset 的空窗。不能和 desktop 共用 beta-build 组：同一轮里并行的两个 job 会互相取消。
+  ios:
+    needs: [prepare, verify]
+    concurrency:
+      group: beta-build-ios
+      cancel-in-progress: true
+    uses: ./.github/workflows/ios-ipa.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+
   # premium-relay：随 beta 验证通过自动部署阿里云 relay（Go 二进制 + 内嵌 phone/desk 前端）。
-  # 与 desktop 并行，不等桌面打包；部署失败不阻塞 beta 发布（release 只 needs desktop）。
+  # 与 desktop 并行，不等桌面打包；部署失败不阻塞 beta 发布（release 只 needs desktop 与 ios）。
   # 服务器地址、账号、路径全部走 secrets，仓库内不出现字面量。
   premium-relay:
     needs: [prepare, verify]
@@ -332,7 +343,7 @@ jobs:
           REMOTE_EOF
 
   release:
-    needs: [prepare, desktop]
+    needs: [prepare, desktop, ios]
     concurrency:
       group: beta-release
       cancel-in-progress: false
@@ -392,14 +403,18 @@ jobs:
           need '*.exe.blockmap' 1
           need '*.AppImage' 1
           need '*.deb' 1
+          need "EnsoCode-$VERSION-ios-*-unsigned.ipa" 1
           need 'latest*.yml' 0
           ls -la assets
 
       - name: Release notes
         run: |
           PREV=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD 2>/dev/null || true)
+          IPA=$(basename assets/EnsoCode-*-unsigned.ipa)
           {
             echo "内测版本（预发布），由 main 上的 ${GITHUB_SHA::7} 自动构建，只推送给在设置里把「更新渠道」选为「内测版」的用户。"
+            echo
+            echo "iOS：\`$IPA\` 是**未签名**的 ipa（文件名里 ios- 之后是 iOS 版本号与构建号），不能直接安装，需自行重签（AltStore、Sideloadly 或自有证书）。"
             if [ -n "$PREV" ]; then
               echo
               echo "## 自 $PREV 以来的提交"

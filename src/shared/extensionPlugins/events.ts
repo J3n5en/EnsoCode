@@ -14,11 +14,23 @@ export const PLUGIN_EVENTS = [
   'session_status',
   'model_select',
   'before_agent_start',
+  'ask_request',
+  'ask_resolved',
+  'approval_request',
+  'approval_resolved',
+  'session_open',
 ] as const;
 export type PluginEventName = (typeof PLUGIN_EVENTS)[number];
 
 /** 由 Main 汇总派发、不经 worker 的事件；worker 发来的同名事件一律拒收 */
-export const HOST_PLUGIN_EVENTS = ['session_status'] as const satisfies readonly PluginEventName[];
+export const HOST_PLUGIN_EVENTS = [
+  'session_status',
+  'ask_request',
+  'ask_resolved',
+  'approval_request',
+  'approval_resolved',
+  'session_open',
+] as const satisfies readonly PluginEventName[];
 export const isHostPluginEvent = (event: string): boolean =>
   (HOST_PLUGIN_EVENTS as readonly string[]).includes(event);
 
@@ -36,6 +48,51 @@ export interface PluginSessionStatus {
 
 export interface SessionStatusPayload extends PluginSessionStatus {
   previous: PluginSessionState;
+}
+
+/** 主会话向用户提问；relayed 表示已转给秘书代问（用户仍可直接答） */
+export interface AskRequestPayload {
+  sessionId: string;
+  requestId: string;
+  question: string;
+  options?: string[];
+  recommended?: string;
+  expiresAt?: number;
+  relayed?: boolean;
+}
+
+/** 提问收尾；by 缺省表示取消（中止或撤销），不是回答 */
+export interface AskResolvedPayload {
+  sessionId: string;
+  requestId: string;
+  by?: 'user' | 'relay' | 'timeout';
+  answer?: string;
+}
+
+/** approval_request 的 summary 上限（字符），脱敏后截断 */
+export const APPROVAL_SUMMARY_MAX = 500;
+
+/**
+ * 工具审批卡出现（只通知，插件不能批准或拒绝）。sessionId 是显示这张卡的主会话；
+ * approvalId 不透明，同一 sessionId 内唯一；subagent 表示由子代理或 coworker 发起
+ */
+export interface ApprovalRequestPayload {
+  sessionId: string;
+  approvalId: string;
+  toolName: string;
+  /** 命令 / 路径 / 参数预览，已脱敏并截断到 APPROVAL_SUMMARY_MAX */
+  summary: string;
+  subagent?: true;
+  expiresAt?: number;
+}
+
+/** 审批收尾：approved 放行；denied 拒绝、打回或被拦；timeout 等人超时；cancelled 中止或会话结束 */
+export type ApprovalResolvedOutcome = 'approved' | 'denied' | 'timeout' | 'cancelled';
+
+export interface ApprovalResolvedPayload {
+  sessionId: string;
+  approvalId: string;
+  outcome: ApprovalResolvedOutcome;
 }
 
 /** agent_end 携带的本轮最终回复正文上限（字符） */
@@ -60,8 +117,14 @@ export interface ContextUsagePayload {
   contextWindow?: number;
   percent?: number;
   buckets: Record<ContextUsageBucket, number>;
-  /** 最近一次带用量的回复的实报 token */
-  usage?: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  /** 最近一次带用量的回复的实报 token；provider 报告推理用量时附带 reasoningTokens（已含在 output 内） */
+  usage?: {
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+    reasoningTokens?: number;
+  };
   /** 与 magpie 同形的七类拆分，各类条目按大小排列（会话按轮次） */
   parts?: ContextPart[];
   /** 当前上下文里用户发言的轮数 */
@@ -146,6 +209,8 @@ export interface PluginEventSubscription {
 
 export interface ToolCallPayload {
   toolCallId: string;
+  /** 嵌套调用（如 codemode 脚本内）的父工具调用 id；顶层调用不带 */
+  parentToolCallId?: string;
   toolName: string;
   input: Record<string, unknown>;
 }

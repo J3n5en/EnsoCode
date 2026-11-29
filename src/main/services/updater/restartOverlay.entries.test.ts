@@ -35,6 +35,7 @@ vi.mock('../../windows/createAppWindow', () => ({
   sendToWindow: (_win: unknown, channel: string, payload: unknown) => {
     if (channel === 'app:restart-waiting') m.overlays.push(payload as RestartOverlayState | null);
   },
+  sendToAllWindows: vi.fn(),
 }));
 vi.mock('../../windows/MainWindow', () => ({ getMainWindow: () => m.mainWindow }));
 vi.mock('../../windows/verifyLaunch', () => ({ presentWindow: m.present }));

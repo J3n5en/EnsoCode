@@ -107,7 +107,12 @@ export function SecretaryRunningOriginsCard({
   return (
     <PreviewCard>
       <PreviewCardTrigger
-        render={<span data-enso="secretary-running-origins" className="shrink-0" />}
+        render={
+          <span
+            data-enso="secretary-running-origins"
+            className="shrink-0 cursor-default underline decoration-muted-foreground/45 decoration-dotted underline-offset-2 transition-colors hover:text-foreground"
+          />
+        }
       >
         {label}
       </PreviewCardTrigger>

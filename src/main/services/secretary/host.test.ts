@@ -78,10 +78,9 @@ interface Harness {
       asks: { conversationId: string; requestId: string }[];
       resolved: { conversationId: string; requestId: string }[];
       replies: { conversationId: string; text: string; delivery?: boolean; turnId?: string }[];
-      silent: { conversationId: string; updates: number }[];
+      silent: { conversationId: string }[];
       turns: { conversationId: string; kind: 'start' | 'end' }[];
-      cards: { count: number; approval?: boolean; conversationId?: string }[];
-      approvalsResolved: string[];
+      tools: { conversationId: string; name: string }[];
       scheduleFired: { scheduleId: string; text: string }[];
     };
   };
@@ -122,8 +121,7 @@ function harness(
       replies: [],
       silent: [],
       turns: [],
-      cards: [],
-      approvalsResolved: [],
+      tools: [],
       scheduleFired: [],
     },
   };
@@ -203,14 +201,11 @@ function harness(
       onTurnEnd: (conversationId) => {
         state.contact.turns.push({ conversationId, kind: 'end' });
       },
-      onTurnSilent: (conversationId, updates) => {
-        state.contact.silent.push({ conversationId, updates });
+      onToolCall: (conversationId, name) => {
+        state.contact.tools.push({ conversationId, name });
       },
-      onCardWaiting: (input) => {
-        state.contact.cards.push(input);
-      },
-      onApprovalResolved: (conversationId) => {
-        state.contact.approvalsResolved.push(conversationId);
+      onTurnSilent: (conversationId) => {
+        state.contact.silent.push({ conversationId });
       },
     },
     isSecretaryConversation: (conversationId) =>
@@ -1448,8 +1443,64 @@ describe('自动巡检', () => {
     const h = harness({});
     idleWithGoal(h);
     h.state.file.dispatched.c1.lastResult = { kind: 'goal-complete', turn: 0, at: 0 };
+    // goal_complete 被接受后 Main 会清掉行上的目标
+    delete h.state.rows.c1.goal;
     h.host.tick(60 * MINUTE);
     expect(h.state.file.outbox).toEqual([]);
+    expect(h.state.file.dispatched.c1.patrol).toBeUndefined();
+  });
+
+  it('目标已报完成、行上的目标却还是 active：报一条 goal-mismatch，lastResult 保持 goal-complete', () => {
+    const h = harness({});
+    idleWithGoal(h);
+    h.state.file.dispatched.c1.lastResult = { kind: 'goal-complete', turn: 0, at: 0 };
+    h.host.tick(3 * MINUTE + 1);
+    expect(h.state.file.outbox).toHaveLength(1);
+    expect(h.state.file.outbox[0]).toMatchObject({
+      key: 'c1|goal-mismatch|0',
+      kind: 'stalled',
+      conversationId: 'c1',
+    });
+    expect(h.state.file.outbox[0].text).toContain('目标已报完成，会话行上的目标却仍是 active');
+    expect(h.state.file.dispatched.c1.lastResult).toMatchObject({ kind: 'goal-complete' });
+    expect(h.state.file.dispatched.c1.patrol).toMatchObject({ reason: 'goal-mismatch', turn: 0 });
+    // 同一轮不重复报
+    h.host.tick(30 * MINUTE);
+    expect(h.state.file.outbox.map((update) => update.key)).toEqual(['c1|goal-mismatch|0']);
+    expect(h.state.file.dispatched.c1.lastResult).toMatchObject({ kind: 'goal-complete' });
+  });
+
+  it('手动标完成或已被重新唤起的会话不报 goal-mismatch', () => {
+    const manual = harness({});
+    idleWithGoal(manual);
+    manual.state.file.dispatched.c1.lastResult = {
+      kind: 'goal-complete',
+      turn: 0,
+      at: 0,
+      manual: true,
+    };
+    manual.host.tick(60 * MINUTE);
+    expect(manual.state.file.outbox).toEqual([]);
+    expect(manual.state.file.dispatched.c1.patrol).toBeUndefined();
+  });
+
+  it('回传队列里还压着这个会话的完成结果时先不报，免得把完成汇报挤掉', () => {
+    const h = harness({});
+    idleWithGoal(h);
+    h.state.file.dispatched.c1.lastResult = { kind: 'goal-complete', turn: 0, at: 0 };
+    const pending = {
+      key: 'c1|goal-complete|0',
+      at: 0,
+      kind: 'goal-complete' as const,
+      conversationId: 'c1',
+      secretaryConversationId: h.state.file.dispatched.c1.secretaryConversationId,
+      text: '完成',
+      deliverAt: 24 * 60 * MINUTE,
+    };
+    h.state.file.outbox = [pending];
+    h.host.tick(3 * MINUTE + 1);
+    expect(h.state.file.outbox.map((update) => update.key)).toContain('c1|goal-complete|0');
+    expect(h.state.file.outbox.map((update) => update.key)).not.toContain('c1|goal-mismatch|0');
     expect(h.state.file.dispatched.c1.patrol).toBeUndefined();
   });
 
@@ -1948,7 +1999,7 @@ describe('投递结算', () => {
     expect(h.state.file.outbox).toEqual([]);
   });
 
-  it('静默回合把这一批回传的条数交给手机，批次照常结算', () => {
+  it('静默回合不打扰手机，批次照常结算', () => {
     const h = harness({
       secretaryIds: ['sec1'],
       file: { ...pending(), inflight: { ...inflight, keys: ['a', 'b', 'c'] } },
@@ -1963,7 +2014,7 @@ describe('投递结算', () => {
       } as unknown as RendererAgentEvent,
       []
     );
-    expect(h.state.contact.silent).toEqual([{ conversationId: 'sec1', updates: 3 }]);
+    expect(h.state.contact.silent).toEqual([{ conversationId: 'sec1' }]);
     expect(h.state.contact.replies).toEqual([]);
     expect(h.state.file.inflight).toBeUndefined();
   });
@@ -2445,9 +2496,6 @@ describe('联系方式转发', () => {
     h.host.onAgentEvent(secretaryEvent('ask-resolved', { requestId: 'ask-9', by: 'user' }), []);
     expect(h.state.contact.resolved).toEqual([{ conversationId: 'sec-1', requestId: 'ask-9' }]);
 
-    h.host.onAgentEvent(secretaryEvent('approval-request', { request: { requestId: 'ap-1' } }), []);
-    expect(h.state.contact.cards).toEqual([{ count: 1, approval: true, conversationId: 'sec-1' }]);
-
     h.host.onAgentEvent(
       secretaryEvent('turn-completed', {
         digest: { userText: '在吗', assistantText: '在，刚把登录修完' },
@@ -2458,7 +2506,7 @@ describe('联系方式转发', () => {
       { conversationId: 'sec-1', text: '在，刚把登录修完' },
     ]);
 
-    // 静默回合不发正文，只把这一批回传的条数交出去
+    // 静默回合不发正文，一条都不推给手机
     h.host.onAgentEvent(
       secretaryEvent('turn-completed', {
         silent: true,
@@ -2467,7 +2515,7 @@ describe('联系方式转发', () => {
       []
     );
     expect(h.state.contact.replies).toHaveLength(1);
-    expect(h.state.contact.silent).toEqual([{ conversationId: 'sec-1', updates: 0 }]);
+    expect(h.state.contact.silent).toEqual([{ conversationId: 'sec-1' }]);
 
     // 不是秘书会话：一个都不发
     h.host.onAgentEvent(
@@ -2557,6 +2605,43 @@ describe('联系方式转发', () => {
     expect(h.state.contact.turns.filter((turn) => turn.kind === 'start')).toEqual([
       { conversationId: 'sec-1', kind: 'start' },
     ]);
+  });
+
+  it('助手新调用的工具按 id 只报一次：流式重复 upsert 不重复计步，下一轮重新计', () => {
+    const h = harness({ secretaryIds: ['sec-1'] });
+    const assistant = (content: unknown[]) =>
+      h.host.onAgentEvent(
+        {
+          type: 'message-upsert',
+          identity: { sessionId: 'sec-1', generation: 'g1' },
+          seq: 1,
+          index: 1,
+          message: { role: 'assistant', content },
+        } as unknown as RendererAgentEvent,
+        []
+      );
+    const call = (id: string, name: string) => ({ type: 'toolCall', id, name });
+
+    assistant([{ type: 'text', text: '我看看' }, call('t1', 'read')]);
+    assistant([{ type: 'text', text: '我看看' }, call('t1', 'read')]);
+    assistant([call('t1', 'read'), call('t2', 'bash')]);
+    assistant([call('t3', '   ')]);
+    expect(h.state.contact.tools).toEqual([
+      { conversationId: 'sec-1', name: 'read' },
+      { conversationId: 'sec-1', name: 'bash' },
+    ]);
+
+    h.host.onAgentEvent(
+      {
+        type: 'status',
+        identity: { sessionId: 'sec-1', generation: 'g1' },
+        seq: 2,
+        status: 'idle',
+      } as unknown as RendererAgentEvent,
+      []
+    );
+    assistant([call('t1', 'read')]);
+    expect(h.state.contact.tools).toHaveLength(3);
   });
 });
 

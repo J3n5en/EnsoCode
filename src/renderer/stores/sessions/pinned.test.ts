@@ -699,6 +699,22 @@ describe('activeConversationIds', () => {
     expect(activeConversationIds(liveOrder, live)).not.toContain('kid');
   });
 
+  it('已读的空闲会话、行上目标还是 active（目标未关闭）：留在活跃栏，侧栏标记才看得到', () => {
+    const withGoal = {
+      ...live,
+      openGoal: {
+        ...conv('p1', 10, 70),
+        status: 'idle',
+        spawning: false,
+        goal: { status: 'active' },
+      },
+    };
+    expect(activeConversationIds([...liveOrder, 'openGoal'], withGoal)).toContain('openGoal');
+    // 对照：目标关掉后同一会话退出活跃栏
+    const closed = { ...withGoal, openGoal: { ...withGoal.openGoal, goal: undefined } };
+    expect(activeConversationIds([...liveOrder, 'openGoal'], closed)).not.toContain('openGoal');
+  });
+
   it('误入 order 的子会话不进活跃栏和置顶栏', () => {
     const leaked = {
       ...live,

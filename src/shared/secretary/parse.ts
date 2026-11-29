@@ -215,6 +215,11 @@ export function parseProfile(value: unknown): SecretaryProfile | null {
   // 停用名单缺省不落盘：大多数档案一个停用都没有
   const disabledSkillNames = texts(value.disabledSkillNames);
   if (disabledSkillNames.length > 0) profile.disabledSkillNames = disabledSkillNames;
+  // 信任名单缺省不落盘：没有这个字段的旧档案一个都不信任
+  const trustedPluginIds = texts(value.trustedPluginIds);
+  if (trustedPluginIds.length > 0) profile.trustedPluginIds = trustedPluginIds;
+  const trustedToolNames = texts(value.trustedToolNames);
+  if (trustedToolNames.length > 0) profile.trustedToolNames = trustedToolNames;
   const addressAs = text(value.addressAs);
   if (addressAs) profile.addressAs = addressAs;
   if (typeof value.dailyBriefAt === 'string' && CLOCK_RE.test(value.dailyBriefAt))
@@ -282,6 +287,18 @@ export function parseProfileDraft(value: unknown): ProfileDraftResult {
   if (value.pluginIds !== undefined) {
     if (!validIdList(value.pluginIds)) return { ok: false, error: 'invalid pluginIds' };
     draft.pluginIds = texts(value.pluginIds);
+  }
+  if (value.trustedPluginIds !== undefined) {
+    if (!validIdList(value.trustedPluginIds)) {
+      return { ok: false, error: 'invalid trustedPluginIds' };
+    }
+    draft.trustedPluginIds = texts(value.trustedPluginIds);
+  }
+  if (value.trustedToolNames !== undefined) {
+    if (!validIdList(value.trustedToolNames)) {
+      return { ok: false, error: 'invalid trustedToolNames' };
+    }
+    draft.trustedToolNames = texts(value.trustedToolNames);
   }
   if (value.skillIds !== undefined) {
     if (!validIdList(value.skillIds)) return { ok: false, error: 'invalid skillIds' };
@@ -359,6 +376,8 @@ function parseDraft(value: unknown): DispatchDraft | undefined {
   if (goal) draft.goal = goal;
   const model = parseDispatchModelRef(value.model);
   if (model) draft.model = model;
+  const presetId = text(value.presetId);
+  if (presetId) draft.presetId = presetId;
   const todoId = text(value.todoId);
   if (todoId) draft.todoId = todoId;
   const checkout = text(value.checkout);
@@ -789,6 +808,24 @@ function parseUpdate(value: unknown): SecretaryUpdate | undefined {
       ...(problem ? { problem } : {}),
     };
   }
+  if (value.kind === 'trigger') {
+    const triggerId = text(value.triggerId);
+    const triggerName = text(value.triggerName);
+    const payload = typeof value.payload === 'string' ? value.payload : '';
+    if (!triggerId || !triggerName || !payload) return undefined;
+    const instruction = text(value.instruction);
+    const source = text(value.source);
+    return {
+      ...base,
+      ...scope,
+      kind: 'trigger',
+      triggerId,
+      triggerName,
+      payload,
+      ...(instruction ? { instruction } : {}),
+      ...(source ? { source } : {}),
+    };
+  }
   return undefined;
 }
 
@@ -931,6 +968,8 @@ export function parseTodos(value: unknown): SecretaryTodo[] {
     const updatedAt = time(item.updatedAt);
     if (!id || !todoText || createdAt === undefined || updatedAt === undefined) continue;
     const todo: SecretaryTodo = { id, text: todoText, createdAt, updatedAt };
+    const detail = text(item.detail);
+    if (detail) todo.detail = detail;
     const dueAt = time(item.dueAt);
     if (dueAt !== undefined) todo.dueAt = dueAt;
     const projectId = text(item.projectId);
@@ -991,6 +1030,7 @@ export function parseSchedules(value: unknown): SecretarySchedule[] {
       : { id, name, prompt, createdAt, cron: cron as string };
     const lastFiredAt = time(item.lastFiredAt);
     if (lastFiredAt !== undefined) schedule.lastFiredAt = lastFiredAt;
+    if (item.enabled === false) schedule.enabled = false;
     const secretaryConversationId = text(item.secretaryConversationId);
     if (secretaryConversationId) schedule.secretaryConversationId = secretaryConversationId;
     if (item.system === 'daily-brief') schedule.system = 'daily-brief';

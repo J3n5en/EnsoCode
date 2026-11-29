@@ -28,6 +28,7 @@ import {
 } from '@shared/projectGroups';
 import { projectDisplayName, projectNameFromPath } from '@shared/projectName';
 import { formatReminderTooltip, hasPendingReminder } from '@shared/reminders';
+import { goalMismatchIn } from '@shared/secretary/origin';
 import { conversationThemeState } from '@shared/theme/themeState';
 import type { Project } from '@shared/types';
 import type { SessionWorktree, WorktreeStatus } from '@shared/types/worktree';
@@ -194,6 +195,7 @@ import { openSecretarySettings } from '@/lib/secretarySettingsLink';
 import { formatRelativeTime } from '@/lib/time';
 import { cn } from '@/lib/utils';
 import { Z_INDEX } from '@/lib/z-index';
+import { PluginSessionBadges } from '@/plugins/sessionBadges';
 import { openSettings } from '@/stores/appView';
 import { closeBackgroundTasks } from '@/stores/backgroundTasksView';
 import { useSecretaryStore } from '@/stores/secretary';
@@ -530,6 +532,10 @@ export function Sidebar({
     });
   };
   const [secretaryRevealed, setSecretaryRevealed] = useState(false);
+  const [secretaryRevealedIds, setSecretaryRevealedIds] = useState<Record<string, boolean>>({});
+  const toggleSecretaryRevealed = (secretaryId: string) => {
+    setSecretaryRevealedIds((prev) => ({ ...prev, [secretaryId]: !prev[secretaryId] }));
+  };
   /** 非 null 时弹出重来确认框，值是要重来的秘书 id（单秘书时为 null 语义走默认） */
   const [secretaryResetId, setSecretaryResetId] = useState<string | null>(null);
   const secretaryIds = useMemo(
@@ -1123,7 +1129,7 @@ export function Sidebar({
       return;
     }
     if (archiveAfter) toggleArchiveConversation(id);
-    void refreshWorktreeStatuses();
+    void refreshWorktreeStatuses({ force: true });
   };
 
   const handleCleanupWorktree = async (id: string) => {
@@ -1169,7 +1175,7 @@ export function Sidebar({
       addToast({ type: 'error', title: t('Failed to move to worktree'), description: error });
       return;
     }
-    void refreshWorktreeStatuses();
+    void refreshWorktreeStatuses({ force: true });
   };
 
   const worktreeWarningText = (status?: WorktreeStatus): string => {
@@ -1289,7 +1295,12 @@ export function Sidebar({
                 secretaryEntries.map((entry, index) => {
                   const folded = secretaryFolds.includes(entry.id);
                   const ids = secretaryConversationIds(entry.projectId, order, conversations);
-                  const shown = folded ? [] : ids.slice(0, SECRETARY_VISIBLE_LIMIT);
+                  const revealed = Boolean(secretaryRevealedIds[entry.id]);
+                  const shown = folded
+                    ? []
+                    : revealed
+                      ? ids
+                      : ids.slice(0, SECRETARY_VISIBLE_LIMIT);
                   return (
                     <SecretarySidebarSection
                       key={entry.id}
@@ -1334,6 +1345,22 @@ export function Sidebar({
                           onRemove={(conversationId) => void openRemoveConversation(conversationId)}
                         />
                       ))}
+                      {!folded && ids.length > SECRETARY_VISIBLE_LIMIT && (
+                        <div className="flex items-center gap-1 px-2">
+                          <button
+                            type="button"
+                            data-enso="secretary-show-more"
+                            onClick={() => toggleSecretaryRevealed(entry.id)}
+                            className={SHOW_MORE_CLASS}
+                          >
+                            {revealed
+                              ? t('Collapse')
+                              : t('Show {{n}} more', {
+                                  n: ids.length - SECRETARY_VISIBLE_LIMIT,
+                                })}
+                          </button>
+                        </div>
+                      )}
                     </SecretarySidebarSection>
                   );
                 })}
@@ -2989,6 +3016,9 @@ function ConversationRow({
   );
   const [renaming, setRenaming] = useState(false);
   const takenOver = useTakeover(id) !== undefined;
+  const goalMismatch = useSecretaryStore((state) =>
+    goalMismatchIn(state.states, state.secretary, id)
+  );
   const worktree = useSessionsStore((state) => state.conversations[id]?.worktree);
   const workspaceBusy = useSessionsStore((state) =>
     Boolean(state.conversations[id]?.workspaceMigrating)
@@ -3109,7 +3139,17 @@ function ConversationRow({
         <SessionTabCounts conversationId={id} />
         <SubagentMarker conversationId={id} />
         <BackgroundTaskMarker conversationId={id} />
+        <PluginSessionBadges conversationId={id} />
         <SecretaryDispatchBadge count={dispatchRunning} />
+        {!renaming && goalMismatch && (
+          <span
+            data-enso="sidebar-goal-mismatch"
+            className="inline-flex shrink-0 items-center rounded bg-amber-500/15 px-1 py-px text-[10px] text-amber-600 dark:text-amber-400"
+            title={t('The goal was reported complete but is still open on this session')}
+          >
+            {t('Goal not closed')}
+          </span>
+        )}
         <ReminderMarker
           conversationId={id}
           running={conversation.status === 'running' || Boolean(conversation.spawning)}

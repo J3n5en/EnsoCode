@@ -330,6 +330,43 @@ describe('runPluginHost', () => {
     });
   });
 
+  it('ui.view.emit 支持可选 sessionId，emitToSession 显式透传 sessionId（漏传不退化为广播）', async () => {
+    const h = harness(`export function activate(enso) {
+      enso.commands.register('push', async () => {
+        await enso.ui.view.emit('broadcast', { n: 1 });
+        await enso.ui.view.emit('scoped', { n: 2 }, { sessionId: 's1' });
+        await enso.ui.view.emit('empty', null, { sessionId: '' });
+        await enso.ui.view.emitToSession('s2', 'direct', { n: 3 });
+        await enso.ui.view.emitToSession(undefined, 'missing', null);
+      });
+    }`);
+    await h.next((m) => m.t === 'ready');
+    h.deliver(call('6', 'command.run', { id: 'push' }));
+    const seenIds = new Set<string>();
+    for (let i = 0; i < 5; i++) {
+      const msg = await h.next(
+        (m) => m.t === 'call' && m.api === 'ui.viewEvent' && !seenIds.has(m.id)
+      );
+      if (msg.t !== 'call') break;
+      seenIds.add(msg.id);
+      h.deliver({ t: 'res', id: msg.id, ok: true, value: null });
+    }
+    await h.next((m) => m.t === 'res' && m.id === '6');
+    const viewCalls = h.sent
+      .filter(
+        (m): m is Extract<PluginHostToMain, { t: 'call' }> =>
+          m.t === 'call' && m.api === 'ui.viewEvent'
+      )
+      .map((m) => m.args);
+    expect(viewCalls).toEqual([
+      { name: 'broadcast', data: { n: 1 } },
+      { name: 'scoped', data: { n: 2 }, sessionId: 's1' },
+      { name: 'empty', data: null, sessionId: '' },
+      { name: 'direct', data: { n: 3 }, sessionId: 's2' },
+      { name: 'missing', data: null, sessionId: null },
+    ]);
+  });
+
   it('取消后处理器收到 abort，挂起的宿主调用被拒绝', async () => {
     const h = harness(`export function activate(enso) {
       enso.tools.register('slow', async (args, ctx) => {
@@ -572,73 +609,25 @@ describe('captureConsole', () => {
     });
   });
 
-  it('日志开关关闭时不采集 console 输出，打开后立即恢复采集', () => {
+  it('console 始终转给 Main，不再调原方法写 stdout，免得 Main 读管道时重复记录', () => {
     const sent: PluginHostToMain[] = [];
-    const noop = (..._args: unknown[]) => {};
-    const target = { log: noop, info: noop, warn: noop, error: noop, debug: noop };
-    let enabled = false;
-    captureConsole(
-      target,
-      (m) => sent.push(m),
-      () => enabled
-    );
-    target.log('muted-info');
-    target.warn('muted-warn');
-    target.error('muted-error');
-    expect(sent).toHaveLength(0);
-    enabled = true;
-    target.log('live-info');
-    expect(sent).toEqual([{ t: 'log', level: 'info', message: 'live-info' }]);
-  });
-
-  it('init 与 set-logging 热切换采集，无需重启宿主', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'plugin-host-'));
-    dirs.push(dir);
-    writeFileSync(join(dir, 'main.mjs'), 'export function activate() {}');
-    const sent: PluginHostToMain[] = [];
-    const changes: boolean[] = [];
-    let enabled = true;
-    const noop = (..._args: unknown[]) => {};
-    const target = { log: noop, info: noop, warn: noop, error: noop, debug: noop };
-    captureConsole(
-      target,
-      (m) => sent.push(m),
-      () => enabled
-    );
-    let handler: (msg: unknown) => void = () => {};
-    runPluginHost(
-      {
-        send: (m) => sent.push(m),
-        onMessage: (h) => {
-          handler = h;
-        },
-      },
-      {
-        onLoggingChange: (next) => {
-          enabled = next;
-          changes.push(next);
-        },
-      }
-    );
-    handler({
-      t: 'init',
-      pluginId: 'a.b',
-      pluginRoot: dir,
-      main: 'main.mjs',
-      dataDir: dir,
-      loggingEnabled: false,
-    });
-    expect(changes).toEqual([false]);
-    target.log('muted');
-    handler({ t: 'set-logging', enabled: true });
-    target.log('live');
-    handler({ t: 'set-logging', enabled: false });
-    target.warn('muted-again');
-    handler({ t: 'set-logging', enabled: 'yes' });
-    expect(enabled).toBe(false);
-    expect(changes).toEqual([false, true, false]);
-    expect(sent.filter((m) => m.t === 'log')).toEqual([
-      { t: 'log', level: 'info', message: 'live' },
+    const original = vi.fn();
+    const target = {
+      log: original,
+      info: original,
+      warn: original,
+      error: original,
+      debug: original,
+    };
+    captureConsole(target, (m) => sent.push(m));
+    target.log('a');
+    target.debug('b');
+    target.error('c');
+    expect(original).not.toHaveBeenCalled();
+    expect(sent).toEqual([
+      { t: 'log', level: 'info', message: 'a' },
+      { t: 'log', level: 'info', message: 'b' },
+      { t: 'log', level: 'error', message: 'c' },
     ]);
   });
 });

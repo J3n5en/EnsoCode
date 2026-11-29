@@ -47,6 +47,8 @@ interface FakeWorktree {
 interface FakeRepo {
   root: string;
   current: string;
+  /** origin/HEAD 指向的默认分支（缺省不返回，由 main/master 兜底） */
+  defaultBranch?: string;
   /** 分支 → 已合入的基线 */
   branches: Record<string, string[]>;
   worktrees: FakeWorktree[];
@@ -102,6 +104,9 @@ function makePorts(options: {
         return ok(worktree && !worktree.lostGitFile ? worktree.path : repo.root);
       }
       if (command === 'rev-parse' && rest[0] === '--abbrev-ref') return ok(repo.current);
+      if (command === 'symbolic-ref' && rest[1] === 'refs/remotes/origin/HEAD') {
+        return repo.defaultBranch ? ok(`origin/${repo.defaultBranch}`) : fail(128);
+      }
       if (command === 'for-each-ref') {
         const mergedFlag = rest.find((arg) => arg.startsWith('--merged='));
         const names = Object.keys(repo.branches);
@@ -200,11 +205,12 @@ function emptyFile(): SecretaryDispatchFile {
 function baseRepo(overrides: Partial<FakeRepo> = {}): FakeRepo {
   return {
     root: ROOT,
-    current: 'feat/secretary-agent',
+    current: 'develop',
+    defaultBranch: 'develop',
     branches: {
-      'feat/secretary-agent': [],
+      develop: [],
       main: [],
-      'feat/done': ['feat/secretary-agent'],
+      'feat/done': ['develop'],
       'feat/open': [],
       'chore/merged': ['main'],
     },
@@ -215,7 +221,7 @@ function baseRepo(overrides: Partial<FakeRepo> = {}): FakeRepo {
 }
 
 describe('readCleanupRepo', () => {
-  it('只列 feat/ fix/ chore/ 前缀的本地分支，基线自己不算', async () => {
+  it('只列任务前缀的本地分支，自动探测的默认分支与基线自己不算', async () => {
     const { ports } = makePorts({ repos: [baseRepo()] });
     const repo = await readCleanupRepo(ports, ROOT);
     expect(repo?.branches.map((branch) => branch.name)).toEqual([
@@ -223,7 +229,8 @@ describe('readCleanupRepo', () => {
       'feat/open',
       'chore/merged',
     ]);
-    expect(repo?.currentBranch).toBe('feat/secretary-agent');
+    expect(repo?.currentBranch).toBe('develop');
+    expect(repo?.baseBranches).toEqual(['develop', 'main', 'master']);
   });
 
   it('不是仓库时返回 null', async () => {
@@ -238,7 +245,7 @@ describe('collectCleanupItems', () => {
     const items = await collectCleanupItems(ports);
     const merged = items.find((item) => item.name === 'feat/done');
     const open = items.find((item) => item.name === 'feat/open');
-    expect(merged).toMatchObject({ kind: 'branch', mergedInto: ['feat/secretary-agent'] });
+    expect(merged).toMatchObject({ kind: 'branch', mergedInto: ['develop'] });
     expect(merged?.blocked).toBeUndefined();
     expect(open).toMatchObject({ blocked: 'not-merged' });
     expect(open?.mergedInto).toEqual([]);
@@ -385,7 +392,7 @@ describe('selectCleanupItems', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error).toContain('feat/open: not-merged');
-      expect(result.error).toContain('feat/secretary-agent or main');
+      expect(result.error).toContain('main or master');
     }
   });
 
@@ -760,7 +767,7 @@ describe('cleanup_apply 不用确认', () => {
   });
 
   it('开着时未合入、当前分支与基线分支照样拒绝，什么都不删', async () => {
-    for (const name of ['feat/open', 'feat/secretary-agent', 'main']) {
+    for (const name of ['feat/open', 'develop', 'main']) {
       const h = direct(true);
       const result = await h.handlers.cleanup_apply({ ids: [branchItemId(ROOT, name)] }, ctx);
       expect(result.ok).toBe(false);
@@ -838,7 +845,7 @@ describe('cleanup_apply 不用确认', () => {
 
 /** 造一批条目：分支、worktree、会话都够多，用来量精简与分页的字数 */
 function bulkPorts(branches: number, worktrees: number, options: { longName?: boolean } = {}) {
-  const map: Record<string, string[]> = { 'feat/secretary-agent': [], main: [] };
+  const map: Record<string, string[]> = { develop: [], main: [] };
   const suffix = options.longName ? `-${'x'.repeat(160)}` : '';
   for (let i = 0; i < branches; i += 1) map[`feat/b-${i}${suffix}`] = ['main'];
   const sizes: Record<string, number> = {};
@@ -1035,7 +1042,7 @@ describe('cleanup_apply 的 id 与 all', () => {
 
 /** 现场规模：上百条前缀分支、45 个 worktree，git 与 du 都慢 */
 function bigRepo(branches: number, worktrees: number): FakeRepo {
-  const map: Record<string, string[]> = { 'feat/secretary-agent': [], main: [] };
+  const map: Record<string, string[]> = { develop: [], main: [] };
   for (let i = 0; i < branches; i += 1) map[`feat/b-${i}`] = i % 2 === 0 ? ['main'] : [];
   return baseRepo({
     branches: map,
@@ -1110,7 +1117,7 @@ describe('squash 合并的分支', () => {
   it('GitHub 已合并 PR 的 head 与分支 tip 一致才算合入', async () => {
     const repo = baseRepo({
       branches: {
-        'feat/secretary-agent': [],
+        develop: [],
         main: [],
         'feat/squashed': [],
         'feat/moved-on': [],

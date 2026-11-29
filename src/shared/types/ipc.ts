@@ -69,6 +69,8 @@ export const IPC_CHANNELS = {
   SECRETARY_TOOLS_LIST: 'secretary:tools-list',
   /** 秘书：删除一个自造工具，renderer 只传 slug */
   SECRETARY_TOOL_DELETE: 'secretary:tool-delete',
+  /** 秘书：隔离试跑一个自造工具草案（不落盘、最多 15 秒） */
+  SECRETARY_TOOL_TEST: 'secretary:tool-test',
   /** 秘书：撤销接管（会话界面或设置页） */
   SECRETARY_TAKEOVER_REVOKE: 'secretary:takeover-revoke',
   /** 秘书：列出交给秘书接管的会话，设置页用 */
@@ -120,6 +122,24 @@ export const IPC_CHANNELS = {
   SECRETARY_OVERVIEW: 'secretary:overview',
   /** main → 主界面 renderer：深链 enso://secretary 要求选中某个会话，可再定位到某张确认卡 */
   SECRETARY_OPEN_CONVERSATION: 'secretary:open-conversation',
+  /** 列出某个秘书的本机触发器及全局本地监听服务状态 */
+  SECRETARY_TRIGGERS_LIST: 'secretary:triggers-list',
+  /** main → renderer：本机触发器或监听服务状态变化通知 */
+  SECRETARY_TRIGGERS_CHANGED: 'secretary:triggers-changed',
+  /** 新建触发器（返回一次性 token 明文） */
+  SECRETARY_TRIGGER_CREATE: 'secretary:trigger-create',
+  /** 更新触发器配置或启停开关 */
+  SECRETARY_TRIGGER_UPDATE: 'secretary:trigger-update',
+  /** 删除触发器及其加密 token */
+  SECRETARY_TRIGGER_REMOVE: 'secretary:trigger-remove',
+  /** 重置触发器 token（返回新 token 明文） */
+  SECRETARY_TRIGGER_ROTATE_TOKEN: 'secretary:trigger-rotate-token',
+  /** 用户显式查看/复制触发器 token */
+  SECRETARY_TRIGGER_REVEAL_TOKEN: 'secretary:trigger-reveal-token',
+  /** 修改本机触发监听端口（127.0.0.1） */
+  SECRETARY_TRIGGER_SET_PORT: 'secretary:trigger-set-port',
+  /** 发送一条测试触发事件以验证唤醒链路 */
+  SECRETARY_TRIGGER_TEST: 'secretary:trigger-test',
   /** 远程桌面：leader 变化推送 / 浏览器上传文件落到宿主临时目录 */
   REMOTE_LEADER_CHANGED: 'remote:leader-changed',
   REMOTE_UPLOAD: 'remote:upload',
@@ -270,6 +290,10 @@ export const IPC_CHANNELS = {
 
   // OAuth 订阅供应商（pi 内置）
   OAUTH_PROVIDERS_LIST: 'oauth-providers:list',
+  /** 只在设置页打开、重新检测，或会话收到 -32000 时调用。不要在窗口聚焦时探测。 */
+  AGY_AUTH_STATUS: 'agy:authStatus',
+  /** Main 当前提供的 agy 模型（含上次登录探测落盘的清单）。只读缓存，不探测。 */
+  AGY_CACHED_MODELS: 'agy:cachedModels',
   OAUTH_LOGIN: 'oauth-providers:login',
   OAUTH_LOGIN_RESPOND: 'oauth-providers:login-respond',
   OAUTH_LOGIN_CANCEL: 'oauth-providers:login-cancel',
@@ -344,6 +368,8 @@ export const IPC_CHANNELS = {
   AGENT_CONVERSATION_RELOAD: 'agent:conversation-reload',
   /** 父会话 jsonl 尾窗/分页只读（不 spawn）；路径由 Main 从已登记 sessionFile 推导 */
   AGENT_PARENT_HISTORY_TAIL: 'agent:parent-history-tail',
+  /** 父会话旧代分页只读（不 spawn）；路径由 Main 从 registry.previousSessionFiles 推导 */
+  AGENT_PRIOR_GENERATION_PAGE: 'agent:prior-generation-page',
   AGENT_SUMMARIZE_TITLE: 'agent:summarize-title',
   /** 已启动会话就地换模型；worker 换完回报，Main 据此更新已启动模型记录 */
   AGENT_SET_MODEL: 'agent:set-model',
@@ -437,6 +463,7 @@ export const IPC_CHANNELS = {
   /** 列出本机已安装、可打开项目目录的编辑器 / 终端 */
   PROJECTS_OPEN_IN_APPS: 'projects:open-in-apps',
   PROJECTS_GET_ICON: 'projects:get-icon',
+  PROJECTS_GET_ICONS: 'projects:get-icons',
   PROJECTS_SET_ICON: 'projects:set-icon',
 
   // SSH 连接配置（设置页 + 添加项目选择器）
@@ -742,6 +769,7 @@ export const IPC_CHANNELS = {
   EXTENSION_PLUGINS_DISCARD: 'extension-plugins:discard',
   EXTENSION_PLUGINS_SET_ENABLED: 'extension-plugins:set-enabled',
   EXTENSION_PLUGINS_SET_CROSS_SESSION_INJECT: 'extension-plugins:set-cross-session-inject',
+  EXTENSION_PLUGINS_SET_PHONE_PUSH: 'extension-plugins:set-phone-push',
   EXTENSION_PLUGINS_SET_DEV_WATCH: 'extension-plugins:set-dev-watch',
   EXTENSION_PLUGINS_APPROVE_PENDING: 'extension-plugins:approve-pending',
   EXTENSION_PLUGINS_REJECT_PENDING: 'extension-plugins:reject-pending',
@@ -790,6 +818,9 @@ export const IPC_CHANNELS = {
   EXTENSION_PLUGINS_VIEW_STATE_SET: 'extension-plugins:view-state-set',
   /** 桌面专用：配置项选择文件或目录，只把路径字符串交回界面 */
   EXTENSION_PLUGINS_PICK_PATH: 'extension-plugins:pick-path',
+  /** 侧栏会话徽标快照：invoke 取全量，changed 推全量 */
+  EXTENSION_PLUGINS_SESSION_BADGES: 'extension-plugins:session-badges',
+  EXTENSION_PLUGINS_SESSION_BADGES_CHANGED: 'extension-plugins:session-badges-changed',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];

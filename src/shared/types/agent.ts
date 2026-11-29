@@ -66,6 +66,11 @@ import {
   parsePluginInjectSender,
   parsePluginMessageSource,
 } from '../extensionPlugins/protocol';
+import {
+  isSessionEnvNameAllowed,
+  isSessionEnvValue,
+  SESSION_ENV_MAX,
+} from '../extensionPlugins/sessionOpen';
 import { parsePluginToolName } from '../extensionPlugins/toolName';
 import type { PluginEventPlan, PluginToolDescriptor } from '../extensionPlugins/types';
 import { type ImageGenerationConfig, parseImageGenerationConfig } from '../imageGeneration';
@@ -99,7 +104,12 @@ import { parseRequestBodyUsage, type RequestBodyUsage } from '../requestBodyUsag
 import { parseRtkToolStats, type RtkToolStats } from '../rtk';
 import { parseSecretaryToolDescriptors } from '../secretary/customTools';
 import { type GoalResult, parseGoalResult } from '../secretary/goalResult';
-import { SECRETARY_INTERNAL_OPS, SECRETARY_OPS, type SecretaryInvokeOp } from '../secretary/tools';
+import {
+  isSecretaryOp,
+  SECRETARY_INTERNAL_OPS,
+  SECRETARY_OPS,
+  type SecretaryInvokeOp,
+} from '../secretary/tools';
 import { resolveShellLimits, type ShellLimits } from '../shellLimits';
 import { parseSmartCompactMode, type SmartCompactMode } from '../smartCompactMode';
 import { parseSshTimeoutSeconds } from '../sshTimeout';
@@ -372,6 +382,9 @@ function withAskLink(value: Record<string, unknown>): Record<string, unknown> {
     : rest;
 }
 
+export const EXTENSION_PROMPT_KINDS = ['confirm', 'select', 'input'] as const;
+export type ExtensionPromptKind = (typeof EXTENSION_PROMPT_KINDS)[number];
+
 /** agent 向用户的提问（ask_user 工具,阻塞等答复） */
 export interface AskRequestInfo {
   requestId: string;
@@ -386,6 +399,8 @@ export interface AskRequestInfo {
   relay?: { name: string };
   /** 秘书在替这条派出会话的 needsUser 问用户 */
   relatesTo?: AskRelatesTo;
+  /** 来自 pi 扩展 ctx.ui 的提问：confirm/select 只能点列出的选项，input 只能填文本；空字符串答复 = 取消 */
+  extension?: { kind: ExtensionPromptKind; placeholder?: string };
   /** 渲染层投影：提问已收尾，用来在原会话里留一行状态；worker 不下发 */
   answered?: { by: AskAnswerBy; name?: string; answer?: string };
 }
@@ -393,6 +408,18 @@ export interface AskRequestInfo {
 /** 审批决策：revise 打回换更安全的命令；review 把这一条交给助手代审 */
 export const APPROVAL_DECISIONS = ['allow', 'allowSession', 'deny', 'revise', 'review'] as const;
 export type ApprovalDecision = (typeof APPROVAL_DECISIONS)[number];
+
+/** 一条审批的收尾结果；no-approver = 需要确认但没人能确认（无人值守），不是用户拒绝 */
+export const APPROVAL_OUTCOMES = [
+  'allow',
+  'deny',
+  'revise',
+  'block',
+  'cancel',
+  'timeout',
+  'no-approver',
+] as const;
+export type ApprovalOutcome = (typeof APPROVAL_OUTCOMES)[number];
 
 export function isApprovalDecision(value: unknown): value is ApprovalDecision {
   return (APPROVAL_DECISIONS as readonly unknown[]).includes(value);
@@ -610,6 +637,14 @@ export interface AgentControlContext {
   owner: AgentOwnerIdentity;
 }
 
+/** 子代理 spawn 首轮上下文种子策略；默认 none 保持空白起步 */
+export const SUBAGENT_SEED_CONTEXTS = ['none', 'prior_reads', 'fork_compact', 'fork'] as const;
+export type SubagentSeedContext = (typeof SUBAGENT_SEED_CONTEXTS)[number];
+
+export function isSubagentSeedContext(value: unknown): value is SubagentSeedContext {
+  return typeof value === 'string' && SUBAGENT_SEED_CONTEXTS.includes(value as SubagentSeedContext);
+}
+
 /** Main 授权的验收命令 id。模型不能提交 argv；未知 id 在 Main 拒绝，不会执行。 */
 export type AgentRunGate = { commandRef: string };
 
@@ -623,6 +658,7 @@ export interface AgentControlSpawnRequest {
   agentType?: string;
   model?: string;
   thinking?: AgentControlThinkingLevel;
+  seedContext?: SubagentSeedContext;
   schema?: unknown;
   gate?: AgentRunGate;
 }
@@ -792,6 +828,7 @@ export type AgentControlToolRequest =
       agentType?: string;
       model?: string;
       thinking?: AgentControlThinkingLevel;
+      seedContext?: SubagentSeedContext;
       wait: boolean;
       schema?: unknown;
       gate?: AgentRunGate;
@@ -887,6 +924,7 @@ export function parseAgentControlToolRequest(value: unknown): AgentControlToolRe
         'agentType',
         'model',
         'thinking',
+        'seedContext',
         'wait',
         'schema',
         'gate',
@@ -900,6 +938,7 @@ export function parseAgentControlToolRequest(value: unknown): AgentControlToolRe
         (value.thinking === undefined ||
           value.thinking === 'off' ||
           THINKING_LEVELS.includes(value.thinking as ThinkingLevel)) &&
+        (value.seedContext === undefined || isSubagentSeedContext(value.seedContext)) &&
         typeof value.wait === 'boolean' &&
         schemaValid &&
         optionalGate
@@ -1075,6 +1114,8 @@ export interface ProjectAuthority {
   sshConnectionName?: string;
   state: 'active' | 'removed';
   version: number;
+  /** 启动时按身份并入另一条的重复项目（state 为 removed）：worktree 登记与渲染侧项目设置据此迁到保留的那条 */
+  mergedInto?: string;
 }
 
 export type ProjectAuthorityProjection = ProjectAuthority;
@@ -1140,6 +1181,8 @@ export interface ConversationAuthority {
   lifecycle: 'draft' | 'ready' | 'ended';
   version: number;
   sessionFile?: string;
+  /** 换代前的旧代会话 jsonl 路径，从旧到新排列（只存在 registry，不进 settings.json） */
+  previousSessionFiles?: string[];
   selection?: DefaultModelRef & { revision: number };
   forkedFrom?: ConversationForkOrigin;
   bot?: ConversationBotBinding;
@@ -1323,8 +1366,40 @@ export type ConversationReloadResult =
   | { ok: true; source: 'tail'; messages: ProjectedMessage[]; baseIndex: number }
   | { ok: false; error: string };
 
+export interface PriorGenerationCursor {
+  /** 在 previousSessionFiles 中的下标（0 为最早一代） */
+  genIndex: number;
+  /** 下次从该代中此绝对消息下标之前读取；缺省表示读取该代尾部 */
+  beforeIndex?: number;
+}
+
+export interface GenerationDividerMessage {
+  kind: 'generation';
+  /** 开启新一代的时刻（epoch ms），用于展示「已开启新上下文 · 时间」 */
+  at: number;
+  /** 分隔对应的旧代编号（从 1 起），用于稳定渲染 key */
+  generationIndex?: number;
+}
+
+export type PriorGenerationEntry = ProjectedMessage | GenerationDividerMessage;
+
+export interface PriorGenerationsState {
+  pages: PriorGenerationEntry[];
+  cursor: PriorGenerationCursor | null;
+}
+
+export type PriorGenerationPageResult =
+  | { ok: true; entries: PriorGenerationEntry[]; cursor: PriorGenerationCursor | null }
+  | { ok: false; code: 'not-found' | 'unavailable'; error: string };
+
 export type ParentHistoryTailResult =
-  | { ok: true; messages: ProjectedMessage[]; baseIndex: number; projectId?: string }
+  | {
+      ok: true;
+      messages: ProjectedMessage[];
+      baseIndex: number;
+      projectId?: string;
+      priorGenerations?: PriorGenerationsState;
+    }
   | { ok: false; code: 'not-found' | 'unavailable'; error: string };
 
 export interface ChildRunSummary {
@@ -1418,6 +1493,12 @@ export type AgentCommand =
       mcpServers?: McpServerSpawnConfig[];
       /** 已启用 Enso 插件的 agent 工具；执行经 plugin-tool-invoke 回到 Main */
       pluginTools?: PluginToolDescriptor[];
+      /** pluginTools 里由 session_open 只追加给本会话的工具名；子会话不继承 */
+      sessionPluginTools?: string[];
+      /** mcpServers 里由 session_open 只追加给本会话的服务名；子会话不继承 */
+      sessionMcpServers?: string[];
+      /** session_open 注入本会话本地 shell 的环境变量；不覆盖已有变量，子会话不继承 */
+      sessionEnv?: Record<string, string>;
       /** 秘书自造工具；名字、描述与参数结构由 Main 下发，执行经 secretary-invoke 回到 Main */
       secretaryTools?: SecretaryToolDescriptor[];
       /** 已启用 Enso 插件的 workflow 预设文件（绝对路径，已按插件预设圈定） */
@@ -1449,6 +1530,8 @@ export type AgentCommand =
       dcgPath?: string;
       /** 用户按规则记忆豁免的 dcg rule_id（仅当前 dcg 版本有效） */
       dcgExemptRules?: string[];
+      /** 额外启用的 dcg pack（如 system.processes）；仅 0.17.2+ 二进制可识别，由 Main 按版本门控下发 */
+      dcgExtraPacks?: string[];
       /** ssh 项目：工具执行切到远端。Main 从项目权威派生，不信任 renderer。 */
       remote?: AgentRemoteConfig;
       /** 旁路会话：首条 prompt 前缀注入，消费一次 */
@@ -1490,6 +1573,15 @@ export type AgentCommand =
       botWriteLock?: { label: string; ancestors: string[] };
       /** 受保护动作底线（Bot 会话恒开；Code 会话由设置项决定） */
       protectedActions?: boolean;
+      /**
+       * 仅秘书会话：秘书资料里 owner 标记信任的插件 id。完全放行档下（不论本轮由谁触发），
+       * 这些插件的非只读工具不再逐次确认，受保护动作底线照常生效。
+       */
+      secretaryTrustedPluginIds?: string[];
+      /** 仅秘书会话：owner 信任的秘书自造工具名（my_<slug>）；完全放行档下（不论本轮由谁触发）免逐次确认 */
+      secretaryTrustedToolNames?: string[];
+      /** 仅秘书会话：按当前环境裁剪后允许下发的内置秘书工具名子集；缺省按全量 SECRETARY_OPS */
+      secretaryOps?: string[];
       /** 期望的 Plan 模式；与会话 jsonl 折叠结果不同时由 worker 追加切换条目 */
       planMode?: boolean;
     }
@@ -1499,6 +1591,7 @@ export type AgentCommand =
       cwd: string;
       config: ResolvedAgentTypeSpawnConfig;
       resumeFile?: string;
+      seedContext?: SubagentSeedContext;
     }
   | {
       type: 'prompt-child';
@@ -1561,6 +1654,8 @@ export type AgentCommand =
           type: 'prompt';
           /** 投递标识：worker 在对应 user 消息上屏后以 delivery-settled 回执，没进 pi 时以 delivery-rejected 回执 */
           deliveryId: string;
+          /** 忙即拒：用于 <secretary-flush>，会话已在跑时不走 followUp 排队，直接回 delivery-rejected('busy') */
+          rejectWhenBusy?: true;
         }
       | {
           type: 'steer';
@@ -1626,6 +1721,13 @@ export type AgentCommand =
   | { type: 'set-auto-retry-limit'; limit: number }
   /** 长缓存：会话请求对 Anthropic Messages 模型用 1h prompt cache，下一次请求生效 */
   | { type: 'set-long-cache-retention'; enabled: boolean }
+  /** agy CLI：二进制路径、跳过权限、探测缓存的模型。空路径表示从 PATH 查找。 */
+  | {
+      type: 'set-agy-config';
+      binaryPath: string;
+      skipPermissions: boolean;
+      models: { id: string; name: string }[];
+    }
   /** 「记录应用日志」热切换：worker 的 agent.log / compaction.log 是否落盘 */
   | { type: 'set-app-logging'; enabled: boolean }
   /** 设置里禁用的内置预设：worker 执行与工具说明都按它过滤 */
@@ -1843,6 +1945,7 @@ export type AgentCommand =
   | { type: 'plugin-agent-cancel'; requestId: string }
   /** 运行中同步代理 env；null 表示删除该键 */
   | { type: 'set-proxy-env'; env: Record<string, string | null> }
+  | { type: 'rotate-session'; identity: SessionIdentity; requestId: string; brief: string }
   /**
    * 优雅重启：等所有会话到安全点后落断点，回 graceful-restart-ready，由 Main 换新进程。
    * keepBackgroundTasks：应用会重新打开，能脱离 worker 的转后台命令交给下一代，安全点不等它们
@@ -1913,6 +2016,19 @@ export interface RestartReplyProgress {
 export interface TodoItem {
   content: string;
   status: 'pending' | 'in_progress' | 'completed';
+}
+
+/** 跨进程边界收窄 todo 清单：每项都得是 TodoItem，否则整份拒绝 */
+function isTodoList(value: unknown): value is TodoItem[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (item) =>
+        isRecord(item) &&
+        typeof item.content === 'string' &&
+        (item.status === 'pending' || item.status === 'in_progress' || item.status === 'completed')
+    )
+  );
 }
 
 /** 渲染层可见的消息投影：pi AgentMessage 的白名单克隆 */
@@ -2066,6 +2182,12 @@ export interface AgentActionResult {
 /** worker 不持有该会话（闲置回收 / worker 重启 / 换代）时拒绝 prompt/steer 的原因前缀 */
 export const STALE_SESSION_ERROR = 'unknown or stale session generation';
 
+/**
+ * 这条排队消息已由别的驱动方（leader 渲染器或 headless 宿主）投过：交接时各自的队列副本
+ * 可能还留着它。Main 按会话 + 排队消息 id 拒收重复投递；调用方据此丢掉回显、接着泵下一条。
+ */
+export const DUPLICATE_QUEUED_DELIVERY = 'queued message already delivered';
+
 export type ParentLifecycleEvent =
   | {
       type: 'parent-ready';
@@ -2164,6 +2286,7 @@ export type RendererAgentEvent =
           }
         >
       | { type: 'session-reloaded' }
+      | { type: 'rotate-session-result' }
     >
   | RendererChildLifecycleEvent
   | WorkerExitedEvent;
@@ -2218,6 +2341,25 @@ export type AgentWorkerEvent =
   | PluginMcpResultEvent
   | PluginAgentWorkerEvent
   | ParentLifecycleEvent
+  /** 会话就地换代：conversationId 与 generation 不变，只切换 sessionFile */
+  | {
+      type: 'session-rotated';
+      identity: SessionIdentity;
+      seq: number;
+      sessionFile: string;
+      previousSessionFile?: string;
+      at: number;
+    }
+  | {
+      type: 'rotate-session-result';
+      identity: SessionIdentity;
+      requestId: string;
+      ok: boolean;
+      sessionFile?: string;
+      previousSessionFile?: string;
+      at?: number;
+      error?: string;
+    }
   | ChildLifecycleEvent
   | {
       type: 'workspace-branch-context-consumed';
@@ -2231,8 +2373,8 @@ export type AgentWorkerEvent =
       identity: SessionIdentity;
       seq: number;
       deliveryId: string;
-      /** 上一轮停不下来，限时内等不到空闲：重发多半还会撞上，要重开会话 */
-      reason?: 'turn-stuck';
+      /** turn-stuck = 上一轮停不下来需重开会话；busy = rejectWhenBusy 遇到会话在跑 */
+      reason?: 'turn-stuck' | 'busy';
     }
   | { type: 'delivery-deferred'; identity: SessionIdentity; seq: number; deliveryId: string }
   | {
@@ -2274,6 +2416,8 @@ export type AgentWorkerEvent =
       awaitingTasks?: true;
       /** 根会话还挂着自定提醒：在等自己定的时间点，goal 先不续跑 */
       awaitingReminder?: true;
+      /** 根会话还有没表态的在跑后台任务或没交付的完成通知：headless run 据此保持进程等唤醒 */
+      awaitingBackground?: true;
       /** 本轮实际使用的 provider id，供上游健康闸门判断恢复 */
       provider?: string;
     }
@@ -2327,6 +2471,13 @@ export type AgentWorkerEvent =
       startedAt?: number;
       /** 前台命令的超时截止 wall clock：无输出巡检在此之前不把静默当卡死 */
       deadlineAt?: number;
+      /**
+       * pi tool_execution_end 时带上：工具已收口（output 为结果正文）。toolResult 消息可能晚到
+       * （agy / Cursor 在整段回复结束才落盘、pi 并行工具按源序补发），卡片先据此转完成 / 失败。
+       */
+      ended?: 'ok' | 'error';
+      /** 随 ended 带上：todo 工具 result.details 投影的清单，toolResult 落地前清单行 / 固定待办条据此显示 */
+      todos?: TodoItem[];
     }
   | { type: 'messages-truncated'; identity: SessionIdentity; seq: number; length: number }
   | {
@@ -2378,6 +2529,8 @@ export type AgentWorkerEvent =
       identity: SessionIdentity;
       seq: number;
       requestId: string;
+      /** 收尾结果；旧 worker 不带 */
+      outcome?: ApprovalOutcome;
     }
   | { type: 'ask-request'; identity: SessionIdentity; seq: number; ask: AskRequestInfo }
   | {
@@ -2779,7 +2932,8 @@ const isPluginObserveData = (event: string, data: unknown): boolean => {
   if (event === 'agent_start') return hasExactKeys(data, []);
   if (event === 'agent_end')
     return (
-      hasOnlyKeys(data, ['text']) &&
+      hasOnlyKeys(data, ['text', 'silent']) &&
+      (data.silent === undefined || data.silent === true) &&
       (data.text === undefined ||
         (typeof data.text === 'string' && data.text.length <= AGENT_END_TEXT_MAX))
     );
@@ -2815,6 +2969,14 @@ const isModelSelectPayload = (data: Record<string, unknown>): boolean => {
 const isTokenRecord = (value: unknown, keys: readonly string[]): boolean =>
   isRecord(value) && hasExactKeys(value, keys) && keys.every((key) => isTokenCount(value[key]));
 
+const isContextUsageReport = (value: unknown): boolean =>
+  isRecord(value) &&
+  hasOnlyKeys(value, ['input', 'output', 'cacheRead', 'cacheWrite', 'reasoningTokens']) &&
+  (['input', 'output', 'cacheRead', 'cacheWrite'] as const).every((key) =>
+    isTokenCount(value[key])
+  ) &&
+  (value.reasoningTokens === undefined || isTokenCount(value.reasoningTokens));
+
 const isContextUsagePayload = (data: Record<string, unknown>): boolean =>
   hasOnlyKeys(data, [
     'used',
@@ -2831,8 +2993,7 @@ const isContextUsagePayload = (data: Record<string, unknown>): boolean =>
   (data.contextWindow === undefined || isTokenCount(data.contextWindow)) &&
   (data.percent === undefined || isTokenCount(data.percent)) &&
   isTokenRecord(data.buckets, CONTEXT_USAGE_BUCKETS) &&
-  (data.usage === undefined ||
-    isTokenRecord(data.usage, ['input', 'output', 'cacheRead', 'cacheWrite'])) &&
+  (data.usage === undefined || isContextUsageReport(data.usage)) &&
   (data.turns === undefined || isSequence(data.turns)) &&
   (data.parts === undefined ||
     (Array.isArray(data.parts) &&
@@ -2874,11 +3035,14 @@ const isPluginInterceptPayload = (event: string, payload: unknown): boolean => {
       payload.reason.length <= 64
     );
   }
+  const isOptionalParentToolCallId = (value: unknown): boolean =>
+    value === undefined || (isNonEmptyString(value) && value.length <= 512);
   if (event === 'tool_call') {
     return (
-      hasExactKeys(payload, ['toolCallId', 'toolName', 'input']) &&
+      hasOnlyKeys(payload, ['toolCallId', 'parentToolCallId', 'toolName', 'input']) &&
       isNonEmptyString(payload.toolCallId) &&
       payload.toolCallId.length <= 512 &&
+      isOptionalParentToolCallId(payload.parentToolCallId) &&
       isNonEmptyString(payload.toolName) &&
       payload.toolName.length <= 256 &&
       isRecord(payload.input)
@@ -2886,9 +3050,17 @@ const isPluginInterceptPayload = (event: string, payload: unknown): boolean => {
   }
   if (event === 'tool_result') {
     return (
-      hasExactKeys(payload, ['toolCallId', 'toolName', 'input', 'content', 'isError']) &&
+      hasOnlyKeys(payload, [
+        'toolCallId',
+        'parentToolCallId',
+        'toolName',
+        'input',
+        'content',
+        'isError',
+      ]) &&
       isNonEmptyString(payload.toolCallId) &&
       payload.toolCallId.length <= 512 &&
+      isOptionalParentToolCallId(payload.parentToolCallId) &&
       isNonEmptyString(payload.toolName) &&
       payload.toolName.length <= 256 &&
       isRecord(payload.input) &&
@@ -4023,6 +4195,7 @@ const parsePromptOrSteer = (value: Record<string, unknown>): AgentCommand | null
     'deliveryId',
     'activeOnly',
     'resume',
+    'rejectWhenBusy',
     'instanceId',
   ]) &&
     parseAnySessionIdentity(value.identity) &&
@@ -4032,6 +4205,8 @@ const parsePromptOrSteer = (value: Record<string, unknown>): AgentCommand | null
     (value.activeOnly === undefined ||
       (value.type === 'steer' && value.activeOnly === true && isDeliveryId(value.deliveryId))) &&
     (value.resume === undefined || (value.type === 'prompt' && value.resume === true)) &&
+    (value.rejectWhenBusy === undefined ||
+      (value.type === 'prompt' && value.rejectWhenBusy === true)) &&
     ((value.type === 'steer' && value.deliveryId === undefined) ||
       isDeliveryId(value.deliveryId)) &&
     (value.instanceId === undefined ||
@@ -4060,6 +4235,12 @@ const parseIdentityOnlyCommand = (value: Record<string, unknown>): AgentCommand 
     ? (value as unknown as AgentCommand)
     : null;
 };
+/** session_open 追加项的名字清单（工具名上限 64，MCP 服务名带插件前缀放宽到 200） */
+const isSessionNameList = (value: unknown, maxLength: number): boolean =>
+  Array.isArray(value) &&
+  value.length <= 200 &&
+  value.every((name) => typeof name === 'string' && name.length > 0 && name.length <= maxLength);
+
 const agentCommandParsers = {
   'oauth-pool-result': (value: Record<string, unknown>): AgentCommand | null => {
     return hasOnlyKeys(value, ['type', 'requestId', 'accountKey', 'selectionReceipt', 'error']) &&
@@ -4106,6 +4287,9 @@ const agentCommandParsers = {
         'skillPaths',
         'mcpServers',
         'pluginTools',
+        'sessionPluginTools',
+        'sessionMcpServers',
+        'sessionEnv',
         'secretaryTools',
         'workflowPresetFiles',
         'pluginEvents',
@@ -4124,6 +4308,7 @@ const agentCommandParsers = {
         'rtkEnabled',
         'dcgPath',
         'dcgExemptRules',
+        'dcgExtraPacks',
         'remote',
         'rolePrompt',
         'systemPrompt',
@@ -4138,6 +4323,9 @@ const agentCommandParsers = {
         'botDelegationTask',
         'botWriteLock',
         'protectedActions',
+        'secretaryTrustedPluginIds',
+        'secretaryTrustedToolNames',
+        'secretaryOps',
         'planMode',
         'instanceId',
         'forkFrom',
@@ -4156,6 +4344,17 @@ const agentCommandParsers = {
           )
         )) ||
       (value.pluginTools !== undefined && !isPluginToolList(value.pluginTools)) ||
+      (value.sessionPluginTools !== undefined &&
+        !isSessionNameList(value.sessionPluginTools, 64)) ||
+      (value.sessionMcpServers !== undefined && !isSessionNameList(value.sessionMcpServers, 200)) ||
+      (value.sessionEnv !== undefined &&
+        !(
+          isRecord(value.sessionEnv) &&
+          Object.keys(value.sessionEnv).length <= SESSION_ENV_MAX &&
+          Object.entries(value.sessionEnv).every(
+            ([key, entry]) => isSessionEnvNameAllowed(key) && isSessionEnvValue(entry)
+          )
+        )) ||
       (value.secretaryTools !== undefined &&
         parseSecretaryToolDescriptors(value.secretaryTools) === null) ||
       (value.workflowPresetFiles !== undefined &&
@@ -4174,6 +4373,14 @@ const agentCommandParsers = {
           Array.isArray(value.dcgExemptRules) &&
           value.dcgExemptRules.length <= 500 &&
           value.dcgExemptRules.every(isDcgRuleId)
+        )) ||
+      (value.dcgExtraPacks !== undefined &&
+        !(
+          Array.isArray(value.dcgExtraPacks) &&
+          value.dcgExtraPacks.length <= 32 &&
+          value.dcgExtraPacks.every(
+            (entry) => typeof entry === 'string' && /^[a-z][a-z0-9]*(\.[a-z0-9]+)*$/.test(entry)
+          )
         )) ||
       (value.planMode !== undefined && typeof value.planMode !== 'boolean') ||
       (value.windowsLocalShell !== undefined &&
@@ -4224,6 +4431,31 @@ const agentCommandParsers = {
           !Array.isArray(value.botWriteLock.ancestors) ||
           !value.botWriteLock.ancestors.every(isNonEmptyString))) ||
       (value.protectedActions !== undefined && typeof value.protectedActions !== 'boolean') ||
+      (value.secretaryTrustedPluginIds !== undefined &&
+        !(
+          value.secretaryMode === true &&
+          Array.isArray(value.secretaryTrustedPluginIds) &&
+          value.secretaryTrustedPluginIds.length <= 500 &&
+          value.secretaryTrustedPluginIds.every(
+            (entry) => typeof entry === 'string' && entry.length > 0 && entry.length <= 256
+          )
+        )) ||
+      (value.secretaryTrustedToolNames !== undefined &&
+        !(
+          value.secretaryMode === true &&
+          Array.isArray(value.secretaryTrustedToolNames) &&
+          value.secretaryTrustedToolNames.length <= 500 &&
+          value.secretaryTrustedToolNames.every(
+            (entry) => typeof entry === 'string' && entry.length > 0 && entry.length <= 128
+          )
+        )) ||
+      (value.secretaryOps !== undefined &&
+        !(
+          value.secretaryMode === true &&
+          Array.isArray(value.secretaryOps) &&
+          value.secretaryOps.length <= 200 &&
+          value.secretaryOps.every(isSecretaryOp)
+        )) ||
       (value.instanceId !== undefined && !isUuid(value.instanceId)) ||
       (value.forkFrom !== undefined && !isNonEmptyString(value.forkFrom))
     ) {
@@ -4232,11 +4464,12 @@ const agentCommandParsers = {
     return value as unknown as AgentCommand;
   },
   'spawn-child': (value: Record<string, unknown>): AgentCommand | null => {
-    return hasOnlyKeys(value, ['type', 'identity', 'cwd', 'config', 'resumeFile']) &&
+    return hasOnlyKeys(value, ['type', 'identity', 'cwd', 'config', 'resumeFile', 'seedContext']) &&
       parseChildSessionIdentity(value.identity) &&
       typeof value.cwd === 'string' &&
       parseResolvedAgentTypeSpawnConfig(value.config) &&
-      (value.resumeFile === undefined || isNonEmptyString(value.resumeFile))
+      (value.resumeFile === undefined || isNonEmptyString(value.resumeFile)) &&
+      (value.seedContext === undefined || isSubagentSeedContext(value.seedContext))
       ? (value as unknown as AgentCommand)
       : null;
   },
@@ -4498,6 +4731,27 @@ const agentCommandParsers = {
       ? (value as unknown as AgentCommand)
       : null;
   },
+  'set-agy-config': (value: Record<string, unknown>): AgentCommand | null => {
+    if (
+      !hasExactKeys(value, ['type', 'binaryPath', 'skipPermissions', 'models']) ||
+      typeof value.binaryPath !== 'string' ||
+      typeof value.skipPermissions !== 'boolean' ||
+      !Array.isArray(value.models)
+    ) {
+      return null;
+    }
+    const models = [];
+    for (const item of value.models) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+      const row = item as { id?: unknown; name?: unknown };
+      if (typeof row.id !== 'string' || !row.id || typeof row.name !== 'string' || !row.name) {
+        return null;
+      }
+      models.push({ id: row.id, name: row.name });
+    }
+    value.models = models;
+    return value as unknown as AgentCommand;
+  },
   'set-app-logging': (value: Record<string, unknown>): AgentCommand | null => {
     return hasExactKeys(value, ['type', 'enabled']) && typeof value.enabled === 'boolean'
       ? (value as unknown as AgentCommand)
@@ -4558,7 +4812,7 @@ const agentCommandParsers = {
     return hasOnlyKeys(value, ['type', 'identity', 'requestId', 'answer', 'by', 'name']) &&
       parseAnySessionIdentity(value.identity) &&
       isNonEmptyString(value.requestId) &&
-      isNonEmptyString(value.answer) &&
+      typeof value.answer === 'string' &&
       (value.by === undefined || value.by === 'user' || value.by === 'relay') &&
       (value.name === undefined || isNonEmptyString(value.name))
       ? (value as unknown as AgentCommand)
@@ -4862,6 +5116,14 @@ const agentCommandParsers = {
     }
     return value as unknown as AgentCommand;
   },
+  'rotate-session': (value: Record<string, unknown>): AgentCommand | null => {
+    return hasExactKeys(value, ['type', 'identity', 'requestId', 'brief']) &&
+      parseSessionIdentity(value.identity) !== null &&
+      isNonEmptyString(value.requestId) &&
+      typeof value.brief === 'string'
+      ? (value as unknown as AgentCommand)
+      : null;
+  },
 } satisfies Record<AgentCommand['type'], ClosedParser<AgentCommand>>;
 
 /** 收窄 Main → worker 命令。旧 global/builtin session shape 一律拒绝。 */
@@ -4872,6 +5134,25 @@ export function parseAgentCommand(value: unknown): AgentCommand | null {
 
 const isOptionalTimestamp = (value: unknown): boolean =>
   value === undefined || (typeof value === 'number' && Number.isFinite(value));
+
+/** 扩展提问的形状：confirm/select 没有选项就点不出任何答案 */
+function isValidAskExtension(ask: Record<string, unknown>): boolean {
+  const extension = ask.extension;
+  if (extension === undefined) return true;
+  if (
+    !isRecord(extension) ||
+    !(EXTENSION_PROMPT_KINDS as readonly unknown[]).includes(extension.kind) ||
+    (extension.placeholder !== undefined && typeof extension.placeholder !== 'string')
+  ) {
+    return false;
+  }
+  if (extension.kind === 'input') return true;
+  return (
+    Array.isArray(ask.options) &&
+    ask.options.length > 0 &&
+    ask.options.every((option) => typeof option === 'string')
+  );
+}
 
 const DEFERRED_SESSION_KEYS = new Set([
   'identity',
@@ -5398,7 +5679,8 @@ const agentWorkerEventParsers = {
   'delivery-settled': parseDeliveryOutcome,
   'delivery-rejected': (value) => {
     const { reason, ...rest } = value;
-    return (reason === undefined || reason === 'turn-stuck') && parseDeliveryOutcome(rest)
+    return (reason === undefined || reason === 'turn-stuck' || reason === 'busy') &&
+      parseDeliveryOutcome(rest)
       ? (value as unknown as AgentWorkerEvent)
       : null;
   },
@@ -5433,6 +5715,7 @@ const agentWorkerEventParsers = {
         (value.continues === undefined || isNonEmptyString(value.continues)) &&
         (value.awaitingTasks === undefined || value.awaitingTasks === true) &&
         (value.awaitingReminder === undefined || value.awaitingReminder === true) &&
+        (value.awaitingBackground === undefined || value.awaitingBackground === true) &&
         (value.provider === undefined || isNonEmptyString(value.provider))
         ? (value as unknown as AgentWorkerEvent)
         : null;
@@ -5564,7 +5847,16 @@ const agentWorkerEventParsers = {
   'approval-resolved': requireEventIdentity(
     'any',
     (value: Record<string, unknown>): AgentWorkerEvent | null => {
-      return isNonEmptyString(value.requestId) ? (value as unknown as AgentWorkerEvent) : null;
+      if (!isNonEmptyString(value.requestId)) return null;
+      // outcome 只是附加信息：不认识就丢掉这个字段，不能连带丢掉收尾，否则审批卡会卡住
+      if (
+        value.outcome !== undefined &&
+        !(APPROVAL_OUTCOMES as readonly unknown[]).includes(value.outcome)
+      ) {
+        const { outcome: _outcome, ...rest } = value;
+        return rest as unknown as AgentWorkerEvent;
+      }
+      return value as unknown as AgentWorkerEvent;
     }
   ),
   'ask-resolved': requireEventIdentity(
@@ -5589,7 +5881,8 @@ const agentWorkerEventParsers = {
           (Array.isArray(value.ask.options) &&
             value.ask.options.includes(value.ask.recommended))) &&
         (value.ask.relay === undefined ||
-          (isRecord(value.ask.relay) && isNonEmptyString(value.ask.relay.name)))
+          (isRecord(value.ask.relay) && isNonEmptyString(value.ask.relay.name))) &&
+        isValidAskExtension(value.ask)
         ? (value as unknown as AgentWorkerEvent)
         : null;
     }
@@ -5651,7 +5944,9 @@ const agentWorkerEventParsers = {
       return isNonEmptyString(value.toolCallId) &&
         typeof value.output === 'string' &&
         (value.startedAt === undefined || typeof value.startedAt === 'number') &&
-        (value.deadlineAt === undefined || Number.isFinite(value.deadlineAt))
+        (value.deadlineAt === undefined || Number.isFinite(value.deadlineAt)) &&
+        (value.ended === undefined || value.ended === 'ok' || value.ended === 'error') &&
+        (value.todos === undefined || (value.ended !== undefined && isTodoList(value.todos)))
         ? (value as unknown as AgentWorkerEvent)
         : null;
     }
@@ -5681,6 +5976,38 @@ const agentWorkerEventParsers = {
         : null;
     }
   ),
+  'session-rotated': requireEventIdentity(
+    'parent',
+    (value: Record<string, unknown>): AgentWorkerEvent | null => {
+      return isNonEmptyString(value.sessionFile) &&
+        typeof value.at === 'number' &&
+        Number.isFinite(value.at) &&
+        (value.previousSessionFile === undefined || isNonEmptyString(value.previousSessionFile))
+        ? (value as unknown as AgentWorkerEvent)
+        : null;
+    }
+  ),
+  'rotate-session-result': (value: Record<string, unknown>): AgentWorkerEvent | null => {
+    return hasOnlyKeys(value, [
+      'type',
+      'identity',
+      'requestId',
+      'ok',
+      'sessionFile',
+      'previousSessionFile',
+      'at',
+      'error',
+    ]) &&
+      parseSessionIdentity(value.identity) !== null &&
+      isNonEmptyString(value.requestId) &&
+      typeof value.ok === 'boolean' &&
+      (value.sessionFile === undefined || isNonEmptyString(value.sessionFile)) &&
+      (value.previousSessionFile === undefined || isNonEmptyString(value.previousSessionFile)) &&
+      (value.at === undefined || (typeof value.at === 'number' && Number.isFinite(value.at))) &&
+      (value.error === undefined || typeof value.error === 'string')
+      ? (value as unknown as AgentWorkerEvent)
+      : null;
+  },
 } satisfies Record<AgentWorkerEvent['type'], ClosedParser<AgentWorkerEvent>>;
 
 /** 收窄 worker → Main/Renderer 统一事件；缺 generation 的旧事件拒绝。 */

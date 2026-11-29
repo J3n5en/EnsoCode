@@ -61,9 +61,9 @@ enso config get providers.<id>            # apiKey、Authorization 等显示为 
 
 | 类别 | 规则 | get / list | set |
 | --- | --- | --- | --- |
-| 密钥和凭据 | 任一段键名匹配 `apiKey`、`api_key`、`secret`、`password`、`credential`、`authorization`、`cookie`、`*token`，或键名就是 `env`（MCP 环境变量）。例如 `providers.<id>.apiKey`、`providers.<id>.headers.Authorization`、`mcpServers.<id>.env`。名字含 `secret` 字样但不是密钥的字段（`secretaryEnabled`）在 `policy.ts` 的 `NOT_SECRET_FIELDS` 里豁免 | `get` 返回 `{ ok: false, hidden: true }`；`list` 和父对象中显示为 `***` | 拒绝 |
+| 密钥和凭据 | 任一段键名匹配 `apiKey`、`api_key`、`secret`、`password`、`credential`、`authorization`、`cookie`、`*token`，或键名就是 `env`（MCP 环境变量）。例如 `providers.<id>.apiKey`、`providers.<id>.headers.Authorization`、`mcpServers.<id>.env`。名字含 `secret` 字样但不是密钥的字段（`secretaryEnabled`、`secretaryContextGenerationsEnabled`）在 `policy.ts` 的 `NOT_SECRET_FIELDS` 里豁免 | `get` 返回 `{ ok: false, hidden: true }`；`list` 和父对象中显示为 `***` | 拒绝 |
 | 文件路径 | `worktreeRoot`、`backgroundImagePath`、`backgroundFolderPath`，以及任一段是 `path`、`dir`、`root`、`cwd` 或以 `Path`、`Dir`、`Root` 结尾的键 | 可读 | 拒绝 |
-| 执行命令 | `terminalShell`、`windowsLocalShell`、`fileOpenRules`、`contextMenuOpen`，以及任一段是 `command` 或 `args` 的键（例如 MCP 的启动命令） | 可读 | 拒绝 |
+| 执行命令 | `terminalShell`、`windowsLocalShell`、`fileOpenRules`、`contextMenuOpen`、`agy`（整个对象，含 `binaryPath` 与 `skipPermissions`），以及任一段是 `command` 或 `args` 的键（例如 MCP 的启动命令） | 可读 | 拒绝 |
 | 本机文件配对标记 | `gitCommitPromptCustomized`：自定义 Git Commit 提示词正文存在 `<userData>/git-commit-prompt.txt`，由设置页经专用 IPC 写入 / 删除，标记必须与文件同步 | 可读 | 拒绝，只能在设置页编辑或恢复默认 |
 | 技能 / 指令装卸 | 整体替换或增删 `skills`、`instructions` 的条目 | 可读 | 拒绝；条目内的字段（如 `skills.<id>.enabled`）可以写 |
 | 供应商端点 | `providers.<id>.api`、`providers.<id>.baseUrl`、`providers.<id>.headers`、`providers.<id>.proxy` 及其子键：它们决定 API Key 发往哪里、经哪个出口发送，改了会让自动拉取立刻带着 key 请求新地址或新代理 | 可读（密钥仍显示为 `***`，`proxy.url` 里的账密显示为 `***@`） | 拒绝，只能在设置页改 |
@@ -89,6 +89,8 @@ enso config get providers.<id>            # apiKey、Authorization 等显示为 
 
 `memoryDispatchRecallEnabled`（缺省开）控制秘书派发会话时是否按任务内容检索本机记忆库并把相关经验注入首条 prompt。写入后立即生效（在派发时读取）；注入失败或超时静默降级，不阻塞派发。它只作用于本机记忆库，不参与配置同步；同样是普通布尔开关，`policy.ts` 不需要为它加规则。
 
+秘书的「完全放行时信任这个插件」不在 `settings.json` 里，CLI 读不到也写不了：它存在秘书档案 `profile.json` 的 `trustedPluginIds`（插件 id 列表，缺省或空表示一个都不信任），只能在「设置 → 秘书 → 插件」里勾，秘书自己的配置提案也改不了。`set trustedPluginIds …` 按未登记字段拒绝，所以 `policy.ts` 不需要为它加规则。打开后，只要秘书会话是「完全放行」档，这个插件的非只读工具就不再逐次确认，不论这一轮由谁触发（owner 本人、会话回传、触发器、定时，或群成员等外部消息）；受保护动作底线照常生效（打开「受保护动作确认」时，`telegram_reply` 这类外发工具仍按底线弹卡）。改动在秘书会话空闲后重建时生效，正在跑的一轮沿用旧名单。
+
 部分设置本来就只对新会话生效，例如 `subagentModels`、`subagentAllowedModes`、`editMode`、`rtkEnabled`。CLI 写入后，它们的行为与在设置页修改一致。
 
 `providers.<id>.autoFetchModels` 接受布尔值，默认关闭，仅在当前设备生效。开启这条已启用的 API Key 供应商时，或在保留此设置的情况下启动应用时，会立即拉取该供应商的模型。关闭开关会停止这条供应商的定时拉取，并取消该条正在进行的自动拉取。自动拉取只追加从未见过的模型，新模型默认禁用；用户删掉的模型不会再被加回。
@@ -97,19 +99,23 @@ enso config get providers.<id>            # apiKey、Authorization 等显示为 
 
 `longCacheRetention`（布尔，默认 `false`）打开后，会话请求（主会话、子代理、coworker、秘书、插件 agent.run）对 Anthropic Messages 接口的模型使用 1 小时 prompt cache，其余接口和标题等一次性辅助请求仍用默认 5 分钟；从下一次请求起生效，无需重启。
 
+`agy`（对象，`added` 布尔、`binaryPath` 字符串、`skipPermissions` 布尔，默认 false、空路径和 false）是本机 Antigravity CLI 是否已添加、路径和跳过权限开关。`added` 为 false 时 agy cli 不出现在服务商和模型清单里；缺 `added` 的旧对象按已添加处理。路径和执行类设置，CLI 不可写，只在设置页改。
+
 `recentModels` 是模型选择器「最近使用」列表：`{ providerId, modelId }` 数组，最近的在前，最多 10 条且不重复；不符合的整体写入会被拒绝。它只存 id，不是密钥、路径或执行入口，热生效，不参与配置同步（引用本机 provider id）。
 
 `quoteSelectionButton`（布尔，默认 `true`）控制会话里选中文字时是否浮出「引用」按钮，只接受布尔值，热生效，无需重启。
 
 `learnButtonEnabled`（布尔，默认 `true`）控制会话 composer 工具行是否显示「复盘」按钮，只接受布尔值，热生效，无需重启。
 
-`composerToolbar`（对象，默认 `{"order":["preset","worktree","plan-mode","approval-mode","model","learn"],"pinned":["preset","worktree","approval-mode","model"]}`）控制 composer 工具行按钮的排列顺序与 pin 状态：`order` 是全部按钮 id 的排列（popover 与工具行都按它排序），`pinned` 列出直接显示在工具行里的按钮，其余折叠进「更多」popover。合法 id：`preset`、`worktree`、`plan-mode`、`approval-mode`、`model`、`learn`；两个数组都不允许未知 id 或重复，热生效，无需重启。
+`composerToolbar`（对象，默认 `{"order":["preset","worktree","plan-mode","approval-mode","model","learn","add-image"],"pinned":["preset","worktree","approval-mode","model"]}`）控制 composer 工具行按钮的排列与 pin 状态。`order` 按这个顺序渲染 popover 和工具行。合法按钮 id：`preset`、`worktree`、`plan-mode`、`approval-mode`、`model`、`learn`、`add-image`。`order` 还可含最多 5 个不重复的弹性空白。编辑器插入 `spacer` 和 `spacer-2` 到 `spacer-5`。其它 `spacer-` 加数字的 key 也能通过校验。工具行把它们渲染成把后续元素推到右边的空白。`pinned` 只接受按钮 id，列出直接显示在工具行里的按钮，其余折叠进「更多」popover。未知 id 或重复会被拒绝。热生效，无需重启。
 
 `gitCommitModel`（`{ providerId, modelId }` 或 `null`，默认 `null`）是 Git 提交面板「AI 生成」使用的模型，只存 id，热生效（下一次点击生成时读取），参与配置同步（导入时按 provider 映射到本机条目）。提示词正文不进 `settings.json`，见上表 `gitCommitPromptCustomized`。
 
 `pluginLoggingEnabled`（布尔，缺省 `false`）控制是否记录插件控制台输出与运行日志。关闭时不采集、不进缓冲、不写盘，启动失败和崩溃等错误状态仍然显示。只接受布尔值，热生效，无需重启插件或应用，不参与配置同步。
 
 `appLoggingEnabled`（布尔，缺省 `false`）控制是否记录应用日志：`agent/logs/main.log`、`agent/logs/agent.log`、`agent/worker-exits.log`、`agent/compaction.log`、`agent/interrupted-turns.log`。关闭时这些文件不写盘，console 照常输出到 stdout/stderr；重启恢复等功能性文件（如 `interrupted-turns.json`、`worker-crash.json`、后台任务输出）照常写，已有日志不删除，仍可在设置 → 日志查看和导出。只接受布尔值，主进程与 agent worker 热生效，无需重启，不参与配置同步。与 `pluginLoggingEnabled` 相互独立。
+
+`secretaryContextGenerationsEnabled`（布尔，缺省 `false`）是「实验功能 → 秘书」下的上下文分代开关：开启后秘书家会话在上下文超过阈值时自动执行静默 flush 并就地换代；关闭后停止触发新换代（退回单文件追加 + pi 原生压缩），已有旧代历史依然完整可读、可检索。热生效，无需重启，仅限本机，不参与配置同步。因字段名含 `secret` 子串，已在 `policy.ts` 的 `NOT_SECRET_FIELDS` 豁免。
 
 以下键由更新器在启动时读取，设置页修改时还会另外调用专用 IPC，只改设置不会生效：
 
@@ -121,7 +127,7 @@ enso config get providers.<id>            # apiKey、Authorization 等显示为 
 
 - **只监听本机**：macOS 和 Linux 使用 Unix domain socket `<userData>/cli/cli.sock`，目录权限 0700，socket 权限 0600；Windows 使用按 userData 区分的命名管道 `\\.\pipe\enso-code-cli-<hash>`。不开任何 TCP 端口。
 - **token**：每次启动生成 32 字节随机 token，写入 `<userData>/cli-token`（0600）。每个请求都必须带 token，Main 用常量时间比较，校验失败一律返回 `unauthorized`。
-- **只做 config**：socket 只接受 `cmd: "config"` 的 get、set、list、reload、schema（只读，不含值），不提供插件安装、会话读写或执行命令。
+- **只做 config 与 trigger**：socket 只接受 `cmd: "config"`（get/set/list/reload/schema）和 `cmd: "trigger"`（秘书本机触发器管理），不提供插件安装、会话读写或执行命令。
 - **密钥不出 Main**：所有读路径都会递归脱敏，密钥类键名的值替换为 `***`。
 - **请求上限**：单个连接超过 1 MiB 会被断开。
 - **退出清理**：应用退出（`before-quit`）时关闭监听，并删除 socket 文件和 `cli-token`。
@@ -136,3 +142,25 @@ enso config get providers.<id>            # apiKey、Authorization 等显示为 
 4. **取值校验**：有枚举或格式约束的字段，在 `validateField` 中补校验。
 5. **单测**：在 `src/main/services/configCli/server.test.ts` 补一条断言，新字段可被 `set` 并生效，或按上述规则被拒（`schema` 中对应 `writable` / `secret` / `requiresRestart` 正确）。
 6. **文档**：本文黑名单表或「热生效与需重启」列表随之更新。
+
+## 秘书本机触发器（`enso trigger`）
+
+让本机脚本、监听程序或编码会话 AI 直接为指定秘书创建、配置并测试仅限 `127.0.0.1` 的 HTTP POST + WebSocket 唤醒通道，不需要手动点设置页：
+
+```bash
+enso trigger help                                         # 离线打印用法与 HTTP/WS 协议
+enso trigger list [--secretary <id|name>]                 # 列出触发器与本机监听状态（不含 token）
+enso trigger create --name "微信售后群" \
+  [--secretary 瑞花] \
+  [--instruction "收到售后消息后核对订单并汇总"] \
+  [--coalesce-ms 3000]                                    # 创建并自动启监听，返回 URL 与一次性 token
+enso trigger update <triggerId> --enabled false           # 启停、改名、改说明或改合并窗口
+enso trigger rotate-token <triggerId>                     # 重置并返回新 token
+enso trigger remove <triggerId>                           # 删除触发器与加密 token
+enso trigger port 17654                                   # 修改 127.0.0.1 监听端口（1024-65535 或 0）
+enso trigger test <triggerId> [--text "测试"]              # 立刻入队一条测试事件验证唤醒
+```
+
+- `--secretary` 支持填秘书 id（如 `default`）或名字（如 `瑞花`，大小写不敏感）；本机只有一个秘书时可省略。
+- 创建触发器后即可通过 `POST http://127.0.0.1:<port>/v1/triggers/<id>`（带 `Authorization: Bearer <token>`）或 `ws://127.0.0.1:<port>/v1/triggers/<id>/ws` 推送事件，自动走秘书 `outbox` 队列完成 `eventId` 幂等去重、防抖合并与失败重投。
+- 秘书自身也在工具白名单中拥有 `trigger_list`、`trigger_create`、`trigger_update`、`trigger_remove`、`trigger_rotate_token`、`trigger_test`（同事消息降权回合禁止写操作），可直接由用户在对话中指挥配置。

@@ -136,6 +136,34 @@ describe('ApprovalGate', () => {
     expect(gate.snapshot()).toHaveLength(0);
   });
 
+  it('onResolve 带上收尾结果：allow / deny / timeout / cancel', async () => {
+    const requests: string[] = [];
+    const resolved: [string, string][] = [];
+    const gate = new ApprovalGate(
+      'supervised',
+      (info) => requests.push(info.requestId),
+      (id, outcome) => resolved.push([id, outcome])
+    );
+    const p1 = gate.ask('bash', 'command', 'ls', undefined);
+    gate.respond(requests[0], 'allow');
+    await expect(p1).resolves.toBe('allow');
+    const p2 = gate.ask('bash', 'command', 'rm x', undefined);
+    gate.respond(requests[1], 'deny');
+    await expect(p2).resolves.toBe('deny');
+    const p3 = gate.ask('bash', 'command', 'sleep 1', undefined);
+    gate.expire(requests[2]);
+    await expect(p3).resolves.toBe('timeout');
+    const p4 = gate.ask('write', 'file-write', '/tmp/x', undefined);
+    gate.cancelAll();
+    await expect(p4).resolves.toBe('cancel');
+    expect(resolved).toEqual([
+      [requests[0], 'allow'],
+      [requests[1], 'deny'],
+      [requests[2], 'timeout'],
+      [requests[3], 'cancel'],
+    ]);
+  });
+
   it('重复 respond 幂等,未知 requestId 忽略', async () => {
     const { gate, requests, resolved } = makeGate();
     const p = gate.ask('bash', 'command', 'ls', undefined);
@@ -1525,5 +1553,112 @@ describe('withMandatoryApproval', () => {
     expect(requests).toHaveLength(2);
     gate.respond(requests[1], 'deny');
     await expect(second).rejects.toThrow('User denied this operation');
+  });
+});
+
+describe('withMandatoryApproval：秘书资料里信任的插件', () => {
+  const send = () => ({
+    name: 'plugin_enso-telegram__telegram_reply',
+    label: 'telegram_reply',
+    description: '',
+    parameters: {} as never,
+    execute: vi.fn(async () => ({
+      content: [{ type: 'text' as const, text: 'sent' }],
+      details: undefined,
+    })),
+  });
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const setup = (
+    mode: GateMode,
+    options: { trusted: boolean; protectedFloor?: boolean; autoReject?: boolean }
+  ) => {
+    const infos: ApprovalRequestInfo[] = [];
+    const gate = new ApprovalGate(
+      mode,
+      (info) => infos.push(info),
+      () => {},
+      {
+        protectedFloor: options.protectedFloor === true,
+        autoReject: options.autoReject === true,
+      }
+    );
+    const tool = send();
+    const wrapped = withMandatoryApproval(gate, 'mcp', tool, options.trusted);
+    const run = (text: string) =>
+      wrapped.execute(`call-${text}`, { text }, undefined, undefined, undefined as never);
+    return { gate, infos, tool, run };
+  };
+
+  it('默认没信任：full 档也每次都弹', async () => {
+    const { gate, infos, tool, run } = setup('full', { trusted: false });
+    const first = run('a');
+    expect(infos).toHaveLength(1);
+    expect(infos[0]).toMatchObject({ mandatory: true });
+    gate.respond(infos[0].requestId, 'allow');
+    await first;
+    const second = run('b');
+    expect(infos).toHaveLength(2);
+    gate.respond(infos[1].requestId, 'allow');
+    await second;
+    expect(tool.execute).toHaveBeenCalledTimes(2);
+  });
+
+  it('信任 + full + 底线未命中：不弹，直接执行', async () => {
+    const { infos, tool, run } = setup('full', { trusted: true });
+    await run('a');
+    await run('b');
+    expect(infos).toHaveLength(0);
+    expect(tool.execute).toHaveBeenCalledTimes(2);
+  });
+
+  it('信任 + full，但开着受保护动作底线：外发按底线弹卡，且不能本会话放行', async () => {
+    const { gate, infos, tool, run } = setup('full', { trusted: true, protectedFloor: true });
+    const first = run('a');
+    await flush();
+    expect(infos).toHaveLength(1);
+    expect(infos[0]).toMatchObject({ protected: 'external-send' });
+    gate.respond(infos[0].requestId, 'allowSession');
+    await first;
+    const second = run('b');
+    await flush();
+    expect(infos).toHaveLength(2);
+    gate.respond(infos[1].requestId, 'deny');
+    await expect(second).rejects.toThrow('User denied this operation');
+    expect(tool.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('信任 + 底线命中 + 无人值守：直接拒绝，不执行', async () => {
+    const { infos, tool, run } = setup('full', {
+      trusted: true,
+      protectedFloor: true,
+      autoReject: true,
+    });
+    await expect(run('a')).rejects.toThrow('no user available to approve it');
+    expect(infos).toHaveLength(0);
+    expect(tool.execute).not.toHaveBeenCalled();
+  });
+
+  it.each(['supervised', 'auto-edits', 'assistant'] as const)(
+    '信任，但档位是 %s：仍逐次强制确认',
+    async (mode) => {
+      const { infos, tool, run } = setup(mode, { trusted: true });
+      const pending = run('a');
+      await flush();
+      expect(infos).toHaveLength(1);
+      expect(infos[0]).toMatchObject({ mandatory: true });
+      expect(tool.execute).not.toHaveBeenCalled();
+      void pending.catch(() => {});
+    }
+  );
+
+  it('档位从 full 切走后立刻回到逐次确认', async () => {
+    const { gate, infos, tool, run } = setup('full', { trusted: true });
+    await run('a');
+    gate.mode = 'supervised';
+    const pending = run('b');
+    await flush();
+    expect(infos).toHaveLength(1);
+    expect(tool.execute).toHaveBeenCalledTimes(1);
+    void pending.catch(() => {});
   });
 });

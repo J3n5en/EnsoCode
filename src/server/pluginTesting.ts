@@ -17,6 +17,7 @@ export async function mountMain(activate, options = {}) {
     const fn = host[api];
     if (typeof fn === 'function') return fn(...args);
     if (api === 'config.get') return options.config ?? {};
+    if (api === 'ui.notify') return Promise.resolve({ status: 'sent' });
     return undefined;
   };
 
@@ -41,6 +42,7 @@ export async function mountMain(activate, options = {}) {
       notify: (...args) => call('ui.notify', args),
       view: {
         emit: (...args) => call('ui.view.emit', args),
+        emitToSession: (...args) => call('ui.view.emitToSession', args),
         open: (...args) => call('ui.view.open', args),
       },
       status: { update: (...args) => call('ui.status.update', args) },
@@ -66,6 +68,10 @@ export async function mountMain(activate, options = {}) {
         turnEndListeners.add(entry);
         return () => turnEndListeners.delete(entry);
       },
+      setBadges: (...args) => call('session.setBadges', args),
+      getMetadata: (...args) => call('session.getMetadata', args),
+      setMetadata: (...args) => call('session.setMetadata', args),
+      listMetadata: (...args) => call('session.listMetadata', args),
     },
     composer: {
       readDraft: (...args) => call('composer.readDraft', args),

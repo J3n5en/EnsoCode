@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import {
   app,
@@ -8,17 +9,20 @@ import {
   shell,
   utilityProcess,
 } from '@platform';
+import type { ExtensionPluginManifest } from '@shared/extensionPlugins/manifest';
 import type { PluginHostCapabilities } from '@shared/extensionPlugins/protocol';
 import { isHeadlessRun } from '@shared/headlessRun';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { readSettings } from '../../ipc/settings';
+import { type NotifyDesktop, notifyDesktop } from '../desktopHooks';
 import { setNativeAgentTypeSource } from '../pluginRuntime';
+import type { PushPayload } from '../pushNotifier';
 import { remoteLeaderId } from '../remoteRenderer/senders';
 import { broadcastToRenderers, localMainContents, rendererById } from '../renderers';
 import { isSessionMuted } from '../sessionMuteGate';
 import { BUILTIN_MARKET } from './builtinMarket';
 import { DraftBroker } from './draftBroker';
-import type { GateDeps } from './gate';
+import type { GateDeps, PluginNotification, PluginNotifyTarget } from './gate';
 import type { OwnerBindings } from './injectTrust';
 import { envMarketSources, marketPublicKeys, PluginMarket } from './market';
 import { pluginError } from './process';
@@ -68,6 +72,118 @@ export type PluginSessionDirectory = Required<NonNullable<GateDeps['sessions']>>
 /** 会话列表与状态由持有权威记录的 agent IPC 注入，避免这里反向依赖它 */
 export function setPluginSessionDirectory(directory: PluginSessionDirectory | null): void {
   sessionDirectory = directory;
+}
+
+/** Main 侧恢复会话；不归 Main 恢复的会话返回 null */
+export type PluginSessionResume = (
+  sessionId: string
+) => Promise<{ ok: boolean; error?: string } | null>;
+
+let sessionResume: PluginSessionResume | null = null;
+
+export function setPluginSessionResume(resume: PluginSessionResume | null): void {
+  sessionResume = resume;
+}
+
+/** 替用户回答提问由持有会话的 agent IPC 注入 */
+export type PluginAskAnswerer = NonNullable<GateDeps['answerAsk']>;
+
+let askAnswerer: PluginAskAnswerer | null = null;
+
+export function setPluginAskAnswerer(answerer: PluginAskAnswerer | null): void {
+  askAnswerer = answerer;
+}
+
+/** 推给离线或在后台的手机；由持有配对连接的 agent IPC 注入 */
+export type PluginPhonePush = (payload: PushPayload) => void;
+
+let phonePush: PluginPhonePush | null = null;
+
+export function setPluginPhonePush(push: PluginPhonePush | null): void {
+  phonePush = push;
+}
+
+/**
+ * 插件通知分发到桌面与手机。key 落成通知 tag：同 key 的新通知替换旧的；
+ * 没有 key 的手机通知各占一条。手机载荷的 sessionId 恒为空、目标放 openSessionId：
+ * 旧 SW 只认 sessionId 当 tag，这样插件通知在旧手机上也绝不会和会话审批通知同组。
+ * 有推送通道就算送达，哪怕此刻没有在后台的手机。
+ */
+export function deliverPluginNotification(
+  input: PluginNotification,
+  out: {
+    desktop: NotifyDesktop['notifyPlugin'];
+    phone: PluginPhonePush | null;
+    open: (pluginId: string, target: PluginNotifyTarget) => Promise<void>;
+  }
+): boolean {
+  const { pluginId, title, body, open } = input;
+  const tag = input.key !== undefined ? `plugin:${pluginId}:${input.key}` : undefined;
+  const desktop = out.desktop({
+    title,
+    body,
+    ...(tag ? { tag } : {}),
+    ...(open
+      ? {
+          onClick: () =>
+            void out.open(pluginId, open).catch((error) => {
+              console.warn('[plugins] notification open failed', error);
+            }),
+        }
+      : {}),
+  });
+  if (!input.phone || !out.phone) return desktop;
+  out.phone({
+    title,
+    body,
+    sessionId: '',
+    pending: false,
+    tag: tag ?? `plugin:${pluginId}:${randomUUID()}`,
+    ...(open?.sessionId ? { openSessionId: open.sessionId } : {}),
+  });
+  return true;
+}
+
+/** 点开时再查一次：插件已停用、没了 ui.view 或清单里没了这个页面，返回 null（只切会话） */
+export function pluginViewOnOpen(
+  manifest: ExtensionPluginManifest | null | undefined,
+  target: PluginNotifyTarget
+): { viewId: string; title: string } | null {
+  if (!target.view || !manifest?.permissions.includes('ui.view')) return null;
+  const viewId = target.view.viewId;
+  const view = manifest.contributes.views.find((v) => v.id === viewId);
+  return view ? { viewId: view.id, title: view.title } : null;
+}
+
+/** 点开插件通知：先切到会话，再打开本插件的侧栏页面 */
+async function openPluginNotification(pluginId: string, target: PluginNotifyTarget): Promise<void> {
+  await notifyDesktop().focusSession(target.sessionId);
+  const view = pluginViewOnOpen(service?.enabledManifest(pluginId), target);
+  if (!view) return;
+  await getDraftBroker().request(
+    localMainContents()?.id ?? null,
+    target.sessionId,
+    'openPluginView',
+    { pluginId, ...view },
+    SESSION_UI_TIMEOUT_MS
+  );
+}
+
+/**
+ * 先让窗口拉起会话；窗口里没有它（如没打开的秘书会话）就退到 Main 侧恢复。
+ * Main 不接手的会话照报窗口的原因。
+ */
+export async function wakePluginSession(input: {
+  ensure: () => Promise<unknown>;
+  resume?: () => Promise<{ ok: boolean; error?: string } | null>;
+}): Promise<void> {
+  try {
+    await input.ensure();
+  } catch (error) {
+    const resumed = await input.resume?.();
+    if (!resumed) throw error;
+    if (!resumed.ok) throw new Error(resumed.error ?? '恢复会话失败');
+  }
 }
 
 /** 新建会话要等权威记录创建完成，比草稿操作慢 */
@@ -162,6 +278,8 @@ export function getExtensionPlugins(): ExtensionPluginService {
     capabilities,
     sessionBridge: () => sessionBridge,
     fork: (modulePath, args, options) => utilityProcess.fork(modulePath, args, options),
+    // 开发时插件 stdout 也照常出现在终端；打包后只进日志
+    mirrorPluginOutput: !app.isPackaged,
     autoUpdatePlugins: () => {
       const persisted = readSettings()?.['enso-settings'] as
         | { state?: { pluginAutoUpdate?: unknown } }
@@ -200,20 +318,30 @@ export function getExtensionPlugins(): ExtensionPluginService {
           contactBridge.setStatus(pluginId, channelId, input);
         },
       },
-      notify: (title, body) => {
-        if (!notification.isSupported()) return false;
-        notification.show({ title, body });
-        return true;
-      },
+      notify: (input) =>
+        deliverPluginNotification(input, {
+          desktop: (options) => notifyDesktop().notifyPlugin(options),
+          phone: phonePush,
+          open: openPluginNotification,
+        }),
       sessionMuted: (sessionId) => isSessionMuted(sessionId),
-      viewEvent: (pluginId, name, data) => {
-        broadcastToRenderers(IPC_CHANNELS.EXTENSION_PLUGINS_VIEW_EVENT, { pluginId, name, data });
+      answerAsk: (sessionId, requestId, answer) =>
+        askAnswerer
+          ? askAnswerer(sessionId, requestId, answer)
+          : { ok: false, error: '当前环境不能回答提问' },
+      viewEvent: (pluginId, name, data, sessionId) => {
+        broadcastToRenderers(IPC_CHANNELS.EXTENSION_PLUGINS_VIEW_EVENT, {
+          pluginId,
+          name,
+          data,
+          ...(sessionId !== undefined ? { sessionId } : {}),
+        });
       },
       composer: (target, op, payload) =>
         getDraftBroker().request(target.origin, target.sessionId, op, payload),
       sessions: {
         list: (origin) => sessionDirectory?.list(origin) ?? [],
-        listAll: () => sessionDirectory?.listAll() ?? [],
+        listAll: (options) => sessionDirectory?.listAll(options) ?? [],
         status: (sessionId) =>
           sessionDirectory?.status(sessionId) ?? {
             sessionId,
@@ -238,15 +366,13 @@ export function getExtensionPlugins(): ExtensionPluginService {
       },
       // 发起窗口一定活着（它刚调用了插件），优先交给它。后台投递没有发起窗口时退到主窗口，
       // 服务器模式下本机主窗口恒为 null，再退到远端主界面
-      wakeSession: async (sessionId, origin) => {
+      wakeSession: (sessionId, origin) => {
         const target = origin ?? localMainContents()?.id ?? remoteLeaderId(false) ?? null;
-        await getDraftBroker().request(
-          target,
-          sessionId,
-          'ensureSession',
-          {},
-          SESSION_UI_TIMEOUT_MS
-        );
+        return wakePluginSession({
+          ensure: () =>
+            getDraftBroker().request(target, sessionId, 'ensureSession', {}, SESSION_UI_TIMEOUT_MS),
+          resume: async () => (sessionResume ? sessionResume(sessionId) : null),
+        });
       },
       mcpTools: (target, signal) => (mcpBridge ? mcpBridge.mcpTools(target, signal) : noMcp()),
       mcpCall: (target, server, tool, args, signal) =>

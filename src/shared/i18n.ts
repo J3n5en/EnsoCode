@@ -29,6 +29,9 @@ export const zhTranslations: Record<string, string> = {
   'Mirror every reply': '同步镜像',
   'Off by default. Every reply in the secretary conversation is sent here, not just milestones.':
     '默认关闭。秘书会话里每一轮回复都发到这里，不只是里程碑。',
+  'Show progress': '显示处理过程',
+  'Off by default. When on, this channel shows the typing indicator, a "Working…" placeholder and tool steps while the secretary works, and the placeholder is replaced in place when the reply is ready. When off, only the final reply is sent and the typing indicator is hidden.':
+    '默认关闭。开启后处理期间会显示「正在输入」状态、处理中占位和工具步骤进度，回复就绪时原位替换；关闭后只发最终回复，并隐藏「正在输入」状态。',
   'Allow viewing memory titles': '允许查看记忆标题',
   'No buttons: questions and cards arrive as numbered text.':
     '没有按钮：提问和确认卡会变成编号文本。',
@@ -67,8 +70,11 @@ export const zhTranslations: Record<string, string> = {
   Unbind: '解绑',
   'Change bot': '更换 bot',
   'Allow confirming cards from Telegram': '允许从 Telegram 确认卡片',
-  'On by default. A tap on your phone can confirm settings, skill, tool, takeover and cleanup cards. Those cards change which projects the secretary sees, what it may take over, which skills and tools it installs and what it cleans up. Approvals are never handled from Telegram.':
-    '默认打开：手机上的一个按钮就能确认设置、技能、工具、接管与清理卡片——这些卡片能改秘书的可见项目、接管范围，装 skill 和工具，也能清理分支与会话。审批无论如何都不能从 Telegram 处理。',
+  'On by default. A tap on your phone can confirm settings, skill, tool, takeover and cleanup cards. Those cards change which projects the secretary sees, what it may take over, which skills and tools it installs and what it cleans up. Approvals have their own switch below.':
+    '默认打开：手机上的一个按钮就能确认设置、技能、工具、接管与清理卡片——这些卡片能改秘书的可见项目、接管范围，装 skill 和工具，也能清理分支与会话。审批由下面单独的开关管。',
+  'Approve from Telegram': '允许从 Telegram 审批',
+  'Off by default. Approval cards from every conversation go to your private chat only. When on, file edits and ordinary commands get Approve and Deny buttons; high-risk actions (git push, deletes, publishing, secrets, MCP tools) still need the computer.':
+    '默认关闭。所有会话的审批卡只发到你的私聊。打开后，改文件和普通命令带「批准」「拒绝」按钮；高危操作（git push、删除、发布、密钥、MCP 工具）仍然只能在电脑上审批。',
   'No system keychain available: the bot token is stored unencrypted on this machine.':
     '系统钥匙串不可用：bot token 会以明文存在这台机器上。',
   'Bot verified': 'bot 已校验',
@@ -269,13 +275,22 @@ export const zhTranslations: Record<string, string> = {
   'Application update settings': '应用更新设置',
   'Current version': '当前版本',
   'Check for updates': '检查更新',
+  'Restart EnsoCode on the host computer to update?': '重启宿主电脑上的 EnsoCode 来更新？',
+  'EnsoCode on the host computer will restart. Running sessions may be interrupted, and the connection will drop briefly.':
+    '宿主电脑上的 EnsoCode 会重启，正在运行的会话可能被打断，连接会短暂断开。',
   'Checking for updates…': '正在检查更新…',
+  'Checking…': '检查中…',
   'New version {{version}} found': '发现新版本 {{version}}',
+  'A new version is available': '发现新版本',
   'You are on the latest version': '已是最新版本',
+  'You are up to date': '已是最新',
   'Downloading update… {{percent}}%': '正在下载更新… {{percent}}%',
   'New version {{version}} is downloaded. Restarting waits for the current tool to finish; background commands keep running.':
     '新版本 {{version}} 已下载。重启会在当前工具结束后进行，转到后台的命令会接着跑。',
+  'Update downloaded. Restart to install.': '更新已下载可重启安装',
+  'Automatic updates are not supported on this platform': '当前平台不支持自动更新',
   'Update check failed': '检查更新失败',
+  'Update check failed: {{error}}': '检查失败：{{error}}',
   'Restart to update': '重启更新',
   'Restart to update is already in progress. Please wait.': '正在重启更新，请稍候',
   'No downloaded update to install. Check for updates again.':
@@ -635,6 +650,14 @@ export const zhTranslations: Record<string, string> = {
     '执行 bash 和 PowerShell 命令前先用 dcg 检查。命中 git reset --hard、递归删除等危险命令时，即使在完全放行模式下也必须由你确认。新会话生效。',
   'Not available on this platform': '当前平台不可用',
   'Installed v{{version}}': '已安装 v{{version}}',
+  'Installed v{{installed}} (v{{version}} available)':
+    '已安装 v{{installed}}（可升级到 v{{version}}）',
+  'Upgrade to v{{version}}': '升级到 v{{version}}',
+  'Upgrading…': '正在升级…',
+  'Block mass process kills (system.processes)': '拦截批量杀进程（system.processes）',
+  'Also check commands like pkill, killall and kill -1 that signal processes by pattern. New conversations only. Requires dcg v0.17.2 or later.':
+    '同时检查 pkill、killall、kill -1 等按模式批量向进程发信号的命令。仅新会话生效。需要 dcg v0.17.2 或更高版本。',
+  'Upgrade dcg to v0.17.2 or later to enable this.': '将 dcg 升级到 v0.17.2 或更高版本后可开启。',
   'Not installed': '未安装',
   Install: '安装',
   Uninstall: '卸载',
@@ -726,6 +749,7 @@ export const zhTranslations: Record<string, string> = {
   'Use full chat width': '铺满两侧',
   'Use reading width': '恢复两侧留白',
   'Toggle side panel': '折叠/展开右侧面板',
+  'Close side panel': '关闭右侧面板',
   'Toggle side panel fullscreen': '右侧面板全屏',
   'Toggle minimize to tray': '切换最小化到托盘',
   'Works while the app is in the tray': '应用在托盘时也能切换',
@@ -816,6 +840,8 @@ export const zhTranslations: Record<string, string> = {
   'Scheduled: {{summary}}': '定时：{{summary}}',
   'Session updates': '会话更新',
   'Session updates: {{summary}}': '会话更新：{{summary}}',
+  'Context refresh: saving notes before starting a fresh context': '上下文换代：先把要记的写进记忆',
+  'Context snapshot carried over from the previous generation': '上一代上下文的交接简报',
   '{{count}} thinking steps': '{{count}} 段思考',
   Activity: '过程',
   'After you send a new message, fold earlier turns down to the question, timestamp and duration; the latest turn stays expanded':
@@ -1060,6 +1086,22 @@ export const zhTranslations: Record<string, string> = {
   'Refresh model info': '刷新模型信息',
   'Refresh all models and info': '拉取全部模型与模型信息',
   'Refresh provider models': '刷新此服务商的模型',
+  'agy cli (experimental)': 'agy cli（实验）',
+  'Uses the agy already signed in on this machine': '使用本机已登录的 agy',
+  'Runs sessions through the local agy acp command. EnsoCode does not sign in for you.':
+    '会话通过本机 agy acp 运行。EnsoCode 不会替你登录。',
+  'Binary path': '二进制路径',
+  'Leave empty to find agy on PATH or in ~/.local/bin.': '留空则在 PATH 或 ~/.local/bin 里找 agy。',
+  'Skip permissions': '跳过权限确认',
+  'Passes --dangerously-skip-permissions. agy will not ask before commands or edits.':
+    '会传 --dangerously-skip-permissions。agy 在执行命令和改文件前不再询问。',
+  'Detect again': '重新检测',
+  'Signed in': '已登录',
+  'Not signed in': '未登录',
+  'agy is not installed': '未安装 agy',
+  'agy is older than 1.5.1': 'agy 低于 1.5.1',
+  'Status unknown': '状态未知',
+  'Run agy in a terminal to sign in, then detect again.': '在终端运行 agy 完成登录，然后重新检测。',
   'Refresh failed': '刷新失败',
   'Model info updated': '模型信息已更新',
   'Model info refresh failed, using cache': '模型信息刷新失败，仍使用缓存',
@@ -1156,6 +1198,7 @@ export const zhTranslations: Record<string, string> = {
   'Session choice overrides the project default.': '会话里手动选的模型优先于项目默认。',
   'Conversation title summary': '会话标题总结',
   'Git commit generation': 'Git Commit 生成',
+  'Not configured': '未配置',
   'Model and prompt used by the AI button in the Git commit panel.':
     'Git 提交面板「AI 生成」按钮使用的模型与提示词。',
   'Select provider': '选择服务商',
@@ -1184,7 +1227,6 @@ export const zhTranslations: Record<string, string> = {
   'Click to retry': '点击重试',
   'Selected model is unavailable — falls back to the default model.':
     '所选模型已不可用——将回退到默认模型。',
-  'No default model': '未设置默认模型',
   'No usable models': '没有可用模型',
   'Image generation': '生图模型',
   'Default image generation model': '默认生图模型',
@@ -1195,7 +1237,21 @@ export const zhTranslations: Record<string, string> = {
   'No image generation models available': '没有可用的图像生成模型',
   'Enable a model and configure valid provider credentials first.':
     '请先启用模型并配置有效的服务商凭证。',
-  'Default model changed: {{previous}} → {{next}}': '默认模型已更改：{{previous}} → {{next}}',
+  'Unavailable: {{model}} · {{reason}}': '不可用：{{model}} · {{reason}}',
+  'New conversations will not switch to another model. Pick a usable default model or fix its provider.':
+    '新会话不会改用其他模型。请重新选择可用的默认模型，或修复它的服务商配置。',
+  'Project default model': '项目默认模型',
+  'Group default model': '分组默认模型',
+  '{{scope}} "{{model}}" is unavailable: {{reason}}. No other model will be used. Fix it in Settings or choose a model for this conversation.':
+    '{{scope}}「{{model}}」不可用：{{reason}}。不会改用其他模型；请到设置里修复，或为本会话手动选择模型。',
+  'no model is selected': '未选择模型',
+  'its provider no longer exists': '所属服务商已不存在',
+  'its provider is disabled': '所属服务商已停用',
+  'its provider only serves approval classifiers': '所属服务商只能用于代审分类',
+  "the model is not in its provider's model list": '该模型已不在服务商的模型列表中',
+  'the model is disabled': '该模型已停用',
+  'its provider has no API key': '所属服务商未配置 API Key',
+  'its subscription account is not signed in': '所属订阅账号未登录',
   'Subscription credentials are loading. API-key models remain available.':
     '正在加载订阅凭证，API Key 模型仍可使用。',
   'Subscription credentials could not be loaded: {{error}}': '无法加载订阅凭证：{{error}}',
@@ -2312,9 +2368,12 @@ export const zhTranslations: Record<string, string> = {
   'Off by default. Record plugin console output and runtime logs to disk. Startup failures and crashes are still shown.':
     '默认关闭。开启后将插件控制台输出与运行日志写入磁盘；关闭时启动失败和崩溃等错误状态仍会显示。',
   'Plugin logging is off': '插件日志未开启',
-  'New plugin logs are not recorded while off. Existing log files are kept.':
-    '当前不会记录新的插件日志，已有日志文件不会删除。',
+  'Only recent logs are kept in memory while off and are lost on restart. Existing log files are kept.':
+    '关闭时只在内存里保留最近的日志，重启后丢失；已有日志文件不会删除。',
   'Enable plugin logging': '开启插件日志',
+  'Log source': '日志来源',
+  'Recent (memory)': '最近（内存）',
+  'Log file': '日志文件',
   'Record app logs': '记录应用日志',
   'Off by default. Write main process and agent logs to disk. Files needed for restart recovery are always kept.':
     '默认关闭。开启后将主进程与 Agent 日志写入磁盘；重启恢复等功能需要的文件始终照常保存。',
@@ -2408,6 +2467,11 @@ export const zhTranslations: Record<string, string> = {
   'Loading…': '加载中…',
   '(no log available)': '(暂无日志)',
   'Context compacted': '上下文已压缩',
+  'Started a new context': '已开启新上下文',
+  'Started a new context · {{time}}': '已开启新上下文 · {{time}}',
+  'Context generations': '上下文分代',
+  'Start a fresh context file with a brief when the secretary conversation grows large, keeping a continuous timeline across generations. Turn off to fall back to standard compaction; existing history remains readable.':
+    '当秘书会话上下文较长时，自动整理记忆并带着状态简报开启新一代上下文文件，桌面与手机保持连续时间线。关闭后退回原生压缩，已分代的历史仍可完整翻阅。',
   '{{kind}} · {{before}} → {{after}} · freed {{percent}}%':
     '{{kind}} · {{before}} → {{after}} · 释放 {{percent}}%',
   'Context compacted ({{tokens}} tokens before)': '上下文已压缩（压缩前 {{tokens}} tokens）',
@@ -2437,6 +2501,50 @@ export const zhTranslations: Record<string, string> = {
   'When to use it, e.g. cheap and fast for simple subtasks':
     '什么时候用它，例如：便宜快，适合简单子任务',
   'Add model': '添加模型',
+  'Add model manually': '手动添加模型',
+  'Quick setup wizard': '快速配置向导',
+  'No subagent models yet': '还没有子代理模型',
+  'Preferred fallback': '首选兜底',
+  'Model unavailable': '模型不可用',
+  'The agent sees this entry with suffix #{{count}}': '主 agent 看到的名称带后缀 #{{count}}',
+  'Disabled ({{count}})': '已停用 ({{count}})',
+  'Pick models only for the roles you need; empty roles are skipped. Roles may share a model.':
+    '只给需要的角色选模型，留空的角色会跳过；不同角色可以选同一个模型。',
+  'Write mode': '写入方式',
+  Customized: '已自定义',
+  'Selection description': '选型描述',
+  'Click to add a description…': '点击编辑添加选型描述…',
+  'Existing models': '已有模型',
+  'Append to existing list': '追加到现有列表',
+  'Replace existing list': '替换现有列表',
+  'Skip this role': '跳过此角色',
+  'Will add {{count}} models (skipping {{skipped}} roles)':
+    '将添加 {{count}} 个模型（跳过 {{skipped}} 个角色）',
+  'Scout · Research': 'Scout · 调研探索',
+  'Read code, search docs, summarize findings.': '读代码、搜索、查文档并汇总结论。',
+  'scout research': 'scout 调研',
+  'Use for lookups and read-only exploration: reading code, searching the repo, checking docs, and summarizing findings. Fast and cheap; do not use it for architecture decisions.':
+    '用于查找和只读探索：读代码、搜索仓库、查文档、汇总结论。快且便宜；不要用它做架构决策。',
+  'Worker · Implementation': 'Worker · 编码实现',
+  'Main coding, bug fixes, scoped subtasks.': '主要编码、修 bug、可独立完成的编码子任务。',
+  'worker build': 'worker 实现',
+  'Use for the main coding work: implementing features, fixing bugs, and self-contained coding subtasks with a clear scope.':
+    '用于主要编码工作：实现功能、修复 bug，以及范围清晰、可独立完成的编码子任务。',
+  'Reviewer · Deep review & architecture': 'Reviewer · 深度评审/架构',
+  'Code review, architecture, hard debugging.': '代码评审、架构权衡、疑难排障。',
+  'reviewer review': 'reviewer 评审',
+  'Use for code review, architecture trade-offs, and hard debugging. Strongest reasoning but slower and pricier; do not use it for bulk scanning.':
+    '用于代码评审、架构权衡和疑难排障。推理最强但更慢更贵；不要用它做批量扫描。',
+  'Tester · Tests': 'Tester · 测试编写',
+  'Failing tests first (TDD), unit coverage.': 'TDD 先写失败的测试，补充单元测试覆盖。',
+  'tester tests': 'tester 测试',
+  'Use for writing tests: failing tests first for TDD, and adding unit test coverage to existing code.':
+    '用于编写测试：TDD 先写失败的测试，为已有代码补充单元测试覆盖。',
+  'Light · Mechanical edits & fallback': '轻量 · 机械改动/兜底',
+  'Bulk mechanical edits, formatting, errands.': '批量机械替换、格式化、高吞吐跑腿。',
+  'light errands': '轻量跑腿',
+  'Use for bulk mechanical replacements, formatting, and high-throughput errands, or as a fallback for exploration. Cheapest; not for tasks that need judgment.':
+    '用于批量机械替换、格式化等高吞吐跑腿，也可作为探索的兜底。最便宜；不用于需要判断的任务。',
   Delete: '删除',
   Archived: '已归档',
   'Clean up archived': '清理已归档',
@@ -2551,6 +2659,9 @@ export const zhTranslations: Record<string, string> = {
   'Clear goal': '清除目标',
   'Waiting for upstream recovery': '等待上游恢复',
   'Waiting for upstream recovery · next {{time}}': '等待上游恢复 · 下次 {{time}}',
+  'Goal not closed': '目标未关闭',
+  'The goal was reported complete but is still open on this session':
+    '目标已报完成，但会话上的目标没有关闭',
   'Quota exhausted': '额度用完',
   'Quota exhausted · next {{time}}': '额度用完 · 下次 {{time}}',
   'Stop auto-retry': '停止自动重试',
@@ -2930,9 +3041,16 @@ export const zhTranslations: Record<string, string> = {
   'Pin buttons to the toolbar, drag to reorder': '点图钉把按钮固定到工具行，拖动把手排序',
   'Pin to toolbar': '固定到工具行',
   'Unpin from toolbar': '从工具行收起',
+  'Add image': '添加图片',
+  'Edit toolbar layout': '编辑工具行布局',
+  'Done editing': '完成',
+  'Edit mode: drag to reorder, insert or remove spacers': '编辑模式：拖动排序，插入或移除空白',
+  'Insert flexible space': '插入弹性空白',
+  'Remove flexible space': '移除弹性空白',
+  'Flexible space': '弹性空白',
   'Composer toolbar buttons': '输入框工具行按钮',
-  'Pin buttons with the pin icon in the composer More menu; drag the handles there to reorder. Unpinned buttons fold into the More menu':
-    '在输入框「更多」菜单里点图钉固定按钮、拖把手排序；未固定的按钮折叠进「更多」菜单',
+  'Pin buttons in the composer More menu, drag to reorder, and use Edit mode to insert flexible spaces. Unpinned buttons fold into the More menu':
+    '在「更多」菜单里用图钉固定按钮、拖动排序，编辑模式可插入弹性空白。未固定的按钮折叠进「更多」菜单',
   // 状态栏段名（设置弹层行标签 + 状态栏 hover title 前缀）
   Turns: '轮次',
   Duration: '耗时',
@@ -3129,6 +3247,19 @@ export const zhTranslations: Record<string, string> = {
     '所选文件是符号链接，请换一个位置保存。',
   'These instructions were skipped because their source files are missing or unreadable:':
     '以下指令的源文件已丢失或无法读取，未包含在配置包中：',
+  'These model references were skipped because their provider or model is not in this export:':
+    '以下模型引用指向的服务商或模型不在本次导出中，未写入配置包：',
+  'Subagent model': '子代理模型',
+  'Agent type model': '子代理类型的模型',
+  'Title summary model': '标题总结模型',
+  'Git commit model': 'Git Commit 模型',
+  'Image generation model': '生图模型',
+  'Memory distill model': '记忆蒸馏模型',
+  'Smart compact model': '智能压缩模型',
+  'Approval reviewer': '审批复核模型',
+  '{{label}} ({{providerId}} / {{modelId}})': '{{label}}（{{providerId}} / {{modelId}}）',
+  '{{label}} {{id}} ({{providerId}} / {{modelId}})':
+    '{{label}} {{id}}（{{providerId}} / {{modelId}}）',
   'Skill, instruction, and system prompt contents require an encrypted export.':
     '技能、指令和系统提示词正文需要使用加密导出。',
   'Invalid import request.': '导入请求无效。',
@@ -3536,8 +3667,8 @@ export const zhTranslations: Record<string, string> = {
   'Off by default. /memory lists titles only, never the memory text.':
     '默认关闭。/memory 只列标题，不显示记忆正文。',
   'Mirroring every conversation to Telegram': '正在把所有对话同步到 Telegram',
-  'Every reply in the secretary conversation is sent to your phone, not just milestones. Silent turns arrive as a one-line summary. Telegram messages are not end-to-end encrypted and stay on Telegram servers. Send /sync off in Telegram to stop.':
-    '秘书会话里每一轮回复都会发到手机，不再只发里程碑；静默回合只发一行摘要。Telegram 消息不是端到端加密的，会存在 Telegram 的服务器上。在 Telegram 发 /sync off 可以关掉。',
+  'Every reply in the secretary conversation is sent to your phone, not just milestones. Silent turns stay quiet. Telegram messages are not end-to-end encrypted and stay on Telegram servers. Send /sync off in Telegram to stop.':
+    '秘书会话里每一轮回复都会发到手机，不再只发里程碑；静默回合不打扰。Telegram 消息不是端到端加密的，会存在 Telegram 的服务器上。在 Telegram 发 /sync off 可以关掉。',
   'Only milestones go to Telegram. Send /sync in Telegram to mirror every reply; /last replays the latest round.':
     '目前只把里程碑发到 Telegram。在 Telegram 发 /sync 可以把每一轮回复都同步过去；/last 回看最近一轮。',
   'Followed from the phone: {{count}}': '手机关注的 {{count}} 个任务',
@@ -4168,6 +4299,8 @@ export const zhTranslations: Record<string, string> = {
   'From a to-do': '来自待办',
   'One-off': '一次性',
   Workbench: '工作台',
+  'Back to workbench': '返回工作台',
+  '{{count}} completed today': '今日已交付 {{count}} 项',
   // 秘书看板（日报）：按天回看
   'Daily board': '看板',
   'Previous day': '前一天',
@@ -4223,13 +4356,31 @@ export const zhTranslations: Record<string, string> = {
   'Dispatch worktree': '派出会话 worktree',
   'Running dispatches at most': '进行中派出会话上限',
   'Watch running sessions automatically': '自动巡检进行中的会话',
+  'Checks active sessions periodically and only notifies you if one stalls or leaves background tasks running.':
+    '定期巡检进行中的会话，只在停住或遗留后台任务时提醒你。',
   'While anything is running the secretary checks it and only reports an anomaly: a goal session idle for 3 minutes with an unfinished goal and no live background task, idle for 20 minutes with a background task that never woke it, or running for 30 minutes without any event. Every hour it also reports background tasks left running in finished sessions; nothing is killed. Nothing is sent when all is well.':
     '只要有会话在跑，秘书就定期检查，只在发现异常时推一条：goal 会话空闲 3 分钟、目标没完成且没有在跑的后台任务；空闲 20 分钟、后台任务一直没叫醒它；或运行 30 分钟没有任何事件。每小时还会汇报已完成会话里遗留的后台任务，不杀进程。一切正常时什么都不推。',
   'Patrol on': '巡检开',
   'Patrol off': '巡检关',
   'Clean up without asking': '清理不用确认',
-  "Off by default. When on, this secretary's cleanup deletes immediately, with no confirmation card: merged local branches and their worktrees. Sessions are only archived, never deleted. Unmerged branches, branches in use, feat/secretary-agent, main, the current branch and worktrees with uncommitted changes are still refused or skipped.":
-    '默认关。打开后，这个秘书的清理直接删除，不再弹确认卡：已合并的本地分支，以及对应的 worktree。会话只是归档，不会删除。没合并的分支、正在使用的分支、feat/secretary-agent、main、当前分支，以及有未提交改动的 worktree，照旧拒绝或跳过。',
+  'Deletes merged local branches and their worktrees without a confirmation card; active, unmerged, or dirty worktrees are always skipped.':
+    '跳过确认卡直接清理已合并的本地分支与 worktree；未合并、使用中或有未提交改动的一律跳过。',
+  'Off by default. In Full access, calls this plugin’s tools without asking first on any turn; protected actions still ask.':
+    '默认关闭。完全放行时，任意轮次都直接调用该插件工具，不再逐次确认；受保护动作照常拦。',
+  'Check a plugin to give the secretary its agent tools and skills. Non-read-only tools ask for approval unless trusted below.':
+    '勾选后秘书可使用该插件的工具和技能；非只读工具默认逐次询问，除非在下方开启信任。',
+  'Skills the secretary may use. New proposals always wait for your confirmation.':
+    '秘书可使用的技能；新增或修改提案都需你确认后才写入。',
+  'Custom Python/Node tools created by the secretary. Non-read-only tools ask for approval on every call.':
+    '秘书自建的 Python / Node 工具；非只读工具每次调用都会询问确认。',
+  'On by default. Confirm dispatch, skill, tool, takeover and cleanup cards on your phone.':
+    '默认开启。可在手机上直接确认派发、技能、工具、接管与清理卡片。',
+  'Off by default. Approve routine edits and commands from private chat; high-risk actions still require the desktop.':
+    '默认关闭。可在私聊中审批常规改动与命令，高风险操作仍需在电脑端确认。',
+  'Off by default. Show typing indicator and step progress before the final reply.':
+    '默认关闭。在最终回复前展示输入状态与步骤进度。',
+  "Off by default. When on, this secretary's cleanup deletes immediately, with no confirmation card: merged local branches and their worktrees. Sessions are only archived, never deleted. Unmerged branches, branches in use, base branches (default branch, main, master), the current branch and worktrees with uncommitted changes are still refused or skipped.":
+    '默认关。打开后，这个秘书的清理直接删除，不再弹确认卡：已合并的本地分支，以及对应的 worktree。会话只是归档，不会删除。没合并的分支、正在使用的分支、基线分支（默认分支、main、master）、当前分支，以及有未提交改动的 worktree，照旧拒绝或跳过。',
   'Cleanup without confirmation': '清理不用确认',
   'Cleanup asks first': '清理先确认',
   'One page: name, avatar, visible projects and patrol. Every field has a default.':
@@ -4243,16 +4394,20 @@ export const zhTranslations: Record<string, string> = {
   'Edit here': '就地修改',
   'Profile saved': '配置已保存',
   'Saving the profile…': '正在保存配置…',
-  'Check a plugin to give the secretary its agent tools and skills. Tools that are not read-only ask for your approval on every call.':
-    '勾选插件，秘书就能用它的 Agent 工具与技能。不是只读的工具每次调用都要你确认。',
+  'Check a plugin to give the secretary its agent tools and skills. Tools that are not read-only ask for your approval on every call, unless you trust the plugin below.':
+    '勾选插件，秘书就能用它的 Agent 工具与技能。不是只读的工具每次调用都要你确认，除非你在下面信任了这个插件。',
   'No plugins enabled': '没有已启用的插件',
   '{{n}} tools': '{{n}} 个工具',
   'Sends messages': '会投递消息',
+  'Trust this plugin in Full access': '完全放行时信任这个插件',
+  'When on, the secretary calls this plugin’s tools (including sending messages as you) without asking first while it is in Full access, no matter who started the turn: you, a session report, a trigger, or someone else’s message (such as a Telegram group member). Protected action confirmation still applies. Off by default.':
+    '打开后，秘书在「完全放行」档下调用这个插件的工具（包括以你的身份发消息）不再逐次问你，不管这一轮由谁触发：你自己、会话回传、触发器，或别人发来的消息（例如 Telegram 群成员）。「受保护动作确认」照常生效。默认关闭。',
   'Skills the secretary may use. It proposes new ones in the chat; you confirm before anything is written.':
     '秘书可以用的技能。新技能由它在聊天里提案，你确认后才写盘。',
   'Secretary skills': '秘书自有技能',
   'Global skills': '全局技能',
   'Own skills': '秘书专属',
+  'Built-in SOP skills': '内置 SOP',
   'Shared global skills': '全局共享',
   'Nothing here yet': '这里还没有',
   'The secretary has no skills yet. Ask it to propose one.': '还没有技能，可以让秘书提议一个。',
@@ -4260,7 +4415,8 @@ export const zhTranslations: Record<string, string> = {
     '这段正文只给你看，不会当成秘书的指令。',
   'Delete this skill?': '删除这个技能？',
   'Show the content': '查看内容',
-  'Show the current version': '查看现有版本',
+  'Show the changes': '查看改动',
+  'Same as the current version': '与现有版本相同',
   'Skill saved': '技能已保存',
   'Saving the skill…': '正在保存技能…',
   New: '新建',
@@ -4379,6 +4535,8 @@ export const zhTranslations: Record<string, string> = {
   'Marked not done': '标为未完成',
   'Due time': '截止时间',
   'To-do text': '待办文字',
+  'Add details': '添加详情',
+  'Details (optional)': '详情（可选）',
   'Once at {{time}}': '一次，{{time}}',
   'List sessions in {{project}}': '列出 {{project}} 的会话',
   'List sessions': '列出会话',
@@ -4439,6 +4597,7 @@ export const zhTranslations: Record<string, string> = {
   '{{count}} files total, only the first ones are listed': '共 {{count}} 个文件，只列出前一部分',
   '+{{added}} −{{deleted}}': '+{{added}} −{{deleted}}',
   'Search memory {{query}} · {{count}}': '搜索记忆 {{query}} · {{count}} 条',
+  'Search history {{query}} · {{count}}': '检索历史 {{query}} · {{count}} 条',
   'Delete memory {{title}}': '删除记忆 {{title}}',
   'Save memory {{title}}': '记住 {{title}}',
   'Memory not written': '没有写入记忆',
@@ -4621,9 +4780,53 @@ export const zhTranslations: Record<string, string> = {
   'Clear search': '清空搜索',
   'Delete skill?': '删除技能？',
   'This removes "{{name}}" from your skills list.': '将从技能列表中移除「{{name}}」。',
+  'Delete preset?': '删除预设？',
+  'This permanently deletes the "{{name}}" preset. This cannot be undone.':
+    '将永久删除预设「{{name}}」，且无法恢复。',
   'Delete SSH connection?': '删除 SSH 连接？',
   Metric: '指标',
   'Add project ({{shortcut}})': '添加项目（{{shortcut}}）',
+  'Local triggers': '本机触发器',
+  'Local triggers ({{n}})': '本机触发器（{{n}}）',
+  'Loopback-only (127.0.0.1) HTTP POST & WebSocket endpoints for local scripts and watchers to wake this secretary. Starts automatically only when at least one trigger is enabled.':
+    '仅限本机（127.0.0.1）的 HTTP POST 与 WebSocket 入口，供本地脚本和监听程序实时唤醒当前秘书。仅在有启用中的触发器时自动监听。',
+  'New trigger': '新建触发器',
+  'Create trigger': '创建触发器',
+  'Local listener port': '本机监听端口',
+  'Listening on 127.0.0.1:{{port}} ({{n}} active)':
+    '正在监听 127.0.0.1:{{port}}（已启用 {{n}} 条）',
+  'Starts automatically on 127.0.0.1 when any trigger is enabled.':
+    '启用任意一条触发器时自动在 127.0.0.1 上启动监听。',
+  'Listen failed': '监听失败',
+  'Port must be 0 (random) or between 1024 and 65535.': '端口必须为 0（随机）或 1024–65535。',
+  'Trigger name is required.': '请填写触发器名称。',
+  'Coalesce window must be between 0 and 60 seconds.': '合并窗口需在 0 到 60 秒之间。',
+  'e.g. WeChat after-sales watcher': '例如：微信售后群监听',
+  'Coalesce {{s}}s': '合并 {{s}} 秒',
+  'Immediate delivery': '立即投递',
+  'Fired {{n}} times · Last {{time}}': '已触发 {{n}} 次 · 最近 {{time}}',
+  'Never fired': '尚未触发',
+  'No local triggers yet.': '还没有本机触发器。',
+  'HTTP POST URL': 'HTTP POST 地址',
+  'WebSocket URL': 'WebSocket 地址',
+  'Bearer token': '认证 Token',
+  'Pass via Authorization: Bearer <token> or X-Enso-Token header.':
+    '通过 Authorization: Bearer <token> 或 X-Enso-Token 请求头携带。',
+  'Copy token': '复制 Token',
+  Rotate: '重置',
+  'Coalesce window (seconds)': '合并窗口（秒）',
+  'Combine consecutive events within this window into one wake-up (0 = immediate).':
+    '将窗口内连续到达的事件合并为一次唤醒（填 0 表示立即投递）。',
+  'Trigger instruction': '预设处理说明',
+  'Trusted rule shown outside untrusted event payload so the secretary knows how to react.':
+    '位于不可信事件正文之外的用户规则，告诉秘书收到事件后应该怎么处理。',
+  'Optional rule telling the secretary how to handle incoming events.':
+    '可选：告诉秘书收到该触发器事件后如何处理。',
+  'Optional handling rule for this trigger': '可选：填写收到事件后的处理说明',
+  'Send test event': '发送测试事件',
+  'Test event queued': '测试事件已入队',
+  'Trigger: {{summary}}': '触发：{{summary}}',
+  Trigger: '触发',
 };
 
 export function normalizeLocale(input?: string): Locale {

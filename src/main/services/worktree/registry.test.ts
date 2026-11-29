@@ -29,6 +29,28 @@ afterEach(() => {
 });
 
 describe('WorktreeRegistry', () => {
+  it('reassignProject 把重复项目的登记改挂保留项目并落盘，其它项目不动', () => {
+    const reg = new WorktreeRegistry(file);
+    reg.set(record('c1'));
+    reg.set({ ...record('c2'), projectId: 'p2', repoPath: '/other' });
+    reg.reassignProject('p1', 'keeper', '/Repo');
+    const reloaded = new WorktreeRegistry(file);
+    expect(reloaded.get('c1')).toEqual({ ...record('c1'), projectId: 'keeper', repoPath: '/Repo' });
+    expect(reloaded.get('c2')).toMatchObject({ projectId: 'p2', repoPath: '/other' });
+    // 重复执行无事可做
+    reloaded.reassignProject('p1', 'keeper', '/Repo');
+    expect(reloaded.list('keeper')).toHaveLength(1);
+  });
+
+  it('reassignProject 落盘失败时回滚内存，下次启动可重试', () => {
+    const reg = new WorktreeRegistry(file);
+    reg.set(record('c1'));
+    rmSync(dir, { recursive: true, force: true });
+    writeFileSync(dir, 'blocked directory');
+    expect(() => reg.reassignProject('p1', 'keeper', '/Repo')).toThrow();
+    expect(reg.get('c1')).toEqual(record('c1'));
+  });
+
   it('patches only branch on each supplied binding and retains disk-mutation truth if persistence fails', () => {
     const reg = new WorktreeRegistry(file);
     reg.set(record('c1'));

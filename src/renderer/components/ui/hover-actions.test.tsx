@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HOVER_ROW_CLASS, HoverActions, rowFinalFocus } from './hover-actions';
+import { touchDeclarations } from './touchCss.testUtils';
 
 const classes = (html: string) => (/class="([^"]*)"/.exec(html)?.[1] ?? '').split(' ');
 
@@ -31,6 +32,13 @@ describe('HoverActions', () => {
     expect(cls.filter((c) => c.startsWith('from-[') || c === 'from-background')).toEqual([
       'from-background',
     ]);
+  });
+
+  it('触屏没有悬停：操作直接显示且接得住点击，不会穿透到下面的行', async () => {
+    const cls = classes(renderToStaticMarkup(<HoverActions />)).join(' ');
+    const touch = await touchDeclarations(cls);
+    expect(touch.opacity).toBe('100%');
+    expect(touch['pointer-events']).toBe('auto');
   });
 });
 

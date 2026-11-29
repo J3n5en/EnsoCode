@@ -1,3 +1,4 @@
+import type { AgyAuthStatus, AgyModelOption } from '@shared/agy/types';
 import type { AppLogEntry, LogExportResult, LogSummaryLevel } from '@shared/appLog';
 import type { BotTemplateLibrary } from '@shared/bots/templateLibrary';
 import type {
@@ -168,6 +169,8 @@ import {
   type McpStatusEvent,
   type McpStatusPush,
   type ParentHistoryTailResult,
+  type PriorGenerationCursor,
+  type PriorGenerationPageResult,
   type ProjectAuthorityProjection,
   parseDispatchMainEvent,
   type RemoveProjectAuthorityRequest,
@@ -284,6 +287,11 @@ import type {
   SecretaryTakeoverView,
   SecretaryTodoMutate,
   SecretaryToolDraft,
+  SecretaryTriggerCreateDraft,
+  SecretaryTriggerListResult,
+  SecretaryTriggerServerState,
+  SecretaryTriggerUpdatePatch,
+  SecretaryTriggerView,
   SecretaryUntrackedView,
 } from '@shared/types/secretary';
 import type {
@@ -297,7 +305,12 @@ import type {
   TerminalDataEvent,
   TerminalExitEvent,
 } from '@shared/types/sidePanel';
-import type { RestartToUpdateResult, UpdaterState, UpdateStatus } from '@shared/types/updater';
+import type {
+  RestartToUpdateResult,
+  UpdateCheckResult,
+  UpdaterState,
+  UpdateStatus,
+} from '@shared/types/updater';
 import type {
   WorkflowPresetDraft,
   WorkflowPresetSaveResult,
@@ -475,8 +488,11 @@ const electronAPI = {
 
   secretary: {
     /** 工作台与聊天卡片读同一份 Main 状态；开关关闭时 enabled 为 false */
-    getState: (secretaryId?: string): Promise<SecretaryState> =>
-      ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_GET_STATE, secretaryId),
+    getState: (
+      secretaryId?: string,
+      options?: { includeAllProposals?: boolean }
+    ): Promise<SecretaryState> =>
+      ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_GET_STATE, secretaryId, options),
     /** 秘书清单：侧栏、设置页与新建流程用 */
     list: (): Promise<SecretarySummary[]> => ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_LIST),
     onListChanged: (callback: (list: SecretarySummary[]) => void): (() => void) => {
@@ -648,11 +664,11 @@ const electronAPI = {
       secretaryId?: string
     ): Promise<{ ok: true; name: string } | { ok: false; error: string }> =>
       ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_SKILL_DELETE, { name }, secretaryId),
-    /** 启用或停用：自有写档案的停用名单，全局改勾选；都走档案同一条写入路径 */
+    /** 启用或停用：自有与内置 SOP 写档案的停用名单，全局改勾选；都走档案同一条写入路径 */
     setSkillEnabled: (
       request: {
         id: string;
-        source: 'own' | 'global';
+        source: 'own' | 'builtin' | 'global';
         enabled: boolean;
       },
       secretaryId?: string
@@ -662,7 +678,7 @@ const electronAPI = {
     readSkill: (
       request: {
         id: string;
-        source: 'own' | 'global';
+        source: 'own' | 'builtin' | 'global';
       },
       secretaryId?: string
     ): Promise<{ ok: true; body: string } | { ok: false; error: string }> =>
@@ -677,6 +693,12 @@ const electronAPI = {
       secretaryId?: string
     ): Promise<{ ok: true; name: string } | { ok: false; error: string }> =>
       ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_TOOL_DELETE, { name }, secretaryId),
+    /** 提案确认前或工具管理页隔离试跑自造工具草案（不落盘、最多 15 秒） */
+    testTool: (
+      request: { draft: SecretaryToolDraft; args?: Record<string, unknown> },
+      secretaryId?: string
+    ): Promise<{ ok: true; output: string } | { ok: false; error: string }> =>
+      ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_TOOL_TEST, request, secretaryId),
     revokeTakeover: (
       conversationId: string
     ): Promise<{ ok: true } | { ok: false; error: string }> =>
@@ -767,6 +789,64 @@ const electronAPI = {
       ipcRenderer.on(IPC_CHANNELS.SECRETARY_OPEN_CONVERSATION, listener);
       return () => ipcRenderer.removeListener(IPC_CHANNELS.SECRETARY_OPEN_CONVERSATION, listener);
     },
+    /** 本机触发器列表与监听服务状态 */
+    listTriggers: (
+      secretaryId?: string
+    ): Promise<SecretaryTriggerListResult | { ok: false; error: string }> =>
+      ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_TRIGGERS_LIST, secretaryId),
+    onTriggersChanged: (
+      callback: (payload: { server: SecretaryTriggerServerState }) => void
+    ): (() => void) => {
+      const listener = (_event: unknown, payload: { server: SecretaryTriggerServerState }) =>
+        callback(payload);
+      ipcRenderer.on(IPC_CHANNELS.SECRETARY_TRIGGERS_CHANGED, listener);
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.SECRETARY_TRIGGERS_CHANGED, listener);
+    },
+    createTrigger: (
+      draft: Partial<SecretaryTriggerCreateDraft> & { name: string },
+      secretaryId?: string
+    ): Promise<
+      | {
+          ok: true;
+          trigger: SecretaryTriggerView;
+          token: string;
+          server: SecretaryTriggerServerState;
+        }
+      | { ok: false; error: string }
+    > => ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_TRIGGER_CREATE, draft, secretaryId),
+    updateTrigger: (
+      id: string,
+      patch: SecretaryTriggerUpdatePatch,
+      secretaryId?: string
+    ): Promise<
+      | { ok: true; trigger: SecretaryTriggerView; server: SecretaryTriggerServerState }
+      | { ok: false; error: string }
+    > => ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_TRIGGER_UPDATE, { id, patch }, secretaryId),
+    removeTrigger: (
+      id: string,
+      secretaryId?: string
+    ): Promise<{ ok: true; server: SecretaryTriggerServerState } | { ok: false; error: string }> =>
+      ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_TRIGGER_REMOVE, { id }, secretaryId),
+    rotateTriggerToken: (
+      id: string,
+      secretaryId?: string
+    ): Promise<{ ok: true; token: string } | { ok: false; error: string }> =>
+      ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_TRIGGER_ROTATE_TOKEN, { id }, secretaryId),
+    revealTriggerToken: (
+      id: string,
+      secretaryId?: string
+    ): Promise<{ ok: true; token: string } | { ok: false; error: string }> =>
+      ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_TRIGGER_REVEAL_TOKEN, { id }, secretaryId),
+    setTriggerServerPort: (
+      port: number
+    ): Promise<{ ok: true; server: SecretaryTriggerServerState } | { ok: false; error: string }> =>
+      ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_TRIGGER_SET_PORT, { port }),
+    testTrigger: (
+      id: string,
+      text?: string,
+      secretaryId?: string
+    ): Promise<{ ok: true; deliveryKey: string } | { ok: false; error: string }> =>
+      ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_TRIGGER_TEST, { id, text }, secretaryId),
   },
 
   modelDirectory: {
@@ -1015,6 +1095,15 @@ const electronAPI = {
     },
   },
 
+  agy: {
+    /** refresh=true 才重新探测。设置页打开用缓存，重新检测传 true。不要在窗口聚焦时调用。 */
+    authStatus: (refresh = false): Promise<AgyAuthStatus> =>
+      ipcRenderer.invoke(IPC_CHANNELS.AGY_AUTH_STATUS, refresh),
+    /** 只读 Main 缓存的模型清单，不启动 agy。启动时用它填 picker。 */
+    cachedModels: (): Promise<AgyModelOption[]> =>
+      ipcRenderer.invoke(IPC_CHANNELS.AGY_CACHED_MODELS),
+  },
+
   assets: {
     scanLocal: (): Promise<LocalAssetScanResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.ASSETS_SCAN_LOCAL),
@@ -1129,6 +1218,8 @@ const electronAPI = {
       ipcRenderer.invoke(IPC_CHANNELS.PROJECTS_CODE_SOURCES, request),
     getIcon: (projectId: string): Promise<ProjectIconInfo> =>
       ipcRenderer.invoke(IPC_CHANNELS.PROJECTS_GET_ICON, { projectId }),
+    getIcons: (projectIds: string[]): Promise<Record<string, ProjectIconInfo>> =>
+      ipcRenderer.invoke(IPC_CHANNELS.PROJECTS_GET_ICONS, { projectIds }),
     /** 上传自定义图标，或传 null 移除。scratch / 秘书 / bot-home 会被拒绝 */
     setIcon: (
       projectId: string,
@@ -1353,20 +1444,23 @@ const electronAPI = {
   agent: {
     spawn: (request: AgentSpawnRequest): Promise<AgentActionResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.AGENT_SPAWN, request),
+    /** queuedId：泵出排队消息时带上，Main 拒收别的驱动方已投过的同一条 */
     prompt: (
       sessionId: string,
       text: string,
       images: AttachedImage[] | undefined,
-      deliveryId: string
+      deliveryId: string,
+      queuedId?: string
     ): Promise<AgentActionResult> =>
-      ipcRenderer.invoke(IPC_CHANNELS.AGENT_PROMPT, sessionId, text, images, deliveryId),
+      ipcRenderer.invoke(IPC_CHANNELS.AGENT_PROMPT, sessionId, text, images, deliveryId, queuedId),
     steer: (
       sessionId: string,
       text: string,
       images?: AttachedImage[],
-      deliveryId?: string
+      deliveryId?: string,
+      queuedId?: string
     ): Promise<AgentActionResult> =>
-      ipcRenderer.invoke(IPC_CHANNELS.AGENT_STEER, sessionId, text, images, deliveryId),
+      ipcRenderer.invoke(IPC_CHANNELS.AGENT_STEER, sessionId, text, images, deliveryId, queuedId),
     withdrawSteer: (sessionId: string, deliveryId: string): Promise<AgentActionResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.AGENT_WITHDRAW_STEER, sessionId, deliveryId),
     /** 用户停止带 stopSubagents 与 cancelReminders：一并停子代理、取消会话自己定的提醒 */
@@ -1451,6 +1545,11 @@ const electronAPI = {
       beforeIndex?: number
     ): Promise<ParentHistoryTailResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.AGENT_PARENT_HISTORY_TAIL, { conversationId, beforeIndex }),
+    loadPriorGenerationPage: (
+      conversationId: string,
+      cursor: PriorGenerationCursor
+    ): Promise<PriorGenerationPageResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.AGENT_PRIOR_GENERATION_PAGE, { conversationId, cursor }),
     /** 标题总结：只传 id + 输入（首条即时 / 每轮滚动，+会话模型作回退链末级），凭证由 Main 自读；结果经 title-generated 事件回流 */
     summarizeTitle: (
       conversationId: string,
@@ -1778,7 +1877,8 @@ const electronAPI = {
   },
 
   updater: {
-    checkForUpdates: (): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.UPDATER_CHECK),
+    checkForUpdates: (): Promise<UpdateCheckResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.UPDATER_CHECK),
     downloadUpdate: (): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.UPDATER_DOWNLOAD_UPDATE),
     /** 走优雅重启的安全点：当前工具结束后重启安装，后台命令交给新实例 */
     quitAndInstall: (): Promise<RestartToUpdateResult | undefined> =>
@@ -2365,6 +2465,8 @@ const electronAPI = {
       allowed: boolean
     ): Promise<{ ok: boolean; error?: string }> =>
       ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_PLUGINS_SET_CROSS_SESSION_INJECT, id, allowed),
+    setPhonePush: (id: string, on: boolean): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_PLUGINS_SET_PHONE_PUSH, id, on),
     setDevWatch: (id: string, on: boolean): Promise<{ ok: boolean; error?: string }> =>
       ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_PLUGINS_SET_DEV_WATCH, id, on),
     approvePending: (id: string): Promise<{ ok: boolean; error?: string }> =>
@@ -2377,8 +2479,12 @@ const electronAPI = {
       id: string
     ): Promise<{ ok: true; fields: ExtensionPluginConfigField[] } | { ok: false; error: string }> =>
       ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_PLUGINS_CONFIG_GET, id),
-    logs: (id: string): Promise<{ ok: true; text: string } | { ok: false; error: string }> =>
-      ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_PLUGINS_LOGS, id),
+    /** 默认是内存里的最近日志；file 读日志文件末尾 */
+    logs: (
+      id: string,
+      options?: { file?: boolean }
+    ): Promise<{ ok: true; text: string } | { ok: false; error: string }> =>
+      ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_PLUGINS_LOGS, id, options),
     /** 省略的键不变，null 清除 */
     configSet: (
       id: string,
@@ -2450,11 +2556,24 @@ const electronAPI = {
         ipcRenderer.removeListener(IPC_CHANNELS.EXTENSION_PLUGINS_DRAFT_REQUEST, listener);
     },
     onViewEvent: (
-      callback: (event: { pluginId: string; name: string; data: unknown }) => void
+      callback: (event: {
+        pluginId: string;
+        name: string;
+        data: unknown;
+        sessionId?: string;
+      }) => void
     ): (() => void) => {
       const listener = (_e: unknown, event: Parameters<typeof callback>[0]) => callback(event);
       ipcRenderer.on(IPC_CHANNELS.EXTENSION_PLUGINS_VIEW_EVENT, listener);
       return () => ipcRenderer.removeListener(IPC_CHANNELS.EXTENSION_PLUGINS_VIEW_EVENT, listener);
+    },
+    sessionBadges: (): Promise<SessionBadgeSnapshot> =>
+      ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_PLUGINS_SESSION_BADGES),
+    onSessionBadges: (callback: (snapshot: SessionBadgeSnapshot) => void): (() => void) => {
+      const listener = (_e: unknown, snapshot: SessionBadgeSnapshot) => callback(snapshot);
+      ipcRenderer.on(IPC_CHANNELS.EXTENSION_PLUGINS_SESSION_BADGES_CHANGED, listener);
+      return () =>
+        ipcRenderer.removeListener(IPC_CHANNELS.EXTENSION_PLUGINS_SESSION_BADGES_CHANGED, listener);
     },
     respondDraft: (
       response:
@@ -2474,6 +2593,7 @@ contextBridge.exposeInMainWorld('electronAPI', electronAPI);
 
 import type { ComputerAllowedApp, ComputerCapabilities } from '@shared/computer/types';
 import type { PluginArtifactInfo } from '@shared/extensionPlugins/protocol';
+import type { SessionBadgeSnapshot } from '@shared/extensionPlugins/sessionBadges';
 import type {
   ExtensionPluginConfigField,
   ExtensionPluginInstallPreview,

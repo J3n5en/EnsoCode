@@ -17,6 +17,8 @@ After self-hosting, set **Settings → Devices → Relay URL** on the desktop. B
 
 The protocol is compatible; clients do not need changes. Go runbook: [`../relay-go/README.md`](../relay-go/README.md).
 
+For iOS app push (APNs) or QUIC, see [`docs/self-host-relay.md`](../../docs/self-host-relay.md) (Chinese).
+
 ---
 
 ## Option 1: Cloudflare Worker (recommended)

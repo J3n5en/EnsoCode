@@ -8,9 +8,11 @@ import {
 } from '@shared/secretary/contact';
 import type { FeedCursor } from '@shared/secretary/feed';
 import { parseInboundMessage } from '@shared/secretary/inbound';
+import type { ApprovalRequestInfo } from '@shared/types/agent';
 import type { SecretaryAuditEntry, SecretaryProfile } from '@shared/types/secretary';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FollowingStore } from '../following';
+import { RemoteApprovalBridge, remoteApprovalKey } from '../remoteApprovalBridge';
 import type {
   ChannelCaps,
   ChannelFile,
@@ -58,6 +60,10 @@ class FakeApi implements TelegramApi {
     messageId: number;
     replyMarkup: TelegramInlineKeyboard;
   }[] = [];
+  /** deleteMessage 删掉的消息 */
+  deletedMessages: { chatId: number; messageId: number }[] = [];
+  /** deleteMessage 失败时用 */
+  deleteError: Error | null = null;
   /** 每次 setMyCommands 连同 scope/language_code 一起记下来 */
   commands: {
     commands: { command: string; description: string }[];
@@ -159,6 +165,11 @@ class FakeApi implements TelegramApi {
     if (this.markupError) throw this.markupError;
     this.check(undefined, params.replyMarkup);
     this.markupEdits.push(params);
+  }
+
+  async deleteMessage(params: { chatId: number; messageId: number }): Promise<void> {
+    if (this.deleteError) throw this.deleteError;
+    this.deletedMessages.push(params);
   }
 
   /**
@@ -371,6 +382,41 @@ async function waitFor(check: () => boolean, label: string, timeoutMs = 3_000): 
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   throw new Error(`timeout waiting for ${label}`);
+}
+
+/** 真的远程审批桥：这个服务是唯一的 sink，respondApproval 只记下来 */
+function approvalBridge(h: ReturnType<typeof harness>) {
+  const responded: [string, string][] = [];
+  const bridge = new RemoteApprovalBridge({
+    respondApproval: (_identity, requestId, decision) => {
+      responded.push([requestId, decision]);
+      return { ok: true };
+    },
+    sinks: () => [h.service],
+    sessionTitle: (sessionId) => (sessionId === 'conv-9' ? '修登录' : undefined),
+  });
+  h.ports.resolveRemoteApproval = (key, action, options) => bridge.resolve(key, action, options);
+  const identity = { sessionId: 'conv-9', generation: 'g1' };
+  let seq = 0;
+  return {
+    responded,
+    key: remoteApprovalKey('apr-1-1'),
+    ask: (patch: Partial<ApprovalRequestInfo> = {}) =>
+      bridge.observe({
+        type: 'approval-request',
+        identity,
+        seq: ++seq,
+        request: {
+          requestId: 'apr-1-1',
+          tool: 'bash',
+          kind: 'command',
+          summary: 'pnpm test',
+          ...patch,
+        },
+      }),
+    resolvedInApp: () =>
+      bridge.observe({ type: 'approval-resolved', identity, seq: ++seq, requestId: 'apr-1-1' }),
+  };
 }
 
 function privateMessage(text: string, chatId = 777): TelegramUpdate {
@@ -1495,20 +1541,6 @@ describe('确认卡与审批', () => {
     ]);
   });
 
-  it('审批永远只有提示与回应用入口，没有确认按钮', async () => {
-    const h = await bound();
-    h.service.onCardWaiting({ count: 1, approval: true, conversationId: 'sec-1' });
-    await waitFor(() => h.api.sent.length > 1, 'approval notice');
-    const message = h.api.sent.at(-1);
-    expect(message?.text).toContain('审批只能在应用里处理');
-    const buttons = message?.replyMarkup?.inline_keyboard.flat() ?? [];
-    expect(buttons.map((button) => button.text)).toEqual(['在应用里打开']);
-    expect(buttons[0].callback_data).toBe('card:o:approval:1');
-    // 审批消息里没有确认按钮：点不到就不可能在手机上确认
-    expect(buttons.some((button) => button.callback_data?.startsWith('card:c:'))).toBe(false);
-    expect(h.world.resolved).toHaveLength(0);
-  });
-
   it('「在应用里打开」只把卡片交给 Main，不确认', async () => {
     const h = await bound();
     h.service.syncPendingCards([card]);
@@ -1518,6 +1550,35 @@ describe('确认卡与审批', () => {
     expect(h.world.opened[0]).toEqual({ conversationId: 'sec-1', proposalId: 'p1' });
     expect(h.world.resolved).toHaveLength(0);
     expect(h.api.callbacks.at(-1)?.text).toBe('已在应用里打开');
+  });
+
+  it('desktopOnly 高风险提案不生成手机确认按钮，强发确认回调也被拦截', async () => {
+    const h = await bound();
+    h.service.syncPendingCards([
+      {
+        id: 'p-risky',
+        kind: 'tool',
+        title: 'run-script',
+        conversationId: 'sec-1',
+        desktopOnly: true,
+      },
+    ]);
+    await waitFor(() => h.api.sent.length > 1, 'card notice');
+    const buttons = h.api.sent.at(-1)?.replyMarkup?.inline_keyboard.flat() ?? [];
+    expect(buttons.map((button) => button.callback_data)).toEqual(['card:o:p-risky']);
+
+    // 即便伪造确认回调也拒绝执行
+    h.api.push({ update_id: 20, callback_query: { id: 'cb-risky', data: 'card:c:p-risky' } });
+    await waitFor(
+      () =>
+        h.audits.some(
+          (entry) =>
+            entry.op === 'contact_card_confirm' && !entry.ok && entry.detail === 'desktop-only'
+        ),
+      'desktop-only audit'
+    );
+    expect(h.world.resolved).toHaveLength(0);
+    expect(h.api.sent.at(-1)?.text).toContain('需回电脑应用审阅确认');
   });
 
   it('卡片在应用里处理掉之后按钮失效，正文换成「✅ 已处理」', async () => {
@@ -1580,6 +1641,173 @@ describe('确认卡与审批', () => {
     h.api.push({ update_id: 2, callback_query: { id: 'cb-1', data: 'card:c:p1' } });
     await waitFor(() => h.api.callbacks.length > 0, 'callback');
     expect(h.api.callbacks.at(-1)?.text).toBe('这张卡已经处理过了');
+  });
+});
+
+describe('远程审批卡', () => {
+  const bound = async () => {
+    const h = harness();
+    await h.service.bind(TOKEN);
+    h.api.push(privateMessage('/start 123456'));
+    await waitFor(() => h.service.state().telegram.status === 'bound', 'bound');
+    return h;
+  };
+  const cards = (h: ReturnType<typeof harness>) =>
+    h.api.sent.filter((item) => item.text.includes('🔐'));
+  const tap = (h: ReturnType<typeof harness>, data: string, id = 'cb-1') =>
+    h.api.push({
+      update_id: 50,
+      callback_query: {
+        id,
+        data,
+        from: { id: 777, first_name: 'J' },
+        message: { message_id: 2, chat: { id: 777, type: 'private' } },
+      },
+    });
+
+  it('开着远程审批：只发绑定私聊，带会话、命令与批准/拒绝/打开三个按钮', async () => {
+    const h = await bound();
+    // 推送群路由也在：审批内容不给群成员看
+    h.store.save({
+      ...h.store.file(),
+      telegramRoutes: [{ chatId: '-1001234567890', boundAt: 1 }],
+    });
+    expect(h.service.setChannelPrefs('telegram', { approvalRemote: true })).toEqual({ ok: true });
+    const remote = approvalBridge(h);
+    remote.ask();
+    await waitFor(() => cards(h).length > 0, 'approval card');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(cards(h).map((item) => item.chatId)).toEqual([777]);
+    const card = cards(h)[0];
+    expect(card?.text).toContain('修登录');
+    expect(card?.text).toContain('bash：pnpm test');
+    const buttons = card?.replyMarkup?.inline_keyboard.flat() ?? [];
+    expect(buttons.map((button) => button.text)).toEqual(['批准', '拒绝', '在应用里打开']);
+    expect(buttons.map((button) => button.callback_data)).toEqual([
+      `appr:a:${remote.key}`,
+      `appr:d:${remote.key}`,
+      `appr:o:${remote.key}`,
+    ]);
+  });
+
+  it('点批准：单次 allow 交给会话，原消息换成已批准并清掉按钮', async () => {
+    const h = await bound();
+    h.service.setChannelPrefs('telegram', { approvalRemote: true });
+    const remote = approvalBridge(h);
+    remote.ask();
+    await waitFor(() => cards(h).length > 0, 'approval card');
+    tap(h, `appr:a:${remote.key}`);
+    await waitFor(() => h.api.edited.length > 0, 'settled');
+    expect(remote.responded).toEqual([['apr-1-1', 'allow']]);
+    expect(h.api.callbacks.at(-1)?.text).toBe('✅ 已批准');
+    expect(h.api.edited.at(-1)?.text).toBe('✅ 已批准：修登录 · bash');
+    expect(h.api.edited.at(-1)?.replyMarkup?.inline_keyboard ?? []).toEqual([]);
+    // 再点一次只提示，不会再放行一次
+    tap(h, `appr:d:${remote.key}`, 'cb-2');
+    await waitFor(() => h.api.callbacks.length > 1, 'second tap');
+    expect(h.api.callbacks.at(-1)?.text).toBe('已在别处处理');
+    expect(remote.responded).toHaveLength(1);
+  });
+
+  it('点拒绝：传 deny，原消息换成已拒绝', async () => {
+    const h = await bound();
+    h.service.setChannelPrefs('telegram', { approvalRemote: true });
+    const remote = approvalBridge(h);
+    remote.ask();
+    await waitFor(() => cards(h).length > 0, 'approval card');
+    tap(h, `appr:d:${remote.key}`);
+    await waitFor(() => h.api.edited.length > 0, 'settled');
+    expect(remote.responded).toEqual([['apr-1-1', 'deny']]);
+    expect(h.api.edited.at(-1)?.text).toBe('🚫 已拒绝：修登录 · bash');
+  });
+
+  it('远程审批默认关：只有回应用的入口，旧的批准按钮点了也不放行', async () => {
+    const h = await bound();
+    const remote = approvalBridge(h);
+    remote.ask();
+    await waitFor(() => cards(h).length > 0, 'approval card');
+    const card = cards(h)[0];
+    expect(card?.text).toContain('远程审批没开');
+    expect(card?.replyMarkup?.inline_keyboard.flat().map((button) => button.text)).toEqual([
+      '在应用里打开',
+    ]);
+    tap(h, `appr:a:${remote.key}`);
+    await waitFor(() => h.api.callbacks.length > 0, 'callback');
+    expect(h.api.callbacks.at(-1)?.text).toBe('远程审批没开，请在应用里处理');
+    expect(remote.responded).toEqual([]);
+  });
+
+  it('高危命令开着远程审批也只能回电脑', async () => {
+    const h = await bound();
+    h.service.setChannelPrefs('telegram', { approvalRemote: true });
+    const remote = approvalBridge(h);
+    remote.ask({ summary: 'git push origin main' });
+    await waitFor(() => cards(h).length > 0, 'approval card');
+    const card = cards(h)[0];
+    expect(card?.text).toContain('必须在电脑上审批');
+    expect(card?.replyMarkup?.inline_keyboard.flat().map((button) => button.text)).toEqual([
+      '在应用里打开',
+    ]);
+    tap(h, `appr:a:${remote.key}`);
+    await waitFor(() => h.api.callbacks.length > 0, 'callback');
+    expect(h.api.callbacks.at(-1)?.text).toBe('高危操作，必须在电脑上审批');
+    expect(remote.responded).toEqual([]);
+  });
+
+  it('应用里先处理了：手机那条换成已在应用里处理', async () => {
+    const h = await bound();
+    const remote = approvalBridge(h);
+    remote.ask();
+    await waitFor(() => cards(h).length > 0, 'approval card');
+    remote.resolvedInApp();
+    await waitFor(() => h.api.edited.length > 0, 'settled');
+    expect(h.api.edited.at(-1)?.text).toBe('✅ 已在应用里处理：修登录 · bash');
+  });
+
+  it('查无此卡（重启后的旧按钮）：提示已失效，消息改成已失效并清按钮', async () => {
+    const h = await bound();
+    approvalBridge(h);
+    tap(h, 'appr:a:0123456789abcdef');
+    await waitFor(() => h.api.callbacks.length > 0, 'callback');
+    expect(h.api.callbacks.at(-1)?.text).toBe('这条审批已失效');
+    await waitFor(() => h.api.edited.length > 0, 'stale settled');
+    expect(h.api.edited.at(-1)).toMatchObject({ chatId: 777, messageId: 2 });
+    expect(h.api.edited.at(-1)?.text).toContain('审批已失效');
+  });
+
+  it('在应用里打开：回到发审批的会话', async () => {
+    const h = await bound();
+    const remote = approvalBridge(h);
+    remote.ask();
+    await waitFor(() => cards(h).length > 0, 'approval card');
+    tap(h, `appr:o:${remote.key}`);
+    await waitFor(() => h.world.opened.length > 0, 'opened');
+    expect(h.world.opened).toEqual([{ conversationId: 'conv-9' }]);
+    expect(h.api.callbacks.at(-1)?.text).toBe('已在应用里打开');
+    expect(remote.responded).toEqual([]);
+  });
+
+  it('推送关着、没绑定都不发', async () => {
+    const unbound = harness();
+    approvalBridge(unbound).ask();
+    const h = await bound();
+    h.service.setChannelPrefs('telegram', { push: false });
+    approvalBridge(h).ask();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(cards(unbound)).toEqual([]);
+    expect(cards(h)).toEqual([]);
+  });
+
+  it('远程审批开关落盘，重启后还在', async () => {
+    const h = await bound();
+    const telegramPrefs = (service: typeof h.service) =>
+      service.state().channels.find((item) => item.id === 'telegram')?.prefs;
+    expect(telegramPrefs(h.service)?.approvalRemote).toBe(false);
+    h.service.setChannelPrefs('telegram', { approvalRemote: true });
+    const restarted = h.restart();
+    await restarted.start();
+    expect(telegramPrefs(restarted)?.approvalRemote).toBe(true);
+    await restarted.stop();
   });
 });
 
@@ -2098,24 +2326,21 @@ describe('/sync 镜像秘书会话', () => {
     expect(h.api.sent).toEqual([]);
   });
 
-  it('静默回合只发一行摘要，正文不发', async () => {
+  it('静默回合一条都不发：同步开着也不发，正文与摘要都不发', async () => {
     const h = harness();
     await bound(h);
     h.api.push(privateMessage('/sync on'));
     await waitFor(() => h.service.state().telegram.syncMirror, 'on');
     h.api.sent.length = 0;
-    h.service.onTurnSilent('sec-1', 3);
-    await waitFor(
-      () => h.audits.some((entry) => entry.op === 'contact_mirror' && entry.detail === 'silent'),
-      'silent summary'
-    );
-    expect(h.api.sent.at(-1)?.text).toBe('（静默处理了 3 条更新）');
+    h.service.onTurnSilent('sec-1');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(h.api.sent).toEqual([]);
   });
 
   it('同步关着时静默回合一条都不发', async () => {
     const h = harness();
     await bound(h);
-    h.service.onTurnSilent('sec-1', 3);
+    h.service.onTurnSilent('sec-1');
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(h.api.sent).toEqual([]);
   });
@@ -2179,10 +2404,15 @@ describe('「正在输入…」', () => {
   /** 直接落盘成已绑定：不走 /start 向导，按需起轮询 */
   async function boundStore(
     h: ReturnType<typeof harness>,
-    options: { syncMirror?: boolean; poll?: boolean } = {}
+    options: { syncMirror?: boolean; poll?: boolean; showProgress?: boolean } = {}
   ): Promise<void> {
     await h.store.saveToken(TOKEN);
-    h.store.save({ ...h.store.file(), chat: { id: 777 }, syncMirror: options.syncMirror === true });
+    h.store.save({
+      ...h.store.file(),
+      chat: { id: 777 },
+      syncMirror: options.syncMirror === true,
+      channels: { telegram: { showProgress: options.showProgress !== false } },
+    });
     if (options.poll) await h.service.start();
     h.api.sent.length = 0;
   }
@@ -2214,6 +2444,26 @@ describe('「正在输入…」', () => {
     h.service.onTurnStart('sec-1');
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(h.api.chatActions).toEqual([]);
+  });
+
+  it('「显示处理过程」默认关：手机发起与镜像的回合都不发 typing、不发占位', async () => {
+    const h = harness();
+    await boundStore(h, { poll: true, syncMirror: true, showProgress: false });
+    expect(h.service.state().channels[0]?.prefs.showProgress).toBe(false);
+    h.api.push(privateMessage('在吗'));
+    await waitFor(() => h.world.delivered.length > 0, 'delivered');
+    const before = h.api.sent.length;
+    h.service.onTurnStart('sec-1');
+    h.service.onToolCall('sec-1', 'read');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(h.api.chatActions).toEqual([]);
+    expect(h.api.sent.length).toBe(before);
+    h.service.onTurnReply('sec-1', '**好了**');
+    await waitFor(() => h.api.sent.length === before + 1, 'reply');
+    expect(h.api.sent.at(-1)?.text).toBe('<b>好了</b>');
+    expect(h.api.edited).toEqual([]);
+    expect(h.api.deletedMessages).toEqual([]);
+    await h.service.stop();
   });
 
   it('没绑定 chat 时不发', async () => {
@@ -2257,7 +2507,8 @@ describe('「正在输入…」', () => {
     h.service.onTurnReply('sec-1', '巡检正常');
     await vi.advanceTimersByTimeAsync(20_000);
     expect(h.api.chatActions).toHaveLength(1);
-    expect(h.api.sent.at(-1)?.text).toContain('巡检正常');
+    // 处理中占位原地换成回复
+    expect(h.api.edited.at(-1)?.text).toContain('巡检正常');
   });
 
   it('静默回合收尾就停，不再续发', async () => {
@@ -2266,10 +2517,12 @@ describe('「正在输入…」', () => {
     vi.useFakeTimers();
     h.service.onTurnStart('sec-1');
     await vi.advanceTimersByTimeAsync(0);
-    h.service.onTurnSilent('sec-1', 3);
+    h.service.onTurnSilent('sec-1');
     await vi.advanceTimersByTimeAsync(20_000);
     expect(h.api.chatActions).toHaveLength(1);
-    expect(h.api.sent.at(-1)?.text).toBe('（静默处理了 3 条更新）');
+    // 只有处理中占位，静默收尾时删掉
+    expect(h.api.sent.map((sent) => sent.text)).toEqual(['⏳ 处理中…']);
+    expect(h.api.deletedMessages).toEqual([{ chatId: 777, messageId: 1 }]);
   });
 
   it('会话停止时定时器清掉', async () => {
@@ -2324,7 +2577,162 @@ describe('「正在输入…」', () => {
     expect(h.audits.filter((entry) => entry.op === 'contact_typing')).toHaveLength(1);
     h.service.onTurnReply('sec-1', '在，刚把登录修完');
     await vi.advanceTimersByTimeAsync(0);
-    expect(h.api.sent.at(-1)?.text).toContain('在，刚把登录修完');
+    expect(h.api.edited.at(-1)?.text).toContain('在，刚把登录修完');
+  });
+});
+
+describe('显示处理过程', () => {
+  const PLACEHOLDER = '⏳ 处理中…';
+
+  /** 已绑定私聊、打开镜像：应用内回合的回复会发到手机 */
+  async function progressOn(showProgress = true) {
+    const h = harness();
+    await h.store.saveToken(TOKEN);
+    h.store.save({
+      ...h.store.file(),
+      chat: { id: 777 },
+      syncMirror: true,
+      channels: { telegram: { showProgress } },
+    });
+    return h;
+  }
+
+  it('回合开始发 typing 和一条处理中占位', async () => {
+    const h = await progressOn();
+    h.service.onTurnStart('sec-1');
+    await waitFor(() => h.api.sent.length === 1, 'placeholder');
+    expect(h.api.sent[0]).toMatchObject({ chatId: 777, text: PLACEHOLDER });
+    expect(h.api.chatActions).toEqual([{ chatId: 777, action: 'typing' }]);
+    h.service.onTurnEnd('sec-1');
+    await h.service.stop();
+  });
+
+  it('工具步骤节流后原地改占位，只显示最新一步', async () => {
+    const h = await progressOn();
+    vi.useFakeTimers();
+    h.service.onTurnStart('sec-1');
+    await vi.advanceTimersByTimeAsync(0);
+    h.service.onToolCall('sec-1', 'read');
+    h.service.onToolCall('sec-1', 'bash');
+    h.service.onToolCall('sec-1', 'grep');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.api.edited).toEqual([]);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(h.api.edited).toHaveLength(1);
+    expect(h.api.edited[0]).toMatchObject({
+      chatId: 777,
+      messageId: 1,
+      text: '⏳ 处理中…（第 3 步：grep）',
+    });
+    h.service.onToolCall('sec-1', 'edit');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.api.edited).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(h.api.edited.at(-1)?.text).toBe('⏳ 处理中…（第 4 步：edit）');
+    h.service.onTurnEnd('sec-1');
+  });
+
+  it('回复就绪时占位原地换成 Markdown 渲染后的回复，不多发也不删', async () => {
+    const h = await progressOn();
+    h.service.onTurnStart('sec-1');
+    await waitFor(() => h.api.sent.length === 1, 'placeholder');
+    // 先收到 status idle，再收到 turn-completed：占位要留到回复来
+    h.service.onTurnEnd('sec-1');
+    h.service.onTurnReply('sec-1', '**修好了**，见 [文档](file:///tmp/a.md)');
+    await waitFor(() => h.api.edited.length === 1, 'replaced');
+    expect(h.api.edited[0]).toMatchObject({
+      chatId: 777,
+      messageId: 1,
+      parseMode: 'HTML',
+      text: '<b>修好了</b>，见 <code>文档</code>',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(h.api.sent).toHaveLength(1);
+    expect(h.api.deletedMessages).toEqual([]);
+  });
+
+  it('超长回复：第一片换掉占位，其余分片接着发', async () => {
+    const h = await progressOn();
+    h.service.onTurnStart('sec-1');
+    await waitFor(() => h.api.sent.length === 1, 'placeholder');
+    const line = '这一行大概六十个字符，用来把消息撑到上限以上，看看会不会被切开。';
+    const long = Array.from({ length: 160 }, (_v, index) => `${index} ${line}`).join('\n');
+    h.service.onTurnReply('sec-1', long);
+    await waitFor(() => h.api.edited.length === 1 && h.api.sent.length > 1, 'split');
+    expect(h.api.edited[0]?.messageId).toBe(1);
+    expect(h.api.edited[0]?.text.startsWith('0 这一行')).toBe(true);
+    expect(h.api.sent.slice(1).every((sent) => sent.text.length <= 4096)).toBe(true);
+    expect(h.api.sent.at(-1)?.text).toContain('159 这一行');
+    expect(h.api.deletedMessages).toEqual([]);
+  });
+
+  it('占位改不动：删掉占位，整条回复重新发', async () => {
+    const h = await progressOn();
+    h.service.onTurnStart('sec-1');
+    await waitFor(() => h.api.sent.length === 1, 'placeholder');
+    h.api.editTextError = new TelegramApiError('api', 'Bad Request: message to edit not found');
+    h.service.onTurnReply('sec-1', '好了');
+    await waitFor(() => h.api.sent.length === 2, 'resent');
+    expect(h.api.deletedMessages).toEqual([{ chatId: 777, messageId: 1 }]);
+    expect(h.api.sent[1]?.text).toBe('好了');
+  });
+
+  it('静默回合删掉占位，不发任何消息', async () => {
+    const h = await progressOn();
+    h.service.onTurnStart('sec-1');
+    await waitFor(() => h.api.sent.length === 1, 'placeholder');
+    h.service.onTurnSilent('sec-1');
+    await waitFor(() => h.api.deletedMessages.length === 1, 'deleted');
+    expect(h.api.deletedMessages).toEqual([{ chatId: 777, messageId: 1 }]);
+    expect(h.api.sent).toHaveLength(1);
+  });
+
+  it('中止或出错（只有收尾没有回复）：到点删掉占位；删不掉只记审计', async () => {
+    const h = await progressOn();
+    vi.useFakeTimers();
+    h.service.onTurnStart('sec-1');
+    await vi.advanceTimersByTimeAsync(0);
+    h.api.deleteError = new TelegramApiError('api', "Bad Request: message can't be deleted");
+    h.service.onTurnEnd('sec-1');
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(h.audits.some((entry) => entry.op === 'contact_progress')).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.audits.find((entry) => entry.op === 'contact_progress')).toMatchObject({
+      ok: false,
+      detail: 'delete api',
+    });
+    // 下一轮照常开新占位
+    h.api.deleteError = null;
+    h.service.onTurnStart('sec-1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.api.sent.map((sent) => sent.text)).toEqual([PLACEHOLDER, PLACEHOLDER]);
+    h.service.onTurnEnd('sec-1');
+  });
+
+  it('回合中途关掉：typing 立刻停、进度不再改，回复照样换掉占位', async () => {
+    const h = await progressOn();
+    vi.useFakeTimers();
+    h.service.onTurnStart('sec-1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.api.chatActions).toHaveLength(1);
+    expect(h.service.setChannelPrefs('telegram', { showProgress: false })).toEqual({ ok: true });
+    expect(h.service.state().channels[0]?.prefs.showProgress).toBe(false);
+    h.service.onToolCall('sec-1', 'read');
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(h.api.chatActions).toHaveLength(1);
+    expect(h.api.edited).toEqual([]);
+    h.service.onTurnReply('sec-1', '完成');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.api.edited).toHaveLength(1);
+    expect(h.api.edited[0]).toMatchObject({ messageId: 1, text: '完成' });
+    expect(h.api.sent).toHaveLength(1);
+  });
+
+  it('开关落盘，重启后还在；别的开关不受影响', async () => {
+    const h = await progressOn(false);
+    h.service.setChannelPrefs('telegram', { showProgress: true });
+    const prefs = h.restart().state().channels[0]?.prefs;
+    expect(prefs).toMatchObject({ showProgress: true, syncMirror: true, push: true });
   });
 });
 
@@ -2544,9 +2952,9 @@ describe('手机关注的任务', () => {
     h.api.push(privateMessage('在吗'));
     await waitFor(() => h.world.delivered.length > 0, 'delivered');
     follow(h, 'session', 'c1', '修 onboarding 遮罩', 'sec-1');
-    h.service.onTurnSilent('sec-1', 2);
+    h.service.onTurnSilent('sec-1');
     h.following.remove('session:c1');
-    h.service.onTurnSilent('sec-1', 1);
+    h.service.onTurnSilent('sec-1');
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(h.api.sent).toEqual([]);
   });
@@ -2577,11 +2985,13 @@ describe('手机关注的任务', () => {
     expect(h.api.sent).toEqual([]);
   });
 
-  it('回复里带确认卡或审批时点明「需要在应用里确认」', async () => {
+  it('回复里带确认卡时点明「需要在应用里确认」', async () => {
     const h = harness();
     await bound(h);
-    h.service.onCardWaiting({ count: 1, approval: true, conversationId: 'sec-1' });
-    await waitFor(() => h.api.sent.length === 1, 'approval notice');
+    h.service.syncPendingCards([
+      { id: 'p1', kind: 'dispatch', title: '修登录', conversationId: 'sec-1' },
+    ]);
+    await waitFor(() => h.api.sent.length === 1, 'card notice');
     h.api.push(privateMessage('把登录修一下'));
     await waitFor(() => h.world.delivered.length > 0, 'delivered');
     h.service.onTurnReply('sec-1', '已经确认了，正在跑', { turnId: 't1' });
@@ -2709,6 +3119,20 @@ describe('秘书会话被回收后的入站', () => {
       ok: false,
       detail: 'no usable model',
     });
+  });
+
+  it('默认模型不可用：回给手机的提示带上点名模型与原因的那句', async () => {
+    const error =
+      'no usable model: the default model "Magpie / devin/swe-2-1" is unavailable (its provider has no API key). No other model was used. Fix or re-pick it in Settings → Models → Default model.';
+    const h = harness();
+    h.world.conversationId = null;
+    h.world.startResult = { ok: false, error };
+    await bound(h);
+    h.api.push(privateMessage('在吗'));
+    await waitFor(() => h.api.sent.length > 0, 'failure notice');
+    expect(h.world.delivered).toEqual([]);
+    expect(h.api.sent.at(-1)?.text).toContain('还没配置可用的模型');
+    expect(h.api.sent.at(-1)?.text).toContain('"Magpie / devin/swe-2-1" is unavailable');
   });
 
   it.each(['/status', '/board', '/feed', '/todo', '/schedules', '/memory', '/help'])(
@@ -2867,6 +3291,7 @@ describe('多渠道联系方式', () => {
     );
     expect(h.world.delivered.at(-1)).not.toContain('senderId=');
     expect(h.service.phoneTurnChat('sec-1')).toEqual(wxPeer);
+    h.service.setChannelPrefs(wechat.id, { showProgress: true });
     h.service.onTurnStart('sec-1');
     await waitFor(() => wechat.typings.length > 0, 'typing');
     expect(h.api.chatActions).toHaveLength(0);
@@ -2934,17 +3359,14 @@ describe('多渠道联系方式', () => {
     );
   });
 
-  it('审批在任何渠道都不能确认', async () => {
+  it('审批卡只发 Telegram 绑定私聊，插件渠道收不到', async () => {
     const h = await boundTelegram();
     const wechat = addWechat(h, { cardConfirm: true });
-    h.service.onCardWaiting({ count: 1, approval: true, conversationId: 'sec-1' });
-    await waitFor(() => wechat.sent.length > 0, 'approval');
-    expect(wechat.sent[0]?.text).toContain('审批只能在应用里处理');
-    await h.service.inbound({ kind: 'text', peer: wxPeer, text: '确认 1' });
-    expect(h.world.resolved).toEqual([]);
-    h.api.push({ update_id: 9, callback_query: { id: 'cb', data: 'card:c:approval:1' } });
-    await waitFor(() => h.api.callbacks.length > 0, 'callback');
-    expect(h.world.resolved).toEqual([]);
+    const remote = approvalBridge(h);
+    remote.ask();
+    await waitFor(() => h.api.sent.some((item) => item.text.includes('🔐')), 'telegram card');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(wechat.sent.some((item) => item.text.includes('🔐'))).toBe(false);
   });
 
   it('总开关关掉：不收不发，只读命令也不回', async () => {

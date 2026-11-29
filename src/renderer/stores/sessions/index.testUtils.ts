@@ -3,6 +3,8 @@ import type {
   ConversationReloadResult,
   DispatchMainEvent,
   ParentHistoryTailResult,
+  PriorGenerationCursor,
+  PriorGenerationPageResult,
   RendererAgentEvent,
   SourceAuthorityProjection,
 } from '@shared/types/agent';
@@ -14,6 +16,7 @@ import type * as SessionsModule from './index';
 export let onAgentEvent: ((event: RendererAgentEvent) => void) | undefined;
 export let onDispatchEvent: ((event: DispatchMainEvent) => void) | undefined;
 export let onConversationsResync: (() => void) | undefined;
+export let onConversationsPatch: ((patch: unknown) => void) | undefined;
 export let onUpstreamHealth: ((snapshots: ProviderHealthSnapshot[]) => void) | undefined;
 export let onUpstreamWake:
   | ((event: { conversationId: string; reason: 'probe' | 'recovered' | 'manual' }) => void)
@@ -69,6 +72,16 @@ export const readParentHistoryTail = vi.fn(
     ok: false,
     code: 'not-found',
     error: 'no',
+  })
+);
+export const loadPriorGenerationPage = vi.fn(
+  async (
+    _conversationId?: string,
+    _cursor?: PriorGenerationCursor
+  ): Promise<PriorGenerationPageResult> => ({
+    ok: true,
+    entries: [],
+    cursor: null,
   })
 );
 export const dispatch = vi.fn();
@@ -232,6 +245,10 @@ export function installSessionGlobals(options?: { captureAsks?: boolean }) {
           onConversationsResync = callback;
           return vi.fn();
         }),
+        onConversationsPatch: vi.fn((callback: (patch: unknown) => void) => {
+          onConversationsPatch = callback;
+          return vi.fn();
+        }),
         writeKey: vi.fn(async () => true),
         onChanged: vi.fn(),
       },
@@ -244,6 +261,7 @@ export function installSessionGlobals(options?: { captureAsks?: boolean }) {
         }),
         requestSnapshot,
         readParentHistoryTail,
+        loadPriorGenerationPage,
         readChildHistory,
         readChildRun,
         reloadConversation,
@@ -356,6 +374,12 @@ export async function resetSessionHarness() {
     ok: false,
     code: 'not-found',
     error: 'no',
+  });
+  loadPriorGenerationPage.mockReset();
+  loadPriorGenerationPage.mockResolvedValue({
+    ok: true,
+    entries: [],
+    cursor: null,
   });
   agentSpawn.mockClear();
   agentRewind.mockClear();

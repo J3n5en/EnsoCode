@@ -11,6 +11,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SessionWorktree, WorktreeStatus } from '../../../shared/types/worktree';
+import { copyWorktreeIncludes } from './include';
 import { seedWorktreeDependencies } from './seed';
 import { worktreeTrash } from './trash';
 
@@ -94,7 +95,7 @@ export async function createSessionWorktree(
   const path = join(root, projectId, `${base}${suffix}`);
   await mkdir(join(root, projectId), { recursive: true });
   await git(repoPath, 'worktree', 'add', '-b', branch, path, baseCommit);
-  await seedDependencies(repoPath, path);
+  await populateWorktree(repoPath, path);
 
   return {
     conversationId,
@@ -303,8 +304,17 @@ export async function rebuildSessionWorktree(
   } else {
     await git(record.repoPath, 'worktree', 'add', '-b', record.branch, path, record.baseCommit);
   }
-  await seedDependencies(record.repoPath, path);
+  await populateWorktree(record.repoPath, path);
   return { ...record, path, createdAt: Date.now() };
+}
+
+/**
+ * 每次 `git worktree add` 之后的唯一入口：先播种依赖，再按 .worktreeinclude 复制被忽略的本地文件。
+ * 播种遇到已存在的 node_modules 会整个跳过，所以它必须先跑；复制不覆盖已有文件，排在后面互不干扰。
+ */
+async function populateWorktree(repoPath: string, worktreePath: string): Promise<void> {
+  await seedDependencies(repoPath, worktreePath);
+  await copyIncludes(repoPath, worktreePath);
 }
 
 /**
@@ -323,5 +333,36 @@ async function seedDependencies(repoPath: string, worktreePath: string): Promise
     }
   } catch (error) {
     console.warn('[worktree] dependency seeding failed (non-fatal):', error);
+  }
+}
+
+/** best-effort：任何失败只记警告，worktree 照常可用 */
+async function copyIncludes(repoPath: string, worktreePath: string): Promise<void> {
+  try {
+    const result = await copyWorktreeIncludes({ source: repoPath, worktree: worktreePath });
+    if (result.kind === 'none') return;
+    if (result.kind === 'over-limit') {
+      const { files, bytes, limits } = result;
+      console.warn(
+        `[worktree] .worktreeinclude matched ${files} files` +
+          (bytes === null ? '' : ` (${bytes} bytes)`) +
+          `, over the limit of ${limits.maxFiles} files / ${limits.maxBytes} bytes; ` +
+          `nothing copied into ${worktreePath}`
+      );
+      return;
+    }
+    const failed = result.skipped.filter((entry) => entry.reason !== 'exists');
+    console.log(
+      `[worktree] .worktreeinclude copied ${result.copied.length} files into ${worktreePath}` +
+        ` (${result.skipped.length - failed.length} already present)`
+    );
+    if (failed.length > 0) {
+      console.warn(
+        '[worktree] .worktreeinclude skipped files (non-fatal):',
+        failed.map((entry) => `${entry.path} (${entry.reason})`).join(', ')
+      );
+    }
+  } catch (error) {
+    console.warn('[worktree] .worktreeinclude copy failed (non-fatal):', error);
   }
 }

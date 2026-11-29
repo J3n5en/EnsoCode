@@ -2,7 +2,6 @@ import type { AgentTypeKey } from '@shared/builtinAgents';
 import { coalesceRuns } from '@shared/coalesceRuns';
 import { parseCompactCommand } from '@shared/compactCommand';
 import { conversationCwd } from '@shared/conversationCwd';
-import { diffConversations } from '@shared/conversationsPatch';
 import {
   type DefaultModelRef,
   defaultApprovalMode,
@@ -38,7 +37,7 @@ import type {
   TitleSummaryInput,
   TurnDigest,
 } from '@shared/types/agent';
-import { STALE_SESSION_ERROR } from '@shared/types/agent';
+import { DUPLICATE_QUEUED_DELIVERY, STALE_SESSION_ERROR } from '@shared/types/agent';
 import type { AgentDispatchResult, AgentDispatchTask } from '@shared/types/mentions';
 import type { PairCreatedSession } from '@shared/types/pair';
 import type {
@@ -89,8 +88,14 @@ import { projectSafeJournal } from '@shared/safeJournalProjection';
 import { isBuiltinToolEnabledForProject } from '@shared/types/builtinTools';
 import { create } from 'zustand';
 import { persist, type StorageValue } from 'zustand/middleware';
+import { composerDrafts } from '@/lib/composerDrafts';
 import { startQueuedSession } from '@/lib/queuedSessionApi';
-import { isLeaderRenderer } from '@/lib/rendererRole';
+import { isLeaderRenderer, onLeaderRendererChanged } from '@/lib/rendererRole';
+import {
+  noteSourceAuthorityProjection,
+  peekSourceAuthority,
+  readSharedSourceAuthority,
+} from '@/lib/sourceAuthorityCache';
 import { readMaterializedProviders } from '@/stores/modelDirectory/useProviders';
 import { oauthCredentialContext, useOauthCredentialStore } from '@/stores/oauthCredentials';
 import { useSettingsStore } from '@/stores/settings';
@@ -144,6 +149,7 @@ import {
   emptyProjection,
   isVisibleGenerationOutput,
   joinsMidStream,
+  prependPriorGenerationPage,
   rewindTruncatedNeedsSnapshotResync,
   type SessionProjection,
   type TimelineMessage,
@@ -157,12 +163,12 @@ import {
   readCurrentRememberedActive,
 } from './remoteActive';
 import {
-  applyConversationsPatchToState,
   applySequencedConversationsPatch,
   conversationsAppliedSeq,
   flushBufferedConversationsPatches,
   queueConversationsPatch,
   resetConversationsAppliedSeq,
+  resyncConversationsState,
 } from './remotePatch';
 import { isSecretaryOwned } from './secretaryOwned';
 import { isPairViewed, nextUnread } from './unread';
@@ -196,7 +202,11 @@ function hotSessionIds(
   return ids;
 }
 const parentTailInFlight = new Set<string>();
+/** 上一次给远端/主进程触发尾窗读的时刻：避免单次挂起永久占坑，切回或自动恢复都能重发 */
+const parentTailInFlightAt = new Map<string, number>();
 const olderHistoryInFlight = new Set<string>();
+/** 在途超过此时间仍未回包则视为挂起：自动重试一次，不让用户干等 20s 才出重试按钮 */
+const PARENT_TAIL_RETRY_MS = 6_000;
 /** 冷缓存清掉的 child 再被看到时补历史。实现在 store 创建后赋值。 */
 let loadViewedChildHistory: (conversationId: string) => void = () => {};
 /**
@@ -470,8 +480,8 @@ interface SessionsState {
   rebuildWorktree(id: string): Promise<string | null>;
   /** resume 发现 worktree 丢失后：回退主工作树继续 */
   fallbackToMainWorkspace(id: string): Promise<void>;
-  /** 刷新全部隔离会话的 worktree 状态（侧边栏徽标） */
-  refreshWorktreeStatuses(): Promise<void>;
+  /** 刷新全部隔离会话的 worktree 状态（侧边栏徽标）；force 跳过短时冷却 */
+  refreshWorktreeStatuses(options?: { force?: boolean }): Promise<void>;
   selectConversation(id: string): void;
   /** 手机打开会话时清未读，不改桌面选中 */
   markConversationRead(id: string): void;
@@ -570,6 +580,11 @@ interface SessionsState {
   hireCoworker(parentId: string, name: string, agentType?: string): Promise<string | null>;
   /** 指定会话入队（不依赖 activeId）：手机端在轮次进行中发消息走这里 */
   enqueueMessage(conversationId: string, text: string, images?: AttachedImage[]): void;
+  /**
+   * leader 补泵一次排队：别的界面排的消息可能在本轮收束之后才到达，等不到下一次收束。
+   * 会话仍在跑、压缩中或有待决项时不发，照旧等收束。
+   */
+  pumpQueue(conversationId: string): void;
   removeQueuedMessage(conversationId: string, messageId: string): void;
   withdrawMessage(conversationId: string, target: { kind: 'queue' | 'delivery'; id: string }): void;
   /** 拒收的气泡原样重发：收回旧气泡，按「立即发送」以新投递号发出 */
@@ -1246,6 +1261,19 @@ export const useSessionsStore = create<SessionsState>()(
         }
         return null;
       }
+      // 非 leader 期间错过正常收束（或空闲态到达的新排队项）的会话：升为 leader 时补泵一次，
+      // 避免续连补发旧的 leader=false 或桌面切托盘交接时把队列消息永久卡住。
+      const missedLeaderFlushIds = new Set<string>();
+      onLeaderRendererChanged((leader) => {
+        if (!leader || missedLeaderFlushIds.size === 0) return;
+        const pending = [...missedLeaderFlushIds];
+        missedLeaderFlushIds.clear();
+        for (const id of pending) {
+          const conversation = get().conversations[id];
+          if (!conversation || conversation.abortRequested) continue;
+          if (!flushQueue(id)) continueGoal(id);
+        }
+      });
       window.electronAPI.agent.onFocusSession((sessionId) => {
         const conversation = get().conversations[sessionId];
         if (!conversation) return;
@@ -1851,7 +1879,12 @@ export const useSessionsStore = create<SessionsState>()(
           // 压缩不发 turn-completed：成功结束后再泵队列，否则排队消息会卡住
           if (event.state === 'end') {
             // 放弃（中断 / 轮失败）不泵；中断标记留给被中断轮的收束消费，这里抢先清会让那一轮把队列泵出去
-            if (!isLeaderRenderer() || event.abandoned || get().conversations[id]?.abortRequested) {
+            if (event.abandoned || get().conversations[id]?.abortRequested) {
+              missedLeaderFlushIds.delete(id);
+              return;
+            }
+            if (!isLeaderRenderer()) {
+              missedLeaderFlushIds.add(id);
               return;
             }
             // 已有投递在途（worker 等压完才起轮）：再泵就是并发 prompt，交给那一轮收束时泵
@@ -1972,6 +2005,10 @@ export const useSessionsStore = create<SessionsState>()(
           return;
         }
 
+        // 换代：本地挪进旧代的只是已加载的那一截（可能缺开头、游标还是旧的），set 落地后按权威记录重取
+        if (event.type === 'session-rotated') {
+          queueMicrotask(() => void ensurePriorGenerations(id, true));
+        }
         set((state) => {
           const conversation = state.conversations[id];
           if (!conversation) return state;
@@ -2046,6 +2083,14 @@ export const useSessionsStore = create<SessionsState>()(
                   lastModelId: event.model.modelId,
                 }
               : {}),
+            ...(event.type === 'session-rotated'
+              ? {
+                  sessionFile: event.sessionFile,
+                  compaction: undefined,
+                  compactionNoticeAt: undefined,
+                  occupancy: undefined,
+                }
+              : {}),
             ...(event.type === 'child-ready'
               ? {
                   started: true,
@@ -2066,10 +2111,13 @@ export const useSessionsStore = create<SessionsState>()(
               MESSAGE_CACHE_TTL_MS,
               hotSessionIds(state.conversations)
             ) &&
-            (next.messages.length > 0 || next.customEntries.length > 0)
+            (next.messages.length > 0 ||
+              next.customEntries.length > 0 ||
+              Boolean(next.priorGenerations))
               ? {
                   messages: [],
                   customEntries: [],
+                  priorGenerations: undefined,
                   lastActiveAt: bodyLastActiveAt(next.messages, conversation.lastActiveAt),
                   historyBaseIndex: undefined,
                   historyLoading: undefined,
@@ -2107,6 +2155,9 @@ export const useSessionsStore = create<SessionsState>()(
               : {}),
           });
         });
+        if (event.type === 'status' && event.status === 'running') {
+          missedLeaderFlushIds.delete(id);
+        }
         if (event.type === 'parent-rejected' && event.reason.startsWith(STALE_SESSION_ERROR)) {
           void recoverStaleSession(id, event.reason, event.identity.generation);
         }
@@ -2117,6 +2168,7 @@ export const useSessionsStore = create<SessionsState>()(
           // 中断标记只在发起窗口本地，别的窗口（如 PWA 完整模式）发起的中断靠 worker 的 aborted 认出
           const aborted = event.aborted === true;
           if (get().conversations[id]?.abortRequested || aborted) {
+            missedLeaderFlushIds.delete(id);
             if (get().conversations[id]?.abortRequested) {
               set((state) => patch(state, id, { abortRequested: false }));
             }
@@ -2203,7 +2255,10 @@ export const useSessionsStore = create<SessionsState>()(
               state.conversations[id] ? patch(state, id, { lastTurnDigest: digest }) : state
             );
           }
-          if (!isLeaderRenderer()) return;
+          if (!isLeaderRenderer()) {
+            missedLeaderFlushIds.add(id);
+            return;
+          }
           tryRollingSummarizeTitle(id, event.digest);
           flushQueue(id);
           continueGoal(id);
@@ -2290,13 +2345,29 @@ export const useSessionsStore = create<SessionsState>()(
             | { kind: 'goal' };
         }
       ): Promise<string | null> {
+        const { restore } = rollback;
+        // 出自排队消息的投递带上它的 id，Main 据此拒收别的驱动方已投过的同一条
+        const queued = restore.kind === 'queue' ? ([restore.item.id] as const) : ([] as const);
         const result = await (mode === 'steer'
-          ? window.electronAPI.agent.steer(id, text, images, rollback.deliveryId)
-          : window.electronAPI.agent.prompt(id, text, images, rollback.deliveryId)
+          ? window.electronAPI.agent.steer(id, text, images, rollback.deliveryId, ...queued)
+          : window.electronAPI.agent.prompt(id, text, images, rollback.deliveryId, ...queued)
         ).catch(rejectedAction);
         if (result.ok) return null;
+        if (result.error === DUPLICATE_QUEUED_DELIVERY) {
+          // 上一个驱动方已投过这条（交接时本地队列副本没跟上）：收回回显，不退回队列，接着泵下一条
+          set((state) => {
+            const current = state.conversations[id];
+            if (!current) return state;
+            return patch(state, id, {
+              messages: current.messages.filter(
+                (message) => message.deliveryId !== rollback.deliveryId
+              ),
+            });
+          });
+          if (mode === 'prompt' && isLeaderRenderer()) flushQueue(id);
+          return null;
+        }
         const error = result.error ?? 'send failed';
-        const { restore } = rollback;
         set((state) => {
           const current = state.conversations[id];
           if (!current) return state;
@@ -2442,25 +2513,26 @@ export const useSessionsStore = create<SessionsState>()(
         void deliver(id, text, undefined, 'prompt', { deliveryId, restore: { kind: 'goal' } });
       }
       /** 逐条投递排队消息:每次轮次收束只发队首一条(每条获得完整一轮),下轮结束再发下一条 */
-      function flushQueue(id: string): void {
+      function flushQueue(id: string): boolean {
         const conversation = get().conversations[id];
-        if (conversation?.driver === 'main') return;
+        if (conversation?.driver === 'main') return false;
         if (
           !conversation?.started ||
           conversation.workspaceMigrating ||
           conversation.status !== 'idle'
         )
-          return;
+          return false;
         // 压缩排队/进行中先等压完：上下文还没换形就发下一条会打在旧占用上
-        if (conversation.compaction) return;
+        if (conversation.compaction) return false;
         const [next, ...rest] = conversation.queuedMessages ?? [];
-        if (!next) return;
+        if (!next) return false;
         if (
           (conversation.pendingApprovals ?? []).length > 0 ||
           (conversation.pendingAsks ?? []).length > 0
         ) {
-          return;
+          return false;
         }
+        missedLeaderFlushIds.delete(id);
         const deliveryId = crypto.randomUUID();
         set((state) =>
           patch(state, id, {
@@ -2475,6 +2547,7 @@ export const useSessionsStore = create<SessionsState>()(
           deliveryId,
           restore: { kind: 'queue', item: next },
         });
+        return true;
       }
 
       return {
@@ -2593,7 +2666,7 @@ export const useSessionsStore = create<SessionsState>()(
               return { conversations, workspaceRevisionByConversation };
             });
             void get()
-              .refreshWorktreeStatuses()
+              .refreshWorktreeStatuses({ force: true })
               .catch(() => {});
             return result;
           } catch (error) {
@@ -2814,43 +2887,57 @@ export const useSessionsStore = create<SessionsState>()(
           );
         },
 
-        // 启动、侧栏挂载、回焦会同时触发：合并成一次尾随刷新；状态一次批量取（宿主限并发跑 git）
-        refreshWorktreeStatuses: coalesceRuns(async () => {
-          const targets = get().conversations;
-          const [records, statuses] = await Promise.all([
-            window.electronAPI.worktree.list(),
-            window.electronAPI.worktree.statuses(),
-          ]);
-          const entries = records
-            .filter((record) => targets[record.conversationId])
-            .map((record) => ({ record, status: statuses[record.conversationId] }));
-          set((state) => {
-            const conversations = { ...state.conversations };
-            const worktreeStatuses = { ...state.worktreeStatuses };
-            for (const { record, status } of entries) {
-              const conversation = conversations[record.conversationId];
-              if (
-                !conversation ||
-                conversation !== targets[record.conversationId] ||
-                conversation.workspaceMigrating ||
-                conversation.projectId !== record.projectId
-              )
-                continue;
-              conversations[conversation.id] = {
-                ...conversation,
-                worktree: record,
-                worktreeMissing: status
-                  ? !status.exists || undefined
-                  : conversation.worktreeMissing,
-                ...(conversation.sessionFile && conversation.worktree?.path !== record.path
-                  ? { pendingWorkspaceNote: workspaceMigratedNote(record.path) }
-                  : {}),
-              };
-              if (status) worktreeStatuses[conversation.id] = status;
-            }
-            return { conversations, worktreeStatuses };
+        // 启动、侧栏挂载、回焦会同时触发：5s 内有状态时复用并合并尾随刷新；状态一次批量取（宿主限并发跑 git）
+        refreshWorktreeStatuses: (() => {
+          let lastWorktreeStatusAt = 0;
+          const run = coalesceRuns(async () => {
+            const targets = get().conversations;
+            const [records, statuses] = await Promise.all([
+              window.electronAPI.worktree.list(),
+              window.electronAPI.worktree.statuses(),
+            ]);
+            const entries = records
+              .filter((record) => targets[record.conversationId])
+              .map((record) => ({ record, status: statuses[record.conversationId] }));
+            set((state) => {
+              const conversations = { ...state.conversations };
+              const worktreeStatuses = { ...state.worktreeStatuses };
+              for (const { record, status } of entries) {
+                const conversation = conversations[record.conversationId];
+                if (
+                  !conversation ||
+                  conversation !== targets[record.conversationId] ||
+                  conversation.workspaceMigrating ||
+                  conversation.projectId !== record.projectId
+                )
+                  continue;
+                conversations[conversation.id] = {
+                  ...conversation,
+                  worktree: record,
+                  worktreeMissing: status
+                    ? !status.exists || undefined
+                    : conversation.worktreeMissing,
+                  ...(conversation.sessionFile && conversation.worktree?.path !== record.path
+                    ? { pendingWorkspaceNote: workspaceMigratedNote(record.path) }
+                    : {}),
+                };
+                if (status) worktreeStatuses[conversation.id] = status;
+              }
+              return { conversations, worktreeStatuses };
+            });
+            lastWorktreeStatusAt = Date.now();
           });
-        }),
+          return (options?: { force?: boolean }) => {
+            if (
+              !options?.force &&
+              Object.keys(get().worktreeStatuses).length > 0 &&
+              Date.now() - lastWorktreeStatusAt < 5_000
+            ) {
+              return Promise.resolve();
+            }
+            return run();
+          };
+        })(),
 
         async newConversation(projectId, options) {
           const sourceId = options?.worktreeFromConversationId;
@@ -3253,6 +3340,7 @@ export const useSessionsStore = create<SessionsState>()(
         removeConversation(id) {
           const conversation = get().conversations[id];
           if (!conversation) return;
+          missedLeaderFlushIds.delete(id);
           // 先等 worker 释放、worktree 解绑成功，再丢弃投影与 authority。
           if (conversation.worktree) {
             if (conversation.workspaceMigrating) return;
@@ -3298,6 +3386,9 @@ export const useSessionsStore = create<SessionsState>()(
             id,
             ...(conversation.coworkerIds ?? []),
           ]);
+          composerDrafts.delete(id);
+          for (const coworkerId of conversation.coworkerIds ?? [])
+            composerDrafts.delete(coworkerId);
           set((state) => {
             const conversations = { ...state.conversations };
             for (const coworkerId of conversation.coworkerIds ?? []) {
@@ -3832,28 +3923,68 @@ export const useSessionsStore = create<SessionsState>()(
         async loadOlderHistory(id) {
           if (olderHistoryInFlight.has(id)) return;
           const conversation = get().conversations[id];
-          const beforeIndex = conversation?.historyBaseIndex;
-          if (!conversation || conversation.parentId || !beforeIndex || beforeIndex <= 0) return;
-          const read = window.electronAPI.agent.readParentHistoryTail;
-          if (!read) return;
+          if (!conversation || conversation.parentId) return;
+          const beforeIndex = conversation.historyBaseIndex;
+          const priorCursor = conversation.priorGenerations?.cursor ?? null;
+
+          // 优先在当前代内向上翻页
+          if (beforeIndex && beforeIndex > 0) {
+            const read = window.electronAPI.agent.readParentHistoryTail;
+            if (!read) return;
+            olderHistoryInFlight.add(id);
+            set((state) => patch(state, id, { historyLoading: true }));
+            try {
+              const result = await read(id, beforeIndex);
+              if (!result.ok || result.messages.length === 0) return;
+              const latest = get().conversations[id];
+              if (!latest || latest.historyBaseIndex !== beforeIndex) return;
+              set((state) => {
+                const current = state.conversations[id];
+                if (!current) return state;
+                const next = applyHistoryPage(current, {
+                  baseIndex: result.baseIndex,
+                  messages: result.messages,
+                });
+                return next === current ? state : patch(state, id, next);
+              });
+            } catch {
+              // 翻页失败保持已有尾窗，下次到顶再试
+            } finally {
+              olderHistoryInFlight.delete(id);
+              if (get().conversations[id]) {
+                set((state) => patch(state, id, { historyLoading: undefined }));
+              }
+            }
+            return;
+          }
+
+          // 当前代已到顶（baseIndex 为 0）：若有旧代游标则跨代拉取一页
+          if (!priorCursor) return;
+          const readPrior = window.electronAPI.agent.loadPriorGenerationPage;
+          if (!readPrior) return;
           olderHistoryInFlight.add(id);
           set((state) => patch(state, id, { historyLoading: true }));
           try {
-            const result = await read(id, beforeIndex);
-            if (!result.ok || result.messages.length === 0) return;
+            const result = await readPrior(id, priorCursor);
+            if (!result.ok) return;
             const latest = get().conversations[id];
-            if (!latest || latest.historyBaseIndex !== beforeIndex) return;
+            const latestCursor = latest?.priorGenerations?.cursor ?? null;
+            if (
+              !latest ||
+              !latestCursor ||
+              latestCursor.genIndex !== priorCursor.genIndex ||
+              latestCursor.beforeIndex !== priorCursor.beforeIndex
+            ) {
+              return;
+            }
             set((state) => {
               const current = state.conversations[id];
               if (!current) return state;
-              const next = applyHistoryPage(current, {
-                baseIndex: result.baseIndex,
-                messages: result.messages,
-              });
-              return next === current ? state : patch(state, id, next);
+              const next = prependPriorGenerationPage(current, result.entries, result.cursor);
+              return patch(state, id, next);
             });
           } catch {
-            // 翻页失败保持已有尾窗，下次到顶再试
+            // 跨代翻页失败保留当前游标，下次到顶再试
           } finally {
             olderHistoryInFlight.delete(id);
             if (get().conversations[id]) {
@@ -3866,6 +3997,7 @@ export const useSessionsStore = create<SessionsState>()(
           const conversation = get().conversations[id];
           if (!conversation) return;
           parentTailInFlight.delete(id);
+          parentTailInFlightAt.delete(id);
           const stuckSpawn = conversation.spawning && !conversation.started;
           set((state) =>
             patch(state, id, {
@@ -4109,15 +4241,20 @@ export const useSessionsStore = create<SessionsState>()(
           if (!id) return;
           const conversation = get().conversations[id];
           if (!conversation) return;
+          missedLeaderFlushIds.delete(id);
           const waitingUpstream = isUpstreamWaitingGoal(conversation.goal);
           if (!conversation.started && !waitingUpstream) return;
           // 停止 = 用户接管：本轮收束不再自动续跑，活动目标一并暂停（可手动恢复），在跑的子代理一并停掉
           // 只有在跑的轮次会回流收束来消费中断标记；空闲压缩中停止不置，否则标记残留吞掉下一轮
           const goal = conversation.goal;
+          const pauseGoal = Boolean(goal && (goal.status === 'active' || waitingUpstream));
+          // 派出会话的目标归 Main：写回里的 goal 差量会被丢掉，暂停要走 goalAction
+          const mainDriven = conversation.driver === 'main';
+          if (mainDriven && pauseGoal) mainGoalAction(id, 'pause');
           set((state) =>
             patch(state, id, {
               ...(conversation.status === 'running' ? { abortRequested: true } : {}),
-              ...(goal && (goal.status === 'active' || waitingUpstream)
+              ...(goal && pauseGoal && !mainDriven
                 ? {
                     goal: {
                       ...goal,
@@ -4315,6 +4452,15 @@ export const useSessionsStore = create<SessionsState>()(
               ],
             })
           );
+          // 手机按它看到的运行态入队，那一轮可能已在桌面收束
+          get().pumpQueue(conversationId);
+        },
+
+        pumpQueue(conversationId) {
+          if (isLeaderRenderer()) flushQueue(conversationId);
+          else if (get().conversations[conversationId]?.status === 'idle') {
+            missedLeaderFlushIds.add(conversationId);
+          }
         },
 
         updateQueuedMessage(conversationId, messageId, text) {
@@ -4605,10 +4751,12 @@ export const useSessionsStore = create<SessionsState>()(
           // 用户接管：中断本轮不自动续跑，活动目标一并暂停（与 abort 一致）。
           // 空闲压缩中（sendQueuedNow 会等压完）同样先中断压缩；没有轮次收束，不置中断标记
           const goal = conversation.goal;
+          const mainDriven = conversation.driver === 'main';
+          if (mainDriven && goal?.status === 'active') mainGoalAction(conversationId, 'pause');
           set((state) =>
             patch(state, conversationId, {
               ...(running ? { abortRequested: true } : {}),
-              ...(goal?.status === 'active'
+              ...(goal?.status === 'active' && !mainDriven
                 ? { goal: { ...goal, status: 'paused' as const, note: 'stopped by user' } }
                 : {}),
             })
@@ -4711,18 +4859,63 @@ export const useSessionsStore = create<SessionsState>()(
 installRemoteActiveMemory(useSessionsStore);
 
 async function syncConversationProjectIds(): Promise<void> {
-  const authority = await window.electronAPI.sourceAuthority.read();
+  const authority = await readSharedSourceAuthority();
   const conversations = useSessionsStore.getState().conversations;
   const next = remapConversationProjectIds(conversations, authority.conversations);
   if (next !== conversations) useSessionsStore.setState({ conversations: next });
 }
 
-void syncConversationProjectIds();
 window.electronAPI.sourceAuthority.onChanged((projection) => {
+  noteSourceAuthorityProjection(projection);
   const conversations = useSessionsStore.getState().conversations;
   const next = remapConversationProjectIds(conversations, projection.conversations);
   if (next !== conversations) useSessionsStore.setState({ conversations: next });
+  const viewed = viewedFromState(useSessionsStore.getState());
+  if (viewed) void ensurePriorGenerations(viewed);
 });
+
+const priorGenerationsInFlight = new Set<string>();
+const priorGenerationsForceAgain = new Set<string>();
+
+/**
+ * 有旧代的根会话补齐跨代游标。正文若先由 worker 快照填上（或冷驱逐后热回来），尾窗补水不会跑，
+ * priorGenerations 就一直缺、翻不到旧代。只看权威记录里有旧代的会话，普通会话不发 IPC。
+ * force：换代后按权威记录整份重取（本地挪进旧代的只是已加载的那一截）。
+ */
+async function ensurePriorGenerations(conversationId: string, force = false): Promise<void> {
+  const conversation = useSessionsStore.getState().conversations[conversationId];
+  if (!conversation || conversation.parentId) return;
+  if (!force && conversation.priorGenerations) return;
+  const authority = peekSourceAuthority()?.conversations.find(
+    (candidate) => candidate.conversationId === conversationId
+  );
+  if (!force && !authority?.previousSessionFiles?.length) return;
+  const read = window.electronAPI.agent.readParentHistoryTail;
+  if (!read) return;
+  if (priorGenerationsInFlight.has(conversationId)) {
+    // 在途的可能是换代前发出的普通补齐：换代的强制重取排到它之后
+    if (force) priorGenerationsForceAgain.add(conversationId);
+    return;
+  }
+  priorGenerationsInFlight.add(conversationId);
+  try {
+    const result = await read(conversationId);
+    const priorGenerations = result.ok ? result.priorGenerations : undefined;
+    if (!priorGenerations) return;
+    useSessionsStore.setState((state) => {
+      const current = state.conversations[conversationId];
+      if (!current || current.parentId || (!force && current.priorGenerations)) return state;
+      return patch(state, conversationId, { priorGenerations });
+    });
+  } catch {
+    // 读不到旧代保持现状，下次切进来再试
+  } finally {
+    priorGenerationsInFlight.delete(conversationId);
+    if (priorGenerationsForceAgain.delete(conversationId)) {
+      void ensurePriorGenerations(conversationId, true);
+    }
+  }
+}
 
 // 标题总结开关关闭：在飞与失败残留一起清掉，否则转圈/红叹号会在关闭后继续挂在侧栏
 useSettingsStore.subscribe((state, previous) => {
@@ -4735,20 +4928,43 @@ useSettingsStore.subscribe((state, previous) => {
 let lastReportedViewedId: string | null = null;
 
 async function hydrateParentHistoryTail(conversationId: string): Promise<void> {
-  if (parentTailInFlight.has(conversationId)) return;
+  const startedAt = parentTailInFlightAt.get(conversationId);
+  if (parentTailInFlight.has(conversationId)) {
+    if (startedAt !== undefined && Date.now() - startedAt < PARENT_TAIL_RETRY_MS) return;
+    // 在途超时（如手机切后台丢响应或慢链路卡住）：放行并发再拉一次，避免永久卡在「正在读取历史…」
+    parentTailInFlight.delete(conversationId);
+    parentTailInFlightAt.delete(conversationId);
+  }
   const current = useSessionsStore.getState().conversations[conversationId];
-  if (!current || current.parentId || hasAuthoritativeMessages(current.messages)) return;
+  if (
+    !current ||
+    current.parentId ||
+    hasAuthoritativeMessages(current.messages, current.priorGenerations)
+  )
+    return;
   const read = window.electronAPI.agent.readParentHistoryTail;
   if (!read) return;
   parentTailInFlight.add(conversationId);
+  const attemptAt = Date.now();
+  parentTailInFlightAt.set(conversationId, attemptAt);
   try {
     const result = await read(conversationId);
-    if (!result.ok || result.messages.length === 0) {
+    const hasPrior = Boolean(
+      result.ok &&
+        result.priorGenerations &&
+        (result.priorGenerations.pages.length > 0 || result.priorGenerations.cursor !== null)
+    );
+    if (!result.ok || (result.messages.length === 0 && !hasPrior)) {
       markParentHistoryAttempted(conversationId);
       return;
     }
     const latest = useSessionsStore.getState().conversations[conversationId];
-    if (!latest || latest.parentId || hasAuthoritativeMessages(latest.messages)) return;
+    if (
+      !latest ||
+      latest.parentId ||
+      hasAuthoritativeMessages(latest.messages, latest.priorGenerations)
+    )
+      return;
     const optimistic = latest.messages.filter((message) => message.optimistic);
     useSessionsStore.setState({
       conversations: {
@@ -4757,6 +4973,8 @@ async function hydrateParentHistoryTail(conversationId: string): Promise<void> {
           ...latest,
           messages: optimistic.length > 0 ? [...result.messages, ...optimistic] : result.messages,
           historyBaseIndex: result.baseIndex > 0 ? result.baseIndex : undefined,
+          ...(result.priorGenerations ? { priorGenerations: result.priorGenerations } : {}),
+          ...(result.messages.length === 0 && hasPrior ? { historyLoadAttempted: true } : {}),
         },
       },
     });
@@ -4764,7 +4982,10 @@ async function hydrateParentHistoryTail(conversationId: string): Promise<void> {
     // 尾巴失败不挡 resume；worker 快照仍能补回正文
     markParentHistoryAttempted(conversationId);
   } finally {
-    parentTailInFlight.delete(conversationId);
+    if (parentTailInFlightAt.get(conversationId) === attemptAt) {
+      parentTailInFlight.delete(conversationId);
+      parentTailInFlightAt.delete(conversationId);
+    }
   }
 }
 
@@ -4844,6 +5065,7 @@ function hydrateViewedOnTransition(conversationId: string, conversation: Convers
 
 let preparingStallTimer: ReturnType<typeof setTimeout> | null = null;
 let preparingStallId: string | null = null;
+let preparingAutoRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** 只看空正文的非生成态准备：这正是 Preparing 占满时间线的情形 */
 function isPreparingStallCandidate(conversation: Conversation): boolean {
@@ -4854,15 +5076,54 @@ function isPreparingStallCandidate(conversation: Conversation): boolean {
   );
 }
 
-/** 兜底：准备超时降级为空态 + 重试；生成态（running）不在此列 */
+/**
+ * 生成态但没有任何正文：时间线同样显示「正在读取历史…」，但尾窗/快照回包若在远程链路
+ * 切后台、切链时丢了，只有切走再切回才会重拉。这里只做静默自动重拉，不降级为空态。
+ */
+function isRunningEmptyCandidate(conversation: Conversation): boolean {
+  return (
+    !conversation.syncStalled &&
+    !conversation.queuedStart &&
+    conversation.status === 'running' &&
+    conversation.messages.length === 0
+  );
+}
+
+/** 兜底：准备超时降级为空态 + 重试；生成态（running）空正文只自动重拉、不降级 */
 function watchPreparingStall(state: SessionsState, viewed: string | null): void {
   const conversation = viewed ? state.conversations[viewed] : undefined;
-  const candidate = conversation && isPreparingStallCandidate(conversation) ? viewed : null;
-  if (candidate === preparingStallId) return;
+  const stalling = conversation ? isPreparingStallCandidate(conversation) : false;
+  const runningEmpty = conversation ? isRunningEmptyCandidate(conversation) : false;
+  const candidate = viewed && (stalling || runningEmpty) ? viewed : null;
+  const key = candidate ? `${candidate}\0${stalling ? 'loading' : 'running'}` : null;
+  if (key === preparingStallId) return;
   if (preparingStallTimer) clearTimeout(preparingStallTimer);
+  if (preparingAutoRetryTimer) clearTimeout(preparingAutoRetryTimer);
   preparingStallTimer = null;
-  preparingStallId = candidate;
+  preparingAutoRetryTimer = null;
+  preparingStallId = key;
   if (!candidate) return;
+  const stillCandidate = (latest: Conversation) =>
+    stalling ? isPreparingStallCandidate(latest) : isRunningEmptyCandidate(latest);
+  // 6s 仍在准备且没正文：自动清掉可能挂死的尾窗去重位并静默补拉一次尾窗 + 快照，
+  // 等价于用户手动切走再切回，避免远程链路切后台恢复后一直停在「正在读取历史…」
+  preparingAutoRetryTimer = setTimeout(() => {
+    preparingAutoRetryTimer = null;
+    const current = useSessionsStore.getState();
+    const latest = current.conversations[candidate];
+    if (viewedFromState(current) !== candidate || !latest || !stillCandidate(latest)) {
+      return;
+    }
+    if (!latest.parentId && needsHistoryHydration(latest)) {
+      parentTailInFlight.delete(candidate);
+      parentTailInFlightAt.delete(candidate);
+      void hydrateParentHistoryTail(candidate);
+    }
+    if (needsWorkerSnapshot(latest)) {
+      void window.electronAPI.agent.requestSnapshot(candidate);
+    }
+  }, PARENT_TAIL_RETRY_MS);
+  if (!stalling) return;
   preparingStallTimer = setTimeout(() => {
     preparingStallTimer = null;
     preparingStallId = null;
@@ -4873,6 +5134,7 @@ function watchPreparingStall(state: SessionsState, viewed: string | null): void 
     }
     // 挂住的尾窗读（远程隧道断线）不能继续占着去重位，否则重试也被吞掉
     parentTailInFlight.delete(candidate);
+    parentTailInFlightAt.delete(candidate);
     useSessionsStore.setState((s) => patch(s, candidate, { syncStalled: true }));
   }, PREPARING_STALL_MS);
 }
@@ -4894,6 +5156,7 @@ useSessionsStore.subscribe((state) => {
     // 历史补水不受 failed 门控：红字与历史同屏，而不是只剩红字
     if (conversation.parentId) loadViewedChildHistory(viewed);
     else if (needsHistoryHydration(conversation)) void hydrateParentHistoryTail(viewed);
+    else void ensurePriorGenerations(viewed);
     // worker 若还持有，快照比尾窗完整（审批 / 进行中轮次）；回空则由 sessionId 路由收回 started
     if (needsWorkerSnapshot(conversation)) void window.electronAPI.agent.requestSnapshot(viewed);
   }
@@ -4918,6 +5181,7 @@ export function peekConversation(
   if (conversation && viewedFromState(state) !== conversationId) {
     if (conversation.parentId) loadViewedChildHistory(conversationId);
     else if (needsHistoryHydration(conversation)) void hydrateParentHistoryTail(conversationId);
+    else void ensurePriorGenerations(conversationId);
     if (!options?.readOnly && needsWorkerSnapshot(conversation))
       void window.electronAPI.agent.requestSnapshot(conversationId);
   }
@@ -4976,10 +5240,26 @@ async function forkConversation(
   return targetId;
 }
 
+/**
+ * 别的界面（PWA 完整模式）排的消息经写回到达，可能晚于本轮收束：有新排队项的会话补泵一次。
+ * 只改字/删条不泵，中断后留着的队列照旧等用户处理。
+ */
+function pumpArrivedQueues(before: Record<string, Conversation>, ids: string[]): void {
+  const after = useSessionsStore.getState().conversations;
+  for (const id of ids) {
+    const known = new Set((before[id]?.queuedMessages ?? []).map((item) => item.id));
+    if (after[id]?.queuedMessages?.some((item) => !known.has(item.id))) {
+      useSessionsStore.getState().pumpQueue(id);
+    }
+  }
+}
+
 window.electronAPI.settings?.onConversationsPatch?.((value) => {
   const remotePatch = queueConversationsPatch(value);
   if (!remotePatch) return;
+  const before = useSessionsStore.getState().conversations;
   useSessionsStore.setState((state) => applySequencedConversationsPatch(state, remotePatch));
+  pumpArrivedQueues(before, Object.keys(remotePatch.upserts));
 });
 
 // 写回被 Main 拒收：重读磁盘并把磁盘行补回内存，之后的写回以这份磁盘值为基线
@@ -4988,9 +5268,9 @@ window.electronAPI.settings?.onConversationsResync?.(() => {
     .readConversations()
     .then(({ value, seq }) => {
       resetConversationsAppliedSeq(seq);
-      useSessionsStore.setState((state) =>
-        applyConversationsPatchToState(state, diffConversations(undefined, value))
-      );
+      const before = useSessionsStore.getState().conversations;
+      useSessionsStore.setState((state) => resyncConversationsState(state, value));
+      pumpArrivedQueues(before, Object.keys(useSessionsStore.getState().conversations));
     })
     .catch(() => {});
 });

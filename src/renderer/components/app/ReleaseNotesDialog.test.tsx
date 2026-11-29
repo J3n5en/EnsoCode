@@ -4,6 +4,7 @@ import { act, type ComponentProps, createElement, type ReactNode, useState } fro
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ReleaseNotesDialog } from './ReleaseNotesDialog';
+import { useRestartOverlayStore } from './restartOverlayStore';
 import { UpdateBanner } from './UpdateBanner';
 
 vi.mock('@/i18n', () => ({
@@ -55,6 +56,21 @@ vi.mock('@/components/ui/dialog', async () => {
     DialogTitle: Wrap,
   };
 });
+vi.mock('@/components/ui/alert-dialog', async () => {
+  const { createElement: h } = await import('react');
+  const Wrap = ({ children }: { children?: ReactNode }) => h('div', null, children);
+  return {
+    AlertDialog: ({ open, children }: { open: boolean; children?: ReactNode }) =>
+      open ? h('div', { role: 'alertdialog' }, children) : null,
+    AlertDialogClose: ({ children }: { children?: ReactNode }) =>
+      h('button', { type: 'button' }, children),
+    AlertDialogDescription: Wrap,
+    AlertDialogFooter: Wrap,
+    AlertDialogHeader: Wrap,
+    AlertDialogPopup: Wrap,
+    AlertDialogTitle: Wrap,
+  };
+});
 
 let root: Root;
 let container: HTMLElement;
@@ -82,13 +98,24 @@ function Host({ initial }: { initial: UpdateStatus }) {
   return createElement(ReleaseNotesDialog, { open, onOpenChange: setOpen, status });
 }
 
-async function render(element: ReturnType<typeof createElement>): Promise<void> {
+async function render(
+  element: ReturnType<typeof createElement>,
+  api: Record<string, unknown> = {}
+): Promise<void> {
   const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
   vi.stubGlobal('window', window);
   vi.stubGlobal('document', window.document);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   Object.assign(window, {
+    // 横幅高度动画在 linkedom 里跑不完：按 prefers-reduced-motion 走瞬时路径
+    matchMedia: (query: string) => ({
+      matches: query.includes('prefers-reduced-motion'),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }),
     electronAPI: {
+      ...api,
       updater: {
         downloadUpdate,
         quitAndInstall,
@@ -189,5 +216,44 @@ describe('UpdateBanner', () => {
     expect(dialog()).toBeNull();
     await act(async () => push(available));
     expect(dialog()).toBeNull();
+  });
+
+  it('已经在等命令结束后安装：横幅让位给等待条，等待结束（或换成别的等待）再回来', async () => {
+    const restartLabel = () =>
+      [...container.querySelectorAll('button')].find((b) => b.textContent === 'Restart to update');
+    await render(createElement(UpdateBanner));
+    await act(async () => push({ ...available, status: 'downloaded' } as UpdateStatus));
+    expect(restartLabel()).toBeDefined();
+    await act(async () =>
+      useRestartOverlayStore.setState({
+        state: { phase: 'waiting', reason: 'tool', exit: 'update' },
+      })
+    );
+    expect(restartLabel()).toBeUndefined();
+    await act(async () =>
+      useRestartOverlayStore.setState({
+        state: { phase: 'waiting', reason: 'tool', exit: 'quit' },
+      })
+    );
+    expect(restartLabel()).toBeDefined();
+    await act(async () => useRestartOverlayStore.setState({ state: null }));
+    expect(restartLabel()).toBeDefined();
+  });
+
+  it('远程连桌面宿主：横幅上的重启更新先确认，确认后才安装', async () => {
+    const restartIn = (scope: ParentNode | null) =>
+      [...(scope?.querySelectorAll('button') ?? [])].find(
+        (b) => b.textContent === 'Restart to update'
+      );
+    const confirm = () => container.querySelector('[role="alertdialog"]');
+    await render(createElement(UpdateBanner), { remote: {} });
+    await act(async () => push({ ...available, status: 'downloaded' } as UpdateStatus));
+    await act(async () => restartIn(container)?.click());
+    expect(quitAndInstall).not.toHaveBeenCalled();
+    expect(confirm()?.textContent).toContain(
+      'EnsoCode on the host computer will restart. Running sessions may be interrupted, and the connection will drop briefly.'
+    );
+    await act(async () => restartIn(confirm())?.click());
+    expect(quitAndInstall).toHaveBeenCalledTimes(1);
   });
 });

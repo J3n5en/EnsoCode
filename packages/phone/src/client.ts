@@ -1,4 +1,5 @@
 import {
+  adaptiveProbeTimeoutMs,
   attachHeartbeat,
   backoffDelay,
   type CatalogEntry,
@@ -33,14 +34,17 @@ import {
   type ProviderEntry,
   parsePairSessionSync,
   RELAY_CONNECT_TIMEOUT_MS,
+  type RelaySocketFactory,
+  type RelaySocketLike,
   sealFrame,
+  sealFrameV2,
   shouldReplaceOnNudge,
   toWebSocketUrl,
-  VISIBILITY_PROBE_MS,
 } from '@enso/pair';
 import {
   applyGuestEvent,
   applyGuestHistory,
+  applyGuestPriorHistory,
   applyGuestSnapshot,
   emptyGuestView,
   type GuestSessionView,
@@ -55,6 +59,7 @@ import {
   type SyncTracking,
 } from '@shared/pair/syncProjection';
 import { normalizeTimelinePrefs } from '@shared/pair/timelinePrefs';
+import { createNativeOrBrowserRelaySocket } from './nativeBridge';
 import { type PhoneCacheData, type PhoneCacheStore, phoneCache } from './sessionCache';
 import {
   setCompactReadOnlyTools,
@@ -89,6 +94,8 @@ export type BotSendResultFrame = Extract<HostToPhone, { type: 'bot-send-result' 
 const RELAY_FRAME_LIMIT = 1_000_000;
 /** host 处理 peer-joined 最多落后中继这么久 */
 const RESET_RELAY_ONLY_MS = 3_000;
+const RELAY_HEARTBEAT_NORMAL_MS = 15_000;
+const RELAY_HEARTBEAT_DIRECT_MS = 35_000;
 
 export interface ClientEvents {
   onState(state: ConnState): void;
@@ -142,11 +149,16 @@ export interface ClientEvents {
 }
 
 export class PairClient {
-  private ws: WebSocket | null = null;
+  private ws: RelaySocketLike | null = null;
   private heartbeat: Heartbeat | null = null;
   private contentKey: Uint8Array;
   /** 直连和中继共用这一份：帧只封一次，再选路 */
-  private replay: FrameReplay = createFrameReplay(sealFrame, openFrame);
+  private hostFrameV2 = false;
+  private replay: FrameReplay = createFrameReplay(
+    (key, payload, nonce) =>
+      this.hostFrameV2 ? sealFrameV2(key, payload, { nonce }) : sealFrame(key, payload, nonce),
+    (key, frame) => openFrame(key, frame)
+  );
   /**
    * 防重放刚因 host-online 重置：此时发的帧不带锁定前缀。经直连会先于中继的 peer-joined
    * 到达 host，被它仍锁定的旧前缀静默丢弃；这几秒改走中继，保证排在 peer-joined 之后。
@@ -176,7 +188,9 @@ export class PairClient {
   private freshSessionId: string | null = null;
   private syncTimer: ReturnType<typeof setTimeout> | null = null;
   private receiveQueue = Promise.resolve();
+  /** 严格 FIFO：bulk 只有桌面隧道的分片在用，它后面的小帧（如粘贴后的回车）不能插队 */
   private sendQueue = Promise.resolve();
+  private lastRelayRtt: number | null = null;
   private cacheReady = false;
   private cacheLoading = false;
   private cacheTimer: ReturnType<typeof setTimeout> | null = null;
@@ -194,6 +208,9 @@ export class PairClient {
   private pendingDirectRestart = false;
   private probeNonce = 0;
   private probeSentAt: number | null = null;
+  private relayEpoch: string | null = null;
+  private relaySeq = 0;
+  private lastReplayedFrom: number | null = null;
   private metadata: Omit<PhoneCacheData, 'sessions'> = {
     catalog: [],
     pinnedOrder: [],
@@ -207,7 +224,8 @@ export class PairClient {
     private events: ClientEvents,
     directFactory: DirectPeerFactory | null = createBrowserDirectPeerFactory(),
     private cache: PhoneCacheStore = phoneCache,
-    private desk = false
+    private desk = false,
+    private socketFactory: RelaySocketFactory = createNativeOrBrowserRelaySocket
   ) {
     this.contentKey = fromBase64Url(device.contentKey);
     this.direct = new DirectLink({
@@ -217,6 +235,9 @@ export class PairClient {
       sendSignal: (signal) => this.sendViaRelay(signal as PhoneToHost),
       onFrame: (frame) => this.enqueueFrame(frame),
       onTransportChange: (t) => {
+        this.heartbeat?.setIntervalMs?.(
+          t === 'direct' ? RELAY_HEARTBEAT_DIRECT_MS : RELAY_HEARTBEAT_NORMAL_MS
+        );
         if (t === 'relay' && this.ws?.readyState !== 1 && !this.revoked && !this.closed) {
           this.events.onState('offline');
         }
@@ -233,8 +254,30 @@ export class PairClient {
     });
   }
 
+  get hostV2(): boolean {
+    return this.hostFrameV2;
+  }
+
   transport(): DirectTransport {
     return this.direct.transport();
+  }
+
+  diagnostics(): {
+    relayKind: string | null;
+    relayDetail: string | null;
+    hostV2: boolean;
+    relayEpoch: string | null;
+    relaySeq: number;
+    replayedFrom: number | null;
+  } {
+    return {
+      relayKind: this.ws?.transportKind ?? null,
+      relayDetail: this.ws?.transportDetail ?? null,
+      hostV2: this.hostFrameV2,
+      relayEpoch: this.relayEpoch,
+      relaySeq: this.relaySeq,
+      replayedFrom: this.lastReplayedFrom,
+    };
   }
 
   connect(): void {
@@ -279,10 +322,23 @@ export class PairClient {
     // 直连还通（回前台换中继 socket）不算断：报连接中会让上层把请求全部挂起，等新中继进房
     if (this.direct.transport() !== 'direct') this.events.onState('connecting');
     const base = toWebSocketUrl(this.device.relayUrl);
-    const url = `${base}/v1/pair/${encodeURIComponent(this.device.pairId)}?role=guest&token=${encodeURIComponent(this.device.token)}`;
-    let ws: WebSocket;
+    const resume =
+      this.relayEpoch !== null
+        ? `&relayEpoch=${encodeURIComponent(this.relayEpoch)}&sinceRelaySeq=${this.relaySeq}`
+        : '';
+    const url = `${base}/v1/pair/${encodeURIComponent(this.device.pairId)}?role=guest&token=${encodeURIComponent(this.device.token)}${resume}`;
+    let ws: RelaySocketLike;
     try {
-      ws = new WebSocket(url);
+      ws = this.socketFactory({
+        relayUrl: this.device.relayUrl,
+        wsUrl: url,
+        pairId: this.device.pairId,
+        role: 'guest',
+        token: this.device.token,
+        ...(this.relayEpoch !== null
+          ? { relayEpoch: this.relayEpoch, sinceRelaySeq: this.relaySeq }
+          : {}),
+      });
     } catch {
       this.scheduleReconnect();
       return;
@@ -322,7 +378,7 @@ export class PairClient {
       this.scheduleReconnect();
     };
     this.heartbeat = attachHeartbeat(
-      ws,
+      ws as unknown as WebSocket,
       () => {
         try {
           ws.close();
@@ -330,7 +386,14 @@ export class PairClient {
         closed(null);
       },
       (ms) => {
+        this.lastRelayRtt = ms;
         if (this.direct.transport() === 'relay') this.events.onRtt?.(ms);
+      },
+      {
+        intervalMs:
+          this.direct.transport() === 'direct'
+            ? RELAY_HEARTBEAT_DIRECT_MS
+            : RELAY_HEARTBEAT_NORMAL_MS,
       }
     );
     connectTimer = setTimeout(() => {
@@ -346,17 +409,43 @@ export class PairClient {
       if (this.closed || this.revoked || this.ws !== ws) return;
       clearTimeout(connectTimer);
       this.attempt = 0;
-      this.primeRoom();
+      if (this.direct.transport() !== 'direct') this.primeRoom();
     };
 
     ws.onmessage = (event) => {
       if (this.closed || this.revoked || this.ws !== ws) return;
       if (typeof event.data === 'string') {
         try {
-          const control = JSON.parse(event.data) as { type?: string };
+          const control = JSON.parse(event.data) as {
+            type?: string;
+            relayEpoch?: unknown;
+            relaySeq?: unknown;
+            replayedFrom?: unknown;
+          };
           if (control.type === 'host-online') {
             if (this.roomStatusSeen) this.roomPrimed = false;
             this.roomStatusSeen = true;
+            if (
+              typeof control.relayEpoch === 'string' &&
+              control.relayEpoch.length > 0 &&
+              typeof control.relaySeq === 'number' &&
+              Number.isSafeInteger(control.relaySeq) &&
+              control.relaySeq >= 0
+            ) {
+              const replayed =
+                typeof control.replayedFrom === 'number' &&
+                Number.isSafeInteger(control.replayedFrom) &&
+                control.replayedFrom >= 0
+                  ? control.replayedFrom
+                  : null;
+              this.relayEpoch = control.relayEpoch;
+              this.lastReplayedFrom = replayed;
+              this.relaySeq = replayed ?? control.relaySeq;
+            } else {
+              this.relayEpoch = null;
+              this.relaySeq = 0;
+              this.lastReplayedFrom = null;
+            }
             // 防重放只在这里重置：host 进房时同样收到 peer-joined 一起重置。中继重连尝试不能重置，
             // 否则直连上的帧退回随机 nonce，被仍锁定旧前缀的 host 静默丢弃
             this.replay.peerReset();
@@ -367,6 +456,9 @@ export class PairClient {
             this.primeRoom();
           } else if (control.type === 'host-offline') {
             this.roomStatusSeen = true;
+            this.relayEpoch = null;
+            this.relaySeq = 0;
+            this.lastReplayedFrom = null;
             this.events.onState('host-offline');
             this.direct.peerOnline(false);
             this.roomPrimed = false;
@@ -377,6 +469,7 @@ export class PairClient {
         } catch {}
         return;
       }
+      if (this.relayEpoch !== null) this.relaySeq += 1;
       this.enqueueFrame(new Uint8Array(event.data as ArrayBuffer), ws);
     };
 
@@ -389,7 +482,7 @@ export class PairClient {
     };
   }
 
-  /** 回前台只探活；网络恢复拆半开链，死链立即重连 */
+  /** 回前台只探活；网络恢复拆半开链，死链立即重连；QUIC 优先短探活以保留连接迁移 */
   nudge(reason: NudgeReason = 'visibility'): void {
     if (this.closed || this.revoked) return;
     // 已经在连：别把刚发起的握手掐掉再开第二条
@@ -399,10 +492,12 @@ export class PairClient {
     }
     const hiddenMs = this.hiddenAt === null ? 0 : Date.now() - this.hiddenAt;
     this.hiddenAt = null;
+    const kind = this.ws?.transportKind ?? null;
     const stale =
-      (reason === 'visibility' || reason === 'resume') && isForegroundSocketStale(hiddenMs);
+      (reason === 'visibility' || reason === 'resume') &&
+      isForegroundSocketStale(hiddenMs, undefined, kind);
     const replace =
-      stale || shouldReplaceOnNudge(reason, this.ws !== null, this.ws?.readyState ?? null);
+      stale || shouldReplaceOnNudge(reason, this.ws !== null, this.ws?.readyState ?? null, kind);
     // 直连信令必须走活着的中继。先拆 socket 再发 offer 会把这一轮丢进 15s 超时。
     // 只是回前台且直连还在：先探活，通就留着（重协商会丢掉在途帧），不通由探活超时切回中继
     if (reason === 'online' || reason === 'network-change' || (stale && !this.direct.probe())) {
@@ -413,9 +508,11 @@ export class PairClient {
       this.replaceRelay();
       return;
     }
-    this.heartbeat?.probe(
-      reason === 'visibility' || reason === 'resume' ? VISIBILITY_PROBE_MS : undefined
-    );
+    const probeMs =
+      reason === 'visibility' || reason === 'resume' || kind === 'quic'
+        ? adaptiveProbeTimeoutMs(this.lastRelayRtt)
+        : undefined;
+    this.heartbeat?.probe(probeMs);
   }
 
   private flushDirectRestart(): void {
@@ -433,6 +530,8 @@ export class PairClient {
     this.flushCache();
     this.closed = true;
     this.pendingDirectRestart = false;
+    this.relayEpoch = null;
+    this.relaySeq = 0;
     this.stopSyncRetry();
     if (this.timer) clearTimeout(this.timer);
     this.direct.close();
@@ -467,7 +566,7 @@ export class PairClient {
     this.connect();
   }
 
-  private enqueueFrame(frame: Uint8Array, socket?: WebSocket): void {
+  private enqueueFrame(frame: Uint8Array, socket?: RelaySocketLike): void {
     this.receiveQueue = this.receiveQueue
       .then(async () => {
         if (this.closed || this.revoked || (socket && socket !== this.ws)) return;
@@ -476,7 +575,7 @@ export class PairClient {
       .catch(() => {});
   }
 
-  private async handleFrame(frame: Uint8Array, socket?: WebSocket): Promise<void> {
+  private async handleFrame(frame: Uint8Array, socket?: RelaySocketLike): Promise<void> {
     let payload: HostToPhone;
     try {
       const opened = await this.replay.open(this.contentKey, frame);
@@ -549,6 +648,8 @@ export class PairClient {
         this.events.onPushConfig?.(payload.vapidPublicKey);
         break;
       case 'host-info':
+        this.hostFrameV2 =
+          Array.isArray(payload.capabilities) && payload.capabilities.includes('frame-v2');
         this.direct.hostInfo(payload);
         this.events.onReadOnly?.(payload.readOnly === true);
         this.events.onRemoteDesktop?.(payload.remoteDesktop === true);
@@ -572,6 +673,18 @@ export class PairClient {
         if (!view) break;
         const next = applyGuestHistory(view, payload);
         if (next === view) break;
+        this.sessions.set(payload.sessionId, next);
+        this.events.onSession(payload.sessionId, { ...next, messages: new Map(next.messages) });
+        this.scheduleCache();
+        break;
+      }
+      case 'prior-history': {
+        if (this.historyPending.has(payload.sessionId)) {
+          this.historyPending.delete(payload.sessionId);
+          this.events.onHistoryPending?.(payload.sessionId, false);
+        }
+        const view = this.sessions.get(payload.sessionId) ?? emptyGuestView();
+        const next = applyGuestPriorHistory(view, payload);
         this.sessions.set(payload.sessionId, next);
         this.events.onSession(payload.sessionId, { ...next, messages: new Map(next.messages) });
         this.scheduleCache();
@@ -817,23 +930,27 @@ export class PairClient {
     );
   }
 
-  /** bulk：大分片优先走中继，避免塞满 DataChannel 触发直连重建而丢帧 */
+  private enqueueSend(task: () => Promise<void>): void {
+    this.sendQueue = this.sendQueue.then(task).catch(() => {});
+  }
+
+  /** bulk：直连具备独立 pair-bulk DataChannel 时优先走直连 bulk，否则走中继 bulk 车道避免堵主通道 */
   send(command: PhoneToHost, opts?: { bulk?: boolean }): void {
     if (!this.canSend()) return;
-    if ((opts?.bulk || Date.now() < this.relayOnlyUntil) && this.ws?.readyState === 1) {
-      this.sendViaRelay(command);
+    const bulk = opts?.bulk === true;
+    const relayOnly = Date.now() < this.relayOnlyUntil;
+    if ((relayOnly || (bulk && !this.direct.hasBulk())) && this.ws?.readyState === 1) {
+      this.sendViaRelay(command, bulk ? 'bulk' : 'ctrl');
       return;
     }
-    this.sendQueue = this.sendQueue
-      .then(async () => {
-        if (this.closed || this.revoked) return;
-        const frame = await this.replay.seal(this.contentKey, command);
-        if (this.closed || this.revoked || this.overRelayLimit(frame, command)) return;
-        // 直连优先；背压/刚好断掉时无缝退回中继
-        if (this.direct.send(frame)) return;
-        this.sendFrameViaRelay(frame);
-      })
-      .catch(() => {});
+    this.enqueueSend(async () => {
+      if (this.closed || this.revoked) return;
+      const frame = await this.replay.seal(this.contentKey, command);
+      if (this.closed || this.revoked || this.overRelayLimit(frame, command)) return;
+      // 直连优先（bulk 走独立 pair-bulk）；背压/刚好断掉时无缝退回中继
+      if (this.direct.send(frame, bulk ? { bulk: true } : undefined)) return;
+      this.sendFrameViaRelay(frame, bulk ? 'bulk' : 'ctrl');
+    });
   }
 
   /** 超限帧本地拦下并回报：中继 CF 版会静默丢弃、Go 版直接断连，发出去只会白发或打断连接 */
@@ -844,9 +961,17 @@ export class PairClient {
     return true;
   }
 
-  private sendFrameViaRelay(frame: Uint8Array): void {
+  private sendFrameViaRelay(frame: Uint8Array, lane: 'ctrl' | 'bulk' = 'ctrl'): void {
     if (this.ws?.readyState !== 1) return;
-    this.ws.send(frame.slice().buffer as ArrayBuffer);
+    const buf =
+      frame.byteOffset === 0 && frame.byteLength === frame.buffer.byteLength
+        ? (frame.buffer as ArrayBuffer)
+        : (frame.slice().buffer as ArrayBuffer);
+    if (this.ws.sendOnLane) {
+      this.ws.sendOnLane(buf, lane);
+      return;
+    }
+    this.ws.send(buf);
   }
 
   private sendRelayProbe(): void {
@@ -855,15 +980,13 @@ export class PairClient {
     this.sendViaRelay({ type: 'probe', nonce: this.probeNonce });
   }
 
-  private sendViaRelay(command: PhoneToHost): void {
-    this.sendQueue = this.sendQueue
-      .then(async () => {
-        if (this.closed || this.revoked) return;
-        const frame = await this.replay.seal(this.contentKey, command);
-        if (this.closed || this.revoked || this.overRelayLimit(frame, command)) return;
-        this.sendFrameViaRelay(frame);
-      })
-      .catch(() => {});
+  private sendViaRelay(command: PhoneToHost, lane: 'ctrl' | 'bulk' = 'ctrl'): void {
+    this.enqueueSend(async () => {
+      if (this.closed || this.revoked) return;
+      const frame = await this.replay.seal(this.contentKey, command);
+      if (this.closed || this.revoked || this.overRelayLimit(frame, command)) return;
+      this.sendFrameViaRelay(frame, lane);
+    });
   }
 
   private setSync(next: SyncTracking): void {
@@ -877,7 +1000,12 @@ export class PairClient {
     if (this.closed || this.revoked || this.roomPrimed) return;
     if (this.ws?.readyState !== 1) return;
     this.roomPrimed = true;
-    this.send(this.desk ? { type: 'snapshot', desk: true } : { type: 'snapshot' });
+    const canV2 = typeof DecompressionStream === 'function';
+    this.send(
+      this.desk
+        ? { type: 'snapshot', desk: true, ...(canV2 ? { v2: true } : {}) }
+        : { type: 'snapshot', ...(canV2 ? { v2: true } : {}) }
+    );
     if (this.subscribedId) this.subscribe(this.subscribedId);
   }
 
@@ -934,8 +1062,8 @@ export class PairClient {
   private armSyncRetry(command: PhoneToHost, requestId: string): void {
     this.syncTimer = setTimeout(() => {
       if (this.closed || this.revoked || this.pendingSync?.requestId !== requestId) return;
-      // 重试沿用 requestId：慢快照仍可兑现，不被不断换号的重试饿死。
-      this.send(command);
+      // 离线时不空发，仅在通道可发时沿用原 requestId 重试
+      if (this.canSend()) this.send(command);
       this.armSyncRetry(command, requestId);
     }, 10_000);
   }
@@ -989,6 +1117,8 @@ export class PairClient {
   private revoke(): void {
     this.revoked = true;
     this.pendingDirectRestart = false;
+    this.relayEpoch = null;
+    this.relaySeq = 0;
     this.stopSyncRetry();
     if (this.timer) clearTimeout(this.timer);
     if (this.cacheTimer) clearTimeout(this.cacheTimer);
@@ -1002,11 +1132,12 @@ export class PairClient {
     this.events.onState('unauthorized');
   }
 
-  /** 是否还有更早的历史可拉（已加载区间起点 > 0） */
+  /** 是否还有更早的历史可拉（当前代起点 > 0，或仍有跨代游标） */
   hasOlder(sessionId: string): boolean {
     const view = this.sessions.get(sessionId);
-    if (!view || view.messages.size === 0) return false;
-    return Math.min(...view.messages.keys()) > 0;
+    if (!view) return false;
+    if (view.messages.size > 0 && Math.min(...view.messages.keys()) > 0) return true;
+    return Boolean(view.priorGenerations?.cursor);
   }
 
   /** 上滑加载上一页；无更早内容或已在途时静默忽略 */
@@ -1023,6 +1154,14 @@ export class PairClient {
     if (!view) return;
     this.historyPending.add(sessionId);
     this.events.onHistoryPending?.(sessionId, true);
-    this.send({ type: 'history', sessionId, beforeIndex: Math.min(...view.messages.keys()) });
+    const minIndex = view.messages.size > 0 ? Math.min(...view.messages.keys()) : 0;
+    if (minIndex > 0) {
+      this.send({ type: 'history', sessionId, beforeIndex: minIndex });
+      return;
+    }
+    const cursor = view.priorGenerations?.cursor;
+    if (cursor) {
+      this.send({ type: 'history', sessionId, beforeIndex: 0, cursor });
+    }
   }
 }

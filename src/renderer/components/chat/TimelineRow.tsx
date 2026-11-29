@@ -16,6 +16,7 @@ import {
   scheduleFolds,
   splitInjectedBlocks,
   stripInjectedWrapperLines,
+  triggerFolds,
   updatesFold,
 } from '@shared/secretary/injectedBlocks';
 import { parseSecretaryUpdates, type SecretaryUpdateLine } from '@shared/secretary/updatesText';
@@ -74,6 +75,7 @@ import {
   Undo2,
   UserRound,
   Workflow,
+  Zap,
 } from 'lucide-react';
 import {
   Fragment,
@@ -350,6 +352,8 @@ function itemEqual(prev: TimelineRowProps, next: TimelineRowProps): boolean {
       return b.kind === 'session-custom' && a.entry === b.entry;
     case 'divider':
       return b.kind === 'divider' && a.text === b.text;
+    case 'generation':
+      return b.kind === 'generation' && a.at === b.at;
     case 'plugin-message':
       return b.kind === 'plugin-message' && a.text === b.text && a.pluginId === b.pluginId;
     case 'resumed-reply':
@@ -606,6 +610,28 @@ function InjectedSegments({
             </Fragment>
           );
         }
+        if (segment.kind === 'trigger') {
+          const folds = triggerFolds(segment.raw);
+          const cards = folds.length > 0 ? folds : [{ summary: '', body: '' }];
+          return (
+            <Fragment key={key}>
+              {cards.map((fold, foldIndex) => (
+                <FoldedInjectedCard
+                  // biome-ignore lint/suspicious/noArrayIndexKey: 同一条注入消息里的触发事件顺序即身份
+                  key={foldIndex}
+                  enso="secretary-trigger-card"
+                  icon={Zap}
+                  title={
+                    fold.summary
+                      ? t('Trigger: {{summary}}', { summary: fold.summary })
+                      : t('Trigger')
+                  }
+                  body={fold.body}
+                />
+              ))}
+            </Fragment>
+          );
+        }
         if (segment.kind === 'updates') {
           const lines = parseSecretaryUpdates(segment.raw);
           if (lines) return <SecretaryUpdatesNotice key={key} lines={lines} />;
@@ -621,6 +647,22 @@ function InjectedSegments({
                   : t('Session updates')
               }
               body={fold.body}
+            />
+          );
+        }
+        if (segment.kind === 'generation') {
+          const flush = segment.step === 'flush';
+          return (
+            <FoldedInjectedCard
+              key={key}
+              enso={flush ? 'secretary-flush-card' : 'secretary-brief-card'}
+              icon={History}
+              title={
+                flush
+                  ? t('Context refresh: saving notes before starting a fresh context')
+                  : t('Context snapshot carried over from the previous generation')
+              }
+              body={segment.body}
             />
           );
         }
@@ -1532,13 +1574,22 @@ export const TimelineRow = memo(function TimelineRow({
         />
       );
     case 'tool': {
-      const proposalId = secretaryProposalId(item);
+      // 连续同名调用并成一行（cardPeers），每次调用的待确认提案都要有自己的卡；复用同一张卡的只画一次
+      const proposalIds = [
+        ...new Set(
+          [item, ...(item.cardPeers ?? []).map((peer) => ({ ...peer, name: item.name }))].flatMap(
+            (call) => secretaryProposalId(call) ?? []
+          )
+        ),
+      ];
       const card = usesToolCard(item.name, secretaryChat);
       const body = (
         <>
           <PluginToolCardSlot name={item.name} output={item.output} state={item.state} />
           {card ? <ToolCallCards item={item} framed={secretaryChat} /> : <ToolRow item={item} />}
-          {proposalId ? <SecretaryProposalRow proposalId={proposalId} /> : null}
+          {proposalIds.map((id) => (
+            <SecretaryProposalRow key={id} proposalId={id} />
+          ))}
           {item.pluginArtifacts ? (
             <PluginArtifactsCard
               artifacts={item.pluginArtifacts}
@@ -1591,8 +1642,35 @@ export const TimelineRow = memo(function TimelineRow({
           <span className="h-px flex-1 bg-border" />
         </div>
       );
+    case 'generation':
+      return <GenerationDividerRow at={item.at} />;
   }
 }, itemEqual);
+
+function GenerationDividerRow({ at }: { at: number }) {
+  const { t, locale } = useI18n();
+  const formatted = Number.isFinite(at)
+    ? new Intl.DateTimeFormat(locale === 'zh' ? 'zh-CN' : 'en-US', {
+        month: 'numeric',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      }).format(new Date(at))
+    : '';
+  const label = formatted
+    ? t('Started a new context · {{time}}', { time: formatted })
+    : t('Started a new context');
+  return (
+    <div
+      data-enso="generation-divider"
+      className="my-2 flex items-center gap-3 text-[11px] text-muted-foreground"
+    >
+      <span className="h-px flex-1 bg-border" />
+      <span>{label}</span>
+      <span className="h-px flex-1 bg-border" />
+    </div>
+  );
+}
 
 const customValue = (value: unknown): string => {
   if (typeof value === 'string') return value;
@@ -3045,6 +3123,8 @@ function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
   // 消息类工具展开显示发出的正文（投递回执已在 timeline 剥掉）；出错时只显示错误输出
   const sentMessage = item.state === 'error' ? null : item.sentMessage;
   const hasImage = Boolean(item.imagePath) && item.state !== 'error';
+  // image_view 成功看到的图默认摆在时间线上，和 edit 的 diff 一样点行头收起
+  const showsViewedImage = item.name === 'image_view' && item.state === 'ok' && Boolean(item.image);
   const labelKey = TOOL_LABEL_KEYS[item.name];
   const mcp = parseMcpToolName(item.name);
   // 空清单是「清空」而不是产物：不画 0/0 卡片，收成一行
@@ -3070,7 +3150,7 @@ function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
   // 主线程阻塞几秒白屏
   const autoExpand =
     expandLiveEdits && (hasDiff || hasWrite || hasImage) && item.state === 'running';
-  const [expanded, setExpanded] = useState(autoExpand);
+  const [expanded, setExpanded] = useState(autoExpand || showsViewedImage);
   const [userOpened, setUserOpened] = useState(false);
   const rowRef = useRef<HTMLDivElement>(null);
   const hold = useToolHold();
@@ -3112,6 +3192,10 @@ function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
     previouslyHadFileChanges.current = hasFileChanges;
     if (autoExpand || (expandLiveEdits && appliedChangesArrived)) setExpanded(true);
   }, [autoExpand, expandLiveEdits, hasFileChanges, item]);
+  // 只在图到达时展开一次：用户收起后，同一行重新投影不会再弹开
+  useEffect(() => {
+    if (showsViewedImage) setExpanded(true);
+  }, [showsViewedImage]);
 
   if (item.todos && item.todos.length > 0) return <TodoRow todos={item.todos} />;
   if (item.name.startsWith('goal_')) return <GoalSignalRow item={item} />;

@@ -1452,6 +1452,16 @@ function detachedResult(
   return {
     content: [{ type: 'text' as const, text }],
     details: { ...details, backgroundTaskId: taskId },
+    // bash 声明了 outputSchema：codemode 脚本按 { output, ... } 读结果。
+    // 让位不是退出——exit_code 取 null 表示命令还在跑，不能把 0 伪装成成功
+    structuredContent: {
+      output: error.output,
+      truncated: false,
+      exit_code: null,
+      wall_time_seconds: (Date.now() - context.startedAt) / 1000,
+      background_task_id: taskId,
+      ...(context.logPath ? { full_output_path: context.logPath } : {}),
+    },
   };
 }
 
@@ -1517,7 +1527,9 @@ export function withBackground(
   /** 远程会话：把远端命令变换成本地可 spawn 的 ssh 命令(manager 本体始终本地 spawn) */
   transform?: (command: string, cwd: string) => { command: string; cwd: string },
   /** 前台命令按哪个会话登记「转后台」：子代理的命令记在子会话，父会话插话不牵连它 */
-  foregroundSessionId = sessionId
+  foregroundSessionId = sessionId,
+  /** 插件 session_open 注入的变量：只用于本地后台命令，不覆盖已有键 */
+  extraEnv?: Readonly<Record<string, string>>
 ): ToolDefinition {
   // 描述文案按建工具时的时限生成（新会话随设置更新）；执行路径每次现读 manager.limits
   const limits = manager.limits;
@@ -1625,6 +1637,7 @@ export function withBackground(
               : {
                   env: hardenedEnv(process.env, {
                     shell: definition.name === 'powershell' ? 'powershell' : 'bash',
+                    ...(extraEnv ? { extra: extraEnv } : {}),
                   }),
                   detachable: definition.name === 'bash',
                   commandKey: commandKey(record.command, cwd),

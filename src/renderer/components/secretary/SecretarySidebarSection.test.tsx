@@ -463,17 +463,17 @@ describe('SecretarySidebarSection', () => {
     expect(handlers.onToggleFold).toHaveBeenCalledTimes(1);
   });
 
-  it('只有一个秘书时，折叠后箭头顶掉头像', async () => {
+  it('只有一个秘书时，折叠后同样保留头像，箭头叠在头像上', async () => {
     await render(
       <SecretarySidebarSection view={view()} folded {...actions()}>
         {null}
       </SecretarySidebarSection>
     );
     const avatar = container.querySelector('[data-enso="secretary-avatar"]');
-    expect(avatar?.parentElement?.className).toContain('hidden');
+    expect(avatar?.parentElement?.className ?? '').not.toContain('hidden');
     const icon = container.querySelector('[data-enso="secretary-fold-icon"]');
-    expect(icon?.className).toContain('flex');
-    expect(icon?.className).not.toContain('absolute');
+    expect(icon?.className).toContain('absolute');
+    expect(icon?.className).toContain('group-hover:flex');
   });
 
   it('多个秘书折叠后头像仍在，箭头叠在头像上、平时不显示', async () => {

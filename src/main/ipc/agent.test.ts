@@ -9,6 +9,7 @@ import {
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DUPLICATE_QUEUED_DELIVERY } from '@shared/types/agent';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setPluginOwnerBindingsProbe } from '../services/extensionPlugins';
@@ -150,6 +151,8 @@ vi.mock('../services/desktopHooks', async (importOriginal) => {
       maybeNotifyBot: mocks.maybeNotifyBot,
       notifySecretary: vi.fn(async () => {}),
       setViewedSession: vi.fn(),
+      notifyPlugin: vi.fn(() => false),
+      focusSession: vi.fn(async () => {}),
     },
   });
   return actual;
@@ -170,6 +173,7 @@ vi.mock('../services/agentDispatchService', async () => {
 });
 vi.mock('../services/pairHost', () => ({
   forwardAgentEvent: vi.fn(),
+  pushToBackgroundPhones: vi.fn(),
   setPairAgentBridge: mocks.setPairAgentBridge,
   refreshPowerKeepAlive: vi.fn(),
 }));
@@ -221,6 +225,7 @@ vi.mock('../services/sessionImport', () => ({
 }));
 
 vi.mock('./worktree', () => ({
+  adoptMergedProjectWorktrees: vi.fn(),
   sessionWorktree: mocks.sessionWorktree,
   sessionWorktreeBusy: mocks.sessionWorktreeBusy,
   shareSessionWorktree: mocks.shareSessionWorktree,
@@ -236,6 +241,7 @@ import { searchFiles } from '../services/fileSearch';
 import { SecretaryStore } from '../services/secretary/store';
 import {
   abortRootFromMain,
+  applySessionRotated,
   getAgentService,
   getSourceAuthorityRegistry,
   registerAgentHandlers,
@@ -1179,6 +1185,91 @@ describe('agent IPC Main identity boundary', () => {
     });
   });
 
+  describe('同一条排队消息只投一次：渲染器与 headless 宿主共用投递账本', () => {
+    const prompt = (...args: unknown[]) =>
+      mocks.handlers.get(IPC_CHANNELS.AGENT_PROMPT)?.(event, ...args);
+    const steer = (...args: unknown[]) =>
+      mocks.handlers.get(IPC_CHANNELS.AGENT_STEER)?.(event, ...args);
+    const headless = () =>
+      mocks.configurePairSessionHost.mock.calls.at(-1)![0] as {
+        prompt(sessionId: string, text: string, images?: unknown, queuedId?: string): unknown;
+      };
+    const useSession = (sessionId: string) => {
+      const identity = { sessionId, generation: 'gen-1' };
+      mocks.currentIdentity.mockReturnValue(identity);
+      mocks.promptSession.mockReturnValue({ ok: true });
+      mocks.steerSession.mockReturnValue({ ok: true });
+      return identity;
+    };
+
+    it('桌面刚投过 q1、写回未达就交给 PWA：PWA 再投同一 q1 被拒收，不再下发给 worker', async () => {
+      useSession('dedupe-ipc');
+      expect(await prompt('dedupe-ipc', 'q1', undefined, 'd-1', 'q1')).toEqual({ ok: true });
+      expect(await prompt('dedupe-ipc', 'q1', undefined, 'd-2', 'q1')).toEqual({
+        ok: false,
+        error: DUPLICATE_QUEUED_DELIVERY,
+      });
+      expect(mocks.promptSession).toHaveBeenCalledTimes(1);
+      // 别的排队项、别的会话同 id、不带排队 id 的普通发送都不受影响
+      expect(await prompt('dedupe-ipc', 'q2', undefined, 'd-3', 'q2')).toEqual({ ok: true });
+      expect(await prompt('dedupe-ipc', 'typed', undefined, 'd-4')).toEqual({ ok: true });
+      expect(await prompt('dedupe-ipc', 'typed', undefined, 'd-5')).toEqual({ ok: true });
+      useSession('dedupe-other');
+      expect(await prompt('dedupe-other', 'q1', undefined, 'd-6', 'q1')).toEqual({ ok: true });
+      expect(mocks.promptSession).toHaveBeenCalledTimes(5);
+    });
+
+    it('headless 刚投 q1 时续连交回 PWA：PWA 补泵同一 q1 被拒收；反过来也一样', async () => {
+      const identity = useSession('dedupe-headless');
+      headless().prompt('dedupe-headless', 'q1', undefined, 'q1');
+      expect(mocks.promptSession).toHaveBeenLastCalledWith(
+        identity,
+        'q1',
+        undefined,
+        expect.any(String)
+      );
+      expect(await prompt('dedupe-headless', 'q1', undefined, 'd-1', 'q1')).toMatchObject({
+        ok: false,
+        error: DUPLICATE_QUEUED_DELIVERY,
+      });
+      expect(await prompt('dedupe-headless', 'q2', undefined, 'd-2', 'q2')).toEqual({ ok: true });
+      expect(headless().prompt('dedupe-headless', 'q2', undefined, 'q2')).toMatchObject({
+        ok: false,
+        error: DUPLICATE_QUEUED_DELIVERY,
+      });
+      expect(mocks.promptSession).toHaveBeenCalledTimes(2);
+    });
+
+    it('「立即发送」插话投过的排队项，旧值写回后再泵也拒收', async () => {
+      useSession('dedupe-steer');
+      expect(await steer('dedupe-steer', 'q1', undefined, 'd-1', 'q1')).toEqual({ ok: true });
+      expect(await prompt('dedupe-steer', 'q1', undefined, 'd-2', 'q1')).toMatchObject({
+        ok: false,
+        error: DUPLICATE_QUEUED_DELIVERY,
+      });
+      expect(mocks.promptSession).not.toHaveBeenCalled();
+    });
+
+    it('下发失败不记账：退回队列的同一条可以重投', async () => {
+      useSession('dedupe-failed');
+      mocks.promptSession.mockReturnValueOnce({ ok: false, error: 'worker gone' });
+      expect(await prompt('dedupe-failed', 'q1', undefined, 'd-1', 'q1')).toMatchObject({
+        ok: false,
+        error: 'worker gone',
+      });
+      expect(await prompt('dedupe-failed', 'q1', undefined, 'd-2', 'q1')).toEqual({ ok: true });
+      expect(mocks.promptSession).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['', 7, 'x'.repeat(129)])('非法排队 id %# 拒绝且不下发', async (queuedId) => {
+      useSession('dedupe-invalid');
+      expect(await prompt('dedupe-invalid', 'hi', undefined, 'd-1', queuedId)).toMatchObject({
+        ok: false,
+      });
+      expect(mocks.promptSession).not.toHaveBeenCalled();
+    });
+  });
+
   describe('用户停止时取消会话自定提醒', () => {
     const parent = { sessionId: 'conv-1', generation: 'gen-1' };
     const invoke = (...args: unknown[]) =>
@@ -1745,6 +1836,38 @@ describe('agent IPC Main identity boundary', () => {
       ])('%s 时不读盘', async (_case, file) => {
         await expect(read(file())).resolves.toBeNull();
       });
+    });
+  });
+
+  describe('秘书换代：权威记录跟 worker 的 session-rotated 事件走', () => {
+    const rotated = (sessionFile: string, parent = false) =>
+      ({
+        type: 'session-rotated',
+        identity: parent
+          ? { sessionId: 'child', generation: 'g1', parent: { sessionId: 'sec', generation: 'g1' } }
+          : { sessionId: 'sec', generation: 'g1' },
+        seq: 3,
+        sessionFile,
+        at: 1,
+      }) as unknown as Parameters<typeof applySessionRotated>[0];
+
+    it('事件到达即切换权威文件（rotate 命令回包超时也不影响）', () => {
+      const rotate = vi
+        .spyOn(getSourceAuthorityRegistry()!, 'rotateSessionFile')
+        .mockReturnValue(true);
+      const next = '/tmp/agent/sessions/2026-11-02T00-00-00-000Z_next.jsonl';
+      expect(applySessionRotated(rotated(next))).toBe(true);
+      expect(rotate).toHaveBeenCalledWith('sec', next);
+    });
+
+    it('sessions 目录外、enso- 子会话日志或子会话身份的换代事件一律不落', () => {
+      const rotate = vi.spyOn(getSourceAuthorityRegistry()!, 'rotateSessionFile');
+      expect(applySessionRotated(rotated('/etc/passwd.jsonl'))).toBe(false);
+      expect(applySessionRotated(rotated('/tmp/agent/sessions/enso-child.jsonl'))).toBe(false);
+      expect(
+        applySessionRotated(rotated('/tmp/agent/sessions/2026-11-02T00-00-00-000Z_x.jsonl', true))
+      ).toBe(false);
+      expect(rotate).not.toHaveBeenCalled();
     });
   });
 

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { secretaryToolId } from './customTools';
 import {
   isSecretaryToolAllowed,
+  resolveSecretaryOps,
   SECRETARY_FORCED_DISABLED_TOOLS,
   SECRETARY_INTERNAL_OPS,
   SECRETARY_OPS,
@@ -76,5 +77,26 @@ describe('secretary tool allowlist', () => {
       expect(builtinIds.has(id), id).toBe(false);
       expect(id.startsWith('my_'), id).toBe(true);
     }
+  });
+
+  it('resolveSecretaryOps 按环境条件裁剪无关工具', () => {
+    const minimal = resolveSecretaryOps({
+      hasColleagues: false,
+      contactBound: false,
+      historySearchAvailable: false,
+    });
+    expect(minimal).not.toContain('secretary_list');
+    expect(minimal).not.toContain('secretary_message');
+    expect(minimal).not.toContain('contact_send_file');
+    expect(minimal).not.toContain('history_search');
+    expect(minimal).toContain('model_list');
+    expect(minimal).toContain('board_snapshot');
+
+    const full = resolveSecretaryOps({
+      hasColleagues: true,
+      contactBound: true,
+      historySearchAvailable: true,
+    });
+    expect(full).toEqual([...SECRETARY_OPS]);
   });
 });

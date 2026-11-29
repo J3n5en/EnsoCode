@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { STALE_PROPOSAL_ERROR, sameSkillVersion } from '@shared/secretary/proposalDiff';
 import { parseSecretarySkillFile, renderSecretarySkillFile } from '@shared/secretary/skillFile';
 import { isSecretarySkillName, parseSecretarySkillDraft } from '@shared/secretary/skills';
 import type {
@@ -29,17 +30,19 @@ export interface GlobalSkillRef {
 }
 
 /**
- * 设置页与右侧面板共用的一份视图：自有在前，全局在后。
- * 自有的正文随列表给出（本来就在秘书目录里），全局展开时再读。
+ * 设置页与右侧面板共用的一份视图：自有在前，内置 SOP 在中，全局在后。
+ * 自有与内置的正文随列表给出，全局展开时再读；同名自有 skill 覆盖内置 skill。
  */
 export function secretarySkillViews(input: {
   own: readonly SecretarySkillDraft[];
+  builtin?: readonly SecretarySkillDraft[];
   disabledOwn: readonly string[];
   global: readonly GlobalSkillRef[];
   enabledGlobalIds: readonly string[];
 }): SecretarySkillView[] {
   const disabled = new Set(input.disabledOwn);
   const enabledIds = new Set(input.enabledGlobalIds);
+  const ownNames = new Set(input.own.map((skill) => skill.name));
   return [
     ...input.own.map((skill) => ({
       id: skill.name,
@@ -49,6 +52,16 @@ export function secretarySkillViews(input: {
       enabled: !disabled.has(skill.name),
       body: skill.body,
     })),
+    ...(input.builtin ?? [])
+      .filter((skill) => !ownNames.has(skill.name))
+      .map((skill) => ({
+        id: skill.name,
+        name: skill.name,
+        description: skill.description,
+        source: 'builtin' as const,
+        enabled: !disabled.has(skill.name),
+        body: skill.body,
+      })),
     ...input.global.map((skill) => ({
       id: skill.id,
       name: skill.name,
@@ -161,7 +174,12 @@ export interface SecretarySkillPorts {
 
 export interface SecretarySkillService {
   propose(params: Record<string, unknown>, ctx: SecretaryOpContext): Promise<SecretaryOpResult>;
-  save(draft: unknown, secretaryConversationId: string | null): Promise<SkillSaveResult>;
+  /** base 是提案创建时的旧版本（新建为 undefined）：盘上已不是它就不写，免得盖掉别处的改动 */
+  save(
+    draft: unknown,
+    secretaryConversationId: string | null,
+    base: { previous?: { description: string; body: string } }
+  ): Promise<SkillSaveResult>;
   remove(request: unknown, secretaryConversationId: string | null): Promise<SkillSaveResult>;
   list(): SecretarySkillDraft[];
 }
@@ -242,11 +260,15 @@ export function createSecretarySkills(ports: SecretarySkillPorts): SecretarySkil
       };
     },
 
-    async save(draft, secretaryConversationId) {
+    async save(draft, secretaryConversationId, base) {
       const parsed = parseSecretarySkillDraft(draft);
       if (!parsed.ok) {
         audit('skill_save', secretaryConversationId, false, parsed.error);
         return parsed;
+      }
+      if (!sameSkillVersion(readSecretarySkill(ports.dir(), parsed.draft.name), base.previous)) {
+        audit('skill_save', secretaryConversationId, false, 'stale-base', parsed.draft.name);
+        return { ok: false, error: STALE_PROPOSAL_ERROR };
       }
       try {
         writeSecretarySkill(ports.dir(), parsed.draft);

@@ -175,8 +175,8 @@ const skillDraft = { name: 'deploy-check', description: '发布前跑一遍', bo
 type Harness = ReturnType<typeof harness>;
 
 const applies: [SecretaryProposal['kind'], unknown, (h: Harness) => Promise<{ ok: boolean }>][] = [
-  ['tool', toolDraft, (h) => h.tools.save(toolDraft, 'sec1')],
-  ['skill', skillDraft, (h) => h.skills.save(skillDraft, 'sec1')],
+  ['tool', toolDraft, (h) => h.tools.save(toolDraft, 'sec1', {})],
+  ['skill', skillDraft, (h) => h.skills.save(skillDraft, 'sec1', {})],
   ['profile', { name: '小秘' }, (h) => h.profile.save({ name: '小秘' }, 'sec1')],
 ];
 

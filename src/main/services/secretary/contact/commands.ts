@@ -3,6 +3,7 @@ import {
   badDayText,
   type ContactBadge,
   type ContactFeedRow,
+  type ContactProposalRow,
   type ContactReadCommandName,
   type ContactStatusRow,
   type ContactTodoRow,
@@ -10,6 +11,7 @@ import {
   formatBoardMessage,
   formatFeedMessage,
   formatMemoryMessage,
+  formatProposalsMessage,
   formatSchedulesMessage,
   formatStatusMessage,
   formatTodoMessage,
@@ -26,6 +28,7 @@ import type {
   SecretaryDaily,
   SecretaryScheduleView,
 } from '@shared/types/secretary';
+import { proposalRemoteTier } from '../proposals';
 
 type SessionCard = Extract<SecretaryCard, { kind: 'session' }>;
 
@@ -126,6 +129,35 @@ export function createContactCommands(ports: ContactCommandPorts) {
     };
   }
 
+  async function proposals(): Promise<ContactCommandReply> {
+    const board = await ports.board();
+    const rows: ContactProposalRow[] = [...board.needsYou, ...board.running, ...board.done]
+      .filter(
+        (card): card is Extract<SecretaryCard, { kind: 'proposal' }> =>
+          card.kind === 'proposal' && card.proposal.status === 'pending'
+      )
+      .map((card) => {
+        const p = card.proposal;
+        const title =
+          p.kind === 'dispatch'
+            ? (p.draft.title ?? p.draft.prompt)
+            : p.kind === 'takeover'
+              ? (p.draft.title ?? p.draft.conversationId)
+              : p.kind === 'skill' || p.kind === 'tool'
+                ? p.draft.name
+                : p.kind === 'cleanup'
+                  ? `${p.draft.items.length} items`
+                  : p.draft.name;
+        return {
+          id: p.id,
+          kind: p.kind,
+          ...(title ? { title } : {}),
+          desktopOnly: proposalRemoteTier(p) === 'desktop',
+        };
+      });
+    return { text: formatProposalsMessage(lang(), rows) };
+  }
+
   async function memory(): Promise<ContactCommandReply> {
     if (!ports.allowMemory()) return { text: memoryDisabledText(lang()) };
     const { titles, total } = await ports.memories();
@@ -148,6 +180,7 @@ export function createContactCommands(ports: ContactCommandPorts) {
       if (name === 'feed') return feed();
       if (name === 'todo') return todo();
       if (name === 'schedules') return schedules();
+      if (name === 'proposals') return proposals();
       if (name === 'memory') return memory();
       return help();
     },

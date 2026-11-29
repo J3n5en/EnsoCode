@@ -9,7 +9,13 @@ import type {
   IWatermarkPanelProps,
 } from 'dockview-react';
 import { DockviewReact, themeDark, themeLight } from 'dockview-react';
-import { motion } from 'framer-motion';
+import {
+  type MotionValue,
+  motion,
+  useMotionValue,
+  useMotionValueEvent,
+  useTransform,
+} from 'framer-motion';
 import {
   FolderOpen,
   GitCompare,
@@ -18,7 +24,6 @@ import {
   Maximize2,
   MessageCircle,
   Minimize2,
-  PanelRight,
   Pin,
   Plus,
   SquareTerminal,
@@ -45,9 +50,12 @@ import {
   ContextMenuTrigger,
 } from '@/components/ui/context-menu';
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from '@/components/ui/menu';
+import { settleProgress } from '@/hooks/useEdgeSwipe';
 import { useIsMobile } from '@/hooks/useViewport';
 import { useI18n } from '@/i18n';
 import { holesClipPath } from '@/lib/backgroundClip';
+import { clamp01 } from '@/lib/edgeSwipe';
+import { easeOutLayout, instantTransition } from '@/lib/motion';
 import { isRemoteClient } from '@/lib/remoteClient';
 import {
   addSidePanelBrowser,
@@ -56,6 +64,7 @@ import {
   bindSidePanelDock,
   closeSidePanelBrowser,
   disposeConversationResources,
+  selectBrowserAvailable,
   selectIsSecretaryProject,
   selectWorkflowAvailable,
   setPluginPanelScope,
@@ -67,7 +76,7 @@ import {
 import { releaseTerminal } from '@/lib/terminalInstances';
 import { cn } from '@/lib/utils';
 import { useSettingsOpen } from '@/stores/appView';
-import { setLayoutAnimating } from '@/stores/layoutAnimation';
+import { setLayoutAnimating, useLayoutAnimationStore } from '@/stores/layoutAnimation';
 import { useSecretaryStore } from '@/stores/secretary';
 import { useSessionsStore } from '@/stores/sessions';
 import { useSettingsStore } from '@/stores/settings';
@@ -95,12 +104,20 @@ import { restoreHostBrowserTabs } from './browserTabs';
 import { ChangesView } from './ChangesView';
 import { FilesView } from './FilesView';
 import { GlobalPluginLayer, GlobalPluginSlot } from './GlobalPluginLayer';
+import { headerActionsPinned, headerNewTabPromptAt, newTabAutoPopOpen } from './newTabPromptGate';
 import { overflowTabList, removeOverflowRows, snapshotOverflowRows } from './overflowTabClose';
 import { PanelErrorBoundary } from './PanelErrorBoundary';
 import { type PanelActivitySource, PanelVisibilityProvider } from './panelVisibility';
 import { isPluginPanelId, pinnableTabForId, planPinnedPanels } from './pinnedTabs';
 import { addSecretaryPanel, createSecretaryConsoleReveal } from './secretaryConsole';
 import { secretaryPluginPanelsToClose, secretaryPluginViews } from './secretaryPluginViews';
+import { sidePanelCoversMain } from './sidePanelCover';
+import {
+  SIDE_ACTIONS_EXTRA_CLASS,
+  SidePanelCloseButton,
+  SidePanelCollapseButton,
+} from './sidePanelHeaderClose';
+import { SidePanelTabShell } from './sidePanelTabShell';
 import { liftsIntoTitleRow } from './sidePanelTitleRow';
 import { shouldSkipSidePanelWidthAnim, sidePanelWidthTransition } from './sidePanelWidthAnim';
 import { ShowEverywhereItem, SideTabTitle } from './sideTabScope';
@@ -324,6 +341,10 @@ function useWorkflowAvailable(projectId: string | undefined): boolean {
   return useSettingsStore((state) => selectWorkflowAvailable(state, projectId));
 }
 
+function useBrowserAvailable(projectId: string | undefined): boolean {
+  return useSettingsStore((state) => selectBrowserAvailable(state, projectId));
+}
+
 /** 秘书会话只留浏览器、秘书面板与勾选插件的页面；开关关掉时与普通会话一样 */
 function useSecretaryConversation(projectId: string | undefined): boolean {
   return useSettingsStore(
@@ -422,7 +443,7 @@ function fillPinnedEverywhere(tab: PinnableSidePanelTab): void {
 }
 
 /** 与 CoworkerTabs 同款 chip:圆角、bg-muted 激活、hover 出关闭 */
-function SidePanelTab(props: IDockviewPanelHeaderProps<{ favicon?: string | null }>) {
+export function SidePanelTab(props: IDockviewPanelHeaderProps<{ favicon?: string | null }>) {
   const { t } = useI18n();
   const { conversationId } = useContext(PanelContext);
   const tabNode = useRef<HTMLDivElement | null>(null);
@@ -485,82 +506,94 @@ function SidePanelTab(props: IDockviewPanelHeaderProps<{ favicon?: string | null
       })
     );
   };
-  const tab = (
-    <div
-      ref={(node) => {
-        tabNode.current = node;
-      }}
-      data-side-tab
-      data-panel-id={props.api.id}
-      data-active={active || undefined}
-      className={cn(
-        'group/tab relative flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs transition-colors',
-        active ? 'bg-muted font-medium' : 'text-muted-foreground hover:bg-muted/50'
-      )}
-    >
-      {props.api.id === 'changes' ? (
-        <GitCompare className="h-3 w-3 shrink-0" />
-      ) : props.api.id === 'files' ? (
-        <FolderOpen className="h-3 w-3 shrink-0" />
-      ) : props.api.id.startsWith('btw:') ? (
-        <MessageCircle className="h-3 w-3 shrink-0" />
-      ) : props.api.id === 'workflow' ? (
-        <Workflow className="h-3 w-3 shrink-0" />
-      ) : props.api.id === 'secretary' ? (
-        <LayoutGrid className="h-3 w-3 shrink-0" />
-      ) : props.api.id.startsWith('plugin:') ? (
-        <PluginIcon pluginId={props.api.id.split(':')[1] ?? ''} className="h-3 w-3 shrink-0" />
-      ) : isBrowser && favicon && !faviconBroken ? (
-        <img
-          src={favicon}
-          alt=""
-          className="h-3 w-3 shrink-0"
-          onError={() => setFaviconBroken(true)}
-        />
-      ) : isBrowser ? (
-        <Globe className="h-3 w-3 shrink-0" />
-      ) : (
-        <SquareTerminal className="h-3 w-3 shrink-0" />
-      )}
-      <SideTabTitle title={title} global={pluginPanel && shared} />
-      {pinnableTab && !liveGlobal ? (
-        <button
-          type="button"
-          aria-label={t(pinned ? 'Unpin default tab' : 'Pin as default tab')}
-          aria-pressed={pinned}
-          title={t(pinned ? 'Unpin default tab' : 'Pin as default tab')}
-          className={cn(
-            'rounded p-0.5 transition-opacity hover:text-foreground',
-            pinned
-              ? 'text-primary'
-              : 'text-muted-foreground opacity-0 group-hover/tab:opacity-100 focus-visible:opacity-100'
-          )}
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            togglePinnedTab(pinnableTab);
-          }}
-        >
-          <Pin className="h-3 w-3" />
-        </button>
-      ) : null}
+  const pinIndicator =
+    pinned && pinnableTab && !liveGlobal ? (
+      // 常显 pin 指示器留在 flex 流里贴右缘：参与 tab 固有宽度，无 padding 预留；
+      // 非交互，hover/聚焦时淡出，让位给 overlay 里真正可点的 Unpin，避免重影
+      <span
+        aria-hidden
+        data-pinned-indicator
+        className="inline-flex shrink-0 p-0.5 text-primary transition-opacity duration-100 group-hover/tab:opacity-0 group-has-[:focus-visible]/tab:opacity-0"
+      >
+        <Pin className="h-3 w-3" />
+      </span>
+    ) : undefined;
+  const pinHoverButton =
+    pinnableTab && !liveGlobal ? (
       <button
         type="button"
-        className="rounded p-0.5 text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-hover/tab:opacity-100"
+        aria-label={pinned ? t('Unpin default tab') : t('Pin as default tab')}
+        aria-pressed={pinned}
+        title={pinned ? t('Unpin default tab') : t('Pin as default tab')}
+        className={cn(
+          'relative shrink-0 rounded p-0.5 opacity-0 transition-opacity duration-100 hover:text-foreground group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 group-has-[:focus-visible]/tab:pointer-events-auto group-has-[:focus-visible]/tab:opacity-100',
+          pinned ? 'text-primary' : 'text-muted-foreground'
+        )}
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
-          const list = overflowTabList(e.currentTarget);
-          const row = list ? snapshotOverflowRows(list).get(props.api.id) : undefined;
-          props.api.close();
-          if (list && row) removeOverflowRows(list, [row]);
+          togglePinnedTab(pinnableTab);
         }}
       >
-        <X className="h-3 w-3" />
+        <Pin className="h-3 w-3" />
       </button>
-    </div>
+    ) : undefined;
+  const tab = (
+    <SidePanelTabShell
+      panelId={props.api.id}
+      active={active}
+      pinned={pinned}
+      tabRef={(node) => {
+        tabNode.current = node;
+      }}
+      icon={
+        props.api.id === 'changes' ? (
+          <GitCompare className="h-3 w-3 shrink-0" />
+        ) : props.api.id === 'files' ? (
+          <FolderOpen className="h-3 w-3 shrink-0" />
+        ) : props.api.id.startsWith('btw:') ? (
+          <MessageCircle className="h-3 w-3 shrink-0" />
+        ) : props.api.id === 'workflow' ? (
+          <Workflow className="h-3 w-3 shrink-0" />
+        ) : props.api.id === 'secretary' ? (
+          <LayoutGrid className="h-3 w-3 shrink-0" />
+        ) : props.api.id.startsWith('plugin:') ? (
+          <PluginIcon pluginId={props.api.id.split(':')[1] ?? ''} className="h-3 w-3 shrink-0" />
+        ) : isBrowser && favicon && !faviconBroken ? (
+          <img
+            src={favicon}
+            alt=""
+            className="h-3 w-3 shrink-0"
+            onError={() => setFaviconBroken(true)}
+          />
+        ) : isBrowser ? (
+          <Globe className="h-3 w-3 shrink-0" />
+        ) : (
+          <SquareTerminal className="h-3 w-3 shrink-0" />
+        )
+      }
+      title={<SideTabTitle title={title} global={pluginPanel && shared} />}
+      pinIndicator={pinIndicator}
+      pinHoverButton={pinHoverButton}
+      closeButton={
+        <button
+          type="button"
+          className="relative shrink-0 rounded p-0.5 text-muted-foreground opacity-0 transition-opacity duration-100 hover:text-destructive group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 group-has-[:focus-visible]/tab:pointer-events-auto group-has-[:focus-visible]/tab:opacity-100"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const list = overflowTabList(e.currentTarget);
+            const row = list ? snapshotOverflowRows(list).get(props.api.id) : undefined;
+            props.api.close();
+            if (list && row) removeOverflowRows(list, [row]);
+          }}
+        >
+          <X className="h-3 w-3" />
+        </button>
+      }
+    />
   );
   return (
     <ContextMenu>
@@ -596,12 +629,13 @@ function NewTabMenu({
   secretaryPluginIds,
   compact,
   promptAt,
+  onOpenChange,
 }: {
   /** 缺省 = 该会话不提供这个入口（秘书会话没有终端、文件、改动） */
   onNewTerminal?: () => void;
   onNewChanges?: () => void;
   onNewFiles?: () => void;
-  onNewBrowser: () => void;
+  onNewBrowser?: () => void;
   onNewBtw?: () => void;
   onNewWorkflow?: () => void;
   onNewSecretary?: () => void;
@@ -612,6 +646,8 @@ function NewTabMenu({
   compact?: boolean;
   /** 无 tab 展开的一次性信号时间戳；与 store 里一致时菜单初次即弹出 */
   promptAt?: number | null;
+  /** 菜单开合回报给外层（顶栏收纳按钮组据此保持展开） */
+  onOpenChange?: (open: boolean) => void;
 }) {
   const { t } = useI18n();
   const allPluginViews = usePluginViews();
@@ -619,17 +655,33 @@ function NewTabMenu({
     secretaryPluginIds === undefined
       ? allPluginViews
       : secretaryPluginViews(allPluginViews, secretaryPluginIds ?? undefined);
+  // auto-pop 不得撞进展开动画：菜单挂载首帧 floating-ui 就以当时的锚点几何
+  // 定下位置与 --available-height，而动画中的宽度/垂直布局都还没到位。
+  // 实测一旦初始几何是动画中途值，位置就停留在那里不再修正（底部和右侧
+  // 都被窗口裁掉、点击落空），resize 才触发重算。等动画结束再弹，
+  // 与手动点 + 的测量条件一致——那条路径从不裁。
+  const layoutAnimating = useLayoutAnimationStore((s) => s.active);
+  // 每次提交后核对触发按钮是否仍在 document 上（脱离文档不会触发 React 重渲染，只能主动查）；
+  // layout effect 里 setState 在绘制前同步重渲染，残留实例来不及露出弹层
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const [anchorLive, setAnchorLive] = useState(false);
+  useLayoutEffect(() => {
+    const live = triggerRef.current?.isConnected ?? false;
+    setAnchorLive((prev) => (prev === live ? prev : live));
+  });
   // 一次性弹出：信号在就受控撑开；用户点类型/点别处/Esc 关闭时清掉信号，此后回到用户点 + 的非受控用法
-  const prompted = promptAt != null;
+  const prompted = newTabAutoPopOpen({ promptAt, layoutAnimating, anchorLive });
   return (
     <Menu
       key={prompted ? `prompt-${promptAt}` : 'idle'}
       defaultOpen={prompted}
       onOpenChange={(next) => {
+        onOpenChange?.(next);
         if (!next) useSidePanelStore.getState().clearNewTabMenuPrompt();
       }}
     >
       <MenuTrigger
+        ref={triggerRef}
         className={cn(
           'flex items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground',
           compact
@@ -660,10 +712,12 @@ function NewTabMenu({
             {t('Files')}
           </MenuItem>
         ) : null}
-        <MenuItem onClick={onNewBrowser}>
-          <Globe className="h-4 w-4" />
-          {t('Browser')}
-        </MenuItem>
+        {onNewBrowser ? (
+          <MenuItem onClick={onNewBrowser}>
+            <Globe className="h-4 w-4" />
+            {t('Browser')}
+          </MenuItem>
+        ) : null}
         {onNewBtw ? (
           <MenuItem onClick={onNewBtw}>
             <MessageCircle className="h-4 w-4" />
@@ -707,6 +761,7 @@ function SidePanelHeaderActions({
   const fullscreen = useSidePanelStore((s) => s.fullscreen);
   const toggleFullscreen = useSidePanelStore((s) => s.toggleFullscreen);
   const workflowAvailable = useWorkflowAvailable(projectId);
+  const browserAvailable = useBrowserAvailable(projectId);
   const secretary = useSecretaryConversation(projectId);
   const secretaryPluginIds = useSecretaryPluginIds();
   const secretaryName = useSecretaryName();
@@ -715,6 +770,17 @@ function SidePanelHeaderActions({
   const topRight = useIsTopRightGroup(containerApi, group);
   const toggleOpen = useSidePanelStore((s) => s.toggleOpen);
   const windows = useWindowChromeKind() === 'windows';
+  // auto-pop 锚定在顶部 compact +（不是居中水印按钮）：
+  // 用户展开空面板想直接点类型，菜单贴着常驻的 + 出现一眼就能找；
+  // 顶栏几何在展开动画里几乎不动，也进一步远离当初测量撞上中途几何的场景。
+  const headerNewTabMenuPromptAt = useSidePanelStore((s) =>
+    headerNewTabPromptAt({
+      prompt: s.newTabMenuPrompt,
+      conversationId,
+      inGroup: group !== undefined,
+      secretary,
+    })
+  );
   // 深链或手机按钮要求定位某张卡时把秘书面板叫出来；同一个请求只处理一次
   const focusProposal = useSecretaryStore((s) => s.focusProposal);
   const handledFocus = useRef(0);
@@ -723,97 +789,117 @@ function SidePanelHeaderActions({
     handledFocus.current = focusProposal.at;
     addSecretaryPanel(containerApi, conversationId, projectId, secretaryName);
   }, [focusProposal, secretary, containerApi, conversationId, projectId, secretaryName]);
+  // 顶栏右端三个按钮（+ / 全屏 / 收起）平时收纳成一个「…」省出 tab 条空间：
+  // hover / 键盘聚焦时 + 和全屏从左侧展开，「…」变回收起图标；直接点「…」就是收起。
+  // 只在三个按钮齐全的位置（顶栏行 + 右上角组）收纳，其余位置照旧平铺；触屏不收纳。
+  const collapsible = titleRow && topRight;
+  const [menuOpen, setMenuOpen] = useState(false);
+  const pinned = headerActionsPinned({ menuOpen, promptAt: headerNewTabMenuPromptAt });
   return (
     <div className="flex h-full items-center gap-0.5">
-      <NewTabMenu
-        compact
-        onNewTerminal={
-          secretary
-            ? undefined
-            : () => {
-                if (group) {
-                  containerApi.addPanel({
-                    id: crypto.randomUUID(),
-                    component: 'terminal',
-                    title: nextTerminalTitle(containerApi, t('Terminal')),
-                    params: { conversationId, projectId },
-                    position: { referenceGroup: group },
-                  });
-                  return;
-                }
-                addTerminalPanel(containerApi, conversationId, projectId, t('Terminal'));
-              }
-        }
-        onNewChanges={
-          secretary
-            ? undefined
-            : () => addChangesPanel(containerApi, conversationId, projectId, t('Changes'))
-        }
-        onNewFiles={
-          secretary
-            ? undefined
-            : () => addFilesPanel(containerApi, conversationId, projectId, t('Files'))
-        }
-        onNewBrowser={() => addBrowserPanel(containerApi, conversationId, projectId, t('Browser'))}
-        onNewBtw={
-          secretary
-            ? undefined
-            : () => {
-                if (group) {
-                  const count = containerApi.panels.filter((panel) =>
-                    panel.id.startsWith('btw:')
-                  ).length;
-                  containerApi.addPanel({
-                    id: `btw:${crypto.randomUUID()}`,
-                    component: 'btw',
-                    title: count === 0 ? t('Btw') : `${t('Btw')} ${count + 1}`,
-                    params: { conversationId, projectId },
-                    position: { referenceGroup: group },
-                  });
-                  return;
-                }
-                addBtwPanel(containerApi, conversationId, projectId, t('Btw'));
-              }
-        }
-        onNewWorkflow={
-          workflowAvailable && !secretary
-            ? () => addWorkflowPanel(containerApi, conversationId, projectId, t('Workflow'))
-            : undefined
-        }
-        onNewSecretary={
-          secretary
-            ? () => addSecretaryPanel(containerApi, conversationId, projectId, secretaryName)
-            : undefined
-        }
-        secretaryLabel={secretaryName}
-        onNewPluginView={(view) =>
-          addPluginViewPanel(containerApi, conversationId, projectId, view, group)
-        }
-        secretaryPluginIds={secretary ? secretaryPluginIds : undefined}
-      />
-      <button
-        type="button"
+      <div
+        data-side-actions
+        data-expanded={collapsible && pinned ? '' : undefined}
         className={cn(
-          'flex h-6 w-6 items-center justify-center rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground',
-          isMobile && 'hidden'
+          'flex h-full items-center gap-0.5',
+          // 整组豁免拖窗：顶栏行是 drag 区，按钮间缝隙若可拖，Electron 会吞掉鼠标事件、hover 断档
+          collapsible && 'group/side-actions [-webkit-app-region:no-drag]'
         )}
-        onClick={toggleFullscreen}
-        aria-label={fullscreen ? t('Exit side panel fullscreen') : t('Expand side panel')}
-        title={fullscreen ? t('Exit side panel fullscreen') : t('Expand side panel')}
       >
-        {fullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-      </button>
-      {titleRow && topRight && (
-        <button
-          type="button"
-          className="ml-1 flex h-8 w-8 items-center justify-center rounded-md text-foreground transition-colors hover:bg-muted"
-          onClick={toggleOpen}
-          aria-label={t('Toggle side panel')}
-          title={t('Toggle side panel')}
-        >
-          <PanelRight className="h-4 w-4" />
-        </button>
-      )}
+        <div className={cn('flex items-center gap-0.5', collapsible && SIDE_ACTIONS_EXTRA_CLASS)}>
+          <NewTabMenu
+            compact
+            promptAt={headerNewTabMenuPromptAt}
+            onOpenChange={setMenuOpen}
+            onNewTerminal={
+              secretary
+                ? undefined
+                : () => {
+                    if (group) {
+                      containerApi.addPanel({
+                        id: crypto.randomUUID(),
+                        component: 'terminal',
+                        title: nextTerminalTitle(containerApi, t('Terminal')),
+                        params: { conversationId, projectId },
+                        position: { referenceGroup: group },
+                      });
+                      return;
+                    }
+                    addTerminalPanel(containerApi, conversationId, projectId, t('Terminal'));
+                  }
+            }
+            onNewChanges={
+              secretary
+                ? undefined
+                : () => addChangesPanel(containerApi, conversationId, projectId, t('Changes'))
+            }
+            onNewFiles={
+              secretary
+                ? undefined
+                : () => addFilesPanel(containerApi, conversationId, projectId, t('Files'))
+            }
+            onNewBrowser={
+              browserAvailable
+                ? () => addBrowserPanel(containerApi, conversationId, projectId, t('Browser'))
+                : undefined
+            }
+            onNewBtw={
+              secretary
+                ? undefined
+                : () => {
+                    if (group) {
+                      const count = containerApi.panels.filter((panel) =>
+                        panel.id.startsWith('btw:')
+                      ).length;
+                      containerApi.addPanel({
+                        id: `btw:${crypto.randomUUID()}`,
+                        component: 'btw',
+                        title: count === 0 ? t('Btw') : `${t('Btw')} ${count + 1}`,
+                        params: { conversationId, projectId },
+                        position: { referenceGroup: group },
+                      });
+                      return;
+                    }
+                    addBtwPanel(containerApi, conversationId, projectId, t('Btw'));
+                  }
+            }
+            onNewWorkflow={
+              workflowAvailable && !secretary
+                ? () => addWorkflowPanel(containerApi, conversationId, projectId, t('Workflow'))
+                : undefined
+            }
+            onNewSecretary={
+              secretary
+                ? () => addSecretaryPanel(containerApi, conversationId, projectId, secretaryName)
+                : undefined
+            }
+            secretaryLabel={secretaryName}
+            onNewPluginView={(view) =>
+              addPluginViewPanel(containerApi, conversationId, projectId, view, group)
+            }
+            secretaryPluginIds={secretary ? secretaryPluginIds : undefined}
+          />
+          <button
+            type="button"
+            className={cn(
+              'flex h-6 w-6 items-center justify-center rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground',
+              isMobile && 'hidden'
+            )}
+            onClick={toggleFullscreen}
+            aria-label={fullscreen ? t('Exit side panel fullscreen') : t('Expand side panel')}
+            title={fullscreen ? t('Exit side panel fullscreen') : t('Expand side panel')}
+          >
+            {fullscreen ? (
+              <Minimize2 className="h-3.5 w-3.5" />
+            ) : (
+              <Maximize2 className="h-3.5 w-3.5" />
+            )}
+          </button>
+        </div>
+        {collapsible && <SidePanelCollapseButton onClick={toggleOpen} />}
+        {/* 窄屏面板全屏盖住工作区：就近给关闭，不必回顶栏找开关 */}
+        {isMobile && <SidePanelCloseButton onClick={toggleOpen} />}
+      </div>
       {titleRow && topRight && windows && (
         // 给 Windows 原生最小化/最大化/关闭让位（扣掉工作区 8px 右边距、tab 条右内边距与按钮间距）
         <span
@@ -833,14 +919,17 @@ function Watermark(props: IWatermarkPanelProps) {
   const { t } = useI18n();
   const { conversationId, projectId } = useContext(PanelContext);
   const workflowAvailable = useWorkflowAvailable(projectId);
+  const browserAvailable = useBrowserAvailable(projectId);
   const secretary = useSecretaryConversation(projectId);
   const secretaryPluginIds = useSecretaryPluginIds();
   const secretaryName = useSecretaryName();
-  const newTabMenuPromptAt = useSidePanelStore((s) =>
-    conversationId && s.newTabMenuPrompt?.conversationId === conversationId
-      ? s.newTabMenuPrompt.at
-      : null
-  );
+  // dock 隐藏（切会话/收起面板）时整个水印不渲染：
+  // 菜单弹层走 Portal 挂在 body 上，display:none 的容器关不住它——
+  // 锚点 rect 归零后弹层漂到视口左上角、高度也不再受裁剪限制，
+  // 再开第二个菜单就是用户看到的「一大一小双 popover」。卸载即关。
+  const isActiveConversation = useSessionsStore((s) => s.activeId === conversationId);
+  const panelShown = useSidePanelShown(conversationId);
+  if (!isActiveConversation || !panelShown) return null;
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="enso-side-dock-header flex shrink-0 items-center justify-end border-b bg-background px-2 py-1">
@@ -851,7 +940,6 @@ function Watermark(props: IWatermarkPanelProps) {
           {t('No tabs yet. Create one to get started.')}
         </p>
         <NewTabMenu
-          promptAt={newTabMenuPromptAt}
           onNewTerminal={
             secretary
               ? undefined
@@ -867,8 +955,10 @@ function Watermark(props: IWatermarkPanelProps) {
               ? undefined
               : () => addFilesPanel(props.containerApi, conversationId, projectId, t('Files'))
           }
-          onNewBrowser={() =>
-            addBrowserPanel(props.containerApi, conversationId, projectId, t('Browser'))
+          onNewBrowser={
+            browserAvailable
+              ? () => addBrowserPanel(props.containerApi, conversationId, projectId, t('Browser'))
+              : undefined
           }
           onNewBtw={
             secretary
@@ -963,6 +1053,7 @@ function ConversationDock({
   const { t } = useI18n();
   const isDark = useIsDark();
   const workflowAvailable = useWorkflowAvailable(projectId);
+  const browserAvailable = useBrowserAvailable(projectId);
   const secretary = useSecretaryConversation(projectId);
   const secretaryPluginIds = useSecretaryPluginIds();
   const pluginViews = usePluginViews();
@@ -993,6 +1084,13 @@ function ConversationDock({
   useEffect(() => {
     if (!workflowAvailable) dockApi?.getPanel('workflow')?.api.close();
   }, [dockApi, workflowAvailable]);
+  // 关掉内置浏览器时收起已开的浏览器 tab（关 tab 会回收宿主标签）；恢复布局带回来的也一并收掉
+  useEffect(() => {
+    if (!dockApi || browserAvailable) return;
+    for (const panel of [...dockApi.panels]) {
+      if (panel.id === 'browser' || panel.id.startsWith('browser:')) panel.api.close();
+    }
+  }, [dockApi, browserAvailable]);
   // 秘书设置里取消勾选插件：收起该插件已开的页面；恢复布局带回来的也一并收掉
   useEffect(() => {
     if (!dockApi || !secretary) return;
@@ -1020,6 +1118,7 @@ function ConversationDock({
       openPanelIds: api.panels.map((panel) => panel.id),
       secretary,
       workflowAvailable,
+      browserAvailable,
       pluginViews,
       secretaryPluginIds,
     });
@@ -1088,6 +1187,7 @@ function ConversationDock({
     if (wasEmpty && firstAddedId) dockApi.getPanel(firstAddedId)?.focus();
   }, [
     activeConversationId,
+    browserAvailable,
     conversationId,
     dockApi,
     pluginViews,
@@ -1190,6 +1290,7 @@ export function SidePanel({
   resizing = false,
   card = false,
   titleRow = false,
+  mobileProgress,
 }: {
   width: number;
   resizing?: boolean;
@@ -1197,6 +1298,8 @@ export function SidePanel({
   card?: boolean;
   /** mac 桌面外壳：并排时不做卡片，贴右/下边并伸进顶栏行，tab 条与顶栏齐平、左边线即分割 */
   titleRow?: boolean;
+  /** 窄屏开合进度 0..1，边缘手势跟手写入；不传则只随开合状态动画 */
+  mobileProgress?: MotionValue<number>;
 }) {
   const { t } = useI18n();
   const activeIdForUi = useSessionsStore((s) => s.activeId);
@@ -1205,11 +1308,18 @@ export function SidePanel({
   const isMobile = useIsMobile();
   const settingsOpen = useSettingsOpen();
   const storeFullscreen = useSidePanelStore((s) => s.fullscreen);
-  const fullscreen = storeFullscreen || (isMobile && open);
+  const fullscreen = sidePanelCoversMain({ open, fullscreen: storeFullscreen, isMobile });
   useEffect(() => bindLiveGlobalTabs(), []);
   useEffect(() => {
     const stopReveal = window.electronAPI.browser.onReveal((event) => {
       if (botBrowserChatId(event.conversationId)) return;
+      const sessions = useSessionsStore.getState();
+      const projectId = sessions.conversations[event.conversationId]?.projectId;
+      // 浏览器已关：宿主恢复/揭示的标签没有地方显示，直接回收，免得留下看不见的标签
+      if (projectId && !selectBrowserAvailable(useSettingsStore.getState(), projectId)) {
+        if (!isRemoteClient()) void window.electronAPI.browser.closeTab(event.tabId);
+        return;
+      }
       addSidePanelBrowser({
         conversationId: event.conversationId,
         tabId: event.tabId,
@@ -1294,7 +1404,9 @@ export function SidePanel({
    * 弹簧过冲/打开首帧时 aside 比内容宽出来的那一条就会露出没有面板遮罩的裸壁纸。
    * 全屏 cover 态 aside 本身是实底，内容照常铺满。非卡片态 border-l 占 1px，内容按 content-box 扣掉。
    */
-  const contentW = cover ? undefined : Math.max(0, width - (open && !card ? 1 : 0));
+  // 窄屏恒按全屏铺：开合靠横移，不再收窄宽度
+  const coverLayout = cover || isMobile;
+  const contentW = coverLayout ? undefined : Math.max(0, width - (open && !card ? 1 : 0));
   const activeId = conversationId;
   const skipWidthAnim = shouldSkipSidePanelWidthAnim({
     resizing,
@@ -1303,6 +1415,16 @@ export function SidePanel({
   });
   const targetW = fullscreen ? workspaceW || width : open ? width : 0;
   const inTitleRow = Boolean(titleRow) && !isMobile;
+  // 窄屏是全宽抽屉：宽度恒定，按进度横移，可被边缘手势跟手拖动
+  const ownProgress = useMotionValue(open ? 1 : 0);
+  const sheetProgress = mobileProgress ?? ownProgress;
+  const sheetX = useTransform(sheetProgress, (p) => `${(1 - clamp01(p)) * 100}%`);
+  const [sheetShown, setSheetShown] = useState(() => sheetProgress.get() > 0);
+  useMotionValueEvent(sheetProgress, 'change', (p) => setSheetShown(p > 0));
+  useEffect(() => {
+    if (!isMobile) return;
+    settleProgress(sheetProgress, open ? 1 : 0, skipWidthAnim ? instantTransition : easeOutLayout);
+  }, [isMobile, open, sheetProgress, skipWidthAnim]);
   if (activeId && !mountedIds.includes(activeId)) {
     setMountedIds((ids) => (ids.includes(activeId) ? ids : [...ids, activeId]));
   }
@@ -1315,17 +1437,23 @@ export function SidePanel({
         ref={asideRef}
         data-slot="side-panel"
         initial={false}
-        animate={{ width: targetW }}
+        animate={{ width: isMobile ? workspaceW || width : targetW }}
         // 定位走内联：主题 CSS 常给 [data-enso="side-panel"] 写 position:relative 挂角标，会压过 absolute 类，全屏就铺不开
         style={
-          cover
-            ? { position: 'absolute' }
+          coverLayout
+            ? isMobile
+              ? { position: 'absolute', x: sheetX }
+              : { position: 'absolute' }
             : {
                 position: 'relative',
                 maxWidth: `max(0px, calc(100% - ${CHAT_MIN_WIDTH + handleW}px))`,
               }
         }
-        transition={sidePanelWidthTransition({ skip: skipWidthAnim, cover, targetW })}
+        transition={
+          isMobile
+            ? instantTransition
+            : sidePanelWidthTransition({ skip: skipWidthAnim, cover, targetW })
+        }
         onAnimationStart={() => setLayoutAnimating(true)}
         onAnimationComplete={() => {
           setLayoutAnimating(false);
@@ -1337,8 +1465,12 @@ export function SidePanel({
           // 关着时不放宽：dockview 的 .dv-view.visible 会顶掉外层 invisible，内容会从余量里漏出一条
           inTitleRow && open ? 'overflow-clip [overflow-clip-margin:4px]' : 'overflow-hidden',
           // 平时透明让底层挖孔透出 guest；全屏盖在 ChatView 上、收起动画中必须实底
-          open && (inTitleRow || !cover) ? 'bg-transparent' : inTitleRow ? '' : 'bg-background',
-          !cover
+          open && (inTitleRow || !coverLayout)
+            ? 'bg-transparent'
+            : inTitleRow
+              ? ''
+              : 'bg-background',
+          !coverLayout
             ? 'shrink-0'
             : inTitleRow
               ? 'top-px right-[8px] bottom-[8px]'
@@ -1358,10 +1490,10 @@ export function SidePanel({
         data-enso="side-panel"
         data-title-row={inTitleRow || undefined}
       >
-        {open && (inTitleRow || !cover) ? (
+        {open && (inTitleRow || !coverLayout) ? (
           <SurfaceUnderHoles titleRow={inTitleRow} full={cover} />
         ) : null}
-        {open && !cover && contentW !== undefined ? (
+        {open && !coverLayout && contentW !== undefined ? (
           // 过冲补条：只盖 [内容右边缘, aside 右边缘]，稳态宽度为 0，不会压到 Browser 挖孔
           <div
             aria-hidden
@@ -1375,9 +1507,9 @@ export function SidePanel({
         <div
           className={cn(
             'relative flex h-full min-h-0 flex-col',
-            cover && 'w-full',
+            coverLayout && 'w-full',
             // invisible 而非 hidden：关着时 dockview 也按目标宽度排好，打开首帧即满遮罩
-            !open && 'invisible'
+            !open && !(isMobile && sheetShown) && 'invisible'
           )}
           style={{
             width: contentW,

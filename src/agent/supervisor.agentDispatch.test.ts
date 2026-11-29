@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { ModelRuntime, ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { AGY_HOST_MCP_BUDGET_BYTES, agyHostTools, hostMcpToolBytes } from '@shared/agy/hostTools';
 import { childProfileShell, childProfileToolIds } from '@shared/childProfileTools';
 import { toolSchemaForModel } from '@shared/providers/antigravity';
 import { DEFAULT_PERSONA_PROMPT } from '@shared/systemPrompt';
@@ -17,6 +18,12 @@ const mocks = vi.hoisted(() => ({
   mcpRefresh: vi.fn(),
   createAgentSession: vi.fn(),
   loaderOptions: [] as Array<Record<string, unknown>>,
+  closeAgySession: vi.fn(async (_sessionId: string) => undefined),
+}));
+
+vi.mock('./agy/registry', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  closeAgySession: mocks.closeAgySession,
 }));
 
 vi.mock('./cursor/loadProvider', () => ({
@@ -96,7 +103,7 @@ vi.mock('@earendil-works/pi-coding-agent', async (importOriginal) => {
 });
 
 import type { BackgroundTaskManager } from './backgroundTasks';
-import { SessionSupervisor } from './supervisor';
+import { EXTENSION_UI_ABORT_GRACE_MS, SessionSupervisor } from './supervisor';
 
 const parent = {
   sessionId: 'parent',
@@ -292,6 +299,131 @@ describe('SessionSupervisor deterministic child lifecycle', () => {
       ]);
     } finally {
       release.resolve();
+      await supervisor.shutdown();
+      rmSync(sessionDir, { recursive: true, force: true });
+    }
+  });
+
+  it('pi 扩展 ctx.ui：abort 收尾期间与 session_shutdown 里不弹卡，abort 收完恢复', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const sessionDir = mkdtempSync(path.join(tmpdir(), 'enso-extension-ui-'));
+    type Ui = { confirm(title: string, message: string): Promise<boolean> };
+    let ui: Ui = { confirm: async () => false };
+    let shutdownAnswer: boolean | undefined;
+    mocks.createAgentSession.mockImplementation(async (options: Record<string, unknown>) => ({
+      session: Object.assign(session(options), {
+        extensionRunner: {
+          getUIContext: () => ui,
+          setUIContext: (next: Ui) => {
+            ui = next;
+          },
+          hasHandlers: (event: string) => event === 'session_shutdown',
+          emit: async () => {
+            shutdownAnswer = await ui.confirm('Save before quit?', '');
+          },
+        },
+      }),
+    }));
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: sessionDir,
+      sessionDir,
+    });
+    const release = Promise.withResolvers<void>();
+    const asked = () => events.filter((event) => event.type === 'ask-request');
+    try {
+      supervisor.handleCommand({
+        type: 'spawn-parent',
+        identity: parent,
+        cwd: '/workspace',
+        model,
+      });
+      await waitFor(events, 'parent-ready');
+      const current = mocks.sessions[0] as unknown as ReturnType<typeof session>;
+      current.abort.mockImplementationOnce(async () => {
+        await release.promise;
+        return undefined;
+      });
+      supervisor.handleCommand({ type: 'abort', identity: parent });
+      expect(await ui.confirm('Proceed?', '')).toBe(false);
+      expect(asked()).toEqual([]);
+
+      release.resolve();
+      await settle();
+      const answer = ui.confirm('Proceed?', '');
+      await settleUntil(() => asked().length === 1);
+      const [request] = asked() as Extract<AgentWorkerEvent, { type: 'ask-request' }>[];
+      expect(request.ask).toMatchObject({ options: ['Yes', 'No'], extension: { kind: 'confirm' } });
+      supervisor.handleCommand({
+        type: 'ask-respond',
+        identity: parent,
+        requestId: request.ask.requestId,
+        answer: 'Yes',
+      });
+      expect(await answer).toBe(true);
+
+      supervisor.handleCommand({ type: 'release-parent', identity: parent });
+      await waitFor(events, 'parent-ended');
+      expect(shutdownAnswer).toBe(false);
+      expect(asked()).toHaveLength(1);
+    } finally {
+      release.resolve();
+      await supervisor.shutdown();
+      rmSync(sessionDir, { recursive: true, force: true });
+    }
+  });
+
+  it('pi 扩展 ctx.ui：abort() 一直不结束时，限时后照样能弹卡', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const sessionDir = mkdtempSync(path.join(tmpdir(), 'enso-extension-ui-hang-'));
+    type Ui = { confirm(title: string, message: string): Promise<boolean> };
+    let ui: Ui = { confirm: async () => false };
+    mocks.createAgentSession.mockImplementation(async (options: Record<string, unknown>) => ({
+      session: Object.assign(session(options), {
+        extensionRunner: {
+          getUIContext: () => ui,
+          setUIContext: (next: Ui) => {
+            ui = next;
+          },
+          hasHandlers: () => false,
+          emit: async () => undefined,
+        },
+      }),
+    }));
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: sessionDir,
+      sessionDir,
+    });
+    const asked = () => events.filter((event) => event.type === 'ask-request');
+    let clock: { mockRestore(): void } | undefined;
+    try {
+      supervisor.handleCommand({
+        type: 'spawn-parent',
+        identity: parent,
+        cwd: '/workspace',
+        model,
+      });
+      await waitFor(events, 'parent-ready');
+      const current = mocks.sessions[0] as unknown as ReturnType<typeof session>;
+      current.abort.mockImplementationOnce(() => new Promise<undefined>(() => {}));
+      supervisor.handleCommand({ type: 'abort', identity: parent });
+      expect(await ui.confirm('Proceed?', '')).toBe(false);
+      expect(asked()).toEqual([]);
+      const abortedAt = Date.now();
+      clock = vi.spyOn(Date, 'now').mockReturnValue(abortedAt + EXTENSION_UI_ABORT_GRACE_MS);
+      const answer = ui.confirm('Proceed?', '');
+      await settleUntil(() => asked().length === 1);
+      const [request] = asked() as Extract<AgentWorkerEvent, { type: 'ask-request' }>[];
+      supervisor.handleCommand({
+        type: 'ask-respond',
+        identity: parent,
+        requestId: request.ask.requestId,
+        answer: 'Yes',
+      });
+      expect(await answer).toBe(true);
+    } finally {
+      clock?.mockRestore();
       await supervisor.shutdown();
       rmSync(sessionDir, { recursive: true, force: true });
     }
@@ -681,6 +813,101 @@ describe('SessionSupervisor deterministic child lifecycle', () => {
     ).toEqual([]);
   });
 
+  it('agy 直挂的核心工具按真实定义量出来远在预算内，插件工具全走懒加载', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-dispatch-agy-')),
+    });
+    // 接近真实主会话：几个子代理模型和类型、记忆与桌面都开着、挂着插件工具
+    supervisor.handleCommand({
+      type: 'spawn-parent',
+      identity: parent,
+      cwd: '/workspace',
+      model,
+      exploreFoldEnabled: true,
+      memoryLanguage: 'zh',
+      pluginTools: ['tg_send_message', 'github_list', 'swarm_post', 'cron_create'].map((name) => ({
+        name,
+        description: `${name} plugin tool.`,
+        parameters: { type: 'object', properties: { text: { type: 'string' } } },
+        pluginId: 'enso.test',
+      })),
+      agentTypes: [
+        {
+          name: 'worker',
+          description: 'Implements a scoped change.',
+          systemPrompt: 'x',
+          tools: 'all',
+        },
+        {
+          name: 'scout',
+          description: 'Read-only exploration.',
+          systemPrompt: 'x',
+          tools: 'readonly',
+        },
+        { name: 'reviewer', description: 'Reviews a diff.', systemPrompt: 'x', tools: 'readonly' },
+      ],
+      subagentModels: [
+        { name: 'agy-cli/default', config: model, description: 'agy default' },
+        { name: 'xAI (Grok/X subscription) (grok@j3.do)/grok-4.7', config: model },
+        { name: 'Anthropic/claude-opus-4-6', config: model, description: 'Opus' },
+        { name: 'OpenAI/gpt-5.5', config: model, description: 'GPT' },
+      ],
+    });
+    await waitFor(events, 'parent-ready');
+    await supervisor.shutdown();
+    const tools: ToolDefinition[] = [];
+    const pi = {
+      registerTool: (tool: ToolDefinition) => tools.push(tool),
+      on: () => undefined,
+      getActiveTools: () => [],
+      getAllTools: () => tools,
+      appendEntry: () => undefined,
+      sendMessage: () => undefined,
+      getSettings: () => ({}),
+    };
+    for (const options of mocks.loaderOptions) {
+      const factories = (options.extensionFactories ?? []) as Array<{
+        factory?: (api: typeof pi) => void;
+      }>;
+      for (const extension of factories) extension.factory?.(pi);
+    }
+    for (const [options] of mocks.createAgentSession.mock.calls) {
+      tools.push(...((options as { customTools?: ToolDefinition[] }).customTools ?? []));
+    }
+    const { eager, lazy } = agyHostTools(tools);
+    const core = [
+      'subagent',
+      'workflow',
+      'ask_user',
+      'todo',
+      'goal_complete',
+      'goal_blocked',
+      'goal_wait',
+      'remind_me',
+      'reminder_list',
+      'reminder_cancel',
+      'memory_search',
+      'memory_capture',
+      'memory_crystallize',
+      'memory_delete',
+      'image_view',
+      'computer',
+    ];
+    expect(eager.map((tool) => tool.name).sort()).toEqual(
+      [...core, 'enso_tool_search', 'enso_tool_call'].sort()
+    );
+    expect(lazy.map((tool) => tool.name)).toEqual(
+      expect.arrayContaining(['tg_send_message', 'github_list', 'swarm_post', 'cron_create'])
+    );
+    expect(lazy.map((tool) => tool.name)).not.toContain('recall');
+    const bytes = eager.reduce((sum, tool) => sum + hostMcpToolBytes(tool), 0);
+    // 实测 agy 能启用约 37 KB；核心加两个元工具要明显低于 30 KB 的安全网
+    expect(bytes).toBeLessThan(AGY_HOST_MCP_BUDGET_BYTES * 0.95);
+  });
+
   it('内置工具热开关：禁用的只注册不激活，set-builtin-tools 增删激活集并联动 plan', async () => {
     const events: AgentWorkerEvent[] = [];
     const supervisor = new SessionSupervisor({
@@ -948,6 +1175,99 @@ describe('SessionSupervisor deterministic child lifecycle', () => {
     await settle();
     expect(registered.filter((tool) => tool.name === search.name)).toHaveLength(1);
     await supervisor.shutdown();
+  });
+
+  it('子代理运行中连上的 MCP 工具不打断活轮，并在下一次 Run 前装入', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const sessionDir = mkdtempSync(path.join(tmpdir(), 'enso-child-mcp-hotplug-'));
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir,
+    });
+    try {
+      supervisor.handleCommand({
+        type: 'spawn-parent',
+        identity: parent,
+        cwd: '/workspace',
+        model,
+      });
+      await waitFor(events, 'parent-ready');
+      const server = { id: 'notes', name: 'notes', transport: 'stdio' as const, command: 'mock' };
+      const read = {
+        name: 'mcp__notes__read',
+        label: 'Read',
+        description: 'Read notes',
+        parameters: { type: 'object', properties: {} },
+        execute: vi.fn(async () => ({ content: [{ type: 'text', text: 'note' }] })),
+      };
+      const search = { ...read, name: 'mcp__notes__search', label: 'Search' };
+      mocks.mcpToolsFor.mockResolvedValue([read]);
+      const identity = { ...child, typeKey: 'builtin:worker' as const, profileId: undefined };
+      supervisor.handleCommand({
+        type: 'spawn-child',
+        identity,
+        cwd: '/workspace',
+        config: {
+          typeKey: 'builtin:worker',
+          displayName: 'Worker',
+          description: 'MCP worker',
+          spawnSpecId: 'worker-mcp',
+          systemPrompt: 'worker role',
+          model,
+          tools: 'all',
+          skillPaths: [],
+          skillBindingIds: [],
+          mcpServers: [server],
+          mcpBindingIds: ['notes-binding'],
+          systemPromptHash: 'worker-hash',
+        },
+      });
+      await waitFor(events, 'child-ready');
+      const registered: ToolDefinition[] = [];
+      const factories = mocks.loaderOptions.at(-1)?.extensionFactories as Array<{
+        name?: string;
+        factory?: (pi: unknown) => void;
+      }>;
+      factories
+        .find((factory) => factory.name === 'enso-codemode')
+        ?.factory?.({
+          on: () => {},
+          registerTool: (tool: ToolDefinition) => registered.push(tool),
+          appendEntry: () => {},
+          getAllTools: () => registered.map((tool) => ({ name: tool.name })),
+          getSettings: () => ({}),
+        });
+      const piSession = mocks.sessions.at(-1) as ReturnType<typeof session>;
+      // pi 在 agent_settled 回调前已经空闲；supervisor 的 running 投影尚未收口。
+      Object.defineProperty(piSession, 'isIdle', { get: () => !piSession.isStreaming });
+      piSession.emit({ type: 'agent_start' });
+      piSession.isStreaming = true;
+      mocks.mcpToolsFor.mockResolvedValue([read, search]);
+      supervisor.handleCommand({ type: 'warm-mcp', servers: [server] });
+      await settle();
+      expect(registered.some((tool) => tool.name === search.name)).toBe(false);
+      piSession.isStreaming = false;
+      piSession.emit({ type: 'agent_end', messages: [] });
+      piSession.emit({ type: 'agent_settled' });
+      expect(registered.some((tool) => tool.name === search.name)).toBe(true);
+      let searchAvailableAtPrompt = false;
+      piSession.prompt.mockImplementation(async () => {
+        searchAvailableAtPrompt = registered.some((tool) => tool.name === search.name);
+      });
+      supervisor.handleCommand({
+        type: 'prompt-child',
+        identity,
+        requestId: 'next-run',
+        task: { text: 'Search the notes', images: [], fileMentions: [] },
+      });
+      await settle();
+      expect(piSession.prompt).toHaveBeenCalled();
+      expect(searchAvailableAtPrompt).toBe(true);
+    } finally {
+      await supervisor.shutdown();
+      rmSync(sessionDir, { recursive: true, force: true });
+    }
   });
 
   it('apply_patch 完整只读预检失败时不会进入 approval', async () => {
@@ -3128,6 +3448,71 @@ describe('SessionSupervisor custom parent system prompt', () => {
     await supervisor.shutdown();
   });
 
+  it('child 正在创建时收到 dismiss：等该代启动落地后清理，不遗留孤儿 child', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-dispatch-dismiss-race-')),
+    });
+    supervisor.handleCommand({ type: 'spawn-parent', identity: parent, cwd: '/workspace', model });
+    await waitFor(events, 'parent-ready');
+    const paused = Promise.withResolvers<void>();
+    let creating = false;
+    mocks.createAgentSession.mockImplementationOnce(async (options: Record<string, unknown>) => {
+      creating = true;
+      await paused.promise;
+      return { session: session(options) };
+    });
+    const identity = { ...child, typeKey: 'builtin:worker' as const };
+    supervisor.handleCommand({
+      type: 'spawn-child',
+      identity,
+      cwd: '/workspace',
+      config: {
+        typeKey: 'builtin:worker',
+        displayName: 'Worker',
+        description: 'Worker',
+        spawnSpecId: 'slow-spawn',
+        systemPrompt: 'worker role',
+        model,
+        tools: 'all',
+        skillPaths: [],
+        skillBindingIds: [],
+        mcpServers: [],
+        mcpBindingIds: [],
+        systemPromptHash: 'worker-hash',
+      },
+    });
+    try {
+      await settleUntil(() => creating);
+      expect(creating).toBe(true);
+      // Main 等 ready 超时后的清理：此时 worker 还在 await 建会话
+      supervisor.handleCommand({ type: 'dismiss-child', parent, child: identity, notify: false });
+      await settle();
+      paused.resolve();
+      await waitFor(events, 'child-ready');
+      await settleUntil(() => events.some((event) => event.type === 'child-ended'));
+      expect((mocks.sessions[1] as ReturnType<typeof session>).dispose).toHaveBeenCalledOnce();
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: 'child-ended',
+          identity: expect.objectContaining({ sessionId: child.sessionId }),
+        })
+      );
+      expect(
+        events.some(
+          (event) =>
+            event.type === 'status' &&
+            event.identity.sessionId === parent.sessionId &&
+            event.status === 'failed'
+        )
+      ).toBe(false);
+    } finally {
+      await supervisor.shutdown();
+    }
+  });
+
   it('resume-coworker 失败只记日志，不把父会话标成 failed', async () => {
     const events: AgentWorkerEvent[] = [];
     const supervisor = new SessionSupervisor({
@@ -3195,4 +3580,359 @@ describe('SessionSupervisor custom parent system prompt', () => {
       await supervisor.shutdown();
     }
   );
+
+  it('spawn-child 带 seedContext=prior_reads 仅在首轮注入种子，后续 send 不重复注入；resumeFile 时跳过', async () => {
+    const workspace = mkdtempSync(path.join(tmpdir(), 'enso-seed-workspace-'));
+    const sessionDir = mkdtempSync(path.join(tmpdir(), 'enso-seed-session-'));
+    try {
+      const targetFile = path.join(workspace, 'app.ts');
+      writeFileSync(targetFile, 'export const answer = 42;\n');
+
+      const events: AgentWorkerEvent[] = [];
+      const supervisor = new SessionSupervisor({
+        emit: (event) => events.push(event),
+        agentDir: '/tmp/agent',
+        sessionDir,
+      });
+      supervisor.handleCommand({ type: 'spawn-parent', identity: parent, cwd: workspace, model });
+      await waitFor(events, 'parent-ready');
+
+      const parentSession = mocks.sessions[0] as ReturnType<typeof session>;
+      parentSession.messages = [
+        { role: 'user', content: 'Keep answer equal to 42 and avoid breaking exports.' },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'toolCall', id: 'read-1', name: 'read', arguments: { path: 'app.ts' } },
+          ],
+        },
+        {
+          role: 'toolResult',
+          toolCallId: 'read-1',
+          toolName: 'read',
+          content: [{ type: 'text', text: 'export const answer = 42;' }],
+        },
+      ] as never[];
+
+      const baseChildConfig = {
+        typeKey: 'builtin:scout' as const,
+        displayName: 'scout',
+        description: 'Scout Agent',
+        spawnSpecId: 'spawn-scout',
+        systemPrompt: 'scout role',
+        model,
+        tools: 'all' as const,
+        skillPaths: [],
+        skillBindingIds: [],
+        mcpServers: [],
+        mcpBindingIds: [],
+        systemPromptHash: 'scout-hash',
+      };
+
+      supervisor.handleCommand({
+        type: 'spawn-child',
+        identity: child,
+        cwd: workspace,
+        config: baseChildConfig,
+        seedContext: 'prior_reads',
+      });
+      await vi.waitFor(() =>
+        expect(events.some((event) => event.type === 'child-ready')).toBe(true)
+      );
+      const childSession = mocks.sessions[1] as ReturnType<typeof session>;
+
+      // 首轮 prompt-child：注入角色提示 + 一次性种子
+      supervisor.handleCommand({
+        type: 'prompt-child',
+        identity: child,
+        requestId: 'run-1',
+        task: { text: 'implement fix', images: [], fileMentions: [] },
+      });
+      await vi.waitFor(() => expect(childSession.prompt).toHaveBeenCalledTimes(1));
+      const [firstPrompt] = childSession.prompt.mock.calls[0] as [string, unknown];
+      expect(firstPrompt).toContain('<role>\nscout role\n</role>');
+      expect(firstPrompt).toContain('<parent_context_seed mode="prior_reads">');
+      expect(firstPrompt).toContain('export const answer = 42;');
+      expect(firstPrompt).toContain('Keep answer equal to 42');
+      expect(firstPrompt).toContain('implement fix');
+
+      // 第 2 轮 prompt-child（coworker 后续 send）：绝不重复注入种子，保持缓存前缀稳定
+      supervisor.handleCommand({
+        type: 'prompt-child',
+        identity: child,
+        requestId: 'run-2',
+        task: { text: 'follow up check', images: [], fileMentions: [] },
+      });
+      await vi.waitFor(() => expect(childSession.prompt).toHaveBeenCalledTimes(2));
+      expect(childSession.prompt.mock.calls[1]).toEqual(['follow up check', undefined]);
+
+      // resumeFile 恢复时跳过种子注入（即使传了 seedContext）
+      const resumedChild = {
+        ...child,
+        sessionId: 'parent::cw-resumed',
+        generation: '44444444-4444-4444-8444-444444444444',
+        instanceId: '55555555-5555-4555-8555-555555555555',
+        instanceName: 'scout-55555555',
+      };
+      const resumeFile = path.join(sessionDir, 'resumed.jsonl');
+      writeFileSync(resumeFile, '{}\n');
+      supervisor.handleCommand({
+        type: 'spawn-child',
+        identity: resumedChild,
+        cwd: workspace,
+        config: baseChildConfig,
+        resumeFile,
+        seedContext: 'prior_reads',
+      });
+      await vi.waitFor(() =>
+        expect(events.filter((event) => event.type === 'child-ready')).toHaveLength(2)
+      );
+      const resumedSession = mocks.sessions[2] as ReturnType<typeof session>;
+      supervisor.handleCommand({
+        type: 'prompt-child',
+        identity: resumedChild,
+        requestId: 'run-3',
+        task: { text: 'continue after resume', images: [], fileMentions: [] },
+      });
+      await vi.waitFor(() => expect(resumedSession.prompt).toHaveBeenCalledTimes(1));
+      expect(resumedSession.prompt.mock.calls[0]).toEqual(['continue after resume', undefined]);
+
+      await supervisor.shutdown();
+    } finally {
+      try {
+        rmSync(workspace, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+        rmSync(sessionDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+      } catch {
+        // Windows 临时目录句柄释放存在短延迟，忽略清理期 EPERM
+      }
+    }
+  });
+
+  it('跨模型 fork_compact：父会话带 Gemini thoughtSignature + 贴图，OpenAI 子模型首轮收到清洗文本与合规图片', async () => {
+    const workspace = mkdtempSync(path.join(tmpdir(), 'enso-cross-model-seed-'));
+    const sessionDir = mkdtempSync(path.join(tmpdir(), 'enso-cross-model-session-'));
+    try {
+      writeFileSync(path.join(workspace, 'worker.ts'), 'export const ok = true;\n');
+
+      const events: AgentWorkerEvent[] = [];
+      const supervisor = new SessionSupervisor({
+        emit: (event) => events.push(event),
+        agentDir: '/tmp/agent',
+        sessionDir,
+      });
+      const geminiParentModel = {
+        api: 'google-generative-ai' as const,
+        baseUrl: 'https://gemini.test/v1',
+        apiKey: 'secret',
+        modelId: 'gemini-3-pro',
+        settingsProviderId: 'google',
+      };
+      supervisor.handleCommand({
+        type: 'spawn-parent',
+        identity: parent,
+        cwd: workspace,
+        model: geminiParentModel,
+      });
+      await waitFor(events, 'parent-ready');
+
+      const parentSession = mocks.sessions[0] as ReturnType<typeof session>;
+      const pngBase64 = Buffer.from('fake-png-bytes').toString('base64');
+      parentSession.messages = [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Inspect screenshot and fix worker.ts' },
+            { type: 'image', data: pngBase64, mimeType: 'image/png' },
+          ],
+        },
+        {
+          role: 'assistant',
+          thoughtSignature: 'gemini-sig-outer',
+          content: [
+            {
+              type: 'thinking',
+              thinking: 'GEMINI_HIDDEN_THOUGHT',
+              thoughtSignature: 'gemini-sig-inner',
+            },
+            { type: 'text', text: 'Checked worker.ts; ready to hand off.' },
+            {
+              type: 'toolCall',
+              id: 'call-1',
+              name: 'read',
+              arguments: { path: 'worker.ts' },
+              thoughtSignature: 'gemini-sig-call',
+            },
+          ],
+        },
+        {
+          role: 'toolResult',
+          toolCallId: 'call-1',
+          toolName: 'read',
+          content: [{ type: 'text', text: 'export const ok = true;' }],
+        },
+      ] as never[];
+
+      const openAiVisionModel = {
+        api: 'openai-responses' as const,
+        baseUrl: 'https://openai.test/v1',
+        apiKey: 'secret',
+        modelId: 'gpt-5-vision',
+        settingsProviderId: 'openai',
+        input: ['text', 'image'] as ('text' | 'image')[],
+      };
+      const openAiTextOnlyModel = {
+        api: 'openai-responses' as const,
+        baseUrl: 'https://openai.test/v1',
+        apiKey: 'secret',
+        modelId: 'gpt-5-text-only',
+        settingsProviderId: 'openai',
+        input: ['text'] as ('text' | 'image')[],
+      };
+
+      const makeConfig = (childModel: typeof openAiVisionModel | typeof openAiTextOnlyModel) => ({
+        typeKey: 'builtin:scout' as const,
+        displayName: 'scout',
+        description: 'Scout Agent',
+        spawnSpecId: 'spawn-scout',
+        systemPrompt: 'scout role',
+        model: childModel,
+        tools: 'all' as const,
+        skillPaths: [],
+        skillBindingIds: [],
+        mcpServers: [],
+        mcpBindingIds: [],
+        systemPromptHash: 'scout-hash',
+      });
+
+      // 1) 支持视觉的 OpenAI 子模型：首轮透传清洗后文本 + 标准 ImageContent
+      supervisor.handleCommand({
+        type: 'spawn-child',
+        identity: child,
+        cwd: workspace,
+        config: makeConfig(openAiVisionModel),
+        seedContext: 'fork_compact',
+      });
+      await vi.waitFor(() =>
+        expect(events.some((event) => event.type === 'child-ready')).toBe(true)
+      );
+      const visionChildSession = mocks.sessions[1] as ReturnType<typeof session>;
+      supervisor.handleCommand({
+        type: 'prompt-child',
+        identity: child,
+        requestId: 'vision-run-1',
+        task: { text: 'apply the patch', images: [], fileMentions: [] },
+      });
+      await vi.waitFor(() => expect(visionChildSession.prompt).toHaveBeenCalledTimes(1));
+      const [visionPrompt, visionOpts] = visionChildSession.prompt.mock.calls[0] as [
+        string,
+        { images?: Array<{ type: string; data: string; mimeType: string }> } | undefined,
+      ];
+      expect(visionPrompt).toContain('<parent_context_seed mode="fork_compact">');
+      expect(visionPrompt).toContain('Checked worker.ts; ready to hand off.');
+      expect(visionPrompt).toContain('export const ok = true;');
+      expect(visionPrompt).not.toContain('GEMINI_HIDDEN_THOUGHT');
+      expect(visionPrompt).not.toContain('gemini-sig');
+      expect(visionOpts?.images).toEqual([
+        { type: 'image', data: pngBase64, mimeType: 'image/png' },
+      ]);
+
+      // 2) 非视觉 OpenAI 子模型（pi 目录 model.input 仅含 'text'）：图片自动降级为文本占位，不传 images 数组
+      mocks.createAgentSession.mockImplementationOnce(async (options: Record<string, unknown>) => ({
+        session: session({
+          ...options,
+          model: { ...(options.model as Record<string, unknown>), input: ['text'] },
+        }),
+      }));
+      const textOnlyChild = {
+        ...child,
+        sessionId: 'parent::cw-text-only',
+        generation: '66666666-6666-4666-8666-666666666666',
+        instanceId: '77777777-7777-4777-8777-777777777777',
+        instanceName: 'scout-77777777',
+      };
+      supervisor.handleCommand({
+        type: 'spawn-child',
+        identity: textOnlyChild,
+        cwd: workspace,
+        config: makeConfig(openAiTextOnlyModel),
+        seedContext: 'fork_compact',
+      });
+      await vi.waitFor(() =>
+        expect(events.filter((event) => event.type === 'child-ready')).toHaveLength(2)
+      );
+      const textOnlySession = mocks.sessions[2] as ReturnType<typeof session>;
+      supervisor.handleCommand({
+        type: 'prompt-child',
+        identity: textOnlyChild,
+        requestId: 'text-run-1',
+        task: { text: 'review logic', images: [], fileMentions: [] },
+      });
+      await vi.waitFor(() => expect(textOnlySession.prompt).toHaveBeenCalledTimes(1));
+      const [textOnlyPrompt, textOnlyOpts] = textOnlySession.prompt.mock.calls[0] as [
+        string,
+        unknown,
+      ];
+      expect(textOnlyPrompt).toContain('[image omitted from context: image/png');
+      expect(textOnlyPrompt).not.toContain('gemini-sig');
+      expect(textOnlyOpts).toBeUndefined();
+
+      await supervisor.shutdown();
+    } finally {
+      try {
+        rmSync(workspace, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+        rmSync(sessionDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+      } catch {
+        // Windows 临时目录句柄释放存在短延迟，忽略清理期 EPERM
+      }
+    }
+  });
+});
+
+describe('SessionSupervisor agy model switch', () => {
+  beforeEach(() => {
+    vi.useRealTimers();
+    mocks.sessions.length = 0;
+    mocks.managers.length = 0;
+    mocks.closeAgySession.mockClear();
+    mocks.createAgentSession.mockReset();
+    mocks.mcpToolsFor.mockReset().mockResolvedValue([]);
+    mocks.createAgentSession.mockImplementation(async (options: Record<string, unknown>) => ({
+      session: session(options),
+    }));
+  });
+
+  const agyModel = { ...model, modelId: 'default', settingsProviderId: 'agy-cli' };
+
+  async function switched(from: typeof model, to: typeof model) {
+    const events: AgentWorkerEvent[] = [];
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-agy-switch-')),
+    });
+    supervisor.handleCommand({ type: 'spawn-parent', identity: parent, cwd: '/w', model: from });
+    await settleUntil(() => events.some((event) => event.type === 'parent-ready'), 200);
+    const created = mocks.sessions[0] as ReturnType<typeof session>;
+    Object.assign(created, {
+      setModel: vi.fn(async (next: unknown) => {
+        created.model = next;
+      }),
+      getContextUsage: () => undefined,
+      settingsManager: { getCompactionSettings: () => ({ enabled: false, reserveTokens: 0 }) },
+    });
+    supervisor.handleCommand({ type: 'set-model', identity: parent, model: to });
+    await settleUntil(() => events.some((event) => event.type === 'model-changed'), 200);
+    expect(events.map((event) => event.type)).toContain('model-changed');
+    await supervisor.shutdown();
+  }
+
+  it('closes the agy process when the session switches away from agy cli', async () => {
+    await switched(agyModel, model);
+    expect(mocks.closeAgySession).toHaveBeenCalledWith(parent.sessionId);
+  });
+
+  it('keeps nothing to close when the session switches onto agy cli', async () => {
+    await switched(model, agyModel);
+    expect(mocks.closeAgySession).not.toHaveBeenCalledWith(parent.sessionId);
+  });
 });

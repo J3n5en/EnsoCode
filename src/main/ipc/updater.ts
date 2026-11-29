@@ -1,5 +1,5 @@
 import { IPC_CHANNELS } from '@shared/types/ipc';
-import type { UpdaterState } from '@shared/types/updater';
+import type { UpdateCheckResult, UpdaterState } from '@shared/types/updater';
 import { isUpdateChannel } from '@shared/updater/channel';
 import { isAutoRestartMode } from '@shared/updater/idleRestart';
 import { app, ipcMain } from 'electron';
@@ -11,10 +11,12 @@ function isUpdaterEnabled(): boolean {
 }
 
 export function registerUpdaterHandlers(): void {
-  ipcMain.handle(
-    IPC_CHANNELS.UPDATER_GET_STATE,
-    (): UpdaterState => ({ host: 'desktop', status: null })
-  );
+  // 带上当前状态：设置页晚打开、远端后连上，也能看到下载中 / 已下载
+  ipcMain.handle(IPC_CHANNELS.UPDATER_GET_STATE, async (): Promise<UpdaterState> => {
+    if (!isUpdaterEnabled()) return { host: 'desktop', status: null };
+    const { autoUpdaterService } = await import('../services/updater/AutoUpdater');
+    return { host: 'desktop', status: autoUpdaterService.currentStatus() };
+  });
 
   try {
     discardLegacyInterruptedSessions(app.getPath('userData'));
@@ -22,10 +24,10 @@ export function registerUpdaterHandlers(): void {
     console.error('Failed to discard legacy interrupted-by-update record:', error);
   }
 
-  ipcMain.handle(IPC_CHANNELS.UPDATER_CHECK, async () => {
-    if (!isUpdaterEnabled()) return;
+  ipcMain.handle(IPC_CHANNELS.UPDATER_CHECK, async (): Promise<UpdateCheckResult> => {
+    if (!isUpdaterEnabled()) return { ok: true, status: 'unsupported' };
     const { autoUpdaterService } = await import('../services/updater/AutoUpdater');
-    await autoUpdaterService.checkForUpdates();
+    return autoUpdaterService.checkForUpdates();
   });
 
   ipcMain.handle(IPC_CHANNELS.UPDATER_DOWNLOAD_UPDATE, async () => {

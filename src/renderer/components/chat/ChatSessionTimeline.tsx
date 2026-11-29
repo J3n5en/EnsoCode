@@ -1,5 +1,5 @@
 import { secretaryAvatarUrl } from '@shared/localImage';
-import type { AgentSessionCustomEntry, ProjectedMessage } from '@shared/types/agent';
+import type { AgentSessionCustomEntry, ProjectedMessage, TodoItem } from '@shared/types/agent';
 import {
   type RefObject,
   useCallback,
@@ -113,10 +113,18 @@ export function ChatSessionTimeline({
   const historyBaseIndex = useSessionsStore(
     (state) => state.conversations[conversationId]?.historyBaseIndex ?? 0
   );
+  const priorGenerations = useSessionsStore(
+    (state) => state.conversations[conversationId]?.priorGenerations
+  );
+  const priorPages = priorGenerations?.pages;
+  const priorPagesCount = priorPages?.length ?? 0;
+  const hasOlderHistory = historyBaseIndex > 0 || Boolean(priorGenerations?.cursor);
   const toolOutputs = useSessionsStore((state) => state.conversations[conversationId]?.toolOutputs);
   const toolStartedAt = useSessionsStore(
     (state) => state.conversations[conversationId]?.toolStartedAt
   );
+  const toolEnded = useSessionsStore((state) => state.conversations[conversationId]?.toolEnded);
+  const toolTodos = useSessionsStore((state) => state.conversations[conversationId]?.toolTodos);
   const pendingApprovals = useSessionsStore(
     (state) => state.conversations[conversationId]?.pendingApprovals
   );
@@ -148,7 +156,13 @@ export function ChatSessionTimeline({
   /** 应用退出打断的一轮：正文里被吞掉的模型错误不再渲染，底部钉系统提示 */
   const interrupted = useSessionsStore((state) => state.conversations[conversationId]?.interrupted);
 
-  const cache = useRef<{ conversationId: string; items: TimelineItem[] }>({
+  const cache = useRef<{
+    conversationId: string;
+    items: TimelineItem[];
+    toolEnded?: Record<string, 'ok' | 'error'>;
+    toolTodos?: Record<string, TodoItem[]>;
+    priorPages?: typeof priorPages;
+  }>({
     conversationId: '',
     items: [],
   });
@@ -156,12 +170,13 @@ export function ChatSessionTimeline({
     if (cache.current.conversationId !== conversationId) {
       cache.current = { conversationId, items: [] };
     }
-    const patched = patchStreamingTimeline(
-      cache.current.items,
-      messages,
-      running,
-      historyBaseIndex
-    );
+    // 正文还在流时工具收口了（agy 的工具与正文同在一条流式 assistant 里）：只补正文会漏掉卡片转完成
+    const patched =
+      cache.current.toolEnded === toolEnded &&
+      cache.current.toolTodos === toolTodos &&
+      cache.current.priorPages === priorPages
+        ? patchStreamingTimeline(cache.current.items, messages, running, historyBaseIndex)
+        : null;
     const items =
       patched ??
       buildTimeline(messages, running, customEntries, cwd, {
@@ -170,12 +185,18 @@ export function ChatSessionTimeline({
         compactionTokensAfter,
         historyBaseIndex,
         toolOutputs,
+        toolEnded,
+        toolTodos,
         toolStartedAt,
         pendingApprovals,
         secretarySession,
+        priorGenerations: priorPages,
         interrupted,
       });
     cache.current.items = items;
+    cache.current.toolEnded = toolEnded;
+    cache.current.toolTodos = toolTodos;
+    cache.current.priorPages = priorPages;
     return items;
   }, [
     compaction,
@@ -188,10 +209,13 @@ export function ChatSessionTimeline({
     interrupted,
     messages,
     pendingApprovals,
+    priorPages,
     running,
     secretarySession,
+    toolEnded,
     toolOutputs,
     toolStartedAt,
+    toolTodos,
   ]);
   useOpenChangesOnEdit(timeline, peek ? undefined : conversationId);
 
@@ -199,6 +223,7 @@ export function ChatSessionTimeline({
     started,
     sessionFile,
     messages,
+    priorGenerations,
     spawning,
     status,
     historyLoadAttempted,
@@ -298,14 +323,14 @@ export function ChatSessionTimeline({
     anchorRef.current = el ? { height: el.scrollHeight, top: el.scrollTop } : null;
     void useSessionsStore.getState().loadOlderHistory(conversationId);
   }, [conversationId, timelineRef]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: historyBaseIndex 变小 = 旧页已渲染，此时才补偿
+  // biome-ignore lint/correctness/useExhaustiveDependencies: historyBaseIndex 变小或 priorPagesCount 变大 = 旧页已渲染，此时才补偿
   useLayoutEffect(() => {
     const el = timelineRef.current?.getScroller();
     const anchor = anchorRef.current;
     if (!el || !anchor) return;
     anchorRef.current = null;
     el.scrollTop = anchor.top + (el.scrollHeight - anchor.height);
-  }, [historyBaseIndex]);
+  }, [historyBaseIndex, priorPagesCount]);
 
   return (
     <MarkdownLinkContext.Provider value={markdownLinkContext}>
@@ -358,9 +383,9 @@ export function ChatSessionTimeline({
               : undefined
           }
           historyLoading={historyLoading}
-          hasOlder={historyBaseIndex > 0}
-          olderCursor={historyBaseIndex}
-          onStartReached={historyBaseIndex > 0 ? loadOlder : undefined}
+          hasOlder={hasOlderHistory}
+          olderCursor={`${historyBaseIndex}:${priorPagesCount}`}
+          onStartReached={hasOlderHistory ? loadOlder : undefined}
           searchQuery={findOpen ? findQuery : ''}
           quotable={quotable}
           activeHit={findOpen ? (findHits[findIndex] ?? null) : null}

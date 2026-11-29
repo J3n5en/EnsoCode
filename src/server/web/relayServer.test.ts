@@ -167,7 +167,10 @@ describe('rooms', () => {
     const { fetched, claimed, pairId } = await pair();
     const host = await connect(pairId, 'host', fetched.body.hostToken);
     const guest = await connect(pairId, 'guest', claimed.body.deviceToken);
-    expect(JSON.parse((await guest.next()).data)).toEqual({ type: 'host-online' });
+    expect(JSON.parse((await guest.next()).data)).toMatchObject({
+      type: 'host-online',
+      relaySeq: 0,
+    });
     expect(JSON.parse((await host.next()).data)).toEqual({ type: 'peer-joined' });
 
     guest.ws.send(Buffer.from([1, 2, 3]));
@@ -188,10 +191,16 @@ describe('rooms', () => {
     const guest = await connect(pairId, 'guest', claimed.body.deviceToken);
     expect(JSON.parse((await guest.next()).data)).toEqual({ type: 'host-offline' });
     const host1 = await connect(pairId, 'host', fetched.body.hostToken);
-    expect(JSON.parse((await guest.next()).data)).toEqual({ type: 'host-online' });
+    expect(JSON.parse((await guest.next()).data)).toMatchObject({
+      type: 'host-online',
+      relaySeq: 0,
+    });
     const host2 = await connect(pairId, 'host', fetched.body.hostToken);
     expect(await host1.closed).toEqual({ code: 4001, reason: 'replaced' });
-    expect(JSON.parse((await guest.next()).data)).toEqual({ type: 'host-online' });
+    expect(JSON.parse((await guest.next()).data)).toMatchObject({
+      type: 'host-online',
+      relaySeq: 0,
+    });
     // 被顶掉的旧连接断开不应让对端以为宿主离线
     host2.ws.send('still here');
     expect((await guest.next()).data).toBe('still here');
@@ -226,6 +235,54 @@ describe('rooms', () => {
     expect(await host.closed).toEqual({ code: 1008, reason: 'revoked' });
     const again = await connect(pairId, 'guest', claimed.body.deviceToken);
     expect(await again.closed).toEqual({ code: 1008, reason: 'revoked' });
+  });
+
+  it('replays buffered binary frames on guest reconnect with relayEpoch + sinceRelaySeq', async () => {
+    await start();
+    const { fetched, claimed, pairId } = await pair();
+    const host = await connect(pairId, 'host', fetched.body.hostToken);
+    const guest1 = await connect(pairId, 'guest', claimed.body.deviceToken);
+    await host.next();
+    const online1 = JSON.parse((await guest1.next()).data) as {
+      type: string;
+      relayEpoch: string;
+      relaySeq: number;
+    };
+    expect(online1.type).toBe('host-online');
+    expect(online1.relayEpoch).toBeTruthy();
+
+    host.ws.send(Buffer.from('f1'));
+    expect(await guest1.next()).toEqual({ data: 'f1', binary: true });
+
+    guest1.ws.close();
+    expect(JSON.parse((await host.next()).data)).toEqual({ type: 'peer-left' });
+
+    host.ws.send(Buffer.from('f2'));
+    host.ws.send(Buffer.from('f3'));
+    host.ws.send('ping');
+    expect(await host.next()).toEqual({ data: 'pong', binary: false });
+
+    const ws2 = new WebSocket(
+      `${base.replace('http', 'ws')}/v1/pair/${pairId}?role=guest&token=${encodeURIComponent(claimed.body.deviceToken)}&relayEpoch=${encodeURIComponent(online1.relayEpoch)}&sinceRelaySeq=1`
+    );
+    const received: { data: string; binary: boolean }[] = [];
+    await new Promise<void>((resolve, reject) => {
+      ws2.on('message', (data, binary) => {
+        received.push({ data: data.toString(), binary });
+        if (received.length === 3) resolve();
+      });
+      ws2.once('error', reject);
+    });
+    expect(JSON.parse(received[0].data)).toEqual({
+      type: 'host-online',
+      relayEpoch: online1.relayEpoch,
+      relaySeq: 3,
+      replayedFrom: 1,
+    });
+    expect(received[1]).toEqual({ data: 'f2', binary: true });
+    expect(received[2]).toEqual({ data: 'f3', binary: true });
+    ws2.close();
+    host.ws.close();
   });
 });
 
@@ -271,6 +328,8 @@ describe('static', () => {
     mkdirSync(path.join(dir, 'phone/assets'), { recursive: true });
     writeFileSync(path.join(dir, 'phone/index.html'), 'phone-index');
     writeFileSync(path.join(dir, 'phone/desk.html'), 'desk-shell');
+    writeFileSync(path.join(dir, 'phone/sw.js'), 'sw-code');
+    writeFileSync(path.join(dir, 'phone/manifest.webmanifest'), '{}');
     writeFileSync(path.join(dir, 'phone/assets/app-1.js'), 'js');
     writeFileSync(path.join(dir, 'secret.txt'), 'secret');
   });
@@ -288,6 +347,8 @@ describe('static', () => {
     };
     expect(await get('/')).toEqual([200, 'phone-index', 'no-cache', 'text/html; charset=utf-8']);
     expect(await get('/desk')).toEqual([200, 'desk-shell', 'no-cache', 'text/html; charset=utf-8']);
+    expect((await get('/sw.js')).slice(0, 3)).toEqual([200, 'sw-code', 'no-cache']);
+    expect((await get('/manifest.webmanifest')).slice(0, 3)).toEqual([200, '{}', 'no-cache']);
     expect((await get('/assets/app-1.js')).slice(0, 3)).toEqual([
       200,
       'js',

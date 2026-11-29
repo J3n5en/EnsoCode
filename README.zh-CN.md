@@ -77,7 +77,7 @@ EnsoCode 是基于 Electron 和 [pi](https://github.com/earendil-works/pi) 的�
 | 模式 | 做什么 |
 | :--- | :--- |
 | **多项目 & 多会话** | 侧栏聚合多个本地仓库。每会话独立时间线、模型、预设，可置顶与归档。 |
-| **Git Worktree 隔离** | 默认在主工作树；可切到 `enso/*` worktree 做并行分支。 |
+| **Git Worktree 隔离** | 默认在主工作树；可切到 `enso/*` worktree 做并行分支。用 [`.worktreeinclude`](docs/worktree-include.md) 带上 `.env` 等被忽略的本地文件。 |
 | **Subagent** | 一次性工人（`scout` / `tester` / `reviewer` / `worker` …），独立上下文，交报告即退出。 |
 | **Coworker** | 长期同事，住在自己的 Tab。旁观、插话、追问，不污染父会话上下文。 |
 | **后台进程** | Dev Server、Watch、长构建以胶囊挂在输入框上方。 |
@@ -232,6 +232,8 @@ node out/server/index.js run --prompt "..." --cwd . --output-format json
 - **Go 单二进制**：从 GitHub Release 下载 `enso-relay-linux-amd64` / `enso-relay-linux-arm64`，`chmod +x` 后运行。
 
 桌面端 **设置 → 设备 → 中继地址** 改成你的 URL。
+
+iOS App 推送（APNs）、QUIC，以及自签包为什么收不到推送，见 [docs/self-host-relay.md](docs/self-host-relay.md)。
 
 </details>
 

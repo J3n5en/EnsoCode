@@ -117,11 +117,10 @@ const logMessage = (level: LogLevel, args: unknown[]): PluginHostToMain => ({
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
-/** 插件里的 console 输出转给 Main 落盘；桌面端子进程的 stdout 没人看 */
+/** 插件里的 console 输出转给 Main；只发给 Main，不再写 stdout，免得 Main 读管道时重复记一条 */
 export function captureConsole(
   target: Pick<Console, 'log' | 'info' | 'warn' | 'error' | 'debug'>,
-  send: (message: PluginHostToMain) => void,
-  isEnabled: () => boolean = () => true
+  send: (message: PluginHostToMain) => void
 ): void {
   const levels: Record<'log' | 'info' | 'warn' | 'error' | 'debug', LogLevel> = {
     log: 'info',
@@ -132,7 +131,6 @@ export function captureConsole(
   };
   for (const [method, level] of Object.entries(levels) as [keyof typeof levels, LogLevel][])
     target[method] = (...args: unknown[]) => {
-      if (!isEnabled()) return;
       send(logMessage(level, args));
     };
 }
@@ -200,6 +198,7 @@ function readDeclared(pluginRoot: string, pluginId: string): Declared {
         if (isRecord(item) && typeof item.event === 'string') eventNames.add(item.event);
       }
     }
+    if (isRecord(contrib.sessionOpen)) eventNames.add('session_open');
     return {
       known: true,
       pluginId: typeof raw.id === 'string' ? raw.id : pluginId,
@@ -220,10 +219,7 @@ function readDeclared(pluginRoot: string, pluginId: string): Declared {
  * 插件进程本体：自己不持有任何宿主能力，每个 `enso.*` 宿主调用都转回 Main 校验执行。
  * 处理器内的调用经 AsyncLocalStorage 自动带上本次调用 id，Main 据此找到会话与手势。
  */
-export function runPluginHost(
-  transport: HostTransport,
-  options?: { onLoggingChange?: (enabled: boolean) => void }
-): void {
+export function runPluginHost(transport: HostTransport): void {
   installChildProcessHooks();
   beginChildTracking();
   const tools = new Map<string, Handler>();
@@ -511,6 +507,7 @@ export function runPluginHost(
         inject: (input: unknown) => hostCall('session.inject', input ?? {}),
         abort: (sessionId?: string) =>
           hostCall('session.abort', sessionId === undefined ? {} : { sessionId }),
+        answerAsk: (input: unknown) => hostCall('session.answerAsk', input ?? {}),
         list: (options?: unknown) => hostCall('session.list', options ?? {}),
         status: (sessionId?: string) =>
           hostCall('session.status', sessionId === undefined ? {} : { sessionId }),
@@ -521,6 +518,11 @@ export function runPluginHost(
           hostCall('session.openChildRun', { parentId, childId }),
         create: (input?: unknown) => hostCall('session.create', input ?? {}),
         onTurnEnd,
+        setBadges: (updates: unknown) => hostCall('session.setBadges', { updates }),
+        getMetadata: (sessionId: string) => hostCall('session.getMetadata', { sessionId }),
+        setMetadata: (sessionId: string, value: unknown) =>
+          hostCall('session.setMetadata', { sessionId, value }),
+        listMetadata: () => hostCall('session.listMetadata', {}),
       },
       claims: {
         claim: (input: unknown) => hostCall('claims.claim', input ?? {}),
@@ -581,11 +583,29 @@ export function runPluginHost(
         fetch: (url: string, init?: unknown) => hostCall('net.fetch', { url, init: init ?? {} }),
       },
       ui: {
-        notify: (title: string, body?: string) =>
-          hostCall('ui.notify', { title, body: body ?? '' }),
+        notify: (title: string, body?: string, options?: { key?: string; open?: unknown }) =>
+          hostCall('ui.notify', {
+            title,
+            body: body ?? '',
+            ...(options?.key !== undefined ? { key: options.key } : {}),
+            ...(options?.open !== undefined ? { open: options.open } : {}),
+          }),
         view: {
-          emit: (name: string, data?: unknown) =>
-            hostCall('ui.viewEvent', { name, data: data ?? null }),
+          emit: (name: string, data?: unknown, options?: { sessionId?: string }) =>
+            hostCall('ui.viewEvent', {
+              name,
+              data: data ?? null,
+              ...(isRecord(options) && options.sessionId !== undefined
+                ? { sessionId: options.sessionId }
+                : {}),
+            }),
+          emitToSession: (sessionId: string, name: string, data?: unknown) =>
+            hostCall('ui.viewEvent', {
+              name,
+              data: data ?? null,
+              // 显式定向接口漏传 sessionId 时交由 gate 报 INVALID_ARGS，避免静默退化为全局广播
+              sessionId: sessionId === undefined ? null : sessionId,
+            }),
           open: (input?: string | { viewId?: string; sessionId?: string }) =>
             hostCall('ui.viewOpen', typeof input === 'string' ? { viewId: input } : (input ?? {})),
           close: (input?: string | { viewId?: string; sessionId?: string }) =>
@@ -603,7 +623,10 @@ export function runPluginHost(
         insertText: (input: unknown) => hostCall('composer.insertText', input),
         replaceDraft: (input: unknown) => hostCall('composer.replaceDraft', input),
       },
-      config: { get: () => hostCall('config.get', {}) },
+      config: {
+        get: () => hostCall('config.get', {}),
+        set: (patch: unknown) => hostCall('config.set', patch ?? {}),
+      },
       mcp: {
         tools: () => hostCall('mcp.tools', {}),
         call: (server: string, tool: string, args?: unknown) =>
@@ -729,7 +752,6 @@ export function runPluginHost(
   };
 
   const onInit = async (message: Extract<MainToPluginHost, { t: 'init' }>) => {
-    options?.onLoggingChange?.(message.loggingEnabled === true);
     if (initialized) return;
     initialized = true;
     declared = readDeclared(message.pluginRoot, message.pluginId);
@@ -772,9 +794,6 @@ export function runPluginHost(
     switch (message.t) {
       case 'init':
         void onInit(message);
-        return;
-      case 'set-logging':
-        if (typeof message.enabled === 'boolean') options?.onLoggingChange?.(message.enabled);
         return;
       case 'call':
         void onCall(message);

@@ -14,6 +14,7 @@ import { leadingTaskWrapUp, TASK_WRAP_UP_TAG } from '@shared/turnNotes';
 import type {
   AgentSessionCustomEntry,
   ApprovalRequestInfo,
+  PriorGenerationEntry,
   ProjectedCodemodeCall,
   ProjectedMessage,
   ShellFailure,
@@ -211,6 +212,8 @@ export type TimelineItem =
   | { kind: 'session-custom'; key: string; entry: AgentSessionCustomEntry }
   /** 带字分隔线（委派子会话的「第 N 次执行」） */
   | { kind: 'divider'; key: string; text: string }
+  /** 上下文分代分隔线：标明此行之下开启了新一代上下文 */
+  | { kind: 'generation'; key: string; at: number }
   /** 插件经 session.inject 写入的消息；必须标明来源 */
   | { kind: 'plugin-message'; key: string; text: string; pluginId: string; pluginName: string }
   /** 应用重启时写到一半被中止、新进程已在下方接着写的回复：收成一行，展开看原文 */
@@ -940,7 +943,9 @@ function buildMessageTimeline(
   batchLabels?: ReadonlyMap<string, string>,
   secretarySession = false,
   /** 被判定为「退出导致」的模型错误原文：这是应用退出，不是模型出错，不渲染成红行 */
-  suppressedError?: string
+  suppressedError?: string,
+  toolEnded?: Record<string, 'ok' | 'error'>,
+  toolTodos?: Record<string, TodoItem[]>
 ): TimelineItem[] {
   const reviewingIds = reviewingToolCallIds(pendingApprovals);
   const results = new Map<
@@ -1255,6 +1260,8 @@ function buildMessageTimeline(
           return;
         case 'toolCall': {
           const result = results.get(part.id);
+          // 已收口但 toolResult 还没落地（agy / Cursor 轮末才落盘）：按收口结果显示，不再转圈
+          const ended = result ? undefined : toolEnded?.[part.id];
           // 未完成时退而用执行中的输出快照（空串不算，否则行会变“可展开但空”）
           const partial = toolOutputs?.[part.id];
           const sandboxTool = isSandboxTool(part.name);
@@ -1294,7 +1301,7 @@ function buildMessageTimeline(
               : result?.fileChanges?.length
                 ? result.fileChanges.map((change) => change.path)
                 : patchPathsFromArgs(part.arguments);
-          const live = !result && running && messageIndex === lastTurnIndex;
+          const live = !result && !ended && running && messageIndex === lastTurnIndex;
           const liveCommand = live && (part.name === 'bash' || part.name === 'powershell');
           const waiting = live ? blockingWaitKind(part.name, part.arguments) : null;
           const imagePath =
@@ -1331,21 +1338,27 @@ function buildMessageTimeline(
               ? result.isError || sandboxView?.status === 'failed'
                 ? 'error'
                 : 'ok'
-              : running && messageIndex === lastTurnIndex
-                ? reviewingIds.has(part.id)
-                  ? 'reviewing'
-                  : 'running'
-                : running
-                  ? 'ok'
-                  : 'error',
+              : ended
+                ? ended === 'error' || sandboxView?.status === 'failed'
+                  ? 'error'
+                  : 'ok'
+                : running && messageIndex === lastTurnIndex
+                  ? reviewingIds.has(part.id)
+                    ? 'reviewing'
+                    : 'running'
+                  : running
+                    ? 'ok'
+                    : 'error',
             // 执行失败 = 文件没改，参数里的意图 diff 不能显示成已应用
-            edits: result?.isError
-              ? null
-              : (extractEdits(part.name, part.arguments) ??
-                extractHashlineDiff(part.name, result?.editDiff)),
+            edits:
+              result?.isError || ended === 'error'
+                ? null
+                : (extractEdits(part.name, part.arguments) ??
+                  extractHashlineDiff(part.name, result?.editDiff)),
             writeContent: extractWriteContent(part.name, part.arguments),
             fileChanges: result?.fileChanges ?? null,
-            todos: result?.todos ?? null,
+            // toolResult 未落地时用收口事件带来的清单（agy 轮末才落盘）
+            todos: result ? result.todos : (toolTodos?.[part.id] ?? null),
             durationMs: result?.durationMs ?? null,
             agentMeta: result?.agentMeta ?? null,
             ...(result?.rtk ? { rtk: result.rtk } : {}),
@@ -1667,12 +1680,18 @@ export function buildTimeline(
     historyBaseIndex?: number;
     /** 运行中工具的输出快照（toolCallId → 文本）；真实 toolResult 到位后优先用后者 */
     toolOutputs?: Record<string, string>;
+    /** 已收口但 toolResult 未落地的工具结果（toolCallId → ok / error） */
+    toolEnded?: Record<string, 'ok' | 'error'>;
+    /** 已收口但 toolResult 未落地的 todo 清单（toolCallId → 清单） */
+    toolTodos?: Record<string, TodoItem[]>;
     pendingApprovals?: readonly ApprovalRequestInfo[];
     toolStartedAt?: Record<string, number>;
     /** 按时间插入的分隔线，at 升序 */
     runDividers?: readonly { key: string; at: number; text: string }[];
     /** 秘书会话才给可读卡片留下参数；普通会话的工具行不需要 */
     secretarySession?: boolean;
+    /** 换代前的旧代消息段（含 kind:'generation' 分隔项），拼在当前代时间线前面 */
+    priorGenerations?: readonly PriorGenerationEntry[];
     /**
      * 应用退出打断的一轮：正文里被判定为「退出导致」的模型错误不再渲染，
      * 底部改钉一条系统提示说明原因。
@@ -1703,7 +1722,9 @@ export function buildTimeline(
     historyBaseIndex,
     batchLabels,
     options?.secretarySession === true,
-    options?.interrupted?.suppressedError
+    options?.interrupted?.suppressedError,
+    options?.toolEnded,
+    options?.toolTodos
   );
   const hostWrapUps = hostTaskWrapUpIndexes(messages, rowEntries, historyBaseIndex);
   const messageItems =
@@ -1779,17 +1800,79 @@ export function buildTimeline(
     options?.compactionNoticeAt,
     options?.compactionTokensAfter
   );
-  if (!options?.interrupted) return withChrome;
-  return [
-    ...withChrome,
-    {
-      kind: 'interrupted' as const,
-      key: 'interrupted',
-      at: options.interrupted.at,
-      exitKind: options.interrupted.kind,
-      unfinishedTools: options.interrupted.unfinishedTools,
-    },
-  ];
+  const currentItems: TimelineItem[] = options?.interrupted
+    ? [
+        ...withChrome,
+        {
+          kind: 'interrupted' as const,
+          key: 'interrupted',
+          at: options.interrupted.at,
+          exitKind: options.interrupted.kind,
+          unfinishedTools: options.interrupted.unfinishedTools,
+        },
+      ]
+    : withChrome;
+
+  if (!options?.priorGenerations?.length) return currentItems;
+  const priorItems = buildPriorGenerationItems(
+    options.priorGenerations,
+    cwd,
+    options.secretarySession
+  );
+  return priorItems.length > 0 ? [...priorItems, ...currentItems] : currentItems;
+}
+
+function prefixTimelineKeys(items: TimelineItem[], prefix: string): TimelineItem[] {
+  return items.map((item) => {
+    if (item.kind === 'tool-group') {
+      return {
+        ...item,
+        key: `${prefix}${item.key}`,
+        children: prefixTimelineKeys(item.children, prefix),
+      };
+    }
+    return { ...item, key: `${prefix}${item.key}` };
+  });
+}
+
+function isGenerationDivider(
+  entry: PriorGenerationEntry
+): entry is Extract<PriorGenerationEntry, { kind: 'generation' }> {
+  return 'kind' in entry && entry.kind === 'generation';
+}
+
+function buildPriorGenerationItems(
+  entries: readonly PriorGenerationEntry[],
+  cwd: string | undefined,
+  secretarySession: boolean | undefined
+): TimelineItem[] {
+  const out: TimelineItem[] = [];
+  let segment: ProjectedMessage[] = [];
+  let segmentIndex = 0;
+
+  const flushSegment = (): void => {
+    if (segment.length === 0) return;
+    const built = buildTimeline(segment, false, [], cwd, { secretarySession });
+    out.push(...prefixTimelineKeys(built, `prior-${segmentIndex}-`));
+    segment = [];
+    segmentIndex += 1;
+  };
+
+  for (const entry of entries) {
+    if (isGenerationDivider(entry)) {
+      flushSegment();
+      out.push({
+        kind: 'generation',
+        key: `prior-gen-${entry.generationIndex ?? segmentIndex}-${entry.at}`,
+        at: entry.at,
+      });
+      segmentIndex += 1;
+    } else {
+      segment.push(entry);
+    }
+  }
+  flushSegment();
+  return out;
 }
 
 const DIVIDER_LEAD_MS = 10_000;
@@ -2096,8 +2179,13 @@ function activityAnchor(row: TimelineItem): string {
   return row.kind === 'tool-group' && row.children[0] ? row.children[0].key : row.key;
 }
 
+/** 直接摆在时间线上的图（生成图、image_view 看到的图）不折进过程组 */
+function showsImageInline(item: TimelineItem): boolean {
+  return item.kind === 'tool' && Boolean(item.generatedImages?.length || item.image);
+}
+
 function isActivityMember(item: TimelineItem, readableCards: boolean): boolean {
-  if (item.kind === 'tool' && item.generatedImages?.length) return false;
+  if (showsImageInline(item)) return false;
   if (item.kind === 'tool' && usesToolCard(item.name, readableCards)) return false;
   if (item.kind === 'thinking' || item.kind === 'tool-group') return true;
   if (item.kind !== 'tool') return false;
@@ -2298,7 +2386,7 @@ function foldPrepared(
   const inSegment = (s: TimelineItem, index: number): boolean =>
     !cardTool(s) &&
     !heldOpen(s) &&
-    !(s.kind === 'tool' && s.generatedImages?.length) &&
+    !showsImageInline(s) &&
     (s.kind === 'thinking' ||
       (s.kind === 'tool-group' && activityAt(index)) ||
       (s.kind === 'tool' &&
@@ -2527,12 +2615,15 @@ function foldSecretaryTurn(
   }
   if (!foldToolOnly || rest.some(isSubstantialReply)) return turn;
   let failed = false;
+  let viewedImage = false;
   let count = 0;
   visitTools(rest, (tool) => {
     count += 1;
     if (tool.state !== 'ok') failed = true;
+    if (tool.image) viewedImage = true;
   });
-  if (failed || count < 1) return turn;
+  // 看过的图要留在时间线上给用户看，这一轮不收成纯工具组
+  if (failed || viewedImage || count < 1) return turn;
   const foreign = rest.some(
     (item) => item.kind !== 'tool' && item.kind !== 'thinking' && item.kind !== 'tool-group'
   );

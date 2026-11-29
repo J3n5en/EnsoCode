@@ -17,6 +17,7 @@ export interface SessionsPersistSlice {
 
 export const RUNTIME_CONVERSATION_KEYS = [
   'messages',
+  'priorGenerations',
   'requestBody',
   'historyBaseIndex',
   'commands',
@@ -34,6 +35,8 @@ export const RUNTIME_CONVERSATION_KEYS = [
   'toolOutputs',
   'toolStartedAt',
   'toolDeadlineAt',
+  'toolEnded',
+  'toolTodos',
   'pendingApprovals',
   'pendingAsks',
   'historyOnly',
@@ -74,6 +77,7 @@ function persistOne(conversation: PersistableConversation): PersistableConversat
       conversation.lastActiveAt ??
       conversation.createdAt,
     messages: [],
+    priorGenerations: undefined,
     historyBaseIndex: undefined,
     commands: [],
     customEntries: [],
@@ -92,6 +96,8 @@ function persistOne(conversation: PersistableConversation): PersistableConversat
     toolOutputs: {},
     toolStartedAt: {},
     toolDeadlineAt: {},
+    toolEnded: {},
+    toolTodos: {},
     pendingApprovals: [],
     pendingAsks: [],
     historyOnly: undefined,

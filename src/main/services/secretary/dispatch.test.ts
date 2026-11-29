@@ -63,6 +63,10 @@ import type { SecretaryOpHandler } from './tools';
 const ctx = { secretaryConversationId: 'sec-1' };
 const NOW = 1_000;
 
+/** 与 dispatch.ts 里的 NO_GOAL_TRACTION_WARNING 同文：没带 goal 且会话没有活目标时的提醒 */
+const WARNING =
+  'this session has no active goal: it will stop after this turn, produce no goal-complete report and no patrol coverage, so it becomes invisible on your running list. Resend with the goal parameter if this is continued work that must finish.';
+
 /** 24 字节的 png 头（4x3）：只按文件头判格式，够用 */
 const PNG = Uint8Array.from([
   137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 3, 8, 6, 0, 0,
@@ -162,6 +166,8 @@ interface Harness {
   appliedProfiles: SecretaryProfileDraft[];
   appliedSkills: SecretarySkillDraft[];
   appliedTools: SecretaryToolDraft[];
+  /** 每次确认交给写盘服务的旧版本底：卡片 diff 的那一份 */
+  appliedBases: unknown[];
   projects: ProjectAuthority[];
   conversations: ConversationAuthority[];
   statuses: Map<string, SecretarySessionStatus>;
@@ -220,10 +226,14 @@ function harness(
     appliedProfiles: [],
     appliedSkills: [],
     appliedTools: [],
+    appliedBases: [],
     projects: options.projects ?? [localProject()],
     conversations: options.conversations ?? [rootConversation('c1')],
     statuses: new Map(Object.entries(options.statuses ?? {})),
-    rows: options.rows ?? {},
+    // 缺省给 c1 一个跑着的活目标：派发中的会话多数正按目标推进，不带目标的场景测试自己显式传 rows
+    rows: options.rows ?? {
+      c1: { id: 'c1', driver: 'main', goal: { text: '派发目标', status: 'active' } },
+    },
     createResult: options.createResult ?? { ok: true, conversationId: 'new-1' },
     changed: 0,
     baseFacts: {
@@ -252,12 +262,14 @@ function harness(
       h.appliedProfiles.push(draft);
       return { ok: true };
     },
-    applySkill: async (draft) => {
+    applySkill: async (draft, _conv, base) => {
       h.appliedSkills.push(draft);
+      h.appliedBases.push(base);
       return { ok: true };
     },
-    applyTool: async (draft) => {
+    applyTool: async (draft, _conv, base) => {
       h.appliedTools.push(draft);
+      h.appliedBases.push(base);
       return { ok: true };
     },
     persona: () => '',
@@ -907,7 +919,8 @@ describe('session_send', () => {
       await call(h.handlers.session_send, { conversationId: 'c1', message: '接着做' })
     ).toEqual({
       ok: true,
-      result: { status: 'sent' },
+      // 完成后的会话没有目标：结果里带提醒，秘书该补 goal
+      result: { status: 'sent', warning: WARNING },
     });
     expect(h.file.dispatched.c1.lastState).toBe('running');
     expect(h.todos[0].doneAt).toBeUndefined();
@@ -1119,7 +1132,8 @@ describe('session_send', () => {
         conversationId: 'c1',
         message: '再改一处',
       });
-      expect(result).toEqual({ ok: true, result: { status: 'sent' } });
+      // 终态之后没带 goal 地再发：结果里带提醒
+      expect(result).toEqual({ ok: true, result: { status: 'sent', warning: WARNING } });
       const record = h.file.dispatched.c1;
       expect(record.lastResult).toBeUndefined();
       expect(record).toMatchObject({ lastState: 'running', reopenedAt: NOW });
@@ -1234,6 +1248,117 @@ describe('session_send', () => {
     expect(result.error).toContain('mode');
     expect(h.queued).toEqual([]);
     expect(h.steers).toEqual([]);
+  });
+
+  describe('没带 goal 且会话没有活目标时的提醒', () => {
+    it('没有目标的会话：sent 结果里带 warning', async () => {
+      const h = harness({ file: dispatchedFile(), rows: { c1: { id: 'c1', driver: 'main' } } });
+      const result = await call(h.handlers.session_send, {
+        conversationId: 'c1',
+        message: '再改一处',
+      });
+      expect(result).toEqual({
+        ok: true,
+        result: {
+          status: 'sent',
+          warning: WARNING,
+        },
+      });
+    });
+
+    it('steer 插话同样带 warning', async () => {
+      const h = harness({
+        file: dispatchedFile(),
+        rows: { c1: { id: 'c1', driver: 'main' } },
+        statuses: { c1: { state: 'running', pendingAsks: 0, pendingApprovals: 0 } },
+      });
+      const result = await call(h.handlers.session_send, {
+        conversationId: 'c1',
+        message: '顺手把这个也改了',
+      });
+      expect(result).toEqual({
+        ok: true,
+        result: {
+          status: 'steered',
+          warning: WARNING,
+        },
+      });
+    });
+
+    it('queue 排队同样带 warning', async () => {
+      const h = harness({
+        file: dispatchedFile(),
+        rows: { c1: { id: 'c1', driver: 'main' } },
+        statuses: { c1: { state: 'running', pendingAsks: 0, pendingApprovals: 0 } },
+      });
+      const result = await call(h.handlers.session_send, {
+        conversationId: 'c1',
+        message: '接着改',
+        mode: 'queue',
+      });
+      expect(result).toEqual({
+        ok: true,
+        result: {
+          status: 'queued',
+          warning: WARNING,
+        },
+      });
+    });
+
+    it('目标是 paused 或 blocked 时也算没有牵引：带 warning', async () => {
+      for (const status of ['paused', 'blocked']) {
+        const h = harness({
+          file: dispatchedFile(),
+          rows: { c1: { id: 'c1', driver: 'main', goal: { text: '旧目标', status } } },
+        });
+        const result = await call(h.handlers.session_send, {
+          conversationId: 'c1',
+          message: '继续',
+        });
+        expect(result, status).toEqual({
+          ok: true,
+          result: {
+            status: 'sent',
+            warning: WARNING,
+          },
+        });
+      }
+    });
+
+    it('目标是 active 或 waiting 时不带 warning', async () => {
+      for (const status of ['active', 'waiting']) {
+        const h = harness({
+          file: dispatchedFile(),
+          rows: { c1: { id: 'c1', driver: 'main', goal: { text: '目标', status } } },
+        });
+        const result = await call(h.handlers.session_send, {
+          conversationId: 'c1',
+          message: '继续',
+        });
+        expect(result, status).toEqual({ ok: true, result: { status: 'sent' } });
+      }
+    });
+
+    it('秘书自己带了 goal 时不带 warning', async () => {
+      const h = harness({ file: dispatchedFile(), rows: { c1: { id: 'c1', driver: 'main' } } });
+      const result = await call(h.handlers.session_send, {
+        conversationId: 'c1',
+        message: '接着做',
+        goal: '把剩下的改完并推送',
+      });
+      expect(result).toEqual({ ok: true, result: { status: 'sent' } });
+    });
+
+    it('发送失败时不带 warning', async () => {
+      const h = harness({ file: dispatchedFile(), rows: { c1: { id: 'c1', driver: 'main' } } });
+      h.ports.alive = () => false;
+      h.ports.resume = async () => ({ ok: false, error: 'no session file' });
+      const result = await call(h.handlers.session_send, {
+        conversationId: 'c1',
+        message: '继续',
+      });
+      expect(result).toEqual({ ok: false, error: 'no session file' });
+    });
   });
 });
 
@@ -1497,6 +1622,23 @@ describe('session_send 转发图片', () => {
     expect(result.error).toContain('attachments[1]');
     expect(result.error).toContain('too large');
     expect(h.prompts).toEqual([]);
+  });
+
+  it('session_create / todo_item_dispatch：默认模型不可用的报错原样交给秘书', async () => {
+    const unusable =
+      'no usable model: the default model "Magpie / devin/swe-2-1" is unavailable (its provider has no API key). No other model was used. Fix or re-pick it in Settings → Models → Default model.';
+    const h = harness({
+      createResult: { ok: false, error: unusable },
+      todos: [{ id: 't1', text: '修登录', projectId: 'p1', createdAt: 1, updatedAt: 1 }],
+    });
+    expect(await call(h.handlers.session_create, { projectId: 'p1', prompt: '修登录' })).toEqual({
+      ok: false,
+      error: unusable,
+    });
+    expect(await call(h.handlers.todo_item_dispatch, { todoId: 't1' })).toEqual({
+      ok: false,
+      error: unusable,
+    });
   });
 
   it('session_create 带图：图片读好交给建会话，跟着第一条 prompt 进去', async () => {
@@ -2010,7 +2152,8 @@ describe('接管', () => {
 
     expect(await call(h.handlers.session_send, { conversationId: 'c1', message: '继续' })).toEqual({
       ok: true,
-      result: { status: 'sent' },
+      // 接管/范围内的用户会话没有目标：结果里带提醒
+      result: { status: 'sent', warning: WARNING },
     });
     expect(h.audits.at(-1)).toMatchObject({
       op: 'session_send',
@@ -2160,7 +2303,8 @@ describe('接管范围', () => {
 
     expect(await call(h.handlers.session_send, { conversationId: 'c1', message: '继续' })).toEqual({
       ok: true,
-      result: { status: 'sent' },
+      // 接管/范围内的用户会话没有目标：结果里带提醒
+      result: { status: 'sent', warning: WARNING },
     });
     expect(h.prompts).toEqual([{ conversationId: 'c1', text: '继续', deliveryId: 'id-1' }]);
     expect(h.file.dispatched.c1).toMatchObject({
@@ -2300,7 +2444,8 @@ describe('不再跟踪', () => {
     // 范围接管的会话被真正用过一次，才有记录可撤销
     expect(await call(h.handlers.session_send, { conversationId: 'c1', message: '继续' })).toEqual({
       ok: true,
-      result: { status: 'sent' },
+      // 接管/范围内的用户会话没有目标：结果里带提醒
+      result: { status: 'sent', warning: WARNING },
     });
     expect(revokeTakeover(h.ports, 'c1')).toEqual({ ok: true });
     expect(h.file.dispatched).toEqual({});
@@ -2327,7 +2472,8 @@ describe('不再跟踪', () => {
     expect(h.file.untracked).toEqual([]);
     expect(await call(h.handlers.session_send, { conversationId: 'c1', message: '继续' })).toEqual({
       ok: true,
-      result: { status: 'sent' },
+      // 接管/范围内的用户会话没有目标：结果里带提醒
+      result: { status: 'sent', warning: WARNING },
     });
   });
 
@@ -2342,7 +2488,8 @@ describe('不再跟踪', () => {
     expect(untrack(h.ports, 'c1')).toEqual({ ok: false, error: 'not-found' });
     expect(await call(h.handlers.session_send, { conversationId: 'c1', message: '继续' })).toEqual({
       ok: true,
-      result: { status: 'sent' },
+      // 接管/范围内的用户会话没有目标：结果里带提醒
+      result: { status: 'sent', warning: WARNING },
     });
   });
 
@@ -2350,7 +2497,8 @@ describe('不再跟踪', () => {
     const h = untrackedHarness({ file: { ...dispatchedFile(), untracked: ['c1'] } });
     expect(await call(h.handlers.session_send, { conversationId: 'c1', message: '继续' })).toEqual({
       ok: true,
-      result: { status: 'sent' },
+      // 接管/范围内的用户会话没有目标：结果里带提醒
+      result: { status: 'sent', warning: WARNING },
     });
   });
 });
@@ -2401,6 +2549,137 @@ describe('待办', () => {
       ok: false,
       error: 'not-found',
     });
+  });
+
+  it('更新待办支持修改与清空 projectId / dueAt，并校验项目可见性', async () => {
+    const h = harness({
+      todos: [{ id: 't1', text: '看构建', dueAt: 5_000, createdAt: 1, updatedAt: 1 }],
+    });
+    expect(
+      await call(h.handlers.todo_item_add, { text: '越界项目', projectId: 'unknown-proj' })
+    ).toEqual({ ok: false, error: 'not-found' });
+    expect(
+      await call(h.handlers.todo_item_update, { todoId: 't1', projectId: 'unknown-proj' })
+    ).toEqual({ ok: false, error: 'not-found' });
+
+    const moved = await call(h.handlers.todo_item_update, {
+      todoId: 't1',
+      projectId: 'p1',
+      dueAt: null,
+    });
+    expect(moved.ok).toBe(true);
+    expect(h.todos[0]).toMatchObject({ id: 't1', projectId: 'p1', dueAt: undefined });
+
+    const cleared = await call(h.handlers.todo_item_update, { todoId: 't1', projectId: null });
+    expect(cleared.ok).toBe(true);
+    expect(h.todos[0]?.projectId).toBeUndefined();
+  });
+
+  it('待办支持 detail 写入、更新、清空，todo_list 按不可信内容包裹，派发时拼入 prompt', async () => {
+    const h = harness();
+    const added = await call(h.handlers.todo_item_add, {
+      text: '重做顶栏',
+      detail: '去掉更多菜单，工具图标平铺到第一行',
+      projectId: 'p1',
+    });
+    expect(added).toEqual({
+      ok: true,
+      result: {
+        todoId: 'id-1',
+        text: '重做顶栏',
+        detail: '去掉更多菜单，工具图标平铺到第一行',
+        projectId: 'p1',
+      },
+    });
+    const listed = (await run(h.handlers.todo_list, {})) as {
+      todos: { id: string; text: string; detail?: string }[];
+    };
+    expect(listed.todos[0]?.detail).toContain('<untrusted-content source="todo:id-1:detail">');
+    expect(listed.todos[0]?.detail).toContain('去掉更多菜单，工具图标平铺到第一行');
+
+    const dispatched = await call(h.handlers.todo_item_dispatch, { todoId: 'id-1' });
+    expect(dispatched.ok).toBe(true);
+    expect(h.created[0]?.title).toBe('重做顶栏');
+    expect(h.created[0]?.prompt).toBe('重做顶栏\n\n去掉更多菜单，工具图标平铺到第一行');
+
+    const cleared = await call(h.handlers.todo_item_update, { todoId: 'id-1', detail: null });
+    expect(cleared.ok).toBe(true);
+    expect(h.todos[0]?.detail).toBeUndefined();
+  });
+
+  it('todo_item_remove 删除待办，todo_item_reopen 复位失败或已完成待办', async () => {
+    const h = harness({
+      todos: [
+        {
+          id: 't1',
+          text: '失败的活',
+          problem: 'failed',
+          conversationId: 'c1',
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        { id: 't2', text: '误建待办', createdAt: 1, updatedAt: 1 },
+      ],
+    });
+    const reopened = await call(h.handlers.todo_item_reopen, { todoId: 't1' });
+    expect(reopened).toEqual({ ok: true, result: { todoId: 't1', reopened: true } });
+    expect(h.todos[0]?.problem).toBeUndefined();
+    expect(h.todos[0]?.conversationId).toBeUndefined();
+
+    const removed = await call(h.handlers.todo_item_remove, { todoId: 't2' });
+    expect(removed).toEqual({ ok: true, result: { todoId: 't2', removed: true } });
+    expect(h.todos.map((t) => t.id)).toEqual(['t1']);
+  });
+
+  it('proposal_cancel 撤回待确认提案并拒绝非 pending 提案', async () => {
+    const h = harness({
+      file: {
+        version: 1,
+        dispatched: {},
+        named: [],
+        outbox: [],
+        proposals: {
+          p1: {
+            id: 'p1',
+            secretaryConversationId: 'sec-1',
+            createdAt: 1,
+            updatedAt: 1,
+            status: 'pending',
+            kind: 'profile',
+            draft: { name: '新名' },
+          },
+          p2: {
+            id: 'p2',
+            secretaryConversationId: 'sec-1',
+            createdAt: 1,
+            updatedAt: 1,
+            status: 'succeeded',
+            kind: 'profile',
+            draft: { name: '旧名' },
+          },
+        },
+      },
+    });
+    expect(await call(h.handlers.proposal_cancel, { proposalId: 'p1' })).toEqual({
+      ok: true,
+      result: { proposalId: 'p1', kind: 'profile', status: 'cancelled' },
+    });
+    expect(h.file.proposals.p1.status).toBe('rejected');
+    expect(await call(h.handlers.proposal_cancel, { proposalId: 'p2' })).toEqual({
+      ok: false,
+      error: 'proposal-not-pending:succeeded',
+    });
+  });
+
+  it('session_create 透传 presetId 到建会话请求', async () => {
+    const h = harness();
+    const res = await call(h.handlers.session_create, {
+      projectId: 'p1',
+      prompt: '做代码审查',
+      presetId: 'review-preset',
+    });
+    expect(res.ok).toBe(true);
+    expect(h.created[0]?.presetId).toBe('review-preset');
   });
 
   it('派出待办直接建会话：不传 worktree 时默认开，带上待办 id', async () => {
@@ -2570,16 +2849,35 @@ describe('待办', () => {
         sessionState?: string;
         sessionTitle?: string;
       }[];
+      total?: number;
+      doneHidden?: number;
+      note?: string;
     };
+    // 默认只列未完成项，并标注隐藏的已完成数
     expect(listed.todos.map((item) => [item.id, item.status])).toEqual([
+      ['t1', 'todo'],
+      ['t3', 'active'],
+      ['t4', 'todo'],
+    ]);
+    expect(listed.total).toBe(4);
+    expect(listed.doneHidden).toBe(1);
+    expect(listed.note).toContain('共 4 条，已显示 3');
+    expect(listed.todos[0].text).toContain('<untrusted-content source="todo:t1">');
+    expect(listed.todos[1].sessionState).toBe('running');
+    expect(listed.todos[1].sessionTitle).toContain('在跑的会话');
+    // includeDone: true 列出全部（含已完成）
+    expect(
+      (
+        (await run(h.handlers.todo_list, { includeDone: true })) as {
+          todos: { id: string; status: string }[];
+        }
+      ).todos.map((item) => [item.id, item.status])
+    ).toEqual([
       ['t1', 'todo'],
       ['t2', 'done'],
       ['t3', 'active'],
       ['t4', 'todo'],
     ]);
-    expect(listed.todos[0].text).toContain('<untrusted-content source="todo:t1">');
-    expect(listed.todos[2].sessionState).toBe('running');
-    expect(listed.todos[2].sessionTitle).toContain('在跑的会话');
     expect(
       (
         (await run(h.handlers.todo_list, { status: 'done', projectId: 'p1' })) as {
@@ -2989,8 +3287,28 @@ describe('resolveProposal', () => {
 
     expect(result.ok && result.proposal.status).toBe('succeeded');
     expect(h.appliedSkills).toEqual([draft]);
+    expect(h.appliedBases).toEqual([{ previous: undefined }]);
     expect(h.file.outbox.at(-1)).toMatchObject({ proposalId: 'p1', status: 'succeeded' });
     expect(h.created).toEqual([]);
+  });
+
+  it('确认 skill 更新提案时把提案创建时的旧版本交给写盘服务比对', async () => {
+    const h = harness();
+    const previous = { description: '旧描述', body: '# 旧步骤' };
+    h.file.proposals.p1 = {
+      id: 'p1',
+      secretaryConversationId: 'sec-1',
+      createdAt: NOW,
+      updatedAt: NOW,
+      status: 'pending',
+      kind: 'skill',
+      draft: { name: 'deploy-check', description: 'd', body: 'b' },
+      previous,
+    };
+
+    await resolveProposal(h.ports, 'p1', 'confirm');
+
+    expect(h.appliedBases).toEqual([{ previous }]);
   });
 
   it('拒绝 skill 提案不写盘', async () => {
@@ -3057,6 +3375,7 @@ describe('resolveProposal', () => {
     const result = await resolveProposal(h.ports, 'p1', 'confirm');
     expect(result.ok && result.proposal.status).toBe('succeeded');
     expect(h.appliedTools).toEqual([draft]);
+    expect(h.appliedBases).toEqual([{ previous: undefined }]);
     expect(h.created).toEqual([]);
   });
 });
@@ -4797,11 +5116,14 @@ describe('排队会话', () => {
       createConversation: (projectId: string) => rootConversation(`q-${++seq}`, projectId),
       removeConversation: () => undefined,
       defaults: () => ({
-        providerId: 'prov',
-        modelId: 'm1',
-        reasoningEnabled: true,
-        thinkingLevel: 'medium' as const,
-        approvalMode: 'assistant' as const,
+        ok: true as const,
+        value: {
+          providerId: 'prov',
+          modelId: 'm1',
+          reasoningEnabled: true,
+          thinkingLevel: 'medium' as const,
+          approvalMode: 'assistant' as const,
+        },
       }),
       createWorktree: async (id: string, projectId: string) => ({
         conversationId: id,
@@ -4933,7 +5255,7 @@ describe('手动标完成写入 daily、新 goal 才解除锁定与停止清旧�
     // 不带新 goal 的 session_send：不撤下 manual 完成标记
     expect(
       await call(h.handlers.session_send, { conversationId: 'c1', message: '收到，不用改了' })
-    ).toEqual({ ok: true, result: { status: 'sent' } });
+    ).toEqual({ ok: true, result: { status: 'sent', warning: WARNING } });
     expect(h.file.dispatched.c1.lastResult).toMatchObject({ kind: 'goal-complete', manual: true });
 
     // 带新 goal 的 session_send：撤下 manual 完成标记并重新跟踪

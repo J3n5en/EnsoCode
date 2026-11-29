@@ -138,6 +138,19 @@
       #splash a {
         color: #8ab4ff;
       }
+      .devices-entry {
+        font: inherit;
+        color: inherit;
+        background: rgba(127, 127, 127, 0.18);
+        border: 1px solid rgba(127, 127, 127, 0.35);
+        border-radius: 999px;
+        padding: 8px 18px;
+        pointer-events: auto;
+        cursor: pointer;
+      }
+      .devices-entry[hidden] {
+        display: none;
+      }
       #status {
         position: fixed;
         z-index: 10;
@@ -156,6 +169,19 @@
         overflow: hidden;
         text-overflow: ellipsis;
       }
+      /* 快照上的透明热区（sidebarPass.ts）：只放行打开侧栏 */
+      #frames .snapshot-pass {
+        position: absolute;
+        inset: 0;
+        z-index: 2;
+        pointer-events: none;
+      }
+      #frames .snapshot-pass > div {
+        position: absolute;
+        pointer-events: auto;
+        touch-action: none;
+        -webkit-tap-highlight-color: transparent;
+      }
       html.kb-open #status {
         top: calc(var(--kb-top, 0px) + env(safe-area-inset-top) + 8px);
       }
@@ -163,7 +189,10 @@
   </head>
   <body>
     <div id="frames"></div>
-    <div id="splash"><div id="splash-text">正在连接桌面…</div></div>
+    <div id="splash">
+      <div id="splash-text">正在连接桌面…</div>
+      <button id="splash-devices" class="devices-entry" type="button" hidden>切换设备</button>
+    </div>
     <div id="status"></div>
     <script type="module" src="/src/desk/main.ts"></script>
   </body>

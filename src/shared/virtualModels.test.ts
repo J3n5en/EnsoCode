@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { modelUsability, resolveChatModel, sanitizeDefaultModel } from './defaultModel';
+import { assessDefaultModel, modelUsability, resolveChatModel } from './defaultModel';
 import type { ModelProvider } from './types';
 import {
   canBeVirtualMember,
@@ -7,6 +7,7 @@ import {
   classifierProviderFor,
   directMemberRef,
   findVirtualModel,
+  moveFallback,
   parseVirtualClassifier,
   parseVirtualModels,
   selectableVirtualModels,
@@ -116,6 +117,8 @@ describe('parseVirtualModels', () => {
     expect(canBeVirtualMember({ oauthAccountKey: 'cursor' })).toBe(false);
     expect(canBeVirtualMember({ oauthAccountKey: 'anthropic#2' })).toBe(true);
     expect(canBeVirtualMember({})).toBe(true);
+    // agy cli 只在会话里经 bridge 跑，不能当路由成员
+    expect(canBeVirtualMember({ id: 'agy-cli' })).toBe(false);
   });
 
   it('可选虚拟模型要求条目启用且主模型行存在并启用', () => {
@@ -159,21 +162,34 @@ describe('虚拟模型可用性', () => {
       })
     ).toMatchObject({ ...autoRef, source: 'default' });
     expect(
-      sanitizeDefaultModel({
+      assessDefaultModel({
         defaultModel: autoRef,
         providers,
         credentials: ready,
         virtualModels: [auto],
       }).status
     ).toBe('unchanged');
+    // 虚拟模型条目没了：只标记不可用，不换成 p1/strong
     expect(
-      sanitizeDefaultModel({
+      assessDefaultModel({
         defaultModel: autoRef,
         providers,
         credentials: ready,
         virtualModels: [],
       })
-    ).toMatchObject({ status: 'sanitized', defaultModel: { providerId: 'p1', modelId: 'strong' } });
+    ).toEqual({ status: 'unavailable', defaultModel: autoRef, reason: 'model-missing' });
+    // 主模型不可用：虚拟默认原样保留，原因取主模型的
+    const primaryDown = providers.map((entry) =>
+      entry.id === auto.primary.providerId ? { ...entry, enabled: false } : entry
+    );
+    expect(
+      assessDefaultModel({
+        defaultModel: autoRef,
+        providers: primaryDown,
+        credentials: ready,
+        virtualModels: [auto],
+      })
+    ).toEqual({ status: 'unavailable', defaultModel: autoRef, reason: 'provider-disabled' });
   });
 });
 
@@ -231,6 +247,29 @@ describe('classifierProviderFor', () => {
     expect(classifierProviderFor({ baseUrl: 'https://opencode.ai/zen/v1' })).toBe('opencode');
     expect(classifierProviderFor({ baseUrl: 'https://evil-openrouter.ai.test' })).toBeUndefined();
     expect(classifierProviderFor({ baseUrl: 'not a url' })).toBeUndefined();
+  });
+});
+
+describe('备用模型的排序', () => {
+  const three = [
+    { providerId: 'a', modelId: 'one' },
+    { providerId: 'b', modelId: 'two' },
+    { providerId: 'c', modelId: 'three' },
+  ];
+
+  it('备用模型上移/下移只交换相邻两项，其余顺序不动', () => {
+    expect(moveFallback(three, 1, -1).map((ref) => ref.modelId)).toEqual(['two', 'one', 'three']);
+    expect(moveFallback(three, 1, 1).map((ref) => ref.modelId)).toEqual(['one', 'three', 'two']);
+    // 入参不被改写
+    expect(three.map((ref) => ref.modelId)).toEqual(['one', 'two', 'three']);
+  });
+
+  it('首项上移、末项下移与越界索引都原样返回', () => {
+    expect(moveFallback(three, 0, -1)).toBe(three);
+    expect(moveFallback(three, 2, 1)).toBe(three);
+    expect(moveFallback(three, -1, 1)).toBe(three);
+    expect(moveFallback(three, 3, -1)).toBe(three);
+    expect(moveFallback([], 0, 1)).toEqual([]);
   });
 });
 

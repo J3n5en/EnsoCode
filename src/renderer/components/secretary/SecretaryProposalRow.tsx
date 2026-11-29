@@ -1,7 +1,8 @@
 import { projectDisplayName } from '@shared/projectName';
 import type { CleanupItem, ProposalStatus, SecretaryProposal } from '@shared/types/secretary';
+import { ChevronRight } from 'lucide-react';
 import * as React from 'react';
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { useI18n } from '@/i18n';
 import { modelLabel } from '@/lib/modelLabel';
 import { cn } from '@/lib/utils';
@@ -10,6 +11,10 @@ import { useSettingsStore } from '@/stores/settings';
 import { draftFromProfile } from './profileFormState';
 import { DependencyNote } from './SecretaryDependencyLinks';
 import { SecretaryProfileForm } from './SecretaryProfileForm';
+
+const ProposalDiff = lazy(() =>
+  import('./ProposalDiff').then((m) => ({ default: m.ProposalDiff }))
+);
 
 /** 会产出待确认提案的工具：派活两个，加上秘书提交的配置草案 */
 const PROPOSAL_TOOLS = new Set([
@@ -83,6 +88,7 @@ export function SecretaryProposalRow({
   prominent?: boolean;
 }) {
   const { t } = useI18n();
+  const [promptOpen, setPromptOpen] = React.useState(false);
   const proposal = useSecretaryStore((state) => state.secretary.proposals[proposalId]);
   // 提案属于哪个秘书会话就可能不在「当前看着的」秘书状态里：从全部秘书的状态里兜底
   const fallback = useSecretaryStore((state) =>
@@ -126,6 +132,9 @@ export function SecretaryProposalRow({
   const project = projects.find((entry) => entry.id === card.draft.projectId);
   const failed = card.status === 'failed';
   const model = modelLabel(providers, card.draft.model, virtualModels);
+  const title = dispatchTitle(card);
+  const fullPrompt = card.draft.prompt.trim();
+  const hasMorePrompt = fullPrompt.length > 0 && fullPrompt !== title;
 
   return (
     <div data-enso="secretary-proposal" className={cardClass(prominent)}>
@@ -138,7 +147,7 @@ export function SecretaryProposalRow({
             {projectDisplayName(project)}
           </span>
         )}
-        <span className="min-w-0 flex-1 truncate">{dispatchTitle(card)}</span>
+        <span className="min-w-0 flex-1 truncate">{title}</span>
         <span className="shrink-0 rounded bg-muted px-1.5 text-[10px] text-muted-foreground">
           {card.draft.worktree ? t('Isolated worktree') : t('Project checkout')}
         </span>
@@ -161,6 +170,27 @@ export function SecretaryProposalRow({
           ids={card.draft.after}
           className="mt-1 block text-[11px] text-muted-foreground"
         />
+      )}
+      {hasMorePrompt && (
+        <div className="mt-1">
+          <button
+            type="button"
+            data-enso="secretary-proposal-prompt-toggle"
+            aria-expanded={promptOpen}
+            onClick={() => setPromptOpen((prev) => !prev)}
+            className="text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+          >
+            {promptOpen ? t('Collapse') : t('Show the content')}
+          </button>
+          {promptOpen && (
+            <pre
+              data-enso="secretary-proposal-prompt"
+              className="mt-1 max-h-48 overflow-auto rounded border border-border/60 bg-background/40 px-2 py-1.5 whitespace-pre-wrap text-[11.5px] text-muted-foreground"
+            >
+              {fullPrompt}
+            </pre>
+          )}
+        </div>
       )}
       <div className="mt-1.5 flex items-center gap-1.5">
         <span className={cn('text-[11px]', failed ? 'text-destructive' : 'text-muted-foreground')}>
@@ -366,7 +396,49 @@ function TakeoverProposalCard({
   );
 }
 
-/** 工具草案卡片：参数结构与代码都可折叠，同名时把旧代码一起摊开 */
+/**
+ * 同名更新卡的「查看改动」：和 edit 工具一样的 diff。待确认时默认展开，
+ * 确认或拒绝后折起，旧版本随提案留存，随时能点开回看。
+ */
+function ProposalChanges({
+  proposal,
+}: {
+  proposal: Extract<SecretaryProposal, { kind: 'skill' | 'tool' }>;
+}) {
+  const { t } = useI18n();
+  const [open, setOpen] = React.useState(proposal.status === 'pending');
+  if (!proposal.previous) return null;
+  return (
+    <div
+      data-enso="secretary-proposal-diff"
+      className="mt-1.5 min-w-0 overflow-hidden rounded border border-border/60 bg-background/40"
+    >
+      <button
+        type="button"
+        data-enso="secretary-proposal-diff-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((prev) => !prev)}
+        className="flex w-full items-center gap-1 px-2 py-1 text-left text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+      >
+        <ChevronRight className={cn('h-3 w-3 shrink-0', open && 'rotate-90')} />
+        {t('Show the changes')}
+      </button>
+      {open && (
+        <Suspense
+          fallback={
+            <div className="border-t border-border/60 px-3 py-2 text-xs text-muted-foreground">
+              {t('Loading diff…')}
+            </div>
+          }
+        >
+          <ProposalDiff proposal={proposal} />
+        </Suspense>
+      )}
+    </div>
+  );
+}
+
+/** 工具草案卡片：同名更新先给改动 diff，参数结构与完整代码仍可折叠查看 */
 function ToolProposalCard({
   proposal,
   prominent,
@@ -398,6 +470,7 @@ function ToolProposalCard({
         </span>
       </div>
       <p className="mt-1 text-[11px] text-muted-foreground">{draft.description}</p>
+      <ProposalChanges proposal={proposal} />
       <details className="mt-1.5 rounded border border-border/60 bg-background/40 px-2 py-1">
         <summary className="cursor-pointer text-[11px] text-muted-foreground">
           {t('Show the arguments')}
@@ -414,16 +487,6 @@ function ToolProposalCard({
           {draft.code}
         </pre>
       </details>
-      {proposal.previous ? (
-        <details className="mt-1 rounded border border-border/60 bg-background/40 px-2 py-1">
-          <summary className="cursor-pointer text-[11px] text-muted-foreground">
-            {t('Show the current version')}
-          </summary>
-          <pre className="mt-1 max-h-64 overflow-auto whitespace-pre font-mono text-[11px]">
-            {proposal.previous.code}
-          </pre>
-        </details>
-      ) : null}
       <div className="mt-1.5 flex items-center gap-1.5">
         <span className={cn('text-[11px]', failed ? 'text-destructive' : 'text-muted-foreground')}>
           {t(TOOL_STATUS_LABELS[proposal.status])}
@@ -454,7 +517,7 @@ function ToolProposalCard({
   );
 }
 
-/** skill 草案卡片：正文可折叠，同名时把旧内容一起摊开，用户才知道自己在改什么 */
+/** skill 草案卡片：同名更新先给 SKILL.md 的改动 diff，完整新正文仍可折叠查看 */
 function SkillProposalCard({
   proposal,
   prominent,
@@ -480,6 +543,7 @@ function SkillProposalCard({
         </span>
       </div>
       <p className="mt-1 text-[11px] text-muted-foreground">{draft.description}</p>
+      <ProposalChanges proposal={proposal} />
       <details className="mt-1.5 rounded border border-border/60 bg-background/40 px-2 py-1">
         <summary className="cursor-pointer text-[11px] text-muted-foreground">
           {t('Show the content')}
@@ -488,16 +552,6 @@ function SkillProposalCard({
           {draft.body}
         </pre>
       </details>
-      {proposal.previous ? (
-        <details className="mt-1 rounded border border-border/60 bg-background/40 px-2 py-1">
-          <summary className="cursor-pointer text-[11px] text-muted-foreground">
-            {t('Show the current version')}
-          </summary>
-          <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap text-[11px]">
-            {proposal.previous.body}
-          </pre>
-        </details>
-      ) : null}
       <div className="mt-1.5 flex items-center gap-1.5">
         <span className={cn('text-[11px]', failed ? 'text-destructive' : 'text-muted-foreground')}>
           {t(SKILL_STATUS_LABELS[proposal.status])}

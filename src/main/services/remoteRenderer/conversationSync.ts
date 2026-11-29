@@ -34,7 +34,16 @@ interface PeerLedger {
 const ledgers = new Map<number, PeerLedger>();
 const watched = new WeakSet<object>();
 const mergedListeners = new Set<(patch: ConversationsPatch) => void>();
-let patchSeq = 0;
+/**
+ * 补丁序号从本次启动的毫秒时刻 ×1000 起算：重启后的序号总比旧周期发出的大，
+ * 远端拿着旧周期的高确认号也不会把新补丁当成已应用丢掉。
+ * 低于起点的确认号来自旧周期（或乐观水合时被清零），这种写回不能信。
+ */
+const BOOT_SEQ = Date.now() * 1000;
+let patchSeq = BOOT_SEQ;
+
+/** 当前补丁序号：读回时交给 renderer 作为确认号起点 */
+export const conversationsPatchSeq = (): number => patchSeq;
 
 interface Peer {
   id: number;
@@ -107,10 +116,77 @@ function rejectWrite(sender: SenderLike, current: unknown, reason: string): unkn
   return current;
 }
 
+type Row = Record<string, unknown>;
+const recordOf = (value: unknown): Row | undefined =>
+  typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Row) : undefined;
+const rowsOf = (value: unknown): Record<string, unknown> =>
+  recordOf(recordOf(recordOf(value)?.state)?.conversations) ?? {};
+
+/**
+ * driver:'main' 行的 goal 只认 Main 写：界面改目标走 goalAction，写回里出现的 goal 差量只会是旧内存。
+ * 返回去掉这些差量的补丁，以及需要推回写回方、让它内存对齐磁盘的纠正补丁。
+ */
+function withoutMainOwnedGoal(
+  current: unknown,
+  patch: ConversationsPatch
+): { patch: ConversationsPatch; dropped: string[]; correction: ConversationsPatch } {
+  const disk = rowsOf(current);
+  const upserts: ConversationsPatch['upserts'] = {};
+  const correction: ConversationsPatch = { upserts: {}, removes: [] };
+  const dropped: string[] = [];
+  for (const [id, row] of Object.entries(patch.upserts)) {
+    const diskRow = recordOf(disk[id]);
+    const mainDriven = (diskRow ?? row.set).driver === 'main';
+    if (!mainDriven || !(Object.hasOwn(row.set, 'goal') || row.unset.includes('goal'))) {
+      upserts[id] = row;
+      continue;
+    }
+    dropped.push(id);
+    const { goal: _goal, ...set } = row.set;
+    const unset = row.unset.filter((key) => key !== 'goal');
+    if (!diskRow || Object.keys(set).length > 0 || unset.length > 0) upserts[id] = { set, unset };
+    if (!diskRow) continue;
+    correction.upserts[id] =
+      diskRow.goal === undefined
+        ? { set: {}, unset: ['goal'] }
+        : { set: { goal: diskRow.goal }, unset: [] };
+  }
+  return { patch: { ...patch, upserts }, dropped, correction };
+}
+
+const queuedCount = (row: unknown): number => {
+  const queued = recordOf(row)?.queuedMessages;
+  return Array.isArray(queued) ? queued.length : 0;
+};
+
+/** 诊断：写回改了派出会话的排队条数（旧缓存回写排队消息会在这里留痕） */
+function logMainQueueWrites(
+  sender: SenderLike,
+  current: unknown,
+  patch: ConversationsPatch,
+  ackSeq: number
+): void {
+  const disk = rowsOf(current);
+  for (const [id, row] of Object.entries(patch.upserts)) {
+    if (recordOf(disk[id])?.driver !== 'main') continue;
+    const touched =
+      Object.hasOwn(row.set, 'queuedMessages') || row.unset.includes('queuedMessages');
+    if (!touched) continue;
+    const before = queuedCount(disk[id]);
+    const after = queuedCount(row.set);
+    if (before === after) continue;
+    console.info(
+      `[conversations] 写回改了派出会话的排队消息 sender=${sender.id} ack=${ackSeq} seq=${patchSeq} id=${id} ${before}→${after}`
+    );
+  }
+}
+
 /**
  * renderer 整份写回：回放已确认的补丁得到它写这份值时看到的磁盘状态，
  * 只把差量合并进磁盘，再以新序号推给其他主界面。
  * 差量会删光磁盘上现有的全部会话时拒收（用户明确删除走 Main 的删除入口，不经这里）。
+ * 确认号不在本次启动周期内（旧周期、乐观水合清零、或超过已发出的最大序号）时拒收并要求整份重读：
+ * 这时账本回放不出写回方看到的磁盘状态，差量会把旧内存当成本端改动。
  */
 export function mergeConversationsWrite(
   sender: SenderLike,
@@ -124,6 +200,13 @@ export function mergeConversationsWrite(
     return undefined;
   }
   if (!isConversationsStore(value)) return rejectWrite(sender, current, '结构不合法的');
+  if (ackSeq < BOOT_SEQ || ackSeq > patchSeq) {
+    console.info(
+      `[conversations] 拒收确认号不在本次启动周期内的写回 sender=${sender.id} ack=${ackSeq} seq=${patchSeq} boot=${BOOT_SEQ}`
+    );
+    sender.send?.(IPC_CHANNELS.CONVERSATIONS_RESYNC);
+    return current;
+  }
   const ledger = ledgers.get(sender.id) ?? { base: current, pending: [] };
   let expected = ledger.base;
   const pending: { seq: number; patch: ConversationsPatch }[] = [];
@@ -131,10 +214,21 @@ export function mergeConversationsWrite(
     if (entry.seq <= ackSeq) expected = applyConversationsPatch(expected, entry.patch);
     else pending.push(entry);
   }
-  const local = diffConversations(expected, value);
+  const owned = withoutMainOwnedGoal(current, diffConversations(expected, value));
+  const local = owned.patch;
   if (removesAllConversations(current, local)) return rejectWrite(sender, current, '整表删除');
+  if (owned.dropped.length > 0) {
+    console.info(
+      `[conversations] 丢弃写回里派出会话的 goal 差量 sender=${sender.id} ack=${ackSeq} seq=${patchSeq} ids=${owned.dropped.join(',')}`
+    );
+  }
+  logMainQueueWrites(sender, current, local, ackSeq);
   ledgers.set(sender.id, { base: value, pending });
-  const peers = mainPeers().filter((peer) => peer.id !== sender.id);
+  const all = mainPeers();
+  const peers = all.filter((peer) => peer.id !== sender.id);
+  // 写回方内存里还留着被丢掉的 goal：推一份磁盘值回去，它的界面与下一次写回才和磁盘一致
+  const self = all.find((peer) => peer.id === sender.id);
+  if (self && !isEmptyConversationsPatch(owned.correction)) pushTo(self, owned.correction);
   const empty = isEmptyConversationsPatch(local);
   const merged = empty ? (current ?? value) : applyConversationsPatch(current, local);
   if (!empty) {

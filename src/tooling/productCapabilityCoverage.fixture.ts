@@ -46,6 +46,7 @@ export const SETTINGS_DATA_COVERAGE = {
   ),
   rtkEnabled: excluded('RTK command compression is a desktop session preference.'),
   longCacheRetention: excluded('Prompt cache TTL is a device-local request cost preference.'),
+  agy: excluded('Device-local Antigravity CLI path and permission skip.'),
   computerPreview: excluded('Computer picture-in-picture is a desktop display preference.'),
   computerAllowAllApps: excluded('Computer app trust is a device-local security preference.'),
   openLinksInBuiltinBrowser: excluded(
@@ -76,6 +77,7 @@ export const SETTINGS_DATA_COVERAGE = {
     'Protected-action confirmation floor for Code sessions; desktop safety preference.'
   ),
   dcgEnabled: excluded('dcg command guard depends on a device-local binary.'),
+  dcgProcessGuard: excluded('dcg command guard depends on a device-local binary.'),
   botModeEnabled: excluded('Experimental Bot mode toggle; device-local, not an Enso capability.'),
   scratchSessionsEnabled: excluded(
     'Experimental temporary chats toggle; device-local, not an Enso capability.'
@@ -83,6 +85,9 @@ export const SETTINGS_DATA_COVERAGE = {
   dropShelfEnabled: excluded('Experimental macOS drop shelf toggle; device-local window.'),
   secretaryEnabled: excluded(
     'Experimental secretary agent toggle; device-local, not an Enso capability.'
+  ),
+  secretaryContextGenerationsEnabled: excluded(
+    'Experimental secretary context generations toggle; device-local, not an Enso capability.'
   ),
   botMaxRunningTurns: excluded('Device-local Bot concurrency limit; not an Enso capability.'),
   botDiscussModeEnabled: excluded(
@@ -251,6 +256,7 @@ export const SETTINGS_ACTION_COVERAGE = {
   ),
   setRtkEnabled: excluded('RTK command compression is a desktop session preference.'),
   setLongCacheRetention: excluded('Prompt cache TTL is a device-local request cost preference.'),
+  setAgy: excluded('Device-local Antigravity CLI path and permission skip.'),
   setComputerPreview: excluded('Computer picture-in-picture is a desktop display preference.'),
   setComputerAllowAllApps: excluded('Computer app trust is a device-local security preference.'),
   setOpenLinksInBuiltinBrowser: excluded(
@@ -260,6 +266,7 @@ export const SETTINGS_ACTION_COVERAGE = {
     'Protected-action confirmation floor for Code sessions; desktop safety preference.'
   ),
   setDcgEnabled: excluded('dcg command guard depends on a device-local binary.'),
+  setDcgProcessGuard: excluded('dcg command guard depends on a device-local binary.'),
   setMemoryEmbeddingModel: excluded('Memory embedding model choice is a desktop preference.'),
   setMemoryEmbeddingAutoDownload: excluded('Memory model download policy is a device preference.'),
   setMemoryModelIdleMinutes: excluded('Memory model idle unloading policy is a device preference.'),
@@ -294,6 +301,9 @@ export const SETTINGS_ACTION_COVERAGE = {
   setDropShelfEnabled: excluded('Experimental macOS drop shelf toggle; device-local window.'),
   setSecretaryEnabled: excluded(
     'Experimental secretary agent toggle; device-local, not an Enso capability.'
+  ),
+  setSecretaryContextGenerationsEnabled: excluded(
+    'Experimental secretary context generations toggle; device-local, not an Enso capability.'
   ),
   setBotRouteClassifier: excluded(
     'Bot group smart-routing model preference; not an Enso capability.'
@@ -448,6 +458,8 @@ export const SETTINGS_ACTION_COVERAGE = {
   addSubagentModel: surfaces('providers.subagent-models.add'),
   updateSubagentModel: surfaces('providers.subagent-models.update'),
   removeSubagentModel: surfaces('providers.subagent-models.remove'),
+  setSubagentModels: surfaces('providers.subagent-models.add'),
+  moveSubagentModel: surfaces('providers.subagent-models.update'),
   addVirtualModel: excluded('virtual model routing is configured in the settings UI only'),
   updateVirtualModel: excluded('virtual model routing is configured in the settings UI only'),
   removeVirtualModel: excluded('virtual model routing is configured in the settings UI only'),
@@ -571,6 +583,7 @@ export const IPC_PRODUCT_COVERAGE = {
   SECRETARY_SKILL_READ: excluded('Experimental secretary agent; not an Enso capability.'),
   SECRETARY_TOOLS_LIST: excluded('Experimental secretary agent; not an Enso capability.'),
   SECRETARY_TOOL_DELETE: excluded('Experimental secretary agent; not an Enso capability.'),
+  SECRETARY_TOOL_TEST: excluded('Experimental secretary agent; not an Enso capability.'),
   SECRETARY_TAKEOVER_REVOKE: excluded('Experimental secretary agent; not an Enso capability.'),
   SECRETARY_TAKEOVERS_LIST: excluded('Experimental secretary agent; not an Enso capability.'),
   SECRETARY_UNTRACKED_LIST: excluded('Experimental secretary agent; not an Enso capability.'),
@@ -601,6 +614,15 @@ export const IPC_PRODUCT_COVERAGE = {
   SECRETARY_TRANSFER: excluded('Experimental secretary agent; not an Enso capability.'),
   SECRETARY_OVERVIEW: excluded('Experimental secretary agent; not an Enso capability.'),
   SECRETARY_OPEN_CONVERSATION: excluded('Experimental secretary agent; not an Enso capability.'),
+  SECRETARY_TRIGGERS_LIST: excluded('Experimental secretary agent; not an Enso capability.'),
+  SECRETARY_TRIGGERS_CHANGED: excluded('Experimental secretary agent; not an Enso capability.'),
+  SECRETARY_TRIGGER_CREATE: excluded('Experimental secretary agent; not an Enso capability.'),
+  SECRETARY_TRIGGER_UPDATE: excluded('Experimental secretary agent; not an Enso capability.'),
+  SECRETARY_TRIGGER_REMOVE: excluded('Experimental secretary agent; not an Enso capability.'),
+  SECRETARY_TRIGGER_ROTATE_TOKEN: excluded('Experimental secretary agent; not an Enso capability.'),
+  SECRETARY_TRIGGER_REVEAL_TOKEN: excluded('Experimental secretary agent; not an Enso capability.'),
+  SECRETARY_TRIGGER_SET_PORT: excluded('Experimental secretary agent; not an Enso capability.'),
+  SECRETARY_TRIGGER_TEST: excluded('Experimental secretary agent; not an Enso capability.'),
   REMOTE_LEADER_CHANGED: excluded('Remote desktop renderer coordination transport.'),
   REMOTE_UPLOAD: excluded('Remote desktop browser upload transport.'),
   CONFIG_SYNC_EXPORT: excluded('Settings-only portable configuration export flow.'),
@@ -762,6 +784,9 @@ export const IPC_PRODUCT_COVERAGE = {
   AGENT_PARENT_HISTORY_TAIL: excluded(
     'Read-only parent jsonl tail/page for cold-open UI; no spawn, no execution rights.'
   ),
+  AGENT_PRIOR_GENERATION_PAGE: excluded(
+    'Read-only prior generation jsonl page for cross-generation UI timeline; path stays in Main.'
+  ),
   AGENT_SUMMARIZE_TITLE: excluded(
     'Fire-and-forget conversation title summarization; single LLM completion, no execution rights.'
   ),
@@ -863,6 +888,7 @@ export const IPC_PRODUCT_COVERAGE = {
   PROJECTS_REVEAL: surfaces('projects.list'),
   PROJECTS_OPEN_IN_APPS: surfaces('projects.list'),
   PROJECTS_GET_ICON: surfaces('projects.list'),
+  PROJECTS_GET_ICONS: surfaces('projects.list'),
   PROJECTS_SET_ICON: surfaces('projects.list'),
   PROJECTS_CODE_SOURCES: excluded(
     'Desktop-only review of project pi extensions before trusting them.'
@@ -1239,6 +1265,7 @@ export const IPC_PRODUCT_COVERAGE = {
   EXTENSION_PLUGINS_DISCARD: excluded('Enso 插件安装取消：丢弃暂存。'),
   EXTENSION_PLUGINS_SET_ENABLED: excluded('Enso 插件启用 / 停用开关。'),
   EXTENSION_PLUGINS_SET_CROSS_SESSION_INJECT: excluded('Enso 插件跨会话注入消息的授权开关。'),
+  EXTENSION_PLUGINS_SET_PHONE_PUSH: excluded('Enso 插件通知是否推到手机的开关。'),
   EXTENSION_PLUGINS_SET_DEV_WATCH: excluded('Enso 插件开发模式：目录来源改动后自动重装。'),
   EXTENSION_PLUGINS_APPROVE_PENDING: excluded('Enso 插件更新扩大授权后的重新同意。'),
   EXTENSION_PLUGINS_REJECT_PENDING: excluded('Enso 插件更新扩大授权后的拒绝，保留旧版本。'),
@@ -1268,6 +1295,12 @@ export const IPC_PRODUCT_COVERAGE = {
   EXTENSION_PLUGINS_VIEW_STATE_GET: excluded('Enso 插件侧栏页面状态读取，替代 localStorage。'),
   EXTENSION_PLUGINS_VIEW_STATE_SET: excluded('Enso 插件侧栏页面状态写入，按插件 id 存在 Main。'),
   EXTENSION_PLUGINS_PICK_PATH: excluded('桌面专用：插件配置项选择文件或目录。'),
+  EXTENSION_PLUGINS_SESSION_BADGES: excluded('Enso 插件侧栏会话徽标快照读取，不收参数。'),
+  EXTENSION_PLUGINS_SESSION_BADGES_CHANGED: excluded(
+    'Enso 插件侧栏会话徽标变化的跨窗口推送，带全量快照。'
+  ),
+  AGY_AUTH_STATUS: excluded('本机 agy 登录探测，只在设置页打开或重新检测时调用。'),
+  AGY_CACHED_MODELS: excluded('本机 agy 模型清单的只读缓存，启动时填 picker，不探测。'),
 } satisfies Record<keyof typeof IPC_CHANNELS, CoverageDisposition>;
 
 export const AUTHORITATIVE_COVERAGE_SOURCES = {

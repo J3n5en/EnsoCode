@@ -8,7 +8,7 @@ import type {
   ProjectAuthority,
   ProjectedMessage,
 } from '@shared/types/agent';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { ObservedTask } from '../backgroundTaskTracker';
 import {
   findHistoryMessage,
@@ -19,10 +19,12 @@ import {
 import {
   createSecretaryReadHandlers,
   projectAliasesFromSettings,
+  readPortsFor,
   type SecretaryReadPorts,
   type SecretarySessionStatus,
 } from './readers';
 import type { GitResult, RepoStatusDeps } from './repoStatus';
+import { SecretaryStore } from './store';
 import type { SecretaryOpHandler } from './tools';
 
 const SECRET = 'sk-1234567890abcdef1234';
@@ -1324,6 +1326,45 @@ describe('repo_status', () => {
     });
   });
 
+  it('repo_status 的 files 与 worktrees 超限时截断标注并支持翻页', async () => {
+    const manyFiles = `${Array.from({ length: 25 }, (_, i) => `?? file-${i}.ts`).join('\0')}\0`;
+    const manyWorktrees = Array.from(
+      { length: 12 },
+      (_, i) => `worktree /wt/alpha-${i}\nHEAD 9c23a80\nbranch refs/heads/wt-${i}\n`
+    ).join('\n');
+    const repo = fakeRepo({
+      'status --porcelain=v1 -z --untracked-files=normal': {
+        code: 0,
+        stdout: manyFiles,
+        stderr: '',
+      },
+      'worktree list --porcelain': { code: 0, stdout: manyWorktrees, stderr: '' },
+    });
+    const page1 = await run(handlers(repo).repo_status, { projectId: 'p1' });
+    expect(page1.changes).toMatchObject({
+      total: 25,
+      hasMore: true,
+      note: '共 25 条，已显示 20',
+    });
+    expect((page1.changes as { files: unknown[] }).files).toHaveLength(20);
+    expect(page1.worktrees).toHaveLength(10);
+    expect(page1.worktreesTotal).toBe(12);
+    expect(page1.worktreesHasMore).toBe(true);
+    expect(page1.worktreesNote).toBe(
+      '共 12 条，已显示 10（主检出、本次查询的 worktree 在前，其余按创建时间新到旧）'
+    );
+
+    const page2 = await run(handlers(repo).repo_status, {
+      projectId: 'p1',
+      filesOffset: 20,
+      worktreesOffset: 10,
+    });
+    expect((page2.changes as { files: Array<{ path: string }> }).files).toHaveLength(5);
+    expect((page2.changes as { files: Array<{ path: string }> }).files[0]?.path).toBe('file-20.ts');
+    expect(page2.worktrees).toHaveLength(2);
+    expect((page2.worktrees as Array<{ path: string }>)[0]?.path).toBe('/wt/alpha-10');
+  });
+
   it('路径越界被拒', async () => {
     const repo = fakeRepo({}, { known: ['/repo/alpha'] });
     for (const requested of ['/etc', '/repo/beta', '/repo/alpha/src']) {
@@ -1612,5 +1653,122 @@ describe('等子代理的可见性', () => {
         elapsedMinutes: 5,
       }),
     ]);
+  });
+});
+
+describe('readPortsFor 逐行查询派发记录', () => {
+  it('model_list / preset_list / board_snapshot 与 session_list 过滤按口径返回', async () => {
+    const handlers = createSecretaryReadHandlers(
+      makePorts({
+        projects: () => [project()],
+        conversations: () => [conversation('s1', 'p1'), conversation('s2', 'p1')],
+        rows: () => ({
+          s1: row({ title: '修构建失败', lastActiveAt: 2000 }),
+          s2: row({ title: '优化文档', lastActiveAt: 1000 }),
+        }),
+        status: (id) =>
+          id === 's1'
+            ? { state: 'running', pendingAsks: 0, pendingApprovals: 0 }
+            : { state: 'idle', pendingAsks: 0, pendingApprovals: 0 },
+        managedSessionIds: () => new Set(['s1']),
+        models: async (ids) => ({
+          providers: [
+            { providerId: 'prov-1', providerName: 'Anthropic', models: ['claude-sonnet'] },
+          ],
+          virtualModels: [{ providerId: 'enso-virtual', modelId: 'auto', name: 'Auto' }],
+          projectDefaults: ids.map((projectId) => ({
+            projectId,
+            providerId: 'prov-1',
+            modelId: 'claude-sonnet',
+          })),
+        }),
+        presets: () => [{ id: 'code-review', name: '代码审查', isDefault: false }],
+        boardSnapshot: () => ({
+          board: {
+            needsYou: [],
+            running: [
+              {
+                kind: 'pending',
+                projectName: 'alpha',
+                pending: {
+                  id: 'pend-1',
+                  projectId: 'p1',
+                  secretaryConversationId: 'sec-1',
+                  createdAt: 100,
+                  updatedAt: 100,
+                  status: 'waiting',
+                  after: ['s1'],
+                  draft: { projectId: 'p1', prompt: '下一步发布', worktree: true },
+                },
+              },
+            ],
+            todos: [{ id: 't1', text: '跟进', createdAt: 1, updatedAt: 1, phase: 'todo' }],
+            done: [],
+          },
+        }),
+      })
+    );
+
+    const models = await run(handlers.model_list);
+    expect(models.providers).toHaveLength(1);
+    expect(models.projectDefaults).toEqual([
+      { projectId: 'p1', providerId: 'prov-1', modelId: 'claude-sonnet' },
+    ]);
+
+    const presets = await run(handlers.preset_list);
+    expect(presets.presets).toEqual([{ id: 'code-review', name: '代码审查', isDefault: false }]);
+
+    const snap = await run(handlers.board_snapshot);
+    expect(snap.pending).toEqual([expect.objectContaining({ pendingId: 'pend-1', after: ['s1'] })]);
+    expect(snap.todoCounts).toEqual({ todo: 1, active: 0, problem: 0 });
+
+    const onlyRunning = await run(handlers.session_list, { state: 'running' });
+    expect(
+      (onlyRunning.sessions as Array<{ conversationId: string }>).map((s) => s.conversationId)
+    ).toEqual(['s1']);
+
+    const onlyMine = await run(handlers.session_list, { mineOnly: true });
+    expect(
+      (onlyMine.sessions as Array<{ conversationId: string }>).map((s) => s.conversationId)
+    ).toEqual(['s1']);
+
+    const byQuery = await run(handlers.session_list, { query: '文档' });
+    expect(
+      (byQuery.sessions as Array<{ conversationId: string }>).map((s) => s.conversationId)
+    ).toEqual(['s2']);
+  });
+
+  it('autoArchived / goalResult 读缓存视图，不按行深拷贝整份 dispatch.json', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'enso-readers-ports-'));
+    try {
+      const store = new SecretaryStore(dir);
+      const file = store.dispatch();
+      file.dispatched.done = {
+        conversationId: 'done',
+        projectId: 'p1',
+        secretaryConversationId: 'sec',
+        createdAt: 1,
+        turn: 1,
+        lastState: 'idle',
+        lastEventAt: 1,
+        autoArchivedAt: 50,
+        goalResult: { at: 40, result: { summary: '修好了' } },
+      };
+      store.saveDispatch(file);
+      const copy = vi.spyOn(SecretaryStore.prototype, 'dispatch');
+      const ports = readPortsFor({ id: 'default', dir, projectId: null });
+      // collect 对几百行各问一次：每次都整份复制，就是几百次深拷贝
+      for (let i = 0; i < 50; i += 1) {
+        expect(ports.autoArchived?.('done', { archived: true, archivedAt: 50 })).toBe(true);
+        expect(ports.autoArchived?.('done', { archived: true, archivedAt: 51 })).toBe(false);
+        expect(ports.autoArchived?.('missing', { archived: true, archivedAt: 50 })).toBe(false);
+      }
+      expect(ports.goalResult?.('done')).toMatchObject({ at: 40, result: { summary: '修好了' } });
+      expect(ports.goalResult?.('missing')).toBeUndefined();
+      expect(copy).not.toHaveBeenCalled();
+      copy.mockRestore();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

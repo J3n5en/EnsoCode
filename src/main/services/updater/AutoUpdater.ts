@@ -1,7 +1,13 @@
 import path from 'node:path';
 import { is } from '@electron-toolkit/utils';
+import { redactSecrets } from '@shared/redactSecrets';
 import { IPC_CHANNELS } from '@shared/types/ipc';
-import type { ManualInstall, RestartToUpdateResult, UpdateStatus } from '@shared/types/updater';
+import type {
+  ManualInstall,
+  RestartToUpdateResult,
+  UpdateCheckResult,
+  UpdateStatus,
+} from '@shared/types/updater';
 import { applyUpdateChannel, type UpdateChannel } from '@shared/updater/channel';
 import { AUTO_RESTART_IDLE_MS, type AutoRestartMode } from '@shared/updater/idleRestart';
 import { normalizeReleaseNotes } from '@shared/updater/releaseNotes';
@@ -10,7 +16,7 @@ import electronUpdater from 'electron-updater';
 import { waitWithExitDialog } from '../../ipc/appRestart';
 import { needsQuitCheckpoint } from '../../ipc/sessionIndex';
 import { flushSettings, readLocale, writeTrayReenterAfterUpdate } from '../../ipc/settings';
-import { sendToWindow } from '../../windows/createAppWindow';
+import { sendToAllWindows } from '../../windows/createAppWindow';
 import { cancelAgentQuitCheckpoint, prepareAgentWorkerForQuit } from '../agentHost';
 import { quitWatchdog } from '../appQuitWatchdog';
 import { markExitForUpdate } from '../exitInterruptHost';
@@ -33,6 +39,8 @@ const MIN_FOCUS_CHECK_INTERVAL_MS = 30 * 60 * 1000;
 const BUSY_POLL_MS = 5_000;
 // 渲染层落盘只等在途的设置写入（毫秒级）；短于通用的 5s，超时由这里记日志
 const UPDATE_FLUSH_TIMEOUT_MS = 3_000;
+const UPDATE_CHECK_ERROR_MAX = 200;
+const RELEASE_VERSION = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
 
 /**
  * 自动更新单例(移植自 EnsoAI,剥离 proxy 耦合)。
@@ -59,6 +67,7 @@ class AutoUpdaterService {
   private manualInstallOnly = false;
   private localBuildReady: Promise<void> | null = null;
   private availableInfo: electronUpdater.UpdateInfo | undefined;
+  private lastStatus: UpdateStatus | null = null;
 
   init(
     window: BrowserWindow,
@@ -101,6 +110,8 @@ class AutoUpdaterService {
     autoUpdater.on('update-downloaded', (info) => {
       this.updateDownloaded = true;
       this.idleGate.reset();
+      // 上一个包被安装器拒绝时关掉了退出安装；新下载的包恢复按设置
+      this.applyAutoDownload();
       // 停掉后续检查,防止竞态把下载完成的状态覆盖掉
       if (this.checkIntervalId) {
         clearInterval(this.checkIntervalId);
@@ -116,6 +127,9 @@ class AutoUpdaterService {
         this.localBuild && isCodeSignatureError(error.message)
           ? this.fallBackToManualInstall()
           : undefined;
+      // 下载完成之后检查已停，错误只会来自原生安装器（如 Squirrel 校验签名失败）：
+      // 已下载的包装不上，撤掉待重启状态，否则错误被 downloaded 吞掉、「重启更新」点了没反应
+      if (this.updateDownloaded && !installing) this.dropDownloadedUpdate();
       this.sendStatus({
         status: 'error',
         error: error.message,
@@ -219,6 +233,19 @@ class AutoUpdaterService {
       .catch((error: unknown) => console.error('[updater] 恢复窗口失败:', error));
   }
 
+  /** 已下载的更新被原生安装器拒绝：不再提示重启，也不在退出时拿它重试安装 */
+  private dropDownloadedUpdate(): void {
+    this.updateDownloaded = false;
+    this.downloadedInfo = undefined;
+    autoUpdater.autoInstallOnAppQuit = false;
+    this.idleGate.markFailed();
+    this.clearIdleTimer();
+    // 下载完成时停掉的定时检查要接上，否则只剩手动检查和窗口聚焦能找到修好的新版
+    if (this.autoUpdateEnabled && !this.checkIntervalId) {
+      this.checkIntervalId = setInterval(() => void this.checkForUpdates(), CHECK_INTERVAL_MS);
+    }
+  }
+
   private applyAutoDownload(): void {
     const auto = this.autoUpdateEnabled && !this.manualInstallOnly;
     autoUpdater.autoDownload = auto;
@@ -228,19 +255,29 @@ class AutoUpdaterService {
   private sendStatus(status: UpdateStatus): void {
     // 下载完成后不再发别的状态,避免更新提示被后续检查冲掉
     if (this.updateDownloaded && status.status !== 'downloaded') return;
-    for (const win of BrowserWindow.getAllWindows()) {
-      sendToWindow(win, IPC_CHANNELS.UPDATER_STATUS, status);
-    }
+    this.lastStatus = status;
+    // 远端界面也要收到：它们能替宿主检查、下载、重启安装
+    sendToAllWindows(IPC_CHANNELS.UPDATER_STATUS, status);
   }
 
-  async checkForUpdates(): Promise<void> {
-    if (this.updateDownloaded) return;
+  currentStatus(): UpdateStatus | null {
+    return this.lastStatus;
+  }
+
+  async checkForUpdates(): Promise<UpdateCheckResult> {
+    if (this.updateDownloaded) return { ok: true, status: 'downloaded' };
     try {
       this.lastCheckTime = Date.now();
       if (this.localBuildReady) await this.localBuildReady;
-      await autoUpdater.checkForUpdates();
+      const result = await autoUpdater.checkForUpdates();
+      const version = result?.updateInfo?.version;
+      if (typeof version === 'string' && isNewerRelease(version, app.getVersion())) {
+        return { ok: true, status: 'available' };
+      }
+      return { ok: true, status: 'up-to-date' };
     } catch (error) {
       console.error('Failed to check for updates:', error);
+      return { ok: false, error: publicCheckError(error) };
     }
   }
 
@@ -419,6 +456,46 @@ function projectInfo(info: electronUpdater.UpdateInfo): UpdateStatus['info'] {
     ...(notes ? { releaseNotes: notes } : {}),
     ...(info.releaseName ? { releaseName: info.releaseName } : {}),
   };
+}
+
+/** 无法解析的版本不当成更新：dev / 垃圾标签保持 up-to-date */
+function isNewerRelease(candidate: string, current: string): boolean {
+  const next = RELEASE_VERSION.exec(candidate.trim());
+  const installed = RELEASE_VERSION.exec(current.trim());
+  if (!next || !installed) return false;
+  for (let i = 1; i <= 3; i++) {
+    const diff = Number(next[i]) - Number(installed[i]);
+    if (diff !== 0) return diff > 0;
+  }
+  return comparePrerelease(next[4], installed[4]) > 0;
+}
+
+function comparePrerelease(left: string | undefined, right: string | undefined): number {
+  if (left === right) return 0;
+  if (left === undefined) return 1;
+  if (right === undefined) return -1;
+  const a = left.split('.');
+  const b = right.split('.');
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const x = a[i];
+    const y = b[i];
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    const nx = /^\d+$/.test(x) ? Number(x) : Number.NaN;
+    const ny = /^\d+$/.test(y) ? Number(y) : Number.NaN;
+    const diff = Number.isNaN(nx) || Number.isNaN(ny) ? x.localeCompare(y) : Math.sign(nx - ny);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+function publicCheckError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? '');
+  const text = redactSecrets(raw, { redactPii: true }).replace(/\s+/g, ' ').trim();
+  if (!text) return 'Update check failed';
+  return text.length > UPDATE_CHECK_ERROR_MAX
+    ? `${text.slice(0, UPDATE_CHECK_ERROR_MAX - 1)}…`
+    : text;
 }
 
 export const autoUpdaterService = new AutoUpdaterService();

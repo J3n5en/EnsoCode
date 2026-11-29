@@ -400,16 +400,6 @@ function DailyCard({
             </span>
           </span>
         )}
-        {item.branch && (
-          <span data-enso="secretary-daily-branch" className={cn(CHIP_CLASS, 'font-mono')}>
-            {item.branch}
-          </span>
-        )}
-        {item.commit && (
-          <span data-enso="secretary-daily-commit" className={cn(CHIP_CLASS, 'font-mono')}>
-            {item.commit}
-          </span>
-        )}
         {item.conversationId && (
           <button
             type="button"
@@ -429,6 +419,7 @@ function DailyCard({
         {item.goalResult && (
           <GoalResultFacts
             view={item.goalResult}
+            compact
             hideNeedsUser={column.key === 'done' || Boolean(needsUser)}
           />
         )}
@@ -607,7 +598,7 @@ export function SecretaryDailyBoard({ secretaryId }: { secretaryId?: string } = 
         data-enso="secretary-daily-board"
         className="flex flex-col gap-2.5 @[560px]:flex-row @[560px]:items-start @[560px]:overflow-x-auto @[560px]:pb-1"
       >
-        {COLUMNS.map((column) => (
+        {COLUMNS.filter((column) => itemsOf(column.key).length > 0).map((column) => (
           <DailyColumn
             key={column.key}
             column={column}
@@ -617,6 +608,15 @@ export function SecretaryDailyBoard({ secretaryId }: { secretaryId?: string } = 
             day={day}
           />
         ))}
+        {total === 0 && (
+          <div
+            data-enso="secretary-daily-empty"
+            className="flex w-full flex-col items-center gap-1.5 py-10 text-center text-[12px] text-muted-foreground"
+          >
+            <Inbox className="size-5 opacity-60" />
+            {t('Nothing happened this day')}
+          </div>
+        )}
       </div>
       {daily?.earliest && (
         <p

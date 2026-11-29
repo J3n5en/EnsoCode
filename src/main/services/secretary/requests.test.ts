@@ -1,8 +1,10 @@
+import { SECRETARY_TODO_DETAIL_MAX } from '@shared/secretary/tools';
 import { describe, expect, it } from 'vitest';
 import {
   parseAvatarRequest,
   parseDismissPendingRequest,
   parseQueuedStartRequest,
+  parseTodoMutateRequest,
 } from './requests';
 
 const bytes = (text: string) => Uint8Array.from(text, (char) => char.charCodeAt(0));
@@ -70,5 +72,54 @@ describe('parseQueuedStartRequest', () => {
         followUp: { text: 'x', images: [{ data: 'AAAA', mimeType: 'text/plain' }] },
       })
     ).toBeNull();
+  });
+});
+
+describe('parseTodoMutateRequest', () => {
+  it('add 支持可选 detail；update 支持修改与清空 detail', () => {
+    expect(
+      parseTodoMutateRequest({ action: 'add', text: ' 修标题 ', detail: ' 补充背景 ' })
+    ).toEqual({
+      action: 'add',
+      text: '修标题',
+      detail: '补充背景',
+    });
+    expect(parseTodoMutateRequest({ action: 'add', text: '短待办', detail: '   ' })).toEqual({
+      action: 'add',
+      text: '短待办',
+    });
+    expect(parseTodoMutateRequest({ action: 'update', todoId: 't1', detail: '详细说明' })).toEqual({
+      action: 'update',
+      todoId: 't1',
+      detail: '详细说明',
+    });
+    expect(parseTodoMutateRequest({ action: 'update', todoId: 't1', detail: null })).toEqual({
+      action: 'update',
+      todoId: 't1',
+      detail: null,
+    });
+    expect(parseTodoMutateRequest({ action: 'update', todoId: 't1', detail: '  ' })).toEqual({
+      action: 'update',
+      todoId: 't1',
+      detail: null,
+    });
+    expect(parseTodoMutateRequest({ action: 'update', todoId: 't1' })).toBeNull();
+  });
+
+  it('detail 超过上限整条拒绝，恰好到上限的照收', () => {
+    const max = 'x'.repeat(SECRETARY_TODO_DETAIL_MAX);
+    expect(parseTodoMutateRequest({ action: 'add', text: '短待办', detail: max })).toEqual({
+      action: 'add',
+      text: '短待办',
+      detail: max,
+    });
+    expect(parseTodoMutateRequest({ action: 'add', text: '短待办', detail: `${max}y` })).toBeNull();
+    expect(
+      parseTodoMutateRequest({ action: 'update', todoId: 't1', detail: `${max}y` })
+    ).toBeNull();
+    // 首尾空白不计入长度
+    expect(
+      parseTodoMutateRequest({ action: 'update', todoId: 't1', detail: `  ${max}  ` })
+    ).toEqual({ action: 'update', todoId: 't1', detail: max });
   });
 });

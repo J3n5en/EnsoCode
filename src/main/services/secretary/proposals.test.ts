@@ -1,6 +1,6 @@
 import type { SecretaryDispatchFile, SecretaryProposal } from '@shared/types/secretary';
 import { describe, expect, it } from 'vitest';
-import { saveProposalRecord } from './proposals';
+import { proposalRemoteTier, saveProposalRecord } from './proposals';
 
 const file = (): SecretaryDispatchFile => ({
   version: 1,
@@ -83,5 +83,66 @@ describe('saveProposalRecord', () => {
 
     expect(saved.changed).toBe(true);
     expect(saved.saved).toEqual({ proposalId: 'p2', reused: false });
+  });
+});
+
+describe('proposalRemoteTier', () => {
+  const base = {
+    id: 'p1',
+    secretaryConversationId: 'sec-1',
+    createdAt: 1,
+    updatedAt: 1,
+    status: 'pending' as const,
+  };
+
+  it('工具代码提案与扩权档案提案必须走 desktop', () => {
+    expect(
+      proposalRemoteTier({
+        ...base,
+        kind: 'tool',
+        draft: {
+          name: 'calc',
+          description: 'calc',
+          runtime: 'node',
+          parameters: { type: 'object', properties: {} },
+          readOnly: true,
+          code: 'console.log(1)',
+        },
+      })
+    ).toBe('desktop');
+
+    for (const draft of [
+      { takeoverScope: { mode: 'all' as const } },
+      { visibleProjectIds: 'all' as const },
+      { cleanupSkipConfirm: true },
+      { maxRunningDispatches: 8 },
+    ]) {
+      expect(proposalRemoteTier({ ...base, kind: 'profile', draft })).toBe('desktop');
+    }
+  });
+
+  it('接管、清理、技能与非权限档案提案允许 remote 确认', () => {
+    expect(proposalRemoteTier(cleanup('p1', ['feat/a']))).toBe('remote');
+    expect(
+      proposalRemoteTier({
+        ...base,
+        kind: 'takeover',
+        draft: { conversationId: 'c1', projectId: 'proj-1' },
+      })
+    ).toBe('remote');
+    expect(
+      proposalRemoteTier({
+        ...base,
+        kind: 'skill',
+        draft: { name: 'sop', description: 'desc', body: '# body' },
+      })
+    ).toBe('remote');
+    expect(
+      proposalRemoteTier({
+        ...base,
+        kind: 'profile',
+        draft: { name: '小安', style: 'concise', dailyBriefAt: '09:00' },
+      })
+    ).toBe('remote');
   });
 });

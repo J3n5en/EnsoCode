@@ -11,6 +11,7 @@ const harness = vi.hoisted(() => ({
   artifacts: vi.fn(),
   list: vi.fn(),
   setDevWatch: vi.fn(async () => ({ ok: true })),
+  setPhonePush: vi.fn(async () => ({ ok: true })),
   configGet: vi.fn(async () => ({ ok: true as const, fields: [] as unknown[] })),
   marketStage: vi.fn(),
   restage: vi.fn(),
@@ -220,6 +221,7 @@ beforeEach(async () => {
         artifactsList: harness.artifacts,
         configGet: harness.configGet,
         setDevWatch: harness.setDevWatch,
+        setPhonePush: harness.setPhonePush,
         marketStage: harness.marketStage,
         restage: harness.restage,
         commit: harness.commit,
@@ -313,6 +315,23 @@ describe('ExtensionPluginsSection', () => {
     expect(harness.setDevWatch).toHaveBeenCalledWith('local.missionops', false);
   });
 
+  it('申请了通知的插件可单独关掉推手机，没申请的不显示开关', async () => {
+    harness.list.mockResolvedValue([{ ...plugin, phonePush: true }]);
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render();
+    await act(async () => detailsToggle().click());
+    await act(async () => byLabel('通知推到手机').click());
+    expect(harness.setPhonePush).toHaveBeenCalledWith('local.missionops', false);
+
+    harness.list.mockResolvedValue([plugin]);
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render();
+    await act(async () => detailsToggle().click());
+    expect(container.textContent).not.toContain('通知推到手机');
+  });
+
   it('日志、配置、产出都开在弹窗层，不插进页面', async () => {
     expect(container.querySelector('[data-dialog="open"]')).toBeNull();
 
@@ -326,6 +345,29 @@ describe('ExtensionPluginsSection', () => {
 
     await act(async () => byLabel('产出文件').click());
     expect(harness.artifacts).toHaveBeenCalledWith('local.missionops');
+  });
+
+  it('有设置页的插件点齿轮打开设置页，不弹配置框；停用后不再给入口', async () => {
+    const open = vi.fn();
+    const settingsPage = { title: 'Ops', entry: 'page.html' };
+    harness.list.mockResolvedValue([{ ...plugin, configurable: false, settingsPage }]);
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await act(async () => root.render(<PluginsSettings onOpenSettingsPage={open} />));
+    await act(async () => byLabel('Configure').click());
+    expect(open).toHaveBeenCalledWith('local.missionops');
+    expect(container.querySelector('[data-dialog="open"]')).toBeNull();
+
+    harness.list.mockResolvedValue([
+      { ...plugin, state: 'disabled', configurable: false, settingsPage },
+    ]);
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await act(async () => root.render(<PluginsSettings onOpenSettingsPage={open} />));
+    const gear = [...container.querySelectorAll('button')].find(
+      (element) => element.getAttribute('aria-label') === 'Configure'
+    );
+    expect(gear).toBeUndefined();
   });
 
   it('multiline 的字符串配置用多行框，普通字符串仍是单行', async () => {
@@ -443,11 +485,28 @@ describe('ExtensionPluginLogs', () => {
     harness.pluginLoggingEnabled = true;
   });
 
-  it('开关关闭但已有历史日志时同时保留未开启提示与历史日志查看', async () => {
+  it('开关关闭时仍显示内存里的最近日志，并说明只在内存、重启丢失', async () => {
     harness.pluginLoggingEnabled = false;
     await openLogs(LOG);
     expect(container.textContent).toContain('Plugin logging is off');
+    expect(container.textContent).toContain('Only recent logs are kept in memory');
     expect(lines()).toHaveLength(4);
+    harness.pluginLoggingEnabled = true;
+  });
+
+  it('切到日志文件读文件末尾；开关关闭且文件为空时不显示空白日志区', async () => {
+    harness.pluginLoggingEnabled = false;
+    await openLogs(LOG);
+    expect(harness.logs).toHaveBeenLastCalledWith('local.missionops');
+    harness.logs.mockResolvedValue({ ok: true, text: '' });
+    const fileOption = [...container.querySelectorAll('[role="radio"]')].find(
+      (el) => el.textContent === 'Log file'
+    ) as HTMLElement;
+    await act(async () => fileOption.click());
+    expect(harness.logs).toHaveBeenLastCalledWith('local.missionops', { file: true });
+    expect(fileOption.getAttribute('aria-checked')).toBe('true');
+    expect(lines()).toHaveLength(0);
+    expect(container.textContent).not.toContain('No logs yet');
     harness.pluginLoggingEnabled = true;
   });
 });
@@ -574,6 +633,20 @@ describe('插件市场安装', () => {
     await openAndInstall();
     expect(marketDialog()?.textContent).toContain('label:ui.embed');
     expect(marketDialog()?.textContent).toContain('http://127.0.0.1:6080');
+  });
+
+  it('安装确认列出 sessionOpen 声明的工具、MCP 与环境变量名', async () => {
+    harness.marketStage.mockResolvedValue({
+      ok: true,
+      preview: {
+        ...stagedPreview,
+        sessionOpen: { tools: ['board_post'], mcpServers: ['board'], env: ['BOARD_ID'] },
+      },
+    });
+    await openAndInstall();
+    const text = marketDialog()?.textContent ?? '';
+    expect(text).toContain('会话打开时按会话追加');
+    for (const name of ['board_post', 'board', 'BOARD_ID']) expect(text).toContain(name);
   });
 
   it('扩大授权的升级确认后进入待授权，市场按待授权状态刷新', async () => {

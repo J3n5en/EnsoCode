@@ -1,5 +1,3 @@
-import { toLocalImageUrl } from '@shared/localImage';
-
 /** 工具结果里的图片块：按引用传递原 base64，展开时才拼成 data URL */
 export interface ToolImage {
   data: string;
@@ -50,19 +48,11 @@ export function parseImageViewFacts(output: string | null): ImageViewFacts | nul
   };
 }
 
-const ABSOLUTE = /^(?:\/|[A-Za-z]:[\\/]|\\\\)/u;
-
 /**
- * 缩略图地址：优先用结果里的图片字节（远程客户端、文件已删也能看）。
- * 没有字节时只对成功调用、工具自己校验过并回报的绝对路径走 local-image 通道；
- * 调用参数里的路径没经过校验，不用。
+ * 缩略图地址只来自结果里的图片字节：image_view 在自己的白名单里读过一次，字节随会话消息
+ * 走已有的历史通道到桌面和远程端，原文件删了也照样能看。不按路径回头读宿主文件，
+ * 远程端因此不经 /desk/li 隧道取任意路径。
  */
-export function toolImageSrc(
-  image: ToolImage | undefined,
-  path: string | null | undefined,
-  ok: boolean
-): string | null {
-  if (!ok) return null;
-  if (image) return `data:${image.mimeType};base64,${image.data}`;
-  return path && ABSOLUTE.test(path) ? toLocalImageUrl(path) : null;
+export function toolImageSrc(image: ToolImage | undefined): string | null {
+  return image ? `data:${image.mimeType};base64,${image.data}` : null;
 }

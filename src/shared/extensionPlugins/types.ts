@@ -35,6 +35,8 @@ export interface ExtensionPluginSummary {
   renderer?: string;
   /** 清单声明了配置项 */
   configurable: boolean;
+  /** 清单 settingsPage；title / icon 已按插件 name / icon 补齐 */
+  settingsPage?: { title: string; icon?: string; entry: string };
   /** 插件自带的预设；id 是会话里使用的 plugin:<插件 id>:<预设 id> */
   presets: {
     id: string;
@@ -56,6 +58,8 @@ export interface ExtensionPluginSummary {
   interceptBreakers?: { event: string; until: number }[];
   /** 申请了 agent.inject 时：用户是否允许向非发起会话注入 */
   crossSessionInject?: boolean;
+  /** 申请了 ui.notify 时：通知是否也推到手机 */
+  phonePush?: boolean;
   pendingVersion?: string;
   pendingPermissions?: ExtensionPluginPermission[];
   /** 待授权版本新带了界面模块（当前授权里没有） */
@@ -156,6 +160,8 @@ export interface ExtensionPluginInstallPreview {
   addedPermissions?: ExtensionPluginPermission[];
   /** 相对已同意的授权是否扩大；新安装恒为 true */
   expands: boolean;
+  /** 清单 contributes.sessionOpen：会话打开时可能按会话追加的名字 */
+  sessionOpen?: { tools: string[]; mcpServers: string[]; env: string[] };
 }
 
 /** 会话下发给 worker 的插件工具描述 */
