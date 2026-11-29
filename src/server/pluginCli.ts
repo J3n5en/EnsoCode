@@ -1,5 +1,6 @@
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -305,6 +306,16 @@ function pluginDir(target: string, cwd: string): string {
   return resolve(cwd, target);
 }
 
+function lstatOrNull(path: string): ReturnType<typeof lstatSync> | null {
+  try {
+    return lstatSync(path);
+  } catch {
+    return null;
+  }
+}
+
+const pathTaken = (path: string): boolean => lstatOrNull(path) !== null;
+
 function readManifestFile(dir: string): unknown {
   let text: string;
   try {
@@ -569,11 +580,16 @@ function runInit(target: string, flags: string[], deps: PluginCliDeps): void {
   mkdirSync(dir, { recursive: true });
   const types = typesDeclaration();
   const files = scaffoldFiles(id, types ? typesReference(dir, types) : 'enso-plugin.d.ts', options);
-  const clash = files.find(([name]) => existsSync(join(dir, name)));
+  // lstat 而不是 existsSync：悬空的符号链接也算已有，否则 writeFileSync 会顺着它写到目录外
+  const clash = files.find(([name]) => pathTaken(join(dir, name)));
   if (clash) throw new Error(`目录里已经有 ${clash[0]}`);
+  for (const sub of new Set(files.map(([name]) => dirname(name)).filter((sub) => sub !== '.'))) {
+    const stat = lstatOrNull(join(dir, sub));
+    if (stat && !stat.isDirectory()) throw new Error(`${sub} 不是普通目录（可能是符号链接）`);
+  }
   for (const [name, text] of files) {
     mkdirSync(dirname(join(dir, name)), { recursive: true });
-    writeFileSync(join(dir, name), text);
+    writeFileSync(join(dir, name), text, { flag: 'wx' });
   }
   deps.log(`已生成 ${dir}`);
   if (!types)

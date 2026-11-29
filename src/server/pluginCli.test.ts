@@ -1,5 +1,14 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
@@ -443,6 +452,27 @@ describe('enso-server plugin validate / init', () => {
     await runPluginCommand(['init', dir], d);
     expect(readFileSync(join(dir, 'view.html'), 'utf8')).toBe('mine\n');
     expect(call).not.toHaveBeenCalled();
+  });
+
+  it('init：目录里的符号链接不会把文件写到目标目录以外', async () => {
+    const root = tempDir();
+    const { deps: d } = deps();
+    const outside = join(root, 'outside');
+    mkdirSync(outside);
+
+    const dangling = join(root, 'dangling');
+    mkdirSync(dangling);
+    symlinkSync(join(outside, 'main.mjs'), join(dangling, 'main.mjs'));
+    await expect(runPluginCommand(['init', dangling], d)).rejects.toThrow('main.mjs');
+
+    const linkedTest = join(root, 'linked-test');
+    mkdirSync(linkedTest);
+    symlinkSync(outside, join(linkedTest, 'test'));
+    await expect(runPluginCommand(['init', linkedTest], d)).rejects.toThrow('test');
+
+    expect(readdirSync(outside)).toEqual([]);
+    expect(existsSync(join(dangling, 'enso-plugin.json'))).toBe(false);
+    expect(existsSync(join(linkedTest, 'enso-plugin.json'))).toBe(false);
   });
 });
 

@@ -323,6 +323,8 @@ export class ExtensionPluginService {
   private changeTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly logger: PluginLogger;
   private readonly logTail = new PluginLogTail();
+  /** 卸载时停掉的进程：退出比卸载晚，之后的输出与退出记录不能把删掉的日志再写回来 */
+  private readonly silencedProcesses = new WeakSet<PluginProcess>();
   /** 检查更新的结果，只在内存；装上不低于该版本的包后清掉 */
   private readonly updates = new Map<string, { version?: string; error?: string }>();
   private updateTimer: NodeJS.Timeout | null = null;
@@ -948,6 +950,8 @@ export class ExtensionPluginService {
       if (!record) return { ok: false, error: '插件未安装' };
       this.records = this.records.filter((r) => r.id !== id);
       this.persist();
+      const running = this.processes.get(id);
+      if (running) this.silencedProcesses.add(running);
       this.stopProcess(id);
       this.gate.forgetPlugin(id);
       if (this.badgeBoard.clearPlugin(id)) this.badgesChanged();
@@ -2184,7 +2188,10 @@ export class ExtensionPluginService {
             this.touch();
           onExit(unexpected);
         },
-        onLog: (level, message, source) => this.appendLog(manifest.id, level, message, source),
+        onLog: (level, message, source) => {
+          if (!this.silencedProcesses.has(proc))
+            this.appendLog(manifest.id, level, message, source);
+        },
         mirrorOutput: this.options.mirrorPluginOutput === true,
       },
       (pending) => {

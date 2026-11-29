@@ -722,6 +722,60 @@ describe('ExtensionPluginService', () => {
       expect(await service.logs('example.demo', { file: true })).toBe('');
     });
 
+    it('卸载后进程才退出：退出记录不再写回内存末尾和日志文件', async () => {
+      pluginLogging = true;
+      let exits = 0;
+      /** 真实进程收到 shutdown 后要过一会儿才退出，晚于 uninstall 返回 */
+      class SlowExitChild extends InProcessChild {
+        override emit(event: string | symbol, ...args: unknown[]): boolean {
+          if (event !== 'exit') return super.emit(event, ...args);
+          setTimeout(() => {
+            super.emit(event, ...args);
+            exits += 1;
+          }, 20);
+          return true;
+        }
+      }
+      const dir = temp('plugins-slow-exit-');
+      const svc = create({
+        root: dir,
+        hostVersion: '0.2.12',
+        hostPath: '/unused',
+        env: {},
+        fork: () => new SlowExitChild() as never,
+        pluginLoggingEnabled: () => true,
+        gate: {
+          fetch: vi.fn(),
+          notify: () => true,
+          composer: async () => null,
+          mcpTools: async () => [],
+          mcpCall: async () => ({ content: '', isError: false }),
+          now: () => Date.now(),
+        },
+      });
+      const staged = await svc.stage({
+        kind: 'dir',
+        path: writePlugin({ 'enso-plugin.json': manifest(), 'main.mjs': mainJs }),
+      });
+      if (!staged.ok) throw new Error(staged.error);
+      const committed = await svc.commit(staged.preview.token);
+      if (!committed.ok) throw new Error(committed.error);
+      await svc.setEnabled('example.demo', true);
+      await svc.callTool({
+        toolName: 'plugin_example-demo__lookup',
+        args: { q: 'x' },
+        sessionId: 's',
+        projectRoot: null,
+      });
+      // 安装时试加载的进程先退出
+      await vi.waitFor(() => expect(exits).toBe(1));
+      await svc.uninstall('example.demo');
+      await vi.waitFor(() => expect(exits).toBe(2));
+      expect(await svc.logs('example.demo')).toBe('');
+      expect(await svc.logs('example.demo', { file: true })).toBe('');
+      expect(existsSync(join(dir, 'logs', 'example.demo.log'))).toBe(false);
+    });
+
     it('默认关闭时只记内存末尾、不写盘，宿主错误状态与崩溃记录仍然可见', async () => {
       await install({ 'enso-plugin.json': withCommand(), 'main.mjs': noisy });
       await service.setEnabled('example.demo', true);
