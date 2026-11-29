@@ -1030,14 +1030,12 @@ export function promptRootFromMain(
   text: string,
   deliveryId: string,
   images?: AttachedImage[],
-  /** 只有经过 owner 身份核验的入口（秘书联系方式里绑定的本人）才传 */
-  ownerInput?: true,
   /** 忙即拒：用于 <secretary-flush>，不排队 */
   rejectWhenBusy?: true
 ): AgentActionResult {
   const identity = exactIdentity(sessionId);
   if (!identity) return { ok: false, error: STALE_SESSION_ERROR };
-  return promptSession(identity, text, images, deliveryId, undefined, ownerInput, rejectWhenBusy);
+  return promptSession(identity, text, images, deliveryId, undefined, rejectWhenBusy);
 }
 
 /**
@@ -1859,8 +1857,7 @@ function wirePairAgentBridge(): void {
       const rejected = botControlError(sessionId);
       if (rejected) return rejected;
       const identity = exactIdentity(sessionId);
-      // 配对手机是 owner 本人的设备
-      if (identity) promptSession(identity, text, images, randomUUID(), undefined, true);
+      if (identity) promptSession(identity, text, images, randomUUID());
     },
     steer: (sessionId, text, images) => {
       const rejected = botControlError(sessionId);
@@ -1988,7 +1985,7 @@ function wirePairSessionHost(): void {
       const identity = exactIdentity(sessionId);
       if (!identity) return { ok: false, error: STALE_SESSION_ERROR };
       return deliverQueuedOnce(identity.sessionId, queuedId, () =>
-        promptSession(identity, text, images, randomUUID(), undefined, true)
+        promptSession(identity, text, images, randomUUID())
       );
     },
     steer: (sessionId, text, images, queuedId) => {
@@ -3442,15 +3439,12 @@ export function registerAgentHandlers(): void {
       if (agentSessionIndex.isDetached(identity))
         return { ok: false, error: DETACHED_SESSION_ERROR };
       const typedImages = images as { data: string; mimeType: string }[] | undefined;
-      // 应用输入框：owner 本人在桌前输入
       return deliverQueuedOnce(identity.sessionId, queuedId, () =>
         promptSession(
           identity,
           withSecretaryImagePaths(identity.sessionId, text as string, typedImages),
           typedImages,
-          deliveryId,
-          undefined,
-          true
+          deliveryId
         )
       );
     }
@@ -3485,9 +3479,7 @@ export function registerAgentHandlers(): void {
           identity,
           withSecretaryImagePaths(identity.sessionId, text as string, typedImages),
           typedImages,
-          deliveryId,
-          undefined,
-          true
+          deliveryId
         )
       );
     }
