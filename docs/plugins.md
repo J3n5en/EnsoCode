@@ -24,7 +24,7 @@
 
 - 开发模式：从目录安装的插件，在设置页插件详情里打开「开发模式」，或 `enso-server plugin dev <id>`（`dev-off` 关闭）。目录里的文件改动停下约 400ms 后自动从来源重装；隐藏文件、`node_modules` 和 zip 的改动不算。授权没变大时直接替换，变大时停下并在插件行显示错误，需要「从来源重新安装」走确认。开关只在内存里，重启后关闭。
 - 打包：`enso-server plugin pack <目录> [--out <zip>]` 先按安装时的规则校验清单，再把目录打成 zip，排除隐藏文件、`node_modules`、`test/`、zip 和 `enso-testing.mjs`。条目按路径排序、时间戳固定，同样的内容得到同样的 sha256，输出里给出大小和哈希。
-- 测试：`enso-server plugin testing <目录>` 写入零依赖的 `enso-testing.mjs` 和示例 `test/main.test.mjs`。`mountMain(activate, { config?, host? })` 用一个假的 `enso` 调起 `activate`，返回 `tool(name, args, ctx?)`、`command(id, ctx?)`、`fire(event, data, ctx?)`、`schedule(id)`、`method(name, args, ctx?)`、`turnEnd(sessionId)` 去调注册的处理函数；宿主调用记在 `calls` 里（如 `{ api: 'ui.status.update', args }`），返回值由 `host['ui.status.update']` 这样的函数提供。在插件目录运行 `node --test`。
+- 测试：`init` 生成的插件已经带好 `enso-testing.mjs` 和调用 `hello` 工具的 `test/main.test.mjs`；已有插件用 `enso-server plugin testing <目录>` 写入零依赖的 `enso-testing.mjs` 和示例 `test/main.test.mjs`。`mountMain(activate, { config?, host? })` 用一个假的 `enso` 调起 `activate`，返回 `tool(name, args, ctx?)`、`command(id, ctx?)`、`fire(event, data, ctx?)`、`schedule(id)`、`method(name, args, ctx?)`、`turnEnd(sessionId)` 去调注册的处理函数；宿主调用记在 `calls` 里（如 `{ api: 'ui.status.update', args }`），返回值由 `host['ui.status.update']` 这样的函数提供。在插件目录运行 `node --test`。
 
 ## 清单 `enso-plugin.json`
 
@@ -212,12 +212,14 @@ export function onLoad(enso) {}
 
 ```js
 /** @type {import('enso-plugin').EnsoView} */
-const enso = window.enso;
+const enso = /** @type {any} */ (window).enso;
 ```
+
+`window.enso` 没有全局类型声明，先转成 `any` 再标成 `EnsoView`，之后的调用照样有类型检查。
 
 清单用 `import('enso-plugin').EnsoPluginManifest`（作者写的 JSON，版本约束是 `engines.enso`）。解析之后的形状是 `ExtensionPluginManifest`（`ensoRange`）。
 
-`enso-server plugin init <目录> [--id <id>]` 会生成带上述引用的最小插件。`enso-server plugin validate <目录>` 用同一套清单校验检查 `enso-plugin.json`，并确认 `main` / `renderer` 指向的文件存在；失败时错误打到 stderr，退出码为 1。
+`enso-server plugin init <目录> [--id <id>] [--ui] [--view]` 生成带上述引用的最小插件：清单、带 `hello` 工具的 `main.mjs`、`jsconfig.json`，以及能直接 `node --test` 的 `enso-testing.mjs` 和 `test/main.test.mjs`。`--ui` 加渲染模块 `ui.js`，`--view` 加侧栏页面（`view.html` 引用 `view.js`）和它调用的 `renderer.handle` 方法。不覆盖已有文件；找不到 `types/enso-plugin.d.ts`（不在 EnsoCode 仓库里）时提示手改 `jsconfig.json` 的 `paths`。写插件的流程和常见坑见仓库里的 [`enso-plugin` skill](../.agents/skills/enso-plugin/SKILL.md)。`enso-server plugin validate <目录>` 用同一套清单校验检查 `enso-plugin.json`，并确认 `main` / `renderer` 指向的文件存在；失败时错误打到 stderr，退出码为 1。
 
 ## `main.mjs`
 

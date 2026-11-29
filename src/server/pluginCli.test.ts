@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
@@ -269,6 +269,8 @@ describe('enso-server plugin', () => {
 });
 
 const scratch: string[] = [];
+/** 这些用例要起 tsc 和 node --test 子进程，机器负载高时 5 秒默认超时不够 */
+const SPAWN_TIMEOUT_MS = 60_000;
 
 afterEach(() => {
   for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -360,40 +362,108 @@ describe('enso-server plugin validate / init', () => {
     expect(call).not.toHaveBeenCalled();
   });
 
-  it('init：生成最小插件并通过 validate；拒绝覆盖和非法 id', async () => {
+  it(
+    'init：默认插件能类型检查、自带测试能通过、能 validate 和 pack',
+    async () => {
+      const root = tempDir();
+      const { out, call, deps: d } = deps();
+      await runPluginCommand(['init', 'hello', '--id', 'enso.example.hello'], { ...d, cwd: root });
+      expect(call).not.toHaveBeenCalled();
+      const dir = join(root, 'hello');
+      const manifest = JSON.parse(readFileSync(join(dir, 'enso-plugin.json'), 'utf8'));
+      expect(manifest).toMatchObject({
+        schemaVersion: 1,
+        id: 'enso.example.hello',
+        main: 'main.mjs',
+      });
+      expect(manifest.renderer).toBeUndefined();
+      expect(manifest.permissions).toEqual(['agent.tool']);
+      expect(manifest.contributes.agentTools[0].name).toBe('hello');
+      expect(existsSync(join(dir, 'ui.js'))).toBe(false);
+      expect(out.join('\n')).toContain('node --test');
+      await runPluginCommand(['validate', dir], d);
+      expect(out.join('\n')).toContain('通过');
+      typecheck(dir);
+      expect(nodeTest(dir)).toMatch(/# pass 1\b/);
+      await runPluginCommand(['pack', dir, '--out', join(root, 'hello.zip')], d);
+      expect(out.join('\n')).toMatch(/enso\.example\.hello 0\.1\.0 → .*hello\.zip/);
+    },
+    SPAWN_TIMEOUT_MS
+  );
+
+  it(
+    'init --ui --view：渲染模块和侧栏页面都能类型检查，页面调用的方法有测试',
+    async () => {
+      const root = tempDir();
+      const { deps: d } = deps();
+      for (const flags of [['--ui'], ['--view'], ['--view', '--ui']]) {
+        const dir = join(root, flags.join('').replaceAll('-', ''));
+        await runPluginCommand(['init', dir, ...flags], d);
+        await runPluginCommand(['validate', dir], d);
+        const manifest = JSON.parse(readFileSync(join(dir, 'enso-plugin.json'), 'utf8'));
+        const ui = flags.includes('--ui');
+        const view = flags.includes('--view');
+        expect(manifest.renderer).toBe(ui ? 'ui.js' : undefined);
+        expect(manifest.permissions.includes('ui.slot')).toBe(ui);
+        expect(manifest.permissions.includes('ui.view')).toBe(view);
+        expect(existsSync(join(dir, 'view.html'))).toBe(view);
+        typecheck(dir);
+        expect(nodeTest(dir)).toMatch(view ? /# pass 2\b/ : /# pass 1\b/);
+      }
+      const viewDir = join(root, 'view');
+      expect(readFileSync(join(viewDir, 'view.html'), 'utf8')).toContain('<script src="view.js">');
+      const viewSource = readFileSync(join(viewDir, 'view.js'), 'utf8');
+      writeFileSync(join(viewDir, 'view.js'), viewSource.replace('enso.call(', 'enso.cal('));
+      expect(() => typecheck(viewDir)).toThrow();
+    },
+    SPAWN_TIMEOUT_MS
+  );
+
+  it('init：参数严格解析，不覆盖已有文件，拒绝非法 id', async () => {
     const root = tempDir();
-    const { out, call, deps: d } = deps();
-    await runPluginCommand(['init', 'hello', '--id', 'enso.example.hello'], { ...d, cwd: root });
-    expect(call).not.toHaveBeenCalled();
-    const dir = join(root, 'hello');
-    const manifest = JSON.parse(readFileSync(join(dir, 'enso-plugin.json'), 'utf8'));
-    expect(manifest).toMatchObject({
-      schemaVersion: 1,
-      id: 'enso.example.hello',
-      main: 'main.mjs',
-      renderer: 'ui.js',
-    });
-    expect(manifest.contributes.agentTools[0].name).toBe('hello');
-    expect(readFileSync(join(dir, 'main.mjs'), 'utf8')).toContain("import('enso-plugin').EnsoMain");
-    expect(readFileSync(join(dir, 'ui.js'), 'utf8')).toContain("import('enso-plugin').EnsoUi");
-    expect(readFileSync(join(dir, 'jsconfig.json'), 'utf8')).toContain('enso-plugin.d.ts');
-    await runPluginCommand(['validate', dir], d);
-    expect(out.join('\n')).toContain('通过');
-    execFileSync(
-      process.execPath,
-      [
-        join(process.cwd(), 'node_modules/typescript/bin/tsc'),
-        '-p',
-        join(dir, 'jsconfig.json'),
-        '--pretty',
-        'false',
-        '--noEmit',
-      ],
-      { encoding: 'utf8' }
-    );
-    await expect(runPluginCommand(['init', dir], d)).rejects.toThrow('已经有');
+    const { call, deps: d } = deps();
+    for (const flags of [['--ui', '--ui'], ['--bogus'], ['--id'], ['--id', 'a.b', '--id', 'c.d']])
+      await expect(runPluginCommand(['init', join(root, 'x'), ...flags], d)).rejects.toThrow(
+        '用法'
+      );
+    expect(existsSync(join(root, 'x'))).toBe(false);
     await expect(
       runPluginCommand(['init', join(root, 'nope'), '--id', 'Hello'], d)
     ).rejects.toThrow('id 不合法');
+
+    const dir = join(root, 'taken');
+    mkdirSync(join(dir, 'test'), { recursive: true });
+    writeFileSync(join(dir, 'test', 'main.test.mjs'), 'mine\n');
+    await expect(runPluginCommand(['init', dir], d)).rejects.toThrow('test/main.test.mjs');
+    expect(readFileSync(join(dir, 'test', 'main.test.mjs'), 'utf8')).toBe('mine\n');
+    expect(existsSync(join(dir, 'enso-plugin.json'))).toBe(false);
+    rmSync(join(dir, 'test'), { recursive: true });
+    writeFileSync(join(dir, 'view.html'), 'mine\n');
+    await expect(runPluginCommand(['init', dir, '--view'], d)).rejects.toThrow('view.html');
+    await runPluginCommand(['init', dir], d);
+    expect(readFileSync(join(dir, 'view.html'), 'utf8')).toBe('mine\n');
+    expect(call).not.toHaveBeenCalled();
   });
 });
+
+// 在插件目录里跑 `tsc -p jsconfig.json`，和用户的用法一致；临时目录在 macOS 上经过符号链接
+function typecheck(dir: string): void {
+  execFileSync(
+    process.execPath,
+    [
+      join(process.cwd(), 'node_modules/typescript/bin/tsc'),
+      '-p',
+      'jsconfig.json',
+      '--pretty',
+      'false',
+    ],
+    { cwd: dir, encoding: 'utf8' }
+  );
+}
+
+function nodeTest(dir: string): string {
+  return execFileSync(process.execPath, ['--test', '--test-reporter=tap'], {
+    cwd: dir,
+    encoding: 'utf8',
+  });
+}

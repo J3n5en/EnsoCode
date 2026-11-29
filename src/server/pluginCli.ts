@@ -1,4 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isPluginId, parseExtensionPluginManifest } from '@shared/extensionPlugins/manifest';
@@ -31,7 +38,8 @@ export const PLUGIN_USAGE = `用法: enso-server plugin <action>
   config <id> key=value ...    设置；key= 留空则在终端里输入（不进 shell 历史）
            [--unset key]       清除某项
   validate <目录>              校验 enso-plugin.json，并确认 main / renderer 入口存在
-  init <目录> [--id <id>]      生成最小插件（清单、main.mjs、ui.js、类型引用）
+  init <目录> [--id <id>]      生成最小插件（清单、带 hello 工具的 main.mjs、测试、类型引用）
+           [--ui] [--view]     --ui 加渲染模块 ui.js，--view 加侧栏页面
   pack <目录> [--out <zip>]    校验后打成确定性 zip（排除隐藏文件、node_modules、test/），输出 sha256
   testing <目录>               写入 enso-testing.mjs 与 test/main.test.mjs，用 node --test 测 main.mjs`;
 
@@ -293,8 +301,6 @@ function runTesting(target: string, deps: PluginCliDeps): void {
   deps.log(`已写入 enso-testing.mjs，运行：cd ${dir} && node --test`);
 }
 
-const SCAFFOLD_FILES = ['enso-plugin.json', 'main.mjs', 'ui.js', 'jsconfig.json'] as const;
-
 function pluginDir(target: string, cwd: string): string {
   return resolve(cwd, target);
 }
@@ -366,16 +372,39 @@ function typesDeclaration(): string | null {
   return null;
 }
 
-function parseInitId(flags: string[]): string | undefined {
-  let id: string | undefined;
+/**
+ * jsconfig 里指向类型声明的路径。tsc 按逻辑路径还是真实路径解析 jsconfig 所在目录取决于调用方式，
+ * 路径上有符号链接（macOS 的 /tmp、/var）时两者算出的相对路径不同，这时写绝对路径。
+ */
+function typesReference(dir: string, types: string): string {
+  const rel = relative(dir, types);
+  const fromReal = resolve(realpathSync(dir), rel);
+  const same = existsSync(fromReal) && realpathSync(fromReal) === realpathSync(types);
+  return (same ? rel : types).split('\\').join('/');
+}
+
+interface InitOptions {
+  id: string | undefined;
+  ui: boolean;
+  view: boolean;
+}
+
+function parseInitFlags(flags: string[]): InitOptions {
+  const options: InitOptions = { id: undefined, ui: false, view: false };
   for (let i = 0; i < flags.length; i++) {
-    const flag = flags[i] ?? '';
-    if (flag !== '--id') throw new Error(PLUGIN_USAGE);
+    const flag = flags[i];
+    if (flag === '--ui' || flag === '--view') {
+      const key = flag === '--ui' ? 'ui' : 'view';
+      if (options[key]) throw new Error(PLUGIN_USAGE);
+      options[key] = true;
+      continue;
+    }
+    if (flag !== '--id' || options.id !== undefined) throw new Error(PLUGIN_USAGE);
     const value = flags[++i];
-    if (!value || value.startsWith('--') || id !== undefined) throw new Error(PLUGIN_USAGE);
-    id = value;
+    if (!value || value.startsWith('--')) throw new Error(PLUGIN_USAGE);
+    options.id = value;
   }
-  return id;
+  return options;
 }
 
 function defaultPluginId(dir: string): string {
@@ -393,7 +422,8 @@ function displayName(id: string): string {
   return (last.charAt(0).toUpperCase() + last.slice(1)).slice(0, 60);
 }
 
-function jsconfig(typesPath: string) {
+/** init 生成的 jsconfig.json；`include` 只放能在 strict 下通过类型检查的源码 */
+export function pluginJsconfig(typesPath: string, include: readonly string[]) {
   return {
     compilerOptions: {
       checkJs: true,
@@ -409,19 +439,17 @@ function jsconfig(typesPath: string) {
       types: [],
       paths: { 'enso-plugin': [typesPath] },
     },
-    include: ['main.mjs', 'ui.js'],
+    include: [...include],
   };
 }
 
-const MAIN_SOURCE = `/**
- * @param {import('enso-plugin').EnsoMain} enso
- */
+const mainSource = (view: boolean) => `/** @param {unknown} name */
+const greet = (name) => \`hello \${typeof name === 'string' && name ? name : 'world'}\`;
+
+/** @param {import('enso-plugin').EnsoMain} enso */
 export function activate(enso) {
-  enso.tools.register('hello', async (args) => {
-    const name = typeof args.name === 'string' ? args.name : 'world';
-    return \`hello \${name}\`;
-  });
-}
+  enso.tools.register('hello', async (args) => greet(args.name));
+${view ? "  // view.js 用 enso.call('greet', name) 调这里\n  enso.renderer.handle('greet', async (name) => greet(name));\n" : ''}}
 `;
 
 const UI_SOURCE = `/**
@@ -435,26 +463,71 @@ export function onLoad(enso) {
 }
 `;
 
-function runInit(target: string, flags: string[], deps: PluginCliDeps): void {
-  const dir = pluginDir(target, deps.cwd);
-  const id = parseInitId(flags) ?? defaultPluginId(dir);
-  if (!isPluginId(id)) throw new Error('id 不合法');
-  if (existsSync(dir)) {
-    if (!statSync(dir).isDirectory()) throw new Error('找不到插件目录');
-    const clash = SCAFFOLD_FILES.find((name) => existsSync(join(dir, name)));
-    if (clash) throw new Error(`目录里已经有 ${clash}`);
-  } else mkdirSync(dir, { recursive: true });
-  const types = typesDeclaration();
-  const typesPath = types ? relative(dir, types).split('\\').join('/') : 'enso-plugin.d.ts';
+const VIEW_HTML = `<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      :root { color-scheme: light dark; }
+      body { margin: 0; padding: 10px; font: 13px system-ui, sans-serif; }
+    </style>
+  </head>
+  <body>
+    <input id="name" placeholder="name" />
+    <button id="greet">Greet</button>
+    <p id="out"></p>
+    <script src="view.js"></script>
+  </body>
+</html>
+`;
+
+const VIEW_SOURCE = `/** @type {import('enso-plugin').EnsoView} */
+const enso = /** @type {any} */ (window).enso;
+const input = /** @type {HTMLInputElement} */ (document.getElementById('name'));
+const out = /** @type {HTMLElement} */ (document.getElementById('out'));
+
+document.getElementById('greet')?.addEventListener('click', async () => {
+  out.textContent = String(await enso.call('greet', input.value));
+});
+`;
+
+const testSource = (view: boolean) => `import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { mountMain } from '../enso-testing.mjs';
+import { activate } from '../main.mjs';
+
+test('hello 工具返回问候', async () => {
+  const plugin = await mountMain(activate);
+  assert.equal(await plugin.tool('hello', { name: 'Enso' }), 'hello Enso');
+  assert.equal(await plugin.tool('hello', {}), 'hello world');
+});
+${
+  view
+    ? `
+test('greet 方法供侧栏页面调用', async () => {
+  const plugin = await mountMain(activate);
+  assert.equal(await plugin.method('greet', 'Enso'), 'hello Enso');
+});
+`
+    : ''
+}`;
+
+/** init 写出的全部文件，按相对路径 */
+function scaffoldFiles(
+  id: string,
+  typesPath: string,
+  { ui, view }: InitOptions
+): [string, string][] {
+  const name = displayName(id);
   const manifest = {
     schemaVersion: 1,
     id,
-    name: displayName(id),
+    name,
     version: '0.1.0',
     description: '',
     main: 'main.mjs',
-    renderer: 'ui.js',
-    permissions: ['agent.tool', 'ui.slot'],
+    ...(ui ? { renderer: 'ui.js' } : {}),
+    permissions: ['agent.tool', ...(ui ? ['ui.slot'] : []), ...(view ? ['ui.view'] : [])],
     contributes: {
       agentTools: [
         {
@@ -466,11 +539,51 @@ function runInit(target: string, flags: string[], deps: PluginCliDeps): void {
           },
         },
       ],
+      ...(view ? { views: [{ id: 'main', title: name.slice(0, 40), entry: 'view.html' }] } : {}),
     },
   };
-  writeFileSync(join(dir, 'enso-plugin.json'), `${JSON.stringify(manifest, null, 2)}\n`);
-  writeFileSync(join(dir, 'main.mjs'), MAIN_SOURCE);
-  writeFileSync(join(dir, 'ui.js'), UI_SOURCE);
-  writeFileSync(join(dir, 'jsconfig.json'), `${JSON.stringify(jsconfig(typesPath), null, 2)}\n`);
+  const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
+  const sources = ['main.mjs', ...(ui ? ['ui.js'] : []), ...(view ? ['view.js'] : [])];
+  return [
+    ['enso-plugin.json', json(manifest)],
+    ['main.mjs', mainSource(view)],
+    ...(ui ? ([['ui.js', UI_SOURCE]] as [string, string][]) : []),
+    ...(view
+      ? ([
+          ['view.html', VIEW_HTML],
+          ['view.js', VIEW_SOURCE],
+        ] as [string, string][])
+      : []),
+    ['jsconfig.json', json(pluginJsconfig(typesPath, sources))],
+    ['enso-testing.mjs', PLUGIN_TESTING_SOURCE],
+    ['test/main.test.mjs', testSource(view)],
+  ];
+}
+
+function runInit(target: string, flags: string[], deps: PluginCliDeps): void {
+  const dir = pluginDir(target, deps.cwd);
+  const options = parseInitFlags(flags);
+  const id = options.id ?? defaultPluginId(dir);
+  if (!isPluginId(id)) throw new Error('id 不合法');
+  if (existsSync(dir) && !statSync(dir).isDirectory()) throw new Error('找不到插件目录');
+  mkdirSync(dir, { recursive: true });
+  const types = typesDeclaration();
+  const files = scaffoldFiles(id, types ? typesReference(dir, types) : 'enso-plugin.d.ts', options);
+  const clash = files.find(([name]) => existsSync(join(dir, name)));
+  if (clash) throw new Error(`目录里已经有 ${clash[0]}`);
+  for (const [name, text] of files) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), text);
+  }
   deps.log(`已生成 ${dir}`);
+  if (!types)
+    deps.log(
+      '⚠ 没找到 types/enso-plugin.d.ts：类型检查前把 jsconfig.json 里 paths.enso-plugin 改成 EnsoCode 仓库里这份声明的路径'
+    );
+  deps.log('下一步：');
+  deps.log(`  cd ${dir}`);
+  deps.log('  npx -p typescript tsc -p jsconfig.json   类型检查');
+  deps.log('  node --test                             跑 test/ 里的测试');
+  deps.log('  enso-server plugin validate .           校验清单和入口');
+  deps.log('  enso-server plugin pack .               打包成 zip');
 }
