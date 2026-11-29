@@ -15,6 +15,7 @@ import { setPluginFileViewers } from './fileViewers';
 import { createRendererDeps, loadPluginRenderer } from './loader';
 import { setPluginIcons } from './PluginIcon';
 import { disposePluginRenderer, syncPluginRenderers } from './rendererReload';
+import { startSessionBadgeSync } from './sessionBadges';
 import { handleSessionRequest, type SessionRequest } from './sessionBridge';
 import { pluginStatusRefs, setPluginStatusItems } from './statusItems';
 import { setPluginTriggers } from './triggers';
@@ -114,6 +115,7 @@ export function PluginUiHost() {
     };
     reload();
     const unsubscribe = window.electronAPI.extensionPlugins.onChanged(reload);
+    const stopSessionBadges = startSessionBadgeSync(window.electronAPI.extensionPlugins);
     const unsubscribeDraft = window.electronAPI.extensionPlugins.onDraftRequest((request) => {
       if (
         request.op === 'focusSession' ||
@@ -147,6 +149,7 @@ export function PluginUiHost() {
       generation += 1;
       unsubscribe();
       unsubscribeDraft();
+      stopSessionBadges();
       setPluginCommands([]);
       setPluginTriggers([]);
       setPluginViews([]);
