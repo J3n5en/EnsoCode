@@ -3323,6 +3323,71 @@ describe('SessionSupervisor custom parent system prompt', () => {
     await supervisor.shutdown();
   });
 
+  it('child 正在创建时收到 dismiss：等该代启动落地后清理，不遗留孤儿 child', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-dispatch-dismiss-race-')),
+    });
+    supervisor.handleCommand({ type: 'spawn-parent', identity: parent, cwd: '/workspace', model });
+    await waitFor(events, 'parent-ready');
+    const paused = Promise.withResolvers<void>();
+    let creating = false;
+    mocks.createAgentSession.mockImplementationOnce(async (options: Record<string, unknown>) => {
+      creating = true;
+      await paused.promise;
+      return { session: session(options) };
+    });
+    const identity = { ...child, typeKey: 'builtin:worker' as const };
+    supervisor.handleCommand({
+      type: 'spawn-child',
+      identity,
+      cwd: '/workspace',
+      config: {
+        typeKey: 'builtin:worker',
+        displayName: 'Worker',
+        description: 'Worker',
+        spawnSpecId: 'slow-spawn',
+        systemPrompt: 'worker role',
+        model,
+        tools: 'all',
+        skillPaths: [],
+        skillBindingIds: [],
+        mcpServers: [],
+        mcpBindingIds: [],
+        systemPromptHash: 'worker-hash',
+      },
+    });
+    try {
+      await settleUntil(() => creating);
+      expect(creating).toBe(true);
+      // Main 等 ready 超时后的清理：此时 worker 还在 await 建会话
+      supervisor.handleCommand({ type: 'dismiss-child', parent, child: identity, notify: false });
+      await settle();
+      paused.resolve();
+      await waitFor(events, 'child-ready');
+      await settleUntil(() => events.some((event) => event.type === 'child-ended'));
+      expect((mocks.sessions[1] as ReturnType<typeof session>).dispose).toHaveBeenCalledOnce();
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: 'child-ended',
+          identity: expect.objectContaining({ sessionId: child.sessionId }),
+        })
+      );
+      expect(
+        events.some(
+          (event) =>
+            event.type === 'status' &&
+            event.identity.sessionId === parent.sessionId &&
+            event.status === 'failed'
+        )
+      ).toBe(false);
+    } finally {
+      await supervisor.shutdown();
+    }
+  });
+
   it('resume-coworker 失败只记日志，不把父会话标成 failed', async () => {
     const events: AgentWorkerEvent[] = [];
     const supervisor = new SessionSupervisor({

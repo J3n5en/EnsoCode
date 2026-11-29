@@ -2078,8 +2078,11 @@ export class SessionSupervisor {
     this.pendingCommands.set(scopeId, (this.pendingCommands.get(scopeId) ?? 0) + 1);
     const spawning = command.type === 'spawn-parent' ? command.identity : undefined;
     if (spawning) this.spawning.set(spawning.sessionId, spawning);
+    // dismiss-child 与同一 child 的 spawn-child 同门排队：Main 等 ready 超时后的清理若抢在
+    // 建会话落地之前执行就是 no-op，之后落地的 child 无人认领。
+    const gateKey = command.type === 'dismiss-child' ? command.child.sessionId : identity.sessionId;
     void this.gate
-      .run(identity.sessionId, () => this.execute(command))
+      .run(gateKey, () => this.execute(command))
       .finally(() => {
         const count = (this.pendingCommands.get(scopeId) ?? 1) - 1;
         if (count) this.pendingCommands.set(scopeId, count);
