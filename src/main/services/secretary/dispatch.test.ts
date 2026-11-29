@@ -166,6 +166,8 @@ interface Harness {
   appliedProfiles: SecretaryProfileDraft[];
   appliedSkills: SecretarySkillDraft[];
   appliedTools: SecretaryToolDraft[];
+  /** 每次确认交给写盘服务的旧版本底：卡片 diff 的那一份 */
+  appliedBases: unknown[];
   projects: ProjectAuthority[];
   conversations: ConversationAuthority[];
   statuses: Map<string, SecretarySessionStatus>;
@@ -224,6 +226,7 @@ function harness(
     appliedProfiles: [],
     appliedSkills: [],
     appliedTools: [],
+    appliedBases: [],
     projects: options.projects ?? [localProject()],
     conversations: options.conversations ?? [rootConversation('c1')],
     statuses: new Map(Object.entries(options.statuses ?? {})),
@@ -259,12 +262,14 @@ function harness(
       h.appliedProfiles.push(draft);
       return { ok: true };
     },
-    applySkill: async (draft) => {
+    applySkill: async (draft, _conv, base) => {
       h.appliedSkills.push(draft);
+      h.appliedBases.push(base);
       return { ok: true };
     },
-    applyTool: async (draft) => {
+    applyTool: async (draft, _conv, base) => {
       h.appliedTools.push(draft);
+      h.appliedBases.push(base);
       return { ok: true };
     },
     persona: () => '',
@@ -3250,8 +3255,28 @@ describe('resolveProposal', () => {
 
     expect(result.ok && result.proposal.status).toBe('succeeded');
     expect(h.appliedSkills).toEqual([draft]);
+    expect(h.appliedBases).toEqual([{ previous: undefined }]);
     expect(h.file.outbox.at(-1)).toMatchObject({ proposalId: 'p1', status: 'succeeded' });
     expect(h.created).toEqual([]);
+  });
+
+  it('确认 skill 更新提案时把提案创建时的旧版本交给写盘服务比对', async () => {
+    const h = harness();
+    const previous = { description: '旧描述', body: '# 旧步骤' };
+    h.file.proposals.p1 = {
+      id: 'p1',
+      secretaryConversationId: 'sec-1',
+      createdAt: NOW,
+      updatedAt: NOW,
+      status: 'pending',
+      kind: 'skill',
+      draft: { name: 'deploy-check', description: 'd', body: 'b' },
+      previous,
+    };
+
+    await resolveProposal(h.ports, 'p1', 'confirm');
+
+    expect(h.appliedBases).toEqual([{ previous }]);
   });
 
   it('拒绝 skill 提案不写盘', async () => {
@@ -3318,6 +3343,7 @@ describe('resolveProposal', () => {
     const result = await resolveProposal(h.ports, 'p1', 'confirm');
     expect(result.ok && result.proposal.status).toBe('succeeded');
     expect(h.appliedTools).toEqual([draft]);
+    expect(h.appliedBases).toEqual([{ previous: undefined }]);
     expect(h.created).toEqual([]);
   });
 });

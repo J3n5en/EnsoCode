@@ -180,7 +180,7 @@ describe('skill_propose', () => {
 describe('skill save and delete', () => {
   it('写盘后审计并释放会话', async () => {
     const h = harness();
-    expect(await h.service.save(draft, 'sec-1')).toEqual({ ok: true, name: 'deploy-check' });
+    expect(await h.service.save(draft, 'sec-1', {})).toEqual({ ok: true, name: 'deploy-check' });
     expect(readSecretarySkill(dir, 'deploy-check')).toEqual(draft);
     expect(h.audits).toEqual([
       {
@@ -196,9 +196,39 @@ describe('skill save and delete', () => {
     expect(h.notified).toBe(1);
   });
 
+  it('盘上仍是提案时的旧版本：照常覆盖', async () => {
+    const old = { description: '旧描述', body: '# 旧步骤' };
+    writeSecretarySkill(dir, { ...draft, ...old });
+    const h = harness();
+    expect(await h.service.save(draft, 'sec-1', { previous: old })).toEqual({
+      ok: true,
+      name: 'deploy-check',
+    });
+    expect(readSecretarySkill(dir, 'deploy-check')).toEqual(draft);
+  });
+
+  it('确认前旧版本已被别处改过或新建时已有同名：不写盘，报版本过期', async () => {
+    const other = { ...draft, description: '别的提案写的', body: '# 别的步骤' };
+    writeSecretarySkill(dir, other);
+    const h = harness();
+    const stale = { ok: false, error: '现有版本在提案之后已被改动，请重新提案' };
+    expect(
+      await h.service.save(draft, 'sec-1', {
+        previous: { description: '旧描述', body: '# 旧步骤' },
+      })
+    ).toEqual(stale);
+    expect(await h.service.save(draft, 'sec-1', {})).toEqual(stale);
+    expect(readSecretarySkill(dir, 'deploy-check')).toEqual(other);
+    expect(h.audits.map((entry) => [entry.op, entry.ok, entry.detail])).toEqual([
+      ['skill_save', false, 'stale-base'],
+      ['skill_save', false, 'stale-base'],
+    ]);
+    expect(h.released).toBe(0);
+  });
+
   it('写入失败时审计记失败并带原因', async () => {
     const h = harness();
-    const result = await h.service.save({ ...draft, name: 'Bad Name' }, 'sec-1');
+    const result = await h.service.save({ ...draft, name: 'Bad Name' }, 'sec-1', {});
     expect(result).toEqual({ ok: false, error: 'invalid skill name' });
     expect(h.audits).toEqual([
       {

@@ -36,6 +36,21 @@ vi.mock('@/stores/sessions', () => ({
   useSessionsStore: (selector: (s: { conversations: Record<string, never> }) => unknown) =>
     selector({ conversations: {} }),
 }));
+// diff 高亮由 EditDiff 自己的测试覆盖；这里只验更新卡把哪几份新旧文本交给了它
+vi.mock('../chat/EditDiff', () => ({
+  EditDiff: ({
+    path,
+    snapshot,
+  }: {
+    path: string;
+    snapshot: { oldText: string; newText: string };
+  }) =>
+    createElement(
+      'pre',
+      { 'data-enso': 'mock-edit-diff', 'data-path': path },
+      `${snapshot.oldText}=>${snapshot.newText}`
+    ),
+}));
 
 vi.mock('@/stores/settings', () => ({
   useSettingsStore: (
@@ -97,6 +112,40 @@ const buttons = (html: string): string[] =>
   [...html.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((match) =>
     match[1].replace(/<[^>]+>/g, '')
   );
+
+/** 真挂载一张卡：懒加载的 diff 块要等动态 import 落地才画出来 */
+async function mount(proposalId: string) {
+  const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
+  vi.stubGlobal('window', window);
+  vi.stubGlobal('document', window.document);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const container = window.document.getElementById('root') as unknown as HTMLElement;
+  const root: Root = createRoot(container);
+  await act(async () => root.render(createElement(SecretaryProposalRow, { proposalId })));
+  // 等的是 Suspense 真的落地（占位消失），不是固定几拍：文件里第一次挂载要冷加载 diff 块，慢机器上耗时没有上限
+  const settle = () =>
+    vi.waitFor(async () => {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(container.textContent).not.toContain('[Loading diff…]');
+    });
+  await settle();
+  const diffs = () =>
+    [...container.querySelectorAll('[data-enso="mock-edit-diff"]')].map((el) => ({
+      path: el.getAttribute('data-path'),
+      text: el.textContent ?? '',
+    }));
+  return {
+    container,
+    diffs,
+    settle,
+    unmount: async () => {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    },
+  };
+}
 
 describe('secretaryProposalId', () => {
   it('只认派活类工具结果里的待确认提案', () => {
@@ -319,13 +368,63 @@ describe('SecretaryProposalRow skill proposals', () => {
     expect(buttons(html)).toEqual(['[Confirm]', '[Reject]']);
   });
 
-  it('同名更新时标出更新，并摊开现有版本', () => {
-    const html = renderSkill({
-      previous: { description: '旧描述', body: '# 旧步骤' },
-    } as Partial<SecretaryProposal>);
+  it('新建没有旧版本：不出改动 diff，照旧给完整内容', () => {
+    const html = renderSkill();
+    expect(html).not.toContain('secretary-proposal-diff');
+    expect(html).not.toContain('[Show the changes]');
+  });
+
+  it('同名更新待确认：标出更新，默认展开新旧 SKILL.md 的 diff，完整新内容仍可看', async () => {
+    const previous = { description: '旧描述', body: '# 旧步骤' };
+    const html = renderSkill({ previous } as Partial<SecretaryProposal>);
     expect(html).toContain('[Update]');
-    expect(html).toContain('[Show the current version]');
-    expect(html).toContain('旧步骤');
+    expect(html).toContain('[Show the content]');
+    expect(html).toMatch(/aria-expanded="true"[^>]*>.*\[Show the changes\]/);
+    expect(buttons(html)).toEqual(['[Show the changes]', '[Confirm]', '[Reject]']);
+
+    const card = await mount('pr3');
+    expect(card.diffs()).toEqual([
+      {
+        path: 'deploy-check/SKILL.md',
+        text:
+          '---\nname: deploy-check\ndescription: 旧描述\n---\n\n# 旧步骤\n' +
+          '=>---\nname: deploy-check\ndescription: 发布前跑一遍\n---\n\n# 步骤\n\n- 跑测试\n',
+      },
+    ]);
+    await card.unmount();
+  });
+
+  it('确认后 diff 折起但还能点开回看', async () => {
+    h.extra = {
+      pr3: {
+        ...skillProposal,
+        status: 'succeeded',
+        previous: { description: '旧描述', body: '# 旧步骤' },
+      },
+    };
+    const card = await mount('pr3');
+    expect(card.container.textContent).toContain('[Skill saved]');
+    expect(card.diffs()).toEqual([]);
+    const toggle = card.container.querySelector(
+      '[data-enso="secretary-proposal-diff-toggle"]'
+    ) as unknown as HTMLElement;
+    await act(async () => toggle.click());
+    await card.settle();
+    expect(card.diffs().map((diff) => diff.path)).toEqual(['deploy-check/SKILL.md']);
+    await card.unmount();
+  });
+
+  it('内容原样重提：说明与现有版本相同，不画空 diff', async () => {
+    h.extra = {
+      pr3: {
+        ...skillProposal,
+        previous: { description: '发布前跑一遍', body: '# 步骤\n\n- 跑测试' },
+      },
+    };
+    const card = await mount('pr3');
+    expect(card.diffs()).toEqual([]);
+    expect(card.container.textContent).toContain('[Same as the current version]');
+    await card.unmount();
   });
 
   it('终态只显示状态，不再给按钮', () => {
@@ -334,6 +433,66 @@ describe('SecretaryProposalRow skill proposals', () => {
     const failed = renderSkill({ status: 'failed', error: 'invalid skill name' });
     expect(failed).toContain('invalid skill name');
     expect(buttons(failed)).toEqual([]);
+  });
+});
+
+const toolDraft = {
+  name: 'upper-text',
+  description: '把文本转成大写',
+  runtime: 'node' as const,
+  parameters: { type: 'object', properties: { text: { type: 'string' } } },
+  readOnly: true,
+  code: 'process.stdout.write("A")\n',
+};
+
+const toolProposal: SecretaryProposal = {
+  id: 'pr6',
+  secretaryConversationId: 'sec1',
+  createdAt: 1,
+  updatedAt: 1,
+  status: 'pending',
+  kind: 'tool',
+  draft: toolDraft,
+};
+
+describe('SecretaryProposalRow tool proposals', () => {
+  beforeEach(() => {
+    h.proposal = null;
+    h.resolving = false;
+    h.resolveProposal = vi.fn();
+  });
+
+  it('新建工具：不出改动 diff，参数与代码照旧可折叠', () => {
+    h.extra = { pr6: toolProposal };
+    const html = renderToStaticMarkup(createElement(SecretaryProposalRow, { proposalId: 'pr6' }));
+    expect(html).toContain('[New]');
+    expect(html).toContain('[Show the arguments]');
+    expect(html).toContain('[Show the code]');
+    expect(html).not.toContain('secretary-proposal-diff');
+  });
+
+  it('同名更新：description、参数 schema 与脚本的改动都进 diff', async () => {
+    const previous = {
+      ...toolDraft,
+      description: '旧描述',
+      parameters: { type: 'object', properties: {} },
+      code: 'process.stdout.write("a")\n',
+    };
+    h.extra = { pr6: { ...toolProposal, previous } };
+    const html = renderToStaticMarkup(createElement(SecretaryProposalRow, { proposalId: 'pr6' }));
+    expect(html).toContain('[Update]');
+    expect(html).toContain('[Show the code]');
+    expect(buttons(html)).toEqual(['[Show the changes]', '[Confirm]', '[Reject]']);
+
+    const card = await mount('pr6');
+    const diffs = card.diffs();
+    expect(diffs.map((diff) => diff.path)).toEqual(['upper-text/tool.json', 'upper-text/main.mjs']);
+    const [meta, script] = diffs.map((diff) => diff.text.split('=>'));
+    expect(meta?.[0]).toContain('"description": "旧描述"');
+    expect(meta?.[1]).toContain('"description": "把文本转成大写"');
+    expect(meta?.[1]).toContain('"text"');
+    expect(script).toEqual([previous.code, toolDraft.code]);
+    await card.unmount();
   });
 });
 
