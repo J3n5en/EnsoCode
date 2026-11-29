@@ -76,4 +76,32 @@ describe('attachPageLifecycle', () => {
     expect(onForeground).not.toHaveBeenCalled();
     stop();
   });
+
+  it('窗口内 前台→后台→前台 快速切换时，最后一次方向照常派发', () => {
+    const win = new EventTarget();
+    const doc = Object.assign(new EventTarget(), {
+      visibilityState: 'visible' as DocumentVisibilityState,
+    });
+    let clock = 1_000;
+    const events: string[] = [];
+    const stop = attachPageLifecycle(
+      {
+        onForeground: () => events.push('fg'),
+        onBackground: () => events.push('bg'),
+      },
+      { win: win as unknown as Window, doc: doc as unknown as Document, now: () => clock }
+    );
+    doc.dispatchEvent(new Event('visibilitychange'));
+    clock += 30;
+    doc.visibilityState = 'hidden';
+    doc.dispatchEvent(new Event('visibilitychange'));
+    clock += 30;
+    doc.visibilityState = 'visible';
+    doc.dispatchEvent(new Event('visibilitychange'));
+    clock += 30;
+    doc.visibilityState = 'hidden';
+    win.dispatchEvent(new Event('enso:background'));
+    expect(events).toEqual(['fg', 'bg', 'fg', 'bg']);
+    stop();
+  });
 });

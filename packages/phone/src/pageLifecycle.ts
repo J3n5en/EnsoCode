@@ -34,6 +34,8 @@ export function attachPageLifecycle(
     if (!strongUpgrade && t - lastFgAt < DEDUPE_WINDOW_MS) return;
     lastFgAt = t;
     lastFgReason = reason;
+    // 方向变了就清掉对向窗口：前台→后台→前台 连着来时，最后的方向不能被吞
+    lastBgAt = -Infinity;
     handlers.onForeground(reason, source);
   };
 
@@ -41,6 +43,8 @@ export function attachPageLifecycle(
     const t = now();
     if (t - lastBgAt < DEDUPE_WINDOW_MS) return;
     lastBgAt = t;
+    lastFgAt = -Infinity;
+    lastFgReason = null;
     handlers.onBackground(source);
   };
 
