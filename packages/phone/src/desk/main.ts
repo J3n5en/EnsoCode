@@ -179,6 +179,7 @@ function renderEntry(): void {
       stopped,
       canOpen: openDevices !== null,
       splash: $('splash').style.display !== 'none',
+      covered: syncing,
       state: lastState,
     })
   );

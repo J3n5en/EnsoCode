@@ -19,7 +19,7 @@ const visible = () =>
 afterEach(() => document.body.replaceChildren());
 
 describe('deviceEntrySpot', () => {
-  const base = { stopped: false, canOpen: true, splash: false };
+  const base = { stopped: false, canOpen: true, splash: false, covered: false };
 
   it('桌面不在线、断网、连接中、配对失效、被顶替时界面上都有入口', () => {
     const away: ConnState[] = ['host-offline', 'offline', 'connecting', 'unauthorized', 'replaced'];
@@ -35,6 +35,13 @@ describe('deviceEntrySpot', () => {
 
   it('在线但还停在启动画面（等桌面响应、下载新构建）时仍给入口', () => {
     expect(deviceEntrySpot({ ...base, state: 'online', splash: true })).toBe('splash');
+  });
+
+  it('在线但上次的快照还盖着 renderer 时，状态胶囊里给入口', () => {
+    expect(deviceEntrySpot({ ...base, state: 'online', covered: true })).toBe('status');
+    expect(deviceEntrySpot({ ...base, state: 'online', covered: true, splash: true })).toBe(
+      'splash'
+    );
   });
 
   it('抽屉没建好或已判定无法使用时不给入口', () => {

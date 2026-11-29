@@ -13,13 +13,15 @@ export interface DeviceEntryView {
   canOpen: boolean;
   /** 启动画面正显示 */
   splash: boolean;
+  /** 上次的界面快照正盖着 renderer（快照不跑脚本，点不到 renderer 的侧栏） */
+  covered: boolean;
   state: ConnState;
 }
 
 export function deviceEntrySpot(view: DeviceEntryView): DeviceEntrySpot {
   if (view.stopped || !view.canOpen) return null;
   if (view.splash) return 'splash';
-  return view.state === 'online' ? null : 'status';
+  return view.state === 'online' && !view.covered ? null : 'status';
 }
 
 export const DEVICE_ENTRY_IDS = {
