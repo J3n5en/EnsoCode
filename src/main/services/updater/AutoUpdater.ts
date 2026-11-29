@@ -110,6 +110,8 @@ class AutoUpdaterService {
     autoUpdater.on('update-downloaded', (info) => {
       this.updateDownloaded = true;
       this.idleGate.reset();
+      // 上一个包被安装器拒绝时关掉了退出安装；新下载的包恢复按设置
+      this.applyAutoDownload();
       // 停掉后续检查,防止竞态把下载完成的状态覆盖掉
       if (this.checkIntervalId) {
         clearInterval(this.checkIntervalId);
@@ -238,6 +240,10 @@ class AutoUpdaterService {
     autoUpdater.autoInstallOnAppQuit = false;
     this.idleGate.markFailed();
     this.clearIdleTimer();
+    // 下载完成时停掉的定时检查要接上，否则只剩手动检查和窗口聚焦能找到修好的新版
+    if (this.autoUpdateEnabled && !this.checkIntervalId) {
+      this.checkIntervalId = setInterval(() => void this.checkForUpdates(), CHECK_INTERVAL_MS);
+    }
   }
 
   private applyAutoDownload(): void {

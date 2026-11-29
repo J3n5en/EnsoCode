@@ -166,6 +166,14 @@ describe('本地 --dir 构建的自动更新', () => {
     // 「重启更新」不再是点了没反应的按钮，退出时也不再拿坏掉的更新重试安装
     expect(await service.requestRestart()).toEqual({ ok: false, reason: 'not-downloaded' });
     expect(m.updater.autoInstallOnAppQuit).toBe(false);
+    // 不卡在半截：还能重新检查、重新下载，新下载的包恢复退出时安装
+    const check = m.updater.checkForUpdates as ReturnType<typeof vi.fn>;
+    check.mockClear();
+    await service.checkForUpdates();
+    expect(check).toHaveBeenCalledOnce();
+    m.handlers.get('update-downloaded')?.(INFO);
+    expect(m.sent.at(-1)).toEqual({ status: 'downloaded', info: { version: '0.3.12' } });
+    expect(m.updater.autoInstallOnAppQuit).toBe(true);
   });
 
   it('本地构建同样遵守所选渠道，运行中可切换且不允许降级', async () => {
