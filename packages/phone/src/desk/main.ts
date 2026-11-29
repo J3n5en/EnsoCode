@@ -57,7 +57,7 @@ import { DeskWidgetTracker } from '../widgetState';
 import { RelayBundle } from './bundle';
 import { watchDeskChrome } from './chrome';
 import { createDeviceDrawer, DESKTOP_DRAWER_QUERY } from './deviceDrawer';
-import { bindDeviceEntry, deviceEntrySpot, renderDeviceEntry } from './deviceEntry';
+import { splashEntryVisible } from './deviceEntry';
 import { createDeskDevices, toggleDeskPush } from './devices';
 import { formatDiagnostics } from './diagnostics';
 import { themeOfFrame, watchFrameTheme } from './drawerTheme';
@@ -83,6 +83,7 @@ import {
   reduceDeskLink,
   toRemoteLinkStatus,
 } from './linkModel';
+import { liveSidebarReady, mountSidebarPass, openLiveSidebar, sidebarZones } from './sidebarPass';
 import {
   createSnapshotTracker,
   DESK_READS_CACHE,
@@ -173,16 +174,11 @@ let lastState: ConnState = 'connecting';
 let openDevices: (() => void) | null = null;
 
 function renderEntry(): void {
-  renderDeviceEntry(
-    document,
-    deviceEntrySpot({
-      stopped,
-      canOpen: openDevices !== null,
-      splash: $('splash').style.display !== 'none',
-      covered: syncing,
-      state: lastState,
-    })
-  );
+  $('splash-devices').hidden = !splashEntryVisible({
+    stopped,
+    canOpen: openDevices !== null,
+    splash: $('splash').style.display !== 'none',
+  });
 }
 
 function renderStatus(): void {
@@ -199,10 +195,9 @@ function renderStatus(): void {
   const away =
     lastState === 'host-offline' ? '桌面不在线' : lastState === 'offline' ? '网络未连接' : null;
   const shown = away && syncing ? offlineSnapshotNote(coverSavedAt, new Date(), away) : text;
-  $('status-text').textContent = shown;
+  el.textContent = shown;
   // 启动画面已在说明进度时不再叠一个状态胶囊
-  el.style.display = shown && !loading ? 'flex' : 'none';
-  renderEntry();
+  el.style.display = shown && !loading ? 'block' : 'none';
 }
 
 function showState(state: ConnState): void {
@@ -542,7 +537,7 @@ async function main(): Promise<void> {
       : undefined,
   });
   openDevices = () => drawer.open();
-  bindDeviceEntry(document, openDevices);
+  $('splash-devices').addEventListener('click', openDevices);
   renderEntry();
 
   const bridge: RemoteBridge = {
@@ -823,11 +818,38 @@ async function main(): Promise<void> {
 
   const liveChars = () => iframes.main?.contentDocument?.body?.textContent?.length ?? 0;
 
+  /** 快照上放行打开侧栏的热区，随快照挂上、撤下 */
+  let releasePass: (() => void) | null = null;
+  const passToSidebar = (): void => {
+    const live = iframes.main?.contentDocument;
+    // live 还没渲染出侧栏：揭开只会露出半成品，直接给侧栏里那个设备入口打开的抽屉
+    if (!liveSidebarReady(live)) {
+      drawer.open();
+      return;
+    }
+    tunnel.note('snapshot-pass');
+    dropSnapshot();
+    openLiveSidebar(live);
+  };
+  const layoutPass = (): void => {
+    releasePass?.();
+    releasePass = null;
+    const doc = snapshot?.contentDocument;
+    if (!doc) return;
+    const zones = sidebarZones(doc, { width: frames.clientWidth, height: frames.clientHeight });
+    releasePass = mountSidebarPass(frames, zones, passToSidebar);
+  };
+  window.addEventListener('resize', () => {
+    if (snapshot) layoutPass();
+  });
+
   const dropSnapshot = (): void => {
     if (snapshotTimer) {
       clearInterval(snapshotTimer);
       snapshotTimer = null;
     }
+    releasePass?.();
+    releasePass = null;
     const el = snapshot;
     snapshot = null;
     const blobs = snapshotBlobs;
@@ -843,6 +865,8 @@ async function main(): Promise<void> {
       return;
     }
     tunnel.note('snapshot-reveal');
+    // 淡出的 200ms 里别再吞点击：刚打开的侧栏要立刻能点
+    el.style.pointerEvents = 'none';
     el.style.opacity = '0';
     setTimeout(release, 200);
   };
@@ -882,6 +906,9 @@ async function main(): Promise<void> {
     if (!snapshot) {
       const mounted = mountSnapshot(frames, html);
       snapshot = mounted;
+      mounted.addEventListener('load', () => {
+        if (snapshot === mounted) layoutPass();
+      });
       await new Promise<void>((resolve) => {
         const done = () => {
           clearTimeout(fallbackTimer);
@@ -1081,7 +1108,7 @@ async function main(): Promise<void> {
   loading = true;
   $('splash').style.display = 'flex';
   $('frames').style.visibility = 'hidden';
-  renderStatus();
+  renderEntry();
   mountFresh(download, cached?.version === current.version);
 }
 
