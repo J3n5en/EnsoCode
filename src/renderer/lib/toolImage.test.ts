@@ -24,18 +24,12 @@ describe('image_view 结果里的图片', () => {
   });
 
   it('有图片字节时直接拼 data URL，不按路径读宿主文件', () => {
-    const src = toolImageSrc({ data: 'AAAA', mimeType: 'image/png' }, facts.path, true);
-    expect(src).toBe('data:image/png;base64,AAAA');
+    expect(toolImageSrc({ data: 'AAAA', mimeType: 'image/png' })).toBe(
+      'data:image/png;base64,AAAA'
+    );
   });
 
-  it('没有图片字节时只对成功结果里的绝对路径走 local-image 通道', () => {
-    expect(toolImageSrc(undefined, '/tmp/shot.png', true)).toBe('local-image://posix/tmp/shot.png');
-    expect(toolImageSrc(undefined, 'shot.png', true)).toBeNull();
-    expect(toolImageSrc(undefined, null, true)).toBeNull();
-  });
-
-  it('失败的调用不出图', () => {
-    expect(toolImageSrc({ data: 'AAAA', mimeType: 'image/png' }, '/tmp/x.png', false)).toBeNull();
-    expect(toolImageSrc(undefined, '/tmp/x.png', false)).toBeNull();
+  it('没有图片字节就没有地址，不退回到路径', () => {
+    expect(toolImageSrc(undefined)).toBeNull();
   });
 });
