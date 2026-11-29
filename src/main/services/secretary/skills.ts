@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { STALE_PROPOSAL_ERROR, sameSkillVersion } from '@shared/secretary/proposalDiff';
 import { parseSecretarySkillFile, renderSecretarySkillFile } from '@shared/secretary/skillFile';
 import { isSecretarySkillName, parseSecretarySkillDraft } from '@shared/secretary/skills';
 import type {
@@ -173,7 +174,12 @@ export interface SecretarySkillPorts {
 
 export interface SecretarySkillService {
   propose(params: Record<string, unknown>, ctx: SecretaryOpContext): Promise<SecretaryOpResult>;
-  save(draft: unknown, secretaryConversationId: string | null): Promise<SkillSaveResult>;
+  /** base 是提案创建时的旧版本（新建为 undefined）：盘上已不是它就不写，免得盖掉别处的改动 */
+  save(
+    draft: unknown,
+    secretaryConversationId: string | null,
+    base: { previous?: { description: string; body: string } }
+  ): Promise<SkillSaveResult>;
   remove(request: unknown, secretaryConversationId: string | null): Promise<SkillSaveResult>;
   list(): SecretarySkillDraft[];
 }
@@ -254,11 +260,15 @@ export function createSecretarySkills(ports: SecretarySkillPorts): SecretarySkil
       };
     },
 
-    async save(draft, secretaryConversationId) {
+    async save(draft, secretaryConversationId, base) {
       const parsed = parseSecretarySkillDraft(draft);
       if (!parsed.ok) {
         audit('skill_save', secretaryConversationId, false, parsed.error);
         return parsed;
+      }
+      if (!sameSkillVersion(readSecretarySkill(ports.dir(), parsed.draft.name), base.previous)) {
+        audit('skill_save', secretaryConversationId, false, 'stale-base', parsed.draft.name);
+        return { ok: false, error: STALE_PROPOSAL_ERROR };
       }
       try {
         writeSecretarySkill(ports.dir(), parsed.draft);

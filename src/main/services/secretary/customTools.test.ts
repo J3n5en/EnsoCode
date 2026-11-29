@@ -302,11 +302,30 @@ describe('tool_propose', () => {
 describe('tool save and delete', () => {
   it('写盘后审计并释放会话', async () => {
     const h = harness();
-    expect(await h.service.save(draft, 'sec-1')).toEqual({ ok: true, name: 'upper-text' });
+    expect(await h.service.save(draft, 'sec-1', {})).toEqual({ ok: true, name: 'upper-text' });
     expect(readSecretaryTool(dir, 'upper-text')).toEqual(draft);
     expect(h.audits[0]).toMatchObject({ op: 'tool_save', ok: true, targetId: 'upper-text' });
     expect(h.released).toBe(1);
     expect(h.notified).toBe(1);
+  });
+
+  it('确认前旧版本已被别处改过：不写盘，报版本过期；仍是旧版本就照常覆盖', async () => {
+    const old = { ...draft, description: '旧描述', code: 'old' };
+    writeSecretaryTool(dir, { ...old, code: 'changed elsewhere' });
+    const h = harness();
+    expect(await h.service.save(draft, 'sec-1', { previous: old })).toEqual({
+      ok: false,
+      error: '现有版本在提案之后已被改动，请重新提案',
+    });
+    expect(readSecretaryTool(dir, 'upper-text')?.code).toBe('changed elsewhere');
+    expect(h.audits[0]).toMatchObject({ op: 'tool_save', ok: false, detail: 'stale-base' });
+
+    writeSecretaryTool(dir, old);
+    expect(await h.service.save(draft, 'sec-1', { previous: old })).toEqual({
+      ok: true,
+      name: 'upper-text',
+    });
+    expect(readSecretaryTool(dir, 'upper-text')).toEqual(draft);
   });
 
   it('删除后审计并释放会话，不存在时报 not-found', async () => {

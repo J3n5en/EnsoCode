@@ -269,12 +269,14 @@ export interface SecretaryDispatchPorts {
   /** 确认 skill 提案：交给 skill 服务写盘、审计并释放会话 */
   applySkill(
     draft: SecretarySkillDraft,
-    secretaryConversationId: string | null
+    secretaryConversationId: string | null,
+    base: { previous?: { description: string; body: string } }
   ): Promise<{ ok: boolean; error?: string }>;
   /** 确认工具提案：交给工具服务写盘、审计并释放会话 */
   applyTool(
     draft: SecretaryToolDraft,
-    secretaryConversationId: string | null
+    secretaryConversationId: string | null,
+    base: { previous?: SecretaryToolDraft }
   ): Promise<{ ok: boolean; error?: string }>;
   newId(): string;
   now(): number;
@@ -3009,9 +3011,11 @@ export async function resolveProposal(
     );
   }
   if (transitioned.proposal.kind === 'skill') {
+    // 卡片上的 diff 以提案创建时的旧版本为底：确认前盘上被别的提案改过就失败，让秘书按新底重提
     const applied = await ports.applySkill(
       transitioned.proposal.draft,
-      proposal.secretaryConversationId
+      proposal.secretaryConversationId,
+      { previous: transitioned.proposal.previous }
     );
     return finishProposal(
       ports,
@@ -3022,7 +3026,8 @@ export async function resolveProposal(
   if (transitioned.proposal.kind === 'tool') {
     const applied = await ports.applyTool(
       transitioned.proposal.draft,
-      proposal.secretaryConversationId
+      proposal.secretaryConversationId,
+      { previous: transitioned.proposal.previous }
     );
     return finishProposal(
       ports,
@@ -3765,14 +3770,14 @@ export function dispatchPortsFor(ctx: SecretaryContext): SecretaryDispatchPorts 
       const result = await secretaryProfileFor(ctx).save(draft, secretaryConversationId);
       return result.ok ? { ok: true } : result;
     },
-    applySkill: async (draft, secretaryConversationId) => {
+    applySkill: async (draft, secretaryConversationId, base) => {
       const { secretarySkillFor } = await import('./skills');
-      const result = await secretarySkillFor(ctx).save(draft, secretaryConversationId);
+      const result = await secretarySkillFor(ctx).save(draft, secretaryConversationId, base);
       return result.ok ? { ok: true } : result;
     },
-    applyTool: async (draft, secretaryConversationId) => {
+    applyTool: async (draft, secretaryConversationId, base) => {
       const { secretaryToolFor } = await import('./customTools');
-      const result = await secretaryToolFor(ctx).save(draft, secretaryConversationId);
+      const result = await secretaryToolFor(ctx).save(draft, secretaryConversationId, base);
       return result.ok ? { ok: true } : result;
     },
     newId: () => randomUUID(),
