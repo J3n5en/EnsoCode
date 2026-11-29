@@ -4,6 +4,7 @@ export * from './assets';
 export * from './browser';
 export * from './builtinTools';
 export type * from './configSync';
+export type * from './cursorSdk';
 export * from './editMode';
 export * from './filesWorkspace';
 export type * from './git';

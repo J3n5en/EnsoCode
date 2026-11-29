@@ -8,6 +8,7 @@ export const MODEL_API_KINDS = [
   'google-generative-ai',
   'ollama',
   'typesafe-system-one',
+  'cursor-sdk',
 ] as const;
 
 export type ModelApiKind = (typeof MODEL_API_KINDS)[number];

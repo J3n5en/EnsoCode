@@ -31,6 +31,7 @@ export const DEFAULT_BASE_URLS: Readonly<Record<ModelApiKind, string>> = {
   'google-generative-ai': 'https://generativelanguage.googleapis.com/v1beta',
   ollama: 'http://127.0.0.1:11434',
   'typesafe-system-one': 'https://api.typesafe.ai/v1/',
+  'cursor-sdk': 'https://api.cursor.com',
 };
 
 export function withVersionSegment(base: string, segment: string): string {
@@ -93,6 +94,13 @@ export const STATIC_PROVIDER_DEFINITIONS: readonly ProviderDefinition[] = [
     label: 'OpenAI',
     defaultApi: 'openai-responses',
     defaultBaseUrl: 'https://api.openai.com/v1',
+    supportsApiKey: true,
+  },
+  {
+    id: 'cursor',
+    label: 'Cursor',
+    defaultApi: 'cursor-sdk',
+    defaultBaseUrl: DEFAULT_BASE_URLS['cursor-sdk'],
     supportsApiKey: true,
   },
   {

@@ -233,6 +233,7 @@ import {
   indexCursorTools,
   isCursorModel,
 } from './cursor/sessionBridge';
+import { attachCursorSdkBridgeToSession } from './cursorSdk/sessionBridge';
 import {
   installPushedCustomProviders,
   type ModelDirectoryPushState,
@@ -3638,6 +3639,14 @@ export class SessionSupervisor {
           planActive: () => false,
           readRoots: () => [cwd, ...(agyChildTemp ? [agyChildTemp] : [])],
         });
+        attachCursorSdkBridgeToSession(session, {
+          ensoSessionId: agyChildId,
+          resumable: !ephemeral,
+          cwd,
+          sessionDir: this.options.sessionDir,
+          agentDataDir: this.restartDataDir(),
+          planActive: () => false,
+        });
         if (childIdentity) {
           const childServers = typed
             ? selectedMcp
@@ -4129,6 +4138,13 @@ export class SessionSupervisor {
       planActive: () => plan.state().active,
       readRoots: () => [cwd, ...(agyTemp ? [agyTemp] : [])],
       ...(persona ? { persona: () => persona.current } : {}),
+    });
+    attachCursorSdkBridgeToSession(session, {
+      ensoSessionId: sessionId,
+      cwd,
+      sessionDir: this.options.sessionDir,
+      agentDataDir: this.restartDataDir(),
+      planActive: () => plan.state().active,
     });
     // 关掉 plan 时先退出 plan 模式，再撤掉控制器：工具门不再限制，set-plan-mode 不再生效
     const setPlanEnabled = (enabled: boolean) => {

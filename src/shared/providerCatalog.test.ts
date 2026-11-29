@@ -60,7 +60,9 @@ describe('provider catalog', () => {
       id: 'cursor',
       label: 'Cursor',
       oauthProviderId: 'cursor',
-      supportsApiKey: false,
+      defaultApi: 'cursor-sdk',
+      defaultBaseUrl: 'https://api.cursor.com',
+      supportsApiKey: true,
     });
     expect(merged.findIndex((definition) => definition.id === 'cursor')).toBeGreaterThan(0);
   });

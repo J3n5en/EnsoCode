@@ -351,9 +351,17 @@ export function ProviderSetupWizard({ open, onOpenChange }: ProviderSetupWizardP
                     >
                       <KeyRound className="h-5 w-5 shrink-0 text-primary" />
                       <span className="min-w-0">
-                        <span className="block text-sm font-medium">{t('API Key')}</span>
+                        <span className="block text-sm font-medium">
+                          {selected.id === 'cursor'
+                            ? t('API Key (Cursor SDK Local)')
+                            : t('API Key')}
+                        </span>
                         <span className="block text-xs text-muted-foreground">
-                          {t('Configure an endpoint and key, then fetch or test its models.')}
+                          {selected.id === 'cursor'
+                            ? t(
+                                'Use a Cursor API key via @cursor/sdk local mode with EnsoCode tools.'
+                              )
+                            : t('Configure an endpoint and key, then fetch or test its models.')}
                         </span>
                       </span>
                     </button>

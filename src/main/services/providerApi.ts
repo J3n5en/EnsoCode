@@ -3,6 +3,7 @@ import { addAbortListener } from 'node:events';
 import { classify } from '@earendil-works/pi-ai/api/typesafe-system-one';
 import { typesafeProvider } from '@earendil-works/pi-ai/providers/typesafe';
 import { net, type PlatformSession, session } from '@platform';
+import { CURSOR_SDK_API_ID } from '@shared/cursorSdk/constants';
 import { positiveFiniteNumber } from '@shared/modelCatalog';
 import {
   DEFAULT_BASE_URLS,
@@ -14,7 +15,10 @@ import {
   proxyUrlHasCredentials,
   redactProxyUrlCredentials,
 } from '@shared/providers/providerProxy';
-import { providerProxyFetch } from '@shared/providers/providerProxyDispatcher';
+import {
+  providerProxyDispatcher,
+  providerProxyFetch,
+} from '@shared/providers/providerProxyDispatcher';
 import type {
   FetchedModel,
   ListModelsResult,
@@ -22,6 +26,8 @@ import type {
   ProviderApiConfig,
   TestProviderResult,
 } from '@shared/types';
+import { isCursorSdkInstalled, loadCursorSdkModule } from '../../agent/cursorSdk/sdkLoader';
+import { cursorSdkAgentDataDir } from './cursorSdkInstall';
 import { createSecretSet } from './secretRedactor';
 
 const ANTHROPIC_VERSION = '2023-06-01';
@@ -168,6 +174,9 @@ export async function listModels(
         ok: true,
         models: (typesafeProvider().getAllModels?.() ?? []).map((model) => ({ id: model.id })),
       };
+    }
+    if (config.api === CURSOR_SDK_API_ID) {
+      return await listCursorSdkModels(config, signalWithTimeout);
     }
     let url: string;
     let headers: Record<string, string> = {};
@@ -383,6 +392,10 @@ export async function testProvider(
     };
   }
 
+  if (config.api === CURSOR_SDK_API_ID) {
+    return testCursorSdkProvider(config, model, started);
+  }
+
   // 无模型可用时，退化为拉取模型列表做连通性检查
   if (!model) {
     const result = await listModels(config);
@@ -445,6 +458,90 @@ export async function testProvider(
     const latencyMs = Date.now() - started;
     if (!response.ok) return { ok: false, latencyMs, message: httpError(response) };
     return { ok: true, latencyMs, message: model };
+  } catch (error) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - started,
+      message: redactFailure(config, toMessage(error)),
+    };
+  }
+}
+
+const CURSOR_SDK_MISSING_MESSAGE = 'Cursor SDK is not installed. Click "Install Cursor SDK" first.';
+
+async function withMainCursorSdkProxy<T>(
+  proxy: ProviderProxyConfig | undefined,
+  signal: AbortSignal | undefined,
+  fn: () => Promise<T>
+): Promise<T> {
+  if (!proxy) {
+    const { getProxyConfig } = await import('./proxyConfig');
+    await waitForProxy(getProxyConfig().whenReady(), signal);
+    return fn();
+  }
+  const { getGlobalDispatcher, setGlobalDispatcher } = await import('undici');
+  const previous = getGlobalDispatcher();
+  setGlobalDispatcher(providerProxyDispatcher(proxy));
+  try {
+    return await fn();
+  } finally {
+    setGlobalDispatcher(previous);
+  }
+}
+
+async function listCursorSdkModels(
+  config: ProviderApiConfig,
+  signal?: AbortSignal
+): Promise<ListModelsResult> {
+  const agentDataDir = cursorSdkAgentDataDir();
+  if (!isCursorSdkInstalled(agentDataDir)) {
+    return { ok: false, models: [], error: CURSOR_SDK_MISSING_MESSAGE };
+  }
+  const key = config.apiKey.trim();
+  if (!key) {
+    return { ok: false, models: [], error: 'API Key is required' };
+  }
+  try {
+    const sdk = await loadCursorSdkModule(agentDataDir);
+    const items = await withMainCursorSdkProxy(config.proxy, signal, () =>
+      sdk.Cursor.models.list({ apiKey: key })
+    );
+    const models: FetchedModel[] = items
+      .filter((item) => Boolean(item?.id))
+      .map((item) => ({ id: item.id }));
+    return { ok: true, models };
+  } catch (error) {
+    return { ok: false, models: [], error: redactFailure(config, toMessage(error)) };
+  }
+}
+
+async function testCursorSdkProvider(
+  config: ProviderApiConfig,
+  model: string | undefined,
+  started: number
+): Promise<TestProviderResult> {
+  const agentDataDir = cursorSdkAgentDataDir();
+  if (!isCursorSdkInstalled(agentDataDir)) {
+    return { ok: false, latencyMs: Date.now() - started, message: CURSOR_SDK_MISSING_MESSAGE };
+  }
+  const key = config.apiKey.trim();
+  if (!key) {
+    return { ok: false, latencyMs: Date.now() - started, message: 'API Key is required' };
+  }
+  try {
+    const sdk = await loadCursorSdkModule(agentDataDir);
+    const [me, items] = await withMainCursorSdkProxy(config.proxy, undefined, () =>
+      Promise.all([sdk.Cursor.me({ apiKey: key }), sdk.Cursor.models.list({ apiKey: key })])
+    );
+    const latencyMs = Date.now() - started;
+    if (model && !items.some((item) => item.id === model)) {
+      return {
+        ok: false,
+        latencyMs,
+        message: `Model "${model}" is not available for this Cursor API key`,
+      };
+    }
+    return { ok: true, latencyMs, message: model || me.apiKeyName || 'Connected' };
   } catch (error) {
     return {
       ok: false,
