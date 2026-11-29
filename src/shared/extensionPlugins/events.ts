@@ -16,6 +16,8 @@ export const PLUGIN_EVENTS = [
   'before_agent_start',
   'ask_request',
   'ask_resolved',
+  'approval_request',
+  'approval_resolved',
 ] as const;
 export type PluginEventName = (typeof PLUGIN_EVENTS)[number];
 
@@ -24,6 +26,8 @@ export const HOST_PLUGIN_EVENTS = [
   'session_status',
   'ask_request',
   'ask_resolved',
+  'approval_request',
+  'approval_resolved',
 ] as const satisfies readonly PluginEventName[];
 export const isHostPluginEvent = (event: string): boolean =>
   (HOST_PLUGIN_EVENTS as readonly string[]).includes(event);
@@ -61,6 +65,32 @@ export interface AskResolvedPayload {
   requestId: string;
   by?: 'user' | 'relay' | 'timeout';
   answer?: string;
+}
+
+/** approval_request 的 summary 上限（字符），脱敏后截断 */
+export const APPROVAL_SUMMARY_MAX = 500;
+
+/**
+ * 工具审批卡出现（只通知，插件不能批准或拒绝）。sessionId 是显示这张卡的主会话；
+ * approvalId 不透明，同一 sessionId 内唯一；subagent 表示由子代理或 coworker 发起
+ */
+export interface ApprovalRequestPayload {
+  sessionId: string;
+  approvalId: string;
+  toolName: string;
+  /** 命令 / 路径 / 参数预览，已脱敏并截断到 APPROVAL_SUMMARY_MAX */
+  summary: string;
+  subagent?: true;
+  expiresAt?: number;
+}
+
+/** 审批收尾：approved 放行；denied 拒绝、打回或被拦；timeout 等人超时；cancelled 中止或会话结束 */
+export type ApprovalResolvedOutcome = 'approved' | 'denied' | 'timeout' | 'cancelled';
+
+export interface ApprovalResolvedPayload {
+  sessionId: string;
+  approvalId: string;
+  outcome: ApprovalResolvedOutcome;
 }
 
 /** agent_end 携带的本轮最终回复正文上限（字符） */

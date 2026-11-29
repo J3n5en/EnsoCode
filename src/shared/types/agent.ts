@@ -399,6 +399,18 @@ export interface AskRequestInfo {
 export const APPROVAL_DECISIONS = ['allow', 'allowSession', 'deny', 'revise', 'review'] as const;
 export type ApprovalDecision = (typeof APPROVAL_DECISIONS)[number];
 
+/** 一条审批的收尾结果；no-approver = 需要确认但没人能确认（无人值守），不是用户拒绝 */
+export const APPROVAL_OUTCOMES = [
+  'allow',
+  'deny',
+  'revise',
+  'block',
+  'cancel',
+  'timeout',
+  'no-approver',
+] as const;
+export type ApprovalOutcome = (typeof APPROVAL_OUTCOMES)[number];
+
 export function isApprovalDecision(value: unknown): value is ApprovalDecision {
   return (APPROVAL_DECISIONS as readonly unknown[]).includes(value);
 }
@@ -2499,6 +2511,8 @@ export type AgentWorkerEvent =
       identity: SessionIdentity;
       seq: number;
       requestId: string;
+      /** 收尾结果；旧 worker 不带 */
+      outcome?: ApprovalOutcome;
     }
   | { type: 'ask-request'; identity: SessionIdentity; seq: number; ask: AskRequestInfo }
   | {
@@ -5776,7 +5790,16 @@ const agentWorkerEventParsers = {
   'approval-resolved': requireEventIdentity(
     'any',
     (value: Record<string, unknown>): AgentWorkerEvent | null => {
-      return isNonEmptyString(value.requestId) ? (value as unknown as AgentWorkerEvent) : null;
+      if (!isNonEmptyString(value.requestId)) return null;
+      // outcome 只是附加信息：不认识就丢掉这个字段，不能连带丢掉收尾，否则审批卡会卡住
+      if (
+        value.outcome !== undefined &&
+        !(APPROVAL_OUTCOMES as readonly unknown[]).includes(value.outcome)
+      ) {
+        const { outcome: _outcome, ...rest } = value;
+        return rest as unknown as AgentWorkerEvent;
+      }
+      return value as unknown as AgentWorkerEvent;
     }
   ),
   'ask-resolved': requireEventIdentity(

@@ -190,6 +190,7 @@ import {
   setPluginSessionDirectory,
   setPluginSessionResume,
 } from '../services/extensionPlugins';
+import { PluginApprovalEvents } from '../services/extensionPlugins/approvalEvents';
 import { resolvePluginInjectDelivery } from '../services/extensionPlugins/injectTrust';
 import {
   pluginAskEvent,
@@ -371,6 +372,7 @@ let secretaryDriverObserver:
   | null = null;
 // 写进恢复清单的会话新实例接着跑：退出时 worker 没了也不算失败
 const pluginSessionStates = new SessionStateTracker((rootId) => resumesAfterQuit(rootId));
+const pluginApprovalEvents = new PluginApprovalEvents();
 const selectionClockOwners = new WeakSet<RendererContents>();
 
 function watchSelectionClock(sender: RendererContents): void {
@@ -605,6 +607,7 @@ function broadcastAgentEvent(event: RendererAgentEvent): void {
   publishPluginSessionStatus(changes);
   publishPluginTurnEnd(event);
   publishPluginAsk(event);
+  publishPluginApprovals(event);
 }
 
 /** 主会话的提问与收尾推给订阅了且看得见该会话的插件（可见性由 service 判） */
@@ -619,6 +622,30 @@ function publishPluginAsk(event: RendererAgentEvent): void {
         error instanceof Error ? error.message : error
       );
     });
+}
+
+/** 审批卡出现与收尾推给订阅了且看得见该主会话的插件；只通知，映射出错也不影响事件广播 */
+function publishPluginApprovals(event: RendererAgentEvent): void {
+  try {
+    const items = pluginApprovalEvents.observe(event, (id) =>
+      Boolean(sourceAuthority?.conversation(id)?.bot)
+    );
+    for (const item of items) {
+      void getExtensionPlugins()
+        .dispatchEvent({ ...item, projectRoot: pluginProjectRoot(item.sessionId) })
+        .catch((error: unknown) => {
+          console.warn(
+            `[plugins] ${item.event} failed:`,
+            error instanceof Error ? error.message : error
+          );
+        });
+    }
+  } catch (error) {
+    console.warn(
+      '[plugins] approval events failed:',
+      error instanceof Error ? error.message : error
+    );
+  }
 }
 
 /** 主会话一轮结束（完成、失败、中止各只发一次）时通知订阅了 onTurnEnd 的插件进程 */

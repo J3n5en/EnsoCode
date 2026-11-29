@@ -5,6 +5,7 @@ import type {
   ApprovalDecision,
   ApprovalKind,
   ApprovalMode,
+  ApprovalOutcome,
   ApprovalRequestInfo,
   ProtectedActionCategory,
 } from '@shared/types/agent';
@@ -21,7 +22,7 @@ import { classifyProtectedTool } from './protectedActions';
 import { extractWriteTargetPaths } from './writeScope';
 
 /** no-approver：需要确认但本会话没人能确认（无人值守），不是用户拒绝 */
-type ApprovalResult = 'allow' | 'deny' | 'revise' | 'block' | 'cancel' | 'timeout' | 'no-approver';
+type ApprovalResult = ApprovalOutcome;
 
 const APPROVAL_REVISE_ERROR =
   'User asked for a safer command; this one was not run. Do not retry the same command. Use a safer command that still accomplishes the task, and say what you changed.';
@@ -109,7 +110,7 @@ export class ApprovalGate {
   constructor(
     public mode: ApprovalMode,
     private readonly onRequest: (info: ApprovalRequestInfo) => void,
-    private readonly onResolve: (requestId: string) => void,
+    private readonly onResolve: (requestId: string, outcome: ApprovalOutcome) => void,
     private readonly options?: ApprovalGateOptions
   ) {
     this.autoReject = options?.autoReject === true;
@@ -197,7 +198,7 @@ export class ApprovalGate {
         settled = true;
         this.pending.delete(requestId);
         signal?.removeEventListener('abort', onAbort);
-        this.onResolve(requestId);
+        this.onResolve(requestId, result);
         if (denial) reject(denial);
         else resolve(result);
       };

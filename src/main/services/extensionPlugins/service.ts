@@ -266,6 +266,7 @@ interface Loaded {
 }
 
 interface ObserveJob {
+  event: PluginEventName;
   sessionId: string;
   projectRoot: string | null;
   data: unknown;
@@ -1499,7 +1500,11 @@ export class ExtensionPluginService {
   }): Promise<void> {
     const audience = input.secretaryPluginIds;
     // 提问带会话正文：只给看得见这个会话的插件
-    const visibleOnly = input.event === 'ask_request' || input.event === 'ask_resolved';
+    const visibleOnly =
+      input.event === 'ask_request' ||
+      input.event === 'ask_resolved' ||
+      input.event === 'approval_request' ||
+      input.event === 'approval_resolved';
     const targets = this.enabled().filter(
       (entry) =>
         (!audience ||
@@ -2721,6 +2726,7 @@ export class ExtensionPluginService {
     if (this.isDisposed) return;
     const key = observeLaneKey(id, input);
     const job: ObserveJob = {
+      event: input.event,
       sessionId: input.sessionId,
       projectRoot: input.projectRoot,
       data: input.data,
@@ -2740,15 +2746,10 @@ export class ExtensionPluginService {
     }
     if (lane.running) return;
     lane.running = true;
-    void this.drainObserve(id, input.event, lane, key);
+    void this.drainObserve(id, lane, key);
   }
 
-  private async drainObserve(
-    id: string,
-    event: PluginEventName,
-    lane: ObserveLane,
-    key: string
-  ): Promise<void> {
+  private async drainObserve(id: string, lane: ObserveLane, key: string): Promise<void> {
     while (true) {
       const job = lane.queue.shift();
       if (!job) {
@@ -2757,6 +2758,7 @@ export class ExtensionPluginService {
         return;
       }
       if (this.isDisposed || !this.canDeliverObserve(id)) continue;
+      const { event } = job;
       try {
         await this.invoke(
           id,
@@ -2845,7 +2847,9 @@ const observeLaneKey = (
   const agent = input.agent
     ? `${input.agent.kind}\0${input.agent.sessionId}\0${input.agent.name}`
     : '';
-  return `${id}\0${input.event}\0${input.sessionId}\0${agent}`;
+  // 审批卡的出现与收尾共用一条队列：慢插件也不会先收到 resolved
+  const lane = input.event === 'approval_resolved' ? 'approval_request' : input.event;
+  return `${id}\0${lane}\0${input.sessionId}\0${agent}`;
 };
 
 /** 基础环境加上清单声明的变量；未声明的（包括密钥）不透传 */

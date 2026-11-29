@@ -1599,6 +1599,74 @@ describe('插件运行期收敛', () => {
     ]);
   });
 
+  it('approval_request / approval_resolved 只投给订阅了且看得见这个会话的插件，且按顺序送达', async () => {
+    const visible = ['s'];
+    const svc = create({
+      root: temp('approval-events-'),
+      hostVersion: '0.2.12',
+      hostPath: '/unused',
+      env: {},
+      fork: () => new InProcessChild() as never,
+      gate: {
+        ...gate,
+        sessions: {
+          list: () => [],
+          listAll: () => visible.map((id) => ({ id, title: '', updatedAt: 0, state: 'idle' })),
+        },
+      },
+    });
+    const events = ['approval_request', 'approval_resolved'] as const;
+    const plugins = [
+      ['example.reader', ['session.readAll'], events],
+      ['example.blind', [], events],
+      ['example.deaf', ['session.readAll'], ['session_status']],
+    ] as const;
+    for (const [id, extra, subscribed] of plugins) {
+      await stageCommit(svc, {
+        'enso-plugin.json': manifest({
+          id,
+          name: id,
+          resident: true,
+          permissions: ['agent.observe', 'process.background', ...extra],
+          contributes: { events: subscribed.map((event) => ({ event })) },
+        }),
+        // request 故意慢：共用一条队列时 resolved 也必须排在它后面
+        'main.mjs': `export function activate(enso) {
+          for (const name of ${JSON.stringify(subscribed)})
+            enso.events.on(name, async (data) => {
+              if (name === 'approval_request') await new Promise((r) => setTimeout(r, 40));
+              globalThis.__ensoObs.hits.push('${id}:' + name + ':' + data.sessionId + ':' + data.approvalId + ':' + (data.outcome ?? data.toolName));
+            });
+        }`,
+      });
+      await svc.setEnabled(id, true);
+    }
+    await svc.dispatchEvent({
+      sessionId: 's',
+      projectRoot: null,
+      event: 'approval_request',
+      data: { sessionId: 's', approvalId: 'a1', toolName: 'bash', summary: 'ls' },
+    });
+    await svc.dispatchEvent({
+      sessionId: 's',
+      projectRoot: null,
+      event: 'approval_resolved',
+      data: { sessionId: 's', approvalId: 'a1', outcome: 'approved' },
+    });
+    await svc.dispatchEvent({
+      sessionId: 'hidden',
+      projectRoot: null,
+      event: 'approval_request',
+      data: { sessionId: 'hidden', approvalId: 'a2', toolName: 'bash', summary: 'ls' },
+    });
+    await vi.waitFor(() => expect(obs().hits).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(obs().hits).toEqual([
+      'example.reader:approval_request:s:a1:bash',
+      'example.reader:approval_resolved:s:a1:approved',
+    ]);
+  });
+
   it('更新常驻插件时等旧进程真正退出再拉起新进程', async () => {
     const dir = temp('resident-swap-');
     const events: string[] = [];

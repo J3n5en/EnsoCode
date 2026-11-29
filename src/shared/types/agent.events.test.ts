@@ -710,6 +710,26 @@ describe('受保护动作底线协议', () => {
     ).toBeNull();
   });
 
+  it('approval-resolved 的 outcome 可缺省；不认识的结果只丢字段，收尾照常', () => {
+    const event = { type: 'approval-resolved', identity: parent, seq: 2, requestId: 'r1' };
+    expect(parseAgentWorkerEvent(event)).toEqual(event);
+    for (const outcome of [
+      'allow',
+      'deny',
+      'revise',
+      'block',
+      'cancel',
+      'timeout',
+      'no-approver',
+    ]) {
+      expect(parseAgentWorkerEvent({ ...event, outcome })).toEqual({ ...event, outcome });
+    }
+    for (const outcome of ['approved', '', null, 1, ['allow']]) {
+      expect(parseAgentWorkerEvent({ ...event, outcome }), JSON.stringify(outcome)).toEqual(event);
+    }
+    expect(parseAgentWorkerEvent({ ...event, requestId: '', outcome: 'allow' })).toBeNull();
+  });
+
   it('approval-request 的 guard 只接受非空 ruleId / reason；spawn-parent 的 dcgPath 须为非空字符串', () => {
     const event = {
       type: 'approval-request',

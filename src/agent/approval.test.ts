@@ -136,6 +136,34 @@ describe('ApprovalGate', () => {
     expect(gate.snapshot()).toHaveLength(0);
   });
 
+  it('onResolve 带上收尾结果：allow / deny / timeout / cancel', async () => {
+    const requests: string[] = [];
+    const resolved: [string, string][] = [];
+    const gate = new ApprovalGate(
+      'supervised',
+      (info) => requests.push(info.requestId),
+      (id, outcome) => resolved.push([id, outcome])
+    );
+    const p1 = gate.ask('bash', 'command', 'ls', undefined);
+    gate.respond(requests[0], 'allow');
+    await expect(p1).resolves.toBe('allow');
+    const p2 = gate.ask('bash', 'command', 'rm x', undefined);
+    gate.respond(requests[1], 'deny');
+    await expect(p2).resolves.toBe('deny');
+    const p3 = gate.ask('bash', 'command', 'sleep 1', undefined);
+    gate.expire(requests[2]);
+    await expect(p3).resolves.toBe('timeout');
+    const p4 = gate.ask('write', 'file-write', '/tmp/x', undefined);
+    gate.cancelAll();
+    await expect(p4).resolves.toBe('cancel');
+    expect(resolved).toEqual([
+      [requests[0], 'allow'],
+      [requests[1], 'deny'],
+      [requests[2], 'timeout'],
+      [requests[3], 'cancel'],
+    ]);
+  });
+
   it('重复 respond 幂等,未知 requestId 忽略', async () => {
     const { gate, requests, resolved } = makeGate();
     const p = gate.ask('bash', 'command', 'ls', undefined);

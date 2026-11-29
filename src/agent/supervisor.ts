@@ -3100,13 +3100,14 @@ export class SessionSupervisor {
           });
         }
       },
-      (requestId) => {
+      (requestId, outcome) => {
         if (managedRef) {
           this.options.emit({
             type: 'approval-resolved',
             identity: managedRef.identity,
             seq: ++managedRef.seq,
             requestId,
+            outcome,
           });
         }
       },
@@ -4558,13 +4559,14 @@ export class SessionSupervisor {
           request,
         });
       },
-      (requestId) => {
+      (requestId, outcome) => {
         if (!managedRef) return;
         this.options.emit({
           type: 'approval-resolved',
           identity,
           seq: ++managedRef.seq,
           requestId,
+          outcome,
         });
       },
       parent.gate.floorOptions
@@ -4746,7 +4748,7 @@ export class SessionSupervisor {
           });
         }
       },
-      (requestId) => {
+      (requestId, outcome) => {
         const managed = this.sessions.get(coworkerId);
         if (managed) {
           this.options.emit({
@@ -4754,6 +4756,7 @@ export class SessionSupervisor {
             identity: managed.identity,
             seq: ++managed.seq,
             requestId,
+            outcome,
           });
         }
       },
