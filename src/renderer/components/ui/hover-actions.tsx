@@ -7,6 +7,7 @@ export const HOVER_ROW_CLASS =
 
 /**
  * 行内操作：平时不占位、不可见、点不到；悬停这一行或键盘聚焦到行内时，叠在行右侧的渐变蒙版上浮出。
+ * 触屏（hover: none）没有悬停：直接显示且可点，否则点击会穿透到下面的行。
  * 放在带 HOVER_ROW_CLASS 的行里；蒙版底色默认对上着色后的行底，不着色的行用 className 改 from-*。
  */
 export function HoverActions({ className, ...props }: React.ComponentProps<'div'>) {
@@ -17,6 +18,7 @@ export function HoverActions({ className, ...props }: React.ComponentProps<'div'
         'pointer-events-none absolute inset-y-0 right-0 flex items-center gap-0.5 rounded-r-[inherit] pr-1 pl-8 opacity-0 transition-opacity duration-100',
         'bg-linear-to-l from-[color-mix(in_oklab,var(--background),var(--foreground)_5%)] from-60% to-transparent',
         'group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-has-[:focus-visible]/row:pointer-events-auto group-has-[:focus-visible]/row:opacity-100',
+        '[@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100',
         className
       )}
       {...props}

@@ -48,6 +48,10 @@ function mutateTodo(request: SecretaryTodoMutate, secretaryId?: string): void {
 const ACTION_CLASS =
   'flex size-5 shrink-0 items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground';
 
+/** 触屏常显的待办操作排进行内占位，标题在按钮前截断，不再伸到按钮和蒙版下面 */
+const TODO_TOUCH_ACTIONS_CLASS =
+  '[@media(hover:none)]:static [@media(hover:none)]:shrink-0 [@media(hover:none)]:bg-none [@media(hover:none)]:pl-0';
+
 const SESSION_STATE_LABEL = {
   running: 'Running',
   waiting: 'Waiting for you',
@@ -529,7 +533,7 @@ function TodoRow({ todo, secretaryId }: { todo: SecretaryBoardTodo; secretaryId?
           </p>
         )}
       </div>
-      <HoverActions>
+      <HoverActions className={TODO_TOUCH_ACTIONS_CLASS}>
         {phase === 'todo' ? (
           <button
             type="button"
