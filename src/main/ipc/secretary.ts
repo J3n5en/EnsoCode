@@ -526,14 +526,7 @@ function hostPortsFor(
         };
       },
       sendFlush: (conversationId, deliveryId) =>
-        promptRootFromMain(
-          conversationId,
-          SECRETARY_FLUSH_PROMPT,
-          deliveryId,
-          undefined,
-          undefined,
-          true
-        ),
+        promptRootFromMain(conversationId, SECRETARY_FLUSH_PROMPT, deliveryId, undefined, true),
       buildBrief: async (conversationId, now) => {
         const currentStore = store();
         const file = currentStore.dispatchView();
