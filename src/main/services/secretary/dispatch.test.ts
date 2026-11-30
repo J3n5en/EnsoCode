@@ -5961,13 +5961,13 @@ describe('待办巡检后续修复', () => {
         true
       );
     }
-    expect((await call(h.handlers.todo_item_dispatch, { todoId: 't4', sweepBatchId: 'x' })).ok).toBe(
-      false
-    );
+    expect(
+      (await call(h.handlers.todo_item_dispatch, { todoId: 't4', sweepBatchId: 'x' })).ok
+    ).toBe(false);
     lastSweepAt = NOW + 60_000;
     h.ports.now = () => NOW + 120_000;
-    expect((await call(h.handlers.todo_item_dispatch, { todoId: 't4', sweepBatchId: 'x' })).ok).toBe(
-      true
-    );
+    expect(
+      (await call(h.handlers.todo_item_dispatch, { todoId: 't4', sweepBatchId: 'x' })).ok
+    ).toBe(true);
   });
 });
