@@ -1649,4 +1649,16 @@ describe('L2 sessionSearch & v1→v2 Migration', () => {
     expect(svc.getStore().readDoc('proj:target', 'decisions/topic-c.md')).not.toBeNull();
     svc.close();
   });
+
+  it('Stage2 输出示例不硬编码目录外的 Wiki 链接，防止模型照抄出悬空链接', () => {
+    const example = JSON.parse(
+      DREAM_STAGE2_SYSTEM_PROMPT.slice(DREAM_STAGE2_SYSTEM_PROMPT.indexOf('{\n  "summary"'))
+    ) as { operations: { path: string; body: string }[] };
+    const examplePaths = new Set(example.operations.map((op) => op.path));
+    for (const op of example.operations) {
+      for (const link of extractWikiLinks(op.body, op.path)) {
+        expect(examplePaths).toContain(link);
+      }
+    }
+  });
 });
