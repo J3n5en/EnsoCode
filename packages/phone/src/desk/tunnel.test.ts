@@ -819,7 +819,7 @@ describe('DeskTunnel', () => {
       const { tunnel, frame } = createOnlineTunnel();
       tunnel.start();
       const branches = frame.invoke('worktree:branches', JSON.stringify(['/repo']));
-      let rejected: Error | null = null;
+      let rejected = null as Error | null;
       branches.catch((err: Error) => {
         rejected = err;
       });
@@ -852,7 +852,7 @@ describe('DeskTunnel', () => {
       // 掉线后发出的请求进离线队列
       mockState.events?.onState('offline');
       const statuses = frame.invoke('worktree:statuses', JSON.stringify([]));
-      let rejected: Error | null = null;
+      let rejected = null as Error | null;
       let resolved = false;
       statuses.then(
         () => {
