@@ -464,15 +464,13 @@ export function createReminderTools(
         throw new Error(
           `You already have ${pending} pending reminders (at most ${REMINDER_MAX_PER_OWNER}). Cancel one with reminder_cancel first.`
         );
-      let chain = 1;
-      if (!hasEvery) {
-        chain = store.chain(ownerId) + 1;
-        if (chain > REMINDER_MAX_CHAIN)
-          throw new Error(
-            `Reminders have already re-armed themselves ${REMINDER_MAX_CHAIN} times in a row without any other input. ` +
-              'Stop waiting: report the current state instead.'
-          );
-      }
+      // 重复提醒到点不计链，但链已到上限时也不能靠 every 继续自我续命
+      const chain = store.chain(ownerId) + 1;
+      if (chain > REMINDER_MAX_CHAIN)
+        throw new Error(
+          `Reminders have already re-armed themselves ${REMINDER_MAX_CHAIN} times in a row without any other input. ` +
+            'Stop waiting: report the current state instead.'
+        );
       const reminder: SessionReminder = {
         id: store.newId(),
         sessionId: ownerId,

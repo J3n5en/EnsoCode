@@ -144,6 +144,17 @@ describe('remind_me', () => {
     ctx.store.dispose();
   });
 
+  it('链已到上限时也不能改用 every 开一个重复提醒绕过', async () => {
+    const ctx = setup();
+    ctx.store.setChain('root', REMINDER_MAX_CHAIN);
+    await expect(ctx.call('remind_me', { every: '1m', prompt: 'loop' })).rejects.toThrow(/24/);
+    expect(ctx.store.list('root')).toEqual([]);
+    ctx.store.resetChain('root');
+    await ctx.call('remind_me', { every: '1m', prompt: 'loop' });
+    expect(ctx.store.list('root')).toHaveLength(1);
+    ctx.store.dispose();
+  });
+
   it('ifIdle 默认 true，可传 false（字符串 "false" 归一化）', async () => {
     const ctx = setup();
     await ctx.call('remind_me', { in: '1m', prompt: 'a' });
