@@ -36,6 +36,7 @@ import {
   sessionIdsInUpdates,
   shouldSilenceTurn,
 } from '@shared/secretary/silence';
+import { TODO_DUE_FIRED_TEXT } from '@shared/secretary/todoExits';
 import {
   type AskRelatesTo,
   type RendererAgentEvent,
@@ -1286,7 +1287,7 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
         const todoId = update.scheduleId.slice('system:todo:'.length);
         const target = todos.find((item) => item.id === todoId);
         if (target && target.doneAt === undefined && !target.waitingOn) {
-          const marked = markTodoFired(todos, todoId, '已到点', now);
+          const marked = markTodoFired(todos, todoId, TODO_DUE_FIRED_TEXT, now);
           if (marked.changed) {
             todos = marked.todos;
             todosDirty = true;
