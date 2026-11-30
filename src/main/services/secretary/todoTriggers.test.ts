@@ -165,4 +165,41 @@ describe('todoTriggers', () => {
     expect(recovered.hits).toHaveLength(2);
     expect(poller.currentErrors()).toEqual({});
   });
+
+  it('同一仓库同一 tag 的 tag 查询一轮只查一次', async () => {
+    const poller = new TodoGhTriggerPoller();
+    const calls: string[] = [];
+    const wait = {
+      text: '等 v1',
+      event: { kind: 'release' as const, repo: 'o/r', tag: 'v1' },
+      since: 1,
+    };
+    const hits = await poller.poll(
+      [makeTodo({ id: 'a', waitFor: wait }), makeTodo({ id: 'b', waitFor: wait })],
+      {
+        now: () => 10_000,
+        gh: async (args) => {
+          calls.push(args[0] ?? '');
+          if (args[0] === 'release') return { code: 0, stdout: '[]', stderr: '' };
+          return { code: 0, stdout: '{}', stderr: '' };
+        },
+      }
+    );
+    expect(calls).toEqual(['release', 'api']);
+    expect(hits.hits.map((hit) => hit.todoId)).toEqual(['a', 'b']);
+  });
+
+  it('命中结果带上等待条件快照，供落盘前核对', async () => {
+    const poller = new TodoGhTriggerPoller();
+    const waitFor = {
+      text: '等 PR',
+      event: { kind: 'pr_merged' as const, repo: 'o/r', pr: 7 },
+      since: 42,
+    };
+    const { hits } = await poller.poll([makeTodo({ id: 'a', waitFor })], {
+      now: () => 10_000,
+      gh: async () => ({ code: 0, stdout: JSON.stringify({ state: 'MERGED' }), stderr: '' }),
+    });
+    expect(hits).toEqual([expect.objectContaining({ todoId: 'a', waitFor })]);
+  });
 });
