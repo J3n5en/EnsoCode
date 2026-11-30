@@ -282,4 +282,15 @@ describe('Memory Studio pure layout & analytics helpers', () => {
     expect(subs.get('bot:sec-beta5678')).toBe('sec-beta');
     expect(subs.has('proj:enso')).toBe(false);
   });
+
+  it('buildMemoryCosmosGraph 少簇小图水平紧凑排布，避免上下相距过远导致 fitView 缩成米粒', () => {
+    const twoClusterDocs = [SAMPLE_DOCS[0], SAMPLE_DOCS[2]];
+    const graph = buildMemoryCosmosGraph(twoClusterDocs, { mode: 'clustered' });
+    expect(graph.clusters).toHaveLength(2);
+    const [x0, y0, x1, y1] = graph.clusterPositions as number[];
+    const dx = Math.abs(x1 - x0);
+    const dy = Math.abs(y1 - y0);
+    expect(dx).toBeGreaterThan(dy);
+    expect(dx).toBeLessThan(420);
+  });
 });
