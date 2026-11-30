@@ -821,6 +821,54 @@ describe('SessionSupervisor terminal turn handling', () => {
     await supervisor.shutdown();
   });
 
+  it('静默收口的一轮：idle 状态事件就带 silent，renderer 据此不亮未读；正常一轮不带', async () => {
+    const { events, supervisor, parentSession } = await spawn();
+    const turn = (messages: Array<Record<string, unknown>>) => {
+      parentSession.emit({ type: 'agent_start' });
+      for (const message of messages) {
+        parentSession.messages.push(message);
+        parentSession.emit({ type: 'message_start', message });
+        parentSession.emit({ type: 'message_end', message });
+      }
+      parentSession.emit({ type: 'agent_end', willRetry: false });
+      parentSession.emit({ type: 'agent_settled' });
+    };
+    const lastIdle = () =>
+      events.filter((event) => event.type === 'status' && event.status === 'idle').at(-1);
+
+    turn([
+      {
+        role: 'user',
+        content: [{ type: 'text', text: '<agent-notification>task done</agent-notification>' }],
+      },
+      {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'd1', name: 'turn_discard', arguments: {} }],
+        stopReason: 'toolUse',
+      },
+      {
+        role: 'toolResult',
+        toolCallId: 'd1',
+        toolName: 'turn_discard',
+        isError: false,
+        content: [],
+      },
+    ]);
+    await waitFor(events, 'turn-completed');
+    expect(lastIdle()).toMatchObject({ silent: true });
+    expect(events.filter((event) => event.type === 'turn-completed').at(-1)).toMatchObject({
+      silent: true,
+    });
+
+    turn([
+      { role: 'user', content: [{ type: 'text', text: '帮我看看' }] },
+      { role: 'assistant', content: [{ type: 'text', text: '好了' }], stopReason: 'stop' },
+    ]);
+    await settle();
+    expect(lastIdle()).not.toHaveProperty('silent');
+    await supervisor.shutdown();
+  });
+
   describe('前台中止后的子代理完成通知', () => {
     const notified = (parentSession: ReturnType<typeof session>, text: string) =>
       parentSession.prompt.mock.calls.filter((call: unknown[]) => String(call[0]).includes(text));

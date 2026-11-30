@@ -97,6 +97,18 @@ describe('静默回传', () => {
       ])
     ).toBe(false);
 
+    // 普通会话被后台任务 / 提醒通知唤醒（user 角色的 <agent-notification>）+ turn_discard 成功：同样静默
+    expect(
+      turnRequestedSilence([
+        {
+          role: 'user',
+          content: [{ type: 'text', text: '<agent-notification>task done</agent-notification>' }],
+        },
+        { role: 'assistant', content: [{ type: 'toolCall', id: 'd1', name: 'turn_discard' }] },
+        { role: 'toolResult', toolName: 'turn_discard', isError: false, content: [] },
+      ])
+    ).toBe(true);
+
     // 用户自己打字触发 + turn_discard：仍应正常通知（因为模型可能在同一轮回答了用户）
     expect(
       turnRequestedSilence([
