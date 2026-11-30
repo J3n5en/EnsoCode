@@ -20,10 +20,10 @@ describe('secretary tool allowlist', () => {
         'silence_turn',
         'web_search',
         'web_fetch',
+        'memory_read',
         'memory_search',
-        'memory_capture',
-        'memory_crystallize',
-        'memory_delete',
+        'memory_write',
+        'session_search',
       ].sort()
     );
     for (const banned of ['bash', 'read', 'grep', 'find', 'ls', 'apply_patch', 'codemode'])

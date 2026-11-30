@@ -522,6 +522,7 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     title: '本地记忆目录',
     description: '所有记忆以纯 Markdown 文件存放在本地，可用任意编辑器查看、备份或修改。',
   },
+  { id: 'memory.root', category: 'memory', title: 'Memory' },
   { id: 'memory.v2', category: 'memory', title: 'Memory' },
   {
     id: 'phone.connect-to-a-node',

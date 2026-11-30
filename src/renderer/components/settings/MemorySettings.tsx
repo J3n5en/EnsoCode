@@ -175,7 +175,7 @@ export function MemorySettings({
       : 12;
 
   return (
-    <SettingsPage title={t('Memory')}>
+    <SettingsPage rowId="memory.root" title={t('Memory')}>
       {/* 一次性 v1 -> v2 无损迁移卡片 */}
       {migration?.hasV1Db && !migration.migrated && (
         <SettingsSection

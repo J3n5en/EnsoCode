@@ -125,6 +125,7 @@ exports[`启用记忆、有指令文件、打开提炼与遗忘、换成本地�
   "memory.enabled",
   "memory.notebook",
   "memory.openFolder",
+  "memory.root",
   "memory.v2",
 ]
 `;
@@ -164,6 +165,7 @@ exports[`记忆与指令组设置迁移前后行为一致 > 深链行 id 一个�
   "memory.enabled",
   "memory.notebook",
   "memory.openFolder",
+  "memory.root",
   "memory.v2",
 ]
 `;
