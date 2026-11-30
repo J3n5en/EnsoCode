@@ -13,6 +13,8 @@ import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Complete } from '../memory/distill';
 import {
+  AGENTIC_MEMORY_READ_CHUNK_CHARS,
+  formatAgenticMemoryReadChunk,
   resolveSafeProjectPath,
   runAgenticDream,
   sandboxCodeFind,
@@ -22,8 +24,10 @@ import {
 import {
   buildStage1CompactTranscript,
   DREAM_CATALOG_MAX_ENTRIES,
+  DREAM_LARGE_AGGREGATE_CHARS,
   DREAM_MAX_NEW_DOCS_PER_CYCLE,
   DREAM_STAGE1_SYSTEM_PROMPT,
+  DREAM_STAGE2_SYSTEM_PROMPT,
   formatBoundedWorkspaceCatalog,
   isEmptyTranscript,
   isPlaceholderDeleteReason,
@@ -45,9 +49,9 @@ import {
   selectHighSignalV1Rows,
   type V1MemoryRow,
 } from './migrateV1';
-import { MemoryV2Service } from './service';
+import { formatBoundedMemoryReadContent, MEMORY_READ_MAX_CHARS, MemoryV2Service } from './service';
 import { searchSessionTranscripts } from './sessionSearch';
-import { MemoryV2Store } from './store';
+import { MemoryV2Store, sanitizeMemoryKeywords } from './store';
 
 const tempDirs: string[] = [];
 
@@ -1266,5 +1270,345 @@ describe('L2 sessionSearch & v1→v2 Migration', () => {
       }),
     ]);
     store.close();
+  });
+
+  it('sanitizeMemoryKeywords 过滤截断碎片与停用词并保留双语有效缩写，writeDoc 自动清洗', () => {
+    expect(
+      sanitizeMemoryKeywords([
+        'di',
+        'to',
+        'a',
+        '好',
+        '42',
+        '---',
+        'PR',
+        'pr',
+        'UI',
+        'Go',
+        'v2',
+        'FTS5',
+        '会话锁',
+        '2026',
+      ])
+    ).toEqual(['PR', 'UI', 'Go', 'v2', 'FTS5', '会话锁', '2026']);
+
+    const dir = makeTempDir('enso-kw-clean-');
+    const store = new MemoryV2Store(dir);
+    const res = store.writeDoc({
+      spaceId: 'global',
+      relPath: 'profile.md',
+      title: '用户画像',
+      keywords: ['di', 'x', 'PR', '沟通风格', 'pr', 'UI'],
+      body: '回答简洁，中文为主。',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+    expect(res.status).toBe('written');
+    if (res.status === 'written') {
+      expect(res.doc.keywords).toEqual(['PR', '沟通风格', 'UI']);
+    }
+    store.close();
+  });
+
+  it('memory_read 对超长历史汇总做安全截断并附带章节大纲，短文档与 store.readDoc 保持原样', async () => {
+    const sections = Array.from(
+      { length: 25 },
+      (_, i) => `## 历史决策 ${i + 1}\n${'详细背景与架构权衡记录。'.repeat(28)}`
+    ).join('\n\n');
+    expect(sections.length).toBeGreaterThan(MEMORY_READ_MAX_CHARS);
+
+    const bounded = formatBoundedMemoryReadContent(sections);
+    expect(bounded.truncated).toBe(true);
+    expect(bounded.totalChars).toBe(sections.length);
+    expect(bounded.content.length).toBeLessThanOrEqual(MEMORY_READ_MAX_CHARS);
+    expect(bounded.content).toContain('truncated:');
+    expect(bounded.content).toContain('历史决策 1');
+    expect(bounded.headings?.length).toBeGreaterThan(10);
+
+    const dir = makeTempDir('enso-read-bound-');
+    const svc = new MemoryV2Service({
+      memoryRoot: () => dir,
+      sessionsDir: () => path.join(dir, 'sessions'),
+      llmResolver: async () => null,
+      transcriptReader: async () => [],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+    });
+    svc.getStore().writeDoc({
+      spaceId: 'proj:big',
+      relPath: 'decisions/v1-decisions.md',
+      title: '历史决策汇总',
+      body: sections,
+      source: 'migrated',
+      allowResurrect: true,
+    });
+    svc.getStore().writeDoc({
+      spaceId: 'proj:big',
+      relPath: 'decisions/short.md',
+      title: '短决策',
+      body: '保持极简。',
+      source: 'observed',
+      allowResurrect: true,
+    });
+
+    const bigRes = (await svc.invokeTool(
+      'read',
+      { path: 'decisions/v1-decisions.md' },
+      { projectId: 'big' }
+    )) as {
+      found: boolean;
+      truncated?: boolean;
+      totalChars?: number;
+      content: string;
+      headings?: string[];
+    };
+    expect(bigRes.found).toBe(true);
+    expect(bigRes.truncated).toBe(true);
+    expect(bigRes.totalChars).toBe(sections.length);
+    expect(bigRes.content.length).toBeLessThanOrEqual(MEMORY_READ_MAX_CHARS);
+    expect(bigRes.headings?.length).toBeGreaterThan(0);
+
+    // 底层 store.readDoc 仍保留完整内容，确保设置页编辑与 Dream 不丢数据
+    expect(svc.getStore().readDoc('proj:big', 'decisions/v1-decisions.md')?.body.length).toBe(
+      sections.length
+    );
+
+    const shortRes = (await svc.invokeTool(
+      'read',
+      { path: 'decisions/short.md' },
+      { projectId: 'big' }
+    )) as { found: boolean; truncated?: boolean; content: string };
+    expect(shortRes.found).toBe(true);
+    expect(shortRes.truncated).toBeUndefined();
+    expect(shortRes.content).toBe('保持极简。');
+    svc.close();
+  });
+
+  it('memory_search 与 recallForDispatch 自动累计 Top-3 命中次数，UI searchDocs 保持只读不刷热度', async () => {
+    const dir = makeTempDir('enso-search-usage-');
+    const svc = new MemoryV2Service({
+      memoryRoot: () => dir,
+      sessionsDir: () => path.join(dir, 'sessions'),
+      llmResolver: async () => null,
+      transcriptReader: async () => [],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+    });
+
+    for (let i = 1; i <= 5; i++) {
+      svc.getStore().writeDoc({
+        spaceId: 'proj:hits',
+        relPath: `decisions/cosmos-${i}.md`,
+        title: `Cosmos 阻尼调参 ${i}`,
+        keywords: ['Cosmos', '阻尼', 'graph'],
+        body: `Cosmos 图谱粒子阻尼方案 ${i}，避免向中心塌缩。`,
+        source: 'observed',
+        allowResurrect: true,
+      });
+    }
+
+    // 1. 设置页 UI 搜索不刷 usageCount
+    const uiHits = svc.searchDocs('Cosmos 阻尼', ['proj:hits'], 5);
+    expect(uiHits.length).toBe(5);
+    expect(
+      svc
+        .getStore()
+        .listDocs('proj:hits')
+        .every((d) => d.usageCount === 0 && d.lastUsedAt === null)
+    ).toBe(true);
+
+    // 2. Agent memory_search 仅对 Top-3 累加命中
+    const searchRes = (await svc.invokeTool(
+      'search',
+      { query: 'Cosmos 阻尼', limit: 5 },
+      { projectId: 'hits' }
+    )) as { hits: Array<{ id: string }>; total: number };
+    expect(searchRes.total).toBe(5);
+    const top3Ids = new Set(searchRes.hits.slice(0, 3).map((h) => h.id));
+    for (const d of svc.getStore().listDocs('proj:hits')) {
+      expect(d.usageCount).toBe(top3Ids.has(d.id) ? 1 : 0);
+      expect(Boolean(d.lastUsedAt)).toBe(top3Ids.has(d.id));
+    }
+
+    // 3. 秘书派发召回也累加命中
+    const dispatchHits = svc.recallForDispatch({
+      query: 'Cosmos 阻尼',
+      spaceIds: ['proj:hits'],
+      limit: 2,
+    });
+    expect(dispatchHits.length).toBe(2);
+    const totalUsage = svc
+      .getStore()
+      .listDocs('proj:hits')
+      .reduce((sum, d) => sum + d.usageCount, 0);
+    expect(totalUsage).toBe(5);
+    svc.close();
+  });
+
+  it('目录标记超大聚合文件 [LARGE_AGGREGATE] 且 Stage1/Stage2 提示词包含去噪与防滚雪球约束', () => {
+    const dir = makeTempDir('enso-large-catalog-');
+    const store = new MemoryV2Store(dir);
+    store.writeDoc({
+      spaceId: 'proj:cat',
+      relPath: 'decisions/v1-decisions.md',
+      title: '历史决策汇总',
+      body: '历史条目内容。'.repeat(Math.ceil((DREAM_LARGE_AGGREGATE_CHARS + 500) / 7)),
+      source: 'migrated',
+      allowResurrect: true,
+    });
+    const catalog = formatBoundedWorkspaceCatalog(store.listDocs('proj:cat'));
+    expect(catalog).toContain('[LARGE_AGGREGATE:');
+    expect(DREAM_STAGE1_SYSTEM_PROMPT).toContain('single-PR');
+    expect(DREAM_STAGE2_SYSTEM_PROMPT).toContain('NO SNOWBALLING');
+    expect(DREAM_STAGE2_SYSTEM_PROMPT).toContain('[LARGE_AGGREGATE');
+    expect(DREAM_STAGE2_SYSTEM_PROMPT).toContain('[[target/file.md]]');
+    store.close();
+  });
+
+  it('深度整理 memory_read 支持 offset 分段翻页读完 10k 长文，且每页不超工具截断上限', () => {
+    const body = Array.from(
+      { length: 30 },
+      (_, i) => `## 专题 ${i + 1}\n${'详细记录背景、原因与验证结论。'.repeat(18)}`
+    ).join('\n\n');
+    expect(body.length).toBeGreaterThan(DREAM_LARGE_AGGREGATE_CHARS);
+
+    const doc = {
+      relPath: 'decisions/v1-decisions.md',
+      title: '历史决策汇总',
+      abstract: 'v1 迁移汇总',
+      keywords: ['v1', '决策'],
+      source: 'migrated' as const,
+      usageCount: 0,
+      body,
+    };
+
+    const page1 = formatAgenticMemoryReadChunk(doc, 0);
+    expect(page1).toContain(`[LARGE_AGGREGATE: ${body.length} chars]`);
+    expect(page1).toContain('headings: 专题 1 | 专题 2');
+    expect(page1).toContain('hasMore=true');
+    expect(page1.length).toBeLessThan(3_200);
+
+    // 沿 nextOffset 翻页，应能完整覆盖至 EOF，且不会无限循环
+    let offset = 0;
+    let pages = 0;
+    let lastChunk = '';
+    while (pages < 20) {
+      lastChunk = formatAgenticMemoryReadChunk(doc, offset, AGENTIC_MEMORY_READ_CHUNK_CHARS);
+      pages += 1;
+      expect(lastChunk.length).toBeLessThan(3_200);
+      const nextMatch = lastChunk.match(/nextOffset=(\d+)/);
+      if (!nextMatch) break;
+      const nextOffset = Number(nextMatch[1]);
+      expect(nextOffset).toBeGreaterThan(offset);
+      offset = nextOffset;
+    }
+    expect(pages).toBeGreaterThanOrEqual(3);
+    expect(lastChunk).toContain('| EOF]');
+    expect(lastChunk).toContain('专题 30');
+  });
+
+  it('runDreamNow({ mode: deep, spaceId }) 仅定向整理指定空间，支持分页读大文件并放宽拆解新建配额', async () => {
+    const dir = makeTempDir('enso-target-space-deep-');
+    const hugeBody = Array.from(
+      { length: 24 },
+      (_, i) => `## 旧决策 ${i + 1}\n${'这是历史迁移的大段记录文本内容。'.repeat(18)}`
+    ).join('\n\n');
+
+    let step = 0;
+    const seenPrompts: string[] = [];
+    const svc = new MemoryV2Service({
+      memoryRoot: () => dir,
+      sessionsDir: () => path.join(dir, 'sessions'),
+      llmResolver: async () => async (_sys, user) => {
+        seenPrompts.push(user);
+        step += 1;
+        if (step === 1) {
+          return JSON.stringify({
+            action: 'memory_read',
+            path: 'decisions/v1-decisions.md',
+            offset: 0,
+          });
+        }
+        if (step === 2) {
+          const nextMatch = user.match(/nextOffset=(\d+)/);
+          const nextOffset = nextMatch ? Number(nextMatch[1]) : 2400;
+          return JSON.stringify({
+            action: 'memory_read',
+            path: 'decisions/v1-decisions.md',
+            offset: nextOffset,
+          });
+        }
+        if (step === 3) {
+          // 含 LARGE_AGGREGATE 的定向空间单轮允许拆出 3 篇新专题（超过默认 2 篇）
+          return JSON.stringify({
+            actions: [
+              {
+                action: 'memory_write',
+                path: 'decisions/topic-a.md',
+                title: '专题 A',
+                abstract: '拆出专题 A',
+                body: '从 v1 拆出的专题 A，关联 [[decisions/topic-b.md]]。',
+                reason: '拆分巨型汇总',
+              },
+              {
+                action: 'memory_write',
+                path: 'decisions/topic-b.md',
+                title: '专题 B',
+                abstract: '拆出专题 B',
+                body: '从 v1 拆出的专题 B。',
+                reason: '拆分巨型汇总',
+              },
+              {
+                action: 'memory_write',
+                path: 'decisions/topic-c.md',
+                title: '专题 C',
+                abstract: '拆出专题 C',
+                body: '从 v1 拆出的专题 C。',
+                reason: '拆分巨型汇总',
+              },
+            ],
+          });
+        }
+        return JSON.stringify({ action: 'finish', summary: '已定向拆解 3 个专题' });
+      },
+      transcriptReader: async () => [],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+    });
+
+    // 其他更大的空间（按默认排序本会排在前面）
+    for (let s = 1; s <= 4; s++) {
+      for (let d = 1; d <= 5; d++) {
+        svc.getStore().writeDoc({
+          spaceId: `proj:other-${s}`,
+          relPath: `experiences/doc-${d}.md`,
+          title: `其他空间 ${s}-${d}`,
+          body: '不应被定向整理触碰',
+          source: 'observed',
+          allowResurrect: true,
+        });
+      }
+    }
+    // 目标空间：含 1 篇超大 v1 聚合
+    svc.getStore().writeDoc({
+      spaceId: 'proj:target',
+      relPath: 'decisions/v1-decisions.md',
+      title: '历史决策汇总',
+      body: hugeBody,
+      source: 'migrated',
+      allowResurrect: true,
+    });
+
+    const res = await svc.runDreamNow({ mode: 'deep', spaceId: 'proj:target' });
+    expect(res.ok).toBe(true);
+    expect(res.stage2Applied).toBe(3);
+    // 只处理了 proj:target，绝不碰其他空间
+    expect(seenPrompts[0]).toContain('SPACE: proj:target');
+    expect(seenPrompts.some((p) => p.includes('SPACE: proj:other-'))).toBe(false);
+    // 第二页工具回包包含翻页后的 CHUNK
+    expect(seenPrompts[1]).toContain('hasMore=true, nextOffset=');
+    expect(seenPrompts[2]).toContain('[CHUNK ');
+    expect(svc.getStore().readDoc('proj:target', 'decisions/topic-c.md')).not.toBeNull();
+    svc.close();
   });
 });

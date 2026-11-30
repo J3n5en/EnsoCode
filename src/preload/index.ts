@@ -1067,7 +1067,10 @@ const electronAPI = {
       search: (query: string, spaceIds?: string[], limit?: number): Promise<MemoryV2SearchHit[]> =>
         ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_SEARCH, { query, spaceIds, limit }),
       stats: (): Promise<MemoryV2Stats> => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_STATS),
-      dreamNow: (opts?: { mode?: 'auto' | 'fast' | 'deep' }): Promise<MemoryV2DreamResult> =>
+      dreamNow: (opts?: {
+        mode?: 'auto' | 'fast' | 'deep';
+        spaceId?: string;
+      }): Promise<MemoryV2DreamResult> =>
         ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_DREAM_NOW, opts),
       diffs: (limit?: number): Promise<MemoryV2DiffRecord[]> =>
         ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_DIFFS, { limit }),

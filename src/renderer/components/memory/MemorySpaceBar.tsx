@@ -79,10 +79,12 @@ export function MemorySpaceBar({
   spaces,
   activeSpaceId,
   onSelect,
+  trailingAction,
 }: {
   spaces: readonly MemoryV2SpaceSummary[];
   activeSpaceId: string;
   onSelect: (space: MemoryV2SpaceSummary) => void;
+  trailingAction?: React.ReactNode;
 }) {
   const [sortBy, setSortBy] = React.useState<MemoryV2SpaceSortMode>('activity');
   const [popoverOpen, setPopoverOpen] = React.useState(false);
@@ -303,6 +305,8 @@ export function MemorySpaceBar({
             )}
           </button>
         )}
+
+        {trailingAction}
       </div>
 
       {/* 可搜索分组弹层 */}

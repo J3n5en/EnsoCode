@@ -192,4 +192,25 @@ describe('MemorySpaceBar', () => {
     openPopover();
     expect(popoverLabels()).toHaveLength(5);
   });
+
+  it('支持在空间条右侧渲染自定义 trailingAction（如单空间深度整理按钮）', () => {
+    const onSelect = vi.fn();
+    act(() => {
+      root.render(
+        createElement(MemorySpaceBar, {
+          spaces: MANY.slice(0, 3),
+          activeSpaceId: 'global',
+          onSelect,
+          trailingAction: createElement(
+            'button',
+            { type: 'button', 'data-enso': 'memory-space-deep-dream' },
+            '深度整理此空间'
+          ),
+        })
+      );
+    });
+    const btn = q('[data-enso="memory-space-deep-dream"]') as HTMLElement | null;
+    expect(btn).not.toBeNull();
+    expect(text(btn!)).toContain('深度整理此空间');
+  });
 });
