@@ -53,6 +53,8 @@ import { Textarea } from '@/components/ui/textarea';
 import { addToast } from '@/components/ui/toast';
 import { cn } from '@/lib/utils';
 import { MemoryConstellation } from './MemoryConstellation';
+import { MemoryDiffOperationsList } from './MemoryDiffOperationsList';
+import { MemoryLineageChips } from './MemoryLineageChips';
 import { MemorySpaceBar } from './MemorySpaceBar';
 import { MemoryTelemetry } from './MemoryTelemetry';
 import { buildMemoryFileTree, type MemoryFileTreeNode } from './memoryGraphLayout';
@@ -1140,17 +1142,15 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                       )}
 
                       {(activeDoc.derivedFrom?.length ?? 0) > 0 && (
-                        <div className="ml-auto flex items-center gap-1 text-[10px] text-muted-foreground">
-                          <GitBranch className="h-3 w-3 text-blue-600 dark:text-blue-400" />
-                          <span>血缘来源：</span>
-                          {activeDoc.derivedFrom!.slice(0, 3).map((sid) => (
-                            <span
-                              key={sid}
-                              className="rounded bg-blue-500/10 px-1.5 py-0.5 font-mono text-blue-700 dark:text-blue-300"
-                            >
-                              {sid.slice(0, 10)}
-                            </span>
-                          ))}
+                        <div className="ml-auto flex flex-wrap items-center gap-1 text-[10px] text-muted-foreground">
+                          <GitBranch className="h-3 w-3 shrink-0 text-blue-600 dark:text-blue-400" />
+                          <span className="shrink-0">血缘来源：</span>
+                          <MemoryLineageChips
+                            sessionIds={activeDoc.derivedFrom!}
+                            derivedSessions={activeDoc.derivedSessions}
+                            maxItems={3}
+                            variant="inline"
+                          />
                         </div>
                       )}
                     </div>
@@ -1298,14 +1298,15 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
 
       {/* Dream Diff 审阅与一键撤回弹窗 */}
       <Dialog open={diffOpen} onOpenChange={setDiffOpen}>
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="max-w-4xl">
           <DialogHeader>
             <DialogTitle>最近整理记录（Dream Diff）</DialogTitle>
             <DialogDescription>
-              每次后台睡眠整理或 v1 迁移都会记录完整变更前后内容，随时可一键撤回。
+              每次后台睡眠整理或 v1 迁移都会记录完整变更前后内容，可逐条展开增删改
+              Diff，随时一键撤回。
             </DialogDescription>
           </DialogHeader>
-          <DialogPanel className="max-h-[420px] space-y-3 overflow-y-auto">
+          <DialogPanel className="max-h-[68vh] space-y-3 overflow-y-auto">
             {diffsLoading ? (
               <div className="flex items-center justify-center py-10 text-[12px] text-muted-foreground">
                 <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
@@ -1369,32 +1370,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                       )}
                     </div>
                   </div>
-                  <div className="space-y-1 border-t border-border/50 pt-2">
-                    {diff.operations.map((op) => (
-                      <div
-                        key={`${diff.id}-${op.op}-${op.spaceId}-${op.relPath}`}
-                        className="flex flex-wrap items-center gap-2 text-[11px]"
-                      >
-                        <span
-                          className={cn(
-                            'rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold',
-                            op.op === 'add'
-                              ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                              : op.op === 'update'
-                                ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
-                                : 'bg-orange-500/12 text-orange-700 dark:text-orange-300'
-                          )}
-                        >
-                          {op.op === 'add' ? '+新增' : op.op === 'update' ? '~更新' : '-删除'}
-                        </span>
-                        <code className="font-mono text-[10px] text-muted-foreground">
-                          {op.relPath}
-                        </code>
-                        <span className="text-foreground">{op.title}</span>
-                        {op.reason && <span className="text-muted-foreground">— {op.reason}</span>}
-                      </div>
-                    ))}
-                  </div>
+                  <MemoryDiffOperationsList diffId={diff.id} operations={diff.operations} />
                 </div>
               ))
             )}

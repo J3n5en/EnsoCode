@@ -69,13 +69,14 @@ Organize topics into a clean Markdown Wiki (1-3 levels deep):
 Strict consolidation rules:
 1. MERGE FIRST: Check the FULL WORKSPACE CATALOG before creating any new file. Strongly prefer updating an existing topic file IN PLACE over creating a new file.
 2. OVERWRITE CONTRADICTIONS: When a newer session reverses or updates an older fact, overwrite the existing file in place. Never leave stale decisions alongside newer ones.
-3. PRUNE STALE NOISE: Files marked [STALE_CANDIDATE] have 0 citations for >30 days and were not explicitly user-stated. When the workspace has >= 18 files or a candidate is obsolete/one-off, merge it into a broader topic or delete it (op="delete"). Never delete user_stated files unless the user explicitly asked to forget them.
+3. PRUNE STALE NOISE: Files marked [STALE_CANDIDATE] have 0 citations for >30 days and were not explicitly user-stated. When the workspace has >= 18 files or a candidate is obsolete/one-off, merge it into a broader topic or optionally emit {"op":"delete","path":"...","reason":"..."}. Never delete user_stated files unless the user explicitly asked to forget them.
 4. Preserve exact commands, flags, file paths, and key constraints verbatim rather than vague summaries.
 5. Provide 4-6 bilingual (Chinese + English) search keywords per file so full-text search catches paraphrases and cross-lingual queries.
 6. If nothing genuinely improves the memory workspace, return {"summary":"No changes needed","operations":[]}.
-7. Write in the user's primary language.
+7. ONLY output operations you genuinely want executed immediately. NEVER emit placeholder, dry-run, or "keep / do not delete" entries — every item in operations WILL be executed.
+8. Write in the user's primary language.
 
-Return ONLY JSON:
+Return ONLY JSON (delete items are optional; omit delete entirely when nothing should be deleted):
 {
   "summary": "1 sentence describing what changed",
   "operations": [
@@ -87,14 +88,17 @@ Return ONLY JSON:
       "keywords": ["SQLite", "lease", "会话锁", "session lock"],
       "body": "Concise markdown body with exact reasoning and constraints",
       "reason": "why added/updated"
-    },
-    {
-      "op": "delete",
-      "path": "experiences/obsolete.md",
-      "reason": "superseded, stale 0-hit noise, or user requested forget"
     }
   ]
 }`;
+
+const PLACEHOLDER_DELETE_REASON_RE =
+  /占位|本操作不执行|不执行|仅示意|保留不删|无需删除|暂不删除|placeholder|dry[- ]?run|do not delete|not executed|keep without deleting/i;
+
+/** 防止模型为了“凑示例格式”输出写着“占位/不执行/保留不删”的 delete 导致误删文件 */
+export function isPlaceholderDeleteReason(reason: string | undefined): boolean {
+  return typeof reason === 'string' && PLACEHOLDER_DELETE_REASON_RE.test(reason);
+}
 
 /** 剥离此前会话注入的 `<long_term_memory>` 快照，彻底切断召回反馈环 */
 export function stripInjectedMemoryBlocks(
@@ -598,6 +602,7 @@ export async function runDreamStage2(
 
     for (const op of orderedOps) {
       if (op.op === 'delete') {
+        if (isPlaceholderDeleteReason(op.reason)) continue;
         const prev = store.readDoc(spaceId, op.path);
         const del = store.deleteDoc(spaceId, op.path, op.reason ?? 'dream_prune');
         if (del.deleted) {

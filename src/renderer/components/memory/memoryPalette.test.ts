@@ -4,6 +4,7 @@ import {
   sortMemorySpaces,
 } from '@shared/memory/v2';
 import { describe, expect, it } from 'vitest';
+import { computeMemoryDiffStats } from './MemoryDiffOperationsList';
 import { buildDuplicateSubLabels, classifySpaceGroup } from './MemorySpaceBar';
 import { buildMemoryCosmosGraph, buildMemoryFileTree } from './memoryGraphLayout';
 import {
@@ -292,5 +293,24 @@ describe('Memory Studio pure layout & analytics helpers', () => {
     const dy = Math.abs(y1 - y0);
     expect(dx).toBeGreaterThan(dy);
     expect(dx).toBeLessThan(420);
+  });
+
+  it('computeMemoryDiffStats 精确统计新增、删除与修改的行数变化', () => {
+    expect(computeMemoryDiffStats(null, 'line1\nline2\nline3\n')).toEqual({
+      added: 3,
+      removed: 0,
+    });
+    expect(computeMemoryDiffStats('old1\nold2', null)).toEqual({
+      added: 0,
+      removed: 2,
+    });
+    expect(computeMemoryDiffStats('a\nb\nc\nd', 'a\nb-modified\nc\nd\ne')).toEqual({
+      added: 2,
+      removed: 1,
+    });
+    expect(computeMemoryDiffStats('same\nline', 'same\nline')).toEqual({
+      added: 0,
+      removed: 0,
+    });
   });
 });
