@@ -268,15 +268,11 @@ export class MemoryV2Service {
     if (op === 'read') {
       const rawPath = asNonEmptyString(params.path);
       if (!rawPath) throw new Error('path is required');
-      const maxChars =
-        typeof params.maxChars === 'number' && Number.isFinite(params.maxChars)
-          ? Math.max(500, Math.min(20_000, Math.floor(params.maxChars)))
-          : MEMORY_READ_MAX_CHARS;
       const spaceIds = resolveTargetSpace(params.spaceId, params.projectId, ctx, false);
       for (const sp of spaceIds) {
         const doc = store.readDoc(sp, rawPath, { recordUsage: true });
         if (doc) {
-          const bounded = formatBoundedMemoryReadContent(doc.body, maxChars);
+          const bounded = formatBoundedMemoryReadContent(doc.body);
           return {
             found: true,
             id: doc.id,
