@@ -65,6 +65,27 @@ describe('侧栏 dock 的窗口拖拽区', () => {
     );
   });
 
+  /**
+   * 分组上下分屏后，下面那组的 tab 条在面板中段，不在顶栏行：声明了 drag 就会让中段空白拖动窗口、
+   * 也抢掉 dockview 在空白处拖整个分组。drag 只能落在 SidePanelHeaderActions 标了
+   * data-title-row-group（= groupPlacement().top）的那条 tab 条上。
+   */
+  it('分组 tab 条只有带 data-title-row-group 标记的才声明拖拽区', () => {
+    const stripSelectors = dragSelectors.filter((selector) =>
+      selector.includes('.dv-tabs-and-actions-container')
+    );
+    expect(stripSelectors.length).toBeGreaterThan(0);
+    for (const selector of stripSelectors) {
+      expect(selector).toMatch(
+        /\.dv-tabs-and-actions-container:has\(\s*\[data-title-row-group\]\s*\)$/
+      );
+    }
+  });
+
+  it('分组 tab 条的标记来自 groupPlacement 的 top，而不是常量', () => {
+    expect(sidePanelSource).toMatch(/data-title-row-group=\{[^}]*placement\.top[^}]*\}/);
+  });
+
   it('外层 side-panel 容器不挂 no-drag，避免继承给后面的 GlobalPluginLayer 抹掉顶栏拖拽区', () => {
     // 截到独占一行的 JSX 属性 data-enso="side-panel" 为止：注释里也出现过同一串，按它截会截短、断言空转
     const asideBlock = sidePanelSource

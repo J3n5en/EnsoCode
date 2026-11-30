@@ -118,7 +118,7 @@ import {
   SidePanelCollapseButton,
 } from './sidePanelHeaderClose';
 import { SidePanelTabShell } from './sidePanelTabShell';
-import { liftsIntoTitleRow } from './sidePanelTitleRow';
+import { groupPlacement, liftsIntoTitleRow } from './sidePanelTitleRow';
 import { shouldSkipSidePanelWidthAnim, sidePanelWidthTransition } from './sidePanelWidthAnim';
 import { ShowEverywhereItem, SideTabTitle } from './sideTabScope';
 import { TerminalView } from './TerminalView';
@@ -143,26 +143,28 @@ function VisiblePanel({ api, children }: { api: PanelActivitySource; children: R
   );
 }
 
-/** 该组的 tab 条是否在 dock 右上角（分屏后只有它挨着窗口顶栏右端） */
-function useIsTopRightGroup(
+/** 该组的 tab 条是否在顶栏行 / dock 右上角（分屏后只有右上角那组挨着窗口顶栏右端） */
+function useGroupPlacement(
   containerApi: DockviewApi,
   group?: IDockviewHeaderActionsProps['group']
-): boolean {
-  const [topRight, setTopRight] = useState(!group);
+): ReturnType<typeof groupPlacement> {
+  const [placement, setPlacement] = useState(() => ({ top: !group, topRight: !group }));
   useEffect(() => {
     if (!group) return;
     const check = () => {
       const dock = group.element.closest('.dv-dockview')?.getBoundingClientRect();
-      const box = group.element.getBoundingClientRect();
-      setTopRight(
-        !!dock && Math.abs(box.top - dock.top) < 1 && Math.abs(box.right - dock.right) < 1
+      const next = dock
+        ? groupPlacement(dock, group.element.getBoundingClientRect())
+        : { top: false, topRight: false };
+      setPlacement((prev) =>
+        prev.top === next.top && prev.topRight === next.topRight ? prev : next
       );
     };
     check();
     const sub = containerApi.onDidLayoutChange(check);
     return () => sub.dispose();
   }, [containerApi, group]);
-  return topRight;
+  return placement;
 }
 
 function nextTerminalTitle(api: DockviewApi, label: string): string {
@@ -767,7 +769,8 @@ function SidePanelHeaderActions({
   const secretaryName = useSecretaryName();
   const isMobile = useIsMobile();
   const titleRow = useContext(TitleRowContext);
-  const topRight = useIsTopRightGroup(containerApi, group);
+  const placement = useGroupPlacement(containerApi, group);
+  const topRight = placement.topRight;
   const toggleOpen = useSidePanelStore((s) => s.toggleOpen);
   const windows = useWindowChromeKind() === 'windows';
   // auto-pop 锚定在顶部 compact +（不是居中水印按钮）：
@@ -796,7 +799,11 @@ function SidePanelHeaderActions({
   const [menuOpen, setMenuOpen] = useState(false);
   const pinned = headerActionsPinned({ menuOpen, promptAt: headerNewTabMenuPromptAt });
   return (
-    <div className="flex h-full items-center gap-0.5">
+    <div
+      className="flex h-full items-center gap-0.5"
+      // 标记所在 tab 条和窗口顶栏同一行，CSS 只给带标记的 tab 条声明拖拽区（上下分屏的下面那组不是）
+      data-title-row-group={(titleRow && placement.top) || undefined}
+    >
       <div
         data-side-actions
         data-expanded={collapsible && pinned ? '' : undefined}
