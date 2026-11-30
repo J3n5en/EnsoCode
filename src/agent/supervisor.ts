@@ -1409,23 +1409,29 @@ export class SessionSupervisor {
     if (this.restart || this.sessions.get(id) !== managed) return;
     const child = id.includes('::');
     const busy = this.reminderBusy(managed);
+    const now = Date.now();
     const texts: string[] = [];
     let chain = 0;
-    for (const item of this.reminders.due(Date.now())) {
+    for (const item of this.reminders.due(now)) {
       if (item.sessionId !== id) continue;
       if (child && !managed.agentRun) {
         this.reminders.take(item.id);
         continue;
       }
       if (busy && item.ifIdle) continue;
-      if (!this.reminders.take(item.id)) continue;
+      const late = this.reminders.missedWhileDown(item.id);
+      const fired = this.reminders.fire(item.id, now);
+      if (!fired) continue;
       texts.push(
-        reminderNotice(item, this.reminders.missedWhileDown(item.id) ? Date.now() : undefined)
+        reminderNotice(fired.reminder, late ? now : undefined, {
+          nextDueAt: fired.nextDueAt,
+          expired: fired.expired,
+        })
       );
-      chain = Math.max(chain, item.chain);
+      if (fired.reminder.everyMs === undefined) chain = Math.max(chain, fired.reminder.chain);
     }
     if (texts.length === 0) return;
-    this.reminders.setChain(id, chain);
+    if (chain > 0) this.reminders.setChain(id, chain);
     this.reminderDueSent.delete(id);
     const text = texts.join('\n\n---\n\n');
     if (child && busy) {
@@ -2054,7 +2060,7 @@ export class SessionSupervisor {
     }
     if (command.type === 'reminders-clear') {
       this.reminderDueSent.delete(command.sessionId);
-      this.reminders.clear(command.sessionId);
+      this.reminders.clear(command.sessionId, command.reminderId);
       return;
     }
     const identity =

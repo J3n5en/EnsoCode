@@ -11,6 +11,7 @@ import { normalizeLocale } from '@shared/i18n';
 import { type PersistedPairConversation, planPairResume } from '@shared/pair/headlessResume';
 import { treeWorkRunning } from '@shared/pair/sessionActivity';
 import { providerKeyFor } from '@shared/providers/providerKey';
+import { isValidReminderId } from '@shared/reminders';
 import { projectSafeJournal } from '@shared/safeJournalProjection';
 import { appendInboundImageLines } from '@shared/secretary/inboundImages';
 import { resolveSecretaryOps, type SecretaryOp } from '@shared/secretary/tools';
@@ -4181,6 +4182,21 @@ export function registerAgentHandlers(): void {
   );
 
   ipcMain.handle(IPC_CHANNELS.AGENT_REMINDERS_LIST, () => readAllSessionReminders());
+
+  ipcMain.handle(
+    IPC_CHANNELS.AGENT_REMINDERS_CANCEL,
+    (_event, sessionId: unknown, reminderId: unknown): AgentActionResult => {
+      if (!isNonEmptyString(sessionId) || sessionId.includes('::')) {
+        return { ok: false, error: 'invalid session id' };
+      }
+      if (reminderId !== undefined && !isValidReminderId(reminderId)) {
+        return { ok: false, error: 'invalid reminder id' };
+      }
+      // reminders.json 只由 worker 写：worker 没起或没就绪时命令排队，起来后照样生效
+      const sent = clearSessionReminders(sessionId, reminderId);
+      return sent.ok ? { ok: true } : { ok: false, error: sent.error ?? 'cancel failed' };
+    }
+  );
 
   // 只收会话标识，根目录由 Main 推导；子会话/coworker 归到父会话的工作区
   ipcMain.handle(IPC_CHANNELS.FILES_SEARCH, (_event, request: unknown) => {

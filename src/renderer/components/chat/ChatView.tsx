@@ -55,6 +55,7 @@ import { PlanBar } from './PlanBar';
 import { PlanModeToggle } from './PlanModeToggle';
 import { PresetPicker } from './PresetPicker';
 import { ProjectCodeTrustBar } from './ProjectCodeTrustBar';
+import { ReminderBar } from './ReminderBar';
 import { RetryBar } from './RetryBar';
 import { StatsLine } from './StatsLine';
 import { resolveSessionUsageAccount } from './sessionUsageAccount';
@@ -489,12 +490,19 @@ export function ChatView() {
               />
             )}
             <MessageQueue conversationId={chrome.id} queued={chrome.queuedMessages ?? []} />
-            {chrome.goal && (
+            {chrome.goal ? (
               <GoalBar
                 conversationId={chrome.id}
                 goal={chrome.goal}
                 sessionStatus={chrome.spawning ? 'running' : chrome.status}
               />
+            ) : (
+              !chrome.displayedParentId && (
+                <ReminderBar
+                  conversationId={chrome.id}
+                  sessionStatus={chrome.spawning ? 'running' : chrome.status}
+                />
+              )
             )}
             <TodoBar key={chrome.id} conversationId={chrome.id} />
             {!chrome.displayedParentId && modelBlockMessage && (

@@ -839,6 +839,9 @@ export const IPC_PRODUCT_COVERAGE = {
   AGENT_REMINDERS_LIST: excluded(
     'Read-only snapshot of pending session reminders shown in the desktop sidebar and GoalBar; renderer-only, not an Enso capability.'
   ),
+  AGENT_REMINDERS_CANCEL: excluded(
+    'Desktop ReminderBar, GoalBar and /goal clear control to cancel pending session reminders; renderer-only, not an Enso capability.'
+  ),
   AGENT_REMINDERS_CHANGED: excluded(
     'Main-to-renderer push of pending session reminder updates for the desktop sidebar and GoalBar.'
   ),

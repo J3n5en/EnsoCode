@@ -429,9 +429,9 @@ export function activate(enso) {
 - `trusted: true`：声明了 `agent.injectTrusted` 的插件，可以给普通会话发不包裹的消息，用于转达用户自己定的任务（定时任务、看板任务等）。秘书会话不认这个参数，一律包裹。没有声明这项权限时传了也不生效，照常包裹，插件日志里记一行。
 - 过渡：`enso.scheduler`、`enso.kanban`、`enso.bridge` 三个从市场安装的旧版本，没有声明这项权限时也按 `trusted` 处理。它们发了声明这项权限的新版以后，宿主会删掉这条过渡。
 
-- `sessionId` 缺省取当前调用所属的会话，都没有则返回 `NO_SESSION`。会话必须正在运行，否则返回 `INJECT_FAILED`。
-- 常驻进程在宿主调用之外（如自己的轮询循环）也能用 `session.inject` / `session.abort`，但必须指明 `sessionId`，并且同样要用户打开下面的跨会话开关。调用里排下的定时器、回调在这次调用结束后才触发时也按调用之外处理；只能在调用内用的接口这时照样返回 `NO_INVOCATION`。
-- 发到发起调用以外的会话（包括定时任务、常驻进程里没有当前会话时指定的 `sessionId`）要用户在设置页该插件下打开「允许向任意运行中的会话发送消息」（命令行 `enso-server plugin inject-anywhere <id>`），否则返回 `PERMISSION_DENIED`。新装的插件默认关闭。关闭开关只影响之后的发送，已经投递、排队等下一轮的消息不会撤回。
+- `sessionId` 缺省取当前调用所属的会话，都没有则返回 `NO_SESSION`。目标会话当前未运行时，宿主会尝试拉起并恢复该会话再投递；拉起失败或超时仍返回 `INJECT_FAILED`。
+- 定时任务与常驻进程在宿主会话调用之外（如 `schedules` 回调或自己的轮询循环）也能用 `session.inject` / `session.abort`，但必须指明 `sessionId`。调用里排下的定时器、回调在这次调用结束后才触发时也按调用之外处理；只能在调用内用的接口这时照样返回 `NO_INVOCATION`。
+- 授权范围：在同一会话的调用内可直接发回本会话；拥有 `process.background`（定时任务或常驻进程）且在某会话内被工具或界面调用过的插件，后续脱离调用用 `session.inject` **回投该原会话**会自动放行（宿主按 `(插件, 会话)` 登记，会话删除或插件卸载时清理），无需开启全局跨会话开关。发到其他未交互过的会话，或在会话 A 的调用里跨发到会话 B，仍要用户在设置页该插件下打开「允许向任意运行中的会话发送消息」（命令行 `enso-server plugin inject-anywhere <id>`），否则返回 `PERMISSION_DENIED`。新装的插件默认关闭。关闭开关只影响之后的发送，已经投递、排队等下一轮的消息不会撤回。
 - 每个插件 10 秒内最多 5 条，超过返回 `RATE_LIMITED`。只有参数不合法和目标未授权被拒的不计入；目标会话没在运行（`INJECT_FAILED`）也计入。
 - `deliverAs`：`nextTurn`（缺省，并入下一轮）、`steer`（插入正在进行的回复）、`followUp`（当前回复结束后排队）。
 - `triggerTurn: true` 时会话空闲也会立即开始一轮。

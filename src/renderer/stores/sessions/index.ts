@@ -57,7 +57,7 @@ import {
   cleanTitleSummarySource,
   extractRepresentativeTitle,
 } from '@/components/chat/mentionComposer';
-import { useSessionRemindersStore } from '@/stores/sessionReminders';
+import { cancelSessionReminder, useSessionRemindersStore } from '@/stores/sessionReminders';
 import { useSubagentRunsStore } from '@/stores/subagentRuns';
 import { useWorkflowRunsStore } from '@/stores/workflowRuns';
 
@@ -620,6 +620,8 @@ interface SessionsState {
   pauseGoal(conversationId: string): void;
   resumeGoal(conversationId: string): void;
   clearGoal(conversationId: string): void;
+  /** 用户取消会话的单条或全部提醒；Goal 正在等的提醒被撤光时把 Goal 置为暂停 */
+  cancelReminders(conversationId: string, reminderId?: string): void;
   /** 各 provider 上游健康快照（仅包含降级或探测中的 provider） */
   upstreamHealth: ProviderHealthSnapshot[];
   /** 立即重试等待上游恢复的会话或子代理 */
@@ -1340,6 +1342,7 @@ export const useSessionsStore = create<SessionsState>()(
       });
       window.electronAPI.agent.onRemindersChanged?.((push) => {
         useSessionRemindersStore.getState().replace(push.sessionId, push.reminders);
+        if (push.reminders.length === 0) awaitingReminder.delete(push.sessionId);
       });
       void window.electronAPI.agent
         .listReminders?.()
@@ -4374,12 +4377,28 @@ export const useSessionsStore = create<SessionsState>()(
         clearGoal(conversationId) {
           const conversation = get().conversations[conversationId];
           if (!conversation) return;
+          void window.electronAPI.agent.cancelReminders?.(conversationId);
+          useSessionRemindersStore.getState().replace(conversationId, []);
           if (conversation.driver === 'main') {
             mainGoalAction(conversationId, 'clear');
             return;
           }
           void window.electronAPI.agent.cancelUpstreamWait?.(conversationId);
           set((state) => patch(state, conversationId, { goal: undefined }));
+        },
+
+        cancelReminders(conversationId, reminderId) {
+          const left = reminderId
+            ? (useSessionRemindersStore.getState().byConversation[conversationId] ?? []).filter(
+                (item) => item.id !== reminderId
+              )
+            : [];
+          void cancelSessionReminder(conversationId, reminderId);
+          // 没人再叫醒它：照旧显示 working 却一直空闲，如实暂停，用户点继续再跑
+          if (left.length > 0 || !awaitingReminder.delete(conversationId)) return;
+          if (get().conversations[conversationId]?.goal?.status === 'active') {
+            get().pauseGoal(conversationId);
+          }
         },
 
         async retryUpstreamNow(waiterId) {

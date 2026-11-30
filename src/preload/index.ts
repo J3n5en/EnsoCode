@@ -1673,6 +1673,8 @@ const electronAPI = {
     },
     listReminders: (): Promise<Record<string, SessionReminderSummary[]>> =>
       ipcRenderer.invoke(IPC_CHANNELS.AGENT_REMINDERS_LIST),
+    cancelReminders: (sessionId: string, reminderId?: string): Promise<AgentActionResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.AGENT_REMINDERS_CANCEL, sessionId, reminderId),
     onRemindersChanged: (
       callback: (push: { sessionId: string; reminders: SessionReminderSummary[] }) => void
     ): (() => void) => {
