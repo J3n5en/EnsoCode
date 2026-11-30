@@ -11,6 +11,7 @@ import { normalizeLocale } from '@shared/i18n';
 import { type PersistedPairConversation, planPairResume } from '@shared/pair/headlessResume';
 import { treeWorkRunning } from '@shared/pair/sessionActivity';
 import { providerKeyFor } from '@shared/providers/providerKey';
+import { isValidReminderId } from '@shared/reminders';
 import { projectSafeJournal } from '@shared/safeJournalProjection';
 import { appendInboundImageLines } from '@shared/secretary/inboundImages';
 import { resolveSecretaryOps, type SecretaryOp } from '@shared/secretary/tools';
@@ -294,7 +295,7 @@ import {
   readExternalSession,
 } from '../services/sessionImport';
 import { setSessionMuteOverride } from '../services/sessionMuteGate';
-import { readAllSessionReminders } from '../services/sessionReminders';
+import { readAllSessionReminders, removeSessionReminders } from '../services/sessionReminders';
 import { SourceAuthorityRegistry } from '../services/sourceAuthorityRegistry';
 import { getSshConnectionStore } from '../services/sshConnectionStore';
 import { SubagentProgressPush } from '../services/subagentProgressPush';
@@ -4181,6 +4182,27 @@ export function registerAgentHandlers(): void {
   );
 
   ipcMain.handle(IPC_CHANNELS.AGENT_REMINDERS_LIST, () => readAllSessionReminders());
+
+  ipcMain.handle(
+    IPC_CHANNELS.AGENT_REMINDERS_CANCEL,
+    (_event, sessionId: unknown, reminderId: unknown): AgentActionResult => {
+      if (!isNonEmptyString(sessionId) || sessionId.includes('::')) {
+        return { ok: false, error: 'invalid session id' };
+      }
+      if (reminderId !== undefined && !isValidReminderId(reminderId)) {
+        return { ok: false, error: 'invalid reminder id' };
+      }
+      const sent = clearSessionReminders(sessionId, reminderId);
+      if (sent.ok) return { ok: true };
+      // worker 未启动时直接清理冷会话落盘提醒并通知渲染层刷新
+      const { remaining } = removeSessionReminders(sessionId, reminderId);
+      broadcastToRenderers(IPC_CHANNELS.AGENT_REMINDERS_CHANGED, {
+        sessionId,
+        reminders: remaining,
+      });
+      return { ok: true };
+    }
+  );
 
   // 只收会话标识，根目录由 Main 推导；子会话/coworker 归到父会话的工作区
   ipcMain.handle(IPC_CHANNELS.FILES_SEARCH, (_event, request: unknown) => {

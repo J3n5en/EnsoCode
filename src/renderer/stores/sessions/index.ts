@@ -1340,6 +1340,7 @@ export const useSessionsStore = create<SessionsState>()(
       });
       window.electronAPI.agent.onRemindersChanged?.((push) => {
         useSessionRemindersStore.getState().replace(push.sessionId, push.reminders);
+        if (push.reminders.length === 0) awaitingReminder.delete(push.sessionId);
       });
       void window.electronAPI.agent
         .listReminders?.()
@@ -4373,6 +4374,8 @@ export const useSessionsStore = create<SessionsState>()(
         clearGoal(conversationId) {
           const conversation = get().conversations[conversationId];
           if (!conversation) return;
+          void window.electronAPI.agent.cancelReminders?.(conversationId);
+          useSessionRemindersStore.getState().replace(conversationId, []);
           if (conversation.driver === 'main') {
             mainGoalAction(conversationId, 'clear');
             return;

@@ -412,6 +412,8 @@ export const IPC_CHANNELS = {
   AGENT_SUBAGENT_PROGRESS_CHANGED: 'agent:subagent-progress-changed',
   /** 获取所有会话当前挂着的自定提醒摘要快照（含冷会话） */
   AGENT_REMINDERS_LIST: 'agent:reminders-list',
+  /** 取消单个会话的全部或指定自定提醒（ReminderBar / GoalBar / `/goal clear` 共用） */
+  AGENT_REMINDERS_CANCEL: 'agent:reminders-cancel',
   /** Main → renderer：单个根会话的自定提醒摘要全量推送（REPLACE 语义） */
   AGENT_REMINDERS_CHANGED: 'agent:reminders-changed',
   AGENT_SUBAGENT_STOP: 'agent:subagent-stop',

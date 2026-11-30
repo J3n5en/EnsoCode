@@ -100,4 +100,37 @@ describe('GoalBar 等提醒状态展示', () => {
     expect(container.textContent).toContain('working');
     expect(container.innerHTML).toContain('animate-pulse');
   });
+
+  it('重复提醒显示周期，点胶囊取消按钮调用 cancelReminders 且保留 Goal', async () => {
+    const cancelReminders = vi.fn(async () => ({ ok: true }));
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      agent: { cancelReminders },
+    };
+    const dueAt = new Date(2026, 4, 1, 14, 25, 0).getTime();
+    useSessionRemindersStore
+      .getState()
+      .replace('conv-loop', [{ id: 'r00000009', dueAt, label: 'CI', everyMs: 5 * 60_000 }]);
+
+    act(() => {
+      root.render(
+        <GoalBar
+          conversationId="conv-loop"
+          sessionStatus="idle"
+          goal={{ text: '修完发版', status: 'active', autoTurns: 1, noProgressRuns: 0 }}
+        />
+      );
+    });
+
+    const indicator = container.querySelector('[data-enso="goal-reminder-waiting"]');
+    expect(indicator?.textContent).toContain('Repeating every 5m · 14:25');
+    const cancelBtn = container.querySelector(
+      '[data-enso="goal-reminder-cancel"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      cancelBtn.click();
+    });
+    expect(cancelReminders).toHaveBeenCalledWith('conv-loop', 'r00000009');
+    expect(container.querySelector('[data-enso="goal-reminder-waiting"]')).toBeNull();
+    expect(container.textContent).toContain('working');
+  });
 });

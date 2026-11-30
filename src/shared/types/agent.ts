@@ -1798,8 +1798,8 @@ export type AgentCommand =
   | { type: 'task-keep'; sessionId: string; taskId: string; reason: string | null }
   /** 按会话 id 寻址：把已到点的自定提醒交给会话；会话没打开就不动，打开时补发 */
   | { type: 'reminders-fire'; sessionId: string }
-  /** 清掉根会话及其子会话的自定提醒与链计数（用户停止、删除、归档） */
-  | { type: 'reminders-clear'; sessionId: string }
+  /** 清掉根会话及其子会话的自定提醒与链计数（用户停止、删除、归档）；传 reminderId 时只取消该条 */
+  | { type: 'reminders-clear'; sessionId: string; reminderId?: string }
   | { type: 'tool-background'; identity: SessionIdentity; toolCallId: string }
   | { type: 'workflow-stop'; identity: SessionIdentity; runId: string }
   | { type: 'subagent-stop'; identity: SessionIdentity; agentId: string }
@@ -4968,7 +4968,9 @@ const agentCommandParsers = {
       : null;
   },
   'reminders-clear': (value: Record<string, unknown>): AgentCommand | null => {
-    return hasExactKeys(value, ['type', 'sessionId']) && isNonEmptyString(value.sessionId)
+    return hasOnlyKeys(value, ['type', 'sessionId', 'reminderId']) &&
+      isNonEmptyString(value.sessionId) &&
+      (value.reminderId === undefined || isNonEmptyString(value.reminderId))
       ? (value as unknown as AgentCommand)
       : null;
   },
@@ -5444,12 +5446,20 @@ const agentWorkerEventParsers = {
     for (const item of value.reminders) {
       if (
         !isRecord(item) ||
-        !hasOnlyKeys(item, ['id', 'dueAt', 'label']) ||
+        !hasOnlyKeys(item, ['id', 'dueAt', 'label', 'everyMs', 'expiresAt']) ||
         !isNonEmptyString(item.id) ||
         typeof item.dueAt !== 'number' ||
         !Number.isFinite(item.dueAt) ||
         item.dueAt < 0 ||
-        (item.label !== undefined && typeof item.label !== 'string')
+        (item.label !== undefined && typeof item.label !== 'string') ||
+        (item.everyMs !== undefined &&
+          (typeof item.everyMs !== 'number' ||
+            !Number.isInteger(item.everyMs) ||
+            item.everyMs <= 0)) ||
+        (item.expiresAt !== undefined &&
+          (typeof item.expiresAt !== 'number' ||
+            !Number.isFinite(item.expiresAt) ||
+            item.expiresAt < 0))
       ) {
         return null;
       }
