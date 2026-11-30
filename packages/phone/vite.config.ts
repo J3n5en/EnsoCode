@@ -9,8 +9,14 @@ import { desktopStubs } from './src/desktopStubs';
 import { injectShellManifest, shellFiles, stampShellVersion } from './src/shellPrecache';
 import { startupImageLinks } from './src/startupImages';
 
-/** 构建时固化当前 commit 短哈希，侧边栏展示版本用（非 git 环境降级为 dev） */
+/**
+ * 构建时固化 commit 短哈希，侧边栏展示版本用（非 git 环境降级为 dev）。
+ * ENSO_PHONE_COMMIT 可覆盖：premium relay 部署传入「最后一次改动手机端输入的提交」，
+ * 输入不变时产物逐字节一致，部署前的哈希比对才能跳过无变化的重启。
+ */
 const commit = (() => {
+  const override = process.env.ENSO_PHONE_COMMIT?.trim();
+  if (override) return override;
   try {
     const hash = execSync('git rev-parse --short HEAD', { stdio: ['ignore', 'pipe', 'ignore'] })
       .toString()
