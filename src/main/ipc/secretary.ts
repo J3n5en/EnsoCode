@@ -998,8 +998,12 @@ export function registerSecretaryHandlers(): void {
     driver?.observe(event);
     for (const instance of hosts.values()) instance.onAgentEvent(event, changes);
     contacts?.observeAgentEvent(event);
-    // 改了名字或人设的会话等本轮跑完再释放，免得打断正在跑的一轮
-    if (event.type === 'turn-completed' || event.type === 'turn-failed') {
+    // 改了名字或人设的会话等本轮跑完再释放，免得打断正在跑的一轮；压缩结束也补判一次
+    if (
+      event.type === 'turn-completed' ||
+      event.type === 'turn-failed' ||
+      (event.type === 'compaction' && event.state === 'end')
+    ) {
       const sessionId = 'identity' in event && event.identity ? event.identity.sessionId : null;
       const ctx = sessionId ? secretaryContext(secretaryIdOfConversation(sessionId) ?? '') : null;
       if (sessionId && ctx) void secretaryProfileFor(ctx).onTurnEnded(sessionId);

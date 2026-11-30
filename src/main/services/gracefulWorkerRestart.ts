@@ -70,7 +70,8 @@ export class GracefulWorkerRestart<W> {
       return;
     }
     if (command.type === 'release-parent') {
-      this.forget(command.identity);
+      // 仅空闲释放可能被 worker 推迟：真正释放时由 observe(parent-ended) 忘掉，不能提前清除
+      if (!command.ifIdle) this.forget(command.identity);
       return;
     }
     if (!SESSION_SETTINGS.has(command.type) || !('identity' in command)) return;
