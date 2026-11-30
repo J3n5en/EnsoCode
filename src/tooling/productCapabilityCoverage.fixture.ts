@@ -59,6 +59,9 @@ export const SETTINGS_DATA_COVERAGE = {
     'Memory remote embedding provider is a device-local reference.'
   ),
   memoryDistillEnabled: excluded('Memory auto-distillation preference; not an Enso capability.'),
+  memoryDeepDreamEnabled: excluded(
+    'Deep agentic memory dreaming preference; not an Enso capability.'
+  ),
   memoryDistillWindowMinutes: excluded(
     'Memory distillation batching window; not an Enso capability.'
   ),
@@ -277,6 +280,9 @@ export const SETTINGS_ACTION_COVERAGE = {
     'Memory remote embedding provider is a device-local reference.'
   ),
   setMemoryDistillEnabled: excluded('Memory auto-distillation preference; not an Enso capability.'),
+  setMemoryDeepDreamEnabled: excluded(
+    'Deep agentic memory dreaming preference; not an Enso capability.'
+  ),
   setMemoryDistillWindowMinutes: excluded(
     'Memory distillation batching window; not an Enso capability.'
   ),
@@ -1310,6 +1316,21 @@ export const IPC_PRODUCT_COVERAGE = {
   ),
   AGY_AUTH_STATUS: excluded('本机 agy 登录探测，只在设置页打开或重新检测时调用。'),
   AGY_CACHED_MODELS: excluded('本机 agy 模型清单的只读缓存，启动时填 picker，不探测。'),
+  MEMORY_V2_SPACES: excluded('Memory v2 双栏记忆本：列出各空间及语义目录树。'),
+  MEMORY_V2_READ: excluded('Memory v2 双栏记忆本：读取单篇 Markdown 笔记。'),
+  MEMORY_V2_WRITE: excluded('Memory v2 双栏记忆本：保存/编辑单篇 Markdown 笔记。'),
+  MEMORY_V2_DELETE: excluded('Memory v2 双栏记忆本：删除笔记并写入 Tombstone。'),
+  MEMORY_V2_SEARCH: excluded('Memory v2 双栏记忆本：FTS5 毫秒全文搜索。'),
+  MEMORY_V2_STATS: excluded('Memory v2 设置页：极简统计（笔记数/空间数/体积/待整理数）。'),
+  MEMORY_V2_DREAM_NOW: excluded('Memory v2 设置页：手动触发两阶段睡眠整理。'),
+  MEMORY_V2_DIFFS: excluded('Memory v2 双栏记忆本：查看最近 Dreaming/迁移 Diff 审计记录。'),
+  MEMORY_V2_UNDO_DIFF: excluded('Memory v2 双栏记忆本：一键撤回某次整理或迁移变更。'),
+  MEMORY_V2_MIGRATION_STATUS: excluded('Memory v2 设置页：检测旧版 v1 SQLite 迁移状态。'),
+  MEMORY_V2_MIGRATE: excluded('Memory v2 设置页：一键无损备份并迁移旧版记忆库。'),
+  MEMORY_V2_CLEANUP_LEGACY_MODELS: excluded(
+    'Memory v2 设置页：清理旧版 v1 遗留的本地向量与提炼离线模型释放磁盘空间。'
+  ),
+  MEMORY_V2_OPEN_FOLDER: excluded('桌面专用：打开本地 Markdown 记忆目录。'),
 } satisfies Record<keyof typeof IPC_CHANNELS, CoverageDisposition>;
 
 export const AUTHORITATIVE_COVERAGE_SOURCES = {

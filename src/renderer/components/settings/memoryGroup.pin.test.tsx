@@ -19,17 +19,14 @@ import { setupPin } from './pin.testUtils';
  * 十几秒，会撑爆 beforeAll 的 10s 超时；顶层 await 属于模块求值，不进钩子计时。
  */
 const MEMORY_GROUP_PAGES = await (async () => {
-  const [{ MemorySettings }, { MemoryKnowledge }, { MemoryLibrary }, { InstructionsSettings }] =
-    await Promise.all([
-      import('./MemorySettings'),
-      import('./MemoryKnowledge'),
-      import('./MemoryLibrary'),
-      import('./InstructionsSettings'),
-    ]);
+  const [{ MemorySettings }, { MemoryNotebook }, { InstructionsSettings }] = await Promise.all([
+    import('./MemorySettings'),
+    import('../memory/MemoryNotebook'),
+    import('./InstructionsSettings'),
+  ]);
   return {
     memory: MemorySettings,
-    memoryKnowledge: MemoryKnowledge,
-    memoryLibrary: MemoryLibrary,
+    memoryNotebook: MemoryNotebook,
     instructions: InstructionsSettings,
   };
 })();
@@ -201,6 +198,42 @@ const CONFIG: Parameters<typeof setupPin>[0] = {
     'electronAPI.memory.list': { items: [item('m1', 'Older'), item('m2', 'Newer')], total: 2 },
     'electronAPI.memory.evolvesPending': [REVIEW],
     'electronAPI.memory.pendingWrites': [WRITE],
+    'electronAPI.memory.v2.stats': {
+      totalDocs: 4,
+      totalSpaces: 2,
+      diskBytes: 4096,
+      tombstoneCount: 0,
+      lastDreamAt: null,
+      pendingSessions: 1,
+      hasV1Db: false,
+      v1Migrated: true,
+    },
+    'electronAPI.memory.v2.migrationStatus': {
+      hasV1Db: false,
+      v1ActiveCount: 0,
+      v1SpaceCount: 0,
+      migrated: true,
+      migratedAt: null,
+      backupPath: null,
+      legacyModelCount: 0,
+      legacyModelBytes: 0,
+    },
+    'electronAPI.memory.v2.cleanupLegacyModels': {
+      ok: true,
+      removedCount: 0,
+      freedBytes: 0,
+    },
+    'electronAPI.memory.v2.spaces': [],
+    'electronAPI.memory.v2.openFolder': { ok: true, path: '/tmp/memory/v2' },
+    'electronAPI.memory.v2.dreamNow': {
+      ok: true,
+      sessionsScanned: 0,
+      stage1Extracted: 0,
+      stage1Noop: 0,
+      stage2Applied: 0,
+      diffId: null,
+      summary: 'No changes',
+    },
     'electronAPI.assets.instructionOccupancy': [],
     'electronAPI.sourceAuthority.read': { projects: [], conversations: [] },
   },

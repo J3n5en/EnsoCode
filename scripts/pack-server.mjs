@@ -28,8 +28,8 @@ const rootPkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')
 const NAME = '@ensocode/server';
 /** 打了补丁（patches/）的依赖：npm 用户装不到补丁版，随包发布 */
 const VENDORED = ['@earendil-works/pi-coding-agent', '@rahularya01/pi-cursor'];
-/** 可选能力，缺失时运行时降级（本地 llama 模型） */
-const SKIP = new Set(['node-llama-cpp']);
+/** 可选跳过打包的依赖 */
+const SKIP = new Set();
 /** 上游 node-pty 在 Linux 没有预编译，npm 用户机器上不一定有编译链 */
 const OVERRIDE = { 'node-pty': 'npm:@lydell/node-pty@1.2.0-beta.18' };
 

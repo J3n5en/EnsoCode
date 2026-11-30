@@ -317,8 +317,16 @@ export const BROWSER_OPS = [
 ] as const;
 export type BrowserOp = (typeof BROWSER_OPS)[number];
 
-/** 记忆库活在 Main（better-sqlite3），worker 只发 memory-invoke 事件；op 闭集在这里冻结 */
-export const MEMORY_OPS = ['search', 'capture', 'crystallize', 'delete'] as const;
+/** 记忆库活在 Main（Memory v2 本地 Markdown + FTS5），worker 只发 memory-invoke 事件；op 闭集在这里冻结 */
+export const MEMORY_OPS = [
+  'read',
+  'search',
+  'write',
+  'session_search',
+  'capture',
+  'crystallize',
+  'delete',
+] as const;
 export type MemoryOp = (typeof MEMORY_OPS)[number];
 
 /** 桌面 computer 活在 Main，worker 只发 computer-invoke；guest JS 一次 run。 */
@@ -1865,11 +1873,17 @@ export type AgentCommand =
       candidates: SpawnModelConfig[];
     }
   | {
-      /** 通用一次性文本补全（记忆蒸馏 / btw）：同 summarize-title 的候选链语义，结果经 text-completed / text-failed 按 requestId 回流 */
+      /** 通用一次性/多轮文本补全（记忆蒸馏 / 深度整理 / btw）：同 summarize-title 的候选链语义，结果经 text-completed / text-failed 按 requestId 回流 */
       type: 'complete-text';
       requestId: string;
       systemPrompt: string;
       userText: string;
+      /** 可选多轮对话消息数组（传入时优先作为上下文，支持 append-only 前缀缓存） */
+      messages?: Array<{ role: 'user' | 'assistant'; content: string }>;
+      /** 可选缓存会话 ID（透传到 pi-ai sessionId，提升 Prompt Cache 命中率） */
+      sessionId?: string;
+      /** 可选 Prompt Cache 保留档（none / short / long） */
+      cacheRetention?: 'none' | 'short' | 'long';
       candidates: SpawnModelConfig[];
       timeoutMs: number;
       maxTokens?: number;
@@ -4539,11 +4553,26 @@ const agentCommandParsers = {
       : null;
   },
   'complete-text': (value: Record<string, unknown>): AgentCommand | null => {
+    const validMessages =
+      value.messages === undefined ||
+      (Array.isArray(value.messages) &&
+        value.messages.length >= 1 &&
+        value.messages.length <= 40 &&
+        value.messages.every(
+          (m) =>
+            isRecord(m) &&
+            hasExactKeys(m, ['role', 'content']) &&
+            (m.role === 'user' || m.role === 'assistant') &&
+            typeof m.content === 'string'
+        ));
     return hasOnlyKeys(value, [
       'type',
       'requestId',
       'systemPrompt',
       'userText',
+      'messages',
+      'sessionId',
+      'cacheRetention',
       'candidates',
       'timeoutMs',
       'maxTokens',
@@ -4554,6 +4583,12 @@ const agentCommandParsers = {
       isNonEmptyString(value.requestId) &&
       typeof value.systemPrompt === 'string' &&
       typeof value.userText === 'string' &&
+      validMessages &&
+      (value.sessionId === undefined || isNonEmptyString(value.sessionId)) &&
+      (value.cacheRetention === undefined ||
+        value.cacheRetention === 'none' ||
+        value.cacheRetention === 'short' ||
+        value.cacheRetention === 'long') &&
       typeof value.timeoutMs === 'number' &&
       Number.isFinite(value.timeoutMs) &&
       value.timeoutMs > 0 &&

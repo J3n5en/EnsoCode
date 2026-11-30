@@ -708,17 +708,28 @@ function extractSubagentHeader(
     : { op: operation as SubagentOp, title };
 }
 
-/** memory_capture 的标题（缺省取正文首行）与正文 */
+/** memory_capture（v1）与 memory_write（v2）的标题与正文 */
 function extractCapturedMemory(
   name: string,
   args: unknown
-): { title: string; content: string } | null {
-  if (name !== 'memory_capture' || !args || typeof args !== 'object') return null;
-  const { title, content } = args as Record<string, unknown>;
-  if (typeof content !== 'string' || !content.trim()) return null;
-  const text = content.trim();
+): { title: string; content?: string } | null {
+  if ((name !== 'memory_capture' && name !== 'memory_write') || !args || typeof args !== 'object') {
+    return null;
+  }
+  const { action, path: rawPath, title, content, body } = args as Record<string, unknown>;
+  const relPath = typeof rawPath === 'string' ? rawPath.trim() : '';
   const heading = typeof title === 'string' ? title.trim() : '';
-  return { title: heading || text.split('\n', 1)[0].trim(), content: text };
+
+  if (name === 'memory_write' && action === 'delete') {
+    return relPath ? { title: relPath } : null;
+  }
+
+  const rawText = typeof content === 'string' ? content : typeof body === 'string' ? body : '';
+  const text = rawText.trim();
+  if (!text) {
+    return name === 'memory_write' && (heading || relPath) ? { title: heading || relPath } : null;
+  }
+  return { title: heading || relPath || text.split('\n', 1)[0].trim(), content: text };
 }
 
 export interface AskUserView {
@@ -1372,7 +1383,7 @@ function buildMessageTimeline(
               ? { plan: extractSubmittedPlan(part.name, part.arguments) }
               : {}),
             ...(sentMessage ? { sentMessage } : {}),
-            ...(captured ? { memoryContent: captured.content } : {}),
+            ...(captured?.content ? { memoryContent: captured.content } : {}),
             ...(asked ? { ask: asked.ask } : {}),
             ...(subagent?.op ? { subagentOp: subagent.op } : {}),
             ...(subagent?.titles ? { subagentTitles: subagent.titles } : {}),

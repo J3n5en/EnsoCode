@@ -491,172 +491,38 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     description: 'Model Context Protocol servers available to this app',
   },
   {
-    id: 'memory.autoDownload',
+    id: 'memory.deep-dream',
     category: 'memory',
-    title: 'Download models automatically',
+    title: '深度整理模式（Agentic Dream）',
     description:
-      'Off by default, so a model is only fetched when you press Download. While a model is missing, search degrades to full-text; existing memories are re-embedded once it arrives.',
+      '原理：按空间启动多轮整理 Agent，自主读旧记忆、回溯原会话并只读核验项目代码现状，修正过期路径与建立 [[Wiki]] 互链。周期与消耗：采用独立长周期（每 24 小时或累积 10 个会话触发一次，日常仍走快速整理）；同空间多轮共享前缀 Prompt Cache（单次约 4–8 轮、约 1.5 万–3 万输入 tokens，缓存命中后大幅省费）；默认关闭，可随时点右侧手动执行。',
   },
-  { id: 'memory.background-processing', category: 'memory', title: 'Background processing' },
-  {
-    id: 'memory.completion-backend',
-    category: 'memory',
-    title: 'Completion backend',
-    description: 'Local GGUF runs on this machine. Remote uses the model below.',
-  },
-  {
-    id: 'memory.decay',
-    category: 'memory',
-    title: 'Rank lower when never retrieved',
-    description:
-      'Memories that have not been retrieved for a long time rank lower. This changes ranking only — nothing is archived or deleted.',
-  },
-  {
-    id: 'memory.decayAutoArchive',
-    category: 'memory',
-    title: 'Archive candidates automatically',
-    description:
-      'Archive candidates at the end of each run. Archived memories are hidden from search but kept and can be restored.',
-  },
-  {
-    id: 'memory.decayCandidates',
-    category: 'memory',
-    title: 'Mark archive candidates',
-    description:
-      'Mark cold, low-importance memories as candidates and show them in the library. Marking alone changes nothing.',
-  },
-  {
-    id: 'memory.decayInterval',
-    category: 'memory',
-    title: 'Run every',
-    description: 'Checked when the library opens; there is no separate background timer.',
-  },
-  {
-    id: 'memory.decayMaxImportance',
-    category: 'memory',
-    title: 'Importance at most',
-    description:
-      'Only memories at or below this importance can become candidates. 0.5 is the lowest tier distillation writes.',
-  },
-  {
-    id: 'memory.decayStaleDays',
-    category: 'memory',
-    title: 'Not retrieved for',
-    description:
-      'Counted from the last retrieval; a memory that was never retrieved counts from creation.',
-  },
-  {
-    id: 'memory.distill',
-    category: 'memory',
-    title: 'Distill sessions automatically',
-    description:
-      'When a session ends, or goes idle for 30 minutes and is reclaimed, extract 1-3 durable memories from it in the background.',
-  },
+  { id: 'memory.distill', category: 'memory', title: '自动睡眠整理（Dreaming）' },
   {
     id: 'memory.distillation-model',
     category: 'memory',
-    title: 'Distillation model',
-    description: 'Reads finished sessions and writes the memories.',
-  },
-  { id: 'memory.distillModel', category: 'memory', title: 'Distillation' },
-  {
-    id: 'memory.distillSessions',
-    category: 'memory',
-    title: 'Distill past sessions',
-    description:
-      'The automatic switch only covers sessions that end from now on. Distill earlier sessions here to fill the library.',
+    title: '整理模型',
+    description: '用于自动睡眠整理、深度整理与旧版智能浓缩迁移；默认自动复用标题/摘要模型。',
   },
   {
-    id: 'memory.distillWindow',
+    id: 'memory.enabled',
     category: 'memory',
-    title: 'Merge sessions in the same project',
-    description:
-      'Wait this long after a session ends, then distill every session of the same project that ended meanwhile in one run. Immediately distills each session on its own.',
+    title: '启用长期记忆',
+    description: '开启后，新会话会自动注入精简核心记忆索引，并允许助手读写或忘掉记忆。',
   },
   {
-    id: 'memory.embedding-model',
+    id: 'memory.notebook',
     category: 'memory',
-    title: 'Embedding model',
-    description:
-      'Used for semantic search and near-duplicate detection. Without it search still works using full-text only.',
+    title: '记忆本（Memory Studio）',
+    description: '本地 Markdown 权威源 · 拓扑图谱 · 全生命周期链路与 FTS5 毫秒检索',
   },
   {
-    id: 'memory.forgetting',
+    id: 'memory.openFolder',
     category: 'memory',
-    title: 'Forgetting',
-    description:
-      'Decay only changes how search ranks a memory. Archiving keeps it and can be undone; nothing on this page ever deletes a memory.',
+    title: '本地记忆目录',
+    description: '所有记忆以纯 Markdown 文件存放在本地，可用任意编辑器查看、备份或修改。',
   },
-  { id: 'memory.jobs', category: 'memory', title: 'Background tasks' },
-  {
-    id: 'memory.kg',
-    category: 'memory',
-    title: 'Extract entities',
-    description:
-      'Build an entity graph so a memory can be recalled by a name it does not literally contain.',
-  },
-  {
-    id: 'memory.knowledge',
-    category: 'memory',
-    title: 'Knowledge',
-    description:
-      'Browse what the agent knows as a graph or a tree, ask for an interpretation, and consolidate related memories into a crystal.',
-  },
-  {
-    id: 'memory.language',
-    category: 'memory',
-    title: 'Memory language',
-    description:
-      'English keeps retrieval and near-duplicate detection stable across languages. Choose Follow conversation if your team only works in one language.',
-  },
-  {
-    id: 'memory.library',
-    category: 'memory',
-    title: 'Stored memories',
-    description:
-      'Everything the agent has saved. Archiving hides a memory from search but keeps it.',
-  },
-  {
-    id: 'memory.modelIdleMinutes',
-    category: 'memory',
-    title: 'Unload automatically when idle',
-    description:
-      'Release local model memory after this idle period. Models load automatically the next time they are needed.',
-  },
-  {
-    id: 'memory.pending-writes',
-    category: 'memory',
-    title: 'Memory writes awaiting approval',
-    description: 'Bot members need your approval before writing to project or global memory.',
-  },
-  {
-    id: 'memory.reconcile',
-    category: 'memory',
-    title: 'Review conflicting memories',
-    description:
-      'After new memories are written, ask the model whether they contradict older ones. Conflicts are only flagged for your review; nothing is hidden or deleted. Up to 20 model calls per run.',
-  },
-  {
-    id: 'memory.remoteModel',
-    category: 'memory',
-    title: 'Remote model',
-    description: 'Credentials stay in the main process and are never sent to the renderer.',
-  },
-  {
-    id: 'memory.review',
-    category: 'memory',
-    title: 'Needs review',
-    description:
-      'Nothing to review. When a new memory contradicts an existing one, the pair shows up here.',
-  },
-  {
-    id: 'memory.root',
-    category: 'memory',
-    title: 'Memory',
-    description:
-      'Durable knowledge the agent can search and write across sessions. Stored locally in a SQLite database.',
-  },
-  { id: 'memory.stats', category: 'memory', title: 'Library' },
+  { id: 'memory.v2', category: 'memory', title: 'Memory' },
   {
     id: 'phone.connect-to-a-node',
     category: 'phone',

@@ -9,6 +9,7 @@ const lock = readFileSync(path.resolve(__dirname, '../../pnpm-lock.yaml'), 'utf8
 /** Vite 已打进 out/renderer，安装包不得再带一份 production node_modules。 */
 const RENDERER_ONLY_PACKAGES = [
   '@base-ui/react',
+  '@cosmos.gl/graph',
   '@dnd-kit/core',
   '@dnd-kit/modifiers',
   '@dnd-kit/sortable',
@@ -23,8 +24,6 @@ const RENDERER_ONLY_PACKAGES = [
   '@xterm/xterm',
   'class-variance-authority',
   'clsx',
-  'cytoscape',
-  'cytoscape-fcose',
   'dockview-react',
   'framer-motion',
   'hast-util-sanitize',
@@ -49,7 +48,6 @@ const MAIN_RUNTIME_PACKAGES = [
   '@bufbuild/protobuf',
   '@earendil-works/pi-coding-agent',
   '@electron-toolkit/utils',
-  '@huggingface/tokenizers',
   '@modelcontextprotocol/sdk',
   '@rahularya01/pi-cursor',
   'better-sqlite3',
@@ -60,7 +58,6 @@ const MAIN_RUNTIME_PACKAGES = [
   'node-pty',
   'quickjs-wasi',
   'smol-toml',
-  'sqlite-vec',
   'tweetnacl',
   'typebox',
   'undici',
@@ -87,18 +84,19 @@ describe('installer packaging', () => {
   });
 
   it('keeps main-process runtime packages as production dependencies', () => {
+    const optionalDeps = (pkg as { optionalDependencies?: Record<string, string> })
+      .optionalDependencies;
     for (const name of MAIN_RUNTIME_PACKAGES) {
       expect(
-        listed(pkg.dependencies, name) ?? listed(pkg.optionalDependencies, name),
+        listed(pkg.dependencies, name) ?? listed(optionalDeps, name),
         `${name} must remain a packaged runtime dependency`
       ).toEqual(expect.any(String));
     }
   });
 
-  it('strips maps, typings, docs, llama compile payload and unused Chromium locales', () => {
+  it('strips maps, typings, docs and unused Chromium locales', () => {
     expect(yml).toContain("'!**/*.map'");
     expect(yml).toContain('!**/node_modules/**/*.{d.ts,d.mts,d.cts}');
-    expect(yml).toContain('!node_modules/node-llama-cpp/llama/gitRelease.bundle');
     expect(yml).toContain('!node_modules/esbuild/**');
     expect(yml).toContain('!node_modules/@esbuild/**');
     expect(yml).toContain('!node_modules/better-sqlite3/deps/**');

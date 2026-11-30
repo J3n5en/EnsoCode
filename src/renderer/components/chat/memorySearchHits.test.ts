@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { parseMemoryCapture, parseMemorySearchHits } from './memorySearchHits';
+import {
+  parseMemoryCapture,
+  parseMemoryRead,
+  parseMemorySearchHits,
+  parseMemoryWrite,
+  parseSessionSearchHits,
+} from './memorySearchHits';
 
 const hit = (over: Record<string, unknown> = {}) => ({
   id: 'm1',
@@ -157,5 +163,126 @@ describe('parseMemoryCapture', () => {
     ['未知状态', '{"status":"skipped"}', 'x'],
   ])('形状不符（%s）返回 null，交给调用方回退原文', (_label, output, content) => {
     expect(parseMemoryCapture(output, content)).toBeNull();
+  });
+});
+
+describe('Memory v2 parsers (search hits / read / write / session_search)', () => {
+  it('parseMemorySearchHits 兼容 v2 { hits, total } 输出并保留路径、分类与关键词', () => {
+    const out = JSON.stringify({
+      hits: [
+        {
+          id: 'proj:enso/decisions/storage.md',
+          spaceId: 'proj:enso',
+          path: 'decisions/storage.md',
+          category: 'decisions',
+          title: 'Markdown 权威源',
+          abstract: '本地 Markdown + FTS5',
+          content: '主库改为本地 Markdown。',
+          keywords: ['Markdown', 'FTS5'],
+          score: 8.42,
+        },
+      ],
+      total: 1,
+    });
+    expect(parseMemorySearchHits(out)).toEqual([
+      {
+        id: 'proj:enso/decisions/storage.md',
+        title: 'Markdown 权威源',
+        content: '主库改为本地 Markdown。',
+        unitType: 'decisions',
+        space: 'project',
+        relevance: 8.42,
+        path: 'decisions/storage.md',
+        abstract: '本地 Markdown + FTS5',
+        keywords: ['Markdown', 'FTS5'],
+        category: 'decisions',
+      },
+    ]);
+    expect(parseMemorySearchHits('{"hits":[],"total":0}')).toEqual([]);
+  });
+
+  it('parseMemoryRead 解析已找到与未找到两种回执', () => {
+    const found = parseMemoryRead(
+      JSON.stringify({
+        found: true,
+        id: 'global/profile.md',
+        spaceId: 'global',
+        path: 'profile.md',
+        title: '用户画像',
+        abstract: '偏好简洁中文',
+        keywords: ['中文'],
+        source: 'user_stated',
+        updatedAt: '2026-11-30T00:00:00.000Z',
+        content: '默认用中文回复。',
+      })
+    );
+    expect(found).toMatchObject({
+      found: true,
+      path: 'profile.md',
+      category: 'profile',
+      space: 'global',
+      keywords: ['中文'],
+    });
+
+    expect(parseMemoryRead(JSON.stringify({ found: false, path: 'decisions/none.md' }))).toEqual({
+      found: false,
+      path: 'decisions/none.md',
+    });
+  });
+
+  it('parseMemoryWrite 解析新增、覆写与 Tombstone 删除', () => {
+    const created = parseMemoryWrite(
+      JSON.stringify({
+        status: 'created',
+        id: 'proj:p1/decisions/lock.md',
+        spaceId: 'proj:p1',
+        path: 'decisions/lock.md',
+        title: '会话锁改 SQLite',
+      }),
+      '改用 dream_leases 表。'
+    );
+    expect(created).toMatchObject({
+      status: 'created',
+      path: 'decisions/lock.md',
+      category: 'decisions',
+      space: 'project',
+      content: '改用 dream_leases 表。',
+    });
+
+    const deleted = parseMemoryWrite(
+      JSON.stringify({
+        status: 'deleted',
+        spaceId: 'global',
+        path: 'preferences/proxy.md',
+        snapshotInvalidated: true,
+      }),
+      undefined
+    );
+    expect(deleted).toEqual({
+      status: 'deleted',
+      path: 'preferences/proxy.md',
+      space: 'global',
+      snapshotInvalidated: true,
+    });
+  });
+
+  it('parseSessionSearchHits 解析 L2 原始会话片段列表', () => {
+    const hits = parseSessionSearchHits(
+      JSON.stringify({
+        hits: [
+          {
+            sessionId: 'sess-1234567890',
+            projectId: 'p1',
+            role: 'user',
+            snippet: '上次公证报错是 Apple ID 密码过期',
+            timestamp: '2026-11-28T10:20:00.000Z',
+          },
+        ],
+        total: 1,
+      })
+    );
+    expect(hits).toHaveLength(1);
+    expect(hits?.[0].role).toBe('user');
+    expect(hits?.[0].snippet).toContain('Apple ID');
   });
 });

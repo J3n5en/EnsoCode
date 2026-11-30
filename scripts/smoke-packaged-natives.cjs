@@ -14,11 +14,14 @@ const unpacked = (file) => file.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1
 const isWindows = process.platform === 'win32';
 
 const checks = {
-  'better-sqlite3 + sqlite-vec': () => {
+  'better-sqlite3 (FTS5)': () => {
     const Database = appRequire('better-sqlite3');
     const db = new Database(':memory:');
-    db.loadExtension(unpacked(appRequire('sqlite-vec').getLoadablePath()));
-    return db.prepare('select vec_version() as v').get().v;
+    db.exec('CREATE VIRTUAL TABLE t USING fts5(body)');
+    db.prepare('INSERT INTO t (body) VALUES (?)').run('hello fts5');
+    const row = db.prepare("SELECT body FROM t WHERE t MATCH 'fts5'").get();
+    db.close();
+    return row?.body ?? 'empty';
   },
   'classic-level': async () => {
     const { Level } = await appImport('level');

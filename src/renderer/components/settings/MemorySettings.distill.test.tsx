@@ -1,9 +1,13 @@
-import type { DistillableSessionDto, DistillJobDto, MemoryJobsSnapshot } from '@shared/memory/dto';
 import { parseHTML } from 'linkedom';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemorySettings } from './MemorySettings';
+
+const toggleBuiltinTool = vi.fn();
+const setMemoryDistillEnabled = vi.fn();
+const setMemoryDeepDreamEnabled = vi.fn();
+const setMemoryDistillModel = vi.fn();
 
 vi.mock('@/i18n', async () => {
   const { translate } = await import('@shared/i18n');
@@ -18,13 +22,18 @@ vi.mock('@/stores/settings', () => ({
   useSettingsStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({
       disabledBuiltinTools: [],
-      providers: [],
-      memoryEmbeddingModel: 'local:potion-multilingual-128M',
-      memoryChatModel: 'remote',
-      memoryModelIdleMinutes: 10,
-      memoryDistillWindowMinutes: 5,
-      memoryDecayEnabled: false,
+      toggleBuiltinTool,
+      memoryDistillEnabled: true,
+      setMemoryDistillEnabled,
+      memoryDeepDreamEnabled: false,
+      setMemoryDeepDreamEnabled,
+      memoryDistillModel: null,
+      setMemoryDistillModel,
     }),
+}));
+
+vi.mock('@/stores/modelDirectory/useProviders', () => ({
+  useOneShotProviders: () => [],
 }));
 
 vi.mock('@/components/chat/ModelPicker', () => ({
@@ -32,275 +41,179 @@ vi.mock('@/components/chat/ModelPicker', () => ({
   ModelPicker: () => null,
 }));
 
-vi.mock('@/components/ui/dialog', () => {
-  const Wrap = ({ children }: { children?: React.ReactNode }) => <div>{children}</div>;
-  return {
-    Dialog: ({ open, children }: { open?: boolean; children?: React.ReactNode }) =>
-      open ? <div>{children}</div> : null,
-    DialogClose: ({
-      render,
-      children,
-    }: {
-      render?: React.ReactElement;
-      children?: React.ReactNode;
-    }) => (render ? <div>{children}</div> : <button type="button">{children}</button>),
-    DialogContent: Wrap,
-    DialogDescription: Wrap,
-    DialogFooter: Wrap,
-    DialogHeader: Wrap,
-    DialogPanel: Wrap,
-    DialogTitle: Wrap,
-  };
-});
+vi.mock('@/components/ui/toast', () => ({
+  addToast: vi.fn(),
+}));
 
-const session: DistillableSessionDto = {
-  sessionId: 's1',
-  title: 'Fix the retry loop',
-  projectId: 'p1',
-  projectName: 'enso-code',
-  distilled: false,
-  updatedAt: '2025-02-01T00:00:00.000Z',
-};
+vi.mock('@/components/chat/ConfirmDialog', () => ({
+  ConfirmDialog: ({
+    open,
+    confirmLabel,
+    onConfirm,
+    onOpenChange,
+  }: {
+    open: boolean;
+    confirmLabel: string;
+    onConfirm: () => void;
+    onOpenChange: (next: boolean) => void;
+  }) =>
+    open ? (
+      <div data-confirm-dialog="">
+        <button
+          type="button"
+          data-confirm-accept=""
+          onClick={() => {
+            onConfirm();
+            onOpenChange(false);
+          }}
+        >
+          {confirmLabel}
+        </button>
+      </div>
+    ) : null,
+}));
 
-function job(id: number, status: DistillJobDto['status'], sessionId = 's1'): DistillJobDto {
-  return {
-    id,
-    sessionId,
-    projectId: 'p1',
-    status,
-    attempts: status === 'pending' ? 1 : 0,
-    total: 0,
-    done: 0,
-    failed: 0,
-    error: status === 'pending' ? 'distill failed: timeout' : null,
-    notes: [],
-    createdAt: '2025-02-01T00:00:00.000Z',
-    updatedAt: '2025-02-01T00:00:00.000Z',
-  };
-}
+describe('MemorySettings v2 (极简 3 行设置 + 迁移卡片 + 立即整理)', () => {
+  let root: Root | null = null;
+  let container: HTMLElement;
+  const dreamNow = vi.fn();
+  const migrate = vi.fn();
+  const cleanupLegacyModels = vi.fn();
+  const openFolder = vi.fn();
 
-let jobs: MemoryJobsSnapshot;
-let sessionsList: DistillableSessionDto[];
-let jobsFn: () => Promise<MemoryJobsSnapshot>;
-let onChangedListener: (() => void) | null;
-let root: Root | undefined;
-let container: HTMLElement;
-const distillSession = vi.fn();
+  beforeEach(() => {
+    const dom = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.document,
+      HTMLElement: dom.HTMLElement,
+      Node: dom.Node,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    dreamNow.mockResolvedValue({
+      ok: true,
+      sessionsScanned: 2,
+      stage1Extracted: 1,
+      stage1Noop: 1,
+      stage2Applied: 1,
+      diffId: 'd1',
+      summary: 'Updated 1 topic',
+    });
+    migrate.mockResolvedValue({
+      ok: true,
+      sourceCount: 12,
+      writtenDocs: 5,
+      spacesMigrated: 2,
+      usedLlm: true,
+      backupCreated: true,
+    });
+    cleanupLegacyModels.mockResolvedValue({
+      ok: true,
+      removedCount: 2,
+      freedBytes: 1_100_000_000,
+    });
+    openFolder.mockResolvedValue({ ok: true, path: '/tmp/memory/v2' });
 
-beforeEach(() => {
-  jobs = { distill: [], kg: [], reembed: null, kgFailed: 0 };
-  sessionsList = [session];
-  jobsFn = async () => jobs;
-  onChangedListener = null;
-  distillSession.mockReset();
-  const dom = parseHTML('<html><body><div id="root"></div></body></html>');
-  Object.assign(dom.window, {
-    electronAPI: {
+    (dom.window as unknown as Record<string, unknown>).electronAPI = {
       memory: {
-        stats: async () => null,
-        jobs: () => jobsFn(),
-        models: async () => [],
-        chatModels: async () => [],
-        onModelProgress: () => () => {},
-        onChatModelProgress: () => () => {},
-        onChanged: (cb: () => void) => {
-          onChangedListener = cb;
-          return () => {
-            if (onChangedListener === cb) onChangedListener = null;
-          };
+        onChanged: () => () => {},
+        v2: {
+          stats: vi.fn().mockResolvedValue({
+            totalDocs: 8,
+            totalSpaces: 2,
+            diskBytes: 24_576,
+            tombstoneCount: 1,
+            lastDreamAt: null,
+            pendingSessions: 2,
+            hasV1Db: true,
+            v1Migrated: false,
+          }),
+          migrationStatus: vi.fn().mockResolvedValue({
+            hasV1Db: true,
+            v1ActiveCount: 12,
+            v1SpaceCount: 2,
+            migrated: false,
+            migratedAt: null,
+            backupPath: null,
+            legacyModelCount: 2,
+            legacyModelBytes: 1_100_000_000,
+          }),
+          dreamNow,
+          migrate,
+          cleanupLegacyModels,
+          openFolder,
         },
-        distillableSessions: async () => sessionsList,
-        distillSession,
-      },
-    },
-    setInterval: () => 0,
-    clearInterval: () => {},
-  });
-  vi.stubGlobal('window', dom.window);
-  vi.stubGlobal('document', dom.document);
-  vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
-  vi.stubGlobal('Element', dom.window.Element);
-  vi.stubGlobal('Node', dom.window.Node);
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  container = dom.document.getElementById('root') as unknown as HTMLElement;
-});
-
-afterEach(async () => {
-  await unmount();
-  vi.unstubAllGlobals();
-});
-
-async function mount() {
-  root = createRoot(container);
-  await act(async () => root?.render(<MemorySettings />));
-}
-
-async function unmount() {
-  if (root) await act(async () => root?.unmount());
-  root = undefined;
-}
-
-function distillAllButton() {
-  return container.querySelector(
-    '[data-settings-row="memory.distillSessions"] [data-memory-action="distill-all"]'
-  ) as HTMLButtonElement | null;
-}
-
-describe('MemorySettings 提炼按钮状态', () => {
-  it('任务快照里有进行中的提炼时，挂载即显示「提炼中」并禁用', async () => {
-    jobs = { ...jobs, distill: [job(1, 'running')] };
-    await mount();
-    expect(distillAllButton()?.textContent).toBe('提炼中…');
-    expect(distillAllButton()?.disabled).toBe(true);
-  });
-
-  it('没有进行中的提炼时显示「全部提炼」', async () => {
-    jobs = { ...jobs, distill: [job(1, 'done'), job(2, 'cancelled')] };
-    await mount();
-    expect(distillAllButton()?.textContent).toBe('全部提炼（1）');
-    expect(distillAllButton()?.disabled).toBe(false);
-  });
-
-  it('暂时失败停在 pending 的任务不算进行中，按钮不会卡住', async () => {
-    jobs = { ...jobs, distill: [job(1, 'pending')] };
-    await mount();
-    expect(distillAllButton()?.textContent).toBe('全部提炼（1）');
-  });
-
-  it('多条提炼并行时仍显示「提炼中」', async () => {
-    jobs = { ...jobs, distill: [job(1, 'running', 's1'), job(2, 'running', 's2')] };
-    await mount();
-    expect(distillAllButton()?.textContent).toBe('提炼中…');
-  });
-
-  it('点击后在任务快照跟上之前也立即显示「提炼中」', async () => {
-    distillSession.mockReturnValue(new Promise(() => {}));
-    await mount();
-    await act(async () => distillAllButton()?.click());
-    expect(distillSession).toHaveBeenCalledWith('s1', false);
-    expect(distillAllButton()?.textContent).toBe('提炼中…');
-  });
-
-  it('切走页面再回来，按钮状态从任务快照恢复', async () => {
-    distillSession.mockReturnValue(new Promise(() => {}));
-    await mount();
-    await act(async () => distillAllButton()?.click());
-    jobs = { ...jobs, distill: [job(1, 'running')] };
-
-    await unmount();
-    await mount();
-
-    expect(distillAllButton()?.textContent).toBe('提炼中…');
-    expect(distillAllButton()?.disabled).toBe(true);
-  });
-
-  it('切回页面后首个任务快照返回前禁用按钮，防止竞态重复触发', async () => {
-    let resolveJobs!: (snapshot: MemoryJobsSnapshot) => void;
-    jobsFn = () =>
-      new Promise<MemoryJobsSnapshot>((resolve) => {
-        resolveJobs = resolve;
-      });
-    await mount();
-    expect(distillAllButton()?.disabled).toBe(true);
-    await act(async () => distillAllButton()?.click());
-    expect(distillSession).not.toHaveBeenCalled();
-
-    await act(async () => {
-      resolveJobs({ ...jobs, distill: [job(1, 'running')] });
-    });
-    expect(distillAllButton()?.textContent).toBe('提炼中…');
-    expect(distillAllButton()?.disabled).toBe(true);
-  });
-
-  it('快速连点不会重复触发 distillSession', async () => {
-    distillSession.mockReturnValue(new Promise(() => {}));
-    await mount();
-    const btn = distillAllButton();
-    await act(async () => {
-      btn?.click();
-      btn?.click();
-    });
-    expect(distillSession).toHaveBeenCalledTimes(1);
-  });
-
-  it('批量确认弹窗打开期间另一端进入 running，确认按钮禁用且不会重复触发', async () => {
-    sessionsList = [session, { ...session, sessionId: 's2', distilled: true }];
-    await mount();
-    await act(async () => distillAllButton()?.click());
-    jobs = { ...jobs, distill: [job(1, 'running')] };
-    await act(async () => {
-      onChangedListener?.();
-    });
-    const buttons = [...container.querySelectorAll('button')];
-    const remainingBtn = buttons.find((b) => b.textContent?.includes('只提炼剩下的')) as
-      | HTMLButtonElement
-      | undefined;
-    const redistillBtn = buttons.find((b) => b.textContent?.includes('重新提炼全部')) as
-      | HTMLButtonElement
-      | undefined;
-    expect(remainingBtn?.disabled).toBe(true);
-    expect(redistillBtn?.disabled).toBe(true);
-    await act(async () => {
-      remainingBtn?.click();
-      redistillBtn?.click();
-    });
-    expect(distillSession).not.toHaveBeenCalled();
-  });
-
-  it('distillSession 失败（如服务崩溃/超时）后清理状态并重拉快照，不卡死按钮', async () => {
-    const jobsSpy = vi.fn(async () => jobs);
-    jobsFn = jobsSpy;
-    distillSession.mockRejectedValueOnce(new Error('memory service exited'));
-    await mount();
-    const callsBefore = jobsSpy.mock.calls.length;
-    await act(async () => distillAllButton()?.click());
-    expect(distillAllButton()?.textContent).toBe('全部提炼（1）');
-    expect(distillAllButton()?.disabled).toBe(false);
-    expect(jobsSpy.mock.calls.length).toBeGreaterThan(callsBefore);
-  });
-
-  it('外部提炼完成触发 onChanged 后同步刷新可提炼会话列表', async () => {
-    jobs = { ...jobs, distill: [job(1, 'running')] };
-    await mount();
-    expect(distillAllButton()?.textContent).toBe('提炼中…');
-
-    jobs = { ...jobs, distill: [job(1, 'done')] };
-    sessionsList = [{ ...session, distilled: true }];
-    await act(async () => {
-      onChangedListener?.();
-    });
-    expect(distillAllButton()).toBeNull();
-  });
-
-  it('中文界面下后台任务列表把排队中/进行中/已完成/失败翻译成中文，不展示英文 queued', async () => {
-    jobs = {
-      ...jobs,
-      distill: [
-        job(1, 'pending', 's1'),
-        job(2, 'running', 's2'),
-        { ...job(3, 'done', 's3'), done: 2 },
-        { ...job(4, 'done', 's4'), error: 'network error' },
-      ],
-      reembed: {
-        id: 9,
-        target: 'local:embed',
-        status: 'done',
-        cursor: 3,
-        total: 3,
-        done: 2,
-        failed: 1,
-        error: null,
-        createdAt: '2026-01-01T00:00:00Z',
-        updatedAt: '2026-01-01T00:00:00Z',
       },
     };
-    await mount();
-    const jobsSection = container.querySelector('[data-settings-row="memory.jobs"]');
-    expect(jobsSection?.textContent).toContain('排队中');
-    expect(jobsSection?.textContent).toContain('进行中');
-    expect(jobsSection?.textContent).toContain('已存 2 条');
-    expect(jobsSection?.textContent).toContain('network error');
-    expect(jobsSection?.textContent).toContain('已向量化 2 条 · 1 条失败');
-    expect(jobsSection?.textContent).not.toContain('queued');
+    container = dom.document.getElementById('root') as HTMLElement;
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root?.unmount();
+      });
+      root = null;
+    }
+    vi.clearAllMocks();
+  });
+
+  it('渲染 3 行核心配置、未迁移旧库提示条并响应立即整理与迁移操作', async () => {
+    await act(async () => {
+      root!.render(<MemorySettings />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const text = container.textContent ?? '';
+    expect(text).toContain('启用长期记忆');
+    expect(text).toContain('自动睡眠整理');
+    expect(text).toContain('深度整理模式（Agentic Dream）');
+    expect(text).toContain('每 24 小时或累积 10 个会话');
+    expect(text).toContain('Prompt Cache');
+    expect(text).toContain('本地记忆目录');
+    expect(text).toContain('检测到旧版记忆库（12 条有效记忆');
+
+    // 确认不再出现旧版繁杂的 Embedding / 遗忘 / 图谱旋钮
+    expect(text).not.toContain('Embedding model');
+    expect(text).not.toContain('Extract entities');
+
+    const buttons = [...container.querySelectorAll('button')];
+    const dreamBtn = buttons.find((b) => b.textContent?.includes('立即整理'));
+    expect(dreamBtn).toBeTruthy();
+    await act(async () => {
+      dreamBtn!.click();
+    });
+    expect(dreamNow).toHaveBeenCalledTimes(1);
+
+    const deepDreamBtn = buttons.find((b) => b.textContent?.includes('深度整理'));
+    expect(deepDreamBtn).toBeTruthy();
+    await act(async () => {
+      deepDreamBtn!.click();
+    });
+    expect(dreamNow).toHaveBeenLastCalledWith({ mode: 'deep' });
+
+    const migrateBtn = buttons.find((b) => b.textContent?.includes('智能浓缩迁移'));
+    expect(migrateBtn).toBeTruthy();
+    await act(async () => {
+      migrateBtn!.click();
+    });
+    expect(migrate).toHaveBeenCalledWith({ useLlm: true });
+
+    // 旧版离线模型清理引导 + 二次确认
+    expect(text).toContain('可清理旧版离线模型（2 项 · 占用 1.0 GB）');
+    const cleanupBtn = buttons.find((b) => b.textContent?.includes('一键清理释放空间'));
+    expect(cleanupBtn).toBeTruthy();
+    await act(async () => {
+      cleanupBtn!.click();
+    });
+    const confirmBtn = container.querySelector<HTMLButtonElement>('[data-confirm-accept]');
+    expect(confirmBtn).toBeTruthy();
+    await act(async () => {
+      confirmBtn!.click();
+    });
+    expect(cleanupLegacyModels).toHaveBeenCalledTimes(1);
   });
 });

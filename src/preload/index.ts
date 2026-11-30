@@ -51,6 +51,17 @@ import type {
   TreeQuery,
 } from '@shared/memory/graphDto';
 import type {
+  MemoryV2CleanupModelsResult,
+  MemoryV2DiffRecord,
+  MemoryV2Doc,
+  MemoryV2DreamResult,
+  MemoryV2MigrationResult,
+  MemoryV2MigrationStatus,
+  MemoryV2SearchHit,
+  MemoryV2SpaceSummary,
+  MemoryV2Stats,
+} from '@shared/memory/v2';
+import type {
   ImportProjectSessionsMode,
   ImportProjectSessionsPreview,
   ImportProjectSessionsResult,
@@ -1028,6 +1039,40 @@ const electronAPI = {
         listener(progress);
       ipcRenderer.on(IPC_CHANNELS.MEMORY_CHAT_MODEL_PROGRESS, handler);
       return () => ipcRenderer.removeListener(IPC_CHANNELS.MEMORY_CHAT_MODEL_PROGRESS, handler);
+    },
+    v2: {
+      spaces: (): Promise<MemoryV2SpaceSummary[]> =>
+        ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_SPACES),
+      read: (spaceId: string, relPath: string): Promise<MemoryV2Doc | null> =>
+        ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_READ, { spaceId, relPath }),
+      write: (input: {
+        spaceId: string;
+        relPath: string;
+        title?: string;
+        abstract?: string;
+        keywords?: string[];
+        body: string;
+      }): Promise<{ ok: boolean; doc?: MemoryV2Doc; error?: string }> =>
+        ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_WRITE, input),
+      delete: (spaceId: string, relPath: string): Promise<{ ok: boolean; error?: string }> =>
+        ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_DELETE, { spaceId, relPath }),
+      search: (query: string, spaceIds?: string[], limit?: number): Promise<MemoryV2SearchHit[]> =>
+        ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_SEARCH, { query, spaceIds, limit }),
+      stats: (): Promise<MemoryV2Stats> => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_STATS),
+      dreamNow: (opts?: { mode?: 'auto' | 'fast' | 'deep' }): Promise<MemoryV2DreamResult> =>
+        ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_DREAM_NOW, opts),
+      diffs: (limit?: number): Promise<MemoryV2DiffRecord[]> =>
+        ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_DIFFS, { limit }),
+      undoDiff: (diffId: string): Promise<{ ok: boolean; error?: string; restored: number }> =>
+        ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_UNDO_DIFF, { diffId }),
+      migrationStatus: (): Promise<MemoryV2MigrationStatus> =>
+        ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_MIGRATION_STATUS),
+      migrate: (opts?: { useLlm?: boolean }): Promise<MemoryV2MigrationResult> =>
+        ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_MIGRATE, opts ?? {}),
+      cleanupLegacyModels: (): Promise<MemoryV2CleanupModelsResult> =>
+        ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_CLEANUP_LEGACY_MODELS),
+      openFolder: (): Promise<{ ok: boolean; path?: string; error?: string }> =>
+        ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_OPEN_FOLDER),
     },
   },
 

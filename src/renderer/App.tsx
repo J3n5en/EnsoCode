@@ -31,6 +31,7 @@ import {
 import { BackgroundLayer } from '@/components/app/BackgroundLayer';
 import { ChatAreaFrame } from '@/components/app/ChatAreaFrame';
 import { HeaderSessionTabs } from '@/components/app/HeaderSessionTabs';
+import { MemoryMigrationBanner } from '@/components/app/MemoryMigrationBanner';
 import { ProjectDropOverlay } from '@/components/app/ProjectDropOverlay';
 import { RestartWaitDialog, RestartWaitStrip } from '@/components/app/RestartWaitDialog';
 import { TitleBar } from '@/components/app/TitleBar';
@@ -782,6 +783,7 @@ export default function App() {
       )}
       {!desktopShell && <RestartWaitStrip />}
       {!desktopShell && <UpdateBanner />}
+      {!desktopShell && <MemoryMigrationBanner />}
       {!desktopShell && <ZoomBanner />}
       <div className="relative flex min-h-0 flex-1">
         <div
@@ -891,6 +893,7 @@ export default function App() {
                   </ChatAreaFrame>
                   {desktopShell && <RestartWaitStrip />}
                   {desktopShell && <UpdateBanner />}
+                  {desktopShell && <MemoryMigrationBanner />}
                   {desktopShell && <ZoomBanner />}
                   {/* 初次设置只盖聊天区；远端浏览器（PWA 完整模式）同样走这条路径 */}
                   {secretaryEnabled && secretaryWelcomeOpen && <SecretaryWelcome />}
