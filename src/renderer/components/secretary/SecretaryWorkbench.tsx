@@ -52,6 +52,7 @@ import {
   initialWhenDraft,
   type TodoWhenDraft,
   TodoWhenPicker,
+  whenDraftError,
 } from './TodoWhenPicker';
 import { useSecretaryFace } from './useSecretaryFace';
 
@@ -539,16 +540,23 @@ function TodoRow({
   const display = todoDisplay(todo);
   // 会话已删也打开弹窗：由弹窗说明原因，而不是一个点不动的按钮
   const openable = Boolean(todo.conversationId);
+  const whenError = draft?.showWhen ? whenDraftError(draft.when) : null;
 
   const saveEdit = () => {
-    if (!draft) return;
+    if (!draft || whenError) return;
     const nextTitle = draft.title.trim();
     const nextDetail = draft.detail.trim();
     const prevDetail = todo.detail?.trim() ?? '';
     if (nextTitle) {
       const whenPatch: { dueAt?: number | null; waitFor?: SecretaryBoardTodo['waitFor'] | null } =
         {};
-      if (draft.whenTouched) {
+      if (!draft.showWhen) {
+        // 收起条件 = 不要条件：编辑器打开时带着的条件要显式清掉，原本没有就什么都不发
+        if (initialWhenDraft(todo).mode !== 'none') {
+          whenPatch.dueAt = null;
+          whenPatch.waitFor = null;
+        }
+      } else if (draft.whenTouched) {
         const built = buildWhenPayload(draft.when, Date.now());
         whenPatch.dueAt = built.dueAt ?? null;
         whenPatch.waitFor = built.waitFor ?? null;
@@ -638,7 +646,7 @@ function TodoRow({
             <button
               type="button"
               data-enso="secretary-todo-edit-save"
-              disabled={!draft.title.trim()}
+              disabled={!draft.title.trim() || whenError !== null}
               onClick={saveEdit}
               className="rounded bg-primary px-2 py-0.5 text-[11.5px] text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-40"
             >
@@ -870,8 +878,10 @@ function TodoComposer({
   const [showDetail, setShowDetail] = useState(false);
   const [showWhen, setShowWhen] = useState(false);
   const [whenDraft, setWhenDraft] = useState<TodoWhenDraft>(() => initialWhenDraft());
+  const whenError = showWhen ? whenDraftError(whenDraft) : null;
 
   const submit = () => {
+    if (whenError) return;
     const trimmed = text.trim();
     const trimmedDetail = detail.trim();
     if (trimmed) {
@@ -977,7 +987,7 @@ function TodoComposer({
           <button
             type="button"
             data-enso="secretary-todo-composer-save"
-            disabled={!text.trim()}
+            disabled={!text.trim() || whenError !== null}
             onClick={submit}
             className="rounded bg-primary px-2 py-0.5 text-[11.5px] text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-40"
           >
@@ -1067,6 +1077,19 @@ export function SecretaryWorkbench({
       ...(sweepPendingCount > 0 ? { sweepPendingCount } : {}),
     };
   }, [filterId, overviewBoards, ownBoard]);
+  /** 总览把多个秘书的看板摊平了：待办的操作要发给它所属的秘书，不是当前秘书 */
+  const todoOwners = useMemo(() => {
+    const owners = new Map<string, string>();
+    if (filterId === 'own' || !overviewBoards) return owners;
+    for (const entry of overviewBoards) {
+      for (const todo of entry.board.todos) owners.set(todo.id, entry.secretaryId);
+      for (const card of entry.board.needsYou) {
+        if (card.kind === 'todo') owners.set(card.todo.id, entry.secretaryId);
+      }
+    }
+    return owners;
+  }, [filterId, overviewBoards]);
+  const todoOwner = (todoId: string) => todoOwners.get(todoId) ?? secretaryId;
 
   const runningSessions = useMemo(
     () =>
@@ -1141,6 +1164,18 @@ export function SecretaryWorkbench({
     setSweeping(true);
     void window.electronAPI.secretary
       .mutateTodo({ action: 'sweepNow' }, secretaryId)
+      .then(
+        (result) => {
+          if (!result.ok) {
+            addToast({ type: 'error', title: t('Sweep failed'), description: result.error });
+          } else if (result.triggered === false) {
+            addToast({ type: 'info', title: t('Nothing needs a sweep right now') });
+          }
+        },
+        (error: unknown) => {
+          addToast({ type: 'error', title: t('Sweep failed'), description: String(error) });
+        }
+      )
       .finally(() => {
         setTimeout(() => setSweeping(false), 1500);
       });
@@ -1191,7 +1226,11 @@ export function SecretaryWorkbench({
             ) : card.kind === 'pending' ? (
               <PendingProblemCard key={card.pending.id} pending={card.pending} />
             ) : card.kind === 'todo' ? (
-              <TodoDecisionCard key={card.todo.id} todo={card.todo} secretaryId={secretaryId} />
+              <TodoDecisionCard
+                key={card.todo.id}
+                todo={card.todo}
+                secretaryId={todoOwner(card.todo.id)}
+              />
             ) : (
               <AttentionCard key={card.conversationId} card={card} />
             )
@@ -1265,7 +1304,7 @@ export function SecretaryWorkbench({
           <TodoRow
             key={todo.id}
             todo={todo}
-            secretaryId={secretaryId}
+            secretaryId={todoOwner(todo.id)}
             runningSessions={runningSessions}
           />
         ))}

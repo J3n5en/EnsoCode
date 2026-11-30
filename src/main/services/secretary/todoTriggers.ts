@@ -1,5 +1,5 @@
 import { type DependencyFacts, dependencyState } from '@shared/secretary/pending';
-import type { SecretaryTodo } from '@shared/types/secretary';
+import type { SecretaryTodo, TodoWait } from '@shared/types/secretary';
 import type { GithubOpsCommandResult } from './githubOps';
 
 export const GH_TRIGGER_POLL_MS = 5 * 60 * 1000;
@@ -9,6 +9,8 @@ export interface TodoTriggerHit {
   todoId: string;
   firedText: string;
   detail?: string;
+  /** 异步轮询开始时的等待条件；落盘前与最新待办核对，期间被换掉就丢弃这次命中 */
+  waitFor?: TodoWait;
 }
 
 export interface PrSnapshot {
@@ -196,6 +198,7 @@ export class TodoGhTriggerPoller {
     try {
       const prCache = new Map<string, PrSnapshot | string>();
       const releaseCache = new Map<string, ReleaseSnapshot[] | string>();
+      const tagRefCache = new Map<string, boolean>();
 
       for (const todo of pending) {
         const event = todo.waitFor?.event;
@@ -232,7 +235,8 @@ export class TodoGhTriggerPoller {
             continue;
           }
           const verdict = evaluatePrSnapshot(event.kind, event.repo, event.pr, cached);
-          if (verdict.hit) hits.push({ todoId: todo.id, firedText: verdict.firedText });
+          if (verdict.hit)
+            hits.push({ todoId: todo.id, firedText: verdict.firedText, waitFor: todo.waitFor });
           continue;
         }
 
@@ -269,11 +273,18 @@ export class TodoGhTriggerPoller {
           }
           let tagRefFound = false;
           if (event.tag && !cached.some((item) => item.tagName === event.tag)) {
-            const tagRes = await ports.gh([
-              'api',
-              `repos/${event.repo}/git/ref/tags/${encodeURIComponent(event.tag)}`,
-            ]);
-            if (tagRes && tagRes.code === 0) tagRefFound = true;
+            const tagKey = `${event.repo}@${event.tag}`;
+            const known = tagRefCache.get(tagKey);
+            if (known === undefined) {
+              const tagRes = await ports.gh([
+                'api',
+                `repos/${event.repo}/git/ref/tags/${encodeURIComponent(event.tag)}`,
+              ]);
+              tagRefFound = Boolean(tagRes && tagRes.code === 0);
+              tagRefCache.set(tagKey, tagRefFound);
+            } else {
+              tagRefFound = known;
+            }
           }
           const since = todo.waitFor?.since ?? todo.updatedAt;
           const verdict = evaluateReleaseSnapshot(
@@ -283,7 +294,8 @@ export class TodoGhTriggerPoller {
             cached,
             tagRefFound
           );
-          if (verdict.hit) hits.push({ todoId: todo.id, firedText: verdict.firedText });
+          if (verdict.hit)
+            hits.push({ todoId: todo.id, firedText: verdict.firedText, waitFor: todo.waitFor });
         }
       }
 

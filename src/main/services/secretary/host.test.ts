@@ -3585,3 +3585,40 @@ describe('看板与终态防回拉/防误报失败', () => {
     expect(h2.state.file.dispatched.c1.goalResult).toBeUndefined();
   });
 });
+
+describe('待办 gh 事件轮询', () => {
+  it('轮询期间等待条件被换掉时丢弃这次命中，不标触发也不叫醒秘书', async () => {
+    const h = harness();
+    h.state.now = 1_000;
+    h.state.todos = [
+      {
+        id: 't1',
+        text: '合并后清理',
+        createdAt: 1,
+        updatedAt: 1,
+        waitFor: { text: '等 PR 12', event: { kind: 'pr_merged', repo: 'o/r', pr: 12 }, since: 1 },
+      },
+    ];
+    let release: (stdout: string) => void = () => {};
+    h.ports.gh = () =>
+      new Promise((resolve) => {
+        release = (stdout) => resolve({ code: 0, stdout, stderr: '' });
+      });
+    h.host.tick();
+    // 秘书在 gh 查询途中把它改成等另一个 PR
+    h.state.todos = [
+      {
+        ...h.state.todos[0]!,
+        waitFor: {
+          text: '等 PR 34',
+          event: { kind: 'pr_merged', repo: 'o/r', pr: 34 },
+          since: 900,
+        },
+      },
+    ];
+    release(JSON.stringify({ state: 'MERGED', mergedAt: '2026-01-01T00:00:00Z' }));
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    expect(h.state.todos[0]?.firedAt).toBeUndefined();
+    expect(h.state.file.outbox.some((update) => update.kind === 'todo')).toBe(false);
+  });
+});

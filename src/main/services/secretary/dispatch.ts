@@ -40,7 +40,9 @@ import {
   consecutiveDeferCount,
   formatTodoEventLabel,
   localDateKey,
+  makeSweepBatchId,
   REPO_SLUG_RE,
+  TODO_DUE_FIRED_TEXT,
   TODO_NOTE_MAX,
   TODO_OPTION_MAX,
   TODO_OPTIONS_MAX,
@@ -389,6 +391,8 @@ export interface SecretaryDispatchPorts {
   triggerErrors?(): MaybePromise<Readonly<Record<string, string>>>;
   /** 下一次每日待办巡检时间戳 */
   nextSweepAt?(): MaybePromise<number | undefined>;
+  /** 最近一次待办巡检（定时或手动）的时刻：派发限额按这一轮的批次计数 */
+  lastSweepAt?(): MaybePromise<number | undefined>;
 }
 
 const DISPATCH_OPS = [
@@ -2974,7 +2978,12 @@ export function createSecretaryDispatchHandlers(
         ...(done === undefined ? {} : { doneAt: done ? (todo.doneAt ?? now) : undefined }),
       };
       if (done === true || done === false) delete next.closedAs;
-      if (waitFor !== undefined || dueAt !== undefined) {
+      // 只改时间时只收回「到点」那次触发；事件命中、用户答复的触发状态留着，
+      // 否则轮询看到事件仍成立会再叫醒秘书一次
+      if (
+        waitFor !== undefined ||
+        (dueAt !== undefined && todo.firedText === TODO_DUE_FIRED_TEXT)
+      ) {
         delete next.firedAt;
         delete next.firedText;
       }
@@ -3067,13 +3076,14 @@ export function createSecretaryDispatchHandlers(
       }
       const triageNote = stringParam(params, 'triageNote');
       const isUi = params._fromUi === true;
-      // 防暴走硬限流：单次巡检批次内最多自动派发 3 条。秘书漏传批次号时，
-      // 待处置（已触发 / 到点 / 闲置）的待办按当天的隐式批次计数，不能靠不传批次号绕开
+      // 防暴走硬限流：一轮巡检最多自动派发 3 条。批次号由宿主按最近一次巡检时刻推出，
+      // 不信秘书传来的值：秘书传了批次号、或派的是待处置（已触发 / 到点 / 闲置）的待办，都计入当前批次
       const sweepBatchId =
-        stringParam(params, 'sweepBatchId') ??
-        (!isUi && (await todoNeedsTriage(ports, todo, ports.now()))
-          ? `sweep:auto:${localDateKey(ports.now())}`
-          : undefined);
+        !isUi &&
+        (stringParam(params, 'sweepBatchId') !== undefined ||
+          (await todoNeedsTriage(ports, todo, ports.now())))
+          ? await hostSweepBatchId(ports, ports.now())
+          : undefined;
       if (sweepBatchId) {
         const batchDispatches = todos.reduce((sum, item) => {
           const hit = (item.triage ?? []).some(
@@ -3356,6 +3366,14 @@ async function resolveTodoWaitInput(
       since: now,
     },
   };
+}
+
+/** 当前巡检批次：今天跑过巡检（定时或手动）就是那一轮的批次号，否则按当天的隐式批次 */
+async function hostSweepBatchId(ports: SecretaryDispatchPorts, now: number): Promise<string> {
+  const last = await ports.lastSweepAt?.();
+  return last !== undefined && last <= now && localDateKey(last) === localDateKey(now)
+    ? makeSweepBatchId(last)
+    : `sweep:auto:${localDateKey(now)}`;
 }
 
 /** 与巡检同口径：已触发 / 已到点 / 长期闲置、等秘书给出处置的待办 */
@@ -4472,6 +4490,12 @@ export function dispatchPortsFor(ctx: SecretaryContext): SecretaryDispatchPorts 
         .schedules()
         .find((item) => item.id === TODO_SWEEP_ID);
       return sweep ? nextRunAt(sweep, Date.now()) : undefined;
+    },
+    lastSweepAt: async () => {
+      const { TODO_SWEEP_ID } = await import('./schedules');
+      return store()
+        .schedules()
+        .find((item) => item.id === TODO_SWEEP_ID)?.lastFiredAt;
     },
   };
 }

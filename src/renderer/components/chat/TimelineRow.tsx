@@ -123,6 +123,7 @@ import { formatTerminalOutput, stripAnsi } from '@/lib/terminalText';
 import { usesToolCard } from '@/lib/toolCards';
 import { SUBAGENT_OP_LABEL_KEYS, TOOL_LABEL_KEYS, toolLabel } from '@/lib/toolLabels';
 import { cn } from '@/lib/utils';
+import { useSecretaryStore } from '@/stores/secretary';
 import { openSessionFromSecretary } from '@/stores/secretaryReturn';
 import { useSessionsStore } from '@/stores/sessions';
 import {
@@ -580,14 +581,42 @@ function FoldedInjectedCard({
   );
 }
 
+/**
+ * 这条时间线属于哪个秘书：按正在展示的会话所在的秘书隐藏项目找。
+ * 认不出（非秘书会话、清单未到且不是当前秘书）返回 undefined，由调用方回退当前秘书。
+ */
+function useTimelineSecretaryId(): string | undefined {
+  const host = useChatHost();
+  const projectId = useSessionsStore((state) =>
+    host ? undefined : displayedConversation(state)?.projectId
+  );
+  return useSecretaryStore((state) => {
+    if (!projectId) return undefined;
+    const listed = state.secretaries.find((entry) => entry.projectId === projectId)?.id;
+    if (listed) return listed;
+    return state.secretary.projectId === projectId
+      ? (state.secretary.secretaryId ?? undefined)
+      : undefined;
+  });
+}
+
+/** 日报 / 巡检卡下的处置清单：读写都落到这条时间线自己的秘书，而不是当前聚焦的秘书 */
+function TimelineTriageSummary({ batchId, at }: { batchId?: string; at?: number }) {
+  const secretaryId = useTimelineSecretaryId();
+  return <SecretaryTodoTriageSummary batchId={batchId} at={at} secretaryId={secretaryId} />;
+}
+
 function InjectedSegments({
   segments,
   searchQuery,
   activeNth,
+  at,
 }: {
   segments: InjectedSegment[];
   searchQuery: string;
   activeNth: number;
+  /** 这条注入消息自己的时间；日报卡没有批次号时按它圈出当天的处置项 */
+  at?: number;
 }) {
   const { t } = useI18n();
   return (
@@ -627,8 +656,9 @@ function InjectedSegments({
                   body={fold.body}
                 >
                   {foldIndex === 0 && todoResult && (
-                    <SecretaryTodoTriageSummary
+                    <TimelineTriageSummary
                       batchId={todoResult.kind === 'todo-sweep' ? todoResult.batchId : undefined}
+                      at={at}
                     />
                   )}
                 </FoldedInjectedCard>
@@ -1233,6 +1263,7 @@ function UserText({
   thumbnails = 0,
   align = 'end',
   hostTaskWrapUp = false,
+  at,
 }: {
   text: string;
   searchQuery?: string;
@@ -1242,6 +1273,8 @@ function UserText({
   align?: 'start' | 'end';
   /** 正文前的收尾清单由宿主搭上（时间线按收尾提醒条目判定）；用户自己贴的照常显示 */
   hostTaskWrapUp?: boolean;
+  /** 这条消息的时间：秘书注入块（日报卡）按它对齐当天的处置结果 */
+  at?: number;
 }) {
   const { t } = useI18n();
   const host = useChatHost();
@@ -1427,7 +1460,12 @@ function UserText({
   const injectedBlocks = splitInjectedBlocks(text);
   if (injectedBlocks) {
     return (
-      <InjectedSegments segments={injectedBlocks} searchQuery={searchQuery} activeNth={activeNth} />
+      <InjectedSegments
+        segments={injectedBlocks}
+        searchQuery={searchQuery}
+        activeNth={activeNth}
+        at={at}
+      />
     );
   }
   const updates = parseSecretaryUpdates(text);
@@ -1583,6 +1621,7 @@ export const TimelineRow = memo(function TimelineRow({
               thumbnails={item.images.length}
               align={fromMain ? 'start' : 'end'}
               hostTaskWrapUp={item.hostTaskWrapUp === true}
+              at={item.timestamp}
             />
           )}
           {isCollapsed ? (

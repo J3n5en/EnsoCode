@@ -18,6 +18,9 @@ export const TODO_WAIT_TEXT_MAX = 200;
 
 export const REPO_SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u;
 
+/** dueAt 到点时记下的触发说明；区分「到点」和事件命中 / 用户答复这几种触发 */
+export const TODO_DUE_FIRED_TEXT = '已到点';
+
 export const DEFER_LIMIT_OPTIONS = ['继续等', '现在派发', '关掉'] as const;
 
 export function localDateKey(ts: number): string {

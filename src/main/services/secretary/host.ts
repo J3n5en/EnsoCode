@@ -36,6 +36,7 @@ import {
   sessionIdsInUpdates,
   shouldSilenceTurn,
 } from '@shared/secretary/silence';
+import { TODO_DUE_FIRED_TEXT } from '@shared/secretary/todoExits';
 import {
   type AskRelatesTo,
   type RendererAgentEvent,
@@ -1192,6 +1193,8 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
     for (const hit of hits) {
       const target = todos.find((item) => item.id === hit.todoId);
       if (!target || target.doneAt !== undefined || target.firedAt !== undefined) continue;
+      // 异步轮询期间等待条件被改掉（秘书重新推迟、用户改条件）：这次结果是旧条件的，丢弃
+      if (hit.waitFor && JSON.stringify(target.waitFor) !== JSON.stringify(hit.waitFor)) continue;
       // 幂等：先落盘 firedAt，再投递
       const marked = markTodoFired(todos, hit.todoId, hit.firedText, now);
       if (!marked.changed) continue;
@@ -1286,7 +1289,7 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
         const todoId = update.scheduleId.slice('system:todo:'.length);
         const target = todos.find((item) => item.id === todoId);
         if (target && target.doneAt === undefined && !target.waitingOn) {
-          const marked = markTodoFired(todos, todoId, '已到点', now);
+          const marked = markTodoFired(todos, todoId, TODO_DUE_FIRED_TEXT, now);
           if (marked.changed) {
             todos = marked.todos;
             todosDirty = true;

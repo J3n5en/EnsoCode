@@ -65,52 +65,65 @@ export function initialWhenDraft(todo?: { dueAt?: number; waitFor?: TodoWait }):
   };
 }
 
+const PR_REFERENCE_ERROR = 'Use #123, owner/repo#123 or a PR link';
+const REPO_MISSING_ERROR = 'Fill in the repository (owner/repo)';
+const REPO_INVALID_ERROR = 'Repository must look like owner/repo';
+
+/** 事件模式的输入：解析成事件；什么都没填算空；填了却认不出给出错误（英文 i18n key） */
+function parseDraftEvent(
+  draft: TodoWhenDraft
+): { event: TodoEvent } | { empty: true } | { error: string } {
+  const rawTarget = draft.target.trim();
+  const rawRepo = draft.repo.trim();
+  if (draft.eventKind === 'pr_merged' || draft.eventKind === 'ci_passed') {
+    if (!rawTarget) return { empty: true };
+    const parsed = parsePrReference(rawTarget);
+    if (!parsed) return { error: PR_REFERENCE_ERROR };
+    const repo = parsed.repo ?? rawRepo;
+    if (!repo) return { error: REPO_MISSING_ERROR };
+    if (!REPO_SLUG_RE.test(repo)) return { error: REPO_INVALID_ERROR };
+    return { event: { kind: draft.eventKind, repo, pr: parsed.pr } };
+  }
+  if (draft.eventKind === 'release') {
+    if (!rawRepo) return rawTarget ? { error: REPO_MISSING_ERROR } : { empty: true };
+    if (!REPO_SLUG_RE.test(rawRepo)) return { error: REPO_INVALID_ERROR };
+    return {
+      event: {
+        kind: 'release',
+        repo: rawRepo,
+        ...(rawTarget ? { tag: rawTarget.slice(0, 120) } : {}),
+      },
+    };
+  }
+  if (!rawTarget) return { empty: true };
+  return { event: { kind: 'session_end', conversationId: rawTarget } };
+}
+
+/** 事件填了但解析不了时的错误（i18n key）；此时不能保存，避免悄悄存成纯文字等待 */
+export function whenDraftError(draft: TodoWhenDraft): string | null {
+  if (draft.mode !== 'event') return null;
+  const parsed = parseDraftEvent(draft);
+  return 'error' in parsed ? parsed.error : null;
+}
+
 export function buildWhenPayload(
   draft: TodoWhenDraft,
   now: number
 ): { dueAt?: number; waitFor?: TodoWait } {
   if (draft.mode === 'none') return {};
-  if (draft.mode === 'time') {
-    return draft.dueAt !== undefined ? { dueAt: draft.dueAt } : {};
-  }
-  let event: TodoEvent | undefined;
-  const rawTarget = draft.target.trim();
-  const rawRepo = draft.repo.trim();
-  if (draft.eventKind === 'pr_merged' || draft.eventKind === 'ci_passed') {
-    const parsed = parsePrReference(rawTarget);
-    const repo = parsed?.repo ?? rawRepo;
-    if (parsed && repo && REPO_SLUG_RE.test(repo)) {
-      event = { kind: draft.eventKind, repo, pr: parsed.pr };
-    }
-  } else if (draft.eventKind === 'release') {
-    if (rawRepo && REPO_SLUG_RE.test(rawRepo)) {
-      event = {
-        kind: 'release',
-        repo: rawRepo,
-        ...(rawTarget ? { tag: rawTarget.slice(0, 120) } : {}),
-      };
-    }
-  } else if (draft.eventKind === 'session_end') {
-    if (rawTarget) {
-      event = { kind: 'session_end', conversationId: rawTarget };
-    }
-  }
-  const waitText = event
-    ? formatTodoEventLabel(event)
-    : rawTarget
-      ? rawTarget.slice(0, TODO_WAIT_TEXT_MAX)
-      : '';
+  const dueAt = draft.dueAt !== undefined ? { dueAt: draft.dueAt } : {};
+  if (draft.mode === 'time') return dueAt;
+  const parsed = parseDraftEvent(draft);
+  // 事件模式只认解析出来的事件；认不出的输入不退化成纯文字等待
+  if (!('event' in parsed)) return dueAt;
+  const { event } = parsed;
   return {
-    ...(draft.dueAt !== undefined ? { dueAt: draft.dueAt } : {}),
-    ...(waitText
-      ? {
-          waitFor: {
-            text: waitText.slice(0, TODO_WAIT_TEXT_MAX),
-            ...(event ? { event } : {}),
-            since: now,
-          },
-        }
-      : {}),
+    ...dueAt,
+    waitFor: {
+      text: formatTodoEventLabel(event).slice(0, TODO_WAIT_TEXT_MAX),
+      event,
+      since: now,
+    },
   };
 }
 
@@ -160,6 +173,7 @@ export function TodoWhenPicker({
 }) {
   const { t, locale } = useI18n();
   const [customOpen, setCustomOpen] = useState(false);
+  const eventError = whenDraftError(draft);
 
   const pickPreset = (preset: 'tonight' | 'tomorrow' | 'nextWeek') => {
     setCustomOpen(false);
@@ -309,13 +323,13 @@ export function TodoWhenPicker({
                 placeholder={
                   draft.eventKind === 'release'
                     ? t('Tag (e.g. v0.3.15, or leave blank)')
-                    : t('owner/repo#123 or PR URL')
+                    : t('#123, owner/repo#123 or PR URL')
                 }
                 className="h-6 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-[11.5px] outline-none placeholder:text-subtle-foreground"
               />
             )}
           </div>
-          {draft.eventKind === 'release' && (
+          {draft.eventKind !== 'session_end' && (
             <input
               data-enso="secretary-todo-event-repo"
               value={draft.repo}
@@ -323,6 +337,15 @@ export function TodoWhenPicker({
               placeholder={t('Repository (owner/repo)')}
               className="h-6 w-full rounded-md border border-border bg-background px-2 text-[11.5px] outline-none placeholder:text-subtle-foreground"
             />
+          )}
+          {eventError && (
+            <p
+              data-enso="secretary-todo-when-error"
+              role="alert"
+              className="text-[11px] text-destructive"
+            >
+              {t(eventError)}
+            </p>
           )}
           <div className="flex items-center gap-1.5 text-[11px] text-subtle-foreground">
             <span>{t('Latest deadline')}</span>

@@ -1,4 +1,5 @@
 import type { SecretaryRecentTriageItem } from '@shared/types/secretary';
+import { addToast } from '@/components/ui/toast';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { useSecretaryStore } from '@/stores/secretary';
@@ -11,15 +12,22 @@ const OUTCOME_LABEL: Record<string, string> = {
   ask_user: 'Triage needs you',
 };
 
+/** 没有批次号的日报卡：只认卡片时间前后这么久之内的处置，不串到别的日子的批次 */
+export const TRIAGE_CARD_WINDOW_MS = 2 * 60 * 60 * 1000;
+
 /**
  * 挂在「每日简报」或「每日待办巡检」虚线框下方的秘书处置结果清单。
- * 按 batchId 精确匹配；日报没有 batchId 时展示最近 48 小时内的最新处置批次。
+ * 按 batchId 精确匹配；没有 batchId 时按卡片自己的时间 ±2 小时取处置项，
+ * 卡片时间也没有就不显示——宁可不显示，也不能让旧卡片显示（并能撤销）今天的处置。
  */
 export function SecretaryTodoTriageSummary({
   batchId,
+  at,
   secretaryId,
 }: {
   batchId?: string;
+  /** 卡片（注入消息）自己的时间 */
+  at?: number;
   secretaryId?: string;
 }) {
   const { t } = useI18n();
@@ -33,17 +41,26 @@ export function SecretaryTodoTriageSummary({
   let matched: SecretaryRecentTriageItem[];
   if (batchId) {
     matched = recentTriage.filter((item) => item.entry.sweepBatchId === batchId);
+  } else if (at !== undefined) {
+    matched = recentTriage.filter((item) => Math.abs(item.entry.at - at) <= TRIAGE_CARD_WINDOW_MS);
   } else {
-    // 每日简报：取最近一个批次，或最近 24 小时内的处置项
-    const latestBatch = recentTriage.find((item) => item.entry.sweepBatchId)?.entry.sweepBatchId;
-    matched = latestBatch
-      ? recentTriage.filter((item) => item.entry.sweepBatchId === latestBatch)
-      : recentTriage.slice(0, 8);
+    matched = [];
   }
   if (matched.length === 0) return null;
 
   const undo = (todoId: string) => {
-    void window.electronAPI.secretary.mutateTodo({ action: 'undoTriage', todoId }, secretaryId);
+    void window.electronAPI.secretary
+      .mutateTodo({ action: 'undoTriage', todoId }, secretaryId)
+      .then(
+        (result) => {
+          if (!result.ok) {
+            addToast({ type: 'error', title: t('Undo failed'), description: result.error });
+          }
+        },
+        (error: unknown) => {
+          addToast({ type: 'error', title: t('Undo failed'), description: String(error) });
+        }
+      );
   };
 
   const scrollToDecisionCard = (todoId: string) => {
