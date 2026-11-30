@@ -1545,6 +1545,59 @@ describe('L2 sessionSearch & v1→v2 Migration', () => {
     expect(lastChunk).toContain('专题 30');
   });
 
+  it('深度整理 memory_read 头部元数据很长时，翻页标记仍落在工具截断上限之内', () => {
+    const body = Array.from(
+      { length: 20 },
+      (_, i) => `## ${`迁移专题标题${i}`.repeat(4)}\n${'详细记录背景、原因与验证结论。'.repeat(30)}`
+    ).join('\n\n');
+    const doc = {
+      relPath: 'decisions/v1-decisions.md',
+      title: '历史决策汇总'.repeat(25),
+      abstract: '迁移自 v1 的历史决策大合集'.repeat(12),
+      keywords: Array.from({ length: 8 }, (_, i) => `legacy-keyword-${i}-${'x'.repeat(20)}`),
+      source: 'migrated' as const,
+      usageCount: 0,
+      body,
+    };
+    for (const offset of [0, 3000]) {
+      const page = formatAgenticMemoryReadChunk(doc, offset);
+      expect(page.length).toBeLessThan(3_200);
+      expect(page).toMatch(/nextOffset=\d+/);
+    }
+
+    // 短文快路径同样不能让正文尾部被工具截断吞掉
+    const shortDoc = { ...doc, body: '短正文。'.repeat(550) };
+    const shortPage = formatAgenticMemoryReadChunk(shortDoc, 0);
+    expect(shortPage.length).toBeLessThan(3_200);
+    expect(shortPage).toMatch(/短正文。$|nextOffset=\d+/);
+  });
+
+  it('深度整理 memory_read 翻页不切开 UTF-16 代理对', () => {
+    const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    const body = `x${'😀'.repeat(5000)}`;
+    const doc = {
+      relPath: 'decisions/emoji.md',
+      title: 'emoji',
+      abstract: 'emoji',
+      keywords: ['emoji'],
+      source: 'migrated' as const,
+      usageCount: 0,
+      body,
+    };
+    let offset = 0;
+    let seen = '';
+    for (let pages = 0; pages < 20; pages++) {
+      const page = formatAgenticMemoryReadChunk(doc, offset);
+      expect(page).not.toMatch(loneSurrogate);
+      const chunk = page.slice(page.indexOf('\n\n') + 2, page.lastIndexOf('\n\n[CHUNK'));
+      seen += chunk;
+      const next = page.match(/nextOffset=(\d+)/);
+      if (!next) break;
+      offset = Number(next[1]);
+    }
+    expect(seen).toBe(body);
+  });
+
   it('runDreamNow({ mode: deep, spaceId }) 仅定向整理指定空间，支持分页读大文件并放宽拆解新建配额', async () => {
     const dir = makeTempDir('enso-target-space-deep-');
     const hugeBody = Array.from(

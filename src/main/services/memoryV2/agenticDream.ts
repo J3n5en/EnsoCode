@@ -48,6 +48,17 @@ const MAX_TOOL_OUTPUT_CHARS = 3_200;
 export const AGENTIC_MEMORY_READ_CHUNK_CHARS = 2_400;
 /** 定向整理含超大 `[LARGE_AGGREGATE]` 文件的单一空间时，单轮新建专题上限（仍受 24 篇空间软上限硬约束） */
 export const DREAM_LARGE_SPLIT_MAX_NEW_DOCS = 4;
+/** 翻页页脚 `[CHUNK a..b/n | hasMore=true, nextOffset=b — ...]` 的预留长度 */
+const CHUNK_FOOTER_RESERVE = 160;
+
+/** 按 UTF-16 长度截断并加省略号，切点不落在代理对中间 */
+function clipChars(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let cut = max - 1;
+  const prev = text.charCodeAt(cut - 1);
+  if (prev >= 0xd800 && prev <= 0xdbff) cut -= 1;
+  return `${text.slice(0, cut)}…`;
+}
 const CODE_READ_MAX_LINES = 120;
 const CODE_READ_MAX_CHARS = 8_000;
 const CODE_FIND_MAX_RESULTS = 30;
@@ -372,8 +383,10 @@ export interface AgenticDreamOptions {
 
 /**
  * 为深度整理 `memory_read` 构造支持 `offset` 分段翻页的安全输出：
- * - 普通短文档（<=2,400 字且 offset=0）一次返回全文；
+ * - 普通短文档（offset=0 且放得进本页预算）一次返回全文；
  * - 超长文档（如 2 万字 `v1-decisions.md`）按换行符边界切片，并在首页附带章节大纲，尾部返回 `nextOffset` 便于多步翻页拆解。
+ * 本页正文预算 = 工具截断上限 − 头部 − 页脚预留，头部字段各自限长，保证页脚不会被 MAX_TOOL_OUTPUT_CHARS 截掉；
+ * 切点不落在代理对中间。
  */
 export function formatAgenticMemoryReadChunk(
   doc: Pick<
@@ -395,15 +408,18 @@ export function formatAgenticMemoryReadChunk(
     if (offset === 0) {
       const headings = extractMarkdownHeadings(doc.body, 15);
       if (headings.length > 0) {
-        const outline = headings.join(' | ').slice(0, 360);
-        largeHeader += `\nheadings: ${outline}`;
+        largeHeader += `\nheadings: ${clipChars(headings.join(' | '), 360)}`;
       }
     }
   }
 
-  const header = `FILE: ${doc.relPath}\ntitle: ${doc.title}\nabstract: ${doc.abstract}\nkeywords: ${doc.keywords.join(', ')}\nsource: ${doc.source} | hits: ${doc.usageCount}${largeHeader}`;
+  const header = `FILE: ${doc.relPath}\ntitle: ${clipChars(doc.title, 160)}\nabstract: ${clipChars(doc.abstract, 160)}\nkeywords: ${clipChars(doc.keywords.join(', '), 240)}\nsource: ${doc.source} | hits: ${doc.usageCount}${largeHeader}`;
+  const budget = Math.max(
+    200,
+    Math.min(chunkChars, MAX_TOOL_OUTPUT_CHARS - header.length - 4 - CHUNK_FOOTER_RESERVE)
+  );
 
-  if (offset === 0 && totalChars <= chunkChars) {
+  if (offset === 0 && totalChars <= budget) {
     return `${header}\n\n${doc.body}`;
   }
 
@@ -411,12 +427,15 @@ export function formatAgenticMemoryReadChunk(
     return `${header}\n\n[CHUNK ${totalChars}..${totalChars}/${totalChars} | EOF]`;
   }
 
-  const maxEnd = Math.min(totalChars, offset + chunkChars);
+  const maxEnd = Math.min(totalChars, offset + budget);
   let end = maxEnd;
   if (maxEnd < totalChars) {
-    const nl = doc.body.lastIndexOf('\n', maxEnd);
-    if (nl > offset + Math.floor(chunkChars * 0.65)) {
+    const nl = doc.body.lastIndexOf('\n', maxEnd - 1);
+    if (nl > offset + Math.floor(budget * 0.65)) {
       end = nl + 1;
+    } else {
+      const prev = doc.body.charCodeAt(end - 1);
+      if (prev >= 0xd800 && prev <= 0xdbff) end -= 1;
     }
   }
   const slice = doc.body.slice(offset, end);
