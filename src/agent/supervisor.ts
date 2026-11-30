@@ -1673,7 +1673,18 @@ export class SessionSupervisor {
       managed.pendingTaskReminders.length > 0 ||
       (managed.workflowRuns?.size ?? 0) > 0 ||
       (this.pendingCommands.get(id) ?? 0) > 1 ||
-      this.workspaceSwitch.isLocked(id)
+      this.workspaceSwitch.isLocked(id) ||
+      // 释放会收掉整棵子会话树：子代理还在跑、Run 持有中或有排队命令时同样算忙
+      [...this.sessions].some(
+        ([childId, child]) =>
+          childId.startsWith(`${id}::`) &&
+          (child.status === 'running' ||
+            child.currentTurnId !== undefined ||
+            child.roundPending === true ||
+            child.agentRun !== undefined ||
+            hasPendingCalls(child) ||
+            this.pendingCommands.has(childId))
+      )
     );
   }
 
