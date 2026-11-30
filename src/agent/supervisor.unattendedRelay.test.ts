@@ -258,6 +258,17 @@ describe('无人值守 + 提问转发', () => {
     await ctx.supervisor.shutdown();
   });
 
+  it('goal 工具被禁用（enso-server run 不带 --goal）：常驻说明不要求调 goal_complete', async () => {
+    const ctx = await spawnParent({ autoRejectApprovals: true, disabledTools: ['goal'] });
+    const tools = (
+      mocks.createAgentSession.mock.calls[0][0] as { customTools: Tool[] }
+    ).customTools.map((tool) => tool.name);
+    expect(tools).not.toContain('goal_complete');
+    expect(unattendedSection(ctx.loader)).toMatch(/no human watching/i);
+    expect(unattendedSection(ctx.loader)).not.toMatch(/goal_complete|goal_blocked|goal_wait/);
+    await ctx.supervisor.shutdown();
+  });
+
   it('中途开关转发：下一条消息前置对应变体的一次性提示', async () => {
     const ctx = await spawnParent({ autoRejectApprovals: true });
     ctx.supervisor.handleCommand({
@@ -303,7 +314,7 @@ describe('无人值守 + 提问转发', () => {
     await plain.supervisor.shutdown();
   });
 
-  it('子代理：没有 ask_user、拿不到转发，保持原无人值守说明', async () => {
+  it('子代理：没有 ask_user、拿不到转发、也没有 goal 工具，常驻说明不提 goal_complete', async () => {
     const ctx = await spawnParent({ autoRejectApprovals: true, askRelay: { name: '小秘' } });
     const identity = {
       sessionId: 'parent::cw-worker',
@@ -339,7 +350,10 @@ describe('无人值守 + 提问转发', () => {
       mocks.createAgentSession.mock.calls[calls][0] as { customTools: Tool[] }
     ).customTools.map((tool) => tool.name);
     expect(childTools).not.toContain('ask_user');
-    expect(unattendedSection(mocks.loaderOptions[loaders])).toBe(UNATTENDED_PROMPT);
+    expect(childTools).not.toContain('goal_complete');
+    const section = unattendedSection(mocks.loaderOptions[loaders]);
+    expect(section).toMatch(/Asking is not available/);
+    expect(section).not.toMatch(/goal_complete|goal_blocked|goal_wait/);
     await ctx.supervisor.shutdown();
   });
 });
