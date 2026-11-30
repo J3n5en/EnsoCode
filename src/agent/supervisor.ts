@@ -5720,8 +5720,9 @@ export class SessionSupervisor {
     managed.turnRetried = false;
     // 预算只管一次 Run：收口即清零，之后用户自己发起的回合不计数；持有中的 Run 还没收口
     if (!awaitingTasks) managed.requestBudget?.disarm();
+    const silent = turnRequestedSilence(managed.messages, managed.turnStartIndex);
     managed.status = 'idle';
-    this.emitStatus(managed);
+    this.emitStatus(managed, undefined, silent);
     this.flushPendingBuiltinTools(managed);
     managed.plan?.turnSettled();
     managed.contextUsage.setPendingSnapshot(undefined);
@@ -5729,7 +5730,6 @@ export class SessionSupervisor {
     // 本轮摘要随 turn-completed 下发：renderer 冷会话没有正文，只能由 worker 切
     const digest = buildTurnDigest(managed.messages, managed.turnStartIndex);
     const report = buildTurnReport(managed.messages, managed.turnStartIndex);
-    const silent = turnRequestedSilence(managed.messages, managed.turnStartIndex);
     managed.turnStartIndex = managed.messages.length;
     this.workspaceClaims.release(managed.identity.sessionId);
     if (!aborted && !budget) this.nudgeTaskWrapUp(managed);
@@ -6543,7 +6543,7 @@ export class SessionSupervisor {
     this.fireDueReminders(managed);
   }
 
-  private emitStatus(managed: ManagedSession, error?: string): void {
+  private emitStatus(managed: ManagedSession, error?: string, silent = false): void {
     this.flushStreamingUpsert(managed);
     this.options.emit({
       type: 'status',
@@ -6551,6 +6551,7 @@ export class SessionSupervisor {
       seq: ++managed.seq,
       status: managed.status,
       ...(error ? { error } : {}),
+      ...(silent ? { silent: true as const } : {}),
       // 回合 id 只在 running 有意义：Main 退出记录据此把中断归到具体一轮
       ...(managed.status === 'running' && managed.currentTurnId
         ? { turnId: managed.currentTurnId }

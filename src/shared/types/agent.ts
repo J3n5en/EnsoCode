@@ -2405,6 +2405,8 @@ export type AgentWorkerEvent =
       error?: string;
       /** running 时带上当前回合 id：Main 退出记录靠它把中断归到具体一轮 */
       turnId?: string;
+      /** idle 时：这一轮以静默收口（同 turn-completed.silent），renderer 不为它标未读 */
+      silent?: true;
     }
   | {
       type: 'message-upsert';

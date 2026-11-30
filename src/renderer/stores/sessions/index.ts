@@ -2059,6 +2059,7 @@ export const useSessionsStore = create<SessionsState>()(
               prevUnread: conversation.unread,
               viewed: state.activeId === id || isPairViewed(id),
               secretaryOwned: isSecretaryOwned(conversation),
+              silent: event.type === 'status' && event.silent === true,
             }),
             title,
             spawning: false,
