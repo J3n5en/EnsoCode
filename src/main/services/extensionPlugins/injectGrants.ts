@@ -30,6 +30,7 @@ export class PluginInjectGrantStore {
     return this.load(pluginId).includes(root);
   }
 
+  /** 写盘失败只是不登记（回投照旧要跨会话授权），不能让触发它的工具调用失败 */
   grant(pluginId: string, sessionId: string): void {
     if (!ID.test(pluginId) || !sessionId) return;
     const root = rootSession(sessionId);
@@ -37,8 +38,11 @@ export class PluginInjectGrantStore {
     if (current[current.length - 1] === root) return;
     const next = current.filter((id) => id !== root);
     next.push(root);
-    const trimmed = next.slice(-MAX_SESSIONS_PER_PLUGIN);
-    this.write(pluginId, trimmed);
+    try {
+      this.write(pluginId, next.slice(-MAX_SESSIONS_PER_PLUGIN));
+    } catch {
+      // 磁盘错误：保持旧白名单
+    }
   }
 
   /** 会话删除：从所有插件白名单里移除该会话；单个插件写盘失败跳过，不阻断删会话 */
