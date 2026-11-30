@@ -1425,14 +1425,16 @@ export class ContactService implements SecretaryContactPort, RemoteApprovalSink 
             buttons: [
               options.slice(0, 4).map((option, index) => ({
                 text: option.slice(0, 32),
-                data: `todo:${slot}:${index}`,
+                data: `todo:${slot}:${index}:${input.todoId}`,
               })),
             ],
           }
         : {
             text:
               options.length > 0
-                ? `${text}\n\n${options.map((opt, idx) => `${idx + 1}. ${opt}`).join('\n')}`
+                ? `${text}\n\n${options.map((opt, idx) => `${idx + 1}. ${opt}`).join('\n')}\n${
+                    zh ? '回复序号选一项。' : 'Reply with a number to pick.'
+                  }`
                 : text,
           };
       const delivery: Delivery = { peer, messageId: null, ready: Promise.resolve() };
@@ -1466,6 +1468,31 @@ export class ContactService implements SecretaryContactPort, RemoteApprovalSink 
       const channel = this.registry.get(send.peer.channelId)?.channel;
       if (!channel?.caps().edit || send.messageId === null) continue;
       await channel.settle(send.peer.peerId, send.messageId, text);
+    }
+  }
+
+  /** 手机上选了待办的某一项：回写待办并收掉各渠道上的卡片 */
+  private async answerTodoAsk(
+    pending: PendingTodoAsk,
+    option: string,
+    reply: (text: string) => Promise<void>
+  ): Promise<void> {
+    const zh = this.ports.lang() === 'zh';
+    if (!this.ports.answerTodo) {
+      await reply(zh ? '选项不可用' : 'Option unavailable');
+      return;
+    }
+    const res = await this.ports.answerTodo(pending.todoId, option);
+    const pos = this.todoAsks.indexOf(pending);
+    if (pos >= 0) this.todoAsks.splice(pos, 1);
+    if (res.ok) {
+      this.audit('contact_todo_answer', true, `todo=${pending.todoId}`);
+      await reply(zh ? `已选择：${option}` : `Selected: ${option}`);
+      await this.settleTodoAsk(pending, zh ? `✅ 已回复：${option}` : `✅ Answered: ${option}`);
+    } else {
+      this.audit('contact_todo_answer', false, res.error ?? 'failed');
+      await reply(zh ? '已在应用里处理过了' : 'Already handled in the app');
+      await this.settleTodoAsk(pending, zh ? '已在应用里处理' : 'Handled in the app');
     }
   }
 
@@ -1962,6 +1989,16 @@ export class ContactService implements SecretaryContactPort, RemoteApprovalSink 
 
     // 挂着提问时，这句话就是回答：与应用里先答的那一边一致
     const pending = this.newestAsk(peer);
+    if (!this.hasButtons(peer) && /^\d{1,2}$/u.test(text)) {
+      const todo = this.newestTodoAsk(peer);
+      const option = todo?.options[Number(text) - 1];
+      if (todo && option !== undefined && (!pending || todo.slot > pending.slot)) {
+        await this.answerTodoAsk(todo, option, async (reply) => {
+          await this.post(peer, 'sendText', { text: reply });
+        });
+        return;
+      }
+    }
     if (pending) {
       const index = this.hasButtons(peer) ? -1 : Number(/^\d{1,2}$/u.test(text) ? text : 0) - 1;
       this.answerPendingAsk(peer, pending, pending.options[index] ?? text);
@@ -2092,29 +2129,18 @@ export class ContactService implements SecretaryContactPort, RemoteApprovalSink 
       const zh = this.ports.lang() === 'zh';
       const pending =
         Number.isInteger(slot) && Number.isInteger(index)
-          ? this.todoAsks.find((item) => item.slot === slot)
+          ? this.todoAsks.find((item) => item.slot === slot && item.todoId === parts[3])
           : undefined;
       if (!pending) {
         await ack(zh ? '这条待办已经处理过了' : 'That to-do was already handled');
         return;
       }
       const option = pending.options[index];
-      if (option === undefined || !this.ports.answerTodo) {
+      if (option === undefined) {
         await ack(zh ? '选项不可用' : 'Option unavailable');
         return;
       }
-      const res = await this.ports.answerTodo(pending.todoId, option);
-      const pos = this.todoAsks.indexOf(pending);
-      if (pos >= 0) this.todoAsks.splice(pos, 1);
-      if (res.ok) {
-        this.audit('contact_todo_answer', true, `todo=${pending.todoId}`);
-        await ack(zh ? `已选择：${option}` : `Selected: ${option}`);
-        await this.settleTodoAsk(pending, zh ? `✅ 已回复：${option}` : `✅ Answered: ${option}`);
-      } else {
-        this.audit('contact_todo_answer', false, res.error ?? 'failed');
-        await ack(zh ? '已在应用里处理过了' : 'Already handled in the app');
-        await this.settleTodoAsk(pending, zh ? '已在应用里处理' : 'Handled in the app');
-      }
+      await this.answerTodoAsk(pending, option, ack);
       return;
     }
     const parsed = parseAskCallbackData(data);
@@ -2357,6 +2383,15 @@ export class ContactService implements SecretaryContactPort, RemoteApprovalSink 
     for (let index = this.asks.length - 1; index >= 0; index -= 1) {
       const ask = this.asks[index];
       if (ask?.sends.some((send) => samePeer(send.peer, peer))) return ask;
+    }
+    return undefined;
+  }
+
+  /** 发给这个联系人的最新一条待办拍板 */
+  private newestTodoAsk(peer: Peer): PendingTodoAsk | undefined {
+    for (let index = this.todoAsks.length - 1; index >= 0; index -= 1) {
+      const todo = this.todoAsks[index];
+      if (todo?.sends.some((send) => samePeer(send.peer, peer))) return todo;
     }
     return undefined;
   }

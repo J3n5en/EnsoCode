@@ -3340,6 +3340,44 @@ describe('多渠道联系方式', () => {
     expect(wechat.settles).toBe(0);
   });
 
+  it('待办拍板在没按钮的渠道回序号就是选这一项', async () => {
+    const h = await boundTelegram();
+    const wechat = addWechat(h);
+    h.service.onTodoWaitingOn({
+      todoId: 'td-w',
+      title: '清理旧缓存接口',
+      question: '还要保留吗？',
+      options: ['直接取消', '安排现在做'],
+    });
+    await waitFor(() => wechat.sent.length > 0, 'todo card');
+    expect(wechat.sent[0]?.text).toContain('2. 安排现在做');
+    expect(wechat.sent[0]?.text).toContain('回复序号');
+    await h.service.inbound({ kind: 'text', peer: wxPeer, text: '2' });
+    expect(h.world.todoAnswers).toEqual([{ todoId: 'td-w', answer: '安排现在做' }]);
+    expect(h.world.delivered).toEqual([]);
+    expect(wechat.sent.at(-1)).toMatchObject({ kind: 'text', text: '已选择：安排现在做' });
+  });
+
+  it('待办卡之后又来了提问：回序号答的是更新的提问', async () => {
+    const h = await boundTelegram();
+    const wechat = addWechat(h);
+    h.service.onTodoWaitingOn({
+      todoId: 'td-w',
+      title: '清理旧缓存接口',
+      question: '还要保留吗？',
+      options: ['直接取消', '安排现在做'],
+    });
+    h.service.onAskRequest('sec-1', {
+      requestId: 'r1',
+      question: '用哪个分支？',
+      options: ['main', 'dev'],
+    } as never);
+    await waitFor(() => wechat.sent.length > 1, 'both sent');
+    await h.service.inbound({ kind: 'text', peer: wxPeer, text: '1' });
+    expect(h.world.answers).toEqual([{ requestId: 'r1', answer: 'main' }]);
+    expect(h.world.todoAnswers).toEqual([]);
+  });
+
   it('确认卡：没按钮的渠道回「确认 1」，开关关着时绝不执行', async () => {
     const h = await boundTelegram();
     const wechat = addWechat(h, { cardConfirm: false });
@@ -4194,7 +4232,7 @@ describe('待办等待拍板推送与按钮回复', () => {
     const buttons = card?.replyMarkup?.inline_keyboard?.flat() ?? [];
     expect(buttons.map((b) => b.text)).toEqual(['直接取消', '安排现在做']);
     const cbData = buttons[0]?.callback_data;
-    expect(cbData).toMatch(/^todo:[a-z0-9]+:0$/u);
+    expect(cbData).toMatch(/^todo:[a-z0-9]+:0:td-1$/u);
 
     h.api.push({
       update_id: 99,
@@ -4208,6 +4246,33 @@ describe('待办等待拍板推送与按钮回复', () => {
     expect(h.world.todoAnswers).toEqual([{ todoId: 'td-1', answer: '直接取消' }]);
     expect(h.api.edited.at(-1)?.text).toContain('已回复：直接取消');
     expect(h.api.edited.at(-1)?.replyMarkup?.inline_keyboard ?? []).toEqual([]);
+    await h.service.stop();
+  });
+
+  it('重启后槽位重新计数：旧待办的按钮不会答到新待办', async () => {
+    const h = harness();
+    await bound(h);
+    h.service.onTodoWaitingOn({
+      todoId: 'td-B',
+      title: '新待办',
+      question: '选哪个？',
+      options: ['甲', '乙'],
+    });
+    await waitFor(() => h.api.sent.length > 0, 'todo card sent');
+    const data = h.api.sent.at(-1)?.replyMarkup?.inline_keyboard?.flat()[0]?.callback_data;
+    const slot = data?.split(':')[1];
+    // 重启前 td-A 的旧按钮：槽位撞上了 td-B
+    h.api.push({
+      update_id: 98,
+      callback_query: {
+        id: 'cb-todo-old',
+        data: `todo:${slot}:0:td-A`,
+        message: { message_id: 1, chat: { id: 777, type: 'private' } },
+      },
+    });
+    await waitFor(() => h.api.callbacks.length > 0, 'callback answered');
+    expect(h.api.callbacks.at(-1)?.text).toContain('已经处理过了');
+    expect(h.world.todoAnswers).toEqual([]);
     await h.service.stop();
   });
 
