@@ -225,6 +225,7 @@ export class DeskTunnel {
           if (this.online && transport === 'relay') this.resync();
         },
         onRtt: (rttMs) => this.link.onRtt?.(rttMs),
+        onDirectDiagnostic: (line) => this.note(line),
         onPushConfig: (key) => this.link.onPushConfig?.(key),
         // host-info 先报 readOnly 再报 remoteDesktop：不支持时区分只读与旧桌面
         onReadOnly: (readOnly) => {

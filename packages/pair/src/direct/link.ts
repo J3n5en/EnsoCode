@@ -20,7 +20,7 @@ import {
   isAllowedCandidate,
   normalizeCandidate,
 } from './peer';
-import { DIRECT_QUALITY_TIMEOUT_MS, shouldPreferRelay } from './rttPrefer';
+import { DIRECT_QUALITY_TIMEOUT_MS, directClearlyFaster, shouldPreferRelay } from './rttPrefer';
 
 /** 经中继 E2E 帧交换的直连信令（上下行并集） */
 export type DirectSignal = Extract<
@@ -56,6 +56,10 @@ const HEARTBEAT_INTERVAL_MS = 25_000;
 const HEARTBEAT_TIMEOUT_MS = 10_000;
 /** 回前台探活：对端在局域网/直连上，正常几十毫秒内回 pong */
 const PROBE_TIMEOUT_MS = 600;
+/** 回前台后这段时间内的直连断开视为后台挂起所致：不退避立刻重连 */
+const RESUME_WINDOW_MS = 10_000;
+/** 恢复结果（ok/fail）最多追踪这么久：覆盖 15s 协商超时 */
+const RESUME_TRACE_MS = 20_000;
 
 /**
  * 状态机 + peer 生命周期 + 定时器 + 分片 + 心跳的胶水，三端共用。
@@ -79,6 +83,12 @@ export class DirectLink {
   private qualityTimer: ReturnType<typeof setTimeout> | null = null;
   private lastDirectRtt: number | null = null;
   private lastRelayRtt: number | null = null;
+  /** 跨代保留的最近往返：恢复时据此决定能否免测速，也给诊断看 */
+  private recentDirectRtt: number | null = null;
+  private recentRelayRtt: number | null = null;
+  /** guest 最近一次回前台的时刻；出结果或超时后清空 */
+  private resumeAt: number | null = null;
+  private resumeSkippedQuality = false;
 
   constructor(private deps: DirectLinkDeps) {
     this.state = initialDirectState(deps.role);
@@ -124,6 +134,17 @@ export class DirectLink {
   }
 
   /**
+   * guest 回前台：iOS 后台会掐掉直连 UDP，旧通道随后才报断开。冷却中立刻重连；
+   * 窗口内的断开不计失败、不退避。信令照旧经中继 E2E，新一代照常 DTLS 握手，不复用旧通道。
+   */
+  resume(): void {
+    if (this.deps.role !== 'guest' || this.closed) return;
+    this.resumeAt = Date.now();
+    this.deps.onDiagnostic?.(`direct-resume start phase=${this.state.phase}`);
+    this.dispatch({ type: 'resume' });
+  }
+
+  /**
    * 回前台只探活：通道还通就继续用，免得拆掉重协商时在途帧全丢；短时间无回音才判死切回中继。
    * 未连通时返回 false，由调用方按网络变化重建。
    */
@@ -136,7 +157,7 @@ export class DirectLink {
     if (this.heartbeatDeadline) clearTimeout(this.heartbeatDeadline);
     this.heartbeatDeadline = setTimeout(() => {
       this.heartbeatDeadline = null;
-      if (this.peerGen === gen) this.dispatch({ type: 'dc-close', gen });
+      if (this.peerGen === gen) this.dcClose(gen);
     }, timeoutMs);
     return true;
   }
@@ -145,7 +166,13 @@ export class DirectLink {
   noteRelayRtt(ms: number): void {
     if (!Number.isFinite(ms) || ms < 0) return;
     this.lastRelayRtt = ms;
+    this.recentRelayRtt = ms;
     this.maybeFinishQuality();
+  }
+
+  /** 最近一次直连 ping 与中继 E2E probe 往返（ms），未测过为 null */
+  rtt(): { directMs: number | null; relayMs: number | null } {
+    return { directMs: this.recentDirectRtt, relayMs: this.recentRelayRtt };
   }
 
   /** 对端解绑 / 本端遗忘设备：拆干净但对象仍可复用 */
@@ -215,10 +242,42 @@ export class DirectLink {
   private dispatch(event: Parameters<typeof reduceDirect>[1]): void {
     if (this.closed) return;
     const prev = this.state;
+    const wasDirect = this.transport() === 'direct';
     const { state, actions } = reduceDirect(this.state, event);
     this.state = state;
     this.diagnose(prev, event);
     for (const action of actions) this.run(action);
+    this.traceResume(prev, wasDirect, event);
+  }
+
+  private dcClose(gen: number): void {
+    const resumed = this.resumeAt !== null && Date.now() - this.resumeAt <= RESUME_WINDOW_MS;
+    this.dispatch({ type: 'dc-close', gen, resumed });
+  }
+
+  /** 恢复路径的结果打点：开始见 resume()，这里补 ok / fail / slower 与距回前台的耗时 */
+  private traceResume(
+    prev: DirectState,
+    wasDirect: boolean,
+    event: Parameters<typeof reduceDirect>[1]
+  ): void {
+    if (this.resumeAt === null) return;
+    const ms = Date.now() - this.resumeAt;
+    if (ms > RESUME_TRACE_MS) {
+      this.resumeAt = null;
+      return;
+    }
+    let outcome: string | null = null;
+    if (!wasDirect && this.transport() === 'direct') {
+      outcome = `ok gen=${this.state.gen} +${ms}ms ${this.resumeSkippedQuality ? 'fast' : 'measured'}`;
+    } else if (prev.phase === 'negotiating' && this.state.phase === 'cooldown') {
+      outcome = `fail gen=${prev.gen} +${ms}ms`;
+    } else if (event.type === 'prefer-relay' && prev.phase === 'negotiating') {
+      outcome = `slower gen=${prev.gen} +${ms}ms`;
+    }
+    if (!outcome) return;
+    this.resumeAt = null;
+    this.deps.onDiagnostic?.(`direct-resume ${outcome}`);
   }
 
   private diagnose(prev: DirectState, event: Parameters<typeof reduceDirect>[1]): void {
@@ -238,6 +297,8 @@ export class DirectLink {
   private run(action: DirectAction): void {
     switch (action.type) {
       case 'create-offer':
+        // 新一代取代任何待发的退避重试（回前台从冷却中提前重连时旧定时器不能再多发一代）
+        this.clearRetry();
         this.spawnPeer(action.gen, (peer) =>
           peer.createOffer().then((sdp) => {
             if (this.peerGen === action.gen && !this.closed) {
@@ -326,7 +387,18 @@ export class DirectLink {
       this.dcOpen = true;
       this.clearNegotiateTimer();
       this.startHeartbeat(peer, gen);
-      if (this.deps.role === 'guest' && this.deps.onNeedRelayProbe) {
+      const measure = this.deps.role === 'guest' && Boolean(this.deps.onNeedRelayProbe);
+      // 恢复且上次直连远快于中继：先切过去，测速照做，事后变差再由 prefer-relay 退回中继
+      const skip =
+        measure &&
+        this.resumeAt !== null &&
+        directClearlyFaster(this.recentDirectRtt, this.recentRelayRtt);
+      this.resumeSkippedQuality = !measure || skip;
+      if (this.resumeAt !== null) {
+        this.deps.onDiagnostic?.(`direct-resume open gen=${gen} +${Date.now() - this.resumeAt}ms`);
+      }
+      if (measure) {
+        if (skip) this.dispatch({ type: 'dc-open', gen });
         this.beginQuality(gen);
         return;
       }
@@ -349,6 +421,7 @@ export class DirectLink {
           const rtt = Date.now() - this.pingSentAt;
           this.deps.onRtt?.(rtt);
           this.lastDirectRtt = rtt;
+          this.recentDirectRtt = rtt;
           this.pingSentAt = null;
           this.maybeFinishQuality();
         }
@@ -358,7 +431,7 @@ export class DirectLink {
       if (frame) this.deps.onFrame(frame);
     });
     peer.onClose(() => {
-      if (this.peerGen === gen) this.dispatch({ type: 'dc-close', gen });
+      if (this.peerGen === gen) this.dcClose(gen);
     });
     void start(peer).catch(() => this.failGen(gen));
   }
@@ -366,7 +439,7 @@ export class DirectLink {
   /** 建 peer / SDP 阶段抛错：等价于本代通道关闭 */
   private failGen(gen: number): void {
     if (this.peerGen === gen || this.state.gen === gen) {
-      this.dispatch({ type: 'dc-close', gen });
+      this.dcClose(gen);
     }
   }
 
@@ -393,7 +466,7 @@ export class DirectLink {
       peer.send(new Uint8Array([PING]));
       this.heartbeatDeadline ??= setTimeout(() => {
         this.heartbeatDeadline = null;
-        if (this.peerGen === gen) this.dispatch({ type: 'dc-close', gen });
+        if (this.peerGen === gen) this.dcClose(gen);
       }, HEARTBEAT_TIMEOUT_MS);
     };
     ping();
