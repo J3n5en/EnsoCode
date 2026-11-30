@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync } from 'node:fs';
+import { constants, lstatSync, realpathSync } from 'node:fs';
 import { type FileHandle, open } from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -27,6 +27,8 @@ const DEFAULT_SEARCH_BUDGET_MS = 3_000;
 const CAPPED_TAIL_PROBE_BYTES = 512;
 const MODEL_GREP_DEFAULT_LIMIT = 100;
 const MODEL_READ_DEFAULT_BYTES = 32 * 1024;
+/** 一个 UTF-8 字符最多 4 字节：块再小就无法保证每页都有前进量 */
+const MIN_CHUNK_BYTES = 4;
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -44,14 +46,15 @@ function positiveInt(value: unknown): number | undefined {
 
 /**
  * 按 taskId 解析 `<logDir>/<taskId>.log` 的真实路径：
- * 必须合法 taskId、必须是普通文件（拒绝符号链接），且 realpath 必须落在 logDir 之内。
+ * 必须合法 taskId、必须是只有一个链接的普通文件（拒绝符号链接与指向目录外文件的硬链接），
+ * 且 realpath 必须落在 logDir 之内。
  */
 export function resolveTaskLogPath(logDir: string, taskId: string): string | null {
   if (!isValidTaskId(taskId)) return null;
   const file = path.join(logDir, `${taskId}.log`);
   try {
     const listed = lstatSync(file);
-    if (!listed.isFile() || listed.isSymbolicLink()) return null;
+    if (!listed.isFile() || listed.isSymbolicLink() || listed.nlink !== 1) return null;
     const root = realpathSync(logDir);
     const real = realpathSync(file);
     const rel = path.relative(root, real);
@@ -59,6 +62,22 @@ export function resolveTaskLogPath(logDir: string, taskId: string): string | nul
     return real;
   } catch {
     return null;
+  }
+}
+
+/**
+ * 打开已解析的日志文件：O_NOFOLLOW 让检查与打开之间被换成的符号链接直接失败，
+ * 再在打开的句柄上复核普通文件且单链接，堵住检查到打开之间的替换。
+ */
+async function openTaskLogFile(file: string): Promise<FileHandle> {
+  const fh = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const stat = await fh.stat();
+    if (!stat.isFile() || stat.nlink !== 1) throw new Error(`not a task log: ${file}`);
+    return fh;
+  } catch (error) {
+    await fh.close().catch(() => {});
+    throw error;
   }
 }
 
@@ -114,14 +133,13 @@ export async function readTaskLogPage(
   const maxBytes = clampInt(
     request.maxBytes,
     TASK_LOG_DEFAULT_CHUNK_BYTES,
-    1,
+    MIN_CHUNK_BYTES,
     TASK_LOG_MAX_CHUNK_BYTES
   );
   let fh: FileHandle | undefined;
   try {
-    fh = await open(file, 'r');
+    fh = await openTaskLogFile(file);
     const stat = await fh.stat();
-    if (!stat.isFile()) return { ok: false, error: 'not-found' };
     const fileSize = stat.size;
     const capped = await detectCappedTail(fh, fileSize);
     if (fileSize === 0) {
@@ -315,9 +333,8 @@ export async function searchTaskLogFile(
   );
   let fh: FileHandle | undefined;
   try {
-    fh = await open(file, 'r');
+    fh = await openTaskLogFile(file);
     const stat = await fh.stat();
-    if (!stat.isFile()) return { ok: false, error: 'not-found' };
     const matches: TaskLogSearchMatch[] = [];
     const { stoppedEarly } = await scanLines(
       fh,
@@ -372,7 +389,7 @@ export async function readTaskLogLines(
   let lastShown = start - 1;
   let hasMore = false;
 
-  const fh = await open(file, 'r');
+  const fh = await openTaskLogFile(file);
   try {
     const { totalLines } = await scanLines(fh, (line) => {
       if (line.lineNumber < start) return true;
@@ -388,6 +405,8 @@ export async function readTaskLogLines(
             `${utf8Prefix(clean, maxBytes)}\n[line ${line.lineNumber} truncated; use grep to locate]`
           );
           lastShown = line.lineNumber;
+          // 这一行已用满预算：之后的行留给下一页
+          usedBytes = maxBytes;
           return true;
         }
         hasMore = true;
@@ -422,7 +441,7 @@ export async function grepTaskLogLines(
     context?: unknown;
     limit?: unknown;
   },
-  options?: { budgetMs?: number }
+  options?: { budgetMs?: number; maxBytes?: number }
 ): Promise<string> {
   const pattern = typeof params.pattern === 'string' ? params.pattern : '';
   if (!pattern) throw new Error('pattern is required');
@@ -438,13 +457,34 @@ export async function grepTaskLogLines(
 
   const limit = positiveInt(params.limit) ?? MODEL_GREP_DEFAULT_LIMIT;
   const context = Math.max(0, Math.min(20, Math.floor(Number(params.context) || 0)));
+  // 结果直接进模型上下文，不经工具输出外置：按字节封顶
+  const maxBytes = Math.max(256, options?.maxBytes ?? MODEL_READ_DEFAULT_BYTES);
   const prevRing: Array<{ lineNumber: number; text: string }> = [];
   const emitted = new Map<number, { matched: boolean; text: string }>();
   let hitCount = 0;
   let afterRemaining = 0;
   let hitLimit = false;
+  let byteLimit = false;
+  let usedBytes = 0;
+  /** 记一行输出；超出字节预算返回 false */
+  const emit = (lineNumber: number, matched: boolean, text: string): boolean => {
+    const existing = emitted.get(lineNumber);
+    if (existing) {
+      if (matched) existing.matched = true;
+      return true;
+    }
+    const shown = text.slice(0, TASK_LOG_SEARCH_PREVIEW_CHARS);
+    const bytes = Buffer.byteLength(`${lineNumber}: ${shown}\n`);
+    if (usedBytes + bytes > maxBytes) {
+      byteLimit = true;
+      return false;
+    }
+    usedBytes += bytes;
+    emitted.set(lineNumber, { matched, text: shown });
+    return true;
+  };
 
-  const fh = await open(file, 'r');
+  const fh = await openTaskLogFile(file);
   try {
     const { stoppedEarly } = await scanLines(
       fh,
@@ -454,20 +494,16 @@ export async function grepTaskLogLines(
         if (matched) {
           hitCount += 1;
           for (const prev of prevRing) {
-            if (!emitted.has(prev.lineNumber)) {
-              emitted.set(prev.lineNumber, { matched: false, text: prev.text });
-            }
+            if (!emit(prev.lineNumber, false, prev.text)) return false;
           }
-          emitted.set(line.lineNumber, { matched: true, text: clean });
+          if (!emit(line.lineNumber, true, clean)) return false;
           afterRemaining = context;
           if (hitCount >= limit) {
             hitLimit = true;
             if (afterRemaining === 0) return false;
           }
         } else if (afterRemaining > 0) {
-          if (!emitted.has(line.lineNumber)) {
-            emitted.set(line.lineNumber, { matched: false, text: clean });
-          }
+          if (!emit(line.lineNumber, false, clean)) return false;
           afterRemaining -= 1;
           if (hitLimit && afterRemaining === 0) return false;
         }
@@ -483,11 +519,12 @@ export async function grepTaskLogLines(
     if (hitCount === 0) return 'No matches found';
     const out = [...emitted.entries()]
       .sort((a, b) => a[0] - b[0])
-      .map(
-        ([lineNo, entry]) =>
-          `${lineNo}${entry.matched ? ':' : '-'} ${entry.text.slice(0, TASK_LOG_SEARCH_PREVIEW_CHARS)}`
+      .map(([lineNo, entry]) => `${lineNo}${entry.matched ? ':' : '-'} ${entry.text}`);
+    if (byteLimit) {
+      out.push(
+        `\n[output size limit reached after ${hitCount} matches; refine the pattern or read with offset]`
       );
-    if (hitLimit) out.push(`\n[${limit} matches limit reached; refine the pattern]`);
+    } else if (hitLimit) out.push(`\n[${limit} matches limit reached; refine the pattern]`);
     else if (stoppedEarly) out.push('\n[search time budget reached; refine the pattern]');
     return out.join('\n');
   } finally {

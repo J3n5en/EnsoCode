@@ -234,7 +234,7 @@ export function withToolOutputBudget(
                   limit: args.limit,
                   maxBytes: budget.maxInlineBytes,
                 })
-              : await grepTaskLogLines(logFile, args);
+              : await grepTaskLogLines(logFile, args, { maxBytes: budget.maxInlineBytes });
           return { content: [{ type: 'text' as const, text: output }], details: undefined };
         }
       }
