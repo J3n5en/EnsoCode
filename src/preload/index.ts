@@ -593,8 +593,10 @@ const electronAPI = {
     mutateTodo: (
       request: SecretaryTodoMutate,
       secretaryId?: string
-    ): Promise<{ ok: true; todoId: string } | { ok: false; error: string }> =>
-      ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_TODO_MUTATE, request, secretaryId),
+    ): Promise<
+      | { ok: true; todoId: string; triggered?: boolean; count?: number }
+      | { ok: false; error: string }
+    > => ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_TODO_MUTATE, request, secretaryId),
     /** 结果卡「知道了」：这条结果不再占工作台的「需要你处理」 */
     dismissResult: (conversationId: string): Promise<{ ok: true } | { ok: false; error: string }> =>
       ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_DISMISS_RESULT, { conversationId }),

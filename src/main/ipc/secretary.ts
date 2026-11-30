@@ -59,6 +59,7 @@ import {
   setProposalAcceptedListener,
   setSecretaryForgetListener,
   setSecretaryStateListener,
+  setTodoHostHooks,
   startPendingDispatches,
   stopLeftoverTasks,
   untrack,
@@ -74,6 +75,7 @@ import {
   secretaryContextGenerationsEnabled,
   secretaryEnabled,
 } from '../services/secretary/enabled';
+import { runGhOps } from '../services/secretary/githubOps';
 import { verifyDispatchedGoalResult } from '../services/secretary/goalResultVerify';
 import {
   ensureHomeConversation,
@@ -509,6 +511,7 @@ function hostPortsFor(
       });
     },
     viewed: (conversationId) => viewedConversation() === conversationId,
+    gh: runGhOps,
     newId: () => randomUUID(),
     audit: (entry) => appendAudit(ctx.dir, entry),
     recordDaily: (entry) => appendDailyRecord(ctx.dir, entry),
@@ -935,6 +938,22 @@ export function registerSecretaryHandlers(): void {
   // 用户点确认或提案执行完立刻投给秘书，不等下一分钟的 tick
   setProposalAcceptedListener(() => {
     for (const instance of hosts.values()) instance.flushNow();
+  });
+  setTodoHostHooks({
+    onWaitingOn: (secretaryId, todo) => {
+      hosts.get(secretaryId)?.notifyTodoWaitingOn(todo);
+    },
+    onAnswered: (secretaryId, todo, answer) => {
+      contacts?.service(secretaryId)?.onTodoAnswered?.(todo.id, answer);
+      hosts.get(secretaryId)?.flushNow();
+    },
+    sweepNow: async (secretaryId) => {
+      const instance = hosts.get(secretaryId);
+      if (!instance) return { ok: false, error: 'secretary-not-running' };
+      const res = instance.triggerSweepNow();
+      return { ok: true, triggered: res.triggered, count: res.count };
+    },
+    triggerErrors: (secretaryId) => hosts.get(secretaryId)?.todoTriggerErrors() ?? {},
   });
   contacts = createSecretaryContacts({
     delivery: (ctx) => hostPortsFor(ctx),

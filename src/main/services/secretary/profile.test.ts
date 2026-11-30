@@ -387,8 +387,12 @@ describe('保存后的副作用', () => {
   it('每日简报时间变化时重算系统定时', async () => {
     const h = harness();
     await h.service.save({ dailyBriefAt: '08:30' }, null);
-    expect(h.schedules.map((schedule) => schedule.id)).toEqual(['system:daily-brief']);
+    expect(h.schedules.map((schedule) => schedule.id)).toEqual([
+      'system:daily-brief',
+      'system:todo-sweep',
+    ]);
     expect(h.schedules[0]?.cron).toBe('30 8 * * *');
+    expect(h.schedules[1]?.cron).toBe('0 8 * * *');
   });
 });
 

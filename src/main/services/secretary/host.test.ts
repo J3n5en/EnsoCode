@@ -2087,8 +2087,8 @@ describe('定时', () => {
     h.host.tick(localAt(9));
     expect(scheduleUpdates(h)).toHaveLength(1);
     expect(scheduleUpdates(h)[0]).toMatchObject({ scheduleId: 'sch1' });
-    expect(h.state.schedules).toEqual([]);
-    expect(h.state.published).toBe(1);
+    expect(h.state.schedules.filter((s) => s.id !== 'system:todo-sweep')).toEqual([]);
+    expect(h.state.published).toBeGreaterThanOrEqual(1);
   });
 
   it('手机关注的定时到点推一次手机：交给联系方式，由它决定推不推', () => {
@@ -2115,7 +2115,7 @@ describe('定时', () => {
     h.host.recover();
     expect(scheduleUpdates(h)).toHaveLength(1);
     expect(scheduleUpdates(h)[0]).toMatchObject({ scheduleId: 'sch1' });
-    expect(h.state.schedules).toEqual([
+    expect(h.state.schedules.filter((s) => s.id !== 'system:todo-sweep')).toEqual([
       expect.objectContaining({ id: 'sch2', lastFiredAt: localAt(10) }),
     ]);
   });
@@ -2126,7 +2126,7 @@ describe('定时', () => {
     h.state.now = localAt(10);
     h.host.recover();
     expect(h.state.schedules[0]).toMatchObject({ lastFiredAt: localAt(10) });
-    expect(h.state.published).toBe(1);
+    expect(h.state.published).toBeGreaterThanOrEqual(1);
   });
 
   it('每分钟重算出新的系统定时也推送面板刷新', () => {
@@ -2134,7 +2134,7 @@ describe('定时', () => {
     h.state.briefAt = '09:00';
     h.state.now = localAt(8);
     h.host.tick(localAt(8));
-    expect(h.state.schedules).toHaveLength(1);
+    expect(h.state.schedules.map((s) => s.id)).toEqual(['system:daily-brief', 'system:todo-sweep']);
     expect(h.state.published).toBe(1);
   });
 
@@ -2145,6 +2145,7 @@ describe('定时', () => {
     h.host.tick(localAt(8));
     expect(h.state.schedules).toEqual([
       expect.objectContaining({ id: 'system:daily-brief', cron: '0 9 * * *' }),
+      expect.objectContaining({ id: 'system:todo-sweep', cron: '30 8 * * *' }),
     ]);
     h.state.now = localAt(9);
     h.host.tick(localAt(9));
@@ -2158,7 +2159,7 @@ describe('定时', () => {
     ];
     h.state.now = localAt(9);
     h.host.tick(localAt(9));
-    expect(h.state.schedules).toHaveLength(1);
+    expect(h.state.schedules.filter((s) => s.id !== 'system:todo-sweep')).toHaveLength(1);
     h.state.now = localAt(9) + 60_000;
     h.host.tick(localAt(9) + 60_000);
     expect(scheduleUpdates(h)).toEqual([

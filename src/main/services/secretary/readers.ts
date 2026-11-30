@@ -2,6 +2,7 @@ import type { SessionReminder } from '@shared/reminders';
 import { formatGoalResultClaims, type GoalResultView } from '@shared/secretary/goalResult';
 import { parseProfile } from '@shared/secretary/parse';
 import { queuedStartOf, queuePositions } from '@shared/secretary/queuedSession';
+import { TODO_SWEEP_MAX_ITEMS, todoSweepCheck } from '@shared/secretary/todoExits';
 import {
   chunkMessageText,
   projectReadableMessages,
@@ -521,6 +522,7 @@ export function createSecretaryReadHandlers(ports: SecretaryReadPorts): Secretar
       const projectOfCard = (card: SecretaryBoard['running'][number]): string | undefined => {
         if (card.kind === 'session') return card.projectId;
         if (card.kind === 'pending') return card.pending.projectId;
+        if (card.kind === 'todo') return card.todo.projectId;
         if (card.proposal.kind === 'dispatch' || card.proposal.kind === 'takeover')
           return card.proposal.draft.projectId;
         return undefined;
@@ -592,12 +594,63 @@ export function createSecretaryReadHandlers(ports: SecretaryReadPorts): Secretar
           createdAt: card.proposal.createdAt,
           ...(card.projectName ? { projectName: card.projectName } : {}),
         }));
+      const waitingTodos = board.needsYou
+        .filter(
+          (card): card is Extract<typeof card, { kind: 'todo' }> =>
+            card.kind === 'todo' && matchProject(card.todo.projectId)
+        )
+        .map((card) => ({
+          todoId: card.todo.id,
+          text: wrapUntrusted(`todo:${card.todo.id}`, redactSecrets(card.todo.text)),
+          question: wrapUntrusted(
+            `todo:${card.todo.id}:question`,
+            redactSecrets(card.todo.waitingOn?.question ?? '')
+          ),
+          ...(card.todo.waitingOn?.options ? { options: card.todo.waitingOn.options } : {}),
+          ...(card.todo.waitingOn?.forced ? { forced: card.todo.waitingOn.forced } : {}),
+          ...(card.todo.projectId ? { projectId: card.todo.projectId } : {}),
+          ...(card.todo.projectName ? { projectName: card.todo.projectName } : {}),
+        }));
       const todos = board.todos.filter((todo) => matchProject(todo.projectId));
+      const now = Date.now();
       const todoCounts = {
         todo: todos.filter((t) => (t.phase ?? 'todo') === 'todo').length,
         active: todos.filter((t) => t.phase === 'active').length,
         problem: todos.filter((t) => t.phase === 'problem').length,
+        overdue: todos.filter((t) => t.overdue === true).length,
+        waitingOnUser: waitingTodos.length,
+        waitingOnEvent: todos.filter((t) => t.waitFor !== undefined && t.firedAt === undefined)
+          .length,
+        fired: todos.filter((t) => t.firedAt !== undefined).length,
       };
+      const idleTodos = todos
+        .flatMap((todo) => {
+          const check = todoSweepCheck(todo, todo.phase ?? 'todo', now);
+          if (!check.needed) return [];
+          return [{ todo, priority: check.priority, reason: check.reason }];
+        })
+        .sort((a, b) => a.priority - b.priority || a.todo.updatedAt - b.todo.updatedAt)
+        .slice(0, TODO_SWEEP_MAX_ITEMS)
+        .map(({ todo, reason }) => ({
+          todoId: todo.id,
+          text: wrapUntrusted(`todo:${todo.id}`, redactSecrets(todo.text)),
+          ...(todo.detail
+            ? {
+                detail: wrapUntrusted(
+                  `todo:${todo.id}:detail`,
+                  redactSecrets(todo.detail.slice(0, 300))
+                ),
+              }
+            : {}),
+          reason,
+          phase: todo.phase ?? 'todo',
+          idleDays: todo.idleDays ?? 0,
+          ...(todo.deferCount ? { deferCount: todo.deferCount } : {}),
+          ...(todo.projectId ? { projectId: todo.projectId } : {}),
+          ...(todo.projectName ? { projectName: todo.projectName } : {}),
+          ...(todo.problem ? { problem: todo.problem } : {}),
+          ...(todo.lastTriage ? { lastTriage: todo.lastTriage } : {}),
+        }));
       const done = includeDone
         ? board.done
             .filter(
@@ -611,11 +664,13 @@ export function createSecretaryReadHandlers(ports: SecretaryReadPorts): Secretar
         ok: true,
         result: {
           needsYou: needsYouSessions,
+          ...(waitingTodos.length > 0 ? { waitingTodos } : {}),
           withSecretary,
           running: runningSessions,
           pending,
           proposals,
           todoCounts,
+          ...(idleTodos.length > 0 ? { idleTodos } : {}),
           ...(daily ? { daily: { day: daily.day, counts: daily.counts } } : {}),
           ...(done ? { done } : {}),
         },

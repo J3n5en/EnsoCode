@@ -2,7 +2,7 @@ import { unescapeUntrusted } from './transcript';
 
 /** 聊天里系统注入的整块标签。不是通用 XML 解析器。 */
 const TAG =
-  'agent-notification|goal-continuation|coworker-hired|coworker-dismissed|background-task-update|session-updates|secretary-schedule|secretary-message|secretary-trigger|secretary-flush|secretary-brief';
+  'agent-notification|goal-continuation|coworker-hired|coworker-dismissed|background-task-update|session-updates|secretary-schedule|secretary-todo|secretary-message|secretary-trigger|secretary-flush|secretary-brief';
 const BLOCK = new RegExp(`<(${TAG})>\\n?([\\s\\S]*?)\\n?</\\1>`, 'g');
 const INSTRUCTIONS = /\n(?=Work toward this goal autonomously\.|Continue working toward it\.)/;
 
@@ -11,6 +11,7 @@ export type InjectedSegment =
   | { kind: 'goal'; goal: string; instructions: string }
   | { kind: 'updates'; raw: string }
   | { kind: 'schedule'; raw: string }
+  | { kind: 'todo'; raw: string }
   | { kind: 'trigger'; raw: string }
   | { kind: 'generation'; step: 'flush' | 'brief'; body: string }
   | { kind: 'notice'; tag: string; body: string };
@@ -48,6 +49,7 @@ export function splitInjectedBlocks(text: string): InjectedSegment[] | null {
     const body = match[2] ?? '';
     if (tag === 'goal-continuation') segments.push({ kind: 'goal', ...parseGoal(body) });
     else if (tag === 'secretary-schedule') segments.push({ kind: 'schedule', raw: match[0] });
+    else if (tag === 'secretary-todo') segments.push({ kind: 'todo', raw: match[0] });
     else if (tag === 'secretary-trigger') segments.push({ kind: 'trigger', raw: match[0] });
     else if (tag === 'session-updates') segments.push({ kind: 'updates', raw: match[0] });
     else if (tag === 'secretary-flush' || tag === 'secretary-brief')
@@ -117,8 +119,50 @@ export function scheduleFolds(raw: string): FoldedInjected[] {
   if (!inner) return [];
   return inner
     .split(/\n(?=- \[schedule\])/)
-    .map((chunk) => scheduleText(chunk.replace(/^- \[schedule\][ \t]?/, '')))
+    .map((chunk) => scheduleText(unwrapUntrusted(chunk.replace(/^- \[schedule\][ \t]?/, ''))))
     .filter((fold) => fold.body.length > 0);
+}
+
+/** 一条待办事件块（<secretary-todo>）收成折叠卡片 */
+export function todoFolds(raw: string): FoldedInjected[] {
+  const inner = stripInjectedWrapperLines(raw);
+  if (!inner) return [];
+  return inner
+    .split(/\n(?=- \[todo )/)
+    .map((chunk) => {
+      const rest = chunk.replace(/^- \[todo [^\]]*\][ \t]?\n?/u, '');
+      const cleaned = unwrapUntrusted(rest).trim();
+      const first = cleaned
+        .split('\n')
+        .map((line) => line.trim())
+        .find(Boolean);
+      return { summary: clipLine(first ?? ''), body: cleaned };
+    })
+    .filter((fold) => fold.body.length > 0);
+}
+
+/** 提取巡检注入块里的批次 id：[batch:sweep:YYYY-MM-DD:HHMM] */
+export function extractSweepBatchId(raw: string): string | undefined {
+  const match = /\[batch:(sweep:\d{4}-\d{2}-\d{2}:\d{4})\]/u.exec(raw);
+  return match?.[1];
+}
+
+/** 判断定时注入块是不是每日简报或待办巡检，用于在虚线框下挂接秘书处置结果卡片 */
+export function scheduleTodoResultKind(
+  raw: string
+): { kind: 'daily-brief' } | { kind: 'todo-sweep'; batchId?: string; catchup: boolean } | null {
+  const batchId = extractSweepBatchId(raw);
+  if (batchId || raw.includes('每日待办巡检')) {
+    return {
+      kind: 'todo-sweep',
+      ...(batchId ? { batchId } : {}),
+      catchup: raw.includes('今日开机补跑'),
+    };
+  }
+  if (raw.includes('每日简报：')) {
+    return { kind: 'daily-brief' };
+  }
+  return null;
 }
 
 /** 一条触发器块收成若干张卡片：标题取触发器名与来源，正文展开原始事件内容（去掉不可信外壳）。 */

@@ -521,3 +521,129 @@ describe('SecretaryWorkbench 上游健康横幅', () => {
     expect(banner?.textContent).toContain('enso-d8cd1cfb1018-28077c58');
   });
 });
+
+describe('SecretaryWorkbench 待办自主闭环（决定卡、清理条、条件行）', () => {
+  it('waitingOn 待办以决定卡出现在「需要你」，强制升级带徽章，点选项触发 answer', async () => {
+    h.board = board([
+      {
+        kind: 'todo',
+        todo: {
+          id: 'td-ask',
+          text: '旧版日志兼容层还要留吗',
+          createdAt: NOW - 10 * 86_400_000,
+          updatedAt: NOW - 60_000,
+          waitingOn: {
+            question: '这条待办已推迟两次，请拍板继续还是取消？',
+            options: ['直接取消', '安排现在做'],
+            askedAt: NOW - 60_000,
+            forced: 'defer-limit',
+          },
+        },
+      },
+    ]);
+    await render(<SecretaryWorkbench name="小安" />);
+    const card = container.querySelector('[data-enso="secretary-todo-decision"]');
+    expect(card).not.toBeNull();
+    expect(card?.getAttribute('data-forced')).toBe('defer-limit');
+    expect(container.querySelector('[data-enso="secretary-todo-forced-badge"]')).not.toBeNull();
+
+    const options = container.querySelectorAll('[data-enso="secretary-todo-answer-option"]');
+    expect(options).toHaveLength(2);
+    act(() => {
+      (options[0] as unknown as HTMLElement).click();
+    });
+    expect(h.calls).toContainEqual({
+      name: 'mutateTodo',
+      args: { action: 'answer', todoId: 'td-ask', answer: '直接取消' },
+    });
+
+    const release = container.querySelector('[data-enso="secretary-todo-release-wait"]');
+    act(() => {
+      (release as unknown as HTMLElement).click();
+    });
+    expect(h.calls).toContainEqual({
+      name: 'mutateTodo',
+      args: { action: 'update', todoId: 'td-ask', waitingOn: null },
+    });
+  });
+
+  it('有待处理待办时显示清理条，点「立即清理」调用 sweepNow；数量为 0 时隐藏', async () => {
+    h.board = {
+      needsYou: [],
+      running: [],
+      todos: [
+        {
+          id: 't1',
+          text: '旧事项',
+          createdAt: NOW - 9 * 86_400_000,
+          updatedAt: NOW - 9 * 86_400_000,
+          idleDays: 9,
+        },
+      ],
+      done: [],
+      sweepPendingCount: 2,
+      nextSweepAt: NOW + 3_600_000,
+    };
+    await render(<SecretaryWorkbench name="小安" />);
+    expect(container.querySelector('[data-enso="secretary-todo-hygiene"]')).not.toBeNull();
+    expect(container.querySelector('[data-enso="secretary-todo-idle"]')).not.toBeNull();
+
+    const sweepBtn = container.querySelector('[data-enso="secretary-todo-sweep-now"]');
+    act(() => {
+      (sweepBtn as unknown as HTMLElement).click();
+    });
+    expect(h.calls).toContainEqual({ name: 'mutateTodo', args: { action: 'sweepNow' } });
+
+    h.board = {
+      needsYou: [],
+      running: [],
+      todos: [{ id: 't2', text: '新事项', createdAt: NOW, updatedAt: NOW }],
+      done: [],
+      sweepPendingCount: 0,
+    };
+    await render(<SecretaryWorkbench name="小安" />);
+    expect(container.querySelector('[data-enso="secretary-todo-hygiene"]')).toBeNull();
+  });
+
+  it('TodoRow 展示事件等待条件、已触发状态与最近一次清理记录', async () => {
+    h.board = {
+      needsYou: [],
+      running: [],
+      todos: [
+        {
+          id: 't-fired',
+          text: '切生产开关',
+          createdAt: NOW - 10_000,
+          updatedAt: NOW - 1_000,
+          firedAt: NOW - 1_000,
+          firedText: 'PR #42 已合入',
+        },
+        {
+          id: 't-wait',
+          text: '跟进回归',
+          createdAt: NOW - 10_000,
+          updatedAt: NOW - 1_000,
+          waitFor: {
+            text: '等 PR #99 合入',
+            since: NOW - 10_000,
+            event: { kind: 'pr_merged', repo: 'a/b', pr: 99 },
+          },
+          lastTriage: {
+            at: NOW - 3_600_000,
+            by: 'secretary',
+            outcome: 'defer',
+            note: '等待 CI 与评审',
+          },
+        },
+      ],
+      done: [],
+    };
+    await render(<SecretaryWorkbench name="小安" />);
+    const fired = container.querySelector('[data-enso="secretary-todo-fired"]');
+    expect(fired?.textContent).toContain('PR #42 已合入');
+    const wait = container.querySelector('[data-enso="secretary-todo-wait"]');
+    expect(wait?.textContent).toContain('等 PR #99 合入');
+    const triage = container.querySelector('[data-enso="secretary-todo-triage"]');
+    expect(triage?.textContent).toContain('等待 CI 与评审');
+  });
+});

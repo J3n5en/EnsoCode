@@ -42,6 +42,7 @@ export const SECRETARY_OPS = [
   'todo_item_remove',
   'todo_item_reopen',
   'todo_item_dispatch',
+  'todo_triage',
   'schedule_add',
   'schedule_update',
   'schedule_list',
