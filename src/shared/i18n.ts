@@ -4560,6 +4560,10 @@ export const zhTranslations: Record<string, string> = {
   'Steering…': '插话中',
   'Sending…': '发送中',
   Refused: '被拒绝',
+  'No answer yet · may still be running': '等待超时 · 可能仍在进行',
+  'Still creating': '仍在创建',
+  'Timed out waiting for the result; the action may still be in progress. Check before retrying.':
+    '等待结果超时，操作可能仍在进行，重试前先核对。',
   Stopped: '已停止',
   'Waiting on {{card}} {{id}}': '等待确认（{{card}} {{id}}）',
   Confirmed: '已确认',

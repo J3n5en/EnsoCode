@@ -3866,32 +3866,40 @@ export class SessionSupervisor {
       });
     });
     const delegation = botMode
-      ? new MemoryInvoker<DelegationOp>(identity, (request) => {
-          const managed = managedRef ?? this.sessions.get(sessionId);
-          if (!managed) throw new Error('Session is not ready for delegations.');
-          this.options.emit({
-            type: 'delegation-invoke',
-            identity: managed.identity,
-            seq: ++managed.seq,
-            requestId: request.requestId,
-            op: request.op,
-            params: request.params,
-          });
-        })
+      ? new MemoryInvoker<DelegationOp>(
+          identity,
+          (request) => {
+            const managed = managedRef ?? this.sessions.get(sessionId);
+            if (!managed) throw new Error('Session is not ready for delegations.');
+            this.options.emit({
+              type: 'delegation-invoke',
+              identity: managed.identity,
+              seq: ++managed.seq,
+              requestId: request.requestId,
+              op: request.op,
+              params: request.params,
+            });
+          },
+          { label: 'Delegation action' }
+        )
       : undefined;
     const secretary = secretaryMode
-      ? new MemoryInvoker<SecretaryInvokeOp>(identity, (request) => {
-          const managed = managedRef ?? this.sessions.get(sessionId);
-          if (!managed) throw new Error('Session is not ready for secretary actions.');
-          this.options.emit({
-            type: 'secretary-invoke',
-            identity: managed.identity,
-            seq: ++managed.seq,
-            requestId: request.requestId,
-            op: request.op,
-            params: request.params,
-          });
-        })
+      ? new MemoryInvoker<SecretaryInvokeOp>(
+          identity,
+          (request) => {
+            const managed = managedRef ?? this.sessions.get(sessionId);
+            if (!managed) throw new Error('Session is not ready for secretary actions.');
+            this.options.emit({
+              type: 'secretary-invoke',
+              identity: managed.identity,
+              seq: ++managed.seq,
+              requestId: request.requestId,
+              op: request.op,
+              params: request.params,
+            });
+          },
+          { label: 'Secretary tool' }
+        )
       : undefined;
     const workflowRoots = workflowPresetRoots(remote ? undefined : cwd, {
       customDir: this.options.workflowDir,

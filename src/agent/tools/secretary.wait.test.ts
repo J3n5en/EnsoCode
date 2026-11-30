@@ -52,7 +52,13 @@ describe('秘书工具等 Main 回包', () => {
 
   it('慢操作过了原来的 10 秒仍在等，Main 回包后照常拿到结果', async () => {
     const { run, answer } = bridge();
-    const slow = ['cleanup_list', 'cleanup_apply', 'github_merge_pr', 'repo_status', 'session_stop'];
+    const slow = [
+      'cleanup_list',
+      'cleanup_apply',
+      'github_merge_pr',
+      'repo_status',
+      'session_stop',
+    ];
     const calls = slow.map((op) => run(op as SecretaryOp, {}));
     await vi.advanceTimersByTimeAsync(10_000);
     for (const [index, call] of calls.entries()) {

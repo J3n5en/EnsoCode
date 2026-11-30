@@ -11,15 +11,18 @@ import {
   SECRETARY_ATTACHMENT_MAX,
   SECRETARY_ATTACHMENT_PATH_MAX,
   SECRETARY_CONTACT_CAPTION_MAX,
+  SECRETARY_CREATE_OPS,
   SECRETARY_ID_MAX,
   SECRETARY_OPS,
   SECRETARY_SEND_MODES,
   SECRETARY_SESSION_MESSAGE_MAX,
   SECRETARY_TODO_DETAIL_MAX,
   type SecretaryOp,
+  secretaryOpWaitMs,
+  secretaryRequestKey,
 } from '@shared/secretary/tools';
 import { THINKING_LEVELS } from '@shared/types/agentConstants';
-import type { MemoryInvoker } from './memory';
+import { ActionTimeoutError, type MemoryInvoker } from './memory';
 
 type JsonSchema = Record<string, unknown>;
 
@@ -2019,9 +2022,10 @@ export function createSecretaryTools(
       prepareArguments: ((raw: unknown) =>
         normalizeSecretaryParams(op, raw)) as ToolDefinition['prepareArguments'],
       async execute(_toolCallId, params, signal) {
+        let normalized: unknown;
         try {
-          const normalized = normalizeSecretaryParams(op, params);
-          const result = await invoker.invoke(op, normalized, signal);
+          normalized = normalizeSecretaryParams(op, params);
+          const result = await invoker.invoke(op, normalized, signal, secretaryOpWaitMs(op));
           if (op === 'image_view') {
             const image = imageViewContent(result);
             if (image)
@@ -2047,6 +2051,25 @@ export function createSecretaryTools(
             details: undefined,
           };
         } catch (error) {
+          if (error instanceof ActionTimeoutError && SECRETARY_CREATE_OPS.has(op)) {
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({
+                    status: 'creating',
+                    requestId: secretaryRequestKey(op, normalized),
+                    note:
+                      'The host is still creating the session; this is not a failure. ' +
+                      'Call this tool again with exactly the same arguments to get the result ' +
+                      '(it joins this request and never creates a second session), ' +
+                      'or look for it in session_list.',
+                  }),
+                },
+              ],
+              details: undefined,
+            };
+          }
           return {
             content: [
               { type: 'text', text: error instanceof Error ? error.message : String(error) },
