@@ -5053,10 +5053,13 @@ const agentCommandParsers = {
   abort: parseIdentityOnlyCommand,
   'abort-retry': parseIdentityOnlyCommand,
   'release-parent': (value: Record<string, unknown>): AgentCommand | null => {
-    return hasOnlyKeys(value, ['type', 'identity', 'ifIdle', 'requestId']) &&
+    if (value.ifIdle === undefined && value.requestId === undefined)
+      return parseIdentityOnlyCommand(value);
+    // 仅空闲释放必须带 requestId：worker 只按它回执，缺了 Main 只能干等超时
+    return hasExactKeys(value, ['type', 'identity', 'ifIdle', 'requestId']) &&
       parseSessionIdentity(value.identity) !== null &&
-      (value.ifIdle === undefined || value.ifIdle === true) &&
-      (value.requestId === undefined || isNonEmptyString(value.requestId))
+      value.ifIdle === true &&
+      isNonEmptyString(value.requestId)
       ? (value as unknown as AgentCommand)
       : null;
   },
