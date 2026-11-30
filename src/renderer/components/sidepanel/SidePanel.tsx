@@ -1415,6 +1415,9 @@ export function SidePanel({
   });
   const targetW = fullscreen ? workspaceW || width : open ? width : 0;
   const inTitleRow = Boolean(titleRow) && !isMobile;
+  // 设置页盖住工作区时面板回落到工作区：tab 条不能再算窗口顶栏，否则它声明的拖拽区
+  // 会把设置页顶部那一条的点击当成拖窗口（插件市场按钮就在那一条里）
+  const titleRowLifted = liftsIntoTitleRow({ titleRow, isMobile, settingsOpen });
   // 窄屏是全宽抽屉：宽度恒定，按进度横移，可被边缘手势跟手拖动
   const ownProgress = useMotionValue(open ? 1 : 0);
   const sheetProgress = mobileProgress ?? ownProgress;
@@ -1480,7 +1483,7 @@ export function SidePanel({
           inTitleRow
             ? cn(
                 'no-drag',
-                liftsIntoTitleRow({ titleRow, isMobile, settingsOpen }) && '-mt-[44px]',
+                titleRowLifted && '-mt-[44px]',
                 cover ? 'rounded-b-[10px]' : 'rounded-br-[10px]'
               )
             : card
@@ -1489,6 +1492,7 @@ export function SidePanel({
         )}
         data-enso="side-panel"
         data-title-row={inTitleRow || undefined}
+        data-title-drag={titleRowLifted || undefined}
       >
         {open && (inTitleRow || !coverLayout) ? (
           <SurfaceUnderHoles titleRow={inTitleRow} full={cover} />
