@@ -1097,4 +1097,63 @@ describe('L2 sessionSearch & v1→v2 Migration', () => {
     expect(catalog).toContain('[STALE_CANDIDATE: 0 hits >30d]');
     store.close();
   });
+
+  it('深度整理全程上报实时进度，执行结束后自动清空 dreamProgress', async () => {
+    const root = makeTempDir('enso-deep-prog-');
+    const sessionsDir = makeTempDir('enso-deep-prog-sessions-');
+    const repoDir = makeTempDir('enso-deep-prog-repo-');
+    fs.mkdirSync(path.join(repoDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(repoDir, 'src/app.ts'), 'export const app = 1;\n', 'utf8');
+
+    const observedPhases: string[] = [];
+    const observedActions: string[] = [];
+    let turn = 0;
+
+    let serviceRef: MemoryV2Service | null = null;
+    const service = new MemoryV2Service({
+      memoryRoot: () => root,
+      sessionsDir: () => sessionsDir,
+      projectRootResolver: (sp) => (sp === 'proj:demo' ? repoDir : null),
+      llmResolver: async () => async () => {
+        turn += 1;
+        if (turn === 1) {
+          return JSON.stringify({
+            actions: [{ action: 'code_find', pattern: 'app.ts' }],
+          });
+        }
+        return JSON.stringify({ action: 'finish', summary: '核验完成' });
+      },
+      transcriptReader: async () => [],
+      onChanged: () => {
+        const p = serviceRef?.getStats().dreamProgress;
+        if (p) {
+          observedPhases.push(p.phase);
+          if (p.lastAction) observedActions.push(p.lastAction);
+        }
+      },
+      isAutoDreamEnabled: () => true,
+      isDeepDreamEnabled: () => true,
+    });
+    serviceRef = service;
+
+    service.getStore().writeDoc({
+      spaceId: 'proj:demo',
+      relPath: 'context.md',
+      title: '项目入口',
+      body: '入口文件是 src/app.ts',
+      source: 'observed',
+      allowResurrect: true,
+    });
+
+    const res = await service.runDreamNow({ mode: 'deep' });
+    expect(res.ok).toBe(true);
+    expect(res.mode).toBe('deep');
+    expect(observedPhases).toContain('stage1');
+    expect(observedPhases).toContain('verifying');
+    expect(observedPhases).toContain('finalizing');
+    expect(observedActions).toContain('code_find(app.ts)');
+    // 结束后进度自动清零，不残留进度条
+    expect(service.getStats().dreamProgress).toBeNull();
+    service.close();
+  });
 });
