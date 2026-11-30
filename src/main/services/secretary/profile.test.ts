@@ -310,6 +310,7 @@ describe('保存后的副作用', () => {
     });
     await h.service.releaseSessions();
     expect(h.released).toEqual(['sec-1']);
+    running.delete('sec-2');
     await h.service.onTurnEnded('sec-2');
     expect(h.released).toEqual(['sec-1', 'sec-2']);
   });
@@ -335,6 +336,47 @@ describe('保存后的副作用', () => {
 
     delete h.file.inflight;
     await h.service.onTurnEnded('sec-1');
+    expect(h.released).toEqual(['sec-1']);
+  });
+
+  it('onTurnEnded 时若会话已因用户消息/换代等进入 running 或 worker 判忙，留到下一轮结束再释放', async () => {
+    let busyOnWorker = true;
+    const running = new Set(['sec-1']);
+    const h = harness({
+      conversations: ['sec-1'],
+      status: (conversationId) =>
+        running.has(conversationId) ? { ...idle, state: 'running' } : idle,
+    });
+    h.ports.release = async (conversationId) => {
+      if (busyOnWorker) return { ok: true, released: false };
+      h.released.push(conversationId);
+      return { ok: true, released: true };
+    };
+
+    await h.service.releaseSessions();
+    expect(h.released).toEqual([]);
+
+    // 即使没有 inflight（例如用户刚发消息/换代 flush），status 仍为 running 时不能释放
+    await h.service.onTurnEnded('sec-1');
+    expect(h.released).toEqual([]);
+
+    // Main 侧看到 idle，但 worker 权威判忙（如 prompt 刚提交还没回 running）：推迟释放并保留待释放标记
+    running.delete('sec-1');
+    await h.service.onTurnEnded('sec-1');
+    expect(h.released).toEqual([]);
+
+    // 下一轮真正空闲结束：成功释放
+    busyOnWorker = false;
+    await h.service.onTurnEnded('sec-1');
+    expect(h.released).toEqual(['sec-1']);
+  });
+
+  it('会话停在 error 终态且无挂起交互时允许释放，不会永久卡在待释放集合', async () => {
+    const h = harness({
+      conversations: ['sec-1'],
+      status: () => ({ ...idle, state: 'error' }),
+    });
+    await h.service.releaseSessions();
     expect(h.released).toEqual(['sec-1']);
   });
 
