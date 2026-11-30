@@ -19,8 +19,10 @@ import {
   type CleanupPorts,
   cleanupReportText,
   collectCleanupItems,
+  createMergedPullsCache,
   createSecretaryCleanupHandlers,
   type MergedPull,
+  type MergedPullsSnapshot,
   memoizeAsync,
   parseMergedPulls,
   readCleanupRepo,
@@ -56,12 +58,19 @@ interface FakeRepo {
   commits?: Record<string, number>;
   /** 分支 tip 的提交号，缺省为 oid-<分支名> */
   tips?: Record<string, string>;
+  /** [祖先, 后代]：本地有的提交之间的祖先关系（同一提交自己也算）；分支 tip 与这里出现的提交才在本地 */
+  ancestors?: Array<[string, string]>;
 }
 
 const ok = (stdout = ''): GitResult => ({ code: 0, stdout, stderr: '' });
 const fail = (code = 1): GitResult => ({ code, stdout: '', stderr: 'fatal' });
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const tipOf = (repo: FakeRepo, name: string) => repo.tips?.[name] ?? `oid-${name}`;
+const pull = (headRefOid: string, baseRefName = 'main'): MergedPull => ({
+  headRefOid,
+  baseRefName,
+});
+const never = new Promise<void>(() => {});
 
 function makePorts(options: {
   repos?: FakeRepo[];
@@ -78,6 +87,9 @@ function makePorts(options: {
   hangRepos?: string[];
   /** GitHub 上已合并的 PR；null 表示 gh 不可用 */
   pulls?: Record<string, MergedPull[] | null>;
+  /** 直接替换 mergedPulls 端口（缺省按 pulls 给现成结果） */
+  mergedPulls?: CleanupPorts['mergedPulls'];
+  projects?: ProjectAuthority[];
   /** removeWorktree 的结果，缺省 trashed */
   retire?: RetireResult['status'];
 }) {
@@ -107,14 +119,32 @@ function makePorts(options: {
       if (command === 'symbolic-ref' && rest[1] === 'refs/remotes/origin/HEAD') {
         return repo.defaultBranch ? ok(`origin/${repo.defaultBranch}`) : fail(128);
       }
+      const local = new Set([
+        ...Object.keys(repo.branches).map((name) => tipOf(repo, name)),
+        ...(repo.ancestors ?? []).flat(),
+      ]);
+      const reaches = (from: string, to: string) =>
+        from === to || (repo.ancestors ?? []).some(([a, d]) => a === to && d === from);
+      if (command === 'rev-list' && rest.includes('--ignore-missing'))
+        return ok(rest.filter((arg) => local.has(arg)).join('\n'));
       if (command === 'for-each-ref') {
-        const mergedFlag = rest.find((arg) => arg.startsWith('--merged='));
+        const mergedFlags = rest.filter((arg) => arg.startsWith('--merged='));
+        const mergedFlag = mergedFlags[0];
         const names = Object.keys(repo.branches);
-        if (mergedFlag) {
+        if (mergedFlag?.startsWith('--merged=refs/heads/')) {
           const base = mergedFlag.slice('--merged='.length).replace(/^refs\/heads\//u, '');
           if (!(base in repo.branches)) return fail(129);
           const merged = names.filter(
             (name) => name === base || (repo.branches[name] ?? []).includes(base)
+          );
+          return ok(merged.map((name) => `refs/heads/${name}`).join('\n'));
+        }
+        if (mergedFlags.length > 0) {
+          // 提交号：任一个不在本地 git 就整条报错；多个 --merged 取并集
+          const commits = mergedFlags.map((flag) => flag.slice('--merged='.length));
+          if (commits.some((commit) => !local.has(commit))) return fail(129);
+          const merged = names.filter((name) =>
+            commits.some((commit) => reaches(commit, tipOf(repo, name)))
           );
           return ok(merged.map((name) => `refs/heads/${name}`).join('\n'));
         }
@@ -164,10 +194,13 @@ function makePorts(options: {
       if (options.sizeDelayMs) await sleep(options.sizeDelayMs);
       return options.sizes?.[target] ?? null;
     },
-    async mergedPulls(root) {
-      return options.pulls && root in options.pulls ? (options.pulls[root] ?? null) : [];
-    },
-    projects: () => [project()],
+    mergedPulls:
+      options.mergedPulls ??
+      (async (root) => ({
+        pulls: options.pulls && root in options.pulls ? (options.pulls[root] ?? null) : [],
+        fetching: false,
+      })),
+    projects: () => options.projects ?? [project()],
     rows: () => options.rows ?? {},
     dispatchFile: () => options.file ?? emptyFile(),
     archive: (conversationId, at, via) => {
@@ -1128,9 +1161,9 @@ describe('squash 合并的分支', () => {
       repos: [repo],
       pulls: {
         [ROOT]: [
-          { headRefOid: 'aaa', baseRefName: 'main' },
+          pull('aaa'),
           // 合并后又提交过：tip 对不上，不算合入
-          { headRefOid: 'bbb', baseRefName: 'main' },
+          pull('bbb'),
         ],
       },
     });
@@ -1149,7 +1182,7 @@ describe('squash 合并的分支', () => {
     });
     const { ports } = makePorts({
       repos: [repo],
-      pulls: { [ROOT]: [{ headRefOid: 'aaa', baseRefName: 'feat/other' }] },
+      pulls: { [ROOT]: [pull('aaa', 'feat/other')] },
     });
     const items = await collectCleanupItems(ports);
     expect(items.find((item) => item.name === 'feat/stacked')?.blocked).toBe('not-merged');
@@ -1162,7 +1195,7 @@ describe('squash 合并的分支', () => {
     });
     const { ports, calls } = makePorts({
       repos: [repo],
-      pulls: { [ROOT]: [{ headRefOid: 'aaa', baseRefName: 'main' }] },
+      pulls: { [ROOT]: [pull('aaa')] },
     });
     const result = await applyCleanup(ports, {
       items: [
@@ -1191,6 +1224,225 @@ describe('squash 合并的分支', () => {
     const summary = result.result as CleanupListSummary;
     expect(summary.warnings?.join(' ')).toContain('GitHub');
     expect(summary.items.find((item) => item.name === 'feat/squashed')?.blocked).toBe('not-merged');
+  });
+
+  it('本地 tip 是 PR head 的祖先（合并前远端又推过提交）也算合入', async () => {
+    const repo = baseRepo({
+      branches: { develop: [], main: [], 'feat/behind': [] },
+      tips: { 'feat/behind': 'ttt' },
+      ancestors: [['ttt', 'hhh']],
+    });
+    const { ports } = makePorts({
+      repos: [repo],
+      pulls: { [ROOT]: [pull('hhh')] },
+    });
+    const items = await collectCleanupItems(ports);
+    const behind = items.find((item) => item.name === 'feat/behind');
+    expect(behind?.mergedInto).toEqual(['main']);
+    expect(behind?.blocked).toBeUndefined();
+  });
+
+  it('本地比 PR head 多出提交的分支不算合入，执行时也不删', async () => {
+    const repo = baseRepo({
+      branches: { develop: [], main: [], 'feat/ahead': [] },
+      tips: { 'feat/ahead': 'ttt' },
+      // PR head 是本地 tip 的祖先：本地多出来的提交不在任何 PR 里
+      ancestors: [['hhh', 'ttt']],
+    });
+    const { ports, calls } = makePorts({
+      repos: [repo],
+      pulls: { [ROOT]: [pull('hhh')] },
+    });
+    const items = await collectCleanupItems(ports);
+    expect(items.find((item) => item.name === 'feat/ahead')?.blocked).toBe('not-merged');
+    const result = await applyCleanup(ports, {
+      items: [
+        {
+          id: branchItemId(ROOT, 'feat/ahead'),
+          kind: 'branch',
+          name: 'feat/ahead',
+          repoPath: ROOT,
+        },
+      ],
+    });
+    expect(result.report[0]).toMatchObject({ action: 'skipped', reason: 'not-merged' });
+    expect(calls.some((call) => call.includes('branch -D'))).toBe(false);
+  });
+
+  it('上千条已合并 PR 分批问 git，排在后面的、本地没有 head 的都不影响判定', async () => {
+    const repo = baseRepo({
+      branches: { develop: [], main: [], 'feat/late': [], 'feat/open': [] },
+      tips: { 'feat/late': 'late' },
+      ancestors: [['late', 'head-950']],
+    });
+    const pulls = Array.from({ length: 1000 }, (_, i) => pull(`head-${i}`));
+    const { ports, calls } = makePorts({ repos: [repo], pulls: { [ROOT]: pulls } });
+    const items = await collectCleanupItems(ports);
+    expect(items.find((item) => item.name === 'feat/late')?.mergedInto).toEqual(['main']);
+    expect(items.find((item) => item.name === 'feat/open')?.blocked).toBe('not-merged');
+    expect(calls.length).toBeLessThanOrEqual(20);
+  });
+
+  it('PR 的基线分支本地没有时照样认，合进非基线分支的仍不算', async () => {
+    const repo = baseRepo({
+      // 本地只有默认分支 develop，没有 main
+      branches: { develop: [], 'feat/squashed': [], 'feat/stacked': [] },
+      tips: { 'feat/squashed': 'aaa', 'feat/stacked': 'bbb' },
+    });
+    const { ports } = makePorts({
+      repos: [repo],
+      pulls: {
+        [ROOT]: [pull('aaa'), pull('bbb', 'feat/other')],
+      },
+    });
+    const items = await collectCleanupItems(ports);
+    expect(items.find((item) => item.name === 'feat/squashed')).toMatchObject({
+      mergedInto: ['main'],
+    });
+    expect(items.find((item) => item.name === 'feat/squashed')?.blocked).toBeUndefined();
+    expect(items.find((item) => item.name === 'feat/stacked')?.blocked).toBe('not-merged');
+  });
+
+  it('PR 还在后台拉取时提示正在拉，拉完再列一次就认出 squash 分支', async () => {
+    const repo = baseRepo({
+      branches: { develop: [], main: [], 'feat/squashed': [] },
+      tips: { 'feat/squashed': 'aaa' },
+    });
+    let snapshot: MergedPullsSnapshot = { pulls: null, fetching: true };
+    const { ports } = makePorts({ repos: [repo], mergedPulls: async () => snapshot });
+    const handlers = createSecretaryCleanupHandlers({
+      ...ports,
+      saveProposal: async () => ({ proposalId: 'p', reused: false }),
+    });
+    const first = await handlers.cleanup_list({}, { secretaryConversationId: 'sec-1' });
+    if (!first.ok) throw new Error(first.error);
+    const before = first.result as CleanupListSummary;
+    expect(before.warnings?.join(' ')).toContain('background');
+    expect(before.items.find((item) => item.name === 'feat/squashed')?.blocked).toBe('not-merged');
+    snapshot = { pulls: [pull('aaa')], fetching: false };
+    const second = await handlers.cleanup_list({}, { secretaryConversationId: 'sec-1' });
+    if (!second.ok) throw new Error(second.error);
+    const after = second.result as CleanupListSummary;
+    expect(after.warnings).toBeUndefined();
+    expect(after.items.find((item) => item.name === 'feat/squashed')?.blocked).toBeUndefined();
+  });
+
+  it('gh 很慢时二十个项目共用一份短等待，cleanup_list 不被 gh 拖住', async () => {
+    const roots = Array.from({ length: 20 }, (_, i) => `/repo/p${i}`);
+    const { ports } = makePorts({
+      repos: roots.map((root) => baseRepo({ root })),
+      projects: roots.map(
+        (root, i) => ({ ...project(), projectId: `p${i}`, canonicalPath: root }) as ProjectAuthority
+      ),
+      // 生产里 gh 要 7 秒：这里永远不回，只等调用方给的预算
+      mergedPulls: async (_root, wait) => {
+        await wait;
+        return { pulls: null, fetching: true };
+      },
+    });
+    const handlers = createSecretaryCleanupHandlers(
+      { ...ports, saveProposal: async () => ({ proposalId: 'p', reused: false }) },
+      { pullsBudgetMs: 200 }
+    );
+    const started = Date.now();
+    const result = await race(
+      handlers.cleanup_list({}, { secretaryConversationId: 'sec-1' }),
+      2000
+    );
+    expect(result).not.toBe('timeout');
+    // 每个仓库各等一份预算会是 20 / 4 × 200ms；共用一份只多等一次
+    expect(Date.now() - started).toBeLessThan(600);
+    if (result === 'timeout' || !result.ok) return;
+    const summary = result.result as CleanupListSummary;
+    expect(summary.incomplete).toBeUndefined();
+    expect(summary.counts.branch).toBe(20 * 3);
+  });
+});
+
+describe('createMergedPullsCache', () => {
+  const T0 = Date.UTC(2026, 10, 30, 12);
+  const TTL = 60_000;
+
+  function controlledFetch() {
+    const fetches: Array<{
+      since: string | null;
+      resolve: (value: MergedPull[] | null) => void;
+    }> = [];
+    const fetch = (_root: string, since: string | null) =>
+      new Promise<MergedPull[] | null>((resolve) => fetches.push({ since, resolve }));
+    return { fetches, fetch };
+  }
+
+  it('刷新超过等待预算时先回上一次的好结果，后台刷新完下一次就用新的', async () => {
+    let clock = T0;
+    const { fetches, fetch } = controlledFetch();
+    const cache = createMergedPullsCache(fetch, { ttlMs: TTL, now: () => clock });
+    // 一次好结果都没有、预算内也没回来：没有 PR，但说明正在拉
+    expect(await cache(ROOT, sleep(5))).toEqual({ pulls: null, fetching: true });
+    fetches[0]?.resolve([pull('aaa')]);
+    await sleep(0);
+    expect(await cache(ROOT, never)).toEqual({ pulls: [pull('aaa')], fetching: false });
+    expect(fetches).toHaveLength(1);
+    // 过期后再要：gh 卡住，预算到了先回旧的好结果
+    clock += TTL + 1;
+    expect(await cache(ROOT, sleep(5))).toEqual({ pulls: [pull('aaa')], fetching: true });
+    // 后台那次还没完，不再起第二个 gh
+    await cache(ROOT, Promise.resolve());
+    expect(fetches).toHaveLength(2);
+    fetches[1]?.resolve([pull('bbb')]);
+    await sleep(0);
+    expect(await cache(ROOT, Promise.resolve())).toEqual({
+      pulls: [pull('aaa'), pull('bbb')],
+      fetching: false,
+    });
+  });
+
+  it('拉取失败不缓存：没有好结果时下次立刻重试，有好结果时失败也不丢', async () => {
+    let clock = T0;
+    const results: Array<MergedPull[] | null> = [null, [pull('aaa')], null];
+    let calls = 0;
+    const cache = createMergedPullsCache(
+      async () => {
+        calls += 1;
+        return results.shift() ?? null;
+      },
+      { ttlMs: TTL, now: () => clock }
+    );
+    expect(await cache(ROOT, never)).toEqual({ pulls: null, fetching: false });
+    expect(await cache(ROOT, never)).toEqual({ pulls: [pull('aaa')], fetching: false });
+    expect(calls).toBe(2);
+    clock += TTL + 1;
+    expect(await cache(ROOT, never)).toEqual({ pulls: [pull('aaa')], fetching: false });
+    expect(calls).toBe(3);
+    // 刚才那次失败了：没有当成新鲜结果，下一次接着重试
+    await cache(ROOT, never);
+    expect(calls).toBe(4);
+  });
+
+  it('首次全量拉，之后按上次同步日期往前一天增量拉，与缓存合并去重', async () => {
+    let clock = T0;
+    const { fetches, fetch } = controlledFetch();
+    const cache = createMergedPullsCache(fetch, { ttlMs: TTL, now: () => clock });
+    const first = cache(ROOT, never);
+    fetches[0]?.resolve([pull('aaa'), pull('bbb')]);
+    await first;
+    expect(fetches[0]?.since).toBeNull();
+    clock = Date.UTC(2026, 11, 2, 3);
+    const second = cache(ROOT, never);
+    expect(fetches[1]?.since).toBe('2026-11-29');
+    fetches[1]?.resolve([pull('bbb'), pull('ccc')]);
+    expect((await second).pulls).toEqual([pull('aaa'), pull('bbb'), pull('ccc')]);
+    clock += TTL + 1;
+    const third = cache(ROOT, never);
+    expect(fetches[2]?.since).toBe('2026-12-01');
+    fetches[2]?.resolve([]);
+    expect((await third).pulls).toHaveLength(3);
+  });
+
+  it('不同仓库各自缓存', async () => {
+    const cache = createMergedPullsCache(async (root) => [pull(root)], { ttlMs: TTL });
+    expect((await cache('/a', never)).pulls).toEqual([pull('/a')]);
+    expect((await cache('/b', never)).pulls).toEqual([pull('/b')]);
   });
 });
 
