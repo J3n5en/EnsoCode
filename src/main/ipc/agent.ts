@@ -112,6 +112,7 @@ import {
   readSettingsState,
   registerPluginSessionBridge,
   releaseParentSession,
+  releaseParentSessionIfIdle,
   reloadSession,
   rememberRestorableSpawn,
   requestSnapshot,
@@ -1220,6 +1221,17 @@ export async function releaseRootFromMain(sessionId: string): Promise<AgentActio
   return identity
     ? await releaseParentSession(identity)
     : { ok: false, error: STALE_SESSION_ERROR };
+}
+
+/** 仅空闲释放根会话：供秘书技能/工具/档案变更后重建使用，worker 忙碌时推迟而不打断回合 */
+export async function releaseRootIfIdleFromMain(
+  sessionId: string
+): Promise<{ ok: boolean; released?: boolean; error?: string }> {
+  const identity = exactIdentity(sessionId);
+  if (!identity || 'parent' in identity || !agentSessionIndex.isAlive(sessionId)) {
+    return { ok: true, released: true };
+  }
+  return releaseParentSessionIfIdle(identity);
 }
 
 export function isRootSessionAlive(sessionId: string): boolean {
@@ -3309,7 +3321,11 @@ export function registerAgentHandlers(): void {
       broadcastAgentEvent(rendererEvent);
       return;
     }
-    if (workerEvent.type === 'rotate-session-result') return;
+    if (
+      workerEvent.type === 'rotate-session-result' ||
+      workerEvent.type === 'parent-release-result'
+    )
+      return;
     broadcastAgentEvent(workerEvent);
   });
 

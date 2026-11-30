@@ -38,6 +38,7 @@ function harness() {
       outbox: [],
     } as SecretaryDispatchFile,
     status: running as typeof idle | typeof running,
+    workerBusy: false,
     prompts: [] as { text: string; deliveryId: string }[],
     released: [] as string[],
   };
@@ -93,8 +94,9 @@ function harness() {
     status: () => state.status,
     alive: () => !state.released.includes('sec1'),
     release: async (conversationId) => {
+      if (state.workerBusy) return { ok: true, released: false };
       state.released.push(conversationId);
-      return { ok: true };
+      return { ok: true, released: true };
     },
     refreshPrompt: () => undefined,
     dispatchFile: file,
@@ -219,4 +221,36 @@ describe('提案那一轮还在跑时确认', () => {
       expect(h.state.file.inflight).toBeUndefined();
     }
   );
+
+  it('确认 skill 提案后，若投递轮结束瞬间被用户新消息抢先开轮（worker 返回 released=false），不打断新轮，等新轮结束才释放', async () => {
+    const h = harness();
+    expect((await h.skills.save(skillDraft, 'sec1', {})).ok).toBe(true);
+    h.state.file.outbox.push(
+      proposalUpdate(
+        {
+          id: 'p1',
+          secretaryConversationId: 'sec1',
+          createdAt: 0,
+          updatedAt: 1_000,
+          status: 'succeeded',
+          kind: 'skill',
+          draft: skillDraft,
+        } as SecretaryProposal,
+        1_000
+      )
+    );
+
+    await h.finishTurn('t-propose');
+    h.deliveryStarted();
+
+    // 投递轮结束瞬间用户抢先发了新消息：Main 侧看到 idle 且 inflight 已结算，但 worker 权威判忙返回 released=false
+    h.state.workerBusy = true;
+    await h.finishTurn('t-delivery');
+    expect(h.state.released).toEqual([]);
+
+    // 用户那一轮真正空闲结束后才释放
+    h.state.workerBusy = false;
+    await h.finishTurn('t-user-followup');
+    expect(h.state.released).toEqual(['sec1']);
+  });
 });
