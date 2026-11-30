@@ -91,7 +91,7 @@ Return ONLY JSON (delete items are optional; omit delete entirely when nothing s
       "title": "Short title",
       "abstract": "One-line L0 summary (max 120 chars)",
       "keywords": ["SQLite", "lease", "会话锁", "session lock"],
-      "body": "Concise markdown body referencing [[architecture/memory-v2.md]] with exact reasoning and constraints",
+      "body": "Concise markdown body with exact reasoning and constraints, linking related catalog files as Wiki links",
       "reason": "why added/updated"
     }
   ]
