@@ -67,11 +67,19 @@ export interface MemoryV2SearchHit {
   score: number;
 }
 
+export type MemoryV2SpaceSortMode = 'activity' | 'recent' | 'docs';
+
 export interface MemoryV2SpaceSummary {
   spaceId: string;
   label: string;
   kind: 'global' | 'project' | 'bot' | 'chat';
   docCount: number;
+  /** 空间内全部笔记累计命中次数 */
+  totalUsage?: number;
+  /** 空间内最近一次被命中或更新的 ISO 时间 */
+  lastActiveAt?: string | null;
+  /** 综合活跃度评分（时间衰减 × 命中热度 + 笔记基数微权） */
+  activityScore?: number;
   docs: {
     id: string;
     relPath: string;
@@ -627,4 +635,111 @@ export function buildFrozenMemorySnapshot(
       : bodyLines;
 
   return [...header, ...clipped, ...footer].join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// 空间活跃度评分与排序（纯函数，Main 与 Renderer 共享）
+// ---------------------------------------------------------------------------
+
+const SPACE_ACTIVITY_HALF_LIFE_DAYS = 14;
+
+export interface SpaceActivityMetrics {
+  totalUsage: number;
+  lastActiveAt: string | null;
+  activityScore: number;
+}
+
+/**
+ * 计算空间综合活跃度：
+ * - 时间衰减：以最近一次命中或更新时间（max(lastUsedAt, updatedAt)）按 14 天半衰期衰减；
+ * - 热度加权：累计命中数占主权重（log1p * 1.4），文档基数微权（log1p * 0.35）防止僵尸大空间霸榜。
+ */
+export function computeSpaceActivity(
+  docs: readonly { usageCount?: number; lastUsedAt?: string | null; updatedAt?: string }[],
+  nowMs: number = Date.now()
+): SpaceActivityMetrics {
+  let totalUsage = 0;
+  let latestMs = Number.NEGATIVE_INFINITY;
+  let lastActiveAt: string | null = null;
+
+  for (const d of docs) {
+    totalUsage += Math.max(0, d.usageCount ?? 0);
+    for (const ts of [d.lastUsedAt, d.updatedAt]) {
+      if (!ts) continue;
+      const ms = Date.parse(ts);
+      if (Number.isFinite(ms) && ms > latestMs) {
+        latestMs = ms;
+        lastActiveAt = ts;
+      }
+    }
+  }
+
+  const ageDays = Number.isFinite(latestMs) ? Math.max(0, (nowMs - latestMs) / 86_400_000) : 365;
+  const recency = 1 / (1 + ageDays / SPACE_ACTIVITY_HALF_LIFE_DAYS);
+  const activityScore =
+    recency * (1 + Math.log1p(totalUsage) * 1.4 + Math.log1p(docs.length) * 0.35);
+
+  return {
+    totalUsage,
+    lastActiveAt,
+    activityScore: Math.round(activityScore * 1000) / 1000,
+  };
+}
+
+/**
+ * 空间排序：global 始终置顶，其余支持按活跃度（默认）、最近活跃时间、笔记数降序排列。
+ */
+export function sortMemorySpaces<T extends MemoryV2SpaceSummary>(
+  spaces: readonly T[],
+  mode: MemoryV2SpaceSortMode = 'activity',
+  nowMs: number = Date.now()
+): T[] {
+  const metrics = new Map<string, SpaceActivityMetrics>();
+  const getMetrics = (sp: T): SpaceActivityMetrics => {
+    let m = metrics.get(sp.spaceId);
+    if (!m) {
+      m =
+        typeof sp.activityScore === 'number' &&
+        typeof sp.totalUsage === 'number' &&
+        sp.lastActiveAt !== undefined
+          ? {
+              totalUsage: sp.totalUsage,
+              lastActiveAt: sp.lastActiveAt,
+              activityScore: sp.activityScore,
+            }
+          : computeSpaceActivity(sp.docs, nowMs);
+      metrics.set(sp.spaceId, m);
+    }
+    return m;
+  };
+
+  return [...spaces].sort((a, b) => {
+    if (a.spaceId === 'global') return -1;
+    if (b.spaceId === 'global') return 1;
+    const ma = getMetrics(a);
+    const mb = getMetrics(b);
+    if (mode === 'recent') {
+      const ta = ma.lastActiveAt ? Date.parse(ma.lastActiveAt) : 0;
+      const tb = mb.lastActiveAt ? Date.parse(mb.lastActiveAt) : 0;
+      return (
+        tb - ta ||
+        mb.totalUsage - ma.totalUsage ||
+        b.docCount - a.docCount ||
+        a.label.localeCompare(b.label)
+      );
+    }
+    if (mode === 'docs') {
+      return (
+        b.docCount - a.docCount ||
+        mb.activityScore - ma.activityScore ||
+        a.label.localeCompare(b.label)
+      );
+    }
+    return (
+      mb.activityScore - ma.activityScore ||
+      mb.totalUsage - ma.totalUsage ||
+      b.docCount - a.docCount ||
+      a.label.localeCompare(b.label)
+    );
+  });
 }

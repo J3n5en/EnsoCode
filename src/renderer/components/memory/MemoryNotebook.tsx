@@ -53,6 +53,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { addToast } from '@/components/ui/toast';
 import { cn } from '@/lib/utils';
 import { MemoryConstellation } from './MemoryConstellation';
+import { MemorySpaceBar } from './MemorySpaceBar';
 import { MemoryTelemetry } from './MemoryTelemetry';
 import { buildMemoryFileTree, type MemoryFileTreeNode } from './memoryGraphLayout';
 import {
@@ -720,45 +721,20 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
         </div>
 
         {/* =============================================================== */}
-        {/* 2. 空间切换条（工作台 & 图谱共用）                              */}
+        {/* 2. 空间切换条（单行热空间 + 可搜索分组弹层，工作台 & 图谱共用） */}
         {/* =============================================================== */}
         {spaces.length > 0 && view !== 'telemetry' && (
-          <div className="flex flex-wrap items-center gap-1.5 border-b border-border/60 bg-background px-4 py-2">
-            <span className="mr-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-              空间视角
-            </span>
-            {spaces.map((sp) => {
-              const active = sp.spaceId === activeSpace?.spaceId;
-              return (
-                <button
-                  key={sp.spaceId}
-                  type="button"
-                  onClick={() => {
-                    setActiveSpaceId(sp.spaceId);
-                    setQuery('');
-                    setSelectedRef(
-                      sp.docs[0] ? { spaceId: sp.spaceId, relPath: sp.docs[0].relPath } : null
-                    );
-                  }}
-                  className={cn(
-                    'inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors',
-                    active
-                      ? 'bg-teal-500/12 text-teal-800 dark:text-teal-200 ring-1 ring-inset ring-teal-500/30'
-                      : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground'
-                  )}
-                >
-                  <span
-                    className={cn(
-                      'h-1.5 w-1.5 rounded-full',
-                      active ? 'bg-teal-600 dark:bg-teal-400' : 'bg-muted-foreground/45'
-                    )}
-                  />
-                  <span>{sp.label}</span>
-                  <span className="font-mono text-[10px] opacity-70">{sp.docCount}</span>
-                </button>
+          <MemorySpaceBar
+            spaces={spaces}
+            activeSpaceId={activeSpace?.spaceId ?? ''}
+            onSelect={(sp) => {
+              setActiveSpaceId(sp.spaceId);
+              setQuery('');
+              setSelectedRef(
+                sp.docs[0] ? { spaceId: sp.spaceId, relPath: sp.docs[0].relPath } : null
               );
-            })}
-          </div>
+            }}
+          />
         )}
 
         {/* =============================================================== */}

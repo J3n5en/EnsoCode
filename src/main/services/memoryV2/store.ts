@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   buildFrozenMemorySnapshot,
+  computeSpaceActivity,
   deriveAbstractFromBody,
   deriveTitleFromBody,
   estimateTextTokens,
@@ -20,6 +21,7 @@ import {
   parseMemoryMarkdown,
   renderIndexMarkdown,
   serializeMemoryMarkdown,
+  sortMemorySpaces,
   spaceIdToSubdir,
   subdirToSpaceId,
 } from '@shared/memory/v2';
@@ -694,11 +696,15 @@ export class MemoryV2Store {
             : spaceId.startsWith('bot:')
               ? 'bot'
               : 'chat';
+      const activity = computeSpaceActivity(docs);
       spaces.push({
         spaceId,
         label: labeler(spaceId),
         kind,
         docCount: docs.length,
+        totalUsage: activity.totalUsage,
+        lastActiveAt: activity.lastActiveAt,
+        activityScore: activity.activityScore,
         docs: docs.map((d) => ({
           id: d.id,
           relPath: d.relPath,
@@ -716,12 +722,7 @@ export class MemoryV2Store {
         })),
       });
     }
-    spaces.sort((a, b) => {
-      if (a.spaceId === 'global') return -1;
-      if (b.spaceId === 'global') return 1;
-      return b.docCount - a.docCount || a.label.localeCompare(b.label);
-    });
-    return spaces;
+    return sortMemorySpaces(spaces, 'activity');
   }
 
   /** 扫描磁盘全部 .md，100ms 无损重建 docs + docs_fts + INDEX.md */
