@@ -25,15 +25,34 @@ export class WorkspaceBranchError extends Error {
   }
 }
 
+/**
+ * 只读 git 查询的上限：卡住的 git（锁、巨型未跟踪目录、挂掉的文件系统）不能让分支请求永远不回。
+ * 低于远端手机 30s 的后台请求超时，让宿主先给出明确错误。
+ */
+export const GIT_READ_TIMEOUT_MS = 10_000;
+
 function git(cwd: string, ...args: string[]): Promise<string> {
+  return gitRun(cwd, args);
+}
+
+function gitRun(cwd: string, args: string[], timeoutMs?: number): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       'git',
       args,
-      { cwd, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 },
+      {
+        cwd,
+        encoding: 'utf8',
+        maxBuffer: 4 * 1024 * 1024,
+        ...(timeoutMs ? { timeout: timeoutMs, killSignal: 'SIGKILL' as const } : {}),
+      },
       (error, stdout, stderr) => {
-        if (error) reject(new WorkspaceBranchError('git-error', stderr.trim() || error.message));
-        else resolve(stdout);
+        if (!error) resolve(stdout);
+        else if (timeoutMs && error.killed)
+          reject(
+            new WorkspaceBranchError('git-error', `git ${args[0]} timed out after ${timeoutMs}ms`)
+          );
+        else reject(new WorkspaceBranchError('git-error', stderr.trim() || error.message));
       }
     );
   });
@@ -48,8 +67,13 @@ export interface GitWorkspaceBranches {
   branches: { name: string; worktreePath?: string }[];
 }
 
-export async function readWorkspaceBranches(cwd: string): Promise<GitWorkspaceBranches> {
-  const gitDir = (await git(cwd, 'rev-parse', '--absolute-git-dir')).replace(/\r?\n$/, '');
+export async function readWorkspaceBranches(
+  cwd: string,
+  options: { timeoutMs?: number } = {}
+): Promise<GitWorkspaceBranches> {
+  const timeoutMs = options.timeoutMs ?? GIT_READ_TIMEOUT_MS;
+  const read = (...args: string[]) => gitRun(cwd, args, timeoutMs);
+  const gitDir = (await read('rev-parse', '--absolute-git-dir')).replace(/\r?\n$/, '');
   const busy = [
     'MERGE_HEAD',
     'CHERRY_PICK_HEAD',
@@ -61,13 +85,13 @@ export async function readWorkspaceBranches(cwd: string): Promise<GitWorkspaceBr
   ].some((marker) => existsSync(join(gitDir, marker)));
   const [current, head, refs, worktrees, status, originHead, configuredDefault] = await Promise.all(
     [
-      git(cwd, 'symbolic-ref', '--quiet', '--short', 'HEAD').catch(() => ''),
-      git(cwd, 'rev-parse', '--verify', 'HEAD').catch(() => ''),
-      git(cwd, 'for-each-ref', '--format=%(refname:strip=2)', 'refs/heads/'),
-      git(cwd, 'worktree', 'list', '--porcelain', '-z'),
-      busy ? Promise.resolve('') : git(cwd, 'status', '--porcelain=v1', '--untracked-files=all'),
-      git(cwd, 'symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD').catch(() => ''),
-      git(cwd, 'config', '--get', 'init.defaultBranch').catch(() => ''),
+      read('symbolic-ref', '--quiet', '--short', 'HEAD').catch(() => ''),
+      read('rev-parse', '--verify', 'HEAD').catch(() => ''),
+      read('for-each-ref', '--format=%(refname:strip=2)', 'refs/heads/'),
+      read('worktree', 'list', '--porcelain', '-z'),
+      busy ? Promise.resolve('') : read('status', '--porcelain=v1', '--untracked-files=all'),
+      read('symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD').catch(() => ''),
+      read('config', '--get', 'init.defaultBranch').catch(() => ''),
     ]
   );
   const occupied = new Map<string, string>();

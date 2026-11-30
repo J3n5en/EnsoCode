@@ -96,7 +96,10 @@ const MAX_RECENT_SENDS = 200;
 const WATCH_MS = 2_000;
 /** 连续多少轮 rehello-watch 后仍无回包的挂死请求直接超时收口，避免每 60s 无限空转 */
 const MAX_PENDING_REHELLOS = 3;
-/** 低优后台通道（worktree:list 等）单次超时：直接收口，不因慢 git 命令逼迫整个主 slot 反复 rehello */
+/**
+ * 低优后台通道（worktree:list 等）单次超时：按墙钟直接收口，不看链路与 slot 是否就绪。
+ * 不因慢 git 命令逼迫整个主 slot 反复 rehello，也不让切后台/离线期间的请求无限挂着。
+ */
 const BACKGROUND_INVOKE_TIMEOUT_MS = 30_000;
 /**
  * 幂等只读通道：rehello-watch 时换新 req id 重发。宿主按 id 去重，原 id 若已被受理但
@@ -111,6 +114,7 @@ const REKEY_READ_CHANNELS: ReadonlySet<string> = new Set([
 const BACKGROUND_IDLE_CHANNELS: ReadonlySet<string> = new Set([
   'worktree:list',
   'worktree:statuses',
+  IPC_CHANNELS.WORKTREE_BRANCHES,
   'projects:get-icon',
   'projects:get-icons',
   'updater:getState',
@@ -330,24 +334,11 @@ export class DeskTunnel {
   }
 
   private watch(): void {
+    this.expireBackground(Date.now());
     if (this.online) {
       const now = Date.now();
       let acked = false;
       for (const slot of this.slots.values()) {
-        // 先独立收口超时的低优后台请求（worktree:list 等），不让单个慢 git 命令拖着主 slot 反复 rehello
-        if (slot.ready) {
-          for (const [id, entry] of [...slot.pending]) {
-            const ch = entry.message.ch ?? '';
-            if (
-              BACKGROUND_IDLE_CHANNELS.has(ch) &&
-              now - entry.at >= BACKGROUND_INVOKE_TIMEOUT_MS
-            ) {
-              slot.pending.delete(id);
-              this.note(`bg-timeout ${slot.cid.slice(0, 4)} ${ch} ${now - entry.at}ms`);
-              entry.reject(new Error('remote-invoke-timeout'));
-            }
-          }
-        }
         let oldestId: number | undefined;
         let oldest:
           | {
@@ -398,6 +389,26 @@ export class DeskTunnel {
       }
     }
     this.reportResuming();
+  }
+
+  /**
+   * 独立收口超时的低优后台请求（worktree:list 等）：不论在线、slot 是否就绪都按墙钟判断，
+   * 同时从离线队列摘掉，续上后不再补发，宿主迟到的回包按 id 找不到而被忽略
+   */
+  private expireBackground(now: number): void {
+    for (const slot of this.slots.values()) {
+      for (const [id, entry] of [...slot.pending]) {
+        const ch = entry.message.ch ?? '';
+        if (!BACKGROUND_IDLE_CHANNELS.has(ch) || now - entry.at < BACKGROUND_INVOKE_TIMEOUT_MS)
+          continue;
+        slot.pending.delete(id);
+        slot.queue = slot.queue.filter(
+          (message) => message !== entry.message && !('id' in message && message.id === id)
+        );
+        this.note(`bg-timeout ${slot.cid.slice(0, 4)} ${ch} ${now - entry.at}ms`);
+        entry.reject(new Error('remote-invoke-timeout'));
+      }
+    }
   }
 
   private reportResuming(): void {

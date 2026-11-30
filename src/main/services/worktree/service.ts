@@ -10,20 +10,38 @@ import { execFile } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { mapLimited } from '../../../shared/coalesceRuns';
 import type { SessionWorktree, WorktreeStatus } from '../../../shared/types/worktree';
 import { copyWorktreeIncludes } from './include';
 import { seedWorktreeDependencies } from './seed';
 import { worktreeTrash } from './trash';
 
 function git(cwd: string, ...args: string[]): Promise<string> {
+  return gitRun(cwd, args);
+}
+
+/** 只读状态查询的上限：一个卡住的 worktree 不能拖住整张状态表 */
+export const WORKTREE_STATUS_GIT_TIMEOUT_MS = 10_000;
+
+class GitTimeoutError extends Error {}
+
+function gitRun(cwd: string, args: string[], timeoutMs?: number): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd, encoding: 'utf8' }, (error, stdout, stderr) => {
-      if (error) {
-        reject(new Error(`git ${args[0]} failed: ${stderr.trim() || error.message}`));
-      } else {
-        resolve(stdout.trim());
+    execFile(
+      'git',
+      args,
+      {
+        cwd,
+        encoding: 'utf8',
+        ...(timeoutMs ? { timeout: timeoutMs, killSignal: 'SIGKILL' as const } : {}),
+      },
+      (error, stdout, stderr) => {
+        if (!error) resolve(stdout.trim());
+        else if (timeoutMs && error.killed)
+          reject(new GitTimeoutError(`git ${args[0]} timed out after ${timeoutMs}ms`));
+        else reject(new Error(`git ${args[0]} failed: ${stderr.trim() || error.message}`));
       }
-    });
+    );
   });
 }
 
@@ -207,28 +225,67 @@ export async function probeDispatchBase(input: DispatchBaseProbeInput): Promise<
   return facts;
 }
 
-/** worktree 轻量状态：存在性 / 未提交 / 领先 base 的提交数 */
-export async function worktreeStatus(record: SessionWorktree): Promise<WorktreeStatus> {
-  if (
-    !existsSync(record.path) ||
-    !(await gitOk(record.path, 'rev-parse', '--is-inside-work-tree'))
-  ) {
+/**
+ * worktree 轻量状态：存在性 / 未提交 / 领先 base 的提交数。
+ * git 超时直接抛错：卡住不等于不存在，也不等于干净
+ */
+export async function worktreeStatus(
+  record: SessionWorktree,
+  options: { timeoutMs?: number } = {}
+): Promise<WorktreeStatus> {
+  const timeoutMs = options.timeoutMs ?? WORKTREE_STATUS_GIT_TIMEOUT_MS;
+  const read = (cwd: string, ...args: string[]) => gitRun(cwd, args, timeoutMs);
+  const ok = (cwd: string, ...args: string[]) =>
+    read(cwd, ...args).then(
+      () => true,
+      (error: unknown) => {
+        if (error instanceof GitTimeoutError) throw error;
+        return false;
+      }
+    );
+  if (!existsSync(record.path) || !(await ok(record.path, 'rev-parse', '--is-inside-work-tree'))) {
     return { exists: false, dirty: false, ahead: 0 };
   }
-  const porcelain = await git(record.path, 'status', '--porcelain');
+  const porcelain = await read(record.path, 'status', '--porcelain');
   const dirty = porcelain.length > 0;
   // base 分支可能已被删，回退 baseCommit
   const base =
-    record.baseBranch && (await gitOk(record.repoPath, 'rev-parse', '--verify', record.baseBranch))
+    record.baseBranch && (await ok(record.repoPath, 'rev-parse', '--verify', record.baseBranch))
       ? record.baseBranch
       : record.baseCommit;
   let ahead = 0;
   try {
-    ahead = Number.parseInt(await git(record.path, 'rev-list', '--count', `${base}..HEAD`), 10);
-  } catch {
+    ahead = Number.parseInt(await read(record.path, 'rev-list', '--count', `${base}..HEAD`), 10);
+  } catch (error) {
+    if (error instanceof GitTimeoutError) throw error;
     // base commit 被 GC 等极端情况：视为 0，不阻塞状态展示
   }
   return { exists: true, dirty, ahead: Number.isFinite(ahead) ? ahead : 0 };
+}
+
+/**
+ * 全部 worktree 状态（限并发）。单条出错（含 git 超时）不丢弃也不当干净：
+ * 给出带 error 的条目，消费方按「未知」处理，其余照常返回
+ */
+export async function collectWorktreeStatuses(
+  records: readonly SessionWorktree[],
+  concurrency: number,
+  statusOf: (record: SessionWorktree) => Promise<WorktreeStatus> = worktreeStatus
+): Promise<Record<string, WorktreeStatus>> {
+  const entries = await mapLimited(records, concurrency, async (record) => {
+    try {
+      return [record.conversationId, await statusOf(record)] as const;
+    } catch (error) {
+      const status: WorktreeStatus = {
+        exists: true,
+        dirty: false,
+        ahead: 0,
+        error: error instanceof Error ? error.message : String(error),
+      };
+      return [record.conversationId, status] as const;
+    }
+  });
+  return Object.fromEntries(entries);
 }
 
 /** 主工作树是否干净（Move to worktree 前置检查）。非 git 目录抛错。 */
