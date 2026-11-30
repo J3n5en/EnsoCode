@@ -62,6 +62,9 @@ export const SETTINGS_DATA_COVERAGE = {
   memoryDeepDreamEnabled: excluded(
     'Deep agentic memory dreaming preference; not an Enso capability.'
   ),
+  memoryDistillReasoning: excluded(
+    'Memory consolidation reasoning depth preference; not an Enso capability.'
+  ),
   memoryDistillWindowMinutes: excluded(
     'Memory distillation batching window; not an Enso capability.'
   ),
@@ -282,6 +285,9 @@ export const SETTINGS_ACTION_COVERAGE = {
   setMemoryDistillEnabled: excluded('Memory auto-distillation preference; not an Enso capability.'),
   setMemoryDeepDreamEnabled: excluded(
     'Deep agentic memory dreaming preference; not an Enso capability.'
+  ),
+  setMemoryDistillReasoning: excluded(
+    'Memory consolidation reasoning depth preference; not an Enso capability.'
   ),
   setMemoryDistillWindowMinutes: excluded(
     'Memory distillation batching window; not an Enso capability.'

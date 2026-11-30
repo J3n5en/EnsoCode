@@ -1737,6 +1737,23 @@ async function distillCompletion(): Promise<Complete | null> {
   return remoteDistillCompletion(state);
 }
 
+function parseDistillReasoning(raw: unknown): ThinkingLevel | 'off' | undefined {
+  if (raw === 'off') return 'off';
+  if (typeof raw === 'string' && THINKING_LEVELS.includes(raw as ThinkingLevel)) {
+    return raw as ThinkingLevel;
+  }
+  return undefined;
+}
+
+function distillCompletionTimeoutMs(reasoning: ThinkingLevel | 'off' | undefined): number {
+  const base = titleSummaryTimeoutMs(1);
+  if (!reasoning || reasoning === 'off' || reasoning === 'minimal' || reasoning === 'low') {
+    return base;
+  }
+  if (reasoning === 'medium') return Math.max(base, 90_000);
+  return Math.max(base, 150_000);
+}
+
 async function remoteDistillCompletion(
   state: Record<string, unknown> | undefined
 ): Promise<Complete | null> {
@@ -1745,12 +1762,15 @@ async function remoteDistillCompletion(
   // （标题总结要快而便宜，提炼要质量，两者诉求不同）
   const candidates = await remoteCandidates(state, state.memoryDistillModel);
   if (candidates.length === 0) return null;
+  const reasoning = parseDistillReasoning(state.memoryDistillReasoning);
+  const timeoutMs = distillCompletionTimeoutMs(reasoning);
   return (systemPrompt, userText, options) =>
     completeText({
       systemPrompt,
       userText,
       candidates,
-      timeoutMs: titleSummaryTimeoutMs(1),
+      timeoutMs,
+      ...(reasoning ? { reasoning } : {}),
       ...(options?.messages && options.messages.length > 0
         ? { messages: options.messages.map((m) => ({ role: m.role, content: m.content })) }
         : {}),

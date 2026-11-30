@@ -91,6 +91,8 @@ enso config get providers.<id>            # apiKey、Authorization 等显示为 
 
 `memoryDeepDreamEnabled`（布尔，缺省 `false`）控制自动睡眠整理是否启用多轮工具调用与只读代码核对的深度 Agentic Dream 模式（开启后按独立的 24 小时 / 10 个待整理会话节律触发；手动触发不受此开关限制）。只接受布尔值，热生效，无需重启，不参与配置同步。
 
+`memoryDistillReasoning`（`null` / `"off"` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`，缺省 `null`）控制记忆整理模型（睡眠整理、深度整理与智能浓缩迁移）的推理深度；`null` 表示跟随模型默认，`"off"` 表示显式关闭推理。热生效，无需重启，不参与配置同步。
+
 秘书的「完全放行时信任这个插件」不在 `settings.json` 里，CLI 读不到也写不了：它存在秘书档案 `profile.json` 的 `trustedPluginIds`（插件 id 列表，缺省或空表示一个都不信任），只能在「设置 → 秘书 → 插件」里勾，秘书自己的配置提案也改不了。`set trustedPluginIds …` 按未登记字段拒绝，所以 `policy.ts` 不需要为它加规则。打开后，只要秘书会话是「完全放行」档，这个插件的非只读工具就不再逐次确认，不论这一轮由谁触发（owner 本人、会话回传、触发器、定时，或群成员等外部消息）；受保护动作底线照常生效（打开「受保护动作确认」时，`telegram_reply` 这类外发工具仍按底线弹卡）。改动在秘书会话空闲后重建时生效，正在跑的一轮沿用旧名单。
 
 部分设置本来就只对新会话生效，例如 `subagentModels`、`subagentAllowedModes`、`editMode`、`rtkEnabled`。CLI 写入后，它们的行为与在设置页修改一致。

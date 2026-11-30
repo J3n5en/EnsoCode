@@ -20,6 +20,7 @@ import {
   DREAM_SPACE_MERGE_PRESSURE,
   DREAM_SPACE_SOFT_CAP,
   formatBoundedWorkspaceCatalog,
+  isPlaceholderDeleteReason,
   releaseDreamLease,
   runDreamStage1Pending,
 } from './dream';
@@ -561,6 +562,9 @@ export async function runAgenticDream(
             typeof act.reason === 'string' && act.reason.trim()
               ? act.reason.trim()
               : 'deep_dream_prune';
+          if (isPlaceholderDeleteReason(reason)) {
+            return { done: false, output: `Skipped placeholder delete for ${norm}.` };
+          }
           const del = store.deleteDoc(spaceId, norm, reason);
           if (!del.deleted) return { done: false, output: `Not found: ${norm}` };
           existingPathSet.delete(norm);

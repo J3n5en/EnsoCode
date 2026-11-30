@@ -26,6 +26,7 @@ import {
   DREAM_STAGE1_SYSTEM_PROMPT,
   formatBoundedWorkspaceCatalog,
   isEmptyTranscript,
+  isPlaceholderDeleteReason,
   isStaleCandidateDoc,
   markSessionPendingDream,
   runDreamCycle,
@@ -1205,6 +1206,65 @@ describe('L2 sessionSearch & v1→v2 Migration', () => {
     expect(active.totalUsage).toBe(4);
     expect(active.lastActiveAt).toBeTruthy();
     expect((active.activityScore ?? 0) > (spaces[2].activityScore ?? 0)).toBe(true);
+    store.close();
+  });
+
+  it('Stage 2 拦截模型输出的占位/不执行 delete，防止误删已有记忆', async () => {
+    expect(isPlaceholderDeleteReason('占位：本操作不执行，仅示意——本次保留不删')).toBe(true);
+    expect(isPlaceholderDeleteReason('placeholder dry-run do not delete')).toBe(true);
+    expect(isPlaceholderDeleteReason('superseded by newer architecture decision')).toBe(false);
+
+    const dir = makeTempDir('enso-placeholder-del-');
+    const store = new MemoryV2Store(dir);
+    store.writeDoc({
+      spaceId: 'proj:safe',
+      relPath: 'decisions/v1-decisions.md',
+      title: '历史决策汇总',
+      body: '重要历史决策内容',
+      source: 'migrated',
+      allowResurrect: true,
+    });
+    store.db
+      .prepare(
+        `INSERT INTO session_cursors
+         (session_id, space_id, session_file, stage1_status, rollout_summary, raw_memory, consumed_in_s2, updated_at)
+         VALUES ('s-guard', 'proj:safe', '/tmp/s.jsonl', 'done', '新增部署策略', '- 按需部署', 0, ?)`
+      )
+      .run(new Date().toISOString());
+
+    const res = await runDreamStage2(store, 'proj:safe', async () =>
+      JSON.stringify({
+        summary: '更新部署策略',
+        operations: [
+          {
+            op: 'delete',
+            path: 'decisions/v1-decisions.md',
+            reason: '占位：本操作不执行，仅示意——本次保留不删。',
+          },
+          {
+            op: 'upsert',
+            path: 'decisions/deploy.md',
+            title: '按需部署',
+            abstract: '改为按需触发',
+            body: '部署改为按需触发。',
+            reason: '新决策',
+          },
+        ],
+      })
+    );
+
+    expect(res.applied).toBe(1);
+    // 占位 delete 被安全拦截，原文件完好无损
+    expect(store.readDoc('proj:safe', 'decisions/v1-decisions.md')).not.toBeNull();
+    const deployDoc = store.readDoc('proj:safe', 'decisions/deploy.md');
+    expect(deployDoc).not.toBeNull();
+    // 血缘来源自动带出 session_cursors 提炼摘要
+    expect(deployDoc?.derivedSessions).toEqual([
+      expect.objectContaining({
+        sessionId: 's-guard',
+        rolloutSummary: '新增部署策略',
+      }),
+    ]);
     store.close();
   });
 });

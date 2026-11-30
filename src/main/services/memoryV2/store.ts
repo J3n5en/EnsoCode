@@ -460,6 +460,9 @@ export class MemoryV2Store {
     let lastUsedAt = row?.last_used_at ?? null;
 
     const links = extractWikiLinks(parsed.body, normRel);
+    const derivedFrom = parsed.frontmatter.derivedFrom;
+    const derivedSessions =
+      derivedFrom && derivedFrom.length > 0 ? this.lookupDerivedSessions(derivedFrom) : undefined;
     const doc: MemoryV2Doc = {
       id,
       spaceId,
@@ -473,7 +476,8 @@ export class MemoryV2Store {
       source: parsed.frontmatter.source,
       createdAt: parsed.frontmatter.createdAt,
       updatedAt: parsed.frontmatter.updatedAt,
-      ...(parsed.frontmatter.derivedFrom ? { derivedFrom: parsed.frontmatter.derivedFrom } : {}),
+      ...(derivedFrom ? { derivedFrom } : {}),
+      ...(derivedSessions && derivedSessions.length > 0 ? { derivedSessions } : {}),
       usageCount,
       lastUsedAt,
     };
@@ -502,6 +506,31 @@ export class MemoryV2Store {
     const split = splitDocId(id);
     if (!split) return null;
     return this.readDoc(split.spaceId, split.relPath, opts);
+  }
+
+  /** 按 session_id 批量查 session_cursors 的提炼摘要，供前端把原始 UUID 渲染为人类可读血缘来源 */
+  private lookupDerivedSessions(
+    sessionIds: readonly string[]
+  ): { sessionId: string; rolloutSummary: string | null; updatedAt: string | null }[] {
+    const uniq = [...new Set(sessionIds.filter(Boolean))].slice(0, 12);
+    if (uniq.length === 0) return [];
+    const placeholders = uniq.map(() => '?').join(',');
+    const rows = this.db
+      .prepare(
+        `SELECT session_id, rollout_summary, updated_at
+         FROM session_cursors
+         WHERE session_id IN (${placeholders})`
+      )
+      .all(...uniq) as {
+      session_id: string;
+      rollout_summary: string | null;
+      updated_at: string | null;
+    }[];
+    return rows.map((r) => ({
+      sessionId: r.session_id,
+      rolloutSummary: r.rollout_summary,
+      updatedAt: r.updated_at,
+    }));
   }
 
   /**

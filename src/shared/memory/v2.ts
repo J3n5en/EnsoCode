@@ -32,6 +32,12 @@ export interface MemoryV2Frontmatter {
   derivedFrom?: string[];
 }
 
+export interface MemoryV2DerivedSessionMeta {
+  sessionId: string;
+  rolloutSummary?: string | null;
+  updatedAt?: string | null;
+}
+
 export interface MemoryV2Doc {
   /** 逻辑唯一键：`${spaceId}/${relPath}` */
   id: string;
@@ -49,6 +55,8 @@ export interface MemoryV2Doc {
   createdAt: string;
   updatedAt: string;
   derivedFrom?: string[];
+  /** 来源会话的提炼摘要元数据（从 session_cursors 关联，用于展示人类可读血缘信息） */
+  derivedSessions?: MemoryV2DerivedSessionMeta[];
   usageCount: number;
   lastUsedAt: string | null;
 }
