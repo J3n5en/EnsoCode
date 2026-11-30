@@ -156,12 +156,6 @@ function session(options: Record<string, unknown>) {
   return value;
 }
 
-async function settle(): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setImmediate(resolve);
-  await promise;
-}
-
 async function until(check: () => boolean, ms = 5000): Promise<void> {
   const deadline = Date.now() + ms;
   while (!check()) {
@@ -280,8 +274,7 @@ describe('release-parent ifIdle 不打断还在跑的子代理', () => {
       finishRound(ctx.childSession, '做完了');
       await until(() =>
         ctx.events.some(
-          (event) =>
-            event.type === 'turn-completed' && event.identity.sessionId === child.sessionId
+          (event) => event.type === 'turn-completed' && event.identity.sessionId === child.sessionId
         )
       );
       await release(ctx, 'rel-idle');
