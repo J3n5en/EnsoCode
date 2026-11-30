@@ -623,7 +623,7 @@ export function startAgentWorker(options: { restartCheckpointFile?: string } = {
       p.reject(new Error('agent worker exited'));
     }
     // 会话树随 worker 进程一起销毁，release 已达成；不唤醒就只能等到 8 秒超时报失败
-    resolveAllReleaseWaiters();
+    resolveAllReleaseWaiters(swap.swap);
     if (swap.swap) {
       // 优雅重启：会话不算失败，下一代按断点重建并接着跑；先重发 spawn，再发换代期间排队的命令
       commandsPending = [...swap.replay, ...commandsPending];
@@ -2925,13 +2925,19 @@ function resolveReleaseWaiters(event: AgentWorkerEvent): void {
   for (const resolve of waiters) resolve();
 }
 
-function resolveAllReleaseWaiters(): void {
+/** swapped：优雅换代时会话按断点在下一代重建，仅空闲释放并未达成，按未释放收口让调用方稍后重试 */
+function resolveAllReleaseWaiters(swapped: boolean): void {
   const waiters = [...releaseWaiters.values()].flat();
   releaseWaiters.clear();
   for (const resolve of waiters) resolve();
   const idleResolvers = [...pendingIdleReleases.values()];
   pendingIdleReleases.clear();
-  for (const resolve of idleResolvers) resolve({ ok: true, released: true });
+  for (const resolve of idleResolvers)
+    resolve(
+      swapped
+        ? { ok: false, released: false, error: 'agent worker restarting' }
+        : { ok: true, released: true }
+    );
 }
 
 /**
@@ -2989,6 +2995,8 @@ export function releaseParentSession(
 export function releaseParentSessionIfIdle(identity: SessionIdentity): Promise<IdleReleaseResult> {
   if (
     !workerReady &&
+    // 优雅换代窗口：会话会在下一代按断点重建，命令要排给下一代
+    !gracefulRestart.pending &&
     !('parent' in identity) &&
     !commandsPending.some(
       (command) =>
