@@ -60,7 +60,7 @@ GitHub Release builds (version via ldflags) check for a newer release at startup
 
 ## Docker
 
-Public image at `ghcr.io/j3n5en/enso-relay` (`linux/amd64`, `linux/arm64`), no login needed. A release tag is published as that version and `latest`; a manual workflow run is tagged `edge` — for trying unreleased builds, not for production.
+Public image at `ghcr.io/j3n5en/enso-relay` (`linux/amd64`, `linux/arm64`), no login needed. A release tag is published as that version and `latest`; a manual workflow run is tagged `edge` — for trying unreleased builds, not for production. Every beta build from `main` is published as `beta` and `X.Y.Z-beta.N` (also `vX.Y.Z-beta.N`), matching the desktop beta channel; it never moves `latest`.
 
 ```bash
 docker run -d --name enso-relay --restart unless-stopped \

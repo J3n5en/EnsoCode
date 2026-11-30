@@ -4,6 +4,7 @@ name: Beta
 # 版本号 <package.json 的下一个 patch>-beta.<N> 只在 CI 里算，不提交回仓库；
 # N 是 HEAD 相对当前正式版 tag 的 first-parent 提交数，每个正式版之后从 1 重新数（见 scripts/beta-release.mjs）。
 # 正式版仍由手动推 vX.Y.Z tag 走 Build；预发布 tag 不触发 Build / Publish Server / Relay Docker。
+# relay Docker 镜像随同一版本号经 workflow_call 推到 GHCR 的 beta / X.Y.Z-beta.N / vX.Y.Z-beta.N（不动 latest）；推送失败不影响桌面内测。
 # 服务端 npm 预发布版本随桌面内测同一版本号发到 @ensocode/server 的 beta dist-tag（不动 latest），版本号规则与桌面内测一致；发布失败不影响桌面内测。
 on:
   push:
@@ -104,6 +105,20 @@ jobs:
       dist-tag: beta
       dry-run: false
     secrets: inherit
+
+  relay-docker:
+    needs: [prepare, verify]
+    if: needs.prepare.outputs.skip != 'true'
+    # 多架构构建约 1 小时：新推送取消旧轮次，避免旧提交晚到把 beta tag 指回旧镜像
+    concurrency:
+      group: beta-relay-docker
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/relay-docker.yml
+    with:
+      beta-version: ${{ needs.prepare.outputs.version }}
 
   desktop:
     needs: [prepare, verify]
