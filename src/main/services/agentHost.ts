@@ -47,6 +47,7 @@ import { resolveImageGenerationConfig } from '@shared/imageGeneration';
 import { normalizeMaxActiveCoworkers } from '@shared/maxActiveCoworkers';
 import { mcpHeaders } from '@shared/mcpConfig';
 import { mcpTimeoutsForSpawn } from '@shared/mcpTimeout';
+import { MEMORY_V2_STANDING_PROMPT } from '@shared/memory/v2';
 import { pickModelCapabilityOverrides } from '@shared/modelCatalog';
 import { materializeProviders } from '@shared/modelDirectory';
 import { eligibleOauthPoolAccountKeys, isOauthAccountPool } from '@shared/oauthAccountPool';
@@ -182,6 +183,7 @@ import { resolveGlobalInstruction } from './instructionStore';
 import { refreshMcpOAuthAccess } from './mcpOAuthRefresh';
 import { getMcpOAuthStore } from './mcpOAuthStore';
 import { getMcpToolCatalog } from './mcpToolCatalog';
+import { getMemoryHotSnapshot } from './memoryHost';
 import { getModelDirectorySnapshot, onModelDirectoryChanged } from './modelDirectory';
 import { OAUTH_POOL_EXHAUSTED } from './oauthAccountPool';
 import {
@@ -1842,6 +1844,25 @@ export function spawnSession(
     sessionDisabledTools(state, projectId, extraDisabledTools, isComputerPlatformSupported()),
     secretary ? SECRETARY_ALWAYS_ENABLED_TOOLS : []
   );
+  // Memory v2 Frozen Snapshot：会话启动时一次性注入精简 L0/L1 热前缀（≤150 行），整场会话冻结保 Prompt Cache
+  let memorySnapshot = '';
+  if (!disabledTools.includes('memory')) {
+    try {
+      const projects = Array.isArray(state?.projects)
+        ? (state.projects as { id?: string; name?: string }[])
+        : [];
+      const projName = projectId ? projects.find((p) => p.id === projectId)?.name : undefined;
+      memorySnapshot =
+        getMemoryHotSnapshot({ projectId: projectId ?? null }, (sp) =>
+          sp === 'global'
+            ? 'Global'
+            : projectId && sp === `proj:${projectId}` && projName
+              ? projName
+              : sp
+        ) || MEMORY_V2_STANDING_PROMPT;
+    } catch {}
+  }
+  const finalSystemPromptAppend = [memorySnapshot, systemPromptAppend].filter(Boolean).join('\n\n');
   const loadHarnessAssets = state?.loadHarnessAssets === true;
   const trustedProjectCode = projectTrustedCode(state?.projects, projectId);
   const windowsLocalShell = parseWindowsLocalShell(state?.windowsLocalShell);
@@ -1947,7 +1968,7 @@ export function spawnSession(
     ...(remote ? { remote } : {}),
     ...(options?.rolePrompt ? { rolePrompt: options.rolePrompt } : {}),
     ...(promptKit.systemPrompt ? { systemPrompt: promptKit.systemPrompt } : {}),
-    ...(systemPromptAppend ? { systemPromptAppend } : {}),
+    ...(finalSystemPromptAppend ? { systemPromptAppend: finalSystemPromptAppend } : {}),
     ...(promptKit.systemPromptBoost ? { systemPromptBoost: promptKit.systemPromptBoost } : {}),
     ...(promptKit.refusalRetryPrompt ? { refusalRetryPrompt: promptKit.refusalRetryPrompt } : {}),
     ...(options?.bot ? { botMode: true } : {}),
@@ -2701,6 +2722,9 @@ export function completeText(input: {
   requestId?: string;
   systemPrompt: string;
   userText: string;
+  messages?: Array<{ role: 'user' | 'assistant'; content: string }>;
+  sessionId?: string;
+  cacheRetention?: 'none' | 'short' | 'long';
   candidates: SpawnModelConfig[];
   timeoutMs: number;
   maxTokens?: number;

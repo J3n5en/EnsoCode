@@ -156,9 +156,21 @@ import { renderHighlighted, useChatSearchHighlight } from './highlightQuery';
 import { InboundImageList } from './InboundImageList';
 import { GOAL_FRAME, GoalIcon, NOTICE_BOX, NOTICE_FRAME, NOTICE_ICON } from './injectedVisual';
 import { LocalFileTrigger, Markdown } from './Markdown';
-import { MemoryCaptureResult, MemorySearchResults } from './MemorySearchResults';
+import {
+  MemoryCaptureResult,
+  MemoryReadResult,
+  MemorySearchResults,
+  MemoryWriteResult,
+  SessionSearchResults,
+} from './MemorySearchResults';
 import { mentionChipClass } from './MentionChip';
-import { parseMemoryCapture, parseMemorySearchHits } from './memorySearchHits';
+import {
+  parseMemoryCapture,
+  parseMemoryRead,
+  parseMemorySearchHits,
+  parseMemoryWrite,
+  parseSessionSearchHits,
+} from './memorySearchHits';
 import { fileMentionBasename, splitInlineMentions, splitMentionRefs } from './mentionComposer';
 import { PrivacyMaskBadge } from './PrivacyMaskBadge';
 import { splitQuoteFences } from './quoteSelection';
@@ -3176,6 +3188,13 @@ function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
     expanded && item.name === 'memory_capture'
       ? parseMemoryCapture(item.output, item.memoryContent)
       : null;
+  const memoryRead = expanded && item.name === 'memory_read' ? parseMemoryRead(item.output) : null;
+  const memoryWrite =
+    expanded && item.name === 'memory_write'
+      ? parseMemoryWrite(item.output, item.memoryContent)
+      : null;
+  const sessionHits =
+    expanded && item.name === 'session_search' ? parseSessionSearchHits(item.output) : null;
   const subagentReceipt =
     expanded && item.name === 'subagent' && item.state !== 'error'
       ? parseSubagentReceipt(item.subagentOp, item.output)
@@ -3424,6 +3443,12 @@ function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
                 </div>
               ) : memoryHits ? (
                 <MemorySearchResults hits={memoryHits} />
+              ) : memoryRead ? (
+                <MemoryReadResult view={memoryRead} />
+              ) : memoryWrite ? (
+                <MemoryWriteResult view={memoryWrite} />
+              ) : sessionHits ? (
+                <SessionSearchResults hits={sessionHits} />
               ) : memoryCapture ? (
                 <MemoryCaptureResult view={memoryCapture} />
               ) : (

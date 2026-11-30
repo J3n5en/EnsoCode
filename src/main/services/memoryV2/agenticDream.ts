@@ -1,0 +1,811 @@
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  type MemoryV2DiffOp,
+  type MemoryV2DreamResult,
+  normalizeMemoryRelPath,
+} from '@shared/memory/v2';
+import { redactSecrets } from '@shared/redactSecrets';
+import {
+  type Complete,
+  type CompleteMessage,
+  looseParse,
+  type TranscriptMessage,
+} from '../memory/distill';
+import {
+  acquireDreamLease,
+  DREAM_MAX_NEW_DOCS_PER_CYCLE,
+  DREAM_SPACE_MERGE_PRESSURE,
+  DREAM_SPACE_SOFT_CAP,
+  formatBoundedWorkspaceCatalog,
+  releaseDreamLease,
+  runDreamStage1Pending,
+} from './dream';
+import { searchSessionTranscripts } from './sessionSearch';
+import type { MemoryV2Store } from './store';
+
+/**
+ * 深度 Agentic Dream 引擎（默认关闭，按需开启或手动触发）：
+ * 对齐 Anthropic《The components of agent memory》中的离线多轮整理 Agent 思路：
+ * - 多轮自主决策循环（硬上限 MAX_AGENTIC_STEPS = 8 步，单步最多 4 个并行动作）；
+ * - 可按需读取旧记忆正文、检索 L2 原始会话证据，并针对项目空间调用「只读沙箱代码工具」
+ *   （code_find / code_grep / code_read）核验代码库现状，主动发现并修正过时路径/架构决策；
+ * - 严格守住所有安全与防膨胀边界：单锁 dream_leases、Tombstone 禁复活、空间软上限、
+ *   路径越界/符号链接逃逸拦截、敏感文件（.env / 密钥）屏蔽、所有写入归档进可一键撤回 Diff。
+ */
+
+export const MAX_AGENTIC_STEPS = 8;
+const MAX_ACTIONS_PER_STEP = 4;
+const MAX_TOOL_OUTPUT_CHARS = 3_200;
+const CODE_READ_MAX_LINES = 120;
+const CODE_READ_MAX_CHARS = 8_000;
+const CODE_FIND_MAX_RESULTS = 30;
+const CODE_FIND_MAX_VISITED = 2_000;
+const CODE_GREP_MAX_RESULTS = 20;
+const CODE_GREP_MAX_FILE_BYTES = 256 * 1024;
+
+const IGNORED_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'dist',
+  'out',
+  'build',
+  '.next',
+  '.nuxt',
+  '.turbo',
+  'coverage',
+  '.cache',
+  'target',
+  'vendor',
+  '__pycache__',
+  '.venv',
+  'venv',
+]);
+
+const SENSITIVE_FILE_RE =
+  /(^|\/)(\.env(\..*)?|\.npmrc|\.netrc|id_rsa(\..*)?|id_ed25519(\..*)?|.*\.(pem|key|p12|pfx|jks|keystore|sqlite|sqlite3|db)|.*secrets?\.[^/]+|.*credentials?\.[^/]+)$/i;
+
+function resolveCanonicalRoot(projectRoot: string | null | undefined): string | null {
+  if (!projectRoot?.trim()) return null;
+  try {
+    const real = fs.realpathSync(projectRoot);
+    return fs.statSync(real).isDirectory() ? real : null;
+  } catch {
+    return null;
+  }
+}
+
+function isSensitiveRelPath(relPath: string): boolean {
+  const normalized = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  return SENSITIVE_FILE_RE.test(normalized);
+}
+
+/** 严格解析并校验目标路径是否位于 projectRoot 之内（防 ../ 与 symlink 逃逸 + 屏蔽密钥文件） */
+export function resolveSafeProjectPath(
+  projectRoot: string,
+  relPath: string
+): { ok: true; fullPath: string; relPath: string } | { ok: false; error: string } {
+  const rootReal = resolveCanonicalRoot(projectRoot);
+  if (!rootReal) return { ok: false, error: 'Project root is unavailable.' };
+  const cleaned = relPath.replace(/\\/g, '/').trim();
+  if (!cleaned || cleaned.includes('\0') || path.isAbsolute(cleaned)) {
+    return { ok: false, error: 'Path must be a safe relative path inside the project root.' };
+  }
+  const candidate = path.resolve(rootReal, cleaned);
+  if (candidate !== rootReal && !candidate.startsWith(`${rootReal}${path.sep}`)) {
+    return { ok: false, error: 'Path escapes the project root.' };
+  }
+  if (!fs.existsSync(candidate)) {
+    return { ok: false, error: `Path does not exist: ${cleaned}` };
+  }
+  let realTarget: string;
+  try {
+    realTarget = fs.realpathSync(candidate);
+  } catch {
+    return { ok: false, error: `Cannot resolve path: ${cleaned}` };
+  }
+  if (realTarget !== rootReal && !realTarget.startsWith(`${rootReal}${path.sep}`)) {
+    return { ok: false, error: 'Symlink target escapes the project root.' };
+  }
+  const safeRel = path.relative(rootReal, realTarget).replace(/\\/g, '/');
+  if (isSensitiveRelPath(safeRel)) {
+    return { ok: false, error: 'Access to sensitive/secret files is blocked.' };
+  }
+  return { ok: true, fullPath: realTarget, relPath: safeRel };
+}
+
+/** 只读沙箱工具：按子串/后缀查找项目文件 */
+export function sandboxCodeFind(projectRoot: string, pattern: string): string[] {
+  const rootReal = resolveCanonicalRoot(projectRoot);
+  if (!rootReal) return [];
+  const needle = pattern.trim().toLowerCase().replace(/^\*+/, '').replace(/\*+$/, '');
+  const results: string[] = [];
+  let visited = 0;
+
+  const walk = (dir: string) => {
+    if (results.length >= CODE_FIND_MAX_RESULTS || visited >= CODE_FIND_MAX_VISITED) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (results.length >= CODE_FIND_MAX_RESULTS || visited >= CODE_FIND_MAX_VISITED) return;
+      if (ent.isSymbolicLink()) continue;
+      if (IGNORED_DIRS.has(ent.name)) continue;
+      if (ent.name.startsWith('.') && ent.name !== '.github') continue;
+      visited += 1;
+      const full = path.join(dir, ent.name);
+      const rel = path.relative(rootReal, full).replace(/\\/g, '/');
+      if (ent.isDirectory()) {
+        walk(full);
+      } else if (ent.isFile()) {
+        if (isSensitiveRelPath(rel)) continue;
+        if (!needle || rel.toLowerCase().includes(needle)) {
+          results.push(rel);
+        }
+      }
+    }
+  };
+
+  walk(rootReal);
+  return results;
+}
+
+/** 只读沙箱工具：在项目代码库内有界全文检索（跳过二进制/大文件/密钥） */
+export function sandboxCodeGrep(
+  projectRoot: string,
+  query: string,
+  subdir?: string
+): { file: string; line: number; text: string }[] {
+  const rootReal = resolveCanonicalRoot(projectRoot);
+  const needle = query.trim().toLowerCase();
+  if (!rootReal || needle.length < 2) return [];
+
+  let startDir = rootReal;
+  if (subdir?.trim()) {
+    const checked = resolveSafeProjectPath(rootReal, subdir);
+    if (!checked.ok) return [];
+    if (!fs.statSync(checked.fullPath).isDirectory()) return [];
+    startDir = checked.fullPath;
+  }
+
+  const hits: { file: string; line: number; text: string }[] = [];
+  let visited = 0;
+
+  const walk = (dir: string) => {
+    if (hits.length >= CODE_GREP_MAX_RESULTS || visited >= CODE_FIND_MAX_VISITED) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (hits.length >= CODE_GREP_MAX_RESULTS || visited >= CODE_FIND_MAX_VISITED) return;
+      if (ent.isSymbolicLink()) continue;
+      if (IGNORED_DIRS.has(ent.name)) continue;
+      if (ent.name.startsWith('.') && ent.name !== '.github') continue;
+      visited += 1;
+      const full = path.join(dir, ent.name);
+      const rel = path.relative(rootReal, full).replace(/\\/g, '/');
+      if (ent.isDirectory()) {
+        walk(full);
+        continue;
+      }
+      if (!ent.isFile() || isSensitiveRelPath(rel)) continue;
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(full);
+      } catch {
+        continue;
+      }
+      if (stat.size === 0 || stat.size > CODE_GREP_MAX_FILE_BYTES) continue;
+      let buf: Buffer;
+      try {
+        buf = fs.readFileSync(full);
+      } catch {
+        continue;
+      }
+      // 简单二进制文件检测（含 NUL 字节则跳过）
+      if (buf.subarray(0, Math.min(buf.length, 512)).includes(0)) continue;
+      const text = buf.toString('utf8');
+      if (!text.toLowerCase().includes(needle)) continue;
+      const lines = text.split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        if (hits.length >= CODE_GREP_MAX_RESULTS) break;
+        if (lines[i].toLowerCase().includes(needle)) {
+          hits.push({
+            file: rel,
+            line: i + 1,
+            text: redactSecrets(lines[i].trim()).slice(0, 220),
+          });
+        }
+      }
+    }
+  };
+
+  walk(startDir);
+  return hits;
+}
+
+/** 只读沙箱工具：读取项目内指定文件的有界行区间 */
+export function sandboxCodeRead(
+  projectRoot: string,
+  relPath: string,
+  startLine = 1,
+  endLine = 120
+): { ok: true; path: string; totalLines: number; content: string } | { ok: false; error: string } {
+  const checked = resolveSafeProjectPath(projectRoot, relPath);
+  if (!checked.ok) return checked;
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(checked.fullPath);
+  } catch {
+    return { ok: false, error: 'Cannot stat file.' };
+  }
+  if (!stat.isFile()) return { ok: false, error: 'Target is not a regular file.' };
+  if (stat.size > CODE_GREP_MAX_FILE_BYTES * 2) {
+    return { ok: false, error: 'File is too large for read-only memory verification.' };
+  }
+  const buf = fs.readFileSync(checked.fullPath);
+  if (buf.subarray(0, Math.min(buf.length, 512)).includes(0)) {
+    return { ok: false, error: 'Binary file cannot be read.' };
+  }
+  const lines = buf.toString('utf8').split('\n');
+  const from = Math.max(1, Math.floor(startLine));
+  const to = Math.min(
+    lines.length,
+    Math.max(from, Math.min(Math.floor(endLine), from + CODE_READ_MAX_LINES - 1))
+  );
+  const numbered = lines
+    .slice(from - 1, to)
+    .map((line, idx) => `${from + idx}: ${line}`)
+    .join('\n');
+  return {
+    ok: true,
+    path: checked.relPath,
+    totalLines: lines.length,
+    content: redactSecrets(numbered).slice(0, CODE_READ_MAX_CHARS),
+  };
+}
+
+function buildAgenticSystemPrompt(hasCodeTools: boolean): string {
+  const codeToolDocs = hasCodeTools
+    ? `
+Codebase Ground-Truth Verification Tools (READ-ONLY, sandboxed to this project repository):
+- {"action":"code_find","pattern":"<substring or filename>"} — check if files/modules mentioned in memories still exist or moved.
+- {"action":"code_grep","query":"<symbol or string>","subdir":"<optional relative subdir>"} — search live code to verify whether an architectural decision, flag, or file path is still true.
+- {"action":"code_read","path":"<relative file path>","startLine":1,"endLine":100} — inspect exact lines in the repository to verify facts before writing/correcting a memory.`
+    : '';
+
+  return `You are an offline Agentic Memory Consolidator maintaining a compact, accurate, cross-linked Markdown Wiki for an AI coding assistant.
+
+Unlike single-shot summarizers, you operate in a bounded multi-turn tool loop (max ${MAX_AGENTIC_STEPS} steps).
+You MUST verify uncertain claims before writing, repair outdated memories that contradict the current codebase or newer sessions, connect related topics with \`[[other/topic.md]]\` Wiki links, and prune stale 0-hit noise.
+
+Available tools (return ONLY a single JSON object per turn — either {"action":...} or {"actions":[...]} with at most ${MAX_ACTIONS_PER_STEP} actions):
+Memory & Evidence Tools:
+- {"action":"memory_list"} — list full catalog of existing memories in this space (paths, abstracts, links, hits, [STALE_CANDIDATE]).
+- {"action":"memory_read","path":"<relPath>"} — read the full markdown body of an existing memory file.
+- {"action":"memory_write","path":"<relPath>","title":"...","abstract":"<=120 chars","keywords":["中文","English",...],"body":"markdown with [[other/topic.md]] links","reason":"why"} — create or update a memory in place. Allowed paths: profile.md, context.md, preferences/<slug>.md, decisions/<slug>.md, experiences/<slug>.md, or clean 1-3 level domain folders like release/<slug>.md, architecture/<slug>.md.
+- {"action":"memory_delete","path":"<relPath>","reason":"why"} — delete obsolete, contradicted, or duplicate memory. NEVER delete source="user_stated" unless the user explicitly asked to forget it or verified codebase proof shows it is completely defunct.
+- {"action":"session_search","query":"<keywords>"} — search raw L2 session transcripts to double-check exact commands, flags, or user wording.${codeToolDocs}
+- {"action":"finish","summary":"1 concise sentence in the user's primary language describing what was verified and changed"} — end the session.
+
+Strict rules:
+1. MERGE FIRST & STAY SMALL: Keep the space <= ${DREAM_SPACE_SOFT_CAP} files (at most ${DREAM_MAX_NEW_DOCS_PER_CYCLE} new files per run; prefer updating existing files in place).
+2. VERIFY BEFORE TRUSTING:${hasCodeTools ? ' When an existing memory or new signal mentions specific file paths, scripts, or architecture, use code_find/code_grep/code_read to confirm it matches reality. Fix stale paths in place or delete defunct notes.' : ' Read relevant existing memories before modifying them so you never lose valid prior constraints.'}
+3. WIKI CROSS-LINKS: Link related notes with \`[[target/file.md]]\` where helpful.
+4. Preserve exact commands, flags, and file paths verbatim. Include 4-6 bilingual (Chinese + English) keywords.
+5. Be token-efficient: batch read/verify calls together using {"actions":[...]}, and call {"action":"finish","summary":"..."} as soon as consolidation is complete. If nothing needs changing, finish immediately.
+6. Output ONLY valid JSON — no prose outside JSON.`;
+}
+
+interface ParsedAgentAction {
+  action: string;
+  [key: string]: unknown;
+}
+
+function parseAgentActions(raw: string): ParsedAgentAction[] {
+  const parsed = looseParse(raw);
+  if (!parsed || typeof parsed !== 'object') return [];
+  if (Array.isArray(parsed)) {
+    return parsed
+      .filter((x): x is ParsedAgentAction =>
+        Boolean(
+          x && typeof x === 'object' && typeof (x as { action?: unknown }).action === 'string'
+        )
+      )
+      .slice(0, MAX_ACTIONS_PER_STEP);
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (Array.isArray(obj.actions)) {
+    return obj.actions
+      .filter((x): x is ParsedAgentAction =>
+        Boolean(
+          x && typeof x === 'object' && typeof (x as { action?: unknown }).action === 'string'
+        )
+      )
+      .slice(0, MAX_ACTIONS_PER_STEP);
+  }
+  if (typeof obj.action === 'string') {
+    return [obj as ParsedAgentAction];
+  }
+  return [];
+}
+
+function formatCatalog(store: MemoryV2Store, spaceId: string, nowMs: number): string {
+  return formatBoundedWorkspaceCatalog(store.listDocs(spaceId), nowMs);
+}
+
+export interface AgenticDreamOptions {
+  sessionsDir: string;
+  projectRoot?: string | null;
+  nowMs?: number;
+  maxSteps?: number;
+  allowWithoutSignals?: boolean;
+}
+
+export interface AgenticDreamSpaceResult {
+  applied: number;
+  diffId: string | null;
+  summary: string;
+  stepsExecuted: number;
+  codeChecks: number;
+}
+
+/**
+ * 单个空间执行多轮深度 Agentic Dream：
+ * 自动获取单锁 → 多轮工具调用（记忆读写 + L2 会话溯源 + 项目代码库只读核验）→ 归档可撤回 Diff → 释放锁。
+ */
+export async function runAgenticDream(
+  store: MemoryV2Store,
+  spaceId: string,
+  complete: Complete,
+  opts: AgenticDreamOptions
+): Promise<AgenticDreamSpaceResult> {
+  const lockName = `dream:${spaceId}`;
+  const owner = randomUUID();
+  if (!acquireDreamLease(store, lockName, owner)) {
+    return {
+      applied: 0,
+      diffId: null,
+      summary: 'Skipped: another consolidation is running.',
+      stepsExecuted: 0,
+      codeChecks: 0,
+    };
+  }
+
+  try {
+    const pendingRows = store.db
+      .prepare(
+        `SELECT session_id, session_file, rollout_summary, raw_memory, updated_at
+         FROM session_cursors
+         WHERE space_id = ? AND stage1_status = 'done' AND consumed_in_s2 = 0
+         ORDER BY updated_at ASC
+         LIMIT 20`
+      )
+      .all(spaceId) as {
+      session_id: string;
+      session_file: string;
+      rollout_summary: string | null;
+      raw_memory: string | null;
+      updated_at: string;
+    }[];
+
+    const existingDocs = store.listDocs(spaceId);
+    if (pendingRows.length === 0 && (!opts.allowWithoutSignals || existingDocs.length === 0)) {
+      return {
+        applied: 0,
+        diffId: null,
+        summary: 'No new signals or existing docs to consolidate.',
+        stepsExecuted: 0,
+        codeChecks: 0,
+      };
+    }
+
+    const nowMs = opts.nowMs ?? Date.now();
+    const maxSteps = Math.max(1, Math.min(MAX_AGENTIC_STEPS, opts.maxSteps ?? MAX_AGENTIC_STEPS));
+    const projectRoot = resolveCanonicalRoot(opts.projectRoot);
+    const hasCodeTools = Boolean(projectRoot);
+    const systemPrompt = buildAgenticSystemPrompt(hasCodeTools);
+
+    const existingPathSet = new Set(existingDocs.map((d) => d.relPath));
+    let currentDocCount = existingDocs.length;
+    let newDocsCreatedThisCycle = 0;
+
+    const sessionIds = pendingRows.map((r) => r.session_id);
+    const diffOps: MemoryV2DiffOp[] = [];
+    let stepsExecuted = 0;
+    let codeChecks = 0;
+    let finalSummary = '';
+
+    const budgetNote =
+      existingDocs.length >= DREAM_SPACE_MERGE_PRESSURE
+        ? `BUDGET WARNING: Workspace currently has ${existingDocs.length}/${DREAM_SPACE_SOFT_CAP} files. Merge or prune obsolete [STALE_CANDIDATE] files.`
+        : `Workspace files: ${existingDocs.length}/${DREAM_SPACE_SOFT_CAP} (at most ${DREAM_MAX_NEW_DOCS_PER_CYCLE} new files this run).`;
+
+    const signalsSection =
+      pendingRows.length > 0
+        ? pendingRows
+            .map(
+              (r, i) =>
+                `### SESSION ${i + 1} (${r.session_id} · ${r.updated_at})\nSummary: ${r.rollout_summary ?? ''}\nSignals:\n${r.raw_memory ?? ''}`
+            )
+            .join('\n\n')
+        : '(No new session signals — perform a codebase-verified audit of existing memories: repair outdated paths/decisions, add missing [[Wiki]] cross-links, and prune obsolete [STALE_CANDIDATE] noise.)';
+
+    const initialContext = [
+      `SPACE: ${spaceId}`,
+      hasCodeTools
+        ? 'CODEBASE VERIFICATION: ENABLED (read-only sandbox active)'
+        : 'CODEBASE VERIFICATION: UNAVAILABLE (non-project space)',
+      budgetNote,
+      '',
+      '## CURRENT MEMORY CATALOG',
+      formatCatalog(store, spaceId, nowMs),
+      '',
+      '## NEW SESSION SIGNALS',
+      signalsSection,
+    ].join('\n');
+
+    // 严格 append-only 多轮 messages 数组：
+    // - Turn 0 固定放入完整目录与信号（绝不截断/改写），配合 cacheRetention='short' + 固定 cacheSessionId，
+    //   让同一空间内 1..N 轮工具调用与多条记忆整理稳定复用 Prompt Cache（省 ~60–75% 输入费用）。
+    const cacheSessionId = `memory-deep-dream:${spaceId}:${owner.slice(0, 8)}`;
+    const messages: CompleteMessage[] = [
+      {
+        role: 'user',
+        content: `${initialContext}\n\n[STEP 1/${maxSteps} — Choose your next JSON action(s).]`,
+      },
+    ];
+
+    const executeAction = (act: ParsedAgentAction): { done: boolean; output: string } => {
+      switch (act.action) {
+        case 'finish': {
+          const s =
+            typeof act.summary === 'string' && act.summary.trim()
+              ? act.summary.trim()
+              : 'Deep consolidation complete.';
+          finalSummary = s;
+          return { done: true, output: `Finished: ${s}` };
+        }
+        case 'memory_list': {
+          return { done: false, output: formatCatalog(store, spaceId, nowMs) };
+        }
+        case 'memory_read': {
+          const p = typeof act.path === 'string' ? act.path : '';
+          const norm = normalizeMemoryRelPath(p);
+          if (!norm) return { done: false, output: `Error: invalid memory path "${p}".` };
+          const doc = store.readDoc(spaceId, norm);
+          if (!doc) return { done: false, output: `Not found: ${norm}` };
+          return {
+            done: false,
+            output: `FILE: ${doc.relPath}\ntitle: ${doc.title}\nabstract: ${doc.abstract}\nkeywords: ${doc.keywords.join(', ')}\nsource: ${doc.source} | hits: ${doc.usageCount}\n\n${doc.body}`,
+          };
+        }
+        case 'memory_write': {
+          const p = typeof act.path === 'string' ? act.path : '';
+          const norm = normalizeMemoryRelPath(p);
+          if (!norm) return { done: false, output: `Error: invalid memory path "${p}".` };
+          const body = typeof act.body === 'string' ? act.body.trim() : '';
+          if (!body) return { done: false, output: 'Error: body is required for memory_write.' };
+
+          const isNewFile = !existingPathSet.has(norm);
+          if (
+            isNewFile &&
+            (newDocsCreatedThisCycle >= DREAM_MAX_NEW_DOCS_PER_CYCLE ||
+              currentDocCount >= DREAM_SPACE_SOFT_CAP)
+          ) {
+            return {
+              done: false,
+              output: `Rejected: space budget cap reached (newDocs=${newDocsCreatedThisCycle}/${DREAM_MAX_NEW_DOCS_PER_CYCLE}, total=${currentDocCount}/${DREAM_SPACE_SOFT_CAP}). Update an existing file or delete a stale file first.`,
+            };
+          }
+
+          const keywords = Array.isArray(act.keywords)
+            ? act.keywords.map((k) => String(k).trim()).filter(Boolean)
+            : undefined;
+          const res = store.writeDoc({
+            spaceId,
+            relPath: norm,
+            title: typeof act.title === 'string' ? act.title.trim() : undefined,
+            abstract: typeof act.abstract === 'string' ? act.abstract.trim() : undefined,
+            keywords,
+            body,
+            source: 'observed',
+            derivedFrom: sessionIds,
+            allowResurrect: false,
+          });
+          if (res.status !== 'written') {
+            return { done: false, output: `Blocked (${res.status}): ${res.reason}` };
+          }
+          if (isNewFile) {
+            existingPathSet.add(res.doc.relPath);
+            currentDocCount += 1;
+            newDocsCreatedThisCycle += 1;
+          }
+          diffOps.push({
+            op: res.beforeMarkdown === null ? 'add' : 'update',
+            spaceId,
+            relPath: res.doc.relPath,
+            title: res.doc.title,
+            beforeMarkdown: res.beforeMarkdown,
+            afterMarkdown: res.afterMarkdown,
+            reason: typeof act.reason === 'string' ? act.reason.trim() : undefined,
+          });
+          return {
+            done: false,
+            output: `OK: ${res.beforeMarkdown === null ? 'created' : 'updated'} ${res.doc.relPath}`,
+          };
+        }
+        case 'memory_delete': {
+          const p = typeof act.path === 'string' ? act.path : '';
+          const norm = normalizeMemoryRelPath(p);
+          if (!norm) return { done: false, output: `Error: invalid memory path "${p}".` };
+          const prev = store.readDoc(spaceId, norm);
+          const reason =
+            typeof act.reason === 'string' && act.reason.trim()
+              ? act.reason.trim()
+              : 'deep_dream_prune';
+          const del = store.deleteDoc(spaceId, norm, reason);
+          if (!del.deleted) return { done: false, output: `Not found: ${norm}` };
+          existingPathSet.delete(norm);
+          currentDocCount = Math.max(0, currentDocCount - 1);
+          diffOps.push({
+            op: 'delete',
+            spaceId,
+            relPath: norm,
+            title: prev?.title ?? norm,
+            beforeMarkdown: del.beforeMarkdown,
+            afterMarkdown: null,
+            reason,
+          });
+          return { done: false, output: `OK: deleted ${norm}` };
+        }
+        case 'session_search': {
+          const q = typeof act.query === 'string' ? act.query.trim() : '';
+          if (!q) return { done: false, output: 'Error: query is required.' };
+          const spaceFiles = store.db
+            .prepare('SELECT session_id, session_file FROM session_cursors WHERE space_id = ?')
+            .all(spaceId) as { session_id: string; session_file: string }[];
+          const hits = searchSessionTranscripts({
+            sessionsDir: opts.sessionsDir,
+            query: q,
+            allowedFiles:
+              spaceFiles.length > 0
+                ? spaceFiles.map((f) => ({
+                    sessionId: f.session_id,
+                    projectId: spaceId.startsWith('proj:') ? spaceId.slice(5) : null,
+                    filePath: f.session_file,
+                  }))
+                : undefined,
+            limit: 6,
+          });
+          if (hits.length === 0) return { done: false, output: `No session matches for "${q}".` };
+          return {
+            done: false,
+            output: hits
+              .map((h) => `[${h.sessionId} · ${h.role}] ${redactSecrets(h.snippet)}`)
+              .join('\n'),
+          };
+        }
+        case 'code_find': {
+          if (!projectRoot)
+            return { done: false, output: 'Unavailable: no project codebase for this space.' };
+          codeChecks += 1;
+          const pattern = typeof act.pattern === 'string' ? act.pattern : '';
+          const files = sandboxCodeFind(projectRoot, pattern);
+          return {
+            done: false,
+            output:
+              files.length > 0
+                ? `Found ${files.length} files:\n${files.join('\n')}`
+                : `No files matched "${pattern}".`,
+          };
+        }
+        case 'code_grep': {
+          if (!projectRoot)
+            return { done: false, output: 'Unavailable: no project codebase for this space.' };
+          codeChecks += 1;
+          const query = typeof act.query === 'string' ? act.query : '';
+          const subdir = typeof act.subdir === 'string' ? act.subdir : undefined;
+          const hits = sandboxCodeGrep(projectRoot, query, subdir);
+          return {
+            done: false,
+            output:
+              hits.length > 0
+                ? hits.map((h) => `${h.file}:${h.line}: ${h.text}`).join('\n')
+                : `No code matches for "${query}".`,
+          };
+        }
+        case 'code_read': {
+          if (!projectRoot)
+            return { done: false, output: 'Unavailable: no project codebase for this space.' };
+          codeChecks += 1;
+          const p = typeof act.path === 'string' ? act.path : '';
+          const startLine =
+            typeof act.startLine === 'number' && Number.isFinite(act.startLine) ? act.startLine : 1;
+          const endLine =
+            typeof act.endLine === 'number' && Number.isFinite(act.endLine)
+              ? act.endLine
+              : startLine + 99;
+          const res = sandboxCodeRead(projectRoot, p, startLine, endLine);
+          if (!res.ok) return { done: false, output: `Blocked/Error: ${res.error}` };
+          return {
+            done: false,
+            output: `CODE ${res.path} (${res.totalLines} lines total):\n${res.content}`,
+          };
+        }
+        default:
+          return { done: false, output: `Unknown action "${act.action}".` };
+      }
+    };
+
+    for (let step = 1; step <= maxSteps; step++) {
+      stepsExecuted = step;
+      const latestUserPrompt = messages[messages.length - 1]?.content ?? initialContext;
+      const raw = await complete(systemPrompt, latestUserPrompt, {
+        maxTokens: 1600,
+        stage: 'consolidate',
+        messages: [...messages],
+        cacheSessionId,
+        cacheRetention: 'short',
+      });
+
+      const actions = parseAgentActions(raw);
+      if (actions.length === 0) {
+        break;
+      }
+
+      let finished = false;
+      const stepLogs: string[] = [];
+      for (const act of actions) {
+        const res = executeAction(act);
+        const label =
+          typeof act.path === 'string'
+            ? `${act.action}(${act.path})`
+            : typeof act.query === 'string'
+              ? `${act.action}(${act.query})`
+              : typeof act.pattern === 'string'
+                ? `${act.action}(${act.pattern})`
+                : act.action;
+        stepLogs.push(`> ${label}\n${res.output.slice(0, MAX_TOOL_OUTPUT_CHARS)}`);
+        if (res.done) {
+          finished = true;
+          break;
+        }
+      }
+
+      if (finished) break;
+
+      const nextStep = step + 1;
+      const nextHint =
+        nextStep === maxSteps
+          ? `[STEP ${nextStep}/${maxSteps} — FINAL STEP: apply any last edits or call {"action":"finish","summary":"..."} now.]`
+          : `[STEP ${nextStep}/${maxSteps} — Choose your next JSON action(s).]`;
+      messages.push({ role: 'assistant', content: raw });
+      messages.push({
+        role: 'user',
+        content: `## STEP ${step} TOOL RESULTS\n${stepLogs.join('\n\n')}\n\n${nextHint}`,
+      });
+    }
+
+    // 标记本轮已消化的 Stage 1 摘要
+    if (sessionIds.length > 0) {
+      const placeholders = sessionIds.map(() => '?').join(',');
+      store.db
+        .prepare(
+          `UPDATE session_cursors SET consumed_in_s2 = 1 WHERE session_id IN (${placeholders})`
+        )
+        .run(...sessionIds);
+    }
+
+    const summary =
+      finalSummary ||
+      (diffOps.length > 0
+        ? `深度整理更新 ${diffOps.length} 处记忆（核验代码 ${codeChecks} 次）`
+        : `深度核验完成（${stepsExecuted} 步，核验代码 ${codeChecks} 次），无需改动`);
+
+    let diffId: string | null = null;
+    if (diffOps.length > 0) {
+      const diff = store.recordDiff({
+        spaceId,
+        trigger: 'dream',
+        summary: `[深度整理] ${summary}`,
+        operations: diffOps,
+      });
+      diffId = diff.id;
+    }
+    store.setMeta('last_dream_at', new Date().toISOString());
+
+    return {
+      applied: diffOps.length,
+      diffId,
+      summary,
+      stepsExecuted,
+      codeChecks,
+    };
+  } finally {
+    releaseDreamLease(store, lockName, owner);
+  }
+}
+
+/**
+ * 端到端深度 Agentic Dream 周期：
+ * 1. 先批量跑 Stage 1 提取（同空间多会话合批）；
+ * 2. 对产生新信号的 space 跑多轮 Agentic Dream（项目空间自动挂载只读代码核验沙箱）；
+ * 3. 当用户手动触发且无新增待整理会话时（auditExistingWhenIdle=true），对最多 3 个已有记忆的空间做一次代码现状核验与 Wiki 整理。
+ */
+export async function runAgenticDreamCycle(
+  store: MemoryV2Store,
+  readTranscript: (sessionFile: string) => Promise<TranscriptMessage[]>,
+  complete: Complete,
+  opts: {
+    sessionsDir: string;
+    projectRootResolver?: (spaceId: string) => string | null;
+    auditExistingWhenIdle?: boolean;
+    maxStepsPerSpace?: number;
+  }
+): Promise<MemoryV2DreamResult> {
+  const s1 = await runDreamStage1Pending(store, readTranscript, complete);
+
+  let targetSpaces = [...s1.dirtySpaceIds];
+  const allowWithoutSignals = targetSpaces.length === 0 && Boolean(opts.auditExistingWhenIdle);
+  if (allowWithoutSignals) {
+    const spaces = store
+      .listSpaces()
+      .filter((sp) => sp.docCount > 0)
+      // 优先核验有本地项目代码库的空间，其次 global
+      .sort((a, b) => {
+        const aHasCode = Boolean(opts.projectRootResolver?.(a.spaceId));
+        const bHasCode = Boolean(opts.projectRootResolver?.(b.spaceId));
+        if (aHasCode !== bHasCode) return aHasCode ? -1 : 1;
+        return b.docCount - a.docCount;
+      })
+      .slice(0, 3);
+    targetSpaces = spaces.map((sp) => sp.spaceId);
+  }
+
+  let stage2Applied = 0;
+  let lastDiffId: string | null = null;
+  let totalSteps = 0;
+  let totalCodeChecks = 0;
+  const summaries: string[] = [];
+
+  for (const spaceId of targetSpaces) {
+    const projectRoot = opts.projectRootResolver?.(spaceId) ?? null;
+    const res = await runAgenticDream(store, spaceId, complete, {
+      sessionsDir: opts.sessionsDir,
+      projectRoot,
+      maxSteps: opts.maxStepsPerSpace,
+      allowWithoutSignals,
+    });
+    stage2Applied += res.applied;
+    totalSteps += res.stepsExecuted;
+    totalCodeChecks += res.codeChecks;
+    if (res.diffId) lastDiffId = res.diffId;
+    if (res.summary) summaries.push(`${spaceId}: ${res.summary}`);
+  }
+
+  return {
+    ok: true,
+    mode: 'deep',
+    stepsExecuted: totalSteps,
+    codeChecks: totalCodeChecks,
+    sessionsScanned: s1.sessionsScanned,
+    stage1Extracted: s1.stage1Extracted,
+    stage1Noop: s1.stage1Noop,
+    stage2Applied,
+    diffId: lastDiffId,
+    summary:
+      summaries.length > 0
+        ? summaries.join(' | ')
+        : targetSpaces.length === 0
+          ? '没有可核验的待整理会话或记忆文档。'
+          : '深度整理已完成，记忆库已与最新状态一致。',
+  };
+}

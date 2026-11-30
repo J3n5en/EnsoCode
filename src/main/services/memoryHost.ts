@@ -1,74 +1,96 @@
 /**
- * 记忆子系统的 Main 侧门面。
+ * 记忆子系统的 Main 侧门面（Memory v2）。
  *
- * 修复前 memory.db（better-sqlite3 同步 API）与 GGUF embedding/chat 都在
- * Main 主线程执行：一次 memory_search 的实体 instr 全扫 + 社区扩展 +
- * 开库迁移 + 模型加载能把事件循环卡到秒级，整个界面无响应。
- * 现在所有库操作与本地推理都在 enso-memory-service 这个 utilityProcess 里跑，
- * 本文件只做：配置收窄与推送、op 转发、LLM 远程补全代发、变更广播。
- * 服务崩溃 / 超时会自动重起（下一个 op 重新 fork）。
+ * v2 彻底移除独立的 enso-memory-service utilityProcess、本地 Embedding 模型、sqlite-vec 与 KG 图谱：
+ * 所有操作直接在 Main 进程以本地 Markdown 语义目录 + 轻量可重建 FTS5 索引执行（开库 ~3ms、检索 ~1-4ms）。
+ * 同时保留原导出签名以兼容 main/index.ts、ipc/agent.ts、ipc/bots.ts 与 secretary/dispatchRecall.ts。
  */
-import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { app } from '@platform';
 import type { ChildSessionIdentity, SessionIdentity } from '@shared/builtinAgents';
-import { normalizeLocale, translate } from '@shared/i18n';
+import type { MemoryEditPatch } from '@shared/memory/dto';
 import type { ForgettingSettings } from '@shared/memory/forgetting';
-import { normalizeMemoryModelIdleMinutes } from '@shared/memory/modelIdle';
 import type { MemoryRecallHit } from '@shared/memory/recall';
-import { remoteEmbeddingIssue, remoteEmbeddingIssueMessage } from '@shared/memory/remoteEmbedding';
-import { parseProviderProxy } from '@shared/providers/providerProxy';
 import type { MemoryOp } from '@shared/types/agent';
-import type { ModelProvider } from '@shared/types/llm';
-import type { Complete, DistillJob } from './memory/distill';
-import { DEFAULT_EMBEDDING_MODEL_ID, resolveEmbeddingModelSpec } from './memory/embedding/registry';
-import type { RemoteEmbeddingOptions } from './memory/embedding/remote';
-import { remoteModelName } from './memory/embedding/remote';
-import type { ForgettingRunSummary } from './memory/forgetting';
-import type { KgJob } from './memory/kg';
-import type { ManualEditResult } from './memory/manual';
-import type { ReconcileSummary } from './memory/reconcile';
-import type { ReembedJob } from './memory/reembed';
+import type { Complete, DistillJob, DistillPayload, TranscriptMessage } from './memory/distill';
 import type { MemorySpaceContext } from './memory/space';
-import { MemoryServiceClient } from './memoryServiceClient';
-import type {
-  MemoryDistillConfig,
-  MemoryEmbeddingConfig,
-  MemoryKgConfig,
-} from './memoryServiceCore';
+import { MemoryV2Service } from './memoryV2/service';
+
+export interface MemoryDistillConfig {
+  enabled?: boolean;
+  deepEnabled?: boolean;
+  complete?: () => Promise<Complete | null>;
+}
+
+export interface MemoryKgConfig {
+  enabled?: boolean;
+}
+
+export interface MemoryEmbeddingConfig {
+  modelId?: string;
+}
+
+export interface ForgettingRunSummary {
+  scanned: number;
+  candidates: number;
+  archived: number;
+  skipped: number;
+  durationMs: number;
+}
+
+export type ManualEditPatch = Partial<MemoryEditPatch>;
+export interface ManualEditResult {
+  semanticChanged: boolean;
+  embedded: boolean;
+}
 
 let onMemoryChanged: (() => void) | null = null;
 let llmResolver: (() => Promise<Complete | null>) | null = null;
+let autoDreamEnabled = false;
+let deepDreamEnabled = false;
+let projectRootResolver: ((spaceId: string) => string | null) | null = null;
 
 export function setMemoryChangeListener(listener: (() => void) | null): void {
   onMemoryChanged = listener;
 }
 
-/** ipc/agent 注入蒸馏 LLM 链（remoteComplete → completeText），服务经 RPC 调用 */
+/** ipc/agent 注入整理 LLM 链（remoteComplete → completeText） */
 export function setMemoryLlmResolver(resolver: (() => Promise<Complete | null>) | null): void {
   llmResolver = resolver;
+}
+
+/** ipc/agent 注入项目根目录解析器（供深度 Agentic Dream 只读代码核验沙箱使用） */
+export function setMemoryProjectRootResolver(
+  resolver: ((spaceId: string) => string | null) | null
+): void {
+  projectRootResolver = resolver;
+}
+
+export function setMemoryServiceProgressSink(_sink: ((progress: unknown) => void) | null): void {
+  // v2 零本地模型下载，保留空实现兼容既有调用点
 }
 
 function memoryRoot(): string {
   return path.join(app.getPath('userData'), 'memory');
 }
 
-let downloadProgressSink: ((progress: unknown) => void) | null = null;
-
-/** 设置页下载进度转发（embedding 与 chat 模型共用一个 sink 区分模型 id） */
-export function setMemoryServiceProgressSink(sink: ((progress: unknown) => void) | null): void {
-  downloadProgressSink = sink;
+function legacyGpuBackendsDir(): string {
+  return path.join(app.getPath('userData'), 'llama-gpu-backends');
 }
 
-async function readTranscriptMain(sessionFile: string): Promise<unknown> {
+function sessionsRoot(): string {
+  return path.join(app.getPath('userData'), 'agent', 'sessions');
+}
+
+async function readTranscriptMain(sessionFile: string): Promise<TranscriptMessage[]> {
   const [{ SessionManager, sessionEntryToContextMessages }, { projectMessage }] = await Promise.all(
     [import('@earendil-works/pi-coding-agent'), import('../../agent/projection')]
   );
-  const root = path.resolve(path.join(app.getPath('userData'), 'agent', 'sessions'));
+  const root = path.resolve(sessionsRoot());
   const resolved = path.resolve(sessionFile);
   if (!resolved.startsWith(`${root}${path.sep}`)) return [];
   const branch = SessionManager.open(resolved, root).getBranch();
-  const out: { role: 'user' | 'assistant'; text: string; entryId?: string }[] = [];
+  const out: TranscriptMessage[] = [];
   for (const entry of branch) {
     for (const raw of sessionEntryToContextMessages(entry)) {
       const m = projectMessage(raw);
@@ -83,200 +105,185 @@ async function readTranscriptMain(sessionFile: string): Promise<unknown> {
   return out;
 }
 
-const client = new MemoryServiceClient({
-  memoryRoot,
-  sessionDir: () => path.join(app.getPath('userData'), 'agent', 'sessions'),
-  onChanged: () => {
-    try {
-      onMemoryChanged?.();
-    } catch {}
-  },
-  onDownloadProgress: (progress) => downloadProgressSink?.(progress),
-  llmResolver: async () => (await llmResolver?.()) ?? null,
-  transcriptReader: readTranscriptMain,
-  log: (level, message) => console[level](message),
-});
+let serviceInstance: MemoryV2Service | null = null;
 
-/** 测试 / 诊断用：当前服务进程是否活着 */
+export function getMemoryV2Service(): MemoryV2Service {
+  if (!serviceInstance) {
+    serviceInstance = new MemoryV2Service({
+      memoryRoot,
+      legacyGpuBackendsDir,
+      sessionsDir: sessionsRoot,
+      llmResolver: async () => (await llmResolver?.()) ?? null,
+      transcriptReader: readTranscriptMain,
+      onChanged: () => {
+        try {
+          onMemoryChanged?.();
+        } catch {}
+      },
+      isAutoDreamEnabled: () => autoDreamEnabled,
+      isDeepDreamEnabled: () => deepDreamEnabled,
+      projectRootResolver: (spaceId) => projectRootResolver?.(spaceId) ?? null,
+    });
+  }
+  return serviceInstance;
+}
+
+/** 测试 / 诊断用：v2 无独立子进程 */
 export function memoryServiceAlive(): boolean {
-  return client.alive();
+  return false;
 }
 
-/**
- * 库不存在时不建库（旧 openExistingMemoryDb 语义）：读类 op 返回调用方给的 fallback。
- * 写类调用方自行处理 { missing: true } 标记或直接用 invokeMemory（会建库）。
- */
-export async function memoryServiceOp<T>(op: string, args?: unknown): Promise<T> {
-  return client.invoke<T>(op, args);
+export function memoryServiceActive(): boolean {
+  return false;
 }
 
-/** 标记：服务侧打开库失败（文件不存在），按旧语义回落 */
 export function isMissingDb(value: unknown): value is { missing: true } {
   return (
     Boolean(value) && typeof value === 'object' && (value as { missing?: unknown }).missing === true
   );
 }
 
-// ---- op 转发（旧 memoryHost 导出名保持，Main 侧调用点不用改语义） ----
+/** 兼容旧调用点；v2 所有 IPC 与服务均直接调 getMemoryV2Service() */
+export async function memoryServiceOp<T>(_op: string, _args?: unknown): Promise<T> {
+  return { missing: true } as T;
+}
+
+// ---- 核心运行时入口（全面走 Memory v2） ----
 
 export function invokeMemory(
   op: MemoryOp,
   params: unknown,
   scope: MemorySpaceContext | string | null
 ): Promise<unknown> {
-  return memoryServiceOp('invoke', { op, params, scope });
+  return getMemoryV2Service().invokeTool(op, params, scope);
 }
 
-/**
- * 秘书派发注入的记忆检索：库不存在返回 []；阈值过滤与超时由调用方在 Main 侧做。
- * 结果是命中投影（正文原样），不是面向模型的投影，不可信内容由调用方自行包裹。
- */
+/** 会话启动热前缀（Frozen Snapshot L0/L1，耗时 < 2ms） */
+export function getMemoryHotSnapshot(
+  ctx: MemorySpaceContext,
+  labeler?: (spaceId: string) => string
+): string {
+  try {
+    return getMemoryV2Service().getHotSnapshot(ctx, labeler);
+  } catch (error) {
+    console.warn('[memory-v2] getHotSnapshot failed:', error);
+    return '';
+  }
+}
+
+/** 秘书派发注入的记忆检索：毫秒级 FTS5 直返 */
 export async function recallMemoriesForDispatch(opts: {
   query: string;
   spaceIds: string[];
   limit: number;
 }): Promise<MemoryRecallHit[]> {
-  const result = await memoryServiceOp<unknown>('recall', opts);
-  return Array.isArray(result) ? (result as MemoryRecallHit[]) : [];
+  try {
+    return getMemoryV2Service().recallForDispatch(opts);
+  } catch {
+    return [];
+  }
 }
 
+export function scheduleMemoryDistill(
+  payload: DistillPayload,
+  _options?: { continueFromLastJob?: boolean }
+): Promise<string | undefined> {
+  return getMemoryV2Service().scheduleSessionDream(payload);
+}
+
+export async function distillSessionNow(
+  payload: DistillPayload,
+  _options?: { force?: boolean }
+): Promise<boolean> {
+  await getMemoryV2Service().scheduleSessionDream(payload);
+  const res = await getMemoryV2Service().runDreamNow();
+  return res.ok;
+}
+
+// ---- 兼容旧签名（v2 已移除向量/KG/遗忘定时任务，保持无副作用降级） ----
+
 export async function approvePendingMemoryWrite(
-  id: string
+  _id: string
 ): Promise<{ ok: boolean; error?: string }> {
-  return memoryServiceOp('approve-write', { id });
+  return { ok: false, error: 'Not applicable in Memory v2.' };
 }
 
 export async function editMemory(
   id: string,
-  patch: import('./memory/manual').ManualEditPatch
+  patch: ManualEditPatch
 ): Promise<ManualEditResult | null> {
-  const result = await memoryServiceOp<ManualEditResult | null | { missing: true }>('edit-memory', {
-    id,
-    patch,
+  const res = getMemoryV2Service().updateLegacy(id, {
+    ...(patch.title !== undefined ? { title: patch.title } : {}),
+    ...(patch.content !== undefined ? { content: patch.content } : {}),
+    ...(patch.unitType !== undefined ? { unitType: patch.unitType } : {}),
   });
-  return isMissingDb(result) ? null : result;
+  return res.ok ? ({ semanticChanged: true, embedded: true } as unknown as ManualEditResult) : null;
 }
 
-export function scheduleMemoryDistill(
-  payload: Parameters<typeof import('./memoryServiceCore').scheduleMemoryDistill>[0],
-  options?: Parameters<typeof import('./memoryServiceCore').scheduleMemoryDistill>[1]
-): Promise<string | undefined> {
-  return memoryServiceOp('schedule-distill', { payload, options });
+export async function getMemoryDistillJobs(_limit?: number): Promise<DistillJob[]> {
+  return [];
 }
 
-export function distillSessionNow(
-  payload: Parameters<typeof import('./memoryServiceCore').distillSessionNow>[0],
-  options?: Parameters<typeof import('./memoryServiceCore').distillSessionNow>[1]
-): Promise<boolean> {
-  return memoryServiceOp('distill', { payload, options });
+export async function getMemoryKgJobs(_limit?: number): Promise<unknown[]> {
+  return [];
 }
 
-export function getMemoryDistillJobs(limit?: number): Promise<DistillJob[]> {
-  return memoryServiceOp('distill-jobs', { limit });
+export async function getMemoryKgFailedCount(): Promise<number> {
+  return 0;
 }
 
-export function getMemoryKgJobs(limit?: number): Promise<KgJob[]> {
-  return memoryServiceOp('kg-jobs', { limit });
+export async function retryFailedMemoryKg(): Promise<number> {
+  return 0;
 }
 
-export function getMemoryKgFailedCount(): Promise<number> {
-  return memoryServiceOp('kg-failed');
+export async function getMemoryReembedProgress(): Promise<null> {
+  return null;
 }
 
-export function retryFailedMemoryKg(): Promise<number> {
-  return memoryServiceOp('kg-retry-failed');
+export async function awaitMemoryDistill(): Promise<void> {}
+export async function awaitSessionDistill(_sessionId: string): Promise<void> {}
+export async function awaitMemoryKg(): Promise<void> {}
+export async function awaitMemoryReconcile(): Promise<void> {}
+export async function awaitMemoryReembed(): Promise<void> {}
+export async function awaitMemoryEmbeddingClose(): Promise<void> {}
+export async function flushMemoryDistillQueue(): Promise<void> {}
+
+export async function runMemoryForgettingNow(): Promise<ForgettingRunSummary> {
+  return {
+    scanned: 0,
+    candidates: 0,
+    archived: 0,
+    skipped: 0,
+    durationMs: 0,
+  };
 }
 
-export function getMemoryReembedProgress(): Promise<ReembedJob | null> {
-  return memoryServiceOp('reembed-progress');
+export async function runMemoryReconcileNow(): Promise<null> {
+  return null;
 }
 
-export function awaitMemoryDistill(): Promise<void> {
-  return memoryServiceOp('await-distill').then(() => undefined);
+export async function getMemoryEmbeddingError(): Promise<string | null> {
+  return null;
 }
 
-export function awaitSessionDistill(sessionId: string): Promise<void> {
-  return memoryServiceOp('await-session-distill', { sessionId }).then(() => undefined);
+export async function refreshMemoryEmbedding(_opts?: { reembed?: boolean }): Promise<boolean> {
+  return false;
 }
 
-export function awaitMemoryKg(): Promise<void> {
-  return memoryServiceOp('await-kg').then(() => undefined);
-}
+export async function releaseMemoryChatSlot(): Promise<void> {}
 
-export function awaitMemoryReconcile(): Promise<void> {
-  return memoryServiceOp('await-reconcile').then(() => undefined);
-}
-
-export function awaitMemoryReembed(): Promise<void> {
-  return memoryServiceOp('await-reembed').then(() => undefined);
-}
-
-export function awaitMemoryEmbeddingClose(): Promise<void> {
-  return memoryServiceOp('await-embedding-close').then(() => undefined);
-}
-
-export function flushMemoryDistillQueue(): Promise<void> {
-  return memoryServiceOp('await-distill').then(() => undefined);
-}
-
-export function runMemoryForgettingNow(): Promise<ForgettingRunSummary> {
-  return memoryServiceOp('forgetting-run');
-}
-
-export function runMemoryReconcileNow(): Promise<ReconcileSummary | null> {
-  return memoryServiceOp('reconcile-run');
-}
-
-export function getMemoryEmbeddingError(): Promise<string | null> {
-  return memoryServiceOp('embedding-error');
-}
-
-/** 设置页手动重嵌：autoDownload 会顺带把未下载的模型拉下来 */
-export function refreshMemoryEmbedding(opts: { reembed?: boolean } = {}): Promise<unknown> {
-  return memoryServiceOp('reembed', { force: opts.reembed !== false }).catch((error) => {
-    console.warn('[memory] refresh embedding op failed:', error);
-    return false;
-  });
-}
-
-/** 删除本地 chat 权重前释放服务进程里的模型槽 */
-export function releaseMemoryChatSlot(): Promise<void> {
-  return memoryServiceOp('release-chat').then(() => undefined);
-}
-
-/** before-quit：发起优雅关（异步）；will-quit 由 shutdownMemoryService 兜住等待 */
 export function closeMemoryDb(): void {
-  void client.shutdown();
+  serviceInstance?.close();
+  serviceInstance = null;
 }
 
-/** will-quit 收尾步骤：服务活着就等它关库关模型（超时内部会 SIGKILL） */
-export function memoryServiceActive(): boolean {
-  return client.alive();
-}
-
-// 启动后等界面与 worker 先起来，再在后台把记忆服务、库和 embedding 模型热好：
-// 新版本首次加载模型要编译 Metal 管线，冷启动能超过工具 15s 的等待
-const WARMUP_DELAY_MS = 20_000;
-let warmupScheduled = false;
-
-/** 只预热已在用记忆的用户（库已存在）；不为预热建库，也不拖慢启动 */
-export function scheduleMemoryServiceWarmup(delayMs = WARMUP_DELAY_MS): void {
-  if (warmupScheduled) return;
-  warmupScheduled = true;
-  setTimeout(() => {
-    if (!existsSync(path.join(memoryRoot(), 'memory.db'))) return;
-    void memoryServiceOp('warmup').then(
-      (result) => console.info('[memory-service] warmup', result),
-      (error) => console.warn('[memory-service] warmup failed:', error)
-    );
-  }, delayMs).unref?.();
-}
+/** v2 开库仅 ~3ms，无需延迟预热 utilityProcess 与 Metal 管线 */
+export function scheduleMemoryServiceWarmup(_delayMs?: number): void {}
 
 export async function shutdownMemoryService(): Promise<void> {
-  await client.shutdown();
+  closeMemoryDb();
 }
 
-/** 退出时同步通知入口；实际写入在服务侧，这里只是让渲染层立即刷新一次 */
 export function notifyMemoryChanged(): void {
   try {
     onMemoryChanged?.();
@@ -291,111 +298,47 @@ export function rootSessionId(identity: SessionIdentity | ChildSessionIdentity):
   return sep === -1 ? id : id.slice(0, sep);
 }
 
-// ---- 配置收窄与推送 ----
+// ---- 配置同步 ----
 
-export function syncMemoryEmbeddingFromSettings(state: Record<string, unknown>): void {
-  const rawModel = state.memoryEmbeddingModel;
-  const modelId =
-    typeof rawModel === 'string' && resolveEmbeddingModelSpec(rawModel)
-      ? rawModel
-      : DEFAULT_EMBEDDING_MODEL_ID;
-  const autoDownload = state.memoryEmbeddingAutoDownload === true;
-  const providerId =
-    typeof state.memoryEmbeddingRemoteProviderId === 'string'
-      ? state.memoryEmbeddingRemoteProviderId
-      : null;
-  const providers = Array.isArray(state.providers) ? (state.providers as unknown[]) : [];
-  const spec = resolveEmbeddingModelSpec(modelId);
-  const remote = spec?.runtime === 'openai-compatible';
-  const selected = providerId
-    ? providers.find(
-        (x): x is ModelProvider =>
-          Boolean(x) && typeof x === 'object' && (x as ModelProvider).id === providerId
-      )
-    : undefined;
-  const model = remote ? remoteModelName(spec) : null;
-  const issue = remote
-    ? remoteEmbeddingIssue({ providerId, provider: selected, modelId: model })
-    : null;
-  const locale = normalizeLocale(typeof state.language === 'string' ? state.language : undefined);
-  const remoteIssue = issue
-    ? remoteEmbeddingIssueMessage(
-        issue,
-        { provider: selected?.name || providerId || '', model: model ?? '' },
-        (key, params) => translate(locale, key, params)
-      )
-    : null;
-  // 坏代理不给凭证：不能退回全局代理把记忆正文发到用户没选的出口
-  const proxy = parseProviderProxy(selected?.proxy);
-  const credentials: RemoteEmbeddingOptions | null =
-    remote && !issue && selected && proxy !== null
-      ? { baseUrl: selected.baseUrl, apiKey: selected.apiKey, ...(proxy ? { proxy } : {}) }
-      : null;
-  client.configure({
-    embedding: {
-      modelId,
-      autoDownload,
-      remoteIssue,
-      remoteCredentials: credentials ?? undefined,
-      idleMinutes: normalizeMemoryModelIdleMinutes(state.memoryModelIdleMinutes),
-    },
-    chat: {
-      memoryChatModel: state.memoryChatModel,
-      memoryModelIdleMinutes: normalizeMemoryModelIdleMinutes(state.memoryModelIdleMinutes),
-    },
-  });
+export function syncMemoryEmbeddingFromSettings(_state: Record<string, unknown>): void {
+  // v2 零 Embedding，无需配置
 }
 
 export function syncMemoryDistillFromSettings(state: Record<string, unknown>): void {
-  client.configure({ distill: state });
+  const disabled = Array.isArray(state.disabledBuiltinTools)
+    ? state.disabledBuiltinTools.includes('memory')
+    : false;
+  autoDreamEnabled = state.memoryDistillEnabled === true && !disabled;
+  deepDreamEnabled = state.memoryDeepDreamEnabled === true && !disabled;
 }
 
-export function syncMemoryKgFromSettings(state: Record<string, unknown>): void {
-  client.configure({ kg: state });
-}
-
-export function syncMemoryReconcileFromSettings(state: Record<string, unknown>): void {
-  client.configure({ reconcile: state });
-}
-
-export function syncMemoryForgettingFromSettings(state: Record<string, unknown>): void {
-  client.configure({ forgetting: state });
-}
+export function syncMemoryKgFromSettings(_state: Record<string, unknown>): void {}
+export function syncMemoryReconcileFromSettings(_state: Record<string, unknown>): void {}
+export function syncMemoryForgettingFromSettings(_state: Record<string, unknown>): void {}
 
 export function configureMemoryDistill(next: Partial<MemoryDistillConfig>): void {
-  // complete 获取器是函数不能跨进程：注册为 resolver，服务 LLM 请求经它回 Main；
-  // null 表示「远程通道不可用」，服务侧任务保留 pending 等下次开库续跑
   if (next.complete !== undefined) {
     llmResolver = next.complete ? async () => (await next.complete!()) ?? null : async () => null;
   }
-  const serializable: Record<string, unknown> = {};
-  if (next.enabled !== undefined) serializable.enabled = next.enabled;
-  if (next.language !== undefined) serializable.language = next.language;
-  if (next.windowMinutes !== undefined) serializable.windowMinutes = next.windowMinutes;
-  if (Object.keys(serializable).length > 0) client.configure({ 'distill-options': serializable });
+  if (next.enabled !== undefined) {
+    autoDreamEnabled = next.enabled;
+  }
+  if (next.deepEnabled !== undefined) {
+    deepDreamEnabled = next.deepEnabled;
+  }
 }
 
-export function configureMemoryKg(next: Partial<MemoryKgConfig>): void {
-  if (next.enabled !== undefined) client.configure({ 'kg-enabled': next.enabled });
-}
+export function configureMemoryKg(_next: Partial<MemoryKgConfig>): void {}
+export function configureMemoryEmbedding(_next: Partial<MemoryEmbeddingConfig>): void {}
+export function syncLocalChatFromSettings(_state: Record<string, unknown>): void {}
 
-export function configureMemoryEmbedding(next: Partial<MemoryEmbeddingConfig>): void {
-  const serializable: Record<string, unknown> = {};
-  if (next.modelId !== undefined) serializable.modelId = next.modelId;
-  if (next.autoDownload !== undefined) serializable.autoDownload = next.autoDownload;
-  if (next.remoteIssue !== undefined) serializable.remoteIssue = next.remoteIssue;
-  if (Object.keys(serializable).length > 0) client.configure({ 'embedding-options': serializable });
-}
-
-export function syncLocalChatFromSettings(state: Record<string, unknown>): void {
-  client.configure({
-    chat: {
-      memoryChatModel: state.memoryChatModel,
-      memoryModelIdleMinutes: normalizeMemoryModelIdleMinutes(state.memoryModelIdleMinutes),
-    },
-  });
-}
-
-export function forgettingSettings(): Promise<ForgettingSettings> {
-  return memoryServiceOp('forgetting-settings');
+export async function forgettingSettings(): Promise<ForgettingSettings> {
+  return {
+    decayEnabled: false,
+    markCandidates: false,
+    autoArchive: false,
+    staleDays: 90,
+    maxImportance: 0.5,
+    intervalDays: 7,
+  } as unknown as ForgettingSettings;
 }

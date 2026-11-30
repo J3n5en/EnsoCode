@@ -1,550 +1,164 @@
+import fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { MemoryV2Doc, MemoryV2SpaceSummary } from '@shared/memory/v2';
 import { IPC_CHANNELS } from '@shared/types/ipc';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({
-  handlers: new Map<string, (...args: any[]) => unknown>(),
-  /** 记忆服务 op 调用表：测试断言「哪个 op 被调、带什么参数、返回什么」 */
-  serviceOps: {} as Record<string, ReturnType<typeof vi.fn>>,
-  getMemoryDistillJobs: vi.fn(async (): Promise<unknown[]> => []),
-  getMemoryKgFailedCount: vi.fn(async () => 2),
-  getMemoryEmbeddingError: vi.fn(async () => null),
-  distillSessionNow: vi.fn(async () => true),
-  approvePendingMemoryWrite: vi.fn(
-    async (): Promise<{ ok: boolean; error?: string }> => ({ ok: false, error: 'x' })
-  ),
-  editMemory: vi.fn((): unknown => null),
-  retryFailedMemoryKg: vi.fn(async () => 0),
-  runMemoryForgettingNow: vi.fn(async () => ({
-    ranAt: '2026-06-01T00:00:00.000Z',
-    scored: 1,
-    candidates: 0,
-    archived: 0,
-    staleDays: 90,
-    maxImportance: 0.5,
-    autoArchive: false,
-    durationMs: 1,
-  })),
-  runMemoryReconcileNow: vi.fn(
-    async (): Promise<{ challenges: number } | null> => ({ challenges: 1 })
-  ),
-  registry: null as { projection: () => unknown } | null,
-  settings: null as Record<string, unknown> | null,
-  send: vi.fn(),
-  shellSend: vi.fn(),
-}));
+let tempUserData = '';
+const handlers = new Map<
+  string,
+  (event: { sender: { id: number } }, ...args: unknown[]) => unknown
+>();
+const broadcasts: string[] = [];
+const openPathMock = vi.fn().mockResolvedValue('');
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const op = (name: string): any => {
-  mocks.serviceOps[name] ??= vi.fn(async () => ({ missing: true }));
-  return mocks.serviceOps[name];
-};
-
-vi.mock('electron', () => ({
-  app: { getPath: vi.fn(() => '/user-data') },
-  BrowserWindow: {
-    // 主窗口是 shell + WebContentsView：直接发给 shell webContents 渲染层收不到
-    getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: mocks.shellSend } }],
+vi.mock('@platform', () => ({
+  app: {
+    getPath: (name: string) => (name === 'userData' ? tempUserData : tmpdir()),
   },
   ipcMain: {
-    handle: vi.fn((channel: string, handler: (...args: any[]) => unknown) => {
-      mocks.handlers.set(channel, handler);
-    }),
+    handle: (
+      channel: string,
+      fn: (event: { sender: { id: number } }, ...args: unknown[]) => unknown
+    ) => {
+      handlers.set(channel, fn);
+    },
+  },
+  shell: {
+    openPath: (...args: unknown[]) => openPathMock(...args),
   },
 }));
-// memory.ts 动态 import('./agent') 取项目/会话权威；真模块会拉进 utilityProcess 与 vite 专属的 ?modulePath
-vi.mock('./agent', () => ({
-  getSourceAuthorityRegistry: () => mocks.registry,
-}));
-vi.mock('./settings', () => ({
-  readSettings: () => mocks.settings,
-  readSettingsState: () =>
-    (mocks.settings?.['enso-settings'] as { state?: Record<string, unknown> } | undefined)?.state ??
-    {},
-}));
-vi.mock('../services/renderers', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../services/renderers')>()),
+
+vi.mock('../services/renderers', () => ({
   isMainRenderer: (id: number) => id === 1,
-  broadcastToRenderers: (channel: string, ...args: unknown[]) => mocks.send(channel, ...args),
-}));
-vi.mock('../services/memoryHost', () => ({
-  // 服务层整体下沉到 utilityProcess：IPC 层只校验 + 转发 op
-  memoryServiceOp: async (name: string, args?: unknown) => op(name)(args),
-  isMissingDb: (value: unknown) =>
-    Boolean(value) &&
-    typeof value === 'object' &&
-    (value as { missing?: unknown }).missing === true,
-  getMemoryDistillJobs: mocks.getMemoryDistillJobs,
-  getMemoryKgFailedCount: mocks.getMemoryKgFailedCount,
-  distillSessionNow: mocks.distillSessionNow,
-  getMemoryEmbeddingError: mocks.getMemoryEmbeddingError,
-  refreshMemoryEmbedding: vi.fn(),
-  setMemoryChangeListener: vi.fn(),
-  approvePendingMemoryWrite: mocks.approvePendingMemoryWrite,
-  editMemory: mocks.editMemory,
-  retryFailedMemoryKg: mocks.retryFailedMemoryKg,
-  runMemoryForgettingNow: mocks.runMemoryForgettingNow,
-  runMemoryReconcileNow: mocks.runMemoryReconcileNow,
-}));
-vi.mock('../services/memoryModels', () => ({
-  listEmbeddingModels: vi.fn(() => []),
-  startEmbeddingModelDownload: vi.fn(async () => true),
-  cancelEmbeddingModelDownload: vi.fn(() => true),
-  deleteEmbeddingModel: vi.fn(() => true),
-  setEmbeddingProgressSink: vi.fn(),
-}));
-vi.mock('../services/chatModels', () => ({
-  listChatModels: vi.fn(() => []),
-  startChatModelDownload: vi.fn(async () => true),
-  cancelChatModelDownload: vi.fn(() => true),
-  deleteChatModel: vi.fn(() => true),
-  setChatModelProgressSink: vi.fn(),
+  broadcastToRenderers: (channel: string) => {
+    broadcasts.push(channel);
+  },
 }));
 
+vi.mock('./settings', () => ({
+  readSettingsState: () => ({
+    projects: [{ id: 'p1', name: 'EnsoCode' }],
+  }),
+}));
+
+vi.mock('./agent', () => ({
+  getSourceAuthorityRegistry: () => null,
+}));
+
+import { closeMemoryDb } from '../services/memoryHost';
 import { registerMemoryHandlers } from './memory';
 
-const event = { sender: { id: 1 } };
-const handler = (channel: string) => {
-  const value = mocks.handlers.get(channel);
-  if (!value) throw new Error(`handler not registered: ${channel}`);
-  return value;
-};
+const TRUSTED = { sender: { id: 1 } };
+const UNTRUSTED = { sender: { id: 999 } };
 
-beforeAll(registerMemoryHandlers);
-beforeEach(() => {
-  vi.clearAllMocks();
-  for (const key of Object.keys(mocks.serviceOps)) delete mocks.serviceOps[key];
-  mocks.registry = null;
-  mocks.settings = null;
-});
+function invoke(channel: string, event: { sender: { id: number } }, ...args: unknown[]) {
+  const fn = handlers.get(channel);
+  if (!fn) throw new Error(`No handler registered for ${channel}`);
+  return fn(event, ...args);
+}
 
-describe('memory IPC', () => {
-  it('labels project spaces with the project name, never the raw proj:<uuid>', async () => {
-    const projectId = '6db81646-1111-4111-8111-111111111111';
-    mocks.registry = {
-      projection: () => ({
-        projects: [{ projectId, canonicalPath: '/Users/me/work/enso-code' }],
-        conversations: [],
-      }),
+describe('memory IPC (Memory v2)', () => {
+  beforeEach(() => {
+    tempUserData = fs.mkdtempSync(path.join(tmpdir(), 'enso-mem-ipc-v2-'));
+    handlers.clear();
+    broadcasts.length = 0;
+    openPathMock.mockClear();
+    closeMemoryDb();
+    registerMemoryHandlers();
+  });
+
+  afterEach(() => {
+    closeMemoryDb();
+    if (tempUserData) fs.rmSync(tempUserData, { recursive: true, force: true });
+  });
+
+  it('v2 读写、搜索、目录树、打开目录与删除全链路正常且拦截非可信窗口', async () => {
+    // 非可信窗口一律拒写与返空
+    const badWrite = (await invoke(IPC_CHANNELS.MEMORY_V2_WRITE, UNTRUSTED, {
+      spaceId: 'global',
+      relPath: 'preferences/style.md',
+      body: 'should fail',
+    })) as { ok: boolean };
+    expect(badWrite.ok).toBe(false);
+
+    // 正常写入项目记忆
+    const writeRes = (await invoke(IPC_CHANNELS.MEMORY_V2_WRITE, TRUSTED, {
+      spaceId: 'proj:p1',
+      relPath: 'decisions/v2.md',
+      title: 'Memory v2 定案',
+      abstract: 'Markdown + FTS5',
+      keywords: ['Markdown', 'FTS5', 'memory'],
+      body: '采用本地 Markdown 目录与 FTS5 索引。',
+    })) as { ok: boolean; doc?: MemoryV2Doc };
+    expect(writeRes.ok).toBe(true);
+    expect(broadcasts).toContain(IPC_CHANNELS.MEMORY_CHANGED);
+
+    // 列出空间并用项目名标注（而非裸 proj:p1）
+    const spaces = (await invoke(IPC_CHANNELS.MEMORY_V2_SPACES, TRUSTED)) as MemoryV2SpaceSummary[];
+    expect(spaces.length).toBe(1);
+    expect(spaces[0].label).toBe('EnsoCode');
+    expect(spaces[0].docs[0].relPath).toBe('decisions/v2.md');
+
+    // 搜索命中 & 无关查询返回空
+    const hits = (await invoke(IPC_CHANNELS.MEMORY_V2_SEARCH, TRUSTED, {
+      query: 'Markdown FTS5',
+    })) as unknown[];
+    expect(hits.length).toBe(1);
+    const empty = (await invoke(IPC_CHANNELS.MEMORY_V2_SEARCH, TRUSTED, {
+      query: 'Formula 1 Monaco strategy',
+    })) as unknown[];
+    expect(empty).toEqual([]);
+
+    // 打开记忆目录
+    const openRes = (await invoke(IPC_CHANNELS.MEMORY_V2_OPEN_FOLDER, TRUSTED)) as {
+      ok: boolean;
+      path?: string;
     };
-    op('list').mockResolvedValueOnce({
-      items: [{ id: 'm1', spaceId: `proj:${projectId}`, spaceLabel: `proj:${projectId}` }],
-      total: 1,
-    } as never);
-    const result = (await handler(IPC_CHANNELS.MEMORY_LIST)(event, {
+    expect(openRes.ok).toBe(true);
+    expect(openPathMock).toHaveBeenCalledWith(openRes.path);
+
+    // 兼容既有 Bot / 秘书列表与详情接口
+    const legacyList = (await invoke(IPC_CHANNELS.MEMORY_LIST, TRUSTED, {
+      spaceId: 'proj:p1',
       limit: 20,
       offset: 0,
-    })) as { items: { spaceLabel: string }[] };
-    expect(result.items[0].spaceLabel).toBe('enso-code');
+    })) as { items: { id: string; spaceLabel: string }[]; total: number };
+    expect(legacyList.total).toBe(1);
+    expect(legacyList.items[0].spaceLabel).toBe('EnsoCode');
 
-    op('list').mockResolvedValueOnce({
-      items: [{ id: 'm2', spaceId: 'global', spaceLabel: 'global' }],
-      total: 1,
-    } as never);
-    const globalResult = (await handler(IPC_CHANNELS.MEMORY_LIST)(event, {
-      limit: 20,
-      offset: 0,
-    })) as { items: { spaceLabel: string }[] };
-    expect(globalResult.items[0].spaceLabel).toBe('Global');
-  });
+    // 删除
+    const delRes = (await invoke(IPC_CHANNELS.MEMORY_V2_DELETE, TRUSTED, {
+      spaceId: 'proj:p1',
+      relPath: 'decisions/v2.md',
+    })) as { ok: boolean };
+    expect(delRes.ok).toBe(true);
+    const afterRead = await invoke(IPC_CHANNELS.MEMORY_V2_READ, TRUSTED, {
+      spaceId: 'proj:p1',
+      relPath: 'decisions/v2.md',
+    });
+    expect(afterRead).toBeNull();
 
-  it('uses the stored conversation title for distillable sessions', async () => {
-    mocks.registry = {
-      projection: () => ({
-        projects: [{ projectId: 'p1', canonicalPath: '/Users/me/work/enso-code' }],
-        conversations: [
-          { conversationId: 'c1', projectId: 'p1', sessionFile: 'a.jsonl' },
-          { conversationId: 'c2', projectId: 'p1', sessionFile: 'b.jsonl' },
-        ],
-      }),
+    // 旧版离线模型清理：拒收非可信窗口，可信窗口仅删 models / chat-models 并广播变更
+    const legacyDir = path.join(tempUserData, 'memory', 'models', 'local_potion');
+    fs.mkdirSync(legacyDir, { recursive: true });
+    fs.writeFileSync(path.join(legacyDir, 'model.bin'), Buffer.alloc(1024, 9));
+
+    const badCleanup = (await invoke(IPC_CHANNELS.MEMORY_V2_CLEANUP_LEGACY_MODELS, UNTRUSTED)) as {
+      ok: boolean;
     };
-    // 真实结构是 Record<id, Conversation>；早期按数组解析，标题一条都读不到
-    mocks.settings = {
-      'enso-conversations': {
-        state: { conversations: { c1: { id: 'c1', title: 'Fix retry loop' } } },
-      },
+    expect(badCleanup.ok).toBe(false);
+    expect(fs.existsSync(legacyDir)).toBe(true);
+
+    broadcasts.length = 0;
+    const goodCleanup = (await invoke(IPC_CHANNELS.MEMORY_V2_CLEANUP_LEGACY_MODELS, TRUSTED)) as {
+      ok: boolean;
+      removedCount: number;
+      freedBytes: number;
     };
-    const sessions = (await handler(IPC_CHANNELS.MEMORY_DISTILLABLE_SESSIONS)(event)) as {
-      sessionId: string;
-      title: string;
-      projectName: string | null;
-    }[];
-    expect(sessions.find((s) => s.sessionId === 'c1')?.title).toBe('Fix retry loop');
-    expect(sessions.find((s) => s.sessionId === 'c1')?.projectName).toBe('enso-code');
-    // 没有存标题的회话回退到短 id，不编造
-    expect(sessions.find((s) => s.sessionId === 'c2')?.title).toBe('c2');
-  });
-
-  it('聚合任务：标题列出各成员会话，成员会话都算已提炼', async () => {
-    mocks.registry = {
-      projection: () => ({
-        projects: [{ projectId: 'p1', canonicalPath: '/Users/me/work/enso-code' }],
-        conversations: [
-          { conversationId: 'c1', projectId: 'p1', sessionFile: 'a.jsonl' },
-          { conversationId: 'c2', projectId: 'p1', sessionFile: 'b.jsonl' },
-        ],
-      }),
-    };
-    mocks.settings = {
-      'enso-conversations': {
-        state: { conversations: { c1: { id: 'c1', title: 'Fix retry loop' } } },
-      },
-    };
-    const batch = {
-      id: 7,
-      sessionId: 'batch:0123456789abcdef',
-      sessionIds: ['c1', 'c2'],
-      projectId: 'p1',
-    };
-    op('jobs').mockResolvedValueOnce({
-      snapshot: { distill: [batch], kg: [], reembed: null },
-      memoryTitles: {},
-    } as never);
-    const jobs = (await handler(IPC_CHANNELS.MEMORY_JOBS)(event)) as {
-      distill: { sessionTitle: string | null }[];
-    };
-    expect(jobs.distill[0].sessionTitle).toBe('Fix retry loop + c2');
-    mocks.getMemoryDistillJobs.mockReturnValueOnce([
-      { payload: { sessionId: batch.sessionId, sessions: [{ sessionId: 'c2' }] } },
-    ] as never);
-    const sessions = (await handler(IPC_CHANNELS.MEMORY_DISTILLABLE_SESSIONS)(event)) as {
-      sessionId: string;
-      distilled: boolean;
-    }[];
-    expect(sessions.find((s) => s.sessionId === 'c2')?.distilled).toBe(true);
-    expect(sessions.find((s) => s.sessionId === 'c1')?.distilled).toBe(false);
-  });
-
-  it('knowledge handlers reject malformed input and never touch the db', async () => {
-    // 图谱 / 树 / 解读 / 结晶都按 unknown 收窄；非法载荷不能落到查询层
-    expect(await handler(IPC_CHANNELS.MEMORY_GRAPH)(event, { limit: 0 })).toEqual({
-      nodes: [],
-      edges: [],
-      totalEntities: 0,
-    });
-    expect(await handler(IPC_CHANNELS.MEMORY_TREE)(event, { groupBy: 'nope' })).toEqual([]);
-    expect(await handler(IPC_CHANNELS.MEMORY_INSIGHT)(event, {})).toMatchObject({ ok: false });
-    expect(await handler(IPC_CHANNELS.MEMORY_CRYSTALLIZE)(event, { memoryIds: 'x' })).toMatchObject(
-      { ok: false }
-    );
-    for (const name of ['graph', 'tree', 'insight', 'crystallize']) {
-      expect(mocks.serviceOps[name]).toBeUndefined();
-    }
-  });
-
-  it('crystallize refuses fewer than the minimum sources before calling any model', async () => {
-    const result = (await handler(IPC_CHANNELS.MEMORY_CRYSTALLIZE)(event, {
-      memoryIds: ['a', 'b'],
-    })) as { ok: boolean; error?: string };
-    expect(result.ok).toBe(false);
-    expect(result.error).toMatch(/at least/i);
-    expect(mocks.serviceOps.crystallize).toBeUndefined();
-  });
-
-  it('interpretation reports the missing model instead of failing silently', async () => {
-    op('insight').mockResolvedValueOnce({
-      ok: false,
-      error: 'No model available for interpretation.',
-    });
-    const result = (await handler(IPC_CHANNELS.MEMORY_INSIGHT)(event, {
-      entityId: 'e1',
-    })) as { ok: boolean; error?: string };
-    expect(result).toMatchObject({ ok: false });
-    expect(result.error).toMatch(/model/i);
-  });
-
-  it('删除走服务侧写路径并带审计；找不到目标不落审计', async () => {
-    // 变更广播由服务的 'changed' 事件负责（客户端防抖），写入 op 本身不再手动广播
-    op('delete').mockResolvedValueOnce({ ok: true, impact: { deleted: [{ id: 'm1' }] } });
-    expect(await handler(IPC_CHANNELS.MEMORY_DELETE)(event, 'm1')).toEqual({
-      ok: true,
-      impact: { deleted: [{ id: 'm1' }] },
-    });
-    expect(op('delete')).toHaveBeenCalledWith({ id: 'm1' });
-
-    op('delete').mockResolvedValueOnce({ ok: false, error: 'Memory not found.' });
-    expect(await handler(IPC_CHANNELS.MEMORY_DELETE)(event, 'ghost')).toMatchObject({
-      ok: false,
-    });
-  });
-
-  it('previews deletion impact only for a trusted window and a non-empty id list', async () => {
-    const preview = handler(IPC_CHANNELS.MEMORY_DELETE_PREVIEW);
-    for (const ids of [null, 'm1', [], [1], ['']]) {
-      expect(await preview(event, ids)).toBeNull();
-    }
-    expect(await preview({ sender: { id: 99 } }, ['m1'])).toBeNull();
-    expect(mocks.serviceOps['delete-preview']).toBeUndefined();
-    op('delete-preview').mockResolvedValueOnce({ deleted: [] });
-    expect(await preview(event, ['m1', 'm2'])).toEqual({ deleted: [] });
-    expect(op('delete-preview')).toHaveBeenLastCalledWith({ ids: ['m1', 'm2'] });
-  });
-
-  it('edits a memory only with a trusted window and a well-formed patch', async () => {
-    const update = handler(IPC_CHANNELS.MEMORY_UPDATE);
-    for (const patch of [
-      null,
-      { title: 'x' },
-      { title: 'x', content: '   ' },
-      { title: 1, content: 'x' },
-      { title: 'x', content: 'y', importance: 2 },
-      { title: 'x', content: 'y', unitType: 'nope' },
-      { title: 'x', content: 'y', extra: 1 },
-    ]) {
-      expect(await update(event, 'm1', patch)).toMatchObject({ ok: false });
-    }
-    expect(await update(event, '', { title: '', content: 'y' })).toMatchObject({ ok: false });
-    expect(await update({ sender: { id: 99 } }, 'm1', { title: '', content: 'y' })).toMatchObject({
-      ok: false,
-    });
-    expect(mocks.editMemory).not.toHaveBeenCalled();
-
-    mocks.editMemory.mockReturnValueOnce(null);
-    expect(await update(event, 'ghost', { title: '', content: 'y' })).toMatchObject({ ok: false });
-
-    mocks.editMemory.mockImplementationOnce(() => {
-      throw new Error('Refused to write memory: prompt-injection');
-    });
-    expect(await update(event, 'm1', { title: '', content: 'bad' })).toEqual({
-      ok: false,
-      error: 'Refused to write memory: prompt-injection',
-    });
-
-    const memory = { id: 'm1', title: 'T', content: 'y', unitType: 'fact', importance: 0.6 };
-    mocks.editMemory.mockReturnValueOnce({
-      before: { ...memory, title: 'Old', importance: 0.5 },
-      memory: { ...memory, unitType: 'decision', importance: 0.8 },
-      semanticChanged: true,
-      embedded: true,
-    });
-    const patch = { title: 'T', content: 'y', unitType: 'decision', importance: 0.8 };
-    expect(await update(event, 'm1', patch)).toEqual({ ok: true });
-    expect(mocks.editMemory).toHaveBeenLastCalledWith('m1', patch);
-    // 审计经 audit-append op 交给服务写（audit.jsonl 也在 memory 目录，归服务管）
-    expect(op('audit-append')).toHaveBeenCalledWith({
-      entry: expect.objectContaining({
-        action: 'memory.edit',
-        memoryId: 'm1',
-        changes: {
-          title: { from: 'Old', to: 'T' },
-          unitType: { from: 'fact', to: 'decision' },
-          importance: { from: 0.5, to: 0.8 },
-        },
-      }),
-    });
-  });
-
-  it('rejects invalid list input before reaching the service', async () => {
-    const result = await handler(IPC_CHANNELS.MEMORY_LIST)(event, { limit: 0, offset: 0 });
-    expect(result).toEqual({ items: [], total: 0 });
-    expect(mocks.serviceOps.list).toBeUndefined();
-  });
-
-  it('returns empty data when the database is absent', async () => {
-    // 服务侧打开库失败按 missing 回落（与旧 openExistingMemoryDb→null 语义一致）
-    op('list').mockResolvedValue({ missing: true });
-    expect(await handler(IPC_CHANNELS.MEMORY_LIST)(event, { limit: 20, offset: 0 })).toEqual({
-      items: [],
-      total: 0,
-    });
-  });
-
-  it('rejects chat-model IPC that is untrusted or not a model id', async () => {
-    expect(await handler(IPC_CHANNELS.MEMORY_CHAT_MODELS)({ sender: { id: 99 } })).toEqual([]);
-    expect(await handler(IPC_CHANNELS.MEMORY_CHAT_MODEL_DOWNLOAD)(event, 1)).toBe(false);
-    expect(await handler(IPC_CHANNELS.MEMORY_CHAT_MODEL_DOWNLOAD)(event, '')).toBe(false);
-    expect(await handler(IPC_CHANNELS.MEMORY_CHAT_MODEL_CANCEL)(event, null)).toBe(false);
-    expect(await handler(IPC_CHANNELS.MEMORY_CHAT_MODEL_DELETE)(event, { id: 'x' })).toBe(false);
-  });
-
-  it('rejects invalid and untrusted writes without reaching the service', async () => {
-    expect(await handler(IPC_CHANNELS.MEMORY_ARCHIVE)(event, 42)).toMatchObject({ ok: false });
-    expect(
-      await handler(IPC_CHANNELS.MEMORY_ARCHIVE)({ sender: { id: 99 } }, 'memory-id')
-    ).toMatchObject({ ok: false });
-    expect(mocks.serviceOps.archive).toBeUndefined();
-  });
-
-  it('validates evolves review state', async () => {
-    expect(
-      await handler(IPC_CHANNELS.MEMORY_EVOLVES_REVIEW)(event, 'edge-id', 'pending')
-    ).toMatchObject({ ok: false });
-    expect(mocks.serviceOps['evolves-review']).toBeUndefined();
-  });
-
-  it('待审阅带上两端记忆，并用设置里的项目名标注空间（注册表没有该项目时）', async () => {
-    const older = { id: 'o1', title: 'Workflow removed', spaceId: 'proj:p1', importance: 0.9 };
-    const newer = { id: 'n1', title: 'Wants a workflow', spaceId: 'proj:p1', importance: 0.8 };
-    op('evolves-pending').mockResolvedValueOnce([
-      {
-        edge: { id: 'e1', olderId: 'o1', newerId: 'n1', relation: 'challenges' },
-        older,
-        newer,
-      },
-    ]);
-    mocks.settings = {
-      'enso-settings': { state: { projects: [{ id: 'p1', name: 'enso-code' }] } },
-    };
-    mocks.registry = null;
-    const [item] = (await handler(IPC_CHANNELS.MEMORY_EVOLVES_PENDING)(event)) as {
-      older: { spaceLabel: string };
-      newer: { spaceLabel: string };
-    }[];
-    expect(item.older.spaceLabel).toBe('enso-code');
-    expect(item.newer.spaceLabel).toBe('enso-code');
-  });
-
-  it('jobs 快照整条走服务 op（含 kg 记忆标题），Main 只贴会话/项目名', async () => {
-    op('jobs').mockResolvedValueOnce({
-      snapshot: { distill: [], kg: [], reembed: null, kgFailed: 0 },
-      memoryTitles: {},
-    });
-    const result = await handler(IPC_CHANNELS.MEMORY_JOBS)(event);
-    expect(op('jobs')).toHaveBeenCalled();
-    expect(mocks.getMemoryKgFailedCount).toHaveBeenCalled();
-    expect(result).toMatchObject({ distill: [], kg: [], reembed: null, kgFailed: 2 });
-  });
-
-  it('rejects untrusted or unexpected kg retry payloads', async () => {
-    expect(await handler(IPC_CHANNELS.MEMORY_KG_RETRY_FAILED)({ sender: { id: 99 } })).toBe(0);
-    expect(await handler(IPC_CHANNELS.MEMORY_KG_RETRY_FAILED)(event, { force: true })).toBe(0);
-    expect(await handler(IPC_CHANNELS.MEMORY_KG_RETRY_FAILED)(event, null)).toBe(0);
-    expect(await handler(IPC_CHANNELS.MEMORY_KG_RETRY_FAILED)(event, 0)).toBe(0);
-    expect(mocks.retryFailedMemoryKg).not.toHaveBeenCalled();
-  });
-
-  it('retries failed kg jobs when the window is trusted and there is no payload', async () => {
-    mocks.retryFailedMemoryKg.mockResolvedValueOnce(3);
-    expect(await handler(IPC_CHANNELS.MEMORY_KG_RETRY_FAILED)(event)).toBe(3);
-    expect(mocks.retryFailedMemoryKg).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not broadcast when no kg jobs were reset', async () => {
-    mocks.retryFailedMemoryKg.mockResolvedValueOnce(0);
-    expect(await handler(IPC_CHANNELS.MEMORY_KG_RETRY_FAILED)(event)).toBe(0);
-  });
-
-  it('rejects untrusted job history clears without reaching the service', async () => {
-    expect(await handler(IPC_CHANNELS.MEMORY_JOBS_CLEAR)({ sender: { id: 99 } })).toBe(0);
-    expect(mocks.serviceOps['jobs-clear']).toBeUndefined();
-  });
-
-  it('clears finished jobs via service op', async () => {
-    op('jobs-clear').mockResolvedValueOnce(4);
-    expect(await handler(IPC_CHANNELS.MEMORY_JOBS_CLEAR)(event)).toBe(4);
-    expect(op('jobs-clear')).toHaveBeenCalledTimes(1);
-  });
-
-  it('pending writes: list labels spaces and hides internal payload', async () => {
-    op('pending-writes').mockResolvedValue([
-      {
-        id: 'p1',
-        kind: 'capture',
-        spaceId: 'global',
-        title: 't',
-        content: 'c',
-        botId: 'b1',
-        chatId: null,
-        redacted: true,
-        createdAt: '2026-10-05T00:00:00.000Z',
-        payload: { importance: 0.7 },
-      },
-    ]);
-    expect(await handler(IPC_CHANNELS.MEMORY_PENDING_WRITES)({ sender: { id: 99 } })).toEqual([]);
-    expect(await handler(IPC_CHANNELS.MEMORY_PENDING_WRITES)(event)).toEqual([
-      {
-        id: 'p1',
-        kind: 'capture',
-        spaceId: 'global',
-        spaceLabel: 'Global',
-        originLabel: '成员：已删除成员',
-        title: 't',
-        content: 'c',
-        botId: 'b1',
-        chatId: null,
-        redacted: true,
-        createdAt: '2026-10-05T00:00:00.000Z',
-      },
-    ]);
-  });
-
-  it('pending write review: narrows input, rejects / approves and broadcasts', async () => {
-    const review = handler(IPC_CHANNELS.MEMORY_PENDING_WRITE_REVIEW);
-    expect(await review(event, 'p1', 'maybe')).toMatchObject({ ok: false });
-    expect(await review(event, 42, 'reject')).toMatchObject({ ok: false });
-    expect(await review({ sender: { id: 99 } }, 'p1', 'approve')).toMatchObject({ ok: false });
-    expect(mocks.serviceOps['pending-write-reject']).toBeUndefined();
-    expect(mocks.approvePendingMemoryWrite).not.toHaveBeenCalled();
-
-    op('pending-write-reject').mockResolvedValue({ ok: true });
-    expect(await review(event, 'p1', 'reject')).toEqual({ ok: true });
-    expect(op('pending-write-reject')).toHaveBeenCalledWith({ id: 'p1' });
-
-    mocks.approvePendingMemoryWrite.mockResolvedValue({ ok: true });
-    expect(await review(event, 'p2', 'approve')).toEqual({ ok: true });
-    expect(mocks.approvePendingMemoryWrite).toHaveBeenCalledWith('p2');
-  });
-
-  it('forgetting: stats 服务侧一次算完（含巡检状态），Main 只贴空间标签', async () => {
-    op('stats').mockResolvedValueOnce({
-      total: 1,
-      bySpace: { global: 1 },
-      spaceLabels: {},
-      crystals: 0,
-      entities: 0,
-      embedded: 0,
-      databaseBytes: 0,
-      neverHit: 1,
-      addedLast7Days: 1,
-      forgetting: { lastRunAt: '2026-06-01T00:00:00.000Z', lastRun: null, candidates: 3 },
-    });
-    const stats = (await handler(IPC_CHANNELS.MEMORY_STATS)(event)) as {
-      forgetting?: { candidates: number };
-    };
-    expect(stats.forgetting).toEqual({
-      lastRunAt: '2026-06-01T00:00:00.000Z',
-      lastRun: null,
-      candidates: 3,
-    });
-    expect(op('stats')).toHaveBeenCalledTimes(1);
-  });
-
-  it('forgetting: 立即运行走服务 op', async () => {
-    const run = handler(IPC_CHANNELS.MEMORY_FORGETTING_RUN);
-    expect(await run({ sender: { id: 99 } })).toBeNull();
-    expect(mocks.runMemoryForgettingNow).not.toHaveBeenCalled();
-
-    const summary = (await run(event)) as { scored: number };
-    expect(summary.scored).toBe(1);
-  });
-
-  it('reconcile: 立即复核只认可信窗口，跑完广播；没有模型返回 null 且不广播', async () => {
-    const run = handler(IPC_CHANNELS.MEMORY_RECONCILE_RUN);
-    expect(await run({ sender: { id: 99 } })).toBeNull();
-    expect(mocks.runMemoryReconcileNow).not.toHaveBeenCalled();
-
-    expect(await run(event)).toEqual({ challenges: 1 });
-
-    mocks.runMemoryReconcileNow.mockResolvedValueOnce(null);
-    expect(await run(event)).toBeNull();
-  });
-
-  it('forgetting: 候选列表与确认归档都收窄入参', async () => {
-    const list = handler(IPC_CHANNELS.MEMORY_ARCHIVE_CANDIDATES);
-    expect(await list({ sender: { id: 99 } })).toEqual({ items: [], total: 0 });
-    expect(await list(event, { limit: 0 })).toEqual({ items: [], total: 0 });
-    expect(await list(event, { limit: 10, offset: 0 })).toEqual({ items: [], total: 0 });
-    expect(op('archive-candidates')).toHaveBeenCalledTimes(1);
-
-    const confirm = handler(IPC_CHANNELS.MEMORY_ARCHIVE_CANDIDATES_CONFIRM);
-    for (const ids of [null, 'm1', [], [1], ['']]) {
-      expect(await confirm(event, ids)).toEqual({ archived: 0, skipped: 0 });
-    }
-    expect(await confirm({ sender: { id: 99 } }, ['m1'])).toEqual({ archived: 0, skipped: 0 });
-    expect(mocks.serviceOps['archive-confirm']).toBeUndefined();
-
-    // 审计在服务侧写（审计文件也在 memory 目录）
-    op('archive-confirm').mockResolvedValue({ archived: 1, skipped: 0 });
-    expect(await confirm(event, ['m1'])).toEqual({ archived: 1, skipped: 0 });
-    expect(op('archive-confirm')).toHaveBeenCalledWith({ ids: ['m1'] });
+    expect(goodCleanup).toEqual({ ok: true, removedCount: 1, freedBytes: 1024 });
+    expect(fs.existsSync(legacyDir)).toBe(false);
+    expect(broadcasts).toContain(IPC_CHANNELS.MEMORY_CHANGED);
   });
 });

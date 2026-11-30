@@ -556,6 +556,28 @@ describe('config CLI socket', () => {
     expect((await state()).memoryReconcileEnabled).toBe(true);
   });
 
+  it('深度睡眠整理开关热生效：可写、不需要重启、只接受布尔值', async () => {
+    const schema = await config({ action: 'schema' });
+    const keys = new Map(
+      (schema.keys as { path: string; writable: boolean; requiresRestart: boolean }[]).map((k) => [
+        k.path,
+        k,
+      ])
+    );
+    expect(keys.get('memoryDeepDreamEnabled')).toMatchObject({
+      writable: true,
+      requiresRestart: false,
+      secret: false,
+    });
+    expect(
+      await config({ action: 'set', key: 'memoryDeepDreamEnabled', value: 'yes' })
+    ).toMatchObject({ ok: false });
+    expect(await config({ action: 'set', key: 'memoryDeepDreamEnabled', value: true })).toEqual({
+      ok: true,
+    });
+    expect((await state()).memoryDeepDreamEnabled).toBe(true);
+  });
+
   it('reload 以磁盘为准重读', async () => {
     const settings = await import('../../ipc/settings');
     settings.flushSettings();

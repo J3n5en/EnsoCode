@@ -40,6 +40,7 @@ import { cn } from '@/lib/utils';
 import { PluginIcon } from '@/plugins/PluginIcon';
 import { usePluginSettingsPages } from '@/plugins/settingsPages';
 import { useSettingsStore } from '@/stores/settings';
+import { MemoryNotebook } from '../memory/MemoryNotebook';
 import { AgentTypesSettings } from './AgentTypesSettings';
 import { AppearanceSettings } from './AppearanceSettings';
 import { BotSettings } from './BotSettings';
@@ -56,8 +57,6 @@ import { KeybindingsSettings } from './KeybindingsSettings';
 import { SettingsButton, SettingsSearch } from './kit';
 import { LogsSettings } from './LogsSettings';
 import { McpSettings } from './McpSettings';
-import { MemoryKnowledge } from './MemoryKnowledge';
-import { MemoryLibrary } from './MemoryLibrary';
 import { MemorySettings } from './MemorySettings';
 import { PluginSettingsPage } from './PluginSettingsPage';
 import { EnsoPluginsSettings } from './PluginsSettings';
@@ -606,8 +605,7 @@ export function SettingsContent({
             {activeCategory === 'tools' && <BuiltinToolsSettings />}
             {activeCategory === 'memory' && (
               <MemorySettings onLibraryChanged={() => setMemoryRevision((n) => n + 1)}>
-                <MemoryKnowledge revision={memoryRevision} />
-                <MemoryLibrary revision={memoryRevision} />
+                <MemoryNotebook revision={memoryRevision} />
               </MemorySettings>
             )}
             {activeCategory === 'phone' && <DevicesSettings />}

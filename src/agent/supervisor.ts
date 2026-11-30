@@ -7448,10 +7448,7 @@ export class SessionSupervisor {
     this.completeTextAborts.set(command.requestId, userAbort);
     try {
       const runtime = await this.getRuntime();
-      const context = {
-        systemPrompt: command.systemPrompt,
-        messages: [{ role: 'user' as const, content: command.userText, timestamp: Date.now() }],
-      };
+      const nowMs = Date.now();
       let lastError = 'no candidates';
       let streamed = false;
       for (const candidate of command.candidates) {
@@ -7467,6 +7464,38 @@ export class SessionSupervisor {
         const timer = setTimeout(() => controller.abort(), command.timeoutMs);
         try {
           const model = await resolveBaseModelOrRefresh(runtime, candidate);
+          const zeroUsage = {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          };
+          const context = {
+            systemPrompt: command.systemPrompt,
+            messages:
+              command.messages && command.messages.length > 0
+                ? command.messages.map((m, idx) =>
+                    m.role === 'assistant'
+                      ? {
+                          role: 'assistant' as const,
+                          content: [{ type: 'text' as const, text: m.content }],
+                          api: model.api,
+                          provider: model.provider,
+                          model: model.id,
+                          usage: zeroUsage,
+                          stopReason: 'stop' as const,
+                          timestamp: nowMs + idx,
+                        }
+                      : {
+                          role: 'user' as const,
+                          content: m.content,
+                          timestamp: nowMs + idx,
+                        }
+                  )
+                : [{ role: 'user' as const, content: command.userText, timestamp: nowMs }],
+          };
           // 没显式给档位（或给的是 off）时按模型推理配置补：off 会让强制推理的模型断流
           const requested = command.reasoning;
           const reasoning =
@@ -7475,6 +7504,8 @@ export class SessionSupervisor {
             signal: controller.signal,
             ...(command.maxTokens !== undefined ? { maxTokens: command.maxTokens } : {}),
             ...(reasoning ? { reasoning } : {}),
+            ...(command.sessionId ? { sessionId: command.sessionId } : {}),
+            ...(command.cacheRetention ? { cacheRetention: command.cacheRetention } : {}),
           };
           const message = command.stream
             ? await this.readSimpleStream(
@@ -7602,11 +7633,14 @@ export class SessionSupervisor {
   private async readSimpleStream(
     runtime: ModelRuntime,
     model: Awaited<ReturnType<typeof resolveBaseModelOrRefresh>>,
-    context: {
-      systemPrompt: string;
-      messages: Array<{ role: 'user'; content: string; timestamp: number }>;
+    context: Parameters<ModelRuntime['streamSimple']>[1],
+    options: {
+      signal: AbortSignal;
+      maxTokens?: number;
+      reasoning?: ThinkingLevel;
+      sessionId?: string;
+      cacheRetention?: 'none' | 'short' | 'long';
     },
-    options: { signal: AbortSignal; maxTokens?: number; reasoning?: ThinkingLevel },
     requestId: string,
     markStreamed: () => void
   ) {

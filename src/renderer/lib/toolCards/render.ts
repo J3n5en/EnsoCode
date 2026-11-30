@@ -1,5 +1,11 @@
 import { SECRETARY_OPS } from '@shared/secretary/tools';
-import { parseMemoryCapture, parseMemorySearchHits } from '@/components/chat/memorySearchHits';
+import {
+  parseMemoryCapture,
+  parseMemoryRead,
+  parseMemorySearchHits,
+  parseMemoryWrite,
+  parseSessionSearchHits,
+} from '@/components/chat/memorySearchHits';
 import { parseMcpToolName } from '@/lib/mcpToolName';
 import { parseImageViewFacts } from '@/lib/toolImage';
 import { TOOL_LABEL_KEYS } from '@/lib/toolLabels';
@@ -16,7 +22,10 @@ import type {
 
 const CARD_TOOLS = new Set<string>([
   ...SECRETARY_OPS,
+  'memory_read',
   'memory_search',
+  'memory_write',
+  'session_search',
   'memory_capture',
   'memory_delete',
   'memory_crystallize',
@@ -1415,12 +1424,79 @@ register('cleanup_apply', (call, ctx) => {
   );
 });
 
+register('memory_read', (call, ctx) => {
+  const pathArg = str(rec(call.args)?.path) ?? '';
+  const parsed = parseMemoryRead(call.output);
+  if (!parsed) return view(call, ctx.t('Read memory {{path}}', { path: pathArg }), []);
+  if (!parsed.found) {
+    return view(call, ctx.t('Read memory {{path}}', { path: parsed.path }), [
+      { kind: 'note', text: ctx.t('Memory not found') },
+    ]);
+  }
+  return view(call, ctx.t('Read memory {{path}}', { path: parsed.title || parsed.path }), [
+    { kind: 'note', text: parsed.abstract || firstLine(parsed.content) },
+  ]);
+});
+
 register('memory_search', (call, ctx) => {
   const query = str(rec(call.args)?.query) ?? '';
   const hits = parseMemorySearchHits(call.output) ?? [];
   return view(call, ctx.t('Search memory {{query}} · {{count}}', { query, count: hits.length }), [
-    { kind: 'list', items: hits.map((hit) => ({ title: hit.title || shortId(hit.id) })) },
+    {
+      kind: 'list',
+      items: hits.map((hit) => ({
+        title: hit.title || shortId(hit.id),
+        ...(hit.path ? { detail: hit.path } : {}),
+      })),
+    },
   ]);
+});
+
+register('memory_write', (call, ctx) => {
+  const args = rec(call.args);
+  const content = str(args?.content) ?? str(args?.body);
+  const parsed = parseMemoryWrite(call.output, content);
+  if (!parsed) return genericRenderer(call, ctx);
+  if (parsed.status === 'blocked') {
+    return view(call, ctx.t('Memory not written'), [{ kind: 'error', text: parsed.error }], {
+      tone: 'error',
+      label: ctx.t('Refused'),
+    });
+  }
+  if (parsed.status === 'deleted' || parsed.status === 'not_found') {
+    return view(call, ctx.t('Forget memory {{path}}', { path: parsed.path }), [
+      {
+        kind: 'note',
+        text:
+          parsed.status === 'deleted'
+            ? ctx.t('Forgotten (tombstone written)')
+            : ctx.t('Memory not found'),
+      },
+    ]);
+  }
+  return view(call, ctx.t('Update memory {{title}}', { title: parsed.title || parsed.path }), [
+    ...(parsed.content ? [{ kind: 'note' as const, text: firstLine(parsed.content) }] : []),
+  ]);
+});
+
+register('session_search', (call, ctx) => {
+  const query = str(rec(call.args)?.query) ?? '';
+  const hits = parseSessionSearchHits(call.output) ?? [];
+  return view(
+    call,
+    ctx.t('Search sessions {{query}} · {{count}}', { query, count: hits.length }),
+    hits.length > 0
+      ? [
+          {
+            kind: 'list',
+            items: hits.map((hit) => ({
+              title: `${ctx.t(hit.role === 'user' ? 'User' : 'Assistant')} · ${shortId(hit.sessionId)}`,
+              detail: firstLine(hit.snippet),
+            })),
+          },
+        ]
+      : []
+  );
 });
 
 register('history_search', (call, ctx) => {

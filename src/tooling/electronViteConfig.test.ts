@@ -17,7 +17,9 @@ describe('Electron main build topology', () => {
     // typecheck 和单测都发现不了，只有真机跑到那条路径才炸。
     const external = config.main?.build?.rollupOptions?.external;
     const list = Array.isArray(external) ? external.map(String) : [String(external)];
-    for (const name of Object.keys(pkg.optionalDependencies ?? {})) {
+    const optionalDeps =
+      (pkg as { optionalDependencies?: Record<string, string> }).optionalDependencies ?? {};
+    for (const name of Object.keys(optionalDeps)) {
       expect(list, `${name} must stay external`).toContain(name);
     }
   });

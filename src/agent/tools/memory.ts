@@ -1,16 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { ChildSessionIdentity } from '@shared/builtinAgents';
-import { CRYSTAL_MIN_SOURCES, EVOLVES_RELATIONS, UNIT_TYPES } from '@shared/memory/constants';
 import {
   MEMORY_CAPTURE_SPACES,
   MEMORY_SEARCH_MAX_LIMIT,
-  MEMORY_SEARCH_MODES,
   MEMORY_SEARCH_SPACES,
-  normalizeMemoryCaptureParams,
-  normalizeMemoryCrystallizeParams,
-  normalizeMemoryDeleteParams,
-  normalizeMemorySearchParams,
 } from '@shared/memory/toolParams';
 import type { MemoryOp, SessionIdentity } from '@shared/types/agent';
 
@@ -34,11 +28,8 @@ interface Pending {
   cancel(error: Error): void;
 }
 
-// 检索在服务侧有界（向量冷加载不等、LLM 辅助有预算），15s 只兜进程级故障；
-// 写入要等 embedding 模型算向量做去重，冷加载（新版本首次编译 Metal 管线）可能超过 15s
-const SEARCH_TIMEOUT_MS = 15_000;
-const WRITE_TIMEOUT_MS = 30_000;
-/** 记住最近被取消的请求，迟到的回包据此降级日志；有上限，不随会话无限增长 */
+// Memory v2 零冷启动、纯本地文件与 FTS5（<5ms），10s 超时仅作 IPC 兜底
+const MEMORY_TOOL_TIMEOUT_MS = 10_000;
 const CANCELLED_MEMORY = 256;
 
 /**
@@ -60,10 +51,7 @@ export class MemoryInvoker<Op extends string = MemoryOp> {
     if (signal?.aborted) return Promise.reject(new Error('Memory action aborted'));
     const requestId = randomUUID();
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
-    const waitMs =
-      timeoutMs ??
-      this.options.timeoutMs ??
-      (op === 'search' ? SEARCH_TIMEOUT_MS : WRITE_TIMEOUT_MS);
+    const waitMs = timeoutMs ?? this.options.timeoutMs ?? MEMORY_TOOL_TIMEOUT_MS;
     const timer = setTimeout(
       () => settle(new Error(`Memory action ${op} timed out after ${waitMs}ms`), true),
       waitMs
@@ -137,27 +125,80 @@ const textResult = (value: unknown) => ({
   details: undefined,
 });
 
-const requireText = (params: Record<string, unknown>, key: string): void => {
-  const value = params[key];
-  if (typeof value !== 'string' || !value.trim()) throw new Error(`${key} is required`);
+const asRecord = (raw: unknown): Record<string, unknown> =>
+  raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? { ...(raw as Record<string, unknown>) }
+    : {};
+
+const trimStr = (v: unknown): string | undefined =>
+  typeof v === 'string' && v.trim() ? v.trim() : undefined;
+
+const normalizeReadParams = (raw: unknown): Record<string, unknown> => {
+  const o = asRecord(raw);
+  const path = trimStr(o.path) ?? trimStr(o.topic);
+  const spaceId = trimStr(o.spaceId) ?? trimStr(o.space);
+  const projectId = trimStr(o.projectId);
+  return {
+    ...(path ? { path } : {}),
+    ...(spaceId ? { spaceId } : {}),
+    ...(projectId ? { projectId } : {}),
+  };
 };
 
-/**
- * 记忆工具：库在 Main，这里只发请求收结果。schema 每个属性都声明 type（不同模型对未声明类型的
- * 猜测不一致）；归一在 prepareArguments 里、schema 校验之前完成，execute 再兜底一次给直接调用路径。
- */
-/** 记忆存储语言 → 给模型的检索指引。存储语言与提问语言不一致时 FTS 通道会整条哑火，必须说清楚 */
-function languageHint(language: string | undefined): string {
-  const label =
-    language === 'zh' ? 'Chinese' : language === 'auto' ? "the user's own language" : 'English';
-  return (
-    ` Memories are written in ${label}, which may differ from the conversation language: ` +
-    'phrase the query the same way the memory would be written, and always keep proper nouns and ' +
-    'technical terms verbatim (Postgres, Kubernetes, a file name) — those match across languages.'
-  );
-}
+const normalizeSearchParams = (raw: unknown): Record<string, unknown> => {
+  const o = asRecord(raw);
+  const query = trimStr(o.query) ?? trimStr(o.q);
+  const spaceId = trimStr(o.spaceId) ?? trimStr(o.space);
+  const projectId = trimStr(o.projectId);
+  const limit =
+    typeof o.limit === 'number' && Number.isFinite(o.limit)
+      ? Math.max(1, Math.min(MEMORY_SEARCH_MAX_LIMIT, Math.floor(o.limit)))
+      : undefined;
+  return {
+    ...(query ? { query } : {}),
+    ...(spaceId ? { spaceId } : {}),
+    ...(projectId ? { projectId } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+  };
+};
 
-/** 秘书专属参数：指向它可见的某个项目的记忆空间；普通会话的 schema 里没有它 */
+const normalizeWriteParams = (raw: unknown): Record<string, unknown> => {
+  const o = asRecord(raw);
+  const action = o.action === 'delete' ? 'delete' : 'upsert';
+  const path = trimStr(o.path) ?? trimStr(o.topic);
+  const title = trimStr(o.title);
+  const abstract = trimStr(o.abstract);
+  const content = trimStr(o.content) ?? trimStr(o.body);
+  const spaceId = trimStr(o.spaceId) ?? trimStr(o.space);
+  const projectId = trimStr(o.projectId);
+  const keywords = Array.isArray(o.keywords)
+    ? o.keywords.map((k) => String(k).trim()).filter(Boolean)
+    : undefined;
+  return {
+    action,
+    ...(path ? { path } : {}),
+    ...(title ? { title } : {}),
+    ...(abstract ? { abstract } : {}),
+    ...(content ? { content } : {}),
+    ...(spaceId ? { spaceId } : {}),
+    ...(projectId ? { projectId } : {}),
+    ...(keywords && keywords.length > 0 ? { keywords } : {}),
+  };
+};
+
+const normalizeSessionSearchParams = (raw: unknown): Record<string, unknown> => {
+  const o = asRecord(raw);
+  const query = trimStr(o.query) ?? trimStr(o.q);
+  const limit =
+    typeof o.limit === 'number' && Number.isFinite(o.limit)
+      ? Math.max(1, Math.min(15, Math.floor(o.limit)))
+      : undefined;
+  return {
+    ...(query ? { query } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+  };
+};
+
 const secretaryProjectId = (purpose: string) => ({
   projectId: {
     type: 'string',
@@ -165,19 +206,27 @@ const secretaryProjectId = (purpose: string) => ({
   },
 });
 
+/**
+ * Memory v2 极简 4 工具（遵循 Anthropic「只讲 What，不过度脚本化 How」原则）：
+ * 1. memory_read — 按热前缀 INDEX.md 中的路径直读专题 Markdown
+ * 2. memory_search — 毫秒级双语 FTS5 全文检索（无命中直接返空）
+ * 3. memory_write — 同步原地写入/更新或 Tombstone 删除
+ * 4. session_search — 按需回溯 L2 原始历史会话（.jsonl）证据
+ */
 export function createMemoryTools(
   invoker: MemoryInvoker,
   opts: { language?: string; secretary?: boolean } = {}
 ): ToolDefinition[] {
   const secretary = opts.secretary === true;
+
   const define = (
     name: string,
     label: string,
     description: string,
     parameters: ToolDefinition['parameters'],
     op: MemoryOp,
-    normalize: (raw: unknown) => unknown,
-    requiredKey: string
+    normalize: (raw: unknown) => Record<string, unknown>,
+    validate: (p: Record<string, unknown>) => void
   ): ToolDefinition => ({
     name,
     label,
@@ -186,243 +235,145 @@ export function createMemoryTools(
     prepareArguments: normalize as unknown as ToolDefinition['prepareArguments'],
     async execute(_toolCallId, params, signal) {
       const normalized = normalize(params ?? {});
-      if (!normalized || typeof normalized !== 'object') throw new Error('invalid arguments');
-      requireText(normalized as Record<string, unknown>, requiredKey);
+      validate(normalized);
       return textResult(await invoker.invoke(op, normalized, signal));
     },
   });
 
   return [
     define(
-      'memory_search',
-      'Memory search',
-      'Search long-term memories (decisions, preferences, procedures, lessons, facts) captured in ' +
-        'earlier sessions. Use it when the user refers to something decided or learned before, when ' +
-        'starting work in a project to recall prior context, or before proposing an approach that ' +
-        'may already have been settled. Implicit references count: "that approach", "like last time", ' +
-        'or a problem that resembles one solved before. Skip it for genuinely new topics, generic ' +
-        'language/syntax questions, or when the user explicitly wants a fresh take; a search that ' +
-        'returns nothing relevant costs a round trip. Results are ranked by relevance and recency; only the latest ' +
-        'version of each memory is returned. Two independent time filters exist: eventDate* filters by ' +
-        'WHEN THE EVENT HAPPENED (e.g. "the 2020 migration"), recordedDate* filters by WHEN THE MEMORY ' +
-        'WAS SAVED (e.g. "what did we note last month"). Use one family per call, never both. ' +
-        'mode=fast (default) is vector + full-text + entity + 1-hop related-entity (community) with equal fusion weights and no extra LLM. ' +
-        'mode=deep uses the same recall channels but reweights fusion by query intent (keyword vs conceptual vs relationship); ' +
-        'it does not rewrite the query and does not use HyDE. Skip deep for named-thing lookups. ' +
-        'Deep may also run a short-timeout LLM to classify intent and rerank up to 8 hits; failures fall back.' +
-        languageHint(opts.language),
+      'memory_read',
+      'Memory read',
+      'Read a full long-term memory Markdown file listed in the <long_term_memory> index ' +
+        '(for example `profile.md`, `preferences/workflow.md`, `decisions/storage.md`, or `experiences/preload.md`).',
       schema(
         {
-          query: { type: 'string', description: 'Natural-language query or keywords' },
-          limit: {
-            type: 'integer',
-            minimum: 1,
-            maximum: MEMORY_SEARCH_MAX_LIMIT,
-            description: 'Max results (default 10)',
+          path: {
+            type: 'string',
+            description: 'Relative Markdown path shown in the memory index',
           },
           spaceId: {
             type: 'string',
             enum: [...MEMORY_SEARCH_SPACES],
-            description:
-              "'all' = every space visible to this session (default); 'global' = cross-project only; 'project' = current project only; " +
-              "'bot' = your own member memory, 'chat' = this group chat's shared memory (both only in Bot mode sessions)",
+            description: "Optional space scope ('all' default, 'global', 'project', 'bot', 'chat')",
           },
-          eventDateFrom: {
+          ...(secretary ? secretaryProjectId('read from a specific visible project space.') : {}),
+        },
+        ['path']
+      ),
+      'read',
+      normalizeReadParams,
+      (p) => {
+        if (!p.path) throw new Error('path is required');
+      }
+    ),
+
+    define(
+      'memory_search',
+      'Memory search',
+      'Fast local full-text search over long-term memory topics not shown in the top index. ' +
+        'Returns empty when nothing matches (never pads with unrelated entries). Keep technical terms and proper nouns verbatim.',
+      schema(
+        {
+          query: { type: 'string', description: 'Keywords or short phrase to search' },
+          limit: {
+            type: 'integer',
+            minimum: 1,
+            maximum: MEMORY_SEARCH_MAX_LIMIT,
+            description: 'Max results (default 8)',
+          },
+          spaceId: {
             type: 'string',
-            description:
-              'Earliest date the remembered event happened: YYYY, YYYY-MM or YYYY-MM-DD. Cannot be combined with recordedDate*',
+            enum: [...MEMORY_SEARCH_SPACES],
+            description: "'all' (default), 'global', 'project', 'bot', or 'chat'",
           },
-          eventDateTo: {
-            type: 'string',
-            description:
-              'Latest date the remembered event happened (inclusive; YYYY covers the whole year). Cannot be combined with recordedDate*',
-          },
-          recordedDateFrom: {
-            type: 'string',
-            description:
-              'Earliest date the memory was saved: YYYY, YYYY-MM or YYYY-MM-DD. Cannot be combined with eventDate*',
-          },
-          recordedDateTo: {
-            type: 'string',
-            description:
-              'Latest date the memory was saved (inclusive). Cannot be combined with eventDate*',
-          },
-          mode: {
-            type: 'string',
-            enum: [...MEMORY_SEARCH_MODES],
-            description:
-              "'fast' (default) = equal-weight vector/FTS/entity, no extra LLM; 'deep' = same recall, intent-weighted fusion",
-          },
-          ...(secretary
-            ? secretaryProjectId(
-                "search only that project's memory space. Omit it to search by spaceId."
-              )
-            : {}),
+          ...(secretary ? secretaryProjectId('search only that project space.') : {}),
         },
         ['query']
       ),
       'search',
-      normalizeMemorySearchParams,
-      'query'
+      normalizeSearchParams,
+      (p) => {
+        if (!p.query) throw new Error('query is required');
+      }
     ),
+
     define(
-      'memory_capture',
-      'Memory capture',
-      'Save one durable, distilled memory for future sessions. Use it when the user states a ' +
-        'standing preference or constraint, when a decision is made (including rejected ' +
-        'alternatives and why), when a reusable procedure or a hard-won lesson emerges, or when the ' +
-        'user asks you to remember something. The best moment is right after something resolves: a ' +
-        'root cause is found, a trade-off is settled, an assumption turns out wrong. Write 1-3 ' +
-        'sentences capturing WHAT and WHY, self-contained enough to be useful months later. Do NOT ' +
-        'capture routine fixes, work still in progress, simple Q&A, or anything a search engine ' +
-        'would answer; never store raw chat transcripts or transient task chatter. A typical ' +
-        'session yields at most 1-3 memories. If the result is ' +
-        "status='candidates_found', NOTHING was written: similar memories already exist. Either drop " +
-        'the capture, resubmit with evolvesFromId + evolvesRelation + evolvesReason to record how it relates to one ' +
-        'of them, or resubmit with force=true to store it as a separate memory. To correct a wrong ' +
-        "memory, capture the corrected version with evolvesFromId=<old id> and evolvesRelation='replaces' " +
-        `in the same space${secretary ? ' (pass the same projectId)' : ''}: the old one stops being latest ` +
-        'and stays as history. Use memory_delete only when the memory must not exist at all.',
+      'memory_write',
+      'Memory write',
+      'Save, update in place, or forget a durable long-term memory file. ' +
+        'Use for lasting user preferences/corrections, committed decisions (including rejected alternatives), ' +
+        'hard-won failure fixes, or explicit "remember / forget this" requests. ' +
+        'Update an existing path in place when a decision or preference changes instead of creating duplicates; ' +
+        'use action="delete" when the user asks to forget something. Organize by clear topic folders and link related notes with `[[other/topic.md]]`. Preserve exact commands/paths verbatim and include 4-6 bilingual keywords.',
       schema(
         {
+          path: {
+            type: 'string',
+            description:
+              'Topic file path (1-3 levels, e.g. `profile.md`, `preferences/workflow.md`, `decisions/storage.md`, `release/notarization.md`, `architecture/memory/v2.md`)',
+          },
+          action: {
+            type: 'string',
+            enum: ['upsert', 'delete'],
+            description:
+              "'upsert' (default) creates or overwrites the file; 'delete' removes it permanently with a tombstone",
+          },
+          title: { type: 'string', description: 'Concise title (max 80 chars)' },
+          abstract: {
+            type: 'string',
+            description: 'One-line L0 summary for the index (max 140 chars)',
+          },
           content: {
             type: 'string',
-            description: 'The memory itself: specific, self-contained, with reasoning',
-          },
-          title: {
-            type: 'string',
-            description: 'Short title, max 80 chars (derived from content if omitted)',
-          },
-          unitType: {
-            type: 'string',
             description:
-              `One of ${UNIT_TYPES.join('|')}. fact=objective statement; preference=standing taste/constraint; ` +
-              'decision=committed choice; plan=future intent; procedure=reusable how-to; learning=lesson ' +
-              'without a runbook; context=background; event=time-bounded happening. Defaults to fact.',
+              'Markdown body (required for upsert): concise, self-contained, preserving exact commands/constraints',
           },
-          importance: {
-            type: 'number',
-            minimum: 0,
-            maximum: 1,
-            description:
-              '0.9+ critical decision/insight; 0.7-0.9 important; 0.5-0.7 useful (default 0.6)',
+          keywords: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '4-6 Chinese/English keywords for fast full-text search',
           },
           spaceId: {
             type: 'string',
             enum: [...MEMORY_CAPTURE_SPACES],
             description:
-              "'project' = only relevant to the current project (default outside Bot mode); 'global' = applies across all projects (e.g. user preferences); " +
-              "'bot' = your own member memory: your preferences, habits, lessons (Bot mode sessions only, default there); " +
-              "'chat' = shared by this group chat: team conventions, decisions, project background, division of work, shared terms (Bot mode group chats only)",
+              "'project' (default in project sessions), 'global' (cross-project user preferences), 'bot', or 'chat'",
           },
-          eventStart: {
-            type: 'string',
-            description: 'Only if the memory is about a dated event: YYYY, YYYY-MM or YYYY-MM-DD',
-          },
-          eventEnd: {
-            type: 'string',
-            description: 'End of the event range, same formats as eventStart',
-          },
-          force: {
-            type: 'boolean',
-            description:
-              'Only after a candidates_found result: store anyway as a separate memory (default false)',
-          },
-          evolvesFromId: {
-            type: 'string',
-            description:
-              'Id of an existing memory this one evolves from (from candidates_found or memory_search); requires evolvesRelation. ' +
-              'Omit both evolves* fields for a new memory. An empty id means no evolution.',
-          },
-          evolvesRelation: {
-            type: 'string',
-            enum: [...EVOLVES_RELATIONS],
-            description:
-              'Only with a non-empty evolvesFromId; a valid relation paired with an empty id is ignored. ' +
-              'replaces = supersedes the old memory (it stops being latest); enriches = adds detail or a ' +
-              'newer state of the same fact without contradicting it; confirms = restates it; ' +
-              'challenges = the two claims cannot both be true (both stay latest, flagged for the user ' +
-              'to review). Pick enriches when the new memory merely updates or extends the old one. ' +
-              'Always pair it with evolvesReason.',
-          },
-          evolvesReason: {
-            type: 'string',
-            description:
-              'Only with evolvesRelation: one sentence on why they relate or conflict. It is shown to the ' +
-              'user when a contradiction is reviewed, so say what changed or which claim disagrees.',
-          },
-          ...(secretary
-            ? secretaryProjectId(
-                "save into that project's memory space. Omit it for your own space ('project') or 'global'."
-              )
-            : {}),
+          ...(secretary ? secretaryProjectId('write into a specific visible project space.') : {}),
         },
-        ['content']
+        ['path']
       ),
-      'capture',
-      normalizeMemoryCaptureParams,
-      'content'
+      'write',
+      normalizeWriteParams,
+      (p) => {
+        if (!p.path) throw new Error('path is required');
+        if (p.action !== 'delete' && !p.content) throw new Error('content is required for upsert');
+      }
     ),
+
     define(
-      'memory_crystallize',
-      'Memory crystallize',
-      `Consolidate ${CRYSTAL_MIN_SOURCES} or more related existing memories into one higher-level ` +
-        'memory (a "crystal"). Use it only when a memory_search has returned several memories that ' +
-        'clearly belong to the same topic AND a synthesis would say something none of them says alone ' +
-        '(a pattern, a rule, a consolidated procedure). Do not use it to restate a single memory, to ' +
-        'summarize the current conversation, or as a routine step after every search; most sessions ' +
-        'never need it. The sources stay intact and searchable; the crystal is ranked above them. ' +
-        "If the result is status='candidates_found', NOTHING was written: a similar memory already " +
-        'exists. Drop it, or resubmit with force=true only if the crystal genuinely adds information.',
+      'session_search',
+      'Session search',
+      'Search raw past conversation transcripts (L2 evidence) when you need exact error outputs, ' +
+        'original wording, or details not captured in distilled memory files.',
       schema(
         {
-          sourceIds: {
-            type: 'array',
-            items: { type: 'string' },
-            minItems: CRYSTAL_MIN_SOURCES,
-            description: `Ids of at least ${CRYSTAL_MIN_SOURCES} distinct existing memories (from memory_search) that the crystal is synthesized from; all must be in the same space (all global, or all current project)`,
-          },
-          title: {
-            type: 'string',
-            description: 'Short title of the synthesized knowledge, max 80 chars',
-          },
-          content: {
-            type: 'string',
-            description:
-              'The synthesis itself: 2-5 sentences stating the higher-level conclusion and why it holds, more informative than any single source',
-          },
-          force: {
-            type: 'boolean',
-            description: 'Only after a candidates_found result: store anyway (default false)',
+          query: { type: 'string', description: 'Specific keywords, error snippet, or identifier' },
+          limit: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 15,
+            description: 'Max matching snippets (default 6)',
           },
         },
-        ['sourceIds', 'title', 'content']
+        ['query']
       ),
-      'crystallize',
-      normalizeMemoryCrystallizeParams,
-      'content'
-    ),
-    define(
-      'memory_delete',
-      'Memory delete',
-      'Permanently delete one memory by id; this cannot be undone. Use it only when the user asks ' +
-        'to forget or remove a memory, or confirms that a memory is wrong or obsolete. Get the id ' +
-        'from memory_search first. Do not use it to replace an outdated memory with a newer ' +
-        'version: capture the new one with evolvesRelation=replaces instead. ' +
-        'Older versions that only it replaced are deleted with it, the replaces chain is relinked ' +
-        'around it, and crystals built from it are updated or demoted; the result lists these. ' +
-        (secretary
-          ? 'Only memories in your own space, the global space or one of your visible projects can be deleted.'
-          : 'Only memories in the global space or the current project can be deleted.'),
-      schema(
-        {
-          id: { type: 'string', description: 'Id of the memory to delete (from memory_search)' },
-        },
-        ['id']
-      ),
-      'delete',
-      normalizeMemoryDeleteParams,
-      'id'
+      'session_search',
+      normalizeSessionSearchParams,
+      (p) => {
+        if (!p.query) throw new Error('query is required');
+      }
     ),
   ];
 }

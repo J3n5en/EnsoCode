@@ -1,7 +1,13 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { MemoryCaptureResult, MemorySearchResults } from './MemorySearchResults';
+import {
+  MemoryCaptureResult,
+  MemoryReadResult,
+  MemorySearchResults,
+  MemoryWriteResult,
+  SessionSearchResults,
+} from './MemorySearchResults';
 import type { MemoryCaptureView, MemorySearchHit } from './memorySearchHits';
 
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => `[${key}]` }) }));
@@ -84,5 +90,90 @@ describe('MemoryCaptureResult', () => {
     expect(html).toContain('[Similar memories already exist, nothing was written]');
     expect(html.match(/<li/g)).toHaveLength(2);
     expect(html).not.toContain('aria-expanded="true"');
+  });
+});
+
+describe('Memory v2 result components', () => {
+  it('MemoryReadResult 渲染专题标题、路径、关键词与正文，以及未找到状态', () => {
+    const html = renderToStaticMarkup(
+      createElement(MemoryReadResult, {
+        view: {
+          found: true,
+          id: 'proj:p1/decisions/v2.md',
+          path: 'decisions/v2.md',
+          title: 'Memory v2 决策',
+          abstract: 'Markdown + FTS5',
+          content: '采用本地 Markdown 目录。',
+          category: 'decisions',
+          space: 'project',
+          keywords: ['Markdown', 'FTS5'],
+          source: 'user_stated',
+          updatedAt: null,
+        },
+      })
+    );
+    expect(html).toContain('Memory v2 决策');
+    expect(html).toContain('decisions/v2.md');
+    expect(html).toContain('#FTS5');
+    expect(html).toContain('采用本地 Markdown 目录。');
+
+    const missing = renderToStaticMarkup(
+      createElement(MemoryReadResult, { view: { found: false, path: 'decisions/missing.md' } })
+    );
+    expect(missing).toContain('[Memory not found]');
+    expect(missing).toContain('decisions/missing.md');
+  });
+
+  it('MemoryWriteResult 区分新增、覆写与 Tombstone 删除', () => {
+    const created = renderToStaticMarkup(
+      createElement(MemoryWriteResult, {
+        view: {
+          status: 'created',
+          id: 'global/profile.md',
+          path: 'profile.md',
+          title: '沟通偏好',
+          content: '简洁中文回复。',
+          category: 'profile',
+          space: 'global',
+        },
+      })
+    );
+    expect(created).toContain('[Created memory]');
+    expect(created).toContain('简洁中文回复。');
+
+    const deleted = renderToStaticMarkup(
+      createElement(MemoryWriteResult, {
+        view: {
+          status: 'deleted',
+          path: 'preferences/old.md',
+          space: 'global',
+          snapshotInvalidated: true,
+        },
+      })
+    );
+    expect(deleted).toContain('[Forgotten (tombstone written)]');
+    expect(deleted).toContain('preferences/old.md');
+  });
+
+  it('SessionSearchResults 渲染 L2 原始历史片段与空态', () => {
+    const html = renderToStaticMarkup(
+      createElement(SessionSearchResults, {
+        hits: [
+          {
+            sessionId: 'sess-abcdef123456',
+            projectId: 'p1',
+            role: 'user',
+            snippet: '上次打包报错详情',
+            timestamp: '2026-11-29T10:00:00.000Z',
+          },
+        ],
+      })
+    );
+    expect(html).toContain('[User]');
+    expect(html).toContain('sess-abcdef1');
+    expect(html).toContain('上次打包报错详情');
+    expect(renderToStaticMarkup(createElement(SessionSearchResults, { hits: [] }))).toContain(
+      '[No results]'
+    );
   });
 });

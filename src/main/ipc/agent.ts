@@ -211,6 +211,7 @@ import {
   invokeMemory,
   rootSessionId,
   scheduleMemoryDistill,
+  setMemoryProjectRootResolver,
 } from '../services/memoryHost';
 import { readStoredOauthCredentialKeys } from '../services/oauthProviders';
 import {
@@ -1699,6 +1700,11 @@ async function remoteDistillCompletion(
       userText,
       candidates,
       timeoutMs: titleSummaryTimeoutMs(1),
+      ...(options?.messages && options.messages.length > 0
+        ? { messages: options.messages.map((m) => ({ role: m.role, content: m.content })) }
+        : {}),
+      ...(options?.cacheSessionId ? { sessionId: options.cacheSessionId } : {}),
+      ...(options?.cacheRetention ? { cacheRetention: options.cacheRetention } : {}),
       ...(options?.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
       ...(options?.signal ? { signal: options.signal } : {}),
     });
@@ -2364,6 +2370,12 @@ export function registerAgentHandlers(): void {
     },
   });
   sourceAuthority.ensureScratchProject(path.join(app.getPath('userData'), 'scratch'));
+  setMemoryProjectRootResolver((spaceId) => {
+    if (!spaceId.startsWith('proj:')) return null;
+    const project = sourceAuthority?.project(spaceId.slice('proj:'.length));
+    if (!project || project.kind === 'ssh') return null;
+    return project.canonicalPath ?? null;
+  });
   try {
     adoptMergedProjectWorktrees();
   } catch (error) {

@@ -234,6 +234,7 @@ const initialState = {
   memoryModelIdleMinutes: DEFAULT_MEMORY_MODEL_IDLE_MINUTES,
   memoryEmbeddingRemoteProviderId: null as string | null,
   memoryDistillEnabled: false,
+  memoryDeepDreamEnabled: false,
   memoryDistillWindowMinutes: DEFAULT_MEMORY_DISTILL_WINDOW_MINUTES,
   memoryKgEnabled: false,
   memoryReconcileEnabled: false,
@@ -487,6 +488,7 @@ export const useSettingsStore = create<SettingsState>()(
       setMemoryEmbeddingRemoteProviderId: (memoryEmbeddingRemoteProviderId) =>
         set({ memoryEmbeddingRemoteProviderId }),
       setMemoryDistillEnabled: (memoryDistillEnabled) => set({ memoryDistillEnabled }),
+      setMemoryDeepDreamEnabled: (memoryDeepDreamEnabled) => set({ memoryDeepDreamEnabled }),
       setMemoryDistillWindowMinutes: (value) =>
         set({ memoryDistillWindowMinutes: normalizeMemoryDistillWindowMinutes(value) }),
       setMemoryKgEnabled: (memoryKgEnabled) => set({ memoryKgEnabled }),

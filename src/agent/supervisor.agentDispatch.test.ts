@@ -889,10 +889,10 @@ describe('SessionSupervisor deterministic child lifecycle', () => {
       'remind_me',
       'reminder_list',
       'reminder_cancel',
+      'memory_read',
       'memory_search',
-      'memory_capture',
-      'memory_crystallize',
-      'memory_delete',
+      'memory_write',
+      'session_search',
       'image_view',
       'computer',
     ];
