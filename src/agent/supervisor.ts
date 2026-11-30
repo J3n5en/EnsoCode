@@ -794,6 +794,8 @@ function createSessionResourceLoader(options: {
   autoRejectApprovals?: boolean;
   /** 无人值守时 ask_user 会转给秘书：换用转发变体 */
   askRelay?: boolean;
+  /** 本会话注册了 goal 工具：无人值守说明才写「完成时调 goal_complete」 */
+  goalTools?: boolean;
 }): DefaultResourceLoader {
   const harness = options.loadHarnessAssets && !options.remoteAgentsFiles;
   const skillPaths = harness
@@ -891,7 +893,12 @@ function createSessionResourceLoader(options: {
         ? [appendSystemPromptExtension('subagent-contract', SUBAGENT_CONTRACT_PROMPT)]
         : []),
       ...(options.autoRejectApprovals
-        ? [appendSystemPromptExtension('unattended', unattendedPrompt(options.askRelay === true))]
+        ? [
+            appendSystemPromptExtension(
+              'unattended',
+              unattendedPrompt(options.askRelay === true, options.goalTools === true)
+            ),
+          ]
         : []),
       ...(options.systemPromptAppend
         ? [tailSystemPromptSection('preset_tail', options.systemPromptAppend)]
@@ -3006,6 +3013,7 @@ export class SessionSupervisor {
     const sessionId = identity.sessionId;
     const sessionEditMode = resolveEditMode(requestedEditMode, hashlineEditEnabled);
     const toolEnabled = (id: string) => !disabledTools.includes(id);
+    const goalToolsEnabled = toolEnabled('goal');
     this.publishCompactRoute(smartCompactSummaryModel, smartCompactMode);
     const existing = this.sessions.get(sessionId);
     if (existing) {
@@ -3123,6 +3131,7 @@ export class SessionSupervisor {
       systemPromptBoost,
       autoRejectApprovals,
       askRelay: Boolean(askRelay),
+      goalTools: goalToolsEnabled,
       ...(compactStrategy !== 'standard'
         ? {
             compactStrategy,
@@ -3999,7 +4008,7 @@ export class SessionSupervisor {
         ...createTaskTools(this.bgTasks, sessionId),
         ...createReminderTools(this.reminders, sessionId, { maxDelayMs: REMINDER_MAX_DELAY_MS }),
       ]),
-      ...(toolEnabled('goal')
+      ...(goalToolsEnabled
         ? createGoalTools(
             (kind, note, result) => {
               const managed = managedRef ?? this.sessions.get(sessionId);
