@@ -9,6 +9,10 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const css = readFileSync(fileURLToPath(new URL('./sidepanel-dock.css', import.meta.url)), 'utf8');
+const sidePanelSource = readFileSync(
+  fileURLToPath(new URL('./SidePanel.tsx', import.meta.url)),
+  'utf8'
+);
 
 type Declaration = { selector: string; value: string };
 
@@ -52,5 +56,13 @@ describe('侧栏 dock 的窗口拖拽区', () => {
     expect(dragSelectors.some((selector) => selector.includes('.enso-side-dock-header'))).toBe(
       true
     );
+  });
+
+  it('外层 side-panel 容器不挂 no-drag，避免继承给后面的 GlobalPluginLayer 抹掉顶栏拖拽区', () => {
+    const asideBlock = sidePanelSource.match(
+      /<motion\.aside[\s\S]*?data-enso="side-panel"[\s\S]*?>/
+    )?.[0];
+    expect(asideBlock).toBeTruthy();
+    expect(asideBlock).not.toMatch(/['"`][^'"`]*\bno-drag\b[^'"`]*['"`]/);
   });
 });
