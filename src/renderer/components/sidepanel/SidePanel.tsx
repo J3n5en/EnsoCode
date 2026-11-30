@@ -1480,12 +1480,10 @@ export function SidePanel({
               : !card
                 ? 'inset-y-0 right-0'
                 : 'top-0 right-[8px] bottom-[8px]',
+          // 顶栏态不在 aside 上挂 no-drag：-webkit-app-region 会继承给排在 dock 后的 GlobalPluginLayer
+          // （absolute inset-0），按绘制序把 tab 条的 drag 整块减掉，导致顶栏空白拖不动窗口；交互豁免由 tab/按钮各自声明
           inTitleRow
-            ? cn(
-                'no-drag',
-                titleRowLifted && '-mt-[44px]',
-                cover ? 'rounded-b-[10px]' : 'rounded-br-[10px]'
-              )
+            ? cn(titleRowLifted && '-mt-[44px]', cover ? 'rounded-b-[10px]' : 'rounded-br-[10px]')
             : card
               ? cn('rounded-[10px]', open && 'shadow-surface')
               : open && 'border-l'
