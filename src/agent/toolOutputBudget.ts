@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
-import { parseTaskLogUri } from '@shared/taskLog';
+import { parseTaskLogUri, type TaskLogAccess } from '@shared/taskLog';
 import { grepTaskLogLines, readTaskLogLines } from '@shared/taskLogFile';
 import { toolResultIsError, toolResultText } from './systemReminder';
 
@@ -160,22 +160,22 @@ function buildReceipt(
 export class ToolOutputBudget {
   readonly rootDir: string;
   readonly maxInlineBytes: number;
-  private readonly resolveTaskLogFn?: (taskId: string) => string | null;
+  private readonly resolveTaskLogFn?: (taskId: string) => TaskLogAccess;
 
   constructor(options: {
     rootDir: string;
     maxInlineBytes?: number;
-    resolveTaskLog?: (taskId: string) => string | null;
+    resolveTaskLog?: (taskId: string) => TaskLogAccess;
   }) {
     this.rootDir = options.rootDir;
     this.maxInlineBytes = options.maxInlineBytes ?? DEFAULT_MAX_INLINE_BYTES;
     this.resolveTaskLogFn = options.resolveTaskLog;
   }
 
-  resolveTaskLog(uri: string): string | undefined {
+  resolveTaskLog(uri: string): TaskLogAccess {
     const id = parseTaskLogUri(uri);
-    if (!id || !this.resolveTaskLogFn) return undefined;
-    return this.resolveTaskLogFn(id) ?? undefined;
+    if (!id || !this.resolveTaskLogFn) return { ok: false, error: `unknown task log: ${uri}` };
+    return this.resolveTaskLogFn(id);
   }
 
   write(id: string, text: string): string {
@@ -225,8 +225,9 @@ export function withToolOutputBudget(
           return { content: [{ type: 'text' as const, text: output }], details: undefined };
         }
         if (parseTaskLogUri(filePath)) {
-          const logFile = budget.resolveTaskLog(filePath);
-          if (!logFile) throw new Error(`unknown task log: ${filePath}`);
+          const access = budget.resolveTaskLog(filePath);
+          if (!access.ok) throw new Error(access.error);
+          const logFile = access.path;
           const output =
             definition.name === 'read'
               ? await readTaskLogLines(logFile, {

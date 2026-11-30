@@ -256,7 +256,12 @@ describe('ToolOutputBudget', () => {
     const store = new ToolOutputBudget({
       rootDir: logDir,
       maxInlineBytes: 1024,
-      resolveTaskLog: (taskId) => (taskId === 'task-7-ok' ? logFile : null),
+      resolveTaskLog: (taskId) =>
+        taskId === 'task-7-ok'
+          ? { ok: true, path: logFile }
+          : taskId === 'task-8-legacy'
+            ? { ok: false, error: 'task log task-8-legacy has no owner record' }
+            : { ok: false, error: `unknown task log: enso-task-log://${taskId}` },
     });
     const read = withToolOutputBudget(textTool('read', 'fallback'), store);
     const grep = withToolOutputBudget(textTool('grep', 'fallback'), store);
@@ -292,5 +297,15 @@ describe('ToolOutputBudget', () => {
         undefined as never
       )
     ).rejects.toThrow(/unknown task log/);
+
+    await expect(
+      grep.execute(
+        'g2',
+        { path: 'enso-task-log://task-8-legacy', pattern: 'x' },
+        undefined,
+        undefined,
+        undefined as never
+      )
+    ).rejects.toThrow(/no owner record/);
   });
 });

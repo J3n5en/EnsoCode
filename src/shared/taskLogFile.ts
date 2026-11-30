@@ -1,4 +1,14 @@
-import { constants, lstatSync, realpathSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+  realpathSync,
+  rmSync,
+  writeSync,
+} from 'node:fs';
 import { type FileHandle, open } from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -62,6 +72,57 @@ export function resolveTaskLogPath(logDir: string, taskId: string): string | nul
     return real;
   } catch {
     return null;
+  }
+}
+
+const OWNER_SUFFIX = '.owner.json';
+const OWNER_MAX_BYTES = 4 * 1024;
+const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
+
+function ownerFile(logDir: string, taskId: string): string {
+  return path.join(logDir, `${taskId}${OWNER_SUFFIX}`);
+}
+
+/**
+ * 在日志旁记下任务归属的会话（`<taskId>.owner.json`），重启后模型侧据此校验会话树。
+ * 先删再以 O_EXCL|O_NOFOLLOW 新建：预先放好的符号链接/硬链接不会把写入引到目录外。失败不抛。
+ */
+export function writeTaskLogOwner(logDir: string, taskId: string, sessionId: string): void {
+  if (!isValidTaskId(taskId) || !sessionId) return;
+  const file = ownerFile(logDir, taskId);
+  try {
+    rmSync(file, { force: true });
+    const fd = openSync(
+      file,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW,
+      0o600
+    );
+    try {
+      writeSync(fd, JSON.stringify({ sessionId }));
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    // 记不下归属只会让重启后模型侧读不到这份日志，不影响任务本身
+  }
+}
+
+/** 读日志旁的归属记录；缺失、损坏、链接或超大一律视为无归属 */
+export function readTaskLogOwner(logDir: string, taskId: string): string | null {
+  if (!isValidTaskId(taskId)) return null;
+  let fd: number | undefined;
+  try {
+    fd = openSync(ownerFile(logDir, taskId), constants.O_RDONLY | NOFOLLOW);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > OWNER_MAX_BYTES) return null;
+    const buf = Buffer.alloc(stat.size);
+    const got = readSync(fd, buf, 0, buf.length, 0);
+    const parsed = JSON.parse(buf.subarray(0, got).toString('utf8')) as { sessionId?: unknown };
+    return typeof parsed.sessionId === 'string' && parsed.sessionId ? parsed.sessionId : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 

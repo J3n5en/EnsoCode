@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
@@ -1341,28 +1341,82 @@ describe('前台让位 / 截止 / 失败回执（真实进程）', () => {
 });
 
 describe('accessibleLogPath 会话归属', () => {
+  const allowed = (access: ReturnType<BackgroundTaskManager['accessibleLogPath']>) =>
+    access.ok ? access.path : null;
+  const denied = (access: ReturnType<BackgroundTaskManager['accessibleLogPath']>) =>
+    access.ok ? null : access.error;
+  /** 模拟重启：新一代 manager 接管同一个日志目录，内存里什么都没有 */
+  const restarted = (manager: BackgroundTaskManager) =>
+    new BackgroundTaskManager(
+      { onStarted: () => {}, onOutput: () => {}, onEnded: () => {}, onCompletionNotify: () => {} },
+      manager.outputDir,
+      SHELL_LIMITS
+    );
+
   it('任务结束并被配额清理出任务表后，别的会话仍读不到它的日志', async () => {
     const { manager, ended } = makeManager({ maxTasks: 1 });
     const mine = manager.start('s1', 'echo secret-token', '/tmp');
     await until(() => ended.includes(mine));
-    expect(manager.accessibleLogPath(mine, 's1')).toMatch(/\.log$/);
-    expect(manager.accessibleLogPath(mine, 's2')).toBeNull();
+    expect(allowed(manager.accessibleLogPath(mine, 's1'))).toMatch(/\.log$/);
+    expect(allowed(manager.accessibleLogPath(mine, 's2'))).toBeNull();
 
     // 配额满：起新任务会把已结束的 mine 清出任务表
     const other = manager.start('s2', 'echo hi', '/tmp');
     await until(() => ended.includes(other));
     expect(manager.knownIds()).not.toContain(mine);
 
-    expect(manager.accessibleLogPath(mine, 's2')).toBeNull();
-    expect(manager.accessibleLogPath(mine, 's1')).toMatch(/\.log$/);
+    expect(allowed(manager.accessibleLogPath(mine, 's2'))).toBeNull();
+    expect(allowed(manager.accessibleLogPath(mine, 's1'))).toMatch(/\.log$/);
   });
 
-  it('不在本代任务表里的历史日志（上一代 worker 留下的）按设计只读放行', () => {
+  it('重启后仍按归属校验：别的会话被拒，原会话树能读', async () => {
+    const { manager, ended } = makeManager();
+    const rootTask = manager.start('s1', 'echo root-secret', '/tmp');
+    const childTask = manager.start('s1::c1', 'echo child-secret', '/tmp');
+    await until(() => ended.includes(rootTask) && ended.includes(childTask));
+
+    const next = restarted(manager);
+    expect(denied(next.accessibleLogPath(rootTask, 's2'))).toMatch(/unknown task log/);
+    expect(denied(next.accessibleLogPath(childTask, 's2'))).toMatch(/unknown task log/);
+    expect(denied(next.accessibleLogPath(rootTask, 's1::c1'))).toMatch(/unknown task log/);
+    expect(allowed(next.accessibleLogPath(rootTask, 's1'))).toMatch(/\.log$/);
+    expect(allowed(next.accessibleLogPath(childTask, 's1'))).toMatch(/\.log$/);
+    expect(allowed(next.accessibleLogPath(childTask, 's1::c1'))).toMatch(/\.log$/);
+    // 前缀相同但不是子会话
+    expect(allowed(next.accessibleLogPath(rootTask, 's1x'))).toBeNull();
+  });
+
+  it('没有归属记录的老日志（升级前留下的）模型侧一律拒绝，并说明原因', () => {
     const { manager } = makeManager();
     const legacy = 'task-1-legacy0';
     writeFileSync(path.join(manager.outputDir, `${legacy}.log`), 'old\n');
-    expect(manager.accessibleLogPath(legacy, 's9')).toMatch(/\.log$/);
-    expect(manager.accessibleLogPath('../etc/passwd', 's9')).toBeNull();
+    const access = manager.accessibleLogPath(legacy, 's9');
+    expect(access.ok).toBe(false);
+    expect(denied(access)).toMatch(/no owner record/);
+    expect(denied(access)).toMatch(/task log panel/);
+    expect(allowed(manager.accessibleLogPath('../etc/passwd', 's9'))).toBeNull();
+  });
+
+  it('归属记录损坏、是符号链接或会话不合法时按无归属拒绝', () => {
+    const { manager } = makeManager();
+    const dir = manager.outputDir;
+    const cases: Array<[string, (owner: string) => void]> = [
+      ['task-2-broken0', (owner) => writeFileSync(owner, '{not json')],
+      ['task-3-empty00', (owner) => writeFileSync(owner, JSON.stringify({ sessionId: '' }))],
+      [
+        'task-4-link000',
+        (owner) => {
+          const target = path.join(mkdtempSync(path.join(tmpdir(), 'enso-owner-')), 'o.json');
+          writeFileSync(target, JSON.stringify({ sessionId: 's9' }));
+          symlinkSync(target, owner);
+        },
+      ],
+    ];
+    for (const [taskId, plant] of cases) {
+      writeFileSync(path.join(dir, `${taskId}.log`), 'x\n');
+      plant(path.join(dir, `${taskId}.owner.json`));
+      expect(denied(manager.accessibleLogPath(taskId, 's9')), taskId).toMatch(/no owner record/);
+    }
   });
 });
 
