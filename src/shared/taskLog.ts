@@ -15,6 +15,9 @@ export const TASK_LOG_SEARCH_MAX_LIMIT = 500;
 export const TASK_LOG_SEARCH_MAX_QUERY_CHARS = 500;
 export const TASK_LOG_SEARCH_PREVIEW_CHARS = 500;
 
+/** 模型侧读取任务日志的授权结果：拒绝时 error 直接作为工具报错给模型 */
+export type TaskLogAccess = { ok: true; path: string } | { ok: false; error: string };
+
 export type TaskLogReadMode = 'tail' | 'forward' | 'backward';
 
 export interface TaskLogReadRequest {

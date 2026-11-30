@@ -1,13 +1,15 @@
-import { linkSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   grepTaskLogLines,
   readTaskLogLines,
+  readTaskLogOwner,
   readTaskLogPage,
   resolveTaskLogPath,
   searchTaskLogFile,
+  writeTaskLogOwner,
 } from './taskLogFile';
 
 describe('taskLogFile', () => {
@@ -58,6 +60,22 @@ describe('taskLogFile', () => {
     writeFileSync(path.join(outside, 'secret.txt'), 'secret\n');
     symlinkSync(path.join(outside, 'secret.txt'), path.join(dir, 'task-4-link.log'));
     await expect(readTaskLogLines(path.join(dir, 'task-4-link.log'), {})).rejects.toThrow();
+  });
+
+  it('归属记录写入不跟随预先放好的符号链接或硬链接，目录外文件不被改写', () => {
+    const victim = path.join(outside, 'victim.txt');
+    writeFileSync(victim, 'keep me');
+    symlinkSync(victim, path.join(dir, 'task-6-own.owner.json'));
+    linkSync(victim, path.join(dir, 'task-7-own.owner.json'));
+
+    writeTaskLogOwner(dir, 'task-6-own', 's1');
+    writeTaskLogOwner(dir, 'task-7-own', 's1::c');
+
+    expect(readFileSync(victim, 'utf8')).toBe('keep me');
+    expect(readTaskLogOwner(dir, 'task-6-own')).toBe('s1');
+    expect(readTaskLogOwner(dir, 'task-7-own')).toBe('s1::c');
+    expect(readTaskLogOwner(dir, 'task-8-none')).toBeNull();
+    expect(readTaskLogOwner(dir, '../victim')).toBeNull();
   });
 
   it('模型侧 read 首行超出字节预算时只给这一行的截断，并提示从下一行继续', async () => {

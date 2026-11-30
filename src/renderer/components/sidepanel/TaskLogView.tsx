@@ -29,6 +29,7 @@ import {
   replaceTaskLogWindow,
   TASK_LOG_LINE_FOLD_CHARS,
   type TaskLogDisplayLine,
+  TaskLogFetchGate,
   type TaskLogWindowState,
 } from './taskLogWindow';
 
@@ -78,8 +79,7 @@ export function TaskLogView({ conversationId, taskId }: TaskLogViewProps) {
   winRef.current = win;
   const followRef = useRef(follow);
   followRef.current = follow;
-  const inFlightRef = useRef(false);
-  const pendingFollowRef = useRef(false);
+  const gateRef = useRef(new TaskLogFetchGate());
   const prevStatusRef = useRef(task?.status);
   const mountedRef = useRef(true);
 
@@ -156,8 +156,8 @@ export function TaskLogView({ conversationId, taskId }: TaskLogViewProps) {
 
   const loadBefore = useCallback(async () => {
     const current = winRef.current;
-    if (inFlightRef.current || !current.hasMoreBefore || current.windowStart <= 0) return;
-    inFlightRef.current = true;
+    if (!current.hasMoreBefore || current.windowStart <= 0) return;
+    if (!gateRef.current.tryAcquire(false)) return;
     setLoadingMore('before');
     setFollow(false);
     try {
@@ -174,8 +174,11 @@ export function TaskLogView({ conversationId, taskId }: TaskLogViewProps) {
       const added = Math.max(0, afterLines - beforeLines);
       setFirstItemIndex((prev) => prev - added);
       setWin(merged);
+    } catch {
+      // 读失败保持当前窗口，用户可再点「加载更早」
     } finally {
-      inFlightRef.current = false;
+      // 往前翻时跟读已关闭，排队的跟读不补；回到底部会重新触发
+      gateRef.current.release(false);
       if (mountedRef.current) setLoadingMore(null);
     }
   }, [taskId]);
@@ -183,12 +186,10 @@ export function TaskLogView({ conversationId, taskId }: TaskLogViewProps) {
   const loadAfter = useCallback(
     async (opts?: { silent?: boolean }): Promise<TaskLogWindowState | null> => {
       const current = winRef.current;
-      if (inFlightRef.current) {
-        if (opts?.silent) pendingFollowRef.current = true;
-        return null;
-      }
       if (current.capped && current.windowEnd >= current.fileSize) return current;
-      inFlightRef.current = true;
+      const gate = gateRef.current;
+      if (!gate.tryAcquire(opts?.silent === true)) return null;
+      let succeeded = false;
       if (!opts?.silent) setLoadingMore('after');
       try {
         const res = await window.electronAPI.agent.readTaskLog({
@@ -207,14 +208,15 @@ export function TaskLogView({ conversationId, taskId }: TaskLogViewProps) {
           if (droppedApprox > 0) setFirstItemIndex((prev) => prev + droppedApprox);
         }
         setWin(merged);
+        succeeded = true;
         return merged;
+      } catch {
+        // 静默跟读失败不抛（调用方都是 void），下一次输出增长会再触发
+        return null;
       } finally {
-        inFlightRef.current = false;
+        const again = gate.release(succeeded);
         if (mountedRef.current && !opts?.silent) setLoadingMore(null);
-        if (mountedRef.current && pendingFollowRef.current) {
-          pendingFollowRef.current = false;
-          void loadAfter({ silent: true });
-        }
+        if (mountedRef.current && again) void loadAfter({ silent: true });
       }
     },
     [taskId]
@@ -613,12 +615,12 @@ export function TaskLogView({ conversationId, taskId }: TaskLogViewProps) {
               else if (atBottom && !winRef.current.hasMoreAfter && running) setFollow(true);
             }}
             startReached={() => {
-              if (winRef.current.hasMoreBefore && !inFlightRef.current) {
+              if (winRef.current.hasMoreBefore && !gateRef.current.inFlight) {
                 void loadBefore();
               }
             }}
             endReached={() => {
-              if (winRef.current.hasMoreAfter && !inFlightRef.current) {
+              if (winRef.current.hasMoreAfter && !gateRef.current.inFlight) {
                 void loadAfter();
               }
             }}

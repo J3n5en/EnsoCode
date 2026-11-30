@@ -16,8 +16,13 @@ import {
   SHELL_LIMITS,
   type ShellLimits,
 } from '@shared/shellLimits';
-import { formatTaskLogReference, isValidTaskId } from '@shared/taskLog';
-import { resolveTaskLogPath } from '@shared/taskLogFile';
+import {
+  formatTaskLogReference,
+  isValidTaskId,
+  type TaskLogAccess,
+  taskLogUri,
+} from '@shared/taskLog';
+import { readTaskLogOwner, resolveTaskLogPath, writeTaskLogOwner } from '@shared/taskLogFile';
 import type { BackgroundTaskInfo, BackgroundTaskKeep } from '@shared/types/agent';
 import {
   commandKey,
@@ -584,6 +589,7 @@ export class BackgroundTaskManager {
     };
     this.tasks.set(taskId, task);
     this.owners.set(taskId, sessionId);
+    writeTaskLogOwner(this.logDir, taskId, sessionId);
     return task;
   }
 
@@ -988,16 +994,32 @@ export class BackgroundTaskManager {
 
   /**
    * 模型侧 enso-task-log://<taskId> 的权限与磁盘路径解析：
-   * - 本代登记过的任务（含已清出任务表的）：只放行本会话树（防跨会话窥探）
-   * - 上一代 worker 留下、本代未认回的历史日志：归属不可知，只读放行（不推进任何游标）
+   * 归属取本代内存记录，重启后取日志旁的 `<taskId>.owner.json`；只放行归属会话树（防跨会话窥探）。
+   * 没有归属记录的老日志（升级前留下的）一律拒绝，用户界面经 IPC 仍可读。
+   * 别的会话的日志与不存在的日志同一个回答，不泄露存在与否。
    */
-  accessibleLogPath(taskId: string, sessionId?: string): string | null {
-    if (!isValidTaskId(taskId)) return null;
-    const owner = this.tasks.get(taskId)?.sessionId ?? this.owners.get(taskId);
-    if (owner !== undefined && sessionId !== undefined && !inSessionTree(owner, sessionId)) {
-      return null;
+  accessibleLogPath(taskId: string, sessionId: string): TaskLogAccess {
+    const unknown: TaskLogAccess = {
+      ok: false,
+      error: `unknown task log: ${taskLogUri(isValidTaskId(taskId) ? taskId : '<invalid>')}`,
+    };
+    if (!isValidTaskId(taskId)) return unknown;
+    const file = resolveTaskLogPath(this.logDir, taskId);
+    if (!file) return unknown;
+    const owner =
+      this.tasks.get(taskId)?.sessionId ??
+      this.owners.get(taskId) ??
+      readTaskLogOwner(this.logDir, taskId);
+    if (owner === null) {
+      return {
+        ok: false,
+        error:
+          `task log ${taskId} has no owner record (it was written before task logs were tied to ` +
+          'their session), so it cannot be read from a conversation. Ask the user to open it in the ' +
+          'task log panel if it is needed.',
+      };
     }
-    return resolveTaskLogPath(this.logDir, taskId);
+    return inSessionTree(owner, sessionId) ? { ok: true, path: file } : unknown;
   }
 
   /**
