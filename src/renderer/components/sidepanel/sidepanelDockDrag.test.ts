@@ -9,6 +9,10 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const css = readFileSync(fileURLToPath(new URL('./sidepanel-dock.css', import.meta.url)), 'utf8');
+const globalsCss = readFileSync(
+  fileURLToPath(new URL('../../styles/globals.css', import.meta.url)),
+  'utf8'
+);
 const sidePanelSource = readFileSync(
   fileURLToPath(new URL('./SidePanel.tsx', import.meta.url)),
   'utf8'
@@ -17,14 +21,14 @@ const sidePanelSource = readFileSync(
 type Declaration = { selector: string; value: string };
 
 /** 收集所有声明了 -webkit-app-region 的选择器及其取值 */
-function appRegionDeclarations(): Declaration[] {
+function appRegionDeclarations(source: string): Declaration[] {
   const declarations: Declaration[] = [];
-  for (const rule of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-    const body = rule[2].replace(/\/\*[\s\S]*?\*\//g, '');
-    const declared = /(?:^|[\s;{])-webkit-app-region\s*:\s*([^;]+)/.exec(body);
+  const stripped = source.replace(/\/\*[\s\S]*?\*\//g, '');
+  for (const rule of stripped.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const declared = /(?:^|[\s;{])-webkit-app-region\s*:\s*([^;]+)/.exec(rule[2]);
     if (!declared) continue;
-    const value = declared[1].trim();
-    for (const selector of rule[1].replace(/\/\*[\s\S]*?\*\//g, '').split(',')) {
+    const value = declared[1].replace(/!important/, '').trim();
+    for (const selector of rule[1].split(',')) {
       const trimmed = selector.trim();
       if (trimmed) declarations.push({ selector: trimmed, value });
     }
@@ -33,9 +37,12 @@ function appRegionDeclarations(): Declaration[] {
 }
 
 describe('侧栏 dock 的窗口拖拽区', () => {
-  const declarations = appRegionDeclarations();
+  const declarations = appRegionDeclarations(css);
   const dragSelectors = declarations
     .filter((entry) => entry.value === 'drag')
+    .map((entry) => entry.selector);
+  const noDragSelectors = declarations
+    .filter((entry) => entry.value === 'no-drag')
     .map((entry) => entry.selector);
 
   it('声明了拖拽区（否则下面几条断言是空转）', () => {
@@ -59,10 +66,38 @@ describe('侧栏 dock 的窗口拖拽区', () => {
   });
 
   it('外层 side-panel 容器不挂 no-drag，避免继承给后面的 GlobalPluginLayer 抹掉顶栏拖拽区', () => {
-    const asideBlock = sidePanelSource.match(
-      /<motion\.aside[\s\S]*?data-enso="side-panel"[\s\S]*?>/
-    )?.[0];
-    expect(asideBlock).toBeTruthy();
-    expect(asideBlock).not.toMatch(/['"`][^'"`]*\bno-drag\b[^'"`]*['"`]/);
+    // 截到独占一行的 JSX 属性 data-enso="side-panel" 为止：注释里也出现过同一串，按它截会截短、断言空转
+    const asideBlock = sidePanelSource
+      .match(/<motion\.aside[\s\S]*?^\s*data-enso="side-panel"\s*$/m)?.[0]
+      .replace(/\/\/.*$/gm, '');
+    expect(asideBlock).toContain('className={cn(');
+    expect(asideBlock).not.toMatch(/\bno-drag\b/);
+  });
+
+  /**
+   * 拖拽区按矩形计算、不看遮挡，也不认事件冒泡：落在 tab 条矩形里的可交互元素只要没声明 no-drag，
+   * 点击就会被当成拖窗口。dockview 自己往 tab 条里塞的溢出下拉触发器是 div+svg（不是 button），
+   * 溢出列表和分组间 sash 也不是 button，都得逐个豁免。
+   */
+  it.each([
+    ['溢出下拉触发器（tab 放不下时的 >N）', '.dv-tabs-overflow-dropdown-root'],
+    ['溢出 tab 列表弹层（在点击处弹出，顶部一截压在 tab 条上）', '.dv-popover-anchor'],
+    ['分组间拖动改宽的 sash（顶端 44px 穿过 tab 条）', '.dv-sash'],
+  ])('顶栏态 %s 豁免拖窗', (_label, target) => {
+    expect(
+      noDragSelectors.some(
+        (selector) =>
+          selector.startsWith('[data-title-row]') &&
+          selector.includes('.enso-side-dock') &&
+          selector.endsWith(target)
+      )
+    ).toBe(true);
+  });
+
+  it('tab 右键菜单（Portal 到 body，在点击处弹出压住 tab 条）豁免拖窗', () => {
+    const globalNoDrag = appRegionDeclarations(globalsCss)
+      .filter((entry) => entry.value === 'no-drag')
+      .map((entry) => entry.selector);
+    expect(globalNoDrag).toContain('[data-slot="context-menu-popup"]');
   });
 });
