@@ -1162,6 +1162,7 @@ describe('session_stats', () => {
     cacheHitPercent: 80,
     ttftAvgMs: 500,
     tokensPerSecond: 40,
+    throughput: { avg: 40, samples: [] },
     toolCalls: 12,
     topTools: [
       { name: 'bash', count: 7 },

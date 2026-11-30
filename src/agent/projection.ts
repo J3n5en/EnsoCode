@@ -281,16 +281,18 @@ export function projectMessage(value: unknown): ProjectedMessage | null {
   return projected;
 }
 
-/** 只保留四个 token 计数，cost 等其余字段不出 worker */
+/** 只保留四个 token 计数与费用合计；价格未知时 pi 记 0，视为没有费用 */
 function projectUsage(value: unknown): ProjectedMessage['usage'] | null {
   if (!isRecord(value)) return null;
   const num = (key: string): number =>
     typeof value[key] === 'number' ? (value[key] as number) : 0;
+  const cost = isRecord(value.cost) ? value.cost.total : undefined;
   return {
     input: num('input'),
     output: num('output'),
     cacheRead: num('cacheRead'),
     cacheWrite: num('cacheWrite'),
+    ...(typeof cost === 'number' && Number.isFinite(cost) && cost > 0 ? { cost } : {}),
   };
 }
 
