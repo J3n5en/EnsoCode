@@ -733,3 +733,150 @@ describe('DirectLink 双 DataChannel (ctrl + bulk) 与独立拼帧', () => {
     expect(h.link.transport()).toBe('relay');
   });
 });
+
+describe('DirectLink 回前台恢复', () => {
+  async function connectedGuest(withProbe = false) {
+    const probes: number[] = [];
+    const h = harness('guest', false, withProbe ? { onNeedRelayProbe: () => probes.push(1) } : {});
+    h.link.peerOnline(true);
+    h.link.hostInfo({ capabilities: ['direct-v1'] });
+    await flush();
+    return { h, probes };
+  }
+
+  /** 首次打开照常测速：直连 17ms、中继 150ms → 切直连 */
+  async function measuredFast() {
+    const { h, probes } = await connectedGuest(true);
+    vi.setSystemTime(10_000);
+    h.peers[0].fire.open();
+    vi.setSystemTime(10_017);
+    h.peers[0].fire.message(new Uint8Array([0x03]));
+    h.link.noteRelayRtt(150);
+    expect(h.link.transport()).toBe('direct');
+    return { h, probes };
+  }
+
+  it('回前台后直连随即断开 → 立刻发新一代 offer，不等 1.4–2.6s 退避', async () => {
+    const { h } = await connectedGuest();
+    h.peers[0].fire.open();
+    h.link.resume();
+    h.peers[0].fire.close();
+    await flush();
+    expect(h.link.transport()).toBe('relay');
+    expect(h.signals.at(-1)).toEqual({ type: 'direct-offer', gen: 2, sdp: 'offer-sdp' });
+    expect(h.diagnostics).toContain('direct-resume start phase=connected');
+  });
+
+  it('已在退避冷却中回前台 → 取消退避立刻重连，旧退避定时器不再多发一代', async () => {
+    const { h } = await connectedGuest();
+    h.peers[0].fire.open();
+    h.peers[0].fire.close();
+    await flush();
+    expect(h.peers).toHaveLength(1);
+    h.link.resume();
+    await flush();
+    expect(h.signals.at(-1)).toEqual({ type: 'direct-offer', gen: 2, sdp: 'offer-sdp' });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.peers).toHaveLength(2);
+  });
+
+  it('中继未就绪时不把 offer 丢进死链；中继回来（peer-online）立刻发起', async () => {
+    const { h } = await connectedGuest();
+    h.peers[0].fire.open();
+    h.link.peerOnline(false);
+    h.link.resume();
+    h.peers[0].fire.close();
+    await flush();
+    expect(h.signals.some((s) => s.type === 'direct-offer' && s.gen === 2)).toBe(false);
+    h.link.peerOnline(true);
+    await flush();
+    expect(h.signals.at(-1)).toEqual({ type: 'direct-offer', gen: 2, sdp: 'offer-sdp' });
+  });
+
+  it('协商中中继掉线 → 中止本代；中继回来立刻重新协商，不空等 15s 超时', async () => {
+    const { h } = await connectedGuest();
+    expect(h.signals.at(-1)).toEqual({ type: 'direct-offer', gen: 1, sdp: 'offer-sdp' });
+    h.link.peerOnline(false);
+    expect(h.peers[0].isClosed()).toBe(true);
+    h.link.peerOnline(true);
+    await flush();
+    expect(h.signals.at(-1)).toEqual({ type: 'direct-offer', gen: 2, sdp: 'offer-sdp' });
+  });
+
+  it('恢复且上次直连远快于中继 → 新通道一打开就切直连，不等中继 probe-ack', async () => {
+    const { h, probes } = await measuredFast();
+    h.link.resume();
+    h.peers[0].fire.close();
+    await flush();
+    vi.setSystemTime(10_300);
+    h.peers[1].fire.open();
+    expect(h.link.transport()).toBe('direct');
+    expect(h.transports).toEqual(['direct', 'relay', 'direct']);
+    // 切过去后仍照常测一次中继，用于事后校验
+    expect(probes).toHaveLength(2);
+    expect(h.diagnostics.some((l) => /^direct-resume ok gen=2 \+\d+ms fast$/.test(l))).toBe(true);
+  });
+
+  it('快速恢复后实测直连变差 → 回退中继并钉住，不来回抖动', async () => {
+    const { h } = await measuredFast();
+    h.link.resume();
+    h.peers[0].fire.close();
+    await flush();
+    vi.setSystemTime(20_000);
+    h.peers[1].fire.open();
+    expect(h.link.transport()).toBe('direct');
+    vi.setSystemTime(20_200);
+    h.peers[1].fire.message(new Uint8Array([0x03]));
+    h.link.noteRelayRtt(40);
+    expect(h.link.transport()).toBe('relay');
+    expect(h.signals.at(-1)).toEqual({ type: 'direct-close', gen: 2 });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.peers).toHaveLength(2);
+  });
+
+  it('没有可比的历史 RTT → 恢复时仍先测速再切', async () => {
+    const { h, probes } = await connectedGuest(true);
+    h.peers[0].fire.open();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.link.transport()).toBe('direct');
+    h.link.resume();
+    h.peers[0].fire.close();
+    await flush();
+    h.peers[1].fire.open();
+    expect(h.link.transport()).toBe('relay');
+    expect(probes).toHaveLength(2);
+  });
+
+  it('恢复协商失败 → 静默留在中继、记 fail，之后按退避重试', async () => {
+    const { h } = await connectedGuest();
+    h.peers[0].fire.open();
+    h.link.resume();
+    h.peers[0].fire.close();
+    await flush();
+    const transports = [...h.transports];
+    await vi.advanceTimersByTimeAsync(DIRECT_NEGOTIATE_TIMEOUT_MS);
+    expect(h.link.transport()).toBe('relay');
+    expect(h.transports).toEqual(transports);
+    expect(h.diagnostics.some((l) => /^direct-resume fail gen=2 \+\d+ms$/.test(l))).toBe(true);
+    // 失败后走正常退避：不会立刻再发一代
+    await flush();
+    expect(h.peers).toHaveLength(2);
+  });
+
+  it('回前台很久之后才断开 → 按普通断开退避', async () => {
+    const { h } = await connectedGuest();
+    h.peers[0].fire.open();
+    h.link.resume();
+    h.peers[0].fire.message(new Uint8Array([0x03]));
+    await vi.advanceTimersByTimeAsync(30_000);
+    h.peers[0].fire.message(new Uint8Array([0x03]));
+    h.peers[0].fire.close();
+    await flush();
+    expect(h.peers).toHaveLength(1);
+  });
+
+  it('rtt() 暴露最近一次直连与中继 E2E 往返', async () => {
+    const { h } = await measuredFast();
+    expect(h.link.rtt()).toEqual({ directMs: 17, relayMs: 150 });
+  });
+});

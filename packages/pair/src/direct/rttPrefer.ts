@@ -15,3 +15,10 @@ export function shouldPreferRelay(directMs: number, relayMs: number): boolean {
   if (directMs < 0 || relayMs < 0) return false;
   return directMs >= relayMs + MIN_DELTA_MS && directMs >= relayMs * MIN_RATIO;
 }
+
+/** 回前台恢复时免测速直接切直连的门槛：上次直连至少快 40ms 且不到中继的一半 */
+export function directClearlyFaster(directMs: number | null, relayMs: number | null): boolean {
+  if (directMs === null || relayMs === null) return false;
+  if (!Number.isFinite(directMs) || !Number.isFinite(relayMs) || directMs < 0) return false;
+  return directMs + MIN_DELTA_MS <= relayMs && directMs * 2 <= relayMs;
+}
