@@ -148,3 +148,34 @@ export function buildTaskLogLines(state: TaskLogWindowState): TaskLogDisplayLine
     text,
   }));
 }
+
+/**
+ * 日志分页拉取的单飞闸：同一时刻只有一个读请求在飞。
+ * 忙时到来的静默跟读记一笔，本次成功后补拉一次；本次失败则清掉待补，不连环重试，
+ * 等下一次输出增长再触发。
+ */
+export class TaskLogFetchGate {
+  private busy = false;
+  private pendingFollow = false;
+
+  get inFlight(): boolean {
+    return this.busy;
+  }
+
+  tryAcquire(followWhenBusy: boolean): boolean {
+    if (this.busy) {
+      if (followWhenBusy) this.pendingFollow = true;
+      return false;
+    }
+    this.busy = true;
+    return true;
+  }
+
+  /** 释放闸；返回是否需要补一次静默跟读 */
+  release(succeeded: boolean): boolean {
+    this.busy = false;
+    const again = succeeded && this.pendingFollow;
+    this.pendingFollow = false;
+    return again;
+  }
+}

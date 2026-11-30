@@ -4,6 +4,7 @@ import {
   buildTaskLogLines,
   prependTaskLogPage,
   replaceTaskLogWindow,
+  TaskLogFetchGate,
   type TaskLogSuccessPage,
 } from './taskLogWindow';
 
@@ -93,5 +94,35 @@ describe('taskLogWindow', () => {
     expect(head.hasMoreBefore).toBe(false);
     expect(head.hasMoreAfter).toBe(true);
     expect(buildTaskLogLines(head).map((l) => l.text)).toEqual(['line1', 'line2']);
+  });
+});
+
+describe('TaskLogFetchGate 跟读排队', () => {
+  it('忙时的静默跟读记一笔，本次成功后补拉一次', () => {
+    const gate = new TaskLogFetchGate();
+    expect(gate.tryAcquire(false)).toBe(true);
+    expect(gate.inFlight).toBe(true);
+    expect(gate.tryAcquire(true)).toBe(false);
+    expect(gate.release(true)).toBe(true);
+    expect(gate.inFlight).toBe(false);
+    // 已补过，不会无端再补
+    expect(gate.tryAcquire(true)).toBe(true);
+    expect(gate.release(true)).toBe(false);
+  });
+
+  it('本次静默拉取失败：清掉待补的跟读，不连环重试，之后成功也不再补旧账', () => {
+    const gate = new TaskLogFetchGate();
+    expect(gate.tryAcquire(true)).toBe(true);
+    expect(gate.tryAcquire(true)).toBe(false);
+    expect(gate.release(false)).toBe(false);
+    expect(gate.tryAcquire(true)).toBe(true);
+    expect(gate.release(true)).toBe(false);
+  });
+
+  it('忙时的非静默请求（手动加载）不排队', () => {
+    const gate = new TaskLogFetchGate();
+    gate.tryAcquire(false);
+    expect(gate.tryAcquire(false)).toBe(false);
+    expect(gate.release(true)).toBe(false);
   });
 });
