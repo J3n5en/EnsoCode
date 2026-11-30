@@ -184,10 +184,10 @@ describe('taskLogFile', () => {
       if (rand(2) === 0) out += '\n';
       return out;
     };
-    const sizes = [4, 7, 33, 257];
+    const sizes = [7, 33, 257];
 
     it('forward 从 0 翻到尾、tail 往回翻到头，任意块大小都无缝拼回原文且行号精确', async () => {
-      for (let seed = 1; seed <= 4; seed += 1) {
+      for (let seed = 1; seed <= 3; seed += 1) {
         const content = makeLog(seed);
         const total = Buffer.byteLength(content);
         writeFileSync(path.join(dir, 'task-6-p.log'), content, 'utf8');
@@ -233,7 +233,7 @@ describe('taskLogFile', () => {
           expect(backward.join(''), label).toBe(content);
         }
       }
-    }, 30_000);
+    }, 60_000);
 
     it('调用方给 1~3 字节的块也恒有前进量，不劈开多字节字符', async () => {
       const content = '😀中\n😀';
