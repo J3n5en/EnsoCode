@@ -53,6 +53,70 @@ const AUTO_DREAM_INTERVAL_MS = 12 * 3_600_000;
 /** 深度 Agentic Dream 独立长周期：默认满 10 个待整理会话或距上次深度整理满 24 小时才自动触发 */
 export const AUTO_DEEP_DREAM_THRESHOLD = 10;
 export const AUTO_DEEP_DREAM_INTERVAL_MS = 24 * 3_600_000;
+/** `memory_read` 工具单次返回正文的安全上限（防止 2 万字历史汇总文件直接撑爆会话上下文） */
+export const MEMORY_READ_MAX_CHARS = 6_000;
+/** 单次 `memory_search` / 秘书派发召回自动记录命中的 Top-N 篇数 */
+const SEARCH_USAGE_RECORD_TOP_K = 3;
+
+export interface BoundedMemoryReadContent {
+  content: string;
+  truncated: boolean;
+  totalChars: number;
+  headings?: string[];
+}
+
+/** 提取正文中的二级/三级 Markdown 标题，便于超长文档截断时给出章节大纲 */
+export function extractMarkdownHeadings(body: string, limit = 18): string[] {
+  const headings: string[] = [];
+  for (const line of body.split('\n')) {
+    const m = line.match(/^(#{2,3})\s+(.+?)\s*$/);
+    if (!m) continue;
+    const text = m[2].trim();
+    if (!text) continue;
+    headings.push(text);
+    if (headings.length >= limit) break;
+  }
+  return headings;
+}
+
+/**
+ * 对 Agent `memory_read` 返回的正文做有界截断保护：
+ * - 普通文档（<= maxChars）原样直出，零额外开销；
+ * - 超长历史汇总（如 20k+ 字的 v1-decisions.md）按换行边界安全截断，并附带章节大纲与检索提示。
+ */
+export function formatBoundedMemoryReadContent(
+  body: string,
+  maxChars = MEMORY_READ_MAX_CHARS
+): BoundedMemoryReadContent {
+  const totalChars = body.length;
+  if (totalChars <= maxChars) {
+    return { content: body, truncated: false, totalChars };
+  }
+
+  const headings = extractMarkdownHeadings(body);
+  const outlineBlock =
+    headings.length > 0
+      ? `\n\n[Section outline (${headings.length}${headings.length >= 18 ? '+' : ''}): ${headings.join(' | ')}]`
+      : '';
+  const notice =
+    `\n\n...[truncated: showing first section of ${totalChars} chars to protect context window. ` +
+    `Use memory_search with specific keywords to fetch targeted sections.]` +
+    outlineBlock;
+
+  const sliceBudget = Math.max(200, maxChars - notice.length);
+  let cut = sliceBudget;
+  const lastNewline = body.lastIndexOf('\n', sliceBudget);
+  if (lastNewline >= Math.floor(sliceBudget * 0.7)) {
+    cut = lastNewline;
+  }
+
+  return {
+    content: `${body.slice(0, cut).trimEnd()}${notice}`,
+    truncated: true,
+    totalChars,
+    ...(headings.length > 0 ? { headings } : {}),
+  };
+}
 
 export interface MemoryV2ServiceDeps {
   memoryRoot: () => string;
@@ -219,10 +283,15 @@ export class MemoryV2Service {
     if (op === 'read') {
       const rawPath = asNonEmptyString(params.path);
       if (!rawPath) throw new Error('path is required');
+      const maxChars =
+        typeof params.maxChars === 'number' && Number.isFinite(params.maxChars)
+          ? Math.max(500, Math.min(20_000, Math.floor(params.maxChars)))
+          : MEMORY_READ_MAX_CHARS;
       const spaceIds = resolveTargetSpace(params.spaceId, params.projectId, ctx, false);
       for (const sp of spaceIds) {
         const doc = store.readDoc(sp, rawPath, { recordUsage: true });
         if (doc) {
+          const bounded = formatBoundedMemoryReadContent(doc.body, maxChars);
           return {
             found: true,
             id: doc.id,
@@ -234,7 +303,14 @@ export class MemoryV2Service {
             ...(doc.links && doc.links.length > 0 ? { links: doc.links } : {}),
             source: doc.source,
             updatedAt: doc.updatedAt,
-            content: doc.body,
+            content: bounded.content,
+            ...(bounded.truncated
+              ? {
+                  truncated: true,
+                  totalChars: bounded.totalChars,
+                  ...(bounded.headings ? { headings: bounded.headings } : {}),
+                }
+              : {}),
           };
         }
       }
@@ -250,6 +326,9 @@ export class MemoryV2Service {
           ? Math.max(1, Math.min(20, Math.floor(params.limit)))
           : 8;
       const hits = store.search({ query, spaceIds, limit });
+      if (hits.length > 0) {
+        store.recordUsage(hits.slice(0, SEARCH_USAGE_RECORD_TOP_K).map((h) => h.id));
+      }
       return {
         hits: hits.map((h) => ({
           id: h.id,
@@ -386,6 +465,7 @@ export class MemoryV2Service {
       limit: opts.limit,
     });
     if (hits.length === 0) return [];
+    store.recordUsage(hits.slice(0, SEARCH_USAGE_RECORD_TOP_K).map((h) => h.id));
     const maxScore = Math.max(...hits.map((h) => h.score), 1);
     return hits.map((h) => ({
       id: h.id,

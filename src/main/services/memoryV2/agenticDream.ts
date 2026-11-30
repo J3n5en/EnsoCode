@@ -16,9 +16,11 @@ import {
 } from '../memory/distill';
 import {
   acquireDreamLease,
+  DREAM_LARGE_AGGREGATE_CHARS,
   DREAM_MAX_NEW_DOCS_PER_CYCLE,
   DREAM_SPACE_MERGE_PRESSURE,
   DREAM_SPACE_SOFT_CAP,
+  DREAM_TOPIC_SOFT_MAX_CHARS,
   formatBoundedWorkspaceCatalog,
   isPlaceholderDeleteReason,
   releaseDreamLease,
@@ -298,12 +300,13 @@ Memory & Evidence Tools:
 - {"action":"finish","summary":"1 concise sentence in the user's primary language describing what was verified and changed"} — end the session.
 
 Strict rules:
-1. MERGE FIRST & STAY SMALL: Keep the space <= ${DREAM_SPACE_SOFT_CAP} files (at most ${DREAM_MAX_NEW_DOCS_PER_CYCLE} new files per run; prefer updating existing files in place).
-2. VERIFY BEFORE TRUSTING:${hasCodeTools ? ' When an existing memory or new signal mentions specific file paths, scripts, or architecture, use code_find/code_grep/code_read to confirm it matches reality. Fix stale paths in place or delete defunct notes.' : ' Read relevant existing memories before modifying them so you never lose valid prior constraints.'}
-3. WIKI CROSS-LINKS: Link related notes with \`[[target/file.md]]\` where helpful.
-4. Preserve exact commands, flags, and file paths verbatim. Include 4-6 bilingual (Chinese + English) keywords.
-5. Be token-efficient: batch read/verify calls together using {"actions":[...]}, and call {"action":"finish","summary":"..."} as soon as consolidation is complete. If nothing needs changing, finish immediately.
-6. Output ONLY valid JSON — no prose outside JSON.`;
+1. MERGE FIRST & STAY CONCISE: Keep the space <= ${DREAM_SPACE_SOFT_CAP} files (at most ${DREAM_MAX_NEW_DOCS_PER_CYCLE} new files per run; prefer updating existing files in place). Keep each topic file focused (soft target <= ${DREAM_TOPIC_SOFT_MAX_CHARS} chars): rewrite rules concisely instead of appending per-PR case logs or ephemeral review chatter.
+2. SLIM [LARGE_AGGREGATE] DUMPS: When the catalog shows an oversized legacy file marked [LARGE_AGGREGATE: ...] (e.g. v1-*.md > ${DREAM_LARGE_AGGREGATE_CHARS} chars), NEVER append to it. You may extract 1-2 high-value durable topics into clean dedicated files and remove verified-obsolete one-off entries, while keeping unmigrated unique facts intact (never blindly delete the whole file if unique items remain).
+3. VERIFY BEFORE TRUSTING:${hasCodeTools ? ' When an existing memory or new signal mentions specific file paths, scripts, or architecture, use code_find/code_grep/code_read to confirm it matches reality. Fix stale paths in place or delete defunct notes.' : ' Read relevant existing memories before modifying them so you never lose valid prior constraints.'}
+4. WIKI CROSS-LINKS: Actively link 1-3 closely related catalog notes with \`[[target/file.md]]\` using exact relative paths.
+5. Preserve exact commands, flags, and file paths verbatim. Include 4-6 clean bilingual (Chinese + English) keywords without 1-2 char truncated fragments.
+6. Be token-efficient: batch read/verify calls together using {"actions":[...]}, and call {"action":"finish","summary":"..."} as soon as consolidation is complete. If nothing needs changing, finish immediately.
+7. Output ONLY valid JSON — no prose outside JSON.`;
 }
 
 interface ParsedAgentAction {
@@ -493,9 +496,20 @@ export async function runAgenticDream(
           if (!norm) return { done: false, output: `Error: invalid memory path "${p}".` };
           const doc = store.readDoc(spaceId, norm);
           if (!doc) return { done: false, output: `Not found: ${norm}` };
+          let largeHeader = '';
+          if (doc.body.length > DREAM_LARGE_AGGREGATE_CHARS) {
+            const headings = doc.body
+              .split('\n')
+              .map((line) => line.match(/^#{2,3}\s+(.+?)\s*$/)?.[1]?.trim())
+              .filter((h): h is string => Boolean(h))
+              .slice(0, 15);
+            largeHeader =
+              `\n[LARGE_AGGREGATE: ${doc.body.length} chars]` +
+              (headings.length > 0 ? `\nheadings: ${headings.join(' | ')}` : '');
+          }
           return {
             done: false,
-            output: `FILE: ${doc.relPath}\ntitle: ${doc.title}\nabstract: ${doc.abstract}\nkeywords: ${doc.keywords.join(', ')}\nsource: ${doc.source} | hits: ${doc.usageCount}\n\n${doc.body}`,
+            output: `FILE: ${doc.relPath}\ntitle: ${doc.title}\nabstract: ${doc.abstract}\nkeywords: ${doc.keywords.join(', ')}\nsource: ${doc.source} | hits: ${doc.usageCount}${largeHeader}\n\n${doc.body}`,
           };
         }
         case 'memory_write': {
