@@ -153,6 +153,7 @@ function stubDirectPeer(): DirectPeer {
 function liveDirectPeer(onSend: (bytes: Uint8Array) => void = () => {}) {
   let onOpen = (): void => {};
   let onMessage = (_bytes: Uint8Array): void => {};
+  let onClose = (): void => {};
   const peer: DirectPeer = {
     createOffer: async () => 'offer-sdp',
     acceptOffer: async () => 'answer-sdp',
@@ -167,7 +168,10 @@ function liveDirectPeer(onSend: (bytes: Uint8Array) => void = () => {}) {
       onMessage = cb;
       return () => {};
     },
-    onClose: () => () => {},
+    onClose: (cb) => {
+      onClose = cb;
+      return () => {};
+    },
     send: (bytes) => {
       onSend(bytes);
       return true;
@@ -178,6 +182,7 @@ function liveDirectPeer(onSend: (bytes: Uint8Array) => void = () => {}) {
     peer,
     fireOpen: () => onOpen(),
     fireMessage: (bytes: Uint8Array) => onMessage(bytes),
+    fireClose: () => onClose(),
   };
 }
 
@@ -837,6 +842,138 @@ describe('PairClient 缓存与续传', () => {
     await settle();
     expect(client.transport()).toBe('relay');
     expect(socket.sent.some((item) => item.type === 'direct-close')).toBe(true);
+  });
+
+  describe('回前台直连恢复', () => {
+    let peers: ReturnType<typeof liveDirectPeer>[];
+    let trace: string[];
+
+    /** 直连已通：直连 17ms；measure 时中继 E2E 150ms，否则测速窗口超时无中继样本 */
+    async function directClient(measure: boolean) {
+      client.close();
+      peers = [];
+      trace = [];
+      events.onDirectDiagnostic = (line) => trace.push(line);
+      client = new PairClient(
+        device,
+        events,
+        () => {
+          const live = liveDirectPeer();
+          peers.push(live);
+          return live.peer;
+        },
+        cache
+      );
+      const socket = await start();
+      socket.onmessage?.({ data: JSON.stringify({ type: 'host-online' }) });
+      socket.receive({ type: 'host-info', capabilities: ['direct-v1'], iceServers: [] });
+      await settle();
+      vi.setSystemTime(10_000);
+      peers[0].fireOpen();
+      await settle();
+      vi.setSystemTime(10_017);
+      peers[0].fireMessage(new Uint8Array([0x03]));
+      if (measure) {
+        const probe = socket.sent.filter((item) => item.type === 'probe').at(-1);
+        if (probe?.type !== 'probe') throw new Error('missing probe');
+        vi.setSystemTime(10_150);
+        socket.receive({ type: 'probe-ack', nonce: probe.nonce });
+        await settle();
+      } else {
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      expect(client.transport()).toBe('direct');
+      return socket;
+    }
+    const offers = (socket: Socket, gen: number) =>
+      socket.sent.filter((item) => item.type === 'direct-offer' && item.gen === gen);
+
+    it('中继在重拨时直连断开：新中继 host-online 当下就发 offer，不再等 1.4–2.6s 退避', async () => {
+      const socket = await directClient(false);
+      vi.mocked(events.onState).mockClear();
+      client.conceal();
+      await vi.advanceTimersByTimeAsync(5_000);
+      socket.close();
+      client.nudge('visibility');
+      peers[0].fireClose();
+      await settle();
+      expect(client.transport()).toBe('relay');
+      const next = Socket.all.at(-1)!;
+      expect(next).not.toBe(socket);
+      expect(offers(socket, 2)).toHaveLength(0);
+
+      next.open();
+      next.onmessage?.({ data: JSON.stringify({ type: 'host-online' }) });
+      await settle();
+      expect(offers(next, 2)).toHaveLength(1);
+      expect(events.onState).not.toHaveBeenCalledWith('host-offline');
+    });
+
+    it('中继还活着：回前台直连断开立刻经中继发 offer，与中继探活并行', async () => {
+      const socket = await directClient(false);
+      client.conceal();
+      await vi.advanceTimersByTimeAsync(5_000);
+      client.nudge('visibility');
+      expect(heartbeatMock.probe).toHaveBeenCalled();
+      peers[0].fireClose();
+      await settle();
+      expect(offers(socket, 2)).toHaveLength(1);
+      expect(trace).toContain('direct-resume start phase=connected');
+    });
+
+    it('恢复时上次直连远快于中继：新通道一开就切直连，跳过测速', async () => {
+      const socket = await directClient(true);
+      client.conceal();
+      await vi.advanceTimersByTimeAsync(5_000);
+      client.nudge('visibility');
+      peers[0].fireClose();
+      await settle();
+      expect(offers(socket, 2)).toHaveLength(1);
+      peers[1].fireOpen();
+      await settle();
+      expect(client.transport()).toBe('direct');
+      expect(trace.some((line) => /^direct-resume ok gen=2 \+\d+ms fast$/.test(line))).toBe(true);
+    });
+
+    it('恢复失败：静默留在中继，不报 offline/host-offline，也不立刻重试抖动', async () => {
+      const socket = await directClient(false);
+      client.conceal();
+      await vi.advanceTimersByTimeAsync(5_000);
+      client.nudge('visibility');
+      peers[0].fireClose();
+      await settle();
+      vi.mocked(events.onState).mockClear();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(client.transport()).toBe('relay');
+      expect(events.onState).not.toHaveBeenCalledWith('offline');
+      expect(events.onState).not.toHaveBeenCalledWith('host-offline');
+      expect(trace.some((line) => /^direct-resume fail gen=2 \+\d+ms$/.test(line))).toBe(true);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(offers(socket, 3)).toHaveLength(0);
+    });
+
+    it('认证不降级：恢复必须走新一轮经中继 E2E 的协商，旧通道再触发 open 也不会被复用', async () => {
+      const socket = await directClient(true);
+      client.conceal();
+      await vi.advanceTimersByTimeAsync(5_000);
+      client.nudge('visibility');
+      peers[0].fireClose();
+      await settle();
+      peers[0].fireOpen();
+      await settle();
+      expect(client.transport()).toBe('relay');
+      expect(peers).toHaveLength(2);
+      expect(offers(socket, 2)).toHaveLength(1);
+      // 对端应答不是本代的一律不用
+      socket.receive({ type: 'direct-answer', gen: 1, sdp: 'stale' });
+      await settle();
+      expect(client.transport()).toBe('relay');
+    });
+
+    it('诊断带直连与中继 E2E 往返，便于对比', async () => {
+      await directClient(true);
+      expect(client.diagnostics()).toMatchObject({ directRttMs: 17, relayRttMs: 150 });
+    });
   });
 
   describe('中继重连与防重放', () => {

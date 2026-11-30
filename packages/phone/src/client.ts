@@ -115,6 +115,8 @@ export interface ClientEvents {
   onTransport?(transport: DirectTransport): void;
   /** 当前业务通道 ping→pong 往返（ms） */
   onRtt?(ms: number): void;
+  /** 直连诊断行（协商结果、回前台恢复 start/open/ok/fail 及耗时），给诊断 trace 用 */
+  onDirectDiagnostic?(line: string): void;
   /** 桌面把本设备设为只读（host-info.readOnly）；host 侧另有强制拦截 */
   onReadOnly?(readOnly: boolean): void;
   /** 桌面支持桌面模式（host-info.remoteDesktop）；旧桌面缺省 */
@@ -248,7 +250,10 @@ export class PairClient {
         this.roomPrimed = false;
         this.primeRoom();
       },
-      onDiagnostic: (line) => console.info(`[pair] ${line}`),
+      onDiagnostic: (line) => {
+        console.info(`[pair] ${line}`);
+        this.events.onDirectDiagnostic?.(line);
+      },
       onRtt: (ms) => this.events.onRtt?.(ms),
       onNeedRelayProbe: () => this.sendRelayProbe(),
     });
@@ -269,7 +274,11 @@ export class PairClient {
     relayEpoch: string | null;
     relaySeq: number;
     replayedFrom: number | null;
+    directRttMs: number | null;
+    relayRttMs: number | null;
+    relayPingMs: number | null;
   } {
+    const rtt = this.direct.rtt();
     return {
       relayKind: this.ws?.transportKind ?? null,
       relayDetail: this.ws?.transportDetail ?? null,
@@ -277,6 +286,10 @@ export class PairClient {
       relayEpoch: this.relayEpoch,
       relaySeq: this.relaySeq,
       replayedFrom: this.lastReplayedFrom,
+      // 直连 ping 与经中继到桌面的 E2E probe 往返，二者可比；relayPingMs 只到中继边缘
+      directRttMs: rtt.directMs,
+      relayRttMs: rtt.relayMs,
+      relayPingMs: this.lastRelayRtt,
     };
   }
 
@@ -360,6 +373,8 @@ export class PairClient {
       this.heartbeat = null;
       this.ws = null;
       this.roomPrimed = false;
+      // 信令通道没了：协商中的一代中止，等新中继 host-online 再发起
+      this.direct.peerOnline(false);
       // 4001 = 同角色被新连接顶替：另一个页面打开了同一配对。停链但不清缓存、不置 revoked
       if (code === 4001 || reason === 'replaced') {
         this.suspendReplaced();
@@ -451,8 +466,9 @@ export class PairClient {
             this.replay.peerReset();
             this.relayOnlyUntil = Date.now() + RESET_RELAY_ONLY_MS;
             this.events.onState('online');
-            this.direct.peerOnline(true);
             this.flushDirectRestart();
+            // 先落待办的网络变化再置在线：只发起一代协商
+            this.direct.peerOnline(true);
             this.primeRoom();
           } else if (control.type === 'host-offline') {
             this.roomStatusSeen = true;
@@ -485,17 +501,17 @@ export class PairClient {
   /** 回前台只探活；网络恢复拆半开链，死链立即重连；QUIC 优先短探活以保留连接迁移 */
   nudge(reason: NudgeReason = 'visibility'): void {
     if (this.closed || this.revoked) return;
+    const foreground = reason === 'visibility' || reason === 'resume';
     // 已经在连：别把刚发起的握手掐掉再开第二条
     if (this.ws?.readyState === 0) {
       if (reason === 'online' || reason === 'network-change') this.pendingDirectRestart = true;
+      else if (foreground) this.direct.resume();
       return;
     }
     const hiddenMs = this.hiddenAt === null ? 0 : Date.now() - this.hiddenAt;
     this.hiddenAt = null;
     const kind = this.ws?.transportKind ?? null;
-    const stale =
-      (reason === 'visibility' || reason === 'resume') &&
-      isForegroundSocketStale(hiddenMs, undefined, kind);
+    const stale = foreground && isForegroundSocketStale(hiddenMs, undefined, kind);
     const replace =
       stale || shouldReplaceOnNudge(reason, this.ws !== null, this.ws?.readyState ?? null, kind);
     // 直连信令必须走活着的中继。先拆 socket 再发 offer 会把这一轮丢进 15s 超时。
@@ -506,13 +522,13 @@ export class PairClient {
     }
     if (replace) {
       this.replaceRelay();
-      return;
+    } else {
+      const probeMs =
+        foreground || kind === 'quic' ? adaptiveProbeTimeoutMs(this.lastRelayRtt) : undefined;
+      this.heartbeat?.probe(probeMs);
     }
-    const probeMs =
-      reason === 'visibility' || reason === 'resume' || kind === 'quic'
-        ? adaptiveProbeTimeoutMs(this.lastRelayRtt)
-        : undefined;
-    this.heartbeat?.probe(probeMs);
+    // 与中继探活/换链并行：中继就绪（peer-online）时直连立刻重来，不等退避
+    if (foreground) this.direct.resume();
   }
 
   private flushDirectRestart(): void {
@@ -553,6 +569,7 @@ export class PairClient {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     this.attempt = 0;
+    this.direct.peerOnline(false);
     const old = this.ws;
     if (old) {
       this.heartbeat?.stop();
