@@ -295,7 +295,7 @@ import {
   readExternalSession,
 } from '../services/sessionImport';
 import { setSessionMuteOverride } from '../services/sessionMuteGate';
-import { readAllSessionReminders, removeSessionReminders } from '../services/sessionReminders';
+import { readAllSessionReminders } from '../services/sessionReminders';
 import { SourceAuthorityRegistry } from '../services/sourceAuthorityRegistry';
 import { getSshConnectionStore } from '../services/sshConnectionStore';
 import { SubagentProgressPush } from '../services/subagentProgressPush';
@@ -4192,15 +4192,9 @@ export function registerAgentHandlers(): void {
       if (reminderId !== undefined && !isValidReminderId(reminderId)) {
         return { ok: false, error: 'invalid reminder id' };
       }
+      // reminders.json 只由 worker 写：worker 没起或没就绪时命令排队，起来后照样生效
       const sent = clearSessionReminders(sessionId, reminderId);
-      if (sent.ok) return { ok: true };
-      // worker 未启动时直接清理冷会话落盘提醒并通知渲染层刷新
-      const { remaining } = removeSessionReminders(sessionId, reminderId);
-      broadcastToRenderers(IPC_CHANNELS.AGENT_REMINDERS_CHANGED, {
-        sessionId,
-        reminders: remaining,
-      });
-      return { ok: true };
+      return sent.ok ? { ok: true } : { ok: false, error: sent.error ?? 'cancel failed' };
     }
   );
 
