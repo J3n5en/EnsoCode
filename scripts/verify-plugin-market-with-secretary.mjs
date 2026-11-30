@@ -8,6 +8,8 @@
 // 点击有两种：--show-window 时窗口真的显示，走 xdotool 真机事件（才经过原生视图层与拖拽区判定），
 // 先用设置页空白处校准「窗口 + 窗口相对坐标」确实落进应用，再点按钮；不开时走 CDP 注入，
 // 只到渲染进程，用来区分「渲染层没响应」和「被原生拖拽区吃掉」。
+// xdotool 只有 X11 有，--show-window 仅限 Linux；mac 上走 CDP 注入，此时拦住 bug 的是
+// 「按钮中心不在任何拖拽区里」那条断言（CDP 注入不过原生拖拽区，点击本身总能打开市场）。
 // 启动/清理/隔离逻辑复制自 verify-secretary-panel-blank.mjs。
 //
 //   node scripts/verify-plugin-market-with-secretary.mjs [--show-window] [--out-prefix /tmp/plugin-market-]
@@ -34,6 +36,12 @@ const KEEP = argv.includes('--keep');
  * 那样既没有 X 窗口可以真点，原生视图也是隐藏的。需要真机点击时用 --show-window。
  */
 const SHOW_WINDOW = argv.includes('--show-window');
+if (SHOW_WINDOW && process.platform !== 'linux') {
+  throw new Error('--show-window 依赖 xdotool / X11，只能在 Linux 上用；mac 上去掉它走 CDP 注入');
+}
+/** 真机点击（xdotool）只在窗口真的显示时可用，否则走 CDP 注入 */
+const CLICK_MODE = SHOW_WINDOW ? 'x11' : 'cdp';
+const CLICK_LABEL = SHOW_WINDOW ? 'x11 真机点击' : 'CDP 注入点击';
 const ROOT = path.resolve(flag('--root') ?? path.resolve(import.meta.dirname, '..'));
 const OUT_PREFIX = flag('--out-prefix') ?? '/tmp/plugin-market-';
 const HARD_TIMEOUT_MS = Number(flag('--timeout') ?? 240) * 1000;
@@ -483,11 +491,6 @@ async function bootSecretaryConversation(cdp) {
   return parsed;
 }
 
-/** X11 下的窗口几何（没有窗口管理器时窗口没有装饰，X 原点即内容区原点） */
-/**
- * 挑出真正显示着的那个应用窗口：同一进程里还会有一两个同 class 的辅助窗口，
- * 按面积和 Map State 挑，否则点在了不显示的那个上，会得出「点击没反应」的假结论。
- */
 /** X 窗口的所有者进程：同 class 的窗口可能不只是本实例（开发机常开着正式版） */
 function windowOwnerPid(id) {
   const prop = spawnSync('xprop', ['-id', id, '_NET_WM_PID'], { encoding: 'utf8' });
@@ -495,6 +498,11 @@ function windowOwnerPid(id) {
   return match ? Number(match[1]) : null;
 }
 
+/**
+ * X11 下的窗口几何（没有窗口管理器时窗口没有装饰，X 原点即内容区原点）。
+ * 挑出真正显示着的那个应用窗口：同一进程里还会有一两个同 class 的辅助窗口，
+ * 按面积和 Map State 挑，否则点在了不显示的那个上，会得出「点击没反应」的假结论。
+ */
 function windowGeometry() {
   // 窗口标题是 "enso-code"（由 WM_CLASS 决定），不是 "EnsoCode"；electron 还会留几个
   // 200x200 的辅助窗口，所以按面积挑最大的那个。必须再按 _NET_WM_PID 限定到本次 spawn 的
@@ -887,7 +895,7 @@ async function main() {
     await openPluginsSettings(cdp);
     // 用户报的是真机点击：x11 事件要过原生视图层与 -webkit-app-region 判定，
     // CDP 注入只到渲染进程。两者都跑一遍，才能分辨「渲染层没响应」和「被原生拖拽区吃掉」
-    const withPanel = await clickMarketplace(cdp, '秘书侧栏开着 / x11 真机点击', 'x11');
+    const withPanel = await clickMarketplace(cdp, `秘书侧栏开着 / ${CLICK_LABEL}`, CLICK_MODE);
     log(
       `截图 ${OUT_PREFIX}with-side-panel.png ${JSON.stringify(await shoot(cdp, `${OUT_PREFIX}with-side-panel.png`))}`
     );
@@ -897,7 +905,7 @@ async function main() {
         `截图 ${OUT_PREFIX}market-open.png ${JSON.stringify(await shoot(cdp, `${OUT_PREFIX}market-open.png`))}`
       );
       await closeMarket(cdp);
-    } else {
+    } else if (CLICK_MODE === 'x11') {
       const injected = await clickMarketplace(cdp, '秘书侧栏开着 / CDP 注入点击（对照）', 'cdp');
       viaInjection = injected.opened;
       if (injected.opened) {
@@ -922,7 +930,7 @@ async function main() {
     }
 
     await setSidePanelOpen(cdp, false);
-    const withoutPanel = await clickMarketplace(cdp, '秘书侧栏收起 / x11 真机点击', 'x11');
+    const withoutPanel = await clickMarketplace(cdp, `秘书侧栏收起 / ${CLICK_LABEL}`, CLICK_MODE);
     log(
       `截图 ${OUT_PREFIX}without-side-panel.png ${JSON.stringify(await shoot(cdp, `${OUT_PREFIX}without-side-panel.png`))}`
     );
