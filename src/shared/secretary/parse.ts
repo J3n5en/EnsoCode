@@ -33,11 +33,25 @@ import {
   type SecretaryTodo,
   type SecretaryUpdate,
   type TakeoverDraft,
+  type TodoEvent,
+  type TodoProblemCode,
+  type TodoTriageEntry,
+  type TodoUserWait,
+  type TodoWait,
 } from '../types/secretary';
 import { parseSecretaryToolDraft } from './customTools';
 import { ACTIVITY_LIMIT } from './feed';
 import { parseGoalResultView } from './goalResult';
 import { parseSecretarySkillDraft } from './skills';
+import {
+  REPO_SLUG_RE,
+  TODO_NOTE_MAX,
+  TODO_OPTION_MAX,
+  TODO_OPTIONS_MAX,
+  TODO_QUESTION_MAX,
+  TODO_TRIAGE_HISTORY_LIMIT,
+  TODO_WAIT_TEXT_MAX,
+} from './todoExits';
 
 const DEFAULT_AVATAR_COLOR = '#7c5cff';
 export const MIN_RUNNING_DISPATCHES = 1;
@@ -826,6 +840,11 @@ function parseUpdate(value: unknown): SecretaryUpdate | undefined {
       ...(source ? { source } : {}),
     };
   }
+  if (value.kind === 'todo') {
+    const todoId = text(value.todoId);
+    if (!todoId) return undefined;
+    return { ...base, ...scope, kind: 'todo', todoId };
+  }
   return undefined;
 }
 
@@ -957,6 +976,131 @@ export function parseDispatchFile(value: unknown): SecretaryDispatchFile {
   return file;
 }
 
+const TODO_TRIAGE_ALL_OUTCOMES = new Set<TodoTriageEntry['outcome']>([
+  'dispatch',
+  'defer',
+  'obsolete',
+  'ask_user',
+  'answered',
+  'undo',
+  'edit',
+]);
+
+export function parseTodoEvent(value: unknown): TodoEvent | undefined {
+  if (!isObject(value)) return undefined;
+  const kind = value.kind;
+  if (kind === 'pr_merged' || kind === 'ci_passed') {
+    const repo = text(value.repo);
+    const pr = count(value.pr);
+    if (!repo || !REPO_SLUG_RE.test(repo) || !pr || pr <= 0) return undefined;
+    return { kind, repo, pr };
+  }
+  if (kind === 'release') {
+    const repo = text(value.repo);
+    if (!repo || !REPO_SLUG_RE.test(repo)) return undefined;
+    const tag = text(value.tag);
+    return { kind: 'release', repo, ...(tag ? { tag: tag.slice(0, 120) } : {}) };
+  }
+  if (kind === 'session_end') {
+    const conversationId = text(value.conversationId);
+    if (!conversationId) return undefined;
+    return { kind: 'session_end', conversationId };
+  }
+  return undefined;
+}
+
+export function parseTodoWait(value: unknown, fallbackSince = 0): TodoWait | undefined {
+  if (!isObject(value)) return undefined;
+  const waitText = text(value.text);
+  const event = value.event !== undefined ? parseTodoEvent(value.event) : undefined;
+  if (!waitText && !event) return undefined;
+  const since = time(value.since) ?? fallbackSince;
+  return {
+    text: (waitText ?? '').slice(0, TODO_WAIT_TEXT_MAX),
+    ...(event ? { event } : {}),
+    since,
+  };
+}
+
+export function parseTodoUserWait(value: unknown, fallbackAskedAt = 0): TodoUserWait | undefined {
+  if (!isObject(value)) return undefined;
+  const question = text(value.question);
+  if (!question) return undefined;
+  const options = Array.isArray(value.options)
+    ? value.options
+        .map((opt) => text(opt)?.slice(0, TODO_OPTION_MAX))
+        .filter((opt): opt is string => Boolean(opt))
+        .slice(0, TODO_OPTIONS_MAX)
+    : undefined;
+  const askedAt = time(value.askedAt) ?? fallbackAskedAt;
+  return {
+    question: question.slice(0, TODO_QUESTION_MAX),
+    ...(options && options.length > 0 ? { options } : {}),
+    askedAt,
+    ...(value.forced === 'defer-limit' ? { forced: 'defer-limit' as const } : {}),
+  };
+}
+
+function parseTodoProblem(value: unknown): TodoProblemCode | undefined {
+  return value === 'failed' || value === 'stopped' || value === 'deleted' ? value : undefined;
+}
+
+function parseTodoTriageEntry(value: unknown): TodoTriageEntry | undefined {
+  if (!isObject(value)) return undefined;
+  const at = time(value.at);
+  const by =
+    value.by === 'secretary' || value.by === 'user' || value.by === 'system' ? value.by : undefined;
+  const outcome =
+    typeof value.outcome === 'string' &&
+    TODO_TRIAGE_ALL_OUTCOMES.has(value.outcome as TodoTriageEntry['outcome'])
+      ? (value.outcome as TodoTriageEntry['outcome'])
+      : undefined;
+  const note = text(value.note);
+  if (at === undefined || !by || !outcome || !note) return undefined;
+  const sweepBatchId = text(value.sweepBatchId);
+  const conversationId = text(value.conversationId);
+  let prev: TodoTriageEntry['prev'];
+  if (isObject(value.prev)) {
+    const p: NonNullable<TodoTriageEntry['prev']> = {};
+    let hasKey = false;
+    if ('dueAt' in value.prev) {
+      const dueAt = time(value.prev.dueAt);
+      p.dueAt = dueAt;
+      hasKey = true;
+    }
+    if ('waitFor' in value.prev) {
+      p.waitFor = parseTodoWait(value.prev.waitFor, at);
+      hasKey = true;
+    }
+    if ('waitingOn' in value.prev) {
+      p.waitingOn = parseTodoUserWait(value.prev.waitingOn, at);
+      hasKey = true;
+    }
+    if ('doneAt' in value.prev) {
+      p.doneAt = time(value.prev.doneAt);
+      hasKey = true;
+    }
+    if ('closedAs' in value.prev) {
+      p.closedAs = value.prev.closedAs === 'obsolete' ? 'obsolete' : undefined;
+      hasKey = true;
+    }
+    if ('problem' in value.prev) {
+      p.problem = parseTodoProblem(value.prev.problem);
+      hasKey = true;
+    }
+    if (hasKey) prev = p;
+  }
+  return {
+    at,
+    by,
+    outcome,
+    note: note.slice(0, TODO_NOTE_MAX),
+    ...(sweepBatchId ? { sweepBatchId } : {}),
+    ...(conversationId ? { conversationId } : {}),
+    ...(prev ? { prev } : {}),
+  };
+}
+
 export function parseTodos(value: unknown): SecretaryTodo[] {
   if (!Array.isArray(value)) return [];
   const todos: SecretaryTodo[] = [];
@@ -978,9 +1122,8 @@ export function parseTodos(value: unknown): SecretaryTodo[] {
     if (conversationId) todo.conversationId = conversationId;
     const doneAt = time(item.doneAt);
     if (doneAt !== undefined) todo.doneAt = doneAt;
-    if (item.problem === 'failed' || item.problem === 'stopped' || item.problem === 'deleted') {
-      todo.problem = item.problem;
-    }
+    const problem = parseTodoProblem(item.problem);
+    if (problem) todo.problem = problem;
     if (isObject(item.from)) {
       const secretaryId = text(item.from.secretaryId);
       if (secretaryId) {
@@ -997,6 +1140,23 @@ export function parseTodos(value: unknown): SecretaryTodo[] {
       item.reportedAs === 'deleted'
     ) {
       todo.reportedAs = item.reportedAs;
+    }
+    const waitFor = parseTodoWait(item.waitFor, updatedAt);
+    if (waitFor) todo.waitFor = waitFor;
+    const waitingOn = parseTodoUserWait(item.waitingOn, updatedAt);
+    if (waitingOn) todo.waitingOn = waitingOn;
+    const firedAt = time(item.firedAt);
+    if (firedAt !== undefined) todo.firedAt = firedAt;
+    const firedText = text(item.firedText);
+    if (firedText) todo.firedText = firedText.slice(0, 300);
+    if (item.closedAs === 'obsolete') todo.closedAs = 'obsolete';
+    if (Array.isArray(item.triage)) {
+      const entries: TodoTriageEntry[] = [];
+      for (const raw of item.triage) {
+        const parsed = parseTodoTriageEntry(raw);
+        if (parsed) entries.push(parsed);
+      }
+      if (entries.length > 0) todo.triage = entries.slice(-TODO_TRIAGE_HISTORY_LIMIT);
     }
     todos.push(todo);
   }
@@ -1034,6 +1194,7 @@ export function parseSchedules(value: unknown): SecretarySchedule[] {
     const secretaryConversationId = text(item.secretaryConversationId);
     if (secretaryConversationId) schedule.secretaryConversationId = secretaryConversationId;
     if (item.system === 'daily-brief') schedule.system = 'daily-brief';
+    else if (item.system === 'todo-sweep') schedule.system = 'todo-sweep';
     else if (isObject(item.system) && text(item.system.todoId))
       schedule.system = { todoId: text(item.system.todoId)! };
     schedules.push(schedule);

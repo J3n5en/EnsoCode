@@ -69,6 +69,7 @@ export function secretaryHandlersFor(
     proposal_cancel: denyWhenRestricted(dispatches.proposal_cancel, restricted),
     todo_item_remove: denyWhenRestricted(dispatches.todo_item_remove, restricted),
     todo_item_reopen: denyWhenRestricted(dispatches.todo_item_reopen, restricted),
+    todo_triage: denyWhenRestricted(dispatches.todo_triage, restricted),
     schedule_list: schedules.schedule_list,
     schedule_add: denyWhenRestricted(schedules.schedule_add, restricted),
     schedule_update: denyWhenRestricted(schedules.schedule_update, restricted),

@@ -14,8 +14,10 @@ import {
   goalHeadline,
   type InjectedSegment,
   scheduleFolds,
+  scheduleTodoResultKind,
   splitInjectedBlocks,
   stripInjectedWrapperLines,
+  todoFolds,
   triggerFolds,
   updatesFold,
 } from '@shared/secretary/injectedBlocks';
@@ -98,6 +100,7 @@ import {
   SecretaryProposalRow,
   secretaryProposalId,
 } from '@/components/secretary/SecretaryProposalRow';
+import { SecretaryTodoTriageSummary } from '@/components/secretary/SecretaryTodoTriageSummary';
 import { TelegramInboundCard } from '@/components/secretary/TelegramInboundCard';
 import type { SecretaryFaceModel } from '@/components/secretary/useSecretaryFace';
 import { useSecretaryFace } from '@/components/secretary/useSecretaryFace';
@@ -550,11 +553,13 @@ function FoldedInjectedCard({
   icon: Icon,
   title,
   body,
+  children,
 }: {
   enso: string;
   icon: typeof Bot;
   title: string;
   body: string;
+  children?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -569,6 +574,7 @@ function FoldedInjectedCard({
         <span className="min-w-0 flex-1 truncate">{title}</span>
       </button>
       {open && body && <p className="mt-1.5 whitespace-pre-wrap text-foreground">{body}</p>}
+      {children}
     </div>
   );
 }
@@ -603,6 +609,7 @@ function InjectedSegments({
         if (segment.kind === 'schedule') {
           const folds = scheduleFolds(segment.raw);
           const cards = folds.length > 0 ? folds : [{ summary: '', body: '' }];
+          const todoResult = scheduleTodoResultKind(segment.raw);
           return (
             <Fragment key={key}>
               {cards.map((fold, foldIndex) => (
@@ -615,6 +622,32 @@ function InjectedSegments({
                     fold.summary
                       ? t('Scheduled: {{summary}}', { summary: fold.summary })
                       : t('Scheduled')
+                  }
+                  body={fold.body}
+                >
+                  {foldIndex === 0 && todoResult && (
+                    <SecretaryTodoTriageSummary
+                      batchId={todoResult.kind === 'todo-sweep' ? todoResult.batchId : undefined}
+                    />
+                  )}
+                </FoldedInjectedCard>
+              ))}
+            </Fragment>
+          );
+        }
+        if (segment.kind === 'todo') {
+          const folds = todoFolds(segment.raw);
+          const cards = folds.length > 0 ? folds : [{ summary: '', body: '' }];
+          return (
+            <Fragment key={key}>
+              {cards.map((fold, foldIndex) => (
+                <FoldedInjectedCard
+                  // biome-ignore lint/suspicious/noArrayIndexKey: 同一条注入消息里的待办事件顺序即身份
+                  key={foldIndex}
+                  enso="secretary-todo-card"
+                  icon={Zap}
+                  title={
+                    fold.summary ? t('To-do: {{summary}}', { summary: fold.summary }) : t('To-do')
                   }
                   body={fold.body}
                 />

@@ -293,6 +293,8 @@ function harness() {
     name: '爱酱',
     /** 落盘的图片：只记字节长度，路径按序号假造 */
     savedImages: [] as number[],
+    todoAnswers: [] as { todoId: string; answer: string }[],
+    todoAnswerOk: true,
   };
   const ports: ContactServicePorts = {
     audit: (entry) => audits.push(entry),
@@ -325,6 +327,11 @@ function harness() {
     answerAsk: (_id, requestId, answer) => {
       if (!world.answerOk) return { ok: false, error: 'no-such-ask' };
       world.answers.push({ requestId, answer });
+      return { ok: true };
+    },
+    answerTodo: async (todoId, answer) => {
+      if (!world.todoAnswerOk) return { ok: false, error: 'not-waiting' };
+      world.todoAnswers.push({ todoId, answer });
       return { ok: true };
     },
     resolveProposal: async (proposalId, action) => {
@@ -4159,5 +4166,65 @@ describe('多秘书：一个 bot 连接，多条路由', () => {
     });
     await a.service.stop();
     await b.service.stop();
+  });
+});
+
+describe('待办等待拍板推送与按钮回复', () => {
+  async function bound(h: ReturnType<typeof harness>): Promise<void> {
+    await h.service.bind(TOKEN);
+    h.api.push(privateMessage('/start 123456'));
+    await waitFor(() => h.service.state().telegram.status === 'bound', 'bound');
+    h.api.sent.length = 0;
+  }
+
+  it('onTodoWaitingOn 推送带选项按钮的卡片，点击按钮调用 answerTodo 并改写消息', async () => {
+    const h = harness();
+    await bound(h);
+    h.service.onTodoWaitingOn({
+      todoId: 'td-1',
+      title: '清理旧缓存接口',
+      question: '连续推迟两次了，还要保留吗？',
+      options: ['直接取消', '安排现在做'],
+      forced: 'defer-limit',
+    });
+    await waitFor(() => h.api.sent.length > 0, 'todo card sent');
+    const card = h.api.sent.at(-1);
+    expect(card?.text).toContain('清理旧缓存接口');
+    expect(card?.text).toContain('推迟两次');
+    const buttons = card?.replyMarkup?.inline_keyboard?.flat() ?? [];
+    expect(buttons.map((b) => b.text)).toEqual(['直接取消', '安排现在做']);
+    const cbData = buttons[0]?.callback_data;
+    expect(cbData).toMatch(/^todo:[a-z0-9]+:0$/u);
+
+    h.api.push({
+      update_id: 99,
+      callback_query: {
+        id: 'cb-todo-1',
+        data: cbData,
+        message: { message_id: h.api.sent.length, chat: { id: 777, type: 'private' } },
+      },
+    });
+    await waitFor(() => h.api.edited.length > 0, 'todo card edited');
+    expect(h.world.todoAnswers).toEqual([{ todoId: 'td-1', answer: '直接取消' }]);
+    expect(h.api.edited.at(-1)?.text).toContain('已回复：直接取消');
+    expect(h.api.edited.at(-1)?.replyMarkup?.inline_keyboard ?? []).toEqual([]);
+    await h.service.stop();
+  });
+
+  it('应用里先回复时，onTodoAnswered 改写手机卡片并清除按钮', async () => {
+    const h = harness();
+    await bound(h);
+    h.service.onTodoWaitingOn({
+      todoId: 'td-2',
+      title: '切换生产配置',
+      question: '确认切吗？',
+      options: ['确认', '先不切'],
+    });
+    await waitFor(() => h.api.sent.length > 0, 'todo card sent');
+    h.service.onTodoAnswered('td-2', '先不切');
+    await waitFor(() => h.api.edited.length > 0, 'edited from app');
+    expect(h.api.edited.at(-1)?.text).toContain('已回复：先不切');
+    expect(h.api.edited.at(-1)?.replyMarkup?.inline_keyboard ?? []).toEqual([]);
+    await h.service.stop();
   });
 });

@@ -1,5 +1,26 @@
 import { queuedStartOf } from '@shared/secretary/queuedSession';
-import type { SecretaryResultKind, SecretaryTodo, TodoProblemCode } from '@shared/types/secretary';
+import {
+  appendTriage,
+  buildDeferLimitQuestion,
+  consecutiveDeferCount,
+  TODO_DEFER_LIMIT,
+  TODO_DEFER_MAX_MS,
+  TODO_NOTE_MAX,
+  TODO_OPTION_MAX,
+  TODO_OPTIONS_MAX,
+  TODO_QUESTION_MAX,
+  TODO_WAIT_TEXT_MAX,
+} from '@shared/secretary/todoExits';
+import { SECRETARY_TODO_DETAIL_MAX } from '@shared/secretary/tools';
+import type {
+  SecretaryResultKind,
+  SecretaryTodo,
+  TodoEvent,
+  TodoProblemCode,
+  TodoTriageEntry,
+  TodoUserWait,
+  TodoWait,
+} from '@shared/types/secretary';
 
 export type TodoStatus = 'todo' | 'active' | 'problem' | 'done';
 
@@ -135,16 +156,72 @@ export function linkTodo(
   todos: readonly SecretaryTodo[],
   todoId: string,
   conversationId: string,
-  now: number
+  now: number,
+  triage?: { by: 'secretary' | 'user'; note: string; sweepBatchId?: string }
 ): { todos: SecretaryTodo[]; changed: boolean } {
   let changed = false;
   const next = todos.map((todo) => {
     if (todo.id !== todoId) return todo;
-    if (todo.conversationId === conversationId && todo.problem === undefined) return todo;
+    if (
+      !triage &&
+      todo.conversationId === conversationId &&
+      todo.problem === undefined &&
+      todo.firedAt === undefined &&
+      todo.waitingOn === undefined
+    ) {
+      return todo;
+    }
     changed = true;
+    const prev: NonNullable<TodoTriageEntry['prev']> = {
+      dueAt: todo.dueAt,
+      waitFor: todo.waitFor,
+      waitingOn: todo.waitingOn,
+      doneAt: todo.doneAt,
+      closedAs: todo.closedAs,
+      problem: todo.problem,
+    };
     const linked: SecretaryTodo = { ...todo, conversationId, updatedAt: now };
     delete linked.problem;
+    delete linked.waitingOn;
+    delete linked.firedAt;
+    delete linked.firedText;
+    if (todo.closedAs === 'obsolete') {
+      delete linked.doneAt;
+      delete linked.closedAs;
+    }
+    if (triage) {
+      linked.triage = appendTriage(todo.triage, {
+        at: now,
+        by: triage.by,
+        outcome: 'dispatch',
+        note: triage.note.slice(0, TODO_NOTE_MAX),
+        conversationId,
+        ...(triage.sweepBatchId ? { sweepBatchId: triage.sweepBatchId } : {}),
+        prev,
+      });
+    }
     return linked;
+  });
+  return { todos: next, changed };
+}
+
+/** 关联会话被用户或秘书手动标记完成：立即同步收口对应待办 */
+export function completeLinkedTodo(
+  todos: readonly SecretaryTodo[],
+  conversationId: string,
+  now: number
+): { todos: SecretaryTodo[]; changed: boolean } {
+  let changed = false;
+  const next = todos.map((todo) => {
+    if (todo.conversationId !== conversationId || todo.doneAt !== undefined) return todo;
+    changed = true;
+    const completed: SecretaryTodo = { ...todo, doneAt: now, updatedAt: now };
+    delete completed.problem;
+    delete completed.waitingOn;
+    delete completed.firedAt;
+    delete completed.firedText;
+    delete completed.closedAs;
+    return completed;
   });
   return { todos: next, changed };
 }
@@ -200,7 +277,379 @@ export function resumeLinkedTodo(
     const resumed: SecretaryTodo = { ...todo, updatedAt: now };
     delete resumed.doneAt;
     delete resumed.problem;
+    delete resumed.closedAs;
     return resumed;
+  });
+  return { todos: next, changed };
+}
+
+export type TodoTriageInput =
+  | {
+      todoId: string;
+      outcome: 'defer';
+      note: string;
+      waitText: string;
+      until: number;
+      event?: TodoEvent;
+      sweepBatchId?: string;
+    }
+  | {
+      todoId: string;
+      outcome: 'obsolete';
+      note: string;
+      sweepBatchId?: string;
+    }
+  | {
+      todoId: string;
+      outcome: 'ask_user';
+      note: string;
+      question: string;
+      options?: string[];
+      sweepBatchId?: string;
+    };
+
+export type TodoTriageApplyResult =
+  | { ok: false; error: string }
+  | {
+      ok: true;
+      todos: SecretaryTodo[];
+      todo: SecretaryTodo;
+      outcome: 'defer' | 'obsolete' | 'ask_user';
+      forced?: 'defer-limit';
+      deferCount: number;
+      enteredWaitingOn: boolean;
+    };
+
+function prevSnapshot(todo: SecretaryTodo): NonNullable<TodoTriageEntry['prev']> {
+  return {
+    dueAt: todo.dueAt,
+    waitFor: todo.waitFor,
+    waitingOn: todo.waitingOn,
+    doneAt: todo.doneAt,
+    closedAs: todo.closedAs,
+    problem: todo.problem,
+  };
+}
+
+/**
+ * 秘书对待办做结构化处置：defer / obsolete / ask_user。
+ * - defer 连续到第 3 次（已有 ≥2 次连续 defer）时由系统改写为 ask_user（forced: 'defer-limit'）；
+ * - 每次处置刷新 updatedAt、清掉 firedAt/firedText，并记入处理日志（含 prev 供一键撤销）。
+ */
+export function applyTodoTriage(
+  todos: readonly SecretaryTodo[],
+  input: TodoTriageInput,
+  now: number
+): TodoTriageApplyResult {
+  const index = todos.findIndex((item) => item.id === input.todoId);
+  if (index < 0) return { ok: false, error: 'not-found' };
+  const target = todos[index];
+  const note = input.note.trim().slice(0, TODO_NOTE_MAX);
+  if (!note) return { ok: false, error: 'invalid arguments: note required' };
+
+  const prev = prevSnapshot(target);
+
+  if (input.outcome === 'defer') {
+    const waitText = input.waitText.trim().slice(0, TODO_WAIT_TEXT_MAX);
+    if (!waitText || !Number.isFinite(input.until)) {
+      return { ok: false, error: 'invalid arguments: defer needs waitText and until' };
+    }
+    if (input.until <= now) {
+      return { ok: false, error: 'invalid arguments: until must be in the future' };
+    }
+    if (input.until - now > TODO_DEFER_MAX_MS) {
+      return { ok: false, error: 'invalid arguments: until must be within 30 days' };
+    }
+    const existingDefers = consecutiveDeferCount(target.triage);
+    if (existingDefers + 1 >= TODO_DEFER_LIMIT) {
+      const built = buildDeferLimitQuestion(target, waitText);
+      const waitingOn: TodoUserWait = {
+        question: built.question,
+        options: built.options,
+        askedAt: now,
+        forced: 'defer-limit',
+      };
+      const forcedNote =
+        `已连续推迟 ${existingDefers} 次，这次想等「${waitText}」，系统已转交用户决定`.slice(
+          0,
+          TODO_NOTE_MAX
+        );
+      const entry: TodoTriageEntry = {
+        at: now,
+        by: 'system',
+        outcome: 'ask_user',
+        note: forcedNote,
+        ...(input.sweepBatchId ? { sweepBatchId: input.sweepBatchId } : {}),
+        prev,
+      };
+      const updated: SecretaryTodo = {
+        ...target,
+        waitingOn,
+        updatedAt: now,
+        triage: appendTriage(target.triage, entry),
+      };
+      delete updated.firedAt;
+      delete updated.firedText;
+      const nextTodos = todos.map((item, idx) => (idx === index ? updated : item));
+      return {
+        ok: true,
+        todos: nextTodos,
+        todo: updated,
+        outcome: 'ask_user',
+        forced: 'defer-limit',
+        deferCount: existingDefers,
+        enteredWaitingOn: true,
+      };
+    }
+
+    const waitFor: TodoWait = {
+      text: waitText,
+      ...(input.event ? { event: input.event } : {}),
+      since: now,
+    };
+    const entry: TodoTriageEntry = {
+      at: now,
+      by: 'secretary',
+      outcome: 'defer',
+      note,
+      ...(input.sweepBatchId ? { sweepBatchId: input.sweepBatchId } : {}),
+      prev,
+    };
+    const updated: SecretaryTodo = {
+      ...target,
+      dueAt: Math.floor(input.until),
+      waitFor,
+      updatedAt: now,
+      triage: appendTriage(target.triage, entry),
+    };
+    delete updated.waitingOn;
+    delete updated.firedAt;
+    delete updated.firedText;
+    delete updated.doneAt;
+    delete updated.closedAs;
+    const nextTodos = todos.map((item, idx) => (idx === index ? updated : item));
+    return {
+      ok: true,
+      todos: nextTodos,
+      todo: updated,
+      outcome: 'defer',
+      deferCount: existingDefers + 1,
+      enteredWaitingOn: false,
+    };
+  }
+
+  if (input.outcome === 'obsolete') {
+    const entry: TodoTriageEntry = {
+      at: now,
+      by: 'secretary',
+      outcome: 'obsolete',
+      note,
+      ...(input.sweepBatchId ? { sweepBatchId: input.sweepBatchId } : {}),
+      prev,
+    };
+    const updated: SecretaryTodo = {
+      ...target,
+      doneAt: now,
+      closedAs: 'obsolete',
+      updatedAt: now,
+      triage: appendTriage(target.triage, entry),
+    };
+    delete updated.waitingOn;
+    delete updated.firedAt;
+    delete updated.firedText;
+    const nextTodos = todos.map((item, idx) => (idx === index ? updated : item));
+    return {
+      ok: true,
+      todos: nextTodos,
+      todo: updated,
+      outcome: 'obsolete',
+      deferCount: 0,
+      enteredWaitingOn: false,
+    };
+  }
+
+  const question = input.question.trim().slice(0, TODO_QUESTION_MAX);
+  if (!question) {
+    return { ok: false, error: 'invalid arguments: ask_user needs question' };
+  }
+  const options = input.options
+    ?.map((opt) => opt.trim().slice(0, TODO_OPTION_MAX))
+    .filter(Boolean)
+    .slice(0, TODO_OPTIONS_MAX);
+  const waitingOn: TodoUserWait = {
+    question,
+    ...(options && options.length > 0 ? { options } : {}),
+    askedAt: now,
+  };
+  const entry: TodoTriageEntry = {
+    at: now,
+    by: 'secretary',
+    outcome: 'ask_user',
+    note,
+    ...(input.sweepBatchId ? { sweepBatchId: input.sweepBatchId } : {}),
+    prev,
+  };
+  const updated: SecretaryTodo = {
+    ...target,
+    waitingOn,
+    updatedAt: now,
+    triage: appendTriage(target.triage, entry),
+  };
+  delete updated.firedAt;
+  delete updated.firedText;
+  const nextTodos = todos.map((item, idx) => (idx === index ? updated : item));
+  return {
+    ok: true,
+    todos: nextTodos,
+    todo: updated,
+    outcome: 'ask_user',
+    deferCount: 0,
+    enteredWaitingOn: true,
+  };
+}
+
+/**
+ * 用户在工作台或手机上回答 waitingOn：
+ * 清掉 waitingOn，把决定追加进 detail，写上 firedAt 防止秘书未及时落地而漏掉，记入 answered 日志。
+ */
+export function answerTodoWaitingOn(
+  todos: readonly SecretaryTodo[],
+  todoId: string,
+  answer: string,
+  now: number
+): { ok: false; error: string } | { ok: true; todos: SecretaryTodo[]; todo: SecretaryTodo } {
+  const index = todos.findIndex((item) => item.id === todoId);
+  if (index < 0) return { ok: false, error: 'not-found' };
+  const target = todos[index];
+  const trimmed = answer.trim().slice(0, TODO_NOTE_MAX);
+  if (!trimmed) return { ok: false, error: 'invalid arguments' };
+
+  const line = `用户决定：${trimmed}`;
+  const combinedDetail = target.detail ? `${target.detail}\n${line}` : line;
+  const nextDetail =
+    combinedDetail.length > SECRETARY_TODO_DETAIL_MAX
+      ? combinedDetail.slice(-SECRETARY_TODO_DETAIL_MAX)
+      : combinedDetail;
+  const entry: TodoTriageEntry = {
+    at: now,
+    by: 'user',
+    outcome: 'answered',
+    note: trimmed,
+  };
+  const updated: SecretaryTodo = {
+    ...target,
+    detail: nextDetail,
+    firedAt: now,
+    firedText: line.slice(0, 300),
+    updatedAt: now,
+    triage: appendTriage(target.triage, entry),
+  };
+  delete updated.waitingOn;
+  const nextTodos = todos.map((item, idx) => (idx === index ? updated : item));
+  return { ok: true, todos: nextTodos, todo: updated };
+}
+
+const UNDOABLE_OUTCOMES = new Set<TodoTriageEntry['outcome']>([
+  'dispatch',
+  'defer',
+  'obsolete',
+  'ask_user',
+]);
+
+/**
+ * 用户撤销最近一次秘书/系统处置：
+ * - dispatch 撤销只解绑 conversationId 放回待办，不停止会话；
+ * - defer / obsolete / ask_user 按 prev 快照恢复；
+ * - 刷新 updatedAt = now 并追加一条 by:'user', outcome:'undo' 记录，防止次日巡检重复误判。
+ */
+export function undoTodoTriage(
+  todos: readonly SecretaryTodo[],
+  todoId: string,
+  now: number
+):
+  | { ok: false; error: string }
+  | {
+      ok: true;
+      todos: SecretaryTodo[];
+      todo: SecretaryTodo;
+      undoneOutcome: TodoTriageEntry['outcome'];
+    } {
+  const index = todos.findIndex((item) => item.id === todoId);
+  if (index < 0) return { ok: false, error: 'not-found' };
+  const target = todos[index];
+  const history = target.triage ?? [];
+  let lastIdx = -1;
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    if (UNDOABLE_OUTCOMES.has(history[i].outcome) && history[i].by !== 'user') {
+      lastIdx = i;
+      break;
+    }
+  }
+  if (lastIdx < 0) return { ok: false, error: 'nothing-to-undo' };
+  const undone = history[lastIdx];
+  const updated: SecretaryTodo = { ...target, updatedAt: now };
+  if (undone.outcome === 'dispatch') {
+    delete updated.conversationId;
+    delete updated.problem;
+  }
+  if (undone.prev) {
+    if (undone.prev.dueAt !== undefined) updated.dueAt = undone.prev.dueAt;
+    else delete updated.dueAt;
+    if (undone.prev.waitFor !== undefined) updated.waitFor = undone.prev.waitFor;
+    else delete updated.waitFor;
+    if (undone.prev.waitingOn !== undefined) updated.waitingOn = undone.prev.waitingOn;
+    else delete updated.waitingOn;
+    if (undone.prev.doneAt !== undefined) updated.doneAt = undone.prev.doneAt;
+    else delete updated.doneAt;
+    if (undone.prev.closedAs !== undefined) updated.closedAs = undone.prev.closedAs;
+    else delete updated.closedAs;
+    if (undone.prev.problem !== undefined) updated.problem = undone.prev.problem;
+    else delete updated.problem;
+  } else if (undone.outcome === 'obsolete') {
+    delete updated.doneAt;
+    delete updated.closedAs;
+  } else if (undone.outcome === 'defer') {
+    delete updated.waitFor;
+    delete updated.dueAt;
+  } else if (undone.outcome === 'ask_user') {
+    delete updated.waitingOn;
+  }
+  delete updated.firedAt;
+  delete updated.firedText;
+
+  const outcomeLabels: Record<string, string> = {
+    dispatch: '派发',
+    defer: '改为等待',
+    obsolete: '已过时',
+    ask_user: '交给你',
+  };
+  const label = outcomeLabels[undone.outcome] ?? undone.outcome;
+  updated.triage = appendTriage(target.triage, {
+    at: now,
+    by: 'user',
+    outcome: 'undo',
+    note: `撤销了「${label}」：${undone.note}`.slice(0, TODO_NOTE_MAX),
+  });
+  const nextTodos = todos.map((item, idx) => (idx === index ? updated : item));
+  return { ok: true, todos: nextTodos, todo: updated, undoneOutcome: undone.outcome };
+}
+
+/** 标记待办已触发（dueAt 到点或 waitFor 事件命中）；幂等：已有 firedAt 时不覆盖 */
+export function markTodoFired(
+  todos: readonly SecretaryTodo[],
+  todoId: string,
+  firedText: string,
+  now: number
+): { todos: SecretaryTodo[]; changed: boolean } {
+  let changed = false;
+  const next = todos.map((todo) => {
+    if (todo.id !== todoId || todo.doneAt !== undefined || todo.firedAt !== undefined) return todo;
+    changed = true;
+    return {
+      ...todo,
+      firedAt: now,
+      firedText: firedText.trim().slice(0, 300),
+    };
   });
   return { todos: next, changed };
 }

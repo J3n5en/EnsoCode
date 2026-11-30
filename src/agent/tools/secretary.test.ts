@@ -404,4 +404,64 @@ describe('secretary tools', () => {
     expect(result.isError).toBe(true);
     expect(result.content).toEqual([{ type: 'text', text: 'Main is gone' }]);
   });
+
+  it('todo_triage 与 waitFor/waitingOn 别名与时间在 schema 校验前归一化', () => {
+    const iso = '2026-06-15T10:00:00.000Z';
+    const expectedMs = Date.parse(iso);
+    expect(
+      normalizeSecretaryParams('todo_triage', {
+        id: 't1',
+        outcome: 'defer',
+        reason: '等上游合入',
+        wait_text: '等 PR #42 合入',
+        deadline: iso,
+        batch_id: 'sweep-2026-06-10',
+        wait_for: 'acme/app#42',
+      })
+    ).toEqual({
+      todoId: 't1',
+      outcome: 'defer',
+      note: '等上游合入',
+      waitText: '等 PR #42 合入',
+      until: expectedMs,
+      sweepBatchId: 'sweep-2026-06-10',
+      waitFor: {
+        text: '等 PR #42 合并',
+        event: 'pr_merged',
+        repo: 'acme/app',
+        pr: 42,
+      },
+    });
+    expect(
+      normalizeSecretaryParams('todo_item_add', {
+        title: '修通知',
+        wait_for: {
+          label: 'PR 42 CI 过',
+          event: { kind: 'ci_passed', prNumber: '42', repo: 'acme/app' },
+        },
+      })
+    ).toEqual({
+      text: '修通知',
+      waitFor: {
+        text: 'PR 42 CI 过',
+        event: 'ci_passed',
+        pr: 42,
+        repo: 'acme/app',
+      },
+    });
+    expect(
+      normalizeSecretaryParams('todo_item_update', {
+        todoId: 't1',
+        waitFor: null,
+        waitingOn: null,
+      })
+    ).toEqual({ todoId: 't1', waitFor: null, waitingOn: null });
+    expect(
+      normalizeSecretaryParams('todo_item_dispatch', {
+        todoId: 't1',
+        triage_note: '条件已满足，开始处理',
+        batch_id: 'sweep-1',
+      })
+    ).toEqual({ todoId: 't1', triageNote: '条件已满足，开始处理', sweepBatchId: 'sweep-1' });
+  });
 });

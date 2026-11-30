@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { nextRun, parseCron } from '@shared/bots/cron';
 import { parseScheduleText } from '@shared/bots/routineSchedule';
+import { localDateKey } from '@shared/secretary/todoExits';
 import type {
   SecretaryAuditEntry,
   SecretaryProfile,
@@ -14,13 +15,67 @@ import { notifySecretaryChanged } from './dispatch';
 import { followDepsFor, recordPhoneFollow } from './following';
 import type { SecretaryContext } from './secretaries';
 import { SecretaryStore } from './store';
+import { buildTodoDuePrompt } from './todoSweep';
 import type { SecretaryOpContext, SecretaryOpHandler, SecretaryOpResult } from './tools';
 
 const CLOCK_RE = /^([01]\d|2[0-3]):([0-5]\d)$/u;
 
 export const DAILY_BRIEF_ID = 'system:daily-brief';
+export const TODO_SWEEP_ID = 'system:todo-sweep';
 const DAILY_BRIEF_PROMPT =
   '每日简报：汇总各项目会话的进展、需要我处理的事项和今天的待办，用要点告诉我。';
+const TODO_SWEEP_PLACEHOLDER_PROMPT =
+  '每日待办巡检：逐条处置已触发、已到点、失败或长期未动的待办。';
+
+/** 有 dailyBriefAt 时提前 30 分钟巡检（早于 00:30 取 00:00）；未设则默认 09:00 */
+export function todoSweepCron(dailyBriefAt?: string): string {
+  const clock = dailyBriefAt ? CLOCK_RE.exec(dailyBriefAt) : null;
+  if (!clock) return '0 9 * * *';
+  const totalMinutes = Number(clock[1]) * 60 + Number(clock[2]);
+  const sweepMinutes = Math.max(0, totalMinutes - 30);
+  const hour = Math.floor(sweepMinutes / 60);
+  const minute = sweepMinutes % 60;
+  return `${minute} ${hour} * * *`;
+}
+
+/** 解析 todo-sweep cron 在指定日期的触发时间戳（本地时间） */
+export function todaySweepTime(cronExpr: string, now: number): number | undefined {
+  const parts = cronExpr.trim().split(/\s+/u);
+  if (parts.length !== 5) return undefined;
+  const minute = Number(parts[0]);
+  const hour = Number(parts[1]);
+  if (!Number.isInteger(minute) || !Number.isInteger(hour)) return undefined;
+  const date = new Date(now);
+  date.setHours(hour, minute, 0, 0);
+  return date.getTime();
+}
+
+/** todo-sweep 按本地日期去重：今天没跑过且已到/过了今日巡检时刻即触发（晚开机补跑） */
+export function isTodoSweepDue(
+  schedule: SecretarySchedule,
+  now: number
+): { due: boolean; catchup: boolean } {
+  if (
+    schedule.enabled === false ||
+    schedule.system !== 'todo-sweep' ||
+    !('cron' in schedule) ||
+    !schedule.cron
+  ) {
+    return { due: false, catchup: false };
+  }
+  if (
+    schedule.lastFiredAt !== undefined &&
+    localDateKey(schedule.lastFiredAt) === localDateKey(now)
+  ) {
+    return { due: false, catchup: false };
+  }
+  const scheduledToday = todaySweepTime(schedule.cron, now);
+  if (scheduledToday === undefined || now < scheduledToday) {
+    return { due: false, catchup: false };
+  }
+  // 晚于预定时间 10 分钟以上视作开机补跑
+  return { due: true, catchup: now - scheduledToday >= 10 * 60 * 1000 };
+}
 
 export function todoReminderId(todoId: string): string {
   return `system:todo:${todoId}`;
@@ -61,7 +116,7 @@ function ownedConversation(id: string | null | undefined): string | undefined {
 }
 
 /** 一次性按 at，cron 按 lastFiredAt（没有则创建时间）之后的下一次；暂停时返回 undefined */
-export function nextRunAt(schedule: SecretarySchedule): number | undefined {
+export function nextRunAt(schedule: SecretarySchedule, now = Date.now()): number | undefined {
   if (schedule.enabled === false) return undefined;
   if ('at' in schedule && schedule.at) {
     const time = Date.parse(schedule.at);
@@ -69,6 +124,16 @@ export function nextRunAt(schedule: SecretarySchedule): number | undefined {
   }
   const cron = cronOf(schedule);
   if (!cron) return undefined;
+  if (schedule.system === 'todo-sweep' && 'cron' in schedule && schedule.cron) {
+    const todayAt = todaySweepTime(schedule.cron, now);
+    const ranToday =
+      schedule.lastFiredAt !== undefined &&
+      localDateKey(schedule.lastFiredAt) === localDateKey(now);
+    if (todayAt !== undefined && !ranToday) {
+      return todayAt;
+    }
+    return nextRun(cron, Math.max(schedule.lastFiredAt ?? 0, now));
+  }
   return nextRun(cron, schedule.lastFiredAt ?? schedule.createdAt);
 }
 
@@ -90,30 +155,44 @@ export interface ScheduleFire {
   changed: boolean;
 }
 
-/** 到点触发：一次性投完删除，cron 只投一次并把 lastFiredAt 推到 now，错过的多次不补发 */
+/** 到点触发：一次性投完删除，cron 只投一次并把 lastFiredAt 推到 now，错过的多次不补发；todo-sweep 按本地日期去重支持开机补跑 */
 export function fireDue(schedules: readonly SecretarySchedule[], now: number): ScheduleFire {
   const kept: SecretarySchedule[] = [];
   const updates: SecretaryUpdate[] = [];
+  let changed = false;
   for (const schedule of schedules) {
-    const due = nextRunAt(schedule);
+    if (schedule.system === 'todo-sweep') {
+      const check = isTodoSweepDue(schedule, now);
+      if (!check.due) {
+        kept.push(schedule);
+        continue;
+      }
+      updates.push(scheduleUpdate(schedule, now));
+      kept.push({ ...schedule, lastFiredAt: now });
+      changed = true;
+      continue;
+    }
+    const due = nextRunAt(schedule, now);
     if (due === undefined || due > now) {
       kept.push(schedule);
       continue;
     }
     updates.push(scheduleUpdate(schedule, now));
     if (cronOf(schedule)) kept.push({ ...schedule, lastFiredAt: now });
+    changed = true;
   }
-  return { schedules: kept, updates, changed: updates.length > 0 };
+  return { schedules: kept, updates, changed };
 }
 
-/** 应用未运行期间错过的 cron 只算下一次：把 lastFiredAt 推到 now，不投递 */
+/** 应用未运行期间错过的 cron 只算下一次：把 lastFiredAt 推到 now，不投递；todo-sweep 豁免以支持开机补跑 */
 export function skipMissedCron(
   schedules: readonly SecretarySchedule[],
   now: number
 ): { schedules: SecretarySchedule[]; changed: boolean } {
   let changed = false;
   const next = schedules.map((schedule) => {
-    const due = nextRunAt(schedule);
+    if (schedule.system === 'todo-sweep') return schedule;
+    const due = nextRunAt(schedule, now);
     if (!cronOf(schedule) || due === undefined || due > now) return schedule;
     changed = true;
     return { ...schedule, lastFiredAt: now };
@@ -191,15 +270,28 @@ export function syncSystemSchedules(
     });
   }
 
+  if (profile) {
+    const beforeSweep = previous.get(TODO_SWEEP_ID);
+    desired.push({
+      id: TODO_SWEEP_ID,
+      name: '每日待办巡检',
+      prompt: TODO_SWEEP_PLACEHOLDER_PROMPT,
+      createdAt: beforeSweep?.createdAt ?? now,
+      cron: todoSweepCron(profile.dailyBriefAt),
+      ...(beforeSweep?.lastFiredAt !== undefined ? { lastFiredAt: beforeSweep.lastFiredAt } : {}),
+      system: 'todo-sweep',
+    });
+  }
+
   for (const todo of todos) {
-    if (todo.doneAt !== undefined || todo.dueAt === undefined) continue;
+    if (todo.doneAt !== undefined || todo.dueAt === undefined || todo.waitingOn) continue;
     const before = previous.get(todoReminderId(todo.id));
     // 刚新建就已过期的待办不生成提醒；但此前已排好、应用离线期间错过的提醒必须保留，交给 fireDue 补投一次
     if (todo.dueAt <= now && !before) continue;
     desired.push({
       id: todoReminderId(todo.id),
       name: `待办提醒：${todo.text}`,
-      prompt: `待办到期提醒：${todo.text}`,
+      prompt: buildTodoDuePrompt(todo),
       createdAt: before?.createdAt ?? now,
       at: new Date(todo.dueAt).toISOString(),
       ...(before?.lastFiredAt !== undefined ? { lastFiredAt: before.lastFiredAt } : {}),

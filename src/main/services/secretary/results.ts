@@ -11,6 +11,14 @@ import {
   shownNeedsUser,
 } from '@shared/secretary/goalResult';
 import { queuedStartOf, queuePositions } from '@shared/secretary/queuedSession';
+import {
+  consecutiveDeferCount,
+  TODO_RECENT_TRIAGE_WINDOW_MS,
+  todoHasPendingExit,
+  todoIdleDays,
+  todoIsOverdue,
+  todoSweepCheck,
+} from '@shared/secretary/todoExits';
 import { wrapUntrusted } from '@shared/secretary/transcript';
 import type { AgentRunProgress, ProjectAuthority, TurnReport } from '@shared/types/agent';
 import { TURN_REPORT_MAX_CHARS } from '@shared/types/agentConstants';
@@ -19,16 +27,20 @@ import {
   NEEDS_YOU_RESULTS,
   type PendingDispatch,
   type SecretaryBoard,
+  type SecretaryBoardTodo,
   type SecretaryCard,
   type SecretaryDemandThreadView,
   type SecretaryDispatchFile,
   type SecretaryProposal,
+  type SecretaryRecentTriageItem,
   type SecretaryResultKind,
   type SecretarySubagentView,
   type SecretaryTakeoverView,
   type SecretaryTodo,
   type SecretaryUntrackedView,
   type SecretaryUpdate,
+  TODO_TRIAGE_OUTCOMES,
+  type TodoTriageEntry,
 } from '@shared/types/secretary';
 import { type GoalUpstreamRetry, parseGoalUpstreamRetry } from '@shared/upstreamRecovery';
 import { redactSecrets } from '../memory/distill';
@@ -232,9 +244,15 @@ export function formatSessionUpdates(batch: readonly SecretaryUpdate[]): string 
   const blocks: string[] = [];
   const results = batch.filter(
     (update) =>
-      update.kind !== 'schedule' && update.kind !== 'peer-message' && update.kind !== 'trigger'
+      update.kind !== 'schedule' &&
+      update.kind !== 'peer-message' &&
+      update.kind !== 'trigger' &&
+      update.kind !== 'todo'
   );
   const schedules = batch.filter((update) => update.kind === 'schedule');
+  const todoUpdates = batch.filter(
+    (update): update is Extract<SecretaryUpdate, { kind: 'todo' }> => update.kind === 'todo'
+  );
   const peers = batch.filter(
     (update): update is Extract<SecretaryUpdate, { kind: 'peer-message' }> =>
       update.kind === 'peer-message'
@@ -247,6 +265,16 @@ export function formatSessionUpdates(batch: readonly SecretaryUpdate[]): string 
   if (schedules.length > 0)
     blocks.push(
       `<secretary-schedule>\n${schedules.map(formatLine).join('\n')}\n</secretary-schedule>`
+    );
+  if (todoUpdates.length > 0)
+    blocks.push(
+      `<secretary-todo>\n${todoUpdates
+        .map((update) => {
+          const head = `- [todo todoId=${update.todoId}]`;
+          const body = update.lastText ? `${update.text}\n${update.lastText}` : update.text;
+          return `${head}\n${wrapUntrusted(`todo:${update.todoId}`, redactSecrets(body))}`;
+        })
+        .join('\n')}\n</secretary-todo>`
     );
   // 同事的话是请求，不是用户指令：正文一律按不可信内容包起来
   if (peers.length > 0)
@@ -569,6 +597,10 @@ export interface BoardInput {
   threads?: readonly SecretaryDemandThreadView[];
   /** 秘书功能关着时 needsUser 不等筛选；缺省按开着 */
   secretaryEnabled?: boolean;
+  /** 外部事件检查遇到环境问题（如 gh 未登录）时的弱提示，按 todoId 索引 */
+  triggerErrors?: Readonly<Record<string, string>>;
+  /** 下一次每日待办巡检的时间戳 */
+  nextSweepAt?: number;
 }
 
 function boardSubagents(
@@ -766,49 +798,100 @@ export function buildBoard(file: SecretaryDispatchFile, input: BoardInput): Secr
       left.conversationId.localeCompare(right.conversationId)
   );
 
+  const boardTodos: SecretaryBoardTodo[] = [];
+  const recentTriage: SecretaryRecentTriageItem[] = [];
+  let sweepPendingCount = 0;
+  const TRIAGE_REPORT_OUTCOMES = new Set<TodoTriageEntry['outcome']>(TODO_TRIAGE_OUTCOMES);
+
+  for (const todo of input.todos) {
+    const hasSubagents = todo.conversationId
+      ? (input.subagents?.[todo.conversationId]?.length ?? 0) > 0
+      : false;
+    const todoReminder = todo.conversationId
+      ? waitingReminderBySession.get(todo.conversationId)
+      : undefined;
+    const session = todo.conversationId
+      ? linkedTodoSession(
+          file.dispatched[todo.conversationId],
+          input.rows[todo.conversationId],
+          input.statuses[todo.conversationId],
+          false,
+          hasSubagents,
+          todoReminder !== undefined
+        )
+      : null;
+    const phase = todoStatus(todo, session);
+
+    // 收集最近 48 小时内由秘书/系统作出的处置记录（含已关闭待办），供日报/巡检结果卡渲染
+    const history = todo.triage ?? [];
+    for (let i = history.length - 1; i >= 0; i -= 1) {
+      const entry = history[i];
+      if (now - entry.at > TODO_RECENT_TRIAGE_WINDOW_MS) break;
+      if (entry.by === 'user' || !TRIAGE_REPORT_OUTCOMES.has(entry.outcome)) continue;
+      recentTriage.push({
+        todoId: todo.id,
+        title: redactSecrets(todo.text),
+        entry: { ...entry, note: redactSecrets(entry.note) },
+        currentPhase: phase,
+        ...(todo.closedAs ? { closedAs: todo.closedAs } : {}),
+        ...(todo.conversationId ? { conversationId: todo.conversationId } : {}),
+        ...(todo.waitingOn ? { hasWaitingOn: true } : {}),
+      });
+      break;
+    }
+
+    if (phase === 'done') continue;
+
+    const project = todo.projectId
+      ? input.projects.find((candidate) => candidate.projectId === todo.projectId)
+      : undefined;
+    const { problem, ...baseTodo } = todo;
+    const deferCount = consecutiveDeferCount(todo.triage);
+    const lastTriage = history.length > 0 ? history[history.length - 1] : undefined;
+    const overdue = todoIsOverdue(todo, now);
+    const idleDays = !todoHasPendingExit(todo, now) ? todoIdleDays(todo, now) : 0;
+    const triggerError = input.triggerErrors?.[todo.id];
+
+    const boardTodo: SecretaryBoardTodo = {
+      ...baseTodo,
+      ...(phase === 'problem' && problem ? { problem } : {}),
+      phase,
+      ...(project ? { projectName: secretaryProjectName(project, input.aliases) } : {}),
+      ...(session?.title ? { sessionTitle: redactSecrets(session.title) } : {}),
+      ...(todo.conversationId
+        ? { sessionState: session?.present ? session.state : ('gone' as const) }
+        : {}),
+      ...(todoReminder ? { pendingReminder: todoReminder } : {}),
+      ...(idleDays > 0 ? { idleDays } : {}),
+      ...(overdue ? { overdue: true } : {}),
+      ...(deferCount > 0 ? { deferCount } : {}),
+      ...(lastTriage
+        ? { lastTriage: { ...lastTriage, note: redactSecrets(lastTriage.note) } }
+        : {}),
+      ...(triggerError ? { triggerError } : {}),
+    };
+
+    if (todo.waitingOn) {
+      needsYou.push({ kind: 'todo', todo: boardTodo });
+      continue;
+    }
+
+    if (todoSweepCheck(todo, phase, now).needed) sweepPendingCount += 1;
+    boardTodos.push(boardTodo);
+  }
+
+  recentTriage.sort((left, right) => right.entry.at - left.entry.at);
+
   return {
     needsYou,
     running,
     done,
-    todos: input.todos.flatMap((todo) => {
-      const hasSubagents = todo.conversationId
-        ? (input.subagents?.[todo.conversationId]?.length ?? 0) > 0
-        : false;
-      const todoReminder = todo.conversationId
-        ? waitingReminderBySession.get(todo.conversationId)
-        : undefined;
-      const session = todo.conversationId
-        ? linkedTodoSession(
-            file.dispatched[todo.conversationId],
-            input.rows[todo.conversationId],
-            input.statuses[todo.conversationId],
-            false,
-            hasSubagents,
-            todoReminder !== undefined
-          )
-        : null;
-      const phase = todoStatus(todo, session);
-      if (phase === 'done') return [];
-      const project = todo.projectId
-        ? input.projects.find((candidate) => candidate.projectId === todo.projectId)
-        : undefined;
-      const { problem, ...baseTodo } = todo;
-      return [
-        {
-          ...baseTodo,
-          ...(phase === 'problem' && problem ? { problem } : {}),
-          phase,
-          ...(project ? { projectName: secretaryProjectName(project, input.aliases) } : {}),
-          ...(session?.title ? { sessionTitle: redactSecrets(session.title) } : {}),
-          ...(todo.conversationId
-            ? { sessionState: session?.present ? session.state : ('gone' as const) }
-            : {}),
-          ...(todoReminder ? { pendingReminder: todoReminder } : {}),
-        },
-      ];
-    }),
+    todos: boardTodos,
     ...(file.activity && file.activity.length > 0 ? { activity: file.activity } : {}),
     ...(input.threads && input.threads.length > 0 ? { threads: [...input.threads] } : {}),
+    ...(recentTriage.length > 0 ? { recentTriage } : {}),
+    ...(sweepPendingCount > 0 ? { sweepPendingCount } : {}),
+    ...(input.nextSweepAt !== undefined ? { nextSweepAt: input.nextSweepAt } : {}),
   };
 }
 
@@ -816,6 +899,7 @@ export function buildBoard(file: SecretaryDispatchFile, input: BoardInput): Secr
 function cardKey(card: SecretaryCard): string {
   if (card.kind === 'session') return card.conversationId;
   if (card.kind === 'pending') return card.pending.id;
+  if (card.kind === 'todo') return card.todo.id;
   return card.proposal.id;
 }
 
@@ -823,6 +907,7 @@ function cardKey(card: SecretaryCard): string {
 function cardAt(card: SecretaryCard): number {
   if (card.kind === 'pending') return card.pending.updatedAt;
   if (card.kind === 'session') return card.stateSince;
+  if (card.kind === 'todo') return card.todo.waitingOn?.askedAt ?? card.todo.updatedAt;
   return card.proposal.updatedAt;
 }
 

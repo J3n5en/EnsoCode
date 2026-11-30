@@ -1,5 +1,6 @@
 import { checkAvatarImage } from '@shared/bots/cardPng';
-import { parseProfile } from '@shared/secretary/parse';
+import { parseProfile, parseTodoUserWait, parseTodoWait } from '@shared/secretary/parse';
+import { TODO_NOTE_MAX } from '@shared/secretary/todoExits';
 import { SECRETARY_TODO_DETAIL_MAX } from '@shared/secretary/tools';
 import type { AttachedImage, ConversationAuthority, ProjectAuthority } from '@shared/types/agent';
 import type {
@@ -168,12 +169,20 @@ export function parseTodoMutateRequest(value: unknown): SecretaryTodoMutate | nu
     if (detail && detail.length > SECRETARY_TODO_DETAIL_MAX) return null;
     const dueAt = time(value.dueAt);
     const projectId = nonEmpty(value.projectId);
+    const waitFor =
+      value.waitFor !== undefined ? parseTodoWait(value.waitFor, Date.now()) : undefined;
+    if (value.waitFor !== undefined && !waitFor) return null;
+    const waitingOn =
+      value.waitingOn !== undefined ? parseTodoUserWait(value.waitingOn, Date.now()) : undefined;
+    if (value.waitingOn !== undefined && !waitingOn) return null;
     return {
       action: 'add',
       text,
       ...(detail ? { detail } : {}),
       ...(dueAt !== undefined ? { dueAt } : {}),
       ...(projectId ? { projectId } : {}),
+      ...(waitFor ? { waitFor } : {}),
+      ...(waitingOn ? { waitingOn } : {}),
     };
   }
   if (value.action === 'update') {
@@ -189,7 +198,28 @@ export function parseTodoMutateRequest(value: unknown): SecretaryTodoMutate | nu
     if (detail && detail.length > SECRETARY_TODO_DETAIL_MAX) return null;
     const done = typeof value.done === 'boolean' ? value.done : undefined;
     const dueAt = value.dueAt === null ? null : time(value.dueAt);
-    if (text === undefined && detail === undefined && done === undefined && dueAt === undefined) {
+    const waitFor =
+      value.waitFor === null
+        ? null
+        : value.waitFor !== undefined
+          ? parseTodoWait(value.waitFor, Date.now())
+          : undefined;
+    if (value.waitFor !== undefined && value.waitFor !== null && !waitFor) return null;
+    const waitingOn =
+      value.waitingOn === null
+        ? null
+        : value.waitingOn !== undefined
+          ? parseTodoUserWait(value.waitingOn, Date.now())
+          : undefined;
+    if (value.waitingOn !== undefined && value.waitingOn !== null && !waitingOn) return null;
+    if (
+      text === undefined &&
+      detail === undefined &&
+      done === undefined &&
+      dueAt === undefined &&
+      waitFor === undefined &&
+      waitingOn === undefined
+    ) {
       return null;
     }
     return {
@@ -199,6 +229,8 @@ export function parseTodoMutateRequest(value: unknown): SecretaryTodoMutate | nu
       ...(detail !== undefined ? { detail } : {}),
       ...(done !== undefined ? { done } : {}),
       ...(dueAt !== undefined ? { dueAt } : {}),
+      ...(waitFor !== undefined ? { waitFor } : {}),
+      ...(waitingOn !== undefined ? { waitingOn } : {}),
     };
   }
   if (value.action === 'remove') {
@@ -220,6 +252,19 @@ export function parseTodoMutateRequest(value: unknown): SecretaryTodoMutate | nu
       ...(projectId ? { projectId } : {}),
       ...(prompt ? { prompt } : {}),
     };
+  }
+  if (value.action === 'answer') {
+    const todoId = nonEmpty(value.todoId);
+    const answer = nonEmpty(value.answer);
+    if (!todoId || !answer || answer.length > TODO_NOTE_MAX) return null;
+    return { action: 'answer', todoId, answer };
+  }
+  if (value.action === 'undoTriage') {
+    const todoId = nonEmpty(value.todoId);
+    return todoId ? { action: 'undoTriage', todoId } : null;
+  }
+  if (value.action === 'sweepNow') {
+    return { action: 'sweepNow' };
   }
   return null;
 }

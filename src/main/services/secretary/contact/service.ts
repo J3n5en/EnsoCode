@@ -187,6 +187,15 @@ export interface ContactScheduleFiredInput {
   text: string;
 }
 
+/** 待办进入 waitingOn 等用户决定：带按钮推到手机，点选即闭环 */
+export interface ContactTodoWaitingOnInput {
+  todoId: string;
+  title: string;
+  question: string;
+  options?: string[];
+  forced?: 'defer-limit';
+}
+
 /** 提问在应用侧怎么收的尾：谁答的、答了什么；缺省 by 表示取消/作废 */
 export interface AskResolvedInfo {
   by?: AskAnswerBy;
@@ -198,6 +207,10 @@ export interface SecretaryContactPort {
   onMilestone(input: ContactMilestoneInput): void;
   /** 手机关注里的定时触发：与里程碑同一个出口，推一次就结束关注 */
   onScheduleFired(input: ContactScheduleFiredInput): void;
+  /** 待办进入 waitingOn：推送带选项按钮的决策消息，点选直接回写工作台 */
+  onTodoWaitingOn?(input: ContactTodoWaitingOnInput): void;
+  /** 待办在桌面应用里已被回答：原地收掉手机上的按钮 */
+  onTodoAnswered?(todoId: string, answer: string): void;
   onAskRequest(conversationId: string, ask: AskRequestInfo): void;
   /** 提问收尾（应用里答了、超时、作废）：手机那条消息跟着标成已回答或已过期 */
   onAskResolved(conversationId: string, requestId: string, resolution?: AskResolvedInfo): void;
@@ -247,6 +260,8 @@ export interface ContactServicePorts {
     requestId: string,
     answer: string
   ): { ok: boolean; error?: string };
+  /** 手机点选待办决定卡按钮：回写工作台并唤醒秘书 */
+  answerTodo?(todoId: string, answer: string): Promise<{ ok: boolean; error?: string }>;
   /** 只有渠道打开「手机确认卡」时才用；审批永远不走这里 */
   resolveProposal(
     proposalId: string,
@@ -346,6 +361,15 @@ interface PendingAsk {
   settled: boolean;
 }
 
+interface PendingTodoAsk {
+  slot: number;
+  todoId: string;
+  options: string[];
+  text: string;
+  sends: Delivery[];
+  settled: boolean;
+}
+
 /** 已经发到手机上的确认卡：处理掉之后各渠道一起收尾 */
 interface TrackedCard extends ContactCardRef {
   sends: Delivery[];
@@ -415,6 +439,7 @@ export class ContactService implements SecretaryContactPort, RemoteApprovalSink 
   private readonly outbound = new OutboundHealth();
   private readonly telegram: TelegramChannel;
   private readonly asks: PendingAsk[] = [];
+  private readonly todoAsks: PendingTodoAsk[] = [];
   /** 已经收尾的提问槽位：旧按钮再点一次只回「已经回答过了」 */
   private readonly settledAsks = new Map<number, AskSettledOutcome['kind']>();
   /** 卡片 id → 已经发出去的那条消息：按钮回调只带 id，重启后照样认得出是哪张卡 */
@@ -1355,6 +1380,95 @@ export class ContactService implements SecretaryContactPort, RemoteApprovalSink 
     });
   }
 
+  /** 待办进入 waitingOn：推一条带选项按钮的决策消息，手机点选即可闭环 */
+  onTodoWaitingOn(input: ContactTodoWaitingOnInput): void {
+    const targets = this.pushTargets();
+    if (targets.length === 0) return;
+    // 同一待办重复升级时先收掉旧按钮
+    const prevIdx = this.todoAsks.findIndex((item) => item.todoId === input.todoId);
+    if (prevIdx >= 0) {
+      const [prev] = this.todoAsks.splice(prevIdx, 1);
+      if (prev) void this.settleTodoAsk(prev, this.ports.lang() === 'zh' ? '已更新' : 'Updated');
+    }
+    const zh = this.ports.lang() === 'zh';
+    const header =
+      input.forced === 'defer-limit'
+        ? zh
+          ? '待办 · 等你决定（已推迟 2 次）'
+          : 'To-do · Needs your decision (deferred twice)'
+        : zh
+          ? '待办 · 等你决定'
+          : 'To-do · Needs your decision';
+    const text = `${header}\n${input.title}\n\n${input.question}`;
+    const options = (input.options ?? []).filter(
+      (opt) => typeof opt === 'string' && opt.trim().length > 0
+    );
+    const slot = this.slot++;
+    const pending: PendingTodoAsk = {
+      slot,
+      todoId: input.todoId,
+      options,
+      text,
+      sends: [],
+      settled: false,
+    };
+    this.todoAsks.push(pending);
+    while (this.todoAsks.length > MAX_PENDING_ASKS) {
+      const dropped = this.todoAsks.shift();
+      if (dropped) void this.settleTodoAsk(dropped, zh ? '已过期' : 'Expired');
+    }
+    for (const peer of targets) {
+      const buttons = this.hasButtons(peer) && options.length > 0;
+      const message: ChannelMessage = buttons
+        ? {
+            text,
+            buttons: [
+              options.slice(0, 4).map((option, index) => ({
+                text: option.slice(0, 32),
+                data: `todo:${slot}:${index}`,
+              })),
+            ],
+          }
+        : {
+            text:
+              options.length > 0
+                ? `${text}\n\n${options.map((opt, idx) => `${idx + 1}. ${opt}`).join('\n')}`
+                : text,
+          };
+      const delivery: Delivery = { peer, messageId: null, ready: Promise.resolve() };
+      pending.sends.push(delivery);
+      delivery.ready = this.post(peer, 'ask', message).then((sent) => {
+        this.audit('contact_todo_ask_forward', sent.ok, sent.ok ? undefined : sent.error);
+        if (sent.ok) delivery.messageId = sent.messageId ?? null;
+      });
+    }
+  }
+
+  /** 应用里答完 waitingOn：同步收掉手机按钮 */
+  onTodoAnswered(todoId: string, answer: string): void {
+    const idx = this.todoAsks.findIndex((item) => item.todoId === todoId);
+    if (idx < 0) return;
+    const [pending] = this.todoAsks.splice(idx, 1);
+    if (!pending) return;
+    const zh = this.ports.lang() === 'zh';
+    void this.settleTodoAsk(
+      pending,
+      zh ? `✅ 已回复：${answer.slice(0, 60)}` : `✅ Answered: ${answer.slice(0, 60)}`
+    );
+  }
+
+  private async settleTodoAsk(pending: PendingTodoAsk, line: string): Promise<void> {
+    if (pending.settled) return;
+    pending.settled = true;
+    const text = `${pending.text}\n\n${line}`;
+    for (const send of pending.sends) {
+      await send.ready;
+      const channel = this.registry.get(send.peer.channelId)?.channel;
+      if (!channel?.caps().edit || send.messageId === null) continue;
+      await channel.settle(send.peer.peerId, send.messageId, text);
+    }
+  }
+
   /** 秘书自己用 ask_user 问 J 哥：所有推送渠道都发，谁先答算谁的 */
   onAskRequest(conversationId: string, ask: AskRequestInfo): void {
     const targets = this.pushTargets();
@@ -1969,6 +2083,38 @@ export class ContactService implements SecretaryContactPort, RemoteApprovalSink 
     // 老版本的卡片按钮（card:<槽位>:c）已经失效：别落到提问分支上答错话
     if (data.startsWith('card:')) {
       await ack(this.ports.lang() === 'zh' ? '这张卡已经处理过了' : 'That card is gone');
+      return;
+    }
+    if (data.startsWith('todo:')) {
+      const parts = data.split(':');
+      const slot = Number(parts[1]);
+      const index = Number(parts[2]);
+      const zh = this.ports.lang() === 'zh';
+      const pending =
+        Number.isInteger(slot) && Number.isInteger(index)
+          ? this.todoAsks.find((item) => item.slot === slot)
+          : undefined;
+      if (!pending) {
+        await ack(zh ? '这条待办已经处理过了' : 'That to-do was already handled');
+        return;
+      }
+      const option = pending.options[index];
+      if (option === undefined || !this.ports.answerTodo) {
+        await ack(zh ? '选项不可用' : 'Option unavailable');
+        return;
+      }
+      const res = await this.ports.answerTodo(pending.todoId, option);
+      const pos = this.todoAsks.indexOf(pending);
+      if (pos >= 0) this.todoAsks.splice(pos, 1);
+      if (res.ok) {
+        this.audit('contact_todo_answer', true, `todo=${pending.todoId}`);
+        await ack(zh ? `已选择：${option}` : `Selected: ${option}`);
+        await this.settleTodoAsk(pending, zh ? `✅ 已回复：${option}` : `✅ Answered: ${option}`);
+      } else {
+        this.audit('contact_todo_answer', false, res.error ?? 'failed');
+        await ack(zh ? '已在应用里处理过了' : 'Already handled in the app');
+        await this.settleTodoAsk(pending, zh ? '已在应用里处理' : 'Handled in the app');
+      }
       return;
     }
     const parsed = parseAskCallbackData(data);
