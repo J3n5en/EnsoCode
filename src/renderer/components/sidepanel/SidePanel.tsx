@@ -26,6 +26,7 @@ import {
   Minimize2,
   Pin,
   Plus,
+  ScrollText,
   SquareTerminal,
   Workflow,
   X,
@@ -121,6 +122,7 @@ import { SidePanelTabShell } from './sidePanelTabShell';
 import { liftsIntoTitleRow } from './sidePanelTitleRow';
 import { shouldSkipSidePanelWidthAnim, sidePanelWidthTransition } from './sidePanelWidthAnim';
 import { ShowEverywhereItem, SideTabTitle } from './sideTabScope';
+import { TaskLogView } from './TaskLogView';
 import { TerminalView } from './TerminalView';
 import { idsToClose, type TabCloseKind } from './tabCloseActions';
 import { WorkflowView } from './WorkflowView';
@@ -418,6 +420,19 @@ function WorkflowPanel(
   return <WorkflowView conversationId={conversationId} />;
 }
 
+function TaskLogPanel(props: IDockviewPanelProps<{ conversationId?: string; taskId?: string }>) {
+  const { conversationId, taskId } = props.params;
+  const resolvedTaskId =
+    taskId ??
+    (props.api.id.startsWith('task-log:') ? props.api.id.slice('task-log:'.length) : undefined);
+  if (!conversationId || !resolvedTaskId) return null;
+  return (
+    <VisiblePanel api={props.api}>
+      <TaskLogView conversationId={conversationId} taskId={resolvedTaskId} />
+    </VisiblePanel>
+  );
+}
+
 function closeGroupTabs(
   api: IDockviewPanelHeaderProps['api'],
   kind: Exclude<TabCloseKind, 'saved'>
@@ -556,6 +571,8 @@ export function SidePanelTab(props: IDockviewPanelHeaderProps<{ favicon?: string
           <MessageCircle className="h-3 w-3 shrink-0" />
         ) : props.api.id === 'workflow' ? (
           <Workflow className="h-3 w-3 shrink-0" />
+        ) : props.api.id.startsWith('task-log:') ? (
+          <ScrollText className="h-3 w-3 shrink-0" />
         ) : props.api.id === 'secretary' ? (
           <LayoutGrid className="h-3 w-3 shrink-0" />
         ) : props.api.id.startsWith('plugin:') ? (
@@ -1010,6 +1027,7 @@ const DOCK_COMPONENTS = {
   browser: guardPanel('browser', BrowserPanel),
   btw: guardPanel('btw', BtwPanel),
   workflow: guardPanel('workflow', WorkflowPanel),
+  'task-log': guardPanel('task-log', TaskLogPanel),
   secretary: guardPanel('secretary', Secretary),
   plugin: guardPanel('plugin', PluginViewPanel),
 };

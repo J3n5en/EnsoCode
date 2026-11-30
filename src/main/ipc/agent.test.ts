@@ -1836,6 +1836,38 @@ describe('agent IPC Main identity boundary', () => {
       ])('%s 时不读盘', async (_case, file) => {
         await expect(read(file())).resolves.toBeNull();
       });
+
+      it('AGENT_TASK_LOG_READ / SEARCH 按 taskId 分页读搜并拒绝恶意入参与符号链接', async () => {
+        const readLog = mocks.handlers.get(IPC_CHANNELS.AGENT_TASK_LOG_READ);
+        const searchLog = mocks.handlers.get(IPC_CHANNELS.AGENT_TASK_LOG_SEARCH);
+        expect(readLog).toBeTypeOf('function');
+        expect(searchLog).toBeTypeOf('function');
+
+        const page = await readLog!({}, { taskId: 'task-3-lx9f2k', mode: 'tail' });
+        expect(page).toMatchObject({
+          ok: true,
+          taskId: 'task-3-lx9f2k',
+          text: 'build ok\n',
+          startOffset: 0,
+          startLine: 1,
+        });
+
+        const found = await searchLog!({}, { taskId: 'task-3-lx9f2k', query: 'build' });
+        expect(found).toMatchObject({
+          ok: true,
+          matches: [{ byteOffset: 0, lineNumber: 1, preview: 'build ok' }],
+        });
+
+        expect(await readLog!({}, { taskId: '../settings', mode: 'tail' })).toEqual({
+          ok: false,
+          error: 'invalid-task-id',
+        });
+        symlinkSync(path.join(outside, 'settings.json'), path.join(logDir, 'task-9-sym.log'));
+        expect(await readLog!({}, { taskId: 'task-9-sym', mode: 'tail' })).toEqual({
+          ok: false,
+          error: 'not-found',
+        });
+      });
     });
   });
 

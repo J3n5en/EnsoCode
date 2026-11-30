@@ -17,6 +17,15 @@ import { appendInboundImageLines } from '@shared/secretary/inboundImages';
 import { resolveSecretaryOps, type SecretaryOp } from '@shared/secretary/tools';
 import { resolveSshTarget } from '@shared/ssh';
 import {
+  isValidTaskId,
+  type TaskLogReadMode,
+  type TaskLogReadRequest,
+  type TaskLogReadResult,
+  type TaskLogSearchRequest,
+  type TaskLogSearchResult,
+} from '@shared/taskLog';
+import { readTaskLogPage, searchTaskLogFile } from '@shared/taskLogFile';
+import {
   cleanToolBatchLabel,
   TOOL_BATCH_LABEL_SYSTEM_PROMPT,
   type ToolBatchDigest,
@@ -1566,6 +1575,47 @@ function filesReadCwd(conversationId: string): string | null {
   return resolveLocalCwdForBrowser(conversationId);
 }
 
+function taskLogsDir(): string {
+  return path.join(app.getPath('userData'), 'agent', 'pi-agent', 'task-logs');
+}
+
+function parseTaskLogReadRequest(raw: unknown): TaskLogReadRequest | null {
+  const record = asRecord(raw);
+  if (!record || !isValidTaskId(record.taskId)) return null;
+  const mode = record.mode;
+  if (mode !== 'tail' && mode !== 'forward' && mode !== 'backward') return null;
+  const offset =
+    typeof record.offset === 'number' && Number.isFinite(record.offset)
+      ? Math.max(0, Math.floor(record.offset))
+      : undefined;
+  const maxBytes =
+    typeof record.maxBytes === 'number' && Number.isFinite(record.maxBytes) && record.maxBytes > 0
+      ? Math.floor(record.maxBytes)
+      : undefined;
+  return {
+    taskId: record.taskId,
+    mode: mode as TaskLogReadMode,
+    ...(offset !== undefined ? { offset } : {}),
+    ...(maxBytes !== undefined ? { maxBytes } : {}),
+  };
+}
+
+function parseTaskLogSearchRequest(raw: unknown): TaskLogSearchRequest | null {
+  const record = asRecord(raw);
+  if (!record || !isValidTaskId(record.taskId) || typeof record.query !== 'string') return null;
+  const limit =
+    typeof record.limit === 'number' && Number.isFinite(record.limit) && record.limit > 0
+      ? Math.floor(record.limit)
+      : undefined;
+  return {
+    taskId: record.taskId,
+    query: record.query,
+    ...(typeof record.regex === 'boolean' ? { regex: record.regex } : {}),
+    ...(typeof record.ignoreCase === 'boolean' ? { ignoreCase: record.ignoreCase } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+  };
+}
+
 /**
  * 后台任务完成提示里给出的完整日志路径（TaskNoteRow 解析后回传）。该路径等价于任务 id：
  * 只取文件名（兼容 Windows 盘符），必须是 task-logs 目录里的普通文件，符号链接与逃逸一律拒绝。
@@ -1574,7 +1624,7 @@ function taskLogFile(raw: string): string | null {
   if (raw.includes('\0')) return null;
   const name = raw.split(/[/\\]/).at(-1) ?? '';
   if (!/^task-\d+-[0-9a-z]+\.log$/.test(name)) return null;
-  const dir = path.join(app.getPath('userData'), 'agent', 'pi-agent', 'task-logs');
+  const dir = taskLogsDir();
   const file = path.join(dir, name);
   try {
     const listed = lstatSync(file);
@@ -4140,6 +4190,30 @@ export function registerAgentHandlers(): void {
         return { ok: false, error: 'invalid task keep' };
       }
       return keepBackgroundTask(sessionId, taskId, reason);
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.AGENT_TASK_LOG_READ,
+    async (_event, request: unknown): Promise<TaskLogReadResult> => {
+      const parsed = parseTaskLogReadRequest(request);
+      if (!parsed) return { ok: false, error: 'invalid-task-id' };
+      return readTaskLogPage(taskLogsDir(), parsed);
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.AGENT_TASK_LOG_SEARCH,
+    async (_event, request: unknown): Promise<TaskLogSearchResult> => {
+      const parsed = parseTaskLogSearchRequest(request);
+      if (!parsed) {
+        const record = asRecord(request);
+        return {
+          ok: false,
+          error: record && isValidTaskId(record.taskId) ? 'invalid-query' : 'invalid-task-id',
+        };
+      }
+      return searchTaskLogFile(taskLogsDir(), parsed);
     }
   );
 

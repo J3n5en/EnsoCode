@@ -1,6 +1,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { parseTaskLogUri } from '@shared/taskLog';
+import { grepTaskLogLines, readTaskLogLines } from '@shared/taskLogFile';
 import { toolResultIsError, toolResultText } from './systemReminder';
 
 export const ARTIFACT_URI_SCHEME = 'enso-artifact://';
@@ -158,10 +160,22 @@ function buildReceipt(
 export class ToolOutputBudget {
   readonly rootDir: string;
   readonly maxInlineBytes: number;
+  private readonly resolveTaskLogFn?: (taskId: string) => string | null;
 
-  constructor(options: { rootDir: string; maxInlineBytes?: number }) {
+  constructor(options: {
+    rootDir: string;
+    maxInlineBytes?: number;
+    resolveTaskLog?: (taskId: string) => string | null;
+  }) {
     this.rootDir = options.rootDir;
     this.maxInlineBytes = options.maxInlineBytes ?? DEFAULT_MAX_INLINE_BYTES;
+    this.resolveTaskLogFn = options.resolveTaskLog;
+  }
+
+  resolveTaskLog(uri: string): string | undefined {
+    const id = parseTaskLogUri(uri);
+    if (!id || !this.resolveTaskLogFn) return undefined;
+    return this.resolveTaskLogFn(id) ?? undefined;
   }
 
   write(id: string, text: string): string {
@@ -208,6 +222,19 @@ export function withToolOutputBudget(
             definition.name === 'read'
               ? readArtifact(text, args, budget.maxInlineBytes)
               : grepArtifact(text, args);
+          return { content: [{ type: 'text' as const, text: output }], details: undefined };
+        }
+        if (parseTaskLogUri(filePath)) {
+          const logFile = budget.resolveTaskLog(filePath);
+          if (!logFile) throw new Error(`unknown task log: ${filePath}`);
+          const output =
+            definition.name === 'read'
+              ? await readTaskLogLines(logFile, {
+                  offset: args.offset,
+                  limit: args.limit,
+                  maxBytes: budget.maxInlineBytes,
+                })
+              : await grepTaskLogLines(logFile, args);
           return { content: [{ type: 'text' as const, text: output }], details: undefined };
         }
       }

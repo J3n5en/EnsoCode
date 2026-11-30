@@ -22,6 +22,7 @@ import {
 import { parseSecretaryUpdates, type SecretaryUpdateLine } from '@shared/secretary/updatesText';
 import { shellFailureHeadline } from '@shared/shellHints';
 import { parseSkillCommands, splitSkillBlocks } from '@shared/skillCommands';
+import { extractTaskIdFromLogText } from '@shared/taskLog';
 import {
   leadingTaskWrapUp,
   splitTaskWrapUpPrefix,
@@ -114,8 +115,8 @@ import { useOauthAccountEmails } from '@/hooks/useOauthAccountEmails';
 import { type TFunction, useI18n } from '@/i18n';
 import { diffCacheKey } from '@/lib/diffCacheKey';
 import { parseMcpToolName } from '@/lib/mcpToolName';
-import { addSidePanelChanges } from '@/lib/sidePanelDock';
-import { stripAnsi } from '@/lib/terminalText';
+import { addSidePanelChanges, openSidePanelTaskLog } from '@/lib/sidePanelDock';
+import { formatTerminalOutput, stripAnsi } from '@/lib/terminalText';
 import { usesToolCard } from '@/lib/toolCards';
 import { SUBAGENT_OP_LABEL_KEYS, TOOL_LABEL_KEYS, toolLabel } from '@/lib/toolLabels';
 import { cn } from '@/lib/utils';
@@ -2661,30 +2662,45 @@ function ThinkingRow({
   );
 }
 
-/** 后台任务完成事件：分隔线嵌字；点击展开详情与完整日志 */
-function TaskNoteRow({ item }: { item: Extract<TimelineItem, { kind: 'task-note' }> }) {
+/** 后台任务完成事件：分隔线嵌字；点击展开摘要与尾部预览，或一键在侧栏打开完整分页日志 */
+function TaskNoteRow({
+  item,
+  conversationId,
+}: {
+  item: Extract<TimelineItem, { kind: 'task-note' }>;
+  conversationId?: string;
+}) {
   const { t } = useI18n();
+  const fallbackConversationId = useSessionsStore((state) => displayedConversation(state)?.id);
+  const resolvedConversationId = conversationId ?? fallbackConversationId;
   const [expanded, setExpanded] = useState(false);
-  /** undefined=未读, null=文件不存在, string=内容。占位文案在渲染时 t()，切语言才会更新 */
+  /** undefined=未读, null=文件不存在, string=尾部预览内容 */
   const [log, setLog] = useState<string | null | undefined>(undefined);
+  const [hasMoreBefore, setHasMoreBefore] = useState(false);
   const match = /^Background task (\S+) finished \((.+?), ran (.+?)\)/.exec(item.summary);
   const text = match ? `${match[1]} · ${match[2]} · ${match[3]}` : item.summary;
-  const logPath =
-    /(?:read ((?:\/|[A-Za-z]:[\\/]).+?\.log) for the complete log|Full log: ((?:\/|[A-Za-z]:[\\/])\S+?\.log))/
-      .exec(item.detail)
-      ?.slice(1)
-      .find(Boolean) ?? null;
+  const taskId = extractTaskIdFromLogText(item.detail) ?? (match?.[1] || null);
+  const commandMatch = /^Command:\s*(.+)$/m.exec(item.detail);
+  const logTitle = commandMatch?.[1]?.trim() || taskId || undefined;
 
   useEffect(() => {
-    if (!expanded || !logPath || log !== undefined) return;
-    void window.electronAPI.files
-      .read(logPath)
-      .then((content) => {
-        setLog(typeof content === 'string' ? content : null);
+    if (!expanded || !taskId || log !== undefined) return;
+    const reader = window.electronAPI?.agent?.readTaskLog;
+    if (!reader) {
+      setLog(null);
+      return;
+    }
+    void reader({ taskId, mode: 'tail', maxBytes: 32 * 1024 })
+      .then((result) => {
+        if (!result.ok) {
+          setLog(null);
+          return;
+        }
+        setHasMoreBefore(result.hasMoreBefore);
+        setLog(result.text);
       })
-      // 同 EditDiff：读失败也要落地成明确状态，否则一直是「加载中」
       .catch(() => setLog(null));
-  }, [expanded, logPath, log]);
+  }, [expanded, taskId, log]);
 
   return (
     <div>
@@ -2704,14 +2720,38 @@ function TaskNoteRow({ item }: { item: Extract<TimelineItem, { kind: 'task-note'
       </button>
       {expanded && (
         <div className="mt-1.5 rounded-lg border border-border/60 bg-muted/20">
-          <pre className="border-b border-border/60 px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-muted-foreground">
-            {item.detail}
-          </pre>
+          <div className="flex items-start gap-2 border-b border-border/60 px-3 py-2">
+            <pre className="min-w-0 flex-1 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-muted-foreground">
+              {item.detail}
+            </pre>
+            {taskId && resolvedConversationId && (
+              <button
+                type="button"
+                data-enso="task-note-open-log"
+                onClick={() =>
+                  openSidePanelTaskLog({
+                    conversationId: resolvedConversationId,
+                    taskId,
+                    title: logTitle,
+                  })
+                }
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/70 bg-background px-2 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-muted"
+              >
+                <FileText className="h-3 w-3" />
+                {t('Open full log')}
+              </button>
+            )}
+          </div>
+          {hasMoreBefore && (
+            <div className="border-b border-border/40 bg-muted/30 px-3 py-1 text-[11px] text-muted-foreground">
+              {t('Showing tail preview — open full log to browse and search the entire output.')}
+            </div>
+          )}
           <pre className="max-h-64 overflow-auto px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">
-            {logPath
+            {taskId
               ? log === undefined
                 ? t('Loading…')
-                : stripAnsi(log ?? t('(log unavailable)'))
+                : formatTerminalOutput(log ?? t('(log unavailable)'))
               : t('(no log available)')}
           </pre>
         </div>
