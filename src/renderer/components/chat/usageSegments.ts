@@ -17,6 +17,17 @@ export interface SegmentValue {
 /** 状态栏对「资源即将耗尽」统一用的警戒阈值：占用/额度达到或超过此百分比即判定紧张，标红提示 */
 export const CRITICAL_PERCENT = 90;
 
+/** 参考费用：不足 1 美分写 `< $0.01`，百元以上取整，其余两位小数 */
+export function formatUsd(cost: number): string {
+  if (cost < 0.01) return '< $0.01';
+  return cost >= 100 ? `$${Math.round(cost)}` : `$${cost.toFixed(2)}`;
+}
+
+/** 速度段里的首 token 部分；状态栏与速度详情共用 */
+export function formatTtftFull(t: TFunction, ms: number): string {
+  return t('First token avg {{duration}}', { duration: formatDuration(ms) });
+}
+
 export type UsageSegmentId = 'tokens' | 'cache' | 'context' | 'speed';
 
 /** 状态栏 token/缓存/速度/上下文四段的数据 */
@@ -101,9 +112,7 @@ export function buildUsageSegmentValues(
   const speedFull: string[] = [];
   if (usage.ttftAvgMs !== undefined) {
     speedCompact.push(formatDuration(usage.ttftAvgMs));
-    speedFull.push(
-      t('First token avg {{duration}}', { duration: formatDuration(usage.ttftAvgMs) })
-    );
+    speedFull.push(formatTtftFull(t, usage.ttftAvgMs));
   }
   if (usage.tokensPerSecond !== undefined) {
     speedCompact.push(`${usage.tokensPerSecond} tok/s`);
