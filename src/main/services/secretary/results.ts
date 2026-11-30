@@ -827,6 +827,8 @@ export function buildBoard(file: SecretaryDispatchFile, input: BoardInput): Secr
     for (let i = history.length - 1; i >= 0; i -= 1) {
       const entry = history[i];
       if (now - entry.at > TODO_RECENT_TRIAGE_WINDOW_MS) break;
+      // 已被用户撤销：这一条连同更早的处置都不再展示，与 undoTodoTriage 只撤一层一致
+      if (entry.outcome === 'undo') break;
       if (entry.by === 'user' || !TRIAGE_REPORT_OUTCOMES.has(entry.outcome)) continue;
       recentTriage.push({
         todoId: todo.id,

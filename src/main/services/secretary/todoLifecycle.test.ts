@@ -251,4 +251,68 @@ describe('待办写回', () => {
     expect(second.changed).toBe(false);
     expect(second.todos[0].firedText).toBe('PR 已合并');
   });
+
+  it('answerTodoWaitingOn：待办已不在等用户（已关闭/已撤回）时拒绝，旧手机按钮不写入决定', () => {
+    const closed = [todo({ conversationId: undefined, doneAt: 40, closedAs: 'obsolete' })];
+    expect(answerTodoWaitingOn(closed, 't1', '现在派发', NOW)).toEqual({
+      ok: false,
+      error: 'not-waiting',
+    });
+    const open = [todo({ conversationId: undefined })];
+    expect(answerTodoWaitingOn(open, 't1', '现在派发', NOW)).toEqual({
+      ok: false,
+      error: 'not-waiting',
+    });
+  });
+
+  it('派发即消费等待条件：清掉 waitFor 与推迟兜底的 dueAt，撤销派发时还原', () => {
+    const waiting = [
+      todo({
+        conversationId: undefined,
+        dueAt: NOW + 1000,
+        waitFor: {
+          text: '等会话结束',
+          event: { kind: 'session_end', conversationId: 's0' },
+          since: 5,
+        },
+        firedAt: NOW - 1,
+        firedText: '会话已结束',
+      }),
+    ];
+    const linked = linkTodo(waiting, 't1', 'c9', NOW, { by: 'secretary', note: '派发' });
+    expect(linked.todos[0].waitFor).toBeUndefined();
+    expect(linked.todos[0].dueAt).toBeUndefined();
+    expect(linked.todos[0].firedAt).toBeUndefined();
+    const undone = undoTodoTriage(linked.todos, 't1', NOW + 5);
+    expect(undone.ok).toBe(true);
+    if (!undone.ok) return;
+    expect(undone.todo.waitFor?.text).toBe('等会话结束');
+    expect(undone.todo.dueAt).toBe(NOW + 1000);
+    // 只有 dueAt 的普通提醒不受影响
+    const plain = linkTodo(
+      [todo({ conversationId: undefined, dueAt: NOW + 1000 })],
+      't1',
+      'c9',
+      NOW
+    );
+    expect(plain.todos[0].dueAt).toBe(NOW + 1000);
+  });
+
+  it('撤销只撤一层：撤过之后再点不会继续往回撤更早的处置', () => {
+    const base = [todo({ conversationId: undefined })];
+    const deferred = applyTodoTriage(
+      base,
+      { todoId: 't1', outcome: 'defer', note: '等 A', waitText: '等 A', until: NOW + 1000 },
+      NOW
+    );
+    if (!deferred.ok) throw new Error('defer failed');
+    const linked = linkTodo(deferred.todos, 't1', 'c9', NOW + 1, { by: 'secretary', note: '派发' });
+    const first = undoTodoTriage(linked.todos, 't1', NOW + 2);
+    expect(first.ok && first.undoneOutcome).toBe('dispatch');
+    if (!first.ok) return;
+    expect(undoTodoTriage(first.todos, 't1', NOW + 3)).toEqual({
+      ok: false,
+      error: 'nothing-to-undo',
+    });
+  });
 });

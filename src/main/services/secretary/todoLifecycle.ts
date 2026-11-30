@@ -185,6 +185,11 @@ export function linkTodo(
     delete linked.waitingOn;
     delete linked.firedAt;
     delete linked.firedText;
+    // 派发即消费等待条件：留着的话事件或兜底时间会对已在跑的待办反复触发、反复叫醒秘书
+    if (todo.waitFor) {
+      delete linked.waitFor;
+      delete linked.dueAt;
+    }
     if (todo.closedAs === 'obsolete') {
       delete linked.doneAt;
       delete linked.closedAs;
@@ -355,10 +360,16 @@ export function applyTodoTriage(
       return { ok: false, error: 'invalid arguments: defer needs waitText and until' };
     }
     if (input.until <= now) {
-      return { ok: false, error: 'invalid arguments: until must be in the future' };
+      return {
+        ok: false,
+        error: `invalid arguments: until must be a future epoch-ms timestamp (now=${now})`,
+      };
     }
     if (input.until - now > TODO_DEFER_MAX_MS) {
-      return { ok: false, error: 'invalid arguments: until must be within 30 days' };
+      return {
+        ok: false,
+        error: `invalid arguments: until must be within 30 days (max=${now + TODO_DEFER_MAX_MS})`,
+      };
     }
     const existingDefers = consecutiveDeferCount(target.triage);
     if (existingDefers + 1 >= TODO_DEFER_LIMIT) {
@@ -521,6 +532,7 @@ export function answerTodoWaitingOn(
   const index = todos.findIndex((item) => item.id === todoId);
   if (index < 0) return { ok: false, error: 'not-found' };
   const target = todos[index];
+  if (!target.waitingOn || target.doneAt !== undefined) return { ok: false, error: 'not-waiting' };
   const trimmed = answer.trim().slice(0, TODO_NOTE_MAX);
   if (!trimmed) return { ok: false, error: 'invalid arguments' };
 
@@ -580,6 +592,8 @@ export function undoTodoTriage(
   const history = target.triage ?? [];
   let lastIdx = -1;
   for (let i = history.length - 1; i >= 0; i -= 1) {
+    // 撤销只撤一层：已撤过就停，不继续往回撤更早的处置
+    if (history[i].outcome === 'undo') break;
     if (UNDOABLE_OUTCOMES.has(history[i].outcome) && history[i].by !== 'user') {
       lastIdx = i;
       break;

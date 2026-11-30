@@ -28,13 +28,13 @@ export function localDateKey(ts: number): string {
   return `${year}-${month}-${day}`;
 }
 
-/** 从最近一条非 defer 处理往后数连续 defer 次数 */
+/** 从最近一条非 defer 处理往后数连续 defer 次数；秘书自己 obsolete 再重开不算打断 */
 export function consecutiveDeferCount(triage: readonly TodoTriageEntry[] | undefined): number {
   if (!triage || triage.length === 0) return 0;
   let count = 0;
   for (let i = triage.length - 1; i >= 0; i -= 1) {
     if (triage[i].outcome === 'defer') count += 1;
-    else break;
+    else if (triage[i].outcome !== 'obsolete' || triage[i].by === 'user') break;
   }
   return count;
 }

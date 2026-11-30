@@ -39,6 +39,14 @@ describe('todoExits', () => {
         { at: 3, by: 'secretary', outcome: 'defer', note: '等 C' },
       ])
     ).toBe(1);
+    // 秘书自己 obsolete 再重开不能把连续推迟清零
+    expect(
+      consecutiveDeferCount([
+        { at: 1, by: 'secretary', outcome: 'defer', note: '等 A' },
+        { at: 2, by: 'secretary', outcome: 'defer', note: '等 B' },
+        { at: 3, by: 'secretary', outcome: 'obsolete', note: '先关掉' },
+      ])
+    ).toBe(2);
   });
 
   it('appendTriage caps history at 20 entries keeping newest', () => {
