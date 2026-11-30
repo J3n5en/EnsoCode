@@ -67,8 +67,14 @@
   padding-block: 0;
   background: transparent;
   border-bottom: 0;
-  /* 面板 tab 条升进顶栏行、与窗口顶栏同高：那一段视觉上就是顶栏，
-     空白处必须能拖动窗口，否则用户按着「顶栏」拖不动。 */
+}
+/* 面板 tab 条升进顶栏行、与窗口顶栏同高：那一段视觉上就是顶栏，
+   空白处必须能拖动窗口，否则用户按着「顶栏」拖不动。
+   只在真的升进顶栏行时声明（见 liftsIntoTitleRow）：设置页盖住工作区时面板回落到工作区，
+   tab 条虽然被设置页挡住、看上去不在，但 -webkit-app-region:drag 不看遮挡，
+   留着它会把设置页顶部那一条的点击当成拖窗口——插件市场按钮正好落在这一条里。 */
+[data-title-drag] .enso-side-dock .dv-tabs-and-actions-container,
+[data-title-drag] .enso-side-dock-header {
   -webkit-app-region: drag;
 }
 /* tab / 按钮 / 可交互元素豁免，否则点击会被当成拖窗口 */
