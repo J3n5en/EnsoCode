@@ -376,7 +376,7 @@ function harness(
       realpath: async (target) => target,
       worktreeRoots: () => [],
       size: async () => null,
-      mergedPulls: async () => [],
+      mergedPulls: async () => ({ pulls: [], fetching: false }),
       projects: () => h.projects,
       rows: () => h.rows,
       dispatchFile: () => structuredClone(h.file),

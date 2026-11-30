@@ -58,7 +58,7 @@ interface FakeRepo {
   commits?: Record<string, number>;
   /** 分支 tip 的提交号，缺省为 oid-<分支名> */
   tips?: Record<string, string>;
-  /** [祖先, 后代]：git merge-base --is-ancestor 认这些对（同一提交自己也算） */
+  /** [祖先, 后代]：本地有的提交之间的祖先关系（同一提交自己也算）；分支 tip 与这里出现的提交才在本地 */
   ancestors?: Array<[string, string]>;
 }
 
@@ -66,10 +66,9 @@ const ok = (stdout = ''): GitResult => ({ code: 0, stdout, stderr: '' });
 const fail = (code = 1): GitResult => ({ code, stdout: '', stderr: 'fatal' });
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const tipOf = (repo: FakeRepo, name: string) => repo.tips?.[name] ?? `oid-${name}`;
-const pull = (headRefOid: string, headRefName = 'feat/x', baseRefName = 'main'): MergedPull => ({
+const pull = (headRefOid: string, baseRefName = 'main'): MergedPull => ({
   headRefOid,
   baseRefName,
-  headRefName,
 });
 const never = new Promise<void>(() => {});
 
@@ -120,21 +119,32 @@ function makePorts(options: {
       if (command === 'symbolic-ref' && rest[1] === 'refs/remotes/origin/HEAD') {
         return repo.defaultBranch ? ok(`origin/${repo.defaultBranch}`) : fail(128);
       }
-      if (command === 'merge-base' && rest[0] === '--is-ancestor') {
-        const [ancestor = '', descendant = ''] = rest.slice(1);
-        const linked =
-          ancestor === descendant ||
-          (repo.ancestors ?? []).some(([a, d]) => a === ancestor && d === descendant);
-        return linked ? ok() : fail(1);
-      }
+      const local = new Set([
+        ...Object.keys(repo.branches).map((name) => tipOf(repo, name)),
+        ...(repo.ancestors ?? []).flat(),
+      ]);
+      const reaches = (from: string, to: string) =>
+        from === to || (repo.ancestors ?? []).some(([a, d]) => a === to && d === from);
+      if (command === 'rev-list' && rest.includes('--ignore-missing'))
+        return ok(rest.filter((arg) => local.has(arg)).join('\n'));
       if (command === 'for-each-ref') {
-        const mergedFlag = rest.find((arg) => arg.startsWith('--merged='));
+        const mergedFlags = rest.filter((arg) => arg.startsWith('--merged='));
+        const mergedFlag = mergedFlags[0];
         const names = Object.keys(repo.branches);
-        if (mergedFlag) {
+        if (mergedFlag?.startsWith('--merged=refs/heads/')) {
           const base = mergedFlag.slice('--merged='.length).replace(/^refs\/heads\//u, '');
           if (!(base in repo.branches)) return fail(129);
           const merged = names.filter(
             (name) => name === base || (repo.branches[name] ?? []).includes(base)
+          );
+          return ok(merged.map((name) => `refs/heads/${name}`).join('\n'));
+        }
+        if (mergedFlags.length > 0) {
+          // 提交号：任一个不在本地 git 就整条报错；多个 --merged 取并集
+          const commits = mergedFlags.map((flag) => flag.slice('--merged='.length));
+          if (commits.some((commit) => !local.has(commit))) return fail(129);
+          const merged = names.filter((name) =>
+            commits.some((commit) => reaches(commit, tipOf(repo, name)))
           );
           return ok(merged.map((name) => `refs/heads/${name}`).join('\n'));
         }
@@ -1151,9 +1161,9 @@ describe('squash 合并的分支', () => {
       repos: [repo],
       pulls: {
         [ROOT]: [
-          pull('aaa', 'feat/squashed'),
+          pull('aaa'),
           // 合并后又提交过：tip 对不上，不算合入
-          pull('bbb', 'feat/moved-on'),
+          pull('bbb'),
         ],
       },
     });
@@ -1172,7 +1182,7 @@ describe('squash 合并的分支', () => {
     });
     const { ports } = makePorts({
       repos: [repo],
-      pulls: { [ROOT]: [pull('aaa', 'feat/stacked', 'feat/other')] },
+      pulls: { [ROOT]: [pull('aaa', 'feat/other')] },
     });
     const items = await collectCleanupItems(ports);
     expect(items.find((item) => item.name === 'feat/stacked')?.blocked).toBe('not-merged');
@@ -1185,7 +1195,7 @@ describe('squash 合并的分支', () => {
     });
     const { ports, calls } = makePorts({
       repos: [repo],
-      pulls: { [ROOT]: [pull('aaa', 'feat/squashed')] },
+      pulls: { [ROOT]: [pull('aaa')] },
     });
     const result = await applyCleanup(ports, {
       items: [
@@ -1224,7 +1234,7 @@ describe('squash 合并的分支', () => {
     });
     const { ports } = makePorts({
       repos: [repo],
-      pulls: { [ROOT]: [pull('hhh', 'feat/behind')] },
+      pulls: { [ROOT]: [pull('hhh')] },
     });
     const items = await collectCleanupItems(ports);
     const behind = items.find((item) => item.name === 'feat/behind');
@@ -1241,17 +1251,36 @@ describe('squash 合并的分支', () => {
     });
     const { ports, calls } = makePorts({
       repos: [repo],
-      pulls: { [ROOT]: [pull('hhh', 'feat/ahead')] },
+      pulls: { [ROOT]: [pull('hhh')] },
     });
     const items = await collectCleanupItems(ports);
     expect(items.find((item) => item.name === 'feat/ahead')?.blocked).toBe('not-merged');
     const result = await applyCleanup(ports, {
       items: [
-        { id: branchItemId(ROOT, 'feat/ahead'), kind: 'branch', name: 'feat/ahead', repoPath: ROOT },
+        {
+          id: branchItemId(ROOT, 'feat/ahead'),
+          kind: 'branch',
+          name: 'feat/ahead',
+          repoPath: ROOT,
+        },
       ],
     });
     expect(result.report[0]).toMatchObject({ action: 'skipped', reason: 'not-merged' });
     expect(calls.some((call) => call.includes('branch -D'))).toBe(false);
+  });
+
+  it('上千条已合并 PR 分批问 git，排在后面的、本地没有 head 的都不影响判定', async () => {
+    const repo = baseRepo({
+      branches: { develop: [], main: [], 'feat/late': [], 'feat/open': [] },
+      tips: { 'feat/late': 'late' },
+      ancestors: [['late', 'head-950']],
+    });
+    const pulls = Array.from({ length: 1000 }, (_, i) => pull(`head-${i}`));
+    const { ports, calls } = makePorts({ repos: [repo], pulls: { [ROOT]: pulls } });
+    const items = await collectCleanupItems(ports);
+    expect(items.find((item) => item.name === 'feat/late')?.mergedInto).toEqual(['main']);
+    expect(items.find((item) => item.name === 'feat/open')?.blocked).toBe('not-merged');
+    expect(calls.length).toBeLessThanOrEqual(20);
   });
 
   it('PR 的基线分支本地没有时照样认，合进非基线分支的仍不算', async () => {
@@ -1263,7 +1292,7 @@ describe('squash 合并的分支', () => {
     const { ports } = makePorts({
       repos: [repo],
       pulls: {
-        [ROOT]: [pull('aaa', 'feat/squashed'), pull('bbb', 'feat/stacked', 'feat/other')],
+        [ROOT]: [pull('aaa'), pull('bbb', 'feat/other')],
       },
     });
     const items = await collectCleanupItems(ports);
@@ -1290,7 +1319,7 @@ describe('squash 合并的分支', () => {
     const before = first.result as CleanupListSummary;
     expect(before.warnings?.join(' ')).toContain('background');
     expect(before.items.find((item) => item.name === 'feat/squashed')?.blocked).toBe('not-merged');
-    snapshot = { pulls: [pull('aaa', 'feat/squashed')], fetching: false };
+    snapshot = { pulls: [pull('aaa')], fetching: false };
     const second = await handlers.cleanup_list({}, { secretaryConversationId: 'sec-1' });
     if (!second.ok) throw new Error(second.error);
     const after = second.result as CleanupListSummary;
@@ -1395,18 +1424,14 @@ describe('createMergedPullsCache', () => {
     const { fetches, fetch } = controlledFetch();
     const cache = createMergedPullsCache(fetch, { ttlMs: TTL, now: () => clock });
     const first = cache(ROOT, never);
-    fetches[0]?.resolve([pull('aaa', 'feat/a'), pull('bbb', 'feat/b')]);
+    fetches[0]?.resolve([pull('aaa'), pull('bbb')]);
     await first;
     expect(fetches[0]?.since).toBeNull();
     clock = Date.UTC(2026, 11, 2, 3);
     const second = cache(ROOT, never);
     expect(fetches[1]?.since).toBe('2026-11-29');
-    fetches[1]?.resolve([pull('bbb', 'feat/b'), pull('ccc', 'feat/c')]);
-    expect((await second).pulls).toEqual([
-      pull('aaa', 'feat/a'),
-      pull('bbb', 'feat/b'),
-      pull('ccc', 'feat/c'),
-    ]);
+    fetches[1]?.resolve([pull('bbb'), pull('ccc')]);
+    expect((await second).pulls).toEqual([pull('aaa'), pull('bbb'), pull('ccc')]);
     clock += TTL + 1;
     const third = cache(ROOT, never);
     expect(fetches[2]?.since).toBe('2026-12-01');
@@ -1507,17 +1532,13 @@ describe('parseMergedPulls', () => {
     expect(
       parseMergedPulls(
         JSON.stringify([
-          { headRefOid: 'aaa', baseRefName: 'main', headRefName: 'feat/a' },
-          { headRefOid: 'bbb', baseRefName: 'main' },
-          { headRefOid: '', baseRefName: 'main', headRefName: 'feat/c' },
-          { baseRefName: 'main', headRefName: 'feat/d' },
+          { headRefOid: 'aaa', baseRefName: 'main' },
+          { headRefOid: '', baseRefName: 'main' },
+          { baseRefName: 'main' },
           null,
         ])
       )
-    ).toEqual([
-      { headRefOid: 'aaa', baseRefName: 'main', headRefName: 'feat/a' },
-      { headRefOid: 'bbb', baseRefName: 'main', headRefName: '' },
-    ]);
+    ).toEqual([{ headRefOid: 'aaa', baseRefName: 'main' }]);
     expect(parseMergedPulls('not json')).toBeNull();
     expect(parseMergedPulls('{}')).toBeNull();
   });
