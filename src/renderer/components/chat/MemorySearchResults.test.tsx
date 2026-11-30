@@ -103,7 +103,7 @@ describe('Memory v2 result components', () => {
           path: 'decisions/v2.md',
           title: 'Memory v2 决策',
           abstract: 'Markdown + FTS5',
-          content: '采用本地 Markdown 目录。',
+          content: '## 方案\n\n采用本地 **Markdown** 目录与 `FTS5`。',
           category: 'decisions',
           space: 'project',
           keywords: ['Markdown', 'FTS5'],
@@ -115,7 +115,11 @@ describe('Memory v2 result components', () => {
     expect(html).toContain('Memory v2 决策');
     expect(html).toContain('decisions/v2.md');
     expect(html).toContain('#FTS5');
-    expect(html).toContain('采用本地 Markdown 目录。');
+    expect(html).toContain('<h2');
+    expect(html).toContain('方案');
+    expect(html).toContain('<strong>Markdown</strong>');
+    expect(html).toContain('<code');
+    expect(html).not.toContain('## 方案');
 
     const missing = renderToStaticMarkup(
       createElement(MemoryReadResult, { view: { found: false, path: 'decisions/missing.md' } })

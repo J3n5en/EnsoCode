@@ -1,4 +1,8 @@
-import type { MemoryV2MigrationStatus, MemoryV2Stats } from '@shared/memory/v2';
+import type {
+  MemoryV2DreamProgress,
+  MemoryV2MigrationStatus,
+  MemoryV2Stats,
+} from '@shared/memory/v2';
 import { FolderOpen, Loader2, Radar, Sparkles, Trash2 } from 'lucide-react';
 import * as React from 'react';
 import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
@@ -15,6 +19,31 @@ import {
   SettingsSubRow,
   SettingsSwitch,
 } from './kit';
+
+function computeDeepDreamPercent(progress: MemoryV2DreamProgress | null): number {
+  if (!progress) return 8;
+  if (progress.phase === 'stage1') return 8;
+  if (progress.phase === 'finalizing') return 96;
+  if (progress.totalSpaces <= 0) return 15;
+  const stepRatio = Math.min(1, progress.currentStep / Math.max(1, progress.maxSteps));
+  const fraction = (progress.completedSpaces + stepRatio) / progress.totalSpaces;
+  return Math.min(95, Math.max(12, Math.round(12 + fraction * 83)));
+}
+
+function formatDeepDreamStatus(progress: MemoryV2DreamProgress | null): string {
+  if (!progress || progress.phase === 'stage1') {
+    return '正在扫描并提取待整理会话…';
+  }
+  if (progress.phase === 'finalizing') {
+    return `正在汇总整理结果（已更新 ${progress.appliedChanges} 处 · 代码核验 ${progress.codeChecks} 次）…`;
+  }
+  const spaceNum = Math.min(progress.totalSpaces, progress.completedSpaces + 1);
+  const spaceTag = progress.currentSpaceId ? `（${progress.currentSpaceId}）` : '';
+  const stepPart =
+    progress.currentStep > 0 ? `第 ${progress.currentStep}/${progress.maxSteps} 步` : '准备核验';
+  const actionPart = progress.lastAction ? ` · ${progress.lastAction}` : '';
+  return `空间 ${spaceNum}/${Math.max(1, progress.totalSpaces)}${spaceTag} · ${stepPart} · 代码核验 ${progress.codeChecks} 次 · 更新 ${progress.appliedChanges} 处${actionPart}`;
+}
 
 /** 供 ResourcesSettings.tsx 复用的字节格式化工具 */
 export function formatBytes(bytes: number): string {
@@ -51,7 +80,10 @@ export function MemorySettings({
   const [stats, setStats] = React.useState<MemoryV2Stats | null>(null);
   const [migration, setMigration] = React.useState<MemoryV2MigrationStatus | null>(null);
   const [dreamBusyMode, setDreamBusyMode] = React.useState<'fast' | 'deep' | null>(null);
-  const dreamBusy = dreamBusyMode !== null;
+  const deepDreamProgress = stats?.dreamProgress?.mode === 'deep' ? stats.dreamProgress : null;
+  const isDeepDreaming = dreamBusyMode === 'deep' || Boolean(deepDreamProgress);
+  const dreamBusy = dreamBusyMode !== null || Boolean(stats?.dreamProgress);
+  const deepDreamPct = computeDeepDreamPercent(deepDreamProgress);
   const [migrating, setMigrating] = React.useState(false);
   const [cleaningModels, setCleaningModels] = React.useState(false);
   const [confirmCleanupOpen, setConfirmCleanupOpen] = React.useState(false);
@@ -320,12 +352,12 @@ export function MemorySettings({
               disabled={!memoryEnabled || dreamBusy}
               onClick={() => void handleDreamNow('deep')}
             >
-              {dreamBusyMode === 'deep' ? (
+              {isDeepDreaming ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
               ) : (
                 <Radar className="h-3.5 w-3.5 mr-1" />
               )}
-              {dreamBusyMode === 'deep' ? '深度核验中…' : '深度整理'}
+              {isDeepDreaming ? '深度核验中…' : '深度整理'}
             </SettingsButton>
             <SettingsSwitch
               checked={deepDreamEnabled}
@@ -334,6 +366,26 @@ export function MemorySettings({
             />
           </div>
         </SettingsSubRow>
+
+        {isDeepDreaming && (
+          <div
+            data-enso="memory-deep-dream-progress"
+            className="space-y-1.5 border-t border-border/40 bg-muted/20 px-4 py-2.5 text-[11.5px] text-muted-foreground"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="truncate">{formatDeepDreamStatus(deepDreamProgress)}</span>
+              <span className="shrink-0 font-mono text-[11px] text-foreground">
+                {deepDreamPct}%
+              </span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+              <div
+                className="h-full rounded-full bg-teal-600 transition-all duration-300 dark:bg-teal-400"
+                style={{ width: `${deepDreamPct}%` }}
+              />
+            </div>
+          </div>
+        )}
 
         <SettingsRow
           rowId="memory.distillation-model"

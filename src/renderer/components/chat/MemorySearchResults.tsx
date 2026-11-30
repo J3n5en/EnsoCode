@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import ReactMarkdown, { type Components } from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { CATEGORY_THEME } from '@/components/memory/memoryPalette';
 import { Badge } from '@/components/ui/badge';
 import { useI18n } from '@/i18n';
@@ -10,6 +12,83 @@ import type {
   MemoryWriteView,
   SessionSearchHitView,
 } from './memorySearchHits';
+
+const MEMORY_MD_COMPONENTS: Components = {
+  h1: ({ children }) => (
+    <h1 className="mt-1 mb-1.5 text-[13px] font-semibold text-foreground first:mt-0">{children}</h1>
+  ),
+  h2: ({ children }) => (
+    <h2 className="mt-2.5 mb-1 text-xs font-semibold text-foreground first:mt-0">{children}</h2>
+  ),
+  h3: ({ children }) => (
+    <h3 className="mt-2 mb-0.5 text-xs font-medium text-foreground first:mt-0">{children}</h3>
+  ),
+  p: ({ children }) => <p className="my-1 first:mt-0 last:mb-0">{children}</p>,
+  ul: ({ children }) => <ul className="my-1 list-disc space-y-0.5 pl-4">{children}</ul>,
+  ol: ({ children }) => <ol className="my-1 list-decimal space-y-0.5 pl-4">{children}</ol>,
+  li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+  blockquote: ({ children }) => (
+    <blockquote className="my-1.5 border-l-2 border-border pl-2.5 text-muted-foreground">
+      {children}
+    </blockquote>
+  ),
+  code: ({ className, children }) => {
+    const isBlock = Boolean(className?.includes('language-'));
+    if (isBlock) {
+      return <code className="font-mono text-[11px]">{children}</code>;
+    }
+    return (
+      <code className="rounded bg-muted/80 px-1 py-0.2 font-mono text-[11px] text-foreground">
+        {children}
+      </code>
+    );
+  },
+  pre: ({ children }) => (
+    <pre className="my-1.5 overflow-x-auto rounded-md border border-border/60 bg-muted/40 px-2.5 py-2 font-mono text-[11px] leading-relaxed">
+      {children}
+    </pre>
+  ),
+  table: ({ children }) => (
+    <div className="my-1.5 overflow-x-auto">
+      <table className="w-full border-collapse text-[11px]">{children}</table>
+    </div>
+  ),
+  th: ({ children }) => (
+    <th className="border border-border/60 bg-muted/40 px-2 py-1 text-left font-medium text-foreground">
+      {children}
+    </th>
+  ),
+  td: ({ children }) => <td className="border border-border/60 px-2 py-1">{children}</td>,
+  hr: () => <hr className="my-2 border-border/60" />,
+  a: ({ href, children }) => (
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      className="text-teal-700 underline underline-offset-2 hover:opacity-80 dark:text-teal-300"
+    >
+      {children}
+    </a>
+  ),
+};
+
+const MEMORY_REMARK_PLUGINS = [remarkGfm];
+
+/** 记忆卡片内紧凑 Markdown 渲染：适配工具卡片尺寸，无副作用，保持标题/列表/代码块清晰 */
+function MemoryMarkdownBody({ content, className }: { content: string; className?: string }) {
+  return (
+    <div
+      className={cn(
+        'break-words text-xs leading-relaxed text-foreground/90 select-text',
+        className
+      )}
+    >
+      <ReactMarkdown remarkPlugins={MEMORY_REMARK_PLUGINS} components={MEMORY_MD_COMPONENTS}>
+        {content}
+      </ReactMarkdown>
+    </div>
+  );
+}
 
 export function MemorySearchResults({
   hits,
@@ -91,11 +170,9 @@ export function MemoryReadResult({ view }: { view: MemoryReadView }) {
       </div>
       <div className="px-3 py-2.5 select-text">
         {view.abstract && view.abstract !== view.title && (
-          <p className="mb-1.5 text-[11px] text-muted-foreground">{view.abstract}</p>
+          <p className="mb-2 text-[11px] text-muted-foreground">{view.abstract}</p>
         )}
-        <div className="whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground/90">
-          {view.content}
-        </div>
+        <MemoryMarkdownBody content={view.content} />
       </div>
     </div>
   );
@@ -160,8 +237,8 @@ export function MemoryWriteResult({ view }: { view: MemoryWriteView }) {
         )}
       </div>
       {view.content && (
-        <div className="whitespace-pre-wrap break-words px-3 py-2.5 text-xs leading-relaxed text-foreground/90 select-text">
-          {view.content}
+        <div className="px-3 py-2.5">
+          <MemoryMarkdownBody content={view.content} />
         </div>
       )}
     </div>
@@ -275,27 +352,29 @@ function MemoryHitRow({ hit, defaultOpen }: { hit: MemorySearchHit; defaultOpen:
             </span>
           )}
         </span>
-        <span
-          className={cn(
-            'mt-0.5 whitespace-pre-wrap break-words text-muted-foreground text-xs leading-relaxed',
-            open ? 'block' : 'line-clamp-2'
-          )}
-        >
-          {hit.content}
-        </span>
-        {open && hit.keywords && hit.keywords.length > 0 && (
-          <span className="mt-1.5 flex flex-wrap gap-1">
-            {hit.keywords.slice(0, 6).map((kw) => (
-              <span
-                key={kw}
-                className="rounded-full bg-teal-500/10 px-1.5 py-0.2 text-[10px] text-teal-700 dark:text-teal-300"
-              >
-                #{kw}
-              </span>
-            ))}
+        {!open && (
+          <span className="mt-0.5 line-clamp-2 whitespace-pre-wrap break-words text-muted-foreground text-xs leading-relaxed">
+            {hit.content}
           </span>
         )}
       </button>
+      {open && (
+        <div className="px-3 pb-2.5 pt-0.5 select-text">
+          <MemoryMarkdownBody content={hit.content} className="text-muted-foreground" />
+          {hit.keywords && hit.keywords.length > 0 && (
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {hit.keywords.slice(0, 6).map((kw) => (
+                <span
+                  key={kw}
+                  className="rounded-full bg-teal-500/10 px-1.5 py-0.2 text-[10px] text-teal-700 dark:text-teal-300"
+                >
+                  #{kw}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </li>
   );
 }
