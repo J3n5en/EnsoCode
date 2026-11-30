@@ -40,6 +40,28 @@ describe('nextUnread', () => {
     expect(finish(true)).toBe('idle');
     expect(finish(false)).toBe('unread');
   });
+
+  it('静默收口的一轮不新增未读，也不撤掉这一轮之前就有的未读', () => {
+    const silentIdle = (prevUnread: boolean) =>
+      nextUnread({
+        prevStatus: 'running',
+        nextStatus: 'idle',
+        prevUnread,
+        viewed: false,
+        silent: true,
+      });
+    expect(silentIdle(false)).toBe(false);
+    expect(silentIdle(true)).toBe(true);
+    expect(
+      nextUnread({
+        prevStatus: 'running',
+        nextStatus: 'idle',
+        prevUnread: false,
+        viewed: false,
+        silent: false,
+      })
+    ).toBe(true);
+  });
 });
 
 describe('pair viewed', () => {

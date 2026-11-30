@@ -1434,6 +1434,48 @@ describe('Main 驱动的派出会话', () => {
   });
 });
 
+describe('静默收口的未读', () => {
+  beforeAll(async () => {
+    await loadSessionModules();
+  });
+
+  beforeEach(async () => {
+    leaderControl.reset();
+    await resetSessionHarness();
+  });
+
+  it('后台会话静默收口的一轮不亮未读，之前没看的回复照旧亮着', () => {
+    const identity = { sessionId: 'parent', generation: 'pg-leader' };
+    const finish = (prevUnread: boolean, silent: boolean) => {
+      sessionsModule.useSessionsStore.setState((state) => ({
+        activeId: null,
+        conversations: {
+          ...state.conversations,
+          parent: {
+            ...state.conversations.parent,
+            started: true,
+            status: 'running' as const,
+            generation: 'pg-leader',
+            unread: prevUnread,
+            lastSeq: 0,
+          },
+        },
+      }));
+      onAgentEvent?.({
+        type: 'status',
+        identity,
+        seq: 1,
+        status: 'idle',
+        ...(silent ? { silent: true as const } : {}),
+      });
+      return sessionsModule.useSessionsStore.getState().conversations.parent.unread;
+    };
+    expect(finish(false, true)).toBe(false);
+    expect(finish(true, true)).toBe(true);
+    expect(finish(false, false)).toBe(true);
+  });
+});
+
 describe('leader 切换时补泵错过的排队消息', () => {
   beforeEach(async () => {
     leaderControl.reset();

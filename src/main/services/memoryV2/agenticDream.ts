@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   type MemoryV2DiffOp,
+  type MemoryV2DreamProgress,
   type MemoryV2DreamResult,
   normalizeMemoryRelPath,
 } from '@shared/memory/v2';
@@ -341,12 +342,21 @@ function formatCatalog(store: MemoryV2Store, spaceId: string, nowMs: number): st
   return formatBoundedWorkspaceCatalog(store.listDocs(spaceId), nowMs);
 }
 
+export interface AgenticDreamStepProgress {
+  currentStep: number;
+  maxSteps: number;
+  codeChecks: number;
+  appliedChanges: number;
+  lastAction?: string;
+}
+
 export interface AgenticDreamOptions {
   sessionsDir: string;
   projectRoot?: string | null;
   nowMs?: number;
   maxSteps?: number;
   allowWithoutSignals?: boolean;
+  onStepProgress?: (step: AgenticDreamStepProgress) => void;
 }
 
 export interface AgenticDreamSpaceResult {
@@ -647,6 +657,12 @@ export async function runAgenticDream(
 
     for (let step = 1; step <= maxSteps; step++) {
       stepsExecuted = step;
+      opts.onStepProgress?.({
+        currentStep: step,
+        maxSteps,
+        codeChecks,
+        appliedChanges: diffOps.length,
+      });
       const latestUserPrompt = messages[messages.length - 1]?.content ?? initialContext;
       const raw = await complete(systemPrompt, latestUserPrompt, {
         maxTokens: 1600,
@@ -662,6 +678,7 @@ export async function runAgenticDream(
       }
 
       let finished = false;
+      let lastActionLabel: string | undefined;
       const stepLogs: string[] = [];
       for (const act of actions) {
         const res = executeAction(act);
@@ -673,12 +690,21 @@ export async function runAgenticDream(
               : typeof act.pattern === 'string'
                 ? `${act.action}(${act.pattern})`
                 : act.action;
+        lastActionLabel = label;
         stepLogs.push(`> ${label}\n${res.output.slice(0, MAX_TOOL_OUTPUT_CHARS)}`);
         if (res.done) {
           finished = true;
           break;
         }
       }
+
+      opts.onStepProgress?.({
+        currentStep: step,
+        maxSteps,
+        codeChecks,
+        appliedChanges: diffOps.length,
+        lastAction: lastActionLabel,
+      });
 
       if (finished) break;
 
@@ -749,8 +775,30 @@ export async function runAgenticDreamCycle(
     projectRootResolver?: (spaceId: string) => string | null;
     auditExistingWhenIdle?: boolean;
     maxStepsPerSpace?: number;
+    onProgress?: (progress: MemoryV2DreamProgress) => void;
   }
 ): Promise<MemoryV2DreamResult> {
+  const startedAt = new Date().toISOString();
+  const maxSteps = Math.max(
+    1,
+    Math.min(MAX_AGENTIC_STEPS, opts.maxStepsPerSpace ?? MAX_AGENTIC_STEPS)
+  );
+  const emit = (patch: Partial<MemoryV2DreamProgress>) => {
+    opts.onProgress?.({
+      mode: 'deep',
+      phase: 'stage1',
+      completedSpaces: 0,
+      totalSpaces: 0,
+      currentStep: 0,
+      maxSteps,
+      codeChecks: 0,
+      appliedChanges: 0,
+      startedAt,
+      ...patch,
+    });
+  };
+
+  emit({ phase: 'stage1' });
   const s1 = await runDreamStage1Pending(store, readTranscript, complete);
 
   let targetSpaces = [...s1.dirtySpaceIds];
@@ -776,19 +824,59 @@ export async function runAgenticDreamCycle(
   let totalCodeChecks = 0;
   const summaries: string[] = [];
 
-  for (const spaceId of targetSpaces) {
+  if (targetSpaces.length > 0) {
+    emit({
+      phase: 'verifying',
+      completedSpaces: 0,
+      totalSpaces: targetSpaces.length,
+      currentSpaceId: targetSpaces[0],
+      currentStep: 0,
+    });
+  }
+
+  for (let i = 0; i < targetSpaces.length; i++) {
+    const spaceId = targetSpaces[i];
     const projectRoot = opts.projectRootResolver?.(spaceId) ?? null;
+    const baseApplied = stage2Applied;
+    const baseCodeChecks = totalCodeChecks;
     const res = await runAgenticDream(store, spaceId, complete, {
       sessionsDir: opts.sessionsDir,
       projectRoot,
       maxSteps: opts.maxStepsPerSpace,
       allowWithoutSignals,
+      onStepProgress: (step) => {
+        emit({
+          phase: 'verifying',
+          completedSpaces: i,
+          totalSpaces: targetSpaces.length,
+          currentSpaceId: spaceId,
+          currentStep: step.currentStep,
+          maxSteps: step.maxSteps,
+          codeChecks: baseCodeChecks + step.codeChecks,
+          appliedChanges: baseApplied + step.appliedChanges,
+          lastAction: step.lastAction,
+        });
+      },
     });
     stage2Applied += res.applied;
     totalSteps += res.stepsExecuted;
     totalCodeChecks += res.codeChecks;
     if (res.diffId) lastDiffId = res.diffId;
     if (res.summary) summaries.push(`${spaceId}: ${res.summary}`);
+    emit({
+      phase: i + 1 >= targetSpaces.length ? 'finalizing' : 'verifying',
+      completedSpaces: i + 1,
+      totalSpaces: targetSpaces.length,
+      currentSpaceId: spaceId,
+      currentStep: res.stepsExecuted,
+      maxSteps,
+      codeChecks: totalCodeChecks,
+      appliedChanges: stage2Applied,
+    });
+  }
+
+  if (targetSpaces.length === 0) {
+    emit({ phase: 'finalizing', completedSpaces: 0, totalSpaces: 0 });
   }
 
   return {

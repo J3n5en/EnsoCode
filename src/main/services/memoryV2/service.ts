@@ -14,6 +14,7 @@ import {
   type MemoryV2CleanupModelsResult,
   type MemoryV2DiffRecord,
   type MemoryV2Doc,
+  type MemoryV2DreamProgress,
   type MemoryV2DreamResult,
   type MemoryV2MigrationProgress,
   type MemoryV2MigrationResult,
@@ -155,6 +156,7 @@ function docToLegacyDetail(doc: MemoryV2Doc, spaceLabel: string): MemoryDetail {
 export class MemoryV2Service {
   private store: MemoryV2Store | null = null;
   private dreamRunning: Promise<MemoryV2DreamResult> | null = null;
+  private dreamProgress: MemoryV2DreamProgress | null = null;
   private migrationRunning: Promise<MemoryV2MigrationResult> | null = null;
   private migrationProgress: MemoryV2MigrationProgress | null = null;
 
@@ -452,6 +454,7 @@ export class MemoryV2Service {
 
   async runDreamNow(opts: { mode?: 'auto' | 'fast' | 'deep' } = {}): Promise<MemoryV2DreamResult> {
     if (this.dreamRunning) return this.dreamRunning;
+    let trackedProgress = false;
     this.dreamRunning = (async () => {
       const requestedMode = opts.mode ?? 'auto';
       const useDeep =
@@ -471,23 +474,46 @@ export class MemoryV2Service {
           summary: 'No LLM model available.',
         };
       }
+      if (useDeep) {
+        trackedProgress = true;
+        this.dreamProgress = {
+          mode: 'deep',
+          phase: 'stage1',
+          completedSpaces: 0,
+          totalSpaces: 0,
+          currentStep: 0,
+          maxSteps: 8,
+          codeChecks: 0,
+          appliedChanges: 0,
+          startedAt: new Date().toISOString(),
+        };
+        this.notify();
+      }
       const res = useDeep
         ? await runAgenticDreamCycle(this.getStore(), this.deps.transcriptReader, complete, {
             sessionsDir: this.deps.sessionsDir(),
             projectRootResolver: this.deps.projectRootResolver,
             auditExistingWhenIdle: requestedMode === 'deep',
+            onProgress: (progress) => {
+              this.dreamProgress = progress;
+              this.notify();
+            },
           })
         : await runDreamCycle(this.getStore(), this.deps.transcriptReader, complete);
       if (useDeep && res.ok) {
         this.getStore().setMeta('last_deep_dream_at', new Date().toISOString());
       }
-      if (res.stage2Applied > 0) this.notify();
+      if (res.stage2Applied > 0 && !trackedProgress) this.notify();
       return res;
     })();
     try {
       return await this.dreamRunning;
     } finally {
       this.dreamRunning = null;
+      if (trackedProgress || this.dreamProgress) {
+        this.dreamProgress = null;
+        this.notify();
+      }
     }
   }
 
@@ -557,6 +583,7 @@ export class MemoryV2Service {
       pendingSessions: pendingRow.c,
       hasV1Db: mig.hasV1Db,
       v1Migrated: mig.migrated,
+      dreamProgress: this.dreamProgress,
     };
   }
 
