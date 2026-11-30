@@ -274,6 +274,8 @@ export function detachedWaitNote(reason: DetachReason, subject: string): string 
  */
 export class BackgroundTaskManager {
   private tasks = new Map<string, Task>();
+  /** 本代登记过的任务归属：任务被清出任务表后仍据此拒绝跨会话读日志 */
+  private owners = new Map<string, string>();
   /** sessionId → toolCallId → 在跑的前台命令（可移交后台）或阻塞等待（可提前结束） */
   private foreground = new Map<string, Map<string, DetachableCall>>();
   private counter = 0;
@@ -581,6 +583,7 @@ export class BackgroundTaskManager {
       },
     };
     this.tasks.set(taskId, task);
+    this.owners.set(taskId, sessionId);
     return task;
   }
 
@@ -985,13 +988,15 @@ export class BackgroundTaskManager {
 
   /**
    * 模型侧 enso-task-log://<taskId> 的权限与磁盘路径解析：
-   * - 仍在内存表中的活跃任务：只放行本会话树（防跨会话窥探）
-   * - 已退出并从内存表清理的历史任务：允许只读磁盘历史日志（不推进任何游标）
+   * - 本代登记过的任务（含已清出任务表的）：只放行本会话树（防跨会话窥探）
+   * - 上一代 worker 留下、本代未认回的历史日志：归属不可知，只读放行（不推进任何游标）
    */
   accessibleLogPath(taskId: string, sessionId?: string): string | null {
     if (!isValidTaskId(taskId)) return null;
-    const task = this.tasks.get(taskId);
-    if (task && sessionId !== undefined && !inSessionTree(task.sessionId, sessionId)) return null;
+    const owner = this.tasks.get(taskId)?.sessionId ?? this.owners.get(taskId);
+    if (owner !== undefined && sessionId !== undefined && !inSessionTree(owner, sessionId)) {
+      return null;
+    }
     return resolveTaskLogPath(this.logDir, taskId);
   }
 

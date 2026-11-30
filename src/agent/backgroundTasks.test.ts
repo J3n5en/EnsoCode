@@ -1340,6 +1340,32 @@ describe('前台让位 / 截止 / 失败回执（真实进程）', () => {
   });
 });
 
+describe('accessibleLogPath 会话归属', () => {
+  it('任务结束并被配额清理出任务表后，别的会话仍读不到它的日志', async () => {
+    const { manager, ended } = makeManager({ maxTasks: 1 });
+    const mine = manager.start('s1', 'echo secret-token', '/tmp');
+    await until(() => ended.includes(mine));
+    expect(manager.accessibleLogPath(mine, 's1')).toMatch(/\.log$/);
+    expect(manager.accessibleLogPath(mine, 's2')).toBeNull();
+
+    // 配额满：起新任务会把已结束的 mine 清出任务表
+    const other = manager.start('s2', 'echo hi', '/tmp');
+    await until(() => ended.includes(other));
+    expect(manager.knownIds()).not.toContain(mine);
+
+    expect(manager.accessibleLogPath(mine, 's2')).toBeNull();
+    expect(manager.accessibleLogPath(mine, 's1')).toMatch(/\.log$/);
+  });
+
+  it('不在本代任务表里的历史日志（上一代 worker 留下的）按设计只读放行', () => {
+    const { manager } = makeManager();
+    const legacy = 'task-1-legacy0';
+    writeFileSync(path.join(manager.outputDir, `${legacy}.log`), 'old\n');
+    expect(manager.accessibleLogPath(legacy, 's9')).toMatch(/\.log$/);
+    expect(manager.accessibleLogPath('../etc/passwd', 's9')).toBeNull();
+  });
+});
+
 describe('shellBackgroundEscape', () => {
   it('拦下用 shell 逃逸代替 background 参数的写法', () => {
     for (const command of [
