@@ -186,7 +186,7 @@ export function TodoWhenPicker({
             )}
           >
             <Clock className="size-3" />
-            {t('Time')}
+            {t('At a time')}
           </button>
           <button
             type="button"

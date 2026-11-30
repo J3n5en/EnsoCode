@@ -33,6 +33,7 @@ import { ApprovalBar } from '@/components/chat/ApprovalBar';
 import { AskBar } from '@/components/chat/AskBar';
 import { QueuedSessionButtons } from '@/components/chat/QueuedSessionCard';
 import { HOVER_ROW_CLASS, HoverActions } from '@/components/ui/hover-actions';
+import { addToast } from '@/components/ui/toast';
 import { useI18n } from '@/i18n';
 import { formatClock, formatRelativeTime } from '@/lib/time';
 import { cn } from '@/lib/utils';
@@ -163,9 +164,17 @@ function TodoDecisionCard({
   const submitAnswer = (answer: string) => {
     const trimmed = answer.trim();
     if (!trimmed) return;
-    mutateTodo({ action: 'answer', todoId: todo.id, answer: trimmed }, secretaryId);
-    setReplying(false);
-    setCustomReply('');
+    // 失败（手机上已答、待办已关）时留住输入并提示，别让用户以为已经答了
+    void window.electronAPI.secretary
+      .mutateTodo({ action: 'answer', todoId: todo.id, answer: trimmed }, secretaryId)
+      .then((result) => {
+        if (result.ok) {
+          setReplying(false);
+          setCustomReply('');
+          return;
+        }
+        addToast({ type: 'error', title: t('Reply failed'), description: result.error });
+      });
   };
 
   return (

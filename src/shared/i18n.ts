@@ -4883,6 +4883,8 @@ export const zhTranslations: Record<string, string> = {
   'Other reply…': '其他回复…',
   'Reply…': '回复…',
   'When to handle': '何时处理',
+  'At a time': '定时',
+  'Reply failed': '回复失败',
   'Hide schedule': '收起条件',
   Event: '事件',
   'Tonight 18:00': '今晚 18:00',
