@@ -73,7 +73,7 @@ export const CLEANUP_DETAIL_MAX_CHARS = 4000;
 /** 名字上限：一条超长标题不能吃掉整页预算 */
 export const CLEANUP_NAME_MAX = 60;
 
-/** 扫描整体期限：要明显短于秘书工具调用的 15 秒通用超时 */
+/** 扫描整体期限：要明显短于 worker 等 cleanup_list 的上限（secretaryOpWaitMs） */
 export const CLEANUP_SCAN_DEADLINE_MS = 10_000;
 /** cleanup_list 最多等 du 这么久，没算完的在后台继续、下次再列 */
 export const CLEANUP_SIZE_BUDGET_MS = 1_500;

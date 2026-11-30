@@ -317,7 +317,7 @@ describe('secretary tools', () => {
       undefined as never,
       undefined as never
     );
-    expect(invoke).toHaveBeenCalledWith('project_info', { projectId: 'p1' }, undefined);
+    expect(invoke).toHaveBeenCalledWith('project_info', { projectId: 'p1' }, undefined, 10_000);
     expect(result.content).toEqual([{ type: 'text', text: '{"ok":false,"error":"unavailable"}' }]);
   });
 
