@@ -9,7 +9,15 @@ import {
   type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
 import { SHELL_READ_HINT, SHELL_SLEEP_HINT, SHELL_TIMEOUT_HINT } from '@shared/shellHints';
-import { SHELL_LIMITS, type ShellLimits } from '@shared/shellLimits';
+import {
+  COMMAND_WAIT_MAX_MS,
+  COMMAND_WAIT_MIN_MS,
+  clampCommandWaitMs,
+  SHELL_LIMITS,
+  type ShellLimits,
+} from '@shared/shellLimits';
+import { formatTaskLogReference, isValidTaskId } from '@shared/taskLog';
+import { resolveTaskLogPath } from '@shared/taskLogFile';
 import type { BackgroundTaskInfo, BackgroundTaskKeep } from '@shared/types/agent';
 import {
   commandKey,
@@ -109,6 +117,8 @@ interface Task {
   head: string;
   dirty: boolean;
   logPath: string;
+  /** 远程 SSH 会话起的任务：日志落在本机，不向远端模型展示本机绝对路径 */
+  remote?: boolean;
   logStream: WriteStream | null;
   /** 已写入磁盘日志的字节数 */
   logBytes: number;
@@ -264,6 +274,8 @@ export function detachedWaitNote(reason: DetachReason, subject: string): string 
  */
 export class BackgroundTaskManager {
   private tasks = new Map<string, Task>();
+  /** 本代登记过的任务归属：任务被清出任务表后仍据此拒绝跨会话读日志 */
+  private owners = new Map<string, string>();
   /** sessionId → toolCallId → 在跑的前台命令（可移交后台）或阻塞等待（可提前结束） */
   private foreground = new Map<string, Map<string, DetachableCall>>();
   private counter = 0;
@@ -309,6 +321,8 @@ export class BackgroundTaskManager {
       /** 本地 POSIX 命令：输出直写文件，重启时可脱离 worker 活下来 */
       detachable?: boolean;
       commandKey?: string;
+      /** 远程 SSH 会话启动的任务 */
+      remote?: boolean;
     }
   ): string {
     const taskId = this.reserveId(sessionId);
@@ -331,6 +345,7 @@ export class BackgroundTaskManager {
         details: spawnOpts?.details,
         finalize: spawnOpts?.finalize,
         kill: (signal) => run.kill(signal),
+        remote: spawnOpts?.remote,
       });
       task.run = run;
       task.cwd = cwd;
@@ -352,6 +367,7 @@ export class BackgroundTaskManager {
       details: spawnOpts?.details,
       finalize: spawnOpts?.finalize,
       kill: (signal) => killProcessTree(child, signal),
+      remote: spawnOpts?.remote,
     });
     task.pid = child.pid;
     child.stdout?.on('data', (chunk: Buffer) => this.append(task, chunk));
@@ -370,12 +386,19 @@ export class BackgroundTaskManager {
   adopt(
     sessionId: string,
     proc: DetachableProcess,
-    opts: { command: string; startedAt: number; deadlineSec?: number; cwd?: string }
+    opts: {
+      command: string;
+      startedAt: number;
+      deadlineSec?: number;
+      cwd?: string;
+      remote?: boolean;
+    }
   ): string {
     const taskId = this.reserveId(sessionId);
     const task = this.register(sessionId, taskId, opts.command, {
       startedAt: opts.startedAt,
       kill: () => proc.kill(),
+      remote: opts.remote,
     });
     task.yieldedAt = Date.now();
     task.run = proc.detachable?.();
@@ -506,6 +529,7 @@ export class BackgroundTaskManager {
       startedAt?: number;
       /** 认回的任务接着写同一份日志，并把日志尾部读回内存给面板 */
       appendLog?: boolean;
+      remote?: boolean;
     }
   ): Task {
     const logPath = path.join(this.logDir, `${taskId}.log`);
@@ -536,6 +560,7 @@ export class BackgroundTaskManager {
       head: '',
       dirty: false,
       logPath,
+      ...(opts.remote ? { remote: true } : {}),
       logStream,
       logBytes,
       logDroppedBytes: 0,
@@ -558,6 +583,7 @@ export class BackgroundTaskManager {
       },
     };
     this.tasks.set(taskId, task);
+    this.owners.set(taskId, sessionId);
     return task;
   }
 
@@ -846,7 +872,7 @@ export class BackgroundTaskManager {
       head: stripVTControlCharacters(unread.head),
       droppedBytes: unread.droppedBytes,
       resumed: unread.resumed,
-      logPath: task.logPath,
+      logPath: task.remote ? '' : task.logPath,
       limit: COMPLETION_OUTPUT_LIMIT,
     });
   }
@@ -918,6 +944,7 @@ export class BackgroundTaskManager {
     unread: UnreadOutput;
     exitCode?: number;
     logPath: string;
+    logRef: string;
     details?: unknown;
     failure?: FailureVerdict;
   } | null> {
@@ -948,6 +975,7 @@ export class BackgroundTaskManager {
       unread: this.takeUnread(task),
       exitCode: task.info.exitCode,
       logPath: task.logPath,
+      logRef: formatTaskLogReference(task.info.taskId, task.remote ? undefined : task.logPath),
       details: task.details,
       failure: task.failure,
     };
@@ -956,6 +984,20 @@ export class BackgroundTaskManager {
   /** 任务的磁盘日志路径（回执用）；未知任务为 undefined */
   logPathOf(taskId: string): string | undefined {
     return this.tasks.get(taskId)?.logPath;
+  }
+
+  /**
+   * 模型侧 enso-task-log://<taskId> 的权限与磁盘路径解析：
+   * - 本代登记过的任务（含已清出任务表的）：只放行本会话树（防跨会话窥探）
+   * - 上一代 worker 留下、本代未认回的历史日志：归属不可知，只读放行（不推进任何游标）
+   */
+  accessibleLogPath(taskId: string, sessionId?: string): string | null {
+    if (!isValidTaskId(taskId)) return null;
+    const owner = this.tasks.get(taskId)?.sessionId ?? this.owners.get(taskId);
+    if (owner !== undefined && sessionId !== undefined && !inSessionTree(owner, sessionId)) {
+      return null;
+    }
+    return resolveTaskLogPath(this.logDir, taskId);
   }
 
   /**
@@ -1392,6 +1434,59 @@ function explicitTimeoutSec(record: Record<string, unknown>): number | undefined
     : undefined;
 }
 
+/** 模型显式给的 wait_ms（毫秒）：只控制前台让位转后台，不杀进程 */
+function explicitWaitMs(record: Record<string, unknown>): number | undefined {
+  const raw = record.wait_ms;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return raw;
+  return undefined;
+}
+
+const WAIT_MS_ALIASES = ['waitMs', 'waitMsBeforeAsync', 'WaitMsBeforeAsync'] as const;
+
+/**
+ * 命令工具入参归一（在 schema 校验之前）：
+ * - 兼容 waitMs / waitMsBeforeAsync / WaitMsBeforeAsync 别名 → wait_ms
+ * - 数字字符串转数字，null / 空串 / 非正数删除，让 schema 与默认让位回落一致
+ */
+export function normalizeCommandArgs(args: unknown): unknown {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
+  const next: Record<string, unknown> = { ...(args as Record<string, unknown>) };
+  if (next.wait_ms === undefined) {
+    for (const alias of WAIT_MS_ALIASES) {
+      if (next[alias] !== undefined) {
+        next.wait_ms = next[alias];
+        break;
+      }
+    }
+  }
+  for (const alias of WAIT_MS_ALIASES) delete next[alias];
+  if ('wait_ms' in next) {
+    const raw = next.wait_ms;
+    const parsed =
+      typeof raw === 'number'
+        ? raw
+        : typeof raw === 'string' && raw.trim() !== ''
+          ? Number(raw.trim())
+          : Number.NaN;
+    if (Number.isFinite(parsed) && parsed > 0) next.wait_ms = Math.round(parsed);
+    else delete next.wait_ms;
+  }
+  return next;
+}
+
+/** 计算实际前台让位时长：模型显式 wait_ms 夹取后覆盖分类默认 */
+export function resolveCommandYield(
+  command: string,
+  record: Record<string, unknown>,
+  limits: ShellLimits = SHELL_LIMITS
+): { class: CommandClass; yieldMs: number; explicitWait: boolean } {
+  const policy = classifyCommand(command, limits);
+  const wait = explicitWaitMs(record);
+  if (wait === undefined)
+    return { class: policy.class, yieldMs: policy.yieldMs, explicitWait: false };
+  return { class: policy.class, yieldMs: clampCommandWaitMs(wait, limits), explicitWait: true };
+}
+
 /** PowerShell 临时文件只进会话专属目录；拿不到安全路径时也只给禁令，不再指向 Temp 根 */
 function powerShellTempNote(tempDir: string | null): string {
   return tempDir
@@ -1510,10 +1605,10 @@ export function foregroundCommandTimeoutMs(
   limits: ShellLimits = SHELL_LIMITS
 ): number | undefined {
   if (toolName !== 'bash' && toolName !== 'powershell') return undefined;
-  const record = asRecord(args);
+  const record = asRecord(normalizeCommandArgs(args));
   if (record.background === true) return undefined;
   const command = typeof record.command === 'string' ? record.command : '';
-  const yieldMs = classifyCommand(command, limits).yieldMs;
+  const { yieldMs } = resolveCommandYield(command, record, limits);
   const timeoutSec = explicitTimeoutSec(record);
   return timeoutSec === undefined ? yieldMs : Math.min(yieldMs, timeoutSec * 1000);
 }
@@ -1550,8 +1645,18 @@ export function withBackground(
         description:
           'Seconds after which the command is killed. It does not make this call wait longer: a ' +
           'foreground command still running at its yield point continues as a background job and is ' +
-          'still killed at this limit. Do not set timeout to wait — use background: true. ' +
+          'still killed at this limit. Do not set timeout to wait — use wait_ms or background: true. ' +
           'Omit for no kill limit. Not applied when background=true.',
+      },
+      wait_ms: {
+        type: 'number',
+        description:
+          `Optional foreground wait budget in milliseconds (${COMMAND_WAIT_MIN_MS}–${COMMAND_WAIT_MAX_MS}) ` +
+          'before yielding to a background job without killing it. Omit to use the automatic default ' +
+          `(~${yieldSec(limits.yieldDefaultMs)}s; ~${yieldSec(limits.yieldBuildMs)}s for builds/tests; ` +
+          `~${yieldSec(limits.yieldServerMs)}s for servers/watchers). Pass a short value (e.g. 3000–10000) ` +
+          'to catch immediate errors and yield quickly; pass a larger value only when you truly need the ' +
+          'synchronous result. Distinct from timeout (which kills the process). Ignored when background=true.',
       },
       background: {
         type: 'boolean',
@@ -1564,36 +1669,42 @@ export function withBackground(
       },
     },
   } as ToolDefinition['parameters'];
+  const prepareBase = definition.prepareArguments;
   return {
     ...definition,
     parameters,
+    prepareArguments: ((args: unknown) => {
+      const normalized = normalizeCommandArgs(args);
+      return prepareBase ? prepareBase(normalized) : normalized;
+    }) as ToolDefinition['prepareArguments'],
     description:
       `${definition.description} ${terms.syntax}Each call runs in a fresh shell: ${terms.sessionState} and activated ` +
       'virtualenvs do not persist between calls, so chain them in one command. A foreground call ' +
       `still running at its yield point (~${yieldSec(limits.yieldDefaultMs)}s; ` +
       `~${yieldSec(limits.yieldBuildMs)}s for builds, tests and installs; ` +
-      `~${yieldSec(limits.yieldServerMs)}s for servers and watchers) keeps running as a background ` +
-      'job and returns a receipt with the job id and log path — that is not a failure. timeout only ' +
+      `~${yieldSec(limits.yieldServerMs)}s for servers and watchers; override with wait_ms in ms) keeps running as a background ` +
+      'job and returns a receipt with the job id and log reference — that is not a failure. timeout only ' +
       'kills the command when reached. There is no interactive input: password prompts, ' +
       'confirmations and editors fail immediately, so use non-interactive flags. ' +
       `Read files with read (offset/limit) instead of ${terms.readCommands}; ` +
       `search with grep and locate with find instead of running ${terms.searchCommands} in a shell command. ` +
       `Do not poll a running job with ${terms.pollJob}, or task_output loops. ` +
-      'If you already know the command will outlast the yield, set background: true instead of a large timeout.',
+      'If you already know the command will outlast the yield, set background: true or a short wait_ms instead of a large timeout.',
     promptSnippet:
       `${name}: run ${terms.kind} commands as tracked jobs. Anything that can outlive the call must use ` +
-      `background=true. timeout only kills; it does not extend the wait. Foreground calls yield back ` +
+      `background=true (or a short wait_ms to catch startup errors first). timeout only kills; it does not extend the wait. Foreground calls yield back ` +
       `with a receipt at ~${yieldSec(limits.yieldServerMs)}–${yieldSec(limits.yieldBuildMs)}s ` +
       `depending on the command, instead of blocking the turn.`,
     promptGuidelines: [
       ...(definition.promptGuidelines ?? []),
       `Never background a command with ${terms.detach} — set background: true on ${name}, which tracks the job and wakes you when it ends.`,
       `A ${name} yield receipt means the command is still running as a background job, not that it failed: do not rerun it and do not poll it (task_output loops, sleep) — continue other work or end your turn; its completion wakes you automatically.`,
-      `timeout only kills — it does not extend the foreground wait. If a command may outlast the yield (~${yieldSec(limits.yieldDefaultMs)}s; ~${yieldSec(limits.yieldBuildMs)}s for builds), set background: true from the start and end your turn. Never poll with ${terms.poll}, or task_output loops.`,
+      `timeout only kills — it does not extend the foreground wait. Use wait_ms to tune how long to wait before yielding, or background: true to return immediately. Never poll with ${terms.poll}, or task_output loops.`,
       'To wait for CI, a deploy or another external result, set a reminder with remind_me (when available) and end your turn; do not keep a sleep or --watch command running just to wait.',
     ],
     async execute(toolCallId, params, signal, onUpdate, ctx) {
-      const record = params as { command?: string; background?: boolean };
+      const normalized = asRecord(normalizeCommandArgs(params));
+      const record = normalized as { command?: string; background?: boolean; wait_ms?: number };
       if (tempDir) ensureSessionTempDir(tempDir);
       // 重启后认回的同一命令还在跑：不再起第二个（dev server 之类会撞端口）
       const duplicate =
@@ -1633,7 +1744,7 @@ export function withBackground(
             finalize: prepared.finalize,
             // 本地后台命令与前台同样跑在非交互硬化 env 里；远程 ssh 包装命令保持原环境
             ...(transform
-              ? {}
+              ? { remote: true }
               : {
                   env: hardenedEnv(process.env, {
                     shell: definition.name === 'powershell' ? 'powershell' : 'bash',
@@ -1651,12 +1762,16 @@ export function withBackground(
           }
           throw error;
         }
+        const logRef = formatTaskLogReference(
+          taskId,
+          transform ? undefined : manager.logPathOf?.(taskId)
+        );
         return {
           content: [
             {
               type: 'text',
               text:
-                `Started background task ${taskId}. You will be notified when it finishes. ` +
+                `Started background task ${taskId}. Log: ${logRef}. You will be notified when it finishes. ` +
                 `If no independent work remains, end your turn — the completion wakes you in a new turn; ` +
                 `do not poll or sleep-wait. task_output("${taskId}") shows a snapshot, task_stop("${taskId}") stops it.`,
             },
@@ -1679,9 +1794,9 @@ export function withBackground(
       // 每次调用独立 signal：并行工具共享轮次 signal，不能以它区分调用
       const callSignal = signal ? AbortSignal.any([signal]) : new AbortController().signal;
       const startedAt = Date.now();
-      // 分类基于模型给的原命令：rtk 改写发生在下层 definition.execute 里
-      const policy = classifyCommand(command, manager.limits);
-      const deadlineSec = explicitTimeoutSec(asRecord(params));
+      // 分类基于模型给的原命令：rtk 改写发生在下层 definition.execute 里；wait_ms 可双向覆盖让位时长
+      const policy = resolveCommandYield(command, normalized, manager.limits);
+      const deadlineSec = explicitTimeoutSec(normalized);
       const foreground = new ForegroundCommand(
         {
           adopt: (proc) =>
@@ -1689,6 +1804,7 @@ export function withBackground(
               command,
               startedAt,
               cwd,
+              ...(transform ? { remote: true } : {}),
               ...(deadlineSec === undefined
                 ? {}
                 : { deadlineSec: Math.max(0, deadlineSec - (Date.now() - startedAt) / 1000) }),
@@ -1712,7 +1828,7 @@ export function withBackground(
             detachedResult(error, {
               commandClass: policy.class,
               startedAt,
-              logPath: manager.logPathOf(error.taskId) ?? '',
+              logPath: transform ? '' : (manager.logPathOf?.(error.taskId) ?? ''),
               waitCapSec: yieldSec(manager.limits.taskWaitMaxMs),
             }),
             shellTimeoutHint(deadlineSec, { elapsedMs: Date.now() - startedAt, detached: true })
@@ -1833,7 +1949,7 @@ export function createTaskTools(
             {
               type: 'text',
               text:
-                `[${result.status}${suffix}] ${header}. Full log: ${result.logPath}` +
+                `[${result.status}${suffix}] ${header}. Full log: ${result.logRef}` +
                 `${shown.text ? `\n${shown.text}` : ''}${hint}${failure}`,
             },
           ],

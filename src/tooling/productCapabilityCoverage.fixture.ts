@@ -827,6 +827,12 @@ export const IPC_PRODUCT_COVERAGE = {
   AGENT_TASK_KEEP: excluded(
     'Desktop task-bar control that marks a running background task as kept (or unkept) so idle hints are suppressed for an hour; no execution rights.'
   ),
+  AGENT_TASK_LOG_READ: excluded(
+    'Read-only paginated byte-range reader for background task disk logs shown in the desktop/remote task log viewer; no execution rights.'
+  ),
+  AGENT_TASK_LOG_SEARCH: excluded(
+    'Read-only streaming full-log search for background task disk logs shown in the desktop/remote task log viewer; no execution rights.'
+  ),
   AGENT_TOOL_BACKGROUND: excluded(
     'Desktop tool-row control that moves a running foreground shell command into a background task; renderer-only, not an Enso capability.'
   ),

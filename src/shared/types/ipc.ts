@@ -404,6 +404,10 @@ export const IPC_CHANNELS = {
   AGENT_SESSION_MUTED: 'agent:session-muted',
   AGENT_TASK_STOP: 'agent:task-stop',
   AGENT_TASK_KEEP: 'agent:task-keep',
+  /** 按 taskId 分页读取后台任务磁盘日志（O(1) 字节窗口，远端渲染层可用） */
+  AGENT_TASK_LOG_READ: 'agent:task-log-read',
+  /** 按 taskId 流式搜索后台任务完整磁盘日志 */
+  AGENT_TASK_LOG_SEARCH: 'agent:task-log-search',
   /** 把运行中的前台命令移交为后台任务 */
   AGENT_TOOL_BACKGROUND: 'agent:tool-background',
   /** 会话名下在跑子代理的进度（等待行展开） */

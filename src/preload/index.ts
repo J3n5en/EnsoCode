@@ -95,6 +95,12 @@ import type { FeedEvent } from '@shared/secretary/feed';
 import type { SettingsOpenRequest } from '@shared/settingsDeepLink';
 import type { ShellIntegration } from '@shared/shellIntegration';
 import type {
+  TaskLogReadRequest,
+  TaskLogReadResult,
+  TaskLogSearchRequest,
+  TaskLogSearchResult,
+} from '@shared/taskLog';
+import type {
   AssetOccupancyRow,
   CollectedAsset,
   CollectedProvider,
@@ -1660,6 +1666,12 @@ const electronAPI = {
       reason: string | null
     ): Promise<AgentActionResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.AGENT_TASK_KEEP, sessionId, taskId, reason),
+    /** 按 taskId 分页读取后台任务完整日志（O(1) 字节窗口） */
+    readTaskLog: (request: TaskLogReadRequest): Promise<TaskLogReadResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.AGENT_TASK_LOG_READ, request),
+    /** 按 taskId 流式全文搜索后台任务日志 */
+    searchTaskLog: (request: TaskLogSearchRequest): Promise<TaskLogSearchResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.AGENT_TASK_LOG_SEARCH, request),
     backgroundTool: (sessionId: string, toolCallId: string): Promise<AgentActionResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.AGENT_TOOL_BACKGROUND, sessionId, toolCallId),
     subagentProgress: (sessionId: string): Promise<AgentRunProgress[]> =>

@@ -3226,6 +3226,7 @@ export class SessionSupervisor {
     const runaway = new RunawayGuard();
     const budget = new ToolOutputBudget({
       rootDir: path.join(this.options.sessionDir, 'tool-output', sessionId),
+      resolveTaskLog: (taskId) => this.bgTasks.accessibleLogPath(taskId, sessionId),
     });
     // 只读探索四件套(read/grep/find/ls,免审):readonly 子代理的全部工具,也是 base 的底座。
     // 远程会话经 operations 注入落到 ssh(grep 无注入点,换整个定义)
@@ -3612,6 +3613,8 @@ export class SessionSupervisor {
             'tool-output',
             childIdentity?.sessionId ?? `${sessionId}-child`
           ),
+          resolveTaskLog: (taskId) =>
+            this.bgTasks.accessibleLogPath(taskId, taskOwnerId ?? sessionId),
         });
         const rawSubTools = childTools;
         const decorateChild = (tools: Def[]) =>
