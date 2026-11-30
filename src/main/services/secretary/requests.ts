@@ -9,6 +9,7 @@ import type {
   SecretaryDispatchFile,
   SecretaryProfile,
   SecretaryTodoMutate,
+  TodoWait,
 } from '@shared/types/secretary';
 import { visibleProjects } from './readers';
 
@@ -160,6 +161,17 @@ export function parseReferenceRequest(value: unknown): ReferenceRequest | null {
   return { secretaryConversationId, conversationIds };
 }
 
+/**
+ * 界面传来的等待条件：给了事件却解析不了时整条不认（返回 null），
+ * 不能悄悄丢掉事件只留一句纯文字，否则这条待办永远等不到触发。
+ */
+function parseRequestedWait(value: unknown): TodoWait | null {
+  const wait = parseTodoWait(value, Date.now());
+  if (!wait) return null;
+  if (isRecord(value) && value.event !== undefined && !wait.event) return null;
+  return wait;
+}
+
 export function parseTodoMutateRequest(value: unknown): SecretaryTodoMutate | null {
   if (!isRecord(value)) return null;
   if (value.action === 'add') {
@@ -169,8 +181,7 @@ export function parseTodoMutateRequest(value: unknown): SecretaryTodoMutate | nu
     if (detail && detail.length > SECRETARY_TODO_DETAIL_MAX) return null;
     const dueAt = time(value.dueAt);
     const projectId = nonEmpty(value.projectId);
-    const waitFor =
-      value.waitFor !== undefined ? parseTodoWait(value.waitFor, Date.now()) : undefined;
+    const waitFor = value.waitFor !== undefined ? parseRequestedWait(value.waitFor) : undefined;
     if (value.waitFor !== undefined && !waitFor) return null;
     const waitingOn =
       value.waitingOn !== undefined ? parseTodoUserWait(value.waitingOn, Date.now()) : undefined;
@@ -202,7 +213,7 @@ export function parseTodoMutateRequest(value: unknown): SecretaryTodoMutate | nu
       value.waitFor === null
         ? null
         : value.waitFor !== undefined
-          ? parseTodoWait(value.waitFor, Date.now())
+          ? parseRequestedWait(value.waitFor)
           : undefined;
     if (value.waitFor !== undefined && value.waitFor !== null && !waitFor) return null;
     const waitingOn =
