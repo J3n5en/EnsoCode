@@ -314,6 +314,31 @@ export function extractWikiLinks(markdown: string, currentRelPath?: string): str
   return [...found];
 }
 
+const MARKDOWN_HEADING_MAX_CHARS = 80;
+
+/** 提取代码块之外的二级/三级 Markdown 标题，供超长文档给出章节大纲（单条标题按字符截到 80） */
+export function extractMarkdownHeadings(body: string, limit = 18): string[] {
+  const headings: string[] = [];
+  let fence: string | null = null;
+  for (const line of body.split('\n')) {
+    if (fence !== null) {
+      const close = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/)?.[1];
+      if (close && close[0] === fence[0] && close.length >= fence.length) fence = null;
+      continue;
+    }
+    const open = line.match(/^ {0,3}(`{3,}|~{3,})/)?.[1];
+    if (open) {
+      fence = open;
+      continue;
+    }
+    const text = line.match(/^#{2,3}\s+(.+?)\s*$/)?.[1]?.trim();
+    if (!text) continue;
+    headings.push(Array.from(text).slice(0, MARKDOWN_HEADING_MAX_CHARS).join(''));
+    if (headings.length >= limit) break;
+  }
+  return headings;
+}
+
 /** 将逻辑 spaceId（global / proj:<id> / bot:<id> / chat:<id>）映射为安全子目录相对路径 */
 export function spaceIdToSubdir(spaceId: string): string | null {
   if (spaceId === 'global') return 'global';

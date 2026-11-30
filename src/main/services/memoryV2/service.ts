@@ -11,6 +11,7 @@ import type {
 } from '@shared/memory/dto';
 import type { MemoryRecallHit } from '@shared/memory/recall';
 import {
+  extractMarkdownHeadings,
   type MemoryV2CleanupModelsResult,
   type MemoryV2DiffRecord,
   type MemoryV2Doc,
@@ -65,24 +66,11 @@ export interface BoundedMemoryReadContent {
   headings?: string[];
 }
 
-/** 提取正文中的二级/三级 Markdown 标题，便于超长文档截断时给出章节大纲 */
-export function extractMarkdownHeadings(body: string, limit = 18): string[] {
-  const headings: string[] = [];
-  for (const line of body.split('\n')) {
-    const m = line.match(/^(#{2,3})\s+(.+?)\s*$/);
-    if (!m) continue;
-    const text = m[2].trim();
-    if (!text) continue;
-    headings.push(text);
-    if (headings.length >= limit) break;
-  }
-  return headings;
-}
-
 /**
  * 对 Agent `memory_read` 返回的正文做有界截断保护：
  * - 普通文档（<= maxChars）原样直出，零额外开销；
- * - 超长历史汇总（如 20k+ 字的 v1-decisions.md）按换行边界安全截断，并附带章节大纲与检索提示。
+ * - 超长历史汇总（如 20k+ 字的 v1-decisions.md）优先在换行处截断、绝不切开代理对，
+ *   章节大纲只放在 `headings` 字段，正文只追加定长提示，保证 content 不超过上限。
  */
 export function formatBoundedMemoryReadContent(
   body: string,
@@ -94,20 +82,17 @@ export function formatBoundedMemoryReadContent(
   }
 
   const headings = extractMarkdownHeadings(body);
-  const outlineBlock =
-    headings.length > 0
-      ? `\n\n[Section outline (${headings.length}${headings.length >= 18 ? '+' : ''}): ${headings.join(' | ')}]`
-      : '';
   const notice =
     `\n\n...[truncated: showing first section of ${totalChars} chars to protect context window. ` +
-    `Use memory_search with specific keywords to fetch targeted sections.]` +
-    outlineBlock;
+    (headings.length > 0 ? 'See `headings` for the section outline. ' : '') +
+    `Use memory_search with specific keywords to fetch targeted sections.]`;
 
-  const sliceBudget = Math.max(200, maxChars - notice.length);
-  let cut = sliceBudget;
-  const lastNewline = body.lastIndexOf('\n', sliceBudget);
-  if (lastNewline >= Math.floor(sliceBudget * 0.7)) {
-    cut = lastNewline;
+  const sliceBudget = Math.max(0, maxChars - notice.length);
+  let cut = body.lastIndexOf('\n', sliceBudget);
+  if (cut < Math.floor(sliceBudget * 0.7)) {
+    cut = sliceBudget;
+    const prev = body.charCodeAt(cut - 1);
+    if (prev >= 0xd800 && prev <= 0xdbff) cut -= 1;
   }
 
   return {

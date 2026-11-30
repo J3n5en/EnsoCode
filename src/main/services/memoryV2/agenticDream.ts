@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  extractMarkdownHeadings,
   type MemoryV2DiffOp,
   type MemoryV2Doc,
   type MemoryV2DreamProgress,
@@ -392,11 +393,7 @@ export function formatAgenticMemoryReadChunk(
   if (totalChars > DREAM_LARGE_AGGREGATE_CHARS) {
     largeHeader = `\n[LARGE_AGGREGATE: ${totalChars} chars]`;
     if (offset === 0) {
-      const headings = doc.body
-        .split('\n')
-        .map((line) => line.match(/^#{2,3}\s+(.+?)\s*$/)?.[1]?.trim())
-        .filter((h): h is string => Boolean(h))
-        .slice(0, 15);
+      const headings = extractMarkdownHeadings(doc.body, 15);
       if (headings.length > 0) {
         const outline = headings.join(' | ').slice(0, 360);
         largeHeader += `\nheadings: ${outline}`;

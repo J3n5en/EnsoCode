@@ -1384,6 +1384,44 @@ describe('L2 sessionSearch & v1→v2 Migration', () => {
     svc.close();
   });
 
+  it('memory_read 截断不切开 UTF-16 代理对（emoji / CJK 扩展 B）', () => {
+    const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    for (const body of ['😀'.repeat(4000), `x${'😀'.repeat(4000)}`, `x${'𠀀'.repeat(4000)}`]) {
+      const bounded = formatBoundedMemoryReadContent(body);
+      expect(bounded.truncated).toBe(true);
+      expect(bounded.content).not.toMatch(loneSurrogate);
+    }
+  });
+
+  it('memory_read 截断结果在章节标题超长时仍守住上限', () => {
+    const body = Array.from(
+      { length: 20 },
+      (_, i) => `## ${`超长章节标题${i}`.repeat(60)}\n${'正文内容。'.repeat(60)}`
+    ).join('\n\n');
+    const bounded = formatBoundedMemoryReadContent(body);
+    expect(bounded.truncated).toBe(true);
+    expect(bounded.content.length).toBeLessThanOrEqual(MEMORY_READ_MAX_CHARS);
+    expect(JSON.stringify(bounded).length).toBeLessThan(MEMORY_READ_MAX_CHARS * 1.5);
+  });
+
+  it('memory_read 章节大纲不把代码块里的 ## 注释当成标题', () => {
+    const body = [
+      '## 安装',
+      '```bash',
+      '## install deps',
+      'pnpm install',
+      '```',
+      '~~~',
+      '### not a heading either',
+      '~~~',
+      '## 发布',
+      '发布流程说明。'.repeat(1200),
+    ].join('\n');
+    const bounded = formatBoundedMemoryReadContent(body);
+    expect(bounded.truncated).toBe(true);
+    expect(bounded.headings).toEqual(['安装', '发布']);
+  });
+
   it('memory_search 与 recallForDispatch 自动累计 Top-3 命中次数，UI searchDocs 保持只读不刷热度', async () => {
     const dir = makeTempDir('enso-search-usage-');
     const svc = new MemoryV2Service({
