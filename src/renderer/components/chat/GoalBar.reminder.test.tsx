@@ -11,6 +11,10 @@ vi.mock('@/i18n', () => ({
   }),
 }));
 
+const storeActions = vi.hoisted(() => ({
+  cancelReminders: vi.fn<(conversationId: string, reminderId?: string) => void>(),
+}));
+
 vi.mock('@/stores/sessions', () => ({
   useSessionsStore: {
     getState: () => ({
@@ -19,11 +23,12 @@ vi.mock('@/stores/sessions', () => ({
       pauseGoal: vi.fn(),
       resumeGoal: vi.fn(),
       clearGoal: vi.fn(),
+      cancelReminders: storeActions.cancelReminders,
     }),
   },
 }));
 
-import { useSessionRemindersStore } from '@/stores/sessionReminders';
+import { cancelSessionReminder, useSessionRemindersStore } from '@/stores/sessionReminders';
 import { GoalBar } from './GoalBar';
 
 describe('GoalBar 等提醒状态展示', () => {
@@ -106,6 +111,9 @@ describe('GoalBar 等提醒状态展示', () => {
     (window as unknown as { electronAPI: unknown }).electronAPI = {
       agent: { cancelReminders },
     };
+    storeActions.cancelReminders.mockImplementation((id, reminderId) => {
+      void cancelSessionReminder(id, reminderId);
+    });
     const dueAt = new Date(2026, 4, 1, 14, 25, 0).getTime();
     useSessionRemindersStore
       .getState()
@@ -129,6 +137,7 @@ describe('GoalBar 等提醒状态展示', () => {
     await act(async () => {
       cancelBtn.click();
     });
+    expect(storeActions.cancelReminders).toHaveBeenCalledWith('conv-loop', 'r00000009');
     expect(cancelReminders).toHaveBeenCalledWith('conv-loop', 'r00000009');
     expect(container.querySelector('[data-enso="goal-reminder-waiting"]')).toBeNull();
     expect(container.textContent).toContain('working');

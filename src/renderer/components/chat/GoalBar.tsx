@@ -7,7 +7,7 @@ import { formatRetryClock, isUpstreamWaitingGoal } from '@shared/upstreamRecover
 import { Clock, Pause, Play, Repeat, RotateCcw, Square, X } from 'lucide-react';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
-import { cancelSessionReminder, usePendingReminder } from '@/stores/sessionReminders';
+import { usePendingReminder } from '@/stores/sessionReminders';
 import type { SessionGoal } from '@/stores/sessions';
 import { useSessionsStore } from '@/stores/sessions';
 import { GOAL_FRAME, GoalIcon } from './injectedVisual';
@@ -101,10 +101,12 @@ export function GoalBar({
               pendingReminder.count > 1 ? t('Cancel all reminders') : t('Cancel reminder')
             }
             onClick={() =>
-              void cancelSessionReminder(
-                conversationId,
-                pendingReminder.count > 1 ? undefined : pendingReminder.id
-              )
+              useSessionsStore
+                .getState()
+                .cancelReminders(
+                  conversationId,
+                  pendingReminder.count > 1 ? undefined : pendingReminder.id
+                )
             }
             className="shrink-0 rounded p-0.5 text-sky-600/80 transition-colors hover:bg-sky-500/20 hover:text-destructive dark:text-sky-400/80"
           >
