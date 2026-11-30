@@ -1156,4 +1156,55 @@ describe('L2 sessionSearch & v1→v2 Migration', () => {
     expect(service.getStats().dreamProgress).toBeNull();
     service.close();
   });
+
+  it('store.listSpaces 默认按活跃度排序且返回 totalUsage/lastActiveAt/activityScore', () => {
+    const dir = makeTempDir('enso-space-sort-');
+    const store = new MemoryV2Store(dir);
+    const oldDate = new Date(Date.now() - 60 * 86_400_000);
+    const nowDate = new Date();
+
+    // 老旧大空间：6 篇文档、0 命中、60 天前
+    for (let i = 1; i <= 6; i++) {
+      store.writeDoc({
+        spaceId: 'proj:stale',
+        relPath: `experiences/old-${i}.md`,
+        title: `旧记录 ${i}`,
+        body: `旧内容 ${i}`,
+        source: 'migrated',
+        allowResurrect: true,
+        now: oldDate,
+      });
+    }
+    // 近期热空间：1 篇文档，被读取命中 4 次
+    store.writeDoc({
+      spaceId: 'proj:active',
+      relPath: 'decisions/hot.md',
+      title: '热决策',
+      body: '刚刚命中',
+      source: 'user_stated',
+      allowResurrect: true,
+      now: nowDate,
+    });
+    for (let i = 0; i < 4; i++) {
+      store.readDoc('proj:active', 'decisions/hot.md', { recordUsage: true });
+    }
+    // 全局空间：1 篇老文档，仍必须置顶
+    store.writeDoc({
+      spaceId: 'global',
+      relPath: 'profile.md',
+      title: '全局画像',
+      body: '规则',
+      source: 'user_stated',
+      allowResurrect: true,
+      now: oldDate,
+    });
+
+    const spaces = store.listSpaces();
+    expect(spaces.map((s) => s.spaceId)).toEqual(['global', 'proj:active', 'proj:stale']);
+    const active = spaces[1];
+    expect(active.totalUsage).toBe(4);
+    expect(active.lastActiveAt).toBeTruthy();
+    expect((active.activityScore ?? 0) > (spaces[2].activityScore ?? 0)).toBe(true);
+    store.close();
+  });
 });

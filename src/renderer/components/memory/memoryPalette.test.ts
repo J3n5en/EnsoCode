@@ -1,4 +1,10 @@
+import {
+  computeSpaceActivity,
+  type MemoryV2SpaceSummary,
+  sortMemorySpaces,
+} from '@shared/memory/v2';
 import { describe, expect, it } from 'vitest';
+import { buildDuplicateSubLabels, classifySpaceGroup } from './MemorySpaceBar';
 import { buildMemoryCosmosGraph, buildMemoryFileTree } from './memoryGraphLayout';
 import {
   aggregateTopKeywords,
@@ -178,5 +184,102 @@ describe('Memory Studio pure layout & analytics helpers', () => {
     expect(wikiLink).toBeTruthy();
     expect(wikiLink?.sourceId).toBe('proj:enso/decisions/storage.md');
     expect(wikiLink?.targetId).toBe('proj:enso/release/notarization.md');
+  });
+
+  it('computeSpaceActivity 与 sortMemorySpaces 按活跃度排序（全局置顶、热空间胜过老僵尸大空间）', () => {
+    const nowMs = Date.parse('2026-11-30T12:00:00.000Z');
+    const makeSpace = (
+      spaceId: string,
+      label: string,
+      kind: MemoryV2SpaceSummary['kind'],
+      docs: MemoryV2SpaceSummary['docs']
+    ): MemoryV2SpaceSummary => ({
+      spaceId,
+      label,
+      kind,
+      docCount: docs.length,
+      ...computeSpaceActivity(docs, nowMs),
+      docs,
+    });
+
+    const zombieDocs = Array.from({ length: 12 }, (_, i) => ({
+      id: `proj:old/doc-${i}.md`,
+      relPath: `experiences/doc-${i}.md`,
+      category: 'experiences' as const,
+      title: `旧文档 ${i}`,
+      abstract: '老迁移',
+      source: 'migrated' as const,
+      updatedAt: '2026-09-01T00:00:00.000Z',
+      lastUsedAt: null,
+      usageCount: 0,
+    }));
+    const hotDocs = [
+      {
+        id: 'proj:hot/decisions/v2.md',
+        relPath: 'decisions/v2.md',
+        category: 'decisions' as const,
+        title: '核心决策',
+        abstract: '高频命中',
+        source: 'user_stated' as const,
+        updatedAt: '2026-11-29T10:00:00.000Z',
+        lastUsedAt: '2026-11-30T11:30:00.000Z',
+        usageCount: 15,
+      },
+    ];
+    const recentDocs = [
+      {
+        id: 'proj:new/context.md',
+        relPath: 'context.md',
+        category: 'context' as const,
+        title: '刚新建',
+        abstract: '刚刚写入',
+        source: 'observed' as const,
+        updatedAt: '2026-11-30T11:55:00.000Z',
+        lastUsedAt: null,
+        usageCount: 0,
+      },
+    ];
+
+    const spaces = [
+      makeSpace('proj:old', 'wxkb', 'project', zombieDocs),
+      makeSpace('global', '全局', 'global', []),
+      makeSpace('proj:new', 'semble', 'project', recentDocs),
+      makeSpace('proj:hot', 'enso-code', 'project', hotDocs),
+    ];
+
+    // 默认按活跃度：全局置顶 -> 近期高频 enso-code -> 刚更新 semble -> 90 天前老空间 wxkb
+    expect(sortMemorySpaces(spaces, 'activity', nowMs).map((s) => s.spaceId)).toEqual([
+      'global',
+      'proj:hot',
+      'proj:new',
+      'proj:old',
+    ]);
+    // 按最近活跃：全局 -> 5 分钟前 semble -> 30 分钟前 enso-code -> 老空间
+    expect(sortMemorySpaces(spaces, 'recent', nowMs).map((s) => s.spaceId)).toEqual([
+      'global',
+      'proj:new',
+      'proj:hot',
+      'proj:old',
+    ]);
+    // 按笔记数：全局 -> 12 篇 wxkb -> enso-code -> semble
+    expect(sortMemorySpaces(spaces, 'docs', nowMs).map((s) => s.spaceId)).toEqual([
+      'global',
+      'proj:old',
+      'proj:hot',
+      'proj:new',
+    ]);
+
+    // 空间分组分类与同名空间短标识区分
+    expect(classifySpaceGroup({ kind: 'chat', label: '成员：Jason' })).toBe('member');
+    expect(classifySpaceGroup({ kind: 'chat', label: '群：enso bot' })).toBe('group');
+    expect(classifySpaceGroup({ kind: 'bot', label: '秘书' })).toBe('bot');
+    const subs = buildDuplicateSubLabels([
+      { spaceId: 'bot:sec-alpha1234', label: '秘书' },
+      { spaceId: 'bot:sec-beta5678', label: '秘书' },
+      { spaceId: 'proj:enso', label: 'enso-code' },
+    ]);
+    expect(subs.get('bot:sec-alpha1234')).toBe('sec-alph');
+    expect(subs.get('bot:sec-beta5678')).toBe('sec-beta');
+    expect(subs.has('proj:enso')).toBe(false);
   });
 });
