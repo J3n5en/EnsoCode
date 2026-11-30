@@ -608,7 +608,8 @@ export class AgentSessionIndex {
       event.type === 'session-reminder-due' ||
       event.type === 'session-reminders-changed' ||
       event.type === 'unopened-background-tasks' ||
-      event.type === 'rotate-session-result'
+      event.type === 'rotate-session-result' ||
+      event.type === 'parent-release-result'
     )
       return false;
     if (

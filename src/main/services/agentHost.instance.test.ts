@@ -35,9 +35,11 @@ import {
   agentWorkerAlive,
   promptSession,
   releaseParentSession,
+  releaseParentSessionIfIdle,
   rememberParentInstance,
   retrySession,
   sendAgentCommand,
+  setAgentEventListener,
   startAgentWorker,
   steerSession,
 } from './agentHost';
@@ -173,6 +175,55 @@ it('worker 未 spawn 时积压了该会话的 spawn-parent：release 照常排�
     next.emit('message', { type: 'parent-ended', identity: parent, seq: 1, reason: 'released' });
     await vi.advanceTimersByTimeAsync(0);
     expect(result).toEqual({ ok: true });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('releaseParentSessionIfIdle：worker 判忙时立即返回 released=false，不广播给下游；空闲时返回 released=true', async () => {
+  const received: unknown[] = [];
+  const live = liveWorker();
+  setAgentEventListener((event) => received.push(event));
+  fork.posted.length = 0;
+
+  const busyPending = releaseParentSessionIfIdle(parent);
+  const busyCmd = fork.posted.at(-1) as Extract<AgentCommand, { type: 'release-parent' }>;
+  expect(busyCmd).toMatchObject({ type: 'release-parent', identity: parent, ifIdle: true });
+  expect(typeof busyCmd.requestId).toBe('string');
+  live.emit('message', {
+    type: 'parent-release-result',
+    identity: parent,
+    requestId: busyCmd.requestId,
+    released: false,
+  });
+  expect(await busyPending).toEqual({ ok: true, released: false });
+  expect(received).toEqual([]);
+
+  const idlePending = releaseParentSessionIfIdle(parent);
+  const idleCmd = fork.posted.at(-1) as Extract<AgentCommand, { type: 'release-parent' }>;
+  live.emit('message', {
+    type: 'parent-release-result',
+    identity: parent,
+    requestId: idleCmd.requestId,
+    released: true,
+  });
+  expect(await idlePending).toEqual({ ok: true, released: true });
+  expect(received).toEqual([]);
+});
+
+it('releaseParentSessionIfIdle 等待期间 worker 退出：立即按已释放返回', async () => {
+  vi.useFakeTimers();
+  try {
+    const live = liveWorker();
+    let result: unknown = 'pending';
+    void releaseParentSessionIfIdle(parent).then((value) => {
+      result = value;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(result).toBe('pending');
+    live.emit('exit');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(result).toEqual({ ok: true, released: true });
   } finally {
     vi.useRealTimers();
   }

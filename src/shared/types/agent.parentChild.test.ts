@@ -526,7 +526,23 @@ describe('parent/child commands', () => {
   it('release-parent 可解析（Move to worktree 依赖；漏白名单会被 worker 静默丢弃）', () => {
     const command = { type: 'release-parent', identity: parent };
     expect(parseAgentCommand(command)).toEqual(command);
+    const ifIdle = { type: 'release-parent', identity: parent, ifIdle: true, requestId: 'req-1' };
+    expect(parseAgentCommand(ifIdle)).toEqual(ifIdle);
     expect(parseAgentCommand({ type: 'release-parent' })).toBeNull();
+    expect(parseAgentCommand({ ...command, ifIdle: false })).toBeNull();
+    expect(parseAgentCommand({ ...command, requestId: '' })).toBeNull();
+    expect(parseAgentCommand({ ...command, extra: 1 })).toBeNull();
+
+    const result = {
+      type: 'parent-release-result',
+      identity: parent,
+      requestId: 'req-1',
+      released: false,
+    };
+    expect(parseAgentWorkerEvent(result)).toEqual(result);
+    expect(parseAgentWorkerEvent({ ...result, released: 'no' })).toBeNull();
+    expect(parseAgentWorkerEvent({ ...result, requestId: '' })).toBeNull();
+    expect(parseAgentWorkerEvent({ ...result, extra: true })).toBeNull();
   });
 
   it('spawn-parent 携 subagentModels:合法通过,坏条目整条拒绝', () => {

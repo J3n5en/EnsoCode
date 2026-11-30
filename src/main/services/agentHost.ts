@@ -559,7 +559,13 @@ export function startAgentWorker(options: { restartCheckpointFile?: string } = {
         pluginAgents.settle(event)
       )
         return;
-      if (settleCompletion(event) || settleChoice(event) || settleRotateSession(event)) return;
+      if (
+        settleCompletion(event) ||
+        settleChoice(event) ||
+        settleRotateSession(event) ||
+        settleIdleRelease(event)
+      )
+        return;
       onEvent?.(event);
     }
   });
@@ -2890,6 +2896,24 @@ export function reloadSession(sessionId: string): Promise<SessionReloadResult> {
   return pending;
 }
 
+export interface IdleReleaseResult {
+  ok: boolean;
+  released: boolean;
+  error?: string;
+}
+
+/** 仅空闲释放等待者：requestId → resolve。由 worker 的 parent-release-result 或 worker 退出唤醒 */
+const pendingIdleReleases = new Map<string, (result: IdleReleaseResult) => void>();
+
+function settleIdleRelease(event: AgentWorkerEvent): boolean {
+  if (event.type !== 'parent-release-result') return false;
+  const resolve = pendingIdleReleases.get(event.requestId);
+  if (!resolve) return true;
+  pendingIdleReleases.delete(event.requestId);
+  resolve({ ok: true, released: event.released });
+  return true;
+}
+
 /** release 等待者：sessionId → resolve。parent-ended / parent-rejected 回流或 worker 退出时唤醒 */
 const releaseWaiters = new Map<string, (() => void)[]>();
 
@@ -2905,6 +2929,9 @@ function resolveAllReleaseWaiters(): void {
   const waiters = [...releaseWaiters.values()].flat();
   releaseWaiters.clear();
   for (const resolve of waiters) resolve();
+  const idleResolvers = [...pendingIdleReleases.values()];
+  pendingIdleReleases.clear();
+  for (const resolve of idleResolvers) resolve({ ok: true, released: true });
 }
 
 /**
@@ -2952,6 +2979,48 @@ export function releaseParentSession(
       ...(releaseWaiters.get(identity.sessionId) ?? []),
       done,
     ]);
+  });
+}
+
+/**
+ * 仅在 worker 权威判定父会话彻底空闲时释放：忙时绝不 abort，返回 { ok: true, released: false }
+ * 让调用方留在待释放集合中，等本轮结束后重试。
+ */
+export function releaseParentSessionIfIdle(identity: SessionIdentity): Promise<IdleReleaseResult> {
+  if (
+    !workerReady &&
+    !('parent' in identity) &&
+    !commandsPending.some(
+      (command) =>
+        command.type === 'spawn-parent' &&
+        command.identity.sessionId === identity.sessionId &&
+        command.identity.generation === identity.generation
+    )
+  ) {
+    return Promise.resolve({ ok: true, released: true });
+  }
+  const requestId = randomUUID();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      if (!pendingIdleReleases.delete(requestId)) return;
+      resolve({ ok: false, released: false, error: 'release timed out' });
+    }, 8000);
+    timer.unref?.();
+    pendingIdleReleases.set(requestId, (result) => {
+      clearTimeout(timer);
+      resolve(result);
+    });
+    const posted = sendAgentCommand({
+      type: 'release-parent',
+      identity,
+      ifIdle: true,
+      requestId,
+    });
+    if (!posted.ok) {
+      clearTimeout(timer);
+      pendingIdleReleases.delete(requestId);
+      resolve({ ok: false, released: false, error: posted.error });
+    }
   });
 }
 

@@ -1649,6 +1649,34 @@ export class SessionSupervisor {
     }
   }
 
+  /** 仅空闲释放（如秘书技能/工具/档案变更后重建）的权威忙判：绝不打断正在跑、即将跑、或等人的回合 */
+  private isParentBusyForIdleRelease(managed: ManagedSession): boolean {
+    const id = managed.identity.sessionId;
+    return (
+      managed.status === 'running' ||
+      managed.session.isStreaming ||
+      managed.session.isRetrying ||
+      managed.session.isCompacting ||
+      managed.session.pendingMessageCount > 0 ||
+      managed.currentTurnId !== undefined ||
+      managed.settlePending === true ||
+      managed.roundPending === true ||
+      Boolean(managed.compaction) ||
+      Boolean(managed.pendingCompact) ||
+      managed.pendingBranch !== undefined ||
+      Boolean(managed.pendingVerifications) ||
+      (managed.queuedPrompts?.length ?? 0) > 0 ||
+      (managed.steerDeliveries?.length ?? 0) > 0 ||
+      managed.gate.snapshot().length > 0 ||
+      managed.asks.snapshot().length > 0 ||
+      hasPendingCalls(managed) ||
+      managed.pendingTaskReminders.length > 0 ||
+      (managed.workflowRuns?.size ?? 0) > 0 ||
+      (this.pendingCommands.get(id) ?? 0) > 1 ||
+      this.workspaceSwitch.isLocked(id)
+    );
+  }
+
   /** 释放父会话：中断 + 销毁 worker 侧会话树，jsonl 留盘。下游靠 parent-ended 把 started
    *  清回 false，之后可携新 cwd + resumeFile 重新 spawn（Move to worktree / 闲置回收后再点开）。 */
   private async releaseParent(managed: ManagedSession, reason: string): Promise<void> {
@@ -2922,9 +2950,45 @@ export class SessionSupervisor {
           });
         return;
       }
-      case 'release-parent':
+      case 'release-parent': {
+        if (command.ifIdle) {
+          const managed = this.sessions.get(command.identity.sessionId);
+          if (!managed || !isSameGeneration(managed.identity, command.identity)) {
+            if (command.requestId) {
+              this.options.emit({
+                type: 'parent-release-result',
+                identity: command.identity,
+                requestId: command.requestId,
+                released: true,
+              });
+            }
+            return;
+          }
+          if (this.isParentBusyForIdleRelease(managed)) {
+            if (command.requestId) {
+              this.options.emit({
+                type: 'parent-release-result',
+                identity: command.identity,
+                requestId: command.requestId,
+                released: false,
+              });
+            }
+            return;
+          }
+          await this.releaseParent(managed, 'released');
+          if (command.requestId) {
+            this.options.emit({
+              type: 'parent-release-result',
+              identity: command.identity,
+              requestId: command.requestId,
+              released: true,
+            });
+          }
+          return;
+        }
         await this.releaseParent(this.must(command.identity), 'released');
         return;
+      }
     }
   }
 
