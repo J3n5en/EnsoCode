@@ -270,9 +270,9 @@ describe('Memory Studio pure layout & analytics helpers', () => {
     ]);
 
     // 空间分组分类与同名空间短标识区分
-    expect(classifySpaceGroup({ kind: 'chat', label: '成员：Jason' })).toBe('member');
-    expect(classifySpaceGroup({ kind: 'chat', label: '群：enso bot' })).toBe('group');
-    expect(classifySpaceGroup({ kind: 'bot', label: '秘书' })).toBe('bot');
+    expect(classifySpaceGroup({ kind: 'bot' })).toBe('member');
+    expect(classifySpaceGroup({ kind: 'chat' })).toBe('group');
+    expect(classifySpaceGroup({ kind: 'project' })).toBe('project');
     const subs = buildDuplicateSubLabels([
       { spaceId: 'bot:sec-alpha1234', label: '秘书' },
       { spaceId: 'bot:sec-beta5678', label: '秘书' },

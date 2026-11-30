@@ -8,19 +8,18 @@ import { ChevronDown, ChevronUp, Flame, Pin, Search, X } from 'lucide-react';
 import * as React from 'react';
 import { cn } from '@/lib/utils';
 
-export type SpaceFilterGroup = 'all' | 'project' | 'group' | 'member' | 'bot';
+export type SpaceFilterGroup = 'all' | 'project' | 'group' | 'member';
 
 const HOT_SPACE_LIMIT = 6;
 const COMPACT_INLINE_THRESHOLD = 7;
 
+/** 按 Main 的空间前缀分组：bot: 是成员私有空间，chat: 是群共享空间，秘书/临时会话属于 proj: */
 export function classifySpaceGroup(
-  sp: Pick<MemoryV2SpaceSummary, 'kind' | 'label'>
+  sp: Pick<MemoryV2SpaceSummary, 'kind'>
 ): Exclude<SpaceFilterGroup, 'all'> | 'global' {
-  if (sp.kind === 'global') return 'global';
-  if (sp.kind === 'project') return 'project';
-  if (sp.kind === 'bot') return 'bot';
-  if (sp.label.startsWith('成员：') || sp.label.startsWith('成员:')) return 'member';
-  return 'group';
+  if (sp.kind === 'bot') return 'member';
+  if (sp.kind === 'chat') return 'group';
+  return sp.kind;
 }
 
 export function buildDuplicateSubLabels(
@@ -64,16 +63,17 @@ const SORT_LABELS: readonly { id: MemoryV2SpaceSortMode; label: string }[] = [
 const GROUP_LABELS: readonly { id: SpaceFilterGroup; label: string }[] = [
   { id: 'all', label: '全部' },
   { id: 'project', label: '项目' },
-  { id: 'group', label: '群聊与会话' },
+  { id: 'group', label: '群聊' },
   { id: 'member', label: '成员' },
-  { id: 'bot', label: '秘书与机器人' },
 ];
 
 /**
  * Memory Studio 单行空间切换条 + 可搜索分组弹层：
  * - 空间数 ≤7 时直接单行平铺，零多余按钮；
  * - 空间数 >7 时顶部始终保持 1 行（全局 + 若选了冷门空间临时置顶 + 活跃 Top 6），
- *   右侧「全部 N」展开搜索、按类型筛选与排序切换（活跃度 / 最近 / 笔记数）。
+ *   右侧「全部 N」展开搜索、按类型筛选与排序切换（活跃度 / 最近 / 笔记数）；
+ * - 空间数 ≤7 但窄宽度放不下时，同样给出「全部 N」入口；
+ * - 排序切换只作用于弹层列表，单行热空间始终按活跃度。
  */
 export function MemorySpaceBar({
   spaces,
@@ -89,7 +89,10 @@ export function MemorySpaceBar({
   const [kindFilter, setKindFilter] = React.useState<SpaceFilterGroup>('all');
   const [filterText, setFilterText] = React.useState('');
   const rootRef = React.useRef<HTMLDivElement | null>(null);
+  const rowRef = React.useRef<HTMLDivElement | null>(null);
+  const toggleRef = React.useRef<HTMLButtonElement | null>(null);
   const inputRef = React.useRef<HTMLInputElement | null>(null);
+  const [rowOverflowing, setRowOverflowing] = React.useState(false);
 
   const enriched = React.useMemo(
     () =>
@@ -112,8 +115,9 @@ export function MemorySpaceBar({
     [spaces]
   );
 
+  const byActivity = React.useMemo(() => sortMemorySpaces(enriched, 'activity'), [enriched]);
   const sorted = React.useMemo(() => sortMemorySpaces(enriched, sortBy), [enriched, sortBy]);
-  const duplicateSubs = React.useMemo(() => buildDuplicateSubLabels(sorted), [sorted]);
+  const duplicateSubs = React.useMemo(() => buildDuplicateSubLabels(enriched), [enriched]);
 
   const maxActivity = React.useMemo(() => {
     let max = 0.01;
@@ -133,7 +137,9 @@ export function MemorySpaceBar({
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPopoverOpen(false);
+      if (e.key !== 'Escape') return;
+      setPopoverOpen(false);
+      toggleRef.current?.focus();
     };
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
@@ -149,15 +155,14 @@ export function MemorySpaceBar({
     }
   }, [popoverOpen]);
 
-  if (sorted.length === 0) return null;
-
-  const compactMode = sorted.length > COMPACT_INLINE_THRESHOLD;
-  const globalSpace = sorted.find((s) => s.spaceId === 'global') ?? null;
-  const nonGlobal = sorted.filter((s) => s.spaceId !== 'global');
+  const compactMode = byActivity.length > COMPACT_INLINE_THRESHOLD;
+  const globalSpace = byActivity.find((s) => s.spaceId === 'global') ?? null;
+  const nonGlobal = byActivity.filter((s) => s.spaceId !== 'global');
   const topHot = compactMode ? nonGlobal.slice(0, HOT_SPACE_LIMIT) : nonGlobal;
-  const activeSpace = sorted.find((s) => s.spaceId === activeSpaceId) ?? sorted[0];
+  const activeSpace = byActivity.find((s) => s.spaceId === activeSpaceId) ?? byActivity[0];
   const isColdSelected =
     compactMode &&
+    activeSpace !== undefined &&
     activeSpace.spaceId !== 'global' &&
     !topHot.some((s) => s.spaceId === activeSpace.spaceId);
 
@@ -166,13 +171,28 @@ export function MemorySpaceBar({
     ...(isColdSelected ? [activeSpace] : []),
     ...topHot,
   ];
+  const inlineKey = inlineSpaces.map((s) => s.spaceId).join('|');
+
+  // 单行放不下（窄宽度）时也要露出「全部」入口，否则被裁掉的空间无从点选
+  React.useLayoutEffect(() => {
+    const el = rowRef.current;
+    if (!el || !inlineKey) return;
+    const measure = () => setRowOverflowing(el.scrollWidth > el.clientWidth + 1);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [inlineKey]);
+
+  if (!activeSpace) return null;
+  const showAllToggle = compactMode || rowOverflowing;
 
   const groupCounts: Record<SpaceFilterGroup, number> = {
     all: sorted.length,
     project: 0,
     group: 0,
     member: 0,
-    bot: 0,
   };
   for (const sp of sorted) {
     const g = classifySpaceGroup(sp);
@@ -187,7 +207,7 @@ export function MemorySpaceBar({
   });
 
   const sections =
-    kindFilter === 'all' && !needle && filtered.length > 8
+    sortBy === 'activity' && kindFilter === 'all' && !needle && filtered.length > 8
       ? [
           { title: '高活跃推荐', items: filtered.slice(0, 8) },
           { title: '其余空间', items: filtered.slice(8) },
@@ -209,6 +229,11 @@ export function MemorySpaceBar({
       ref={rootRef}
       data-enso="memory-space-bar"
       className="relative border-b border-border/60 bg-background"
+      onBlur={(e) => {
+        // 只在焦点明确移到空间条之外时收起；点弹层空白处 relatedTarget 为 null，交给 mousedown 判定
+        const next = e.relatedTarget as Node | null;
+        if (popoverOpen && next && !e.currentTarget.contains(next)) setPopoverOpen(false);
+      }}
     >
       {/* 单行固定空间条 */}
       <div className="flex items-center gap-1.5 px-4 py-2">
@@ -216,7 +241,11 @@ export function MemorySpaceBar({
           空间视角
         </span>
 
-        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div
+          ref={rowRef}
+          data-enso="memory-space-row"
+          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
           {inlineSpaces.map((sp) => {
             const active = sp.spaceId === activeSpace.spaceId;
             const pinnedCold = isColdSelected && sp.spaceId === activeSpace.spaceId;
@@ -252,8 +281,9 @@ export function MemorySpaceBar({
           })}
         </div>
 
-        {compactMode && (
+        {showAllToggle && (
           <button
+            ref={toggleRef}
             type="button"
             data-enso="memory-space-all-toggle"
             aria-expanded={popoverOpen}
@@ -276,7 +306,7 @@ export function MemorySpaceBar({
       </div>
 
       {/* 可搜索分组弹层 */}
-      {compactMode && popoverOpen && (
+      {showAllToggle && popoverOpen && (
         <div
           data-enso="memory-space-popover"
           className="border-t border-border/60 bg-muted/20 px-4 py-3"
@@ -290,6 +320,12 @@ export function MemorySpaceBar({
                 type="text"
                 value={filterText}
                 onChange={(e) => setFilterText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && filtered[0]) {
+                    e.preventDefault();
+                    handlePick(filtered[0]);
+                  }
+                }}
                 placeholder={`搜索 ${sorted.length} 个空间…`}
                 className="h-7 w-full rounded-md bg-background pl-8 pr-7 text-[12px] text-foreground placeholder:text-muted-foreground ring-1 ring-inset ring-border/80 focus:outline-none focus:ring-teal-500/60"
               />
@@ -332,7 +368,7 @@ export function MemorySpaceBar({
           </div>
 
           {/* 类型筛选胶囊 */}
-          <div className="mt-2 flex flex-wrap items-center gap-1">
+          <div data-enso="memory-space-filters" className="mt-2 flex flex-wrap items-center gap-1">
             {GROUP_LABELS.filter(({ id }) => id === 'all' || groupCounts[id] > 0).map(
               ({ id, label }) => {
                 const on = kindFilter === id;
@@ -381,6 +417,7 @@ export function MemorySpaceBar({
                         <button
                           key={sp.spaceId}
                           type="button"
+                          data-enso="memory-space-option"
                           onClick={() => handlePick(sp)}
                           className={cn(
                             'flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors ring-1 ring-inset',
