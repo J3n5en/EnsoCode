@@ -25,6 +25,7 @@ import {
   Loader2,
   Orbit,
   Plus,
+  Radar,
   RotateCcw,
   Save,
   Search,
@@ -88,6 +89,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
     relPath: string;
   } | null>(null);
   const [activeDoc, setActiveDoc] = React.useState<MemoryV2Doc | null>(null);
+  const [spaceDreamBusy, setSpaceDreamBusy] = React.useState(false);
   const [docLoading, setDocLoading] = React.useState(false);
 
   // 编辑态（默认预览，阅读更直观）
@@ -224,6 +226,44 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
       abstractDraft !== activeDoc.abstract ||
       keywordsDraft !== activeDoc.keywords.join(', ') ||
       bodyDraft !== activeDoc.body);
+
+  const handleDeepDreamSpace = React.useCallback(
+    async (space: MemoryV2SpaceSummary) => {
+      setSpaceDreamBusy(true);
+      try {
+        const res = await window.electronAPI.memory.v2.dreamNow({
+          mode: 'deep',
+          spaceId: space.spaceId,
+        });
+        if (res.ok) {
+          const metricsSuffix =
+            typeof res.stepsExecuted === 'number'
+              ? `（${res.stepsExecuted} 步 · 代码核验 ${res.codeChecks ?? 0} 次）`
+              : '';
+          addToast({
+            type: 'success',
+            title:
+              res.stage2Applied > 0
+                ? `「${space.label}」深度整理完成：更新 ${res.stage2Applied} 篇记忆`
+                : `「${space.label}」深度整理完成：暂无需要更新的内容`,
+            description: `${res.summary}${metricsSuffix}`,
+          });
+          await loadStudioData();
+        } else {
+          addToast({
+            type: 'error',
+            title: `「${space.label}」深度整理未完成`,
+            description: res.error ?? res.summary,
+          });
+        }
+      } finally {
+        setSpaceDreamBusy(false);
+      }
+    },
+    [loadStudioData]
+  );
+
+  const isSpaceDreamRunning = spaceDreamBusy || stats?.dreamProgress?.mode === 'deep';
 
   const handleSave = React.useCallback(async () => {
     if (!activeDoc || !bodyDraft.trim()) return;
@@ -736,6 +776,30 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                 sp.docs[0] ? { spaceId: sp.spaceId, relPath: sp.docs[0].relPath } : null
               );
             }}
+            trailingAction={
+              activeSpace && activeSpace.docCount > 0 ? (
+                <button
+                  type="button"
+                  data-enso="memory-space-deep-dream"
+                  disabled={isSpaceDreamRunning}
+                  onClick={() => void handleDeepDreamSpace(activeSpace)}
+                  title={`仅对「${activeSpace.label}」空间执行多轮深度核验与瘦身整理`}
+                  className={cn(
+                    'inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ring-1 ring-inset',
+                    isSpaceDreamRunning
+                      ? 'cursor-not-allowed bg-muted/60 text-muted-foreground ring-border/60'
+                      : 'bg-background text-teal-700 ring-teal-500/30 hover:bg-teal-500/10 dark:text-teal-300'
+                  )}
+                >
+                  {isSpaceDreamRunning ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Radar className="h-3 w-3" />
+                  )}
+                  <span>{isSpaceDreamRunning ? '整理中…' : '深度整理此空间'}</span>
+                </button>
+              ) : null
+            }
           />
         )}
 

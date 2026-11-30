@@ -13,6 +13,8 @@ import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Complete } from '../memory/distill';
 import {
+  AGENTIC_MEMORY_READ_CHUNK_CHARS,
+  formatAgenticMemoryReadChunk,
   resolveSafeProjectPath,
   runAgenticDream,
   sandboxCodeFind,
@@ -1461,5 +1463,152 @@ describe('L2 sessionSearch & v1→v2 Migration', () => {
     expect(DREAM_STAGE2_SYSTEM_PROMPT).toContain('[LARGE_AGGREGATE');
     expect(DREAM_STAGE2_SYSTEM_PROMPT).toContain('[[target/file.md]]');
     store.close();
+  });
+
+  it('深度整理 memory_read 支持 offset 分段翻页读完 10k 长文，且每页不超工具截断上限', () => {
+    const body = Array.from(
+      { length: 30 },
+      (_, i) => `## 专题 ${i + 1}\n${'详细记录背景、原因与验证结论。'.repeat(18)}`
+    ).join('\n\n');
+    expect(body.length).toBeGreaterThan(DREAM_LARGE_AGGREGATE_CHARS);
+
+    const doc = {
+      relPath: 'decisions/v1-decisions.md',
+      title: '历史决策汇总',
+      abstract: 'v1 迁移汇总',
+      keywords: ['v1', '决策'],
+      source: 'migrated' as const,
+      usageCount: 0,
+      body,
+    };
+
+    const page1 = formatAgenticMemoryReadChunk(doc, 0);
+    expect(page1).toContain(`[LARGE_AGGREGATE: ${body.length} chars]`);
+    expect(page1).toContain('headings: 专题 1 | 专题 2');
+    expect(page1).toContain('hasMore=true');
+    expect(page1.length).toBeLessThan(3_200);
+
+    // 沿 nextOffset 翻页，应能完整覆盖至 EOF，且不会无限循环
+    let offset = 0;
+    let pages = 0;
+    let lastChunk = '';
+    while (pages < 20) {
+      lastChunk = formatAgenticMemoryReadChunk(doc, offset, AGENTIC_MEMORY_READ_CHUNK_CHARS);
+      pages += 1;
+      expect(lastChunk.length).toBeLessThan(3_200);
+      const nextMatch = lastChunk.match(/nextOffset=(\d+)/);
+      if (!nextMatch) break;
+      const nextOffset = Number(nextMatch[1]);
+      expect(nextOffset).toBeGreaterThan(offset);
+      offset = nextOffset;
+    }
+    expect(pages).toBeGreaterThanOrEqual(3);
+    expect(lastChunk).toContain('| EOF]');
+    expect(lastChunk).toContain('专题 30');
+  });
+
+  it('runDreamNow({ mode: deep, spaceId }) 仅定向整理指定空间，支持分页读大文件并放宽拆解新建配额', async () => {
+    const dir = makeTempDir('enso-target-space-deep-');
+    const hugeBody = Array.from(
+      { length: 24 },
+      (_, i) => `## 旧决策 ${i + 1}\n${'这是历史迁移的大段记录文本内容。'.repeat(18)}`
+    ).join('\n\n');
+
+    let step = 0;
+    const seenPrompts: string[] = [];
+    const svc = new MemoryV2Service({
+      memoryRoot: () => dir,
+      sessionsDir: () => path.join(dir, 'sessions'),
+      llmResolver: async () => async (_sys, user) => {
+        seenPrompts.push(user);
+        step += 1;
+        if (step === 1) {
+          return JSON.stringify({
+            action: 'memory_read',
+            path: 'decisions/v1-decisions.md',
+            offset: 0,
+          });
+        }
+        if (step === 2) {
+          const nextMatch = user.match(/nextOffset=(\d+)/);
+          const nextOffset = nextMatch ? Number(nextMatch[1]) : 2400;
+          return JSON.stringify({
+            action: 'memory_read',
+            path: 'decisions/v1-decisions.md',
+            offset: nextOffset,
+          });
+        }
+        if (step === 3) {
+          // 含 LARGE_AGGREGATE 的定向空间单轮允许拆出 3 篇新专题（超过默认 2 篇）
+          return JSON.stringify({
+            actions: [
+              {
+                action: 'memory_write',
+                path: 'decisions/topic-a.md',
+                title: '专题 A',
+                abstract: '拆出专题 A',
+                body: '从 v1 拆出的专题 A，关联 [[decisions/topic-b.md]]。',
+                reason: '拆分巨型汇总',
+              },
+              {
+                action: 'memory_write',
+                path: 'decisions/topic-b.md',
+                title: '专题 B',
+                abstract: '拆出专题 B',
+                body: '从 v1 拆出的专题 B。',
+                reason: '拆分巨型汇总',
+              },
+              {
+                action: 'memory_write',
+                path: 'decisions/topic-c.md',
+                title: '专题 C',
+                abstract: '拆出专题 C',
+                body: '从 v1 拆出的专题 C。',
+                reason: '拆分巨型汇总',
+              },
+            ],
+          });
+        }
+        return JSON.stringify({ action: 'finish', summary: '已定向拆解 3 个专题' });
+      },
+      transcriptReader: async () => [],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+    });
+
+    // 其他更大的空间（按默认排序本会排在前面）
+    for (let s = 1; s <= 4; s++) {
+      for (let d = 1; d <= 5; d++) {
+        svc.getStore().writeDoc({
+          spaceId: `proj:other-${s}`,
+          relPath: `experiences/doc-${d}.md`,
+          title: `其他空间 ${s}-${d}`,
+          body: '不应被定向整理触碰',
+          source: 'observed',
+          allowResurrect: true,
+        });
+      }
+    }
+    // 目标空间：含 1 篇超大 v1 聚合
+    svc.getStore().writeDoc({
+      spaceId: 'proj:target',
+      relPath: 'decisions/v1-decisions.md',
+      title: '历史决策汇总',
+      body: hugeBody,
+      source: 'migrated',
+      allowResurrect: true,
+    });
+
+    const res = await svc.runDreamNow({ mode: 'deep', spaceId: 'proj:target' });
+    expect(res.ok).toBe(true);
+    expect(res.stage2Applied).toBe(3);
+    // 只处理了 proj:target，绝不碰其他空间
+    expect(seenPrompts[0]).toContain('SPACE: proj:target');
+    expect(seenPrompts.some((p) => p.includes('SPACE: proj:other-'))).toBe(false);
+    // 第二页工具回包包含翻页后的 CHUNK
+    expect(seenPrompts[1]).toContain('hasMore=true, nextOffset=');
+    expect(seenPrompts[2]).toContain('[CHUNK ');
+    expect(svc.getStore().readDoc('proj:target', 'decisions/topic-c.md')).not.toBeNull();
+    svc.close();
   });
 });

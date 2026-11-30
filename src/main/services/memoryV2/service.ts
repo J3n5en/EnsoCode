@@ -532,12 +532,16 @@ export class MemoryV2Service {
     return payload.toEntryId;
   }
 
-  async runDreamNow(opts: { mode?: 'auto' | 'fast' | 'deep' } = {}): Promise<MemoryV2DreamResult> {
+  async runDreamNow(
+    opts: { mode?: 'auto' | 'fast' | 'deep'; spaceId?: string } = {}
+  ): Promise<MemoryV2DreamResult> {
     if (this.dreamRunning) return this.dreamRunning;
     let trackedProgress = false;
     this.dreamRunning = (async () => {
       const requestedMode = opts.mode ?? 'auto';
+      const targetSpaceId = asNonEmptyString(opts.spaceId);
       const useDeep =
+        Boolean(targetSpaceId) ||
         requestedMode === 'deep' ||
         (requestedMode === 'auto' && this.deps.isDeepDreamEnabled?.() === true);
       const complete = await this.deps.llmResolver();
@@ -560,7 +564,8 @@ export class MemoryV2Service {
           mode: 'deep',
           phase: 'stage1',
           completedSpaces: 0,
-          totalSpaces: 0,
+          totalSpaces: targetSpaceId ? 1 : 0,
+          ...(targetSpaceId ? { currentSpaceId: targetSpaceId } : {}),
           currentStep: 0,
           maxSteps: 8,
           codeChecks: 0,
@@ -573,7 +578,8 @@ export class MemoryV2Service {
         ? await runAgenticDreamCycle(this.getStore(), this.deps.transcriptReader, complete, {
             sessionsDir: this.deps.sessionsDir(),
             projectRootResolver: this.deps.projectRootResolver,
-            auditExistingWhenIdle: requestedMode === 'deep',
+            auditExistingWhenIdle: requestedMode === 'deep' || Boolean(targetSpaceId),
+            ...(targetSpaceId ? { targetSpaceId } : {}),
             onProgress: (progress) => {
               this.dreamProgress = progress;
               this.notify();

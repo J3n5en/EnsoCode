@@ -252,7 +252,11 @@ export function registerMemoryHandlers(): void {
       const req = asRecord(raw);
       const mode =
         req?.mode === 'fast' || req?.mode === 'deep' || req?.mode === 'auto' ? req.mode : 'auto';
-      return getMemoryV2Service().runDreamNow({ mode });
+      const spaceId = asNonEmptyString(req?.spaceId);
+      return getMemoryV2Service().runDreamNow({
+        mode,
+        ...(spaceId ? { spaceId } : {}),
+      });
     }
   );
 
