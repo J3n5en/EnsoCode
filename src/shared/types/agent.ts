@@ -1163,6 +1163,10 @@ export interface ContextOccupancy {
   compactionTokensAfter?: number;
   /** 七类拆分条目（系统、工具、技能、指令、读入文件、工具输出、会话）；缺省时面板只显示分桶 */
   parts?: ContextPart[];
+  /** 当前分支上的压缩次数；旧快照缺省 */
+  compactionCount?: number;
+  /** 最近一次压缩的时刻（epoch ms）；没压缩过或条目无时间戳时缺省 */
+  lastCompactionAt?: number;
 }
 
 /** worker 按完整消息记录算的会话用量（手机只持有尾窗消息，靠它显示全量） */
@@ -1995,6 +1999,8 @@ export interface TokenUsage {
   output: number;
   cacheRead: number;
   cacheWrite: number;
+  /** pi 按目录价算的本步费用（USD）；价格未知（pi 记 0）时缺省 */
+  cost?: number;
 }
 
 /** 一条 assistant step 的性能读数（hover 操作条显示；由渲染层从 timing 现算） */
@@ -2405,6 +2411,8 @@ export type AgentWorkerEvent =
       error?: string;
       /** running 时带上当前回合 id：Main 退出记录靠它把中断归到具体一轮 */
       turnId?: string;
+      /** idle 时：这一轮以静默收口（同 turn-completed.silent），renderer 不为它标未读 */
+      silent?: true;
     }
   | {
       type: 'message-upsert';
@@ -3356,7 +3364,9 @@ export function parseContextOccupancy(value: unknown): ContextOccupancy | null {
       !(typeof value.contextWindow === 'number' && value.contextWindow > 0)) ||
     (value.percent !== undefined && !isSequence(value.percent)) ||
     (value.compactionEntryId !== undefined && !isNonEmptyString(value.compactionEntryId)) ||
-    (value.compactionTokensAfter !== undefined && !isSequence(value.compactionTokensAfter))
+    (value.compactionTokensAfter !== undefined && !isSequence(value.compactionTokensAfter)) ||
+    (value.compactionCount !== undefined && !isSequence(value.compactionCount)) ||
+    (value.lastCompactionAt !== undefined && !isSequence(value.lastCompactionAt))
   ) {
     return null;
   }

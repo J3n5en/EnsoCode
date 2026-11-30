@@ -208,7 +208,7 @@ describe('projectMessage', () => {
       api: 'anthropic-messages',
       provider: 'anthropic',
       model: 'claude',
-      usage: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, cost: { total: 9 } },
+      usage: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, cost: { input: 1, total: 9 } },
       stopReason: 'stop',
       timestamp: 123,
     });
@@ -218,11 +218,24 @@ describe('projectMessage', () => {
       model: 'claude',
       stopReason: 'stop',
       timestamp: 123,
-      usage: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 },
+      usage: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, cost: 9 },
     });
     expect(projected).not.toHaveProperty('api');
     expect(projected).not.toHaveProperty('provider');
-    expect(projected?.usage).not.toHaveProperty('cost');
+  });
+
+  it.each([
+    ['价格未知记 0', { total: 0 }],
+    ['非有限数', { total: Number.NaN }],
+    ['没有 total', { input: 1 }],
+    ['没有 cost', undefined],
+  ])('usage 费用不可用（%s）时不带 cost', (_label, cost) => {
+    const projected = projectMessage({
+      role: 'assistant',
+      content: [],
+      usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, cost },
+    });
+    expect(projected?.usage).toEqual({ input: 1, output: 2, cacheRead: 0, cacheWrite: 0 });
   });
 
   it('model 只透出 assistant 的字符串值', () => {

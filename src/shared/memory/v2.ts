@@ -89,6 +89,20 @@ export interface MemoryV2SpaceSummary {
   }[];
 }
 
+export interface MemoryV2DreamProgress {
+  mode: 'fast' | 'deep';
+  phase: 'stage1' | 'verifying' | 'finalizing';
+  completedSpaces: number;
+  totalSpaces: number;
+  currentSpaceId?: string;
+  currentStep: number;
+  maxSteps: number;
+  codeChecks: number;
+  appliedChanges: number;
+  lastAction?: string;
+  startedAt: string;
+}
+
 export interface MemoryV2Stats {
   totalDocs: number;
   totalSpaces: number;
@@ -98,6 +112,8 @@ export interface MemoryV2Stats {
   pendingSessions: number;
   hasV1Db: boolean;
   v1Migrated: boolean;
+  /** 后台整理（尤其深度整理）正在运行时的实时进度；空闲时为 null/undefined */
+  dreamProgress?: MemoryV2DreamProgress | null;
 }
 
 export interface MemoryV2DiffOp {

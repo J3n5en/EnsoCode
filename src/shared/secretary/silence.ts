@@ -121,6 +121,8 @@ export function turnRequestedSilence(
     }
   }
   if (shouldSilenceTurn(userText, assistantText, called)) return true;
+  // 系统注入的回传（如普通会话收到的 <agent-notification>）被成功 turn_discard：模型判定不必打扰
+  if (isPureSessionUpdate(userText) && calledTurnDiscardSuccessfully(turn)) return true;
   const noTypedUserInput = userText.length === 0;
   // 插件投递（Telegram / GitHub watch / Scheduler 等）在消息流里是 role:'custom' 而非 user；
   // 没有用户手打正文时，调用 silence_turn 或成功调用 turn_discard 都不应弹桌面/手机通知。

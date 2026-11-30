@@ -216,4 +216,52 @@ describe('MemorySettings v2 (极简 3 行设置 + 迁移卡片 + 立即整理)',
     });
     expect(cleanupLegacyModels).toHaveBeenCalledTimes(1);
   });
+
+  it('深度整理后台运行时只在设置页显示实时进度条并禁用触发按钮', async () => {
+    const api = (
+      window as unknown as { electronAPI: { memory: { v2: { stats: ReturnType<typeof vi.fn> } } } }
+    ).electronAPI;
+    api.memory.v2.stats.mockResolvedValue({
+      totalDocs: 8,
+      totalSpaces: 2,
+      diskBytes: 24_576,
+      tombstoneCount: 1,
+      lastDreamAt: null,
+      pendingSessions: 2,
+      hasV1Db: false,
+      v1Migrated: true,
+      dreamProgress: {
+        mode: 'deep',
+        phase: 'verifying',
+        completedSpaces: 1,
+        totalSpaces: 3,
+        currentSpaceId: 'proj:enso',
+        currentStep: 4,
+        maxSteps: 8,
+        codeChecks: 5,
+        appliedChanges: 2,
+        lastAction: 'code_grep(MemoryV2Store)',
+        startedAt: '2026-11-30T15:00:00Z',
+      },
+    });
+
+    await act(async () => {
+      root!.render(<MemorySettings />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const bar = container.querySelector('[data-enso="memory-deep-dream-progress"]');
+    expect(bar).toBeTruthy();
+    expect(bar?.textContent).toContain('空间 2/3（proj:enso）');
+    expect(bar?.textContent).toContain('第 4/8 步');
+    expect(bar?.textContent).toContain('代码核验 5 次');
+    expect(bar?.textContent).toContain('code_grep(MemoryV2Store)');
+
+    const deepBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('深度核验中')
+    );
+    expect(deepBtn?.disabled).toBe(true);
+  });
 });
