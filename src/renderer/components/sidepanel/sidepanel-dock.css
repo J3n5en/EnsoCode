@@ -72,8 +72,10 @@
    空白处必须能拖动窗口，否则用户按着「顶栏」拖不动。
    只在真的升进顶栏行时声明（见 liftsIntoTitleRow）：设置页盖住工作区时面板回落到工作区，
    tab 条虽然被设置页挡住、看上去不在，但 -webkit-app-region:drag 不看遮挡，
-   留着它会把设置页顶部那一条的点击当成拖窗口——插件市场按钮正好落在这一条里。 */
-[data-title-drag] .enso-side-dock .dv-tabs-and-actions-container,
+   留着它会把设置页顶部那一条的点击当成拖窗口——插件市场按钮正好落在这一条里。
+   分屏时也只有和顶栏同一行的分组（data-title-row-group，见 groupPlacement）声明：
+   上下分屏的下面那组 tab 条在面板中段，空白处拖窗口既意外、又抢掉 dockview 拖整组。 */
+[data-title-drag] .enso-side-dock .dv-tabs-and-actions-container:has([data-title-row-group]),
 [data-title-drag] .enso-side-dock-header {
   -webkit-app-region: drag;
 }
