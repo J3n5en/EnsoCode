@@ -238,6 +238,7 @@ import {
   indexCursorTools,
   isCursorModel,
 } from './cursor/sessionBridge';
+import { configureCursorSdkAgentDataDir } from './cursorSdk/provider';
 import { attachCursorSdkBridgeToSession } from './cursorSdk/sessionBridge';
 import {
   installPushedCustomProviders,
@@ -1480,6 +1481,7 @@ export class SessionSupervisor {
   }
 
   constructor(private readonly options: SupervisorOptions) {
+    configureCursorSdkAgentDataDir(this.restartDataDir());
     const restartFile = options.restartCheckpointFile;
     if (restartFile) {
       const archive = path.join(path.dirname(restartFile), RESTART_CHECKPOINT_ARCHIVE);
