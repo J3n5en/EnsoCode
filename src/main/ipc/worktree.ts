@@ -39,6 +39,7 @@ import { getSharedWorktreeRegistry, type WorktreeRegistry } from '../services/wo
 import {
   collectWorktreeStatuses,
   createSessionWorktree,
+  deleteUntouchedSessionBranch,
   rebuildSessionWorktree,
   removeSessionWorktree,
   repoIsClean,
@@ -227,6 +228,7 @@ export async function createConversationWorktree(
     });
     if (activeRoot(conversationId)?.projectId !== projectId) {
       await removeSessionWorktree(record, worktreesRoot());
+      await deleteUntouchedSessionBranch(record);
       return { ok: false, error: 'conversation authority changed' };
     }
     ensureRegistry().set(record);

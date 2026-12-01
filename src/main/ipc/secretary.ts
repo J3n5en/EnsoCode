@@ -212,6 +212,7 @@ function conversationPorts(): Omit<SessionFactoryPorts, 'defaults'> {
       return created.value;
     },
     removeWorktree: (record) => removeRegisteredWorktree(record.conversationId, record),
+    deleteUntouchedBranch: (record) => deleteUntouchedSessionBranch(record),
     writeRow: (row) => {
       const id = String(row.id);
       patchConversationsState((state) => {
@@ -265,7 +266,7 @@ function queuedSessionPorts(): QueuedSessionPorts {
     // 取消排队：没跑过的会话，分支还停在基线上就一起删掉，同名分支能马上重新派发
     removeWorktree: async (record) => {
       await conversations.removeWorktree(record);
-      await deleteUntouchedSessionBranch(record);
+      await conversations.deleteUntouchedBranch(record);
     },
     removeRow: conversations.removeRow,
     removeConversation: conversations.removeConversation,
