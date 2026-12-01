@@ -652,11 +652,16 @@ describe('isCriticalTurn / assessCritical', () => {
     expect(replied.missed).toBe(false);
   });
 
-  it('用户回合完全没有回复记为异常、不计漏报；系统关键事件没回复仍是漏报', () => {
+  it('关键回合完全没有输出（用户或系统同口径）记为未送达、不计决策漏报；静默仍是漏报', () => {
     const none = assessCritical(turn({ origin: 'typed', rawText: '在吗', reaction: 'none' }), []);
     expect(none).toMatchObject({ critical: true, missed: false, noResponse: true });
     const system = assessCritical(turn({ events: [ev('ask-relay')], reaction: 'none' }), []);
-    expect(system).toMatchObject({ missed: true, noResponse: false });
+    expect(system).toMatchObject({ critical: true, missed: false, noResponse: true });
+    const silenced = assessCritical(
+      turn({ events: [ev('ask-relay')], steps: [tool('silence_turn')] }),
+      []
+    );
+    expect(silenced).toMatchObject({ missed: true, noResponse: false });
   });
 });
 

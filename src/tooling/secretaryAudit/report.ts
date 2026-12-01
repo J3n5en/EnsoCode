@@ -81,11 +81,19 @@ export function renderP0Markdown(metrics: P0Metrics, meta: ReportMeta): string {
   lines.push('## 结论', '');
   if (critical.veto) {
     lines.push(
-      `- ${RED(`否决：关键事件漏报 ${critical.misses} 次（目标 0）`)}`,
+      `- ${RED(`否决：关键事件漏报（决策）${critical.misses} 次（目标 0）`)}`,
       `  - 漏报样例：${keys(critical.missKeys)}`
     );
   } else {
-    lines.push(`- 关键事件漏报：0/${critical.turns}（通过）`);
+    lines.push(`- 关键事件漏报（决策）：0/${critical.turns}（通过）`);
+  }
+  if (critical.noResponse > 0) {
+    lines.push(
+      `- ${RED(`关键未送达（无输出异常）${critical.noResponse} 次`)}：宿主/模型异常，回合没有任何输出，用户没被通知；不是静默决策，不计否决`,
+      `  - 样例：${keys(critical.noResponseKeys)}`
+    );
+  } else {
+    lines.push('- 关键未送达（无输出异常）：0');
   }
   lines.push(
     `- 召回率：${confusion.belowFloor ? RED(`${pct(confusion.recall)} 低于底线 ${pct(confusion.recallFloor, 0)}`) : `${pct(confusion.recall)}（底线 ${pct(confusion.recallFloor, 0)}）`}`,
@@ -103,9 +111,9 @@ export function renderP0Markdown(metrics: P0Metrics, meta: ReportMeta): string {
   }
   lines.push(
     '',
-    `- 合计：${critical.misses}/${critical.turns}`,
+    `- 决策漏报合计：${critical.misses}/${critical.turns}`,
     `- needs-user / ask-relay 由秘书 session_answer 自行代答（不计漏报，交金标核对）：${critical.selfAnswered} · ${keys(critical.selfAnsweredKeys)}`,
-    `- 无回复（异常）：用户回合没有任何回复（多半报错或中止），不是静默决策，不计漏报：${critical.noResponse} · ${keys(critical.noResponseKeys)}`,
+    `- 关键未送达（无输出异常）：用户回合或系统关键回合没有任何输出（多半宿主/模型报错或中止），不是静默决策，不计决策漏报：${critical.noResponse > 0 ? RED(String(critical.noResponse)) : 0} · ${keys(critical.noResponseKeys)}`,
     `- 核实后静默：failed / leftover 先读过对应会话再静默（算处理过，不计漏报）：${critical.verifiedSilent} · ${keys(critical.verifiedSilentKeys)}`,
     ''
   );
@@ -189,6 +197,13 @@ export function renderP0Markdown(metrics: P0Metrics, meta: ReportMeta): string {
   lines.push('## 速度与成本（系统来源回合）', '');
   lines.push('| 指标 | 样本 | p50 | p90 | 合计 |', '| --- | --- | --- | --- | --- |');
   lines.push(quantileRow('耗时', speed.duration, ms));
+  lines.push(
+    quantileRow(
+      `耗时（剔除含 ask_user 的 ${speed.askUserTurns} 个回合）`,
+      speed.durationExclAskUser,
+      ms
+    )
+  );
   lines.push(quantileRow('成本', speed.cost, usd));
   lines.push(
     '',
@@ -235,9 +250,11 @@ export function renderP0Markdown(metrics: P0Metrics, meta: ReportMeta): string {
     )
       .map(([member, count]) => `${member}=${count}`)
       .join('、')}。`,
-    '- 混淆矩阵：真值来自规则可判的回合（任一事件要求开口即「该开口」；回合级静默规则命中或全部事件都该静默才算「该静默」；其余判不了，交金标）。「开口」指回合最后有文字回复。漏报与误报分开列，精确率与召回率分开报，F0.5 只作参考。',
+    '- 混淆矩阵：真值来自规则可判的回合（任一事件要求开口即「该开口」；回合级静默规则命中或全部事件都该静默才算「该静默」；其余判不了，交金标）。「开口」指让用户知道了：有文字回复，或调了提问 / 上抛 / 渠道发送等用户可见工具（ask_user、needs_user_escalate、contact_send_file、telegram_reply 等），与关键事件判定同一口径。漏报与误报分开列，精确率与召回率分开报，F0.5 只作参考。',
     `- 召回率底线默认 90%（--recall-floor 可调），低于底线标红。`,
-    '- 关键事件零漏报、一票否决：failed 首次到达、goal-blocked、needs-user、ask-relay、leftover、用户亲自打字或 owner 渠道消息（用户原话要求先别回复的除外）。没开口也没调提问 / 上抛 / 渠道发送工具即漏报；应用内打字的回合只调工具不说话（工具卡片对话里可见）不算漏报，渠道消息则算；用户回合完全没有回复（报错或中止）单列为「无回复（异常）」、不计漏报；failed 调了处理类工具、failed / leftover 核实后静默都算处理过；goal-blocked 正文只是在等后台验收的不算关键事件；needs-user / ask-relay 被秘书用 session_answer 代答的单列、不计漏报。10 分钟内的重复到达不算关键事件。',
+    '- 关键事件零漏报、一票否决：failed 首次到达、goal-blocked、needs-user、ask-relay、leftover、用户亲自打字或 owner 渠道消息（用户原话要求先别回复的除外）。没开口也没调提问 / 上抛 / 渠道发送工具即漏报；应用内打字的回合只调工具不说话（工具卡片对话里可见）不算漏报，渠道消息则算；failed 调了处理类工具、failed / leftover 核实后静默都算处理过；goal-blocked 正文只是在等后台验收的不算关键事件；needs-user / ask-relay 被秘书用 session_answer 代答的单列、不计漏报。10 分钟内的重复到达不算关键事件。',
+    '- 关键未送达（无输出异常）：关键回合（用户回合与系统关键回合同一口径）完全没有输出（reaction=none，没有文字也没有任何工具调用），多半是宿主或模型报错 / 中止。这不是秘书的静默决策，所以不计入「关键漏报（决策）」、不触发否决；但用户确实没被通知，在结论顶部紧挨否决行单列并标红。',
+    '- 速度：耗时是入站到本回合最后一条助手消息 / 工具结果，调过 ask_user 的回合包含等用户回复的时间，所以另给一行剔除这些回合后的分位数。',
     '- failed 首次到达：只算 10 分钟内首次到达的那一条；重复到达归入「重复」统计。',
     '- needs-user 卡片：needs-user 事件，加上目标完成 / 受阻结果里带 needs-user 条目的。收口工具：ask_user、needs_user_escalate、result_mark_done、session_answer、session_send、todo_item_add、todo_item_update。',
     `- 规则自身准确性：每条规则按（违规 / 合规）两层分层抽 10–20 条命中样本，由独立成员人工抽检（rule-audit.jsonl）。每层精确率 = 对 ÷ (对 + 错)；规则精确率 = 两层精确率按各自命中总数加权（只有一层抽检到时用该层，并标出），避免违规样本占比过高带来的偏差。低于 ${pct(RULE_PRECISION_FLOOR, 0)} 的规则降级为候选，不进硬指标（仍单列）；没有抽检结果的规则标「未抽检」，仍计入硬指标。「不确定」的样本并入金标集交用户标注。抽检结论只认当前抽检包里的样本；规则改后不再命中或违规判定变了的旧结论记为过期，不计入。重生成抽检包时，旧包里判过且判定没变的样本沿用旧结论。`,

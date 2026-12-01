@@ -206,6 +206,40 @@ describe('computeP0Metrics', () => {
     });
   });
 
+  it('系统关键回合无输出与用户回合同口径：单列「关键未送达」并标红，不触发否决', () => {
+    const none = turn({ at: 0, events: [ev('failed', { session: 'x' })], reaction: 'none' });
+    const userNone = turn({ at: 20, origin: 'typed', rawText: '在吗', reaction: 'none' });
+    const metrics = computeP0Metrics([none, userNone]);
+    expect(metrics.critical).toMatchObject({
+      turns: 2,
+      misses: 0,
+      veto: false,
+      noResponse: 2,
+      noResponseKeys: [none.key, userNone.key],
+    });
+    const md = renderP0Markdown(metrics, meta);
+    expect(md).not.toContain('否决：关键事件漏报');
+    expect(md).toMatch(/color:#d00">\*\*关键未送达（无输出异常）2 次/);
+    expect(md).toContain(none.key);
+    const clean = renderP0Markdown(computeP0Metrics([]), meta);
+    expect(clean).toContain('关键未送达（无输出异常）：0');
+  });
+
+  it('混淆矩阵的「开口」按 reachedUser：只调 ask_user 也算让用户知道了', () => {
+    const turns = [
+      turn({ at: 0, events: [ev('leftover', { session: 's1' })], steps: [tool('ask_user')] }),
+      turn({
+        at: 20,
+        events: [ev('flush', { tag: 'secretary-flush', session: null })],
+        steps: [tool('needs_user_escalate')],
+      }),
+      turn({ at: 40, events: [ev('leftover', { session: 's2' })], steps: [tool('session_list')] }),
+    ];
+    const { confusion } = computeP0Metrics(turns);
+    expect(confusion).toMatchObject({ tp: 1, fp: 1, fn: 1, tn: 0 });
+    expect(confusion.fnKeys).toEqual([turns[2].key]);
+  });
+
   it('速度与成本按系统回合统计，并按反应分开合计', () => {
     const turns = [
       turn({
@@ -229,6 +263,42 @@ describe('computeP0Metrics', () => {
     expect(speed.cost.total).toBeCloseTo(0.3);
     expect(speed.byReaction.speak.cost).toBeCloseTo(0.2);
     expect(speed.byReaction.silence.cost).toBeCloseTo(0.1);
+  });
+
+  it('耗时另给剔除含 ask_user 回合的分位数', () => {
+    const turns = [
+      turn({
+        at: 0,
+        events: [ev('goal-complete', { session: 'a' })],
+        steps: said(),
+        durationMs: 1000,
+      }),
+      turn({
+        at: 20,
+        events: [ev('goal-complete', { session: 'b' })],
+        steps: said(),
+        durationMs: 3000,
+      }),
+      turn({
+        at: 40,
+        events: [ev('needs-user', { session: 'c' })],
+        steps: [tool('ask_user'), text('好')],
+        durationMs: 3_600_000,
+      }),
+    ];
+    const { speed } = computeP0Metrics(turns);
+    expect(speed.duration).toMatchObject({ n: 3, p90: 3_600_000 });
+    expect(speed.askUserTurns).toBe(1);
+    expect(speed.durationExclAskUser).toMatchObject({ n: 2, p50: 1000, p90: 3000 });
+    expect(renderP0Markdown(computeP0Metrics(turns), meta)).toContain(
+      '剔除含 ask_user 的 1 个回合'
+    );
+    expect(computeP0Metrics([]).speed.durationExclAskUser).toEqual({
+      n: 0,
+      p50: null,
+      p90: null,
+      total: 0,
+    });
   });
 
   it('抽检精确率 <95% 的规则降级为候选，不进硬指标', () => {

@@ -86,7 +86,7 @@ export interface RuleSummary {
 }
 
 export interface Confusion {
-  /** 该开口且开口 */
+  /** 该开口且开口（「开口」= reachedUser：文字回复或调了提问 / 上抛 / 渠道发送等用户可见工具） */
   tp: number;
   /** 该开口却没开口（漏报） */
   fn: number;
@@ -128,7 +128,7 @@ export interface P0Metrics {
     missKeys: string[];
     selfAnswered: number;
     selfAnsweredKeys: string[];
-    /** 用户回合完全没有回复（异常），不计漏报 */
+    /** 关键未送达：关键回合（用户或系统）没有任何输出（宿主/模型异常），不计决策漏报，单列标红 */
     noResponse: number;
     noResponseKeys: string[];
     /** failed / leftover 先读过对应会话核实再静默，算处理过，不计漏报 */
@@ -187,6 +187,9 @@ export interface P0Metrics {
   };
   speed: {
     duration: Quantiles;
+    /** 剔除调过 ask_user 的回合（耗时含等用户回复）后的耗时分位数 */
+    durationExclAskUser: Quantiles;
+    askUserTurns: number;
     cost: Quantiles;
     byReaction: Record<string, { turns: number; cost: number; duration: Quantiles }>;
   };
@@ -705,6 +708,8 @@ function finishConfusion(target: Confusion): Confusion {
 
 const NEEDS_USER_ITEM = /needs-user\[\d+\]/;
 const SELF_ANSWER = new Set(['session_answer']);
+/** 耗时里包含等用户回复的工具 */
+const ASK_USER = new Set(['ask_user']);
 
 export function computeP0Metrics(
   turns: readonly InboundTurn[],
@@ -796,6 +801,8 @@ export function computeP0Metrics(
     RULE_IDS.map((rule) => [rule, { hits: 0, violations: 0, keys: [] }])
   );
   const durations: number[] = [];
+  const durationsExclAskUser: number[] = [];
+  let askUserTurns = 0;
   const costs: number[] = [];
   const byReaction = new Map<string, { durations: number[]; cost: number }>();
   let systemTurns = 0;
@@ -854,20 +861,24 @@ export function computeP0Metrics(
     if (!isSystemScopeTurn(turn)) continue;
     systemTurns += 1;
     const didSpeak = spoke(turn);
+    // 混淆矩阵的「开口」与关键事件判定同口径：让用户知道了（文字回复或用户可见工具）
+    const didReach = reachedUser(turn);
     addConfusion(
       confusion,
       turn.key,
       expectedDecision(hits, turn.events.length, { exclude: candidates }),
-      didSpeak
+      didReach
     );
     addConfusion(
       confusionWithCandidates,
       turn.key,
       expectedDecision(hits, turn.events.length),
-      didSpeak
+      didReach
     );
 
     durations.push(turn.durationMs);
+    if (calledTool(turn, ASK_USER)) askUserTurns += 1;
+    else durationsExclAskUser.push(turn.durationMs);
     costs.push(turn.usage.cost);
     const reactionEntry = byReaction.get(turn.reaction) ?? { durations: [], cost: 0 };
     reactionEntry.durations.push(turn.durationMs);
@@ -1013,6 +1024,8 @@ export function computeP0Metrics(
     silenceMisuse,
     speed: {
       duration: quantiles(durations),
+      durationExclAskUser: quantiles(durationsExclAskUser),
+      askUserTurns,
       cost: quantiles(costs),
       byReaction: Object.fromEntries(
         [...byReaction.entries()].map(([reaction, entry]) => [

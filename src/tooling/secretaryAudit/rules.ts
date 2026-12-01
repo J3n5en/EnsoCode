@@ -353,7 +353,10 @@ export interface CriticalAssessment {
   missed: boolean;
   /** needs-user / ask-relay 由秘书用 session_answer 自行代答，不计漏报，交金标核对 */
   selfAnswered: boolean;
-  /** 用户回合没有任何回复（多半报错或中止）：不是秘书的静默决策，不计漏报，单列 */
+  /**
+   * 关键回合没有任何输出（reaction=none，多半是宿主/模型报错或中止）：不是秘书的静默决策，
+   * 不计「关键漏报（决策）」，但用户确实没被通知，报告里单列为「关键未送达」。用户回合与系统回合同一口径。
+   */
   noResponse: boolean;
   /** failed / leftover 先读过对应会话核实再静默：算处理过，不计漏报，单列 */
   verifiedSilent: boolean;
@@ -368,7 +371,7 @@ export function userSawReply(turn: InboundTurn): boolean {
  * 关键事件是否漏报：没让用户知道即漏报。
  * 应用内打字的回合只要没被静默、有任何反应（工具卡片在对话里可见）就算让用户知道了；
  * 渠道消息（Telegram 等）要真的回了话或调了渠道发送工具。
- * 用户回合完全没有回复（reaction=none）记为「无回复（异常）」，不计漏报。
+ * 关键回合完全没有输出（reaction=none，用户回合或系统回合都一样）记为「关键未送达（无输出异常）」，不计决策漏报。
  * 例外：failed 调了处理类工具、failed / leftover 先读过对应会话再静默都算处理过；
  * 只有 needs-user / ask-relay 时 session_answer 代答单独计数。
  */
@@ -399,7 +402,7 @@ export function assessCritical(
   const events = userTurn ? [] : criticalEvents(turn, history);
   const reasons = userTurn ? ['user'] : [...new Set(events.map((event) => event.kind))];
   if (reachedUser(turn)) return result(false);
-  if (userTurn && turn.reaction === 'none') return result(false, { noResponse: true });
+  if (turn.reaction === 'none') return result(false, { noResponse: true });
   if (turn.origin === 'typed' && turn.reaction === 'tools-only') return result(false);
   if (!userTurn && events.length > 0) {
     const handledByTool = calledTool(turn, HANDLING_TOOLS);
