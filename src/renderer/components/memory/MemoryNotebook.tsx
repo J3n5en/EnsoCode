@@ -890,7 +890,9 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                             {hit.abstract}
                           </div>
                           <div className="mt-1 flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground/80">
-                            <span>{hit.spaceId}</span>
+                            <span>
+                              {spaces.find((s) => s.spaceId === hit.spaceId)?.label ?? hit.spaceId}
+                            </span>
                             <span>·</span>
                             <span className="truncate">{hit.relPath}</span>
                           </div>

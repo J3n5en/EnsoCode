@@ -111,6 +111,8 @@ export interface MemoryV2DreamProgress {
   completedSpaces: number;
   totalSpaces: number;
   currentSpaceId?: string;
+  /** Main 解析好的空间展示名 */
+  currentSpaceLabel?: string;
   currentStep: number;
   maxSteps: number;
   codeChecks: number;
