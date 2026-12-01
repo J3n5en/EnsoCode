@@ -99,6 +99,13 @@ import {
   PluginHostGate,
   type SessionAttempt,
 } from './gate';
+import {
+  createGithubPollQuiet,
+  defaultGithubPollClock,
+  type GithubPollAudit,
+  type GithubPollClock,
+  githubPollAuditDetail,
+} from './githubPollQuiet';
 import { PluginInjectGrantStore } from './injectGrants';
 import { resolveInjectTrust } from './injectTrust';
 import {
@@ -258,6 +265,13 @@ export interface ExtensionPluginServiceOptions {
   devWatch?: (dir: string, onChange: () => void) => { close(): void };
   /** 开发模式里改动停下多久才重装，缺省 400ms */
   devReloadDelayMs?: number;
+  /** 醒着的单调钟。测试替换，生产用 setTimeout */
+  githubPollClock?: GithubPollClock;
+  /**
+   * GitHub 轮询静音的审计。返回 true 表示已经写入秘书审计；
+   * 没人接或返回别的值时记到插件日志。
+   */
+  quietAudit?: (entry: GithubPollAudit) => boolean | undefined;
 }
 
 export type UiCallMethod = Exclude<PluginCallMethod, 'tool.execute'>;
@@ -386,6 +400,25 @@ export class ExtensionPluginService {
       lastError?: string;
     }
   >();
+  private githubPoll: ReturnType<typeof createGithubPollQuiet> | null = null;
+
+  private pollQuiet(): ReturnType<typeof createGithubPollQuiet> {
+    this.githubPoll ??= createGithubPollQuiet({
+      clock: this.options.githubPollClock ?? defaultGithubPollClock(),
+      deliverSummary: (sessionId, pluginId, text) => {
+        this.injectMessage(pluginId, {
+          sessionId,
+          text,
+          images: [],
+          deliverAs: 'followUp',
+          triggerTurn: true,
+          trusted: false,
+        });
+      },
+      audit: (entry) => this.noteGithubPollQuiet(entry),
+    });
+    return this.githubPoll;
+  }
 
   constructor(private readonly options: ExtensionPluginServiceOptions) {
     this.artifacts = new ArtifactStore(options.root);
@@ -2273,6 +2306,7 @@ export class ExtensionPluginService {
   dispose(): Promise<void> {
     if (this.disposed) return this.disposed;
     this.isDisposed = true;
+    this.githubPoll?.dispose();
     this.background = false;
     for (const id of [...this.devWatchers.keys()]) this.closeDevWatch(id);
     if (this.changeTimer) clearTimeout(this.changeTimer);
@@ -2573,6 +2607,11 @@ export class ExtensionPluginService {
     const manifest = this.enabledManifest(pluginId) ?? this.gateManifests.get(pluginId);
     const bridge = this.options.sessionBridge?.() ?? null;
     if (!manifest || !bridge) return { ok: false, error: '当前环境不能注入消息' };
+    const quiet = this.pollQuiet().apply({
+      pluginId,
+      sessionId: input.sessionId,
+      text: input.text,
+    });
     const source = this.records.find((record) => record.id === pluginId)?.source;
     const trust = resolveInjectTrust({
       pluginId,
@@ -2585,10 +2624,10 @@ export class ExtensionPluginService {
     const message = {
       pluginId,
       pluginName: manifest.name,
-      text: input.text,
+      text: quiet?.text ?? input.text,
       images: input.images,
-      deliverAs: input.deliverAs,
-      triggerTurn: input.triggerTurn,
+      deliverAs: quiet?.deliverAs ?? input.deliverAs,
+      triggerTurn: quiet?.triggerTurn ?? input.triggerTurn,
       trusted: trust.trusted,
       requestedTrusted: input.trusted,
       permissions: manifest.permissions,
@@ -2620,6 +2659,16 @@ export class ExtensionPluginService {
     if (sent.trustedOverriddenByExternal)
       this.appendLog(pluginId, 'warn', 'trusted 已忽略：投递带有非 owner 的外部原文');
     return { ok: true, claimStatus: acquired.status, ownerSessionId: input.sessionId };
+  }
+
+  private noteGithubPollQuiet(entry: GithubPollAudit): void {
+    const wrote = this.options.quietAudit?.(entry) === true;
+    if (wrote) return;
+    this.appendLog(
+      entry.pluginId,
+      'info',
+      `github_poll_quiet ${githubPollAuditDetail(entry.reason, entry.head, entry.hash)}`
+    );
   }
 
   private callExport(

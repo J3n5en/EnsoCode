@@ -379,6 +379,11 @@ export interface DispatchRecord {
   goal?: string;
   /** 每次 turn-completed / turn-failed 加一 */
   turn: number;
+  /**
+   * 一次运行。进入 running，或 session_send 重新打开时加一。
+   * 同一次运行的失败只记一条；缺省是 0，不落盘。
+   */
+  run?: number;
   lastState: 'running' | 'idle' | 'waiting' | 'error';
   /** 心跳：派出会话每个事件都刷新，只用于判断卡住，不能当动态时间 */
   lastEventAt: number;
@@ -407,6 +412,8 @@ export interface DispatchRecord {
     dismissed?: true;
     /** 用户手动标记完成：卡片给「撤销标记」，新结果整体替换后自然失效 */
     manual?: true;
+    /** 记下这条结果时的运行号。只在失败上用来挡住同一次运行的第二次失败 */
+    run?: number;
   };
   /**
    * 秘书 session_send 追加任务的时间：旧终态已撤下、重新跟踪，这一轮还没结束。
@@ -475,6 +482,11 @@ export type SecretaryUpdate = {
   deliverAt?: number;
   /** 只有 goal-complete 带：结构化结果与宿主核验 */
   goalResult?: GoalResultView;
+  /**
+   * 结果回传入队时派出记录的运行号。审批、会话没能启动等不推进轮次的结果，
+   * 同一轮里也会再出现：10 分钟去重靠它分清是不是同一次运行
+   */
+  run?: number;
 } & (
   | { kind: SecretaryResultKind; conversationId: string }
   /** 转交给秘书的提问：pending 要秘书处理，其余是收尾通知 */
@@ -539,6 +551,11 @@ export interface SecretaryDispatchFile {
   untracked?: string[];
   proposals: Record<string, SecretaryProposal>;
   outbox: SecretaryUpdate[];
+  /**
+   * 最近一次投递成功的结果回传。10 分钟内 key 与正文哈希都相同的 outbox 副本不再投。
+   * 只压 outbox，动态和看板不动。时钟回拨（now < at）的条目直接丢掉。
+   */
+  deliveredResults?: DeliveredResult[];
   /** 按时间的动态，最多留最近 400 条 */
   activity?: SecretaryActivity[];
   inflight?: {
@@ -552,7 +569,20 @@ export interface SecretaryDispatchFile {
     idleGraceUntil?: number;
     /** worker 回执这一批已上屏（delivery-settled）：之后的轮次结束才是投递这一轮的结局 */
     started?: boolean;
+    /**
+     * 这一轮已经按失败记过一次并排了重投。同一个 deliveryId 在下一次真正重新注入之前，
+     * 再来的失败（turn-failed 与 worker-exited）不再加次数。
+     */
+    failed?: true;
   };
+}
+
+/** 投递成功时记下的结果回传，用来挡 10 分钟内的重复 */
+export interface DeliveredResult {
+  key: string;
+  /** updateBodyHash：kind、text、lastText、goalResult、run 的 sha256 */
+  hash: string;
+  at: number;
 }
 
 export type TodoEvent =

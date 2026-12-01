@@ -89,6 +89,7 @@ import {
   goalStatusOf,
   isUrgentUpdate,
   linkedTodoSession,
+  noteQuietUpdate,
   proposalUpdate,
   type ResultEvent,
   reportLastText,
@@ -762,6 +763,7 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
       secretaryConversationId: record.secretaryConversationId,
       text: [projectName, title, RESULT_LABELS[kind].zh, detail].filter(Boolean).join(' · '),
       ...(body ? { lastText: body } : {}),
+      ...(record.run ? { run: record.run } : {}),
     };
     return { update, title, projectName };
   }
@@ -815,7 +817,16 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
     )
       return;
     if (record.lastResult?.kind === kind && record.lastResult.turn === record.turn) return;
+    // worker 退出和随后的 turn-failed 是同一次运行的两个信号。turn 会先加一，
+    // 单靠 kind+turn 挡不住第二条。运行号没变就不再记一次失败。
+    if (
+      kind === 'failed' &&
+      record.lastResult?.kind === 'failed' &&
+      (record.lastResult.run ?? 0) === (record.run ?? 0)
+    )
+      return;
     record.lastResult = { kind, turn: record.turn, at: now };
+    if (kind === 'failed' && record.run) record.lastResult.run = record.run;
     // 有了新结果，用户撤销标记的「放回进行中」到此为止
     delete record.manualUndoneAt;
     // 收口了就不会再有后台任务唤醒它；留着这条记录会让空闲会话一直被算在跑
@@ -1739,6 +1750,9 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
 
         const change = changes.find((entry) => entry.sessionId === conversationId);
         if (change && change.state !== 'error') delete record.failurePending;
+        if (change?.state === 'running' && change.previous !== 'running') {
+          record.run = (record.run ?? 0) + 1;
+        }
         // 会话处于运行态（含重启续跑无边沿变化）：清掉过时历史结果，避免旧结果把运行中会话拉回「需要你」
         if (status.state === 'running' && record.lastResult?.manual !== true) {
           if (change?.state === 'running' && change.previous !== 'running') {
@@ -2060,7 +2074,10 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
         const transitioned = transitionProposal(proposal, { type: 'expire' }, now);
         if (!transitioned.changed) continue;
         file.proposals[proposal.id] = transitioned.proposal;
-        file.outbox = enqueueUpdate(file.outbox, proposalUpdate(transitioned.proposal, now));
+        const update = proposalUpdate(transitioned.proposal, now);
+        const added = !file.outbox.some((entry) => entry.key === update.key);
+        file.outbox = enqueueUpdate(file.outbox, update);
+        if (added) noteQuietUpdate(update, ports.audit, now);
         changed = true;
       }
       if (fireSchedules(file, now)) changed = true;

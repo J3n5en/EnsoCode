@@ -128,6 +128,7 @@ import {
   countsAsRunning,
   enqueueUpdate,
   linkedTodoSession,
+  noteQuietUpdate,
   pendingUpdate,
   proposalUpdate,
   SETTLED_RESULTS,
@@ -878,6 +879,7 @@ async function noteDispatchResumed(
   delete record.closedGoal;
   delete record.stalledTurn;
   delete record.patrol;
+  record.run = (record.run ?? 0) + 1;
   ports.saveDispatch(file);
   const resumed = resumeLinkedTodo(await ports.todos(), conversationId, now);
   if (resumed.changed) ports.saveTodos(resumed.todos);
@@ -3427,7 +3429,9 @@ async function finishProposal(
   const transitioned = transitionProposal(current, { type: 'finish', ...outcome }, now);
   if (!transitioned.changed) return { ok: false, error: 'not-executing' };
   file.proposals[proposalId] = transitioned.proposal;
-  file.outbox.push(proposalUpdate(transitioned.proposal, now));
+  const finished = proposalUpdate(transitioned.proposal, now);
+  file.outbox.push(finished);
+  noteQuietUpdate(finished, ports.audit, now);
   ports.saveDispatch(file);
   ports.audit({
     at: now,
@@ -3492,7 +3496,10 @@ export async function resolveProposal(
       transitioned.proposal.kind === 'skill' ||
       transitioned.proposal.kind === 'tool');
   if (!writesKit) {
-    file.outbox = enqueueUpdate(file.outbox, proposalUpdate(transitioned.proposal, now));
+    const update = proposalUpdate(transitioned.proposal, now);
+    const added = !file.outbox.some((entry) => entry.key === update.key);
+    file.outbox = enqueueUpdate(file.outbox, update);
+    if (added) noteQuietUpdate(update, ports.audit, now);
   }
   ports.saveDispatch(file);
   ports.audit({

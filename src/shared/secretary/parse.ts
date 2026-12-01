@@ -6,6 +6,7 @@ import {
   type CleanupItem,
   type CleanupItemKind,
   type ClosedGoal,
+  type DeliveredResult,
   type DispatchDraft,
   type DispatchModelRef,
   type DispatchRecord,
@@ -601,6 +602,8 @@ function parseRecord(value: unknown): DispatchRecord | undefined {
     lastState: value.lastState as DispatchRecord['lastState'],
     lastEventAt,
   };
+  const run = count(value.run);
+  if (run) record.run = run;
   const todoId = text(value.todoId);
   if (todoId) record.todoId = todoId;
   const goal = text(value.goal);
@@ -701,6 +704,7 @@ function parseRecord(value: unknown): DispatchRecord | undefined {
         at,
         ...(value.lastResult.dismissed === true ? { dismissed: true as const } : {}),
         ...(value.lastResult.manual === true ? { manual: true as const } : {}),
+        ...(count(value.lastResult.run) ? { run: count(value.lastResult.run) as number } : {}),
       };
   }
   if (value.takeover !== undefined) {
@@ -722,12 +726,14 @@ function parseUpdate(value: unknown): SecretaryUpdate | undefined {
   if (!key || at === undefined || typeof value.text !== 'string') return undefined;
   const deliverAt = time(value.deliverAt);
   const goalResult = parseGoalResultView(value.goalResult);
+  const run = count(value.run);
   const base = {
     key,
     at,
     text: value.text,
     ...(deliverAt !== undefined ? { deliverAt } : {}),
     ...(goalResult ? { goalResult } : {}),
+    ...(run ? { run } : {}),
   };
   const lastText = text(value.lastText);
   const secretaryConversationId = text(value.secretaryConversationId);
@@ -860,10 +866,27 @@ function parseInflight(value: unknown): SecretaryDispatchFile['inflight'] {
     attempt: clampInt(value.attempt, 1, 6) ?? 1,
     nextAttemptAt: time(value.nextAttemptAt) ?? 0,
     ...(value.started === true ? { started: true } : {}),
+    ...(value.failed === true ? { failed: true as const } : {}),
     ...(time(value.idleGraceUntil) !== undefined
       ? { idleGraceUntil: time(value.idleGraceUntil) }
       : {}),
   };
+}
+
+const DELIVERED_HASH_RE = /^[0-9a-f]{64}$/u;
+
+function parseDeliveredResults(value: unknown): DeliveredResult[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: DeliveredResult[] = [];
+  for (const item of value) {
+    if (!isObject(item)) continue;
+    const key = text(item.key);
+    const hash = text(item.hash);
+    const at = time(item.at);
+    if (!key || !hash || !DELIVERED_HASH_RE.test(hash) || at === undefined) continue;
+    out.push({ key, hash, at });
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 /** 转交提问的问题与答案上限：单条不能把 dispatch.json 撑爆 */
@@ -965,6 +988,8 @@ export function parseDispatchFile(value: unknown): SecretaryDispatchFile {
   }
   const inflight = parseInflight(value.inflight);
   if (inflight) file.inflight = inflight;
+  const deliveredResults = parseDeliveredResults(value.deliveredResults);
+  if (deliveredResults) file.deliveredResults = deliveredResults;
   if (Array.isArray(value.activity)) {
     const activity: SecretaryActivity[] = [];
     for (const item of value.activity) {
