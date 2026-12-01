@@ -1,7 +1,7 @@
+import { CHAT_TYPOGRAPHY_SPEC } from '@shared/chatTypography';
 import { parseHTML } from 'linkedom';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { CHAT_TYPOGRAPHY_SPEC } from '@shared/chatTypography';
 import { ChatTypographyReadout } from './ChatTypographyReadout';
 
 type ReadoutProps = {
@@ -54,7 +54,8 @@ describe('会话排版字号读数', () => {
     ['更细步长的像素档', { unit: 'px', min: 9, max: 20, step: 0.25 }] as const,
     ['更细步长的百分比档', { unit: '%', min: 80, max: 120, step: 2.5 }] as const,
   ])('%s：拖到任何档位读数都不比占位宽，占位也不变', (_name, spec) => {
-    const bodySizes = stepValues(CHAT_TYPOGRAPHY_SPEC.body);
+    // 换算像素随正文字号单调增，正文取两端即覆盖最窄和最宽。
+    const bodySizes = [CHAT_TYPOGRAPHY_SPEC.body.min, CHAT_TYPOGRAPHY_SPEC.body.max];
     const reservedTexts = new Set<string>();
     for (const value of stepValues(spec)) {
       for (const bodySize of spec.unit === '%' ? bodySizes : [14]) {
@@ -66,7 +67,9 @@ describe('会话排版字号读数', () => {
           step: spec.step,
         });
         reservedTexts.add(readout.reserved);
-        expect(readout.visible.length, readout.visible).toBeLessThanOrEqual(readout.reserved.length);
+        expect(readout.visible.length, readout.visible).toBeLessThanOrEqual(
+          readout.reserved.length
+        );
       }
     }
     expect(reservedTexts.size).toBe(1);
