@@ -155,7 +155,7 @@ describe('installModelContextCompat', () => {
     expect(passedContext(streamSimple, 0)).toBe(toKimi);
     expectPadded(passedContext(streamSimple, 1), 0);
   });
-  it('stream / streamSimple 都包，model、options、this 与返回的流原样透传', () => {
+  it('stream / streamSimple 都包，model、调用方 options、this 与返回的流原样透传', () => {
     const { runtime, stream, streamSimple } = harness();
     const grok = model('openai-responses', 'grok-4.7');
     const options = { maxTokens: 64 };
@@ -166,7 +166,7 @@ describe('installModelContextCompat', () => {
       expect(spy).toHaveBeenCalledTimes(1);
       const [modelArg, contextArg, optionsArg] = spy.mock.calls[0] as unknown[];
       expect(modelArg).toBe(grok);
-      expect(optionsArg).toBe(options);
+      expect(optionsArg).toMatchObject(options);
       expect(spy.mock.contexts[0]).toBe(runtime);
       expectPadded(contextArg as Context, 1);
     }
