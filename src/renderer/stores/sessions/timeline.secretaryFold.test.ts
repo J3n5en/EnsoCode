@@ -175,4 +175,39 @@ describe('秘书回合折叠', () => {
     );
     expect(folded.map((item) => item.kind)).toEqual(['tool-group', 'plugin-message', 'text']);
   });
+
+  it('相邻几轮都被静默时合成一条静默行，开着「收起已完成过程」也不变成「已工作」', () => {
+    const updates = '<session-updates>\n- [turn-ended session:c1] 结束了\n</session-updates>';
+    const folded = foldTimeline(
+      buildTimeline(
+        [
+          user('在吗'),
+          { role: 'assistant', content: [{ type: 'text', text: '在' }] },
+          plugin('轮询失败'),
+          ...silence('a'),
+          user(updates),
+          ...silence('b'),
+          plugin('PR 已合并'),
+          ...silence('c'),
+          plugin('有新 PR'),
+          { role: 'assistant', content: [{ type: 'text', text: '已派会话' }] },
+        ],
+        false
+      ),
+      false,
+      new Set(),
+      { foldToolOnlyTurns: true, collapseCompletedActivity: true }
+    );
+    expect(folded.map((item) => item.kind)).toEqual([
+      'user',
+      'text',
+      'tool-group',
+      'plugin-message',
+      'text',
+    ]);
+    const group = folded[2];
+    expect(group).toMatchObject({ notice: 'seen', expanded: false, count: 3 });
+    if (group.kind !== 'tool-group') throw new Error('expected group');
+    expect(group.children.filter((item) => item.kind === 'plugin-message')).toHaveLength(2);
+  });
 });
