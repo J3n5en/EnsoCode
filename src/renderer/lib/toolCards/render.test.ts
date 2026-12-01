@@ -989,6 +989,30 @@ describe('看图与清理卡片', () => {
     expect(cardPlainText(card)).toContain('path is out of scope');
   });
 
+  it('没有专属渲染器的工具（如 MCP 截图）结果里有图片时也出缩略图', () => {
+    const image = { data: 'iVBORw0KGgo=', mimeType: 'image/png' };
+    const card = renderToolCall(
+      {
+        ...call(
+          'chrome_devtools.take_screenshot',
+          { pageId: 2 },
+          "Took a screenshot of the current page's viewport.\n[Image: original 3840x1874, displayed at 2000x976. Multiply coordinates by 1.92 to map to original image.]"
+        ),
+        image,
+      },
+      ctx('zh')
+    );
+    const block = card.blocks.find((entry) => entry.kind === 'image');
+    expect(block && block.kind === 'image' ? block.image : null).toBe(image);
+    // 文字结果照旧保留：截图工具自己的说明与 pi 的缩放提示都不是噪音
+    expect(cardPlainText(card)).toContain("Took a screenshot of the current page's viewport.");
+  });
+
+  it('没有图片字节的工具结果不出图块', () => {
+    const card = renderToolCall(call('mcp__srv__lookup', { q: 'x' }, 'ok'), ctx('zh'));
+    expect(card.blocks.some((block) => block.kind === 'image')).toBe(false);
+  });
+
   it('cleanup_list 列出条目、合入基线与占用空间', () => {
     const card = renderToolCall(
       call(
