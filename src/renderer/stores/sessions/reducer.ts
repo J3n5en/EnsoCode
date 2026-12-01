@@ -191,14 +191,30 @@ export function rewindTruncatedNeedsSnapshotResync(
 /** 上滑分页：只在新页右端正好接到当前权威起点时前置，其它情况原对象返回。 */
 export function applyHistoryPage(
   state: SessionProjection,
-  page: { baseIndex: number; messages: readonly TimelineMessage[] }
+  page: {
+    baseIndex: number;
+    messages: readonly TimelineMessage[];
+    customEntries?: readonly AgentSessionCustomEntry[];
+  }
 ): SessionProjection {
   if (page.messages.length === 0) return state;
   const localBase = state.historyBaseIndex ?? 0;
   if (page.baseIndex + page.messages.length !== localBase) return state;
+  let customEntries = state.customEntries;
+  if (page.customEntries && page.customEntries.length > 0) {
+    const knownLabelIds = new Set<string>();
+    for (const entry of state.customEntries) {
+      if (entry.kind === 'tool-batch-label') knownLabelIds.add(entry.callId);
+    }
+    const added = page.customEntries.filter(
+      (entry) => entry.kind !== 'tool-batch-label' || !knownLabelIds.has(entry.callId)
+    );
+    if (added.length > 0) customEntries = [...added, ...state.customEntries];
+  }
   return {
     ...state,
     messages: [...page.messages, ...state.messages],
+    customEntries,
     historyBaseIndex: page.baseIndex,
   };
 }

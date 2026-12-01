@@ -747,6 +747,13 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
   },
   { id: 'providers.titleSummaryModel', category: 'providers', title: 'Model' },
   {
+    id: 'providers.tool-batch-label',
+    category: 'providers',
+    title: 'Tool batch labels',
+    description:
+      'Summarize each completed tool batch into a short label on collapsed tool groups. Shares the summary model.',
+  },
+  {
     id: 'providers.virtual-models',
     category: 'providers',
     title: 'Virtual models',

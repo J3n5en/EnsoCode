@@ -3915,6 +3915,7 @@ export const useSessionsStore = create<SessionsState>()(
                 const next = applyHistoryPage(current, {
                   baseIndex: result.baseIndex,
                   messages: result.messages,
+                  ...(result.customEntries?.length ? { customEntries: result.customEntries } : {}),
                 });
                 return next === current ? state : patch(state, id, next);
               });
@@ -4959,6 +4960,7 @@ async function hydrateParentHistoryTail(conversationId: string): Promise<void> {
         [conversationId]: {
           ...latest,
           messages: optimistic.length > 0 ? [...result.messages, ...optimistic] : result.messages,
+          customEntries: result.customEntries ?? [],
           historyBaseIndex: result.baseIndex > 0 ? result.baseIndex : undefined,
           ...(result.priorGenerations ? { priorGenerations: result.priorGenerations } : {}),
           ...(result.messages.length === 0 && hasPrior ? { historyLoadAttempted: true } : {}),

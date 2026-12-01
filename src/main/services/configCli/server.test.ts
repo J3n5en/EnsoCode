@@ -761,6 +761,17 @@ describe('config CLI socket', () => {
     }
   });
 
+  it('toolBatchLabelEnabled 仅接受布尔值并热写入', async () => {
+    expect(await config({ action: 'set', key: 'toolBatchLabelEnabled', value: true })).toEqual({
+      ok: true,
+    });
+    expect((await state()).toolBatchLabelEnabled).toBe(true);
+    expect(
+      await config({ action: 'set', key: 'toolBatchLabelEnabled', value: 'yes' })
+    ).toMatchObject({ ok: false });
+    await config({ action: 'set', key: 'toolBatchLabelEnabled', value: false });
+  });
+
   it('关闭后清理 socket 与 token', async () => {
     const { startConfigCli } = await import('./server');
     const dir = mkdtempSync(path.join(tmpdir(), 'enso-cli-close-'));

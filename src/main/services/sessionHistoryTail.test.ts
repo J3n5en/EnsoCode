@@ -2,6 +2,8 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import * as projection from '../../agent/projection';
 import {
+  extractSessionCustomEntries,
+  filterHistoryCustomEntries,
   projectParentHistoryAll,
   projectParentHistoryPage,
   projectParentHistoryTail,
@@ -198,5 +200,47 @@ describe('messageIds 选项', () => {
   it('默认不带，渲染层的历史投影不变', () => {
     for (const message of projectParentHistoryAll(branch as never))
       expect(message).not.toHaveProperty('messageId');
+  });
+});
+
+describe('customEntries 冷读投影与分页裁剪', () => {
+  it('提取合法 enso-agent-session custom entries，跳过非法和其它 customType', () => {
+    const entries = extractSessionCustomEntries([
+      {
+        type: 'custom',
+        customType: 'enso-agent-session',
+        data: { kind: 'tool-batch-label', callId: 'c1', label: 'Read a.ts', at: 1 },
+      },
+      {
+        type: 'custom',
+        customType: 'enso-agent-session',
+        data: { kind: 'task-wrap-up-nudge', count: 2, at: 2 },
+      },
+      { type: 'custom', customType: 'enso-agent-session', data: { kind: 'unknown' } },
+      { type: 'custom', customType: 'other', data: { kind: 'tool-batch-label', callId: 'c2' } },
+    ] as never);
+    expect(entries).toEqual([
+      { kind: 'tool-batch-label', callId: 'c1', label: 'Read a.ts', at: 1 },
+      { kind: 'task-wrap-up-nudge', count: 2, at: 2 },
+    ]);
+  });
+
+  it('首读保留非标签条目与命中尾窗的标签；上翻旧页仅补命中旧页的标签', () => {
+    const entries = [
+      { kind: 'tool-batch-label' as const, callId: 'old-call', label: 'Old step', at: 1 },
+      { kind: 'task-wrap-up-nudge' as const, count: 1, at: 2 },
+      { kind: 'tool-batch-label' as const, callId: 'tail-call', label: 'Tail step', at: 3 },
+    ];
+    const msgWith = (id: string) => ({
+      role: 'assistant' as const,
+      content: [{ type: 'toolCall' as const, id, name: 'read', arguments: {} }],
+    });
+    expect(filterHistoryCustomEntries(entries, [msgWith('tail-call')], false)).toEqual([
+      { kind: 'task-wrap-up-nudge', count: 1, at: 2 },
+      { kind: 'tool-batch-label', callId: 'tail-call', label: 'Tail step', at: 3 },
+    ]);
+    expect(filterHistoryCustomEntries(entries, [msgWith('old-call')], true)).toEqual([
+      { kind: 'tool-batch-label', callId: 'old-call', label: 'Old step', at: 1 },
+    ]);
   });
 });

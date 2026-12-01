@@ -314,6 +314,7 @@ const initialState = {
   defaultModel: null,
   defaultModelFollowLast: false,
   titleSummaryEnabled: false,
+  toolBatchLabelEnabled: false,
   titleSummaryModel: null as import('@shared/defaultModel').DefaultModelRef | null,
   gitCommitModel: null as import('@shared/defaultModel').DefaultModelRef | null,
   gitCommitPromptCustomized: false,
@@ -690,6 +691,7 @@ export const useSettingsStore = create<SettingsState>()(
       setDefaultThinkingLevel: (defaultThinkingLevel) => set({ defaultThinkingLevel }),
 
       setTitleSummaryEnabled: (titleSummaryEnabled) => set({ titleSummaryEnabled }),
+      setToolBatchLabelEnabled: (toolBatchLabelEnabled) => set({ toolBatchLabelEnabled }),
       setTitleSummaryModel: (titleSummaryModel) => set({ titleSummaryModel }),
       setGitCommitModel: (gitCommitModel) => set({ gitCommitModel }),
       setGitCommitPromptCustomized: (gitCommitPromptCustomized) =>
