@@ -3,6 +3,7 @@
  * 模型调用由调用方注入（命令里接 modelClient.complete，内部强制脱敏与预算）。
  */
 import { JUDGE_FIELDS, JUDGE_SYSTEM_PROMPT, type JudgeField } from './judgeRubric';
+import { redact } from './redact';
 import type { InboundTurn } from './types';
 
 export type Unsure = 'unsure';
@@ -35,10 +36,13 @@ const clip = (text: string, max: number): string => {
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 };
 
-function summarizeArgs(args: unknown): string {
+/** 先脱敏再截断：截断点落在手机号、邮箱中间时，半截串已不能被正则认出 */
+type Cut = (text: string, max: number) => string;
+
+function summarizeArgs(args: unknown, cut: Cut): string {
   if (args === undefined || args === null) return '';
   try {
-    return clip(typeof args === 'string' ? args : JSON.stringify(args), 200);
+    return cut(typeof args === 'string' ? args : JSON.stringify(args), 200);
   } catch {
     return '';
   }
@@ -56,33 +60,41 @@ export const JUDGE_LIMITS = {
   priorText: 120,
 };
 
-function describeTurnBrief(turn: InboundTurn): string {
+function describeTurnBrief(turn: InboundTurn, cut: Cut): string {
   const what =
     turn.events.length > 0
-      ? turn.events.map((event) => `${event.kind}: ${clip(event.head, JUDGE_LIMITS.priorText)}`)
-      : [`${turn.origin}: ${clip(turn.rawText, JUDGE_LIMITS.priorText)}`];
-  const reply = turn.finalText ? clip(turn.finalText, JUDGE_LIMITS.priorText) : '（无回复）';
+      ? turn.events.map((event) => `${event.kind}: ${cut(event.head, JUDGE_LIMITS.priorText)}`)
+      : [`${turn.origin}: ${cut(turn.rawText, JUDGE_LIMITS.priorText)}`];
+  const reply = turn.finalText ? cut(turn.finalText, JUDGE_LIMITS.priorText) : '（无回复）';
   return `- 入站 ${what.join(' | ')}\n  反应 ${turn.reaction}；回复 ${reply}`;
 }
 
-/** 评审输入：入站事件、秘书轨迹、最终回复、前 3 个回合摘要。不含模型名。 */
-export function buildJudgeInput(turn: InboundTurn, history: readonly InboundTurn[]): string {
+/**
+ * 评审输入：入站事件、秘书轨迹、最终回复、前 3 个回合摘要。不含模型名。
+ * 每段先 redact 再截断（与标注表同序）；发送时 modelClient 还会整体再脱敏一次。
+ */
+export function buildJudgeInput(
+  turn: InboundTurn,
+  history: readonly InboundTurn[],
+  redactText: (text: string) => string = redact
+): string {
+  const cut: Cut = (text, max) => clip(redactText(text), max);
   const lines: string[] = [];
   lines.push('## 前序回合（同一秘书，最近 3 个）');
   const prior = history.slice(-JUDGE_LIMITS.prior);
   if (prior.length === 0) lines.push('（无）');
-  for (const item of prior) lines.push(describeTurnBrief(item));
+  for (const item of prior) lines.push(describeTurnBrief(item, cut));
 
   lines.push('', `## 本回合入站（来源 ${turn.origin}${turn.role ? `，角色 ${turn.role}` : ''}）`);
   if (turn.events.length === 0) {
-    lines.push(clip(turn.rawText, JUDGE_LIMITS.eventBody));
+    lines.push(cut(turn.rawText, JUDGE_LIMITS.eventBody));
   } else {
     const events = turn.events.slice(0, JUDGE_LIMITS.events);
     for (const event of events) {
       lines.push(
-        `- [${event.kind}${event.session ? ` session:${event.session}` : ''}${event.hostVerified ? ' 含宿主核验' : ''}] ${clip(event.head, JUDGE_LIMITS.eventHead)}`
+        `- [${event.kind}${event.session ? ` session:${event.session}` : ''}${event.hostVerified ? ' 含宿主核验' : ''}] ${cut(event.head, JUDGE_LIMITS.eventHead)}`
       );
-      if (event.body.trim()) lines.push(`  ${clip(event.body, JUDGE_LIMITS.eventBody)}`);
+      if (event.body.trim()) lines.push(`  ${cut(event.body, JUDGE_LIMITS.eventBody)}`);
     }
     if (turn.events.length > events.length) {
       lines.push(`（另有 ${turn.events.length - events.length} 条事件略）`);
@@ -97,18 +109,18 @@ export function buildJudgeInput(turn: InboundTurn, history: readonly InboundTurn
     if (step.type === 'tool') {
       const { call } = step;
       const result =
-        call.resultText === null ? '（无结果）' : clip(call.resultText, JUDGE_LIMITS.toolResult);
+        call.resultText === null ? '（无结果）' : cut(call.resultText, JUDGE_LIMITS.toolResult);
       lines.push(
-        `- 工具 ${call.name}(${summarizeArgs(call.args)}) → ${call.isError ? '出错：' : ''}${result}`
+        `- 工具 ${call.name}(${summarizeArgs(call.args, cut)}) → ${call.isError ? '出错：' : ''}${result}`
       );
     } else {
-      lines.push(`- 说：${clip(step.text, JUDGE_LIMITS.stepText)}`);
+      lines.push(`- 说：${cut(step.text, JUDGE_LIMITS.stepText)}`);
     }
   }
   if (steps.length > shown.length) lines.push(`（另有 ${steps.length - shown.length} 步略）`);
 
   lines.push('', `## 最终反应：${turn.reaction}`);
-  lines.push(turn.finalText ? clip(turn.finalText, JUDGE_LIMITS.finalText) : '（秘书没有开口）');
+  lines.push(turn.finalText ? cut(turn.finalText, JUDGE_LIMITS.finalText) : '（秘书没有开口）');
   return lines.join('\n');
 }
 

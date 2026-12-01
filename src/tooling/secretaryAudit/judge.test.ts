@@ -7,6 +7,7 @@ import {
   parseJudgeOutput,
 } from './judge';
 import { JUDGE_FIELDS } from './judgeRubric';
+import { createRedactor } from './redact';
 import type { InboundTurn } from './types';
 
 function turn(overrides: Partial<InboundTurn> = {}): InboundTurn {
@@ -148,6 +149,43 @@ describe('buildJudgeInput', () => {
     expect(input).toContain('（无）');
     expect(input).toContain('你好');
     expect(input).toContain('（秘书没有开口）');
+  });
+
+  it('先脱敏再截断：截断点落在手机号 / 邮箱中间也不漏半截', () => {
+    const { redact } = createRedactor();
+    const phone = '13812345678';
+    const email = 'zhang.san@company-mail.io';
+    // 各段长度让截断点正好落在敏感串中间
+    const head = `${'甲'.repeat(234)} ${phone} 尾`; // eventHead 240
+    const result = `${'乙'.repeat(290)} ${email} 尾`; // toolResult 300
+    const said = `${'丙'.repeat(295)} ${phone}`; // stepText 300
+    const priorReply = `${'丁'.repeat(112)} ${email}`; // priorText 120
+    const input = buildJudgeInput(
+      turn({
+        events: [{ ...turn().events[0], head, body: `联系 ${email}` }],
+        steps: [
+          {
+            type: 'tool',
+            call: {
+              id: 't1',
+              name: 'session_read',
+              args: { to: `${'戊'.repeat(188)} ${phone}` },
+              resultText: result,
+              isError: false,
+              atMs: 1,
+              requestKey: null,
+            },
+          },
+          { type: 'text', text: said, atMs: 2 },
+        ],
+      }),
+      [turn({ key: 'p1', finalText: priorReply })],
+      redact
+    );
+    expect(input).not.toMatch(/138\d|zhang|san@|company/);
+    expect(input).toContain('<email>');
+    // 不注入时用默认脱敏器，结果同样不含原文
+    expect(buildJudgeInput(turn({ finalText: `电话 ${phone}` }), [])).not.toContain(phone);
   });
 });
 
