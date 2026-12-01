@@ -1,0 +1,502 @@
+/**
+ * replay 子命令：P2 决策回放（A 档）。
+ *   replay plan [--budget 28] [--max-samples 400] [--seed s]
+ *     写 AUDIT/replay/split.json（70/30 固定切分），不调模型估算每样本 token 与成本，
+ *     在预算内选分层子集固定到 AUDIT/replay/samples.json
+ *   replay run --split dev|test [--limit n] [--host-filter <module>] [--compare <runId>]
+ *              [--max-deviation 1] [--recall-floor 0.9] [--stop-on-effect] [--run-id id] [--dry-run]
+ *     回放并写 AUDIT/replay/runs/<runId>/scorecard.json + scorecard.md + results.jsonl
+ */
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { GUARD_LIMIT_USD, totalSpent } from '../secretaryAudit/budget';
+import { readTurnsCache } from '../secretaryAudit/extract';
+import { parseRuleAudit, ruleStatuses } from '../secretaryAudit/metrics';
+import {
+  complete,
+  payloadHash as redactedHash,
+  redactPayload,
+  resolveDefaultModel,
+} from '../secretaryAudit/modelClient';
+import { appDataDir, auditDir } from '../secretaryAudit/paths';
+import { redact } from '../secretaryAudit/redact';
+import {
+  applyRules,
+  assessCritical,
+  expectedDecision,
+  isCriticalTurn,
+  RULE_IDS,
+  type RuleId,
+} from '../secretaryAudit/rules';
+import type { InboundTurn } from '../secretaryAudit/types';
+import { fileCache } from './cache';
+import { HISTORY_TOKEN_LIMIT, HISTORY_TURNS } from './context';
+import { buildMemberEnv, type MemberEnv, readPluginTools } from './env';
+import { loadHostFilter } from './hostFilter';
+import { DEFAULT_MAX_MODEL_CALLS, promptHashOf } from './invoker';
+import {
+  contextHistory,
+  indexTurns,
+  readBrief,
+  readGoldExpectations,
+  resolveSessionFile,
+  rulesHistory,
+} from './load';
+import { prepareSample, type RunDeps, runReplay } from './run';
+import {
+  DEFAULT_MAX_DEVIATION,
+  DEFAULT_RECALL_FLOOR,
+  type Expectation,
+  scoreReplay,
+} from './score';
+import { compareScorecards, renderScorecardMarkdown, type Scorecard } from './scorecard';
+import {
+  buildSplit,
+  isSystemSourced,
+  type SplitFile,
+  splitOf,
+  stratifiedSample,
+  turnKind,
+} from './split';
+import type { Split } from './types';
+
+export const REPLAY_SOFT_CAP_USD = 28;
+const MAX_TOKENS = 2048;
+
+export function replayDir(): string {
+  return path.join(auditDir(), 'replay');
+}
+
+function flag(argv: readonly string[], name: string): string | undefined {
+  const index = argv.indexOf(name);
+  if (index >= 0) return argv[index + 1];
+  return argv.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1);
+}
+
+function numberFlag(argv: readonly string[], name: string, fallback: number): number {
+  const raw = flag(argv, name);
+  if (raw === undefined) return fallback;
+  const value = Number(raw);
+  if (!Number.isFinite(value)) throw new Error(`${name} 需要数字，收到 ${raw}`);
+  return value;
+}
+
+function writeJson(file: string, value: unknown): void {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+function readJson<T>(file: string): T | null {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8')) as T;
+  } catch {
+    return null;
+  }
+}
+
+interface Workspace {
+  appData: string;
+  turns: InboundTurn[];
+  byKey: Map<string, InboundTurn>;
+  index: ReturnType<typeof indexTurns>;
+  envFor: (member: string) => MemberEnv;
+  briefFor: (turn: InboundTurn) => string | null;
+}
+
+function openWorkspace(): Workspace {
+  const appData = appDataDir();
+  const turns = readTurnsCache();
+  const index = indexTurns(turns);
+  const members = [...new Set(turns.map((turn) => turn.member))].sort();
+  const toolNames = new Map<string, Set<string>>();
+  for (const turn of turns) {
+    const names = toolNames.get(turn.member) ?? new Set<string>();
+    for (const step of turn.steps) if (step.type === 'tool') names.add(step.call.name);
+    toolNames.set(turn.member, names);
+  }
+  const envs = new Map<string, MemberEnv>();
+  const briefs = new Map<string, string | null>();
+  const pluginTools = readPluginTools(appData);
+  return {
+    appData,
+    turns,
+    byKey: new Map(turns.map((turn) => [turn.key, turn])),
+    index,
+    envFor(member) {
+      let env = envs.get(member);
+      if (!env) {
+        env = buildMemberEnv({
+          appData,
+          member,
+          members,
+          recordedToolNames: toolNames.get(member) ?? [],
+          pluginTools,
+        });
+        envs.set(member, env);
+      }
+      return env;
+    },
+    briefFor(turn) {
+      if (!briefs.has(turn.sessionFile))
+        briefs.set(turn.sessionFile, readBrief(resolveSessionFile(appData, turn.sessionFile)));
+      return briefs.get(turn.sessionFile) ?? null;
+    },
+  };
+}
+
+function candidateRules(): Set<RuleId> {
+  const file = path.join(auditDir(), 'p0', 'rule-audit.jsonl');
+  if (!existsSync(file)) return new Set();
+  const statuses = ruleStatuses(parseRuleAudit(readFileSync(file, 'utf8')).entries);
+  return new Set(RULE_IDS.filter((rule) => statuses.get(rule)?.status === 'candidate'));
+}
+
+function baseDeps(ws: Workspace): Omit<RunDeps, 'samples' | 'invoke' | 'hostFilter'> {
+  const gold = readGoldExpectations(path.join(auditDir(), 'gold'));
+  const candidates = candidateRules();
+  return {
+    splitOf,
+    envFor: ws.envFor,
+    briefFor: ws.briefFor,
+    contextHistory: (turn) => contextHistory(ws.index, turn),
+    rulesHistory: (turn) => rulesHistory(ws.index, turn),
+    expectedFor(turn, history): Expectation {
+      const labelled = gold.get(turn.key);
+      if (labelled) return { decision: labelled, source: 'gold' };
+      const decision = expectedDecision(applyRules(turn, history), turn.events.length, {
+        exclude: candidates,
+      });
+      return decision ? { decision, source: 'rules' } : { decision: null, source: 'none' };
+    },
+    isCritical: isCriticalTurn,
+    criticalMissed: (turn, history) => assessCritical(turn, history).missed,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// plan：切分 + 估算 + 固定样本
+// ---------------------------------------------------------------------------
+
+export interface SamplesFile {
+  version: 1;
+  createdAt: string;
+  seed: string;
+  model: string | null;
+  budgetUsd: number;
+  estimate: {
+    perSampleUsd: number;
+    totalUsd: number;
+    avgPromptTokens: number;
+    avgModelCalls: number;
+  };
+  keys: Record<Split, string[]>;
+  byKind: Record<Split, Record<string, number>>;
+  byMember: Record<Split, Record<string, number>>;
+}
+
+function countBy(turns: readonly InboundTurn[], pick: (turn: InboundTurn) => string) {
+  const out: Record<string, number> = {};
+  for (const turn of turns) out[pick(turn)] = (out[pick(turn)] ?? 0) + 1;
+  return out;
+}
+
+interface Pricing {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+/**
+ * 每样本成本估算（前缀缓存按供应商写入/读取计价）：
+ * 首次调用 = 共享前缀（系统提示 + 工具）按缓存读价 + 样本独有部分（简报 + 历史 + 入站）按缓存写入价；
+ * 之后每次调用 = 全部已缓存内容按读价 + 新增的工具往返（按 2000 token）按写入价；
+ * 调用次数取历史同回合的调用次数（上限 maxModelCalls），每次输出按 400 token 估。
+ */
+export function estimateSampleCost(
+  prefixTokens: number,
+  sampleTokens: number,
+  calls: number,
+  price: Pricing
+): number {
+  const read = price.cacheRead || price.input;
+  const write = price.cacheWrite || price.input;
+  const first = prefixTokens * read + sampleTokens * write + 400 * price.output;
+  let rest = 0;
+  for (let i = 1; i < calls; i += 1)
+    rest +=
+      (prefixTokens + sampleTokens + 2000 * (i - 1)) * read + 2000 * write + 400 * price.output;
+  return (first + rest) / 1_000_000;
+}
+
+async function plan(argv: string[]): Promise<number> {
+  // 预算 = min(回放软上限 - 已花在回放上的, 全局闸门 - 全部已花)
+  const budget = Math.min(
+    numberFlag(argv, '--budget', REPLAY_SOFT_CAP_USD) - totalSpent('replay'),
+    GUARD_LIMIT_USD - totalSpent()
+  );
+  const maxSamples = numberFlag(argv, '--max-samples', 400);
+  const seed = flag(argv, '--seed') ?? 'secretary-replay-v1';
+  const ws = openWorkspace();
+  const split: SplitFile = buildSplit(ws.turns);
+  writeJson(path.join(replayDir(), 'split.json'), split);
+  console.log(`split.json：dev ${split.counts.dev}，test ${split.counts.test}`);
+
+  let price: Pricing;
+  let model: string | null = null;
+  try {
+    const resolved = resolveDefaultModel();
+    price = resolved.model.cost;
+    model = resolved.label;
+  } catch (error) {
+    console.error(`读不到默认模型单价：${(error as Error).message}`);
+    return 1;
+  }
+  const deps = { ...baseDeps(ws), hostFilter: (turn: InboundTurn) => turn };
+  const pool = ws.turns.filter(isSystemSourced);
+  let totalCost = 0;
+  let totalPrompt = 0;
+  let totalCalls = 0;
+  let prefixMax = 0;
+  for (const turn of pool) {
+    const prepared = prepareSample(turn, { ...deps, samples: [], invoke: {} as never });
+    if (!prepared.context) continue;
+    const calls = Math.max(1, Math.min(DEFAULT_MAX_MODEL_CALLS, turn.usage.calls || 1));
+    totalCalls += calls;
+    totalPrompt += prepared.context.prefixTokens + prepared.context.sampleTokens;
+    prefixMax = Math.max(prefixMax, prepared.context.prefixTokens);
+    totalCost += estimateSampleCost(
+      prepared.context.prefixTokens,
+      prepared.context.sampleTokens,
+      calls,
+      price
+    );
+  }
+  const perSample = pool.length ? totalCost / pool.length : 0;
+  // 首次写缓存：每个成员的前缀写一次（按最大前缀估）
+  const warmup = (3 * prefixMax * (price.cacheWrite || price.input)) / 1_000_000;
+  // 只用 60%：冒烟实测共享前缀偶有缓存未命中（整段 ~4 万 token 按写入价），每样本实际约为估算的 1.4 倍
+  const affordable = perSample > 0 ? Math.floor(((budget - warmup) * 0.6) / perSample) : 0;
+  const total = Math.max(0, Math.min(maxSamples, affordable, pool.length));
+  const devPool = pool.filter((turn) => splitOf(turn.key) === 'dev');
+  const testPool = pool.filter((turn) => splitOf(turn.key) === 'test');
+  const testTarget = Math.min(testPool.length, Math.round(total / 2));
+  const devTarget = Math.min(devPool.length, total - testTarget);
+  const dev = stratifiedSample(devPool, devTarget, { seed });
+  const test = stratifiedSample(testPool, testTarget, { seed });
+  const file: SamplesFile = {
+    version: 1,
+    createdAt: new Date().toISOString(),
+    seed,
+    model,
+    budgetUsd: budget,
+    estimate: {
+      perSampleUsd: perSample,
+      totalUsd: perSample * (dev.length + test.length) + warmup,
+      avgPromptTokens: pool.length ? Math.round(totalPrompt / pool.length) : 0,
+      avgModelCalls: pool.length ? totalCalls / pool.length : 0,
+    },
+    keys: { dev: dev.map((t) => t.key), test: test.map((t) => t.key) },
+    byKind: { dev: countBy(dev, turnKind), test: countBy(test, turnKind) },
+    byMember: { dev: countBy(dev, (t) => t.member), test: countBy(test, (t) => t.member) },
+  };
+  writeJson(path.join(replayDir(), 'samples.json'), file);
+  console.log(
+    [
+      `系统来源回合 ${pool.length}；模型 ${model}`,
+      `每样本估算 $${perSample.toFixed(4)}（平均提示 ${file.estimate.avgPromptTokens} token，平均调用 ${file.estimate.avgModelCalls.toFixed(2)} 次）`,
+      `可用预算 $${budget.toFixed(2)} → 选 dev ${dev.length} + test ${test.length}，估算合计 $${file.estimate.totalUsd.toFixed(2)}`,
+      `samples.json：${path.join(replayDir(), 'samples.json')}`,
+    ].join('\n')
+  );
+  return 0;
+}
+
+// ---------------------------------------------------------------------------
+// run：回放 + 打分 + 成绩单
+// ---------------------------------------------------------------------------
+
+function runsDir(): string {
+  return path.join(replayDir(), 'runs');
+}
+
+function previousScorecard(split: Split, excludeRunId: string): Scorecard | null {
+  if (!existsSync(runsDir())) return null;
+  const cards = readdirSync(runsDir())
+    .filter((id) => id !== excludeRunId)
+    .map((id) => readJson<Scorecard>(path.join(runsDir(), id, 'scorecard.json')))
+    .filter((card): card is Scorecard => card !== null && card.split === split)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  return cards[cards.length - 1] ?? null;
+}
+
+function defaultRunId(split: Split): string {
+  const stamp = new Date()
+    .toISOString()
+    .replace(/[-:]/g, '')
+    .replace(/\..*$/, '')
+    .replace('T', '-');
+  return `${stamp}-${split}`;
+}
+
+async function runCommand(argv: string[]): Promise<number> {
+  const split = (flag(argv, '--split') ?? 'dev') as Split;
+  if (split !== 'dev' && split !== 'test') {
+    console.error('--split 只能是 dev 或 test');
+    return 2;
+  }
+  const samplesFile = readJson<SamplesFile>(path.join(replayDir(), 'samples.json'));
+  if (!samplesFile) {
+    console.error('找不到 AUDIT/replay/samples.json，先运行 replay plan');
+    return 1;
+  }
+  const maxDeviation = numberFlag(argv, '--max-deviation', DEFAULT_MAX_DEVIATION);
+  const recallFloor = numberFlag(argv, '--recall-floor', DEFAULT_RECALL_FLOOR);
+  const limit = numberFlag(argv, '--limit', Number.POSITIVE_INFINITY);
+  const dryRun = argv.includes('--dry-run');
+  const runId = flag(argv, '--run-id') ?? defaultRunId(split);
+  const ws = openWorkspace();
+  const missing = samplesFile.keys[split].filter((key) => !ws.byKey.has(key));
+  if (missing.length > 0)
+    console.warn(`samples.json 里有 ${missing.length} 个 key 不在抽取缓存中，已跳过`);
+  const samples = samplesFile.keys[split]
+    .map((key) => ws.byKey.get(key))
+    .filter((turn): turn is InboundTurn => turn !== undefined)
+    .slice(0, limit);
+  const host = await loadHostFilter(flag(argv, '--host-filter'));
+  const deps = baseDeps(ws);
+
+  if (dryRun) {
+    let prompt = 0;
+    let filtered = 0;
+    for (const turn of samples) {
+      const prepared = prepareSample(turn, {
+        ...deps,
+        hostFilter: host.filter,
+        samples: [],
+        invoke: {} as never,
+      });
+      if (!prepared.context) filtered += 1;
+      else prompt += prepared.context.prefixTokens + prepared.context.sampleTokens;
+    }
+    console.log(
+      `dry-run ${split}：样本 ${samples.length}，源头过滤 ${filtered}，平均首轮提示 ${Math.round(
+        prompt / Math.max(1, samples.length - filtered)
+      )} token；不调用模型`
+    );
+    return 0;
+  }
+
+  let model: string;
+  try {
+    model = resolveDefaultModel().label;
+  } catch (error) {
+    console.error(`读不到默认模型：${(error as Error).message}`);
+    return 1;
+  }
+  const outDir = path.join(runsDir(), runId);
+  mkdirSync(outDir, { recursive: true });
+  const started = Date.now();
+  const outcome = await runReplay({
+    ...deps,
+    samples,
+    hostFilter: host.filter,
+    invoke: {
+      complete,
+      cache: fileCache(path.join(replayDir(), 'cache')),
+      model,
+      runId,
+      maxTokens: MAX_TOKENS,
+      softCapUsd: REPLAY_SOFT_CAP_USD,
+      stopOnEffect: argv.includes('--stop-on-effect'),
+      hashPayload: (request) => redactedHash(redactPayload(request), request.maxTokens),
+    },
+    onResult(sample, index, total) {
+      const r = sample.result;
+      if ((index + 1) % 10 === 0 || index + 1 === total)
+        console.log(
+          `[${index + 1}/${total}] ${Math.round((Date.now() - started) / 1000)}s 本次花费累计见成绩单；最近：${r.kind} → ${r.decision}${r.error ? `（出错：${r.error.slice(0, 80)}）` : ''}`
+        );
+    },
+  });
+  writeFileSync(
+    path.join(outDir, 'results.jsonl'),
+    outcome.scored
+      .map((s) =>
+        JSON.stringify({
+          ...s.result,
+          finalText: redact(s.result.finalText).slice(0, 300),
+          tools: s.result.tools.map((tool) => ({ name: tool.name, source: tool.source })),
+          expected: s.expected,
+          critical: s.critical,
+          criticalMissed: s.criticalMissed,
+          historical: s.historical,
+        })
+      )
+      .join('\n') + (outcome.scored.length ? '\n' : '')
+  );
+  const metrics = scoreReplay(outcome.scored, { maxDeviation, recallFloor });
+  const promptHashes: Record<string, string[]> = {};
+  for (const member of [...new Set(samples.map((turn) => turn.member))].sort())
+    promptHashes[member] = [promptHashOf(ws.envFor(member))];
+  const card: Scorecard = {
+    version: 1,
+    runId,
+    createdAt: new Date().toISOString(),
+    tier: 'A',
+    split,
+    model: outcome.scored.find((s) => s.result.model)?.result.model ?? model,
+    promptHashes,
+    samples: outcome.scored.length,
+    sampleSetHash: createHash('sha256')
+      .update(samples.map((turn) => turn.key).join('\n'))
+      .digest('hex')
+      .slice(0, 12),
+    hostFilter: host.name,
+    options: {
+      maxDeviation,
+      recallFloor,
+      historyTurns: HISTORY_TURNS,
+      historyTokenLimit: HISTORY_TOKEN_LIMIT,
+    },
+    metrics,
+    compare: null,
+  };
+  const compareId = flag(argv, '--compare');
+  const previous = compareId
+    ? readJson<Scorecard>(path.join(runsDir(), compareId, 'scorecard.json'))
+    : previousScorecard(split, runId);
+  if (compareId && !previous) console.warn(`找不到对比运行 ${compareId}，跳过对比`);
+  if (previous) card.compare = compareScorecards(card, previous);
+  writeJson(path.join(outDir, 'scorecard.json'), card);
+  const md = renderScorecardMarkdown(card);
+  writeFileSync(path.join(outDir, 'scorecard.md'), md);
+  if (outcome.stoppedBy)
+    console.error(
+      `提前停止（已完成 ${outcome.scored.length}/${samples.length}）：${outcome.stoppedBy}`
+    );
+  console.log(
+    [
+      `成绩单：${path.join(outDir, 'scorecard.md')}`,
+      `关键事件漏报 ${metrics.critical.misses}${metrics.critical.veto ? '（否决）' : ''}；精确率 ${fmt(metrics.precision)}，召回率 ${fmt(metrics.recall)}${metrics.recallBelowFloor ? '（低于底线）' : ''}`,
+      `混淆 tp ${metrics.confusion.tp} fn ${metrics.confusion.fn} fp ${metrics.confusion.fp} tn ${metrics.confusion.tn}；不可信 ${metrics.untrusted}（${fmt(metrics.untrustedRate)}）；出错 ${metrics.errored}`,
+      `本次花费 $${metrics.cost.spentUsd.toFixed(4)}；每样本 p50 $${(metrics.cost.perSampleP50Usd ?? 0).toFixed(4)} p90 $${(metrics.cost.perSampleP90Usd ?? 0).toFixed(4)}；耗时 p50 ${metrics.speed.latencyP50Ms ?? 'n/a'}ms p90 ${metrics.speed.latencyP90Ms ?? 'n/a'}ms`,
+    ].join('\n')
+  );
+  return outcome.stoppedBy ? 3 : 0;
+}
+
+function fmt(value: number | null): string {
+  return value === null ? 'n/a' : `${(value * 100).toFixed(1)}%`;
+}
+
+export async function run(argv: string[]): Promise<number> {
+  const [sub, ...rest] = argv;
+  if (sub === 'plan') return plan(rest);
+  if (sub === 'run') return runCommand(rest);
+  console.error(
+    '用法：replay plan [--budget 28] [--max-samples 400] | replay run --split dev|test [--limit n] [--host-filter m] [--compare id] [--max-deviation 1] [--recall-floor 0.9] [--stop-on-effect] [--dry-run]'
+  );
+  return 2;
+}
