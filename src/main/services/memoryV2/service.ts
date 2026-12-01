@@ -24,7 +24,6 @@ import {
   type MemoryV2SpaceSummary,
   type MemoryV2Stats,
   normalizeMemoryRelPath,
-  type SessionSearchHit,
   slugifyTopic,
 } from '@shared/memory/v2';
 import type { MemoryOp } from '@shared/types/agent';
@@ -39,7 +38,7 @@ import { GLOBAL_SPACE, projectSpaceId } from '../memory/types';
 import { runAgenticDreamCycle } from './agenticDream';
 import { markSessionPendingDream, runDreamCycle } from './dream';
 import { cleanupLegacyV1Models, getV1MigrationStatus, migrateV1ToV2 } from './migrateV1';
-import { searchSessionTranscripts } from './sessionSearch';
+import { searchSessionTranscripts, sessionFilesInSpaces } from './sessionSearch';
 import { MemoryV2Store, splitDocId } from './store';
 
 /**
@@ -468,12 +467,16 @@ export class MemoryV2Service {
         typeof params.limit === 'number' && Number.isFinite(params.limit)
           ? Math.max(1, Math.min(15, Math.floor(params.limit)))
           : 6;
-      const hits: SessionSearchHit[] = searchSessionTranscripts({
+      // 只搜当前会话可见 space 已登记的会话（与 memory_search 同口径）；无项目上下文时只剩 global，
+      // 绝不回退到扫描全部项目的 transcript
+      const spaceIds = resolveTargetSpace(undefined, undefined, ctx, false);
+      const { hits, truncated } = await searchSessionTranscripts({
         sessionsDir: this.deps.sessionsDir(),
         query,
         limit,
+        allowedFiles: sessionFilesInSpaces(store, spaceIds),
       });
-      return { hits, total: hits.length };
+      return { hits, total: hits.length, ...(truncated ? { truncated: true } : {}) };
     }
 
     if (op === 'crystallize') {

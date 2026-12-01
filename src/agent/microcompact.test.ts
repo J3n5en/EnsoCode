@@ -3,7 +3,10 @@ import {
   applyMicrocompact,
   MICROCOMPACT_IDLE_MS,
   MICROCOMPACT_KEEP_RECENT,
+  MICROCOMPACT_LOW_WATERMARK,
   MICROCOMPACT_PLACEHOLDER,
+  MICROCOMPACT_TOTAL_CHARS,
+  MICROCOMPACT_WRITE_PLACEHOLDER,
   microcompactContextEdits,
   microcompactExtension,
   selectMicrocompactTargets,
@@ -21,8 +24,14 @@ function result(id: string, chars: number, toolName = 'read', extra: object = {}
     ...extra,
   };
 }
-const assistant = (timestamp: number) => ({ role: 'assistant', content: [], timestamp });
+const assistant = (timestamp: number) => ({
+  role: 'assistant',
+  content: [],
+  timestamp,
+});
 const user = { role: 'user', content: 'go' };
+const none = new Map<string, 'read' | 'write'>();
+const ids = (targets: Array<{ id: string }>) => targets.map((t) => t.id);
 
 describe('selectMicrocompactTargets', () => {
   it('工具结果总量未超阈值且缓存未冷时不清', () => {
@@ -31,7 +40,7 @@ describe('selectMicrocompactTargets', () => {
       assistant(NOW - 1000),
       ...[1, 2, 3, 4, 5, 6, 7].map((i) => result(`c${i}`, 1000)),
     ];
-    expect(selectMicrocompactTargets(messages, NOW, new Set())).toEqual([]);
+    expect(selectMicrocompactTargets(messages, NOW, none)).toEqual([]);
   });
 
   it('总量超阈值：从最旧开始清到低水位，最近几条始终保留', () => {
@@ -40,7 +49,7 @@ describe('selectMicrocompactTargets', () => {
       assistant(NOW - 1000),
       ...Array.from({ length: 10 }, (_, i) => result(`c${i}`, 100_000)),
     ];
-    const targets = selectMicrocompactTargets(messages, NOW, new Set());
+    const targets = ids(selectMicrocompactTargets(messages, NOW, none));
     // 1,000,000 → 清到 ≤250k：清掉 8 条会碰到保留区，最多只能清前 5 条
     expect(targets).toEqual(['c0', 'c1', 'c2', 'c3', 'c4']);
     const kept = Array.from({ length: MICROCOMPACT_KEEP_RECENT }, (_, i) => `c${9 - i}`);
@@ -53,7 +62,7 @@ describe('selectMicrocompactTargets', () => {
       ...Array.from({ length: 8 }, (_, i) => result(`c${i}`, 10)),
       user,
     ];
-    expect(selectMicrocompactTargets(messages, NOW, new Set())).toEqual(['c0', 'c1', 'c2']);
+    expect(ids(selectMicrocompactTargets(messages, NOW, none))).toEqual(['c0', 'c1', 'c2']);
   });
 
   it('错误结果、不可清的工具、空结果、已清除与已选中的不参与', () => {
@@ -70,15 +79,83 @@ describe('selectMicrocompactTargets', () => {
       result('old', 10),
       ...Array.from({ length: MICROCOMPACT_KEEP_RECENT }, (_, i) => result(`k${i}`, 10, 'bash')),
     ];
-    expect(selectMicrocompactTargets(messages, NOW, new Set(['picked']))).toEqual(['old']);
+    expect(
+      ids(selectMicrocompactTargets(messages, NOW, new Map([['picked', 'read' as const]])))
+    ).toEqual(['old']);
+  });
+
+  it('已知窗口：可清结果超过窗口 35% 才触发，清到 17.5%', () => {
+    // 100k token 窗口 → 触发 140k 字符，低水位 70k 字符
+    const at = (n: number) => [
+      user,
+      assistant(NOW - 1000),
+      ...Array.from({ length: n }, (_, i) => result(`c${i}`, 10_000)),
+    ];
+    expect(selectMicrocompactTargets(at(14), NOW, none, { contextWindow: 100_000 })).toEqual([]);
+    expect(
+      ids(
+        selectMicrocompactTargets(at(15), NOW, none, {
+          contextWindow: 100_000,
+        })
+      )
+    ).toEqual(['c0', 'c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7']);
+    // 大窗口下同样体量不触发
+    expect(
+      selectMicrocompactTargets(at(15), NOW, none, {
+        contextWindow: 1_000_000,
+      })
+    ).toEqual([]);
+  });
+
+  it('窗口未知或非正时回退固定字符阈值', () => {
+    // 20 条，每条 total/20 (+1)：恰好 500k 不触发；超出后清到 ≤250k 需 11 条
+    const at = (extra: number) => [
+      user,
+      assistant(NOW - 1000),
+      ...Array.from({ length: 20 }, (_, i) =>
+        result(`c${i}`, MICROCOMPACT_TOTAL_CHARS / 20 + extra)
+      ),
+    ];
+    for (const contextWindow of [undefined, 0, -1, Number.NaN]) {
+      expect(selectMicrocompactTargets(at(0), NOW, none, { contextWindow })).toEqual([]);
+      const targets = ids(selectMicrocompactTargets(at(1), NOW, none, { contextWindow }));
+      expect(targets).toEqual(Array.from({ length: 11 }, (_, i) => `c${i}`));
+      expect(MICROCOMPACT_LOW_WATERMARK).toBe(MICROCOMPACT_TOTAL_CHARS / 2);
+    }
+  });
+
+  it('codemode 与 MCP 结果可清：只读 MCP 归只读，其余归可能写入', () => {
+    const messages = [
+      assistant(NOW - MICROCOMPACT_IDLE_MS - 1),
+      result('cm', 10, 'codemode'),
+      result('ro', 10, 'mcp__github__search_issues'),
+      result('rw', 10, 'mcp__github__create_issue'),
+      result('mem', 10, 'memory_search'),
+      result('ses', 10, 'session_search'),
+      result('ed', 10, 'edit'),
+      ...Array.from({ length: MICROCOMPACT_KEEP_RECENT }, (_, i) => result(`k${i}`, 10)),
+    ];
+    expect(
+      selectMicrocompactTargets(messages, NOW, none, {
+        readOnlyMcp: new Set(['mcp__github__search_issues']),
+      })
+    ).toEqual([
+      { id: 'cm', kind: 'write' },
+      { id: 'ro', kind: 'read' },
+      { id: 'rw', kind: 'write' },
+      { id: 'mem', kind: 'read' },
+      { id: 'ses', kind: 'read' },
+      { id: 'ed', kind: 'write' },
+    ]);
   });
 });
 
 describe('applyMicrocompact', () => {
   it('只替换选中结果的正文，元数据不变；没有命中时返回同一引用', () => {
     const messages = [user, result('a', 10), result('b', 10)];
-    expect(applyMicrocompact(messages, new Set())).toBe(messages);
-    const out = applyMicrocompact(messages, new Set(['a']));
+    expect(applyMicrocompact(messages, none)).toBe(messages);
+    expect(applyMicrocompact(messages, new Map([['zz', 'read' as const]]))).toBe(messages);
+    const out = applyMicrocompact(messages, new Map([['a', 'read' as const]]));
     expect(out[1]).toMatchObject({
       role: 'toolResult',
       toolCallId: 'a',
@@ -87,26 +164,64 @@ describe('applyMicrocompact', () => {
     expect(out[2]).toBe(messages[2]);
     expect(messages[1].content).toEqual([{ type: 'text', text: 'x'.repeat(10) }]);
   });
+
+  it('可能写入的工具用不同占位，提示不要为找回输出而重跑', () => {
+    const messages = [result('r', 10), result('w', 10, 'codemode')];
+    const out = applyMicrocompact(
+      messages,
+      new Map([
+        ['r', 'read' as const],
+        ['w', 'write' as const],
+      ])
+    );
+    expect(out.map((m) => m.content)).toEqual([
+      [{ type: 'text', text: MICROCOMPACT_PLACEHOLDER }],
+      [{ type: 'text', text: MICROCOMPACT_WRITE_PLACEHOLDER }],
+    ]);
+    expect(MICROCOMPACT_WRITE_PLACEHOLDER).not.toBe(MICROCOMPACT_PLACEHOLDER);
+    expect(MICROCOMPACT_WRITE_PLACEHOLDER).toMatch(/do not re-run/i);
+    // 已是写入占位的结果视为已清，不再重复替换
+    expect(applyMicrocompact(out, new Map([['w', 'write' as const]]))).toBe(out);
+  });
 });
 
 describe('microcompactContextEdits', () => {
   it('选中且投影里尚未替换的结果写成 context_edit，已替换的报告为已落盘', () => {
     const entries = [
-      { sourceEntry: { id: 'e1', type: 'message' }, messages: [result('a', 10)] },
+      {
+        sourceEntry: { id: 'e1', type: 'message' },
+        messages: [result('a', 10)],
+      },
       {
         sourceEntry: { id: 'e2', type: 'message' },
         messages: [
-          { ...result('b', 0), content: [{ type: 'text', text: MICROCOMPACT_PLACEHOLDER }] },
+          {
+            ...result('b', 0),
+            content: [{ type: 'text', text: MICROCOMPACT_PLACEHOLDER }],
+          },
         ],
       },
-      { sourceEntry: { id: 'e3', type: 'message' }, messages: [result('c', 10)] },
+      {
+        sourceEntry: { id: 'e3', type: 'message' },
+        messages: [result('c', 10)],
+      },
     ];
-    expect(microcompactContextEdits(entries, new Set(['a', 'b']))).toEqual({
+    expect(
+      microcompactContextEdits(
+        entries,
+        new Map([
+          ['a', 'read' as const],
+          ['b', 'read' as const],
+        ])
+      )
+    ).toEqual({
       edits: [
         {
           type: 'context_edit',
           targetId: 'e1',
-          replacement: { content: [{ type: 'text', text: MICROCOMPACT_PLACEHOLDER }] },
+          replacement: {
+            content: [{ type: 'text', text: MICROCOMPACT_PLACEHOLDER }],
+          },
         },
       ],
       settled: ['b'],
@@ -114,25 +229,73 @@ describe('microcompactContextEdits', () => {
   });
 });
 
+function mountExtension(tools: Array<{ name: string; annotations?: object }> = []) {
+  const handlers = new Map<string, (event: unknown, ctx?: unknown) => unknown>();
+  const extension = microcompactExtension(() => NOW) as {
+    factory: (pi: never) => void;
+  };
+  extension.factory({
+    on: (name: string, handler: (event: unknown) => unknown) => handlers.set(name, handler),
+    getAllTools: () => tools,
+  } as never);
+  return handlers;
+}
+
 describe('microcompactExtension', () => {
+  it('没有可清内容时原样返回同一数组', () => {
+    const handlers = mountExtension();
+    const messages = [user, assistant(NOW - 1000), result('a', 10), result('b', 10, 'codemode')];
+    const sent = handlers.get('context')?.({ messages }, { model: { contextWindow: 200_000 } }) as {
+      messages: typeof messages;
+    };
+    expect(sent.messages).toBe(messages);
+  });
+
+  it('按当前模型窗口触发，且只读 MCP 结果用重跑提示', () => {
+    const handlers = mountExtension([
+      { name: 'mcp__docs__search', annotations: { readOnlyHint: true } },
+      { name: 'mcp__docs__write', annotations: { readOnlyHint: false } },
+    ]);
+    const messages = [
+      user,
+      assistant(NOW - 1000),
+      result('ro', 40_000, 'mcp__docs__search'),
+      result('rw', 40_000, 'mcp__docs__write'),
+      ...Array.from({ length: MICROCOMPACT_KEEP_RECENT }, (_, i) => result(`k${i}`, 1000)),
+    ];
+    // 85k 字符：窗口未知不触发；50k token 窗口（触发 70k 字符）触发
+    const unknown = handlers.get('context')?.({ messages }, { model: undefined }) as {
+      messages: typeof messages;
+    };
+    expect(unknown.messages).toBe(messages);
+    const small = handlers.get('context')?.({ messages }, { model: { contextWindow: 50_000 } }) as {
+      messages: typeof messages;
+    };
+    expect(small.messages.slice(2, 4).map((m) => m.content)).toEqual([
+      [{ type: 'text', text: MICROCOMPACT_PLACEHOLDER }],
+      [{ type: 'text', text: MICROCOMPACT_WRITE_PLACEHOLDER }],
+    ]);
+  });
+
   it('请求前替换并在回合结束落盘，落盘后的请求保持同一替换', () => {
-    const handlers = new Map<string, (event: unknown) => unknown>();
-    const extension = microcompactExtension(() => NOW) as { factory: (pi: never) => void };
-    extension.factory({
-      on: (name: string, handler: (event: unknown) => unknown) => handlers.set(name, handler),
-    } as never);
+    const handlers = mountExtension();
     const messages = [
       assistant(NOW - MICROCOMPACT_IDLE_MS - 1),
       ...Array.from({ length: 6 }, (_, i) => result(`c${i}`, 10)),
       user,
     ];
-    const sent = handlers.get('context')?.({ messages }) as { messages: typeof messages };
+    const sent = handlers.get('context')?.({ messages }, {}) as {
+      messages: typeof messages;
+    };
     expect(sent.messages[1].content).toEqual([{ type: 'text', text: MICROCOMPACT_PLACEHOLDER }]);
     expect(sent.messages[2]).toBe(messages[2]);
 
     const entries = messages
       .filter((m) => m.role === 'toolResult')
-      .map((m, i) => ({ sourceEntry: { id: `e${i}`, type: 'message' }, messages: [m] }));
+      .map((m, i) => ({
+        sourceEntry: { id: `e${i}`, type: 'message' },
+        messages: [m],
+      }));
     const end = handlers.get('turn_end')?.({
       entries: [],
       context: { contextEntries: entries },
@@ -143,7 +306,9 @@ describe('microcompactExtension', () => {
 
     // 同一运行内的下一次请求：上一条回复已是新的，不再按空闲触发，但已选中的仍替换
     const next = [...messages, assistant(NOW)];
-    const again = handlers.get('context')?.({ messages: next }) as { messages: typeof next };
+    const again = handlers.get('context')?.({ messages: next }, {}) as {
+      messages: typeof next;
+    };
     expect(again.messages[1].content).toEqual([{ type: 'text', text: MICROCOMPACT_PLACEHOLDER }]);
   });
 
