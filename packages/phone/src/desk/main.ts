@@ -466,8 +466,6 @@ async function main(): Promise<void> {
         tracker.ingestSourceAuthorityJson(authorityJson);
         tracker.ingestConversationsJson(conversationsJson);
       }
-      const secretaryListJson = reads.get(`${IPC_CHANNELS.SECRETARY_LIST}\0[]`)?.json;
-      if (secretaryListJson) deskWidget.ingestSecretaryListJson(secretaryListJson);
       const statePrefix = `${IPC_CHANNELS.SECRETARY_GET_STATE}\0`;
       for (const [key, entry] of reads) {
         if (!key.startsWith(statePrefix)) continue;
@@ -802,11 +800,9 @@ async function main(): Promise<void> {
             );
           }
           if (channel === IPC_CHANNELS.SECRETARY_GET_STATE) {
-            const fallbackId = parseSecretaryIdFromInvokePayload(payload);
+            // 回包可能只是 same / 增量：等 shim 把完整值写回读缓存后再从缓存取
             void result.then(
-              (json) => {
-                if (deskWidget.ingestSecretaryStateJson(json, fallbackId)) syncNativeDeskWidget();
-              },
+              () => window.setTimeout(() => syncNativeDeskWidget(true), 0),
               () => {}
             );
           }

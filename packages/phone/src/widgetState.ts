@@ -279,10 +279,9 @@ interface DeskSecretaryStateSnapshot {
 }
 
 function unwrapCachedValue(raw: unknown): unknown {
-  if (isRecord(raw) && isRecord(raw.__ensoCached) && 'v' in raw.__ensoCached) {
-    return raw.__ensoCached.v;
-  }
-  return raw;
+  if (!isRecord(raw) || !isRecord(raw.__ensoCached)) return raw;
+  // same / 增量回包只有 hash 与差异，完整值在 shim 的读缓存里，不是这份状态本身
+  return 'v' in raw.__ensoCached ? raw.__ensoCached.v : undefined;
 }
 
 function normalizeAvatarColor(value: unknown): string | null {
