@@ -20,6 +20,22 @@ export interface WidgetSecretaryAvatarSpec {
   localImageUrl: string;
 }
 
+/**
+ * 本轮需要推给原生的头像：跳过已同步和正在拉取的。
+ * 原生每次写快照都会清掉快照不再引用的头像，所以不在 specs 里的已同步记录要忘掉，再被引用时才会重推。
+ */
+export function takeWidgetAvatarsToPush(
+  specs: readonly WidgetSecretaryAvatarSpec[],
+  synced: Set<string>,
+  inFlight: ReadonlySet<string>
+): WidgetSecretaryAvatarSpec[] {
+  const wanted = new Set(specs.map((spec) => spec.fileName));
+  for (const fileName of synced) {
+    if (!wanted.has(fileName)) synced.delete(fileName);
+  }
+  return specs.filter((spec) => !synced.has(spec.fileName) && !inFlight.has(spec.fileName));
+}
+
 export interface WidgetCatalogEntry {
   id: string;
   title?: string;
@@ -178,6 +194,7 @@ interface DeskConversationRow {
   btwParentId?: unknown;
   pendingApprovalCount?: unknown;
   pendingAskCount?: unknown;
+  secretaryOrigin?: unknown;
   updatedAt?: unknown;
   createdAt?: unknown;
 }
@@ -276,6 +293,8 @@ interface DeskSecretaryStateSnapshot {
   hasProfile: boolean;
   needsYou: number;
   running: number;
+  dispatchedIds: Set<string>;
+  takeoverIds: Set<string>;
 }
 
 function unwrapCachedValue(raw: unknown): unknown {
@@ -384,6 +403,26 @@ function parseSecretaryState(
       running += 1;
     }
   }
+  const dispatchedIds = new Set<string>();
+  const takeoverIds = new Set<string>();
+  if (board) {
+    for (const list of [board.running, board.needsYou, board.done]) {
+      if (!Array.isArray(list)) continue;
+      for (const card of list) {
+        if (!isRecord(card) || card.kind !== 'session') continue;
+        if (typeof card.conversationId !== 'string' || !card.conversationId) continue;
+        if (card.takeover === true) takeoverIds.add(card.conversationId);
+        else dispatchedIds.add(card.conversationId);
+      }
+    }
+  }
+  if (Array.isArray(unwrapped.takeovers)) {
+    for (const entry of unwrapped.takeovers) {
+      if (isRecord(entry) && typeof entry.conversationId === 'string' && entry.conversationId) {
+        takeoverIds.add(entry.conversationId);
+      }
+    }
+  }
   return {
     id,
     state: {
@@ -397,6 +436,8 @@ function parseSecretaryState(
       hasProfile: profile !== null,
       needsYou,
       running,
+      dispatchedIds,
+      takeoverIds,
     },
   };
 }
@@ -426,6 +467,14 @@ function sameSecretaryList(
   return true;
 }
 
+function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const item of a) {
+    if (!b.has(item)) return false;
+  }
+  return true;
+}
+
 function sameSecretaryState(
   a: DeskSecretaryStateSnapshot | undefined,
   b: DeskSecretaryStateSnapshot
@@ -440,7 +489,9 @@ function sameSecretaryState(
     a.imageHash === b.imageHash &&
     a.hasProfile === b.hasProfile &&
     a.needsYou === b.needsYou &&
-    a.running === b.running
+    a.running === b.running &&
+    sameStringSet(a.dispatchedIds, b.dispatchedIds) &&
+    sameStringSet(a.takeoverIds, b.takeoverIds)
   );
 }
 
@@ -837,9 +888,25 @@ export class DeskWidgetTracker {
     }
   }
 
+  private secretaryNameByProjectId(projectId: string): string | null {
+    if (!projectId) return null;
+    for (const summary of this.secretaries) {
+      const state = this.secretaryStates.get(summary.id);
+      if ((state?.projectId ?? summary.projectId) === projectId) {
+        const name = state?.name ?? summary.name;
+        if (name) return name;
+      }
+    }
+    for (const state of this.secretaryStates.values()) {
+      if (state.projectId === projectId && state.name) return state.name;
+    }
+    return null;
+  }
+
   private projectNameOf(row: DeskConversationRow | undefined, fallback: string): string {
     const projectId = typeof row?.projectId === 'string' ? row.projectId : '';
     return (
+      (projectId ? this.secretaryNameByProjectId(projectId) : null) ||
       (typeof row?.projectName === 'string' && row.projectName.trim()) ||
       (projectId ? this.projects.get(projectId) : undefined) ||
       (typeof row?.cwd === 'string' ? basenameOfPath(row.cwd) : '') ||
@@ -864,6 +931,109 @@ export class DeskWidgetTracker {
     return { title, projectName: this.projectNameOf(row, fallbackProject) };
   }
 
+  private resolveSecretaryFace(secretaryId: string): {
+    name: string;
+    avatarColor: string;
+    avatarFile: string | null;
+    avatarSpec: WidgetSecretaryAvatarSpec | null;
+  } | null {
+    const summary = this.secretaries.find((entry) => entry.id === secretaryId);
+    const state = this.secretaryStates.get(secretaryId);
+    if (!summary && !state) return null;
+    if (state && !state.enabled) return null;
+    const name = state?.name ?? summary?.name ?? '秘书';
+    const avatarColor =
+      (state?.hasProfile ? state.avatarColor : null) ??
+      summary?.avatarColor ??
+      DEFAULT_SECRETARY_AVATAR_COLOR;
+    const imageVersion = state?.hasProfile ? state.imageVersion : (summary?.imageVersion ?? 0);
+    const imageHash = state?.hasProfile ? state.imageHash : (summary?.imageHash ?? null);
+    const avatarFile =
+      imageVersion > 0 ? widgetSecretaryAvatarFileName(secretaryId, imageVersion, imageHash) : null;
+    const avatarSpec =
+      avatarFile && imageVersion > 0
+        ? {
+            secretaryId,
+            fileName: avatarFile,
+            localImageUrl: secretaryAvatarLocalUrl(secretaryId, imageVersion, imageHash),
+          }
+        : null;
+    return { name, avatarColor, avatarFile, avatarSpec };
+  }
+
+  /**
+   * 判定会话的负责秘书（与桌面侧栏一致）：
+   * 1. 会话行记录的 secretaryOrigin（派出）
+   * 2. 各秘书看板上的派发卡片（dispatchedIds）
+   * 3. 各秘书接管清单（takeoverIds，标记 takenOver = true）
+   * 4. 会话本身属于某秘书的隐藏项目
+   */
+  private secretaryForConversation(
+    conversationId: string,
+    row: DeskConversationRow | undefined
+  ): {
+    name: string;
+    avatarColor: string;
+    avatarFile: string | null;
+    avatarSpec: WidgetSecretaryAvatarSpec | null;
+    takenOver: boolean;
+  } | null {
+    if (this.secretaryEnabled === false) return null;
+    const origin = isRecord(row?.secretaryOrigin) ? row.secretaryOrigin : null;
+    if (origin) {
+      const explicitId =
+        typeof origin.secretaryId === 'string' && origin.secretaryId.trim()
+          ? origin.secretaryId.trim()
+          : null;
+      if (explicitId) {
+        const face = this.resolveSecretaryFace(explicitId);
+        return face ? { ...face, takenOver: false } : null;
+      }
+      for (const [id, state] of this.secretaryStates) {
+        if (state.dispatchedIds.has(conversationId)) {
+          const face = this.resolveSecretaryFace(id);
+          if (face) return { ...face, takenOver: false };
+        }
+      }
+      const fallbackId = this.secretaries[0]?.id ?? 'default';
+      const fallbackFace = this.resolveSecretaryFace(fallbackId);
+      if (fallbackFace) return { ...fallbackFace, takenOver: false };
+      return null;
+    }
+
+    for (const [id, state] of this.secretaryStates) {
+      if (state.dispatchedIds.has(conversationId)) {
+        const face = this.resolveSecretaryFace(id);
+        if (face) return { ...face, takenOver: false };
+      }
+    }
+
+    for (const [id, state] of this.secretaryStates) {
+      if (state.takeoverIds.has(conversationId)) {
+        const face = this.resolveSecretaryFace(id);
+        if (face) return { ...face, takenOver: true };
+      }
+    }
+
+    const projectId = typeof row?.projectId === 'string' ? row.projectId : '';
+    if (projectId) {
+      for (const summary of this.secretaries) {
+        const state = this.secretaryStates.get(summary.id);
+        if ((state?.projectId ?? summary.projectId) === projectId) {
+          const face = this.resolveSecretaryFace(summary.id);
+          if (face) return { ...face, takenOver: false };
+        }
+      }
+      for (const [id, state] of this.secretaryStates) {
+        if (state.projectId === projectId) {
+          const face = this.resolveSecretaryFace(id);
+          if (face) return { ...face, takenOver: false };
+        }
+      }
+    }
+    return null;
+  }
+
   private resolvedTopSecretaries(): {
     item: NativeWidgetSecretaryItem;
     avatarSpec: WidgetSecretaryAvatarSpec | null;
@@ -878,26 +1048,9 @@ export class DeskWidgetTracker {
     for (const summary of top) {
       const state = this.secretaryStates.get(summary.id);
       if (state && !state.enabled) continue;
+      const face = this.resolveSecretaryFace(summary.id);
+      if (!face) continue;
       const projectId = state?.projectId ?? summary.projectId;
-      const name = state?.name ?? summary.name ?? '秘书';
-      const avatarColor =
-        (state?.hasProfile ? state.avatarColor : null) ??
-        summary.avatarColor ??
-        DEFAULT_SECRETARY_AVATAR_COLOR;
-      const imageVersion = state?.hasProfile ? state.imageVersion : summary.imageVersion;
-      const imageHash = state?.hasProfile ? state.imageHash : summary.imageHash;
-      const fileName =
-        imageVersion > 0
-          ? widgetSecretaryAvatarFileName(summary.id, imageVersion, imageHash)
-          : null;
-      const avatarSpec =
-        fileName && imageVersion > 0
-          ? {
-              secretaryId: summary.id,
-              fileName,
-              localImageUrl: secretaryAvatarLocalUrl(summary.id, imageVersion, imageHash),
-            }
-          : null;
 
       let unread = false;
       let ownRunning = 0;
@@ -915,25 +1068,47 @@ export class DeskWidgetTracker {
       out.push({
         item: {
           id: summary.id,
-          name,
-          avatarColor,
-          avatarFile: fileName,
+          name: face.name,
+          avatarColor: face.avatarColor,
+          avatarFile: face.avatarFile,
           needsYou: state?.needsYou ?? 0,
           running: Math.max(state?.running ?? 0, ownRunning),
           unread,
         },
-        avatarSpec,
+        avatarSpec: face.avatarSpec,
       });
     }
     return out;
   }
 
-  /** 当前前 4 个秘书中需要同步到 iOS App Group 的自定义头像列表 */
+  /**
+   * 需要同步到 iOS App Group 的自定义头像列表（前 4 个秘书 + 快照里展示的会话关联的秘书）。
+   * 必须与原生 pruneAvatars 的保留集合（快照 secretaries 与 sessions 引用的文件）一致。
+   */
   avatarSpecs(): WidgetSecretaryAvatarSpec[] {
-    if (this.secretaryEnabled === false || !this.secretaryListKnown) return [];
+    if (this.secretaryEnabled === false) return [];
+    const seen = new Set<string>();
     const specs: WidgetSecretaryAvatarSpec[] = [];
-    for (const entry of this.resolvedTopSecretaries()) {
-      if (entry.avatarSpec) specs.push(entry.avatarSpec);
+    const pushSpec = (spec: WidgetSecretaryAvatarSpec | null) => {
+      if (!spec || seen.has(spec.fileName)) return;
+      seen.add(spec.fileName);
+      specs.push(spec);
+    };
+    if (this.secretaryListKnown) {
+      for (const entry of this.resolvedTopSecretaries()) {
+        pushSpec(entry.avatarSpec);
+      }
+    }
+    const shown = this.buildSnapshot({
+      deviceLabel: '',
+      connectionState: 'online',
+      transport: '',
+      rttMs: null,
+    }).sessions;
+    for (const item of shown) {
+      pushSpec(
+        this.secretaryForConversation(item.id, this.conversations.get(item.id))?.avatarSpec ?? null
+      );
     }
     return specs;
   }
@@ -1020,8 +1195,21 @@ export class DeskWidgetTracker {
       if (activeRt?.startedAt) focusStartedAt = activeRt.startedAt;
     }
 
+    const sessions = base.sessions.map((item) => {
+      const owner = this.secretaryForConversation(item.id, this.conversations.get(item.id));
+      if (!owner) return item;
+      return {
+        ...item,
+        secretaryName: owner.name,
+        secretaryAvatarColor: owner.avatarColor,
+        secretaryAvatarFile: owner.avatarFile,
+        ...(owner.takenOver ? { secretaryTakenOver: true } : {}),
+      };
+    });
+
     return {
       ...base,
+      sessions,
       activeDetail: focusDetail ?? base.activeDetail,
       startedAt: focusStartedAt ?? base.startedAt,
     };
