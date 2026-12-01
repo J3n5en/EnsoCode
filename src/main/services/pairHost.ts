@@ -140,6 +140,8 @@ interface Connection {
   ioEpoch: number;
   receiveQueue: Promise<void>;
   sendQueue: Promise<void>;
+  /** 直连信令与 probe-ack 的独立串行队列：不排在补发积压后面，各自内部仍保序 */
+  signalQueue: Promise<void>;
   /** 远程桌面上行大帧的分片重组 */
   remoteParts: RemotePartAssembler;
   /** 远程桌面/配对 v2 二进制大帧的分片重组 */
@@ -457,6 +459,7 @@ function openConnection(device: PairedDevice): void {
     ioEpoch: 0,
     receiveQueue: Promise.resolve(),
     sendQueue: Promise.resolve(),
+    signalQueue: Promise.resolve(),
     remoteParts: createRemotePartAssembler(),
     remoteBinaryParts: createRemoteBinaryPartAssembler({ codec: nodeFrameCodec }),
     remoteWindow: new BulkWindow((frame) => sendRemoteFrame(conn, frame)),
@@ -519,6 +522,7 @@ function resetConnectionRuntime(conn: Connection): void {
   remoteLinkDown(conn.device.pairId);
   conn.receiveQueue = Promise.resolve();
   conn.sendQueue = Promise.resolve();
+  conn.signalQueue = Promise.resolve();
 }
 
 function attachHostSocket(conn: Connection, ws: WebSocket, generation: number): void {
@@ -806,8 +810,13 @@ function enqueueSend(
 ): Promise<boolean> {
   const generation = conn.generation;
   const ioEpoch = conn.ioEpoch;
-  const task = conn.sendQueue.then(() => sendNow(conn, message, relayOnly, generation, ioEpoch));
-  conn.sendQueue = task.then(
+  // 信令与测速回包插到尚未封帧的积压之前；replay 计数在 seal 内同步自增，乱序在对端窗口内
+  const lane =
+    message.type === 'probe-ack' || message.type.startsWith('direct-')
+      ? 'signalQueue'
+      : 'sendQueue';
+  const task = conn[lane].then(() => sendNow(conn, message, relayOnly, generation, ioEpoch));
+  conn[lane] = task.then(
     () => undefined,
     () => undefined
   );
