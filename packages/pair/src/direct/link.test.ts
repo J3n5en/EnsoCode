@@ -171,6 +171,21 @@ describe('DirectLink 诊断', () => {
     ]);
   });
 
+  it('直连建立：对端能给出选中路径时，紧跟 open 行再汇报一行 direct path', async () => {
+    const h = harness('guest');
+    h.link.peerOnline(true);
+    h.link.hostInfo({ capabilities: ['direct-v1'] });
+    await flush();
+    h.peers[0].peer.describePath = async () => 'local=host/v4 remote=host/v4 boost=hit';
+    h.link.handleSignal({ type: 'direct-ice', gen: 1, candidate: HOST_6, sdpMid: '0' });
+    h.peers[0].fire.open();
+    await flush();
+    expect(h.diagnostics).toEqual([
+      'direct open gen=1 local[none] remote[host×1 v6 nat=none]',
+      'direct path gen=1 local=host/v4 remote=host/v4 boost=hit',
+    ]);
+  });
+
   it('协商超时：汇报失败与双方候选摘要，便于判断是否双方都是对称 NAT', async () => {
     const h = harness('guest');
     h.link.peerOnline(true);
