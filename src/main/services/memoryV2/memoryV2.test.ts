@@ -2015,7 +2015,7 @@ describe('L2 sessionSearch & v1→v2 Migration', () => {
 
 describe('Dream 触发：门槛判定、空闲定时检查与并发去重', () => {
   const HOUR = 3_600_000;
-  const base = { oldestPendingAt: null, lastDeepAt: null, deepEnabled: false };
+  const base = { oldestPendingAt: null, lastDeepAt: null, deepEnabled: false, cooldownUntil: 0 };
 
   it('decideDreamRun 在会话数与时间门槛的边界上精确判定', () => {
     const now = Date.UTC(2026, 0, 10, 12);
@@ -2029,6 +2029,12 @@ describe('Dream 触发：门槛判定、空闲定时检查与并发去重', () =
     expect(decideDreamRun({ ...base, pendingCount: 3, lastFastAt: recent, now })).toEqual({
       kind: 'fast',
     });
+    expect(
+      decideDreamRun({ ...base, pendingCount: 3, lastFastAt: recent, cooldownUntil: now + 1, now })
+    ).toEqual({ kind: 'none' });
+    expect(
+      decideDreamRun({ ...base, pendingCount: 3, lastFastAt: recent, cooldownUntil: now, now })
+    ).toEqual({ kind: 'fast' });
     expect(
       decideDreamRun({ ...base, pendingCount: 1, lastFastAt: now - 12 * HOUR + 1, now })
     ).toEqual({ kind: 'none' });

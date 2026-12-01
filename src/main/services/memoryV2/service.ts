@@ -56,6 +56,9 @@ export const AUTO_DEEP_DREAM_INTERVAL_MS = 24 * 3_600_000;
 /** 空闲定时器每个本地自然日最多自行发起的整理次数（会话结束等事件触发的不计入） */
 export const IDLE_DREAM_DAILY_CAP = 3;
 const IDLE_DREAM_RUNS_META_KEY = 'idle_dream_runs';
+/** 整理失败后自动触发的冷却：30 分钟起逐次翻倍，封顶 6 小时；成功即清零，手动整理不受限 */
+const AUTO_DREAM_FAILURE_COOLDOWN_MS = 30 * 60_000;
+const AUTO_DREAM_FAILURE_COOLDOWN_MAX_MS = 6 * 3_600_000;
 /** `memory_read` 工具单次返回正文的安全上限（防止 2 万字历史汇总文件直接撑爆会话上下文） */
 export const MEMORY_READ_MAX_CHARS = 6_000;
 /** 单次 `memory_search` / 秘书派发召回自动记录命中的 Top-N 篇数 */
@@ -67,6 +70,8 @@ export interface DreamRunInput {
   lastFastAt: number | null;
   lastDeepAt: number | null;
   deepEnabled: boolean;
+  /** 失败冷却截止时刻；失败不推进 last_dream_at，没有它每个信号都会重试 */
+  cooldownUntil: number;
   now: number;
 }
 
@@ -78,7 +83,7 @@ function dueSince(refMs: number | null, now: number, intervalMs: number): boolea
 
 /** 快速整理：≥3 个待整理会话或距上次整理 ≥12h；深度整理（开启时）：≥10 个或距上次深度整理 ≥24h */
 export function decideDreamRun(input: DreamRunInput): DreamRunDecision {
-  if (input.pendingCount < 1) return { kind: 'none' };
+  if (input.pendingCount < 1 || input.now < input.cooldownUntil) return { kind: 'none' };
   const deepDue =
     input.deepEnabled &&
     (input.pendingCount >= AUTO_DEEP_DREAM_THRESHOLD ||
@@ -257,6 +262,8 @@ function docToLegacyDetail(doc: MemoryV2Doc, spaceLabel: string): MemoryDetail {
 export class MemoryV2Service {
   private store: MemoryV2Store | null = null;
   private dreamRunning: Promise<MemoryV2DreamResult> | null = null;
+  private dreamFailures = 0;
+  private dreamCooldownUntil = 0;
   private dreamProgress: MemoryV2DreamProgress | null = null;
   private migrationRunning: Promise<MemoryV2MigrationResult> | null = null;
   private migrationProgress: MemoryV2MigrationProgress | null = null;
@@ -571,8 +578,20 @@ export class MemoryV2Service {
       lastFastAt: parseMetaTime(store.getMeta('last_dream_at')),
       lastDeepAt: parseMetaTime(store.getMeta('last_deep_dream_at')),
       deepEnabled: this.deps.isDeepDreamEnabled?.() === true,
+      cooldownUntil: this.dreamCooldownUntil,
       now,
     });
+  }
+
+  private recordDreamOutcome(ok: boolean): void {
+    this.dreamFailures = ok ? 0 : this.dreamFailures + 1;
+    this.dreamCooldownUntil = ok
+      ? 0
+      : Date.now() +
+        Math.min(
+          AUTO_DREAM_FAILURE_COOLDOWN_MS * 2 ** (this.dreamFailures - 1),
+          AUTO_DREAM_FAILURE_COOLDOWN_MAX_MS
+        );
   }
 
   async runDreamNow(
@@ -636,7 +655,12 @@ export class MemoryV2Service {
       return res;
     })();
     try {
-      return await this.dreamRunning;
+      const res = await this.dreamRunning;
+      this.recordDreamOutcome(res.ok);
+      return res;
+    } catch (err) {
+      this.recordDreamOutcome(false);
+      throw err;
     } finally {
       this.dreamRunning = null;
       if (trackedProgress || this.dreamProgress) {
