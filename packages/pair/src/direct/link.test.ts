@@ -875,7 +875,7 @@ describe('DirectLink 回前台恢复', () => {
     expect(h.signals.at(-1)).toEqual({ type: 'direct-offer', gen: 2, sdp: 'offer-sdp' });
   });
 
-  it('回前台探活有回音 → 保留旧通道不重协商，记 alive 结束本次恢复', async () => {
+  it('回前台探活有回音 → 保留旧通道不重协商，记 alive', async () => {
     const { h } = await connectedGuest();
     h.peers[0].fire.open();
     h.peers[0].fire.message(new Uint8Array([0x03]));
@@ -886,6 +886,84 @@ describe('DirectLink 回前台恢复', () => {
     expect(h.link.transport()).toBe('direct');
     expect(h.peers).toHaveLength(1);
     expect(h.diagnostics.some((l) => /^direct-resume alive gen=1 \+20ms$/.test(l))).toBe(true);
+  });
+
+  it('探活只认本轮 ping 的 pong：退后台前那次心跳迟到的 pong、缓冲着的旧帧都不算判活', async () => {
+    const { h } = await connectedGuest();
+    // 打开即发心跳 ping，退后台前没等到 pong
+    h.peers[0].fire.open();
+    h.link.resume();
+    await vi.advanceTimersByTimeAsync(8);
+    // 唤醒时内核缓冲里攒着的旧数据帧与上一次心跳的 pong 一起冒出来
+    h.peers[0].fire.message(encodeChunks(new Uint8Array([7, 7, 7]))[0]);
+    h.peers[0].fire.message(new Uint8Array([0x03]));
+    expect(h.diagnostics.some((l) => l.startsWith('direct-resume alive'))).toBe(false);
+    // 没有历史往返时探活等满 600ms
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.link.transport()).toBe('relay');
+    expect(h.signals.at(-1)).toEqual({ type: 'direct-offer', gen: 2, sdp: 'offer-sdp' });
+  });
+
+  it('迟到的旧 pong 不污染直连 RTT：往返按对应那次 ping 计', async () => {
+    const { h } = await connectedGuest();
+    vi.setSystemTime(30_000);
+    h.peers[0].fire.open();
+    vi.setSystemTime(40_000);
+    h.link.resume();
+    vi.setSystemTime(40_008);
+    h.peers[0].fire.message(new Uint8Array([0x03]));
+    vi.setSystemTime(40_016);
+    h.peers[0].fire.message(new Uint8Array([0x03]));
+    expect(h.rtts).toEqual([10_008, 16]);
+    expect(h.link.rtt().directMs).toBe(16);
+  });
+
+  it('回前台被缓冲旧帧唤醒、旧通道随即报断：仍按回前台处理，中继就绪立刻走快速恢复，不退避', async () => {
+    const { h } = await measuredFast();
+    vi.setSystemTime(50_000);
+    // 中继也旧了在换 socket：信令要等新中继进房
+    h.link.peerOnline(false);
+    h.link.resume();
+    vi.setSystemTime(50_008);
+    h.peers[0].fire.message(encodeChunks(new Uint8Array([1]))[0]);
+    vi.setSystemTime(50_012);
+    h.peers[0].fire.close();
+    await flush();
+    expect(h.link.transport()).toBe('relay');
+    vi.setSystemTime(50_171);
+    h.link.peerOnline(true);
+    await flush();
+    expect(h.signals.at(-1)).toEqual({ type: 'direct-offer', gen: 2, sdp: 'offer-sdp' });
+    vi.setSystemTime(50_351);
+    h.link.handleSignal({ type: 'direct-answer', gen: 2, sdp: 'answer-sdp' });
+    await flush();
+    vi.setSystemTime(50_400);
+    h.peers[1].fire.open();
+    expect(h.link.transport()).toBe('direct');
+    expect(h.diagnostics.filter((l) => l.startsWith('direct-resume'))).toEqual([
+      'direct-resume start phase=connected',
+      'direct-resume offer gen=2 +171ms',
+      'direct-resume answer gen=2 +351ms',
+      'direct-resume open gen=2 +400ms',
+      'direct-resume ok gen=2 +400ms fast',
+    ]);
+  });
+
+  it('探活确认存活后旧通道又断（回前台窗口内）：照样立刻重连并走快速恢复', async () => {
+    const { h } = await measuredFast();
+    vi.setSystemTime(60_000);
+    h.link.resume();
+    vi.setSystemTime(60_020);
+    h.peers[0].fire.message(new Uint8Array([0x03]));
+    expect(h.diagnostics).toContain('direct-resume alive gen=1 +20ms');
+    vi.setSystemTime(61_000);
+    h.peers[0].fire.close();
+    await flush();
+    expect(h.signals.at(-1)).toEqual({ type: 'direct-offer', gen: 2, sdp: 'offer-sdp' });
+    vi.setSystemTime(61_300);
+    h.peers[1].fire.open();
+    expect(h.link.transport()).toBe('direct');
+    expect(h.diagnostics.at(-1)).toBe('direct-resume ok gen=2 +1300ms fast');
   });
 
   it('退后台前在用直连、只是没有中继样本 → 恢复时新通道一开就切，测速事后照做', async () => {
@@ -937,6 +1015,8 @@ describe('DirectLink 回前台恢复', () => {
     const { h } = await connectedGuest();
     h.peers[0].fire.open();
     h.link.resume();
+    // 先回打开时那次心跳，再回探活
+    h.peers[0].fire.message(new Uint8Array([0x03]));
     h.peers[0].fire.message(new Uint8Array([0x03]));
     await vi.advanceTimersByTimeAsync(30_000);
     h.peers[0].fire.message(new Uint8Array([0x03]));

@@ -761,7 +761,9 @@ export class DeskTunnel {
           this.reset(slot);
           return;
         }
-        if (resumed && frame.replay) this.resend(slot);
+        // 不看 frame.replay：它与 E2E 防重放层的 replay 戳同名，开帧时总被剥掉；
+        // 能续上（resumed）的宿主都按 id 去重，重发是安全的
+        if (resumed) this.resend(slot);
         if (slot.kind === 'main') {
           this.leader = frame.leader;
           this.dispatch(slot, IPC_CHANNELS.REMOTE_LEADER_CHANGED, encodedArgs([frame.leader]));
