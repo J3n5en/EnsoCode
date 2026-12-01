@@ -118,6 +118,9 @@ describe('Memory v2 result components', () => {
     expect(html).toContain('decisions/v2.md');
     expect(html).toContain('#FTS5');
     expect(html).toContain('[Truncated]');
+    // 原文字数提示走 i18n，中文界面不出现硬编码英文 "chars"
+    expect(html).toContain('title="[{{count}} chars]"');
+    expect(html).not.toContain('12000 chars');
     expect(html).toContain('<h2');
     expect(html).toContain('方案');
     expect(html).toContain('<strong>Markdown</strong>');
