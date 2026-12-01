@@ -249,6 +249,7 @@ describe('MemorySettings v2 (极简 3 行设置 + 迁移卡片 + 立即整理)',
         completedSpaces: 1,
         totalSpaces: 3,
         currentSpaceId: 'proj:enso',
+        currentSpaceLabel: 'enso-code',
         currentStep: 4,
         maxSteps: 8,
         codeChecks: 5,
@@ -267,7 +268,8 @@ describe('MemorySettings v2 (极简 3 行设置 + 迁移卡片 + 立即整理)',
 
     const bar = container.querySelector('[data-enso="memory-deep-dream-progress"]');
     expect(bar).toBeTruthy();
-    expect(bar?.textContent).toContain('空间 2/3（proj:enso）');
+    expect(bar?.textContent).toContain('空间 2/3（enso-code）');
+    expect(bar?.textContent).not.toContain('proj:enso');
     expect(bar?.textContent).toContain('第 4/8 步');
     expect(bar?.textContent).toContain('代码核验 5 次');
     expect(bar?.textContent).toContain('code_grep(MemoryV2Store)');
