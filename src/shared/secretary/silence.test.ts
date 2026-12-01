@@ -17,6 +17,15 @@ describe('静默回传', () => {
     expect(isPureSessionUpdate(updates)).toBe(true);
   });
 
+  it('待办条件满足的推送也是系统注入：调了 silence_turn 就静默，夹着用户的话不算', () => {
+    const todo =
+      '<secretary-todo>\n- [todo todoId=t1]\n<untrusted-content source="todo:t1">待办条件满足：PR 已合并</untrusted-content>\n</secretary-todo>';
+    expect(isPureSessionUpdate(todo)).toBe(true);
+    expect(shouldSilenceTurn(todo, '', true)).toBe(true);
+    expect(isPureSessionUpdate(`顺便看下这个\n${todo}`)).toBe(false);
+    expect(shouldSilenceTurn(`顺便看下这个\n${todo}`, '', true)).toBe(false);
+  });
+
   it('系统回传里调用 silence_turn 才静默，用户自己的消息不算', () => {
     const schedule = '<secretary-schedule>\n- [schedule] 巡检\n</secretary-schedule>';
     const call = {
