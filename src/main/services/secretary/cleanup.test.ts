@@ -11,7 +11,7 @@ import type { RetireResult } from '../worktree/trash';
 import {
   applyCleanup,
   branchItemId,
-  CLEANUP_DETAIL_MAX_CHARS,
+  CLEANUP_DETAIL_MAX_BYTES,
   CLEANUP_DETAIL_PAGE_SIZE,
   CLEANUP_IDLE_MS,
   CLEANUP_SUMMARY_MAX_CHARS,
@@ -983,7 +983,9 @@ describe('cleanup_list detail 模式', () => {
       if (expectedPageSize === 0) expectedPageSize = detail.pageSize;
       // 每页条数固定：按页临时缩会让翻页漏条目
       expect(detail.pageSize).toBe(expectedPageSize);
-      expect(JSON.stringify(detail).length).toBeLessThanOrEqual(CLEANUP_DETAIL_MAX_CHARS);
+      expect(Buffer.byteLength(JSON.stringify(detail))).toBeLessThanOrEqual(
+        CLEANUP_DETAIL_MAX_BYTES
+      );
       seen.push(...detail.items.map((item) => item.id));
       if (!detail.hasMore) break;
       page += 1;
@@ -1109,6 +1111,9 @@ describe('projectId 只扫这个项目', () => {
     expect(detail.items.length).toBeGreaterThan(0);
     expect(detail.items.every((item) => item.projectId === 'p1')).toBe(true);
     expect(detail.items.some((item) => item.id === sessionItemId('c-1'))).toBe(true);
+    // 条目不足一页时 pageSize 仍是每页条数，不是这页的条数
+    expect(detail.pageSize).toBe(20);
+    expect(detail.hasMore).toBe(false);
   });
 
   it('cleanup_apply all: true 带 projectId 也只扫这个项目', async () => {
