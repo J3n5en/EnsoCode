@@ -337,7 +337,9 @@ export async function deleteUntouchedSessionBranch(record: SessionWorktree): Pro
     `refs/heads/${record.branch}`
   ).catch(() => null);
   if (tip !== record.baseCommit) return;
-  await gitOk(record.repoPath, 'branch', '-D', record.branch);
+  await git(record.repoPath, 'branch', '-D', record.branch).catch((error: unknown) => {
+    console.warn(`[worktree] could not delete untouched branch ${record.branch}:`, error);
+  });
 }
 
 /**
