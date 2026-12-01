@@ -677,11 +677,10 @@ export async function runAgenticDream(
         case 'session_search': {
           const q = typeof act.query === 'string' ? act.query.trim() : '';
           if (!q) return { done: false, output: 'Error: query is required.' };
-          const spaceFiles = sessionFilesInSpaces(store, [spaceId]);
           const { hits } = await searchSessionTranscripts({
             sessionsDir: opts.sessionsDir,
             query: q,
-            allowedFiles: spaceFiles.length > 0 ? spaceFiles : undefined,
+            allowedFiles: sessionFilesInSpaces(store, [spaceId]),
             limit: 6,
           });
           if (hits.length === 0) return { done: false, output: `No session matches for "${q}".` };
