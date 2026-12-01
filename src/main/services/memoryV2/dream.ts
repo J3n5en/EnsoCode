@@ -3,10 +3,12 @@ import {
   type MemoryV2DiffOp,
   type MemoryV2Doc,
   type MemoryV2DreamResult,
+  type MemoryV2Source,
   normalizeMemoryRelPath,
 } from '@shared/memory/v2';
 import { redactSecrets } from '@shared/redactSecrets';
 import { type Complete, looseParse, type TranscriptMessage } from '../memory/distill';
+import { parseSearchQuery } from './fts';
 import type { MemoryV2Store } from './store';
 
 /**
@@ -68,8 +70,12 @@ Organize topics into a clean Markdown Wiki (1-3 levels deep):
 
 Strict consolidation rules:
 1. MERGE FIRST: Check the FULL WORKSPACE CATALOG before creating any new file. Strongly prefer updating an existing topic file IN PLACE over creating a new file.
-2. OVERWRITE CONTRADICTIONS: When a newer session reverses or updates an older fact, overwrite the existing file in place. Never leave stale decisions alongside newer ones.
-3. PRUNE STALE NOISE: Files marked [STALE_CANDIDATE] have 0 citations for >30 days and were not explicitly user-stated. When the workspace has >= 18 files or a candidate is obsolete/one-off, merge it into a broader topic or delete it (op="delete"). Never delete user_stated files unless the user explicitly asked to forget them.
+2. CONFLICT DISCIPLINE (PROTECT HIGH-AUTHORITY MEMORIES):
+   - For ordinary observed facts/experiences, update or overwrite outdated facts in place when newer sessions clearly supersede them.
+   - For high-authority memories (source="user_stated", decisions/*, preferences/*, profile.md):
+     a) Explicit user reversal ("改为/换成/改用/不再使用/废弃/推翻/actually switch to/stop using"): update in place and concisely note the superseded choice.
+     b) Contradiction WITHOUT clear explicit user reversal (e.g. an experimental session, temporary workaround, or conflicting observation): DO NOT silently erase the prior constraint. Preserve the prior constraint, append/maintain a concise "## Pending Conflict" section documenting both sides with date/session context, and set "contested": true on the upsert operation.
+3. PRUNE STALE NOISE: Files marked [STALE_CANDIDATE] have 0 hits/appearances for >30 days and were not explicitly user-stated. When the workspace has >= 18 files or a candidate is obsolete/one-off, merge it into a broader topic or delete it (op="delete"). Never delete user_stated files unless the user explicitly asked to forget them.
 4. Preserve exact commands, flags, file paths, and key constraints verbatim rather than vague summaries.
 5. Provide 4-6 bilingual (Chinese + English) search keywords per file so full-text search catches paraphrases and cross-lingual queries.
 6. If nothing genuinely improves the memory workspace, return {"summary":"No changes needed","operations":[]}.
@@ -86,7 +92,8 @@ Return ONLY JSON:
       "abstract": "One-line L0 summary (max 120 chars)",
       "keywords": ["SQLite", "lease", "会话锁", "session lock"],
       "body": "Concise markdown body with exact reasoning and constraints",
-      "reason": "why added/updated"
+      "reason": "why added/updated (state explicit user reversal if superseding a prior decision)",
+      "contested": false
     },
     {
       "op": "delete",
@@ -198,6 +205,7 @@ export interface Stage2Operation {
   keywords?: string[];
   body?: string;
   reason?: string;
+  contested?: boolean;
 }
 
 export interface Stage2Plan {
@@ -233,6 +241,7 @@ export function parseStage2Response(raw: string): Stage2Plan | null {
         keywords,
         body,
         reason: typeof entry.reason === 'string' ? entry.reason.trim() : undefined,
+        contested: entry.contested === true ? true : undefined,
       });
     } else {
       operations.push({
@@ -396,9 +405,271 @@ export async function runDreamStage1(
   return parsed;
 }
 
-export function isStaleCandidateDoc(doc: MemoryV2Doc, nowMs = Date.now()): boolean {
+const PENDING_CONFLICT_HEADING_RE = /^##\s+Pending Conflict\b/im;
+
+const EXPLICIT_REVERSAL_RE =
+  /改为|换成|改用|不再使用|不再用|放弃|废弃|推翻|撤销|取消使用|替换掉|替换成|切换为|切换到|别再用|不要再用|用户明确.{0,12}(?:改|换|废|推翻|撤|切换)|actually\s+switch(?:ed|ing)?\s+to|\bswitch(?:ed|ing)?\s+(?:from\s+.+?\s+)?to\b|\bno\s+longer\s+us(?:e|ing)\b|\bstop(?:ped)?\s+using\b|\bsupersed(?:e[ds]?|ing)\b|\brevers(?:e[ds]?|al)\b|\bdeprecat(?:e[ds]?|ing)\b|\bexplicit(?:ly)?\s+(?:changed|switched|reversed|replaced|overrode|updated)\b|\buser\s+(?:reversed|overrode|changed|switched|decided\s+to\s+replace)\b/i;
+
+const TENTATIVE_CONTEXT_RE =
+  /\b(?:experiment(?:al|ing)?|tentative|temporary|temporarily|one-off|workaround|unconfirmed|trial)\b|实验|临时|暂定|尝试|未确认/i;
+
+const EXPLICIT_USER_OVERRIDE_RE =
+  /用户明确|明确要求|明确改为|明确换成|explicit(?:ly)?\s+(?:changed|switched|reversed|replaced|overrode|updated)|actually\s+switch(?:ed|ing)?\s+to/i;
+
+const GENERIC_EN_TERMS = new Set([
+  'use',
+  'used',
+  'using',
+  'also',
+  'just',
+  'very',
+  'some',
+  'more',
+  'most',
+  'into',
+  'then',
+  'than',
+  'will',
+  'should',
+  'would',
+  'could',
+  'note',
+  'file',
+  'project',
+  'config',
+  'update',
+  'updated',
+]);
+
+export interface HighAuthorityConflictGuardInput {
+  existing: Pick<MemoryV2Doc, 'relPath' | 'category' | 'source' | 'title' | 'body' | 'updatedAt'>;
+  proposedBody: string;
+  reason?: string;
+  signalContext?: string;
+  contested?: boolean;
+  sessionIds?: readonly string[];
+  nowIso?: string;
+}
+
+export interface HighAuthorityConflictGuardResult {
+  guarded: boolean;
+  contested: boolean;
+  body: string;
+  preservedSource: MemoryV2Source;
+  guardReason?: string;
+}
+
+export function isHighAuthorityMemoryDoc(
+  doc: Pick<MemoryV2Doc, 'relPath' | 'category' | 'source'>
+): boolean {
+  return (
+    doc.source === 'user_stated' ||
+    doc.category === 'decisions' ||
+    doc.category === 'preferences' ||
+    doc.category === 'profile' ||
+    doc.relPath.startsWith('decisions/') ||
+    doc.relPath.startsWith('preferences/') ||
+    doc.relPath === 'profile.md'
+  );
+}
+
+function splitPendingConflictSection(body: string): {
+  coreBody: string;
+  conflictSection: string;
+} {
+  const match = PENDING_CONFLICT_HEADING_RE.exec(body);
+  if (!match || match.index === undefined) {
+    return { coreBody: body.trim(), conflictSection: '' };
+  }
+  return {
+    coreBody: body.slice(0, match.index).trim(),
+    conflictSection: body.slice(match.index).trim(),
+  };
+}
+
+function normalizeCompact(text: string): string {
+  return text.toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function hasExplicitUserReversal(reason?: string, signalContext?: string): boolean {
+  const reasonText = (reason ?? '').trim();
+  const signalText = (signalContext ?? '').trim();
+  const combined = `${reasonText}\n${signalText}`;
+  if (!EXPLICIT_REVERSAL_RE.test(combined)) return false;
+  if (TENTATIVE_CONTEXT_RE.test(reasonText) && !EXPLICIT_USER_OVERRIDE_RE.test(combined)) {
+    return false;
+  }
+  return true;
+}
+
+function detectCoreContentDrop(
+  existingCore: string,
+  proposedBody: string
+): { dropped: boolean; retention: number; droppedDistinctive: string[] } {
+  const coreNorm = normalizeCompact(existingCore);
+  const propNorm = normalizeCompact(proposedBody);
+  if (!coreNorm || propNorm.includes(coreNorm)) {
+    return { dropped: false, retention: 1, droppedDistinctive: [] };
+  }
+
+  const existingTerms = parseSearchQuery(existingCore).substantiveTerms;
+  if (existingTerms.length === 0) {
+    return { dropped: false, retention: 1, droppedDistinctive: [] };
+  }
+
+  let kept = 0;
+  const droppedDistinctive: string[] = [];
+  for (const term of existingTerms) {
+    if (propNorm.includes(term)) {
+      kept += 1;
+    } else if (/^[a-z0-9]{3,}$/.test(term) && !GENERIC_EN_TERMS.has(term)) {
+      droppedDistinctive.push(term);
+    }
+  }
+
+  const retention = kept / existingTerms.length;
+  const dropped = retention < 0.72 || (droppedDistinctive.length > 0 && retention < 0.95);
+  return { dropped, retention, droppedDistinctive };
+}
+
+function appendPendingConflictEntry(
+  existingBody: string,
+  proposedBody: string,
+  opts: { dateTag: string; sessionIds?: readonly string[]; reason?: string }
+): string {
+  const { coreBody, conflictSection } = splitPendingConflictSection(existingBody);
+  const compactProposal = proposedBody.replace(/\s+/g, ' ').trim().slice(0, 400);
+  if (
+    conflictSection &&
+    compactProposal &&
+    conflictSection.toLowerCase().includes(compactProposal.toLowerCase())
+  ) {
+    return existingBody.trim();
+  }
+
+  const sourceTag =
+    opts.sessionIds && opts.sessionIds.length > 0
+      ? `${opts.dateTag} (${opts.sessionIds.slice(0, 3).join(', ')})`
+      : opts.dateTag;
+  const reasonSuffix = opts.reason?.trim() ? ` — reason: ${opts.reason.trim().slice(0, 140)}` : '';
+  const bullet = `- [${sourceTag}] Unconfirmed conflicting claim: ${compactProposal}${reasonSuffix}`;
+
+  if (conflictSection) {
+    return `${coreBody}\n\n${conflictSection}\n${bullet}`;
+  }
+  return `${coreBody}\n\n## Pending Conflict\n${bullet}`;
+}
+
+/**
+ * 代码级高权威记忆冲突护栏：
+ * 防止后台 Dreaming 在无用户明确推翻/改用信号时静默抹掉 `user_stated`、`decisions/`、
+ * `preferences/` 或 `profile.md` 中的既有约束；必要时保留原文并追加 `## Pending Conflict`。
+ */
+export function detectHighAuthorityConflictGuard(
+  input: HighAuthorityConflictGuardInput
+): HighAuthorityConflictGuardResult {
+  const { existing, reason, signalContext, sessionIds } = input;
+  const proposedBody = input.proposedBody.trim();
+  const preservedSource: MemoryV2Source =
+    existing.source === 'user_stated' ? 'user_stated' : 'observed';
+  const dateTag = (input.nowIso ?? new Date().toISOString()).slice(0, 10);
+
+  if (!isHighAuthorityMemoryDoc(existing)) {
+    const hasConflictHeading = PENDING_CONFLICT_HEADING_RE.test(proposedBody);
+    return {
+      guarded: false,
+      contested: Boolean(input.contested || hasConflictHeading),
+      body: proposedBody,
+      preservedSource,
+    };
+  }
+
+  const { coreBody: existingCore } = splitPendingConflictSection(existing.body);
+  const modelWroteConflict = PENDING_CONFLICT_HEADING_RE.test(proposedBody);
+
+  // 1. 模型已自行产出 ## Pending Conflict：校验原文未被丢弃，避免双重包裹
+  if (modelWroteConflict) {
+    const { coreBody: propCore, conflictSection: propConflict } =
+      splitPendingConflictSection(proposedBody);
+    const drop = detectCoreContentDrop(existingCore, propCore);
+    if (!drop.dropped) {
+      return {
+        guarded: false,
+        contested: true,
+        body: proposedBody,
+        preservedSource,
+      };
+    }
+    const rescued = `${existingCore}\n\n${propConflict}`;
+    return {
+      guarded: true,
+      contested: true,
+      body: rescued,
+      preservedSource,
+      guardReason: 'model_conflict_section_dropped_prior_constraint',
+    };
+  }
+
+  // 2. 模型标记 contested=true 但遗漏了 ## Pending Conflict 区块
+  if (input.contested === true) {
+    return {
+      guarded: true,
+      contested: true,
+      body: appendPendingConflictEntry(existing.body, proposedBody, {
+        dateTag,
+        sessionIds,
+        reason,
+      }),
+      preservedSource,
+      guardReason: 'model_flagged_contested_without_section',
+    };
+  }
+
+  // 3. 纯增量补充（未丢弃既有核心约束）：直接放行
+  const drop = detectCoreContentDrop(existingCore, proposedBody);
+  if (!drop.dropped) {
+    return {
+      guarded: false,
+      contested: false,
+      body: proposedBody,
+      preservedSource,
+    };
+  }
+
+  // 4. 存在明确用户推翻/改用指令：允许原地覆写并解除旧冲突
+  if (hasExplicitUserReversal(reason, signalContext)) {
+    return {
+      guarded: false,
+      contested: false,
+      body: proposedBody,
+      preservedSource,
+    };
+  }
+
+  // 5. 无明确用户推翻却试图覆写高权威记忆：保留原约束并将新主张归入 ## Pending Conflict
+  return {
+    guarded: true,
+    contested: true,
+    body: appendPendingConflictEntry(existing.body, proposedBody, {
+      dateTag,
+      sessionIds,
+      reason,
+    }),
+    preservedSource,
+    guardReason:
+      drop.droppedDistinctive.length > 0
+        ? `dropped_core_terms:${drop.droppedDistinctive.slice(0, 4).join(',')}`
+        : `low_core_retention:${drop.retention.toFixed(2)}`,
+  };
+}
+
+export function isStaleCandidateDoc(
+  doc: MemoryV2Doc & { appearances?: number },
+  nowMs = Date.now()
+): boolean {
   if (doc.source === 'user_stated') return false;
-  if (doc.usageCount > 0) return false;
+  const appearances = (doc as { appearances?: number }).appearances ?? 0;
+  if (doc.usageCount > 0 || appearances > 0) return false;
   const updatedMs = Date.parse(doc.updatedAt);
   if (!Number.isFinite(updatedMs)) return false;
   return nowMs - updatedMs >= DREAM_STALE_DAYS * 86_400_000;
@@ -427,12 +698,14 @@ export function formatBoundedWorkspaceCatalog(
     return allDocs.map(formatLine).join('\n');
   }
 
+  const activityOf = (d: MemoryV2Doc) =>
+    d.usageCount + ((d as { appearances?: number }).appearances ?? 0);
   const staleDocs = allDocs
     .filter((d) => isStaleCandidateDoc(d, nowMs))
     .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
   const activeDocs = allDocs
     .filter((d) => !isStaleCandidateDoc(d, nowMs))
-    .sort((a, b) => b.usageCount - a.usageCount || b.updatedAt.localeCompare(a.updatedAt));
+    .sort((a, b) => activityOf(b) - activityOf(a) || b.updatedAt.localeCompare(a.updatedAt));
 
   const staleQuota = Math.min(staleDocs.length, Math.floor(maxEntries * 0.4));
   const activeQuota = Math.min(activeDocs.length, maxEntries - staleQuota);
@@ -623,14 +896,47 @@ export async function runDreamStage2(
         ) {
           continue;
         }
+        const existingDoc = isNewFile ? null : store.readDoc(spaceId, op.path);
+        let finalTitle = op.title;
+        let finalAbstract = op.abstract;
+        let finalKeywords = op.keywords;
+        let finalBody = op.body ?? '';
+        let finalSource: MemoryV2Source =
+          existingDoc?.source === 'user_stated' ? 'user_stated' : 'observed';
+        let finalReason = op.reason;
+
+        if (existingDoc) {
+          const guard = detectHighAuthorityConflictGuard({
+            existing: existingDoc,
+            proposedBody: finalBody,
+            reason: op.reason,
+            signalContext: signalTextForSearch,
+            contested: op.contested,
+            sessionIds,
+            nowIso: new Date(nowMs).toISOString(),
+          });
+          finalBody = guard.body;
+          finalSource = guard.preservedSource;
+          if (guard.guarded) {
+            finalTitle = existingDoc.title;
+            finalAbstract = existingDoc.abstract;
+            finalKeywords = [...new Set([...existingDoc.keywords, ...(op.keywords ?? [])])];
+            finalReason = finalReason
+              ? `${finalReason} [conflict-guarded]`
+              : 'conflict-guarded: preserved high-authority memory under Pending Conflict';
+          } else if (guard.contested && !finalReason?.includes('contested')) {
+            finalReason = finalReason ? `${finalReason} [contested]` : 'contested';
+          }
+        }
+
         const res = store.writeDoc({
           spaceId,
           relPath: op.path,
-          title: op.title,
-          abstract: op.abstract,
-          keywords: op.keywords,
-          body: op.body ?? '',
-          source: 'observed',
+          title: finalTitle,
+          abstract: finalAbstract,
+          keywords: finalKeywords,
+          body: finalBody,
+          source: finalSource,
           derivedFrom: sessionIds,
           // 关键安全边界：后台 Dreaming 禁止复活用户显式删除的 Tombstone 主题
           allowResurrect: false,
@@ -648,7 +954,7 @@ export async function runDreamStage2(
             title: res.doc.title,
             beforeMarkdown: res.beforeMarkdown,
             afterMarkdown: res.afterMarkdown,
-            reason: op.reason,
+            reason: finalReason,
           });
         }
       }

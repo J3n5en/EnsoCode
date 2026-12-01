@@ -5,6 +5,7 @@ import {
   type MemoryV2DiffOp,
   type MemoryV2DreamProgress,
   type MemoryV2DreamResult,
+  type MemoryV2Source,
   normalizeMemoryRelPath,
 } from '@shared/memory/v2';
 import { redactSecrets } from '@shared/redactSecrets';
@@ -19,6 +20,7 @@ import {
   DREAM_MAX_NEW_DOCS_PER_CYCLE,
   DREAM_SPACE_MERGE_PRESSURE,
   DREAM_SPACE_SOFT_CAP,
+  detectHighAuthorityConflictGuard,
   formatBoundedWorkspaceCatalog,
   releaseDreamLease,
   runDreamStage1Pending,
@@ -273,7 +275,7 @@ export function sandboxCodeRead(
   };
 }
 
-function buildAgenticSystemPrompt(hasCodeTools: boolean): string {
+export function buildAgenticSystemPrompt(hasCodeTools: boolean): string {
   const codeToolDocs = hasCodeTools
     ? `
 Codebase Ground-Truth Verification Tools (READ-ONLY, sandboxed to this project repository):
@@ -291,18 +293,21 @@ Available tools (return ONLY a single JSON object per turn — either {"action":
 Memory & Evidence Tools:
 - {"action":"memory_list"} — list full catalog of existing memories in this space (paths, abstracts, links, hits, [STALE_CANDIDATE]).
 - {"action":"memory_read","path":"<relPath>"} — read the full markdown body of an existing memory file.
-- {"action":"memory_write","path":"<relPath>","title":"...","abstract":"<=120 chars","keywords":["中文","English",...],"body":"markdown with [[other/topic.md]] links","reason":"why"} — create or update a memory in place. Allowed paths: profile.md, context.md, preferences/<slug>.md, decisions/<slug>.md, experiences/<slug>.md, or clean 1-3 level domain folders like release/<slug>.md, architecture/<slug>.md.
+- {"action":"memory_write","path":"<relPath>","title":"...","abstract":"<=120 chars","keywords":["中文","English",...],"body":"markdown with [[other/topic.md]] links","reason":"why","contested":false} — create or update a memory in place. Set "contested":true when preserving a "## Pending Conflict" section. Allowed paths: profile.md, context.md, preferences/<slug>.md, decisions/<slug>.md, experiences/<slug>.md, or clean 1-3 level domain folders like release/<slug>.md, architecture/<slug>.md.
 - {"action":"memory_delete","path":"<relPath>","reason":"why"} — delete obsolete, contradicted, or duplicate memory. NEVER delete source="user_stated" unless the user explicitly asked to forget it or verified codebase proof shows it is completely defunct.
-- {"action":"session_search","query":"<keywords>"} — search raw L2 session transcripts to double-check exact commands, flags, or user wording.${codeToolDocs}
+- {"action":"session_search","query":"<keywords>","after":"<optional ISO date>","before":"<optional ISO date>"} — search raw L2 session transcripts to double-check exact commands, flags, or user wording.${codeToolDocs}
 - {"action":"finish","summary":"1 concise sentence in the user's primary language describing what was verified and changed"} — end the session.
 
 Strict rules:
 1. MERGE FIRST & STAY SMALL: Keep the space <= ${DREAM_SPACE_SOFT_CAP} files (at most ${DREAM_MAX_NEW_DOCS_PER_CYCLE} new files per run; prefer updating existing files in place).
-2. VERIFY BEFORE TRUSTING:${hasCodeTools ? ' When an existing memory or new signal mentions specific file paths, scripts, or architecture, use code_find/code_grep/code_read to confirm it matches reality. Fix stale paths in place or delete defunct notes.' : ' Read relevant existing memories before modifying them so you never lose valid prior constraints.'}
-3. WIKI CROSS-LINKS: Link related notes with \`[[target/file.md]]\` where helpful.
-4. Preserve exact commands, flags, and file paths verbatim. Include 4-6 bilingual (Chinese + English) keywords.
-5. Be token-efficient: batch read/verify calls together using {"actions":[...]}, and call {"action":"finish","summary":"..."} as soon as consolidation is complete. If nothing needs changing, finish immediately.
-6. Output ONLY valid JSON — no prose outside JSON.`;
+2. CONFLICT DISCIPLINE (PROTECT HIGH-AUTHORITY MEMORIES): For high-authority memories (source="user_stated", decisions/*, preferences/*, profile.md):
+   - Only overwrite in place when a newer session contains an explicit user reversal ("改为/换成/改用/不再使用/废弃/推翻/actually switch to/stop using"), and concisely note the superseded choice.
+   - If a newer session contradicts a high-authority memory WITHOUT clear explicit user reversal (e.g. an experimental session or conflicting observation), DO NOT silently erase the prior constraint. Preserve it, append/maintain a concise "## Pending Conflict" section documenting both sides with date/session context, and set "contested": true.
+3. VERIFY BEFORE TRUSTING:${hasCodeTools ? ' When an existing memory or new signal mentions specific file paths, scripts, or architecture, use code_find/code_grep/code_read to confirm it matches reality. Fix stale paths in place or delete defunct notes.' : ' Read relevant existing memories before modifying them so you never lose valid prior constraints.'}
+4. WIKI CROSS-LINKS: Link related notes with \`[[target/file.md]]\` where helpful.
+5. Preserve exact commands, flags, and file paths verbatim. Include 4-6 bilingual (Chinese + English) keywords.
+6. Be token-efficient: batch read/verify calls together using {"actions":[...]}, and call {"action":"finish","summary":"..."} as soon as consolidation is complete. If nothing needs changing, finish immediately.
+7. Output ONLY valid JSON — no prose outside JSON.`;
 }
 
 interface ParsedAgentAction {
@@ -519,14 +524,50 @@ export async function runAgenticDream(
           const keywords = Array.isArray(act.keywords)
             ? act.keywords.map((k) => String(k).trim()).filter(Boolean)
             : undefined;
+          const rawReason = typeof act.reason === 'string' ? act.reason.trim() : undefined;
+          const existingDoc = isNewFile ? null : store.readDoc(spaceId, norm);
+          let finalTitle = typeof act.title === 'string' ? act.title.trim() : undefined;
+          let finalAbstract = typeof act.abstract === 'string' ? act.abstract.trim() : undefined;
+          let finalKeywords = keywords;
+          let finalBody = body;
+          let finalSource: MemoryV2Source =
+            existingDoc?.source === 'user_stated' ? 'user_stated' : 'observed';
+          let finalReason = rawReason;
+          let conflictGuarded = false;
+
+          if (existingDoc) {
+            const guard = detectHighAuthorityConflictGuard({
+              existing: existingDoc,
+              proposedBody: body,
+              reason: rawReason,
+              signalContext: signalsSection,
+              contested: act.contested === true,
+              sessionIds,
+              nowIso: new Date(nowMs).toISOString(),
+            });
+            finalBody = guard.body;
+            finalSource = guard.preservedSource;
+            conflictGuarded = guard.guarded;
+            if (guard.guarded) {
+              finalTitle = existingDoc.title;
+              finalAbstract = existingDoc.abstract;
+              finalKeywords = [...new Set([...existingDoc.keywords, ...(keywords ?? [])])];
+              finalReason = finalReason
+                ? `${finalReason} [conflict-guarded]`
+                : 'conflict-guarded: preserved high-authority memory under Pending Conflict';
+            } else if (guard.contested && !finalReason?.includes('contested')) {
+              finalReason = finalReason ? `${finalReason} [contested]` : 'contested';
+            }
+          }
+
           const res = store.writeDoc({
             spaceId,
             relPath: norm,
-            title: typeof act.title === 'string' ? act.title.trim() : undefined,
-            abstract: typeof act.abstract === 'string' ? act.abstract.trim() : undefined,
-            keywords,
-            body,
-            source: 'observed',
+            title: finalTitle,
+            abstract: finalAbstract,
+            keywords: finalKeywords,
+            body: finalBody,
+            source: finalSource,
             derivedFrom: sessionIds,
             allowResurrect: false,
           });
@@ -545,11 +586,13 @@ export async function runAgenticDream(
             title: res.doc.title,
             beforeMarkdown: res.beforeMarkdown,
             afterMarkdown: res.afterMarkdown,
-            reason: typeof act.reason === 'string' ? act.reason.trim() : undefined,
+            reason: finalReason,
           });
           return {
             done: false,
-            output: `OK: ${res.beforeMarkdown === null ? 'created' : 'updated'} ${res.doc.relPath}`,
+            output: conflictGuarded
+              ? `OK: updated ${res.doc.relPath} (conflict guard preserved prior high-authority constraint under ## Pending Conflict)`
+              : `OK: ${res.beforeMarkdown === null ? 'created' : 'updated'} ${res.doc.relPath}`,
           };
         }
         case 'memory_delete': {
@@ -585,6 +628,8 @@ export async function runAgenticDream(
           const hits = searchSessionTranscripts({
             sessionsDir: opts.sessionsDir,
             query: q,
+            after: typeof act.after === 'string' ? act.after : undefined,
+            before: typeof act.before === 'string' ? act.before : undefined,
             allowedFiles:
               spaceFiles.length > 0
                 ? spaceFiles.map((f) => ({
