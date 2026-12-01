@@ -323,6 +323,84 @@ final class EnsoCoreTests: XCTestCase {
 
         let url = EnsoWidgetSnapshot.deepLinkURL(sessionId: "s-1")
         XCTAssertEqual(url.absoluteString, "enso://open?session=s-1")
+
+        let secUrl = EnsoWidgetSnapshot.deepLinkURL(secretaryId: "s-ops")
+        XCTAssertEqual(secUrl.absoluteString, "enso://open?secretary=s-ops")
+    }
+
+    func testWidgetSecretarySnapshotPersistenceAvatarsAndPushMerge() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("enso-widget-sec-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = SharedWidgetStore(directory: tmpDir)
+
+        // 旧版快照无 secretaries 字段时必须平滑解码为空数组
+        let legacyJson = """
+        {
+          "deviceLabel": "Mac",
+          "connectionState": "online",
+          "transport": "direct",
+          "rttMs": 8,
+          "runningCount": 0,
+          "pendingCount": 0,
+          "unreadCount": 0,
+          "activeStatus": "idle",
+          "sessions": [],
+          "updatedAt": 1700000000000
+        }
+        """
+        let legacyDecoded = try JSONDecoder().decode(EnsoWidgetSnapshot.self, from: Data(legacyJson.utf8))
+        XCTAssertEqual(legacyDecoded.secretaries, [])
+
+        // 写入含秘书快照后，后台 NSE mergePushNotification 必须保留原秘书列表
+        let secretaries = [
+            EnsoWidgetSecretaryItem(
+                id: "default",
+                name: "小圆",
+                avatarColor: "#7c5cff",
+                avatarFile: "sec-default-v1-abcd.img",
+                needsYou: 1,
+                running: 0,
+                unread: true
+            ),
+            EnsoWidgetSecretaryItem(
+                id: "s-ops",
+                name: "运维",
+                avatarColor: "#2f9e75",
+                avatarFile: nil,
+                needsYou: 0,
+                running: 1,
+                unread: false
+            ),
+        ]
+        let snap = legacyDecoded.withSecretaries(secretaries)
+        XCTAssertTrue(store.save(snap))
+        let merged = store.mergePushNotification(
+            title: "新消息",
+            body: "请确认",
+            sessionId: "s-99",
+            pending: true,
+            nowMs: 1_700_000_050_000
+        )
+        XCTAssertEqual(merged.secretaries, secretaries)
+
+        // App Group 头像安全校验、写入、读取与过期清理
+        XCTAssertFalse(SharedWidgetStore.isValidAvatarFileName("../escape.png"))
+        XCTAssertFalse(SharedWidgetStore.isValidAvatarFileName("/abs/path.png"))
+        XCTAssertFalse(SharedWidgetStore.isValidAvatarFileName(".hidden.png"))
+        XCTAssertTrue(SharedWidgetStore.isValidAvatarFileName("sec-default-v1-abcd.img"))
+
+        let avatarBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A])
+        XCTAssertTrue(store.saveAvatarData(avatarBytes, fileName: "sec-default-v1-abcd.img"))
+        XCTAssertTrue(store.saveAvatarData(Data([1, 2, 3]), fileName: "sec-old-v0.img"))
+        XCTAssertFalse(store.saveAvatarData(avatarBytes, fileName: "../bad.img"))
+        XCTAssertEqual(store.loadAvatarData(fileName: "sec-default-v1-abcd.img"), avatarBytes)
+
+        store.pruneAvatars(keeping: ["sec-default-v1-abcd.img"])
+        XCTAssertTrue(store.avatarExists(fileName: "sec-default-v1-abcd.img"))
+        XCTAssertFalse(store.avatarExists(fileName: "sec-old-v0.img"))
     }
 
     func testPiPSnapshotDecodesFrontendJsonWithNullsAndIntegerTimestamps() throws {

@@ -796,12 +796,24 @@ const electronAPI = {
       secretaryId?: string
     ): Promise<{ ok: true } | { ok: false; error: string }> =>
       ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_CONTACT_FOLLOWING, request, secretaryId),
-    /** 深链 enso://secretary?conversation=<id>[&proposal=<id>]：选中会话，带卡就定位那张卡 */
+    /** 深链 enso://secretary?conversation=<id>[&proposal=<id>] 或小组件 enso://open?secretary=<id> */
     onOpenConversation: (
-      callback: (target: { conversationId: string; proposalId?: string }) => void
+      callback: (target: {
+        conversationId?: string;
+        proposalId?: string;
+        secretaryId?: string;
+        requestId?: string;
+      }) => void
     ): (() => void) => {
-      const listener = (_event: unknown, target: { conversationId: string; proposalId?: string }) =>
-        callback(target);
+      const listener = (
+        _event: unknown,
+        target: {
+          conversationId?: string;
+          proposalId?: string;
+          secretaryId?: string;
+          requestId?: string;
+        }
+      ) => callback(target);
       ipcRenderer.on(IPC_CHANNELS.SECRETARY_OPEN_CONVERSATION, listener);
       return () => ipcRenderer.removeListener(IPC_CHANNELS.SECRETARY_OPEN_CONVERSATION, listener);
     },

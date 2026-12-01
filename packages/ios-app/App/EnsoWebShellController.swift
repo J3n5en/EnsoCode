@@ -31,6 +31,7 @@ final class EnsoWebShellController: NSObject, ObservableObject {
     private var started = false
     private var webPageLoaded = false
     private var pendingNotificationSessionId: String?
+    private var pendingSecretaryId: String?
     /// 按连接 id 微批聚合高频下行二进制帧，降低跨桥 callAsyncJavaScript 频次并保证 FIFO 顺序
     private var pendingBinaryBatches: [String: [String]] = [:]
     private var pendingBinaryBytes: [String: Int] = [:]
@@ -147,24 +148,48 @@ final class EnsoWebShellController: NSObject, ObservableObject {
         do {
             _ = try localServer.start(preferredPort: Self.defaultLocalPort)
             self.server = localServer
-            webView.load(URLRequest(url: localServer.baseURL))
+            var initialURL = localServer.baseURL
+            if pendingSecretaryId != nil || pendingNotificationSessionId != nil {
+                var comps = URLComponents(url: initialURL, resolvingAgainstBaseURL: false)
+                var items = comps?.queryItems ?? []
+                if let secId = pendingSecretaryId {
+                    items.append(URLQueryItem(name: "secretary", value: secId))
+                    pendingSecretaryId = nil
+                } else if let sid = pendingNotificationSessionId {
+                    items.append(URLQueryItem(name: "session", value: sid))
+                    pendingNotificationSessionId = nil
+                }
+                comps?.queryItems = items
+                if let url = comps?.url {
+                    initialURL = url
+                }
+            }
+            webView.load(URLRequest(url: initialURL))
         } catch {
             startupError = "启动本地 Web 容器失败：\(error.localizedDescription)"
         }
     }
 
-    /// 支持 Universal Link / `enso://` 深链直达配对或指定会话（小组件 / 灵动岛点击）
+    /// 支持 Universal Link / `enso://` 深链直达配对、指定会话或指定秘书（小组件 / 灵动岛点击）
     func handleIncomingURL(_ url: URL) {
-        guard let base = server?.baseURL else { return }
         if url.scheme == "enso", url.host == "open" {
-            if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
-               let sessionId = comps.queryItems?.first(where: { $0.name == "session" })?.value,
-               !sessionId.isEmpty
-            {
-                openSessionFromNotification(sessionId)
+            if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                if let secretaryId = comps.queryItems?.first(where: { $0.name == "secretary" })?.value,
+                   !secretaryId.isEmpty
+                {
+                    openSecretaryFromWidget(secretaryId)
+                    return
+                }
+                if let sessionId = comps.queryItems?.first(where: { $0.name == "session" })?.value,
+                   !sessionId.isEmpty
+                {
+                    openSessionFromNotification(sessionId)
+                    return
+                }
             }
             return
         }
+        guard let base = server?.baseURL else { return }
         if url.scheme == "enso" || url.fragment?.contains("pk=") == true {
             var comps = URLComponents(url: base, resolvingAgainstBaseURL: false)
             comps?.fragment = url.fragment ?? url.query
@@ -226,6 +251,26 @@ final class EnsoWebShellController: NSObject, ObservableObject {
             items.append(URLQueryItem(name: "session", value: sessionId))
             comps?.queryItems = items
             if let target = comps?.url {
+                webView.load(URLRequest(url: target))
+            }
+        }
+    }
+
+    func openSecretaryFromWidget(_ secretaryId: String) {
+        guard let idLit = Self.jsStringLiteral(secretaryId) else { return }
+        if webPageLoaded {
+            evalJS("window.dispatchEvent(new CustomEvent('enso:open-secretary', { detail: { secretaryId: \(idLit) } }));")
+            return
+        }
+        pendingSecretaryId = secretaryId
+        if let url = webView.url, url.path == "/" || url.path == "/index.html" {
+            var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            var items = comps?.queryItems ?? []
+            items.removeAll { $0.name == "secretary" }
+            items.append(URLQueryItem(name: "secretary", value: secretaryId))
+            comps?.queryItems = items
+            if let target = comps?.url {
+                pendingSecretaryId = nil
                 webView.load(URLRequest(url: target))
             }
         }
@@ -351,6 +396,9 @@ final class EnsoWebShellController: NSObject, ObservableObject {
         updateWidgetState: (snapshot) => {
           post({ type: 'widget-update', snapshot });
         },
+        saveWidgetAvatar: (fileName, base64) => {
+          post({ type: 'widget-avatar-save', fileName: String(fileName || ''), base64: String(base64 || '') });
+        },
         startPip: () => post({ type: 'pip-start' }),
         stopPip: () => post({ type: 'pip-stop' }),
         setPipAuto: (enabled) => post({ type: 'pip-set-auto', enabled: Boolean(enabled) }),
@@ -470,6 +518,12 @@ extension EnsoWebShellController: WKScriptMessageHandler {
         case "widget-update":
             guard let snapshot = body["snapshot"] as? [String: Any] else { return }
             EnsoWidgetBridge.shared.update(from: snapshot)
+
+        case "widget-avatar-save":
+            guard let fileName = body["fileName"] as? String,
+                  let base64 = body["base64"] as? String
+            else { return }
+            EnsoWidgetBridge.shared.saveAvatar(fileName: fileName, base64: base64)
 
         case "pip-start":
             EnsoPiPController.shared.start()
@@ -624,6 +678,16 @@ extension EnsoWebShellController: WKNavigationDelegate, WKUIDelegate {
         webPageLoaded = true
         // 页面（重）加载后补发一次画中画状态，前端 onPipState 可立即拿到 supported/active/auto
         publishPiPStatus(EnsoPiPController.shared.status)
+        if let secId = pendingSecretaryId {
+            // 若当前页是 / 且即将自动跳转到 /desk，保留 pendingSecretaryId 到 /desk 加载完毕后再派发
+            let path = webView.url?.path ?? ""
+            if path == "/desk" || path == "/desk.html" {
+                pendingSecretaryId = nil
+                if let idLit = Self.jsStringLiteral(secId) {
+                    evalJS("window.dispatchEvent(new CustomEvent('enso:open-secretary', { detail: { secretaryId: \(idLit) } }));")
+                }
+            }
+        }
         if let sid = pendingNotificationSessionId {
             pendingNotificationSessionId = nil
             if let sidLit = Self.jsStringLiteral(sid) {

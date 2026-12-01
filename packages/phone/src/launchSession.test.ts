@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   LAUNCH_SESSION_CACHE,
   LAUNCH_SESSION_URL,
+  parseSecretaryFromSearch,
+  parseSecretaryId,
   parseSessionFromSearch,
   parseSessionId,
   takeStashedSessionId,
@@ -63,5 +65,20 @@ describe('takeStashedSessionId', () => {
 
     expect(await takeStashedSessionId(cachesApi)).toBeNull();
     expect(LAUNCH_SESSION_CACHE).toBe('enso-phone-launch');
+  });
+});
+
+describe('parseSecretaryId & parseSecretaryFromSearch', () => {
+  it('接受合法秘书 id 并拒绝路径/注入字符', () => {
+    expect(parseSecretaryId('default')).toBe('default');
+    expect(parseSecretaryId('  s-248c5247  ')).toBe('s-248c5247');
+    expect(parseSecretaryId('')).toBeNull();
+    expect(parseSecretaryId('../etc')).toBeNull();
+    expect(parseSecretaryId('a'.repeat(65))).toBeNull();
+    expect(parseSecretaryId('-leading-dash')).toBeNull();
+
+    expect(parseSecretaryFromSearch('?secretary=default')).toBe('default');
+    expect(parseSecretaryFromSearch('?foo=1&secretary=s-ops')).toBe('s-ops');
+    expect(parseSecretaryFromSearch('?secretary=../bad')).toBeNull();
   });
 });
