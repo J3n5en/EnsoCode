@@ -54,10 +54,63 @@ const AUTO_DREAM_INTERVAL_MS = 12 * 3_600_000;
 /** 深度 Agentic Dream 独立长周期：默认满 10 个待整理会话或距上次深度整理满 24 小时才自动触发 */
 export const AUTO_DEEP_DREAM_THRESHOLD = 10;
 export const AUTO_DEEP_DREAM_INTERVAL_MS = 24 * 3_600_000;
+/** 空闲定时器每个本地自然日最多自行发起的整理次数（会话结束等事件触发的不计入） */
+export const IDLE_DREAM_DAILY_CAP = 3;
+const IDLE_DREAM_RUNS_META_KEY = 'idle_dream_runs';
 /** `memory_read` 工具单次返回正文的安全上限（防止 2 万字历史汇总文件直接撑爆会话上下文） */
 export const MEMORY_READ_MAX_CHARS = 6_000;
 /** 单次 `memory_search` / 秘书派发召回自动记录命中的 Top-N 篇数 */
 const SEARCH_USAGE_RECORD_TOP_K = 3;
+
+export interface DreamRunInput {
+  pendingCount: number;
+  oldestPendingAt: number | null;
+  lastFastAt: number | null;
+  lastDeepAt: number | null;
+  deepEnabled: boolean;
+  now: number;
+}
+
+export type DreamRunDecision = { kind: 'none' } | { kind: 'fast' } | { kind: 'deep' };
+
+function dueSince(refMs: number | null, now: number, intervalMs: number): boolean {
+  return refMs !== null && Number.isFinite(refMs) && now - refMs >= intervalMs;
+}
+
+/** 快速整理：≥3 个待整理会话或距上次整理 ≥12h；深度整理（开启时）：≥10 个或距上次深度整理 ≥24h */
+export function decideDreamRun(input: DreamRunInput): DreamRunDecision {
+  if (input.pendingCount < 1) return { kind: 'none' };
+  const deepDue =
+    input.deepEnabled &&
+    (input.pendingCount >= AUTO_DEEP_DREAM_THRESHOLD ||
+      dueSince(input.lastDeepAt ?? input.oldestPendingAt, input.now, AUTO_DEEP_DREAM_INTERVAL_MS));
+  if (deepDue) return { kind: 'deep' };
+  const fastDue =
+    input.pendingCount >= AUTO_DREAM_THRESHOLD ||
+    dueSince(input.lastFastAt ?? input.oldestPendingAt, input.now, AUTO_DREAM_INTERVAL_MS);
+  return fastDue ? { kind: 'fast' } : { kind: 'none' };
+}
+
+function parseMetaTime(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function localDayKey(nowMs: number): string {
+  const d = new Date(nowMs);
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
+function readIdleDreamRuns(raw: string | null): { day: string; count: number } {
+  try {
+    const v = asRecord(raw ? JSON.parse(raw) : null);
+    if (typeof v.day === 'string' && typeof v.count === 'number') {
+      return { day: v.day, count: v.count };
+    }
+  } catch {}
+  return { day: '', count: 0 };
+}
 
 export interface BoundedMemoryReadContent {
   content: string;
@@ -478,39 +531,45 @@ export class MemoryV2Service {
 
     if (!this.deps.isAutoDreamEnabled()) return payload.toEntryId;
 
+    const decision = this.decidePendingDream(Date.now());
+    if (decision.kind !== 'none' && !this.dreamRunning) {
+      void this.runDreamNow({ mode: decision.kind }).catch((err) => {
+        console.warn('[memory-v2] auto dream failed:', err);
+      });
+    }
+    return payload.toEntryId;
+  }
+
+  /** 空闲定时检查：不登记任何会话，只看已有待整理会话是否到门槛；每个本地自然日至多 IDLE_DREAM_DAILY_CAP 次 */
+  async runIdleDreamTick(now = Date.now()): Promise<MemoryV2DreamResult | null> {
+    if (!this.deps.isAutoDreamEnabled() || this.dreamRunning) return null;
+    const decision = this.decidePendingDream(now);
+    if (decision.kind === 'none') return null;
+
+    const store = this.getStore();
+    const day = localDayKey(now);
+    const used = readIdleDreamRuns(store.getMeta(IDLE_DREAM_RUNS_META_KEY));
+    const count = used.day === day ? used.count : 0;
+    if (count >= IDLE_DREAM_DAILY_CAP) return null;
+    store.setMeta(IDLE_DREAM_RUNS_META_KEY, JSON.stringify({ day, count: count + 1 }));
+    return this.runDreamNow({ mode: decision.kind });
+  }
+
+  private decidePendingDream(now: number): DreamRunDecision {
+    const store = this.getStore();
     const pendingRow = store.db
       .prepare(
         "SELECT count(*) AS c, min(updated_at) AS oldest FROM session_cursors WHERE stage1_status = 'pending'"
       )
       .get() as { c: number; oldest: string | null };
-    const lastDreamAt = store.getMeta('last_dream_at');
-    const lastDeepDreamAt = store.getMeta('last_deep_dream_at');
-    const nowMs = Date.now();
-    const oldestMs = pendingRow.oldest ? Date.parse(pendingRow.oldest) : Number.NaN;
-    const refTimeMs = lastDreamAt ? Date.parse(lastDreamAt) : oldestMs;
-    const dueByTime =
-      pendingRow.c >= 1 &&
-      Number.isFinite(refTimeMs) &&
-      nowMs - refTimeMs >= AUTO_DREAM_INTERVAL_MS;
-
-    // 深度整理采用独立长周期（≥10 待整理会话或距上次深度整理 ≥24h），日常 3 会话仍走低成本快速整理
-    const deepRefMs = lastDeepDreamAt ? Date.parse(lastDeepDreamAt) : oldestMs;
-    const deepDueByTime =
-      pendingRow.c >= 1 &&
-      Number.isFinite(deepRefMs) &&
-      nowMs - deepRefMs >= AUTO_DEEP_DREAM_INTERVAL_MS;
-    const deepDue =
-      this.deps.isDeepDreamEnabled?.() === true &&
-      (pendingRow.c >= AUTO_DEEP_DREAM_THRESHOLD || deepDueByTime);
-    const fastDue = pendingRow.c >= AUTO_DREAM_THRESHOLD || dueByTime;
-
-    if ((deepDue || fastDue) && !this.dreamRunning) {
-      const targetMode = deepDue ? 'deep' : 'fast';
-      void this.runDreamNow({ mode: targetMode }).catch((err) => {
-        console.warn('[memory-v2] auto dream failed:', err);
-      });
-    }
-    return payload.toEntryId;
+    return decideDreamRun({
+      pendingCount: pendingRow.c,
+      oldestPendingAt: parseMetaTime(pendingRow.oldest),
+      lastFastAt: parseMetaTime(store.getMeta('last_dream_at')),
+      lastDeepAt: parseMetaTime(store.getMeta('last_deep_dream_at')),
+      deepEnabled: this.deps.isDeepDreamEnabled?.() === true,
+      now,
+    });
   }
 
   async runDreamNow(
