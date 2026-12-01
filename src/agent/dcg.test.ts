@@ -11,6 +11,7 @@ import {
   isBlockingGuardHit,
   isTempSubpathExemptibleHit,
   parseDcgVerdict,
+  resolveSessionCommandGuard,
   stripSafeTempSubpathDeletes,
   TEMP_ROOT_RULE_ID,
   withDcgExemptions,
@@ -244,13 +245,31 @@ describe('deletesTempRoot', () => {
       // macOS / Linux 的 Temp 根同样只读不删
       'rm -rf /tmp/*',
       'rm -rf /tmp',
-      'rm -rf /private/tmp/enso-*',
+      'rm -rf /private/tmp/*',
       'rm -rf /var/tmp/*',
       'rm -rf $TMPDIR/*',
+      // 过短、点/横线开头、泛用临时前缀、变量混入或混合宽通配仍拦截
+      'rm -f /tmp/a*',
+      'rm -f /tmp/ab*',
+      'rm -f /tmp/ab-*',
+      'rm -f /tmp/.*',
+      'rm -f /tmp/.env*',
+      'rm -f /tmp/-*',
+      'rm -f /tmp/tmp-*',
+      'rm -f /tmp/temp_*',
+      'rm -f /tmp/TEMP_*.log',
+      'rm -f /tmp/com.*',
+      'rm -f /tmp/emily_*.cjs /tmp/*.tmp',
+      'rm -f /tmp/emily_{a,../b}',
+      'rm -f /tmp/emily_$X*',
+      'rm -rf /tmp/*.tmp/sub',
       // biome-ignore lint/suspicious/noTemplateCurlyInString: shell 的 ${TMPDIR} 写法
       'rm -rf "${TMPDIR}"*',
-      // 切进 Temp 根再删当前目录 / 通配
+      // 切进 Temp 根再删当前目录 / 宽通配
       'cd /tmp && rm -rf *',
+      'cd /tmp && rm -f *.tmp',
+      'cd /tmp && rm -f tmp*',
+      'cd /tmp && rm -f ab*',
       'cd "$TMPDIR"; rm -rf .',
       'Set-Location $env:TEMP; Remove-Item * -Recurse',
       // 路径穿越回 Temp 根、find 删除 Temp 根、shell heredoc 删 Temp 根
@@ -321,6 +340,17 @@ describe('deletesTempRoot', () => {
       "bash -c 'rm -rf /tmp/a; ls -d /tmp/a*'",
       // 远端命令不继承本机 cwd
       'cd /tmp && ssh ali "rm -rf old-build"',
+      // 带明确字面前缀的根下通配放行
+      'rm -f /tmp/emily_*.cjs',
+      'rm -rf /private/tmp/enso-*',
+      'rm -rf /tmp/enso-relay-upload*',
+      'rm -f /tmp/emily_{verify,apply}.cjs',
+      'rm -f /tmp/tmp_emily_*.cjs',
+      'rm -rf /tmp/emily_*/cache',
+      'cd /tmp && rm -f emily_*.cjs',
+      'cd /tmp && rm -f ./emily_*.cjs',
+      'Remove-Item $env:TEMP\\emily_*.cjs -Force',
+      "ssh ali 'rm -f /tmp/emily_*.cjs'",
     ]) {
       expect(deletesTempRoot(command), command).toBe(false);
     }
@@ -361,6 +391,40 @@ describe('withTempRootGuard', () => {
     expect((await guard('powershell', 'Remove-Item $env:TEMP\\*'))?.ruleId).toBe(TEMP_ROOT_RULE_ID);
     expect(await guard('powershell', 'git reset --hard')).toBeNull();
     expect(await guard('edit', 'Remove-Item $env:TEMP\\*')).toBeNull();
+  });
+});
+
+describe('resolveSessionCommandGuard', () => {
+  it('受保护操作确认与 dcg 都关闭时不挂载命令守卫', () => {
+    expect(resolveSessionCommandGuard({ protectedFloor: false })).toBeUndefined();
+  });
+
+  it('仅开启受保护操作确认时挂载 Temp 根守卫', async () => {
+    const guard = resolveSessionCommandGuard({ protectedFloor: true });
+    expect(guard).toBeDefined();
+    expect((await guard!('bash', 'rm -rf /tmp/*'))?.ruleId).toBe(TEMP_ROOT_RULE_ID);
+    expect(await guard!('bash', 'rm -f /tmp/emily_*.cjs')).toBeNull();
+    expect(await guard!('bash', 'git reset --hard')).toBeNull();
+  });
+
+  it('关闭受保护操作确认但开启 dcg 时同时生效 Temp 根守卫与 dcg', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'enso-dcg-resolve-'));
+    try {
+      const bin = join(dir, 'deny');
+      writeFileSync(bin, `#!/bin/sh\necho '${DENY}'\nexit 1\n`);
+      chmodSync(bin, 0o755);
+      const guard = resolveSessionCommandGuard({
+        protectedFloor: false,
+        dcgPath: bin,
+      });
+      expect(guard).toBeDefined();
+      expect((await guard!('bash', 'rm -rf /tmp/*'))?.ruleId).toBe(TEMP_ROOT_RULE_ID);
+      if (process.platform !== 'win32') {
+        expect((await guard!('bash', 'git reset --hard'))?.ruleId).toBe('core.git:reset-hard');
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
