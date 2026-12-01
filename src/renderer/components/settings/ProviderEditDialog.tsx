@@ -66,6 +66,7 @@ function PoolProviderForm({ provider, onClose }: { provider: ModelProvider; onCl
         models: materializedModels,
       }}
       oauth
+      showProxy={false}
       hideName
       saveDisabled={selected.length === 0}
       oauthAccountKey={provider.oauthAccountKey}
@@ -210,6 +211,8 @@ export function ProviderEditDialog({ provider, onClose }: ProviderEditDialogProp
                       directorySectionForAccount(directory, provider.oauthAccountKey)?.models,
                       referencedModelIds(settings, provider.id)
                     ),
+                    // 订阅条目同样支持服务商代理；Proxy 选「跟随全局」时写 undefined，由 store 删掉该字段
+                    proxy: value.proxy,
                   });
                 } else {
                   const latest = settings.providers.find((entry) => entry.id === provider.id);

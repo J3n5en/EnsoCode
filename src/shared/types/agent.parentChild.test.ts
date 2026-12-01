@@ -680,7 +680,14 @@ describe('parent/child commands', () => {
     ]) {
       expect(spawn(bad)).toBeNull();
     }
-    expect(spawn({ mode: 'none' }, { oauthAccountKey: 'anthropic' })).toBeNull();
+    // 订阅条目与 API Key 条目同一条规则：Qoder-CN 这类订阅服务商也要能直连 / 走专用代理
+    expect(spawn({ mode: 'none' }, { oauthAccountKey: 'anthropic' })).toMatchObject({
+      model: { oauthAccountKey: 'anthropic', proxy: { mode: 'none' } },
+    });
+    expect(
+      spawn({ mode: 'custom', url: 'http://127.0.0.1:7890' }, { oauthAccountKey: 'qoder-cn' })
+    ).toMatchObject({ model: { proxy: { mode: 'custom', url: 'http://127.0.0.1:7890' } } });
+    expect(spawn({ mode: 'custom', url: 'nope' }, { oauthAccountKey: 'qoder-cn' })).toBeNull();
   });
 
   it('set-web-search-config 链收窄：合法透传，非法/超限拒收', () => {

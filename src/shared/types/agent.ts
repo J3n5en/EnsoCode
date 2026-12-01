@@ -1755,8 +1755,16 @@ export type AgentCommand =
   | { type: 'set-privacy-masking'; settings: PrivacyMaskSettings }
   /** 全局 settings.shell 经 resolveShellLimits 规范化后的命令时限；worker 级后台任务管理器共用 */
   | { type: 'set-shell-limits'; limits: ShellLimits }
-  /** 统一模型目录 + 自定义 provider 全量注册信息。载荷在 worker 内再收窄。 */
-  | { type: 'set-model-directory'; snapshot: unknown; customProviders: unknown }
+  /**
+   * 统一模型目录 + 自定义 provider 全量注册信息 + 订阅条目的服务商代理。
+   * 载荷在 worker 内再收窄；accountProxies 缺省表示所有订阅条目跟随全局代理。
+   */
+  | {
+      type: 'set-model-directory';
+      snapshot: unknown;
+      customProviders: unknown;
+      accountProxies?: unknown;
+    }
   | { type: 'compact'; identity: SessionIdentity; instructions?: string }
   | {
       type: 'ask-respond';
@@ -3514,8 +3522,8 @@ function parsePhysicalSpawnModelConfig(value: unknown): SpawnModelConfig | null 
       (!parseOauthAccountPool(value.oauthAccountPool) ||
         !isCodexAccountKey(value.oauthAccountKey) ||
         value.apiKey !== '')) ||
-    (value.proxy !== undefined &&
-      (value.oauthAccountKey !== undefined || !parseProviderProxy(value.proxy)))
+    // 订阅条目与 API Key 条目一样可以带服务商代理：undefined 表示跟随全局代理
+    (value.proxy !== undefined && !parseProviderProxy(value.proxy))
   ) {
     return null;
   }
@@ -4853,7 +4861,10 @@ const agentCommandParsers = {
       : null;
   },
   'set-model-directory': (value: Record<string, unknown>): AgentCommand | null => {
-    return hasExactKeys(value, ['type', 'snapshot', 'customProviders'])
+    // snapshot / customProviders 必填；accountProxies 是订阅条目代理表，旧 Main 不带也能收
+    return hasOnlyKeys(value, ['type', 'snapshot', 'customProviders', 'accountProxies']) &&
+      Object.hasOwn(value, 'snapshot') &&
+      Object.hasOwn(value, 'customProviders')
       ? (value as unknown as AgentCommand)
       : null;
   },
