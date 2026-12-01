@@ -340,4 +340,72 @@ describe('DeskWidgetTracker 秘书快捷头像聚合', () => {
       expect.objectContaining({ id: 'default', avatarColor: '#c2553f', needsYou: 1, running: 1 }),
     ]);
   });
+
+  it('活跃会话属于秘书隐藏项目时，项目名显示对应秘书名字而不是 Secretary', () => {
+    const tracker = new DeskWidgetTracker();
+    tracker.ingestSettingsJson(
+      JSON.stringify({
+        'enso-settings': {
+          state: {
+            secretaryEnabled: true,
+            projects: [
+              { id: 'proj-sec-1', name: 'Secretary', path: '/tmp/secretary', kind: 'secretary' },
+              { id: 'proj-sec-5', name: 'Secretary', path: '/tmp/sec-5', kind: 'secretary' },
+              { id: 'proj-code', name: 'enso-code', path: '/work/enso-code' },
+            ],
+          },
+        },
+      })
+    );
+    tracker.ingestSecretaryListJson(
+      JSON.stringify([
+        { id: 'default', projectId: 'proj-sec-1', name: '爱酱', avatar: null, order: 0 },
+        { id: 's-2', projectId: 'proj-sec-2', name: 'Ken', avatar: null, order: 1 },
+        { id: 's-3', projectId: 'proj-sec-3', name: 'Enso小秘', avatar: null, order: 2 },
+        { id: 's-4', projectId: 'proj-sec-4', name: '四号', avatar: null, order: 3 },
+        { id: 's-5', projectId: 'proj-sec-5', name: '五号秘书', avatar: null, order: 4 },
+      ])
+    );
+    tracker.ingestConversationsJson(
+      JSON.stringify({
+        seq: 1,
+        value: {
+          state: {
+            conversations: {
+              'c-sec-1': {
+                id: 'c-sec-1',
+                projectId: 'proj-sec-1',
+                projectName: 'Secretary',
+                title: '回前台直连恢复优化',
+                status: 'running',
+                updatedAt: 900,
+              },
+              'c-sec-5': {
+                id: 'c-sec-5',
+                projectId: 'proj-sec-5',
+                title: '第五秘书任务',
+                status: 'idle',
+                updatedAt: 800,
+              },
+              'c-code': {
+                id: 'c-code',
+                projectId: 'proj-code',
+                title: '人工审核弹窗原因',
+                status: 'idle',
+                updatedAt: 700,
+              },
+            },
+          },
+        },
+      })
+    );
+
+    const snap = build(tracker);
+    expect(snap.activeProject).toBe('爱酱');
+    expect(snap.sessions.map((s) => [s.id, s.projectName])).toEqual([
+      ['c-sec-1', '爱酱'],
+      ['c-sec-5', '五号秘书'],
+      ['c-code', 'enso-code'],
+    ]);
+  });
 });

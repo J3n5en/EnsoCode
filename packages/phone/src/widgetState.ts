@@ -837,9 +837,25 @@ export class DeskWidgetTracker {
     }
   }
 
+  private secretaryNameByProjectId(projectId: string): string | null {
+    if (!projectId) return null;
+    for (const summary of this.secretaries) {
+      const state = this.secretaryStates.get(summary.id);
+      if ((state?.projectId ?? summary.projectId) === projectId) {
+        const name = state?.name ?? summary.name;
+        if (name) return name;
+      }
+    }
+    for (const state of this.secretaryStates.values()) {
+      if (state.projectId === projectId && state.name) return state.name;
+    }
+    return null;
+  }
+
   private projectNameOf(row: DeskConversationRow | undefined, fallback: string): string {
     const projectId = typeof row?.projectId === 'string' ? row.projectId : '';
     return (
+      (projectId ? this.secretaryNameByProjectId(projectId) : null) ||
       (typeof row?.projectName === 'string' && row.projectName.trim()) ||
       (projectId ? this.projects.get(projectId) : undefined) ||
       (typeof row?.cwd === 'string' ? basenameOfPath(row.cwd) : '') ||
