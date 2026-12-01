@@ -112,6 +112,8 @@ export const IPC_CHANNELS = {
   SECRETARY_LIST_CHANGED: 'secretary:list-changed',
   /** 新建一个秘书：只建目录与隐藏项目，档案走欢迎页 */
   SECRETARY_CREATE: 'secretary:create',
+  /** 侧栏拖拽后的秘书顺序：写回 secretaries.json 的 order */
+  SECRETARY_REORDER: 'secretary:reorder',
   /** 删除秘书前的提醒：列出它在管的会话、待办、定时、联系方式与记忆 */
   SECRETARY_DELETE_PREVIEW: 'secretary:delete-preview',
   /** 删除秘书：必须带二次确认标记 */

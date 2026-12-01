@@ -516,6 +516,11 @@ const electronAPI = {
     create: (): Promise<
       { ok: true; secretaryId: string; projectId: string | null } | { ok: false; error: string }
     > => ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_CREATE),
+    /** 侧栏拖拽后的整份顺序；成功时带回新清单 */
+    reorder: (
+      secretaryIds: string[]
+    ): Promise<{ ok: true; list: SecretarySummary[] } | { ok: false; error: string }> =>
+      ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_REORDER, { secretaryIds }),
     /** 删除前的提醒：它在管的会话、待办、定时、联系方式与记忆 */
     deletePreview: (
       secretaryId: string

@@ -621,6 +621,7 @@ export const IPC_PRODUCT_COVERAGE = {
   SECRETARY_LIST: excluded('Experimental secretary agent; not an Enso capability.'),
   SECRETARY_LIST_CHANGED: excluded('Experimental secretary agent; not an Enso capability.'),
   SECRETARY_CREATE: excluded('Experimental secretary agent; not an Enso capability.'),
+  SECRETARY_REORDER: excluded('Experimental secretary agent; not an Enso capability.'),
   SECRETARY_DELETE_PREVIEW: excluded('Experimental secretary agent; not an Enso capability.'),
   SECRETARY_DELETE: excluded('Experimental secretary agent; not an Enso capability.'),
   SECRETARY_TRANSFER: excluded('Experimental secretary agent; not an Enso capability.'),

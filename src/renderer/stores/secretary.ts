@@ -10,6 +10,7 @@ import { create } from 'zustand';
 import { pruneRemoteSecretaryAvatars } from '@/lib/remoteImage';
 import { readMaterializedProviders } from '@/stores/modelDirectory/useProviders';
 import { oauthCredentialContext, useOauthCredentialStore } from '@/stores/oauthCredentials';
+import { moveSecretaryId } from '@/stores/secretaryOrder';
 import { useSessionsStore } from '@/stores/sessions';
 import { setTakenOverSessions } from '@/stores/sessions/secretaryOwned';
 import { useSettingsStore } from '@/stores/settings';
@@ -48,6 +49,8 @@ interface SecretaryStoreState {
   reload: (secretaryId?: string) => Promise<void>;
   /** 新建秘书：建好后切过去并打开它的欢迎页 */
   createSecretary: () => Promise<string | null>;
+  /** 侧栏拖拽重排：Main 落盘成功才换成它给的清单，失败留给推送纠正 */
+  reorderSecretaries: (activeId: string, overId: string) => Promise<void>;
   resolving: Record<string, true>;
   /** 未完成初次设置时主区域显示欢迎页（页面本身由设置流程提供） */
   welcomeOpen: boolean;
@@ -149,6 +152,14 @@ export const useSecretaryStore = create<SecretaryStoreState>()((set, get) => ({
     get().focus(created.secretaryId);
     set({ welcomeOpen: true });
     return created.secretaryId;
+  },
+
+  reorderSecretaries: async (activeId, overId) => {
+    const ids = get().secretaries.map((entry) => entry.id);
+    const next = moveSecretaryId(ids, activeId, overId);
+    if (next.every((id, index) => id === ids[index])) return;
+    const result = await window.electronAPI.secretary.reorder(next).catch(() => null);
+    if (result?.ok) set({ secretaries: result.list });
   },
 
   openWelcome: () => set({ welcomeOpen: true }),
