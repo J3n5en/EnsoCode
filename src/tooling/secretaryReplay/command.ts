@@ -593,14 +593,9 @@ async function rescore(argv: string[]): Promise<number> {
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
     if (!line.trim()) continue;
-    try {
-      JSON.parse(line);
-    } catch {
-      badLines.push(index + 1);
-      continue;
-    }
     const row = parseResultRow(line);
     if (row) results.push(row);
+    else badLines.push(index + 1);
   }
   if (badLines.length > 0) {
     console.error(
