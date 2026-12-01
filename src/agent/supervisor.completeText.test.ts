@@ -1,3 +1,4 @@
+import { streamSimple as anthropicStreamSimple } from '@earendil-works/pi-ai/api/anthropic-messages';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { AgentWorkerEvent } from '@shared/types/agent';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -24,9 +25,17 @@ vi.mock('@earendil-works/pi-coding-agent', async (importOriginal) => {
   const original = await importOriginal<Record<string, unknown>>();
   const runtime = {
     models: new Map<string, Record<string, unknown>>(),
-    registerProvider(providerId: string, config: { models?: Record<string, unknown>[] }) {
+    registerProvider(
+      providerId: string,
+      config: { api?: string; baseUrl?: string; models?: Record<string, unknown>[] }
+    ) {
       for (const model of config.models ?? []) {
-        this.models.set(`${providerId}/${model.id}`, { ...model, provider: providerId });
+        this.models.set(`${providerId}/${model.id}`, {
+          api: config.api,
+          baseUrl: config.baseUrl,
+          ...model,
+          provider: providerId,
+        });
       }
     },
     getModel(providerId: string, modelId: string) {
@@ -408,5 +417,164 @@ describe('SessionSupervisor.completeText：连通性探测允许没有正文', (
     });
     await flush();
     expect(mocks.completeSimple.mock.calls[0]?.[2]).not.toHaveProperty('reasoning');
+  });
+});
+
+describe('SessionSupervisor.completeText：推理模型的输出预算与失败原因', () => {
+  let events: AgentWorkerEvent[];
+  let supervisor: SessionSupervisor;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    mocks.completeSimple.mockReset();
+    mocks.streamSimple.mockReset();
+    mocks.missingModelIds.clear();
+    events = [];
+    supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: '/tmp/sessions',
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const responses = (modelId: string) => ({
+    ...candidate(modelId),
+    api: 'openai-responses' as const,
+  });
+
+  /**
+   * 模拟 magpie 上的 DeepSeek：思考与正文共用 max_output_tokens。
+   * 上限不够时思考先把预算吃满，正文为空，按 length 截断（真机：900 token 全是 reasoning）。
+   */
+  const THINKING_TOKENS: Record<string, number> = { low: 400, medium: 1_500, high: 4_000 };
+  const ANSWER_TOKENS = 300;
+  function deepseek(answer: string) {
+    return async (
+      _model: unknown,
+      _context: unknown,
+      options: { maxTokens?: number; reasoning?: string }
+    ) => {
+      const thinking = options.reasoning ? (THINKING_TOKENS[options.reasoning] ?? 0) : 0;
+      if ((options.maxTokens ?? Infinity) < thinking + ANSWER_TOKENS) {
+        return {
+          role: 'assistant',
+          content: [{ type: 'thinking', thinking: '…' }],
+          stopReason: 'length',
+        };
+      }
+      return text(answer);
+    };
+  }
+
+  it('整理第一阶段：high 推理 + 正文上限 900，思考不会把正文挤空', async () => {
+    mocks.completeSimple.mockImplementation(deepseek('{"noop":false}'));
+    supervisor.handleCommand({
+      type: 'complete-text',
+      requestId: 'dream-1',
+      systemPrompt: 'sys',
+      userText: 'transcript',
+      candidates: [responses('deepseek')],
+      timeoutMs: 1_000,
+      maxTokens: 900,
+      reasoning: 'high',
+    });
+    await flush();
+    expect(events).toEqual([
+      { type: 'text-completed', requestId: 'dream-1', text: '{"noop":false}' },
+    ]);
+  });
+
+  it('没开推理的补全按调用方上限原样发出', async () => {
+    mocks.completeSimple.mockResolvedValueOnce(text('label'));
+    supervisor.handleCommand({
+      type: 'complete-text',
+      requestId: 'label-1',
+      systemPrompt: 'sys',
+      userText: 'hi',
+      candidates: [responses('plain')],
+      timeoutMs: 1_000,
+      maxTokens: 128,
+      reasoning: 'off',
+    });
+    await flush();
+    expect(mocks.completeSimple.mock.calls[0]?.[2]).toMatchObject({ maxTokens: 128 });
+  });
+
+  it('所有候选都失败时，错误里列出每个候选各自的原因', async () => {
+    mocks.completeSimple
+      .mockResolvedValueOnce({
+        role: 'assistant',
+        content: [],
+        stopReason: 'error',
+        errorMessage: 'Response incomplete: length',
+      })
+      .mockResolvedValueOnce({
+        role: 'assistant',
+        content: [],
+        stopReason: 'error',
+        errorMessage: '400 thinking.type.enabled is not supported for this model',
+      });
+    supervisor.handleCommand({
+      type: 'complete-text',
+      requestId: 'dream-2',
+      systemPrompt: 'sys',
+      userText: 'transcript',
+      candidates: [responses('deepseek'), candidate('opus')],
+      timeoutMs: 1_000,
+    });
+    await flush();
+    expect(events).toHaveLength(1);
+    const failed = events[0] as { type: string; error: string };
+    expect(failed.type).toBe('text-failed');
+    expect(failed.error).toContain('provider-deepseek/deepseek: Response incomplete: length');
+    expect(failed.error).toContain(
+      'provider-opus/opus: 400 thinking.type.enabled is not supported for this model'
+    );
+  });
+
+  it('回退到只收 adaptive thinking 的 Claude 时，推理档位按 adaptive 发出', async () => {
+    // 真实 pi 出口会懒加载 SDK，假时钟推不动：这条用真时钟等补全结束
+    vi.useRealTimers();
+    vi.stubGlobal('fetch', async () => {
+      throw new Error('fixture must not reach the network');
+    });
+    const payloads: Record<string, unknown>[] = [];
+    mocks.completeSimple.mockImplementationOnce(
+      async (model: never, context: never, options: Record<string, unknown>) => {
+        await anthropicStreamSimple(model, context, {
+          ...options,
+          apiKey: 'sk-fixture-not-a-real-secret',
+          onPayload: (payload: unknown) => {
+            payloads.push(payload as Record<string, unknown>);
+            throw new Error('payload captured');
+          },
+        }).result();
+        return text('ok');
+      }
+    );
+    supervisor.handleCommand({
+      type: 'complete-text',
+      requestId: 'dream-3',
+      systemPrompt: 'sys',
+      userText: 'transcript',
+      candidates: [
+        {
+          ...candidate('claude-opus-5-5'),
+          api: 'anthropic-messages' as const,
+          baseUrl: 'https://anthropic.invalid',
+        },
+      ],
+      timeoutMs: 1_000,
+      maxTokens: 900,
+      reasoning: 'high',
+    });
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+    expect(payloads).toHaveLength(1);
+    expect(payloads[0]?.thinking).toMatchObject({ type: 'adaptive' });
   });
 });

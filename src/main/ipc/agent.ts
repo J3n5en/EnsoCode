@@ -11,10 +11,20 @@ import { normalizeLocale } from '@shared/i18n';
 import { type PersistedPairConversation, planPairResume } from '@shared/pair/headlessResume';
 import { treeWorkRunning } from '@shared/pair/sessionActivity';
 import { providerKeyFor } from '@shared/providers/providerKey';
+import { isValidReminderId } from '@shared/reminders';
 import { projectSafeJournal } from '@shared/safeJournalProjection';
 import { appendInboundImageLines } from '@shared/secretary/inboundImages';
 import { resolveSecretaryOps, type SecretaryOp } from '@shared/secretary/tools';
 import { resolveSshTarget } from '@shared/ssh';
+import {
+  isValidTaskId,
+  type TaskLogReadMode,
+  type TaskLogReadRequest,
+  type TaskLogReadResult,
+  type TaskLogSearchRequest,
+  type TaskLogSearchResult,
+} from '@shared/taskLog';
+import { readTaskLogPage, searchTaskLogFile } from '@shared/taskLogFile';
 import {
   cleanToolBatchLabel,
   TOOL_BATCH_LABEL_SYSTEM_PROMPT,
@@ -27,6 +37,7 @@ import {
   type AgentControlToolResponse,
   type AgentRemoteConfig,
   type AgentRunProgress,
+  type AgentSessionCustomEntry,
   type AgentSpawnRequest,
   type AgentWorkerEvent,
   type ApprovalMode,
@@ -102,6 +113,7 @@ import {
   readSettingsState,
   registerPluginSessionBridge,
   releaseParentSession,
+  releaseParentSessionIfIdle,
   reloadSession,
   rememberRestorableSpawn,
   requestSnapshot,
@@ -217,7 +229,7 @@ import { readStoredOauthCredentialKeys } from '../services/oauthProviders';
 import {
   forwardAgentEvent,
   pushToBackgroundPhones,
-  setPairAgentBridge,
+  setPairPushContext,
 } from '../services/pairHost';
 import {
   configurePairSessionHost,
@@ -281,6 +293,8 @@ import {
 } from '../services/sessionHistoryStats';
 import {
   displayMessages,
+  extractSessionCustomEntries,
+  filterHistoryCustomEntries,
   findHistoryMessage,
   type HistoryProjectionOptions,
   projectAll,
@@ -1212,6 +1226,17 @@ export async function releaseRootFromMain(sessionId: string): Promise<AgentActio
     : { ok: false, error: STALE_SESSION_ERROR };
 }
 
+/** 仅空闲释放根会话：供秘书技能/工具/档案变更后重建使用，worker 忙碌时推迟而不打断回合 */
+export async function releaseRootIfIdleFromMain(
+  sessionId: string
+): Promise<{ ok: boolean; released?: boolean; error?: string }> {
+  const identity = exactIdentity(sessionId);
+  if (!identity || 'parent' in identity || !agentSessionIndex.isAlive(sessionId)) {
+    return { ok: true, released: true };
+  }
+  return releaseParentSessionIfIdle(identity);
+}
+
 export function isRootSessionAlive(sessionId: string): boolean {
   return agentSessionIndex.isAlive(sessionId);
 }
@@ -1565,6 +1590,47 @@ function filesReadCwd(conversationId: string): string | null {
   return resolveLocalCwdForBrowser(conversationId);
 }
 
+function taskLogsDir(): string {
+  return path.join(app.getPath('userData'), 'agent', 'pi-agent', 'task-logs');
+}
+
+function parseTaskLogReadRequest(raw: unknown): TaskLogReadRequest | null {
+  const record = asRecord(raw);
+  if (!record || !isValidTaskId(record.taskId)) return null;
+  const mode = record.mode;
+  if (mode !== 'tail' && mode !== 'forward' && mode !== 'backward') return null;
+  const offset =
+    typeof record.offset === 'number' && Number.isFinite(record.offset)
+      ? Math.max(0, Math.floor(record.offset))
+      : undefined;
+  const maxBytes =
+    typeof record.maxBytes === 'number' && Number.isFinite(record.maxBytes) && record.maxBytes > 0
+      ? Math.floor(record.maxBytes)
+      : undefined;
+  return {
+    taskId: record.taskId,
+    mode: mode as TaskLogReadMode,
+    ...(offset !== undefined ? { offset } : {}),
+    ...(maxBytes !== undefined ? { maxBytes } : {}),
+  };
+}
+
+function parseTaskLogSearchRequest(raw: unknown): TaskLogSearchRequest | null {
+  const record = asRecord(raw);
+  if (!record || !isValidTaskId(record.taskId) || typeof record.query !== 'string') return null;
+  const limit =
+    typeof record.limit === 'number' && Number.isFinite(record.limit) && record.limit > 0
+      ? Math.floor(record.limit)
+      : undefined;
+  return {
+    taskId: record.taskId,
+    query: record.query,
+    ...(typeof record.regex === 'boolean' ? { regex: record.regex } : {}),
+    ...(typeof record.ignoreCase === 'boolean' ? { ignoreCase: record.ignoreCase } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+  };
+}
+
 /**
  * 后台任务完成提示里给出的完整日志路径（TaskNoteRow 解析后回传）。该路径等价于任务 id：
  * 只取文件名（兼容 Windows 盘符），必须是 task-logs 目录里的普通文件，符号链接与逃逸一律拒绝。
@@ -1573,7 +1639,7 @@ function taskLogFile(raw: string): string | null {
   if (raw.includes('\0')) return null;
   const name = raw.split(/[/\\]/).at(-1) ?? '';
   if (!/^task-\d+-[0-9a-z]+\.log$/.test(name)) return null;
-  const dir = path.join(app.getPath('userData'), 'agent', 'pi-agent', 'task-logs');
+  const dir = taskLogsDir();
   const file = path.join(dir, name);
   try {
     const listed = lstatSync(file);
@@ -1686,6 +1752,23 @@ async function distillCompletion(): Promise<Complete | null> {
   return remoteDistillCompletion(state);
 }
 
+function parseDistillReasoning(raw: unknown): ThinkingLevel | 'off' | undefined {
+  if (raw === 'off') return 'off';
+  if (typeof raw === 'string' && THINKING_LEVELS.includes(raw as ThinkingLevel)) {
+    return raw as ThinkingLevel;
+  }
+  return undefined;
+}
+
+function distillCompletionTimeoutMs(reasoning: ThinkingLevel | 'off' | undefined): number {
+  const base = titleSummaryTimeoutMs(1);
+  if (!reasoning || reasoning === 'off' || reasoning === 'minimal' || reasoning === 'low') {
+    return base;
+  }
+  if (reasoning === 'medium') return Math.max(base, 90_000);
+  return Math.max(base, 150_000);
+}
+
 async function remoteDistillCompletion(
   state: Record<string, unknown> | undefined
 ): Promise<Complete | null> {
@@ -1694,12 +1777,15 @@ async function remoteDistillCompletion(
   // （标题总结要快而便宜，提炼要质量，两者诉求不同）
   const candidates = await remoteCandidates(state, state.memoryDistillModel);
   if (candidates.length === 0) return null;
+  const reasoning = parseDistillReasoning(state.memoryDistillReasoning);
+  const timeoutMs = distillCompletionTimeoutMs(reasoning);
   return (systemPrompt, userText, options) =>
     completeText({
       systemPrompt,
       userText,
       candidates,
-      timeoutMs: titleSummaryTimeoutMs(1),
+      timeoutMs,
+      ...(reasoning ? { reasoning } : {}),
       ...(options?.messages && options.messages.length > 0
         ? { messages: options.messages.map((m) => ({ role: m.role, content: m.content })) }
         : {}),
@@ -1775,7 +1861,10 @@ async function readParentHistoryTail(
   return tail;
 }
 
-const historyMemo = createFileMemo<unknown[]>({
+const historyMemo = createFileMemo<{
+  raw: unknown[];
+  customEntries: AgentSessionCustomEntry[];
+}>({
   stat: (file) => {
     try {
       const { mtimeMs, size } = statSync(file);
@@ -1787,15 +1876,27 @@ const historyMemo = createFileMemo<unknown[]>({
 });
 
 /** 整文件解析结果按文件签名复用：远端上翻分页、秘书逐条读不再每次重新解析几十 MB */
+async function readHistoryBranch(
+  file: string,
+  sessionDir: string,
+  options?: HistoryProjectionOptions
+): Promise<{ raw: unknown[]; customEntries: AgentSessionCustomEntry[] }> {
+  const { SessionManager } = await import('@earendil-works/pi-coding-agent');
+  return historyMemo.get(file, options?.messageIds ? 'ids' : 'plain', () => {
+    const branch = SessionManager.open(file, sessionDir).getBranch();
+    return {
+      raw: displayMessages(branch, options),
+      customEntries: extractSessionCustomEntries(branch),
+    };
+  });
+}
+
 async function displayHistory(
   file: string,
   sessionDir: string,
   options?: HistoryProjectionOptions
 ): Promise<unknown[]> {
-  const { SessionManager } = await import('@earendil-works/pi-coding-agent');
-  return historyMemo.get(file, options?.messageIds ? 'ids' : 'plain', () =>
-    displayMessages(SessionManager.open(file, sessionDir).getBranch(), options)
-  );
+  return (await readHistoryBranch(file, sessionDir, options)).raw;
 }
 
 /** 根会话 pi jsonl 的尾窗 / 分页投影；路径须落在 sessions 目录内 */
@@ -1817,8 +1918,18 @@ export async function readSessionHistoryFile(
     return { ok: false, code: 'not-found', error: 'History file is missing.' };
   }
   try {
-    const raw = await displayHistory(resolved, sessionDir, options);
-    return { ok: true, ...projectWindow(raw, beforeIndex ?? raw.length) };
+    const { raw, customEntries } = await readHistoryBranch(resolved, sessionDir, options);
+    const page = projectWindow(raw, beforeIndex ?? raw.length);
+    const scoped = filterHistoryCustomEntries(
+      customEntries,
+      page.messages,
+      beforeIndex !== undefined
+    );
+    return {
+      ok: true,
+      ...page,
+      ...(scoped.length > 0 ? { customEntries: scoped } : {}),
+    };
   } catch (error) {
     return {
       ok: false,
@@ -1956,8 +2067,8 @@ function cacheBotScreenshots(
 }
 
 function wirePairAgentBridge(): void {
-  setPairAgentBridge({
-    // 手机「等待后台任务」与完成推送的判据：根会话自身已报 idle 后树里还有没有活
+  setPairPushContext({
+    // 完成推送的判据：根会话自身已报 idle 后树里还有没有活
     backgroundWorkRunning: (sessionId) => {
       const tree = pluginSessionStates.status(sessionId);
       return (
@@ -1965,37 +2076,9 @@ function wirePairAgentBridge(): void {
         observedSubagentsRunning(tree.sessionId)
       );
     },
-    prompt: (sessionId, text, images) => {
-      const rejected = botControlError(sessionId);
-      if (rejected) return rejected;
-      const identity = exactIdentity(sessionId);
-      if (identity) promptSession(identity, text, images, randomUUID());
-    },
-    steer: (sessionId, text, images) => {
-      const rejected = botControlError(sessionId);
-      if (rejected) return rejected;
-      const identity = exactIdentity(sessionId);
-      if (identity) steerSession(identity, text, images);
-    },
-    abort: (sessionId) => {
-      // 手机端停止：会话自己定的提醒一并取消
-      clearSessionReminders(sessionId);
-      const identity = exactIdentity(sessionId);
-      if (identity) stopWithSubagents(identity);
-    },
-    respondApproval: (sessionId, requestId, decision) => {
-      const identity = exactIdentity(sessionId);
-      if (identity) respondApproval(identity, requestId, decision);
-    },
-    respondAsk: (sessionId, requestId, answer) => {
-      const identity = exactIdentity(sessionId);
-      if (identity) respondAsk(identity, requestId, answer);
-    },
-    spawn: (request) => spawnRootFromMain(request),
-    readPriorGenerationPage: (sessionId, cursor) => readPriorGenerationPage(sessionId, cursor),
-    priorGenerationInitialCursor: (sessionId) => {
-      const prev = sourceAuthority?.conversation(sessionId)?.previousSessionFiles;
-      return prev && prev.length > 0 ? { genIndex: prev.length - 1 } : null;
+    sessionTitle: (sessionId) => {
+      const bot = sourceAuthority?.conversation(sessionId)?.bot;
+      return bot ? getBotServices()?.bots.get(bot.botId)?.name : undefined;
     },
   });
 }
@@ -2038,12 +2121,12 @@ async function resolveTitleCandidates(
 
 const TOOL_BATCH_LABEL_TIMEOUT_MS = 15_000;
 
-/** 工具批次标签与 AI 标题共用开关和模型回退链；任何失败静默跳过，组头照旧显示计数 */
+/** 工具批次标签有独立开关（缺省关），与 AI 标题共用模型回退链；任何失败静默跳过，组头照旧显示计数 */
 async function labelToolBatch(identity: SessionIdentity, digest: ToolBatchDigest): Promise<void> {
   const state = (
     readSettings()?.['enso-settings'] as { state?: Record<string, unknown> } | undefined
   )?.state;
-  if (state?.titleSummaryEnabled !== true) return;
+  if (state?.toolBatchLabelEnabled !== true) return;
   const candidates = await resolveTitleCandidates(state);
   if (!candidates?.length) return;
   try {
@@ -2657,6 +2740,10 @@ export function registerAgentHandlers(): void {
       void labelToolBatch(workerEvent.identity, workerEvent.digest);
       return;
     }
+    if (workerEvent.type === 'memory-distill-ready') {
+      distillSessionMemory(workerEvent.identity);
+      return;
+    }
     // 重启认回的后台命令在空闲会话里结束：按恢复清单打开它，worker 打开后开一轮交付结果
     if (workerEvent.type === 'session-wake-requested') {
       void wakeColdRestartSession(workerEvent.sessionId, resumeRootFromRestartManifest).then(
@@ -3238,7 +3325,11 @@ export function registerAgentHandlers(): void {
       broadcastAgentEvent(rendererEvent);
       return;
     }
-    if (workerEvent.type === 'rotate-session-result') return;
+    if (
+      workerEvent.type === 'rotate-session-result' ||
+      workerEvent.type === 'parent-release-result'
+    )
+      return;
     broadcastAgentEvent(workerEvent);
   });
 
@@ -4143,6 +4234,30 @@ export function registerAgentHandlers(): void {
   );
 
   ipcMain.handle(
+    IPC_CHANNELS.AGENT_TASK_LOG_READ,
+    async (_event, request: unknown): Promise<TaskLogReadResult> => {
+      const parsed = parseTaskLogReadRequest(request);
+      if (!parsed) return { ok: false, error: 'invalid-task-id' };
+      return readTaskLogPage(taskLogsDir(), parsed);
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.AGENT_TASK_LOG_SEARCH,
+    async (_event, request: unknown): Promise<TaskLogSearchResult> => {
+      const parsed = parseTaskLogSearchRequest(request);
+      if (!parsed) {
+        const record = asRecord(request);
+        return {
+          ok: false,
+          error: record && isValidTaskId(record.taskId) ? 'invalid-query' : 'invalid-task-id',
+        };
+      }
+      return searchTaskLogFile(taskLogsDir(), parsed);
+    }
+  );
+
+  ipcMain.handle(
     IPC_CHANNELS.AGENT_TOOL_BACKGROUND,
     (_event, sessionId: unknown, toolCallId: unknown): AgentActionResult => {
       const identity = exactIdentity(sessionId);
@@ -4181,6 +4296,21 @@ export function registerAgentHandlers(): void {
   );
 
   ipcMain.handle(IPC_CHANNELS.AGENT_REMINDERS_LIST, () => readAllSessionReminders());
+
+  ipcMain.handle(
+    IPC_CHANNELS.AGENT_REMINDERS_CANCEL,
+    (_event, sessionId: unknown, reminderId: unknown): AgentActionResult => {
+      if (!isNonEmptyString(sessionId) || sessionId.includes('::')) {
+        return { ok: false, error: 'invalid session id' };
+      }
+      if (reminderId !== undefined && !isValidReminderId(reminderId)) {
+        return { ok: false, error: 'invalid reminder id' };
+      }
+      // reminders.json 只由 worker 写：worker 没起或没就绪时命令排队，起来后照样生效
+      const sent = clearSessionReminders(sessionId, reminderId);
+      return sent.ok ? { ok: true } : { ok: false, error: sent.error ?? 'cancel failed' };
+    }
+  );
 
   // 只收会话标识，根目录由 Main 推导；子会话/coworker 归到父会话的工作区
   ipcMain.handle(IPC_CHANNELS.FILES_SEARCH, (_event, request: unknown) => {

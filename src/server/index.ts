@@ -27,21 +27,14 @@ import {
   syncMemoryForgettingFromSettings,
   syncMemoryKgFromSettings,
 } from '../main/services/memoryHost';
-import {
-  flushPairCatalogSnapshot,
-  loadPairCatalogSnapshot,
-  savePairCatalogSnapshot,
-} from '../main/services/pairCatalogStore';
 import { startPairGuest, stopPairGuest } from '../main/services/pairGuest';
 import {
   getPairStatus,
   revokeDevice,
-  setPairCatalogSink,
   setRelayUrl,
   startPairHost,
   startPairing,
   stopPairHost,
-  updatePairCatalog,
 } from '../main/services/pairHost';
 import { getProxyConfig } from '../main/services/proxyConfig';
 import { refreshRemoteLeadership, setupRemoteRenderer } from '../main/services/remoteRenderer';
@@ -242,11 +235,7 @@ async function serve(web: WebConfig | null): Promise<void> {
   syncMemoryDistillFromSettings(state);
   syncMemoryKgFromSettings(state);
   syncMemoryForgettingFromSettings(state);
-  // 目录平时由 leader 渲染器推送；重启后先用快照，headless 接管的会话才有据可依
-  const snapshot = loadPairCatalogSnapshot();
-  if (snapshot) updatePairCatalog(snapshot);
-  setPairCatalogSink(savePairCatalogSnapshot);
-  // 没有本地窗口：无远端 leader 时由宿主接管 pair 会话
+  // 没有本地窗口：无远端 leader 时由宿主接管无头看门狗与排队泵
   refreshRemoteLeadership();
   void getProxyConfig()
     .whenReady()
@@ -261,7 +250,6 @@ async function serve(web: WebConfig | null): Promise<void> {
 
   app.on('before-quit', () => {
     void relay?.close();
-    flushPairCatalogSnapshot();
     stopPairHost();
     stopPairGuest();
     closeMemoryDb();

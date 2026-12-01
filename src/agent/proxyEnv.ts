@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { ProviderProxyConfig } from '@shared/providers/providerProxy';
 import { providerProxyDispatcher } from '@shared/providers/providerProxyDispatcher';
 import { Agent, Dispatcher, EnvHttpProxyAgent, setGlobalDispatcher } from 'undici';
@@ -31,6 +32,47 @@ export function runWithProviderProxy<T>(proxy: ProviderProxyConfig | undefined, 
   return providerProxyContext.run(proxy, fn);
 }
 
+/** 账号 key → 该账号的代理；undefined 即跟随全局代理 */
+export type AccountProxyLookup = (accountKey: string) => ProviderProxyConfig | undefined;
+
+const routedRuntimes = new WeakSet<ModelRuntime>();
+
+/**
+ * 订阅账号的 token 刷新（prepareRequest → getAuth）与联网模型发现（runtime.refresh）都发生在
+ * provider.stream 之外，套在 provider 上的代理层管不到，所以在 runtime 出口按账号进入代理上下文。
+ * 按调用时的账号 key 现查：`<id>#n` 克隆浅拷贝了裸账号的 auth，只有调用方知道是哪个账号。
+ * 跟随全局时不进上下文，保留外层已有的上下文。
+ */
+export function installAccountProxyRouting(
+  runtime: ModelRuntime,
+  lookup: AccountProxyLookup
+): void {
+  if (routedRuntimes.has(runtime)) return;
+  routedRuntimes.add(runtime);
+  const routed = <T>(accountKey: string | undefined, fn: () => T): T => {
+    const proxy = accountKey === undefined ? undefined : lookup(accountKey);
+    return proxy ? runWithProviderProxy(proxy, fn) : fn();
+  };
+  const getAuth = runtime.getAuth.bind(runtime);
+  runtime.getAuth = (providerOrModel, overrides) =>
+    routed(typeof providerOrModel === 'string' ? providerOrModel : providerOrModel.provider, () =>
+      getAuth(providerOrModel as never, overrides)
+    );
+  const refresh = runtime.refresh.bind(runtime);
+  runtime.refresh = async (options = {}) => {
+    // 不带 providers 的全量 refresh 只有 pi 内部的离线重建
+    const ids = [...new Set(options.providers ?? [])];
+    if (ids.length <= 1) return routed(ids[0], () => refresh(options));
+    const results = await Promise.all(
+      ids.map((id) => routed(id, () => refresh({ ...options, providers: [id] })))
+    );
+    return {
+      aborted: results.some((result) => result.aborted),
+      errors: new Map(results.flatMap((result) => [...result.errors])),
+    };
+  };
+}
+
 const CALLER_HOOKS = ['onPayload', 'onResponse', 'onProviderStreamEvent'] as const;
 
 /** 调用方钩子（扩展的 before_provider_request 等）回到调用方上下文执行，钩子里的请求不继承服务商代理。 */
@@ -57,6 +99,13 @@ export function bootstrapWorkerProxyFromEnv(): void {
   applyWorkerProxyEnv({});
 }
 
+/** worker 与 Main 共用：fallback 是没有服务商上下文时的全局出口 */
+export function installProviderProxyRouter(fallback: Dispatcher): void {
+  globalDispatcher = fallback;
+  router ??= new ProviderProxyRouter();
+  setGlobalDispatcher(router);
+}
+
 export function applyWorkerProxyEnv(env: Record<string, string | null>): void {
   for (const [key, value] of Object.entries(env)) {
     if (value === null) delete process.env[key];
@@ -64,14 +113,14 @@ export function applyWorkerProxyEnv(env: Record<string, string | null>): void {
   }
   const proxyUrl = process.env.HTTP_PROXY ?? process.env.http_proxy ?? null;
   const noProxy = process.env.NO_PROXY ?? process.env.no_proxy ?? '';
-  globalDispatcher = proxyUrl
-    ? new EnvHttpProxyAgent({
-        httpProxy: proxyUrl,
-        httpsProxy: process.env.HTTPS_PROXY ?? process.env.https_proxy ?? proxyUrl,
-        noProxy,
-        ...TIMEOUTS,
-      })
-    : new Agent(TIMEOUTS);
-  router ??= new ProviderProxyRouter();
-  setGlobalDispatcher(router);
+  installProviderProxyRouter(
+    proxyUrl
+      ? new EnvHttpProxyAgent({
+          httpProxy: proxyUrl,
+          httpsProxy: process.env.HTTPS_PROXY ?? process.env.https_proxy ?? proxyUrl,
+          noProxy,
+          ...TIMEOUTS,
+        })
+      : new Agent(TIMEOUTS)
+  );
 }

@@ -20,6 +20,7 @@ import { addToast } from '@/components/ui/toast';
 import { useI18n } from '@/i18n';
 import { useSettingsStore } from '@/stores/settings';
 import { ACTIVE_RETENTION_MINUTES } from '@/stores/settings/activeRetention';
+import { ChatTypographyReadout } from './ChatTypographyReadout';
 import {
   SettingsButton,
   SettingsPage,
@@ -121,7 +122,6 @@ function RoleSlider({
   React.useEffect(() => {
     setLocal(size);
   }, [size]);
-  const suffix = spec.unit === '%' ? `${((bodyPreview * local) / 100).toFixed(1)}px` : undefined;
   return (
     <SettingsRow label={label}>
       <div className="w-[140px] sm:w-[180px]">
@@ -138,11 +138,13 @@ function RoleSlider({
           onValueCommitted={(next) => onCommit(Array.isArray(next) ? next[0] : next)}
         />
       </div>
-      <span className="shrink-0 text-right text-[12px] text-muted-foreground tabular-nums">
-        {local}
-        {spec.unit === '%' ? '%' : 'px'}
-        {suffix ? ` · ${suffix}` : ''}
-      </span>
+      <ChatTypographyReadout
+        value={local}
+        unit={spec.unit}
+        bodySize={bodyPreview}
+        max={spec.max}
+        step={spec.step}
+      />
       <Select
         items={CHAT_WEIGHT_ITEMS}
         value={String(weight)}

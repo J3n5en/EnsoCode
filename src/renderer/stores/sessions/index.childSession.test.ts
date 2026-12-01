@@ -632,33 +632,27 @@ describe('typed Agent child projection', () => {
 
   describe('手机新建会话的 Source Authority', () => {
     const phoneSessionId = '77777777-7777-4777-8777-777777777777';
-    const pairSession = {
-      sessionId: phoneSessionId,
-      projectId: 'project',
-      providerId: 'p',
-      modelId: 'm',
-      reasoningEnabled: true,
-      thinkingLevel: 'medium',
+    const seedUntitledSession = (id: string) => {
+      sessionsModule.useSessionsStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          [id]: {
+            ...state.conversations.parent,
+            id,
+            title: '',
+            started: true,
+            spawning: false,
+            parentId: undefined,
+            error: undefined,
+            lastProviderId: 'p',
+            lastModelId: 'm',
+          },
+        },
+        order: [id, ...state.order],
+      }));
     };
 
-    it('adoptPairSession 用手机 sessionId 登记 root 权威', async () => {
-      createConversation.mockClear();
-      sessionsModule.useSessionsStore.getState().adoptPairSession(pairSession);
-      await vi.waitFor(() =>
-        expect(createConversation).toHaveBeenCalledWith(
-          expect.objectContaining({
-            projectId: 'project',
-            projectVersion: 1,
-            conversationId: phoneSessionId,
-          })
-        )
-      );
-      expect(sessionsModule.useSessionsStore.getState().conversations[phoneSessionId]?.id).toBe(
-        phoneSessionId
-      );
-    });
-
-    it('点开未登记权威的手机会话会补登记，不标 history-only', async () => {
+    it('点开未登记权威的会话会补登记，不标 history-only', async () => {
       sessionsModule.useSessionsStore.setState((state) => ({
         conversations: {
           ...state.conversations,
@@ -759,21 +753,17 @@ describe('typed Agent child projection', () => {
       ).toBeUndefined();
     });
 
-    it('手机端新建的会话在后台收到首条用户消息时自动生成截断标题并触发标题总结', async () => {
+    it('后台无标题会话收到首条用户消息时自动生成截断标题并触发标题总结', async () => {
       const freshPhoneSessionId = '88888888-8888-4888-8888-888888888888';
       summarizeTitle.mockClear();
       settingsModule.useSettingsStore.setState({ titleSummaryEnabled: true });
-      // 1. 手机新建会话：adoptPairSession 登记，此时无标题且未在桌面激活（activeId 是 parent，作为冷会话）
-      sessionsModule.useSessionsStore.getState().adoptPairSession({
-        ...pairSession,
-        sessionId: freshPhoneSessionId,
-      });
+      seedUntitledSession(freshPhoneSessionId);
       sessionsModule.useSessionsStore.setState({ activeId: 'parent' });
       expect(
         sessionsModule.useSessionsStore.getState().conversations[freshPhoneSessionId]?.title
       ).toBe('');
 
-      // 2. 手机端发送首条用户消息，worker 回传 message-upsert 事件
+      // 2. 收到首条用户消息，worker 回传 message-upsert 事件
       onAgentEvent?.({
         type: 'message-upsert',
         identity: { sessionId: freshPhoneSessionId, generation: 'g1' },
@@ -810,10 +800,7 @@ describe('typed Agent child projection', () => {
       const pluginSessionId = '77777777-7777-4777-8777-777777777777';
       summarizeTitle.mockClear();
       settingsModule.useSettingsStore.setState({ titleSummaryEnabled: true });
-      sessionsModule.useSessionsStore.getState().adoptPairSession({
-        ...pairSession,
-        sessionId: pluginSessionId,
-      });
+      seedUntitledSession(pluginSessionId);
       sessionsModule.useSessionsStore.setState({ activeId: 'parent' });
       expect(sessionsModule.useSessionsStore.getState().conversations[pluginSessionId]?.title).toBe(
         ''
@@ -851,10 +838,7 @@ describe('typed Agent child projection', () => {
       summarizeTitle.mockClear();
       settingsModule.useSettingsStore.setState({ titleSummaryEnabled: false });
 
-      sessionsModule.useSessionsStore.getState().adoptPairSession({
-        ...pairSession,
-        sessionId: disabledSessionId,
-      });
+      seedUntitledSession(disabledSessionId);
       sessionsModule.useSessionsStore.setState({ activeId: 'parent' });
 
       onAgentEvent?.({
@@ -879,10 +863,7 @@ describe('typed Agent child projection', () => {
       summarizeTitle.mockClear();
       settingsModule.useSettingsStore.setState({ titleSummaryEnabled: true });
 
-      sessionsModule.useSessionsStore.getState().adoptPairSession({
-        ...pairSession,
-        sessionId: hotSessionId,
-      });
+      seedUntitledSession(hotSessionId);
       // 设为热会话
       sessionsModule.useSessionsStore.setState({ activeId: hotSessionId });
 

@@ -127,3 +127,61 @@ describe('SecretaryRegistry', () => {
     expect(registry().maxRunningTotal()).toBe(DEFAULT_MAX_RUNNING_TOTAL);
   });
 });
+
+describe('SecretaryRegistry.reorder', () => {
+  const ids = (list: { id: string }[]) => list.map((entry) => entry.id);
+
+  it('按给定顺序重排并落盘，新实例读到同样的顺序', () => {
+    const reg = registry();
+    const a = reg.create().id;
+    const b = reg.create().id;
+    const result = reg.reorder([b, DEFAULT_SECRETARY_ID, a]);
+    expect(result).toEqual([
+      expect.objectContaining({ id: b, order: 0 }),
+      expect.objectContaining({ id: DEFAULT_SECRETARY_ID, order: 1 }),
+      expect.objectContaining({ id: a, order: 2 }),
+    ]);
+    expect(registry().list()).toEqual(result);
+  });
+
+  it('只列了部分 id：其余按原顺序接在后面', () => {
+    const reg = registry();
+    const a = reg.create().id;
+    const b = reg.create().id;
+    expect(ids(reg.reorder([b]))).toEqual([b, DEFAULT_SECRETARY_ID, a]);
+  });
+
+  it('未知与重复的 id 忽略', () => {
+    const reg = registry();
+    const a = reg.create().id;
+    const b = reg.create().id;
+    expect(ids(reg.reorder(['s-nope', a, a, '../x', DEFAULT_SECRETARY_ID, a]))).toEqual([
+      a,
+      DEFAULT_SECRETARY_ID,
+      b,
+    ]);
+    expect(ids(registry().list())).toEqual([a, DEFAULT_SECRETARY_ID, b]);
+  });
+
+  it('顺序没变不重写登记文件', () => {
+    const path = join(root, 'secretaries.json');
+    const text = JSON.stringify({
+      version: 1,
+      secretaries: [
+        { id: 'default', createdAt: 1, order: 0 },
+        { id: 's-x', createdAt: 2, order: 10 },
+      ],
+    });
+    writeFileSync(path, text);
+    expect(ids(registry().reorder(['default', 's-x']))).toEqual(['default', 's-x']);
+    expect(ids(registry().reorder(['s-nope']))).toEqual(['default', 's-x']);
+    expect(readFileSync(path, 'utf8')).toBe(text);
+  });
+
+  it('不建目录：只有合成的 default 时什么都不写', () => {
+    const missing = join(root, 'missing');
+    const reg = new SecretaryRegistry(missing, { now: () => 0, randomId: () => 'x' });
+    expect(ids(reg.reorder([DEFAULT_SECRETARY_ID]))).toEqual([DEFAULT_SECRETARY_ID]);
+    expect(existsSync(missing)).toBe(false);
+  });
+});

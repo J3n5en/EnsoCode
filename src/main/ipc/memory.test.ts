@@ -1,7 +1,12 @@
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { MemoryV2Doc, MemoryV2SpaceSummary } from '@shared/memory/v2';
+import type {
+  MemoryV2Doc,
+  MemoryV2DreamProgress,
+  MemoryV2SpaceSummary,
+  MemoryV2Stats,
+} from '@shared/memory/v2';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -39,7 +44,10 @@ vi.mock('../services/renderers', () => ({
 
 vi.mock('./settings', () => ({
   readSettingsState: () => ({
-    projects: [{ id: 'p1', name: 'EnsoCode' }],
+    projects: [
+      { id: 'p1', name: 'EnsoCode' },
+      { id: 'p2', name: 'repo', path: '/x/repo', alias: '线上' },
+    ],
   }),
 }));
 
@@ -47,7 +55,7 @@ vi.mock('./agent', () => ({
   getSourceAuthorityRegistry: () => null,
 }));
 
-import { closeMemoryDb } from '../services/memoryHost';
+import { closeMemoryDb, getMemoryV2Service } from '../services/memoryHost';
 import { registerMemoryHandlers } from './memory';
 
 const TRUSTED = { sender: { id: 1 } };
@@ -57,6 +65,32 @@ function invoke(channel: string, event: { sender: { id: number } }, ...args: unk
   const fn = handlers.get(channel);
   if (!fn) throw new Error(`No handler registered for ${channel}`);
   return fn(event, ...args);
+}
+
+function statsWithSpace(spaceId: string): MemoryV2Stats {
+  const dreamProgress: MemoryV2DreamProgress = {
+    mode: 'deep',
+    phase: 'verifying',
+    completedSpaces: 0,
+    totalSpaces: 1,
+    currentSpaceId: spaceId,
+    currentStep: 1,
+    maxSteps: 4,
+    codeChecks: 0,
+    appliedChanges: 0,
+    startedAt: '2026-01-01T00:00:00.000Z',
+  };
+  return {
+    totalDocs: 0,
+    totalSpaces: 0,
+    diskBytes: 0,
+    tombstoneCount: 0,
+    lastDreamAt: null,
+    pendingSessions: 0,
+    hasV1Db: false,
+    v1Migrated: false,
+    dreamProgress,
+  };
 }
 
 describe('memory IPC (Memory v2)', () => {
@@ -160,5 +194,24 @@ describe('memory IPC (Memory v2)', () => {
     expect(goodCleanup).toEqual({ ok: true, removedCount: 1, freedBytes: 1024 });
     expect(fs.existsSync(legacyDir)).toBe(false);
     expect(broadcasts).toContain(IPC_CHANNELS.MEMORY_CHANGED);
+  });
+
+  it('深度整理进度附上空间展示名，未知项目保持原始 id', async () => {
+    const spy = vi.spyOn(getMemoryV2Service(), 'getStats');
+    try {
+      spy.mockReturnValue(statsWithSpace('proj:p1'));
+      const named = (await invoke(IPC_CHANNELS.MEMORY_V2_STATS, TRUSTED)) as MemoryV2Stats;
+      expect(named.dreamProgress?.currentSpaceLabel).toBe('EnsoCode');
+
+      spy.mockReturnValue(statsWithSpace('proj:p2'));
+      const alias = (await invoke(IPC_CHANNELS.MEMORY_V2_STATS, TRUSTED)) as MemoryV2Stats;
+      expect(alias.dreamProgress?.currentSpaceLabel).toBe('线上');
+
+      spy.mockReturnValue(statsWithSpace('proj:gone'));
+      const gone = (await invoke(IPC_CHANNELS.MEMORY_V2_STATS, TRUSTED)) as MemoryV2Stats;
+      expect(gone.dreamProgress?.currentSpaceLabel).toBe('proj:gone');
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

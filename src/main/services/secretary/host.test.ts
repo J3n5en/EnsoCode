@@ -861,6 +861,136 @@ describe('派出会话的结果记录', () => {
     expect(h.state.file.dispatched.c1).toMatchObject({ lastState: 'error' });
   });
 
+  it('同一次运行里 worker 退出和 turn-failed 只投递一条失败，两种顺序都一样', async () => {
+    const attach = (h: Harness) => {
+      h.ports.projects = () =>
+        [
+          {
+            projectId: 'sec',
+            canonicalPath: '/tmp/sec',
+            state: 'active',
+            kind: 'secretary',
+            version: 1,
+          },
+        ] as never;
+      h.ports.conversations = () =>
+        [{ conversationId: 'sec1', projectId: 'sec', kind: 'root', version: 1 }] as never;
+      h.state.rows.sec1 = { id: 'sec1', title: '秘书', projectId: 'sec', lastActiveAt: 1 };
+      h.state.statuses.sec1 = idle;
+    };
+    const finishDelivery = async (h: Harness) => {
+      const deliveryId = h.state.file.inflight?.deliveryId;
+      h.host.onAgentEvent(
+        {
+          type: 'delivery-settled',
+          identity: { sessionId: 'sec1', generation: 'g' },
+          seq: 1,
+          deliveryId,
+        } as unknown as RendererAgentEvent,
+        []
+      );
+      await Promise.resolve();
+      h.host.onAgentEvent(
+        {
+          type: 'turn-completed',
+          identity: { sessionId: 'sec1', generation: 'g' },
+          seq: 2,
+          turnId: 'sec-turn',
+        } as unknown as RendererAgentEvent,
+        []
+      );
+      await Promise.resolve();
+    };
+
+    const exitedFirst = harness({});
+    attach(exitedFirst);
+    exitedFirst.state.statuses.c1 = error;
+    exitedFirst.host.onAgentEvent(
+      { type: 'worker-exited' } as RendererAgentEvent,
+      change('error', 'running')
+    );
+    await Promise.resolve();
+    exitedFirst.host.onAgentEvent(event('turn-failed', { error: 'boom' }), []);
+    await Promise.resolve();
+    await finishDelivery(exitedFirst);
+    expect(exitedFirst.state.prompts).toHaveLength(1);
+    expect(exitedFirst.state.file.outbox.filter((update) => update.kind === 'failed')).toEqual([]);
+
+    const failedFirst = harness({});
+    attach(failedFirst);
+    failedFirst.state.statuses.c1 = error;
+    failedFirst.host.onAgentEvent(
+      event('turn-failed', { error: 'boom' }),
+      change('error', 'running')
+    );
+    await Promise.resolve();
+    failedFirst.host.onAgentEvent(
+      { type: 'worker-exited' } as RendererAgentEvent,
+      change('error', 'running')
+    );
+    await Promise.resolve();
+    await finishDelivery(failedFirst);
+    expect(failedFirst.state.prompts).toHaveLength(1);
+    expect(failedFirst.state.file.outbox.filter((update) => update.kind === 'failed')).toEqual([]);
+  });
+
+  it('同会话两次真实失败，中间重新跑起来，相同错误文案也各投递一次', async () => {
+    const h = harness({});
+    h.ports.projects = () =>
+      [
+        {
+          projectId: 'sec',
+          canonicalPath: '/tmp/sec',
+          state: 'active',
+          kind: 'secretary',
+          version: 1,
+        },
+      ] as never;
+    h.ports.conversations = () =>
+      [{ conversationId: 'sec1', projectId: 'sec', kind: 'root', version: 1 }] as never;
+    h.state.rows.sec1 = { id: 'sec1', title: '秘书', projectId: 'sec', lastActiveAt: 1 };
+    h.state.statuses.sec1 = idle;
+    const fail = () => {
+      h.state.statuses.c1 = error;
+      h.host.onAgentEvent(event('turn-failed', { error: 'boom' }), change('error', 'running'));
+    };
+    const finish = async () => {
+      const deliveryId = h.state.file.inflight?.deliveryId;
+      h.host.onAgentEvent(
+        {
+          type: 'delivery-settled',
+          identity: { sessionId: 'sec1', generation: 'g' },
+          seq: 1,
+          deliveryId,
+        } as unknown as RendererAgentEvent,
+        []
+      );
+      await Promise.resolve();
+      h.host.onAgentEvent(
+        {
+          type: 'turn-completed',
+          identity: { sessionId: 'sec1', generation: 'g' },
+          seq: 2,
+          turnId: 'sec-turn',
+        } as unknown as RendererAgentEvent,
+        []
+      );
+      await Promise.resolve();
+    };
+
+    fail();
+    await Promise.resolve();
+    await finish();
+    h.state.statuses.c1 = running;
+    h.host.onAgentEvent(event('message-delta', { delta: '再' }), change('running', 'error'));
+    await Promise.resolve();
+    fail();
+    await Promise.resolve();
+    expect(h.state.prompts).toHaveLength(2);
+    expect(h.state.prompts[0]).toContain('boom');
+    expect(h.state.prompts[1]).toContain('boom');
+  });
+
   it('等待审批记需要用户，同一状态不重复记', () => {
     const h = harness({});
     h.state.statuses.c1 = waiting;
@@ -869,6 +999,65 @@ describe('派出会话的结果记录', () => {
     expect(h.state.file.outbox[0]).toMatchObject({ kind: 'needs-user' });
     h.host.onAgentEvent(event('approval-request'), change('waiting', 'waiting'));
     expect(h.state.file.outbox).toHaveLength(1);
+  });
+
+  it('同一轮里批了一次审批又来第二次，10 分钟内正文相同也要再叫醒秘书', async () => {
+    const h = harness({});
+    h.ports.projects = () =>
+      [
+        {
+          projectId: 'sec',
+          canonicalPath: '/tmp/sec',
+          state: 'active',
+          kind: 'secretary',
+          version: 1,
+        },
+      ] as never;
+    h.ports.conversations = () =>
+      [{ conversationId: 'sec1', projectId: 'sec', kind: 'root', version: 1 }] as never;
+    h.state.rows.sec1 = { id: 'sec1', title: '秘书', projectId: 'sec', lastActiveAt: 1 };
+    h.state.statuses.sec1 = idle;
+    const approval = () => {
+      h.state.statuses.c1 = { state: 'waiting', pendingAsks: 0, pendingApprovals: 1 };
+      h.host.onAgentEvent(event('approval-request'), change('waiting', 'running'));
+    };
+    const finish = async () => {
+      const deliveryId = h.state.file.inflight?.deliveryId;
+      h.host.onAgentEvent(
+        {
+          type: 'delivery-settled',
+          identity: { sessionId: 'sec1', generation: 'g' },
+          seq: 1,
+          deliveryId,
+        } as unknown as RendererAgentEvent,
+        []
+      );
+      await Promise.resolve();
+      h.host.onAgentEvent(
+        {
+          type: 'turn-completed',
+          identity: { sessionId: 'sec1', generation: 'g' },
+          seq: 2,
+          turnId: 'sec-turn',
+        } as unknown as RendererAgentEvent,
+        []
+      );
+      await Promise.resolve();
+    };
+
+    approval();
+    await Promise.resolve();
+    await finish();
+    expect(h.state.prompts).toHaveLength(1);
+    // 用户批了：同一轮接着跑，只调工具没写字，又停在下一个审批上
+    h.state.now = 60_000;
+    h.state.statuses.c1 = running;
+    h.host.onAgentEvent(event('tool-call-start'), change('running', 'waiting'));
+    approval();
+    await Promise.resolve();
+    await finish();
+    expect(h.state.prompts).toHaveLength(2);
+    expect(h.state.prompts[1]).toContain('需要你');
   });
 
   it('同一次失败只记一条：status=failed 不抢在 turn-failed 前面再推一次', () => {
@@ -2050,6 +2239,59 @@ describe('投递结算', () => {
     expect(h.state.file.inflight).toMatchObject({ attempt: 2, nextAttemptAt: 30_000 });
     expect(h.state.file.outbox).toHaveLength(1);
   });
+
+  it('同一次投递的 turn-failed 与 worker-exited 只记一次失败，这一轮恢复后正常结束不再重投', async () => {
+    const h = harness({ file: pending() });
+    h.ports.projects = () =>
+      [
+        {
+          projectId: 'sec',
+          canonicalPath: '/tmp/sec',
+          state: 'active',
+          kind: 'secretary',
+          version: 1,
+        },
+      ] as never;
+    h.ports.conversations = () =>
+      [{ conversationId: 'sec1', projectId: 'sec', kind: 'root', version: 1 }] as never;
+    h.state.rows.sec1 = { id: 'sec1', title: '秘书', projectId: 'sec', lastActiveAt: 1 };
+    h.state.statuses.sec1 = idle;
+    const sec = (type: string, extra: Record<string, unknown> = {}) =>
+      ({
+        type,
+        identity: { sessionId: 'sec1', generation: 'g' },
+        seq: 1,
+        turnId: 't',
+        ...extra,
+      }) as unknown as RendererAgentEvent;
+    const exited = [
+      {
+        sessionId: 'sec1',
+        state: 'error' as const,
+        previous: 'running' as const,
+        pendingAsks: 0,
+        pendingApprovals: 0,
+      },
+    ];
+
+    h.host.onAgentEvent(sec('turn-failed', { error: '429' }), []);
+    h.host.onAgentEvent({ type: 'worker-exited' } as RendererAgentEvent, exited);
+    expect(h.state.file.inflight).toMatchObject({ attempt: 2, started: true });
+    expect(h.state.file.outbox).toHaveLength(1);
+    expect(h.state.prompts).toEqual([]);
+
+    h.host.onAgentEvent(sec('turn-completed'), []);
+    expect(h.state.file.inflight).toBeUndefined();
+    expect(h.state.file.outbox).toEqual([]);
+
+    h.state.now = 30_000;
+    h.host.flushNow();
+    await Promise.resolve();
+    h.state.now = 32_000;
+    h.host.flushNow();
+    await Promise.resolve();
+    expect(h.state.prompts).toEqual([]);
+  });
 });
 
 const localAt = (hour: number, minute = 0): number =>
@@ -2087,8 +2329,8 @@ describe('定时', () => {
     h.host.tick(localAt(9));
     expect(scheduleUpdates(h)).toHaveLength(1);
     expect(scheduleUpdates(h)[0]).toMatchObject({ scheduleId: 'sch1' });
-    expect(h.state.schedules).toEqual([]);
-    expect(h.state.published).toBe(1);
+    expect(h.state.schedules.filter((s) => s.id !== 'system:todo-sweep')).toEqual([]);
+    expect(h.state.published).toBeGreaterThanOrEqual(1);
   });
 
   it('手机关注的定时到点推一次手机：交给联系方式，由它决定推不推', () => {
@@ -2115,7 +2357,7 @@ describe('定时', () => {
     h.host.recover();
     expect(scheduleUpdates(h)).toHaveLength(1);
     expect(scheduleUpdates(h)[0]).toMatchObject({ scheduleId: 'sch1' });
-    expect(h.state.schedules).toEqual([
+    expect(h.state.schedules.filter((s) => s.id !== 'system:todo-sweep')).toEqual([
       expect.objectContaining({ id: 'sch2', lastFiredAt: localAt(10) }),
     ]);
   });
@@ -2126,7 +2368,7 @@ describe('定时', () => {
     h.state.now = localAt(10);
     h.host.recover();
     expect(h.state.schedules[0]).toMatchObject({ lastFiredAt: localAt(10) });
-    expect(h.state.published).toBe(1);
+    expect(h.state.published).toBeGreaterThanOrEqual(1);
   });
 
   it('每分钟重算出新的系统定时也推送面板刷新', () => {
@@ -2134,7 +2376,7 @@ describe('定时', () => {
     h.state.briefAt = '09:00';
     h.state.now = localAt(8);
     h.host.tick(localAt(8));
-    expect(h.state.schedules).toHaveLength(1);
+    expect(h.state.schedules.map((s) => s.id)).toEqual(['system:daily-brief', 'system:todo-sweep']);
     expect(h.state.published).toBe(1);
   });
 
@@ -2145,6 +2387,7 @@ describe('定时', () => {
     h.host.tick(localAt(8));
     expect(h.state.schedules).toEqual([
       expect.objectContaining({ id: 'system:daily-brief', cron: '0 9 * * *' }),
+      expect.objectContaining({ id: 'system:todo-sweep', cron: '30 8 * * *' }),
     ]);
     h.state.now = localAt(9);
     h.host.tick(localAt(9));
@@ -2158,7 +2401,7 @@ describe('定时', () => {
     ];
     h.state.now = localAt(9);
     h.host.tick(localAt(9));
-    expect(h.state.schedules).toHaveLength(1);
+    expect(h.state.schedules.filter((s) => s.id !== 'system:todo-sweep')).toHaveLength(1);
     h.state.now = localAt(9) + 60_000;
     h.host.tick(localAt(9) + 60_000);
     expect(scheduleUpdates(h)).toEqual([
@@ -3582,5 +3825,42 @@ describe('看板与终态防回拉/防误报失败', () => {
     h2.host.onAgentEvent(event('turn-completed'), change('idle', 'running'));
     expect(h2.state.file.dispatched.c1.lastResult).toMatchObject({ kind: 'goal-complete' });
     expect(h2.state.file.dispatched.c1.goalResult).toBeUndefined();
+  });
+});
+
+describe('待办 gh 事件轮询', () => {
+  it('轮询期间等待条件被换掉时丢弃这次命中，不标触发也不叫醒秘书', async () => {
+    const h = harness();
+    h.state.now = 1_000;
+    h.state.todos = [
+      {
+        id: 't1',
+        text: '合并后清理',
+        createdAt: 1,
+        updatedAt: 1,
+        waitFor: { text: '等 PR 12', event: { kind: 'pr_merged', repo: 'o/r', pr: 12 }, since: 1 },
+      },
+    ];
+    let release: (stdout: string) => void = () => {};
+    h.ports.gh = () =>
+      new Promise((resolve) => {
+        release = (stdout) => resolve({ code: 0, stdout, stderr: '' });
+      });
+    h.host.tick();
+    // 秘书在 gh 查询途中把它改成等另一个 PR
+    h.state.todos = [
+      {
+        ...h.state.todos[0]!,
+        waitFor: {
+          text: '等 PR 34',
+          event: { kind: 'pr_merged', repo: 'o/r', pr: 34 },
+          since: 900,
+        },
+      },
+    ];
+    release(JSON.stringify({ state: 'MERGED', mergedAt: '2026-01-01T00:00:00Z' }));
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    expect(h.state.todos[0]?.firedAt).toBeUndefined();
+    expect(h.state.file.outbox.some((update) => update.kind === 'todo')).toBe(false);
   });
 });

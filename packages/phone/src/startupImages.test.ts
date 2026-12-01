@@ -45,12 +45,10 @@ describe('iOS 启动图', () => {
     );
     expect(manifest.background_color).toBe(STARTUP_BACKGROUND.light);
     expect(manifest.theme_color).toBe(STARTUP_BACKGROUND.light);
-    for (const page of ['index.html', 'desk.html']) {
-      const html = fs.readFileSync(path.resolve(publicDir, '..', page), 'utf8');
-      expect(html).toContain(
-        `media="(prefers-color-scheme: dark)" content="${STARTUP_BACKGROUND.dark}"`
-      );
-    }
+    const html = fs.readFileSync(path.resolve(publicDir, '..', 'index.html'), 'utf8');
+    expect(html).toContain(
+      `media="(prefers-color-scheme: dark)" content="${STARTUP_BACKGROUND.dark}"`
+    );
   });
 
   it('manifest id 取 "/"：等于没写 id 时按 start_url 推出的身份，已装到主屏的不会变成另一个 App', () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { shouldPreferRelay } from './rttPrefer';
+import { directClearlyFaster, shouldPreferRelay } from './rttPrefer';
 
 describe('shouldPreferRelay', () => {
   it('直连明显更慢时回退中继', () => {
@@ -19,5 +19,26 @@ describe('shouldPreferRelay', () => {
     expect(shouldPreferRelay(120, Number.POSITIVE_INFINITY)).toBe(false);
     expect(shouldPreferRelay(-1, 40)).toBe(false);
     expect(shouldPreferRelay(120, -5)).toBe(false);
+  });
+});
+
+describe('directClearlyFaster', () => {
+  it('直连远快于中继才免测速', () => {
+    expect(directClearlyFaster(17, 120)).toBe(true);
+    expect(directClearlyFaster(0, 40)).toBe(true);
+  });
+
+  it('差距不够大（绝对差或倍数任一不满足）仍要测速', () => {
+    expect(directClearlyFaster(60, 100)).toBe(false);
+    expect(directClearlyFaster(10, 45)).toBe(false);
+    expect(directClearlyFaster(80, 80)).toBe(false);
+  });
+
+  it('缺样本或脏输入不免测速', () => {
+    expect(directClearlyFaster(null, 120)).toBe(false);
+    expect(directClearlyFaster(17, null)).toBe(false);
+    expect(directClearlyFaster(Number.NaN, 120)).toBe(false);
+    expect(directClearlyFaster(17, Number.POSITIVE_INFINITY)).toBe(false);
+    expect(directClearlyFaster(-1, 120)).toBe(false);
   });
 });

@@ -66,7 +66,7 @@ enso config get providers.<id>            # apiKey、Authorization 等显示为 
 | 执行命令 | `terminalShell`、`windowsLocalShell`、`fileOpenRules`、`contextMenuOpen`、`agy`（整个对象，含 `binaryPath` 与 `skipPermissions`），以及任一段是 `command` 或 `args` 的键（例如 MCP 的启动命令） | 可读 | 拒绝 |
 | 本机文件配对标记 | `gitCommitPromptCustomized`：自定义 Git Commit 提示词正文存在 `<userData>/git-commit-prompt.txt`，由设置页经专用 IPC 写入 / 删除，标记必须与文件同步 | 可读 | 拒绝，只能在设置页编辑或恢复默认 |
 | 技能 / 指令装卸 | 整体替换或增删 `skills`、`instructions` 的条目 | 可读 | 拒绝；条目内的字段（如 `skills.<id>.enabled`）可以写 |
-| 供应商端点 | `providers.<id>.api`、`providers.<id>.baseUrl`、`providers.<id>.headers`、`providers.<id>.proxy` 及其子键：它们决定 API Key 发往哪里、经哪个出口发送，改了会让自动拉取立刻带着 key 请求新地址或新代理 | 可读（密钥仍显示为 `***`，`proxy.url` 里的账密显示为 `***@`） | 拒绝，只能在设置页改 |
+| 供应商端点 | `providers.<id>.api`、`providers.<id>.baseUrl`、`providers.<id>.headers`、`providers.<id>.proxy` 及其子键：它们决定服务商请求发往哪里、经哪个出口发送（订阅条目同样适用），改了会让自动拉取立刻带着 key 请求新地址或新代理 | 可读（密钥仍显示为 `***`，`proxy.url` 里的账密显示为 `***@`） | 拒绝，只能在设置页改 |
 | 项目数据 | `projects`、`projectGroups`，由 Main 权威投影维护 | 拒绝 | 拒绝 |
 | 未登记字段 | 第一段不是设置字段 | 拒绝 | 拒绝 |
 
@@ -90,6 +90,8 @@ enso config get providers.<id>            # apiKey、Authorization 等显示为 
 `memoryDispatchRecallEnabled`（缺省开）控制秘书派发会话时是否按任务内容检索本机记忆库并把相关经验注入首条 prompt。写入后立即生效（在派发时读取）；注入失败或超时静默降级，不阻塞派发。它只作用于本机记忆库，不参与配置同步；同样是普通布尔开关，`policy.ts` 不需要为它加规则。
 
 `memoryDeepDreamEnabled`（布尔，缺省 `false`）控制自动睡眠整理是否启用多轮工具调用与只读代码核对的深度 Agentic Dream 模式（开启后按独立的 24 小时 / 10 个待整理会话节律触发；手动触发不受此开关限制）。只接受布尔值，热生效，无需重启，不参与配置同步。
+
+`memoryDistillReasoning`（`null` / `"off"` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`，缺省 `null`）控制记忆整理模型（睡眠整理、深度整理与智能浓缩迁移）的推理深度；`null` 表示跟随模型默认，`"off"` 表示显式关闭推理。热生效，无需重启，不参与配置同步。
 
 秘书的「完全放行时信任这个插件」不在 `settings.json` 里，CLI 读不到也写不了：它存在秘书档案 `profile.json` 的 `trustedPluginIds`（插件 id 列表，缺省或空表示一个都不信任），只能在「设置 → 秘书 → 插件」里勾，秘书自己的配置提案也改不了。`set trustedPluginIds …` 按未登记字段拒绝，所以 `policy.ts` 不需要为它加规则。打开后，只要秘书会话是「完全放行」档，这个插件的非只读工具就不再逐次确认，不论这一轮由谁触发（owner 本人、会话回传、触发器、定时，或群成员等外部消息）；受保护动作底线照常生效（打开「受保护动作确认」时，`telegram_reply` 这类外发工具仍按底线弹卡）。改动在秘书会话空闲后重建时生效，正在跑的一轮沿用旧名单。
 
@@ -120,6 +122,8 @@ enso config get providers.<id>            # apiKey、Authorization 等显示为 
 `appLoggingEnabled`（布尔，缺省 `false`）控制是否记录应用日志：`agent/logs/main.log`、`agent/logs/agent.log`、`agent/worker-exits.log`、`agent/compaction.log`、`agent/interrupted-turns.log`。关闭时这些文件不写盘，console 照常输出到 stdout/stderr；重启恢复等功能性文件（如 `interrupted-turns.json`、`worker-crash.json`、后台任务输出）照常写，已有日志不删除，仍可在设置 → 日志查看和导出。只接受布尔值，主进程与 agent worker 热生效，无需重启，不参与配置同步。与 `pluginLoggingEnabled` 相互独立。
 
 `secretaryContextGenerationsEnabled`（布尔，缺省 `false`）是「实验功能 → 秘书」下的上下文分代开关：开启后秘书家会话在上下文超过阈值时自动执行静默 flush 并就地换代；关闭后停止触发新换代（退回单文件追加 + pi 原生压缩），已有旧代历史依然完整可读、可检索。热生效，无需重启，仅限本机，不参与配置同步。因字段名含 `secret` 子串，已在 `policy.ts` 的 `NOT_SECRET_FIELDS` 豁免。
+
+`toolBatchLabelEnabled`（布尔，缺省 `false`）控制每批工具调用完成后是否用总结模型生成一句话标签并显示在时间线折叠工具组头部（与会话标题总结共用 `titleSummaryModel` 回退链）。只接受布尔值，热生效（下一次工具批次完成时读取），无需重启，参与配置同步。
 
 以下键由更新器在启动时读取，设置页修改时还会另外调用专用 IPC，只改设置不会生效：
 

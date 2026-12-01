@@ -13,12 +13,17 @@ vi.mock('@platform', () => ({
 
 import {
   closeMemoryDb,
+  configureMemoryDistill,
   getMemoryHotSnapshot,
+  getMemoryV2Service,
+  IDLE_DREAM_CHECK_INTERVAL_MS,
   invokeMemory,
   memoryServiceAlive,
   recallMemoriesForDispatch,
   setMemoryChangeListener,
+  syncMemoryDistillFromSettings,
 } from './memoryHost';
+import { markSessionPendingDream } from './memoryV2/dream';
 
 describe('memoryHost (Memory v2 in-process)', () => {
   beforeEach(() => {
@@ -28,8 +33,54 @@ describe('memoryHost (Memory v2 in-process)', () => {
 
   afterEach(() => {
     setMemoryChangeListener(null);
+    syncMemoryDistillFromSettings({});
     closeMemoryDb();
+    vi.useRealTimers();
     if (tempUserData) fs.rmSync(tempUserData, { recursive: true, force: true });
+  });
+
+  it('记忆整理开关关闭时不启动空闲定时器，开启后启动、关闭或退出时清掉', () => {
+    vi.useFakeTimers();
+    syncMemoryDistillFromSettings({ memoryDistillEnabled: false });
+    expect(vi.getTimerCount()).toBe(0);
+    syncMemoryDistillFromSettings({
+      memoryDistillEnabled: true,
+      disabledBuiltinTools: ['memory'],
+    });
+    expect(vi.getTimerCount()).toBe(0);
+
+    syncMemoryDistillFromSettings({ memoryDistillEnabled: true });
+    syncMemoryDistillFromSettings({ memoryDistillEnabled: true });
+    expect(vi.getTimerCount()).toBe(1);
+    syncMemoryDistillFromSettings({ memoryDistillEnabled: false });
+    expect(vi.getTimerCount()).toBe(0);
+
+    configureMemoryDistill({ enabled: true });
+    expect(vi.getTimerCount()).toBe(1);
+    closeMemoryDb();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('空闲定时器到点后整理已到门槛的待整理会话', async () => {
+    vi.useFakeTimers();
+    const resolver = vi.fn(async () => null);
+    configureMemoryDistill({ complete: resolver });
+    syncMemoryDistillFromSettings({ memoryDistillEnabled: true });
+    const store = getMemoryV2Service().getStore();
+    store.setMeta('last_dream_at', new Date(Date.now() - 13 * 3_600_000).toISOString());
+
+    await vi.advanceTimersByTimeAsync(IDLE_DREAM_CHECK_INTERVAL_MS);
+    expect(resolver).not.toHaveBeenCalled();
+
+    markSessionPendingDream(store, {
+      sessionId: 'long-running',
+      spaceId: 'proj:p1',
+      sessionFile: path.join(tempUserData, 'long-running.jsonl'),
+    });
+    await vi.advanceTimersByTimeAsync(IDLE_DREAM_CHECK_INTERVAL_MS - 1);
+    expect(resolver).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(resolver).toHaveBeenCalledTimes(1);
   });
 
   it('零独立进程，支持 write -> Frozen Snapshot -> read -> search -> delete 完整闭环', async () => {

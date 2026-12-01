@@ -111,10 +111,17 @@ describe('parent history tail hydrate', () => {
         cold: { ...state.conversations.cold, spawning: true, started: true },
       },
     }));
+    const tailLabel = {
+      kind: 'tool-batch-label' as const,
+      callId: 'c-tail',
+      label: 'Tail label',
+      at: 2,
+    };
     resolveTail?.({
       ok: true,
       messages: [{ role: 'assistant', content: [{ type: 'text', text: 'tail' }] }],
       baseIndex: 12,
+      customEntries: [tailLabel],
     });
     await vi.waitFor(() =>
       expect(sessionsModule.useSessionsStore.getState().conversations.cold.messages).toHaveLength(1)
@@ -122,6 +129,7 @@ describe('parent history tail hydrate', () => {
     const cold = sessionsModule.useSessionsStore.getState().conversations.cold;
     expect(cold.historyOnly).toBeUndefined();
     expect(cold.historyBaseIndex).toBe(12);
+    expect(cold.customEntries).toEqual([tailLabel]);
     expect(cold.generation).toBe('stale-generation');
   });
 

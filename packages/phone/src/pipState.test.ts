@@ -1,9 +1,6 @@
-import type { CatalogEntry } from '@enso/pair';
-import type { GuestSessionView } from '@shared/pair/guestProjection';
 import type { ProjectedMessage } from '@shared/types/agent';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  buildPipSnapshotFromGuestView,
   createTrailingThrottle,
   DeskPipTracker,
   extractLatestTodo,
@@ -586,126 +583,6 @@ describe('parseInvokeSessionId', () => {
   });
 });
 
-const entry = (over: Partial<CatalogEntry>): CatalogEntry =>
-  ({
-    id: 's1',
-    title: '会话',
-    projectName: 'proj',
-    projectId: 'p',
-    status: 'idle',
-    ...over,
-  }) as CatalogEntry;
-
-const guestView = (over: Partial<GuestSessionView>): GuestSessionView => ({
-  messages: new Map(),
-  status: 'idle',
-  approvals: [],
-  asks: [],
-  tasks: [],
-  subagents: [],
-  ...over,
-});
-
-describe('buildPipSnapshotFromGuestView', () => {
-  const base = { activeId: 's1', connectionState: 'online', deviceLabel: '办公机', now: 99.5 };
-
-  it('运行中：消息按绝对 index 取 id，末条标流式，计数取自目录', () => {
-    const e = entry({ status: 'running' });
-    const s = buildPipSnapshotFromGuestView({
-      ...base,
-      entry: e,
-      catalog: [
-        e,
-        entry({ id: 's2', status: 'running' }),
-        entry({ id: 'c', parentId: 's1', status: 'running' }),
-      ],
-      view: guestView({
-        status: 'running',
-        messages: new Map([
-          [7, user('问')],
-          [8, assistant([{ type: 'text', text: '答' }])],
-        ]),
-      }),
-    });
-    expect(s).toMatchObject({
-      sessionId: 's1',
-      title: '会话',
-      projectName: 'proj',
-      status: 'running',
-      runningCount: 2,
-      pendingCount: 0,
-      updatedAt: 100,
-    });
-    expect(s.messages.map((m) => [m.id, m.isStreaming])).toEqual([
-      ['7', false],
-      ['8', true],
-    ]);
-  });
-
-  it('待确认：审批优先给提示', () => {
-    const e = entry({ pendingApprovalCount: 1 });
-    const s = buildPipSnapshotFromGuestView({
-      ...base,
-      entry: e,
-      catalog: [e],
-      view: guestView({
-        approvals: [{ requestId: 'r', tool: 'edit', kind: 'file', summary: 'a.ts' } as never],
-      }),
-    });
-    expect(s).toMatchObject({ status: 'pending', pendingHint: '等待审批 edit', pendingCount: 1 });
-  });
-
-  it('空闲与离线；没有打开会话时用设备名作标题', () => {
-    const idle = buildPipSnapshotFromGuestView({
-      ...base,
-      entry: entry({}),
-      catalog: [],
-      view: undefined,
-    });
-    expect(idle).toMatchObject({ status: 'idle', messages: [], pendingHint: null });
-
-    const offline = buildPipSnapshotFromGuestView({
-      ...base,
-      activeId: null,
-      entry: undefined,
-      view: undefined,
-      catalog: [],
-      connectionState: 'offline',
-    });
-    expect(offline).toMatchObject({ sessionId: null, title: '办公机', status: 'offline' });
-  });
-
-  it('followMode=latest 优先展示最新待确认/运行中会话，opened 保持当前打开会话', () => {
-    const e1 = entry({ id: 's1', title: '当前会话', status: 'idle', updatedAt: 10 });
-    const e2 = entry({ id: 's2', title: '后台在跑', status: 'running', updatedAt: 20 });
-    const v1 = guestView({ messages: new Map([[0, user('在看 s1')]]) });
-    const v2 = guestView({ status: 'running', messages: new Map([[0, user('s2 正在跑')]]) });
-
-    const opened = buildPipSnapshotFromGuestView({
-      ...base,
-      activeId: 's1',
-      entry: e1,
-      view: v1,
-      catalog: [e1, e2],
-      followMode: 'opened',
-      getSession: (id) => (id === 's2' ? v2 : v1),
-    });
-    expect(opened).toMatchObject({ sessionId: 's1', title: '当前会话', status: 'idle' });
-
-    const latest = buildPipSnapshotFromGuestView({
-      ...base,
-      activeId: 's1',
-      entry: e1,
-      view: v1,
-      catalog: [e1, e2],
-      followMode: 'latest',
-      getSession: (id) => (id === 's2' ? v2 : v1),
-    });
-    expect(latest).toMatchObject({ sessionId: 's2', title: '后台在跑', status: 'running' });
-    expect(latest.messages.map((m) => m.text)).toEqual(['s2 正在跑']);
-  });
-});
-
 describe('createTrailingThrottle', () => {
   afterEach(() => vi.useRealTimers());
 
@@ -728,44 +605,6 @@ describe('createTrailingThrottle', () => {
 });
 
 describe('画中画活跃态与桌面一致', () => {
-  const base = { activeId: 's1', connectionState: 'online', deviceLabel: '办公机', now: 1 };
-
-  it('精简版：回合结束但订阅会话的后台任务在跑 → 等待后台任务，不是已完成', () => {
-    const e = entry({ status: 'idle' });
-    const s = buildPipSnapshotFromGuestView({
-      ...base,
-      entry: e,
-      catalog: [e],
-      view: guestView({ status: 'idle', tasks: [{ taskId: 't', status: 'running' } as never] }),
-    });
-    expect(s).toMatchObject({ status: 'running', activity: 'background', runningCount: 1 });
-  });
-
-  it('精简版：目录标了 backgroundRunning（未订阅的会话）也算等后台；收尾后空闲', () => {
-    const e = entry({ status: 'idle', backgroundRunning: true });
-    const busy = buildPipSnapshotFromGuestView({
-      ...base,
-      entry: e,
-      catalog: [e],
-      view: undefined,
-    });
-    expect(busy).toMatchObject({ status: 'running', activity: 'background' });
-    const done = entry({ status: 'idle' });
-    const idle = buildPipSnapshotFromGuestView({
-      ...base,
-      entry: done,
-      catalog: [done],
-      view: guestView({ status: 'idle' }),
-    });
-    expect(idle).toMatchObject({ status: 'idle', activity: null, runningCount: 0 });
-  });
-
-  it('精简版：等提醒显示 reminder', () => {
-    const e = entry({ status: 'idle', parked: 'reminder' });
-    const s = buildPipSnapshotFromGuestView({ ...base, entry: e, catalog: [e], view: undefined });
-    expect(s).toMatchObject({ status: 'idle', activity: 'reminder' });
-  });
-
   it('完整版：turn-completed 后后台任务仍在跑 → background，task-ended 后 idle', () => {
     const tracker = deskTracker();
     tracker.applyAgentEventPayload(

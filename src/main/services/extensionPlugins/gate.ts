@@ -266,6 +266,8 @@ export interface GateDeps {
   ): PluginArtifactInfo | Promise<PluginArtifactInfo>;
   /** 用户是否允许该插件向非发起会话注入 */
   crossSessionInject?(pluginId: string): boolean;
+  /** 定时任务或常驻进程脱离原始调用后，是否允许回投曾主动调用过该插件的原会话 */
+  sessionInjectAllowed?(pluginId: string, sessionId: string): boolean;
   onInjectDenied?(pluginId: string): void;
   inject?(
     pluginId: string,
@@ -704,16 +706,25 @@ export class PluginHostGate {
 
   /**
    * 缺省发起会话；指向别的会话要用户授权跨会话。
-   * 常驻进程不在调用里或调用已结束（inv 为 null），只能凭跨会话授权指明会话。
+   * 拥有 process.background 的定时任务或常驻插件在脱离会话调用后（inv?.sessionId 为空），
+   * 允许回投曾主动调用过它的原会话（仅限 session.inject）；
+   * 发往其他会话或在一个会话的调用里跨发到另一个会话，仍须用户开启跨会话授权。
    */
   private targetSession(
     pluginId: string,
     a: Record<string, unknown>,
-    inv: Invocation | null
+    inv: Invocation | null,
+    allowGrantedCallback = false
   ): string {
     const sessionId = typeof a.sessionId === 'string' ? a.sessionId : (inv?.sessionId ?? null);
     if (!sessionId) throw pluginError('NO_SESSION', '调用不属于任何会话');
-    if (sessionId !== inv?.sessionId && !this.deps.crossSessionInject?.(pluginId)) {
+    const sameSession = sessionId === inv?.sessionId;
+    const callbackToGranted =
+      allowGrantedCallback &&
+      !inv?.sessionId &&
+      this.deps.manifest(pluginId)?.permissions.includes('process.background') === true &&
+      this.deps.sessionInjectAllowed?.(pluginId, sessionId) === true;
+    if (!sameSession && !callbackToGranted && !this.deps.crossSessionInject?.(pluginId)) {
       this.deps.onInjectDenied?.(pluginId);
       throw pluginError('PERMISSION_DENIED', '未允许向其他会话发送消息');
     }
@@ -977,7 +988,7 @@ export class PluginHostGate {
       case 'session.inject': {
         permit('agent.inject');
         const injectInv = optionalInvocation();
-        const sessionId = this.targetSession(pluginId, a, injectInv);
+        const sessionId = this.targetSession(pluginId, a, injectInv, true);
         if (
           typeof a.text !== 'string' ||
           a.text.length === 0 ||

@@ -65,6 +65,7 @@ const NO_FILES: {
   files: never[];
   snapshots: SessionChangeSnapshots;
   incompletePaths?: string[];
+  createdPaths?: string[];
 } = {
   files: [],
   snapshots: {},
@@ -223,8 +224,11 @@ export function ChangesView({
   ]);
 
   const allResult = useMemo(
-    () => (snapshots ? aggregateSessionChanges({ tools, snapshots, currentByPath }) : NO_FILES),
-    [tools, snapshots, currentByPath]
+    () =>
+      snapshots
+        ? aggregateSessionChanges({ tools, snapshots, currentByPath, workspaceRoot: root })
+        : NO_FILES,
+    [tools, snapshots, currentByPath, root]
   );
 
   useEffect(() => {
@@ -262,6 +266,7 @@ export function ChangesView({
 
   const local = project?.kind !== 'ssh';
   const incompletePathSet = useMemo(() => new Set(incompletePaths), [incompletePaths]);
+  const createdPathSet = useMemo(() => new Set(allResult.createdPaths ?? []), [allResult]);
   // 工作区外（或拿不到 root）时没有相对路径：复制原样路径，不提供面板内打开
   const relOf = useCallback(
     (path: string) => {
@@ -290,12 +295,12 @@ export function ChangesView({
     (file: SessionChangeFile | undefined): ChangeFileDiscard | null => {
       if (!file || running || workspaceMigrating || !relOf(file.path)) return null;
       return changeFileDiscard({
-        created: file.created,
+        created: createdPathSet.has(file.path),
         oldText: file.oldText,
         incomplete: incompletePathSet.has(file.path),
       });
     },
-    [incompletePathSet, relOf, running, workspaceMigrating]
+    [createdPathSet, incompletePathSet, relOf, running, workspaceMigrating]
   );
   const applyDiscard = useCallback(
     async (request: { path: string; rel: string; action: ChangeFileDiscard }) => {

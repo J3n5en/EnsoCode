@@ -267,7 +267,10 @@ export function attachCursorSdkBridgeToSession(
       }
 
       const includeInstructions =
-        !resumedExisting || saved?.sentMode !== mode || saved?.sentAppend !== systemAppend;
+        !resumedExisting ||
+        saved?.needsInstructionsReinject === true ||
+        saved?.sentMode !== mode ||
+        saved?.sentAppend !== systemAppend;
       const includePriorHistory = !resumedExisting && priorTurns > 0;
       const builtPrompt = buildCursorSdkPrompt({
         messages: input.messages,
@@ -281,6 +284,7 @@ export function attachCursorSdkBridgeToSession(
       activeTurn = input;
       let latestUsage: CursorSdkTokenUsage | undefined;
       let emittedText = false;
+      let sdkCompacted = false;
 
       try {
         const payload =
@@ -307,6 +311,11 @@ export function attachCursorSdkBridgeToSession(
               input.onText(update.text);
             } else if (update.type === 'turn-ended' && update.usage) {
               latestUsage = update.usage;
+            } else if (
+              (update.type === 'summary-completed' && update.failed !== true) ||
+              update.type === 'summary'
+            ) {
+              sdkCompacted = true;
             }
           },
           local: {
@@ -329,6 +338,8 @@ export function attachCursorSdkBridgeToSession(
           for await (const msg of run.stream()) {
             if (msg.type === 'usage' && msg.usage) {
               latestUsage = msg.usage;
+            } else if (msg.type === 'summary' && msg.status === 'completed') {
+              sdkCompacted = true;
             }
           }
           const final = await run.wait();
@@ -339,9 +350,21 @@ export function attachCursorSdkBridgeToSession(
 
           const usage = normalizeUsage(latestUsage);
           if (final.status === 'cancelled' || input.signal?.aborted) {
+            if (resumable && sdkCompacted && saved) {
+              writeCursorSdkSession(storeFile, options.ensoSessionId, {
+                ...saved,
+                needsInstructionsReinject: true,
+              });
+            }
             return { stopReason: 'aborted', usage };
           }
           if (final.status === 'error') {
+            if (resumable && sdkCompacted && saved) {
+              writeCursorSdkSession(storeFile, options.ensoSessionId, {
+                ...saved,
+                needsInstructionsReinject: true,
+              });
+            }
             return {
               stopReason: 'error',
               errorMessage: final.error?.message || 'Cursor SDK run failed',
@@ -350,15 +373,19 @@ export function attachCursorSdkBridgeToSession(
           }
 
           // 斜杠命令透传时 instructions / 历史都没发：新建的 agent 不记映射（下一轮重建并补发历史），
-          // 续接的 agent 保留上次记下的已发送状态，下一轮照样补发 instructions
+          // 续接的 agent 保留上次记下的已发送状态（含待重注入标记），下一轮照样补发 instructions
           if (resumable && !(builtPrompt.passthrough && !resumedExisting)) {
             const sent = builtPrompt.passthrough && saved ? saved : undefined;
+            const needsReinject =
+              sdkCompacted ||
+              (builtPrompt.passthrough === true && saved?.needsInstructionsReinject === true);
             writeCursorSdkSession(storeFile, options.ensoSessionId, {
               agentId: sdkAgent.agentId,
               assistantTurns: priorTurns + 1,
               keyFingerprint,
               sentMode: sent ? sent.sentMode : mode,
               sentAppend: sent ? sent.sentAppend : systemAppend,
+              ...(needsReinject ? { needsInstructionsReinject: true } : {}),
             });
           }
           return { stopReason: 'stop', usage };

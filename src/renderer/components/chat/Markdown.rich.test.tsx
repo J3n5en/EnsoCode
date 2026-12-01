@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Markdown } from './Markdown';
+import { setTableWrap } from './markdownTable';
 
 vi.mock('@/i18n', () => ({
   useI18n: () => ({
@@ -65,6 +66,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  setTableWrap(false);
   vi.unstubAllGlobals();
 });
 
@@ -147,5 +149,30 @@ describe('Markdown 表格', () => {
       input.dispatchEvent(new window.Event('input', { bubbles: true }));
     });
     expect(column(1)).toEqual(['alice', 'alice', 'alice', 'alice']);
+  });
+
+  it('切换自动换行会同步所有表格并记住状态给后续表格', async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => void store.set(key, value),
+      removeItem: (key: string) => void store.delete(key),
+    });
+    const twoTables = `${table}\n\n${table}`;
+    await render(twoTables);
+    const tables = () => [...container.querySelectorAll('table')];
+    expect(tables().map((el) => el.getAttribute('data-wrap'))).toEqual(['false', 'false']);
+
+    await click(container.querySelector('button[title="Wrap lines"]'));
+    expect(tables().map((el) => el.getAttribute('data-wrap'))).toEqual(['true', 'true']);
+    expect(store.get('enso-markdown-table-wrap')).toBe('1');
+
+    // 卸载后新渲染的表格保持上次记住的状态
+    await render(table);
+    expect(container.querySelector('table')?.getAttribute('data-wrap')).toBe('true');
+
+    await click(container.querySelector('button[title="Disable line wrap"]'));
+    expect(container.querySelector('table')?.getAttribute('data-wrap')).toBe('false');
+    expect(store.get('enso-markdown-table-wrap')).toBe('0');
   });
 });
