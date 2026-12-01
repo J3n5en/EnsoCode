@@ -614,3 +614,46 @@ describe('newSecretaryConversation', () => {
     }
   });
 });
+
+describe('reorderSecretaries', () => {
+  const summary = (id: string, order: number): SecretarySummary => ({
+    id,
+    projectId: `p-${id}`,
+    name: null,
+    avatar: null,
+    order,
+  });
+  const three = [summary('default', 0), summary('s-2', 1), summary('s-3', 2)];
+
+  it('Main 落盘成功后换成它给的清单，聚焦不动', async () => {
+    const reorder = vi.fn(async (ids: string[]) => ({
+      ok: true as const,
+      list: ids.map((id, index) => summary(id, index)),
+    }));
+    window.electronAPI.secretary.reorder = reorder;
+    useSecretaryStore.setState({ secretaries: three, focusedId: 's-2' });
+    await useSecretaryStore.getState().reorderSecretaries('s-3', 'default');
+    expect(reorder).toHaveBeenCalledWith(['s-3', 'default', 's-2']);
+    const state = useSecretaryStore.getState();
+    expect(state.secretaries.map((entry) => entry.id)).toEqual(['s-3', 'default', 's-2']);
+    expect(state.focusedId).toBe('s-2');
+  });
+
+  it('顺序没变不调 Main；Main 拒绝或调用抛错时保留原清单', async () => {
+    const reorder = vi.fn(async (_ids: string[]) => ({
+      ok: false as const,
+      error: 'invalid request',
+    }));
+    window.electronAPI.secretary.reorder = reorder;
+    useSecretaryStore.setState({ secretaries: three });
+    await useSecretaryStore.getState().reorderSecretaries('s-2', 's-2');
+    await useSecretaryStore.getState().reorderSecretaries('s-x', 's-2');
+    expect(reorder).not.toHaveBeenCalled();
+    await useSecretaryStore.getState().reorderSecretaries('default', 's-3');
+    expect(reorder).toHaveBeenCalledTimes(1);
+    expect(useSecretaryStore.getState().secretaries).toBe(three);
+    reorder.mockRejectedValueOnce(new Error('ipc'));
+    await useSecretaryStore.getState().reorderSecretaries('default', 's-3');
+    expect(useSecretaryStore.getState().secretaries).toBe(three);
+  });
+});

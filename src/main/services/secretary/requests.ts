@@ -40,6 +40,19 @@ export function parseAvatarRequest(value: unknown): { image: Uint8Array | null }
   return null;
 }
 
+/** 拖拽重排：非空、都是在册秘书、不重复，否则整单拒绝；比在册数还长的先拒，不逐条比对 */
+export function parseReorderRequest(
+  value: unknown,
+  registered: readonly string[]
+): string[] | null {
+  if (!isRecord(value)) return null;
+  const ids = value.secretaryIds;
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > registered.length) return null;
+  const known = new Set(registered);
+  if (!ids.every((id): id is string => typeof id === 'string' && known.has(id))) return null;
+  return new Set(ids).size === ids.length ? ids : null;
+}
+
 export interface ResolveProposalRequest {
   proposalId: string;
   action: 'confirm' | 'reject';

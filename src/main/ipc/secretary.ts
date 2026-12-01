@@ -113,6 +113,7 @@ import {
   parseMarkResultRequest,
   parseQueuedStartRequest,
   parseReferenceRequest,
+  parseReorderRequest,
   parseResolveProposalRequest,
   parseTodoMutateRequest,
   referenceConversations,
@@ -1051,6 +1052,23 @@ export function registerSecretaryHandlers(): void {
     notifySecretariesChanged();
     broadcastState();
     return { ok: true, secretaryId: ctx.id, projectId: ctx.projectId };
+  });
+
+  ipcMain.handle(IPC_CHANNELS.SECRETARY_REORDER, async (event, request: unknown) => {
+    if (!isProfileEditor(event.sender.id)) return { ok: false, error: 'invalid sender' };
+    if (!secretaryEnabled()) return { ok: false, error: 'disabled' };
+    const registered = secretaryRegistry()
+      .list()
+      .map((entry) => entry.id);
+    const ids = parseReorderRequest(request, registered);
+    if (!ids) return { ok: false, error: 'invalid request' };
+    try {
+      secretaryRegistry().reorder(ids);
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+    broadcastState();
+    return { ok: true, list: secretarySummaries() };
   });
 
   ipcMain.handle(IPC_CHANNELS.SECRETARY_DELETE_PREVIEW, async (event, secretaryId: unknown) => {
