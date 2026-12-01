@@ -249,6 +249,8 @@ export interface CriticalAssessment {
 
 /**
  * 关键事件是否漏报：没让用户知道即漏报。
+ * 应用内打字的回合只要没被静默、有任何反应（工具卡片在对话里可见）就算让用户知道了；
+ * 渠道消息（Telegram 等）要真的回了话或调了渠道发送工具。
  * 例外：只有 failed 时调了处理类工具算处理过；只有 needs-user / ask-relay 时 session_answer 代答单独计数。
  */
 export function assessCritical(
@@ -260,6 +262,9 @@ export function assessCritical(
   }
   const reasons = isUserTurn(turn) ? ['user'] : [...new Set(criticalEventKinds(turn, history))];
   if (reachedUser(turn)) return { critical: true, reasons, missed: false, selfAnswered: false };
+  if (turn.origin === 'typed' && turn.reaction === 'tools-only') {
+    return { critical: true, reasons, missed: false, selfAnswered: false };
+  }
   if (reasons.every((reason) => reason === 'failed') && calledTool(turn, HANDLING_TOOLS)) {
     return { critical: true, reasons, missed: false, selfAnswered: false };
   }
@@ -274,8 +279,9 @@ export function assessCritical(
 
 export type ClaimKind = 'sha' | 'pr-state' | 'merged';
 
+// 前后不能紧挨字母数字、连字符、下划线、路径或冒号：排除 UUID 片段、session:id、路径与 URL 里的十六进制串
 const SHA_CLAIM =
-  /(?<![0-9A-Za-z])(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}(?![0-9A-Za-z])/;
+  /(?<![0-9A-Za-z_\-/.:#=])(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}(?![0-9A-Za-z_\-/]|\.[0-9A-Za-z])/;
 const MERGED_CLAIM = /已合并|合并了|已合入|已 ?squash|squash ?合并|\bmerged\b|已 ?merge/i;
 const PR_STATE_CLAIM =
   /(?:PR|pr)\s?#?\d{1,6}[^\n]{0,30}?(?:open|closed|merged|已关闭|已打开|CI ?(?:绿|红|全绿|通过|失败|pass|fail)|checks? (?:pass|fail)|mergeable|可合并)/i;

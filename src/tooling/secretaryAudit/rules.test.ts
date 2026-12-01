@@ -378,6 +378,29 @@ describe('isCriticalTurn / assessCritical', () => {
     const user = assessCritical(turn({ origin: 'typed', rawText: '查一下', steps: silent }), []);
     expect(user).toMatchObject({ missed: true, reasons: ['user'] });
   });
+
+  it('应用内打字只调工具不算漏报，渠道消息只调工具算漏报', () => {
+    const typed = assessCritical(
+      turn({ origin: 'typed', rawText: '派个会话', steps: [tool('session_create')] }),
+      []
+    );
+    expect(typed.missed).toBe(false);
+    const channel = assessCritical(
+      turn({ origin: 'channel-user', rawText: '派个会话', steps: [tool('session_create')] }),
+      []
+    );
+    expect(channel.missed).toBe(true);
+    const replied = assessCritical(
+      turn({
+        origin: 'plugin-owner',
+        role: 'owner',
+        rawText: '在吗',
+        steps: [tool('plugin_enso-telegram__telegram_reply')],
+      }),
+      []
+    );
+    expect(replied.missed).toBe(false);
+  });
 });
 
 describe('assertionCheck', () => {
@@ -390,6 +413,10 @@ describe('assertionCheck', () => {
     expect(claimKinds('已合并到 main')).toEqual(['merged']);
     expect(claimKinds('测试 1234567 个')).toEqual([]);
     expect(claimKinds('版本 0.3.12 发布')).toEqual([]);
+    expect(claimKinds('会话 session:3fa9c1e2-4b5d-4e6f-8a9b-0c1d2e3f4a5b 在跑')).toEqual([]);
+    expect(claimKinds('日志在 /tmp/run-3fa9c1e2/out.log')).toEqual([]);
+    expect(claimKinds('head `1754f114d`，CI 绿。')).toEqual(['sha']);
+    expect(claimKinds('合并提交 f24255e57.')).toEqual(['sha']);
   });
 
   it('只看第一次断言之前是否核实过', () => {
