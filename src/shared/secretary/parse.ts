@@ -9,6 +9,7 @@ import {
   type DispatchDraft,
   type DispatchModelRef,
   type DispatchRecord,
+  type DeliveredResult,
   PATROL_REASONS as PATROL_REASON_KINDS,
   type PatrolReason,
   type PendingDispatch,
@@ -870,6 +871,22 @@ function parseInflight(value: unknown): SecretaryDispatchFile['inflight'] {
   };
 }
 
+const DELIVERED_HASH_RE = /^[0-9a-f]{64}$/u;
+
+function parseDeliveredResults(value: unknown): DeliveredResult[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: DeliveredResult[] = [];
+  for (const item of value) {
+    if (!isObject(item)) continue;
+    const key = text(item.key);
+    const hash = text(item.hash);
+    const at = time(item.at);
+    if (!key || !hash || !DELIVERED_HASH_RE.test(hash) || at === undefined) continue;
+    out.push({ key, hash, at });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 /** 转交提问的问题与答案上限：单条不能把 dispatch.json 撑爆 */
 export const RELAY_ASK_MAX_CHARS = 4000;
 
@@ -969,6 +986,8 @@ export function parseDispatchFile(value: unknown): SecretaryDispatchFile {
   }
   const inflight = parseInflight(value.inflight);
   if (inflight) file.inflight = inflight;
+  const deliveredResults = parseDeliveredResults(value.deliveredResults);
+  if (deliveredResults) file.deliveredResults = deliveredResults;
   if (Array.isArray(value.activity)) {
     const activity: SecretaryActivity[] = [];
     for (const item of value.activity) {

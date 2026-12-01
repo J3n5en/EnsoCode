@@ -546,6 +546,11 @@ export interface SecretaryDispatchFile {
   untracked?: string[];
   proposals: Record<string, SecretaryProposal>;
   outbox: SecretaryUpdate[];
+  /**
+   * 最近一次投递成功的结果回传。10 分钟内 key 与正文哈希都相同的 outbox 副本不再投。
+   * 只压 outbox，动态和看板不动。时钟回拨（now < at）的条目直接丢掉。
+   */
+  deliveredResults?: DeliveredResult[];
   /** 按时间的动态，最多留最近 400 条 */
   activity?: SecretaryActivity[];
   inflight?: {
@@ -565,6 +570,14 @@ export interface SecretaryDispatchFile {
      */
     failed?: true;
   };
+}
+
+/** 投递成功时记下的结果回传，用来挡 10 分钟内的重复 */
+export interface DeliveredResult {
+  key: string;
+  /** updateBodyHash：kind、text、lastText、goalResult 的 sha256 */
+  hash: string;
+  at: number;
 }
 
 export type TodoEvent =

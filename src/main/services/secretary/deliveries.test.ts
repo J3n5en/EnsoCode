@@ -1,5 +1,9 @@
 import type { ConversationAuthority, ProjectAuthority } from '@shared/types/agent';
-import type { SecretaryDispatchFile, SecretaryUpdate } from '@shared/types/secretary';
+import type {
+  SecretaryAuditEntry,
+  SecretaryDispatchFile,
+  SecretaryUpdate,
+} from '@shared/types/secretary';
 import { describe, expect, it } from 'vitest';
 import {
   DELIVERY_IDLE_GRACE_MS,
@@ -10,6 +14,7 @@ import {
   settleDelivery,
 } from './deliveries';
 import { closeRelayAsk, openRelayAsk } from './relay';
+import { RESULT_DEDUP_MS, updateBodyHash } from './results';
 
 const idle = { state: 'idle' as const, pendingAsks: 0, pendingApprovals: 0 };
 const running = { state: 'running' as const, pendingAsks: 0, pendingApprovals: 0 };
@@ -550,5 +555,150 @@ describe('只读判断不整份复制派发记录', () => {
     settleDelivery(ports, 'sec2', 'done', 1_000);
     expect(calls.copies).toBe(0);
     expect(h.state.file.inflight?.deliveryId).toBe('d1');
+  });
+});
+
+describe('10 分钟内相同结果不再投', () => {
+  function withAudit(h: Harness): SecretaryAuditEntry[] {
+    const audits: SecretaryAuditEntry[] = [];
+    h.ports = { ...h.ports, audit: (entry) => audits.push(entry) };
+    return audits;
+  }
+
+  async function deliver(h: Harness, now: number): Promise<void> {
+    await flushDeliveries(h.ports, now);
+    settleDelivery(h.ports, 'sec1', 'started', now);
+    settleDelivery(h.ports, 'sec1', 'done', now);
+  }
+
+  it('同一个 key 和同一份正文，差 1 毫秒到 10 分钟就丢掉，整 10 分钟再投', async () => {
+    const body = update({ key: 'c1|failed|1', kind: 'failed', text: '派出会话 · 失败 · boom' });
+    const remembered = {
+      key: body.key,
+      hash: updateBodyHash(body),
+      at: 1_000,
+    };
+    const early = harness({
+      file: { outbox: [body], deliveredResults: [remembered] },
+    });
+    const earlyAudit = withAudit(early);
+    await flushDeliveries(early.ports, 1_000 + RESULT_DEDUP_MS - 1);
+    expect(early.state.prompts).toEqual([]);
+    expect(early.state.file.outbox).toEqual([]);
+    expect(early.state.file.activity).toBeUndefined();
+    expect(earlyAudit).toHaveLength(1);
+    expect(earlyAudit[0]).toMatchObject({ op: 'update_dedup', ok: true, targetId: 'c1' });
+    expect(earlyAudit[0]?.detail).toContain('window');
+    expect(earlyAudit[0]?.detail).toContain(updateBodyHash(body).slice(0, 12));
+    expect(earlyAudit[0]?.detail).toContain('派出会话 · 失败 · boom');
+
+    const boundary = harness({
+      file: { outbox: [{ ...body }], deliveredResults: [{ ...remembered }] },
+    });
+    await flushDeliveries(boundary.ports, 1_000 + RESULT_DEDUP_MS);
+    expect(boundary.state.prompts).toHaveLength(1);
+    expect(boundary.state.prompts[0].text).toContain('boom');
+  });
+
+  it('正文不同，或 key 不同，10 分钟内也照投', async () => {
+    const kept = update({ key: 'c1|failed|1', kind: 'failed', text: '第一次' });
+    const differentBody = harness({
+      file: {
+        outbox: [update({ key: 'c1|failed|1', kind: 'failed', text: '第二次' })],
+        deliveredResults: [{ key: kept.key, hash: updateBodyHash(kept), at: 0 }],
+      },
+    });
+    await flushDeliveries(differentBody.ports, 1_000);
+    expect(differentBody.state.prompts).toHaveLength(1);
+    expect(differentBody.state.prompts[0].text).toContain('第二次');
+
+    const differentKey = harness({
+      file: {
+        outbox: [update({ key: 'c1|failed|2', kind: 'failed', text: '第一次' })],
+        deliveredResults: [{ key: kept.key, hash: updateBodyHash(kept), at: 0 }],
+      },
+    });
+    await flushDeliveries(differentKey.ports, 1_000);
+    expect(differentKey.state.prompts).toHaveLength(1);
+    expect(differentKey.state.prompts[0].text).toContain('第一次');
+  });
+
+  it('一批里既有重复又有新事件：只投新的，动态原样留着', async () => {
+    const old = update({ key: 'c1|failed|1', kind: 'failed', text: '旧失败' });
+    const h = harness({
+      file: {
+        outbox: [
+          old,
+          update({ key: 'c1|turn-ended|2', kind: 'turn-ended', text: '新停了', conversationId: 'c2' }),
+        ],
+        deliveredResults: [{ key: old.key, hash: updateBodyHash(old), at: 0 }],
+        activity: [{ at: 1, conversationId: 'c1', kind: 'failed', text: '看板上的旧失败' }],
+        dispatched: {
+          c1: {
+            conversationId: 'c1',
+            projectId: 'p1',
+            secretaryConversationId: 'sec1',
+            createdAt: 0,
+            turn: 1,
+            lastState: 'error',
+            lastEventAt: 0,
+          },
+        },
+      },
+    });
+    const audits = withAudit(h);
+    await flushDeliveries(h.ports, 1_000);
+    expect(h.state.prompts).toHaveLength(1);
+    expect(h.state.prompts[0].text).toContain('新停了');
+    expect(h.state.prompts[0].text).not.toContain('旧失败');
+    expect(h.state.file.activity).toEqual([
+      { at: 1, conversationId: 'c1', kind: 'failed', text: '看板上的旧失败' },
+    ]);
+    expect(h.state.file.dispatched.c1?.lastState).toBe('error');
+    expect(audits.map((entry) => entry.op)).toEqual(['update_dedup']);
+  });
+
+  it('时钟回拨不丢更新，并把未来的记忆剪掉', async () => {
+    const body = update({ key: 'c1|failed|1', kind: 'failed', text: '回拨' });
+    const h = harness({
+      file: {
+        outbox: [body],
+        deliveredResults: [{ key: body.key, hash: updateBodyHash(body), at: 10_000 }],
+      },
+    });
+    await flushDeliveries(h.ports, 1_000);
+    expect(h.state.prompts).toHaveLength(1);
+    expect(h.state.file.deliveredResults).toBeUndefined();
+  });
+
+  it('提问、巡检、排队通知投成了也不进记忆，同样的内容还会再投', async () => {
+    const relay: SecretaryUpdate = {
+      key: 'c1|ask-1',
+      at: 0,
+      text: '用哪个',
+      kind: 'ask-relay',
+      conversationId: 'c1',
+      askId: 'ask-1',
+      status: 'pending',
+      secretaryConversationId: 'sec1',
+    };
+    const h = harness({ file: { outbox: [relay] } });
+    await deliver(h, 1_000);
+    expect(h.state.file.deliveredResults).toBeUndefined();
+    h.state.file.outbox = [{ ...relay }];
+    await flushDeliveries(h.ports, 2_000);
+    expect(h.state.prompts).toHaveLength(2);
+  });
+
+  it('结果投成后记下 key 和正文哈希，同一条在窗口内不再出现', async () => {
+    const body = update({ key: 'c1|failed|1', kind: 'failed', text: '记下来' });
+    const h = harness({ file: { outbox: [body] } });
+    await deliver(h, 1_000);
+    expect(h.state.file.deliveredResults).toEqual([
+      { key: body.key, hash: updateBodyHash(body), at: 1_000 },
+    ]);
+    h.state.file.outbox = [{ ...body, at: 2_000 }];
+    await flushDeliveries(h.ports, 2_000);
+    expect(h.state.prompts).toHaveLength(1);
   });
 });

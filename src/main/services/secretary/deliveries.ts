@@ -1,13 +1,23 @@
 import type { ConversationAuthority, ProjectAuthority } from '@shared/types/agent';
-import type { SecretaryDispatchFile, SecretaryUpdate } from '@shared/types/secretary';
+import type {
+  DeliveredResult,
+  SecretaryAuditEntry,
+  SecretaryDispatchFile,
+  SecretaryUpdate,
+} from '@shared/types/secretary';
 import type { HomeConversationResult } from './homeConversation';
 import type { SecretarySessionStatus } from './readers';
 import {
   BATCH_MAX_CHARS,
   BATCH_MAX_ITEMS,
+  deliveryAuditDetail,
   dueUpdates,
   formatSessionUpdates,
+  inDedupWindow,
+  isDedupableResult,
+  RESULT_DEDUP_MAX,
   takeBatch,
+  updateBodyHash,
 } from './results';
 
 export const RETRY_BASE_MS = 30_000;
@@ -35,6 +45,8 @@ export interface DeliveryPorts {
   secretaryProjectId?(): string | null;
   /** 还没有会话时建一条：要秘书动手的定时与同事消息不能一直等用户打开它 */
   startConversation?(): Promise<HomeConversationResult>;
+  /** 压掉重复回传时记一笔。缺省不记 */
+  audit?(entry: SecretaryAuditEntry): void;
 }
 
 function retryDelay(attempt: number): number {
@@ -142,8 +154,79 @@ export function settleDelivery(
     return;
   }
   const file = ports.file();
+  rememberDelivered(file, inflight.keys, now);
   file.outbox = file.outbox.filter((update) => !inflight.keys.includes(update.key));
   delete file.inflight;
+  ports.save(file);
+}
+
+function pruneDelivered(entries: readonly DeliveredResult[], now: number): DeliveredResult[] {
+  return entries.filter((entry) => inDedupWindow(entry.at, now)).slice(-RESULT_DEDUP_MAX);
+}
+
+/** 这一批里的结果回传记入 10 分钟窗口。提问、巡检、排队通知不记 */
+function rememberDelivered(
+  file: SecretaryDispatchFile,
+  keys: readonly string[],
+  now: number
+): void {
+  const keySet = new Set(keys);
+  const next = [...(file.deliveredResults ?? [])];
+  for (const update of file.outbox) {
+    if (!keySet.has(update.key) || !isDedupableResult(update)) continue;
+    const hash = updateBodyHash(update);
+    const existing = next.find((entry) => entry.key === update.key && entry.hash === hash);
+    if (existing) existing.at = now;
+    else next.push({ key: update.key, hash, at: now });
+  }
+  const pruned = pruneDelivered(next, now);
+  if (pruned.length > 0) file.deliveredResults = pruned;
+  else delete file.deliveredResults;
+}
+
+/**
+ * 规划批次之前丢掉窗口内的重复结果。只动 outbox。
+ * 没有记忆时不复制派发记录。时钟回拨的条目先剪掉，对应的更新照常投。
+ */
+function dropDuplicateResults(ports: DeliveryPorts, now: number): void {
+  const current = view(ports);
+  if (!current.deliveredResults?.length) return;
+  const inflightKeys = new Set(current.inflight?.keys ?? []);
+  const memory = pruneDelivered(current.deliveredResults, now);
+  const dropped: { update: SecretaryUpdate; hash: string }[] = [];
+  for (const update of current.outbox) {
+    if (inflightKeys.has(update.key) || !isDedupableResult(update)) continue;
+    const hash = updateBodyHash(update);
+    if (memory.some((entry) => entry.key === update.key && entry.hash === hash)) {
+      dropped.push({ update, hash });
+    }
+  }
+  const sameMemory =
+    memory.length === current.deliveredResults.length &&
+    memory.every(
+      (entry, index) =>
+        entry.key === current.deliveredResults?.[index]?.key &&
+        entry.hash === current.deliveredResults?.[index]?.hash &&
+        entry.at === current.deliveredResults?.[index]?.at
+    );
+  if (dropped.length === 0 && sameMemory) return;
+  const file = ports.file();
+  if (dropped.length > 0) {
+    const keys = new Set(dropped.map((item) => item.update.key));
+    file.outbox = file.outbox.filter((update) => !keys.has(update.key));
+    for (const item of dropped) {
+      ports.audit?.({
+        at: now,
+        secretaryConversationId: item.update.secretaryConversationId ?? null,
+        op: 'update_dedup',
+        ok: true,
+        ...('conversationId' in item.update ? { targetId: item.update.conversationId } : {}),
+        detail: deliveryAuditDetail('window', item.update.text, item.hash),
+      });
+    }
+  }
+  if (memory.length > 0) file.deliveredResults = memory;
+  else delete file.deliveredResults;
   ports.save(file);
 }
 
@@ -221,6 +304,7 @@ export function flushDeliveries(ports: DeliveryPorts, now: number): Promise<void
 const flushing = new WeakMap<DeliveryPorts, Promise<void>>();
 
 async function flushOnce(ports: DeliveryPorts, now: number): Promise<void> {
+  dropDuplicateResults(ports, now);
   let attempt = 1;
   const pending = view(ports).inflight;
   if (pending) {

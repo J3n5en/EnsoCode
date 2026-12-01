@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   nextPendingReminder,
   type PendingReminderView,
@@ -58,6 +59,10 @@ export const LAST_TEXT_MAX_CHARS = 500;
 export const TURN_ENDED_TEXT_MAX_CHARS = 2000;
 /** 同一会话的普通回传先攒着，到点只投最新一条。档案里的 updateWindowMs 可改成 1–60 秒 */
 export const UPDATE_WINDOW_MS = 45_000;
+/** 同一条结果回传（key + 正文）投成之后，这段时间内不再投第二遍 */
+export const RESULT_DEDUP_MS = 10 * 60 * 1000;
+/** deliveredResults 的上限。先按 10 分钟丢掉过期的，再截断 */
+export const RESULT_DEDUP_MAX = 200;
 export { ACTIVITY_LIMIT } from '@shared/secretary/feed';
 
 /** worker 事件里与结果分类有关的部分；其余事件只刷新活动时间 */
@@ -145,12 +150,41 @@ function isResultUpdate(
   // 转交提问也带会话 id，但它不是这一轮的结果：不参与「同一会话只留最新结果」的替换
   // 遗留巡检同理：它说的是后台任务，不是这一轮的结论
   // 排队会话的启动失败与取消也不是一轮的结论
+  return isDedupableResult(update);
+}
+
+/** 结果回传才进 10 分钟去重。转交提问、遗留巡检、排队通知都不是这一轮的结论 */
+export function isDedupableResult(
+  update: SecretaryUpdate
+): update is Extract<SecretaryUpdate, { kind: SecretaryResultKind }> {
   return (
     'conversationId' in update &&
     update.kind !== 'ask-relay' &&
     update.kind !== 'leftover' &&
     update.kind !== 'queued'
   );
+}
+
+/** 0 ≤ now−at < 10 分钟才算还在窗口里。相等的边界要再投一次，时钟回拨不算 */
+export function inDedupWindow(at: number, now: number): boolean {
+  return now >= at && now - at < RESULT_DEDUP_MS;
+}
+
+/** kind + text + lastText + goalResult。key 不在这里，key 本身已经带了会话、种类和轮次 */
+export function updateBodyHash(
+  update: Pick<SecretaryUpdate, 'kind' | 'text' | 'lastText' | 'goalResult'>
+): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([update.kind, update.text, update.lastText ?? null, update.goalResult ?? null])
+    )
+    .digest('hex');
+}
+
+/** 审计 detail：原因、sha256 前 12 位、正文头 120 字。头里的换行和制表符折成空格 */
+export function deliveryAuditDetail(reason: string, text: string, hash: string): string {
+  const head = text.replace(/[\r\n\t]+/gu, ' ').trim().slice(0, 120);
+  return `${reason} ${hash.slice(0, 12)} ${head}`;
 }
 
 /** 同一件事只入队一次；同一会话只保留最新结果，旧状态已被新状态取代 */
