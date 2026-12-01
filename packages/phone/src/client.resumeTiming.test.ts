@@ -1,7 +1,6 @@
 import type { DirectPeer, PairedDevice, PhoneToHost } from '@enso/pair';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type ClientEvents, PairClient } from './client';
-import type { PhoneCacheStore } from './sessionCache';
 
 /**
  * 「后台 → 前台」直连恢复时序模拟：按 0.3.15-beta.460 诊断里的量级建模，
@@ -13,12 +12,6 @@ const DIRECT_RTT_MS = 17;
 const DTLS_OPEN_MS = 3 * DIRECT_RTT_MS; // answer 应用后 ICE 检查 + DTLS + SCTP
 const IOS_CLOSE_AFTER_VISIBLE_MS = 13; // 回前台后 WebRTC 报断开（trace 46.495 → 46.508）
 
-vi.mock('./theme', () => ({ setHostTheme: vi.fn() }));
-vi.mock('./stubs/settings-store', () => ({
-  setCompactReadOnlyTools: vi.fn(),
-  setExpandLiveEdits: vi.fn(),
-  setTerminalAppearance: vi.fn(),
-}));
 vi.mock('@enso/pair', async (original) => ({
   ...(await original<typeof import('@enso/pair')>()),
   sealFrame: vi.fn(async (_key: unknown, payload: unknown) =>
@@ -110,11 +103,6 @@ const device: PairedDevice = {
   deviceName: 'Desktop',
   pairedAt: 1,
 };
-const cache: PhoneCacheStore = {
-  load: async () => null,
-  save: async () => {},
-  clear: async () => {},
-};
 
 type Scenario = 'relay-redialing' | 'relay-stale' | 'relay-alive';
 
@@ -126,24 +114,14 @@ async function measure(scenario: Scenario, random: number): Promise<number> {
   const switches: { at: number; t: string }[] = [];
   const events: ClientEvents = {
     onState() {},
-    onCatalog() {},
-    onProjects() {},
-    onProviders() {},
-    onSession() {},
     onTransport: (t) => switches.push({ at: Date.now(), t }),
   };
-  const client = new PairClient(
-    device,
-    events,
-    () => {
-      const p = simPeer();
-      peers.push(p);
-      return p.peer;
-    },
-    cache
-  );
+  const client = new PairClient(device, events, () => {
+    const p = simPeer();
+    peers.push(p);
+    return p.peer;
+  });
   client.connect();
-  client.subscribe('s');
   await vi.advanceTimersByTimeAsync(3_000);
   expect(client.transport()).toBe('direct');
 

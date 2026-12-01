@@ -37,7 +37,7 @@ const mocks = vi.hoisted(() => ({
   withdrawSteerSession: vi.fn(),
   abortSession: vi.fn(),
   clearSessionReminders: vi.fn(),
-  setPairAgentBridge: vi.fn(),
+  setPairPushContext: vi.fn(),
   configurePairSessionHost: vi.fn(),
   respondApproval: vi.fn(),
   respondAsk: vi.fn(),
@@ -174,7 +174,7 @@ vi.mock('../services/agentDispatchService', async () => {
 vi.mock('../services/pairHost', () => ({
   forwardAgentEvent: vi.fn(),
   pushToBackgroundPhones: vi.fn(),
-  setPairAgentBridge: mocks.setPairAgentBridge,
+  setPairPushContext: mocks.setPairPushContext,
   refreshPowerKeepAlive: vi.fn(),
 }));
 vi.mock('../services/pairSessionHost', () => ({
@@ -268,7 +268,7 @@ describe('agent IPC Main identity boundary', () => {
     mocks.withdrawSteerSession.mockClear();
     mocks.abortSession.mockClear();
     mocks.clearSessionReminders.mockClear();
-    mocks.setPairAgentBridge.mockClear();
+    mocks.setPairPushContext.mockClear();
     mocks.configurePairSessionHost.mockClear();
     mocks.respondApproval.mockClear();
     mocks.respondAsk.mockClear();
@@ -342,17 +342,13 @@ describe('agent IPC Main identity boundary', () => {
     expect(cancelOwner).not.toHaveBeenCalled();
   });
 
-  it('秘书 session_stop 与手机停止按钮一并停子代理；卡死重试只断当前轮', () => {
+  it('秘书 session_stop 一并停子代理；卡死重试只断当前轮', () => {
     const parent = { sessionId: 'conv-1', generation: 'gen-1' };
     const cancelOwner = vi.spyOn(getAgentService()!, 'cancelOwner').mockResolvedValue();
     mocks.currentIdentity.mockReturnValue(parent);
 
     abortRootFromMain('conv-1');
     expect(mocks.abortSession).toHaveBeenCalledWith(parent);
-    expect(cancelOwner).toHaveBeenCalledWith('conv-1');
-
-    cancelOwner.mockClear();
-    mocks.setPairAgentBridge.mock.calls.at(-1)![0].abort('conv-1');
     expect(cancelOwner).toHaveBeenCalledWith('conv-1');
 
     cancelOwner.mockClear();
@@ -737,9 +733,9 @@ describe('agent IPC Main identity boundary', () => {
         error: expect.stringContaining('Bot'),
       });
     }
-    const bridge = mocks.setPairAgentBridge.mock.calls.at(-1)![0];
-    expect(bridge.prompt('bot-target', 'hello')).toMatchObject({ ok: false });
     const headless = mocks.configurePairSessionHost.mock.calls.at(-1)![0];
+    expect(headless.prompt('bot-target', 'hello')).toMatchObject({ ok: false });
+    expect(headless.steer('bot-target', 'hello')).toMatchObject({ ok: false });
     expect(headless.compact('bot-target')).toMatchObject({ ok: false });
     mocks.compactSession.mockClear();
     expect(
@@ -749,8 +745,7 @@ describe('agent IPC Main identity boundary', () => {
       { sessionId: 'bot-target', generation: 'g' },
       '保留分工'
     );
-    expect(bridge.steer('bot-target', 'hello')).toMatchObject({ ok: false });
-    bridge.abort('bot-target');
+    headless.abort('bot-target');
     expect(mocks.abortSession).toHaveBeenCalled();
     expect(mocks.promptSession).not.toHaveBeenCalled();
     expect(mocks.steerSession).not.toHaveBeenCalled();
@@ -990,7 +985,7 @@ describe('agent IPC Main identity boundary', () => {
     expect(mocks.setSessionModel).not.toHaveBeenCalled();
   });
 
-  describe('手机第二屏的会话命令桥', () => {
+  describe('headless 宿主的会话命令桥', () => {
     const parent = { sessionId: 'conv-1', generation: 'gen-1' };
     const child = {
       sessionId: 'conv-1::cw-1',
@@ -1000,23 +995,16 @@ describe('agent IPC Main identity boundary', () => {
       instanceName: 'Enso-1',
       typeKey: 'agent:enso',
     };
-    const bridge = () =>
-      mocks.setPairAgentBridge.mock.calls.at(-1)?.[0] as {
-        prompt(sessionId: string, text: string): void;
-        abort(sessionId: string): void;
-        respondApproval(sessionId: string, requestId: string, decision: string): void;
-        respondAsk(sessionId: string, requestId: string, answer: unknown): void;
-        spawn(request: { sessionId: string }): Promise<unknown>;
-      };
     const headless = () =>
       mocks.configurePairSessionHost.mock.calls.at(-1)?.[0] as {
         prompt(sessionId: string, text: string): void;
+        abort(sessionId: string): void;
         setModel(sessionId: string, providerId: string, modelId: string): void;
       };
 
     it('裸 sessionId 被解析成 exact identity 后才下发', () => {
       mocks.currentIdentity.mockReturnValue(parent);
-      bridge().prompt('conv-1', 'hello');
+      headless().prompt('conv-1', 'hello');
       expect(mocks.promptSession).toHaveBeenCalledWith(
         parent,
         'hello',
@@ -1026,29 +1014,17 @@ describe('agent IPC Main identity boundary', () => {
     });
 
     it('解析不出身份时丢弃命令，不降级成按 sessionId 盲发', () => {
-      // 手机只持有裸 sessionId；会话已结束/generation 已轮替时必须 fail-closed。
       mocks.currentIdentity.mockReturnValue(undefined);
-      bridge().prompt('conv-gone', 'hello');
-      bridge().abort('conv-gone');
+      headless().prompt('conv-gone', 'hello');
+      headless().abort('conv-gone');
       expect(mocks.promptSession).not.toHaveBeenCalled();
       expect(mocks.abortSession).not.toHaveBeenCalled();
     });
 
-    it('coworker 标签页的审批/回答/输入/停止与桌面同样按 child 身份下发', () => {
+    it('coworker 标签页的输入与停止同样按 child 身份下发', () => {
       mocks.currentIdentity.mockReturnValue(child);
-      bridge().respondApproval('conv-1::cw-1', 'r-1', 'allow');
-      bridge().respondAsk('conv-1::cw-1', 'r-2', 'yes');
-      bridge().prompt('conv-1::cw-1', 'hello');
-      bridge().abort('conv-1::cw-1');
       headless().prompt('conv-1::cw-1', 'tray');
-      expect(mocks.respondApproval).toHaveBeenCalledWith(child, 'r-1', 'allow');
-      expect(mocks.respondAsk).toHaveBeenCalledWith(child, 'r-2', 'yes');
-      expect(mocks.promptSession).toHaveBeenCalledWith(
-        child,
-        'hello',
-        undefined,
-        expect.any(String)
-      );
+      headless().abort('conv-1::cw-1');
       expect(mocks.promptSession).toHaveBeenCalledWith(
         child,
         'tray',
@@ -1058,11 +1034,8 @@ describe('agent IPC Main identity boundary', () => {
       expect(mocks.abortSession).toHaveBeenCalledWith(child);
     });
 
-    it('child 身份不能作为新建会话的父身份，也不能被切模型', async () => {
+    it('child 身份不能被切模型', async () => {
       mocks.currentIdentity.mockReturnValue(child);
-      mocks.credentials.mockRejectedValue(new Error('stop here'));
-      await bridge().spawn({ sessionId: 'conv-1::cw-1' });
-      expect(mocks.prepareParent).not.toHaveBeenCalledWith(child);
       headless().setModel('conv-1::cw-1', 'pv', 'm');
       await Promise.resolve();
       expect(mocks.setSessionModel).not.toHaveBeenCalled();
@@ -1296,15 +1269,9 @@ describe('agent IPC Main identity boundary', () => {
       expect(mocks.abortSession).toHaveBeenCalledWith(parent);
     });
 
-    it('秘书 session_stop 与手机端停止也先清提醒', () => {
+    it('秘书 session_stop 也先清提醒', () => {
       mocks.currentIdentity.mockReturnValue(parent);
       abortRootFromMain('conv-1');
-      expect(mocks.clearSessionReminders).toHaveBeenCalledWith('conv-1');
-      mocks.clearSessionReminders.mockClear();
-      const bridge = mocks.setPairAgentBridge.mock.calls.at(-1)?.[0] as {
-        abort(sessionId: string): void;
-      };
-      bridge.abort('conv-1');
       expect(mocks.clearSessionReminders).toHaveBeenCalledWith('conv-1');
     });
   });

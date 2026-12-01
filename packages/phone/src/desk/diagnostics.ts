@@ -1,8 +1,9 @@
-/** 完整版诊断文本：用户从设备抽屉复制发给开发者，排查手机上的卡顿 */
+/** 诊断文本：用户从设备抽屉复制发给开发者，排查手机上的卡顿 */
 export function formatDiagnostics(input: {
   now: number;
   bornAt: number;
   build: string;
+  shellVersion?: string;
   userAgent: string;
   visibility: string;
   link: unknown;
@@ -15,9 +16,10 @@ export function formatDiagnostics(input: {
     const offset = Number(match[1]);
     return `${clock(input.bornAt + offset)} +${offset}ms ${match[2]}`;
   });
+  const shell = input.shellVersion ? ` · shell ${input.shellVersion}` : '';
   return [
-    `EnsoCode 完整版诊断 ${new Date(input.now).toISOString()}`,
-    `build ${input.build || '-'} · ${input.visibility}`,
+    `EnsoCode 诊断 ${new Date(input.now).toISOString()}`,
+    `build ${input.build || '-'}${shell} · ${input.visibility}`,
     input.userAgent,
     `页面已运行 ${Math.round((input.now - input.bornAt) / 1000)}s`,
     `link ${JSON.stringify(input.link)}`,

@@ -21,7 +21,6 @@ import { PREFETCH_READ_CHANNELS } from '@shared/remoteDelta';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { type ConnState, PairClient } from '../client';
 import { attachPageLifecycle } from '../pageLifecycle';
-import type { PhoneCacheStore } from '../sessionCache';
 import { gapResyncDelay, needsRehello, stallDelay } from './stall';
 
 export interface DeskLinkHooks {
@@ -129,13 +128,6 @@ const CAN_GUNZIP = typeof DecompressionStream === 'function';
 const PREFETCH_TIMEOUT_MS = 4_000;
 const PREFETCH_READY_TTL_MS = 30_000;
 
-/** 桌面模式不用手机版的会话缓存：连接前读 IndexedDB 里的全部会话正文只会拖慢启动 */
-const NO_CACHE: PhoneCacheStore = {
-  load: async () => null,
-  save: async () => {},
-  clear: async () => {},
-};
-
 /**
  * 远程桌面隧道：复用手机 PairClient 的中继/直连/重连，承载 rpc-* 与 asset 帧。
  * 每个 renderer iframe 一个 cid；断线重连后逐个重新 hello，宿主能续上就补发缓冲，否则重载 iframe。
@@ -172,7 +164,6 @@ export class DeskTunnel {
   private ackedBytes = 0;
   private resuming = false;
   leader = false;
-  private readOnly = false;
   private prefetchPending = new Map<
     string,
     Map<
@@ -208,37 +199,23 @@ export class DeskTunnel {
     private onFatal: (error: string) => void,
     private link: DeskLinkHooks = {}
   ) {
-    this.client = new PairClient(
-      device,
-      {
-        onState: (state) => this.setState(state),
-        onCatalog() {},
-        onProjects() {},
-        onProviders() {},
-        onSession() {},
-        onRemoteFrame: (frame) => this.receive(frame),
-        onTransport: (transport) => {
-          this.note(`transport ${transport}`);
-          this.link.onTransport?.(transport);
-          // 直连掉了，在途帧可能丢在上面：立即按 seq 补。升级到直连时中继仍在送、没丢东西，
-          // 补发会让宿主把在途大帧再排一遍（启动期实测 500KB 结果被重放两遍）
-          if (this.online && transport === 'relay') this.resync();
-        },
-        onRtt: (rttMs) => this.link.onRtt?.(rttMs),
-        onDirectDiagnostic: (line) => this.note(line),
-        onPushConfig: (key) => this.link.onPushConfig?.(key),
-        // host-info 先报 readOnly 再报 remoteDesktop：不支持时区分只读与旧桌面
-        onReadOnly: (readOnly) => {
-          this.readOnly = readOnly;
-        },
-        onRemoteDesktop: (available) => {
-          if (!available) this.onFatal(this.readOnly ? 'read-only' : 'host-outdated');
-        },
+    this.client = new PairClient(device, {
+      onState: (state) => this.setState(state),
+      onRemoteFrame: (frame) => this.receive(frame),
+      onTransport: (transport) => {
+        this.note(`transport ${transport}`);
+        this.link.onTransport?.(transport);
+        // 直连掉了，在途帧可能丢在上面：立即按 seq 补。升级到直连时中继仍在送、没丢东西，
+        // 补发会让宿主把在途大帧再排一遍（启动期实测 500KB 结果被重放两遍）
+        if (this.online && transport === 'relay') this.resync();
       },
-      undefined,
-      NO_CACHE,
-      true
-    );
+      onRtt: (rttMs) => this.link.onRtt?.(rttMs),
+      onDirectDiagnostic: (line) => this.note(line),
+      onPushConfig: (key) => this.link.onPushConfig?.(key),
+      onRemoteDesktop: (available) => {
+        if (!available) this.onFatal('host-outdated');
+      },
+    });
   }
 
   /** 推送订阅帧走手机协议，不进 renderer 隧道 */

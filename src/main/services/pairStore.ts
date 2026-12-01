@@ -33,9 +33,7 @@ export function upsertDevice(list: readonly PairedDevice[], device: PairedDevice
   const existing = list.find((d) => d.pairId === device.pairId);
   if (existing) {
     return list.map((d) =>
-      d.pairId === device.pairId
-        ? { ...device, deviceName: d.deviceName, ...(d.scope ? { scope: d.scope } : {}) }
-        : d
+      d.pairId === device.pairId ? { ...device, deviceName: d.deviceName } : d
     );
   }
   return [...list, device];

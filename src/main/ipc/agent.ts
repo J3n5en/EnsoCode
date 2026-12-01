@@ -228,7 +228,7 @@ import { readStoredOauthCredentialKeys } from '../services/oauthProviders';
 import {
   forwardAgentEvent,
   pushToBackgroundPhones,
-  setPairAgentBridge,
+  setPairPushContext,
 } from '../services/pairHost';
 import {
   configurePairSessionHost,
@@ -2039,8 +2039,8 @@ function cacheBotScreenshots(
 }
 
 function wirePairAgentBridge(): void {
-  setPairAgentBridge({
-    // 手机「等待后台任务」与完成推送的判据：根会话自身已报 idle 后树里还有没有活
+  setPairPushContext({
+    // 完成推送的判据：根会话自身已报 idle 后树里还有没有活
     backgroundWorkRunning: (sessionId) => {
       const tree = pluginSessionStates.status(sessionId);
       return (
@@ -2048,37 +2048,9 @@ function wirePairAgentBridge(): void {
         observedSubagentsRunning(tree.sessionId)
       );
     },
-    prompt: (sessionId, text, images) => {
-      const rejected = botControlError(sessionId);
-      if (rejected) return rejected;
-      const identity = exactIdentity(sessionId);
-      if (identity) promptSession(identity, text, images, randomUUID());
-    },
-    steer: (sessionId, text, images) => {
-      const rejected = botControlError(sessionId);
-      if (rejected) return rejected;
-      const identity = exactIdentity(sessionId);
-      if (identity) steerSession(identity, text, images);
-    },
-    abort: (sessionId) => {
-      // 手机端停止：会话自己定的提醒一并取消
-      clearSessionReminders(sessionId);
-      const identity = exactIdentity(sessionId);
-      if (identity) stopWithSubagents(identity);
-    },
-    respondApproval: (sessionId, requestId, decision) => {
-      const identity = exactIdentity(sessionId);
-      if (identity) respondApproval(identity, requestId, decision);
-    },
-    respondAsk: (sessionId, requestId, answer) => {
-      const identity = exactIdentity(sessionId);
-      if (identity) respondAsk(identity, requestId, answer);
-    },
-    spawn: (request) => spawnRootFromMain(request),
-    readPriorGenerationPage: (sessionId, cursor) => readPriorGenerationPage(sessionId, cursor),
-    priorGenerationInitialCursor: (sessionId) => {
-      const prev = sourceAuthority?.conversation(sessionId)?.previousSessionFiles;
-      return prev && prev.length > 0 ? { genIndex: prev.length - 1 } : null;
+    sessionTitle: (sessionId) => {
+      const bot = sourceAuthority?.conversation(sessionId)?.bot;
+      return bot ? getBotServices()?.bots.get(bot.botId)?.name : undefined;
     },
   });
 }

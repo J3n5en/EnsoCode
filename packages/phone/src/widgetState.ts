@@ -1,4 +1,3 @@
-import type { CatalogEntry } from '@enso/pair';
 import {
   activityKeepsLive,
   type PairSessionActivity,
@@ -6,19 +5,36 @@ import {
 } from '@shared/pair/sessionActivity';
 import type { NativeWidgetSessionItem, NativeWidgetSnapshot } from './nativeBridge';
 
+export interface WidgetCatalogEntry {
+  id: string;
+  title?: string;
+  projectId?: string;
+  projectName?: string;
+  status: string;
+  unread?: boolean;
+  archived?: boolean;
+  parentId?: string;
+  parked?: 'reminder' | 'upstream';
+  queueFailed?: string;
+  backgroundRunning?: boolean;
+  pendingApprovalCount?: number;
+  pendingAskCount?: number;
+  updatedAt?: number;
+}
+
 /** 前端推送到 iOS 小组件 / 灵动岛的状态快照聚合器（纯函数，便于单测） */
 export interface PhoneWidgetInput {
   deviceLabel: string;
   connectionState: string;
   transport: string;
   rttMs: number | null;
-  catalog: CatalogEntry[];
+  catalog: WidgetCatalogEntry[];
   activeId: string | null;
   activeDetail?: string | null;
   now?: number;
 }
 
-function pendingOf(entry: CatalogEntry): number {
+function pendingOf(entry: WidgetCatalogEntry): number {
   return (entry.pendingApprovalCount ?? 0) + (entry.pendingAskCount ?? 0);
 }
 
@@ -574,7 +590,7 @@ export class DeskWidgetTracker {
   }): NativeWidgetSnapshot {
     const now = params.now ?? Date.now();
     const ids = new Set<string>([...this.conversations.keys(), ...this.live.keys()]);
-    const catalog: CatalogEntry[] = [];
+    const catalog: WidgetCatalogEntry[] = [];
     let focusDetail: string | null = null;
     let focusStartedAt: number | null = null;
 
