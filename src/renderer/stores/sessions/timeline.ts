@@ -2508,11 +2508,13 @@ function foldPrepared(
  *   正在流的思考从安静前缀后面截断，不把前面已经折起的部分重新打开。
  * - 成功配对的 explore_mark → explore_fold 先收成探索组：平时独立成行，完成后并入过程组。
  * - expandedKeys 含组 key 时组头后平铺 children（参与虚拟化）。
- * - 系统回传上调用了 silence_turn（或旧静默标记）时，整轮收成一行，默认收起。
+ * - 系统回传或插件投递上调用了 silence_turn（或旧静默标记）时，整轮收成一行，默认收起。
+ *   插件投递和 buildTimeline 一样开新一轮，连续几条投递算同一轮。
  * - foldToolOnlyTurns：秘书会话里没有实质回复的一轮，工具卡片也收成「已工作」一行。有回复或失败则保持展开。
  * 纯函数。
  */
-function isTurnStart(item: TimelineItem): boolean {
+function isTurnStart(item: TimelineItem, previous: TimelineItem | undefined): boolean {
+  if (item.kind === 'plugin-message') return previous?.kind !== 'plugin-message';
   return item.kind === 'user' && !item.deliveryState;
 }
 
@@ -2595,13 +2597,13 @@ function foldSecretarySurface(
   const result: TimelineItem[] = [];
   let index = 0;
   while (index < items.length) {
-    if (!isTurnStart(items[index])) {
+    if (!isTurnStart(items[index], items[index - 1])) {
       result.push(items[index]);
       index += 1;
       continue;
     }
     let end = index + 1;
-    while (end < items.length && !isTurnStart(items[end])) end += 1;
+    while (end < items.length && !isTurnStart(items[end], items[end - 1])) end += 1;
     const turn = items.slice(index, end);
     const live = running && end === items.length;
     result.push(...foldSecretaryTurn(turn, live, expandedKeys, foldToolOnly));
@@ -2617,7 +2619,16 @@ function foldSecretaryTurn(
   foldToolOnly: boolean
 ): TimelineItem[] {
   const user = turn[0];
-  if (live || user?.kind !== 'user') return turn;
+  if (live) return turn;
+  if (user?.kind === 'plugin-message') {
+    if (!turnCalledSilence(turn)) return turn;
+    return toolOnlyGroup(
+      turn.filter((item) => !isMarkerText(item)),
+      expandedKeys,
+      'seen'
+    );
+  }
+  if (user?.kind !== 'user') return turn;
   const rest = turn.slice(1).filter((item) => !isMarkerText(item));
   const silent = isPureSessionUpdate(user.text) && turnCalledSilence(turn.slice(1));
   if (silent) {
