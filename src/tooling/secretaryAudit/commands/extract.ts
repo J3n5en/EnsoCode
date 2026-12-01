@@ -41,6 +41,7 @@ export async function run(argv: string[]): Promise<number> {
   console.log(`按来源：${formatCounts(stats.byOrigin)}`);
   console.log(`按成员：${formatCounts(stats.byMember)}`);
   console.log(`按反应：${formatCounts(stats.byReaction)}`);
+  console.log(`请求静默但宿主照常通知（silence 与 reaction 不一致）：${stats.silenceNotHonored}`);
   for (const error of stats.errors.slice(0, 20)) console.log(`错误：${error}`);
   console.log(`缓存已写入 ${file}`);
   return 0;

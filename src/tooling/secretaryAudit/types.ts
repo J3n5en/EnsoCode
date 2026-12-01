@@ -75,7 +75,17 @@ export interface InboundTurn {
   events: InboundEvent[];
   steps: Step[];
   finalText: string;
+  /**
+   * 用户实际看到的效果。静默与否按宿主口径（src/shared/secretary/silence.ts 的 turnRequestedSilence）：
+   * 只有系统回传 / 插件投递（无手打正文）的回合，静默请求才生效记 'silence'；
+   * 用户手打（typed / channel-user 等）的回合即使调了 silence_turn，宿主照常通知，有正文就是 'speak'。
+   * 漏报 / 误报看这个字段。
+   */
   reaction: Reaction;
+  /**
+   * 秘书请求了静默（调 silence_turn、回复只有 `<secretary-silent/>`、或 turn_discard 成功），
+   * 原始行为，不管宿主是否采纳。silence 误用率看这个字段；silence && reaction !== 'silence' 即请求未生效。
+   */
   silence: boolean;
   usage: TurnUsage;
   model: string | null;

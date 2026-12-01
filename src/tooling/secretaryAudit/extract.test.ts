@@ -7,6 +7,8 @@ import {
   discoverConversations,
   extractAll,
   extractTurns,
+  forkParentId,
+  orderForkParentsFirst,
   parseActiveBranch,
   readTurnsCache,
   writeTurnsCache,
@@ -44,12 +46,12 @@ function setupAppData(): void {
       { projectId: 'p-other', canonicalPath: path.join(appData, 'elsewhere'), kind: 'project' },
     ],
     conversations: [
-      // 分叉会话排在原会话之前：仍应把分叉里的那份标成重复
+      // 分叉会话排在原会话之前（registry 真实格式：forkedFrom 是对象）：仍应把分叉里的那份标成重复
       {
         conversationId: 'conv-fork',
         projectId: 'p-def',
         sessionFile: sessionPath('fork.jsonl'),
-        forkedFrom: 'conv-main',
+        forkedFrom: { conversationId: 'conv-main', entryId: 'a1' },
       },
       {
         conversationId: 'conv-main',
@@ -257,8 +259,152 @@ describe('analyzeUserText', () => {
     expect(analyzeUserText('<agent-notification>\n合成通知\n</agent-notification>').origin).toBe(
       'user-other'
     );
-    expect(analyzeUserText('<quote>合成引用</quote> 好').origin).toBe('user-other');
     expect(analyzeUserText('').origin).toBe('typed');
+  });
+
+  it('quote/skill/unattended 等注入块外有手打正文判 typed，纯注入块才是 user-other', () => {
+    expect(analyzeUserText('<quote>合成引用</quote> 好').origin).toBe('typed');
+    expect(analyzeUserText('<quote>\n合成引用\n</quote>\n做').origin).toBe('typed');
+    expect(
+      analyzeUserText('<skill name="loop" location="/tmp/x">\n合成技能\n</skill>\n\n合成要求')
+        .origin
+    ).toBe('typed');
+    expect(
+      analyzeUserText('<unattended>\n合成\n</unattended>\n\n<quote>引用</quote>\n去做吧').origin
+    ).toBe('typed');
+    expect(
+      analyzeUserText('<goal-continuation>\n合成目标\n</goal-continuation>\n\n继续').origin
+    ).toBe('typed');
+    // 反例：只有注入块
+    expect(analyzeUserText('<quote>\n合成引用\n</quote>\n').origin).toBe('user-other');
+    expect(
+      analyzeUserText('<skill name="x">合成</skill>\n<unattended>合成</unattended>').origin
+    ).toBe('user-other');
+    expect(analyzeUserText('<goal-continuation>\n合成目标\n</goal-continuation>').origin).toBe(
+      'user-other'
+    );
+    // 截断没闭合的注入块分不清手打部分，保守归 user-other
+    expect(analyzeUserText('<quote>\n合成引用没闭合 好').origin).toBe('user-other');
+    // 渠道前缀在注入块之后也认
+    expect(analyzeUserText('<quote>引用</quote>\n[来自 合成渠道] 好').origin).toBe('channel-user');
+  });
+});
+
+describe('silence 与 reaction（宿主口径）', () => {
+  const ctx = { member: 'default', conversationId: 'c', generation: 0, sessionFile: 'f' };
+  let seq = 0;
+  const user = (text: string) => ({
+    type: 'message',
+    id: `e${++seq}`,
+    message: { role: 'user', content: [{ type: 'text', text }], timestamp: 1000 },
+  });
+  const plugin = (text: string, role: string) => ({
+    type: 'custom_message',
+    id: `e${++seq}`,
+    customType: 'enso-plugin-message',
+    content: text,
+    details: { pluginId: 'enso.telegram', role },
+    timestamp: 1000,
+  });
+  const assistant = (text: string, silenceTool: boolean) => ({
+    type: 'message',
+    id: `e${++seq}`,
+    message: {
+      role: 'assistant',
+      content: [
+        ...(text ? [{ type: 'text', text }] : []),
+        ...(silenceTool
+          ? [{ type: 'toolCall', id: `c${seq}`, name: 'silence_turn', arguments: {} }]
+          : []),
+      ],
+      timestamp: 2000,
+    },
+  });
+  const updates = '<session-updates>\n- [goal-complete session:s1] 合成完成\n</session-updates>';
+
+  it('用户手打的回合调了 silence_turn：silence=true，但用户看得到正文 → speak', () => {
+    const [turn] = extractTurns([user('合并部署'), assistant('已启动，盯着。', true)], ctx);
+    expect(turn).toMatchObject({ origin: 'typed', silence: true, reaction: 'speak' });
+  });
+
+  it('渠道用户与 quote+手打 的回合同样不被静默', () => {
+    const [channel] = extractTurns([user('[来自 合成渠道] 在吗'), assistant('在。', true)], ctx);
+    expect(channel).toMatchObject({ origin: 'channel-user', silence: true, reaction: 'speak' });
+    const [quoted] = extractTurns([user('<quote>引用</quote>\n做'), assistant('好。', true)], ctx);
+    expect(quoted).toMatchObject({ origin: 'typed', silence: true, reaction: 'speak' });
+  });
+
+  it('手打回合只调 silence_turn 没正文：宿主不静默，记 tools-only', () => {
+    const [turn] = extractTurns([user('合成'), assistant('', true)], ctx);
+    expect(turn).toMatchObject({ silence: true, reaction: 'tools-only' });
+  });
+
+  it('系统回传调 silence_turn 或只回静默标记 → silence', () => {
+    const [a, b] = extractTurns(
+      [
+        user(updates),
+        assistant('看过了', true),
+        user(updates),
+        assistant('<secretary-silent/>', false),
+      ],
+      ctx
+    );
+    expect(a).toMatchObject({ origin: 'system', silence: true, reaction: 'silence' });
+    expect(b).toMatchObject({
+      origin: 'system',
+      silence: true,
+      reaction: 'silence',
+      finalText: '',
+    });
+  });
+
+  it('系统回传夹带手打字时静默请求不生效', () => {
+    const [turn] = extractTurns([user(`看一下\n${updates}`), assistant('好的', true)], ctx);
+    expect(turn).toMatchObject({ origin: 'typed', silence: true, reaction: 'speak' });
+  });
+
+  it('插件投递（owner 与 external）调 silence_turn：宿主不通知 → silence', () => {
+    const [owner, external] = extractTurns(
+      [
+        plugin('合成消息', 'owner'),
+        assistant('收到', true),
+        plugin('合成群聊', 'external'),
+        assistant('', true),
+      ],
+      ctx
+    );
+    expect(owner).toMatchObject({ origin: 'plugin-owner', silence: true, reaction: 'silence' });
+    expect(external).toMatchObject({ origin: 'plugin-system', silence: true, reaction: 'silence' });
+  });
+
+  it('没请求静默时 silence=false', () => {
+    const [turn] = extractTurns([user(updates), assistant('合成汇报', false)], ctx);
+    expect(turn).toMatchObject({ silence: false, reaction: 'speak' });
+  });
+});
+
+describe('分叉排序', () => {
+  it('forkedFrom 兼容对象与字符串', () => {
+    expect(forkParentId({ conversationId: 'a', entryId: 'x' })).toBe('a');
+    expect(forkParentId('a')).toBe('a');
+    expect(forkParentId({ entryId: 'x' })).toBeNull();
+    expect(forkParentId(undefined)).toBeNull();
+  });
+
+  it('原会话排前，分叉的分叉更靠后，与 registry 顺序无关；成环不死循环', () => {
+    const ordered = orderForkParentsFirst([
+      { conversationId: 'fork2', forkedFrom: 'fork1' },
+      { conversationId: 'fork1', forkedFrom: 'orig' },
+      { conversationId: 'orig', forkedFrom: null },
+      { conversationId: 'loopA', forkedFrom: 'loopB' },
+      { conversationId: 'loopB', forkedFrom: 'loopA' },
+    ]);
+    expect(ordered.map((conv) => conv.conversationId).slice(0, 3)).toEqual([
+      'orig',
+      'fork1',
+      'fork2',
+    ]);
+    expect(ordered).toHaveLength(5);
   });
 });
 

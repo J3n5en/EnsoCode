@@ -11,6 +11,7 @@ import {
   isSilentMarker,
   messageText,
   TURN_DISCARD_TOOL,
+  turnRequestedSilence,
 } from '@shared/secretary/silence';
 import { isSecretaryOp, secretaryRequestKey } from '@shared/secretary/tools';
 import { turnsCachePath } from './paths';
@@ -53,6 +54,7 @@ export interface ConversationSource {
   member: string;
   conversationId: string;
   projectId: string;
+  /** 分叉来源会话 id；registry 里是 {conversationId, entryId} 对象，也兼容旧的字符串写法 */
   forkedFrom: string | null;
   files: SessionFileRef[];
 }
@@ -70,6 +72,12 @@ export interface DiscoverStats {
 export function memberFromWorkspace(canonicalPath: string): string {
   const match = /[\\/]secretary[\\/]members[\\/]([^\\/]+)[\\/]workspace[\\/]?$/.exec(canonicalPath);
   return match?.[1] ?? 'default';
+}
+
+/** registry 的 forkedFrom：对象 {conversationId, entryId} 或字符串 → 来源会话 id */
+export function forkParentId(value: unknown): string | null {
+  if (isRecord(value)) return str(value.conversationId);
+  return str(value);
 }
 
 export function discoverConversations(appData: string): {
@@ -138,7 +146,7 @@ export function discoverConversations(appData: string): {
         member,
         conversationId,
         projectId,
-        forkedFrom: str(conv.forkedFrom),
+        forkedFrom: forkParentId(conv.forkedFrom),
         files,
       });
     } catch (error) {
@@ -277,9 +285,15 @@ export interface UserTextAnalysis {
   events: InboundEvent[];
 }
 
-const USER_OTHER_PREFIX = /^<(skill|goal-continuation|unattended|quote|background-tasks-wrap-up)\b/;
+const OTHER_INJECTED_TAGS = 'skill|goal-continuation|unattended|quote|background-tasks-wrap-up';
+const USER_OTHER_PREFIX = new RegExp(`^<(${OTHER_INJECTED_TAGS})\\b`);
+const OTHER_INJECTED_BLOCK = new RegExp(`<(${OTHER_INJECTED_TAGS})\\b[^>]*>[\\s\\S]*?</\\1>`, 'g');
 
-/** role:user 正文：拆注入块（复用 splitInjectedBlocks）并判 origin。 */
+/**
+ * role:user 正文：拆注入块（复用 splitInjectedBlocks）并判 origin。
+ * 去掉所有注入块（秘书块与 quote/skill/unattended 等）后还有正文 = 用户手打（typed / channel-user）；
+ * 只剩秘书块 = system；只有其他注入块 = user-other。
+ */
 export function analyzeUserText(text: string): UserTextAnalysis {
   const segments = splitInjectedBlocks(text);
   const events: InboundEvent[] = [];
@@ -330,11 +344,14 @@ export function analyzeUserText(text: string): UserTextAnalysis {
         break;
     }
   }
-  const typed = typedText.trim();
+  const otherBlocks = OTHER_INJECTED_BLOCK.test(typedText);
+  OTHER_INJECTED_BLOCK.lastIndex = 0;
+  const typed = typedText.replace(OTHER_INJECTED_BLOCK, '').trim();
   let origin: UserTextAnalysis['origin'];
-  if (segments && !typed) origin = hasSecretaryBlock ? 'system' : 'user-other';
-  else if (text.trimStart().startsWith('[来自 ')) origin = 'channel-user';
-  else if (USER_OTHER_PREFIX.test(text.trimStart())) origin = 'user-other';
+  if (!typed && (segments || otherBlocks)) origin = hasSecretaryBlock ? 'system' : 'user-other';
+  else if (typed.startsWith('[来自 ')) origin = 'channel-user';
+  // 没闭合的注入块（截断）无法区分手打部分，保守归 user-other
+  else if (USER_OTHER_PREFIX.test(typed)) origin = 'user-other';
   else origin = 'typed';
   return { origin, events };
 }
@@ -488,14 +505,21 @@ function emptyTurn(
   };
 }
 
-function finishTurn(turn: InboundTurn): void {
+/** 喂给宿主 turnRequestedSilence 的本回合消息（入站 + 助手 + 工具结果），形状同 supervisor 的 managed.messages */
+type HostMessage = Parameters<typeof turnRequestedSilence>[0][number];
+
+/**
+ * silence = 秘书请求了静默（原始行为）；reaction = 用户实际看到的效果，静默与否按宿主
+ * turnRequestedSilence 判：用户手打的回合即使调了 silence_turn 也照常通知，有正文就是 speak。
+ */
+function finishTurn(turn: InboundTurn, hostMessages: readonly HostMessage[]): void {
   const texts = turn.steps.filter(
     (step): step is Extract<Step, { type: 'text' }> => step.type === 'text'
   );
   turn.finalText = texts.at(-1)?.text ?? '';
   turn.durationMs = Math.max(0, turn.endMs - turn.tsMs);
   let reaction: Reaction = 'none';
-  if (turn.silence) reaction = 'silence';
+  if (turn.silence && turnRequestedSilence(hostMessages)) reaction = 'silence';
   else if (turn.finalText) reaction = 'speak';
   else if (turn.steps.some((step) => step.type === 'tool')) reaction = 'tools-only';
   turn.reaction = reaction;
@@ -506,22 +530,24 @@ export function extractTurns(entries: readonly Json[], ctx: TurnContext): Inboun
   const turns: InboundTurn[] = [];
   let current: InboundTurn | null = null;
   let calls = new Map<string, ToolCall>();
+  let hostMessages: HostMessage[] = [];
   entries.forEach((entry, index) => {
     const entryId = str(entry.id) ?? `line-${index}`;
     const ts = entryTimestamp(entry);
     const message = isRecord(entry.message) ? entry.message : null;
 
     if (entry.type === 'message' && message?.role === 'user') {
-      if (current) finishTurn(current);
+      if (current) finishTurn(current, hostMessages);
       const rawText = messageText(message as { content?: unknown });
       const { origin, events } = analyzeUserText(rawText);
       current = emptyTurn(ctx, entryId, ts, rawText, origin, null, null, events);
       turns.push(current);
       calls = new Map();
+      hostMessages = [message as HostMessage];
       return;
     }
     if (entry.type === 'custom_message' && entry.customType === PLUGIN_MESSAGE_TYPE) {
-      if (current) finishTurn(current);
+      if (current) finishTurn(current, hostMessages);
       const details = isRecord(entry.details) ? entry.details : {};
       const rawText = messageText(entry as { content?: unknown });
       const pluginId = str(details.pluginId);
@@ -539,12 +565,15 @@ export function extractTurns(entries: readonly Json[], ctx: TurnContext): Inboun
       );
       turns.push(current);
       calls = new Map();
+      // 宿主消息流里插件投递是 role:'custom' 且带 pluginSource
+      hostMessages = [{ role: 'custom', pluginSource: details, content: entry.content }];
       return;
     }
     if (!current || entry.type !== 'message' || !message) return;
 
     if (message.role === 'assistant') {
       const turn: InboundTurn = current;
+      hostMessages.push(message as HostMessage);
       turn.endMs = Math.max(turn.endMs, ts);
       const usage = isRecord(message.usage) ? message.usage : {};
       turn.usage.input += num(usage.input);
@@ -586,6 +615,7 @@ export function extractTurns(entries: readonly Json[], ctx: TurnContext): Inboun
     }
     if (message.role === 'toolResult') {
       const turn: InboundTurn = current;
+      hostMessages.push(message as HostMessage);
       turn.endMs = Math.max(turn.endMs, ts);
       if (calledSilenceTurn(message as { toolName?: string })) turn.silence = true;
       const isError = message.isError === true;
@@ -597,7 +627,7 @@ export function extractTurns(entries: readonly Json[], ctx: TurnContext): Inboun
       }
     }
   });
-  if (current) finishTurn(current);
+  if (current) finishTurn(current, hostMessages);
   return turns;
 }
 
@@ -610,7 +640,7 @@ export function forkKey(turn: Pick<InboundTurn, 'member' | 'tsMs' | 'rawText'>):
   return `${turn.member}\n${Math.round(turn.tsMs / 1000)}\n${hash}`;
 }
 
-/** 按（成员 + 时间戳秒 + 正文哈希）标记分叉复制；先出现者保留。调用方负责把原会话排在分叉会话前。 */
+/** 按（成员 + 时间戳秒 + 正文哈希）标记分叉复制；先出现者保留。调用方负责把原会话排在分叉会话前（orderForkParentsFirst）。 */
 export function markForkDuplicates(turns: InboundTurn[]): number {
   const seen = new Set<string>();
   let duplicates = 0;
@@ -623,6 +653,29 @@ export function markForkDuplicates(turns: InboundTurn[]): number {
   return duplicates;
 }
 
+/** 按分叉深度稳定排序：原会话（深度 0）在前，分叉的分叉更靠后；registry 顺序无关。 */
+export function orderForkParentsFirst<
+  T extends Pick<ConversationSource, 'conversationId' | 'forkedFrom'>,
+>(conversations: readonly T[]): T[] {
+  const parent = new Map(conversations.map((conv) => [conv.conversationId, conv.forkedFrom]));
+  const depth = (id: string): number => {
+    let level = 0;
+    const seen = new Set<string>([id]);
+    let cursor = parent.get(id) ?? null;
+    while (cursor) {
+      level += 1;
+      if (seen.has(cursor)) break;
+      seen.add(cursor);
+      cursor = parent.get(cursor) ?? null;
+    }
+    return level;
+  };
+  return conversations
+    .map((conv, index) => ({ conv, index, level: depth(conv.conversationId) }))
+    .sort((a, b) => a.level - b.level || a.index - b.index)
+    .map((item) => item.conv);
+}
+
 export interface ExtractStats extends DiscoverStats {
   unreadableFiles: number;
   badLines: number;
@@ -632,6 +685,8 @@ export interface ExtractStats extends DiscoverStats {
   byOrigin: Record<string, number>;
   byMember: Record<string, number>;
   byReaction: Record<string, number>;
+  /** 请求了静默但宿主照常通知（用户手打等）的回合数 */
+  silenceNotHonored: number;
   firstTsMs: number | null;
   lastTsMs: number | null;
 }
@@ -645,10 +700,7 @@ function countBy(turns: readonly InboundTurn[], pick: (turn: InboundTurn) => str
 export function extractAll(appData: string): { turns: InboundTurn[]; stats: ExtractStats } {
   const { conversations, stats: discover } = discoverConversations(appData);
   // 原会话先于分叉会话，保证被标为重复的是分叉里复制来的那份
-  const ordered = [
-    ...conversations.filter((conv) => !conv.forkedFrom),
-    ...conversations.filter((conv) => conv.forkedFrom),
-  ];
+  const ordered = orderForkParentsFirst(conversations);
   const turns: InboundTurn[] = [];
   let unreadableFiles = 0;
   let badLines = 0;
@@ -692,6 +744,8 @@ export function extractAll(appData: string): { turns: InboundTurn[]; stats: Extr
       byOrigin: countBy(unique, (turn) => turn.origin),
       byMember: countBy(unique, (turn) => turn.member),
       byReaction: countBy(unique, (turn) => turn.reaction),
+      silenceNotHonored: unique.filter((turn) => turn.silence && turn.reaction !== 'silence')
+        .length,
       firstTsMs: times.length ? Math.min(...times) : null,
       lastTsMs: times.length ? Math.max(...times) : null,
     },
