@@ -121,6 +121,8 @@ enso config get providers.<id>            # apiKey、Authorization 等显示为 
 
 `secretaryContextGenerationsEnabled`（布尔，缺省 `false`）是「实验功能 → 秘书」下的上下文分代开关：开启后秘书家会话在上下文超过阈值时自动执行静默 flush 并就地换代；关闭后停止触发新换代（退回单文件追加 + pi 原生压缩），已有旧代历史依然完整可读、可检索。热生效，无需重启，仅限本机，不参与配置同步。因字段名含 `secret` 子串，已在 `policy.ts` 的 `NOT_SECRET_FIELDS` 豁免。
 
+`toolBatchLabelEnabled`（布尔，缺省 `false`）控制每批工具调用完成后是否用总结模型生成一句话标签并显示在时间线折叠工具组头部（与会话标题总结共用 `titleSummaryModel` 回退链）。只接受布尔值，热生效（下一次工具批次完成时读取），无需重启，参与配置同步。
+
 以下键由更新器在启动时读取，设置页修改时还会另外调用专用 IPC，只改设置不会生效：
 
 - `autoUpdate`、`autoRestartForUpdate`（`off` / `idle` / `immediate`）、`updateChannel`

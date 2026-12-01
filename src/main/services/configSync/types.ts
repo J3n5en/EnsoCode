@@ -99,6 +99,7 @@ export interface ConfigSyncState {
   smartCompactModel?: DefaultModelRef | null;
   approvalReviewer?: DefaultModelRef | null;
   titleSummaryEnabled?: boolean;
+  toolBatchLabelEnabled?: boolean;
   compactStrategy?: CompactStrategy;
   smartCompactEnabled?: boolean;
   smartCompactMode?: SmartCompactMode;

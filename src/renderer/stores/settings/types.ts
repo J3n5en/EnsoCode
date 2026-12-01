@@ -344,7 +344,9 @@ export interface SettingsState {
   defaultModelFollowLast: boolean;
   /** 会话标题总结：首条用户消息后用小模型生成短标题；缺省关 */
   titleSummaryEnabled: boolean;
-  /** 标题总结独立模型；null = 跟随全局默认模型 */
+  /** 工具批次一句话标签：每批工具调用完成后用总结模型生成短标签显示在折叠组头；缺省关 */
+  toolBatchLabelEnabled: boolean;
+  /** 标题总结与工具批次标签共用的独立模型；null = 跟随全局默认模型 */
   titleSummaryModel: DefaultModelRef | null;
   /** Git 提交面板「AI 生成」用的模型；null = 未配置 */
   gitCommitModel: DefaultModelRef | null;
@@ -554,6 +556,7 @@ export interface SettingsState {
   setDefaultThinkingLevel: (level: ThinkingLevel) => void;
   // 标题总结操作
   setTitleSummaryEnabled: (value: boolean) => void;
+  setToolBatchLabelEnabled: (value: boolean) => void;
   /** 设置标题总结独立模型；null = 回到跟随全局默认 */
   setTitleSummaryModel: (model: DefaultModelRef | null) => void;
   setGitCommitModel: (model: DefaultModelRef | null) => void;

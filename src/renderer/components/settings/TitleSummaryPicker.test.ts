@@ -19,9 +19,11 @@ const providers: ModelProvider[] = [
 const harness = vi.hoisted(() => ({
   state: {
     titleSummaryEnabled: true,
+    toolBatchLabelEnabled: false,
     titleSummaryModel: null as { providerId: string; modelId: string } | null,
   },
   setTitleSummaryEnabled: vi.fn(),
+  setToolBatchLabelEnabled: vi.fn(),
   setTitleSummaryModel: vi.fn(),
   pickerProps: null as Record<string, unknown> | null,
 }));
@@ -37,8 +39,10 @@ vi.mock('@/stores/settings', () => ({
     selector({
       providers,
       titleSummaryEnabled: harness.state.titleSummaryEnabled,
+      toolBatchLabelEnabled: harness.state.toolBatchLabelEnabled,
       titleSummaryModel: harness.state.titleSummaryModel,
       setTitleSummaryEnabled: harness.setTitleSummaryEnabled,
+      setToolBatchLabelEnabled: harness.setToolBatchLabelEnabled,
       setTitleSummaryModel: harness.setTitleSummaryModel,
     }),
 }));
@@ -99,12 +103,23 @@ describe('TitleSummaryPicker', () => {
     expect(html).toContain('Follow default model');
   });
 
-  it('关闭时不渲染模型选择行', () => {
+  it('两个开关都关闭时不渲染模型选择行', () => {
     harness.state.titleSummaryEnabled = false;
+    harness.state.toolBatchLabelEnabled = false;
     harness.state.titleSummaryModel = null;
     harness.pickerProps = null;
     const html = renderToStaticMarkup(createElement(TitleSummaryPicker));
     expect(html).not.toContain('data-title-picker');
     expect(harness.pickerProps).toBeNull();
+  });
+
+  it('仅开启工具批次标签时仍展示共享模型选择行', () => {
+    harness.state.titleSummaryEnabled = false;
+    harness.state.toolBatchLabelEnabled = true;
+    harness.state.titleSummaryModel = null;
+    harness.pickerProps = null;
+    const html = renderToStaticMarkup(createElement(TitleSummaryPicker));
+    expect(html).toContain('Tool batch labels');
+    expect(html).toContain('data-title-picker="true"');
   });
 });

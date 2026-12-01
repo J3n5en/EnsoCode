@@ -165,6 +165,7 @@ export const SETTINGS_STATE_FIELDS = [
   'defaultModel',
   'defaultModelFollowLast',
   'titleSummaryEnabled',
+  'toolBatchLabelEnabled',
   'titleSummaryModel',
   'gitCommitModel',
   'gitCommitPromptCustomized',

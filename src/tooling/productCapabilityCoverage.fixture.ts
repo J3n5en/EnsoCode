@@ -183,6 +183,7 @@ export const SETTINGS_DATA_COVERAGE = {
   defaultReasoningEnabled: surfaces('providers.default-model'),
   defaultThinkingLevel: surfaces('providers.default-model'),
   titleSummaryEnabled: excluded('Conversation title summary preference; not an Enso capability.'),
+  toolBatchLabelEnabled: excluded('Tool batch label summary preference; not an Enso capability.'),
   titleSummaryModel: excluded('Conversation title summary preference; not an Enso capability.'),
   gitCommitModel: excluded('Changes panel AI commit message model; not an Enso capability.'),
   gitCommitPromptCustomized: excluded(
@@ -427,6 +428,9 @@ export const SETTINGS_ACTION_COVERAGE = {
   setDefaultThinkingLevel: surfaces('providers.default-model'),
   setTitleSummaryEnabled: excluded(
     'Conversation title summary preference; not an Enso capability.'
+  ),
+  setToolBatchLabelEnabled: excluded(
+    'Tool batch label summary preference; not an Enso capability.'
   ),
   setTitleSummaryModel: excluded('Conversation title summary preference; not an Enso capability.'),
   setGitCommitModel: excluded('Changes panel AI commit message model; not an Enso capability.'),

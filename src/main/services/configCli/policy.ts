@@ -307,6 +307,8 @@ function validateField(field: string, value: unknown): string | null {
     return `recentModels must be at most ${MAX_RECENT_MODELS} unique { providerId, modelId } entries`;
   if (field === 'memoryDeepDreamEnabled' && typeof value !== 'boolean')
     return 'memoryDeepDreamEnabled must be a boolean';
+  if (field === 'toolBatchLabelEnabled' && typeof value !== 'boolean')
+    return 'toolBatchLabelEnabled must be a boolean';
   if (
     field === 'memoryDistillWindowMinutes' &&
     !(MEMORY_DISTILL_WINDOW_MINUTES as readonly unknown[]).includes(value)

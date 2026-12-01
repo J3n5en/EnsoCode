@@ -2039,12 +2039,12 @@ async function resolveTitleCandidates(
 
 const TOOL_BATCH_LABEL_TIMEOUT_MS = 15_000;
 
-/** 工具批次标签与 AI 标题共用开关和模型回退链；任何失败静默跳过，组头照旧显示计数 */
+/** 工具批次标签有独立开关（缺省关），与 AI 标题共用模型回退链；任何失败静默跳过，组头照旧显示计数 */
 async function labelToolBatch(identity: SessionIdentity, digest: ToolBatchDigest): Promise<void> {
   const state = (
     readSettings()?.['enso-settings'] as { state?: Record<string, unknown> } | undefined
   )?.state;
-  if (state?.titleSummaryEnabled !== true) return;
+  if (state?.toolBatchLabelEnabled !== true) return;
   const candidates = await resolveTitleCandidates(state);
   if (!candidates?.length) return;
   try {

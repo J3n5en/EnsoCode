@@ -1219,6 +1219,9 @@ export const zhTranslations: Record<string, string> = {
     '关闭后可为本项目单独配置内置工具，优先级高于全局，下次会话生效。',
   'Session choice overrides the project default.': '会话里手动选的模型优先于项目默认。',
   'Conversation title summary': '会话标题总结',
+  'Tool batch labels': '工具批次标签',
+  'Summarize each completed tool batch into a short label on collapsed tool groups. Shares the summary model.':
+    '每批工具调用完成后生成一句话标签，显示在折叠工具组头部。与会话标题共用总结模型。',
   'Git commit generation': 'Git Commit 生成',
   'Not configured': '未配置',
   'Model and prompt used by the AI button in the Git commit panel.':

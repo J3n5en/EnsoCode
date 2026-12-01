@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   spawnSession: vi.fn().mockReturnValue({ ok: true }),
   summarizeConversationTitle: vi.fn(() => ({ ok: true })),
+  completeText: vi.fn(async () => 'Read config.json'),
+  appendSessionCustomEntry: vi.fn(),
   resolveModelSelection: vi.fn(),
   readSettings: vi.fn((): unknown => null),
   setAgentEventListener: vi.fn(),
@@ -91,6 +93,7 @@ vi.mock('../services/agentHost', () => ({
   clearSessionReminders: mocks.clearSessionReminders,
   fireSessionReminders: vi.fn(),
   compactSession: mocks.compactSession,
+  completeText: mocks.completeText,
   forgetParentToolProfile: vi.fn(),
   agentTypeRegistrySnapshot: vi.fn(() => ({
     revision: 1,
@@ -106,7 +109,7 @@ vi.mock('../services/agentHost', () => ({
       },
     ],
   })),
-  appendSessionCustomEntry: vi.fn(),
+  appendSessionCustomEntry: mocks.appendSessionCustomEntry,
   dismissChildSession: mocks.dismissChildSession,
   dismissCoworkerSession: mocks.dismissCoworkerSession,
   resumeCoworkerSession: vi.fn(() => ({ ok: true })),
@@ -2120,6 +2123,75 @@ describe('agent IPC 标题总结：回退链全部可解析候选一次性下发
       error: 'title summary disabled',
     });
     expect(mocks.resolveModelSelection).not.toHaveBeenCalled();
+  });
+
+  describe('tool-batch-completed 独立开关', () => {
+    const parent = { sessionId: '22222222-2222-4222-8222-222222222222', generation: 'g1' };
+    const digest = {
+      callId: 'call-1',
+      tools: [{ name: 'read', input: '{"path":"a.ts"}', output: 'ok' }],
+    };
+    const emitBatch = () =>
+      mocks.setAgentEventListener.mock.calls.at(-1)![0]({
+        type: 'tool-batch-completed',
+        identity: parent,
+        digest,
+      });
+
+    beforeEach(() => {
+      mocks.completeText.mockReset().mockResolvedValue('Read a.ts');
+      mocks.appendSessionCustomEntry.mockReset();
+    });
+
+    it('仅开 titleSummaryEnabled 而未开 toolBatchLabelEnabled → 不调用模型、不落条目', async () => {
+      mocks.readSettings.mockReturnValue({
+        'enso-settings': {
+          state: {
+            titleSummaryEnabled: true,
+            toolBatchLabelEnabled: false,
+            titleSummaryModel: titleModel,
+          },
+        },
+      });
+      emitBatch();
+      await Promise.resolve();
+      expect(mocks.resolveModelSelection).not.toHaveBeenCalled();
+      expect(mocks.completeText).not.toHaveBeenCalled();
+      expect(mocks.appendSessionCustomEntry).not.toHaveBeenCalled();
+    });
+
+    it('关闭 titleSummaryEnabled 但开启 toolBatchLabelEnabled → 复用标题模型链并落 tool-batch-label', async () => {
+      mocks.readSettings.mockReturnValue({
+        'enso-settings': {
+          state: {
+            titleSummaryEnabled: false,
+            toolBatchLabelEnabled: true,
+            titleSummaryModel: titleModel,
+          },
+        },
+      });
+      mocks.resolveModelSelection.mockReturnValue({
+        ok: true,
+        selection: { config: config(titleModel) },
+      });
+      emitBatch();
+      await vi.waitFor(() => expect(mocks.appendSessionCustomEntry).toHaveBeenCalledTimes(1));
+      expect(mocks.completeText).toHaveBeenCalledWith(
+        expect.objectContaining({
+          candidates: [config(titleModel)],
+          maxTokens: 128,
+          reasoning: 'off',
+        })
+      );
+      expect(mocks.appendSessionCustomEntry).toHaveBeenCalledWith(
+        parent,
+        expect.objectContaining({
+          kind: 'tool-batch-label',
+          callId: 'call-1',
+          label: 'Read a.ts',
+        })
+      );
+    });
   });
 
   describe('computer bridge', () => {
