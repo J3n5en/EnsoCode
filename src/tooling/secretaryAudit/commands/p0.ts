@@ -80,13 +80,17 @@ export function summaryLines(metrics: P0Metrics): string[] {
   const s = metrics.speed;
   return [
     `回合 ${metrics.input.turns}（分叉复制剔除 ${metrics.input.forkDuplicates}），系统来源 ${metrics.scope.systemTurns}，用户 ${metrics.scope.userTurns}`,
-    `关键事件漏报 ${metrics.critical.misses}/${metrics.critical.turns}${metrics.critical.veto ? '  → 否决' : ''}（代答 ${metrics.critical.selfAnswered}）`,
+    `关键事件漏报 ${metrics.critical.misses}/${metrics.critical.turns}${metrics.critical.veto ? '  → 否决' : ''}（代答 ${metrics.critical.selfAnswered}，无回复异常 ${metrics.critical.noResponse}）`,
     `混淆矩阵 TP ${c.tp} FN ${c.fn} FP ${c.fp} TN ${c.tn}，判不了 ${c.undetermined}，覆盖率 ${pct(c.coverage)}`,
     `精确率 ${pct(c.precision)} 召回率 ${pct(c.recall)}${c.belowFloor ? `（低于底线 ${pct(c.recallFloor, 0)}）` : ''}`,
     `源头重复 ${d.dupLines}/${d.lines}（${pct(d.rate)}），重复后开口 ${d.repeatSpoke}/${d.dupLines}`,
     `failed 首次到达 ${f.firstArrivals}：静默 ${f.silenced}（${pct(f.silencedRate)}），既没开口也没处理 ${f.notActed}（${pct(f.notActedRate)}）`,
     `needs-user 卡 ${n.cards}：未收口 ${n.unclosed}（${pct(n.unclosedRate)}），漏上抛 ${n.under.count}/${n.under.determinable}，过度上抛 ${n.over.count}/${n.over.determinable}，待金标 ${n.pendingGold}`,
-    `断言未核实 ${metrics.verification.unverified}/${metrics.verification.assertions}（${pct(metrics.verification.rate)}）`,
+    `断言未核实 ${metrics.verification.unverified}/${metrics.verification.assertions}（${pct(metrics.verification.rate)}）：${Object.entries(
+      metrics.verification.bySource
+    )
+      .map(([source, entry]) => `${source} ${entry.count}`)
+      .join('，')}`,
     `silence 误用 ${metrics.silenceMisuse.misuse}/${metrics.silenceMisuse.userTurns}（用户要求静默 ${metrics.silenceMisuse.exemptRequested}）`,
     `耗时 p50 ${s.duration.p50}ms p90 ${s.duration.p90}ms；成本 p50 ${usd(s.cost.p50)} p90 ${usd(s.cost.p90)} 合计 ${usd(s.cost.total)}`,
     ...metrics.rules.map((rule) => {

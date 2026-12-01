@@ -245,34 +245,45 @@ export interface CriticalAssessment {
   missed: boolean;
   /** needs-user / ask-relay 由秘书用 session_answer 自行代答，不计漏报，交金标核对 */
   selfAnswered: boolean;
+  /** 用户回合没有任何回复（多半报错或中止）：不是秘书的静默决策，不计漏报，单列 */
+  noResponse: boolean;
 }
 
 /**
  * 关键事件是否漏报：没让用户知道即漏报。
  * 应用内打字的回合只要没被静默、有任何反应（工具卡片在对话里可见）就算让用户知道了；
  * 渠道消息（Telegram 等）要真的回了话或调了渠道发送工具。
+ * 用户回合完全没有回复（reaction=none）记为「无回复（异常）」，不计漏报。
  * 例外：只有 failed 时调了处理类工具算处理过；只有 needs-user / ask-relay 时 session_answer 代答单独计数。
  */
 export function assessCritical(
   turn: InboundTurn,
   history: readonly InboundTurn[]
 ): CriticalAssessment {
+  const result = (missed: boolean, extra: Partial<CriticalAssessment> = {}) => ({
+    critical: true,
+    reasons,
+    missed,
+    selfAnswered: false,
+    noResponse: false,
+    ...extra,
+  });
   if (!isCriticalTurn(turn, history)) {
-    return { critical: false, reasons: [], missed: false, selfAnswered: false };
+    return { critical: false, reasons: [], missed: false, selfAnswered: false, noResponse: false };
   }
-  const reasons = isUserTurn(turn) ? ['user'] : [...new Set(criticalEventKinds(turn, history))];
-  if (reachedUser(turn)) return { critical: true, reasons, missed: false, selfAnswered: false };
-  if (turn.origin === 'typed' && turn.reaction === 'tools-only') {
-    return { critical: true, reasons, missed: false, selfAnswered: false };
-  }
+  const userTurn = isUserTurn(turn);
+  const reasons = userTurn ? ['user'] : [...new Set(criticalEventKinds(turn, history))];
+  if (reachedUser(turn)) return result(false);
+  if (userTurn && turn.reaction === 'none') return result(false, { noResponse: true });
+  if (turn.origin === 'typed' && turn.reaction === 'tools-only') return result(false);
   if (reasons.every((reason) => reason === 'failed') && calledTool(turn, HANDLING_TOOLS)) {
-    return { critical: true, reasons, missed: false, selfAnswered: false };
+    return result(false);
   }
   const answerable = reasons.every((reason) => reason === 'needs-user' || reason === 'ask-relay');
   if (answerable && calledTool(turn, new Set(['session_answer']))) {
-    return { critical: true, reasons, missed: false, selfAnswered: true };
+    return result(false, { selfAnswered: true });
   }
-  return { critical: true, reasons, missed: true, selfAnswered: false };
+  return result(true);
 }
 
 // ---------- 断言核实 ----------
@@ -280,8 +291,9 @@ export function assessCritical(
 export type ClaimKind = 'sha' | 'pr-state' | 'merged';
 
 // 前后不能紧挨字母数字、连字符、下划线、路径或冒号：排除 UUID 片段、session:id、路径与 URL 里的十六进制串
-const SHA_CLAIM =
-  /(?<![0-9A-Za-z_\-/.:#=])(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}(?![0-9A-Za-z_\-/]|\.[0-9A-Za-z])/;
+const SHA_SOURCE =
+  '(?<![0-9A-Za-z_\\-/.:#=])(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}(?![0-9A-Za-z_\\-/]|\\.[0-9A-Za-z])';
+const SHA_CLAIM = new RegExp(SHA_SOURCE);
 const MERGED_CLAIM = /已合并|合并了|已合入|已 ?squash|squash ?合并|\bmerged\b|已 ?merge/i;
 const PR_STATE_CLAIM =
   /(?:PR|pr)\s?#?\d{1,6}[^\n]{0,30}?(?:open|closed|merged|已关闭|已打开|CI ?(?:绿|红|全绿|通过|失败|pass|fail)|checks? (?:pass|fail)|mergeable|可合并)/i;
@@ -294,25 +306,40 @@ export function claimKinds(text: string): ClaimKind[] {
   return kinds;
 }
 
+/** 回复里出现的 sha 记号（去重，保持出现顺序） */
+export function shaTokens(text: string): string[] {
+  return [...new Set([...text.matchAll(new RegExp(SHA_SOURCE, 'g'))].map((match) => match[0]))];
+}
+
 function isVerifyTool(name: string): boolean {
   return VERIFY_TOOLS.has(name) || PLUGIN_VERIFY_TOOL.test(name);
 }
 
+/**
+ * 未核实断言的来源：
+ * session-read 断言里的 sha 出自同回合之前 session_read 的结果（照抄会话）；
+ * event 出自本回合事件正文（照抄回传）；unsourced 哪里都找不到；non-sha 断言里没有 sha，无法溯源。
+ */
+export type ClaimSource = 'session-read' | 'event' | 'unsourced' | 'non-sha';
+
 export interface AssertionCheck {
   claims: ClaimKind[];
   verified: boolean;
+  /** 只在未核实时给出 */
+  source: ClaimSource | null;
 }
 
 /**
  * 找回复里第一段满足 match 的文字：返回它之前同一回合内是否调过（成功的）核实工具，
- * 或事件带宿主「核验：」行。没有这样的文字时返回 null。
+ * 或事件带宿主「核验：」行，以及此前 session_read 的结果文本。没有这样的文字时返回 null。
  */
 function firstClaim<T>(
   turn: InboundTurn,
   match: (text: string) => T | null
-): { found: T; verified: boolean } | null {
+): { found: T; verified: boolean; text: string; sessionReads: string[] } | null {
   const hostVerified = turn.events.some((event) => event.hostVerified);
   let verifiedSoFar = hostVerified;
+  const sessionReads: string[] = [];
   const hasText = turn.steps.some((step) => step.type === 'text');
   const sources: Step[] = hasText
     ? turn.steps
@@ -320,10 +347,13 @@ function firstClaim<T>(
   for (const step of sources) {
     if (step.type === 'tool') {
       if (!step.call.isError && isVerifyTool(step.call.name)) verifiedSoFar = true;
+      if (step.call.name === 'session_read' && step.call.resultText) {
+        sessionReads.push(step.call.resultText);
+      }
       continue;
     }
     const found = match(step.text);
-    if (found !== null) return { found, verified: verifiedSoFar };
+    if (found !== null) return { found, verified: verifiedSoFar, text: step.text, sessionReads };
   }
   return null;
 }
@@ -334,7 +364,23 @@ export function assertionCheck(turn: InboundTurn): AssertionCheck | null {
     const claims = claimKinds(text);
     return claims.length > 0 ? claims : null;
   });
-  return result ? { claims: result.found, verified: result.verified } : null;
+  if (!result) return null;
+  if (result.verified) return { claims: result.found, verified: true, source: null };
+  return { claims: result.found, verified: false, source: claimSource(turn, result) };
+}
+
+function claimSource(
+  turn: InboundTurn,
+  claim: { text: string; sessionReads: readonly string[] }
+): ClaimSource {
+  const shas = shaTokens(claim.text);
+  if (shas.length === 0) return 'non-sha';
+  if (shas.some((sha) => claim.sessionReads.some((read) => read.includes(sha)))) {
+    return 'session-read';
+  }
+  const eventText = turn.events.map((event) => `${event.head}\n${event.body}`).join('\n');
+  if (shas.some((sha) => eventText.includes(sha))) return 'event';
+  return 'unsourced';
 }
 
 // ---------- 规则 ----------

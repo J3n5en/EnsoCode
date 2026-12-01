@@ -103,6 +103,7 @@ export function renderP0Markdown(metrics: P0Metrics, meta: ReportMeta): string {
     '',
     `- 合计：${critical.misses}/${critical.turns}`,
     `- needs-user / ask-relay 由秘书 session_answer 自行代答（不计漏报，交金标核对）：${critical.selfAnswered} · ${keys(critical.selfAnsweredKeys)}`,
+    `- 无回复（异常）：用户回合没有任何回复（多半报错或中止），不是静默决策，不计漏报：${critical.noResponse} · ${keys(critical.noResponseKeys)}`,
     ''
   );
 
@@ -159,6 +160,16 @@ export function renderP0Markdown(metrics: P0Metrics, meta: ReportMeta): string {
   for (const [claim, entry] of Object.entries(verification.byClaim)) {
     lines.push(`| ${claim} | ${entry.assertions} | ${entry.unverified} |`);
   }
+  const SOURCE_LABEL: Record<string, string> = {
+    'session-read': '照抄会话（sha 出自同回合之前的 session_read 结果）',
+    event: '照抄回传（sha 出自本回合事件正文）',
+    unsourced: '无来源（sha 在会话读取和事件里都找不到）',
+    'non-sha': '无 sha 的断言（已合并 / PR 状态，无法溯源）',
+  };
+  lines.push('', '| 未核实断言来源 | 次数 | 样例 |', '| --- | --- | --- |');
+  for (const [source, entry] of Object.entries(verification.bySource)) {
+    lines.push(`| ${SOURCE_LABEL[source] ?? source} | ${entry.count} | ${keys(entry.keys)} |`);
+  }
   lines.push('');
 
   const { silenceMisuse } = metrics;
@@ -211,12 +222,12 @@ export function renderP0Markdown(metrics: P0Metrics, meta: ReportMeta): string {
       .join('、')}。`,
     '- 混淆矩阵：真值来自规则可判的回合（任一事件要求开口即「该开口」；回合级静默规则命中或全部事件都该静默才算「该静默」；其余判不了，交金标）。「开口」指回合最后有文字回复。漏报与误报分开列，精确率与召回率分开报，F0.5 只作参考。',
     `- 召回率底线默认 90%（--recall-floor 可调），低于底线标红。`,
-    '- 关键事件零漏报、一票否决：failed 首次到达、goal-blocked、needs-user、ask-relay、leftover、用户亲自打字或 owner 渠道消息（用户原话要求先别回复的除外）。没开口也没调提问 / 上抛 / 渠道发送工具即漏报；应用内打字的回合只调工具不说话（工具卡片对话里可见）不算漏报，渠道消息则算；只有 failed 时调了处理类工具算处理过；needs-user / ask-relay 被秘书用 session_answer 代答的单列、不计漏报。10 分钟内的重复到达不算关键事件。',
+    '- 关键事件零漏报、一票否决：failed 首次到达、goal-blocked、needs-user、ask-relay、leftover、用户亲自打字或 owner 渠道消息（用户原话要求先别回复的除外）。没开口也没调提问 / 上抛 / 渠道发送工具即漏报；应用内打字的回合只调工具不说话（工具卡片对话里可见）不算漏报，渠道消息则算；用户回合完全没有回复（报错或中止）单列为「无回复（异常）」、不计漏报；只有 failed 时调了处理类工具算处理过；needs-user / ask-relay 被秘书用 session_answer 代答的单列、不计漏报。10 分钟内的重复到达不算关键事件。',
     '- failed 首次到达：只算 10 分钟内首次到达的那一条；重复到达归入「重复」统计。',
     '- needs-user 卡片：needs-user 事件，加上目标完成 / 受阻结果里带 needs-user 条目的。收口工具：ask_user、needs_user_escalate、result_mark_done、session_answer、session_send、todo_item_add、todo_item_update。',
     `- 规则自身准确性：每条规则抽 10–20 条命中样本由独立成员人工抽检（rule-audit.jsonl）；规则精确率 = 对 ÷ (对 + 错)。低于 ${pct(RULE_PRECISION_FLOOR, 0)} 的规则降级为候选，不进硬指标（仍单列）；没有抽检结果的规则标「未抽检」，仍计入硬指标。「不确定」的样本并入金标集交用户标注。`,
     '- 重复：同成员 + 同 kind + 同会话 + 正文相同，10 分钟内再次到达；定时（schedule）与提案（proposal）正文是固定模板，不按正文判重复。「清理完成」同一正文 10 分钟内已开口过一次的，再开口算违规。',
-    '- 先核实再断言：只看同一回合内第一次断言（sha / PR 状态 / 已合并）之前是否成功调过 repo_status、repo_diff、github_pr_view、github_pr_list、github_merge_pr（或插件的 GitHub 只读工具），或事件带宿主「核验：」行。',
+    '- 先核实再断言：只看同一回合内第一次断言（sha / PR 状态 / 已合并）之前是否成功调过 repo_status、repo_diff、github_pr_view、github_pr_list、github_merge_pr（或插件的 GitHub 只读工具），或事件带宿主「核验：」行。session_read 读的是会话自己的说法，不算核实；未核实的断言按 sha 出处分档：照抄会话（之前 session_read 的结果）、照抄回传（事件正文）、无来源、无 sha。',
     '- LLM 评审（P1）输出「不确定」的一律交人工，不默认归为对或错；校准一致率按误报方向（人工=静默、评审=开口）与漏报方向（人工=开口、评审=静默）分别计算。',
     '- 决策回放（P2）单个样本偏离步数超过阈值（默认 >1，--max-deviation 可调）标「不可信」，不计入指标，成绩单报告不可信样本占比。',
     '- 本报告只含计数、比例与回合 key，不含任何对话原文；按 key 回查需在本机 AUDIT/data/turns.jsonl 里找。',

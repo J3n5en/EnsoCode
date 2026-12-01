@@ -401,6 +401,13 @@ describe('isCriticalTurn / assessCritical', () => {
     );
     expect(replied.missed).toBe(false);
   });
+
+  it('用户回合完全没有回复记为异常、不计漏报；系统关键事件没回复仍是漏报', () => {
+    const none = assessCritical(turn({ origin: 'typed', rawText: '在吗', reaction: 'none' }), []);
+    expect(none).toMatchObject({ critical: true, missed: false, noResponse: true });
+    const system = assessCritical(turn({ events: [ev('ask-relay')], reaction: 'none' }), []);
+    expect(system).toMatchObject({ missed: true, noResponse: false });
+  });
 });
 
 describe('assertionCheck', () => {
@@ -423,6 +430,7 @@ describe('assertionCheck', () => {
     expect(assertionCheck(withSteps([tool('repo_status'), text('main 在 3fa9c1e')]))).toEqual({
       claims: ['sha'],
       verified: true,
+      source: null,
     });
     expect(
       assertionCheck(withSteps([text('main 在 3fa9c1e'), tool('repo_status')]))?.verified
@@ -432,5 +440,20 @@ describe('assertionCheck', () => {
     ).toBe(false);
     expect(assertionCheck(withSteps([text('已合并')], true))?.verified).toBe(true);
     expect(assertionCheck(withSteps([text('好的')]))).toBeNull();
+  });
+
+  it('未核实断言按 sha 出处分档：照抄会话 / 照抄回传 / 无来源 / 无 sha', () => {
+    const read = tool('session_read', { resultText: '提交 3fa9c1e 已推送' });
+    expect(assertionCheck(withSteps([read, text('提交 3fa9c1e 已推送')]))?.source).toBe(
+      'session-read'
+    );
+    // session_read 在断言之后不算出处
+    const late = turn({
+      events: [ev('goal-complete', { body: 'commits 3fa9c1e' })],
+      steps: [text('提交 3fa9c1e'), read],
+    });
+    expect(assertionCheck(late)?.source).toBe('event');
+    expect(assertionCheck(withSteps([text('提交 abc1234')]))?.source).toBe('unsourced');
+    expect(assertionCheck(withSteps([read, text('已合并')]))?.source).toBe('non-sha');
   });
 });

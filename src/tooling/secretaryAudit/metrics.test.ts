@@ -185,6 +185,20 @@ describe('computeP0Metrics', () => {
     const { verification } = computeP0Metrics(turns);
     expect(verification).toMatchObject({ assertions: 2, unverified: 1 });
     expect(verification.byClaim.sha).toEqual({ assertions: 1, unverified: 1 });
+    expect(verification.bySource.unsourced.count).toBe(1);
+    expect(verification.bySource['session-read'].count).toBe(0);
+  });
+
+  it('用户回合无回复单列为异常，不进关键漏报', () => {
+    const none = turn({ origin: 'typed', rawText: '在吗', reaction: 'none' });
+    const { critical } = computeP0Metrics([none]);
+    expect(critical).toMatchObject({
+      turns: 1,
+      misses: 0,
+      veto: false,
+      noResponse: 1,
+      noResponseKeys: [none.key],
+    });
   });
 
   it('速度与成本按系统回合统计，并按反应分开合计', () => {

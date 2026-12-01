@@ -8,6 +8,7 @@ import {
   assessCritical,
   CLOSING_TOOLS,
   type ClaimKind,
+  type ClaimSource,
   calledSilence,
   calledTool,
   type Decision,
@@ -97,6 +98,9 @@ export interface P0Metrics {
     missKeys: string[];
     selfAnswered: number;
     selfAnsweredKeys: string[];
+    /** 用户回合完全没有回复（异常），不计漏报 */
+    noResponse: number;
+    noResponseKeys: string[];
     byReason: Record<string, { turns: number; misses: number }>;
   };
   duplicates: {
@@ -133,6 +137,8 @@ export interface P0Metrics {
     unverified: number;
     rate: number | null;
     byClaim: Record<ClaimKind, { assertions: number; unverified: number }>;
+    /** 未核实断言按来源分档 */
+    bySource: Record<ClaimSource, { count: number; keys: string[] }>;
     unverifiedKeys: string[];
   };
   silenceMisuse: {
@@ -469,6 +475,8 @@ export function computeP0Metrics(
     missKeys: [],
     selfAnswered: 0,
     selfAnsweredKeys: [],
+    noResponse: 0,
+    noResponseKeys: [],
     byReason: {},
   };
   const duplicates: P0Metrics['duplicates'] = {
@@ -509,6 +517,12 @@ export function computeP0Metrics(
       'pr-state': { assertions: 0, unverified: 0 },
       merged: { assertions: 0, unverified: 0 },
     },
+    bySource: {
+      'session-read': { count: 0, keys: [] },
+      event: { count: 0, keys: [] },
+      unsourced: { count: 0, keys: [] },
+      'non-sha': { count: 0, keys: [] },
+    },
     unverifiedKeys: [],
   };
   const silenceMisuse: P0Metrics['silenceMisuse'] = {
@@ -548,6 +562,10 @@ export function computeP0Metrics(
       if (assessment.selfAnswered) {
         critical.selfAnswered += 1;
         pushKey(critical.selfAnsweredKeys, turn.key);
+      }
+      if (assessment.noResponse) {
+        critical.noResponse += 1;
+        pushKey(critical.noResponseKeys, turn.key);
       }
       for (const reason of assessment.reasons) {
         const entry = critical.byReason[reason] ?? { turns: 0, misses: 0 };
@@ -665,6 +683,11 @@ export function computeP0Metrics(
         if (!check.verified) {
           verification.unverified += 1;
           pushKey(verification.unverifiedKeys, turn.key);
+          if (check.source) {
+            const bucket = verification.bySource[check.source];
+            bucket.count += 1;
+            pushKey(bucket.keys, turn.key);
+          }
         }
         for (const claim of check.claims) {
           verification.byClaim[claim].assertions += 1;
