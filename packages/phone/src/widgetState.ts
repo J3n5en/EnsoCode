@@ -4,7 +4,22 @@ import {
   type PairSessionActivity,
   pairSessionActivity,
 } from '@shared/pair/sessionActivity';
-import type { NativeWidgetSessionItem, NativeWidgetSnapshot } from './nativeBridge';
+import type {
+  NativeWidgetSecretaryItem,
+  NativeWidgetSessionItem,
+  NativeWidgetSnapshot,
+} from './nativeBridge';
+
+/** 小组件展示的前 N 个秘书上限（按侧栏顺序） */
+export const MAX_WIDGET_SECRETARIES = 4;
+const DEFAULT_SECRETARY_AVATAR_COLOR = '#7c5cff';
+const HEX_COLOR_RE = /^#[0-9a-f]{6}$/iu;
+
+export interface WidgetSecretaryAvatarSpec {
+  secretaryId: string;
+  fileName: string;
+  localImageUrl: string;
+}
 
 /** 前端推送到 iOS 小组件 / 灵动岛的状态快照聚合器（纯函数，便于单测） */
 export interface PhoneWidgetInput {
@@ -15,6 +30,7 @@ export interface PhoneWidgetInput {
   catalog: CatalogEntry[];
   activeId: string | null;
   activeDetail?: string | null;
+  secretaries?: NativeWidgetSecretaryItem[];
   now?: number;
 }
 
@@ -128,6 +144,7 @@ export function buildWidgetSnapshotFromCatalog(input: PhoneWidgetInput): NativeW
     activeDetail,
     startedAt: runningCount > 0 ? (focus?.updatedAt ?? now) : null,
     sessions,
+    ...(input.secretaries !== undefined ? { secretaries: input.secretaries } : {}),
     updatedAt: now,
   };
 }
@@ -223,15 +240,209 @@ function activeIdOf(parsed: unknown): string | null {
   return typeof id === 'string' && id ? id : null;
 }
 
+interface DeskSecretarySummary {
+  id: string;
+  projectId: string | null;
+  name: string | null;
+  avatarColor: string | null;
+  imageVersion: number;
+  imageHash: string | null;
+  order: number;
+}
+
+interface DeskSecretaryStateSnapshot {
+  enabled: boolean;
+  projectId: string | null;
+  name: string | null;
+  avatarColor: string | null;
+  imageVersion: number;
+  imageHash: string | null;
+  hasProfile: boolean;
+  needsYou: number;
+  running: number;
+}
+
+function unwrapCachedValue(raw: unknown): unknown {
+  if (isRecord(raw) && isRecord(raw.__ensoCached) && 'v' in raw.__ensoCached) {
+    return raw.__ensoCached.v;
+  }
+  return raw;
+}
+
+function normalizeAvatarColor(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return HEX_COLOR_RE.test(trimmed) ? trimmed.toLowerCase() : null;
+}
+
+function parseAvatarMeta(raw: unknown): {
+  color: string | null;
+  imageVersion: number;
+  imageHash: string | null;
+} {
+  if (!isRecord(raw)) return { color: null, imageVersion: 0, imageHash: null };
+  const color = normalizeAvatarColor(raw.color);
+  const version =
+    typeof raw.imageVersion === 'number' &&
+    Number.isFinite(raw.imageVersion) &&
+    raw.imageVersion > 0
+      ? Math.floor(raw.imageVersion)
+      : 0;
+  const hash =
+    typeof raw.imageHash === 'string' && raw.imageHash.trim() ? raw.imageHash.trim() : null;
+  return { color, imageVersion: version, imageHash: hash };
+}
+
+function sanitizeFileSegment(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
+}
+
+/** 生成 App Group `widget-avatars/` 下的安全单段文件名，带版本与哈希确保换图自动刷新 */
+export function widgetSecretaryAvatarFileName(
+  secretaryId: string,
+  imageVersion: number,
+  imageHash?: string | null
+): string {
+  const safeId = sanitizeFileSegment(secretaryId) || 'default';
+  const safeHash = imageHash ? sanitizeFileSegment(imageHash).slice(0, 16) : '';
+  return safeHash
+    ? `sec-${safeId}-v${imageVersion}-${safeHash}.img`
+    : `sec-${safeId}-v${imageVersion}.img`;
+}
+
+/** 构造与 `@shared/localImage` `secretaryAvatarUrl` 同口径的原始 `local-image://` 地址 */
+function secretaryAvatarLocalUrl(
+  secretaryId: string,
+  imageVersion: number,
+  imageHash?: string | null
+): string {
+  const hashPart = imageHash ? `&h=${encodeURIComponent(imageHash)}` : '';
+  return `local-image://secretary-avatar/avatar.png?v=${imageVersion}${hashPart}&s=${encodeURIComponent(secretaryId)}`;
+}
+
+function parseSecretarySummaryList(raw: unknown): DeskSecretarySummary[] | null {
+  const unwrapped = unwrapCachedValue(raw);
+  if (!Array.isArray(unwrapped)) return null;
+  const seen = new Set<string>();
+  const out: DeskSecretarySummary[] = [];
+  for (let i = 0; i < unwrapped.length; i += 1) {
+    const item = unwrapped[i];
+    if (!isRecord(item) || typeof item.id !== 'string' || !item.id.trim()) continue;
+    const id = item.id.trim();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const avatar = parseAvatarMeta(item.avatar);
+    out.push({
+      id,
+      projectId: typeof item.projectId === 'string' && item.projectId ? item.projectId : null,
+      name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : null,
+      avatarColor: avatar.color,
+      imageVersion: avatar.imageVersion,
+      imageHash: avatar.imageHash,
+      order: typeof item.order === 'number' && Number.isFinite(item.order) ? item.order : i,
+    });
+  }
+  out.sort((a, b) => a.order - b.order);
+  return out;
+}
+
+function parseSecretaryState(
+  raw: unknown,
+  fallbackId?: string
+): { id: string; state: DeskSecretaryStateSnapshot } | null {
+  const unwrapped = unwrapCachedValue(raw);
+  if (!isRecord(unwrapped)) return null;
+  if ('__ensoReread' in unwrapped) return null;
+  const id =
+    typeof unwrapped.secretaryId === 'string' && unwrapped.secretaryId.trim()
+      ? unwrapped.secretaryId.trim()
+      : fallbackId?.trim() || '';
+  if (!id) return null;
+  const profile = isRecord(unwrapped.profile) ? unwrapped.profile : null;
+  const avatar = parseAvatarMeta(profile?.avatar);
+  const board = isRecord(unwrapped.board) ? unwrapped.board : null;
+  const needsYou = Array.isArray(board?.needsYou) ? board.needsYou.length : 0;
+  let running = 0;
+  if (Array.isArray(board?.running)) {
+    for (const card of board.running) {
+      if (isRecord(card) && card.kind === 'session' && card.state === 'queued') continue;
+      running += 1;
+    }
+  }
+  return {
+    id,
+    state: {
+      enabled: unwrapped.enabled !== false,
+      projectId:
+        typeof unwrapped.projectId === 'string' && unwrapped.projectId ? unwrapped.projectId : null,
+      name: typeof profile?.name === 'string' && profile.name.trim() ? profile.name.trim() : null,
+      avatarColor: avatar.color,
+      imageVersion: avatar.imageVersion,
+      imageHash: avatar.imageHash,
+      hasProfile: profile !== null,
+      needsYou,
+      running,
+    },
+  };
+}
+
+function sameSecretaryList(
+  a: readonly DeskSecretarySummary[],
+  b: readonly DeskSecretarySummary[]
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      !x ||
+      !y ||
+      x.id !== y.id ||
+      x.projectId !== y.projectId ||
+      x.name !== y.name ||
+      x.avatarColor !== y.avatarColor ||
+      x.imageVersion !== y.imageVersion ||
+      x.imageHash !== y.imageHash ||
+      x.order !== y.order
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameSecretaryState(
+  a: DeskSecretaryStateSnapshot | undefined,
+  b: DeskSecretaryStateSnapshot
+): boolean {
+  if (!a) return false;
+  return (
+    a.enabled === b.enabled &&
+    a.projectId === b.projectId &&
+    a.name === b.name &&
+    a.avatarColor === b.avatarColor &&
+    a.imageVersion === b.imageVersion &&
+    a.imageHash === b.imageHash &&
+    a.hasProfile === b.hasProfile &&
+    a.needsYou === b.needsYou &&
+    a.running === b.running
+  );
+}
+
 /**
  * 完整版（Desk 模式）小组件与灵动岛状态追踪器：
  * - 从 `conversations:read` / `settings:read` / `source-authority:read` / `conversations:patch` 维护会话与项目元数据
+ * - 从 `secretary:list` / `secretary:list-changed` / `secretary:get-state` / `secretary:state-changed` 维护前 4 个秘书信息与头像版本
  * - 从 `agent:event`（snapshot / status / approval-* / ask-* / turn-*）实时跟踪运行中与待确认状态
  */
 export class DeskWidgetTracker {
   private projects = new Map<string, string>();
   private conversations = new Map<string, DeskConversationRow>();
   private live = new Map<string, LiveSessionRuntime>();
+  private secretaryEnabled: boolean | null = null;
+  private secretaryListKnown = false;
+  private secretaries: DeskSecretarySummary[] = [];
+  private secretaryStates = new Map<string, DeskSecretaryStateSnapshot>();
   /** conversations:read 里桌面当前选中的会话 */
   activeConversationId: string | null = null;
 
@@ -242,9 +453,16 @@ export class DeskWidgetTracker {
       if (!isRecord(parsed)) return false;
       const ensoSettings = isRecord(parsed['enso-settings']) ? parsed['enso-settings'] : parsed;
       const state = isRecord(ensoSettings.state) ? ensoSettings.state : ensoSettings;
-      const projects = state.projects;
-      if (!Array.isArray(projects)) return false;
       let changed = false;
+      if (
+        typeof state.secretaryEnabled === 'boolean' &&
+        this.secretaryEnabled !== state.secretaryEnabled
+      ) {
+        this.secretaryEnabled = state.secretaryEnabled;
+        changed = true;
+      }
+      const projects = state.projects;
+      if (!Array.isArray(projects)) return changed;
       for (const proj of projects) {
         if (!isRecord(proj) || typeof proj.id !== 'string') continue;
         const name =
@@ -256,6 +474,72 @@ export class DeskWidgetTracker {
         }
       }
       return changed;
+    } catch {
+      return false;
+    }
+  }
+
+  ingestSecretaryListJson(json: string | undefined): boolean {
+    if (!json) return false;
+    try {
+      const list = parseSecretarySummaryList(JSON.parse(json));
+      if (!list) return false;
+      const changed = !this.secretaryListKnown || !sameSecretaryList(this.secretaries, list);
+      this.secretaryListKnown = true;
+      this.secretaries = list;
+      const keep = new Set(list.map((entry) => entry.id));
+      for (const id of [...this.secretaryStates.keys()]) {
+        if (!keep.has(id)) this.secretaryStates.delete(id);
+      }
+      return changed;
+    } catch {
+      return false;
+    }
+  }
+
+  applySecretaryListChangedPayload(payloadJson: string): boolean {
+    try {
+      const args: unknown = JSON.parse(payloadJson);
+      const raw = Array.isArray(args) ? args[0] : args;
+      const list = parseSecretarySummaryList(raw);
+      if (!list) return false;
+      const changed = !this.secretaryListKnown || !sameSecretaryList(this.secretaries, list);
+      this.secretaryListKnown = true;
+      this.secretaries = list;
+      const keep = new Set(list.map((entry) => entry.id));
+      for (const id of [...this.secretaryStates.keys()]) {
+        if (!keep.has(id)) this.secretaryStates.delete(id);
+      }
+      return changed;
+    } catch {
+      return false;
+    }
+  }
+
+  ingestSecretaryStateJson(json: string | undefined, fallbackId?: string): boolean {
+    if (!json) return false;
+    try {
+      const parsed = parseSecretaryState(JSON.parse(json), fallbackId);
+      if (!parsed) return false;
+      const prev = this.secretaryStates.get(parsed.id);
+      if (sameSecretaryState(prev, parsed.state)) return false;
+      this.secretaryStates.set(parsed.id, parsed.state);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  applySecretaryStateChangedPayload(payloadJson: string): boolean {
+    try {
+      const args: unknown = JSON.parse(payloadJson);
+      const raw = Array.isArray(args) ? args[0] : args;
+      const parsed = parseSecretaryState(raw);
+      if (!parsed) return false;
+      const prev = this.secretaryStates.get(parsed.id);
+      if (sameSecretaryState(prev, parsed.state)) return false;
+      this.secretaryStates.set(parsed.id, parsed.state);
+      return true;
     } catch {
       return false;
     }
@@ -565,6 +849,80 @@ export class DeskWidgetTracker {
     return { title, projectName: this.projectNameOf(row, fallbackProject) };
   }
 
+  private resolvedTopSecretaries(): {
+    item: NativeWidgetSecretaryItem;
+    avatarSpec: WidgetSecretaryAvatarSpec | null;
+  }[] {
+    if (this.secretaryEnabled === false) return [];
+    const top = this.secretaries.slice(0, MAX_WIDGET_SECRETARIES);
+    const out: {
+      item: NativeWidgetSecretaryItem;
+      avatarSpec: WidgetSecretaryAvatarSpec | null;
+    }[] = [];
+
+    for (const summary of top) {
+      const state = this.secretaryStates.get(summary.id);
+      if (state && !state.enabled) continue;
+      const projectId = state?.projectId ?? summary.projectId;
+      const name = state?.name ?? summary.name ?? '秘书';
+      const avatarColor =
+        (state?.hasProfile ? state.avatarColor : null) ??
+        summary.avatarColor ??
+        DEFAULT_SECRETARY_AVATAR_COLOR;
+      const imageVersion = state?.hasProfile ? state.imageVersion : summary.imageVersion;
+      const imageHash = state?.hasProfile ? state.imageHash : summary.imageHash;
+      const fileName =
+        imageVersion > 0
+          ? widgetSecretaryAvatarFileName(summary.id, imageVersion, imageHash)
+          : null;
+      const avatarSpec =
+        fileName && imageVersion > 0
+          ? {
+              secretaryId: summary.id,
+              fileName,
+              localImageUrl: secretaryAvatarLocalUrl(summary.id, imageVersion, imageHash),
+            }
+          : null;
+
+      let unread = false;
+      let ownRunning = 0;
+      if (projectId) {
+        for (const [cid, row] of this.conversations) {
+          if (row.projectId !== projectId || row.archived === true) continue;
+          if (typeof row.parentId === 'string' && row.parentId) continue;
+          if (row.unread === true) unread = true;
+          const rt = this.live.get(cid);
+          const status = rt?.status ?? (typeof row.status === 'string' ? row.status : 'idle');
+          if (status === 'running' || this.backgroundRunning(cid)) ownRunning += 1;
+        }
+      }
+
+      out.push({
+        item: {
+          id: summary.id,
+          name,
+          avatarColor,
+          avatarFile: fileName,
+          needsYou: state?.needsYou ?? 0,
+          running: Math.max(state?.running ?? 0, ownRunning),
+          unread,
+        },
+        avatarSpec,
+      });
+    }
+    return out;
+  }
+
+  /** 当前前 4 个秘书中需要同步到 iOS App Group 的自定义头像列表 */
+  avatarSpecs(): WidgetSecretaryAvatarSpec[] {
+    if (this.secretaryEnabled === false || !this.secretaryListKnown) return [];
+    const specs: WidgetSecretaryAvatarSpec[] = [];
+    for (const entry of this.resolvedTopSecretaries()) {
+      if (entry.avatarSpec) specs.push(entry.avatarSpec);
+    }
+    return specs;
+  }
+
   buildSnapshot(params: {
     deviceLabel: string;
     connectionState: string;
@@ -623,6 +981,13 @@ export class DeskWidgetTracker {
       });
     }
 
+    const secretaries =
+      this.secretaryEnabled === false
+        ? []
+        : this.secretaryListKnown
+          ? this.resolvedTopSecretaries().map((entry) => entry.item)
+          : undefined;
+
     const base = buildWidgetSnapshotFromCatalog({
       deviceLabel: params.deviceLabel,
       connectionState: params.connectionState,
@@ -630,6 +995,7 @@ export class DeskWidgetTracker {
       rttMs: params.rttMs,
       catalog,
       activeId: null,
+      secretaries,
       now,
     });
 

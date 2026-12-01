@@ -12,14 +12,22 @@ import { IPC_CHANNELS } from '@shared/types/ipc';
 import type { ConnState } from '../client';
 import { pickActive } from '../deviceList';
 import { installKeyboardInset } from '../keyboard';
-import { parseSessionFromSearch, parseSessionId, takeStashedSessionId } from '../launchSession';
+import {
+  parseSecretaryFromSearch,
+  parseSecretaryId,
+  parseSessionFromSearch,
+  parseSessionId,
+  takeStashedSessionId,
+} from '../launchSession';
 import {
   hasNativeDeskProxy,
   hasNativePip,
   hasNativePush,
+  hasNativeWidgetAvatarSync,
   type NativePipAspect,
   type NativePipStatus,
   pushNativePipState,
+  pushNativeWidgetAvatar,
   pushNativeWidgetState,
   registerNativeDeskFetcher,
   resolveNativePushGatewayOrigin,
@@ -243,7 +251,9 @@ async function main(): Promise<void> {
   void requestPersistence();
   void syncPairedMark(true);
   const urlSession = parseSessionFromSearch(location.search);
+  const urlSecretary = parseSecretaryFromSearch(location.search);
   if (params.has('session')) params.delete('session');
+  if (params.has('secretary')) params.delete('secretary');
   if (params.get('device') !== device.pairId) {
     params.set('device', device.pairId);
   }
@@ -336,6 +346,18 @@ async function main(): Promise<void> {
   const schedulePipSync = () => {
     if (deskPip) pipSync.schedule();
   };
+  const syncedWidgetAvatars = new Set<string>();
+  const inFlightWidgetAvatars = new Set<string>();
+  let syncWidgetAvatars: (() => void) | null = null;
+  const parseSecretaryIdFromInvokePayload = (payload: string): string | undefined => {
+    try {
+      const parsed: unknown = JSON.parse(payload);
+      if (Array.isArray(parsed) && typeof parsed[0] === 'string' && parsed[0].trim()) {
+        return parsed[0].trim();
+      }
+    } catch {}
+    return undefined;
+  };
   const syncNativeDeskWidget = (ingestReads = false) => {
     if (ingestReads) {
       const settingsJson = reads.get(`${IPC_CHANNELS.SETTINGS_READ}\0[]`)?.json;
@@ -346,6 +368,14 @@ async function main(): Promise<void> {
         tracker.ingestSourceAuthorityJson(authorityJson);
         tracker.ingestConversationsJson(conversationsJson);
       }
+      const secretaryListJson = reads.get(`${IPC_CHANNELS.SECRETARY_LIST}\0[]`)?.json;
+      if (secretaryListJson) deskWidget.ingestSecretaryListJson(secretaryListJson);
+      const statePrefix = `${IPC_CHANNELS.SECRETARY_GET_STATE}\0`;
+      for (const [key, entry] of reads) {
+        if (!key.startsWith(statePrefix)) continue;
+        const fallbackId = parseSecretaryIdFromInvokePayload(key.slice(statePrefix.length));
+        deskWidget.ingestSecretaryStateJson(entry.json, fallbackId);
+      }
     }
     pushNativeWidgetState(
       deskWidget.buildSnapshot({
@@ -355,6 +385,7 @@ async function main(): Promise<void> {
         rttMs: link.rttMs,
       })
     );
+    syncWidgetAvatars?.();
     schedulePipSync();
   };
   const publishLink = (next: typeof link) => {
@@ -581,6 +612,12 @@ async function main(): Promise<void> {
           if (deskWidget.applyConversationsPatchPayload(payload)) syncNativeDeskWidget();
           if (deskPip?.applyConversationsPatchPayload(payload)) schedulePipSync();
         });
+        frame.on(IPC_CHANNELS.SECRETARY_LIST_CHANGED, (payload) => {
+          if (deskWidget.applySecretaryListChangedPayload(payload)) syncNativeDeskWidget();
+        });
+        frame.on(IPC_CHANNELS.SECRETARY_STATE_CHANGED, (payload) => {
+          if (deskWidget.applySecretaryStateChangedPayload(payload)) syncNativeDeskWidget();
+        });
       }
       return {
         invoke: (channel, payload) => {
@@ -617,6 +654,23 @@ async function main(): Promise<void> {
             channel === IPC_CHANNELS.SOURCE_AUTHORITY_READ
           )
             void result.then(() => syncNativeDeskWidget(true));
+          if (channel === IPC_CHANNELS.SECRETARY_LIST) {
+            void result.then(
+              (json) => {
+                if (deskWidget.ingestSecretaryListJson(json)) syncNativeDeskWidget();
+              },
+              () => {}
+            );
+          }
+          if (channel === IPC_CHANNELS.SECRETARY_GET_STATE) {
+            const fallbackId = parseSecretaryIdFromInvokePayload(payload);
+            void result.then(
+              (json) => {
+                if (deskWidget.ingestSecretaryStateJson(json, fallbackId)) syncNativeDeskWidget();
+              },
+              () => {}
+            );
+          }
           return result;
         },
         send: frame.send,
@@ -723,6 +777,31 @@ async function main(): Promise<void> {
   };
   if (launchSessionId) focusSession(launchSessionId);
 
+  /**
+   * iOS 小组件点击秘书头像：带唯一 requestId 保护性重发，渲染端按 requestId 幂等去重，
+   * 避免冷启动 iframe 尚未完成 bind 丢事件，同时保证无对话时不会重复新建多条会话。
+   */
+  let openSecretaryGen = 0;
+  let openSecretarySeq = 0;
+  const openSecretaryInDesk = (secretaryId: string) => {
+    const gen = ++openSecretaryGen;
+    const requestId = `wsec-${Date.now()}-${++openSecretarySeq}`;
+    const started = Date.now();
+    let sent = 0;
+    const tick = () => {
+      if (gen !== openSecretaryGen) return;
+      if (!attached.main) {
+        if (Date.now() - started < 60_000) window.setTimeout(tick, 500);
+        return;
+      }
+      attached.main.emit(IPC_CHANNELS.SECRETARY_OPEN_CONVERSATION, [{ secretaryId, requestId }]);
+      sent += 1;
+      if (sent < 3) window.setTimeout(tick, sent === 1 ? 1000 : 3000);
+    };
+    tick();
+  };
+  if (urlSecretary) openSecretaryInDesk(urlSecretary);
+
   /** 电脑报来的清单 id 与中继内置的一致时，renderer 产物直接从中继取（按清单校验） */
   let relay: RelayBundle | null = null;
   const fetchDeskAsset = async (path: string): Promise<DeskAsset> => {
@@ -764,6 +843,28 @@ async function main(): Promise<void> {
   const fetchDeskResource = (path: string): Promise<DeskAsset> =>
     path.startsWith('li/') ? fetchDeskImage(path) : fetchDeskAsset(path);
 
+  syncWidgetAvatars = () => {
+    if (!hasNativeWidgetAvatarSync() || link.state !== 'online') return;
+    for (const spec of deskWidget.avatarSpecs()) {
+      if (syncedWidgetAvatars.has(spec.fileName) || inFlightWidgetAvatars.has(spec.fileName)) {
+        continue;
+      }
+      inFlightWidgetAvatars.add(spec.fileName);
+      const tunnelPath = `li/${encodeURIComponent(spec.localImageUrl)}`;
+      void fetchDeskImage(tunnelPath)
+        .then((asset) => {
+          if (asset.status === 200 && asset.body.byteLength > 0) {
+            pushNativeWidgetAvatar(spec.fileName, asset.body);
+            syncedWidgetAvatars.add(spec.fileName);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          inFlightWidgetAvatars.delete(spec.fileName);
+        });
+    }
+  };
+
   if (nativeDeskProxy) {
     registerNativeDeskFetcher(fetchDeskResource);
   }
@@ -771,6 +872,11 @@ async function main(): Promise<void> {
     const detail = (event as CustomEvent<{ sessionId?: unknown }>).detail;
     const sessionId = parseSessionId(detail?.sessionId);
     if (sessionId) focusSession(sessionId);
+  });
+  window.addEventListener('enso:open-secretary', (event) => {
+    const detail = (event as CustomEvent<{ secretaryId?: unknown }>).detail;
+    const secretaryId = parseSecretaryId(detail?.secretaryId);
+    if (secretaryId) openSecretaryInDesk(secretaryId);
   });
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.addEventListener('message', (event) => {

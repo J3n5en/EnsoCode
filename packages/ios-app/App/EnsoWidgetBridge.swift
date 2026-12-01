@@ -1,6 +1,8 @@
 import ActivityKit
 import EnsoCore
 import Foundation
+import ImageIO
+import UIKit
 import WidgetKit
 
 /// 负责把前端推送过来的实时会话状态落盘到 App Group（供主屏幕/锁屏小组件读取），
@@ -16,16 +18,31 @@ final class EnsoWidgetBridge {
     private var hadLiveWork = false
 
     private let minWidgetReloadInterval: TimeInterval = 5
+    private let maxRawAvatarBytes = 5 * 1024 * 1024
+    private let maxThumbnailPixelSize = 120
 
     /// 处理前端 `window.__ensoNative.updateWidgetState(snapshot)` 推送。
     func update(from rawObject: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: rawObject, options: []),
-              let snapshot = try? JSONDecoder().decode(EnsoWidgetSnapshot.self, from: data)
+              let decoded = try? JSONDecoder().decode(EnsoWidgetSnapshot.self, from: data)
         else { return }
+
+        let hasExplicitSecretaries = rawObject["secretaries"] is [Any]
+        let snapshot: EnsoWidgetSnapshot
+        if hasExplicitSecretaries {
+            snapshot = decoded
+        } else {
+            let preserved = lastSnapshot?.secretaries ?? SharedWidgetStore.shared.load()?.secretaries ?? []
+            snapshot = decoded.withSecretaries(preserved)
+        }
 
         let changed = isMeaningfullyChanged(old: lastSnapshot, new: snapshot)
         lastSnapshot = snapshot
         _ = SharedWidgetStore.shared.save(snapshot)
+        if hasExplicitSecretaries {
+            let keepFiles = Set(snapshot.secretaries.compactMap(\.avatarFile))
+            SharedWidgetStore.shared.pruneAvatars(keeping: keepFiles)
+        }
 
         let now = Date()
         if changed || now.timeIntervalSince(lastWidgetReloadAt) >= minWidgetReloadInterval {
@@ -36,6 +53,49 @@ final class EnsoWidgetBridge {
         if #available(iOS 16.1, *) {
             syncLiveActivity(with: snapshot)
         }
+    }
+
+    /// 处理前端 `window.__ensoNative.saveWidgetAvatar(fileName, base64)`：
+    /// 下采样至 <=120px 后落盘到 App Group，避免 WidgetExtension 解码大图触发内存上限。
+    func saveAvatar(fileName: String, base64: String) {
+        guard SharedWidgetStore.isValidAvatarFileName(fileName) else { return }
+        if SharedWidgetStore.shared.avatarExists(fileName: fileName) { return }
+        guard let rawData = Data(base64Encoded: base64),
+              !rawData.isEmpty,
+              rawData.count <= maxRawAvatarBytes
+        else { return }
+
+        let finalData = Self.downsampleAvatar(rawData, maxPixelSize: maxThumbnailPixelSize)
+            ?? (rawData.count <= 256 * 1024 ? rawData : nil)
+        guard let finalData else { return }
+        if SharedWidgetStore.shared.saveAvatarData(finalData, fileName: fileName) {
+            lastWidgetReloadAt = Date()
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
+
+    private static func downsampleAvatar(_ data: Data, maxPixelSize: Int) -> Data? {
+        let sourceOpts = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOpts) else { return nil }
+        let thumbOpts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary) else {
+            return nil
+        }
+        let uiImage = UIImage(cgImage: cgImage)
+        let alpha = cgImage.alphaInfo
+        let hasAlpha = alpha == .first || alpha == .last || alpha == .premultipliedFirst || alpha == .premultipliedLast
+        if hasAlpha, let png = uiImage.pngData(), !png.isEmpty {
+            return png
+        }
+        if let jpeg = uiImage.jpegData(compressionQuality: 0.85), !jpeg.isEmpty {
+            return jpeg
+        }
+        return uiImage.pngData()
     }
 
     private func isMeaningfullyChanged(old: EnsoWidgetSnapshot?, new: EnsoWidgetSnapshot) -> Bool {
@@ -51,6 +111,7 @@ final class EnsoWidgetBridge {
             || old.activeDetail != new.activeDetail
             || old.sessions.count != new.sessions.count
             || old.sessions.first != new.sessions.first
+            || old.secretaries != new.secretaries
     }
 
     @available(iOS 16.1, *)

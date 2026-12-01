@@ -32,6 +32,51 @@ public struct EnsoWidgetSessionItem: Codable, Equatable, Hashable, Sendable, Ide
     }
 }
 
+/// 小组件快捷入口展示用的秘书精简条目（按桌面侧栏顺序取前 4 个）。
+public struct EnsoWidgetSecretaryItem: Codable, Equatable, Hashable, Sendable, Identifiable {
+    public let id: String
+    public let name: String
+    public let avatarColor: String
+    /// 存放在 App Group `widget-avatars/` 下的单段文件名；无自定义头像时为 nil。
+    public let avatarFile: String?
+    public let needsYou: Int
+    public let running: Int
+    public let unread: Bool
+
+    public init(
+        id: String,
+        name: String,
+        avatarColor: String = "#7c5cff",
+        avatarFile: String? = nil,
+        needsYou: Int = 0,
+        running: Int = 0,
+        unread: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.avatarColor = avatarColor
+        self.avatarFile = avatarFile
+        self.needsYou = needsYou
+        self.running = running
+        self.unread = unread
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, avatarColor, avatarFile, needsYou, running, unread
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? "秘书"
+        self.avatarColor = try c.decodeIfPresent(String.self, forKey: .avatarColor) ?? "#7c5cff"
+        self.avatarFile = try c.decodeIfPresent(String.self, forKey: .avatarFile)
+        self.needsYou = try c.decodeIfPresent(Int.self, forKey: .needsYou) ?? 0
+        self.running = try c.decodeIfPresent(Int.self, forKey: .running) ?? 0
+        self.unread = try c.decodeIfPresent(Bool.self, forKey: .unread) ?? false
+    }
+}
+
 /// 主 App、NotificationServiceExtension 与 WidgetExtension 通过 App Group 共享的实时快照。
 public struct EnsoWidgetSnapshot: Codable, Equatable, Sendable {
     public let deviceLabel: String
@@ -48,6 +93,7 @@ public struct EnsoWidgetSnapshot: Codable, Equatable, Sendable {
     public let activeDetail: String?
     public let startedAt: Double?
     public let sessions: [EnsoWidgetSessionItem]
+    public let secretaries: [EnsoWidgetSecretaryItem]
     public let updatedAt: Double
 
     public init(
@@ -65,6 +111,7 @@ public struct EnsoWidgetSnapshot: Codable, Equatable, Sendable {
         activeDetail: String?,
         startedAt: Double?,
         sessions: [EnsoWidgetSessionItem],
+        secretaries: [EnsoWidgetSecretaryItem] = [],
         updatedAt: Double
     ) {
         self.deviceLabel = deviceLabel
@@ -81,7 +128,56 @@ public struct EnsoWidgetSnapshot: Codable, Equatable, Sendable {
         self.activeDetail = activeDetail
         self.startedAt = startedAt
         self.sessions = sessions
+        self.secretaries = secretaries
         self.updatedAt = updatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case deviceLabel, connectionState, transport, rttMs
+        case runningCount, pendingCount, unreadCount
+        case activeTitle, activeProject, activeSessionId, activeStatus, activeDetail
+        case startedAt, sessions, secretaries, updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.deviceLabel = try c.decode(String.self, forKey: .deviceLabel)
+        self.connectionState = try c.decode(String.self, forKey: .connectionState)
+        self.transport = try c.decode(String.self, forKey: .transport)
+        self.rttMs = try c.decodeIfPresent(Int.self, forKey: .rttMs)
+        self.runningCount = try c.decode(Int.self, forKey: .runningCount)
+        self.pendingCount = try c.decode(Int.self, forKey: .pendingCount)
+        self.unreadCount = try c.decode(Int.self, forKey: .unreadCount)
+        self.activeTitle = try c.decodeIfPresent(String.self, forKey: .activeTitle)
+        self.activeProject = try c.decodeIfPresent(String.self, forKey: .activeProject)
+        self.activeSessionId = try c.decodeIfPresent(String.self, forKey: .activeSessionId)
+        self.activeStatus = try c.decode(String.self, forKey: .activeStatus)
+        self.activeDetail = try c.decodeIfPresent(String.self, forKey: .activeDetail)
+        self.startedAt = try c.decodeIfPresent(Double.self, forKey: .startedAt)
+        self.sessions = try c.decodeIfPresent([EnsoWidgetSessionItem].self, forKey: .sessions) ?? []
+        self.secretaries = try c.decodeIfPresent([EnsoWidgetSecretaryItem].self, forKey: .secretaries) ?? []
+        self.updatedAt = try c.decode(Double.self, forKey: .updatedAt)
+    }
+
+    public func withSecretaries(_ secretaries: [EnsoWidgetSecretaryItem]) -> EnsoWidgetSnapshot {
+        EnsoWidgetSnapshot(
+            deviceLabel: deviceLabel,
+            connectionState: connectionState,
+            transport: transport,
+            rttMs: rttMs,
+            runningCount: runningCount,
+            pendingCount: pendingCount,
+            unreadCount: unreadCount,
+            activeTitle: activeTitle,
+            activeProject: activeProject,
+            activeSessionId: activeSessionId,
+            activeStatus: activeStatus,
+            activeDetail: activeDetail,
+            startedAt: startedAt,
+            sessions: sessions,
+            secretaries: secretaries,
+            updatedAt: updatedAt
+        )
     }
 
     public static let placeholder = EnsoWidgetSnapshot(
@@ -99,6 +195,7 @@ public struct EnsoWidgetSnapshot: Codable, Equatable, Sendable {
         activeDetail: "打开 EnsoCode 连接桌面端",
         startedAt: nil,
         sessions: [],
+        secretaries: [],
         updatedAt: 0
     )
 
@@ -115,12 +212,28 @@ public struct EnsoWidgetSnapshot: Codable, Equatable, Sendable {
         }
         return URL(string: "enso://open")!
     }
+
+    /// 构造点击跳转到指定秘书对话的 `enso://` 深链。
+    public static func deepLinkURL(secretaryId: String) -> URL {
+        let trimmed = secretaryId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            var comps = URLComponents()
+            comps.scheme = "enso"
+            comps.host = "open"
+            comps.queryItems = [URLQueryItem(name: "secretary", value: trimmed)]
+            if let url = comps.url {
+                return url
+            }
+        }
+        return URL(string: "enso://open")!
+    }
 }
 
 /// 跨主 App、NSE、Widgets 共享的 App Group 快照读写仓。
 public final class SharedWidgetStore: @unchecked Sendable {
     public static let appGroupId = "group.com.j3n5en.ensocode"
     public static let fileName = "enso-widget-state.json"
+    public static let avatarsDirectoryName = "widget-avatars"
 
     public static let shared = SharedWidgetStore()
 
@@ -132,16 +245,80 @@ public final class SharedWidgetStore: @unchecked Sendable {
         self.fileManager = fileManager
     }
 
-    private func stateFileURL() -> URL? {
+    private func containerDirectoryURL() -> URL? {
         if let dir = directoryOverride {
-            return dir.appendingPathComponent(Self.fileName)
+            return dir
         }
-        guard let container = fileManager.containerURL(
+        return fileManager.containerURL(
             forSecurityApplicationGroupIdentifier: Self.appGroupId
-        ) else {
-            return nil
+        )
+    }
+
+    private func stateFileURL() -> URL? {
+        containerDirectoryURL()?.appendingPathComponent(Self.fileName)
+    }
+
+    /// 校验小组件头像文件名：仅允许安全单段文件名，防止目录穿越。
+    public static func isValidAvatarFileName(_ fileName: String) -> Bool {
+        guard !fileName.isEmpty, fileName.count <= 128 else { return false }
+        guard !fileName.hasPrefix("."), !fileName.contains(".."),
+              !fileName.contains("/"), !fileName.contains("\\")
+        else { return false }
+        return fileName.unicodeScalars.allSatisfy { scalar in
+            let v = scalar.value
+            return (v >= 48 && v <= 57) // 0-9
+                || (v >= 65 && v <= 90) // A-Z
+                || (v >= 97 && v <= 122) // a-z
+                || v == 45 || v == 46 || v == 95 // - . _
         }
-        return container.appendingPathComponent(Self.fileName)
+    }
+
+    public func avatarDirectoryURL() -> URL? {
+        containerDirectoryURL()?.appendingPathComponent(Self.avatarsDirectoryName, isDirectory: true)
+    }
+
+    public func avatarFileURL(fileName: String) -> URL? {
+        guard Self.isValidAvatarFileName(fileName),
+              let dir = avatarDirectoryURL()
+        else { return nil }
+        return dir.appendingPathComponent(fileName)
+    }
+
+    public func avatarExists(fileName: String) -> Bool {
+        guard let url = avatarFileURL(fileName: fileName) else { return false }
+        return fileManager.fileExists(atPath: url.path)
+    }
+
+    public func loadAvatarData(fileName: String) -> Data? {
+        guard let url = avatarFileURL(fileName: fileName) else { return nil }
+        return try? Data(contentsOf: url)
+    }
+
+    @discardableResult
+    public func saveAvatarData(_ data: Data, fileName: String) -> Bool {
+        guard !data.isEmpty, let url = avatarFileURL(fileName: fileName) else { return false }
+        let dir = url.deletingLastPathComponent()
+        try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+        do {
+            try data.write(to: url, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// 清理 App Group `widget-avatars/` 中不再被当前快照引用的旧版本头像。
+    public func pruneAvatars(keeping validFileNames: Set<String>) {
+        guard let dir = avatarDirectoryURL(),
+              let entries = try? fileManager.contentsOfDirectory(
+                  at: dir,
+                  includingPropertiesForKeys: nil,
+                  options: [.skipsHiddenFiles]
+              )
+        else { return }
+        for url in entries where !validFileNames.contains(url.lastPathComponent) {
+            try? fileManager.removeItem(at: url)
+        }
     }
 
     public func load() -> EnsoWidgetSnapshot? {
@@ -234,6 +411,7 @@ public final class SharedWidgetStore: @unchecked Sendable {
             activeDetail: cleanBody.isEmpty ? (pending ? "等待你的确认" : "有新消息") : cleanBody,
             startedAt: prev.startedAt,
             sessions: nextSessions,
+            secretaries: prev.secretaries,
             updatedAt: nowMs
         )
         _ = save(merged)

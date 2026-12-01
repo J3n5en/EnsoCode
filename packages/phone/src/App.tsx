@@ -776,6 +776,7 @@ export function App() {
         rttMs,
         catalog,
         activeId,
+        secretaries: [],
       })
     );
   }, [widgetDeviceLabel, state, transport, rttMs, catalog, activeId]);

@@ -8,6 +8,7 @@ import type {
 } from '@shared/types/secretary';
 import { create } from 'zustand';
 import { pruneRemoteSecretaryAvatars } from '@/lib/remoteImage';
+import { latestSecretaryConversation } from '@/lib/secretaryEntry';
 import { readMaterializedProviders } from '@/stores/modelDirectory/useProviders';
 import { oauthCredentialContext, useOauthCredentialStore } from '@/stores/oauthCredentials';
 import { useSessionsStore } from '@/stores/sessions';
@@ -159,6 +160,46 @@ export const useSecretaryStore = create<SecretaryStoreState>()((set, get) => ({
   bind: () => {
     const pushed = new Set<string>();
     let bound = true;
+    let listLoaded = get().secretaries.length > 0;
+    let pendingOpenSecretaryId: string | null = null;
+    const flushPendingOpen = () => {
+      if (!bound || !pendingOpenSecretaryId || !listLoaded) return;
+      const sessionsPersist = (
+        useSessionsStore as unknown as {
+          persist?: { hasHydrated?: () => boolean };
+        }
+      ).persist;
+      if (sessionsPersist?.hasHydrated && !sessionsPersist.hasHydrated()) return;
+      const targetId = pendingOpenSecretaryId;
+      pendingOpenSecretaryId = null;
+      const current = get();
+      const summary = current.secretaries.find((entry) => entry.id === targetId);
+      if (!summary) return;
+      const sessions = useSessionsStore.getState();
+      const conversationId =
+        Array.isArray(sessions.order) && sessions.conversations
+          ? latestSecretaryConversation(summary.projectId, sessions)
+          : null;
+      current.focus(summary.id);
+      if (conversationId) {
+        sessions.selectConversation(conversationId);
+        return;
+      }
+      const latest = get();
+      const state = latest.states[summary.id];
+      if (!(state?.projectId ?? summary.projectId)) return;
+      if (state ? !state.profile : summary.name == null) {
+        latest.openWelcome();
+        return;
+      }
+      void latest.newSecretaryConversation({ secretaryId: summary.id });
+    };
+    const offHydrate =
+      (
+        useSessionsStore as unknown as {
+          persist?: { onFinishHydration?: (cb: () => void) => () => void };
+        }
+      ).persist?.onFinishHydration?.(() => flushPendingOpen()) ?? (() => {});
     const apply = (secretary: SecretaryState) => {
       applySecretaryStateMerge(secretary, set, get);
     };
@@ -186,6 +227,8 @@ export const useSecretaryStore = create<SecretaryStoreState>()((set, get) => ({
             (focusedId === state.focusedId ? state.secretary : EMPTY_SECRETARY_STATE),
         };
       });
+      listLoaded = true;
+      flushPendingOpen();
     });
     void window.electronAPI.secretary
       .list()
@@ -196,6 +239,8 @@ export const useSecretaryStore = create<SecretaryStoreState>()((set, get) => ({
           secretaries,
           focusedId: pickFocused(secretaries, state.focusedId),
         }));
+        listLoaded = true;
+        flushPendingOpen();
         await Promise.all(
           secretaries.map(async (entry) => {
             if (pushed.has(entry.id)) return;
@@ -207,12 +252,27 @@ export const useSecretaryStore = create<SecretaryStoreState>()((set, get) => ({
         );
       })
       .catch(() => undefined);
-    // 手机上的消息带 enso://secretary?conversation=<id>[&proposal=<id>]：
-    // 点开回到应用、选中那个会话；带卡时再让工作台定位到那张卡
+    // 手机上的消息带 enso://secretary?conversation=<id>[&proposal=<id>]，
+    // iOS 小组件点秘书头像带 { secretaryId, requestId }：按 requestId 去重并打开最近对话（无则新建）
     const offOpen = window.electronAPI.secretary.onOpenConversation((target) => {
-      useSessionsStore.getState().selectConversation(target.conversationId);
-      useSidePanelStore.getState().ensureOpen(target.conversationId);
-      if (target.proposalId) get().focusProposalCard(target.proposalId);
+      if (typeof target.secretaryId === 'string' && target.secretaryId) {
+        if (typeof target.requestId === 'string' && target.requestId) {
+          if (handledOpenRequestIds.has(target.requestId)) return;
+          if (handledOpenRequestIds.size >= 64) {
+            const oldest = handledOpenRequestIds.values().next().value;
+            if (oldest !== undefined) handledOpenRequestIds.delete(oldest);
+          }
+          handledOpenRequestIds.add(target.requestId);
+        }
+        pendingOpenSecretaryId = target.secretaryId;
+        flushPendingOpen();
+        return;
+      }
+      if (typeof target.conversationId === 'string' && target.conversationId) {
+        useSessionsStore.getState().selectConversation(target.conversationId);
+        useSidePanelStore.getState().ensureOpen(target.conversationId);
+        if (target.proposalId) get().focusProposalCard(target.proposalId);
+      }
     });
     // 打开某个秘书的会话：面板、欢迎页与 IPC 都切到这个秘书
     const offActive = useSessionsStore.subscribe((state, previous) => {
@@ -223,7 +283,9 @@ export const useSecretaryStore = create<SecretaryStoreState>()((set, get) => ({
     });
     return () => {
       bound = false;
+      pendingOpenSecretaryId = null;
       hydratedProposalIds.clear();
+      offHydrate();
       off();
       offList();
       offOpen();
@@ -295,6 +357,8 @@ export const useSecretaryStore = create<SecretaryStoreState>()((set, get) => ({
 
 /** 按需拉取过的历史终态提案 id：后续常规推送若按远端窗口裁剪掉它们，不冲回占位行 */
 const hydratedProposalIds = new Set<string>();
+/** iOS 小组件打开秘书请求的幂等去重集（防止冷启动重试重复新建对话） */
+const handledOpenRequestIds = new Set<string>();
 
 /** 一次性重拉所有秘书状态：调用方负责先判断值得扫；在途合并 */
 let scanningStates: Promise<void> | null = null;

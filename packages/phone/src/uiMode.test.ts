@@ -63,4 +63,12 @@ describe('uiMode', () => {
     expect(launchTarget('?session=s1', 'desk', [device('a', 'read')], 'a')).toBeNull();
     expect(launchTarget('?session=bad id', 'desk', [device('a')], 'a')).toBe('/desk?device=a');
   });
+
+  it('keeps a secretary widget deep link inside desk mode', () => {
+    expect(launchTarget('?secretary=s-ops', 'desk', [device('a')], 'a')).toBe(
+      '/desk?device=a&secretary=s-ops'
+    );
+    expect(launchTarget('?secretary=../bad', 'desk', [device('a')], 'a')).toBe('/desk?device=a');
+    expect(launchTarget('?secretary=default', 'phone', [device('a')], 'a')).toBeNull();
+  });
 });

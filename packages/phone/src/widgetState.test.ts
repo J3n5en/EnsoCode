@@ -1,7 +1,11 @@
 import type { CatalogEntry } from '@enso/pair';
 import { withChildBackground } from '@shared/pair/sessionActivity';
 import { describe, expect, it } from 'vitest';
-import { buildWidgetSnapshotFromCatalog, DeskWidgetTracker } from './widgetState';
+import {
+  buildWidgetSnapshotFromCatalog,
+  DeskWidgetTracker,
+  widgetSecretaryAvatarFileName,
+} from './widgetState';
 
 const entry = (over: Partial<CatalogEntry>): CatalogEntry => ({
   id: 's1',
@@ -127,5 +131,180 @@ describe('DeskWidgetTracker 后台任务', () => {
       event({ type: 'subagent-update', identity, agent: { id: 'a1', status: 'completed' } })
     );
     expect(build(tracker).activeStatus).toBe('idle');
+  });
+});
+
+describe('DeskWidgetTracker 秘书快捷头像聚合', () => {
+  const build = (tracker: DeskWidgetTracker) =>
+    tracker.buildSnapshot({
+      deviceLabel: 'Mac',
+      connectionState: 'online',
+      transport: 'direct',
+      rttMs: 10,
+      now: 1000,
+    });
+
+  it('未收到秘书列表前 secretaries 省略；收到后按 order 排序截断前 4 个并合并状态与未读', () => {
+    const tracker = new DeskWidgetTracker();
+    expect(build(tracker).secretaries).toBeUndefined();
+
+    tracker.ingestSettingsJson(
+      JSON.stringify({
+        'enso-settings': { state: { secretaryEnabled: true, projects: [] } },
+      })
+    );
+    tracker.ingestConversationsJson(
+      JSON.stringify({
+        seq: 1,
+        value: {
+          state: {
+            conversations: {
+              c1: {
+                id: 'c1',
+                projectId: 'proj-sec-2',
+                title: '秘书对话',
+                unread: true,
+                updatedAt: 500,
+              },
+              c2: {
+                id: 'c2',
+                projectId: 'proj-sec-1',
+                title: '归档对话',
+                unread: true,
+                archived: true,
+              },
+            },
+          },
+        },
+      })
+    );
+    expect(
+      tracker.ingestSecretaryListJson(
+        JSON.stringify([
+          {
+            id: 's-5',
+            projectId: 'proj-sec-5',
+            name: '五号',
+            avatar: { color: '#111111' },
+            order: 5,
+          },
+          {
+            id: 's-2',
+            projectId: 'proj-sec-2',
+            name: '运维',
+            avatar: { color: '#2f9e75', imageVersion: 3, imageHash: 'abcd1234' },
+            order: 2,
+          },
+          {
+            id: 'default',
+            projectId: 'proj-sec-1',
+            name: '小圆',
+            avatar: { color: '#7c5cff' },
+            order: 0,
+          },
+          { id: 's-3', projectId: 'proj-sec-3', name: '设计', avatar: null, order: 3 },
+          {
+            id: 's-4',
+            projectId: 'proj-sec-4',
+            name: '文档',
+            avatar: { color: 'bad-color' },
+            order: 4,
+          },
+        ])
+      )
+    ).toBe(true);
+
+    expect(
+      tracker.ingestSecretaryStateJson(
+        JSON.stringify({
+          __ensoCached: {
+            h: 'h1',
+            v: {
+              secretaryId: 'default',
+              enabled: true,
+              projectId: 'proj-sec-1',
+              profile: {
+                name: '小圆Pro',
+                avatar: { color: '#c2553f', imageVersion: 2, imageHash: 'deadbeef' },
+              },
+              board: {
+                needsYou: [{ kind: 'proposal' }],
+                running: [
+                  { kind: 'session', state: 'running' },
+                  { kind: 'session', state: 'queued' },
+                ],
+              },
+            },
+          },
+        })
+      )
+    ).toBe(true);
+
+    const snap = build(tracker);
+    expect(snap.secretaries).toEqual([
+      {
+        id: 'default',
+        name: '小圆Pro',
+        avatarColor: '#c2553f',
+        avatarFile: widgetSecretaryAvatarFileName('default', 2, 'deadbeef'),
+        needsYou: 1,
+        running: 1,
+        unread: false,
+      },
+      {
+        id: 's-2',
+        name: '运维',
+        avatarColor: '#2f9e75',
+        avatarFile: widgetSecretaryAvatarFileName('s-2', 3, 'abcd1234'),
+        needsYou: 0,
+        running: 0,
+        unread: true,
+      },
+      {
+        id: 's-3',
+        name: '设计',
+        avatarColor: '#7c5cff',
+        avatarFile: null,
+        needsYou: 0,
+        running: 0,
+        unread: false,
+      },
+      {
+        id: 's-4',
+        name: '文档',
+        avatarColor: '#7c5cff',
+        avatarFile: null,
+        needsYou: 0,
+        running: 0,
+        unread: false,
+      },
+    ]);
+
+    expect(tracker.avatarSpecs()).toEqual([
+      {
+        secretaryId: 'default',
+        fileName: 'sec-default-v2-deadbeef.img',
+        localImageUrl: 'local-image://secretary-avatar/avatar.png?v=2&h=deadbeef&s=default',
+      },
+      {
+        secretaryId: 's-2',
+        fileName: 'sec-s-2-v3-abcd1234.img',
+        localImageUrl: 'local-image://secretary-avatar/avatar.png?v=3&h=abcd1234&s=s-2',
+      },
+    ]);
+  });
+
+  it('关闭秘书总开关后明确下发空列表清空小组件秘书栏', () => {
+    const tracker = new DeskWidgetTracker();
+    tracker.ingestSecretaryListJson(
+      JSON.stringify([{ id: 'default', projectId: 'p1', name: '小圆', avatar: null, order: 0 }])
+    );
+    expect(build(tracker).secretaries).toHaveLength(1);
+
+    tracker.ingestSettingsJson(
+      JSON.stringify({ 'enso-settings': { state: { secretaryEnabled: false, projects: [] } } })
+    );
+    expect(build(tracker).secretaries).toEqual([]);
+    expect(tracker.avatarSpecs()).toEqual([]);
   });
 });

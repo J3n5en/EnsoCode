@@ -340,6 +340,19 @@ export default function App() {
     []
   );
 
+  // 秘书深链 / iOS 小组件点头像：在 Bot 模式或设置页时切回 Code 视图
+  useEffect(
+    () =>
+      window.electronAPI.secretary.onOpenConversation((target) => {
+        if (!useSettingsStore.getState().secretaryEnabled) return;
+        if (target.secretaryId || target.conversationId) {
+          showLocalCodeView();
+          closeSettings();
+        }
+      }),
+    []
+  );
+
   const handleResize = useCallback((deltaX: number) => {
     setWidth((w) => Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, w + deltaX)));
   }, []);

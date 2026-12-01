@@ -1,5 +1,5 @@
 import { pickActive, type StoredDevice } from './deviceList';
-import { parseSessionId } from './launchSession';
+import { parseSecretaryId, parseSessionId } from './launchSession';
 
 /** 手机版（index）与桌面模式（desk）共用同源 localStorage，记住上次所在界面 */
 export type UiMode = 'phone' | 'desk';
@@ -48,7 +48,9 @@ export function launchTarget(
   const device = pickActive(devices, activeId);
   if (!device || device.scope === 'read') return null;
   const session = parseSessionId(params.get('session'));
+  const secretary = parseSecretaryId(params.get('secretary'));
   const target = new URLSearchParams({ device: device.pairId });
   if (session) target.set('session', session);
+  if (secretary) target.set('secretary', secretary);
   return `/desk?${target}`;
 }
