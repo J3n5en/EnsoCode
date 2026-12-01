@@ -5136,6 +5136,7 @@ describe('排队会话', () => {
         createdAt: NOW,
       }),
       removeWorktree: async () => undefined,
+      deleteUntouchedBranch: async () => undefined,
       writeRow: (row: Record<string, unknown>) => {
         h.rows[row.id as string] = row;
       },

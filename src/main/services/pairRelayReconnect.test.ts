@@ -58,11 +58,6 @@ vi.mock('./pairDirectPeer', () => ({
   mainDirectPeerFactory: null,
   preloadDirectPeer: () => Promise.resolve(),
 }));
-vi.mock('./pairMetaFlush', () => ({
-  bumpPairMetaEpoch: vi.fn(),
-  flushChangedMeta: vi.fn(async () => ({})),
-  requestPairMeta: vi.fn(),
-}));
 vi.mock('./pairNetworkWatch', () => ({
   startPairNetworkWatch: ({ onChange }: { onChange: () => void }) => {
     mocks.networkChange = onChange;

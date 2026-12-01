@@ -9,7 +9,7 @@ if (typeof window !== 'undefined' && typeof window.matchMedia !== 'function') {
       media: query,
       addEventListener: () => {},
       removeEventListener: () => {},
-    }) as MediaQueryList;
+    }) as unknown as MediaQueryList;
 }
 Object.defineProperty(window.navigator, 'language', { value: 'zh-CN', configurable: true });
 
@@ -63,7 +63,6 @@ function setup({
       rename: vi.fn(),
       unpair: vi.fn(async () => {}),
       pairNew: vi.fn(),
-      exitDesk: vi.fn(),
     },
     link: () => link,
     onLink: () => () => {},
@@ -72,6 +71,7 @@ function setup({
     watchTheme: () => () => {},
     diagnostics: () => 'diag',
     wide: () => wide,
+    shellVersion: 'abc1234',
     pip,
   };
   return { host, drawer: createDeviceDrawer(host) };
@@ -140,6 +140,8 @@ describe('createDeviceDrawer 布局', () => {
     const phone = setup({ wide: false });
     phone.drawer.open();
     expect(document.body.textContent).toContain('这台手机');
+    expect(document.body.textContent).toContain('壳版本 abc1234');
+    expect(document.body.textContent).not.toContain('切换到精简版');
     phone.drawer.close();
   });
 });

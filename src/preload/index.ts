@@ -156,10 +156,6 @@ import type {
   OauthCodexImportResult,
   OauthProviderInfo,
   OpenInApp,
-  PairCatalogPayload,
-  PairCreatedSession,
-  PairQueueAction,
-  PairSessionConfig,
   PairStatus,
   ProviderApiConfig,
   RecentProject,
@@ -1983,45 +1979,13 @@ const electronAPI = {
     revoke: (pairId: string): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.PAIR_REVOKE, pairId),
     rename: (pairId: string, deviceName: string): Promise<{ ok: boolean; error?: string }> =>
       ipcRenderer.invoke(IPC_CHANNELS.PAIR_RENAME, pairId, deviceName),
-    setScope: (
-      pairId: string,
-      scope: 'read' | 'operate'
-    ): Promise<{ ok: boolean; error?: string }> =>
-      ipcRenderer.invoke(IPC_CHANNELS.PAIR_SET_SCOPE, pairId, scope),
     status: (): Promise<PairStatus> => ipcRenderer.invoke(IPC_CHANNELS.PAIR_STATUS),
     setRelayUrl: (url: string): Promise<PairStatus> =>
       ipcRenderer.invoke(IPC_CHANNELS.PAIR_SET_RELAY, url),
-    /** renderer → main 推会话目录 / 项目 / provider（provider 须已剥密） */
-    pushCatalog: (payload: PairCatalogPayload): void =>
-      ipcRenderer.send(IPC_CHANNELS.PAIR_CATALOG, payload),
     onStatusChanged: (callback: (status: PairStatus) => void): (() => void) => {
       const listener = (_: unknown, status: PairStatus) => callback(status);
       ipcRenderer.on(IPC_CHANNELS.PAIR_STATUS_CHANGED, listener);
       return () => ipcRenderer.removeListener(IPC_CHANNELS.PAIR_STATUS_CHANGED, listener);
-    },
-    /** main 请求恢复某会话（手机订阅了历史会话） */
-    onResumeSession: (callback: (sessionId: string) => void): (() => void) => {
-      const listener = (_: unknown, sessionId: string) => callback(sessionId);
-      ipcRenderer.on(IPC_CHANNELS.PAIR_RESUME_SESSION, listener);
-      return () => ipcRenderer.removeListener(IPC_CHANNELS.PAIR_RESUME_SESSION, listener);
-    },
-    /** main 通知：手机新建了会话，请求登记到桌面列表 */
-    onSessionCreated: (callback: (session: PairCreatedSession) => void): (() => void) => {
-      const listener = (_: unknown, session: PairCreatedSession) => callback(session);
-      ipcRenderer.on(IPC_CHANNELS.PAIR_SESSION_CREATED, listener);
-      return () => ipcRenderer.removeListener(IPC_CHANNELS.PAIR_SESSION_CREATED, listener);
-    },
-    /** main 通知：手机改了会话模型/推理档位，应用到会话 store */
-    onSessionConfig: (callback: (config: PairSessionConfig) => void): (() => void) => {
-      const listener = (_: unknown, config: PairSessionConfig) => callback(config);
-      ipcRenderer.on(IPC_CHANNELS.PAIR_SESSION_CONFIG, listener);
-      return () => ipcRenderer.removeListener(IPC_CHANNELS.PAIR_SESSION_CONFIG, listener);
-    },
-    /** main 通知：手机操作了排队消息 / 会话目标，应用到会话 store */
-    onQueueAction: (callback: (action: PairQueueAction) => void): (() => void) => {
-      const listener = (_: unknown, action: PairQueueAction) => callback(action);
-      ipcRenderer.on(IPC_CHANNELS.PAIR_QUEUE_ACTION, listener);
-      return () => ipcRenderer.removeListener(IPC_CHANNELS.PAIR_QUEUE_ACTION, listener);
     },
   },
 
