@@ -4,7 +4,9 @@
  *     读 AUDIT/data/turns.jsonl，写 AUDIT/p0/<runId>/report.json 与 report.md
  *   p0 sample-hits [--per-rule 15] [--seed 1]
  *     每条规则按违规 / 合规分层抽命中样本，脱敏后写 AUDIT/p0/rule-hits.jsonl，供人工抽检；
- *     旧包里判过、规则改后判定没变的样本沿用旧结论（reused 字段），旧包另存为 rule-hits.prev.jsonl
+ *     旧包里判过、规则改后判定没变的样本沿用旧结论（reused 字段）。旧包与旧结论另存为
+ *     rule-hits.prev-<时间>.jsonl / rule-audit.prev-<时间>.jsonl，新的 rule-audit.jsonl 只保留沿用的结论，
+ *     抽检员只需把待判样本的结论追加进去
  */
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -12,6 +14,7 @@ import path from 'node:path';
 import { readTurnsCache } from '../extract';
 import {
   alignRuleAudit,
+  carriedAudit,
   computeP0Metrics,
   DEFAULT_RECALL_FLOOR,
   type P0Metrics,
@@ -168,7 +171,18 @@ async function runSampleHits(argv: readonly string[]): Promise<number> {
       : {}),
   });
   await mkdir(p0Dir(), { recursive: true });
-  if (existsSync(file)) await copyFile(file, path.join(p0Dir(), 'rule-hits.prev.jsonl'));
+  // 旧结论是对旧包判的：先归档，新结论文件只留沿用的那些，免得判定变了的样本带着旧结论混进新包
+  const stamp = defaultRunId().replace(/^p0-/, '');
+  if (existsSync(file)) await copyFile(file, path.join(p0Dir(), `rule-hits.prev-${stamp}.jsonl`));
+  const auditFile = ruleAuditPath();
+  if (existsSync(auditFile)) {
+    await copyFile(auditFile, path.join(p0Dir(), `rule-audit.prev-${stamp}.jsonl`));
+    const carried = carriedAudit(samples);
+    await writeFile(
+      auditFile,
+      carried.length > 0 ? `${carried.map((entry) => JSON.stringify(entry)).join('\n')}\n` : ''
+    );
+  }
   const body = samples.map((sample) => JSON.stringify(sample)).join('\n');
   await writeFile(file, samples.length > 0 ? `${body}\n` : '');
   const byRule = new Map<string, { violated: number; compliant: number; reused: number }>();

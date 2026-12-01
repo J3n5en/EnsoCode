@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   alignRuleAudit,
+  carriedAudit,
   computeP0Metrics,
   fBeta,
   parseRuleAudit,
@@ -494,6 +495,10 @@ describe('sampleRuleHits', () => {
     const kept = samples.find((sample) => sample.key === keep.key);
     expect(kept?.reused).toEqual({ verdict: 'wrong', reason: '旧理由' });
     expect(samples.find((sample) => sample.key === flipped.key)?.reused ?? null).toBeNull();
+    // 写回新结论文件的只有沿用的那条，带上抽检时的违规判定
+    expect(carriedAudit(samples)).toEqual([
+      { rule: 'leftover-speak', key: keep.key, verdict: 'wrong', reason: '旧理由', violated: true },
+    ]);
   });
 
   it('重复类样本带上前一次到达的 key', () => {

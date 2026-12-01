@@ -384,6 +384,23 @@ export function parseRuleHitsPack(text: string): PreviousSample[] {
   return out;
 }
 
+/** 抽检包里沿用的旧结论，写回新的 rule-audit.jsonl（带抽检时的违规判定） */
+export function carriedAudit(samples: readonly RuleHitSample[]): RuleAuditEntry[] {
+  return samples.flatMap((sample) =>
+    sample.reused
+      ? [
+          {
+            rule: sample.rule,
+            key: sample.key,
+            verdict: sample.reused.verdict,
+            ...(sample.reused.reason !== null ? { reason: sample.reused.reason } : {}),
+            violated: sample.violated,
+          },
+        ]
+      : []
+  );
+}
+
 /**
  * 每条规则按（违规 / 合规）两层分层抽样，每层各占一半名额（一层不够时由另一层补），同一回合只抽一次。
  * previous 给出上一版抽检包与抽检结论时，规则改后仍命中、违规判定 / 期望 / 备注都没变的样本优先入选并沿用旧结论。
