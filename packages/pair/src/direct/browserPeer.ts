@@ -3,28 +3,28 @@ import type { DirectChannelKind, DirectPeer, DirectPeerFactory } from './peer';
 
 /** 浏览器 / Electron renderer 侧的 DirectPeer：包一层 RTCPeerConnection，只做 DataChannel */
 
-/** 上一代直连选中的远端候选。桌面每代新建 PeerConnection 端口必变，只按地址+类型认 */
-interface RemotePath {
-  address: string;
-  type: string;
-}
-
 /**
  * libwebrtc 在没有可写候选对时按优先级每 ~60ms 才检查一对新候选；桌面多网卡时唯一通的那对
- * 可能排到第 k 个。把上次选中的远端候选提到最高优先级让它先查；记忆过期至多白查一对
+ * 可能排到第 k 个。把上次选中的远端地址提到最高优先级让它先查；记忆过期至多白查一对。
+ * 桌面每代新建 PeerConnection 端口必变，只按地址认；不认类型：选中的可能是 prflx（桌面的检查先到），
+ * 信令里不会有 typ prflx，但同地址的 host/srflx 会来
  */
 const TOP_PRIORITY = 2147483647;
-const CANDIDATE_RE = /^(candidate:\S+ \d+ \S+ )\d+( (\S+) \d+ typ (\S+))/;
+const CANDIDATE_RE = /^(candidate:\S+ \d+ \S+ )\d+( (\S+) \d+ typ )/;
+
+type Stat = Record<string, unknown>;
+const addressOf = (s: Stat): string => String(s.address ?? s.ip ?? '').toLowerCase();
+const familyOf = (s: Stat): string => (addressOf(s).includes(':') ? 'v6' : 'v4');
 
 export function createBrowserDirectPeerFactory(): DirectPeerFactory | null {
   if (typeof RTCPeerConnection === 'undefined') return null;
-  const memory: { last: RemotePath | null } = { last: null };
+  const memory: { last: string | null } = { last: null };
   return (iceServers) => createBrowserPeer(iceServers, memory);
 }
 
 function createBrowserPeer(
   iceServers: IceServerEntry[],
-  memory: { last: RemotePath | null }
+  memory: { last: string | null }
 ): DirectPeer {
   const pc = new RTCPeerConnection({ iceServers, iceTransportPolicy: 'all' });
   let dc: RTCDataChannel | null = null;
@@ -32,7 +32,7 @@ function createBrowserPeer(
   let closed = false;
   let closeEmitted = false;
   let remoteSet = false;
-  let boosted: RemotePath | null = null;
+  let boosted: string | null = null;
   let path: Promise<string | null> = Promise.resolve(null);
   const queuedCandidates: DirectCandidate[] = [];
   const iceCbs: ((c: DirectCandidate) => void)[] = [];
@@ -49,7 +49,7 @@ function createBrowserPeer(
   const boost = (c: DirectCandidate): DirectCandidate => {
     const m = CANDIDATE_RE.exec(c.candidate);
     const last = memory.last;
-    if (!m || !last || m[3].toLowerCase() !== last.address || m[4] !== last.type) return c;
+    if (!m || !last || m[3].toLowerCase() !== last) return c;
     boosted = last;
     return { ...c, candidate: c.candidate.replace(CANDIDATE_RE, `$1${TOP_PRIORITY}$2`) };
   };
@@ -57,24 +57,28 @@ function createBrowserPeer(
   const readPath = async (): Promise<string | null> => {
     try {
       const stats = await pc.getStats();
-      let local: Record<string, unknown> = {};
-      let remote: Record<string, unknown> = {};
-      stats.forEach((s: Record<string, unknown>) => {
-        if (s.type !== 'transport' || !s.selectedCandidatePairId) return;
-        const pair = stats.get(String(s.selectedCandidatePairId)) as
-          | Record<string, unknown>
-          | undefined;
-        local = stats.get(String(pair?.localCandidateId)) ?? local;
-        remote = stats.get(String(pair?.remoteCandidateId)) ?? remote;
+      const all: Stat[] = [];
+      stats.forEach((s: Stat) => {
+        all.push(s);
       });
-      const address = String(remote.address ?? '').toLowerCase();
-      const type = String(remote.candidateType ?? '');
-      if (!address || !type) return null;
-      memory.last = { address, type };
-      const hit = boosted?.address === address && boosted.type === type;
-      const family = (s: Record<string, unknown>) =>
-        String(s.address).includes(':') ? 'v6' : 'v4';
-      return `local=${String(local.candidateType)}/${family(local)} remote=${type}/${family(remote)} boost=${boosted ? (hit ? 'hit' : 'miss') : 'none'}`;
+      const pairId = all.find(
+        (s) => s.type === 'transport' && s.selectedCandidatePairId
+      )?.selectedCandidatePairId;
+      // WebKit 等未必给 selectedCandidatePairId：退到已提名且成功、或标了 selected 的候选对
+      const pair: Stat | undefined = pairId
+        ? stats.get(String(pairId))
+        : all.find(
+            (s) =>
+              s.type === 'candidate-pair' &&
+              ((s.nominated === true && s.state === 'succeeded') || s.selected === true)
+          );
+      const local: Stat = stats.get(String(pair?.localCandidateId)) ?? {};
+      const remote: Stat = stats.get(String(pair?.remoteCandidateId)) ?? {};
+      const address = addressOf(remote);
+      if (!address) return null;
+      memory.last = address;
+      const hit = boosted === null ? 'none' : boosted === address ? 'hit' : 'miss';
+      return `local=${String(local.candidateType)}/${familyOf(local)} remote=${String(remote.candidateType)}/${familyOf(remote)} boost=${hit}`;
     } catch {
       return null;
     }
