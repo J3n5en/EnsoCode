@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildWidgetSnapshotFromCatalog,
   DeskWidgetTracker,
+  takeWidgetAvatarsToPush,
   type WidgetCatalogEntry,
   widgetSecretaryAvatarFileName,
 } from './widgetState';
@@ -527,5 +528,97 @@ describe('DeskWidgetTracker 秘书快捷头像聚合', () => {
 
     // 第 5 个秘书虽不在前 4 个快捷入口里，但因托管了活跃会话，其头像也必须同步给原生
     expect(tracker.avatarSpecs().map((s) => s.fileName)).toContain('sec-s-5-v4-eeee.img');
+  });
+
+  it('只同步快照里真正引用的头像：与原生 pruneAvatars 保留集合一致', () => {
+    const tracker = new DeskWidgetTracker();
+    tracker.ingestSettingsJson(
+      JSON.stringify({ 'enso-settings': { state: { secretaryEnabled: true, projects: [] } } })
+    );
+    tracker.ingestSecretaryListJson(
+      JSON.stringify([
+        { id: 'default', projectId: 'p-1', name: '一号', avatar: null, order: 0 },
+        { id: 's-2', projectId: 'p-2', name: '二号', avatar: null, order: 1 },
+        { id: 's-3', projectId: 'p-3', name: '三号', avatar: null, order: 2 },
+        { id: 's-4', projectId: 'p-4', name: '四号', avatar: null, order: 3 },
+        {
+          id: 's-5',
+          projectId: 'p-5',
+          name: '五号',
+          avatar: { color: '#c2553f', imageVersion: 4, imageHash: 'eeee' },
+          order: 4,
+        },
+      ])
+    );
+    const ingest = (seq: number, dispatchedUpdatedAt: number) => {
+      const conversations: Record<string, object> = {
+        'c-s5': {
+          id: 'c-s5',
+          projectId: 'proj-code',
+          title: '五号派出的旧任务',
+          secretaryOrigin: { secretaryConversationId: 'sec-5-chat', secretaryId: 's-5' },
+          status: 'idle',
+          updatedAt: dispatchedUpdatedAt,
+        },
+      };
+      for (let i = 1; i <= 6; i += 1) {
+        conversations[`c-${i}`] = {
+          id: `c-${i}`,
+          projectId: 'proj-code',
+          title: `普通会话 ${i}`,
+          status: 'idle',
+          updatedAt: i * 10,
+        };
+      }
+      tracker.ingestConversationsJson(JSON.stringify({ seq, value: { state: { conversations } } }));
+    };
+    const nativeKeepSet = () => {
+      const snap = build(tracker);
+      return new Set(
+        [
+          ...(snap.secretaries ?? []).map((s) => s.avatarFile),
+          ...snap.sessions.map((s) => s.secretaryAvatarFile),
+        ].filter((f): f is string => typeof f === 'string')
+      );
+    };
+
+    // 五号派出的会话排在前 6 个之外：快照不引用它的头像，原生会把它清掉，这里就不能同步
+    ingest(1, 1);
+    expect(nativeKeepSet().has('sec-s-5-v4-eeee.img')).toBe(false);
+    expect(tracker.avatarSpecs().map((s) => s.fileName)).not.toContain('sec-s-5-v4-eeee.img');
+
+    // 会话回到前 6 个：快照引用了头像，必须同步
+    ingest(2, 100);
+    expect(nativeKeepSet().has('sec-s-5-v4-eeee.img')).toBe(true);
+    expect(tracker.avatarSpecs().map((s) => s.fileName)).toContain('sec-s-5-v4-eeee.img');
+  });
+});
+
+describe('takeWidgetAvatarsToPush', () => {
+  const spec = (fileName: string) => ({
+    secretaryId: 's',
+    fileName,
+    localImageUrl: `x/${fileName}`,
+  });
+
+  it('头像不再被引用后忘掉已同步记录，再次被引用时重新推送（原生已把它清掉）', () => {
+    const synced = new Set<string>();
+    const inFlight = new Set<string>();
+
+    expect(
+      takeWidgetAvatarsToPush([spec('a.img')], synced, inFlight).map((s) => s.fileName)
+    ).toEqual(['a.img']);
+    synced.add('a.img');
+    expect(takeWidgetAvatarsToPush([spec('a.img')], synced, inFlight)).toEqual([]);
+
+    expect(takeWidgetAvatarsToPush([], synced, inFlight)).toEqual([]);
+    expect(
+      takeWidgetAvatarsToPush([spec('a.img')], synced, inFlight).map((s) => s.fileName)
+    ).toEqual(['a.img']);
+  });
+
+  it('正在拉取的头像不重复推送', () => {
+    const inFlight = new Set(['b.img']);
+    expect(takeWidgetAvatarsToPush([spec('b.img')], new Set(), inFlight)).toEqual([]);
   });
 });

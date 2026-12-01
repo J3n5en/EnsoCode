@@ -52,7 +52,7 @@ import { watchShellUpdate } from '../shellUpdate';
 import { loadActiveDeviceId, loadDevices, saveActiveDeviceId, saveDevices } from '../storage';
 import { hadPairing, requestPersistence, storageLossNotice, syncPairedMark } from '../storageGuard';
 import { syncWakeLock } from '../wakeLock';
-import { DeskWidgetTracker } from '../widgetState';
+import { DeskWidgetTracker, takeWidgetAvatarsToPush } from '../widgetState';
 import { RelayBundle } from './bundle';
 import { watchDeskChrome } from './chrome';
 import { createDeviceDrawer, DESKTOP_DRAWER_QUERY } from './deviceDrawer';
@@ -972,10 +972,12 @@ async function main(): Promise<void> {
 
   syncWidgetAvatars = () => {
     if (!hasNativeWidgetAvatarSync() || link.state !== 'online') return;
-    for (const spec of deskWidget.avatarSpecs()) {
-      if (syncedWidgetAvatars.has(spec.fileName) || inFlightWidgetAvatars.has(spec.fileName)) {
-        continue;
-      }
+    const specs = takeWidgetAvatarsToPush(
+      deskWidget.avatarSpecs(),
+      syncedWidgetAvatars,
+      inFlightWidgetAvatars
+    );
+    for (const spec of specs) {
       inFlightWidgetAvatars.add(spec.fileName);
       const tunnelPath = `li/${encodeURIComponent(spec.localImageUrl)}`;
       void fetchDeskImage(tunnelPath)

@@ -20,6 +20,15 @@ export interface WidgetSecretaryAvatarSpec {
   localImageUrl: string;
 }
 
+/** 本轮需要推给原生的头像：跳过已同步和正在拉取的 */
+export function takeWidgetAvatarsToPush(
+  specs: readonly WidgetSecretaryAvatarSpec[],
+  synced: Set<string>,
+  inFlight: ReadonlySet<string>
+): WidgetSecretaryAvatarSpec[] {
+  return specs.filter((spec) => !synced.has(spec.fileName) && !inFlight.has(spec.fileName));
+}
+
 export interface WidgetCatalogEntry {
   id: string;
   title?: string;
