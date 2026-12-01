@@ -15,6 +15,7 @@ import {
   formatSessionUpdates,
   inDedupWindow,
   isDedupableResult,
+  isQuietUpdate,
   RESULT_DEDUP_MAX,
   takeBatch,
   updateBodyHash,
@@ -268,6 +269,7 @@ function needsNewConversation(ports: DeliveryPorts, now: number): boolean {
   return view(ports).outbox.some(
     (update) =>
       due.has(update.key) &&
+      !isQuietUpdate(update) &&
       WAKES_SECRETARY.has(update.kind) &&
       !resolveTarget(ports, update.secretaryConversationId)
   );
@@ -276,16 +278,25 @@ function needsNewConversation(ports: DeliveryPorts, now: number): boolean {
 function planGroups(ports: DeliveryPorts, now: number): Group[] {
   const file = view(ports);
   const due = dueKeys(ports, now);
-  const groups = new Map<string, SecretaryUpdate[]>();
+  const inflightKeys = new Set(file.inflight?.keys ?? []);
+  const byTarget = new Map<string, SecretaryUpdate[]>();
   for (const update of file.outbox) {
-    if (!due.has(update.key)) continue;
+    if (inflightKeys.has(update.key)) continue;
     const target = resolveTarget(ports, update.secretaryConversationId);
     if (!target) continue;
-    const list = groups.get(target);
+    const list = byTarget.get(target);
     if (list) list.push(update);
-    else groups.set(target, [update]);
+    else byTarget.set(target, [update]);
   }
-  return [...groups].map(([target, updates]) => ({ target, updates }));
+  const groups: Group[] = [];
+  for (const [target, updates] of byTarget) {
+    if (!updates.some((update) => due.has(update.key) && !isQuietUpdate(update))) continue;
+    groups.push({
+      target,
+      updates: updates.filter((update) => due.has(update.key) || isQuietUpdate(update)),
+    });
+  }
+  return groups;
 }
 
 /**

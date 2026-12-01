@@ -702,3 +702,78 @@ describe('10 分钟内相同结果不再投', () => {
     expect(h.state.prompts).toHaveLength(1);
   });
 });
+
+describe('正在执行的提案不单独叫醒', () => {
+  function executing(): SecretaryUpdate {
+    return {
+      key: 'proposal:p1:executing',
+      at: 0,
+      text: '已确认，正在执行清理',
+      kind: 'proposal',
+      proposalId: 'p1',
+      status: 'executing',
+      secretaryConversationId: 'sec1',
+    };
+  }
+
+  it('队列里只有它时不注入，也不为它新建会话', async () => {
+    const alone = harness({ file: { outbox: [executing()] } });
+    await flushDeliveries(alone.ports, 1_000);
+    expect(alone.state.prompts).toEqual([]);
+    expect(alone.state.file.outbox).toHaveLength(1);
+    expect(alone.state.file.inflight).toBeUndefined();
+
+    let started = 0;
+    const untargeted = harness({ file: { outbox: [executing()] } });
+    untargeted.state.rows = {};
+    untargeted.ports = {
+      ...untargeted.ports,
+      projects: () => [],
+      conversations: () => [],
+      startConversation: async () => {
+        started += 1;
+        return { ok: true, conversationId: 'sec-new' };
+      },
+    };
+    await flushDeliveries(untargeted.ports, 1_000);
+    expect(started).toBe(0);
+    expect(untargeted.state.prompts).toEqual([]);
+  });
+
+  it('和一条会叫醒的更新一起走，两条在同一次注入里', async () => {
+    const h = harness({
+      file: {
+        outbox: [
+          executing(),
+          update({ key: 'c1|failed|1', kind: 'failed', text: '派出会话 · 失败' }),
+        ],
+      },
+    });
+    await flushDeliveries(h.ports, 1_000);
+    expect(h.state.prompts).toHaveLength(1);
+    expect(h.state.prompts[0].text).toContain('已确认，正在执行清理');
+    expect(h.state.prompts[0].text).toContain('派出会话 · 失败');
+    expect(h.state.file.inflight?.keys).toEqual(['proposal:p1:executing', 'c1|failed|1']);
+  });
+
+  it('在途批次还没结算时新来的更新，下一次合成一条注入', async () => {
+    const h = harness({ file: { outbox: [update({ key: 'k1', text: '第一批' })] } });
+    await flushDeliveries(h.ports, 1_000);
+    expect(h.state.prompts).toHaveLength(1);
+    h.state.file.outbox.push(
+      update({ key: 'k2', text: '后到甲', kind: 'needs-user', conversationId: 'c2' }),
+      executing(),
+      update({ key: 'k3', text: '后到乙', conversationId: 'c3' })
+    );
+    await flushDeliveries(h.ports, 1_500);
+    expect(h.state.prompts).toHaveLength(1);
+    settleDelivery(h.ports, 'sec1', 'started', 2_000);
+    settleDelivery(h.ports, 'sec1', 'done', 2_000);
+    await flushDeliveries(h.ports, 2_000);
+    expect(h.state.prompts).toHaveLength(2);
+    expect(h.state.prompts[1].text).toContain('后到甲');
+    expect(h.state.prompts[1].text).toContain('后到乙');
+    expect(h.state.prompts[1].text).toContain('已确认，正在执行清理');
+    expect(h.state.prompts[1].text).not.toContain('第一批');
+  });
+});

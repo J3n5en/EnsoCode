@@ -40,6 +40,7 @@ import {
   type SecretaryTodo,
   type SecretaryUntrackedView,
   type SecretaryUpdate,
+  type SecretaryAuditEntry,
   TODO_TRIAGE_OUTCOMES,
   type TodoTriageEntry,
 } from '@shared/types/secretary';
@@ -203,6 +204,30 @@ export function enqueueUpdate(
 
 export function isUrgentUpdate(update: { kind: string }): boolean {
   return update.kind === 'needs-user' || update.kind === 'failed' || update.kind === 'ask-relay';
+}
+
+/** 提案「正在执行」是正确的中间态：不单独叫醒，跟下一轮真正要投的更新一起走 */
+export function isQuietUpdate(
+  update: SecretaryUpdate
+): update is Extract<SecretaryUpdate, { kind: 'proposal'; status: 'executing' }> {
+  return update.kind === 'proposal' && update.status === 'executing';
+}
+
+/** 安静更新入队时记一笔。同一个 key 已经在队列里时调用方不要再记 */
+export function noteQuietUpdate(
+  update: SecretaryUpdate,
+  audit: ((entry: SecretaryAuditEntry) => void) | undefined,
+  at: number
+): void {
+  if (!audit || !isQuietUpdate(update)) return;
+  audit({
+    at,
+    secretaryConversationId: update.secretaryConversationId ?? null,
+    op: 'update_quiet',
+    ok: true,
+    ...(update.kind === 'proposal' ? { targetId: update.proposalId } : {}),
+    detail: deliveryAuditDetail('executing', update.text, updateBodyHash(update)),
+  });
 }
 
 /** 会话收口或要人处理的结果：产生即投，不等合并窗口。只放行自己，不像 urgent 那样带走整批 */

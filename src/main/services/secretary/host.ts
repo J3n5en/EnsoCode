@@ -89,6 +89,7 @@ import {
   goalStatusOf,
   isUrgentUpdate,
   linkedTodoSession,
+  noteQuietUpdate,
   proposalUpdate,
   type ResultEvent,
   reportLastText,
@@ -2072,7 +2073,10 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
         const transitioned = transitionProposal(proposal, { type: 'expire' }, now);
         if (!transitioned.changed) continue;
         file.proposals[proposal.id] = transitioned.proposal;
-        file.outbox = enqueueUpdate(file.outbox, proposalUpdate(transitioned.proposal, now));
+        const update = proposalUpdate(transitioned.proposal, now);
+        const added = !file.outbox.some((entry) => entry.key === update.key);
+        file.outbox = enqueueUpdate(file.outbox, update);
+        if (added) noteQuietUpdate(update, ports.audit, now);
         changed = true;
       }
       if (fireSchedules(file, now)) changed = true;

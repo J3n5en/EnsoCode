@@ -3012,6 +3012,11 @@ describe('确认卡的两段式回传', () => {
       'proposal:cleanup-1:executing',
       'proposal:cleanup-1:succeeded',
     ]);
+    expect(h.audits.filter((entry) => entry.op === 'update_quiet')).toHaveLength(1);
+    expect(h.audits.find((entry) => entry.op === 'update_quiet')).toMatchObject({
+      ok: true,
+      targetId: 'cleanup-1',
+    });
   });
 
   // 技能、档案、工具写盘后要释放秘书会话：先投「正在执行」，释放会把这次投递的模型请求中止（Request aborted）
