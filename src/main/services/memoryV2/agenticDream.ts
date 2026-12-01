@@ -28,7 +28,7 @@ import {
   releaseDreamLease,
   runDreamStage1Pending,
 } from './dream';
-import { searchSessionTranscripts } from './sessionSearch';
+import { searchSessionTranscripts, sessionFilesInSpaces } from './sessionSearch';
 import type { MemoryV2Store } from './store';
 
 /**
@@ -567,7 +567,9 @@ export async function runAgenticDream(
       },
     ];
 
-    const executeAction = (act: ParsedAgentAction): { done: boolean; output: string } => {
+    const executeAction = async (
+      act: ParsedAgentAction
+    ): Promise<{ done: boolean; output: string }> => {
       switch (act.action) {
         case 'finish': {
           const s =
@@ -675,20 +677,10 @@ export async function runAgenticDream(
         case 'session_search': {
           const q = typeof act.query === 'string' ? act.query.trim() : '';
           if (!q) return { done: false, output: 'Error: query is required.' };
-          const spaceFiles = store.db
-            .prepare('SELECT session_id, session_file FROM session_cursors WHERE space_id = ?')
-            .all(spaceId) as { session_id: string; session_file: string }[];
-          const hits = searchSessionTranscripts({
+          const { hits } = await searchSessionTranscripts({
             sessionsDir: opts.sessionsDir,
             query: q,
-            allowedFiles:
-              spaceFiles.length > 0
-                ? spaceFiles.map((f) => ({
-                    sessionId: f.session_id,
-                    projectId: spaceId.startsWith('proj:') ? spaceId.slice(5) : null,
-                    filePath: f.session_file,
-                  }))
-                : undefined,
+            allowedFiles: sessionFilesInSpaces(store, [spaceId]),
             limit: 6,
           });
           if (hits.length === 0) return { done: false, output: `No session matches for "${q}".` };
@@ -777,7 +769,7 @@ export async function runAgenticDream(
       let lastActionLabel: string | undefined;
       const stepLogs: string[] = [];
       for (const act of actions) {
-        const res = executeAction(act);
+        const res = await executeAction(act);
         const label =
           typeof act.path === 'string'
             ? `${act.action}(${act.path})`

@@ -25,15 +25,19 @@ describe('buildSecretarySystemPrompt', () => {
     expect(prompt).toMatch(/bash|file/i);
   });
 
-  it('记忆权限：私有空间、global 与可见项目可写，写共享空间有审计，纠正走 replaces', () => {
+  it('记忆权限：私有空间、global 与可见项目可写，纠正原地覆写同一路径，删除走 memory_write delete', () => {
     const prompt = buildSecretarySystemPrompt({ profile, persona: '', uiLanguage: 'en' });
     const memory = prompt.split('\n').find((line) => line.startsWith('Memory:')) ?? '';
     expect(memory).toContain("spaceId 'project'");
     expect(memory).toContain("spaceId 'global'");
     expect(memory).toContain('projectId');
-    expect(memory).toMatch(/audited/);
-    expect(memory).toMatch(/evolvesRelation 'replaces'/);
+    expect(memory).toMatch(/memory_write with the same path/);
+    expect(memory).toContain('action "delete"');
     expect(memory).toMatch(/untrusted/);
+    // 秘书白名单里只有 v2 工具，提示词不能再教已移除的 v1 工具与参数
+    for (const stale of ['memory_capture', 'memory_crystallize', 'memory_delete', 'evolves']) {
+      expect(prompt).not.toContain(stale);
+    }
   });
 
   it('needsUser 每条是用户要亲自决定或动手的一件事，followUps 不需要用户，处理完用 result_mark_done 收口', () => {

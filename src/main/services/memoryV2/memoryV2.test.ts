@@ -303,7 +303,7 @@ describe('Two-Phase Dreaming & Undoable Diff', () => {
 });
 
 describe('L2 sessionSearch & v1→v2 Migration', () => {
-  it('sessionSearch 只读扫描 .jsonl 并跳过注入记忆块', () => {
+  it('sessionSearch 只读扫描 .jsonl 并跳过注入记忆块', async () => {
     const dir = makeTempDir();
     const sessFile = path.join(dir, 'demo-session.jsonl');
     fs.writeFileSync(
@@ -327,13 +327,138 @@ describe('L2 sessionSearch & v1→v2 Migration', () => {
       'utf8'
     );
 
-    const hits = searchSessionTranscripts({
+    const { hits } = await searchSessionTranscripts({
       sessionsDir: dir,
       query: '公证 Apple ID 密码过期',
     });
     expect(hits.length).toBeGreaterThan(0);
     expect(hits[0].snippet).toContain('Apple ID');
     expect(hits[0].snippet).not.toContain('不要搜到我');
+  });
+
+  const msgLine = (id: string, text: string) =>
+    JSON.stringify({ id, type: 'message', message: { role: 'user', content: text } });
+
+  it('sessionSearch 流式读取 >1.5MB 的大会话，命中在文件末尾也能找到', async () => {
+    const dir = makeTempDir();
+    const filler = msgLine('pad', `无关填充内容 ${'x'.repeat(2_000)}`);
+    const lines = Array.from({ length: 1_000 }, () => filler);
+    lines.push(msgLine('tail', '末尾才出现的 notarytool 超时错误码 7000'));
+    const file = path.join(dir, 'big.jsonl');
+    fs.writeFileSync(file, lines.join('\n'), 'utf8');
+    expect(fs.statSync(file).size).toBeGreaterThan(1_500_000);
+
+    const res = await searchSessionTranscripts({ sessionsDir: dir, query: 'notarytool 7000' });
+    expect(res.truncated).toBe(false);
+    expect(res.hits.map((h) => h.entryId)).toEqual(['tail']);
+  });
+
+  it('sessionSearch 空目录与不存在的目录返回空结果不抛错', async () => {
+    const dir = makeTempDir();
+    await expect(
+      searchSessionTranscripts({ sessionsDir: dir, query: 'anything' })
+    ).resolves.toEqual({ hits: [], truncated: false });
+    await expect(
+      searchSessionTranscripts({ sessionsDir: path.join(dir, 'missing'), query: 'anything' })
+    ).resolves.toEqual({ hits: [], truncated: false });
+  });
+
+  it('sessionSearch 预算耗尽时停止并返回较新会话的部分结果', async () => {
+    const dir = makeTempDir();
+    const older = path.join(dir, 'older.jsonl');
+    const newer = path.join(dir, 'newer.jsonl');
+    fs.writeFileSync(older, msgLine('old', 'deploy rollback 旧会话'), 'utf8');
+    fs.writeFileSync(newer, msgLine('new', 'deploy rollback 新会话'), 'utf8');
+    const now = Date.now() / 1000;
+    fs.utimesSync(older, now - 3_600, now - 3_600);
+    fs.utimesSync(newer, now, now);
+
+    const full = await searchSessionTranscripts({ sessionsDir: dir, query: 'deploy rollback' });
+    expect(full.hits.map((h) => h.entryId).sort()).toEqual(['new', 'old']);
+    expect(full.truncated).toBe(false);
+
+    const partial = await searchSessionTranscripts({
+      sessionsDir: dir,
+      query: 'deploy rollback',
+      budget: { maxBytes: 1 },
+    });
+    expect(partial.hits.map((h) => h.entryId)).toEqual(['new']);
+    expect(partial.truncated).toBe(true);
+  });
+
+  it('模型侧 session_search 只看当前项目已登记的会话，看不到其它项目', async () => {
+    const root = makeTempDir('enso-svc-scope-');
+    const sessionsDir = makeTempDir('enso-svc-scope-sessions-');
+    const service = new MemoryV2Service({
+      memoryRoot: () => root,
+      sessionsDir: () => sessionsDir,
+      llmResolver: async () => null,
+      transcriptReader: async () => [],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+    });
+    for (const projectId of ['alpha', 'beta']) {
+      const sessionFile = path.join(sessionsDir, projectId, `${projectId}-s.jsonl`);
+      fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
+      fs.writeFileSync(sessionFile, msgLine(`e-${projectId}`, `kafka 消费积压 ${projectId}`));
+      await service.scheduleSessionDream({ sessionId: `${projectId}-s`, sessionFile, projectId });
+    }
+    // 未登记到任何 space 的游离会话也不可见
+    fs.writeFileSync(path.join(sessionsDir, 'stray.jsonl'), msgLine('e-stray', 'kafka 消费积压'));
+
+    const res = (await service.invokeTool(
+      'session_search',
+      { query: 'kafka 消费积压' },
+      { projectId: 'alpha' }
+    )) as { hits: { sessionId: string; projectId: string | null }[] };
+    expect(res.hits.map((h) => [h.sessionId, h.projectId])).toEqual([['alpha-s', 'alpha']]);
+
+    const noScope = (await service.invokeTool(
+      'session_search',
+      { query: 'kafka 消费积压' },
+      null
+    )) as {
+      hits: unknown[];
+    };
+    expect(noScope.hits).toEqual([]);
+    service.close();
+  });
+
+  it('Dream 的 session_search 在空间没有登记会话时不回退扫描其它项目', async () => {
+    const dir = makeTempDir();
+    const sessionsDir = makeTempDir('enso-dream-scope-sessions-');
+    const store = new MemoryV2Store(dir);
+    // 只有记忆、没有登记会话的空间（如 v1 迁移来的项目）也会被深度 Dream 审计
+    store.writeDoc({
+      spaceId: 'proj:alpha',
+      relPath: 'experiences/kafka.md',
+      title: 'kafka',
+      body: 'kafka 消费积压排查',
+      source: 'observed',
+      allowResurrect: true,
+    });
+    const other = path.join(sessionsDir, 'beta', 'beta-s.jsonl');
+    fs.mkdirSync(path.dirname(other), { recursive: true });
+    fs.writeFileSync(other, msgLine('e-beta', 'kafka 消费积压 beta 项目私有细节'));
+
+    let turn = 0;
+    let searchOutput = '';
+    const mockComplete: Complete = async (_sys, user) => {
+      turn += 1;
+      if (turn === 1) {
+        return JSON.stringify({ actions: [{ action: 'session_search', query: 'kafka 消费积压' }] });
+      }
+      searchOutput = user;
+      return JSON.stringify({ action: 'finish', summary: 'done' });
+    };
+
+    await runAgenticDream(store, 'proj:alpha', mockComplete, {
+      sessionsDir,
+      allowWithoutSignals: true,
+    });
+    expect(searchOutput).toContain('No session matches');
+    expect(searchOutput).not.toContain('beta 项目私有细节');
+    store.close();
   });
 
   it('migrateV1ToV2 自动备份旧 memory.db、只迁 active+latest 并写入可撤回 Diff', async () => {
