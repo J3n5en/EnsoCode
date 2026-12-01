@@ -407,6 +407,32 @@ describe('PairClient', () => {
       client.close();
     });
 
+    it('后台不久（中继不算旧链）、直连已静默死掉：回前台照样探活直连，几百毫秒内重协商', async () => {
+      const { client, socket } = await directClient(false);
+      client.conceal();
+      await vi.advanceTimersByTimeAsync(5_000);
+      client.nudge('visibility');
+      await vi.advanceTimersByTimeAsync(300);
+      expect(client.transport()).toBe('relay');
+      expect(offers(socket, 2)).toHaveLength(1);
+      client.close();
+    });
+
+    it('一次回前台接连来 visible / native-fg / focus：只算一次恢复，不重置计时', async () => {
+      const { client, trace } = await directClient(false);
+      client.conceal();
+      await vi.advanceTimersByTimeAsync(5_000);
+      client.nudge('visibility');
+      await vi.advanceTimersByTimeAsync(1_000);
+      client.nudge('visibility');
+      await vi.advanceTimersByTimeAsync(2_500);
+      client.nudge('visibility');
+      expect(trace.filter((line) => line.startsWith('direct-resume start'))).toEqual([
+        'direct-resume start phase=connected',
+      ]);
+      client.close();
+    });
+
     it('恢复失败：静默留在中继，不报 offline/host-offline，也不立刻重试抖动', async () => {
       const { client, socket, peers, trace, onState } = await directClient(false);
       client.conceal();
