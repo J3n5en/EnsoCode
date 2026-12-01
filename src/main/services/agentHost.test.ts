@@ -37,6 +37,7 @@ vi.mock('./modelDirectory', () => ({
 
 import {
   accountProxiesForWorker,
+  accountProxyFromSettings,
   agentTypeRegistrySnapshot,
   configuredAgentTypes,
   customProvidersForWorker,
@@ -233,6 +234,38 @@ describe('订阅条目的独立代理', () => {
       error: 'Model provider proxy configuration is invalid.',
     });
     expect(accountProxiesForWorker()).toEqual({});
+  });
+
+  it('Main 侧按账号现查设置：只有带合法代理的单账号订阅条目生效', () => {
+    const withProviders = (providers: unknown[]) => {
+      settingsMock.value = { 'enso-settings': { version: 99, state: { providers } } };
+    };
+    const custom = { mode: 'custom', url: 'http://127.0.0.1:7890' };
+
+    withProviders([oauthProvider(custom)]);
+    expect(accountProxyFromSettings('qoder-cn')).toEqual(custom);
+    expect(accountProxyFromSettings('qoder-cn#2')).toBeUndefined();
+
+    // 改成直连后立刻按新设置生效
+    withProviders([oauthProvider({ mode: 'none' })]);
+    expect(accountProxyFromSettings('qoder-cn')).toEqual({ mode: 'none' });
+
+    // 旧配置（没有代理字段）跟随全局
+    withProviders([oauthProvider()]);
+    expect(accountProxyFromSettings('qoder-cn')).toBeUndefined();
+
+    // 坏代理不降级成别的出口
+    withProviders([oauthProvider({ mode: 'custom', url: 'socks5://h:1' })]);
+    expect(accountProxyFromSettings('qoder-cn')).toBeUndefined();
+
+    // 顺序池条目走自己的账号路由
+    withProviders([{ ...oauthProvider(custom), oauthAccountPool: { accountKeys: ['qoder-cn'] } }]);
+    expect(accountProxyFromSettings('qoder-cn')).toBeUndefined();
+
+    // API Key 条目即使 id 与账号 key 同名也不参与
+    const { oauthAccountKey: _key, ...apiKeyEntry } = oauthProvider(custom);
+    withProviders([{ ...apiKeyEntry, id: 'qoder-cn', apiKey: 'sk-test' }]);
+    expect(accountProxyFromSettings('qoder-cn')).toBeUndefined();
   });
 });
 

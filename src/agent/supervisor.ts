@@ -150,6 +150,7 @@ import type { WebSearchChainEntry } from '@shared/webSearchChain';
 import type { WindowsLocalShell } from '@shared/windowsLocalShell';
 import { version as appVersion } from '../../package.json';
 import {
+  accountProxyFor,
   applyAccountProxies,
   ensureAccountProviderWithProxy,
   setAccountProxies,
@@ -331,7 +332,7 @@ import {
 import { createProjectSettingsManager } from './projectCode';
 import { projectMessage, projectTodos } from './projection';
 import { promptCatalogExtension } from './promptCatalog';
-import { applyWorkerProxyEnv, runWithProviderProxy } from './proxyEnv';
+import { applyWorkerProxyEnv, installAccountProxyRouting, runWithProviderProxy } from './proxyEnv';
 import { withReadTruncationMeta } from './readTruncation';
 import { enqueueReminder, REMINDER_QUEUE_LIMIT } from './reminderQueue';
 import { createReminderTools, REMINDER_RETRY_MS, ReminderStore, reminderNotice } from './reminders';
@@ -7355,6 +7356,8 @@ export class SessionSupervisor {
         modelsPath: null,
         refreshOnCreate: false,
       });
+      // 须在启动发现之前：发现会先刷新订阅 token
+      installAccountProxyRouting(runtime, accountProxyFor);
       await initializeWorkerRuntime(runtime);
       installPrivacyMasking(runtime, (report, model) =>
         this.options.emit({
