@@ -171,20 +171,29 @@ export function inDedupWindow(at: number, now: number): boolean {
   return now >= at && now - at < RESULT_DEDUP_MS;
 }
 
-/** kind + text + lastText + goalResult。key 不在这里，key 本身已经带了会话、种类和轮次 */
+/**
+ * kind + text + lastText + goalResult + run。key 不在这里，key 本身已经带了会话、种类和轮次。
+ * 轮次不够分：审批、会话没能启动不推进轮次，批过或重派之后同一轮再来一条是新的一次
+ */
 export function updateBodyHash(
-  update: Pick<SecretaryUpdate, 'kind' | 'text' | 'lastText' | 'goalResult'>
+  update: Pick<SecretaryUpdate, 'kind' | 'text' | 'lastText' | 'goalResult' | 'run'>
 ): string {
   return createHash('sha256')
     .update(
-      JSON.stringify([update.kind, update.text, update.lastText ?? null, update.goalResult ?? null])
+      JSON.stringify([
+        update.kind,
+        update.text,
+        update.lastText ?? null,
+        update.goalResult ?? null,
+        update.run ?? 0,
+      ])
     )
     .digest('hex');
 }
 
-/** 审计 detail：原因、sha256 前 12 位、正文头 120 字。头里的换行和制表符折成空格 */
+/** 审计 detail：原因、sha256 前 12 位、脱敏后的正文头 120 字。头里的换行和制表符折成空格 */
 export function deliveryAuditDetail(reason: string, text: string, hash: string): string {
-  const head = text
+  const head = redactSecrets(text)
     .replace(/[\r\n\t]+/gu, ' ')
     .trim()
     .slice(0, 120);

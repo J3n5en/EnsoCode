@@ -763,6 +763,7 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
       secretaryConversationId: record.secretaryConversationId,
       text: [projectName, title, RESULT_LABELS[kind].zh, detail].filter(Boolean).join(' · '),
       ...(body ? { lastText: body } : {}),
+      ...(record.run ? { run: record.run } : {}),
     };
     return { update, title, projectName };
   }

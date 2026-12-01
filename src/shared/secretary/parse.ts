@@ -726,12 +726,14 @@ function parseUpdate(value: unknown): SecretaryUpdate | undefined {
   if (!key || at === undefined || typeof value.text !== 'string') return undefined;
   const deliverAt = time(value.deliverAt);
   const goalResult = parseGoalResultView(value.goalResult);
+  const run = count(value.run);
   const base = {
     key,
     at,
     text: value.text,
     ...(deliverAt !== undefined ? { deliverAt } : {}),
     ...(goalResult ? { goalResult } : {}),
+    ...(run ? { run } : {}),
   };
   const lastText = text(value.lastText);
   const secretaryConversationId = text(value.secretaryConversationId);

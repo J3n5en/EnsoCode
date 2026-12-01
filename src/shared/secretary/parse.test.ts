@@ -696,6 +696,38 @@ describe('parseDispatchFile', () => {
     expect(file.dispatched.c1).toMatchObject({ run: 3, lastResult: { kind: 'failed', run: 3 } });
   });
 
+  it('结果回传的运行号重启后还在，坏值丢掉', () => {
+    const file = parseDispatchFile({
+      outbox: [
+        {
+          key: 'c1|needs-user|1',
+          at: 1,
+          kind: 'needs-user',
+          conversationId: 'c1',
+          text: 'a',
+          run: 2,
+        },
+        {
+          key: 'c2|needs-user|1',
+          at: 1,
+          kind: 'needs-user',
+          conversationId: 'c2',
+          text: 'b',
+          run: -1,
+        },
+        {
+          key: 'c3|needs-user|1',
+          at: 1,
+          kind: 'needs-user',
+          conversationId: 'c3',
+          text: 'c',
+          run: 'x',
+        },
+      ],
+    });
+    expect(file.outbox.map((update) => update.run)).toEqual([2, undefined, undefined]);
+  });
+
   it('keeps the dismissed mark on a result', () => {
     const file = parseDispatchFile({
       dispatched: {

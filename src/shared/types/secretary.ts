@@ -482,6 +482,11 @@ export type SecretaryUpdate = {
   deliverAt?: number;
   /** 只有 goal-complete 带：结构化结果与宿主核验 */
   goalResult?: GoalResultView;
+  /**
+   * 结果回传入队时派出记录的运行号。审批、会话没能启动等不推进轮次的结果，
+   * 同一轮里也会再出现：10 分钟去重靠它分清是不是同一次运行
+   */
+  run?: number;
 } & (
   | { kind: SecretaryResultKind; conversationId: string }
   /** 转交给秘书的提问：pending 要秘书处理，其余是收尾通知 */
@@ -575,7 +580,7 @@ export interface SecretaryDispatchFile {
 /** 投递成功时记下的结果回传，用来挡 10 分钟内的重复 */
 export interface DeliveredResult {
   key: string;
-  /** updateBodyHash：kind、text、lastText、goalResult 的 sha256 */
+  /** updateBodyHash：kind、text、lastText、goalResult、run 的 sha256 */
   hash: string;
   at: number;
 }
