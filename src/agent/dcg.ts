@@ -159,6 +159,13 @@ const BASE_TEMP_TOKENS = [
   // macOS / Linux：/tmp、/var/tmp、/private/tmp 与 $TMPDIR；./tmp、build/tmp 这类项目内路径不算
   String.raw`(?<![\w.~$/-])(?:/private)?(?:/var)?/tmp`,
   String.raw`\$TMPDIR`,
+  // ${TMPDIR}、${TMPDIR:-/tmp}、${TMPDIR%/} 等带修饰的展开都按 Temp 根算
+  String.raw`\$\{TMPDIR(?:[^\w}][^}]*)?\}`,
+];
+/** ${VAR:-…} / ${VAR=…} 的默认值是 POSIX Temp 根时，VAR 未设置即展开成 Temp 根 */
+const POSIX_DEFAULT_TEMP_ROOTS = [
+  String.raw`(?:/private)?(?:/var)?/tmp`,
+  String.raw`\$TMPDIR`,
   String.raw`\$\{TMPDIR\}`,
 ];
 const PATH_STOP = String.raw`\s'"\x60;|,)&}`;
@@ -187,21 +194,28 @@ function normalizedTmpDir(raw?: string): string | null {
 function tempTokensFor(tmpDir?: string | null): string {
   const extra = tmpDir === null ? null : normalizedTmpDir(tmpDir);
   const tokens = [...BASE_TEMP_TOKENS];
+  const defaultRoots = [...POSIX_DEFAULT_TEMP_ROOTS];
   if (extra && !/^\/(?:private\/)?(?:var\/)?tmp$/i.test(extra)) {
     const escaped = escapeRegExp(extra).replace(/(?:\\\/|\\\\)+/g, '[\\\\/]+');
     tokens.push(String.raw`(?<![\w.~$/-])${escaped}`);
+    defaultRoots.push(escaped);
   }
+  tokens.push(String.raw`\$\{[A-Za-z_]\w*:?[-=](?:${defaultRoots.join('|')})[\\/]*\}`);
   return tokens.join('|');
 }
 
 interface TempRootMatcher {
   rootRef: RegExp;
   tempPath: RegExp;
-  exactRoot: RegExp;
+  tempPathInWord: RegExp;
+  rootPrefix: RegExp;
 }
 
 const GENERIC_TEMP_PREFIXES = new Set(['tmp', 'temp', 'temporary', 'com']);
-const GLOB_META = /[*?[\]{}]/;
+/** 通配、花括号展开与 extglob 的 !(…)、@(…)、+(…)（?(…)、*(…) 已由 ? / * 覆盖） */
+const GLOB_META = /[*?[\]{}]|[!@+]\(/;
+/** 路径段里的 extglob 组整体保留（组内可含 | 与空格），不在 | 处截断 */
+const EXTGLOB_GROUP = String.raw`[!@?*+]\([^)]*\)`;
 
 /**
  * 判断系统 Temp 根第一层带通配的路径段是否带有明确字面前缀（如 emily_*.cjs、enso-*）：
@@ -227,11 +241,11 @@ function hasSpecificTempWildcardPrefix(segment: string): boolean {
   return !GENERIC_TEMP_PREFIXES.has(core.toLowerCase());
 }
 
-/** 路径段经 shell 展开后可能是 ..：字面 ..、花括号里带 ..（{..,}），或能匹配 .. 的点开头通配（bash 3.2 的 .?、.*、.[.]） */
+/** 路径段经 shell 展开后可能是 ..：字面 ..、花括号里带 ..（{..,}），或能匹配 .. 的点开头通配（bash 3.2 的 .?、.*、.[.]、.@(.)、.!(x)） */
 function mayExpandToParent(segment: string): boolean {
   if (segment === '..') return true;
   if (/[{}]/.test(segment) && segment.includes('..')) return true;
-  return /^\.(?:[*?]|\[(?![!^]\.\]))/.test(segment);
+  return /^\.(?:[*?]|\[(?![!^]\.\])|[!@+]\()/.test(segment);
 }
 
 /** Temp 根下的相对路径段可能落回根或根下大片内容：去掉 . 与空段后为空、任一段可能展开成 ..、第一层是无明确前缀的通配 */
@@ -243,10 +257,12 @@ function reachesTempRootBroadly(segments: readonly string[]): boolean {
 }
 
 function hasBroadTempRootPath(stmt: string, matcher: TempRootMatcher): boolean {
-  for (const match of stmt.matchAll(matcher.tempPath)) {
-    if (reachesTempRootBroadly(match[1].replace(/['"]/g, '').split(/[\\/]+/))) return true;
+  const paths = Array.from(stmt.matchAll(matcher.tempPath), (m) => m[1].replace(/['"]/g, ''));
+  // 按 shell 单词再扫一遍：引号里带空格的段（"/tmp/a b/../"*）在原文里会被空白截断
+  for (const word of tokenizeShell(stmt) ?? []) {
+    for (const m of word.matchAll(matcher.tempPathInWord)) paths.push(m[1]);
   }
-  return false;
+  return paths.some((p) => reachesTempRootBroadly(p.split(/[\\/]+/)));
 }
 
 function buildTempRootMatcher(tmpDir?: string | null): TempRootMatcher {
@@ -260,9 +276,15 @@ function buildTempRootMatcher(tmpDir?: string | null): TempRootMatcher {
     'i'
   );
   // 根后的整段路径（含引号、花括号与逗号，交给 reachesTempRootBroadly 按段判）；放在前瞻里，让同一参数里后续的 Temp 根引用也各自命中
-  const tempPath = new RegExp(String.raw`(?:${tokens})(?=([\\/][^\s\x60;|&)<>]*))`, 'gi');
-  const exactRoot = new RegExp(String.raw`^(?:${tokens})[\\/]*\.?$`, 'i');
-  return { rootRef, tempPath, exactRoot };
+  const pathAfter = (stop: string) =>
+    new RegExp(
+      String.raw`(?:${tokens})(?=([\\/](?:${EXTGLOB_GROUP}|[^${stop}\x60;|&)<>])*))`,
+      'gi'
+    );
+  const tempPath = pathAfter(String.raw`\s`);
+  const tempPathInWord = pathAfter('');
+  const rootPrefix = new RegExp(String.raw`^(?:${tokens})(?=$|[\\/])`, 'i');
+  return { rootRef, tempPath, tempPathInWord, rootPrefix };
 }
 
 /** 在单行引号外查找 heredoc 起点（忽略 echo "<<EOF" 等字符串里的伪 heredoc） */
@@ -361,8 +383,8 @@ function stripShellComments(text: string): string {
   return out;
 }
 
-/** 按引号外 ; / && / || / 后台 & / 换行 拆分为独立语句；管道 | 保持在同一语句内 */
-function splitShellStatements(text: string): string[] {
+/** 按引号外 ; / && / || / 后台 & / 换行 拆分为独立语句；管道 | 默认保持在同一语句内，pipes 为 true 时也按 | 拆 */
+function splitShellStatements(text: string, pipes = false): string[] {
   const statements: string[] = [];
   let current = '';
   let quote: "'" | '"' | null = null;
@@ -400,6 +422,10 @@ function splitShellStatements(text: string): string[] {
     if ((ch === '&' && text[i + 1] === '&') || (ch === '|' && text[i + 1] === '|')) {
       flush();
       i++;
+      continue;
+    }
+    if (pipes && ch === '|') {
+      flush();
       continue;
     }
     // 后台执行符号 &（排除重定向 >&、<&、&>）同样作为语句分隔
@@ -468,8 +494,17 @@ function tokenizeShell(stmt: string): string[] | null {
   return tokens;
 }
 
-const stripOuterGroup = (stmt: string): string =>
-  stmt.replace(/^[({\s]+/, '').replace(/[)}\s]+$/, '');
+/** 去掉子 shell / 命令组的外层括号；结尾的 ) 或 } 只在多于同类开括号时才剥，保留 ${TMPDIR}、!(x) 自身的闭合 */
+function stripOuterGroup(stmt: string): string {
+  let out = stmt.replace(/^[({\s]+/, '').trimEnd();
+  const count = (ch: string) => out.split(ch).length - 1;
+  while (out.endsWith(')') || out.endsWith('}')) {
+    const close = out.slice(-1);
+    if (count(close) <= count(close === ')' ? '(' : '{')) break;
+    out = out.slice(0, -1).trimEnd();
+  }
+  return out;
+}
 
 function cdTargetOf(stmt: string): string | null {
   const match = CD_STMT.exec(stripOuterGroup(stmt));
@@ -492,6 +527,35 @@ interface ParsedDeleteCommand {
   cmd: string;
   targets: string[];
   hasFilterOption: boolean;
+}
+
+/**
+ * cd 之后 cwd 位于 Temp 根下第几层：≤0 为 Temp 根本身或其上层，null 为不在 Temp 内。
+ * 绝对目标从 Temp 根起算，相对目标从当前层起算；. 不变，.. 及可能展开成 .. 的段退一层，含变量的段可能为空或 ..，按回到根算。
+ */
+function cdTempDepth(
+  target: string,
+  matcher: TempRootMatcher,
+  current: number | null
+): number | null {
+  const root = matcher.rootPrefix.exec(target);
+  let depth: number;
+  let rest: string;
+  if (root) {
+    depth = 0;
+    rest = target.slice(root[0].length);
+  } else if (current !== null && !/^(?:[\\/~$%-]|[A-Za-z]:)/.test(target)) {
+    depth = current;
+    rest = target;
+  } else {
+    return null;
+  }
+  for (const segment of rest.split(/[\\/]+/)) {
+    if (segment === '' || segment === '.') continue;
+    if (/[$\x60%]/.test(segment)) return 0;
+    depth += mayExpandToParent(segment) ? -1 : 1;
+  }
+  return depth;
 }
 
 function parseDeleteStatement(
@@ -531,17 +595,23 @@ function parseDeleteStatement(
   return { cmd, targets, hasFilterOption };
 }
 
-function deletesCurrentOrWildcardRelative(stmt: string): boolean {
-  const parsed = parseDeleteStatement(stripOuterGroup(stmt), 'any');
-  if (!parsed) return true;
-  // 已经在 Temp 根里时，`find -delete` 等无显式目标的删除默认作用于当前目录（即 Temp 根）
-  if (parsed.targets.length === 0) return true;
-  return parsed.targets.some((target) => {
-    // 含变量/命令替换/波浪号（如 $(ls)、$PWD/*、~+/*）都可能解析回当前 Temp 根，保守拦截
-    if (/[$`%~()]/.test(target)) return true;
-    // 明确的纯字面绝对路径（如 /var/log/a.txt 或 C:\foo）不依赖当前 Temp 根 cwd
-    if (/^(?:[\\/]|[A-Za-z]:[\\/])/.test(target)) return false;
-    return reachesTempRootBroadly(target.split(/[\\/]+/));
+/** cwd 在 Temp 根下 depth 层时的删除：在根（≤0）里删 .、宽通配或由管道 / xargs 喂目标都算删根；更深时只拦能退回上层的 .. */
+function deletesTempRootFromCwd(stmt: string, depth: number): boolean {
+  return splitShellStatements(stmt, true).some((segment) => {
+    if (!DELETE_VERB.test(segment)) return false;
+    const parsed = parseDeleteStatement(stripOuterGroup(segment), 'any');
+    // `find -delete`、`ls | xargs rm`、`Get-ChildItem | Remove-Item` 等无显式目标的删除作用于 cwd 内容
+    if (!parsed || parsed.targets.length === 0 || /^(?:\S*[\\/])?xargs$/.test(parsed.cmd)) {
+      return depth <= 0;
+    }
+    return parsed.targets.some((target) => {
+      // 含变量/命令替换/波浪号（如 $(ls)、$PWD/*、~+/*）都可能解析回当前 Temp 根，保守拦截
+      if (depth <= 0 && /[$`%~()]/.test(target)) return true;
+      // 明确的纯字面绝对路径（如 /var/log/a.txt 或 C:\foo）不依赖 cwd
+      if (/^(?:[\\/]|[A-Za-z]:[\\/])/.test(target)) return false;
+      const segments = target.split(/[\\/]+/);
+      return depth > 0 ? segments.some(mayExpandToParent) : reachesTempRootBroadly(segments);
+    });
   });
 }
 
@@ -593,31 +663,30 @@ const REMOTE_TEMP_ROOT_MATCHER = buildTempRootMatcher(null);
 function scanTempRootDeletes(
   command: string,
   matcher: TempRootMatcher,
-  startInTempRoot: boolean,
+  startTempDepth: number | null,
   depth: number
 ): boolean {
   const cleaned = stripShellComments(stripNonShellHeredocs(command));
   const statements = splitShellStatements(cleaned);
-  const { rootRef, exactRoot } = matcher;
-  let inTempRoot = startInTempRoot;
+  let tempDepth = startTempDepth;
   for (const stmt of statements) {
     const nested = depth < MAX_NESTED_SCRIPT_DEPTH ? nestedScriptOf(stmt) : null;
     if (nested) {
       // 远端路径属于远端机器：按 POSIX 共享 Temp 根判，不套本机 Temp 路径与本机 cwd
       const hit = nested.remote
-        ? scanTempRootDeletes(nested.script, REMOTE_TEMP_ROOT_MATCHER, false, depth + 1)
-        : scanTempRootDeletes(nested.script, matcher, inTempRoot, depth + 1);
+        ? scanTempRootDeletes(nested.script, REMOTE_TEMP_ROOT_MATCHER, null, depth + 1)
+        : scanTempRootDeletes(nested.script, matcher, tempDepth, depth + 1);
       if (hit) return true;
       continue;
     }
     if (DELETE_VERB.test(stmt)) {
-      if (rootRef.test(stmt)) return true;
+      if (matcher.rootRef.test(stmt)) return true;
       if (hasBroadTempRootPath(stmt, matcher)) return true;
-      if (inTempRoot && deletesCurrentOrWildcardRelative(stmt)) return true;
+      if (tempDepth !== null && deletesTempRootFromCwd(stmt, tempDepth)) return true;
     }
     const target = cdTargetOf(stmt);
     if (target !== null) {
-      inTempRoot = exactRoot.test(target);
+      tempDepth = cdTempDepth(target, matcher, tempDepth);
     }
   }
   return false;
@@ -625,7 +694,7 @@ function scanTempRootDeletes(
 
 /** 命令里有删除动作且作用于系统 Temp 根：按语句判定，不跨无关命令误拼，也不吞掉 cd /tmp && rm -rf * */
 export function deletesTempRoot(command: string, opts?: { tmpDir?: string }): boolean {
-  return scanTempRootDeletes(command, buildTempRootMatcher(opts?.tmpDir), false, 0);
+  return scanTempRootDeletes(command, buildTempRootMatcher(opts?.tmpDir), null, 0);
 }
 
 const TEMP_SUBPATH_GENERAL_RULES: ReadonlySet<string> = new Set([
