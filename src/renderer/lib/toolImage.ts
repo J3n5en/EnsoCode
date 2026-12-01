@@ -49,8 +49,8 @@ export function parseImageViewFacts(output: string | null): ImageViewFacts | nul
 }
 
 /**
- * 缩略图地址只来自结果里的图片字节：image_view 在自己的白名单里读过一次，字节随会话消息
- * 走已有的历史通道到桌面和远程端，原文件删了也照样能看。不按路径回头读宿主文件，
+ * 缩略图地址只来自结果里的图片字节（image_view 在白名单里读过一次、MCP 截图等直接回传），
+ * 字节随会话消息走已有的历史通道到桌面和远程端，原文件删了也照样能看。不按路径回头读宿主文件，
  * 远程端因此不经 /desk/li 隧道取任意路径。
  */
 export function toolImageSrc(image: ToolImage | undefined): string | null {

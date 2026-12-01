@@ -1610,7 +1610,9 @@ function genericRenderer(call: ToolCallInput, ctx: ToolCardContext): ToolCardVie
   const output = parseJson(call.output);
   const blocks: ToolCardBlock[] = [];
   const error = errorText(call, ctx);
+  const title = friendlyName(call.name, ctx);
   if (error) blocks.push({ kind: 'error', text: error });
+  else if (call.image) blocks.push({ kind: 'image', image: call.image, alt: title });
   if (args && Object.keys(args).length > 0) {
     blocks.push({ kind: 'kv', rows: kvRows(args, ctx) });
   }
@@ -1618,12 +1620,7 @@ function genericRenderer(call: ToolCallInput, ctx: ToolCardContext): ToolCardVie
   else if (typeof call.output === 'string' && call.output.trim() && !error) {
     blocks.push({ kind: 'note', text: call.output.trim(), collapsed: longText(call.output) });
   }
-  return view(
-    call,
-    friendlyName(call.name, ctx),
-    blocks,
-    error ? { tone: 'error', label: ctx.t('Refused') } : undefined
-  );
+  return view(call, title, blocks, error ? { tone: 'error', label: ctx.t('Refused') } : undefined);
 }
 
 export function aggregateState(states: readonly ToolCardState[]): ToolCardState {

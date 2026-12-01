@@ -134,9 +134,7 @@ const screenshotTool = (state: 'running' | 'ok'): Extract<TimelineItem, { kind: 
 
 describe('工具结果里的图片', () => {
   it('普通会话里截图工具的结果默认展开显示截图', () => {
-    const html = renderToStaticMarkup(
-      createElement(TimelineRow, { item: screenshotTool('ok') })
-    );
+    const html = renderToStaticMarkup(createElement(TimelineRow, { item: screenshotTool('ok') }));
     expect(html).toContain('src="data:image/png;base64,iVBORw0KGgo="');
     expect(html).not.toContain('data-slot="tool-image-missing"');
   });

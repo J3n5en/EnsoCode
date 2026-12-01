@@ -191,7 +191,7 @@ const ReadFileView = lazy(() =>
 import { TerminalOutput } from './TerminalOutput';
 import { TodoList, TodoProgress } from './TodoBar';
 import { ToolCallCards } from './ToolCallCard';
-import { ImageViewResult } from './ToolImagePreview';
+import { ImageViewResult, ToolImagePreview } from './ToolImagePreview';
 import { useToolHold } from './toolHold';
 import { ZoomableImage } from './ZoomableImage';
 
@@ -3135,8 +3135,9 @@ function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
   // 消息类工具展开显示发出的正文（投递回执已在 timeline 剥掉）；出错时只显示错误输出
   const sentMessage = item.state === 'error' ? null : item.sentMessage;
   const hasImage = Boolean(item.imagePath) && item.state !== 'error';
-  // image_view 成功看到的图默认摆在时间线上，和 edit 的 diff 一样点行头收起
-  const showsViewedImage = item.name === 'image_view' && item.state === 'ok' && Boolean(item.image);
+  // 工具结果里的图（image_view、MCP 截图等）成功后默认摆在时间线上，和 edit 的 diff 一样点行头收起
+  const showsViewedImage = item.state === 'ok' && Boolean(item.image);
+  const showsImage = hasImage || showsViewedImage;
   const labelKey = TOOL_LABEL_KEYS[item.name];
   const mcp = parseMcpToolName(item.name);
   // 空清单是「清空」而不是产物：不画 0/0 卡片，收成一行
@@ -3156,7 +3157,7 @@ function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
   const hasBody = !todoCleared && Boolean(item.output || item.source || sentMessage || item.ask);
   // 子代理等待行：运行中可展开看在等的子代理各自在干什么
   const waitProgress = item.state === 'running' && item.waiting === 'subagent' && !host;
-  const expandable = hasDiff || hasWrite || hasFileChanges || hasBody || waitProgress || hasImage;
+  const expandable = hasDiff || hasWrite || hasFileChanges || hasBody || waitProgress || showsImage;
   // edit 的 diff 与 write 的内容只在本轮直播（running）且开启 expandLiveEdits 时默认展开；
   // 历史会话挂载时全部折叠——否则切会话时视口内成排 FileDiff 同步解析+高亮，
   // 主线程阻塞几秒白屏
@@ -3408,7 +3409,7 @@ function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
               </Suspense>
             </ToolContentScroller>
           )}
-          {!hasDiff && !hasWrite && !hasFileChanges && (hasBody || hasImage) && (
+          {!hasDiff && !hasWrite && !hasFileChanges && (hasBody || showsImage) && (
             <ToolContentScroller follow={item.state === 'running'}>
               {isSandboxTool(item.name) ? (
                 <SandboxOutput source={item.source} output={item.output} view={sandbox} />
@@ -3453,6 +3454,11 @@ function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
                 <MemoryCaptureResult view={memoryCapture} />
               ) : (
                 <>
+                  {showsViewedImage && (
+                    <div className="px-3 py-2">
+                      <ToolImagePreview image={item.image} alt={item.summary} />
+                    </div>
+                  )}
                   {item.ask && <AskUserResult ask={item.ask} waiting={item.state === 'running'} />}
                   {sentMessage && (
                     <div className="px-3 py-2 text-sm">
