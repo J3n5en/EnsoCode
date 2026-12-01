@@ -552,6 +552,11 @@ export interface SecretaryDispatchFile {
     idleGraceUntil?: number;
     /** worker 回执这一批已上屏（delivery-settled）：之后的轮次结束才是投递这一轮的结局 */
     started?: boolean;
+    /**
+     * 这一轮已经按失败记过一次并排了重投。同一个 deliveryId 在下一次真正重新注入之前，
+     * 再来的失败（turn-failed 与 worker-exited）不再加次数。
+     */
+    failed?: true;
   };
 }
 

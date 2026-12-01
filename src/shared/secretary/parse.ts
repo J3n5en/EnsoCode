@@ -860,6 +860,7 @@ function parseInflight(value: unknown): SecretaryDispatchFile['inflight'] {
     attempt: clampInt(value.attempt, 1, 6) ?? 1,
     nextAttemptAt: time(value.nextAttemptAt) ?? 0,
     ...(value.started === true ? { started: true } : {}),
+    ...(value.failed === true ? { failed: true as const } : {}),
     ...(time(value.idleGraceUntil) !== undefined
       ? { idleGraceUntil: time(value.idleGraceUntil) }
       : {}),

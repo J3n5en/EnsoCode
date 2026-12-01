@@ -2050,6 +2050,53 @@ describe('投递结算', () => {
     expect(h.state.file.inflight).toMatchObject({ attempt: 2, nextAttemptAt: 30_000 });
     expect(h.state.file.outbox).toHaveLength(1);
   });
+
+  it('同一次投递的 turn-failed 与 worker-exited 只记一次失败，这一轮恢复后正常结束不再重投', async () => {
+    const h = harness({ file: pending() });
+    h.ports.projects = () =>
+      [
+        { projectId: 'sec', canonicalPath: '/tmp/sec', state: 'active', kind: 'secretary', version: 1 },
+      ] as never;
+    h.ports.conversations = () =>
+      [{ conversationId: 'sec1', projectId: 'sec', kind: 'root', version: 1 }] as never;
+    h.state.rows.sec1 = { id: 'sec1', title: '秘书', projectId: 'sec', lastActiveAt: 1 };
+    h.state.statuses.sec1 = idle;
+    const sec = (type: string, extra: Record<string, unknown> = {}) =>
+      ({
+        type,
+        identity: { sessionId: 'sec1', generation: 'g' },
+        seq: 1,
+        turnId: 't',
+        ...extra,
+      }) as unknown as RendererAgentEvent;
+    const exited = [
+      {
+        sessionId: 'sec1',
+        state: 'error' as const,
+        previous: 'running' as const,
+        pendingAsks: 0,
+        pendingApprovals: 0,
+      },
+    ];
+
+    h.host.onAgentEvent(sec('turn-failed', { error: '429' }), []);
+    h.host.onAgentEvent({ type: 'worker-exited' } as RendererAgentEvent, exited);
+    expect(h.state.file.inflight).toMatchObject({ attempt: 2, started: true });
+    expect(h.state.file.outbox).toHaveLength(1);
+    expect(h.state.prompts).toEqual([]);
+
+    h.host.onAgentEvent(sec('turn-completed'), []);
+    expect(h.state.file.inflight).toBeUndefined();
+    expect(h.state.file.outbox).toEqual([]);
+
+    h.state.now = 30_000;
+    h.host.flushNow();
+    await Promise.resolve();
+    h.state.now = 32_000;
+    h.host.flushNow();
+    await Promise.resolve();
+    expect(h.state.prompts).toEqual([]);
+  });
 });
 
 const localAt = (hour: number, minute = 0): number =>

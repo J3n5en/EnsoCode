@@ -98,18 +98,23 @@ function armRetry(
   now: number
 ): void {
   const file = ports.file();
+  const prior = file.inflight;
   if (attempt >= MAX_ATTEMPTS) {
     file.outbox = file.outbox.filter((update) => !keys.includes(update.key));
     delete file.inflight;
     ports.save(file);
     return;
   }
+  // 已经上屏的这一轮失败后仍算「这一轮」：秘书自己的回合被上游打断后往往会原样续跑，
+  // 续跑正常结束就该算投成，不能因为丢掉 started 再把同一批注入一次。
   file.inflight = {
-    deliveryId: file.inflight?.deliveryId ?? ports.newId(),
+    deliveryId: prior?.deliveryId ?? ports.newId(),
     secretaryConversationId: target,
     keys: [...keys],
     attempt: attempt + 1,
     nextAttemptAt: now + retryDelay(attempt),
+    ...(prior?.started ? { started: true as const } : {}),
+    failed: true,
   };
   ports.save(file);
 }
@@ -132,6 +137,7 @@ export function settleDelivery(
     return;
   }
   if (outcome === 'failed') {
+    if (inflight.failed) return;
     armRetry(ports, inflight.secretaryConversationId, inflight.keys, inflight.attempt, now);
     return;
   }
