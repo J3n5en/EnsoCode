@@ -1735,6 +1735,8 @@ export const zhTranslations: Record<string, string> = {
   'Show all {{count}} lines': '显示全部 {{count}} 行',
   'Raw text': '原文',
   'Search table': '搜索表格',
+  'Wrap lines': '自动换行',
+  'Disable line wrap': '不换行',
   'No matching models': '没有匹配的模型',
   'Model id': '模型 id',
   'Enter a model id and non-negative rates.': '请填写模型 id 和非负单价。',

@@ -59,13 +59,11 @@ import {
 } from './composerMentionBridge';
 import { COMPOSER_DROP_ID } from './dragDrop';
 import { applyInjectedDraft } from './injectedDraft';
-import { MentionChip } from './MentionChip';
 import { MentionEditor, type MentionEditorHandle, type MentionEditorState } from './MentionEditor';
 import { MentionPicker } from './MentionPicker';
 import { requestOpenChatModelPicker } from './ModelPicker';
 import type { ComposerPayload, MentionSegment } from './mentionComposer';
 import { createEditorPayload, mentionPopupLayout, resolvePopupKeyAction } from './mentionComposer';
-import { SlashChip } from './SlashChip';
 import { filterComposerCommands } from './skillCompletion';
 import { pushSlash } from './slashChain';
 
@@ -738,7 +736,7 @@ export function Composer({
       return;
     }
     // 文件/会话卡片是 cE=false 原子块，Backspace 浏览器原生整块删除；
-    // 只剩 recipient（编辑器外的顶部 chip）需要在编辑器全空时兼顾
+    // 光标不紧贴前置胶囊时（MentionEditor 已处理紧贴的情况），编辑器全空也删掉 recipient
     if (
       event.key === 'Backspace' &&
       recipient &&
@@ -822,6 +820,7 @@ export function Composer({
               type="button"
               role="option"
               aria-selected={index === activeIndex}
+              onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 setActiveIndex(index);
                 if (popupKind === 'slash') {
@@ -905,31 +904,19 @@ export function Composer({
               ))}
           </div>
         )}
-        <div
-          className={cn('flex items-start gap-1.5 px-4', images.length > 0 ? 'pt-1.5' : 'pt-3.5')}
-        >
-          {recipient && (
-            <MentionChip recipient={recipient} onRemove={() => setRecipient(undefined)} />
-          )}
-          {slashes.map((name) => (
-            <SlashChip
-              key={name}
-              name={name}
-              className="mt-0.5 shrink-0"
-              trailing={
-                <button
-                  type="button"
-                  onClick={() => setSlashes((current) => current.filter((item) => item !== name))}
-                  className="rounded-sm opacity-70 hover:opacity-100"
-                  aria-label={t('Remove')}
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              }
-            />
-          ))}
+        <div className={cn('px-4', images.length > 0 ? 'pt-1.5' : 'pt-3.5')}>
           <MentionEditor
             ref={editorRef}
+            slashes={slashes}
+            recipient={recipient}
+            onRemoveSlash={(name) =>
+              setSlashes((current) => current.filter((item) => item !== name))
+            }
+            onRemoveRecipient={() => setRecipient(undefined)}
+            onPrefixChange={(prefix) => {
+              setSlashes(prefix.slashes);
+              setRecipient(prefix.recipient);
+            }}
             placeholder={
               slashes.length > 0
                 ? ''
