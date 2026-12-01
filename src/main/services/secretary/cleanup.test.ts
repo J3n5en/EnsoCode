@@ -11,7 +11,7 @@ import type { RetireResult } from '../worktree/trash';
 import {
   applyCleanup,
   branchItemId,
-  CLEANUP_DETAIL_MAX_CHARS,
+  CLEANUP_DETAIL_MAX_BYTES,
   CLEANUP_DETAIL_PAGE_SIZE,
   CLEANUP_IDLE_MS,
   CLEANUP_SUMMARY_MAX_CHARS,
@@ -983,7 +983,9 @@ describe('cleanup_list detail 模式', () => {
       if (expectedPageSize === 0) expectedPageSize = detail.pageSize;
       // 每页条数固定：按页临时缩会让翻页漏条目
       expect(detail.pageSize).toBe(expectedPageSize);
-      expect(JSON.stringify(detail).length).toBeLessThanOrEqual(CLEANUP_DETAIL_MAX_CHARS);
+      expect(Buffer.byteLength(JSON.stringify(detail))).toBeLessThanOrEqual(
+        CLEANUP_DETAIL_MAX_BYTES
+      );
       seen.push(...detail.items.map((item) => item.id));
       if (!detail.hasMore) break;
       page += 1;
@@ -1003,6 +1005,146 @@ describe('cleanup_list detail 模式', () => {
     const detail = result.result as CleanupListDetail;
     expect(detail.items).toEqual([]);
     expect(detail.hasMore).toBe(false);
+  });
+
+  it('每页 20 条，末页给余数，total 与翻页一致', async () => {
+    const { handlers } = bulkPorts(30, 12);
+    const ctx = { secretaryConversationId: 'sec-1' };
+    const pages: CleanupListDetail[] = [];
+    for (const page of [1, 2, 3]) {
+      const result = await handlers.cleanup_list({ detail: true, page }, ctx);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      pages.push(result.result as CleanupListDetail);
+    }
+    expect(pages.map((detail) => detail.pageSize)).toEqual([20, 20, 20]);
+    expect(pages.map((detail) => detail.items.length)).toEqual([20, 20, 8]);
+    expect(pages.map((detail) => detail.hasMore)).toEqual([true, true, false]);
+    expect(pages.every((detail) => detail.total === 48)).toBe(true);
+  });
+
+  it('二十个仓库都带 gh 警告时仍然每页 20 条', async () => {
+    const roots = Array.from(
+      { length: 20 },
+      (_, i) => `/Users/someone/project/worktree/3e8dba26-4323-404d-9a0f-bfc787a8cace/repo-${i}`
+    );
+    const { ports } = makePorts({
+      repos: roots.map((root) => baseRepo({ root })),
+      projects: roots.map(
+        (root, i) => ({ ...project(), projectId: `p${i}`, canonicalPath: root }) as ProjectAuthority
+      ),
+      mergedPulls: async () => ({ pulls: null, fetching: true }),
+    });
+    const handlers = createSecretaryCleanupHandlers({
+      ...ports,
+      saveProposal: async () => ({ proposalId: 'p', reused: false }),
+    });
+    const result = await handlers.cleanup_list(
+      { detail: true },
+      { secretaryConversationId: 'sec-1' }
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const detail = result.result as CleanupListDetail;
+    expect(detail.warnings).toHaveLength(20);
+    expect(detail.pageSize).toBe(20);
+    expect(detail.items).toHaveLength(20);
+    expect(detail.total).toBe(20 * 3);
+  });
+});
+
+describe('projectId 只扫这个项目', () => {
+  const OTHER = '/repo/other';
+  function scoped() {
+    const now = 10 * CLEANUP_IDLE_MS;
+    const pullRoots: string[] = [];
+    const made = makePorts({
+      repos: [baseRepo(), baseRepo({ root: OTHER })],
+      hangRepos: [OTHER],
+      now,
+      projects: [
+        project(),
+        { ...project(), projectId: 'p2', canonicalPath: OTHER } as ProjectAuthority,
+      ],
+      rows: { 'c-1': { title: 'one' }, 'c-2': { title: 'two' } },
+      file: {
+        ...emptyFile(),
+        dispatched: {
+          'c-1': record('c-1', 'goal-complete', 'idle', now - CLEANUP_IDLE_MS - 1),
+          'c-2': {
+            ...record('c-2', 'goal-complete', 'idle', now - CLEANUP_IDLE_MS - 1),
+            projectId: 'p2',
+          },
+        },
+      },
+      mergedPulls: async (root) => {
+        pullRoots.push(root);
+        return { pulls: [], fetching: false };
+      },
+    });
+    const proposals: CleanupItem[][] = [];
+    const handlers = createSecretaryCleanupHandlers(
+      {
+        ...made.ports,
+        saveProposal: async (items) => {
+          proposals.push(items);
+          return { proposalId: 'proposal-1', reused: false };
+        },
+      },
+      { scanDeadlineMs: 200 }
+    );
+    const touchedOther = () =>
+      made.calls.some((call) => call.startsWith(OTHER)) || pullRoots.includes(OTHER);
+    return { ...made, handlers, proposals, touchedOther };
+  }
+  const ctx = { secretaryConversationId: 'sec-1' };
+
+  it('cleanup_list 不读别的仓库、不为它拉 gh，也不报它超时', async () => {
+    const h = scoped();
+    const result = await race(h.handlers.cleanup_list({ projectId: 'p1', detail: true }, ctx), 150);
+    expect(result).not.toBe('timeout');
+    if (result === 'timeout' || !result.ok) return;
+    const detail = result.result as CleanupListDetail;
+    expect(h.touchedOther()).toBe(false);
+    expect(detail.incomplete).toBeUndefined();
+    expect(detail.warnings).toBeUndefined();
+    expect(detail.items.length).toBeGreaterThan(0);
+    expect(detail.items.every((item) => item.projectId === 'p1')).toBe(true);
+    expect(detail.items.some((item) => item.id === sessionItemId('c-1'))).toBe(true);
+    // 条目不足一页时 pageSize 仍是每页条数，不是这页的条数
+    expect(detail.pageSize).toBe(20);
+    expect(detail.hasMore).toBe(false);
+  });
+
+  it('cleanup_apply all: true 带 projectId 也只扫这个项目', async () => {
+    const h = scoped();
+    const result = await race(h.handlers.cleanup_apply({ all: true, projectId: 'p1' }, ctx), 150);
+    expect(result).not.toBe('timeout');
+    if (result === 'timeout') return;
+    expect(result.ok).toBe(true);
+    expect(h.touchedOther()).toBe(false);
+    expect(h.proposals[0]?.length).toBeGreaterThan(0);
+    expect(h.proposals[0]?.every((item) => item.projectId === 'p1')).toBe(true);
+  });
+
+  it('按项目扫过之后，不带 projectId 的清单仍然列全部项目', async () => {
+    const { ports } = makePorts({
+      repos: [baseRepo(), baseRepo({ root: OTHER })],
+      projects: [
+        project(),
+        { ...project(), projectId: 'p2', canonicalPath: OTHER } as ProjectAuthority,
+      ],
+    });
+    const handlers = createSecretaryCleanupHandlers({
+      ...ports,
+      saveProposal: async () => ({ proposalId: 'p', reused: false }),
+    });
+    await handlers.cleanup_list({ projectId: 'p1' }, ctx);
+    const all = await handlers.cleanup_list({ detail: true }, ctx);
+    expect(all.ok).toBe(true);
+    if (!all.ok) return;
+    const projects = new Set((all.result as CleanupListDetail).items.map((item) => item.projectId));
+    expect([...projects].sort()).toEqual(['p1', 'p2']);
   });
 });
 

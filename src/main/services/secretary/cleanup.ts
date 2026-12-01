@@ -67,9 +67,12 @@ export const CLEANUP_MAX_ITEMS = 100;
 export const CLEANUP_SUMMARY_PER_KIND = 5;
 /** 精简模式正文上限（JSON 字符数）：秘书没有 read/grep，超了就是读不到的回执 */
 export const CLEANUP_SUMMARY_MAX_CHARS = 2000;
-/** detail 模式每页条数与正文上限 */
+/**
+ * detail 模式每页条数与正文上限（UTF-8 字节）。上限按工具结果的内联预算（32KB，
+ * 超了外置成秘书读不到的 artifact）留余量定，要容得下 20 条完整行加二十个仓库的警告
+ */
 export const CLEANUP_DETAIL_PAGE_SIZE = 20;
-export const CLEANUP_DETAIL_MAX_CHARS = 4000;
+export const CLEANUP_DETAIL_MAX_BYTES = 24 * 1024;
 /** 名字上限：一条超长标题不能吃掉整页预算 */
 export const CLEANUP_NAME_MAX = 60;
 
@@ -375,6 +378,8 @@ export interface CleanupScanOptions {
   sizeBudgetMs?: number | false;
   /** 最多等 gh 刷新已合并 PR 这么久，所有仓库共用一份 */
   pullsBudgetMs?: number;
+  /** 只扫这个项目：别的仓库不读、不拉 gh，会话也只收它的 */
+  projectId?: string;
 }
 
 export interface CleanupScan {
@@ -458,7 +463,10 @@ export async function scanCleanup(
 ): Promise<CleanupScan> {
   const now = ports.now();
   const projects = (await ports.projects()).filter(
-    (project) => project.state === 'active' && (project.kind ?? 'local') === 'local'
+    (project) =>
+      project.state === 'active' &&
+      (project.kind ?? 'local') === 'local' &&
+      (!options.projectId || project.projectId === options.projectId)
   );
   const roots = ports.worktreeRoots();
   const deadline = timer(options.deadlineMs ?? CLEANUP_SCAN_DEADLINE_MS);
@@ -676,11 +684,14 @@ export function cleanupDetailPage(
   const pages = (size: number) => Math.max(1, Math.ceil(items.length / size));
   const fits = (size: number): boolean => {
     for (let index = 1; index <= pages(size); index += 1)
-      if (JSON.stringify(detailPage(items, index, size, notes)).length > CLEANUP_DETAIL_MAX_CHARS)
+      if (
+        Buffer.byteLength(JSON.stringify(detailPage(items, index, size, notes))) >
+        CLEANUP_DETAIL_MAX_BYTES
+      )
         return false;
     return true;
   };
-  let pageSize = Math.min(CLEANUP_DETAIL_PAGE_SIZE, Math.max(1, items.length));
+  let pageSize = CLEANUP_DETAIL_PAGE_SIZE;
   while (pageSize > 1 && !fits(pageSize)) pageSize -= 1;
   return detailPage(items, page, pageSize, notes);
 }
@@ -751,7 +762,7 @@ export async function selectAllCleanupItems(
   projectId = '',
   scan?: CleanupScan
 ): Promise<CleanupSelectionResult> {
-  const current = scan ?? (await scanCleanup(ports, { sizeBudgetMs: false }));
+  const current = scan ?? (await scanCleanup(ports, { sizeBudgetMs: false, projectId }));
   // 复用的扫描快照里没有之后才开始跑的会话：按现在的占用再判一次
   await markBusyWorktrees(ports, current.items);
   const items = current.items.filter(
@@ -1067,26 +1078,29 @@ export function createSecretaryCleanupHandlers(
   cleanup_apply: SecretaryOpHandler;
 } {
   // 最近一次完整扫描：cleanup_apply 紧跟 cleanup_list 时直接用它，不重扫。
-  // 复用只影响确认卡上的清单，真正删除前 applyCleanup 仍按事实重新校验
-  let cached: { at: number; epoch: number; scan: CleanupScan } | null = null;
-  const fresh = (needSizes: boolean): CleanupScan | null => {
+  // 复用只影响确认卡上的清单，真正删除前 applyCleanup 仍按事实重新校验。
+  // projectId 是这次扫描的范围，空串表示全部项目：全量扫描能给单个项目复用，反过来不行
+  let cached: { at: number; epoch: number; projectId: string; scan: CleanupScan } | null = null;
+  const fresh = (needSizes: boolean, projectId: string): CleanupScan | null => {
     if (!cached || cached.epoch !== cleanupEpoch) return null;
+    if (cached.projectId && cached.projectId !== projectId) return null;
     if (ports.now() - cached.at > CLEANUP_SCAN_TTL_MS) return null;
     if (cached.scan.incomplete.length > 0) return null;
     if (cached.scan.pullsMissing) return null;
     if (needSizes && cached.scan.sizesPending > 0) return null;
     return cached.scan;
   };
-  const scan = async (needSizes: boolean): Promise<CleanupScan> => {
-    const reused = fresh(needSizes);
+  const scan = async (needSizes: boolean, projectId: string): Promise<CleanupScan> => {
+    const reused = fresh(needSizes, projectId);
     if (reused) return reused;
     const epoch = cleanupEpoch;
     const result = await scanCleanup(ports, {
       ...(options.scanDeadlineMs !== undefined ? { deadlineMs: options.scanDeadlineMs } : {}),
       ...(options.pullsBudgetMs !== undefined ? { pullsBudgetMs: options.pullsBudgetMs } : {}),
       sizeBudgetMs: needSizes ? (options.sizeBudgetMs ?? CLEANUP_SIZE_BUDGET_MS) : false,
+      projectId,
     });
-    cached = { at: ports.now(), epoch, scan: result };
+    cached = { at: ports.now(), epoch, projectId, scan: result };
     return result;
   };
   return {
@@ -1100,7 +1114,7 @@ export function createSecretaryCleanupHandlers(
         };
       const detail = params.detail === true;
       const page = positiveInt(params.page) ?? 1;
-      const scanned = await scan(true);
+      const scanned = await scan(true, projectId);
       const items = scanned.items.filter(
         (item) =>
           (!projectId || item.projectId === projectId) &&
@@ -1129,7 +1143,9 @@ export function createSecretaryCleanupHandlers(
       const ids = parseIds(params.ids);
       // 空列表与超量不用扫就能拒
       const scanned =
-        all || (ids.length > 0 && ids.length <= CLEANUP_MAX_ITEMS) ? await scan(false) : undefined;
+        all || (ids.length > 0 && ids.length <= CLEANUP_MAX_ITEMS)
+          ? await scan(false, all ? projectId : '')
+          : undefined;
       const selection: CleanupSelectionResult = all
         ? await selectAllCleanupItems(ports, projectId, scanned)
         : await selectCleanupItems(ports, ids, scanned);
