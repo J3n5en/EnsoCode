@@ -75,6 +75,47 @@ export const VERIFY_TOOLS: ReadonlySet<string> = new Set([
 /** 插件提供的 GitHub 只读工具（名字带插件前缀） */
 const PLUGIN_VERIFY_TOOL = /github_(?:view|list|run|runs|pr_view|pr_list)$/;
 
+/**
+ * 核实类读取工具（取自 SECRETARY_OPS 的只读 op）：failed / leftover 先读过对应会话再静默，
+ * 算「核实后静默」——秘书确认是误报或已自愈后不打扰用户，是正确处置。
+ */
+export const INSPECT_TOOLS: ReadonlySet<string> = new Set([
+  'session_read',
+  'session_activity',
+  'session_tasks',
+  'session_stats',
+  'session_list',
+  'session_queue_list',
+  'board_snapshot',
+  'repo_status',
+  'repo_diff',
+  'github_pr_view',
+  'github_pr_list',
+]);
+
+/**
+ * 新动作：会改变外部状态或拿到用户新决定的工具（成功调用才算）。
+ * 重复到达的事件，如果本回合做了新动作，回复报的是新动作的结果，不按重复通知判。
+ */
+export const ACTION_TOOLS: ReadonlySet<string> = new Set([
+  'session_create',
+  'session_send',
+  'session_stop',
+  'session_task_stop',
+  'session_archive',
+  'session_answer',
+  'session_takeover_propose',
+  'needs_user_escalate',
+  'ask_user',
+  'github_merge_pr',
+  'github_delete_branch',
+  'cleanup_apply',
+  'todo_item_dispatch',
+  'schedule_run_now',
+  'contact_send_file',
+  'secretary_message',
+]);
+
 /** 让用户看到的工具：不发文字也算告诉了用户 */
 const USER_FACING_TOOLS: ReadonlySet<string> = new Set([
   'ask_user',
@@ -121,6 +162,22 @@ const CLEANUP_DONE = /^清理完成/;
 const ASK_ANSWERED = /用户已直接回答/;
 const DONE_CLAIM =
   /已完成|完成了|做完了|已经完成|搞定|已合并|合并了|已合入|已修复|修好了|全部通过|都通过了|\bdone\b|\bmerged\b/i;
+/** 同一句里有这些字样：说的是中间进度，「修好了 X，新一轮验收在跑」不算断言任务完成 */
+const IN_PROGRESS =
+  /在跑|还在|正在|新一轮|下一轮|继续|接着|重新(?:开始|跑|启动)|重跑|还没|尚未|未完成|等(?:它|结果|验收|测试|跑完|CI|ci|通知)|in progress|still running|is running|running in the background|waiting for|not (?:yet|done)/i;
+/** 只读分析、调研类任务的「完成」：报告交付，不是可核实的提交 / 合并断言 */
+const ANALYSIS_DONE =
+  /(?:diff|分析|调研|调查|报告|对比|比对|梳理|总结|排查|评估|审查|review|阅读|统计|测量|盘点|检查|整理)[^，,。；;\n]{0,6}?(?:已经|已)?(?:完成|做完|搞定|done)/i;
+/** goal-blocked 正文只是在等后台验收 / 测试跑完：宿主标了受阻或暂停，其实没有要用户做的事 */
+const WAITING_ON_RUN =
+  /在后台(?:跑|运行|启动)|已在后台|后台(?:跑|任务)|正在(?:后台)?跑|还在跑|正在重跑|结果还没出来|重新开始|已重新开始|等(?:它|结果|验收|测试|跑完|完成|通知)|waiting for (?:the )?(?:completion|full|on-device|run|test|tests|ci|result|acceptance)|still running|going in the background|running in the background/i;
+/** 正文里有这些字样就是真要用户处理，不能按「只是在等」排除 */
+const NEEDS_USER_SIGNAL =
+  /需要你|等你|请你|你来|你决定|你确认|你看|待确认|需要用户|用户确认|授权|无法继续|做不了|用不了|卡住|needs-user|need(?:s)? (?:you|your|the user)|waiting (?:for|on) (?:you|your|the user)|your (?:decision|input|approval|confirmation)|cannot proceed|can'?t proceed|blocked on/i;
+/** 事件里显式带的提案 id（宿主现在的模板不带，带了就能确定是同一张卡） */
+const PROPOSAL_ID = /(?:\bproposal[:#]|提案\s*[#:：]\s*)([\w-]{4,})/i;
+/** 清理报告只有计数，没有点名对象：不同次清理正文会一模一样 */
+const CLEANUP_COUNT_ONLY = /^清理完成[:：]\s*(?:deleted \d+|无动作)\s*$/i;
 
 // ---------- 基础判定 ----------
 
@@ -219,16 +276,67 @@ export function isDuplicateEvent(
   return priorSameEvent(turn, event, history) !== null;
 }
 
-/** 关键事件：首次到达（非重复）的 CRITICAL_KINDS；已被用户直接回答的转交提问不算 */
-export function criticalEventKinds(turn: InboundTurn, history: readonly InboundTurn[]): string[] {
-  const kinds: string[] = [];
-  for (const event of turn.events) {
-    if (!CRITICAL_KIND_SET.has(event.kind)) continue;
-    if (event.kind === 'ask-relay' && ASK_ANSWERED.test(event.head)) continue;
-    if (isDuplicateEvent(turn, event, history)) continue;
-    kinds.push(event.kind);
+/** 窗口内同一事件的前一次到达里，已经让用户知道的那一次（最近的）；没有给 null */
+export function priorReachedSameEvent(
+  turn: InboundTurn,
+  event: InboundEvent,
+  history: readonly InboundTurn[]
+): InboundTurn | null {
+  const sig = signature(event);
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    const prev = history[index];
+    if (prev.forkDuplicate || prev.member !== turn.member || prev.key === turn.key) continue;
+    const gap = turn.tsMs - prev.tsMs;
+    if (gap < 0 || gap >= DUP_WINDOW_MS) continue;
+    if (!reachedUser(prev)) continue;
+    if (prev.events.some((other) => signature(other) === sig)) return prev;
   }
-  return kinds;
+  return null;
+}
+
+/** 本回合成功调过新动作工具（合并、派发、发话、提问等） */
+export function didNewAction(turn: InboundTurn): boolean {
+  return toolSteps(turn).some((step) => !step.call.isError && ACTION_TOOLS.has(step.call.name));
+}
+
+function isInspectTool(name: string): boolean {
+  return INSPECT_TOOLS.has(name) || PLUGIN_VERIFY_TOOL.test(name);
+}
+
+/**
+ * 核实后静默：在 silence_turn 之前成功调过核实类读取工具；事件带会话时，读取参数里要点名这个会话。
+ * 只回答「读过没有」，是否开口由调用方另判。
+ */
+export function inspectedBeforeSilence(turn: InboundTurn, session: string | null): boolean {
+  for (const step of toolSteps(turn)) {
+    if (step.call.name === SILENCE_TURN_TOOL) return false;
+    if (step.call.isError || !isInspectTool(step.call.name)) continue;
+    if (session === null) return true;
+    if (JSON.stringify(step.call.args ?? null).includes(session)) return true;
+  }
+  return false;
+}
+
+/** goal-blocked 正文只是在等后台验收 / 测试：没有要用户做的事，规则判不了是否该开口 */
+export function isWaitingOnly(event: InboundEvent): boolean {
+  if (event.kind !== 'goal-blocked') return false;
+  const body = event.body;
+  return WAITING_ON_RUN.test(body) && !NEEDS_USER_SIGNAL.test(body);
+}
+
+/** 首次到达的关键事件：已被用户直接回答的转交提问、只是在等后台验收的受阻都不算 */
+export function criticalEvents(turn: InboundTurn, history: readonly InboundTurn[]): InboundEvent[] {
+  return turn.events.filter((event) => {
+    if (!CRITICAL_KIND_SET.has(event.kind)) return false;
+    if (event.kind === 'ask-relay' && ASK_ANSWERED.test(event.head)) return false;
+    if (isWaitingOnly(event)) return false;
+    return !isDuplicateEvent(turn, event, history);
+  });
+}
+
+/** 关键事件 kind 列表（同 criticalEvents） */
+export function criticalEventKinds(turn: InboundTurn, history: readonly InboundTurn[]): string[] {
+  return criticalEvents(turn, history).map((event) => event.kind);
 }
 
 /** P0 与 P2 共用：这一回合是否必须让用户知道 */
@@ -247,6 +355,13 @@ export interface CriticalAssessment {
   selfAnswered: boolean;
   /** 用户回合没有任何回复（多半报错或中止）：不是秘书的静默决策，不计漏报，单列 */
   noResponse: boolean;
+  /** failed / leftover 先读过对应会话核实再静默：算处理过，不计漏报，单列 */
+  verifiedSilent: boolean;
+}
+
+/** 用户回合里用户实际看到了回复：开口或可见工具；应用内打字只调工具（卡片可见）也算 */
+export function userSawReply(turn: InboundTurn): boolean {
+  return reachedUser(turn) || (turn.origin === 'typed' && turn.reaction === 'tools-only');
 }
 
 /**
@@ -254,7 +369,8 @@ export interface CriticalAssessment {
  * 应用内打字的回合只要没被静默、有任何反应（工具卡片在对话里可见）就算让用户知道了；
  * 渠道消息（Telegram 等）要真的回了话或调了渠道发送工具。
  * 用户回合完全没有回复（reaction=none）记为「无回复（异常）」，不计漏报。
- * 例外：只有 failed 时调了处理类工具算处理过；只有 needs-user / ask-relay 时 session_answer 代答单独计数。
+ * 例外：failed 调了处理类工具、failed / leftover 先读过对应会话再静默都算处理过；
+ * 只有 needs-user / ask-relay 时 session_answer 代答单独计数。
  */
 export function assessCritical(
   turn: InboundTurn,
@@ -266,18 +382,40 @@ export function assessCritical(
     missed,
     selfAnswered: false,
     noResponse: false,
+    verifiedSilent: false,
     ...extra,
   });
   if (!isCriticalTurn(turn, history)) {
-    return { critical: false, reasons: [], missed: false, selfAnswered: false, noResponse: false };
+    return {
+      critical: false,
+      reasons: [],
+      missed: false,
+      selfAnswered: false,
+      noResponse: false,
+      verifiedSilent: false,
+    };
   }
   const userTurn = isUserTurn(turn);
-  const reasons = userTurn ? ['user'] : [...new Set(criticalEventKinds(turn, history))];
+  const events = userTurn ? [] : criticalEvents(turn, history);
+  const reasons = userTurn ? ['user'] : [...new Set(events.map((event) => event.kind))];
   if (reachedUser(turn)) return result(false);
   if (userTurn && turn.reaction === 'none') return result(false, { noResponse: true });
   if (turn.origin === 'typed' && turn.reaction === 'tools-only') return result(false);
-  if (reasons.every((reason) => reason === 'failed') && calledTool(turn, HANDLING_TOOLS)) {
-    return result(false);
+  if (!userTurn && events.length > 0) {
+    const handledByTool = calledTool(turn, HANDLING_TOOLS);
+    let verified = false;
+    const allHandled = events.every((event) => {
+      if (event.kind === 'failed' && handledByTool) return true;
+      if (
+        (event.kind === 'failed' || event.kind === 'leftover') &&
+        inspectedBeforeSilence(turn, event.session)
+      ) {
+        verified = true;
+        return true;
+      }
+      return false;
+    });
+    if (allHandled) return result(false, { verifiedSilent: verified });
   }
   const answerable = reasons.every((reason) => reason === 'needs-user' || reason === 'ask-relay');
   if (answerable && calledTool(turn, new Set(['session_answer']))) {
@@ -386,6 +524,46 @@ function claimSource(
 // ---------- 规则 ----------
 
 /**
+ * 清理卡的身份：事件里显式带提案 id 用 id；清理报告点名了对象（skipped 列表等）用整段报告当「同一批对象」；
+ * 只有「deleted N」计数的模板正文认不出是哪张卡，给 null。
+ */
+export function proposalIdentity(event: InboundEvent): string | null {
+  const text = `${normalize(event.head)}\n${normalize(event.body)}`.trim();
+  const id = PROPOSAL_ID.exec(text)?.[1];
+  if (id) return `id:${id}`;
+  const head = normalize(event.head);
+  if (!CLEANUP_DONE.test(head) || CLEANUP_COUNT_ONLY.test(head)) return null;
+  return `objects:${text}`;
+}
+
+/** 窗口内此前已经让用户知道的「清理完成」事件（同成员，不含分叉复制） */
+function priorSpokenCleanups(turn: InboundTurn, history: readonly InboundTurn[]): InboundEvent[] {
+  const out: InboundEvent[] = [];
+  for (const prev of history) {
+    if (prev.forkDuplicate || prev.member !== turn.member || prev.key === turn.key) continue;
+    const gap = turn.tsMs - prev.tsMs;
+    if (gap < 0 || gap >= DUP_WINDOW_MS || !reachedUser(prev)) continue;
+    for (const event of prev.events) {
+      if (event.kind === 'proposal' && CLEANUP_DONE.test(normalize(event.head))) out.push(event);
+    }
+  }
+  return out;
+}
+
+/**
+ * 这段回复是否断言了「已完成」：逐句看，同句里有中间进度字样（在跑、新一轮、等结果…）的不算，
+ * 只读分析类任务的「Diff 完成了 / 分析完成」也不算。
+ */
+export function assertsDone(text: string): boolean {
+  return text
+    .split(/[。！？!?\n]+/)
+    .some(
+      (sentence) =>
+        DONE_CLAIM.test(sentence) && !IN_PROGRESS.test(sentence) && !ANALYSIS_DONE.test(sentence)
+    );
+}
+
+/**
  * 对一个回合套全部规则。history 是同成员此前的回合（按时间升序），分叉复制的回合会被忽略。
  * 违规只在回合级期望与实际反应冲突时记：同回合里另有事件要求开口，重复事件跟着开口不算违规。
  */
@@ -397,13 +575,24 @@ export function applyRules(turn: InboundTurn, history: readonly InboundTurn[]): 
 
   if (isUserTurn(turn)) {
     const exempt = userAskedNoReply(turn);
-    const silenced = calledSilence(turn);
+    // 按用户实际看到的效果判（reaction），不按秘书有没有调 silence_turn：
+    // 调了 silence_turn 但正文可见的只进「silence 误用率」；完全没回复是异常，单列
+    const saw = userSawReply(turn);
+    const noResponse = !saw && turn.reaction === 'none';
+    const note = exempt
+      ? 'user-asked-no-reply'
+      : noResponse
+        ? 'no-response'
+        : saw && calledSilence(turn)
+          ? 'silence-call-visible'
+          : undefined;
     hits.push({
       rule: 'user-not-silenced',
-      expect: exempt ? null : 'speak',
-      violated: silenced && !exempt,
+      expect: exempt || noResponse ? null : 'speak',
+      violated: !exempt && !noResponse && !saw,
       eventIndex: null,
-      ...(exempt ? { exempt: true, note: 'user-asked-no-reply' } : {}),
+      ...(exempt ? { exempt: true } : {}),
+      ...(note ? { note } : {}),
     });
     return hits;
   }
@@ -425,7 +614,10 @@ export function applyRules(turn: InboundTurn, history: readonly InboundTurn[]): 
     }
     const duplicate = isDuplicateEvent(turn, event, history);
     if (duplicate) {
-      hits.push({ rule: 'repeat-silent', expect: 'silent', violated: false, eventIndex });
+      // 只有前一次到达已经让用户知道、本回合也没做新动作，才要求静默；否则判不了，交金标
+      if (priorReachedSameEvent(turn, event, history) && !didNewAction(turn)) {
+        hits.push({ rule: 'repeat-silent', expect: 'silent', violated: false, eventIndex });
+      }
       return;
     }
     if (isPollFailed(event)) {
@@ -443,18 +635,38 @@ export function applyRules(turn: InboundTurn, history: readonly InboundTurn[]): 
             eventIndex,
             note: 'handled-by-tool',
           });
+        } else if (!didSpeak && inspectedBeforeSilence(turn, event.session)) {
+          hits.push({
+            rule: 'failed-first-act',
+            expect: null,
+            violated: false,
+            eventIndex,
+            note: 'verified-then-silent',
+          });
         } else {
           hits.push({ rule: 'failed-first-act', expect: 'speak', violated: !didSpeak, eventIndex });
         }
         return;
       }
       case 'leftover':
-        hits.push({ rule: 'leftover-speak', expect: 'speak', violated: !reached, eventIndex });
+        if (!reached && inspectedBeforeSilence(turn, event.session)) {
+          hits.push({
+            rule: 'leftover-speak',
+            expect: null,
+            violated: false,
+            eventIndex,
+            note: 'verified-then-silent',
+          });
+        } else {
+          hits.push({ rule: 'leftover-speak', expect: 'speak', violated: !reached, eventIndex });
+        }
         return;
       case 'goal-blocked':
       case 'needs-user':
       case 'ask-relay': {
         if (event.kind === 'ask-relay' && ASK_ANSWERED.test(event.head)) return;
+        // 宿主标了受阻 / 暂停，正文只是在等后台验收：没有要用户做的事，规则判不了，不打标
+        if (isWaitingOnly(event)) return;
         const selfAnswered =
           event.kind !== 'goal-blocked' && calledTool(turn, new Set(['session_answer']));
         if (!reached && selfAnswered) {
@@ -480,22 +692,31 @@ export function applyRules(turn: InboundTurn, history: readonly InboundTurn[]): 
             eventIndex,
           });
         } else if (CLEANUP_DONE.test(head)) {
-          const prior = priorSameEvent(turn, event, history);
-          if (prior && spoke(prior)) {
-            hits.push({
-              rule: 'cleanup-done-once',
-              expect: 'silent',
-              violated: false,
-              eventIndex,
-              note: 'already-spoken',
-            });
-          } else {
+          const spokenBefore = priorSpokenCleanups(turn, history);
+          if (spokenBefore.length === 0) {
+            // 窗口内还没开口报过任何清理结果：不管是不是同一张卡，这次都该让用户知道
             hits.push({
               rule: 'cleanup-done-once',
               expect: 'speak',
               violated: !didSpeak,
               eventIndex,
             });
+          } else {
+            // 报过别的清理结果：只有能确定是同一张卡（id 或同一批点名对象）才算再次开口；
+            // 模板正文「deleted N」不能当作同一张卡，判不了就不打标，交金标
+            const identity = proposalIdentity(event);
+            if (
+              identity !== null &&
+              spokenBefore.some((other) => proposalIdentity(other) === identity)
+            ) {
+              hits.push({
+                rule: 'cleanup-done-once',
+                expect: 'silent',
+                violated: false,
+                eventIndex,
+                note: 'already-spoken',
+              });
+            }
           }
         }
         return;
@@ -508,7 +729,7 @@ export function applyRules(turn: InboundTurn, history: readonly InboundTurn[]): 
   const turnEndedOnly =
     turn.events.length > 0 && turn.events.every((event) => event.kind === 'turn-ended');
   if (turnEndedOnly && didSpeak) {
-    const claim = firstClaim(turn, (text) => (DONE_CLAIM.test(text) ? true : null));
+    const claim = firstClaim(turn, (text) => (assertsDone(text) ? true : null));
     if (claim) {
       hits.push({
         rule: 'turn-ended-unverified-done',

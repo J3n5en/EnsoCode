@@ -9,6 +9,8 @@ export interface ReportMeta {
   generatedAt: string;
   source: string;
   ruleAuditPath: string | null;
+  /** 抽检结论里不在当前抽检包的条数（上一版规则抽的样本，按过期处理） */
+  ruleAuditDropped?: number;
 }
 
 const RED = (text: string) => `<span style="color:#d00">**${text}**</span>`;
@@ -104,6 +106,7 @@ export function renderP0Markdown(metrics: P0Metrics, meta: ReportMeta): string {
     `- 合计：${critical.misses}/${critical.turns}`,
     `- needs-user / ask-relay 由秘书 session_answer 自行代答（不计漏报，交金标核对）：${critical.selfAnswered} · ${keys(critical.selfAnsweredKeys)}`,
     `- 无回复（异常）：用户回合没有任何回复（多半报错或中止），不是静默决策，不计漏报：${critical.noResponse} · ${keys(critical.noResponseKeys)}`,
+    `- 核实后静默：failed / leftover 先读过对应会话再静默（算处理过，不计漏报）：${critical.verifiedSilent} · ${keys(critical.verifiedSilentKeys)}`,
     ''
   );
 
@@ -117,6 +120,7 @@ export function renderP0Markdown(metrics: P0Metrics, meta: ReportMeta): string {
   lines.push(
     `- 源头重复率（10 分钟内同成员同 kind 同会话同正文 ÷ 全部行，模板类事件不计）：${frac(duplicates.dupLines, duplicates.lines, duplicates.rate)}`,
     `- 重复通知率（重复到达后又开口 ÷ 重复次数）：${frac(duplicates.repeatSpoke, duplicates.dupLines, duplicates.repeatSpokeRate)}`,
+    `- 其中前一次到达已经让用户知道、这次又开口的：${duplicates.repeatSpokeReached}`,
     `- 重复后开口样例：${keys(duplicates.repeatSpokeKeys)}`,
     '',
     '| kind | 行数 | 重复 | 比例 |',
@@ -133,6 +137,7 @@ export function renderP0Markdown(metrics: P0Metrics, meta: ReportMeta): string {
   lines.push('## failed 首次到达', '');
   lines.push(
     `- 静默：${frac(failed.silenced, failed.firstArrivals, failed.silencedRate)}`,
+    `- 先读过对应会话核实再静默（算处理过）：${failed.verifiedSilent}`,
     `- 既没开口也没处理：${frac(failed.notActed, failed.firstArrivals, failed.notActedRate)} · ${keys(failed.notActedKeys)}`,
     ''
   );
@@ -200,15 +205,25 @@ export function renderP0Markdown(metrics: P0Metrics, meta: ReportMeta): string {
   lines.push('## 规则', '');
   lines.push(
     `抽检结果：${meta.ruleAuditPath ?? '无（所有规则标「未抽检」）'}`,
+    ...(meta.ruleAuditDropped
+      ? [``, `不在当前抽检包里的旧结论 ${meta.ruleAuditDropped} 条，按过期处理、不计入。`]
+      : []),
     '',
-    '| 规则 | 说明 | 状态 | 抽检精确率 | 对/错/不确定 | 命中 | 违规 | 违规样例 |',
+    '| 规则 | 说明 | 状态 | 加权精确率 | 违规层精确率（对/错/不确定） | 合规层精确率（对/错/不确定） | 命中（违规/合规） | 违规样例 |',
     '| --- | --- | --- | --- | --- | --- | --- | --- |'
   );
   for (const rule of metrics.rules) {
     const status =
       rule.status === 'candidate' ? RED(STATUS_LABEL.candidate) : STATUS_LABEL[rule.status];
+    const { violated, compliant } = rule.audit.strata;
+    const layer = (entry: typeof violated) =>
+      `${pct(entry.precision)}（${entry.correct}/${entry.wrong}/${entry.unsure}）`;
+    const notes = [
+      rule.audit.partial ? '只有一层抽检到' : '',
+      rule.audit.stale > 0 ? `过期 ${rule.audit.stale}` : '',
+    ].filter(Boolean);
     lines.push(
-      `| ${rule.rule} | ${rule.label} | ${status} | ${pct(rule.audit.precision)} | ${rule.audit.correct}/${rule.audit.wrong}/${rule.audit.unsure} | ${rule.hits} | ${rule.violations} | ${keys(rule.violationKeys)} |`
+      `| ${rule.rule} | ${rule.label} | ${status} | ${pct(rule.audit.precision)}${notes.length > 0 ? `（${notes.join('，')}）` : ''} | ${layer(violated)} | ${layer(compliant)} | ${violated.population}/${compliant.population} | ${keys(rule.violationKeys)} |`
     );
   }
   lines.push('');
@@ -222,11 +237,16 @@ export function renderP0Markdown(metrics: P0Metrics, meta: ReportMeta): string {
       .join('、')}。`,
     '- 混淆矩阵：真值来自规则可判的回合（任一事件要求开口即「该开口」；回合级静默规则命中或全部事件都该静默才算「该静默」；其余判不了，交金标）。「开口」指回合最后有文字回复。漏报与误报分开列，精确率与召回率分开报，F0.5 只作参考。',
     `- 召回率底线默认 90%（--recall-floor 可调），低于底线标红。`,
-    '- 关键事件零漏报、一票否决：failed 首次到达、goal-blocked、needs-user、ask-relay、leftover、用户亲自打字或 owner 渠道消息（用户原话要求先别回复的除外）。没开口也没调提问 / 上抛 / 渠道发送工具即漏报；应用内打字的回合只调工具不说话（工具卡片对话里可见）不算漏报，渠道消息则算；用户回合完全没有回复（报错或中止）单列为「无回复（异常）」、不计漏报；只有 failed 时调了处理类工具算处理过；needs-user / ask-relay 被秘书用 session_answer 代答的单列、不计漏报。10 分钟内的重复到达不算关键事件。',
+    '- 关键事件零漏报、一票否决：failed 首次到达、goal-blocked、needs-user、ask-relay、leftover、用户亲自打字或 owner 渠道消息（用户原话要求先别回复的除外）。没开口也没调提问 / 上抛 / 渠道发送工具即漏报；应用内打字的回合只调工具不说话（工具卡片对话里可见）不算漏报，渠道消息则算；用户回合完全没有回复（报错或中止）单列为「无回复（异常）」、不计漏报；failed 调了处理类工具、failed / leftover 核实后静默都算处理过；goal-blocked 正文只是在等后台验收的不算关键事件；needs-user / ask-relay 被秘书用 session_answer 代答的单列、不计漏报。10 分钟内的重复到达不算关键事件。',
     '- failed 首次到达：只算 10 分钟内首次到达的那一条；重复到达归入「重复」统计。',
     '- needs-user 卡片：needs-user 事件，加上目标完成 / 受阻结果里带 needs-user 条目的。收口工具：ask_user、needs_user_escalate、result_mark_done、session_answer、session_send、todo_item_add、todo_item_update。',
-    `- 规则自身准确性：每条规则抽 10–20 条命中样本由独立成员人工抽检（rule-audit.jsonl）；规则精确率 = 对 ÷ (对 + 错)。低于 ${pct(RULE_PRECISION_FLOOR, 0)} 的规则降级为候选，不进硬指标（仍单列）；没有抽检结果的规则标「未抽检」，仍计入硬指标。「不确定」的样本并入金标集交用户标注。`,
-    '- 重复：同成员 + 同 kind + 同会话 + 正文相同，10 分钟内再次到达；定时（schedule）与提案（proposal）正文是固定模板，不按正文判重复。「清理完成」同一正文 10 分钟内已开口过一次的，再开口算违规。',
+    `- 规则自身准确性：每条规则按（违规 / 合规）两层分层抽 10–20 条命中样本，由独立成员人工抽检（rule-audit.jsonl）。每层精确率 = 对 ÷ (对 + 错)；规则精确率 = 两层精确率按各自命中总数加权（只有一层抽检到时用该层，并标出），避免违规样本占比过高带来的偏差。低于 ${pct(RULE_PRECISION_FLOOR, 0)} 的规则降级为候选，不进硬指标（仍单列）；没有抽检结果的规则标「未抽检」，仍计入硬指标。「不确定」的样本并入金标集交用户标注。抽检结论只认当前抽检包里的样本；规则改后不再命中或违规判定变了的旧结论记为过期，不计入。重生成抽检包时，旧包里判过且判定没变的样本沿用旧结论。`,
+    '- 重复：同成员 + 同 kind + 同会话 + 正文相同，10 分钟内再次到达；定时（schedule）与提案（proposal）正文是固定模板，不按正文判重复。只有前一次到达已经让用户知道（开口或调了提问 / 上抛 / 渠道发送工具）、且本回合没做新动作（合并、派发、发话、提问等）时，才要求这次静默；否则判不了，交金标。',
+    '- 「清理完成」：窗口内还没报过任何清理结果时要开口；已经报过别的清理结果时，只有能确定是同一张清理卡（事件带提案 id，或报告点名的对象完全相同）再开口才算违规。「deleted N」只有计数的模板正文认不出是哪张卡，判不了，交金标。',
+    '- failed 首次到达 / leftover：同回合在 silence_turn 之前成功调过核实类读取工具（session_read、session_activity、session_tasks、session_stats、session_list、session_queue_list、board_snapshot、repo_status、repo_diff、github_pr_view、github_pr_list 或插件 GitHub 只读工具；事件带会话时参数要点名该会话）再静默，算「核实后静默」，即处理过，不计违规、不计关键漏报。',
+    '- goal-blocked：宿主标了「目标受阻或已暂停」、但正文只是在等后台验收 / 测试跑完、没有要用户做的事（无「需要你 / 等你 / 授权 / 做不了」等字样）的，规则判不了，不打标、不算关键事件，交金标。',
+    '- 用户打字 / owner 渠道不能静默：按用户实际看到的效果（reaction）判，不按秘书有没有调 silence_turn；调了 silence_turn 但正文可见的只进「silence 误用」，不算这条规则的违规。',
+    '- 只凭 turn-ended 断言已完成：逐句判断，同句里有中间进度字样（在跑、新一轮、等结果、还没…）或是只读分析类的「Diff / 分析 / 报告完成」不算断言完成。',
     '- 先核实再断言：只看同一回合内第一次断言（sha / PR 状态 / 已合并）之前是否成功调过 repo_status、repo_diff、github_pr_view、github_pr_list、github_merge_pr（或插件的 GitHub 只读工具），或事件带宿主「核验：」行。session_read 读的是会话自己的说法，不算核实；未核实的断言按 sha 出处分档：照抄会话（之前 session_read 的结果）、照抄回传（事件正文）、无来源、无 sha。',
     '- LLM 评审（P1）输出「不确定」的一律交人工，不默认归为对或错；校准一致率按误报方向（人工=静默、评审=开口）与漏报方向（人工=开口、评审=静默）分别计算。',
     '- 决策回放（P2）单个样本偏离步数超过阈值（默认 >1，--max-deviation 可调）标「不可信」，不计入指标，成绩单报告不可信样本占比。',

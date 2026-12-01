@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  alignRuleAudit,
   computeP0Metrics,
   fBeta,
   parseRuleAudit,
+  parseRuleHitsPack,
   quantile,
   quantiles,
   type RuleAuditEntry,
+  ruleHitIndex,
   ruleStatuses,
+  ruleTurnHits,
   sampleRuleHits,
 } from './metrics';
 import { renderP0Markdown } from './report';
@@ -227,32 +231,109 @@ describe('computeP0Metrics', () => {
   });
 
   it('抽检精确率 <95% 的规则降级为候选，不进硬指标', () => {
-    const fp = turn({
-      at: 0,
-      events: [ev('flush', { tag: 'secretary-flush', session: null })],
-      steps: said(),
-    });
+    const flush = () => ev('flush', { tag: 'secretary-flush', session: null });
+    const fp = turn({ at: 0, events: [flush()], steps: said() });
+    const quiet = Array.from({ length: 11 }, (_, index) =>
+      turn({ at: 20 * (index + 1), events: [flush()], steps: silent })
+    );
     const audit: RuleAuditEntry[] = [
-      ...Array.from({ length: 9 }, (_, index) => ({
+      ...quiet.slice(0, 9).map((entry) => ({
         rule: 'flush-silent',
-        key: `k${index}`,
+        key: entry.key,
         verdict: 'correct' as const,
       })),
-      { rule: 'flush-silent', key: 'bad', verdict: 'wrong' },
-      { rule: 'flush-silent', key: 'meh', verdict: 'unsure' },
+      { rule: 'flush-silent', key: quiet[9].key, verdict: 'wrong' },
+      { rule: 'flush-silent', key: quiet[10].key, verdict: 'unsure' },
     ];
-    const metrics = computeP0Metrics([fp], { ruleAudit: audit });
+    const metrics = computeP0Metrics([fp, ...quiet], { ruleAudit: audit });
     const rule = metrics.rules.find((entry) => entry.rule === 'flush-silent');
     expect(rule).toMatchObject({
       status: 'candidate',
-      audit: { correct: 9, wrong: 1, unsure: 1, precision: 0.9 },
+      audit: { correct: 9, wrong: 1, unsure: 1, precision: 0.9, partial: true, stale: 0 },
     });
     expect(metrics.confusion.fp).toBe(0);
-    expect(metrics.confusion.undetermined).toBe(1);
+    expect(metrics.confusion.undetermined).toBe(12);
     expect(metrics.confusionWithCandidates.fp).toBe(1);
     expect(metrics.rules.find((entry) => entry.rule === 'leftover-speak')?.status).toBe(
       'unaudited'
     );
+  });
+
+  it('规则精确率按违规 / 合规两层命中数加权，两层精确率分列', () => {
+    const flush = () => ev('flush', { tag: 'secretary-flush', session: null });
+    const loud = turn({ at: 0, events: [flush()], steps: said() }); // 违规层 1 个
+    const quiet = Array.from({ length: 3 }, (_, index) =>
+      turn({ at: 20 * (index + 1), events: [flush()], steps: silent })
+    ); // 合规层 3 个
+    const audit: RuleAuditEntry[] = [
+      { rule: 'flush-silent', key: loud.key, verdict: 'wrong' },
+      { rule: 'flush-silent', key: quiet[0].key, verdict: 'correct' },
+    ];
+    const rule = computeP0Metrics([loud, ...quiet], { ruleAudit: audit }).rules.find(
+      (entry) => entry.rule === 'flush-silent'
+    );
+    expect(rule?.audit.strata.violated).toMatchObject({ population: 1, wrong: 1, precision: 0 });
+    expect(rule?.audit.strata.compliant).toMatchObject({
+      population: 3,
+      correct: 1,
+      precision: 1,
+    });
+    expect(rule?.audit.rawPrecision).toBe(0.5);
+    expect(rule?.audit.precision).toBe(0.75);
+    expect(rule?.audit.partial).toBe(false);
+    expect(rule?.status).toBe('candidate');
+  });
+
+  it('规则改后不再命中、或违规判定变了的旧结论记为过期，不计入', () => {
+    const flush = () => ev('flush', { tag: 'secretary-flush', session: null });
+    const quiet = turn({ at: 0, events: [flush()], steps: silent });
+    const audit: RuleAuditEntry[] = [
+      { rule: 'flush-silent', key: quiet.key, verdict: 'correct', violated: false },
+      { rule: 'flush-silent', key: 'gone', verdict: 'wrong' },
+      { rule: 'leftover-speak', key: quiet.key, verdict: 'wrong' },
+    ];
+    const statuses = computeP0Metrics([quiet], { ruleAudit: audit }).rules;
+    expect(statuses.find((rule) => rule.rule === 'flush-silent')?.audit).toMatchObject({
+      correct: 1,
+      wrong: 0,
+      stale: 1,
+      precision: 1,
+    });
+    expect(statuses.find((rule) => rule.rule === 'leftover-speak')).toMatchObject({
+      status: 'unaudited',
+      audit: { stale: 1 },
+    });
+    const flipped = computeP0Metrics([quiet], {
+      ruleAudit: [{ rule: 'flush-silent', key: quiet.key, verdict: 'wrong', violated: true }],
+    }).rules.find((rule) => rule.rule === 'flush-silent');
+    expect(flipped).toMatchObject({ status: 'unaudited', audit: { stale: 1, wrong: 0 } });
+  });
+
+  it('failed 核实后静默单列，不算既没开口也没处理', () => {
+    const turns = [
+      turn({
+        at: 0,
+        events: [ev('failed', { session: 'a' })],
+        steps: [tool('session_read', { args: { conversationId: 'a' } }), tool('silence_turn')],
+      }),
+      turn({ at: 20, events: [ev('failed', { session: 'b' })], steps: silent }),
+    ];
+    const { failed, critical } = computeP0Metrics(turns);
+    expect(failed).toMatchObject({ firstArrivals: 2, verifiedSilent: 1, notActed: 1 });
+    expect(critical).toMatchObject({ misses: 1, verifiedSilent: 1 });
+  });
+
+  it('silence 误用按 silence 计，用户回合可见回复不进关键漏报', () => {
+    const visible = turn({
+      origin: 'typed',
+      rawText: '合并部署',
+      steps: [text('已启动'), tool('silence_turn')],
+      reaction: 'speak',
+    });
+    const metrics = computeP0Metrics([visible]);
+    expect(metrics.silenceMisuse).toMatchObject({ misuse: 1, keys: [visible.key] });
+    expect(metrics.critical.misses).toBe(0);
+    expect(metrics.rules.find((rule) => rule.rule === 'user-not-silenced')?.violations).toBe(0);
   });
 });
 
@@ -270,6 +351,66 @@ describe('ruleStatuses', () => {
     const statuses = ruleStatuses(audit);
     expect(statuses.get('leftover-speak')?.status).toBe('hard');
     expect(statuses.get('flush-silent')?.status).toBe('unaudited');
+  });
+
+  it('不给命中索引时按结论自带的 violated 分层、不加权', () => {
+    const statuses = ruleStatuses([
+      { rule: 'flush-silent', key: 'a', verdict: 'correct', violated: true },
+      { rule: 'flush-silent', key: 'b', verdict: 'wrong', violated: false },
+      { rule: 'flush-silent', key: 'c', verdict: 'correct' },
+    ]);
+    const flush = statuses.get('flush-silent');
+    expect(flush?.precision).toBeCloseTo(2 / 3);
+    expect(flush?.strata.violated.precision).toBe(1);
+    expect(flush?.strata.compliant.precision).toBe(0);
+  });
+
+  it('命中索引里某层没有命中时不参与加权', () => {
+    const quiet = turn({
+      at: 0,
+      events: [ev('flush', { tag: 'secretary-flush', session: null })],
+      steps: silent,
+    });
+    const index = ruleHitIndex(ruleTurnHits([quiet]));
+    expect(index.population.get('flush-silent')).toEqual({ violated: 0, compliant: 1 });
+    const flush = ruleStatuses(
+      [{ rule: 'flush-silent', key: quiet.key, verdict: 'correct' }],
+      index
+    ).get('flush-silent');
+    expect(flush).toMatchObject({ precision: 1, partial: false, status: 'hard' });
+  });
+});
+
+describe('alignRuleAudit / parseRuleHitsPack', () => {
+  it('只留当前抽检包里的结论，并带上抽检时的违规判定', () => {
+    const pack = parseRuleHitsPack(
+      [
+        '{"rule":"flush-silent","key":"a","violated":true,"expect":"silent","note":null}',
+        'broken',
+        '{"rule":"flush-silent","key":"b"}',
+        '{"rule":"leftover-speak","key":"c","violated":false,"expect":null,"note":"verified-then-silent"}',
+      ].join('\n')
+    );
+    expect(pack).toEqual([
+      { rule: 'flush-silent', key: 'a', violated: true, expect: 'silent', note: null },
+      {
+        rule: 'leftover-speak',
+        key: 'c',
+        violated: false,
+        expect: null,
+        note: 'verified-then-silent',
+      },
+    ]);
+    const audit: RuleAuditEntry[] = [
+      { rule: 'flush-silent', key: 'a', verdict: 'correct' },
+      { rule: 'flush-silent', key: 'old', verdict: 'wrong' },
+    ];
+    expect(alignRuleAudit(audit, pack)).toEqual({
+      entries: [{ rule: 'flush-silent', key: 'a', verdict: 'correct', violated: true }],
+      dropped: 1,
+    });
+    expect(alignRuleAudit(audit, undefined)).toEqual({ entries: audit, dropped: 0 });
+    expect(parseRuleHitsPack('')).toEqual([]);
   });
 });
 
@@ -302,7 +443,7 @@ describe('sampleRuleHits', () => {
         : [tool('session_read', { args: { token: 'SECRET' } }), text('SECRET 已通知')],
     });
 
-  it('每条规则不超过 perRule，违规优先，文本都过脱敏', () => {
+  it('每条规则不超过 perRule，违规 / 合规两层各占一半，文本都过脱敏', () => {
     const turns = Array.from({ length: 12 }, (_, index) => leftover(index * 20, index % 3 === 0));
     const samples = sampleRuleHits(turns, {
       perRule: 4,
@@ -312,10 +453,47 @@ describe('sampleRuleHits', () => {
     const forRule = samples.filter((sample) => sample.rule === 'leftover-speak');
     expect(forRule).toHaveLength(4);
     expect(forRule.filter((sample) => sample.violated)).toHaveLength(2);
+    expect(forRule.filter((sample) => sample.stratum === 'compliant')).toHaveLength(2);
+    expect(forRule.every((sample) => sample.reused === null)).toBe(true);
     expect(JSON.stringify(samples)).not.toContain('SECRET');
     expect(new Set(forRule.map((sample) => sample.key)).size).toBe(4);
     const again = sampleRuleHits(turns, { perRule: 4, seed: 7, redactText: (value) => value });
     expect(again.map((sample) => sample.key)).toEqual(samples.map((sample) => sample.key));
+  });
+
+  it('一层不够时由另一层补足', () => {
+    // 4 个违规、1 个合规
+    const turns = Array.from({ length: 5 }, (_, index) => leftover(index * 20, index !== 0));
+    const forRule = sampleRuleHits(turns, {
+      perRule: 4,
+      redactText: (value) => value,
+    }).filter((sample) => sample.rule === 'leftover-speak');
+    expect(forRule.filter((sample) => sample.stratum === 'violated')).toHaveLength(3);
+    expect(forRule.filter((sample) => sample.stratum === 'compliant')).toHaveLength(1);
+  });
+
+  it('旧包判过且判定没变的样本优先入选并沿用旧结论；判定变了的不沿用', () => {
+    const turns = Array.from({ length: 12 }, (_, index) => leftover(index * 20, index % 2 === 0));
+    const keep = turns[0]; // 违规
+    const flipped = turns[1]; // 现在合规，旧包里记成违规
+    const samples = sampleRuleHits(turns, {
+      perRule: 4,
+      seed: 3,
+      redactText: (value) => value,
+      previous: {
+        pack: [
+          { rule: 'leftover-speak', key: keep.key, violated: true, expect: 'speak', note: null },
+          { rule: 'leftover-speak', key: flipped.key, violated: true, expect: 'speak', note: null },
+        ],
+        audit: [
+          { rule: 'leftover-speak', key: keep.key, verdict: 'wrong', reason: '旧理由' },
+          { rule: 'leftover-speak', key: flipped.key, verdict: 'correct' },
+        ],
+      },
+    });
+    const kept = samples.find((sample) => sample.key === keep.key);
+    expect(kept?.reused).toEqual({ verdict: 'wrong', reason: '旧理由' });
+    expect(samples.find((sample) => sample.key === flipped.key)?.reused ?? null).toBeNull();
   });
 
   it('重复类样本带上前一次到达的 key', () => {

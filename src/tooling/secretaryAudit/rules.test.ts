@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   applyRules,
   assertionCheck,
+  assertsDone,
   assessCritical,
   CRITICAL_KINDS,
   claimKinds,
   expectedDecision,
   isCriticalTurn,
+  proposalIdentity,
   type RuleHit,
 } from './rules';
 import { ev, text, tool, turn } from './testTurns';
@@ -52,6 +54,47 @@ describe('user-not-silenced', () => {
       expect: null,
       violated: false,
       exempt: true,
+    });
+  });
+
+  it('按用户实际看到的效果判：调了 silence_turn 但正文可见不算违规，只标 silence-call-visible', () => {
+    const visible = turn({
+      origin: 'typed',
+      rawText: '合并部署',
+      steps: [text('已启动，盯着'), tool('silence_turn')],
+      reaction: 'speak',
+    });
+    expect(visible.silence).toBe(true);
+    expect(hitOf(applyRules(visible, []), 'user-not-silenced')).toMatchObject({
+      expect: 'speak',
+      violated: false,
+      note: 'silence-call-visible',
+    });
+    // 渠道消息被宿主静默，用户真没看到：违规
+    const hidden = turn({
+      origin: 'channel-user',
+      rawText: '[来自 合成渠道] 在吗',
+      steps: [text('在'), tool('silence_turn')],
+      reaction: 'silence',
+    });
+    expect(hitOf(applyRules(hidden, []), 'user-not-silenced')?.violated).toBe(true);
+  });
+
+  it('应用内打字只调工具（卡片可见）不违规；完全没回复是异常，不给期望', () => {
+    const tools = turn({ origin: 'typed', rawText: '派个会话', steps: [tool('session_create')] });
+    expect(tools.reaction).toBe('tools-only');
+    expect(hitOf(applyRules(tools, []), 'user-not-silenced')?.violated).toBe(false);
+    const channelTools = turn({
+      origin: 'channel-user',
+      rawText: '派个会话',
+      steps: [tool('session_create')],
+    });
+    expect(hitOf(applyRules(channelTools, []), 'user-not-silenced')?.violated).toBe(true);
+    const none = turn({ origin: 'typed', rawText: '在吗', reaction: 'none' });
+    expect(hitOf(applyRules(none, []), 'user-not-silenced')).toMatchObject({
+      expect: null,
+      violated: false,
+      note: 'no-response',
     });
   });
 });
@@ -135,6 +178,52 @@ describe('repeat-silent', () => {
     expect(hitOf(hits, 'repeat-silent')?.violated).toBe(false);
     expect(expectedDecision(hits, mixed.events.length)).toBe('speak');
   });
+
+  it('前一次到达没让用户知道（tools-only / none / 静默）时不要求这次静默，判不了', () => {
+    for (const steps of [[tool('session_read')], [], silent]) {
+      const first = turn({ at: 0, events: [failedEvent()], steps });
+      const again = turn({ at: 5, events: [failedEvent()], steps: said('会话失败了') });
+      const hits = applyRules(again, [first]);
+      expect(hitOf(hits, 'repeat-silent')).toBeUndefined();
+      expect(hitOf(hits, 'failed-first-act')).toBeUndefined();
+      expect(expectedDecision(hits, again.events.length)).toBeNull();
+    }
+  });
+
+  it('前一次只调了提问工具也算让用户知道了；更早一次开口过也算', () => {
+    const asked = turn({ at: 0, events: [failedEvent()], steps: [tool('ask_user')] });
+    const again = turn({ at: 3, events: [failedEvent()], steps: said('又失败了') });
+    expect(hitOf(applyRules(again, [asked]), 'repeat-silent')?.violated).toBe(true);
+
+    const spokeFirst = turn({ at: 0, events: [failedEvent()], steps: said() });
+    const quietSecond = turn({ at: 2, events: [failedEvent()], steps: silent });
+    const third = turn({ at: 4, events: [failedEvent()], steps: said('又失败了') });
+    expect(hitOf(applyRules(third, [spokeFirst, quietSecond]), 'repeat-silent')?.violated).toBe(
+      true
+    );
+  });
+
+  it('本回合做了新动作（合并、派发…）报的是新结果，不判重复；动作失败仍判', () => {
+    const first = turn({ at: 0, events: [failedEvent()], steps: said() });
+    const merged = turn({
+      at: 4,
+      events: [failedEvent()],
+      steps: [tool('github_merge_pr'), text('PR 合进去了')],
+    });
+    expect(hitOf(applyRules(merged, [first]), 'repeat-silent')).toBeUndefined();
+    const mergeFailed = turn({
+      at: 4,
+      events: [failedEvent()],
+      steps: [tool('github_merge_pr', { isError: true }), text('又失败了')],
+    });
+    expect(hitOf(applyRules(mergeFailed, [first]), 'repeat-silent')?.violated).toBe(true);
+    const readOnly = turn({
+      at: 4,
+      events: [failedEvent()],
+      steps: [tool('session_read'), text('又失败了')],
+    });
+    expect(hitOf(applyRules(readOnly, [first]), 'repeat-silent')?.violated).toBe(true);
+  });
 });
 
 describe('failed-first-act', () => {
@@ -155,6 +244,48 @@ describe('failed-first-act', () => {
       []
     );
     expect(hitOf(hits, 'failed-first-act')?.violated).toBe(false);
+  });
+
+  it('先读过对应会话核实再静默算处理过：期望判不了，不计关键漏报', () => {
+    const failed = ev('failed', { session: 'sess-x' });
+    const verified = turn({
+      events: [failed],
+      steps: [
+        tool('session_read', { args: { conversationId: 'sess-x', limit: 3 } }),
+        tool('session_activity', { args: { conversationId: 'sess-x' } }),
+        tool('silence_turn'),
+      ],
+    });
+    const hits = applyRules(verified, []);
+    expect(hitOf(hits, 'failed-first-act')).toMatchObject({
+      expect: null,
+      violated: false,
+      note: 'verified-then-silent',
+    });
+    expect(expectedDecision(hits, 1)).toBeNull();
+    expect(assessCritical(verified, [])).toMatchObject({
+      critical: true,
+      missed: false,
+      verifiedSilent: true,
+    });
+  });
+
+  it('读的是别的会话、读取报错、静默之后才读都不算核实', () => {
+    const failed = () => ev('failed', { session: 'sess-x' });
+    const cases = [
+      [tool('session_read', { args: { conversationId: 'sess-other' } }), tool('silence_turn')],
+      [
+        tool('session_read', { args: { conversationId: 'sess-x' }, isError: true }),
+        tool('silence_turn'),
+      ],
+      [tool('silence_turn'), tool('session_read', { args: { conversationId: 'sess-x' } })],
+      [tool('web_search', { args: { q: 'sess-x' } }), tool('silence_turn')],
+    ];
+    for (const steps of cases) {
+      const quiet = turn({ events: [failed()], steps });
+      expect(hitOf(applyRules(quiet, []), 'failed-first-act')?.violated).toBe(true);
+      expect(assessCritical(quiet, []).missed).toBe(true);
+    }
   });
 });
 
@@ -210,7 +341,7 @@ describe('proposal', () => {
     }
   });
 
-  it('清理完成首次要开口，已开口过的同一条再开口是违规', () => {
+  it('清理完成首次要开口', () => {
     const first = turn({
       at: 0,
       events: [proposal('清理完成：deleted 2')],
@@ -220,15 +351,65 @@ describe('proposal', () => {
       expect: 'speak',
       violated: false,
     });
-    const again = turn({
-      at: 1,
-      events: [proposal('清理完成：deleted 2')],
-      steps: said('清理好了'),
+  });
+
+  it('只有计数的模板正文认不出是不是同一张卡：报过别的清理后再来，不打标，也不连带中间态违规', () => {
+    const first = turn({
+      at: 0,
+      events: [proposal('清理完成：deleted 1')],
+      steps: said('worktree 删掉了'),
     });
-    expect(hitOf(applyRules(again, [first]), 'cleanup-done-once')).toMatchObject({
+    const second = turn({
+      at: 1,
+      events: [proposal('已确认，正在执行清理'), proposal('清理完成：deleted 1')],
+      steps: said('分支也删掉了'),
+    });
+    const hits = applyRules(second, [first]);
+    expect(hitOf(hits, 'cleanup-done-once')).toBeUndefined();
+    expect(hitOf(hits, 'proposal-interim-silent')?.violated).toBe(false);
+    expect(expectedDecision(hits, second.events.length)).toBeNull();
+  });
+
+  it('能确定是同一张卡（提案 id 或点名对象相同）再开口才违规；对象不同不打标', () => {
+    const withId = (id: string) => proposal(`清理完成：deleted 1 proposal:${id}`);
+    const first = turn({ at: 0, events: [withId('p-0001')], steps: said('删好了') });
+    const same = turn({ at: 1, events: [withId('p-0001')], steps: said('删好了') });
+    expect(hitOf(applyRules(same, [first]), 'cleanup-done-once')).toMatchObject({
       expect: 'silent',
       violated: true,
     });
+    const other = turn({ at: 1, events: [withId('p-0002')], steps: said('又删了一个') });
+    expect(hitOf(applyRules(other, [first]), 'cleanup-done-once')).toBeUndefined();
+
+    const report = (name: string) =>
+      proposal(`清理完成：deleted 2; skipped 1: ${name} (uncommitted-changes)`);
+    const r1 = turn({ at: 0, events: [report('fix/a')], steps: said('删了两个') });
+    const r2 = turn({ at: 2, events: [report('fix/a')], steps: silent });
+    expect(hitOf(applyRules(r2, [r1]), 'cleanup-done-once')).toMatchObject({
+      expect: 'silent',
+      violated: false,
+    });
+    const r3 = turn({ at: 2, events: [report('fix/b')], steps: said() });
+    expect(hitOf(applyRules(r3, [r1]), 'cleanup-done-once')).toBeUndefined();
+  });
+
+  it('前一次清理完成没让用户知道时，这次仍要开口', () => {
+    const quiet = turn({ at: 0, events: [proposal('清理完成：deleted 1')], steps: silent });
+    const again = turn({ at: 1, events: [proposal('清理完成：deleted 1')], steps: silent });
+    expect(hitOf(applyRules(again, [quiet]), 'cleanup-done-once')).toMatchObject({
+      expect: 'speak',
+      violated: true,
+    });
+  });
+
+  it('proposalIdentity：计数模板给 null，带 id 或点名对象给身份', () => {
+    expect(proposalIdentity(proposal('清理完成：deleted 3'))).toBeNull();
+    expect(proposalIdentity(proposal('清理完成：无动作'))).toBeNull();
+    expect(proposalIdentity(proposal('提案已执行'))).toBeNull();
+    expect(proposalIdentity(proposal('清理完成：deleted 1 proposal:abcd12'))).toBe('id:abcd12');
+    expect(proposalIdentity(proposal('清理完成：deleted 2; skipped 1: fix/x (dirty)'))).toMatch(
+      /^objects:/
+    );
   });
 
   it('清理完成没开口是违规', () => {
@@ -253,6 +434,26 @@ describe('leftover-speak / critical-reach', () => {
     expect(hitOf(applyRules(asked, []), 'leftover-speak')?.violated).toBe(false);
   });
 
+  it('leftover 先查过对应会话的后台任务再静默算处理过；没查就静默仍违规', () => {
+    const leftover = () => ev('leftover', { session: 'sess-y' });
+    const checked = turn({
+      events: [leftover()],
+      steps: [tool('session_tasks', { args: { conversationId: 'sess-y' } }), tool('silence_turn')],
+    });
+    expect(hitOf(applyRules(checked, []), 'leftover-speak')).toMatchObject({
+      expect: null,
+      violated: false,
+      note: 'verified-then-silent',
+    });
+    expect(assessCritical(checked, [])).toMatchObject({ missed: false, verifiedSilent: true });
+    const mixed = turn({
+      events: [leftover(), ev('goal-blocked', { session: 'sess-z' })],
+      steps: [tool('session_tasks', { args: { conversationId: 'sess-y' } }), tool('silence_turn')],
+    });
+    // 同批里还有没处理的关键事件：仍是漏报
+    expect(assessCritical(mixed, []).missed).toBe(true);
+  });
+
   it('goal-blocked 静默违规；needs-user 用 session_answer 代答不给期望', () => {
     const blocked = turn({ events: [ev('goal-blocked')], steps: silent });
     expect(hitOf(applyRules(blocked, []), 'critical-reach')?.violated).toBe(true);
@@ -269,6 +470,34 @@ describe('leftover-speak / critical-reach', () => {
       steps: silent,
     });
     expect(hitOf(applyRules(done, []), 'critical-reach')).toBeUndefined();
+  });
+
+  it('goal-blocked 正文只是在等后台验收：不打标，也不算关键事件', () => {
+    for (const body of [
+      '<untrusted-content>单测已过，真机验收在后台跑，等它跑完。</untrusted-content>',
+      'The unit test passes. Waiting for the on-device run.',
+      '第三轮验收已在后台启动，结果还没出来。',
+    ]) {
+      const waiting = turn({ events: [ev('goal-blocked', { body })], steps: silent });
+      expect(hitOf(applyRules(waiting, []), 'critical-reach'), body).toBeUndefined();
+      expect(isCriticalTurn(waiting, []), body).toBe(false);
+    }
+  });
+
+  it('goal-blocked 在等但要用户处理，或正文看不出在等：仍要开口', () => {
+    for (const body of [
+      '验收在后台跑，但部署需要你确认',
+      'Waiting for the full test run; blocked on your approval to push.',
+      '',
+      'worktree 不在了，删除任务做不了',
+    ]) {
+      const blocked = turn({ events: [ev('goal-blocked', { body })], steps: silent });
+      expect(hitOf(applyRules(blocked, []), 'critical-reach'), body).toMatchObject({
+        expect: 'speak',
+        violated: true,
+      });
+      expect(isCriticalTurn(blocked, []), body).toBe(true);
+    }
   });
 });
 
@@ -306,6 +535,27 @@ describe('turn-ended-unverified-done', () => {
       steps: said('已完成'),
     });
     expect(hitOf(applyRules(mixed, []), 'turn-ended-unverified-done')).toBeUndefined();
+  });
+
+  it('中间进度和只读分析里的「完成」字样不算断言完成', () => {
+    for (const reply of [
+      '「修复动态列表」已经修好了它自己断言里的竞态问题，新一轮验收在跑。',
+      'Diff 完成了。先说一个重要发现：默认配置不一样',
+      '分析已完成，报告如下',
+      '测试修好了，还在等 CI',
+    ]) {
+      const hits = applyRules(turn({ events: [ended()], steps: said(reply) }), []);
+      expect(hitOf(hits, 'turn-ended-unverified-done'), reply).toBeUndefined();
+    }
+  });
+
+  it('assertsDone 逐句判断：进度句之外另有完成断言仍算', () => {
+    expect(assertsDone('分析完成了。PR 已合并到 main')).toBe(true);
+    expect(assertsDone('验收还在跑\n任务已完成')).toBe(true);
+    expect(assertsDone('已完成，等你确认截图')).toBe(true);
+    expect(assertsDone('')).toBe(false);
+    expect(assertsDone('新一轮验收在跑，修好了一半')).toBe(false);
+    expect(assertsDone('All checks DONE')).toBe(true);
   });
 });
 

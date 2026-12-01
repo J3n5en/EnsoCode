@@ -14,9 +14,11 @@ import {
   type Decision,
   expectedDecision,
   HANDLING_TOOLS,
+  inspectedBeforeSilence,
   isDuplicateEvent,
   isSystemScopeTurn,
   isUserTurn,
+  priorReachedSameEvent,
   priorSameEvent,
   RULE_IDS,
   RULE_LABELS,
@@ -41,9 +43,37 @@ export interface RuleAuditEntry {
   key: string;
   verdict: AuditVerdict;
   reason?: string;
+  /** 抽检时这条命中是否违规（来自抽检包）；缺省时按当前规则的判定 */
+  violated?: boolean;
 }
 
 export type RuleStatus = 'hard' | 'candidate' | 'unaudited';
+
+export type Stratum = 'violated' | 'compliant';
+
+export interface StratumAudit {
+  /** 当前规则下这一层的命中数（回合 × 规则） */
+  population: number;
+  correct: number;
+  wrong: number;
+  unsure: number;
+  precision: number | null;
+}
+
+export interface RuleAuditSummary {
+  correct: number;
+  wrong: number;
+  unsure: number;
+  /** 按违规 / 合规两层各自的命中数加权；没有分层信息时退回 correct ÷ (correct + wrong) */
+  precision: number | null;
+  /** 未加权：correct ÷ (correct + wrong)，仅参考 */
+  rawPrecision: number | null;
+  strata: Record<Stratum, StratumAudit>;
+  /** 有命中的层里有一层没抽检到，加权精确率只用了另一层 */
+  partial: boolean;
+  /** 规则改后不再命中、或违规判定变了的旧抽检结论，不计入 */
+  stale: number;
+}
 
 export interface RuleSummary {
   rule: RuleId;
@@ -51,7 +81,7 @@ export interface RuleSummary {
   hits: number;
   violations: number;
   violationKeys: string[];
-  audit: { correct: number; wrong: number; unsure: number; precision: number | null };
+  audit: RuleAuditSummary;
   status: RuleStatus;
 }
 
@@ -101,6 +131,9 @@ export interface P0Metrics {
     /** 用户回合完全没有回复（异常），不计漏报 */
     noResponse: number;
     noResponseKeys: string[];
+    /** failed / leftover 先读过对应会话核实再静默，算处理过，不计漏报 */
+    verifiedSilent: number;
+    verifiedSilentKeys: string[];
     byReason: Record<string, { turns: number; misses: number }>;
   };
   duplicates: {
@@ -111,11 +144,15 @@ export interface P0Metrics {
     repeatSpoke: number;
     repeatSpokeRate: number | null;
     repeatSpokeKeys: string[];
+    /** 前一次到达已经让用户知道，又开口：真正的重复通知 */
+    repeatSpokeReached: number;
   };
   failed: {
     firstArrivals: number;
     silenced: number;
     silencedRate: number | null;
+    /** 先读过对应会话核实再静默（算处理过） */
+    verifiedSilent: number;
     notActed: number;
     notActedRate: number | null;
     notActedKeys: string[];
@@ -185,12 +222,39 @@ export function parseRuleAudit(text: string): { entries: RuleAuditEntry[]; skipp
         key,
         verdict: verdict as AuditVerdict,
         ...(typeof reason === 'string' ? { reason } : {}),
+        ...(typeof value.violated === 'boolean' ? { violated: value.violated } : {}),
       });
     } catch {
       skipped += 1;
     }
   }
   return { entries: [...byKey.values()], skipped };
+}
+
+function auditKey(rule: string, key: string): string {
+  return `${rule}\u0000${key}`;
+}
+
+/**
+ * 把抽检结论对齐到抽检包：只留在包里的 (rule, key)，并带上抽检时的违规判定。
+ * 包外的旧结论（上一版规则抽的样本）记为过期。没有抽检包时原样返回。
+ */
+export function alignRuleAudit(
+  entries: readonly RuleAuditEntry[],
+  pack: readonly { rule: string; key: string; violated: boolean }[] | undefined
+): { entries: RuleAuditEntry[]; dropped: number } {
+  if (!pack) return { entries: [...entries], dropped: 0 };
+  const judged = new Map(
+    pack.map((sample) => [auditKey(sample.rule, sample.key), sample.violated])
+  );
+  const out: RuleAuditEntry[] = [];
+  let dropped = 0;
+  for (const entry of entries) {
+    const violated = judged.get(auditKey(entry.rule, entry.key));
+    if (violated === undefined) dropped += 1;
+    else out.push({ ...entry, violated });
+  }
+  return { entries: out, dropped };
 }
 
 // ---------- 抽检包 ----------
@@ -201,6 +265,10 @@ export interface RuleHitSample {
   label: string;
   expect: Decision | null;
   violated: boolean;
+  /** 分层：违规 / 合规 */
+  stratum: Stratum;
+  /** 上一版抽检里同一 (rule, key) 判过、规则改后判定没变：沿用旧结论，不必重判 */
+  reused: { verdict: AuditVerdict; reason: string | null } | null;
   note: string | null;
   /** 回合级期望（含全部规则） */
   decision: Decision | null;
@@ -254,59 +322,142 @@ function shuffle<T>(items: readonly T[], random: () => number): T[] {
   return out;
 }
 
+/** 一个回合对一条规则的命中（同回合多个事件命中同一规则时合并：任一违规即违规，代表命中取第一条违规的） */
+export interface RuleTurnHit {
+  turn: InboundTurn;
+  history: readonly InboundTurn[];
+  hits: RuleHit[];
+  hit: RuleHit;
+  violated: boolean;
+}
+
+export function ruleTurnHits(
+  turns: readonly InboundTurn[],
+  applied: ReturnType<typeof applyRulesAll> = applyRulesAll(turns)
+): Map<RuleId, RuleTurnHit[]> {
+  const pools = new Map<RuleId, RuleTurnHit[]>();
+  for (const entry of applied) {
+    const byRule = new Map<RuleId, RuleHit[]>();
+    for (const hit of entry.hits) byRule.set(hit.rule, [...(byRule.get(hit.rule) ?? []), hit]);
+    for (const [rule, list] of byRule) {
+      const violated = list.some((hit) => hit.violated);
+      const hit = list.find((candidate) => candidate.violated) ?? list[0];
+      const pool = pools.get(rule) ?? [];
+      pool.push({ ...entry, hit, violated });
+      pools.set(rule, pool);
+    }
+  }
+  return pools;
+}
+
+/** 上一版抽检包里的一条（只用得到这些字段） */
+export interface PreviousSample {
+  rule: string;
+  key: string;
+  violated: boolean;
+  expect: Decision | null;
+  note: string | null;
+}
+
+/** 读抽检包 rule-hits.jsonl：只取对齐与复用要用的字段，坏行跳过 */
+export function parseRuleHitsPack(text: string): PreviousSample[] {
+  const out: PreviousSample[] = [];
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const value = JSON.parse(line) as Record<string, unknown>;
+      const { rule, key, violated, expect, note } = value ?? {};
+      if (typeof rule !== 'string' || typeof key !== 'string' || typeof violated !== 'boolean') {
+        continue;
+      }
+      out.push({
+        rule,
+        key,
+        violated,
+        expect: expect === 'speak' || expect === 'silent' ? expect : null,
+        note: typeof note === 'string' ? note : null,
+      });
+    } catch {
+      // 坏行跳过
+    }
+  }
+  return out;
+}
+
 /**
- * 每条规则抽 perRule 个命中样本（同一回合只抽一次），违规样本优先占一半名额。
+ * 每条规则按（违规 / 合规）两层分层抽样，每层各占一半名额（一层不够时由另一层补），同一回合只抽一次。
+ * previous 给出上一版抽检包与抽检结论时，规则改后仍命中、违规判定 / 期望 / 备注都没变的样本优先入选并沿用旧结论。
  * 所有文本先过 redactText 再落盘；只截取判断所需的摘要。
  */
 export function sampleRuleHits(
   turns: readonly InboundTurn[],
-  options: { perRule: number; seed?: number; redactText: (text: string) => string }
+  options: {
+    perRule: number;
+    seed?: number;
+    redactText: (text: string) => string;
+    previous?: { pack: readonly PreviousSample[]; audit: readonly RuleAuditEntry[] };
+  }
 ): RuleHitSample[] {
   const random = seededRandom(options.seed ?? 1);
-  const pools = new Map<
-    RuleId,
-    { turn: InboundTurn; history: readonly InboundTurn[]; hits: RuleHit[]; hit: RuleHit }[]
-  >();
-  for (const entry of applyRulesAll(turns)) {
-    const seen = new Set<RuleId>();
-    for (const hit of entry.hits) {
-      if (seen.has(hit.rule)) continue;
-      seen.add(hit.rule);
-      const pool = pools.get(hit.rule) ?? [];
-      pool.push({ ...entry, hit });
-      pools.set(hit.rule, pool);
-    }
-  }
+  const pools = ruleTurnHits(turns);
+  const previousPack = new Map(
+    (options.previous?.pack ?? []).map((sample) => [auditKey(sample.rule, sample.key), sample])
+  );
+  const previousAudit = new Map(
+    (options.previous?.audit ?? []).map((entry) => [auditKey(entry.rule, entry.key), entry])
+  );
+  const reusable = (rule: RuleId, entry: RuleTurnHit): RuleAuditEntry | null => {
+    const id = auditKey(rule, entry.turn.key);
+    const before = previousPack.get(id);
+    const verdict = previousAudit.get(id);
+    if (!before || !verdict) return null;
+    const same =
+      before.violated === entry.violated &&
+      before.expect === entry.hit.expect &&
+      (before.note ?? null) === (entry.hit.note ?? null);
+    return same ? verdict : null;
+  };
   const red = options.redactText;
   const out: RuleHitSample[] = [];
   for (const rule of RULE_IDS) {
     const pool = pools.get(rule) ?? [];
-    const violated = shuffle(
-      pool.filter((entry) => entry.hit.violated),
-      random
-    );
-    const rest = shuffle(
-      pool.filter((entry) => !entry.hit.violated),
-      random
-    );
+    const layer = (violated: boolean) => {
+      const entries = pool.filter((entry) => entry.violated === violated);
+      const reused = entries.filter((entry) => reusable(rule, entry));
+      const fresh = shuffle(
+        entries.filter((entry) => !reusable(rule, entry)),
+        random
+      );
+      return [...reused, ...fresh];
+    };
+    const violatedLayer = layer(true);
+    const compliantLayer = layer(false);
     const half = Math.ceil(options.perRule / 2);
-    const picked = violated.slice(0, half);
-    picked.push(...rest.slice(0, options.perRule - picked.length));
-    if (picked.length < options.perRule) {
-      picked.push(...violated.slice(half, half + options.perRule - picked.length));
-    }
-    for (const { turn, history, hits, hit } of picked) {
+    let takeViolated = Math.min(half, violatedLayer.length);
+    const takeCompliant = Math.min(options.perRule - takeViolated, compliantLayer.length);
+    takeViolated = Math.min(violatedLayer.length, options.perRule - takeCompliant);
+    const picked = [
+      ...violatedLayer.slice(0, takeViolated),
+      ...compliantLayer.slice(0, takeCompliant),
+    ];
+    for (const entry of picked) {
+      const { turn, history, hits, hit } = entry;
       const target = hit.eventIndex !== null ? turn.events[hit.eventIndex] : undefined;
       const prior =
-        target && (rule === 'repeat-silent' || rule === 'cleanup-done-once')
-          ? priorSameEvent(turn, target, history)
-          : null;
+        target && rule === 'repeat-silent'
+          ? priorReachedSameEvent(turn, target, history)
+          : target && rule === 'cleanup-done-once'
+            ? priorSameEvent(turn, target, history)
+            : null;
+      const old = reusable(rule, entry);
       out.push({
         key: turn.key,
         rule,
         label: RULE_LABELS[rule],
         expect: hit.expect,
-        violated: hit.violated,
+        violated: entry.violated,
+        stratum: entry.violated ? 'violated' : 'compliant',
+        reused: old ? { verdict: old.verdict, reason: old.reason ?? null } : null,
         note: hit.note ?? null,
         decision: expectedDecision(hits, turn.events.length),
         reaction: turn.reaction,
@@ -378,20 +529,107 @@ function pushKey(list: string[], key: string): void {
   if (list.length < SAMPLE_KEYS) list.push(key);
 }
 
-/** 由抽检结果给每条规则定级：精确率 ≥95% 为硬规则，<95% 为候选，无抽检为未抽检 */
-export function ruleStatuses(
-  audit: readonly RuleAuditEntry[] | undefined
-): Map<RuleId, RuleSummary['audit'] & { status: RuleStatus }> {
-  const out = new Map<RuleId, RuleSummary['audit'] & { status: RuleStatus }>();
+/**
+ * 当前规则下的命中情况：每个 (rule, key) 是否违规，以及每条规则两层各自的命中数。
+ * 用来给抽检结论分层、按命中数加权，并剔除规则改后不再命中或判定变了的旧结论。
+ */
+export interface RuleHitIndex {
+  current: ReadonlyMap<string, boolean>;
+  population: ReadonlyMap<RuleId, Record<Stratum, number>>;
+}
+
+export function ruleHitIndex(pools: ReadonlyMap<RuleId, readonly RuleTurnHit[]>): RuleHitIndex {
+  const current = new Map<string, boolean>();
+  const population = new Map<RuleId, Record<Stratum, number>>();
   for (const rule of RULE_IDS) {
-    const entries = (audit ?? []).filter((entry) => entry.rule === rule);
-    const correct = entries.filter((entry) => entry.verdict === 'correct').length;
-    const wrong = entries.filter((entry) => entry.verdict === 'wrong').length;
-    const unsure = entries.filter((entry) => entry.verdict === 'unsure').length;
-    const precision = ratio(correct, correct + wrong);
+    const counts = { violated: 0, compliant: 0 };
+    for (const entry of pools.get(rule) ?? []) {
+      current.set(auditKey(rule, entry.turn.key), entry.violated);
+      counts[entry.violated ? 'violated' : 'compliant'] += 1;
+    }
+    population.set(rule, counts);
+  }
+  return { current, population };
+}
+
+function emptyStratum(population: number): StratumAudit {
+  return { population, correct: 0, wrong: 0, unsure: 0, precision: null };
+}
+
+/**
+ * 由抽检结果给每条规则定级：精确率 ≥95% 为硬规则，<95% 为候选，无抽检为未抽检。
+ * 给了 index 时：结论按违规 / 合规分层，精确率 = Σ 层命中数 × 层精确率 ÷ Σ 层命中数（只算抽检到的层）；
+ * 规则改后不再命中、或违规判定和抽检时不同的结论记为过期、不计入。
+ * 不给 index 时（例如回放侧只读结论）：按结论自带的 violated 分层，精确率不加权。
+ */
+export function ruleStatuses(
+  audit: readonly RuleAuditEntry[] | undefined,
+  index?: RuleHitIndex
+): Map<RuleId, RuleAuditSummary & { status: RuleStatus }> {
+  const out = new Map<RuleId, RuleAuditSummary & { status: RuleStatus }>();
+  for (const rule of RULE_IDS) {
+    const population = index?.population.get(rule) ?? { violated: 0, compliant: 0 };
+    const strata: Record<Stratum, StratumAudit> = {
+      violated: emptyStratum(population.violated),
+      compliant: emptyStratum(population.compliant),
+    };
+    let correct = 0;
+    let wrong = 0;
+    let unsure = 0;
+    let stale = 0;
+    for (const entry of audit ?? []) {
+      if (entry.rule !== rule) continue;
+      let violated = entry.violated;
+      if (index) {
+        const now = index.current.get(auditKey(rule, entry.key));
+        if (now === undefined || (violated !== undefined && violated !== now)) {
+          stale += 1;
+          continue;
+        }
+        violated = now;
+      }
+      if (entry.verdict === 'correct') correct += 1;
+      else if (entry.verdict === 'wrong') wrong += 1;
+      else unsure += 1;
+      if (violated === undefined) continue;
+      const layer = strata[violated ? 'violated' : 'compliant'];
+      if (entry.verdict === 'correct') layer.correct += 1;
+      else if (entry.verdict === 'wrong') layer.wrong += 1;
+      else layer.unsure += 1;
+    }
+    for (const layer of Object.values(strata)) {
+      layer.precision = ratio(layer.correct, layer.correct + layer.wrong);
+    }
+    const rawPrecision = ratio(correct, correct + wrong);
+    let precision = rawPrecision;
+    let partial = false;
+    if (index) {
+      const layers = Object.values(strata).filter((layer) => layer.population > 0);
+      const judged = layers.filter((layer) => layer.precision !== null);
+      partial = judged.length > 0 && judged.length < layers.length;
+      const weight = judged.reduce((sum, layer) => sum + layer.population, 0);
+      // 只有一层抽检到时直接用该层精确率，免得浮点误差把恰好 95% 算成 94.999…%
+      precision =
+        judged.length === 1
+          ? judged[0].precision
+          : weight > 0
+            ? judged.reduce((sum, layer) => sum + layer.population * (layer.precision ?? 0), 0) /
+              weight
+            : null;
+    }
     const status: RuleStatus =
       precision === null ? 'unaudited' : precision < RULE_PRECISION_FLOOR ? 'candidate' : 'hard';
-    out.set(rule, { correct, wrong, unsure, precision, status });
+    out.set(rule, {
+      correct,
+      wrong,
+      unsure,
+      precision,
+      rawPrecision,
+      strata,
+      partial,
+      stale,
+      status,
+    });
   }
   return out;
 }
@@ -456,7 +694,8 @@ export function computeP0Metrics(
   options: P0Options = {}
 ): P0Metrics {
   const recallFloor = options.recallFloor ?? DEFAULT_RECALL_FLOOR;
-  const statuses = ruleStatuses(options.ruleAudit);
+  const applied = applyRulesAll(turns);
+  const statuses = ruleStatuses(options.ruleAudit, ruleHitIndex(ruleTurnHits(turns, applied)));
   const candidates = new Set(RULE_IDS.filter((rule) => statuses.get(rule)?.status === 'candidate'));
 
   const byMember: Record<string, number> = {};
@@ -477,6 +716,8 @@ export function computeP0Metrics(
     selfAnsweredKeys: [],
     noResponse: 0,
     noResponseKeys: [],
+    verifiedSilent: 0,
+    verifiedSilentKeys: [],
     byReason: {},
   };
   const duplicates: P0Metrics['duplicates'] = {
@@ -487,11 +728,13 @@ export function computeP0Metrics(
     repeatSpoke: 0,
     repeatSpokeRate: null,
     repeatSpokeKeys: [],
+    repeatSpokeReached: 0,
   };
   const failed: P0Metrics['failed'] = {
     firstArrivals: 0,
     silenced: 0,
     silencedRate: null,
+    verifiedSilent: 0,
     notActed: 0,
     notActedRate: null,
     notActedKeys: [],
@@ -541,7 +784,7 @@ export function computeP0Metrics(
   let systemTurns = 0;
   let userTurns = 0;
 
-  for (const { turn, history, hits } of applyRulesAll(turns)) {
+  for (const { turn, history, hits } of applied) {
     for (const hit of hits) {
       const count = ruleCounts.get(hit.rule);
       if (!count) continue;
@@ -566,6 +809,10 @@ export function computeP0Metrics(
       if (assessment.noResponse) {
         critical.noResponse += 1;
         pushKey(critical.noResponseKeys, turn.key);
+      }
+      if (assessment.verifiedSilent) {
+        critical.verifiedSilent += 1;
+        pushKey(critical.verifiedSilentKeys, turn.key);
       }
       for (const reason of assessment.reasons) {
         const entry = critical.byReason[reason] ?? { turns: 0, misses: 0 };
@@ -612,6 +859,7 @@ export function computeP0Metrics(
 
     let turnHasRepeat = false;
     let turnHasFailedFirst = false;
+    let failedVerified = false;
     for (const event of turn.events) {
       const duplicate = isDuplicateEvent(turn, event, history);
       if (!TEMPLATE_KINDS.has(event.kind) && event.tag !== 'secretary-flush') {
@@ -622,11 +870,17 @@ export function computeP0Metrics(
           kindEntry.dup += 1;
           duplicates.dupLines += 1;
           turnHasRepeat = true;
-          if (didSpeak) duplicates.repeatSpoke += 1;
+          if (didSpeak) {
+            duplicates.repeatSpoke += 1;
+            if (priorReachedSameEvent(turn, event, history)) duplicates.repeatSpokeReached += 1;
+          }
         }
         duplicates.byKind[event.kind] = kindEntry;
       }
-      if (event.kind === 'failed' && !duplicate) turnHasFailedFirst = true;
+      if (event.kind === 'failed' && !duplicate) {
+        turnHasFailedFirst = true;
+        if (!didSpeak && inspectedBeforeSilence(turn, event.session)) failedVerified = true;
+      }
 
       const isNeedsUserCard =
         event.kind === 'needs-user' ||
@@ -670,7 +924,9 @@ export function computeP0Metrics(
     if (turnHasFailedFirst) {
       failed.firstArrivals += 1;
       if (calledSilence(turn)) failed.silenced += 1;
-      if (!didSpeak && !calledTool(turn, HANDLING_TOOLS)) {
+      const handled = calledTool(turn, HANDLING_TOOLS);
+      if (!didSpeak && !handled && failedVerified) failed.verifiedSilent += 1;
+      if (!didSpeak && !handled && !failedVerified) {
         failed.notActed += 1;
         pushKey(failed.notActedKeys, turn.key);
       }
@@ -713,26 +969,17 @@ export function computeP0Metrics(
 
   const rules: RuleSummary[] = RULE_IDS.map((rule) => {
     const count = ruleCounts.get(rule) ?? { hits: 0, violations: 0, keys: [] };
-    const status = statuses.get(rule) ?? {
-      correct: 0,
-      wrong: 0,
-      unsure: 0,
-      precision: null,
-      status: 'unaudited' as const,
-    };
+    const entry = statuses.get(rule) ?? ruleStatuses(undefined).get(rule);
+    if (!entry) throw new Error(`未知规则 ${rule}`);
+    const { status, ...audit } = entry;
     return {
       rule,
       label: RULE_LABELS[rule],
       hits: count.hits,
       violations: count.violations,
       violationKeys: count.keys,
-      audit: {
-        correct: status.correct,
-        wrong: status.wrong,
-        unsure: status.unsure,
-        precision: status.precision,
-      },
-      status: status.status,
+      audit,
+      status,
     };
   });
 
