@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -55,6 +63,18 @@ const VERDICT = (expectValue: string) =>
     verifyBeforeAssert: { value: 'NA', reason: '' },
     concision: { value: 2, reason: '' },
   });
+
+function stderr(): string {
+  return vi
+    .mocked(console.error)
+    .mock.calls.map((call) => call.map((part) => String(part)).join(' '))
+    .join('\n');
+}
+
+/** 去掉文件路径后再对行号，避免临时目录里的数字干扰。 */
+function lineDetail(text: string, file: string): string {
+  return text.split(file).join('');
+}
 
 describe('gold command', () => {
   let dir: string;
@@ -164,4 +184,96 @@ describe('gold command', () => {
     expect(calibration.missDirection).toMatchObject({ comparable: 3, agree: 3 });
     expect(calibration.falsePositiveDirection.comparable).toBe(0);
   });
+
+  it('refuses to overwrite labels.jsonl when a non-blank line is unparseable', async () => {
+    expect(await run(['sample'])).toBe(0);
+    const rows = readRows();
+    const bad = '{"id":"g02","expect":"speak","note":"手写标注" oops';
+    const body = [JSON.stringify(rows[0]), '', bad, JSON.stringify(rows[2]), ''].join('\n');
+    writeFileSync(gold('labels.jsonl'), body);
+    const beforeLabels = readFileSync(gold('labels.jsonl'));
+    const beforeSamples = readFileSync(gold('samples.json'));
+    vi.mocked(console.error).mockClear();
+
+    expect(await run(['sample'])).toBe(1);
+    expect(readFileSync(gold('labels.jsonl'))).toEqual(beforeLabels);
+    expect(readFileSync(gold('samples.json'))).toEqual(beforeSamples);
+    const err = stderr();
+    expect(err).toContain(gold('labels.jsonl'));
+    const detail = lineDetail(err, gold('labels.jsonl'));
+    expect(detail).toMatch(/(^|\D)3(\D|$)/);
+    expect(detail).not.toMatch(/(^|\D)2(\D|$)/);
+
+    expect(await run(['sample', '--force'])).toBe(0);
+    expect(readFileSync(gold('labels.jsonl'))).not.toEqual(beforeLabels);
+  });
+
+  it('calibrate rejects unparseable labels and does not write calibration.json', async () => {
+    mkdirSync(path.join(dir, 'gold'), { recursive: true });
+    const labels = [
+      JSON.stringify({ id: 'g01', expect: 'silent', missed: false, needsUser: [] }),
+      '{broken-label',
+      JSON.stringify({ id: 'g02', expect: 'speak', missed: true, needsUser: [] }),
+      '',
+    ].join('\n');
+    writeFileSync(gold('labels.jsonl'), labels);
+    const judge = [judgeRow('g01', 'silent'), judgeRow('g02', 'speak')]
+      .map((row) => JSON.stringify(row))
+      .join('\n');
+    writeFileSync(gold('judge-t1.jsonl'), `${judge}\n`);
+    vi.mocked(console.error).mockClear();
+    vi.mocked(console.log).mockClear();
+
+    expect(await run(['calibrate', '--run', 't1'])).toBe(1);
+    expect(existsSync(gold('calibration.json'))).toBe(false);
+    const err = stderr();
+    expect(err).toContain(gold('labels.jsonl'));
+    expect(lineDetail(err, gold('labels.jsonl'))).toMatch(/(^|\D)2(\D|$)/);
+    expect(vi.mocked(console.log).mock.calls.flat().join('\n')).not.toContain('可用：是');
+  });
+
+  it('calibrate rejects unparseable judge lines and does not write calibration.json', async () => {
+    mkdirSync(path.join(dir, 'gold'), { recursive: true });
+    writeFileSync(
+      gold('labels.jsonl'),
+      `${[
+        JSON.stringify({ id: 'g01', expect: 'silent', missed: false, needsUser: [] }),
+        JSON.stringify({ id: 'g02', expect: 'speak', missed: true, needsUser: [] }),
+      ].join('\n')}\n`
+    );
+    const judge = [
+      JSON.stringify(judgeRow('g01', 'silent')),
+      '{broken-judge',
+      JSON.stringify(judgeRow('g02', 'speak')),
+      '',
+    ].join('\n');
+    writeFileSync(gold('judge-t1.jsonl'), judge);
+    vi.mocked(console.error).mockClear();
+    vi.mocked(console.log).mockClear();
+
+    expect(await run(['calibrate', '--run', 't1'])).toBe(1);
+    expect(existsSync(gold('calibration.json'))).toBe(false);
+    const err = stderr();
+    expect(err).toContain(gold('judge-t1.jsonl'));
+    expect(lineDetail(err, gold('judge-t1.jsonl'))).toMatch(/(^|\D)2(\D|$)/);
+    expect(vi.mocked(console.log).mock.calls.flat().join('\n')).not.toContain('可用：是');
+  });
 });
+
+function judgeRow(id: string, expectValue: 'speak' | 'silent') {
+  return {
+    runId: 't1',
+    id,
+    key: `k-${id}`,
+    status: 'provisional' as const,
+    rubric: 'v',
+    verdict: JSON.parse(VERDICT(expectValue)),
+    unsureFields: [],
+    needsHuman: false,
+    parseError: null,
+    callError: null,
+    model: 'm',
+    cost: 0,
+    latencyMs: 1,
+  };
+}
