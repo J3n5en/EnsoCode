@@ -2320,6 +2320,21 @@ describe('压缩完成触发记忆整理', () => {
     );
   });
 
+  it('会中可整理信号与压缩完成走同一条整理入口，Bot 会话交给 Bot 记忆服务', () => {
+    conversation();
+    emit({ type: 'memory-distill-ready' });
+    expect(mocks.scheduleMemoryDistill).toHaveBeenCalledWith(
+      { sessionId: 'conv-1', sessionFile: '/tmp/agent/sessions/conv-1.jsonl', projectId: null },
+      { continueFromLastJob: true }
+    );
+    mocks.scheduleMemoryDistill.mockClear();
+    conversation({ botId: 'bot-a', chatId: 'chat-1' });
+    emit({ type: 'memory-distill-ready' });
+    expect(distill).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 'conv-1' }));
+    expect(markCompacted).not.toHaveBeenCalled();
+    expect(mocks.scheduleMemoryDistill).not.toHaveBeenCalled();
+  });
+
   it('秘书会话结束：秘书还在就进它的私有空间；秘书已删（隐藏项目已撤）就不再蒸馏，不落进全局', () => {
     conversation();
     const project = vi.spyOn(getSourceAuthorityRegistry()!, 'project');

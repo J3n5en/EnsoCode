@@ -297,14 +297,18 @@ export function markSessionPendingDream(
     lastEntryId?: string;
   }
 ): void {
-  const nowIso = new Date().toISOString();
   const existing = store.db
-    .prepare('SELECT last_entry_id FROM session_cursors WHERE session_id = ?')
-    .get(input.sessionId) as { last_entry_id: string | null } | undefined;
+    .prepare('SELECT last_entry_id, updated_at FROM session_cursors WHERE session_id = ?')
+    .get(input.sessionId) as { last_entry_id: string | null; updated_at: string } | undefined;
 
   if (existing && input.lastEntryId && existing.last_entry_id === input.lastEntryId) {
     return;
   }
+  // 每次标记 updated_at 必须前进（同一毫秒也一样），Stage 1 落库靠它识别等模型期间的重新标记
+  const prevMs = existing ? Date.parse(existing.updated_at) : Number.NaN;
+  const nowIso = new Date(
+    Number.isFinite(prevMs) ? Math.max(Date.now(), prevMs + 1) : Date.now()
+  ).toISOString();
 
   store.db
     .prepare(
@@ -317,10 +321,16 @@ export function markSessionPendingDream(
          session_file = excluded.session_file,
          last_entry_id = COALESCE(excluded.last_entry_id, session_cursors.last_entry_id),
          stage1_status = 'pending',
-         consumed_in_s2 = 0,
          updated_at = excluded.updated_at`
     )
     .run(input.sessionId, input.spaceId, input.sessionFile, input.lastEntryId ?? null, nowIso);
+}
+
+function joinSignals(...parts: (string | null | undefined)[]): string {
+  return parts
+    .map((p) => p?.trim() ?? '')
+    .filter(Boolean)
+    .join('\n');
 }
 
 function recordStage1Cursor(
@@ -331,10 +341,42 @@ function recordStage1Cursor(
     sessionFile: string;
     lastEntryId?: string;
     processedEntryId?: string;
+    /** Stage 1 开始时读到的 updated_at；落库时已变说明期间被重新标记 */
+    markedAt?: string;
   },
   parsed: Stage1Output
 ): void {
   const nowIso = new Date().toISOString();
+  const current = store.db
+    .prepare(
+      `SELECT stage1_status, last_entry_id, rollout_summary, raw_memory, consumed_in_s2, updated_at
+       FROM session_cursors WHERE session_id = ?`
+    )
+    .get(input.sessionId) as
+    | {
+        stage1_status: string;
+        last_entry_id: string | null;
+        rollout_summary: string | null;
+        raw_memory: string | null;
+        consumed_in_s2: number;
+        updated_at: string;
+      }
+    | undefined;
+  // Stage 2 还没消费的上一段增量信号要并进来，否则本轮只含新切片的结果会把它覆盖掉
+  const unconsumed =
+    current && current.consumed_in_s2 === 0 && current.raw_memory !== null ? current : undefined;
+  // 等模型期间会话又被标记：保留 pending 与新游标，否则之后的内容要等下一次标记才会被提取。
+  // 按 updated_at 判断，生产调用标记时不带 lastEntryId，游标本身不会变
+  const remarked =
+    current?.stage1_status === 'pending' &&
+    input.markedAt !== undefined &&
+    current.updated_at !== input.markedAt;
+  const rawMemory = joinSignals(unconsumed?.raw_memory, parsed.noop ? '' : parsed.rawMemory);
+  const rolloutSummary = joinSignals(
+    unconsumed?.rollout_summary,
+    parsed.noop ? '' : parsed.rolloutSummary
+  );
+  const noop = parsed.noop && !unconsumed;
   store.db
     .prepare(
       `INSERT INTO session_cursors (
@@ -355,12 +397,12 @@ function recordStage1Cursor(
       input.sessionId,
       input.spaceId,
       input.sessionFile,
-      input.lastEntryId ?? null,
+      remarked ? current.last_entry_id : (input.lastEntryId ?? null),
       input.processedEntryId ?? input.lastEntryId ?? null,
-      parsed.noop ? 'noop' : 'done',
-      parsed.rolloutSummary || null,
-      parsed.rawMemory || null,
-      parsed.noop ? 1 : 0,
+      remarked ? 'pending' : noop ? 'noop' : 'done',
+      rolloutSummary || null,
+      rawMemory || null,
+      noop ? 1 : 0,
       nowIso
     );
 }
@@ -714,7 +756,7 @@ export async function runDreamStage1Pending(
 ): Promise<Stage1PendingSummary> {
   const pendingSessions = store.db
     .prepare(
-      `SELECT session_id, space_id, session_file, last_entry_id, processed_entry_id
+      `SELECT session_id, space_id, session_file, last_entry_id, processed_entry_id, updated_at
        FROM session_cursors
        WHERE stage1_status = 'pending'
        ORDER BY space_id ASC, updated_at ASC
@@ -726,6 +768,7 @@ export async function runDreamStage1Pending(
     session_file: string;
     last_entry_id: string | null;
     processed_entry_id: string | null;
+    updated_at: string;
   }[];
 
   let stage1Extracted = 0;
@@ -759,6 +802,7 @@ export async function runDreamStage1Pending(
           sessionFile: s.session_file,
           lastEntryId: s.last_entry_id ?? undefined,
           processedEntryId: newestEntryId,
+          markedAt: s.updated_at,
         },
         { noop: true, rolloutSummary: '', rawMemory: '' }
       );
@@ -776,6 +820,7 @@ export async function runDreamStage1Pending(
           sessionFile: s.session_file,
           lastEntryId: s.last_entry_id ?? undefined,
           processedEntryId: newestEntryId,
+          markedAt: s.updated_at,
         },
         { noop: true, rolloutSummary: '', rawMemory: '' }
       );
@@ -822,6 +867,7 @@ export async function runDreamStage1Pending(
             sessionFile: it.row.session_file,
             lastEntryId: it.row.last_entry_id ?? undefined,
             processedEntryId: it.newestEntryId,
+            markedAt: it.row.updated_at,
           },
           isAnchor ? parsed : { noop: true, rolloutSummary: '', rawMemory: '' }
         );
