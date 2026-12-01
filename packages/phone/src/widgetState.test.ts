@@ -307,4 +307,37 @@ describe('DeskWidgetTracker 秘书快捷头像聚合', () => {
     expect(build(tracker).secretaries).toEqual([]);
     expect(tracker.avatarSpecs()).toEqual([]);
   });
+
+  it('秘书状态读回 same / 增量标记不是完整状态，不能把待办与运行数清零', () => {
+    const tracker = new DeskWidgetTracker();
+    tracker.ingestSecretaryListJson(
+      JSON.stringify([{ id: 'default', projectId: 'p1', name: '小圆', avatar: null, order: 0 }])
+    );
+    tracker.ingestSecretaryStateJson(
+      JSON.stringify({
+        __ensoCached: {
+          h: 'h1',
+          v: {
+            secretaryId: 'default',
+            enabled: true,
+            projectId: 'p1',
+            profile: { name: '小圆', avatar: { color: '#c2553f' } },
+            board: { needsYou: [{ kind: 'proposal' }], running: [{ kind: 'session' }] },
+          },
+        },
+      }),
+      'default'
+    );
+
+    const same = JSON.stringify({ __ensoCached: { h: 'h1', same: 1 } });
+    const delta = JSON.stringify({
+      __ensoCached: { h: 'h2', b: 'h1', ops: [{ op: 'replace', path: ['persona'], value: 'x' }] },
+    });
+    expect(tracker.ingestSecretaryStateJson(same, 'default')).toBe(false);
+    expect(tracker.ingestSecretaryStateJson(delta, 'default')).toBe(false);
+
+    expect(build(tracker).secretaries).toEqual([
+      expect.objectContaining({ id: 'default', avatarColor: '#c2553f', needsYou: 1, running: 1 }),
+    ]);
+  });
 });
