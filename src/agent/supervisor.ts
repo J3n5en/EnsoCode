@@ -246,7 +246,7 @@ import {
   previewModelDirectoryPush,
   registerCustomProviderModels,
 } from './customProviderRegistry';
-import { createDcgGuard, withDcgExemptions, withTempRootGuard } from './dcg';
+import { resolveSessionCommandGuard } from './dcg';
 import {
   appendInterruptedTasks,
   DETACHED_TASKS_FILE,
@@ -3228,6 +3228,7 @@ export class SessionSupervisor {
     if (approvalReviewer) this.approvalReviewer = approvalReviewer;
 
     let managedRef: ManagedSession | undefined;
+    const protectedFloor = botMode || protectedActions;
     const gate = new ApprovalGate(
       approvalMode,
       (request) => {
@@ -3253,14 +3254,15 @@ export class SessionSupervisor {
       },
       {
         review: (info, signal) => this.reviewApproval(info, signal),
-        protectedFloor: botMode || protectedActions,
+        protectedFloor,
         autoReject: autoRejectApprovals,
         ...(botMode ? { exemptFull: true, humanTimeoutMs: HUMAN_REQUEST_TIMEOUT_MS } : {}),
-        commandGuard: withTempRootGuard(
-          dcgPath
-            ? withDcgExemptions(createDcgGuard(dcgPath, undefined, dcgExtraPacks), dcgExemptRules)
-            : undefined
-        ),
+        commandGuard: resolveSessionCommandGuard({
+          protectedFloor,
+          dcgPath,
+          dcgExtraPacks,
+          dcgExemptRules,
+        }),
         sessionTempDir: remote ? null : sessionTempDir(sessionId, { cwd }),
       }
     );
