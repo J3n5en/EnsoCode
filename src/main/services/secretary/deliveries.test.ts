@@ -600,6 +600,22 @@ describe('10 分钟内相同结果不再投', () => {
     expect(boundary.state.prompts[0].text).toContain('boom');
   });
 
+  it('去重审计的正文头和其它审计一样先脱敏', async () => {
+    const secret = 'sk-test1234567890abcdef';
+    const body = update({ key: 'c1|failed|1', kind: 'failed', text: `用 ${secret} 推送 · 失败` });
+    const h = harness({
+      file: {
+        outbox: [body],
+        deliveredResults: [{ key: body.key, hash: updateBodyHash(body), at: 1_000 }],
+      },
+    });
+    const audits = withAudit(h);
+    await flushDeliveries(h.ports, 2_000);
+    expect(audits).toHaveLength(1);
+    expect(audits[0]?.detail).not.toContain(secret);
+    expect(audits[0]?.detail).toContain('推送');
+  });
+
   it('正文不同，或 key 不同，10 分钟内也照投', async () => {
     const kept = update({ key: 'c1|failed|1', kind: 'failed', text: '第一次' });
     const differentBody = harness({

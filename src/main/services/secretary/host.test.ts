@@ -1001,6 +1001,65 @@ describe('派出会话的结果记录', () => {
     expect(h.state.file.outbox).toHaveLength(1);
   });
 
+  it('同一轮里批了一次审批又来第二次，10 分钟内正文相同也要再叫醒秘书', async () => {
+    const h = harness({});
+    h.ports.projects = () =>
+      [
+        {
+          projectId: 'sec',
+          canonicalPath: '/tmp/sec',
+          state: 'active',
+          kind: 'secretary',
+          version: 1,
+        },
+      ] as never;
+    h.ports.conversations = () =>
+      [{ conversationId: 'sec1', projectId: 'sec', kind: 'root', version: 1 }] as never;
+    h.state.rows.sec1 = { id: 'sec1', title: '秘书', projectId: 'sec', lastActiveAt: 1 };
+    h.state.statuses.sec1 = idle;
+    const approval = () => {
+      h.state.statuses.c1 = { state: 'waiting', pendingAsks: 0, pendingApprovals: 1 };
+      h.host.onAgentEvent(event('approval-request'), change('waiting', 'running'));
+    };
+    const finish = async () => {
+      const deliveryId = h.state.file.inflight?.deliveryId;
+      h.host.onAgentEvent(
+        {
+          type: 'delivery-settled',
+          identity: { sessionId: 'sec1', generation: 'g' },
+          seq: 1,
+          deliveryId,
+        } as unknown as RendererAgentEvent,
+        []
+      );
+      await Promise.resolve();
+      h.host.onAgentEvent(
+        {
+          type: 'turn-completed',
+          identity: { sessionId: 'sec1', generation: 'g' },
+          seq: 2,
+          turnId: 'sec-turn',
+        } as unknown as RendererAgentEvent,
+        []
+      );
+      await Promise.resolve();
+    };
+
+    approval();
+    await Promise.resolve();
+    await finish();
+    expect(h.state.prompts).toHaveLength(1);
+    // 用户批了：同一轮接着跑，只调工具没写字，又停在下一个审批上
+    h.state.now = 60_000;
+    h.state.statuses.c1 = running;
+    h.host.onAgentEvent(event('tool-call-start'), change('running', 'waiting'));
+    approval();
+    await Promise.resolve();
+    await finish();
+    expect(h.state.prompts).toHaveLength(2);
+    expect(h.state.prompts[1]).toContain('需要你');
+  });
+
   it('同一次失败只记一条：status=failed 不抢在 turn-failed 前面再推一次', () => {
     const h = harness({});
     h.state.statuses.c1 = error;
