@@ -529,7 +529,10 @@ function detectCoreContentDrop(
     return { dropped: false, retention: 1, droppedDistinctive: [] };
   }
 
-  const existingTerms = parseSearchQuery(existingCore).substantiveTerms;
+  const existingTerms = parseSearchQuery(existingCore, {
+    stripIntentScaffolding: false,
+    buildFtsMatch: false,
+  }).substantiveTerms;
   if (existingTerms.length === 0) {
     return { dropped: false, retention: 1, droppedDistinctive: [] };
   }

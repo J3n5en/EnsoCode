@@ -740,7 +740,10 @@ function resolveAllowedTargets(
 export function searchSessionTranscripts(
   opts: SearchSessionTranscriptsOptions
 ): SessionSearchHit[] {
-  const parsed = parseSearchQuery(opts.query);
+  const parsed = parseSearchQuery(opts.query, {
+    stripIntentScaffolding: false,
+    buildFtsMatch: false,
+  });
   if (parsed.substantiveTerms.length === 0) return [];
 
   const afterMs = parseTimeBound(opts.after, 'after');

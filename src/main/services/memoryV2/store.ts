@@ -36,7 +36,6 @@ import {
   evaluateConceptGate,
   extractDefaultKeywords,
   parseSearchQuery,
-  tokenizeForFtsIndex,
   tokenizeToArray,
 } from './fts';
 import { openMemoryV2IndexDb } from './indexDb';
@@ -151,9 +150,15 @@ interface IndexedDoc {
   weightedLen: number;
 }
 
+interface PostingList {
+  docs: IndexedDoc[];
+  /** Parallel packed 31-bit SMI TF per doc: (titleTf << 20) | (kwTf << 10) | bodyTf */
+  packedTfs: number[];
+}
+
 interface SpaceInvertedIndex {
   docs: Map<string, IndexedDoc>;
-  postings: Map<string, IndexedDoc[]>;
+  postings: Map<string, PostingList>;
   totalWeightedLen: number;
 }
 
@@ -185,6 +190,7 @@ const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const PENDING_CONFLICT_HEADING_RE = /^##\s+Pending Conflict\b/im;
 const MAX_SNAPSHOT_CACHE_ENTRIES = 32;
 const APPEARANCE_FLUSH_THRESHOLD = 256;
+const APPEARANCE_FLUSH_DEBOUNCE_MS = 2500;
 
 // BM25F 字段权重与饱和参数（与 FTS5 bm25(4.0, 3.0, 1.0) 对齐）
 const BM25_K1 = 1.2;
@@ -196,13 +202,44 @@ const BM25_W_BODY = 1.0;
 const USER_STATED_AUTHORITY_BOOST = 1.14;
 const USAGE_RECENCY_HALF_LIFE_DAYS = 30;
 
-const RECENCY_DECAY_PARAMS: Record<MemoryV2Category, { halfLifeDays: number; floor: number }> = {
-  profile: { halfLifeDays: 365, floor: 0.9 },
-  preferences: { halfLifeDays: 240, floor: 0.82 },
-  decisions: { halfLifeDays: 60, floor: 0.62 },
-  experiences: { halfLifeDays: 50, floor: 0.6 },
-  context: { halfLifeDays: 35, floor: 0.52 },
+const RECENCY_DECAY_PARAMS: Record<
+  MemoryV2Category,
+  { halfLifeDays: number; floor: number; oneMinusFloor: number; negLn2OverHalfLife: number }
+> = {
+  profile: {
+    halfLifeDays: 365,
+    floor: 0.9,
+    oneMinusFloor: 0.1,
+    negLn2OverHalfLife: -Math.LN2 / 365,
+  },
+  preferences: {
+    halfLifeDays: 240,
+    floor: 0.82,
+    oneMinusFloor: 0.18,
+    negLn2OverHalfLife: -Math.LN2 / 240,
+  },
+  decisions: {
+    halfLifeDays: 60,
+    floor: 0.62,
+    oneMinusFloor: 0.38,
+    negLn2OverHalfLife: -Math.LN2 / 60,
+  },
+  experiences: {
+    halfLifeDays: 50,
+    floor: 0.6,
+    oneMinusFloor: 0.4,
+    negLn2OverHalfLife: -Math.LN2 / 50,
+  },
+  context: {
+    halfLifeDays: 35,
+    floor: 0.52,
+    oneMinusFloor: 0.48,
+    negLn2OverHalfLife: -Math.LN2 / 35,
+  },
 };
+
+const NEG_LN2_OVER_USAGE_HALF_LIFE = -Math.LN2 / USAGE_RECENCY_HALF_LIFE_DAYS;
+const INV_MS_PER_DAY = 1 / 86_400_000;
 
 let atomicTmpSeq = 0;
 
@@ -212,9 +249,10 @@ function computeRecencyMultiplierFromMs(
   nowMs: number
 ): number {
   if (!Number.isFinite(updatedMs) || updatedMs <= 0) return 1;
-  const ageDays = Math.max(0, (nowMs - updatedMs) / 86_400_000);
-  const { halfLifeDays, floor } = RECENCY_DECAY_PARAMS[category];
-  return floor + (1 - floor) * 0.5 ** (ageDays / halfLifeDays);
+  const diff = nowMs - updatedMs;
+  if (diff <= 0) return 1;
+  const p = RECENCY_DECAY_PARAMS[category];
+  return p.floor + p.oneMinusFloor * Math.exp(diff * INV_MS_PER_DAY * p.negLn2OverHalfLife);
 }
 
 /** 按分类半衰期与底线计算轻量时间衰减乘子（profile > preferences > decisions > experiences > context） */
@@ -277,10 +315,10 @@ function writeFileAtomicWithSig(filePath: string, content: string, knownDirs: Se
   }
   try {
     fs.writeFileSync(fd, content, 'utf8');
-    const st = fs.fstatSync(fd);
     fs.closeSync(fd);
     fs.renameSync(tmp, filePath);
-    return `${st.mtimeMs}:${st.size}`;
+    const st = fs.statSync(filePath);
+    return `${st.mtimeMs}:${st.ctimeMs}:${st.size}`;
   } catch (err) {
     try {
       fs.closeSync(fd);
@@ -295,7 +333,7 @@ function writeFileAtomicWithSig(filePath: string, content: string, knownDirs: Se
 function statFileSig(filePath: string): string {
   try {
     const st = fs.statSync(filePath);
-    return `${st.mtimeMs}:${st.size}`;
+    return `${st.mtimeMs}:${st.ctimeMs}:${st.size}`;
   } catch {
     return '';
   }
@@ -446,29 +484,48 @@ function appendPendingConflictBlock(
   return `${coreBody}\n\n## Pending Conflict\n${bullet}`;
 }
 
+export interface MemoryV2StoreOptions {
+  /** 检索曝光计数防抖落盘间隔（毫秒，默认 2500ms） */
+  appearanceFlushDebounceMs?: number;
+}
+
 /**
  * EnsoCode Memory v2 核心存储引擎：
  * - Markdown 语义目录是唯一权威数据源（用户可直接编辑、备份、审阅）；
- * - index.db 是纯可重建持久化索引（rowid 绑定 FTS5 + Tombstone + Diff + 游标 + 引用/曝光统计）；
- * - 内存增量 BM25F 倒排索引 + 曝光缓冲提供冷查询亚毫秒检索，同时保持磁盘与 SQLite 强一致。
+ * - index.db 是纯可重建持久化索引（docs 快照表 + Tombstone + Diff + 游标 + 引用/曝光统计）；
+ * - 内存增量 BM25F 倒排索引 + 防抖曝光缓冲提供冷查询亚毫秒检索，并通过 PRAGMA data_version 保持多实例强一致。
  */
 export class MemoryV2Store {
   readonly rootDir: string;
   readonly db: Database.Database;
   private closed = false;
   private mutationVersion = 0;
+  private lastDataVersion = 0;
 
   // 内存增量检索索引（首次检索时懒加载一次，此后写/删 O(tokens) 增量维护）
   private indexLoaded = false;
   private nextDocSlot = 0;
   private visitStamp = new Uint32Array(256);
+  private groupStamp = new Uint32Array(256);
+  private slotMatchCount = new Uint16Array(256);
+  private slotMatchedWeight = new Float32Array(256);
+  private slotMatchedIdf = new Float32Array(256);
+  private slotHeaderWeight = new Float32Array(256);
+  private slotTitleWeight = new Float32Array(256);
+  private slotBm25 = new Float32Array(256);
+  private slotGroupBest = new Float32Array(256);
+  private slotFlags = new Uint8Array(256);
+  private slotGroupFlags = new Uint8Array(256);
   private visitEpoch = 0;
+  private groupEpoch = 0;
   private readonly docById = new Map<string, IndexedDoc>();
   private readonly spaceIndexes = new Map<string, SpaceInvertedIndex>();
   private linkGraph: LinkGraph | null = null;
 
-  // 曝光计数写缓冲（避免每次 search 执行同步 SQLite 写事务）
+  // 曝光计数写缓冲（避免每次 search 执行同步 SQLite 写事务，带 unref 防抖定时器限制崩溃丢失窗口）
   private readonly pendingAppearances = new Map<string, { delta: number; lastUsedAt: string }>();
+  private readonly appearanceFlushDebounceMs: number;
+  private appearanceFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
   // 空间目录与文件 I/O 缓存
   private readonly spaceCatalog = new Map<string, Map<string, IndexDocEntry>>();
@@ -482,16 +539,16 @@ export class MemoryV2Store {
   private readonly snapshotCache = new Map<string, CachedSnapshotResult>();
 
   private readonly stmts: {
+    dataVersion: Database.Statement;
     countDocs: Database.Statement;
     hasTombstones: Database.Statement;
     isTombstoned: Database.Statement;
     clearTombstones: Database.Statement;
     upsertDocReturningRowid: Database.Statement;
     insertDocWithRowid: Database.Statement;
-    deleteFtsByRowid: Database.Statement;
-    insertFtsWithRowid: Database.Statement;
     selectSpaceIndexRows: Database.Statement;
     selectDocStats: Database.Statement;
+    selectDocSyncRow: Database.Statement;
     selectDocRowid: Database.Statement;
     bumpUsage: Database.Statement;
     bumpAppearanceDelta: Database.Statement;
@@ -511,14 +568,7 @@ export class MemoryV2Store {
     countTombstones: Database.Statement;
   };
 
-  private readonly upsertIndexTx: (
-    doc: MemoryV2Doc,
-    contentHash: string,
-    titleTok: string,
-    keywordsTok: string,
-    bodyTok: string,
-    existingRowid: number | null
-  ) => number;
+  private readonly upsertIndexTx: (doc: MemoryV2Doc, contentHash: string) => number;
 
   private readonly deleteDocTx: (
     id: string,
@@ -530,17 +580,24 @@ export class MemoryV2Store {
     nowIso: string
   ) => void;
 
+  private readonly undoDeleteDocTx: (id: string) => void;
+
   private readonly flushAppearancesTx: (
     entries: readonly [string, { delta: number; lastUsedAt: string }][]
   ) => void;
 
-  constructor(rootDir: string) {
+  constructor(rootDir: string, opts?: MemoryV2StoreOptions) {
     this.rootDir = path.resolve(rootDir);
+    this.appearanceFlushDebounceMs = Math.max(
+      1,
+      opts?.appearanceFlushDebounceMs ?? APPEARANCE_FLUSH_DEBOUNCE_MS
+    );
     fs.mkdirSync(this.rootDir, { recursive: true });
     this.knownDirs.add(this.rootDir);
     this.db = openMemoryV2IndexDb(path.join(this.rootDir, 'index.db'));
 
     this.stmts = {
+      dataVersion: this.db.prepare('PRAGMA data_version').pluck(),
       countDocs: this.db.prepare('SELECT count(*) AS c FROM docs'),
       hasTombstones: this.db.prepare('SELECT 1 FROM tombstones LIMIT 1'),
       isTombstoned: this.db.prepare(
@@ -581,16 +638,17 @@ export class MemoryV2Store {
            usage_count, appearances, last_used_at
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ),
-      deleteFtsByRowid: this.db.prepare('DELETE FROM docs_fts WHERE rowid = ?'),
-      insertFtsWithRowid: this.db.prepare(
-        'INSERT INTO docs_fts (rowid, title_tok, keywords_tok, body_tok) VALUES (?, ?, ?, ?)'
-      ),
       selectSpaceIndexRows: this.db.prepare(
         `SELECT rel_path, category, title, abstract, updated_at, usage_count, appearances
          FROM docs WHERE space_id = ?`
       ),
       selectDocStats: this.db.prepare(
         'SELECT rowid, content_hash, usage_count, appearances, last_used_at FROM docs WHERE id = ?'
+      ),
+      selectDocSyncRow: this.db.prepare(
+        `SELECT rowid, title, abstract, keywords_json, aliases_json, links_json, source, derived_json,
+                content_hash, usage_count, appearances, last_used_at
+         FROM docs WHERE id = ?`
       ),
       selectDocRowid: this.db.prepare('SELECT rowid FROM docs WHERE id = ?'),
       bumpUsage: this.db.prepare(
@@ -632,45 +690,32 @@ export class MemoryV2Store {
       countTombstones: this.db.prepare('SELECT count(*) AS c FROM tombstones'),
     };
 
-    const rawUpsertTx = this.db.transaction(
-      (
-        doc: MemoryV2Doc,
-        contentHash: string,
-        titleTok: string,
-        keywordsTok: string,
-        bodyTok: string,
-        existingRowid: number | null
-      ): number => {
-        const row = this.stmts.upsertDocReturningRowid.get(
-          doc.id,
-          doc.spaceId,
-          doc.relPath,
-          doc.category,
-          doc.title,
-          doc.abstract,
-          JSON.stringify(doc.keywords),
-          JSON.stringify(doc.aliases ?? []),
-          JSON.stringify(doc.links ?? extractWikiLinks(doc.body, doc.relPath)),
-          doc.body,
-          doc.source,
-          JSON.stringify(doc.derivedFrom ?? []),
-          contentHash,
-          doc.createdAt,
-          doc.updatedAt,
-          doc.usageCount,
-          doc.appearances ?? 0,
-          doc.lastUsedAt
-        ) as { rowid: number };
-        const rowid = row.rowid;
-        if (existingRowid !== null) {
-          this.stmts.deleteFtsByRowid.run(existingRowid);
-        }
-        this.stmts.insertFtsWithRowid.run(rowid, titleTok, keywordsTok, bodyTok);
-        return rowid;
-      }
-    );
-    this.upsertIndexTx = (doc, contentHash, titleTok, keywordsTok, bodyTok, existingRowid) =>
-      rawUpsertTx.immediate(doc, contentHash, titleTok, keywordsTok, bodyTok, existingRowid);
+    const rawUpsertTx = this.db.transaction((doc: MemoryV2Doc, contentHash: string): number => {
+      const linksArr =
+        doc.links ?? (doc.body.includes('[[') ? extractWikiLinks(doc.body, doc.relPath) : []);
+      const row = this.stmts.upsertDocReturningRowid.get(
+        doc.id,
+        doc.spaceId,
+        doc.relPath,
+        doc.category,
+        doc.title,
+        doc.abstract,
+        doc.keywords.length > 0 ? JSON.stringify(doc.keywords) : '[]',
+        doc.aliases && doc.aliases.length > 0 ? JSON.stringify(doc.aliases) : '[]',
+        linksArr.length > 0 ? JSON.stringify(linksArr) : '[]',
+        doc.body,
+        doc.source,
+        doc.derivedFrom && doc.derivedFrom.length > 0 ? JSON.stringify(doc.derivedFrom) : '[]',
+        contentHash,
+        doc.createdAt,
+        doc.updatedAt,
+        doc.usageCount,
+        doc.appearances ?? 0,
+        doc.lastUsedAt
+      ) as { rowid: number };
+      return row.rowid;
+    });
+    this.upsertIndexTx = (doc, contentHash) => rawUpsertTx.immediate(doc, contentHash);
 
     const rawDeleteTx = this.db.transaction(
       (
@@ -682,17 +727,19 @@ export class MemoryV2Store {
         reason: string,
         nowIso: string
       ) => {
-        const deleted = this.stmts.deleteDocByIdReturningRowid.get(id) as
-          | { rowid: number }
-          | undefined;
-        if (deleted) {
-          this.stmts.deleteFtsByRowid.run(deleted.rowid);
-        }
+        this.stmts.deleteDocByIdReturningRowid.get(id);
         this.stmts.insertTombstone.run(spaceId, normRel, cHash, tFp, reason, nowIso);
       }
     );
     this.deleteDocTx = (id, spaceId, normRel, cHash, tFp, reason, nowIso) => {
       rawDeleteTx.immediate(id, spaceId, normRel, cHash, tFp, reason, nowIso);
+    };
+
+    const rawUndoDeleteTx = this.db.transaction((id: string) => {
+      this.stmts.deleteDocByIdReturningRowid.get(id);
+    });
+    this.undoDeleteDocTx = (id) => {
+      rawUndoDeleteTx.immediate(id);
     };
 
     const rawFlushAppearancesTx = this.db.transaction(
@@ -707,15 +754,54 @@ export class MemoryV2Store {
       rawFlushAppearancesTx.immediate(entries);
     };
 
-    // 若磁盘已有 .md 而索引表为空（例如用户删掉 index.db 重建），自动 100ms 恢复
+    // 若磁盘已有 .md 而索引表为空（例如用户删掉 index.db 重建），自动 50ms 恢复
     const countRow = this.stmts.countDocs.get() as { c: number };
     if (countRow.c === 0) {
       this.rebuildIndexFromDisk();
     }
+    this.lastDataVersion = this.readDataVersion();
+  }
+
+  private readDataVersion(): number {
+    return Number(this.stmts.dataVersion.get() ?? 0);
+  }
+
+  /** 检测其它 SQLite 连接是否写入了 index.db；若版本号变化则立即失效本实例全部内存缓存 */
+  private syncExternalDbChanges(): void {
+    if (this.closed) return;
+    const dv = this.readDataVersion();
+    if (dv === this.lastDataVersion) return;
+    this.lastDataVersion = dv;
+    this.indexLoaded = false;
+    this.spaceIndexes.clear();
+    this.docById.clear();
+    this.linkGraph = null;
+    this.spaceCatalog.clear();
+    this.lastRenderedIndex.clear();
+    this.knownIndexFiles.clear();
+    this.hasTombstonesCache = null;
+    this.invalidateCaches(undefined, true);
+  }
+
+  private clearAppearanceFlushTimer(): void {
+    if (this.appearanceFlushTimer !== null) {
+      clearTimeout(this.appearanceFlushTimer);
+      this.appearanceFlushTimer = null;
+    }
+  }
+
+  private scheduleAppearanceFlush(): void {
+    if (this.closed || this.appearanceFlushTimer !== null) return;
+    this.appearanceFlushTimer = setTimeout(() => {
+      this.appearanceFlushTimer = null;
+      this.flushPendingAppearances();
+    }, this.appearanceFlushDebounceMs);
+    this.appearanceFlushTimer.unref();
   }
 
   /** 将内存中缓冲的检索曝光计数批量刷回 SQLite */
   flushPendingAppearances(): void {
+    this.clearAppearanceFlushTimer();
     if (this.closed || this.pendingAppearances.size === 0) return;
     const entries = [...this.pendingAppearances.entries()];
     this.pendingAppearances.clear();
@@ -725,6 +811,7 @@ export class MemoryV2Store {
   close(): void {
     if (this.closed) return;
     this.flushPendingAppearances();
+    this.clearAppearanceFlushTimer();
     this.closed = true;
     this.spaceFileCache.clear();
     this.snapshotCache.clear();
@@ -769,13 +856,14 @@ export class MemoryV2Store {
     spaceIdx.totalWeightedLen += indexed.weightedLen;
     this.docById.set(indexed.id, indexed);
 
-    for (const tok of indexed.tokenPackedTf.keys()) {
+    for (const [tok, packed] of indexed.tokenPackedTf) {
       let posting = spaceIdx.postings.get(tok);
       if (!posting) {
-        posting = [indexed];
+        posting = { docs: [indexed], packedTfs: [packed] };
         spaceIdx.postings.set(tok, posting);
       } else {
-        posting.push(indexed);
+        posting.docs.push(indexed);
+        posting.packedTfs.push(packed);
       }
     }
   }
@@ -791,12 +879,17 @@ export class MemoryV2Store {
       for (const tok of prev.tokenPackedTf.keys()) {
         const posting = spaceIdx.postings.get(tok);
         if (posting) {
-          const idx = posting.indexOf(prev);
+          const docs = posting.docs;
+          const idx = docs.indexOf(prev);
           if (idx >= 0) {
-            const last = posting.length - 1;
-            if (idx !== last) posting[idx] = posting[last];
-            posting.pop();
-            if (posting.length === 0) spaceIdx.postings.delete(tok);
+            const last = docs.length - 1;
+            if (idx !== last) {
+              docs[idx] = docs[last];
+              posting.packedTfs[idx] = posting.packedTfs[last];
+            }
+            docs.pop();
+            posting.packedTfs.pop();
+            if (docs.length === 0) spaceIdx.postings.delete(tok);
           }
         }
       }
@@ -807,9 +900,22 @@ export class MemoryV2Store {
   private allocDocSlot(): number {
     const slot = this.nextDocSlot++;
     if (slot >= this.visitStamp.length) {
-      const next = new Uint32Array(this.visitStamp.length * 2);
-      next.set(this.visitStamp);
-      this.visitStamp = next;
+      const nextLen = this.visitStamp.length * 2;
+      const nextVisit = new Uint32Array(nextLen);
+      nextVisit.set(this.visitStamp);
+      this.visitStamp = nextVisit;
+      const nextGroup = new Uint32Array(nextLen);
+      nextGroup.set(this.groupStamp);
+      this.groupStamp = nextGroup;
+      this.slotMatchCount = new Uint16Array(nextLen);
+      this.slotMatchedWeight = new Float32Array(nextLen);
+      this.slotMatchedIdf = new Float32Array(nextLen);
+      this.slotHeaderWeight = new Float32Array(nextLen);
+      this.slotTitleWeight = new Float32Array(nextLen);
+      this.slotBm25 = new Float32Array(nextLen);
+      this.slotGroupBest = new Float32Array(nextLen);
+      this.slotFlags = new Uint8Array(nextLen);
+      this.slotGroupFlags = new Uint8Array(nextLen);
     }
     return slot;
   }
@@ -859,12 +965,15 @@ export class MemoryV2Store {
   }
 
   private ensureSearchIndexLoaded(): void {
+    this.syncExternalDbChanges();
     if (this.indexLoaded) return;
     this.spaceIndexes.clear();
     this.docById.clear();
     this.nextDocSlot = 0;
     this.visitEpoch = 0;
+    this.groupEpoch = 0;
     this.visitStamp.fill(0);
+    this.groupStamp.fill(0);
     this.linkGraph = null;
 
     const rows = this.stmts.selectAllDocsForIndex.all() as DocRow[];
@@ -955,6 +1064,7 @@ export class MemoryV2Store {
 
   /** 判断某条写入是否命中 Tombstone（按路径 / 精确内容哈希 / 归一化指纹） */
   isBlockedByTombstone(spaceId: string, relPath: string, body: string): boolean {
+    this.syncExternalDbChanges();
     if (!this.hasAnyTombstones()) return false;
     const cHash = sha256(body.trim());
     const tFp = topicFingerprint(body);
@@ -972,26 +1082,14 @@ export class MemoryV2Store {
     }
   }
 
-  private upsertIndexRow(
-    doc: MemoryV2Doc,
-    existingRowid: number | null,
-    contentHash?: string
-  ): number {
+  private upsertIndexRow(doc: MemoryV2Doc, contentHash?: string): number {
     const hash = contentHash ?? sha256(doc.body.trim());
-    const titleToks = tokenizeToArray(doc.title);
-    const kwToks = tokenizeToArray(buildKeywordsIndexSource(doc));
-    const bodyToks = tokenizeToArray(doc.body);
-
-    const rowid = this.upsertIndexTx(
-      doc,
-      hash,
-      titleToks.join(' '),
-      kwToks.join(' '),
-      bodyToks.join(' '),
-      existingRowid
-    );
+    const rowid = this.upsertIndexTx(doc, hash);
 
     if (this.indexLoaded) {
+      const titleToks = tokenizeToArray(doc.title);
+      const kwToks = tokenizeToArray(buildKeywordsIndexSource(doc));
+      const bodyToks = tokenizeToArray(doc.body);
       const prev = this.removeIndexedDoc(doc.id);
       const indexed = this.createIndexedDoc(doc, rowid, hash, titleToks, kwToks, bodyToks);
       this.addIndexedDoc(indexed);
@@ -1074,6 +1172,7 @@ export class MemoryV2Store {
    * - 原子写盘 + 增量索引 + INDEX.md 按需刷新。
    */
   writeDoc(input: WriteMemoryV2Input): WriteMemoryV2Result {
+    this.syncExternalDbChanges();
     const rawBody = input.body.trim();
     if (!rawBody) return { status: 'rejected', reason: 'Memory content cannot be empty.' };
 
@@ -1253,7 +1352,6 @@ export class MemoryV2Store {
     const pending = this.pendingAppearances.get(id);
     if (pending) this.pendingAppearances.delete(id);
 
-    let existingRowid: number | null = null;
     let usageCount = 0;
     let appearances = 0;
     let lastUsedAt: string | null = null;
@@ -1261,7 +1359,6 @@ export class MemoryV2Store {
     if (this.indexLoaded) {
       const memDoc = this.docById.get(id);
       if (memDoc) {
-        existingRowid = memDoc.rowid;
         usageCount = memDoc.usageCount;
         // memDoc.appearances 已实时叠加了 pending.delta，不可重复加
         appearances = memDoc.appearances;
@@ -1278,14 +1375,13 @@ export class MemoryV2Store {
           }
         | undefined;
       if (existingRow) {
-        existingRowid = existingRow.rowid;
         usageCount = existingRow.usage_count;
         appearances = (existingRow.appearances ?? 0) + (pending?.delta ?? 0);
         lastUsedAt = maxIsoTimestamp(existingRow.last_used_at, pending?.lastUsedAt);
       }
     }
 
-    const links = extractWikiLinks(finalBody, normRel);
+    const links = finalBody.includes('[[') ? extractWikiLinks(finalBody, normRel) : [];
     const doc: MemoryV2Doc = {
       id,
       spaceId: input.spaceId,
@@ -1307,7 +1403,7 @@ export class MemoryV2Store {
     };
 
     const contentHash = sha256(doc.body.trim());
-    this.upsertIndexRow(doc, existingRowid, contentHash);
+    this.upsertIndexRow(doc, contentHash);
 
     // 增量更新空间目录缓存并按需刷新 INDEX.md
     const cat = this.getOrLoadSpaceCatalog(input.spaceId);
@@ -1360,6 +1456,7 @@ export class MemoryV2Store {
     relPath: string,
     opts: { recordUsage?: boolean } = {}
   ): MemoryV2Doc | null {
+    this.syncExternalDbChanges();
     let absPath: string;
     let normRel: string;
     try {
@@ -1373,9 +1470,16 @@ export class MemoryV2Store {
     const parsed = parseMemoryMarkdown(raw, normRel, st.mtime.toISOString());
     const id = `${spaceId}/${normRel}`;
 
-    const row = this.stmts.selectDocStats.get(id) as
+    const row = this.stmts.selectDocSyncRow.get(id) as
       | {
           rowid: number;
+          title: string;
+          abstract: string;
+          keywords_json: string;
+          aliases_json: string;
+          links_json: string;
+          source: string;
+          derived_json: string;
           content_hash: string;
           usage_count: number;
           appearances: number;
@@ -1411,23 +1515,33 @@ export class MemoryV2Store {
     };
 
     const diskHash = sha256(doc.body.trim());
-    if (!row || row.content_hash !== diskHash) {
+    const needsSync =
+      !row ||
+      row.content_hash !== diskHash ||
+      row.title !== doc.title ||
+      row.abstract !== doc.abstract ||
+      row.source !== doc.source ||
+      row.keywords_json !== JSON.stringify(doc.keywords) ||
+      (row.aliases_json ?? '[]') !== JSON.stringify(doc.aliases ?? []) ||
+      (row.links_json ?? '[]') !== JSON.stringify(doc.links ?? []) ||
+      (row.derived_json ?? '[]') !== JSON.stringify(doc.derivedFrom ?? []);
+
+    if (needsSync) {
       if (pending) this.pendingAppearances.delete(id);
-      this.upsertIndexRow(doc, row?.rowid ?? null, diskHash);
-      const cat = this.spaceCatalog.get(spaceId);
-      if (cat) {
-        cat.set(normRel, {
-          relPath: normRel,
-          category: doc.category,
-          title: doc.title,
-          abstract: doc.abstract,
-          updatedAt: doc.updatedAt,
-          usageCount: doc.usageCount,
-          appearances: doc.appearances ?? 0,
-        });
-      }
+      this.upsertIndexRow(doc, diskHash);
+      const cat = this.getOrLoadSpaceCatalog(spaceId);
+      cat.set(normRel, {
+        relPath: normRel,
+        category: doc.category,
+        title: doc.title,
+        abstract: doc.abstract,
+        updatedAt: doc.updatedAt,
+        usageCount: doc.usageCount,
+        appearances: doc.appearances ?? 0,
+      });
+      this.refreshSpaceIndex(spaceId, { invalidateLinks: true });
       this.writtenDocCache.set(absPath, {
-        sig: `${st.mtimeMs}:${st.size}`,
+        sig: `${st.mtimeMs}:${st.ctimeMs}:${st.size}`,
         markdown: raw,
         frontmatter: parsed.frontmatter,
         body: parsed.body,
@@ -1475,6 +1589,7 @@ export class MemoryV2Store {
     relPath: string,
     reason = 'user_delete'
   ): { deleted: boolean; beforeMarkdown: string | null } {
+    this.syncExternalDbChanges();
     let absPath: string;
     let normRel: string;
     try {
@@ -1548,7 +1663,7 @@ export class MemoryV2Store {
     const limit = Math.max(1, Math.min(50, input.limit ?? 10));
     if (!input.query.trim() || input.spaceIds.length === 0) return [];
 
-    const parsed = parseSearchQuery(input.query);
+    const parsed = parseSearchQuery(input.query, { buildFtsMatch: false });
     if (parsed.conceptGroups.length === 0) return [];
 
     this.ensureSearchIndexLoaded();
@@ -1591,37 +1706,54 @@ export class MemoryV2Store {
       df = 0;
       for (let s = 0; s < activeSpaces.length; s++) {
         const p = activeSpaces[s].postings.get(tok);
-        if (p) df += p.length;
+        if (p) df += p.docs.length;
       }
       dfCache.set(tok, df);
       return df;
     };
 
     const calcIdf = (df: number): number => Math.log(1 + (totalDocs - df + 0.5) / (df + 0.5));
+    const maxCorpusIdf = calcIdf(0);
+    const rareCorpusIdf = calcIdf(Math.min(1, totalDocs));
+    const unseenCjkIdf = Math.min(1.2, rareCorpusIdf * 0.4);
 
     interface CompiledSearchVariant {
       isOriginal: boolean;
       tokens: string[];
       idfs: number[];
+      estDf: number;
+      isStrong: boolean;
     }
     interface CompiledSearchGroup {
-      isStrongOriginal: boolean;
-      isStrongDomain: boolean;
+      weight: number;
+      denomWeight: number;
+      estDf: number;
+      canBeStrongSingle: boolean;
       activeVariants: CompiledSearchVariant[];
     }
 
-    const compiledGroups: CompiledSearchGroup[] = [];
+    const activeGroups: CompiledSearchGroup[] = [];
+    let effectiveTotalWeight = 0;
+    let totalIdfWeight = 0;
+    let unseenAsciiCount = 0;
 
     for (let g = 0; g < groups.length; g++) {
       const group = groups[g];
       const variants = group.variants;
       const activeVariants: CompiledSearchVariant[] = [];
-      let origMaxIdf = 0;
+      let origAvgIdf = 0;
+      let maxActiveAvgIdf = 0;
+      let groupEstDf = 0;
+      let canBeStrongSingle = false;
+
+      effectiveTotalWeight += group.weight;
 
       for (let v = 0; v < variants.length; v++) {
         const variant = variants[v];
         const vLen = variant.length;
         let allLive = true;
+        let minVarDf = Number.MAX_SAFE_INTEGER;
+        let idfSum = 0;
         const idfs: number[] = new Array(vLen);
 
         for (let t = 0; t < vLen; t++) {
@@ -1630,227 +1762,692 @@ export class MemoryV2Store {
             allLive = false;
             break;
           }
+          if (df < minVarDf) minVarDf = df;
           const idf = calcIdf(df);
           idfs[t] = idf;
+          idfSum += idf;
         }
         if (!allLive) continue;
 
+        const avgIdf = idfSum / vLen;
         if (v === 0) {
-          let sum = 0;
-          for (let t = 0; t < vLen; t++) sum += idfs[t];
-          origMaxIdf = sum / vLen;
-        } else if (origMaxIdf > 0) {
+          origAvgIdf = avgIdf;
+        } else if (origAvgIdf > 0) {
           // 同义词单 token IDF 不超过原查询词平均 IDF，防止低频同义词反超精确原词
           for (let t = 0; t < vLen; t++) {
-            if (idfs[t] > origMaxIdf) idfs[t] = origMaxIdf;
+            if (idfs[t] > origAvgIdf) idfs[t] = origAvgIdf;
           }
         }
+        if (avgIdf > maxActiveAvgIdf) maxActiveAvgIdf = avgIdf;
 
-        activeVariants.push({ isOriginal: v === 0, tokens: variant, idfs });
+        const isStrong =
+          v === 0 ? group.isStrongOriginal : vLen >= 2 || (vLen === 1 && group.isStrongDomain);
+        if (isStrong) canBeStrongSingle = true;
 
-        // 收集候选文档（多词变体按最稀缺词交集剪枝）
+        groupEstDf += minVarDf;
+        activeVariants.push({
+          isOriginal: v === 0,
+          tokens: variant,
+          idfs,
+          estDf: minVarDf,
+          isStrong,
+        });
+      }
+
+      if (activeVariants.length > 0) {
+        const groupIdf = origAvgIdf > 0 ? origAvgIdf : maxActiveAvgIdf;
+        const denomWeight = group.weight * groupIdf;
+        totalIdfWeight += denomWeight;
+        activeGroups.push({
+          weight: group.weight,
+          denomWeight,
+          estDf: groupEstDf,
+          canBeStrongSingle,
+          activeVariants,
+        });
+      } else if (group.kind === 'ascii') {
+        unseenAsciiCount += 1;
+        totalIdfWeight += group.weight * maxCorpusIdf;
+      } else if (group.kind === 'cjk_concept') {
+        totalIdfWeight += group.weight * rareCorpusIdf;
+      } else {
+        totalIdfWeight += group.weight * unseenCjkIdf;
+      }
+    }
+
+    const activeCount = activeGroups.length;
+    if (activeCount === 0 || effectiveTotalWeight <= 0 || totalIdfWeight <= 0) return [];
+
+    // 2b. 基于实际语料 IDF 覆盖度 + 未见实词锚定的统一门控，按最稀缺概念优先排序并做无损 WAND/MaxScore 候选剪枝
+    const isSingleGroup = groups.length <= 1;
+    const isShortQuery = !isSingleGroup && effectiveTotalWeight <= 3.2;
+    const minIdfCoverage = isSingleGroup
+      ? 0
+      : unseenAsciiCount >= 2
+        ? 0.36
+        : unseenAsciiCount === 1
+          ? 0.32
+          : 0.24;
+    const minRequiredIdf = minIdfCoverage * totalIdfWeight - 1e-9;
+    const minLongWeight = 0.22 * effectiveTotalWeight - 1e-9;
+    const minShortHalfWeight = 0.5 * effectiveTotalWeight - 1e-9;
+
+    const passesGate = (
+      matchedCount: number,
+      matchedWeight: number,
+      matchedIdfWeight: number,
+      hasStrongSingleMatch: boolean
+    ): boolean => {
+      if (matchedCount === 0) return false;
+      if (isSingleGroup) return true;
+      if (matchedIdfWeight < minRequiredIdf) return false;
+      if (isShortQuery) {
+        return matchedCount >= 2 || hasStrongSingleMatch || matchedWeight >= minShortHalfWeight;
+      }
+      return matchedCount >= 2 && matchedWeight >= minLongWeight;
+    };
+
+    if (activeCount > 1) {
+      activeGroups.sort((a, b) => a.estDf - b.estDf || b.denomWeight - a.denomWeight);
+    }
+
+    const suffixWeight = new Float64Array(activeCount + 1);
+    const suffixIdf = new Float64Array(activeCount + 1);
+    const suffixHasStrong = new Uint8Array(activeCount + 1);
+    for (let i = activeCount - 1; i >= 0; i--) {
+      suffixWeight[i] = suffixWeight[i + 1] + activeGroups[i].weight;
+      suffixIdf[i] = suffixIdf[i + 1] + activeGroups[i].denomWeight;
+      suffixHasStrong[i] = suffixHasStrong[i + 1] || activeGroups[i].canBeStrongSingle ? 1 : 0;
+    }
+
+    // 若全语料所有活跃概念全命中仍无法通过门控（如长查询绝大多数实体均未见），零候选遍历直接返回空集
+    if (!passesGate(activeCount, suffixWeight[0], suffixIdf[0], suffixHasStrong[0] === 1)) {
+      return [];
+    }
+
+    // 无损枢轴：找到最小 collectCount，使得未命中 [0..collectCount-1] 的文档在数学上不可能通过门控
+    let collectCount = activeCount;
+    if (!isSingleGroup) {
+      for (let p = 1; p <= activeCount; p++) {
+        if (!passesGate(activeCount - p, suffixWeight[p], suffixIdf[p], suffixHasStrong[p] === 1)) {
+          collectCount = p;
+          break;
+        }
+      }
+    }
+
+    // 3. Term-at-a-Time (TAAT) 线性倒排累加 + 高频项自适应 DAAT 回退（单 token 零 Map.get 哈希查找）
+    const catFilter = input.category;
+    const afterMs = parseDateBoundMs(input.updatedAfter, false);
+    const beforeMs = parseDateBoundMs(input.updatedBefore, true);
+    const hasDateFilter = afterMs !== null || beforeMs !== null;
+    const c1 = BM25_K1 * (1 - BM25_B);
+    const c2 = (BM25_K1 * BM25_B) / avgWeightedLen;
+    const k1Plus1 = BM25_K1 + 1;
+
+    const gStamp = this.groupStamp;
+    const sMatchCount = this.slotMatchCount;
+    const sMatchedWeight = this.slotMatchedWeight;
+    const sMatchedIdf = this.slotMatchedIdf;
+    const sHeaderWeight = this.slotHeaderWeight;
+    const sTitleWeight = this.slotTitleWeight;
+    const sBm25 = this.slotBm25;
+    const sGroupBest = this.slotGroupBest;
+    const sFlags = this.slotFlags;
+    const sGroupFlags = this.slotGroupFlags;
+    const numSpaces = activeSpaces.length;
+
+    for (let g = 0; g < activeCount; g++) {
+      const group = activeGroups[g];
+      const allowNew = g < collectCount;
+      if (!allowNew && candidates.length === 0) break;
+
+      let gEpoch = ++this.groupEpoch;
+      if (gEpoch >= 0xffff_fffe) {
+        gStamp.fill(0);
+        this.groupEpoch = 1;
+        gEpoch = 1;
+      }
+
+      const groupWeight = group.weight;
+      const groupDenom = group.denomWeight;
+      const variants = group.activeVariants;
+      const varCount = variants.length;
+
+      // 高频非枢轴概念且候选集极小时，对小候选集做 DAAT 查表避免扫描千级倒排表
+      if (!allowNew && group.estDf > candidates.length * 2) {
+        for (let ci = 0; ci < candidates.length; ci++) {
+          const doc = candidates[ci];
+          const slot = doc.slot;
+          const tfMap = doc.tokenPackedTf;
+          const lenNorm = c1 + c2 * doc.weightedLen;
+
+          for (let v = 0; v < varCount; v++) {
+            const cv = variants[v];
+            if (!cv.isOriginal && gStamp[slot] === gEpoch && sGroupBest[slot] < 0) break;
+            const tokens = cv.tokens;
+            const idfs = cv.idfs;
+            const vLen = tokens.length;
+
+            if (vLen === 1) {
+              const packed = tfMap.get(tokens[0]);
+              if (packed === undefined) continue;
+              const titleTf = packed >>> 20;
+              const kwTf = (packed >>> 10) & 0x3ff;
+              const wtf =
+                BM25_W_TITLE * titleTf + BM25_W_KEYWORDS * kwTf + BM25_W_BODY * (packed & 0x3ff);
+              const rawScore = idfs[0] * ((wtf * k1Plus1) / (wtf + lenNorm));
+              const score = cv.isOriginal ? rawScore : rawScore * 0.8;
+              const isHeader = titleTf > 0 || kwTf > 0;
+              const isTitle = titleTf > 0;
+
+              if (gStamp[slot] !== gEpoch) {
+                gStamp[slot] = gEpoch;
+                sMatchCount[slot] += 1;
+                sMatchedWeight[slot] += groupWeight;
+                sMatchedIdf[slot] += groupDenom;
+                sBm25[slot] += score;
+                sGroupBest[slot] = cv.isOriginal ? -1 : score;
+                let gf = 0;
+                if (isHeader) {
+                  sHeaderWeight[slot] += groupWeight;
+                  gf |= 1;
+                }
+                if (isTitle) {
+                  sTitleWeight[slot] += groupWeight;
+                  gf |= 2;
+                }
+                sGroupFlags[slot] = gf;
+                if (cv.isStrong) sFlags[slot] = 1;
+              } else {
+                if (score > sGroupBest[slot]) {
+                  sBm25[slot] += score - sGroupBest[slot];
+                  sGroupBest[slot] = score;
+                }
+                let gf = sGroupFlags[slot];
+                if (isHeader && (gf & 1) === 0) {
+                  sHeaderWeight[slot] += groupWeight;
+                  gf |= 1;
+                }
+                if (isTitle && (gf & 2) === 0) {
+                  sTitleWeight[slot] += groupWeight;
+                  gf |= 2;
+                }
+                sGroupFlags[slot] = gf;
+                if (cv.isStrong) sFlags[slot] = 1;
+              }
+              if (cv.isOriginal) break;
+            } else {
+              let vScore = 0;
+              let allHit = true;
+              let allHeader = true;
+              let allTitle = true;
+              for (let t = 0; t < vLen; t++) {
+                const packed = tfMap.get(tokens[t]);
+                if (packed === undefined) {
+                  allHit = false;
+                  break;
+                }
+                const titleTf = packed >>> 20;
+                const kwTf = (packed >>> 10) & 0x3ff;
+                if (allTitle && titleTf === 0) allTitle = false;
+                if (allHeader && titleTf === 0 && kwTf === 0) allHeader = false;
+                const wtf =
+                  BM25_W_TITLE * titleTf + BM25_W_KEYWORDS * kwTf + BM25_W_BODY * (packed & 0x3ff);
+                vScore += idfs[t] * ((wtf * k1Plus1) / (wtf + lenNorm));
+              }
+              if (!allHit) continue;
+              vScore /= vLen;
+              const score = cv.isOriginal ? vScore : vScore * 0.8;
+              if (gStamp[slot] !== gEpoch) {
+                gStamp[slot] = gEpoch;
+                sMatchCount[slot] += 1;
+                sMatchedWeight[slot] += groupWeight;
+                sMatchedIdf[slot] += groupDenom;
+                sBm25[slot] += score;
+                sGroupBest[slot] = cv.isOriginal ? -1 : score;
+                let gf = 0;
+                if (allHeader) {
+                  sHeaderWeight[slot] += groupWeight;
+                  gf |= 1;
+                }
+                if (allTitle) {
+                  sTitleWeight[slot] += groupWeight;
+                  gf |= 2;
+                }
+                sGroupFlags[slot] = gf;
+                if (cv.isStrong) sFlags[slot] = 1;
+              } else {
+                if (score > sGroupBest[slot]) {
+                  sBm25[slot] += score - sGroupBest[slot];
+                  sGroupBest[slot] = score;
+                }
+                let gf = sGroupFlags[slot];
+                if (allHeader && (gf & 1) === 0) {
+                  sHeaderWeight[slot] += groupWeight;
+                  gf |= 1;
+                }
+                if (allTitle && (gf & 2) === 0) {
+                  sTitleWeight[slot] += groupWeight;
+                  gf |= 2;
+                }
+                sGroupFlags[slot] = gf;
+                if (cv.isStrong) sFlags[slot] = 1;
+              }
+              if (cv.isOriginal) break;
+            }
+          }
+        }
+        continue;
+      }
+
+      // TAAT 线性倒排累加：直接读取并行 packedTfs 数组，单 token 零哈希查找
+      for (let v = 0; v < varCount; v++) {
+        const cv = variants[v];
+        const isOriginal = cv.isOriginal;
+        const isStrong = cv.isStrong;
+        const tokens = cv.tokens;
+        const idfs = cv.idfs;
+        const vLen = tokens.length;
+
         if (vLen === 1) {
-          const tok = variant[0];
-          for (let s = 0; s < activeSpaces.length; s++) {
-            const p = activeSpaces[s].postings.get(tok);
-            if (!p) continue;
-            for (let k = 0; k < p.length; k++) {
-              const doc = p[k];
-              if (stamp[doc.slot] !== epoch) {
-                stamp[doc.slot] = epoch;
+          const tok = tokens[0];
+          const idfScaled = (isOriginal ? idfs[0] : idfs[0] * 0.8) * k1Plus1;
+          for (let s = 0; s < numSpaces; s++) {
+            const posting = activeSpaces[s].postings.get(tok);
+            if (!posting) continue;
+            const pDocs = posting.docs;
+            const pTfs = posting.packedTfs;
+            const pLen = pDocs.length;
+
+            if (isOriginal && !catFilter && !hasDateFilter) {
+              // 原查询单 token 最热无过滤快路径：isOriginal 必为该组首个变体，无需检查 gStamp === gEpoch
+              for (let k = 0; k < pLen; k++) {
+                const doc = pDocs[k];
+                const slot = doc.slot;
+                const visited = stamp[slot] === epoch;
+                if (!visited && !allowNew) continue;
+
+                const packed = pTfs[k];
+                const titleTf = packed >>> 20;
+                const kwTf = (packed >>> 10) & 0x3ff;
+                const wtf =
+                  BM25_W_TITLE * titleTf + BM25_W_KEYWORDS * kwTf + BM25_W_BODY * (packed & 0x3ff);
+                const score = (idfScaled * wtf) / (wtf + c1 + c2 * doc.weightedLen);
+                const isTitle = titleTf > 0;
+                const isHeader = isTitle || kwTf > 0;
+
+                if (!visited) {
+                  stamp[slot] = epoch;
+                  gStamp[slot] = gEpoch;
+                  sMatchCount[slot] = 1;
+                  sMatchedWeight[slot] = groupWeight;
+                  sMatchedIdf[slot] = groupDenom;
+                  sBm25[slot] = score;
+                  sGroupBest[slot] = -1;
+                  sHeaderWeight[slot] = isHeader ? groupWeight : 0;
+                  sTitleWeight[slot] = isTitle ? groupWeight : 0;
+                  sFlags[slot] = isStrong ? 1 : 0;
+                  candidates.push(doc);
+                } else {
+                  gStamp[slot] = gEpoch;
+                  sMatchCount[slot] += 1;
+                  sMatchedWeight[slot] += groupWeight;
+                  sMatchedIdf[slot] += groupDenom;
+                  sBm25[slot] += score;
+                  sGroupBest[slot] = -1;
+                  if (isHeader) sHeaderWeight[slot] += groupWeight;
+                  if (isTitle) sTitleWeight[slot] += groupWeight;
+                  if (isStrong) sFlags[slot] = 1;
+                }
+              }
+              continue;
+            }
+
+            for (let k = 0; k < pLen; k++) {
+              const doc = pDocs[k];
+              const slot = doc.slot;
+              const visited = stamp[slot] === epoch;
+              if (!visited) {
+                if (!allowNew) continue;
+                if (catFilter && doc.category !== catFilter) continue;
+                if (hasDateFilter) {
+                  if (!doc.updatedMs) continue;
+                  if (afterMs !== null && doc.updatedMs < afterMs) continue;
+                  if (beforeMs !== null && doc.updatedMs > beforeMs) continue;
+                }
+              } else if (!isOriginal && gStamp[slot] === gEpoch && sGroupBest[slot] < 0) {
+                continue;
+              }
+
+              const packed = pTfs[k];
+              const titleTf = packed >>> 20;
+              const kwTf = (packed >>> 10) & 0x3ff;
+              const wtf =
+                BM25_W_TITLE * titleTf + BM25_W_KEYWORDS * kwTf + BM25_W_BODY * (packed & 0x3ff);
+              const score = (idfScaled * wtf) / (wtf + c1 + c2 * doc.weightedLen);
+              const isHeader = titleTf > 0 || kwTf > 0;
+              const isTitle = titleTf > 0;
+
+              if (!visited) {
+                stamp[slot] = epoch;
+                gStamp[slot] = gEpoch;
+                sMatchCount[slot] = 1;
+                sMatchedWeight[slot] = groupWeight;
+                sMatchedIdf[slot] = groupDenom;
+                sBm25[slot] = score;
+                sGroupBest[slot] = isOriginal ? -1 : score;
+                let gf = 0;
+                if (isHeader) {
+                  sHeaderWeight[slot] = groupWeight;
+                  gf |= 1;
+                } else {
+                  sHeaderWeight[slot] = 0;
+                }
+                if (isTitle) {
+                  sTitleWeight[slot] = groupWeight;
+                  gf |= 2;
+                } else {
+                  sTitleWeight[slot] = 0;
+                }
+                sGroupFlags[slot] = gf;
+                sFlags[slot] = isStrong ? 1 : 0;
                 candidates.push(doc);
+              } else if (gStamp[slot] !== gEpoch) {
+                gStamp[slot] = gEpoch;
+                sMatchCount[slot] += 1;
+                sMatchedWeight[slot] += groupWeight;
+                sMatchedIdf[slot] += groupDenom;
+                sBm25[slot] += score;
+                sGroupBest[slot] = isOriginal ? -1 : score;
+                let gf = 0;
+                if (isHeader) {
+                  sHeaderWeight[slot] += groupWeight;
+                  gf |= 1;
+                }
+                if (isTitle) {
+                  sTitleWeight[slot] += groupWeight;
+                  gf |= 2;
+                }
+                sGroupFlags[slot] = gf;
+                if (isStrong) sFlags[slot] = 1;
+              } else {
+                if (score > sGroupBest[slot]) {
+                  sBm25[slot] += score - sGroupBest[slot];
+                  sGroupBest[slot] = score;
+                }
+                let gf = sGroupFlags[slot];
+                if (isHeader && (gf & 1) === 0) {
+                  sHeaderWeight[slot] += groupWeight;
+                  gf |= 1;
+                }
+                if (isTitle && (gf & 2) === 0) {
+                  sTitleWeight[slot] += groupWeight;
+                  gf |= 2;
+                }
+                sGroupFlags[slot] = gf;
+                if (isStrong) sFlags[slot] = 1;
               }
             }
           }
         } else {
-          for (let s = 0; s < activeSpaces.length; s++) {
+          const invVLenScale = (isOriginal ? 1 : 0.8) / vLen;
+          for (let s = 0; s < numSpaces; s++) {
             const postings = activeSpaces[s].postings;
-            let rarest: IndexedDoc[] | undefined;
+            let rarest: PostingList | undefined;
+            let rarestIdx = 0;
             for (let t = 0; t < vLen; t++) {
-              const p = postings.get(variant[t]);
-              if (!p || p.length === 0) {
+              const p = postings.get(tokens[t]);
+              if (!p || p.docs.length === 0) {
                 rarest = undefined;
                 break;
               }
-              if (!rarest || p.length < rarest.length) rarest = p;
+              if (!rarest || p.docs.length < rarest.docs.length) {
+                rarest = p;
+                rarestIdx = t;
+              }
             }
             if (!rarest) continue;
-            for (let k = 0; k < rarest.length; k++) {
-              const doc = rarest[k];
-              if (stamp[doc.slot] === epoch) continue;
-              let allIn = true;
+
+            const rDocs = rarest.docs;
+            const rTfs = rarest.packedTfs;
+            const rLen = rDocs.length;
+            const rIdf = idfs[rarestIdx];
+
+            for (let k = 0; k < rLen; k++) {
+              const doc = rDocs[k];
+              const slot = doc.slot;
+              const visited = stamp[slot] === epoch;
+              if (!visited) {
+                if (!allowNew) continue;
+                if (catFilter && doc.category !== catFilter) continue;
+                if (hasDateFilter) {
+                  if (!doc.updatedMs) continue;
+                  if (afterMs !== null && doc.updatedMs < afterMs) continue;
+                  if (beforeMs !== null && doc.updatedMs > beforeMs) continue;
+                }
+              } else if (!isOriginal && gStamp[slot] === gEpoch && sGroupBest[slot] < 0) {
+                continue;
+              }
+
+              const tfMap = doc.tokenPackedTf;
+              const lenNorm = c1 + c2 * doc.weightedLen;
+              const rPacked = rTfs[k];
+              const rTitleTf = rPacked >>> 20;
+              const rKwTf = (rPacked >>> 10) & 0x3ff;
+              const rWtf =
+                BM25_W_TITLE * rTitleTf + BM25_W_KEYWORDS * rKwTf + BM25_W_BODY * (rPacked & 0x3ff);
+              let vScore = rIdf * ((rWtf * k1Plus1) / (rWtf + lenNorm));
+              let allHit = true;
+              let allHeader = rTitleTf > 0 || rKwTf > 0;
+              let allTitle = rTitleTf > 0;
+
               for (let t = 0; t < vLen; t++) {
-                if (!doc.tokenPackedTf.has(variant[t])) {
-                  allIn = false;
+                if (t === rarestIdx) continue;
+                const packed = tfMap.get(tokens[t]);
+                if (packed === undefined) {
+                  allHit = false;
                   break;
                 }
+                const titleTf = packed >>> 20;
+                const kwTf = (packed >>> 10) & 0x3ff;
+                if (allTitle && titleTf === 0) allTitle = false;
+                if (allHeader && titleTf === 0 && kwTf === 0) allHeader = false;
+                const wtf =
+                  BM25_W_TITLE * titleTf + BM25_W_KEYWORDS * kwTf + BM25_W_BODY * (packed & 0x3ff);
+                vScore += idfs[t] * ((wtf * k1Plus1) / (wtf + lenNorm));
               }
-              if (allIn) {
-                stamp[doc.slot] = epoch;
+              if (!allHit) continue;
+
+              const score = vScore * invVLenScale;
+              if (!visited) {
+                stamp[slot] = epoch;
+                gStamp[slot] = gEpoch;
+                sMatchCount[slot] = 1;
+                sMatchedWeight[slot] = groupWeight;
+                sMatchedIdf[slot] = groupDenom;
+                sBm25[slot] = score;
+                sGroupBest[slot] = isOriginal ? -1 : score;
+                let gf = 0;
+                if (allHeader) {
+                  sHeaderWeight[slot] = groupWeight;
+                  gf |= 1;
+                } else {
+                  sHeaderWeight[slot] = 0;
+                }
+                if (allTitle) {
+                  sTitleWeight[slot] = groupWeight;
+                  gf |= 2;
+                } else {
+                  sTitleWeight[slot] = 0;
+                }
+                sGroupFlags[slot] = gf;
+                sFlags[slot] = isStrong ? 1 : 0;
                 candidates.push(doc);
+              } else if (gStamp[slot] !== gEpoch) {
+                gStamp[slot] = gEpoch;
+                sMatchCount[slot] += 1;
+                sMatchedWeight[slot] += groupWeight;
+                sMatchedIdf[slot] += groupDenom;
+                sBm25[slot] += score;
+                sGroupBest[slot] = isOriginal ? -1 : score;
+                let gf = 0;
+                if (allHeader) {
+                  sHeaderWeight[slot] += groupWeight;
+                  gf |= 1;
+                }
+                if (allTitle) {
+                  sTitleWeight[slot] += groupWeight;
+                  gf |= 2;
+                }
+                sGroupFlags[slot] = gf;
+                if (isStrong) sFlags[slot] = 1;
+              } else {
+                if (score > sGroupBest[slot]) {
+                  sBm25[slot] += score - sGroupBest[slot];
+                  sGroupBest[slot] = score;
+                }
+                let gf = sGroupFlags[slot];
+                if (allHeader && (gf & 1) === 0) {
+                  sHeaderWeight[slot] += groupWeight;
+                  gf |= 1;
+                }
+                if (allTitle && (gf & 2) === 0) {
+                  sTitleWeight[slot] += groupWeight;
+                  gf |= 2;
+                }
+                sGroupFlags[slot] = gf;
+                if (isStrong) sFlags[slot] = 1;
               }
             }
           }
         }
       }
-
-      compiledGroups.push({
-        isStrongOriginal: group.isStrongOriginal,
-        isStrongDomain: group.isStrongDomain,
-        activeVariants,
-      });
     }
 
     if (candidates.length === 0) return [];
 
-    const afterMs = parseDateBoundMs(input.updatedAfter, false);
-    const beforeMs = parseDateBoundMs(input.updatedBefore, true);
     const nowMs = input.nowMs ?? Date.now();
     const intent = parsed.intent;
+    const intentCategories = intent.categories;
+    const hasIntent = intentCategories.length > 0;
+    const intentBoost = intent.boost;
     const cueTerms = parsed.optionalCueTerms;
-    const totalGroups = compiledGroups.length;
-    const scoredDirect: { doc: IndexedDoc; score: number }[] = [];
+    const cueLen = cueTerms.length;
+    const maxCueMult = cueLen > 0 ? 1.35 : 1;
+    const invEffectiveTotal = 1 / effectiveTotalWeight;
+    const topCap = limit + 4;
+    const topK: { doc: IndexedDoc; score: number }[] = [];
+    let minTopScore = -1;
 
-    // 3. 单趟融合：概念组覆盖度门控 + BM25F + 标题匹配 + 时间/热度衰减/权威度/意图精排（原词命中即短路同义词）
+    // 3b. 精排与无损上界剪枝：跳过不可能进入 Top-K 的低分文档的超越函数与 cue 查表
     for (let ci = 0; ci < candidates.length; ci++) {
       const doc = candidates[ci];
-      if (input.category && doc.category !== input.category) continue;
-      if (afterMs !== null || beforeMs !== null) {
-        if (!doc.updatedMs) continue;
-        if (afterMs !== null && doc.updatedMs < afterMs) continue;
-        if (beforeMs !== null && doc.updatedMs > beforeMs) continue;
-      }
-
-      const tfMap = doc.tokenPackedTf;
-      const lenNorm = BM25_K1 * (1 - BM25_B + BM25_B * (doc.weightedLen / avgWeightedLen));
-
-      let matchedCount = 0;
-      let headerMatchedCount = 0;
-      let titleMatchedCount = 0;
-      let hasStrongSingleMatch = false;
-      let bm25Sum = 0;
-
-      for (let g = 0; g < totalGroups; g++) {
-        const group = compiledGroups[g];
-        const variants = group.activeVariants;
-        const varCount = variants.length;
-        if (varCount === 0) continue;
-
-        let groupMatched = false;
-        let groupHeaderMatched = false;
-        let groupTitleMatched = false;
-        let bestVariantScore = 0;
-
-        for (let v = 0; v < varCount; v++) {
-          const cv = variants[v];
-          const tokens = cv.tokens;
-          const idfs = cv.idfs;
-          const vLen = tokens.length;
-          let vScore = 0;
-          let allHit = true;
-          let allHeader = true;
-          let allTitle = true;
-
-          for (let t = 0; t < vLen; t++) {
-            const packed = tfMap.get(tokens[t]);
-            if (packed === undefined) {
-              allHit = false;
-              break;
-            }
-            const titleTf = packed >>> 20;
-            const kwTf = (packed >>> 10) & 0x3ff;
-            if (allTitle && titleTf === 0) allTitle = false;
-            if (allHeader && titleTf === 0 && kwTf === 0) allHeader = false;
-            const wtf =
-              BM25_W_TITLE * titleTf + BM25_W_KEYWORDS * kwTf + BM25_W_BODY * (packed & 0x3ff);
-            vScore += idfs[t] * ((wtf * (BM25_K1 + 1)) / (wtf + lenNorm));
-          }
-
-          if (allHit) {
-            groupMatched = true;
-            if (allHeader) groupHeaderMatched = true;
-            if (allTitle) groupTitleMatched = true;
-            if (!hasStrongSingleMatch) {
-              if (cv.isOriginal && group.isStrongOriginal) {
-                hasStrongSingleMatch = true;
-              } else if (!cv.isOriginal && (vLen >= 2 || (vLen === 1 && group.isStrongDomain))) {
-                hasStrongSingleMatch = true;
-              }
-            }
-            if (vLen > 1) vScore /= vLen;
-            if (cv.isOriginal) {
-              // 原查询词直接命中即采用并短路，避免检查冗余同义词变体或被同义词 IDF 干扰
-              bestVariantScore = vScore;
-              break;
-            }
-            vScore *= 0.8;
-            if (vScore > bestVariantScore) bestVariantScore = vScore;
-          }
-        }
-
-        if (groupMatched) {
-          matchedCount += 1;
-          bm25Sum += bestVariantScore;
-        }
-        if (groupHeaderMatched) headerMatchedCount += 1;
-        if (groupTitleMatched) titleMatchedCount += 1;
-      }
-
+      const slot = doc.slot;
+      const matchedCount = sMatchCount[slot];
       if (matchedCount === 0) continue;
-      const coverage = matchedCount / totalGroups;
-      if (totalGroups > 1) {
-        if (totalGroups <= 3) {
-          if (!(matchedCount >= 2 || hasStrongSingleMatch || coverage >= 0.5)) continue;
-        } else {
-          if (!(matchedCount >= 2 && coverage >= 0.22)) continue;
+
+      const matchedWeight = sMatchedWeight[slot];
+      if (!isSingleGroup) {
+        if (sMatchedIdf[slot] < minRequiredIdf) continue;
+        if (isShortQuery) {
+          if (!(matchedCount >= 2 || sFlags[slot] === 1 || matchedWeight >= minShortHalfWeight)) {
+            continue;
+          }
+        } else if (matchedCount < 2 || matchedWeight < minLongWeight) {
+          continue;
         }
       }
 
-      const headerCoverage = headerMatchedCount / totalGroups;
-      const titleCoverage = titleMatchedCount / totalGroups;
-
-      // 被剥离的意图壳词（如「报错」「规范」）仅作为可选弱加分，绝不影响拒答门控
-      let cueBonus = 0;
-      for (let c = 0; c < cueTerms.length; c++) {
-        const packed = tfMap.get(cueTerms[c]);
-        if (packed !== undefined) {
-          cueBonus += packed >>> 10 !== 0 ? 0.25 : 0.12;
-        }
-      }
-      const cueMult = cueBonus > 0 ? 1 + Math.min(0.35, cueBonus) : 1;
-
-      const bm25Score = 1 + bm25Sum;
+      const coverage = matchedWeight * invEffectiveTotal;
+      const headerCoverage = sHeaderWeight[slot] * invEffectiveTotal;
+      const titleCoverage = sTitleWeight[slot] * invEffectiveTotal;
+      const bm25Score = 1 + sBm25[slot];
       const lexicalFactor = 0.35 + coverage * 1.05 + headerCoverage * 0.35 + titleCoverage * 0.3;
+      const authorityMult = doc.source === 'user_stated' ? USER_STATED_AUTHORITY_BOOST : 1;
+      const intentMult = hasIntent && intentCategories.includes(doc.category) ? intentBoost : 1;
+      const baseScore = bm25Score * lexicalFactor * authorityMult * intentMult;
+      const hasUsage = doc.usageCount > 0 || doc.appearances > 0;
 
-      // 热度加权随 lastUsedAt（或 updatedAt）按 30 天半衰期衰减，防止百天前旧文档永久压制新决策
-      const usageRefMs = doc.lastUsedMs ?? doc.updatedMs;
-      const usageAgeDays = usageRefMs > 0 ? Math.max(0, (nowMs - usageRefMs) / 86_400_000) : 365;
-      const usageRecency = 0.5 ** (usageAgeDays / USAGE_RECENCY_HALF_LIFE_DAYS);
-      const effectiveHits = (doc.usageCount + doc.appearances * 0.5) * usageRecency;
-      const usageBoost = 1 + Math.min(0.16, Math.log1p(effectiveHits) * 0.05);
+      // 无损上界：recency <= 1、usageBoost <= 1.16（0 命中时 === 1）、cueMult <= maxCueMult
+      if (topK.length === topCap) {
+        const upperScore = baseScore * (hasUsage ? 1.16 : 1) * maxCueMult;
+        if (upperScore < minTopScore) continue;
+      }
+
+      let cueMult = 1;
+      if (cueLen > 0) {
+        const tfMap = doc.tokenPackedTf;
+        let cueBonus = 0;
+        for (let c = 0; c < cueLen; c++) {
+          const packed = tfMap.get(cueTerms[c]);
+          if (packed !== undefined) {
+            cueBonus += packed >>> 10 !== 0 ? 0.25 : 0.12;
+          }
+        }
+        if (cueBonus > 0) cueMult = 1 + (cueBonus < 0.35 ? cueBonus : 0.35);
+      }
+
+      let usageBoost = 1;
+      if (hasUsage) {
+        const usageRefMs = doc.lastUsedMs ?? doc.updatedMs;
+        const usageDiff = usageRefMs > 0 ? nowMs - usageRefMs : 365 * 86_400_000;
+        const usageRecency =
+          usageDiff <= 0 ? 1 : Math.exp(usageDiff * INV_MS_PER_DAY * NEG_LN2_OVER_USAGE_HALF_LIFE);
+        const effectiveHits = (doc.usageCount + doc.appearances * 0.5) * usageRecency;
+        const rawBoost = Math.log1p(effectiveHits) * 0.05;
+        usageBoost = 1 + (rawBoost < 0.16 ? rawBoost : 0.16);
+      }
 
       const recency = computeRecencyMultiplierFromMs(doc.category, doc.updatedMs, nowMs);
-      const authorityMult = doc.source === 'user_stated' ? USER_STATED_AUTHORITY_BOOST : 1;
-      const intentMult = intent.categories.includes(doc.category) ? intent.boost : 1;
+      const score = baseScore * usageBoost * recency * cueMult;
 
-      const score =
-        bm25Score * lexicalFactor * usageBoost * recency * authorityMult * intentMult * cueMult;
+      if (topK.length === topCap) {
+        if (score < minTopScore) continue;
+        if (score === minTopScore) {
+          const last = topK[topCap - 1].doc;
+          if (
+            doc.updatedMs < last.updatedMs ||
+            (doc.updatedMs === last.updatedMs && doc.id.localeCompare(last.id) >= 0)
+          ) {
+            continue;
+          }
+        }
+      }
 
-      scoredDirect.push({ doc, score });
+      let insertPos = topK.length;
+      while (insertPos > 0) {
+        const prev = topK[insertPos - 1];
+        if (
+          prev.score > score ||
+          (prev.score === score &&
+            (prev.doc.updatedMs > doc.updatedMs ||
+              (prev.doc.updatedMs === doc.updatedMs && prev.doc.id.localeCompare(doc.id) <= 0)))
+        ) {
+          break;
+        }
+        insertPos -= 1;
+      }
+
+      if (topK.length < topCap) {
+        topK.splice(insertPos, 0, { doc, score });
+        if (topK.length === topCap) minTopScore = topK[topCap - 1].score;
+      } else {
+        for (let k = topCap - 1; k > insertPos; k--) {
+          topK[k] = topK[k - 1];
+        }
+        topK[insertPos] = { doc, score };
+        minTopScore = topK[topCap - 1].score;
+      }
     }
 
-    if (scoredDirect.length === 0) return [];
+    if (topK.length === 0) return [];
 
-    scoredDirect.sort(
-      (a, b) =>
-        b.score - a.score || b.doc.updatedMs - a.doc.updatedMs || a.doc.id.localeCompare(b.doc.id)
-    );
-
-    // 仅物化 Top (limit + 4) 直接命中对象，避免宽泛查询为数百篇低分文档分配对象与互链集合
-    const materializeCap = Math.min(scoredDirect.length, limit + 4);
+    // 仅物化 Top (limit + 4) 直接命中对象
+    const materializeCap = topK.length;
     const directHits: MemoryV2SearchHit[] = new Array(materializeCap);
     for (let i = 0; i < materializeCap; i++) {
-      const { doc, score } = scoredDirect[i];
+      const { doc, score } = topK[i];
       directHits[i] = {
         id: doc.id,
         spaceId: doc.spaceId,
@@ -2031,6 +2628,8 @@ export class MemoryV2Store {
       }
       if (this.pendingAppearances.size >= APPEARANCE_FLUSH_THRESHOLD) {
         this.flushPendingAppearances();
+      } else {
+        this.scheduleAppearanceFlush();
       }
     }
 
@@ -2057,7 +2656,7 @@ export class MemoryV2Store {
     if (input.keywords && input.keywords.length > 0) parts.push(input.keywords.join(' '));
     if (input.aliases && input.aliases.length > 0) parts.push(input.aliases.join(' '));
     const coreQuery = parts.join(' ').trim();
-    const coreParsed = coreQuery ? parseSearchQuery(coreQuery) : null;
+    const coreParsed = coreQuery ? parseSearchQuery(coreQuery, { buildFtsMatch: false }) : null;
     if (!coreParsed || coreParsed.substantiveTerms.length < 3) {
       if (input.abstract?.trim()) parts.push(input.abstract.trim());
       else if (input.body?.trim()) parts.push(input.body.trim().slice(0, 120));
@@ -2154,6 +2753,7 @@ export class MemoryV2Store {
   }
 
   listDocs(spaceId?: string): MemoryV2Doc[] {
+    this.syncExternalDbChanges();
     const rows = spaceId
       ? (this.stmts.listDocsBySpace.all(spaceId) as DocRow[])
       : (this.stmts.listDocsAll.all() as DocRow[]);
@@ -2212,7 +2812,7 @@ export class MemoryV2Store {
     return sortMemorySpaces(spaces, 'activity');
   }
 
-  /** 扫描磁盘全部 .md，高速无损重建 docs + docs_fts + INDEX.md */
+  /** 扫描磁盘全部 .md，高速无损重建 docs + INDEX.md */
   rebuildIndexFromDisk(): { indexed: number; spaces: number } {
     this.flushPendingAppearances();
 
@@ -2243,7 +2843,7 @@ export class MemoryV2Store {
               if (!createdAt) createdAt = mtimeIso;
               if (!updatedAt) updatedAt = createdAt;
             }
-            const links = extractWikiLinks(parsed.body, normRel);
+            const links = parsed.body.includes('[[') ? extractWikiLinks(parsed.body, normRel) : [];
             const aliases = parsed.frontmatter.aliases;
             const id = `${spaceId}/${normRel}`;
             discovered.push({
@@ -2308,9 +2908,7 @@ export class MemoryV2Store {
 
     this.db
       .transaction(() => {
-        this.db.exec(
-          "DELETE FROM docs; INSERT INTO docs_fts(docs_fts) VALUES('delete-all'); INSERT INTO docs_fts(docs_fts, rank) VALUES('automerge', 0);"
-        );
+        this.db.exec('DELETE FROM docs;');
         for (let i = 0; i < discovered.length; i++) {
           const doc = discovered[i];
           const prev = prevUsage.get(doc.id);
@@ -2329,12 +2927,12 @@ export class MemoryV2Store {
             doc.category,
             doc.title,
             doc.abstract,
-            JSON.stringify(doc.keywords),
-            JSON.stringify(doc.aliases ?? []),
-            JSON.stringify(doc.links ?? []),
+            doc.keywords.length > 0 ? JSON.stringify(doc.keywords) : '[]',
+            doc.aliases && doc.aliases.length > 0 ? JSON.stringify(doc.aliases) : '[]',
+            doc.links && doc.links.length > 0 ? JSON.stringify(doc.links) : '[]',
             doc.body,
             doc.source,
-            JSON.stringify(doc.derivedFrom ?? []),
+            doc.derivedFrom && doc.derivedFrom.length > 0 ? JSON.stringify(doc.derivedFrom) : '[]',
             contentHash,
             doc.createdAt,
             doc.updatedAt,
@@ -2342,14 +2940,7 @@ export class MemoryV2Store {
             doc.appearances ?? 0,
             doc.lastUsedAt
           );
-          this.stmts.insertFtsWithRowid.run(
-            rowid,
-            tokenizeForFtsIndex(doc.title),
-            tokenizeForFtsIndex(buildKeywordsIndexSource(doc)),
-            tokenizeForFtsIndex(doc.body)
-          );
         }
-        this.db.exec("INSERT INTO docs_fts(docs_fts, rank) VALUES('automerge', 4);");
       })
       .immediate();
 
@@ -2486,12 +3077,7 @@ export class MemoryV2Store {
           this.writtenDocCache.delete(absPath);
           const id = `${op.spaceId}/${normRel}`;
           this.pendingAppearances.delete(id);
-          const deleted = this.stmts.deleteDocByIdReturningRowid.get(id) as
-            | { rowid: number }
-            | undefined;
-          if (deleted) {
-            this.stmts.deleteFtsByRowid.run(deleted.rowid);
-          }
+          this.undoDeleteDocTx(id);
           if (this.indexLoaded) {
             this.removeIndexedDoc(id);
           }

@@ -1736,8 +1736,8 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
     store.close();
   });
 
-  it('Schema v4 -> v5 无损迁移：重建 contentless rowid 绑定 FTS5 且去掉冗余 3-gram', () => {
-    const dir = makeTempDir('enso-schema-v5-');
+  it('Schema v4 -> v6 无损迁移：移除只写 docs_fts、保留既有 docs 行并支持内存倒排检索', () => {
+    const dir = makeTempDir('enso-schema-v6-');
     const dbPath = path.join(dir, 'index.db');
     const v4 = new Database(dbPath);
     v4.exec(`
@@ -1772,7 +1772,7 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
       );
       CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       INSERT INTO docs (rowid, id, space_id, rel_path, category, title, abstract, keywords_json, aliases_json, links_json, body, source, derived_json, content_hash, created_at, updated_at, usage_count, appearances, last_used_at)
-      VALUES (7, 'proj:v5/decisions/db.md', 'proj:v5', 'decisions/db.md', 'decisions', 'SQLite WAL 引擎', '本地索引库', '["SQLite","WAL"]', '[]', '[]', '采用 WAL 模式。', 'user_stated', '[]', 'h1', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 3, 2, NULL);
+      VALUES (7, 'proj:v6/decisions/db.md', 'proj:v6', 'decisions/db.md', 'decisions', 'SQLite WAL 引擎', '本地索引库', '["SQLite","WAL"]', '[]', '[]', '采用 WAL 模式。', 'user_stated', '[]', 'h1', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 3, 2, NULL);
       PRAGMA user_version = 4;
     `);
     v4.close();
@@ -1785,16 +1785,31 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
 
     const upgraded = openMemoryV2IndexDb(dbPath);
     expect(upgraded.pragma('user_version', { simple: true })).toBe(MEMORY_V2_INDEX_SCHEMA_VERSION);
-    const matched = upgraded
-      .prepare("SELECT rowid FROM docs_fts WHERE docs_fts MATCH 'sqlite'")
-      .all() as { rowid: number }[];
-    expect(matched).toEqual([{ rowid: 7 }]);
-    // 支持 O(log N) rowid 删除
-    upgraded.prepare('DELETE FROM docs_fts WHERE rowid = ?').run(7);
-    expect(
-      upgraded.prepare("SELECT rowid FROM docs_fts WHERE docs_fts MATCH 'sqlite'").all()
-    ).toEqual([]);
+    const ftsTable = upgraded
+      .prepare("SELECT name FROM sqlite_master WHERE name = 'docs_fts'")
+      .get();
+    expect(ftsTable).toBeUndefined();
+    const preserved = upgraded
+      .prepare('SELECT rowid, id, usage_count, appearances FROM docs WHERE rowid = 7')
+      .get() as { rowid: number; id: string; usage_count: number; appearances: number } | undefined;
+    expect(preserved).toEqual({
+      rowid: 7,
+      id: 'proj:v6/decisions/db.md',
+      usage_count: 3,
+      appearances: 2,
+    });
     upgraded.close();
+
+    // 升级后打开 MemoryV2Store 立即可检索迁移保留的文档
+    const store = new MemoryV2Store(dir);
+    const hits = store.search({
+      query: 'SQLite WAL',
+      spaceIds: ['proj:v6'],
+      recordAppearances: false,
+    });
+    expect(hits).toHaveLength(1);
+    expect(hits[0].relPath).toBe('decisions/db.md');
+    store.close();
   });
 
   it('曝光缓冲在 search 后即时可见，并在 close() 落盘后跨重启持久保留', () => {
@@ -2167,6 +2182,248 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
       store.search({ query: 'cobalt', spaceIds: ['proj:sync'], recordAppearances: false })[0]
         ?.relPath
     ).toBe('decisions/external.md');
+    store.close();
+  });
+
+  it('readDoc() 在外部仅修改 YAML frontmatter（正文不变）时同步 SQLite、内存索引与 INDEX.md', () => {
+    const dir = makeTempDir('enso-fm-edit-');
+    const store = new MemoryV2Store(dir);
+    store.writeDoc({
+      spaceId: 'proj:fm',
+      relPath: 'decisions/cache.md',
+      title: 'Old Caching Policy',
+      abstract: 'Original alpha cache policy',
+      keywords: ['oldtokenalpha', 'caching'],
+      aliases: ['legacyaliasalpha'],
+      body: 'Shared immutable body describing local disk persistence.',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+
+    // 预热内存倒排索引
+    expect(
+      store.search({ query: 'oldtokenalpha', spaceIds: ['proj:fm'], recordAppearances: false })
+    ).toHaveLength(1);
+
+    // 外部直接仅修改 frontmatter（body 完全不变）
+    const mdPath = path.join(dir, 'projects', 'fm', 'decisions', 'cache.md');
+    const raw = fs.readFileSync(mdPath, 'utf8');
+    const updatedRaw = raw
+      .replace('Old Caching Policy', 'New Caching Policy')
+      .replace('Original alpha cache policy', 'Refreshed beta cache policy')
+      .replace('oldtokenalpha', 'newtokenbeta')
+      .replace('legacyaliasalpha', 'freshaliasbeta');
+    fs.writeFileSync(mdPath, updatedRaw, 'utf8');
+
+    const doc = store.readDoc('proj:fm', 'decisions/cache.md');
+    expect(doc?.title).toBe('New Caching Policy');
+    expect(doc?.keywords).toContain('newtokenbeta');
+
+    // 旧词立刻消失，新词与新别名立即可搜，INDEX.md 已同步
+    expect(
+      store.search({ query: 'oldtokenalpha', spaceIds: ['proj:fm'], recordAppearances: false })
+    ).toEqual([]);
+    expect(
+      store.search({ query: 'newtokenbeta', spaceIds: ['proj:fm'], recordAppearances: false })[0]
+        ?.relPath
+    ).toBe('decisions/cache.md');
+    expect(
+      store.search({ query: 'freshaliasbeta', spaceIds: ['proj:fm'], recordAppearances: false })[0]
+        ?.relPath
+    ).toBe('decisions/cache.md');
+    const indexMd = fs.readFileSync(path.join(dir, 'projects', 'fm', 'INDEX.md'), 'utf8');
+    expect(indexMd).toContain('New Caching Policy');
+    store.close();
+  });
+
+  it('pendingAppearances 通过 unref 防抖定时器自动落盘，无需等待 close() 或达到 256 篇', async () => {
+    const dir = makeTempDir('enso-app-timer-');
+    const store = new MemoryV2Store(dir, { appearanceFlushDebounceMs: 30 });
+    store.writeDoc({
+      spaceId: 'proj:timer',
+      relPath: 'experiences/small-ws.md',
+      title: 'Small Workspace Survival',
+      keywords: ['chronos', 'debounce'],
+      body: 'Single doc workspace must persist search appearances before crash.',
+      source: 'observed',
+      allowResurrect: true,
+    });
+
+    const hits = store.search({ query: 'chronos', spaceIds: ['proj:timer'] });
+    expect(hits).toHaveLength(1);
+
+    // 紧接着同步检查 SQLite 尚未落盘（search 保持 0ms 无同步写库）
+    const checkDb = new Database(path.join(dir, 'index.db'), { readonly: true });
+    const immediate = checkDb
+      .prepare("SELECT appearances FROM docs WHERE id = 'proj:timer/experiences/small-ws.md'")
+      .get() as { appearances: number };
+    expect(immediate.appearances).toBe(0);
+
+    // 等待防抖定时器自动刷盘（未调用 close() 或 flushPendingAppearances()）
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    const afterTimer = checkDb
+      .prepare("SELECT appearances FROM docs WHERE id = 'proj:timer/experiences/small-ws.md'")
+      .get() as { appearances: number };
+    expect(afterTimer.appearances).toBe(1);
+
+    checkDb.close();
+    store.close();
+  });
+
+  it('多实例并发打开同一 rootDir 时，PRAGMA data_version 自动失效陈旧内存索引并保证更新无重复', () => {
+    const dir = makeTempDir('enso-multi-inst-');
+    const s1 = new MemoryV2Store(dir);
+    const s2 = new MemoryV2Store(dir);
+
+    s1.writeDoc({
+      spaceId: 'proj:shared',
+      relPath: 'decisions/first.md',
+      title: 'First Entry',
+      keywords: ['firstanchor'],
+      body: 'Written by instance s1.',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+
+    // 预热 s1 内存索引
+    expect(
+      s1.search({ query: 'firstanchor', spaceIds: ['proj:shared'], recordAppearances: false })
+    ).toHaveLength(1);
+
+    // s2 写入第二篇文档 -> s1 必须立即在 search / listDocs 中看到
+    s2.writeDoc({
+      spaceId: 'proj:shared',
+      relPath: 'decisions/second.md',
+      title: 'Second Entry',
+      keywords: ['oldbeta99'],
+      body: 'Written by instance s2 with oldbeta99.',
+      source: 'observed',
+      allowResurrect: true,
+    });
+    expect(
+      s1.search({ query: 'oldbeta99', spaceIds: ['proj:shared'], recordAppearances: false })[0]
+        ?.relPath
+    ).toBe('decisions/second.md');
+    expect(s1.listDocs('proj:shared')).toHaveLength(2);
+
+    // s1 更新 s2 创建的文档 -> 旧词彻底消失，新词在两个实例都立即可见
+    s1.writeDoc({
+      spaceId: 'proj:shared',
+      relPath: 'decisions/second.md',
+      title: 'Second Entry Updated',
+      keywords: ['newbeta88'],
+      body: 'Updated by instance s1 with newbeta88.',
+      source: 'observed',
+      allowResurrect: true,
+    });
+    expect(
+      s2.search({ query: 'oldbeta99', spaceIds: ['proj:shared'], recordAppearances: false })
+    ).toEqual([]);
+    expect(
+      s2.search({ query: 'newbeta88', spaceIds: ['proj:shared'], recordAppearances: false })[0]
+        ?.relPath
+    ).toBe('decisions/second.md');
+
+    // s2 删除文档 -> s1 立刻不可搜
+    s2.deleteDoc('proj:shared', 'decisions/second.md');
+    expect(
+      s1.search({ query: 'newbeta88', spaceIds: ['proj:shared'], recordAppearances: false })
+    ).toEqual([]);
+
+    s1.close();
+    s2.close();
+  });
+
+  it('原则性 IR 门控：杜绝 docker->image 跨领域污染、中文长句分母膨胀与缺失实体泛词误召回', () => {
+    const dir = makeTempDir('enso-ir-principled-');
+    const store = new MemoryV2Store(dir);
+
+    store.writeDoc({
+      spaceId: 'proj:ir',
+      relPath: 'infra/webp-pipeline.md',
+      title: 'WebP Asset Pipeline',
+      keywords: ['webp', 'image', 'pipeline'],
+      body: 'Convert uploaded PNG images to WebP inside the static asset pipeline.',
+      source: 'observed',
+      allowResurrect: true,
+    });
+    store.writeDoc({
+      spaceId: 'proj:ir',
+      relPath: 'experiences/playwright-waits.md',
+      title: 'Playwright Flaky Test Waits',
+      keywords: ['playwright', 'flaky', 'test', 'e2e'],
+      body: 'Replace fixed sleep in Playwright E2E tests with locator auto-waiting to stop flaky failures.',
+      source: 'observed',
+      allowResurrect: true,
+    });
+    store.writeDoc({
+      spaceId: 'proj:ir',
+      relPath: 'decisions/pg-migration.md',
+      title: 'PostgreSQL Zero-Downtime Migration',
+      keywords: ['postgresql', 'migration', 'lock', 'table'],
+      body: 'Add nullable columns first during PostgreSQL schema migration to avoid table lock.',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+    store.writeDoc({
+      spaceId: 'proj:ir',
+      relPath: 'experiences/react-dom-leak.md',
+      title: 'React Detached DOM Memory Leak',
+      keywords: ['react', 'detached', 'dom', 'memory leak'],
+      body: 'Clean up ResizeObserver refs on unmount to eliminate React detached DOM memory leak.',
+      source: 'observed',
+      allowResurrect: true,
+    });
+
+    // 1. docker 不再误扩展到泛词 image，避免命中无关 WebP 图片流水线
+    expect(
+      store.search({
+        query: 'Jenkinsfile declarative pipeline agent docker timeout',
+        spaceIds: ['proj:ir'],
+        recordAppearances: false,
+      })
+    ).toEqual([]);
+
+    // 2. 缺失核心实体（df=0）时，仅凭一对泛词（flaky+test / lock+table）必须拒答
+    expect(
+      store.search({
+        query: 'Selenium WebDriver explicit wait flaky test timeout',
+        spaceIds: ['proj:ir'],
+        recordAppearances: false,
+      })
+    ).toEqual([]);
+    expect(
+      store.search({
+        query: 'Terraform DynamoDB state lock table consistency check',
+        spaceIds: ['proj:ir'],
+        recordAppearances: false,
+      })
+    ).toEqual([]);
+
+    // 3. 自然中文与中英混合长句不被未覆盖 2-gram 撑爆分母，准确召回对应英文文档
+    const pgHits = store.search({
+      query: 'PostgreSQL 生产库零停机迁移加列需要注意什么',
+      spaceIds: ['proj:ir'],
+      recordAppearances: false,
+    });
+    expect(pgHits[0]?.relPath).toBe('decisions/pg-migration.md');
+
+    const leakHits = store.search({
+      query: '前端页面开久了内存泄漏一直涨怎么定位',
+      spaceIds: ['proj:ir'],
+      recordAppearances: false,
+    });
+    expect(leakHits[0]?.relPath).toBe('experiences/react-dom-leak.md');
+
+    // 4. parseSearchQuery 支持关闭意图壳词剥离
+    const rawParsed = parseSearchQuery('nginx error fix 规则 偏好', {
+      stripIntentScaffolding: false,
+    });
+    expect(rawParsed.substantiveTerms).toEqual(
+      expect.arrayContaining(['nginx', 'error', 'fix', '规则', '偏好'])
+    );
+    expect(rawParsed.optionalCueTerms).toEqual([]);
+
     store.close();
   });
 });

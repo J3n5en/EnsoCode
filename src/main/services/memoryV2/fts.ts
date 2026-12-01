@@ -115,6 +115,26 @@ const CJK_STOP_2GRAMS = new Set([
   '记得',
   '请问',
   '帮我',
+  '注意',
+  '导致',
+  '出现',
+  '经常',
+  '一直',
+  '一般',
+  '容易',
+  '可能',
+  '以后',
+  '这里',
+  '那里',
+  '这样',
+  '那样',
+  '为了',
+  '因为',
+  '所以',
+  '但是',
+  '不过',
+  '其实',
+  '然后',
 ]);
 
 const GENERIC_SINGLE_TERMS = new Set(['memory', 'error', 'code']);
@@ -133,7 +153,7 @@ const INTENT_PROFILE_RE =
 
 // 通用自然语言壳词（剥离时替换为空格，防止相邻中文拼出垃圾跨界 2-gram）
 const UNIVERSAL_SCAFFOLDING_RE =
-  /(?:为什么(?:决定不用|决定用|决定|不用|选用|采用|选择|改用|放弃|切换|选|用)?|为何(?:决定|不用|选用|采用|改用|放弃|选|用)?|怎么(?:修复|解决|排查|处理|修)|如何(?:修复|解决|排查|处理)|上次|之前|以前|我们的|我的|请问|帮我(?:查|找)?)/g;
+  /(?:为什么(?:决定不用|决定用|决定|不用|选用|采用|选择|改用|放弃|切换|选|用)?|为何(?:决定|不用|选用|采用|改用|放弃|选|用)?|怎么(?:修复|解决|排查|定位|处理|查|办|修)|如何(?:修复|解决|排查|定位|处理)|上次|之前|以前|我们的|我的|请问|帮我(?:查|找)?)/g;
 
 const INTENT_SCAFFOLDING_MAP: Record<MemoryV2Category, RegExp | null> = {
   decisions: /(?:方案对比|架构决定|选型|决策|决定用|决定|权衡|取舍|方案)/g,
@@ -323,7 +343,17 @@ const DEV_CONCEPT_SYNONYMS: readonly (readonly string[])[] = [
   ['断言', 'assert', 'assertion'],
 
   // Containers / Docker / Infra / Build
-  ['容器镜像', '镜像', '容器', 'docker', 'dockerfile', 'container', 'containers', 'image'],
+  [
+    '容器镜像',
+    '镜像',
+    '容器',
+    'docker',
+    'dockerfile',
+    'container',
+    'containers',
+    'docker image',
+    'container image',
+  ],
   ['分层', '镜像层', '多阶段', 'layer', 'layers', 'multi stage'],
   ['缓存', 'cache', 'caching', 'cached'],
   ['瘦身', '轻量', 'slim', 'shrink'],
@@ -355,7 +385,7 @@ const DEV_CONCEPT_SYNONYMS: readonly (readonly string[])[] = [
   ['日志', '结构化日志', 'logging', 'structured json'],
   ['采样', '采样率', 'sampling'],
   ['告警', '报警', 'alert', 'alerts', 'pager'],
-  ['告警风暴', 'storm', 'suppression'],
+  ['告警风暴', 'alert storm', 'suppression'],
   ['值班', 'oncall', 'escalation'],
   ['静默时段', 'quiet hours'],
   ['去重', 'dedup', 'deduplicate', 'fingerprint'],
@@ -377,16 +407,16 @@ const DEV_CONCEPT_SYNONYMS: readonly (readonly string[])[] = [
   ['日期', '时间', '时区', 'date', 'timezone', 'timestamp'],
   ['警告', 'warning', 'warnings'],
   ['跨域', 'cors'],
-  ['预检', 'preflight', 'options'],
+  ['跨域预检', '预检', 'preflight'],
   ['反向代理', '代理', 'proxy'],
   ['缓冲', 'buffering', 'flush'],
   ['流式', '流式推送', '事件流', 'sse', 'streaming', 'event stream'],
   ['重连', '断线重连', '断点续传', 'reconnect', 'resumption'],
   ['认证', '鉴权', '登录态', 'auth', 'authentication', 'jwt'],
-  ['令牌', '刷新令牌', 'token', 'refresh token', 'rotation'],
+  ['令牌', '刷新令牌', 'token', 'refresh token', 'token rotation'],
   ['会话', 'session'],
   ['状态管理', 'state management', 'store'],
-  ['前端', 'frontend', 'client'],
+  ['前端', 'frontend'],
   ['后端', '服务端', 'backend', 'server'],
   ['客户端', 'client', 'http client'],
   ['连接池', 'pool', 'connection pool'],
@@ -433,7 +463,7 @@ const DEV_CONCEPT_SYNONYMS: readonly (readonly string[])[] = [
   ['内存溢出', '内存暴涨', 'oom', 'heap', 'rss'],
   ['事件监听', '监听器', 'eventemitter', 'listener', 'listeners'],
   ['内存限额', '堆上限', 'cgroup', 'memory limit'],
-  ['流式读取', '逐行读取', 'readline', 'stream'],
+  ['流式读取', '逐行读取', 'readline', 'line by line'],
   ['垃圾回收', 'gc'],
   ['格式化', '代码格式', 'format', 'formatting'],
   ['代码检查', '静态检查', 'lint', 'linter'],
@@ -621,6 +651,8 @@ const EN_SINGLE_CONCEPT_ALLOWLIST = new Set([
   }
 })();
 
+export type QueryConceptKind = 'ascii' | 'cjk_concept' | 'cjk_uncovered';
+
 export interface QueryConceptGroup {
   /** 查询原文切出的核心词（不含同义词扩展） */
   originalTokens: string[];
@@ -630,6 +662,17 @@ export interface QueryConceptGroup {
   isStrongOriginal: boolean;
   /** 该概念组是否包含明确技术领域多词/高区分度同义变体 */
   isStrongDomain: boolean;
+  /** 概念组结构权重：显式英文/已识别 CJK 概念为 1.0，未覆盖连续 CJK 重叠 2-gram 按片段长度降权 */
+  weight: number;
+  /** 概念组来源类型 */
+  kind: QueryConceptKind;
+}
+
+export interface ParseSearchQueryOptions {
+  /** 是否剥离自然语言意图壳词（默认 true；精确日志检索或内容留存对比应设为 false） */
+  stripIntentScaffolding?: boolean;
+  /** 是否构建 FTS5 MATCH 串（默认 true；内存倒排索引检索可传 false 省去字符串拼接） */
+  buildFtsMatch?: boolean;
 }
 
 export interface ParsedSearchQuery {
@@ -721,6 +764,8 @@ function extractUnitsAndConceptGroups(lower: string): ExtractedUnitsAndGroups {
             variants: reorderVariantsWithOriginal(orig, biEntry.variants),
             isStrongOriginal: true,
             isStrongDomain: true,
+            weight: 1,
+            kind: 'ascii',
           });
           idx += 2;
           continue;
@@ -735,6 +780,8 @@ function extractUnitsAndConceptGroups(lower: string): ExtractedUnitsAndGroups {
           variants: reorderVariantsWithOriginal([w], wordEntry.variants),
           isStrongOriginal: isStrongSingleTerm(w),
           isStrongDomain: wordEntry.isStrongDomain,
+          weight: 1,
+          kind: 'ascii',
         });
       } else {
         pushGroup({
@@ -742,6 +789,8 @@ function extractUnitsAndConceptGroups(lower: string): ExtractedUnitsAndGroups {
           variants: [[w]],
           isStrongOriginal: isStrongSingleTerm(w),
           isStrongDomain: false,
+          weight: 1,
+          kind: 'ascii',
         });
       }
       idx += 1;
@@ -758,21 +807,34 @@ function extractUnitsAndConceptGroups(lower: string): ExtractedUnitsAndGroups {
           variants: [[seg]],
           isStrongOriginal: false,
           isStrongDomain: false,
+          weight: 1,
+          kind: 'cjk_uncovered',
         });
       }
       return;
     }
+    const bigrams: string[] = [];
     for (let k = 0; k + 1 < seg.length; k++) {
       const bg = seg.slice(k, k + 2);
       if (!CJK_STOP_2GRAMS.has(bg)) {
-        units.add(bg);
-        pushGroup({
-          originalTokens: [bg],
-          variants: [[bg]],
-          isStrongOriginal: false,
-          isStrongDomain: false,
-        });
+        bigrams.push(bg);
       }
+    }
+    if (bigrams.length === 0) return;
+    // 连续未覆盖 CJK 片段的重叠 2-gram 共享字符且约半数跨词界：将整段总权重按上限封顶，防止长中文自然句撑爆分母
+    const perBigramWeight =
+      bigrams.length === 1 ? 0.8 : Math.min(1.5, 0.55 + 0.22 * bigrams.length) / bigrams.length;
+    for (let k = 0; k < bigrams.length; k++) {
+      const bg = bigrams[k];
+      units.add(bg);
+      pushGroup({
+        originalTokens: [bg],
+        variants: [[bg]],
+        isStrongOriginal: false,
+        isStrongDomain: false,
+        weight: perBigramWeight,
+        kind: 'cjk_uncovered',
+      });
     }
   };
 
@@ -846,6 +908,8 @@ function extractUnitsAndConceptGroups(lower: string): ExtractedUnitsAndGroups {
               variants: reorderVariantsWithOriginal(origTokens, matchedEntry.variants),
               isStrongOriginal: false,
               isStrongDomain: matchedEntry.isStrongDomain,
+              weight: 1,
+              kind: 'cjk_concept',
             });
           }
           pos += matchedPhrase.length;
@@ -868,6 +932,28 @@ function extractUnitsAndConceptGroups(lower: string): ExtractedUnitsAndGroups {
   }
 
   flushAsciiTokens();
+
+  // 整句未覆盖 CJK 总权重封顶（满足单调性：识别出更多领域概念不应反而把切碎的未覆盖中文段权重翻倍）
+  let hasStructuredConcept = false;
+  let uncoveredWeightSum = 0;
+  for (let idx = 0; idx < conceptGroups.length; idx++) {
+    const g = conceptGroups[idx];
+    if (g.kind === 'cjk_uncovered') {
+      uncoveredWeightSum += g.weight;
+    } else {
+      hasStructuredConcept = true;
+    }
+  }
+  const maxUncoveredTotal = hasStructuredConcept ? 1.2 : 1.5;
+  if (uncoveredWeightSum > maxUncoveredTotal) {
+    const scale = maxUncoveredTotal / uncoveredWeightSum;
+    for (let idx = 0; idx < conceptGroups.length; idx++) {
+      if (conceptGroups[idx].kind === 'cjk_uncovered') {
+        conceptGroups[idx].weight *= scale;
+      }
+    }
+  }
+
   return { queryUnits: [...units], conceptGroups };
 }
 
@@ -892,7 +978,7 @@ function reorderVariantsWithOriginal(
  * 2. 剥离自然语言意图壳词（仅当剥离后仍保留核心主题词时生效，避免纯意图查询变空）；
  * 3. 抽出高区分度实词与双语概念组，过滤停用词和单数字噪声。
  */
-export function parseSearchQuery(query: string): ParsedSearchQuery {
+export function parseSearchQuery(query: string, opts?: ParseSearchQueryOptions): ParsedSearchQuery {
   const trimmed = query.trim();
   const lower = trimmed.toLowerCase();
   const intent = detectQueryIntent(trimmed);
@@ -907,11 +993,17 @@ export function parseSearchQuery(query: string): ParsedSearchQuery {
     };
   }
 
-  const { cleaned, cueTerms } = stripScaffoldingForSearch(lower, intent);
-  let extracted = cleaned ? extractUnitsAndConceptGroups(cleaned) : null;
-  let optionalCueTerms = cueTerms;
+  const stripIntent = opts?.stripIntentScaffolding ?? true;
+  let extracted: ExtractedUnitsAndGroups | null = null;
+  let optionalCueTerms: string[] = [];
 
-  // 若剥离壳词后无剩余实词（如用户只搜「我的偏好」），自动回退到原查询
+  if (stripIntent) {
+    const { cleaned, cueTerms } = stripScaffoldingForSearch(lower, intent);
+    extracted = cleaned ? extractUnitsAndConceptGroups(cleaned) : null;
+    optionalCueTerms = cueTerms;
+  }
+
+  // 若未启用剥离，或剥离壳词后无剩余实词（如用户只搜「我的偏好」），使用原查询切词
   if (!extracted || extracted.queryUnits.length === 0) {
     extracted = extractUnitsAndConceptGroups(lower);
     optionalCueTerms = [];
@@ -929,27 +1021,31 @@ export function parseSearchQuery(query: string): ParsedSearchQuery {
     };
   }
 
-  // 构建 FTS5 MATCH 串（含概念同义词 token，供外置/回退 FTS5 查询复用）
-  const ftsTokens = new Set<string>();
-  for (let i = 0; i < queryUnits.length && ftsTokens.size < 32; i++) {
-    ftsTokens.add(queryUnits[i]);
-  }
-  for (let g = 0; g < conceptGroups.length && ftsTokens.size < 40; g++) {
-    const vars = conceptGroups[g].variants;
-    for (let v = 1; v < vars.length && ftsTokens.size < 40; v++) {
-      for (let t = 0; t < vars[v].length && ftsTokens.size < 40; t++) {
-        ftsTokens.add(vars[v][t]);
+  let ftsMatch = '';
+  if (opts?.buildFtsMatch !== false) {
+    // 构建 FTS5 MATCH 串（含概念同义词 token，供外置/回退 FTS5 查询复用）
+    const ftsTokens = new Set<string>();
+    for (let i = 0; i < queryUnits.length && ftsTokens.size < 32; i++) {
+      ftsTokens.add(queryUnits[i]);
+    }
+    for (let g = 0; g < conceptGroups.length && ftsTokens.size < 40; g++) {
+      const vars = conceptGroups[g].variants;
+      for (let v = 1; v < vars.length && ftsTokens.size < 40; v++) {
+        for (let t = 0; t < vars[v].length && ftsTokens.size < 40; t++) {
+          ftsTokens.add(vars[v][t]);
+        }
       }
     }
-  }
 
-  const ftsParts: string[] = [];
-  for (const t of ftsTokens) {
-    ftsParts.push(t.includes('"') ? `"${t.replace(/"/g, '""')}"` : `"${t}"`);
+    const ftsParts: string[] = [];
+    for (const t of ftsTokens) {
+      ftsParts.push(t.includes('"') ? `"${t.replace(/"/g, '""')}"` : `"${t}"`);
+    }
+    ftsMatch = ftsParts.join(' OR ');
   }
 
   return {
-    ftsMatch: ftsParts.join(' OR '),
+    ftsMatch,
     substantiveTerms: queryUnits,
     queryUnits,
     conceptGroups,
@@ -1042,11 +1138,15 @@ export function evaluateConceptGate(
   }
 
   let matchedCount = 0;
-  let headerMatchedCount = 0;
+  let totalWeight = 0;
+  let matchedWeight = 0;
+  let headerMatchedWeight = 0;
   let hasStrongSingleMatch = false;
 
   for (let g = 0; g < total; g++) {
     const group = groups[g];
+    const w = group.weight;
+    totalWeight += w;
     const variants = group.variants;
     let groupMatched = false;
     let groupHeaderMatched = false;
@@ -1081,20 +1181,23 @@ export function evaluateConceptGate(
       }
     }
 
-    if (groupMatched) matchedCount += 1;
-    if (groupHeaderMatched) headerMatchedCount += 1;
+    if (groupMatched) {
+      matchedCount += 1;
+      matchedWeight += w;
+    }
+    if (groupHeaderMatched) headerMatchedWeight += w;
   }
 
-  if (matchedCount === 0) {
+  if (matchedCount === 0 || totalWeight <= 0) {
     return { pass: false, matchedCount: 0, coverage: 0, headerCoverage: 0 };
   }
 
-  const coverage = matchedCount / total;
-  const headerCoverage = headerMatchedCount / total;
+  const coverage = matchedWeight / totalWeight;
+  const headerCoverage = headerMatchedWeight / totalWeight;
   let pass: boolean;
   if (total <= 1) {
     pass = true;
-  } else if (total <= 3) {
+  } else if (totalWeight <= 3.2) {
     pass = matchedCount >= 2 || hasStrongSingleMatch || coverage >= 0.5;
   } else {
     pass = matchedCount >= 2 && coverage >= 0.22;

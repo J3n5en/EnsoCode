@@ -1,26 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { tokenizeForFtsIndex } from './fts';
 
 /**
  * Memory v2 轻量 SQLite 索引与状态库（`<memoryV2Root>/index.db`）。
  *
  * 与 v1 的本质区别：
- * - Markdown 文件才是唯一权威源；本库只存可 100ms 无损重建的 FTS5 索引 + 后台运行态（游标/锁/Tombstone/Diff/引用统计）。
+ * - Markdown 文件才是唯一权威源；本库只存可 50ms 无损重建的文档快照表 + 后台运行态（游标/锁/Tombstone/Diff/引用统计）；
+ * - 检索由内存增量 BM25F 倒排索引完成，v6 起移除已无读者的只写 shadow table `docs_fts`，
+ *   消除冗余写入与潜在重复 posting 风险，同时加速写盘与全量重建。
  * - 零 sqlite-vec、零向量 BLOB、零 KG 实体与关系表。
  */
-export const MEMORY_V2_INDEX_SCHEMA_VERSION = 5;
-
-function parseStringArraySafe(raw: string | undefined): string[] {
-  if (!raw || raw === '[]') return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.map(String) : [];
-  } catch {
-    return [];
-  }
-}
+export const MEMORY_V2_INDEX_SCHEMA_VERSION = 6;
 
 export function openMemoryV2IndexDb(dbPath: string): Database.Database {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -57,16 +48,6 @@ export function openMemoryV2IndexDb(dbPath: string): Database.Database {
         );
         CREATE INDEX IF NOT EXISTS docs_space ON docs (space_id, category, updated_at DESC);
         CREATE INDEX IF NOT EXISTS docs_hash ON docs (space_id, content_hash);
-
-        CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(
-          title_tok,
-          keywords_tok,
-          body_tok,
-          tokenize='unicode61 remove_diacritics 2',
-          content='',
-          contentless_delete=1,
-          detail=column
-        );
 
         -- 同步删除墓碑：防止删除前启动的后台异步 Dreaming 完成后把已删内容换 ID 复活
         CREATE TABLE IF NOT EXISTS tombstones (
@@ -146,48 +127,9 @@ export function openMemoryV2IndexDb(dbPath: string): Database.Database {
       if (!docCols.has('appearances')) {
         db.exec('ALTER TABLE docs ADD COLUMN appearances INTEGER NOT NULL DEFAULT 0');
       }
-      // v4 -> v5：重建为 contentless + detail=column 且 rowid 与 docs.rowid 严格绑定的 FTS5（O(log N) 删行、O(1) delete-all、减半磁盘写）
-      if (currentVersion > 0 && currentVersion < 5) {
-        db.exec(`
-          DROP TABLE IF EXISTS docs_fts;
-          CREATE VIRTUAL TABLE docs_fts USING fts5(
-            title_tok,
-            keywords_tok,
-            body_tok,
-            tokenize='unicode61 remove_diacritics 2',
-            content='',
-            contentless_delete=1,
-            detail=column
-          );
-        `);
-        const existingDocs = db
-          .prepare('SELECT rowid, title, abstract, keywords_json, aliases_json, body FROM docs')
-          .all() as {
-          rowid: number;
-          title: string;
-          abstract: string;
-          keywords_json: string;
-          aliases_json: string;
-          body: string;
-        }[];
-        const insertFts = db.prepare(
-          'INSERT INTO docs_fts (rowid, title_tok, keywords_tok, body_tok) VALUES (?, ?, ?, ?)'
-        );
-        for (let i = 0; i < existingDocs.length; i++) {
-          const d = existingDocs[i];
-          const keywords = parseStringArraySafe(d.keywords_json);
-          const aliases = parseStringArraySafe(d.aliases_json);
-          const kwSrc =
-            aliases.length > 0
-              ? `${keywords.join(' ')} ${aliases.join(' ')} ${d.abstract}`
-              : `${keywords.join(' ')} ${d.abstract}`;
-          insertFts.run(
-            d.rowid,
-            tokenizeForFtsIndex(d.title),
-            tokenizeForFtsIndex(kwSrc),
-            tokenizeForFtsIndex(d.body)
-          );
-        }
+      // v5 -> v6：移除已无读者的只写 FTS5 表 docs_fts（检索由内存 BM25F 倒排索引承担）
+      if (currentVersion > 0 && currentVersion < 6) {
+        db.exec('DROP TABLE IF EXISTS docs_fts;');
       }
       db.pragma(`user_version = ${MEMORY_V2_INDEX_SCHEMA_VERSION}`);
     }).immediate();

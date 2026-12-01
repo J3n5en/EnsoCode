@@ -252,6 +252,40 @@ describe('detectHighAuthorityConflictGuard', () => {
     expect(second.body.match(/## Pending Conflict/g)).toHaveLength(1);
     expect(second.body).toBe(first.body);
   });
+
+  it('retains intent words (fix/error/规则/偏好) in core-content drop checks on short high-authority docs', () => {
+    const enShort = makeDoc({
+      relPath: 'preferences/lint-rule.md',
+      category: 'preferences',
+      source: 'user_stated',
+      body: 'Always fix lint error rule before push.',
+    });
+    const enDropped = detectHighAuthorityConflictGuard({
+      existing: enShort,
+      proposedBody: 'Always run lint check before push.',
+      reason: 'observed relaxed workflow',
+      nowIso: '2026-12-01T00:00:00.000Z',
+    });
+    expect(enDropped.guarded).toBe(true);
+    expect(enDropped.body).toContain('Always fix lint error rule before push.');
+    expect(enDropped.body).toContain('## Pending Conflict');
+
+    const cnShort = makeDoc({
+      relPath: 'preferences/reply-rule.md',
+      category: 'preferences',
+      source: 'user_stated',
+      body: '严格遵守简洁中文回复偏好与提交规则。',
+    });
+    const cnDropped = detectHighAuthorityConflictGuard({
+      existing: cnShort,
+      proposedBody: '可以使用简洁中文与英文混合输出。',
+      reason: 'observed bilingual session',
+      nowIso: '2026-12-01T00:00:00.000Z',
+    });
+    expect(cnDropped.guarded).toBe(true);
+    expect(cnDropped.body).toContain('严格遵守简洁中文回复偏好与提交规则。');
+    expect(cnDropped.body).toContain('## Pending Conflict');
+  });
 });
 
 describe('isStaleCandidateDoc with appearances', () => {

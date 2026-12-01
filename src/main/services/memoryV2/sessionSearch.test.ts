@@ -545,4 +545,53 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
     expect(newFileHits.map((h) => h.entryId)).toEqual(['new-3']);
     expect(readdirSpy).toHaveBeenCalledTimes(2);
   });
+
+  it('preserves intent words (error/fix/rule/报错/规则/偏好) instead of stripping them during transcript search', () => {
+    const dir = makeTempDir();
+    const sessFile = path.join(dir, 'intent-words.jsonl');
+    writeJsonl(sessFile, [
+      {
+        id: 'clean-config',
+        type: 'message',
+        timestamp: '2026-11-26T10:00:00.000Z',
+        message: { role: 'user', content: 'Configured nginx upstream port 8080 cleanly.' },
+      },
+      {
+        id: 'nginx-err-fix',
+        type: 'message',
+        timestamp: '2026-11-26T10:05:00.000Z',
+        message: {
+          role: 'assistant',
+          content: 'Applied nginx timeout fix after 502 error on upstream.',
+        },
+      },
+      {
+        id: 'cn-rule-err',
+        type: 'message',
+        timestamp: '2026-11-26T10:10:00.000Z',
+        message: {
+          role: 'user',
+          content: '记录一下 nginx 报错排查规则与默认偏好设置。',
+        },
+      },
+    ]);
+
+    // 2-term query keeps "error" so the actual error entry ranks strictly #1
+    const twoTermHits = searchSessionTranscripts({ sessionsDir: dir, query: 'nginx error' });
+    expect(twoTermHits[0]?.entryId).toBe('nginx-err-fix');
+
+    // 4-term query keeps "error" and "fix" so clean-config (only 1/4 match) is rejected
+    const fourTermHits = searchSessionTranscripts({
+      sessionsDir: dir,
+      query: 'nginx timeout error fix',
+    });
+    expect(fourTermHits.map((h) => h.entryId)).toEqual(['nginx-err-fix']);
+
+    // Chinese intent words ("报错", "规则", "偏好") are preserved and match accurately
+    const cnHits = searchSessionTranscripts({
+      sessionsDir: dir,
+      query: 'nginx 报错 规则 偏好',
+    });
+    expect(cnHits.map((h) => h.entryId)).toEqual(['cn-rule-err']);
+  });
 });
