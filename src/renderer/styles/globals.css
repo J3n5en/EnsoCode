@@ -1122,6 +1122,11 @@ html.bg-image-enabled [data-slot='settings-sub-group'] {
 /*
  * 触屏（远程浏览器的手机/平板；桌面主窗口是精确指针，不命中）：
  * 不回弹、不双击缩放、不出灰色点击高亮和长按系统菜单；消息正文、代码块仍可选中。
+ *
+ * 不回弹只写在 html/body 上。不要给 `*` 加 overscroll-behavior: 只写了
+ * overflow-x 的元素（代码块、markdown 表格这些 `overflow-x: auto`）按规范会让
+ * overflow-y 也算成 auto，于是变成纵向滚动容器；再叠上 contain 就吞掉整页的
+ * 竖滑——手指落在代码块上页面滑不动。链式滚动交回浏览器默认。
  */
 @layer base {
   @media (pointer: coarse) {
@@ -1132,7 +1137,6 @@ html.bg-image-enabled [data-slot='settings-sub-group'] {
     }
 
     * {
-      overscroll-behavior: contain;
       -webkit-tap-highlight-color: transparent;
       -webkit-touch-callout: none;
     }
