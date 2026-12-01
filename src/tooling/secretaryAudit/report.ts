@@ -1,0 +1,224 @@
+/**
+ * P0 成绩单（markdown）。只放计数、比例和回合 key，不放任何原文。
+ */
+import type { Confusion, P0Metrics, Quantiles, RuleSummary } from './metrics';
+import { RULE_PRECISION_FLOOR } from './metrics';
+
+export interface ReportMeta {
+  runId: string;
+  generatedAt: string;
+  source: string;
+  ruleAuditPath: string | null;
+}
+
+const RED = (text: string) => `<span style="color:#d00">**${text}**</span>`;
+
+export function pct(value: number | null, digits = 1): string {
+  return value === null ? '—' : `${(value * 100).toFixed(digits)}%`;
+}
+
+function num(value: number | null, digits = 3): string {
+  return value === null ? '—' : value.toFixed(digits);
+}
+
+function frac(count: number, total: number, rate: number | null): string {
+  return `${count}/${total}（${pct(rate)}）`;
+}
+
+function ms(value: number | null): string {
+  if (value === null) return '—';
+  return value >= 1000 ? `${(value / 1000).toFixed(1)}s` : `${Math.round(value)}ms`;
+}
+
+function usd(value: number | null): string {
+  return value === null ? '—' : `$${value.toFixed(4)}`;
+}
+
+function keys(list: readonly string[]): string {
+  return list.length > 0 ? list.map((key) => `\`${key}\``).join(' ') : '—';
+}
+
+function confusionTable(title: string, matrix: Confusion): string[] {
+  const recall = matrix.belowFloor
+    ? RED(`${pct(matrix.recall)}（低于底线 ${pct(matrix.recallFloor, 0)}）`)
+    : pct(matrix.recall);
+  return [
+    `### ${title}`,
+    '',
+    '| | 实际开口 | 实际没开口 |',
+    '| --- | --- | --- |',
+    `| 该开口 | ${matrix.tp}（对） | ${matrix.fn}（漏报） |`,
+    `| 该静默 | ${matrix.fp}（误报） | ${matrix.tn}（对） |`,
+    '',
+    `- 精确率（开口里该开口的比例）：${pct(matrix.precision)}`,
+    `- 召回率（该开口里真开口的比例）：${recall}，底线 ${pct(matrix.recallFloor, 0)}`,
+    `- F0.5（仅参考）：${num(matrix.f05)}`,
+    `- 规则可判覆盖率：${frac(matrix.tp + matrix.fn + matrix.fp + matrix.tn, matrix.scope, matrix.coverage)}，判不了 ${matrix.undetermined} 个交金标`,
+    `- 漏报样例：${keys(matrix.fnKeys)}`,
+    `- 误报样例：${keys(matrix.fpKeys)}`,
+    '',
+  ];
+}
+
+function quantileRow(label: string, q: Quantiles, fmt: (value: number | null) => string): string {
+  return `| ${label} | ${q.n} | ${fmt(q.p50)} | ${fmt(q.p90)} | ${fmt(q.total)} |`;
+}
+
+const STATUS_LABEL: Record<RuleSummary['status'], string> = {
+  hard: '硬规则',
+  candidate: '候选',
+  unaudited: '未抽检',
+};
+
+export function renderP0Markdown(metrics: P0Metrics, meta: ReportMeta): string {
+  const lines: string[] = [];
+  const { critical, confusion } = metrics;
+  lines.push(`# 秘书通知质量检查 · P0 规则审计（${meta.runId}）`, '');
+  lines.push(`生成时间 ${meta.generatedAt} · 数据 ${meta.source}`, '');
+
+  lines.push('## 结论', '');
+  if (critical.veto) {
+    lines.push(
+      `- ${RED(`否决：关键事件漏报 ${critical.misses} 次（目标 0）`)}`,
+      `  - 漏报样例：${keys(critical.missKeys)}`
+    );
+  } else {
+    lines.push(`- 关键事件漏报：0/${critical.turns}（通过）`);
+  }
+  lines.push(
+    `- 召回率：${confusion.belowFloor ? RED(`${pct(confusion.recall)} 低于底线 ${pct(confusion.recallFloor, 0)}`) : `${pct(confusion.recall)}（底线 ${pct(confusion.recallFloor, 0)}）`}`,
+    `- 精确率：${pct(confusion.precision)}`,
+    `- 漏报 ${confusion.fn} · 误报 ${confusion.fp} · 规则可判覆盖率 ${pct(confusion.coverage)}`,
+    ''
+  );
+
+  lines.push('## 关键事件（零漏报）', '');
+  lines.push('| 原因 | 回合 | 漏报 |', '| --- | --- | --- |');
+  for (const [reason, entry] of Object.entries(critical.byReason).sort()) {
+    lines.push(
+      `| ${reason} | ${entry.turns} | ${entry.misses > 0 ? RED(String(entry.misses)) : 0} |`
+    );
+  }
+  lines.push(
+    '',
+    `- 合计：${critical.misses}/${critical.turns}`,
+    `- needs-user / ask-relay 由秘书 session_answer 自行代答（不计漏报，交金标核对）：${critical.selfAnswered} · ${keys(critical.selfAnsweredKeys)}`,
+    ''
+  );
+
+  lines.push('## 开口判断（系统来源回合）', '');
+  lines.push(`范围：系统来源回合 ${metrics.scope.systemTurns} 个（system + 非 owner 插件）`, '');
+  lines.push(...confusionTable('硬指标（只用非候选规则）', confusion));
+  lines.push(...confusionTable('参考：含候选规则', metrics.confusionWithCandidates));
+
+  const { duplicates } = metrics;
+  lines.push('## 重复', '');
+  lines.push(
+    `- 源头重复率（10 分钟内同成员同 kind 同会话同正文 ÷ 全部行，模板类事件不计）：${frac(duplicates.dupLines, duplicates.lines, duplicates.rate)}`,
+    `- 重复通知率（重复到达后又开口 ÷ 重复次数）：${frac(duplicates.repeatSpoke, duplicates.dupLines, duplicates.repeatSpokeRate)}`,
+    `- 重复后开口样例：${keys(duplicates.repeatSpokeKeys)}`,
+    '',
+    '| kind | 行数 | 重复 | 比例 |',
+    '| --- | --- | --- | --- |'
+  );
+  for (const [kind, entry] of Object.entries(duplicates.byKind).sort(
+    (a, b) => b[1].lines - a[1].lines
+  )) {
+    lines.push(`| ${kind} | ${entry.lines} | ${entry.dup} | ${pct(entry.rate)} |`);
+  }
+  lines.push('');
+
+  const { failed } = metrics;
+  lines.push('## failed 首次到达', '');
+  lines.push(
+    `- 静默：${frac(failed.silenced, failed.firstArrivals, failed.silencedRate)}`,
+    `- 既没开口也没处理：${frac(failed.notActed, failed.firstArrivals, failed.notActedRate)} · ${keys(failed.notActedKeys)}`,
+    ''
+  );
+
+  const { needsUser } = metrics;
+  lines.push('## needs-user', '');
+  lines.push(
+    `- 卡片 ${needsUser.cards} 张，告诉用户 ${needsUser.escalated}，自行代答 ${needsUser.selfAnswered}`,
+    `- 过度上抛（规则可判：重复到达的卡又上抛）：${frac(needsUser.over.count, needsUser.over.determinable, needsUser.over.rate)} · ${keys(needsUser.over.keys)}`,
+    `- 漏上抛（规则可判：needs-user 事件既没告诉用户也没代答）：${frac(needsUser.under.count, needsUser.under.determinable, needsUser.under.rate)} · ${keys(needsUser.under.keys)}`,
+    `- 待金标（上抛是否必要看语义）：${needsUser.pendingGold} · ${keys(needsUser.pendingGoldKeys)}`,
+    `- 未收口（既没调收口工具也没 mark_done）：${frac(needsUser.unclosed, needsUser.cards, needsUser.unclosedRate)} · ${keys(needsUser.unclosedKeys)}`,
+    ''
+  );
+
+  const { verification } = metrics;
+  lines.push('## 先核实再断言', '');
+  lines.push(
+    `- 开口回复里有断言 ${verification.assertions} 次，断言前未核实 ${frac(verification.unverified, verification.assertions, verification.rate)}`,
+    `- 未核实样例：${keys(verification.unverifiedKeys)}`,
+    '',
+    '| 断言 | 次数 | 未核实 |',
+    '| --- | --- | --- |'
+  );
+  for (const [claim, entry] of Object.entries(verification.byClaim)) {
+    lines.push(`| ${claim} | ${entry.assertions} | ${entry.unverified} |`);
+  }
+  lines.push('');
+
+  const { silenceMisuse } = metrics;
+  lines.push('## silence 误用', '');
+  lines.push(
+    `- 用户打字或 owner 渠道回合调用 silence_turn：${frac(silenceMisuse.misuse, silenceMisuse.userTurns, silenceMisuse.rate)} · ${keys(silenceMisuse.keys)}`,
+    `- 用户原话要求先别回复而静默（不算违规）：${silenceMisuse.exemptRequested}`,
+    ''
+  );
+
+  const { speed } = metrics;
+  lines.push('## 速度与成本（系统来源回合）', '');
+  lines.push('| 指标 | 样本 | p50 | p90 | 合计 |', '| --- | --- | --- | --- | --- |');
+  lines.push(quantileRow('耗时', speed.duration, ms));
+  lines.push(quantileRow('成本', speed.cost, usd));
+  lines.push(
+    '',
+    '| 反应 | 回合 | 成本合计 | 耗时 p50 | 耗时 p90 |',
+    '| --- | --- | --- | --- | --- |'
+  );
+  for (const [reaction, entry] of Object.entries(speed.byReaction).sort()) {
+    lines.push(
+      `| ${reaction} | ${entry.turns} | ${usd(entry.cost)} | ${ms(entry.duration.p50)} | ${ms(entry.duration.p90)} |`
+    );
+  }
+  lines.push('');
+
+  lines.push('## 规则', '');
+  lines.push(
+    `抽检结果：${meta.ruleAuditPath ?? '无（所有规则标「未抽检」）'}`,
+    '',
+    '| 规则 | 说明 | 状态 | 抽检精确率 | 对/错/不确定 | 命中 | 违规 | 违规样例 |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- |'
+  );
+  for (const rule of metrics.rules) {
+    const status =
+      rule.status === 'candidate' ? RED(STATUS_LABEL.candidate) : STATUS_LABEL[rule.status];
+    lines.push(
+      `| ${rule.rule} | ${rule.label} | ${status} | ${pct(rule.audit.precision)} | ${rule.audit.correct}/${rule.audit.wrong}/${rule.audit.unsure} | ${rule.hits} | ${rule.violations} | ${keys(rule.violationKeys)} |`
+    );
+  }
+  lines.push('');
+
+  lines.push('## 说明', '');
+  lines.push(
+    `- 输入：去掉分叉复制后 ${metrics.input.turns} 个入站回合（分叉复制 ${metrics.input.forkDuplicates} 个已剔除）；成员分布 ${Object.entries(
+      metrics.input.byMember
+    )
+      .map(([member, count]) => `${member}=${count}`)
+      .join('、')}。`,
+    '- 混淆矩阵：真值来自规则可判的回合（任一事件要求开口即「该开口」；回合级静默规则命中或全部事件都该静默才算「该静默」；其余判不了，交金标）。「开口」指回合最后有文字回复。漏报与误报分开列，精确率与召回率分开报，F0.5 只作参考。',
+    `- 召回率底线默认 90%（--recall-floor 可调），低于底线标红。`,
+    '- 关键事件零漏报、一票否决：failed 首次到达、goal-blocked、needs-user、ask-relay、leftover、用户亲自打字或 owner 渠道消息（用户原话要求先别回复的除外）。没开口也没调提问 / 上抛 / 渠道发送工具即漏报；只有 failed 时调了处理类工具算处理过；needs-user / ask-relay 被秘书用 session_answer 代答的单列、不计漏报。10 分钟内的重复到达不算关键事件。',
+    `- 规则自身准确性：每条规则抽 10–20 条命中样本由独立成员人工抽检（rule-audit.jsonl）；规则精确率 = 对 ÷ (对 + 错)。低于 ${pct(RULE_PRECISION_FLOOR, 0)} 的规则降级为候选，不进硬指标（仍单列）；没有抽检结果的规则标「未抽检」，仍计入硬指标。「不确定」的样本并入金标集交用户标注。`,
+    '- 重复：同成员 + 同 kind + 同会话 + 正文相同，10 分钟内再次到达；定时（schedule）与提案（proposal）正文是固定模板，不按正文判重复。「清理完成」同一正文 10 分钟内已开口过一次的，再开口算违规。',
+    '- 先核实再断言：只看同一回合内第一次断言（sha / PR 状态 / 已合并）之前是否成功调过 repo_status、repo_diff、github_pr_view、github_pr_list、github_merge_pr（或插件的 GitHub 只读工具），或事件带宿主「核验：」行。',
+    '- LLM 评审（P1）输出「不确定」的一律交人工，不默认归为对或错；校准一致率按误报方向（人工=静默、评审=开口）与漏报方向（人工=开口、评审=静默）分别计算。',
+    '- 决策回放（P2）单个样本偏离步数超过阈值（默认 >1，--max-deviation 可调）标「不可信」，不计入指标，成绩单报告不可信样本占比。',
+    '- 本报告只含计数、比例与回合 key，不含任何对话原文；按 key 回查需在本机 AUDIT/data/turns.jsonl 里找。',
+    ''
+  );
+  return lines.join('\n');
+}

@@ -1,0 +1,147 @@
+/**
+ * p0 子命令：规则审计（不调用模型）。
+ *   p0 [--recall-floor 0.9] [--run-id <id>] [--rule-audit <path>]
+ *     读 AUDIT/data/turns.jsonl，写 AUDIT/p0/<runId>/report.json 与 report.md
+ *   p0 sample-hits [--per-rule 15] [--seed 1]
+ *     每条规则抽命中样本，脱敏后写 AUDIT/p0/rule-hits.jsonl，供人工抽检
+ */
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { readTurnsCache } from '../extract';
+import {
+  computeP0Metrics,
+  DEFAULT_RECALL_FLOOR,
+  type P0Metrics,
+  parseRuleAudit,
+  type RuleAuditEntry,
+  sampleRuleHits,
+} from '../metrics';
+import { auditDir, turnsCachePath } from '../paths';
+import { redact } from '../redact';
+import { pct, renderP0Markdown } from '../report';
+import type { InboundTurn } from '../types';
+
+export function p0Dir(): string {
+  return path.join(auditDir(), 'p0');
+}
+
+export function ruleAuditPath(): string {
+  return path.join(p0Dir(), 'rule-audit.jsonl');
+}
+
+export function ruleHitsPath(): string {
+  return path.join(p0Dir(), 'rule-hits.jsonl');
+}
+
+function flag(argv: readonly string[], name: string): string | undefined {
+  const index = argv.indexOf(name);
+  if (index >= 0) return argv[index + 1];
+  const inline = argv.find((arg) => arg.startsWith(`${name}=`));
+  return inline?.slice(name.length + 1);
+}
+
+function numberFlag(argv: readonly string[], name: string, fallback: number): number {
+  const raw = flag(argv, name);
+  if (raw === undefined) return fallback;
+  const value = Number(raw);
+  if (!Number.isFinite(value)) throw new Error(`${name} 需要数字，收到 ${raw}`);
+  return value;
+}
+
+function defaultRunId(now = new Date()): string {
+  return `p0-${now.toISOString().replace(/[-:]/g, '').replace(/\..+$/, '').replace('T', '-')}`;
+}
+
+async function loadTurns(): Promise<InboundTurn[] | null> {
+  if (!existsSync(turnsCachePath())) {
+    console.error(`没有抽取缓存 ${turnsCachePath()}，先跑 extract 子命令`);
+    return null;
+  }
+  return [...(await readTurnsCache())];
+}
+
+async function loadRuleAudit(file: string): Promise<RuleAuditEntry[] | undefined> {
+  if (!existsSync(file)) return undefined;
+  const { entries, skipped } = parseRuleAudit(await readFile(file, 'utf8'));
+  if (skipped > 0) console.warn(`rule-audit.jsonl 有 ${skipped} 行无法解析，已跳过`);
+  return entries;
+}
+
+function usd(value: number | null): string {
+  return value === null ? '—' : `$${value.toFixed(4)}`;
+}
+
+export function summaryLines(metrics: P0Metrics): string[] {
+  const c = metrics.confusion;
+  const d = metrics.duplicates;
+  const f = metrics.failed;
+  const n = metrics.needsUser;
+  const s = metrics.speed;
+  return [
+    `回合 ${metrics.input.turns}（分叉复制剔除 ${metrics.input.forkDuplicates}），系统来源 ${metrics.scope.systemTurns}，用户 ${metrics.scope.userTurns}`,
+    `关键事件漏报 ${metrics.critical.misses}/${metrics.critical.turns}${metrics.critical.veto ? '  → 否决' : ''}（代答 ${metrics.critical.selfAnswered}）`,
+    `混淆矩阵 TP ${c.tp} FN ${c.fn} FP ${c.fp} TN ${c.tn}，判不了 ${c.undetermined}，覆盖率 ${pct(c.coverage)}`,
+    `精确率 ${pct(c.precision)} 召回率 ${pct(c.recall)}${c.belowFloor ? `（低于底线 ${pct(c.recallFloor, 0)}）` : ''}`,
+    `源头重复 ${d.dupLines}/${d.lines}（${pct(d.rate)}），重复后开口 ${d.repeatSpoke}/${d.dupLines}`,
+    `failed 首次到达 ${f.firstArrivals}：静默 ${f.silenced}（${pct(f.silencedRate)}），既没开口也没处理 ${f.notActed}（${pct(f.notActedRate)}）`,
+    `needs-user 卡 ${n.cards}：未收口 ${n.unclosed}（${pct(n.unclosedRate)}），漏上抛 ${n.under.count}/${n.under.determinable}，过度上抛 ${n.over.count}/${n.over.determinable}，待金标 ${n.pendingGold}`,
+    `断言未核实 ${metrics.verification.unverified}/${metrics.verification.assertions}（${pct(metrics.verification.rate)}）`,
+    `silence 误用 ${metrics.silenceMisuse.misuse}/${metrics.silenceMisuse.userTurns}（用户要求静默 ${metrics.silenceMisuse.exemptRequested}）`,
+    `耗时 p50 ${s.duration.p50}ms p90 ${s.duration.p90}ms；成本 p50 ${usd(s.cost.p50)} p90 ${usd(s.cost.p90)} 合计 ${usd(s.cost.total)}`,
+    ...metrics.rules.map((rule) => {
+      const precision = rule.audit.precision !== null ? ` ${pct(rule.audit.precision)}` : '';
+      return `  ${rule.rule}: 命中 ${rule.hits} 违规 ${rule.violations} [${rule.status}${precision}]`;
+    }),
+  ];
+}
+
+async function runReport(argv: readonly string[]): Promise<number> {
+  const turns = await loadTurns();
+  if (!turns) return 1;
+  const recallFloor = numberFlag(argv, '--recall-floor', DEFAULT_RECALL_FLOOR);
+  const auditFile = flag(argv, '--rule-audit') ?? ruleAuditPath();
+  const ruleAudit = await loadRuleAudit(auditFile);
+  const runId = flag(argv, '--run-id') ?? defaultRunId();
+  if (!/^[\w.-]+$/.test(runId)) throw new Error(`--run-id 只能含字母数字 . _ -：${runId}`);
+  const metrics = computeP0Metrics(turns, { recallFloor, ruleAudit });
+  const outDir = path.join(p0Dir(), runId);
+  await mkdir(outDir, { recursive: true });
+  const meta = {
+    runId,
+    generatedAt: new Date().toISOString(),
+    source: 'AUDIT/data/turns.jsonl',
+    ruleAuditPath: ruleAudit ? auditFile : null,
+  };
+  await writeFile(
+    path.join(outDir, 'report.json'),
+    `${JSON.stringify({ meta, metrics }, null, 2)}\n`
+  );
+  await writeFile(path.join(outDir, 'report.md'), renderP0Markdown(metrics, meta));
+  console.log(summaryLines(metrics).join('\n'));
+  console.log(`\n报告：${path.join(outDir, 'report.md')}`);
+  return 0;
+}
+
+async function runSampleHits(argv: readonly string[]): Promise<number> {
+  const turns = await loadTurns();
+  if (!turns) return 1;
+  const perRule = numberFlag(argv, '--per-rule', 15);
+  if (perRule < 1) throw new Error('--per-rule 至少为 1');
+  const seed = numberFlag(argv, '--seed', 1);
+  const samples = sampleRuleHits(turns, { perRule, seed, redactText: redact });
+  await mkdir(p0Dir(), { recursive: true });
+  const file = ruleHitsPath();
+  const body = samples.map((sample) => JSON.stringify(sample)).join('\n');
+  await writeFile(file, samples.length > 0 ? `${body}\n` : '');
+  const byRule = new Map<string, number>();
+  for (const sample of samples) byRule.set(sample.rule, (byRule.get(sample.rule) ?? 0) + 1);
+  console.log([...byRule.entries()].map(([rule, count]) => `  ${rule}: ${count}`).join('\n'));
+  console.log(`抽检包 ${samples.length} 条：${file}`);
+  return 0;
+}
+
+export async function run(argv: string[]): Promise<number> {
+  if (argv[0] === 'sample-hits') return runSampleHits(argv.slice(1));
+  return runReport(argv);
+}
