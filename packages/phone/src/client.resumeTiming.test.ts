@@ -106,15 +106,22 @@ const device: PairedDevice = {
 
 type Scenario = 'relay-redialing' | 'relay-stale' | 'relay-alive';
 
-/** 回前台（nudge）到 onTransport('direct') 的毫秒数 */
-async function measure(scenario: Scenario, random: number): Promise<number> {
+/** 回前台（nudge）到 onTransport('direct') 的毫秒数，及本次恢复的 direct-resume 各阶段 trace */
+async function measure(
+  scenario: Scenario,
+  random: number
+): Promise<{ ms: number; trace: string[] }> {
   vi.spyOn(Math, 'random').mockReturnValue(random);
   Socket.all = [];
   const peers: ReturnType<typeof simPeer>[] = [];
   const switches: { at: number; t: string }[] = [];
+  const trace: string[] = [];
   const events: ClientEvents = {
     onState() {},
     onTransport: (t) => switches.push({ at: Date.now(), t }),
+    onDirectDiagnostic: (line) => {
+      if (line.startsWith('direct-resume')) trace.push(line);
+    },
   };
   const client = new PairClient(device, events, () => {
     const p = simPeer();
@@ -140,7 +147,7 @@ async function measure(scenario: Scenario, random: number): Promise<number> {
   client.close();
   vi.mocked(Math.random).mockRestore();
   const back = switches.find((s) => s.t === 'direct' && s.at >= visibleAt);
-  return back ? back.at - visibleAt : Number.POSITIVE_INFINITY;
+  return { ms: back ? back.at - visibleAt : Number.POSITIVE_INFINITY, trace };
 }
 
 describe('回前台直连恢复时序（模拟）', () => {
@@ -157,9 +164,23 @@ describe('回前台直连恢复时序（模拟）', () => {
     '%s：回前台到切回直连不超过 0.6s',
     async (scenario) => {
       const runs: number[] = [];
-      for (const random of [0, 0.5, 0.999]) runs.push(await measure(scenario, random));
+      let trace: string[] = [];
+      for (const random of [0, 0.5, 0.999]) {
+        const run = await measure(scenario, random);
+        runs.push(run.ms);
+        trace = run.trace;
+      }
       console.info(`[resume-timing] ${scenario} ms=${runs.join('/')}`);
+      console.info(`[resume-timing] ${scenario} trace: ${trace.join(' | ')}`);
       for (const ms of runs) expect(ms).toBeLessThanOrEqual(600);
+      // 诊断能分段核对：开始、offer 发出、answer 收到、通道 open、切换
+      expect(trace.map((line) => line.split(' ')[1])).toEqual([
+        'start',
+        'offer',
+        'answer',
+        'open',
+        'ok',
+      ]);
     }
   );
 });

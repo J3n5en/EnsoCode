@@ -16,10 +16,10 @@ export function formatDiagnostics(input: {
     const offset = Number(match[1]);
     return `${clock(input.bornAt + offset)} +${offset}ms ${match[2]}`;
   });
-  const shell = input.shellVersion ? ` · shell ${input.shellVersion}` : '';
   return [
     `EnsoCode 诊断 ${new Date(input.now).toISOString()}`,
-    `build ${input.build || '-'}${shell} · ${input.visibility}`,
+    // host = 电脑端版本（desk meta）；phone = 这个手机页面自己的 commit。原生 App 内置页面，二者可能不同代
+    `host ${input.build || '-'} · phone ${input.shellVersion || '-'} · ${input.visibility}`,
     input.userAgent,
     `页面已运行 ${Math.round((input.now - input.bornAt) / 1000)}s`,
     `link ${JSON.stringify(input.link)}`,
