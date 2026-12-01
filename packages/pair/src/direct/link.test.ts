@@ -817,6 +817,37 @@ describe('DirectLink 回前台恢复', () => {
     expect(h.diagnostics.some((l) => /^direct-resume ok gen=2 \+\d+ms fast$/.test(l))).toBe(true);
   });
 
+  it('恢复各阶段都留 trace：start → offer 发出 → answer 收到 → 通道 open → 切换，带距回前台毫秒数', async () => {
+    const { h } = await measuredFast();
+    vi.setSystemTime(20_000);
+    h.link.resume();
+    h.peers[0].fire.close();
+    await flush();
+    vi.setSystemTime(20_090);
+    // 迟到的旧代 answer 不算本次恢复的阶段
+    h.link.handleSignal({ type: 'direct-answer', gen: 1, sdp: 'stale' });
+    vi.setSystemTime(20_150);
+    h.link.handleSignal({ type: 'direct-answer', gen: 2, sdp: 'answer-sdp' });
+    await flush();
+    vi.setSystemTime(20_201);
+    h.peers[1].fire.open();
+    expect(h.diagnostics.filter((l) => l.startsWith('direct-resume'))).toEqual([
+      'direct-resume start phase=connected',
+      'direct-resume offer gen=2 +0ms',
+      'direct-resume answer gen=2 +150ms',
+      'direct-resume open gen=2 +201ms',
+      'direct-resume ok gen=2 +201ms fast',
+    ]);
+  });
+
+  it('不在恢复中的普通协商不打 direct-resume 阶段', async () => {
+    const { h } = await connectedGuest();
+    h.link.handleSignal({ type: 'direct-answer', gen: 1, sdp: 'answer-sdp' });
+    await flush();
+    h.peers[0].fire.open();
+    expect(h.diagnostics.filter((l) => l.startsWith('direct-resume'))).toEqual([]);
+  });
+
   it('快速恢复后实测直连变差 → 回退中继并钉住，不来回抖动', async () => {
     const { h } = await measuredFast();
     h.link.resume();

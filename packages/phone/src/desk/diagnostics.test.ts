@@ -12,12 +12,28 @@ describe('formatDiagnostics', () => {
       link: { state: 'online', transport: 'direct', rttMs: 42 },
       trace: ['0 state connecting', '1500 gap e65d applied=3 got=9', 'broken'],
     });
-    expect(text).toContain('build 0.3.12-abc');
+    expect(text).toContain('host 0.3.12-abc');
     expect(text).toContain('iPhone');
     expect(text).toContain('"transport":"direct"');
     expect(text).toContain('页面已运行 10s');
     expect(text).toMatch(/05:00:00\.000 \+0ms state connecting/);
     expect(text).toMatch(/05:00:01\.500 \+1500ms gap e65d/);
     expect(text).toContain('broken');
+  });
+
+  it('头行分开写电脑端版本与手机页面自己的 commit，原生 App 内置旧页面时一眼可辨', () => {
+    const base = {
+      now: 10_000,
+      bornAt: 0,
+      build: '0.3.15-beta.472-0b89a59f11d9',
+      userAgent: 'iPhone',
+      visibility: 'visible',
+      link: {},
+      trace: [],
+    };
+    const lines = formatDiagnostics({ ...base, shellVersion: '58bfa38' }).split('\n');
+    expect(lines[1]).toBe('host 0.3.15-beta.472-0b89a59f11d9 · phone 58bfa38 · visible');
+    const unknown = formatDiagnostics(base).split('\n');
+    expect(unknown[1]).toBe('host 0.3.15-beta.472-0b89a59f11d9 · phone - · visible');
   });
 });
