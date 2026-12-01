@@ -324,6 +324,11 @@ export class DirectLink {
     this.deps.onDiagnostic(
       `direct ${outcome} gen=${prev.gen} local[${describeCandidates(this.localCandidates)}] remote[${describeCandidates(this.remoteCandidates)}]`
     );
+    if (outcome !== 'open') return;
+    const onDiagnostic = this.deps.onDiagnostic;
+    void this.peer?.describePath?.().then((path) => {
+      if (path) onDiagnostic(`direct path gen=${prev.gen} ${path}`);
+    });
   }
 
   private run(action: DirectAction): void {
