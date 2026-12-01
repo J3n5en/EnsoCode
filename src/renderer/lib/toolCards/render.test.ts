@@ -1081,4 +1081,72 @@ describe('看图与清理卡片', () => {
     );
     expect(card.title).toBe('清理 7 项');
   });
+
+  it('memory_read 剥离 <source_reference> 与提醒块并渲染元信息与 Markdown 正文块', () => {
+    const payload = JSON.stringify({
+      found: true,
+      id: 'proj:enso/preferences/pr-watch-loop.md',
+      spaceId: 'proj:enso',
+      path: 'preferences/pr-watch-loop.md',
+      title: 'PR 监听流程',
+      abstract: 'review → 修复 → 合并一条龙',
+      keywords: ['PR监听', 'github'],
+      content: '## 流程\n- 自动评审并合入',
+      truncated: true,
+    });
+    const raw = `<system-reminder>\n后台提醒\n</system-reminder>\n\n${payload}\n<source_reference type="file" path="preferences/pr-watch-loop.md" />`;
+
+    const card = renderToolCall(
+      call('memory_read', { path: 'preferences/pr-watch-loop.md' }, raw),
+      ctx('en')
+    );
+    expect(card.title).toBe('Read memory PR 监听流程');
+    expect(card.status).toEqual({ tone: 'neutral', label: 'Truncated' });
+    expect(card.blocks.find((b) => b.kind === 'kv')).toEqual({
+      kind: 'kv',
+      rows: [
+        { label: 'Path', value: 'preferences/pr-watch-loop.md', display: 'path' },
+        { label: 'Space', value: 'Project' },
+        { label: 'Memory', value: '#PR监听 #github' },
+      ],
+    });
+    expect(card.blocks.find((b) => b.kind === 'note')).toEqual({
+      kind: 'note',
+      text: 'review → 修复 → 合并一条龙',
+    });
+    expect(card.blocks.find((b) => b.kind === 'prompt')).toEqual({
+      kind: 'prompt',
+      label: 'preferences/pr-watch-loop.md',
+      text: '## 流程\n- 自动评审并合入',
+    });
+  });
+
+  it('memory_write 剥离 <source_reference> 并渲染写入的 Markdown 正文块', () => {
+    const payload = JSON.stringify({
+      status: 'updated',
+      id: 'global/profile.md',
+      spaceId: 'global',
+      path: 'profile.md',
+      title: '用户画像',
+    });
+    const raw = `${payload}\n<source_reference type="file" path="profile.md" />`;
+
+    const card = renderToolCall(
+      call('memory_write', { path: 'profile.md', content: '## 偏好\n- 中文简洁回复' }, raw),
+      ctx('en')
+    );
+    expect(card.title).toBe('Update memory 用户画像');
+    expect(card.blocks.find((b) => b.kind === 'kv')).toEqual({
+      kind: 'kv',
+      rows: [
+        { label: 'Path', value: 'profile.md', display: 'path' },
+        { label: 'Space', value: 'Global' },
+      ],
+    });
+    expect(card.blocks.find((b) => b.kind === 'prompt')).toEqual({
+      kind: 'prompt',
+      label: 'profile.md',
+      text: '## 偏好\n- 中文简洁回复',
+    });
+  });
 });
