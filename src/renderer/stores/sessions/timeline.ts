@@ -2399,7 +2399,8 @@ function foldPrepared(
     !heldOpen(s) &&
     !showsImageInline(s) &&
     (s.kind === 'thinking' ||
-      (s.kind === 'tool-group' && activityAt(index)) ||
+      // 静默行自成一行，不并进「已工作」过程组
+      (s.kind === 'tool-group' && !s.notice && activityAt(index)) ||
       (s.kind === 'tool' &&
         (activityAt(index)
           ? s.state === 'ok' && !s.name.startsWith('goal_') && s.name !== 'submit_plan'
@@ -2587,7 +2588,7 @@ function turnCalledSilence(items: readonly TimelineItem[]): boolean {
   return called || items.some(isMarkerText);
 }
 
-/** 静默回合整轮收起；秘书的纯工具回合收成过程组。进行中的最后一轮保持展开。 */
+/** 静默回合整轮收起，相邻几轮静默合成一行；秘书的纯工具回合收成过程组。进行中的最后一轮保持展开。 */
 function foldSecretarySurface(
   items: TimelineItem[],
   running: boolean,
@@ -2595,9 +2596,15 @@ function foldSecretarySurface(
   foldToolOnly: boolean
 ): TimelineItem[] {
   const result: TimelineItem[] = [];
+  let silent: { rows: TimelineItem[]; notice: 'patrol' | 'seen' } | null = null;
+  const flushSilent = () => {
+    if (silent) result.push(...toolOnlyGroup(silent.rows, expandedKeys, silent.notice));
+    silent = null;
+  };
   let index = 0;
   while (index < items.length) {
     if (!isTurnStart(items[index], items[index - 1])) {
+      flushSilent();
       result.push(items[index]);
       index += 1;
       continue;
@@ -2606,10 +2613,35 @@ function foldSecretarySurface(
     while (end < items.length && !isTurnStart(items[end], items[end - 1])) end += 1;
     const turn = items.slice(index, end);
     const live = running && end === items.length;
-    result.push(...foldSecretaryTurn(turn, live, expandedKeys, foldToolOnly));
+    const quiet = live ? null : silentTurn(turn);
+    if (quiet) {
+      silent = silent
+        ? {
+            rows: [...silent.rows, ...quiet.rows],
+            notice: silent.notice === 'patrol' && quiet.notice === 'patrol' ? 'patrol' : 'seen',
+          }
+        : quiet;
+    } else {
+      flushSilent();
+      result.push(...foldSecretaryTurn(turn, live, expandedKeys, foldToolOnly));
+    }
     index = end;
   }
+  flushSilent();
   return result;
+}
+
+/** 系统回传或插件投递开头、本轮调用了 silence_turn（或旧静默标记）的一轮 */
+function silentTurn(
+  turn: TimelineItem[]
+): { rows: TimelineItem[]; notice: 'patrol' | 'seen' } | null {
+  const head = turn[0];
+  const rest = turn.slice(1);
+  if (!turnCalledSilence(rest)) return null;
+  const rows = rest.filter((item) => !isMarkerText(item));
+  if (head?.kind === 'plugin-message') return { rows: [head, ...rows], notice: 'seen' };
+  if (head?.kind !== 'user' || !isPureSessionUpdate(head.text)) return null;
+  return { rows: [{ ...head, canCollapse: false }, ...rows], notice: silenceNotice(head.text) };
 }
 
 function foldSecretaryTurn(
@@ -2619,22 +2651,8 @@ function foldSecretaryTurn(
   foldToolOnly: boolean
 ): TimelineItem[] {
   const user = turn[0];
-  if (live) return turn;
-  if (user?.kind === 'plugin-message') {
-    if (!turnCalledSilence(turn)) return turn;
-    return toolOnlyGroup(
-      turn.filter((item) => !isMarkerText(item)),
-      expandedKeys,
-      'seen'
-    );
-  }
-  if (user?.kind !== 'user') return turn;
+  if (live || user?.kind !== 'user') return turn;
   const rest = turn.slice(1).filter((item) => !isMarkerText(item));
-  const silent = isPureSessionUpdate(user.text) && turnCalledSilence(turn.slice(1));
-  if (silent) {
-    const notice = silenceNotice(user.text);
-    return toolOnlyGroup([{ ...user, canCollapse: false }, ...rest], expandedKeys, notice);
-  }
   if (!foldToolOnly || rest.some(isSubstantialReply)) return turn;
   let failed = false;
   let viewedImage = false;
