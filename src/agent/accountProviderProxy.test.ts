@@ -15,6 +15,7 @@ import {
 import { applyWorkerProxyEnv } from './proxyEnv';
 
 const ACCOUNT_KEY = 'qoder-cn';
+const SECOND_ACCOUNT_KEY = `${ACCOUNT_KEY}#2`;
 
 const listen = (server: Server) =>
   new Promise<number>((resolve) =>
@@ -64,14 +65,14 @@ describe('订阅条目的服务商代理（真实网络）', () => {
   const savedProxy = process.env.HTTP_PROXY;
   let base: Provider;
 
-  const streamThrough = async (registered: Map<string, Provider>) => {
-    const provider = registered.get(ACCOUNT_KEY);
+  const streamThrough = async (registered: Map<string, Provider>, accountKey = ACCOUNT_KEY) => {
+    const provider = registered.get(accountKey);
     if (!provider) throw new Error('account provider missing');
     const model = {
       id: 'gemini-test',
       name: 'gemini-test',
       api: 'google-generative-ai',
-      provider: ACCOUNT_KEY,
+      provider: accountKey,
       baseUrl: targetBase,
       reasoning: false,
       input: ['text'],
@@ -103,6 +104,7 @@ describe('订阅条目的服务商代理（真实网络）', () => {
       id: ACCOUNT_KEY,
       stream: googleApi.stream,
       streamSimple: googleApi.streamSimple,
+      getModels: () => [],
     } as unknown as Provider;
   });
 
@@ -171,6 +173,66 @@ describe('订阅条目的服务商代理（真实网络）', () => {
     applyAccountProxies(runtime);
     await streamThrough(registered);
     expect(custom.hits).toEqual([new URL(targetBase).host]);
+  });
+
+  it('第二个账号克隆自已套代理的裸账号时，仍按自己的设置出口', async () => {
+    const { runtime, registered } = runtimeWith(base);
+    const host = new URL(targetBase).host;
+    setAccountProxies({ [ACCOUNT_KEY]: { mode: 'custom', url: custom.url } });
+    applyAccountProxies(runtime);
+
+    // 第二个账号跟随全局：克隆发生在裸账号套上代理之后
+    ensureAccountProviderWithProxy(runtime, SECOND_ACCOUNT_KEY);
+    await streamThrough(registered, SECOND_ACCOUNT_KEY);
+    expect(custom.hits).toEqual([]);
+    expect(globalProxy.hits).toEqual([host]);
+
+    // 第二个账号改成直连：两个代理都不该再有命中
+    setAccountProxies({
+      [ACCOUNT_KEY]: { mode: 'custom', url: custom.url },
+      [SECOND_ACCOUNT_KEY]: { mode: 'none' },
+    });
+    applyAccountProxies(runtime);
+    await streamThrough(registered, SECOND_ACCOUNT_KEY);
+    expect(custom.hits).toEqual([]);
+    expect(globalProxy.hits).toEqual([host]);
+
+    // 裸账号仍走自己的自定义代理
+    await streamThrough(registered);
+    expect(custom.hits).toEqual([host]);
+  });
+
+  it('切换或撤销代理不丢掉之后注册到该账号上的 provider 层', async () => {
+    const { runtime, registered } = runtimeWith(base);
+    const host = new URL(targetBase).host;
+    setAccountProxies({ [ACCOUNT_KEY]: { mode: 'custom', url: custom.url } });
+    applyAccountProxies(runtime);
+    // 会话解析时 listCatalogClone 在当前 provider 上浅拷贝补进目录克隆模型再注册
+    const current = registered.get(ACCOUNT_KEY);
+    if (!current) throw new Error('account provider missing');
+    runtime.registerNativeProvider({
+      ...current,
+      getModels: () => [...current.getModels(), { id: 'cloned-model' }],
+    } as unknown as Provider);
+    const modelIds = () =>
+      registered
+        .get(ACCOUNT_KEY)
+        ?.getModels()
+        .map((model) => model.id);
+
+    setAccountProxies({ [ACCOUNT_KEY]: { mode: 'none' } });
+    applyAccountProxies(runtime);
+    expect(modelIds()).toEqual(['cloned-model']);
+    await streamThrough(registered);
+    expect(custom.hits).toEqual([]);
+    expect(globalProxy.hits).toEqual([]);
+
+    setAccountProxies({});
+    applyAccountProxies(runtime);
+    expect(modelIds()).toEqual(['cloned-model']);
+    await streamThrough(registered);
+    expect(globalProxy.hits).toEqual([host]);
+    expect(custom.hits).toEqual([]);
   });
 
   it('坏值整条丢弃：退回跟随全局而不是把请求发到别处', async () => {
