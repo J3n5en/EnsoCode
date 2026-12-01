@@ -4,11 +4,14 @@
  * 复用 @shared/privacyMask 的密钥与个人信息规则（厂商前缀、JWT、Bearer、URL 密码、
  * key=value、PEM 私钥、邮箱、大陆手机号、身份证、银行卡、IPv4），再补审计场景专有的：
  * Authorization / Cookie 头、URL 查询里的凭据参数、SSH 公钥、截断的私钥块、
+ * Telegram bot token、Google OAuth token、Slack webhook、空用户名的 URL 密码、
+ * GitHub noreply 邮箱、分组写法的大陆手机号、IPv6（除 ::1 / ::）、
  * 国际电话、内网后缀域名、本机配置里的私有域名、本机用户目录。
  *
  * 占位符形如 `<token>`，同类同值；占位符本身不会再被任何规则命中，因此幂等。
  */
 import { existsSync, readFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { compileRules, findSpans } from '@shared/privacyMask/rules';
@@ -59,6 +62,10 @@ interface ExtraRule {
 
 const HOST_LABEL = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?';
 
+/** IPv6 候选：至少两个冒号的十六进制串（可带内嵌 IPv4），再交给 isIP 精确校验 */
+const IPV6_CANDIDATE =
+  /(?<![0-9A-Za-z_:.])(?=[0-9A-Fa-f.]*:[0-9A-Fa-f.]*:)[0-9A-Fa-f:.]*[0-9A-Fa-f:](?![0-9A-Za-z_:]|\.[0-9A-Za-z])/g;
+
 const EXTRA_RULES: ExtraRule[] = [
   // 截断、没有 END 行的私钥块：抹到文末（完整块由共享 pem 规则处理）
   {
@@ -81,6 +88,48 @@ const EXTRA_RULES: ExtraRule[] = [
     re: /\b(?:set-)?cookie["']?\s*[:=]\s*(?:"((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)'|([^\n"']+))/dgi,
     group: -1,
     replacement: '<cookie>',
+  },
+  // Telegram bot token：<bot id>:<35 位密钥>（URL 里常以 /bot 开头）
+  {
+    re: /(?<![0-9])\d{6,12}:(?:AA[A-Za-z0-9_-]{30,}|[A-Za-z0-9_-]{35})(?![A-Za-z0-9_-])/g,
+    replacement: '<token>',
+  },
+  // Google OAuth access token
+  {
+    re: /(?<![A-Za-z0-9_-])ya29\.[A-Za-z0-9_-]{20,}/g,
+    replacement: '<token>',
+  },
+  // Slack incoming webhook：路径本身就是凭据
+  {
+    re: /\bhooks\.slack(?:-gov)?\.com\/((?:services|workflows|triggers)\/[A-Za-z0-9_/-]+)/dgi,
+    group: 1,
+    replacement: '<token>',
+  },
+  // 用户名为空的 URL 密码：redis://:pw@host（有用户名的由共享规则处理）
+  {
+    re: /\b[a-z][a-z0-9+.-]*:\/\/:([^@\s/?#]+)@/dgi,
+    group: 1,
+    replacement: '<password>',
+  },
+  // GitHub noreply 邮箱：<用户 id>+<登录名>@users.noreply.github.com
+  {
+    re: /(?<![A-Za-z0-9._%+-])\d+\+[A-Za-z0-9-]+@users\.noreply\.github\.com\b/gi,
+    replacement: '<email>',
+  },
+  // 带横线 / 空格分组的大陆手机号：138-1234-5678、138 1234 5678（连写的由共享规则处理）
+  {
+    re: /(?<![\w+-])1[3-9]\d([- ])\d{4}\1\d{4}(?![\w-])/g,
+    replacement: '<phone>',
+  },
+  // IPv6：与 IPv4 口径一致，只放过回环 ::1 与未指定地址 ::
+  {
+    re: IPV6_CANDIDATE,
+    replacement: (m) => {
+      // 不带数字的（a::b、dead::beef）多半是代码里的作用域符号，不当地址
+      if (isIP(m[0]) !== 6 || !/\d/.test(m[0])) return null;
+      const loopbackOrUnspecified = /^[0:]*:0*1$/.test(m[0]) || /^[0:]+$/.test(m[0]);
+      return loopbackOrUnspecified ? null : '<ip>';
+    },
   },
   // URL 查询里的凭据参数：token、key、sig、signature、secret、password、auth、credential、session
   {

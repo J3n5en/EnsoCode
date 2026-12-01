@@ -17,11 +17,16 @@ import { parseProviderHeaders } from '@shared/providers/providerHeaders';
 import type { ModelApiKind } from '@shared/types/llm';
 import { version } from '../../../package.json';
 import { withSseEofFlush } from '../../agent/sseEofFlush';
-import { assertCanSpend, recordSpend, type SpendPurpose } from './budget';
+import { recordSpend, reserveSpend, type SpendPurpose } from './budget';
 import { appDataDir } from './paths';
 import { redact, redactDeep } from './redact';
 
 export const LOCAL_ONLY_ENV = 'ENSO_SECRETARY_AUDIT_LOCAL_ONLY';
+
+/** LOCAL_ONLY 开关：1 / true / yes（不分大小写）都算开 */
+export function localOnlyEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return /^(?:1|true|yes)$/i.test((env[LOCAL_ONLY_ENV] ?? '').trim());
+}
 
 /** Node 侧 pi-ai 能直接调用的协议；cursor-sdk / typesafe 等需要宿主适配层的不支持 */
 const DIRECT_APIS: readonly ModelApiKind[] = [
@@ -35,7 +40,7 @@ const isDirectApi = (value: unknown): value is ModelApiKind =>
 
 export class LocalOnlyRefused extends Error {
   constructor() {
-    super(`${LOCAL_ONLY_ENV}=1：本次运行只允许本地处理，拒绝向模型发送任何内容`);
+    super(`${LOCAL_ONLY_ENV} 已开启：本次运行只允许本地处理，拒绝向模型发送任何内容`);
     this.name = 'LocalOnlyRefused';
   }
 }
@@ -281,72 +286,98 @@ const defaultDeps: ModelClientDeps = {
   now: () => performance.now(),
 };
 
+/** 调用直接抛出的异常（网络错误等）可能回显请求内容：只留脱敏后的名字与文本，不带原 stack/cause */
+function redactedError(error: unknown): Error {
+  const name = error instanceof Error && error.name ? error.name : 'Error';
+  const message = error instanceof Error ? error.message : String(error);
+  const out = new Error(`模型调用失败：${redact(message)}`);
+  out.name = redact(name);
+  return out;
+}
+
 export function createModelClient(deps: Partial<ModelClientDeps> = {}) {
   const d: ModelClientDeps = { ...defaultDeps, ...deps };
   return async function complete(request: CompleteRequest): Promise<CompleteResult> {
-    if (process.env[LOCAL_ONLY_ENV] === '1') throw new LocalOnlyRefused();
+    if (localOnlyEnabled()) throw new LocalOnlyRefused();
     const payload = redactPayload(request);
     const redactedPayloadHash = payloadHash(payload, request.maxTokens);
     const { model, apiKey, label } = d.resolveModel();
     const estimate = estimateCostUsd(payload, request.maxTokens, model.cost);
-    assertCanSpend(estimate, request.softCapUsd, request.purpose);
+    // 检查与预占同步完成；记账后（或出错时）在 finally 里释放
+    const reservation = reserveSpend(estimate, request.softCapUsd, request.purpose);
+    try {
+      return await send();
+    } finally {
+      reservation.release();
+    }
 
-    const context: Context = {
-      systemPrompt: payload.system,
-      messages: toPiMessages(payload.messages, model),
-      ...(payload.tools?.length ? { tools: payload.tools as Tool[] } : {}),
-    };
-    const key = routingKey(request.runId);
-    const started = d.now();
-    const response = await d.call(model, context, {
-      apiKey,
-      maxTokens: request.maxTokens,
-      ...(model.api === 'openai-responses'
-        ? {
-            onPayload: (body: unknown) => {
-              const obj = record(body);
-              if (!obj || obj.prompt_cache_key !== undefined) return undefined;
-              return { ...obj, prompt_cache_key: key };
-            },
-            fetch: withSseEofFlush(globalThis.fetch.bind(globalThis)),
-          }
-        : {}),
-    });
-    const latencyMs = Math.round(d.now() - started);
-    const usage: CompleteUsage = {
-      input: response.usage?.input ?? 0,
-      output: response.usage?.output ?? 0,
-      cacheRead: response.usage?.cacheRead ?? 0,
-      cacheWrite: response.usage?.cacheWrite ?? 0,
-      cost: response.usage?.cost?.total ?? 0,
-    };
-    // 失败的请求也可能已计费：有 usage 就记账
-    if (usage.cost > 0 || response.stopReason !== 'error') {
-      recordSpend({
-        runId: request.runId,
-        purpose: request.purpose,
+    async function send(): Promise<CompleteResult> {
+      const context: Context = {
+        systemPrompt: payload.system,
+        messages: toPiMessages(payload.messages, model),
+        ...(payload.tools?.length ? { tools: payload.tools as Tool[] } : {}),
+      };
+      const key = routingKey(request.runId);
+      const started = d.now();
+      let response: AssistantMessage;
+      try {
+        response = await d.call(model, context, {
+          apiKey,
+          maxTokens: request.maxTokens,
+          ...(model.api === 'openai-responses'
+            ? {
+                onPayload: (body: unknown) => {
+                  const obj = record(body);
+                  if (!obj || obj.prompt_cache_key !== undefined) return undefined;
+                  return { ...obj, prompt_cache_key: key };
+                },
+                fetch: withSseEofFlush(globalThis.fetch.bind(globalThis)),
+              }
+            : {}),
+        });
+      } catch (error) {
+        throw redactedError(error);
+      }
+      return finish(response, started);
+    }
+
+    function finish(response: AssistantMessage, started: number): CompleteResult {
+      const latencyMs = Math.round(d.now() - started);
+      const usage: CompleteUsage = {
+        input: response.usage?.input ?? 0,
+        output: response.usage?.output ?? 0,
+        cacheRead: response.usage?.cacheRead ?? 0,
+        cacheWrite: response.usage?.cacheWrite ?? 0,
+        cost: response.usage?.cost?.total ?? 0,
+      };
+      // 失败的请求也可能已计费：有 usage 就记账
+      if (usage.cost > 0 || response.stopReason !== 'error') {
+        recordSpend({
+          runId: request.runId,
+          purpose: request.purpose,
+          model: label,
+          cost: usage.cost,
+          inputTokens: usage.input + usage.cacheRead + usage.cacheWrite,
+          outputTokens: usage.output,
+        });
+      }
+      if (response.stopReason === 'error' || response.stopReason === 'aborted') {
+        // 错误文本可能回显请求内容，再脱敏一次
+        throw new Error(`模型调用失败：${redact(response.errorMessage ?? response.stopReason)}`);
+      }
+      return {
+        message: {
+          content: response.content.filter(
+            (p) => p.type === 'text' || p.type === 'toolCall' || p.type === 'thinking'
+          ) as AuditPart[],
+          stopReason: response.stopReason,
+        },
+        usage,
         model: label,
-        cost: usage.cost,
-        inputTokens: usage.input + usage.cacheRead + usage.cacheWrite,
-        outputTokens: usage.output,
-      });
+        latencyMs,
+        redactedPayloadHash,
+      };
     }
-    if (response.stopReason === 'error' || response.stopReason === 'aborted') {
-      // 错误文本可能回显请求内容，再脱敏一次
-      throw new Error(`模型调用失败：${redact(response.errorMessage ?? response.stopReason)}`);
-    }
-    return {
-      message: {
-        content: response.content.filter(
-          (p) => p.type === 'text' || p.type === 'toolCall' || p.type === 'thinking'
-        ) as AuditPart[],
-        stopReason: response.stopReason,
-      },
-      usage,
-      model: label,
-      latencyMs,
-      redactedPayloadHash,
-    };
   };
 }
 

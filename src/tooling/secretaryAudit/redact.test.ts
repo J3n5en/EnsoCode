@@ -27,11 +27,24 @@ describe('redact: 凭据', () => {
     ['中文密码', '密码是 Xy7!kq92zz', '<password>'],
     ['Cookie 头', 'Cookie: sid=abc123def456; theme=dark', '<cookie>'],
     ['Set-Cookie', 'Set-Cookie: session=zzz999yyy; HttpOnly', '<cookie>'],
+    ['Telegram bot token', `bot ${fake('7123456789:AA', 'Hf3k', 9)} ok`, '<token>'],
+    [
+      'Telegram bot URL',
+      `https://api.telegram.org/bot${fake('7123456789:AA', 'Hf3k', 9)}/getMe`,
+      '<token>',
+    ],
+    ['Google OAuth', `auth ${fake('ya' + '29.', 'a0Af', 8)} x`, '<token>'],
+    [
+      'Slack webhook',
+      `post https://hooks.slack.com/services/T0${fake('', 'ABCD', 2)}/B0${fake('', 'EFGH', 2)}/${fake('', 'Ab3x', 6)}`,
+      '<token>',
+    ],
+    ['空用户名 URL 密码', 'redis://:hunter2hunter2@cache.example.com:6379/0', '<password>'],
   ])('%s', (_name, input, placeholder) => {
     const out = redact(input);
     expect(out).toContain(placeholder);
     expect(out).not.toMatch(
-      /Ab3xAb3x|Zz9yZz9y|12ab12ab|ABCDABCD|hbGchbGc|abcdefghijklmnop|dXNlcjpw|q1w2e3r4|hunter2|9f8e7d6c|Xy7!kq92|abc123def|zzz999/
+      /Ab3xAb3x|Zz9yZz9y|12ab12ab|ABCDABCD|EFGHEFGH|Hf3kHf3k|a0Afa0Af|hbGchbGc|abcdefghijklmnop|dXNlcjpw|q1w2e3r4|hunter2|9f8e7d6c|Xy7!kq92|abc123def|zzz999/
     );
   });
 
@@ -76,6 +89,32 @@ describe('redact: 主机、地址与个人信息', () => {
       'mail jason.w@corp.io, tel 13812345678 / +86 138 1234 5678 / +1 415 555 2671'
     );
     expect(out).toBe('mail <email>, tel <phone> / <phone> / <phone>');
+  });
+
+  it('带横线 / 空格分组的大陆手机号；分组不对或紧贴字母数字的不算', () => {
+    expect(redact('tel 138-1234-5678 或 159 8765 4321。')).toBe('tel <phone> 或 <phone>。');
+    for (const keep of ['138-12345-678', 'a138-1234-5678', '138-1234 5678', '238-1234-5678']) {
+      expect(redact(keep)).toBe(keep);
+    }
+  });
+
+  it('公网 IPv6 与公网 IPv4 口径一致；回环 ::1、未指定 ::、代码作用域符号不抹', () => {
+    expect(
+      redact('v6 2408:8207:1851:8a10:1c2d:3e4f:5a6b:7c8d, [240e:3b4::2]:443 and ::ffff:8.8.8.8.')
+    ).toBe('v6 <ip>, [<ip>]:443 and <ip>.');
+    for (const keep of [
+      'http://[::1]:8080/ and 0:0:0:0:0:0:0:1 and ::',
+      'std::vector<int> a::b dead::beef Foo::bar',
+      'time 12:34:56, mac aa:bb:cc:dd:ee:ff, ratio 1:2:3',
+    ]) {
+      expect(redact(keep)).toBe(keep);
+    }
+  });
+
+  it('GitHub noreply 邮箱（用户 id + 登录名）', () => {
+    expect(redact('Co-authored-by: Foo <12345678+foologin@users.noreply.github.com>')).toBe(
+      'Co-authored-by: Foo <<email>>'
+    );
   });
 
   it('本机用户目录归一化为 ~', () => {

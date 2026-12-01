@@ -9,6 +9,8 @@ import {
   ledgerPath,
   readLedger,
   recordSpend,
+  reservedSpend,
+  reserveSpend,
   totalSpent,
 } from './budget';
 
@@ -84,5 +86,30 @@ describe('assertCanSpend', () => {
   it('软上限再宽也挡不住全局上限', () => {
     spend('judge', 37.5);
     expect(() => assertCanSpend(1, 100, 'replay')).toThrow(/全局预算不足/);
+  });
+});
+
+describe('reserveSpend（进程内预占）', () => {
+  it('在途预占计入全局与同用途检查，释放后额度回来；重复释放无副作用', () => {
+    const a = reserveSpend(20, undefined, 'replay');
+    const b = reserveSpend(8, 28, 'replay');
+    expect(reservedSpend()).toBe(28);
+    expect(reservedSpend('replay')).toBe(28);
+    expect(reservedSpend('judge')).toBe(0);
+    expect(() => reserveSpend(11, 100, 'judge')).toThrow(/全局预算不足/);
+    const c = reserveSpend(1, 4, 'judge');
+    expect(() => reserveSpend(1, 28, 'replay')).toThrow(/replay 软上限不足/);
+    a.release();
+    a.release();
+    expect(reservedSpend('replay')).toBe(8);
+    b.release();
+    c.release();
+    expect(reservedSpend()).toBe(0);
+  });
+
+  it('被拒的预占不留在途额度', () => {
+    spend('judge', 37.5);
+    expect(() => reserveSpend(1, 100, 'judge')).toThrow(BudgetExceeded);
+    expect(reservedSpend()).toBe(0);
   });
 });

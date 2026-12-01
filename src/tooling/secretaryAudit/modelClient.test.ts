@@ -3,11 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Api, AssistantMessage, Context, Model } from '@earendil-works/pi-ai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BudgetExceeded, readLedger, recordSpend } from './budget';
+import { BudgetExceeded, readLedger, recordSpend, reservedSpend, totalSpent } from './budget';
 import {
   type CompleteRequest,
   createModelClient,
   LocalOnlyRefused,
+  localOnlyEnabled,
   ModelConfigError,
   resolveDefaultModel,
 } from './modelClient';
@@ -153,6 +154,55 @@ describe('modelClient.complete', () => {
     const { complete, call } = client();
     await expect(complete(request())).rejects.toBeInstanceOf(LocalOnlyRefused);
     expect(call).not.toHaveBeenCalled();
+  });
+
+  it('LOCAL_ONLY 接受 1 / true / yes（不分大小写），其他值不算', async () => {
+    for (const on of ['1', 'true', 'TRUE', 'yes', ' Yes ']) {
+      expect(localOnlyEnabled({ ENSO_SECRETARY_AUDIT_LOCAL_ONLY: on })).toBe(true);
+    }
+    for (const off of [undefined, '', '0', 'false', 'no', 'on']) {
+      expect(localOnlyEnabled({ ENSO_SECRETARY_AUDIT_LOCAL_ONLY: off })).toBe(false);
+    }
+    process.env.ENSO_SECRETARY_AUDIT_LOCAL_ONLY = 'true';
+    const { complete, call } = client();
+    await expect(complete(request())).rejects.toBeInstanceOf(LocalOnlyRefused);
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('并发调用：在途预占计入检查，账本不会冲破上限，结束后预占清零', async () => {
+    // maxTokens 450k × $20/M ≈ 估算 $9.0016/次；实际每次花 $9
+    const call = vi.fn(
+      () => new Promise<AssistantMessage>((resolve) => setTimeout(() => resolve(reply(9)), 20))
+    );
+    const { complete } = client(call as never);
+    const results = await Promise.allSettled(
+      Array.from({ length: 6 }, () => complete(request({ maxTokens: 450_000, softCapUsd: 1000 })))
+    );
+    const fulfilled = results.filter((r) => r.status === 'fulfilled');
+    const rejected = results.filter((r) => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(4);
+    expect(rejected.every((r) => r.reason instanceof BudgetExceeded)).toBe(true);
+    expect(call).toHaveBeenCalledTimes(4);
+    expect(totalSpent()).toBe(36);
+    expect(totalSpent()).toBeLessThanOrEqual(40);
+    expect(reservedSpend()).toBe(0);
+  });
+
+  it('call 直接抛出的异常：文本脱敏后再抛，保留错误名，预占释放', async () => {
+    const boom = new TypeError(
+      `fetch failed for 13812345678 at /Users/alice/x, key sk-${'Ab3x'.repeat(8)}`
+    );
+    const { complete } = client(vi.fn(async () => Promise.reject(boom)) as never);
+    const error = (await complete(request()).then(
+      () => null,
+      (e: unknown) => e
+    )) as Error;
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).toBe('TypeError');
+    expect(error.message).toBe('模型调用失败：fetch failed for <phone> at ~/x, key <api-key>');
+    expect(String(error.stack)).not.toMatch(/13812345678|alice|Ab3xAb3x/);
+    expect(reservedSpend()).toBe(0);
+    expect(readLedger()).toEqual([]);
   });
 
   it('预算不足时在调用前抛 BudgetExceeded，不调用模型、不记账', async () => {
