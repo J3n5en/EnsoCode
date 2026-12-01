@@ -3832,8 +3832,9 @@ export function accountProxiesForWorker(): Record<string, ProviderProxyConfig> {
   return out;
 }
 
-export function accountProxyFromSettings(_accountKey: string): ProviderProxyConfig | undefined {
-  return undefined;
+/** Main 自己的订阅 runtime 按账号现查设置，与下发给 worker 的是同一张表 */
+export function accountProxyFromSettings(accountKey: string): ProviderProxyConfig | undefined {
+  return accountProxiesForWorker()[accountKey];
 }
 
 /** 把目录快照和自定义 provider 注册信息推给 worker。worker 未就绪时丢掉，ready 时会再推一次。 */
