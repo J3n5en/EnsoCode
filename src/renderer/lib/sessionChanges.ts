@@ -129,21 +129,19 @@ export function aggregateSessionChanges(input: {
     list.push(tool);
   }
 
-  // 旧快照按 apply_patch 的原始写法落盘（绝对路径、反斜杠）：读入时统一到归一化 key，
-  // 并让已确认的字符串快照压过 null 标记，迁移不会把已知基线降级成未知。
+  // 旧快照按 apply_patch 的原始写法落盘（绝对路径、反斜杠）：读入时统一到归一化 key。
+  // 旧 key 按首次出现的顺序写入，先出现的那条才是会话初始状态；后来的字符串只是中途状态。
+  // 先出现的 null 若是旧逻辑误判，下面按时间线重算会撤销它。
   const snapshots: SessionChangeSnapshots = {};
   for (const [key, value] of Object.entries(input.snapshots)) {
     const path = normalizeChangePath(key, input.workspaceRoot);
-    if (!Object.hasOwn(snapshots, path) || (snapshots[path] === null && value !== null)) {
-      snapshots[path] = value;
-    }
+    if (!Object.hasOwn(snapshots, path)) snapshots[path] = value;
   }
 
   const files: SessionChangeFile[] = [];
   const incompletePaths = new Set<string>();
   for (const [path, tools] of byPath) {
     const current = currentTextOf(path, tools, input.currentByPath);
-    const edits = tools.flatMap((tool) => tool.edits ?? []);
     const changes = tools.flatMap((tool) => (tool.fileChange ? [tool.fileChange] : []));
     const lastOperation = [...tools]
       .reverse()
@@ -151,19 +149,31 @@ export function aggregateSessionChanges(input: {
     const lastChange = lastOperation?.fileChange ?? null;
     const firstTexts = changes[0] ? usableTexts(changes[0]) : null;
     const lastTexts = lastChange ? usableTexts(lastChange) : null;
-    const editsTruncated = edits.some(blockTruncated);
     const snapshot = snapshots[path];
 
-    // 基线 = 会话开始时该文件的内容。字符串快照最权威；没有快照时只用时间线里第一笔
-    // 能完整还原的内容，中途的 oldText 不能冒充会话初始状态。
+    // 基线 = 会话开始时该文件的内容。字符串快照最权威；否则从第一笔 apply_patch 之前的状态
+    // （它自己记下的 oldText，没有 apply_patch 就是当前全文）倒推掉在它之前的 edit。
+    // 中途的 oldText 不能冒充会话初始状态，倒推也不能跨过 apply_patch。
+    const firstChangeIndex = tools.findIndex((tool) => tool.fileChange);
+    const leading = firstChangeIndex === -1 ? tools : tools.slice(0, firstChangeIndex);
+    const leadingEdits = leading.flatMap((tool) => tool.edits ?? []);
+    const anchor = changes[0]
+      ? changes[0].type === 'add'
+        ? ''
+        : (firstTexts?.oldText ?? null)
+      : typeof current === 'string'
+        ? current
+        : null;
+    const baselineTruncated =
+      (changes[0] != null && changes[0].type !== 'add' && firstTexts?.oldText == null) ||
+      leadingEdits.some(blockTruncated);
     let oldText: string | null = typeof snapshot === 'string' ? snapshot : null;
-    // 全新文件的基线就是空文件；截断只让预览变短，不该把这类路径判成基线不可知
-    if (oldText == null && changes[0]?.type === 'add') oldText = '';
-    if (oldText == null && firstTexts != null) oldText = firstTexts.oldText;
-    if (oldText == null) {
-      if (!editsTruncated && edits.length > 0 && typeof current === 'string')
-        oldText = reconstructOld(current, edits);
-      else if (edits.length === 0 && tools.some((tool) => tool.writeContent != null)) oldText = '';
+    if (oldText == null && !baselineTruncated) {
+      if (leadingEdits.length > 0)
+        oldText = anchor == null ? null : reconstructOld(anchor, leadingEdits);
+      else if (leading.some((tool) => tool.writeContent != null)) oldText = '';
+      // 全新文件的基线就是空文件；截断只让预览变短，不该把这类路径判成基线不可知
+      else oldText = anchor;
     }
 
     const newText: string | null =
@@ -173,10 +183,6 @@ export function aggregateSessionChanges(input: {
 
     // 旧逻辑把「只有新文本被截断」也写成 null；只要这次能算出完整基线就撤销它
     if (oldText == null) {
-      const baselineTruncated =
-        changes[0] != null
-          ? changes[0].type !== 'add' && firstTexts?.oldText == null
-          : editsTruncated;
       if (snapshot === undefined && baselineTruncated) snapshots[path] = null;
       if (snapshot === null || baselineTruncated) incompletePaths.add(path);
       continue;
