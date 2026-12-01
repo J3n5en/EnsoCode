@@ -304,6 +304,37 @@ describe('deletesTempRoot', () => {
     }
   });
 
+  it('路径段经花括号或点通配展开成 ..、或夹 . 段/空引号时仍按回到 Temp 根拦截', () => {
+    for (const command of [
+      // 明确前缀通配后接能展开成 .. 的段：bash 3.2 下 abcd*/{..,}/* 即 Temp 根全部内容
+      'cd /tmp && rm -rf abcd*/{..,}/*',
+      'cd /tmp && rm -rf abcd{x,y}/{..,}/*',
+      'cd /tmp && rm -rf abcd*/.?/*',
+      'rm -rf /tmp/abcd*/{..,}/*',
+      'rm -rf /tmp/abcd*/.[.]/*',
+      'rm -rf /tmp/x/{..,}/*',
+      'cd /tmp && rm -rf x/{..,}/*',
+      // . 段不改变层级
+      'rm -rf /tmp/./*',
+      'rm -rf /tmp//./*',
+      'rm -rf /tmp/./.',
+      'cd /tmp && rm -rf ././*',
+      // 空引号拆开的路径段
+      'rm -rf /tmp/abc""/../*',
+      "rm -rf /tmp/''/*",
+    ]) {
+      expect(deletesTempRoot(command), command).toBe(true);
+    }
+    for (const command of [
+      'rm -rf /tmp/abcd/.[!.]*',
+      'rm -rf /tmp/abcd/..?*',
+      'rm -rf /tmp/./emily_*.cjs',
+      'cd /tmp && rm -rf ./emily_{a,b}/cache',
+    ]) {
+      expect(deletesTempRoot(command), command).toBe(false);
+    }
+  });
+
   it('会话子目录内删除、只读访问与无关命令放行', () => {
     for (const command of [
       'Remove-Item $env:TEMP\\enso\\abc -Recurse -Force',
