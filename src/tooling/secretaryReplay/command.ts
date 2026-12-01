@@ -20,7 +20,6 @@ import {
   resolveDefaultModel,
 } from '../secretaryAudit/modelClient';
 import { appDataDir, auditDir } from '../secretaryAudit/paths';
-import { redact } from '../secretaryAudit/redact';
 import {
   applyRules,
   assessCritical,
@@ -43,11 +42,12 @@ import {
   resolveSessionFile,
   rulesHistory,
 } from './load';
-import { prepareSample, type RunDeps, runReplay } from './run';
+import { prepareSample, type RunDeps, runReplay, scoreSample } from './run';
 import {
   DEFAULT_MAX_DEVIATION,
   DEFAULT_RECALL_FLOOR,
   type Expectation,
+  type ScoredSample,
   scoreReplay,
 } from './score';
 import { compareScorecards, renderScorecardMarkdown, type Scorecard } from './scorecard';
@@ -59,7 +59,7 @@ import {
   stratifiedSample,
   turnKind,
 } from './split';
-import type { Split } from './types';
+import type { SampleResult, Split } from './types';
 
 export const REPLAY_SOFT_CAP_USD = 28;
 const MAX_TOKENS = 2048;
@@ -420,62 +420,109 @@ async function runCommand(argv: string[]): Promise<number> {
         );
     },
   });
+  const card = writeRun({
+    ws,
+    outDir,
+    runId,
+    split,
+    createdAt: new Date().toISOString(),
+    model: outcome.scored.find((s) => s.result.model)?.result.model ?? model,
+    sampleKeys: samples.map((turn) => turn.key),
+    scored: outcome.scored,
+    hostFilter: host.name,
+    maxDeviation,
+    recallFloor,
+    compareId: flag(argv, '--compare'),
+  });
+  if (outcome.stoppedBy)
+    console.error(
+      `提前停止（已完成 ${outcome.scored.length}/${samples.length}）：${outcome.stoppedBy}`
+    );
+  printSummary(card, outDir);
+  return outcome.stoppedBy ? 3 : 0;
+}
+
+const RESULTS_VERSION = 2;
+
+interface ResultRow {
+  v: number;
+  result: SampleResult;
+}
+
+function writeRun(input: {
+  ws: Workspace;
+  outDir: string;
+  runId: string;
+  split: Split;
+  createdAt: string;
+  model: string | null;
+  sampleKeys: string[];
+  scored: ScoredSample[];
+  hostFilter: string | null;
+  maxDeviation: number;
+  recallFloor: number;
+  compareId: string | undefined;
+  rescoredAt?: string;
+}): Scorecard {
+  // 完整结果只落在 AUDIT（本机私有），供规则/金标更新后不调模型重算
   writeFileSync(
-    path.join(outDir, 'results.jsonl'),
-    outcome.scored
+    path.join(input.outDir, 'results.jsonl'),
+    input.scored
       .map((s) =>
         JSON.stringify({
-          ...s.result,
-          finalText: redact(s.result.finalText).slice(0, 300),
-          tools: s.result.tools.map((tool) => ({ name: tool.name, source: tool.source })),
+          v: RESULTS_VERSION,
+          result: s.result,
           expected: s.expected,
           critical: s.critical,
           criticalMissed: s.criticalMissed,
           historical: s.historical,
         })
       )
-      .join('\n') + (outcome.scored.length ? '\n' : '')
+      .join('\n') + (input.scored.length ? '\n' : '')
   );
-  const metrics = scoreReplay(outcome.scored, { maxDeviation, recallFloor });
+  const metrics = scoreReplay(input.scored, {
+    maxDeviation: input.maxDeviation,
+    recallFloor: input.recallFloor,
+  });
   const promptHashes: Record<string, string[]> = {};
-  for (const member of [...new Set(samples.map((turn) => turn.member))].sort())
-    promptHashes[member] = [promptHashOf(ws.envFor(member))];
+  for (const member of [...new Set(input.scored.map((s) => s.result.member))].sort())
+    promptHashes[member] = [promptHashOf(input.ws.envFor(member))];
   const card: Scorecard = {
     version: 1,
-    runId,
-    createdAt: new Date().toISOString(),
+    runId: input.runId,
+    createdAt: input.createdAt,
+    ...(input.rescoredAt ? { rescoredAt: input.rescoredAt } : {}),
     tier: 'A',
-    split,
-    model: outcome.scored.find((s) => s.result.model)?.result.model ?? model,
+    split: input.split,
+    model: input.model,
     promptHashes,
-    samples: outcome.scored.length,
+    samples: input.scored.length,
     sampleSetHash: createHash('sha256')
-      .update(samples.map((turn) => turn.key).join('\n'))
+      .update(input.sampleKeys.join('\n'))
       .digest('hex')
       .slice(0, 12),
-    hostFilter: host.name,
+    hostFilter: input.hostFilter,
     options: {
-      maxDeviation,
-      recallFloor,
+      maxDeviation: input.maxDeviation,
+      recallFloor: input.recallFloor,
       historyTurns: HISTORY_TURNS,
       historyTokenLimit: HISTORY_TOKEN_LIMIT,
     },
     metrics,
     compare: null,
   };
-  const compareId = flag(argv, '--compare');
-  const previous = compareId
-    ? readJson<Scorecard>(path.join(runsDir(), compareId, 'scorecard.json'))
-    : previousScorecard(split, runId);
-  if (compareId && !previous) console.warn(`找不到对比运行 ${compareId}，跳过对比`);
+  const previous = input.compareId
+    ? readJson<Scorecard>(path.join(runsDir(), input.compareId, 'scorecard.json'))
+    : previousScorecard(input.split, input.runId);
+  if (input.compareId && !previous) console.warn(`找不到对比运行 ${input.compareId}，跳过对比`);
   if (previous) card.compare = compareScorecards(card, previous);
-  writeJson(path.join(outDir, 'scorecard.json'), card);
-  const md = renderScorecardMarkdown(card);
-  writeFileSync(path.join(outDir, 'scorecard.md'), md);
-  if (outcome.stoppedBy)
-    console.error(
-      `提前停止（已完成 ${outcome.scored.length}/${samples.length}）：${outcome.stoppedBy}`
-    );
+  writeJson(path.join(input.outDir, 'scorecard.json'), card);
+  writeFileSync(path.join(input.outDir, 'scorecard.md'), renderScorecardMarkdown(card));
+  return card;
+}
+
+function printSummary(card: Scorecard, outDir: string): void {
+  const metrics = card.metrics;
   console.log(
     [
       `成绩单：${path.join(outDir, 'scorecard.md')}`,
@@ -484,7 +531,86 @@ async function runCommand(argv: string[]): Promise<number> {
       `本次花费 $${metrics.cost.spentUsd.toFixed(4)}；每样本 p50 $${(metrics.cost.perSampleP50Usd ?? 0).toFixed(4)} p90 $${(metrics.cost.perSampleP90Usd ?? 0).toFixed(4)}；耗时 p50 ${metrics.speed.latencyP50Ms ?? 'n/a'}ms p90 ${metrics.speed.latencyP90Ms ?? 'n/a'}ms`,
     ].join('\n')
   );
-  return outcome.stoppedBy ? 3 : 0;
+}
+
+/** 旧格式（v1）结果：工具只留了名字、正文脱敏截断；规则只看工具名与反应，够重算 */
+export function parseResultRow(line: string): SampleResult | null {
+  try {
+    const row = JSON.parse(line) as Partial<ResultRow> & Record<string, unknown>;
+    if (row.v === RESULTS_VERSION && row.result) return row.result;
+    if (typeof row.key === 'string' && typeof row.decision === 'string') {
+      const { expected, critical, criticalMissed, historical, ...rest } = row;
+      void expected;
+      void critical;
+      void criticalMissed;
+      void historical;
+      const result = rest as unknown as SampleResult;
+      return {
+        ...result,
+        tools: (result.tools ?? []).map((tool) => ({ ...tool, args: tool.args ?? {} })),
+      };
+    }
+  } catch {}
+  return null;
+}
+
+/**
+ * replay rescore <runId>：只按当前规则 / 金标 / 规则抽检结果重算已保存的回放结果，不调模型。
+ * 旧成绩单备份为 scorecard.<时间>.json；对比默认仍是同切分的上一次运行。
+ */
+async function rescore(argv: string[]): Promise<number> {
+  const runId = argv.find((arg) => !arg.startsWith('--'));
+  if (!runId) {
+    console.error(
+      '用法：replay rescore <runId> [--max-deviation n] [--recall-floor x] [--compare id]'
+    );
+    return 2;
+  }
+  const outDir = path.join(runsDir(), runId);
+  const old = readJson<Scorecard>(path.join(outDir, 'scorecard.json'));
+  const resultsFile = path.join(outDir, 'results.jsonl');
+  if (!old || !existsSync(resultsFile)) {
+    console.error(`找不到运行 ${runId} 的 scorecard.json / results.jsonl`);
+    return 1;
+  }
+  const ws = openWorkspace();
+  const deps = baseDeps(ws);
+  const results = readFileSync(resultsFile, 'utf8')
+    .split('\n')
+    .filter((line) => line.trim())
+    .map(parseResultRow)
+    .filter((r): r is SampleResult => r !== null);
+  const scored: ScoredSample[] = [];
+  let missing = 0;
+  for (const result of results) {
+    const original = ws.byKey.get(result.key);
+    if (!original) {
+      missing += 1;
+      continue;
+    }
+    scored.push(scoreSample(original, result, deps.rulesHistory(original), deps));
+  }
+  if (missing > 0) console.warn(`${missing} 个结果的回合不在抽取缓存中，已跳过`);
+  const rescoredAt = new Date().toISOString();
+  writeJson(path.join(outDir, `scorecard.${rescoredAt.replace(/[:.]/g, '-')}.json`), old);
+  const card = writeRun({
+    ws,
+    outDir,
+    runId,
+    split: old.split,
+    createdAt: old.createdAt,
+    rescoredAt,
+    model: old.model,
+    sampleKeys: results.map((r) => r.key),
+    scored,
+    hostFilter: old.hostFilter,
+    maxDeviation: numberFlag(argv, '--max-deviation', old.options.maxDeviation),
+    recallFloor: numberFlag(argv, '--recall-floor', old.options.recallFloor),
+    compareId: flag(argv, '--compare'),
+  });
+  console.log(`已重算（未调用模型），旧成绩单备份在 ${outDir}`);
+  printSummary(card, outDir);
+  return 0;
 }
 
 function fmt(value: number | null): string {
@@ -495,8 +621,10 @@ export async function run(argv: string[]): Promise<number> {
   const [sub, ...rest] = argv;
   if (sub === 'plan') return plan(rest);
   if (sub === 'run') return runCommand(rest);
+  if (sub === 'rescore') return rescore(rest);
+  if (sub === '--rescore') return rescore(rest);
   console.error(
-    '用法：replay plan [--budget 28] [--max-samples 400] | replay run --split dev|test [--limit n] [--host-filter m] [--compare id] [--max-deviation 1] [--recall-floor 0.9] [--stop-on-effect] [--dry-run]'
+    '用法：replay plan [--budget 28] [--max-samples 400] | replay run --split dev|test [--limit n] [--host-filter m] [--compare id] [--max-deviation 1] [--recall-floor 0.9] [--stop-on-effect] [--dry-run] | replay rescore <runId>'
   );
   return 2;
 }

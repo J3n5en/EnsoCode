@@ -100,6 +100,17 @@ describe('回放打分', () => {
     expect(strict.untrusted).toBe(2);
   });
 
+  it('跑满步数上限仍未收尾（未决）记为不可信', () => {
+    const m = scoreReplay([
+      sample('act', 'speak', { critical: true, criticalMissed: true }, { stepCapHit: true }),
+      sample('speak', 'speak'),
+    ]);
+    expect(m.untrusted).toBe(1);
+    expect(m.stepCapHits).toBe(1);
+    expect(m.critical.misses).toBe(0);
+    expect(m.confusion).toEqual({ tp: 1, fn: 0, fp: 0, tn: 0 });
+  });
+
   it('出错样本不进指标；源头过滤样本成本 0、不进耗时分位数', () => {
     const filtered: ScoredSample = {
       ...sample('silent', 'silent'),

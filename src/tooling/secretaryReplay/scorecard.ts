@@ -161,12 +161,14 @@ export function renderScorecardMarkdown(card: Scorecard): string {
   lines.push('');
   lines.push('## 回放可信度', '');
   lines.push(
-    `- 不可信样本（偏离步数 > ${m.maxDeviation}）：${m.untrusted}，占 ${pct(m.untrustedRate)}，不计入指标`
+    `- 不可信样本（偏离步数 > ${m.maxDeviation}，或跑满步数上限仍未收尾记「未决」）：${m.untrusted}，占 ${pct(m.untrustedRate)}，不计入指标`
   );
   lines.push(
     `- 有偏离的样本 ${m.deviation.samplesWithDeviation}（${pct(m.deviation.rate)}），偏离步数合计 ${m.deviation.totalSteps}`
   );
-  lines.push(`- 副作用桩调用 ${m.stubCalls}；触达步数上限 ${m.stepCapHits}`);
+  lines.push(
+    `- 副作用桩调用 ${m.stubCalls}；未决（跑满模型调用上限仍未写出最终文字或 silence_turn）${m.stepCapHits}`
+  );
   lines.push('');
   lines.push('## 速度与成本', '');
   lines.push('| 项 | p50 | p90 |', '| --- | --- | --- |');
@@ -203,7 +205,7 @@ export function renderScorecardMarkdown(card: Scorecard): string {
     '- 期望：有金标（AUDIT/gold/labels.jsonl 的 expect）优先用金标，否则用 P0 规则 expectedDecision；两者都判不了的样本不进混淆矩阵，只计入「判不了」。'
   );
   lines.push(
-    '- 开口/静默口径：回放写出最终文字或调了有副作用的处理类工具记为「开口」（与「开口或处理」同口径）；调 silence_turn、只回静默标记或什么都没做记为「静默」。历史反应 tools-only 同样记为开口。'
+    '- 开口/静默口径与 P0 一致：回放写出最终文字记为「开口」（reaction=speak）；调 silence_turn、只回静默标记、只调工具不写文字或什么都没做记为「静默」。历史反应同口径（tools-only 算静默）。关键事件是否漏报用 rules.assessCritical 判回放轨迹：failed 只用处理类工具处理、needs-user/ask-relay 用 session_answer 代答、ask_user/needs_user_escalate 等让用户看到的工具都算没漏。'
   );
   lines.push(
     '- 两个方向分开看：精确率衡量误报（该静默却开口），召回率衡量漏报（该开口却静默）；F0.5 只作参考。召回率低于底线（默认 0.90，可用 --recall-floor 配置）醒目标红。'
@@ -215,7 +217,7 @@ export function renderScorecardMarkdown(card: Scorecard): string {
     `- 回放偏离：只读工具按 secretaryRequestKey 命中样本回合自己的录制结果；未命中时退回同名工具最近一次结果（或返回无录制），每次记一步偏离。单个样本偏离步数 > ${m.maxDeviation}（--max-deviation 配置）标「不可信」，不计入质量指标，上面单列占比。`
   );
   lines.push(
-    '- 有副作用的工具（建会话、发送、合并、清理、待办/日程写入、记忆写入、上抛、ask_user、插件工具等）一律打桩：只记录调用、返回 ok 形状，不执行。A 档跑到第一次决策（silence_turn、最终文字或副作用工具）即停。'
+    '- 有副作用的工具（建会话、发送、合并、清理、待办/日程写入、记忆写入、上抛、ask_user、清单未声明只读的插件工具等）一律打桩：只记录调用、返回 ok 形状，不执行。A 档桩后继续，直到模型写出最终文字或调 silence_turn 才算做出决策（「开口」与 P0 同口径：reaction=speak）；每样本最多 6 次模型调用，跑满仍未收尾记「未决」并计入不可信。加 --stop-on-effect 时按「一调副作用工具即停」回放，决策记为处理（tools-only，不算开口）。插件工具用本机插件清单里的 schema 与 readOnly 声明，只读的按录制回放。'
   );
   lines.push(
     '- 上下文：当前代码的系统提示与工具 schema、该代的 <secretary-brief>、事件前同一会话文件最近 10 个回合（合计上限 15k token，超出从最旧整回合丢弃，单个历史工具结果截到 4000 字符）、该入站消息。'

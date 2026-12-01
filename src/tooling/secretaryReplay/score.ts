@@ -114,8 +114,9 @@ export interface ScoreOptions {
   recallFloor?: number;
 }
 
+/** 不可信：偏离步数超过阈值，或跑满步数上限仍未决（副作用桩之后一直不收尾） */
 export function isUntrusted(result: SampleResult, maxDeviation: number): boolean {
-  return result.deviations > maxDeviation;
+  return result.deviations > maxDeviation || result.stepCapHit;
 }
 
 export function scoreReplay(

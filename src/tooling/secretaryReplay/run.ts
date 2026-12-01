@@ -111,18 +111,33 @@ export async function runReplay(deps: RunDeps): Promise<RunOutcome> {
       stoppedBy = `${(error as Error).name}: ${(error as Error).message}`;
       break;
     }
-    const critical = deps.isCritical(original, history);
-    // 期望按回放轨迹套规则：「failed 用处理类工具处理」「needs-user 代答」这类由行为决定的例外与 P0 同口径
-    const replayed = replayedTurn(original, result);
-    const sample: ScoredSample = {
-      result,
-      expected: deps.expectedFor(replayed, history),
-      critical,
-      criticalMissed: critical && deps.criticalMissed(replayed, history),
-      historical: original.reaction,
-    };
+    const sample = scoreSample(original, result, history, deps);
     scored.push(sample);
     deps.onResult?.(sample, index, deps.samples.length);
   }
   return { scored, stoppedBy };
+}
+
+export type JudgeDeps = Pick<RunDeps, 'expectedFor' | 'isCritical' | 'criticalMissed'>;
+
+/**
+ * 给一个回放结果配上真值：关键事件看原回合；期望与漏报按回放轨迹套规则
+ * （「failed 用处理类工具处理」「needs-user 代答」这类由行为决定的例外与 P0 同口径）。
+ * 只依赖规则与金标，不调模型：规则或金标更新后可对已保存的结果重算。
+ */
+export function scoreSample(
+  original: InboundTurn,
+  result: SampleResult,
+  history: readonly InboundTurn[],
+  deps: JudgeDeps
+): ScoredSample {
+  const critical = deps.isCritical(original, history);
+  const replayed = replayedTurn(original, result);
+  return {
+    result,
+    expected: deps.expectedFor(replayed, history),
+    critical,
+    criticalMissed: critical && deps.criticalMissed(replayed, history),
+    historical: original.reaction,
+  };
 }
