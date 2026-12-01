@@ -152,6 +152,11 @@ export interface NativeWidgetSessionItem {
   status: string;
   pendingCount: number;
   unread: boolean;
+  /** 由秘书派出、接管或属于秘书自身的会话：展示该秘书的小头像 */
+  secretaryName?: string | null;
+  secretaryAvatarColor?: string | null;
+  secretaryAvatarFile?: string | null;
+  secretaryTakenOver?: boolean;
   updatedAt: number;
 }
 

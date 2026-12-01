@@ -386,6 +386,50 @@ final class EnsoCoreTests: XCTestCase {
         )
         XCTAssertEqual(merged.secretaries, secretaries)
 
+        // 托管会话的秘书头像元数据编解码与推送合入保留
+        let managedSession = EnsoWidgetSessionItem(
+            id: "s-managed",
+            title: "重构直连",
+            projectName: "enso-code",
+            status: "running",
+            pendingCount: 0,
+            unread: false,
+            secretaryName: "爱酱",
+            secretaryAvatarColor: "#7c5cff",
+            secretaryAvatarFile: "sec-default-v1-abcd.img",
+            secretaryTakenOver: true,
+            updatedAt: 1_700_000_010_000
+        )
+        let withManaged = EnsoWidgetSnapshot(
+            deviceLabel: "Mac",
+            connectionState: "online",
+            transport: "direct",
+            rttMs: 8,
+            runningCount: 1,
+            pendingCount: 0,
+            unreadCount: 0,
+            activeTitle: "重构直连",
+            activeProject: "enso-code",
+            activeSessionId: "s-managed",
+            activeStatus: "running",
+            activeDetail: nil,
+            startedAt: nil,
+            sessions: [managedSession],
+            secretaries: secretaries,
+            updatedAt: 1_700_000_010_000
+        )
+        XCTAssertTrue(store.save(withManaged))
+        let mergedManaged = store.mergePushNotification(
+            title: "重构直连",
+            body: "等待审批",
+            sessionId: "s-managed",
+            pending: true,
+            nowMs: 1_700_000_060_000
+        )
+        XCTAssertEqual(mergedManaged.sessions.first?.secretaryName, "爱酱")
+        XCTAssertEqual(mergedManaged.sessions.first?.secretaryAvatarFile, "sec-default-v1-abcd.img")
+        XCTAssertEqual(mergedManaged.sessions.first?.secretaryTakenOver, true)
+
         // App Group 头像安全校验、写入、读取与过期清理
         XCTAssertFalse(SharedWidgetStore.isValidAvatarFileName("../escape.png"))
         XCTAssertFalse(SharedWidgetStore.isValidAvatarFileName("/abs/path.png"))

@@ -11,6 +11,10 @@ public struct EnsoWidgetSessionItem: Codable, Equatable, Hashable, Sendable, Ide
     public let status: String
     public let pendingCount: Int
     public let unread: Bool
+    public let secretaryName: String?
+    public let secretaryAvatarColor: String?
+    public let secretaryAvatarFile: String?
+    public let secretaryTakenOver: Bool
     public let updatedAt: Double
 
     public init(
@@ -20,6 +24,10 @@ public struct EnsoWidgetSessionItem: Codable, Equatable, Hashable, Sendable, Ide
         status: String,
         pendingCount: Int,
         unread: Bool,
+        secretaryName: String? = nil,
+        secretaryAvatarColor: String? = nil,
+        secretaryAvatarFile: String? = nil,
+        secretaryTakenOver: Bool = false,
         updatedAt: Double
     ) {
         self.id = id
@@ -28,7 +36,32 @@ public struct EnsoWidgetSessionItem: Codable, Equatable, Hashable, Sendable, Ide
         self.status = status
         self.pendingCount = pendingCount
         self.unread = unread
+        self.secretaryName = secretaryName
+        self.secretaryAvatarColor = secretaryAvatarColor
+        self.secretaryAvatarFile = secretaryAvatarFile
+        self.secretaryTakenOver = secretaryTakenOver
         self.updatedAt = updatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, projectName, status, pendingCount, unread
+        case secretaryName, secretaryAvatarColor, secretaryAvatarFile, secretaryTakenOver
+        case updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.title = try c.decode(String.self, forKey: .title)
+        self.projectName = try c.decode(String.self, forKey: .projectName)
+        self.status = try c.decode(String.self, forKey: .status)
+        self.pendingCount = try c.decode(Int.self, forKey: .pendingCount)
+        self.unread = try c.decode(Bool.self, forKey: .unread)
+        self.secretaryName = try c.decodeIfPresent(String.self, forKey: .secretaryName)
+        self.secretaryAvatarColor = try c.decodeIfPresent(String.self, forKey: .secretaryAvatarColor)
+        self.secretaryAvatarFile = try c.decodeIfPresent(String.self, forKey: .secretaryAvatarFile)
+        self.secretaryTakenOver = try c.decodeIfPresent(Bool.self, forKey: .secretaryTakenOver) ?? false
+        self.updatedAt = try c.decode(Double.self, forKey: .updatedAt)
     }
 }
 
@@ -366,6 +399,10 @@ public final class SharedWidgetStore: @unchecked Sendable {
                 status: pending ? "waiting" : "idle",
                 pendingCount: pending ? max(1, old.pendingCount) : old.pendingCount,
                 unread: true,
+                secretaryName: old.secretaryName,
+                secretaryAvatarColor: old.secretaryAvatarColor,
+                secretaryAvatarFile: old.secretaryAvatarFile,
+                secretaryTakenOver: old.secretaryTakenOver,
                 updatedAt: nowMs
             )
             nextSessions.remove(at: idx)

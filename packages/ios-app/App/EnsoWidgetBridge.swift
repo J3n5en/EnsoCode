@@ -40,7 +40,10 @@ final class EnsoWidgetBridge {
         lastSnapshot = snapshot
         _ = SharedWidgetStore.shared.save(snapshot)
         if hasExplicitSecretaries {
-            let keepFiles = Set(snapshot.secretaries.compactMap(\.avatarFile))
+            var keepFiles = Set(snapshot.secretaries.compactMap(\.avatarFile))
+            for file in snapshot.sessions.compactMap(\.secretaryAvatarFile) {
+                keepFiles.insert(file)
+            }
             SharedWidgetStore.shared.pruneAvatars(keeping: keepFiles)
         }
 
@@ -109,8 +112,7 @@ final class EnsoWidgetBridge {
             || old.activeTitle != new.activeTitle
             || old.activeStatus != new.activeStatus
             || old.activeDetail != new.activeDetail
-            || old.sessions.count != new.sessions.count
-            || old.sessions.first != new.sessions.first
+            || old.sessions != new.sessions
             || old.secretaries != new.secretaries
     }
 

@@ -47,6 +47,8 @@ struct EnsoStatusProvider: TimelineProvider {
                 status: "waiting",
                 pendingCount: 1,
                 unread: true,
+                secretaryName: "小圆",
+                secretaryAvatarColor: "#7c5cff",
                 updatedAt: Date().timeIntervalSince1970 * 1000
             ),
             EnsoWidgetSessionItem(
@@ -273,44 +275,66 @@ private func secretaryInitial(_ name: String) -> String {
     return String(first).uppercased()
 }
 
+private struct SecretaryFaceView: View {
+    let name: String
+    let color: String
+    let avatarFile: String?
+    let size: CGFloat
+    let cornerRadius: CGFloat
+    var ringColor: Color? = nil
+
+    var body: some View {
+        let baseColor = hexColor(color)
+        let image: UIImage? = {
+            guard let file = avatarFile,
+                  let data = SharedWidgetStore.shared.loadAvatarData(fileName: file)
+            else { return nil }
+            return UIImage(data: data)
+        }()
+
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                ZStack {
+                    LinearGradient(
+                        colors: [baseColor, baseColor.opacity(0.75)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    Text(secretaryInitial(name))
+                        .font(.system(size: size * 0.48, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(
+                    ringColor ?? Color.primary.opacity(0.08),
+                    lineWidth: ringColor == nil ? 0.5 : 1.0
+                )
+        )
+    }
+}
+
 private struct SecretaryAvatarBadge: View {
     let item: EnsoWidgetSecretaryItem
     let size: CGFloat
     let cornerRadius: CGFloat
 
     var body: some View {
-        let baseColor = hexColor(item.avatarColor)
-        let image: UIImage? = {
-            guard let file = item.avatarFile,
-                  let data = SharedWidgetStore.shared.loadAvatarData(fileName: file)
-            else { return nil }
-            return UIImage(data: data)
-        }()
-
         ZStack(alignment: .topTrailing) {
-            Group {
-                if let image {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
-                } else {
-                    ZStack {
-                        LinearGradient(
-                            colors: [baseColor, baseColor.opacity(0.75)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                        Text(secretaryInitial(item.name))
-                            .font(.system(size: size * 0.46, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
-                    }
-                }
-            }
-            .frame(width: size, height: size)
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+            SecretaryFaceView(
+                name: item.name,
+                color: item.avatarColor,
+                avatarFile: item.avatarFile,
+                size: size,
+                cornerRadius: cornerRadius
             )
 
             if let pip = secretaryPipColor(item) {
@@ -348,6 +372,16 @@ private struct SessionRowLink: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
+                if let secName = item.secretaryName, !secName.isEmpty {
+                    SecretaryFaceView(
+                        name: secName,
+                        color: item.secretaryAvatarColor ?? "#7c5cff",
+                        avatarFile: item.secretaryAvatarFile,
+                        size: compact ? 15 : 16,
+                        cornerRadius: 4.5,
+                        ringColor: item.secretaryTakenOver ? Color.accentColor.opacity(0.55) : nil
+                    )
+                }
                 if item.pendingCount > 0 {
                     Text("\(item.pendingCount)")
                         .font(.caption2.weight(.bold))

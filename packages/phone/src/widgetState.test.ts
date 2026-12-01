@@ -408,4 +408,124 @@ describe('DeskWidgetTracker 秘书快捷头像聚合', () => {
       ['c-code', 'enso-code'],
     ]);
   });
+
+  it('秘书派出、接管或自身会话附带对应秘书头像信息，普通会话不附带', () => {
+    const tracker = new DeskWidgetTracker();
+    tracker.ingestSettingsJson(
+      JSON.stringify({
+        'enso-settings': {
+          state: {
+            secretaryEnabled: true,
+            projects: [
+              { id: 'proj-sec-1', name: 'Secretary', path: '/tmp/s1', kind: 'secretary' },
+              { id: 'proj-code', name: 'enso-code', path: '/work/enso-code' },
+            ],
+          },
+        },
+      })
+    );
+    tracker.ingestSecretaryListJson(
+      JSON.stringify([
+        {
+          id: 'default',
+          projectId: 'proj-sec-1',
+          name: '爱酱',
+          avatar: { color: '#7c5cff', imageVersion: 2, imageHash: 'aaaa' },
+          order: 0,
+        },
+        { id: 's-2', projectId: 'proj-sec-2', name: 'Ken', avatar: { color: '#2f9e75' }, order: 1 },
+        { id: 's-3', projectId: 'proj-sec-3', name: '三号', avatar: null, order: 2 },
+        { id: 's-4', projectId: 'proj-sec-4', name: '四号', avatar: null, order: 3 },
+        {
+          id: 's-5',
+          projectId: 'proj-sec-5',
+          name: '五号',
+          avatar: { color: '#c2553f', imageVersion: 4, imageHash: 'eeee' },
+          order: 4,
+        },
+      ])
+    );
+    tracker.ingestSecretaryStateJson(
+      JSON.stringify({
+        secretaryId: 's-2',
+        enabled: true,
+        projectId: 'proj-sec-2',
+        profile: { name: 'Ken', avatar: { color: '#2f9e75', imageVersion: 1, imageHash: 'bbbb' } },
+        board: { running: [], needsYou: [], done: [] },
+        takeovers: [{ conversationId: 'c-takeover' }],
+      }),
+      's-2'
+    );
+    tracker.ingestConversationsJson(
+      JSON.stringify({
+        seq: 1,
+        value: {
+          state: {
+            conversations: {
+              'c-dispatched': {
+                id: 'c-dispatched',
+                projectId: 'proj-code',
+                title: '五号派出的任务',
+                secretaryOrigin: { secretaryConversationId: 'sec-5-chat', secretaryId: 's-5' },
+                status: 'running',
+                updatedAt: 400,
+              },
+              'c-takeover': {
+                id: 'c-takeover',
+                projectId: 'proj-code',
+                title: 'Ken 接管的任务',
+                status: 'running',
+                updatedAt: 300,
+              },
+              'c-own': {
+                id: 'c-own',
+                projectId: 'proj-sec-1',
+                title: '爱酱自己的对话',
+                status: 'idle',
+                updatedAt: 200,
+              },
+              'c-plain': {
+                id: 'c-plain',
+                projectId: 'proj-code',
+                title: '普通手动会话',
+                status: 'idle',
+                updatedAt: 100,
+              },
+            },
+          },
+        },
+      })
+    );
+
+    const snap = build(tracker);
+    const byId = new Map(snap.sessions.map((s) => [s.id, s]));
+    expect(byId.get('c-dispatched')).toMatchObject({
+      projectName: 'enso-code',
+      secretaryName: '五号',
+      secretaryAvatarColor: '#c2553f',
+      secretaryAvatarFile: 'sec-s-5-v4-eeee.img',
+    });
+    expect(byId.get('c-dispatched')?.secretaryTakenOver).toBeUndefined();
+
+    expect(byId.get('c-takeover')).toMatchObject({
+      projectName: 'enso-code',
+      secretaryName: 'Ken',
+      secretaryAvatarColor: '#2f9e75',
+      secretaryAvatarFile: 'sec-s-2-v1-bbbb.img',
+      secretaryTakenOver: true,
+    });
+
+    expect(byId.get('c-own')).toMatchObject({
+      projectName: '爱酱',
+      secretaryName: '爱酱',
+      secretaryAvatarColor: '#7c5cff',
+      secretaryAvatarFile: 'sec-default-v2-aaaa.img',
+    });
+
+    expect(byId.get('c-plain')?.secretaryName).toBeUndefined();
+    expect(byId.get('c-plain')?.secretaryAvatarFile).toBeUndefined();
+
+    // 第 5 个秘书虽不在前 4 个快捷入口里，但因托管了活跃会话，其头像也必须同步给原生
+    expect(tracker.avatarSpecs().map((s) => s.fileName)).toContain('sec-s-5-v4-eeee.img');
+  });
 });
