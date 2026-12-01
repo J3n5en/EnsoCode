@@ -105,7 +105,6 @@ import {
   setQueuedSessions,
   startQueuedSession,
 } from '../services/secretary/queuedSessions';
-import { isSecretaryId } from '../services/secretary/registry';
 import { getSecretaryReportStore } from '../services/secretary/reportImages';
 import {
   parseAvatarRequest,
@@ -114,6 +113,7 @@ import {
   parseMarkResultRequest,
   parseQueuedStartRequest,
   parseReferenceRequest,
+  parseReorderRequest,
   parseResolveProposalRequest,
   parseTodoMutateRequest,
   referenceConversations,
@@ -679,16 +679,6 @@ function parseScheduleIdRequest(value: unknown): string | null {
   return isNonEmptyString(request.scheduleId) ? request.scheduleId : null;
 }
 
-/** 拖拽重排：非空、都是在册秘书、不重复，否则整单拒绝 */
-function parseReorderRequest(value: unknown): string[] | null {
-  if (!value || typeof value !== 'object' || !('secretaryIds' in value)) return null;
-  const ids = value.secretaryIds;
-  if (!Array.isArray(ids) || ids.length === 0) return null;
-  const registry = secretaryRegistry();
-  if (!ids.every((id): id is string => isSecretaryId(id) && registry.has(id))) return null;
-  return new Set(ids).size === ids.length ? ids : null;
-}
-
 async function secretaryState(ctx: SecretaryContext): Promise<SecretaryState> {
   const enabled = secretaryEnabled();
   const state = await buildSecretaryState(dispatchPortsFor(ctx), {
@@ -1067,7 +1057,10 @@ export function registerSecretaryHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.SECRETARY_REORDER, async (event, request: unknown) => {
     if (!isProfileEditor(event.sender.id)) return { ok: false, error: 'invalid sender' };
     if (!secretaryEnabled()) return { ok: false, error: 'disabled' };
-    const ids = parseReorderRequest(request);
+    const registered = secretaryRegistry()
+      .list()
+      .map((entry) => entry.id);
+    const ids = parseReorderRequest(request, registered);
     if (!ids) return { ok: false, error: 'invalid request' };
     try {
       secretaryRegistry().reorder(ids);
