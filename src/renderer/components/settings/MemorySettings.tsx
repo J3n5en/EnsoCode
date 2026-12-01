@@ -38,7 +38,8 @@ function formatDeepDreamStatus(progress: MemoryV2DreamProgress | null): string {
     return `正在汇总整理结果（已更新 ${progress.appliedChanges} 处 · 代码核验 ${progress.codeChecks} 次）…`;
   }
   const spaceNum = Math.min(progress.totalSpaces, progress.completedSpaces + 1);
-  const spaceTag = progress.currentSpaceId ? `（${progress.currentSpaceId}）` : '';
+  const spaceName = progress.currentSpaceLabel ?? progress.currentSpaceId;
+  const spaceTag = spaceName ? `（${spaceName}）` : '';
   const stepPart =
     progress.currentStep > 0 ? `第 ${progress.currentStep}/${progress.maxSteps} 步` : '准备核验';
   const actionPart = progress.lastAction ? ` · ${progress.lastAction}` : '';
