@@ -104,9 +104,9 @@ afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
 - 穷举类验证（如 `deliveryEcho.formal.test.ts`）日常跑小界限，完整界限放单独脚本（`pnpm test:formal`）。
 - 单条用例超过约 500ms 视为需要优化。
 
-## 参与模型的功能，真机验证至少跨两个厂商
+## 参与模型的功能，工具 schema 写全类型
 
-凡是靠 LLM 调工具的链路（Enso 能力、subagent 派发等），**只用一个模型验证会漏掉整类 bug**。
+凡是靠 LLM 调工具的链路（Enso 能力、subagent 派发等），不同模型对同一份 schema 的传参形态不同，schema 写得松时 bug 只在部分模型上出现。
 
 实例：`enso_app` 的 `params` 没声明 `type`，Grok 传对象（恰好能用）、Claude 传
 字符串化 JSON（被 inputSchema 判 `$ must be an object`，建类型三次全败）。
@@ -115,7 +115,6 @@ afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
 
 因此：
 
-- 真机验收这类功能时，至少跑两个不同厂商的模型（如 xAI + Anthropic）
 - 工具参数 schema **必须写 `type`**，不能只给 description 让模型自己猜
 - 形态归一放 `prepareArguments`（schema 校验**之前**），放 `execute` 里就晚了
 - 归一产物必须能通过工具自己的 schema：不得追加未声明的键（见 [big-question/tool-prepare-arguments-schema-drift.md](big-question/tool-prepare-arguments-schema-drift.md)）

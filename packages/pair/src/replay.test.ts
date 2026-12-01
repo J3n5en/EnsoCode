@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { generateContentKey, openFrame, sealFrame, sealFrameV2 } from './crypto';
+import { generateContentKey } from './box';
+import { openFrame, sealFrame, sealFrameV2 } from './crypto';
 import { createFrameReplay } from './replay';
 
 describe('连接前缀与计数器', () => {

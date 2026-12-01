@@ -578,6 +578,25 @@ describe.runIf(process.env.ENSO_RUN_E2E === '1').sequential('enso-server run', (
     }
   };
 
+  const firstCompletionSystemPrompt = (since: number): string => {
+    const entry = stub.requests
+      .slice(since)
+      .find((request) => request.includes('chat/completions'));
+    if (!entry) return '';
+    const at = entry.indexOf('chat/completions') + 'chat/completions'.length;
+    try {
+      const body = JSON.parse(entry.slice(at).trim()) as {
+        messages?: Array<{ role?: string; content?: unknown }>;
+      };
+      return (body.messages ?? [])
+        .filter((message) => message.role === 'system' || message.role === 'developer')
+        .map((message) => JSON.stringify(message.content))
+        .join('\n');
+    } catch {
+      return '';
+    }
+  };
+
   it('no --goal：goal_complete 族工具不发给模型（假完成误导的来源）', async () => {
     const dir = workspace();
     const seen = stub.requests.length;
@@ -603,6 +622,10 @@ describe.runIf(process.env.ENSO_RUN_E2E === '1').sequential('enso-server run', (
     expect(tools).not.toContain('goal_complete');
     expect(tools).not.toContain('goal_blocked');
     expect(tools).not.toContain('goal_wait');
+    // 无人值守说明不能再让模型去调一个不存在的工具
+    const system = firstCompletionSystemPrompt(seen);
+    expect(system).toContain('<unattended>');
+    expect(system).not.toMatch(/goal_complete|goal_blocked|goal_wait/);
   }, 30_000);
 
   it('有 --goal：goal_complete 族工具照常发给模型', async () => {
@@ -626,6 +649,7 @@ describe.runIf(process.env.ENSO_RUN_E2E === '1').sequential('enso-server run', (
     );
     expect(result.code, result.stderr).toBe(0);
     expect(firstCompletionTools(seen)).toContain('goal_complete');
+    expect(firstCompletionSystemPrompt(seen)).toContain('When you finish, call goal_complete');
   }, 30_000);
 
   it('后台任务未完结时进程不退出；完成通知唤醒 agent 消费成果后才结束', async () => {

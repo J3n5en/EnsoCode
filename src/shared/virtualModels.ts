@@ -1,4 +1,5 @@
 import { isSessionOnlyProvider } from './agy/settings';
+import { CURSOR_SDK_API_ID } from './cursorSdk/constants';
 import type { DefaultModelRef } from './defaultModel';
 import { DEFAULT_BASE_URLS, isClassifierOnlyProvider } from './providerCatalog';
 import type { ModelProvider } from './types/llm';
@@ -178,6 +179,7 @@ export function canBeVirtualMember(
   return (
     !isClassifierOnlyProvider(provider) &&
     !isSessionOnlyProvider(provider) &&
+    provider.api !== CURSOR_SDK_API_ID &&
     (!provider.oauthAccountKey || providerIdOfAccountKey(provider.oauthAccountKey) !== 'cursor')
   );
 }

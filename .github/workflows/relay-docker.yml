@@ -1,11 +1,19 @@
 name: Relay Docker
 
-# 预发布 tag（v*-*，如内测 v0.3.13-beta.12）不推镜像
+# 正式版：推 vX.Y.Z tag 时打 vX.Y.Z / X.Y.Z / latest / sha-<short>。
+# 预发布 tag（v*-*）不触发这里；内测镜像由 Beta 工作流经 workflow_call 传入 beta 版本号，
+# 只打 beta / X.Y.Z-beta.N / vX.Y.Z-beta.N，永不碰 latest 和 sha-*（sha-* 留给正式版与手动构建）。
 on:
   push:
     tags:
       - 'v*'
       - '!v*-*'
+  workflow_call:
+    inputs:
+      beta-version:
+        description: 内测版本号（X.Y.Z-beta.N，不带 v）
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       latest:
@@ -54,7 +62,15 @@ jobs:
               echo "EOF"
             } >> "$GITHUB_OUTPUT"
           }
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+          # 先判 beta-version：workflow_call 下 GITHUB_EVENT_NAME 是调用方的事件（push / workflow_dispatch），不能用来区分
+          if [ -n "$BETA_VERSION" ]; then
+            # [[ =~ ]] 匹配整个字符串；grep 按行匹配，会放过带换行的值
+            if ! [[ "$BETA_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]; then
+              echo "::error::beta-version=$BETA_VERSION 不是 X.Y.Z-beta.N"
+              exit 1
+            fi
+            emit "v$BETA_VERSION" "$image:beta" "$image:$BETA_VERSION" "$image:v$BETA_VERSION"
+          elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
             set -- "$image:edge" "$image:sha-$short"
             if [ "$LATEST_INPUT" = "true" ]; then set -- "$@" "$image:latest"; fi
             emit edge "$@"
@@ -64,6 +80,7 @@ jobs:
           fi
         env:
           LATEST_INPUT: ${{ inputs.latest }}
+          BETA_VERSION: ${{ inputs.beta-version }}
 
       - name: Build and push
         uses: docker/build-push-action@v6

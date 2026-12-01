@@ -47,6 +47,7 @@ import { buildDaily, dailyPortsFor } from '../services/secretary/daily';
 import { type DeliveryPorts, resolveTarget } from '../services/secretary/deliveries';
 import {
   dispatchPortsFor,
+  mutateTodo,
   pageSecretaryFeed,
   secretaryBoard,
 } from '../services/secretary/dispatch';
@@ -448,6 +449,14 @@ export function createSecretaryContacts(deps: SecretaryContactDeps): SecretaryCo
       // 与在应用里亲手答同一条路径：谁先答算谁的
       answerAsk: (conversationId, requestId, answer) =>
         answerAskAsUserFromMain(conversationId, requestId, answer),
+      answerTodo: async (todoId, answer) => {
+        const res = await mutateTodo(dispatchPortsFor(ctx), {
+          action: 'answer',
+          todoId,
+          answer,
+        });
+        return res.ok ? { ok: true } : res;
+      },
       resolveProposal: (proposalId, action) => deps.resolveProposal(proposalId, action),
       resolveRemoteApproval: (key, action, options) =>
         remoteApprovals.resolve(key, action, options),

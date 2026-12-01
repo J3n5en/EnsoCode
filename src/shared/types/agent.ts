@@ -1931,8 +1931,9 @@ export type AgentCommand =
       requestsUsed?: number;
     }
   /** 释放父会话：中断并销毁 worker 侧会话（含全部 coworker/child），jsonl 留盘可 resume。
-   *  用于 Move to worktree 等需要换 cwd 重新 spawn 的场景。 */
-  | { type: 'release-parent'; identity: SessionIdentity }
+   *  用于 Move to worktree 等需要换 cwd 重新 spawn 的场景；带 ifIdle 时仅在 worker 权威空闲时释放，
+   *  忙时绝不 abort，经 parent-release-result 回执给 Main（用于秘书技能/工具/档案变更后重建）。 */
+  | { type: 'release-parent'; identity: SessionIdentity; ifIdle?: true; requestId?: string }
   | {
       type: 'append-session-custom-entry';
       identity: SessionIdentity;
@@ -2313,6 +2314,7 @@ export type RendererAgentEvent =
         >
       | { type: 'session-reloaded' }
       | { type: 'rotate-session-result' }
+      | { type: 'parent-release-result' }
     >
   | RendererChildLifecycleEvent
   | WorkerExitedEvent;
@@ -2385,6 +2387,12 @@ export type AgentWorkerEvent =
       previousSessionFile?: string;
       at?: number;
       error?: string;
+    }
+  | {
+      type: 'parent-release-result';
+      identity: SessionIdentity;
+      requestId: string;
+      released: boolean;
     }
   | ChildLifecycleEvent
   | {
@@ -5044,7 +5052,17 @@ const agentCommandParsers = {
   },
   abort: parseIdentityOnlyCommand,
   'abort-retry': parseIdentityOnlyCommand,
-  'release-parent': parseIdentityOnlyCommand,
+  'release-parent': (value: Record<string, unknown>): AgentCommand | null => {
+    if (value.ifIdle === undefined && value.requestId === undefined)
+      return parseIdentityOnlyCommand(value);
+    // 仅空闲释放必须带 requestId：worker 只按它回执，缺了 Main 只能干等超时
+    return hasExactKeys(value, ['type', 'identity', 'ifIdle', 'requestId']) &&
+      parseSessionIdentity(value.identity) !== null &&
+      value.ifIdle === true &&
+      isNonEmptyString(value.requestId)
+      ? (value as unknown as AgentCommand)
+      : null;
+  },
   'withdraw-steer': (value: Record<string, unknown>): AgentCommand | null => {
     return hasExactKeys(value, ['type', 'identity', 'deliveryId']) &&
       parseAnySessionIdentity(value.identity) &&
@@ -6072,6 +6090,14 @@ const agentWorkerEventParsers = {
       (value.previousSessionFile === undefined || isNonEmptyString(value.previousSessionFile)) &&
       (value.at === undefined || (typeof value.at === 'number' && Number.isFinite(value.at))) &&
       (value.error === undefined || typeof value.error === 'string')
+      ? (value as unknown as AgentWorkerEvent)
+      : null;
+  },
+  'parent-release-result': (value: Record<string, unknown>): AgentWorkerEvent | null => {
+    return hasExactKeys(value, ['type', 'identity', 'requestId', 'released']) &&
+      parseSessionIdentity(value.identity) !== null &&
+      isNonEmptyString(value.requestId) &&
+      typeof value.released === 'boolean'
       ? (value as unknown as AgentWorkerEvent)
       : null;
   },

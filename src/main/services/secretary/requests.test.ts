@@ -122,4 +122,52 @@ describe('parseTodoMutateRequest', () => {
       parseTodoMutateRequest({ action: 'update', todoId: 't1', detail: `  ${max}  ` })
     ).toEqual({ action: 'update', todoId: 't1', detail: max });
   });
+
+  it('带了事件但事件解析不了：整条拒绝，不悄悄退化成纯文字等待', () => {
+    const badEvent = { text: '等 PR 合并', event: { kind: 'pr_merged', repo: 'a/b' } };
+    expect(parseTodoMutateRequest({ action: 'add', text: '跟进', waitFor: badEvent })).toBeNull();
+    expect(
+      parseTodoMutateRequest({ action: 'update', todoId: 't1', waitFor: badEvent })
+    ).toBeNull();
+    expect(
+      parseTodoMutateRequest({
+        action: 'update',
+        todoId: 't1',
+        waitFor: { text: '等', event: { kind: 'pr_merged', repo: 'not a slug', pr: 3 } },
+      })
+    ).toBeNull();
+    expect(
+      parseTodoMutateRequest({
+        action: 'add',
+        text: '跟进',
+        waitFor: { text: '', event: 'pr_merged' },
+      })
+    ).toBeNull();
+  });
+
+  it('事件合法或只给纯文字等待：照收', () => {
+    expect(
+      parseTodoMutateRequest({
+        action: 'add',
+        text: '跟进',
+        waitFor: { text: '等合并', event: { kind: 'pr_merged', repo: 'a/b', pr: 7 }, since: 5 },
+      })
+    ).toEqual({
+      action: 'add',
+      text: '跟进',
+      waitFor: { text: '等合并', event: { kind: 'pr_merged', repo: 'a/b', pr: 7 }, since: 5 },
+    });
+    expect(
+      parseTodoMutateRequest({
+        action: 'update',
+        todoId: 't1',
+        waitFor: { text: '等设计稿', since: 5 },
+      })
+    ).toEqual({ action: 'update', todoId: 't1', waitFor: { text: '等设计稿', since: 5 } });
+    expect(parseTodoMutateRequest({ action: 'update', todoId: 't1', waitFor: null })).toEqual({
+      action: 'update',
+      todoId: 't1',
+      waitFor: null,
+    });
+  });
 });

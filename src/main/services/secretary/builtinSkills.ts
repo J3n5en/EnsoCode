@@ -65,14 +65,36 @@ Follow this checklist before calling \`github_merge_pr\` or reporting a PR as re
     body: `# Daily Brief & Routine Cleanup
 
 1. **Gather live state in minimal calls**:
-   - Call \`board_snapshot\` for needsYou, withSecretary, running/queued sessions, pending dependency dispatches, pending proposals, todo counts and today's outcome totals.
-   - Call \`todo_list\` (and \`schedule_list\` if relevant) for concrete upcoming deadlines.
+   - Call \`board_snapshot\` for needsYou, withSecretary, running/queued sessions, pending dependency dispatches, pending proposals, todo counts (including waitingOnUser / overdue / fired), idleTodos and today's outcome totals.
+   - Call \`todo_list\` (and \`schedule_list\` if relevant) only when you need details beyond \`board_snapshot\`.
 2. **Present scannable bullets**:
-   - Lead with items requiring user action (needsYou, pending proposals, failed/problem todos).
+   - Lead with items requiring user action (needsYou sessions, waitingOnUser todos, pending proposals).
+   - For todos already triaged during the morning \`todo-sweep\`, summarize the net counts in 1-2 lines instead of repeating every row — the UI already renders the structured triage result card with Undo links.
    - Summarize active work and completed milestones concisely; omit noisy normal patrols.
 3. **Routine hygiene**:
    - Run \`cleanup_list\` to check merged branches, idle worktrees and completed sessions older than a day.
    - Propose or apply cleanup via \`cleanup_apply\`, and archive finished sessions via \`session_archive\` once the user has confirmed no further changes are needed.`,
+  },
+  {
+    name: 'todo-sweep',
+    description:
+      'Standard operating procedure for digesting triggered, overdue, failed or idle todos during todo-sweep or on-demand review with minimal user interruption.',
+    body: `# Todo Sweep & Triage SOP
+
+Goal: **You digest todos; the user only sees outcomes and genuine decisions.**
+
+For every item in a \`todo-sweep\` list (or a fired \`<secretary-todo>\` / due reminder), you MUST resolve it with one of the 4 structured outcomes (never just write a prose summary without calling a tool):
+
+1. **\`todo_item_dispatch\` (with \`triageNote\` and \`sweepBatchId\`)** — use when the scope is clear, low-risk, non-destructive, and the target project is unambiguous (e.g., read-only research, bug investigation, scoped unit tests or routine fixes).
+   - **Hard cap**: at most 3 automatic dispatches per sweep batch to avoid runaway concurrency. If more items qualify, defer the lower-priority ones to tomorrow with a clear \`waitText\`.
+2. **\`todo_triage\` with \`outcome: "defer"\`** — use when the item genuinely depends on a future time or external event.
+   - Always supply a concrete human-readable \`waitText\` and a deadline \`until\` within 30 days; attach \`waitFor\` (\`pr_merged\`, \`ci_passed\`, \`release\`, \`session_end\`) whenever a machine-checkable event exists.
+   - Respect user history: if the user previously undid an \`obsolete\` or \`defer\`, do not repeat the same disposition without new facts.
+   - On the 3rd consecutive defer, the host automatically converts it into \`ask_user\` so nothing is postponed forever.
+3. **\`todo_triage\` with \`outcome: "obsolete"\`** — verify via \`session_list\`, \`repo_status\` or \`github_pr_list\` first; only soft-close items that are clearly already completed or superseded. The user can undo with one click.
+4. **\`todo_triage\` with \`outcome: "ask_user"\`** — escalate ONLY when user judgment is truly required: product/architecture trade-offs, unclear scope, destructive or outward actions (publishing, deleting data, spending money), or recurring failures that need direction. Provide 2-4 concise \`options\` so the user can decide in one tap (desktop or phone).
+
+**Visibility rule**: If you triaged or dispatched at least one item during a sweep, write a brief 1-2 sentence recap instead of calling \`silence_turn\`, so the structured result card stays visible.`,
   },
   {
     name: 'local-trigger-setup',

@@ -1,6 +1,6 @@
 # EnsoCode iOS App（原生 QUIC + WKWebView 壳）
 
-将 `packages/phone`（精简版 + Desk 完整版）封装为 iOS 原生应用，并在连接支持 QUIC 的自建 Go 中继（`packages/relay-go --quic-listen :443`）时通过 Apple 原生 **Network.framework（`NWProtocolQUIC`）** 提供：
+将 `packages/phone`（完整版壳）封装为 iOS 原生应用，并在连接支持 QUIC 的自建 Go 中继（`packages/relay-go --quic-listen :443`）时通过 Apple 原生 **Network.framework（`NWProtocolQUIC`）** 提供：
 
 - **多独立双向流**：`control (0x00)` + `ctrl (0x01)` + `bulk (0x02)`，彻底消除大包与小 RPC 之间的传输层队头阻塞；
 - **0-RTT 与 Wi-Fi ↔ 5G 连接迁移**：由 iOS Network.framework 原生支持；

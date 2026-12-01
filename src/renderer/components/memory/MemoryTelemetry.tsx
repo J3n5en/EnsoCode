@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { cn } from '@/lib/utils';
+import { MemoryDiffOperationsList } from './MemoryDiffOperationsList';
 import {
   aggregateTopKeywords,
   buildDailyPulse,
@@ -717,33 +718,12 @@ export function MemoryTelemetry({
                   </div>
 
                   {expanded && (
-                    <div className="mt-2 space-y-1 border-t border-border/50 pt-2">
-                      {diff.operations.map((op) => (
-                        <div
-                          key={`${diff.id}-${op.op}-${op.spaceId}-${op.relPath}`}
-                          className="flex flex-wrap items-center gap-2 text-[11px]"
-                        >
-                          <span
-                            className={cn(
-                              'rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold',
-                              op.op === 'add'
-                                ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                                : op.op === 'update'
-                                  ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
-                                  : 'bg-orange-500/12 text-orange-700 dark:text-orange-300'
-                            )}
-                          >
-                            {op.op === 'add' ? '+新增' : op.op === 'update' ? '~覆写' : '-遗忘'}
-                          </span>
-                          <code className="font-mono text-[10px] text-muted-foreground">
-                            {op.relPath}
-                          </code>
-                          <span className="font-medium text-foreground">{op.title}</span>
-                          {op.reason && (
-                            <span className="text-muted-foreground">— {op.reason}</span>
-                          )}
-                        </div>
-                      ))}
+                    <div className="mt-2">
+                      <MemoryDiffOperationsList
+                        diffId={diff.id}
+                        operations={diff.operations}
+                        labels={{ add: '+新增', update: '~覆写', delete: '-遗忘' }}
+                      />
                     </div>
                   )}
                 </div>

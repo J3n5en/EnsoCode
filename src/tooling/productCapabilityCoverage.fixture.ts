@@ -62,6 +62,9 @@ export const SETTINGS_DATA_COVERAGE = {
   memoryDeepDreamEnabled: excluded(
     'Deep agentic memory dreaming preference; not an Enso capability.'
   ),
+  memoryDistillReasoning: excluded(
+    'Memory consolidation reasoning depth preference; not an Enso capability.'
+  ),
   memoryDistillWindowMinutes: excluded(
     'Memory distillation batching window; not an Enso capability.'
   ),
@@ -282,6 +285,9 @@ export const SETTINGS_ACTION_COVERAGE = {
   setMemoryDistillEnabled: excluded('Memory auto-distillation preference; not an Enso capability.'),
   setMemoryDeepDreamEnabled: excluded(
     'Deep agentic memory dreaming preference; not an Enso capability.'
+  ),
+  setMemoryDistillReasoning: excluded(
+    'Memory consolidation reasoning depth preference; not an Enso capability.'
   ),
   setMemoryDistillWindowMinutes: excluded(
     'Memory distillation batching window; not an Enso capability.'
@@ -827,6 +833,12 @@ export const IPC_PRODUCT_COVERAGE = {
   AGENT_TASK_KEEP: excluded(
     'Desktop task-bar control that marks a running background task as kept (or unkept) so idle hints are suppressed for an hour; no execution rights.'
   ),
+  AGENT_TASK_LOG_READ: excluded(
+    'Read-only paginated byte-range reader for background task disk logs shown in the desktop/remote task log viewer; no execution rights.'
+  ),
+  AGENT_TASK_LOG_SEARCH: excluded(
+    'Read-only streaming full-log search for background task disk logs shown in the desktop/remote task log viewer; no execution rights.'
+  ),
   AGENT_TOOL_BACKGROUND: excluded(
     'Desktop tool-row control that moves a running foreground shell command into a background task; renderer-only, not an Enso capability.'
   ),
@@ -1000,18 +1012,12 @@ export const IPC_PRODUCT_COVERAGE = {
     'Chat file link rendering checks which workspace paths exist; not a model capability.'
   ),
   PAIR_CANCEL: excluded('Phone second-screen pairing transport; not an Enso capability.'),
-  PAIR_CATALOG: excluded('Phone second-screen pairing transport; not an Enso capability.'),
-  PAIR_RESUME_SESSION: excluded('Phone second-screen pairing transport; not an Enso capability.'),
   PAIR_REVOKE: excluded('Phone second-screen pairing transport; not an Enso capability.'),
   PAIR_RENAME: excluded('Phone second-screen pairing transport; not an Enso capability.'),
-  PAIR_SET_SCOPE: excluded('Phone second-screen pairing transport; not an Enso capability.'),
-  PAIR_SESSION_CREATED: excluded('Phone second-screen pairing transport; not an Enso capability.'),
   PAIR_SET_RELAY: excluded('Phone second-screen pairing transport; not an Enso capability.'),
   PAIR_START: excluded('Phone second-screen pairing transport; not an Enso capability.'),
   PAIR_STATUS: excluded('Phone second-screen pairing transport; not an Enso capability.'),
   PAIR_STATUS_CHANGED: excluded('Phone second-screen pairing transport; not an Enso capability.'),
-  PAIR_SESSION_CONFIG: excluded('Phone second-screen pairing transport; not an Enso capability.'),
-  PAIR_QUEUE_ACTION: excluded('Phone second-screen pairing transport; not an Enso capability.'),
   NODES_LIST: excluded('Remote node (desktop guest) pairing transport; not an Enso capability.'),
   NODES_PAIR: excluded('Remote node (desktop guest) pairing transport; not an Enso capability.'),
   NODES_REQUEST_PAIR: excluded(

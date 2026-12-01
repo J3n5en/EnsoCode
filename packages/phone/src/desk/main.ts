@@ -1,4 +1,4 @@
-import { normalizeRelayUrl } from '@enso/pair';
+import { normalizeRelayUrl, type PairedDevice } from '@enso/pair';
 import type { RemoteBridge, RemoteFrameKind } from '@shared/remoteBridge';
 import { collectPrefetchItems } from '@shared/remoteDelta';
 import {
@@ -9,8 +9,10 @@ import {
   storeRemoteImage,
 } from '@shared/remoteImageCache';
 import { IPC_CHANNELS } from '@shared/types/ipc';
+import { applyAppBadge } from '../attentionBadge';
 import type { ConnState } from '../client';
-import { pickActive } from '../deviceList';
+import { unpairStoredDevice } from '../deviceActions';
+import { pickActive, upsertDevice } from '../deviceList';
 import { installKeyboardInset } from '../keyboard';
 import {
   parseSecretaryFromSearch,
@@ -37,18 +39,7 @@ import {
   stopNativePip,
   subscribeNativePipState,
 } from '../nativeBridge';
-import {
-  createTrailingThrottle,
-  DeskPipTracker,
-  loadNativePipAspect,
-  loadNativePipAuto,
-  loadNativePipFollow,
-  type NativePipFollowMode,
-  parseInvokeSessionId,
-  saveNativePipAspect,
-  saveNativePipAuto,
-  saveNativePipFollow,
-} from '../pipState';
+import type { DeskPipTracker, NativePipFollowMode } from '../pipState';
 import {
   isStandalone,
   PHONE_PUSH_ENABLED_KEY,
@@ -58,15 +49,15 @@ import {
 } from '../push';
 import { acceptPushSubscription, pushDeps, turnPushOff, turnPushOn } from '../pushToggle';
 import { watchShellUpdate } from '../shellUpdate';
-import { loadActiveDeviceId, loadDevices, saveActiveDeviceId } from '../storage';
+import { loadActiveDeviceId, loadDevices, saveActiveDeviceId, saveDevices } from '../storage';
 import { hadPairing, requestPersistence, storageLossNotice, syncPairedMark } from '../storageGuard';
-import { PHONE_URL, saveUiMode } from '../uiMode';
+import { syncWakeLock } from '../wakeLock';
 import { DeskWidgetTracker } from '../widgetState';
 import { RelayBundle } from './bundle';
 import { watchDeskChrome } from './chrome';
 import { createDeviceDrawer, DESKTOP_DRAWER_QUERY } from './deviceDrawer';
 import { splashEntryVisible } from './deviceEntry';
-import { createDeskDevices, toggleDeskPush } from './devices';
+import { createDeskDevices, deskUrl, toggleDeskPush } from './devices';
 import { formatDiagnostics } from './diagnostics';
 import { themeOfFrame, watchFrameTheme } from './drawerTheme';
 import {
@@ -91,6 +82,7 @@ import {
   reduceDeskLink,
   toRemoteLinkStatus,
 } from './linkModel';
+import { takeInviteFromUrl } from './pairInvite';
 import { liveSidebarReady, mountSidebarPass, openLiveSidebar, sidebarZones } from './sidebarPass';
 import {
   createSnapshotTracker,
@@ -115,21 +107,48 @@ const META_TIMEOUT_MS = 25_000;
 const STORAGE_TIMEOUT_MS = 1500;
 /** 迟迟连不上隧道（多为 iOS SW / 存储卡死）就自动整页重载一次 */
 const BOOT_STUCK_MS = 10_000;
+const SHELL_VERSION = typeof __COMMIT__ === 'string' ? __COMMIT__ : 'dev';
 
 const $ = (id: string) => document.getElementById(id) as HTMLElement;
 
-/** 已判定无法使用（旧桌面/只读）：后续连接状态、超时提示不再覆盖结论 */
-let stopped = false;
-/** 界面在用时关闭/后退要二次确认；出错页只剩跳转链接，不再拦 */
-let leaveGuard: { release(): void } | null = null;
+interface SplashAction {
+  label: string;
+  onClick(): void;
+}
 
-function splash(html: string): void {
+/** 已判定无法使用（旧桌面）：后续连接状态、超时提示不再覆盖结论 */
+let stopped = false;
+/** 界面在用时关闭/后退要二次确认；出错页或配对页不再拦 */
+let leaveGuard: { release(): void } | null = null;
+/** 配对新电脑 / 首次配对覆盖层 */
+let activePairView: { unmount(): void } | null = null;
+
+function setSplashActions(actions: SplashAction[]): void {
+  const box = $('splash-actions');
+  box.replaceChildren();
+  if (actions.length === 0) {
+    box.hidden = true;
+    return;
+  }
+  for (const action of actions) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'devices-entry';
+    btn.textContent = action.label;
+    btn.addEventListener('click', action.onClick);
+    box.append(btn);
+  }
+  box.hidden = false;
+}
+
+function splash(text: string, actions: SplashAction[] = []): void {
   if (stopped) return;
   leaveGuard?.release();
   loading = false;
   $('frames').style.visibility = 'hidden';
   $('splash').style.display = 'flex';
-  $('splash-text').innerHTML = html;
+  $('splash-text').textContent = text;
+  setSplashActions(actions);
   renderEntry();
 }
 
@@ -143,16 +162,9 @@ function progress(text: string): void {
 function revealFrames(): void {
   loading = false;
   $('splash').style.display = 'none';
+  setSplashActions([]);
   $('frames').style.visibility = 'visible';
   renderStatus();
-}
-
-/** 回退手机版：记住的模式改回 phone，下次启动不再跳进来 */
-function fallback(html: string, link = '返回精简版'): void {
-  saveUiMode('phone');
-  splash(`${html}<a href="${PHONE_URL}">${link}</a>`);
-  stopped = true;
-  renderEntry();
 }
 
 const STATE_TEXT: Record<ConnState, string> = {
@@ -199,54 +211,99 @@ function renderStatus(): void {
           ? '正在恢复连接…'
           : ''
       : STATE_TEXT[lastState];
-  // 盖着快照却连不上（桌面不在线，或手机没网、壳是从缓存起来的）：写明显示的是什么时候的内容
   const away =
     lastState === 'host-offline' ? '桌面不在线' : lastState === 'offline' ? '网络未连接' : null;
   const shown = away && syncing ? offlineSnapshotNote(coverSavedAt, new Date(), away) : text;
   el.textContent = shown;
-  // 启动画面已在说明进度时不再叠一个状态胶囊
   el.style.display = shown && !loading ? 'block' : 'none';
 }
 
-function showState(state: ConnState): void {
-  lastState = state;
-  renderStatus();
-  const text = LOADING_TEXT[state];
-  if (text) progress(text);
-  if (state === 'unauthorized')
-    splash(`配对已失效，请回到<a href="${PHONE_URL}">精简版</a>重新配对。`);
-  if (state === 'replaced')
-    splash(`已在其他页面打开，关掉那个页面或回到<a href="${PHONE_URL}">精简版</a>重连。`);
+function commitPairedDevice(paired: PairedDevice): void {
+  const next = upsertDevice(loadDevices(), paired);
+  saveDevices(next);
+  saveActiveDeviceId(paired.pairId);
+  leaveGuard?.release();
+  location.replace(deskUrl(paired.pairId));
+}
+
+function showPairOverlay(opts: {
+  autoInvite?: string | null;
+  notice?: string | null;
+  onCancel?: () => void;
+  onPaired?: (paired: PairedDevice) => void;
+}): void {
+  activePairView?.unmount();
+  activePairView = null;
+  let cancelled = false;
+  activePairView = {
+    unmount() {
+      cancelled = true;
+    },
+  };
+  void import('./pairView').then(({ mountPairView }) => {
+    if (cancelled) return;
+    activePairView = mountPairView({
+      autoInvite: opts.autoInvite,
+      notice: opts.notice,
+      onPaired: (paired) => {
+        activePairView?.unmount();
+        activePairView = null;
+        (opts.onPaired ?? commitPairedDevice)(paired);
+      },
+      onCancel: opts.onCancel
+        ? () => {
+            activePairView?.unmount();
+            activePairView = null;
+            opts.onCancel?.();
+          }
+        : undefined,
+    });
+  });
 }
 
 async function main(): Promise<void> {
   (window as { __deskBoot?: boolean }).__deskBoot = true;
   const nativeDeskProxy = hasNativeDeskProxy();
   if (!nativeDeskProxy && !('serviceWorker' in navigator)) {
-    splash('当前浏览器不支持 Service Worker，无法使用完整版。');
+    splash('当前浏览器不支持 Service Worker，无法使用。');
     return;
   }
+
+  // 兼容旧 /desk /desk.html 书签：统一规整到根路径 /
+  const invite = takeInviteFromUrl();
   const params = new URLSearchParams(location.search);
   const devices = loadDevices();
+  const wantPair = params.has('pair');
+
+  if (invite) {
+    $('splash').style.display = 'none';
+    showPairOverlay({
+      autoInvite: invite,
+      onCancel: devices.length > 0 ? () => location.replace('/') : undefined,
+    });
+    return;
+  }
+
   const device =
     devices.find((d) => d.pairId === params.get('device')) ??
     pickActive(devices, loadActiveDeviceId());
-  if (!device) {
-    const lost = storageLossNotice({
-      paired: false,
-      marked: await withTimeout(hadPairing(), STORAGE_TIMEOUT_MS, false),
-      standalone: isStandalone(),
+
+  if (!device || wantPair) {
+    $('splash').style.display = 'none';
+    const notice = !device
+      ? storageLossNotice({
+          paired: false,
+          marked: await withTimeout(hadPairing(), STORAGE_TIMEOUT_MS, false),
+          standalone: isStandalone(),
+        })
+      : null;
+    showPairOverlay({
+      notice,
+      onCancel: device ? () => location.replace(deskUrl(device.pairId)) : undefined,
     });
-    if (lost) fallback(lost, '重新配对');
-    else fallback('还没有配对的电脑，请先在精简版完成配对。');
     return;
   }
-  if (device.scope === 'read') {
-    fallback('该设备在桌面端被设为只读，无法使用完整版。');
-    return;
-  }
-  // 记住桌面模式与所用设备：下次从主屏打开直接回到这里
-  saveUiMode('desk');
+
   saveActiveDeviceId(device.pairId);
   void requestPersistence();
   void syncPairedMark(true);
@@ -257,41 +314,67 @@ async function main(): Promise<void> {
   if (params.get('device') !== device.pairId) {
     params.set('device', device.pairId);
   }
-  if (`?${params}` !== location.search) {
-    history.replaceState(null, '', `${location.pathname}?${params}`);
+  const normalizedUrl = `/?${params}`;
+  if (`${location.pathname}${location.search}` !== normalizedUrl) {
+    history.replaceState(null, '', normalizedUrl);
   }
-  let bootStage = '读取启动会话';
+
+  let bootStage = '初始化服务';
   const bootWatchdog = setTimeout(() => {
     handleBootStuck(bootStage, {
       storage: sessionStorage,
-      show: splash,
+      show: (msg) => splash(msg),
       reload: () => {
-        // 重载这一次先走网络取壳：万一是缓存的壳本身有问题，别再拿到同一份
         navigator.serviceWorker.controller?.postMessage({ type: 'shell-fresh' });
         location.reload();
       },
       later: (fn, ms) => setTimeout(fn, ms),
     });
   }, BOOT_STUCK_MS);
-  // iOS 冷启动常丢掉 openWindow 的 query，会话 id 在 SW 写入的 Cache 里
-  const launchSessionId =
-    urlSession ?? (await withTimeout(takeStashedSessionId(), STORAGE_TIMEOUT_MS, null));
 
-  if (!nativeDeskProxy) {
-    await ensureDeskWorker(navigator.serviceWorker, (stage) => {
-      bootStage = stage;
-    });
-  }
+  const cached = loadDeskMeta(localStorage, device.pairId);
+  const cacheStorage = typeof caches === 'undefined' ? null : caches;
+
+  /** 某个构建曾完整起来过（资源都在 SW 缓存里）：可以不等宿主，直接起 renderer */
+  const cachedBuild = async (meta: DeskMeta): Promise<boolean> => {
+    if (!cacheStorage) return false;
+    try {
+      const ready = cacheStorage
+        .open(`${DESK_CACHE_PREFIX}${meta.version}`)
+        .then((cache) => buildReady(cache, location.origin, deskBase(device.pairId, meta.version)));
+      return await withTimeout(ready, STORAGE_TIMEOUT_MS, false);
+    } catch {
+      return false;
+    }
+  };
+
+  // 并行完成启动期独立 I/O（取冷启动会话、就绪 SW、读共享缓存、检查已缓存构建，及按需加载 iOS 画中画）
+  const [stashedSession, , sharedReads, cachedReady, pipMod] = await Promise.all([
+    urlSession
+      ? Promise.resolve(urlSession)
+      : withTimeout(takeStashedSessionId(), STORAGE_TIMEOUT_MS, null),
+    nativeDeskProxy
+      ? Promise.resolve()
+      : ensureDeskWorker(navigator.serviceWorker, (stage) => {
+          bootStage = stage;
+        }),
+    withTimeout(
+      loadSharedReads(device.pairId),
+      STORAGE_TIMEOUT_MS,
+      new Map<string, { h: string; json: string }>()
+    ),
+    cached ? cachedBuild(cached) : Promise.resolve(false),
+    hasNativePip() ? import('../pipState') : Promise.resolve(null),
+  ]);
+  const launchSessionId = stashedSession;
   bootStage = '启动隧道';
 
   const frames = $('frames');
-  // iframe 里的焦点事件不冒泡到壳：每次 iframe（重新）加载都挂一遍
   const keyboard = installKeyboardInset(window);
   const iframes: Partial<Record<RemoteFrameKind, HTMLIFrameElement>> = {};
   const attached: Partial<Record<RemoteFrameKind, DeskFrame>> = {};
   let base = '';
   let version = '';
-  /** 换构建整页重载中：旧构建的快照和只读缓存不再有用，别在离开时写存储 */
   let leaving = false;
   let settingsLoaded = false;
   let optimisticHydrated = false;
@@ -299,13 +382,12 @@ async function main(): Promise<void> {
   let snapshotTimer: ReturnType<typeof setInterval> | null = null;
   let snapshotBlobs: string[] = [];
 
-  // 壳是旧版本缓存出来的：renderer 还没起来就立即换新（旧壳配新桌面起不来时自愈），否则等回前台
   if (!nativeDeskProxy && 'serviceWorker' in navigator) {
     watchShellUpdate({
       container: navigator.serviceWorker,
       doc: document,
       storage: sessionStorage,
-      canReloadNow: () => !settingsLoaded && !stopped,
+      canReloadNow: () => !settingsLoaded && !stopped && activePairView === null,
       reload: () => {
         leaveGuard?.release();
         location.reload();
@@ -326,25 +408,41 @@ async function main(): Promise<void> {
   let link = initialDeskLink(device.label, localStorage.getItem(PHONE_PUSH_ENABLED_KEY) === 'on');
   const linkListeners = new Set<(status: ReturnType<typeof toRemoteLinkStatus>) => void>();
   const deskWidget = new DeskWidgetTracker();
-  /** 画中画只在 iOS 原生壳里有：浏览器 / PWA 不建追踪器，事件流零额外开销 */
-  const deskPip = hasNativePip() ? new DeskPipTracker() : null;
+  /** 画中画只在 iOS 原生壳里有：浏览器 / PWA 不下载也不建追踪器，零额外开销 */
+  const deskPip: DeskPipTracker | null = pipMod ? new pipMod.DeskPipTracker() : null;
+  let lastWidgetSnapshot: ReturnType<DeskWidgetTracker['buildSnapshot']> | null = null;
+
+  const syncForegroundPresence = () => {
+    const visible = document.visibilityState === 'visible';
+    const hold =
+      visible &&
+      lastState === 'online' &&
+      Boolean(
+        lastWidgetSnapshot &&
+          (lastWidgetSnapshot.runningCount > 0 || lastWidgetSnapshot.pendingCount > 0)
+      );
+    void syncWakeLock(hold);
+  };
+
   const currentPipTheme = (): 'dark' | 'light' => {
     const frameTheme = themeOfFrame(iframes.main);
     if (frameTheme) return frameTheme.dark ? 'dark' : 'light';
     return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   };
-  const pipSync = createTrailingThrottle(() => {
-    if (!deskPip) return;
-    pushNativePipState(
-      deskPip.buildSnapshot({
-        deviceLabel: link.deviceLabel,
-        connectionState: link.state,
-        theme: currentPipTheme(),
+  const pipSync = pipMod
+    ? pipMod.createTrailingThrottle(() => {
+        if (!deskPip) return;
+        pushNativePipState(
+          deskPip.buildSnapshot({
+            deviceLabel: link.deviceLabel,
+            connectionState: link.state,
+            theme: currentPipTheme(),
+          })
+        );
       })
-    );
-  });
+    : null;
   const schedulePipSync = () => {
-    if (deskPip) pipSync.schedule();
+    pipSync?.schedule();
   };
   const syncedWidgetAvatars = new Set<string>();
   const inFlightWidgetAvatars = new Set<string>();
@@ -377,14 +475,16 @@ async function main(): Promise<void> {
         deskWidget.ingestSecretaryStateJson(entry.json, fallbackId);
       }
     }
-    pushNativeWidgetState(
-      deskWidget.buildSnapshot({
-        deviceLabel: link.deviceLabel,
-        connectionState: link.state,
-        transport: link.transport ?? '',
-        rttMs: link.rttMs,
-      })
-    );
+    const widgetSnap = deskWidget.buildSnapshot({
+      deviceLabel: link.deviceLabel,
+      connectionState: link.state,
+      transport: link.transport ?? '',
+      rttMs: link.rttMs,
+    });
+    lastWidgetSnapshot = widgetSnap;
+    pushNativeWidgetState(widgetSnap);
+    if (document.visibilityState === 'visible') applyAppBadge(widgetSnap.pendingCount);
+    syncForegroundPresence();
     syncWidgetAvatars?.();
     schedulePipSync();
   };
@@ -399,10 +499,10 @@ async function main(): Promise<void> {
   let pipStatus: NativePipStatus = {
     supported: true,
     active: false,
-    auto: loadNativePipAuto(localStorage),
-    aspect: loadNativePipAspect(localStorage),
+    auto: pipMod ? pipMod.loadNativePipAuto(localStorage) : false,
+    aspect: pipMod ? pipMod.loadNativePipAspect(localStorage) : 'portrait',
   };
-  let pipFollow: NativePipFollowMode = loadNativePipFollow(localStorage);
+  let pipFollow: NativePipFollowMode = pipMod ? pipMod.loadNativePipFollow(localStorage) : 'opened';
   const pipListeners = new Set<() => void>();
   const publishPip = (next: NativePipStatus) => {
     pipStatus = next;
@@ -416,6 +516,44 @@ async function main(): Promise<void> {
   }
 
   let tunnel!: DeskTunnel;
+  const openRePair = () => {
+    showPairOverlay({
+      onCancel: () => {},
+      onPaired: (paired) => {
+        leaving = true;
+        tunnel.stop();
+        commitPairedDevice(paired);
+      },
+    });
+  };
+  const removeCurrentDevice = () => {
+    leaving = true;
+    tunnel.stop();
+    const outcome = unpairStoredDevice(loadDevices(), device.pairId, device.pairId);
+    clearDeskMeta(localStorage, device.pairId);
+    leaveGuard?.release();
+    location.replace(outcome.fallback ? deskUrl(outcome.fallback.pairId) : '/');
+  };
+
+  function showState(state: ConnState): void {
+    lastState = state;
+    renderStatus();
+    syncForegroundPresence();
+    const text = LOADING_TEXT[state];
+    if (text) progress(text);
+    if (state === 'unauthorized') {
+      splash('配对已失效，请重新配对或移除此设备。', [
+        { label: '重新配对', onClick: openRePair },
+        { label: '移除此配对', onClick: removeCurrentDevice },
+      ]);
+    }
+    if (state === 'replaced') {
+      splash('已在其他页面打开，关闭那个页面或在此页重新连接。', [
+        { label: '在此页重连', onClick: () => location.reload() },
+      ]);
+    }
+  }
+
   tunnel = new DeskTunnel(
     device,
     (state) => {
@@ -423,11 +561,15 @@ async function main(): Promise<void> {
       publishLink(reduceDeskLink(link, { type: 'state', state }));
     },
     (error) => {
-      if (error === 'host-outdated') fallback('桌面端版本过旧，不支持完整版，请升级后再试。');
-      else if (error === 'read-only') fallback('该设备在桌面端被设为只读，无法使用完整版。');
-      else if (error === 'renderer-missing')
+      if (error === 'host-outdated') {
+        splash('桌面端版本过旧，请升级桌面端后再试。');
+        stopped = true;
+        renderEntry();
+      } else if (error === 'renderer-missing') {
         splash('桌面端缺少浏览器版资源，请更新或重新构建桌面版。');
-      else splash(`桌面拒绝连接：${error}`);
+      } else {
+        splash(`桌面拒绝连接：${error}`);
+      }
     },
     {
       onTransport: (transport) =>
@@ -440,7 +582,6 @@ async function main(): Promise<void> {
       onBuild: (reported, platform) => {
         const next = upgradedBuild(version, reported, platform);
         if (!next) return false;
-        // 旧构建的懒加载资源在新桌面上已不存在，只重载 iframe 会卡住：整页走启动时的升级流程
         saveDeskMeta(localStorage, device.pairId, next);
         leaving = true;
         leaveGuard?.release();
@@ -454,7 +595,6 @@ async function main(): Promise<void> {
           setNativePushGatewayResolver(() => resolveNativePushGatewayOrigin(device.relayUrl));
         }
         if (localStorage.getItem(PHONE_PUSH_ENABLED_KEY) !== 'on') return;
-        // 已经允许过：刷新订阅不需要再弹权限
         void subscribePush(key).then((result) => {
           if (result.ok)
             tunnel.sendGuest({ type: 'push-subscribe', subscription: result.subscription });
@@ -489,7 +629,7 @@ async function main(): Promise<void> {
       currentId: device.pairId,
       load: loadDevices,
       navigate,
-      saveUiMode,
+      openPair: openRePair,
       onCurrentLabel: (label) => publishLink(reduceDeskLink(link, { type: 'label', label })),
       stopCurrent: () => {
         leaving = true;
@@ -523,6 +663,7 @@ async function main(): Promise<void> {
         now: Date.now(),
         bornAt: tunnel.bornAt,
         build: version,
+        shellVersion: SHELL_VERSION,
         userAgent: navigator.userAgent,
         visibility: document.visibilityState,
         link: {
@@ -532,40 +673,41 @@ async function main(): Promise<void> {
         trace: tunnel.trace,
       }),
     wide: () => matchMedia(DESKTOP_DRAWER_QUERY).matches,
-    pip: deskPip
-      ? {
-          state: () => ({ ...pipStatus, follow: pipFollow }),
-          onChange(listener: () => void) {
-            pipListeners.add(listener);
-            return () => pipListeners.delete(listener);
-          },
-          toggle() {
-            if (pipStatus.active) {
-              stopNativePip();
-              return;
-            }
-            // 先把最新对话推过去，浮窗一出来就有内容
-            pipSync.flush();
-            startNativePip();
-          },
-          setAuto(enabled: boolean) {
-            saveNativePipAuto(localStorage, enabled);
-            setNativePipAuto(enabled);
-            publishPip({ ...pipStatus, auto: enabled });
-          },
-          setAspect(aspect: NativePipAspect) {
-            saveNativePipAspect(localStorage, aspect);
-            setNativePipAspect(aspect);
-            publishPip({ ...pipStatus, aspect });
-          },
-          setFollow(mode: NativePipFollowMode) {
-            pipFollow = mode;
-            saveNativePipFollow(localStorage, mode);
-            if (deskPip.setFollowMode(mode)) pipSync.flush();
-            publishPip({ ...pipStatus });
-          },
-        }
-      : undefined,
+    shellVersion: SHELL_VERSION,
+    pip:
+      deskPip && pipMod
+        ? {
+            state: () => ({ ...pipStatus, follow: pipFollow }),
+            onChange(listener: () => void) {
+              pipListeners.add(listener);
+              return () => pipListeners.delete(listener);
+            },
+            toggle() {
+              if (pipStatus.active) {
+                stopNativePip();
+                return;
+              }
+              pipSync?.flush();
+              startNativePip();
+            },
+            setAuto(enabled: boolean) {
+              pipMod.saveNativePipAuto(localStorage, enabled);
+              setNativePipAuto(enabled);
+              publishPip({ ...pipStatus, auto: enabled });
+            },
+            setAspect(aspect: NativePipAspect) {
+              pipMod.saveNativePipAspect(localStorage, aspect);
+              setNativePipAspect(aspect);
+              publishPip({ ...pipStatus, aspect });
+            },
+            setFollow(mode: NativePipFollowMode) {
+              pipFollow = mode;
+              pipMod.saveNativePipFollow(localStorage, mode);
+              if (deskPip.setFollowMode(mode)) pipSync?.flush();
+              publishPip({ ...pipStatus });
+            },
+          }
+        : undefined,
   });
   openDevices = () => drawer.open();
   $('splash-devices').addEventListener('click', openDevices);
@@ -583,12 +725,9 @@ async function main(): Promise<void> {
           optimisticHydrated = false;
           await coverWithSnapshot();
           if (iframes[kind] !== iframe) return;
-          // 销毁旧 iframe 重建新元素：iOS WKWebView 后台恢复后
-          // `contentWindow.location.reload()` 可能静默失效，导致新页面永不 attach。
           iframe?.remove();
           delete iframes[kind];
           const fresh = mount(kind);
-          // 兜底：若 8s 后仍未收到新 iframe attach（如本地代理刚重建完首包超时），再重建一次
           if (kind === 'main') {
             const currentFrame = attached.main;
             setTimeout(() => {
@@ -622,15 +761,15 @@ async function main(): Promise<void> {
       return {
         invoke: (channel, payload) => {
           const result = frame.invoke(channel, payload);
-          if (deskPip && kind === 'main') {
+          if (deskPip && pipMod && kind === 'main') {
             if (
               channel === IPC_CHANNELS.AGENT_PROMPT ||
               channel === IPC_CHANNELS.SOURCE_CONVERSATION_SELECT
             ) {
-              const sessionId = parseInvokeSessionId(payload);
+              const sessionId = pipMod.parseInvokeSessionId(payload);
               if (sessionId && deskPip.setFocusedSession(sessionId)) schedulePipSync();
             } else if (channel === IPC_CHANNELS.AGENT_PARENT_HISTORY_TAIL) {
-              const conversationId = parseInvokeSessionId(payload);
+              const conversationId = pipMod.parseInvokeSessionId(payload);
               if (conversationId) {
                 deskPip.setFocusedSession(conversationId);
                 schedulePipSync();
@@ -710,10 +849,6 @@ async function main(): Promise<void> {
         syncNativeDeskWidget(true);
       },
     },
-    exitDesk() {
-      leaveGuard?.release();
-      location.href = PHONE_URL;
-    },
     openDevices: () => drawer.open(),
     linkStatus: () => toRemoteLinkStatus(link, pushAvailability()),
     onLinkStatus(callback) {
@@ -744,8 +879,12 @@ async function main(): Promise<void> {
     },
   };
   (window as Window & { __ensoRemote?: RemoteBridge }).__ensoRemote = bridge;
-  // 后退先关抽屉，其余情况确认后才离开
-  leaveGuard = installLeaveGuard(window, '确定离开 EnsoCode 完整版？', () => {
+  leaveGuard = installLeaveGuard(window, '确定离开 EnsoCode？', () => {
+    if (activePairView) {
+      activePairView.unmount();
+      activePairView = null;
+      return true;
+    }
     if (drawer.isOpen()) {
       drawer.close();
       return true;
@@ -753,10 +892,6 @@ async function main(): Promise<void> {
     return false;
   });
 
-  /**
-   * 会话目录要等连上桌面才有，iframe 还没 attach 或目录未到时发一次会丢。
-   * 重复选择会重走 authority，所以帧就绪后只发三次。
-   */
   let focusGen = 0;
   const focusSession = (sessionId: string) => {
     if (deskPip?.setFocusedSession(sessionId)) schedulePipSync();
@@ -802,7 +937,6 @@ async function main(): Promise<void> {
   };
   if (urlSecretary) openSecretaryInDesk(urlSecretary);
 
-  /** 电脑报来的清单 id 与中继内置的一致时，renderer 产物直接从中继取（按清单校验） */
   let relay: RelayBundle | null = null;
   const fetchDeskAsset = async (path: string): Promise<DeskAsset> => {
     if (relay && path.startsWith('r/')) {
@@ -816,12 +950,9 @@ async function main(): Promise<void> {
     return tunnel.fetchAsset(path);
   };
 
-  /** 按版本寻址的图取到过就留本地副本：冷启动不等桌面，桌面那边换了图地址会变 */
-  const cacheStorage = typeof caches === 'undefined' ? null : caches;
   const deskImageUrl = (path: string) =>
     `${location.origin}/desk/li/${encodeURIComponent(device.pairId)}/${path.slice(3)}`;
   const fetchDeskImage = async (path: string): Promise<DeskAsset> => {
-    // 原生 iOS 壳由 LocalWebServer 落盘缓存 /desk/li/*，避免与浏览器 CacheStorage 存双份图片
     if (nativeDeskProxy) return fetchDeskAsset(path);
     const url = deskImageUrl(path);
     const hit = cacheStorage
@@ -895,19 +1026,6 @@ async function main(): Promise<void> {
     });
   }
 
-  /** 某个构建曾完整起来过（资源都在 SW 缓存里）：可以不等宿主，直接起 renderer */
-  const cachedBuild = async (meta: DeskMeta): Promise<boolean> => {
-    if (!cacheStorage) return false;
-    try {
-      const ready = cacheStorage
-        .open(`${DESK_CACHE_PREFIX}${meta.version}`)
-        .then((cache) => buildReady(cache, location.origin, deskBase(device.pairId, meta.version)));
-      return await withTimeout(ready, STORAGE_TIMEOUT_MS, false);
-    } catch {
-      return false;
-    }
-  };
-
   const markReady = async (build: string): Promise<void> => {
     if (!build || !cacheStorage) return;
     try {
@@ -924,11 +1042,9 @@ async function main(): Promise<void> {
 
   const liveChars = () => iframes.main?.contentDocument?.body?.textContent?.length ?? 0;
 
-  /** 快照上放行打开侧栏的热区，随快照挂上、撤下 */
   let releasePass: (() => void) | null = null;
   const passToSidebar = (): void => {
     const live = iframes.main?.contentDocument;
-    // live 还没渲染出侧栏：揭开只会露出半成品，直接给侧栏里那个设备入口打开的抽屉
     if (!liveSidebarReady(live)) {
       drawer.open();
       return;
@@ -971,13 +1087,11 @@ async function main(): Promise<void> {
       return;
     }
     tunnel.note('snapshot-reveal');
-    // 淡出的 200ms 里别再吞点击：刚打开的侧栏要立刻能点
     el.style.pointerEvents = 'none';
     el.style.opacity = '0';
     setTimeout(release, 200);
   };
 
-  /** 快照里的远程图换成本地副本；没有副本的去掉，不显示裂图（快照不跑脚本，也可能不经 SW） */
   const localSnapshotImage = async (src: string): Promise<string | null> => {
     if (!cacheStorage) return null;
     const hit = await snapshotImage(cacheStorage, new URL(src, location.origin).href);
@@ -987,7 +1101,6 @@ async function main(): Promise<void> {
     return url;
   };
 
-  /** 先盖上次的界面，renderer 拿到设置且内容基本追上（或稳定下来）再揭开 */
   const coverWithSnapshot = async (): Promise<void> => {
     const saved = await withTimeout(
       loadSnapshot(`${DESK_CACHE_PREFIX}${version}`, base),
@@ -1053,7 +1166,6 @@ async function main(): Promise<void> {
 
   (window as Window & { __deskTrace?: unknown }).__deskTrace = tunnel.trace;
 
-  /** 切后台/离开时存一份当前界面和只读缓存，下次启动先显示它 */
   const keepSnapshot = async (): Promise<void> => {
     if (!version || leaving) return;
     const sig = readsSignature(reads);
@@ -1068,32 +1180,42 @@ async function main(): Promise<void> {
     if (snapshot || !settingsLoaded || !doc) return;
     await saveSnapshot(`${DESK_CACHE_PREFIX}${version}`, base, doc).catch(() => {});
   };
+  const syncForegroundBadge = () => {
+    if (lastWidgetSnapshot) applyAppBadge(lastWidgetSnapshot.pendingCount);
+    else navigator.serviceWorker?.controller?.postMessage({ type: 'badge-clear' });
+  };
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') void keepSnapshot();
-    else clearBadge();
+    if (document.visibilityState === 'hidden') {
+      void keepSnapshot();
+    } else {
+      syncForegroundBadge();
+    }
+    syncForegroundPresence();
   });
-  window.addEventListener('pagehide', () => void keepSnapshot());
-  window.addEventListener('enso:background', () => void keepSnapshot());
-  window.addEventListener('enso:foreground', () => clearBadge());
-  clearBadge();
+  window.addEventListener('pagehide', () => {
+    void keepSnapshot();
+    void syncWakeLock(false);
+  });
+  window.addEventListener('enso:background', () => {
+    void keepSnapshot();
+    void syncWakeLock(false);
+  });
+  window.addEventListener('enso:foreground', () => {
+    syncForegroundBadge();
+    syncForegroundPresence();
+  });
+  syncForegroundBadge();
   setInterval(() => {
     if (document.visibilityState === 'visible') void keepSnapshot();
   }, 60_000);
 
-  /** 回到前台即清角标：待处理项在界面里看得到 */
-  function clearBadge(): void {
-    navigator.serviceWorker?.controller?.postMessage({ type: 'badge-clear' });
-  }
-
-  /** 首次（或桌面升级后）要经隧道下载整套界面：盖着启动画面并报进度，iframe 加载完再露出 */
   const mountFresh = (total: number | undefined, cacheLost: boolean): void => {
     const iframe = mount('main');
     const started = tunnel.downloadedBytes;
     const reason = cacheLost
       ? '本地缓存不在了（可能被系统清理），正在重新下载界面…'
-      : '正在下载完整版界面（首次或桌面端升级后需要）…';
+      : '正在下载界面（首次或桌面端升级后需要）…';
     const timer = setInterval(() => {
-      // 中继给的是原始字节，与按隧道帧估的总量不同口径：走了中继就只显示已下载
       const fromRelay = relay?.bytes ?? 0;
       const done = tunnel.downloadedBytes - started + fromRelay;
       progress(`${reason} ${downloadProgress(done, fromRelay ? undefined : total)}`);
@@ -1109,12 +1231,6 @@ async function main(): Promise<void> {
   };
 
   clearTimeout(bootWatchdog);
-  const cached = loadDeskMeta(localStorage, device.pairId);
-  const sharedReads = await withTimeout(
-    loadSharedReads(device.pairId),
-    STORAGE_TIMEOUT_MS,
-    new Map<string, { h: string; json: string }>()
-  );
   const initialReads =
     sharedReads.size > 0 || !cached
       ? sharedReads
@@ -1132,7 +1248,7 @@ async function main(): Promise<void> {
     syncNativeDeskWidget(true);
   }
   tunnel.start();
-  const launched = cached !== null && (await cachedBuild(cached));
+  const launched = cached !== null && cachedReady;
   if (launched) {
     use(cached);
     mount('main');
@@ -1143,10 +1259,7 @@ async function main(): Promise<void> {
 
   const timeout = launched
     ? undefined
-    : setTimeout(
-        () => splash('连接桌面超时：桌面可能不在线，或版本过旧不支持完整版。'),
-        META_TIMEOUT_MS
-      );
+    : setTimeout(() => splash('连接桌面超时：桌面可能不在线，或版本过旧。'), META_TIMEOUT_MS);
   const meta = await tunnel.fetchAsset('meta');
   clearTimeout(timeout);
   let info: Partial<DeskMeta> & { download?: unknown; bundle?: unknown } = {};
@@ -1176,7 +1289,6 @@ async function main(): Promise<void> {
     ).catch(() => {});
   }
 
-  // 上一次启动的构建保留到下次：升级时 SW 从中复用内容未变的带指纹文件
   const keep = new Set([
     DESK_READS_CACHE,
     ...[current.version, cached?.version]
@@ -1197,7 +1309,6 @@ async function main(): Promise<void> {
   }
 
   if (launched && cached.version === current.version) return;
-  // 桌面已升级（或首次）：换到新构建，旧构建的快照也不再适用
   use(current);
   dropSnapshot();
   settingsLoaded = false;

@@ -13,6 +13,7 @@ import {
   LoaderCircle,
   type LucideIcon,
   Pin,
+  ScrollText,
   Search,
   Terminal,
   TerminalSquare,
@@ -24,7 +25,8 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { useI18n } from '@/i18n';
 import { parseMcpToolName, unwrapMcpProxyCall } from '@/lib/mcpToolName';
-import { stripAnsi } from '@/lib/terminalText';
+import { openSidePanelTaskLog } from '@/lib/sidePanelDock';
+import { formatTerminalOutput, stripAnsi } from '@/lib/terminalText';
 import { formatBytes } from '@/lib/toolCards/render';
 import { cn } from '@/lib/utils';
 import { useSessionsStore } from '@/stores/sessions';
@@ -176,7 +178,25 @@ export function TaskBar({ sessionId, tasks, subagents, readOnly }: TaskBarProps)
               {openAgent?.modelId ? ` · ${modelDisplayName(virtualModels, openAgent.modelId)}` : ''}
             </span>
             {openTask && (
-              <TaskPanelActions sessionId={sessionId} task={openTask} readOnly={readOnly} />
+              <>
+                <button
+                  type="button"
+                  data-enso="background-task-open-log"
+                  title={t('Open full log in side panel')}
+                  onClick={() =>
+                    openSidePanelTaskLog({
+                      conversationId: sessionId,
+                      taskId: openTask.taskId,
+                      title: openTask.command,
+                    })
+                  }
+                  className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] whitespace-nowrap text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                >
+                  <ScrollText className="h-3 w-3" />
+                  {t('Full log')}
+                </button>
+                <TaskPanelActions sessionId={sessionId} task={openTask} readOnly={readOnly} />
+              </>
             )}
             <button
               type="button"
@@ -900,7 +920,7 @@ export function TailView({
         framed ? 'border-t border-border/60 px-2.5 py-2' : 'px-3 pt-1 pb-2.5'
       )}
     >
-      {stripAnsi(tail) ||
+      {formatTerminalOutput(tail) ||
         (outputBytes === undefined
           ? t('Loading…')
           : outputBytes > 0

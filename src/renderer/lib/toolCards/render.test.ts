@@ -728,6 +728,34 @@ describe('只读核实卡片', () => {
     expect(cardPlainText(card)).toContain('path-out-of-scope');
   });
 
+  it('等 Main 超时与真正被拒绝分开显示', () => {
+    const timeout =
+      'still-running: Secretary tool cleanup_apply got no answer within 60s; the action may still be in progress.';
+    for (const name of ['cleanup_apply', 'cleanup_list', 'session_send', 'repo_status']) {
+      const card = renderToolCall(call(name, {}, timeout, 'error'), ctx('en'));
+      expect(card.status, name).toEqual({
+        tone: 'pending',
+        label: 'No answer yet · may still be running',
+      });
+      const refused = renderToolCall(call(name, {}, 'not-found', 'error'), ctx('en'));
+      expect(refused.status, name).toEqual({ tone: 'error', label: 'Refused' });
+    }
+  });
+
+  it('session_create / todo_item_dispatch 等满上限仍在建：显示仍在创建，不是被拒绝', () => {
+    for (const name of ['session_create', 'todo_item_dispatch']) {
+      const card = renderToolCall(
+        call(
+          name,
+          { projectId: 'p1', prompt: '修 bug', todoId: 't1' },
+          { status: 'creating', requestId: 'r-1a2b' }
+        ),
+        ctx('en')
+      );
+      expect(card.status, name).toEqual({ tone: 'pending', label: 'Still creating' });
+    }
+  });
+
   it('repo_diff 显示基线、目标、增删统计与文件清单', () => {
     const card = renderToolCall(
       call(

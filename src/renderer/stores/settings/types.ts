@@ -353,6 +353,8 @@ export interface SettingsState {
   imageGenerationModel: DefaultModelRef | null;
   /** 记忆提炼模型；null = 跟随标题模型 → 全局默认的既有回退链 */
   memoryDistillModel: DefaultModelRef | null;
+  /** 记忆整理/深度整理模型的推理深度；null = 跟随模型默认，'off' = 关闭推理，或指定 ThinkingLevel */
+  memoryDistillReasoning: ThinkingLevel | 'off' | null;
   /** 记忆补全走远程还是本地 GGUF；`remote` 或 `local:*` 注册表 id */
   memoryChatModel: string;
   /** 提炼出的记忆用什么语言写；缺省英文（检索与去重都对英文更稳） */
@@ -561,6 +563,7 @@ export interface SettingsState {
   setImageGenerationModel: (model: DefaultModelRef | null) => void;
   /** 记忆提炼独立模型；null = 回落到标题模型 → 全局默认 */
   setMemoryDistillModel: (model: DefaultModelRef | null) => void;
+  setMemoryDistillReasoning: (reasoning: ThinkingLevel | 'off' | null) => void;
   setMemoryChatModel: (modelId: string) => void;
   setMemoryLanguage: (language: string) => void;
   setApprovalReviewer: (model: DefaultModelRef | null) => void;

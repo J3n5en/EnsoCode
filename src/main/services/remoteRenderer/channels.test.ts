@@ -76,11 +76,6 @@ describe('isRemoteChannelAllowed', () => {
     }
   });
 
-  it('lets only the leader push the pair catalog', () => {
-    expect(isRemoteChannelAllowed(IPC_CHANNELS.PAIR_CATALOG, false)).toBe(false);
-    expect(isRemoteChannelAllowed(IPC_CHANNELS.PAIR_CATALOG, true)).toBe(true);
-  });
-
   it('lets remote clients update the host, desktop or server alike', () => {
     for (const ch of [
       IPC_CHANNELS.UPDATER_GET_STATE,
