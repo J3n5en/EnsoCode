@@ -27,6 +27,7 @@ import {
   type DispatchRecord,
   NEEDS_YOU_RESULTS,
   type PendingDispatch,
+  type SecretaryAuditEntry,
   type SecretaryBoard,
   type SecretaryBoardTodo,
   type SecretaryCard,
@@ -40,7 +41,6 @@ import {
   type SecretaryTodo,
   type SecretaryUntrackedView,
   type SecretaryUpdate,
-  type SecretaryAuditEntry,
   TODO_TRIAGE_OUTCOMES,
   type TodoTriageEntry,
 } from '@shared/types/secretary';
@@ -184,7 +184,10 @@ export function updateBodyHash(
 
 /** 审计 detail：原因、sha256 前 12 位、正文头 120 字。头里的换行和制表符折成空格 */
 export function deliveryAuditDetail(reason: string, text: string, hash: string): string {
-  const head = text.replace(/[\r\n\t]+/gu, ' ').trim().slice(0, 120);
+  const head = text
+    .replace(/[\r\n\t]+/gu, ' ')
+    .trim()
+    .slice(0, 120);
   return `${reason} ${hash.slice(0, 12)} ${head}`;
 }
 
@@ -209,7 +212,7 @@ export function isUrgentUpdate(update: { kind: string }): boolean {
 /** 提案「正在执行」是正确的中间态：不单独叫醒，跟下一轮真正要投的更新一起走 */
 export function isQuietUpdate(
   update: SecretaryUpdate
-): update is Extract<SecretaryUpdate, { kind: 'proposal'; status: 'executing' }> {
+): update is SecretaryUpdate & { kind: 'proposal'; proposalId: string; status: 'executing' } {
   return update.kind === 'proposal' && update.status === 'executing';
 }
 

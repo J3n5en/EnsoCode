@@ -919,7 +919,10 @@ describe('派出会话的结果记录', () => {
     const failedFirst = harness({});
     attach(failedFirst);
     failedFirst.state.statuses.c1 = error;
-    failedFirst.host.onAgentEvent(event('turn-failed', { error: 'boom' }), change('error', 'running'));
+    failedFirst.host.onAgentEvent(
+      event('turn-failed', { error: 'boom' }),
+      change('error', 'running')
+    );
     await Promise.resolve();
     failedFirst.host.onAgentEvent(
       { type: 'worker-exited' } as RendererAgentEvent,
@@ -2182,7 +2185,13 @@ describe('投递结算', () => {
     const h = harness({ file: pending() });
     h.ports.projects = () =>
       [
-        { projectId: 'sec', canonicalPath: '/tmp/sec', state: 'active', kind: 'secretary', version: 1 },
+        {
+          projectId: 'sec',
+          canonicalPath: '/tmp/sec',
+          state: 'active',
+          kind: 'secretary',
+          version: 1,
+        },
       ] as never;
     h.ports.conversations = () =>
       [{ conversationId: 'sec1', projectId: 'sec', kind: 'root', version: 1 }] as never;

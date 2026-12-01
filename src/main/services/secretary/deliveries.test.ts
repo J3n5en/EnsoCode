@@ -629,7 +629,12 @@ describe('10 分钟内相同结果不再投', () => {
       file: {
         outbox: [
           old,
-          update({ key: 'c1|turn-ended|2', kind: 'turn-ended', text: '新停了', conversationId: 'c2' }),
+          update({
+            key: 'c1|turn-ended|2',
+            kind: 'turn-ended',
+            text: '新停了',
+            conversationId: 'c2',
+          }),
         ],
         deliveredResults: [{ key: old.key, hash: updateBodyHash(old), at: 0 }],
         activity: [{ at: 1, conversationId: 'c1', kind: 'failed', text: '看板上的旧失败' }],
