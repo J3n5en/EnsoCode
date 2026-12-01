@@ -28,6 +28,7 @@ import {
   type AgentControlToolResponse,
   type AgentRemoteConfig,
   type AgentRunProgress,
+  type AgentSessionCustomEntry,
   type AgentSpawnRequest,
   type AgentWorkerEvent,
   type ApprovalMode,
@@ -282,6 +283,8 @@ import {
 } from '../services/sessionHistoryStats';
 import {
   displayMessages,
+  extractSessionCustomEntries,
+  filterHistoryCustomEntries,
   findHistoryMessage,
   type HistoryProjectionOptions,
   projectAll,
@@ -1776,7 +1779,10 @@ async function readParentHistoryTail(
   return tail;
 }
 
-const historyMemo = createFileMemo<unknown[]>({
+const historyMemo = createFileMemo<{
+  raw: unknown[];
+  customEntries: AgentSessionCustomEntry[];
+}>({
   stat: (file) => {
     try {
       const { mtimeMs, size } = statSync(file);
@@ -1788,15 +1794,27 @@ const historyMemo = createFileMemo<unknown[]>({
 });
 
 /** 整文件解析结果按文件签名复用：远端上翻分页、秘书逐条读不再每次重新解析几十 MB */
+async function readHistoryBranch(
+  file: string,
+  sessionDir: string,
+  options?: HistoryProjectionOptions
+): Promise<{ raw: unknown[]; customEntries: AgentSessionCustomEntry[] }> {
+  const { SessionManager } = await import('@earendil-works/pi-coding-agent');
+  return historyMemo.get(file, options?.messageIds ? 'ids' : 'plain', () => {
+    const branch = SessionManager.open(file, sessionDir).getBranch();
+    return {
+      raw: displayMessages(branch, options),
+      customEntries: extractSessionCustomEntries(branch),
+    };
+  });
+}
+
 async function displayHistory(
   file: string,
   sessionDir: string,
   options?: HistoryProjectionOptions
 ): Promise<unknown[]> {
-  const { SessionManager } = await import('@earendil-works/pi-coding-agent');
-  return historyMemo.get(file, options?.messageIds ? 'ids' : 'plain', () =>
-    displayMessages(SessionManager.open(file, sessionDir).getBranch(), options)
-  );
+  return (await readHistoryBranch(file, sessionDir, options)).raw;
 }
 
 /** 根会话 pi jsonl 的尾窗 / 分页投影；路径须落在 sessions 目录内 */
@@ -1818,8 +1836,18 @@ export async function readSessionHistoryFile(
     return { ok: false, code: 'not-found', error: 'History file is missing.' };
   }
   try {
-    const raw = await displayHistory(resolved, sessionDir, options);
-    return { ok: true, ...projectWindow(raw, beforeIndex ?? raw.length) };
+    const { raw, customEntries } = await readHistoryBranch(resolved, sessionDir, options);
+    const page = projectWindow(raw, beforeIndex ?? raw.length);
+    const scoped = filterHistoryCustomEntries(
+      customEntries,
+      page.messages,
+      beforeIndex !== undefined
+    );
+    return {
+      ok: true,
+      ...page,
+      ...(scoped.length > 0 ? { customEntries: scoped } : {}),
+    };
   } catch (error) {
     return {
       ok: false,

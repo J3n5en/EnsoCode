@@ -1,4 +1,8 @@
-import type { ParentHistoryTailResult, ProjectedMessage } from '@shared/types/agent';
+import type {
+  AgentSessionCustomEntry,
+  ParentHistoryTailResult,
+  ProjectedMessage,
+} from '@shared/types/agent';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChatHostContext, type ChatSpeaker } from '@/components/chat/chatHost';
 import { EditDiffSourceContext } from '@/components/chat/editDiffSource';
@@ -41,9 +45,11 @@ export function SessionHistoryDialog({
   onClose,
 }: SessionHistoryDialogProps) {
   const { t } = useI18n();
-  const [page, setPage] = useState<{ messages: ProjectedMessage[]; baseIndex: number } | null>(
-    null
-  );
+  const [page, setPage] = useState<{
+    messages: ProjectedMessage[];
+    baseIndex: number;
+    customEntries: AgentSessionCustomEntry[];
+  } | null>(null);
   const [historyProjectId, setHistoryProjectId] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -70,7 +76,11 @@ export function SessionHistoryDialog({
     void loadPage().then((result) => {
       if (!alive) return;
       if (result.ok) {
-        setPage({ messages: result.messages, baseIndex: result.baseIndex });
+        setPage({
+          messages: result.messages,
+          baseIndex: result.baseIndex,
+          customEntries: result.customEntries ?? [],
+        });
         setHistoryProjectId(result.projectId);
       } else
         setError(
@@ -89,7 +99,19 @@ export function SessionHistoryDialog({
     try {
       const result = await loadPage(page.baseIndex);
       if (result.ok && result.baseIndex + result.messages.length === page.baseIndex) {
-        setPage({ messages: [...result.messages, ...page.messages], baseIndex: result.baseIndex });
+        const knownLabelIds = new Set(
+          page.customEntries
+            .filter((entry) => entry.kind === 'tool-batch-label')
+            .map((entry) => entry.callId)
+        );
+        const added = (result.customEntries ?? []).filter(
+          (entry) => entry.kind !== 'tool-batch-label' || !knownLabelIds.has(entry.callId)
+        );
+        setPage({
+          messages: [...result.messages, ...page.messages],
+          baseIndex: result.baseIndex,
+          customEntries: added.length > 0 ? [...added, ...page.customEntries] : page.customEntries,
+        });
       }
     } finally {
       loadingRef.current = false;
@@ -101,7 +123,7 @@ export function SessionHistoryDialog({
   const items = useMemo(
     () =>
       page
-        ? buildTimeline(page.messages, running, [], undefined, {
+        ? buildTimeline(page.messages, running, page.customEntries, undefined, {
             historyBaseIndex: page.baseIndex,
             runDividers,
           })

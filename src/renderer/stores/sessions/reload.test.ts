@@ -99,14 +99,22 @@ describe('applyConversationReload', () => {
     expect(next.dispatchMainEvents).toEqual(base.dispatchMainEvents);
   });
 
-  it('tail：jsonl 尾窗替换权威正文并记绝对起点，乐观尾巴保留', () => {
+  it('tail：jsonl 尾窗替换权威正文与 customEntries 并记绝对起点，乐观尾巴保留', () => {
+    const label = { kind: 'tool-batch-label' as const, callId: 'c1', label: 'Read a.ts', at: 1 };
     const next = applyConversationReload(
       base,
       's1',
-      { ok: true, source: 'tail', messages: [text('assistant', 'tail')], baseIndex: 12 },
+      {
+        ok: true,
+        source: 'tail',
+        messages: [text('assistant', 'tail')],
+        baseIndex: 12,
+        customEntries: [label],
+      },
       []
     );
     expect(texts(next)).toEqual(['tail', 'steer']);
+    expect(next.customEntries).toEqual([label]);
     expect(next.historyBaseIndex).toBe(12);
   });
 

@@ -76,6 +76,18 @@ describe('applyHistoryPage', () => {
     expect(next.status).toBe('running');
     expect(next.pendingApprovals).toBe(state.pendingApprovals);
   });
+
+  it('上滑分页合并 customEntries 并按 callId 去重 tool-batch-label', () => {
+    const existing = { kind: 'tool-batch-label' as const, callId: 'c2', label: 'Tail', at: 2 };
+    const older = { kind: 'tool-batch-label' as const, callId: 'c1', label: 'Older', at: 1 };
+    const state = { ...tail([assistant('m40')]), customEntries: [existing] };
+    const next = applyHistoryPage(state, {
+      baseIndex: 39,
+      messages: [assistant('m39')],
+      customEntries: [older, existing],
+    });
+    expect(next.customEntries).toEqual([older, existing]);
+  });
 });
 
 describe('applyAgentEvent', () => {

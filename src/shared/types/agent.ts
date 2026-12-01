@@ -1379,7 +1379,13 @@ export type ConversationReloadResult =
   | { ok: true; source: 'live'; snapshot: SessionSnapshot; seq: number }
   | { ok: true; source: 'history'; projection: SafeJournalProjection }
   /** 根会话不在 worker 里：pi jsonl 尾窗（baseIndex 为绝对起点，与上滑翻页契约一致） */
-  | { ok: true; source: 'tail'; messages: ProjectedMessage[]; baseIndex: number }
+  | {
+      ok: true;
+      source: 'tail';
+      messages: ProjectedMessage[];
+      baseIndex: number;
+      customEntries?: AgentSessionCustomEntry[];
+    }
   | { ok: false; error: string };
 
 export interface PriorGenerationCursor {
@@ -1413,6 +1419,7 @@ export type ParentHistoryTailResult =
       ok: true;
       messages: ProjectedMessage[];
       baseIndex: number;
+      customEntries?: AgentSessionCustomEntry[];
       projectId?: string;
       priorGenerations?: PriorGenerationsState;
     }
