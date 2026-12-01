@@ -150,6 +150,10 @@ describe('sampleGold', () => {
       expect(result.picks.filter((pick) => pick.stratum === spec.id)).toHaveLength(spec.quota);
     }
     expect(new Set(result.picks.map((pick) => pick.turn.key)).size).toBe(50);
+    const github = result.picks.filter((pick) => pick.stratum === 'github-pr-ready-ci');
+    expect(new Set(github.map((pick) => pick.event.kind))).toEqual(
+      new Set(['pr_ready', 'ci_failed'])
+    );
   });
 
   it('is reproducible for a fixed seed regardless of input order, and changes with the seed', () => {

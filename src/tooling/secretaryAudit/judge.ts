@@ -256,11 +256,13 @@ export interface JudgeRunSummary {
   stoppedBy: string | null;
 }
 
-function isBudgetStop(error: unknown): boolean {
+/** 预算超限、local-only、模型配置缺失：后续样本也必然失败，停下不再调用。 */
+function isFatalStop(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
+  const names = ['BudgetExceeded', 'LocalOnlyRefused', 'ModelConfigError'];
   return (
-    error.name === 'BudgetExceeded' ||
-    error.constructor?.name === 'BudgetExceeded' ||
+    names.includes(error.name) ||
+    names.includes(error.constructor?.name ?? '') ||
     /local[-_ ]?only|LOCAL_ONLY/i.test(error.message)
   );
 }
@@ -292,7 +294,7 @@ export async function judgeSamples(
         parsed = parseJudgeOutput(result.text);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        if (isBudgetStop(error)) {
+        if (isFatalStop(error)) {
           stoppedBy = message;
           skipped.push({ id: sample.id, reason: message });
           continue;

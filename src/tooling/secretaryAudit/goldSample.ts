@@ -331,7 +331,8 @@ export function sampleGold(
     const available = list.filter((candidate) => !used.has(candidate.ctx.turn.key));
     const cells = new Map<string, Candidate[]>();
     for (const candidate of available) {
-      const cellKey = `${candidate.ctx.turn.member}|${candidate.ctx.half}`;
+      // 按 成员 × 前后段 × 事件 kind 轮转，保证成员、时间段和子类（如 pr_ready / ci_failed）都有覆盖
+      const cellKey = `${candidate.ctx.turn.member}|${candidate.ctx.half}|${candidate.event.kind}`;
       const cell = cells.get(cellKey) ?? [];
       cell.push(candidate);
       cells.set(cellKey, cell);
@@ -340,6 +341,7 @@ export function sampleGold(
       cell.sort((a, b) => Number(b.prioritized) - Number(a.prioritized) || a.rank - b.rank);
     }
     const cellTaken = new Map<string, number>();
+    const kindTaken = new Map<string, number>();
     const chosen: Candidate[] = [];
     while (chosen.length < spec.quota) {
       const open = [...cells.entries()].filter(([, cell]) => cell.length > 0);
@@ -349,6 +351,9 @@ export function sampleGold(
         if (takenDiff !== 0) return takenDiff;
         const prioDiff = Number(cellB[0].prioritized) - Number(cellA[0].prioritized);
         if (prioDiff !== 0) return prioDiff;
+        const kindDiff =
+          (kindTaken.get(cellA[0].event.kind) ?? 0) - (kindTaken.get(cellB[0].event.kind) ?? 0);
+        if (kindDiff !== 0) return kindDiff;
         const memberDiff =
           (memberCount.get(cellA[0].ctx.turn.member) ?? 0) -
           (memberCount.get(cellB[0].ctx.turn.member) ?? 0);
@@ -360,6 +365,7 @@ export function sampleGold(
       chosen.push(candidate);
       used.add(candidate.ctx.turn.key);
       cellTaken.set(cellKey, (cellTaken.get(cellKey) ?? 0) + 1);
+      kindTaken.set(candidate.event.kind, (kindTaken.get(candidate.event.kind) ?? 0) + 1);
       const member = candidate.ctx.turn.member;
       memberCount.set(member, (memberCount.get(member) ?? 0) + 1);
     }
