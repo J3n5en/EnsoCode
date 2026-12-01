@@ -424,6 +424,43 @@ describe('L2 sessionSearch & v1→v2 Migration', () => {
     service.close();
   });
 
+  it('Dream 的 session_search 在空间没有登记会话时不回退扫描其它项目', async () => {
+    const dir = makeTempDir();
+    const sessionsDir = makeTempDir('enso-dream-scope-sessions-');
+    const store = new MemoryV2Store(dir);
+    // 只有记忆、没有登记会话的空间（如 v1 迁移来的项目）也会被深度 Dream 审计
+    store.writeDoc({
+      spaceId: 'proj:alpha',
+      relPath: 'experiences/kafka.md',
+      title: 'kafka',
+      body: 'kafka 消费积压排查',
+      source: 'observed',
+      allowResurrect: true,
+    });
+    const other = path.join(sessionsDir, 'beta', 'beta-s.jsonl');
+    fs.mkdirSync(path.dirname(other), { recursive: true });
+    fs.writeFileSync(other, msgLine('e-beta', 'kafka 消费积压 beta 项目私有细节'));
+
+    let turn = 0;
+    let searchOutput = '';
+    const mockComplete: Complete = async (_sys, user) => {
+      turn += 1;
+      if (turn === 1) {
+        return JSON.stringify({ actions: [{ action: 'session_search', query: 'kafka 消费积压' }] });
+      }
+      searchOutput = user;
+      return JSON.stringify({ action: 'finish', summary: 'done' });
+    };
+
+    await runAgenticDream(store, 'proj:alpha', mockComplete, {
+      sessionsDir,
+      allowWithoutSignals: true,
+    });
+    expect(searchOutput).toContain('No session matches');
+    expect(searchOutput).not.toContain('beta 项目私有细节');
+    store.close();
+  });
+
   it('migrateV1ToV2 自动备份旧 memory.db、只迁 active+latest 并写入可撤回 Diff', async () => {
     const memoryRoot = makeTempDir('enso-migrate-root-');
     const v1Db = new Database(path.join(memoryRoot, 'memory.db'));
