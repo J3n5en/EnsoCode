@@ -313,7 +313,7 @@ describe('microcompactExtension', () => {
   });
 
   it('只在回合结束真正清掉旧结果时通知一次', () => {
-    const handlers = new Map<string, (event: unknown) => unknown>();
+    const handlers = new Map<string, (event: unknown, ctx?: unknown) => unknown>();
     let cleared = 0;
     const extension = microcompactExtension(
       () => NOW,
@@ -322,7 +322,9 @@ describe('microcompactExtension', () => {
       }
     ) as { factory: (pi: never) => void };
     extension.factory({
-      on: (name: string, handler: (event: unknown) => unknown) => handlers.set(name, handler),
+      on: (name: string, handler: (event: unknown, ctx?: unknown) => unknown) =>
+        handlers.set(name, handler),
+      getAllTools: () => [],
     } as never);
     const messages = [
       assistant(NOW - MICROCOMPACT_IDLE_MS - 1),
@@ -337,7 +339,7 @@ describe('microcompactExtension', () => {
     handlers.get('turn_end')?.({ entries: [], context: { contextEntries: toEntries(messages) } });
     expect(cleared).toBe(0);
 
-    const sent = handlers.get('context')?.({ messages }) as { messages: typeof messages };
+    const sent = handlers.get('context')?.({ messages }, {}) as { messages: typeof messages };
     handlers.get('turn_end')?.({ entries: [], context: { contextEntries: toEntries(messages) } });
     expect(cleared).toBe(1);
 
