@@ -20,12 +20,19 @@ export interface WidgetSecretaryAvatarSpec {
   localImageUrl: string;
 }
 
-/** 本轮需要推给原生的头像：跳过已同步和正在拉取的 */
+/**
+ * 本轮需要推给原生的头像：跳过已同步和正在拉取的。
+ * 原生每次写快照都会清掉快照不再引用的头像，所以不在 specs 里的已同步记录要忘掉，再被引用时才会重推。
+ */
 export function takeWidgetAvatarsToPush(
   specs: readonly WidgetSecretaryAvatarSpec[],
   synced: Set<string>,
   inFlight: ReadonlySet<string>
 ): WidgetSecretaryAvatarSpec[] {
+  const wanted = new Set(specs.map((spec) => spec.fileName));
+  for (const fileName of synced) {
+    if (!wanted.has(fileName)) synced.delete(fileName);
+  }
   return specs.filter((spec) => !synced.has(spec.fileName) && !inFlight.has(spec.fileName));
 }
 
@@ -1074,7 +1081,10 @@ export class DeskWidgetTracker {
     return out;
   }
 
-  /** 需要同步到 iOS App Group 的自定义头像列表（前 4 个秘书 + 活跃会话关联的秘书） */
+  /**
+   * 需要同步到 iOS App Group 的自定义头像列表（前 4 个秘书 + 快照里展示的会话关联的秘书）。
+   * 必须与原生 pruneAvatars 的保留集合（快照 secretaries 与 sessions 引用的文件）一致。
+   */
   avatarSpecs(): WidgetSecretaryAvatarSpec[] {
     if (this.secretaryEnabled === false) return [];
     const seen = new Set<string>();
@@ -1089,11 +1099,16 @@ export class DeskWidgetTracker {
         pushSpec(entry.avatarSpec);
       }
     }
-    for (const [cid, row] of this.conversations) {
-      if (row.archived === true && !this.live.has(cid)) continue;
-      if (typeof row.parentId === 'string' && row.parentId) continue;
-      if (typeof row.btwParentId === 'string' && row.btwParentId) continue;
-      pushSpec(this.secretaryForConversation(cid, row)?.avatarSpec ?? null);
+    const shown = this.buildSnapshot({
+      deviceLabel: '',
+      connectionState: 'online',
+      transport: '',
+      rttMs: null,
+    }).sessions;
+    for (const item of shown) {
+      pushSpec(
+        this.secretaryForConversation(item.id, this.conversations.get(item.id))?.avatarSpec ?? null
+      );
     }
     return specs;
   }
