@@ -208,6 +208,15 @@ async function background(): Promise<void> {
 
 const runsOf = (ch: string) => host.runs.filter((run) => run === ch).length;
 
+/** 在途请求全部兑现距中继重新进房的毫秒数（未兑现记 never） */
+function report(tag: string, settled: Map<string, number>, rejoinAt: number): void {
+  const done = [...settled.values()];
+  const last = done.length === READS.length + 1 && !done.includes(-1) ? Math.max(...done) : null;
+  console.info(
+    `[inflight] ${tag} n=${done.length} 全部兑现 ${last === null ? 'never' : `+${last - rejoinAt}ms`}（自中继重新进房）`
+  );
+}
+
 describe('手机回前台、切链时的在途 RPC', () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -255,6 +264,7 @@ describe('手机回前台、切链时的在途 RPC', () => {
     directReconnects();
     await vi.advanceTimersByTimeAsync(3_000);
 
+    report('dead-direct', settled, rejoinAt);
     for (const ch of [...READS, WRITE]) {
       expect(settled.get(ch)).toBeLessThanOrEqual(rejoinAt + ROUND_TRIPS);
       expect(runsOf(ch)).toBe(1);
@@ -277,6 +287,7 @@ describe('手机回前台、切链时的在途 RPC', () => {
     directReconnects();
     await vi.advanceTimersByTimeAsync(6_000);
 
+    report('slow-host-6s', settled, rejoinAt);
     for (const ch of [...READS, WRITE]) {
       expect(settled.get(ch)).toBeLessThanOrEqual(rejoinAt + ROUND_TRIPS + 6_000);
       expect(runsOf(ch)).toBe(1);
@@ -305,6 +316,7 @@ describe('手机回前台、切链时的在途 RPC', () => {
     relayRejoin();
     await vi.advanceTimersByTimeAsync(5_000);
 
+    report('long-background', settled, rejoinAt);
     for (const ch of [...READS, WRITE]) {
       expect(settled.get(ch)).toBeLessThanOrEqual(rejoinAt + ROUND_TRIPS);
       expect(runsOf(ch)).toBe(1);
