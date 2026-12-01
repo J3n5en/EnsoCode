@@ -59,6 +59,7 @@ import {
   setProposalAcceptedListener,
   setSecretaryForgetListener,
   setSecretaryStateListener,
+  setTodoHostHooks,
   startPendingDispatches,
   stopLeftoverTasks,
   untrack,
@@ -74,6 +75,7 @@ import {
   secretaryContextGenerationsEnabled,
   secretaryEnabled,
 } from '../services/secretary/enabled';
+import { runGhOps } from '../services/secretary/githubOps';
 import { verifyDispatchedGoalResult } from '../services/secretary/goalResultVerify';
 import {
   ensureHomeConversation,
@@ -210,6 +212,7 @@ function conversationPorts(): Omit<SessionFactoryPorts, 'defaults'> {
       return created.value;
     },
     removeWorktree: (record) => removeRegisteredWorktree(record.conversationId, record),
+    deleteUntouchedBranch: (record) => deleteUntouchedSessionBranch(record),
     writeRow: (row) => {
       const id = String(row.id);
       patchConversationsState((state) => {
@@ -263,7 +266,7 @@ function queuedSessionPorts(): QueuedSessionPorts {
     // 取消排队：没跑过的会话，分支还停在基线上就一起删掉，同名分支能马上重新派发
     removeWorktree: async (record) => {
       await conversations.removeWorktree(record);
-      await deleteUntouchedSessionBranch(record);
+      await conversations.deleteUntouchedBranch(record);
     },
     removeRow: conversations.removeRow,
     removeConversation: conversations.removeConversation,
@@ -509,6 +512,7 @@ function hostPortsFor(
       });
     },
     viewed: (conversationId) => viewedConversation() === conversationId,
+    gh: runGhOps,
     newId: () => randomUUID(),
     audit: (entry) => appendAudit(ctx.dir, entry),
     recordDaily: (entry) => appendDailyRecord(ctx.dir, entry),
@@ -936,6 +940,22 @@ export function registerSecretaryHandlers(): void {
   setProposalAcceptedListener(() => {
     for (const instance of hosts.values()) instance.flushNow();
   });
+  setTodoHostHooks({
+    onWaitingOn: (secretaryId, todo) => {
+      hosts.get(secretaryId)?.notifyTodoWaitingOn(todo);
+    },
+    onAnswered: (secretaryId, todo, answer) => {
+      contacts?.service(secretaryId)?.onTodoAnswered?.(todo.id, answer);
+      hosts.get(secretaryId)?.flushNow();
+    },
+    sweepNow: async (secretaryId) => {
+      const instance = hosts.get(secretaryId);
+      if (!instance) return { ok: false, error: 'secretary-not-running' };
+      const res = instance.triggerSweepNow();
+      return { ok: true, triggered: res.triggered, count: res.count };
+    },
+    triggerErrors: (secretaryId) => hosts.get(secretaryId)?.todoTriggerErrors() ?? {},
+  });
   contacts = createSecretaryContacts({
     delivery: (ctx) => hostPortsFor(ctx),
     publish: broadcastState,
@@ -979,8 +999,12 @@ export function registerSecretaryHandlers(): void {
     driver?.observe(event);
     for (const instance of hosts.values()) instance.onAgentEvent(event, changes);
     contacts?.observeAgentEvent(event);
-    // 改了名字或人设的会话等本轮跑完再释放，免得打断正在跑的一轮
-    if (event.type === 'turn-completed' || event.type === 'turn-failed') {
+    // 改了名字或人设的会话等本轮跑完再释放，免得打断正在跑的一轮；压缩结束也补判一次
+    if (
+      event.type === 'turn-completed' ||
+      event.type === 'turn-failed' ||
+      (event.type === 'compaction' && event.state === 'end')
+    ) {
       const sessionId = 'identity' in event && event.identity ? event.identity.sessionId : null;
       const ctx = sessionId ? secretaryContext(secretaryIdOfConversation(sessionId) ?? '') : null;
       if (sessionId && ctx) void secretaryProfileFor(ctx).onTurnEnded(sessionId);

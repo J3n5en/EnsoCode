@@ -52,9 +52,10 @@ describe('外观设置滑块读数', () => {
     expect(new Set(rows.map((row) => row.reserved))).toEqual(new Set(['100%']));
   });
 
-  it('像素单位与负下界同样按最长的一档占位', () => {
+  it('像素单位、负下界与小数步长同样按最长的一档占位', () => {
     expect(widestSliderReadout(0, 20, 'px')).toBe('20px');
     expect(widestSliderReadout(-100, 100, '%')).toBe('-100%');
+    expect(widestSliderReadout(0, 20, 'px', 0.5)).toBe('20.0px');
     const rows = [0, 7, 20].map((value) =>
       draftReadout({ label: 'Blur', value, max: 20, unit: 'px', onCommit: () => {} })
     );

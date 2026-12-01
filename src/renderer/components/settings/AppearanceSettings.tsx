@@ -114,7 +114,7 @@ function DraftSliderControls({
           }}
         />
       </div>
-      <SliderReadout text={`${local}${unit}`} widest={widestSliderReadout(min, max, unit)} />
+      <SliderReadout text={`${local}${unit}`} widest={widestSliderReadout(min, max, unit, step)} />
     </>
   );
 }

@@ -20,22 +20,45 @@ export interface ReadableMessage {
 const END_TAG = '</untrusted-content';
 const OPEN_TAG = '<untrusted-content';
 
+/** 聊天里系统注入的整块标签（splitInjectedBlocks 按它们切块）。不可信正文里的结束标签要转义，否则能提前闭合外层块、拼出伪造卡片 */
+export const INJECTED_BLOCK_TAGS = [
+  'agent-notification',
+  'goal-continuation',
+  'coworker-hired',
+  'coworker-dismissed',
+  'background-task-update',
+  'session-updates',
+  'secretary-schedule',
+  'secretary-todo',
+  'secretary-message',
+  'secretary-trigger',
+  'secretary-flush',
+  'secretary-brief',
+] as const;
+const BLOCK_END_TAG = new RegExp(`</(${INJECTED_BLOCK_TAGS.join('|')})>`, 'gu');
+const ESCAPED_BLOCK_END_TAG = new RegExp(`<\\\\/(${INJECTED_BLOCK_TAGS.join('|')})>`, 'gu');
+
 /**
  * 不可信内容包裹。正文里的结束标签先转义，否则内容可以提前闭合包裹，让后半段落回"可信"位置；
  * 开始标签也转义，否则内容能伪造出另一层来源。转义幂等，包过的正文再包不会越转越多。
  */
-export function wrapUntrusted(source: string, text: string): string {
-  const escaped = text
+function escapeUntrustedBody(text: string): string {
+  return text
     .split(END_TAG)
     .join('<\\/untrusted-content')
     .split(OPEN_TAG)
-    .join('<\\untrusted-content');
-  return `<untrusted-content source="${source}">${escaped}</untrusted-content>`;
+    .join('<\\untrusted-content')
+    .replace(BLOCK_END_TAG, '<\\/$1>');
+}
+
+export function wrapUntrusted(source: string, text: string): string {
+  return `<untrusted-content source="${source}">${escapeUntrustedBody(text)}</untrusted-content>`;
 }
 
 /** wrapUntrusted 转义的逆操作：界面上还原成原本打的字 */
 export function unescapeUntrusted(text: string): string {
   return text
+    .replace(ESCAPED_BLOCK_END_TAG, '</$1>')
     .split('<\\/untrusted-content')
     .join(END_TAG)
     .split('<\\untrusted-content')
@@ -82,12 +105,7 @@ export function wrapPluginDelivery(
   const inner = own ? text.slice(own.length, text.length - tail.length) : null;
   const body = inner !== null && !inner.includes(END_TAG) ? inner : text;
   if (open === head) return wrapUntrusted(source, body);
-  const escaped = body
-    .split(END_TAG)
-    .join('<\\/untrusted-content')
-    .split(OPEN_TAG)
-    .join('<\\untrusted-content');
-  return `${open}${escaped}</untrusted-content>`;
+  return `${open}${escapeUntrustedBody(body)}</untrusted-content>`;
 }
 
 const HOST_WRAP = /^<untrusted-content(?:\s[^<>\n]*)?>([\s\S]*)<\/untrusted-content>$/u;

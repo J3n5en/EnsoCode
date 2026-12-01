@@ -122,7 +122,6 @@ import {
   useAppModeStore,
   useBotModeActive,
 } from '@/stores/bots/mode';
-import { bindPairCatalogSync } from '@/stores/pairCatalog';
 import { useRemoteNodesStore } from '@/stores/remoteNodes';
 import { useSecretaryStore } from '@/stores/secretary';
 import { useSessionsStore } from '@/stores/sessions';
@@ -286,11 +285,6 @@ export default function App() {
     []
   );
 
-  // 手机第二屏：会话目录/项目/provider 只在 renderer，绑定后 debounce 同步给 main
-  useEffect(() => {
-    bindPairCatalogSync();
-  }, []);
-
   // 节点列表与可见层来自界面所在电脑：本机桌面，或以远程节点层跑在另一台桌面里（nodes: 交给那台的 main）
   useEffect(() => {
     const remote = window.electronAPI.remote;
@@ -336,6 +330,19 @@ export default function App() {
     () =>
       window.electronAPI.agent.onFocusSession((sessionId) => {
         if (useSessionsStore.getState().conversations[sessionId]) showLocalCodeView();
+      }),
+    []
+  );
+
+  // 秘书深链 / iOS 小组件点头像：在 Bot 模式或设置页时切回 Code 视图
+  useEffect(
+    () =>
+      window.electronAPI.secretary.onOpenConversation((target) => {
+        if (!useSettingsStore.getState().secretaryEnabled) return;
+        if (target.secretaryId || target.conversationId) {
+          showLocalCodeView();
+          closeSettings();
+        }
       }),
     []
   );

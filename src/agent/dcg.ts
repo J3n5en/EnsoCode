@@ -196,24 +196,73 @@ function tempTokensFor(tmpDir?: string | null): string {
 
 interface TempRootMatcher {
   rootRef: RegExp;
+  tempPath: RegExp;
   exactRoot: RegExp;
+}
+
+const GENERIC_TEMP_PREFIXES = new Set(['tmp', 'temp', 'temporary', 'com']);
+const GLOB_META = /[*?[\]{}]/;
+
+/**
+ * 判断系统 Temp 根第一层带通配的路径段是否带有明确字面前缀（如 emily_*.cjs、enso-*）：
+ * 拒绝无前缀/过短前缀、点或横线开头、未闭合花括号、含变量替换或 .. 穿越，以及 tmp/temp/com 等泛用临时前缀。
+ */
+function hasSpecificTempWildcardPrefix(segment: string): boolean {
+  if (!segment || /[$\x60%~()\\/]/.test(segment) || segment.includes('..')) return false;
+  let braceDepth = 0;
+  for (const ch of segment) {
+    if (ch === '{') braceDepth++;
+    else if (ch === '}') {
+      if (braceDepth === 0) return false;
+      braceDepth--;
+    }
+  }
+  if (braceDepth !== 0) return false;
+  const firstMeta = segment.search(GLOB_META);
+  if (firstMeta <= 0) return false;
+  const prefix = segment.slice(0, firstMeta);
+  if (/^[.-]/.test(prefix)) return false;
+  const core = prefix.replace(/[._-]+$/, '');
+  if (!core || core.replace(/[^\p{L}\p{N}]/gu, '').length < 3) return false;
+  return !GENERIC_TEMP_PREFIXES.has(core.toLowerCase());
+}
+
+/** 路径段经 shell 展开后可能是 ..：字面 ..、花括号里带 ..（{..,}），或能匹配 .. 的点开头通配（bash 3.2 的 .?、.*、.[.]） */
+function mayExpandToParent(segment: string): boolean {
+  if (segment === '..') return true;
+  if (/[{}]/.test(segment) && segment.includes('..')) return true;
+  return /^\.(?:[*?]|\[(?![!^]\.\]))/.test(segment);
+}
+
+/** Temp 根下的相对路径段可能落回根或根下大片内容：去掉 . 与空段后为空、任一段可能展开成 ..、第一层是无明确前缀的通配 */
+function reachesTempRootBroadly(segments: readonly string[]): boolean {
+  const parts = segments.filter((part) => part !== '' && part !== '.');
+  if (parts.length === 0) return true;
+  if (parts.some(mayExpandToParent)) return true;
+  return GLOB_META.test(parts[0]) && !hasSpecificTempWildcardPrefix(parts[0]);
+}
+
+function hasBroadTempRootPath(stmt: string, matcher: TempRootMatcher): boolean {
+  for (const match of stmt.matchAll(matcher.tempPath)) {
+    if (reachesTempRootBroadly(match[1].replace(/['"]/g, '').split(/[\\/]+/))) return true;
+  }
+  return false;
 }
 
 function buildTempRootMatcher(tmpDir?: string | null): TempRootMatcher {
   const tokens = tempTokensFor(tmpDir);
-  // 1) Temp 根本身或根/. 2) 根下带通配或花括号/字符类展开的一层（*、*.tmp、{,}） 3) 根下含 .. 穿越回根
-  // 4) 根下某一段整段由变量/命令替换展开（/tmp/$X）：可能为空或 ..，无法确定不是根
+  // 1) Temp 根本身或根/. 2) 根下某一段整段由变量/命令替换展开（/tmp/$X）：可能为空或 ..，无法确定不是根
   const rootRef = new RegExp(
     [
       String.raw`(?:${tokens})(?:[\\/]+\.?)?(?=$|[${PATH_STOP}*])`,
-      String.raw`(?:${tokens})[\\/]+[^\\/${PATH_STOP}]*[*?[\]{}][^\\/${PATH_STOP}]*(?=$|[${PATH_STOP}])`,
-      String.raw`(?:${tokens})[\\/]+(?:[^\\/${PATH_STOP}]+[\\/])*\.\.(?=$|[\\/${PATH_STOP}])`,
       String.raw`(?:${tokens})(?:[\\/]+[^\\/${PATH_STOP}]+)*[\\/]+[$\x60%]`,
     ].join('|'),
     'i'
   );
+  // 根后的整段路径（含引号、花括号与逗号，交给 reachesTempRootBroadly 按段判）；放在前瞻里，让同一参数里后续的 Temp 根引用也各自命中
+  const tempPath = new RegExp(String.raw`(?:${tokens})(?=([\\/][^\s\x60;|&)<>]*))`, 'gi');
   const exactRoot = new RegExp(String.raw`^(?:${tokens})[\\/]*\.?$`, 'i');
-  return { rootRef, exactRoot };
+  return { rootRef, tempPath, exactRoot };
 }
 
 /** 在单行引号外查找 heredoc 起点（忽略 echo "<<EOF" 等字符串里的伪 heredoc） */
@@ -492,12 +541,7 @@ function deletesCurrentOrWildcardRelative(stmt: string): boolean {
     if (/[$`%~()]/.test(target)) return true;
     // 明确的纯字面绝对路径（如 /var/log/a.txt 或 C:\foo）不依赖当前 Temp 根 cwd
     if (/^(?:[\\/]|[A-Za-z]:[\\/])/.test(target)) return false;
-    const trimmed = target.replace(/^[.][\\/]+/, '');
-    if (target === '.' || target === '..' || trimmed === '' || trimmed === '.') return true;
-    const parts = trimmed.split(/[\\/]+/).filter(Boolean);
-    if (parts.length === 0) return true;
-    if (parts.some((p) => p === '..')) return true;
-    return /[*?[\]{}]/.test(parts[0]);
+    return reachesTempRootBroadly(target.split(/[\\/]+/));
   });
 }
 
@@ -568,6 +612,7 @@ function scanTempRootDeletes(
     }
     if (DELETE_VERB.test(stmt)) {
       if (rootRef.test(stmt)) return true;
+      if (hasBroadTempRootPath(stmt, matcher)) return true;
       if (inTempRoot && deletesCurrentOrWildcardRelative(stmt)) return true;
     }
     const target = cdTargetOf(stmt);
@@ -726,7 +771,7 @@ export function stripSafeTempSubpathDeletes(
   return { remaining: remaining.join('\n') };
 }
 
-/** 内置 Temp 根删除规则先于 dcg 判定；未安装 dcg 时同样生效 */
+/** 内置 Temp 根删除规则先于 dcg 判定；仅在开启受保护操作确认或 dcg 时挂载 */
 export function withTempRootGuard(inner: CommandGuard | undefined): CommandGuard {
   return (tool, command, signal, options) => {
     if (dcgDialect(tool) && deletesTempRoot(command)) {
@@ -734,6 +779,23 @@ export function withTempRootGuard(inner: CommandGuard | undefined): CommandGuard
     }
     return inner ? inner(tool, command, signal, options) : Promise.resolve(null);
   };
+}
+
+/** 会话级命令守卫装配：受保护操作确认与 dcg 均关闭时不挂载，避免 full 档暗中弹窗 */
+export function resolveSessionCommandGuard(options: {
+  protectedFloor: boolean;
+  dcgPath?: string;
+  dcgExtraPacks?: readonly string[];
+  dcgExemptRules?: readonly string[];
+}): CommandGuard | undefined {
+  const dcg = options.dcgPath
+    ? withDcgExemptions(
+        createDcgGuard(options.dcgPath, undefined, options.dcgExtraPacks ?? []),
+        options.dcgExemptRules ?? []
+      )
+    : undefined;
+  if (!options.protectedFloor && !dcg) return undefined;
+  return withTempRootGuard(dcg);
 }
 
 const DCG_RECHECK_UNAVAILABLE_REASON =

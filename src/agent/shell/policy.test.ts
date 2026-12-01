@@ -69,13 +69,13 @@ describe('classifyCommand', () => {
     expect(classifyCommand(command).class).toBe(expected);
   });
 
-  it('每类给出对应的让位时长：server 10s / build 180s / default 45s', () => {
+  it('每类给出对应的让位时长：server 5s / build 30s / default 15s', () => {
     expect(classifyCommand('pnpm dev').yieldMs).toBe(SHELL_LIMITS.yieldServerMs);
     expect(classifyCommand('pnpm test').yieldMs).toBe(SHELL_LIMITS.yieldBuildMs);
     expect(classifyCommand('ls').yieldMs).toBe(SHELL_LIMITS.yieldDefaultMs);
-    expect(SHELL_LIMITS.yieldServerMs).toBe(10_000);
-    expect(SHELL_LIMITS.yieldBuildMs).toBe(180_000);
-    expect(SHELL_LIMITS.yieldDefaultMs).toBe(45_000);
+    expect(SHELL_LIMITS.yieldServerMs).toBe(5_000);
+    expect(SHELL_LIMITS.yieldBuildMs).toBe(30_000);
+    expect(SHELL_LIMITS.yieldDefaultMs).toBe(15_000);
   });
 
   it('server 优先于 build：同一条链里出现 dev server 按 server 处理', () => {

@@ -138,7 +138,13 @@ function RoleSlider({
           onValueCommitted={(next) => onCommit(Array.isArray(next) ? next[0] : next)}
         />
       </div>
-      <ChatTypographyReadout value={local} unit={spec.unit} bodySize={bodyPreview} max={spec.max} />
+      <ChatTypographyReadout
+        value={local}
+        unit={spec.unit}
+        bodySize={bodyPreview}
+        max={spec.max}
+        step={spec.step}
+      />
       <Select
         items={CHAT_WEIGHT_ITEMS}
         value={String(weight)}

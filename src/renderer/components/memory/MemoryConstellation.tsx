@@ -17,6 +17,7 @@ import {
 import * as React from 'react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { MemoryLineageChips } from './MemoryLineageChips';
 import {
   buildMemoryCosmosGraph,
   COSMOS_SPACE_SIZE,
@@ -146,6 +147,7 @@ export function MemoryConstellation({
   const lastPositionsRef = React.useRef<Float32Array>(built.pointPositions);
   const readbackBusyRef = React.useRef(false);
   const rafOverlayRef = React.useRef<number | null>(null);
+  const autoFitPendingRef = React.useRef(true);
   const lastClickRef = React.useRef<{ id: string; at: number } | null>(null);
   const onOpenDocRef = React.useRef(onOpenDoc);
   const onSearchKeywordRef = React.useRef(onSearchKeyword);
@@ -474,26 +476,41 @@ export function MemoryConstellation({
       enableDrag: true,
       enableZoom: true,
       enableSimulationDuringZoom: false,
-      simulationDecay: 1400,
-      simulationGravity: 0.3,
-      simulationCenter: 0.45,
-      simulationRepulsion: 0.85,
-      simulationRepulsionTheta: 1.1,
-      simulationLinkSpring: 0.9,
-      simulationLinkDistance: 12,
-      simulationFriction: 0.86,
-      simulationCluster: 0.45,
-      simulationCollision: 1,
-      simulationCollisionPadding: 7,
-      fitViewOnInit: true,
-      fitViewDelay: 320,
-      fitViewPadding: 0.28,
+      // 遵循 @cosmos.gl/graph 物理语义：增大摩擦阻尼、开 collisionCooling 随 alpha 同步冷却、
+      // 关掉叠加 center 力与随机边长抖动，彻底消除刚体碰撞与弹簧互搏引起的高频剧烈抖动
+      simulationDecay: 3200,
+      simulationGravity: 0.06,
+      simulationCenter: 0,
+      simulationRepulsion: 0.95,
+      simulationLinkSpring: 0.45,
+      simulationLinkDistance: 20,
+      simulationLinkDistRandomVariationRange: [1, 1],
+      simulationFriction: 0.65,
+      simulationCluster: 0.14,
+      simulationCollision: 0.35,
+      simulationCollisionPadding: 3,
+      simulationCollisionCooling: 1,
+      fitViewOnInit: false,
+      fitViewPadding: 0.16,
       fitViewDuration: 360,
       hoveredPointCursor: 'pointer',
       onSimulationTick: () => scheduleOverlaySync(true),
-      onSimulationEnd: () => scheduleOverlaySync(true),
+      onSimulationEnd: () => {
+        if (autoFitPendingRef.current && graphRef.current?.isReady) {
+          autoFitPendingRef.current = false;
+          const isSmall = builtRef.current.nodes.length <= 45;
+          graphRef.current.fitView(420, isSmall ? 0.14 : 0.18);
+        }
+        scheduleOverlaySync(true);
+      },
+      onZoomStart: (_e, userDriven) => {
+        if (userDriven) autoFitPendingRef.current = false;
+      },
       onZoom: () => scheduleOverlaySync(false),
       onZoomEnd: () => scheduleOverlaySync(false),
+      onDragStart: () => {
+        autoFitPendingRef.current = false;
+      },
       onDrag: () => scheduleOverlaySync(true),
       onDragEnd: () => scheduleOverlaySync(true),
       onTransition: () => scheduleOverlaySync(false),
@@ -563,11 +580,19 @@ export function MemoryConstellation({
         if (cancelled) return;
         lastPositionsRef.current = built.pointPositions;
         const smallGraph = built.nodes.length <= 45;
+        autoFitPendingRef.current = true;
         graph.setConfigPartial({
-          simulationCluster: layoutMode === 'clustered' ? 0.5 : 0,
-          simulationRepulsion: smallGraph ? 0.65 : 1.15,
-          simulationGravity: smallGraph ? 0.36 : 0.22,
-          simulationLinkDistance: smallGraph ? 10 : 15,
+          // 小图放大星点/连线比例并拉展簇内卫星，避免少数节点在宽屏画布里显得像尘埃；大图回归精细星海
+          pointSizeScale: smallGraph ? 1.55 : 1,
+          linkWidthScale: smallGraph ? 1.35 : 1,
+          linkOpacity: smallGraph ? 0.68 : 0.52,
+          simulationCluster: layoutMode === 'clustered' ? (smallGraph ? 0.08 : 0.24) : 0,
+          simulationRepulsion: smallGraph ? 1.15 : 1.0,
+          simulationGravity: smallGraph ? 0.04 : 0.08,
+          simulationLinkDistance: smallGraph ? 36 : 14,
+          simulationCollision: 0.35,
+          simulationCollisionPadding: smallGraph ? 5 : 2,
+          simulationCollisionCooling: 1,
           outlinedPointIndices: built.outlinedPointIndices,
           highlightedPointIndices: undefined,
           highlightedLinkIndices: undefined,
@@ -585,13 +610,15 @@ export function MemoryConstellation({
         graph.setLinkWidths(built.linkWidths);
         graph.setLinkStyles(built.linkStyles);
         graph.setLinkStrength(built.linkStrengths);
-        graph.render(1, 0);
+        // 初始坐标已由黄金角布局预设好，用温和 alpha=0.55 轻柔微调落位，避免 alpha=1 暴力炸开抖动
+        graph.render(0.55, 0);
+        // 先快速大致居中，待仿真聚拢稳定后由 onSimulationEnd 再精准 fitView 贴满画布（不再留外圈大片空白）
         setTimeout(() => {
-          if (!cancelled && graphRef.current === graph) {
-            graph.fitView(360, 0.28);
+          if (!cancelled && autoFitPendingRef.current && graphRef.current === graph) {
+            graph.fitView(260, smallGraph ? 0.14 : 0.18);
             scheduleOverlaySync(true);
           }
-        }, 420);
+        }, 180);
       })
       .catch(() => {});
 
@@ -610,7 +637,7 @@ export function MemoryConstellation({
         focusedPointIndex: undefined,
         highlightedPointIndices: undefined,
         highlightedLinkIndices: undefined,
-        linkOpacity: 0.52,
+        linkOpacity: built.nodes.length <= 45 ? 0.68 : 0.52,
       });
     } else {
       graph.setConfigPartial({
@@ -886,7 +913,9 @@ export function MemoryConstellation({
                 </button>
                 <button
                   type="button"
-                  onClick={() => graphRef.current?.fitView(320, 0.28)}
+                  onClick={() =>
+                    graphRef.current?.fitView(320, built.nodes.length <= 45 ? 0.12 : 0.2)
+                  }
                   className="px-2 py-1.5 text-[10.5px] font-medium text-muted-foreground hover:bg-muted/70 hover:text-foreground"
                   title="适配画布居中"
                 >
@@ -1001,14 +1030,11 @@ export function MemoryConstellation({
                               血缘来源会话
                             </div>
                             <div className="flex flex-wrap gap-1">
-                              {selectedDoc.derivedFrom!.slice(0, 4).map((sid) => (
-                                <span
-                                  key={sid}
-                                  className="rounded-md bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
-                                >
-                                  {sid.slice(0, 12)}
-                                </span>
-                              ))}
+                              <MemoryLineageChips
+                                sessionIds={selectedDoc.derivedFrom!}
+                                maxItems={4}
+                                variant="inspector"
+                              />
                             </div>
                           </div>
                         )}

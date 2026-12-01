@@ -376,7 +376,7 @@ function harness(
       realpath: async (target) => target,
       worktreeRoots: () => [],
       size: async () => null,
-      mergedPulls: async () => [],
+      mergedPulls: async () => ({ pulls: [], fetching: false }),
       projects: () => h.projects,
       rows: () => h.rows,
       dispatchFile: () => structuredClone(h.file),
@@ -2584,12 +2584,12 @@ describe('待办', () => {
     });
     expect(added).toEqual({
       ok: true,
-      result: {
+      result: expect.objectContaining({
         todoId: 'id-1',
         text: '重做顶栏',
         detail: '去掉更多菜单，工具图标平铺到第一行',
         projectId: 'p1',
-      },
+      }),
     });
     const listed = (await run(h.handlers.todo_list, {})) as {
       todos: { id: string; text: string; detail?: string }[];
@@ -5136,6 +5136,7 @@ describe('排队会话', () => {
         createdAt: NOW,
       }),
       removeWorktree: async () => undefined,
+      deleteUntouchedBranch: async () => undefined,
       writeRow: (row: Record<string, unknown>) => {
         h.rows[row.id as string] = row;
       },
@@ -5620,5 +5621,354 @@ describe('派发注入相关记忆', () => {
     h.handlers = createSecretaryDispatchHandlers(h.ports);
     await call(h.handlers.session_create, { projectId: 'p1', prompt: '修构建' });
     expect(inputs[0]).toEqual({ prompt: '修构建', projectId: 'p1' });
+  });
+});
+
+describe('待办自主清理（todo_triage / 限流 / mutateTodo / markResult 联动）', () => {
+  it('todo_triage 支持 defer/obsolete/ask_user，连续第 3 次 defer 强制升级为 ask_user 并触发强通知', async () => {
+    const notified: string[] = [];
+    const answered: { todoId: string; answer: string }[] = [];
+    const h = harness({
+      todos: [
+        {
+          id: 't1',
+          text: '整理旧日志表',
+          createdAt: 1,
+          updatedAt: 1,
+          triage: [
+            { at: 10, by: 'secretary', outcome: 'defer', note: '第一次延后' },
+            { at: 20, by: 'secretary', outcome: 'defer', note: '第二次延后' },
+          ],
+        },
+        { id: 't2', text: '已合并的临时补丁', createdAt: 1, updatedAt: 1 },
+      ],
+    });
+    h.ports.onTodoWaitingOn = (todo) => notified.push(todo.id);
+    h.ports.onTodoAnswered = (todo, answer) => answered.push({ todoId: todo.id, answer });
+    h.ports.onTodoSweepNow = async () => ({ ok: true, triggered: true, count: 1 });
+    h.handlers = createSecretaryDispatchHandlers(h.ports);
+
+    // 第 3 次 defer 被宿主强制转为 ask_user
+    const forced = await call(h.handlers.todo_triage, {
+      todoId: 't1',
+      outcome: 'defer',
+      note: '再等一周',
+      waitText: '下周看',
+      until: NOW + 7 * 86_400_000,
+      sweepBatchId: 'sweep-2026-06-10',
+    });
+    expect(forced).toMatchObject({
+      ok: true,
+      result: { todoId: 't1', outcome: 'ask_user', forced: 'defer-limit' },
+    });
+    expect(h.todos[0]?.waitingOn?.forced).toBe('defer-limit');
+    expect(notified).toEqual(['t1']);
+
+    // 用户答复：清掉 waitingOn、通知宿主回调
+    const ans = await mutateTodo(h.ports, {
+      action: 'answer',
+      todoId: 't1',
+      answer: '直接取消',
+    });
+    expect(ans).toMatchObject({ ok: true, todoId: 't1' });
+    expect(h.todos[0]?.waitingOn).toBeUndefined();
+    expect(answered).toEqual([{ todoId: 't1', answer: '直接取消' }]);
+
+    // obsolete 可被 undoTriage 一键撤销
+    const obs = await call(h.handlers.todo_triage, {
+      todoId: 't2',
+      outcome: 'obsolete',
+      note: 'commit abc123 已涵盖',
+      sweepBatchId: 'sweep-2026-06-10',
+    });
+    expect(obs).toMatchObject({ ok: true, result: { todoId: 't2', outcome: 'obsolete' } });
+    expect(h.todos[1]?.closedAs).toBe('obsolete');
+    expect(h.todos[1]?.doneAt).toBe(NOW);
+
+    const undone = await mutateTodo(h.ports, { action: 'undoTriage', todoId: 't2' });
+    expect(undone).toEqual({ ok: true, todoId: 't2' });
+    expect(h.todos[1]?.doneAt).toBeUndefined();
+    expect(h.todos[1]?.closedAs).toBeUndefined();
+
+    // sweepNow 委托给宿主
+    expect(await mutateTodo(h.ports, { action: 'sweepNow' })).toMatchObject({
+      ok: true,
+      triggered: true,
+      count: 1,
+    });
+  });
+
+  it('同一 sweepBatchId 最多自动派出 3 条，第 4 条被宿主拦截', async () => {
+    const h = harness({
+      todos: [
+        { id: 't1', text: '活 1', projectId: 'p1', createdAt: 1, updatedAt: 1 },
+        { id: 't2', text: '活 2', projectId: 'p1', createdAt: 1, updatedAt: 1 },
+        { id: 't3', text: '活 3', projectId: 'p1', createdAt: 1, updatedAt: 1 },
+        { id: 't4', text: '活 4', projectId: 'p1', createdAt: 1, updatedAt: 1 },
+      ],
+    });
+    const batch = 'sweep-2026-06-10-a';
+    for (const todoId of ['t1', 't2', 't3']) {
+      const res = await call(h.handlers.todo_item_dispatch, {
+        todoId,
+        triageNote: '自动派出',
+        sweepBatchId: batch,
+      });
+      expect(res.ok, todoId).toBe(true);
+    }
+    const fourth = await call(h.handlers.todo_item_dispatch, {
+      todoId: 't4',
+      triageNote: '第四条',
+      sweepBatchId: batch,
+    });
+    expect(fourth.ok).toBe(false);
+    if (!fourth.ok) expect(fourth.error).toContain('sweep-dispatch-limit');
+    expect(h.created).toHaveLength(3);
+  });
+
+  it('markResult done / undo 同步关闭与恢复关联待办', async () => {
+    const file = emptyFile();
+    file.dispatched.c1 = {
+      conversationId: 'c1',
+      projectId: 'p1',
+      secretaryConversationId: 'sec-1',
+      createdAt: 1,
+      turn: 1,
+      lastState: 'idle',
+      lastEventAt: 1,
+      todoId: 't1',
+    };
+    const h = harness({
+      file,
+      todos: [
+        {
+          id: 't1',
+          text: '修登录',
+          projectId: 'p1',
+          conversationId: 'c1',
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+    });
+    expect(await markResult(h.ports, 'c1', 'done')).toEqual({ ok: true });
+    expect(h.todos[0]?.doneAt).toBe(NOW);
+    expect(await markResult(h.ports, 'c1', 'undo')).toEqual({ ok: true });
+    expect(h.todos[0]?.doneAt).toBeUndefined();
+  });
+});
+
+describe('PR #755 评审回归：防暴走与并发写', () => {
+  const firedTodo = (extra: Partial<SecretaryTodo> = {}): SecretaryTodo => ({
+    id: 't1',
+    text: '等 PR 合并后清理',
+    projectId: 'p1',
+    createdAt: 1,
+    updatedAt: 1,
+    firedAt: NOW - 10,
+    firedText: '已到点',
+    triage: [
+      { at: 10, by: 'secretary', outcome: 'defer', note: '第一次' },
+      { at: 20, by: 'secretary', outcome: 'defer', note: '第二次' },
+    ],
+    ...extra,
+  });
+
+  it('秘书不能用 todo_item_update 挪待处置待办的 dueAt / waitFor 绕开 defer 计数；界面可以', async () => {
+    const h = harness({ todos: [firedTodo()] });
+    const moved = await call(h.handlers.todo_item_update, {
+      todoId: 't1',
+      dueAt: NOW + 86_400_000,
+    });
+    expect(moved.ok).toBe(false);
+    if (!moved.ok) expect(moved.error).toContain('todo_triage');
+    expect(h.todos[0]?.dueAt).toBeUndefined();
+    expect(h.todos[0]?.firedAt).toBe(NOW - 10);
+    const waited = await call(h.handlers.todo_item_update, {
+      todoId: 't1',
+      waitFor: { text: '等下周' },
+    });
+    expect(waited.ok).toBe(false);
+    // 改文字不受限
+    expect((await call(h.handlers.todo_item_update, { todoId: 't1', text: '新标题' })).ok).toBe(
+      true
+    );
+    // 用户在界面改时间照常生效
+    expect(
+      await mutateTodo(h.ports, { action: 'update', todoId: 't1', dueAt: NOW + 86_400_000 })
+    ).toMatchObject({ ok: true });
+    expect(h.todos[0]?.dueAt).toBe(NOW + 86_400_000);
+  });
+
+  it('秘书自动派发待处置待办时漏传 sweepBatchId 也计入当日限额', async () => {
+    const h = harness({
+      todos: ['t1', 't2', 't3', 't4'].map((id) =>
+        firedTodo({ id, text: `活 ${id}`, triage: undefined })
+      ),
+    });
+    for (const todoId of ['t1', 't2', 't3']) {
+      expect((await call(h.handlers.todo_item_dispatch, { todoId })).ok, todoId).toBe(true);
+    }
+    const fourth = await call(h.handlers.todo_item_dispatch, { todoId: 't4' });
+    expect(fourth.ok).toBe(false);
+    if (!fourth.ok) expect(fourth.error).toContain('sweep-dispatch-limit');
+    expect(h.created).toHaveLength(3);
+  });
+
+  it('todo_triage 等外部查询期间别处写入的待办不被旧快照覆盖', async () => {
+    const h = harness({ todos: [firedTodo({ triage: undefined })] });
+    let release: (repo: string) => void = () => {};
+    let asked = false;
+    h.ports.resolveProjectRepo = () =>
+      new Promise<string>((resolve) => {
+        asked = true;
+        release = resolve;
+      });
+    h.handlers = createSecretaryDispatchHandlers(h.ports);
+    const pending = call(h.handlers.todo_triage, {
+      todoId: 't1',
+      outcome: 'defer',
+      note: '等合并',
+      waitText: '等 PR 合并',
+      until: NOW + 86_400_000,
+      waitFor: { event: 'pr_merged', pr: 12 },
+    });
+    for (let i = 0; i < 50 && !asked; i += 1) await Promise.resolve();
+    h.todos = [...h.todos, { id: 't9', text: '并发新增', createdAt: 2, updatedAt: 2 }];
+    release('o/r');
+    expect((await pending).ok).toBe(true);
+    expect(h.todos.map((todo) => todo.id)).toEqual(['t1', 't9']);
+    expect(h.todos[0]?.waitFor?.event).toEqual({ kind: 'pr_merged', repo: 'o/r', pr: 12 });
+  });
+
+  it('defer 只给了 waitFor.text 时用它当 waitText；until 不在未来时报错带上当前毫秒时间', async () => {
+    const h = harness({ todos: [firedTodo({ triage: undefined })] });
+    const res = await call(h.handlers.todo_triage, {
+      todoId: 't1',
+      outcome: 'defer',
+      note: '等发版',
+      until: NOW + 86_400_000,
+      waitFor: { text: '等 v1.2 发版' },
+    });
+    expect(res.ok).toBe(true);
+    expect(h.todos[0]?.waitFor?.text).toBe('等 v1.2 发版');
+    const past = await call(h.handlers.todo_triage, {
+      todoId: 't1',
+      outcome: 'defer',
+      note: '秒',
+      waitText: '等',
+      until: 5,
+    });
+    expect(past.ok).toBe(false);
+    if (!past.ok) expect(past.error).toContain(String(NOW));
+  });
+
+  it('已在等用户的待办换了问题也重新推送', async () => {
+    const notified: string[] = [];
+    const h = harness({
+      todos: [
+        firedTodo({
+          firedAt: undefined,
+          triage: undefined,
+          waitingOn: { question: '旧问题', askedAt: 1 },
+        }),
+      ],
+    });
+    h.ports.onTodoWaitingOn = (todo) => notified.push(todo.waitingOn?.question ?? '');
+    h.handlers = createSecretaryDispatchHandlers(h.ports);
+    expect(
+      (await call(h.handlers.todo_item_update, { todoId: 't1', waitingOn: { question: '新问题' } }))
+        .ok
+    ).toBe(true);
+    expect(notified).toEqual(['新问题']);
+  });
+});
+
+describe('待办巡检后续修复', () => {
+  it('界面只改 dueAt 时保留事件触发的 firedAt，到点触发的照旧清掉', async () => {
+    const eventFired: SecretaryTodo = {
+      id: 't1',
+      text: '合并后清理',
+      createdAt: 1,
+      updatedAt: 1,
+      dueAt: NOW + 10_000,
+      waitFor: { text: '等 PR', event: { kind: 'pr_merged', repo: 'o/r', pr: 12 }, since: 1 },
+      firedAt: NOW - 5,
+      firedText: 'o/r PR #12 已合并',
+    };
+    const dueFired: SecretaryTodo = {
+      id: 't2',
+      text: '到点检查',
+      createdAt: 1,
+      updatedAt: 1,
+      dueAt: NOW - 5,
+      firedAt: NOW - 5,
+      firedText: '已到点',
+    };
+    const h = harness({ todos: [eventFired, dueFired] });
+    expect(
+      await mutateTodo(h.ports, { action: 'update', todoId: 't1', dueAt: NOW + 86_400_000 })
+    ).toMatchObject({ ok: true });
+    expect(h.todos[0]?.dueAt).toBe(NOW + 86_400_000);
+    expect(h.todos[0]?.firedAt).toBe(NOW - 5);
+    expect(h.todos[0]?.firedText).toBe('o/r PR #12 已合并');
+    expect(
+      await mutateTodo(h.ports, { action: 'update', todoId: 't2', dueAt: NOW + 86_400_000 })
+    ).toMatchObject({ ok: true });
+    expect(h.todos[1]?.firedAt).toBeUndefined();
+  });
+
+  it('派发上限按宿主批次计数：秘书每次换一个 sweepBatchId 也只能派 3 条', async () => {
+    const h = harness({
+      todos: ['t1', 't2', 't3', 't4'].map((id) => ({
+        id,
+        text: `活 ${id}`,
+        projectId: 'p1',
+        createdAt: 1,
+        updatedAt: 1,
+      })),
+    });
+    for (const todoId of ['t1', 't2', 't3']) {
+      const res = await call(h.handlers.todo_item_dispatch, {
+        todoId,
+        sweepBatchId: `fake-${todoId}`,
+      });
+      expect(res.ok, todoId).toBe(true);
+    }
+    const fourth = await call(h.handlers.todo_item_dispatch, {
+      todoId: 't4',
+      sweepBatchId: 'fake-t4',
+    });
+    expect(fourth.ok).toBe(false);
+    if (!fourth.ok) expect(fourth.error).toContain('sweep-dispatch-limit');
+    expect(h.created).toHaveLength(3);
+  });
+
+  it('宿主开了新一轮巡检（含手动立刻巡检）后额度重新计算', async () => {
+    let lastSweepAt: number | undefined = NOW - 10;
+    const h = harness({
+      todos: ['t1', 't2', 't3', 't4'].map((id) => ({
+        id,
+        text: `活 ${id}`,
+        projectId: 'p1',
+        createdAt: 1,
+        updatedAt: 1,
+      })),
+    });
+    h.ports.lastSweepAt = () => lastSweepAt;
+    h.handlers = createSecretaryDispatchHandlers(h.ports);
+    for (const todoId of ['t1', 't2', 't3']) {
+      expect((await call(h.handlers.todo_item_dispatch, { todoId, sweepBatchId: 'x' })).ok).toBe(
+        true
+      );
+    }
+    expect(
+      (await call(h.handlers.todo_item_dispatch, { todoId: 't4', sweepBatchId: 'x' })).ok
+    ).toBe(false);
+    lastSweepAt = NOW + 60_000;
+    h.ports.now = () => NOW + 120_000;
+    expect(
+      (await call(h.handlers.todo_item_dispatch, { todoId: 't4', sweepBatchId: 'x' })).ok
+    ).toBe(true);
   });
 });

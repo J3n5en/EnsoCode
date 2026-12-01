@@ -11,6 +11,7 @@ import type {
 } from '@shared/memory/dto';
 import type { MemoryRecallHit } from '@shared/memory/recall';
 import {
+  extractMarkdownHeadings,
   type MemoryV2CleanupModelsResult,
   type MemoryV2DiffRecord,
   type MemoryV2Doc,
@@ -53,6 +54,54 @@ const AUTO_DREAM_INTERVAL_MS = 12 * 3_600_000;
 /** 深度 Agentic Dream 独立长周期：默认满 10 个待整理会话或距上次深度整理满 24 小时才自动触发 */
 export const AUTO_DEEP_DREAM_THRESHOLD = 10;
 export const AUTO_DEEP_DREAM_INTERVAL_MS = 24 * 3_600_000;
+/** `memory_read` 工具单次返回正文的安全上限（防止 2 万字历史汇总文件直接撑爆会话上下文） */
+export const MEMORY_READ_MAX_CHARS = 6_000;
+/** 单次 `memory_search` / 秘书派发召回自动记录命中的 Top-N 篇数 */
+const SEARCH_USAGE_RECORD_TOP_K = 3;
+
+export interface BoundedMemoryReadContent {
+  content: string;
+  truncated: boolean;
+  totalChars: number;
+  headings?: string[];
+}
+
+/**
+ * 对 Agent `memory_read` 返回的正文做有界截断保护：
+ * - 普通文档（<= maxChars）原样直出，零额外开销；
+ * - 超长历史汇总（如 20k+ 字的 v1-decisions.md）优先在换行处截断、绝不切开代理对，
+ *   章节大纲只放在 `headings` 字段，正文只追加定长提示，保证 content 不超过上限。
+ */
+export function formatBoundedMemoryReadContent(
+  body: string,
+  maxChars = MEMORY_READ_MAX_CHARS
+): BoundedMemoryReadContent {
+  const totalChars = body.length;
+  if (totalChars <= maxChars) {
+    return { content: body, truncated: false, totalChars };
+  }
+
+  const headings = extractMarkdownHeadings(body);
+  const notice =
+    `\n\n...[truncated: showing first section of ${totalChars} chars to protect context window. ` +
+    (headings.length > 0 ? 'See `headings` for the section outline. ' : '') +
+    `Use memory_search with specific keywords to fetch targeted sections.]`;
+
+  const sliceBudget = Math.max(0, maxChars - notice.length);
+  let cut = body.lastIndexOf('\n', sliceBudget);
+  if (cut < Math.floor(sliceBudget * 0.7)) {
+    cut = sliceBudget;
+    const prev = body.charCodeAt(cut - 1);
+    if (prev >= 0xd800 && prev <= 0xdbff) cut -= 1;
+  }
+
+  return {
+    content: `${body.slice(0, cut).trimEnd()}${notice}`,
+    truncated: true,
+    totalChars,
+    ...(headings.length > 0 ? { headings } : {}),
+  };
+}
 
 export interface MemoryV2ServiceDeps {
   memoryRoot: () => string;
@@ -223,6 +272,7 @@ export class MemoryV2Service {
       for (const sp of spaceIds) {
         const doc = store.readDoc(sp, rawPath, { recordUsage: true });
         if (doc) {
+          const bounded = formatBoundedMemoryReadContent(doc.body);
           return {
             found: true,
             id: doc.id,
@@ -234,7 +284,14 @@ export class MemoryV2Service {
             ...(doc.links && doc.links.length > 0 ? { links: doc.links } : {}),
             source: doc.source,
             updatedAt: doc.updatedAt,
-            content: doc.body,
+            content: bounded.content,
+            ...(bounded.truncated
+              ? {
+                  truncated: true,
+                  totalChars: bounded.totalChars,
+                  ...(bounded.headings ? { headings: bounded.headings } : {}),
+                }
+              : {}),
           };
         }
       }
@@ -250,6 +307,9 @@ export class MemoryV2Service {
           ? Math.max(1, Math.min(20, Math.floor(params.limit)))
           : 8;
       const hits = store.search({ query, spaceIds, limit });
+      if (hits.length > 0) {
+        store.recordUsage(hits.slice(0, SEARCH_USAGE_RECORD_TOP_K).map((h) => h.id));
+      }
       return {
         hits: hits.map((h) => ({
           id: h.id,
@@ -386,6 +446,7 @@ export class MemoryV2Service {
       limit: opts.limit,
     });
     if (hits.length === 0) return [];
+    store.recordUsage(hits.slice(0, SEARCH_USAGE_RECORD_TOP_K).map((h) => h.id));
     const maxScore = Math.max(...hits.map((h) => h.score), 1);
     return hits.map((h) => ({
       id: h.id,
@@ -452,12 +513,16 @@ export class MemoryV2Service {
     return payload.toEntryId;
   }
 
-  async runDreamNow(opts: { mode?: 'auto' | 'fast' | 'deep' } = {}): Promise<MemoryV2DreamResult> {
+  async runDreamNow(
+    opts: { mode?: 'auto' | 'fast' | 'deep'; spaceId?: string } = {}
+  ): Promise<MemoryV2DreamResult> {
     if (this.dreamRunning) return this.dreamRunning;
     let trackedProgress = false;
     this.dreamRunning = (async () => {
       const requestedMode = opts.mode ?? 'auto';
+      const targetSpaceId = asNonEmptyString(opts.spaceId);
       const useDeep =
+        Boolean(targetSpaceId) ||
         requestedMode === 'deep' ||
         (requestedMode === 'auto' && this.deps.isDeepDreamEnabled?.() === true);
       const complete = await this.deps.llmResolver();
@@ -480,7 +545,8 @@ export class MemoryV2Service {
           mode: 'deep',
           phase: 'stage1',
           completedSpaces: 0,
-          totalSpaces: 0,
+          totalSpaces: targetSpaceId ? 1 : 0,
+          ...(targetSpaceId ? { currentSpaceId: targetSpaceId } : {}),
           currentStep: 0,
           maxSteps: 8,
           codeChecks: 0,
@@ -493,7 +559,8 @@ export class MemoryV2Service {
         ? await runAgenticDreamCycle(this.getStore(), this.deps.transcriptReader, complete, {
             sessionsDir: this.deps.sessionsDir(),
             projectRootResolver: this.deps.projectRootResolver,
-            auditExistingWhenIdle: requestedMode === 'deep',
+            auditExistingWhenIdle: requestedMode === 'deep' || Boolean(targetSpaceId),
+            ...(targetSpaceId ? { targetSpaceId } : {}),
             onProgress: (progress) => {
               this.dreamProgress = progress;
               this.notify();

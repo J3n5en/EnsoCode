@@ -2087,8 +2087,8 @@ describe('定时', () => {
     h.host.tick(localAt(9));
     expect(scheduleUpdates(h)).toHaveLength(1);
     expect(scheduleUpdates(h)[0]).toMatchObject({ scheduleId: 'sch1' });
-    expect(h.state.schedules).toEqual([]);
-    expect(h.state.published).toBe(1);
+    expect(h.state.schedules.filter((s) => s.id !== 'system:todo-sweep')).toEqual([]);
+    expect(h.state.published).toBeGreaterThanOrEqual(1);
   });
 
   it('手机关注的定时到点推一次手机：交给联系方式，由它决定推不推', () => {
@@ -2115,7 +2115,7 @@ describe('定时', () => {
     h.host.recover();
     expect(scheduleUpdates(h)).toHaveLength(1);
     expect(scheduleUpdates(h)[0]).toMatchObject({ scheduleId: 'sch1' });
-    expect(h.state.schedules).toEqual([
+    expect(h.state.schedules.filter((s) => s.id !== 'system:todo-sweep')).toEqual([
       expect.objectContaining({ id: 'sch2', lastFiredAt: localAt(10) }),
     ]);
   });
@@ -2126,7 +2126,7 @@ describe('定时', () => {
     h.state.now = localAt(10);
     h.host.recover();
     expect(h.state.schedules[0]).toMatchObject({ lastFiredAt: localAt(10) });
-    expect(h.state.published).toBe(1);
+    expect(h.state.published).toBeGreaterThanOrEqual(1);
   });
 
   it('每分钟重算出新的系统定时也推送面板刷新', () => {
@@ -2134,7 +2134,7 @@ describe('定时', () => {
     h.state.briefAt = '09:00';
     h.state.now = localAt(8);
     h.host.tick(localAt(8));
-    expect(h.state.schedules).toHaveLength(1);
+    expect(h.state.schedules.map((s) => s.id)).toEqual(['system:daily-brief', 'system:todo-sweep']);
     expect(h.state.published).toBe(1);
   });
 
@@ -2145,6 +2145,7 @@ describe('定时', () => {
     h.host.tick(localAt(8));
     expect(h.state.schedules).toEqual([
       expect.objectContaining({ id: 'system:daily-brief', cron: '0 9 * * *' }),
+      expect.objectContaining({ id: 'system:todo-sweep', cron: '30 8 * * *' }),
     ]);
     h.state.now = localAt(9);
     h.host.tick(localAt(9));
@@ -2158,7 +2159,7 @@ describe('定时', () => {
     ];
     h.state.now = localAt(9);
     h.host.tick(localAt(9));
-    expect(h.state.schedules).toHaveLength(1);
+    expect(h.state.schedules.filter((s) => s.id !== 'system:todo-sweep')).toHaveLength(1);
     h.state.now = localAt(9) + 60_000;
     h.host.tick(localAt(9) + 60_000);
     expect(scheduleUpdates(h)).toEqual([
@@ -3582,5 +3583,42 @@ describe('看板与终态防回拉/防误报失败', () => {
     h2.host.onAgentEvent(event('turn-completed'), change('idle', 'running'));
     expect(h2.state.file.dispatched.c1.lastResult).toMatchObject({ kind: 'goal-complete' });
     expect(h2.state.file.dispatched.c1.goalResult).toBeUndefined();
+  });
+});
+
+describe('待办 gh 事件轮询', () => {
+  it('轮询期间等待条件被换掉时丢弃这次命中，不标触发也不叫醒秘书', async () => {
+    const h = harness();
+    h.state.now = 1_000;
+    h.state.todos = [
+      {
+        id: 't1',
+        text: '合并后清理',
+        createdAt: 1,
+        updatedAt: 1,
+        waitFor: { text: '等 PR 12', event: { kind: 'pr_merged', repo: 'o/r', pr: 12 }, since: 1 },
+      },
+    ];
+    let release: (stdout: string) => void = () => {};
+    h.ports.gh = () =>
+      new Promise((resolve) => {
+        release = (stdout) => resolve({ code: 0, stdout, stderr: '' });
+      });
+    h.host.tick();
+    // 秘书在 gh 查询途中把它改成等另一个 PR
+    h.state.todos = [
+      {
+        ...h.state.todos[0]!,
+        waitFor: {
+          text: '等 PR 34',
+          event: { kind: 'pr_merged', repo: 'o/r', pr: 34 },
+          since: 900,
+        },
+      },
+    ];
+    release(JSON.stringify({ state: 'MERGED', mergedAt: '2026-01-01T00:00:00Z' }));
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    expect(h.state.todos[0]?.firedAt).toBeUndefined();
+    expect(h.state.file.outbox.some((update) => update.kind === 'todo')).toBe(false);
   });
 });

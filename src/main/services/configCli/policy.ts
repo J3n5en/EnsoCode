@@ -11,6 +11,7 @@ import {
 import { redactProxyUrlCredentials } from '@shared/providers/providerProxy';
 import { isValidProxyUrl, PROXY_MODES } from '@shared/proxy';
 import { isRecentModelList, MAX_RECENT_MODELS } from '@shared/recentModels';
+import { THINKING_LEVELS } from '@shared/types/agentConstants';
 
 /**
  * 本机配置 CLI 的键策略：键 = `<state 字段>[.<子键>…]`，数组段按元素 id（或下标）定位。
@@ -308,6 +309,13 @@ function validateField(field: string, value: unknown): string | null {
   if (field === 'memoryDeepDreamEnabled' && typeof value !== 'boolean')
     return 'memoryDeepDreamEnabled must be a boolean';
   if (
+    field === 'memoryDistillReasoning' &&
+    value !== null &&
+    value !== 'off' &&
+    !(THINKING_LEVELS as readonly unknown[]).includes(value)
+  )
+    return `memoryDistillReasoning must be null, "off", or one of ${THINKING_LEVELS.join(', ')}`;
+  if (
     field === 'memoryDistillWindowMinutes' &&
     !(MEMORY_DISTILL_WINDOW_MINUTES as readonly unknown[]).includes(value)
   )
@@ -423,7 +431,9 @@ export function planSet(
     };
   if (current.found && current.value != null) {
     const expected = jsonType(current.value);
-    const nullable = expected === 'object' && value === null;
+    const nullable =
+      (expected === 'object' || (segs.length === 1 && field === 'memoryDistillReasoning')) &&
+      value === null;
     if (!nullable && jsonType(value) !== expected)
       return {
         ok: false,

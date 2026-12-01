@@ -1,5 +1,5 @@
 import type { SecretaryScheduleView } from '@shared/types/secretary';
-import { AlarmClock, Clock, Repeat, Sunrise, Trash2 } from 'lucide-react';
+import { AlarmClock, Clock, Repeat, Sparkles, Sunrise, Trash2 } from 'lucide-react';
 import { HOVER_ROW_CLASS, HoverActions } from '@/components/ui/hover-actions';
 import { useI18n } from '@/i18n';
 import { formatClock, formatRelativeTime } from '@/lib/time';
@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils';
 
 function scheduleIcon(schedule: SecretaryScheduleView) {
   if (schedule.system === 'daily-brief') return <Sunrise className="size-3.5" />;
+  if (schedule.system === 'todo-sweep') return <Sparkles className="size-3.5" />;
   if (schedule.system) return <AlarmClock className="size-3.5" />;
   return schedule.at ? <Clock className="size-3.5" /> : <Repeat className="size-3.5" />;
 }
@@ -21,7 +22,7 @@ function scheduleDetail(
   locale: string
 ): string {
   const parts: string[] = [];
-  if (schedule.system === 'daily-brief') {
+  if (schedule.system === 'daily-brief' || schedule.system === 'todo-sweep') {
     parts.push(
       t('Every day at {{time}}', { time: formatClock(schedule.nextRunAt ?? Date.now(), locale) })
     );

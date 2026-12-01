@@ -559,7 +559,13 @@ export function startAgentWorker(options: { restartCheckpointFile?: string } = {
         pluginAgents.settle(event)
       )
         return;
-      if (settleCompletion(event) || settleChoice(event) || settleRotateSession(event)) return;
+      if (
+        settleCompletion(event) ||
+        settleChoice(event) ||
+        settleRotateSession(event) ||
+        settleIdleRelease(event)
+      )
+        return;
       onEvent?.(event);
     }
   });
@@ -617,7 +623,7 @@ export function startAgentWorker(options: { restartCheckpointFile?: string } = {
       p.reject(new Error('agent worker exited'));
     }
     // 会话树随 worker 进程一起销毁，release 已达成；不唤醒就只能等到 8 秒超时报失败
-    resolveAllReleaseWaiters();
+    resolveAllReleaseWaiters(swap.swap);
     if (swap.swap) {
       // 优雅重启：会话不算失败，下一代按断点重建并接着跑；先重发 spawn，再发换代期间排队的命令
       commandsPending = [...swap.replay, ...commandsPending];
@@ -2890,6 +2896,24 @@ export function reloadSession(sessionId: string): Promise<SessionReloadResult> {
   return pending;
 }
 
+export interface IdleReleaseResult {
+  ok: boolean;
+  released: boolean;
+  error?: string;
+}
+
+/** 仅空闲释放等待者：requestId → resolve。由 worker 的 parent-release-result 或 worker 退出唤醒 */
+const pendingIdleReleases = new Map<string, (result: IdleReleaseResult) => void>();
+
+function settleIdleRelease(event: AgentWorkerEvent): boolean {
+  if (event.type !== 'parent-release-result') return false;
+  const resolve = pendingIdleReleases.get(event.requestId);
+  if (!resolve) return true;
+  pendingIdleReleases.delete(event.requestId);
+  resolve({ ok: true, released: event.released });
+  return true;
+}
+
 /** release 等待者：sessionId → resolve。parent-ended / parent-rejected 回流或 worker 退出时唤醒 */
 const releaseWaiters = new Map<string, (() => void)[]>();
 
@@ -2901,10 +2925,19 @@ function resolveReleaseWaiters(event: AgentWorkerEvent): void {
   for (const resolve of waiters) resolve();
 }
 
-function resolveAllReleaseWaiters(): void {
+/** swapped：优雅换代时会话按断点在下一代重建，仅空闲释放并未达成，按未释放收口让调用方稍后重试 */
+function resolveAllReleaseWaiters(swapped: boolean): void {
   const waiters = [...releaseWaiters.values()].flat();
   releaseWaiters.clear();
   for (const resolve of waiters) resolve();
+  const idleResolvers = [...pendingIdleReleases.values()];
+  pendingIdleReleases.clear();
+  for (const resolve of idleResolvers)
+    resolve(
+      swapped
+        ? { ok: false, released: false, error: 'agent worker restarting' }
+        : { ok: true, released: true }
+    );
 }
 
 /**
@@ -2952,6 +2985,50 @@ export function releaseParentSession(
       ...(releaseWaiters.get(identity.sessionId) ?? []),
       done,
     ]);
+  });
+}
+
+/**
+ * 仅在 worker 权威判定父会话彻底空闲时释放：忙时绝不 abort，返回 { ok: true, released: false }
+ * 让调用方留在待释放集合中，等本轮结束后重试。
+ */
+export function releaseParentSessionIfIdle(identity: SessionIdentity): Promise<IdleReleaseResult> {
+  if (
+    !workerReady &&
+    // 优雅换代窗口：会话会在下一代按断点重建，命令要排给下一代
+    !gracefulRestart.pending &&
+    !('parent' in identity) &&
+    !commandsPending.some(
+      (command) =>
+        command.type === 'spawn-parent' &&
+        command.identity.sessionId === identity.sessionId &&
+        command.identity.generation === identity.generation
+    )
+  ) {
+    return Promise.resolve({ ok: true, released: true });
+  }
+  const requestId = randomUUID();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      if (!pendingIdleReleases.delete(requestId)) return;
+      resolve({ ok: false, released: false, error: 'release timed out' });
+    }, 8000);
+    timer.unref?.();
+    pendingIdleReleases.set(requestId, (result) => {
+      clearTimeout(timer);
+      resolve(result);
+    });
+    const posted = sendAgentCommand({
+      type: 'release-parent',
+      identity,
+      ifIdle: true,
+      requestId,
+    });
+    if (!posted.ok) {
+      clearTimeout(timer);
+      pendingIdleReleases.delete(requestId);
+      resolve({ ok: false, released: false, error: posted.error });
+    }
   });
 }
 
@@ -3077,9 +3154,16 @@ export function keepBackgroundTask(
   return sendAgentCommand({ type: 'task-keep', sessionId, taskId, reason });
 }
 
-/** 清掉根会话及其子会话的自定提醒（用户停止、删除、会话已不可用） */
-export function clearSessionReminders(sessionId: string): { ok: boolean; error?: string } {
-  return sendAgentCommand({ type: 'reminders-clear', sessionId });
+/** 清掉根会话及其子会话的自定提醒（用户停止、删除、会话已不可用）；传 reminderId 只取消该条 */
+export function clearSessionReminders(
+  sessionId: string,
+  reminderId?: string
+): { ok: boolean; error?: string } {
+  return sendAgentCommand({
+    type: 'reminders-clear',
+    sessionId,
+    ...(reminderId !== undefined ? { reminderId } : {}),
+  });
 }
 
 /** 把已到点的自定提醒交给会话（会话已在 worker 里） */

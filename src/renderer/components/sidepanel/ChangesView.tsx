@@ -191,8 +191,11 @@ export function ChangesView({
   }, [conversationId, mode, projectId, root, tools, workspaceMigrating, workspaceRevision]);
 
   const allResult = useMemo(
-    () => (snapshots ? aggregateSessionChanges({ tools, snapshots, currentByPath }) : NO_FILES),
-    [tools, snapshots, currentByPath]
+    () =>
+      snapshots
+        ? aggregateSessionChanges({ tools, snapshots, currentByPath, workspaceRoot: root })
+        : NO_FILES,
+    [tools, snapshots, currentByPath, root]
   );
 
   useEffect(() => {

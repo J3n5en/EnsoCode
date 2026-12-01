@@ -1,6 +1,10 @@
-import { formatReminderClock, formatReminderTooltip } from '@shared/reminders';
+import {
+  formatReminderClock,
+  formatReminderInterval,
+  formatReminderTooltip,
+} from '@shared/reminders';
 import { formatRetryClock, isUpstreamWaitingGoal } from '@shared/upstreamRecovery';
-import { Clock, Pause, Play, RotateCcw, Square, X } from 'lucide-react';
+import { Clock, Pause, Play, Repeat, RotateCcw, Square, X } from 'lucide-react';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { usePendingReminder } from '@/stores/sessionReminders';
@@ -71,15 +75,43 @@ export function GoalBar({
         <span
           data-enso="goal-reminder-waiting"
           title={reminderTooltip}
-          className="inline-flex min-w-0 max-w-[260px] shrink-0 items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-600 tabular-nums dark:text-sky-400"
+          className="inline-flex min-w-0 max-w-[280px] shrink-0 items-center gap-1 rounded bg-sky-500/15 py-0.5 pr-1 pl-1.5 font-mono text-[10px] text-sky-600 tabular-nums dark:text-sky-400"
         >
-          <Clock className="h-3 w-3 shrink-0" aria-hidden />
+          {pendingReminder.everyMs !== undefined ? (
+            <Repeat className="h-3 w-3 shrink-0" aria-hidden />
+          ) : (
+            <Clock className="h-3 w-3 shrink-0" aria-hidden />
+          )}
           <span className="truncate">
-            {t('Waiting for reminder · {{time}}', {
-              time: formatReminderClock(pendingReminder.dueAt),
-            })}
+            {pendingReminder.everyMs !== undefined
+              ? t('Repeating every {{interval}} · {{time}}', {
+                  interval: formatReminderInterval(pendingReminder.everyMs),
+                  time: formatReminderClock(pendingReminder.dueAt),
+                })
+              : t('Waiting for reminder · {{time}}', {
+                  time: formatReminderClock(pendingReminder.dueAt),
+                })}
             {pendingReminder.label ? ` · ${pendingReminder.label}` : ''}
           </span>
+          <button
+            type="button"
+            data-enso="goal-reminder-cancel"
+            title={pendingReminder.count > 1 ? t('Cancel all reminders') : t('Cancel reminder')}
+            aria-label={
+              pendingReminder.count > 1 ? t('Cancel all reminders') : t('Cancel reminder')
+            }
+            onClick={() =>
+              useSessionsStore
+                .getState()
+                .cancelReminders(
+                  conversationId,
+                  pendingReminder.count > 1 ? undefined : pendingReminder.id
+                )
+            }
+            className="shrink-0 rounded p-0.5 text-sky-600/80 transition-colors hover:bg-sky-500/20 hover:text-destructive dark:text-sky-400/80"
+          >
+            <X className="h-2.5 w-2.5" />
+          </button>
         </span>
       ) : (
         <>

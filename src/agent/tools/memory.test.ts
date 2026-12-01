@@ -1,10 +1,30 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createMemoryTools, MemoryInvoker } from './memory';
+import { ActionTimeoutError, createMemoryTools, MemoryInvoker } from './memory';
 
 const IDENTITY = { sessionId: 'sess-1', generation: 'gen-1' };
 const CTX = {} as never;
 
 describe('Memory v2 agent tools', () => {
+  it('等待超时抛 ActionTimeoutError，文案用调用方的名字并说明可能仍在进行', async () => {
+    vi.useFakeTimers();
+    try {
+      const invoker = new MemoryInvoker<'cleanup_list'>(IDENTITY, () => {}, {
+        label: 'Secretary tool',
+      });
+      const pending = invoker.invoke('cleanup_list', {}, undefined, 1_000);
+      const caught = pending.catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(1_000);
+      const error = await caught;
+      expect(error).toBeInstanceOf(ActionTimeoutError);
+      expect((error as ActionTimeoutError).op).toBe('cleanup_list');
+      expect((error as Error).message).toMatch(/^still-running: Secretary tool cleanup_list /);
+      expect((error as Error).message).not.toContain('Memory action');
+      expect(invoker.pendingCount).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('暴露 4 个极简工具（memory_read / memory_search / memory_write / session_search）', () => {
     const invoker = new MemoryInvoker(IDENTITY, () => {});
     const tools = createMemoryTools(invoker);

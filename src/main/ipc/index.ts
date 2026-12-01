@@ -23,7 +23,6 @@ import { registerMemoryHandlers } from './memory';
 import { registerModelDirectoryHandlers } from './modelDirectory';
 import { registerNodesHandlers } from './nodes';
 import { registerPairHandlers } from './pair';
-import { registerPairBotHandlers } from './pairBots';
 import { registerPrivacyMaskHandlers } from './privacyMask';
 import { registerProjectHandlers } from './projects';
 import { registerProviderHandlers } from './providers';
@@ -73,7 +72,6 @@ export function registerIpcHandlers(): void {
   registerBotHandlers();
   registerBotTemplateHandlers();
   registerMemberAgentTypes();
-  registerPairBotHandlers();
   registerAppBadgeHandlers();
   registerDcgHandlers();
   registerCursorSdkHandlers();
