@@ -34,7 +34,7 @@ function deps(samples: InboundTurn[], complete: CompleteFn, hostFilter: HostFilt
     hostFilter,
     expectedFor: () => ({ decision: 'speak', source: 'rules' }),
     isCritical: isCriticalTurn,
-    criticalMissed: (turn, history) => assessCritical(turn, history).missed,
+    criticalMissed: (turn, history) => assessCritical(turn, history),
     reachedUser,
     invoke: { complete, cache: memoryCache(), model: 'fake/model', runId: 'r', softCapUsd: 28 },
   };
@@ -100,6 +100,25 @@ describe('宿主过滤开关', () => {
 });
 
 describe('回放轨迹合成回合', () => {
+  it('关键事件上回放完全没输出：记为关键未送达，不算决策漏报', async () => {
+    const empty: CompleteFn = async () => ({
+      message: { content: [] },
+      usage: { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 },
+      model: 'fake/model',
+      latencyMs: 1,
+    });
+    const outcome = await runReplay(
+      deps([fakeTurn({ events: [fakeEvent('failed')] })], empty, identityFilter)
+    );
+    const [s] = outcome.scored;
+    expect(s?.result.decision).toBe('none');
+    expect(s?.criticalMissed).toBe(false);
+    expect(s?.criticalNoResponse).toBe(true);
+    const m = scoreReplay(outcome.scored);
+    expect(m.critical.veto).toBe(false);
+    expect(m.critical.noResponse).toBe(1);
+  });
+
   it('只调用户可见工具（ask_user）不写文字也算开口，与关键事件判定同口径', async () => {
     const askThenStop: CompleteFn = vi
       .fn<CompleteFn>()

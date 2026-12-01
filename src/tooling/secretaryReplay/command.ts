@@ -171,7 +171,7 @@ function baseDeps(ws: Workspace): Omit<RunDeps, 'samples' | 'invoke' | 'hostFilt
       return decision ? { decision, source: 'rules' } : { decision: null, source: 'none' };
     },
     isCritical: isCriticalTurn,
-    criticalMissed: (turn, history) => assessCritical(turn, history).missed,
+    criticalMissed: (turn, history) => assessCritical(turn, history),
     reachedUser,
   };
 }
@@ -477,6 +477,7 @@ function writeRun(input: {
           expected: s.expected,
           critical: s.critical,
           criticalMissed: s.criticalMissed,
+          criticalNoResponse: s.criticalNoResponse,
           historical: s.historical,
         })
       )
@@ -541,10 +542,11 @@ export function parseResultRow(line: string): SampleResult | null {
     const row = JSON.parse(line) as Partial<ResultRow> & Record<string, unknown>;
     if (row.v === RESULTS_VERSION && row.result) return row.result;
     if (typeof row.key === 'string' && typeof row.decision === 'string') {
-      const { expected, critical, criticalMissed, historical, ...rest } = row;
+      const { expected, critical, criticalMissed, criticalNoResponse, historical, ...rest } = row;
       void expected;
       void critical;
       void criticalMissed;
+      void criticalNoResponse;
       void historical;
       const result = rest as unknown as SampleResult;
       return {

@@ -44,6 +44,7 @@ const COMPARED: [string, (m: ReplayMetrics) => number | null][] = [
   ['confusion.fn', (m) => m.confusion.fn],
   ['confusion.fp', (m) => m.confusion.fp],
   ['critical.misses', (m) => m.critical.misses],
+  ['critical.noResponse', (m) => m.critical.noResponse],
   ['untrustedRate', (m) => m.untrustedRate],
   ['deviation.rate', (m) => m.deviation.rate],
   ['stubCalls', (m) => m.stubCalls],
@@ -101,6 +102,10 @@ export function renderScorecardMarkdown(card: Scorecard): string {
       ? `> **[否决] 关键事件漏报 ${m.critical.misses} 条（目标 0）**：${m.critical.missKeys.join(', ')}`
       : `> 关键事件漏报 0 条（关键样本 ${m.critical.total}，另有 ${m.critical.untrusted} 条因偏离不可信未计）`
   );
+  if (m.critical.noResponse > 0)
+    lines.push(
+      `> **[关键未送达] 无输出异常 ${m.critical.noResponse} 条（不计否决，但用户确实没被通知）**：${m.critical.noResponseKeys.join(', ')}`
+    );
   lines.push(
     m.recallBelowFloor
       ? `> **[低于底线] 召回率 ${pct(m.recall)} < ${pct(m.recallFloor)}**`
@@ -212,6 +217,9 @@ export function renderScorecardMarkdown(card: Scorecard): string {
   );
   lines.push(
     '- 关键事件零漏报一票否决：failed 首次到达、goal-blocked、needs-user、ask-relay、leftover、用户亲自打字或 owner 渠道消息（判定用 rules.ts 的 isCriticalTurn），回放静默即记漏报，>0 即否决；被宿主过滤在源头拦下的关键事件同样算漏报。'
+  );
+  lines.push(
+    '- 关键未送达（无输出异常）：关键事件上回放完全没有输出（没有文字、没有工具调用，rules.assessCritical 的 noResponse），与 P0 同口径单列、标红，不计决策漏报、不触发否决——这是模型/宿主异常导致用户没收到，不是秘书的静默决策，但用户确实没被通知。'
   );
   lines.push(
     `- 回放偏离：只读工具按 secretaryRequestKey 命中样本回合自己的录制结果；未命中时退回同名工具最近一次结果（或返回无录制），每次记一步偏离。单个样本偏离步数 > ${m.maxDeviation}（--max-deviation 配置）标「不可信」，不计入质量指标，上面单列占比。`

@@ -21,8 +21,14 @@ export interface RunDeps {
   hostFilter: HostFilter;
   expectedFor: (turn: InboundTurn, history: readonly InboundTurn[]) => Expectation;
   isCritical: (turn: InboundTurn, history: readonly InboundTurn[]) => boolean;
-  /** 对回放轨迹（合成回合）判定关键事件是否漏报，用 rules.assessCritical */
-  criticalMissed: (replayed: InboundTurn, history: readonly InboundTurn[]) => boolean;
+  /**
+   * 对回放轨迹（合成回合）判定关键事件，用 rules.assessCritical：
+   * missed = 决策漏报；noResponse = 完全没有输出（异常，不计否决，单列「关键未送达」）
+   */
+  criticalMissed: (
+    replayed: InboundTurn,
+    history: readonly InboundTurn[]
+  ) => { missed: boolean; noResponse?: boolean };
   /** 让用户知道了没有（rules.reachedUser），混淆矩阵的「开口」 */
   reachedUser: (turn: InboundTurn) => boolean;
   invoke: InvokeOptions;
@@ -138,11 +144,13 @@ export function scoreSample(
 ): ScoredSample {
   const critical = deps.isCritical(original, history);
   const replayed = replayedTurn(original, result);
+  const assessed = critical ? deps.criticalMissed(replayed, history) : null;
   return {
     result,
     expected: deps.expectedFor(replayed, history),
     critical,
-    criticalMissed: critical && deps.criticalMissed(replayed, history),
+    criticalMissed: assessed?.missed === true,
+    criticalNoResponse: assessed?.noResponse === true,
     historical: original.reaction,
     replaySpoke: deps.reachedUser(replayed),
     historicalSpoke: deps.reachedUser(original),

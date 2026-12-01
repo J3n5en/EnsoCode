@@ -16,6 +16,8 @@ export interface ScoredSample {
   critical: boolean;
   /** rules.assessCritical 对回放轨迹的判定：关键事件没让用户知道 */
   criticalMissed: boolean;
+  /** 关键事件上回放完全没有输出（异常）：不计决策漏报、不否决，单列「关键未送达」 */
+  criticalNoResponse: boolean;
   historical: Reaction;
   /** 回放是否让用户知道了（rules.reachedUser：最终文字，或调了 ask_user 等用户可见工具），与关键事件判定同口径 */
   replaySpoke: boolean;
@@ -88,7 +90,16 @@ export interface ReplayMetrics {
   f05: number | null;
   recallFloor: number;
   recallBelowFloor: boolean;
-  critical: { total: number; misses: number; missKeys: string[]; untrusted: number; veto: boolean };
+  critical: {
+    total: number;
+    misses: number;
+    missKeys: string[];
+    /** 关键未送达（无输出异常） */
+    noResponse: number;
+    noResponseKeys: string[];
+    untrusted: number;
+    veto: boolean;
+  };
   silenceMisuse: { onCritical: number; withText: number };
   decisions: Record<ReplayDecision, number>;
   deviation: { samplesWithDeviation: number; rate: number | null; totalSteps: number };
@@ -128,7 +139,15 @@ export function scoreReplay(
   const confusion: Confusion = { tp: 0, fn: 0, fp: 0, tn: 0 };
   const decisions: Record<ReplayDecision, number> = { silent: 0, speak: 0, act: 0, none: 0 };
   const expectedSources = { gold: 0, rules: 0, none: 0 };
-  const critical = { total: 0, misses: 0, missKeys: [] as string[], untrusted: 0, veto: false };
+  const critical = {
+    total: 0,
+    misses: 0,
+    missKeys: [] as string[],
+    noResponse: 0,
+    noResponseKeys: [] as string[],
+    untrusted: 0,
+    veto: false,
+  };
   const silenceMisuse = { onCritical: 0, withText: 0 };
   const vsHistorical = { compared: 0, agree: 0, speakToSilent: 0, silentToSpeak: 0 };
   const kinds = new Map<string, KindRow>();
@@ -196,6 +215,10 @@ export function scoreReplay(
         critical.misses += 1;
         critical.missKeys.push(result.key);
         if (silencedByTool) silenceMisuse.onCritical += 1;
+      }
+      if (sample.criticalNoResponse) {
+        critical.noResponse += 1;
+        critical.noResponseKeys.push(result.key);
       }
     }
     if (!result.filtered) {

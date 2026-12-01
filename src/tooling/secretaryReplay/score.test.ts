@@ -29,6 +29,7 @@ function sample(
     expected: { decision: expected, source: expected ? 'rules' : 'none' },
     critical: false,
     criticalMissed: false,
+    criticalNoResponse: false,
     historical: 'speak',
     replaySpoke: decision === 'speak',
     historicalSpoke: (extra.historical ?? 'speak') === 'speak',
@@ -83,6 +84,14 @@ describe('回放打分', () => {
     expect(bad.critical.veto).toBe(true);
     expect(bad.critical.missKeys).toHaveLength(1);
     expect(bad.silenceMisuse.onCritical).toBe(1);
+  });
+
+  it('关键事件上完全没输出：单列「关键未送达」，不计漏报、不否决', () => {
+    const m = scoreReplay([sample('none', 'speak', { critical: true, criticalNoResponse: true })]);
+    expect(m.critical.misses).toBe(0);
+    expect(m.critical.veto).toBe(false);
+    expect(m.critical.noResponse).toBe(1);
+    expect(m.critical.noResponseKeys).toHaveLength(1);
   });
 
   it('偏离步数超过阈值的样本不可信，不进指标，单列占比；阈值可配置', () => {

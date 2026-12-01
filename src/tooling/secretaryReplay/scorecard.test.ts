@@ -24,13 +24,23 @@ function card(overrides: Partial<Scorecard> = {}): Scorecard {
 describe('成绩单', () => {
   it('关键事件漏报醒目标「否决」，召回率低于底线标红，说明段写明口径', () => {
     const metrics = scoreReplay([]);
-    metrics.critical = { total: 2, misses: 1, missKeys: ['k1'], untrusted: 0, veto: true };
+    metrics.critical = {
+      total: 3,
+      misses: 1,
+      missKeys: ['k1'],
+      noResponse: 1,
+      noResponseKeys: ['k2'],
+      untrusted: 0,
+      veto: true,
+    };
     metrics.recall = 0.5;
     metrics.recallBelowFloor = true;
     const md = renderScorecardMarkdown(card({ metrics }));
     const top = md.split('\n').slice(0, 5).join('\n');
     expect(top).toContain('[否决]');
     expect(top).toContain('k1');
+    expect(top).toContain('[关键未送达]');
+    expect(top).toContain('k2');
     expect(top).toContain('[低于底线]');
     expect(md).toContain('该开口却静默');
     expect(md).toContain('## 说明');
@@ -41,6 +51,7 @@ describe('成绩单', () => {
   it('没有漏报时不出现否决', () => {
     const md = renderScorecardMarkdown(card());
     expect(md).not.toContain('[否决]');
+    expect(md).not.toContain('[关键未送达]');
   });
 
   it('与上一次运行对比列出变化量，标出样本集或提示变化', () => {
