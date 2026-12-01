@@ -17,6 +17,7 @@ import {
   type Model,
   type SimpleStreamOptions,
 } from '@earendil-works/pi-ai';
+import { thinkingBudgetForLevel } from '@earendil-works/pi-ai/api/simple-options';
 import {
   type AgentSession,
   type AgentSessionEvent,
@@ -7567,7 +7568,7 @@ export class SessionSupervisor {
     try {
       const runtime = await this.getRuntime();
       const nowMs = Date.now();
-      let lastError = 'no candidates';
+      const failures: string[] = [];
       let streamed = false;
       for (const candidate of command.candidates) {
         if (userAbort.signal.aborted) break;
@@ -7581,7 +7582,17 @@ export class SessionSupervisor {
         userAbort.signal.addEventListener('abort', onAbort);
         const timer = setTimeout(() => controller.abort(), command.timeoutMs);
         try {
-          const model = await resolveBaseModelOrRefresh(runtime, candidate);
+          const resolved = await resolveBaseModelOrRefresh(runtime, candidate);
+          // 没显式给档位（或给的是 off）时按模型推理配置补：off 会让强制推理的模型断流
+          const requested = command.reasoning;
+          const reasoning =
+            requested && requested !== 'off' ? requested : auxiliaryReasoning(candidate);
+          const model = reasoning ? withAuxiliaryAdaptiveThinking(resolved) : resolved;
+          // 探测只判连通，截断也算通，不为它放大预算
+          const maxTokens =
+            command.maxTokens !== undefined && reasoning && !command.probe
+              ? withThinkingRoom(command.maxTokens, reasoning, model.maxTokens)
+              : command.maxTokens;
           const zeroUsage = {
             input: 0,
             output: 0,
@@ -7614,13 +7625,9 @@ export class SessionSupervisor {
                   )
                 : [{ role: 'user' as const, content: command.userText, timestamp: nowMs }],
           };
-          // 没显式给档位（或给的是 off）时按模型推理配置补：off 会让强制推理的模型断流
-          const requested = command.reasoning;
-          const reasoning =
-            requested && requested !== 'off' ? requested : auxiliaryReasoning(candidate);
           const options = {
             signal: controller.signal,
-            ...(command.maxTokens !== undefined ? { maxTokens: command.maxTokens } : {}),
+            ...(maxTokens !== undefined ? { maxTokens } : {}),
             ...(reasoning ? { reasoning } : {}),
             ...(command.sessionId ? { sessionId: command.sessionId } : {}),
             ...(command.cacheRetention ? { cacheRetention: command.cacheRetention } : {}),
@@ -7639,11 +7646,11 @@ export class SessionSupervisor {
             : await runtime.completeSimple(model, context, options);
           if (message.stopReason === 'aborted') {
             if (userAbort.signal.aborted) break;
-            lastError = `${label}: timed out after ${Math.round(command.timeoutMs / 1000)}s`;
+            failures.push(`${label}: timed out after ${Math.round(command.timeoutMs / 1000)}s`);
             continue;
           }
           if (message.stopReason === 'error') {
-            lastError = `${label}: ${message.errorMessage?.trim() || 'model error'}`;
+            failures.push(`${label}: ${message.errorMessage?.trim() || 'model error'}`);
             continue;
           }
           const text = message.content
@@ -7656,13 +7663,13 @@ export class SessionSupervisor {
               this.options.emit({ type: 'text-completed', requestId: command.requestId, text });
               return;
             }
-            lastError = `${label}: empty completion`;
+            failures.push(`${label}: empty completion`);
             continue;
           }
           this.options.emit({ type: 'text-completed', requestId: command.requestId, text });
           return;
         } catch (error) {
-          lastError = `${label}: ${toErrorMessage(error)}`;
+          failures.push(`${label}: ${toErrorMessage(error)}`);
         } finally {
           userAbort.signal.removeEventListener('abort', onAbort);
           clearTimeout(timer);
@@ -7672,7 +7679,12 @@ export class SessionSupervisor {
         this.options.emit({ type: 'text-failed', requestId: command.requestId, error: 'aborted' });
         return;
       }
-      this.options.emit({ type: 'text-failed', requestId: command.requestId, error: lastError });
+      // 每个候选各自的失败原因都带上：只报最后一个会把前面模型的真实原因藏掉
+      this.options.emit({
+        type: 'text-failed',
+        requestId: command.requestId,
+        error: failures.join('; ') || 'no candidates',
+      });
     } finally {
       this.completeTextAborts.delete(command.requestId);
       this.completeTextPendingAborts.delete(command.requestId);
@@ -8501,6 +8513,31 @@ function applyReasoningToModel<T extends { reasoning?: boolean; compat?: unknown
   compat.forceAdaptiveThinking = adaptive ? true : undefined;
   model.compat = compat;
   return model;
+}
+
+/**
+ * 辅助补全不经 applyReasoningToModel：带推理档位时按同一判定补 adaptive（副本，不改目录模型），
+ * 否则只收 adaptive thinking 的 Claude（如 claude-opus-5-5）收到 budget 式 thinking 会 400。
+ */
+function withAuxiliaryAdaptiveThinking(model: Model<Api>): Model<Api> {
+  if (model.api !== 'anthropic-messages' || !supportsAdaptiveThinking(model.id)) return model;
+  const compat = model.compat as { forceAdaptiveThinking?: boolean } | undefined;
+  if (compat?.forceAdaptiveThinking !== undefined) return model;
+  return { ...model, compat: { ...compat, forceAdaptiveThinking: true } } as Model<Api>;
+}
+
+/**
+ * 辅助补全的 maxTokens 是正文预算。思考与正文共用输出上限的出口（Responses、adaptive Claude 等）
+ * 开推理时思维链会先把上限花光、正文为空（真机：DeepSeek high 档 900 token 全是 reasoning）。
+ * 按 pi 同款档位预算补出思考余量，不超过模型自身输出上限。
+ */
+function withThinkingRoom(
+  answerTokens: number,
+  reasoning: ThinkingLevel,
+  modelMax: number
+): number {
+  const withRoom = answerTokens + thinkingBudgetForLevel(reasoning);
+  return modelMax > 0 ? Math.max(answerTokens, Math.min(withRoom, modelMax)) : withRoom;
 }
 
 /** 从 pi 的资源加载器收集可用斜杠命令：skills（/skill:name）与 prompt templates（/name） */
