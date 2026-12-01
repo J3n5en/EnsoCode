@@ -1,6 +1,6 @@
 import type { AgentTypeMentionCandidate } from '@shared/types/mentions';
 import { parseHTML } from 'linkedom';
-import { act, useEffect, useRef } from 'react';
+import { act, useEffect, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MentionEditor, type MentionEditorHandle } from './MentionEditor';
@@ -46,6 +46,53 @@ function Harness({
 }
 
 const textbox = () => host.querySelector('[role="textbox"]') as HTMLElement;
+
+/** 像 Composer 一样自己持有前置胶囊状态，用来核对「看到的胶囊」与「会发送的胶囊」 */
+let sentPrefix: { slashes: readonly string[]; recipient?: string } = { slashes: [] };
+
+function StatefulHarness({
+  initialSlashes,
+  initialRecipient,
+}: {
+  initialSlashes: string[];
+  initialRecipient?: AgentTypeMentionCandidate;
+}) {
+  const ref = useRef<MentionEditorHandle>(null);
+  const [slashes, setSlashes] = useState<string[]>(initialSlashes);
+  const [recipient, setRecipient] = useState(initialRecipient);
+  sentPrefix = { slashes, recipient: recipient?.typeKey };
+  useEffect(() => {
+    editor = ref.current;
+  }, []);
+  return (
+    <MentionEditor
+      ref={ref}
+      slashes={slashes}
+      recipient={recipient}
+      placeholder="placeholder"
+      onRemoveSlash={(name) => setSlashes((current) => current.filter((item) => item !== name))}
+      onRemoveRecipient={() => setRecipient(undefined)}
+      onPrefixChange={(prefix) => {
+        setSlashes([...prefix.slashes]);
+        setRecipient(prefix.recipient);
+      }}
+      onStateChange={() => {}}
+      onKeyDown={() => {}}
+      onPaste={() => {}}
+      onCompositionStart={() => {}}
+      onCompositionEnd={() => {}}
+    />
+  );
+}
+
+const visiblePrefix = () => ({
+  slashes: [...textbox().querySelectorAll('[data-slash]')].map((chip) =>
+    chip.getAttribute('data-slash')
+  ),
+  recipient: textbox().querySelector('[data-prefix-kind="recipient"]')?.getAttribute(
+    'data-recipient-key'
+  ),
+});
 
 beforeEach(() => {
   editor = null;
@@ -132,5 +179,33 @@ describe('MentionEditor 前置胶囊内联', () => {
       recipientRemove.dispatchEvent(new window.Event('click', { bubbles: true }));
     });
     expect(onRemoveRecipient).toHaveBeenCalledTimes(1);
+  });
+
+  it('全选删除后撤销恢复的胶囊会回到发送状态，看到的胶囊就是会发送的胶囊', async () => {
+    await act(async () =>
+      root.render(<StatefulHarness initialRecipient={agent} initialSlashes={['/skill:alpha']} />)
+    );
+    await act(async () => {
+      editor?.setSegments([{ type: 'text', text: 'body' }]);
+    });
+    const input = () => textbox().dispatchEvent(new window.Event('input', { bubbles: true }));
+
+    // 浏览器原生全选删除：胶囊与正文一起从 DOM 移除
+    const removed = [...textbox().childNodes];
+    await act(async () => {
+      for (const node of removed) node.remove();
+      input();
+    });
+    expect(sentPrefix).toEqual({ slashes: [], recipient: undefined });
+    expect(visiblePrefix()).toEqual({ slashes: [], recipient: undefined });
+
+    // 原生撤销把同一批节点放回原位
+    await act(async () => {
+      textbox().append(...removed);
+      input();
+    });
+    expect(visiblePrefix()).toEqual({ slashes: ['/skill:alpha'], recipient: 'builtin:code' });
+    expect(sentPrefix).toEqual({ slashes: ['/skill:alpha'], recipient: 'builtin:code' });
+    expect(editor?.getSegments()).toEqual([{ type: 'text', text: 'body' }]);
   });
 });
