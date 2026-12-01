@@ -159,7 +159,7 @@ export function MemoryReadResult({ view }: { view: MemoryReadView }) {
           <Badge
             variant="secondary"
             size="sm"
-            title={view.totalChars ? `${view.totalChars} chars` : undefined}
+            title={view.totalChars ? t('{{count}} chars', { count: view.totalChars }) : undefined}
           >
             {t('Truncated')}
           </Badge>
