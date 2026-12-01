@@ -2199,4 +2199,47 @@ describe('Dream 触发：门槛判定、空闲定时检查与并发去重', () =
     ).toEqual(['rules/build.md']);
     svc.close();
   });
+
+  it('自动整理一直失败时进入冷却：会中信号与会话结束不再次次调模型，冷却逐次翻倍，手动整理不受限', async () => {
+    const memoryRoot = makeTempDir('enso-dream-backoff-');
+    let modelCalls = 0;
+    const svc = new MemoryV2Service({
+      memoryRoot: () => memoryRoot,
+      sessionsDir: () => memoryRoot,
+      llmResolver: async () => async () => {
+        modelCalls += 1;
+        throw new Error('400 Bad Request');
+      },
+      transcriptReader: async () => [{ role: 'user', text: '记住：构建一律走 pnpm build' }],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => true,
+    });
+    // #799 场景：失败不推进 last_dream_at，12h 门槛一直成立
+    svc.getStore().setMeta('last_dream_at', new Date(Date.now() - 13 * HOUR).toISOString());
+    const payload = {
+      sessionId: 'busy',
+      sessionFile: path.join(memoryRoot, 'busy.jsonl'),
+      projectId: 'p1',
+    };
+    const settle = () => new Promise((r) => setTimeout(r, 0));
+
+    for (let i = 0; i < 5; i++) {
+      await svc.scheduleSessionDream(payload);
+      await settle();
+    }
+    expect(modelCalls).toBe(1);
+
+    const t0 = Date.now();
+    expect(await svc.runIdleDreamTick(t0 + 20 * 60_000)).toBeNull();
+    expect(modelCalls).toBe(1);
+
+    await expect(svc.runIdleDreamTick(t0 + 31 * 60_000)).rejects.toThrow('400');
+    expect(modelCalls).toBe(2);
+    expect(await svc.runIdleDreamTick(Date.now() + 31 * 60_000)).toBeNull();
+    expect(modelCalls).toBe(2);
+
+    await expect(svc.runDreamNow({ mode: 'fast' })).rejects.toThrow('400');
+    expect(modelCalls).toBe(3);
+    svc.close();
+  });
 });
