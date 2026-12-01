@@ -2375,6 +2375,12 @@ export const zhTranslations: Record<string, string> = {
   Plugin: '插件',
   'Enso plugins': 'Enso 插件',
   'No Enso plugins installed': '还没有安装 Enso 插件',
+  'Installed plugins': '已安装插件',
+  'Sort plugins by': '排序方式',
+  'Install time': '安装时间',
+  'Enabled state': '启用状态',
+  Ascending: '升序',
+  Descending: '降序',
   'Browse the marketplace or install from a GitHub URL, folder or zip.':
     '可以从插件市场浏览，或通过 GitHub 地址、文件夹、zip 安装。',
   'Or install from': '或从本地安装',

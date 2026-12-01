@@ -523,6 +523,7 @@ export class ExtensionPluginService {
           name: manifest.name,
           version: record.version,
           build: record.dir,
+          installedAt: record.installedAt,
           description: manifest.description,
           ...(manifest.icon ? { icon: manifest.icon } : {}),
           state: record.state,

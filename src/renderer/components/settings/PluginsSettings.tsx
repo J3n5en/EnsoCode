@@ -7,6 +7,8 @@ import type {
   RegistryNotice,
 } from '@shared/extensionPlugins/types';
 import {
+  ArrowDown,
+  ArrowUp,
   BookOpen,
   Check,
   Copy,
@@ -71,6 +73,14 @@ import { NewSessionBadge } from './NewSessionBadge';
 import { PluginMarket } from './PluginMarket';
 import { PluginModelConfigField } from './PluginModelConfigField';
 import { PluginReadmeDialog } from './PluginReadmeDialog';
+import {
+  type PluginSortChoice,
+  readPluginSortChoice,
+  sortPlugins,
+  toggleSortDirection,
+  withSortKey,
+  writePluginSortChoice,
+} from './pluginSorting';
 import { RegistryNoticeBanner } from './RegistryNoticeBanner';
 
 /** 插件配置表单：密钥不回显，留空保持不变 */
@@ -1010,6 +1020,13 @@ export function EnsoPluginsSettings({
   const pluginAutoUpdate = useSettingsStore((state) => state.pluginAutoUpdate !== false);
   const setPluginAutoUpdate = useSettingsStore((state) => state.setPluginAutoUpdate);
   const [plugins, setPlugins] = React.useState<ExtensionPluginSummary[]>([]);
+  const [sortChoice, setSortChoice] = React.useState<PluginSortChoice>(readPluginSortChoice);
+  const changeSort = (next: PluginSortChoice) => {
+    setSortChoice(next);
+    writePluginSortChoice(next);
+  };
+  const shownPlugins = React.useMemo(() => sortPlugins(plugins, sortChoice), [plugins, sortChoice]);
+  const sortDirectionLabel = sortChoice.direction === 'asc' ? t('Ascending') : t('Descending');
   const themeErrors = usePluginThemesStore((state) => state.errors);
   const [preview, setPreview] = React.useState<ExtensionPluginInstallPreview | null>(null);
   /** 当前暂存来自市场弹窗：确认卡片就地显示在市场里，市场不关 */
@@ -1386,8 +1403,37 @@ export function EnsoPluginsSettings({
         </SettingsSection>
       )}
       {plugins.length > 0 && (
-        <SettingsSection>
-          {plugins.map((plugin) => (
+        <SettingsSection
+          title={t('Installed plugins')}
+          actions={
+            <>
+              <SettingsSegmented
+                value={sortChoice.key}
+                onValueChange={(key) => changeSort(withSortKey(sortChoice, key))}
+                aria-label={t('Sort plugins by')}
+                options={[
+                  { value: 'name', label: t('Name') },
+                  { value: 'installed', label: t('Install time') },
+                  { value: 'state', label: t('Enabled state') },
+                ]}
+              />
+              <SettingsButton
+                size="icon"
+                variant="ghost"
+                aria-label={sortDirectionLabel}
+                title={sortDirectionLabel}
+                onClick={() => changeSort(toggleSortDirection(sortChoice))}
+              >
+                {sortChoice.direction === 'asc' ? (
+                  <ArrowUp className="size-4" />
+                ) : (
+                  <ArrowDown className="size-4" />
+                )}
+              </SettingsButton>
+            </>
+          }
+        >
+          {shownPlugins.map((plugin) => (
             <ExtensionPluginRow
               key={plugin.id}
               plugin={plugin}
