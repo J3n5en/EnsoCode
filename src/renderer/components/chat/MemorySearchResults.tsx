@@ -155,6 +155,15 @@ export function MemoryReadResult({ view }: { view: MemoryReadView }) {
             {t(view.space === 'global' ? 'Global' : 'Project')}
           </Badge>
         )}
+        {view.truncated && (
+          <Badge
+            variant="secondary"
+            size="sm"
+            title={view.totalChars ? `${view.totalChars} chars` : undefined}
+          >
+            {t('Truncated')}
+          </Badge>
+        )}
         {view.keywords.length > 0 && (
           <span className="ml-auto flex flex-wrap items-center gap-1">
             {view.keywords.slice(0, 5).map((kw) => (

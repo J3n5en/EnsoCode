@@ -1444,9 +1444,41 @@ register('memory_read', (call, ctx) => {
       { kind: 'note', text: ctx.t('Memory not found') },
     ]);
   }
-  return view(call, ctx.t('Read memory {{path}}', { path: parsed.title || parsed.path }), [
-    { kind: 'note', text: parsed.abstract || firstLine(parsed.content) },
-  ]);
+  const rows: { label: string; value: string; display?: 'path' | 'long' }[] = [
+    { label: ctx.t('Path'), value: parsed.path, display: 'path' },
+  ];
+  if (parsed.space) {
+    rows.push({
+      label: ctx.t('Space'),
+      value: ctx.t(parsed.space === 'global' ? 'Global' : 'Project'),
+    });
+  }
+  if (parsed.keywords.length > 0) {
+    rows.push({
+      label: ctx.t('Memory'),
+      value: parsed.keywords
+        .slice(0, 5)
+        .map((kw) => `#${kw}`)
+        .join(' '),
+    });
+  }
+  const blocks: ToolCardBlock[] = [{ kind: 'kv', rows }];
+  if (parsed.abstract && parsed.abstract !== parsed.title) {
+    blocks.push({ kind: 'note', text: parsed.abstract });
+  }
+  if (parsed.content.trim()) {
+    blocks.push({
+      kind: 'prompt',
+      label: parsed.path || ctx.t('Content'),
+      text: parsed.content,
+    });
+  }
+  return view(
+    call,
+    ctx.t('Read memory {{path}}', { path: parsed.title || parsed.path }),
+    blocks,
+    parsed.truncated ? { tone: 'neutral', label: ctx.t('Truncated') } : undefined
+  );
 });
 
 register('memory_search', (call, ctx) => {
@@ -1485,9 +1517,28 @@ register('memory_write', (call, ctx) => {
       },
     ]);
   }
-  return view(call, ctx.t('Update memory {{title}}', { title: parsed.title || parsed.path }), [
-    ...(parsed.content ? [{ kind: 'note' as const, text: firstLine(parsed.content) }] : []),
-  ]);
+  const rows: { label: string; value: string; display?: 'path' | 'long' }[] = [
+    { label: ctx.t('Path'), value: parsed.path, display: 'path' },
+  ];
+  if (parsed.space) {
+    rows.push({
+      label: ctx.t('Space'),
+      value: ctx.t(parsed.space === 'global' ? 'Global' : 'Project'),
+    });
+  }
+  const blocks: ToolCardBlock[] = [{ kind: 'kv', rows }];
+  if (parsed.content) {
+    blocks.push({
+      kind: 'prompt',
+      label: parsed.path || ctx.t('Content'),
+      text: parsed.content,
+    });
+  }
+  return view(
+    call,
+    ctx.t('Update memory {{title}}', { title: parsed.title || parsed.path }),
+    blocks
+  );
 });
 
 register('session_search', (call, ctx) => {

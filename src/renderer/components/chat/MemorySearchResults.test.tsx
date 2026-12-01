@@ -109,12 +109,15 @@ describe('Memory v2 result components', () => {
           keywords: ['Markdown', 'FTS5'],
           source: 'user_stated',
           updatedAt: null,
+          truncated: true,
+          totalChars: 12000,
         },
       })
     );
     expect(html).toContain('Memory v2 决策');
     expect(html).toContain('decisions/v2.md');
     expect(html).toContain('#FTS5');
+    expect(html).toContain('[Truncated]');
     expect(html).toContain('<h2');
     expect(html).toContain('方案');
     expect(html).toContain('<strong>Markdown</strong>');
