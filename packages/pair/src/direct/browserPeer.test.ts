@@ -26,6 +26,8 @@ class FakePc {
   added: string[] = [];
   channels: FakeChannel[] = [];
   selected: { local: FakeStatsCandidate; remote: FakeStatsCandidate } | null = null;
+  /** WebKit 等实现可能不给 transport.selectedCandidatePairId、候选地址只给 ip */
+  statsShape: 'transport' | 'nominated' | 'selected-flag' = 'transport';
   onicecandidate = null;
   onconnectionstatechange = null;
   ondatachannel = null;
@@ -49,15 +51,37 @@ class FakePc {
   async getStats(): Promise<Map<string, Record<string, unknown>>> {
     const stats = new Map<string, Record<string, unknown>>();
     if (!this.selected) return stats;
-    stats.set('T1', { id: 'T1', type: 'transport', selectedCandidatePairId: 'CP1' });
+    const legacy = this.statsShape !== 'transport';
+    const addr = (c: FakeStatsCandidate) =>
+      legacy ? { ip: c.address, candidateType: c.candidateType } : c;
+    stats.set('T1', {
+      id: 'T1',
+      type: 'transport',
+      ...(legacy ? {} : { selectedCandidatePairId: 'CP1' }),
+    });
+    stats.set('CP0', {
+      id: 'CP0',
+      type: 'candidate-pair',
+      localCandidateId: 'L1',
+      remoteCandidateId: 'R0',
+      nominated: false,
+      state: 'failed',
+    });
     stats.set('CP1', {
       id: 'CP1',
       type: 'candidate-pair',
       localCandidateId: 'L1',
       remoteCandidateId: 'R1',
+      ...(this.statsShape === 'nominated' ? { nominated: true, state: 'succeeded' } : {}),
+      ...(this.statsShape === 'selected-flag' ? { selected: true } : {}),
     });
-    stats.set('L1', { id: 'L1', type: 'local-candidate', ...this.selected.local });
-    stats.set('R1', { id: 'R1', type: 'remote-candidate', ...this.selected.remote });
+    stats.set('L1', { id: 'L1', type: 'local-candidate', ...addr(this.selected.local) });
+    stats.set('R0', {
+      id: 'R0',
+      type: 'remote-candidate',
+      ...addr({ address: '172.17.0.1', candidateType: 'host' }),
+    });
+    stats.set('R1', { id: 'R1', type: 'remote-candidate', ...addr(this.selected.remote) });
     return stats;
   }
   close(): void {}
@@ -93,7 +117,7 @@ describe('browserPeer 记住上次直连路径并优先检查', () => {
     vi.unstubAllGlobals();
   });
 
-  it('上一代选中的远端地址+类型，在下一代候选里提到最高优先级，其余候选原样', async () => {
+  it('上一代选中的远端地址，在下一代同地址候选（不论类型）里提到最高优先级，其余候选原样', async () => {
     const factory = createBrowserDirectPeerFactory()!;
     const first = await startPeer(factory, [cand(X.address, 50001, 'host')]);
     expect(first.pc.added).toEqual([cand(X.address, 50001, 'host')]);
@@ -112,7 +136,7 @@ describe('browserPeer 记住上次直连路径并优先检查', () => {
     expect(second.pc.added).toEqual([
       cand(Y.address, 50100, 'host'),
       cand(X.address, 50200, 'host', 2147483647),
-      cand(X.address, 50300, 'srflx', 1686052607),
+      cand(X.address, 50300, 'srflx', 2147483647),
     ]);
     second.pc.selected = { local: LOCAL, remote: X };
     second.pc.openCtrl();
@@ -134,6 +158,53 @@ describe('browserPeer 记住上次直连路径并优先检查', () => {
     await peer.acceptAnswer('answer-sdp');
     expect(FakePc.instances[1].added).toEqual([cand(X.address, 50400, 'host', 2147483647)]);
   });
+
+  it('上一代选中的远端是 prflx（桌面的检查先到）：下一代同地址的 host 候选仍提权', async () => {
+    const factory = createBrowserDirectPeerFactory()!;
+    const first = await startPeer(factory, []);
+    first.pc.selected = { local: LOCAL, remote: { address: X.address, candidateType: 'prflx' } };
+    first.pc.openCtrl();
+    await expect(first.peer.describePath?.()).resolves.toBe(
+      'local=host/v4 remote=prflx/v4 boost=none'
+    );
+
+    const second = await startPeer(factory, [
+      cand(Y.address, 50900, 'host'),
+      cand(X.address, 51000, 'host'),
+    ]);
+    expect(second.pc.added).toEqual([
+      cand(Y.address, 50900, 'host'),
+      cand(X.address, 51000, 'host', 2147483647),
+    ]);
+    second.pc.selected = { local: LOCAL, remote: X };
+    second.pc.openCtrl();
+    await expect(second.peer.describePath?.()).resolves.toBe(
+      'local=host/v4 remote=host/v4 boost=hit'
+    );
+  });
+
+  it.each(['nominated', 'selected-flag'] as const)(
+    'stats 无 transport.selectedCandidatePairId、候选只给 ip（%s）：仍认出选中路径并提权',
+    async (shape) => {
+      const factory = createBrowserDirectPeerFactory()!;
+      const first = await startPeer(factory, []);
+      first.pc.statsShape = shape;
+      first.pc.selected = { local: LOCAL, remote: X };
+      first.pc.openCtrl();
+      await expect(first.peer.describePath?.()).resolves.toBe(
+        'local=host/v4 remote=host/v4 boost=none'
+      );
+
+      const second = await startPeer(factory, [
+        cand('172.17.0.1', 51100, 'host'),
+        cand(X.address, 51200, 'host'),
+      ]);
+      expect(second.pc.added).toEqual([
+        cand('172.17.0.1', 51100, 'host'),
+        cand(X.address, 51200, 'host', 2147483647),
+      ]);
+    }
+  );
 
   it('记忆过期（网络换了）：提权的候选没被选中，下一代改记新路径，不丢任何候选', async () => {
     const factory = createBrowserDirectPeerFactory()!;
