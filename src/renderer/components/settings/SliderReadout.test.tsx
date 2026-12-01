@@ -61,4 +61,27 @@ describe('外观设置滑块读数', () => {
     );
     expect(new Set(rows.map((row) => row.reserved))).toEqual(new Set(['20px']));
   });
+
+  // tabular-nums 下数字等宽、负号和小数点比数字窄：占位的数字位数和总字符数都不少于读数，才盖得住它
+  it.each([
+    { min: 0, max: 100, unit: '%' },
+    { min: 0, max: 200, unit: '%' },
+    { min: 0, max: 20, unit: 'px' },
+    { min: -10, max: 100, unit: '%' },
+    { min: -5, max: 5, unit: '%' },
+    { min: 0, max: 10, unit: 'px', step: 0.25 },
+  ])('占位盖得住 $min ~ $max $unit（步长 $step）里每一个可达值', ({ min, max, unit, step }) => {
+    const digits = (text: string) => text.replace(/\D/g, '').length;
+    const stride = step ?? 1;
+    const reserved = new Set<string>();
+    for (let i = 0; min + i * stride <= max; i++) {
+      const value = min + i * stride;
+      const row = draftReadout({ label: 'x', value, min, max, step, unit, onCommit: () => {} });
+      reserved.add(row.reserved);
+      expect(row.visible).toBe(`${value}${unit}`);
+      expect(row.reserved.length).toBeGreaterThanOrEqual(row.visible.length);
+      expect(digits(row.reserved)).toBeGreaterThanOrEqual(digits(row.visible));
+    }
+    expect(reserved.size).toBe(1);
+  });
 });
