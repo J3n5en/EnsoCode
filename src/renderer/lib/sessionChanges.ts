@@ -17,6 +17,8 @@ export interface SessionChangeFile {
   path: string;
   oldText: string;
   newText: string;
+  /** 会话新建的文件（所有物理操作都是 add）：基线是空文件，还原即删除 */
+  created: boolean;
 }
 
 /** 逐项引用比较：流式重建 timeline 时 tools 内容未变则复用旧引用，避免下游读盘/解析 diff 重跑 */
@@ -130,7 +132,7 @@ export function aggregateSessionChanges(input: {
     if (oldText === newText && exactChanges.length === 0) continue;
 
     snapshots[path] = oldText;
-    files.push({ path, oldText, newText });
+    files.push({ path, oldText, newText, created: addsOnly });
   }
 
   return {

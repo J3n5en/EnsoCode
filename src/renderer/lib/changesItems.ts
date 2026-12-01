@@ -14,7 +14,8 @@ interface MemoEntry {
 export type ChangeItemMemo = Map<string, MemoEntry>;
 
 export function buildChangeItems(
-  files: SessionChangeFile[],
+  // 只读文本三件套：Git 预览也复用这个构造器，不该被会话侧的 created 等元数据绑住
+  files: readonly Pick<SessionChangeFile, 'path' | 'oldText' | 'newText'>[],
   collapsedIds: ReadonlySet<string>,
   memo: ChangeItemMemo,
   options: { ignoreLineEndings?: boolean } = {}

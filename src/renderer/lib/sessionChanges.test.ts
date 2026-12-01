@@ -62,7 +62,9 @@ describe('aggregateSessionChanges', () => {
       snapshots: {},
       currentByPath: { 'a.ts': 'three' },
     });
-    expect(result.files).toEqual([{ path: 'a.ts', oldText: 'one', newText: 'three' }]);
+    expect(result.files).toEqual([
+      { path: 'a.ts', oldText: 'one', newText: 'three', created: false },
+    ]);
     expect(result.snapshots).toEqual({ 'a.ts': 'one' });
   });
 
@@ -72,7 +74,12 @@ describe('aggregateSessionChanges', () => {
       snapshots: { 'a.ts': 'one' },
       currentByPath: { 'a.ts': 'two' },
     });
-    expect(result.files[0]).toEqual({ path: 'a.ts', oldText: 'one', newText: 'two' });
+    expect(result.files[0]).toEqual({
+      path: 'a.ts',
+      oldText: 'one',
+      newText: 'two',
+      created: false,
+    });
   });
 
   it('write 新文件 old 为空', () => {
@@ -81,7 +88,10 @@ describe('aggregateSessionChanges', () => {
       snapshots: {},
       currentByPath: { 'n.ts': 'export {}' },
     });
-    expect(result.files).toEqual([{ path: 'n.ts', oldText: '', newText: 'export {}' }]);
+    // write 工具写的全新文件没有 apply_patch add 事实，基线承认是空但不宣称“新建”
+    expect(result.files).toEqual([
+      { path: 'n.ts', oldText: '', newText: 'export {}', created: false },
+    ]);
     expect(result.snapshots).toEqual({ 'n.ts': '' });
   });
 
@@ -124,8 +134,8 @@ describe('aggregateSessionChanges', () => {
       currentByPath: { 'a.ts': 'a1', 'b.ts': 'b1' },
     });
     expect(result.files).toEqual([
-      { path: 'a.ts', oldText: 'a0', newText: 'a1' },
-      { path: 'b.ts', oldText: 'b0', newText: 'b1' },
+      { path: 'a.ts', oldText: 'a0', newText: 'a1', created: false },
+      { path: 'b.ts', oldText: 'b0', newText: 'b1', created: false },
     ]);
     expect(result.snapshots).toEqual({ 'a.ts': 'a0', 'b.ts': 'b0' });
   });
@@ -150,8 +160,8 @@ describe('aggregateSessionChanges', () => {
       currentByPath: { 'old.ts': null, 'new.ts': 'source' },
     });
     expect(result.files).toEqual([
-      { path: 'old.ts', oldText: 'source', newText: '' },
-      { path: 'new.ts', oldText: '', newText: 'source' },
+      { path: 'old.ts', oldText: 'source', newText: '', created: false },
+      { path: 'new.ts', oldText: '', newText: 'source', created: true },
     ]);
   });
 
@@ -168,7 +178,9 @@ describe('aggregateSessionChanges', () => {
       snapshots: {},
       currentByPath: { 'new.ts': 'source' },
     });
-    expect(result.files).toEqual([{ path: 'new.ts', oldText: '', newText: 'source' }]);
+    expect(result.files).toEqual([
+      { path: 'new.ts', oldText: '', newText: 'source', created: true },
+    ]);
     expect(result.files.some((file) => file.path === 'old.ts')).toBe(false);
   });
 
@@ -240,7 +252,7 @@ describe('aggregateSessionChanges', () => {
       currentByPath: { 'big-new.ts': 'full new text' },
     });
     expect(result).toEqual({
-      files: [{ path: 'big-new.ts', oldText: '', newText: 'full new text' }],
+      files: [{ path: 'big-new.ts', oldText: '', newText: 'full new text', created: true }],
       snapshots: { 'big-new.ts': '' },
     });
   });
@@ -265,7 +277,7 @@ describe('aggregateSessionChanges', () => {
       currentByPath: { 'big-new.ts': 'full new text' },
     });
     expect(result).toEqual({
-      files: [{ path: 'big-new.ts', oldText: '', newText: 'full new text' }],
+      files: [{ path: 'big-new.ts', oldText: '', newText: 'full new text', created: true }],
       snapshots: { 'big-new.ts': '' },
     });
   });
@@ -424,7 +436,12 @@ describe('aggregateSessionChanges', () => {
       currentByPath: { 'large.ts': 'trusted current' },
     });
     expect(result.files).toEqual([
-      { path: 'large.ts', oldText: 'trusted original', newText: 'trusted current' },
+      {
+        path: 'large.ts',
+        oldText: 'trusted original',
+        newText: 'trusted current',
+        created: false,
+      },
     ]);
     expect(result.snapshots).toEqual({ 'large.ts': 'trusted original' });
   });
