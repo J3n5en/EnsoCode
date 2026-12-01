@@ -13,6 +13,20 @@ const result = (id: string): ProjectedMessage => ({
   toolName: 'session_read',
   content: [{ type: 'text', text: 'ok' }],
 });
+const plugin = (text: string): ProjectedMessage => ({
+  role: 'custom',
+  pluginSource: { pluginId: 'enso.github', pluginName: 'GitHub' },
+  content: [{ type: 'text', text }],
+});
+const silence = (id: string): ProjectedMessage[] => [
+  { role: 'assistant', content: [{ type: 'toolCall', id, name: 'silence_turn' }] },
+  {
+    role: 'toolResult',
+    toolCallId: id,
+    toolName: 'silence_turn',
+    content: [{ type: 'text', text: 'Silenced.' }],
+  },
+];
 
 describe('秘书回合折叠', () => {
   it('只有工具、没有实质回复时收成一行，有回复则展开', () => {
@@ -96,5 +110,69 @@ describe('秘书回合折叠', () => {
     );
     expect(spoken.map((item) => item.kind)).toEqual(['user', 'tool', 'text']);
     expect(spoken.some((item) => item.kind === 'tool-group' && item.notice)).toBe(false);
+  });
+
+  it('插件投递被 silence_turn 收尾时连同卡片收成一行，展开能看原文', () => {
+    const messages = [
+      user('在吗'),
+      { role: 'assistant', content: [{ type: 'text', text: '在' }] },
+      plugin('J3n5en/enso-plugins 轮询连续失败 3 次'),
+      ...silence('s'),
+    ] satisfies ProjectedMessage[];
+    const folded = foldTimeline(buildTimeline(messages, false), false, new Set(), {
+      foldToolOnlyTurns: true,
+    });
+    expect(folded.map((item) => item.kind)).toEqual(['user', 'text', 'tool-group']);
+    const group = folded[2];
+    expect(group).toMatchObject({ notice: 'seen', expanded: false });
+    if (group.kind !== 'tool-group') throw new Error('expected group');
+
+    const opened = foldTimeline(buildTimeline(messages, false), false, new Set([group.key]), {
+      foldToolOnlyTurns: true,
+    });
+    expect(opened.find((item) => item.kind === 'plugin-message')).toMatchObject({
+      text: 'J3n5en/enso-plugins 轮询连续失败 3 次',
+    });
+  });
+
+  it('连续几条插件投递一起被静默时合成一行，没静默的投递照常展示', () => {
+    const merged = foldTimeline(
+      buildTimeline([plugin('第一条'), plugin('第二条'), ...silence('s')], false),
+      false,
+      new Set()
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0]).toMatchObject({ kind: 'tool-group', notice: 'seen' });
+    if (merged[0].kind !== 'tool-group') throw new Error('expected group');
+    expect(merged[0].children.filter((item) => item.kind === 'plugin-message')).toHaveLength(2);
+
+    const shown = foldTimeline(
+      buildTimeline(
+        [plugin('有新 PR'), { role: 'assistant', content: [{ type: 'text', text: '已派会话' }] }],
+        false
+      ),
+      false,
+      new Set(),
+      { foldToolOnlyTurns: true }
+    );
+    expect(shown.map((item) => item.kind)).toEqual(['plugin-message', 'text']);
+  });
+
+  it('静默的系统回传之后来的插件投递不被吞进上一轮', () => {
+    const updates = '<session-updates>\n- [turn-ended session:c1] 结束了\n</session-updates>';
+    const folded = foldTimeline(
+      buildTimeline(
+        [
+          user(updates),
+          ...silence('a'),
+          plugin('有新 PR'),
+          { role: 'assistant', content: [{ type: 'text', text: '已派会话' }] },
+        ],
+        false
+      ),
+      false,
+      new Set()
+    );
+    expect(folded.map((item) => item.kind)).toEqual(['tool-group', 'plugin-message', 'text']);
   });
 });
