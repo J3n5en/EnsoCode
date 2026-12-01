@@ -403,6 +403,8 @@ describe('deletesTempRoot', () => {
       'rm -rf ${TMP_ROOT:-/tmp}/*',
       'rm -rf "${D:=/var/tmp/}"*',
       'cd ${TMPDIR:-/tmp} && rm -rf *',
+      'cd ${TMPDIR} && rm -rf *',
+      '(cd ${TMPDIR:-/tmp} && rm -rf *)',
     ]) {
       expect(deletesTempRoot(command), command).toBe(true);
     }
