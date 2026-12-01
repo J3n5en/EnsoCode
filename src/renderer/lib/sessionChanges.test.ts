@@ -1,5 +1,9 @@
+import { PROJECTED_FILE_TEXT_LIMIT } from '@shared/types/fileChanges';
 import { describe, expect, it } from 'vitest';
 import { aggregateSessionChanges, reconstructOld, sameRecord, sameTools } from './sessionChanges';
+
+/** 与 projection 的 capText 同形状：截断文本恒为 LIMIT + 2 个字符（前 LIMIT 字符 + "\n…"） */
+const capped = (mark: string): string => mark.repeat(PROJECTED_FILE_TEXT_LIMIT + 2);
 
 describe('reconstructOld', () => {
   it('逆序 undo 多块 edit', () => {
@@ -292,7 +296,7 @@ describe('aggregateSessionChanges', () => {
     expect(result).toEqual({ files: [], snapshots: {}, incompletePaths: ['big-new.ts'] });
   });
 
-  it('先截断新建后又被改（不再是纯新增）时仍按基线不可知处理', () => {
+  it('先截断新建后又被改：新建这一步就定下空基线，后续改动照常显示差异', () => {
     const result = aggregateSessionChanges({
       tools: [
         {
@@ -318,15 +322,45 @@ describe('aggregateSessionChanges', () => {
       currentByPath: { 'big-new.ts': 'current' },
     });
     expect(result).toEqual({
-      files: [],
-      snapshots: { 'big-new.ts': null },
-      incompletePaths: ['big-new.ts'],
+      files: [{ path: 'big-new.ts', oldText: '', newText: 'current' }],
+      snapshots: { 'big-new.ts': '' },
     });
   });
 
-  it('首次 truncated 后的完整 fileChange 也不能把中途 oldText 冒充会话初始快照', () => {
+  it('持久 null 标记在时间线还能给出完整基线时撤销，差异照常显示', () => {
     const result = aggregateSessionChanges({
       tools: [
+        {
+          path: 'large.ts',
+          edits: null,
+          writeContent: null,
+          fileChange: { path: 'large.ts', oldText: 'middle', newText: 'final', type: 'update' },
+        },
+      ],
+      snapshots: { 'large.ts': null },
+      currentByPath: { 'large.ts': 'final' },
+    });
+    expect(result).toEqual({
+      files: [{ path: 'large.ts', oldText: 'middle', newText: 'final' }],
+      snapshots: { 'large.ts': 'middle' },
+    });
+  });
+
+  it('时间线第一笔本身就截断时，中途的完整 oldText 不冒充会话初始快照', () => {
+    const result = aggregateSessionChanges({
+      tools: [
+        {
+          path: 'large.ts',
+          edits: null,
+          writeContent: null,
+          fileChange: {
+            path: 'large.ts',
+            oldText: capped('o'),
+            newText: capped('n'),
+            type: 'update',
+            truncated: true,
+          },
+        },
         {
           path: 'large.ts',
           edits: null,
@@ -364,7 +398,7 @@ describe('aggregateSessionChanges', () => {
     });
   });
 
-  it('历史工具被压缩/驱逐后仍从持久 unknown marker 展示不完整路径', () => {
+  it('持久 unknown marker 不再为已不在时间线里的路径挂提示', () => {
     expect(
       aggregateSessionChanges({
         tools: [],
@@ -374,7 +408,6 @@ describe('aggregateSessionChanges', () => {
     ).toEqual({
       files: [],
       snapshots: { 'large.ts': null },
-      incompletePaths: ['large.ts'],
     });
   });
 
@@ -427,5 +460,115 @@ describe('aggregateSessionChanges', () => {
       { path: 'large.ts', oldText: 'trusted original', newText: 'trusted current' },
     ]);
     expect(result.snapshots).toEqual({ 'large.ts': 'trusted original' });
+  });
+
+  // 真实场景：小的改动让文件长过 32K，被裁的只有新文本；会话基线其实完整，面板必须照常显示差异
+  it('只有新文本被截断时用完整的 oldText 当基线，不再误报快照已截断', () => {
+    const result = aggregateSessionChanges({
+      tools: [
+        {
+          path: 'grow.ts',
+          edits: null,
+          writeContent: null,
+          fileChange: {
+            path: 'grow.ts',
+            oldText: 'const a = 1;\n',
+            newText: capped('n'),
+            type: 'update',
+            truncated: true,
+          },
+        },
+      ],
+      snapshots: {},
+      currentByPath: { 'grow.ts': 'current full text' },
+    });
+    expect(result).toEqual({
+      files: [{ path: 'grow.ts', oldText: 'const a = 1;\n', newText: 'current full text' }],
+      snapshots: { 'grow.ts': 'const a = 1;\n' },
+    });
+  });
+
+  it('旧逻辑留下的 null 标记在时间线给出完整基线后撤销', () => {
+    const result = aggregateSessionChanges({
+      tools: [
+        {
+          path: 'a.ts',
+          edits: null,
+          writeContent: null,
+          fileChange: { path: 'a.ts', oldText: 'origin', newText: 'next', type: 'update' },
+        },
+      ],
+      snapshots: { 'a.ts': null },
+      currentByPath: { 'a.ts': 'next' },
+    });
+    expect(result).toEqual({
+      files: [{ path: 'a.ts', oldText: 'origin', newText: 'next' }],
+      snapshots: { 'a.ts': 'origin' },
+    });
+  });
+
+  it('同一个文件的绝对路径与相对路径合并成一条，快照只留归一化 key', () => {
+    const result = aggregateSessionChanges({
+      tools: [
+        {
+          path: '/ws/src/a.ts',
+          edits: null,
+          writeContent: null,
+          fileChange: { path: '/ws/src/a.ts', oldText: 'a0', newText: 'a1', type: 'update' },
+        },
+        {
+          path: 'src/a.ts',
+          edits: null,
+          writeContent: null,
+          fileChange: { path: 'src/a.ts', oldText: 'a1', newText: 'a2', type: 'update' },
+        },
+      ],
+      snapshots: {},
+      currentByPath: { '/ws/src/a.ts': 'a2', 'src/a.ts': 'a2' },
+      workspaceRoot: '/ws',
+    });
+    expect(result).toEqual({
+      files: [{ path: 'src/a.ts', oldText: 'a0', newText: 'a2' }],
+      snapshots: { 'src/a.ts': 'a0' },
+    });
+  });
+
+  it('旧快照里的绝对路径与反斜杠 key 兼容读入，并迁移成归一化 key', () => {
+    const result = aggregateSessionChanges({
+      tools: [
+        {
+          path: 'src/a.ts',
+          edits: null,
+          writeContent: null,
+          fileChange: { path: 'src/a.ts', oldText: 'a1', newText: 'a2', type: 'update' },
+        },
+      ],
+      snapshots: { '/ws/src/a.ts': 'a0', 'src\\a.ts': null, 'gone.ts': 'stale' },
+      currentByPath: { 'src/a.ts': 'a2' },
+      workspaceRoot: '/ws',
+    });
+    expect(result).toEqual({
+      files: [{ path: 'src/a.ts', oldText: 'a0', newText: 'a2' }],
+      snapshots: { 'src/a.ts': 'a0', 'gone.ts': 'stale' },
+    });
+  });
+
+  it('hashline edit 的前后全文被截断时给出提示，而不是静默消失', () => {
+    const result = aggregateSessionChanges({
+      tools: [
+        {
+          path: 'huge.ts',
+          edits: [{ oldText: capped('o'), newText: capped('n') }],
+          writeContent: null,
+        },
+      ],
+      snapshots: {},
+      currentByPath: { 'huge.ts': 'current full text' },
+    });
+    expect(result).toEqual({
+      files: [],
+      snapshots: { 'huge.ts': null },
+      incompletePaths: ['huge.ts'],
+    });
   });
 });
