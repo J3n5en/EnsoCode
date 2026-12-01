@@ -601,6 +601,7 @@ export class AgentSessionIndex {
       event.type === 'title-generated' ||
       event.type === 'title-failed' ||
       event.type === 'tool-batch-completed' ||
+      event.type === 'memory-distill-ready' ||
       event.type === 'graceful-restart-deferred' ||
       event.type === 'graceful-restart-ready' ||
       event.type === 'background-tasks-detached' ||

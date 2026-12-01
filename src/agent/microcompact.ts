@@ -156,7 +156,10 @@ export function microcompactContextEdits(
   return { edits, settled };
 }
 
-export function microcompactExtension(now: () => number = Date.now): InlineExtension {
+export function microcompactExtension(
+  now: () => number = Date.now,
+  onCleared?: () => void
+): InlineExtension {
   return {
     name: 'microcompact',
     hidden: true,
@@ -177,6 +180,7 @@ export function microcompactExtension(now: () => number = Date.now): InlineExten
         );
         for (const id of settled) selected.delete(id);
         if (edits.length === 0) return;
+        onCleared?.();
         return { entries: [...event.entries, ...edits] };
       });
     },

@@ -146,4 +146,40 @@ describe('microcompactExtension', () => {
     const again = handlers.get('context')?.({ messages: next }) as { messages: typeof next };
     expect(again.messages[1].content).toEqual([{ type: 'text', text: MICROCOMPACT_PLACEHOLDER }]);
   });
+
+  it('只在回合结束真正清掉旧结果时通知一次', () => {
+    const handlers = new Map<string, (event: unknown) => unknown>();
+    let cleared = 0;
+    const extension = microcompactExtension(
+      () => NOW,
+      () => {
+        cleared += 1;
+      }
+    ) as { factory: (pi: never) => void };
+    extension.factory({
+      on: (name: string, handler: (event: unknown) => unknown) => handlers.set(name, handler),
+    } as never);
+    const messages = [
+      assistant(NOW - MICROCOMPACT_IDLE_MS - 1),
+      ...Array.from({ length: 6 }, (_, i) => result(`c${i}`, 10)),
+      user,
+    ];
+    const toEntries = (list: typeof messages) =>
+      list
+        .filter((m) => m.role === 'toolResult')
+        .map((m, i) => ({ sourceEntry: { id: `e${i}`, type: 'message' }, messages: [m] }));
+
+    handlers.get('turn_end')?.({ entries: [], context: { contextEntries: toEntries(messages) } });
+    expect(cleared).toBe(0);
+
+    const sent = handlers.get('context')?.({ messages }) as { messages: typeof messages };
+    handlers.get('turn_end')?.({ entries: [], context: { contextEntries: toEntries(messages) } });
+    expect(cleared).toBe(1);
+
+    handlers.get('turn_end')?.({
+      entries: [],
+      context: { contextEntries: toEntries(sent.messages) },
+    });
+    expect(cleared).toBe(1);
+  });
 });

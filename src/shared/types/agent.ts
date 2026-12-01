@@ -2307,6 +2307,7 @@ export type RendererAgentEvent =
       | { type: 'oauth-pool-select' }
       | { type: 'privacy-mask-ledger' }
       | { type: 'tool-batch-completed' }
+      | { type: 'memory-distill-ready' }
       | { type: 'graceful-restart-deferred' }
       | { type: 'graceful-restart-ready' }
       | { type: 'background-tasks-detached' }
@@ -2733,6 +2734,11 @@ export type AgentWorkerEvent =
       type: 'tool-batch-completed';
       identity: SessionIdentity;
       digest: ToolBatchDigest;
+    }
+  | {
+      /** 父会话会中出现可整理的内容（记下 reflections / 清掉旧工具结果）：Main 旁路登记长期记忆待整理 */
+      type: 'memory-distill-ready';
+      identity: SessionIdentity;
     }
   | {
       /** 优雅重启被推迟：列出还没到安全点的会话。Main 旁路消费，不进渲染层 */
@@ -5429,6 +5435,11 @@ const agentWorkerEventParsers = {
     return hasExactKeys(value, ['type', 'identity', 'digest']) &&
       parseSessionIdentity(value.identity) &&
       parseToolBatchDigest(value.digest)
+      ? (value as unknown as AgentWorkerEvent)
+      : null;
+  },
+  'memory-distill-ready': (value: Record<string, unknown>): AgentWorkerEvent | null => {
+    return hasExactKeys(value, ['type', 'identity']) && parseSessionIdentity(value.identity)
       ? (value as unknown as AgentWorkerEvent)
       : null;
   },

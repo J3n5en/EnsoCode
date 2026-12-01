@@ -292,6 +292,7 @@ import {
 import { McpManager } from './mcp';
 import { partitionMcpNamespaces, withoutMcpServers } from './mcpNames';
 import { MCP_SERVER_REGISTRY_DIR } from './mcpStdio';
+import { throttledMemoryDistillSignal } from './memoryDistillSignal';
 import { createMessageCoworkerTool } from './messageCoworker';
 import { createMessageMainTool } from './messageMain';
 import { microcompactExtension } from './microcompact';
@@ -789,6 +790,8 @@ function createSessionResourceLoader(options: {
   compactRoute?: EnsoCompactOptions;
   /** 持续记忆触发点；每轮结束时现读 */
   continuousMemoryTrigger?: () => ContinuousMemoryTrigger;
+  /** 仅父会话：会中出现可整理内容时通知 Main 登记长期记忆待整理（已节流） */
+  memoryDistillReady?: () => void;
   /** 仅普通 parent：替换 pi 默认提示词开头的角色段落；会强制整段提示词，故排在扩展最后。 */
   persona?: PersonaHolder;
   /** skills/cwd 之后的真尾 */
@@ -839,7 +842,7 @@ function createSessionResourceLoader(options: {
           }));
         },
       } satisfies InlineExtension,
-      microcompactExtension(),
+      microcompactExtension(Date.now, options.memoryDistillReady),
       outputLimitRecoveryExtension,
       ...(options.exploreFold ? [exploreFoldExtension(options.exploreFold)] : []),
       ...(options.turnDiscard ? [turnDiscardExtension(options.turnDiscard)] : []),
@@ -871,6 +874,7 @@ function createSessionResourceLoader(options: {
                 mode: options.smartCompactMode,
                 compact: options.compactRoute,
                 trigger: options.continuousMemoryTrigger,
+                onReflectionsRecorded: options.memoryDistillReady,
               })
             ),
           ]
@@ -3197,6 +3201,10 @@ export class SessionSupervisor {
         if (!managedRef) return;
         managedRef.silentTurnNudgeUsed = true;
         managedRef.silentTurnKind = kind;
+      }),
+      memoryDistillReady: throttledMemoryDistillSignal(() => {
+        if (!managedRef || managedRef.childIdentity || managedRef.coworkerName) return;
+        this.options.emit({ type: 'memory-distill-ready', identity: managedRef.identity });
       }),
       cwd,
       agentDir: this.options.agentDir,

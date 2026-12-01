@@ -2740,6 +2740,10 @@ export function registerAgentHandlers(): void {
       void labelToolBatch(workerEvent.identity, workerEvent.digest);
       return;
     }
+    if (workerEvent.type === 'memory-distill-ready') {
+      distillSessionMemory(workerEvent.identity);
+      return;
+    }
     // 重启认回的后台命令在空闲会话里结束：按恢复清单打开它，worker 打开后开一轮交付结果
     if (workerEvent.type === 'session-wake-requested') {
       void wakeColdRestartSession(workerEvent.sessionId, resumeRootFromRestartManifest).then(

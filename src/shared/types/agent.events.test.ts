@@ -313,6 +313,13 @@ describe('memory-invoke / memory-result', () => {
     expect(parseAgentCommand({ ...result, ok: false })).toBeNull();
     expect(parseAgentCommand({ ...result, extra: 1 })).toBeNull();
   });
+
+  it('memory-distill-ready 只带会话身份，不带 seq 或其它字段', () => {
+    const ready = { type: 'memory-distill-ready', identity: parent };
+    expect(parseAgentWorkerEvent(ready)).toEqual(ready);
+    expect(parseAgentWorkerEvent({ ...ready, seq: 1 })).toBeNull();
+    expect(parseAgentWorkerEvent({ ...ready, identity: { sessionId: '' } })).toBeNull();
+  });
 });
 
 describe('computer-invoke / computer-result', () => {
