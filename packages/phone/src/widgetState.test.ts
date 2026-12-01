@@ -1,9 +1,12 @@
-import type { CatalogEntry } from '@enso/pair';
 import { withChildBackground } from '@shared/pair/sessionActivity';
 import { describe, expect, it } from 'vitest';
-import { buildWidgetSnapshotFromCatalog, DeskWidgetTracker } from './widgetState';
+import {
+  buildWidgetSnapshotFromCatalog,
+  DeskWidgetTracker,
+  type WidgetCatalogEntry,
+} from './widgetState';
 
-const entry = (over: Partial<CatalogEntry>): CatalogEntry => ({
+const entry = (over: Partial<WidgetCatalogEntry>): WidgetCatalogEntry => ({
   id: 's1',
   title: '会话',
   projectName: 'proj',
@@ -13,7 +16,7 @@ const entry = (over: Partial<CatalogEntry>): CatalogEntry => ({
   ...over,
 });
 
-const snapshot = (catalog: CatalogEntry[]) =>
+const snapshot = (catalog: WidgetCatalogEntry[]) =>
   buildWidgetSnapshotFromCatalog({
     deviceLabel: 'Mac',
     connectionState: 'online',

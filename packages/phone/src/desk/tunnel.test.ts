@@ -645,7 +645,7 @@ describe('DeskTunnel', () => {
 
       // 继续推进至超过 3 轮仍无回包：触发 timeout reject 并清空 pending，不再无限发 rehello-watch
       await vi.advanceTimersByTimeAsync(200_000);
-      expect(rejected?.message).toBe('remote-invoke-timeout');
+      expect((rejected as Error | null)?.message).toBe('remote-invoke-timeout');
       const hellosBefore = hellos().length;
       await vi.advanceTimersByTimeAsync(180_000);
       expect(hellos().length).toBe(hellosBefore);

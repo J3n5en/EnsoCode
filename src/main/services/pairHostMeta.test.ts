@@ -67,10 +67,10 @@ vi.mock('./pushNotifier', () => ({
   setPushSubscription: vi.fn(),
 }));
 
-import { startPairHost, stopPairHost, updatePairCatalog } from './pairHost';
+import { startPairHost, stopPairHost } from './pairHost';
 import { type RemoteLink, setRemoteHostHooks } from './remoteRenderer/hostHooks';
 
-describe('pairHost 目录下发', () => {
+describe('pairHost 连接与远程桌面通道', () => {
   const contentKey = new Uint8Array(32).fill(7);
 
   beforeEach(async () => {
@@ -121,62 +121,17 @@ describe('pairHost 目录下发', () => {
     return (await sentPayloads()).map((payload) => payload.type);
   }
 
-  it('对端刷新后重新进房，模型表必须重发（内存已空，不能按上次进房的指纹跳过）', async () => {
+  it('host-info 声明桌面模式能力与 frame-v2 能力，对端重进房时重新下发', async () => {
     control('peer-joined');
-    const providers = [{ id: 'p1', name: 'Provider', models: [{ id: 'm1', label: 'Model' }] }];
-    updatePairCatalog({
-      catalog: [],
-      projects: [{ id: 'proj-1', name: 'demo', path: '/tmp/demo' }],
-      providers,
-      projectPaths: [{ id: 'proj-1', path: '/tmp/demo' }],
-      theme: 'dark',
+    await vi.waitFor(async () => expect(await sentTypes()).toContain('host-info'));
+    expect((await sentPayloads()).find((payload) => payload.type === 'host-info')).toMatchObject({
+      remoteDesktop: true,
     });
-    await vi.waitFor(async () => expect(await sentTypes()).toContain('appearance'));
-    expect(await sentTypes()).toContain('providers');
-    await new Promise((resolve) => setTimeout(resolve, 20));
 
     hostMocks.socket?.send.mockClear();
     control('peer-left');
     control('peer-joined');
-
     await vi.waitFor(async () => expect(await sentTypes()).toContain('host-info'));
-    expect(await sentTypes()).toContain('projects');
-    expect((await sentPayloads()).find((payload) => payload.type === 'providers')).toMatchObject({
-      providers,
-    });
-  });
-
-  it('host-info 向可操作设备声明桌面模式能力', async () => {
-    control('peer-joined');
-    await vi.waitFor(async () => expect(await sentTypes()).toContain('host-info'));
-    // 可操作设备才声明桌面模式；旧桌面缺省该字段，PWA 据此隐藏入口
-    expect((await sentPayloads()).find((payload) => payload.type === 'host-info')).toMatchObject({
-      remoteDesktop: true,
-    });
-  });
-
-  it('同一次进房内对端再要目录，不重打模型表', async () => {
-    control('peer-joined');
-    updatePairCatalog({
-      catalog: [],
-      projects: [],
-      providers: [{ id: 'p1', name: 'Provider', models: [{ id: 'm1' }] }],
-      projectPaths: [],
-      theme: 'dark',
-    });
-    await vi.waitFor(async () => expect(await sentTypes()).toContain('providers'));
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    hostMocks.socket?.send.mockClear();
-    const frame = await sealFrame(contentKey, { type: 'snapshot' });
-    hostMocks.socket?.onmessage?.({
-      data: frame.buffer.slice(
-        frame.byteOffset,
-        frame.byteOffset + frame.byteLength
-      ) as ArrayBuffer,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    expect(await sentTypes()).not.toContain('providers');
   });
 
   it('手机已离开且无直连时，远程桌面帧不再发往中继，改为挂起远端 renderer', async () => {

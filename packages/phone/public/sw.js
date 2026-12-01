@@ -9,7 +9,7 @@ const LAUNCH_SESSION_CACHE = 'enso-phone-launch';
 const LAUNCH_SESSION_URL = '/__open-session';
 
 /**
- * 页面壳预缓存：/、/desk 及 desk 入口的 JS/CSS。构建时由 vite.config 把这两行换成本次构建的版本与清单
+ * 页面壳预缓存：/ 及入口的 JS/CSS。构建时由 vite.config 把这两行换成本次构建的版本与清单
  * （src/shellPrecache.ts）；开发模式清单为空，不接管导航。
  * 每个版本一份缓存，齐了才用；导航先出缓存（不等中继），新版装好后由页面在安全时机重载换上。
  */
@@ -18,7 +18,7 @@ const SHELL_FILES = [];
 const SHELL_CACHE_PREFIX = 'enso-shell-';
 const SHELL_CACHE = `${SHELL_CACHE_PREFIX}${SHELL_VERSION}`;
 const SHELL_COMPLETE = '/__shell-complete';
-const SHELL_PAGES = { '/': '/', '/index.html': '/', '/desk': '/desk', '/desk.html': '/desk' };
+const SHELL_PAGES = { '/': '/', '/index.html': '/', '/desk': '/', '/desk.html': '/' };
 /** iOS 偶发 Cache Storage 卡死（#320/#329）：查缓存超时就走网络，不能把页面挡在白屏 */
 const SHELL_CACHE_TIMEOUT_MS = 1500;
 /** 启动卡住重载前页面打的标记：这段时间内导航先走网络，避免再拿到同一份坏壳 */
@@ -299,7 +299,7 @@ async function reuseFingerprinted(url, rawBuild, path) {
 
 async function askDeskShell(pairId, path) {
   const windows = await self.clients.matchAll({ type: 'window' });
-  const isShell = (client) => /^\/desk(\.html)?$/.test(new URL(client.url).pathname);
+  const isShell = (client) => /^\/(index\.html|desk(\.html)?)?$/.test(new URL(client.url).pathname);
   const shell =
     windows.find((c) => isShell(c) && new URL(c.url).searchParams.get('device') === pairId) ||
     windows.find(isShell);

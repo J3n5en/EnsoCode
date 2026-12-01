@@ -4,9 +4,11 @@ import {
   generateContentKey,
   generatePairKeypair,
   openBoxedContentKey,
-} from './crypto';
+} from './box';
 import { fromBase64Url, toBase64Url } from './encoding';
-import { normalizeRelayUrl } from './relay';
+import { normalizeRelayUrl, revokePairing } from './relay';
+
+export { revokePairing };
 
 /** 配对握手：host 侧与 phone 侧共用，Electron 与 PWA 都调这里，避免两处实现漂移。 */
 
@@ -118,14 +120,4 @@ export async function claimPairing(
     deviceToken: json.deviceToken as string,
     contentKey,
   };
-}
-
-/** 解绑：清中继房间（含 DO storage token），两端重连即被拒。需持本端 token 鉴权。 */
-export async function revokePairing(
-  relayUrl: string,
-  pairId: string,
-  token: string
-): Promise<void> {
-  const url = `${normalizeRelayUrl(relayUrl)}/v1/pair/${encodeURIComponent(pairId)}?token=${encodeURIComponent(token)}`;
-  await fetch(url, { method: 'DELETE' });
 }

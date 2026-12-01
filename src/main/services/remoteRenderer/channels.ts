@@ -60,12 +60,8 @@ const HOST_UPDATE: ReadonlySet<string> = new Set([
   IPC_CHANNELS.UPDATER_RESTART,
 ]);
 
-/** leader renderer 才需要的宿主桥接（pair 目录推送）；其余 pair:* 属配对管理，远端不可调 */
-const LEADER_ONLY: ReadonlySet<string> = new Set([IPC_CHANNELS.PAIR_CATALOG]);
-
-export function isRemoteChannelAllowed(channel: string, leader: boolean): boolean {
+export function isRemoteChannelAllowed(channel: string, _leader?: boolean): boolean {
   if (HOST_UPDATE.has(channel)) return true;
-  if (LEADER_ONLY.has(channel)) return leader;
   if (DENIED.has(channel)) return false;
   return !DENIED_PREFIXES.some((prefix) => channel.startsWith(prefix));
 }

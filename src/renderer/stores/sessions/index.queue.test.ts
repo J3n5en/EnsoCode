@@ -210,22 +210,6 @@ describe('typed Agent child projection', () => {
     expect(sessionsModule.useSessionsStore.getState().conversations[id!]).toBeDefined();
   });
 
-  it('adoptPairSession 补登记权威后也请 Main 登记这一行', async () => {
-    registerConversation.mockClear();
-    sessionsModule.useSessionsStore.getState().adoptPairSession({
-      sessionId: 'phone-lite',
-      projectId: 'project',
-      providerId: 'p',
-      modelId: 'm',
-      reasoningEnabled: false,
-    });
-    await vi.waitFor(() =>
-      expect(registerConversation).toHaveBeenCalledWith(
-        expect.objectContaining({ id: 'phone-lite', projectId: 'project', started: false })
-      )
-    );
-  });
-
   it('写回被拒后重读磁盘，补回磁盘行且保留本地新行', async () => {
     const store = sessionsModule.useSessionsStore;
     const local = store.getState().conversations.parent;

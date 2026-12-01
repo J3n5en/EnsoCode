@@ -43,7 +43,6 @@ import { refreshPowerKeepAlive } from './pairHost';
 import { setPairHeadless } from './pairSessionHost';
 
 const FLUSH_TIMEOUT_MS = 5_000;
-const REENTER_FALLBACK_MS = 8_000;
 
 let active = false;
 /** 进/出托盘的切换代次：enter 中途有 await，期间被唤回或重入时旧的 enter 必须作废 */
@@ -326,17 +325,8 @@ export function restoreFromSecondInstance(): void {
   leaveServerMode();
 }
 
-/** 更新安装后冷启动：等 renderer 把目录推来再进托盘，避免 headless 种子是空的。 */
+/** 更新安装后冷启动：无头运行时直接读持久化会话，可直接回到托盘。 */
 export function scheduleReenterServerMode(): void {
-  let entered = false;
-  const enter = () => {
-    if (entered || active) return;
-    entered = true;
-    ipcMain.removeListener(IPC_CHANNELS.PAIR_CATALOG, onCatalog);
-    clearTimeout(timer);
-    void enterServerMode();
-  };
-  const onCatalog = () => enter();
-  ipcMain.on(IPC_CHANNELS.PAIR_CATALOG, onCatalog);
-  const timer = setTimeout(enter, REENTER_FALLBACK_MS);
+  if (active) return;
+  void enterServerMode();
 }

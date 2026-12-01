@@ -75,11 +75,6 @@ final class EnsoCoreTests: XCTestCase {
             atomically: true,
             encoding: .utf8
         )
-        try "<!doctype html><title>Desk</title>".write(
-            to: webDir.appendingPathComponent("desk.html"),
-            atomically: true,
-            encoding: .utf8
-        )
         defer { try? FileManager.default.removeItem(at: tmp) }
 
         let server = LocalWebServer(webRoot: webDir, cacheRoot: cacheDir)
@@ -92,12 +87,12 @@ final class EnsoCoreTests: XCTestCase {
         defer { server.stop() }
         XCTAssertGreaterThan(port, 0)
 
-        // 1. Static /desk maps to desk.html
+        // 1. Static /desk falls back to single-entry index.html
         let (deskData, deskResp) = try await URLSession.shared.data(
             from: URL(string: "http://127.0.0.1:\(port)/desk")!
         )
         XCTAssertEqual((deskResp as? HTTPURLResponse)?.statusCode, 200)
-        XCTAssertEqual(String(data: deskData, encoding: .utf8), "<!doctype html><title>Desk</title>")
+        XCTAssertEqual(String(data: deskData, encoding: .utf8), "<!doctype html><title>Enso</title>")
 
         // 2. Desk tunnel proxy hits fetcher once, second fetch hits disk cache
         let assetURL = URL(string: "http://127.0.0.1:\(port)/desk/r/p1/v1/assets/app.js")!

@@ -6,33 +6,35 @@ import {
 } from '../deviceActions';
 import type { StoredDevice } from '../deviceList';
 import type { PushFailureReason, PushSubscribeResult } from '../push';
-import { deskUrl, PAIR_FROM_DESK_URL, PHONE_URL, type UiMode } from '../uiMode';
 import { withTimeout } from './launch';
 
 /** 中继上的解绑最多等这么久再离开本页：跳转会掐掉在途请求 */
 const REVOKE_WAIT_MS = 3000;
 
+export const PAIR_URL = '/?pair=1';
+
+export function deskUrl(pairId: string): string {
+  return `/?device=${encodeURIComponent(pairId)}`;
+}
+
 export interface DeskDevicesDeps {
   currentId: string;
   load(): StoredDevice[];
   store?: DeviceStoreDeps;
-  /** 离开本页（切电脑、回精简版、去配对） */
+  /** 离开本页（切电脑、解绑最后一台后回配对页） */
   navigate(url: string): void;
-  saveUiMode(mode: UiMode): void;
+  /** 打开配对新电脑视图 */
+  openPair(): void;
   /** 当前这台改了名：链路状态里的电脑名跟着变 */
   onCurrentLabel(label: string): void;
   /** 取消当前这台前停链，不再往它的存储里写 */
   stopCurrent(): void;
-  /** 清这台在完整版壳里的本地副本 */
+  /** 清这台在壳里的本地副本 */
   forgetDesk(pairId: string): void;
   revokeWaitMs?: number;
 }
 
-/** 只读的电脑用不了完整版：切过去落在精简版 */
-const targetUrl = (device: StoredDevice) =>
-  device.scope === 'read' ? PHONE_URL : deskUrl(device.pairId);
-
-/** 完整版「电脑与通知」抽屉的动作；数据全在手机本地，renderer 拿不到 */
+/** 「电脑与通知」抽屉的动作；数据全在手机本地，renderer 拿不到 */
 export function createDeskDevices(deps: DeskDevicesDeps) {
   const store = deps.store ?? deviceStore;
   return {
@@ -42,7 +44,7 @@ export function createDeskDevices(deps: DeskDevicesDeps) {
       const device = deps.load().find((d) => d.pairId === pairId);
       if (!device) return;
       store.saveActiveDeviceId(pairId);
-      deps.navigate(targetUrl(device));
+      deps.navigate(deskUrl(device.pairId));
     },
     rename(pairId: string, label: string): void {
       const trimmed = label.trim();
@@ -58,14 +60,12 @@ export function createDeskDevices(deps: DeskDevicesDeps) {
       if (!current) return;
       await withTimeout(outcome.revoked, deps.revokeWaitMs ?? REVOKE_WAIT_MS, undefined);
       if (outcome.fallback) {
-        deps.navigate(targetUrl(outcome.fallback));
+        deps.navigate(deskUrl(outcome.fallback.pairId));
         return;
       }
-      deps.saveUiMode('phone');
-      deps.navigate(PHONE_URL);
+      deps.navigate('/');
     },
-    pairNew: () => deps.navigate(PAIR_FROM_DESK_URL),
-    exitDesk: () => deps.navigate(PHONE_URL),
+    pairNew: () => deps.openPair(),
   };
 }
 
