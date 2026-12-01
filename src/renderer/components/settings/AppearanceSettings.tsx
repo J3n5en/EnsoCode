@@ -44,6 +44,7 @@ import {
   SettingsSwitch,
   useSettingsRow,
 } from './kit';
+import { SliderReadout, widestSliderReadout } from './SliderReadout';
 import { ThemeGallery } from './ThemeGallery';
 
 const ACCENT_LABELS = {
@@ -113,15 +114,12 @@ function DraftSliderControls({
           }}
         />
       </div>
-      <span className="shrink-0 text-right text-[12px] text-muted-foreground tabular-nums">
-        {local}
-        {unit}
-      </span>
+      <SliderReadout text={`${local}${unit}`} widest={widestSliderReadout(min, max, unit, step)} />
     </>
   );
 }
 
-function DraftSlider({
+export function DraftSlider({
   label,
   value,
   onCommit,

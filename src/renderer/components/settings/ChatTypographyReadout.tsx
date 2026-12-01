@@ -1,4 +1,5 @@
 import { CHAT_TYPOGRAPHY_SPEC } from '@shared/chatTypography';
+import { SliderReadout } from './SliderReadout';
 
 function formatReadout(unit: 'px' | '%', valueText: string, pixels: number): string {
   return unit === '%' ? `${valueText}% · ${pixels.toFixed(1)}px` : `${valueText}px`;
@@ -29,15 +30,5 @@ export function ChatTypographyReadout({
     max.toFixed(stepDecimals),
     (CHAT_TYPOGRAPHY_SPEC.body.max * max) / 100
   );
-  return (
-    <span
-      data-slot="slider-readout"
-      className="grid shrink-0 text-right text-[12px] text-muted-foreground tabular-nums"
-    >
-      <span aria-hidden className="invisible col-start-1 row-start-1">
-        {widest}
-      </span>
-      <span className="col-start-1 row-start-1">{text}</span>
-    </span>
-  );
+  return <SliderReadout text={text} widest={widest} />;
 }
