@@ -571,4 +571,81 @@ describe('aggregateSessionChanges', () => {
       incompletePaths: ['huge.ts'],
     });
   });
+
+  // 第一笔 apply_patch 的 oldText 被裁，后面的 hashline edit 只能倒推它自己那几块，倒推结果不是会话初始内容
+  it('第一笔 apply_patch 基线被截断时，后续 edit 不能倒推出假基线落盘', () => {
+    const result = aggregateSessionChanges({
+      tools: [
+        {
+          path: 'big.ts',
+          edits: null,
+          writeContent: null,
+          fileChange: {
+            path: 'big.ts',
+            oldText: capped('o'),
+            newText: capped('n'),
+            type: 'update',
+            truncated: true,
+          },
+        },
+        { path: 'big.ts', edits: [{ oldText: 'x', newText: 'y' }], writeContent: null },
+      ],
+      snapshots: {},
+      currentByPath: { 'big.ts': 'pre y post' },
+    });
+    expect(result).toEqual({
+      files: [],
+      snapshots: { 'big.ts': null },
+      incompletePaths: ['big.ts'],
+    });
+  });
+
+  it('先 edit 再 apply_patch 时，基线从 apply_patch 的 oldText 倒推回第一笔 edit 之前', () => {
+    const result = aggregateSessionChanges({
+      tools: [
+        { path: 'a.ts', edits: [{ oldText: 'one', newText: 'two' }], writeContent: null },
+        {
+          path: 'a.ts',
+          edits: null,
+          writeContent: null,
+          fileChange: { path: 'a.ts', oldText: 'a two', newText: 'a three', type: 'update' },
+        },
+      ],
+      snapshots: {},
+      currentByPath: { 'a.ts': 'a three' },
+    });
+    expect(result).toEqual({
+      files: [{ path: 'a.ts', oldText: 'a one', newText: 'a three' }],
+      snapshots: { 'a.ts': 'a one' },
+    });
+  });
+
+  // 旧版按原始写法分 key：绝对路径那条先出现且基线已不可知，相对路径那条是中途状态
+  it('迁移旧 key 时按先出现的写法取快照，中途记下的字符串不压过更早的 null', () => {
+    const result = aggregateSessionChanges({
+      tools: [
+        {
+          path: '/ws/big.ts',
+          edits: null,
+          writeContent: null,
+          fileChange: {
+            path: '/ws/big.ts',
+            oldText: capped('o'),
+            newText: capped('n'),
+            type: 'update',
+            truncated: true,
+          },
+        },
+        { path: 'big.ts', edits: [{ oldText: 'x', newText: 'y' }], writeContent: null },
+      ],
+      snapshots: { '/ws/big.ts': null, 'big.ts': 'pre x post' },
+      currentByPath: { '/ws/big.ts': 'pre y post', 'big.ts': 'pre y post' },
+      workspaceRoot: '/ws',
+    });
+    expect(result).toEqual({
+      files: [],
+      snapshots: { 'big.ts': null },
+      incompletePaths: ['big.ts'],
+    });
+  });
 });
