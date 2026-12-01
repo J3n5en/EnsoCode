@@ -1,6 +1,12 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { SanitizationReport, SanitizationViolation } from './types';
+import type {
+  SanitizationReport,
+  SanitizationSelfTestReport,
+  SanitizationViolation,
+} from './types';
 
 const ALLOWED_EMAIL_DOMAINS = new Set([
   'example.com',
@@ -92,5 +98,127 @@ export function scanCommittedEvalDir(evalDir: string): SanitizationReport {
     ok: violations.length === 0,
     filesScanned,
     violations,
+  };
+}
+
+export function runSanitizationSelfTest(evalDir: string): SanitizationSelfTestReport {
+  const failures: string[] = [];
+
+  // 1. Verify git ignores eval/memory/local/private.json
+  let gitIgnoreOk = false;
+  let gitIgnoreDetail = '';
+  try {
+    const repoRoot = path.resolve(evalDir, '..', '..');
+    const out = execFileSync('git', ['check-ignore', '-v', 'eval/memory/local/private.json'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    }).trim();
+    gitIgnoreOk = out.includes('eval/memory/local/private.json');
+    gitIgnoreDetail = out || 'ignored';
+    if (!gitIgnoreOk) {
+      failures.push(`git check-ignore output unexpected: ${out}`);
+    }
+  } catch (err) {
+    gitIgnoreOk = false;
+    gitIgnoreDetail = err instanceof Error ? err.message : String(err);
+    failures.push(`git check-ignore eval/memory/local/private.json failed: ${gitIgnoreDetail}`);
+  }
+
+  // 2. Inject synthetic leaks into a temporary dir and verify scanCommittedEvalDir catches every one
+  const tmpDir = fs.mkdtempSync(path.join(tmpdir(), 'enso-sanitize-selftest-'));
+  let rulesChecked = 0;
+  let cleanControlOk = false;
+
+  try {
+    const syntheticLeaks: readonly { expectedRule: string; filename: string; content: string }[] = [
+      {
+        expectedRule: 'posix_user_path',
+        filename: 'leak-posix.json',
+        content: JSON.stringify({ path: `/${'Users'}/synthetic_dev/workspace/secret.md` }),
+      },
+      {
+        expectedRule: 'windows_user_path',
+        filename: 'leak-win.json',
+        content: JSON.stringify({ path: `C:\\${'Users'}\\synthetic_dev\\secret.md` }),
+      },
+      {
+        expectedRule: 'openai_sk_token',
+        filename: 'leak-sk.txt',
+        content: `token = ${'sk'}-${'syntheticTestKey0123456789'}`,
+      },
+      {
+        expectedRule: 'github_token',
+        filename: 'leak-gh.txt',
+        content: `pat = ${'ghp'}_${'SyntheticToken0123456789ABCDEF'}`,
+      },
+      {
+        expectedRule: 'aws_access_key',
+        filename: 'leak-aws.txt',
+        content: `key = ${'AKIA'}${'0123456789ABCDEF'}`,
+      },
+      {
+        expectedRule: 'private_key_pem',
+        filename: 'leak-pem.txt',
+        content: `-----BEGIN ${'RSA'} PRIVATE KEY-----`,
+      },
+      {
+        expectedRule: 'non_example_email',
+        filename: 'leak-email.json',
+        content: JSON.stringify({ author: `${'engineer'}@${'private-corp.internal'}` }),
+      },
+    ];
+
+    for (const item of syntheticLeaks) {
+      fs.writeFileSync(path.join(tmpDir, item.filename), item.content, 'utf8');
+    }
+
+    const cleanDir = path.join(tmpDir, 'clean');
+    fs.mkdirSync(cleanDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(cleanDir, 'clean.json'),
+      JSON.stringify({
+        author: 'engineer@example.com',
+        icon: 'logo@2x.png',
+        relPath: 'src/main/ipc/memory.ts',
+      }),
+      'utf8'
+    );
+
+    const leakReport = scanCommittedEvalDir(tmpDir);
+    const detectedByFile = new Map<string, Set<string>>();
+    for (const v of leakReport.violations) {
+      const set = detectedByFile.get(v.file) ?? new Set<string>();
+      set.add(v.rule);
+      detectedByFile.set(v.file, set);
+    }
+
+    for (const item of syntheticLeaks) {
+      rulesChecked += 1;
+      const rules = detectedByFile.get(item.filename);
+      if (!rules || !rules.has(item.expectedRule)) {
+        failures.push(
+          `Self-test missed injected ${item.expectedRule} in ${item.filename} (detected=${rules ? [...rules].join(',') : 'none'})`
+        );
+      }
+    }
+
+    const cleanReport = scanCommittedEvalDir(cleanDir);
+    cleanControlOk = cleanReport.ok && cleanReport.violations.length === 0;
+    if (!cleanControlOk) {
+      failures.push(
+        `Clean control falsely flagged: ${cleanReport.violations.map((v) => `${v.rule}:${v.sample}`).join(', ')}`
+      );
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  return {
+    ok: gitIgnoreOk && cleanControlOk && failures.length === 0,
+    gitIgnoreOk,
+    gitIgnoreDetail,
+    rulesChecked,
+    cleanControlOk,
+    failures,
   };
 }

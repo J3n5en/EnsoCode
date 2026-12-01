@@ -3,11 +3,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runPerfBenchmark } from './perf';
 import { runQualityEval } from './quality';
-import { scanCommittedEvalDir } from './sanitize';
-import type { EvalRunReport, OpPerfStats } from './types';
+import { runSanitizationSelfTest, scanCommittedEvalDir } from './sanitize';
+import type { EvalRunReport, EvalSuiteName, OpPerfStats, QualityEvalResult } from './types';
 
 interface CliOptions {
   json: boolean;
+  suite: EvalSuiteName;
   qualityOnly: boolean;
   perfOnly: boolean;
   checkSanitizationOnly: boolean;
@@ -17,9 +18,15 @@ interface CliOptions {
   scales: number[];
 }
 
+function parseSuite(raw: string): EvalSuiteName {
+  if (raw === 'gold' || raw === 'adversarial' || raw === 'all') return raw;
+  throw new Error(`Invalid --suite value "${raw}". Expected one of: gold, adversarial, all.`);
+}
+
 function parseArgs(argv: readonly string[]): CliOptions {
   const opts: CliOptions = {
     json: false,
+    suite: 'gold',
     qualityOnly: false,
     perfOnly: false,
     checkSanitizationOnly: false,
@@ -37,7 +44,11 @@ function parseArgs(argv: readonly string[]): CliOptions {
     else if (arg === '--check-sanitization') opts.checkSanitizationOnly = true;
     else if (arg === '--no-local') opts.includeLocal = false;
     else if (arg === '--verbose') opts.verbose = true;
-    else if (arg === '--runs' && argv[i + 1]) {
+    else if (arg === '--suite' && argv[i + 1]) {
+      opts.suite = parseSuite(argv[++i]);
+    } else if (arg.startsWith('--suite=')) {
+      opts.suite = parseSuite(arg.slice('--suite='.length));
+    } else if (arg === '--runs' && argv[i + 1]) {
       const n = Number(argv[++i]);
       if (Number.isFinite(n) && n >= 1) opts.runs = Math.floor(n);
     } else if (arg === '--scales' && argv[i + 1]) {
@@ -75,6 +86,79 @@ function formatOpRow(op: OpPerfStats): string {
   return `  ${name} p50=${p50} p95=${p95} mean=${meanVal} rP50=${range} thr=${ops} [${ok}]`;
 }
 
+function printQualitySection(q: QualityEvalResult, verbose: boolean): void {
+  const s = q.summary;
+  console.log(
+    `\n--- Quality (${q.datasetName} | corpus=${q.corpusDocCount} docs | cases=${q.totalCases} | local=${q.localFilesLoaded.length}) ---`
+  );
+  console.log(
+    `  Retrieval (${q.positiveRetrievalCases} pos / ${q.negativeRetrievalCases} neg): Recall@5=${pct(s.recallAt5)}  MRR@5=${pct(s.mrrAt5)}  nDCG@5=${pct(s.ndcgAt5)}  Refusal=${pct(s.refusalAccuracy)} (FPR=${pct(s.falsePositiveRate)})`
+  );
+  if (q.byCategory.paraphrase_alias || q.byCategory.wiki_1hop) {
+    console.log(
+      `  Sub-scores: Paraphrase Recall@5=${pct(s.paraphraseRecallAt5)} | Wiki 1-hop Recall@5=${pct(s.wiki1HopRecallAt5)} | Recency Top1=${pct(s.recencyTop1Accuracy)} | Intent Top1=${pct(s.intentTop1Accuracy)}`
+    );
+  }
+  if (q.dedup.collisionTotal + q.dedup.controlTotal > 0) {
+    console.log(
+      `  Write Dedup: Detected=${q.dedup.collisionDetected}/${q.dedup.collisionTotal} (${pct(s.dedupDetectionRate)}) | Controls=${q.dedup.controlPassed}/${q.dedup.controlTotal} (${pct(s.dedupControlPassRate)})`
+    );
+  }
+  if (q.staleLifecycle.protectionTotal + q.staleLifecycle.controlTotal > 0) {
+    console.log(
+      `  Stale Lifecycle: Search-Protected=${q.staleLifecycle.protectionPassed}/${q.staleLifecycle.protectionTotal} (${pct(s.staleProtectionPassRate)}) | Controls=${q.staleLifecycle.controlPassed}/${q.staleLifecycle.controlTotal} (${pct(s.staleControlPassRate)})`
+    );
+  }
+  if (q.conflictExposure.conflictTotal + q.conflictExposure.controlTotal > 0) {
+    console.log(
+      `  Conflict Exposure: Protected/Exposed=${q.conflictExposure.conflictPassed}/${q.conflictExposure.conflictTotal} (${pct(s.conflictExposurePassRate)}) | Controls=${q.conflictExposure.controlPassed}/${q.conflictExposure.controlTotal} (${pct(s.conflictControlPassRate)})`
+    );
+  }
+  if (q.lifecycle) {
+    console.log(
+      `  Lifecycle & Index Consistency: Passed=${q.lifecycle.passed}/${q.lifecycle.total} (${pct(q.lifecycle.passRate)})`
+    );
+  }
+
+  console.log('\n  Retrieval Breakdown:');
+  for (const [cat, m] of Object.entries(q.byCategory)) {
+    if (!m) continue;
+    const extra =
+      m.top1Accuracy !== undefined
+        ? ` top1=${pct(m.top1Accuracy)}`
+        : m.refusalAccuracy !== undefined
+          ? ` refusal=${pct(m.refusalAccuracy)} fpr=${pct(m.falsePositiveRate ?? 0)}`
+          : '';
+    console.log(
+      `    ${cat.padEnd(24)} n=${String(m.count).padStart(2)}  R@5=${pct(m.recallAt5).padStart(6)}  MRR@5=${pct(m.mrrAt5).padStart(6)}  nDCG@5=${pct(m.ndcgAt5).padStart(6)}${extra}`
+    );
+  }
+
+  if (q.scaleQuality) {
+    const sq = q.scaleQuality;
+    const sign = (n: number) => (n >= 0 ? `+${pct(n)}` : pct(n));
+    console.log(
+      `\n  Scale Quality (${sq.actualDocCount} docs = ${q.corpusDocCount} core + ${sq.distractorsAdded} distractors | ${sq.positiveCases} pos / ${sq.negativeCases} neg):`
+    );
+    console.log(
+      `    Recall@5=${pct(sq.recallAt5)} (${sign(sq.recallAt5Delta)})  MRR@5=${pct(sq.mrrAt5)}  nDCG@5=${pct(sq.ndcgAt5)}  Refusal=${pct(sq.refusalAccuracy)} (${sign(sq.refusalAccuracyDelta)})  FPR=${pct(sq.falsePositiveRate)}`
+    );
+    if (verbose && sq.failures.length > 0) {
+      console.log(`    Scale-1500 Failing Cases (${sq.failures.length}):`);
+      for (const f of sq.failures) {
+        console.log(`      - [${f.category}] ${f.id}: ${f.detail}`);
+      }
+    }
+  }
+
+  if (verbose && q.failures.length > 0) {
+    console.log(`\n  Failing Cases (${q.failures.length}):`);
+    for (const f of q.failures) {
+      console.log(`    - [${f.category}] ${f.id}: ${f.detail}`);
+    }
+  }
+}
+
 function printHumanReport(report: EvalRunReport, verbose: boolean): void {
   console.log(`\n=== EnsoCode Memory v2 Eval & Perf Suite (HEAD ${report.gitHead}) ===`);
   console.log(
@@ -85,48 +169,23 @@ function printHumanReport(report: EvalRunReport, verbose: boolean): void {
       console.log(`  ! ${v.file}:${v.line} [${v.rule}] ${v.sample}`);
     }
   }
-
-  if (report.quality) {
-    const q = report.quality;
-    const s = q.summary;
+  if (report.sanitization.selfTest) {
+    const st = report.sanitization.selfTest;
     console.log(
-      `\n--- Quality (${q.datasetName} | corpus=${q.corpusDocCount} docs | cases=${q.totalCases} | local=${q.localFilesLoaded.length}) ---`
+      `Sanitization self-test: ${st.ok ? 'PASS' : 'FAIL'} (gitignore=${st.gitIgnoreOk ? 'PASS' : 'FAIL'}, leakRules=${st.rulesChecked}, cleanControl=${st.cleanControlOk ? 'PASS' : 'FAIL'})`
     );
-    console.log(
-      `  Retrieval (${q.positiveRetrievalCases} pos / ${q.negativeRetrievalCases} neg): Recall@5=${pct(s.recallAt5)}  MRR@5=${pct(s.mrrAt5)}  nDCG@5=${pct(s.ndcgAt5)}  Refusal=${pct(s.refusalAccuracy)} (FPR=${pct(s.falsePositiveRate)})`
-    );
-    console.log(
-      `  Sub-scores: Paraphrase Recall@5=${pct(s.paraphraseRecallAt5)} | Wiki 1-hop Recall@5=${pct(s.wiki1HopRecallAt5)} | Recency Top1=${pct(s.recencyTop1Accuracy)} | Intent Top1=${pct(s.intentTop1Accuracy)}`
-    );
-    console.log(
-      `  Write Dedup: Detected=${q.dedup.collisionDetected}/${q.dedup.collisionTotal} (${pct(s.dedupDetectionRate)}) | Controls=${q.dedup.controlPassed}/${q.dedup.controlTotal} (${pct(s.dedupControlPassRate)})`
-    );
-    console.log(
-      `  Stale Lifecycle: Search-Protected=${q.staleLifecycle.protectionPassed}/${q.staleLifecycle.protectionTotal} (${pct(s.staleProtectionPassRate)}) | Controls=${q.staleLifecycle.controlPassed}/${q.staleLifecycle.controlTotal} (${pct(s.staleControlPassRate)})`
-    );
-    console.log(
-      `  Conflict Exposure: Protected/Exposed=${q.conflictExposure.conflictPassed}/${q.conflictExposure.conflictTotal} (${pct(s.conflictExposurePassRate)}) | Controls=${q.conflictExposure.controlPassed}/${q.conflictExposure.controlTotal} (${pct(s.conflictControlPassRate)})`
-    );
-
-    console.log('\n  Retrieval Breakdown:');
-    for (const [cat, m] of Object.entries(q.byCategory)) {
-      const extra =
-        m.top1Accuracy !== undefined
-          ? ` top1=${pct(m.top1Accuracy)}`
-          : m.refusalAccuracy !== undefined
-            ? ` refusal=${pct(m.refusalAccuracy)}`
-            : '';
-      console.log(
-        `    ${cat.padEnd(22)} n=${String(m.count).padStart(2)}  R@5=${pct(m.recallAt5).padStart(6)}  MRR@5=${pct(m.mrrAt5).padStart(6)}  nDCG@5=${pct(m.ndcgAt5).padStart(6)}${extra}`
-      );
-    }
-
-    if (verbose && q.failures.length > 0) {
-      console.log(`\n  Failing Cases (${q.failures.length}):`);
-      for (const f of q.failures) {
-        console.log(`    - [${f.category}] ${f.id}: ${f.detail}`);
+    if (!st.ok) {
+      for (const f of st.failures) {
+        console.log(`  ! ${f}`);
       }
     }
+  }
+
+  if (report.quality) {
+    printQualitySection(report.quality, verbose);
+  }
+  if (report.adversarialQuality) {
+    printQualitySection(report.adversarialQuality, verbose);
   }
 
   if (report.perf) {
@@ -152,10 +211,19 @@ async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2));
   const evalDir = path.dirname(fileURLToPath(import.meta.url));
   const sanitization = scanCommittedEvalDir(evalDir);
+  const runSelfTest =
+    opts.checkSanitizationOnly || opts.suite === 'adversarial' || opts.suite === 'all';
+  if (runSelfTest) {
+    sanitization.selfTest = runSanitizationSelfTest(evalDir);
+    if (!sanitization.selfTest.ok) {
+      sanitization.ok = false;
+    }
+  }
 
   if (!sanitization.ok) {
     const report: EvalRunReport = {
       schemaVersion: 1,
+      suite: opts.suite,
       timestamp: new Date().toISOString(),
       gitHead: getGitHead(),
       sanitization,
@@ -169,6 +237,7 @@ async function main(): Promise<void> {
   if (opts.checkSanitizationOnly) {
     const report: EvalRunReport = {
       schemaVersion: 1,
+      suite: opts.suite,
       timestamp: new Date().toISOString(),
       gitHead: getGitHead(),
       sanitization,
@@ -180,13 +249,33 @@ async function main(): Promise<void> {
 
   const report: EvalRunReport = {
     schemaVersion: 1,
+    suite: opts.suite,
     timestamp: new Date().toISOString(),
     gitHead: getGitHead(),
     sanitization,
   };
 
   if (!opts.perfOnly) {
-    report.quality = await runQualityEval(evalDir, { includeLocal: opts.includeLocal });
+    if (opts.suite === 'gold') {
+      report.quality = await runQualityEval(evalDir, {
+        includeLocal: opts.includeLocal,
+        suite: 'gold',
+      });
+    } else if (opts.suite === 'adversarial') {
+      report.quality = await runQualityEval(evalDir, {
+        includeLocal: false,
+        suite: 'adversarial',
+      });
+    } else {
+      report.quality = await runQualityEval(evalDir, {
+        includeLocal: opts.includeLocal,
+        suite: 'gold',
+      });
+      report.adversarialQuality = await runQualityEval(evalDir, {
+        includeLocal: false,
+        suite: 'adversarial',
+      });
+    }
   }
   if (!opts.qualityOnly) {
     report.perf = runPerfBenchmark({

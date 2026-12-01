@@ -1,12 +1,17 @@
 import type { MemoryV2Source } from '@shared/memory/v2';
 
+export type EvalSuiteName = 'gold' | 'adversarial' | 'all';
+
 export type RetrievalCategory =
   | 'exact_bilingual'
   | 'paraphrase_alias'
   | 'wiki_1hop'
   | 'recency_vs_old_usage'
   | 'intent_ranking'
-  | 'negative_refusal';
+  | 'negative_refusal'
+  | 'hard_negative_refusal'
+  | 'exact_symbol_path'
+  | 'cross_lingual_variation';
 
 export interface GoldCorpusDoc {
   spaceId: string;
@@ -92,6 +97,65 @@ export interface ConflictExposureCase {
   note?: string;
 }
 
+export type LifecycleConsistencyKind =
+  | 'update_in_place_replace'
+  | 'update_in_place_keywords_aliases'
+  | 'delete_immediate_and_tombstone'
+  | 'delete_tombstone_rephrased_body'
+  | 'delete_explicit_resurrect'
+  | 'undo_delete_restores_search'
+  | 'undo_add_removes_search'
+  | 'undo_update_reverts_index'
+  | 'external_disk_edit_read_doc'
+  | 'external_disk_edit_frontmatter_read_doc'
+  | 'external_disk_edit_rebuild_index'
+  | 'reopen_persistence_appearances'
+  | 'reopen_after_delete_and_update';
+
+export interface LifecycleConsistencyCase {
+  id: string;
+  kind: LifecycleConsistencyKind;
+  spaceId: string;
+  relPath: string;
+  secondaryRelPath?: string;
+  initialTitle: string;
+  initialAbstract?: string;
+  initialKeywords: string[];
+  initialAliases?: string[];
+  initialBody: string;
+  initialSource?: MemoryV2Source;
+  updatedTitle?: string;
+  updatedAbstract?: string;
+  updatedKeywords?: string[];
+  updatedAliases?: string[];
+  updatedBody?: string;
+  oldQuery: string;
+  newQuery?: string;
+  searchRepeat?: number;
+  note?: string;
+}
+
+export interface ScaleQualityConfig {
+  targetDocCount: number;
+  seed: number;
+}
+
+export interface ScaleQualityResult {
+  targetDocCount: number;
+  actualDocCount: number;
+  distractorsAdded: number;
+  positiveCases: number;
+  negativeCases: number;
+  recallAt5: number;
+  mrrAt5: number;
+  ndcgAt5: number;
+  refusalAccuracy: number;
+  falsePositiveRate: number;
+  recallAt5Delta: number;
+  refusalAccuracyDelta: number;
+  failures: QualityCaseFailure[];
+}
+
 export interface GoldDataset {
   version: number;
   name: string;
@@ -101,6 +165,8 @@ export interface GoldDataset {
   dedupCases: WriteDedupCase[];
   staleLifecycleCases: StaleLifecycleCase[];
   conflictCases: ConflictExposureCase[];
+  lifecycleCases?: LifecycleConsistencyCase[];
+  scaleQuality?: ScaleQualityConfig;
 }
 
 export interface LocalDatasetExtension {
@@ -110,6 +176,7 @@ export interface LocalDatasetExtension {
   dedupCases?: WriteDedupCase[];
   staleLifecycleCases?: StaleLifecycleCase[];
   conflictCases?: ConflictExposureCase[];
+  lifecycleCases?: LifecycleConsistencyCase[];
 }
 
 export interface CategoryMetrics {
@@ -151,8 +218,9 @@ export interface QualityEvalResult {
     staleControlPassRate: number;
     conflictExposurePassRate: number;
     conflictControlPassRate: number;
+    lifecyclePassRate?: number;
   };
-  byCategory: Record<RetrievalCategory, CategoryMetrics>;
+  byCategory: Partial<Record<RetrievalCategory, CategoryMetrics>>;
   dedup: {
     collisionTotal: number;
     collisionDetected: number;
@@ -171,6 +239,12 @@ export interface QualityEvalResult {
     controlTotal: number;
     controlPassed: number;
   };
+  lifecycle?: {
+    total: number;
+    passed: number;
+    passRate: number;
+  };
+  scaleQuality?: ScaleQualityResult;
   failures: QualityCaseFailure[];
 }
 
@@ -230,17 +304,29 @@ export interface SanitizationViolation {
   sample: string;
 }
 
+export interface SanitizationSelfTestReport {
+  ok: boolean;
+  gitIgnoreOk: boolean;
+  gitIgnoreDetail: string;
+  rulesChecked: number;
+  cleanControlOk: boolean;
+  failures: string[];
+}
+
 export interface SanitizationReport {
   ok: boolean;
   filesScanned: number;
   violations: SanitizationViolation[];
+  selfTest?: SanitizationSelfTestReport;
 }
 
 export interface EvalRunReport {
   schemaVersion: number;
+  suite?: EvalSuiteName;
   timestamp: string;
   gitHead: string;
   sanitization: SanitizationReport;
   quality?: QualityEvalResult;
+  adversarialQuality?: QualityEvalResult;
   perf?: PerfBenchmarkResult;
 }

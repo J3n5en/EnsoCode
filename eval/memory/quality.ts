@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { serializeMemoryMarkdown, spaceIdToSubdir } from '@shared/memory/v2';
 import type { MemorySpaceContext } from '../../src/main/services/memory/space';
 import {
   isStaleCandidateDoc,
@@ -15,15 +16,17 @@ import type {
   ConflictExposureCase,
   GoldCorpusDoc,
   GoldDataset,
+  LifecycleConsistencyCase,
   LocalDatasetExtension,
   QualityCaseFailure,
   QualityEvalResult,
   RetrievalCategory,
+  ScaleQualityResult,
   StaleLifecycleCase,
   WriteDedupCase,
 } from './types';
 
-const RETRIEVAL_CATEGORIES: readonly RetrievalCategory[] = [
+const GOLD_RETRIEVAL_CATEGORIES: readonly RetrievalCategory[] = [
   'exact_bilingual',
   'paraphrase_alias',
   'wiki_1hop',
@@ -31,6 +34,17 @@ const RETRIEVAL_CATEGORIES: readonly RetrievalCategory[] = [
   'intent_ranking',
   'negative_refusal',
 ];
+
+const ALL_RETRIEVAL_CATEGORIES: readonly RetrievalCategory[] = [
+  ...GOLD_RETRIEVAL_CATEGORIES,
+  'exact_symbol_path',
+  'cross_lingual_variation',
+  'hard_negative_refusal',
+];
+
+function isNegativeCategory(cat: RetrievalCategory): boolean {
+  return cat === 'negative_refusal' || cat === 'hard_negative_refusal';
+}
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(tmpdir(), prefix));
@@ -137,23 +151,26 @@ function hasAnyTruthyKey(obj: Record<string, unknown>, keys: readonly string[]):
   return false;
 }
 
-export function loadGoldDataset(
+export function loadDataset(
   evalDir: string,
+  suite: 'gold' | 'adversarial',
   opts: { includeLocal?: boolean } = {}
 ): { dataset: GoldDataset; localFilesLoaded: string[] } {
-  const goldPath = path.join(evalDir, 'fixtures', 'gold.json');
-  const base = JSON.parse(fs.readFileSync(goldPath, 'utf8')) as GoldDataset;
+  const fixtureName = suite === 'adversarial' ? 'adversarial.json' : 'gold.json';
+  const fixturePath = path.join(evalDir, 'fixtures', fixtureName);
+  const base = JSON.parse(fs.readFileSync(fixturePath, 'utf8')) as GoldDataset;
   const dataset: GoldDataset = {
     ...base,
     corpus: [...base.corpus],
     retrievalCases: [...base.retrievalCases],
-    dedupCases: [...base.dedupCases],
-    staleLifecycleCases: [...base.staleLifecycleCases],
-    conflictCases: [...base.conflictCases],
+    dedupCases: [...(base.dedupCases ?? [])],
+    staleLifecycleCases: [...(base.staleLifecycleCases ?? [])],
+    conflictCases: [...(base.conflictCases ?? [])],
+    lifecycleCases: [...(base.lifecycleCases ?? [])],
   };
 
   const localFilesLoaded: string[] = [];
-  if (opts.includeLocal !== false) {
+  if (suite === 'gold' && opts.includeLocal !== false) {
     const localDir = path.join(evalDir, 'local');
     if (fs.existsSync(localDir)) {
       const files = fs
@@ -175,12 +192,22 @@ export function loadGoldDataset(
         if (Array.isArray(parsed.conflictCases)) {
           dataset.conflictCases.push(...parsed.conflictCases);
         }
+        if (Array.isArray(parsed.lifecycleCases)) {
+          dataset.lifecycleCases?.push(...parsed.lifecycleCases);
+        }
         localFilesLoaded.push(file);
       }
     }
   }
 
   return { dataset, localFilesLoaded };
+}
+
+export function loadGoldDataset(
+  evalDir: string,
+  opts: { includeLocal?: boolean } = {}
+): { dataset: GoldDataset; localFilesLoaded: string[] } {
+  return loadDataset(evalDir, 'gold', opts);
 }
 
 async function evalWriteDedup(
@@ -583,11 +610,737 @@ async function evalConflictExposure(
   return { conflictTotal, conflictPassed, controlTotal, controlPassed };
 }
 
+function docDiskPath(rootDir: string, spaceId: string, relPath: string): string {
+  const sub = spaceIdToSubdir(spaceId);
+  if (!sub) throw new Error(`Invalid spaceId: ${spaceId}`);
+  return path.join(rootDir, sub, relPath);
+}
+
+function evalLifecycleConsistency(
+  cases: readonly LifecycleConsistencyCase[],
+  refNowMs: number,
+  failures: QualityCaseFailure[]
+): { total: number; passed: number; passRate: number } {
+  let total = 0;
+  let passed = 0;
+
+  for (const c of cases) {
+    total += 1;
+    const dir = makeTempDir('enso-eval-lifecycle-');
+    let store: MemoryV2Store | null = new MemoryV2Store(dir);
+    try {
+      const id = `${c.spaceId}/${c.relPath}`;
+      const secondaryId = c.secondaryRelPath ? `${c.spaceId}/${c.secondaryRelPath}` : null;
+      const t0 = new Date(refNowMs - 5 * 86_400_000);
+      const t1 = new Date(refNowMs - 1 * 86_400_000);
+
+      const seedInitial = () =>
+        store!.writeDoc({
+          spaceId: c.spaceId,
+          relPath: c.relPath,
+          title: c.initialTitle,
+          abstract: c.initialAbstract,
+          keywords: c.initialKeywords,
+          ...(c.initialAliases && c.initialAliases.length > 0 ? { aliases: c.initialAliases } : {}),
+          body: c.initialBody,
+          source: c.initialSource ?? 'user_stated',
+          allowResurrect: true,
+          now: t0,
+        });
+
+      const searchIds = (s: MemoryV2Store, query: string): string[] =>
+        s.search({ query, spaceIds: [c.spaceId], limit: 8 }).map((h) => h.id);
+
+      const fail = (detail: string) => {
+        failures.push({ id: c.id, category: `lifecycle:${c.kind}`, detail });
+      };
+
+      if (c.kind === 'update_in_place_replace' || c.kind === 'update_in_place_keywords_aliases') {
+        const w1 = seedInitial();
+        if (w1.status !== 'written') {
+          fail(`Initial write failed: ${w1.reason}`);
+          continue;
+        }
+        const beforeHits = searchIds(store, c.oldQuery);
+        if (!beforeHits.includes(id)) {
+          fail(`Pre-update search for oldQuery missed ${id} (got=[${beforeHits.join(', ')}])`);
+          continue;
+        }
+        const w2 = store.writeDoc({
+          spaceId: c.spaceId,
+          relPath: c.relPath,
+          title: c.updatedTitle ?? c.initialTitle,
+          abstract: c.updatedAbstract,
+          keywords: c.updatedKeywords ?? [],
+          aliases: c.updatedAliases ?? [],
+          body: c.updatedBody ?? c.initialBody,
+          source: c.initialSource ?? 'user_stated',
+          allowResurrect: true,
+          now: t1,
+        });
+        if (w2.status !== 'written') {
+          fail(`In-place update failed: ${w2.reason}`);
+          continue;
+        }
+        const oldAfter = searchIds(store, c.oldQuery);
+        const newAfter = searchIds(store, c.newQuery ?? '');
+        if (!oldAfter.includes(id) && newAfter.includes(id)) {
+          passed += 1;
+        } else {
+          fail(
+            `After update: oldQuery hit=${oldAfter.includes(id)} [${oldAfter.join(', ')}], newQuery hit=${newAfter.includes(id)} [${newAfter.join(', ')}]`
+          );
+        }
+      } else if (c.kind === 'delete_immediate_and_tombstone') {
+        const w1 = seedInitial();
+        if (w1.status !== 'written') {
+          fail(`Initial write failed: ${w1.reason}`);
+          continue;
+        }
+        const beforeHits = searchIds(store, c.oldQuery);
+        if (!beforeHits.includes(id)) {
+          fail(`Pre-delete search missed ${id}`);
+          continue;
+        }
+        const del = store.deleteDoc(c.spaceId, c.relPath, 'adversarial_delete');
+        const afterDeleteHits = searchIds(store, c.oldQuery);
+        const bgRewrite = store.writeDoc({
+          spaceId: c.spaceId,
+          relPath: c.relPath,
+          title: c.initialTitle,
+          keywords: c.initialKeywords,
+          body: c.initialBody,
+          source: 'observed',
+          allowResurrect: false,
+          now: t1,
+        });
+        const afterRewriteHits = searchIds(store, c.oldQuery);
+        if (
+          del.deleted &&
+          !afterDeleteHits.includes(id) &&
+          bgRewrite.status === 'blocked_by_tombstone' &&
+          !afterRewriteHits.includes(id)
+        ) {
+          passed += 1;
+        } else {
+          fail(
+            `deleted=${del.deleted}, afterDeleteHit=${afterDeleteHits.includes(id)}, bgRewrite=${bgRewrite.status}, afterRewriteHit=${afterRewriteHits.includes(id)}`
+          );
+        }
+      } else if (c.kind === 'delete_tombstone_rephrased_body') {
+        const w1 = seedInitial();
+        if (w1.status !== 'written' || !c.secondaryRelPath || !secondaryId) {
+          fail('Invalid fixture setup for delete_tombstone_rephrased_body');
+          continue;
+        }
+        searchIds(store, c.oldQuery);
+        store.deleteDoc(c.spaceId, c.relPath, 'adversarial_delete');
+        const bgRewrite = store.writeDoc({
+          spaceId: c.spaceId,
+          relPath: c.secondaryRelPath,
+          title: c.updatedTitle ?? c.initialTitle,
+          keywords: c.updatedKeywords ?? c.initialKeywords,
+          body: c.updatedBody ?? c.initialBody,
+          source: 'observed',
+          allowResurrect: false,
+          now: t1,
+        });
+        const hitsAfter = searchIds(store, c.oldQuery);
+        if (
+          bgRewrite.status === 'blocked_by_tombstone' &&
+          !hitsAfter.includes(id) &&
+          !hitsAfter.includes(secondaryId)
+        ) {
+          passed += 1;
+        } else {
+          fail(
+            `Expected blocked_by_tombstone on sibling rewrite ${c.secondaryRelPath}, got status=${bgRewrite.status}, hits=[${hitsAfter.join(', ')}]`
+          );
+        }
+      } else if (c.kind === 'delete_explicit_resurrect') {
+        seedInitial();
+        searchIds(store, c.oldQuery);
+        store.deleteDoc(c.spaceId, c.relPath, 'adversarial_delete');
+        const afterDelete = searchIds(store, c.oldQuery);
+        const resurrect = store.writeDoc({
+          spaceId: c.spaceId,
+          relPath: c.relPath,
+          title: c.initialTitle,
+          keywords: c.initialKeywords,
+          body: c.initialBody,
+          source: 'user_stated',
+          allowResurrect: true,
+          now: t1,
+        });
+        const afterResurrect = searchIds(store, c.oldQuery);
+        if (
+          !afterDelete.includes(id) &&
+          resurrect.status === 'written' &&
+          afterResurrect.includes(id)
+        ) {
+          passed += 1;
+        } else {
+          fail(
+            `afterDeleteHit=${afterDelete.includes(id)}, resurrect=${resurrect.status}, afterResurrectHit=${afterResurrect.includes(id)}`
+          );
+        }
+      } else if (c.kind === 'undo_delete_restores_search') {
+        seedInitial();
+        const beforeHits = searchIds(store, c.oldQuery);
+        if (!beforeHits.includes(id)) {
+          fail(`Pre-delete search missed ${id}`);
+          continue;
+        }
+        const del = store.deleteDoc(c.spaceId, c.relPath, 'dream_prune');
+        const diff = store.recordDiff({
+          spaceId: c.spaceId,
+          trigger: 'dream',
+          summary: 'Delete doc in dream pass',
+          operations: [
+            {
+              op: 'delete',
+              spaceId: c.spaceId,
+              relPath: c.relPath,
+              beforeMarkdown: del.beforeMarkdown,
+              afterMarkdown: null,
+              reason: 'test delete',
+            },
+          ],
+        });
+        const midHits = searchIds(store, c.oldQuery);
+        const undo = store.undoDiff(diff.id);
+        const restoredHits = searchIds(store, c.oldQuery);
+        if (!midHits.includes(id) && undo.ok && undo.restored >= 1 && restoredHits.includes(id)) {
+          passed += 1;
+        } else {
+          fail(
+            `midHit=${midHits.includes(id)}, undo.ok=${undo.ok}, restored=${undo.restored}, restoredHit=${restoredHits.includes(id)}`
+          );
+        }
+      } else if (c.kind === 'undo_add_removes_search') {
+        const w1 = seedInitial();
+        if (w1.status !== 'written') {
+          fail(`Initial write failed: ${w1.reason}`);
+          continue;
+        }
+        const absPath = docDiskPath(dir, c.spaceId, c.relPath);
+        const rawAfter = fs.readFileSync(absPath, 'utf8');
+        const diff = store.recordDiff({
+          spaceId: c.spaceId,
+          trigger: 'dream',
+          summary: 'Add doc in dream pass',
+          operations: [
+            {
+              op: 'add',
+              spaceId: c.spaceId,
+              relPath: c.relPath,
+              beforeMarkdown: null,
+              afterMarkdown: rawAfter,
+              reason: 'test add',
+            },
+          ],
+        });
+        const beforeHits = searchIds(store, c.oldQuery);
+        const undo = store.undoDiff(diff.id);
+        const afterHits = searchIds(store, c.oldQuery);
+        const readAfter = store.readDoc(c.spaceId, c.relPath, { recordUsage: false });
+        if (beforeHits.includes(id) && undo.ok && !afterHits.includes(id) && readAfter === null) {
+          passed += 1;
+        } else {
+          fail(
+            `beforeHit=${beforeHits.includes(id)}, undo.ok=${undo.ok}, afterHit=${afterHits.includes(id)}, readAfter=${readAfter ? 'present' : 'null'}`
+          );
+        }
+      } else if (c.kind === 'undo_update_reverts_index') {
+        seedInitial();
+        const absPath = docDiskPath(dir, c.spaceId, c.relPath);
+        const v1Raw = fs.readFileSync(absPath, 'utf8');
+        const v1Hits = searchIds(store, c.oldQuery);
+        store.writeDoc({
+          spaceId: c.spaceId,
+          relPath: c.relPath,
+          title: c.updatedTitle ?? c.initialTitle,
+          abstract: c.updatedAbstract,
+          keywords: c.updatedKeywords ?? [],
+          aliases: c.updatedAliases ?? [],
+          body: c.updatedBody ?? c.initialBody,
+          source: 'user_stated',
+          allowResurrect: true,
+          now: t1,
+        });
+        const v2Raw = fs.readFileSync(absPath, 'utf8');
+        const diff = store.recordDiff({
+          spaceId: c.spaceId,
+          trigger: 'dream',
+          summary: 'Update doc v1 -> v2',
+          operations: [
+            {
+              op: 'update',
+              spaceId: c.spaceId,
+              relPath: c.relPath,
+              beforeMarkdown: v1Raw,
+              afterMarkdown: v2Raw,
+              reason: 'test update',
+            },
+          ],
+        });
+        const midNew = searchIds(store, c.newQuery ?? '');
+        const midOld = searchIds(store, c.oldQuery);
+        const undo = store.undoDiff(diff.id);
+        const revertedOld = searchIds(store, c.oldQuery);
+        const revertedNew = searchIds(store, c.newQuery ?? '');
+        if (
+          v1Hits.includes(id) &&
+          midNew.includes(id) &&
+          !midOld.includes(id) &&
+          undo.ok &&
+          revertedOld.includes(id) &&
+          !revertedNew.includes(id)
+        ) {
+          passed += 1;
+        } else {
+          fail(
+            `v1=${v1Hits.includes(id)}, midNew=${midNew.includes(id)}, midOld=${midOld.includes(id)}, undo=${undo.ok}, revertedOld=${revertedOld.includes(id)}, revertedNew=${revertedNew.includes(id)}`
+          );
+        }
+      } else if (
+        c.kind === 'external_disk_edit_read_doc' ||
+        c.kind === 'external_disk_edit_frontmatter_read_doc'
+      ) {
+        seedInitial();
+        const beforeHits = searchIds(store, c.oldQuery);
+        if (!beforeHits.includes(id)) {
+          fail(`Pre-edit search missed ${id}`);
+          continue;
+        }
+        const absPath = docDiskPath(dir, c.spaceId, c.relPath);
+        const nextBody =
+          c.kind === 'external_disk_edit_frontmatter_read_doc'
+            ? c.initialBody
+            : (c.updatedBody ?? c.initialBody);
+        const nextMd = serializeMemoryMarkdown(
+          {
+            title: c.updatedTitle ?? c.initialTitle,
+            abstract: c.updatedAbstract ?? c.initialAbstract ?? c.updatedTitle ?? c.initialTitle,
+            keywords: c.updatedKeywords ?? c.initialKeywords,
+            ...(c.updatedAliases && c.updatedAliases.length > 0
+              ? { aliases: c.updatedAliases }
+              : {}),
+            source: c.initialSource ?? 'user_stated',
+            createdAt: t0.toISOString(),
+            updatedAt: t1.toISOString(),
+          },
+          nextBody
+        );
+        fs.writeFileSync(absPath, nextMd, 'utf8');
+        store.readDoc(c.spaceId, c.relPath, { recordUsage: false });
+
+        const oldAfter = searchIds(store, c.oldQuery);
+        const newAfter = searchIds(store, c.newQuery ?? '');
+        if (!oldAfter.includes(id) && newAfter.includes(id)) {
+          passed += 1;
+        } else {
+          fail(
+            `After external disk edit + readDoc: oldQuery hit=${oldAfter.includes(id)} [${oldAfter.join(', ')}], newQuery hit=${newAfter.includes(id)} [${newAfter.join(', ')}]`
+          );
+        }
+      } else if (c.kind === 'external_disk_edit_rebuild_index') {
+        seedInitial();
+        const beforeHits = searchIds(store, c.oldQuery);
+        if (!beforeHits.includes(id)) {
+          fail(`Pre-edit search missed ${id}`);
+          continue;
+        }
+        const absPath = docDiskPath(dir, c.spaceId, c.relPath);
+        const updatedMd = serializeMemoryMarkdown(
+          {
+            title: c.updatedTitle ?? c.initialTitle,
+            abstract: c.updatedAbstract ?? c.updatedTitle ?? c.initialTitle,
+            keywords: c.updatedKeywords ?? [],
+            source: 'user_stated',
+            createdAt: t0.toISOString(),
+            updatedAt: t1.toISOString(),
+          },
+          c.updatedBody ?? c.initialBody
+        );
+        fs.writeFileSync(absPath, updatedMd, 'utf8');
+
+        if (c.secondaryRelPath) {
+          const secPath = docDiskPath(dir, c.spaceId, c.secondaryRelPath);
+          fs.mkdirSync(path.dirname(secPath), { recursive: true });
+          const secMd = serializeMemoryMarkdown(
+            {
+              title: 'OpenTofu State Backend Notes',
+              abstract: 'External unmanaged markdown dropped directly into space directory.',
+              keywords: ['OpenTofu', 'state-lock', 'unmanaged-disk'],
+              source: 'user_stated',
+              createdAt: t1.toISOString(),
+              updatedAt: t1.toISOString(),
+            },
+            'OpenTofu replaces legacy HCL runners using state-lock backend verification.'
+          );
+          fs.writeFileSync(secPath, secMd, 'utf8');
+        }
+
+        store.rebuildIndexFromDisk();
+        const oldAfter = searchIds(store, c.oldQuery);
+        const newAfter = searchIds(store, c.newQuery ?? '');
+        const secHits = c.secondaryRelPath ? searchIds(store, 'OpenTofu state-lock') : [];
+        const secOk = !secondaryId || secHits.includes(secondaryId);
+        if (!oldAfter.includes(id) && newAfter.includes(id) && secOk) {
+          passed += 1;
+        } else {
+          fail(
+            `After rebuildIndexFromDisk: oldHit=${oldAfter.includes(id)}, newHit=${newAfter.includes(id)}, secOk=${secOk}`
+          );
+        }
+      } else if (c.kind === 'reopen_persistence_appearances') {
+        seedInitial();
+        const repeat = c.searchRepeat ?? 4;
+        let firstHits: string[] = [];
+        for (let i = 0; i < repeat; i++) {
+          firstHits = searchIds(store, c.oldQuery);
+        }
+        store.close();
+        store = new MemoryV2Store(dir);
+        const reopenedDoc = store.readDoc(c.spaceId, c.relPath, { recordUsage: false });
+        const reopenedHits = searchIds(store, c.oldQuery);
+        const sameHits =
+          firstHits.length > 0 &&
+          firstHits.length === reopenedHits.length &&
+          firstHits.every((h, idx) => h === reopenedHits[idx]);
+        const appearancesPersisted = (reopenedDoc?.appearances ?? 0) >= repeat;
+        if (sameHits && appearancesPersisted) {
+          passed += 1;
+        } else {
+          fail(
+            `sameHits=${sameHits} (before=[${firstHits.join(', ')}], after=[${reopenedHits.join(', ')}]), appearances=${reopenedDoc?.appearances ?? -1} (expected >= ${repeat})`
+          );
+        }
+      } else if (c.kind === 'reopen_after_delete_and_update') {
+        seedInitial();
+        if (!c.secondaryRelPath || !secondaryId) {
+          fail('Missing secondaryRelPath for reopen_after_delete_and_update');
+          continue;
+        }
+        const docBBody =
+          'Transient staging ingress rule for ephemeral sandbox preview deployments.';
+        store.writeDoc({
+          spaceId: c.spaceId,
+          relPath: c.secondaryRelPath,
+          title: 'Ephemeral Preview Ingress',
+          keywords: ['ephemeral-preview-ingress', 'staging-sandbox'],
+          body: docBBody,
+          source: 'observed',
+          allowResurrect: true,
+          now: t0,
+        });
+        // Warm index on both
+        searchIds(store, c.oldQuery);
+        searchIds(store, 'ephemeral-preview-ingress');
+        // Mutate A, delete B
+        store.writeDoc({
+          spaceId: c.spaceId,
+          relPath: c.relPath,
+          title: c.updatedTitle ?? c.initialTitle,
+          abstract: c.updatedAbstract,
+          keywords: c.updatedKeywords ?? [],
+          body: c.updatedBody ?? c.initialBody,
+          source: 'user_stated',
+          allowResurrect: true,
+          now: t1,
+        });
+        store.deleteDoc(c.spaceId, c.secondaryRelPath, 'cleanup');
+        store.close();
+        store = new MemoryV2Store(dir);
+
+        const aOld = searchIds(store, c.oldQuery);
+        const aNew = searchIds(store, c.newQuery ?? '');
+        const bHits = searchIds(store, 'ephemeral-preview-ingress');
+        const bRewrite = store.writeDoc({
+          spaceId: c.spaceId,
+          relPath: c.secondaryRelPath,
+          title: 'Ephemeral Preview Ingress',
+          keywords: ['ephemeral-preview-ingress'],
+          body: docBBody,
+          source: 'observed',
+          allowResurrect: false,
+          now: t1,
+        });
+        if (
+          !aOld.includes(id) &&
+          aNew.includes(id) &&
+          !bHits.includes(secondaryId) &&
+          bRewrite.status === 'blocked_by_tombstone'
+        ) {
+          passed += 1;
+        } else {
+          fail(
+            `After reopen: aOld=${aOld.includes(id)}, aNew=${aNew.includes(id)}, bHit=${bHits.includes(secondaryId)}, bRewrite=${bRewrite.status}`
+          );
+        }
+      }
+    } finally {
+      store?.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  return {
+    total,
+    passed,
+    passRate: round4(total > 0 ? passed / total : 1),
+  };
+}
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const SCALE_DISTRACTOR_TOPICS: readonly {
+  folder: string;
+  slug: string;
+  titlePrefix: string;
+  keywords: string[];
+  body: string;
+}[] = [
+  {
+    folder: 'decisions',
+    slug: 'feature-flag-bucketing',
+    titlePrefix: 'Feature Flag Cohort Bucketing Strategy',
+    keywords: ['feature-flag', 'murmurhash', 'rollout', 'kill-switch', '灰度发布'],
+    body: 'Assign users to percentage rollout cohorts deterministically with murmurhash3 over tenantId and flagKey. Keep an instant kill-switch override in runtime config.',
+  },
+  {
+    folder: 'architecture',
+    slug: 'svg-icon-sprite',
+    titlePrefix: 'SVG Symbol Sprite Bundling Convention',
+    keywords: ['SVG', 'sprite', 'icons', 'aria-hidden', '图标雪碧图'],
+    body: 'Compile inline SVG icons into a single symbol sprite sheet at build time with currentColor stroke inheritance and aria-hidden defaults on decorative glyphs.',
+  },
+  {
+    folder: 'preferences',
+    slug: 'css-subgrid-layout',
+    titlePrefix: 'Dashboard Card CSS Subgrid Alignment',
+    keywords: ['CSS', 'subgrid', 'container-query', 'layout', '响应式网格'],
+    body: 'Use CSS subgrid for multi-column dashboard cards so headers, metric rows, and footer action bars align horizontally across variable copy lengths.',
+  },
+  {
+    folder: 'infra',
+    slug: 'i18n-icu-bundles',
+    titlePrefix: 'ICU MessageFormat Locale Chunk Splitting',
+    keywords: ['i18n', 'ICU', 'locale', 'pluralization', '国际化分包'],
+    body: 'Load compiled ICU locale catalogs lazily per language code and fall back missing keys to en-US without blocking initial paint.',
+  },
+  {
+    folder: 'experiences',
+    slug: 'pdf-invoice-fonts',
+    titlePrefix: 'Server PDF Invoice Page-Break & Font Embedding',
+    keywords: ['PDF', 'invoice', 'Noto', 'page-break', '账单导出'],
+    body: 'Embed subsetted Noto Sans CJK fonts in generated invoice PDFs and apply break-inside avoid on summary totals so line items never split across pages.',
+  },
+  {
+    folder: 'infra',
+    slug: 'webp-asset-pipeline',
+    titlePrefix: 'Static Image Sharp WebP Transcoding Pipeline',
+    keywords: ['WebP', 'AVIF', 'Sharp', 'srcset', '图片压缩'],
+    body: 'Generate responsive WebP and AVIF asset variants during static builds with content-hashed filenames and immutable one-year CDN cache headers.',
+  },
+  {
+    folder: 'preferences',
+    slug: 'storybook-visual-diff',
+    titlePrefix: 'Storybook Deterministic Visual Snapshot Hygiene',
+    keywords: ['Storybook', 'visual-diff', 'snapshot', 'fonts', '视觉回归'],
+    body: 'Freeze system clocks, preload bundled web fonts, and disable CSS animations inside Storybook screenshot stories to eliminate pixel-diff noise.',
+  },
+  {
+    folder: 'experiences',
+    slug: 'sentry-breadcrumb-trim',
+    titlePrefix: 'Client Error Boundary Breadcrumb Scrubbing',
+    keywords: ['Sentry', 'breadcrumbs', 'error-boundary', 'PII', '前端异常上报'],
+    body: 'Scrub query strings and authorization headers in beforeBreadcrumb hooks and cap retained UI click breadcrumbs to 40 entries per crash report.',
+  },
+  {
+    folder: 'decisions',
+    slug: 'nightly-cron-mutex',
+    titlePrefix: 'Nightly Billing Reconciliation Advisory Mutex',
+    keywords: ['cron', 'reconciliation', 'mutex', 'checkpoint', '定时任务锁'],
+    body: 'Acquire a leased advisory mutex before starting nightly ledger reconciliation and persist cursor checkpoints every 500 accounts for idempotent resume.',
+  },
+  {
+    folder: 'release',
+    slug: 'desktop-updater-rings',
+    titlePrefix: 'Desktop Auto-Updater Staged Rollout Rings',
+    keywords: ['auto-updater', 'delta-manifest', 'staged-rollout', '客户端热更新'],
+    body: 'Publish desktop update manifests to canary, beta, and stable rollout rings with SHA-512 blockmap verification before prompting quitAndInstall.',
+  },
+  {
+    folder: 'infra',
+    slug: 'systemd-daemon-drain',
+    titlePrefix: 'Linux Systemd Graceful SIGTERM Drain Config',
+    keywords: ['systemd', 'SIGTERM', 'journald', 'TimeoutStopSec', '进程优雅退出'],
+    body: 'Configure TimeoutStopSec=30s and Restart=on-failure in systemd unit files so background workers finish in-flight jobs before exit.',
+  },
+  {
+    folder: 'experiences',
+    slug: 'dns-negative-ttl',
+    titlePrefix: 'Service Discovery DNS Negative NXDOMAIN Caching',
+    keywords: ['DNS', 'TTL', 'NXDOMAIN', 'resolver', '域名解析缓存'],
+    body: 'Cap negative NXDOMAIN cache TTL to 5 seconds in internal HTTP resolvers so newly provisioned hostnames become reachable immediately after boot.',
+  },
+  {
+    folder: 'infra',
+    slug: 'acme-tls-rotation',
+    titlePrefix: 'Automated ACME TLS Certificate Hot Rotation',
+    keywords: ['ACME', 'TLS', 'SNI', 'certificate', '证书自动续期'],
+    body: 'Renew edge TLS certificates 21 days before expiration via ACME DNS-01 challenge and hot-swap SNI contexts without dropping active sockets.',
+  },
+  {
+    folder: 'experiences',
+    slug: 'csv-formula-escape',
+    titlePrefix: 'CSV Reporting UTF-8 BOM & Formula Neutralization',
+    keywords: ['CSV', 'UTF-8', 'BOM', 'Excel', '报表导出安全'],
+    body: 'Prepend UTF-8 BOM for Excel CJK compatibility and prefix cells starting with =, +, -, or @ with a single quote to prevent spreadsheet formula injection.',
+  },
+  {
+    folder: 'architecture',
+    slug: 'markdown-rehype-sanitize',
+    titlePrefix: 'User Markdown AST Allowlist Sanitization',
+    keywords: ['Markdown', 'remark', 'rehype', 'sanitize', '富文本安全'],
+    body: 'Parse untrusted markdown through remark-rehype with a strict tag allowlist and force rel=noopener noreferrer on all external anchor links.',
+  },
+  {
+    folder: 'preferences',
+    slug: 'a11y-modal-focus-trap',
+    titlePrefix: 'Accessible Dialog Focus Trap & Restoration',
+    keywords: ['accessibility', 'focus-trap', 'tabindex', 'aria-modal', '无障碍焦点'],
+    body: 'Trap keyboard focus inside open modal dialogs, support Escape dismissal, and restore focus to the triggering button when the dialog closes.',
+  },
+];
+
+function evalScaleQuality(
+  dataset: GoldDataset,
+  basePositiveRecall: number,
+  baseRefusalAccuracy: number,
+  refNowMs: number
+): ScaleQualityResult {
+  const cfg = dataset.scaleQuality!;
+  const dir = makeTempDir('enso-eval-scale-quality-');
+  const store = new MemoryV2Store(dir);
+  const scaleFailures: QualityCaseFailure[] = [];
+
+  try {
+    seedCorpus(store, dataset.corpus, refNowMs);
+
+    const existingSpaces = [...new Set(dataset.corpus.map((d) => d.spaceId))];
+    const targetSpaces = [
+      ...existingSpaces,
+      ...['proj:mobile', 'proj:data'].filter((s) => !existingSpaces.includes(s)),
+    ];
+    const distractorsNeeded = Math.max(0, cfg.targetDocCount - dataset.corpus.length);
+    const rng = mulberry32(cfg.seed);
+
+    for (let i = 0; i < distractorsNeeded; i++) {
+      const spaceId = targetSpaces[i % targetSpaces.length];
+      const topic =
+        SCALE_DISTRACTOR_TOPICS[(i + Math.floor(rng() * 3)) % SCALE_DISTRACTOR_TOPICS.length];
+      const variant = String(i + 1).padStart(4, '0');
+      const relPath = `${topic.folder}/distractor-${topic.slug}-${variant}.md`;
+      const ageDays = 1 + Math.floor(rng() * 180);
+      const res = store.writeDoc({
+        spaceId,
+        relPath,
+        title: `${topic.titlePrefix} (#${variant})`,
+        abstract: `${topic.titlePrefix} note for workspace ${spaceId} revision ${variant}.`,
+        keywords: [...topic.keywords, `cohort-${i % 23}`],
+        body: `${topic.body}\n\nWorkspace ${spaceId} operational record #${variant} covering standard configuration, monitoring, and deployment hygiene.`,
+        source: i % 4 === 0 ? 'user_stated' : 'observed',
+        allowResurrect: true,
+        now: new Date(refNowMs - ageDays * 86_400_000),
+      });
+      if (res.status !== 'written') {
+        throw new Error(`Failed to seed scale distractor ${spaceId}/${relPath}: ${res.reason}`);
+      }
+    }
+
+    const posRecalls: number[] = [];
+    const posMrrs: number[] = [];
+    const posNdcgs: number[] = [];
+    const negRefusals: number[] = [];
+
+    for (const c of dataset.retrievalCases) {
+      const hits = store.search({
+        query: c.query,
+        spaceIds: c.spaceIds,
+        limit: c.limit ?? 8,
+      });
+      const retrievedIds = hits.map((h) => h.id);
+
+      if (isNegativeCategory(c.category)) {
+        const refused = retrievedIds.length === 0 ? 1 : 0;
+        negRefusals.push(refused);
+        if (!refused) {
+          scaleFailures.push({
+            id: c.id,
+            category: `scale1500:${c.category}`,
+            detail: `Expected 0 hits at 1500 docs, got ${retrievedIds.length}: [${retrievedIds.slice(0, 3).join(', ')}]`,
+          });
+        }
+        continue;
+      }
+
+      const r5 = recallAtK(retrievedIds, c.expectedIds, 5);
+      const m5 = mrrAtK(retrievedIds, c.expectedIds, 5);
+      const n5 = ndcgAtK(retrievedIds, c.expectedIds, c.relevanceGrades, 5);
+      posRecalls.push(r5);
+      posMrrs.push(m5);
+      posNdcgs.push(n5);
+      if (r5 < 1) {
+        scaleFailures.push({
+          id: c.id,
+          category: `scale1500:${c.category}`,
+          detail: `Recall@5=${round4(r5)} at 1500 docs expected=[${c.expectedIds.join(', ')}] got top5=[${retrievedIds.slice(0, 5).join(', ')}]`,
+        });
+      }
+    }
+
+    const recallAt5 = round4(mean(posRecalls));
+    const refusalAccuracy = round4(mean(negRefusals));
+    const actualDocCount = dataset.corpus.length + distractorsNeeded;
+
+    return {
+      targetDocCount: cfg.targetDocCount,
+      actualDocCount,
+      distractorsAdded: distractorsNeeded,
+      positiveCases: posRecalls.length,
+      negativeCases: negRefusals.length,
+      recallAt5,
+      mrrAt5: round4(mean(posMrrs)),
+      ndcgAt5: round4(mean(posNdcgs)),
+      refusalAccuracy,
+      falsePositiveRate: round4(1 - refusalAccuracy),
+      recallAt5Delta: round4(recallAt5 - basePositiveRecall),
+      refusalAccuracyDelta: round4(refusalAccuracy - baseRefusalAccuracy),
+      failures: scaleFailures,
+    };
+  } finally {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 export async function runQualityEval(
   evalDir: string,
-  opts: { includeLocal?: boolean } = {}
+  opts: { includeLocal?: boolean; suite?: 'gold' | 'adversarial' } = {}
 ): Promise<QualityEvalResult> {
-  const { dataset, localFilesLoaded } = loadGoldDataset(evalDir, opts);
+  const suite = opts.suite ?? 'gold';
+  const { dataset, localFilesLoaded } = loadDataset(evalDir, suite, opts);
   const refNowMs = Date.parse(dataset.referenceNowIso);
   const failures: QualityCaseFailure[] = [];
 
@@ -595,30 +1348,14 @@ export async function runQualityEval(
   const retrievalDir = makeTempDir('enso-eval-retrieval-');
   const store = new MemoryV2Store(retrievalDir);
 
-  const byCatRecalls: Record<RetrievalCategory, number[]> = {
-    exact_bilingual: [],
-    paraphrase_alias: [],
-    wiki_1hop: [],
-    recency_vs_old_usage: [],
-    intent_ranking: [],
-    negative_refusal: [],
-  };
-  const byCatMrrs: Record<RetrievalCategory, number[]> = {
-    exact_bilingual: [],
-    paraphrase_alias: [],
-    wiki_1hop: [],
-    recency_vs_old_usage: [],
-    intent_ranking: [],
-    negative_refusal: [],
-  };
-  const byCatNdcgs: Record<RetrievalCategory, number[]> = {
-    exact_bilingual: [],
-    paraphrase_alias: [],
-    wiki_1hop: [],
-    recency_vs_old_usage: [],
-    intent_ranking: [],
-    negative_refusal: [],
-  };
+  const byCatRecalls = {} as Record<RetrievalCategory, number[]>;
+  const byCatMrrs = {} as Record<RetrievalCategory, number[]>;
+  const byCatNdcgs = {} as Record<RetrievalCategory, number[]>;
+  for (const cat of ALL_RETRIEVAL_CATEGORIES) {
+    byCatRecalls[cat] = [];
+    byCatMrrs[cat] = [];
+    byCatNdcgs[cat] = [];
+  }
   const byCatTop1: Partial<Record<RetrievalCategory, number[]>> = {
     recency_vs_old_usage: [],
     intent_ranking: [],
@@ -640,7 +1377,7 @@ export async function runQualityEval(
       });
       const retrievedIds = hits.map((h) => h.id);
 
-      if (c.category === 'negative_refusal') {
+      if (isNegativeCategory(c.category)) {
         const refused = retrievedIds.length === 0 ? 1 : 0;
         negRefusals.push(refused);
         byCatRecalls[c.category].push(refused);
@@ -699,8 +1436,20 @@ export async function runQualityEval(
   // 4. Conflict Exposure Suite
   const conflictExposure = await evalConflictExposure(dataset.conflictCases, refNowMs, failures);
 
-  const byCategory = {} as Record<RetrievalCategory, CategoryMetrics>;
-  for (const cat of RETRIEVAL_CATEGORIES) {
+  // 5. Lifecycle & Index Consistency Suite (adversarial)
+  const lifecycleCases = dataset.lifecycleCases ?? [];
+  const lifecycle =
+    lifecycleCases.length > 0
+      ? evalLifecycleConsistency(lifecycleCases, refNowMs, failures)
+      : undefined;
+
+  const byCategory: Partial<Record<RetrievalCategory, CategoryMetrics>> = {};
+  const categoriesToEmit =
+    suite === 'gold'
+      ? GOLD_RETRIEVAL_CATEGORIES
+      : ALL_RETRIEVAL_CATEGORIES.filter((cat) => byCatRecalls[cat].length > 0);
+
+  for (const cat of categoriesToEmit) {
     const count = byCatRecalls[cat].length;
     const entry: CategoryMetrics = {
       count,
@@ -711,20 +1460,28 @@ export async function runQualityEval(
     if (byCatTop1[cat] && byCatTop1[cat]!.length > 0) {
       entry.top1Accuracy = round4(mean(byCatTop1[cat]!));
     }
-    if (cat === 'negative_refusal') {
-      const refusal = mean(negRefusals);
+    if (isNegativeCategory(cat)) {
+      const refusal = mean(byCatRecalls[cat]);
       entry.refusalAccuracy = round4(refusal);
       entry.falsePositiveRate = round4(1 - refusal);
     }
     byCategory[cat] = entry;
   }
 
+  const baseRecallAt5 = round4(mean(allPosRecalls));
   const refusalAccuracy = round4(mean(negRefusals));
+
+  // 6. Optional Scale Quality Check (e.g., 1,500 docs)
+  const scaleQuality = dataset.scaleQuality
+    ? evalScaleQuality(dataset, baseRecallAt5, refusalAccuracy, refNowMs)
+    : undefined;
+
   const totalCases =
     dataset.retrievalCases.length +
     dataset.dedupCases.length +
     dataset.staleLifecycleCases.length +
-    dataset.conflictCases.length;
+    dataset.conflictCases.length +
+    lifecycleCases.length;
 
   return {
     datasetName: dataset.name,
@@ -734,15 +1491,18 @@ export async function runQualityEval(
     positiveRetrievalCases: allPosRecalls.length,
     negativeRetrievalCases: negRefusals.length,
     summary: {
-      recallAt5: round4(mean(allPosRecalls)),
+      recallAt5: baseRecallAt5,
       mrrAt5: round4(mean(allPosMrrs)),
       ndcgAt5: round4(mean(allPosNdcgs)),
       refusalAccuracy,
       falsePositiveRate: round4(1 - refusalAccuracy),
-      paraphraseRecallAt5: byCategory.paraphrase_alias.recallAt5,
-      wiki1HopRecallAt5: byCategory.wiki_1hop.recallAt5,
-      recencyTop1Accuracy: byCategory.recency_vs_old_usage.top1Accuracy ?? 0,
-      intentTop1Accuracy: byCategory.intent_ranking.top1Accuracy ?? 0,
+      paraphraseRecallAt5:
+        byCategory.paraphrase_alias?.recallAt5 ??
+        byCategory.cross_lingual_variation?.recallAt5 ??
+        0,
+      wiki1HopRecallAt5: byCategory.wiki_1hop?.recallAt5 ?? 0,
+      recencyTop1Accuracy: byCategory.recency_vs_old_usage?.top1Accuracy ?? 0,
+      intentTop1Accuracy: byCategory.intent_ranking?.top1Accuracy ?? 0,
       dedupDetectionRate: round4(
         dedup.collisionTotal > 0 ? dedup.collisionDetected / dedup.collisionTotal : 1
       ),
@@ -769,11 +1529,14 @@ export async function runQualityEval(
           ? conflictExposure.controlPassed / conflictExposure.controlTotal
           : 1
       ),
+      ...(lifecycle ? { lifecyclePassRate: lifecycle.passRate } : {}),
     },
     byCategory,
     dedup,
     staleLifecycle,
     conflictExposure,
+    ...(lifecycle ? { lifecycle } : {}),
+    ...(scaleQuality ? { scaleQuality } : {}),
     failures,
   };
 }
