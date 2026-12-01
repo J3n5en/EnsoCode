@@ -379,6 +379,11 @@ export interface DispatchRecord {
   goal?: string;
   /** 每次 turn-completed / turn-failed 加一 */
   turn: number;
+  /**
+   * 一次运行。进入 running，或 session_send 重新打开时加一。
+   * 同一次运行的失败只记一条；缺省是 0，不落盘。
+   */
+  run?: number;
   lastState: 'running' | 'idle' | 'waiting' | 'error';
   /** 心跳：派出会话每个事件都刷新，只用于判断卡住，不能当动态时间 */
   lastEventAt: number;
@@ -407,6 +412,8 @@ export interface DispatchRecord {
     dismissed?: true;
     /** 用户手动标记完成：卡片给「撤销标记」，新结果整体替换后自然失效 */
     manual?: true;
+    /** 记下这条结果时的运行号。只在失败上用来挡住同一次运行的第二次失败 */
+    run?: number;
   };
   /**
    * 秘书 session_send 追加任务的时间：旧终态已撤下、重新跟踪，这一轮还没结束。

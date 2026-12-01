@@ -861,6 +861,133 @@ describe('派出会话的结果记录', () => {
     expect(h.state.file.dispatched.c1).toMatchObject({ lastState: 'error' });
   });
 
+  it('同一次运行里 worker 退出和 turn-failed 只投递一条失败，两种顺序都一样', async () => {
+    const attach = (h: Harness) => {
+      h.ports.projects = () =>
+        [
+          {
+            projectId: 'sec',
+            canonicalPath: '/tmp/sec',
+            state: 'active',
+            kind: 'secretary',
+            version: 1,
+          },
+        ] as never;
+      h.ports.conversations = () =>
+        [{ conversationId: 'sec1', projectId: 'sec', kind: 'root', version: 1 }] as never;
+      h.state.rows.sec1 = { id: 'sec1', title: '秘书', projectId: 'sec', lastActiveAt: 1 };
+      h.state.statuses.sec1 = idle;
+    };
+    const finishDelivery = async (h: Harness) => {
+      const deliveryId = h.state.file.inflight?.deliveryId;
+      h.host.onAgentEvent(
+        {
+          type: 'delivery-settled',
+          identity: { sessionId: 'sec1', generation: 'g' },
+          seq: 1,
+          deliveryId,
+        } as unknown as RendererAgentEvent,
+        []
+      );
+      await Promise.resolve();
+      h.host.onAgentEvent(
+        {
+          type: 'turn-completed',
+          identity: { sessionId: 'sec1', generation: 'g' },
+          seq: 2,
+          turnId: 'sec-turn',
+        } as unknown as RendererAgentEvent,
+        []
+      );
+      await Promise.resolve();
+    };
+
+    const exitedFirst = harness({});
+    attach(exitedFirst);
+    exitedFirst.state.statuses.c1 = error;
+    exitedFirst.host.onAgentEvent(
+      { type: 'worker-exited' } as RendererAgentEvent,
+      change('error', 'running')
+    );
+    await Promise.resolve();
+    exitedFirst.host.onAgentEvent(event('turn-failed', { error: 'boom' }), []);
+    await Promise.resolve();
+    await finishDelivery(exitedFirst);
+    expect(exitedFirst.state.prompts).toHaveLength(1);
+    expect(exitedFirst.state.file.outbox.filter((update) => update.kind === 'failed')).toEqual([]);
+
+    const failedFirst = harness({});
+    attach(failedFirst);
+    failedFirst.state.statuses.c1 = error;
+    failedFirst.host.onAgentEvent(event('turn-failed', { error: 'boom' }), change('error', 'running'));
+    await Promise.resolve();
+    failedFirst.host.onAgentEvent(
+      { type: 'worker-exited' } as RendererAgentEvent,
+      change('error', 'running')
+    );
+    await Promise.resolve();
+    await finishDelivery(failedFirst);
+    expect(failedFirst.state.prompts).toHaveLength(1);
+    expect(failedFirst.state.file.outbox.filter((update) => update.kind === 'failed')).toEqual([]);
+  });
+
+  it('同会话两次真实失败，中间重新跑起来，相同错误文案也各投递一次', async () => {
+    const h = harness({});
+    h.ports.projects = () =>
+      [
+        {
+          projectId: 'sec',
+          canonicalPath: '/tmp/sec',
+          state: 'active',
+          kind: 'secretary',
+          version: 1,
+        },
+      ] as never;
+    h.ports.conversations = () =>
+      [{ conversationId: 'sec1', projectId: 'sec', kind: 'root', version: 1 }] as never;
+    h.state.rows.sec1 = { id: 'sec1', title: '秘书', projectId: 'sec', lastActiveAt: 1 };
+    h.state.statuses.sec1 = idle;
+    const fail = () => {
+      h.state.statuses.c1 = error;
+      h.host.onAgentEvent(event('turn-failed', { error: 'boom' }), change('error', 'running'));
+    };
+    const finish = async () => {
+      const deliveryId = h.state.file.inflight?.deliveryId;
+      h.host.onAgentEvent(
+        {
+          type: 'delivery-settled',
+          identity: { sessionId: 'sec1', generation: 'g' },
+          seq: 1,
+          deliveryId,
+        } as unknown as RendererAgentEvent,
+        []
+      );
+      await Promise.resolve();
+      h.host.onAgentEvent(
+        {
+          type: 'turn-completed',
+          identity: { sessionId: 'sec1', generation: 'g' },
+          seq: 2,
+          turnId: 'sec-turn',
+        } as unknown as RendererAgentEvent,
+        []
+      );
+      await Promise.resolve();
+    };
+
+    fail();
+    await Promise.resolve();
+    await finish();
+    h.state.statuses.c1 = running;
+    h.host.onAgentEvent(event('message-delta', { delta: '再' }), change('running', 'error'));
+    await Promise.resolve();
+    fail();
+    await Promise.resolve();
+    expect(h.state.prompts).toHaveLength(2);
+    expect(h.state.prompts[0]).toContain('boom');
+    expect(h.state.prompts[1]).toContain('boom');
+  });
+
   it('等待审批记需要用户，同一状态不重复记', () => {
     const h = harness({});
     h.state.statuses.c1 = waiting;

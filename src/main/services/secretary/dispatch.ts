@@ -878,6 +878,7 @@ async function noteDispatchResumed(
   delete record.closedGoal;
   delete record.stalledTurn;
   delete record.patrol;
+  record.run = (record.run ?? 0) + 1;
   ports.saveDispatch(file);
   const resumed = resumeLinkedTodo(await ports.todos(), conversationId, now);
   if (resumed.changed) ports.saveTodos(resumed.todos);

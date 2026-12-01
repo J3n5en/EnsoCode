@@ -601,6 +601,8 @@ function parseRecord(value: unknown): DispatchRecord | undefined {
     lastState: value.lastState as DispatchRecord['lastState'],
     lastEventAt,
   };
+  const run = count(value.run);
+  if (run) record.run = run;
   const todoId = text(value.todoId);
   if (todoId) record.todoId = todoId;
   const goal = text(value.goal);
@@ -701,6 +703,7 @@ function parseRecord(value: unknown): DispatchRecord | undefined {
         at,
         ...(value.lastResult.dismissed === true ? { dismissed: true as const } : {}),
         ...(value.lastResult.manual === true ? { manual: true as const } : {}),
+        ...(count(value.lastResult.run) ? { run: count(value.lastResult.run) as number } : {}),
       };
   }
   if (value.takeover !== undefined) {
