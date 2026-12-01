@@ -79,7 +79,11 @@ export class DirectLink {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private heartbeatDeadline: ReturnType<typeof setTimeout> | null = null;
-  private pingSentAt: number | null = null;
+  /** 已发出、还没等到 pong 的 ping 发出时刻（有序可靠通道，pong 按序一一对应） */
+  private pingQueue: number[] = [];
+  /** 回前台探活：还差几个 pong 才轮到本轮探活 ping 的回应；null = 没在探活 */
+  private probeAhead: number | null = null;
+  private probeDeadline: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
   private qualityGen: number | null = null;
   private qualityTimer: ReturnType<typeof setTimeout> | null = null;
@@ -169,11 +173,13 @@ export class DirectLink {
     const peer = this.peer;
     const gen = this.peerGen;
     if (this.transport() !== 'direct' || !peer) return false;
-    this.pingSentAt = Date.now();
-    peer.send(new Uint8Array([PING]));
-    if (this.heartbeatDeadline) clearTimeout(this.heartbeatDeadline);
-    this.heartbeatDeadline = setTimeout(() => {
-      this.heartbeatDeadline = null;
+    // 只认这次 ping 的 pong：唤醒时缓冲着的旧帧、退后台前那次心跳迟到的 pong 都不能证明通道现在还通
+    this.sendPing(peer);
+    this.probeAhead = this.pingQueue.length;
+    this.clearProbe();
+    this.probeDeadline = setTimeout(() => {
+      this.probeDeadline = null;
+      this.probeAhead = null;
       if (this.peerGen === gen) this.dcClose(gen);
     }, timeoutMs);
     return true;
@@ -267,8 +273,15 @@ export class DirectLink {
     this.traceResume(prev, wasDirect, event);
   }
 
+  /** 回前台恢复仍在追踪：超过追踪时长即作废，免得很久以后的普通协商被记成恢复、跳过测速 */
+  private resuming(): boolean {
+    if (this.resumeAt !== null && Date.now() - this.resumeAt > RESUME_TRACE_MS)
+      this.resumeAt = null;
+    return this.resumeAt !== null;
+  }
+
   private dcClose(gen: number): void {
-    const resumed = this.resumeAt !== null && Date.now() - this.resumeAt <= RESUME_WINDOW_MS;
+    const resumed = this.resuming() && Date.now() - this.resumeAt! <= RESUME_WINDOW_MS;
     this.dispatch({ type: 'dc-close', gen, resumed });
   }
 
@@ -278,12 +291,8 @@ export class DirectLink {
     wasDirect: boolean,
     event: Parameters<typeof reduceDirect>[1]
   ): void {
-    if (this.resumeAt === null) return;
-    const ms = Date.now() - this.resumeAt;
-    if (ms > RESUME_TRACE_MS) {
-      this.resumeAt = null;
-      return;
-    }
+    if (!this.resuming()) return;
+    const ms = Date.now() - this.resumeAt!;
     let outcome: string | null = null;
     if (!wasDirect && this.transport() === 'direct') {
       outcome = `ok gen=${this.state.gen} +${ms}ms ${this.resumeSkippedQuality ? 'fast' : 'measured'}`;
@@ -299,8 +308,8 @@ export class DirectLink {
 
   /** 恢复路径的中间阶段（offer 发出、answer 收到、通道 open），带距回前台的毫秒数 */
   private traceResumeStage(stage: string): void {
-    if (this.resumeAt === null) return;
-    this.deps.onDiagnostic?.(`direct-resume ${stage} +${Date.now() - this.resumeAt}ms`);
+    if (!this.resuming()) return;
+    this.deps.onDiagnostic?.(`direct-resume ${stage} +${Date.now() - this.resumeAt!}ms`);
   }
 
   private diagnose(prev: DirectState, event: Parameters<typeof reduceDirect>[1]): void {
@@ -415,7 +424,7 @@ export class DirectLink {
       // 恢复且上次直连远快于中继：先切过去，测速照做，事后变差再由 prefer-relay 退回中继
       const skip =
         measure &&
-        this.resumeAt !== null &&
+        this.resuming() &&
         (this.resumeFromDirect || directClearlyFaster(this.recentDirectRtt, this.recentRelayRtt));
       this.resumeSkippedQuality = !measure || skip;
       this.traceResumeStage(`open gen=${gen}`);
@@ -429,7 +438,6 @@ export class DirectLink {
     peer.onMessage((bytes, channel?: DirectChannelKind) => {
       if (this.peerGen !== gen) return;
       this.alive();
-      this.noteResumeAlive(gen);
       if (channel === 'bulk') {
         const frame = this.bulkReassembler.push(bytes);
         if (frame) this.deps.onFrame(frame);
@@ -440,14 +448,7 @@ export class DirectLink {
         return;
       }
       if (bytes.byteLength === 1 && bytes[0] === PONG) {
-        if (this.pingSentAt !== null) {
-          const rtt = Date.now() - this.pingSentAt;
-          this.deps.onRtt?.(rtt);
-          this.lastDirectRtt = rtt;
-          this.recentDirectRtt = rtt;
-          this.pingSentAt = null;
-          this.maybeFinishQuality();
-        }
+        this.pong(gen);
         return;
       }
       const frame = this.reassembler.push(bytes);
@@ -485,8 +486,7 @@ export class DirectLink {
     this.stopHeartbeat();
     const ping = (): void => {
       if (this.peerGen !== gen) return;
-      this.pingSentAt = Date.now();
-      peer.send(new Uint8Array([PING]));
+      this.sendPing(peer);
       this.heartbeatDeadline ??= setTimeout(() => {
         this.heartbeatDeadline = null;
         if (this.peerGen === gen) this.dcClose(gen);
@@ -494,6 +494,32 @@ export class DirectLink {
     };
     ping();
     this.heartbeatTimer = setInterval(ping, HEARTBEAT_INTERVAL_MS);
+  }
+
+  private sendPing(peer: DirectPeer): void {
+    this.pingQueue.push(Date.now());
+    peer.send(new Uint8Array([PING]));
+  }
+
+  /** pong 与 ping 按序一一对应：往返按对应那次 ping 计，轮到探活 ping 的回应才算判活 */
+  private pong(gen: number): void {
+    const sentAt = this.pingQueue.shift();
+    if (sentAt === undefined) return;
+    const rtt = Date.now() - sentAt;
+    this.deps.onRtt?.(rtt);
+    this.lastDirectRtt = rtt;
+    this.recentDirectRtt = rtt;
+    if (this.probeAhead !== null && --this.probeAhead === 0) {
+      this.probeAhead = null;
+      this.clearProbe();
+      if (this.resumeFromDirect && this.resuming()) this.traceResumeStage(`alive gen=${gen}`);
+    }
+    this.maybeFinishQuality();
+  }
+
+  private clearProbe(): void {
+    if (this.probeDeadline) clearTimeout(this.probeDeadline);
+    this.probeDeadline = null;
   }
 
   private alive(): void {
@@ -504,7 +530,9 @@ export class DirectLink {
   private stopHeartbeat(): void {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = null;
-    this.pingSentAt = null;
+    this.pingQueue = [];
+    this.probeAhead = null;
+    this.clearProbe();
     this.alive();
   }
 
@@ -555,12 +583,5 @@ export class DirectLink {
     if (this.qualityTimer) clearTimeout(this.qualityTimer);
     this.qualityTimer = null;
     this.qualityGen = null;
-  }
-
-  /** 回前台后旧通道还有回音：保留它，本次恢复到此结束 */
-  private noteResumeAlive(gen: number): void {
-    if (this.resumeAt === null || !this.resumeFromDirect || this.transport() !== 'direct') return;
-    this.traceResumeStage(`alive gen=${gen}`);
-    this.resumeAt = null;
   }
 }
