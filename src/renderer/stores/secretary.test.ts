@@ -30,7 +30,14 @@ const stateWith = (status: SecretaryProposal['status']): SecretaryState => ({
 let initialState: Promise<SecretaryState>;
 let listener: ((state: SecretaryState) => void) | null = null;
 let listListener: ((secretaries: SecretarySummary[]) => void) | null = null;
-let openListener: ((target: { conversationId: string; proposalId?: string }) => void) | null = null;
+let openListener:
+  | ((target: {
+      conversationId?: string;
+      proposalId?: string;
+      secretaryId?: string;
+      requestId?: string;
+    }) => void)
+  | null = null;
 const off = vi.fn();
 const offOpen = vi.fn();
 const ensureOpen = vi.fn();
@@ -101,7 +108,12 @@ vi.stubGlobal('window', {
         return off;
       },
       onOpenConversation: (
-        callback: (target: { conversationId: string; proposalId?: string }) => void
+        callback: (target: {
+          conversationId?: string;
+          proposalId?: string;
+          secretaryId?: string;
+          requestId?: string;
+        }) => void
       ) => {
         openListener = callback;
         return offOpen;
@@ -545,6 +557,60 @@ describe('newSecretaryConversation', () => {
       unbind();
     } finally {
       window.electronAPI.secretary.getState = origGetState;
+    }
+  });
+
+  it('小组件点击秘书头像：有对话选最近对话，无对话新建，同 requestId 幂等去重', async () => {
+    const origList = window.electronAPI.secretary.list;
+    let resolveList!: (list: SecretarySummary[]) => void;
+    window.electronAPI.secretary.list = () =>
+      new Promise<SecretarySummary[]>((resolve) => {
+        resolveList = resolve;
+      });
+    const mutableSessions = sessions as typeof sessions & {
+      order?: string[];
+      conversations?: Record<
+        string,
+        { projectId: string; archived?: boolean; lastActiveAt?: number }
+      >;
+    };
+    mutableSessions.order = ['c-old', 'c-new'];
+    mutableSessions.conversations = {
+      'c-old': { projectId: 'sec-project', lastActiveAt: 10 },
+      'c-new': { projectId: 'sec-project', lastActiveAt: 50 },
+    };
+    sessions.selectConversation.mockClear();
+    sessions.newConversation.mockClear();
+
+    try {
+      const unbind = useSecretaryStore.getState().bind();
+      // 清单尚未到达前收到打开请求：先暂存，清单就绪后打开最近活跃会话
+      openListener?.({ secretaryId: 'default', requestId: 'req-open-1' });
+      expect(sessions.selectConversation).not.toHaveBeenCalled();
+
+      resolveList([
+        { id: 'default', projectId: 'sec-project', name: '小圆', avatar: null, order: 0 },
+        { id: 's-2', projectId: 'sec-project-2', name: '运维', avatar: null, order: 1 },
+      ]);
+      await flush();
+
+      expect(sessions.selectConversation).toHaveBeenCalledTimes(1);
+      expect(sessions.selectConversation).toHaveBeenCalledWith('c-new');
+      expect(useSecretaryStore.getState().focusedId).toBe('default');
+
+      // 第二个秘书无会话且已配置名称：新建会话，同 requestId 重发不重复新建
+      openListener?.({ secretaryId: 's-2', requestId: 'req-open-2' });
+      openListener?.({ secretaryId: 's-2', requestId: 'req-open-2' });
+      await flush();
+
+      expect(sessions.newConversation).toHaveBeenCalledTimes(1);
+      expect(sessions.newConversation).toHaveBeenCalledWith('sec-project-2');
+      expect(useSecretaryStore.getState().focusedId).toBe('s-2');
+      unbind();
+    } finally {
+      window.electronAPI.secretary.list = origList;
+      delete mutableSessions.order;
+      delete mutableSessions.conversations;
     }
   });
 });

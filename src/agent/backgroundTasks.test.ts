@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
@@ -11,8 +11,10 @@ import {
   backgroundSpawnMode,
   createTaskTools,
   foregroundCommandTimeoutMs,
+  normalizeCommandArgs,
   processAlive,
   resolveBackgroundLaunch,
+  resolveCommandYield,
   shellBackgroundEscape,
   shellReadHint,
   shellSleepHint,
@@ -59,24 +61,69 @@ const until = (pred: () => boolean, ms = 5000) =>
 
 describe('foregroundCommandTimeoutMs', () => {
   it('截止 = min(让位时刻, 显式 timeout)：按命令分类取让位时刻', () => {
-    expect(foregroundCommandTimeoutMs('bash', { command: 'sleep 400' })).toBe(45_000);
-    expect(foregroundCommandTimeoutMs('bash', { command: 'pnpm test' })).toBe(180_000);
-    expect(foregroundCommandTimeoutMs('bash', { command: 'pnpm dev' })).toBe(10_000);
-    // 模型给 600s：前台 45s 就让位，渲染层倒计时与卡死检测都应以 45s 为准
-    expect(foregroundCommandTimeoutMs('bash', { command: 'sleep 999', timeout: 600 })).toBe(45_000);
-    expect(foregroundCommandTimeoutMs('bash', { command: 'pnpm test', timeout: 30 })).toBe(30_000);
+    expect(foregroundCommandTimeoutMs('bash', { command: 'sleep 400' })).toBe(15_000);
+    expect(foregroundCommandTimeoutMs('bash', { command: 'pnpm test' })).toBe(30_000);
+    expect(foregroundCommandTimeoutMs('bash', { command: 'pnpm dev' })).toBe(5_000);
+    // 模型给 600s：前台 15s 就让位，渲染层倒计时与卡死检测都应以 15s 为准
+    expect(foregroundCommandTimeoutMs('bash', { command: 'sleep 999', timeout: 600 })).toBe(15_000);
+    expect(foregroundCommandTimeoutMs('bash', { command: 'pnpm test', timeout: 10 })).toBe(10_000);
+  });
+
+  it('显式 wait_ms 可双向覆盖让位（夹到 500ms~180s）且与 timeout 取小', () => {
+    expect(foregroundCommandTimeoutMs('bash', { command: 'pnpm test', wait_ms: 3_000 })).toBe(
+      3_000
+    );
+    expect(foregroundCommandTimeoutMs('bash', { command: 'ls', wait_ms: 90_000 })).toBe(90_000);
+    expect(foregroundCommandTimeoutMs('bash', { command: 'ls', wait_ms: 10 })).toBe(500);
+    expect(foregroundCommandTimeoutMs('bash', { command: 'ls', wait_ms: 999_999 })).toBe(180_000);
+    expect(
+      foregroundCommandTimeoutMs('bash', { command: 'ls', wait_ms: 60_000, timeout: 20 })
+    ).toBe(20_000);
+    expect(foregroundCommandTimeoutMs('bash', { command: 'ls', waitMs: '4000' })).toBe(4_000);
   });
 
   it('powershell 走同一规则', () => {
-    expect(foregroundCommandTimeoutMs('powershell', { command: 'x', timeout: 30 })).toBe(30_000);
-    expect(foregroundCommandTimeoutMs('powershell', { command: 'dotnet test' })).toBe(180_000);
-    expect(foregroundCommandTimeoutMs('powershell', { command: 'Get-Date' })).toBe(45_000);
+    expect(foregroundCommandTimeoutMs('powershell', { command: 'x', timeout: 10 })).toBe(10_000);
+    expect(foregroundCommandTimeoutMs('powershell', { command: 'dotnet test' })).toBe(30_000);
+    expect(foregroundCommandTimeoutMs('powershell', { command: 'Get-Date' })).toBe(15_000);
+    expect(
+      foregroundCommandTimeoutMs('powershell', { command: 'dotnet test', wait_ms: 2_000 })
+    ).toBe(2_000);
   });
 
   it('background、非命令工具与脏参数没有截止时间', () => {
     expect(foregroundCommandTimeoutMs('bash', { command: 'x', background: true })).toBeUndefined();
     expect(foregroundCommandTimeoutMs('read', { path: 'a' })).toBeUndefined();
-    expect(foregroundCommandTimeoutMs('bash', null)).toBe(45_000);
+    expect(foregroundCommandTimeoutMs('bash', null)).toBe(15_000);
+  });
+});
+
+describe('normalizeCommandArgs & resolveCommandYield', () => {
+  it('归一别名与数字串，丢弃空值和非法值', () => {
+    expect(normalizeCommandArgs({ command: 'ls', WaitMsBeforeAsync: '5000' })).toEqual({
+      command: 'ls',
+      wait_ms: 5000,
+    });
+    expect(normalizeCommandArgs({ command: 'ls', waitMs: 3200.4 })).toEqual({
+      command: 'ls',
+      wait_ms: 3200,
+    });
+    expect(normalizeCommandArgs({ command: 'ls', wait_ms: null })).toEqual({ command: 'ls' });
+    expect(normalizeCommandArgs({ command: 'ls', wait_ms: -5 })).toEqual({ command: 'ls' });
+    expect(normalizeCommandArgs({ command: 'ls', wait_ms: '' })).toEqual({ command: 'ls' });
+  });
+
+  it('resolveCommandYield 保留命令分类并应用 wait_ms 夹取', () => {
+    expect(resolveCommandYield('pnpm dev', { wait_ms: 12_000 })).toEqual({
+      class: 'server',
+      yieldMs: 12_000,
+      explicitWait: true,
+    });
+    expect(resolveCommandYield('pnpm dev', {})).toEqual({
+      class: 'server',
+      yieldMs: 5_000,
+      explicitWait: false,
+    });
   });
 });
 
@@ -1293,6 +1340,86 @@ describe('前台让位 / 截止 / 失败回执（真实进程）', () => {
   });
 });
 
+describe('accessibleLogPath 会话归属', () => {
+  const allowed = (access: ReturnType<BackgroundTaskManager['accessibleLogPath']>) =>
+    access.ok ? access.path : null;
+  const denied = (access: ReturnType<BackgroundTaskManager['accessibleLogPath']>) =>
+    access.ok ? null : access.error;
+  /** 模拟重启：新一代 manager 接管同一个日志目录，内存里什么都没有 */
+  const restarted = (manager: BackgroundTaskManager) =>
+    new BackgroundTaskManager(
+      { onStarted: () => {}, onOutput: () => {}, onEnded: () => {}, onCompletionNotify: () => {} },
+      manager.outputDir,
+      SHELL_LIMITS
+    );
+
+  it('任务结束并被配额清理出任务表后，别的会话仍读不到它的日志', async () => {
+    const { manager, ended } = makeManager({ maxTasks: 1 });
+    const mine = manager.start('s1', 'echo secret-token', '/tmp');
+    await until(() => ended.includes(mine));
+    expect(allowed(manager.accessibleLogPath(mine, 's1'))).toMatch(/\.log$/);
+    expect(allowed(manager.accessibleLogPath(mine, 's2'))).toBeNull();
+
+    // 配额满：起新任务会把已结束的 mine 清出任务表
+    const other = manager.start('s2', 'echo hi', '/tmp');
+    await until(() => ended.includes(other));
+    expect(manager.knownIds()).not.toContain(mine);
+
+    expect(allowed(manager.accessibleLogPath(mine, 's2'))).toBeNull();
+    expect(allowed(manager.accessibleLogPath(mine, 's1'))).toMatch(/\.log$/);
+  });
+
+  it('重启后仍按归属校验：别的会话被拒，原会话树能读', async () => {
+    const { manager, ended } = makeManager();
+    const rootTask = manager.start('s1', 'echo root-secret', '/tmp');
+    const childTask = manager.start('s1::c1', 'echo child-secret', '/tmp');
+    await until(() => ended.includes(rootTask) && ended.includes(childTask));
+
+    const next = restarted(manager);
+    expect(denied(next.accessibleLogPath(rootTask, 's2'))).toMatch(/unknown task log/);
+    expect(denied(next.accessibleLogPath(childTask, 's2'))).toMatch(/unknown task log/);
+    expect(denied(next.accessibleLogPath(rootTask, 's1::c1'))).toMatch(/unknown task log/);
+    expect(allowed(next.accessibleLogPath(rootTask, 's1'))).toMatch(/\.log$/);
+    expect(allowed(next.accessibleLogPath(childTask, 's1'))).toMatch(/\.log$/);
+    expect(allowed(next.accessibleLogPath(childTask, 's1::c1'))).toMatch(/\.log$/);
+    // 前缀相同但不是子会话
+    expect(allowed(next.accessibleLogPath(rootTask, 's1x'))).toBeNull();
+  });
+
+  it('没有归属记录的老日志（升级前留下的）模型侧一律拒绝，并说明原因', () => {
+    const { manager } = makeManager();
+    const legacy = 'task-1-legacy0';
+    writeFileSync(path.join(manager.outputDir, `${legacy}.log`), 'old\n');
+    const access = manager.accessibleLogPath(legacy, 's9');
+    expect(access.ok).toBe(false);
+    expect(denied(access)).toMatch(/no owner record/);
+    expect(denied(access)).toMatch(/task log panel/);
+    expect(allowed(manager.accessibleLogPath('../etc/passwd', 's9'))).toBeNull();
+  });
+
+  it('归属记录损坏、是符号链接或会话不合法时按无归属拒绝', () => {
+    const { manager } = makeManager();
+    const dir = manager.outputDir;
+    const cases: Array<[string, (owner: string) => void]> = [
+      ['task-2-broken0', (owner) => writeFileSync(owner, '{not json')],
+      ['task-3-empty00', (owner) => writeFileSync(owner, JSON.stringify({ sessionId: '' }))],
+      [
+        'task-4-link000',
+        (owner) => {
+          const target = path.join(mkdtempSync(path.join(tmpdir(), 'enso-owner-')), 'o.json');
+          writeFileSync(target, JSON.stringify({ sessionId: 's9' }));
+          symlinkSync(target, owner);
+        },
+      ],
+    ];
+    for (const [taskId, plant] of cases) {
+      writeFileSync(path.join(dir, `${taskId}.log`), 'x\n');
+      plant(path.join(dir, `${taskId}.owner.json`));
+      expect(denied(manager.accessibleLogPath(taskId, 's9')), taskId).toMatch(/no owner record/);
+    }
+  });
+});
+
 describe('shellBackgroundEscape', () => {
   it('拦下用 shell 逃逸代替 background 参数的写法', () => {
     for (const command of [
@@ -1362,11 +1489,11 @@ describe('shellTimeoutHint', () => {
   const slow = { elapsedMs: TIMEOUT_HINT_SLOW_MS };
 
   it('阈值按默认让位的三分之二推导', () => {
-    expect(TIMEOUT_HINT_SLOW_MS).toBe(30_000);
+    expect(TIMEOUT_HINT_SLOW_MS).toBe(10_000);
   });
 
   it('显式 timeout ≥ 让位默认值且实际跑得久或已转后台时提示', () => {
-    expect(shellTimeoutHint(45, slow)).toMatch(/timeout only kills/i);
+    expect(shellTimeoutHint(15, slow)).toMatch(/timeout only kills/i);
     expect(shellTimeoutHint(60, slow)).toMatch(/background: true/);
     expect(shellTimeoutHint(300, { elapsedMs: 100, detached: true })).toMatch(/sleep, ps, pgrep/);
   });
@@ -1379,7 +1506,7 @@ describe('shellTimeoutHint', () => {
   it('未设 timeout 或短于让位默认值不提示', () => {
     expect(shellTimeoutHint(undefined, slow)).toBe('');
     expect(shellTimeoutHint(undefined, { elapsedMs: 0, detached: true })).toBe('');
-    expect(shellTimeoutHint(30, slow)).toBe('');
+    expect(shellTimeoutHint(10, slow)).toBe('');
   });
 });
 

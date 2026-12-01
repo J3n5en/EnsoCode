@@ -238,6 +238,7 @@ import {
   indexCursorTools,
   isCursorModel,
 } from './cursor/sessionBridge';
+import { configureCursorSdkAgentDataDir } from './cursorSdk/provider';
 import { attachCursorSdkBridgeToSession } from './cursorSdk/sessionBridge';
 import {
   installPushedCustomProviders,
@@ -245,7 +246,7 @@ import {
   previewModelDirectoryPush,
   registerCustomProviderModels,
 } from './customProviderRegistry';
-import { createDcgGuard, withDcgExemptions, withTempRootGuard } from './dcg';
+import { resolveSessionCommandGuard } from './dcg';
 import {
   appendInterruptedTasks,
   DETACHED_TASKS_FILE,
@@ -794,6 +795,8 @@ function createSessionResourceLoader(options: {
   autoRejectApprovals?: boolean;
   /** 无人值守时 ask_user 会转给秘书：换用转发变体 */
   askRelay?: boolean;
+  /** 本会话注册了 goal 工具：无人值守说明才写「完成时调 goal_complete」 */
+  goalTools?: boolean;
 }): DefaultResourceLoader {
   const harness = options.loadHarnessAssets && !options.remoteAgentsFiles;
   const skillPaths = harness
@@ -891,7 +894,12 @@ function createSessionResourceLoader(options: {
         ? [appendSystemPromptExtension('subagent-contract', SUBAGENT_CONTRACT_PROMPT)]
         : []),
       ...(options.autoRejectApprovals
-        ? [appendSystemPromptExtension('unattended', unattendedPrompt(options.askRelay === true))]
+        ? [
+            appendSystemPromptExtension(
+              'unattended',
+              unattendedPrompt(options.askRelay === true, options.goalTools === true)
+            ),
+          ]
         : []),
       ...(options.systemPromptAppend
         ? [tailSystemPromptSection('preset_tail', options.systemPromptAppend)]
@@ -1409,23 +1417,29 @@ export class SessionSupervisor {
     if (this.restart || this.sessions.get(id) !== managed) return;
     const child = id.includes('::');
     const busy = this.reminderBusy(managed);
+    const now = Date.now();
     const texts: string[] = [];
     let chain = 0;
-    for (const item of this.reminders.due(Date.now())) {
+    for (const item of this.reminders.due(now)) {
       if (item.sessionId !== id) continue;
       if (child && !managed.agentRun) {
         this.reminders.take(item.id);
         continue;
       }
       if (busy && item.ifIdle) continue;
-      if (!this.reminders.take(item.id)) continue;
+      const late = this.reminders.missedWhileDown(item.id);
+      const fired = this.reminders.fire(item.id, now);
+      if (!fired) continue;
       texts.push(
-        reminderNotice(item, this.reminders.missedWhileDown(item.id) ? Date.now() : undefined)
+        reminderNotice(fired.reminder, late ? now : undefined, {
+          nextDueAt: fired.nextDueAt,
+          expired: fired.expired,
+        })
       );
-      chain = Math.max(chain, item.chain);
+      if (fired.reminder.everyMs === undefined) chain = Math.max(chain, fired.reminder.chain);
     }
     if (texts.length === 0) return;
-    this.reminders.setChain(id, chain);
+    if (chain > 0) this.reminders.setChain(id, chain);
     this.reminderDueSent.delete(id);
     const text = texts.join('\n\n---\n\n');
     if (child && busy) {
@@ -1467,6 +1481,7 @@ export class SessionSupervisor {
   }
 
   constructor(private readonly options: SupervisorOptions) {
+    configureCursorSdkAgentDataDir(this.restartDataDir());
     const restartFile = options.restartCheckpointFile;
     if (restartFile) {
       const archive = path.join(path.dirname(restartFile), RESTART_CHECKPOINT_ARCHIVE);
@@ -1641,6 +1656,45 @@ export class SessionSupervisor {
           console.error('[evict] failed:', toErrorMessage(error));
         });
     }
+  }
+
+  /** 仅空闲释放（如秘书技能/工具/档案变更后重建）的权威忙判：绝不打断正在跑、即将跑、或等人的回合 */
+  private isParentBusyForIdleRelease(managed: ManagedSession): boolean {
+    const id = managed.identity.sessionId;
+    return (
+      managed.status === 'running' ||
+      managed.session.isStreaming ||
+      managed.session.isRetrying ||
+      managed.session.isCompacting ||
+      managed.session.pendingMessageCount > 0 ||
+      managed.currentTurnId !== undefined ||
+      managed.settlePending === true ||
+      managed.roundPending === true ||
+      Boolean(managed.compaction) ||
+      Boolean(managed.pendingCompact) ||
+      managed.pendingBranch !== undefined ||
+      Boolean(managed.pendingVerifications) ||
+      (managed.queuedPrompts?.length ?? 0) > 0 ||
+      (managed.steerDeliveries?.length ?? 0) > 0 ||
+      managed.gate.snapshot().length > 0 ||
+      managed.asks.snapshot().length > 0 ||
+      hasPendingCalls(managed) ||
+      managed.pendingTaskReminders.length > 0 ||
+      (managed.workflowRuns?.size ?? 0) > 0 ||
+      (this.pendingCommands.get(id) ?? 0) > 1 ||
+      this.workspaceSwitch.isLocked(id) ||
+      // 释放会收掉整棵子会话树：子代理还在跑、Run 持有中或有排队命令时同样算忙
+      [...this.sessions].some(
+        ([childId, child]) =>
+          childId.startsWith(`${id}::`) &&
+          (child.status === 'running' ||
+            child.currentTurnId !== undefined ||
+            child.roundPending === true ||
+            child.agentRun !== undefined ||
+            hasPendingCalls(child) ||
+            this.pendingCommands.has(childId))
+      )
+    );
   }
 
   /** 释放父会话：中断 + 销毁 worker 侧会话树，jsonl 留盘。下游靠 parent-ended 把 started
@@ -2054,7 +2108,7 @@ export class SessionSupervisor {
     }
     if (command.type === 'reminders-clear') {
       this.reminderDueSent.delete(command.sessionId);
-      this.reminders.clear(command.sessionId);
+      this.reminders.clear(command.sessionId, command.reminderId);
       return;
     }
     const identity =
@@ -2916,9 +2970,45 @@ export class SessionSupervisor {
           });
         return;
       }
-      case 'release-parent':
+      case 'release-parent': {
+        if (command.ifIdle) {
+          const managed = this.sessions.get(command.identity.sessionId);
+          if (!managed || !isSameGeneration(managed.identity, command.identity)) {
+            if (command.requestId) {
+              this.options.emit({
+                type: 'parent-release-result',
+                identity: command.identity,
+                requestId: command.requestId,
+                released: true,
+              });
+            }
+            return;
+          }
+          if (this.isParentBusyForIdleRelease(managed)) {
+            if (command.requestId) {
+              this.options.emit({
+                type: 'parent-release-result',
+                identity: command.identity,
+                requestId: command.requestId,
+                released: false,
+              });
+            }
+            return;
+          }
+          await this.releaseParent(managed, 'released');
+          if (command.requestId) {
+            this.options.emit({
+              type: 'parent-release-result',
+              identity: command.identity,
+              requestId: command.requestId,
+              released: true,
+            });
+          }
+          return;
+        }
         await this.releaseParent(this.must(command.identity), 'released');
         return;
+      }
     }
   }
 
@@ -3000,6 +3090,7 @@ export class SessionSupervisor {
     const sessionId = identity.sessionId;
     const sessionEditMode = resolveEditMode(requestedEditMode, hashlineEditEnabled);
     const toolEnabled = (id: string) => !disabledTools.includes(id);
+    const goalToolsEnabled = toolEnabled('goal');
     this.publishCompactRoute(smartCompactSummaryModel, smartCompactMode);
     const existing = this.sessions.get(sessionId);
     if (existing) {
@@ -3117,6 +3208,7 @@ export class SessionSupervisor {
       systemPromptBoost,
       autoRejectApprovals,
       askRelay: Boolean(askRelay),
+      goalTools: goalToolsEnabled,
       ...(compactStrategy !== 'standard'
         ? {
             compactStrategy,
@@ -3136,6 +3228,7 @@ export class SessionSupervisor {
     if (approvalReviewer) this.approvalReviewer = approvalReviewer;
 
     let managedRef: ManagedSession | undefined;
+    const protectedFloor = botMode || protectedActions;
     const gate = new ApprovalGate(
       approvalMode,
       (request) => {
@@ -3161,14 +3254,15 @@ export class SessionSupervisor {
       },
       {
         review: (info, signal) => this.reviewApproval(info, signal),
-        protectedFloor: botMode || protectedActions,
+        protectedFloor,
         autoReject: autoRejectApprovals,
         ...(botMode ? { exemptFull: true, humanTimeoutMs: HUMAN_REQUEST_TIMEOUT_MS } : {}),
-        commandGuard: withTempRootGuard(
-          dcgPath
-            ? withDcgExemptions(createDcgGuard(dcgPath, undefined, dcgExtraPacks), dcgExemptRules)
-            : undefined
-        ),
+        commandGuard: resolveSessionCommandGuard({
+          protectedFloor,
+          dcgPath,
+          dcgExtraPacks,
+          dcgExemptRules,
+        }),
         sessionTempDir: remote ? null : sessionTempDir(sessionId, { cwd }),
       }
     );
@@ -3220,6 +3314,7 @@ export class SessionSupervisor {
     const runaway = new RunawayGuard();
     const budget = new ToolOutputBudget({
       rootDir: path.join(this.options.sessionDir, 'tool-output', sessionId),
+      resolveTaskLog: (taskId) => this.bgTasks.accessibleLogPath(taskId, sessionId),
     });
     // 只读探索四件套(read/grep/find/ls,免审):readonly 子代理的全部工具,也是 base 的底座。
     // 远程会话经 operations 注入落到 ssh(grep 无注入点,换整个定义)
@@ -3606,6 +3701,8 @@ export class SessionSupervisor {
             'tool-output',
             childIdentity?.sessionId ?? `${sessionId}-child`
           ),
+          resolveTaskLog: (taskId) =>
+            this.bgTasks.accessibleLogPath(taskId, taskOwnerId ?? sessionId),
         });
         const rawSubTools = childTools;
         const decorateChild = (tools: Def[]) =>
@@ -3782,32 +3879,40 @@ export class SessionSupervisor {
       });
     });
     const delegation = botMode
-      ? new MemoryInvoker<DelegationOp>(identity, (request) => {
-          const managed = managedRef ?? this.sessions.get(sessionId);
-          if (!managed) throw new Error('Session is not ready for delegations.');
-          this.options.emit({
-            type: 'delegation-invoke',
-            identity: managed.identity,
-            seq: ++managed.seq,
-            requestId: request.requestId,
-            op: request.op,
-            params: request.params,
-          });
-        })
+      ? new MemoryInvoker<DelegationOp>(
+          identity,
+          (request) => {
+            const managed = managedRef ?? this.sessions.get(sessionId);
+            if (!managed) throw new Error('Session is not ready for delegations.');
+            this.options.emit({
+              type: 'delegation-invoke',
+              identity: managed.identity,
+              seq: ++managed.seq,
+              requestId: request.requestId,
+              op: request.op,
+              params: request.params,
+            });
+          },
+          { label: 'Delegation action' }
+        )
       : undefined;
     const secretary = secretaryMode
-      ? new MemoryInvoker<SecretaryInvokeOp>(identity, (request) => {
-          const managed = managedRef ?? this.sessions.get(sessionId);
-          if (!managed) throw new Error('Session is not ready for secretary actions.');
-          this.options.emit({
-            type: 'secretary-invoke',
-            identity: managed.identity,
-            seq: ++managed.seq,
-            requestId: request.requestId,
-            op: request.op,
-            params: request.params,
-          });
-        })
+      ? new MemoryInvoker<SecretaryInvokeOp>(
+          identity,
+          (request) => {
+            const managed = managedRef ?? this.sessions.get(sessionId);
+            if (!managed) throw new Error('Session is not ready for secretary actions.');
+            this.options.emit({
+              type: 'secretary-invoke',
+              identity: managed.identity,
+              seq: ++managed.seq,
+              requestId: request.requestId,
+              op: request.op,
+              params: request.params,
+            });
+          },
+          { label: 'Secretary tool' }
+        )
       : undefined;
     const workflowRoots = workflowPresetRoots(remote ? undefined : cwd, {
       customDir: this.options.workflowDir,
@@ -3990,7 +4095,7 @@ export class SessionSupervisor {
         ...createTaskTools(this.bgTasks, sessionId),
         ...createReminderTools(this.reminders, sessionId, { maxDelayMs: REMINDER_MAX_DELAY_MS }),
       ]),
-      ...(toolEnabled('goal')
+      ...(goalToolsEnabled
         ? createGoalTools(
             (kind, note, result) => {
               const managed = managedRef ?? this.sessions.get(sessionId);

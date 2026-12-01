@@ -333,19 +333,22 @@ describe('schedule_list 与 schedule_remove', () => {
 });
 
 describe('系统定时', () => {
-  it('按每日简报时间生成一条 cron 定时', () => {
+  it('按每日简报时间生成一条 cron 定时与对齐的待办巡检', () => {
     const h = harness([], at(9));
     syncSystemSchedules(h.ports, profile({ dailyBriefAt: '08:30' }), []);
     expect(h.state.schedules).toEqual([
       expect.objectContaining({ id: DAILY_BRIEF_ID, cron: '30 8 * * *', system: 'daily-brief' }),
+      expect.objectContaining({ id: 'system:todo-sweep', cron: '0 8 * * *', system: 'todo-sweep' }),
     ]);
   });
 
-  it('关闭每日简报时删除该条目', () => {
+  it('关闭每日简报时删除该条目，待办巡检回到默认 09:00', () => {
     const h = harness([], at(9));
     syncSystemSchedules(h.ports, profile({ dailyBriefAt: '08:30' }), []);
     syncSystemSchedules(h.ports, profile(), []);
-    expect(h.state.schedules).toEqual([]);
+    expect(h.state.schedules).toEqual([
+      expect.objectContaining({ id: 'system:todo-sweep', cron: '0 9 * * *', system: 'todo-sweep' }),
+    ]);
   });
 
   it('改时间时更新 cron 并保留创建时间', () => {
@@ -359,8 +362,9 @@ describe('系统定时', () => {
 
   it('为到期待办生成提醒，完成或删除后移除', () => {
     const h = harness([], at(9));
+    const todoOnly = () => h.state.schedules.filter((s) => s.id !== 'system:todo-sweep');
     syncSystemSchedules(h.ports, profile(), [todo({ dueAt: at(18) })]);
-    expect(h.state.schedules).toEqual([
+    expect(todoOnly()).toEqual([
       expect.objectContaining({
         id: todoReminderId('t1'),
         at: iso(at(18)),
@@ -368,39 +372,42 @@ describe('系统定时', () => {
       }),
     ]);
     syncSystemSchedules(h.ports, profile(), [todo({ dueAt: at(18), doneAt: at(10) })]);
-    expect(h.state.schedules).toEqual([]);
+    expect(todoOnly()).toEqual([]);
     syncSystemSchedules(h.ports, profile(), [todo({ dueAt: at(18) })]);
     syncSystemSchedules(h.ports, profile(), []);
-    expect(h.state.schedules).toEqual([]);
+    expect(todoOnly()).toEqual([]);
   });
 
   it('改期时更新提醒时间', () => {
     const h = harness([], at(9));
     syncSystemSchedules(h.ports, profile(), [todo({ dueAt: at(18) })]);
     syncSystemSchedules(h.ports, profile(), [todo({ dueAt: at(20) })]);
-    expect(h.state.schedules).toHaveLength(1);
-    expect(h.state.schedules[0].at).toBe(iso(at(20)));
+    const reminders = h.state.schedules.filter((s) => s.id !== 'system:todo-sweep');
+    expect(reminders).toHaveLength(1);
+    expect(reminders[0].at).toBe(iso(at(20)));
   });
 
   it('已经到期的待办不再生成提醒，但此前已排好且离线错过的提醒保留待补投', () => {
     const h = harness([], at(19));
     syncSystemSchedules(h.ports, profile(), [todo({ dueAt: at(18) })]);
-    expect(h.state.schedules).toEqual([]);
+    expect(h.state.schedules.filter((s) => s.id !== 'system:todo-sweep')).toEqual([]);
 
     // 之前 9 点时已排好 18 点提醒，离线到 19 点再同步时应保留，直到 fireDue 补投一次
     const offline = harness([], at(9));
+    const offlineReminders = () =>
+      offline.state.schedules.filter((s) => s.id !== 'system:todo-sweep');
     syncSystemSchedules(offline.ports, profile(), [todo({ dueAt: at(18) })]);
-    expect(offline.state.schedules).toHaveLength(1);
+    expect(offlineReminders()).toHaveLength(1);
     offline.state.now = at(19);
     syncSystemSchedules(offline.ports, profile(), [todo({ dueAt: at(18) })]);
-    expect(offline.state.schedules).toHaveLength(1);
-    const fired = fireDue(offline.state.schedules, at(19));
+    expect(offlineReminders()).toHaveLength(1);
+    const fired = fireDue(offlineReminders(), at(19));
     expect(fired.updates).toHaveLength(1);
     expect(fired.schedules).toEqual([]);
     offline.state.schedules = fired.schedules;
     // 补投消费后再次同步不再重复生成
     syncSystemSchedules(offline.ports, profile(), [todo({ dueAt: at(18) })]);
-    expect(offline.state.schedules).toEqual([]);
+    expect(offlineReminders()).toEqual([]);
   });
 
   it('保留用户自己建的定时，没有变化时不写盘', () => {
@@ -411,7 +418,11 @@ describe('系统定时', () => {
     syncSystemSchedules(h.ports, profile({ dailyBriefAt: '08:30' }), []);
     expect(h.state.saves).toBe(saves);
     expect(h.state.published).toBe(published);
-    expect(h.state.schedules.map((schedule) => schedule.id)).toEqual(['s1', DAILY_BRIEF_ID]);
+    expect(h.state.schedules.map((schedule) => schedule.id)).toEqual([
+      's1',
+      DAILY_BRIEF_ID,
+      'system:todo-sweep',
+    ]);
   });
 
   it('系统定时有变化时推送面板刷新', () => {

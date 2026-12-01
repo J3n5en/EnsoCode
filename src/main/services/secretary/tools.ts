@@ -1,4 +1,9 @@
-import type { SecretaryInvokeOp } from '@shared/secretary/tools';
+import {
+  SECRETARY_CREATE_OPS,
+  type SecretaryInvokeOp,
+  secretaryOpWaitMs,
+  secretaryRequestKey,
+} from '@shared/secretary/tools';
 import type { SecretaryProfile } from '@shared/types/secretary';
 import { cleanupHandlersFor } from './cleanup';
 import { contactSendFileHandlerFor } from './contactSend';
@@ -69,6 +74,7 @@ export function secretaryHandlersFor(
     proposal_cancel: denyWhenRestricted(dispatches.proposal_cancel, restricted),
     todo_item_remove: denyWhenRestricted(dispatches.todo_item_remove, restricted),
     todo_item_reopen: denyWhenRestricted(dispatches.todo_item_reopen, restricted),
+    todo_triage: denyWhenRestricted(dispatches.todo_triage, restricted),
     schedule_list: schedules.schedule_list,
     schedule_add: denyWhenRestricted(schedules.schedule_add, restricted),
     schedule_update: denyWhenRestricted(schedules.schedule_update, restricted),
@@ -110,6 +116,51 @@ function handlersFor(ctx: SecretaryContext, secretaryConversationId: string | nu
   return cached;
 }
 
+/**
+ * 建会话的请求按（秘书会话, op, 参数）合并：worker 等超时后模型会同参重试，Main 这边多半还在建。
+ * 还在建时重试并入同一次；调用方已等超时、之后才建好的结果记一段时间，重试直接拿它。
+ * 按时回过结果的不记：同参再调是有意的新派发。失败不记：重试就是真的再试一次。
+ */
+const LATE_RESULT_TTL_MS = 10 * 60_000;
+/** worker 计时从发请求前开始、Main 计时晚一步，留出进程间余量，宁可多记不可漏记 */
+const LATE_MARGIN_MS = 1_000;
+const runningCreates = new Map<string, Promise<SecretaryOpResult>>();
+const lateCreates = new Map<string, { at: number; result: SecretaryOpResult }>();
+
+function replayed(result: SecretaryOpResult): SecretaryOpResult {
+  if (!result.ok || !result.result || typeof result.result !== 'object') return result;
+  return {
+    ok: true,
+    result: { ...(result.result as Record<string, unknown>), deduplicated: true },
+  };
+}
+
+function createOnce(
+  key: string,
+  waitMs: number,
+  run: () => Promise<SecretaryOpResult>
+): Promise<SecretaryOpResult> {
+  const now = Date.now();
+  for (const [stale, entry] of lateCreates) {
+    if (now - entry.at >= LATE_RESULT_TTL_MS) lateCreates.delete(stale);
+  }
+  const late = lateCreates.get(key);
+  if (late) return Promise.resolve(replayed(late.result));
+  const running = runningCreates.get(key);
+  if (running) return running.then(replayed);
+  const started = now;
+  const task = run().then((result) => {
+    const finished = Date.now();
+    if (result.ok && finished - started >= waitMs - LATE_MARGIN_MS) {
+      lateCreates.set(key, { at: finished, result });
+    }
+    return result;
+  });
+  runningCreates.set(key, task);
+  void task.finally(() => runningCreates.delete(key));
+  return task;
+}
+
 export async function invokeSecretaryOp(
   op: SecretaryInvokeOp,
   params: unknown,
@@ -121,9 +172,14 @@ export async function invokeSecretaryOp(
   if (!secretary) return { ok: false, error: 'secretary not found' };
   const handler = handlersFor(secretary, ctx.secretaryConversationId)[op];
   if (!handler) return { ok: false, error: `unknown op: ${String(op)}` };
-  try {
-    return await handler(params as Record<string, unknown>, ctx);
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
-  }
+  const run = async (): Promise<SecretaryOpResult> => {
+    try {
+      return await handler(params as Record<string, unknown>, ctx);
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  };
+  if (!SECRETARY_CREATE_OPS.has(op) || !ctx.secretaryConversationId) return run();
+  const key = `${ctx.secretaryConversationId}\n${secretaryRequestKey(op, params)}`;
+  return createOnce(key, secretaryOpWaitMs(op), run);
 }

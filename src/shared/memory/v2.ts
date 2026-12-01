@@ -32,6 +32,12 @@ export interface MemoryV2Frontmatter {
   derivedFrom?: string[];
 }
 
+export interface MemoryV2DerivedSessionMeta {
+  sessionId: string;
+  rolloutSummary?: string | null;
+  updatedAt?: string | null;
+}
+
 export interface MemoryV2Doc {
   /** 逻辑唯一键：`${spaceId}/${relPath}` */
   id: string;
@@ -49,6 +55,8 @@ export interface MemoryV2Doc {
   createdAt: string;
   updatedAt: string;
   derivedFrom?: string[];
+  /** 来源会话的提炼摘要元数据（从 session_cursors 关联，用于展示人类可读血缘信息） */
+  derivedSessions?: MemoryV2DerivedSessionMeta[];
   usageCount: number;
   lastUsedAt: string | null;
 }
@@ -67,11 +75,19 @@ export interface MemoryV2SearchHit {
   score: number;
 }
 
+export type MemoryV2SpaceSortMode = 'activity' | 'recent' | 'docs';
+
 export interface MemoryV2SpaceSummary {
   spaceId: string;
   label: string;
   kind: 'global' | 'project' | 'bot' | 'chat';
   docCount: number;
+  /** 空间内全部笔记累计命中次数 */
+  totalUsage?: number;
+  /** 空间内最近一次被命中或更新的 ISO 时间 */
+  lastActiveAt?: string | null;
+  /** 综合活跃度评分（时间衰减 × 命中热度 + 笔记基数微权） */
+  activityScore?: number;
   docs: {
     id: string;
     relPath: string;
@@ -296,6 +312,31 @@ export function extractWikiLinks(markdown: string, currentRelPath?: string): str
   }
 
   return [...found];
+}
+
+const MARKDOWN_HEADING_MAX_CHARS = 80;
+
+/** 提取代码块之外的二级/三级 Markdown 标题，供超长文档给出章节大纲（单条标题按字符截到 80） */
+export function extractMarkdownHeadings(body: string, limit = 18): string[] {
+  const headings: string[] = [];
+  let fence: string | null = null;
+  for (const line of body.split('\n')) {
+    if (fence !== null) {
+      const close = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/)?.[1];
+      if (close && close[0] === fence[0] && close.length >= fence.length) fence = null;
+      continue;
+    }
+    const open = line.match(/^ {0,3}(`{3,}|~{3,})/)?.[1];
+    if (open) {
+      fence = open;
+      continue;
+    }
+    const text = line.match(/^#{2,3}\s+(.+?)\s*$/)?.[1]?.trim();
+    if (!text) continue;
+    headings.push(Array.from(text).slice(0, MARKDOWN_HEADING_MAX_CHARS).join(''));
+    if (headings.length >= limit) break;
+  }
+  return headings;
 }
 
 /** 将逻辑 spaceId（global / proj:<id> / bot:<id> / chat:<id>）映射为安全子目录相对路径 */
@@ -627,4 +668,111 @@ export function buildFrozenMemorySnapshot(
       : bodyLines;
 
   return [...header, ...clipped, ...footer].join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// 空间活跃度评分与排序（纯函数，Main 与 Renderer 共享）
+// ---------------------------------------------------------------------------
+
+const SPACE_ACTIVITY_HALF_LIFE_DAYS = 14;
+
+export interface SpaceActivityMetrics {
+  totalUsage: number;
+  lastActiveAt: string | null;
+  activityScore: number;
+}
+
+/**
+ * 计算空间综合活跃度：
+ * - 时间衰减：以最近一次命中或更新时间（max(lastUsedAt, updatedAt)）按 14 天半衰期衰减；
+ * - 热度加权：累计命中数占主权重（log1p * 1.4），文档基数微权（log1p * 0.35）防止僵尸大空间霸榜。
+ */
+export function computeSpaceActivity(
+  docs: readonly { usageCount?: number; lastUsedAt?: string | null; updatedAt?: string }[],
+  nowMs: number = Date.now()
+): SpaceActivityMetrics {
+  let totalUsage = 0;
+  let latestMs = Number.NEGATIVE_INFINITY;
+  let lastActiveAt: string | null = null;
+
+  for (const d of docs) {
+    totalUsage += Math.max(0, d.usageCount ?? 0);
+    for (const ts of [d.lastUsedAt, d.updatedAt]) {
+      if (!ts) continue;
+      const ms = Date.parse(ts);
+      if (Number.isFinite(ms) && ms > latestMs) {
+        latestMs = ms;
+        lastActiveAt = ts;
+      }
+    }
+  }
+
+  const ageDays = Number.isFinite(latestMs) ? Math.max(0, (nowMs - latestMs) / 86_400_000) : 365;
+  const recency = 1 / (1 + ageDays / SPACE_ACTIVITY_HALF_LIFE_DAYS);
+  const activityScore =
+    recency * (1 + Math.log1p(totalUsage) * 1.4 + Math.log1p(docs.length) * 0.35);
+
+  return {
+    totalUsage,
+    lastActiveAt,
+    activityScore: Math.round(activityScore * 1000) / 1000,
+  };
+}
+
+/**
+ * 空间排序：global 始终置顶，其余支持按活跃度（默认）、最近活跃时间、笔记数降序排列。
+ */
+export function sortMemorySpaces<T extends MemoryV2SpaceSummary>(
+  spaces: readonly T[],
+  mode: MemoryV2SpaceSortMode = 'activity',
+  nowMs: number = Date.now()
+): T[] {
+  const metrics = new Map<string, SpaceActivityMetrics>();
+  const getMetrics = (sp: T): SpaceActivityMetrics => {
+    let m = metrics.get(sp.spaceId);
+    if (!m) {
+      m =
+        typeof sp.activityScore === 'number' &&
+        typeof sp.totalUsage === 'number' &&
+        sp.lastActiveAt !== undefined
+          ? {
+              totalUsage: sp.totalUsage,
+              lastActiveAt: sp.lastActiveAt,
+              activityScore: sp.activityScore,
+            }
+          : computeSpaceActivity(sp.docs, nowMs);
+      metrics.set(sp.spaceId, m);
+    }
+    return m;
+  };
+
+  return [...spaces].sort((a, b) => {
+    if (a.spaceId === 'global') return -1;
+    if (b.spaceId === 'global') return 1;
+    const ma = getMetrics(a);
+    const mb = getMetrics(b);
+    if (mode === 'recent') {
+      const ta = ma.lastActiveAt ? Date.parse(ma.lastActiveAt) : 0;
+      const tb = mb.lastActiveAt ? Date.parse(mb.lastActiveAt) : 0;
+      return (
+        tb - ta ||
+        mb.totalUsage - ma.totalUsage ||
+        b.docCount - a.docCount ||
+        a.label.localeCompare(b.label)
+      );
+    }
+    if (mode === 'docs') {
+      return (
+        b.docCount - a.docCount ||
+        mb.activityScore - ma.activityScore ||
+        a.label.localeCompare(b.label)
+      );
+    }
+    return (
+      mb.activityScore - ma.activityScore ||
+      mb.totalUsage - ma.totalUsage ||
+      b.docCount - a.docCount ||
+      a.label.localeCompare(b.label)
+    );
+  });
 }

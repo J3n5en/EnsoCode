@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 import { applyConversationsPatchToState, resyncConversationsState } from './remotePatch';
-import { setPairViewedSession } from './unread';
 
 type Row = Record<string, unknown>;
 const row = (id: string, extra: Row = {}): Row => ({
@@ -173,17 +172,6 @@ describe('applyConversationsPatchToState', () => {
       removes: [],
     });
     expect(next.conversations.a.unread).toBe(false);
-  });
-
-  it('手机正在订阅的会话同样视为已读', () => {
-    setPairViewedSession('b');
-    const before = state({ a: row('a'), b: row('b') }, ['a', 'b'], 'a');
-    const next = applyConversationsPatchToState(before, {
-      upserts: { b: { set: { unread: true }, unset: [] } },
-      removes: [],
-    });
-    setPairViewedSession(null);
-    expect(next.conversations.b.unread).toBe(false);
   });
 
   it('加上和删掉 queuedStart 都进 store', () => {

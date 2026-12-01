@@ -99,6 +99,7 @@ import {
   PluginHostGate,
   type SessionAttempt,
 } from './gate';
+import { PluginInjectGrantStore } from './injectGrants';
 import { resolveInjectTrust } from './injectTrust';
 import {
   commitStaged,
@@ -361,6 +362,7 @@ export class ExtensionPluginService {
   private readonly badgeListeners = new Set<() => void>();
   private badgeTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly sessionMetadata: SessionMetadataStore;
+  private readonly injectGrants: PluginInjectGrantStore;
   private readonly progressTaps = new Map<string, (text: string) => void>();
   private readonly gateManifests = new Map<string, ExtensionPluginManifest>();
   private readonly trialing = new Set<string>();
@@ -390,6 +392,7 @@ export class ExtensionPluginService {
     this.logger = new PluginLogger(options.root);
     this.viewState = new ViewStateStore(options.root);
     this.sessionMetadata = new SessionMetadataStore(options.root);
+    this.injectGrants = new PluginInjectGrantStore(options.root);
     const registry = readRegistry(options.root);
     this.records = registry.plugins;
     this.gate = new PluginHostGate({
@@ -438,6 +441,7 @@ export class ExtensionPluginService {
       },
       crossSessionInject: (pluginId) =>
         this.records.find((r) => r.id === pluginId)?.crossSessionInject === true,
+      sessionInjectAllowed: (pluginId, sessionId) => this.injectGrants.has(pluginId, sessionId),
       phonePush: (pluginId) => this.records.find((r) => r.id === pluginId)?.phonePush !== false,
       onInjectDenied: (pluginId) => this.noteInjectDenied(pluginId),
       callPlugin: (callerId, targetId, name, args, depth, caller) =>
@@ -1047,6 +1051,7 @@ export class ExtensionPluginService {
     this.artifacts.removePlugin(id);
     this.viewState.remove(id);
     this.sessionMetadata.remove(id);
+    this.injectGrants.remove(id);
   }
 
   /**
@@ -1785,6 +1790,7 @@ export class ExtensionPluginService {
     peekEventClaimStore()?.releaseSession(sessionId);
     if (this.badgeBoard.forgetSession(sessionId)) this.badgesChanged();
     this.sessionMetadata.forgetSession(sessionId);
+    this.injectGrants.forgetSession(sessionId);
   }
 
   async intercept<E extends PluginInterceptEvent>(input: {
@@ -2302,7 +2308,17 @@ export class ExtensionPluginService {
     if (signal?.aborted) throw pluginError('ABORTED', '调用已取消');
     const proc = this.processFor(pluginId);
     const spawn = proc.ready();
-    if (ctx.sessionId) this.gate.noteSession(pluginId, ctx.sessionId);
+    if (ctx.sessionId) {
+      this.gate.noteSession(pluginId, ctx.sessionId);
+      const manifest = this.gateManifests.get(pluginId) ?? this.enabledManifest(pluginId);
+      if (
+        (ctx.kind === 'tool' || ctx.kind === 'ui') &&
+        manifest?.permissions.includes('agent.inject') &&
+        manifest.permissions.includes('process.background')
+      ) {
+        this.injectGrants.grant(pluginId, ctx.sessionId);
+      }
+    }
     const invocationId = this.gate.invocations.create({
       pluginId,
       sessionId: ctx.sessionId,

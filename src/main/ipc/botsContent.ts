@@ -9,7 +9,6 @@ import type {
   BotArtifactOpenAction,
   BotArtifactReadResult,
   BotArtifactsResult,
-  BotArtifactTarget,
   BotSearchResult,
 } from '@shared/types/botIpc';
 import {
@@ -239,57 +238,6 @@ export async function readArtifact(
     return { ok: true, kind: artifact.kind, text: readFileSync(file, 'utf8') };
   }
   return { ok: false, error: 'unsupported' };
-}
-
-const PHONE_THUMB_MAX_CHARS = 60_000;
-const PHONE_THUMB_EDGE = 360;
-/** 手机大图：data URL ≤700KB，单帧不超中继上限 */
-const PHONE_IMAGE_MAX_CHARS = 700_000;
-const PHONE_IMAGE_EDGE = 2048;
-
-/** 手机：产物卡片 + send_image 图（附中继缩略图） */
-export async function phoneArtifacts(
-  services: ContentServices,
-  target: BotArtifactTarget
-): Promise<{ artifacts: BotArtifact[]; media: Array<BotMediaItem & { thumb?: string }> } | null> {
-  const found = await artifactsOf(services, target);
-  if (!found) return null;
-  const media = found.media.map((item) => {
-    if (!item.ok) return item;
-    const file = mediaFile(found.mediaDir, item.mediaId);
-    const thumb = file
-      ? fitDataUrl(
-          readFileSync(file),
-          mediaMime(item.mediaId),
-          PHONE_THUMB_MAX_CHARS,
-          PHONE_THUMB_EDGE
-        )
-      : null;
-    return thumb ? { ...item, thumb } : item;
-  });
-  return { artifacts: found.artifacts, media };
-}
-
-/** 手机点开大图：mediaId（send_image）或图片产物 rel，压到 ≤700KB */
-export async function phoneArtifactImage(
-  services: ContentServices,
-  request: BotArtifactTarget & { mediaId?: string; rel?: string }
-): Promise<{ dataUrl: string } | { error: string }> {
-  let data: Buffer | null = null;
-  let mime = 'image/png';
-  if (request.mediaId !== undefined) {
-    data = await mediaOf(services, request);
-    mime = mediaMime(request.mediaId);
-  } else {
-    const target = await artifactFile(services, request);
-    if (target?.artifact.kind === 'image' && statSync(target.file).size <= IMAGE_MAX) {
-      data = readFileSync(target.file);
-      mime = IMAGE_MIME[path.extname(target.file).slice(1).toLowerCase()] ?? mime;
-    }
-  }
-  if (!data) return { error: 'invalid' };
-  const dataUrl = fitDataUrl(data, mime, PHONE_IMAGE_MAX_CHARS, PHONE_IMAGE_EDGE);
-  return dataUrl ? { dataUrl } : { error: 'too-large' };
 }
 
 function openPdfWindow(file: string, title: string): void {

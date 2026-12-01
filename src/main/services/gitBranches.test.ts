@@ -221,4 +221,27 @@ describe('workspace branches', () => {
     });
     expect(git(empty, 'branch', '--show-current')).toBe('main');
   });
+
+  it('settles with a git-error when git status hangs instead of waiting forever', async () => {
+    const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    const fakeBin = join(root, 'fake-bin');
+    mkdirSync(fakeBin);
+    writeFileSync(
+      join(fakeBin, 'git'),
+      `#!/bin/sh\nif [ "$1" = status ]; then exec sleep 30; fi\nexec "${realGit}" "$@"\n`,
+      { mode: 0o755 }
+    );
+    const originalPath = process.env.PATH;
+    process.env.PATH = `${fakeBin}:${originalPath ?? ''}`;
+    try {
+      const startedAt = Date.now();
+      await expect(readWorkspaceBranches(repo, { timeoutMs: 500 })).rejects.toMatchObject({
+        code: 'git-error',
+        message: expect.stringMatching(/timed out/i),
+      });
+      expect(Date.now() - startedAt).toBeLessThan(5_000);
+    } finally {
+      process.env.PATH = originalPath;
+    }
+  });
 });

@@ -1522,6 +1522,31 @@ describe('PluginHostGate', () => {
     expect(onInjectDenied).toHaveBeenCalledTimes(1);
   });
 
+  it('脱离会话调用（定时/常驻）允许回投已登记会话；会话内跨发到其他已登记会话仍被拒', async () => {
+    const inject = vi.fn(() => ({ ok: true as const }));
+    deps.inject = inject;
+    deps.manifest = () => manifest({ permissions: ['agent.inject', 'process.background'] });
+    deps.sessionInjectAllowed = (id, sid) => id === 'a.b' && (sid === 's1' || sid === 's2');
+    gate = new PluginHostGate(deps);
+
+    // 定时任务 / 无 invocation 回投已登记会话 s1：放行
+    await expect(
+      gate.handle('a.b', 'session.inject', { text: 'tick', sessionId: 's1' }, undefined)
+    ).resolves.toBeNull();
+    // 回投未登记会话 s3：拒绝
+    await expect(
+      gate.handle('a.b', 'session.inject', { text: 'tick', sessionId: 's3' }, undefined)
+    ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    // 在 s1 的调用里跨发给曾登记过的 s2：仍须全局跨会话授权
+    await expect(
+      gate.handle('a.b', 'session.inject', { text: 'cross', sessionId: 's2' }, agentCall())
+    ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    // session.abort 脱离调用不走回投白名单，仍须全局跨会话授权
+    await expect(
+      gate.handle('a.b', 'session.abort', { sessionId: 's1' }, undefined)
+    ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  });
+
   it('目标会话没在运行时先请主窗口启动，就绪后再注入；启动失败或一直没就绪时如实报错', async () => {
     const notRunning = { ok: false as const, error: '会话不在运行', notRunning: true as const };
     let attempts = 0;

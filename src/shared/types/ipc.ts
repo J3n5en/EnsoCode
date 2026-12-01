@@ -406,6 +406,10 @@ export const IPC_CHANNELS = {
   AGENT_SESSION_MUTED: 'agent:session-muted',
   AGENT_TASK_STOP: 'agent:task-stop',
   AGENT_TASK_KEEP: 'agent:task-keep',
+  /** 按 taskId 分页读取后台任务磁盘日志（O(1) 字节窗口，远端渲染层可用） */
+  AGENT_TASK_LOG_READ: 'agent:task-log-read',
+  /** 按 taskId 流式搜索后台任务完整磁盘日志 */
+  AGENT_TASK_LOG_SEARCH: 'agent:task-log-search',
   /** 把运行中的前台命令移交为后台任务 */
   AGENT_TOOL_BACKGROUND: 'agent:tool-background',
   /** 会话名下在跑子代理的进度（等待行展开） */
@@ -414,6 +418,8 @@ export const IPC_CHANNELS = {
   AGENT_SUBAGENT_PROGRESS_CHANGED: 'agent:subagent-progress-changed',
   /** 获取所有会话当前挂着的自定提醒摘要快照（含冷会话） */
   AGENT_REMINDERS_LIST: 'agent:reminders-list',
+  /** 取消单个会话的全部或指定自定提醒（ReminderBar / GoalBar / `/goal clear` 共用） */
+  AGENT_REMINDERS_CANCEL: 'agent:reminders-cancel',
   /** Main → renderer：单个根会话的自定提醒摘要全量推送（REPLACE 语义） */
   AGENT_REMINDERS_CHANGED: 'agent:reminders-changed',
   AGENT_SUBAGENT_STOP: 'agent:subagent-stop',
@@ -642,19 +648,9 @@ export const IPC_CHANNELS = {
   PAIR_CANCEL: 'pair:cancel',
   PAIR_REVOKE: 'pair:revoke',
   PAIR_RENAME: 'pair:rename',
-  PAIR_SET_SCOPE: 'pair:set-scope',
   PAIR_STATUS: 'pair:status',
   PAIR_SET_RELAY: 'pair:set-relay',
-  PAIR_CATALOG: 'pair:catalog',
   PAIR_STATUS_CHANGED: 'pair:status-changed',
-  /** main → renderer：手机订阅了某会话，请求恢复（历史会话在 worker 里没有投影） */
-  PAIR_RESUME_SESSION: 'pair:resume-session',
-  /** main → renderer：手机新建了会话，请求登记（否则桌面列表里没有它，其事件也会被丢弃） */
-  PAIR_SESSION_CREATED: 'pair:session-created',
-  /** main → renderer：手机改了会话模型/推理档位，请求应用到会话 store（与桌面同一路径） */
-  PAIR_SESSION_CONFIG: 'pair:session-config',
-  /** main → renderer：手机的排队消息 / 会话目标操作（只存于 renderer store，不走 agent bridge） */
-  PAIR_QUEUE_ACTION: 'pair:queue-action',
 
   // 远程节点：本机作为 guest 连接另一台 EnsoCode 桌面端
   NODES_LIST: 'nodes:list',

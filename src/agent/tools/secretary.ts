@@ -1,17 +1,28 @@
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 import {
+  parsePrReference,
+  TODO_NOTE_MAX,
+  TODO_OPTION_MAX,
+  TODO_OPTIONS_MAX,
+  TODO_QUESTION_MAX,
+  TODO_WAIT_TEXT_MAX,
+} from '@shared/secretary/todoExits';
+import {
   SECRETARY_ATTACHMENT_MAX,
   SECRETARY_ATTACHMENT_PATH_MAX,
   SECRETARY_CONTACT_CAPTION_MAX,
+  SECRETARY_CREATE_OPS,
   SECRETARY_ID_MAX,
   SECRETARY_OPS,
   SECRETARY_SEND_MODES,
   SECRETARY_SESSION_MESSAGE_MAX,
   SECRETARY_TODO_DETAIL_MAX,
   type SecretaryOp,
+  secretaryOpWaitMs,
+  secretaryRequestKey,
 } from '@shared/secretary/tools';
 import { THINKING_LEVELS } from '@shared/types/agentConstants';
-import type { MemoryInvoker } from './memory';
+import { ActionTimeoutError, type MemoryInvoker } from './memory';
 
 type JsonSchema = Record<string, unknown>;
 
@@ -260,7 +271,7 @@ const SPECS: Record<SecretaryOp, OpSpec> = {
     booleans: ['includeDone'],
   },
   todo_item_add: {
-    keys: ['text', 'detail', 'dueAt', 'projectId'],
+    keys: ['text', 'detail', 'dueAt', 'projectId', 'waitFor', 'waitingOn'],
     numbers: ['dueAt'],
     aliases: {
       title: 'text',
@@ -271,13 +282,15 @@ const SPECS: Record<SecretaryOp, OpSpec> = {
       notes: 'detail',
       details: 'detail',
       body: 'detail',
+      wait_for: 'waitFor',
+      waiting_on: 'waitingOn',
     },
   },
   todo_item_update: {
-    keys: ['todoId', 'text', 'detail', 'dueAt', 'projectId', 'done'],
+    keys: ['todoId', 'text', 'detail', 'dueAt', 'projectId', 'done', 'waitFor', 'waitingOn'],
     numbers: ['dueAt'],
     booleans: ['done'],
-    nullable: ['detail', 'dueAt', 'projectId'],
+    nullable: ['detail', 'dueAt', 'projectId', 'waitFor', 'waitingOn'],
     aliases: {
       id: 'todoId',
       title: 'text',
@@ -287,6 +300,8 @@ const SPECS: Record<SecretaryOp, OpSpec> = {
       notes: 'detail',
       details: 'detail',
       body: 'detail',
+      wait_for: 'waitFor',
+      waiting_on: 'waitingOn',
     },
   },
   todo_item_remove: {
@@ -312,6 +327,8 @@ const SPECS: Record<SecretaryOp, OpSpec> = {
       'branch',
       'after',
       'attachments',
+      'triageNote',
+      'sweepBatchId',
     ],
     booleans: ['worktree'],
     arrays: ['attachments'],
@@ -323,6 +340,36 @@ const SPECS: Record<SecretaryOp, OpSpec> = {
       preset: 'presetId',
       images: 'attachments',
       imagePaths: 'attachments',
+      note: 'triageNote',
+      reason: 'triageNote',
+      batchId: 'sweepBatchId',
+      batch_id: 'sweepBatchId',
+    },
+  },
+  todo_triage: {
+    keys: [
+      'todoId',
+      'outcome',
+      'note',
+      'waitText',
+      'until',
+      'waitFor',
+      'question',
+      'options',
+      'sweepBatchId',
+    ],
+    numbers: ['until'],
+    arrays: ['options'],
+    aliases: {
+      id: 'todoId',
+      reason: 'note',
+      deadline: 'until',
+      dueAt: 'until',
+      wait_text: 'waitText',
+      wait_for: 'waitFor',
+      batchId: 'sweepBatchId',
+      batch_id: 'sweepBatchId',
+      sweep_batch_id: 'sweepBatchId',
     },
   },
   schedule_add: {
@@ -437,6 +484,98 @@ const SPECS: Record<SecretaryOp, OpSpec> = {
 
 const snakeCase = (key: string) => key.replace(/[A-Z]/gu, (char) => `_${char.toLowerCase()}`);
 
+function normalizeEpochMs(value: unknown): unknown {
+  if (typeof value === 'number') return value;
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  if (!trimmed) return value;
+  if (/^\d+$/u.test(trimmed)) return Number(trimmed);
+  const parsed = Date.parse(trimmed);
+  return Number.isNaN(parsed) ? value : parsed;
+}
+
+function normalizeTodoWaitFor(raw: unknown): unknown {
+  if (raw === null || raw === undefined) return raw;
+  if (typeof raw === 'string') {
+    const ref = parsePrReference(raw);
+    if (ref?.repo) {
+      return {
+        text: `等 PR #${ref.pr} 合并`,
+        event: 'pr_merged',
+        repo: ref.repo,
+        pr: ref.pr,
+      };
+    }
+    return raw;
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const obj = { ...(raw as Record<string, unknown>) };
+  // 允许 nested event object 展平或兼容扁平写法
+  if (obj.event && typeof obj.event === 'object' && !Array.isArray(obj.event)) {
+    const inner = obj.event as Record<string, unknown>;
+    if (typeof inner.kind === 'string') obj.event = inner.kind;
+    if (inner.repo !== undefined && obj.repo === undefined) obj.repo = inner.repo;
+    if (inner.pr !== undefined && obj.pr === undefined) obj.pr = inner.pr;
+    if (inner.prNumber !== undefined && obj.pr === undefined) obj.pr = inner.prNumber;
+    if (inner.number !== undefined && obj.pr === undefined) obj.pr = inner.number;
+    if (inner.tag !== undefined && obj.tag === undefined) obj.tag = inner.tag;
+    if (inner.conversationId !== undefined && obj.sessionId === undefined)
+      obj.sessionId = inner.conversationId;
+    if (inner.conversation_id !== undefined && obj.sessionId === undefined)
+      obj.sessionId = inner.conversation_id;
+  }
+  if (obj.label !== undefined && obj.text === undefined) {
+    obj.text = obj.label;
+    delete obj.label;
+  }
+  if (obj.kind !== undefined && obj.event === undefined) {
+    obj.event = obj.kind;
+    delete obj.kind;
+  }
+  if (obj.number !== undefined && obj.pr === undefined) {
+    obj.pr = obj.number;
+    delete obj.number;
+  }
+  if (obj.prNumber !== undefined && obj.pr === undefined) {
+    obj.pr = obj.prNumber;
+    delete obj.prNumber;
+  }
+  if (obj.conversationId !== undefined && obj.sessionId === undefined) {
+    obj.sessionId = obj.conversationId;
+    delete obj.conversationId;
+  }
+  if (typeof obj.pr === 'string' && /^\d+$/u.test(obj.pr.trim())) {
+    obj.pr = Number(obj.pr.trim());
+  }
+  for (const key of ['text', 'event', 'repo', 'tag', 'sessionId']) {
+    if (typeof obj[key] === 'string') {
+      const trimmed = (obj[key] as string).trim();
+      if (trimmed) obj[key] = trimmed;
+      else delete obj[key];
+    } else if (obj[key] === null || obj[key] === undefined) {
+      delete obj[key];
+    }
+  }
+  return obj;
+}
+
+function normalizeTodoWaitingOn(raw: unknown): unknown {
+  if (raw === null || raw === undefined) return raw;
+  if (typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const obj = { ...(raw as Record<string, unknown>) };
+  if (typeof obj.question === 'string') obj.question = obj.question.trim();
+  if (Array.isArray(obj.options)) {
+    const cleaned = obj.options
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .map((item) => item.trim());
+    if (cleaned.length > 0) obj.options = cleaned;
+    else delete obj.options;
+  } else if (obj.options === null || obj.options === undefined) {
+    delete obj.options;
+  }
+  return obj;
+}
+
 /** schema 校验前归一化：别名键、snake_case、数字与布尔转类型、去空白、null / 空串删除 */
 export function normalizeSecretaryParams(op: SecretaryOp, raw: unknown): unknown {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
@@ -452,6 +591,16 @@ export function normalizeSecretaryParams(op: SecretaryOp, raw: unknown): unknown
   for (const key of spec.keys) {
     const snake = snakeCase(key);
     if (snake !== key) take(snake, key);
+  }
+  if (op === 'todo_triage' && params.until !== undefined) {
+    params.until = normalizeEpochMs(params.until);
+  }
+  if (
+    (op === 'todo_item_add' || op === 'todo_item_update') &&
+    params.dueAt !== undefined &&
+    params.dueAt !== null
+  ) {
+    params.dueAt = normalizeEpochMs(params.dueAt);
   }
   for (const key of spec.numbers ?? []) {
     const value = params[key];
@@ -471,12 +620,18 @@ export function normalizeSecretaryParams(op: SecretaryOp, raw: unknown): unknown
     const value = params[key];
     if (typeof value === 'string') params[key] = value.trim();
   }
+  if (op === 'todo_item_add' || op === 'todo_item_update' || op === 'todo_triage') {
+    if ('waitFor' in params) params.waitFor = normalizeTodoWaitFor(params.waitFor);
+    if ('waitingOn' in params) params.waitingOn = normalizeTodoWaitingOn(params.waitingOn);
+  }
   // 这几个列表的空白条目没有语义（Main 本来就跳过），丢掉；丢完为空下面按没传删键，免得被 minItems / minLength 整次拒绝。
   // ids 丢空后 Main 报「缺 ids」，不会变成全部；visibleProjectIds 这类空数组有含义的不在此列
-  for (const key of ['attachments', 'ids', 'after']) {
+  for (const key of ['attachments', 'ids', 'after', 'options']) {
     const value = params[key];
     if (!spec.keys.includes(key) || !Array.isArray(value)) continue;
-    const kept = value.filter((entry: unknown) => typeof entry !== 'string' || entry.trim() !== '');
+    const kept = value
+      .filter((entry: unknown) => typeof entry !== 'string' || entry.trim() !== '')
+      .map((entry: unknown) => (typeof entry === 'string' ? entry.trim() : entry));
     params[key] = kept.length > 0 ? kept : undefined;
   }
   const nullable = new Set(spec.nullable ?? []);
@@ -1121,7 +1276,7 @@ const SCHEMAS: Record<
   },
   todo_item_add: {
     description:
-      'Add an item to the todo column of the secretary board. Keep text as a short one-line title; put background, paths, or requirements in detail.',
+      'Add an item to the todo column of the secretary board. Keep text as a short one-line title; put background, paths, or requirements in detail. Optionally attach dueAt, waitFor (external event trigger) or waitingOn (needs user decision).',
     parameters: object(
       {
         text: {
@@ -1139,13 +1294,72 @@ const SCHEMAS: Record<
         },
         dueAt: { type: 'integer', minimum: 0, description: 'Optional due time, epoch ms' },
         projectId: id('Optional project this todo belongs to'),
+        waitFor: {
+          type: 'object',
+          description:
+            'Optional wait condition or event trigger (pr_merged, ci_passed, release, session_end).',
+          properties: {
+            text: {
+              type: 'string',
+              minLength: 1,
+              maxLength: TODO_WAIT_TEXT_MAX,
+              description: 'Human-readable description of what is being waited on',
+            },
+            event: {
+              type: 'string',
+              enum: ['pr_merged', 'ci_passed', 'release', 'session_end'],
+              description: 'Optional machine-checkable event type',
+            },
+            repo: {
+              type: 'string',
+              minLength: 3,
+              maxLength: 200,
+              description:
+                'GitHub owner/repo for pr_merged, ci_passed or release (inferred from projectId if omitted)',
+            },
+            pr: {
+              type: 'integer',
+              minimum: 1,
+              description: 'Pull request number for pr_merged or ci_passed',
+            },
+            tag: {
+              type: 'string',
+              minLength: 1,
+              maxLength: 120,
+              description: 'Optional tag name for release; omit to wait for the next release',
+            },
+            sessionId: id('Target session conversationId for session_end'),
+          },
+          additionalProperties: false,
+        },
+        waitingOn: {
+          type: 'object',
+          description:
+            'Optional: mark this todo as waiting on a user decision (moves it into Needs You).',
+          properties: {
+            question: {
+              type: 'string',
+              minLength: 1,
+              maxLength: TODO_QUESTION_MAX,
+              description: 'Clear question for the user to decide',
+            },
+            options: {
+              type: 'array',
+              maxItems: TODO_OPTIONS_MAX,
+              items: { type: 'string', minLength: 1, maxLength: TODO_OPTION_MAX },
+              description: 'Optional 1-4 concise choices',
+            },
+          },
+          required: ['question'],
+          additionalProperties: false,
+        },
       },
       ['text']
     ),
   },
   todo_item_update: {
     description:
-      'Update or complete a todo item. Pass null for detail, dueAt or projectId to clear them.',
+      'Update or complete a todo item. Pass null for detail, dueAt, projectId, waitFor or waitingOn to clear them. Use todo_triage (not todo_item_update) when performing sweep dispositions.',
     parameters: object(
       {
         todoId: id('Todo id'),
@@ -1170,6 +1384,46 @@ const SCHEMAS: Record<
           anyOf: [id('Move the todo to this project'), { type: 'null' }],
           description: 'Move the todo to this project, or null to unassign',
         },
+        waitFor: {
+          anyOf: [
+            {
+              type: 'object',
+              properties: {
+                text: { type: 'string', minLength: 1, maxLength: TODO_WAIT_TEXT_MAX },
+                event: {
+                  type: 'string',
+                  enum: ['pr_merged', 'ci_passed', 'release', 'session_end'],
+                },
+                repo: { type: 'string', minLength: 3, maxLength: 200 },
+                pr: { type: 'integer', minimum: 1 },
+                tag: { type: 'string', minLength: 1, maxLength: 120 },
+                sessionId: id('Target session conversationId for session_end'),
+              },
+              additionalProperties: false,
+            },
+            { type: 'null' },
+          ],
+          description: 'Update waitFor condition/event, or null to clear',
+        },
+        waitingOn: {
+          anyOf: [
+            {
+              type: 'object',
+              properties: {
+                question: { type: 'string', minLength: 1, maxLength: TODO_QUESTION_MAX },
+                options: {
+                  type: 'array',
+                  maxItems: TODO_OPTIONS_MAX,
+                  items: { type: 'string', minLength: 1, maxLength: TODO_OPTION_MAX },
+                },
+              },
+              required: ['question'],
+              additionalProperties: false,
+            },
+            { type: 'null' },
+          ],
+          description: 'Update waitingOn user decision, or null to clear',
+        },
         done: { type: 'boolean' },
       },
       ['todoId']
@@ -1186,7 +1440,7 @@ const SCHEMAS: Record<
   },
   todo_item_dispatch: {
     description:
-      'Turn a todo item into a dispatched session. It runs right away like session_create, with the same optional goal (defaults to the todo text), checkout / baseRef / branch to pin the base, after to wait for other sessions, presetId and model. The first message uses the prompt you pass verbatim (with the todo text appended as background if not already included) and never injects default push or merge restrictions. Over the dispatch limit it is queued the same way as session_create (status "queued" with a position).',
+      'Turn a todo item into a dispatched session. It runs right away like session_create, with the same optional goal (defaults to the todo text), checkout / baseRef / branch to pin the base, after to wait for other sessions, presetId and model. The first message uses the prompt you pass verbatim (with the todo text appended as background if not already included) and never injects default push or merge restrictions. Over the dispatch limit it is queued the same way as session_create (status "queued" with a position). Pass triageNote (and sweepBatchId during a sweep) to record why it was dispatched.',
     parameters: object(
       {
         todoId: id('Todo id'),
@@ -1226,8 +1480,87 @@ const SCHEMAS: Record<
         ...BASE_PARAMS,
         after: AFTER_PARAM,
         attachments: DISPATCH_ATTACHMENTS,
+        triageNote: {
+          type: 'string',
+          minLength: 1,
+          maxLength: TODO_NOTE_MAX,
+          description: 'Optional one-line note explaining why this todo is dispatched now',
+        },
+        sweepBatchId: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 120,
+          description: 'Optional batch id from the current todo-sweep prompt',
+        },
       },
       ['todoId']
+    ),
+  },
+  todo_triage: {
+    description:
+      'Record a structured disposition for a todo item: "defer" (requires waitText + until within 30 days, optional waitFor event; the 3rd consecutive defer is automatically escalated to ask_user by the host), "obsolete" (soft-closes as done with undo support), or "ask_user" (moves into Needs You and notifies the user). To dispatch a todo, call todo_item_dispatch instead.',
+    parameters: object(
+      {
+        todoId: id('Todo id'),
+        outcome: {
+          type: 'string',
+          enum: ['defer', 'obsolete', 'ask_user'],
+          description: 'Structured disposition outcome',
+        },
+        note: {
+          type: 'string',
+          minLength: 1,
+          maxLength: TODO_NOTE_MAX,
+          description: 'Concise one-line explanation recorded in the triage log',
+        },
+        waitText: {
+          type: 'string',
+          minLength: 1,
+          maxLength: TODO_WAIT_TEXT_MAX,
+          description: 'Required for defer: human-readable condition being waited on',
+        },
+        until: {
+          type: 'integer',
+          minimum: 0,
+          description: 'Required for defer: latest deadline (epoch ms, must be within 30 days)',
+        },
+        waitFor: {
+          type: 'object',
+          description:
+            'Optional for defer: machine-checkable event (pr_merged, ci_passed, release, session_end)',
+          properties: {
+            text: { type: 'string', minLength: 1, maxLength: TODO_WAIT_TEXT_MAX },
+            event: {
+              type: 'string',
+              enum: ['pr_merged', 'ci_passed', 'release', 'session_end'],
+            },
+            repo: { type: 'string', minLength: 3, maxLength: 200 },
+            pr: { type: 'integer', minimum: 1 },
+            tag: { type: 'string', minLength: 1, maxLength: 120 },
+            sessionId: id('Target session conversationId for session_end'),
+          },
+          additionalProperties: false,
+        },
+        question: {
+          type: 'string',
+          minLength: 1,
+          maxLength: TODO_QUESTION_MAX,
+          description: 'Required for ask_user: concise question for the user to decide',
+        },
+        options: {
+          type: 'array',
+          maxItems: TODO_OPTIONS_MAX,
+          items: { type: 'string', minLength: 1, maxLength: TODO_OPTION_MAX },
+          description: 'Optional for ask_user: up to 4 concise button options',
+        },
+        sweepBatchId: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 120,
+          description: 'Optional batch id from the current todo-sweep prompt',
+        },
+      },
+      ['todoId', 'outcome', 'note']
     ),
   },
   schedule_add: {
@@ -1689,9 +2022,10 @@ export function createSecretaryTools(
       prepareArguments: ((raw: unknown) =>
         normalizeSecretaryParams(op, raw)) as ToolDefinition['prepareArguments'],
       async execute(_toolCallId, params, signal) {
+        let normalized: unknown;
         try {
-          const normalized = normalizeSecretaryParams(op, params);
-          const result = await invoker.invoke(op, normalized, signal);
+          normalized = normalizeSecretaryParams(op, params);
+          const result = await invoker.invoke(op, normalized, signal, secretaryOpWaitMs(op));
           if (op === 'image_view') {
             const image = imageViewContent(result);
             if (image)
@@ -1717,6 +2051,25 @@ export function createSecretaryTools(
             details: undefined,
           };
         } catch (error) {
+          if (error instanceof ActionTimeoutError && SECRETARY_CREATE_OPS.has(op)) {
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({
+                    status: 'creating',
+                    requestId: secretaryRequestKey(op, normalized),
+                    note:
+                      'The host is still creating the session; this is not a failure. ' +
+                      'Call this tool again with exactly the same arguments to get the result ' +
+                      '(it joins this request and never creates a second session), ' +
+                      'or look for it in session_list.',
+                  }),
+                },
+              ],
+              details: undefined,
+            };
+          }
           return {
             content: [
               { type: 'text', text: error instanceof Error ? error.message : String(error) },

@@ -499,3 +499,138 @@ describe('SessionSupervisor secretary trusted plugin approval', () => {
     expect(invoked(events)).toBe(true);
   });
 });
+
+// 回归：确认 skill/tool/profile 提案后的仅空闲释放绝不能打断刚刚提交的 prompt（避免 Request aborted + parent-ended）
+describe('SessionSupervisor release-parent ifIdle', () => {
+  beforeEach(() => {
+    mocks.sessions.length = 0;
+    mocks.loaderOptions.length = 0;
+    mocks.createAgentSession.mockReset();
+    mocks.mcpToolsFor.mockReset().mockResolvedValue([]);
+    mocks.mcpResolve.mockReset();
+  });
+
+  it('prompt 刚提交尚未收口时，ifIdle 释放绝不 abort 或销毁，等空闲后再释放', async () => {
+    const listeners: Array<(event: Record<string, unknown>) => void> = [];
+    const promptDeferred = Promise.withResolvers<void>();
+    mocks.createAgentSession.mockImplementation(async (options: Record<string, unknown>) => {
+      const base = session(options);
+      const value = {
+        ...base,
+        pendingMessageCount: 0,
+        subscribe: vi.fn((listener: (event: Record<string, unknown>) => void) => {
+          listeners.push(listener);
+          return () => undefined;
+        }),
+        prompt: vi.fn(
+          async (_text: string, opts?: { preflightResult?: (disposition: string) => void }) => {
+            opts?.preflightResult?.('started');
+            await promptDeferred.promise;
+          }
+        ),
+      };
+      mocks.sessions[mocks.sessions.length - 1] = value;
+      return { session: value };
+    });
+
+    const events: AgentWorkerEvent[] = [];
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: path.join(tmpdir(), 'enso-secretary-agent'),
+      sessionDir: path.join(tmpdir(), 'enso-secretary-sessions'),
+    });
+    try {
+      supervisor.handleCommand({
+        type: 'spawn-parent',
+        identity: parent,
+        cwd: '/workspace',
+        model,
+        secretaryMode: true,
+      });
+      await waitFor(events, 'parent-ready');
+      const live = mocks.sessions[0] as ReturnType<typeof session>;
+
+      // prompt 发出后即使 agent_start 还没回流（status 仍为 idle），currentTurnId 已置位
+      supervisor.handleCommand({
+        type: 'prompt',
+        identity: parent,
+        text: 'hello',
+        deliveryId: 'd-1',
+      });
+      supervisor.handleCommand({
+        type: 'release-parent',
+        identity: parent,
+        ifIdle: true,
+        requestId: 'rel-busy',
+      });
+      await waitFor(events, 'parent-release-result');
+
+      expect(live.abort).not.toHaveBeenCalled();
+      expect(live.dispose).not.toHaveBeenCalled();
+      expect(events.some((event) => event.type === 'parent-ended')).toBe(false);
+      expect(
+        events.find(
+          (event) => event.type === 'parent-release-result' && event.requestId === 'rel-busy'
+        )
+      ).toEqual({
+        type: 'parent-release-result',
+        identity: parent,
+        requestId: 'rel-busy',
+        released: false,
+      });
+
+      // 本轮正常收口后，再发 ifIdle 释放即可安全销毁，并先发 parent-ended 再发结果
+      for (const listener of listeners) {
+        listener({ type: 'agent_start' });
+        listener({ type: 'agent_end', willRetry: false });
+        listener({ type: 'agent_settled' });
+      }
+      promptDeferred.resolve();
+      await waitFor(events, 'turn-completed');
+
+      supervisor.handleCommand({
+        type: 'release-parent',
+        identity: parent,
+        ifIdle: true,
+        requestId: 'rel-idle',
+      });
+      await waitFor(events, 'parent-ended');
+      await settle();
+
+      const endedIndex = events.findIndex((event) => event.type === 'parent-ended');
+      const resultIndex = events.findIndex(
+        (event) => event.type === 'parent-release-result' && event.requestId === 'rel-idle'
+      );
+      expect(endedIndex).toBeGreaterThan(-1);
+      expect(resultIndex).toBeGreaterThan(endedIndex);
+      expect(events[resultIndex]).toEqual({
+        type: 'parent-release-result',
+        identity: parent,
+        requestId: 'rel-idle',
+        released: true,
+      });
+
+      // 已释放的会话再收 ifIdle 释放：幂等返回 released=true，不报错
+      supervisor.handleCommand({
+        type: 'release-parent',
+        identity: parent,
+        ifIdle: true,
+        requestId: 'rel-gone',
+      });
+      await settle();
+      expect(
+        events.find(
+          (event) => event.type === 'parent-release-result' && event.requestId === 'rel-gone'
+        )
+      ).toEqual({
+        type: 'parent-release-result',
+        identity: parent,
+        requestId: 'rel-gone',
+        released: true,
+      });
+    } finally {
+      promptDeferred.resolve();
+      await supervisor.shutdown();
+    }
+  });
+});

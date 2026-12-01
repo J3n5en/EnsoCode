@@ -3,13 +3,15 @@
  *
  * 边界：
  * - 分支：只碰 feat/ fix/ chore/ 前缀、且已经合进 feat/secretary-agent 或 main 的
- *   （祖先关系，或 GitHub 上已合并 PR 的 head 正是分支 tip，即 squash 合并）；
+ *   （祖先关系，或分支 tip 能从 GitHub 上合进基线的已合并 PR head 走到，即 squash 合并；
+ *   本地比 PR 多出提交的不算）；
  *   基线分支、当前检出的分支、任何 worktree 正在用的分支都不列也不删。
  * - worktree：只碰会话 worktree 根下的，删之前先确认没有未提交改动（半删残局例外，见
  *   worktreeState）；删除是先改名进 `<根>/.trash` 再注销登记，空间后台释放，不会删到一半。
  * - 会话：只归档，不删除。
  *
  * 性能：一个仓库只跑固定几条 git（for-each-ref 批量判合入），du 放后台带缓存，
+ * gh 拉已合并 PR 也放后台：一次扫描只共用一份短等待，等不到就用上次的好结果；
  * 整体有期限，到点先返回已读完的部分；秘书工具调用的通用超时是 15 秒。
  */
 import { execFile } from 'node:child_process';
@@ -65,16 +67,21 @@ export const CLEANUP_MAX_ITEMS = 100;
 export const CLEANUP_SUMMARY_PER_KIND = 5;
 /** 精简模式正文上限（JSON 字符数）：秘书没有 read/grep，超了就是读不到的回执 */
 export const CLEANUP_SUMMARY_MAX_CHARS = 2000;
-/** detail 模式每页条数与正文上限 */
+/**
+ * detail 模式每页条数与正文上限（UTF-8 字节）。上限按工具结果的内联预算（32KB，
+ * 超了外置成秘书读不到的 artifact）留余量定，要容得下 20 条完整行加二十个仓库的警告
+ */
 export const CLEANUP_DETAIL_PAGE_SIZE = 20;
-export const CLEANUP_DETAIL_MAX_CHARS = 4000;
+export const CLEANUP_DETAIL_MAX_BYTES = 24 * 1024;
 /** 名字上限：一条超长标题不能吃掉整页预算 */
 export const CLEANUP_NAME_MAX = 60;
 
-/** 扫描整体期限：要明显短于秘书工具调用的 15 秒通用超时 */
+/** 扫描整体期限：要明显短于 worker 等 cleanup_list 的上限（secretaryOpWaitMs） */
 export const CLEANUP_SCAN_DEADLINE_MS = 10_000;
 /** cleanup_list 最多等 du 这么久，没算完的在后台继续、下次再列 */
 export const CLEANUP_SIZE_BUDGET_MS = 1_500;
+/** 一次扫描最多等 gh 刷新已合并 PR 这么久（所有仓库共用），没拉完的在后台继续 */
+export const CLEANUP_PULLS_BUDGET_MS = 2_000;
 /** 同时跑的仓库读取与 du 数 */
 export const CLEANUP_CONCURRENCY = 4;
 /** 扫描结果复用多久：cleanup_apply 紧跟 cleanup_list 时不再重扫 */
@@ -98,10 +105,17 @@ export const branchItemId = (repoPath: string, branch: string): string =>
 export const worktreeItemId = (target: string): string => `worktree${SEP}${target}`;
 export const sessionItemId = (conversationId: string): string => `session${SEP}${conversationId}`;
 
-/** GitHub 上已合并的一条 PR：head 提交号与合入的基线 */
+/** GitHub 上已合并的一条 PR：合并时的 head 提交号与合入的基线 */
 export interface MergedPull {
   headRefOid: string;
   baseRefName: string;
+}
+
+/** 当下手里的已合并 PR：pulls 是最近一次拉成功的结果，一次都没成功是 null */
+export interface MergedPullsSnapshot {
+  pulls: readonly MergedPull[] | null;
+  /** 后台还在拉 */
+  fetching: boolean;
 }
 
 export interface CleanupPorts {
@@ -111,8 +125,11 @@ export interface CleanupPorts {
   worktreeRoots(): string[];
   /** du 估算的目录占用；失败返回 null */
   size(target: string): Promise<number | null>;
-  /** 仓库在 GitHub 上已合并的 PR，squash 合并靠它认；gh 不可用返回 null */
-  mergedPulls(repoRoot: string): Promise<readonly MergedPull[] | null>;
+  /**
+   * 仓库在 GitHub 上已合并的 PR，squash 合并靠它认。刷新最多等到 wait 落定，
+   * 等不到就给上一次的好结果，刷新在后台继续
+   */
+  mergedPulls(repoRoot: string, wait: Promise<void>): Promise<MergedPullsSnapshot>;
   projects(): MaybePromise<readonly ProjectAuthority[]>;
   rows(): MaybePromise<Record<string, Record<string, unknown>>>;
   dispatchFile(): MaybePromise<SecretaryDispatchFile>;
@@ -141,8 +158,8 @@ export interface CleanupRepo {
   /** 所有本地分支（不限前缀）的合入基线与最后提交时间，worktree 的分支也从这里查 */
   merged: Map<string, string[]>;
   lastActivity: Map<string, number>;
-  /** gh 不可用：squash 合并的分支这次认不出来 */
-  pullsUnknown: boolean;
+  /** 已合并 PR 的状况：不是 ready 时 squash 合并的分支这次认不出来 */
+  pulls: 'ready' | 'fetching' | 'unavailable';
 }
 
 async function gitOut(
@@ -164,11 +181,13 @@ const headName = (ref: string): string | null =>
  */
 export async function readCleanupRepo(
   ports: CleanupPorts,
-  root: string
+  root: string,
+  /** 最多等 gh 刷新到它落定；缺省不等，直接用手里的 */
+  pullsWait: Promise<void> = Promise.resolve()
 ): Promise<CleanupRepo | null> {
   const top = await gitOut(ports, root, ['rev-parse', '--show-toplevel']);
   if (!top) return null;
-  const [currentRaw, refsRaw, worktreeRaw, pulls, originHeadRaw] = await Promise.all([
+  const [currentRaw, refsRaw, worktreeRaw, snapshot, originHeadRaw] = await Promise.all([
     gitOut(ports, top, ['rev-parse', '--abbrev-ref', 'HEAD']),
     gitOut(ports, top, [
       'for-each-ref',
@@ -176,7 +195,9 @@ export async function readCleanupRepo(
       HEADS,
     ]),
     gitOut(ports, top, ['worktree', 'list', '--porcelain']),
-    ports.mergedPulls(top).catch(() => null),
+    ports
+      .mergedPulls(top, pullsWait)
+      .catch((): MergedPullsSnapshot => ({ pulls: null, fetching: false })),
     gitOut(ports, top, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']),
   ]);
   const detectedDefault = originHeadRaw?.trim().replace(/^origin\//u, '') || null;
@@ -207,21 +228,13 @@ export async function readCleanupRepo(
     if (!tips.has(base) || raw === null || raw === undefined) return;
     ancestry.set(base, new Set(raw.split('\n').map((line) => headName(line.trim()) ?? '')));
   });
-  // squash 合并：PR 合进基线时的 head 就是分支现在的 tip，分支内容已经全在基线里；
-  // 合并后又提交过的 tip 对不上，照旧算没合入
-  const squashed = new Map<string, Set<string>>();
-  for (const pull of pulls ?? []) {
-    if (!ancestry.has(pull.baseRefName)) continue;
-    const bases = squashed.get(pull.headRefOid) ?? new Set<string>();
-    bases.add(pull.baseRefName);
-    squashed.set(pull.headRefOid, bases);
-  }
+  const squashed = await reachableFromPulls(ports, top, snapshot.pulls ?? [], baseBranches);
   const merged = new Map<string, string[]>();
-  for (const [name, oid] of tips)
+  for (const name of tips.keys())
     merged.set(
       name,
-      [...ancestry.keys()].filter(
-        (base) => base !== name && (ancestry.get(base)?.has(name) || squashed.get(oid)?.has(base))
+      baseBranches.filter(
+        (base) => base !== name && (ancestry.get(base)?.has(name) || squashed.get(base)?.has(name))
       )
     );
   const branches: CleanupRepo['branches'] = [];
@@ -247,8 +260,72 @@ export async function readCleanupRepo(
     worktrees,
     merged,
     lastActivity,
-    pullsUnknown: pulls === null,
+    pulls: snapshot.pulls ? 'ready' : snapshot.fetching ? 'fetching' : 'unavailable',
   };
+}
+
+/** 一条 git 命令最多带这么多个提交号：Windows 命令行上限约 32K 字符 */
+const PULL_HEADS_PER_CALL = 300;
+
+const chunks = <T>(values: readonly T[], size: number): T[][] =>
+  Array.from({ length: Math.ceil(values.length / size) }, (_, index) =>
+    values.slice(index * size, (index + 1) * size)
+  );
+
+/**
+ * squash 合并：本地分支 tip 能从某个合进基线的已合并 PR head 走到（tip 就是 head，或合并前
+ * 远端又推过提交），分支上的提交就都在那次合并里。本地比 PR 多出提交的走不到，照旧算没合入。
+ * 基线以 GitHub 为准，本地没检出这个基线也认；合进别的分支的 PR 不算。
+ * 返回 基线 → 能走到的本地分支。git 调用数只随 PR 数分批增长，不随分支数增长。
+ */
+async function reachableFromPulls(
+  ports: CleanupPorts,
+  top: string,
+  pulls: readonly MergedPull[],
+  baseBranches: readonly string[]
+): Promise<Map<string, Set<string>>> {
+  const headsByBase = new Map<string, Set<string>>();
+  for (const pull of pulls) {
+    if (!baseBranches.includes(pull.baseRefName)) continue;
+    headsByBase.set(
+      pull.baseRefName,
+      (headsByBase.get(pull.baseRefName) ?? new Set<string>()).add(pull.headRefOid)
+    );
+  }
+  const reachable = new Map<string, Set<string>>();
+  if (headsByBase.size === 0) return reachable;
+  // 没 fetch 过的 PR head 本地没有，--merged 遇到不存在的提交整条报错：先筛出本地有的
+  const allHeads = [...new Set([...headsByBase.values()].flatMap((heads) => [...heads]))];
+  const present = new Set<string>();
+  for (const batch of await Promise.all(
+    chunks(allHeads, PULL_HEADS_PER_CALL).map((heads) =>
+      gitOut(ports, top, ['rev-list', '--no-walk', '--ignore-missing', ...heads])
+    )
+  ))
+    for (const line of batch?.split('\n') ?? []) if (line.trim()) present.add(line.trim());
+  await Promise.all(
+    [...headsByBase].flatMap(([base, heads]) =>
+      // 多个 --merged 是「能从其中任一个走到」，分批取并集等价
+      chunks(
+        [...heads].filter((head) => present.has(head)),
+        PULL_HEADS_PER_CALL
+      ).map(async (batch) => {
+        const raw = await gitOut(ports, top, [
+          'for-each-ref',
+          '--format=%(refname)',
+          ...batch.map((head) => `--merged=${head}`),
+          HEADS,
+        ]);
+        const names = reachable.get(base) ?? new Set<string>();
+        for (const line of raw?.split('\n') ?? []) {
+          const name = headName(line.trim());
+          if (name) names.add(name);
+        }
+        reachable.set(base, names);
+      })
+    )
+  );
+  return reachable;
 }
 
 function isUnderRoot(target: string, root: string): boolean {
@@ -299,6 +376,10 @@ export interface CleanupScanOptions {
   deadlineMs?: number;
   /** 最多等 du 这么久；false 表示这次不算占用 */
   sizeBudgetMs?: number | false;
+  /** 最多等 gh 刷新已合并 PR 这么久，所有仓库共用一份 */
+  pullsBudgetMs?: number;
+  /** 只扫这个项目：别的仓库不读、不拉 gh，会话也只收它的 */
+  projectId?: string;
 }
 
 export interface CleanupScan {
@@ -307,6 +388,8 @@ export interface CleanupScan {
   incomplete: string[];
   /** 这次没拿到占用的可清理 worktree 数 */
   sizesPending: number;
+  /** 有仓库这次没拿到已合并 PR：squash 合并的分支没认出来，扫描不复用 */
+  pullsMissing: boolean;
   warnings: string[];
 }
 
@@ -380,16 +463,22 @@ export async function scanCleanup(
 ): Promise<CleanupScan> {
   const now = ports.now();
   const projects = (await ports.projects()).filter(
-    (project) => project.state === 'active' && (project.kind ?? 'local') === 'local'
+    (project) =>
+      project.state === 'active' &&
+      (project.kind ?? 'local') === 'local' &&
+      (!options.projectId || project.projectId === options.projectId)
   );
   const roots = ports.worktreeRoots();
   const deadline = timer(options.deadlineMs ?? CLEANUP_SCAN_DEADLINE_MS);
+  // 从扫描开始算的一份：每个仓库各等一份会随项目数叠加
+  const pullsBudget = timer(options.pullsBudgetMs ?? CLEANUP_PULLS_BUDGET_MS);
   const items: CleanupItem[] = [];
   const incomplete: string[] = [];
   const warnings: string[] = [];
+  let pullsMissing = false;
   try {
     const readProject = async (project: ProjectAuthority) => {
-      const repo = await readCleanupRepo(ports, project.canonicalPath);
+      const repo = await readCleanupRepo(ports, project.canonicalPath, pullsBudget.promise);
       if (!repo) return null;
       const resolved = await Promise.all(
         repo.worktrees.map((worktree) => ports.realpath(worktree.path))
@@ -414,13 +503,19 @@ export async function scanCleanup(
       }
       if (!entry) return;
       items.push(...entry.items);
-      if (entry.repo.pullsUnknown)
+      if (entry.repo.pulls !== 'ready') pullsMissing = true;
+      if (entry.repo.pulls === 'fetching')
         warnings.push(
-          `GitHub merged PRs unavailable for ${entry.repo.root}: squash-merged branches show as not-merged`
+          `GitHub merged PRs unavailable for ${entry.repo.root} yet: still being fetched in the background, squash-merged branches show as not-merged for now. Call cleanup_list again in a moment.`
+        );
+      if (entry.repo.pulls === 'unavailable')
+        warnings.push(
+          `GitHub merged PRs unavailable for ${entry.repo.root}: gh failed and is retried on the next cleanup_list, squash-merged branches show as not-merged`
         );
     });
   } finally {
     deadline.clear();
+    pullsBudget.clear();
   }
   if (incomplete.length > 0)
     warnings.push(
@@ -444,7 +539,7 @@ export async function scanCleanup(
   }
   const sizesPending = sizeTargets.length - measured;
   items.push(...(await collectCleanupSessions(ports, projects, now)));
-  return { items, incomplete, sizesPending, warnings };
+  return { items, incomplete, sizesPending, pullsMissing, warnings };
 }
 
 export async function collectCleanupItems(
@@ -589,11 +684,14 @@ export function cleanupDetailPage(
   const pages = (size: number) => Math.max(1, Math.ceil(items.length / size));
   const fits = (size: number): boolean => {
     for (let index = 1; index <= pages(size); index += 1)
-      if (JSON.stringify(detailPage(items, index, size, notes)).length > CLEANUP_DETAIL_MAX_CHARS)
+      if (
+        Buffer.byteLength(JSON.stringify(detailPage(items, index, size, notes))) >
+        CLEANUP_DETAIL_MAX_BYTES
+      )
         return false;
     return true;
   };
-  let pageSize = Math.min(CLEANUP_DETAIL_PAGE_SIZE, Math.max(1, items.length));
+  let pageSize = CLEANUP_DETAIL_PAGE_SIZE;
   while (pageSize > 1 && !fits(pageSize)) pageSize -= 1;
   return detailPage(items, page, pageSize, notes);
 }
@@ -664,7 +762,7 @@ export async function selectAllCleanupItems(
   projectId = '',
   scan?: CleanupScan
 ): Promise<CleanupSelectionResult> {
-  const current = scan ?? (await scanCleanup(ports, { sizeBudgetMs: false }));
+  const current = scan ?? (await scanCleanup(ports, { sizeBudgetMs: false, projectId }));
   // 复用的扫描快照里没有之后才开始跑的会话：按现在的占用再判一次
   await markBusyWorktrees(ports, current.items);
   const items = current.items.filter(
@@ -969,6 +1067,7 @@ function parseIds(value: unknown): string[] {
 export interface CleanupHandlerOptions {
   scanDeadlineMs?: number;
   sizeBudgetMs?: number;
+  pullsBudgetMs?: number;
 }
 
 export function createSecretaryCleanupHandlers(
@@ -979,24 +1078,29 @@ export function createSecretaryCleanupHandlers(
   cleanup_apply: SecretaryOpHandler;
 } {
   // 最近一次完整扫描：cleanup_apply 紧跟 cleanup_list 时直接用它，不重扫。
-  // 复用只影响确认卡上的清单，真正删除前 applyCleanup 仍按事实重新校验
-  let cached: { at: number; epoch: number; scan: CleanupScan } | null = null;
-  const fresh = (needSizes: boolean): CleanupScan | null => {
+  // 复用只影响确认卡上的清单，真正删除前 applyCleanup 仍按事实重新校验。
+  // projectId 是这次扫描的范围，空串表示全部项目：全量扫描能给单个项目复用，反过来不行
+  let cached: { at: number; epoch: number; projectId: string; scan: CleanupScan } | null = null;
+  const fresh = (needSizes: boolean, projectId: string): CleanupScan | null => {
     if (!cached || cached.epoch !== cleanupEpoch) return null;
+    if (cached.projectId && cached.projectId !== projectId) return null;
     if (ports.now() - cached.at > CLEANUP_SCAN_TTL_MS) return null;
     if (cached.scan.incomplete.length > 0) return null;
+    if (cached.scan.pullsMissing) return null;
     if (needSizes && cached.scan.sizesPending > 0) return null;
     return cached.scan;
   };
-  const scan = async (needSizes: boolean): Promise<CleanupScan> => {
-    const reused = fresh(needSizes);
+  const scan = async (needSizes: boolean, projectId: string): Promise<CleanupScan> => {
+    const reused = fresh(needSizes, projectId);
     if (reused) return reused;
     const epoch = cleanupEpoch;
     const result = await scanCleanup(ports, {
       ...(options.scanDeadlineMs !== undefined ? { deadlineMs: options.scanDeadlineMs } : {}),
+      ...(options.pullsBudgetMs !== undefined ? { pullsBudgetMs: options.pullsBudgetMs } : {}),
       sizeBudgetMs: needSizes ? (options.sizeBudgetMs ?? CLEANUP_SIZE_BUDGET_MS) : false,
+      projectId,
     });
-    cached = { at: ports.now(), epoch, scan: result };
+    cached = { at: ports.now(), epoch, projectId, scan: result };
     return result;
   };
   return {
@@ -1010,7 +1114,7 @@ export function createSecretaryCleanupHandlers(
         };
       const detail = params.detail === true;
       const page = positiveInt(params.page) ?? 1;
-      const scanned = await scan(true);
+      const scanned = await scan(true, projectId);
       const items = scanned.items.filter(
         (item) =>
           (!projectId || item.projectId === projectId) &&
@@ -1039,7 +1143,9 @@ export function createSecretaryCleanupHandlers(
       const ids = parseIds(params.ids);
       // 空列表与超量不用扫就能拒
       const scanned =
-        all || (ids.length > 0 && ids.length <= CLEANUP_MAX_ITEMS) ? await scan(false) : undefined;
+        all || (ids.length > 0 && ids.length <= CLEANUP_MAX_ITEMS)
+          ? await scan(false, all ? projectId : '')
+          : undefined;
       const selection: CleanupSelectionResult = all
         ? await selectAllCleanupItems(ports, projectId, scanned)
         : await selectCleanupItems(ports, ids, scanned);
@@ -1136,7 +1242,7 @@ export const runDu = (target: string): Promise<number | null> =>
 
 /**
  * 按 key 缓存异步结果：同一个 key 正在算就共用，算完的按 ttl 留着。
- * du 与 gh 都慢，列清单时等不完的在后台继续，下一次直接取。
+ * du 慢，列清单时等不完的在后台继续，下一次直接取。
  */
 export function memoizeAsync<T>(
   run: (key: string) => Promise<T>,
@@ -1179,10 +1285,20 @@ export function parseMergedPulls(stdout: string): MergedPull[] | null {
   return pulls;
 }
 
-const GH_TIMEOUT_MS = 6_000;
+/** 后台拉一次的上限：首次全量七百多条 PR 要分页拉 6～10 秒 */
+const GH_TIMEOUT_MS = 20_000;
 const GH_PULL_LIMIT = 1000;
+/** 拉到的已合并 PR 这么久内算新鲜，不再问 gh */
+export const MERGED_PULLS_TTL_MS = 60_000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
-export const runMergedPulls = (repoRoot: string): Promise<MergedPull[] | null> =>
+/** sinceDay（UTC 的 YYYY-MM-DD）给了就只拉那天及以后合并的；失败返回 null */
+export type FetchMergedPulls = (
+  repoRoot: string,
+  sinceDay: string | null
+) => Promise<MergedPull[] | null>;
+
+export const runMergedPulls: FetchMergedPulls = (repoRoot, sinceDay) =>
   new Promise((resolve) => {
     execFile(
       'gh',
@@ -1195,6 +1311,7 @@ export const runMergedPulls = (repoRoot: string): Promise<MergedPull[] | null> =
         String(GH_PULL_LIMIT),
         '--json',
         'headRefOid,baseRefName',
+        ...(sinceDay ? ['--search', `merged:>=${sinceDay}`] : []),
       ],
       {
         cwd: repoRoot,
@@ -1206,6 +1323,59 @@ export const runMergedPulls = (repoRoot: string): Promise<MergedPull[] | null> =
       (error, stdout) => resolve(error ? null : parseMergedPulls(stdout))
     );
   });
+
+const samePull = (a: MergedPull, b: MergedPull): boolean =>
+  a.headRefOid === b.headRefOid && a.baseRefName === b.baseRefName;
+
+/**
+ * 已合并 PR 的进程级缓存，stale-while-revalidate：
+ * - 新鲜（上次成功同步在 ttl 内）直接给；
+ * - 否则起一次刷新（同一仓库同时只有一次），最多等到 wait 落定，等不到先给上一次的好结果；
+ * - 失败不缓存，保留上一次的好结果，下一次再试；
+ * - 有好结果后按上次同步日期往前一天增量拉（搜索索引有延迟），与缓存合并去重。
+ *   已合并的 PR 不会变回未合并，增量只会补新的。
+ */
+export function createMergedPullsCache(
+  fetch: FetchMergedPulls,
+  options: { ttlMs?: number; now?: () => number } = {}
+): CleanupPorts['mergedPulls'] {
+  const ttlMs = options.ttlMs ?? MERGED_PULLS_TTL_MS;
+  const now = options.now ?? Date.now;
+  const entries = new Map<
+    string,
+    { pulls: MergedPull[] | null; syncedAt: number; refresh: Promise<void> | null }
+  >();
+  return async (repoRoot, wait) => {
+    const entry = entries.get(repoRoot) ?? { pulls: null, syncedAt: 0, refresh: null };
+    entries.set(repoRoot, entry);
+    if (entry.pulls && now() - entry.syncedAt < ttlMs)
+      return { pulls: entry.pulls, fetching: false };
+    if (!entry.refresh) {
+      const startedAt = now();
+      const since = entry.pulls
+        ? new Date(entry.syncedAt - DAY_MS).toISOString().slice(0, 10)
+        : null;
+      entry.refresh = fetch(repoRoot, since)
+        .then(
+          (fetched) => {
+            if (!fetched) return;
+            const known = entry.pulls ?? [];
+            entry.pulls = [
+              ...known,
+              ...fetched.filter((pull) => !known.some((old) => samePull(old, pull))),
+            ];
+            entry.syncedAt = startedAt;
+          },
+          () => undefined
+        )
+        .finally(() => {
+          entry.refresh = null;
+        });
+    }
+    await Promise.race([entry.refresh, wait]);
+    return { pulls: entry.pulls, fetching: entry.refresh !== null };
+  };
+}
 
 /** 会话 worktree 根：与 image_view 同一处，加上应用自己托管的 worktree 目录 */
 export function defaultCleanupWorktreeRoots(managedRoot?: string, home = homedir()): string[] {
@@ -1298,9 +1468,7 @@ export function realCleanupPorts(
 
 // 进程级缓存：清单与执行用的端口各建一份，du 与 gh 的结果要共用
 const cachedDu = memoizeAsync(runDu, (size) => (size === null ? 60_000 : 10 * 60_000));
-const cachedMergedPulls = memoizeAsync(runMergedPulls, (pulls) =>
-  pulls === null ? 60_000 : 5 * 60_000
-);
+const cachedMergedPulls = createMergedPullsCache(runMergedPulls);
 
 export function cleanupHandlersFor(
   ctx: SecretaryContext,

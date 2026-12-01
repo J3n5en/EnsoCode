@@ -14,14 +14,17 @@ import {
   goalHeadline,
   type InjectedSegment,
   scheduleFolds,
+  scheduleTodoResultKind,
   splitInjectedBlocks,
   stripInjectedWrapperLines,
+  todoFolds,
   triggerFolds,
   updatesFold,
 } from '@shared/secretary/injectedBlocks';
 import { parseSecretaryUpdates, type SecretaryUpdateLine } from '@shared/secretary/updatesText';
 import { shellFailureHeadline } from '@shared/shellHints';
 import { parseSkillCommands, splitSkillBlocks } from '@shared/skillCommands';
+import { extractTaskIdFromLogText } from '@shared/taskLog';
 import {
   leadingTaskWrapUp,
   splitTaskWrapUpPrefix,
@@ -98,6 +101,7 @@ import {
   SecretaryProposalRow,
   secretaryProposalId,
 } from '@/components/secretary/SecretaryProposalRow';
+import { SecretaryTodoTriageSummary } from '@/components/secretary/SecretaryTodoTriageSummary';
 import { TelegramInboundCard } from '@/components/secretary/TelegramInboundCard';
 import type { SecretaryFaceModel } from '@/components/secretary/useSecretaryFace';
 import { useSecretaryFace } from '@/components/secretary/useSecretaryFace';
@@ -114,11 +118,12 @@ import { useOauthAccountEmails } from '@/hooks/useOauthAccountEmails';
 import { type TFunction, useI18n } from '@/i18n';
 import { diffCacheKey } from '@/lib/diffCacheKey';
 import { parseMcpToolName } from '@/lib/mcpToolName';
-import { addSidePanelChanges } from '@/lib/sidePanelDock';
-import { stripAnsi } from '@/lib/terminalText';
+import { addSidePanelChanges, openSidePanelTaskLog } from '@/lib/sidePanelDock';
+import { formatTerminalOutput, stripAnsi } from '@/lib/terminalText';
 import { usesToolCard } from '@/lib/toolCards';
 import { SUBAGENT_OP_LABEL_KEYS, TOOL_LABEL_KEYS, toolLabel } from '@/lib/toolLabels';
 import { cn } from '@/lib/utils';
+import { useSecretaryStore } from '@/stores/secretary';
 import { openSessionFromSecretary } from '@/stores/secretaryReturn';
 import { useSessionsStore } from '@/stores/sessions';
 import {
@@ -550,11 +555,13 @@ function FoldedInjectedCard({
   icon: Icon,
   title,
   body,
+  children,
 }: {
   enso: string;
   icon: typeof Bot;
   title: string;
   body: string;
+  children?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -569,18 +576,47 @@ function FoldedInjectedCard({
         <span className="min-w-0 flex-1 truncate">{title}</span>
       </button>
       {open && body && <p className="mt-1.5 whitespace-pre-wrap text-foreground">{body}</p>}
+      {children}
     </div>
   );
+}
+
+/**
+ * 这条时间线属于哪个秘书：按正在展示的会话所在的秘书隐藏项目找。
+ * 认不出（非秘书会话、清单未到且不是当前秘书）返回 undefined，由调用方回退当前秘书。
+ */
+function useTimelineSecretaryId(): string | undefined {
+  const host = useChatHost();
+  const projectId = useSessionsStore((state) =>
+    host ? undefined : displayedConversation(state)?.projectId
+  );
+  return useSecretaryStore((state) => {
+    if (!projectId) return undefined;
+    const listed = state.secretaries.find((entry) => entry.projectId === projectId)?.id;
+    if (listed) return listed;
+    return state.secretary.projectId === projectId
+      ? (state.secretary.secretaryId ?? undefined)
+      : undefined;
+  });
+}
+
+/** 日报 / 巡检卡下的处置清单：读写都落到这条时间线自己的秘书，而不是当前聚焦的秘书 */
+function TimelineTriageSummary({ batchId, at }: { batchId?: string; at?: number }) {
+  const secretaryId = useTimelineSecretaryId();
+  return <SecretaryTodoTriageSummary batchId={batchId} at={at} secretaryId={secretaryId} />;
 }
 
 function InjectedSegments({
   segments,
   searchQuery,
   activeNth,
+  at,
 }: {
   segments: InjectedSegment[];
   searchQuery: string;
   activeNth: number;
+  /** 这条注入消息自己的时间；日报卡没有批次号时按它圈出当天的处置项 */
+  at?: number;
 }) {
   const { t } = useI18n();
   return (
@@ -603,6 +639,7 @@ function InjectedSegments({
         if (segment.kind === 'schedule') {
           const folds = scheduleFolds(segment.raw);
           const cards = folds.length > 0 ? folds : [{ summary: '', body: '' }];
+          const todoResult = scheduleTodoResultKind(segment.raw);
           return (
             <Fragment key={key}>
               {cards.map((fold, foldIndex) => (
@@ -615,6 +652,33 @@ function InjectedSegments({
                     fold.summary
                       ? t('Scheduled: {{summary}}', { summary: fold.summary })
                       : t('Scheduled')
+                  }
+                  body={fold.body}
+                >
+                  {foldIndex === 0 && todoResult && (
+                    <TimelineTriageSummary
+                      batchId={todoResult.kind === 'todo-sweep' ? todoResult.batchId : undefined}
+                      at={at}
+                    />
+                  )}
+                </FoldedInjectedCard>
+              ))}
+            </Fragment>
+          );
+        }
+        if (segment.kind === 'todo') {
+          const folds = todoFolds(segment.raw);
+          const cards = folds.length > 0 ? folds : [{ summary: '', body: '' }];
+          return (
+            <Fragment key={key}>
+              {cards.map((fold, foldIndex) => (
+                <FoldedInjectedCard
+                  // biome-ignore lint/suspicious/noArrayIndexKey: 同一条注入消息里的待办事件顺序即身份
+                  key={foldIndex}
+                  enso="secretary-todo-card"
+                  icon={Zap}
+                  title={
+                    fold.summary ? t('To-do: {{summary}}', { summary: fold.summary }) : t('To-do')
                   }
                   body={fold.body}
                 />
@@ -1199,6 +1263,7 @@ function UserText({
   thumbnails = 0,
   align = 'end',
   hostTaskWrapUp = false,
+  at,
 }: {
   text: string;
   searchQuery?: string;
@@ -1208,6 +1273,8 @@ function UserText({
   align?: 'start' | 'end';
   /** 正文前的收尾清单由宿主搭上（时间线按收尾提醒条目判定）；用户自己贴的照常显示 */
   hostTaskWrapUp?: boolean;
+  /** 这条消息的时间：秘书注入块（日报卡）按它对齐当天的处置结果 */
+  at?: number;
 }) {
   const { t } = useI18n();
   const host = useChatHost();
@@ -1393,7 +1460,12 @@ function UserText({
   const injectedBlocks = splitInjectedBlocks(text);
   if (injectedBlocks) {
     return (
-      <InjectedSegments segments={injectedBlocks} searchQuery={searchQuery} activeNth={activeNth} />
+      <InjectedSegments
+        segments={injectedBlocks}
+        searchQuery={searchQuery}
+        activeNth={activeNth}
+        at={at}
+      />
     );
   }
   const updates = parseSecretaryUpdates(text);
@@ -1549,6 +1621,7 @@ export const TimelineRow = memo(function TimelineRow({
               thumbnails={item.images.length}
               align={fromMain ? 'start' : 'end'}
               hostTaskWrapUp={item.hostTaskWrapUp === true}
+              at={item.timestamp}
             />
           )}
           {isCollapsed ? (
@@ -2661,30 +2734,45 @@ function ThinkingRow({
   );
 }
 
-/** 后台任务完成事件：分隔线嵌字；点击展开详情与完整日志 */
-function TaskNoteRow({ item }: { item: Extract<TimelineItem, { kind: 'task-note' }> }) {
+/** 后台任务完成事件：分隔线嵌字；点击展开摘要与尾部预览，或一键在侧栏打开完整分页日志 */
+function TaskNoteRow({
+  item,
+  conversationId,
+}: {
+  item: Extract<TimelineItem, { kind: 'task-note' }>;
+  conversationId?: string;
+}) {
   const { t } = useI18n();
+  const fallbackConversationId = useSessionsStore((state) => displayedConversation(state)?.id);
+  const resolvedConversationId = conversationId ?? fallbackConversationId;
   const [expanded, setExpanded] = useState(false);
-  /** undefined=未读, null=文件不存在, string=内容。占位文案在渲染时 t()，切语言才会更新 */
+  /** undefined=未读, null=文件不存在, string=尾部预览内容 */
   const [log, setLog] = useState<string | null | undefined>(undefined);
+  const [hasMoreBefore, setHasMoreBefore] = useState(false);
   const match = /^Background task (\S+) finished \((.+?), ran (.+?)\)/.exec(item.summary);
   const text = match ? `${match[1]} · ${match[2]} · ${match[3]}` : item.summary;
-  const logPath =
-    /(?:read ((?:\/|[A-Za-z]:[\\/]).+?\.log) for the complete log|Full log: ((?:\/|[A-Za-z]:[\\/])\S+?\.log))/
-      .exec(item.detail)
-      ?.slice(1)
-      .find(Boolean) ?? null;
+  const taskId = extractTaskIdFromLogText(item.detail) ?? (match?.[1] || null);
+  const commandMatch = /^Command:\s*(.+)$/m.exec(item.detail);
+  const logTitle = commandMatch?.[1]?.trim() || taskId || undefined;
 
   useEffect(() => {
-    if (!expanded || !logPath || log !== undefined) return;
-    void window.electronAPI.files
-      .read(logPath)
-      .then((content) => {
-        setLog(typeof content === 'string' ? content : null);
+    if (!expanded || !taskId || log !== undefined) return;
+    const reader = window.electronAPI?.agent?.readTaskLog;
+    if (!reader) {
+      setLog(null);
+      return;
+    }
+    void reader({ taskId, mode: 'tail', maxBytes: 32 * 1024 })
+      .then((result) => {
+        if (!result.ok) {
+          setLog(null);
+          return;
+        }
+        setHasMoreBefore(result.hasMoreBefore);
+        setLog(result.text);
       })
-      // 同 EditDiff：读失败也要落地成明确状态，否则一直是「加载中」
       .catch(() => setLog(null));
-  }, [expanded, logPath, log]);
+  }, [expanded, taskId, log]);
 
   return (
     <div>
@@ -2704,14 +2792,38 @@ function TaskNoteRow({ item }: { item: Extract<TimelineItem, { kind: 'task-note'
       </button>
       {expanded && (
         <div className="mt-1.5 rounded-lg border border-border/60 bg-muted/20">
-          <pre className="border-b border-border/60 px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-muted-foreground">
-            {item.detail}
-          </pre>
+          <div className="flex items-start gap-2 border-b border-border/60 px-3 py-2">
+            <pre className="min-w-0 flex-1 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-muted-foreground">
+              {item.detail}
+            </pre>
+            {taskId && resolvedConversationId && (
+              <button
+                type="button"
+                data-enso="task-note-open-log"
+                onClick={() =>
+                  openSidePanelTaskLog({
+                    conversationId: resolvedConversationId,
+                    taskId,
+                    title: logTitle,
+                  })
+                }
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/70 bg-background px-2 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-muted"
+              >
+                <FileText className="h-3 w-3" />
+                {t('Open full log')}
+              </button>
+            )}
+          </div>
+          {hasMoreBefore && (
+            <div className="border-b border-border/40 bg-muted/30 px-3 py-1 text-[11px] text-muted-foreground">
+              {t('Showing tail preview — open full log to browse and search the entire output.')}
+            </div>
+          )}
           <pre className="max-h-64 overflow-auto px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">
-            {logPath
+            {taskId
               ? log === undefined
                 ? t('Loading…')
-                : stripAnsi(log ?? t('(log unavailable)'))
+                : formatTerminalOutput(log ?? t('(log unavailable)'))
               : t('(no log available)')}
           </pre>
         </div>

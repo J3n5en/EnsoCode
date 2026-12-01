@@ -1162,6 +1162,7 @@ describe('session_stats', () => {
     cacheHitPercent: 80,
     ttftAvgMs: 500,
     tokensPerSecond: 40,
+    throughput: { avg: 40, samples: [] },
     toolCalls: 12,
     topTools: [
       { name: 'bash', count: 7 },
@@ -1720,7 +1721,15 @@ describe('readPortsFor 逐行查询派发记录', () => {
 
     const snap = await run(handlers.board_snapshot);
     expect(snap.pending).toEqual([expect.objectContaining({ pendingId: 'pend-1', after: ['s1'] })]);
-    expect(snap.todoCounts).toEqual({ todo: 1, active: 0, problem: 0 });
+    expect(snap.todoCounts).toEqual({
+      todo: 1,
+      active: 0,
+      problem: 0,
+      overdue: 0,
+      waitingOnUser: 0,
+      waitingOnEvent: 0,
+      fired: 0,
+    });
 
     const onlyRunning = await run(handlers.session_list, { state: 'running' });
     expect(

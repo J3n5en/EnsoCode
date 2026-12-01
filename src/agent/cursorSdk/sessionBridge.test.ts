@@ -1,9 +1,14 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { normalizeContext } from '@earendil-works/pi-ai';
 import { CURSOR_SDK_API_ID } from '@shared/cursorSdk/constants';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { streamCursorSdk } from './provider';
+import {
+  configureCursorSdkAgentDataDir,
+  setCursorSdkOneShotLoaderForTests,
+  streamCursorSdk,
+} from './provider';
 import type { CursorSdkAgent, CursorSdkModule, CursorSdkRun } from './sdkLoader';
 import { attachCursorSdkBridgeToSession } from './sessionBridge';
 
@@ -16,6 +21,8 @@ function makeTempDir(): string {
 }
 
 afterEach(() => {
+  setCursorSdkOneShotLoaderForTests(undefined);
+  configureCursorSdkAgentDataDir(undefined);
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) fs.rmSync(dir, { recursive: true, force: true });
@@ -195,7 +202,7 @@ describe('cursorSdk sessionBridge', () => {
       api: CURSOR_SDK_API_ID,
     };
 
-    // 1. Non-loop call (no convertToLlm, e.g. compaction/title summary) must be rejected without touching SDK
+    // 1. Non-loop call (no convertToLlm) must bypass sessionBridge and never touch the session's SDK agent
     const sideStream = session.agent.streamFunction(
       model,
       { messages: [{ role: 'user', content: [{ type: 'text', text: 'summarize' }] }] },
@@ -382,5 +389,354 @@ describe('cursorSdk sessionBridge', () => {
       path.join(dir, 'cursor-sdk-store', encodeURIComponent('parent-1::cw-a')),
     ]);
     expect(passedStores[0]).not.toBe(passedStores[1]);
+  });
+
+  it('re-injects <enso_instructions> on the next resumed turn after Cursor SDK auto-compaction', async () => {
+    const dir = makeTempDir();
+    const sentTexts: string[] = [];
+    let turnNum = 0;
+
+    const fakeModule: CursorSdkModule = {
+      JsonlLocalAgentStore: class {},
+      configureCursorSdk: () => {},
+      Cursor: {
+        me: async () => ({ apiKeyName: 'test' }),
+        models: { list: async () => [] },
+      },
+      Agent: {
+        async create() {
+          return makeAgent('sdk-compact-1');
+        },
+        async resume(agentId) {
+          return makeAgent(agentId);
+        },
+      },
+    };
+
+    function makeAgent(agentId: string): CursorSdkAgent {
+      return {
+        agentId,
+        close: () => {},
+        summarize: async () => {
+          throw new Error('unused');
+        },
+        async send(msg, sendOpts) {
+          turnNum += 1;
+          const currentTurn = turnNum;
+          sentTexts.push(typeof msg === 'string' ? msg : msg.text);
+          return {
+            id: `run-compact-${currentTurn}`,
+            agentId,
+            status: 'running',
+            cancel: async () => {},
+            async *stream() {
+              if (currentTurn === 2) {
+                yield { type: 'summary', status: 'completed' };
+              } else if (currentTurn === 3) {
+                // Failed summarization leaves conversation unchanged and must not trigger reinject
+                yield { type: 'summary', status: 'error' };
+                await sendOpts?.onDelta?.({
+                  update: { type: 'summary-completed', failed: true },
+                });
+              }
+              await sendOpts?.onDelta?.({
+                update: { type: 'text-delta', text: `Reply ${currentTurn}` },
+              });
+            },
+            wait: async () => ({
+              id: `run-compact-${currentTurn}`,
+              status: 'finished',
+              result: `Reply ${currentTurn}`,
+            }),
+          };
+        },
+      };
+    }
+
+    const { session, messages } = createFakeSession([]);
+    attachCursorSdkBridgeToSession(session as never, {
+      ensoSessionId: 'enso-compact-1',
+      cwd: dir,
+      sessionDir: dir,
+      agentDataDir: dir,
+      planActive: () => false,
+      loadSdk: async () => fakeModule,
+    });
+
+    const model = {
+      id: 'composer-2.5',
+      name: 'Composer 2.5',
+      provider: 'custom-cursor',
+      api: CURSOR_SDK_API_ID,
+    };
+
+    const runUserTurn = async (text: string) => {
+      messages.push({ role: 'user', content: [{ type: 'text', text }] });
+      const res = await session.agent
+        .streamFunction(
+          model,
+          { messages: [...messages] },
+          { apiKey: 'grok_test_key', convertToLlm: (x: unknown) => x }
+        )
+        .result();
+      expect(res.stopReason).toBe('stop');
+      messages.push(res as unknown as Record<string, unknown>);
+    };
+
+    // Turn 1: fresh agent -> includes <enso_instructions>
+    await runUserTurn('First message');
+    expect(sentTexts[0]).toContain('<enso_instructions>');
+
+    // Turn 2: resumed -> bare user text; SDK emits summary completed during this turn
+    await runUserTurn('Second message');
+    expect(sentTexts[1]).toBe('Second message');
+
+    // Turn 3: resumed after SDK compaction -> re-injects <enso_instructions>
+    await runUserTurn('Third message');
+    expect(sentTexts[2]).toContain('<enso_instructions>');
+    expect(sentTexts[2]).toContain('<user_request>\nThird message\n</user_request>');
+
+    // Turn 4: Turn 3 only had a failed summary -> back to bare user text
+    await runUserTurn('Fourth message');
+    expect(sentTexts[3]).toBe('Fourth message');
+  });
+});
+
+describe('cursorSdk one-shot completion', () => {
+  const model = {
+    id: 'composer-2.5',
+    name: 'Composer 2.5',
+    provider: 'custom-cursor',
+    api: CURSOR_SDK_API_ID,
+  };
+
+  it('runs tool-free one-shot completion with inline system prompt and cleans up temp dir', async () => {
+    const configured: unknown[] = [];
+    const createdOptions: Array<{
+      apiKey?: string;
+      model?: { id: string };
+      tools?: string[];
+      local?: { cwd?: string; settingSources?: string[]; store?: unknown };
+    }> = [];
+    const sentPayloads: unknown[] = [];
+    const closed = vi.fn();
+
+    const fakeModule: CursorSdkModule = {
+      JsonlLocalAgentStore: class {
+        constructor(public readonly root: string) {}
+      },
+      configureCursorSdk: (opts) => configured.push(opts),
+      Cursor: {
+        me: async () => ({ apiKeyName: 'test' }),
+        models: { list: async () => [] },
+      },
+      Agent: {
+        async create(options) {
+          createdOptions.push(options as never);
+          return {
+            agentId: 'oneshot-agent-1',
+            close: closed,
+            summarize: async () => {
+              throw new Error('unused');
+            },
+            async send(payload, sendOpts) {
+              sentPayloads.push(payload);
+              return {
+                id: 'run-oneshot-1',
+                agentId: 'oneshot-agent-1',
+                status: 'running',
+                cancel: async () => {},
+                async *stream() {
+                  await sendOpts?.onDelta?.({
+                    update: { type: 'text-delta', text: '修复登录' },
+                  });
+                  await sendOpts?.onDelta?.({
+                    update: { type: 'text-delta', text: '跳转循环' },
+                  });
+                  yield {
+                    type: 'usage',
+                    usage: { inputTokens: 30, outputTokens: 8, totalTokens: 38 },
+                  };
+                },
+                wait: async () => ({
+                  id: 'run-oneshot-1',
+                  status: 'finished',
+                  result: '修复登录跳转循环',
+                  usage: { inputTokens: 30, outputTokens: 8, totalTokens: 38 },
+                }),
+              };
+            },
+          };
+        },
+        async resume() {
+          throw new Error('one-shot must not resume');
+        },
+      },
+    };
+
+    setCursorSdkOneShotLoaderForTests(async () => fakeModule);
+
+    const transcript = normalizeContext({
+      systemPrompt: 'Generate a short title only.',
+      messages: [{ role: 'user', content: '登录一直循环跳转怎么排查', timestamp: Date.now() }],
+    });
+    const stream = streamCursorSdk(
+      model as never,
+      transcript as never,
+      { apiKey: 'grok_oneshot_key' } as never
+    );
+
+    const result = await stream.result();
+    expect(result.stopReason).toBe('stop');
+    expect(result.content).toEqual([{ type: 'text', text: '修复登录跳转循环' }]);
+    expect(result.usage.totalTokens).toBe(38);
+    expect(configured).toEqual([{ local: { useHttp1ForAgent: true } }]);
+    expect(createdOptions).toHaveLength(1);
+    expect(createdOptions[0]?.tools).toEqual([]);
+    expect(createdOptions[0]?.local?.settingSources).toEqual([]);
+    expect(closed).toHaveBeenCalledTimes(1);
+
+    const tmpCwd = createdOptions[0]?.local?.cwd;
+    expect(typeof tmpCwd).toBe('string');
+    expect(fs.existsSync(tmpCwd!)).toBe(false);
+
+    expect(typeof sentPayloads[0]).toBe('string');
+    expect(sentPayloads[0]).toContain('<system_instructions>\nGenerate a short title only.');
+    expect(sentPayloads[0]).toContain('登录一直循环跳转怎么排查');
+  });
+
+  it('falls back to final.result when no text-delta is emitted', async () => {
+    const fakeModule: CursorSdkModule = {
+      JsonlLocalAgentStore: class {},
+      configureCursorSdk: () => {},
+      Cursor: {
+        me: async () => ({ apiKeyName: 'test' }),
+        models: { list: async () => [] },
+      },
+      Agent: {
+        async create() {
+          return {
+            agentId: 'oneshot-fallback',
+            close: () => {},
+            summarize: async () => {
+              throw new Error('unused');
+            },
+            async send() {
+              return {
+                id: 'run-fallback',
+                agentId: 'oneshot-fallback',
+                status: 'finished',
+                cancel: async () => {},
+                stream: () =>
+                  ({
+                    [Symbol.asyncIterator]: () => ({
+                      next: async () => ({ done: true as const, value: undefined }),
+                    }),
+                  }) as never,
+                wait: async () => ({
+                  id: 'run-fallback',
+                  status: 'finished',
+                  result: '会话标题总结',
+                }),
+              };
+            },
+          };
+        },
+        async resume() {
+          throw new Error('unused');
+        },
+      },
+    };
+
+    setCursorSdkOneShotLoaderForTests(async () => fakeModule);
+    const result = await streamCursorSdk(
+      model as never,
+      { messages: [{ role: 'user', content: 'test' }] } as never,
+      { apiKey: 'grok_oneshot_key' } as never
+    ).result();
+
+    expect(result.stopReason).toBe('stop');
+    expect(result.content).toEqual([{ type: 'text', text: '会话标题总结' }]);
+  });
+
+  it('cancels the active SDK run when AbortSignal fires and short-circuits pre-aborted signals', async () => {
+    const createSpy = vi.fn();
+    const cancelSpy = vi.fn(async () => {});
+
+    const fakeModule: CursorSdkModule = {
+      JsonlLocalAgentStore: class {},
+      configureCursorSdk: () => {},
+      Cursor: {
+        me: async () => ({ apiKeyName: 'test' }),
+        models: { list: async () => [] },
+      },
+      Agent: {
+        async create() {
+          createSpy();
+          return {
+            agentId: 'oneshot-abort',
+            close: () => {},
+            summarize: async () => {
+              throw new Error('unused');
+            },
+            async send() {
+              let resolveCancel!: () => void;
+              const cancelled = new Promise<void>((resolve) => {
+                resolveCancel = resolve;
+              });
+              return {
+                id: 'run-abort',
+                agentId: 'oneshot-abort',
+                status: 'running',
+                cancel: async () => {
+                  await cancelSpy();
+                  resolveCancel();
+                },
+                stream: () =>
+                  ({
+                    async *[Symbol.asyncIterator]() {
+                      await cancelled;
+                      yield { type: 'cancelled' };
+                    },
+                  })[Symbol.asyncIterator](),
+                wait: async () => ({
+                  id: 'run-abort',
+                  status: 'cancelled',
+                }),
+              };
+            },
+          };
+        },
+        async resume() {
+          throw new Error('unused');
+        },
+      },
+    };
+
+    setCursorSdkOneShotLoaderForTests(async () => fakeModule);
+
+    // Pre-aborted signal must not create an SDK agent
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const preResult = await streamCursorSdk(
+      model as never,
+      { messages: [{ role: 'user', content: 'test' }] } as never,
+      { apiKey: 'grok_oneshot_key', signal: preAborted.signal } as never
+    ).result();
+    expect(preResult.stopReason).toBe('aborted');
+    expect(createSpy).not.toHaveBeenCalled();
+
+    // Mid-flight abort triggers run.cancel()
+    const controller = new AbortController();
+    const pending = streamCursorSdk(
+      model as never,
+      { messages: [{ role: 'user', content: 'test' }] } as never,
+      { apiKey: 'grok_oneshot_key', signal: controller.signal } as never
+    ).result();
+    await vi.waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
+    controller.abort();
+    const abortedResult = await pending;
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(abortedResult.stopReason).toBe('aborted');
   });
 });

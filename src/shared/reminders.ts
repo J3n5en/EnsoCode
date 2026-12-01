@@ -11,6 +11,10 @@ export interface SessionReminder {
   ifIdle: boolean;
   /** 连续由提醒触发的轮里再定提醒的次数，从 1 起 */
   chain: number;
+  /** 重复间隔（毫秒）；缺省为单次提醒，仅主会话可用 */
+  everyMs?: number;
+  /** 重复提醒的到期时间戳（毫秒），超过后不再续期 */
+  expiresAt?: number;
 }
 
 /** 推送给界面与秘书看板的轻量提醒摘要（不含完整 prompt） */
@@ -18,6 +22,8 @@ export interface SessionReminderSummary {
   id: string;
   dueAt: number;
   label?: string;
+  everyMs?: number;
+  expiresAt?: number;
 }
 
 /** 下一条未到点（或宽限期内）提醒，供侧栏、GoalBar、秘书看板与工作台复用 */
@@ -35,7 +41,10 @@ export interface ReminderFile {
 export const REMINDERS_FILE = 'reminders.json';
 export const REMINDER_MAX_PER_OWNER = 5;
 export const REMINDER_MIN_DELAY_MS = 30_000;
+export const REMINDER_MIN_EVERY_MS = 60_000;
 export const REMINDER_MAX_DELAY_MS = 24 * 3_600_000;
+export const REMINDER_DEFAULT_EXPIRES_MS = 7 * 24 * 3_600_000;
+export const REMINDER_MAX_EXPIRES_MS = 30 * 24 * 3_600_000;
 export const REMINDER_MAX_CHAIN = 24;
 export const REMINDER_PROMPT_MAX = 4000;
 export const REMINDER_LABEL_MAX = 80;
@@ -54,6 +63,10 @@ export function reminderReviveDelay(dueAts: readonly number[], now: number): num
 
 const ID_RE = /^r[0-9a-f]{8}$/;
 
+export function isValidReminderId(value: unknown): value is string {
+  return typeof value === 'string' && ID_RE.test(value);
+}
+
 const emptyFile = (): ReminderFile => ({ version: 1, reminders: [], chains: {} });
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -64,8 +77,9 @@ const isTime = (value: unknown): value is number =>
 
 function parseReminder(value: unknown): SessionReminder | null {
   if (!isRecord(value)) return null;
-  const { id, sessionId, dueAt, createdAt, prompt, label, ifIdle, chain } = value;
-  if (typeof id !== 'string' || !ID_RE.test(id)) return null;
+  const { id, sessionId, dueAt, createdAt, prompt, label, ifIdle, chain, everyMs, expiresAt } =
+    value;
+  if (!isValidReminderId(id)) return null;
   if (typeof sessionId !== 'string' || !sessionId) return null;
   if (!isTime(dueAt) || !isTime(createdAt)) return null;
   if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > REMINDER_PROMPT_MAX)
@@ -74,6 +88,15 @@ function parseReminder(value: unknown): SessionReminder | null {
     return null;
   if (typeof ifIdle !== 'boolean') return null;
   if (typeof chain !== 'number' || !Number.isInteger(chain) || chain < 1) return null;
+  if (
+    everyMs !== undefined &&
+    (typeof everyMs !== 'number' ||
+      !Number.isInteger(everyMs) ||
+      everyMs < REMINDER_MIN_EVERY_MS ||
+      everyMs > REMINDER_MAX_DELAY_MS)
+  )
+    return null;
+  if (expiresAt !== undefined && !isTime(expiresAt)) return null;
   return {
     id,
     sessionId,
@@ -83,6 +106,8 @@ function parseReminder(value: unknown): SessionReminder | null {
     ...(label ? { label } : {}),
     ifIdle,
     chain,
+    ...(everyMs !== undefined ? { everyMs } : {}),
+    ...(expiresAt !== undefined ? { expiresAt } : {}),
   };
 }
 
@@ -116,12 +141,14 @@ export function rootIdOfReminder(sessionId: string): string {
 }
 
 export function toReminderSummary(
-  item: Pick<SessionReminder, 'id' | 'dueAt' | 'label'>
+  item: Pick<SessionReminder, 'id' | 'dueAt' | 'label' | 'everyMs' | 'expiresAt'>
 ): SessionReminderSummary {
   return {
     id: item.id,
     dueAt: item.dueAt,
     ...(item.label ? { label: item.label } : {}),
+    ...(item.everyMs !== undefined ? { everyMs: item.everyMs } : {}),
+    ...(item.expiresAt !== undefined ? { expiresAt: item.expiresAt } : {}),
   };
 }
 
@@ -152,7 +179,7 @@ export function pendingRemindersOf<T extends Pick<SessionReminder, 'id' | 'dueAt
 
 /** 取最早一条仍在等的提醒；全部超时或为空返回 undefined */
 export function nextPendingReminder(
-  reminders: readonly Pick<SessionReminder, 'id' | 'dueAt' | 'label'>[],
+  reminders: readonly Pick<SessionReminder, 'id' | 'dueAt' | 'label' | 'everyMs' | 'expiresAt'>[],
   now: number
 ): PendingReminderView | undefined {
   const pending = pendingRemindersOf(reminders, now);
@@ -162,6 +189,15 @@ export function nextPendingReminder(
     ...toReminderSummary(first),
     count: pending.length,
   };
+}
+
+/** 重复间隔的紧凑短语（如 90s / 5m / 2h / 1d），供 UI 徽章与提示复用 */
+export function formatReminderInterval(ms: number): string {
+  const seconds = Math.max(1, Math.round(ms / 1000));
+  if (seconds % 86_400 === 0) return `${seconds / 86_400}d`;
+  if (seconds % 3_600 === 0) return `${seconds / 3_600}h`;
+  if (seconds % 60 === 0) return `${seconds / 60}m`;
+  return `${seconds}s`;
 }
 
 /** 本地 24h 钟点（HH:MM），与上游恢复重试时间同一格式 */
@@ -188,15 +224,22 @@ export function formatReminderRemaining(dueAt: number, now: number, t: ReminderT
     : t('in {{hours}}h', { hours });
 }
 
-/** 悬停提示：钟点 + 剩余时间 + 完整 label（多条时附总数） */
+/** 悬停提示：钟点 + 剩余时间 + 完整 label（重复附周期，多条附总数） */
 export function formatReminderTooltip(
   reminder: PendingReminderView,
   now: number,
   t: ReminderTranslate
 ): string {
-  const head = `${t('Waiting for reminder · {{time}}', {
-    time: formatReminderClock(reminder.dueAt),
-  })} (${formatReminderRemaining(reminder.dueAt, now, t)})`;
+  const base =
+    reminder.everyMs !== undefined
+      ? t('Repeating every {{interval}} · {{time}}', {
+          interval: formatReminderInterval(reminder.everyMs),
+          time: formatReminderClock(reminder.dueAt),
+        })
+      : t('Waiting for reminder · {{time}}', {
+          time: formatReminderClock(reminder.dueAt),
+        });
+  const head = `${base} (${formatReminderRemaining(reminder.dueAt, now, t)})`;
   const parts = [head];
   if (reminder.label) parts.push(reminder.label);
   if (reminder.count > 1) parts.push(t('{{count}} reminders', { count: reminder.count }));

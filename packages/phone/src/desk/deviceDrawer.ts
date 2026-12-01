@@ -1,4 +1,3 @@
-import { translate } from '@shared/i18n';
 import { linkTone } from '@shared/pair/linkLabel';
 import type { RemoteLinkStatus } from '@shared/remoteBridge';
 import { CONN_STATE_LABEL, formatOnlineConnectionLabel } from '../connectionLabel';
@@ -21,10 +20,16 @@ export function resolveDrawerLayout(width: number, coarsePointer: boolean): 'pho
 /** 触屏 ≤1024、鼠标 ≤767 走抽屉，其余居中对话框 */
 export const DESKTOP_DRAWER_QUERY = '(min-width: 1025px), (min-width: 768px) and (pointer: fine)';
 
-/** 壳没有 i18n 接线，跟 stubs/i18n 一样跟随系统语言 */
+const DRAWER_ZH: Readonly<Record<string, string>> = {
+  'Things that need your attention are pushed to this device.':
+    '需要你处理的事情会推送到这台设备。',
+  'Things that need your attention are pushed to this phone.': '需要你处理的事情会推送到这台手机。',
+};
+
+/** 壳不引入桌面端整份 i18n 字典，仅按系统语言翻译抽屉自身文案 */
 export function drawerText(key: string): string {
   const zh = typeof navigator !== 'undefined' && navigator.language?.startsWith('zh');
-  return translate(zh ? 'zh' : 'en', key);
+  return zh ? (DRAWER_ZH[key] ?? key) : key;
 }
 
 export interface DeviceDrawerHost {
@@ -40,6 +45,8 @@ export interface DeviceDrawerHost {
   diagnostics(): string;
   /** 宽屏桌面浏览器：面板排成居中对话框而不是底部抽屉 */
   wide(): boolean;
+  /** 手机壳构建版本（git 短哈希），显示在抽屉底部 */
+  shellVersion?: string;
   /** iOS 原生壳的画中画实时对话浮窗；浏览器 / PWA 不传 */
   pip?: {
     state(): {
@@ -68,7 +75,6 @@ const ICONS = {
   plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
   bell: '<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/>',
   pip: '<path d="M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4"/><rect width="10" height="7" x="12" y="13" rx="2"/>',
-  phone: '<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
   clipboard:
@@ -127,6 +133,7 @@ html.kb-open .dd-sheet{padding-bottom:12px}
 .dd-btn{height:32px;padding:0 12px;border-radius:var(--dd-radius);font-size:13px;border:1px solid var(--dd-border)}
 .dd-btn.dd-danger{background:var(--dd-destructive);color:#fff;border-color:transparent}
 .dd-sep{border-top:1px solid var(--dd-border);margin:8px 0 4px}
+.dd-ver{padding:4px 8px 0;font:11px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--dd-muted-fg);text-align:center}
 /* 宽屏桌面浏览器：居中对话框，密度对齐桌面端设置（行 13px、控件 sm），不要抽屉的把手与贴底大圆角 */
 .dd-desktop{justify-content:center;align-items:center;padding:16px}
 .dd-desktop .dd-sheet{margin:0;width:min(400px,100%);max-height:calc(100% - 32px);
@@ -438,7 +445,7 @@ export function createDeviceDrawer(host: DeviceDrawerHost) {
     if (current) {
       currentStatus = status;
       currentDot = el('span', { class: 'dd-dot' });
-    } else if (d.scope === 'read') status.textContent = '只读 · 精简版';
+    }
     const main = button(
       {
         class: current ? 'dd-line dd-current' : 'dd-line dd-dim',
@@ -553,18 +560,16 @@ export function createDeviceDrawer(host: DeviceDrawerHost) {
       list,
       button(
         { class: 'dd-line dd-dim' },
-        () => host.devices.pairNew(),
+        () => {
+          close();
+          host.devices.pairNew();
+        },
         icon('plus'),
         el('span', { class: 'dd-grow' }, '配对新电脑')
       ),
       el('div', { class: 'dd-sep' }),
-      button(
-        { class: 'dd-line dd-dim' },
-        () => host.devices.exitDesk(),
-        icon('phone'),
-        el('span', { class: 'dd-grow' }, '切换到精简版')
-      ),
-      diagnosticsButton()
+      diagnosticsButton(),
+      host.shellVersion ? el('div', { class: 'dd-ver' }, `壳版本 ${host.shellVersion}`) : null
     );
     const scrim = el('div', { class: 'dd-scrim' });
     scrim.addEventListener('click', close);

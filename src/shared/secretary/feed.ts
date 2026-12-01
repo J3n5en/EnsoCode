@@ -240,7 +240,17 @@ export function feedEvents(board: SecretaryBoard): FeedEvent[] {
         ? proposalEvent(card)
         : card.kind === 'pending'
           ? pendingEvent(card)
-          : sessionEvent(card)
+          : card.kind === 'todo'
+            ? {
+                id: `todo:${card.todo.id}`,
+                at: card.todo.waitingOn?.askedAt ?? card.todo.updatedAt,
+                tone: 'warn' as const,
+                projectName: card.todo.projectName ?? '',
+                title: card.todo.text,
+                label: 'To-do · Needs your decision',
+                ...(card.todo.waitingOn?.question ? { detail: card.todo.waitingOn.question } : {}),
+              }
+            : sessionEvent(card)
     )
     .concat(
       (board.activity ?? []).map((entry) => activityEvent(entry, cards.get(entry.conversationId)))

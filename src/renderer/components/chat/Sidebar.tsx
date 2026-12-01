@@ -66,7 +66,6 @@ import {
   RotateCcw,
   Search,
   Settings,
-  Smartphone,
   Trash2,
 } from 'lucide-react';
 import type * as React from 'react';
@@ -123,7 +122,7 @@ import {
 import { SubagentMarker } from '@/components/chat/SubagentMarker';
 import { NodeSwitcher } from '@/components/nodes/NodeSwitcher';
 import { PhoneDeviceChip, PhoneLinkStatus } from '@/components/nodes/PhoneLinkStatus';
-import { phoneLinkEntry, showCompactButton } from '@/components/nodes/phoneLinkEntry';
+import { phoneLinkEntry } from '@/components/nodes/phoneLinkEntry';
 import { SecretaryOriginBadge, showsMutedBell } from '@/components/secretary/SecretaryOriginBadge';
 import { SecretaryResetDialog } from '@/components/secretary/SecretaryResetDialog';
 import {
@@ -297,7 +296,6 @@ export function Sidebar({
   const chromeKind = useWindowChromeKind();
   const mobile = chromeKind === 'mobile';
   const phoneEntry = phoneLinkEntry(window.electronAPI.remote);
-  const compactButton = showCompactButton(window.electronAPI.remote);
   const scratchSessionsEnabled = useSettingsStore((state) => state.scratchSessionsEnabled);
   const projectGroups = useSettingsStore((state) => state.projectGroups);
   const createProjectGroup = useSettingsStore((state) => state.createProjectGroup);
@@ -1229,16 +1227,6 @@ export function Sidebar({
             onClick={openArchive}
             className={ICON_BUTTON_CLASS}
           />
-          {compactButton && (
-            <button
-              type="button"
-              onClick={() => window.electronAPI.remote?.exitDesk?.()}
-              className={ICON_BUTTON_CLASS}
-              title={t('Compact view')}
-            >
-              <Smartphone className="h-4 w-4" />
-            </button>
-          )}
           <button
             type="button"
             data-enso="settings-button"
@@ -2175,16 +2163,6 @@ export function Sidebar({
             onClick={openArchive}
             className={ICON_BUTTON_CLASS}
           />
-          {compactButton && (
-            <button
-              type="button"
-              onClick={() => window.electronAPI.remote?.exitDesk?.()}
-              className={ICON_BUTTON_CLASS}
-              title={t('Compact view')}
-            >
-              <Smartphone className="h-4 w-4" />
-            </button>
-          )}
           <button
             type="button"
             data-enso="settings-button"

@@ -32,6 +32,8 @@ export const DREAM_SPACE_MERGE_PRESSURE = 18;
 export const DREAM_MAX_NEW_DOCS_PER_CYCLE = 2;
 export const DREAM_STALE_DAYS = 30;
 export const DREAM_CATALOG_MAX_ENTRIES = 60;
+export const DREAM_LARGE_AGGREGATE_CHARS = 6_000;
+export const DREAM_TOPIC_SOFT_MAX_CHARS = 1_500;
 
 export const DREAM_STAGE1_SYSTEM_PROMPT = `You extract durable, reusable memory signals from one or more compressed session transcripts.
 
@@ -47,6 +49,7 @@ What is worth capturing (holistic — not just failures; keep exact paths, comma
 
 What to skip (NO-OP):
 - Pure small talk, generic language/docs Q&A easily answered from general knowledge, one-off typo chatter.
+- Ephemeral single-PR review status, pending A/B merge choices, temporary branch/HEAD snapshots, or one-off CI retry logs — extract ONLY reusable cross-PR rules or committed architectural decisions.
 - Unadopted brainstorming or transient in-progress noise.
 - Secrets, tokens, passwords (never store them).
 
@@ -67,15 +70,18 @@ Organize topics into a clean Markdown Wiki (1-3 levels deep):
 - Cross-link related notes naturally using \`[[other/topic.md]]\` Wiki links.
 
 Strict consolidation rules:
-1. MERGE FIRST: Check the FULL WORKSPACE CATALOG before creating any new file. Strongly prefer updating an existing topic file IN PLACE over creating a new file.
+1. MERGE FIRST & STAY CONCISE (NO SNOWBALLING): Check the FULL WORKSPACE CATALOG before creating any new file. Strongly prefer updating an existing topic file IN PLACE over creating a new file. Keep each topic file concise (soft target <= ${DREAM_TOPIC_SOFT_MAX_CHARS} chars): rewrite and distill principles cleanly rather than appending chronological per-PR case logs.
 2. OVERWRITE CONTRADICTIONS: When a newer session reverses or updates an older fact, overwrite the existing file in place. Never leave stale decisions alongside newer ones.
-3. PRUNE STALE NOISE: Files marked [STALE_CANDIDATE] have 0 citations for >30 days and were not explicitly user-stated. When the workspace has >= 18 files or a candidate is obsolete/one-off, merge it into a broader topic or delete it (op="delete"). Never delete user_stated files unless the user explicitly asked to forget them.
-4. Preserve exact commands, flags, file paths, and key constraints verbatim rather than vague summaries.
-5. Provide 4-6 bilingual (Chinese + English) search keywords per file so full-text search catches paraphrases and cross-lingual queries.
-6. If nothing genuinely improves the memory workspace, return {"summary":"No changes needed","operations":[]}.
-7. Write in the user's primary language.
+3. PRUNE STALE NOISE: Files marked [STALE_CANDIDATE] have 0 citations for >30 days and were not explicitly user-stated. When the workspace has >= 18 files or a candidate is obsolete/one-off, merge it into a broader topic or optionally emit {"op":"delete","path":"...","reason":"..."}. Never delete user_stated files unless the user explicitly asked to forget them.
+4. SLIM [LARGE_AGGREGATE] LEGACY DUMPS: Files marked [LARGE_AGGREGATE: ...] (e.g. v1-*.md) are oversized legacy bundles. NEVER append new notes into them; when relevant, extract durable topics into clean focused files and trim obsolete one-off entries while preserving unmigrated unique facts.
+5. WIKI CROSS-LINKS: Actively include 1-3 \`[[target/file.md]]\` Wiki links inside the body whenever the note relates to existing files in the catalog (use exact relative paths from the catalog).
+6. Preserve exact commands, flags, file paths, and key constraints verbatim rather than vague summaries.
+7. Provide 4-6 clean bilingual (Chinese + English) search keywords per file (no 1-2 char truncated fragments) so full-text search catches paraphrases and cross-lingual queries.
+8. If nothing genuinely improves the memory workspace, return {"summary":"No changes needed","operations":[]}.
+9. ONLY output operations you genuinely want executed immediately. NEVER emit placeholder, dry-run, or "keep / do not delete" entries — every item in operations WILL be executed.
+10. Write in the user's primary language.
 
-Return ONLY JSON:
+Return ONLY JSON (delete items are optional; omit delete entirely when nothing should be deleted):
 {
   "summary": "1 sentence describing what changed",
   "operations": [
@@ -85,16 +91,19 @@ Return ONLY JSON:
       "title": "Short title",
       "abstract": "One-line L0 summary (max 120 chars)",
       "keywords": ["SQLite", "lease", "会话锁", "session lock"],
-      "body": "Concise markdown body with exact reasoning and constraints",
+      "body": "Concise markdown body with exact reasoning and constraints, linking related catalog files as Wiki links",
       "reason": "why added/updated"
-    },
-    {
-      "op": "delete",
-      "path": "experiences/obsolete.md",
-      "reason": "superseded, stale 0-hit noise, or user requested forget"
     }
   ]
 }`;
+
+const PLACEHOLDER_DELETE_REASON_RE =
+  /占位|本操作不执行|不执行|仅示意|保留不删|无需删除|暂不删除|placeholder|dry[- ]?run|do not delete|not executed|keep without deleting/i;
+
+/** 防止模型为了“凑示例格式”输出写着“占位/不执行/保留不删”的 delete 导致误删文件 */
+export function isPlaceholderDeleteReason(reason: string | undefined): boolean {
+  return typeof reason === 'string' && PLACEHOLDER_DELETE_REASON_RE.test(reason);
+}
 
 /** 剥离此前会话注入的 `<long_term_memory>` 快照，彻底切断召回反馈环 */
 export function stripInjectedMemoryBlocks(
@@ -419,8 +428,10 @@ export function formatBoundedWorkspaceCatalog(
 
   const formatLine = (d: MemoryV2Doc) => {
     const staleTag = isStaleCandidateDoc(d, nowMs) ? ' [STALE_CANDIDATE: 0 hits >30d]' : '';
+    const largeTag =
+      d.body.length > DREAM_LARGE_AGGREGATE_CHARS ? ` [LARGE_AGGREGATE: ${d.body.length}c]` : '';
     const linksTag = d.links && d.links.length > 0 ? ` | links=[${d.links.join(', ')}]` : '';
-    return `- ${d.relPath} | ${d.title} | ${d.abstract} | source=${d.source} | hits=${d.usageCount} | updated=${d.updatedAt.slice(0, 10)}${linksTag}${staleTag}`;
+    return `- ${d.relPath} | ${d.title} | ${d.abstract} | source=${d.source} | hits=${d.usageCount} | updated=${d.updatedAt.slice(0, 10)}${linksTag}${largeTag}${staleTag}`;
   };
 
   if (allDocs.length <= maxEntries) {
@@ -598,6 +609,7 @@ export async function runDreamStage2(
 
     for (const op of orderedOps) {
       if (op.op === 'delete') {
+        if (isPlaceholderDeleteReason(op.reason)) continue;
         const prev = store.readDoc(spaceId, op.path);
         const del = store.deleteDoc(spaceId, op.path, op.reason ?? 'dream_prune');
         if (del.deleted) {

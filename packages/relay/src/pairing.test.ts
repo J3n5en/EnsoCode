@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { generatePairKeypair } from '../../pair/src/crypto';
+import { generatePairKeypair } from '../../pair/src/box';
 import { toBase64Url } from '../../pair/src/encoding';
 import {
   CREDENTIAL_WINDOW_MS,

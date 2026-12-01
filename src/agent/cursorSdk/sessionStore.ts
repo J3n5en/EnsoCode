@@ -83,6 +83,8 @@ export interface CursorSdkStoredSession {
   keyFingerprint: string;
   sentMode: 'agent' | 'plan';
   sentAppend: string;
+  /** Cursor SDK 内部自动压缩后置位，提醒下一轮 resume 时重发 `<enso_instructions>`。 */
+  needsInstructionsReinject?: boolean;
 }
 
 export function fingerprintCursorApiKey(apiKey: string): string {

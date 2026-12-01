@@ -602,6 +602,17 @@ describe('Main-owned source authority contracts', () => {
     expect(
       parseAgentWorkerEvent({ ...event, occupancy: { ...occupancy, compactionTokensAfter: -1 } })
     ).toBeNull();
+    const history = {
+      ...event,
+      occupancy: { ...occupancy, compactionCount: 2, lastCompactionAt: 1_736_000_000_000 },
+    };
+    expect(parseAgentWorkerEvent(history)).toEqual(history);
+    for (const bad of [
+      { compactionCount: -1 },
+      { compactionCount: 1.5 },
+      { lastCompactionAt: 'x' },
+    ])
+      expect(parseAgentWorkerEvent({ ...event, occupancy: { ...occupancy, ...bad } })).toBeNull();
   });
 
   it('project/conversation 专用 mutations strict，id 由 Main result 生成', () => {

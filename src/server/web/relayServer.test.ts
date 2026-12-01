@@ -327,7 +327,6 @@ describe('static', () => {
   beforeEach(() => {
     mkdirSync(path.join(dir, 'phone/assets'), { recursive: true });
     writeFileSync(path.join(dir, 'phone/index.html'), 'phone-index');
-    writeFileSync(path.join(dir, 'phone/desk.html'), 'desk-shell');
     writeFileSync(path.join(dir, 'phone/sw.js'), 'sw-code');
     writeFileSync(path.join(dir, 'phone/manifest.webmanifest'), '{}');
     writeFileSync(path.join(dir, 'phone/assets/app-1.js'), 'js');
@@ -346,7 +345,12 @@ describe('static', () => {
       ];
     };
     expect(await get('/')).toEqual([200, 'phone-index', 'no-cache', 'text/html; charset=utf-8']);
-    expect(await get('/desk')).toEqual([200, 'desk-shell', 'no-cache', 'text/html; charset=utf-8']);
+    expect(await get('/desk')).toEqual([
+      200,
+      'phone-index',
+      'no-cache',
+      'text/html; charset=utf-8',
+    ]);
     expect((await get('/sw.js')).slice(0, 3)).toEqual([200, 'sw-code', 'no-cache']);
     expect((await get('/manifest.webmanifest')).slice(0, 3)).toEqual([200, '{}', 'no-cache']);
     expect((await get('/assets/app-1.js')).slice(0, 3)).toEqual([
