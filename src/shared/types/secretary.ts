@@ -228,7 +228,7 @@ export interface CleanupListSummary {
   warnings?: string[];
 }
 
-/** cleanup_list 传 detail: true 时返回的一页完整清单，正文控制在四千字以内 */
+/** cleanup_list 传 detail: true 时返回的一页完整清单，每页 20 条，正文控制在 24KB 以内 */
 export interface CleanupListDetail {
   mode: 'detail';
   total: number;
