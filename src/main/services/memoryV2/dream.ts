@@ -317,10 +317,16 @@ export function markSessionPendingDream(
          session_file = excluded.session_file,
          last_entry_id = COALESCE(excluded.last_entry_id, session_cursors.last_entry_id),
          stage1_status = 'pending',
-         consumed_in_s2 = 0,
          updated_at = excluded.updated_at`
     )
     .run(input.sessionId, input.spaceId, input.sessionFile, input.lastEntryId ?? null, nowIso);
+}
+
+function joinSignals(...parts: (string | null | undefined)[]): string {
+  return parts
+    .map((p) => p?.trim() ?? '')
+    .filter(Boolean)
+    .join('\n');
 }
 
 function recordStage1Cursor(
@@ -335,6 +341,19 @@ function recordStage1Cursor(
   parsed: Stage1Output
 ): void {
   const nowIso = new Date().toISOString();
+  // Stage 2 还没消费的上一段增量信号要并进来，否则本轮只含新切片的结果会把它覆盖掉
+  const unconsumed = store.db
+    .prepare(
+      `SELECT rollout_summary, raw_memory FROM session_cursors
+       WHERE session_id = ? AND consumed_in_s2 = 0 AND raw_memory IS NOT NULL`
+    )
+    .get(input.sessionId) as { rollout_summary: string | null; raw_memory: string } | undefined;
+  const rawMemory = joinSignals(unconsumed?.raw_memory, parsed.noop ? '' : parsed.rawMemory);
+  const rolloutSummary = joinSignals(
+    unconsumed?.rollout_summary,
+    parsed.noop ? '' : parsed.rolloutSummary
+  );
+  const noop = parsed.noop && !unconsumed;
   store.db
     .prepare(
       `INSERT INTO session_cursors (
@@ -357,10 +376,10 @@ function recordStage1Cursor(
       input.sessionFile,
       input.lastEntryId ?? null,
       input.processedEntryId ?? input.lastEntryId ?? null,
-      parsed.noop ? 'noop' : 'done',
-      parsed.rolloutSummary || null,
-      parsed.rawMemory || null,
-      parsed.noop ? 1 : 0,
+      noop ? 'noop' : 'done',
+      rolloutSummary || null,
+      rawMemory || null,
+      noop ? 1 : 0,
       nowIso
     );
 }

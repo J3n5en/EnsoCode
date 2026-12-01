@@ -300,6 +300,63 @@ describe('Two-Phase Dreaming & Undoable Diff', () => {
     expect(restored?.body).toContain('Redis SETNX');
     store.close();
   });
+
+  it('Stage 2 失败未消费的 Stage 1 信号在会话再次增量提取后仍会送进整合，不被覆盖丢失', async () => {
+    const dir = makeTempDir();
+    const store = new MemoryV2Store(dir);
+    const transcripts: Record<string, { role: 'user'; text: string; entryId: string }[]> = {
+      'long.jsonl': [{ role: 'user', text: '记住：发版前先跑 pnpm release:check', entryId: 'e1' }],
+    };
+    const readTranscript = async (file: string) => transcripts[file] ?? [];
+    const stage1Outputs = ['- 发版前先跑 pnpm release:check', '- 生产区固定在 ap-northeast-1'];
+    let stage1Calls = 0;
+    const consolidatePrompts: string[] = [];
+    let consolidateOk = false;
+    const complete: Complete = async (sys, user) => {
+      if (sys === DREAM_STAGE1_SYSTEM_PROMPT) {
+        const raw = stage1Outputs[stage1Calls++];
+        return JSON.stringify({
+          noop: false,
+          rollout_summary: `第 ${stage1Calls} 段`,
+          raw_memory: raw,
+        });
+      }
+      consolidatePrompts.push(user);
+      return consolidateOk ? JSON.stringify({ summary: 'ok', operations: [] }) : 'not json';
+    };
+
+    markSessionPendingDream(store, {
+      sessionId: 'long',
+      spaceId: 'proj:demo',
+      sessionFile: 'long.jsonl',
+      lastEntryId: 'e1',
+    });
+    await runDreamCycle(store, readTranscript, complete);
+
+    transcripts['long.jsonl'].push({
+      role: 'user',
+      text: '另外生产区固定在 ap-northeast-1',
+      entryId: 'e2',
+    });
+    markSessionPendingDream(store, {
+      sessionId: 'long',
+      spaceId: 'proj:demo',
+      sessionFile: 'long.jsonl',
+      lastEntryId: 'e2',
+    });
+    consolidateOk = true;
+    await runDreamCycle(store, readTranscript, complete);
+
+    expect(stage1Calls).toBe(2);
+    const last = consolidatePrompts.at(-1) ?? '';
+    expect(last).toContain('pnpm release:check');
+    expect(last).toContain('ap-northeast-1');
+
+    const third = await runDreamCycle(store, readTranscript, complete);
+    expect(third.stage2Applied).toBe(0);
+    expect(consolidatePrompts).toHaveLength(2);
+    store.close();
+  });
 });
 
 describe('L2 sessionSearch & v1→v2 Migration', () => {
