@@ -1,4 +1,3 @@
-import { CURSOR_SDK_API_ID } from '../cursorSdk/constants';
 import type { ModelProvider } from '../types/llm';
 import {
   AGY_DEFAULT_MODEL_ID,
@@ -48,7 +47,7 @@ export function withAgyProvider(
   return [...providers, agySettingsProvider(models)];
 }
 
-/** 只能在会话里经外部 bridge 跑的 provider：标题、提交信息、代审、压缩这类一次性请求不能用。 */
+/** 只能在会话里经外部 bridge 跑、无法做一次性补全的 provider（如 agy cli）。 */
 export function isSessionOnlyProvider(provider: { id?: string; api?: string }): boolean {
-  return provider.id === AGY_PROVIDER_ID || provider.api === CURSOR_SDK_API_ID;
+  return provider.id === AGY_PROVIDER_ID;
 }

@@ -201,11 +201,11 @@ export function createEnsoCompactHandler(options: EnsoCompactOptions = {}) {
         tokensBefore,
       },
     });
-    // agy / cursor-sdk 不接摘要请求（它们自己管上下文）：不去试，直接本地确定性兜底
+    // agy 不接摘要请求；cursor-sdk 会话自己管上下文，未显式指定外部摘要模型时直接本地确定性兜底
     if (
       model.provider === AGY_PROVIDER_ID ||
       model.api === AGY_API_ID ||
-      model.api === CURSOR_SDK_API_ID
+      (!ref && model.api === CURSOR_SDK_API_ID)
     ) {
       return finish(assembleFallback(facts, [], previousSummary));
     }
