@@ -1404,6 +1404,7 @@ export function EnsoPluginsSettings({
       )}
       {plugins.length > 0 && (
         <SettingsSection
+          rowId="plugins.installed"
           title={t('Installed plugins')}
           actions={
             <>
