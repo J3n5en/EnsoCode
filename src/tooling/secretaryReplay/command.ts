@@ -586,13 +586,30 @@ async function rescore(argv: string[]): Promise<number> {
     console.error(`找不到运行 ${runId} 的 scorecard.json / results.jsonl`);
     return 1;
   }
+  const originalResults = readFileSync(resultsFile);
+  const badLines: number[] = [];
+  const results: SampleResult[] = [];
+  const lines = originalResults.toString('utf8').split('\n');
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (!line.trim()) continue;
+    try {
+      JSON.parse(line);
+    } catch {
+      badLines.push(index + 1);
+      continue;
+    }
+    const row = parseResultRow(line);
+    if (row) results.push(row);
+  }
+  if (badLines.length > 0) {
+    console.error(
+      `${resultsFile} 第 ${badLines.join('、')} 行无法解析，拒绝重写 results.jsonl 与 scorecard.json。`
+    );
+    return 1;
+  }
   const ws = openWorkspace();
   const deps = baseDeps(ws);
-  const results = readFileSync(resultsFile, 'utf8')
-    .split('\n')
-    .filter((line) => line.trim())
-    .map(parseResultRow)
-    .filter((r): r is SampleResult => r !== null);
   const scored: ScoredSample[] = [];
   let missing = 0;
   for (const result of results) {
@@ -605,7 +622,9 @@ async function rescore(argv: string[]): Promise<number> {
   }
   if (missing > 0) console.warn(`${missing} 个结果的回合不在抽取缓存中，已跳过`);
   const rescoredAt = new Date().toISOString();
-  writeJson(path.join(outDir, `scorecard.${rescoredAt.replace(/[:.]/g, '-')}.json`), old);
+  const stamp = rescoredAt.replace(/[:.]/g, '-');
+  writeJson(path.join(outDir, `scorecard.${stamp}.json`), old);
+  writeFileSync(path.join(outDir, `results.${stamp}.jsonl`), originalResults);
   const card = writeRun({
     ws,
     outDir,

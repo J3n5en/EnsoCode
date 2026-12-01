@@ -70,18 +70,26 @@ const labelsPath = (): string => path.join(goldDir(), 'labels.jsonl');
 const samplesPath = (): string => path.join(goldDir(), 'samples.json');
 const ruleAuditPath = (): string => path.join(auditDir(), 'p0', 'rule-audit.jsonl');
 
-function readJsonl<T>(file: string): T[] {
-  if (!existsSync(file)) return [];
-  const out: T[] = [];
-  for (const line of readFileSync(file, 'utf8').split('\n')) {
+/** 空行跳过。语法错误记入 badLines（1-based），由调用方决定拒绝还是忽略。 */
+function readJsonl<T>(file: string): { rows: T[]; badLines: number[] } {
+  if (!existsSync(file)) return { rows: [], badLines: [] };
+  const rows: T[] = [];
+  const badLines: number[] = [];
+  const lines = readFileSync(file, 'utf8').split('\n');
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
     if (!line.trim()) continue;
     try {
-      out.push(JSON.parse(line) as T);
+      rows.push(JSON.parse(line) as T);
     } catch {
-      // 人工编辑时可能留下坏行：跳过并继续
+      badLines.push(index + 1);
     }
   }
-  return out;
+  return { rows, badLines };
+}
+
+function badLinesMessage(file: string, badLines: readonly number[], tail: string): string {
+  return `${file} 第 ${badLines.join('、')} 行无法解析，${tail}`;
 }
 
 const toJsonl = (rows: readonly unknown[]): string =>
@@ -127,9 +135,16 @@ export const GOLD_README = [
 // ---------- sample ----------
 
 async function runSample(flags: Flags): Promise<number> {
-  const existing = readJsonl<Partial<GoldLabelRow>>(labelsPath());
-  if (hasHumanLabels(existing) && !flags.bools.has('force')) {
-    console.error(`${labelsPath()} 已有人工填写内容，拒绝覆盖。确认要重抽请加 --force。`);
+  const labelsFile = labelsPath();
+  const existing = readJsonl<Partial<GoldLabelRow>>(labelsFile);
+  if (!flags.bools.has('force') && existing.badLines.length > 0) {
+    console.error(
+      badLinesMessage(labelsFile, existing.badLines, '拒绝覆盖。确认要重抽请加 --force。')
+    );
+    return 1;
+  }
+  if (hasHumanLabels(existing.rows) && !flags.bools.has('force')) {
+    console.error(`${labelsFile} 已有人工填写内容，拒绝覆盖。确认要重抽请加 --force。`);
     return 1;
   }
   const turns = await loadTurns();
@@ -148,7 +163,7 @@ async function runSample(flags: Flags): Promise<number> {
     samples[rows[index].id] = pick.turn.key;
   });
 
-  const ruleAuditEntries = readJsonl<RuleAuditEntry>(ruleAuditPath());
+  const ruleAuditEntries = readJsonl<RuleAuditEntry>(ruleAuditPath()).rows;
   const merge = mergeRuleAuditUnsure(
     ruleAuditEntries,
     new Map(turns.map((turn) => [turn.key, turn])),
@@ -317,10 +332,15 @@ function latestJudgeRun(): string | null {
 }
 
 async function runCalibrate(flags: Flags): Promise<number> {
-  const labels = readJsonl<Partial<GoldLabelRow>>(labelsPath());
-  if (labels.filter(isLabeled).length === 0) {
+  const labelsFile = labelsPath();
+  const labels = readJsonl<Partial<GoldLabelRow>>(labelsFile);
+  if (labels.badLines.length > 0) {
+    console.error(badLinesMessage(labelsFile, labels.badLines, '未写入校准结果。'));
+    return 1;
+  }
+  if (labels.rows.filter(isLabeled).length === 0) {
     console.log(
-      `标注表还没有填写（${labelsPath()}）。按 ${path.join(goldDir(), 'README.md')} 填 expect / needsUser / missed 后再运行 gold calibrate。`
+      `标注表还没有填写（${labelsFile}）。按 ${path.join(goldDir(), 'README.md')} 填 expect / needsUser / missed 后再运行 gold calibrate。`
     );
     return 0;
   }
@@ -329,11 +349,16 @@ async function runCalibrate(flags: Flags): Promise<number> {
     console.log('还没有评审结果：先运行 gold judge。');
     return 0;
   }
-  const judgeRows = readJsonl<JudgeRow>(path.join(goldDir(), `judge-${runId}.jsonl`));
+  const judgeFile = path.join(goldDir(), `judge-${runId}.jsonl`);
+  const judgeRows = readJsonl<JudgeRow>(judgeFile);
+  if (judgeRows.badLines.length > 0) {
+    console.error(badLinesMessage(judgeFile, judgeRows.badLines, '未写入校准结果。'));
+    return 1;
+  }
   const threshold = flags.values.has('threshold')
     ? Number(flags.values.get('threshold'))
     : undefined;
-  const result = computeCalibration(labels, judgeRows, {
+  const result = computeCalibration(labels.rows, judgeRows.rows, {
     judgeRunId: runId,
     threshold: threshold !== undefined && Number.isFinite(threshold) ? threshold : undefined,
   });
