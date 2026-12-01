@@ -33,6 +33,8 @@ import type { TimelineMessage } from './reducer';
 export interface EditBlock {
   oldText: string;
   newText: string;
+  /** 文本被投影截断，只能当预览，不能逆推会话基线 */
+  truncated?: true;
 }
 
 export type TimelineItem =
@@ -812,19 +814,19 @@ export function extractEdits(name: string, args: unknown): EditBlock[] | null {
 /** Hashline edit 无 edits[] 时，用 toolResult 前后全文合成一块可渲 diff */
 function extractHashlineDiff(
   name: string,
-  editDiff: { oldText: string; newText: string } | null | undefined
+  editDiff: { oldText: string; newText: string; truncated?: true } | null | undefined
 ): EditBlock[] | null {
   if (name !== 'edit' || !editDiff) return null;
   if (typeof editDiff.oldText !== 'string' || typeof editDiff.newText !== 'string') return null;
-  return singleBlock(editDiff, editDiff.oldText, editDiff.newText);
+  return singleBlock(editDiff, editDiff.oldText, editDiff.newText, editDiff.truncated);
 }
 
 /** 合成的单块按来源对象缓存，保持引用稳定供行 memo 比较 */
 const singleBlockCache = new WeakMap<object, EditBlock[]>();
-function singleBlock(key: object, oldText: string, newText: string): EditBlock[] {
+function singleBlock(key: object, oldText: string, newText: string, truncated?: true): EditBlock[] {
   let blocks = singleBlockCache.get(key);
   if (!blocks) {
-    blocks = [{ oldText, newText }];
+    blocks = [{ oldText, newText, ...(truncated ? { truncated: true as const } : {}) }];
     singleBlockCache.set(key, blocks);
   }
   return blocks;
@@ -967,7 +969,7 @@ function buildMessageTimeline(
       todos: TodoItem[] | null;
       durationMs: number | null;
       agentMeta: { modelId?: string; outputTokens?: number; steps?: number } | null;
-      editDiff: { oldText: string; newText: string } | null;
+      editDiff: { oldText: string; newText: string; truncated?: true } | null;
       fileChanges: ProjectedFileChange[] | null;
       applyPatchOutcome: ProjectedApplyPatchOutcome | null;
       codemodeCalls: ProjectedCodemodeCall[] | null;
