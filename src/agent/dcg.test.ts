@@ -392,6 +392,115 @@ describe('deletesTempRoot', () => {
     expect(deletesTempRoot(`rm -rf ${tmpDir}`, { tmpDir })).toBe(true);
     expect(deletesTempRoot(`ssh ali 'rm -rf ${tmpDir}'`, { tmpDir })).toBe(false);
   });
+
+  /* biome-ignore-start lint/suspicious/noTemplateCurlyInString: shell 参数展开写法 */
+  it('参数展开带默认值或修饰的 Temp 根按 Temp 根判', () => {
+    for (const command of [
+      'rm -rf ${TMPDIR:-/tmp}/*',
+      'rm -rf "${TMPDIR:-/tmp}"/*',
+      'rm -rf ${TMPDIR:-/tmp}',
+      'rm -rf ${TMPDIR%/}/*',
+      'rm -rf ${TMP_ROOT:-/tmp}/*',
+      'rm -rf "${D:=/var/tmp/}"*',
+      'cd ${TMPDIR:-/tmp} && rm -rf *',
+      'cd ${TMPDIR} && rm -rf *',
+      '(cd ${TMPDIR:-/tmp} && rm -rf *)',
+    ]) {
+      expect(deletesTempRoot(command), command).toBe(true);
+    }
+    for (const command of [
+      'rm -f ${TMPDIR:-/tmp}/emily_*.cjs',
+      'rm -rf "${TMPDIR:-/tmp}/enso-x"',
+      'rm -rf ${OUT:-./tmp}/*',
+      'rm -rf ${OUT:-build/tmp}/*',
+    ]) {
+      expect(deletesTempRoot(command), command).toBe(false);
+    }
+  });
+  /* biome-ignore-end lint/suspicious/noTemplateCurlyInString: shell 参数展开写法 */
+
+  it('extglob 模式视为宽通配，点开头的 extglob 段可能展开成 ..', () => {
+    for (const command of [
+      'shopt -s extglob; rm -rf /tmp/!(x)',
+      'rm -rf /tmp/@(a|b)',
+      'rm -rf /tmp/+(x)',
+      'rm -rf "/tmp/"!(keep)',
+      'rm -f /tmp/emily_@(a|b).cjs',
+      'rm -rf /tmp/x/.@(.)/*',
+      'rm -rf /tmp/x/.!(x)/*',
+      'cd /tmp && rm -rf !(keep)',
+    ]) {
+      expect(deletesTempRoot(command), command).toBe(true);
+    }
+    for (const command of ['rm -rf /tmp/emily/!(keep)', 'rm -rf ./tmp/!(keep)']) {
+      expect(deletesTempRoot(command), command).toBe(false);
+    }
+  });
+
+  it('在 Temp 根里用管道 / xargs 喂删除目标视为删根', () => {
+    for (const command of [
+      'cd /tmp && ls | xargs rm',
+      'cd /tmp && ls | xargs rm -rf',
+      'cd /tmp; ls -A | xargs -0 rm -f',
+      'Set-Location $env:TEMP; Get-ChildItem | Remove-Item -Recurse',
+    ]) {
+      expect(deletesTempRoot(command), command).toBe(true);
+    }
+    for (const command of [
+      'ls | xargs rm',
+      'cd ./tmp && ls | xargs rm',
+      'cd /tmp/my-run && ls | xargs rm',
+      'cd /tmp && ls | grep emily',
+    ]) {
+      expect(deletesTempRoot(command), command).toBe(false);
+    }
+  });
+
+  it('cd 目标按 . / .. 规范化后再判是否落在 Temp 根', () => {
+    for (const command of [
+      'cd /tmp/./ && rm -rf *',
+      'cd /tmp/x/.. && rm -rf *',
+      'cd /tmp/x/../ && rm -rf .',
+      'cd "$TMPDIR/x/.." && rm -rf *',
+      'pushd /tmp/./ && rm -rf *',
+      'cd /tmp/x && cd .. && rm -rf *',
+      'cd /tmp/x && rm -rf ../*',
+      'cd /tmp/$X && rm -rf *',
+      'cd /tmp/.. && rm -rf *',
+    ]) {
+      expect(deletesTempRoot(command), command).toBe(true);
+    }
+    for (const command of [
+      'cd /tmp/x && rm -rf *',
+      'cd /tmp/x/y/.. && rm -rf *',
+      'cd /tmp && cd my-run && rm -rf *',
+      'cd /tmp/x && rm -rf ./build',
+      'cd ./tmp/.. && rm -rf *',
+      'cd /tmp.bak && rm -rf *',
+    ]) {
+      expect(deletesTempRoot(command), command).toBe(false);
+    }
+  });
+
+  it('引号里带空格的路径段按 shell 单词整体分段', () => {
+    for (const command of [
+      'rm -rf "/tmp/a b/../"*',
+      'rm -rf "/tmp/a b/.."',
+      "rm -rf '/tmp/my dir/../*'",
+      'rm -rf "$TMPDIR/a b/.."/*',
+      'cd "/tmp/a b/.." && rm -rf *',
+    ]) {
+      expect(deletesTempRoot(command), command).toBe(true);
+    }
+    for (const command of [
+      'rm -rf "/tmp/a b"',
+      'rm -rf "/tmp/my dir/cache"',
+      'rm -f "/tmp/emily notes"/*.cjs',
+      'cd "/tmp/a b" && rm -rf *',
+    ]) {
+      expect(deletesTempRoot(command), command).toBe(false);
+    }
+  });
 });
 
 describe('withTempRootGuard', () => {
