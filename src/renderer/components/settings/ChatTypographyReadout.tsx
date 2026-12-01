@@ -1,4 +1,5 @@
 import { CHAT_TYPOGRAPHY_SPEC } from '@shared/chatTypography';
+import { SliderReadout } from './SliderReadout';
 
 /**
  * 读数框用规格里最宽的一档占位撑住宽度：读数位数会随拖动变化（`14px` ↔ `14.5px`），
@@ -21,15 +22,5 @@ export function ChatTypographyReadout({
     unit === '%'
       ? `${max}% · ${((CHAT_TYPOGRAPHY_SPEC.body.max * max) / 100).toFixed(1)}px`
       : `${max.toFixed(1)}px`;
-  return (
-    <span
-      data-slot="slider-readout"
-      className="grid shrink-0 text-right text-[12px] text-muted-foreground tabular-nums"
-    >
-      <span aria-hidden className="invisible col-start-1 row-start-1">
-        {widest}
-      </span>
-      <span className="col-start-1 row-start-1">{text}</span>
-    </span>
-  );
+  return <SliderReadout text={text} widest={widest} />;
 }
