@@ -1,6 +1,7 @@
 import type { Api, AssistantMessageEventStream, Context, Model } from '@earendil-works/pi-ai';
+import { streamSimple as responsesStreamSimple } from '@earendil-works/pi-ai/api/openai-responses';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ContextMessage } from './imageContext';
 import { installModelContextCompat } from './modelContextCompat';
 
@@ -185,5 +186,116 @@ describe('installModelContextCompat', () => {
     onlyStream.stream(model('openai-responses', 'grok-4.7'), ctx);
     expect(passedContext(onlyStreamSpy).messages[0]?.content).toHaveLength(3);
     expect(() => installModelContextCompat(fakeRuntime({}))).not.toThrow();
+  });
+});
+
+// 真实故障：magpie 网关上的 DeepSeek 把输出预算截断报成 incomplete_details.reason = "length"
+// （OpenAI 官方是 "max_output_tokens"），pi 把它当错误，连带截断前的正文一起丢掉。
+describe('Responses 出口的 incomplete length 截断', () => {
+  const DEEPSEEK = Object.assign(model('openai-responses', 'group/deepseek-v4.1-flash-1017'), {
+    provider: 'magpie',
+    baseUrl: 'https://magpie.invalid/v1',
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** 只伪造传输层：pi 真实解析 Responses 事件 */
+  function incompleteSse(terminal: string, reason: string, answer: string): Response {
+    const part = { type: 'output_text', text: answer, annotations: [] };
+    const item = {
+      id: 'msg_fixture',
+      type: 'message',
+      role: 'assistant',
+      status: 'incomplete',
+      content: [part],
+    };
+    const response = {
+      id: 'resp_fixture',
+      object: 'response',
+      created_at: 1,
+      model: DEEPSEEK.id,
+      status: 'incomplete',
+      incomplete_details: { reason },
+      max_output_tokens: 900,
+      output: answer ? [item] : [],
+      usage: {
+        input_tokens: 60,
+        output_tokens: 900,
+        total_tokens: 960,
+        input_tokens_details: { cached_tokens: 0 },
+        output_tokens_details: { reasoning_tokens: answer ? 880 : 900 },
+      },
+    };
+    const position = { item_id: item.id, output_index: 0, content_index: 0 };
+    const textEvents = answer
+      ? [
+          {
+            type: 'response.output_item.added',
+            output_index: 0,
+            item: { ...item, status: 'in_progress', content: [] },
+          },
+          { type: 'response.content_part.added', ...position, part: { ...part, text: '' } },
+          { type: 'response.output_text.delta', ...position, delta: answer },
+          { type: 'response.output_text.done', ...position, text: answer },
+          { type: 'response.content_part.done', ...position, part },
+          { type: 'response.output_item.done', output_index: 0, item },
+        ]
+      : [];
+    const events = [
+      {
+        type: 'response.created',
+        response: { ...response, status: 'in_progress', output: [], usage: null },
+      },
+      ...textEvents,
+      { type: terminal, response },
+    ];
+    return new Response(
+      events
+        .map(
+          (event, sequence_number) =>
+            `event: ${event.type}\ndata: ${JSON.stringify({ ...event, sequence_number })}\n\n`
+        )
+        .join(''),
+      { status: 200, headers: { 'content-type': 'text/event-stream' } }
+    );
+  }
+
+  async function complete(response: Response) {
+    vi.stubGlobal('fetch', async () => response);
+    const runtime = fakeRuntime({ streamSimple: responsesStreamSimple });
+    installModelContextCompat(runtime);
+    return runtime
+      .streamSimple(DEEPSEEK, contextOf([user('hi')]), {
+        apiKey: 'sk-fixture-not-a-real-secret',
+        maxTokens: 900,
+        reasoning: 'high',
+      })
+      .result();
+  }
+
+  it.each(['response.incomplete', 'response.completed'])(
+    '%s 带 reason length：按正常截断返回，已有正文照常保留',
+    async (terminal) => {
+      const message = await complete(incompleteSse(terminal, 'length', '{"noop": true}'));
+      expect(message.errorMessage).toBeUndefined();
+      expect(message).toMatchObject({
+        stopReason: 'length',
+        content: [{ type: 'text', text: '{"noop": true}' }],
+      });
+    }
+  );
+
+  it('900 token 全花在思考上：是 length 截断而不是错误', async () => {
+    const message = await complete(incompleteSse('response.incomplete', 'length', ''));
+    expect(message.errorMessage).toBeUndefined();
+    expect(message.stopReason).toBe('length');
+  });
+
+  it('其它 incomplete 原因（content_filter）仍是错误', async () => {
+    const message = await complete(incompleteSse('response.incomplete', 'content_filter', 'x'));
+    expect(message.stopReason).toBe('error');
+    expect(message.errorMessage).toContain('content_filter');
   });
 });
