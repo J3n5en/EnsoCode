@@ -3832,6 +3832,10 @@ export function accountProxiesForWorker(): Record<string, ProviderProxyConfig> {
   return out;
 }
 
+export function accountProxyFromSettings(_accountKey: string): ProviderProxyConfig | undefined {
+  return undefined;
+}
+
 /** 把目录快照和自定义 provider 注册信息推给 worker。worker 未就绪时丢掉，ready 时会再推一次。 */
 export function pushModelDirectory(): void {
   bindModelDirectoryListener();

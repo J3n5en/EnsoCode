@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { ProviderProxyConfig } from '@shared/providers/providerProxy';
 import { providerProxyDispatcher } from '@shared/providers/providerProxyDispatcher';
 import { Agent, Dispatcher, EnvHttpProxyAgent, setGlobalDispatcher } from 'undici';
@@ -30,6 +31,14 @@ class ProviderProxyRouter extends Dispatcher {
 export function runWithProviderProxy<T>(proxy: ProviderProxyConfig | undefined, fn: () => T): T {
   return providerProxyContext.run(proxy, fn);
 }
+
+/** 账号 key → 该账号的代理；undefined 即跟随全局代理 */
+export type AccountProxyLookup = (accountKey: string) => ProviderProxyConfig | undefined;
+
+export function installAccountProxyRouting(
+  _runtime: ModelRuntime,
+  _lookup: AccountProxyLookup
+): void {}
 
 const CALLER_HOOKS = ['onPayload', 'onResponse', 'onProviderStreamEvent'] as const;
 
