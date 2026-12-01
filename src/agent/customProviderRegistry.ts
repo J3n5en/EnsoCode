@@ -353,41 +353,44 @@ export function registerCustomProviderModels(
  * 在 provider 出口建立代理上下文：complete / completeSimple 经 Models 走同一 stream / streamSimple，
  * 流对象返回后 SDK 内部的异步 fetch 与重试经 AsyncLocalStorage 继承同一代理。
  * 不改 options.fetch：Google 适配器会拒绝非 globalThis.fetch。
+ * proxy 传函数时按每次请求的 model 现取，取到 undefined 即跟随全局代理。
  */
 export function withProviderProxy(
   provider: Provider,
-  proxy: ProviderProxyConfig | undefined
+  proxy:
+    | ProviderProxyConfig
+    | undefined
+    | ((model: { provider: string }) => ProviderProxyConfig | undefined)
 ): Provider {
   if (!proxy) return provider;
+  const proxyFor = typeof proxy === 'function' ? proxy : () => proxy;
+  const routed = <O, T>(model: { provider: string }, options: O, call: (options: O) => T): T => {
+    const target = proxyFor(model);
+    if (!target) return call(options);
+    const hooked = withCallerHooks(options);
+    return runWithProviderProxy(target, () => call(hooked));
+  };
   const { fetchDeferred, cancelDeferred } = provider;
   return {
     ...provider,
     stream(model, context, options) {
-      const hooked = withCallerHooks(options);
-      return runWithProviderProxy(proxy, () => provider.stream<Api>(model, context, hooked));
+      return routed(model, options, (hooked) => provider.stream<Api>(model, context, hooked));
     },
     streamSimple(model, context, options) {
-      const hooked = withCallerHooks(options);
-      return runWithProviderProxy(proxy, () => provider.streamSimple(model, context, hooked));
+      return routed(model, options, (hooked) => provider.streamSimple(model, context, hooked));
     },
     ...(fetchDeferred
       ? {
-          fetchDeferred: (model, handle, options) => {
-            const hooked = withCallerHooks(options);
-            return runWithProviderProxy(proxy, () =>
-              fetchDeferred.call(provider, model, handle, hooked)
-            );
-          },
+          fetchDeferred: (model, handle, options) =>
+            routed(model, options, (hooked) => fetchDeferred.call(provider, model, handle, hooked)),
         }
       : {}),
     ...(cancelDeferred
       ? {
-          cancelDeferred: (model, handle, options) => {
-            const hooked = withCallerHooks(options);
-            return runWithProviderProxy(proxy, () =>
+          cancelDeferred: (model, handle, options) =>
+            routed(model, options, (hooked) =>
               cancelDeferred.call(provider, model, handle, hooked)
-            );
-          },
+            ),
         }
       : {}),
   };

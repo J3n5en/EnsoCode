@@ -3,13 +3,16 @@
  *
  * API Key 条目在注册自定义 provider 时就套上了代理；订阅条目的 provider 由 pi 侧按
  * auth.json 注册（裸 id 是内置 provider，多账号是 `<id>#n` 克隆），没有注册时机可以挂代理，
- * 所以这里在 worker 内统一维护一张「账号 key → 代理」的表，并在注册点之后用
- * `withProviderProxy` 重新注册一次。
+ * 所以这里在 worker 内统一维护一张「账号 key → 代理」的表，账号第一次有代理时在注册点之后
+ * 套一层 `withProviderProxy`，代理按每次请求的 `model.provider` 现查这张表。
  *
  * 关键约束：
  * - 缺省（表里没有该 key）= 跟随全局代理，provider 保持原样，行为与改动前完全一致；
- * - 包裹要能撤销：改回跟随全局时必须注册回原始 provider，不能留下旧代理或叠层；
- * - 只有代理真的变化才重新注册（registerNativeProvider 每次都会触发一次离线 refresh）。
+ * - 按 `model.provider` 查而不是按包裹时的 key：`<id>#n` 克隆浅拷贝自裸账号的 provider，
+ *   会连同这一层一起拷走，只有按请求的账号查才不会走到别的账号的出口；
+ * - 切换 / 撤销代理只改表、不重注册：此后注册到该账号上的层（请求体预算、目录克隆模型、
+ *   池证据）都在这一层外面，重注册旧对象会把它们丢掉。撤销后这一层直接调用内层，
+ *   与未包裹时行为一致；每个账号只注册一次（registerNativeProvider 每次都会触发离线 refresh）。
  */
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { ensureAccountProvider } from '@shared/piAccounts';
@@ -17,19 +20,12 @@ import { type ProviderProxyConfig, parseProviderProxy } from '@shared/providers/
 import { withProviderProxy } from './customProviderRegistry';
 import { withRequestBodyBudget } from './requestBodyBudget';
 
-type PiProvider = NonNullable<ReturnType<ModelRuntime['getProvider']>>;
-
 /** Main 推送的代理表；没有条目即跟随全局代理 */
 const accountProxies = new Map<string, ProviderProxyConfig>();
-/** 包裹前的原始 provider，改回跟随全局时注册它还原 */
-const bases = new Map<string, PiProvider>();
-/** 已生效的代理指纹；与当前代理一致时跳过重注册 */
-const applied = new Map<string, string>();
+/** 已套上按请求查表那一层的账号 */
+const proxied = new Set<string>();
 
-function fingerprintOf(proxy: ProviderProxyConfig | undefined): string {
-  if (!proxy) return 'global';
-  return proxy.mode === 'custom' ? `custom:${proxy.url}` : proxy.mode;
-}
+const proxyForRequest = (model: { provider: string }) => accountProxies.get(model.provider);
 
 /** 覆盖整张表：Main 是权威源，空表表示所有订阅条目都跟随全局代理 */
 export function setAccountProxies(value: unknown): void {
@@ -52,29 +48,21 @@ export function accountProxyFor(accountKey: string): ProviderProxyConfig | undef
   return accountProxies.get(accountKey);
 }
 
-/** 按当前代理重新注册该账号的 provider；provider 还不存在时什么也不做 */
+/** 账号有代理且还没包过时套上查表层；provider 还不存在时什么也不做 */
 export function applyAccountProxy(runtime: ModelRuntime, accountKey: string): void {
-  const base = bases.get(accountKey) ?? runtime.getProvider(accountKey);
-  if (!base) return;
-  bases.set(accountKey, base);
-  const proxy = accountProxies.get(accountKey);
-  const fingerprint = fingerprintOf(proxy);
-  if (applied.get(accountKey) === fingerprint) return;
-  // 跟随全局且此前没包过：provider 原样不动，与改动前完全一致
-  if (!proxy && !applied.has(accountKey)) return;
-  // 与自定义 provider 同一套组合：代理在内层，请求体预算在外层；
-  // 撤销代理时注册回原始 provider，不留旧代理
+  if (proxied.has(accountKey) || !accountProxies.has(accountKey)) return;
+  const provider = runtime.getProvider(accountKey);
+  if (!provider) return;
+  // 与自定义 provider 同一套组合：代理在内层，请求体预算在外层
   runtime.registerNativeProvider(
-    proxy ? withRequestBodyBudget(withProviderProxy(base, proxy)) : base
+    withRequestBodyBudget(withProviderProxy(provider, proxyForRequest))
   );
-  applied.set(accountKey, fingerprint);
+  proxied.add(accountKey);
 }
 
 /** 全量对齐：推送到达后调用 */
 export function applyAccountProxies(runtime: ModelRuntime): void {
-  for (const accountKey of new Set([...accountProxies.keys(), ...bases.keys()])) {
-    applyAccountProxy(runtime, accountKey);
-  }
+  for (const accountKey of accountProxies.keys()) applyAccountProxy(runtime, accountKey);
 }
 
 /**
@@ -96,6 +84,5 @@ export function ensureAccountProviderWithProxy(
 /** 测试隔离 */
 export function resetAccountProviderProxyForTests(): void {
   accountProxies.clear();
-  bases.clear();
-  applied.clear();
+  proxied.clear();
 }

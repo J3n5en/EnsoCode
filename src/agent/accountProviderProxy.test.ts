@@ -146,7 +146,7 @@ describe('订阅条目的服务商代理（真实网络）', () => {
     expect(globalProxy.hits).toEqual([new URL(targetBase).host]);
   });
 
-  it('自定义代理：请求走该地址；改回跟随全局后还原原始 provider', async () => {
+  it('自定义代理：请求走该地址；改回跟随全局后请求回到全局代理', async () => {
     const { runtime, registered } = runtimeWith(base);
     setAccountProxies({ [ACCOUNT_KEY]: { mode: 'custom', url: custom.url } });
     applyAccountProxies(runtime);
@@ -154,10 +154,9 @@ describe('订阅条目的服务商代理（真实网络）', () => {
     expect(custom.hits).toEqual([new URL(targetBase).host]);
     expect(globalProxy.hits).toEqual([]);
 
-    // 撤销：注册回原始 provider，行为回到改动前
+    // 撤销：请求回到全局代理，行为与改动前一致
     setAccountProxies({});
     applyAccountProxies(runtime);
-    expect(registered.get(ACCOUNT_KEY)).toBe(base);
     await streamThrough(registered);
     expect(globalProxy.hits).toEqual([new URL(targetBase).host]);
     expect(custom.hits).toEqual([new URL(targetBase).host]);
@@ -247,7 +246,7 @@ describe('订阅条目的服务商代理（真实网络）', () => {
     expect(globalProxy.hits).toEqual([new URL(targetBase).host]);
   });
 
-  it('代理未变化时不重复注册 provider', () => {
+  it('同一账号只注册一次：重复推送、切换与撤销代理都不再重注册', () => {
     let registrations = 0;
     const registered = new Map<string, Provider>([[ACCOUNT_KEY, base]]);
     const runtime = {
@@ -260,6 +259,10 @@ describe('订阅条目的服务商代理（真实网络）', () => {
     const proxy: ProviderProxyConfig = { mode: 'none' };
     setAccountProxies({ [ACCOUNT_KEY]: proxy });
     applyAccountProxies(runtime);
+    applyAccountProxies(runtime);
+    setAccountProxies({ [ACCOUNT_KEY]: { mode: 'custom', url: 'http://127.0.0.1:1' } });
+    applyAccountProxies(runtime);
+    setAccountProxies({});
     applyAccountProxies(runtime);
     expect(registrations).toBe(1);
     expect(parseProviderProxy(proxy)).toEqual(proxy);
