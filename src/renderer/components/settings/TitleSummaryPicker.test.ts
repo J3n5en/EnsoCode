@@ -14,6 +14,24 @@ const providers: ModelProvider[] = [
     enabled: true,
     models: [{ id: 'model', label: 'Chosen model' }],
   },
+  {
+    id: 'cursor-local',
+    name: 'Cursor',
+    api: 'cursor-sdk',
+    apiKey: 'crsr_secret',
+    baseUrl: 'https://api.cursor.com',
+    enabled: true,
+    models: [{ id: 'composer-2.5', label: 'Composer 2.5' }],
+  },
+  {
+    id: 'agy-cli',
+    name: 'agy cli',
+    api: 'openai-completions',
+    apiKey: '',
+    baseUrl: '',
+    enabled: true,
+    models: [{ id: 'default', label: 'Default' }],
+  },
 ];
 
 const harness = vi.hoisted(() => ({
@@ -121,5 +139,16 @@ describe('TitleSummaryPicker', () => {
     const html = renderToStaticMarkup(createElement(TitleSummaryPicker));
     expect(html).toContain('Tool batch labels');
     expect(html).toContain('data-title-picker="true"');
+  });
+
+  it('允许选择 Cursor SDK (Local) 作为标题总结模型，但仍排除 agy cli', () => {
+    harness.state.titleSummaryEnabled = true;
+    harness.state.titleSummaryModel = { providerId: 'cursor-local', modelId: 'composer-2.5' };
+    const html = renderToStaticMarkup(createElement(TitleSummaryPicker));
+    const listed = (harness.pickerProps?.providers as ModelProvider[] | undefined) ?? [];
+    expect(listed.map((p) => p.id)).toEqual(['api', 'cursor-local']);
+    expect(harness.pickerProps?.providerId).toBe('cursor-local');
+    expect(harness.pickerProps?.modelId).toBe('composer-2.5');
+    expect(html).not.toContain('Selected model is unavailable');
   });
 });

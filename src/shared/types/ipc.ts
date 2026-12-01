@@ -112,6 +112,8 @@ export const IPC_CHANNELS = {
   SECRETARY_LIST_CHANGED: 'secretary:list-changed',
   /** 新建一个秘书：只建目录与隐藏项目，档案走欢迎页 */
   SECRETARY_CREATE: 'secretary:create',
+  /** 侧栏拖拽后的秘书顺序：写回 secretaries.json 的 order */
+  SECRETARY_REORDER: 'secretary:reorder',
   /** 删除秘书前的提醒：列出它在管的会话、待办、定时、联系方式与记忆 */
   SECRETARY_DELETE_PREVIEW: 'secretary:delete-preview',
   /** 删除秘书：必须带二次确认标记 */
@@ -404,6 +406,10 @@ export const IPC_CHANNELS = {
   AGENT_SESSION_MUTED: 'agent:session-muted',
   AGENT_TASK_STOP: 'agent:task-stop',
   AGENT_TASK_KEEP: 'agent:task-keep',
+  /** 按 taskId 分页读取后台任务磁盘日志（O(1) 字节窗口，远端渲染层可用） */
+  AGENT_TASK_LOG_READ: 'agent:task-log-read',
+  /** 按 taskId 流式搜索后台任务完整磁盘日志 */
+  AGENT_TASK_LOG_SEARCH: 'agent:task-log-search',
   /** 把运行中的前台命令移交为后台任务 */
   AGENT_TOOL_BACKGROUND: 'agent:tool-background',
   /** 会话名下在跑子代理的进度（等待行展开） */
@@ -642,19 +648,9 @@ export const IPC_CHANNELS = {
   PAIR_CANCEL: 'pair:cancel',
   PAIR_REVOKE: 'pair:revoke',
   PAIR_RENAME: 'pair:rename',
-  PAIR_SET_SCOPE: 'pair:set-scope',
   PAIR_STATUS: 'pair:status',
   PAIR_SET_RELAY: 'pair:set-relay',
-  PAIR_CATALOG: 'pair:catalog',
   PAIR_STATUS_CHANGED: 'pair:status-changed',
-  /** main → renderer：手机订阅了某会话，请求恢复（历史会话在 worker 里没有投影） */
-  PAIR_RESUME_SESSION: 'pair:resume-session',
-  /** main → renderer：手机新建了会话，请求登记（否则桌面列表里没有它，其事件也会被丢弃） */
-  PAIR_SESSION_CREATED: 'pair:session-created',
-  /** main → renderer：手机改了会话模型/推理档位，请求应用到会话 store（与桌面同一路径） */
-  PAIR_SESSION_CONFIG: 'pair:session-config',
-  /** main → renderer：手机的排队消息 / 会话目标操作（只存于 renderer store，不走 agent bridge） */
-  PAIR_QUEUE_ACTION: 'pair:queue-action',
 
   // 远程节点：本机作为 guest 连接另一台 EnsoCode 桌面端
   NODES_LIST: 'nodes:list',

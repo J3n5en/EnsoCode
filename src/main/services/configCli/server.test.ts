@@ -578,6 +578,24 @@ describe('config CLI socket', () => {
     expect((await state()).memoryDeepDreamEnabled).toBe(true);
   });
 
+  it('整理模型推理深度热生效：可写、只接受 null / off / 合法 ThinkingLevel', async () => {
+    expect(
+      await config({ action: 'set', key: 'memoryDistillReasoning', value: 'turbo' })
+    ).toMatchObject({ ok: false });
+    expect(await config({ action: 'set', key: 'memoryDistillReasoning', value: 'high' })).toEqual({
+      ok: true,
+    });
+    expect((await state()).memoryDistillReasoning).toBe('high');
+    expect(await config({ action: 'set', key: 'memoryDistillReasoning', value: 'off' })).toEqual({
+      ok: true,
+    });
+    expect((await state()).memoryDistillReasoning).toBe('off');
+    expect(await config({ action: 'set', key: 'memoryDistillReasoning', value: null })).toEqual({
+      ok: true,
+    });
+    expect((await state()).memoryDistillReasoning).toBeNull();
+  });
+
   it('reload 以磁盘为准重读', async () => {
     const settings = await import('../../ipc/settings');
     settings.flushSettings();

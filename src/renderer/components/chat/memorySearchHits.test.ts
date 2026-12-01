@@ -228,6 +228,32 @@ describe('Memory v2 parsers (search hits / read / write / session_search)', () =
       found: false,
       path: 'decisions/none.md',
     });
+
+    // 带前后系统提醒与尾部 <source_reference> 的真实输出也能稳定解析，不退回裸 JSON 源码
+    const wrapped =
+      '<system-reminder>\n后台任务已完成\n</system-reminder>\n\n' +
+      JSON.stringify({
+        found: true,
+        spaceId: 'proj:enso',
+        path: 'preferences/pr-watch-loop.md',
+        title: 'PR 监听流程',
+        abstract: '自动监听并评审',
+        keywords: ['PR监听', 'github'],
+        content: '## 规则\n- 自动评审并合入',
+        truncated: true,
+        totalChars: 21533,
+      }) +
+      '\n<source_reference type="file" path="preferences/pr-watch-loop.md" />\n';
+    expect(parseMemoryRead(wrapped)).toMatchObject({
+      found: true,
+      id: 'preferences/pr-watch-loop.md',
+      path: 'preferences/pr-watch-loop.md',
+      title: 'PR 监听流程',
+      category: 'preferences',
+      space: 'project',
+      truncated: true,
+      totalChars: 21533,
+    });
   });
 
   it('parseMemoryWrite 解析新增、覆写与 Tombstone 删除', () => {

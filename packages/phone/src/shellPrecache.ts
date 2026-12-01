@@ -15,9 +15,9 @@ export function shellAssets(html: string): string[] {
   return [...found].sort();
 }
 
-/** 壳清单：两个页面 + desk 入口依赖。精简版的包太大，不预缓存（用过一次后由 SW 留存） */
-export function shellFiles(deskHtml: string): string[] {
-  return ['/', '/desk', ...shellAssets(deskHtml)];
+/** 壳清单：单入口首页及其入口依赖 */
+export function shellFiles(indexHtml: string): string[] {
+  return ['/', ...shellAssets(indexHtml)];
 }
 
 export function injectShellManifest(sw: string, version: string, files: string[]): string {

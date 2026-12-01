@@ -17,6 +17,7 @@ import {
 import * as React from 'react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { MemoryLineageChips } from './MemoryLineageChips';
 import {
   buildMemoryCosmosGraph,
   COSMOS_SPACE_SIZE,
@@ -1029,14 +1030,11 @@ export function MemoryConstellation({
                               血缘来源会话
                             </div>
                             <div className="flex flex-wrap gap-1">
-                              {selectedDoc.derivedFrom!.slice(0, 4).map((sid) => (
-                                <span
-                                  key={sid}
-                                  className="rounded-md bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
-                                >
-                                  {sid.slice(0, 12)}
-                                </span>
-                              ))}
+                              <MemoryLineageChips
+                                sessionIds={selectedDoc.derivedFrom!}
+                                maxItems={4}
+                                variant="inspector"
+                              />
                             </div>
                           </div>
                         )}

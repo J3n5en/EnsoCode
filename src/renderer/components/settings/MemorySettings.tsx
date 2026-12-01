@@ -74,6 +74,8 @@ export function MemorySettings({
   const setDeepDreamEnabled = useSettingsStore((state) => state.setMemoryDeepDreamEnabled);
   const distillModel = useSettingsStore((state) => state.memoryDistillModel);
   const setDistillModel = useSettingsStore((state) => state.setMemoryDistillModel);
+  const distillReasoning = useSettingsStore((state) => state.memoryDistillReasoning);
+  const setDistillReasoning = useSettingsStore((state) => state.setMemoryDistillReasoning);
   const modelCandidates = useOneShotProviders();
 
   const memoryEnabled = !disabledBuiltinTools.includes('memory');
@@ -390,7 +392,7 @@ export function MemorySettings({
         <SettingsRow
           rowId="memory.distillation-model"
           label="整理模型"
-          description="用于自动睡眠整理、深度整理与旧版智能浓缩迁移；默认自动复用标题/摘要模型。"
+          description="用于自动睡眠整理、深度整理与旧版智能浓缩迁移，可独立设置推理深度；默认自动复用标题/摘要模型。"
         >
           <div className="flex items-center gap-2">
             {distillModel && (
@@ -399,20 +401,36 @@ export function MemorySettings({
               </SettingsButton>
             )}
             {modelCandidates.length > 0 && (
-              <div className="w-[220px] max-w-full">
+              <div className="w-[260px] max-w-full">
                 <ModelPicker
                   providers={modelCandidates}
                   providerId={distillProvider?.id ?? ''}
                   modelId={distillModelEntry?.id ?? ''}
-                  reasoningEnabled={false}
-                  thinkingLevel="medium"
-                  showReasoningControls={false}
+                  reasoningMode={
+                    distillReasoning == null ? 'follow' : distillReasoning === 'off' ? 'off' : 'on'
+                  }
+                  reasoningEnabled={distillReasoning != null && distillReasoning !== 'off'}
+                  thinkingLevel={
+                    distillReasoning && distillReasoning !== 'off' ? distillReasoning : 'medium'
+                  }
+                  showReasoningControls={true}
                   emptyLabel="跟随标题摘要模型"
                   side="bottom"
                   triggerClassName={MODEL_PICKER_FORM_TRIGGER_CLASS}
                   onSelect={(providerId, modelId) => setDistillModel({ providerId, modelId })}
-                  onReasoningChange={() => {}}
-                  onThinkingChange={() => {}}
+                  onReasoningModeChange={(mode, level) =>
+                    setDistillReasoning(mode === 'follow' ? null : mode === 'off' ? 'off' : level)
+                  }
+                  onReasoningChange={(enabled) =>
+                    setDistillReasoning(
+                      enabled
+                        ? distillReasoning && distillReasoning !== 'off'
+                          ? distillReasoning
+                          : 'medium'
+                        : 'off'
+                    )
+                  }
+                  onThinkingChange={(level) => setDistillReasoning(level)}
                 />
               </div>
             )}

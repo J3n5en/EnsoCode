@@ -1,4 +1,9 @@
 import { prependTurnNote } from '@shared/turnNotes';
+
+/** 只有注册了 goal 工具才能写：没有时模型照做只会调到一个不存在的工具 */
+const GOAL_COMPLETE_LINE = `- When you finish, call goal_complete with an optional result. Example: {"summary":"shipped","prs":[{"repo":"owner/repo","number":1,"state":"merged"}],"commits":["abc1234"]}
+`;
+
 /**
  * 无人值守的模型侧说明。
  *
@@ -12,8 +17,7 @@ This session has no human watching it.
 - Never ask a question in prose and stop, and never say you are waiting for approval. If you were about to ask, decide instead.
 - Decide on the most reasonable assumption, state it in one line, and keep working.
 - Stop only when a decision is irreversible and would change the user's data, account or money, or when the work cannot continue without it. Then say plainly which decision is needed and what you already did.
-- When you finish, call goal_complete with an optional result. Example: {"summary":"shipped","prs":[{"repo":"owner/repo","number":1,"state":"merged"}],"commits":["abc1234"]}
-</unattended>`;
+${GOAL_COMPLETE_LINE}</unattended>`;
 
 /** 开关打开时的一次性提示：前缀到下一条进入模型的消息（与 plan-mode 提示同一机制） */
 export const UNATTENDED_ON_NOTE = `<unattended>
@@ -34,16 +38,16 @@ This session has no human watching it. Questions you ask with ask_user go to the
 - After asking, wait for the answer; do not go ahead and do it yourself meanwhile. Never ask a question in prose and stop.
 - Actions that need approval are still rejected automatically. Use an approach that needs no approval, or say in your report what was blocked.
 - To wait for CI, a deploy or another external result, set a reminder with remind_me and end your turn; do not keep a sleep or --watch command running just to wait.
-- When you finish, call goal_complete with an optional result. Example: {"summary":"shipped","prs":[{"repo":"owner/repo","number":1,"state":"merged"}],"commits":["abc1234"]}
-</unattended>`;
+${GOAL_COMPLETE_LINE}</unattended>`;
 
 export const UNATTENDED_RELAY_ON_NOTE = `<unattended>
 Unattended mode is ON: this session has no human watching it. ask_user now goes to the secretary that dispatched you; actions that need confirmation fail immediately.
 Decide technical details yourself on the most reasonable assumption. Use ask_user, with 2-4 options and a default_option, only for product trade-offs, costly unclear requirements or irreversible actions, then wait for the answer.
 </unattended>`;
 
-export function unattendedPrompt(relay: boolean): string {
-  return relay ? UNATTENDED_RELAY_PROMPT : UNATTENDED_PROMPT;
+export function unattendedPrompt(relay: boolean, goalTools: boolean): string {
+  const prompt = relay ? UNATTENDED_RELAY_PROMPT : UNATTENDED_PROMPT;
+  return goalTools ? prompt : prompt.replace(GOAL_COMPLETE_LINE, '');
 }
 
 interface UnattendedState {

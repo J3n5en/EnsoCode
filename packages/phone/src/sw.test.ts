@@ -14,7 +14,7 @@ const OLD_PUSH_SOURCE = SOURCE.replace(
 const V1 = 'aaaaaaaaaaaaaaaa';
 const V2 = 'bbbbbbbbbbbbbbbb';
 const V3 = 'cccccccccccccccc';
-const FILES = ['/', '/desk', '/assets/desk-1.js', '/assets/desk-1.css'];
+const FILES = ['/', '/assets/desk-1.js', '/assets/desk-1.css'];
 
 /** 去掉页面里的版本 meta，只比内容 */
 const text = async (res: Response | undefined) =>
@@ -207,7 +207,9 @@ function setup(deployed = V1) {
 }
 
 describe('sw.js 推送角标', () => {
-  function pushEnv(notifications: { title: string; data?: { pending?: boolean } }[] = []) {
+  function pushEnv(
+    notifications: { title: string; tag?: string; data?: { pending?: boolean } }[] = []
+  ) {
     const state = { deployed: V1, online: true, calls: [] as string[], missing: [] as string[] };
     const env = {
       caches: new FakeCaches(),
@@ -324,15 +326,15 @@ describe('sw.js 页面壳预缓存', () => {
     expect(env.posted).toContainEqual({ type: 'shell-ready' });
   });
 
-  it('取齐后导航直接出缓存，不等中继', async () => {
+  it('取齐后导航直接出缓存，不等中继（/、/desk、/desk.html 均命中单入口 /）', async () => {
     const { state, env } = setup();
     const sw = boot(V1, env);
     await sw.message({ type: 'shell-check', version: V1 });
     state.calls = [];
     state.deployed = V2;
     const res = await sw.navigate('/desk?device=abc');
-    expect(await text(res)).toBe(`/desk@${V1}`);
-    expect(await text(await sw.navigate('/desk.html'))).toBe(`/desk@${V1}`);
+    expect(await text(res)).toBe(`/@${V1}`);
+    expect(await text(await sw.navigate('/desk.html'))).toBe(`/@${V1}`);
     expect(await text(await sw.navigate('/?session=s1'))).toBe(`/@${V1}`);
     expect(await text(await sw.asset('/assets/desk-1.js'))).toBe(`/assets/desk-1.js@${V1}`);
     expect(state.calls).toEqual([]);
@@ -355,7 +357,7 @@ describe('sw.js 页面壳预缓存', () => {
     await boot(V1, env).message({ type: 'shell-check', version: V1 });
     state.online = false;
     const sw2 = boot(V2, env);
-    expect(await text(await sw2.navigate('/desk?device=abc'))).toBe(`/desk@${V1}`);
+    expect(await text(await sw2.navigate('/desk?device=abc'))).toBe(`/@${V1}`);
     expect(await text(await sw2.asset('/assets/desk-1.css'))).toBe(`/assets/desk-1.css@${V1}`);
   });
 
@@ -374,7 +376,7 @@ describe('sw.js 页面壳预缓存', () => {
     expect(await sw2.message({ type: 'shell-check', version: V2 })).toMatchObject({
       stale: false,
     });
-    expect(await text(await sw2.navigate('/desk'))).toBe(`/desk@${V2}`);
+    expect(await text(await sw2.navigate('/desk'))).toBe(`/@${V2}`);
   });
 
   it('中继已换成别的版本（或资源 404 回退成首页）：不写缓存，导航照旧走网络', async () => {

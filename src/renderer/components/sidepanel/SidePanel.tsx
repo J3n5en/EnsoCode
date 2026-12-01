@@ -26,6 +26,7 @@ import {
   Minimize2,
   Pin,
   Plus,
+  ScrollText,
   SquareTerminal,
   Workflow,
   X,
@@ -118,9 +119,10 @@ import {
   SidePanelCollapseButton,
 } from './sidePanelHeaderClose';
 import { SidePanelTabShell } from './sidePanelTabShell';
-import { liftsIntoTitleRow } from './sidePanelTitleRow';
+import { groupPlacement, liftsIntoTitleRow } from './sidePanelTitleRow';
 import { shouldSkipSidePanelWidthAnim, sidePanelWidthTransition } from './sidePanelWidthAnim';
 import { ShowEverywhereItem, SideTabTitle } from './sideTabScope';
+import { TaskLogView } from './TaskLogView';
 import { TerminalView } from './TerminalView';
 import { idsToClose, type TabCloseKind } from './tabCloseActions';
 import { WorkflowView } from './WorkflowView';
@@ -143,26 +145,28 @@ function VisiblePanel({ api, children }: { api: PanelActivitySource; children: R
   );
 }
 
-/** 该组的 tab 条是否在 dock 右上角（分屏后只有它挨着窗口顶栏右端） */
-function useIsTopRightGroup(
+/** 该组的 tab 条是否在顶栏行 / dock 右上角（分屏后只有右上角那组挨着窗口顶栏右端） */
+function useGroupPlacement(
   containerApi: DockviewApi,
   group?: IDockviewHeaderActionsProps['group']
-): boolean {
-  const [topRight, setTopRight] = useState(!group);
+): ReturnType<typeof groupPlacement> {
+  const [placement, setPlacement] = useState(() => ({ top: !group, topRight: !group }));
   useEffect(() => {
     if (!group) return;
     const check = () => {
       const dock = group.element.closest('.dv-dockview')?.getBoundingClientRect();
-      const box = group.element.getBoundingClientRect();
-      setTopRight(
-        !!dock && Math.abs(box.top - dock.top) < 1 && Math.abs(box.right - dock.right) < 1
+      const next = dock
+        ? groupPlacement(dock, group.element.getBoundingClientRect())
+        : { top: false, topRight: false };
+      setPlacement((prev) =>
+        prev.top === next.top && prev.topRight === next.topRight ? prev : next
       );
     };
     check();
     const sub = containerApi.onDidLayoutChange(check);
     return () => sub.dispose();
   }, [containerApi, group]);
-  return topRight;
+  return placement;
 }
 
 function nextTerminalTitle(api: DockviewApi, label: string): string {
@@ -418,6 +422,19 @@ function WorkflowPanel(
   return <WorkflowView conversationId={conversationId} />;
 }
 
+function TaskLogPanel(props: IDockviewPanelProps<{ conversationId?: string; taskId?: string }>) {
+  const { conversationId, taskId } = props.params;
+  const resolvedTaskId =
+    taskId ??
+    (props.api.id.startsWith('task-log:') ? props.api.id.slice('task-log:'.length) : undefined);
+  if (!conversationId || !resolvedTaskId) return null;
+  return (
+    <VisiblePanel api={props.api}>
+      <TaskLogView conversationId={conversationId} taskId={resolvedTaskId} />
+    </VisiblePanel>
+  );
+}
+
 function closeGroupTabs(
   api: IDockviewPanelHeaderProps['api'],
   kind: Exclude<TabCloseKind, 'saved'>
@@ -556,6 +573,8 @@ export function SidePanelTab(props: IDockviewPanelHeaderProps<{ favicon?: string
           <MessageCircle className="h-3 w-3 shrink-0" />
         ) : props.api.id === 'workflow' ? (
           <Workflow className="h-3 w-3 shrink-0" />
+        ) : props.api.id.startsWith('task-log:') ? (
+          <ScrollText className="h-3 w-3 shrink-0" />
         ) : props.api.id === 'secretary' ? (
           <LayoutGrid className="h-3 w-3 shrink-0" />
         ) : props.api.id.startsWith('plugin:') ? (
@@ -767,7 +786,8 @@ function SidePanelHeaderActions({
   const secretaryName = useSecretaryName();
   const isMobile = useIsMobile();
   const titleRow = useContext(TitleRowContext);
-  const topRight = useIsTopRightGroup(containerApi, group);
+  const placement = useGroupPlacement(containerApi, group);
+  const topRight = placement.topRight;
   const toggleOpen = useSidePanelStore((s) => s.toggleOpen);
   const windows = useWindowChromeKind() === 'windows';
   // auto-pop 锚定在顶部 compact +（不是居中水印按钮）：
@@ -796,7 +816,11 @@ function SidePanelHeaderActions({
   const [menuOpen, setMenuOpen] = useState(false);
   const pinned = headerActionsPinned({ menuOpen, promptAt: headerNewTabMenuPromptAt });
   return (
-    <div className="flex h-full items-center gap-0.5">
+    <div
+      className="flex h-full items-center gap-0.5"
+      // 标记所在 tab 条和窗口顶栏同一行，CSS 只给带标记的 tab 条声明拖拽区（上下分屏的下面那组不是）
+      data-title-row-group={(titleRow && placement.top) || undefined}
+    >
       <div
         data-side-actions
         data-expanded={collapsible && pinned ? '' : undefined}
@@ -1010,6 +1034,7 @@ const DOCK_COMPONENTS = {
   browser: guardPanel('browser', BrowserPanel),
   btw: guardPanel('btw', BtwPanel),
   workflow: guardPanel('workflow', WorkflowPanel),
+  'task-log': guardPanel('task-log', TaskLogPanel),
   secretary: guardPanel('secretary', Secretary),
   plugin: guardPanel('plugin', PluginViewPanel),
 };
@@ -1480,12 +1505,10 @@ export function SidePanel({
               : !card
                 ? 'inset-y-0 right-0'
                 : 'top-0 right-[8px] bottom-[8px]',
+          // 顶栏态不在 aside 上挂 no-drag：-webkit-app-region 会继承给排在 dock 后的 GlobalPluginLayer
+          // （absolute inset-0），按绘制序把 tab 条的 drag 整块减掉，导致顶栏空白拖不动窗口；交互豁免由 tab/按钮各自声明
           inTitleRow
-            ? cn(
-                'no-drag',
-                titleRowLifted && '-mt-[44px]',
-                cover ? 'rounded-b-[10px]' : 'rounded-br-[10px]'
-              )
+            ? cn(titleRowLifted && '-mt-[44px]', cover ? 'rounded-b-[10px]' : 'rounded-br-[10px]')
             : card
               ? cn('rounded-[10px]', open && 'shadow-surface')
               : open && 'border-l'

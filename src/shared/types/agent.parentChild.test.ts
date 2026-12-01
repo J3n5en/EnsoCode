@@ -526,7 +526,32 @@ describe('parent/child commands', () => {
   it('release-parent 可解析（Move to worktree 依赖；漏白名单会被 worker 静默丢弃）', () => {
     const command = { type: 'release-parent', identity: parent };
     expect(parseAgentCommand(command)).toEqual(command);
+    const ifIdle = { type: 'release-parent', identity: parent, ifIdle: true, requestId: 'req-1' };
+    expect(parseAgentCommand(ifIdle)).toEqual(ifIdle);
     expect(parseAgentCommand({ type: 'release-parent' })).toBeNull();
+    expect(parseAgentCommand({ ...command, ifIdle: false })).toBeNull();
+    expect(parseAgentCommand({ ...command, requestId: '' })).toBeNull();
+    expect(parseAgentCommand({ ...command, extra: 1 })).toBeNull();
+    // 不带 ifIdle 的老形状照旧接受任意会话身份（PR 前的 identity-only 校验）
+    expect(parseAgentCommand({ type: 'release-parent', identity: child })).toEqual({
+      type: 'release-parent',
+      identity: child,
+    });
+    // ifIdle 与 requestId 必须成对：缺一个 worker 不回执，Main 只能干等超时
+    expect(parseAgentCommand({ ...command, ifIdle: true })).toBeNull();
+    expect(parseAgentCommand({ ...command, requestId: 'req-1' })).toBeNull();
+    expect(parseAgentCommand({ ...ifIdle, identity: child })).toBeNull();
+
+    const result = {
+      type: 'parent-release-result',
+      identity: parent,
+      requestId: 'req-1',
+      released: false,
+    };
+    expect(parseAgentWorkerEvent(result)).toEqual(result);
+    expect(parseAgentWorkerEvent({ ...result, released: 'no' })).toBeNull();
+    expect(parseAgentWorkerEvent({ ...result, requestId: '' })).toBeNull();
+    expect(parseAgentWorkerEvent({ ...result, extra: true })).toBeNull();
   });
 
   it('spawn-parent 携 subagentModels:合法通过,坏条目整条拒绝', () => {

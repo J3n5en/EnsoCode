@@ -502,7 +502,8 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     id: 'memory.distillation-model',
     category: 'memory',
     title: '整理模型',
-    description: '用于自动睡眠整理、深度整理与旧版智能浓缩迁移；默认自动复用标题/摘要模型。',
+    description:
+      '用于自动睡眠整理、深度整理与旧版智能浓缩迁移，可独立设置推理深度；默认自动复用标题/摘要模型。',
   },
   {
     id: 'memory.enabled',

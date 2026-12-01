@@ -426,7 +426,33 @@ describe('projectMessage', () => {
     expect((projected as unknown as { editDiff?: unknown }).editDiff).toEqual({
       oldText: `${prefix}\n…`,
       newText: `${prefix}\n…`,
+      truncated: true,
     });
+  });
+
+  it('editDiff 只有一侧超限也标 truncated，未超限时不带标记', () => {
+    const prefix = 'x'.repeat(PROJECTED_TEXT_LIMIT);
+    const projected = projectMessage({
+      role: 'toolResult',
+      toolName: 'edit',
+      content: [],
+      details: { oldText: 'before\n', diff: `${prefix}NEW` },
+    });
+    expect((projected as unknown as { editDiff?: unknown }).editDiff).toEqual({
+      oldText: 'before\n',
+      newText: `${prefix}\n…`,
+      truncated: true,
+    });
+    expect(
+      (
+        projectMessage({
+          role: 'toolResult',
+          toolName: 'edit',
+          content: [],
+          details: { oldText: 'before\n', diff: 'after\n' },
+        }) as unknown as { editDiff?: Record<string, unknown> }
+      ).editDiff
+    ).not.toHaveProperty('truncated');
   });
 
   it('compactionSummary：fromHook 投影为 verified', () => {

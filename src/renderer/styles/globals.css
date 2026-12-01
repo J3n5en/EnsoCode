@@ -170,7 +170,9 @@
    */
   [data-slot="menu-positioner"],
   [data-slot="menu-popup"],
-  [data-slot="menu-item"] {
+  [data-slot="menu-item"],
+  [data-slot="context-menu-positioner"],
+  [data-slot="context-menu-popup"] {
     -webkit-app-region: no-drag !important;
     pointer-events: auto !important;
   }
