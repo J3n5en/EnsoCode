@@ -30,28 +30,46 @@ describe('成绩单', () => {
       missKeys: ['k1'],
       noResponse: 1,
       noResponseKeys: ['k2'],
-      untrusted: 0,
+      untrusted: 1,
+      untrustedKeys: ['k3'],
       veto: true,
     };
     metrics.recall = 0.5;
     metrics.recallBelowFloor = true;
     const md = renderScorecardMarkdown(card({ metrics }));
-    const top = md.split('\n').slice(0, 5).join('\n');
+    const top = md.split('\n').slice(0, 6).join('\n');
     expect(top).toContain('[否决]');
     expect(top).toContain('k1');
     expect(top).toContain('[关键未送达]');
     expect(top).toContain('k2');
+    expect(top).toContain('[待核] 因偏离不可信、未计入的关键样本 1 条');
+    expect(top).toContain('k3');
     expect(top).toContain('[低于底线]');
     expect(md).toContain('该开口却静默');
     expect(md).toContain('## 说明');
     expect(md).toMatch(/不可信/);
     expect(md).toMatch(/F0\.5（仅参考）/);
+    expect(md).toMatch(/候选」，不参与期望/);
+    expect(md).toMatch(/unsure 的一律交人工/);
+    expect(md).toMatch(/误报方向.*漏报方向/);
   });
 
-  it('没有漏报时不出现否决', () => {
-    const md = renderScorecardMarkdown(card());
+  it('没有漏报时不出现否决，但「因偏离未计入的关键样本」照常显示；候选规则列在概况里', () => {
+    const md = renderScorecardMarkdown(
+      card({
+        options: {
+          maxDeviation: 1,
+          recallFloor: 0.9,
+          historyTurns: 10,
+          historyTokenLimit: 15000,
+          candidateRules: ['failed-first-act'],
+        },
+      })
+    );
     expect(md).not.toContain('[否决]');
     expect(md).not.toContain('[关键未送达]');
+    expect(md).toContain('[待核] 因偏离不可信、未计入的关键样本 0 条');
+    expect(md).toContain('| 候选规则（不进期望） | failed-first-act |');
   });
 
   it('与上一次运行对比列出变化量，标出样本集或提示变化', () => {

@@ -18,6 +18,8 @@ export interface Scorecard {
     recallFloor: number;
     historyTurns: number;
     historyTokenLimit: number;
+    /** 按 rule-audit 抽检精确率 < 95% 降级为候选、不参与期望的规则 */
+    candidateRules?: string[];
   };
   metrics: ReplayMetrics;
   compare: ScorecardComparison | null;
@@ -100,7 +102,12 @@ export function renderScorecardMarkdown(card: Scorecard): string {
   lines.push(
     m.critical.veto
       ? `> **[否决] 关键事件漏报 ${m.critical.misses} 条（目标 0）**：${m.critical.missKeys.join(', ')}`
-      : `> 关键事件漏报 0 条（关键样本 ${m.critical.total}，另有 ${m.critical.untrusted} 条因偏离不可信未计）`
+      : `> 关键事件漏报 0 条（可信关键样本 ${m.critical.total}）`
+  );
+  lines.push(
+    `> **[待核] 因偏离不可信、未计入的关键样本 ${m.critical.untrusted} 条**${
+      m.critical.untrustedKeys.length > 0 ? `：${m.critical.untrustedKeys.join(', ')}` : ''
+    }`
   );
   if (m.critical.noResponse > 0)
     lines.push(
@@ -123,6 +130,9 @@ export function renderScorecardMarkdown(card: Scorecard): string {
   );
   lines.push(`| 样本集哈希 | ${card.sampleSetHash} |`);
   lines.push(`| 宿主过滤 | ${card.hostFilter ?? '无（恒等）'} |`);
+  lines.push(
+    `| 候选规则（不进期望） | ${card.options.candidateRules?.length ? card.options.candidateRules.join(', ') : '无'} |`
+  );
   lines.push(
     `| 样本 | ${m.samples}（源头过滤 ${m.filtered}，出错 ${m.errored}，不可信 ${m.untrusted}，可信 ${m.trusted}） |`
   );
@@ -208,6 +218,12 @@ export function renderScorecardMarkdown(card: Scorecard): string {
   );
   lines.push(
     '- 期望：有金标（AUDIT/gold/labels.jsonl 的 expect）优先用金标，否则用 P0 规则 expectedDecision；两者都判不了的样本不进混淆矩阵，只计入「判不了」。'
+  );
+  lines.push(
+    '- 规则自身准确性：按 AUDIT/p0/rule-audit.jsonl 的人工抽检，精确率（correct ÷ (correct+wrong)）低于 95% 的规则降级为「候选」，不参与期望（上表「候选规则」），因此它命中的样本若无金标就记为「判不了」；抽检 unsure 的样本并入金标集交用户标注。金标或抽检更新后用 `replay rescore <runId>` 重算，不调模型。'
+  );
+  lines.push(
+    '- 与 P1 评审的关系：P2 的期望只来自金标与规则，不用 LLM 评审结果；评审输出 unsure 的一律交人工，校准一致率按误报方向（人工=静默、评审=开口）与漏报方向（人工=开口、评审=静默）分别计算，各自过 85% 才算可用。'
   );
   lines.push(
     '- 开口/静默口径与 P0 一致（rules.reachedUser）：回放写出最终文字，或调了 ask_user、needs_user_escalate、contact_send_file、Telegram 回复等用户看得到的工具，记为「开口」；调 silence_turn、只回静默标记、只调其他工具或什么都没做记为「静默」。历史反应同口径。关键事件是否漏报用 rules.assessCritical 判回放轨迹：failed 只用处理类工具处理、needs-user/ask-relay 用 session_answer 代答都算没漏。'

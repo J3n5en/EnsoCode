@@ -153,10 +153,13 @@ function candidateRules(): Set<RuleId> {
   return new Set(RULE_IDS.filter((rule) => statuses.get(rule)?.status === 'candidate'));
 }
 
-function baseDeps(ws: Workspace): Omit<RunDeps, 'samples' | 'invoke' | 'hostFilter'> {
+function baseDeps(
+  ws: Workspace
+): Omit<RunDeps, 'samples' | 'invoke' | 'hostFilter'> & { candidates: ReadonlySet<RuleId> } {
   const gold = readGoldExpectations(path.join(auditDir(), 'gold'));
   const candidates = candidateRules();
   return {
+    candidates,
     splitOf,
     envFor: ws.envFor,
     briefFor: ws.briefFor,
@@ -435,6 +438,7 @@ async function runCommand(argv: string[]): Promise<number> {
     maxDeviation,
     recallFloor,
     compareId: flag(argv, '--compare'),
+    candidateRules: deps.candidates,
   });
   if (outcome.stoppedBy)
     console.error(
@@ -464,6 +468,7 @@ function writeRun(input: {
   maxDeviation: number;
   recallFloor: number;
   compareId: string | undefined;
+  candidateRules: ReadonlySet<string>;
   rescoredAt?: string;
 }): Scorecard {
   // 完整结果只落在 AUDIT（本机私有），供规则/金标更新后不调模型重算
@@ -510,6 +515,7 @@ function writeRun(input: {
       recallFloor: input.recallFloor,
       historyTurns: HISTORY_TURNS,
       historyTokenLimit: HISTORY_TOKEN_LIMIT,
+      candidateRules: [...input.candidateRules].sort(),
     },
     metrics,
     compare: null,
@@ -524,14 +530,17 @@ function writeRun(input: {
   return card;
 }
 
-function printSummary(card: Scorecard, outDir: string): void {
+function printSummary(card: Scorecard, outDir: string, rescored = false): void {
   const metrics = card.metrics;
+  const spend = rescored
+    ? `原运行花费 $${metrics.cost.spentUsd.toFixed(4)}，本次重算花费 $0`
+    : `本次花费 $${metrics.cost.spentUsd.toFixed(4)}`;
   console.log(
     [
       `成绩单：${path.join(outDir, 'scorecard.md')}`,
-      `关键事件漏报 ${metrics.critical.misses}${metrics.critical.veto ? '（否决）' : ''}；精确率 ${fmt(metrics.precision)}，召回率 ${fmt(metrics.recall)}${metrics.recallBelowFloor ? '（低于底线）' : ''}`,
+      `关键事件漏报 ${metrics.critical.misses}${metrics.critical.veto ? '（否决）' : ''}；关键未送达 ${metrics.critical.noResponse}；因偏离未计入的关键样本 ${metrics.critical.untrusted}；精确率 ${fmt(metrics.precision)}，召回率 ${fmt(metrics.recall)}${metrics.recallBelowFloor ? '（低于底线）' : ''}`,
       `混淆 tp ${metrics.confusion.tp} fn ${metrics.confusion.fn} fp ${metrics.confusion.fp} tn ${metrics.confusion.tn}；不可信 ${metrics.untrusted}（${fmt(metrics.untrustedRate)}）；出错 ${metrics.errored}`,
-      `本次花费 $${metrics.cost.spentUsd.toFixed(4)}；每样本 p50 $${(metrics.cost.perSampleP50Usd ?? 0).toFixed(4)} p90 $${(metrics.cost.perSampleP90Usd ?? 0).toFixed(4)}；耗时 p50 ${metrics.speed.latencyP50Ms ?? 'n/a'}ms p90 ${metrics.speed.latencyP90Ms ?? 'n/a'}ms`,
+      `${spend}；每样本 p50 $${(metrics.cost.perSampleP50Usd ?? 0).toFixed(4)} p90 $${(metrics.cost.perSampleP90Usd ?? 0).toFixed(4)}；耗时 p50 ${metrics.speed.latencyP50Ms ?? 'n/a'}ms p90 ${metrics.speed.latencyP90Ms ?? 'n/a'}ms`,
     ].join('\n')
   );
 }
@@ -611,9 +620,10 @@ async function rescore(argv: string[]): Promise<number> {
     maxDeviation: numberFlag(argv, '--max-deviation', old.options.maxDeviation),
     recallFloor: numberFlag(argv, '--recall-floor', old.options.recallFloor),
     compareId: flag(argv, '--compare'),
+    candidateRules: deps.candidates,
   });
   console.log(`已重算（未调用模型），旧成绩单备份在 ${outDir}`);
-  printSummary(card, outDir);
+  printSummary(card, outDir, true);
   return 0;
 }
 

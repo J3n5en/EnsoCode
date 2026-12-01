@@ -98,6 +98,7 @@ export interface ReplayMetrics {
     noResponse: number;
     noResponseKeys: string[];
     untrusted: number;
+    untrustedKeys: string[];
     veto: boolean;
   };
   silenceMisuse: { onCritical: number; withText: number };
@@ -146,6 +147,7 @@ export function scoreReplay(
     noResponse: 0,
     noResponseKeys: [] as string[],
     untrusted: 0,
+    untrustedKeys: [] as string[],
     veto: false,
   };
   const silenceMisuse = { onCritical: 0, withText: 0 };
@@ -189,7 +191,10 @@ export function scoreReplay(
     }
     if (isUntrusted(result, maxDeviation)) {
       untrusted += 1;
-      if (sample.critical) critical.untrusted += 1;
+      if (sample.critical) {
+        critical.untrusted += 1;
+        critical.untrustedKeys.push(result.key);
+      }
       continue;
     }
     trusted += 1;
