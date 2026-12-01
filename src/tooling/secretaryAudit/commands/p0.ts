@@ -92,7 +92,8 @@ export function summaryLines(metrics: P0Metrics): string[] {
   const s = metrics.speed;
   return [
     `回合 ${metrics.input.turns}（分叉复制剔除 ${metrics.input.forkDuplicates}），系统来源 ${metrics.scope.systemTurns}，用户 ${metrics.scope.userTurns}`,
-    `关键事件漏报 ${metrics.critical.misses}/${metrics.critical.turns}${metrics.critical.veto ? '  → 否决' : ''}（代答 ${metrics.critical.selfAnswered}，无回复异常 ${metrics.critical.noResponse}，核实后静默 ${metrics.critical.verifiedSilent}）`,
+    `关键事件漏报（决策）${metrics.critical.misses}/${metrics.critical.turns}${metrics.critical.veto ? '  → 否决' : ''}（代答 ${metrics.critical.selfAnswered}，核实后静默 ${metrics.critical.verifiedSilent}）`,
+    `关键未送达（无输出异常，不计否决）${metrics.critical.noResponse}`,
     `混淆矩阵 TP ${c.tp} FN ${c.fn} FP ${c.fp} TN ${c.tn}，判不了 ${c.undetermined}，覆盖率 ${pct(c.coverage)}`,
     `精确率 ${pct(c.precision)} 召回率 ${pct(c.recall)}${c.belowFloor ? `（低于底线 ${pct(c.recallFloor, 0)}）` : ''}`,
     `源头重复 ${d.dupLines}/${d.lines}（${pct(d.rate)}），重复后开口 ${d.repeatSpoke}/${d.dupLines}（前一次已让用户知道的 ${d.repeatSpokeReached}）`,
@@ -106,6 +107,7 @@ export function summaryLines(metrics: P0Metrics): string[] {
       .join('，')}`,
     `silence 误用 ${metrics.silenceMisuse.misuse}/${metrics.silenceMisuse.userTurns}（用户要求静默 ${metrics.silenceMisuse.exemptRequested}）`,
     `耗时 p50 ${s.duration.p50}ms p90 ${s.duration.p90}ms；成本 p50 ${usd(s.cost.p50)} p90 ${usd(s.cost.p90)} 合计 ${usd(s.cost.total)}`,
+    `耗时（剔除含 ask_user 的 ${s.askUserTurns} 个回合）p50 ${s.durationExclAskUser.p50}ms p90 ${s.durationExclAskUser.p90}ms`,
     ...metrics.rules.map((rule) => {
       const a = rule.audit;
       const precision = a.precision !== null ? ` 加权 ${pct(a.precision)}` : '';
