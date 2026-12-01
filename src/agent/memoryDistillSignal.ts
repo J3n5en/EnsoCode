@@ -10,7 +10,8 @@ export function throttledMemoryDistillSignal(
   let lastAt: number | undefined;
   return () => {
     const at = now();
-    if (lastAt !== undefined && at - lastAt < intervalMs) return;
+    // 时钟回拨（at < lastAt）当作已过间隔，否则要等时钟追回原值才会再发
+    if (lastAt !== undefined && at >= lastAt && at - lastAt < intervalMs) return;
     lastAt = at;
     fire();
   };
