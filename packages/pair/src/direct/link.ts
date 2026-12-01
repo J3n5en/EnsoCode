@@ -56,6 +56,8 @@ const HEARTBEAT_INTERVAL_MS = 25_000;
 const HEARTBEAT_TIMEOUT_MS = 10_000;
 /** 回前台探活：对端在局域网/直连上，正常几十毫秒内回 pong */
 const PROBE_TIMEOUT_MS = 600;
+/** 回前台探活下限：按最近直连往返放宽，但不低于这个值，免得唤醒瞬间的主线程抖动误杀活通道 */
+const RESUME_PROBE_MIN_MS = 200;
 /** 回前台后这段时间内的直连断开视为后台挂起所致：不退避立刻重连 */
 const RESUME_WINDOW_MS = 10_000;
 /** 恢复结果（ok/fail）最多追踪这么久：覆盖 15s 协商超时 */
@@ -88,6 +90,8 @@ export class DirectLink {
   private recentRelayRtt: number | null = null;
   /** guest 最近一次回前台的时刻；出结果或超时后清空 */
   private resumeAt: number | null = null;
+  /** 本次回前台时业务正走直连：上次已选中直连，新通道一开就切，测速事后照做 */
+  private resumeFromDirect = false;
   private resumeSkippedQuality = false;
 
   constructor(private deps: DirectLinkDeps) {
@@ -137,13 +141,23 @@ export class DirectLink {
   }
 
   /**
-   * guest 回前台：iOS 后台会掐掉直连 UDP，旧通道随后才报断开。冷却中立刻重连；
-   * 窗口内的断开不计失败、不退避。信令照旧经中继 E2E，新一代照常 DTLS 握手，不复用旧通道。
+   * guest 回前台：iOS 后台会掐掉直连 UDP，旧通道要等好几秒才自己报断开。仍显示已连通时按最近往返
+   * 短超时探活，没回音当场重协商；冷却中立刻重连；窗口内的断开不计失败、不退避。
+   * 信令照旧经中继 E2E，新一代照常 DTLS 握手，不复用旧通道。
    */
   resume(): void {
     if (this.deps.role !== 'guest' || this.closed) return;
     this.resumeAt = Date.now();
+    this.resumeFromDirect = this.transport() === 'direct';
     this.deps.onDiagnostic?.(`direct-resume start phase=${this.state.phase}`);
+    if (this.resumeFromDirect) {
+      const rtt = this.recentDirectRtt;
+      this.probe(
+        rtt === null
+          ? PROBE_TIMEOUT_MS
+          : Math.min(PROBE_TIMEOUT_MS, Math.max(RESUME_PROBE_MIN_MS, rtt * 3 + 100))
+      );
+    }
     this.dispatch({ type: 'resume' });
   }
 
@@ -402,7 +416,7 @@ export class DirectLink {
       const skip =
         measure &&
         this.resumeAt !== null &&
-        directClearlyFaster(this.recentDirectRtt, this.recentRelayRtt);
+        (this.resumeFromDirect || directClearlyFaster(this.recentDirectRtt, this.recentRelayRtt));
       this.resumeSkippedQuality = !measure || skip;
       this.traceResumeStage(`open gen=${gen}`);
       if (measure) {
@@ -415,6 +429,7 @@ export class DirectLink {
     peer.onMessage((bytes, channel?: DirectChannelKind) => {
       if (this.peerGen !== gen) return;
       this.alive();
+      this.noteResumeAlive(gen);
       if (channel === 'bulk') {
         const frame = this.bulkReassembler.push(bytes);
         if (frame) this.deps.onFrame(frame);
@@ -540,5 +555,12 @@ export class DirectLink {
     if (this.qualityTimer) clearTimeout(this.qualityTimer);
     this.qualityTimer = null;
     this.qualityGen = null;
+  }
+
+  /** 回前台后旧通道还有回音：保留它，本次恢复到此结束 */
+  private noteResumeAlive(gen: number): void {
+    if (this.resumeAt === null || !this.resumeFromDirect || this.transport() !== 'direct') return;
+    this.traceResumeStage(`alive gen=${gen}`);
+    this.resumeAt = null;
   }
 }
