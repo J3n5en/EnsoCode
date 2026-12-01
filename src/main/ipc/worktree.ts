@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { app, ipcMain } from '@platform';
-import { coalesceRuns, mapLimited } from '@shared/coalesceRuns';
+import { coalesceRuns } from '@shared/coalesceRuns';
 import type { GitRequest } from '@shared/types/git';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import type {
@@ -37,6 +37,7 @@ import { GitOperationError } from '../services/gitVersionControl';
 import { isMainRenderer } from '../services/renderers';
 import { getSharedWorktreeRegistry, type WorktreeRegistry } from '../services/worktree/registry';
 import {
+  collectWorktreeStatuses,
   createSessionWorktree,
   rebuildSessionWorktree,
   removeSessionWorktree,
@@ -744,20 +745,11 @@ export function registerWorktreeHandlers(): void {
 
   // 侧栏徽标与自动归档要全部状态：一次请求代替逐条往返（远端每条都要过隧道）；
   // 本机与远端各窗口同时刷新共用一轮，途中再来的等下一轮，保证看到调用之后的状态
-  const allStatuses = coalesceRuns(async (): Promise<Record<string, WorktreeStatus>> => {
-    const entries = await mapLimited(
-      ensureRegistry().list(),
-      STATUS_CONCURRENCY,
-      async (record) => {
-        try {
-          return [record.conversationId, await worktreeStatus(record)] as const;
-        } catch {
-          return null;
-        }
-      }
-    );
-    return Object.fromEntries(entries.filter((entry) => entry !== null));
-  });
+  // 单条 git 卡住由 worktreeStatus 的超时收口并给出带 error 的条目，不拖住整轮（也不拖住排在后面的调用）
+  const allStatuses = coalesceRuns(
+    (): Promise<Record<string, WorktreeStatus>> =>
+      collectWorktreeStatuses(ensureRegistry().list(), STATUS_CONCURRENCY, worktreeStatus)
+  );
   ipcMain.handle(IPC_CHANNELS.WORKTREE_STATUSES, async () => {
     if (statusCache && Date.now() - statusCache.at < STATUS_CACHE_TTL_MS) {
       return statusCache.value;

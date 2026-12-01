@@ -2902,7 +2902,11 @@ export const useSessionsStore = create<SessionsState>()(
             ]);
             const entries = records
               .filter((record) => targets[record.conversationId])
-              .map((record) => ({ record, status: statuses[record.conversationId] }));
+              .map((record) => {
+                const status = statuses[record.conversationId];
+                // 宿主没查清（git 超时等）：按未知处理，保留上次已知状态与 worktreeMissing
+                return { record, status: status?.error ? undefined : status };
+              });
             set((state) => {
               const conversations = { ...state.conversations };
               const worktreeStatuses = { ...state.worktreeStatuses };

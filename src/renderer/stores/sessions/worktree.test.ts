@@ -479,6 +479,12 @@ describe('helpers', () => {
     expect(worktreeHasPendingWork(undefined)).toBe(false);
   });
 
+  it('带 error 的状态视为未知：既不算有成果，也不可自动清理', () => {
+    const unknown = { exists: true, dirty: false, ahead: 0, error: 'git timed out' };
+    expect(worktreeHasPendingWork(unknown)).toBe(worktreeHasPendingWork(undefined));
+    expect(autoCleanupHelper.worktreeReadyToAutoCleanup?.(unknown)).toBe(false);
+  });
+
   it('仅存在、干净且没有领先提交的 worktree 可自动清理', () => {
     expect(
       autoCleanupHelper.worktreeReadyToAutoCleanup?.({ exists: true, dirty: false, ahead: 0 })
@@ -938,6 +944,43 @@ describe('refreshWorktreeStatuses', () => {
       ahead: 3,
     });
     expect(wtStatus).not.toHaveBeenCalled();
+  });
+
+  it('宿主返回带 error 的状态时视为未知：不覆盖已知状态，不翻转 worktreeMissing', async () => {
+    const id = await seedIsolatedConversation();
+    wtStatuses.mockResolvedValueOnce({ [id]: { exists: true, dirty: true, ahead: 3 } });
+    await sessions.useSessionsStore.getState().refreshWorktreeStatuses({ force: true });
+    wtStatuses.mockResolvedValueOnce({
+      [id]: { exists: true, dirty: false, ahead: 0, error: 'git timed out' },
+    });
+    await sessions.useSessionsStore.getState().refreshWorktreeStatuses({ force: true });
+    expect(sessions.useSessionsStore.getState().worktreeStatuses[id]).toEqual({
+      exists: true,
+      dirty: true,
+      ahead: 3,
+    });
+
+    sessions.useSessionsStore.setState((state) => ({
+      conversations: {
+        ...state.conversations,
+        [id]: { ...state.conversations[id], worktreeMissing: true },
+      },
+    }));
+    wtStatuses.mockResolvedValueOnce({
+      [id]: { exists: true, dirty: false, ahead: 0, error: 'git timed out' },
+    });
+    await sessions.useSessionsStore.getState().refreshWorktreeStatuses({ force: true });
+    expect(sessions.useSessionsStore.getState().conversations[id].worktreeMissing).toBe(true);
+  });
+
+  it('没有已知状态时带 error 的条目不当作干净写入', async () => {
+    const id = await seedIsolatedConversation();
+    wtStatuses.mockResolvedValueOnce({
+      [id]: { exists: true, dirty: false, ahead: 0, error: 'git timed out' },
+    });
+    await sessions.useSessionsStore.getState().refreshWorktreeStatuses({ force: true });
+    const status = sessions.useSessionsStore.getState().worktreeStatuses[id];
+    expect(worktree.worktreeReadyToAutoCleanup(status)).toBe(false);
   });
 
   it('刷新状态不自动清理已合并 worktree', async () => {

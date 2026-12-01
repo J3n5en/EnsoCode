@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  collectWorktreeStatuses,
   createSessionWorktree,
   deleteUntouchedSessionBranch,
   probeDispatchBase,
@@ -272,6 +273,78 @@ describe('worktreeStatus', () => {
     rmSync(record.path, { recursive: true, force: true });
     const status = await worktreeStatus(record);
     expect(status.exists).toBe(false);
+  });
+
+  it('worktree 的 .git 丢失：很快返回 exists:false', async () => {
+    const record = await createSessionWorktree({
+      repoPath: repo,
+      conversationId: 'conv-nogit',
+      projectId: 'p1',
+      root,
+    });
+    rmSync(join(record.path, '.git'), { force: true });
+    const startedAt = Date.now();
+    const status = await worktreeStatus(record, { timeoutMs: 5_000 });
+    expect(status.exists).toBe(false);
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+  });
+
+  describe('git 挂住', () => {
+    let fakeBin: string;
+    let originalPath: string | undefined;
+    beforeEach(() => {
+      fakeBin = mkdtempSync(join(tmpdir(), 'enso-wt-fakegit-'));
+      writeFileSync(join(fakeBin, 'git'), '#!/bin/sh\nexec sleep 30\n');
+      chmodSync(join(fakeBin, 'git'), 0o755);
+      originalPath = process.env.PATH;
+    });
+    afterEach(() => {
+      process.env.PATH = originalPath;
+      rmSync(fakeBin, { recursive: true, force: true });
+    });
+
+    it('超时后以错误收口，不当作不存在或干净', async () => {
+      const record = await createSessionWorktree({
+        repoPath: repo,
+        conversationId: 'conv-hang',
+        projectId: 'p1',
+        root,
+      });
+      process.env.PATH = `${fakeBin}:${originalPath ?? ''}`;
+      const startedAt = Date.now();
+      await expect(worktreeStatus(record, { timeoutMs: 300 })).rejects.toThrow(/timed out/i);
+      expect(Date.now() - startedAt).toBeLessThan(5_000);
+    });
+  });
+});
+
+describe('collectWorktreeStatuses', () => {
+  const fake = (conversationId: string, path: string) => ({
+    conversationId,
+    projectId: 'p1',
+    repoPath: repo,
+    path,
+    branch: `enso/${conversationId}`,
+    baseBranch: 'main',
+    baseCommit: 'abc',
+    createdAt: 1,
+  });
+
+  it('单条记录出错得到 error 条目，其余照常返回真实状态', async () => {
+    const statuses = await collectWorktreeStatuses(
+      [fake('ok', '/ok'), fake('broken', '/broken'), fake('gone', '/gone')],
+      2,
+      async (record) => {
+        if (record.conversationId === 'broken') throw new Error('git status timed out');
+        if (record.conversationId === 'gone') return { exists: false, dirty: false, ahead: 0 };
+        return { exists: true, dirty: true, ahead: 2 };
+      }
+    );
+    expect(statuses).toEqual({
+      ok: { exists: true, dirty: true, ahead: 2 },
+      broken: { exists: true, dirty: false, ahead: 0, error: 'git status timed out' },
+      gone: { exists: false, dirty: false, ahead: 0 },
+    });
   });
 });
 
