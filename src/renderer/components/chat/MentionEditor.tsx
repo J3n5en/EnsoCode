@@ -78,6 +78,8 @@ interface MentionEditorProps {
   recipient?: AgentTypeMentionCandidate;
   onRemoveSlash?: (name: string) => void;
   onRemoveRecipient?: () => void;
+  /** 原生编辑（全选删除、剪切、撤销/重做）增删了前置胶囊后，DOM 里剩下的就是新的前置状态 */
+  onPrefixChange?: (prefix: { slashes: string[]; recipient?: AgentTypeMentionCandidate }) => void;
   onStateChange: (state: MentionEditorState) => void;
   onKeyDown: (event: React.KeyboardEvent) => void;
   onPaste: (event: React.ClipboardEvent) => void;
@@ -284,6 +286,10 @@ function prefixChipKey(chip: HTMLElement): string {
   return chip.dataset.prefixKind === 'recipient'
     ? `recipient:${chip.dataset.recipientKey ?? ''}:${chip.dataset.recipientLabel ?? ''}`
     : `slash:${chip.dataset.slash ?? ''}`;
+}
+
+function recipientPrefixKey(recipient: AgentTypeMentionCandidate): string {
+  return `recipient:${recipient.typeKey}:${recipient.label}`;
 }
 
 function prefixChildCount(root: HTMLElement): number {
@@ -569,6 +575,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
       recipient,
       onRemoveSlash,
       onRemoveRecipient,
+      onPrefixChange,
       onStateChange,
       onKeyDown,
       onPaste,
@@ -590,8 +597,10 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
     };
     const labelsRef = useRef(labels);
     labelsRef.current = labels;
-    const prefixRef = useRef({ slashes, recipient, placeholder, onRemoveSlash, onRemoveRecipient });
-    prefixRef.current = { slashes, recipient, placeholder, onRemoveSlash, onRemoveRecipient };
+    const prefixRef = useRef({ slashes, recipient, placeholder, onPrefixChange });
+    prefixRef.current = { slashes, recipient, placeholder, onPrefixChange };
+    /** 撤销会把已删的收件人胶囊放回 DOM，凭键找回完整候选项 */
+    const knownRecipientsRef = useRef(new Map<string, AgentTypeMentionCandidate>());
     const removeSlashLabel = t('Remove');
     const removeRecipientLabel = t('Remove Agent recipient');
     /** 最近一次落在编辑器内文本节点上的光标，选区被 IME 推出去时用它拉回 */
@@ -607,9 +616,10 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
       const root = rootRef.current;
       if (!root) return;
       const desiredKeys = [
-        ...(recipient ? [`recipient:${recipient.typeKey}:${recipient.label}`] : []),
+        ...(recipient ? [recipientPrefixKey(recipient)] : []),
         ...slashes.map((name) => `slash:${name}`),
       ];
+      if (recipient) knownRecipientsRef.current.set(recipientPrefixKey(recipient), recipient);
       const existing = Array.from(root.childNodes).filter(isPrefixChip);
       const leadingMatch =
         existing.length === desiredKeys.length &&
@@ -765,25 +775,24 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
     const handleInput = useCallback(() => {
       const root = rootRef.current;
       if (root) {
-        // 全选删除/剪切等原生编辑若删掉了前置胶囊，反向同步到外部状态避免 DOM 与 state 脱节
-        const {
-          slashes: expectedSlashes,
-          recipient: expectedRecipient,
-          onRemoveSlash: removeSlash,
-          onRemoveRecipient: removeRecipient,
-        } = prefixRef.current;
-        if (expectedSlashes.length > 0 || expectedRecipient) {
-          const presentSlashes = new Set<string>();
-          let hasRecipient = false;
-          for (const node of root.childNodes) {
-            if (!isPrefixChip(node)) continue;
-            if (node.dataset.prefixKind === 'recipient') hasRecipient = true;
-            else if (node.dataset.slash) presentSlashes.add(node.dataset.slash);
-          }
-          if (expectedRecipient && !hasRecipient) removeRecipient?.();
-          for (const name of expectedSlashes) {
-            if (!presentSlashes.has(name)) removeSlash?.(name);
-          }
+        // 原生编辑只会整块删掉或（撤销时）放回前置胶囊：以 DOM 为准回写，看到的胶囊就是会发送的胶囊
+        const { slashes: expected, recipient: expectedRecipient } = prefixRef.current;
+        const slashes: string[] = [];
+        let recipientKey: string | undefined;
+        for (const node of root.childNodes) {
+          if (!isPrefixChip(node)) continue;
+          if (node.dataset.prefixKind === 'recipient') recipientKey = prefixChipKey(node);
+          else if (node.dataset.slash) slashes.push(node.dataset.slash);
+        }
+        const changed =
+          recipientKey !== (expectedRecipient && recipientPrefixKey(expectedRecipient)) ||
+          slashes.length !== expected.length ||
+          slashes.some((name, index) => name !== expected[index]);
+        if (changed) {
+          prefixRef.current.onPrefixChange?.({
+            slashes,
+            recipient: recipientKey ? knownRecipientsRef.current.get(recipientKey) : undefined,
+          });
         }
       }
       emitState();
@@ -999,9 +1008,9 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
               if (prefixChip) {
                 event.preventDefault();
                 if (prefixChip.dataset.prefixKind === 'recipient') {
-                  prefixRef.current.onRemoveRecipient?.();
+                  onRemoveRecipient?.();
                 } else if (prefixChip.dataset.slash) {
-                  prefixRef.current.onRemoveSlash?.(prefixChip.dataset.slash);
+                  onRemoveSlash?.(prefixChip.dataset.slash);
                 }
                 return;
               }
@@ -1020,9 +1029,9 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
             const prefixChip = prefixRemove.closest('[data-prefix-kind]');
             if (prefixChip instanceof HTMLElement && rootRef.current?.contains(prefixChip)) {
               if (prefixChip.dataset.prefixKind === 'recipient') {
-                prefixRef.current.onRemoveRecipient?.();
+                onRemoveRecipient?.();
               } else if (prefixChip.dataset.slash) {
-                prefixRef.current.onRemoveSlash?.(prefixChip.dataset.slash);
+                onRemoveSlash?.(prefixChip.dataset.slash);
               }
               rootRef.current.focus();
             }

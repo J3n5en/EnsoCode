@@ -736,7 +736,7 @@ export function Composer({
       return;
     }
     // 文件/会话卡片是 cE=false 原子块，Backspace 浏览器原生整块删除；
-    // 只剩 recipient（编辑器外的顶部 chip）需要在编辑器全空时兼顾
+    // 光标不紧贴前置胶囊时（MentionEditor 已处理紧贴的情况），编辑器全空也删掉 recipient
     if (
       event.key === 'Backspace' &&
       recipient &&
@@ -913,6 +913,10 @@ export function Composer({
               setSlashes((current) => current.filter((item) => item !== name))
             }
             onRemoveRecipient={() => setRecipient(undefined)}
+            onPrefixChange={(prefix) => {
+              setSlashes(prefix.slashes);
+              setRecipient(prefix.recipient);
+            }}
             placeholder={
               slashes.length > 0
                 ? ''

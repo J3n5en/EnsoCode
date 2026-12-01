@@ -89,9 +89,9 @@ const visiblePrefix = () => ({
   slashes: [...textbox().querySelectorAll('[data-slash]')].map((chip) =>
     chip.getAttribute('data-slash')
   ),
-  recipient: textbox().querySelector('[data-prefix-kind="recipient"]')?.getAttribute(
-    'data-recipient-key'
-  ),
+  recipient: textbox()
+    .querySelector('[data-prefix-kind="recipient"]')
+    ?.getAttribute('data-recipient-key'),
 });
 
 beforeEach(() => {
