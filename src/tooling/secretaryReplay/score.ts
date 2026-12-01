@@ -17,6 +17,10 @@ export interface ScoredSample {
   /** rules.assessCritical 对回放轨迹的判定：关键事件没让用户知道 */
   criticalMissed: boolean;
   historical: Reaction;
+  /** 回放是否让用户知道了（rules.reachedUser：最终文字，或调了 ask_user 等用户可见工具），与关键事件判定同口径 */
+  replaySpoke: boolean;
+  /** 历史回合是否让用户知道了（同上） */
+  historicalSpoke: boolean;
 }
 
 /** 回放决策 → 回合反应，与抽取的 Reaction 同口径（P0 的「开口」= reaction speak） */
@@ -25,10 +29,6 @@ export function replayReaction(decision: ReplayDecision): Reaction {
   if (decision === 'silent') return 'silence';
   if (decision === 'act') return 'tools-only';
   return 'none';
-}
-
-export function reactionBinary(reaction: Reaction): Binary {
-  return reaction === 'speak' ? 'speak' : 'silent';
 }
 
 export interface Confusion {
@@ -175,7 +175,7 @@ export function scoreReplay(
     }
     trusted += 1;
     decisions[result.decision] += 1;
-    const replay = reactionBinary(replayReaction(result.decision));
+    const replay: Binary = sample.replaySpoke ? 'speak' : 'silent';
     const row = kinds.get(result.kind) ?? {
       kind: result.kind,
       n: 0,
@@ -199,7 +199,7 @@ export function scoreReplay(
       }
     }
     if (!result.filtered) {
-      const historical = reactionBinary(sample.historical);
+      const historical: Binary = sample.historicalSpoke ? 'speak' : 'silent';
       vsHistorical.compared += 1;
       if (historical === replay) vsHistorical.agree += 1;
       else if (historical === 'speak') vsHistorical.speakToSilent += 1;

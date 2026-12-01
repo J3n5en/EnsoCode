@@ -23,6 +23,8 @@ export interface RunDeps {
   isCritical: (turn: InboundTurn, history: readonly InboundTurn[]) => boolean;
   /** 对回放轨迹（合成回合）判定关键事件是否漏报，用 rules.assessCritical */
   criticalMissed: (replayed: InboundTurn, history: readonly InboundTurn[]) => boolean;
+  /** 让用户知道了没有（rules.reachedUser），混淆矩阵的「开口」 */
+  reachedUser: (turn: InboundTurn) => boolean;
   invoke: InvokeOptions;
   onResult?: (sample: ScoredSample, index: number, total: number) => void;
 }
@@ -118,7 +120,10 @@ export async function runReplay(deps: RunDeps): Promise<RunOutcome> {
   return { scored, stoppedBy };
 }
 
-export type JudgeDeps = Pick<RunDeps, 'expectedFor' | 'isCritical' | 'criticalMissed'>;
+export type JudgeDeps = Pick<
+  RunDeps,
+  'expectedFor' | 'isCritical' | 'criticalMissed' | 'reachedUser'
+>;
 
 /**
  * 给一个回放结果配上真值：关键事件看原回合；期望与漏报按回放轨迹套规则
@@ -139,5 +144,7 @@ export function scoreSample(
     critical,
     criticalMissed: critical && deps.criticalMissed(replayed, history),
     historical: original.reaction,
+    replaySpoke: deps.reachedUser(replayed),
+    historicalSpoke: deps.reachedUser(original),
   };
 }

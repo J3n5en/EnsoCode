@@ -205,7 +205,7 @@ export function renderScorecardMarkdown(card: Scorecard): string {
     '- 期望：有金标（AUDIT/gold/labels.jsonl 的 expect）优先用金标，否则用 P0 规则 expectedDecision；两者都判不了的样本不进混淆矩阵，只计入「判不了」。'
   );
   lines.push(
-    '- 开口/静默口径与 P0 一致：回放写出最终文字记为「开口」（reaction=speak）；调 silence_turn、只回静默标记、只调工具不写文字或什么都没做记为「静默」。历史反应同口径（tools-only 算静默）。关键事件是否漏报用 rules.assessCritical 判回放轨迹：failed 只用处理类工具处理、needs-user/ask-relay 用 session_answer 代答、ask_user/needs_user_escalate 等让用户看到的工具都算没漏。'
+    '- 开口/静默口径与 P0 一致（rules.reachedUser）：回放写出最终文字，或调了 ask_user、needs_user_escalate、contact_send_file、Telegram 回复等用户看得到的工具，记为「开口」；调 silence_turn、只回静默标记、只调其他工具或什么都没做记为「静默」。历史反应同口径。关键事件是否漏报用 rules.assessCritical 判回放轨迹：failed 只用处理类工具处理、needs-user/ask-relay 用 session_answer 代答都算没漏。'
   );
   lines.push(
     '- 两个方向分开看：精确率衡量误报（该静默却开口），召回率衡量漏报（该开口却静默）；F0.5 只作参考。召回率低于底线（默认 0.90，可用 --recall-floor 配置）醒目标红。'

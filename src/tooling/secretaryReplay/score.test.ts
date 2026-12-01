@@ -30,6 +30,8 @@ function sample(
     critical: false,
     criticalMissed: false,
     historical: 'speak',
+    replaySpoke: decision === 'speak',
+    historicalSpoke: (extra.historical ?? 'speak') === 'speak',
     ...extra,
   };
 }

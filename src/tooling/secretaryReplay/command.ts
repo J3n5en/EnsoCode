@@ -27,6 +27,7 @@ import {
   isCriticalTurn,
   RULE_IDS,
   type RuleId,
+  reachedUser,
 } from '../secretaryAudit/rules';
 import type { InboundTurn } from '../secretaryAudit/types';
 import { fileCache } from './cache';
@@ -171,6 +172,7 @@ function baseDeps(ws: Workspace): Omit<RunDeps, 'samples' | 'invoke' | 'hostFilt
     },
     isCritical: isCriticalTurn,
     criticalMissed: (turn, history) => assessCritical(turn, history).missed,
+    reachedUser,
   };
 }
 

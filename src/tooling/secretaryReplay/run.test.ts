@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { assessCritical, isCriticalTurn } from '../secretaryAudit/rules';
+import { assessCritical, isCriticalTurn, reachedUser } from '../secretaryAudit/rules';
 import type { InboundTurn } from '../secretaryAudit/types';
 import { memoryCache } from './cache';
 import { identityFilter, loadHostFilter } from './hostFilter';
@@ -35,6 +35,7 @@ function deps(samples: InboundTurn[], complete: CompleteFn, hostFilter: HostFilt
     expectedFor: () => ({ decision: 'speak', source: 'rules' }),
     isCritical: isCriticalTurn,
     criticalMissed: (turn, history) => assessCritical(turn, history).missed,
+    reachedUser,
     invoke: { complete, cache: memoryCache(), model: 'fake/model', runId: 'r', softCapUsd: 28 },
   };
 }
@@ -99,6 +100,33 @@ describe('宿主过滤开关', () => {
 });
 
 describe('回放轨迹合成回合', () => {
+  it('只调用户可见工具（ask_user）不写文字也算开口，与关键事件判定同口径', async () => {
+    const askThenStop: CompleteFn = vi
+      .fn<CompleteFn>()
+      .mockResolvedValueOnce({
+        message: {
+          content: [{ type: 'toolCall', id: 'a1', name: 'ask_user', arguments: { question: 'q' } }],
+        },
+        usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0 },
+        model: 'fake/model',
+        latencyMs: 1,
+      })
+      .mockResolvedValueOnce({
+        message: { content: [] },
+        usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0 },
+        model: 'fake/model',
+        latencyMs: 1,
+      });
+    const relay = fakeTurn({ events: [fakeEvent('ask-relay')] });
+    const outcome = await runReplay(deps([relay], askThenStop, identityFilter));
+    const [s] = outcome.scored;
+    expect(s?.result.decision).toBe('act');
+    expect(s?.replaySpoke).toBe(true);
+    expect(s?.critical).toBe(true);
+    expect(s?.criticalMissed).toBe(false);
+    expect(scoreReplay(outcome.scored).confusion.fn).toBe(0);
+  });
+
   it('开口时带最终文字，静默时 reaction 为 silence，工具调用保留名字', () => {
     const turn = fakeTurn({ reaction: 'speak', finalText: 'old' });
     const out = replayedTurn(turn, {
