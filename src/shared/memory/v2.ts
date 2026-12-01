@@ -290,29 +290,45 @@ export function normalizeMemoryRelPath(raw: string): string | null {
   return `${dirs.join('/')}/${safeStem}.md`;
 }
 
+const WIKI_BRACKET_LINK_RE = /\[\[([^\]]{1,160})\]\]/g;
+const MARKDOWN_MD_LINK_RE = /\[[^\]]{1,120}\]\(([^)\s]{1,180}\.md(?:#[^)]*)?)\)/gi;
+const EXTERNAL_LINK_RE = /^(https?:|mailto:|file:|#)/i;
+
 /**
  * 从 Markdown 正文提取站内 Wiki 互链（同时支持 `[[target]]` / `[[target|别名]]` 与 `[文案](target.md)`）。
  * 自动过滤外链（http/https/mailto）、纯锚点与自引用，并归一化为安全 relPath。
  */
 export function extractWikiLinks(markdown: string, currentRelPath?: string): string[] {
   if (!markdown) return [];
+  const hasWiki = markdown.includes('[[');
+  const hasMd = markdown.includes('.md') || markdown.includes('.MD');
+  if (!hasWiki && !hasMd) return [];
+
   const found = new Set<string>();
   const selfNorm = currentRelPath ? normalizeMemoryRelPath(currentRelPath) : null;
 
   const pushTarget = (rawTarget: string) => {
     const clean = rawTarget.split('#')[0].split('|')[0].trim().replace(/^\.\//, '');
-    if (!clean || /^(https?:|mailto:|file:|#)/i.test(clean)) return;
+    if (!clean || EXTERNAL_LINK_RE.test(clean)) return;
     const norm = normalizeMemoryRelPath(clean);
     if (norm && norm !== selfNorm) found.add(norm);
   };
 
-  // 1. [[target]] 或 [[target|alias]]
-  for (const m of markdown.matchAll(/\[\[([^\]]{1,160})\]\]/g)) {
-    pushTarget(m[1]);
+  if (hasWiki) {
+    WIKI_BRACKET_LINK_RE.lastIndex = 0;
+    let m = WIKI_BRACKET_LINK_RE.exec(markdown);
+    while (m !== null) {
+      pushTarget(m[1]);
+      m = WIKI_BRACKET_LINK_RE.exec(markdown);
+    }
   }
-  // 2. [label](relative/path.md)
-  for (const m of markdown.matchAll(/\[[^\]]{1,120}\]\(([^)\s]{1,180}\.md(?:#[^)]*)?)\)/gi)) {
-    pushTarget(m[1]);
+  if (hasMd) {
+    MARKDOWN_MD_LINK_RE.lastIndex = 0;
+    let m = MARKDOWN_MD_LINK_RE.exec(markdown);
+    while (m !== null) {
+      pushTarget(m[1]);
+      m = MARKDOWN_MD_LINK_RE.exec(markdown);
+    }
   }
 
   return [...found];
@@ -455,7 +471,7 @@ export function parseMemoryMarkdown(
   fallbackRelPath: string,
   fallbackNow = new Date().toISOString()
 ): { frontmatter: MemoryV2Frontmatter; body: string } {
-  const normalized = raw.replace(/\r\n/g, '\n');
+  const normalized = raw.includes('\r') ? raw.replace(/\r\n/g, '\n') : raw;
   let metaBlock = '';
   let body = normalized.trim();
   if (normalized.startsWith('---\n')) {

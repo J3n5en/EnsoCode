@@ -34,7 +34,12 @@ import {
   sliceMessagesAfter,
   stripInjectedMemoryBlocks,
 } from './dream';
-import { detectQueryIntent, QUERY_INTENT_BOOST } from './fts';
+import {
+  detectQueryIntent,
+  parseSearchQuery,
+  QUERY_INTENT_BOOST,
+  tokenizeForFtsIndex,
+} from './fts';
 import { MEMORY_V2_INDEX_SCHEMA_VERSION, openMemoryV2IndexDb } from './indexDb';
 import {
   cleanupLegacyV1Models,
@@ -1728,6 +1733,440 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
     );
     const snap4 = store.getHotSnapshot([{ spaceId: 'global', label: 'Global' }]);
     expect(snap4.text).toContain('优先复用现有工具函数');
+    store.close();
+  });
+
+  it('Schema v4 -> v5 无损迁移：重建 contentless rowid 绑定 FTS5 且去掉冗余 3-gram', () => {
+    const dir = makeTempDir('enso-schema-v5-');
+    const dbPath = path.join(dir, 'index.db');
+    const v4 = new Database(dbPath);
+    v4.exec(`
+      CREATE TABLE docs (
+        id TEXT PRIMARY KEY, space_id TEXT NOT NULL, rel_path TEXT NOT NULL,
+        category TEXT NOT NULL, title TEXT NOT NULL, abstract TEXT NOT NULL,
+        keywords_json TEXT NOT NULL DEFAULT '[]', aliases_json TEXT NOT NULL DEFAULT '[]',
+        links_json TEXT NOT NULL DEFAULT '[]', body TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'observed', derived_json TEXT NOT NULL DEFAULT '[]',
+        content_hash TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        usage_count INTEGER NOT NULL DEFAULT 0, appearances INTEGER NOT NULL DEFAULT 0, last_used_at TEXT
+      );
+      CREATE VIRTUAL TABLE docs_fts USING fts5(
+        doc_id UNINDEXED, space_id UNINDEXED, title_tok, keywords_tok, body_tok,
+        tokenize='unicode61 remove_diacritics 2'
+      );
+      CREATE TABLE tombstones (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, space_id TEXT NOT NULL, rel_path TEXT NOT NULL,
+        content_hash TEXT NOT NULL, topic_fingerprint TEXT NOT NULL, reason TEXT, deleted_at TEXT NOT NULL
+      );
+      CREATE TABLE session_cursors (
+        session_id TEXT PRIMARY KEY, space_id TEXT NOT NULL, session_file TEXT NOT NULL,
+        last_entry_id TEXT, processed_entry_id TEXT, stage1_status TEXT NOT NULL DEFAULT 'pending',
+        rollout_summary TEXT, raw_memory TEXT, consumed_in_s2 INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE dream_leases (
+        lock_name TEXT PRIMARY KEY, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, expires_at TEXT NOT NULL
+      );
+      CREATE TABLE memory_diffs (
+        id TEXT PRIMARY KEY, space_id TEXT NOT NULL, trigger TEXT NOT NULL, created_at TEXT NOT NULL,
+        reverted_at TEXT, summary TEXT NOT NULL, operations_json TEXT NOT NULL
+      );
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO docs (rowid, id, space_id, rel_path, category, title, abstract, keywords_json, aliases_json, links_json, body, source, derived_json, content_hash, created_at, updated_at, usage_count, appearances, last_used_at)
+      VALUES (7, 'proj:v5/decisions/db.md', 'proj:v5', 'decisions/db.md', 'decisions', 'SQLite WAL 引擎', '本地索引库', '["SQLite","WAL"]', '[]', '[]', '采用 WAL 模式。', 'user_stated', '[]', 'h1', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 3, 2, NULL);
+      PRAGMA user_version = 4;
+    `);
+    v4.close();
+
+    // 验证 tokenizeForFtsIndex 不再产出未使用的 3-gram
+    const toks = tokenizeForFtsIndex('本地索引库').split(' ');
+    expect(toks).toContain('本地');
+    expect(toks).toContain('索引');
+    expect(toks).not.toContain('本地索');
+
+    const upgraded = openMemoryV2IndexDb(dbPath);
+    expect(upgraded.pragma('user_version', { simple: true })).toBe(MEMORY_V2_INDEX_SCHEMA_VERSION);
+    const matched = upgraded
+      .prepare("SELECT rowid FROM docs_fts WHERE docs_fts MATCH 'sqlite'")
+      .all() as { rowid: number }[];
+    expect(matched).toEqual([{ rowid: 7 }]);
+    // 支持 O(log N) rowid 删除
+    upgraded.prepare('DELETE FROM docs_fts WHERE rowid = ?').run(7);
+    expect(
+      upgraded.prepare("SELECT rowid FROM docs_fts WHERE docs_fts MATCH 'sqlite'").all()
+    ).toEqual([]);
+    upgraded.close();
+  });
+
+  it('曝光缓冲在 search 后即时可见，并在 close() 落盘后跨重启持久保留', () => {
+    const dir = makeTempDir('enso-buffered-app-');
+    let store = new MemoryV2Store(dir);
+    store.writeDoc({
+      spaceId: 'proj:buf',
+      relPath: 'experiences/cache-hit.md',
+      title: 'SQLite WAL 缓冲测试',
+      keywords: ['sqlite', 'wal', 'buffer'],
+      body: '验证检索曝光计数在内存缓冲且关闭时落盘。',
+      source: 'observed',
+      allowResurrect: true,
+    });
+
+    for (let i = 0; i < 3; i++) {
+      const hits = store.search({ query: 'SQLite WAL 缓冲', spaceIds: ['proj:buf'] });
+      expect(hits).toHaveLength(1);
+    }
+
+    // 未关闭前 readDoc 与 listDocs 立即看到缓冲增量
+    expect(store.readDoc('proj:buf', 'experiences/cache-hit.md')?.appearances).toBe(3);
+    expect(store.listDocs('proj:buf')[0]?.appearances).toBe(3);
+
+    // close() 批量刷回 SQLite，重新打开后计数完整保留
+    store.close();
+    store = new MemoryV2Store(dir);
+    expect(store.readDoc('proj:buf', 'experiences/cache-hit.md')?.appearances).toBe(3);
+    expect(store.readDoc('proj:buf', 'experiences/cache-hit.md')?.lastUsedAt).toBeTruthy();
+    store.close();
+  });
+
+  it('意图壳词剥离 + 双语开发概念扩展：无 aliases 英文文档可被纯中文查中，且无关查询 0% 误报', () => {
+    // 剥离壳词后不产生跨界垃圾 2-gram（如「么决」「定用」「错怎」）
+    const parsed = parseSearchQuery('为什么决定用 Biome');
+    expect(parsed.substantiveTerms).toEqual(['biome']);
+    expect(parsed.intent.categories).toEqual(['decisions']);
+
+    const dir = makeTempDir('enso-concept-exp-');
+    const store = new MemoryV2Store(dir);
+    store.writeDoc({
+      spaceId: 'proj:bi',
+      relPath: 'preferences/code-review.md',
+      title: 'Code Review & PR Diff Hygiene',
+      keywords: ['PR', 'diff', 'code review', 'minimal'],
+      body: 'Keep pull request diffs minimal and strictly scoped to the ticket.',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+    store.writeDoc({
+      spaceId: 'proj:bi',
+      relPath: 'infra/docker-layer.md',
+      title: 'Multi-Stage Dockerfile Alpine Layer Optimization',
+      keywords: ['Dockerfile', 'layer cache', 'slim'],
+      body: 'Copy lockfile before source tree to preserve layer cache and keep image slim.',
+      source: 'observed',
+      allowResurrect: true,
+    });
+    store.writeDoc({
+      spaceId: 'proj:bi',
+      relPath: 'experiences/hydration-mismatch.md',
+      title: 'Fixing React SSR Hydration Mismatch on Dates',
+      keywords: ['SSR', 'hydration mismatch', 'Date', 'timezone'],
+      body: 'Defer locale Date formatting to client effect to prevent hydration mismatch warnings.',
+      source: 'observed',
+      allowResurrect: true,
+    });
+
+    // 无 aliases 纯英文文档，纯中文概念查询精准召回
+    expect(
+      store.search({
+        query: '合并请求改动范围审查要求',
+        spaceIds: ['proj:bi'],
+        recordAppearances: false,
+      })[0]?.relPath
+    ).toBe('preferences/code-review.md');
+    expect(
+      store.search({
+        query: '容器镜像分层缓存瘦身优化',
+        spaceIds: ['proj:bi'],
+        recordAppearances: false,
+      })[0]?.relPath
+    ).toBe('infra/docker-layer.md');
+    expect(
+      store.search({
+        query: '服务端渲染日期水合不一致警告',
+        spaceIds: ['proj:bi'],
+        recordAppearances: false,
+      })[0]?.relPath
+    ).toBe('experiences/hydration-mismatch.md');
+
+    // 单泛词/跨领域碰撞与带意图壳词的无关查询严格 0 命中
+    expect(
+      store.search({
+        query: 'sourdough levain hydration percentage bulk fermentation',
+        spaceIds: ['proj:bi'],
+        recordAppearances: false,
+      })
+    ).toEqual([]);
+    expect(
+      store.search({
+        query: '为什么决定冬季去冰岛雷克雅未克看北极光旅行',
+        spaceIds: ['proj:bi'],
+        recordAppearances: false,
+      })
+    ).toEqual([]);
+    store.close();
+  });
+
+  it('热度时间衰减 + decisions 衰减 + user_stated 权威加权：新决策稳定压过百天前高命中旧决策', () => {
+    const dir = makeTempDir('enso-usage-decay-');
+    const store = new MemoryV2Store(dir);
+    const nowMs = Date.parse('2026-12-01T12:00:00.000Z');
+    const oldDate = new Date(nowMs - 110 * 86_400_000);
+    const newDate = new Date(nowMs - 2 * 86_400_000);
+
+    const oldWrite = store.writeDoc({
+      spaceId: 'proj:rank',
+      relPath: 'decisions/bundler-old.md',
+      title: '前端打包构建工具方案（旧版 Webpack）',
+      keywords: ['打包', '构建工具', 'Webpack', 'bundler'],
+      body: '早期打包构建工具方案采用 Webpack 5。',
+      source: 'observed',
+      allowResurrect: true,
+      now: oldDate,
+    });
+    expect(oldWrite.status).toBe('written');
+    // 给 110 天前的旧决策注入 22 次历史命中（last_used_at 同样停留在 110 天前）
+    store.db
+      .prepare('UPDATE docs SET usage_count = 22, last_used_at = ? WHERE id = ?')
+      .run(oldDate.toISOString(), 'proj:rank/decisions/bundler-old.md');
+
+    store.writeDoc({
+      spaceId: 'proj:rank',
+      relPath: 'decisions/bundler-new.md',
+      title: '前端打包构建工具方案（新版 Vite）',
+      keywords: ['打包', '构建工具', 'Vite', 'bundler'],
+      body: '最新打包构建工具方案切换为 Vite + Rollup。',
+      source: 'user_stated',
+      allowResurrect: true,
+      now: newDate,
+    });
+
+    const hits = store.search({
+      query: '前端打包构建工具方案',
+      spaceIds: ['proj:rank'],
+      nowMs,
+      recordAppearances: false,
+    });
+    expect(hits[0]?.relPath).toBe('decisions/bundler-new.md');
+    store.close();
+  });
+
+  it('1-hop Wiki 扩展保序：高分主命中的关联邻居不被弱直出拉平覆盖', () => {
+    const dir = makeTempDir('enso-wiki-order-');
+    const store = new MemoryV2Store(dir);
+    const nowMs = Date.parse('2026-12-01T12:00:00.000Z');
+
+    store.writeDoc({
+      spaceId: 'proj:w',
+      relPath: 'context.md',
+      title: 'Atlas CLI Architecture Overview',
+      keywords: ['Atlas CLI', 'architecture', 'overview', 'orchestration'],
+      body: 'Build orchestration lives in [[decisions/monorepo-build.md]].',
+      source: 'observed',
+      allowResurrect: true,
+      now: new Date(nowMs - 15 * 86_400_000),
+    });
+    store.writeDoc({
+      spaceId: 'proj:w',
+      relPath: 'decisions/monorepo-build.md',
+      title: 'Turborepo Build Graph',
+      keywords: ['Turborepo', 'monorepo'],
+      body: 'Incremental task graph across workspace packages.',
+      source: 'observed',
+      allowResurrect: true,
+      now: new Date(nowMs - 25 * 86_400_000),
+    });
+    store.writeDoc({
+      spaceId: 'proj:w',
+      relPath: 'release/pipeline.md',
+      title: 'Release Pipeline',
+      keywords: ['Atlas', 'pipeline'],
+      body: 'Calls [[release/signing.md]] and [[infra/cache.md]].',
+      source: 'observed',
+      allowResurrect: true,
+      now: new Date(nowMs - 10 * 86_400_000),
+    });
+    store.writeDoc({
+      spaceId: 'proj:w',
+      relPath: 'release/signing.md',
+      title: 'Signing Steps',
+      keywords: ['signing'],
+      body: 'Developer ID signing steps.',
+      source: 'observed',
+      allowResurrect: true,
+      now: new Date(nowMs - 2 * 86_400_000),
+    });
+    store.writeDoc({
+      spaceId: 'proj:w',
+      relPath: 'infra/cache.md',
+      title: 'CI Cache',
+      keywords: ['cache'],
+      body: 'Store caching steps.',
+      source: 'observed',
+      allowResurrect: true,
+      now: new Date(nowMs - 3 * 86_400_000),
+    });
+
+    const hits = store.search({
+      query: 'Atlas CLI architecture overview build orchestration',
+      spaceIds: ['proj:w'],
+      nowMs,
+      limit: 5,
+      recordAppearances: false,
+    });
+    expect(hits[0]?.relPath).toBe('context.md');
+    const monoIdx = hits.findIndex((h) => h.relPath === 'decisions/monorepo-build.md');
+    const signIdx = hits.findIndex((h) => h.relPath === 'release/signing.md');
+    expect(monoIdx).toBeGreaterThan(0);
+    expect(monoIdx).toBeLessThan(5);
+    if (signIdx >= 0) {
+      expect(monoIdx).toBeLessThan(signIdx);
+    }
+    store.close();
+  });
+
+  it('writeDoc 高权威冲突护栏：observed 不可静默覆写 user_stated，新建冲突兄弟文档暴露 conflict 元数据', () => {
+    const dir = makeTempDir('enso-write-guard-');
+    const store = new MemoryV2Store(dir);
+
+    store.writeDoc({
+      spaceId: 'proj:guard',
+      relPath: 'decisions/pkg-manager.md',
+      title: '包管理器固定使用 pnpm',
+      keywords: ['pnpm', 'npm', 'yarn', '包管理器'],
+      body: '仓库强制使用 pnpm，禁止使用 npm 或 yarn。',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+
+    // Case A：同路径 observed 写入（allowResurrect: false）-> 保留原文与 user_stated，幂等追加 Pending Conflict
+    const overwrite = store.writeDoc({
+      spaceId: 'proj:guard',
+      relPath: 'decisions/pkg-manager.md',
+      title: '包管理器改用 yarn',
+      keywords: ['yarn', '包管理器'],
+      body: '观察到某次会话运行了 yarn，建议改用 yarn。',
+      source: 'observed',
+      allowResurrect: false,
+    });
+    expect(overwrite.status).toBe('written');
+    if (overwrite.status === 'written') {
+      expect(overwrite.conflictExposed).toBe(true);
+      expect(overwrite.conflict?.kind).toBe('overwrite_user_stated');
+      expect(overwrite.doc.source).toBe('user_stated');
+      expect(overwrite.doc.body).toContain('仓库强制使用 pnpm');
+      expect(overwrite.doc.body).toContain('## Pending Conflict');
+      expect(overwrite.doc.body).toContain('建议改用 yarn');
+    }
+
+    // 幂等性：重复写入同一冲突观察不产生重复条目
+    const repeat = store.writeDoc({
+      spaceId: 'proj:guard',
+      relPath: 'decisions/pkg-manager.md',
+      title: '包管理器改用 yarn',
+      body: '观察到某次会话运行了 yarn，建议改用 yarn。',
+      source: 'observed',
+      allowResurrect: false,
+    });
+    if (repeat.status === 'written') {
+      const bulletCount = (repeat.doc.body.match(/Unconfirmed conflicting observation:/g) ?? [])
+        .length;
+      expect(bulletCount).toBe(1);
+    }
+
+    // Case B：在 decisions/ 新建与 user_stated 同主题冲突的 observed 兄弟文档 -> 暴露 conflictWith 与 similarExisting
+    const sibling = store.writeDoc({
+      spaceId: 'proj:guard',
+      relPath: 'decisions/npm-install-note.md',
+      title: '依赖安装改用 npm install',
+      keywords: ['npm', 'pnpm', '包管理器'],
+      body: '某次测试使用 npm install，考虑切换 npm。',
+      source: 'observed',
+      allowResurrect: false,
+    });
+    expect(sibling.status).toBe('written');
+    if (sibling.status === 'written') {
+      expect(sibling.conflictExposed).toBe(true);
+      expect(sibling.conflict?.kind).toBe('sibling_user_stated');
+      expect(sibling.conflictWith).toContain('decisions/pkg-manager.md');
+      expect(sibling.similarExisting?.some((s) => s.path === 'decisions/pkg-manager.md')).toBe(
+        true
+      );
+    }
+
+    // Control：显式 user_stated + allowResurrect: true 正常覆写，不触发冲突护栏
+    const explicit = store.writeDoc({
+      spaceId: 'proj:guard',
+      relPath: 'decisions/pkg-manager.md',
+      title: '包管理器更新为 pnpm 10',
+      keywords: ['pnpm', '包管理器'],
+      body: '用户明确升级并固定使用 pnpm 10。',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+    expect(explicit.status).toBe('written');
+    if (explicit.status === 'written') {
+      expect(explicit.conflictExposed).toBeUndefined();
+      expect(explicit.doc.source).toBe('user_stated');
+      expect(explicit.doc.body).toContain('pnpm 10');
+    }
+    store.close();
+  });
+
+  it('内存增量倒排索引在 write / update / delete / rebuildIndexFromDisk 全生命周期保持严格一致', () => {
+    const dir = makeTempDir('enso-memidx-sync-');
+    const store = new MemoryV2Store(dir);
+
+    store.writeDoc({
+      spaceId: 'proj:sync',
+      relPath: 'decisions/alpha.md',
+      title: 'Alpha Protocol',
+      keywords: ['alpha', 'quartz'],
+      body: 'Initial protocol uses quartz engine.',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+
+    // 首次检索触发内存索引加载
+    expect(
+      store.search({ query: 'quartz', spaceIds: ['proj:sync'], recordAppearances: false })
+    ).toHaveLength(1);
+
+    // 原地更新替换旧词 -> 旧词立即不可查，新词立即可查
+    store.writeDoc({
+      spaceId: 'proj:sync',
+      relPath: 'decisions/alpha.md',
+      title: 'Alpha Protocol',
+      keywords: ['alpha', 'obsidian'],
+      body: 'Updated protocol migrated to obsidian engine.',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+    expect(
+      store.search({ query: 'quartz', spaceIds: ['proj:sync'], recordAppearances: false })
+    ).toEqual([]);
+    expect(
+      store.search({ query: 'obsidian', spaceIds: ['proj:sync'], recordAppearances: false })[0]
+        ?.relPath
+    ).toBe('decisions/alpha.md');
+
+    // 删除后立即从内存索引消失
+    store.deleteDoc('proj:sync', 'decisions/alpha.md');
+    expect(
+      store.search({ query: 'obsidian', spaceIds: ['proj:sync'], recordAppearances: false })
+    ).toEqual([]);
+
+    // 写入外部磁盘文件后 rebuildIndexFromDisk 完整恢复内存与 SQLite 索引
+    const extPath = path.join(dir, 'projects', 'sync', 'decisions', 'external.md');
+    fs.mkdirSync(path.dirname(extPath), { recursive: true });
+    fs.writeFileSync(
+      extPath,
+      '---\ntitle: "External Note"\nabstract: "Disk written"\nkeywords: ["cobalt"]\nsource: observed\ncreated_at: "2026-11-01T00:00:00.000Z"\nupdated_at: "2026-11-01T00:00:00.000Z"\n---\n\nDirect disk cobalt payload.\n',
+      'utf8'
+    );
+    const rebuilt = store.rebuildIndexFromDisk();
+    expect(rebuilt.indexed).toBe(1);
+    expect(
+      store.search({ query: 'cobalt', spaceIds: ['proj:sync'], recordAppearances: false })[0]
+        ?.relPath
+    ).toBe('decisions/external.md');
     store.close();
   });
 });

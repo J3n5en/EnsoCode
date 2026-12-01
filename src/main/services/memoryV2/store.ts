@@ -8,13 +8,16 @@ import {
   deriveTitleFromBody,
   estimateTextTokens,
   extractWikiLinks,
+  type IndexDocEntry,
   inferCategoryFromRelPath,
   MEMORY_V2_INDEX_FILE,
+  MEMORY_V2_MAX_KEYWORDS,
   MEMORY_V2_MAX_SNAPSHOT_LINES,
   type MemoryV2Category,
   type MemoryV2DiffOp,
   type MemoryV2DiffRecord,
   type MemoryV2Doc,
+  type MemoryV2Frontmatter,
   type MemoryV2SearchHit,
   type MemoryV2Source,
   type MemoryV2SpaceSummary,
@@ -30,12 +33,11 @@ import { redactSecrets } from '@shared/redactSecrets';
 import type Database from 'better-sqlite3';
 import { scanMemoryInjection } from '../memory/injectionScan';
 import {
-  computeTermCoverage,
-  detectQueryIntent,
+  evaluateConceptGate,
   extractDefaultKeywords,
   parseSearchQuery,
-  passesRelevanceGate,
   tokenizeForFtsIndex,
+  tokenizeToArray,
 } from './fts';
 import { openMemoryV2IndexDb } from './indexDb';
 
@@ -55,8 +57,24 @@ export interface WriteMemoryV2Input {
   now?: Date;
 }
 
+export interface WriteMemoryV2ConflictInfo {
+  kind: 'overwrite_user_stated' | 'sibling_user_stated';
+  existingPath: string;
+  existingTitle: string;
+  reason: string;
+}
+
 export type WriteMemoryV2Result =
-  | { status: 'written'; doc: MemoryV2Doc; beforeMarkdown: string | null; afterMarkdown: string }
+  | {
+      status: 'written';
+      doc: MemoryV2Doc;
+      beforeMarkdown: string | null;
+      afterMarkdown: string;
+      conflictExposed?: boolean;
+      conflict?: WriteMemoryV2ConflictInfo;
+      conflictWith?: string[];
+      similarExisting?: SimilarMemoryHint[];
+    }
   | { status: 'blocked_by_tombstone'; reason: string }
   | { status: 'rejected'; reason: string };
 
@@ -85,6 +103,7 @@ export interface SimilarMemoryHint {
 }
 
 interface DocRow {
+  rowid?: number;
   id: string;
   space_id: string;
   rel_path: string;
@@ -105,22 +124,37 @@ interface DocRow {
   last_used_at: string | null;
 }
 
-interface SearchRow {
+interface IndexedDoc {
+  slot: number;
+  rowid: number;
   id: string;
-  space_id: string;
-  rel_path: string;
-  category: string;
+  spaceId: string;
+  relPath: string;
+  category: MemoryV2Category;
   title: string;
   abstract: string;
-  keywords_json: string;
-  aliases_json: string;
-  links_json: string;
+  keywords: string[];
+  aliases: string[];
+  links: string[];
   body: string;
-  source: string;
-  updated_at: string;
-  usage_count: number;
+  source: MemoryV2Source;
+  createdAt: string;
+  updatedAt: string;
+  updatedMs: number;
+  usageCount: number;
   appearances: number;
-  bm25_rank: number;
+  lastUsedAt: string | null;
+  lastUsedMs: number | null;
+  contentHash: string;
+  /** Packed 31-bit SMI per token: (titleTf << 20) | (kwTf << 10) | bodyTf */
+  tokenPackedTf: Map<string, number>;
+  weightedLen: number;
+}
+
+interface SpaceInvertedIndex {
+  docs: Map<string, IndexedDoc>;
+  postings: Map<string, IndexedDoc[]>;
+  totalWeightedLen: number;
 }
 
 interface CachedSpaceFiles {
@@ -135,22 +169,55 @@ interface CachedSnapshotResult {
   result: { text: string; estimatedTokens: number };
 }
 
+interface CachedWrittenDoc {
+  sig: string;
+  markdown: string;
+  frontmatter: MemoryV2Frontmatter;
+  body: string;
+}
+
 interface LinkGraph {
   outgoing: Map<string, string[]>;
   incoming: Map<string, string[]>;
 }
 
 const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const PENDING_CONFLICT_HEADING_RE = /^##\s+Pending Conflict\b/im;
 const MAX_SNAPSHOT_CACHE_ENTRIES = 32;
+const APPEARANCE_FLUSH_THRESHOLD = 256;
+
+// BM25F 字段权重与饱和参数（与 FTS5 bm25(4.0, 3.0, 1.0) 对齐）
+const BM25_K1 = 1.2;
+const BM25_B = 0.75;
+const BM25_W_TITLE = 4.0;
+const BM25_W_KEYWORDS = 3.0;
+const BM25_W_BODY = 1.0;
+
+const USER_STATED_AUTHORITY_BOOST = 1.14;
+const USAGE_RECENCY_HALF_LIFE_DAYS = 30;
+
 const RECENCY_DECAY_PARAMS: Record<MemoryV2Category, { halfLifeDays: number; floor: number }> = {
   profile: { halfLifeDays: 365, floor: 0.9 },
-  preferences: { halfLifeDays: 240, floor: 0.85 },
-  decisions: { halfLifeDays: 120, floor: 0.76 },
-  experiences: { halfLifeDays: 60, floor: 0.7 },
-  context: { halfLifeDays: 45, floor: 0.65 },
+  preferences: { halfLifeDays: 240, floor: 0.82 },
+  decisions: { halfLifeDays: 60, floor: 0.62 },
+  experiences: { halfLifeDays: 50, floor: 0.6 },
+  context: { halfLifeDays: 35, floor: 0.52 },
 };
 
-/** 按分类半衰期与底线计算轻量时间衰减乘子（稳定决策/偏好衰减慢，排障/上下文衰减快） */
+let atomicTmpSeq = 0;
+
+function computeRecencyMultiplierFromMs(
+  category: MemoryV2Category,
+  updatedMs: number,
+  nowMs: number
+): number {
+  if (!Number.isFinite(updatedMs) || updatedMs <= 0) return 1;
+  const ageDays = Math.max(0, (nowMs - updatedMs) / 86_400_000);
+  const { halfLifeDays, floor } = RECENCY_DECAY_PARAMS[category];
+  return floor + (1 - floor) * 0.5 ** (ageDays / halfLifeDays);
+}
+
+/** 按分类半衰期与底线计算轻量时间衰减乘子（profile > preferences > decisions > experiences > context） */
 export function computeRecencyMultiplier(
   category: MemoryV2Category,
   updatedAt: string,
@@ -158,9 +225,7 @@ export function computeRecencyMultiplier(
 ): number {
   const updatedMs = Date.parse(updatedAt);
   if (!Number.isFinite(updatedMs)) return 1;
-  const ageDays = Math.max(0, (nowMs - updatedMs) / 86_400_000);
-  const { halfLifeDays, floor } = RECENCY_DECAY_PARAMS[category];
-  return floor + (1 - floor) * 0.5 ** (ageDays / halfLifeDays);
+  return computeRecencyMultiplierFromMs(category, updatedMs, nowMs);
 }
 
 function parseDateBoundMs(raw: string | undefined, endOfDayIfDateOnly: boolean): number | null {
@@ -186,11 +251,45 @@ export function topicFingerprint(text: string): string {
   return sha256(norm);
 }
 
-function writeFileAtomic(filePath: string, content: string): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-  fs.writeFileSync(tmp, content, 'utf8');
-  fs.renameSync(tmp, filePath);
+function maxIsoTimestamp(
+  a: string | null | undefined,
+  b: string | null | undefined
+): string | null {
+  if (!a) return b ?? null;
+  if (!b) return a;
+  return b > a ? b : a;
+}
+
+function writeFileAtomicWithSig(filePath: string, content: string, knownDirs: Set<string>): string {
+  const dir = path.dirname(filePath);
+  if (!knownDirs.has(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+    knownDirs.add(dir);
+  }
+  const tmp = `${filePath}.${process.pid}.${++atomicTmpSeq}.tmp`;
+  let fd: number;
+  try {
+    fd = fs.openSync(tmp, 'w');
+  } catch {
+    fs.mkdirSync(dir, { recursive: true });
+    knownDirs.add(dir);
+    fd = fs.openSync(tmp, 'w');
+  }
+  try {
+    fs.writeFileSync(fd, content, 'utf8');
+    const st = fs.fstatSync(fd);
+    fs.closeSync(fd);
+    fs.renameSync(tmp, filePath);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch (err) {
+    try {
+      fs.closeSync(fd);
+    } catch {}
+    try {
+      fs.unlinkSync(tmp);
+    } catch {}
+    throw err;
+  }
 }
 
 function statFileSig(filePath: string): string {
@@ -220,11 +319,16 @@ function parseStringArrayJson(raw: string | undefined): string[] {
   }
 }
 
-function rowToDoc(r: DocRow): MemoryV2Doc {
+function rowToDoc(
+  r: DocRow,
+  pending?: { delta: number; lastUsedAt: string } | undefined
+): MemoryV2Doc {
   const keywords = parseStringArrayJson(r.keywords_json);
   const aliases = parseStringArrayJson(r.aliases_json);
   const links = parseStringArrayJson(r.links_json);
   const derivedFrom = parseStringArrayJson(r.derived_json);
+  const appearances = (r.appearances ?? 0) + (pending?.delta ?? 0);
+  const lastUsedAt = maxIsoTimestamp(r.last_used_at, pending?.lastUsedAt);
   return {
     id: r.id,
     spaceId: r.space_id,
@@ -241,8 +345,8 @@ function rowToDoc(r: DocRow): MemoryV2Doc {
     updatedAt: r.updated_at,
     ...(derivedFrom.length > 0 ? { derivedFrom } : {}),
     usageCount: r.usage_count,
-    appearances: r.appearances ?? 0,
-    lastUsedAt: r.last_used_at,
+    appearances,
+    lastUsedAt,
   };
 }
 
@@ -276,42 +380,128 @@ function buildKeywordsIndexSource(doc: {
     : `${doc.keywords.join(' ')} ${doc.abstract}`;
 }
 
+function buildPackedTokenMap(
+  titleToks: readonly string[],
+  kwToks: readonly string[],
+  bodyToks: readonly string[]
+): Map<string, number> {
+  const map = new Map<string, number>();
+  for (let i = 0; i < titleToks.length; i++) {
+    const t = titleToks[i];
+    const prev = map.get(t) ?? 0;
+    const tf = prev >>> 20;
+    if (tf < 255) map.set(t, prev + (1 << 20));
+  }
+  for (let i = 0; i < kwToks.length; i++) {
+    const t = kwToks[i];
+    const prev = map.get(t) ?? 0;
+    const tf = (prev >>> 10) & 0x3ff;
+    if (tf < 1023) map.set(t, prev + (1 << 10));
+  }
+  for (let i = 0; i < bodyToks.length; i++) {
+    const t = bodyToks[i];
+    const prev = map.get(t) ?? 0;
+    const tf = prev & 0x3ff;
+    if (tf < 1023) map.set(t, prev + 1);
+  }
+  return map;
+}
+
+function splitPendingConflictSection(body: string): {
+  coreBody: string;
+  conflictSection: string;
+} {
+  const match = PENDING_CONFLICT_HEADING_RE.exec(body);
+  if (!match || match.index === undefined) {
+    return { coreBody: body.trim(), conflictSection: '' };
+  }
+  return {
+    coreBody: body.slice(0, match.index).trim(),
+    conflictSection: body.slice(match.index).trim(),
+  };
+}
+
+function normalizeWhitespaceLower(text: string): string {
+  return text.toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function appendPendingConflictBlock(
+  existingBody: string,
+  incomingBody: string,
+  dateTag: string
+): string {
+  const { coreBody, conflictSection } = splitPendingConflictSection(existingBody);
+  const compactIncoming = incomingBody.replace(/\s+/g, ' ').trim().slice(0, 400);
+  if (
+    conflictSection &&
+    compactIncoming &&
+    conflictSection.toLowerCase().includes(compactIncoming.toLowerCase())
+  ) {
+    return existingBody.trim();
+  }
+  const bullet = `- [${dateTag}] Unconfirmed conflicting observation: ${compactIncoming}`;
+  if (conflictSection) {
+    return `${coreBody}\n\n${conflictSection}\n${bullet}`;
+  }
+  return `${coreBody}\n\n## Pending Conflict\n${bullet}`;
+}
+
 /**
  * EnsoCode Memory v2 核心存储引擎：
  * - Markdown 语义目录是唯一权威数据源（用户可直接编辑、备份、审阅）；
- * - index.db 是纯可重建加速索引（FTS5 BM25 + Tombstone + Diff + 游标 + 引用/曝光统计）。
+ * - index.db 是纯可重建持久化索引（rowid 绑定 FTS5 + Tombstone + Diff + 游标 + 引用/曝光统计）；
+ * - 内存增量 BM25F 倒排索引 + 曝光缓冲提供冷查询亚毫秒检索，同时保持磁盘与 SQLite 强一致。
  */
 export class MemoryV2Store {
   readonly rootDir: string;
   readonly db: Database.Database;
   private closed = false;
   private mutationVersion = 0;
+
+  // 内存增量检索索引（首次检索时懒加载一次，此后写/删 O(tokens) 增量维护）
+  private indexLoaded = false;
+  private nextDocSlot = 0;
+  private visitStamp = new Uint32Array(256);
+  private visitEpoch = 0;
+  private readonly docById = new Map<string, IndexedDoc>();
+  private readonly spaceIndexes = new Map<string, SpaceInvertedIndex>();
   private linkGraph: LinkGraph | null = null;
+
+  // 曝光计数写缓冲（避免每次 search 执行同步 SQLite 写事务）
+  private readonly pendingAppearances = new Map<string, { delta: number; lastUsedAt: string }>();
+
+  // 空间目录与文件 I/O 缓存
+  private readonly spaceCatalog = new Map<string, Map<string, IndexDocEntry>>();
+  private readonly lastRenderedIndex = new Map<string, string>();
+  private readonly knownIndexFiles = new Set<string>();
+  private readonly knownDirs = new Set<string>();
+  private readonly writtenDocCache = new Map<string, CachedWrittenDoc>();
+  private hasTombstonesCache: boolean | null = null;
+
   private readonly spaceFileCache = new Map<string, CachedSpaceFiles>();
   private readonly snapshotCache = new Map<string, CachedSnapshotResult>();
-  private readonly searchStmtCache = new Map<string, Database.Statement>();
 
   private readonly stmts: {
     countDocs: Database.Statement;
     hasTombstones: Database.Statement;
     isTombstoned: Database.Statement;
     clearTombstones: Database.Statement;
-    upsertDoc: Database.Statement;
-    insertDoc: Database.Statement;
-    deleteFtsByDocId: Database.Statement;
-    insertFts: Database.Statement;
+    upsertDocReturningRowid: Database.Statement;
+    insertDocWithRowid: Database.Statement;
+    deleteFtsByRowid: Database.Statement;
+    insertFtsWithRowid: Database.Statement;
     selectSpaceIndexRows: Database.Statement;
     selectDocStats: Database.Statement;
+    selectDocRowid: Database.Statement;
     bumpUsage: Database.Statement;
-    bumpAppearance: Database.Statement;
-    selectDocBody: Database.Statement;
-    selectDocById: Database.Statement;
-    deleteDocById: Database.Statement;
+    bumpAppearanceDelta: Database.Statement;
+    selectDocBodyAndRowid: Database.Statement;
+    deleteDocByIdReturningRowid: Database.Statement;
     insertTombstone: Database.Statement;
     listDocsBySpace: Database.Statement;
     listDocsAll: Database.Statement;
+    selectAllDocsForIndex: Database.Statement;
     selectAllDocStats: Database.Statement;
-    selectLinkedDocs: Database.Statement;
     insertDiff: Database.Statement;
     listDiffs: Database.Statement;
     getDiffById: Database.Statement;
@@ -326,8 +516,9 @@ export class MemoryV2Store {
     contentHash: string,
     titleTok: string,
     keywordsTok: string,
-    bodyTok: string
-  ) => void;
+    bodyTok: string,
+    existingRowid: number | null
+  ) => number;
 
   private readonly deleteDocTx: (
     id: string,
@@ -339,11 +530,14 @@ export class MemoryV2Store {
     nowIso: string
   ) => void;
 
-  private readonly bumpAppearancesTx: (ids: readonly string[], nowIso: string) => void;
+  private readonly flushAppearancesTx: (
+    entries: readonly [string, { delta: number; lastUsedAt: string }][]
+  ) => void;
 
   constructor(rootDir: string) {
     this.rootDir = path.resolve(rootDir);
     fs.mkdirSync(this.rootDir, { recursive: true });
+    this.knownDirs.add(this.rootDir);
     this.db = openMemoryV2IndexDb(path.join(this.rootDir, 'index.db'));
 
     this.stmts = {
@@ -358,7 +552,7 @@ export class MemoryV2Store {
         `DELETE FROM tombstones
          WHERE space_id = ? AND (rel_path = ? OR content_hash = ? OR topic_fingerprint = ?)`
       ),
-      upsertDoc: this.db.prepare(
+      upsertDocReturningRowid: this.db.prepare(
         `INSERT INTO docs (
            id, space_id, rel_path, category, title, abstract, keywords_json, aliases_json, links_json,
            body, source, derived_json, content_hash, created_at, updated_at,
@@ -375,35 +569,41 @@ export class MemoryV2Store {
            source = excluded.source,
            derived_json = excluded.derived_json,
            content_hash = excluded.content_hash,
-           updated_at = excluded.updated_at`
+           updated_at = excluded.updated_at,
+           appearances = excluded.appearances,
+           last_used_at = excluded.last_used_at
+         RETURNING rowid`
       ),
-      insertDoc: this.db.prepare(
+      insertDocWithRowid: this.db.prepare(
         `INSERT INTO docs (
-           id, space_id, rel_path, category, title, abstract, keywords_json, aliases_json, links_json,
+           rowid, id, space_id, rel_path, category, title, abstract, keywords_json, aliases_json, links_json,
            body, source, derived_json, content_hash, created_at, updated_at,
            usage_count, appearances, last_used_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ),
-      deleteFtsByDocId: this.db.prepare('DELETE FROM docs_fts WHERE doc_id = ?'),
-      insertFts: this.db.prepare(
-        'INSERT INTO docs_fts (doc_id, space_id, title_tok, keywords_tok, body_tok) VALUES (?, ?, ?, ?, ?)'
+      deleteFtsByRowid: this.db.prepare('DELETE FROM docs_fts WHERE rowid = ?'),
+      insertFtsWithRowid: this.db.prepare(
+        'INSERT INTO docs_fts (rowid, title_tok, keywords_tok, body_tok) VALUES (?, ?, ?, ?)'
       ),
       selectSpaceIndexRows: this.db.prepare(
         `SELECT rel_path, category, title, abstract, updated_at, usage_count, appearances
          FROM docs WHERE space_id = ?`
       ),
       selectDocStats: this.db.prepare(
-        'SELECT content_hash, usage_count, appearances, last_used_at FROM docs WHERE id = ?'
+        'SELECT rowid, content_hash, usage_count, appearances, last_used_at FROM docs WHERE id = ?'
       ),
+      selectDocRowid: this.db.prepare('SELECT rowid FROM docs WHERE id = ?'),
       bumpUsage: this.db.prepare(
         'UPDATE docs SET usage_count = usage_count + 1, last_used_at = ? WHERE id = ?'
       ),
-      bumpAppearance: this.db.prepare(
-        'UPDATE docs SET appearances = appearances + 1, last_used_at = ? WHERE id = ?'
+      bumpAppearanceDelta: this.db.prepare(
+        `UPDATE docs
+         SET appearances = appearances + ?,
+             last_used_at = CASE WHEN last_used_at IS NULL OR last_used_at < ? THEN ? ELSE last_used_at END
+         WHERE id = ?`
       ),
-      selectDocBody: this.db.prepare('SELECT body FROM docs WHERE id = ?'),
-      selectDocById: this.db.prepare('SELECT * FROM docs WHERE id = ?'),
-      deleteDocById: this.db.prepare('DELETE FROM docs WHERE id = ?'),
+      selectDocBodyAndRowid: this.db.prepare('SELECT rowid, body FROM docs WHERE id = ?'),
+      deleteDocByIdReturningRowid: this.db.prepare('DELETE FROM docs WHERE id = ? RETURNING rowid'),
       insertTombstone: this.db.prepare(
         `INSERT INTO tombstones (space_id, rel_path, content_hash, topic_fingerprint, reason, deleted_at)
          VALUES (?, ?, ?, ?, ?, ?)`
@@ -414,11 +614,9 @@ export class MemoryV2Store {
       listDocsAll: this.db.prepare(
         'SELECT * FROM docs ORDER BY space_id ASC, updated_at DESC, id ASC'
       ),
+      selectAllDocsForIndex: this.db.prepare('SELECT rowid, * FROM docs'),
       selectAllDocStats: this.db.prepare(
         'SELECT id, usage_count, appearances, last_used_at FROM docs'
-      ),
-      selectLinkedDocs: this.db.prepare(
-        "SELECT id, space_id, rel_path, links_json FROM docs WHERE links_json != '[]'"
       ),
       insertDiff: this.db.prepare(
         `INSERT INTO memory_diffs (id, space_id, trigger, created_at, reverted_at, summary, operations_json)
@@ -440,9 +638,10 @@ export class MemoryV2Store {
         contentHash: string,
         titleTok: string,
         keywordsTok: string,
-        bodyTok: string
-      ) => {
-        this.stmts.upsertDoc.run(
+        bodyTok: string,
+        existingRowid: number | null
+      ): number => {
+        const row = this.stmts.upsertDocReturningRowid.get(
           doc.id,
           doc.spaceId,
           doc.relPath,
@@ -461,14 +660,17 @@ export class MemoryV2Store {
           doc.usageCount,
           doc.appearances ?? 0,
           doc.lastUsedAt
-        );
-        this.stmts.deleteFtsByDocId.run(doc.id);
-        this.stmts.insertFts.run(doc.id, doc.spaceId, titleTok, keywordsTok, bodyTok);
+        ) as { rowid: number };
+        const rowid = row.rowid;
+        if (existingRowid !== null) {
+          this.stmts.deleteFtsByRowid.run(existingRowid);
+        }
+        this.stmts.insertFtsWithRowid.run(rowid, titleTok, keywordsTok, bodyTok);
+        return rowid;
       }
     );
-    this.upsertIndexTx = (doc, contentHash, titleTok, keywordsTok, bodyTok) => {
-      rawUpsertTx.immediate(doc, contentHash, titleTok, keywordsTok, bodyTok);
-    };
+    this.upsertIndexTx = (doc, contentHash, titleTok, keywordsTok, bodyTok, existingRowid) =>
+      rawUpsertTx.immediate(doc, contentHash, titleTok, keywordsTok, bodyTok, existingRowid);
 
     const rawDeleteTx = this.db.transaction(
       (
@@ -480,8 +682,12 @@ export class MemoryV2Store {
         reason: string,
         nowIso: string
       ) => {
-        this.stmts.deleteDocById.run(id);
-        this.stmts.deleteFtsByDocId.run(id);
+        const deleted = this.stmts.deleteDocByIdReturningRowid.get(id) as
+          | { rowid: number }
+          | undefined;
+        if (deleted) {
+          this.stmts.deleteFtsByRowid.run(deleted.rowid);
+        }
         this.stmts.insertTombstone.run(spaceId, normRel, cHash, tFp, reason, nowIso);
       }
     );
@@ -489,13 +695,16 @@ export class MemoryV2Store {
       rawDeleteTx.immediate(id, spaceId, normRel, cHash, tFp, reason, nowIso);
     };
 
-    const rawBumpAppearancesTx = this.db.transaction((ids: readonly string[], nowIso: string) => {
-      for (let i = 0; i < ids.length; i++) {
-        this.stmts.bumpAppearance.run(nowIso, ids[i]);
+    const rawFlushAppearancesTx = this.db.transaction(
+      (entries: readonly [string, { delta: number; lastUsedAt: string }][]) => {
+        for (let i = 0; i < entries.length; i++) {
+          const [id, info] = entries[i];
+          this.stmts.bumpAppearanceDelta.run(info.delta, info.lastUsedAt, info.lastUsedAt, id);
+        }
       }
-    });
-    this.bumpAppearancesTx = (ids, nowIso) => {
-      rawBumpAppearancesTx.immediate(ids, nowIso);
+    );
+    this.flushAppearancesTx = (entries) => {
+      rawFlushAppearancesTx.immediate(entries);
     };
 
     // 若磁盘已有 .md 而索引表为空（例如用户删掉 index.db 重建），自动 100ms 恢复
@@ -505,25 +714,205 @@ export class MemoryV2Store {
     }
   }
 
+  /** 将内存中缓冲的检索曝光计数批量刷回 SQLite */
+  flushPendingAppearances(): void {
+    if (this.closed || this.pendingAppearances.size === 0) return;
+    const entries = [...this.pendingAppearances.entries()];
+    this.pendingAppearances.clear();
+    this.flushAppearancesTx(entries);
+  }
+
   close(): void {
     if (this.closed) return;
+    this.flushPendingAppearances();
     this.closed = true;
     this.spaceFileCache.clear();
     this.snapshotCache.clear();
-    this.searchStmtCache.clear();
+    this.spaceCatalog.clear();
+    this.lastRenderedIndex.clear();
+    this.knownIndexFiles.clear();
+    this.writtenDocCache.clear();
+    this.spaceIndexes.clear();
+    this.docById.clear();
+    this.indexLoaded = false;
     this.linkGraph = null;
     this.db.close();
   }
 
-  private invalidateCaches(spaceId?: string): void {
+  private invalidateCaches(spaceId?: string, invalidateLinks = true): void {
     this.mutationVersion += 1;
-    this.linkGraph = null;
+    if (invalidateLinks) this.linkGraph = null;
     this.snapshotCache.clear();
     if (spaceId) {
       this.spaceFileCache.delete(spaceId);
     } else {
       this.spaceFileCache.clear();
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 内存增量 BM25F 倒排索引维护
+  // ---------------------------------------------------------------------------
+
+  private getOrCreateSpaceIndex(spaceId: string): SpaceInvertedIndex {
+    let idx = this.spaceIndexes.get(spaceId);
+    if (!idx) {
+      idx = { docs: new Map(), postings: new Map(), totalWeightedLen: 0 };
+      this.spaceIndexes.set(spaceId, idx);
+    }
+    return idx;
+  }
+
+  private addIndexedDoc(indexed: IndexedDoc): void {
+    const spaceIdx = this.getOrCreateSpaceIndex(indexed.spaceId);
+    spaceIdx.docs.set(indexed.id, indexed);
+    spaceIdx.totalWeightedLen += indexed.weightedLen;
+    this.docById.set(indexed.id, indexed);
+
+    for (const tok of indexed.tokenPackedTf.keys()) {
+      let posting = spaceIdx.postings.get(tok);
+      if (!posting) {
+        posting = [indexed];
+        spaceIdx.postings.set(tok, posting);
+      } else {
+        posting.push(indexed);
+      }
+    }
+  }
+
+  private removeIndexedDoc(id: string): IndexedDoc | undefined {
+    const prev = this.docById.get(id);
+    if (!prev) return undefined;
+    this.docById.delete(id);
+    const spaceIdx = this.spaceIndexes.get(prev.spaceId);
+    if (spaceIdx) {
+      spaceIdx.docs.delete(id);
+      spaceIdx.totalWeightedLen = Math.max(0, spaceIdx.totalWeightedLen - prev.weightedLen);
+      for (const tok of prev.tokenPackedTf.keys()) {
+        const posting = spaceIdx.postings.get(tok);
+        if (posting) {
+          const idx = posting.indexOf(prev);
+          if (idx >= 0) {
+            const last = posting.length - 1;
+            if (idx !== last) posting[idx] = posting[last];
+            posting.pop();
+            if (posting.length === 0) spaceIdx.postings.delete(tok);
+          }
+        }
+      }
+    }
+    return prev;
+  }
+
+  private allocDocSlot(): number {
+    const slot = this.nextDocSlot++;
+    if (slot >= this.visitStamp.length) {
+      const next = new Uint32Array(this.visitStamp.length * 2);
+      next.set(this.visitStamp);
+      this.visitStamp = next;
+    }
+    return slot;
+  }
+
+  private createIndexedDoc(
+    doc: MemoryV2Doc,
+    rowid: number,
+    contentHash: string,
+    titleToks: readonly string[],
+    kwToks: readonly string[],
+    bodyToks: readonly string[]
+  ): IndexedDoc {
+    const tokenPackedTf = buildPackedTokenMap(titleToks, kwToks, bodyToks);
+    const weightedLen = Math.max(
+      1,
+      BM25_W_TITLE * titleToks.length +
+        BM25_W_KEYWORDS * kwToks.length +
+        BM25_W_BODY * bodyToks.length
+    );
+    const updatedMs = Date.parse(doc.updatedAt);
+    const lastUsedMs = doc.lastUsedAt ? Date.parse(doc.lastUsedAt) : Number.NaN;
+    return {
+      slot: this.allocDocSlot(),
+      rowid,
+      id: doc.id,
+      spaceId: doc.spaceId,
+      relPath: doc.relPath,
+      category: doc.category,
+      title: doc.title,
+      abstract: doc.abstract,
+      keywords: doc.keywords,
+      aliases: doc.aliases ?? [],
+      links: doc.links ?? [],
+      body: doc.body,
+      source: doc.source,
+      createdAt: doc.createdAt,
+      updatedAt: doc.updatedAt,
+      updatedMs: Number.isFinite(updatedMs) ? updatedMs : 0,
+      usageCount: doc.usageCount,
+      appearances: doc.appearances ?? 0,
+      lastUsedAt: doc.lastUsedAt,
+      lastUsedMs: Number.isFinite(lastUsedMs) ? lastUsedMs : null,
+      contentHash,
+      tokenPackedTf,
+      weightedLen,
+    };
+  }
+
+  private ensureSearchIndexLoaded(): void {
+    if (this.indexLoaded) return;
+    this.spaceIndexes.clear();
+    this.docById.clear();
+    this.nextDocSlot = 0;
+    this.visitEpoch = 0;
+    this.visitStamp.fill(0);
+    this.linkGraph = null;
+
+    const rows = this.stmts.selectAllDocsForIndex.all() as DocRow[];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const pending = this.pendingAppearances.get(r.id);
+      const doc = rowToDoc(r, pending);
+      const titleToks = tokenizeToArray(doc.title);
+      const kwToks = tokenizeToArray(buildKeywordsIndexSource(doc));
+      const bodyToks = tokenizeToArray(doc.body);
+      const indexed = this.createIndexedDoc(
+        doc,
+        r.rowid ?? i + 1,
+        r.content_hash,
+        titleToks,
+        kwToks,
+        bodyToks
+      );
+      this.addIndexedDoc(indexed);
+    }
+    this.indexLoaded = true;
+  }
+
+  private getLinkGraph(): LinkGraph {
+    if (this.linkGraph) return this.linkGraph;
+    this.ensureSearchIndexLoaded();
+    const outgoing = new Map<string, string[]>();
+    const incoming = new Map<string, string[]>();
+
+    for (const doc of this.docById.values()) {
+      if (doc.links.length === 0) continue;
+      const targets: string[] = [];
+      for (let j = 0; j < doc.links.length; j++) {
+        const targetId = `${doc.spaceId}/${doc.links[j]}`;
+        if (targetId === doc.id) continue;
+        targets.push(targetId);
+        let rev = incoming.get(targetId);
+        if (!rev) {
+          rev = [];
+          incoming.set(targetId, rev);
+        }
+        rev.push(doc.id);
+      }
+      if (targets.length > 0) outgoing.set(doc.id, targets);
+    }
+
+    this.linkGraph = { outgoing, incoming };
+    return this.linkGraph;
   }
 
   private resolveSpaceDir(spaceId: string): string {
@@ -557,9 +946,16 @@ export class MemoryV2Store {
     }
   }
 
+  private hasAnyTombstones(): boolean {
+    if (this.hasTombstonesCache === null) {
+      this.hasTombstonesCache = Boolean(this.stmts.hasTombstones.get());
+    }
+    return this.hasTombstonesCache;
+  }
+
   /** 判断某条写入是否命中 Tombstone（按路径 / 精确内容哈希 / 归一化指纹） */
   isBlockedByTombstone(spaceId: string, relPath: string, body: string): boolean {
-    if (!this.stmts.hasTombstones.get()) return false;
+    if (!this.hasAnyTombstones()) return false;
     const cHash = sha256(body.trim());
     const tFp = topicFingerprint(body);
     const hit = this.stmts.isTombstoned.get(spaceId, relPath, cHash, tFp);
@@ -567,53 +963,115 @@ export class MemoryV2Store {
   }
 
   private clearMatchingTombstones(spaceId: string, relPath: string, body: string): void {
-    if (!this.stmts.hasTombstones.get()) return;
+    if (!this.hasAnyTombstones()) return;
     const cHash = sha256(body.trim());
     const tFp = topicFingerprint(body);
-    this.stmts.clearTombstones.run(spaceId, relPath, cHash, tFp);
-  }
-
-  private upsertIndexRow(doc: MemoryV2Doc): void {
-    const contentHash = sha256(doc.body.trim());
-    const titleTok = tokenizeForFtsIndex(doc.title);
-    const keywordsTok = tokenizeForFtsIndex(buildKeywordsIndexSource(doc));
-    const bodyTok = tokenizeForFtsIndex(doc.body);
-    this.upsertIndexTx(doc, contentHash, titleTok, keywordsTok, bodyTok);
-  }
-
-  /** 1ms 纯模板重渲染空间根目录 INDEX.md */
-  refreshSpaceIndex(spaceId: string): string {
-    const spaceDir = this.resolveSpaceDir(spaceId);
-    const rows = this.stmts.selectSpaceIndexRows.all(spaceId) as {
-      rel_path: string;
-      category: string;
-      title: string;
-      abstract: string;
-      updated_at: string;
-      usage_count: number;
-      appearances: number;
-    }[];
-    const entries = rows.map((r) => ({
-      relPath: r.rel_path,
-      category: inferCategoryFromRelPath(r.rel_path),
-      title: r.title,
-      abstract: r.abstract,
-      updatedAt: r.updated_at,
-      usageCount: r.usage_count,
-      appearances: r.appearances ?? 0,
-    }));
-    const md = renderIndexMarkdown(spaceId, entries);
-    if (entries.length > 0 || fs.existsSync(spaceDir)) {
-      writeFileAtomic(path.join(spaceDir, MEMORY_V2_INDEX_FILE), md);
+    const res = this.stmts.clearTombstones.run(spaceId, relPath, cHash, tFp);
+    if (res.changes > 0) {
+      this.hasTombstonesCache = null;
     }
-    this.invalidateCaches(spaceId);
+  }
+
+  private upsertIndexRow(
+    doc: MemoryV2Doc,
+    existingRowid: number | null,
+    contentHash?: string
+  ): number {
+    const hash = contentHash ?? sha256(doc.body.trim());
+    const titleToks = tokenizeToArray(doc.title);
+    const kwToks = tokenizeToArray(buildKeywordsIndexSource(doc));
+    const bodyToks = tokenizeToArray(doc.body);
+
+    const rowid = this.upsertIndexTx(
+      doc,
+      hash,
+      titleToks.join(' '),
+      kwToks.join(' '),
+      bodyToks.join(' '),
+      existingRowid
+    );
+
+    if (this.indexLoaded) {
+      const prev = this.removeIndexedDoc(doc.id);
+      const indexed = this.createIndexedDoc(doc, rowid, hash, titleToks, kwToks, bodyToks);
+      this.addIndexedDoc(indexed);
+      const prevLinks = prev?.links ?? [];
+      const nextLinks = indexed.links;
+      if (
+        prevLinks.length !== nextLinks.length ||
+        prevLinks.some((l, idx) => l !== nextLinks[idx])
+      ) {
+        this.linkGraph = null;
+      }
+    }
+
+    return rowid;
+  }
+
+  private getOrLoadSpaceCatalog(spaceId: string): Map<string, IndexDocEntry> {
+    let cat = this.spaceCatalog.get(spaceId);
+    if (!cat) {
+      cat = new Map();
+      const rows = this.stmts.selectSpaceIndexRows.all(spaceId) as {
+        rel_path: string;
+        category: string;
+        title: string;
+        abstract: string;
+        updated_at: string;
+        usage_count: number;
+        appearances: number;
+      }[];
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        const id = `${spaceId}/${r.rel_path}`;
+        const pending = this.pendingAppearances.get(id);
+        cat.set(r.rel_path, {
+          relPath: r.rel_path,
+          category: inferCategoryFromRelPath(r.rel_path),
+          title: r.title,
+          abstract: r.abstract,
+          updatedAt: r.updated_at,
+          usageCount: r.usage_count,
+          appearances: (r.appearances ?? 0) + (pending?.delta ?? 0),
+        });
+      }
+      this.spaceCatalog.set(spaceId, cat);
+    }
+    return cat;
+  }
+
+  /** 1ms 纯模板重渲染空间根目录 INDEX.md（目录内容字节一致时跳过冗余写盘） */
+  refreshSpaceIndex(
+    spaceId: string,
+    opts?: { forceWrite?: boolean; invalidateLinks?: boolean }
+  ): string {
+    const spaceDir = this.resolveSpaceDir(spaceId);
+    const cat = this.getOrLoadSpaceCatalog(spaceId);
+    const entries = [...cat.values()];
+    const md = renderIndexMarkdown(spaceId, entries);
+
+    const unchanged =
+      !opts?.forceWrite &&
+      this.knownIndexFiles.has(spaceId) &&
+      this.lastRenderedIndex.get(spaceId) === md;
+
+    if (!unchanged && (entries.length > 0 || fs.existsSync(spaceDir))) {
+      writeFileAtomicWithSig(path.join(spaceDir, MEMORY_V2_INDEX_FILE), md, this.knownDirs);
+      this.lastRenderedIndex.set(spaceId, md);
+      this.knownIndexFiles.add(spaceId);
+      this.invalidateCaches(spaceId, opts?.invalidateLinks ?? true);
+    } else if (opts?.invalidateLinks) {
+      this.linkGraph = null;
+    }
+
     return md;
   }
 
   /**
    * 同步写入或原地更新一篇记忆文档：
    * - 脱敏 + Prompt 注入扫描 + Tombstone 防复活；
-   * - 原子写盘 + 1ms 刷新 INDEX.md + 同步更新 FTS5。
+   * - 高权威记忆冲突护栏（非 user_stated 后台写入绝不静默覆写 user_stated）；
+   * - 原子写盘 + 增量索引 + INDEX.md 按需刷新。
    */
   writeDoc(input: WriteMemoryV2Input): WriteMemoryV2Result {
     const rawBody = input.body.trim();
@@ -654,15 +1112,112 @@ export class MemoryV2Store {
     }
 
     const nowIso = (input.now ?? new Date()).toISOString();
-    const beforeMarkdown = readFileIfExists(absPath);
-    const prevParsed = beforeMarkdown ? parseMemoryMarkdown(beforeMarkdown, normRel, nowIso) : null;
+    let beforeMarkdown: string | null = null;
+    let prevParsed: { frontmatter: MemoryV2Frontmatter; body: string } | null = null;
 
-    const keywords =
+    const cachedPrev = this.writtenDocCache.get(absPath);
+    if (cachedPrev) {
+      const curSig = statFileSig(absPath);
+      if (curSig && curSig === cachedPrev.sig) {
+        beforeMarkdown = cachedPrev.markdown;
+        prevParsed = { frontmatter: cachedPrev.frontmatter, body: cachedPrev.body };
+      } else if (curSig) {
+        beforeMarkdown = readFileIfExists(absPath);
+        prevParsed = beforeMarkdown ? parseMemoryMarkdown(beforeMarkdown, normRel, nowIso) : null;
+      } else {
+        this.writtenDocCache.delete(absPath);
+      }
+    } else {
+      beforeMarkdown = readFileIfExists(absPath);
+      prevParsed = beforeMarkdown ? parseMemoryMarkdown(beforeMarkdown, normRel, nowIso) : null;
+    }
+
+    const incomingSource: MemoryV2Source =
+      input.source ?? prevParsed?.frontmatter.source ?? 'observed';
+    const category = inferCategoryFromRelPath(normRel);
+
+    let finalTitle = safeTitle;
+    let finalAbstract = safeAbstract;
+    let finalBody = safeBody;
+    let finalSource: MemoryV2Source = incomingSource;
+    let finalKeywords =
       input.keywords && input.keywords.length > 0
         ? input.keywords
         : prevParsed?.frontmatter.keywords.length
           ? prevParsed.frontmatter.keywords
           : extractDefaultKeywords(safeTitle, safeBody);
+
+    let conflictExposed = false;
+    let conflict: WriteMemoryV2ConflictInfo | undefined;
+    let conflictWith: string[] | undefined;
+    let similarExisting: SimilarMemoryHint[] | undefined;
+
+    // 高权威记忆写护栏（仅在后台/非显式 user_stated 写入且非 allowResurrect 时触发）
+    if (input.source !== 'user_stated' && !allowResurrect) {
+      if (prevParsed && prevParsed.frontmatter.source === 'user_stated') {
+        // Case A：试图覆写已有 user_stated 记忆 -> 保留原核心正文与 user_stated 权威，幂等追加 Pending Conflict
+        const { coreBody: existingCore } = splitPendingConflictSection(prevParsed.body);
+        const existingNorm = normalizeWhitespaceLower(existingCore);
+        const incomingNorm = normalizeWhitespaceLower(safeBody);
+        finalSource = 'user_stated';
+        if (existingNorm && !incomingNorm.includes(existingNorm)) {
+          finalTitle = prevParsed.frontmatter.title;
+          finalAbstract = prevParsed.frontmatter.abstract;
+          finalKeywords = [
+            ...new Set([...prevParsed.frontmatter.keywords, ...finalKeywords]),
+          ].slice(0, MEMORY_V2_MAX_KEYWORDS);
+          finalBody = appendPendingConflictBlock(prevParsed.body, safeBody, nowIso.slice(0, 10));
+          conflictExposed = true;
+          conflict = {
+            kind: 'overwrite_user_stated',
+            existingPath: normRel,
+            existingTitle: prevParsed.frontmatter.title,
+            reason:
+              'Preserved existing user_stated memory and appended conflicting observation under ## Pending Conflict.',
+          };
+          conflictWith = [normRel];
+        }
+      } else if (
+        beforeMarkdown === null &&
+        (category === 'decisions' || category === 'preferences')
+      ) {
+        // Case B：在 decisions/ 或 preferences/ 新建 observed 文档 -> 快速探测同空间 user_stated 兄弟冲突
+        const candidates = this.findSimilarDocs({
+          spaceId: input.spaceId,
+          excludeRelPath: normRel,
+          title: safeTitle,
+          abstract: safeAbstract,
+          keywords: finalKeywords,
+          aliases: input.aliases,
+          body: safeBody,
+          limit: 3,
+        });
+        if (candidates.length > 0) {
+          this.ensureSearchIndexLoaded();
+          const userStatedHits = candidates.filter((hint) => {
+            const existingDoc = this.docById.get(`${input.spaceId}/${hint.path}`);
+            return (
+              existingDoc?.source === 'user_stated' &&
+              (existingDoc.category === category ||
+                existingDoc.category === 'decisions' ||
+                existingDoc.category === 'preferences' ||
+                existingDoc.category === 'profile')
+            );
+          });
+          if (userStatedHits.length > 0) {
+            conflictExposed = true;
+            conflictWith = userStatedHits.map((h) => h.path);
+            similarExisting = userStatedHits;
+            conflict = {
+              kind: 'sibling_user_stated',
+              existingPath: userStatedHits[0].path,
+              existingTitle: userStatedHits[0].title,
+              reason: `Incoming observed ${category} note overlaps existing user_stated memory ${userStatedHits[0].path}.`,
+            };
+          }
+        }
+      }
+    }
 
     const rawAliases =
       input.aliases !== undefined
@@ -674,54 +1229,112 @@ export class MemoryV2Store {
       ...new Set([...(prevParsed?.frontmatter.derivedFrom ?? []), ...(input.derivedFrom ?? [])]),
     ];
 
-    const frontmatter = {
-      title: safeTitle,
-      abstract: safeAbstract,
-      keywords,
+    const frontmatter: MemoryV2Frontmatter = {
+      title: finalTitle,
+      abstract: finalAbstract,
+      keywords: finalKeywords,
       ...(aliases.length > 0 ? { aliases } : {}),
-      source: input.source ?? prevParsed?.frontmatter.source ?? 'observed',
+      source: finalSource,
       createdAt: prevParsed?.frontmatter.createdAt ?? nowIso,
       updatedAt: nowIso,
       ...(mergedDerived.length > 0 ? { derivedFrom: mergedDerived } : {}),
     };
 
-    const afterMarkdown = serializeMemoryMarkdown(frontmatter, safeBody);
-    writeFileAtomic(absPath, afterMarkdown);
+    const afterMarkdown = serializeMemoryMarkdown(frontmatter, finalBody);
+    const writtenSig = writeFileAtomicWithSig(absPath, afterMarkdown, this.knownDirs);
+    this.writtenDocCache.set(absPath, {
+      sig: writtenSig,
+      markdown: afterMarkdown,
+      frontmatter,
+      body: finalBody,
+    });
 
     const id = `${input.spaceId}/${normRel}`;
-    const existingRow = this.stmts.selectDocStats.get(id) as
-      | {
-          content_hash: string;
-          usage_count: number;
-          appearances: number;
-          last_used_at: string | null;
-        }
-      | undefined;
+    const pending = this.pendingAppearances.get(id);
+    if (pending) this.pendingAppearances.delete(id);
 
-    const links = extractWikiLinks(safeBody, normRel);
+    let existingRowid: number | null = null;
+    let usageCount = 0;
+    let appearances = 0;
+    let lastUsedAt: string | null = null;
+
+    if (this.indexLoaded) {
+      const memDoc = this.docById.get(id);
+      if (memDoc) {
+        existingRowid = memDoc.rowid;
+        usageCount = memDoc.usageCount;
+        // memDoc.appearances 已实时叠加了 pending.delta，不可重复加
+        appearances = memDoc.appearances;
+        lastUsedAt = memDoc.lastUsedAt;
+      }
+    } else {
+      const existingRow = this.stmts.selectDocStats.get(id) as
+        | {
+            rowid: number;
+            content_hash: string;
+            usage_count: number;
+            appearances: number;
+            last_used_at: string | null;
+          }
+        | undefined;
+      if (existingRow) {
+        existingRowid = existingRow.rowid;
+        usageCount = existingRow.usage_count;
+        appearances = (existingRow.appearances ?? 0) + (pending?.delta ?? 0);
+        lastUsedAt = maxIsoTimestamp(existingRow.last_used_at, pending?.lastUsedAt);
+      }
+    }
+
+    const links = extractWikiLinks(finalBody, normRel);
     const doc: MemoryV2Doc = {
       id,
       spaceId: input.spaceId,
       relPath: normRel,
-      category: inferCategoryFromRelPath(normRel),
+      category,
       title: frontmatter.title,
       abstract: frontmatter.abstract,
       keywords: frontmatter.keywords,
       ...(aliases.length > 0 ? { aliases } : {}),
       ...(links.length > 0 ? { links } : {}),
-      body: safeBody,
+      body: finalBody,
       source: frontmatter.source,
       createdAt: frontmatter.createdAt,
       updatedAt: frontmatter.updatedAt,
       ...(frontmatter.derivedFrom ? { derivedFrom: frontmatter.derivedFrom } : {}),
-      usageCount: existingRow?.usage_count ?? 0,
-      appearances: existingRow?.appearances ?? 0,
-      lastUsedAt: existingRow?.last_used_at ?? null,
+      usageCount,
+      appearances,
+      lastUsedAt,
     };
 
-    this.upsertIndexRow(doc);
-    this.refreshSpaceIndex(input.spaceId);
-    return { status: 'written', doc, beforeMarkdown, afterMarkdown };
+    const contentHash = sha256(doc.body.trim());
+    this.upsertIndexRow(doc, existingRowid, contentHash);
+
+    // 增量更新空间目录缓存并按需刷新 INDEX.md
+    const cat = this.getOrLoadSpaceCatalog(input.spaceId);
+    cat.set(normRel, {
+      relPath: normRel,
+      category,
+      title: doc.title,
+      abstract: doc.abstract,
+      updatedAt: doc.updatedAt,
+      usageCount: doc.usageCount,
+      appearances: doc.appearances ?? 0,
+    });
+    this.refreshSpaceIndex(input.spaceId, { invalidateLinks: false });
+
+    // profile.md 变更或外部热前缀缓存需立即失效
+    if (normRel === 'profile.md') {
+      this.invalidateCaches(input.spaceId, false);
+    }
+
+    return {
+      status: 'written',
+      doc,
+      beforeMarkdown,
+      afterMarkdown,
+      ...(conflictExposed ? { conflictExposed, conflict, conflictWith } : {}),
+      ...(similarExisting && similarExisting.length > 0 ? { similarExisting } : {}),
+    };
   }
 
   /** 用户在双栏记忆本里直接编辑完整 Markdown（含 frontmatter 或纯正文） */
@@ -762,6 +1375,7 @@ export class MemoryV2Store {
 
     const row = this.stmts.selectDocStats.get(id) as
       | {
+          rowid: number;
           content_hash: string;
           usage_count: number;
           appearances: number;
@@ -769,9 +1383,10 @@ export class MemoryV2Store {
         }
       | undefined;
 
+    const pending = this.pendingAppearances.get(id);
     let usageCount = row?.usage_count ?? 0;
-    const appearances = row?.appearances ?? 0;
-    let lastUsedAt = row?.last_used_at ?? null;
+    const appearances = (row?.appearances ?? 0) + (pending?.delta ?? 0);
+    let lastUsedAt = maxIsoTimestamp(row?.last_used_at, pending?.lastUsedAt);
 
     const links = extractWikiLinks(parsed.body, normRel);
     const aliases = parsed.frontmatter.aliases;
@@ -797,17 +1412,46 @@ export class MemoryV2Store {
 
     const diskHash = sha256(doc.body.trim());
     if (!row || row.content_hash !== diskHash) {
-      this.upsertIndexRow(doc);
+      if (pending) this.pendingAppearances.delete(id);
+      this.upsertIndexRow(doc, row?.rowid ?? null, diskHash);
+      const cat = this.spaceCatalog.get(spaceId);
+      if (cat) {
+        cat.set(normRel, {
+          relPath: normRel,
+          category: doc.category,
+          title: doc.title,
+          abstract: doc.abstract,
+          updatedAt: doc.updatedAt,
+          usageCount: doc.usageCount,
+          appearances: doc.appearances ?? 0,
+        });
+      }
+      this.writtenDocCache.set(absPath, {
+        sig: `${st.mtimeMs}:${st.size}`,
+        markdown: raw,
+        frontmatter: parsed.frontmatter,
+        body: parsed.body,
+      });
       this.invalidateCaches(spaceId);
     }
 
     if (opts.recordUsage) {
       const nowIso = new Date().toISOString();
       usageCount += 1;
-      lastUsedAt = nowIso;
+      lastUsedAt = maxIsoTimestamp(lastUsedAt, nowIso);
       this.stmts.bumpUsage.run(nowIso, id);
       doc.usageCount = usageCount;
       doc.lastUsedAt = lastUsedAt;
+      if (this.indexLoaded) {
+        const memDoc = this.docById.get(id);
+        if (memDoc) {
+          memDoc.usageCount = usageCount;
+          memDoc.lastUsedAt = lastUsedAt;
+          memDoc.lastUsedMs = lastUsedAt ? Date.parse(lastUsedAt) : null;
+        }
+      }
+      const catEntry = this.spaceCatalog.get(spaceId)?.get(normRel);
+      if (catEntry) catEntry.usageCount = usageCount;
     }
 
     return doc;
@@ -822,7 +1466,7 @@ export class MemoryV2Store {
 
   /**
    * 同步删除文档并写入 Tombstone：
-   * 1. 立即移除磁盘 .md 与 FTS5/docs 索引；
+   * 1. 立即移除磁盘 .md 与 FTS5/docs/内存索引；
    * 2. 写入 tombstones 表阻断后台异步任务复活；
    * 3. 1ms 重刷新 INDEX.md。
    */
@@ -843,7 +1487,9 @@ export class MemoryV2Store {
     const beforeMarkdown = readFileIfExists(absPath);
     const existedOnDisk = beforeMarkdown !== null;
     const parsed = beforeMarkdown ? parseMemoryMarkdown(beforeMarkdown, normRel) : null;
-    const row = this.stmts.selectDocBody.get(id) as { body: string } | undefined;
+    const row = this.stmts.selectDocBodyAndRowid.get(id) as
+      | { rowid: number; body: string }
+      | undefined;
     const bodyText = parsed?.body ?? row?.body ?? '';
 
     if (!existedOnDisk && !row) return { deleted: false, beforeMarkdown: null };
@@ -853,6 +1499,9 @@ export class MemoryV2Store {
         fs.unlinkSync(absPath);
       } catch {}
     }
+
+    this.writtenDocCache.delete(absPath);
+    this.pendingAppearances.delete(id);
 
     const nowIso = new Date().toISOString();
     this.deleteDocTx(
@@ -864,8 +1513,20 @@ export class MemoryV2Store {
       reason,
       nowIso
     );
+    this.hasTombstonesCache = true;
 
-    this.refreshSpaceIndex(spaceId);
+    if (this.indexLoaded) {
+      const removed = this.removeIndexedDoc(id);
+      if (removed && removed.links.length > 0) this.linkGraph = null;
+    }
+
+    const cat = this.spaceCatalog.get(spaceId);
+    if (cat) cat.delete(normRel);
+    this.refreshSpaceIndex(spaceId, { invalidateLinks: true });
+    if (normRel === 'profile.md') {
+      this.invalidateCaches(spaceId, false);
+    }
+
     return { deleted: true, beforeMarkdown };
   }
 
@@ -878,160 +1539,343 @@ export class MemoryV2Store {
     return this.deleteDoc(split.spaceId, split.relPath, reason);
   }
 
-  private getSearchStatement(spaceCount: number, hasCategory: boolean): Database.Statement {
-    const key = `${spaceCount}:${hasCategory ? 1 : 0}`;
-    let stmt = this.searchStmtCache.get(key);
-    if (!stmt) {
-      const placeholders = Array.from({ length: spaceCount }, () => '?').join(',');
-      const categoryClause = hasCategory ? ' AND d.category = ?' : '';
-      stmt = this.db.prepare(
-        `SELECT d.id, d.space_id, d.rel_path, d.category, d.title, d.abstract,
-                d.keywords_json, d.aliases_json, d.links_json, d.body, d.source,
-                d.updated_at, d.usage_count, d.appearances,
-                bm25(docs_fts, 4.0, 3.0, 1.0) AS bm25_rank
-         FROM docs_fts
-         JOIN docs d ON d.id = docs_fts.doc_id
-         WHERE docs_fts MATCH ? AND docs_fts.space_id IN (${placeholders})${categoryClause}
-         ORDER BY bm25_rank ASC, d.updated_at DESC
-         LIMIT ?`
-      );
-      this.searchStmtCache.set(key, stmt);
-    }
-    return stmt;
-  }
-
-  private getLinkGraph(): LinkGraph {
-    if (this.linkGraph) return this.linkGraph;
-    const outgoing = new Map<string, string[]>();
-    const incoming = new Map<string, string[]>();
-    const rows = this.stmts.selectLinkedDocs.all() as {
-      id: string;
-      space_id: string;
-      rel_path: string;
-      links_json: string;
-    }[];
-    for (let i = 0; i < rows.length; i++) {
-      const r = rows[i];
-      const links = parseStringArrayJson(r.links_json);
-      if (links.length === 0) continue;
-      const targets: string[] = [];
-      for (let j = 0; j < links.length; j++) {
-        const targetId = `${r.space_id}/${links[j]}`;
-        if (targetId === r.id) continue;
-        targets.push(targetId);
-        let rev = incoming.get(targetId);
-        if (!rev) {
-          rev = [];
-          incoming.set(targetId, rev);
-        }
-        rev.push(r.id);
-      }
-      if (targets.length > 0) outgoing.set(r.id, targets);
-    }
-    this.linkGraph = { outgoing, incoming };
-    return this.linkGraph;
-  }
-
   /**
-   * 毫秒级双语 FTS5 BM25 检索 + 覆盖度门控 + 分类时间衰减 + 零成本意图加权 + 1-hop Wiki 互链召回。
-   * 无关查询干净返回空数组，绝不硬凑垃圾。
+   * 亚毫秒级双语内存 BM25F 倒排检索 + 概念组覆盖度门控 + 分类/热度时间衰减 +
+   * 权威度与意图加权 + 单调保序 1-hop Wiki 互链召回。
+   * 无关查询干净返回空数组（0% FPR），且零同步写盘/写库开销。
    */
   search(input: SearchMemoryV2Input): MemoryV2SearchHit[] {
     const limit = Math.max(1, Math.min(50, input.limit ?? 10));
     if (!input.query.trim() || input.spaceIds.length === 0) return [];
 
     const parsed = parseSearchQuery(input.query);
-    if (!parsed.ftsMatch) return [];
+    if (parsed.conceptGroups.length === 0) return [];
+
+    this.ensureSearchIndexLoaded();
+
+    // 1. 收集请求空间及其总文档数与平均加权文档长度
+    const activeSpaces: SpaceInvertedIndex[] = [];
+    const seenSpaces = new Set<string>();
+    let totalDocs = 0;
+    let totalWeightedLen = 0;
+    for (let i = 0; i < input.spaceIds.length; i++) {
+      const sid = input.spaceIds[i];
+      if (seenSpaces.has(sid)) continue;
+      seenSpaces.add(sid);
+      const sp = this.spaceIndexes.get(sid);
+      if (sp && sp.docs.size > 0) {
+        activeSpaces.push(sp);
+        totalDocs += sp.docs.size;
+        totalWeightedLen += sp.totalWeightedLen;
+      }
+    }
+    if (totalDocs === 0) return [];
+
+    const avgWeightedLen = totalWeightedLen / totalDocs;
+    const groups = parsed.conceptGroups;
+
+    // 2. 预过滤在当前空间中 df>0 的活跃变体，预计算扁平 IDF 数组，并用 epoch 数组零哈希去重收集候选文档
+    let epoch = ++this.visitEpoch;
+    if (epoch >= 0xffff_fffe) {
+      this.visitStamp.fill(0);
+      this.visitEpoch = 1;
+      epoch = 1;
+    }
+    const stamp = this.visitStamp;
+    const candidates: IndexedDoc[] = [];
+    const dfCache = new Map<string, number>();
+
+    const getTokenDf = (tok: string): number => {
+      let df = dfCache.get(tok);
+      if (df !== undefined) return df;
+      df = 0;
+      for (let s = 0; s < activeSpaces.length; s++) {
+        const p = activeSpaces[s].postings.get(tok);
+        if (p) df += p.length;
+      }
+      dfCache.set(tok, df);
+      return df;
+    };
+
+    const calcIdf = (df: number): number => Math.log(1 + (totalDocs - df + 0.5) / (df + 0.5));
+
+    interface CompiledSearchVariant {
+      isOriginal: boolean;
+      tokens: string[];
+      idfs: number[];
+    }
+    interface CompiledSearchGroup {
+      isStrongOriginal: boolean;
+      isStrongDomain: boolean;
+      activeVariants: CompiledSearchVariant[];
+    }
+
+    const compiledGroups: CompiledSearchGroup[] = [];
+
+    for (let g = 0; g < groups.length; g++) {
+      const group = groups[g];
+      const variants = group.variants;
+      const activeVariants: CompiledSearchVariant[] = [];
+      let origMaxIdf = 0;
+
+      for (let v = 0; v < variants.length; v++) {
+        const variant = variants[v];
+        const vLen = variant.length;
+        let allLive = true;
+        const idfs: number[] = new Array(vLen);
+
+        for (let t = 0; t < vLen; t++) {
+          const df = getTokenDf(variant[t]);
+          if (df === 0) {
+            allLive = false;
+            break;
+          }
+          const idf = calcIdf(df);
+          idfs[t] = idf;
+        }
+        if (!allLive) continue;
+
+        if (v === 0) {
+          let sum = 0;
+          for (let t = 0; t < vLen; t++) sum += idfs[t];
+          origMaxIdf = sum / vLen;
+        } else if (origMaxIdf > 0) {
+          // 同义词单 token IDF 不超过原查询词平均 IDF，防止低频同义词反超精确原词
+          for (let t = 0; t < vLen; t++) {
+            if (idfs[t] > origMaxIdf) idfs[t] = origMaxIdf;
+          }
+        }
+
+        activeVariants.push({ isOriginal: v === 0, tokens: variant, idfs });
+
+        // 收集候选文档（多词变体按最稀缺词交集剪枝）
+        if (vLen === 1) {
+          const tok = variant[0];
+          for (let s = 0; s < activeSpaces.length; s++) {
+            const p = activeSpaces[s].postings.get(tok);
+            if (!p) continue;
+            for (let k = 0; k < p.length; k++) {
+              const doc = p[k];
+              if (stamp[doc.slot] !== epoch) {
+                stamp[doc.slot] = epoch;
+                candidates.push(doc);
+              }
+            }
+          }
+        } else {
+          for (let s = 0; s < activeSpaces.length; s++) {
+            const postings = activeSpaces[s].postings;
+            let rarest: IndexedDoc[] | undefined;
+            for (let t = 0; t < vLen; t++) {
+              const p = postings.get(variant[t]);
+              if (!p || p.length === 0) {
+                rarest = undefined;
+                break;
+              }
+              if (!rarest || p.length < rarest.length) rarest = p;
+            }
+            if (!rarest) continue;
+            for (let k = 0; k < rarest.length; k++) {
+              const doc = rarest[k];
+              if (stamp[doc.slot] === epoch) continue;
+              let allIn = true;
+              for (let t = 0; t < vLen; t++) {
+                if (!doc.tokenPackedTf.has(variant[t])) {
+                  allIn = false;
+                  break;
+                }
+              }
+              if (allIn) {
+                stamp[doc.slot] = epoch;
+                candidates.push(doc);
+              }
+            }
+          }
+        }
+      }
+
+      compiledGroups.push({
+        isStrongOriginal: group.isStrongOriginal,
+        isStrongDomain: group.isStrongDomain,
+        activeVariants,
+      });
+    }
+
+    if (candidates.length === 0) return [];
 
     const afterMs = parseDateBoundMs(input.updatedAfter, false);
     const beforeMs = parseDateBoundMs(input.updatedBefore, true);
     const nowMs = input.nowMs ?? Date.now();
-    const hasCategory = Boolean(input.category);
-    const pool = Math.max(limit * 4, 30);
+    const intent = parsed.intent;
+    const cueTerms = parsed.optionalCueTerms;
+    const totalGroups = compiledGroups.length;
+    const scoredDirect: { doc: IndexedDoc; score: number }[] = [];
 
-    let rows: SearchRow[] = [];
-    try {
-      const stmt = this.getSearchStatement(input.spaceIds.length, hasCategory);
-      rows = (
-        hasCategory
-          ? stmt.all(parsed.ftsMatch, ...input.spaceIds, input.category, pool)
-          : stmt.all(parsed.ftsMatch, ...input.spaceIds, pool)
-      ) as SearchRow[];
-    } catch {
-      return [];
-    }
-
-    if (rows.length === 0) return [];
-
-    const intent = detectQueryIntent(input.query);
-    const directHits: MemoryV2SearchHit[] = [];
-
-    for (let i = 0; i < rows.length; i++) {
-      const r = rows[i];
+    // 3. 单趟融合：概念组覆盖度门控 + BM25F + 标题匹配 + 时间/热度衰减/权威度/意图精排（原词命中即短路同义词）
+    for (let ci = 0; ci < candidates.length; ci++) {
+      const doc = candidates[ci];
+      if (input.category && doc.category !== input.category) continue;
       if (afterMs !== null || beforeMs !== null) {
-        const updatedMs = Date.parse(r.updated_at);
-        if (!Number.isFinite(updatedMs)) continue;
-        if (afterMs !== null && updatedMs < afterMs) continue;
-        if (beforeMs !== null && updatedMs > beforeMs) continue;
+        if (!doc.updatedMs) continue;
+        if (afterMs !== null && doc.updatedMs < afterMs) continue;
+        if (beforeMs !== null && doc.updatedMs > beforeMs) continue;
       }
 
-      const keywords = parseStringArrayJson(r.keywords_json);
-      const aliases = parseStringArrayJson(r.aliases_json);
-      const headerTextLower =
-        aliases.length > 0
-          ? `${r.title}\n${r.abstract}\n${keywords.join(' ')}\n${aliases.join(' ')}`.toLowerCase()
-          : `${r.title}\n${r.abstract}\n${keywords.join(' ')}`.toLowerCase();
-      const haystack = `${headerTextLower}\n${r.body.toLowerCase()}`;
+      const tfMap = doc.tokenPackedTf;
+      const lenNorm = BM25_K1 * (1 - BM25_B + BM25_B * (doc.weightedLen / avgWeightedLen));
 
-      const gate = passesRelevanceGate(parsed.substantiveTerms, haystack);
-      if (!gate.pass) continue;
+      let matchedCount = 0;
+      let headerMatchedCount = 0;
+      let titleMatchedCount = 0;
+      let hasStrongSingleMatch = false;
+      let bm25Sum = 0;
 
-      const headerCov = computeTermCoverage(parsed.substantiveTerms, headerTextLower).coverage;
-      const category = inferCategoryFromRelPath(r.rel_path);
-      const bm25Score = 1 + Math.max(0, -r.bm25_rank);
-      const lexicalFactor = 0.35 + gate.coverage * 1.15 + headerCov * 0.5;
-      const effectiveHits = r.usage_count + (r.appearances ?? 0) * 0.5;
-      const usageBoost = 1 + Math.min(0.18, Math.log1p(effectiveHits) * 0.055);
-      const recency = computeRecencyMultiplier(category, r.updated_at, nowMs);
-      const intentMult = intent.categories.includes(category) ? intent.boost : 1;
-      const score = bm25Score * lexicalFactor * usageBoost * recency * intentMult;
+      for (let g = 0; g < totalGroups; g++) {
+        const group = compiledGroups[g];
+        const variants = group.activeVariants;
+        const varCount = variants.length;
+        if (varCount === 0) continue;
 
-      directHits.push({
-        id: r.id,
-        spaceId: r.space_id,
-        relPath: r.rel_path,
-        category,
-        title: r.title,
-        abstract: r.abstract,
-        body: r.body,
-        keywords,
-        source: (r.source as MemoryV2Source) || 'observed',
-        updatedAt: r.updated_at,
-        score,
-      });
+        let groupMatched = false;
+        let groupHeaderMatched = false;
+        let groupTitleMatched = false;
+        let bestVariantScore = 0;
+
+        for (let v = 0; v < varCount; v++) {
+          const cv = variants[v];
+          const tokens = cv.tokens;
+          const idfs = cv.idfs;
+          const vLen = tokens.length;
+          let vScore = 0;
+          let allHit = true;
+          let allHeader = true;
+          let allTitle = true;
+
+          for (let t = 0; t < vLen; t++) {
+            const packed = tfMap.get(tokens[t]);
+            if (packed === undefined) {
+              allHit = false;
+              break;
+            }
+            const titleTf = packed >>> 20;
+            const kwTf = (packed >>> 10) & 0x3ff;
+            if (allTitle && titleTf === 0) allTitle = false;
+            if (allHeader && titleTf === 0 && kwTf === 0) allHeader = false;
+            const wtf =
+              BM25_W_TITLE * titleTf + BM25_W_KEYWORDS * kwTf + BM25_W_BODY * (packed & 0x3ff);
+            vScore += idfs[t] * ((wtf * (BM25_K1 + 1)) / (wtf + lenNorm));
+          }
+
+          if (allHit) {
+            groupMatched = true;
+            if (allHeader) groupHeaderMatched = true;
+            if (allTitle) groupTitleMatched = true;
+            if (!hasStrongSingleMatch) {
+              if (cv.isOriginal && group.isStrongOriginal) {
+                hasStrongSingleMatch = true;
+              } else if (!cv.isOriginal && (vLen >= 2 || (vLen === 1 && group.isStrongDomain))) {
+                hasStrongSingleMatch = true;
+              }
+            }
+            if (vLen > 1) vScore /= vLen;
+            if (cv.isOriginal) {
+              // 原查询词直接命中即采用并短路，避免检查冗余同义词变体或被同义词 IDF 干扰
+              bestVariantScore = vScore;
+              break;
+            }
+            vScore *= 0.8;
+            if (vScore > bestVariantScore) bestVariantScore = vScore;
+          }
+        }
+
+        if (groupMatched) {
+          matchedCount += 1;
+          bm25Sum += bestVariantScore;
+        }
+        if (groupHeaderMatched) headerMatchedCount += 1;
+        if (groupTitleMatched) titleMatchedCount += 1;
+      }
+
+      if (matchedCount === 0) continue;
+      const coverage = matchedCount / totalGroups;
+      if (totalGroups > 1) {
+        if (totalGroups <= 3) {
+          if (!(matchedCount >= 2 || hasStrongSingleMatch || coverage >= 0.5)) continue;
+        } else {
+          if (!(matchedCount >= 2 && coverage >= 0.22)) continue;
+        }
+      }
+
+      const headerCoverage = headerMatchedCount / totalGroups;
+      const titleCoverage = titleMatchedCount / totalGroups;
+
+      // 被剥离的意图壳词（如「报错」「规范」）仅作为可选弱加分，绝不影响拒答门控
+      let cueBonus = 0;
+      for (let c = 0; c < cueTerms.length; c++) {
+        const packed = tfMap.get(cueTerms[c]);
+        if (packed !== undefined) {
+          cueBonus += packed >>> 10 !== 0 ? 0.25 : 0.12;
+        }
+      }
+      const cueMult = cueBonus > 0 ? 1 + Math.min(0.35, cueBonus) : 1;
+
+      const bm25Score = 1 + bm25Sum;
+      const lexicalFactor = 0.35 + coverage * 1.05 + headerCoverage * 0.35 + titleCoverage * 0.3;
+
+      // 热度加权随 lastUsedAt（或 updatedAt）按 30 天半衰期衰减，防止百天前旧文档永久压制新决策
+      const usageRefMs = doc.lastUsedMs ?? doc.updatedMs;
+      const usageAgeDays = usageRefMs > 0 ? Math.max(0, (nowMs - usageRefMs) / 86_400_000) : 365;
+      const usageRecency = 0.5 ** (usageAgeDays / USAGE_RECENCY_HALF_LIFE_DAYS);
+      const effectiveHits = (doc.usageCount + doc.appearances * 0.5) * usageRecency;
+      const usageBoost = 1 + Math.min(0.16, Math.log1p(effectiveHits) * 0.05);
+
+      const recency = computeRecencyMultiplierFromMs(doc.category, doc.updatedMs, nowMs);
+      const authorityMult = doc.source === 'user_stated' ? USER_STATED_AUTHORITY_BOOST : 1;
+      const intentMult = intent.categories.includes(doc.category) ? intent.boost : 1;
+
+      const score =
+        bm25Score * lexicalFactor * usageBoost * recency * authorityMult * intentMult * cueMult;
+
+      scoredDirect.push({ doc, score });
     }
 
-    if (directHits.length === 0) return [];
+    if (scoredDirect.length === 0) return [];
 
-    directHits.sort(
+    scoredDirect.sort(
       (a, b) =>
-        b.score - a.score ||
-        (b.updatedAt > a.updatedAt ? 1 : b.updatedAt < a.updatedAt ? -1 : 0) ||
-        a.id.localeCompare(b.id)
+        b.score - a.score || b.doc.updatedMs - a.doc.updatedMs || a.doc.id.localeCompare(b.doc.id)
     );
 
-    // 1-hop Wiki 互链召回（仅在 directHits > 0 时触发，100% 保持无关查询拒答率）
+    // 仅物化 Top (limit + 4) 直接命中对象，避免宽泛查询为数百篇低分文档分配对象与互链集合
+    const materializeCap = Math.min(scoredDirect.length, limit + 4);
+    const directHits: MemoryV2SearchHit[] = new Array(materializeCap);
+    for (let i = 0; i < materializeCap; i++) {
+      const { doc, score } = scoredDirect[i];
+      directHits[i] = {
+        id: doc.id,
+        spaceId: doc.spaceId,
+        relPath: doc.relPath,
+        category: doc.category,
+        title: doc.title,
+        abstract: doc.abstract,
+        body: doc.body,
+        keywords: doc.keywords,
+        source: doc.source,
+        updatedAt: doc.updatedAt,
+        score,
+      };
+    }
+
+    // 4. 1-hop Wiki 互链召回（仅在 directHits > 0 时触发，100% 保持无关查询拒答率；单调缩放保序）
     const linkedHits: MemoryV2SearchHit[] = [];
     const graph = this.getLinkGraph();
     if (graph.outgoing.size > 0 || graph.incoming.size > 0) {
-      const allowedSpaces = new Set(input.spaceIds);
       const directById = new Map<string, MemoryV2SearchHit>();
       for (let i = 0; i < directHits.length; i++) {
         directById.set(directHits[i].id, directHits[i]);
       }
 
-      const candidateSeeds = new Map<string, { score: number; relPath: string; row: DocRow }>();
-      const fetchedNeighbors = new Map<string, DocRow | null>();
+      const candidateSeeds = new Map<string, { score: number; relPath: string; doc: IndexedDoc }>();
       const seedLimit = Math.min(3, directHits.length);
 
       for (let i = 0; i < directHits.length; i++) {
@@ -1054,15 +1898,9 @@ export class MemoryV2Store {
             }
             continue;
           }
-          const split = splitDocId(neighborId);
-          if (!split || !allowedSpaces.has(split.spaceId)) continue;
-          let neighborRow = fetchedNeighbors.get(neighborId);
-          if (neighborRow === undefined) {
-            neighborRow = (this.stmts.selectDocById.get(neighborId) as DocRow | undefined) ?? null;
-            fetchedNeighbors.set(neighborId, neighborRow);
-          }
-          if (!neighborRow) continue;
-          related.push(neighborRow.rel_path);
+          const neighborDoc = this.docById.get(neighborId);
+          if (!neighborDoc || !seenSpaces.has(neighborDoc.spaceId)) continue;
+          related.push(neighborDoc.relPath);
 
           if (i < seedLimit && input.includeLinked !== false) {
             const prev = candidateSeeds.get(neighborId);
@@ -1070,7 +1908,7 @@ export class MemoryV2Store {
               candidateSeeds.set(neighborId, {
                 score: hit.score,
                 relPath: hit.relPath,
-                row: neighborRow,
+                doc: neighborDoc,
               });
             }
           }
@@ -1081,76 +1919,118 @@ export class MemoryV2Store {
       }
 
       if (input.includeLinked !== false && candidateSeeds.size > 0) {
-        const minDirectScore = directHits[directHits.length - 1].score;
+        directHits.sort(
+          (a, b) =>
+            b.score - a.score ||
+            (b.updatedAt > a.updatedAt ? 1 : b.updatedAt < a.updatedAt ? -1 : 0) ||
+            a.id.localeCompare(b.id)
+        );
+        const ceiling = directHits[0].score * 0.92;
+
+        const scoredNeighbors: {
+          doc: IndexedDoc;
+          seedRelPath: string;
+          rawLinkedScore: number;
+        }[] = [];
+        let maxRawLinkedScore = 0;
+
         for (const [, seed] of candidateSeeds) {
-          const row = seed.row;
-          const category = inferCategoryFromRelPath(row.rel_path);
-          if (input.category && category !== input.category) continue;
+          const neighbor = seed.doc;
+          if (input.category && neighbor.category !== input.category) continue;
           if (afterMs !== null || beforeMs !== null) {
-            const updatedMs = Date.parse(row.updated_at);
-            if (!Number.isFinite(updatedMs)) continue;
-            if (afterMs !== null && updatedMs < afterMs) continue;
-            if (beforeMs !== null && updatedMs > beforeMs) continue;
+            if (!neighbor.updatedMs) continue;
+            if (afterMs !== null && neighbor.updatedMs < afterMs) continue;
+            if (beforeMs !== null && neighbor.updatedMs > beforeMs) continue;
           }
 
-          const keywords = parseStringArrayJson(row.keywords_json);
-          const aliases = parseStringArrayJson(row.aliases_json);
-          const haystack =
-            aliases.length > 0
-              ? `${row.title}\n${row.abstract}\n${keywords.join(' ')}\n${aliases.join(' ')}\n${row.body}`.toLowerCase()
-              : `${row.title}\n${row.abstract}\n${keywords.join(' ')}\n${row.body}`.toLowerCase();
-          const { coverage } = computeTermCoverage(parsed.substantiveTerms, haystack);
-          const recency = computeRecencyMultiplier(category, row.updated_at, nowMs);
-          const intentMult = intent.categories.includes(category) ? intent.boost : 1;
-          const rawLinkedScore = seed.score * (0.45 + 0.25 * coverage) * recency * intentMult;
-          const score = Math.min(rawLinkedScore, minDirectScore * 0.92, seed.score * 0.82);
+          const { coverage } = evaluateConceptGate(groups, (tok) =>
+            neighbor.tokenPackedTf.has(tok)
+          );
+          const recency = computeRecencyMultiplierFromMs(
+            neighbor.category,
+            neighbor.updatedMs,
+            nowMs
+          );
+          const intentMult = intent.categories.includes(neighbor.category) ? intent.boost : 1;
+          const rawLinkedScore = Math.min(
+            seed.score * (0.45 + 0.25 * coverage) * recency * intentMult,
+            seed.score * 0.82
+          );
+          if (rawLinkedScore > maxRawLinkedScore) maxRawLinkedScore = rawLinkedScore;
+          scoredNeighbors.push({ doc: neighbor, seedRelPath: seed.relPath, rawLinkedScore });
+        }
 
+        // 单调缩放进 (0, ceiling]，严格保留邻居间的 rawLinkedScore 相对排序，且绝不反超 #1 直接命中
+        const needScale = maxRawLinkedScore > ceiling && maxRawLinkedScore > 0;
+        for (let i = 0; i < scoredNeighbors.length; i++) {
+          const { doc: neighbor, seedRelPath, rawLinkedScore } = scoredNeighbors[i];
+          const score = needScale
+            ? ceiling * (0.35 + 0.65 * (rawLinkedScore / maxRawLinkedScore))
+            : rawLinkedScore;
           linkedHits.push({
-            id: row.id,
-            spaceId: row.space_id,
-            relPath: row.rel_path,
-            category,
-            title: row.title,
-            abstract: row.abstract,
-            body: row.body,
-            keywords,
-            source: (row.source as MemoryV2Source) || 'observed',
-            updatedAt: row.updated_at,
+            id: neighbor.id,
+            spaceId: neighbor.spaceId,
+            relPath: neighbor.relPath,
+            category: neighbor.category,
+            title: neighbor.title,
+            abstract: neighbor.abstract,
+            body: neighbor.body,
+            keywords: neighbor.keywords,
+            source: neighbor.source,
+            updatedAt: neighbor.updatedAt,
             score,
-            linkedFrom: seed.relPath,
+            linkedFrom: seedRelPath,
           });
         }
-        linkedHits.sort(
+      } else {
+        directHits.sort(
           (a, b) =>
             b.score - a.score ||
             (b.updatedAt > a.updatedAt ? 1 : b.updatedAt < a.updatedAt ? -1 : 0) ||
             a.id.localeCompare(b.id)
         );
       }
-
-      // 若有直接命中因互链佐证略微提分，保持降序一致
-      directHits.sort(
-        (a, b) =>
-          b.score - a.score ||
-          (b.updatedAt > a.updatedAt ? 1 : b.updatedAt < a.updatedAt ? -1 : 0) ||
-          a.id.localeCompare(b.id)
-      );
     }
 
     const result =
       linkedHits.length > 0
-        ? [...directHits, ...linkedHits].slice(0, limit)
+        ? [...directHits, ...linkedHits]
+            .sort(
+              (a, b) =>
+                b.score - a.score ||
+                (b.updatedAt > a.updatedAt ? 1 : b.updatedAt < a.updatedAt ? -1 : 0) ||
+                a.id.localeCompare(b.id)
+            )
+            .slice(0, limit)
         : directHits.slice(0, limit);
 
+    // 5. 内存缓冲曝光计数，即时同步内存视图，达到阈值或关闭时合批落盘
     if (input.recordAppearances !== false && result.length > 0) {
       const nowIso = new Date(nowMs).toISOString();
-      if (result.length === 1) {
-        this.stmts.bumpAppearance.run(nowIso, result[0].id);
-      } else {
-        this.bumpAppearancesTx(
-          result.map((h) => h.id),
-          nowIso
-        );
+      for (let i = 0; i < result.length; i++) {
+        const hit = result[i];
+        const prev = this.pendingAppearances.get(hit.id);
+        if (prev) {
+          prev.delta += 1;
+          if (nowIso > prev.lastUsedAt) prev.lastUsedAt = nowIso;
+        } else {
+          this.pendingAppearances.set(hit.id, { delta: 1, lastUsedAt: nowIso });
+        }
+        const memDoc = this.docById.get(hit.id);
+        if (memDoc) {
+          memDoc.appearances += 1;
+          if (!memDoc.lastUsedAt || nowIso > memDoc.lastUsedAt) {
+            memDoc.lastUsedAt = nowIso;
+            memDoc.lastUsedMs = nowMs;
+          }
+        }
+        const catEntry = this.spaceCatalog.get(hit.spaceId)?.get(hit.relPath);
+        if (catEntry) {
+          catEntry.appearances = (catEntry.appearances ?? 0) + 1;
+        }
+      }
+      if (this.pendingAppearances.size >= APPEARANCE_FLUSH_THRESHOLD) {
+        this.flushPendingAppearances();
       }
     }
 
@@ -1158,7 +2038,7 @@ export class MemoryV2Store {
   }
 
   /**
-   * 写入前毫秒级同主题/去重探测（无最小字数门槛，覆盖 <100 字短决策）。
+   * 写入前亚毫秒级同主题/去重探测（无最小字数门槛，覆盖 <100 字短决策）。
    * 返回同空间已有高度相似的笔记提示，便于 Agent 就地合并更新。
    */
   findSimilarDocs(input: {
@@ -1277,7 +2157,10 @@ export class MemoryV2Store {
     const rows = spaceId
       ? (this.stmts.listDocsBySpace.all(spaceId) as DocRow[])
       : (this.stmts.listDocsAll.all() as DocRow[]);
-    return rows.map(rowToDoc);
+    if (this.pendingAppearances.size === 0) {
+      return rows.map((r) => rowToDoc(r));
+    }
+    return rows.map((r) => rowToDoc(r, this.pendingAppearances.get(r.id)));
   }
 
   listSpaces(labeler: (spaceId: string) => string = (s) => s): MemoryV2SpaceSummary[] {
@@ -1329,8 +2212,10 @@ export class MemoryV2Store {
     return sortMemorySpaces(spaces, 'activity');
   }
 
-  /** 扫描磁盘全部 .md，100ms 无损重建 docs + docs_fts + INDEX.md */
+  /** 扫描磁盘全部 .md，高速无损重建 docs + docs_fts + INDEX.md */
   rebuildIndexFromDisk(): { indexed: number; spaces: number } {
+    this.flushPendingAppearances();
+
     const foundSpaces = new Set<string>();
     const discovered: MemoryV2Doc[] = [];
 
@@ -1349,8 +2234,15 @@ export class MemoryV2Store {
             const normRel = normalizeMemoryRelPath(rel);
             if (!normRel) continue;
             const raw = fs.readFileSync(full, 'utf8');
-            const st = fs.statSync(full);
-            const parsed = parseMemoryMarkdown(raw, normRel, st.mtime.toISOString());
+            // 仅在 frontmatter 缺少 created_at/updated_at 时回退 statSync，省去 1500 次 syscall
+            const parsed = parseMemoryMarkdown(raw, normRel, '');
+            let createdAt = parsed.frontmatter.createdAt;
+            let updatedAt = parsed.frontmatter.updatedAt;
+            if (!createdAt || !updatedAt) {
+              const mtimeIso = fs.statSync(full).mtime.toISOString();
+              if (!createdAt) createdAt = mtimeIso;
+              if (!updatedAt) updatedAt = createdAt;
+            }
             const links = extractWikiLinks(parsed.body, normRel);
             const aliases = parsed.frontmatter.aliases;
             const id = `${spaceId}/${normRel}`;
@@ -1366,8 +2258,8 @@ export class MemoryV2Store {
               ...(links.length > 0 ? { links } : {}),
               body: parsed.body,
               source: parsed.frontmatter.source,
-              createdAt: parsed.frontmatter.createdAt,
-              updatedAt: parsed.frontmatter.updatedAt,
+              createdAt,
+              updatedAt,
               ...(parsed.frontmatter.derivedFrom
                 ? { derivedFrom: parsed.frontmatter.derivedFrom }
                 : {}),
@@ -1416,7 +2308,9 @@ export class MemoryV2Store {
 
     this.db
       .transaction(() => {
-        this.db.exec('DELETE FROM docs; DELETE FROM docs_fts;');
+        this.db.exec(
+          "DELETE FROM docs; INSERT INTO docs_fts(docs_fts) VALUES('delete-all'); INSERT INTO docs_fts(docs_fts, rank) VALUES('automerge', 0);"
+        );
         for (let i = 0; i < discovered.length; i++) {
           const doc = discovered[i];
           const prev = prevUsage.get(doc.id);
@@ -1425,8 +2319,10 @@ export class MemoryV2Store {
             doc.appearances = prev.appearances;
             doc.lastUsedAt = prev.last;
           }
+          const rowid = i + 1;
           const contentHash = sha256(doc.body.trim());
-          this.stmts.insertDoc.run(
+          this.stmts.insertDocWithRowid.run(
+            rowid,
             doc.id,
             doc.spaceId,
             doc.relPath,
@@ -1435,7 +2331,7 @@ export class MemoryV2Store {
             doc.abstract,
             JSON.stringify(doc.keywords),
             JSON.stringify(doc.aliases ?? []),
-            JSON.stringify(doc.links ?? extractWikiLinks(doc.body, doc.relPath)),
+            JSON.stringify(doc.links ?? []),
             doc.body,
             doc.source,
             JSON.stringify(doc.derivedFrom ?? []),
@@ -1446,21 +2342,58 @@ export class MemoryV2Store {
             doc.appearances ?? 0,
             doc.lastUsedAt
           );
-          this.stmts.insertFts.run(
-            doc.id,
-            doc.spaceId,
+          this.stmts.insertFtsWithRowid.run(
+            rowid,
             tokenizeForFtsIndex(doc.title),
             tokenizeForFtsIndex(buildKeywordsIndexSource(doc)),
             tokenizeForFtsIndex(doc.body)
           );
         }
+        this.db.exec("INSERT INTO docs_fts(docs_fts, rank) VALUES('automerge', 4);");
       })
       .immediate();
 
-    this.invalidateCaches();
+    // 重置内存状态并直接复用 discovered 填充 spaceCatalog，零 SQLite 重查刷新 INDEX.md
+    this.indexLoaded = false;
+    this.spaceIndexes.clear();
+    this.docById.clear();
+    this.writtenDocCache.clear();
+    this.spaceCatalog.clear();
+    this.lastRenderedIndex.clear();
+    this.knownIndexFiles.clear();
+    this.hasTombstonesCache = null;
+
     for (const sp of foundSpaces) {
-      this.refreshSpaceIndex(sp);
+      this.spaceCatalog.set(sp, new Map());
     }
+    for (let i = 0; i < discovered.length; i++) {
+      const d = discovered[i];
+      const cat = this.spaceCatalog.get(d.spaceId);
+      if (cat) {
+        cat.set(d.relPath, {
+          relPath: d.relPath,
+          category: d.category,
+          title: d.title,
+          abstract: d.abstract,
+          updatedAt: d.updatedAt,
+          usageCount: d.usageCount,
+          appearances: d.appearances ?? 0,
+        });
+      }
+    }
+
+    for (const sp of foundSpaces) {
+      const spaceDir = this.resolveSpaceDir(sp);
+      const indexPath = path.join(spaceDir, MEMORY_V2_INDEX_FILE);
+      const cat = this.spaceCatalog.get(sp)!;
+      const md = renderIndexMarkdown(sp, [...cat.values()]);
+      if (readFileIfExists(indexPath) !== md) {
+        writeFileAtomicWithSig(indexPath, md, this.knownDirs);
+      }
+      this.lastRenderedIndex.set(sp, md);
+      this.knownIndexFiles.add(sp);
+    }
+    this.invalidateCaches();
 
     return { indexed: discovered.length, spaces: foundSpaces.size };
   }
@@ -1550,10 +2483,21 @@ export class MemoryV2Store {
         try {
           const { absPath, normRel } = this.resolveDocPath(op.spaceId, op.relPath);
           if (fs.existsSync(absPath)) fs.unlinkSync(absPath);
+          this.writtenDocCache.delete(absPath);
           const id = `${op.spaceId}/${normRel}`;
-          this.stmts.deleteDocById.run(id);
-          this.stmts.deleteFtsByDocId.run(id);
-          this.refreshSpaceIndex(op.spaceId);
+          this.pendingAppearances.delete(id);
+          const deleted = this.stmts.deleteDocByIdReturningRowid.get(id) as
+            | { rowid: number }
+            | undefined;
+          if (deleted) {
+            this.stmts.deleteFtsByRowid.run(deleted.rowid);
+          }
+          if (this.indexLoaded) {
+            this.removeIndexedDoc(id);
+          }
+          const cat = this.spaceCatalog.get(op.spaceId);
+          if (cat) cat.delete(normRel);
+          this.refreshSpaceIndex(op.spaceId, { invalidateLinks: true });
           restored += 1;
         } catch {}
       } else {
