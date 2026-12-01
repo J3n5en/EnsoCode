@@ -865,13 +865,52 @@ describe('DirectLink 回前台恢复', () => {
     expect(h.peers).toHaveLength(2);
   });
 
-  it('没有可比的历史 RTT → 恢复时仍先测速再切', async () => {
+  it('回前台时直连仍显示已连通：短超时探活，没回音当场重协商，不等 WebRTC 自己报断', async () => {
+    const { h } = await connectedGuest();
+    h.peers[0].fire.open();
+    h.peers[0].fire.message(new Uint8Array([0x03]));
+    h.link.resume();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(h.link.transport()).toBe('relay');
+    expect(h.signals.at(-1)).toEqual({ type: 'direct-offer', gen: 2, sdp: 'offer-sdp' });
+  });
+
+  it('回前台探活有回音 → 保留旧通道不重协商，记 alive 结束本次恢复', async () => {
+    const { h } = await connectedGuest();
+    h.peers[0].fire.open();
+    h.peers[0].fire.message(new Uint8Array([0x03]));
+    h.link.resume();
+    await vi.advanceTimersByTimeAsync(20);
+    h.peers[0].fire.message(new Uint8Array([0x03]));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.link.transport()).toBe('direct');
+    expect(h.peers).toHaveLength(1);
+    expect(h.diagnostics.some((l) => /^direct-resume alive gen=1 \+20ms$/.test(l))).toBe(true);
+  });
+
+  it('退后台前在用直连、只是没有中继样本 → 恢复时新通道一开就切，测速事后照做', async () => {
     const { h, probes } = await connectedGuest(true);
     h.peers[0].fire.open();
     await vi.advanceTimersByTimeAsync(1_000);
     expect(h.link.transport()).toBe('direct');
     h.link.resume();
     h.peers[0].fire.close();
+    await flush();
+    h.peers[1].fire.open();
+    expect(h.link.transport()).toBe('direct');
+    expect(probes).toHaveLength(2);
+    expect(h.diagnostics.some((l) => /^direct-resume ok gen=2 \+\d+ms fast$/.test(l))).toBe(true);
+  });
+
+  it('退后台前不在直连、也没有可比的历史 RTT → 恢复时仍先测速再切', async () => {
+    const { h, probes } = await connectedGuest(true);
+    h.peers[0].fire.open();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.link.transport()).toBe('direct');
+    h.peers[0].fire.close();
+    await flush();
+    expect(h.link.transport()).toBe('relay');
+    h.link.resume();
     await flush();
     h.peers[1].fire.open();
     expect(h.link.transport()).toBe('relay');

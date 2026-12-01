@@ -348,9 +348,14 @@ export class PairClient {
   nudge(reason: NudgeReason = 'visibility'): void {
     if (this.closed || this.revoked) return;
     const foreground = reason === 'visibility' || reason === 'resume';
+    // 只有从后台回来才算一次恢复：同一次回前台接连到达的 visible / native-fg / focus 不重复恢复、不重置计时
+    const returning = foreground && this.hiddenAt !== null;
     if (this.ws?.readyState === 0) {
       if (reason === 'online' || reason === 'network-change') this.pendingDirectRestart = true;
-      else if (foreground) this.direct.resume();
+      else if (returning) {
+        this.hiddenAt = null;
+        this.direct.resume();
+      }
       return;
     }
     const hiddenMs = this.hiddenAt === null ? 0 : Date.now() - this.hiddenAt;
@@ -359,7 +364,12 @@ export class PairClient {
     const stale = foreground && isForegroundSocketStale(hiddenMs, undefined, kind);
     const replace =
       stale || shouldReplaceOnNudge(reason, this.ws !== null, this.ws?.readyState ?? null, kind);
-    if (reason === 'online' || reason === 'network-change' || (stale && !this.direct.probe())) {
+    // 直连还显示已连通时由 resume() 探活；不在直连上而中继又旧了，等新中继就绪重新协商
+    if (
+      reason === 'online' ||
+      reason === 'network-change' ||
+      (stale && this.direct.transport() !== 'direct')
+    ) {
       if (replace) this.pendingDirectRestart = true;
       else this.direct.networkChange();
     }
@@ -371,7 +381,7 @@ export class PairClient {
       this.heartbeat?.probe(probeMs);
     }
     // 与中继探活/换链并行：中继就绪（peer-online）时直连立刻重来，不等退避
-    if (foreground) this.direct.resume();
+    if (returning) this.direct.resume();
   }
 
   private flushDirectRestart(): void {

@@ -660,7 +660,7 @@ describe('DeskTunnel', () => {
     }
   });
 
-  it('rehello-watch 把挂住的幂等读换新 id 重发（防宿主同 id 去重吞掉），写请求保持原 id', async () => {
+  it('rehello-watch 续上后按原 id 重发挂住的请求，原 id 的回包照常兑现', async () => {
     const origWindow = globalThis.window;
     const origDocument = globalThis.document;
     vi.stubGlobal('window', { addEventListener: () => {} });
@@ -690,30 +690,14 @@ describe('DeskTunnel', () => {
         leader: true,
         replay: true,
       });
-      const resentRead = invokes().find((m) => m.ch === 'worktree:list');
-      const resentWrite = invokes().find((m) => m.ch === 'settings:write-key');
-      expect(resentRead?.id).toBeDefined();
-      expect(resentRead?.id).not.toBe(readId);
-      expect(resentWrite?.id).toBe(writeId);
+      // 宿主按 id 去重：已受理的不重跑，回包在保留窗口里随续连补发，所以重发必须沿用原 id
+      expect(invokes().find((m) => m.ch === 'worktree:list')?.id).toBe(readId);
+      expect(invokes().find((m) => m.ch === 'settings:write-key')?.id).toBe(writeId);
 
-      // 旧 id 的迟到回包被忽略；新 id 回包兑现
-      let settled = false;
-      void read.then(() => {
-        settled = true;
-      });
       mockState.events?.onRemoteFrame?.({
         type: 'rpc-result',
         cid,
         id: readId,
-        ok: true,
-        data: [],
-      });
-      await Promise.resolve();
-      expect(settled).toBe(false);
-      mockState.events?.onRemoteFrame?.({
-        type: 'rpc-result',
-        cid,
-        id: resentRead!.id,
         ok: true,
         data: ['wt'],
       });

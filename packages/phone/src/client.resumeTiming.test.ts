@@ -11,6 +11,9 @@ const RELAY_RTT_MS = 150; // 经中继到桌面的 E2E 往返（实测 120–270
 const DIRECT_RTT_MS = 17;
 const DTLS_OPEN_MS = 3 * DIRECT_RTT_MS; // answer 应用后 ICE 检查 + DTLS + SCTP
 const IOS_CLOSE_AFTER_VISIBLE_MS = 13; // 回前台后 WebRTC 报断开（trace 46.495 → 46.508）
+// 0.3.15 TestFlight 19 诊断：后台 44.7s（QUIC 中继不算旧链），回前台后死直连要 4.8s 才自己报断（15.298 → 20.101）
+const QUIET_HIDDEN_MS = 44_000;
+const IOS_QUIET_CLOSE_AFTER_VISIBLE_MS = 4_803;
 
 vi.mock('@enso/pair', async (original) => ({
   ...(await original<typeof import('@enso/pair')>()),
@@ -26,8 +29,10 @@ vi.mock('@enso/pair', async (original) => ({
 /** 中继 socket + 桌面端：offer → answer、probe → probe-ack 都隔一个中继往返 */
 class Socket {
   static all: Socket[] = [];
+  static kind: 'quic' | null = null;
   readyState = 0;
   binaryType = '';
+  transportKind = Socket.kind;
   onopen?: () => void;
   onclose?: (event: { code: number; reason: string }) => void;
   onmessage?: (event: { data: ArrayBuffer | string }) => void;
@@ -61,6 +66,8 @@ function simPeer() {
   let open = (): void => {};
   let message = (_b: Uint8Array): void => {};
   let close = (): void => {};
+  /** 后台被 iOS 掐掉 UDP 的通道：发出去没回音，也不报断 */
+  let dead = false;
   const peer: DirectPeer = {
     createOffer: async () => 'offer',
     acceptOffer: async () => 'answer',
@@ -82,6 +89,7 @@ function simPeer() {
       return () => {};
     },
     send: (bytes) => {
+      if (dead) return true;
       if (bytes.byteLength === 1 && bytes[0] === 0x02) {
         setTimeout(() => message(new Uint8Array([0x03])), DIRECT_RTT_MS);
       }
@@ -92,7 +100,13 @@ function simPeer() {
       message = () => {};
     },
   };
-  return { peer, kill: () => close() };
+  return {
+    peer,
+    kill: () => close(),
+    die: () => {
+      dead = true;
+    },
+  };
 }
 
 const device: PairedDevice = {
@@ -104,7 +118,14 @@ const device: PairedDevice = {
   pairedAt: 1,
 };
 
-type Scenario = 'relay-redialing' | 'relay-stale' | 'relay-alive';
+type Scenario =
+  | 'relay-redialing'
+  | 'relay-stale'
+  | 'relay-alive'
+  /** 后台 44s、QUIC 中继还活着，直连已被掐但仍显示已连通，4.8s 后才自己报断 */
+  | 'direct-dead-unnoticed'
+  /** 同上，且同一次回前台又来了 focus（+1s、+3.5s），各触发一次 nudge */
+  | 'repeated-events';
 
 /** 回前台（nudge）到 onTransport('direct') 的毫秒数，及本次恢复的 direct-resume 各阶段 trace */
 async function measure(
@@ -113,6 +134,8 @@ async function measure(
 ): Promise<{ ms: number; trace: string[] }> {
   vi.spyOn(Math, 'random').mockReturnValue(random);
   Socket.all = [];
+  const quiet = scenario === 'direct-dead-unnoticed' || scenario === 'repeated-events';
+  Socket.kind = quiet ? 'quic' : null;
   const peers: ReturnType<typeof simPeer>[] = [];
   const switches: { at: number; t: string }[] = [];
   const trace: string[] = [];
@@ -133,13 +156,24 @@ async function measure(
   expect(client.transport()).toBe('direct');
 
   client.conceal();
-  await vi.advanceTimersByTimeAsync(scenario === 'relay-stale' ? 60_000 : 5_000);
+  await vi.advanceTimersByTimeAsync(
+    scenario === 'relay-stale' ? 60_000 : quiet ? QUIET_HIDDEN_MS : 5_000
+  );
   const current = peers.at(-1)!;
   if (scenario === 'relay-redialing') Socket.all.at(-1)!.close();
   if (scenario === 'relay-stale') current.kill();
+  if (quiet) {
+    current.die();
+    setTimeout(() => current.kill(), IOS_QUIET_CLOSE_AFTER_VISIBLE_MS);
+  }
   const visibleAt = Date.now();
   client.nudge('visibility');
-  if (scenario !== 'relay-stale') {
+  if (scenario === 'repeated-events') {
+    await vi.advanceTimersByTimeAsync(1_000);
+    client.nudge('visibility');
+    await vi.advanceTimersByTimeAsync(2_500);
+    client.nudge('visibility');
+  } else if (!quiet && scenario !== 'relay-stale') {
     await vi.advanceTimersByTimeAsync(IOS_CLOSE_AFTER_VISIBLE_MS);
     current.kill();
   }
@@ -160,27 +194,31 @@ describe('回前台直连恢复时序（模拟）', () => {
     vi.unstubAllGlobals();
   });
 
-  it.each<Scenario>(['relay-redialing', 'relay-stale', 'relay-alive'])(
-    '%s：回前台到切回直连不超过 0.6s',
-    async (scenario) => {
-      const runs: number[] = [];
-      let trace: string[] = [];
-      for (const random of [0, 0.5, 0.999]) {
-        const run = await measure(scenario, random);
-        runs.push(run.ms);
-        trace = run.trace;
-      }
-      console.info(`[resume-timing] ${scenario} ms=${runs.join('/')}`);
-      console.info(`[resume-timing] ${scenario} trace: ${trace.join(' | ')}`);
-      for (const ms of runs) expect(ms).toBeLessThanOrEqual(600);
-      // 诊断能分段核对：开始、offer 发出、answer 收到、通道 open、切换
-      expect(trace.map((line) => line.split(' ')[1])).toEqual([
-        'start',
-        'offer',
-        'answer',
-        'open',
-        'ok',
-      ]);
+  it.each<Scenario>([
+    'relay-redialing',
+    'relay-stale',
+    'relay-alive',
+    'direct-dead-unnoticed',
+    'repeated-events',
+  ])('%s：回前台到切回直连不超过 0.6s，trace 只有一次恢复且计时从回前台算起', async (scenario) => {
+    const runs: number[] = [];
+    let trace: string[] = [];
+    for (const random of [0, 0.5, 0.999]) {
+      const run = await measure(scenario, random);
+      runs.push(run.ms);
+      trace = run.trace;
     }
-  );
+    console.info(`[resume-timing] ${scenario} ms=${runs.join('/')}`);
+    console.info(`[resume-timing] ${scenario} trace: ${trace.join(' | ')}`);
+    for (const ms of runs) expect(ms).toBeLessThanOrEqual(600);
+    // 诊断能分段核对：开始、offer 发出、answer 收到、通道 open、切换
+    expect(trace.map((line) => line.split(' ')[1])).toEqual([
+      'start',
+      'offer',
+      'answer',
+      'open',
+      'ok',
+    ]);
+    expect(trace.at(-1)).toContain(`+${runs.at(-1)}ms fast`);
+  });
 });
