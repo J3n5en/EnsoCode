@@ -78,7 +78,6 @@ import type { ModelDirectorySnapshot } from '@shared/modelDirectory';
 import { cloneModelsDevOauthModel, findModelsDevModel } from '@shared/modelsDevCatalog';
 import { isOauthAccountPool } from '@shared/oauthAccountPool';
 import { resolveOauthCatalogModel } from '@shared/oauthCatalog';
-import { ensureAccountProvider } from '@shared/piAccounts';
 import { EMPTY_PLAN_STATE, PLAN_ENTRY_TYPE, parsePlanMessage } from '@shared/planMode';
 import {
   type MaskReport,
@@ -150,6 +149,11 @@ import { VIRTUAL_PROVIDER_ID } from '@shared/virtualModels';
 import type { WebSearchChainEntry } from '@shared/webSearchChain';
 import type { WindowsLocalShell } from '@shared/windowsLocalShell';
 import { version as appVersion } from '../../package.json';
+import {
+  applyAccountProxies,
+  ensureAccountProviderWithProxy,
+  setAccountProxies,
+} from './accountProviderProxy';
 import { AgentControlInvoker } from './agentControl';
 import { agyCompactGuardExtension, withAgyCompactGuard } from './agy/compactGuard';
 import { isAgyModel, registerAgyProvider } from './agy/provider';
@@ -2029,7 +2033,7 @@ export class SessionSupervisor {
       void this.getRuntime()
         .then((runtime) => {
           for (const ref of command.chain) {
-            ensureAccountProvider(runtime, ref.providerId);
+            ensureAccountProviderWithProxy(runtime, ref.providerId);
             const exact = runtime.getModel(ref.providerId, ref.modelId);
             if (!exact) {
               const baseId = providerIdOfAccountKey(ref.providerId);
@@ -2051,12 +2055,14 @@ export class SessionSupervisor {
         ? {
             snapshot: this.modelDirectory,
             providers: this.modelDirectoryPush?.providers ?? [],
+            accountProxies: this.modelDirectoryPush?.accountProxies ?? {},
           }
         : undefined;
       const preview = previewModelDirectoryPush(
         previous,
         command.snapshot,
-        command.customProviders
+        command.customProviders,
+        command.accountProxies
       );
       if (preview.status === 'ignored') {
         console.warn(`[model-directory] ignored push: ${preview.reason}`);
@@ -2066,9 +2072,12 @@ export class SessionSupervisor {
       const parsed = preview.parsed;
       this.modelDirectory = parsed.snapshot;
       this.modelDirectoryPush = parsed;
+      setAccountProxies(parsed.accountProxies);
       void this.getRuntime()
         .then((runtime) => {
           installPushedCustomProviders(runtime, parsed.providers);
+          // 订阅条目的代理同一次推送里生效；目录没变时也要走这一步（preview 已把代理纳入变化判断）
+          applyAccountProxies(runtime);
         })
         .catch((error) => {
           // 回滚只覆盖簿记：累积语义下中途已注册的 provider 留在注册表无害
@@ -8331,8 +8340,9 @@ export function resolveBaseModel(runtime: ModelRuntime, model: SpawnModelConfig)
   if (isOauthAccountPool(model)) return resolveOauthPoolModel(runtime, model);
   if (model.oauthAccountKey) {
     // worker 与 Main 是两个 ModelRuntime 实例，只共用 auth.json。合成 id（第 2+ 个账号）
-    // 的克隆 provider 必须在本进程也注册一遍，否则 getModel 取不到
-    ensureAccountProvider(runtime, model.oauthAccountKey);
+    // 的克隆 provider 必须在本进程也注册一遍，否则 getModel 取不到；
+    // 注册后立刻套上该条目的服务商代理（推送通常已生效，spawn 配置是兜底）
+    ensureAccountProviderWithProxy(runtime, model.oauthAccountKey, model.proxy);
     const providerId = providerIdOfAccountKey(model.oauthAccountKey);
     const devModels = modelsDevModelsFromEnv();
     const exact = runtime.getModel(model.oauthAccountKey, model.modelId);

@@ -56,7 +56,7 @@ import { parsePrivacyMaskSettings } from '@shared/privacyMask/settings';
 import { isClassifierOnlyProvider } from '@shared/providerCatalog';
 import { parseProviderHeaders } from '@shared/providers/providerHeaders';
 import { providerKeyFor } from '@shared/providers/providerKey';
-import { parseProviderProxy } from '@shared/providers/providerProxy';
+import { type ProviderProxyConfig, parseProviderProxy } from '@shared/providers/providerProxy';
 import { proxyEnvPatchFromEnv } from '@shared/proxy';
 import { reminderReviveDelay } from '@shared/reminders';
 import { appUserImageDirs } from '@shared/secretary/imageView';
@@ -1451,8 +1451,8 @@ function classifierCredentialsFor(
   } else if (!provider.apiKey) {
     return undefined;
   }
-  // 坏代理不下发分类器：不能退回全局代理
-  const proxy = provider.oauthAccountKey ? undefined : parseProviderProxy(provider.proxy);
+  // 坏代理不下发分类器：不能退回全局代理。订阅条目与 API Key 条目同一条规则
+  const proxy = parseProviderProxy(provider.proxy);
   if (proxy === null) return undefined;
   return {
     provider: piProvider,
@@ -1478,7 +1478,7 @@ function resolvePhysicalModelSelection(
   }
   const provider = providers.find((entry) => entry.id === providerId);
   if (!provider) return { ok: false, error: 'Model provider is unavailable.' };
-  if (!provider.oauthAccountKey && parseProviderProxy(provider.proxy) === null) {
+  if (parseProviderProxy(provider.proxy) === null) {
     return { ok: false, error: 'Model provider proxy configuration is invalid.' };
   }
   const config = spawnModelConfig(provider, modelId);
@@ -3813,6 +3813,25 @@ export function customProvidersForWorker(): WorkerCustomProvider[] {
   return out;
 }
 
+/**
+ * 订阅条目的服务商代理下发给 worker：worker 侧没有 settings，只能靠这张表在
+ * 注册账号 provider 之后套 withProviderProxy。
+ * 跟随全局（缺省）不下发，保持改动前行为；坏值也不下发——spawn 入口会整单拒绝。
+ */
+export function accountProxiesForWorker(): Record<string, ProviderProxyConfig> {
+  const out: Record<string, ProviderProxyConfig> = {};
+  for (const item of providersFromSettings()) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const provider = item as Partial<ModelProvider>;
+    // 顺序池条目走自己的账号路由，独立代理不在本轮范围内
+    if (!provider.oauthAccountKey || provider.oauthAccountPool !== undefined) continue;
+    const proxy = parseProviderProxy(provider.proxy);
+    if (!proxy) continue;
+    out[provider.oauthAccountKey] = proxy;
+  }
+  return out;
+}
+
 /** 把目录快照和自定义 provider 注册信息推给 worker。worker 未就绪时丢掉，ready 时会再推一次。 */
 export function pushModelDirectory(): void {
   bindModelDirectoryListener();
@@ -3821,6 +3840,7 @@ export function pushModelDirectory(): void {
     type: 'set-model-directory',
     snapshot: getModelDirectorySnapshot(),
     customProviders: customProvidersForWorker(),
+    accountProxies: accountProxiesForWorker(),
   } satisfies AgentCommand);
 }
 
@@ -3869,8 +3889,9 @@ function spawnModelConfig(
     throw new Error('Invalid ChatGPT OAuth pool configuration.');
   const entry = provider.models.find((model: ModelEntry) => model.id === modelId);
   const headers = parseProviderHeaders(provider.headers);
-  // 订阅条目不支持独立代理；坏值已在 resolvePhysicalModelSelection 拒绝
-  const proxy = provider.oauthAccountKey ? undefined : parseProviderProxy(provider.proxy);
+  // 订阅条目与 API Key 条目都能带服务商代理；坏值已在 resolvePhysicalModelSelection 拒绝。
+  // 顺序池条目走自己的账号路由，暂不支持独立代理（表单也不提供）
+  const proxy = isOauthAccountPool(provider) ? undefined : parseProviderProxy(provider.proxy);
   return {
     api: provider.api,
     baseUrl: provider.baseUrl,

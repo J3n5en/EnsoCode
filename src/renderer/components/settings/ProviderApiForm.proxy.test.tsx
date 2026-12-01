@@ -21,11 +21,12 @@ const provider: ModelProvider = {
 const ERROR = 'Enter an http(s) proxy URL';
 
 describe('ProviderApiForm 独立代理（静态渲染）', () => {
-  const render = (value: Partial<ProviderApiFormValue>, oauth = false) =>
+  const render = (value: Partial<ProviderApiFormValue>, oauth = false, showProxy = true) =>
     renderToStaticMarkup(
       <ProviderApiForm
         initialValue={{ ...provider, ...value }}
         oauth={oauth}
+        showProxy={showProxy}
         onCancel={vi.fn()}
         onSave={vi.fn()}
       />
@@ -55,8 +56,28 @@ describe('ProviderApiForm 独立代理（静态渲染）', () => {
     expect(html).not.toContain(ERROR);
   });
 
-  it('OAuth 条目不显示代理设置', () => {
-    expect(render({ proxy: { mode: 'none' } }, true)).not.toContain('provider-proxy');
+  it('订阅条目同样显示代理设置，但不放开 API Key 专属项', () => {
+    const html = render({ proxy: { mode: 'none' } }, true);
+    const { document } = parseHTML(html);
+    expect(document.querySelector('[data-slot="provider-proxy-mode"]')).not.toBeNull();
+    // 请求头、Base URL、API Key、自动拉取仍然只属于 API Key 条目
+    expect(document.querySelector('[data-settings-row="providers.request-headers"]')).toBeNull();
+    expect(html).not.toContain('Request headers');
+    expect(html).not.toContain('Base URL');
+    expect(html).not.toContain('API Key');
+    expect(html).not.toContain('Automatically fetch models');
+  });
+
+  it('订阅条目未配置代理时高级区折叠，改动前行为不变', () => {
+    expect(render({}, true)).not.toContain('provider-proxy-mode');
+  });
+
+  it('顺序池条目（showProxy=false）不显示代理设置', () => {
+    const html = render({ proxy: { mode: 'none' } }, true, false);
+    const { document } = parseHTML(html);
+    expect(html).not.toContain('provider-proxy');
+    // 池表单没有可展开的内容，不能留一个空的高级区
+    expect(document.querySelector('[data-settings-row="providers.advanced"]')).toBeNull();
   });
 
   it('带账密的代理地址默认按密码框遮住，不带账密的照常显示', () => {

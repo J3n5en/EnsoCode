@@ -6,7 +6,11 @@ import { type ModelDirectorySnapshot, parseModelDirectorySnapshot } from '@share
 import { findModelsDevModel, mergeCatalogEntry } from '@shared/modelsDevCatalog';
 import { resolvePiProviderBaseUrl } from '@shared/providerCatalog';
 import { escapePiConfigValue, parseProviderHeaders } from '@shared/providers/providerHeaders';
-import { type ProviderProxyConfig, parseProviderProxy } from '@shared/providers/providerProxy';
+import {
+  type ProviderProxyConfig,
+  parseProviderProxy,
+  sameProviderProxy,
+} from '@shared/providers/providerProxy';
 import type { WorkerCustomProvider } from '@shared/types/agent';
 import {
   MODEL_API_KINDS,
@@ -53,6 +57,8 @@ export interface CustomProviderEndpoint {
 export interface ModelDirectoryPushState {
   snapshot: ModelDirectorySnapshot;
   providers: WorkerCustomProvider[];
+  /** 订阅账号 key → 该条目当前生效的服务商代理；缺省即跟随全局代理 */
+  accountProxies: Record<string, ProviderProxyConfig>;
 }
 
 export type ModelDirectoryPushPreview =
@@ -60,7 +66,7 @@ export type ModelDirectoryPushPreview =
   | { status: 'unchanged' }
   | {
       status: 'apply';
-      parsed: { snapshot: ModelDirectorySnapshot; providers: WorkerCustomProvider[] };
+      parsed: ModelDirectoryPushState;
     };
 
 function isModelApiKind(value: string): value is ModelApiKind {
@@ -139,17 +145,40 @@ export function parseWorkerCustomProviders(value: unknown): WorkerCustomProvider
   return providers;
 }
 
+/**
+ * 订阅账号的代理表：缺省 / 空对象都是「全部跟随全局」。
+ * 单条坏值只丢该账号——它退回跟随全局，与改动前一致；整表结构非法才整包拒绝。
+ */
+export function parseAccountProxies(
+  value: unknown
+): Record<string, ProviderProxyConfig> | undefined {
+  if (value === undefined) return {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const out: Record<string, ProviderProxyConfig> = {};
+  for (const [accountKey, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (!accountKey) return undefined;
+    const proxy = parseProviderProxy(raw);
+    if (proxy === null) continue;
+    if (proxy) out[accountKey] = proxy;
+  }
+  return out;
+}
+
 export function parseModelDirectoryPush(
   snapshot: unknown,
-  customProviders: unknown
-):
-  | { ok: true; snapshot: ModelDirectorySnapshot; providers: WorkerCustomProvider[] }
-  | { ok: false; reason: string } {
+  customProviders: unknown,
+  accountProxies?: unknown
+): { ok: true; parsed: ModelDirectoryPushState } | { ok: false; reason: string } {
   const parsedSnapshot = parseModelDirectorySnapshot(snapshot);
   if (!parsedSnapshot) return { ok: false, reason: 'snapshot' };
   const providers = parseWorkerCustomProviders(customProviders);
   if (!providers) return { ok: false, reason: 'customProviders' };
-  return { ok: true, snapshot: parsedSnapshot, providers };
+  const parsedProxies = parseAccountProxies(accountProxies);
+  if (!parsedProxies) return { ok: false, reason: 'accountProxies' };
+  return {
+    ok: true,
+    parsed: { snapshot: parsedSnapshot, providers, accountProxies: parsedProxies },
+  };
 }
 
 function providerFingerprint(provider: WorkerCustomProvider) {
@@ -202,26 +231,36 @@ export function accumulateModelIds(
 export function previewModelDirectoryPush(
   previous: ModelDirectoryPushState | undefined,
   snapshot: unknown,
-  customProviders: unknown
+  customProviders: unknown,
+  accountProxies?: unknown
 ): ModelDirectoryPushPreview {
-  const parsed = parseModelDirectoryPush(snapshot, customProviders);
+  const parsed = parseModelDirectoryPush(snapshot, customProviders, accountProxies);
   if (!parsed.ok) return { status: 'ignored', reason: parsed.reason };
+  const next = parsed.parsed;
   // 防御晚到的旧推送：postMessage 理论上有序，但 Main 侧多次连发时读到的快照
   // 可能交错；revision 倒退的推送直接丢弃
-  if (previous && parsed.snapshot.revision < previous.snapshot.revision) {
+  if (previous && next.snapshot.revision < previous.snapshot.revision) {
     return { status: 'ignored', reason: 'stale-revision' };
   }
   if (
     previous &&
-    previous.snapshot.revision === parsed.snapshot.revision &&
-    sameCustomProviders(previous.providers, parsed.providers)
+    previous.snapshot.revision === next.snapshot.revision &&
+    sameCustomProviders(previous.providers, next.providers) &&
+    sameAccountProxies(previous.accountProxies, next.accountProxies)
   ) {
     return { status: 'unchanged' };
   }
-  return {
-    status: 'apply',
-    parsed: { snapshot: parsed.snapshot, providers: parsed.providers },
-  };
+  return { status: 'apply', parsed: next };
+}
+
+/** 代理表变化也算目录推送变化：只改代理不换目录时也必须 apply。 */
+export function sameAccountProxies(
+  left: Readonly<Record<string, ProviderProxyConfig>>,
+  right: Readonly<Record<string, ProviderProxyConfig>>
+): boolean {
+  const leftKeys = Object.keys(left);
+  if (leftKeys.length !== Object.keys(right).length) return false;
+  return leftKeys.every((key) => key in right && sameProviderProxy(left[key], right[key]));
 }
 
 function definitionFor(
@@ -314,41 +353,44 @@ export function registerCustomProviderModels(
  * 在 provider 出口建立代理上下文：complete / completeSimple 经 Models 走同一 stream / streamSimple，
  * 流对象返回后 SDK 内部的异步 fetch 与重试经 AsyncLocalStorage 继承同一代理。
  * 不改 options.fetch：Google 适配器会拒绝非 globalThis.fetch。
+ * proxy 传函数时按每次请求的 model 现取，取到 undefined 即跟随全局代理。
  */
 export function withProviderProxy(
   provider: Provider,
-  proxy: ProviderProxyConfig | undefined
+  proxy:
+    | ProviderProxyConfig
+    | undefined
+    | ((model: { provider: string }) => ProviderProxyConfig | undefined)
 ): Provider {
   if (!proxy) return provider;
+  const proxyFor = typeof proxy === 'function' ? proxy : () => proxy;
+  const routed = <O, T>(model: { provider: string }, options: O, call: (options: O) => T): T => {
+    const target = proxyFor(model);
+    if (!target) return call(options);
+    const hooked = withCallerHooks(options);
+    return runWithProviderProxy(target, () => call(hooked));
+  };
   const { fetchDeferred, cancelDeferred } = provider;
   return {
     ...provider,
     stream(model, context, options) {
-      const hooked = withCallerHooks(options);
-      return runWithProviderProxy(proxy, () => provider.stream<Api>(model, context, hooked));
+      return routed(model, options, (hooked) => provider.stream<Api>(model, context, hooked));
     },
     streamSimple(model, context, options) {
-      const hooked = withCallerHooks(options);
-      return runWithProviderProxy(proxy, () => provider.streamSimple(model, context, hooked));
+      return routed(model, options, (hooked) => provider.streamSimple(model, context, hooked));
     },
     ...(fetchDeferred
       ? {
-          fetchDeferred: (model, handle, options) => {
-            const hooked = withCallerHooks(options);
-            return runWithProviderProxy(proxy, () =>
-              fetchDeferred.call(provider, model, handle, hooked)
-            );
-          },
+          fetchDeferred: (model, handle, options) =>
+            routed(model, options, (hooked) => fetchDeferred.call(provider, model, handle, hooked)),
         }
       : {}),
     ...(cancelDeferred
       ? {
-          cancelDeferred: (model, handle, options) => {
-            const hooked = withCallerHooks(options);
-            return runWithProviderProxy(proxy, () =>
+          cancelDeferred: (model, handle, options) =>
+            routed(model, options, (hooked) =>
               cancelDeferred.call(provider, model, handle, hooked)
-            );
-          },
+            ),
         }
       : {}),
   };

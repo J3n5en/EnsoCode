@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { providerKeyFor } from '@shared/providers/providerKey';
 import type { McpServerEntry, ModelProvider } from '@shared/types';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { botToAgentType } from './bots/botAgentType';
 import { createModelProbe } from './bots/modelProbe';
 import { McpToolCatalogStore } from './mcpToolCatalog';
@@ -36,6 +36,7 @@ vi.mock('./modelDirectory', () => ({
 }));
 
 import {
+  accountProxiesForWorker,
   agentTypeRegistrySnapshot,
   configuredAgentTypes,
   customProvidersForWorker,
@@ -165,6 +166,73 @@ describe('resolveWebSearchConfig', () => {
     // 坏代理整单拒绝，不能静默退回全局代理
     expect(degraded.ok).toBe(false);
     expect(customProvidersForWorker()).toEqual([]);
+  });
+});
+
+describe('订阅条目的独立代理', () => {
+  const keys = new Set(['qoder-cn']);
+  const oauthProvider = (proxy?: unknown): ModelProvider => ({
+    id: 'qoder-cn-entry',
+    name: 'Qoder-CN',
+    // 订阅条目的 api 字段不参与路由（runtime 用 oauthAccountKey），取目录缺省值
+    api: 'openai-completions',
+    baseUrl: 'https://gateway.qoder.com.cn',
+    apiKey: '',
+    enabled: true,
+    oauthAccountKey: 'qoder-cn',
+    models: [],
+    ...(proxy === undefined ? {} : { proxy: proxy as ModelProvider['proxy'] }),
+  });
+
+  beforeEach(() => {
+    directoryMock.snapshot = {
+      revision: 1,
+      generatedAt: 1,
+      providers: [
+        { key: 'qoder-cn', kind: 'oauth', label: 'Qoder-CN', models: [{ id: 'qwen3-max' }] },
+      ],
+    };
+  });
+
+  afterEach(() => {
+    directoryMock.snapshot = { revision: 0, generatedAt: 0, providers: [] };
+  });
+
+  it('spawn 配置与 worker 推送都带上订阅条目的代理', () => {
+    settingsMock.value = {
+      'enso-settings': { version: 99, state: { providers: [oauthProvider({ mode: 'none' })] } },
+    };
+    const selected = resolveModelSelection('qoder-cn-entry', 'qwen3-max', keys);
+    expect(selected.ok).toBe(true);
+    if (selected.ok) {
+      expect(selected.selection.config).toMatchObject({
+        oauthAccountKey: 'qoder-cn',
+        proxy: { mode: 'none' },
+      });
+    }
+    expect(accountProxiesForWorker()).toEqual({ 'qoder-cn': { mode: 'none' } });
+  });
+
+  it('跟随全局不推送代理表；坏代理整单拒绝且不推送', () => {
+    settingsMock.value = {
+      'enso-settings': { version: 99, state: { providers: [oauthProvider()] } },
+    };
+    expect(accountProxiesForWorker()).toEqual({});
+    expect(resolveModelSelection('qoder-cn-entry', 'qwen3-max', keys)).toMatchObject({
+      ok: true,
+    });
+
+    settingsMock.value = {
+      'enso-settings': {
+        version: 99,
+        state: { providers: [oauthProvider({ mode: 'custom', url: 'socks5://h:1' })] },
+      },
+    };
+    expect(resolveModelSelection('qoder-cn-entry', 'qwen3-max', keys)).toEqual({
+      ok: false,
+      error: 'Model provider proxy configuration is invalid.',
+    });
+    expect(accountProxiesForWorker()).toEqual({});
   });
 });
 
