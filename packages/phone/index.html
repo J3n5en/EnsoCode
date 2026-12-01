@@ -106,6 +106,8 @@
         right: env(safe-area-inset-right);
         bottom: env(safe-area-inset-bottom);
         left: env(safe-area-inset-left);
+        /* 启动画面背景透明：揭开（revealFrames）前界面不能透出来，否则其「正在读取历史…」和启动文字叠在一起 */
+        visibility: hidden;
       }
       /* 触屏键盘弹起（keyboard.ts）：界面贴着可见区，输入框贴键盘；键盘盖住 home 条，底部不再留安全区 */
       html.kb-open #frames {
