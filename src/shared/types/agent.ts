@@ -2111,7 +2111,7 @@ export interface ProjectedMessage {
   /** subagent 工具 toolResult 的执行元数据 */
   subagentMeta?: { modelId?: string; outputTokens?: number; steps?: number };
   /** Hashline edit 成功结果：补丁前后全文（不含 patch） */
-  editDiff?: { oldText: string; newText: string };
+  editDiff?: { oldText: string; newText: string; truncated?: true };
   /** apply_patch toolResult 中已确实落盘的物理文件操作 */
   fileChanges?: ProjectedFileChange[];
   /** 托管代审判定记录（放行或拒绝） */
