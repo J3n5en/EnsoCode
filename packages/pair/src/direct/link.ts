@@ -115,6 +115,9 @@ export class DirectLink {
         this.dispatch({ type: 'offer', gen: signal.gen });
         break;
       case 'direct-answer':
+        if (signal.gen === this.state.gen && this.state.phase === 'negotiating') {
+          this.traceResumeStage(`answer gen=${signal.gen}`);
+        }
         this.pendingAnswer = signal.sdp;
         this.dispatch({ type: 'answer', gen: signal.gen });
         break;
@@ -280,6 +283,12 @@ export class DirectLink {
     this.deps.onDiagnostic?.(`direct-resume ${outcome}`);
   }
 
+  /** 恢复路径的中间阶段（offer 发出、answer 收到、通道 open），带距回前台的毫秒数 */
+  private traceResumeStage(stage: string): void {
+    if (this.resumeAt === null) return;
+    this.deps.onDiagnostic?.(`direct-resume ${stage} +${Date.now() - this.resumeAt}ms`);
+  }
+
   private diagnose(prev: DirectState, event: Parameters<typeof reduceDirect>[1]): void {
     if (!this.deps.onDiagnostic || prev.phase !== 'negotiating') return;
     const outcome =
@@ -303,6 +312,7 @@ export class DirectLink {
           peer.createOffer().then((sdp) => {
             if (this.peerGen === action.gen && !this.closed) {
               this.deps.sendSignal({ type: 'direct-offer', gen: action.gen, sdp });
+              this.traceResumeStage(`offer gen=${action.gen}`);
             }
           })
         );
@@ -394,9 +404,7 @@ export class DirectLink {
         this.resumeAt !== null &&
         directClearlyFaster(this.recentDirectRtt, this.recentRelayRtt);
       this.resumeSkippedQuality = !measure || skip;
-      if (this.resumeAt !== null) {
-        this.deps.onDiagnostic?.(`direct-resume open gen=${gen} +${Date.now() - this.resumeAt}ms`);
-      }
+      this.traceResumeStage(`open gen=${gen}`);
       if (measure) {
         if (skip) this.dispatch({ type: 'dc-open', gen });
         this.beginQuality(gen);
