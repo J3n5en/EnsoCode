@@ -1,3 +1,5 @@
+import type { MemoryV2Category } from '@shared/memory/v2';
+
 /**
  * Memory v2 双语 FTS5 分词与高精度查询构建。
  *
@@ -11,52 +13,74 @@
 
 const EN_STOPWORDS = new Set([
   'a',
+  'about',
+  'all',
+  'also',
   'an',
   'and',
+  'any',
   'are',
   'as',
   'at',
   'be',
+  'been',
   'by',
+  'can',
+  'could',
+  'did',
   'do',
+  'does',
   'for',
   'from',
   'has',
   'have',
   'how',
   'in',
+  'into',
   'is',
   'it',
+  'just',
+  'me',
+  'my',
   'not',
   'of',
   'on',
   'or',
+  'our',
+  'should',
+  'some',
   'that',
   'the',
   'this',
   'to',
+  'us',
   'was',
+  'we',
+  'were',
   'what',
   'when',
   'where',
   'which',
   'who',
   'why',
+  'will',
   'with',
+  'would',
   'you',
   'your',
 ]);
 
 const CJK_STOP_2GRAMS = new Set([
   '怎么',
+  '怎样',
   '什么',
   '如何',
   '为什',
-  '什么',
   '可以',
   '进行',
   '关于',
   '一个',
+  '一下',
   '以及',
   '是否',
   '需要',
@@ -69,6 +93,7 @@ const CJK_STOP_2GRAMS = new Set([
   '以前',
   '之前',
   '之后',
+  '上次',
   '相关',
   '问题',
   '方式',
@@ -82,35 +107,142 @@ const CJK_STOP_2GRAMS = new Set([
   '所有',
   '就是',
   '不是',
-  '可以',
+  '我们',
+  '我的',
+  '哪些',
+  '哪里',
+  '记得',
+  '请问',
+  '帮我',
 ]);
+
+const GENERIC_SINGLE_TERMS = new Set(['memory', 'error', 'code']);
+
+const INTENT_DECISIONS_RE =
+  /(?:为什么(?:选|用|不用|决定|放弃|改用|采用|切换)|为何(?:选|用|不用|改用|放弃)|决策|选型|方案对比|架构决定|权衡|取舍)|\b(?:why\s+(?:did\s+we|do\s+we|choose|chose|use|avoid|not\s+use|switch|pick|drop)|decisions?|trade-?offs?|architecture\s+choice|rationale|instead\s+of)\b/i;
+
+const INTENT_PREFERENCES_RE =
+  /(?:偏好|习惯|规范|风格|原则|规则|约定|回复要求|总是|不要(?:输出|使用|做)|喜欢用)|\b(?:preferences?|habits?|conventions?|style\s+guide|coding\s+style|rules?|workflow\s+preference|always\s+use|never\s+use)\b/i;
+
+const INTENT_EXPERIENCES_RE =
+  /(?:报错|错误|排障|排查|修复|怎么修|故障|崩溃|异常|踩坑|避坑|复盘|坑)|\b(?:errors?|bugs?|fix(?:ed|ing)?|troubleshoot(?:ing)?|crash(?:ed)?|fail(?:ure|ed)?|pitfalls?|workarounds?|gotchas?|postmortems?|debug(?:ging)?|exceptions?)\b/i;
+
+const INTENT_PROFILE_RE =
+  /(?:我的(?:角色|身份|背景|信息|画像)|我是谁|个人信息)|\b(?:my\s+(?:role|profile|background|identity)|who\s+am\s+i)\b/i;
+
+const DEFAULT_KEYWORDS_RE = /[a-z][a-z0-9_-]{2,24}/g;
+
+export const QUERY_INTENT_BOOST = 1.22;
+
+export interface QueryIntentResult {
+  categories: MemoryV2Category[];
+  boost: number;
+}
+
+/**
+ * 零成本规则意图识别：仅在查询明确指向决策/偏好/排障/画像时给出温和类别加权。
+ * 绝不绕过相关性门控，无关查询仍 100% 拒答。
+ */
+export function detectQueryIntent(query: string): QueryIntentResult {
+  const trimmed = query.trim();
+  if (!trimmed) return { categories: [], boost: 1 };
+  const categories: MemoryV2Category[] = [];
+  if (INTENT_DECISIONS_RE.test(trimmed)) categories.push('decisions');
+  if (INTENT_PREFERENCES_RE.test(trimmed)) categories.push('preferences');
+  if (INTENT_EXPERIENCES_RE.test(trimmed)) categories.push('experiences');
+  if (INTENT_PROFILE_RE.test(trimmed)) categories.push('profile');
+  return categories.length > 0
+    ? { categories, boost: QUERY_INTENT_BOOST }
+    : { categories, boost: 1 };
+}
+
+function isAsciiLower(c: number): boolean {
+  return c >= 97 && c <= 122;
+}
+
+function isAsciiAlnum(c: number): boolean {
+  return (c >= 97 && c <= 122) || (c >= 48 && c <= 57);
+}
+
+function isIndexSep(c: number): boolean {
+  // '.'=46, ':'=58, '/'=47, '-'=45
+  return c === 46 || c === 58 || c === 47 || c === 45;
+}
+
+function isIndexCont(c: number): boolean {
+  return isAsciiAlnum(c) || c === 95 || isIndexSep(c); // '_'=95
+}
+
+function isCjk(c: number): boolean {
+  return c >= 0x3400 && c <= 0x9fff;
+}
+
+function isStrongSingleTerm(term: string): boolean {
+  if (term.length < 4 || GENERIC_SINGLE_TERMS.has(term)) return false;
+  for (let i = 0; i < term.length; i++) {
+    if (!isAsciiAlnum(term.charCodeAt(i))) return false;
+  }
+  return true;
+}
 
 /** 从文本提取用于 FTS5 unicode61 索引的空格分隔 token 串（英文词 + CJK 2-gram/3-gram） */
 export function tokenizeForFtsIndex(text: string): string {
-  const out: string[] = [];
+  if (!text) return '';
   const lower = text.toLowerCase();
+  const len = lower.length;
+  const out: string[] = [];
 
-  // 英文/标识符词：保留含字母的 token（过滤纯单数字），同时按 _ / - / . 拆出子词
-  for (const m of lower.matchAll(/[a-z0-9][a-z0-9_.:/-]*/g)) {
-    const raw = m[0];
-    if (/[a-z]/.test(raw) || raw.length >= 4) {
-      out.push(raw.replace(/[.:/-]+/g, ' '));
-    }
-  }
-
-  // 中文连续段：生成重叠 2-gram（核心）+ 3-gram（短语加权）
-  for (const m of lower.matchAll(/[\u3400-\u9fff]+/g)) {
-    const chars = Array.from(m[0]);
-    if (chars.length === 1) {
-      out.push(chars[0]);
+  let i = 0;
+  while (i < len) {
+    const c = lower.charCodeAt(i);
+    if (isAsciiAlnum(c)) {
+      const start = i;
+      let hasLetter = isAsciiLower(c);
+      let hasSep = false;
+      i += 1;
+      while (i < len) {
+        const nc = lower.charCodeAt(i);
+        if (!isIndexCont(nc)) break;
+        if (!hasLetter && isAsciiLower(nc)) hasLetter = true;
+        if (!hasSep && isIndexSep(nc)) hasSep = true;
+        i += 1;
+      }
+      if (hasLetter || i - start >= 4) {
+        if (!hasSep) {
+          out.push(lower.slice(start, i));
+        } else {
+          let segStart = start;
+          for (let k = start; k < i; k++) {
+            if (isIndexSep(lower.charCodeAt(k))) {
+              if (k > segStart) out.push(lower.slice(segStart, k));
+              segStart = k + 1;
+            }
+          }
+          if (i > segStart) out.push(lower.slice(segStart, i));
+        }
+      }
       continue;
     }
-    for (let i = 0; i + 1 < chars.length; i++) {
-      out.push(chars[i] + chars[i + 1]);
+
+    if (isCjk(c)) {
+      const start = i;
+      i += 1;
+      while (i < len && isCjk(lower.charCodeAt(i))) i += 1;
+      const runLen = i - start;
+      if (runLen === 1) {
+        out.push(lower.slice(start, i));
+      } else {
+        for (let k = start; k + 1 < i; k++) {
+          out.push(lower.slice(k, k + 2));
+        }
+        for (let k = start; k + 2 < i; k++) {
+          out.push(lower.slice(k, k + 3));
+        }
+      }
+      continue;
     }
-    for (let i = 0; i + 2 < chars.length; i++) {
-      out.push(chars[i] + chars[i + 1] + chars[i + 2]);
-    }
+
+    i += 1;
   }
 
   return out.join(' ');
@@ -133,51 +265,69 @@ export function parseSearchQuery(query: string): ParsedSearchQuery {
   if (!lower) return { ftsMatch: '', substantiveTerms: [], queryUnits: [] };
 
   const units = new Set<string>();
-  const substantive = new Set<string>();
+  const len = lower.length;
 
-  // 英文/数字词：拆掉连字符/点号等分隔符
-  for (const m of lower.matchAll(/[a-z0-9]+/g)) {
-    const w = m[0];
-    if (EN_STOPWORDS.has(w)) continue;
-    // 过滤纯短数字（如 "9"、"1"），保留 4 位年份/端口等（如 "2020"、"7897"）和含字母词（>=2 字符）
-    const hasLetter = /[a-z]/.test(w);
-    if (!hasLetter && w.length < 4) continue;
-    if (hasLetter && w.length < 2) continue;
-    units.add(w);
-    substantive.add(w);
-  }
-
-  // 中文段：抽取 2-gram（跳过纯虚词 2-gram），同时记录每个实义片段
-  for (const m of lower.matchAll(/[\u3400-\u9fff]+/g)) {
-    const run = m[0];
-    const chars = Array.from(run);
-    if (chars.length === 1) {
-      // 单字中文仅在整条查询只有单字时才保留
-      if (lower.length <= 2) {
-        units.add(run);
-        substantive.add(run);
+  let i = 0;
+  while (i < len) {
+    const c = lower.charCodeAt(i);
+    if (isAsciiAlnum(c)) {
+      const start = i;
+      let hasLetter = isAsciiLower(c);
+      i += 1;
+      while (i < len) {
+        const nc = lower.charCodeAt(i);
+        if (!isAsciiAlnum(nc)) break;
+        if (!hasLetter && isAsciiLower(nc)) hasLetter = true;
+        i += 1;
+      }
+      const wLen = i - start;
+      if ((hasLetter && wLen >= 2) || (!hasLetter && wLen >= 4)) {
+        const w = lower.slice(start, i);
+        if (!EN_STOPWORDS.has(w)) {
+          units.add(w);
+        }
       }
       continue;
     }
-    for (let i = 0; i + 1 < chars.length; i++) {
-      const bg = chars[i] + chars[i + 1];
-      if (CJK_STOP_2GRAMS.has(bg)) continue;
-      units.add(bg);
-      substantive.add(bg);
+
+    if (isCjk(c)) {
+      const start = i;
+      i += 1;
+      while (i < len && isCjk(lower.charCodeAt(i))) i += 1;
+      const runLen = i - start;
+      if (runLen === 1) {
+        if (len <= 2) {
+          units.add(lower.slice(start, i));
+        }
+      } else {
+        for (let k = start; k + 1 < i; k++) {
+          const bg = lower.slice(k, k + 2);
+          if (!CJK_STOP_2GRAMS.has(bg)) {
+            units.add(bg);
+          }
+        }
+      }
+      continue;
     }
+
+    i += 1;
   }
 
+  if (units.size === 0) return { ftsMatch: '', substantiveTerms: [], queryUnits: [] };
+
   const queryUnits = [...units];
-  const substantiveTerms = [...substantive];
-  if (queryUnits.length === 0) return { ftsMatch: '', substantiveTerms: [], queryUnits: [] };
+  const ftsCap = Math.min(24, queryUnits.length);
+  const ftsParts: string[] = new Array(ftsCap);
+  for (let k = 0; k < ftsCap; k++) {
+    const t = queryUnits[k];
+    ftsParts[k] = t.includes('"') ? `"${t.replace(/"/g, '""')}"` : `"${t}"`;
+  }
 
-  // FTS5 unicode61：双引号包裹防语法注入，最多取前 24 个高区分度词避免过长查询
-  const ftsMatch = queryUnits
-    .slice(0, 24)
-    .map((t) => `"${t.replace(/"/g, '""')}"`)
-    .join(' OR ');
-
-  return { ftsMatch, substantiveTerms, queryUnits };
+  return {
+    ftsMatch: ftsParts.join(' OR '),
+    substantiveTerms: queryUnits,
+    queryUnits,
+  };
 }
 
 /**
@@ -188,23 +338,24 @@ export function computeTermCoverage(
   substantiveTerms: readonly string[],
   docTextLower: string
 ): { matchedCount: number; coverage: number; hasStrongSingleMatch: boolean } {
-  if (substantiveTerms.length === 0) {
+  const total = substantiveTerms.length;
+  if (total === 0) {
     return { matchedCount: 0, coverage: 0, hasStrongSingleMatch: false };
   }
   let matchedCount = 0;
   let hasStrongSingleMatch = false;
-  for (const term of substantiveTerms) {
+  for (let i = 0; i < total; i++) {
+    const term = substantiveTerms[i];
     if (docTextLower.includes(term)) {
       matchedCount += 1;
-      // 高区分度长标识符/专有词（如 "worktree"、"sqlite"、"codesign"、"7897"、"oauth"）
-      if (/^[a-z0-9]{4,}$/.test(term) && term !== 'memory' && term !== 'error' && term !== 'code') {
+      if (!hasStrongSingleMatch && isStrongSingleTerm(term)) {
         hasStrongSingleMatch = true;
       }
     }
   }
   return {
     matchedCount,
-    coverage: matchedCount / substantiveTerms.length,
+    coverage: matchedCount / total,
     hasStrongSingleMatch,
   };
 }
@@ -213,7 +364,7 @@ export function computeTermCoverage(
  * 决定候选文档是否通过「相关性下限」：
  * - 单实词查询：命中即可；
  * - 2–3 实词查询：至少命中 1 个高区分度词 或 覆盖 >= 50%；
- * - 4+ 实词长查询（如自然语言整句）：至少命中 2 个实词 且 覆盖 >= 25%（避免沾边 1 个泛词就吐出垃圾）。
+ * - 4+ 实词长查询（如自然语言整句）：至少命中 2 个实词 且 覆盖 >= 22%（避免沾边 1 个泛词就吐出垃圾）。
  */
 export function passesRelevanceGate(
   substantiveTerms: readonly string[],
@@ -245,10 +396,14 @@ export function passesRelevanceGate(
 export function extractDefaultKeywords(title: string, body: string, max = 6): string[] {
   const text = `${title}\n${body}`.toLowerCase();
   const counts = new Map<string, number>();
-  for (const m of text.matchAll(/[a-z][a-z0-9_-]{2,24}/g)) {
+  DEFAULT_KEYWORDS_RE.lastIndex = 0;
+  let m: RegExpExecArray | null = DEFAULT_KEYWORDS_RE.exec(text);
+  while (m !== null) {
     const w = m[0];
-    if (EN_STOPWORDS.has(w)) continue;
-    counts.set(w, (counts.get(w) ?? 0) + 1);
+    if (!EN_STOPWORDS.has(w)) {
+      counts.set(w, (counts.get(w) ?? 0) + 1);
+    }
+    m = DEFAULT_KEYWORDS_RE.exec(text);
   }
   return [...counts.entries()]
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))

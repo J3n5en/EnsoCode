@@ -34,6 +34,8 @@ import {
   sliceMessagesAfter,
   stripInjectedMemoryBlocks,
 } from './dream';
+import { detectQueryIntent, QUERY_INTENT_BOOST } from './fts';
+import { MEMORY_V2_INDEX_SCHEMA_VERSION, openMemoryV2IndexDb } from './indexDb';
 import {
   cleanupLegacyV1Models,
   getV1MigrationStatus,
@@ -46,7 +48,7 @@ import {
 } from './migrateV1';
 import { MemoryV2Service } from './service';
 import { searchSessionTranscripts } from './sessionSearch';
-import { MemoryV2Store } from './store';
+import { computeRecencyMultiplier, MemoryV2Store } from './store';
 
 const tempDirs: string[] = [];
 
@@ -1205,6 +1207,527 @@ describe('L2 sessionSearch & v1→v2 Migration', () => {
     expect(active.totalUsage).toBe(4);
     expect(active.lastActiveAt).toBeTruthy();
     expect((active.activityScore ?? 0) > (spaces[2].activityScore ?? 0)).toBe(true);
+    store.close();
+  });
+});
+
+describe('Memory v2 Core Quality & Performance Upgrades', () => {
+  it('Schema v3 -> v4 无损迁移：补齐 appearances 与 aliases_json 并保留既有文档', () => {
+    const dir = makeTempDir('enso-schema-v4-');
+    const dbPath = path.join(dir, 'index.db');
+    const legacy = new Database(dbPath);
+    legacy.exec(`
+      CREATE TABLE docs (
+        id TEXT PRIMARY KEY,
+        space_id TEXT NOT NULL,
+        rel_path TEXT NOT NULL,
+        category TEXT NOT NULL,
+        title TEXT NOT NULL,
+        abstract TEXT NOT NULL,
+        keywords_json TEXT NOT NULL DEFAULT '[]',
+        links_json TEXT NOT NULL DEFAULT '[]',
+        body TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'observed',
+        derived_json TEXT NOT NULL DEFAULT '[]',
+        content_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        usage_count INTEGER NOT NULL DEFAULT 0,
+        last_used_at TEXT
+      );
+      CREATE VIRTUAL TABLE docs_fts USING fts5(
+        doc_id UNINDEXED, space_id UNINDEXED, title_tok, keywords_tok, body_tok,
+        tokenize='unicode61 remove_diacritics 2'
+      );
+      CREATE TABLE tombstones (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, space_id TEXT NOT NULL, rel_path TEXT NOT NULL,
+        content_hash TEXT NOT NULL, topic_fingerprint TEXT NOT NULL, reason TEXT, deleted_at TEXT NOT NULL
+      );
+      CREATE TABLE session_cursors (
+        session_id TEXT PRIMARY KEY, space_id TEXT NOT NULL, session_file TEXT NOT NULL,
+        last_entry_id TEXT, processed_entry_id TEXT, stage1_status TEXT NOT NULL DEFAULT 'pending',
+        rollout_summary TEXT, raw_memory TEXT, consumed_in_s2 INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE dream_leases (
+        lock_name TEXT PRIMARY KEY, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, expires_at TEXT NOT NULL
+      );
+      CREATE TABLE memory_diffs (
+        id TEXT PRIMARY KEY, space_id TEXT NOT NULL, trigger TEXT NOT NULL, created_at TEXT NOT NULL,
+        reverted_at TEXT, summary TEXT NOT NULL, operations_json TEXT NOT NULL
+      );
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO docs (id, space_id, rel_path, category, title, abstract, keywords_json, links_json, body, source, derived_json, content_hash, created_at, updated_at, usage_count, last_used_at)
+      VALUES ('proj:mig/decisions/db.md', 'proj:mig', 'decisions/db.md', 'decisions', 'SQLite 选型', '采用本地 SQLite', '["sqlite"]', '[]', '本地存储采用 SQLite。', 'observed', '[]', 'hash1', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 2, NULL);
+      PRAGMA user_version = 3;
+    `);
+    legacy.close();
+
+    const upgraded = openMemoryV2IndexDb(dbPath);
+    expect(upgraded.pragma('user_version', { simple: true })).toBe(MEMORY_V2_INDEX_SCHEMA_VERSION);
+    const colNames = new Set(
+      (upgraded.prepare('PRAGMA table_info(docs)').all() as { name: string }[]).map((c) => c.name)
+    );
+    expect(colNames.has('appearances')).toBe(true);
+    expect(colNames.has('aliases_json')).toBe(true);
+    const row = upgraded
+      .prepare('SELECT usage_count, appearances, aliases_json FROM docs WHERE id = ?')
+      .get('proj:mig/decisions/db.md') as {
+      usage_count: number;
+      appearances: number;
+      aliases_json: string;
+    };
+    expect(row).toEqual({ usage_count: 2, appearances: 0, aliases_json: '[]' });
+    upgraded.close();
+  });
+
+  it('search() 批量记录 appearances 与 lastUsedAt，支持 recordAppearances:false 且重建索引无损保留', () => {
+    const dir = makeTempDir('enso-appearances-');
+    const store = new MemoryV2Store(dir);
+    store.writeDoc({
+      spaceId: 'proj:app',
+      relPath: 'decisions/sqlite-wal.md',
+      title: 'SQLite WAL 并发配置',
+      keywords: ['sqlite', 'wal', 'busy_timeout'],
+      body: '所有本地 SQLite 连接必须开启 WAL 与 busy_timeout=5000。',
+      source: 'observed',
+      allowResurrect: true,
+    });
+    store.writeDoc({
+      spaceId: 'proj:app',
+      relPath: 'experiences/sqlite-lock.md',
+      title: 'SQLite 锁冲突排障',
+      keywords: ['sqlite', 'wal', 'lock'],
+      body: '遇到 SQLITE_BUSY 先检查 WAL 模式是否启用。',
+      source: 'observed',
+      allowResurrect: true,
+    });
+
+    // 只读检索不增加 appearances
+    const dryHits = store.search({
+      query: 'SQLite WAL',
+      spaceIds: ['proj:app'],
+      recordAppearances: false,
+    });
+    expect(dryHits).toHaveLength(2);
+    expect(store.readDoc('proj:app', 'decisions/sqlite-wal.md')?.appearances).toBe(0);
+
+    // 默认检索批量记录 appearances 与 lastUsedAt，不混淆显式 readDoc 的 usageCount
+    const hits = store.search({ query: 'SQLite WAL', spaceIds: ['proj:app'] });
+    expect(hits).toHaveLength(2);
+    const doc1 = store.readDoc('proj:app', 'decisions/sqlite-wal.md');
+    const doc2 = store.readDoc('proj:app', 'experiences/sqlite-lock.md');
+    expect(doc1?.appearances).toBe(1);
+    expect(doc1?.usageCount).toBe(0);
+    expect(doc1?.lastUsedAt).toBeTruthy();
+    expect(doc2?.appearances).toBe(1);
+
+    // 原地更新与 rebuildIndexFromDisk 均保留 appearances
+    store.writeDoc({
+      spaceId: 'proj:app',
+      relPath: 'decisions/sqlite-wal.md',
+      title: 'SQLite WAL 并发配置',
+      keywords: ['sqlite', 'wal', 'busy_timeout'],
+      body: '所有本地 SQLite 连接必须开启 WAL 与 busy_timeout=5000（已确认）。',
+      source: 'observed',
+      allowResurrect: true,
+    });
+    store.rebuildIndexFromDisk();
+    expect(store.readDoc('proj:app', 'decisions/sqlite-wal.md')?.appearances).toBe(1);
+    store.close();
+  });
+
+  it('分类感知时间衰减：新决策压过一年前高命中旧笔记，且 experiences 比 decisions 衰减更快', () => {
+    const nowMs = Date.parse('2026-12-01T00:00:00.000Z');
+    const halfYearAgo = '2026-06-01T00:00:00.000Z';
+    expect(computeRecencyMultiplier('profile', halfYearAgo, nowMs)).toBeGreaterThan(
+      computeRecencyMultiplier('decisions', halfYearAgo, nowMs)
+    );
+    expect(computeRecencyMultiplier('decisions', halfYearAgo, nowMs)).toBeGreaterThan(
+      computeRecencyMultiplier('experiences', halfYearAgo, nowMs)
+    );
+    expect(computeRecencyMultiplier('experiences', halfYearAgo, nowMs)).toBeGreaterThan(
+      computeRecencyMultiplier('context', halfYearAgo, nowMs)
+    );
+
+    const dir = makeTempDir('enso-recency-');
+    const store = new MemoryV2Store(dir);
+    const oneYearAgo = new Date('2025-12-01T00:00:00.000Z');
+    const oneDayAgo = new Date('2026-11-30T00:00:00.000Z');
+
+    store.writeDoc({
+      spaceId: 'proj:rec',
+      relPath: 'decisions/cache-old.md',
+      title: '缓存架构方案',
+      abstract: '服务端本地缓存架构方案说明',
+      keywords: ['缓存架构', 'cache', 'architecture'],
+      body: '缓存架构采用 Redis 集群实现分布式缓存。',
+      source: 'observed',
+      allowResurrect: true,
+      now: oneYearAgo,
+    });
+    // 给旧笔记模拟 10 次历史读取命中
+    for (let i = 0; i < 10; i++) {
+      store.readDoc('proj:rec', 'decisions/cache-old.md', { recordUsage: true });
+    }
+
+    store.writeDoc({
+      spaceId: 'proj:rec',
+      relPath: 'decisions/cache-new.md',
+      title: '缓存架构方案',
+      abstract: '服务端本地缓存架构方案说明',
+      keywords: ['缓存架构', 'cache', 'architecture'],
+      body: '缓存架构改为本地内存 LRU 方案，移除集群依赖。',
+      source: 'user_stated',
+      allowResurrect: true,
+      now: oneDayAgo,
+    });
+
+    const hits = store.search({
+      query: '缓存架构方案',
+      spaceIds: ['proj:rec'],
+      nowMs,
+      recordAppearances: false,
+    });
+    expect(hits.map((h) => h.relPath)).toEqual([
+      'decisions/cache-new.md',
+      'decisions/cache-old.md',
+    ]);
+    store.close();
+  });
+
+  it('aliases 无损 YAML 往返、零成本 FTS 同义词/双语召回与重建保留', () => {
+    const raw = serializeMemoryMarkdown(
+      {
+        title: 'macOS Notarization',
+        abstract: 'Apple notarization steps for DMG',
+        keywords: ['notarization', 'dmg'],
+        aliases: ['苹果公证', 'codesign', 'apple-notary'],
+        source: 'user_stated',
+        createdAt: '2026-11-29T10:00:00.000Z',
+        updatedAt: '2026-11-29T11:00:00.000Z',
+      },
+      'Run notarytool submit on the signed DMG.'
+    );
+    const parsed = parseMemoryMarkdown(raw, 'release/notary.md');
+    expect(parsed.frontmatter.aliases).toEqual(['苹果公证', 'codesign', 'apple-notary']);
+
+    const dir = makeTempDir('enso-aliases-');
+    const store = new MemoryV2Store(dir);
+    store.writeDoc({
+      spaceId: 'proj:rel',
+      relPath: 'release/notary.md',
+      title: 'macOS Notarization',
+      abstract: 'Submit DMG to Apple notary service',
+      keywords: ['notarization', 'dmg'],
+      aliases: ['苹果公证', 'codesign', '签名公证'],
+      body: 'Run xcrun notarytool submit after building the DMG artifact.',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+
+    const hits = store.search({
+      query: '苹果公证',
+      spaceIds: ['proj:rel'],
+      recordAppearances: false,
+    });
+    expect(hits).toHaveLength(1);
+    expect(hits[0].relPath).toBe('release/notary.md');
+
+    store.rebuildIndexFromDisk();
+    const afterRebuild = store.search({
+      query: 'codesign',
+      spaceIds: ['proj:rel'],
+      recordAppearances: false,
+    });
+    expect(afterRebuild).toHaveLength(1);
+    expect(store.readDoc('proj:rel', 'release/notary.md')?.aliases).toEqual([
+      '苹果公证',
+      'codesign',
+      '签名公证',
+    ]);
+    store.close();
+  });
+
+  it('1-hop Wiki 互链召回（正链 + 反链），且无关查询保持 100% 拒答', () => {
+    const dir = makeTempDir('enso-wiki-hop-');
+    const store = new MemoryV2Store(dir);
+    store.writeDoc({
+      spaceId: 'proj:wiki',
+      relPath: 'release/notarization.md',
+      title: 'macOS 公证流程',
+      keywords: ['notarization', '公证', 'dmg'],
+      body: '打包公证前请确认证书配置，详见 [[infra/signing/apple.md|苹果证书]]。',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+    store.writeDoc({
+      spaceId: 'proj:wiki',
+      relPath: 'infra/signing/apple.md',
+      title: 'Developer ID 证书与 Team ID',
+      keywords: ['Developer ID', 'Team ID', 'keychain'],
+      body: 'CI 使用独立 keychain 导入 Developer ID Application 证书与 Team ID。',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+
+    // 正向 1-hop：命中 notarization.md，自动低权拉出被链接的 apple.md
+    const forward = store.search({
+      query: 'macOS notarization 公证',
+      spaceIds: ['proj:wiki'],
+      recordAppearances: false,
+    });
+    expect(forward.map((h) => h.relPath)).toEqual([
+      'release/notarization.md',
+      'infra/signing/apple.md',
+    ]);
+    expect(forward[0].relatedPaths).toEqual(['infra/signing/apple.md']);
+    expect(forward[1].linkedFrom).toBe('release/notarization.md');
+    expect(forward[0].score).toBeGreaterThan(forward[1].score);
+
+    // 反向 1-hop：命中 apple.md，自动反链拉出引用它的 notarization.md
+    const reverse = store.search({
+      query: 'Developer ID keychain',
+      spaceIds: ['proj:wiki'],
+      recordAppearances: false,
+    });
+    expect(reverse.map((h) => h.relPath)).toEqual([
+      'infra/signing/apple.md',
+      'release/notarization.md',
+    ]);
+    expect(reverse[1].linkedFrom).toBe('infra/signing/apple.md');
+
+    // includeLinked: false 关闭互链扩展，只返回直接命中
+    const directOnly = store.search({
+      query: 'macOS notarization 公证',
+      spaceIds: ['proj:wiki'],
+      includeLinked: false,
+      recordAppearances: false,
+    });
+    expect(directOnly.map((h) => h.relPath)).toEqual(['release/notarization.md']);
+
+    // 严守拒答：无关查询绝不因图结构复活空结果
+    const unrelated = store.search({
+      query: 'Kubernetes Helm Ingress TLS cert-manager',
+      spaceIds: ['proj:wiki'],
+      recordAppearances: false,
+    });
+    expect(unrelated).toEqual([]);
+    store.close();
+  });
+
+  it('零成本查询意图加权与 category/updatedAfter/updatedBefore 精确过滤', async () => {
+    expect(detectQueryIntent('为什么决定不用 Redis')).toEqual({
+      categories: ['decisions'],
+      boost: QUERY_INTENT_BOOST,
+    });
+    expect(detectQueryIntent('我的代码规范和回复偏好')).toEqual({
+      categories: ['preferences'],
+      boost: QUERY_INTENT_BOOST,
+    });
+    expect(detectQueryIntent('上次构建报错怎么修')).toEqual({
+      categories: ['experiences'],
+      boost: QUERY_INTENT_BOOST,
+    });
+    expect(detectQueryIntent('Redis connection pool')).toEqual({ categories: [], boost: 1 });
+
+    const dir = makeTempDir('enso-intent-filter-');
+    const store = new MemoryV2Store(dir);
+    const sameDate = new Date('2026-10-15T12:00:00.000Z');
+    const olderDate = new Date('2026-03-01T12:00:00.000Z');
+
+    store.writeDoc({
+      spaceId: 'proj:intent',
+      relPath: 'decisions/redis-choice.md',
+      title: 'Redis 缓存选型',
+      abstract: 'Redis 缓存架构选型说明',
+      keywords: ['Redis', '缓存', '选型'],
+      body: '本地桌面端不采用 Redis 缓存服务，直接用内存与 SQLite。',
+      source: 'user_stated',
+      allowResurrect: true,
+      now: sameDate,
+    });
+    store.writeDoc({
+      spaceId: 'proj:intent',
+      relPath: 'experiences/redis-error.md',
+      title: 'Redis 缓存报错修复',
+      abstract: 'Redis 缓存连接报错排查记录',
+      keywords: ['Redis', '缓存', '报错'],
+      body: '测试环境连接 Redis 缓存报错 ECONNREFUSED 时的排查修复步骤。',
+      source: 'observed',
+      allowResurrect: true,
+      now: olderDate,
+    });
+
+    // 决策类查询优先命中 decisions/
+    const decisionHits = store.search({
+      query: '为什么不用 Redis 缓存',
+      spaceIds: ['proj:intent'],
+      nowMs: Date.parse('2026-10-20T00:00:00.000Z'),
+      recordAppearances: false,
+    });
+    expect(decisionHits[0].relPath).toBe('decisions/redis-choice.md');
+
+    // 排障类查询在同日基准下优先命中 experiences/
+    const expHits = store.search({
+      query: 'Redis 缓存报错怎么修',
+      spaceIds: ['proj:intent'],
+      nowMs: Date.parse('2026-10-20T00:00:00.000Z'),
+      recordAppearances: false,
+    });
+    expect(expHits[0].relPath).toBe('experiences/redis-error.md');
+
+    // 显式 category 过滤
+    const onlyExp = store.search({
+      query: 'Redis 缓存',
+      spaceIds: ['proj:intent'],
+      category: 'experiences',
+      recordAppearances: false,
+    });
+    expect(onlyExp.map((h) => h.relPath)).toEqual(['experiences/redis-error.md']);
+
+    // 日期范围过滤（updatedAfter / updatedBefore 均含边界）
+    const afterSummer = store.search({
+      query: 'Redis 缓存',
+      spaceIds: ['proj:intent'],
+      updatedAfter: '2026-06-01',
+      recordAppearances: false,
+    });
+    expect(afterSummer.map((h) => h.relPath)).toEqual(['decisions/redis-choice.md']);
+
+    const beforeSummer = store.search({
+      query: 'Redis 缓存',
+      spaceIds: ['proj:intent'],
+      updatedBefore: '2026-03-01',
+      recordAppearances: false,
+    });
+    expect(beforeSummer.map((h) => h.relPath)).toEqual(['experiences/redis-error.md']);
+
+    // 带意图词的无关查询仍保持 0 命中拒答
+    expect(
+      store.search({
+        query: '为什么决定不用 QuantumBanana999',
+        spaceIds: ['proj:intent'],
+        recordAppearances: false,
+      })
+    ).toEqual([]);
+    store.close();
+  });
+
+  it('写入新路径时零门槛毫秒级同主题去重提示（覆盖 <100 字短决策），原地更新与无关主题不误报', async () => {
+    const root = makeTempDir('enso-dedup-root-');
+    const svc = new MemoryV2Service({
+      memoryRoot: () => root,
+      sessionsDir: () => root,
+      llmResolver: async () => null,
+      transcriptReader: async () => [],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+    });
+
+    // 先写入一条短决策（< 100 字符）
+    const first = (await svc.invokeTool(
+      'write',
+      {
+        path: 'decisions/local-db.md',
+        title: '本地数据库选型 SQLite',
+        keywords: ['SQLite', '本地数据库', 'storage'],
+        content: '桌面端统一采用 better-sqlite3 作为本地数据库。',
+      },
+      { projectId: 'demo' }
+    )) as { status: string; similarExisting?: { path: string }[] };
+    expect(first.status).toBe('created');
+    expect(first.similarExisting).toBeUndefined();
+
+    // 以新路径写入同主题短决策（< 100 字）-> 返回 created + similarExisting 提示就地合并
+    const dup = (await svc.invokeTool(
+      'write',
+      {
+        path: 'decisions/sqlite-storage.md',
+        title: 'SQLite 本地数据库决策',
+        content: '决定使用 better-sqlite3 做本地数据库。',
+      },
+      { projectId: 'demo' }
+    )) as { status: string; similarExisting?: { path: string; title: string; score: number }[] };
+    expect(dup.status).toBe('created');
+    expect(dup.similarExisting?.length).toBeGreaterThan(0);
+    expect(dup.similarExisting?.[0].path).toBe('decisions/local-db.md');
+
+    // 原地更新已有路径 -> 不附带 similarExisting
+    const upd = (await svc.invokeTool(
+      'write',
+      {
+        path: 'decisions/local-db.md',
+        title: '本地数据库选型 SQLite',
+        content: '桌面端统一采用 better-sqlite3 + WAL 模式。',
+      },
+      { projectId: 'demo' }
+    )) as { status: string; similarExisting?: unknown };
+    expect(upd.status).toBe('updated');
+    expect(upd.similarExisting).toBeUndefined();
+
+    // 写入完全无关主题 -> 不误报 similarExisting
+    const unrelated = (await svc.invokeTool(
+      'write',
+      {
+        path: 'preferences/theme.md',
+        title: '深色主题偏好',
+        content: '界面默认开启深色主题。',
+      },
+      { projectId: 'demo' }
+    )) as { status: string; similarExisting?: unknown };
+    expect(unrelated.status).toBe('created');
+    expect(unrelated.similarExisting).toBeUndefined();
+
+    // 通过 service.invokeTool('search') 验证过滤参数透传与 appearances 累加
+    const searchRes = (await svc.invokeTool(
+      'search',
+      { query: 'SQLite 本地数据库', category: 'decisions', limit: 5 },
+      { projectId: 'demo' }
+    )) as { hits: { path: string }[]; total: number };
+    expect(searchRes.total).toBeGreaterThan(0);
+    expect(svc.getStore().readDoc('proj:demo', 'decisions/local-db.md')?.appearances).toBe(1);
+    svc.close();
+  });
+
+  it('getHotSnapshot 内存缓存命中并在内部写入或磁盘外部修改后自动失效', () => {
+    const dir = makeTempDir('enso-snap-cache-');
+    const store = new MemoryV2Store(dir);
+    store.writeDoc({
+      spaceId: 'global',
+      relPath: 'profile.md',
+      title: '用户画像',
+      body: '偏好简洁中文回复。',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+
+    const snap1 = store.getHotSnapshot([{ spaceId: 'global', label: 'Global' }]);
+    const snap2 = store.getHotSnapshot([{ spaceId: 'global', label: 'Global' }]);
+    expect(snap1.text).toContain('偏好简洁中文回复');
+    // 命中缓存直接返回同一引用对象
+    expect(snap2).toBe(snap1);
+
+    // 内部写入立即失效缓存
+    store.writeDoc({
+      spaceId: 'global',
+      relPath: 'profile.md',
+      title: '用户画像',
+      body: '偏好简洁中文回复，代码审查注重边界条件。',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+    const snap3 = store.getHotSnapshot([{ spaceId: 'global', label: 'Global' }]);
+    expect(snap3.text).toContain('边界条件');
+
+    // 外部编辑器直接改盘 -> stat mtime/size 变更自动失效缓存
+    const profilePath = path.join(dir, 'global', 'profile.md');
+    fs.writeFileSync(
+      profilePath,
+      '---\ntitle: "用户画像"\nabstract: "外部更新"\nkeywords: ["画像"]\nsource: user_stated\ncreated_at: "2026-11-01T00:00:00.000Z"\nupdated_at: "2026-12-01T00:00:00.000Z"\n---\n\n外部编辑器更新的新规则：优先复用现有工具函数。\n',
+      'utf8'
+    );
+    const snap4 = store.getHotSnapshot([{ spaceId: 'global', label: 'Global' }]);
+    expect(snap4.text).toContain('优先复用现有工具函数');
     store.close();
   });
 });

@@ -21,11 +21,13 @@ export const MEMORY_V2_MAX_INDEX_LINES = 120;
 export const MEMORY_V2_MAX_SNAPSHOT_LINES = 150;
 export const MEMORY_V2_MAX_ABSTRACT_CHARS = 160;
 export const MEMORY_V2_MAX_KEYWORDS = 8;
+export const MEMORY_V2_MAX_ALIASES = 8;
 
 export interface MemoryV2Frontmatter {
   title: string;
   abstract: string;
   keywords: string[];
+  aliases?: string[];
   source: MemoryV2Source;
   createdAt: string;
   updatedAt: string;
@@ -42,6 +44,8 @@ export interface MemoryV2Doc {
   title: string;
   abstract: string;
   keywords: string[];
+  /** 可选同义词/双语/缩写别名，并入 FTS keywords 通道零成本召回 */
+  aliases?: string[];
   /** 从正文提取的站内 Wiki 互链（`[[target]]` 或 `[label](target.md)`） */
   links?: string[];
   body: string;
@@ -50,6 +54,8 @@ export interface MemoryV2Doc {
   updatedAt: string;
   derivedFrom?: string[];
   usageCount: number;
+  /** 在 memory_search 中被返回的累计次数（避免仅检索即用的高价值笔记被误判冷记忆） */
+  appearances?: number;
   lastUsedAt: string | null;
 }
 
@@ -65,6 +71,10 @@ export interface MemoryV2SearchHit {
   source: MemoryV2Source;
   updatedAt: string;
   score: number;
+  /** 该命中文档在同空间内存在的一跳 Wiki 关联路径（出链 + 反链） */
+  relatedPaths?: string[];
+  /** 若该命中通过一跳 Wiki 互链扩展召回，标记来源文档 relPath */
+  linkedFrom?: string;
 }
 
 export type MemoryV2SpaceSortMode = 'activity' | 'recent' | 'docs';
@@ -87,12 +97,14 @@ export interface MemoryV2SpaceSummary {
     title: string;
     abstract: string;
     keywords?: string[];
+    aliases?: string[];
     links?: string[];
     source: MemoryV2Source;
     createdAt?: string;
     updatedAt: string;
     lastUsedAt?: string | null;
     usageCount: number;
+    appearances?: number;
     derivedFrom?: string[];
   }[];
 }
@@ -411,15 +423,26 @@ export function serializeMemoryMarkdown(frontmatter: MemoryV2Frontmatter, body: 
     0,
     MEMORY_V2_MAX_KEYWORDS
   );
+  const aliases = frontmatter.aliases
+    ? [...new Set(frontmatter.aliases.map((a) => a.trim()).filter(Boolean))].slice(
+        0,
+        MEMORY_V2_MAX_ALIASES
+      )
+    : [];
   const lines = [
     '---',
     `title: ${quoteYaml(frontmatter.title)}`,
     `abstract: ${quoteYaml(frontmatter.abstract)}`,
     `keywords: ${JSON.stringify(keywords)}`,
+  ];
+  if (aliases.length > 0) {
+    lines.push(`aliases: ${JSON.stringify(aliases)}`);
+  }
+  lines.push(
     `source: ${frontmatter.source}`,
     `created_at: ${quoteYaml(frontmatter.createdAt)}`,
-    `updated_at: ${quoteYaml(frontmatter.updatedAt)}`,
-  ];
+    `updated_at: ${quoteYaml(frontmatter.updatedAt)}`
+  );
   if (frontmatter.derivedFrom && frontmatter.derivedFrom.length > 0) {
     lines.push(`derived_from: ${JSON.stringify([...new Set(frontmatter.derivedFrom)])}`);
   }
@@ -458,6 +481,7 @@ export function parseMemoryMarkdown(
   const title = unquoteYaml(kv.get('title') ?? '') || deriveTitleFromBody(body, fallbackRelPath);
   const abstract = unquoteYaml(kv.get('abstract') ?? '') || deriveAbstractFromBody(body, title);
   const keywords = parseYamlStringArray(kv.get('keywords') ?? '').slice(0, MEMORY_V2_MAX_KEYWORDS);
+  const aliases = parseYamlStringArray(kv.get('aliases') ?? '').slice(0, MEMORY_V2_MAX_ALIASES);
   const rawSource = unquoteYaml(kv.get('source') ?? '');
   const source: MemoryV2Source = isMemoryV2Source(rawSource) ? rawSource : 'observed';
   const createdAt = unquoteYaml(kv.get('created_at') ?? '') || fallbackNow;
@@ -469,6 +493,7 @@ export function parseMemoryMarkdown(
       title,
       abstract,
       keywords,
+      ...(aliases.length > 0 ? { aliases } : {}),
       source,
       createdAt,
       updatedAt,
@@ -492,7 +517,7 @@ const SECTION_LABELS: Record<MemoryV2Category, string> = {
 
 export type IndexDocEntry = Pick<
   MemoryV2Doc,
-  'relPath' | 'category' | 'title' | 'abstract' | 'updatedAt' | 'usageCount'
+  'relPath' | 'category' | 'title' | 'abstract' | 'updatedAt' | 'usageCount' | 'appearances'
 >;
 
 /**
@@ -538,7 +563,7 @@ export function renderIndexMarkdown(
     if (list.length === 0) continue;
     list.sort(
       (a, b) =>
-        b.usageCount - a.usageCount ||
+        b.usageCount + (b.appearances ?? 0) - (a.usageCount + (a.appearances ?? 0)) ||
         (b.updatedAt > a.updatedAt ? 1 : b.updatedAt < a.updatedAt ? -1 : 0) ||
         a.relPath.localeCompare(b.relPath)
     );
@@ -575,8 +600,9 @@ export interface SnapshotSpaceInput {
 export function estimateTextTokens(text: string): number {
   let cjk = 0;
   let other = 0;
-  for (const ch of text) {
-    if (/[\u3400-\u9fff]/.test(ch)) cjk += 1;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x3400 && code <= 0x9fff) cjk += 1;
     else other += 1;
   }
   return Math.ceil(cjk / 1.5 + other / 4);
@@ -655,7 +681,12 @@ export interface SpaceActivityMetrics {
  * - 热度加权：累计命中数占主权重（log1p * 1.4），文档基数微权（log1p * 0.35）防止僵尸大空间霸榜。
  */
 export function computeSpaceActivity(
-  docs: readonly { usageCount?: number; lastUsedAt?: string | null; updatedAt?: string }[],
+  docs: readonly {
+    usageCount?: number;
+    appearances?: number;
+    lastUsedAt?: string | null;
+    updatedAt?: string;
+  }[],
   nowMs: number = Date.now()
 ): SpaceActivityMetrics {
   let totalUsage = 0;
@@ -663,7 +694,7 @@ export function computeSpaceActivity(
   let lastActiveAt: string | null = null;
 
   for (const d of docs) {
-    totalUsage += Math.max(0, d.usageCount ?? 0);
+    totalUsage += Math.max(0, d.usageCount ?? 0) + Math.max(0, d.appearances ?? 0);
     for (const ts of [d.lastUsedAt, d.updatedAt]) {
       if (!ts) continue;
       const ms = Date.parse(ts);

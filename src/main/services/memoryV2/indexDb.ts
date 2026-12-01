@@ -9,7 +9,7 @@ import Database from 'better-sqlite3';
  * - Markdown 文件才是唯一权威源；本库只存可 100ms 无损重建的 FTS5 索引 + 后台运行态（游标/锁/Tombstone/Diff/引用统计）。
  * - 零 sqlite-vec、零向量 BLOB、零 KG 实体与关系表。
  */
-export const MEMORY_V2_INDEX_SCHEMA_VERSION = 3;
+export const MEMORY_V2_INDEX_SCHEMA_VERSION = 4;
 
 export function openMemoryV2IndexDb(dbPath: string): Database.Database {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -30,6 +30,7 @@ export function openMemoryV2IndexDb(dbPath: string): Database.Database {
           title         TEXT NOT NULL,
           abstract      TEXT NOT NULL,
           keywords_json TEXT NOT NULL DEFAULT '[]',
+          aliases_json  TEXT NOT NULL DEFAULT '[]',
           links_json    TEXT NOT NULL DEFAULT '[]',
           body          TEXT NOT NULL,
           source        TEXT NOT NULL DEFAULT 'observed',
@@ -38,6 +39,7 @@ export function openMemoryV2IndexDb(dbPath: string): Database.Database {
           created_at    TEXT NOT NULL,
           updated_at    TEXT NOT NULL,
           usage_count   INTEGER NOT NULL DEFAULT 0,
+          appearances   INTEGER NOT NULL DEFAULT 0,
           last_used_at  TEXT
         );
         CREATE INDEX IF NOT EXISTS docs_space ON docs (space_id, category, updated_at DESC);
@@ -122,6 +124,13 @@ export function openMemoryV2IndexDb(dbPath: string): Database.Database {
       );
       if (!docCols.has('links_json')) {
         db.exec("ALTER TABLE docs ADD COLUMN links_json TEXT NOT NULL DEFAULT '[]'");
+      }
+      // v3 -> v4：补齐检索曝光计数 appearances 与同义词别名 aliases_json
+      if (!docCols.has('aliases_json')) {
+        db.exec("ALTER TABLE docs ADD COLUMN aliases_json TEXT NOT NULL DEFAULT '[]'");
+      }
+      if (!docCols.has('appearances')) {
+        db.exec('ALTER TABLE docs ADD COLUMN appearances INTEGER NOT NULL DEFAULT 0');
       }
       db.pragma(`user_version = ${MEMORY_V2_INDEX_SCHEMA_VERSION}`);
     }).immediate();
