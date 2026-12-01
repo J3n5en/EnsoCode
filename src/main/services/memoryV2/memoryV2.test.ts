@@ -363,6 +363,64 @@ describe('Two-Phase Dreaming & Undoable Diff', () => {
     expect(consolidatePrompts).toHaveLength(2);
     store.close();
   });
+
+  it('Stage 1 等模型期间会话被再次标记待整理，新内容在下一轮仍会被提取并与上一段信号一起整合', async () => {
+    const dir = makeTempDir();
+    const store = new MemoryV2Store(dir);
+    const transcript = [
+      { role: 'user' as const, text: '记住：数据库迁移只在周二窗口执行', entryId: 'a1' },
+    ];
+    const readTranscript = async () => [...transcript];
+    const stage1Prompts: string[] = [];
+    const consolidatePrompts: string[] = [];
+    const complete: Complete = async (sys, user) => {
+      if (sys === DREAM_STAGE1_SYSTEM_PROMPT) {
+        stage1Prompts.push(user);
+        if (stage1Prompts.length === 1) {
+          transcript.push({ role: 'user', text: '另外灰度比例上限是 5%', entryId: 'a2' });
+          markSessionPendingDream(store, {
+            sessionId: 'mid',
+            spaceId: 'proj:demo',
+            sessionFile: 'mid.jsonl',
+            lastEntryId: 'a2',
+          });
+          return JSON.stringify({
+            noop: false,
+            rollout_summary: '迁移窗口',
+            raw_memory: '- 数据库迁移只在周二窗口执行',
+          });
+        }
+        return JSON.stringify({
+          noop: false,
+          rollout_summary: '灰度上限',
+          raw_memory: '- 灰度比例上限是 5%',
+        });
+      }
+      consolidatePrompts.push(user);
+      return JSON.stringify({ summary: 'ok', operations: [] });
+    };
+
+    markSessionPendingDream(store, {
+      sessionId: 'mid',
+      spaceId: 'proj:demo',
+      sessionFile: 'mid.jsonl',
+      lastEntryId: 'a1',
+    });
+    await runDreamCycle(store, readTranscript, complete);
+    await runDreamCycle(store, readTranscript, complete);
+
+    expect(stage1Prompts).toHaveLength(2);
+    expect(stage1Prompts[1]).toContain('灰度比例上限是 5%');
+    expect(stage1Prompts[1]).not.toContain('周二窗口');
+    const lastConsolidated = consolidatePrompts.at(-1) ?? '';
+    expect(lastConsolidated).toContain('数据库迁移只在周二窗口执行');
+    expect(lastConsolidated).toContain('灰度比例上限是 5%');
+
+    const third = await runDreamCycle(store, readTranscript, complete);
+    expect(third.sessionsScanned).toBe(0);
+    expect(stage1Prompts).toHaveLength(2);
+    store.close();
+  });
 });
 
 describe('L2 sessionSearch & v1→v2 Migration', () => {

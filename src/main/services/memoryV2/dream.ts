@@ -341,13 +341,26 @@ function recordStage1Cursor(
   parsed: Stage1Output
 ): void {
   const nowIso = new Date().toISOString();
-  // Stage 2 还没消费的上一段增量信号要并进来，否则本轮只含新切片的结果会把它覆盖掉
-  const unconsumed = store.db
+  const current = store.db
     .prepare(
-      `SELECT rollout_summary, raw_memory FROM session_cursors
-       WHERE session_id = ? AND consumed_in_s2 = 0 AND raw_memory IS NOT NULL`
+      `SELECT stage1_status, last_entry_id, rollout_summary, raw_memory, consumed_in_s2
+       FROM session_cursors WHERE session_id = ?`
     )
-    .get(input.sessionId) as { rollout_summary: string | null; raw_memory: string } | undefined;
+    .get(input.sessionId) as
+    | {
+        stage1_status: string;
+        last_entry_id: string | null;
+        rollout_summary: string | null;
+        raw_memory: string | null;
+        consumed_in_s2: number;
+      }
+    | undefined;
+  // Stage 2 还没消费的上一段增量信号要并进来，否则本轮只含新切片的结果会把它覆盖掉
+  const unconsumed =
+    current && current.consumed_in_s2 === 0 && current.raw_memory !== null ? current : undefined;
+  // 等模型期间会话又被标记了更新的游标：保留 pending 与新游标，否则之后的内容要等下一次标记才会被提取
+  const remarked =
+    current?.stage1_status === 'pending' && current.last_entry_id !== (input.lastEntryId ?? null);
   const rawMemory = joinSignals(unconsumed?.raw_memory, parsed.noop ? '' : parsed.rawMemory);
   const rolloutSummary = joinSignals(
     unconsumed?.rollout_summary,
@@ -374,9 +387,9 @@ function recordStage1Cursor(
       input.sessionId,
       input.spaceId,
       input.sessionFile,
-      input.lastEntryId ?? null,
+      remarked ? current.last_entry_id : (input.lastEntryId ?? null),
       input.processedEntryId ?? input.lastEntryId ?? null,
-      noop ? 'noop' : 'done',
+      remarked ? 'pending' : noop ? 'noop' : 'done',
       rolloutSummary || null,
       rawMemory || null,
       noop ? 1 : 0,
