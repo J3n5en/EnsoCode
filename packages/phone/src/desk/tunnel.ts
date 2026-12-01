@@ -17,7 +17,6 @@ import {
   splitRemoteBinaryFrame,
   splitRemoteFrame,
 } from '@enso/pair';
-import { PREFETCH_READ_CHANNELS } from '@shared/remoteDelta';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { type ConnState, PairClient } from '../client';
 import { attachPageLifecycle } from '../pageLifecycle';
@@ -100,15 +99,6 @@ const MAX_PENDING_REHELLOS = 3;
  * 不因慢 git 命令逼迫整个主 slot 反复 rehello，也不让切后台/离线期间的请求无限挂着。
  */
 const BACKGROUND_INVOKE_TIMEOUT_MS = 30_000;
-/**
- * 幂等只读通道：rehello-watch 时换新 req id 重发。宿主按 id 去重，原 id 若已被受理但
- * 回包在切链/切后台时丢失且不在重放窗口里，同 id 重发会被静默吞掉，请求就挂到超时。
- */
-const REKEY_READ_CHANNELS: ReadonlySet<string> = new Set([
-  ...PREFETCH_READ_CHANNELS,
-  IPC_CHANNELS.WORKTREE_BRANCHES,
-  IPC_CHANNELS.AGENT_SNAPSHOT,
-]);
 /** 不阻塞首屏内容可读的低优后台通道：仍在途时不拖住快照遮罩揭开 */
 const BACKGROUND_IDLE_CHANNELS: ReadonlySet<string> = new Set([
   'worktree:list',
@@ -355,7 +345,6 @@ export class DeskTunnel {
           continue;
         }
         if (slot.ready && oldest) oldest.rehellos += 1;
-        if (slot.ready && oldest) this.rekeyStaleReads(slot);
         if (!acked) this.ack();
         acked = true;
         const detail = oldest
@@ -394,16 +383,6 @@ export class DeskTunnel {
     if (active === this.resuming) return;
     this.resuming = active;
     this.link.onResuming?.(active);
-  }
-
-  /** 把挂住的幂等读换成新 id（随后的 hello → resend 会重发），旧 id 的迟到回包被忽略 */
-  private rekeyStaleReads(slot: Slot): void {
-    for (const [id, entry] of [...slot.pending]) {
-      if (!REKEY_READ_CHANNELS.has(entry.message.ch ?? '')) continue;
-      const nextId = ++this.seq;
-      slot.pending.delete(id);
-      slot.pending.set(nextId, { ...entry, message: { ...entry.message, id: nextId } });
-    }
   }
 
   private post(message: RemoteToHost): void {
