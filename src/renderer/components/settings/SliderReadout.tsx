@@ -19,9 +19,12 @@ export function SliderReadout({ text, widest }: { text: string; widest: string }
   );
 }
 
-/** 区间里读数最长的一档（数字位数或负号最多）；读数宽度只取决于位数，与当前值无关 */
+/**
+ * 区间里读数最宽的一档：字符最多的一端；等长时取上界，因为此时只有下界可能带负号，而负号比等宽数字窄
+ * （`-10%` 与 `100%` 等长，`100%` 更宽）
+ */
 export function widestSliderReadout(min: number, max: number, unit: string, step = 1): string {
   const decimals = `${step}`.split('.')[1]?.length ?? 0;
   const ends = [min, max].map((value) => `${value.toFixed(decimals)}${unit}`);
-  return ends[0].length >= ends[1].length ? ends[0] : ends[1];
+  return ends[0].length > ends[1].length ? ends[0] : ends[1];
 }
