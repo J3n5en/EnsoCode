@@ -21,7 +21,9 @@ import {
   getExtensionPlugins,
   setPluginContactBridge,
   setPluginOwnerBindingsProbe,
+  setPluginQuietAudit,
 } from '../services/extensionPlugins';
+import { githubPollAuditDetail } from '../services/extensionPlugins/githubPollQuiet';
 import type { OwnerBindings } from '../services/extensionPlugins/injectTrust';
 import { redactSecrets } from '../services/memory/distill';
 import { broadcastToRenderers, isMainRenderer } from '../services/renderers';
@@ -58,6 +60,7 @@ import { listSchedules, schedulePortsFor } from '../services/secretary/schedules
 import {
   resolveSecretaryRequest,
   type SecretaryContext,
+  secretaryContext,
   secretaryContexts,
   secretaryIdOfConversation,
 } from '../services/secretary/secretaries';
@@ -570,6 +573,20 @@ export function createSecretaryContacts(deps: SecretaryContactDeps): SecretaryCo
         });
         setPluginContactBridge(plugins.handlers);
       }
+      setPluginQuietAudit((entry) => {
+        const secretaryId = secretaryIdOfConversation(entry.sessionId);
+        if (!secretaryId) return false;
+        const ctx = secretaryContext(secretaryId);
+        if (!ctx) return false;
+        appendAudit(ctx.dir, {
+          at: Date.now(),
+          secretaryConversationId: entry.sessionId,
+          op: 'github_poll_quiet',
+          ok: true,
+          detail: githubPollAuditDetail(entry.reason, entry.head, entry.hash),
+        });
+        return true;
+      });
       for (const ctx of secretaryContexts()) await contacts.add(ctx);
     },
 
@@ -577,6 +594,7 @@ export function createSecretaryContacts(deps: SecretaryContactDeps): SecretaryCo
       replyOrigin = null;
       setPluginContactBridge(null);
       setPluginOwnerBindingsProbe(null);
+      setPluginQuietAudit(null);
       plugins?.dispose();
       plugins = null;
       for (const service of services.values()) await service.stop();
