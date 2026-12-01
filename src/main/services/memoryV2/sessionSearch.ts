@@ -10,14 +10,11 @@ const SNIPPET_RADIUS = 160;
 const MAX_CACHE_FILES = 64;
 const MAX_CACHE_TOTAL_CHARS = 16 * 1024 * 1024;
 const MAX_CACHE_SINGLE_FILE_CHARS = 512 * 1024;
+const MAX_DIR_CACHE_ENTRIES = 32;
 
 const LONG_TERM_MEMORY_RE = /<long_term_memory>[\s\S]*?<\/long_term_memory>/g;
 const ISO_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const NON_ASCII_RE = /[^\x20-\x7e]/;
-
-// 2048-bit (256-byte) 2-hash per-file bigram bloom filter: skips non-matching cached files in O(terms) with 0 false negatives.
-const BLOOM_WORDS = 64;
-const BLOOM_MASK = BLOOM_WORDS * 32 - 1;
 
 export interface SearchSessionTranscriptsOptions {
   sessionsDir: string;
@@ -41,13 +38,24 @@ interface CachedMessageEntry {
 
 interface CachedTranscriptFile {
   mtimeMs: number;
+  ctimeMs: number;
   size: number;
   entries: CachedMessageEntry[];
   charCount: number;
   minTsMs: number | null;
   maxTsMs: number | null;
   allHaveTimestamps: boolean;
-  bloom: Uint32Array;
+  /** Per-file inverted index: ASCII word ([a-z0-9]+) and CJK 2-gram -> sorted unique entry indices */
+  tokenIndex: Map<string, number[]>;
+  /** '\0'-delimited unique ASCII words for exact + substring completeness lookup */
+  asciiVocab: string;
+  lastAccessSeq: number;
+}
+
+interface CachedDirListing {
+  dirs: { dirPath: string; mtimeMs: number; ctimeMs: number }[];
+  files: TargetFile[];
+  lastAccessSeq: number;
 }
 
 interface TargetFile {
@@ -55,16 +63,32 @@ interface TargetFile {
   projectId: string | null;
   filePath: string;
   mtimeMs: number;
+  ctimeMs: number;
   size: number;
 }
 
+type TermKind = 'ascii' | 'cjk2' | 'other';
+
 const transcriptCache = new Map<string, CachedTranscriptFile>();
+const dirListingCache = new Map<string, CachedDirListing>();
 let cacheTotalChars = 0;
+let lruAccessSeq = 0;
+
+// Reusable single-threaded scratch buffers for inverted-index entry counting (zero per-query allocs).
+let scratchCounts = new Uint16Array(256);
+let scratchSeenStamp = new Uint32Array(256);
+let scratchStamp = 0;
+const scratchTouched: number[] = [];
+const scratchSinglePostings: (readonly number[])[] = [];
+const scratchMultiPostings: (readonly (readonly number[])[])[] = [];
+const scratchCandidates: number[] = [];
 
 /** 清空会话搜索内存 LRU 缓存（供测试或主动释放内存使用） */
 export function clearSessionSearchCache(): void {
   transcriptCache.clear();
+  dirListingCache.clear();
   cacheTotalChars = 0;
+  lruAccessSeq = 0;
 }
 
 /** 返回当前会话搜索 LRU 缓存统计（供单测验证容量与驱逐边界） */
@@ -75,19 +99,36 @@ export function getSessionSearchCacheStats(): { files: number; totalChars: numbe
 function getCachedFile(
   filePath: string,
   mtimeMs: number,
+  ctimeMs: number,
   size: number
 ): CachedTranscriptFile | null {
   const cached = transcriptCache.get(filePath);
   if (!cached) return null;
-  if (cached.mtimeMs !== mtimeMs || cached.size !== size) {
+  if (cached.mtimeMs !== mtimeMs || cached.ctimeMs !== ctimeMs || cached.size !== size) {
     transcriptCache.delete(filePath);
     cacheTotalChars = Math.max(0, cacheTotalChars - cached.charCount);
     return null;
   }
-  // 刷新 LRU 位置（Map 尾部为最新使用）
-  transcriptCache.delete(filePath);
-  transcriptCache.set(filePath, cached);
+  cached.lastAccessSeq = ++lruAccessSeq;
   return cached;
+}
+
+function evictLeastRecentlyUsedFile(): void {
+  let oldestKey: string | undefined;
+  let oldestSeq = Number.POSITIVE_INFINITY;
+  for (const [k, v] of transcriptCache) {
+    if (v.lastAccessSeq < oldestSeq) {
+      oldestSeq = v.lastAccessSeq;
+      oldestKey = k;
+    }
+  }
+  if (oldestKey !== undefined) {
+    const oldest = transcriptCache.get(oldestKey);
+    transcriptCache.delete(oldestKey);
+    if (oldest) {
+      cacheTotalChars = Math.max(0, cacheTotalChars - oldest.charCount);
+    }
+  }
 }
 
 function putCachedFile(filePath: string, entry: CachedTranscriptFile): void {
@@ -102,53 +143,257 @@ function putCachedFile(filePath: string, entry: CachedTranscriptFile): void {
     (transcriptCache.size >= MAX_CACHE_FILES ||
       cacheTotalChars + entry.charCount > MAX_CACHE_TOTAL_CHARS)
   ) {
-    const oldestKey = transcriptCache.keys().next().value;
-    if (oldestKey === undefined) break;
-    const oldest = transcriptCache.get(oldestKey);
-    transcriptCache.delete(oldestKey);
-    if (oldest) {
-      cacheTotalChars = Math.max(0, cacheTotalChars - oldest.charCount);
-    }
+    evictLeastRecentlyUsedFile();
   }
+  entry.lastAccessSeq = ++lruAccessSeq;
   transcriptCache.set(filePath, entry);
   cacheTotalChars += entry.charCount;
 }
 
-function addTextToBloom(bloom: Uint32Array, lowerText: string): void {
-  for (let i = 0; i + 1 < lowerText.length; i++) {
-    const c0 = lowerText.charCodeAt(i);
-    const c1 = lowerText.charCodeAt(i + 1);
-    const h1 = ((c0 * 31 + c1) ^ (c0 >>> 3)) & BLOOM_MASK;
-    const h2 = ((c0 * 131 + c1 * 17) ^ (c1 >>> 2)) & BLOOM_MASK;
-    bloom[h1 >>> 5] |= 1 << (h1 & 31);
-    bloom[h2 >>> 5] |= 1 << (h2 & 31);
+function isAsciiLower(c: number): boolean {
+  return c >= 97 && c <= 122;
+}
+
+function isAsciiAlnum(c: number): boolean {
+  return (c >= 97 && c <= 122) || (c >= 48 && c <= 57);
+}
+
+function isCjk(c: number): boolean {
+  return c >= 0x3400 && c <= 0x9fff;
+}
+
+function classifyTerm(term: string): TermKind {
+  const len = term.length;
+  if (len === 2 && isCjk(term.charCodeAt(0)) && isCjk(term.charCodeAt(1))) {
+    return 'cjk2';
+  }
+  if (len < 2) return 'other';
+  let hasLetter = false;
+  for (let i = 0; i < len; i++) {
+    const c = term.charCodeAt(i);
+    if (!isAsciiAlnum(c)) return 'other';
+    if (!hasLetter && isAsciiLower(c)) hasLetter = true;
+  }
+  return hasLetter || len >= 4 ? 'ascii' : 'other';
+}
+
+function indexEntryTokens(
+  entryIdx: number,
+  lowerText: string,
+  tokenIndex: Map<string, number[]>,
+  asciiWords: string[]
+): void {
+  const len = lowerText.length;
+  let i = 0;
+  while (i < len) {
+    const c = lowerText.charCodeAt(i);
+    if (isAsciiAlnum(c)) {
+      const start = i;
+      let hasLetter = isAsciiLower(c);
+      i += 1;
+      while (i < len) {
+        const nc = lowerText.charCodeAt(i);
+        if (!isAsciiAlnum(nc)) break;
+        if (!hasLetter && isAsciiLower(nc)) hasLetter = true;
+        i += 1;
+      }
+      const wLen = i - start;
+      if ((hasLetter && wLen >= 2) || (!hasLetter && wLen >= 4)) {
+        const w = lowerText.slice(start, i);
+        const list = tokenIndex.get(w);
+        if (list === undefined) {
+          tokenIndex.set(w, [entryIdx]);
+          asciiWords.push(w);
+        } else if (list[list.length - 1] !== entryIdx) {
+          list.push(entryIdx);
+        }
+      }
+      continue;
+    }
+
+    if (isCjk(c)) {
+      const start = i;
+      i += 1;
+      while (i < len && isCjk(lowerText.charCodeAt(i))) i += 1;
+      for (let k = start; k + 1 < i; k++) {
+        const bg = lowerText.slice(k, k + 2);
+        const list = tokenIndex.get(bg);
+        if (list === undefined) {
+          tokenIndex.set(bg, [entryIdx]);
+        } else if (list[list.length - 1] !== entryIdx) {
+          list.push(entryIdx);
+        }
+      }
+      continue;
+    }
+
+    i += 1;
   }
 }
 
-function bloomMayContainTerm(bloom: Uint32Array, term: string): boolean {
-  if (term.length < 2) return true;
-  for (let i = 0; i + 1 < term.length; i++) {
-    const c0 = term.charCodeAt(i);
-    const c1 = term.charCodeAt(i + 1);
-    const h1 = ((c0 * 31 + c1) ^ (c0 >>> 3)) & BLOOM_MASK;
-    if ((bloom[h1 >>> 5] & (1 << (h1 & 31))) === 0) return false;
-    const h2 = ((c0 * 131 + c1 * 17) ^ (c1 >>> 2)) & BLOOM_MASK;
-    if ((bloom[h2 >>> 5] & (1 << (h2 & 31))) === 0) return false;
-  }
-  return true;
+function ensureScratchCapacity(size: number): void {
+  if (scratchCounts.length >= size) return;
+  let next = scratchCounts.length;
+  while (next < size) next *= 2;
+  scratchCounts = new Uint16Array(next);
+  scratchSeenStamp = new Uint32Array(next);
+  scratchStamp = 0;
 }
 
-function bloomMayMatchFile(bloom: Uint32Array, terms: readonly string[]): boolean {
-  // Aligns with passesRelevanceGate: queries with >= 4 terms require >= 2 matching terms.
-  const minNeeded = terms.length >= 4 ? 2 : 1;
-  let matched = 0;
-  for (let i = 0; i < terms.length; i++) {
-    if (bloomMayContainTerm(bloom, terms[i])) {
-      matched += 1;
-      if (matched >= minNeeded) return true;
+function nextScratchStamp(): number {
+  scratchStamp += 1;
+  if (scratchStamp >= 0xffffffff) {
+    scratchSeenStamp.fill(0);
+    scratchStamp = 1;
+  }
+  return scratchStamp;
+}
+
+function collectSubstringWordPostings(
+  cached: CachedTranscriptFile,
+  term: string,
+  firstPos: number
+): (readonly number[])[] {
+  const vocab = cached.asciiVocab;
+  const lists: (readonly number[])[] = [];
+  let pos = firstPos;
+  let lastWordEnd = -1;
+  while (pos >= 0) {
+    let wordStart = pos;
+    while (wordStart > 0 && vocab.charCodeAt(wordStart - 1) !== 0) wordStart -= 1;
+    let wordEnd = pos + term.length;
+    while (wordEnd < vocab.length && vocab.charCodeAt(wordEnd) !== 0) wordEnd += 1;
+    if (wordEnd > lastWordEnd) {
+      lastWordEnd = wordEnd;
+      const word = vocab.slice(wordStart, wordEnd);
+      const list = cached.tokenIndex.get(word);
+      if (list) lists.push(list);
+    }
+    pos = vocab.indexOf(term, wordEnd + 1);
+  }
+  return lists;
+}
+
+function computeMinMatchedTerms(termCount: number): number {
+  if (termCount < 4) return 1;
+  let needed = 2;
+  while (needed / termCount < 0.22) {
+    needed += 1;
+  }
+  return needed;
+}
+
+/**
+ * Resolve exact candidate entry indices in a cached transcript file via its inverted token index.
+ * Returns null if no entries can pass the relevance gate; otherwise writes sorted indices into `out`.
+ */
+function findCandidateEntries(
+  cached: CachedTranscriptFile,
+  terms: readonly string[],
+  termKinds: readonly TermKind[],
+  minMatchedTerms: number,
+  out: number[]
+): boolean {
+  out.length = 0;
+  scratchSinglePostings.length = 0;
+  scratchMultiPostings.length = 0;
+
+  const totalTerms = terms.length;
+  for (let i = 0; i < totalTerms; i++) {
+    const term = terms[i];
+    if (termKinds[i] === 'cjk2') {
+      const list = cached.tokenIndex.get(term);
+      if (list !== undefined) {
+        scratchSinglePostings.push(list);
+      }
+    } else {
+      const vocab = cached.asciiVocab;
+      const pos = vocab.indexOf(term);
+      if (pos >= 0) {
+        const exactEnd = pos + term.length;
+        if (
+          vocab.charCodeAt(pos - 1) === 0 &&
+          vocab.charCodeAt(exactEnd) === 0 &&
+          vocab.indexOf(term, exactEnd) < 0
+        ) {
+          const list = cached.tokenIndex.get(term);
+          if (list !== undefined) {
+            scratchSinglePostings.push(list);
+          }
+        } else {
+          const lists = collectSubstringWordPostings(cached, term, pos);
+          if (lists.length === 1) {
+            scratchSinglePostings.push(lists[0]);
+          } else if (lists.length > 1) {
+            scratchMultiPostings.push(lists);
+          }
+        }
+      }
+    }
+
+    const matchedSoFar = scratchSinglePostings.length + scratchMultiPostings.length;
+    const remaining = totalTerms - 1 - i;
+    if (matchedSoFar + remaining < minMatchedTerms) {
+      return false;
     }
   }
-  return false;
+
+  const singleLen = scratchSinglePostings.length;
+  const multiLen = scratchMultiPostings.length;
+  if (singleLen + multiLen < minMatchedTerms) return false;
+
+  // Fast path: only one posting list matched and minMatchedTerms === 1 (already sorted & unique)
+  if (minMatchedTerms === 1 && singleLen === 1 && multiLen === 0) {
+    const onlyList = scratchSinglePostings[0];
+    for (let j = 0; j < onlyList.length; j++) {
+      out.push(onlyList[j]);
+    }
+    return out.length > 0;
+  }
+
+  ensureScratchCapacity(cached.entries.length);
+  scratchTouched.length = 0;
+
+  for (let i = 0; i < singleLen; i++) {
+    const list = scratchSinglePostings[i];
+    for (let j = 0; j < list.length; j++) {
+      const idx = list[j];
+      const prev = scratchCounts[idx];
+      if (prev === 0) scratchTouched.push(idx);
+      scratchCounts[idx] = prev + 1;
+    }
+  }
+
+  for (let i = 0; i < multiLen; i++) {
+    const lists = scratchMultiPostings[i];
+    const stamp = nextScratchStamp();
+    for (let k = 0; k < lists.length; k++) {
+      const list = lists[k];
+      for (let j = 0; j < list.length; j++) {
+        const idx = list[j];
+        if (scratchSeenStamp[idx] === stamp) continue;
+        scratchSeenStamp[idx] = stamp;
+        const prev = scratchCounts[idx];
+        if (prev === 0) scratchTouched.push(idx);
+        scratchCounts[idx] = prev + 1;
+      }
+    }
+  }
+
+  for (let j = 0; j < scratchTouched.length; j++) {
+    const idx = scratchTouched[j];
+    const count = scratchCounts[idx];
+    scratchCounts[idx] = 0;
+    if (count >= minMatchedTerms) {
+      out.push(idx);
+    }
+  }
+  scratchTouched.length = 0;
+
+  if (out.length > 1) {
+    out.sort((a, b) => a - b);
+  }
+  return out.length > 0;
 }
 
 function parseTimeBound(raw: string | undefined, bound: 'after' | 'before'): number | undefined {
@@ -230,10 +475,12 @@ function extractEntryFromJsonlLine(line: string): CachedMessageEntry | null {
 function parseTranscriptFileForCache(
   raw: string,
   mtimeMs: number,
+  ctimeMs: number,
   size: number
 ): CachedTranscriptFile {
   const entries: CachedMessageEntry[] = [];
-  const bloom = new Uint32Array(BLOOM_WORDS);
+  const tokenIndex = new Map<string, number[]>();
+  const asciiWords: string[] = [];
   let charCount = 0;
   let minTsMs: number | null = null;
   let maxTsMs: number | null = null;
@@ -249,9 +496,10 @@ function parseTranscriptFileForCache(
     const entry = extractEntryFromJsonlLine(line);
     if (!entry) continue;
 
+    const entryIdx = entries.length;
     entries.push(entry);
     charCount += entry.text.length + entry.lowerText.length;
-    addTextToBloom(bloom, entry.lowerText);
+    indexEntryTokens(entryIdx, entry.lowerText, tokenIndex, asciiWords);
     if (entry.timestampMs !== null) {
       if (minTsMs === null || entry.timestampMs < minTsMs) minTsMs = entry.timestampMs;
       if (maxTsMs === null || entry.timestampMs > maxTsMs) maxTsMs = entry.timestampMs;
@@ -260,15 +508,20 @@ function parseTranscriptFileForCache(
     }
   }
 
+  const asciiVocab = asciiWords.length > 0 ? `\0${asciiWords.join('\0')}\0` : '';
+
   return {
     mtimeMs,
+    ctimeMs,
     size,
     entries,
     charCount,
     minTsMs,
     maxTsMs,
     allHaveTimestamps: entries.length > 0 && allHaveTimestamps,
-    bloom,
+    tokenIndex,
+    asciiVocab,
+    lastAccessSeq: 0,
   };
 }
 
@@ -311,12 +564,104 @@ function lineMayMatchAnyTerm(
   return false;
 }
 
-function collectRecentJsonlFiles(
-  rootDir: string,
+function putDirListingCache(rootDir: string, entry: CachedDirListing): void {
+  dirListingCache.delete(rootDir);
+  while (dirListingCache.size >= MAX_DIR_CACHE_ENTRIES) {
+    let oldestKey: string | undefined;
+    let oldestSeq = Number.POSITIVE_INFINITY;
+    for (const [k, v] of dirListingCache) {
+      if (v.lastAccessSeq < oldestSeq) {
+        oldestSeq = v.lastAccessSeq;
+        oldestKey = k;
+      }
+    }
+    if (oldestKey === undefined) break;
+    dirListingCache.delete(oldestKey);
+  }
+  entry.lastAccessSeq = ++lruAccessSeq;
+  dirListingCache.set(rootDir, entry);
+}
+
+function buildTargetsFromListing(
+  files: readonly TargetFile[],
   afterMs: number | undefined
-): { file: string; mtimeMs: number; size: number }[] {
-  if (!fs.existsSync(rootDir)) return [];
-  const found: { file: string; mtimeMs: number; size: number }[] = [];
+): TargetFile[] {
+  const targets: TargetFile[] = [];
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    // files is sorted by mtimeMs DESC, so once mtimeMs < afterMs no later file can pass
+    if (afterMs !== undefined && f.mtimeMs < afterMs) break;
+    if (f.size === 0 || f.size > MAX_FILE_BYTES) continue;
+    targets.push(f);
+    if (targets.length >= MAX_FILES_SCANNED) break;
+  }
+  return targets;
+}
+
+function tryReuseDirListing(rootDir: string): CachedDirListing | null {
+  const cached = dirListingCache.get(rootDir);
+  if (!cached) return null;
+
+  for (let i = 0; i < cached.dirs.length; i++) {
+    const d = cached.dirs[i];
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(d.dirPath);
+    } catch {
+      dirListingCache.delete(rootDir);
+      return null;
+    }
+    if (!st.isDirectory() || st.mtimeMs !== d.mtimeMs || st.ctimeMs !== d.ctimeMs) {
+      dirListingCache.delete(rootDir);
+      return null;
+    }
+  }
+
+  // Re-stat each file so in-place edits (which do not change parent dir mtime on POSIX) invalidate immediately.
+  let orderDirty = false;
+  for (let i = 0; i < cached.files.length; i++) {
+    const f = cached.files[i];
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(f.filePath);
+    } catch {
+      dirListingCache.delete(rootDir);
+      return null;
+    }
+    if (st.mtimeMs !== f.mtimeMs) {
+      f.mtimeMs = st.mtimeMs;
+      orderDirty = true;
+    }
+    f.ctimeMs = st.ctimeMs;
+    f.size = st.size;
+  }
+  if (orderDirty) {
+    cached.files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  }
+
+  cached.lastAccessSeq = ++lruAccessSeq;
+  return cached;
+}
+
+function collectRecentJsonlTargets(rootDir: string, afterMs: number | undefined): TargetFile[] {
+  const reused = tryReuseDirListing(rootDir);
+  if (reused) {
+    return buildTargetsFromListing(reused.files, afterMs);
+  }
+
+  let rootStat: fs.Stats;
+  try {
+    rootStat = fs.statSync(rootDir);
+  } catch {
+    dirListingCache.delete(rootDir);
+    return [];
+  }
+  if (!rootStat.isDirectory()) return [];
+
+  const dirs: CachedDirListing['dirs'] = [
+    { dirPath: rootDir, mtimeMs: rootStat.mtimeMs, ctimeMs: rootStat.ctimeMs },
+  ];
+  const files: TargetFile[] = [];
   const stack = [rootDir];
   while (stack.length > 0) {
     const cur = stack.pop()!;
@@ -330,20 +675,32 @@ function collectRecentJsonlFiles(
       if (entry.name.startsWith('.')) continue;
       const full = path.join(cur, entry.name);
       if (entry.isDirectory()) {
-        stack.push(full);
+        try {
+          const st = fs.statSync(full);
+          if (st.isDirectory()) {
+            dirs.push({ dirPath: full, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs });
+            stack.push(full);
+          }
+        } catch {}
       } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
         try {
           const st = fs.statSync(full);
-          if (st.size === 0 || st.size > MAX_FILE_BYTES) continue;
-          // 时间剪枝：文件最后修改时间早于 afterMs 时直接跳过，避免读盘
-          if (afterMs !== undefined && st.mtimeMs < afterMs) continue;
-          found.push({ file: full, mtimeMs: st.mtimeMs, size: st.size });
+          files.push({
+            filePath: full,
+            sessionId: entry.name.slice(0, -6),
+            projectId: null,
+            mtimeMs: st.mtimeMs,
+            ctimeMs: st.ctimeMs,
+            size: st.size,
+          });
         } catch {}
       }
     }
   }
-  found.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  return found.slice(0, MAX_FILES_SCANNED);
+  files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const listing: CachedDirListing = { dirs, files, lastAccessSeq: 0 };
+  putDirListingCache(rootDir, listing);
+  return buildTargetsFromListing(files, afterMs);
 }
 
 function resolveAllowedTargets(
@@ -369,6 +726,7 @@ function resolveAllowedTargets(
       projectId: f.projectId,
       filePath: resolved,
       mtimeMs: st.mtimeMs,
+      ctimeMs: st.ctimeMs,
       size: st.size,
     });
   }
@@ -396,34 +754,33 @@ export function searchSessionTranscripts(
 
   const targets: TargetFile[] = opts.allowedFiles
     ? resolveAllowedTargets(root, opts.allowedFiles, afterMs)
-    : collectRecentJsonlFiles(root, afterMs).map((f) => ({
-        sessionId: path.basename(f.file, '.jsonl'),
-        projectId: null,
-        filePath: f.file,
-        mtimeMs: f.mtimeMs,
-        size: f.size,
-      }));
+    : collectRecentJsonlTargets(root, afterMs);
 
   const terms = parsed.substantiveTerms;
+  const termKinds: TermKind[] = new Array(terms.length);
+  let hasOtherTerm = false;
+  for (let i = 0; i < terms.length; i++) {
+    const kind = classifyTerm(terms[i]);
+    termKinds[i] = kind;
+    if (kind === 'other') hasOtherTerm = true;
+  }
+  const minMatchedTerms = computeMinMatchedTerms(terms.length);
   const hasNonAsciiTerm = terms.some((t) => NON_ASCII_RE.test(t));
   const scored: { target: TargetFile; entry: CachedMessageEntry; score: number }[] = [];
 
-  const scoreEntries = (target: TargetFile, entries: readonly CachedMessageEntry[]) => {
-    for (let i = 0; i < entries.length; i++) {
-      const entry = entries[i];
-      if (!matchesTimeWindow(entry.timestampMs, target.mtimeMs, afterMs, beforeMs)) continue;
-      const gate = passesRelevanceGate(terms, entry.lowerText);
-      if (!gate.pass) continue;
-      scored.push({
-        target,
-        entry,
-        score: gate.coverage * 10 + gate.matchedCount + (entry.role === 'user' ? 0.5 : 0),
-      });
-    }
+  const scoreEntry = (target: TargetFile, entry: CachedMessageEntry) => {
+    if (!matchesTimeWindow(entry.timestampMs, target.mtimeMs, afterMs, beforeMs)) return;
+    const gate = passesRelevanceGate(terms, entry.lowerText);
+    if (!gate.pass) return;
+    scored.push({
+      target,
+      entry,
+      score: gate.coverage * 10 + gate.matchedCount + (entry.role === 'user' ? 0.5 : 0),
+    });
   };
 
   for (const target of targets) {
-    let cached = getCachedFile(target.filePath, target.mtimeMs, target.size);
+    let cached = getCachedFile(target.filePath, target.mtimeMs, target.ctimeMs, target.size);
     if (!cached) {
       let raw: string;
       try {
@@ -445,19 +802,12 @@ export function searchSessionTranscripts(
           if (!lineMayMatchAnyTerm(line, terms, hasNonAsciiTerm)) continue;
           const entry = extractEntryFromJsonlLine(line);
           if (!entry) continue;
-          if (!matchesTimeWindow(entry.timestampMs, target.mtimeMs, afterMs, beforeMs)) continue;
-          const gate = passesRelevanceGate(terms, entry.lowerText);
-          if (!gate.pass) continue;
-          scored.push({
-            target,
-            entry,
-            score: gate.coverage * 10 + gate.matchedCount + (entry.role === 'user' ? 0.5 : 0),
-          });
+          scoreEntry(target, entry);
         }
         continue;
       }
 
-      cached = parseTranscriptFileForCache(raw, target.mtimeMs, target.size);
+      cached = parseTranscriptFileForCache(raw, target.mtimeMs, target.ctimeMs, target.size);
       putCachedFile(target.filePath, cached);
     }
 
@@ -466,9 +816,20 @@ export function searchSessionTranscripts(
       if (beforeMs !== undefined && cached.minTsMs !== null && cached.minTsMs > beforeMs) continue;
       if (afterMs !== undefined && cached.maxTsMs !== null && cached.maxTsMs < afterMs) continue;
     }
-    if (!bloomMayMatchFile(cached.bloom, terms)) continue;
 
-    scoreEntries(target, cached.entries);
+    if (hasOtherTerm) {
+      for (let i = 0; i < cached.entries.length; i++) {
+        scoreEntry(target, cached.entries[i]);
+      }
+      continue;
+    }
+
+    if (!findCandidateEntries(cached, terms, termKinds, minMatchedTerms, scratchCandidates)) {
+      continue;
+    }
+    for (let i = 0; i < scratchCandidates.length; i++) {
+      scoreEntry(target, cached.entries[scratchCandidates[i]]);
+    }
   }
 
   scored.sort((a, b) => b.score - a.score);

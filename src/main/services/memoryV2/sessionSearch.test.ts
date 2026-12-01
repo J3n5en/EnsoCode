@@ -395,7 +395,8 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
       writeJsonl(path.join(dir, `sess-${f}.jsonl`), entries);
     }
 
-    // Cold call warms the 40-file LRU cache
+    // Cold call warms the 40-file LRU cache and directory listing cache
+    const readdirSpy = vi.spyOn(fs, 'readdirSync');
     const coldHits = searchSessionTranscripts({
       sessionsDir: dir,
       query: 'Developer ID 公证超时',
@@ -403,8 +404,9 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
     expect(coldHits).toHaveLength(1);
     expect(coldHits[0].entryId).toBe('needle-1');
     expect(getSessionSearchCacheStats().files).toBe(40);
+    expect(readdirSpy).toHaveBeenCalledTimes(1);
 
-    // Measure 10 warm runs
+    // Measure 10 warm runs (0 readdirSync calls when directory mtime is unchanged)
     const warmSamples: number[] = [];
     for (let r = 0; r < 10; r++) {
       const t0 = performance.now();
@@ -415,8 +417,132 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
       warmSamples.push(performance.now() - t0);
       expect(hits).toHaveLength(1);
     }
+    expect(readdirSpy).toHaveBeenCalledTimes(1);
     warmSamples.sort((a, b) => a - b);
     const p50Ms = warmSamples[Math.floor(warmSamples.length / 2)];
     expect(p50Ms).toBeLessThan(10);
+  });
+
+  it('inverted token index matches exact tokens, ASCII substrings, CJK 2-grams, and single-CJK fallback identically', () => {
+    const dir = makeTempDir();
+    const sessFile = path.join(dir, 'index-exactness.jsonl');
+    writeJsonl(sessFile, [
+      {
+        id: 'sub-1',
+        type: 'message',
+        timestamp: '2026-11-25T10:00:00.000Z',
+        message: {
+          role: 'user',
+          content: 'WebSocket auto-reconnecting handler fixed MaxListenersExceededWarning leak.',
+        },
+      },
+      {
+        id: 'cjk-1',
+        type: 'message',
+        timestamp: '2026-11-25T10:05:00.000Z',
+        message: {
+          role: 'assistant',
+          content: '通过 SQLite 会话锁与 WAL 模式避免了并发写冲突。',
+        },
+      },
+      {
+        id: 'noise-1',
+        type: 'message',
+        timestamp: '2026-11-25T10:10:00.000Z',
+        message: {
+          role: 'assistant',
+          content: 'Routine formatting pass with Biome on unrelated renderer utilities.',
+        },
+      },
+    ]);
+
+    // Substring inside longer ASCII token ("connect" inside "reconnecting", "socket" inside "websocket")
+    const subHits = searchSessionTranscripts({ sessionsDir: dir, query: 'socket connect' });
+    expect(subHits.map((h) => h.entryId)).toEqual(['sub-1']);
+
+    // Mixed ASCII + CJK 2-gram query on warm cache
+    const mixedHits = searchSessionTranscripts({ sessionsDir: dir, query: 'SQLite 会话锁 并发写' });
+    expect(mixedHits.map((h) => h.entryId)).toEqual(['cjk-1']);
+
+    // Single CJK character fallback (<= 2 char query)
+    const singleCjkHits = searchSessionTranscripts({ sessionsDir: dir, query: '锁' });
+    expect(singleCjkHits.map((h) => h.entryId)).toEqual(['cjk-1']);
+
+    // Negative query returns 0 hits
+    expect(
+      searchSessionTranscripts({
+        sessionsDir: dir,
+        query: 'Kepler exoplanet transit photometry',
+      })
+    ).toEqual([]);
+  });
+
+  it('immediately invalidates cached transcript on in-place file edits without dir mtime changes', () => {
+    const dir = makeTempDir();
+    const sessFile = path.join(dir, 'inplace-session.jsonl');
+    writeJsonl(
+      sessFile,
+      [
+        {
+          id: 'orig-1',
+          type: 'message',
+          timestamp: '2026-11-25T10:00:00.000Z',
+          message: { role: 'user', content: 'Initial anchor alphaoriginalmarker' },
+        },
+      ],
+      '2026-11-25T10:00:00.000Z'
+    );
+
+    const readdirSpy = vi.spyOn(fs, 'readdirSync');
+    const readSpy = vi.spyOn(fs, 'readFileSync');
+
+    // Warm both directory listing cache and transcript cache
+    expect(
+      searchSessionTranscripts({ sessionsDir: dir, query: 'alphaoriginalmarker' }).map(
+        (h) => h.entryId
+      )
+    ).toEqual(['orig-1']);
+    expect(readdirSpy).toHaveBeenCalledTimes(1);
+    expect(readSpy).toHaveBeenCalledTimes(1);
+
+    // Edit existing file IN PLACE (same path, no create/rename/delete -> parent dir mtime unchanged on POSIX)
+    const dirMtimeBefore = fs.statSync(dir).mtimeMs;
+    fs.appendFileSync(
+      sessFile,
+      `\n${JSON.stringify({
+        id: 'appended-2',
+        type: 'message',
+        timestamp: '2026-11-25T10:05:00.000Z',
+        message: { role: 'user', content: 'Appended anchor betainplacesignal' },
+      })}`,
+      'utf8'
+    );
+    expect(fs.statSync(dir).mtimeMs).toBe(dirMtimeBefore);
+
+    // Next search must IMMEDIATELY see the appended entry without waiting for any TTL
+    const updatedHits = searchSessionTranscripts({
+      sessionsDir: dir,
+      query: 'betainplacesignal',
+    });
+    expect(updatedHits.map((h) => h.entryId)).toEqual(['appended-2']);
+    expect(readSpy).toHaveBeenCalledTimes(2);
+    // Directory listing cache stayed valid (no redundant readdirSync)
+    expect(readdirSpy).toHaveBeenCalledTimes(1);
+
+    // Adding a brand new file changes directory mtime -> dir cache invalidates and discovers it
+    writeJsonl(path.join(dir, 'newly-created.jsonl'), [
+      {
+        id: 'new-3',
+        type: 'message',
+        timestamp: '2026-11-25T10:10:00.000Z',
+        message: { role: 'user', content: 'Brand new session gammacreatedbeacon' },
+      },
+    ]);
+    const newFileHits = searchSessionTranscripts({
+      sessionsDir: dir,
+      query: 'gammacreatedbeacon',
+    });
+    expect(newFileHits.map((h) => h.entryId)).toEqual(['new-3']);
+    expect(readdirSpy).toHaveBeenCalledTimes(2);
   });
 });

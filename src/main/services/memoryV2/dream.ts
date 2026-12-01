@@ -416,6 +416,9 @@ const TENTATIVE_CONTEXT_RE =
 const EXPLICIT_USER_OVERRIDE_RE =
   /用户明确|明确要求|明确改为|明确换成|explicit(?:ly)?\s+(?:changed|switched|reversed|replaced|overrode|updated)|actually\s+switch(?:ed|ing)?\s+to/i;
 
+const EXPLICIT_USER_FORGET_RE =
+  /\buser[\s_-]+(?:explicitly[\s_-]+)?(?:requested|asked|told|wants?|instructed)[\s_-]+(?:to[\s_-]+)?(?:forget|delete|remove|drop|erase)\b|\bexplicit(?:ly)?[\s_-]+(?:user[\s_-]+)?(?:forget|delete|remove|erase)\b|\bforget\s+(?:this|that|it|the\s+memory|about)\b|\bplease\s+(?:forget|delete|remove|erase)\b|\bdo\s+not\s+remember\b|\bdon't\s+remember\b|用户(?:明确)?(?:要求|请求|希望|让|指示)?(?:忘记|忘掉|遗忘|删除|删掉|移除|清除)|明确(?:要求)?(?:忘记|忘掉|遗忘|删除|删掉)|请(?:帮我)?(?:忘记|忘掉|遗忘|删除|删掉)|不要再记住|别再记住|不需要再记住|不用再记住|(?<!防止|避免|不易|别|免得)遗忘/i;
+
 const GENERIC_EN_TERMS = new Set([
   'use',
   'used',
@@ -471,6 +474,20 @@ export function isHighAuthorityMemoryDoc(
     doc.relPath.startsWith('preferences/') ||
     doc.relPath === 'profile.md'
   );
+}
+
+/**
+ * 代码级高权威删除护栏：
+ * 禁止后台整理（Stage 2 / Agentic Dream）在缺少用户明确遗忘/删除请求时静默删除 `user_stated` 记忆。
+ */
+export function shouldBlockHighAuthorityDelete(
+  doc: Pick<MemoryV2Doc, 'source'> | null | undefined,
+  reason?: string,
+  signalsText?: string
+): boolean {
+  if (doc?.source !== 'user_stated') return false;
+  const combined = `${(reason ?? '').trim()}\n${(signalsText ?? '').trim()}`;
+  return !EXPLICIT_USER_FORGET_RE.test(combined);
 }
 
 function splitPendingConflictSection(body: string): {
@@ -868,10 +885,15 @@ export async function runDreamStage2(
 
     let currentDocCount = allDocs.length;
     let newDocsCreatedThisCycle = 0;
+    const blockedDeletePaths: string[] = [];
 
     for (const op of orderedOps) {
       if (op.op === 'delete') {
         const prev = store.readDoc(spaceId, op.path);
+        if (prev && shouldBlockHighAuthorityDelete(prev, op.reason, signalTextForSearch)) {
+          blockedDeletePaths.push(prev.relPath);
+          continue;
+        }
         const del = store.deleteDoc(spaceId, op.path, op.reason ?? 'dream_prune');
         if (del.deleted) {
           existingPathSet.delete(op.path);
@@ -968,12 +990,17 @@ export async function runDreamStage2(
       )
       .run(...sessionIds);
 
+    const finalSummary =
+      blockedDeletePaths.length > 0
+        ? `${plan.summary} [protected user_stated delete: ${blockedDeletePaths.join(', ')}]`
+        : plan.summary;
+
     let diffId: string | null = null;
     if (diffOps.length > 0) {
       const diff = store.recordDiff({
         spaceId,
         trigger: 'dream',
-        summary: plan.summary,
+        summary: finalSummary,
         operations: diffOps,
       });
       diffId = diff.id;
@@ -983,7 +1010,7 @@ export async function runDreamStage2(
     return {
       applied: diffOps.length,
       diffId,
-      summary: plan.summary,
+      summary: finalSummary,
     };
   } finally {
     releaseDreamLease(store, lockName, owner);

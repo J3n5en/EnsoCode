@@ -11,9 +11,11 @@ import {
   detectHighAuthorityConflictGuard,
   formatBoundedWorkspaceCatalog,
   isStaleCandidateDoc,
+  markSessionPendingDream,
   parseStage2Response,
   runDreamStage1,
   runDreamStage2,
+  shouldBlockHighAuthorityDelete,
 } from './dream';
 import { MemoryV2Store } from './store';
 
@@ -418,6 +420,242 @@ describe('End-to-end Stage 2 & Agentic Dream conflict guard', () => {
     expect(doc?.body).toContain('默认使用简洁中文回复');
     expect(doc?.body).toContain('## Pending Conflict');
     expect(doc?.body).toContain('Always reply in verbose English prose.');
+    store.close();
+  });
+});
+
+describe('shouldBlockHighAuthorityDelete & end-to-end delete protection', () => {
+  it('blocks automated prune of user_stated docs unless explicit user forget is present', () => {
+    const userDoc = makeDoc({
+      relPath: 'preferences/no-force-push.md',
+      category: 'preferences',
+      source: 'user_stated',
+    });
+    const observedDoc = makeDoc({
+      relPath: 'experiences/old-ci.md',
+      category: 'experiences',
+      source: 'observed',
+    });
+
+    // Routine/stale pruning of user_stated is blocked
+    expect(shouldBlockHighAuthorityDelete(userDoc, 'routine prune', 'Prune old notes')).toBe(true);
+    expect(shouldBlockHighAuthorityDelete(userDoc, 'stale 0-hit noise', '')).toBe(true);
+    expect(shouldBlockHighAuthorityDelete(userDoc, 'deep_dream_prune')).toBe(true);
+    expect(shouldBlockHighAuthorityDelete(userDoc, 'cleanup', '记录下来防止遗忘关键步骤')).toBe(
+      true
+    );
+
+    // Explicit user forget requests (EN & CN) in reason or signals allow deletion
+    expect(shouldBlockHighAuthorityDelete(userDoc, 'user requested forget', '')).toBe(false);
+    expect(shouldBlockHighAuthorityDelete(userDoc, 'explicit forget', '')).toBe(false);
+    expect(shouldBlockHighAuthorityDelete(userDoc, 'cleanup', 'User said: forget this rule')).toBe(
+      false
+    );
+    expect(shouldBlockHighAuthorityDelete(userDoc, '用户要求忘记', '')).toBe(false);
+    expect(shouldBlockHighAuthorityDelete(userDoc, 'prune', '用户明确说请忘记这条配置')).toBe(
+      false
+    );
+    expect(shouldBlockHighAuthorityDelete(userDoc, '遗忘', '')).toBe(false);
+
+    // Observed docs (and null/undefined) are never blocked by user_stated delete guard
+    expect(shouldBlockHighAuthorityDelete(observedDoc, 'routine prune', 'Prune old notes')).toBe(
+      false
+    );
+    expect(shouldBlockHighAuthorityDelete(null, 'routine prune')).toBe(false);
+    expect(shouldBlockHighAuthorityDelete(undefined, 'routine prune')).toBe(false);
+  });
+
+  it('runDreamStage2 blocks routine prune of user_stated while still pruning observed stale docs', async () => {
+    const dir = makeTempDir();
+    const store = new MemoryV2Store(dir);
+
+    store.writeDoc({
+      spaceId: 'global',
+      relPath: 'preferences/no-force-push.md',
+      title: '禁止强制推送共享分支',
+      abstract: '禁止对 main 执行 git push --force',
+      keywords: ['git', 'force-push', 'main'],
+      body: '任何时候严禁对 main 分支执行 git push --force。',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+    store.writeDoc({
+      spaceId: 'global',
+      relPath: 'experiences/stale-temp.md',
+      title: 'Old One-Off Debug Note',
+      abstract: 'Temporary debugging note',
+      keywords: ['debug', 'temp'],
+      body: 'Temporary debug flag used once.',
+      source: 'observed',
+      allowResurrect: true,
+    });
+
+    markSessionPendingDream(store, {
+      sessionId: 'sess-prune-1',
+      spaceId: 'global',
+      sessionFile: 'sess-prune-1.jsonl',
+      lastEntryId: 'e1',
+    });
+    store.db
+      .prepare(
+        "UPDATE session_cursors SET stage1_status = 'done', rollout_summary = 'Cleanup pass', raw_memory = 'Prune old notes', consumed_in_s2 = 0 WHERE session_id = 'sess-prune-1'"
+      )
+      .run();
+
+    const res = await runDreamStage2(
+      store,
+      'global',
+      async () =>
+        JSON.stringify({
+          summary: 'Prune stale notes',
+          operations: [
+            { op: 'delete', path: 'preferences/no-force-push.md', reason: 'routine prune' },
+            { op: 'delete', path: 'experiences/stale-temp.md', reason: 'stale 0-hit noise' },
+          ],
+        }),
+      { nowMs: Date.parse('2026-12-01T10:00:00.000Z') }
+    );
+
+    expect(res.applied).toBe(1);
+    expect(res.summary).toContain('protected user_stated delete: preferences/no-force-push.md');
+
+    const kept = store.readDoc('global', 'preferences/no-force-push.md');
+    expect(kept).not.toBeNull();
+    expect(kept?.source).toBe('user_stated');
+    expect(kept?.body).toContain('git push --force');
+
+    expect(store.readDoc('global', 'experiences/stale-temp.md')).toBeNull();
+    store.close();
+  });
+
+  it('runDreamStage2 allows deleting user_stated doc when explicit user forget signal exists', async () => {
+    const dir = makeTempDir();
+    const store = new MemoryV2Store(dir);
+
+    store.writeDoc({
+      spaceId: 'global',
+      relPath: 'preferences/proxy-port.md',
+      title: '本地代理端口',
+      abstract: '旧的本地代理端口 7890',
+      keywords: ['proxy', '7890'],
+      body: '默认使用 7890 端口。',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+
+    markSessionPendingDream(store, {
+      sessionId: 'sess-forget-1',
+      spaceId: 'global',
+      sessionFile: 'sess-forget-1.jsonl',
+      lastEntryId: 'e1',
+    });
+    store.db
+      .prepare(
+        "UPDATE session_cursors SET stage1_status = 'done', rollout_summary = '用户要求忘记旧代理端口', raw_memory = '请忘记 7890 代理端口偏好', consumed_in_s2 = 0 WHERE session_id = 'sess-forget-1'"
+      )
+      .run();
+
+    const res = await runDreamStage2(
+      store,
+      'global',
+      async () =>
+        JSON.stringify({
+          summary: 'Deleted forgotten preference',
+          operations: [
+            {
+              op: 'delete',
+              path: 'preferences/proxy-port.md',
+              reason: 'user requested forget',
+            },
+          ],
+        }),
+      { nowMs: Date.parse('2026-12-01T10:00:00.000Z') }
+    );
+
+    expect(res.applied).toBe(1);
+    expect(res.summary).not.toContain('protected user_stated delete');
+    expect(store.readDoc('global', 'preferences/proxy-port.md')).toBeNull();
+    store.close();
+  });
+
+  it('runAgenticDream blocks routine memory_delete of user_stated and allows explicit forget & observed prune', async () => {
+    const dir = makeTempDir();
+    const sessionsDir = makeTempDir('enso-agentic-delete-sessions-');
+    const store = new MemoryV2Store(dir);
+
+    store.writeDoc({
+      spaceId: 'proj:enso',
+      relPath: 'preferences/no-force-push.md',
+      title: '禁止强制推送',
+      abstract: '严禁 force push',
+      keywords: ['git', 'force-push'],
+      body: '严禁对 main 分支执行 force push。',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+    store.writeDoc({
+      spaceId: 'proj:enso',
+      relPath: 'preferences/old-proxy.md',
+      title: '旧代理设置',
+      abstract: '旧代理端口',
+      keywords: ['proxy'],
+      body: '代理端口 1080。',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+    store.writeDoc({
+      spaceId: 'proj:enso',
+      relPath: 'experiences/stale-note.md',
+      title: '过期日志',
+      abstract: '临时观察',
+      keywords: ['stale'],
+      body: '过期临时观察。',
+      source: 'observed',
+      allowResurrect: true,
+    });
+
+    let turn = 0;
+    let sawDeleteBlockNotice = false;
+    const complete: Complete = async (_sys, user) => {
+      turn += 1;
+      if (turn === 1) {
+        return JSON.stringify({
+          actions: [
+            {
+              action: 'memory_delete',
+              path: 'preferences/no-force-push.md',
+              reason: 'routine prune',
+            },
+            {
+              action: 'memory_delete',
+              path: 'preferences/old-proxy.md',
+              reason: 'user requested forget',
+            },
+            {
+              action: 'memory_delete',
+              path: 'experiences/stale-note.md',
+              reason: 'stale 0-hit noise',
+            },
+          ],
+        });
+      }
+      if (user.includes('Blocked: cannot delete user_stated memory')) {
+        sawDeleteBlockNotice = true;
+      }
+      return JSON.stringify({ action: 'finish', summary: 'Cleanup done' });
+    };
+
+    const res = await runAgenticDream(store, 'proj:enso', complete, {
+      sessionsDir,
+      allowWithoutSignals: true,
+      nowMs: Date.parse('2026-12-01T10:00:00.000Z'),
+    });
+
+    expect(sawDeleteBlockNotice).toBe(true);
+    expect(res.applied).toBe(2);
+    expect(store.readDoc('proj:enso', 'preferences/no-force-push.md')?.source).toBe('user_stated');
+    expect(store.readDoc('proj:enso', 'preferences/old-proxy.md')).toBeNull();
+    expect(store.readDoc('proj:enso', 'experiences/stale-note.md')).toBeNull();
     store.close();
   });
 });

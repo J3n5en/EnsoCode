@@ -24,6 +24,7 @@ import {
   formatBoundedWorkspaceCatalog,
   releaseDreamLease,
   runDreamStage1Pending,
+  shouldBlockHighAuthorityDelete,
 } from './dream';
 import { searchSessionTranscripts } from './sessionSearch';
 import type { MemoryV2Store } from './store';
@@ -294,7 +295,7 @@ Memory & Evidence Tools:
 - {"action":"memory_list"} — list full catalog of existing memories in this space (paths, abstracts, links, hits, [STALE_CANDIDATE]).
 - {"action":"memory_read","path":"<relPath>"} — read the full markdown body of an existing memory file.
 - {"action":"memory_write","path":"<relPath>","title":"...","abstract":"<=120 chars","keywords":["中文","English",...],"body":"markdown with [[other/topic.md]] links","reason":"why","contested":false} — create or update a memory in place. Set "contested":true when preserving a "## Pending Conflict" section. Allowed paths: profile.md, context.md, preferences/<slug>.md, decisions/<slug>.md, experiences/<slug>.md, or clean 1-3 level domain folders like release/<slug>.md, architecture/<slug>.md.
-- {"action":"memory_delete","path":"<relPath>","reason":"why"} — delete obsolete, contradicted, or duplicate memory. NEVER delete source="user_stated" unless the user explicitly asked to forget it or verified codebase proof shows it is completely defunct.
+- {"action":"memory_delete","path":"<relPath>","reason":"why"} — delete obsolete, contradicted, or duplicate memory. NEVER delete source="user_stated" unless the user explicitly asked to forget it.
 - {"action":"session_search","query":"<keywords>","after":"<optional ISO date>","before":"<optional ISO date>"} — search raw L2 session transcripts to double-check exact commands, flags, or user wording.${codeToolDocs}
 - {"action":"finish","summary":"1 concise sentence in the user's primary language describing what was verified and changed"} — end the session.
 
@@ -604,6 +605,12 @@ export async function runAgenticDream(
             typeof act.reason === 'string' && act.reason.trim()
               ? act.reason.trim()
               : 'deep_dream_prune';
+          if (prev && shouldBlockHighAuthorityDelete(prev, reason, signalsSection)) {
+            return {
+              done: false,
+              output: `Blocked: cannot delete user_stated memory "${norm}" without an explicit user forget request (reason: ${reason}). Keep it intact or record any conflicting observation under ## Pending Conflict via memory_write.`,
+            };
+          }
           const del = store.deleteDoc(spaceId, norm, reason);
           if (!del.deleted) return { done: false, output: `Not found: ${norm}` };
           existingPathSet.delete(norm);
