@@ -3,6 +3,7 @@
 import type * as React from 'react';
 import type { PluginSlotName } from '../src/renderer/plugins/registry';
 import type {
+  AgentStartPayload,
   ApprovalRequestPayload,
   ApprovalResolvedPayload,
   AskRequestPayload,
@@ -543,7 +544,7 @@ export interface EnsoCallContext {
 export interface EnsoEventData {
   session_start: { reason: string };
   session_end: { reason: string };
-  agent_start: Record<string, never>;
+  agent_start: AgentStartPayload;
   /** silent：秘书本轮调用了 silence_turn（静默回合），外部通道不必回传 */
   agent_end: { text: string; silent?: true };
   before_compact: { reason: string };

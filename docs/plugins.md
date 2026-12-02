@@ -300,7 +300,7 @@ export async function activate(enso) {
 | 事件 | 时机 | `data` | 可拦截 |
 | --- | --- | --- | --- |
 | `session_start` / `session_end` | 会话开始 / 结束 | `{ reason }` | 否 |
-| `agent_start` / `agent_end` | 一轮回复开始 / 结束 | `agent_start`：`{}`；`agent_end`：`{ text }`，本轮最后一条助手回复的文字部分（不含思考与工具调用，最多 64K 字符，没有文字时为空串）；秘书本轮调用了 `silence_turn`（静默回合）时多带 `silent: true` | 否 |
+| `agent_start` / `agent_end` | 一轮回复开始 / 结束 | `agent_start`：`{ model?: { provider, modelId } }`，本轮实际模型；虚拟模型（如 Auto）尚未路由、模型未知或标识为空时不带 `model`。`agent_end`：`{ text }`，本轮最后一条助手回复的文字部分（不含思考与工具调用，最多 64K 字符，没有文字时为空串）；秘书本轮调用了 `silence_turn`（静默回合）时多带 `silent: true` | 否 |
 | `before_compact` | 上下文压缩前 | `{ reason }` | 否。主会话只等已经在运行的插件（含常驻）处理完，最多 10 秒，然后照常压缩；没在运行的非常驻插件直接跳过，不会为此拉起进程。子会话里只通知、不等待 |
 | `after_compact` | 压缩后 | `{ reason }` | 否 |
 | `tool_call` | 工具执行前 | `{ toolCallId, parentToolCallId?, toolName, input }`。`codemode` 等工具内发起的嵌套调用带 `parentToolCallId`；顶层调用不带 | 返回 `{ block: true, reason? }` 拦下，或 `{ input }` 改写参数 |

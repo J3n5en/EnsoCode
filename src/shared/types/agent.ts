@@ -2988,7 +2988,7 @@ const hasPluginAgentKeys = (value: Record<string, unknown>, keys: readonly strin
 const isPluginObserveData = (event: string, data: unknown): boolean => {
   if (!isRecord(data)) return false;
   if (isInterceptEvent(event)) return isPluginInterceptPayload(event, data);
-  if (event === 'agent_start') return hasExactKeys(data, []);
+  if (event === 'agent_start') return isAgentStartPayload(data);
   if (event === 'agent_end')
     return (
       hasOnlyKeys(data, ['text', 'silent']) &&
@@ -3011,6 +3011,16 @@ const isTokenCount = (value: unknown): boolean =>
 
 const isModelRefPart = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 256;
+
+const isAgentStartPayload = (data: Record<string, unknown>): boolean => {
+  if (hasExactKeys(data, [])) return true;
+  if (!hasExactKeys(data, ['model']) || !isRecord(data.model)) return false;
+  return (
+    hasExactKeys(data.model, ['provider', 'modelId']) &&
+    isModelRefPart(data.model.provider) &&
+    isModelRefPart(data.model.modelId)
+  );
+};
 
 const isModelSelectPayload = (data: Record<string, unknown>): boolean => {
   if (!hasOnlyKeys(data, ['provider', 'modelId', 'previous', 'source'])) return false;
