@@ -249,15 +249,16 @@ export function ChangesView({
 
   const files = allResult.files;
   const incompletePaths = allResult.incompletePaths ?? [];
-  // 折叠态按 item id 记；折叠的文件 CodeView 只渲 header，不解析不高亮
-  const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(() => new Set());
-  const toggleCollapsed = useCallback((id: string) => {
-    setCollapsedIds((prev) => {
-      const next = new Set(prev);
-      if (!next.delete(id)) next.add(id);
-      return next;
-    });
-  }, []);
+  // 折叠态按 item id 记，存在 store 里：切 Code/Bot 会卸载整棵 Code 子树，局部 state 留不住。
+  // 折叠的文件 CodeView 只渲 header，不解析不高亮
+  const collapsedKeys = useSidePanelStore((s) => s.collapsedChangesByConversation[conversationId]);
+  const collapsedIds = useMemo(() => new Set(collapsedKeys ?? []), [collapsedKeys]);
+  const toggleChangesCollapsed = useSidePanelStore((s) => s.toggleChangesCollapsed);
+  const setChangesCollapsed = useSidePanelStore((s) => s.setChangesCollapsed);
+  const toggleCollapsed = useCallback(
+    (id: string) => toggleChangesCollapsed(conversationId, id),
+    [conversationId, toggleChangesCollapsed]
+  );
   const memoRef = useRef<ChangeItemMemo>(new Map());
   const items = useMemo<CodeViewItem[]>(
     () => buildChangeItems(files, collapsedIds, memoRef.current),
@@ -265,7 +266,7 @@ export function ChangesView({
   );
   const allCollapsed = items.length > 0 && items.every((item) => item.collapsed);
   const toggleAll = () =>
-    setCollapsedIds(allCollapsed ? new Set() : new Set(items.map((item) => item.id)));
+    setChangesCollapsed(conversationId, allCollapsed ? [] : items.map((item) => item.id));
 
   const local = project?.kind !== 'ssh';
   const incompletePathSet = useMemo(() => new Set(incompletePaths), [incompletePaths]);
