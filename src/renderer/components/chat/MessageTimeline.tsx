@@ -741,6 +741,7 @@ export function MessageTimeline({
           <TimelineRow
             item={item}
             secretarySession={secretaryChat}
+            conversationId={conversationId}
             onToggleGroup={toggleGroup}
             onToggleTurn={setTurnCollapsed}
           />

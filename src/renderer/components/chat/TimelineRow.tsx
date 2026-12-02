@@ -204,6 +204,7 @@ import {
   useThinkingCollapse,
 } from './thinkingCollapse';
 import { useToolHold } from './toolHold';
+import { useRowCollapseMemory } from './toolRowCollapse';
 import { ZoomableImage } from './ZoomableImage';
 
 const perfEqual = (a?: TurnPerf, b?: TurnPerf): boolean =>
@@ -244,6 +245,8 @@ interface TimelineRowProps {
    * 读全局「当前打开的会话」会在切标签的一瞬间和 buildTimeline 的判断对不上。
    */
   secretarySession?: boolean;
+  /** 这条时间线自己的会话：工具行/卡片的收起选择按会话记，重挂后仍然生效 */
+  conversationId?: string;
   /** tool-group 组头点击展开/收拢 */
   onToggleGroup?: (key: string) => void;
   /** 轮次（Turn）折叠/展开：行自身知道目标状态，父级不必回查 */
@@ -257,6 +260,7 @@ interface TimelineRowProps {
  */
 function itemEqual(prev: TimelineRowProps, next: TimelineRowProps): boolean {
   if (prev.secretarySession !== next.secretarySession) return false;
+  if (prev.conversationId !== next.conversationId) return false;
   const a = prev.item;
   const b = next.item;
   if (a === b) return true;
@@ -1594,6 +1598,7 @@ export function ReplyHeader({
 export const TimelineRow = memo(function TimelineRow({
   item,
   secretarySession = false,
+  conversationId,
   onToggleGroup,
   onToggleTurn,
 }: TimelineRowProps) {
@@ -1677,7 +1682,11 @@ export const TimelineRow = memo(function TimelineRow({
       const body = (
         <>
           <PluginToolCardSlot name={item.name} output={item.output} state={item.state} />
-          {card ? <ToolCallCards item={item} framed={secretaryChat} /> : <ToolRow item={item} />}
+          {card ? (
+            <ToolCallCards item={item} framed={secretaryChat} conversationId={conversationId} />
+          ) : (
+            <ToolRow item={item} conversationId={conversationId} />
+          )}
           {proposalIds.map((id) => (
             <SecretaryProposalRow key={id} proposalId={id} />
           ))}
@@ -3261,7 +3270,13 @@ export function ReadImagePreview({ path, fallback }: { path: string; fallback: R
 }
 
 /** 单行工具摘要：状态点/图标 + 工具名 + 参数摘要；edit 展开为 diff,write 展开为写入内容,其余为输出 */
-function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
+function ToolRow({
+  item,
+  conversationId,
+}: {
+  item: Extract<TimelineItem, { kind: 'tool' }>;
+  conversationId?: string;
+}) {
   const { t } = useI18n();
   const host = useChatHost();
   const compactReadOnly = useSettingsStore((s) => s.compactReadOnlyTools);
@@ -3277,6 +3292,8 @@ function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
   // 工具结果里的图（image_view、MCP 截图等）成功后默认摆在时间线上，和 edit 的 diff 一样点行头收起
   const showsViewedImage = item.state === 'ok' && Boolean(item.image);
   const showsImage = hasImage || showsViewedImage;
+  // 收起选择记在 store：窗口失焦/聚焦重建时间线、renderer 重载后这一行不会自己弹开
+  const imageRow = useRowCollapseMemory(conversationId, item.key);
   const labelKey = TOOL_LABEL_KEYS[item.name];
   const mcp = parseMcpToolName(item.name);
   // 空清单是「清空」而不是产物：不画 0/0 卡片，收成一行
@@ -3302,7 +3319,7 @@ function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
   // 主线程阻塞几秒白屏
   const autoExpand =
     expandLiveEdits && (hasDiff || hasWrite || hasImage) && item.state === 'running';
-  const [expanded, setExpanded] = useState(autoExpand || showsViewedImage);
+  const [expanded, setExpanded] = useState((autoExpand || showsViewedImage) && !imageRow.collapsed);
   const [userOpened, setUserOpened] = useState(false);
   const rowRef = useRef<HTMLDivElement>(null);
   const hold = useToolHold();
@@ -3353,8 +3370,9 @@ function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
   }, [autoExpand, expandLiveEdits, hasFileChanges, item]);
   // 只在图到达时展开一次：用户收起后，同一行重新投影不会再弹开
   useEffect(() => {
-    if (showsViewedImage) setExpanded(true);
-  }, [showsViewedImage]);
+    if (imageRow.collapsed) setExpanded(false);
+    else if (showsViewedImage) setExpanded(true);
+  }, [showsViewedImage, imageRow.collapsed]);
 
   if (item.todos && item.todos.length > 0) return <TodoRow todos={item.todos} />;
   if (item.name.startsWith('goal_')) return <GoalSignalRow item={item} />;
@@ -3376,6 +3394,8 @@ function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
             setExpanded(next);
             setUserOpened(next);
             hold.report(item.key, next);
+            // 默认展开的行要记住用户收起过；重新点开就把记录清掉
+            if (showsViewedImage) imageRow.remember(!next);
           }}
           className={cn(
             'group/step flex min-h-6 min-w-0 flex-1 items-center gap-2 text-left text-[13px]',
