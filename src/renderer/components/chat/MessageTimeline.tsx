@@ -322,7 +322,9 @@ export function MessageTimeline({
     (onChange) => useSettingsStore.persist?.onFinishHydration?.(onChange) ?? (() => {}),
     () => useSettingsStore.persist?.hasHydrated?.() ?? true
   );
-  const [autoCollapseFirstPaint] = useState(readAutoCollapseFirstPaint);
+  const [autoCollapseFirstPaint, setAutoCollapseFirstPaint] = useState(readAutoCollapseFirstPaint);
+  // 快照只管首次水合前：之后别处改设置会触发重读，hasHydrated 在途期间回到 false，不能退回挂载时的旧值
+  if (settingsHydrated && autoCollapseFirstPaint !== null) setAutoCollapseFirstPaint(null);
   const collapseCompletedTurns =
     settingsHydrated || autoCollapseFirstPaint === null
       ? autoCollapseTurns
