@@ -99,6 +99,7 @@ import {
   oauthCredentialContext,
   useOauthCredentialStore,
 } from '@/stores/oauthCredentials';
+import { writeAutoCollapseFirstPaint } from '@/stores/turnCollapse';
 import {
   DEFAULT_ACTIVE_RETENTION_MINUTES,
   DEFAULT_HEADER_RECENT_MINUTES,
@@ -547,7 +548,11 @@ export const useSettingsStore = create<SettingsState>()(
       setCompactReadOnlyTools: (compactReadOnlyTools) => set({ compactReadOnlyTools }),
       setExpandLiveEdits: (expandLiveEdits) => set({ expandLiveEdits }),
       setExpandLiveReasoning: (expandLiveReasoning) => set({ expandLiveReasoning }),
-      setAutoCollapseTurns: (autoCollapseTurns) => set({ autoCollapseTurns }),
+      setAutoCollapseTurns: (autoCollapseTurns) => {
+        // 同步镜像给时间线首帧用：settings 重新水合要等 IPC，轮次不能先展开再收起
+        writeAutoCollapseFirstPaint(autoCollapseTurns);
+        set({ autoCollapseTurns });
+      },
       setQuoteSelectionButton: (quoteSelectionButton) => set({ quoteSelectionButton }),
       setLearnButtonEnabled: (learnButtonEnabled) => set({ learnButtonEnabled }),
       setComposerToolbar: (value) => set({ composerToolbar: normalizeComposerToolbar(value) }),
@@ -1288,6 +1293,8 @@ export const useSettingsStore = create<SettingsState>()(
         if (!error) openPersistWriteGate('enso-settings');
         const s = state ?? useSettingsStore.getState();
         applySettings(s);
+        // 磁盘上的折叠开关同步进首帧镜像：下次冷启动首帧就能按它收起历史轮次
+        if (!error) writeAutoCollapseFirstPaint(s.autoCollapseTurns);
         const fileOpenRules = normalizeFileOpenRules(s.fileOpenRules);
         if (JSON.stringify(fileOpenRules) !== JSON.stringify(s.fileOpenRules)) {
           useSettingsStore.setState({ fileOpenRules });

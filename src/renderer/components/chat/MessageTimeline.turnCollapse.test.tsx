@@ -4,13 +4,23 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { acquireOverlayGuard, resetOverlayGuard, setOverlayGuardSink } from '@/lib/overlayGuard';
 import type { TimelineItem } from '@/stores/sessions/timeline';
+import { useTurnCollapseStore, writeAutoCollapseFirstPaint } from '@/stores/turnCollapse';
 import { MessageTimeline } from './MessageTimeline';
 
 const settings = { autoCollapseTurns: true };
+const hydration = { hydrated: true };
+/** 每次折叠计算的入参：断言首个渲染帧就用对了默认值和折叠态 */
+const foldCalls: { autoCollapse: boolean; overrides: ReadonlyMap<string, boolean> }[] = [];
+const memoryStorage = new Map<string, string>();
 
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock('@/stores/settings', () => ({
-  useSettingsStore: (select: (state: object) => unknown) => select(settings),
+  useSettingsStore: Object.assign((select: (state: object) => unknown) => select(settings), {
+    persist: {
+      hasHydrated: () => hydration.hydrated,
+      onFinishHydration: () => () => {},
+    },
+  }),
 }));
 vi.mock('@/stores/sessions', () => ({ useSessionsStore: () => null }));
 vi.mock('@/components/secretary/useSecretaryFace', () => ({ useSecretaryFace: () => null }));
@@ -29,13 +39,20 @@ vi.mock('./useFoldedTimeline', () => ({
     rows: TimelineItem[],
     _running: boolean,
     _groups: unknown,
-    options: { turnOverrides: ReadonlyMap<string, boolean> }
+    options: {
+      autoCollapseCompletedTurns?: boolean;
+      turnOverrides: ReadonlyMap<string, boolean>;
+    }
   ) => {
+    foldCalls.push({
+      autoCollapse: options.autoCollapseCompletedTurns === true,
+      overrides: options.turnOverrides,
+    });
     const out: TimelineItem[] = [];
     let hidden = false;
     for (const row of rows) {
       if (row.kind === 'user') {
-        hidden = options.turnOverrides.get(row.key) === true;
+        hidden = options.turnOverrides.get(row.turnId ?? row.key) === true;
         out.push(hidden ? { ...row, collapsed: true } : row);
       } else if (!hidden) out.push(row);
     }
@@ -50,9 +67,9 @@ vi.mock('./TimelineRow', async (importOriginal) => ({
 }));
 
 const items = [
-  { kind: 'user', key: '0', text: 'q1', images: [], canCollapse: true },
+  { kind: 'user', key: '0', turnId: 'q1', text: 'q1', images: [], canCollapse: true },
   { kind: 'text', key: '1-0', text: 'a1', streaming: false },
-  { kind: 'user', key: '2', text: 'q2', images: [], canCollapse: false },
+  { kind: 'user', key: '2', turnId: 'q2', text: 'q2', images: [], canCollapse: false },
   { kind: 'text', key: '3-0', text: 'a2', streaming: false },
 ] as unknown as TimelineItem[];
 
@@ -83,6 +100,23 @@ beforeEach(() => {
     }
   );
   settings.autoCollapseTurns = true;
+  hydration.hydrated = true;
+  foldCalls.length = 0;
+  memoryStorage.clear();
+  useTurnCollapseStore.setState({ byConversation: {} });
+  // 首帧快照读 localStorage：node 环境下装一份内存实现
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => memoryStorage.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        memoryStorage.set(key, value);
+      },
+      removeItem: (key: string) => {
+        memoryStorage.delete(key);
+      },
+    },
+  });
   // linkedom 的 window 首次 addEventListener 前不在事件路径里；真机 App 常驻窗口级 keydown 监听
   window.addEventListener('keydown', () => {});
   container = window.document.getElementById('root') as unknown as HTMLElement;
@@ -93,7 +127,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function mount() {
+async function mount(props: Partial<ComponentProps<typeof MessageTimeline>> = {}) {
   await act(async () =>
     root.render(
       createElement(MessageTimeline, {
@@ -102,6 +136,7 @@ async function mount() {
         running: false,
         emptyTitle: 'Project',
         virtualize: false,
+        ...props,
       })
     )
   );
@@ -117,11 +152,13 @@ async function mount() {
     },
   });
   Object.defineProperty(scroller, 'getBoundingClientRect', {
+    configurable: true,
     value: () => ({ top: 0, bottom: 600, left: 0, right: 390, width: 390, height: 600 }),
   });
   for (const row of container.querySelectorAll('[data-nav-key]')) {
     const [rowTop, rowBottom] = RECTS[row.getAttribute('data-nav-key') ?? ''];
     Object.defineProperty(row, 'getBoundingClientRect', {
+      configurable: true,
       value: () => ({ top: rowTop, bottom: rowBottom, left: 0, right: 390 }),
     });
   }
@@ -218,5 +255,72 @@ describe('MessageTimeline Esc 收起当前轮', () => {
     } finally {
       window.removeEventListener('keydown', claim);
     }
+  });
+});
+
+describe('MessageTimeline 轮次折叠态跨重挂/翻页保持', () => {
+  it('重新打开会话：首个渲染帧就按上次的收起态，不再先展开再收起', async () => {
+    // 上次在这个会话里把第一轮收起了
+    useTurnCollapseStore.getState().setTurnCollapsed('c1', 'q1', true);
+
+    await mount({ conversationId: 'c1' });
+
+    expect(foldCalls[0]?.overrides.get('q1')).toBe(true);
+    expect(collapsed()).toBe(true);
+  });
+
+  it('收起一轮后关掉再打开会话，重挂的第一次折叠计算就带着收起态', async () => {
+    await mount({ conversationId: 'c1' });
+    await act(async () => (footers()[0] as HTMLButtonElement).click());
+    expect(collapsed()).toBe(true);
+
+    // 关掉会话：整棵时间线卸载
+    await act(async () => root.unmount());
+    foldCalls.length = 0;
+    root = createRoot(container);
+    await mount({ conversationId: 'c1' });
+
+    expect(foldCalls[0]?.overrides.get('q1')).toBe(true);
+    expect(collapsed()).toBe(true);
+  });
+
+  it('虚拟列表把行移出窗口再移回来（行重挂）后，展开态不变', async () => {
+    useTurnCollapseStore.getState().setTurnCollapsed('c1', 'q1', false);
+
+    await mount({ conversationId: 'c1' });
+    // 只剩后半段行在窗口里：第一轮的行被回收
+    await act(async () =>
+      root.render(
+        createElement(MessageTimeline, {
+          items: items.slice(2),
+          busy: false,
+          running: false,
+          emptyTitle: 'Project',
+          virtualize: false,
+          conversationId: 'c1',
+        })
+      )
+    );
+    // 滚回来：第一轮的行重挂
+    await mount({ conversationId: 'c1' });
+
+    expect(foldCalls.at(-1)?.overrides.get('q1')).toBe(false);
+    expect(collapsed()).toBe(false);
+  });
+
+  it('设置还没水合时按上次保存的折叠默认值渲染首帧，水合后用实时值', async () => {
+    // 水合前内存里是默认值 false；上次运行已经把「自动折叠」打开过
+    settings.autoCollapseTurns = false;
+    hydration.hydrated = false;
+    writeAutoCollapseFirstPaint(true);
+
+    await mount({ conversationId: 'c1' });
+    expect(foldCalls[0]?.autoCollapse).toBe(true);
+
+    // 设置回包后以实时值为准
+    foldCalls.length = 0;
+    hydration.hydrated = true;
+    await mount({ conversationId: 'c1' });
+    expect(foldCalls[0]?.autoCollapse).toBe(false);
   });
 });
