@@ -21,13 +21,13 @@ function harness(
 ) {
   const emit = vi.fn<(event: PluginSessionEmit) => void>();
   const invoker = new PluginEventInvoker(events, emit, options);
-  const handlers = new Map<string, (event: never) => unknown>();
+  const handlers = new Map<string, (event: never, ctx?: never) => unknown>();
   const sendMessage = vi.fn();
   const extension = createPluginEventsExtension(invoker);
   if (typeof extension === 'function') throw new Error('expected inline extension');
   extension.factory({
-    on: (event: string, handler: (event: never) => unknown) => {
-      handlers.set(event, handler as (event: never) => unknown);
+    on: (event: string, handler: (event: never, ctx?: never) => unknown) => {
+      handlers.set(event, handler as (event: never, ctx?: never) => unknown);
       return () => {};
     },
     sendMessage,
@@ -198,6 +198,72 @@ describe('插件事件扩展', () => {
         type: 'plugin-event',
         event: 'model_select',
         data: { provider: 'pv-B', modelId: 'm3', source: 'restore' },
+      },
+    ]);
+  });
+
+  it('agent_start 带本轮实体模型，未知、空标识或虚拟模型不带 model', () => {
+    const { emit, handlers } = harness(plan({ observe: ['agent_start'] }));
+    handlers.get('agent_start')?.(
+      { type: 'agent_start' } as never,
+      {
+        model: {
+          provider: 'anthropic',
+          id: 'claude-opus',
+          api: 'anthropic-messages',
+          baseUrl: 'https://secret.example',
+          apiKey: 'sk-leak',
+          headers: { Authorization: 'Bearer leak' },
+        },
+      } as never
+    );
+    handlers.get('agent_start')?.({ type: 'agent_start' } as never, { model: undefined } as never);
+    handlers.get('agent_start')?.(
+      { type: 'agent_start' } as never,
+      { model: { provider: 'enso-virtual', id: 'auto', api: 'pi-virtual' } } as never
+    );
+    handlers.get('agent_start')?.(
+      { type: 'agent_start' } as never,
+      { model: { provider: '', id: 'claude-opus', api: 'anthropic-messages' } } as never
+    );
+    handlers.get('agent_start')?.(
+      { type: 'agent_start' } as never,
+      { model: { provider: 'anthropic', id: '', api: 'anthropic-messages' } } as never
+    );
+    expect(emit.mock.calls.map((call) => call[0])).toEqual([
+      {
+        type: 'plugin-event',
+        event: 'agent_start',
+        data: { model: { provider: 'anthropic', modelId: 'claude-opus' } },
+      },
+      { type: 'plugin-event', event: 'agent_start', data: {} },
+      { type: 'plugin-event', event: 'agent_start', data: {} },
+      { type: 'plugin-event', event: 'agent_start', data: {} },
+      { type: 'plugin-event', event: 'agent_start', data: {} },
+    ]);
+  });
+
+  it('子会话的 agent_start 同样带本轮实体模型', () => {
+    const { emit, handlers } = harness(plan({ observe: ['agent_start'] }), {
+      childSession: true,
+    });
+    handlers.get('agent_start')?.(
+      { type: 'agent_start' } as never,
+      {
+        model: {
+          provider: 'openai',
+          id: 'gpt',
+          api: 'openai-responses',
+          baseUrl: 'https://secret.example',
+          apiKey: 'sk-leak',
+        },
+      } as never
+    );
+    expect(emit.mock.calls.map((call) => call[0])).toEqual([
+      {
+        type: 'plugin-event',
+        event: 'agent_start',
+        data: { model: { provider: 'openai', modelId: 'gpt' } },
       },
     ]);
   });
