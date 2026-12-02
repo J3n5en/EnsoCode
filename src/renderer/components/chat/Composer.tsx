@@ -258,8 +258,9 @@ export function Composer({
   // 编辑器的纯文本投影与卡片存在性（DOM 是事实源，这里只存渲染需要的派生态）
   const [editorPlain, setEditorPlain] = useState('');
   const [editorHasMentions, setEditorHasMentions] = useState(false);
+  const [composing, setComposing] = useState(false);
   const draftHolder = useRef(Symbol('composer'));
-  const hasDraft = editorPlain.trim() !== '' || editorHasMentions || images.length > 0;
+  const hasDraft = composing || editorPlain.trim() !== '' || editorHasMentions || images.length > 0;
   useEffect(() => setUnsentDraft(draftHolder.current, hasDraft), [hasDraft]);
   useEffect(() => () => setUnsentDraft(draftHolder.current, false), []);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
@@ -985,9 +986,11 @@ export function Composer({
             }}
             onCompositionStart={() => {
               composingRef.current = true;
+              setComposing(true);
             }}
             onCompositionEnd={() => {
               composingRef.current = false;
+              setComposing(false);
             }}
             ariaProps={{
               role: 'combobox',

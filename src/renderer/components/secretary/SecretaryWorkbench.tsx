@@ -22,13 +22,14 @@ import {
   Trash2,
   Undo2,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ApprovalBar } from '@/components/chat/ApprovalBar';
 import { AskBar } from '@/components/chat/AskBar';
 import { QueuedSessionButtons } from '@/components/chat/QueuedSessionCard';
 import { HOVER_ROW_CLASS, HoverActions } from '@/components/ui/hover-actions';
 import { useI18n } from '@/i18n';
 import { formatRelativeTime } from '@/lib/time';
+import { setUnsentDraft } from '@/lib/unsentDraft';
 import { cn } from '@/lib/utils';
 import { useSecretaryStore } from '@/stores/secretary';
 import { openSessionFromSecretary } from '@/stores/secretaryReturn';
@@ -368,6 +369,10 @@ function TodoRow({ todo, secretaryId }: { todo: SecretaryBoardTodo; secretaryId?
   const conversations = useSessionsStore((state) => state.conversations);
   const [expanded, setExpanded] = useState(false);
   const [draft, setDraft] = useState<{ title: string; detail: string } | null>(null);
+  const draftHolder = useRef(Symbol('secretary-todo-edit'));
+  const hasEditDraft = draft !== null && (draft.title.trim() !== '' || draft.detail.trim() !== '');
+  useEffect(() => setUnsentDraft(draftHolder.current, hasEditDraft), [hasEditDraft]);
+  useEffect(() => () => setUnsentDraft(draftHolder.current, false), []);
   const phase = todo.phase ?? 'todo';
   const display = todoDisplay(todo);
   // 会话已删也打开弹窗：由弹窗说明原因，而不是一个点不动的按钮
@@ -585,6 +590,10 @@ function TodoComposer({ onClose, secretaryId }: { onClose: () => void; secretary
   const [text, setText] = useState('');
   const [detail, setDetail] = useState('');
   const [showDetail, setShowDetail] = useState(false);
+  const draftHolder = useRef(Symbol('secretary-todo-composer'));
+  const hasDraft = text.trim() !== '' || detail.trim() !== '';
+  useEffect(() => setUnsentDraft(draftHolder.current, hasDraft), [hasDraft]);
+  useEffect(() => () => setUnsentDraft(draftHolder.current, false), []);
   const submit = () => {
     const trimmed = text.trim();
     const trimmedDetail = detail.trim();

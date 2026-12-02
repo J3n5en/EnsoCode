@@ -1,9 +1,18 @@
 import { app, ipcMain } from '@platform';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { isUpdateChannel } from '@shared/updater/channel';
-import { isAutoRestartMode, resolveAutoRestartMode } from '@shared/updater/idleRestart';
+import {
+  isAutoRestartMode,
+  RECENT_INPUT_MS,
+  resolveAutoRestartMode,
+} from '@shared/updater/idleRestart';
 import { agentSessionIndex } from '../../main/ipc/sessionIndex';
 import { patchSettingsState, readSettings } from '../../main/ipc/settings';
+import {
+  anyRendererInputActive,
+  anyUnsentDraft,
+  onUserInputActivityChange,
+} from '../../main/ipc/unsentDrafts';
 import { broadcastToRenderers } from '../../main/services/renderers';
 import { globalNpmInstaller } from './npm';
 import { clearPendingUpdate, writePendingUpdate } from './pendingUpdate';
@@ -23,6 +32,7 @@ export function registerServerUpdater(): ServerUpdater {
     broadcast: (status) => broadcastToRenderers(IPC_CHANNELS.UPDATER_STATUS, status),
     quit: () => app.quit(),
     busyCount: () => agentSessionIndex.busyWorkspaceCount(),
+    isUserTyping: () => anyUnsentDraft() || anyRendererInputActive(RECENT_INPUT_MS),
     spawnReexec: () => spawnReexec(dataDir),
     writePending: (update) => writePendingUpdate(dataDir, { ...update, at: Date.now() }),
     clearPending: () => clearPendingUpdate(dataDir),
@@ -51,6 +61,10 @@ export function registerServerUpdater(): ServerUpdater {
   )?.state;
   if (isUpdateChannel(state?.updateChannel)) updater.setChannel(state.updateChannel);
   updater.start(state?.autoUpdate !== false, resolveAutoRestartMode(state));
-  app.on('before-quit', () => updater.stop());
+  const offUserInput = onUserInputActivityChange(() => updater.notifyIdleStateChanged());
+  app.on('before-quit', () => {
+    offUserInput();
+    updater.stop();
+  });
   return updater;
 }

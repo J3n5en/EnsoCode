@@ -615,8 +615,10 @@ export const IPC_CHANNELS = {
   UPDATER_SET_AUTO_UPDATE_ENABLED: 'updater:setAutoUpdateEnabled',
   UPDATER_SET_AUTO_RESTART_MODE: 'updater:setAutoRestartMode',
   UPDATER_SET_CHANNEL: 'updater:setChannel',
-  /** renderer → Main：输入框里有没有重启后会丢的未发送草稿（不等空闲的自动重启据此先等） */
+  /** renderer → Main：输入框里有没有重启后会丢的未发送草稿（自动重启据此先等） */
   COMPOSER_UNSENT_DRAFT: 'composer:unsent-draft',
+  /** renderer → Main：用户正在键盘输入或 IME 组词（自动重启据此暂缓） */
+  COMPOSER_INPUT_ACTIVITY: 'composer:input-activity',
   UPDATER_STATUS: 'updater:status',
   UPDATER_GET_STATE: 'updater:getState',
   UPDATER_RESTART: 'updater:restart',

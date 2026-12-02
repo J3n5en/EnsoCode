@@ -1946,6 +1946,8 @@ const electronAPI = {
     /** 输入框里有没有重启后会丢的未发送草稿：只在有无变化时报 */
     reportUnsentDraft: (has: boolean): void =>
       ipcRenderer.send(IPC_CHANNELS.COMPOSER_UNSENT_DRAFT, has),
+    /** 渲染层正在输入或组词：节流上报，供自动重启暂缓 */
+    reportInputActivity: (): void => ipcRenderer.send(IPC_CHANNELS.COMPOSER_INPUT_ACTIVITY),
     setChannel: (channel: UpdateChannel): Promise<void> =>
       ipcRenderer.invoke(IPC_CHANNELS.UPDATER_SET_CHANNEL, channel),
     getState: (): Promise<UpdaterState> => ipcRenderer.invoke(IPC_CHANNELS.UPDATER_GET_STATE),

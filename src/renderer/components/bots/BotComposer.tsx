@@ -9,6 +9,7 @@ import { extractSkillQuery } from '@/components/chat/skillCompletion';
 import { useMentionSearch } from '@/hooks/useMentionSearch';
 import { useI18n } from '@/i18n';
 import { effectiveKeybindings, isSendMessageKey } from '@/lib/keybindings';
+import { setUnsentDraft } from '@/lib/unsentDraft';
 import { cn } from '@/lib/utils';
 import { useSettingsStore } from '@/stores/settings';
 import { BotAvatar } from './BotAvatar';
@@ -110,6 +111,8 @@ export function BotComposer({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const composingRef = useRef(false);
+  const [composing, setComposing] = useState(false);
+  const draftHolder = useRef(Symbol('bot-composer'));
   const [draft, setDraft] = useState<BotComposerDraft>(() => readBotDraft(localStorage, chatId));
   const [images, setImages] = useState<AttachedImage[]>([]);
   const [popup, setPopup] = useState<Popup | null>(null);
@@ -118,6 +121,14 @@ export function BotComposer({
   const keybindings = useSettingsStore((s) => s.keybindings);
   const { 'send-message': sendBinding } = effectiveKeybindings(keybindings);
   const { text } = draft;
+  const hasDraft =
+    composing ||
+    text.trim() !== '' ||
+    images.length > 0 ||
+    draft.files.length > 0 ||
+    draft.chats.length > 0;
+  useEffect(() => setUnsentDraft(draftHolder.current, hasDraft), [hasDraft]);
+  useEffect(() => () => setUnsentDraft(draftHolder.current, false), []);
   const patchDraft = (patch: Partial<BotComposerDraft>) =>
     setDraft((current) => ({ ...current, ...patch }));
 
@@ -452,9 +463,11 @@ export function BotComposer({
         onKeyDown={onKeyDown}
         onCompositionStart={() => {
           composingRef.current = true;
+          setComposing(true);
         }}
         onCompositionEnd={() => {
           composingRef.current = false;
+          setComposing(false);
         }}
         onPaste={(event) => {
           const files = [...event.clipboardData.files].filter((file) =>
