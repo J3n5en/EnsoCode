@@ -323,4 +323,19 @@ describe('MessageTimeline 轮次折叠态跨重挂/翻页保持', () => {
     await mount({ conversationId: 'c1' });
     expect(foldCalls[0]?.autoCollapse).toBe(false);
   });
+
+  it('运行中设置重新水合（别处改了设置）时仍按实时值，不退回挂载时的快照', async () => {
+    writeAutoCollapseFirstPaint(true);
+    await mount({ conversationId: 'c1' });
+    expect(foldCalls.at(-1)?.autoCollapse).toBe(true);
+
+    // 用户关掉自动折叠，随后别的窗口写设置触发重新水合，重读在途
+    settings.autoCollapseTurns = false;
+    writeAutoCollapseFirstPaint(false);
+    hydration.hydrated = false;
+    foldCalls.length = 0;
+    await mount({ conversationId: 'c1' });
+
+    expect(foldCalls.at(-1)?.autoCollapse).toBe(false);
+  });
 });
