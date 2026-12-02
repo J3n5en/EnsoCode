@@ -119,6 +119,8 @@ export function aggregateSessionChanges(input: {
   files: SessionChangeFile[];
   snapshots: SessionChangeSnapshots;
   incompletePaths?: string[];
+  /** 会话新建的文件：第一笔物理操作就是 add，基线只能是空文件（还原即删除） */
+  createdPaths?: string[];
 } {
   const byPath = new Map<string, SessionChangeTool[]>();
   for (const tool of input.tools) {
@@ -140,6 +142,7 @@ export function aggregateSessionChanges(input: {
 
   const files: SessionChangeFile[] = [];
   const incompletePaths = new Set<string>();
+  const createdPaths = new Set<string>();
   for (const [path, tools] of byPath) {
     const current = currentTextOf(path, tools, input.currentByPath);
     const changes = tools.flatMap((tool) => (tool.fileChange ? [tool.fileChange] : []));
@@ -193,6 +196,9 @@ export function aggregateSessionChanges(input: {
     }
     if (oldText === newText && changes.length === 0) continue;
     snapshots[path] = oldText;
+    if (firstChangeIndex === 0 && changes[0].type === 'add' && oldText === '') {
+      createdPaths.add(path);
+    }
     files.push({ path, oldText, newText });
   }
 
@@ -200,5 +206,6 @@ export function aggregateSessionChanges(input: {
     files,
     snapshots,
     ...(incompletePaths.size > 0 ? { incompletePaths: [...incompletePaths] } : {}),
+    ...(createdPaths.size > 0 ? { createdPaths: [...createdPaths] } : {}),
   };
 }

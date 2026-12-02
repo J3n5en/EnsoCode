@@ -67,6 +67,7 @@ describe('aggregateSessionChanges', () => {
       currentByPath: { 'a.ts': 'three' },
     });
     expect(result.files).toEqual([{ path: 'a.ts', oldText: 'one', newText: 'three' }]);
+    expect(result.createdPaths).toBeUndefined();
     expect(result.snapshots).toEqual({ 'a.ts': 'one' });
   });
 
@@ -85,7 +86,9 @@ describe('aggregateSessionChanges', () => {
       snapshots: {},
       currentByPath: { 'n.ts': 'export {}' },
     });
+    // write 工具写的全新文件没有 apply_patch add 事实，基线承认是空但不宣称“新建”
     expect(result.files).toEqual([{ path: 'n.ts', oldText: '', newText: 'export {}' }]);
+    expect(result.createdPaths).toBeUndefined();
     expect(result.snapshots).toEqual({ 'n.ts': '' });
   });
 
@@ -157,6 +160,7 @@ describe('aggregateSessionChanges', () => {
       { path: 'old.ts', oldText: 'source', newText: '' },
       { path: 'new.ts', oldText: '', newText: 'source' },
     ]);
+    expect(result.createdPaths).toEqual(['new.ts']);
   });
 
   it('move 目标写成但源删除失败时，只聚合实际目标 add', () => {
@@ -173,7 +177,51 @@ describe('aggregateSessionChanges', () => {
       currentByPath: { 'new.ts': 'source' },
     });
     expect(result.files).toEqual([{ path: 'new.ts', oldText: '', newText: 'source' }]);
+    expect(result.createdPaths).toEqual(['new.ts']);
     expect(result.files.some((file) => file.path === 'old.ts')).toBe(false);
+  });
+
+  // 只有这条路径的第一笔操作就是 add 才能断定会话前不存在；之前有 write/edit 时，
+  // 文件在会话开始时可能已存在（write 覆盖、外部再删掉），还原成「删除」会删掉用户原有文件
+  it('add 之前已有 write 时不算会话新建', () => {
+    const result = aggregateSessionChanges({
+      tools: [
+        { path: 'x.ts', edits: null, writeContent: 'v1' },
+        {
+          path: 'x.ts',
+          edits: null,
+          writeContent: null,
+          fileChange: { path: 'x.ts', oldText: '', newText: 'v2', type: 'add' },
+        },
+      ],
+      snapshots: {},
+      currentByPath: { 'x.ts': 'v2' },
+    });
+    expect(result.files).toEqual([{ path: 'x.ts', oldText: '', newText: 'v2' }]);
+    expect(result.createdPaths).toBeUndefined();
+  });
+
+  it('会话先删后建：基线是删除前的原文，不算新建', () => {
+    const result = aggregateSessionChanges({
+      tools: [
+        {
+          path: 'x.ts',
+          edits: null,
+          writeContent: null,
+          fileChange: { path: 'x.ts', oldText: 'orig', newText: '', type: 'delete' },
+        },
+        {
+          path: 'x.ts',
+          edits: null,
+          writeContent: null,
+          fileChange: { path: 'x.ts', oldText: '', newText: 'fresh', type: 'add' },
+        },
+      ],
+      snapshots: {},
+      currentByPath: { 'x.ts': 'fresh' },
+    });
+    expect(result.files).toEqual([{ path: 'x.ts', oldText: 'orig', newText: 'fresh' }]);
+    expect(result.createdPaths).toBeUndefined();
   });
 
   it('空文件 add/delete 仍保留操作事实，不因 oldText===newText 丢弃', () => {
@@ -196,6 +244,8 @@ describe('aggregateSessionChanges', () => {
       currentByPath: { 'empty-added.ts': '', 'empty-deleted.ts': null },
     });
     expect(result.files.map((file) => file.path)).toEqual(['empty-added.ts', 'empty-deleted.ts']);
+    // 空的 add 也算会话新建；delete 不是
+    expect(result.createdPaths).toEqual(['empty-added.ts']);
   });
 
   it('truncated 预览不作为完整 snapshot 聚合，也不污染持久快照', () => {
@@ -246,6 +296,7 @@ describe('aggregateSessionChanges', () => {
     expect(result).toEqual({
       files: [{ path: 'big-new.ts', oldText: '', newText: 'full new text' }],
       snapshots: { 'big-new.ts': '' },
+      createdPaths: ['big-new.ts'],
     });
   });
 
@@ -271,6 +322,7 @@ describe('aggregateSessionChanges', () => {
     expect(result).toEqual({
       files: [{ path: 'big-new.ts', oldText: '', newText: 'full new text' }],
       snapshots: { 'big-new.ts': '' },
+      createdPaths: ['big-new.ts'],
     });
   });
 
@@ -324,6 +376,7 @@ describe('aggregateSessionChanges', () => {
     expect(result).toEqual({
       files: [{ path: 'big-new.ts', oldText: '', newText: 'current' }],
       snapshots: { 'big-new.ts': '' },
+      createdPaths: ['big-new.ts'],
     });
   });
 
