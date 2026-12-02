@@ -300,6 +300,8 @@ export const zhTranslations: Record<string, string> = {
   '{{count}} conversation(s) interrupted by app exit':
     '{{count}} 个会话因应用退出被中断，已在会话里说明原因',
   'Update failed: {{error}}': '更新失败：{{error}}',
+  'Update checks are temporarily unavailable: the newest build may still be publishing, or it has no update files for your platform. It retries automatically; you can also switch the update channel.':
+    '暂时取不到更新信息：最新构建可能还在发布，或者这一版没有你所在平台的更新文件。应用会自动重试；也可以切换更新渠道再试。',
   'Download update': '下载更新',
   "New version {{version}} found. This local build can't install it automatically.":
     '发现新版本 {{version}}，本地构建无法自动安装，请手动下载。',

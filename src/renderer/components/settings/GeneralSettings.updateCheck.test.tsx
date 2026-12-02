@@ -185,6 +185,53 @@ describe('检查更新按钮有进行中状态和结果提示', () => {
   });
 });
 
+/** 渠道元数据取不到（最新构建还在发布、内测 Release 只带 beta*.yml）时别再甩英文原文 */
+describe('取不到更新元数据时给可读说明', () => {
+  const RAW =
+    'Cannot find latest-mac.yml in the latest release artifacts (https://github.com/J3n5en/EnsoCode/releases/download/v0.3.15-beta.519/latest-mac.yml): HttpError: 404';
+
+  const renderWithStatus = async (status: unknown) => {
+    await act(async () => root.unmount());
+    const api = (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI;
+    api.updater = {
+      ...(api.updater as object),
+      getState: async () => ({ host: 'desktop', status }),
+    };
+    root = createRoot(container);
+    await act(async () => root.render(<GeneralSettings />));
+  };
+
+  it('自动检查报渠道元数据缺失：中文说明顶掉英文原文，原文留在 title 里', async () => {
+    await renderWithStatus({ status: 'error', error: RAW, errorKind: 'channel-metadata-missing' });
+    expect(container.textContent).toContain('暂时取不到更新信息');
+    expect(container.textContent).not.toContain('Cannot find latest-mac.yml');
+    const original = [...container.querySelectorAll('span[title]')].find((span) =>
+      (span.getAttribute('title') ?? '').includes('Cannot find latest-mac.yml')
+    );
+    expect(original).toBeTruthy();
+  });
+
+  it('手动检查失败也走可读说明', async () => {
+    harness.check.mockResolvedValue({
+      ok: false,
+      error: RAW,
+      errorKind: 'channel-metadata-missing',
+    });
+    await act(async () => checkButton()?.click());
+    expect(harness.toast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'error',
+        title: expect.stringContaining('暂时取不到更新信息'),
+      })
+    );
+  });
+
+  it('别的错误仍然展示原文，不做无依据的归类', async () => {
+    await renderWithStatus({ status: 'error', error: 'net::ERR_INTERNET_DISCONNECTED' });
+    expect(container.textContent).toContain('更新失败：net::ERR_INTERNET_DISCONNECTED');
+  });
+});
+
 /** 远程界面（PWA / 手机 / 桌面节点层）与本机一样能给宿主更新；连桌面宿主时安装前先确认 */
 describe('远程客户端的更新小节', () => {
   const renderRemote = async (getState: () => Promise<unknown>) => {
