@@ -66,7 +66,7 @@ import {
 } from './pairPowerKeepAlive';
 import { seedRelayHostCache } from './pairRelayLookup';
 import { openPairRelayWebSocket } from './pairRelayOpen';
-import { relayFetch } from './pairRelayTrust';
+import { relayFetch, selfSignedRelayOrigin } from './pairRelayTrust';
 import {
   isSecureStorageAvailable,
   loadDevices,
@@ -318,6 +318,11 @@ export function getRelayAllowSelfSigned(): boolean {
   return relayConfig().allowSelfSigned;
 }
 
+/** 被允许自签的中继 origin：开关只放行用户填写的那个地址，设备若挂在别的中继上照常严格校验 */
+function selfSignedOrigin(): string | null {
+  return selfSignedRelayOrigin(relayConfig());
+}
+
 export function setRelayUrl(url: string): void {
   updateRelaySettings({ relayUrl: url.trim() ? url.trim() : null });
 }
@@ -358,10 +363,7 @@ export async function startPairing(): Promise<{ ok: boolean; inviteUri?: string;
   cancelPairing();
   try {
     const relay = getRelayUrl();
-    pairingSession = await startHostPairing(
-      dialRelayUrl(relay),
-      relayFetch(getRelayAllowSelfSigned())
-    );
+    pairingSession = await startHostPairing(dialRelayUrl(relay), relayFetch(selfSignedOrigin()));
     pairingInviteUri = buildPairLink({
       relay,
       publicKey: fromBase64Url(pairingSession.publicKeyB64),
@@ -397,7 +399,7 @@ function pollPairing(): void {
       return;
     }
     try {
-      const result = await pollHostPairing(session, relayFetch(getRelayAllowSelfSigned()));
+      const result = await pollHostPairing(session, relayFetch(selfSignedOrigin()));
       if (result) {
         const device: PairedDevice = {
           pairId: result.pairId,
@@ -444,7 +446,7 @@ export async function revokeDevice(pairId: string): Promise<void> {
         dialRelayUrl(device.relayUrl),
         pairId,
         device.token,
-        relayFetch(getRelayAllowSelfSigned())
+        relayFetch(selfSignedOrigin())
       );
     } catch {}
   }
@@ -552,7 +554,7 @@ function connect(conn: Connection): void {
   const generation = ++conn.generation;
   const base = toWebSocketUrl(dialRelayUrl(conn.device.relayUrl));
   const url = `${base}/v1/pair/${encodeURIComponent(conn.device.pairId)}?role=host&token=${encodeURIComponent(conn.device.token)}`;
-  void openPairRelayWebSocket(url, { allowSelfSigned: getRelayAllowSelfSigned() })
+  void openPairRelayWebSocket(url, { selfSignedOrigin: selfSignedOrigin() })
     .then((ws) => attachHostSocket(conn, ws, generation))
     .catch(() => {
       if (!conn.closed && conn.generation === generation) scheduleReconnect(conn);

@@ -278,6 +278,6 @@ iOS App 连接前读 `/healthz`。只有 `quic === true` 且 `quicPort` 是 1 �
 中继跑在自签证书后面时，客户端默认不信任它，连接直接失败。有两处开关放开这个限制，按运行方式选一：
 
 - **桌面端**：设置 → 设备里的「允许自签证书」开关。
-- **无头 host**（`enso-server`）：在 `$ENSO_DATA_DIR/config.toml` 顶层加一行 `relay_self_signed = true`，重启服务生效。启动时它被读成环境变量 `ENSO_RELAY_SELF_SIGNED=1`，手动运行时也可以直接设这个环境变量。
+- **无头 host**（`enso-server`）：在 `$ENSO_DATA_DIR/config.toml` 顶层加一行 `relay_self_signed = true`，重启服务生效。启动时它被读成环境变量 `ENSO_RELAY_SELF_SIGNED=1`，手动运行时也可以直接设这个环境变量。每次启动都按它覆盖，删掉这一行（或不设环境变量）重启即恢复严格校验。
 
-这个开关只放宽**当前中继地址这一个 origin** 的 TLS 校验（`src/main/services/pairHost.ts` 的 `setRelayAllowSelfSigned`），面板 API、npm registry 和其他一切请求仍走完整证书校验。和本页第三节相反：iOS App 的 QUIC 不支持自签证书，这个开关只管桌面端与无头 host 的 WebSocket/HTTP 连接，要 QUIC 仍需公共 CA 证书。
+这个开关只放宽**你填写的那个中继地址（同一 origin）** 的 TLS 校验（`src/main/services/pairRelayTrust.ts`），且不跟随重定向。没填自定义地址时开关不起作用，默认中继始终严格校验；挂在其他中继上的设备和访客节点、面板 API、npm registry 等其他一切请求也仍走完整证书校验。和本页第三节相反：iOS App 的 QUIC 不支持自签证书，这个开关只管桌面端与无头 host 的 WebSocket/HTTP 连接，要 QUIC 仍需公共 CA 证书。

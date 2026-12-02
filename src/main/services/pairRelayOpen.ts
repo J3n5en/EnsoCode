@@ -1,7 +1,7 @@
 import { WebSocket as UndiciWebSocket } from 'undici';
 import { type RelayConnectTarget, resolveRelayConnectTarget } from './pairRelayLookup';
 import { buildPinnedRelaySocketUrl } from './pairRelaySocket';
-import { relayDispatcher } from './pairRelayTrust';
+import { relayDispatcher, trustsSelfSigned } from './pairRelayTrust';
 
 /** 该中继能否使用自签证书：由中继设置决定，只影响这一个地址 */
 export interface RelayTlsTrust {
@@ -12,13 +12,15 @@ export async function openPairRelayWebSocket(
   url: string,
   deps?: {
     resolveTarget?: (hostname: string) => Promise<RelayConnectTarget>;
-    /** 用户在中继设置里打开了「允许自签证书」 */
-    allowSelfSigned?: boolean;
+    /** 用户允许自签证书的那个中继 origin（selfSignedRelayOrigin）；只有 url 落在它上面才跳过校验 */
+    selfSignedOrigin?: string | null;
     openNamed?: (url: string, trust: RelayTlsTrust) => WebSocket;
     openPinned?: (url: string, servername: string, port: string, trust: RelayTlsTrust) => WebSocket;
   }
 ): Promise<WebSocket> {
-  const trust: RelayTlsTrust = { allowSelfSigned: deps?.allowSelfSigned === true };
+  const trust: RelayTlsTrust = {
+    allowSelfSigned: trustsSelfSigned(deps?.selfSignedOrigin ?? null, url),
+  };
   const parsed = new URL(url);
   const target = await (deps?.resolveTarget ?? resolveRelayConnectTarget)(parsed.hostname);
   if (target.pin && target.resolved) {

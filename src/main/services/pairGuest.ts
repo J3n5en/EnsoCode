@@ -49,7 +49,7 @@ import { nodeFrameCodec } from './pairFrameCodec';
 import { startPairNetworkWatch } from './pairNetworkWatch';
 import { seedRelayHostCache } from './pairRelayLookup';
 import { openPairRelayWebSocket } from './pairRelayOpen';
-import { relayFetch } from './pairRelayTrust';
+import { relayFetch, selfSignedRelayOrigin } from './pairRelayTrust';
 import { loadRelayHostCache, loadRelaySettings } from './pairStore';
 
 /**
@@ -263,7 +263,7 @@ export async function removeNode(nodeId: string): Promise<NodeActionResult> {
       node.relayUrl,
       node.pairId,
       node.token,
-      relayFetch(loadRelaySettings().allowSelfSigned)
+      relayFetch(selfSignedRelayOrigin(loadRelaySettings()))
     );
   } catch {
     // 已被对端解绑或中继不可达：本地照样清
@@ -360,7 +360,8 @@ function connect(conn: Connection): void {
   const generation = ++conn.generation;
   const base = toWebSocketUrl(conn.node.relayUrl);
   const url = `${base}/v1/pair/${encodeURIComponent(conn.node.pairId)}?role=guest&token=${encodeURIComponent(conn.node.token)}`;
-  void openPairRelayWebSocket(url, { allowSelfSigned: loadRelaySettings().allowSelfSigned })
+  // 访客节点的中继来自对端邀请：只有正是本机允许自签的那个中继时才跳过校验
+  void openPairRelayWebSocket(url, { selfSignedOrigin: selfSignedRelayOrigin(loadRelaySettings()) })
     .then((ws) => attachGuestSocket(conn, ws, generation))
     .catch(() => {
       if (!conn.closed && conn.generation === generation) scheduleReconnect(conn);
