@@ -136,6 +136,19 @@ ImageGen 同时返回 JSON 回执和标准 image content 附件：附件进入�
 
 时间线把路径交给 `local-image` 协议和 `ZoomableImage` 展示，默认可见，不进入普通工具分组或已完成过程折叠。只展示 `status: success` 的产物；后续脚本失败仍保留已生成图片。原始工具回执继续在详情中展示。回归见 `imageGenerationResults.test.ts`、`codemode.test.ts`、`projection.test.ts` 和 `TimelineRow.image.test.tsx`。
 
+## 手机看图的双指缩放只能预览层自己做
+
+手机壳（`packages/phone/index.html`）的 viewport 写死了 `maximum-scale=1`，浏览器原生的页面捏合缩放因此是空操作。它加载的就是桌面 renderer 包，和桌面窗口共用 `ZoomableImage`，所以预览层是手机上看大图唯一的放大入口 —— 它不实现，双指张开就什么都不会发生。
+
+实测过、别再改回去的两点：
+
+- 该 viewport 下双指张开后 `visualViewport.scale` 恒为 1，而两指 `touchmove` 照常送达（`touches.length === 2`，没有 `touchcancel`）。手势没被谁吃掉，是没人接。
+- `touch-action: none` 只加在预览层自己身上，`html`/`body` 的 `touch-action: manipulation` 不动。页面滚动和浏览器手势不归这次改动管。
+
+缩放计算在 `lib/imageZoom.ts`（纯函数：`MIN_ZOOM`–`MAX_ZOOM` 钳制、平移边界、以某点为中心缩放），手势在 `hooks/useImageZoom.ts`。`wheel` 和 `touchmove` 必须用 `{ passive: false }` 的原生监听，React 的 `onWheel`/`onTouchMove` 是 passive，拦不住默认滚动。单击关闭必须同步：为双击判定加等待会让关闭手势变慢，而双击放大是可有可无的。
+
+回归：`imageZoom.test.ts`、`useImageZoom.test.tsx`，真触摸事件的 `node scripts/verify-mobile-image-pinch.mjs --after`（`--before --ref=HEAD` 是修复前的对照）。
+
 ## 时间线初始高度不能取首条消息
 
 `MessageTimeline` 切会话会重挂 Virtuoso 并定位 `LAST`。必须提供 `defaultItemHeight` 初始估算，不能让首条长文本的探测高度外推到全部消息；实际行高仍动态测量，不能改成 `fixedItemHeight`。
