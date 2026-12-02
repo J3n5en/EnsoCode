@@ -4,7 +4,6 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { useChatToolCollapse } from '@/stores/chatToolCollapse';
 import type { TimelineItem } from '@/stores/sessions/timeline';
 import { TimelineRow } from './TimelineRow';
 import { ImageViewResult, ToolImagePreview } from './ToolImagePreview';
@@ -122,8 +121,6 @@ describe('收起与直播到达', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   function mount() {
-    // 收起选择记在模块级 store 里：每轮从干净状态起，别让上一轮的收起串过来
-    useChatToolCollapse.setState({ collapsed: {} });
     const dom = parseHTML('<html><body><div id="root"></div></body></html>');
     vi.stubGlobal('window', dom.window);
     vi.stubGlobal('document', dom.document);

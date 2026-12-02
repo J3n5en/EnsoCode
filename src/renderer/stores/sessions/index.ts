@@ -96,7 +96,6 @@ import {
   peekSourceAuthority,
   readSharedSourceAuthority,
 } from '@/lib/sourceAuthorityCache';
-import { forgetToolRowCollapse } from '@/stores/chatToolCollapse';
 import { readMaterializedProviders } from '@/stores/modelDirectory/useProviders';
 import { oauthCredentialContext, useOauthCredentialStore } from '@/stores/oauthCredentials';
 import { useSettingsStore } from '@/stores/settings';
@@ -3362,12 +3361,10 @@ export const useSessionsStore = create<SessionsState>()(
           composerDrafts.delete(id);
           for (const coworkerId of conversation.coworkerIds ?? [])
             composerDrafts.delete(coworkerId);
-          // 轮次折叠态、工具行收起选择都按会话存：会话删掉就一起清，别在 localStorage 里留孤儿记录
+          // 轮次折叠态按会话存：会话删掉就一起清，别在 localStorage 里留孤儿记录
           useTurnCollapseStore.getState().forgetConversation(id);
-          forgetToolRowCollapse(id);
           for (const coworkerId of conversation.coworkerIds ?? []) {
             useTurnCollapseStore.getState().forgetConversation(coworkerId);
-            forgetToolRowCollapse(coworkerId);
           }
           set((state) => {
             const conversations = { ...state.conversations };

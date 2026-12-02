@@ -297,6 +297,7 @@ function itemEqual(prev: TimelineRowProps, next: TimelineRowProps): boolean {
     case 'tool':
       return (
         b.kind === 'tool' &&
+        a.toolCallId === b.toolCallId &&
         a.state === b.state &&
         a.name === b.name &&
         a.summary === b.summary &&
@@ -3293,7 +3294,7 @@ function ToolRow({
   const showsViewedImage = item.state === 'ok' && Boolean(item.image);
   const showsImage = hasImage || showsViewedImage;
   // 收起选择记在 store：窗口失焦/聚焦重建时间线、renderer 重载后这一行不会自己弹开
-  const imageRow = useRowCollapseMemory(conversationId, item.key);
+  const imageRow = useRowCollapseMemory(conversationId, item.toolCallId ?? item.key);
   const labelKey = TOOL_LABEL_KEYS[item.name];
   const mcp = parseMcpToolName(item.name);
   // 空清单是「清空」而不是产物：不画 0/0 卡片，收成一行

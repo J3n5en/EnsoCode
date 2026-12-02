@@ -115,8 +115,9 @@ export function ToolCallCards({
     lookup,
   });
   const state = aggregateState(present.cards.map((card) => card.state));
+  const rowId = item.toolCallId ?? item.key;
   // 和普通工具行一样默认收成一行，点开才看详情；带图的默认展开
-  const [open, toggleOpen] = useOpenWhen(present.cards.some(showsImage), conversationId, item.key);
+  const [open, toggleOpen] = useOpenWhen(present.cards.some(showsImage), conversationId, rowId);
   const single = present.grouped ? null : (present.cards[0] ?? null);
   return (
     <div
@@ -156,7 +157,7 @@ export function ToolCallCards({
               onOpen={openSessionFromSecretary}
               framed={framed}
               conversationId={conversationId}
-              rowKey={`${item.key}#${index}`}
+              rowId={`${rowId}#${index}`}
             />
           ))
         : null}
@@ -196,16 +197,16 @@ function NestedCard({
   onOpen,
   framed,
   conversationId,
-  rowKey,
+  rowId,
 }: {
   card: ToolCardView;
   known: Record<string, { title?: string } | undefined>;
   onOpen: (id: string) => void;
   framed: boolean;
   conversationId?: string;
-  rowKey: string;
+  rowId: string;
 }) {
-  const [open, toggleOpen] = useOpenWhen(showsImage(card), conversationId, rowKey);
+  const [open, toggleOpen] = useOpenWhen(showsImage(card), conversationId, rowId);
   return (
     <div className="pl-5">
       <button

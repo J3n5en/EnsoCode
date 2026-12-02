@@ -86,6 +86,11 @@ export type TimelineItem =
   | {
       kind: 'tool';
       key: string;
+      /**
+       * 这次工具调用的 id，用户在这一行上做的选择（如收起带图行）按它记。
+       * 行 key 是位置性的（老代随上滑翻页重新编号），不能当身份。
+       */
+      toolCallId?: string;
       name: string;
       summary: string;
       output: string | null;
@@ -1330,6 +1335,7 @@ function buildMessageTimeline(
           items.push({
             kind: 'tool',
             key,
+            ...(part.id ? { toolCallId: part.id } : {}),
             name: call.name,
             ...(usesToolCard(call.name, secretarySession) ? { args: call.args ?? null } : {}),
             summary: execSource

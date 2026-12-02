@@ -3,8 +3,8 @@ import { parseHTML } from 'linkedom';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useChatToolCollapse } from '@/stores/chatToolCollapse';
 import { buildTimeline, type TimelineItem } from '@/stores/sessions/timeline';
+import { useTurnCollapseStore } from '@/stores/turnCollapse';
 import { TimelineRow } from './TimelineRow';
 
 // persist 在模块加载时就要拿到 storage，所以放在 hoisted 里先备好
@@ -95,7 +95,7 @@ beforeEach(() => {
       disconnect() {}
     }
   );
-  useChatToolCollapse.setState({ collapsed: {} });
+  useTurnCollapseStore.setState({ byConversation: {}, toolRowsByConversation: {} });
   container = window.document.getElementById('root') as unknown as HTMLElement;
 });
 
@@ -185,11 +185,21 @@ describe('带图工具行的收起态', () => {
 describe('带图工具行的收起态跨上滑翻页稳定', () => {
   const page = (prefix: string, at: number, generationIndex: number): PriorGenerationEntry[] =>
     [
-      { role: 'user', entryId: `${prefix}-u`, content: [{ type: 'text', text: '截图' }], timestamp: at },
+      {
+        role: 'user',
+        entryId: `${prefix}-u`,
+        content: [{ type: 'text', text: '截图' }],
+        timestamp: at,
+      },
       {
         role: 'assistant',
         content: [
-          { type: 'toolCall', id: `${prefix}-shot`, name: 'mcp__srv__take_screenshot', arguments: {} },
+          {
+            type: 'toolCall',
+            id: `${prefix}-shot`,
+            name: 'mcp__srv__take_screenshot',
+            arguments: {},
+          },
         ],
         timestamp: at + 1,
       },
