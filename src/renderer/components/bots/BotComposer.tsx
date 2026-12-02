@@ -15,6 +15,7 @@ import { useSettingsStore } from '@/stores/settings';
 import { BotAvatar } from './BotAvatar';
 import {
   type BotComposerDraft,
+  botDraftLostOnRestart,
   EMPTY_BOT_DRAFT,
   onBotDraftSeeded,
   readBotDraft,
@@ -121,12 +122,7 @@ export function BotComposer({
   const keybindings = useSettingsStore((s) => s.keybindings);
   const { 'send-message': sendBinding } = effectiveKeybindings(keybindings);
   const { text } = draft;
-  const hasDraft =
-    composing ||
-    text.trim() !== '' ||
-    images.length > 0 ||
-    draft.files.length > 0 ||
-    draft.chats.length > 0;
+  const hasDraft = composing || botDraftLostOnRestart(draft, images.length);
   useEffect(() => setUnsentDraft(draftHolder.current, hasDraft), [hasDraft]);
   useEffect(() => () => setUnsentDraft(draftHolder.current, false), []);
   const patchDraft = (patch: Partial<BotComposerDraft>) =>
