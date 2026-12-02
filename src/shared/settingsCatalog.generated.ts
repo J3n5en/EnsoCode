@@ -553,6 +553,7 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     description:
       'Installing a plugin lets it run code on this machine. Review what it asks for before confirming.',
   },
+  { id: 'plugins.installed', category: 'plugins', title: 'Installed plugins' },
   {
     id: 'plugins.update-plugins-automatically',
     category: 'plugins',

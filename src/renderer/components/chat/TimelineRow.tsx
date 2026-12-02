@@ -50,6 +50,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronsUp,
   ChevronUp,
   CircleAlert,
   CircleX,
@@ -197,6 +198,11 @@ import { TerminalOutput } from './TerminalOutput';
 import { TodoList, TodoProgress } from './TodoBar';
 import { ToolCallCards } from './ToolCallCard';
 import { ImageViewResult, ToolImagePreview } from './ToolImagePreview';
+import {
+  type ThinkingToggle,
+  thinkingToggleAtEpoch,
+  useThinkingCollapse,
+} from './thinkingCollapse';
 import { useToolHold } from './toolHold';
 import { ZoomableImage } from './ZoomableImage';
 
@@ -2676,7 +2682,9 @@ function ThinkingRow({
 }) {
   const { t } = useI18n();
   const expandLiveReasoning = useSettingsStore((s) => s.expandLiveReasoning);
-  const [userToggled, setUserToggled] = useState<boolean | null>(null);
+  const { epoch, collapseAll } = useThinkingCollapse();
+  const [toggle, setToggle] = useState<ThinkingToggle>(() => ({ toggled: null, epoch }));
+  const userToggled = thinkingToggleAtEpoch(toggle, epoch);
   const expanded = thinkingRowExpanded(userToggled, streaming, expandLiveReasoning);
   const rowRef = useRef<HTMLDivElement>(null);
   const restoreScrollRef = useRef(false);
@@ -2692,7 +2700,7 @@ function ThinkingRow({
       <button
         type="button"
         data-quote-skip=""
-        onClick={() => setUserToggled(!expanded)}
+        onClick={() => setToggle({ toggled: !expanded, epoch })}
         className={cn(
           'flex min-h-6 select-none items-center gap-2 text-[13px] transition-colors hover:text-foreground',
           SUBTLE_TEXT
@@ -2713,22 +2721,41 @@ function ThinkingRow({
       </button>
       {expanded && <PluginThinkingBody text={text} streaming={streaming} itemKey={itemKey} />}
       {expanded && !streaming && (
-        <button
-          type="button"
-          data-enso="thinking-collapse"
-          data-quote-skip=""
-          onClick={() => {
-            restoreScrollRef.current = true;
-            setUserToggled(false);
-          }}
-          className={cn(
-            'mt-1 ml-[31px] flex min-h-6 select-none items-center gap-1 text-[12px] transition-colors hover:text-foreground',
-            SUBTLE_TEXT
-          )}
-        >
-          <ChevronUp className="h-3 w-3" />
-          <span>{t('Collapse thinking')}</span>
-        </button>
+        <div className="mt-1 ml-[31px] flex items-center gap-3">
+          <button
+            type="button"
+            data-enso="thinking-collapse"
+            data-quote-skip=""
+            onClick={() => {
+              restoreScrollRef.current = true;
+              setToggle({ toggled: false, epoch });
+            }}
+            className={cn(
+              'flex min-h-6 select-none items-center gap-1 text-[12px] transition-colors hover:text-foreground',
+              SUBTLE_TEXT
+            )}
+          >
+            <ChevronUp className="h-3 w-3" />
+            <span>{t('Collapse thinking')}</span>
+          </button>
+          <button
+            type="button"
+            data-enso="thinking-collapse-all"
+            data-quote-skip=""
+            onClick={() => {
+              restoreScrollRef.current = true;
+              setToggle({ toggled: false, epoch });
+              collapseAll();
+            }}
+            className={cn(
+              'flex min-h-6 select-none items-center gap-1 text-[12px] transition-colors hover:text-foreground',
+              SUBTLE_TEXT
+            )}
+          >
+            <ChevronsUp className="h-3 w-3" />
+            <span>{t('Collapse all thinking')}</span>
+          </button>
+        </div>
       )}
     </div>
   );
