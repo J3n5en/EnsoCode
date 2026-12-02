@@ -11,22 +11,38 @@ import {
   CircleAlert,
 } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
 import { CODE_THEME, ensureHighlighter } from '@/components/chat/codeHighlighter';
 import { isAbsoluteLocalPath, toWorkspaceRelativePath } from '@/components/chat/markdownLinks';
+import { addToast } from '@/components/ui/toast';
 import { useCodeHighlightOptions } from '@/hooks/useColorScheme';
 import { useI18n } from '@/i18n';
+import {
+  type ChangeFileActionId,
+  type ChangeFileDiscard,
+  changeDiffText,
+  changeFileDiscard,
+  changeFileMenuItems,
+  changeFileName,
+  discardChangeFile,
+} from '@/lib/changeFileActions';
 import { buildChangeItems, type ChangeItemMemo } from '@/lib/changesItems';
+import { copyText } from '@/lib/copyText';
 import {
   aggregateSessionChanges,
+  type SessionChangeFile,
   type SessionChangeTool,
   sameRecord,
   sameTools,
 } from '@/lib/sessionChanges';
+import { openSidePanelFile } from '@/lib/sidePanelDock';
 import { cn } from '@/lib/utils';
 import { useSessionsStore } from '@/stores/sessions';
 import { buildTimeline, completedEditWriteFingerprint } from '@/stores/sessions/timeline';
 import { useSettingsStore } from '@/stores/settings';
 import { useSidePanelStore } from '@/stores/sidePanel';
+import { ChangeFileMenu } from './changeFileMenu';
+import { revealLabel } from './fileTreeMenu';
 import { GitChangesView } from './GitChangesView';
 
 // 自绘 header 必须固定高度并同步给 itemMetrics：CodeView 不测量 header，按默认 44px 估算会让
@@ -50,6 +66,7 @@ const NO_FILES: {
   files: never[];
   snapshots: SessionChangeSnapshots;
   incompletePaths?: string[];
+  createdPaths?: string[];
 } = {
   files: [],
   snapshots: {},
@@ -149,6 +166,15 @@ export function ChangesView({
 
   const [ready, setReady] = useState(false);
   const [currentByPath, setCurrentByPath] = useState<Record<string, string | null>>({});
+  // 菜单里的还原直接改磁盘，改完靠这个计数把 currentByPath 重读一遍
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [discardRequest, setDiscardRequest] = useState<{
+    path: string;
+    rel: string;
+    action: ChangeFileDiscard;
+    /** diff 展示的当前内容；确认时磁盘与它不一致就拒绝 */
+    shown: string;
+  } | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -166,6 +192,7 @@ export function ChangesView({
 
   useEffect(() => {
     void workspaceRevision;
+    void refreshTick;
     if (mode !== 'all' || workspaceMigrating) return;
     const paths = [...new Set(tools.map((tool) => tool.path))];
     let alive = true;
@@ -188,11 +215,23 @@ export function ChangesView({
     return () => {
       alive = false;
     };
-  }, [conversationId, mode, projectId, root, tools, workspaceMigrating, workspaceRevision]);
+  }, [
+    conversationId,
+    mode,
+    projectId,
+    refreshTick,
+    root,
+    tools,
+    workspaceMigrating,
+    workspaceRevision,
+  ]);
 
   const allResult = useMemo(
-    () => (snapshots ? aggregateSessionChanges({ tools, snapshots, currentByPath }) : NO_FILES),
-    [tools, snapshots, currentByPath]
+    () =>
+      snapshots
+        ? aggregateSessionChanges({ tools, snapshots, currentByPath, workspaceRoot: root })
+        : NO_FILES,
+    [tools, snapshots, currentByPath, root]
   );
 
   useEffect(() => {
@@ -228,12 +267,180 @@ export function ChangesView({
   const allCollapsed = items.length > 0 && items.every((item) => item.collapsed);
   const toggleAll = () =>
     setChangesCollapsed(conversationId, allCollapsed ? [] : items.map((item) => item.id));
+
+  const local = project?.kind !== 'ssh';
+  const incompletePathSet = useMemo(() => new Set(incompletePaths), [incompletePaths]);
+  const createdPathSet = useMemo(() => new Set(allResult.createdPaths ?? []), [allResult]);
+  // 工作区外（或拿不到 root）时没有相对路径：复制原样路径，不提供面板内打开
+  const relOf = useCallback(
+    (path: string) => {
+      const rel = toWorkspaceRelativePath(path, root);
+      return rel ? rel : null;
+    },
+    [root]
+  );
+  const fail = useCallback(
+    (title: string, description: string) => addToast({ type: 'error', title, description }),
+    []
+  );
+  const copyValue = useCallback(
+    async (value: string) => {
+      const copied = await copyText(value);
+      addToast(
+        copied
+          ? { type: 'success', title: t('Copied') }
+          : { type: 'error', title: t('Copy failed') }
+      );
+    },
+    [t]
+  );
+  // 还原只在基线可信、且此刻没人写这个文件时出现：会话运行中/工作区迁移中一律不给；
+  // SSH 项目读不到远端当前内容，diff 不代表磁盘，也不给
+  const discardFor = useCallback(
+    (file: SessionChangeFile | undefined): ChangeFileDiscard | null => {
+      if (!file || !local || running || workspaceMigrating || !relOf(file.path)) return null;
+      return changeFileDiscard({
+        created: createdPathSet.has(file.path),
+        oldText: file.oldText,
+        incomplete: incompletePathSet.has(file.path),
+      });
+    },
+    [createdPathSet, incompletePathSet, local, relOf, running, workspaceMigrating]
+  );
+  const applyDiscard = useCallback(
+    async (request: { path: string; rel: string; action: ChangeFileDiscard; shown: string }) => {
+      // 确认框开着时会话可能又跑起来了
+      if (running || workspaceMigrating) {
+        fail(t('Could not discard the change.'), t('The conversation is still running.'));
+        return;
+      }
+      const target = { conversationId, projectId, rel: request.rel };
+      const cut = request.rel.lastIndexOf('/');
+      const result = await discardChangeFile(request.action, request.shown, {
+        read: () => window.electronAPI.files.read(target),
+        write: (content) => window.electronAPI.workspaceFiles.write({ ...target, content }),
+        remove: () => window.electronAPI.workspaceFiles.remove(target),
+        create: () =>
+          window.electronAPI.workspaceFiles.createFile({
+            conversationId,
+            projectId,
+            rel: cut === -1 ? '' : request.rel.slice(0, cut),
+            name: request.rel.slice(cut + 1),
+          }),
+      });
+      if (!result.ok) {
+        if (result.error === 'changed') setRefreshTick((value) => value + 1);
+        fail(
+          t('Could not discard the change.'),
+          result.error === 'changed'
+            ? t('The file changed after this diff was shown. Nothing was changed.')
+            : result.error
+        );
+        return;
+      }
+      setRefreshTick((value) => value + 1);
+      addToast({
+        type: 'success',
+        title: t(request.action.kind === 'delete' ? 'File deleted' : 'Change discarded'),
+      });
+    },
+    [conversationId, fail, projectId, running, t, workspaceMigrating]
+  );
+  const runAction = useCallback(
+    async (action: ChangeFileActionId, item: CodeViewItem, file: SessionChangeFile | undefined) => {
+      if (action === 'toggle') {
+        toggleCollapsed(item.id);
+        return;
+      }
+      const path = file?.path ?? (item.type === 'diff' ? item.fileDiff.name : '');
+      const rel = relOf(path);
+      const request = { conversationId, projectId };
+      if (action === 'copyPath') {
+        if (!rel) {
+          await copyValue(path);
+          return;
+        }
+        // 绝对路径由 Main 按会话权威记录推导，渲染层不自己拼
+        const result = await window.electronAPI.workspaceFiles.copyPath({
+          ...request,
+          rel,
+          mode: 'absolute',
+        });
+        if (!result.ok) fail(t('Copy failed'), result.error);
+        else addToast({ type: 'success', title: t('Copied') });
+        return;
+      }
+      if (action === 'copyRelativePath') {
+        await copyValue(rel ?? path);
+        return;
+      }
+      if (action === 'copyName') {
+        await copyValue(changeFileName(path));
+        return;
+      }
+      if (action === 'copyDiff') {
+        if (item.type === 'diff') await copyValue(changeDiffText(item.fileDiff));
+        return;
+      }
+      if (action === 'reveal') {
+        const result = rel
+          ? await window.electronAPI.workspaceFiles.reveal({ ...request, rel })
+          : await window.electronAPI.workspaceFiles.revealExternal({ ...request, path });
+        if (!result.ok && result.error !== 'cancelled')
+          fail(t('Could not reveal the file.'), result.error);
+        return;
+      }
+      if (action === 'open') {
+        if (!rel) return;
+        const result = await window.electronAPI.workspaceFiles.open({ ...request, rel });
+        if (!result.ok) {
+          fail(t('Could not open the file.'), result.error);
+          return;
+        }
+        // handled = Main 已把文件交给系统默认应用；internal 才需要面板里的查看器
+        if (result.target === 'handled') return;
+        openSidePanelFile(
+          conversationId,
+          result.rel,
+          undefined,
+          result.viewer === 'markdown' ? 'markdown' : undefined
+        );
+        return;
+      }
+      const discard = discardFor(file);
+      if (discard && file && rel) {
+        setDiscardRequest({ path, rel, action: discard, shown: file.newText });
+      }
+    },
+    [conversationId, copyValue, discardFor, fail, projectId, relOf, t, toggleCollapsed]
+  );
+
+  const filesByItemId = useMemo(
+    () => new Map(files.map((file) => [`diff:${file.path}`, file])),
+    [files]
+  );
   // 默认 header 是库在 shadow DOM 里生成的固定结构，点不到；整块自己画才能整行可点
   const renderCustomHeader = useCallback(
-    (item: CodeViewItem) => (
-      <ChangeFileHeader item={item} onToggle={() => toggleCollapsed(item.id)} />
-    ),
-    [toggleCollapsed]
+    (item: CodeViewItem) => {
+      const file = filesByItemId.get(item.id);
+      const path = file?.path ?? (item.type === 'diff' ? item.fileDiff.name : '');
+      const rel = file ? relOf(file.path) : null;
+      return (
+        <ChangeFileHeader
+          item={item}
+          menu={{
+            collapsed: Boolean(item.collapsed),
+            rel,
+            revealLabel: local && (rel || isAbsoluteLocalPath(path)) ? revealLabel() : null,
+            canOpen: local && rel !== null,
+            discard: discardFor(file),
+          }}
+          onToggle={() => toggleCollapsed(item.id)}
+          onAction={(action) => void runAction(action, item, file)}
+        />
+      );
+    },
+    [discardFor, filesByItemId, local, relOf, runAction, toggleCollapsed]
   );
 
   const loading = !ready || !snapshots;
@@ -309,12 +516,51 @@ export function ChangesView({
           </div>
         )}
       </div>
+      <ConfirmDialog
+        open={discardRequest !== null}
+        onOpenChange={(open) => {
+          if (!open) setDiscardRequest(null);
+        }}
+        title={t(discardRequest?.action.kind === 'delete' ? 'Delete file' : 'Discard changes')}
+        description={
+          discardRequest?.action.kind === 'delete'
+            ? t(
+                'Delete {{path}}? This conversation created the file. Any later edits to it, including your own, are lost.',
+                { path: discardRequest.path }
+              )
+            : t(
+                'Restore {{path}} to its content before this conversation changed it? Every change shown in this diff is lost, including edits made outside this conversation.',
+                { path: discardRequest?.path ?? '' }
+              )
+        }
+        confirmLabel={t(discardRequest?.action.kind === 'delete' ? 'Delete' : 'Discard')}
+        onConfirm={() => {
+          if (discardRequest) void applyDiscard(discardRequest);
+        }}
+      />
     </div>
   );
 }
 
-/** 整行可点的文件头：chevron + 路径 + ±行数 */
-function ChangeFileHeader({ item, onToggle }: { item: CodeViewItem; onToggle: () => void }) {
+/** 整行可点的文件头：chevron + 路径 + ±行数；右键菜单不动左键折叠 */
+function ChangeFileHeader({
+  item,
+  menu,
+  onToggle,
+  onAction,
+}: {
+  item: CodeViewItem;
+  menu: {
+    collapsed: boolean;
+    rel: string | null;
+    revealLabel: string | null;
+    canOpen: boolean;
+    discard: ChangeFileDiscard | null;
+  };
+  onToggle: () => void;
+  onAction: (action: ChangeFileActionId) => void;
+}) {
+  const { t } = useI18n();
   const diff = item.type === 'diff' ? item.fileDiff : null;
   let additions = 0;
   let deletions = 0;
@@ -324,23 +570,25 @@ function ChangeFileHeader({ item, onToggle }: { item: CodeViewItem; onToggle: ()
   }
   const name = diff?.name ?? (item.type === 'file' ? item.file.name : '');
   return (
-    <button
-      type="button"
-      onClick={onToggle}
-      style={{ height: FILE_HEADER_HEIGHT }}
-      className="flex w-full min-w-0 items-center gap-1.5 px-2 text-left font-mono text-xs hover:bg-muted/50"
-    >
-      {item.collapsed ? (
-        <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />
-      ) : (
-        <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" />
-      )}
-      <span className="min-w-0 flex-1 truncate" title={name}>
-        {name}
-      </span>
-      {deletions > 0 && <span className="shrink-0 text-red-500">-{deletions}</span>}
-      {additions > 0 && <span className="shrink-0 text-green-600">+{additions}</span>}
-    </button>
+    <ChangeFileMenu entries={changeFileMenuItems({ ...menu, t })} onAction={onAction}>
+      <button
+        type="button"
+        onClick={onToggle}
+        style={{ height: FILE_HEADER_HEIGHT }}
+        className="flex w-full min-w-0 items-center gap-1.5 px-2 text-left font-mono text-xs hover:bg-muted/50"
+      >
+        {item.collapsed ? (
+          <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />
+        ) : (
+          <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" />
+        )}
+        <span className="min-w-0 flex-1 truncate" title={name}>
+          {name}
+        </span>
+        {deletions > 0 && <span className="shrink-0 text-red-500">-{deletions}</span>}
+        {additions > 0 && <span className="shrink-0 text-green-600">+{additions}</span>}
+      </button>
+    </ChangeFileMenu>
   );
 }
 

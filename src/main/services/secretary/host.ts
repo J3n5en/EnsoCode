@@ -26,6 +26,7 @@ import {
   patrolAnomalies,
   patrolStallDetail,
 } from '@shared/secretary/patrol';
+import type { DependencyFacts } from '@shared/secretary/pending';
 import { transitionProposal } from '@shared/secretary/policy';
 import { queuedStartOf } from '@shared/secretary/queuedSession';
 import {
@@ -35,6 +36,7 @@ import {
   sessionIdsInUpdates,
   shouldSilenceTurn,
 } from '@shared/secretary/silence';
+import { TODO_DUE_FIRED_TEXT } from '@shared/secretary/todoExits';
 import {
   type AskRelatesTo,
   type RendererAgentEvent,
@@ -65,6 +67,7 @@ import {
   recoverDeliveries,
   settleDelivery,
 } from './deliveries';
+import type { GithubOpsCommandResult } from './githubOps';
 import { unverifiableGoalChecks } from './goalResultVerify';
 import {
   leftoverNote,
@@ -86,6 +89,7 @@ import {
   goalStatusOf,
   isUrgentUpdate,
   linkedTodoSession,
+  noteQuietUpdate,
   proposalUpdate,
   type ResultEvent,
   reportLastText,
@@ -99,8 +103,16 @@ import {
   updateKey,
   upstreamRetryOf,
 } from './results';
-import { fireDue, skipMissedCron, syncSystemSchedules } from './schedules';
-import { advanceTodos } from './todoLifecycle';
+import {
+  fireDue,
+  isTodoSweepDue,
+  skipMissedCron,
+  syncSystemSchedules,
+  TODO_SWEEP_ID,
+} from './schedules';
+import { advanceTodos, markTodoFired, type TodoStatus, todoStatus } from './todoLifecycle';
+import { buildTodoDuePrompt, buildTodoSweepPrompt, selectSweepTodos } from './todoSweep';
+import { evaluateSessionEndTodo, TodoGhTriggerPoller, type TodoTriggerHit } from './todoTriggers';
 
 const TICK_MS = 60_000;
 /** 冷启动按恢复清单自动续跑的等待上限：超过仍未恢复成活轮次则按中断回传 */
@@ -214,6 +226,8 @@ export interface SecretaryHostPorts extends DeliveryPorts {
   unarchive?(conversationId: string): void;
   /** 用户此刻正开着这个会话；自动归档回退后暂不使用 */
   viewed?(conversationId: string): boolean;
+  /** 外部事件触发器用的 gh 执行器；测试可注入，生产用 runGhOps */
+  gh?(args: readonly string[]): Promise<GithubOpsCommandResult | null>;
 }
 
 export interface SecretaryHost {
@@ -229,6 +243,12 @@ export interface SecretaryHost {
   onRestartResumeFailed(conversationId: string, error: string, now?: number): void;
   /** 当前打开的会话变了：补判以前自动归档的会话是否要收回 */
   sweepAutoArchive(now?: number): void;
+  /** 工作台手动「立刻巡检」：按同样口径收集待办并投给秘书 */
+  triggerSweepNow(now?: number): { triggered: boolean; count: number };
+  /** 待办进入 waitingOn 时触发桌面通知与手机推送 */
+  notifyTodoWaitingOn(todo: SecretaryTodo): void;
+  /** 外部事件检查遇到环境问题时的弱提示（按 todoId 索引） */
+  todoTriggerErrors(): Readonly<Record<string, string>>;
   recover(): void;
   start(): void;
   stop(): void;
@@ -743,6 +763,7 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
       secretaryConversationId: record.secretaryConversationId,
       text: [projectName, title, RESULT_LABELS[kind].zh, detail].filter(Boolean).join(' · '),
       ...(body ? { lastText: body } : {}),
+      ...(record.run ? { run: record.run } : {}),
     };
     return { update, title, projectName };
   }
@@ -796,7 +817,16 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
     )
       return;
     if (record.lastResult?.kind === kind && record.lastResult.turn === record.turn) return;
+    // worker 退出和随后的 turn-failed 是同一次运行的两个信号。turn 会先加一，
+    // 单靠 kind+turn 挡不住第二条。运行号没变就不再记一次失败。
+    if (
+      kind === 'failed' &&
+      record.lastResult?.kind === 'failed' &&
+      (record.lastResult.run ?? 0) === (record.run ?? 0)
+    )
+      return;
     record.lastResult = { kind, turn: record.turn, at: now };
+    if (kind === 'failed' && record.run) record.lastResult.run = record.run;
     // 有了新结果，用户撤销标记的「放回进行中」到此为止
     delete record.manualUndoneAt;
     // 收口了就不会再有后台任务唤醒它；留着这条记录会让空闲会话一直被算在跑
@@ -1143,17 +1173,162 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
     return true;
   }
 
+  const ghTriggerPoller = new TodoGhTriggerPoller();
+
+  function phaseOfTodo(
+    file: SecretaryDispatchFile,
+    rows: Readonly<Record<string, Record<string, unknown>>>,
+    todo: SecretaryTodo
+  ): TodoStatus {
+    const session = todo.conversationId
+      ? linkedTodoSession(
+          file.dispatched[todo.conversationId],
+          rows[todo.conversationId],
+          ports.status(todo.conversationId),
+          false,
+          ports.subagentsRunning?.(todo.conversationId) === true
+        )
+      : null;
+    return todoStatus(todo, session);
+  }
+
+  function applyTodoTriggerHits(
+    file: SecretaryDispatchFile,
+    hits: readonly TodoTriggerHit[],
+    now: number
+  ): boolean {
+    if (hits.length === 0) return false;
+    let todos = ports.todos();
+    let todosChanged = false;
+    let outboxChanged = false;
+    for (const hit of hits) {
+      const target = todos.find((item) => item.id === hit.todoId);
+      if (!target || target.doneAt !== undefined || target.firedAt !== undefined) continue;
+      // 异步轮询期间等待条件被改掉（秘书重新推迟、用户改条件）：这次结果是旧条件的，丢弃
+      if (hit.waitFor && JSON.stringify(target.waitFor) !== JSON.stringify(hit.waitFor)) continue;
+      // 幂等：先落盘 firedAt，再投递
+      const marked = markTodoFired(todos, hit.todoId, hit.firedText, now);
+      if (!marked.changed) continue;
+      todos = marked.todos;
+      todosChanged = true;
+      const detail = target.detail ? `详情：${target.detail.slice(0, 300)}` : undefined;
+      const update: SecretaryUpdate = {
+        key: `todo-trigger:${hit.todoId}:${now}`,
+        at: now,
+        kind: 'todo',
+        todoId: hit.todoId,
+        text: `待办条件满足：${target.text}\n事件：${hit.firedText}${detail ? `\n${detail}` : ''}\n请用 todo_item_dispatch 或 todo_triage（defer / obsolete / ask_user）处理。`,
+      };
+      file.outbox = enqueueUpdate(file.outbox, update);
+      outboxChanged = true;
+    }
+    if (todosChanged) ports.saveTodos(todos);
+    return outboxChanged;
+  }
+
+  function evaluateSessionTodoTriggers(file: SecretaryDispatchFile, now: number): boolean {
+    const todos = ports.todos();
+    const rows = ports.rows();
+    const hits: TodoTriggerHit[] = [];
+    for (const todo of todos) {
+      if (todo.doneAt !== undefined || todo.waitingOn || todo.firedAt !== undefined) continue;
+      if (todo.waitFor?.event?.kind !== 'session_end') continue;
+      const sid = todo.waitFor.event.conversationId;
+      const row = rows[sid];
+      const record = file.dispatched[sid];
+      const status = ports.status(sid);
+      const state = row ? sessionLiveState(row, status) : 'not-started';
+      const facts: DependencyFacts = {
+        conversationId: sid,
+        present: Boolean(row),
+        state: state === 'queued' ? 'idle' : state,
+        ...(goalStatusOf(row) ? { goalStatus: goalStatusOf(row) } : {}),
+        ...(record?.backgroundRunning ? { backgroundRunning: true } : {}),
+        ...(record?.lastResult ? { result: record.lastResult.kind } : {}),
+        stopped: record?.stoppedAt !== undefined,
+        tracked: record !== undefined,
+      };
+      const title = typeof row?.title === 'string' ? row.title : undefined;
+      const hit = evaluateSessionEndTodo(todo, facts, title);
+      if (hit) hits.push(hit);
+    }
+    return applyTodoTriggerHits(file, hits, now);
+  }
+
+  function pollGhTodoTriggers(): void {
+    if (!ports.gh) return;
+    const gh = ports.gh;
+    void ghTriggerPoller
+      .poll(ports.todos(), { gh, now: () => ports.now() })
+      .then(({ hits, errorsChanged }) => {
+        if (!ports.enabled()) return;
+        let outboxChanged = false;
+        if (hits.length > 0) {
+          const latestFile = ports.file();
+          outboxChanged = applyTodoTriggerHits(latestFile, hits, ports.now());
+          if (outboxChanged) ports.save(latestFile);
+        }
+        if (outboxChanged || errorsChanged) ports.publish();
+        if (outboxChanged) flush(ports.now());
+      })
+      .catch(() => undefined);
+  }
+
   /** 到点的定时进回传队列，与结果共用一次投递；返回是否改了 dispatch 文件 */
   function fireSchedules(file: SecretaryDispatchFile, now: number): boolean {
-    const fired = fireDue(ports.schedules(), now);
+    const beforeSchedules = ports.schedules();
+    const fired = fireDue(beforeSchedules, now);
     if (fired.changed) ports.saveSchedules(fired.schedules);
     if (fired.updates.length === 0) return false;
-    // 手机发起的回合里加的定时：到点推一次手机，推完就结束关注
+    const rows = ports.rows();
+    const queuedUpdates: SecretaryUpdate[] = [];
+    let todos = ports.todos();
+    let todosDirty = false;
+    const justFiredTodoIds = new Set<string>();
+    const deferredSweeps: SecretaryUpdate[] = [];
+
     for (const update of fired.updates) {
-      if (!('scheduleId' in update) || !update.scheduleId) continue;
+      if (!('scheduleId' in update) || !update.scheduleId) {
+        queuedUpdates.push(update);
+        continue;
+      }
+      if (update.scheduleId === TODO_SWEEP_ID) {
+        deferredSweeps.push(update);
+        continue;
+      }
+      if (update.scheduleId.startsWith('system:todo:')) {
+        const todoId = update.scheduleId.slice('system:todo:'.length);
+        const target = todos.find((item) => item.id === todoId);
+        if (target && target.doneAt === undefined && !target.waitingOn) {
+          const marked = markTodoFired(todos, todoId, TODO_DUE_FIRED_TEXT, now);
+          if (marked.changed) {
+            todos = marked.todos;
+            todosDirty = true;
+          }
+          justFiredTodoIds.add(todoId);
+          queuedUpdates.push({ ...update, text: buildTodoDuePrompt(target) });
+        }
+        continue;
+      }
+      // 手机发起的回合里加的定时：到点推一次手机，推完就结束关注
       ports.contact?.onScheduleFired({ scheduleId: update.scheduleId, text: update.text });
+      queuedUpdates.push(update);
     }
-    file.outbox = fired.updates.reduce(enqueueUpdate, file.outbox);
+
+    for (const update of deferredSweeps) {
+      // 同一分钟已经由 system:todo:<id> 刚投出去的待办不再重复塞进巡检清单
+      const eligible = todos.filter((todo) => !justFiredTodoIds.has(todo.id));
+      const selection = selectSweepTodos(eligible, (todo) => phaseOfTodo(file, rows, todo), now);
+      // 清单为空：不投递、不唤醒秘书，仅推进 lastFiredAt
+      if (selection.items.length === 0) continue;
+      const prevSweep = beforeSchedules.find((s) => s.id === TODO_SWEEP_ID);
+      const catchup = prevSweep ? isTodoSweepDue(prevSweep, now).catchup : false;
+      const { prompt } = buildTodoSweepPrompt(selection, now, { catchup });
+      queuedUpdates.push({ ...update, text: prompt });
+    }
+    if (todosDirty) ports.saveTodos(todos);
+    if (queuedUpdates.length === 0) return false;
+    file.outbox = queuedUpdates.reduce(enqueueUpdate, file.outbox);
     return true;
   }
 
@@ -1575,6 +1750,9 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
 
         const change = changes.find((entry) => entry.sessionId === conversationId);
         if (change && change.state !== 'error') delete record.failurePending;
+        if (change?.state === 'running' && change.previous !== 'running') {
+          record.run = (record.run ?? 0) + 1;
+        }
         // 会话处于运行态（含重启续跑无边沿变化）：清掉过时历史结果，避免旧结果把运行中会话拉回「需要你」
         if (status.state === 'running' && record.lastResult?.manual !== true) {
           if (change?.state === 'running' && change.previous !== 'running') {
@@ -1896,10 +2074,14 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
         const transitioned = transitionProposal(proposal, { type: 'expire' }, now);
         if (!transitioned.changed) continue;
         file.proposals[proposal.id] = transitioned.proposal;
-        file.outbox = enqueueUpdate(file.outbox, proposalUpdate(transitioned.proposal, now));
+        const update = proposalUpdate(transitioned.proposal, now);
+        const added = !file.outbox.some((entry) => entry.key === update.key);
+        file.outbox = enqueueUpdate(file.outbox, update);
+        if (added) noteQuietUpdate(update, ports.audit, now);
         changed = true;
       }
       if (fireSchedules(file, now)) changed = true;
+      if (evaluateSessionTodoTriggers(file, now)) changed = true;
       if (expireFailedPending(file, now, (entry) => ports.audit?.(entry))) changed = true;
       if (changed) ports.save(file);
       const todosChanged = syncLinkedTodos(ports, file, ports.rows(), new Set());
@@ -1916,6 +2098,8 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
       // 系统定时是档案与待办的派生状态，每分钟重算一次；放在触发之后，否则刚到期的待办提醒先被重算删掉
       syncSystemSchedules(ports, ports.profile(), ports.todos());
       flush(now);
+      // 外部 GitHub 事件触发器异步单飞轮询（5 分钟节流 + 退避），不阻塞 tick
+      pollGhTodoTriggers();
       // 等依赖的派发：判定与建会话都在 dispatch 模块里做，这里只把候选交过去
       const waiting = Object.values(file.pending ?? {})
         .filter((pending) => pending.status === 'waiting')
@@ -1974,6 +2158,66 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
     sweepAutoArchive(now = ports.now()) {
       if (!ports.enabled()) return;
       sweepArchive(undefined, now);
+    },
+
+    triggerSweepNow(now = ports.now()) {
+      if (!ports.enabled()) return { triggered: false, count: 0 };
+      const file = ports.file();
+      const rows = ports.rows();
+      const selection = selectSweepTodos(
+        ports.todos(),
+        (todo) => phaseOfTodo(file, rows, todo),
+        now
+      );
+      if (selection.items.length === 0) return { triggered: false, count: 0 };
+      const { prompt } = buildTodoSweepPrompt(selection, now, { manual: true });
+      const update: SecretaryUpdate = {
+        key: `schedule-now:${TODO_SWEEP_ID}:${now}`,
+        at: now,
+        kind: 'schedule',
+        scheduleId: TODO_SWEEP_ID,
+        text: prompt,
+      };
+      file.outbox = enqueueUpdate(file.outbox, update);
+      ports.save(file);
+      // 同步推进当日 lastFiredAt，避免手动刚跑完又在定时点重复巡检
+      const schedules = ports.schedules();
+      if (schedules.some((s) => s.id === TODO_SWEEP_ID)) {
+        ports.saveSchedules(
+          schedules.map((s) => (s.id === TODO_SWEEP_ID ? { ...s, lastFiredAt: now } : s))
+        );
+      }
+      ports.publish();
+      flush(now);
+      return { triggered: true, count: selection.items.length };
+    },
+
+    notifyTodoWaitingOn(todo) {
+      if (!todo.waitingOn) return;
+      const profile = ports.profile();
+      if (!profile || profile.notify === 'off') return;
+      const forced = todo.waitingOn.forced === 'defer-limit';
+      ports.notify((lang) => ({
+        title:
+          lang === 'en'
+            ? `${profile.name} · To-do needs your decision`
+            : `${profile.name} · 待办等你决定`,
+        body: `${todo.text}${forced ? (lang === 'en' ? ' (deferred twice)' : '（已推迟 2 次）') : ''} — ${todo.waitingOn?.question ?? ''}`.slice(
+          0,
+          120
+        ),
+      }));
+      ports.contact?.onTodoWaitingOn?.({
+        todoId: todo.id,
+        title: todo.text,
+        question: todo.waitingOn.question,
+        ...(todo.waitingOn.options ? { options: todo.waitingOn.options } : {}),
+        ...(todo.waitingOn.forced ? { forced: todo.waitingOn.forced } : {}),
+      });
+    },
+
+    todoTriggerErrors() {
+      return ghTriggerPoller.currentErrors();
     },
 
     recover() {

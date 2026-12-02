@@ -4,16 +4,18 @@
 export {
   type BoxedContentKey,
   boxContentKey,
-  FRAME_V2_GZIP_MIN_BYTES,
-  type FrameCodec,
   generateContentKey,
   generatePairKeypair,
+  openBoxedContentKey,
+  type PairKeypair,
+} from './box';
+export {
+  FRAME_V2_GZIP_MIN_BYTES,
+  type FrameCodec,
   isIncompressibleMime,
   MAX_DECOMPRESSED_BYTES,
-  openBoxedContentKey,
   openFrame,
   PairCryptoError,
-  type PairKeypair,
   type SealFrameV2Options,
   sealFrame,
   sealFrameV2,
@@ -64,7 +66,6 @@ export {
   type HostPairSession,
   type PhonePairResult,
   pollHostPairing,
-  revokePairing,
   startHostPairing,
 } from './handshake';
 export {
@@ -74,58 +75,24 @@ export {
   VISIBILITY_PROBE_MS,
 } from './heartbeat';
 export {
-  pairProjectDisplayName,
-  pairProjectListLabel,
-  sshProjectLabel,
-  toPairProjectEntry,
-} from './projectEntry';
-export {
-  APPROVAL_DECISIONS,
-  APPROVAL_MODES,
-  type ApprovalDecision,
-  type ApprovalMode,
-  type AttachedImage,
-  type CatalogEntry,
   DIRECT_SIGNAL_MAX_CHARS,
   type DirectCandidate,
   type DirectCapability,
-  type HostAppearance,
   type HostCapability,
   type HostToPhone,
   type IceServerEntry,
   isPhoneCommand,
-  type PairBotActivity,
-  type PairBotActivityStep,
-  type PairBotArtifact,
-  type PairBotArtifactTarget,
-  type PairBotChatState,
-  type PairBotChatSummary,
-  type PairBotEvent,
-  type PairBotInboxItem,
-  type PairBotMedia,
-  type PairBotMember,
-  type PairBotRunState,
   type PairControl,
-  type PairDelegationState,
-  type PairGroupEntry,
-  type PairPriorGenerationCursor,
-  type PairSessionSync,
-  type PairSyncCursor,
   PHONE_COMMAND_TYPES,
   type PhoneToHost,
-  type ProjectEntry,
-  type ProjectGroupEntry,
-  type ProviderEntry,
   type PushSubscriptionJson,
-  type TerminalPalette,
-  type ThinkingLevel,
 } from './protocol';
 export {
   backoffDelay,
   DEFAULT_RELAY_URL,
   normalizeRelayUrl,
   type PairedDevice,
-  type PairScope,
+  revokePairing,
   toWebSocketUrl,
 } from './relay';
 export {
@@ -186,7 +153,6 @@ export {
   shouldUsePinnedRelaySocket,
   TAILSCALE_MAGIC_DNS,
 } from './revive';
-export { isPairSyncCursor, parsePairSessionSync } from './sessionSync';
 export {
   browserWebSocketFactory,
   type RelayConnectParams,

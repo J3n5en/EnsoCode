@@ -645,7 +645,7 @@ describe('DeskTunnel', () => {
 
       // 继续推进至超过 3 轮仍无回包：触发 timeout reject 并清空 pending，不再无限发 rehello-watch
       await vi.advanceTimersByTimeAsync(200_000);
-      expect(rejected?.message).toBe('remote-invoke-timeout');
+      expect((rejected as Error | null)?.message).toBe('remote-invoke-timeout');
       const hellosBefore = hellos().length;
       await vi.advanceTimersByTimeAsync(180_000);
       expect(hellos().length).toBe(hellosBefore);
@@ -660,7 +660,7 @@ describe('DeskTunnel', () => {
     }
   });
 
-  it('rehello-watch 把挂住的幂等读换新 id 重发（防宿主同 id 去重吞掉），写请求保持原 id', async () => {
+  it('rehello-watch 续上后按原 id 重发挂住的请求，原 id 的回包照常兑现', async () => {
     const origWindow = globalThis.window;
     const origDocument = globalThis.document;
     vi.stubGlobal('window', { addEventListener: () => {} });
@@ -690,30 +690,14 @@ describe('DeskTunnel', () => {
         leader: true,
         replay: true,
       });
-      const resentRead = invokes().find((m) => m.ch === 'worktree:list');
-      const resentWrite = invokes().find((m) => m.ch === 'settings:write-key');
-      expect(resentRead?.id).toBeDefined();
-      expect(resentRead?.id).not.toBe(readId);
-      expect(resentWrite?.id).toBe(writeId);
+      // 宿主按 id 去重：已受理的不重跑，回包在保留窗口里随续连补发，所以重发必须沿用原 id
+      expect(invokes().find((m) => m.ch === 'worktree:list')?.id).toBe(readId);
+      expect(invokes().find((m) => m.ch === 'settings:write-key')?.id).toBe(writeId);
 
-      // 旧 id 的迟到回包被忽略；新 id 回包兑现
-      let settled = false;
-      void read.then(() => {
-        settled = true;
-      });
       mockState.events?.onRemoteFrame?.({
         type: 'rpc-result',
         cid,
         id: readId,
-        ok: true,
-        data: [],
-      });
-      await Promise.resolve();
-      expect(settled).toBe(false);
-      mockState.events?.onRemoteFrame?.({
-        type: 'rpc-result',
-        cid,
-        id: resentRead!.id,
         ok: true,
         data: ['wt'],
       });
@@ -799,6 +783,98 @@ describe('DeskTunnel', () => {
         data: { ok: true },
       });
       await expect(main).resolves.toBe(JSON.stringify({ ok: true }));
+      tunnel.stop();
+    } finally {
+      vi.stubGlobal('window', origWindow);
+      vi.stubGlobal('document', origDocument);
+    }
+  });
+
+  it('worktree:branches 无回包时即使 slot 未就绪、链路掉线再上线也在约 30s 内超时收口', async () => {
+    const origWindow = globalThis.window;
+    const origDocument = globalThis.document;
+    vi.stubGlobal('window', { addEventListener: () => {}, removeEventListener: () => {} });
+    vi.stubGlobal('document', {
+      visibilityState: 'visible',
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+    try {
+      const { tunnel, frame } = createOnlineTunnel();
+      tunnel.start();
+      const branches = frame.invoke('worktree:branches', JSON.stringify(['/repo']));
+      let rejected = null as Error | null;
+      branches.catch((err: Error) => {
+        rejected = err;
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      // 切后台掉线，回前台上线：slot 一直等不到 rpc-ready
+      mockState.events?.onState('offline');
+      await vi.advanceTimersByTimeAsync(10_000);
+      mockState.events?.onState('online');
+      await vi.advanceTimersByTimeAsync(17_000);
+      expect(rejected?.message).toBe('remote-invoke-timeout');
+      tunnel.stop();
+    } finally {
+      vi.stubGlobal('window', origWindow);
+      vi.stubGlobal('document', origDocument);
+    }
+  });
+
+  it('slot 未就绪的低优请求 30s 后收口，之后续上不再补发，迟到回包被忽略', async () => {
+    const origWindow = globalThis.window;
+    const origDocument = globalThis.document;
+    vi.stubGlobal('window', { addEventListener: () => {}, removeEventListener: () => {} });
+    vi.stubGlobal('document', {
+      visibilityState: 'visible',
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+    try {
+      const { tunnel, frame, cid } = createOnlineTunnel();
+      tunnel.start();
+      // 掉线后发出的请求进离线队列
+      mockState.events?.onState('offline');
+      const statuses = frame.invoke('worktree:statuses', JSON.stringify([]));
+      let rejected = null as Error | null;
+      let resolved = false;
+      statuses.then(
+        () => {
+          resolved = true;
+        },
+        (err: Error) => {
+          rejected = err;
+        }
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+      mockState.events?.onState('online');
+      await vi.advanceTimersByTimeAsync(22_000);
+      expect(rejected?.message).toBe('remote-invoke-timeout');
+
+      mockState.sent = [];
+      mockState.events?.onRemoteFrame?.({
+        type: 'rpc-ready',
+        cid,
+        ok: true,
+        resumed: true,
+        version: 'v1',
+        platform: 'darwin',
+        leader: true,
+        replay: true,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const resent = mockState.sent.filter(
+        (m) => m.type === 'rpc-invoke' && m.ch === 'worktree:statuses'
+      );
+      expect(resent).toHaveLength(0);
+
+      // 宿主迟到的回包（任意 id）不会让已收口的请求再兑现
+      for (let id = 1; id <= 20; id++) {
+        mockState.events?.onRemoteFrame?.({ type: 'rpc-result', cid, id, ok: true, data: [] });
+      }
+      await Promise.resolve();
+      expect(resolved).toBe(false);
+      expect(tunnel.idle('main')).toBe(true);
       tunnel.stop();
     } finally {
       vi.stubGlobal('window', origWindow);

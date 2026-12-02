@@ -601,6 +601,7 @@ export class AgentSessionIndex {
       event.type === 'title-generated' ||
       event.type === 'title-failed' ||
       event.type === 'tool-batch-completed' ||
+      event.type === 'memory-distill-ready' ||
       event.type === 'graceful-restart-deferred' ||
       event.type === 'graceful-restart-ready' ||
       event.type === 'background-tasks-detached' ||
@@ -608,7 +609,8 @@ export class AgentSessionIndex {
       event.type === 'session-reminder-due' ||
       event.type === 'session-reminders-changed' ||
       event.type === 'unopened-background-tasks' ||
-      event.type === 'rotate-session-result'
+      event.type === 'rotate-session-result' ||
+      event.type === 'parent-release-result'
     )
       return false;
     if (

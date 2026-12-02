@@ -8,7 +8,7 @@ import {
   REMINDERS_FILE,
 } from '@shared/reminders';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createReminderTools, ReminderStore } from './reminders';
+import { createReminderTools, ReminderStore, reminderNotice } from './reminders';
 
 type Tool = {
   name: string;
@@ -144,6 +144,17 @@ describe('remind_me', () => {
     ctx.store.dispose();
   });
 
+  it('链已到上限时也不能改用 every 开一个重复提醒绕过', async () => {
+    const ctx = setup();
+    ctx.store.setChain('root', REMINDER_MAX_CHAIN);
+    await expect(ctx.call('remind_me', { every: '1m', prompt: 'loop' })).rejects.toThrow(/24/);
+    expect(ctx.store.list('root')).toEqual([]);
+    ctx.store.resetChain('root');
+    await ctx.call('remind_me', { every: '1m', prompt: 'loop' });
+    expect(ctx.store.list('root')).toHaveLength(1);
+    ctx.store.dispose();
+  });
+
   it('ifIdle 默认 true，可传 false（字符串 "false" 归一化）', async () => {
     const ctx = setup();
     await ctx.call('remind_me', { in: '1m', prompt: 'a' });
@@ -230,5 +241,58 @@ describe('ReminderStore', () => {
     vi.advanceTimersByTime(10 * 60_000);
     expect(onTick).toHaveBeenCalledTimes(2);
     store.dispose();
+  });
+
+  it('重复提醒（every）：默认 7 天过期、子会话禁止、fire 自动续期且过 expiresAt 后停止，clear 支持按单条取消', async () => {
+    const ctx = setup();
+    const res = await ctx.call('remind_me', {
+      every: '5m',
+      label: '盯 CI',
+      prompt: '检查 PR #482',
+    });
+    expect(res).toContain('every 5m');
+    const [created] = ctx.store.list('root');
+    expect(created.everyMs).toBe(5 * 60_000);
+    expect(created.expiresAt).toBe(NOW + 7 * 24 * 3_600_000);
+
+    // 子会话禁止 every
+    const child = createReminderTools(ctx.store, 'root::sub-1', {
+      maxDelayMs: REMINDER_MAX_DELAY_MS,
+      now: () => NOW,
+    }) as unknown as Tool[];
+    await expect(child[0].execute('c', { every: '5m', prompt: 'loop in child' })).rejects.toThrow(
+      /main session/i
+    );
+
+    // 间隔低于 60s 拒绝
+    await expect(ctx.call('remind_me', { every: '30s', prompt: 'too fast' })).rejects.toThrow(
+      /at least 60 seconds/i
+    );
+
+    // fire 自动续期
+    const t1 = NOW + 5 * 60_000;
+    const firstFire = ctx.store.fire(created.id, t1);
+    expect(firstFire?.expired).toBe(false);
+    expect(firstFire?.nextDueAt).toBe(t1 + 5 * 60_000);
+    expect(ctx.store.list('root')[0].dueAt).toBe(t1 + 5 * 60_000);
+    const notice = reminderNotice(firstFire!.reminder, undefined, {
+      nextDueAt: firstFire!.nextDueAt,
+      expired: firstFire!.expired,
+    });
+    expect(notice).toContain('do NOT call remind_me again');
+
+    // 接近到期最后一次触发后自动移除
+    const tLast = created.expiresAt! - 60_000;
+    const finalFire = ctx.store.fire(created.id, tLast);
+    expect(finalFire?.expired).toBe(true);
+    expect(ctx.store.list('root')).toEqual([]);
+
+    // clear(root, reminderId) 精准删单条
+    await ctx.call('remind_me', { in: '2m', prompt: 'one' });
+    await ctx.call('remind_me', { every: '10m', expiresIn: '2h', prompt: 'two' });
+    const [r1, r2] = ctx.store.list('root');
+    expect(ctx.store.clear('root', r1.id)).toBe(true);
+    expect(ctx.store.list('root').map((x) => x.id)).toEqual([r2.id]);
+    ctx.store.dispose();
   });
 });

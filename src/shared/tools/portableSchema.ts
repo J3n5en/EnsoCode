@@ -61,7 +61,7 @@ const GEMINI_KEYS = new Set(
 );
 const TYPES = new Set(['object', 'array', 'string', 'number', 'integer', 'boolean', 'null']);
 
-type Rules = { keys: Set<string>; typed: boolean; fix: string };
+type Rules = { keys: Set<string>; typed: boolean; fix: string; emptyEnum?: string };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -75,6 +75,9 @@ function walk(schema: unknown, path: string, rules: Rules, issues: string[]): vo
     if (!rules.keys.has(key)) issues.push(`${path}.${key} ${rules.fix}`);
   }
   const { type, properties, required, items, anyOf } = schema;
+  if (rules.emptyEnum && Array.isArray(schema.enum) && schema.enum.some((v) => v === '')) {
+    issues.push(`${path}.enum ${rules.emptyEnum}`);
+  }
   if (Array.isArray(type)) {
     issues.push(
       `${path}.type 是数组 ${JSON.stringify(type)}，Gemini 回 invalid_argument：改成单个 type，可空写 nullable: true，联合写 anyOf`
@@ -129,6 +132,8 @@ export function geminiSchemaIssues(schema: unknown, toolName: string): string[] 
       keys: GEMINI_KEYS,
       typed: false,
       fix: '没被清洗，Gemini 会整单 400 / invalid_argument：发往 Gemini 的 schema 必须经 toolSchemaForModel()（expandSchemaRefs + normalizeToolSchema），新关键字加进 DROPPED_SCHEMA_KEYS',
+      emptyEnum:
+        '含空串，Gemini 整单 400（cannot be empty）：允许值里不能有空串，把「不过滤」的说明写进 description，并让 normalizeToolSchema 剔除空串',
     },
     issues
   );

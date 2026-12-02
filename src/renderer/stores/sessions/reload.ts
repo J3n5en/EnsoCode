@@ -29,6 +29,7 @@ export function applyConversationReload(
     return {
       ...state,
       messages: tail.length > 0 ? [...result.messages, ...tail] : result.messages,
+      customEntries: result.customEntries ?? [],
       historyBaseIndex: result.baseIndex > 0 ? result.baseIndex : undefined,
     };
   }

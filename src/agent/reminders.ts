@@ -3,13 +3,17 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 import {
+  formatReminderInterval,
   ownedByRoot,
   parseReminderFile,
+  REMINDER_DEFAULT_EXPIRES_MS,
   REMINDER_LABEL_MAX,
   REMINDER_LATE_MS,
   REMINDER_MAX_CHAIN,
+  REMINDER_MAX_EXPIRES_MS,
   REMINDER_MAX_PER_OWNER,
   REMINDER_MIN_DELAY_MS,
+  REMINDER_MIN_EVERY_MS,
   REMINDER_PROMPT_MAX,
   type ReminderFile,
   rootIdOfReminder,
@@ -27,7 +31,7 @@ export class ReminderStore {
   private retryAt: number | undefined;
   private disposed = false;
   /** 加载时就已过点的：重启或 worker 停着期间到点 */
-  private readonly lateAtLoad: ReadonlySet<string>;
+  private readonly lateAtLoad: Set<string>;
 
   constructor(
     private readonly file: string,
@@ -99,8 +103,18 @@ export class ReminderStore {
     return removed;
   }
 
-  /** 根会话及其所有子会话的提醒和链计数 */
-  clear(rootId: string): void {
+  /** 根会话及其所有子会话的提醒和链计数；传入 reminderId 时仅取消归属该根会话的单条 */
+  clear(rootId: string, reminderId?: string): boolean {
+    if (reminderId !== undefined) {
+      const before = this.data.reminders.length;
+      this.data.reminders = this.data.reminders.filter(
+        (item) => !(ownedByRoot(item.sessionId, rootId) && item.id === reminderId)
+      );
+      if (this.data.reminders.length === before) return false;
+      this.lateAtLoad.delete(reminderId);
+      this.commit([rootId]);
+      return true;
+    }
     const before = this.data.reminders.length;
     this.data.reminders = this.data.reminders.filter(
       (item) => !ownedByRoot(item.sessionId, rootId)
@@ -109,7 +123,9 @@ export class ReminderStore {
     for (const key of chains) delete this.data.chains[key];
     if (this.data.reminders.length !== before || chains.length > 0) {
       this.commit(this.data.reminders.length !== before ? [rootId] : []);
+      return true;
     }
+    return false;
   }
 
   /** 先从存储删再交出：保证只投递一次 */
@@ -117,8 +133,41 @@ export class ReminderStore {
     const found = this.data.reminders.find((item) => item.id === id);
     if (!found) return undefined;
     this.data.reminders = this.data.reminders.filter((item) => item !== found);
+    this.lateAtLoad.delete(id);
     this.commit([rootIdOfReminder(found.sessionId)]);
     return found;
+  }
+
+  /**
+   * 消费一条已到点的提醒：单次提醒删除；重复提醒按 now + everyMs 原地续期，
+   * 超过 expiresAt 则删除并标 expired=true。先落盘再交出，避免重复投递。
+   */
+  fire(
+    id: string,
+    now = Date.now()
+  ): { reminder: SessionReminder; nextDueAt?: number; expired: boolean } | undefined {
+    const index = this.data.reminders.findIndex((item) => item.id === id);
+    if (index === -1) return undefined;
+    const found = this.data.reminders[index];
+    const snapshot: SessionReminder = { ...found };
+    const rootId = rootIdOfReminder(found.sessionId);
+    this.lateAtLoad.delete(id);
+    if (found.everyMs === undefined) {
+      this.data.reminders = this.data.reminders.filter((_, i) => i !== index);
+      this.commit([rootId]);
+      return { reminder: snapshot, expired: false };
+    }
+    const nextDueAt = now + found.everyMs;
+    if (found.expiresAt !== undefined && nextDueAt > found.expiresAt) {
+      this.data.reminders = this.data.reminders.filter((_, i) => i !== index);
+      this.commit([rootId]);
+      return { reminder: snapshot, expired: true };
+    }
+    const next = [...this.data.reminders];
+    next[index] = { ...found, dueAt: nextDueAt };
+    this.data.reminders = next;
+    this.commit([rootId]);
+    return { reminder: snapshot, nextDueAt, expired: false };
   }
 
   chain(owner: string): number {
@@ -188,15 +237,17 @@ export class ReminderStore {
 }
 
 const DURATION_RE =
-  /^(\d+(?:\.\d+)?)\s*(s|sec|secs|seconds?|m|min|mins|minutes?|h|hr|hrs|hours?)?$/i;
+  /^(\d+(?:\.\d+)?)\s*(s|sec|secs|seconds?|m|min|mins|minutes?|h|hr|hrs|hours?|d|days?)?$/i;
 
-/** "90s" / "5m" / "2h"，裸数字按秒 */
+/** "90s" / "5m" / "2h" / "7d"，裸数字按秒 */
 export function parseReminderDelay(value: string): number | undefined {
   const match = DURATION_RE.exec(value.trim());
   if (!match) return undefined;
   const amount = Number(match[1]);
   const unit = (match[2] ?? 's').toLowerCase()[0];
-  const ms = amount * (unit === 'h' ? 3_600_000 : unit === 'm' ? 60_000 : 1_000);
+  const factor =
+    unit === 'd' ? 86_400_000 : unit === 'h' ? 3_600_000 : unit === 'm' ? 60_000 : 1_000;
+  const ms = amount * factor;
   return Number.isFinite(ms) ? Math.round(ms) : undefined;
 }
 
@@ -207,7 +258,10 @@ export function formatReminderDuration(ms: number): string {
   if (minutes < 120) return `${minutes} minutes`;
   const hours = Math.floor(minutes / 60);
   const rest = minutes % 60;
-  return rest ? `${hours} hours ${rest} minutes` : `${hours} hours`;
+  if (hours < 48) return rest ? `${hours} hours ${rest} minutes` : `${hours} hours`;
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours ? `${days} days ${remHours} hours` : `${days} days`;
 }
 
 /** 本地时区的 ISO 时间（带偏移） */
@@ -223,8 +277,9 @@ type Params = Record<string, unknown>;
 
 function normalizeRemindArgs(raw: unknown): Params {
   const args: Params = raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {};
-  if (typeof args.in === 'number') args.in = String(args.in);
-  for (const key of ['in', 'at', 'label'] as const)
+  for (const key of ['in', 'every', 'expiresIn'] as const)
+    if (typeof args[key] === 'number') args[key] = String(args[key]);
+  for (const key of ['in', 'at', 'every', 'expiresIn', 'expiresAt', 'label'] as const)
     if (typeof args[key] === 'string') args[key] = (args[key] as string).trim();
   if (args.ifIdle === 'true') args.ifIdle = true;
   else if (args.ifIdle === 'false') args.ifIdle = false;
@@ -250,11 +305,15 @@ export function createReminderTools(
   options: ReminderToolOptions
 ): ToolDefinition[] {
   const now = options.now ?? (() => Date.now());
+  const isChild = ownerId.includes('::');
   const maxText = formatReminderDuration(options.maxDelayMs);
   const limits =
     `Limits: at most ${REMINDER_MAX_PER_OWNER} pending reminders; ` +
-    `between ${REMINDER_MIN_DELAY_MS / 1000} seconds and ${maxText} away; ` +
-    `at most ${REMINDER_MAX_CHAIN} reminders in a row set from reminder-triggered turns; ` +
+    `one-shot between ${REMINDER_MIN_DELAY_MS / 1000} seconds and ${maxText} away ` +
+    `(at most ${REMINDER_MAX_CHAIN} chained self-rearms in a row); ` +
+    (isChild
+      ? ''
+      : `repeating (\`every\`) between ${REMINDER_MIN_EVERY_MS / 1000} seconds and ${maxText}, expires after 7 days by default (max 30 days); `) +
     `prompt up to ${REMINDER_PROMPT_MAX} characters.`;
   const remind: ToolDefinition = {
     name: 'remind_me',
@@ -263,17 +322,38 @@ export function createReminderTools(
       'Set a reminder for yourself: at the due time this session is woken with a new turn that carries your prompt. ' +
       'When waiting for CI, a deploy, a review or any external result, prefer remind_me and then end your turn — ' +
       'do not keep a background task alive just to wait (sleep N; ..., gh pr checks --watch, polling loops). ' +
-      `Pass either \`in\` (e.g. "90s", "5m", "2h"; a bare number means seconds) or \`at\` (ISO time), not both. ${limits}`,
+      (isChild
+        ? 'Pass either `in` (e.g. "90s", "5m", "2h"; a bare number means seconds) or `at` (ISO time), not both. '
+        : 'Pass exactly one of `in` (one-shot delay, e.g. "90s", "5m", "2h"), `at` (one-shot ISO time), or `every` (repeating interval, e.g. "5m", "30m", "2h"; host re-arms automatically until `expiresIn`/`expiresAt`, default 7 days). ') +
+      limits,
     promptSnippet:
-      'remind_me: wake this session later with your own prompt (instead of sleep/--watch waits)',
+      'remind_me: wake this session later (once or repeating with `every`) with your own prompt instead of sleep/--watch waits',
     parameters: {
       type: 'object',
       properties: {
         in: {
           type: 'string',
-          description: 'Delay from now, e.g. "90s", "5m", "2h"; bare number = seconds',
+          description: 'One-shot delay from now, e.g. "90s", "5m", "2h"; bare number = seconds',
         },
-        at: { type: 'string', description: 'Due time as an ISO 8601 timestamp' },
+        at: { type: 'string', description: 'One-shot due time as an ISO 8601 timestamp' },
+        ...(isChild
+          ? {}
+          : {
+              every: {
+                type: 'string',
+                description:
+                  'Repeating interval, e.g. "5m", "30m", "2h" (min 60s). Host automatically schedules the next firing until expiry or reminder_cancel',
+              },
+              expiresIn: {
+                type: 'string',
+                description:
+                  'Repeating only: how long until this loop auto-expires, e.g. "2h", "3d", "7d" (default 7d, max 30d)',
+              },
+              expiresAt: {
+                type: 'string',
+                description: 'Repeating only: ISO 8601 expiry timestamp (max 30d from now)',
+              },
+            }),
         prompt: {
           type: 'string',
           description: 'What to do when woken; write it so your future self can act on it directly',
@@ -306,10 +386,60 @@ export function createReminderTools(
         throw new Error('ifIdle must be a boolean.');
       const hasIn = args.in !== undefined && args.in !== '';
       const hasAt = args.at !== undefined && args.at !== '';
-      if (hasIn === hasAt) throw new Error('Pass exactly one of `in` or `at`.');
+      const hasEvery = args.every !== undefined && args.every !== '';
+      const hasExpiresIn = args.expiresIn !== undefined && args.expiresIn !== '';
+      const hasExpiresAt = args.expiresAt !== undefined && args.expiresAt !== '';
+      if (hasEvery && isChild)
+        throw new Error('Repeating reminders (`every`) are only supported in the main session.');
+      const timingCount = Number(hasIn) + Number(hasAt) + Number(hasEvery);
+      if (timingCount !== 1)
+        throw new Error(
+          isChild
+            ? 'Pass exactly one of `in` or `at`.'
+            : 'Pass exactly one of `in`, `at`, or `every`.'
+        );
+      if (!hasEvery && (hasExpiresIn || hasExpiresAt))
+        throw new Error('`expiresIn` and `expiresAt` can only be used with `every`.');
+      if (hasExpiresIn && hasExpiresAt)
+        throw new Error('Pass at most one of `expiresIn` or `expiresAt`.');
       const current = now();
       let delay: number | undefined;
-      if (hasIn) {
+      let everyMs: number | undefined;
+      let expiresAt: number | undefined;
+      if (hasEvery) {
+        everyMs = typeof args.every === 'string' ? parseReminderDelay(args.every) : undefined;
+        if (everyMs === undefined)
+          throw new Error(
+            '`every` must look like "60s", "5m", "2h" or "1d" (a bare number means seconds).'
+          );
+        if (everyMs < REMINDER_MIN_EVERY_MS)
+          throw new Error(
+            `A repeating reminder interval must be at least ${REMINDER_MIN_EVERY_MS / 1000} seconds.`
+          );
+        if (everyMs > options.maxDelayMs)
+          throw new Error(`A repeating reminder interval can be at most ${maxText}.`);
+        delay = everyMs;
+        if (hasExpiresIn) {
+          const ttl =
+            typeof args.expiresIn === 'string' ? parseReminderDelay(args.expiresIn) : undefined;
+          if (ttl === undefined) throw new Error('`expiresIn` must look like "2h", "3d" or "7d".');
+          expiresAt = current + ttl;
+        } else if (hasExpiresAt) {
+          const parsed =
+            typeof args.expiresAt === 'string' ? Date.parse(args.expiresAt) : Number.NaN;
+          if (!Number.isFinite(parsed))
+            throw new Error('`expiresAt` must be an ISO 8601 timestamp.');
+          expiresAt = parsed;
+        } else {
+          expiresAt = current + REMINDER_DEFAULT_EXPIRES_MS;
+        }
+        if (expiresAt < current + everyMs)
+          throw new Error('Expiry must be at least one full interval away.');
+        if (expiresAt - current > REMINDER_MAX_EXPIRES_MS)
+          throw new Error(
+            `A repeating reminder can last at most ${formatReminderDuration(REMINDER_MAX_EXPIRES_MS)}.`
+          );
+      } else if (hasIn) {
         delay = typeof args.in === 'string' ? parseReminderDelay(args.in) : undefined;
         if (delay === undefined)
           throw new Error('`in` must look like "90s", "5m" or "2h" (a bare number means seconds).');
@@ -318,20 +448,23 @@ export function createReminderTools(
         if (!Number.isFinite(at)) throw new Error('`at` must be an ISO 8601 timestamp.');
         delay = at - current;
       }
-      if (delay < REMINDER_MIN_DELAY_MS)
-        throw new Error(
-          `A reminder must be at least ${REMINDER_MIN_DELAY_MS / 1000} seconds away.`
-        );
-      if (delay > options.maxDelayMs)
-        throw new Error(
-          `A reminder can be at most ${maxText} away here.` +
-            (ownerId.includes('::') ? ' A subagent Run waits at most that long.' : '')
-        );
+      if (!hasEvery) {
+        if (delay < REMINDER_MIN_DELAY_MS)
+          throw new Error(
+            `A reminder must be at least ${REMINDER_MIN_DELAY_MS / 1000} seconds away.`
+          );
+        if (delay > options.maxDelayMs)
+          throw new Error(
+            `A reminder can be at most ${maxText} away here.` +
+              (isChild ? ' A subagent Run waits at most that long.' : '')
+          );
+      }
       const pending = store.list(ownerId).length;
       if (pending >= REMINDER_MAX_PER_OWNER)
         throw new Error(
           `You already have ${pending} pending reminders (at most ${REMINDER_MAX_PER_OWNER}). Cancel one with reminder_cancel first.`
         );
+      // 重复提醒到点不计链，但链已到上限时也不能靠 every 继续自我续命
       const chain = store.chain(ownerId) + 1;
       if (chain > REMINDER_MAX_CHAIN)
         throw new Error(
@@ -347,8 +480,17 @@ export function createReminderTools(
         ...(label ? { label } : {}),
         ifIdle: args.ifIdle !== false,
         chain,
+        ...(everyMs !== undefined ? { everyMs } : {}),
+        ...(expiresAt !== undefined ? { expiresAt } : {}),
       };
       store.add(reminder);
+      if (everyMs !== undefined) {
+        return text(
+          `Repeating reminder ${reminder.id} set: every ${formatReminderInterval(everyMs)}, first due ${localIso(reminder.dueAt)}, ` +
+            `expires ${localIso(expiresAt!)} (${pending + 1} pending). ` +
+            'The host re-arms it automatically after each firing; call reminder_cancel when the stop condition is met, or end this turn now.'
+        );
+      }
       return text(
         `Reminder ${reminder.id} set for ${localIso(reminder.dueAt)} (in ${formatReminderDuration(delay)}). ` +
           `${pending + 1} pending. You will be woken with a new turn carrying your prompt; end this turn now instead of waiting.`
@@ -371,6 +513,8 @@ export function createReminderTools(
             (item) =>
               `- ${item.id}${item.label ? ` [${item.label}]` : ''} due ${localIso(item.dueAt)} ` +
               `(${item.dueAt > current ? `in ${formatReminderDuration(item.dueAt - current)}` : 'due now'})` +
+              `${item.everyMs !== undefined ? `, every ${formatReminderInterval(item.everyMs)}` : ''}` +
+              `${item.expiresAt !== undefined ? `, expires ${localIso(item.expiresAt)}` : ''}` +
               `${item.ifIdle ? '' : ', ifIdle=false'}`
           )
           .join('\n')
@@ -404,14 +548,24 @@ export function createReminderTools(
 }
 
 /** 到点注入的文本：标明是自己用 remind_me 定的，原样附上 prompt */
-export function reminderNotice(reminder: SessionReminder, deliveredLateAt?: number): string {
+export function reminderNotice(
+  reminder: SessionReminder,
+  deliveredLateAt?: number,
+  repeat?: { nextDueAt?: number; expired?: boolean }
+): string {
   const late =
     deliveredLateAt === undefined
       ? ''
       : ` It came due while EnsoCode was restarting or not running, so it is delivered late (now ${localIso(deliveredLateAt)}).`;
+  const repeatNote =
+    reminder.everyMs === undefined
+      ? ''
+      : repeat?.expired
+        ? ` This repeating reminder (every ${formatReminderInterval(reminder.everyMs)}) has reached its expiry and will not fire again.`
+        : ` This is a repeating reminder (every ${formatReminderInterval(reminder.everyMs)}, automatically re-armed${repeat?.nextDueAt ? ` for ${localIso(repeat.nextDueAt)}` : ''}): do NOT call remind_me again to re-arm it; call turn_discard if nothing changed, or reminder_cancel(id="${reminder.id}") once done.`;
   return [
     `Reminder ${reminder.id}${reminder.label ? ` "${reminder.label}"` : ''} is due: you set it yourself with remind_me ` +
-      `at ${localIso(reminder.createdAt)}, due ${localIso(reminder.dueAt)}.${late} Your note:`,
+      `at ${localIso(reminder.createdAt)}, due ${localIso(reminder.dueAt)}.${late}${repeatNote} Your note:`,
     reminder.prompt,
   ].join('\n');
 }

@@ -53,6 +53,7 @@ import type {
 } from '@shared/types';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { providerIdOfAccountKey, sanitizeOauthLabel } from '@shared/types/oauthProviders';
+import { installAccountProxyRouting } from '../../agent/proxyEnv';
 import { OauthQuotaCoordinator } from './oauthQuotaCoordinator';
 import { remoteSenderById, sendToRemoteRenderers } from './remoteRenderer/senders';
 import { localUi } from './uiHost';
@@ -139,6 +140,9 @@ export function getRuntime(): Promise<ModelRuntimeType> {
       modelsPath: null,
       refreshOnCreate: false,
     });
+    // 动态 import 同 proxyConfig：agentHost 静态依赖本模块
+    const { accountProxyFromSettings } = await import('./agentHost');
+    installAccountProxyRouting(runtime, accountProxyFromSettings);
     // Antigravity / Cursor 都不在 pi 内置 catalog 里，先注册基础 provider 再对齐账号克隆；
     // Cursor 的合成账号会由 syncAccountProviders 按单账号能力显式排除
     runtime.registerProvider(ANTIGRAVITY_PROVIDER_ID, antigravityProviderConfig());

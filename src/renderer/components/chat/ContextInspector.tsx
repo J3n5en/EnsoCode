@@ -1,4 +1,5 @@
 import type { ContextPartKind } from '@shared/extensionPlugins/events';
+import type { InputSplit } from '@shared/sessionStats';
 import type { ContextOccupancy } from '@shared/types/agent';
 import { ChevronRight } from 'lucide-react';
 import { useState } from 'react';
@@ -27,6 +28,17 @@ const PART_LABELS: Record<ContextPartKind, string> = {
   results: 'Tool results',
   chat: 'Conversation',
 };
+
+const pad2 = (n: number) => String(n).padStart(2, '0');
+
+/** 本地时间 HH:MM；不是今天时前缀 MM-DD */
+function formatCompactionTime(at: number, now = Date.now()): string {
+  const date = new Date(at);
+  const time = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+  return date.toDateString() === new Date(now).toDateString()
+    ? time
+    : `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${time}`;
+}
 
 /** 面板底部的手动压缩按钮。忙碌中也可点：worker 排队，本轮收束后自动执行。
  *  不可点时原因写在按钮文字里（触屏看不到 title）。 */
@@ -71,12 +83,15 @@ export function ContextInspector({
   occupancy,
   conversationId,
   cwd,
+  inputSplit,
   onNavigate,
 }: {
   occupancy?: ContextOccupancy;
   conversationId?: string;
   /** 会话工作目录：把读入的文件换成工作区相对路径再打开 */
   cwd?: string;
+  /** 最近一步输入的缓存复用/新增拆分；没有可用步时不显示 */
+  inputSplit?: InputSplit;
   /** 打开文件或跳设置后收起面板 */
   onNavigate?: () => void;
 }) {
@@ -101,6 +116,7 @@ export function ContextInspector({
     .filter((segment) => contextPartItems(occupancy.parts, segment.kind).length > 0)
     .sort((a, b) => b.tokens - a.tokens)[0]?.kind;
   const expanded = open === undefined ? largest : open;
+  const compactionCount = occupancy.compactionCount;
   return (
     <div className="flex flex-col gap-2 px-2 py-1.5">
       <div className="flex items-baseline justify-between gap-2 text-xs">
@@ -243,6 +259,35 @@ export function ContextInspector({
           );
         })}
       </ul>
+      {inputSplit && (
+        <div data-slot="context-input-split" className="flex flex-col gap-1 text-[11px]">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-muted-foreground">{t('This step input')}</span>
+            <span className="tabular-nums">
+              {`${t('Cache reuse {{percent}}%', { percent: inputSplit.reusedPercent })} · ${t(
+                'New {{percent}}%',
+                { percent: inputSplit.freshPercent }
+              )}`}
+            </span>
+          </div>
+          <div className="flex h-1 overflow-hidden rounded-full bg-muted">
+            <span className="h-full bg-success" style={{ width: `${inputSplit.reusedPercent}%` }} />
+            <span className="h-full bg-brand" style={{ width: `${inputSplit.freshPercent}%` }} />
+          </div>
+        </div>
+      )}
+      {compactionCount !== undefined && (
+        <p data-slot="context-compaction-history" className="text-[11px] text-muted-foreground">
+          {compactionCount === 0
+            ? t('Not compacted')
+            : occupancy.lastCompactionAt !== undefined
+              ? t('Compacted {{count}} times · last {{time}}', {
+                  count: compactionCount,
+                  time: formatCompactionTime(occupancy.lastCompactionAt),
+                })
+              : t('Compacted {{count}} times', { count: compactionCount })}
+        </p>
+      )}
       {conversationId && <CompactButton conversationId={conversationId} />}
     </div>
   );

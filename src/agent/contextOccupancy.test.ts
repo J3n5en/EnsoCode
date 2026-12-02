@@ -285,6 +285,49 @@ describe('collectContextOccupancy', () => {
       currentModelFamily: 'claude',
     });
     expect(occupancy).not.toHaveProperty('compactionTokensAfter');
+    expect(occupancy.compactionCount).toBe(0);
+    expect(occupancy).not.toHaveProperty('lastCompactionAt');
+  });
+
+  it('压缩次数按当前分支全部 compaction 条目计，时刻取最近一次', () => {
+    const compaction = (id: string, timestamp: string) => ({
+      type: 'compaction',
+      id,
+      timestamp,
+      summary: 's',
+      firstKeptEntryId: '',
+    });
+    const occupancy = collectContextOccupancy({
+      systemPrompt: '',
+      agentsFiles: [],
+      skills: [],
+      tools: [],
+      contextMessages: [],
+      branch: [
+        { type: 'message', id: 'm1', timestamp: '2025-01-01T00:00:00.000Z' },
+        compaction('c1', '2025-01-02T08:00:00.000Z'),
+        { type: 'message', id: 'm2', timestamp: '2025-01-03T00:00:00.000Z' },
+        compaction('c2', '2025-01-04T09:30:00.000Z'),
+        compaction('c3', '2025-01-05T10:45:00.000Z'),
+      ],
+      currentModelFamily: 'claude',
+    });
+    expect(occupancy.compactionCount).toBe(3);
+    expect(occupancy.lastCompactionAt).toBe(Date.UTC(2025, 0, 5, 10, 45));
+  });
+
+  it('最近一次压缩的时间戳无法解析时只给次数', () => {
+    const occupancy = collectContextOccupancy({
+      systemPrompt: '',
+      agentsFiles: [],
+      skills: [],
+      tools: [],
+      contextMessages: [],
+      branch: [{ type: 'compaction', id: 'c1', timestamp: 't', summary: 's' }],
+      currentModelFamily: 'claude',
+    });
+    expect(occupancy.compactionCount).toBe(1);
+    expect(occupancy).not.toHaveProperty('lastCompactionAt');
   });
 
   it('对话走 estimateTokens；压缩摘要单独成桶；折叠条数按 firstKept 之前计', () => {

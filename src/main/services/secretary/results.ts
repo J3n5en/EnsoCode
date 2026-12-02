@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   nextPendingReminder,
   type PendingReminderView,
@@ -11,6 +12,14 @@ import {
   shownNeedsUser,
 } from '@shared/secretary/goalResult';
 import { queuedStartOf, queuePositions } from '@shared/secretary/queuedSession';
+import {
+  consecutiveDeferCount,
+  TODO_RECENT_TRIAGE_WINDOW_MS,
+  todoHasPendingExit,
+  todoIdleDays,
+  todoIsOverdue,
+  todoSweepCheck,
+} from '@shared/secretary/todoExits';
 import { wrapUntrusted } from '@shared/secretary/transcript';
 import type { AgentRunProgress, ProjectAuthority, TurnReport } from '@shared/types/agent';
 import { TURN_REPORT_MAX_CHARS } from '@shared/types/agentConstants';
@@ -18,17 +27,22 @@ import {
   type DispatchRecord,
   NEEDS_YOU_RESULTS,
   type PendingDispatch,
+  type SecretaryAuditEntry,
   type SecretaryBoard,
+  type SecretaryBoardTodo,
   type SecretaryCard,
   type SecretaryDemandThreadView,
   type SecretaryDispatchFile,
   type SecretaryProposal,
+  type SecretaryRecentTriageItem,
   type SecretaryResultKind,
   type SecretarySubagentView,
   type SecretaryTakeoverView,
   type SecretaryTodo,
   type SecretaryUntrackedView,
   type SecretaryUpdate,
+  TODO_TRIAGE_OUTCOMES,
+  type TodoTriageEntry,
 } from '@shared/types/secretary';
 import { type GoalUpstreamRetry, parseGoalUpstreamRetry } from '@shared/upstreamRecovery';
 import { redactSecrets } from '../memory/distill';
@@ -46,6 +60,10 @@ export const LAST_TEXT_MAX_CHARS = 500;
 export const TURN_ENDED_TEXT_MAX_CHARS = 2000;
 /** 同一会话的普通回传先攒着，到点只投最新一条。档案里的 updateWindowMs 可改成 1–60 秒 */
 export const UPDATE_WINDOW_MS = 45_000;
+/** 同一条结果回传（key + 正文）投成之后，这段时间内不再投第二遍 */
+export const RESULT_DEDUP_MS = 10 * 60 * 1000;
+/** deliveredResults 的上限。先按 10 分钟丢掉过期的，再截断 */
+export const RESULT_DEDUP_MAX = 200;
 export { ACTIVITY_LIMIT } from '@shared/secretary/feed';
 
 /** worker 事件里与结果分类有关的部分；其余事件只刷新活动时间 */
@@ -133,12 +151,53 @@ function isResultUpdate(
   // 转交提问也带会话 id，但它不是这一轮的结果：不参与「同一会话只留最新结果」的替换
   // 遗留巡检同理：它说的是后台任务，不是这一轮的结论
   // 排队会话的启动失败与取消也不是一轮的结论
+  return isDedupableResult(update);
+}
+
+/** 结果回传才进 10 分钟去重。转交提问、遗留巡检、排队通知都不是这一轮的结论 */
+export function isDedupableResult(
+  update: SecretaryUpdate
+): update is Extract<SecretaryUpdate, { kind: SecretaryResultKind }> {
   return (
     'conversationId' in update &&
     update.kind !== 'ask-relay' &&
     update.kind !== 'leftover' &&
     update.kind !== 'queued'
   );
+}
+
+/** 0 ≤ now−at < 10 分钟才算还在窗口里。相等的边界要再投一次，时钟回拨不算 */
+export function inDedupWindow(at: number, now: number): boolean {
+  return now >= at && now - at < RESULT_DEDUP_MS;
+}
+
+/**
+ * kind + text + lastText + goalResult + run。key 不在这里，key 本身已经带了会话、种类和轮次。
+ * 轮次不够分：审批、会话没能启动不推进轮次，批过或重派之后同一轮再来一条是新的一次
+ */
+export function updateBodyHash(
+  update: Pick<SecretaryUpdate, 'kind' | 'text' | 'lastText' | 'goalResult' | 'run'>
+): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        update.kind,
+        update.text,
+        update.lastText ?? null,
+        update.goalResult ?? null,
+        update.run ?? 0,
+      ])
+    )
+    .digest('hex');
+}
+
+/** 审计 detail：原因、sha256 前 12 位、脱敏后的正文头 120 字。头里的换行和制表符折成空格 */
+export function deliveryAuditDetail(reason: string, text: string, hash: string): string {
+  const head = redactSecrets(text)
+    .replace(/[\r\n\t]+/gu, ' ')
+    .trim()
+    .slice(0, 120);
+  return `${reason} ${hash.slice(0, 12)} ${head}`;
 }
 
 /** 同一件事只入队一次；同一会话只保留最新结果，旧状态已被新状态取代 */
@@ -157,6 +216,30 @@ export function enqueueUpdate(
 
 export function isUrgentUpdate(update: { kind: string }): boolean {
   return update.kind === 'needs-user' || update.kind === 'failed' || update.kind === 'ask-relay';
+}
+
+/** 提案「正在执行」是正确的中间态：不单独叫醒，跟下一轮真正要投的更新一起走 */
+export function isQuietUpdate(
+  update: SecretaryUpdate
+): update is SecretaryUpdate & { kind: 'proposal'; proposalId: string; status: 'executing' } {
+  return update.kind === 'proposal' && update.status === 'executing';
+}
+
+/** 安静更新入队时记一笔。同一个 key 已经在队列里时调用方不要再记 */
+export function noteQuietUpdate(
+  update: SecretaryUpdate,
+  audit: ((entry: SecretaryAuditEntry) => void) | undefined,
+  at: number
+): void {
+  if (!audit || !isQuietUpdate(update)) return;
+  audit({
+    at,
+    secretaryConversationId: update.secretaryConversationId ?? null,
+    op: 'update_quiet',
+    ok: true,
+    ...(update.kind === 'proposal' ? { targetId: update.proposalId } : {}),
+    detail: deliveryAuditDetail('executing', update.text, updateBodyHash(update)),
+  });
 }
 
 /** 会话收口或要人处理的结果：产生即投，不等合并窗口。只放行自己，不像 urgent 那样带走整批 */
@@ -232,9 +315,15 @@ export function formatSessionUpdates(batch: readonly SecretaryUpdate[]): string 
   const blocks: string[] = [];
   const results = batch.filter(
     (update) =>
-      update.kind !== 'schedule' && update.kind !== 'peer-message' && update.kind !== 'trigger'
+      update.kind !== 'schedule' &&
+      update.kind !== 'peer-message' &&
+      update.kind !== 'trigger' &&
+      update.kind !== 'todo'
   );
   const schedules = batch.filter((update) => update.kind === 'schedule');
+  const todoUpdates = batch.filter(
+    (update): update is Extract<SecretaryUpdate, { kind: 'todo' }> => update.kind === 'todo'
+  );
   const peers = batch.filter(
     (update): update is Extract<SecretaryUpdate, { kind: 'peer-message' }> =>
       update.kind === 'peer-message'
@@ -247,6 +336,16 @@ export function formatSessionUpdates(batch: readonly SecretaryUpdate[]): string 
   if (schedules.length > 0)
     blocks.push(
       `<secretary-schedule>\n${schedules.map(formatLine).join('\n')}\n</secretary-schedule>`
+    );
+  if (todoUpdates.length > 0)
+    blocks.push(
+      `<secretary-todo>\n${todoUpdates
+        .map((update) => {
+          const head = `- [todo todoId=${update.todoId}]`;
+          const body = update.lastText ? `${update.text}\n${update.lastText}` : update.text;
+          return `${head}\n${wrapUntrusted(`todo:${update.todoId}`, redactSecrets(body))}`;
+        })
+        .join('\n')}\n</secretary-todo>`
     );
   // 同事的话是请求，不是用户指令：正文一律按不可信内容包起来
   if (peers.length > 0)
@@ -569,6 +668,10 @@ export interface BoardInput {
   threads?: readonly SecretaryDemandThreadView[];
   /** 秘书功能关着时 needsUser 不等筛选；缺省按开着 */
   secretaryEnabled?: boolean;
+  /** 外部事件检查遇到环境问题（如 gh 未登录）时的弱提示，按 todoId 索引 */
+  triggerErrors?: Readonly<Record<string, string>>;
+  /** 下一次每日待办巡检的时间戳 */
+  nextSweepAt?: number;
 }
 
 function boardSubagents(
@@ -766,49 +869,102 @@ export function buildBoard(file: SecretaryDispatchFile, input: BoardInput): Secr
       left.conversationId.localeCompare(right.conversationId)
   );
 
+  const boardTodos: SecretaryBoardTodo[] = [];
+  const recentTriage: SecretaryRecentTriageItem[] = [];
+  let sweepPendingCount = 0;
+  const TRIAGE_REPORT_OUTCOMES = new Set<TodoTriageEntry['outcome']>(TODO_TRIAGE_OUTCOMES);
+
+  for (const todo of input.todos) {
+    const hasSubagents = todo.conversationId
+      ? (input.subagents?.[todo.conversationId]?.length ?? 0) > 0
+      : false;
+    const todoReminder = todo.conversationId
+      ? waitingReminderBySession.get(todo.conversationId)
+      : undefined;
+    const session = todo.conversationId
+      ? linkedTodoSession(
+          file.dispatched[todo.conversationId],
+          input.rows[todo.conversationId],
+          input.statuses[todo.conversationId],
+          false,
+          hasSubagents,
+          todoReminder !== undefined
+        )
+      : null;
+    const phase = todoStatus(todo, session);
+
+    // 收集最近 48 小时内由秘书/系统作出的处置记录（含已关闭待办），供日报/巡检结果卡渲染
+    const history = todo.triage ?? [];
+    for (let i = history.length - 1; i >= 0; i -= 1) {
+      const entry = history[i];
+      if (now - entry.at > TODO_RECENT_TRIAGE_WINDOW_MS) break;
+      // 已被用户撤销：这一条连同更早的处置都不再展示，与 undoTodoTriage 只撤一层一致
+      if (entry.outcome === 'undo') break;
+      if (entry.by === 'user' || !TRIAGE_REPORT_OUTCOMES.has(entry.outcome)) continue;
+      recentTriage.push({
+        todoId: todo.id,
+        title: redactSecrets(todo.text),
+        entry: { ...entry, note: redactSecrets(entry.note) },
+        currentPhase: phase,
+        ...(todo.closedAs ? { closedAs: todo.closedAs } : {}),
+        ...(todo.conversationId ? { conversationId: todo.conversationId } : {}),
+        ...(todo.waitingOn ? { hasWaitingOn: true } : {}),
+      });
+      break;
+    }
+
+    if (phase === 'done') continue;
+
+    const project = todo.projectId
+      ? input.projects.find((candidate) => candidate.projectId === todo.projectId)
+      : undefined;
+    const { problem, ...baseTodo } = todo;
+    const deferCount = consecutiveDeferCount(todo.triage);
+    const lastTriage = history.length > 0 ? history[history.length - 1] : undefined;
+    const overdue = todoIsOverdue(todo, now);
+    const idleDays = !todoHasPendingExit(todo, now) ? todoIdleDays(todo, now) : 0;
+    const triggerError = input.triggerErrors?.[todo.id];
+
+    const boardTodo: SecretaryBoardTodo = {
+      ...baseTodo,
+      ...(phase === 'problem' && problem ? { problem } : {}),
+      phase,
+      ...(project ? { projectName: secretaryProjectName(project, input.aliases) } : {}),
+      ...(session?.title ? { sessionTitle: redactSecrets(session.title) } : {}),
+      ...(todo.conversationId
+        ? { sessionState: session?.present ? session.state : ('gone' as const) }
+        : {}),
+      ...(todoReminder ? { pendingReminder: todoReminder } : {}),
+      ...(idleDays > 0 ? { idleDays } : {}),
+      ...(overdue ? { overdue: true } : {}),
+      ...(deferCount > 0 ? { deferCount } : {}),
+      ...(lastTriage
+        ? { lastTriage: { ...lastTriage, note: redactSecrets(lastTriage.note) } }
+        : {}),
+      ...(triggerError ? { triggerError } : {}),
+    };
+
+    if (todo.waitingOn) {
+      needsYou.push({ kind: 'todo', todo: boardTodo });
+      continue;
+    }
+
+    if (todoSweepCheck(todo, phase, now).needed) sweepPendingCount += 1;
+    boardTodos.push(boardTodo);
+  }
+
+  recentTriage.sort((left, right) => right.entry.at - left.entry.at);
+
   return {
     needsYou,
     running,
     done,
-    todos: input.todos.flatMap((todo) => {
-      const hasSubagents = todo.conversationId
-        ? (input.subagents?.[todo.conversationId]?.length ?? 0) > 0
-        : false;
-      const todoReminder = todo.conversationId
-        ? waitingReminderBySession.get(todo.conversationId)
-        : undefined;
-      const session = todo.conversationId
-        ? linkedTodoSession(
-            file.dispatched[todo.conversationId],
-            input.rows[todo.conversationId],
-            input.statuses[todo.conversationId],
-            false,
-            hasSubagents,
-            todoReminder !== undefined
-          )
-        : null;
-      const phase = todoStatus(todo, session);
-      if (phase === 'done') return [];
-      const project = todo.projectId
-        ? input.projects.find((candidate) => candidate.projectId === todo.projectId)
-        : undefined;
-      const { problem, ...baseTodo } = todo;
-      return [
-        {
-          ...baseTodo,
-          ...(phase === 'problem' && problem ? { problem } : {}),
-          phase,
-          ...(project ? { projectName: secretaryProjectName(project, input.aliases) } : {}),
-          ...(session?.title ? { sessionTitle: redactSecrets(session.title) } : {}),
-          ...(todo.conversationId
-            ? { sessionState: session?.present ? session.state : ('gone' as const) }
-            : {}),
-          ...(todoReminder ? { pendingReminder: todoReminder } : {}),
-        },
-      ];
-    }),
+    todos: boardTodos,
     ...(file.activity && file.activity.length > 0 ? { activity: file.activity } : {}),
     ...(input.threads && input.threads.length > 0 ? { threads: [...input.threads] } : {}),
+    ...(recentTriage.length > 0 ? { recentTriage } : {}),
+    ...(sweepPendingCount > 0 ? { sweepPendingCount } : {}),
+    ...(input.nextSweepAt !== undefined ? { nextSweepAt: input.nextSweepAt } : {}),
   };
 }
 
@@ -816,6 +972,7 @@ export function buildBoard(file: SecretaryDispatchFile, input: BoardInput): Secr
 function cardKey(card: SecretaryCard): string {
   if (card.kind === 'session') return card.conversationId;
   if (card.kind === 'pending') return card.pending.id;
+  if (card.kind === 'todo') return card.todo.id;
   return card.proposal.id;
 }
 
@@ -823,6 +980,7 @@ function cardKey(card: SecretaryCard): string {
 function cardAt(card: SecretaryCard): number {
   if (card.kind === 'pending') return card.pending.updatedAt;
   if (card.kind === 'session') return card.stateSince;
+  if (card.kind === 'todo') return card.todo.waitingOn?.askedAt ?? card.todo.updatedAt;
   return card.proposal.updatedAt;
 }
 

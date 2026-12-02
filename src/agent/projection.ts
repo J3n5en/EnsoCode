@@ -33,11 +33,20 @@ export { PROJECTED_FILE_CHANGE_LIMIT } from '@shared/types/fileChanges';
 const TODO_STATUSES = ['pending', 'in_progress', 'completed'];
 
 /** Hashline edit toolResult.details 的前后全文（白名单校验，脏数据丢弃） */
-function projectEditDiff(value: unknown): { oldText: string; newText: string } | null {
+function projectEditDiff(
+  value: unknown
+): { oldText: string; newText: string; truncated?: true } | null {
   if (!isRecord(value) || typeof value.oldText !== 'string' || typeof value.diff !== 'string') {
     return null;
   }
-  return { oldText: capText(value.oldText), newText: capText(value.diff) };
+  // 与 apply_patch 的 fileChange 一致：超限必须留标记，否则下游把预览当完整全文，大文件改动会静默消失
+  const truncated =
+    value.oldText.length > PROJECTED_TEXT_LIMIT || value.diff.length > PROJECTED_TEXT_LIMIT;
+  return {
+    oldText: capText(value.oldText),
+    newText: capText(value.diff),
+    ...(truncated ? { truncated: true as const } : {}),
+  };
 }
 
 /** apply_patch details 的实际落盘操作；截断文本明确标记，禁止下游当完整快照。 */
@@ -281,16 +290,18 @@ export function projectMessage(value: unknown): ProjectedMessage | null {
   return projected;
 }
 
-/** 只保留四个 token 计数，cost 等其余字段不出 worker */
+/** 只保留四个 token 计数与费用合计；价格未知时 pi 记 0，视为没有费用 */
 function projectUsage(value: unknown): ProjectedMessage['usage'] | null {
   if (!isRecord(value)) return null;
   const num = (key: string): number =>
     typeof value[key] === 'number' ? (value[key] as number) : 0;
+  const cost = isRecord(value.cost) ? value.cost.total : undefined;
   return {
     input: num('input'),
     output: num('output'),
     cacheRead: num('cacheRead'),
     cacheWrite: num('cacheWrite'),
+    ...(typeof cost === 'number' && Number.isFinite(cost) && cost > 0 ? { cost } : {}),
   };
 }
 

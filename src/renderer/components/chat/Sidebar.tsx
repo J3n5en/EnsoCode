@@ -66,7 +66,6 @@ import {
   RotateCcw,
   Search,
   Settings,
-  Smartphone,
   Trash2,
 } from 'lucide-react';
 import type * as React from 'react';
@@ -100,6 +99,7 @@ import {
   projectDragId,
   projectGroupDragId,
   routeDrop,
+  secretaryDragId,
   UNGROUPED_GROUP_DROP_ID,
 } from '@/components/chat/dragDrop';
 import { GroupChips } from '@/components/chat/GroupChips';
@@ -122,7 +122,7 @@ import {
 import { SubagentMarker } from '@/components/chat/SubagentMarker';
 import { NodeSwitcher } from '@/components/nodes/NodeSwitcher';
 import { PhoneDeviceChip, PhoneLinkStatus } from '@/components/nodes/PhoneLinkStatus';
-import { phoneLinkEntry, showCompactButton } from '@/components/nodes/phoneLinkEntry';
+import { phoneLinkEntry } from '@/components/nodes/phoneLinkEntry';
 import { SecretaryOriginBadge, showsMutedBell } from '@/components/secretary/SecretaryOriginBadge';
 import { SecretaryResetDialog } from '@/components/secretary/SecretaryResetDialog';
 import {
@@ -296,7 +296,6 @@ export function Sidebar({
   const chromeKind = useWindowChromeKind();
   const mobile = chromeKind === 'mobile';
   const phoneEntry = phoneLinkEntry(window.electronAPI.remote);
-  const compactButton = showCompactButton(window.electronAPI.remote);
   const scratchSessionsEnabled = useSettingsStore((state) => state.scratchSessionsEnabled);
   const projectGroups = useSettingsStore((state) => state.projectGroups);
   const createProjectGroup = useSettingsStore((state) => state.createProjectGroup);
@@ -406,7 +405,7 @@ export function Sidebar({
   const orderedProjects = applyProjectOrder(sidebarProjects(projects), projectOrderIds);
   const scratchProject = projects.find((project) => project.kind === 'scratch');
 
-  // 秘书是置顶伪项目：单独渲染，不参与分组筛选、拖拽排序与项目设置
+  // 秘书是置顶伪项目：单独渲染，不参与分组筛选与项目设置；多个秘书时可拖拽排序，顺序存 Main
   const secretaryState = useSecretaryStore((state) => state.secretary);
   const secretaryList = useSecretaryStore((state) => state.secretaries);
   const secretaryStates = useSecretaryStore((state) => state.states);
@@ -735,6 +734,9 @@ export function Sidebar({
           writeSidebarOrder(PINNED_ORDER_KEY, next);
           break;
         }
+        case 'reorder-secretaries':
+          void useSecretaryStore.getState().reorderSecretaries(action.activeId, action.overId);
+          break;
       }
     },
   });
@@ -1225,16 +1227,6 @@ export function Sidebar({
             onClick={openArchive}
             className={ICON_BUTTON_CLASS}
           />
-          {compactButton && (
-            <button
-              type="button"
-              onClick={() => window.electronAPI.remote?.exitDesk?.()}
-              className={ICON_BUTTON_CLASS}
-              title={t('Compact view')}
-            >
-              <Smartphone className="h-4 w-4" />
-            </button>
-          )}
           <button
             type="button"
             data-enso="settings-button"
@@ -1291,79 +1283,89 @@ export function Sidebar({
                   void useSecretaryStore.getState().createSecretary();
                 }}
               />
-              {!secretaryGroupFolded &&
-                secretaryEntries.map((entry, index) => {
-                  const folded = secretaryFolds.includes(entry.id);
-                  const ids = secretaryConversationIds(entry.projectId, order, conversations);
-                  const revealed = Boolean(secretaryRevealedIds[entry.id]);
-                  const shown = folded
-                    ? []
-                    : revealed
-                      ? ids
-                      : ids.slice(0, SECRETARY_VISIBLE_LIMIT);
-                  return (
-                    <SecretarySidebarSection
-                      key={entry.id}
-                      view={entry.view}
-                      folded={folded}
-                      divider={index === secretaryEntries.length - 1}
-                      onToggleFold={() => toggleSecretaryFold(entry.id)}
-                      onOpen={() => openSecretary(entry.id)}
-                      onNewConversation={() => {
-                        void useSecretaryStore
-                          .getState()
-                          .newSecretaryConversation({ secretaryId: entry.id });
-                      }}
-                      onOpenSettings={() => openSecretarySettings(entry.id)}
-                      onReset={() => setSecretaryResetId(entry.id)}
-                      secretaryId={entry.id}
-                      keepAvatar
-                      runningOrigins={runningLink(secretaryRunning.byId[entry.id])}
-                    >
-                      {shown.map((id) => (
-                        <ConversationRow
-                          key={id}
-                          id={id}
-                          conversation={conversations[id]}
-                          active={activeId === id}
-                          dispatchRunning={secretaryRunning.byId[entry.id]?.counts[id]}
-                          switchHint={switchHintFor(id, 'project')}
-                          locale={locale}
-                          nowTick={nowTick}
-                          hoverTitle={entry.view.name}
-                          onSelect={selectConversation}
-                          onTogglePin={togglePinConversation}
-                          onToggleArchive={(conversationId) =>
-                            void handleToggleArchive(conversationId)
-                          }
-                          onCleanupWorktree={(conversationId) =>
-                            void handleCleanupWorktree(conversationId)
-                          }
-                          onMoveToWorktree={(conversationId) =>
-                            void handleMoveToWorktree(conversationId)
-                          }
-                          onRemove={(conversationId) => void openRemoveConversation(conversationId)}
-                        />
-                      ))}
-                      {!folded && ids.length > SECRETARY_VISIBLE_LIMIT && (
-                        <div className="flex items-center gap-1 px-2">
-                          <button
-                            type="button"
-                            data-enso="secretary-show-more"
-                            onClick={() => toggleSecretaryRevealed(entry.id)}
-                            className={SHOW_MORE_CLASS}
-                          >
-                            {revealed
-                              ? t('Collapse')
-                              : t('Show {{n}} more', {
-                                  n: ids.length - SECRETARY_VISIBLE_LIMIT,
-                                })}
-                          </button>
-                        </div>
-                      )}
-                    </SecretarySidebarSection>
-                  );
-                })}
+              {/* 秘书块渲染在项目分组/「最近」筛选之外，重排在每个视图都可用；项目重排在最近视图里禁用 */}
+              {!secretaryGroupFolded && (
+                <SortableContext
+                  items={secretaryEntries.map((entry) => secretaryDragId(entry.id))}
+                  strategy={verticalListSortingStrategy}
+                >
+                  {secretaryEntries.map((entry, index) => {
+                    const folded = secretaryFolds.includes(entry.id);
+                    const ids = secretaryConversationIds(entry.projectId, order, conversations);
+                    const revealed = Boolean(secretaryRevealedIds[entry.id]);
+                    const shown = folded
+                      ? []
+                      : revealed
+                        ? ids
+                        : ids.slice(0, SECRETARY_VISIBLE_LIMIT);
+                    return (
+                      <SortableSecretarySection key={entry.id} id={entry.id}>
+                        <SecretarySidebarSection
+                          view={entry.view}
+                          folded={folded}
+                          divider={index === secretaryEntries.length - 1}
+                          onToggleFold={() => toggleSecretaryFold(entry.id)}
+                          onOpen={() => openSecretary(entry.id)}
+                          onNewConversation={() => {
+                            void useSecretaryStore
+                              .getState()
+                              .newSecretaryConversation({ secretaryId: entry.id });
+                          }}
+                          onOpenSettings={() => openSecretarySettings(entry.id)}
+                          onReset={() => setSecretaryResetId(entry.id)}
+                          secretaryId={entry.id}
+                          keepAvatar
+                          runningOrigins={runningLink(secretaryRunning.byId[entry.id])}
+                        >
+                          {shown.map((id) => (
+                            <ConversationRow
+                              key={id}
+                              id={id}
+                              conversation={conversations[id]}
+                              active={activeId === id}
+                              dispatchRunning={secretaryRunning.byId[entry.id]?.counts[id]}
+                              switchHint={switchHintFor(id, 'project')}
+                              locale={locale}
+                              nowTick={nowTick}
+                              hoverTitle={entry.view.name}
+                              onSelect={selectConversation}
+                              onTogglePin={togglePinConversation}
+                              onToggleArchive={(conversationId) =>
+                                void handleToggleArchive(conversationId)
+                              }
+                              onCleanupWorktree={(conversationId) =>
+                                void handleCleanupWorktree(conversationId)
+                              }
+                              onMoveToWorktree={(conversationId) =>
+                                void handleMoveToWorktree(conversationId)
+                              }
+                              onRemove={(conversationId) =>
+                                void openRemoveConversation(conversationId)
+                              }
+                            />
+                          ))}
+                          {!folded && ids.length > SECRETARY_VISIBLE_LIMIT && (
+                            <div className="flex items-center gap-1 px-2">
+                              <button
+                                type="button"
+                                data-enso="secretary-show-more"
+                                onClick={() => toggleSecretaryRevealed(entry.id)}
+                                className={SHOW_MORE_CLASS}
+                              >
+                                {revealed
+                                  ? t('Collapse')
+                                  : t('Show {{n}} more', {
+                                      n: ids.length - SECRETARY_VISIBLE_LIMIT,
+                                    })}
+                              </button>
+                            </div>
+                          )}
+                        </SecretarySidebarSection>
+                      </SortableSecretarySection>
+                    );
+                  })}
+                </SortableContext>
+              )}
             </div>
           ) : (
             secretaryView && (
@@ -2161,16 +2163,6 @@ export function Sidebar({
             onClick={openArchive}
             className={ICON_BUTTON_CLASS}
           />
-          {compactButton && (
-            <button
-              type="button"
-              onClick={() => window.electronAPI.remote?.exitDesk?.()}
-              className={ICON_BUTTON_CLASS}
-              title={t('Compact view')}
-            >
-              <Smartphone className="h-4 w-4" />
-            </button>
-          )}
           <button
             type="button"
             data-enso="settings-button"
@@ -2860,6 +2852,29 @@ function SortablePinnedChat({
     <div
       ref={setNodeRef}
       {...listeners}
+      style={{
+        transform: CSS.Transform.toString(transform),
+        transition,
+        opacity: isDragging ? 0.4 : undefined,
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** 多秘书时的整块卡片：秘书之间 sortable 拖拽重排，顺序由 Main 落盘 */
+function SortableSecretarySection({ id, children }: { id: string; children: React.ReactNode }) {
+  const { setNodeRef, transform, transition, listeners, isDragging } = useSortable({
+    id: secretaryDragId(id),
+    data: { type: 'secretary', secretaryId: id } satisfies DragPayload,
+  });
+  return (
+    <div
+      ref={setNodeRef}
+      {...listeners}
+      data-enso="secretary-sortable"
+      data-secretary-id={id}
       style={{
         transform: CSS.Transform.toString(transform),
         transition,

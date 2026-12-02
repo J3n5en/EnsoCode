@@ -48,6 +48,12 @@ const pendingPluginViewReveal: {
   viewId: string;
   title: string;
 }[] = [];
+const pendingTaskLogReveal: {
+  conversationId: string;
+  ownerId: string;
+  taskId: string;
+  title?: string;
+}[] = [];
 const revealedWorkflowRuns = new Set<string>();
 
 /** 工作流 tab 跟随该项目生效的内置工具开关（项目覆盖优先于全局） */
@@ -174,6 +180,19 @@ export function bindSidePanelDock(conversationId: string, api: DockviewApi): voi
       conversationId: item.ownerId,
       pluginId: item.pluginId,
       viewId: item.viewId,
+      title: item.title,
+    });
+  }
+  const taskLogDue = pendingTaskLogReveal.filter((item) => item.conversationId === conversationId);
+  pendingTaskLogReveal.splice(
+    0,
+    pendingTaskLogReveal.length,
+    ...pendingTaskLogReveal.filter((item) => item.conversationId !== conversationId)
+  );
+  for (const item of taskLogDue) {
+    openSidePanelTaskLog({
+      conversationId: item.ownerId,
+      taskId: item.taskId,
       title: item.title,
     });
   }
@@ -523,6 +542,49 @@ export function addSidePanelBrowser(opts?: {
     component: 'browser',
     title: opts?.title ?? 'Browser',
     params: { conversationId: ownerId, projectId: conversation.projectId },
+  });
+}
+
+/** 在会话所属侧栏打开后台任务完整日志 tab；同一 taskId 已打开则直接激活 */
+export function openSidePanelTaskLog(opts: {
+  conversationId?: string;
+  taskId: string;
+  title?: string;
+}): void {
+  const sessions = useSessionsStore.getState();
+  const ownerId = opts.conversationId ?? sessions.activeId;
+  if (!ownerId) return;
+  const conversation = sessions.conversations[ownerId];
+  if (!conversation) return;
+  const dockId = resolveSidePanelDockConversationId(sessions.conversations, ownerId);
+  const api = docks.get(dockId);
+  useSidePanelStore.getState().ensureOpen(dockId);
+  const panelId = `task-log:${opts.taskId}`;
+  if (!api) {
+    pendingTaskLogReveal.push({
+      conversationId: dockId,
+      ownerId,
+      taskId: opts.taskId,
+      title: opts.title,
+    });
+    return;
+  }
+  const existing = api.getPanel(panelId);
+  if (existing) {
+    existing.focus();
+    return;
+  }
+  const rawTitle = opts.title?.trim().replace(/\s+/g, ' ');
+  const label = rawTitle
+    ? rawTitle.length > 28
+      ? `${rawTitle.slice(0, 28)}…`
+      : rawTitle
+    : opts.taskId;
+  api.addPanel({
+    id: panelId,
+    component: 'task-log',
+    title: label,
+    params: { conversationId: ownerId, projectId: conversation.projectId, taskId: opts.taskId },
   });
 }
 

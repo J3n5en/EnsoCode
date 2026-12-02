@@ -1,7 +1,7 @@
 import { previewImageMime } from '@shared/markdownPreviewImage';
 import { isBuiltinToolEnabledForProject } from '@shared/types/builtinTools';
 import type { Element, ElementContent } from 'hast';
-import { ArrowDown, ArrowUp, Check, Copy, FolderOpen, Search } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, Copy, FolderOpen, Search, WrapText } from 'lucide-react';
 import type { Root } from 'mdast';
 import {
   Children,
@@ -15,6 +15,7 @@ import {
   useEffect,
   useMemo,
   useState,
+  useSyncExternalStore,
 } from 'react';
 import ReactMarkdown, { type Components, defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -53,7 +54,15 @@ import {
   toExternalAbsolutePath,
   toWorkspaceRelativePath,
 } from './markdownLinks';
-import { inferNumericColumns, nextSort, sortedOrder, type TableSort } from './markdownTable';
+import {
+  getTableWrap,
+  inferNumericColumns,
+  nextSort,
+  setTableWrap,
+  sortedOrder,
+  subscribeTableWrap,
+  type TableSort,
+} from './markdownTable';
 import { classifyFence, parseJsonLoose } from './richFence';
 import { TerminalBlock } from './TerminalBlock';
 
@@ -761,8 +770,8 @@ const H2_CLASS =
 const H3_CLASS =
   'mt-3 mb-1.5 text-(length:--chat-h3-size) leading-tight [font-weight:var(--chat-h3-weight)]';
 const H4_CLASS = 'mt-3 mb-1 text-(length:--chat-h4-size) [font-weight:var(--chat-h4-weight)]';
-const TH_CLASS = 'whitespace-nowrap border-b border-border px-2 py-1 text-left font-medium';
-const TD_CLASS = 'whitespace-nowrap border-b border-border/50 px-2 py-1';
+const TH_CLASS = 'border-b border-border px-2 py-1 text-left font-medium';
+const TD_CLASS = 'border-b border-border/50 px-2 py-1';
 
 /** JSON 写完才画成树（半截先当代码）；终端输出边写边画 */
 function RichFence({
@@ -843,6 +852,7 @@ function TableHeader({
 function MarkdownTable({ children, node }: { children?: ReactNode; node?: Element }) {
   const { t } = useI18n();
   const { text, streaming } = useContext(MarkdownCtx);
+  const wrap = useSyncExternalStore(subscribeTableWrap, getTableWrap, getTableWrap);
   const [sort, setSort] = useState<TableSort>(null);
   const [query, setQuery] = useState<string | null>(null);
   const start = node?.position?.start?.offset;
@@ -911,11 +921,19 @@ function MarkdownTable({ children, node }: { children?: ReactNode; node?: Elemen
         />
       )}
       <div className="overflow-x-auto overscroll-x-contain [-webkit-overflow-scrolling:touch]">
-        <table className="w-max min-w-full border-collapse text-(length:--chat-table-size) [font-weight:var(--chat-table-weight)] leading-[1.5] [overflow-wrap:normal]">
+        <table
+          data-wrap={wrap ? 'true' : 'false'}
+          className={cn(
+            'border-collapse text-(length:--chat-table-size) [font-weight:var(--chat-table-weight)] leading-[1.5]',
+            wrap
+              ? 'w-full [overflow-wrap:anywhere] [&_th]:whitespace-normal [&_td]:whitespace-normal [&_td]:align-top'
+              : 'w-max min-w-full [overflow-wrap:normal] [&_th]:whitespace-nowrap [&_td]:whitespace-nowrap'
+          )}
+        >
           {content}
         </table>
       </div>
-      {raw && !streaming && (
+      {!streaming && (
         <div className="absolute top-0.5 right-0.5 flex gap-1">
           {interactive && rows.length >= SEARCH_ROWS && (
             <button
@@ -927,7 +945,21 @@ function MarkdownTable({ children, node }: { children?: ReactNode; node?: Elemen
               <Search className="h-3 w-3" />
             </button>
           )}
-          <CopyButton text={raw} className={toolClass} />
+          <button
+            type="button"
+            title={wrap ? t('Disable line wrap') : t('Wrap lines')}
+            aria-label={wrap ? t('Disable line wrap') : t('Wrap lines')}
+            aria-pressed={wrap}
+            onClick={() => setTableWrap(!wrap)}
+            className={cn(
+              toolClass,
+              'hover:text-foreground',
+              wrap && 'border-foreground/30 bg-accent/80 text-foreground'
+            )}
+          >
+            <WrapText className="h-3 w-3" />
+          </button>
+          {raw && <CopyButton text={raw} className={toolClass} />}
         </div>
       )}
     </div>

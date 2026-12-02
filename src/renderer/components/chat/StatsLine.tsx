@@ -1,4 +1,4 @@
-import { toUsageTotals } from '@shared/sessionStats';
+import { lastStepInputSplit, type SessionStats, toUsageTotals } from '@shared/sessionStats';
 import {
   DEFAULT_STATUS_LINE_SEGMENTS,
   STATUS_LINE_SEGMENT_IDS,
@@ -29,7 +29,7 @@ import {
   Wallet,
   Zap,
 } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Popover, PopoverPopup, PopoverTrigger } from '@/components/ui/popover';
 import { fetchAccountUsage, USAGE_CACHE_TTL_MS, usageCache } from '@/hooks/useAccountUsage';
 import { useIsMobile } from '@/hooks/useViewport';
@@ -46,6 +46,7 @@ import { ContextInspector } from './ContextInspector';
 import { CONTEXT_BAR_WARN_PERCENT, ContextBar, ContextMeter } from './ContextMeter';
 import { contextBarSegments } from './contextBreakdown';
 import { buildRequestBodySegment } from './requestBodySegment';
+import { CostDetail, ThroughputDetail } from './StatsDetails';
 import { StatusLineSettings } from './StatusLineSettings';
 import { resolveSessionUsageAccount } from './sessionUsageAccount';
 import {
@@ -56,6 +57,7 @@ import {
 import {
   buildUsageSegmentValues,
   CRITICAL_PERCENT,
+  formatTtftFull,
   resolveContextUsage,
   type SegmentValue,
   toSessionUsageStats,
@@ -312,12 +314,12 @@ function buildSegmentValues(
   t: TFunction,
   conversation: Conversation,
   messages: ProjectedMessage[],
+  stats: SessionStats,
   providers: readonly ModelProvider[],
   projects: readonly Project[],
   now: number,
   usageData: OauthAccountUsage | undefined
 ): Record<StatusLineSegmentId, SegmentValue | undefined> {
-  const stats = computeStats(messages);
   const values: Record<StatusLineSegmentId, SegmentValue | undefined> = {
     model: undefined,
     requestBody: buildRequestBodySegment(t, conversation.requestBody),
@@ -503,12 +505,23 @@ export function StatsLine({ conversationId, cwd }: StatsLineProps) {
     () => (conversation ? resolveSegmentIcons(conversation) : null),
     [conversation]
   );
+  const stats = useMemo(() => computeStats(messages), [messages]);
+  const inputSplit = useMemo(() => lastStepInputSplit(messages), [messages]);
   const values = useMemo(
     () =>
       conversation
-        ? buildSegmentValues(t, conversation, messages, labelProviders, projects, now, usageData)
+        ? buildSegmentValues(
+            t,
+            conversation,
+            messages,
+            stats,
+            labelProviders,
+            projects,
+            now,
+            usageData
+          )
         : null,
-    [t, conversation, messages, labelProviders, projects, now, usageData]
+    [t, conversation, messages, stats, labelProviders, projects, now, usageData]
   );
   const layoutSegments = statusLineLayoutSegments(enabledSegments, isMobile);
   const visibleKey = values ? layoutSegments.filter((id) => values[id]).join(',') : '';
@@ -565,6 +578,19 @@ export function StatsLine({ conversationId, cwd }: StatsLineProps) {
   const showDetails = fit.collapsed && visibleSegments.length > 0;
   // 上下文没在行内时，详情按钮直接带上下文百分比，否则只是一个「更多」图标
   const summary = values.context && !fit.inline.includes('context') ? values.context : undefined;
+
+  // 速度段与 token 段在悬停提示/会话统计里多一块详情；速度的平均值已在详情里，行内只留首 token
+  const segmentDetail = (id: StatusLineSegmentId): ReactNode => {
+    if (id === 'speed' && stats.throughput.avg !== undefined)
+      return <ThroughputDetail throughput={stats.throughput} />;
+    if (id === 'tokens' && stats.costUsd !== undefined)
+      return <CostDetail costUsd={stats.costUsd} />;
+    return null;
+  };
+  const segmentText = (id: StatusLineSegmentId, value: SegmentValue, detail: ReactNode) => {
+    if (id !== 'speed' || !detail) return value.full;
+    return stats.ttftAvgMs !== null ? formatTtftFull(t, stats.ttftAvgMs) : '';
+  };
 
   const segmentBody = (id: StatusLineSegmentId, value: SegmentValue) => {
     const Icon = icons[id];
@@ -632,6 +658,7 @@ export function StatsLine({ conversationId, cwd }: StatsLineProps) {
           {rowSegments.map((id) => {
             const value = values[id];
             if (!value) return null;
+            const detail = hoveredId === id ? segmentDetail(id) : null;
             const segment = (
               <span
                 title={`${t(SEGMENT_LABEL_KEYS[id])} · ${value.full}`}
@@ -643,10 +670,16 @@ export function StatsLine({ conversationId, cwd }: StatsLineProps) {
                 {hoveredId === id && id !== 'context' && (
                   <div
                     style={{ zIndex: Z_INDEX.TOOLTIP }}
-                    className="-translate-x-1/2 pointer-events-none absolute bottom-full left-1/2 mb-1.5 w-max max-w-56 overflow-hidden rounded-md border bg-popover px-2 py-1 text-popover-foreground shadow-md"
+                    className={cn(
+                      '-translate-x-1/2 pointer-events-none absolute bottom-full left-1/2 mb-1.5 overflow-hidden rounded-md border bg-popover px-2 py-1 text-popover-foreground shadow-md',
+                      detail ? 'w-60' : 'w-max max-w-56'
+                    )}
                   >
                     <span className="break-words font-medium">{t(SEGMENT_LABEL_KEYS[id])}</span>
-                    <span className="ml-1 break-words text-muted-foreground">{value.full}</span>
+                    <span className="ml-1 break-words text-muted-foreground">
+                      {segmentText(id, value, detail)}
+                    </span>
+                    {detail && <div className="mt-1">{detail}</div>}
                   </div>
                 )}
               </span>
@@ -670,6 +703,7 @@ export function StatsLine({ conversationId, cwd }: StatsLineProps) {
                         occupancy={conversation.occupancy}
                         conversationId={conversation.id}
                         cwd={cwd}
+                        inputSplit={inputSplit}
                         onNavigate={() => setContextOpen(false)}
                       />
                     </PopoverPopup>
@@ -698,20 +732,24 @@ export function StatsLine({ conversationId, cwd }: StatsLineProps) {
                       const value = values[id];
                       if (!value) return null;
                       const Icon = icons[id];
+                      const detail = segmentDetail(id);
                       return (
-                        <div key={id} className="flex items-start gap-2 px-3 py-1.5 text-xs">
-                          <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                          <span className="shrink-0 text-muted-foreground">
-                            {t(SEGMENT_LABEL_KEYS[id])}
-                          </span>
-                          <span
-                            className={cn(
-                              'ml-auto min-w-0 break-words text-right tabular-nums',
-                              value.critical && 'text-destructive'
-                            )}
-                          >
-                            {value.full}
-                          </span>
+                        <div key={id} className="px-3 py-1.5 text-xs">
+                          <div className="flex items-start gap-2">
+                            <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                            <span className="shrink-0 text-muted-foreground">
+                              {t(SEGMENT_LABEL_KEYS[id])}
+                            </span>
+                            <span
+                              className={cn(
+                                'ml-auto min-w-0 break-words text-right tabular-nums',
+                                value.critical && 'text-destructive'
+                              )}
+                            >
+                              {segmentText(id, value, detail)}
+                            </span>
+                          </div>
+                          {detail && <div className="mt-1 pl-5.5">{detail}</div>}
                         </div>
                       );
                     })}
@@ -722,6 +760,7 @@ export function StatsLine({ conversationId, cwd }: StatsLineProps) {
                       occupancy={conversation.occupancy}
                       conversationId={conversation.id}
                       cwd={cwd}
+                      inputSplit={inputSplit}
                       onNavigate={() => setDetailsOpen(false)}
                     />
                   </div>

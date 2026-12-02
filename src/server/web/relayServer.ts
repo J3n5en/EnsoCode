@@ -334,10 +334,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       rel =
         pathname === '/' ? 'index.html' : normalizeAssetPath(decodeURIComponent(pathname.slice(1)));
     } catch {}
-    const hit =
-      (await read(rel)) ??
-      (rel && !path.extname(rel) ? await read(`${rel}.html`) : null) ??
-      (await read('index.html'));
+    const hit = (await read(rel)) ?? (await read('index.html'));
     if (!hit) return json(res, 404, { error: 'not found' });
     cors(res);
     res.writeHead(200, {

@@ -210,22 +210,6 @@ describe('typed Agent child projection', () => {
     expect(sessionsModule.useSessionsStore.getState().conversations[id!]).toBeDefined();
   });
 
-  it('adoptPairSession 补登记权威后也请 Main 登记这一行', async () => {
-    registerConversation.mockClear();
-    sessionsModule.useSessionsStore.getState().adoptPairSession({
-      sessionId: 'phone-lite',
-      projectId: 'project',
-      providerId: 'p',
-      modelId: 'm',
-      reasoningEnabled: false,
-    });
-    await vi.waitFor(() =>
-      expect(registerConversation).toHaveBeenCalledWith(
-        expect.objectContaining({ id: 'phone-lite', projectId: 'project', started: false })
-      )
-    );
-  });
-
   it('写回被拒后重读磁盘，补回磁盘行且保留本地新行', async () => {
     const store = sessionsModule.useSessionsStore;
     const local = store.getState().conversations.parent;
@@ -1126,6 +1110,63 @@ describe('typed Agent child projection', () => {
           expect.any(String)
         )
       );
+    });
+
+    describe('用户取消提醒时 Goal 的状态', () => {
+      const cancelIpc = vi.fn(async () => ({ ok: true }));
+
+      async function seedWaiting(reminderIds: string[], awaiting = true) {
+        seedGoal();
+        (
+          window.electronAPI.agent as unknown as { cancelReminders: typeof cancelIpc }
+        ).cancelReminders = cancelIpc;
+        cancelIpc.mockClear();
+        const { useSessionRemindersStore } = await import('@/stores/sessionReminders');
+        useSessionRemindersStore.getState().replace(
+          'parent',
+          reminderIds.map((id, index) => ({ id, dueAt: Date.now() + (index + 1) * 60_000 }))
+        );
+        onAgentEvent?.({
+          type: 'turn-completed',
+          identity: { sessionId: 'parent', generation: 'pg1' },
+          seq: 2,
+          turnId: 't1',
+          digest: { firstUserText: 'ship it', userText: 'ship it', assistantText: 'wait CI' },
+          ...(awaiting ? { awaitingReminder: true as const } : {}),
+        });
+        agentPrompt.mockClear();
+      }
+
+      const goal = () => sessionsModule.useSessionsStore.getState().conversations.parent.goal;
+
+      it('Goal 正在等的唯一一条提醒被取消：暂停 Goal，不续跑', async () => {
+        await seedWaiting(['r00000001']);
+        sessionsModule.useSessionsStore.getState().cancelReminders('parent', 'r00000001');
+        expect(cancelIpc).toHaveBeenCalledWith('parent', 'r00000001');
+        expect(goal()).toMatchObject({ status: 'paused' });
+        expect(agentPrompt).not.toHaveBeenCalled();
+      });
+
+      it('一次取消全部提醒：同样暂停 Goal', async () => {
+        await seedWaiting(['r00000001', 'r00000002']);
+        sessionsModule.useSessionsStore.getState().cancelReminders('parent');
+        expect(cancelIpc).toHaveBeenCalledWith('parent', undefined);
+        expect(goal()).toMatchObject({ status: 'paused' });
+      });
+
+      it('还有别的提醒在等：Goal 保持 active', async () => {
+        await seedWaiting(['r00000001', 'r00000002']);
+        sessionsModule.useSessionsStore.getState().cancelReminders('parent', 'r00000001');
+        expect(cancelIpc).toHaveBeenCalledWith('parent', 'r00000001');
+        expect(goal()).toMatchObject({ status: 'active' });
+      });
+
+      it('Goal 没在等提醒（上一轮收束时没挂提醒）：不改 Goal 状态', async () => {
+        await seedWaiting(['r00000001'], false);
+        sessionsModule.useSessionsStore.getState().cancelReminders('parent', 'r00000001');
+        expect(cancelIpc).toHaveBeenCalledWith('parent', 'r00000001');
+        expect(goal()?.status).not.toBe('paused');
+      });
     });
   });
 

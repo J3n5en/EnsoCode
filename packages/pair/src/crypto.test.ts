@@ -1,12 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
+import { boxContentKey, generateContentKey, generatePairKeypair, openBoxedContentKey } from './box';
 import {
-  boxContentKey,
   FRAME_V2_GZIP_MIN_BYTES,
   type FrameCodec,
-  generateContentKey,
-  generatePairKeypair,
   isIncompressibleMime,
-  openBoxedContentKey,
   openFrame,
   PairCryptoError,
   sealFrame,

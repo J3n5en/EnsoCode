@@ -1,17 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { DeviceStoreDeps } from '../deviceActions';
 import type { StoredDevice } from '../deviceList';
-import { PAIR_FROM_DESK_URL, PHONE_URL } from '../uiMode';
-import { createDeskDevices, type DeskDevicesDeps, toggleDeskPush } from './devices';
+import { createDeskDevices, type DeskDevicesDeps, deskUrl, toggleDeskPush } from './devices';
 
-const device = (pairId: string, scope?: 'read' | 'operate') =>
+const device = (pairId: string) =>
   ({
     pairId,
     label: pairId,
     token: 't',
     relayUrl: 'https://relay',
     contentKey: 'k',
-    scope,
   }) as StoredDevice;
 
 function setup(list: StoredDevice[], currentId = 'a') {
@@ -30,7 +28,7 @@ function setup(list: StoredDevice[], currentId = 'a') {
     load: () => devices,
     store,
     navigate: vi.fn(),
-    saveUiMode: vi.fn(),
+    openPair: vi.fn(),
     onCurrentLabel: vi.fn(),
     stopCurrent: vi.fn(() => order.push('stop')),
     forgetDesk: vi.fn(),
@@ -44,16 +42,15 @@ describe('createDeskDevices', () => {
     const { api, deps, store } = setup([device('a'), device('b/c')]);
     api.switchTo('b/c');
     expect(store.saveActiveDeviceId).toHaveBeenCalledWith('b/c');
-    expect(deps.navigate).toHaveBeenCalledWith('/desk?device=b%2Fc');
+    expect(deps.navigate).toHaveBeenCalledWith(deskUrl('b/c'));
+    expect(deps.navigate).toHaveBeenCalledWith('/?device=b%2Fc');
   });
 
-  it('点当前这台或已不存在的不动；只读的落到精简版', () => {
-    const { api, deps } = setup([device('a'), device('r', 'read')]);
+  it('点当前这台或已不存在的不动', () => {
+    const { api, deps } = setup([device('a')]);
     api.switchTo('a');
     api.switchTo('gone');
     expect(deps.navigate).not.toHaveBeenCalled();
-    api.switchTo('r');
-    expect(deps.navigate).toHaveBeenCalledWith(PHONE_URL);
   });
 
   it('重命名落盘；改的是当前这台时更新链路里的名字', () => {
@@ -73,15 +70,13 @@ describe('createDeskDevices', () => {
     expect(order).toEqual(['stop', 'clear:a']);
     expect(deps.forgetDesk).toHaveBeenCalledWith('a');
     expect(devices().map((d) => d.pairId)).toEqual(['b']);
-    expect(deps.navigate).toHaveBeenCalledWith('/desk?device=b');
-    expect(deps.saveUiMode).not.toHaveBeenCalled();
+    expect(deps.navigate).toHaveBeenCalledWith('/?device=b');
   });
 
-  it('取消最后一台：回精简版', async () => {
+  it('取消最后一台：回到首页配对页', async () => {
     const { api, deps } = setup([device('a')]);
     await api.unpair('a');
-    expect(deps.saveUiMode).toHaveBeenCalledWith('phone');
-    expect(deps.navigate).toHaveBeenCalledWith(PHONE_URL);
+    expect(deps.navigate).toHaveBeenCalledWith('/');
   });
 
   it('取消别的电脑：留在本页', async () => {
@@ -96,13 +91,13 @@ describe('createDeskDevices', () => {
     const { api, deps, store } = setup([device('a'), device('b')]);
     store.revoke = () => new Promise(() => {});
     await api.unpair('a');
-    expect(deps.navigate).toHaveBeenCalledWith('/desk?device=b');
+    expect(deps.navigate).toHaveBeenCalledWith('/?device=b');
   });
 
-  it('配对新电脑去精简版配对页', () => {
+  it('配对新电脑触发内联配对视图', () => {
     const { api, deps } = setup([device('a')]);
     api.pairNew();
-    expect(deps.navigate).toHaveBeenCalledWith(PAIR_FROM_DESK_URL);
+    expect(deps.openPair).toHaveBeenCalledTimes(1);
   });
 });
 

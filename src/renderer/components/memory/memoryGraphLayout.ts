@@ -340,19 +340,29 @@ export function buildMemoryCosmosGraph(
   const buckets = groupDocsIntoClusters(filtered, clusterBy);
   const center = COSMOS_SPACE_SIZE / 2;
   const clusterCount = buckets.length;
+  const isSmallGraph = filtered.length <= 18;
+  // 按规模动态收紧簇间轨道：小图让各簇紧密呼应而非散落画布四角，fitView 后主体饱满可读
   const clusterRadius =
     clusterCount <= 1
       ? 0
-      : Math.min(440, 150 + clusterCount * 42 + Math.sqrt(filtered.length) * 16);
+      : isSmallGraph
+        ? Math.min(135, 52 + clusterCount * 14 + Math.sqrt(filtered.length) * 6)
+        : Math.min(360, 105 + clusterCount * 30 + Math.sqrt(filtered.length) * 14);
 
   const clusterPositions: (number | undefined)[] = [];
   const clusters: MemoryCosmosCluster[] = [];
   const bucketCoords = new Map<string, { cx: number; cy: number; clusterIndex: number }>();
 
   buckets.forEach((b, idx) => {
-    const angle = (idx / Math.max(1, clusterCount)) * Math.PI * 2 - Math.PI / 2;
-    const cx = center + Math.cos(angle) * clusterRadius;
-    const cy = center + Math.sin(angle) * clusterRadius;
+    // 2 个簇时左右水平展开（贴合宽屏画布），多簇按略扁椭圆排布充分利用水平空间
+    const angle =
+      clusterCount === 2
+        ? idx * Math.PI
+        : (idx / Math.max(1, clusterCount)) * Math.PI * 2 - Math.PI / 2;
+    const rx = clusterRadius * (clusterCount === 2 ? 1.15 : 1.18);
+    const ry = clusterRadius * (clusterCount === 2 ? 0.5 : 0.86);
+    const cx = center + Math.cos(angle) * rx;
+    const cy = center + Math.sin(angle) * ry;
     clusterPositions.push(cx, cy);
     bucketCoords.set(b.key, { cx, cy, clusterIndex: idx });
     clusters.push({
@@ -497,7 +507,11 @@ export function buildMemoryCosmosGraph(
       const h = hashString(doc.id);
       const theta = localIdx * GOLDEN_ANGLE + ((h % 360) * Math.PI) / 1800;
       const spread =
-        mode === 'clustered' ? 24 + Math.sqrt(localIdx + 1) * 32 : 60 + Math.sqrt(idx + 1) * 48;
+        mode === 'clustered'
+          ? isSmallGraph
+            ? 28 + Math.sqrt(localIdx + 1) * 26
+            : 22 + Math.sqrt(localIdx + 1) * 28
+          : 52 + Math.sqrt(idx + 1) * 44;
       const baseX = mode === 'clustered' ? meta.cx : center;
       const baseY = mode === 'clustered' ? meta.cy : center;
       const px = baseX + Math.cos(theta) * spread;
@@ -582,7 +596,13 @@ export function buildMemoryCosmosGraph(
       ax /= Math.max(1, info.docIds.length);
       ay /= Math.max(1, info.docIds.length);
       const orbitTheta = kwIdx * GOLDEN_ANGLE;
-      const orbitDist = isBridge ? 22 : 34 + (kwIdx % 3) * 12;
+      const orbitDist = isSmallGraph
+        ? isBridge
+          ? 34
+          : 44 + (kwIdx % 3) * 14
+        : isBridge
+          ? 22
+          : 34 + (kwIdx % 3) * 12;
       const px = ax + Math.cos(orbitTheta) * orbitDist;
       const py = ay + Math.sin(orbitTheta) * orbitDist;
 

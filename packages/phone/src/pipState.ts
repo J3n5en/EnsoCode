@@ -1,5 +1,3 @@
-import type { CatalogEntry } from '@enso/pair';
-import type { GuestSessionView } from '@shared/pair/guestProjection';
 import { type PairSessionActivity, pairSessionActivity } from '@shared/pair/sessionActivity';
 import type { ProjectedMessage, ProjectedPart } from '@shared/types/agent';
 import type {
@@ -13,7 +11,7 @@ import { DeskWidgetTracker } from './widgetState';
 
 /**
  * iOS 画中画实时对话浮窗的状态模型（纯函数 + 追踪器，便于单测）：
- * 精简版从 GuestSessionView 投影，完整版从 agent:event 流自建一份轻量消息表。
+ * 从完整版 agent:event 流自建一份轻量消息表。
  * 投影口径尽量与桌面/手机对话区（MessageTimeline）对齐：
  * - 工具调用与 toolResult 按 toolCallId 配对，显示真实状态（running / ok / error）与失败摘要
  * - 连续多条工具自动折叠为 `tool-group` 过程组（如「已完成 · 2 条命令、1 次读取」），不刷屏淹没对话正文
@@ -1060,109 +1058,6 @@ export class DeskPipTracker {
       updatedAt: Math.round(params.now ?? Date.now()),
     };
   }
-}
-
-/** 精简版：当前打开的会话视图 + 会话目录 → 画中画快照 */
-export function buildPipSnapshotFromGuestView(input: {
-  activeId: string | null;
-  entry: CatalogEntry | undefined;
-  view: GuestSessionView | undefined;
-  catalog: readonly CatalogEntry[];
-  followMode?: NativePipFollowMode;
-  getSession?: (id: string) => GuestSessionView | undefined;
-  connectionState: string;
-  deviceLabel: string;
-  theme?: 'dark' | 'light';
-  now?: number;
-}): NativePipSnapshot {
-  let targetId = input.activeId;
-  let targetEntry = input.entry;
-  let targetView = input.view;
-  let runningCount = 0;
-  let pendingCount = 0;
-  const visibleCatalog: CatalogEntry[] = [];
-  const viewChildRunning = (view: GuestSessionView | undefined) =>
-    view?.tasks.some((t) => t.status === 'running') === true ||
-    view?.subagents.some((a) => a.status === 'running') === true;
-  for (const c of input.catalog) {
-    if (c.archived || c.parentId) continue;
-    visibleCatalog.push(c);
-    const background =
-      pairSessionActivity(c, c.id === input.activeId && viewChildRunning(input.view)) ===
-      'background';
-    if (c.status === 'running' || background) runningCount += 1;
-    pendingCount += (c.pendingApprovalCount ?? 0) + (c.pendingAskCount ?? 0);
-  }
-  if (input.followMode === 'latest' && visibleCatalog.length > 0) {
-    const sorted = [...visibleCatalog].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-    const latest =
-      sorted.find((c) => (c.pendingApprovalCount ?? 0) + (c.pendingAskCount ?? 0) > 0) ??
-      sorted.find((c) => c.status === 'running') ??
-      sorted[0];
-    if (latest) {
-      targetId = latest.id;
-      targetEntry = latest;
-      targetView =
-        latest.id === input.activeId ? input.view : (input.getSession?.(latest.id) ?? undefined);
-    }
-  }
-  const approval = targetView?.approvals[0];
-  const ask = targetView?.asks.find((a) => !a.answered);
-  const pending = targetView
-    ? targetView.approvals.length + targetView.asks.filter((a) => !a.answered).length
-    : (targetEntry?.pendingApprovalCount ?? 0) + (targetEntry?.pendingAskCount ?? 0);
-  const hint = approval ? approvalHint(approval.tool) : ask ? askHint(ask.question) : null;
-  const pendingDetail: NativePipPendingDetail | null = approval
-    ? approvalDetail(approval as unknown as Record<string, unknown>)
-    : ask
-      ? askDetail(ask as unknown as Record<string, unknown>)
-      : null;
-  const tail = targetView ? contiguousTail(targetView.messages) : { messages: [], baseIndex: 0 };
-  const status = targetView?.status ?? targetEntry?.status ?? 'idle';
-  // 待确认数已按视图优先算进 pending；活跃态只取运行 / 后台 / 提醒 / 失败，订阅会话的任务以视图为准
-  const activity = pairSessionActivity(
-    {
-      status,
-      unread: targetEntry?.unread,
-      parked: targetEntry?.parked,
-      queueFailed: targetEntry?.queueFailed,
-      backgroundRunning: targetEntry?.backgroundRunning,
-    },
-    viewChildRunning(targetView)
-  );
-  const metaParts: string[] = [];
-  if (targetEntry?.modelLabel) metaParts.push(targetEntry.modelLabel);
-  if (
-    targetEntry?.context &&
-    typeof targetEntry.context.used === 'number' &&
-    targetEntry.context.max > 0
-  ) {
-    const pct = Math.min(
-      100,
-      Math.round((targetEntry.context.used / targetEntry.context.max) * 100)
-    );
-    metaParts.push(`${pct}%`);
-  }
-  return {
-    sessionId: targetId,
-    title:
-      targetEntry?.title?.trim() || (targetId ? '未命名会话' : input.deviceLabel || 'EnsoCode'),
-    projectName: targetEntry?.projectName || input.deviceLabel,
-    ...resolveStatus(input.connectionState, pending, activity),
-    pendingHint: hint ?? otherPendingHint(pending > 0 ? pending : pendingCount),
-    pendingDetail,
-    todo: extractLatestTodo(tail.messages),
-    meta: metaParts.length > 0 ? metaParts.join(' · ') : null,
-    theme: input.theme ?? 'dark',
-    runningCount,
-    pendingCount,
-    connectionState: input.connectionState,
-    messages: projectMessagesForPip(tail.messages, {
-      isRunning: status === 'running',
-      baseIndex: tail.baseIndex,
-    }),
-    updatedAt: Math.round(input.now ?? Date.now()),
-  };
 }
 
 /** 尾随节流：一段时间内的多次 schedule 合成一次；flush 立即执行并清掉挂起的那次 */
