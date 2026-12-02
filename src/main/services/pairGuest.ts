@@ -49,7 +49,8 @@ import { nodeFrameCodec } from './pairFrameCodec';
 import { startPairNetworkWatch } from './pairNetworkWatch';
 import { seedRelayHostCache } from './pairRelayLookup';
 import { openPairRelayWebSocket } from './pairRelayOpen';
-import { loadRelayHostCache } from './pairStore';
+import { relayFetch } from './pairRelayTrust';
+import { loadRelayHostCache, loadRelaySettings } from './pairStore';
 
 /**
  * 「连接到节点」guest 端：本机连到别的 EnsoCode 桌面（对方是 pairHost）。
@@ -258,7 +259,12 @@ export async function removeNode(nodeId: string): Promise<NodeActionResult> {
   const node = loadNodes().find((n) => n.nodeId === nodeId);
   if (!node) return { ok: false, error: 'node not found' };
   try {
-    await revokePairing(node.relayUrl, node.pairId, node.token);
+    await revokePairing(
+      node.relayUrl,
+      node.pairId,
+      node.token,
+      relayFetch(loadRelaySettings().allowSelfSigned)
+    );
   } catch {
     // 已被对端解绑或中继不可达：本地照样清
   }
@@ -354,7 +360,7 @@ function connect(conn: Connection): void {
   const generation = ++conn.generation;
   const base = toWebSocketUrl(conn.node.relayUrl);
   const url = `${base}/v1/pair/${encodeURIComponent(conn.node.pairId)}?role=guest&token=${encodeURIComponent(conn.node.token)}`;
-  void openPairRelayWebSocket(url)
+  void openPairRelayWebSocket(url, { allowSelfSigned: loadRelaySettings().allowSelfSigned })
     .then((ws) => attachGuestSocket(conn, ws, generation))
     .catch(() => {
       if (!conn.closed && conn.generation === generation) scheduleReconnect(conn);

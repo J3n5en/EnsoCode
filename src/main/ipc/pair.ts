@@ -6,6 +6,7 @@ import {
   renameDevice,
   revokeDevice,
   setPairStatusListener,
+  setRelayAllowSelfSigned,
   setRelayUrl,
   startPairing,
 } from '../services/pairHost';
@@ -34,6 +35,10 @@ export function registerPairHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.PAIR_STATUS, () => getPairStatus());
   ipcMain.handle(IPC_CHANNELS.PAIR_SET_RELAY, (_event, url: unknown) => {
     if (typeof url === 'string') setRelayUrl(url);
+    return getPairStatus();
+  });
+  ipcMain.handle(IPC_CHANNELS.PAIR_SET_RELAY_TRUST, (_event, allowSelfSigned: unknown) => {
+    if (typeof allowSelfSigned === 'boolean') setRelayAllowSelfSigned(allowSelfSigned);
     return getPairStatus();
   });
 }

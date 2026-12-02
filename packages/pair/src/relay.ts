@@ -30,12 +30,16 @@ export interface PairedDevice {
   pairedAt: number;
 }
 
-/** 解绑：清中继房间（含 DO storage token），两端重连即被拒。需持本端 token 鉴权。 */
+/**
+ * 解绑：清中继房间（含 DO storage token），两端重连即被拒。需持本端 token 鉴权。
+ * `fetchImpl` 由调用方注入：桌面端在中继允许自签证书时传只作用于该中继的 fetch。
+ */
 export async function revokePairing(
   relayUrl: string,
   pairId: string,
-  token: string
+  token: string,
+  fetchImpl: typeof fetch = fetch
 ): Promise<void> {
   const url = `${normalizeRelayUrl(relayUrl)}/v1/pair/${encodeURIComponent(pairId)}?token=${encodeURIComponent(token)}`;
-  await fetch(url, { method: 'DELETE' });
+  await fetchImpl(url, { method: 'DELETE' });
 }

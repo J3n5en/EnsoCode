@@ -17,6 +17,7 @@ export interface WebSettings {
 
 export interface ServerConfig {
   relayUrl?: string;
+  relaySelfSigned?: boolean;
   npmRegistry?: string;
   web?: WebSettings;
 }
@@ -56,6 +57,10 @@ export function parseServerConfig(text: string): ConfigResult {
         } else return { ok: false, error: `未知配置项: web.${k}` };
       }
       config.web = web;
+    } else if (key === 'relay_self_signed') {
+      if (typeof value !== 'boolean')
+        return { ok: false, error: 'relay_self_signed 应为 true / false' };
+      config.relaySelfSigned = value;
     } else if (key in TOP) {
       if (typeof value !== 'string') return { ok: false, error: `${key} 应为字符串` };
       config[TOP[key as keyof typeof TOP]] = value;
@@ -85,6 +90,7 @@ export function serializeServerConfig(config: ServerConfig): string {
     '',
   ];
   if (config.relayUrl) lines.push(`relay_url = ${str(config.relayUrl)}`);
+  if (config.relaySelfSigned) lines.push('relay_self_signed = true');
   if (config.npmRegistry) lines.push(`npm_registry = ${str(config.npmRegistry)}`);
   const web = config.web;
   if (web) {
@@ -110,6 +116,7 @@ export function writeServerConfig(dataDir: string, config: ServerConfig): string
 /** 配置文件管辖的环境变量；写死在 systemd 单元里会盖过配置文件 */
 export const CONFIG_ENV_KEYS = [
   'ENSO_RELAY_URL',
+  'ENSO_RELAY_SELF_SIGNED',
   'ENSO_NPM_REGISTRY',
   'ENSO_WEB',
   'ENSO_WEB_HOST',
@@ -120,6 +127,7 @@ export const CONFIG_ENV_KEYS = [
 export function configEnv(config: ServerConfig): Record<string, string> {
   const env: Record<string, string> = {};
   if (config.relayUrl) env.ENSO_RELAY_URL = config.relayUrl;
+  if (config.relaySelfSigned) env.ENSO_RELAY_SELF_SIGNED = '1';
   if (config.npmRegistry) env.ENSO_NPM_REGISTRY = config.npmRegistry;
   const web = config.web;
   if (web?.enabled) {

@@ -652,6 +652,7 @@ export const IPC_CHANNELS = {
   PAIR_RENAME: 'pair:rename',
   PAIR_STATUS: 'pair:status',
   PAIR_SET_RELAY: 'pair:set-relay',
+  PAIR_SET_RELAY_TRUST: 'pair:set-relay-trust',
   PAIR_STATUS_CHANGED: 'pair:status-changed',
 
   // 远程节点：本机作为 guest 连接另一台 EnsoCode 桌面端

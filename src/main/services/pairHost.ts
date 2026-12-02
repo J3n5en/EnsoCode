@@ -66,14 +66,16 @@ import {
 } from './pairPowerKeepAlive';
 import { seedRelayHostCache } from './pairRelayLookup';
 import { openPairRelayWebSocket } from './pairRelayOpen';
+import { relayFetch } from './pairRelayTrust';
 import {
   isSecureStorageAvailable,
   loadDevices,
   loadRelayHostCache,
-  loadRelayUrl,
+  loadRelaySettings,
+  type RelaySettings,
   renameDevice as renameInList,
   saveDevices,
-  saveRelayUrl,
+  saveRelaySettings,
   upsertDevice,
 } from './pairStore';
 import {
@@ -297,19 +299,55 @@ export function stopPairHost(): void {
 
 // ── 配对 ──────────────────────────────────────────────────────────────
 
-// undefined = 尚未从磁盘读过；null = 读过且没有自定义值，用默认
-let relayUrlOverride: string | null | undefined;
+// undefined = 尚未从磁盘读过
+let relaySettings: RelaySettings | undefined;
+
+function relayConfig(): RelaySettings {
+  relaySettings ??= loadRelaySettings();
+  return relaySettings;
+}
 
 export function getRelayUrl(): string {
   const builtin = builtinRelayUrl();
   if (builtin) return builtin;
-  if (relayUrlOverride === undefined) relayUrlOverride = loadRelayUrl();
-  return relayUrlOverride ?? DEFAULT_RELAY_URL;
+  return relayConfig().relayUrl ?? DEFAULT_RELAY_URL;
+}
+
+/** 自签证书只在这个中继地址上被接受：用户在中继设置里显式打开 */
+export function getRelayAllowSelfSigned(): boolean {
+  return relayConfig().allowSelfSigned;
 }
 
 export function setRelayUrl(url: string): void {
-  relayUrlOverride = url.trim() ? url.trim() : null;
-  saveRelayUrl(relayUrlOverride);
+  updateRelaySettings({ relayUrl: url.trim() ? url.trim() : null });
+}
+
+export function setRelayAllowSelfSigned(allow: boolean): void {
+  updateRelaySettings({ allowSelfSigned: allow });
+}
+
+/** 中继地址与证书信任都是拨号参数：改了立刻按新参数重拨，不要求重启应用 */
+function updateRelaySettings(patch: Partial<RelaySettings>): void {
+  const current = relayConfig();
+  const next = { ...current, ...patch };
+  if (next.relayUrl === current.relayUrl && next.allowSelfSigned === current.allowSelfSigned)
+    return;
+  relaySettings = next;
+  saveRelaySettings(next);
+  reconnectRelaysNow();
+  notifyStatus();
+}
+
+/** 现有 socket 是用旧参数拨的：断掉并用新参数立刻重连（不等退避） */
+function reconnectRelaysNow(): void {
+  for (const conn of connections.values()) {
+    if (conn.closed) continue;
+    if (conn.timer) clearTimeout(conn.timer);
+    conn.timer = null;
+    conn.attempt = 0;
+    if (conn.dropRelay) conn.dropRelay();
+    else connect(conn);
+  }
 }
 
 /** 配对码有效期，与中继侧 PAIR_TTL_MS 保持一致 */
@@ -320,7 +358,10 @@ export async function startPairing(): Promise<{ ok: boolean; inviteUri?: string;
   cancelPairing();
   try {
     const relay = getRelayUrl();
-    pairingSession = await startHostPairing(dialRelayUrl(relay));
+    pairingSession = await startHostPairing(
+      dialRelayUrl(relay),
+      relayFetch(getRelayAllowSelfSigned())
+    );
     pairingInviteUri = buildPairLink({
       relay,
       publicKey: fromBase64Url(pairingSession.publicKeyB64),
@@ -356,7 +397,7 @@ function pollPairing(): void {
       return;
     }
     try {
-      const result = await pollHostPairing(session);
+      const result = await pollHostPairing(session, relayFetch(getRelayAllowSelfSigned()));
       if (result) {
         const device: PairedDevice = {
           pairId: result.pairId,
@@ -399,7 +440,12 @@ export async function revokeDevice(pairId: string): Promise<void> {
   forgetDevice(pairId);
   if (device) {
     try {
-      await revokePairing(dialRelayUrl(device.relayUrl), pairId, device.token);
+      await revokePairing(
+        dialRelayUrl(device.relayUrl),
+        pairId,
+        device.token,
+        relayFetch(getRelayAllowSelfSigned())
+      );
     } catch {}
   }
   notifyStatus();
@@ -408,6 +454,7 @@ export async function revokeDevice(pairId: string): Promise<void> {
 export function getPairStatus(): PairStatus {
   return {
     relayUrl: getRelayUrl(),
+    allowSelfSigned: getRelayAllowSelfSigned(),
     pairing: pairingSession !== null,
     ...(pairingInviteUri ? { inviteUri: pairingInviteUri } : {}),
     ...(pairingExpiresAt ? { pairingExpiresAt } : {}),
@@ -505,7 +552,7 @@ function connect(conn: Connection): void {
   const generation = ++conn.generation;
   const base = toWebSocketUrl(dialRelayUrl(conn.device.relayUrl));
   const url = `${base}/v1/pair/${encodeURIComponent(conn.device.pairId)}?role=host&token=${encodeURIComponent(conn.device.token)}`;
-  void openPairRelayWebSocket(url)
+  void openPairRelayWebSocket(url, { allowSelfSigned: getRelayAllowSelfSigned() })
     .then((ws) => attachHostSocket(conn, ws, generation))
     .catch(() => {
       if (!conn.closed && conn.generation === generation) scheduleReconnect(conn);

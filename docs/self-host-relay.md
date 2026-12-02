@@ -272,3 +272,12 @@ iOS App 连接前读 `/healthz`。只有 `quic === true` 且 `quicPort` 是 1 �
 `/healthz` 的探测结果会缓存，成功缓存 5 分钟，失败缓存 15 秒（`packages/phone/src/nativeBridge.ts:181`、`:186`）。
 
 所以 `quic:false` 时功能完全不受影响，聊天、推送、配对都照常，只是少了 QUIC 带来的加速和连接迁移。被运营商封 UDP 时也一样，会自动回落到 WSS。
+
+## 四、自签证书的中继
+
+中继跑在自签证书后面时，客户端默认不信任它，连接直接失败。有两处开关放开这个限制，按运行方式选一：
+
+- **桌面端**：设置 → 设备里的「允许自签证书」开关。
+- **无头 host**（`enso-server`）：在 `$ENSO_DATA_DIR/config.toml` 顶层加一行 `relay_self_signed = true`，重启服务生效。启动时它被读成环境变量 `ENSO_RELAY_SELF_SIGNED=1`，手动运行时也可以直接设这个环境变量。
+
+这个开关只放宽**当前中继地址这一个 origin** 的 TLS 校验（`src/main/services/pairHost.ts` 的 `setRelayAllowSelfSigned`），面板 API、npm registry 和其他一切请求仍走完整证书校验。和本页第三节相反：iOS App 的 QUIC 不支持自签证书，这个开关只管桌面端与无头 host 的 WebSocket/HTTP 连接，要 QUIC 仍需公共 CA 证书。

@@ -98,6 +98,7 @@ vi.mock('./pairStore', () => ({
     },
   ],
   loadRelayHostCache: () => null,
+  loadRelaySettings: () => ({ relayUrl: null, allowSelfSigned: false }),
   loadRelayUrl: () => null,
   renameDevice: (devices: unknown) => devices,
   saveDevices: vi.fn(),

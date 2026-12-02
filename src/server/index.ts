@@ -31,6 +31,7 @@ import { startPairGuest, stopPairGuest } from '../main/services/pairGuest';
 import {
   getPairStatus,
   revokeDevice,
+  setRelayAllowSelfSigned,
   setRelayUrl,
   startPairHost,
   startPairing,
@@ -241,6 +242,8 @@ async function serve(web: WebConfig | null): Promise<void> {
     .whenReady()
     .finally(() => startAgentWorker());
   const relayUrl = process.env.ENSO_RELAY_URL?.trim();
+  // 自签证书开关不受内置 web 影响：访客节点连接也走同一个中继
+  if (process.env.ENSO_RELAY_SELF_SIGNED === '1') setRelayAllowSelfSigned(true);
   if (relayUrl && !web) setRelayUrl(relayUrl);
   if (relayUrl && web) console.warn('[server] 已开启内置 web，忽略 ENSO_RELAY_URL');
   startPairHost();
