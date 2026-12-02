@@ -534,6 +534,13 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
   },
   { id: 'phone.devices', category: 'phone', title: 'Devices' },
   {
+    id: 'phone.relay-self-signed',
+    category: 'phone',
+    title: 'Allow self-signed certificate',
+    description:
+      'Only this relay URL skips certificate validation. Other requests keep full verification.',
+  },
+  {
     id: 'phone.relay-server',
     category: 'phone',
     title: 'Relay server',
