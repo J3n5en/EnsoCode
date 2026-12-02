@@ -6,11 +6,14 @@ import type { PluginArtifactInfo } from '@shared/extensionPlugins/protocol';
 import type { ExtensionPluginInstallPreview } from '@shared/extensionPlugins/types';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { getDraftBroker, getExtensionPlugins } from '../services/extensionPlugins';
+import { parseOwnerSubmit } from '../services/extensionPlugins/ownerSubmit';
 import { parseReadmeRequest } from '../services/extensionPlugins/readme';
 import { setPluginAssetResolver } from '../services/localImageProtocol';
 import { redactSecrets } from '../services/memory/distill';
 import { remoteSenderById } from '../services/remoteRenderer/senders';
 import { broadcastToRenderers } from '../services/renderers';
+import { secretaryContext, secretaryIdOfConversation } from '../services/secretary/secretaries';
+import { SecretaryStore } from '../services/secretary/store';
 import { pluginProjectRoot } from './agent';
 
 const MAX_ASSET_BYTES = 8 * 1024 * 1024;
@@ -39,6 +42,13 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 const isId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 40;
 const parsePluginId = (v: unknown): string | null =>
   typeof v === 'string' && v.length <= 40 && PLUGIN_ID.test(v) ? v : null;
+
+/** 会话属于某个秘书时返回该秘书勾选的插件；不是秘书会话返回 null。只认 Main 的会话权威 */
+function secretaryPluginIdsOf(sessionId: string): readonly string[] | null {
+  const id = secretaryIdOfConversation(sessionId);
+  const ctx = id ? secretaryContext(id) : null;
+  return ctx ? (new SecretaryStore(ctx.dir).profile()?.pluginIds ?? []) : null;
+}
 
 export function parseConfigPatch(
   raw: unknown
@@ -406,11 +416,30 @@ export function registerExtensionPluginHandlers(): void {
         projectRoot: typeof raw.sessionId === 'string' ? pluginProjectRoot(raw.sessionId) : null,
         origin: e.sender.id,
         remote: remoteSenderById(e.sender.id) !== undefined,
+        gesture: raw.gesture === true,
       });
       return { ok: true, value };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
+  });
+
+  ipcMain.handle(IPC_CHANNELS.EXTENSION_PLUGINS_SUBMIT_AS_OWNER, (_e, raw: unknown) => {
+    if (
+      !isRecord(raw) ||
+      !isId(raw.pluginId) ||
+      typeof raw.sessionId !== 'string' ||
+      raw.sessionId.length === 0 ||
+      raw.sessionId.length > 256
+    )
+      return { ok: false, error: '参数不合法' };
+    const parsed = parseOwnerSubmit(raw);
+    if (!parsed.ok) return parsed;
+    const sent = plugins().submitAsOwner(
+      { pluginId: raw.pluginId, sessionId: raw.sessionId, ...parsed.value },
+      secretaryPluginIdsOf(raw.sessionId)
+    );
+    return sent.ok ? { ok: true } : { ok: false, error: sent.error };
   });
 
   ipcMain.handle(IPC_CHANNELS.EXTENSION_PLUGINS_DRAFT_RESPONSE, (e, raw: unknown) => {

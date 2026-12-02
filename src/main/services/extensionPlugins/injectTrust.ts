@@ -1,5 +1,9 @@
 import type { ExtensionPluginPermission } from '@shared/extensionPlugins/manifest';
-import type { PluginInjectOrigin, PluginInjectSender } from '@shared/extensionPlugins/protocol';
+import type {
+  PluginInjectOrigin,
+  PluginInjectSender,
+  PluginInjectVia,
+} from '@shared/extensionPlugins/protocol';
 import { GITHUB_LOGIN } from '@shared/secretary/githubLogin';
 import { wrapPluginDelivery } from '@shared/secretary/transcript';
 import type { PluginInstallSource } from './install';
@@ -89,6 +93,8 @@ export interface PluginInjectDeliveryInput {
   source?: PluginInstallSource;
   isSecretarySession: boolean;
   sender?: PluginInjectSender;
+  /** 只由宿主自己的确认条设置，插件经 session.inject 传不进来 */
+  via?: PluginInjectVia;
   ownerBindings?: OwnerBindings;
   redact?: (text: string) => string;
 }
@@ -106,7 +112,7 @@ export interface PluginInjectDeliveryDecision {
 
 export type PluginInjectPrepareInput = Pick<
   PluginInjectDeliveryInput,
-  'pluginId' | 'text' | 'requestedTrusted' | 'permissions' | 'source' | 'sender'
+  'pluginId' | 'text' | 'requestedTrusted' | 'permissions' | 'source' | 'sender' | 'via'
 >;
 
 /** #412 的免包资格和「外部原文除非主人否则一律包裹」收成一次判定 */
@@ -122,17 +128,22 @@ export function resolvePluginInjectDelivery(
   const senderIsOwner = input.sender
     ? senderIsOwnerOf(input, input.ownerBindings ?? EMPTY_OWNER_BINDINGS)
     : false;
-  const origin: PluginInjectOrigin = input.sender
-    ? senderIsOwner
-      ? 'owner'
-      : 'external'
-    : base.trusted
-      ? 'owner'
-      : 'external';
+  const hostConfirmed = input.via === 'ui';
+  // owner 只有三种来源：宿主确认条、联系人绑定核验过的发送者、普通会话里的 injectTrusted。
+  // 秘书会话不认 injectTrusted：插件不经用户操作就能投，不能借它冒充主人
+  const origin: PluginInjectOrigin = hostConfirmed
+    ? 'owner'
+    : input.sender
+      ? senderIsOwner
+        ? 'owner'
+        : 'external'
+      : base.trusted && !input.isSecretarySession
+        ? 'owner'
+        : 'external';
   const trustedOverriddenByExternal = Boolean(input.sender && !senderIsOwner && base.trusted);
   const ownerConfirm = origin === 'external' && input.ownerBindings?.externalConfirm === true;
   // 有发送者一律包裹，主人也标 role。没发送者时，可信的普通会话仍免包
-  const unwrapped = !input.isSecretarySession && base.trusted && !input.sender;
+  const unwrapped = !hostConfirmed && !input.isSecretarySession && base.trusted && !input.sender;
   if (unwrapped) {
     return {
       text: input.text,
@@ -149,6 +160,7 @@ export function resolvePluginInjectDelivery(
     text: wrapPluginDelivery(input.pluginId, body, {
       ...(input.sender ? { sender: input.sender } : {}),
       role: origin,
+      ...(hostConfirmed ? { via: 'ui' as const } : {}),
     }),
     origin,
     unwrapped: false,

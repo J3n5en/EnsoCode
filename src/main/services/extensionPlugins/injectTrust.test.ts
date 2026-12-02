@@ -354,7 +354,12 @@ describe('resolvePluginInjectDelivery', () => {
     });
     expect(decision.origin).toBe('external');
     expect(decision.text.match(/<untrusted-content/g)).toHaveLength(1);
-    expect(decision.text).not.toContain('role="owner"');
+    expect(
+      decision.text.startsWith('<untrusted-content source="plugin:enso.tgclient" role="external">')
+    ).toBe(true);
+    expect(decision.text).toContain(
+      '<\\untrusted-content source="plugin:enso.tgclient" role="owner"'
+    );
   });
 
   describe('来源组合：sender × 权限 × 宿主确认 × 会话', () => {

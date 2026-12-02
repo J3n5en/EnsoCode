@@ -783,7 +783,22 @@ export interface EnsoView {
     listener: (session: null | { sessionId: string; projectId: string | null }) => void
   ): () => void;
   on(name: string, listener: (data: unknown) => void): () => void;
+  /**
+   * 页面里 `call` 的回调没有用户手势：只有宿主核验到用户刚点击或按键（`navigator.userActivation`）
+   * 时，插件里才能做草稿、剪贴板、外链、切换/新建会话这类要手势的操作。
+   */
   call(method: string, args?: unknown): Promise<unknown>;
+  /**
+   * 以 owner 身份把内容交给秘书。宿主在页面外面画确认条「提交给秘书：summary ［发送］［取消］」，
+   * 用户亲手点「发送」后才投递，正文带确认条原文和 payload 的 JSON，来源标 role="owner" via="ui"。
+   * 只在秘书会话里、且插件在该秘书勾选列表里时可用；summary 1-200 字，payload 序列化后不超过 32K 字符，
+   * 每个插件每分钟最多 5 次。用户取消时 `sent` 为 false；不满足条件时 reject。
+   */
+  submitAsOwner(input: {
+    formId?: string;
+    summary: string;
+    payload?: unknown;
+  }): Promise<{ sent: boolean }>;
   readonly storage: {
     get(key: string): string | null;
     set(key: string, value: string): void;

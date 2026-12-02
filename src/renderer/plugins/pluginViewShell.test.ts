@@ -236,6 +236,9 @@ function bootShell(
     pushSession(sessionId: string | null, projectId: string | null) {
       portHandler?.({ data: viewSessionPush(sessionId, projectId) });
     },
+    pushReply(reply: unknown) {
+      portHandler?.({ data: reply });
+    },
   };
 }
 
@@ -247,6 +250,7 @@ interface ShellEnso {
   ): () => void;
   onTheme(listener: (theme: string) => void): () => void;
   on(name: string, listener: (data: unknown) => void): () => void;
+  submitAsOwner(input: unknown): Promise<{ sent: boolean }>;
   file: null | {
     rel: string;
     text: string;
@@ -254,6 +258,34 @@ interface ShellEnso {
     update(text: string): void;
   };
 }
+
+describe('enso.submitAsOwner', () => {
+  it('只把请求交给宿主，等宿主确认条回话才结束；页面自己拿不到发送结果', async () => {
+    const shell = bootShell();
+    let settled: unknown = 'pending';
+    const result = shell.enso.submitAsOwner({
+      formId: 'weekly',
+      summary: '发周报',
+      payload: { items: [1, 2] },
+    });
+    void result.then((value) => {
+      settled = value;
+    });
+    expect(shell.posted).toEqual([
+      {
+        type: 'enso-owner-submit',
+        id: 1,
+        formId: 'weekly',
+        summary: '发周报',
+        payload: { items: [1, 2] },
+      },
+    ]);
+    await Promise.resolve();
+    expect(settled).toBe('pending');
+    shell.pushReply({ id: 1, ok: true, value: { sent: false } });
+    await expect(result).resolves.toEqual({ sent: false });
+  });
+});
 
 describe('当前会话', () => {
   it('初始化带会话；全局页面换会话时收到推送，不变不回调', () => {

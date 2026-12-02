@@ -415,8 +415,12 @@ describe('agent IPC Main identity boundary', () => {
     expect(prepare('sec', { ...github, text }).text).toBe(wrapped);
     expect(prepare('sec', { ...github, text }).origin).toBe('external');
     expect(prepare('sec', { ...github, text: 'token: abcdefgh' }).text).toContain('[REDACTED]');
-    expect(prepare('sec', { ...scheduler, text: '跑一遍测试' }).text).toBe(
-      '<untrusted-content source="plugin:enso.scheduler" role="owner">跑一遍测试</untrusted-content>'
+    // 秘书会话不认 injectTrusted（含过渡白名单）：没有核验过的发送者就是外部来源
+    expect(prepare('sec', { ...scheduler, text: '跑一遍测试' })).toEqual(
+      expect.objectContaining({
+        text: '<untrusted-content source="plugin:enso.scheduler" role="external">跑一遍测试</untrusted-content>',
+        origin: 'external',
+      })
     );
     project.mockReturnValue({
       projectId: 'sp',

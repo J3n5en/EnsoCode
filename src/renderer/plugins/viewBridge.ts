@@ -10,7 +10,8 @@ export type ViewReply =
 
 /** 侧栏页面经 MessagePort 发来的 { id, method, args }，转成插件 renderer.call；坏消息返回 null */
 export function createViewBridge(
-  call: (method: string, args: unknown) => Promise<unknown>
+  call: (method: string, args: unknown, gesture: boolean) => Promise<unknown>,
+  activation: () => boolean = hostUserActivation
 ): (data: unknown) => Promise<ViewReply | null> {
   return async (data) => {
     if (typeof data !== 'object' || data === null) return null;
@@ -18,10 +19,67 @@ export function createViewBridge(
     if (typeof id !== 'string' && typeof id !== 'number') return null;
     if (typeof method !== 'string' || method.length === 0 || method.length > 128) return null;
     try {
-      return { id, ok: true, value: await call(method, args ?? null) };
+      return { id, ok: true, value: await call(method, args ?? null, activation()) };
     } catch (error) {
       return { id, ok: false, error: error instanceof Error ? error.message : String(error) };
     }
+  };
+}
+
+/**
+ * 宿主页面此刻有没有用户激活。插件 iframe 里的真实点击、按键会激活祖先页面；
+ * 页面脚本自己 dispatch 的事件、定时器、postMessage 都不会
+ */
+export function hostUserActivation(): boolean {
+  return typeof navigator !== 'undefined' && navigator.userActivation?.isActive === true;
+}
+
+/** 和 Main 的 parseOwnerSubmit 同一上限；这里先拦，免得确认条显示一条注定被拒的提交 */
+const OWNER_SUBMIT_SUMMARY_MAX_CHARS = 200;
+const OWNER_SUBMIT_PAYLOAD_MAX_CHARS = 32 * 1024;
+
+export interface ViewOwnerSubmit {
+  id: string | number;
+  formId?: string;
+  summary: string;
+  payload: unknown;
+  /** 确认条里给用户看的数据 */
+  payloadJson: string;
+}
+
+/**
+ * 侧栏页面调 enso.submitAsOwner 发来的提交请求。不是这类消息返回 null；
+ * 是但不合法时返回 error，由宿主直接拒绝，不弹确认条
+ */
+export function viewOwnerSubmit(
+  data: unknown
+): ViewOwnerSubmit | { id: string | number; error: string } | null {
+  if (typeof data !== 'object' || data === null) return null;
+  const record = data as Record<string, unknown>;
+  if (record.type !== 'enso-owner-submit') return null;
+  const id = record.id;
+  if (typeof id !== 'string' && typeof id !== 'number') return null;
+  const summary = typeof record.summary === 'string' ? record.summary.trim() : '';
+  if (!summary || summary.length > OWNER_SUBMIT_SUMMARY_MAX_CHARS)
+    return { id, error: `summary 须是 1-${OWNER_SUBMIT_SUMMARY_MAX_CHARS} 字的文本` };
+  const formId = record.formId;
+  if (formId !== undefined && formId !== null && (typeof formId !== 'string' || !formId))
+    return { id, error: 'formId 不合法' };
+  let payloadJson: string | undefined;
+  try {
+    payloadJson = JSON.stringify(record.payload ?? null);
+  } catch {
+    payloadJson = undefined;
+  }
+  if (typeof payloadJson !== 'string') return { id, error: 'payload 须能序列化为 JSON' };
+  if (payloadJson.length > OWNER_SUBMIT_PAYLOAD_MAX_CHARS)
+    return { id, error: 'payload 超过 32K 字符' };
+  return {
+    id,
+    summary,
+    payload: record.payload ?? null,
+    payloadJson,
+    ...(typeof formId === 'string' ? { formId } : {}),
   };
 }
 

@@ -190,6 +190,27 @@
                 });
               });
             },
+            // 宿主在页面外面画确认条，用户亲手点「发送」才以 owner 身份交给秘书；取消时 sent 为 false
+            submitAsOwner(input) {
+              if (!port) return Promise.reject(new Error('bridge not ready'));
+              const request = input && typeof input === 'object' ? input : {};
+              const id = ++seq;
+              return new Promise((resolve, reject) => {
+                pending.set(id, { resolve, reject });
+                try {
+                  port.postMessage({
+                    type: 'enso-owner-submit',
+                    id,
+                    formId: request.formId,
+                    summary: request.summary,
+                    payload: request.payload === undefined ? null : request.payload,
+                  });
+                } catch (error) {
+                  pending.delete(id);
+                  reject(error);
+                }
+              });
+            },
             storage: Object.freeze({
               get(key) {
                 return storage.getItem(key);

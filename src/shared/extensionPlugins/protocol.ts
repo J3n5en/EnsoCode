@@ -47,6 +47,8 @@ export interface PluginInjectSender {
 }
 
 export type PluginInjectOrigin = 'owner' | 'external';
+/** 宿主核验过的投递途径：ui 是用户在宿主绘制的确认条上亲手点了发送 */
+export type PluginInjectVia = 'ui';
 
 const SENDER_CHANNEL = /^[a-zA-Z0-9._:-]{1,64}$/;
 

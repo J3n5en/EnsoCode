@@ -2583,8 +2583,18 @@ const electronAPI = {
       method: 'command.run' | 'trigger.candidates' | 'trigger.pick' | 'renderer.call';
       payload: Record<string, unknown>;
       sessionId: string | null;
+      /** renderer.call 发起时宿主核验到的用户激活 */
+      gesture?: boolean;
     }): Promise<{ ok: true; value: unknown } | { ok: false; error: string }> =>
       ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_PLUGINS_CALL, request),
+    submitAsOwner: (request: {
+      pluginId: string;
+      sessionId: string;
+      formId?: string;
+      summary: string;
+      payload: unknown;
+    }): Promise<{ ok: true } | { ok: false; error: string }> =>
+      ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_PLUGINS_SUBMIT_AS_OWNER, request),
     asset: (
       pluginId: string,
       rel: string
