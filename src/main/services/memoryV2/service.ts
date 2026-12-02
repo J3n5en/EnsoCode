@@ -385,11 +385,7 @@ export class MemoryV2Service {
         recordAppearances: false,
       });
       if (hits.length > 0) {
-        store.recordUsage(
-          hits.slice(0, SEARCH_USAGE_RECORD_TOP_K).map((h) => h.id),
-          undefined,
-          { recordAppearances: true }
-        );
+        store.recordAppearances(hits.slice(0, SEARCH_USAGE_RECORD_TOP_K).map((h) => h.id));
       }
       return {
         hits: hits.map((h) => ({
@@ -554,11 +550,7 @@ export class MemoryV2Service {
       recordAppearances: false,
     });
     if (hits.length === 0) return [];
-    store.recordUsage(
-      hits.slice(0, SEARCH_USAGE_RECORD_TOP_K).map((h) => h.id),
-      undefined,
-      { recordAppearances: true }
-    );
+    store.recordAppearances(hits.slice(0, SEARCH_USAGE_RECORD_TOP_K).map((h) => h.id));
     const maxScore = Math.max(...hits.map((h) => h.score), 1);
     return hits.map((h) => ({
       id: h.id,
