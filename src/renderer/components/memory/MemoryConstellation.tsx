@@ -988,10 +988,13 @@ export function MemoryConstellation({
 
                         <div className="grid grid-cols-2 gap-2">
                           <div className="rounded-lg bg-muted/45 px-2.5 py-2 ring-1 ring-inset ring-border/60">
-                            <div className="text-[10px] text-muted-foreground">引用热度</div>
-                            <div className="mt-0.5 flex items-center gap-1 text-[13px] font-semibold text-amber-600 dark:text-amber-400">
-                              <Flame className="h-3.5 w-3.5" />
-                              {selectedDoc.usageCount} 次
+                            <div className="text-[10px] text-muted-foreground">精读 / 曝光</div>
+                            <div className="mt-0.5 flex items-center gap-1 text-[12.5px] font-semibold text-amber-600 dark:text-amber-400">
+                              <Flame className="h-3.5 w-3.5 shrink-0" />
+                              <span>{selectedDoc.usageCount}</span>
+                              <span className="font-normal text-[10.5px] text-muted-foreground">
+                                / {selectedDoc.appearances ?? 0}
+                              </span>
                             </div>
                           </div>
                           <div className="rounded-lg bg-muted/45 px-2.5 py-2 ring-1 ring-inset ring-border/60">

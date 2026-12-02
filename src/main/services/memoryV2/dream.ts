@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import {
+  computeEffectiveMemoryWeight,
+  isHighAuthorityMemoryDoc,
+  isLowAdoptionNoiseDoc,
   type MemoryV2DiffOp,
   type MemoryV2Doc,
   type MemoryV2DreamResult,
@@ -78,7 +81,9 @@ Strict consolidation rules:
    - For high-authority memories (source="user_stated", decisions/*, preferences/*, profile.md):
      a) Explicit user reversal ("改为/换成/改用/不再使用/废弃/推翻/actually switch to/stop using"): update in place and concisely note the superseded choice.
      b) Contradiction WITHOUT clear explicit user reversal (e.g. an experimental session, temporary workaround, or conflicting observation): DO NOT silently erase the prior constraint. Preserve the prior constraint, append/maintain a concise "## Pending Conflict" section documenting both sides with date/session context, and set "contested": true on the upsert operation.
-3. PRUNE STALE NOISE: Files marked [STALE_CANDIDATE] have 0 hits/appearances for >30 days and were not explicitly user-stated. When the workspace has >= 18 files or a candidate is obsolete/one-off, merge it into a broader topic or optionally emit {"op":"delete","path":"...","reason":"..."}. Never delete user_stated files unless the user explicitly asked to forget them.
+3. PRUNE STALE & LOW-ADOPTION NOISE:
+   - Files marked [STALE_CANDIDATE] have 0 reads and 0 retrievals for >30 days and were not explicitly user-stated. When the workspace has >= 18 files or a candidate is obsolete/one-off, merge it into a broader topic or optionally emit {"op":"delete","path":"...","reason":"..."}.
+   - Files marked [LOW_ADOPTION: N retrievals, 0 reads] are retrieved repeatedly by search but NEVER explicitly opened by the agent — a strong signal of overly broad keywords or vague, low-value prose. Tighten their title/keywords/body into concrete actionable facts, merge into a sharper topic, or prune obsolete noise. Never delete user_stated files unless the user explicitly asked to forget them.
 4. SLIM [LARGE_AGGREGATE] LEGACY DUMPS: Files marked [LARGE_AGGREGATE: ...] (e.g. v1-*.md) are oversized legacy bundles. NEVER append new notes into them; when relevant, extract durable topics into clean focused files and trim obsolete one-off entries while preserving unmigrated unique facts.
 5. WIKI CROSS-LINKS: Actively include 1-3 \`[[target/file.md]]\` Wiki links inside the body whenever the note relates to existing files in the catalog (use exact relative paths from the catalog).
 6. Preserve exact commands, flags, file paths, and key constraints verbatim rather than vague summaries.
@@ -517,20 +522,6 @@ export interface HighAuthorityConflictGuardResult {
   guardReason?: string;
 }
 
-export function isHighAuthorityMemoryDoc(
-  doc: Pick<MemoryV2Doc, 'relPath' | 'category' | 'source'>
-): boolean {
-  return (
-    doc.source === 'user_stated' ||
-    doc.category === 'decisions' ||
-    doc.category === 'preferences' ||
-    doc.category === 'profile' ||
-    doc.relPath.startsWith('decisions/') ||
-    doc.relPath.startsWith('preferences/') ||
-    doc.relPath === 'profile.md'
-  );
-}
-
 /**
  * 代码级高权威删除护栏：
  * 禁止后台整理（Stage 2 / Agentic Dream）在缺少用户明确遗忘/删除请求时静默删除 `user_stated` 记忆。
@@ -766,19 +757,22 @@ export function formatBoundedWorkspaceCatalog(
   if (allDocs.length === 0) return '(empty workspace)';
 
   const formatLine = (d: MemoryV2Doc) => {
+    const appearances = d.appearances ?? 0;
     const staleTag = isStaleCandidateDoc(d, nowMs) ? ' [STALE_CANDIDATE: 0 hits >30d]' : '';
+    const lowAdoptionTag = isLowAdoptionNoiseDoc(d)
+      ? ` [LOW_ADOPTION: ${appearances} retrievals, 0 reads]`
+      : '';
     const largeTag =
       d.body.length > DREAM_LARGE_AGGREGATE_CHARS ? ` [LARGE_AGGREGATE: ${d.body.length}c]` : '';
     const linksTag = d.links && d.links.length > 0 ? ` | links=[${d.links.join(', ')}]` : '';
-    return `- ${d.relPath} | ${d.title} | ${d.abstract} | source=${d.source} | hits=${d.usageCount} | updated=${d.updatedAt.slice(0, 10)}${linksTag}${largeTag}${staleTag}`;
+    return `- ${d.relPath} | ${d.title} | ${d.abstract} | source=${d.source} | reads=${d.usageCount} | retrievals=${appearances} | updated=${d.updatedAt.slice(0, 10)}${linksTag}${largeTag}${lowAdoptionTag}${staleTag}`;
   };
 
   if (allDocs.length <= maxEntries) {
     return allDocs.map(formatLine).join('\n');
   }
 
-  const activityOf = (d: MemoryV2Doc) =>
-    d.usageCount + ((d as { appearances?: number }).appearances ?? 0);
+  const activityOf = (d: MemoryV2Doc) => computeEffectiveMemoryWeight(d.usageCount, d.appearances);
   const staleDocs = allDocs
     .filter((d) => isStaleCandidateDoc(d, nowMs))
     .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
@@ -902,7 +896,7 @@ export async function runDreamStage2(
         : fullBodyDocs
             .map(
               (d) =>
-                `### FILE: ${d.relPath}\ntitle: ${d.title}\nabstract: ${d.abstract}\nkeywords: ${d.keywords.join(', ')}\nsource: ${d.source} | hits: ${d.usageCount}\n\n${d.body}`
+                `### FILE: ${d.relPath}\ntitle: ${d.title}\nabstract: ${d.abstract}\nkeywords: ${d.keywords.join(', ')}\nsource: ${d.source} | reads: ${d.usageCount} | retrievals: ${d.appearances ?? 0}\n\n${d.body}`
             )
             .join('\n\n---\n\n');
 

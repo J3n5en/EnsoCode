@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   buildFrozenMemorySnapshot,
+  computeEffectiveMemoryWeight,
   computeSpaceActivity,
   deriveAbstractFromBody,
   deriveTitleFromBody,
@@ -1760,32 +1761,19 @@ export class MemoryV2Store {
   }
 
   /**
-   * 批量递增记忆命中次数与最近使用时间（供 Agent memory_search 与秘书派发召回使用；
-   * UI 设置页搜索不调用此方法，避免人工浏览刷高命中数）。
+   * 批量递增主动精读/显式使用次数（`usage_count`）与最近使用时间。
+   * 仅用于显式精读/应用信号；`memory_search` / 派发召回曝光请使用 `recordAppearances`，
+   * 严格区分「检索曝光（Retrieval）」与「主动采纳（Application）」。
    */
-  recordUsage(
-    docIds: readonly string[],
-    now = new Date(),
-    opts: { recordAppearances?: boolean } = {}
-  ): number {
+  recordUsage(docIds: readonly string[], now = new Date()): number {
     const uniqueIds = [...new Set(docIds.map((id) => id.trim()).filter(Boolean))];
     if (uniqueIds.length === 0) return 0;
     const nowIso = now.toISOString();
-    const bumpAppearances = opts.recordAppearances === true;
-    const stmt = bumpAppearances
-      ? this.db.prepare(
-          `UPDATE docs
-           SET usage_count = usage_count + 1,
-               appearances = appearances + 1,
-               last_used_at = CASE WHEN last_used_at IS NULL OR last_used_at < ? THEN ? ELSE last_used_at END
-           WHERE id = ?`
-        )
-      : null;
     const updatedIds: string[] = [];
     this.db
       .transaction(() => {
         for (const id of uniqueIds) {
-          const info = stmt ? stmt.run(nowIso, nowIso, id) : this.stmts.bumpUsage.run(nowIso, id);
+          const info = this.stmts.bumpUsage.run(nowIso, id);
           if (info.changes > 0) updatedIds.push(id);
         }
       })
@@ -1795,7 +1783,6 @@ export class MemoryV2Store {
         const memDoc = this.docById.get(id);
         if (memDoc) {
           memDoc.usageCount += 1;
-          if (bumpAppearances) memDoc.appearances += 1;
           memDoc.lastUsedAt = maxIsoTimestamp(memDoc.lastUsedAt, nowIso);
           memDoc.lastUsedMs = memDoc.lastUsedAt ? Date.parse(memDoc.lastUsedAt) : null;
         }
@@ -1805,7 +1792,49 @@ export class MemoryV2Store {
         const catEntry = this.spaceCatalog.get(split.spaceId)?.get(split.relPath);
         if (catEntry) {
           catEntry.usageCount += 1;
-          if (bumpAppearances) catEntry.appearances = (catEntry.appearances ?? 0) + 1;
+        }
+      }
+    }
+    return updatedIds.length;
+  }
+
+  /**
+   * 批量递增检索曝光次数（`appearances`）与最近触达时间（供 Agent `memory_search` 与秘书派发召回使用；
+   * 绝不递增 `usage_count`，避免被动检索曝光冒充模型主动精读；UI 设置页搜索也不调用此方法）。
+   */
+  recordAppearances(docIds: readonly string[], now = new Date()): number {
+    const uniqueIds = [...new Set(docIds.map((id) => id.trim()).filter(Boolean))];
+    if (uniqueIds.length === 0) return 0;
+    const nowIso = now.toISOString();
+    const stmt = this.db.prepare(
+      `UPDATE docs
+       SET appearances = appearances + 1,
+           last_used_at = CASE WHEN last_used_at IS NULL OR last_used_at < ? THEN ? ELSE last_used_at END
+       WHERE id = ?`
+    );
+    const updatedIds: string[] = [];
+    this.db
+      .transaction(() => {
+        for (const id of uniqueIds) {
+          const info = stmt.run(nowIso, nowIso, id);
+          if (info.changes > 0) updatedIds.push(id);
+        }
+      })
+      .immediate();
+    for (const id of updatedIds) {
+      if (this.indexLoaded) {
+        const memDoc = this.docById.get(id);
+        if (memDoc) {
+          memDoc.appearances += 1;
+          memDoc.lastUsedAt = maxIsoTimestamp(memDoc.lastUsedAt, nowIso);
+          memDoc.lastUsedMs = memDoc.lastUsedAt ? Date.parse(memDoc.lastUsedAt) : null;
+        }
+      }
+      const split = splitDocId(id);
+      if (split) {
+        const catEntry = this.spaceCatalog.get(split.spaceId)?.get(split.relPath);
+        if (catEntry) {
+          catEntry.appearances = (catEntry.appearances ?? 0) + 1;
         }
       }
     }
@@ -2194,7 +2223,8 @@ export class MemoryV2Store {
         const usageDiff = usageRefMs > 0 ? nowMs - usageRefMs : 365 * 86_400_000;
         const usageRecency =
           usageDiff <= 0 ? 1 : Math.exp(usageDiff * INV_MS_PER_DAY * NEG_LN2_OVER_USAGE_HALF_LIFE);
-        const effectiveHits = (doc.usageCount + doc.appearances * 0.5) * usageRecency;
+        const effectiveHits =
+          computeEffectiveMemoryWeight(doc.usageCount, doc.appearances) * usageRecency;
         const rawBoost = Math.log1p(effectiveHits) * 0.05;
         usageBoost = 1 + (rawBoost < 0.16 ? rawBoost : 0.16);
       }

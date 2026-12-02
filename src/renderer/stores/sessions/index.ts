@@ -58,6 +58,7 @@ import {
 } from '@/components/chat/mentionComposer';
 import { cancelSessionReminder, useSessionRemindersStore } from '@/stores/sessionReminders';
 import { useSubagentRunsStore } from '@/stores/subagentRuns';
+import { useTurnCollapseStore } from '@/stores/turnCollapse';
 import { useWorkflowRunsStore } from '@/stores/workflowRuns';
 
 /** 会话目标(pi-goal 式):active 时每次轮次收束自动续跑一次,直到终止信号或安全限制 */
@@ -3361,10 +3362,13 @@ export const useSessionsStore = create<SessionsState>()(
           composerDrafts.delete(id);
           for (const coworkerId of conversation.coworkerIds ?? [])
             composerDrafts.delete(coworkerId);
-          // 工具行的收起选择按会话记在 localStorage：会话没了就别留孤儿行
+          // 轮次折叠态、工具行收起选择都按会话存：会话删掉就一起清，别在 localStorage 里留孤儿记录
+          useTurnCollapseStore.getState().forgetConversation(id);
           forgetToolRowCollapse(id);
-          for (const coworkerId of conversation.coworkerIds ?? [])
+          for (const coworkerId of conversation.coworkerIds ?? []) {
+            useTurnCollapseStore.getState().forgetConversation(coworkerId);
             forgetToolRowCollapse(coworkerId);
+          }
           set((state) => {
             const conversations = { ...state.conversations };
             for (const coworkerId of conversation.coworkerIds ?? []) {
