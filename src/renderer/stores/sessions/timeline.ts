@@ -87,7 +87,7 @@ export type TimelineItem =
       state: 'running' | 'reviewing' | 'ok' | 'error';
       /** read 到图片时的绝对路径，展开后按原文件渲染（含 svg / 动图）；其它缺省 */
       imagePath?: string;
-      /** image_view 结果里的图片块（原对象引用，展开时才解码）；其它缺省 */
+      /** 工具结果里的图片块（原对象引用，展开时才解码）；read 走 imagePath、生成图走 generatedImages，均缺省 */
       image?: ToolImage;
       /** 生成图片是回复产物，独立于折叠的工具详情展示。 */
       generatedImages?: string[];
@@ -1342,7 +1342,10 @@ function buildMessageTimeline(
             output: sent ? stripDeliveryReceipt(output) : asked ? asked.output : output,
             nestedPending: nestedPendingCount(part.id, pendingApprovals) || undefined,
             ...(imagePath ? { imagePath } : {}),
-            ...(part.name === 'image_view' && result?.image && !result.isError
+            ...(part.name !== 'read' &&
+            !result?.generatedImages?.length &&
+            result?.image &&
+            !result.isError
               ? { image: result.image }
               : {}),
             ...(result?.generatedImages?.length ? { generatedImages: result.generatedImages } : {}),
@@ -2192,7 +2195,7 @@ function activityAnchor(row: TimelineItem): string {
   return row.kind === 'tool-group' && row.children[0] ? row.children[0].key : row.key;
 }
 
-/** 直接摆在时间线上的图（生成图、image_view 看到的图）不折进过程组 */
+/** 直接摆在时间线上的图（生成图、工具结果里的图）不折进过程组 */
 function showsImageInline(item: TimelineItem): boolean {
   return item.kind === 'tool' && Boolean(item.generatedImages?.length || item.image);
 }
