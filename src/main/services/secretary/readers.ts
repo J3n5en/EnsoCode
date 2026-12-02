@@ -2,6 +2,7 @@ import type { SessionReminder } from '@shared/reminders';
 import { formatGoalResultClaims, type GoalResultView } from '@shared/secretary/goalResult';
 import { parseProfile } from '@shared/secretary/parse';
 import { queuedStartOf, queuePositions } from '@shared/secretary/queuedSession';
+import { TODO_SWEEP_MAX_ITEMS, todoSweepCheck } from '@shared/secretary/todoExits';
 import {
   chunkMessageText,
   projectReadableMessages,
@@ -108,9 +109,18 @@ export interface SecretaryReadPorts {
     target: { entryId: string } | { index: number }
   ): MaybePromise<{ index: number; message: ProjectedMessage } | null>;
   /** 最近工具调用，不含任何工具输出 */
-  activity(sessionFile: string | undefined, limit: number): MaybePromise<SessionToolActivity[]>;
+  activity(
+    sessionFile: string | undefined,
+    limit: number,
+    conversationId?: string
+  ): MaybePromise<SessionToolActivity[]>;
   /** 权威 jsonl 的一次性统计（轮次、工具分布、token、压缩、最近活跃度）；读不到文件或空历史为 null */
-  historyStats?(sessionFile: string | undefined): MaybePromise<SessionHistoryStats | null>;
+  historyStats?(
+    sessionFile: string | undefined,
+    conversationId?: string
+  ): MaybePromise<SessionHistoryStats | null>;
+  /** 运行中会话当轮最近一次实时活动时间戳；缺省表示未运行或未观察到活动 */
+  liveActivityAt?(conversationId: string): MaybePromise<number | undefined>;
   /** 运行中会话最近一次 session-meta 的读数（上下文占用、窗口）；没观察到为 undefined */
   meta?(
     conversationId: string
@@ -521,6 +531,7 @@ export function createSecretaryReadHandlers(ports: SecretaryReadPorts): Secretar
       const projectOfCard = (card: SecretaryBoard['running'][number]): string | undefined => {
         if (card.kind === 'session') return card.projectId;
         if (card.kind === 'pending') return card.pending.projectId;
+        if (card.kind === 'todo') return card.todo.projectId;
         if (card.proposal.kind === 'dispatch' || card.proposal.kind === 'takeover')
           return card.proposal.draft.projectId;
         return undefined;
@@ -592,12 +603,63 @@ export function createSecretaryReadHandlers(ports: SecretaryReadPorts): Secretar
           createdAt: card.proposal.createdAt,
           ...(card.projectName ? { projectName: card.projectName } : {}),
         }));
+      const waitingTodos = board.needsYou
+        .filter(
+          (card): card is Extract<typeof card, { kind: 'todo' }> =>
+            card.kind === 'todo' && matchProject(card.todo.projectId)
+        )
+        .map((card) => ({
+          todoId: card.todo.id,
+          text: wrapUntrusted(`todo:${card.todo.id}`, redactSecrets(card.todo.text)),
+          question: wrapUntrusted(
+            `todo:${card.todo.id}:question`,
+            redactSecrets(card.todo.waitingOn?.question ?? '')
+          ),
+          ...(card.todo.waitingOn?.options ? { options: card.todo.waitingOn.options } : {}),
+          ...(card.todo.waitingOn?.forced ? { forced: card.todo.waitingOn.forced } : {}),
+          ...(card.todo.projectId ? { projectId: card.todo.projectId } : {}),
+          ...(card.todo.projectName ? { projectName: card.todo.projectName } : {}),
+        }));
       const todos = board.todos.filter((todo) => matchProject(todo.projectId));
+      const now = Date.now();
       const todoCounts = {
         todo: todos.filter((t) => (t.phase ?? 'todo') === 'todo').length,
         active: todos.filter((t) => t.phase === 'active').length,
         problem: todos.filter((t) => t.phase === 'problem').length,
+        overdue: todos.filter((t) => t.overdue === true).length,
+        waitingOnUser: waitingTodos.length,
+        waitingOnEvent: todos.filter((t) => t.waitFor !== undefined && t.firedAt === undefined)
+          .length,
+        fired: todos.filter((t) => t.firedAt !== undefined).length,
       };
+      const idleTodos = todos
+        .flatMap((todo) => {
+          const check = todoSweepCheck(todo, todo.phase ?? 'todo', now);
+          if (!check.needed) return [];
+          return [{ todo, priority: check.priority, reason: check.reason }];
+        })
+        .sort((a, b) => a.priority - b.priority || a.todo.updatedAt - b.todo.updatedAt)
+        .slice(0, TODO_SWEEP_MAX_ITEMS)
+        .map(({ todo, reason }) => ({
+          todoId: todo.id,
+          text: wrapUntrusted(`todo:${todo.id}`, redactSecrets(todo.text)),
+          ...(todo.detail
+            ? {
+                detail: wrapUntrusted(
+                  `todo:${todo.id}:detail`,
+                  redactSecrets(todo.detail.slice(0, 300))
+                ),
+              }
+            : {}),
+          reason,
+          phase: todo.phase ?? 'todo',
+          idleDays: todo.idleDays ?? 0,
+          ...(todo.deferCount ? { deferCount: todo.deferCount } : {}),
+          ...(todo.projectId ? { projectId: todo.projectId } : {}),
+          ...(todo.projectName ? { projectName: todo.projectName } : {}),
+          ...(todo.problem ? { problem: todo.problem } : {}),
+          ...(todo.lastTriage ? { lastTriage: todo.lastTriage } : {}),
+        }));
       const done = includeDone
         ? board.done
             .filter(
@@ -611,11 +673,13 @@ export function createSecretaryReadHandlers(ports: SecretaryReadPorts): Secretar
         ok: true,
         result: {
           needsYou: needsYouSessions,
+          ...(waitingTodos.length > 0 ? { waitingTodos } : {}),
           withSecretary,
           running: runningSessions,
           pending,
           proposals,
           todoCounts,
+          ...(idleTodos.length > 0 ? { idleTodos } : {}),
           ...(daily ? { daily: { day: daily.day, counts: daily.counts } } : {}),
           ...(done ? { done } : {}),
         },
@@ -664,6 +728,11 @@ export function createSecretaryReadHandlers(ports: SecretaryReadPorts): Secretar
           `session:${session.conversationId}`
         );
         const claims = held.get(session.conversationId);
+        const liveAt = await ports.liveActivityAt?.(session.conversationId);
+        const lastActiveAt =
+          typeof liveAt === 'number'
+            ? Math.max(session.lastActiveAt, liveAt)
+            : session.lastActiveAt;
         rows.push({
           conversationId: session.conversationId,
           projectId: session.projectId,
@@ -672,7 +741,7 @@ export function createSecretaryReadHandlers(ports: SecretaryReadPorts): Secretar
           ...queueFields(session),
           ...(session.archived ? { archived: true } : {}),
           pending: { approvals: status.pendingApprovals, asks: status.pendingAsks },
-          lastActiveAt: session.lastActiveAt,
+          lastActiveAt,
           ...(session.goal ? { goal: session.goal } : {}),
           ...(subagents.length > 0 ? { subagents } : {}),
           ...(claims && claims.length > 0 ? { claims } : {}),
@@ -885,13 +954,15 @@ export function createSecretaryReadHandlers(ports: SecretaryReadPorts): Secretar
       const session = sessions.find((candidate) => candidate.conversationId === conversationId);
       if (!session) return notFound;
       const source = `session:${conversationId}`;
-      const calls = (await ports.activity(session.sessionFile, limit)).map((call) => ({
-        name: call.name,
-        ...(call.pending ? { pending: true } : { ok: call.ok === true }),
-        ...(call.durationMs === undefined ? {} : { durationMs: call.durationMs }),
-        ...(call.at === undefined ? {} : { at: call.at }),
-        ...(call.command ? { command: wrapUntrusted(source, redactSecrets(call.command)) } : {}),
-      }));
+      const calls = (await ports.activity(session.sessionFile, limit, conversationId)).map(
+        (call) => ({
+          name: call.name,
+          ...(call.pending ? { pending: true } : { ok: call.ok === true }),
+          ...(call.durationMs === undefined ? {} : { durationMs: call.durationMs }),
+          ...(call.at === undefined ? {} : { at: call.at }),
+          ...(call.command ? { command: wrapUntrusted(source, redactSecrets(call.command)) } : {}),
+        })
+      );
       const subagents = presentSubagents((await ports.subagents?.(conversationId)) ?? [], source);
       return {
         ok: true,
@@ -926,8 +997,14 @@ export function createSecretaryReadHandlers(ports: SecretaryReadPorts): Secretar
       const session = sessions.find((candidate) => candidate.conversationId === conversationId);
       if (!session) return notFound;
       const status = await ports.status(conversationId);
-      const stats = (await ports.historyStats?.(session.sessionFile)) ?? null;
+      const stats = (await ports.historyStats?.(session.sessionFile, conversationId)) ?? null;
       const meta = (await ports.meta?.(conversationId)) ?? undefined;
+      const liveAt = await ports.liveActivityAt?.(conversationId);
+      const effectiveLastActiveAt = Math.max(
+        session.lastActiveAt,
+        stats?.lastActivityAt ?? 0,
+        typeof liveAt === 'number' ? liveAt : 0
+      );
       const now = Date.now();
       const missing: string[] = [];
       if (!stats) missing.push('usage: 会话历史不可读或为空，token 用量与轮次不可得');
@@ -972,7 +1049,7 @@ export function createSecretaryReadHandlers(ports: SecretaryReadPorts): Secretar
                 ageMs: Math.max(0, now - session.createdAt),
               }
             : {}),
-          lastActiveAt: session.lastActiveAt,
+          lastActiveAt: effectiveLastActiveAt,
           ...(session.goal ? { goal: session.goal } : {}),
           ...(stats
             ? {
@@ -1160,11 +1237,20 @@ export function readPortsFor(
     async message(sessionFile, target) {
       return (await import('../../ipc/agent')).readSessionMessage(sessionFile, target);
     },
-    async activity(sessionFile, limit) {
-      return (await import('../../ipc/agent')).readSessionActivity(sessionFile, limit);
+    async activity(sessionFile, limit, conversationId) {
+      return (await import('../../ipc/agent')).readSessionActivity(
+        sessionFile,
+        limit,
+        conversationId
+      );
     },
-    async historyStats(sessionFile) {
-      return (await import('../../ipc/agent')).readSessionHistoryStats(sessionFile);
+    async historyStats(sessionFile, conversationId) {
+      return (await import('../../ipc/agent')).readSessionHistoryStats(sessionFile, conversationId);
+    },
+    liveActivityAt(conversationId) {
+      return import('../../ipc/agent').then((mod) =>
+        mod.observedSessionLiveActivityAt(conversationId)
+      );
     },
     async meta(conversationId) {
       return (await import('../../ipc/agent')).observedSessionMeta(conversationId);

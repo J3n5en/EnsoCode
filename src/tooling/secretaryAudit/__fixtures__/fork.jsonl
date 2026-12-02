@@ -1,0 +1,6 @@
+{"type":"session","id":"f0","parentId":null,"timestamp":"2026-01-01T00:00:00.000Z"}
+{"type":"message","id":"fu1","parentId":"f0","timestamp":"2026-01-01T00:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"帮我看看合成构建怎么样了"}],"timestamp":1767225601000}}
+{"type":"message","id":"fa1","parentId":"fu1","timestamp":"2026-01-01T00:00:03.000Z","message":{"role":"assistant","model":"fake-model","content":[{"type":"text","text":"合成构建已完成。"}],"usage":{"input":100,"output":20,"cacheRead":50,"cacheWrite":10,"cost":{"total":0.01}},"timestamp":1767225603000}}
+{"type":"message","id":"fu2","parentId":"fa1","timestamp":"2026-01-01T00:05:00.000Z","message":{"role":"user","content":[{"type":"text","text":"[来自 Telegram 合成用户] 分叉之后的新问题"}],"timestamp":1767225900000}}
+{"type":"message","id":"fa2","parentId":"fu2","timestamp":"2026-01-01T00:05:01.000Z","message":{"role":"assistant","model":"fake-model","content":[{"type":"toolCall","id":"fc2","name":"shell_run","arguments":{"cmd":"true"}}],"usage":{"input":100,"output":20,"cacheRead":50,"cacheWrite":10,"cost":{"total":0.01}},"timestamp":1767225901000}}
+{"type":"message","id":"ft2","parentId":"fa2","timestamp":"2026-01-01T00:05:02.000Z","message":{"role":"toolResult","toolCallId":"fc2","toolName":"shell_run","content":[{"type":"text","text":"失败"}],"isError":true,"timestamp":1767225902000}}

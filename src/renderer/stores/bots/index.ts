@@ -836,7 +836,11 @@ export const useBotsStore = create<BotsState>()((set, get) => {
         if (!result.ok) return;
         patchSession(conversationId, (state) =>
           state.historyBaseIndex === beforeIndex
-            ? applyHistoryPage(state, { baseIndex: result.baseIndex, messages: result.messages })
+            ? applyHistoryPage(state, {
+                baseIndex: result.baseIndex,
+                messages: result.messages,
+                ...(result.customEntries?.length ? { customEntries: result.customEntries } : {}),
+              })
             : state
         );
       } finally {

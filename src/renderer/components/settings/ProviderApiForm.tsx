@@ -94,6 +94,8 @@ interface ProviderApiFormProps {
   modelRefreshStatus?: ModelProvider['modelRefreshStatus'];
   oauth: boolean;
   oauthAccountKey?: string;
+  /** 顺序池条目没有独立代理，隐藏代理行（其余订阅条目照样显示） */
+  showProxy?: boolean;
   extraFields?: React.ReactNode;
   hideName?: boolean;
   /** 已经在别的滚动区里（向导的分步页）时不要再套一层 ScrollArea */
@@ -147,6 +149,7 @@ export function ProviderApiForm({
   modelRefreshStatus,
   oauth,
   oauthAccountKey,
+  showProxy = true,
   extraFields,
   hideName = false,
   bare = false,
@@ -274,17 +277,16 @@ export function ProviderApiForm({
       return value !== '' && !isSendableHeaderValue(value);
     });
   const headersInvalid = headerNameInvalid || headerValueInvalid;
-  const proxyInvalid = !oauth && proxyMode === 'custom' && !isValidProxyUrl(proxyUrl);
+  const proxyInvalid = proxyMode === 'custom' && !isValidProxyUrl(proxyUrl);
   // 代理账密与 API Key 一样默认遮住
   const proxyHasCredentials = proxyUrlHasCredentials(proxyUrl.trim());
-  const proxy: ProviderProxyConfig | undefined =
-    oauth || proxyInvalid
-      ? undefined
-      : proxyMode === 'none'
-        ? { mode: 'none' }
-        : proxyMode === 'custom'
-          ? { mode: 'custom', url: proxyUrl.trim() }
-          : undefined;
+  const proxy: ProviderProxyConfig | undefined = proxyInvalid
+    ? undefined
+    : proxyMode === 'none'
+      ? { mode: 'none' }
+      : proxyMode === 'custom'
+        ? { mode: 'custom', url: proxyUrl.trim() }
+        : undefined;
   const classifierOnly = isClassifierOnlyProvider({ api, baseUrl: baseUrl.trim(), catalogId });
   const showModelRefresh = !oauth && !classifierOnly && providerEnabled;
   const refreshIntervalHours = Number(refreshInterval);
@@ -641,14 +643,18 @@ export function ProviderApiForm({
                 </Field>
               </div>
             )}
+          </>
+        )}
 
-            <div className="border-border border-t">
-              <SettingsExpandableRow
-                rowId="providers.advanced"
-                label={t('Advanced')}
-                open={advancedOpen}
-                onOpenChange={setAdvancedOpen}
-              >
+        {(showProxy || (!oauth && !isCursorSdk)) && (
+          <div className="border-border border-t">
+            <SettingsExpandableRow
+              rowId="providers.advanced"
+              label={t('Advanced')}
+              open={advancedOpen}
+              onOpenChange={setAdvancedOpen}
+            >
+              {showProxy && (
                 <div data-field="provider-proxy">
                   <SettingsSubRow
                     rowId="providers.proxy"
@@ -710,92 +716,92 @@ export function ProviderApiForm({
                     </SettingsSubRow>
                   )}
                 </div>
-                {!isCursorSdk && (
-                  <>
-                    <SettingsSubRow rowId="providers.request-headers" label={t('Request headers')}>
-                      <SettingsButton
-                        variant="ghost"
-                        onClick={() =>
-                          setHeaderRows((current) => [
-                            ...current,
-                            { key: crypto.randomUUID(), name: '', value: '' },
-                          ])
-                        }
-                      >
-                        + {t('Add header')}
-                      </SettingsButton>
-                    </SettingsSubRow>
-                    {(headerRows.length > 0 || headerValueInvalid) && (
-                      <div className="space-y-2 border-border border-b py-2 pl-10">
-                        {headerRows.map((row) => {
-                          const nameInvalid =
-                            row.name.trim() !== '' && !HEADER_NAME_RE.test(row.name.trim());
-                          const valueInvalid =
-                            row.value.trim() !== '' && !isSendableHeaderValue(row.value.trim());
-                          return (
-                            <div key={row.key} className="flex min-w-0 items-center gap-2">
-                              <Input
-                                value={row.name}
-                                placeholder="Header-Name"
-                                aria-invalid={nameInvalid || undefined}
-                                spellCheck={false}
-                                className="min-w-0 flex-1"
-                                onChange={(event) =>
-                                  setHeaderRows((current) =>
-                                    current.map((entry) =>
-                                      entry.key === row.key
-                                        ? { ...entry, name: event.target.value }
-                                        : entry
-                                    )
+              )}
+              {!oauth && !isCursorSdk && (
+                <>
+                  <SettingsSubRow rowId="providers.request-headers" label={t('Request headers')}>
+                    <SettingsButton
+                      variant="ghost"
+                      onClick={() =>
+                        setHeaderRows((current) => [
+                          ...current,
+                          { key: crypto.randomUUID(), name: '', value: '' },
+                        ])
+                      }
+                    >
+                      + {t('Add header')}
+                    </SettingsButton>
+                  </SettingsSubRow>
+                  {(headerRows.length > 0 || headerValueInvalid) && (
+                    <div className="space-y-2 border-border border-b py-2 pl-10">
+                      {headerRows.map((row) => {
+                        const nameInvalid =
+                          row.name.trim() !== '' && !HEADER_NAME_RE.test(row.name.trim());
+                        const valueInvalid =
+                          row.value.trim() !== '' && !isSendableHeaderValue(row.value.trim());
+                        return (
+                          <div key={row.key} className="flex min-w-0 items-center gap-2">
+                            <Input
+                              value={row.name}
+                              placeholder="Header-Name"
+                              aria-invalid={nameInvalid || undefined}
+                              spellCheck={false}
+                              className="min-w-0 flex-1"
+                              onChange={(event) =>
+                                setHeaderRows((current) =>
+                                  current.map((entry) =>
+                                    entry.key === row.key
+                                      ? { ...entry, name: event.target.value }
+                                      : entry
                                   )
-                                }
-                              />
-                              <Input
-                                value={row.value}
-                                aria-invalid={valueInvalid || undefined}
-                                spellCheck={false}
-                                className="min-w-0 flex-1"
-                                onChange={(event) =>
-                                  setHeaderRows((current) =>
-                                    current.map((entry) =>
-                                      entry.key === row.key
-                                        ? { ...entry, value: event.target.value }
-                                        : entry
-                                    )
+                                )
+                              }
+                            />
+                            <Input
+                              value={row.value}
+                              aria-invalid={valueInvalid || undefined}
+                              spellCheck={false}
+                              className="min-w-0 flex-1"
+                              onChange={(event) =>
+                                setHeaderRows((current) =>
+                                  current.map((entry) =>
+                                    entry.key === row.key
+                                      ? { ...entry, value: event.target.value }
+                                      : entry
                                   )
-                                }
-                              />
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                className="shrink-0"
-                                aria-label={t('Remove header')}
-                                onClick={() =>
-                                  setHeaderRows((current) =>
-                                    current.filter((entry) => entry.key !== row.key)
-                                  )
-                                }
-                              >
-                                <X className="h-4 w-4" />
-                              </Button>
-                            </div>
-                          );
-                        })}
-                        {headerValueInvalid ? (
-                          <p role="alert" className="text-destructive-text text-xs">
-                            {t(
-                              'Header values can only contain tab and single-byte characters (no Chinese, newlines, or NUL).'
-                            )}
-                          </p>
-                        ) : null}
-                      </div>
-                    )}
-                  </>
-                )}
-              </SettingsExpandableRow>
-            </div>
-          </>
+                                )
+                              }
+                            />
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="shrink-0"
+                              aria-label={t('Remove header')}
+                              onClick={() =>
+                                setHeaderRows((current) =>
+                                  current.filter((entry) => entry.key !== row.key)
+                                )
+                              }
+                            >
+                              <X className="h-4 w-4" />
+                            </Button>
+                          </div>
+                        );
+                      })}
+                      {headerValueInvalid ? (
+                        <p role="alert" className="text-destructive-text text-xs">
+                          {t(
+                            'Header values can only contain tab and single-byte characters (no Chinese, newlines, or NUL).'
+                          )}
+                        </p>
+                      ) : null}
+                    </div>
+                  )}
+                </>
+              )}
+            </SettingsExpandableRow>
+          </div>
         )}
 
         <Field>

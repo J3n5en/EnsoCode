@@ -1,0 +1,264 @@
+name: Premium Relay
+
+# 阿里云 premium relay（Go 二进制 + 内嵌 phone PWA 与桌面 desk-bundle）按需部署，不再随每次 Beta 部署：
+# - push main 且改到 relay 的直接输入（relay-go / phone / pair / 本工作流 / 比对脚本）：立即部署
+# - 其余改动（如只改 src/renderer，只影响内嵌的 desk-bundle）：每晚北京时间 04:00 构建一次，产物和线上不同才部署
+# - 手动触发：可勾选 force，产物和线上一致也替换并重启
+# 部署前比对本地二进制与线上二进制的 sha256（scripts/relay-deploy-decision.mjs），一致就不停服务。
+# 服务器地址、账号、路径全部走 secrets，仓库内不出现字面量。
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'packages/relay-go/**'
+      - 'packages/phone/**'
+      - 'packages/pair/**'
+      - '.github/workflows/relay-premium.yml'
+      - 'scripts/relay-deploy-decision.mjs'
+  schedule:
+    # UTC 20:00 = 北京时间 04:00
+    - cron: '0 20 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 强制部署（产物与线上一致也替换并重启）
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# 部署是有副作用的外部操作：独立并发组且不取消进行中的部署，避免部署到一半被打断留下半新半旧的进程。
+concurrency:
+  group: premium-relay-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PREMIUM_RELAY_HOST: ${{ secrets.PREMIUM_RELAY_HOST }}
+      PREMIUM_RELAY_USER: ${{ secrets.PREMIUM_RELAY_USER }}
+      PREMIUM_RELAY_SSH_KEY: ${{ secrets.PREMIUM_RELAY_SSH_KEY }}
+      PREMIUM_RELAY_KNOWN_HOSTS: ${{ secrets.PREMIUM_RELAY_KNOWN_HOSTS }}
+      PREMIUM_RELAY_PATH: ${{ secrets.PREMIUM_RELAY_PATH }}
+      # 名字沿用旧 secret（值不变，仍是 enso-relay），语义已从 pm2 进程名变为 systemd 单元名。
+      PREMIUM_RELAY_PM2_NAME: ${{ secrets.PREMIUM_RELAY_PM2_NAME }}
+      PREMIUM_RELAY_PUBLIC_URL: ${{ secrets.PREMIUM_RELAY_PUBLIC_URL }}
+    steps:
+      - name: Skip when secrets are not configured
+        id: gate
+        run: |
+          if [ -z "$PREMIUM_RELAY_HOST" ] || [ -z "$PREMIUM_RELAY_SSH_KEY" ]; then
+            echo "::notice::premium-relay secrets 未配置，跳过部署"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # 完整历史：手机端版本标签取「最后一次改动手机端输入的提交」
+      - name: Checkout
+        if: steps.gate.outputs.enabled == 'true'
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        if: steps.gate.outputs.enabled == 'true'
+        uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Setup pnpm
+        if: steps.gate.outputs.enabled == 'true'
+        uses: pnpm/action-setup@v5
+
+      - name: Setup Go
+        if: steps.gate.outputs.enabled == 'true'
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.27'
+          cache-dependency-path: packages/relay-go/go.sum
+
+      - name: Get pnpm store directory
+        if: steps.gate.outputs.enabled == 'true'
+        run: echo "STORE_PATH=$(pnpm store path --silent)" >> "$GITHUB_ENV"
+
+      - name: Setup pnpm cache
+        if: steps.gate.outputs.enabled == 'true'
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.STORE_PATH }}
+          key: pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: pnpm-store-
+
+      - name: Install dependencies
+        if: steps.gate.outputs.enabled == 'true'
+        run: pnpm install --frozen-lockfile
+
+      # desk-bundle 来自 out/renderer（pnpm build），sync-frontend.sh 会一并内嵌。
+      # 手机端版本标签默认是 HEAD，每个提交都会让产物变一次；改用最后一次改动其输入的提交，
+      # 输入没变时产物逐字节一致，下面的哈希比对才能跳过。
+      - name: Build renderer and embed phone PWA
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          pnpm build
+          ENSO_PHONE_COMMIT=$(git log -1 --format=%h -- packages/phone packages/pair src/renderer src/shared)
+          export ENSO_PHONE_COMMIT
+          echo "phone label: $ENSO_PHONE_COMMIT"
+          ./packages/relay-go/sync-frontend.sh
+          test -f packages/relay-go/frontend/sw.js
+          test -d packages/relay-go/frontend/desk-bundle
+
+      # 版本号保持 dev（非 semver）：relay 的自动更新只对 semver 版本生效，
+      # 注入 beta 版本号会让服务器上的二进制被 GitHub Release 自动更新覆盖。
+      # -buildvcs=false：否则 Go 会把当前提交写进二进制，每个提交的哈希都不同。
+      - name: Cross-compile linux amd64
+        id: build
+        if: steps.gate.outputs.enabled == 'true'
+        working-directory: packages/relay-go
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          mkdir -p dist
+          GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -buildmode=exe -ldflags="-s -w" -o dist/enso-relay-linux-amd64 .
+          ls -lh dist/enso-relay-linux-amd64
+          SHELL_VERSION=$(grep -o "const SHELL_VERSION = '[0-9a-f]*'" frontend/sw.js | grep -o "[0-9a-f]\{16\}")
+          [ -n "$SHELL_VERSION" ] || { echo "::error::无法从 sw.js 提取 SHELL_VERSION"; exit 1; }
+          echo "shell_version=$SHELL_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Setup SSH
+        if: steps.gate.outputs.enabled == 'true'
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$PREMIUM_RELAY_SSH_KEY" > ~/.ssh/premium_relay_key
+          chmod 600 ~/.ssh/premium_relay_key
+          printf '%s\n' "$PREMIUM_RELAY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      # 线上哈希直接对服务器上正在用的二进制现算，不另存哈希文件，不会和实际文件不一致。
+      # 读不到（首次部署、ssh 失败）时文件为空，比对脚本按「需要部署」处理。
+      - name: Compare with deployed binary
+        id: decide
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force }}
+        run: |
+          Q_PATH=$(printf '%q' "$PREMIUM_RELAY_PATH")
+          ssh -i ~/.ssh/premium_relay_key -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 \
+            "$PREMIUM_RELAY_USER@$PREMIUM_RELAY_HOST" \
+            "sha256sum < $Q_PATH/enso-relay-linux-amd64" > remote.sha256 2>/dev/null || true
+          node scripts/relay-deploy-decision.mjs packages/relay-go/dist/enso-relay-linux-amd64 remote.sha256 "$FORCE" | tee decision.txt
+          cat decision.txt >> "$GITHUB_OUTPUT"
+          {
+            echo "### Premium relay"
+            echo
+            echo "触发：${{ github.event_name }}，强制：$FORCE"
+            echo
+            echo '```'
+            cat decision.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload binary
+        if: steps.gate.outputs.enabled == 'true' && steps.decide.outputs.deploy == 'true'
+        run: |
+          SSH="ssh -i ~/.ssh/premium_relay_key -o BatchMode=yes -o StrictHostKeyChecking=yes"
+          $SSH "$PREMIUM_RELAY_USER@$PREMIUM_RELAY_HOST" "mkdir -p '$PREMIUM_RELAY_PATH'"
+          scp -i ~/.ssh/premium_relay_key -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            packages/relay-go/dist/enso-relay-linux-amd64 \
+            "$PREMIUM_RELAY_USER@$PREMIUM_RELAY_HOST:$PREMIUM_RELAY_PATH/enso-relay-linux-amd64.new"
+
+      # 远程脚本：备份 → 停止服务 → 原子替换（mv）→ 启动 → 核对 → 失败回滚。
+      # 核对项：/healthz ok、/desk 200、sw.js SHELL_VERSION 与本地构建一致。
+      # 是否需要替换已由上一步按二进制哈希判定，这里不再按 sw.js 版本跳过（只改 Go 代码时 sw.js 不变）。
+      - name: Deploy, verify and rollback on failure
+        if: steps.gate.outputs.enabled == 'true' && steps.decide.outputs.deploy == 'true'
+        env:
+          EXPECTED_SHELL_VERSION: ${{ steps.build.outputs.shell_version }}
+        run: |
+          # printf %q 做 shell 转义：值含空格/特殊字符时远程 shell 仍能正确还原
+          Q_PATH=$(printf '%q' "$PREMIUM_RELAY_PATH")
+          Q_PM2=$(printf '%q' "$PREMIUM_RELAY_PM2_NAME")
+          Q_URL=$(printf '%q' "$PREMIUM_RELAY_PUBLIC_URL")
+          Q_SWVER=$(printf '%q' "$EXPECTED_SHELL_VERSION")
+          ssh -i ~/.ssh/premium_relay_key -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            "$PREMIUM_RELAY_USER@$PREMIUM_RELAY_HOST" \
+            "RELAY_PATH=$Q_PATH SERVICE_NAME=$Q_PM2 PUBLIC_URL=$Q_URL EXPECTED_SHELL_VERSION=$Q_SWVER bash -s" <<'REMOTE_EOF'
+          set -euo pipefail
+          BIN="$RELAY_PATH/enso-relay-linux-amd64"
+          NEW="$BIN.new"
+          TS=$(date -u +%Y%m%d%H%M%S)
+          BAK="$BIN.bak-$TS"
+
+          verify() {
+            local tries=0
+            while [ $tries -lt 12 ]; do
+              local health desk swver
+              health=$(curl -fsS -m 5 "$PUBLIC_URL/healthz" 2>/dev/null || true)
+              desk=$(curl -fsS -m 5 -o /dev/null -w '%{http_code}' "$PUBLIC_URL/desk" 2>/dev/null || true)
+              swver=$(curl -fsS -m 5 "$PUBLIC_URL/sw.js" 2>/dev/null | grep -o "const SHELL_VERSION = '[0-9a-f]*'" | grep -o '[0-9a-f]\{16\}' || true)
+              if echo "$health" | grep -q '"ok":true' && [ "$desk" = "200" ] && [ "$swver" = "$EXPECTED_SHELL_VERSION" ]; then
+                return 0
+              fi
+              tries=$((tries + 1))
+              sleep 5
+            done
+            echo "verify failed: health=$health desk=$desk swver=$swver expected=$EXPECTED_SHELL_VERSION" >&2
+            return 1
+          }
+
+          [ -f "$NEW" ] || { echo "uploaded binary missing: $NEW" >&2; exit 1; }
+          chmod +x "$NEW"
+
+          if [ -f "$BIN" ]; then
+            cp "$BIN" "$BAK"
+          fi
+
+          # 先停止服务再替换：systemctl restart 的 stop 是异步的，旧进程退出前其文件句柄仍持有二进制，
+          # 立即 start 会报 Text file busy。显式 stop 等待退出后再 mv 替换，然后 start。
+          systemctl stop "$SERVICE_NAME" 2>/dev/null || true
+          mv "$NEW" "$BIN"
+          sync  # 确保 mv 后的文件系统元数据落盘
+          # systemctl start 失败时不要让 set -e 直接终结脚本，走 verify → 回滚路径
+          if ! systemctl start "$SERVICE_NAME"; then
+            echo "systemctl start failed after replace" >&2
+          fi
+
+          if verify; then
+            echo "deploy verified: shell=$EXPECTED_SHELL_VERSION"
+            # 只保留最近 3 份备份
+            ls -1t "$BIN".bak-* 2>/dev/null | tail -n +4 | xargs -r rm -f
+            exit 0
+          fi
+
+          echo "deploy verification failed, rolling back" >&2
+          LATEST_BAK=$(ls -1t "$BIN".bak-* 2>/dev/null | head -n 1 || true)
+          if [ -z "$LATEST_BAK" ]; then
+            echo "no backup available for rollback" >&2
+            exit 1
+          fi
+          mv "$BIN" "$BIN.failed-$TS" 2>/dev/null || true
+          cp "$LATEST_BAK" "$BIN"
+          chmod +x "$BIN"
+          # 回滚前先确保服务停止（部署路径已 stop，但若 start 部分成功可能仍有进程）
+          systemctl stop "$SERVICE_NAME" 2>/dev/null || true
+          # 回滚重启失败也要继续走到下面的健康核对，输出真实状态
+          if ! systemctl start "$SERVICE_NAME"; then
+            echo "systemctl start failed during rollback" >&2
+          fi
+
+          # 回滚后只核对服务恢复（旧二进制的 sw.js 版本本来就是旧的）
+          RB_HEALTH=$(curl -fsS -m 5 "$PUBLIC_URL/healthz" 2>/dev/null || true)
+          RB_DESK=$(curl -fsS -m 5 -o /dev/null -w '%{http_code}' "$PUBLIC_URL/desk" 2>/dev/null || true)
+          if echo "$RB_HEALTH" | grep -q '"ok":true' && [ "$RB_DESK" = "200" ]; then
+            echo "rollback verified: service restored with $LATEST_BAK" >&2
+          else
+            echo "rollback verification failed: health=$RB_HEALTH desk=$RB_DESK" >&2
+          fi
+          exit 1
+          REMOTE_EOF

@@ -278,7 +278,7 @@ async function main(): Promise<void> {
     }
   }
   if (!opts.qualityOnly) {
-    report.perf = runPerfBenchmark({
+    report.perf = await runPerfBenchmark({
       runs: opts.runs,
       scales: opts.scales,
     });

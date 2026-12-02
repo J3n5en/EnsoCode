@@ -129,7 +129,13 @@ export function useEdgeSwipe(options: EdgeSwipeOptions): SwipePanel | null {
       const wasPending = state.phase === 'pending';
       state = moveSwipe(state, touch.clientX, touch.clientY, e.timeStamp);
       if (state.phase === 'idle') return;
-      // 待定也拦：不让页面内横向滚动抢先起步
+      /*
+       * 只在认领之后拦。待定期的默认动作是纵向滚动：Chrome 一旦看到手势里某条
+       * touchmove 被 preventDefault，整条手势就不再滚动，所以待定期拦一次就会把
+       * 「第一帧斜了一点」的正常竖滑判死（抽屉打开时每个触摸都是候选，尤其明显）。
+       * 代价是待定这几像素内页面里的横向滚动区可能先起步，它没有纵向危害。
+       */
+      if (state.phase === 'pending') return;
       if (e.cancelable) e.preventDefault();
       if (state.phase !== 'dragging') return;
       const progress = progressOf(state.intent.panel);

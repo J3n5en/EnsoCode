@@ -11,6 +11,15 @@ import {
 
 const tempDirs: string[] = [];
 
+async function searchHits(
+  opts: Parameters<typeof searchSessionTranscripts>[0]
+): ReturnType<typeof searchSessionTranscripts> extends Promise<infer R>
+  ? Promise<R extends { hits: infer H } ? H : never>
+  : never {
+  const { hits } = await searchSessionTranscripts(opts);
+  return hits;
+}
+
 function makeTempDir(prefix = 'enso-session-search-'): string {
   const dir = fs.mkdtempSync(path.join(tmpdir(), prefix));
   tempDirs.push(dir);
@@ -36,7 +45,7 @@ afterEach(() => {
 });
 
 describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', () => {
-  it('filters entries accurately by after / before ISO dates and timestamps', () => {
+  it('filters entries accurately by after / before ISO dates and timestamps', async () => {
     const dir = makeTempDir();
     const sessFile = path.join(dir, 'timeline.jsonl');
     writeJsonl(
@@ -64,11 +73,11 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
       '2026-11-29T00:00:00.000Z'
     );
 
-    const allHits = searchSessionTranscripts({ sessionsDir: dir, query: 'notarization ticket' });
+    const allHits = await searchHits({ sessionsDir: dir, query: 'notarization ticket' });
     expect(allHits.map((h) => h.entryId).sort()).toEqual(['e1', 'e2', 'e3']);
 
     // Date-only window inclusive of end-of-day on before
-    const midOnly = searchSessionTranscripts({
+    const midOnly = await searchHits({
       sessionsDir: dir,
       query: 'notarization ticket',
       after: '2026-11-15',
@@ -77,14 +86,14 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
     expect(midOnly.map((h) => h.entryId)).toEqual(['e2']);
 
     // Exact timestamp bounds
-    const afterMid = searchSessionTranscripts({
+    const afterMid = await searchHits({
       sessionsDir: dir,
       query: 'notarization ticket',
       after: '2026-11-15T15:00:00.000Z',
     });
     expect(afterMid.map((h) => h.entryId)).toEqual(['e3']);
 
-    const beforeMid = searchSessionTranscripts({
+    const beforeMid = await searchHits({
       sessionsDir: dir,
       query: 'notarization ticket',
       before: '2026-10-15T00:00:00.000Z',
@@ -93,7 +102,7 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
 
     // Impossible range returns empty without crashing
     expect(
-      searchSessionTranscripts({
+      await searchHits({
         sessionsDir: dir,
         query: 'notarization ticket',
         after: '2026-12-01',
@@ -103,7 +112,7 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
 
     // Malformed bounds are safely ignored
     expect(
-      searchSessionTranscripts({
+      await searchHits({
         sessionsDir: dir,
         query: 'notarization ticket',
         after: 'not-a-date',
@@ -112,7 +121,7 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
     ).toHaveLength(3);
   });
 
-  it('prunes old files by mtimeMs before disk read when after is set (dir scan & allowedFiles)', () => {
+  it('prunes old files by mtimeMs before disk read when after is set (dir scan & allowedFiles)', async () => {
     const dir = makeTempDir();
     const oldFile = path.join(dir, 'old-session.jsonl');
     const newFile = path.join(dir, 'new-session.jsonl');
@@ -144,7 +153,7 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
 
     const readSpy = vi.spyOn(fs, 'readFileSync');
 
-    const dirHits = searchSessionTranscripts({
+    const dirHits = await searchHits({
       sessionsDir: dir,
       query: 'quantum-flux-capacitor',
       after: '2026-11-01T00:00:00.000Z',
@@ -158,7 +167,7 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
     // Also verify allowedFiles mode prunes before reading
     clearSessionSearchCache();
     readSpy.mockClear();
-    const allowedHits = searchSessionTranscripts({
+    const allowedHits = await searchHits({
       sessionsDir: dir,
       query: 'quantum-flux-capacitor',
       after: '2026-11-01T00:00:00.000Z',
@@ -172,7 +181,7 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
     expect(readSpy.mock.calls.map((c) => String(c[0]))).not.toContain(oldFile);
   });
 
-  it('hits in-memory LRU cache on repeated searches and invalidates automatically on file update', () => {
+  it('hits in-memory LRU cache on repeated searches and invalidates automatically on file update', async () => {
     const dir = makeTempDir();
     const sessFile = path.join(dir, 'cached-session.jsonl');
     writeJsonl(
@@ -197,13 +206,13 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
     const readSpy = vi.spyOn(fs, 'readFileSync');
 
     // 1st search: cold miss reads file once and caches parsed entries
-    const hit1 = searchSessionTranscripts({ sessionsDir: dir, query: 'sqlite busy_timeout' });
+    const hit1 = await searchHits({ sessionsDir: dir, query: 'sqlite busy_timeout' });
     expect(hit1).toHaveLength(1);
     expect(readSpy).toHaveBeenCalledTimes(1);
     expect(getSessionSearchCacheStats().files).toBe(1);
 
     // 2nd search with a DIFFERENT query: warm cache hit, 0 disk reads
-    const hit2 = searchSessionTranscripts({ sessionsDir: dir, query: 'contextBridge policy' });
+    const hit2 = await searchHits({ sessionsDir: dir, query: 'contextBridge policy' });
     expect(hit2).toHaveLength(1);
     expect(hit2[0].entryId).toBe('e2');
     expect(readSpy).toHaveBeenCalledTimes(1);
@@ -231,7 +240,7 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
       '2026-11-21T11:00:00.000Z'
     );
 
-    const hit3 = searchSessionTranscripts({ sessionsDir: dir, query: 'xcrun notarytool' });
+    const hit3 = await searchHits({ sessionsDir: dir, query: 'xcrun notarytool' });
     expect(hit3).toHaveLength(1);
     expect(hit3[0].entryId).toBe('e3');
     expect(readSpy).toHaveBeenCalledTimes(2);
@@ -239,12 +248,12 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
     // clearSessionSearchCache resets state and forces fresh read
     clearSessionSearchCache();
     expect(getSessionSearchCacheStats()).toEqual({ files: 0, totalChars: 0 });
-    const hit4 = searchSessionTranscripts({ sessionsDir: dir, query: 'xcrun notarytool' });
+    const hit4 = await searchHits({ sessionsDir: dir, query: 'xcrun notarytool' });
     expect(hit4).toHaveLength(1);
     expect(readSpy).toHaveBeenCalledTimes(3);
   });
 
-  it('bounds LRU cache size to at most 64 files', () => {
+  it('bounds LRU cache size to at most 64 files', async () => {
     const dir = makeTempDir();
     // Create 70 files split across two subdirectories so we can query > 64 distinct paths
     const subA = path.join(dir, 'batch-a');
@@ -270,12 +279,12 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
       ]);
     }
 
-    searchSessionTranscripts({ sessionsDir: subA, query: 'telemetry' });
-    searchSessionTranscripts({ sessionsDir: subB, query: 'telemetry' });
+    await searchHits({ sessionsDir: subA, query: 'telemetry' });
+    await searchHits({ sessionsDir: subB, query: 'telemetry' });
     expect(getSessionSearchCacheStats().files).toBeLessThanOrEqual(64);
   });
 
-  it('strips <long_term_memory> blocks to prevent recall feedback loops', () => {
+  it('strips <long_term_memory> blocks to prevent recall feedback loops', async () => {
     const dir = makeTempDir();
     const sessFile = path.join(dir, 'feedback-loop.jsonl');
     writeJsonl(sessFile, [
@@ -301,25 +310,25 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
     ]);
 
     expect(
-      searchSessionTranscripts({
+      await searchHits({
         sessionsDir: dir,
         query: 'SECRET_INJECTED_MARKER_ONLY_IN_SNAPSHOT',
       })
     ).toEqual([]);
     expect(
-      searchSessionTranscripts({
+      await searchHits({
         sessionsDir: dir,
         query: 'ONLY_SNAPSHOT_NO_REAL_MESSAGE',
       })
     ).toEqual([]);
 
-    const realHits = searchSessionTranscripts({ sessionsDir: dir, query: '代理端口 7897' });
+    const realHits = await searchHits({ sessionsDir: dir, query: '代理端口 7897' });
     expect(realHits).toHaveLength(1);
     expect(realHits[0].snippet).toContain('7897');
     expect(realHits[0].snippet).not.toContain('SECRET_INJECTED_MARKER_ONLY_IN_SNAPSHOT');
   });
 
-  it('handles oversized (>512KB) transcripts via streaming line pre-filter including unicode escapes', () => {
+  it('handles oversized (>512KB) transcripts via streaming line pre-filter including unicode escapes', async () => {
     const dir = makeTempDir();
     const bigFile = path.join(dir, 'large-session.jsonl');
     const lines: string[] = [];
@@ -341,7 +350,7 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
     fs.writeFileSync(bigFile, lines.join('\n'), 'utf8');
     expect(fs.statSync(bigFile).size).toBeGreaterThan(512 * 1024);
 
-    const hits = searchSessionTranscripts({
+    const hits = await searchHits({
       sessionsDir: dir,
       query: '苹果公证 notarytool',
     });
@@ -352,7 +361,7 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
     expect(getSessionSearchCacheStats().files).toBe(0);
   });
 
-  it('delivers fast multi-file transcript search on warm cache across 40 JSONL files', () => {
+  it('delivers fast multi-file transcript search on warm cache across 40 JSONL files', async () => {
     const dir = makeTempDir();
     for (let f = 0; f < 40; f++) {
       const entries: Record<string, unknown>[] = [
@@ -397,7 +406,7 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
 
     // Cold call warms the 40-file LRU cache and directory listing cache
     const readdirSpy = vi.spyOn(fs, 'readdirSync');
-    const coldHits = searchSessionTranscripts({
+    const coldHits = await searchHits({
       sessionsDir: dir,
       query: 'Developer ID 公证超时',
     });
@@ -410,7 +419,7 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
     const warmSamples: number[] = [];
     for (let r = 0; r < 10; r++) {
       const t0 = performance.now();
-      const hits = searchSessionTranscripts({
+      const hits = await searchHits({
         sessionsDir: dir,
         query: 'Developer ID 公证超时',
       });
@@ -423,7 +432,7 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
     expect(p50Ms).toBeLessThan(10);
   });
 
-  it('inverted token index matches exact tokens, ASCII substrings, CJK 2-grams, and single-CJK fallback identically', () => {
+  it('inverted token index matches exact tokens, ASCII substrings, CJK 2-grams, and single-CJK fallback identically', async () => {
     const dir = makeTempDir();
     const sessFile = path.join(dir, 'index-exactness.jsonl');
     writeJsonl(sessFile, [
@@ -457,27 +466,27 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
     ]);
 
     // Substring inside longer ASCII token ("connect" inside "reconnecting", "socket" inside "websocket")
-    const subHits = searchSessionTranscripts({ sessionsDir: dir, query: 'socket connect' });
+    const subHits = await searchHits({ sessionsDir: dir, query: 'socket connect' });
     expect(subHits.map((h) => h.entryId)).toEqual(['sub-1']);
 
     // Mixed ASCII + CJK 2-gram query on warm cache
-    const mixedHits = searchSessionTranscripts({ sessionsDir: dir, query: 'SQLite 会话锁 并发写' });
+    const mixedHits = await searchHits({ sessionsDir: dir, query: 'SQLite 会话锁 并发写' });
     expect(mixedHits.map((h) => h.entryId)).toEqual(['cjk-1']);
 
     // Single CJK character fallback (<= 2 char query)
-    const singleCjkHits = searchSessionTranscripts({ sessionsDir: dir, query: '锁' });
+    const singleCjkHits = await searchHits({ sessionsDir: dir, query: '锁' });
     expect(singleCjkHits.map((h) => h.entryId)).toEqual(['cjk-1']);
 
     // Negative query returns 0 hits
     expect(
-      searchSessionTranscripts({
+      await searchHits({
         sessionsDir: dir,
         query: 'Kepler exoplanet transit photometry',
       })
     ).toEqual([]);
   });
 
-  it('immediately invalidates cached transcript on in-place file edits without dir mtime changes', () => {
+  it('immediately invalidates cached transcript on in-place file edits without dir mtime changes', async () => {
     const dir = makeTempDir();
     const sessFile = path.join(dir, 'inplace-session.jsonl');
     writeJsonl(
@@ -498,9 +507,7 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
 
     // Warm both directory listing cache and transcript cache
     expect(
-      searchSessionTranscripts({ sessionsDir: dir, query: 'alphaoriginalmarker' }).map(
-        (h) => h.entryId
-      )
+      (await searchHits({ sessionsDir: dir, query: 'alphaoriginalmarker' })).map((h) => h.entryId)
     ).toEqual(['orig-1']);
     expect(readdirSpy).toHaveBeenCalledTimes(1);
     expect(readSpy).toHaveBeenCalledTimes(1);
@@ -520,7 +527,7 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
     expect(fs.statSync(dir).mtimeMs).toBe(dirMtimeBefore);
 
     // Next search must IMMEDIATELY see the appended entry without waiting for any TTL
-    const updatedHits = searchSessionTranscripts({
+    const updatedHits = await searchHits({
       sessionsDir: dir,
       query: 'betainplacesignal',
     });
@@ -538,7 +545,7 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
         message: { role: 'user', content: 'Brand new session gammacreatedbeacon' },
       },
     ]);
-    const newFileHits = searchSessionTranscripts({
+    const newFileHits = await searchHits({
       sessionsDir: dir,
       query: 'gammacreatedbeacon',
     });
@@ -546,7 +553,7 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
     expect(readdirSpy).toHaveBeenCalledTimes(2);
   });
 
-  it('preserves intent words (error/fix/rule/报错/规则/偏好) instead of stripping them during transcript search', () => {
+  it('preserves intent words (error/fix/rule/报错/规则/偏好) instead of stripping them during transcript search', async () => {
     const dir = makeTempDir();
     const sessFile = path.join(dir, 'intent-words.jsonl');
     writeJsonl(sessFile, [
@@ -577,18 +584,18 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
     ]);
 
     // 2-term query keeps "error" so the actual error entry ranks strictly #1
-    const twoTermHits = searchSessionTranscripts({ sessionsDir: dir, query: 'nginx error' });
+    const twoTermHits = await searchHits({ sessionsDir: dir, query: 'nginx error' });
     expect(twoTermHits[0]?.entryId).toBe('nginx-err-fix');
 
     // 4-term query keeps "error" and "fix" so clean-config (only 1/4 match) is rejected
-    const fourTermHits = searchSessionTranscripts({
+    const fourTermHits = await searchHits({
       sessionsDir: dir,
       query: 'nginx timeout error fix',
     });
     expect(fourTermHits.map((h) => h.entryId)).toEqual(['nginx-err-fix']);
 
     // Chinese intent words ("报错", "规则", "偏好") are preserved and match accurately
-    const cnHits = searchSessionTranscripts({
+    const cnHits = await searchHits({
       sessionsDir: dir,
       query: 'nginx 报错 规则 偏好',
     });

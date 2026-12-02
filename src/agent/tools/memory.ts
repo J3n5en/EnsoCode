@@ -29,35 +29,57 @@ interface Pending {
   cancel(error: Error): void;
 }
 
-// Memory v2 零冷启动、纯本地文件与 FTS5（<5ms），10s 超时仅作 IPC 兜底
+// Memory v2 零冷启动、纯本地文件与 FTS5（<5ms），10s 超时仅作 IPC 兜底；秘书慢操作按 op 传更长的上限
 const MEMORY_TOOL_TIMEOUT_MS = 10_000;
 const CANCELLED_MEMORY = 256;
 
 /**
- * worker ↔ Main 的记忆库挂起调用表（同 BrowserInvoker 范式）。请求经 `memory-invoke` 事件上抛，
- * 结果经 `memory-result` 命令回落；abort / 超时 / shutdown 全部 fail-closed。
+ * 等 Main 回包超时：只说明 worker 不再等，Main 那边可能还在做，不是被拒绝。
+ * 文案以 `still-running:` 开头，界面按这个码和真正的拒绝分开显示。
+ */
+export class ActionTimeoutError extends Error {
+  constructor(
+    readonly label: string,
+    readonly op: string,
+    readonly waitMs: number
+  ) {
+    super(
+      `still-running: ${label} ${op} got no answer within ${Math.round(waitMs / 1000)}s; ` +
+        'the action may still be in progress. Check its result before retrying.'
+    );
+    this.name = 'ActionTimeoutError';
+  }
+}
+
+/**
+ * worker ↔ Main 的挂起调用表（同 BrowserInvoker 范式）。记忆、委派、秘书工具各用一个实例，
+ * 请求经各自的 `*-invoke` 事件上抛，结果经 `*-result` 命令回落；abort / 超时 / shutdown 全部 fail-closed。
+ * label 是报错里的动作名，按实例区分。
  */
 export class MemoryInvoker<Op extends string = MemoryOp> {
   private readonly pending = new Map<string, Pending>();
   private readonly cancelled = new Set<string>();
+  private readonly label: string;
 
   constructor(
     private readonly identity: SessionIdentity | ChildSessionIdentity,
     private readonly emit: (request: MemoryInvokeRequest<Op>) => void,
-    private readonly options: { timeoutMs?: number } = {}
-  ) {}
+    private readonly options: { timeoutMs?: number; label?: string } = {}
+  ) {
+    this.label = options.label ?? 'Memory action';
+  }
 
-  /** timeoutMs 只给秘书自造工具用：它自己的超时可能远长于默认值 */
+  /** timeoutMs 给秘书工具按 op 传：慢操作与自造工具的上限远长于默认值 */
   invoke(op: Op, params: unknown, signal?: AbortSignal, timeoutMs?: number): Promise<unknown> {
-    if (signal?.aborted) return Promise.reject(new Error('Memory action aborted'));
+    if (signal?.aborted) return Promise.reject(new Error(`${this.label} aborted`));
     const requestId = randomUUID();
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
     const waitMs = timeoutMs ?? this.options.timeoutMs ?? MEMORY_TOOL_TIMEOUT_MS;
     const timer = setTimeout(
-      () => settle(new Error(`Memory action ${op} timed out after ${waitMs}ms`), true),
+      () => settle(new ActionTimeoutError(this.label, op, waitMs), true),
       waitMs
     );
-    const onAbort = () => settle(new Error('Memory action aborted'), true);
+    const onAbort = () => settle(new Error(`${this.label} aborted`), true);
     const settle = (outcome: unknown, cancelled = false) => {
       if (!this.pending.delete(requestId)) return;
       clearTimeout(timer);
@@ -85,7 +107,7 @@ export class MemoryInvoker<Op extends string = MemoryOp> {
     const entry = this.pending.get(result.requestId);
     if (!entry) return false;
     if (result.ok) entry.resolve(result.result);
-    else entry.reject(new Error(result.error || 'Memory action failed'));
+    else entry.reject(new Error(result.error || `${this.label} failed`));
     return true;
   }
 
@@ -101,7 +123,7 @@ export class MemoryInvoker<Op extends string = MemoryOp> {
     }
   }
 
-  cancelAll(reason = 'Memory action cancelled'): void {
+  cancelAll(reason = `${this.label} cancelled`): void {
     for (const entry of [...this.pending.values()]) entry.cancel(new Error(reason));
   }
 

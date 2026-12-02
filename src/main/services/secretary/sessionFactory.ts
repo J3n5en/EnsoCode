@@ -96,6 +96,8 @@ export interface SessionFactoryPorts {
     base?: { checkout?: string; baseRef?: string; branch?: string }
   ): Promise<SessionWorktree>;
   removeWorktree(record: SessionWorktree): Promise<void>;
+  /** worktree 删掉后：createWorktree 新建的分支还停在基线上就删掉，同名分支能马上再派 */
+  deleteUntouchedBranch(record: SessionWorktree): Promise<void>;
   writeRow(row: Record<string, unknown>): void;
   removeRow(id: string): void;
   spawn(request: AgentSpawnRequest): Promise<{ ok: boolean; error?: string }>;
@@ -278,7 +280,14 @@ export async function createSessionFromMain(
   if (queuedStart) return { ok: true, conversationId: id };
 
   const rollback = async (): Promise<void> => {
-    if (worktree) await ports.removeWorktree(worktree).catch(() => undefined);
+    if (worktree) {
+      try {
+        await ports.removeWorktree(worktree);
+        await ports.deleteUntouchedBranch(worktree);
+      } catch (error) {
+        console.warn(`[secretary] rollback left worktree branch ${worktree.branch}:`, error);
+      }
+    }
     ports.removeRow(id);
     ports.removeConversation(id);
   };

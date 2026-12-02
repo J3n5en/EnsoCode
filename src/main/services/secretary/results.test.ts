@@ -1886,3 +1886,34 @@ describe('needsUser 先经秘书筛选', () => {
     expect(ids(asking.needsYou)).toEqual(['need']);
   });
 });
+
+describe('日报处置清单', () => {
+  it('用户撤销过的处置不再出现在清单里，免得再点撤销撤到更早的处置', () => {
+    const board = buildBoard(emptyFile(), {
+      rows: {},
+      statuses: {},
+      projects: [],
+      now: 10_000,
+      todos: [
+        {
+          id: 't1',
+          text: '清缓存',
+          createdAt: 1,
+          updatedAt: 9_000,
+          triage: [
+            { at: 8_000, by: 'secretary', outcome: 'obsolete', note: '已过时' },
+            { at: 9_000, by: 'user', outcome: 'undo', note: '撤销了「已过时」' },
+          ],
+        },
+        {
+          id: 't2',
+          text: '修构建',
+          createdAt: 1,
+          updatedAt: 9_000,
+          triage: [{ at: 9_000, by: 'secretary', outcome: 'defer', note: '等合并' }],
+        },
+      ],
+    });
+    expect(board.recentTriage?.map((item) => item.todoId)).toEqual(['t2']);
+  });
+});

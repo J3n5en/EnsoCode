@@ -316,6 +316,19 @@ exports[`模型与服务商组设置迁移前后行为一致 > 关掉标题总�
     "row": "providers.primary-model",
   },
   {
+    "current": "false",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "toolBatchLabelEnabled": true,
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": "providers.tool-batch-label",
+  },
+  {
     "current": "true",
     "effects": [
       {
@@ -748,6 +761,19 @@ exports[`模型与服务商组设置迁移前后行为一致 > 每个控件的�
     "row": "providers.titleSummaryModel",
   },
   {
+    "current": "false",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "toolBatchLabelEnabled": true,
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": "providers.tool-batch-label",
+  },
+  {
     "current": "true",
     "effects": [
       {
@@ -898,6 +924,7 @@ exports[`模型与服务商组设置迁移前后行为一致 > 深链行 id 一�
   "providers.providers",
   "providers.root",
   "providers.titleSummaryModel",
+  "providers.tool-batch-label",
   "providers.virtual-models",
 ]
 `;

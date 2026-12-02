@@ -3,6 +3,8 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+let chromeKind: 'mac' | 'windows' | 'linux' | 'web' | 'mobile' = 'windows';
+
 vi.mock('@/i18n', () => ({
   useI18n: () => ({
     locale: 'zh',
@@ -11,6 +13,15 @@ vi.mock('@/i18n', () => ({
 }));
 vi.mock('@/hooks/useColorScheme', () => ({ useColorScheme: () => 'light' }));
 vi.mock('@/hooks/useOverlayGuard', () => ({ useOverlayGuard: () => {} }));
+vi.mock('@/components/app/WindowChrome', () => ({
+  useWindowChromeKind: () => chromeKind,
+}));
+// linkedom 的 CSS 解析器不接受 env()/calc()，这里用可解析的哨兵值证「接线」；
+// 表达式本身由 shared/windowControls.test.ts 钉住
+vi.mock('@shared/windowControls', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@shared/windowControls')>();
+  return { ...actual, nativeCaptionInsetCss: () => '137px' };
+});
 vi.mock('./CodeBlock', () => ({
   CodeBlock: ({ code }: { code: string }) =>
     createElement('pre', { 'data-enso': 'code-block' }, code),
@@ -105,5 +116,61 @@ describe('HtmlVizRenderer 超时降级与恢复', () => {
     act(() => postMessage(frameWindow, { type: 'enso-viz-height', height: 200 }));
     expect(container.querySelector('details')).toBeNull();
     expect(container.querySelector('iframe')?.style.height).toBe('200px');
+  });
+});
+
+/**
+ * 全屏预览的关闭按钮不能落进 Windows 原生窗口按钮的占位：那块矩形由系统绘制、
+ * 收不到 DOM 事件，压在上面等于把「退出预览」变成「关窗口」。
+ */
+describe('HtmlVizRenderer 全屏预览顶栏', () => {
+  let root: Root;
+  let container: HTMLElement;
+
+  beforeEach(() => {
+    const { window } = parseHTML(
+      '<!doctype html><html><head><base href="https://enso.local/"></head><body><div id="root"></div></body></html>'
+    );
+    globalThis.window = window as unknown as Window & typeof globalThis;
+    globalThis.document = window.document as unknown as Document;
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    container = document.getElementById('root')!;
+    root = createRoot(container);
+    act(() => {
+      root.render(createElement(HtmlVizRenderer, { code: '<p>x</p>', streaming: false }));
+    });
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  });
+
+  function openFullscreen(): HTMLElement {
+    const enter = [...container.querySelectorAll('button')].find(
+      (button) => button.getAttribute('title') === 'View fullscreen'
+    );
+    expect(enter).toBeTruthy();
+    act(() => enter?.click());
+    const overlay = container.querySelector('[data-enso-float]');
+    expect(overlay).toBeTruthy();
+    const exit = overlay?.querySelector('button[title="Exit fullscreen"]');
+    expect(exit).toBeTruthy();
+    return exit?.parentElement as HTMLElement;
+  }
+
+  it('Windows：顶栏按原生窗口按钮占位留出右内边距', () => {
+    chromeKind = 'windows';
+    expect(openFullscreen().style.paddingRight).toBe('137px');
+  });
+
+  it('macOS：红绿灯在左上，右侧不预留原生占位', () => {
+    chromeKind = 'mac';
+    expect(openFullscreen().style.paddingRight).toBe('');
+  });
+
+  it('Linux：窗口按钮是自绘的 web 内容，不属于原生占位', () => {
+    chromeKind = 'linux';
+    expect(openFullscreen().style.paddingRight).toBe('');
   });
 });

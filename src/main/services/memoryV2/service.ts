@@ -11,6 +11,7 @@ import type {
 } from '@shared/memory/dto';
 import type { MemoryRecallHit } from '@shared/memory/recall';
 import {
+  extractMarkdownHeadings,
   MEMORY_V2_CATEGORIES,
   type MemoryV2Category,
   type MemoryV2CleanupModelsResult,
@@ -25,7 +26,6 @@ import {
   type MemoryV2SpaceSummary,
   type MemoryV2Stats,
   normalizeMemoryRelPath,
-  type SessionSearchHit,
   slugifyTopic,
 } from '@shared/memory/v2';
 import type { MemoryOp } from '@shared/types/agent';
@@ -40,7 +40,7 @@ import { GLOBAL_SPACE, projectSpaceId } from '../memory/types';
 import { runAgenticDreamCycle } from './agenticDream';
 import { markSessionPendingDream, runDreamCycle } from './dream';
 import { cleanupLegacyV1Models, getV1MigrationStatus, migrateV1ToV2 } from './migrateV1';
-import { searchSessionTranscripts } from './sessionSearch';
+import { searchSessionTranscripts, sessionFilesInSpaces } from './sessionSearch';
 import { MemoryV2Store, splitDocId } from './store';
 
 /**
@@ -55,6 +55,112 @@ const AUTO_DREAM_INTERVAL_MS = 12 * 3_600_000;
 /** 深度 Agentic Dream 独立长周期：默认满 10 个待整理会话或距上次深度整理满 24 小时才自动触发 */
 export const AUTO_DEEP_DREAM_THRESHOLD = 10;
 export const AUTO_DEEP_DREAM_INTERVAL_MS = 24 * 3_600_000;
+/** 空闲定时器每个本地自然日最多自行发起的整理次数（会话结束等事件触发的不计入） */
+export const IDLE_DREAM_DAILY_CAP = 3;
+const IDLE_DREAM_RUNS_META_KEY = 'idle_dream_runs';
+/** 整理失败后自动触发的冷却：30 分钟起逐次翻倍，封顶 6 小时；成功即清零，手动整理不受限 */
+const AUTO_DREAM_FAILURE_COOLDOWN_MS = 30 * 60_000;
+const AUTO_DREAM_FAILURE_COOLDOWN_MAX_MS = 6 * 3_600_000;
+/** `memory_read` 工具单次返回正文的安全上限（防止 2 万字历史汇总文件直接撑爆会话上下文） */
+export const MEMORY_READ_MAX_CHARS = 6_000;
+/** 单次 `memory_search` / 秘书派发召回自动记录命中的 Top-N 篇数 */
+const SEARCH_USAGE_RECORD_TOP_K = 3;
+
+export interface DreamRunInput {
+  pendingCount: number;
+  oldestPendingAt: number | null;
+  lastFastAt: number | null;
+  lastDeepAt: number | null;
+  deepEnabled: boolean;
+  /** 失败冷却截止时刻；失败不推进 last_dream_at，没有它每个信号都会重试 */
+  cooldownUntil: number;
+  now: number;
+}
+
+export type DreamRunDecision = { kind: 'none' } | { kind: 'fast' } | { kind: 'deep' };
+
+function dueSince(refMs: number | null, now: number, intervalMs: number): boolean {
+  return refMs !== null && Number.isFinite(refMs) && now - refMs >= intervalMs;
+}
+
+/** 快速整理：≥3 个待整理会话或距上次整理 ≥12h；深度整理（开启时）：≥10 个或距上次深度整理 ≥24h */
+export function decideDreamRun(input: DreamRunInput): DreamRunDecision {
+  if (input.pendingCount < 1 || input.now < input.cooldownUntil) return { kind: 'none' };
+  const deepDue =
+    input.deepEnabled &&
+    (input.pendingCount >= AUTO_DEEP_DREAM_THRESHOLD ||
+      dueSince(input.lastDeepAt ?? input.oldestPendingAt, input.now, AUTO_DEEP_DREAM_INTERVAL_MS));
+  if (deepDue) return { kind: 'deep' };
+  const fastDue =
+    input.pendingCount >= AUTO_DREAM_THRESHOLD ||
+    dueSince(input.lastFastAt ?? input.oldestPendingAt, input.now, AUTO_DREAM_INTERVAL_MS);
+  return fastDue ? { kind: 'fast' } : { kind: 'none' };
+}
+
+function parseMetaTime(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function localDayKey(nowMs: number): string {
+  const d = new Date(nowMs);
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
+function readIdleDreamRuns(raw: string | null): { day: string; count: number } {
+  try {
+    const v = asRecord(raw ? JSON.parse(raw) : null);
+    if (typeof v.day === 'string' && typeof v.count === 'number') {
+      return { day: v.day, count: v.count };
+    }
+  } catch {}
+  return { day: '', count: 0 };
+}
+
+export interface BoundedMemoryReadContent {
+  content: string;
+  truncated: boolean;
+  totalChars: number;
+  headings?: string[];
+}
+
+/**
+ * 对 Agent `memory_read` 返回的正文做有界截断保护：
+ * - 普通文档（<= maxChars）原样直出，零额外开销；
+ * - 超长历史汇总（如 20k+ 字的 v1-decisions.md）优先在换行处截断、绝不切开代理对，
+ *   章节大纲只放在 `headings` 字段，正文只追加定长提示，保证 content 不超过上限。
+ */
+export function formatBoundedMemoryReadContent(
+  body: string,
+  maxChars = MEMORY_READ_MAX_CHARS
+): BoundedMemoryReadContent {
+  const totalChars = body.length;
+  if (totalChars <= maxChars) {
+    return { content: body, truncated: false, totalChars };
+  }
+
+  const headings = extractMarkdownHeadings(body);
+  const notice =
+    `\n\n...[truncated: showing first section of ${totalChars} chars to protect context window. ` +
+    (headings.length > 0 ? 'See `headings` for the section outline. ' : '') +
+    `Use memory_search with specific keywords to fetch targeted sections.]`;
+
+  const sliceBudget = Math.max(0, maxChars - notice.length);
+  let cut = body.lastIndexOf('\n', sliceBudget);
+  if (cut < Math.floor(sliceBudget * 0.7)) {
+    cut = sliceBudget;
+    const prev = body.charCodeAt(cut - 1);
+    if (prev >= 0xd800 && prev <= 0xdbff) cut -= 1;
+  }
+
+  return {
+    content: `${body.slice(0, cut).trimEnd()}${notice}`,
+    truncated: true,
+    totalChars,
+    ...(headings.length > 0 ? { headings } : {}),
+  };
+}
 
 export interface MemoryV2ServiceDeps {
   memoryRoot: () => string;
@@ -158,6 +264,8 @@ function docToLegacyDetail(doc: MemoryV2Doc, spaceLabel: string): MemoryDetail {
 export class MemoryV2Service {
   private store: MemoryV2Store | null = null;
   private dreamRunning: Promise<MemoryV2DreamResult> | null = null;
+  private dreamFailures = 0;
+  private dreamCooldownUntil = 0;
   private dreamProgress: MemoryV2DreamProgress | null = null;
   private migrationRunning: Promise<MemoryV2MigrationResult> | null = null;
   private migrationProgress: MemoryV2MigrationProgress | null = null;
@@ -225,6 +333,7 @@ export class MemoryV2Service {
       for (const sp of spaceIds) {
         const doc = store.readDoc(sp, rawPath, { recordUsage: true });
         if (doc) {
+          const bounded = formatBoundedMemoryReadContent(doc.body);
           return {
             found: true,
             id: doc.id,
@@ -237,7 +346,14 @@ export class MemoryV2Service {
             ...(doc.links && doc.links.length > 0 ? { links: doc.links } : {}),
             source: doc.source,
             updatedAt: doc.updatedAt,
-            content: doc.body,
+            content: bounded.content,
+            ...(bounded.truncated
+              ? {
+                  truncated: true,
+                  totalChars: bounded.totalChars,
+                  ...(bounded.headings ? { headings: bounded.headings } : {}),
+                }
+              : {}),
           };
         }
       }
@@ -266,8 +382,15 @@ export class MemoryV2Service {
         category,
         updatedAfter,
         updatedBefore,
-        recordAppearances: true,
+        recordAppearances: false,
       });
+      if (hits.length > 0) {
+        store.recordUsage(
+          hits.slice(0, SEARCH_USAGE_RECORD_TOP_K).map((h) => h.id),
+          undefined,
+          { recordAppearances: true }
+        );
+      }
       return {
         hits: hits.map((h) => ({
           id: h.id,
@@ -395,12 +518,16 @@ export class MemoryV2Service {
         typeof params.limit === 'number' && Number.isFinite(params.limit)
           ? Math.max(1, Math.min(15, Math.floor(params.limit)))
           : 6;
-      const hits: SessionSearchHit[] = searchSessionTranscripts({
+      // 只搜当前会话可见 space 已登记的会话（与 memory_search 同口径）；无项目上下文时只剩 global，
+      // 绝不回退到扫描全部项目的 transcript
+      const spaceIds = resolveTargetSpace(undefined, undefined, ctx, false);
+      const { hits, truncated } = await searchSessionTranscripts({
         sessionsDir: this.deps.sessionsDir(),
         query,
         limit,
+        allowedFiles: sessionFilesInSpaces(store, spaceIds),
       });
-      return { hits, total: hits.length };
+      return { hits, total: hits.length, ...(truncated ? { truncated: true } : {}) };
     }
 
     if (op === 'crystallize') {
@@ -424,8 +551,14 @@ export class MemoryV2Service {
       query: opts.query,
       spaceIds: opts.spaceIds,
       limit: opts.limit,
+      recordAppearances: false,
     });
     if (hits.length === 0) return [];
+    store.recordUsage(
+      hits.slice(0, SEARCH_USAGE_RECORD_TOP_K).map((h) => h.id),
+      undefined,
+      { recordAppearances: true }
+    );
     const maxScore = Math.max(...hits.map((h) => h.score), 1);
     return hits.map((h) => ({
       id: h.id,
@@ -457,47 +590,69 @@ export class MemoryV2Service {
 
     if (!this.deps.isAutoDreamEnabled()) return payload.toEntryId;
 
-    const pendingRow = store.db
-      .prepare(
-        "SELECT count(*) AS c, min(updated_at) AS oldest FROM session_cursors WHERE stage1_status = 'pending'"
-      )
-      .get() as { c: number; oldest: string | null };
-    const lastDreamAt = store.getMeta('last_dream_at');
-    const lastDeepDreamAt = store.getMeta('last_deep_dream_at');
-    const nowMs = Date.now();
-    const oldestMs = pendingRow.oldest ? Date.parse(pendingRow.oldest) : Number.NaN;
-    const refTimeMs = lastDreamAt ? Date.parse(lastDreamAt) : oldestMs;
-    const dueByTime =
-      pendingRow.c >= 1 &&
-      Number.isFinite(refTimeMs) &&
-      nowMs - refTimeMs >= AUTO_DREAM_INTERVAL_MS;
-
-    // 深度整理采用独立长周期（≥10 待整理会话或距上次深度整理 ≥24h），日常 3 会话仍走低成本快速整理
-    const deepRefMs = lastDeepDreamAt ? Date.parse(lastDeepDreamAt) : oldestMs;
-    const deepDueByTime =
-      pendingRow.c >= 1 &&
-      Number.isFinite(deepRefMs) &&
-      nowMs - deepRefMs >= AUTO_DEEP_DREAM_INTERVAL_MS;
-    const deepDue =
-      this.deps.isDeepDreamEnabled?.() === true &&
-      (pendingRow.c >= AUTO_DEEP_DREAM_THRESHOLD || deepDueByTime);
-    const fastDue = pendingRow.c >= AUTO_DREAM_THRESHOLD || dueByTime;
-
-    if ((deepDue || fastDue) && !this.dreamRunning) {
-      const targetMode = deepDue ? 'deep' : 'fast';
-      void this.runDreamNow({ mode: targetMode }).catch((err) => {
+    const decision = this.decidePendingDream(Date.now());
+    if (decision.kind !== 'none' && !this.dreamRunning) {
+      void this.runDreamNow({ mode: decision.kind }).catch((err) => {
         console.warn('[memory-v2] auto dream failed:', err);
       });
     }
     return payload.toEntryId;
   }
 
-  async runDreamNow(opts: { mode?: 'auto' | 'fast' | 'deep' } = {}): Promise<MemoryV2DreamResult> {
+  /** 空闲定时检查：不登记任何会话，只看已有待整理会话是否到门槛；每个本地自然日至多 IDLE_DREAM_DAILY_CAP 次 */
+  async runIdleDreamTick(now = Date.now()): Promise<MemoryV2DreamResult | null> {
+    if (!this.deps.isAutoDreamEnabled() || this.dreamRunning) return null;
+    const decision = this.decidePendingDream(now);
+    if (decision.kind === 'none') return null;
+
+    const store = this.getStore();
+    const day = localDayKey(now);
+    const used = readIdleDreamRuns(store.getMeta(IDLE_DREAM_RUNS_META_KEY));
+    const count = used.day === day ? used.count : 0;
+    if (count >= IDLE_DREAM_DAILY_CAP) return null;
+    store.setMeta(IDLE_DREAM_RUNS_META_KEY, JSON.stringify({ day, count: count + 1 }));
+    return this.runDreamNow({ mode: decision.kind });
+  }
+
+  private decidePendingDream(now: number): DreamRunDecision {
+    const store = this.getStore();
+    const pendingRow = store.db
+      .prepare(
+        "SELECT count(*) AS c, min(updated_at) AS oldest FROM session_cursors WHERE stage1_status = 'pending'"
+      )
+      .get() as { c: number; oldest: string | null };
+    return decideDreamRun({
+      pendingCount: pendingRow.c,
+      oldestPendingAt: parseMetaTime(pendingRow.oldest),
+      lastFastAt: parseMetaTime(store.getMeta('last_dream_at')),
+      lastDeepAt: parseMetaTime(store.getMeta('last_deep_dream_at')),
+      deepEnabled: this.deps.isDeepDreamEnabled?.() === true,
+      cooldownUntil: this.dreamCooldownUntil,
+      now,
+    });
+  }
+
+  private recordDreamOutcome(ok: boolean): void {
+    this.dreamFailures = ok ? 0 : this.dreamFailures + 1;
+    this.dreamCooldownUntil = ok
+      ? 0
+      : Date.now() +
+        Math.min(
+          AUTO_DREAM_FAILURE_COOLDOWN_MS * 2 ** (this.dreamFailures - 1),
+          AUTO_DREAM_FAILURE_COOLDOWN_MAX_MS
+        );
+  }
+
+  async runDreamNow(
+    opts: { mode?: 'auto' | 'fast' | 'deep'; spaceId?: string } = {}
+  ): Promise<MemoryV2DreamResult> {
     if (this.dreamRunning) return this.dreamRunning;
     let trackedProgress = false;
     this.dreamRunning = (async () => {
       const requestedMode = opts.mode ?? 'auto';
+      const targetSpaceId = asNonEmptyString(opts.spaceId);
       const useDeep =
+        Boolean(targetSpaceId) ||
         requestedMode === 'deep' ||
         (requestedMode === 'auto' && this.deps.isDeepDreamEnabled?.() === true);
       const complete = await this.deps.llmResolver();
@@ -520,7 +675,8 @@ export class MemoryV2Service {
           mode: 'deep',
           phase: 'stage1',
           completedSpaces: 0,
-          totalSpaces: 0,
+          totalSpaces: targetSpaceId ? 1 : 0,
+          ...(targetSpaceId ? { currentSpaceId: targetSpaceId } : {}),
           currentStep: 0,
           maxSteps: 8,
           codeChecks: 0,
@@ -533,7 +689,8 @@ export class MemoryV2Service {
         ? await runAgenticDreamCycle(this.getStore(), this.deps.transcriptReader, complete, {
             sessionsDir: this.deps.sessionsDir(),
             projectRootResolver: this.deps.projectRootResolver,
-            auditExistingWhenIdle: requestedMode === 'deep',
+            auditExistingWhenIdle: requestedMode === 'deep' || Boolean(targetSpaceId),
+            ...(targetSpaceId ? { targetSpaceId } : {}),
             onProgress: (progress) => {
               this.dreamProgress = progress;
               this.notify();
@@ -547,7 +704,12 @@ export class MemoryV2Service {
       return res;
     })();
     try {
-      return await this.dreamRunning;
+      const res = await this.dreamRunning;
+      this.recordDreamOutcome(res.ok);
+      return res;
+    } catch (err) {
+      this.recordDreamOutcome(false);
+      throw err;
     } finally {
       this.dreamRunning = null;
       if (trackedProgress || this.dreamProgress) {

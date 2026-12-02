@@ -7,7 +7,7 @@ export interface ToolCallInput {
   args: unknown;
   output: string | null;
   state: ToolCardState;
-  /** 结果里的图片块（image_view）；其它缺省 */
+  /** 结果里的图片块（image_view、MCP 截图等）；没有时缺省 */
   image?: ToolImage;
 }
 

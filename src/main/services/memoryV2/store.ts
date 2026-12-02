@@ -280,6 +280,88 @@ function sha256(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
+/** 关键词清洗黑名单：过滤模型偶发截断或停用词碎片（如生产库曾出现的 'di'） */
+const KEYWORD_NOISE_ASCII_2 = new Set([
+  'an',
+  'as',
+  'at',
+  'be',
+  'by',
+  'de',
+  'di',
+  'do',
+  'en',
+  'he',
+  'if',
+  'in',
+  'is',
+  'it',
+  'la',
+  'le',
+  'll',
+  'me',
+  'my',
+  'nd',
+  'no',
+  'of',
+  'on',
+  'or',
+  'rd',
+  're',
+  'so',
+  'st',
+  'th',
+  'to',
+  'un',
+  'up',
+  've',
+  'we',
+]);
+
+/**
+ * 清洗并去重记忆关键词：
+ * - 丢弃空串、纯标点、纯短数字、单字母 ASCII、单字中文，以及常见 2 字母小写停用/截断碎片（如 'di'）；
+ * - 保留合法缩写（PR / UI / AI / DB / Go / v2 等）与 >=2 字中文术语；
+ * - 按小写去重并限制上限，避免脏碎片污染词云与 FTS 权重。
+ */
+export function sanitizeMemoryKeywords(
+  keywords: readonly string[],
+  maxCount = MEMORY_V2_MAX_KEYWORDS
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  for (const raw of keywords) {
+    const cleaned = String(raw).replace(/\s+/g, ' ').trim();
+    if (!cleaned || cleaned.length > 40) continue;
+    // 剔除纯标点或纯短数字（<4 位）
+    if (!/[\p{L}\p{N}]/u.test(cleaned)) continue;
+    if (/^\d{1,3}$/.test(cleaned)) continue;
+
+    // 纯 ASCII 词过滤单字符与小写 2 字符停用/截断碎片（保留大写缩写如 PR/UI/DB/Go）
+    if (/^[\x20-\x7e]+$/.test(cleaned)) {
+      if (cleaned.length < 2) continue;
+      if (
+        cleaned.length === 2 &&
+        /^[a-z]{2}$/.test(cleaned) &&
+        KEYWORD_NOISE_ASCII_2.has(cleaned)
+      ) {
+        continue;
+      }
+    } else if (/^[\u3400-\u9fff]+$/.test(cleaned) && Array.from(cleaned).length < 2) {
+      continue;
+    }
+
+    const dedupKey = cleaned.toLowerCase();
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    out.push(cleaned);
+    if (out.length >= maxCount) break;
+  }
+
+  return out;
+}
+
 /** 归一化内容指纹：去掉空白与标点后取哈希，捕获轻微措辞改写的同一事实防删后复活 */
 export function topicFingerprint(text: string): string {
   const norm = text
@@ -1228,12 +1310,17 @@ export class MemoryV2Store {
     let finalAbstract = safeAbstract;
     let finalBody = safeBody;
     let finalSource: MemoryV2Source = incomingSource;
-    let finalKeywords =
+    const rawKeywords =
       input.keywords && input.keywords.length > 0
         ? input.keywords
         : prevParsed?.frontmatter.keywords.length
           ? prevParsed.frontmatter.keywords
           : extractDefaultKeywords(safeTitle, safeBody);
+    const cleanedKeywords = sanitizeMemoryKeywords(rawKeywords);
+    let finalKeywords =
+      cleanedKeywords.length > 0
+        ? cleanedKeywords
+        : sanitizeMemoryKeywords(extractDefaultKeywords(safeTitle, safeBody));
 
     let conflictExposed = false;
     let conflict: WriteMemoryV2ConflictInfo | undefined;
@@ -1482,6 +1569,9 @@ export class MemoryV2Store {
     let lastUsedAt = maxIsoTimestamp(row?.last_used_at, pending?.lastUsedAt);
 
     const links = extractWikiLinks(parsed.body, normRel);
+    const derivedFrom = parsed.frontmatter.derivedFrom;
+    const derivedSessions =
+      derivedFrom && derivedFrom.length > 0 ? this.lookupDerivedSessions(derivedFrom) : undefined;
     const aliases = parsed.frontmatter.aliases;
     const doc: MemoryV2Doc = {
       id,
@@ -1497,7 +1587,8 @@ export class MemoryV2Store {
       source: parsed.frontmatter.source,
       createdAt: parsed.frontmatter.createdAt,
       updatedAt: parsed.frontmatter.updatedAt,
-      ...(parsed.frontmatter.derivedFrom ? { derivedFrom: parsed.frontmatter.derivedFrom } : {}),
+      ...(derivedFrom ? { derivedFrom } : {}),
+      ...(derivedSessions && derivedSessions.length > 0 ? { derivedSessions } : {}),
       usageCount,
       appearances,
       lastUsedAt,
@@ -1565,6 +1656,31 @@ export class MemoryV2Store {
     const split = splitDocId(id);
     if (!split) return null;
     return this.readDoc(split.spaceId, split.relPath, opts);
+  }
+
+  /** 按 session_id 批量查 session_cursors 的提炼摘要，供前端把原始 UUID 渲染为人类可读血缘来源 */
+  private lookupDerivedSessions(
+    sessionIds: readonly string[]
+  ): { sessionId: string; rolloutSummary: string | null; updatedAt: string | null }[] {
+    const uniq = [...new Set(sessionIds.filter(Boolean))].slice(0, 12);
+    if (uniq.length === 0) return [];
+    const placeholders = uniq.map(() => '?').join(',');
+    const rows = this.db
+      .prepare(
+        `SELECT session_id, rollout_summary, updated_at
+         FROM session_cursors
+         WHERE session_id IN (${placeholders})`
+      )
+      .all(...uniq) as {
+      session_id: string;
+      rollout_summary: string | null;
+      updated_at: string | null;
+    }[];
+    return rows.map((r) => ({
+      sessionId: r.session_id,
+      rolloutSummary: r.rollout_summary,
+      updatedAt: r.updated_at,
+    }));
   }
 
   /**
@@ -1641,6 +1757,59 @@ export class MemoryV2Store {
     const split = splitDocId(id);
     if (!split) return { deleted: false, beforeMarkdown: null };
     return this.deleteDoc(split.spaceId, split.relPath, reason);
+  }
+
+  /**
+   * 批量递增记忆命中次数与最近使用时间（供 Agent memory_search 与秘书派发召回使用；
+   * UI 设置页搜索不调用此方法，避免人工浏览刷高命中数）。
+   */
+  recordUsage(
+    docIds: readonly string[],
+    now = new Date(),
+    opts: { recordAppearances?: boolean } = {}
+  ): number {
+    const uniqueIds = [...new Set(docIds.map((id) => id.trim()).filter(Boolean))];
+    if (uniqueIds.length === 0) return 0;
+    const nowIso = now.toISOString();
+    const bumpAppearances = opts.recordAppearances === true;
+    const stmt = bumpAppearances
+      ? this.db.prepare(
+          `UPDATE docs
+           SET usage_count = usage_count + 1,
+               appearances = appearances + 1,
+               last_used_at = CASE WHEN last_used_at IS NULL OR last_used_at < ? THEN ? ELSE last_used_at END
+           WHERE id = ?`
+        )
+      : null;
+    const updatedIds: string[] = [];
+    this.db
+      .transaction(() => {
+        for (const id of uniqueIds) {
+          const info = stmt ? stmt.run(nowIso, nowIso, id) : this.stmts.bumpUsage.run(nowIso, id);
+          if (info.changes > 0) updatedIds.push(id);
+        }
+      })
+      .immediate();
+    for (const id of updatedIds) {
+      if (this.indexLoaded) {
+        const memDoc = this.docById.get(id);
+        if (memDoc) {
+          memDoc.usageCount += 1;
+          if (bumpAppearances) memDoc.appearances += 1;
+          memDoc.lastUsedAt = maxIsoTimestamp(memDoc.lastUsedAt, nowIso);
+          memDoc.lastUsedMs = memDoc.lastUsedAt ? Date.parse(memDoc.lastUsedAt) : null;
+        }
+      }
+      const split = splitDocId(id);
+      if (split) {
+        const catEntry = this.spaceCatalog.get(split.spaceId)?.get(split.relPath);
+        if (catEntry) {
+          catEntry.usageCount += 1;
+          if (bumpAppearances) catEntry.appearances = (catEntry.appearances ?? 0) + 1;
+        }
+      }
+    }
+    return updatedIds.length;
   }
 
   /**

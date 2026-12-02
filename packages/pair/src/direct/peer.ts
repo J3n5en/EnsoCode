@@ -35,6 +35,8 @@ export interface DirectPeer {
   bufferedBulk?(): number;
   /** bulk DataChannel 是否已打开（旧对端仅开单通道时为 false） */
   isBulkOpen?(): boolean;
+  /** 通道打开后的选中路径摘要（`local=host/v4 remote=srflx/v4 boost=hit`），供日志；未打开为 null，不 reject */
+  describePath?(): Promise<string | null>;
   /** 幂等；之后不再触发任何回调 */
   close(): void;
 }

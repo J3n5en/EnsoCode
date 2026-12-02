@@ -195,7 +195,7 @@ export function runSanitizationSelfTest(evalDir: string): SanitizationSelfTestRe
     for (const item of syntheticLeaks) {
       rulesChecked += 1;
       const rules = detectedByFile.get(item.filename);
-      if (!rules || !rules.has(item.expectedRule)) {
+      if (!rules?.has(item.expectedRule)) {
         failures.push(
           `Self-test missed injected ${item.expectedRule} in ${item.filename} (detected=${rules ? [...rules].join(',') : 'none'})`
         );

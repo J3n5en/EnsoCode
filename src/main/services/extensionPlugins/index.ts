@@ -23,6 +23,7 @@ import { isSessionMuted } from '../sessionMuteGate';
 import { BUILTIN_MARKET } from './builtinMarket';
 import { DraftBroker } from './draftBroker';
 import type { GateDeps, PluginNotification, PluginNotifyTarget } from './gate';
+import type { GithubPollAudit } from './githubPollQuiet';
 import type { OwnerBindings } from './injectTrust';
 import { envMarketSources, marketPublicKeys, PluginMarket } from './market';
 import { pluginError } from './process';
@@ -40,6 +41,7 @@ let sessionBridge: PluginSessionBridge | null = null;
 let sessionDirectory: PluginSessionDirectory | null = null;
 let contactBridge: PluginContactBridge | null = null;
 let ownerBindingsProbe: (() => OwnerBindings) | null = null;
+let quietAudit: ((entry: GithubPollAudit) => boolean | undefined) | null = null;
 
 /** 秘书联系方式由 secretary 模块接上；没接上时插件调 contact.* 报不支持 */
 export type PluginContactBridge = NonNullable<GateDeps['contact']>;
@@ -50,6 +52,13 @@ export function setPluginContactBridge(bridge: PluginContactBridge | null): void
 
 export function setPluginOwnerBindingsProbe(probe: (() => OwnerBindings) | null): void {
   ownerBindingsProbe = probe;
+}
+
+/** 秘书把 GitHub 轮询静音记进 audit.jsonl。没接上时插件服务改记插件日志 */
+export function setPluginQuietAudit(
+  audit: ((entry: GithubPollAudit) => boolean | undefined) | null
+): void {
+  quietAudit = audit;
 }
 
 const EMPTY_OWNER_BINDINGS: OwnerBindings = {
@@ -286,6 +295,7 @@ export function getExtensionPlugins(): ExtensionPluginService {
         | undefined;
       return persisted?.state?.pluginAutoUpdate !== false;
     },
+    quietAudit: (entry) => quietAudit?.(entry),
     pluginLoggingEnabled: () => {
       const persisted = readSettings()?.['enso-settings'] as
         | { state?: { pluginLoggingEnabled?: unknown } }

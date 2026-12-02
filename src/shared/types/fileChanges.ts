@@ -7,6 +7,13 @@ export const PROJECTED_APPLY_PATCH_PATH_COUNT_LIMIT = 100;
 /** 路径不可截半后误当实际路径；超过预算的结构化 outcome 整体拒绝。 */
 export const PROJECTED_APPLY_PATCH_PATH_TEXT_LIMIT = 4_096;
 
+/**
+ * 投影文本是否已被 capText 裁掉：截断结果恒为 LIMIT + 2 个字符（前 LIMIT 字符 + "\n…"），
+ * 所以长度超出上限即代表只拿到了预览。旧消息没有逐侧标记，靠它就能判断哪一侧可信。
+ */
+export const isProjectedTextTruncated = (text: string): boolean =>
+  text.length > PROJECTED_FILE_TEXT_LIMIT;
+
 /** Changes 会话基线；null 表示该路径首次只收到截断预览，基线已不可可靠恢复。 */
 export type SessionChangeSnapshots = Record<string, string | null>;
 

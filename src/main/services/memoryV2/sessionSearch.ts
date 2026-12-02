@@ -1,11 +1,31 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import readline from 'node:readline';
 import type { SessionSearchHit } from '@shared/memory/v2';
 import { parseSearchQuery, passesRelevanceGate } from './fts';
+import type { MemoryV2Store } from './store';
 
-const MAX_FILES_SCANNED = 60;
-const MAX_FILE_BYTES = 1_500_000;
 const SNIPPET_RADIUS = 160;
+
+/** 单次检索的总预算：读满字节数或耗时任一即停，返回已找到的命中（新会话优先拿到预算） */
+export interface SessionSearchBudget {
+  maxBytes: number;
+  maxMs: number;
+}
+
+const DEFAULT_BUDGET: SessionSearchBudget = { maxBytes: 64 * 1024 * 1024, maxMs: 3_000 };
+
+export interface SessionSearchFile {
+  sessionId: string;
+  projectId: string | null;
+  filePath: string;
+}
+
+export interface SessionSearchResult {
+  hits: SessionSearchHit[];
+  /** 预算耗尽提前停止：结果只覆盖较新的会话 */
+  truncated: boolean;
+}
 
 const MAX_CACHE_FILES = 64;
 const MAX_CACHE_TOTAL_CHARS = 16 * 1024 * 1024;
@@ -19,12 +39,13 @@ const NON_ASCII_RE = /[^\x20-\x7e]/;
 export interface SearchSessionTranscriptsOptions {
   sessionsDir: string;
   query: string;
-  allowedFiles?: readonly { sessionId: string; projectId: string | null; filePath: string }[];
+  allowedFiles?: readonly SessionSearchFile[];
   limit?: number;
   /** Optional ISO date (YYYY-MM-DD) or ISO timestamp; prunes older files by mtimeMs and filters entries. */
   after?: string;
   /** Optional ISO date (YYYY-MM-DD, inclusive end-of-day) or ISO timestamp; filters out newer entries. */
   before?: string;
+  budget?: Partial<SessionSearchBudget>;
 }
 
 interface CachedMessageEntry {
@@ -591,9 +612,8 @@ function buildTargetsFromListing(
     const f = files[i];
     // files is sorted by mtimeMs DESC, so once mtimeMs < afterMs no later file can pass
     if (afterMs !== undefined && f.mtimeMs < afterMs) break;
-    if (f.size === 0 || f.size > MAX_FILE_BYTES) continue;
+    if (f.size === 0) continue;
     targets.push(f);
-    if (targets.length >= MAX_FILES_SCANNED) break;
   }
   return targets;
 }
@@ -703,14 +723,14 @@ function collectRecentJsonlTargets(rootDir: string, afterMs: number | undefined)
   return buildTargetsFromListing(files, afterMs);
 }
 
+/** 限定在 sessionsDir 内、非空的文件，按 mtime 新→旧排序 */
 function resolveAllowedTargets(
   root: string,
-  allowedFiles: readonly { sessionId: string; projectId: string | null; filePath: string }[],
+  allowedFiles: readonly SessionSearchFile[],
   afterMs: number | undefined
 ): TargetFile[] {
   const targets: TargetFile[] = [];
   for (const f of allowedFiles) {
-    if (targets.length >= MAX_FILES_SCANNED) break;
     const resolved = path.resolve(f.filePath);
     if (!resolved.startsWith(`${root}${path.sep}`)) continue;
     let st: fs.Stats;
@@ -719,7 +739,7 @@ function resolveAllowedTargets(
     } catch {
       continue;
     }
-    if (!st.isFile() || st.size === 0 || st.size > MAX_FILE_BYTES) continue;
+    if (!st.isFile() || st.size === 0) continue;
     if (afterMs !== undefined && st.mtimeMs < afterMs) continue;
     targets.push({
       sessionId: f.sessionId,
@@ -730,30 +750,53 @@ function resolveAllowedTargets(
       size: st.size,
     });
   }
+  targets.sort((a, b) => b.mtimeMs - a.mtimeMs);
   return targets;
+}
+
+/** 已登记到这些 space 的会话文件（与 Dreaming 同口径：session_cursors.space_id） */
+export function sessionFilesInSpaces(
+  store: Pick<MemoryV2Store, 'db'>,
+  spaceIds: readonly string[]
+): SessionSearchFile[] {
+  if (spaceIds.length === 0) return [];
+  const rows = store.db
+    .prepare(
+      `SELECT session_id, space_id, session_file FROM session_cursors
+       WHERE space_id IN (${spaceIds.map(() => '?').join(',')})`
+    )
+    .all(...spaceIds) as { session_id: string; space_id: string; session_file: string }[];
+  return rows.map((r) => ({
+    sessionId: r.session_id,
+    projectId: r.space_id.startsWith('proj:') ? r.space_id.slice('proj:'.length) : null,
+    filePath: r.session_file,
+  }));
 }
 
 /**
  * L2 原始会话证据检索：只读扫描 EnsoCode 已落盘的 sessions/*.jsonl，不重复存储流水账。
  * 供 Agent 通过 `session_search` 溯源，也供 Dreaming Stage 2 / Agentic Dream 核验原始上下文。
+ * 小/中等会话走每文件倒排索引 LRU 缓存；超大文件逐行流式读取；新会话优先，总字节/耗时预算耗尽即返回已有命中。
+ * allowedFiles 缺省时扫描整个 sessionsDir（不分项目），模型侧调用必须传入限定集合。
  */
-export function searchSessionTranscripts(
+export async function searchSessionTranscripts(
   opts: SearchSessionTranscriptsOptions
-): SessionSearchHit[] {
+): Promise<SessionSearchResult> {
   const parsed = parseSearchQuery(opts.query, {
     stripIntentScaffolding: false,
     buildFtsMatch: false,
   });
-  if (parsed.substantiveTerms.length === 0) return [];
+  if (parsed.substantiveTerms.length === 0) return { hits: [], truncated: false };
 
   const afterMs = parseTimeBound(opts.after, 'after');
   const beforeMs = parseTimeBound(opts.before, 'before');
   if (afterMs !== undefined && beforeMs !== undefined && afterMs > beforeMs) {
-    return [];
+    return { hits: [], truncated: false };
   }
 
   const limit = Math.max(1, Math.min(20, opts.limit ?? 8));
   const root = path.resolve(opts.sessionsDir);
+  const budget = { ...DEFAULT_BUDGET, ...opts.budget };
 
   const targets: TargetFile[] = opts.allowedFiles
     ? resolveAllowedTargets(root, opts.allowedFiles, afterMs)
@@ -771,18 +814,63 @@ export function searchSessionTranscripts(
   const hasNonAsciiTerm = terms.some((t) => NON_ASCII_RE.test(t));
   const scored: { target: TargetFile; entry: CachedMessageEntry; score: number }[] = [];
 
-  const scoreEntry = (target: TargetFile, entry: CachedMessageEntry) => {
-    if (!matchesTimeWindow(entry.timestampMs, target.mtimeMs, afterMs, beforeMs)) return;
+  const startedAt = Date.now();
+  let bytesRead = 0;
+  const exhausted = () => bytesRead >= budget.maxBytes || Date.now() - startedAt >= budget.maxMs;
+  let truncated = false;
+
+  const scoreEntry = (target: TargetFile, entry: CachedMessageEntry): boolean => {
+    if (!matchesTimeWindow(entry.timestampMs, target.mtimeMs, afterMs, beforeMs)) return false;
     const gate = passesRelevanceGate(terms, entry.lowerText);
-    if (!gate.pass) return;
+    if (!gate.pass) return false;
     scored.push({
       target,
       entry,
       score: gate.coverage * 10 + gate.matchedCount + (entry.role === 'user' ? 0.5 : 0),
     });
+    return true;
   };
 
   for (const target of targets) {
+    if (exhausted()) {
+      truncated = true;
+      break;
+    }
+
+    // 超大单文件跳过 LRU 缓存，逐行流式预检再 JSON.parse，避免整文件常驻内存与 OOM
+    if (target.size > MAX_CACHE_SINGLE_FILE_CHARS) {
+      const stream = fs.createReadStream(target.filePath, { encoding: 'utf8' });
+      const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
+      let fileHits = 0;
+      try {
+        for await (const line of lines) {
+          bytesRead += Buffer.byteLength(line) + 1;
+          if (
+            line.length >= 10 &&
+            (line.includes('"user"') || line.includes('"assistant"')) &&
+            lineMayMatchAnyTerm(line, terms, hasNonAsciiTerm)
+          ) {
+            const entry = extractEntryFromJsonlLine(line);
+            if (entry && scoreEntry(target, entry)) {
+              // 单个会话最多贡献 limit 条，够了就不再读它的剩余部分
+              if (++fileHits >= limit) break;
+            }
+          }
+          if (exhausted()) {
+            truncated = true;
+            break;
+          }
+        }
+      } catch {
+        // 读失败的文件跳过，不影响其它会话
+      } finally {
+        lines.close();
+        stream.destroy();
+      }
+      if (truncated) break;
+      continue;
+    }
+
     let cached = getCachedFile(target.filePath, target.mtimeMs, target.ctimeMs, target.size);
     if (!cached) {
       let raw: string;
@@ -791,28 +879,11 @@ export function searchSessionTranscripts(
       } catch {
         continue;
       }
-
-      // 超大单文件跳过 LRU 缓存，逐行先做大小写无关子串预检再 JSON.parse，避免整文件小写拷贝
-      if (raw.length > MAX_CACHE_SINGLE_FILE_CHARS) {
-        let start = 0;
-        while (start < raw.length) {
-          let end = raw.indexOf('\n', start);
-          if (end < 0) end = raw.length;
-          const line = raw.slice(start, end);
-          start = end + 1;
-          if (line.length < 10) continue;
-          if (!line.includes('"user"') && !line.includes('"assistant"')) continue;
-          if (!lineMayMatchAnyTerm(line, terms, hasNonAsciiTerm)) continue;
-          const entry = extractEntryFromJsonlLine(line);
-          if (!entry) continue;
-          scoreEntry(target, entry);
-        }
-        continue;
-      }
-
       cached = parseTranscriptFileForCache(raw, target.mtimeMs, target.ctimeMs, target.size);
       putCachedFile(target.filePath, cached);
     }
+
+    bytesRead += target.size;
 
     if (cached.entries.length === 0) continue;
     if (cached.allHaveTimestamps) {
@@ -836,12 +907,15 @@ export function searchSessionTranscripts(
   }
 
   scored.sort((a, b) => b.score - a.score);
-  return scored.slice(0, limit).map(({ target, entry }) => ({
-    sessionId: target.sessionId,
-    projectId: target.projectId,
-    role: entry.role,
-    snippet: makeSnippet(entry.text, entry.lowerText, terms),
-    entryId: entry.entryId,
-    timestamp: entry.timestamp,
-  }));
+  return {
+    hits: scored.slice(0, limit).map(({ target, entry }) => ({
+      sessionId: target.sessionId,
+      projectId: target.projectId,
+      role: entry.role,
+      snippet: makeSnippet(entry.text, entry.lowerText, terms),
+      entryId: entry.entryId,
+      timestamp: entry.timestamp,
+    })),
+    truncated,
+  };
 }

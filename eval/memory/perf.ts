@@ -484,11 +484,11 @@ function benchScale(docCount: number, runs: number, warmupRuns: number): PerfSca
   }
 }
 
-function benchSessionSearch(
+async function benchSessionSearch(
   transcriptCount: number,
   runs: number,
   warmupRuns: number
-): PerfBenchmarkResult['sessionSearch'] {
+): Promise<PerfBenchmarkResult['sessionSearch']> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-perf-sessions-'));
   const rng = mulberry32(99_001);
   let totalBytes = 0;
@@ -576,7 +576,7 @@ function benchSessionSearch(
       for (const item of workload) {
         const t0 = performance.now();
         try {
-          const hits = searchSessionTranscripts({
+          const { hits } = await searchSessionTranscripts({
             sessionsDir: dir,
             query: item.query,
             limit: 6,
@@ -621,19 +621,19 @@ function benchSessionSearch(
   }
 }
 
-export function runPerfBenchmark(opts: {
+export async function runPerfBenchmark(opts: {
   scales?: number[];
   runs?: number;
   warmupRuns?: number;
   transcriptCount?: number;
-}): PerfBenchmarkResult {
+}): Promise<PerfBenchmarkResult> {
   const scales = opts.scales && opts.scales.length > 0 ? opts.scales : [200, 1500];
   const runs = Math.max(5, opts.runs ?? 7);
   const warmupRuns = Math.max(1, opts.warmupRuns ?? 2);
   const transcriptCount = opts.transcriptCount ?? 40;
 
   const scaleResults = scales.map((docCount) => benchScale(docCount, runs, warmupRuns));
-  const sessionSearch = benchSessionSearch(transcriptCount, runs, warmupRuns);
+  const sessionSearch = await benchSessionSearch(transcriptCount, runs, warmupRuns);
 
   const allOps = [...scaleResults.flatMap((s) => s.operations), sessionSearch.stats];
   const totalErrors = allOps.reduce((sum, op) => sum + op.errors, 0);

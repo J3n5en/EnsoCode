@@ -80,6 +80,8 @@ describe('config sync portable preference contract', () => {
       'exploreFoldEnabled',
       'rtkEnabled',
       'editMode',
+      'titleSummaryEnabled',
+      'toolBatchLabelEnabled',
       'smartCompactEnabled',
       'smartCompactModel',
       'smartCompactMode',

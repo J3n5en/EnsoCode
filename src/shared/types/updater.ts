@@ -1,3 +1,9 @@
+/**
+ * 检查更新失败的可归类原因（main 归类，渲染层翻译；IPC 只传这个标识，不传文案）
+ * - channel-metadata-missing：取不到该渠道的更新元数据（例如最新构建还在发布、预发布 Release 只带 beta*.yml）
+ */
+export type UpdateCheckErrorKind = 'channel-metadata-missing';
+
 /** 自动更新状态(main → 全部窗口广播,渲染层订阅) */
 export interface UpdateStatus {
   status:
@@ -22,6 +28,8 @@ export interface UpdateStatus {
     transferred: number;
   };
   error?: string;
+  /** error 时可归类的原因；渲染层据此给可读说明，而不是直接甩出 electron-updater 的英文原文 */
+  errorKind?: UpdateCheckErrorKind;
   /** 本地构建签名与正式包不一致、无法自动安装时，改给手动下载入口 */
   manualInstall?: ManualInstall;
   /** applying 时的阶段与等待详情（服务端优雅重启用） */
@@ -49,7 +57,7 @@ export type RestartToUpdateResult =
 /** 手动检查更新的结果：渲染层据此提示，不能再只靠被吞掉的副作用 */
 export type UpdateCheckResult =
   | { ok: true; status: 'up-to-date' | 'available' | 'downloaded' | 'unsupported' }
-  | { ok: false; error: string };
+  | { ok: false; error: string; errorKind?: UpdateCheckErrorKind };
 
 /** 无界面服务端的更新途径：npm 为全局安装可自更新；manual（npx、不可写前缀）只报告新版本 */
 export type ServerUpdateMode = 'npm' | 'manual';

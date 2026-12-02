@@ -13,6 +13,8 @@ import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Complete } from '../memory/distill';
 import {
+  AGENTIC_MEMORY_READ_CHUNK_CHARS,
+  formatAgenticMemoryReadChunk,
   resolveSafeProjectPath,
   runAgenticDream,
   sandboxCodeFind,
@@ -22,10 +24,13 @@ import {
 import {
   buildStage1CompactTranscript,
   DREAM_CATALOG_MAX_ENTRIES,
+  DREAM_LARGE_AGGREGATE_CHARS,
   DREAM_MAX_NEW_DOCS_PER_CYCLE,
   DREAM_STAGE1_SYSTEM_PROMPT,
+  DREAM_STAGE2_SYSTEM_PROMPT,
   formatBoundedWorkspaceCatalog,
   isEmptyTranscript,
+  isPlaceholderDeleteReason,
   isStaleCandidateDoc,
   markSessionPendingDream,
   runDreamCycle,
@@ -51,9 +56,15 @@ import {
   selectHighSignalV1Rows,
   type V1MemoryRow,
 } from './migrateV1';
-import { MemoryV2Service } from './service';
+import {
+  decideDreamRun,
+  formatBoundedMemoryReadContent,
+  IDLE_DREAM_DAILY_CAP,
+  MEMORY_READ_MAX_CHARS,
+  MemoryV2Service,
+} from './service';
 import { searchSessionTranscripts } from './sessionSearch';
-import { computeRecencyMultiplier, MemoryV2Store } from './store';
+import { computeRecencyMultiplier, MemoryV2Store, sanitizeMemoryKeywords } from './store';
 
 const tempDirs: string[] = [];
 
@@ -302,10 +313,176 @@ describe('Two-Phase Dreaming & Undoable Diff', () => {
     expect(restored?.body).toContain('Redis SETNX');
     store.close();
   });
+
+  it('Stage 2 失败未消费的 Stage 1 信号在会话再次增量提取后仍会送进整合，不被覆盖丢失', async () => {
+    const dir = makeTempDir();
+    const store = new MemoryV2Store(dir);
+    const transcripts: Record<string, { role: 'user'; text: string; entryId: string }[]> = {
+      'long.jsonl': [{ role: 'user', text: '记住：发版前先跑 pnpm release:check', entryId: 'e1' }],
+    };
+    const readTranscript = async (file: string) => transcripts[file] ?? [];
+    const stage1Outputs = ['- 发版前先跑 pnpm release:check', '- 生产区固定在 ap-northeast-1'];
+    let stage1Calls = 0;
+    const consolidatePrompts: string[] = [];
+    let consolidateOk = false;
+    const complete: Complete = async (sys, user) => {
+      if (sys === DREAM_STAGE1_SYSTEM_PROMPT) {
+        const raw = stage1Outputs[stage1Calls++];
+        return JSON.stringify({
+          noop: false,
+          rollout_summary: `第 ${stage1Calls} 段`,
+          raw_memory: raw,
+        });
+      }
+      consolidatePrompts.push(user);
+      return consolidateOk ? JSON.stringify({ summary: 'ok', operations: [] }) : 'not json';
+    };
+
+    markSessionPendingDream(store, {
+      sessionId: 'long',
+      spaceId: 'proj:demo',
+      sessionFile: 'long.jsonl',
+      lastEntryId: 'e1',
+    });
+    await runDreamCycle(store, readTranscript, complete);
+
+    transcripts['long.jsonl'].push({
+      role: 'user',
+      text: '另外生产区固定在 ap-northeast-1',
+      entryId: 'e2',
+    });
+    markSessionPendingDream(store, {
+      sessionId: 'long',
+      spaceId: 'proj:demo',
+      sessionFile: 'long.jsonl',
+      lastEntryId: 'e2',
+    });
+    consolidateOk = true;
+    await runDreamCycle(store, readTranscript, complete);
+
+    expect(stage1Calls).toBe(2);
+    const last = consolidatePrompts.at(-1) ?? '';
+    expect(last).toContain('pnpm release:check');
+    expect(last).toContain('ap-northeast-1');
+
+    const third = await runDreamCycle(store, readTranscript, complete);
+    expect(third.stage2Applied).toBe(0);
+    expect(consolidatePrompts).toHaveLength(2);
+    store.close();
+  });
+
+  it('Stage 1 等模型期间会话被再次标记待整理，新内容在下一轮仍会被提取并与上一段信号一起整合', async () => {
+    const dir = makeTempDir();
+    const store = new MemoryV2Store(dir);
+    const transcript = [
+      { role: 'user' as const, text: '记住：数据库迁移只在周二窗口执行', entryId: 'a1' },
+    ];
+    const readTranscript = async () => [...transcript];
+    const stage1Prompts: string[] = [];
+    const consolidatePrompts: string[] = [];
+    const complete: Complete = async (sys, user) => {
+      if (sys === DREAM_STAGE1_SYSTEM_PROMPT) {
+        stage1Prompts.push(user);
+        if (stage1Prompts.length === 1) {
+          transcript.push({ role: 'user', text: '另外灰度比例上限是 5%', entryId: 'a2' });
+          markSessionPendingDream(store, {
+            sessionId: 'mid',
+            spaceId: 'proj:demo',
+            sessionFile: 'mid.jsonl',
+            lastEntryId: 'a2',
+          });
+          return JSON.stringify({
+            noop: false,
+            rollout_summary: '迁移窗口',
+            raw_memory: '- 数据库迁移只在周二窗口执行',
+          });
+        }
+        return JSON.stringify({
+          noop: false,
+          rollout_summary: '灰度上限',
+          raw_memory: '- 灰度比例上限是 5%',
+        });
+      }
+      consolidatePrompts.push(user);
+      return JSON.stringify({ summary: 'ok', operations: [] });
+    };
+
+    markSessionPendingDream(store, {
+      sessionId: 'mid',
+      spaceId: 'proj:demo',
+      sessionFile: 'mid.jsonl',
+      lastEntryId: 'a1',
+    });
+    await runDreamCycle(store, readTranscript, complete);
+    await runDreamCycle(store, readTranscript, complete);
+
+    expect(stage1Prompts).toHaveLength(2);
+    expect(stage1Prompts[1]).toContain('灰度比例上限是 5%');
+    expect(stage1Prompts[1]).not.toContain('周二窗口');
+    const lastConsolidated = consolidatePrompts.at(-1) ?? '';
+    expect(lastConsolidated).toContain('数据库迁移只在周二窗口执行');
+    expect(lastConsolidated).toContain('灰度比例上限是 5%');
+
+    const third = await runDreamCycle(store, readTranscript, complete);
+    expect(third.sessionsScanned).toBe(0);
+    expect(stage1Prompts).toHaveLength(2);
+    store.close();
+  });
+
+  it('生产调用不带 lastEntryId：Stage 1 等模型期间的重新标记同样保留待整理，新内容下一轮仍会被提取', async () => {
+    const dir = makeTempDir();
+    const store = new MemoryV2Store(dir);
+    const transcript = [
+      { role: 'user' as const, text: '记住：数据库迁移只在周二窗口执行', entryId: 'a1' },
+    ];
+    const readTranscript = async () => [...transcript];
+    const mark = () =>
+      markSessionPendingDream(store, {
+        sessionId: 'mid',
+        spaceId: 'proj:demo',
+        sessionFile: 'mid.jsonl',
+      });
+    const stage1Prompts: string[] = [];
+    const consolidatePrompts: string[] = [];
+    const complete: Complete = async (sys, user) => {
+      if (sys === DREAM_STAGE1_SYSTEM_PROMPT) {
+        stage1Prompts.push(user);
+        if (stage1Prompts.length === 1) {
+          await new Promise((r) => setTimeout(r, 5));
+          transcript.push({ role: 'user', text: '另外灰度比例上限是 5%', entryId: 'a2' });
+          mark();
+          return JSON.stringify({
+            noop: false,
+            rollout_summary: '迁移窗口',
+            raw_memory: '- 数据库迁移只在周二窗口执行',
+          });
+        }
+        return JSON.stringify({
+          noop: false,
+          rollout_summary: '灰度上限',
+          raw_memory: '- 灰度比例上限是 5%',
+        });
+      }
+      consolidatePrompts.push(user);
+      return JSON.stringify({ summary: 'ok', operations: [] });
+    };
+
+    mark();
+    await runDreamCycle(store, readTranscript, complete);
+    await runDreamCycle(store, readTranscript, complete);
+
+    expect(stage1Prompts).toHaveLength(2);
+    expect(stage1Prompts[1]).toContain('灰度比例上限是 5%');
+    expect(stage1Prompts[1]).not.toContain('周二窗口');
+    const lastConsolidated = consolidatePrompts.at(-1) ?? '';
+    expect(lastConsolidated).toContain('数据库迁移只在周二窗口执行');
+    expect(lastConsolidated).toContain('灰度比例上限是 5%');
+    store.close();
+  });
 });
 
 describe('L2 sessionSearch & v1→v2 Migration', () => {
-  it('sessionSearch 只读扫描 .jsonl 并跳过注入记忆块', () => {
+  it('sessionSearch 只读扫描 .jsonl 并跳过注入记忆块', async () => {
     const dir = makeTempDir();
     const sessFile = path.join(dir, 'demo-session.jsonl');
     fs.writeFileSync(
@@ -329,13 +506,138 @@ describe('L2 sessionSearch & v1→v2 Migration', () => {
       'utf8'
     );
 
-    const hits = searchSessionTranscripts({
+    const { hits } = await searchSessionTranscripts({
       sessionsDir: dir,
       query: '公证 Apple ID 密码过期',
     });
     expect(hits.length).toBeGreaterThan(0);
     expect(hits[0].snippet).toContain('Apple ID');
     expect(hits[0].snippet).not.toContain('不要搜到我');
+  });
+
+  const msgLine = (id: string, text: string) =>
+    JSON.stringify({ id, type: 'message', message: { role: 'user', content: text } });
+
+  it('sessionSearch 流式读取 >1.5MB 的大会话，命中在文件末尾也能找到', async () => {
+    const dir = makeTempDir();
+    const filler = msgLine('pad', `无关填充内容 ${'x'.repeat(2_000)}`);
+    const lines = Array.from({ length: 1_000 }, () => filler);
+    lines.push(msgLine('tail', '末尾才出现的 notarytool 超时错误码 7000'));
+    const file = path.join(dir, 'big.jsonl');
+    fs.writeFileSync(file, lines.join('\n'), 'utf8');
+    expect(fs.statSync(file).size).toBeGreaterThan(1_500_000);
+
+    const res = await searchSessionTranscripts({ sessionsDir: dir, query: 'notarytool 7000' });
+    expect(res.truncated).toBe(false);
+    expect(res.hits.map((h) => h.entryId)).toEqual(['tail']);
+  });
+
+  it('sessionSearch 空目录与不存在的目录返回空结果不抛错', async () => {
+    const dir = makeTempDir();
+    await expect(
+      searchSessionTranscripts({ sessionsDir: dir, query: 'anything' })
+    ).resolves.toEqual({ hits: [], truncated: false });
+    await expect(
+      searchSessionTranscripts({ sessionsDir: path.join(dir, 'missing'), query: 'anything' })
+    ).resolves.toEqual({ hits: [], truncated: false });
+  });
+
+  it('sessionSearch 预算耗尽时停止并返回较新会话的部分结果', async () => {
+    const dir = makeTempDir();
+    const older = path.join(dir, 'older.jsonl');
+    const newer = path.join(dir, 'newer.jsonl');
+    fs.writeFileSync(older, msgLine('old', 'deploy rollback 旧会话'), 'utf8');
+    fs.writeFileSync(newer, msgLine('new', 'deploy rollback 新会话'), 'utf8');
+    const now = Date.now() / 1000;
+    fs.utimesSync(older, now - 3_600, now - 3_600);
+    fs.utimesSync(newer, now, now);
+
+    const full = await searchSessionTranscripts({ sessionsDir: dir, query: 'deploy rollback' });
+    expect(full.hits.map((h) => h.entryId).sort()).toEqual(['new', 'old']);
+    expect(full.truncated).toBe(false);
+
+    const partial = await searchSessionTranscripts({
+      sessionsDir: dir,
+      query: 'deploy rollback',
+      budget: { maxBytes: 1 },
+    });
+    expect(partial.hits.map((h) => h.entryId)).toEqual(['new']);
+    expect(partial.truncated).toBe(true);
+  });
+
+  it('模型侧 session_search 只看当前项目已登记的会话，看不到其它项目', async () => {
+    const root = makeTempDir('enso-svc-scope-');
+    const sessionsDir = makeTempDir('enso-svc-scope-sessions-');
+    const service = new MemoryV2Service({
+      memoryRoot: () => root,
+      sessionsDir: () => sessionsDir,
+      llmResolver: async () => null,
+      transcriptReader: async () => [],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+    });
+    for (const projectId of ['alpha', 'beta']) {
+      const sessionFile = path.join(sessionsDir, projectId, `${projectId}-s.jsonl`);
+      fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
+      fs.writeFileSync(sessionFile, msgLine(`e-${projectId}`, `kafka 消费积压 ${projectId}`));
+      await service.scheduleSessionDream({ sessionId: `${projectId}-s`, sessionFile, projectId });
+    }
+    // 未登记到任何 space 的游离会话也不可见
+    fs.writeFileSync(path.join(sessionsDir, 'stray.jsonl'), msgLine('e-stray', 'kafka 消费积压'));
+
+    const res = (await service.invokeTool(
+      'session_search',
+      { query: 'kafka 消费积压' },
+      { projectId: 'alpha' }
+    )) as { hits: { sessionId: string; projectId: string | null }[] };
+    expect(res.hits.map((h) => [h.sessionId, h.projectId])).toEqual([['alpha-s', 'alpha']]);
+
+    const noScope = (await service.invokeTool(
+      'session_search',
+      { query: 'kafka 消费积压' },
+      null
+    )) as {
+      hits: unknown[];
+    };
+    expect(noScope.hits).toEqual([]);
+    service.close();
+  });
+
+  it('Dream 的 session_search 在空间没有登记会话时不回退扫描其它项目', async () => {
+    const dir = makeTempDir();
+    const sessionsDir = makeTempDir('enso-dream-scope-sessions-');
+    const store = new MemoryV2Store(dir);
+    // 只有记忆、没有登记会话的空间（如 v1 迁移来的项目）也会被深度 Dream 审计
+    store.writeDoc({
+      spaceId: 'proj:alpha',
+      relPath: 'experiences/kafka.md',
+      title: 'kafka',
+      body: 'kafka 消费积压排查',
+      source: 'observed',
+      allowResurrect: true,
+    });
+    const other = path.join(sessionsDir, 'beta', 'beta-s.jsonl');
+    fs.mkdirSync(path.dirname(other), { recursive: true });
+    fs.writeFileSync(other, msgLine('e-beta', 'kafka 消费积压 beta 项目私有细节'));
+
+    let turn = 0;
+    let searchOutput = '';
+    const mockComplete: Complete = async (_sys, user) => {
+      turn += 1;
+      if (turn === 1) {
+        return JSON.stringify({ actions: [{ action: 'session_search', query: 'kafka 消费积压' }] });
+      }
+      searchOutput = user;
+      return JSON.stringify({ action: 'finish', summary: 'done' });
+    };
+
+    await runAgenticDream(store, 'proj:alpha', mockComplete, {
+      sessionsDir,
+      allowWithoutSignals: true,
+    });
+    expect(searchOutput).toContain('No session matches');
+    expect(searchOutput).not.toContain('beta 项目私有细节');
+    store.close();
   });
 
   it('migrateV1ToV2 自动备份旧 memory.db、只迁 active+latest 并写入可撤回 Diff', async () => {
@@ -1213,6 +1515,745 @@ describe('L2 sessionSearch & v1→v2 Migration', () => {
     expect(active.lastActiveAt).toBeTruthy();
     expect((active.activityScore ?? 0) > (spaces[2].activityScore ?? 0)).toBe(true);
     store.close();
+  });
+
+  it('Stage 2 拦截模型输出的占位/不执行 delete，防止误删已有记忆', async () => {
+    expect(isPlaceholderDeleteReason('占位：本操作不执行，仅示意——本次保留不删')).toBe(true);
+    expect(isPlaceholderDeleteReason('placeholder dry-run do not delete')).toBe(true);
+    expect(isPlaceholderDeleteReason('superseded by newer architecture decision')).toBe(false);
+
+    const dir = makeTempDir('enso-placeholder-del-');
+    const store = new MemoryV2Store(dir);
+    store.writeDoc({
+      spaceId: 'proj:safe',
+      relPath: 'decisions/v1-decisions.md',
+      title: '历史决策汇总',
+      body: '重要历史决策内容',
+      source: 'migrated',
+      allowResurrect: true,
+    });
+    store.db
+      .prepare(
+        `INSERT INTO session_cursors
+         (session_id, space_id, session_file, stage1_status, rollout_summary, raw_memory, consumed_in_s2, updated_at)
+         VALUES ('s-guard', 'proj:safe', '/tmp/s.jsonl', 'done', '新增部署策略', '- 按需部署', 0, ?)`
+      )
+      .run(new Date().toISOString());
+
+    const res = await runDreamStage2(store, 'proj:safe', async () =>
+      JSON.stringify({
+        summary: '更新部署策略',
+        operations: [
+          {
+            op: 'delete',
+            path: 'decisions/v1-decisions.md',
+            reason: '占位：本操作不执行，仅示意——本次保留不删。',
+          },
+          {
+            op: 'upsert',
+            path: 'decisions/deploy.md',
+            title: '按需部署',
+            abstract: '改为按需触发',
+            body: '部署改为按需触发。',
+            reason: '新决策',
+          },
+        ],
+      })
+    );
+
+    expect(res.applied).toBe(1);
+    // 占位 delete 被安全拦截，原文件完好无损
+    expect(store.readDoc('proj:safe', 'decisions/v1-decisions.md')).not.toBeNull();
+    const deployDoc = store.readDoc('proj:safe', 'decisions/deploy.md');
+    expect(deployDoc).not.toBeNull();
+    // 血缘来源自动带出 session_cursors 提炼摘要
+    expect(deployDoc?.derivedSessions).toEqual([
+      expect.objectContaining({
+        sessionId: 's-guard',
+        rolloutSummary: '新增部署策略',
+      }),
+    ]);
+    store.close();
+  });
+
+  it('sanitizeMemoryKeywords 过滤截断碎片与停用词并保留双语有效缩写，writeDoc 自动清洗', () => {
+    expect(
+      sanitizeMemoryKeywords([
+        'di',
+        'to',
+        'a',
+        '好',
+        '42',
+        '---',
+        'PR',
+        'pr',
+        'UI',
+        'Go',
+        'v2',
+        'FTS5',
+        '会话锁',
+        '2026',
+      ])
+    ).toEqual(['PR', 'UI', 'Go', 'v2', 'FTS5', '会话锁', '2026']);
+
+    const dir = makeTempDir('enso-kw-clean-');
+    const store = new MemoryV2Store(dir);
+    const res = store.writeDoc({
+      spaceId: 'global',
+      relPath: 'profile.md',
+      title: '用户画像',
+      keywords: ['di', 'x', 'PR', '沟通风格', 'pr', 'UI'],
+      body: '回答简洁，中文为主。',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+    expect(res.status).toBe('written');
+    if (res.status === 'written') {
+      expect(res.doc.keywords).toEqual(['PR', '沟通风格', 'UI']);
+    }
+    store.close();
+  });
+
+  it('memory_read 对超长历史汇总做安全截断并附带章节大纲，短文档与 store.readDoc 保持原样', async () => {
+    const sections = Array.from(
+      { length: 25 },
+      (_, i) => `## 历史决策 ${i + 1}\n${'详细背景与架构权衡记录。'.repeat(28)}`
+    ).join('\n\n');
+    expect(sections.length).toBeGreaterThan(MEMORY_READ_MAX_CHARS);
+
+    const bounded = formatBoundedMemoryReadContent(sections);
+    expect(bounded.truncated).toBe(true);
+    expect(bounded.totalChars).toBe(sections.length);
+    expect(bounded.content.length).toBeLessThanOrEqual(MEMORY_READ_MAX_CHARS);
+    expect(bounded.content).toContain('truncated:');
+    expect(bounded.content).toContain('历史决策 1');
+    expect(bounded.headings?.length).toBeGreaterThan(10);
+
+    const dir = makeTempDir('enso-read-bound-');
+    const svc = new MemoryV2Service({
+      memoryRoot: () => dir,
+      sessionsDir: () => path.join(dir, 'sessions'),
+      llmResolver: async () => null,
+      transcriptReader: async () => [],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+    });
+    svc.getStore().writeDoc({
+      spaceId: 'proj:big',
+      relPath: 'decisions/v1-decisions.md',
+      title: '历史决策汇总',
+      body: sections,
+      source: 'migrated',
+      allowResurrect: true,
+    });
+    svc.getStore().writeDoc({
+      spaceId: 'proj:big',
+      relPath: 'decisions/short.md',
+      title: '短决策',
+      body: '保持极简。',
+      source: 'observed',
+      allowResurrect: true,
+    });
+
+    const bigRes = (await svc.invokeTool(
+      'read',
+      { path: 'decisions/v1-decisions.md' },
+      { projectId: 'big' }
+    )) as {
+      found: boolean;
+      truncated?: boolean;
+      totalChars?: number;
+      content: string;
+      headings?: string[];
+    };
+    expect(bigRes.found).toBe(true);
+    expect(bigRes.truncated).toBe(true);
+    expect(bigRes.totalChars).toBe(sections.length);
+    expect(bigRes.content.length).toBeLessThanOrEqual(MEMORY_READ_MAX_CHARS);
+    expect(bigRes.headings?.length).toBeGreaterThan(0);
+
+    // 底层 store.readDoc 仍保留完整内容，确保设置页编辑与 Dream 不丢数据
+    expect(svc.getStore().readDoc('proj:big', 'decisions/v1-decisions.md')?.body.length).toBe(
+      sections.length
+    );
+
+    const shortRes = (await svc.invokeTool(
+      'read',
+      { path: 'decisions/short.md' },
+      { projectId: 'big' }
+    )) as { found: boolean; truncated?: boolean; content: string };
+    expect(shortRes.found).toBe(true);
+    expect(shortRes.truncated).toBeUndefined();
+    expect(shortRes.content).toBe('保持极简。');
+    svc.close();
+  });
+
+  it('memory_read 截断不切开 UTF-16 代理对（emoji / CJK 扩展 B）', () => {
+    const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    for (const body of ['😀'.repeat(4000), `x${'😀'.repeat(4000)}`, `x${'𠀀'.repeat(4000)}`]) {
+      const bounded = formatBoundedMemoryReadContent(body);
+      expect(bounded.truncated).toBe(true);
+      expect(bounded.content).not.toMatch(loneSurrogate);
+    }
+  });
+
+  it('memory_read 截断结果在章节标题超长时仍守住上限', () => {
+    const body = Array.from(
+      { length: 20 },
+      (_, i) => `## ${`超长章节标题${i}`.repeat(60)}\n${'正文内容。'.repeat(60)}`
+    ).join('\n\n');
+    const bounded = formatBoundedMemoryReadContent(body);
+    expect(bounded.truncated).toBe(true);
+    expect(bounded.content.length).toBeLessThanOrEqual(MEMORY_READ_MAX_CHARS);
+    expect(JSON.stringify(bounded).length).toBeLessThan(MEMORY_READ_MAX_CHARS * 1.5);
+  });
+
+  it('memory_read 章节大纲不把代码块里的 ## 注释当成标题', () => {
+    const body = [
+      '## 安装',
+      '```bash',
+      '## install deps',
+      'pnpm install',
+      '```',
+      '~~~',
+      '### not a heading either',
+      '~~~',
+      '## 发布',
+      '发布流程说明。'.repeat(1200),
+    ].join('\n');
+    const bounded = formatBoundedMemoryReadContent(body);
+    expect(bounded.truncated).toBe(true);
+    expect(bounded.headings).toEqual(['安装', '发布']);
+  });
+
+  it('memory_search 与 recallForDispatch 自动累计 Top-3 命中次数，UI searchDocs 保持只读不刷热度', async () => {
+    const dir = makeTempDir('enso-search-usage-');
+    const svc = new MemoryV2Service({
+      memoryRoot: () => dir,
+      sessionsDir: () => path.join(dir, 'sessions'),
+      llmResolver: async () => null,
+      transcriptReader: async () => [],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+    });
+
+    for (let i = 1; i <= 5; i++) {
+      svc.getStore().writeDoc({
+        spaceId: 'proj:hits',
+        relPath: `decisions/cosmos-${i}.md`,
+        title: `Cosmos 阻尼调参 ${i}`,
+        keywords: ['Cosmos', '阻尼', 'graph'],
+        body: `Cosmos 图谱粒子阻尼方案 ${i}，避免向中心塌缩。`,
+        source: 'observed',
+        allowResurrect: true,
+      });
+    }
+
+    // 1. 设置页 UI 搜索不刷 usageCount
+    const uiHits = svc.searchDocs('Cosmos 阻尼', ['proj:hits'], 5);
+    expect(uiHits.length).toBe(5);
+    expect(
+      svc
+        .getStore()
+        .listDocs('proj:hits')
+        .every((d) => d.usageCount === 0 && d.lastUsedAt === null)
+    ).toBe(true);
+
+    // 2. Agent memory_search 仅对 Top-3 累加命中
+    const searchRes = (await svc.invokeTool(
+      'search',
+      { query: 'Cosmos 阻尼', limit: 5 },
+      { projectId: 'hits' }
+    )) as { hits: Array<{ id: string }>; total: number };
+    expect(searchRes.total).toBe(5);
+    const top3Ids = new Set(searchRes.hits.slice(0, 3).map((h) => h.id));
+    for (const d of svc.getStore().listDocs('proj:hits')) {
+      expect(d.usageCount).toBe(top3Ids.has(d.id) ? 1 : 0);
+      expect(Boolean(d.lastUsedAt)).toBe(top3Ids.has(d.id));
+    }
+
+    // 3. 秘书派发召回也累加命中
+    const dispatchHits = svc.recallForDispatch({
+      query: 'Cosmos 阻尼',
+      spaceIds: ['proj:hits'],
+      limit: 2,
+    });
+    expect(dispatchHits.length).toBe(2);
+    const totalUsage = svc
+      .getStore()
+      .listDocs('proj:hits')
+      .reduce((sum, d) => sum + d.usageCount, 0);
+    expect(totalUsage).toBe(5);
+    svc.close();
+  });
+
+  it('目录标记超大聚合文件 [LARGE_AGGREGATE] 且 Stage1/Stage2 提示词包含去噪与防滚雪球约束', () => {
+    const dir = makeTempDir('enso-large-catalog-');
+    const store = new MemoryV2Store(dir);
+    store.writeDoc({
+      spaceId: 'proj:cat',
+      relPath: 'decisions/v1-decisions.md',
+      title: '历史决策汇总',
+      body: '历史条目内容。'.repeat(Math.ceil((DREAM_LARGE_AGGREGATE_CHARS + 500) / 7)),
+      source: 'migrated',
+      allowResurrect: true,
+    });
+    const catalog = formatBoundedWorkspaceCatalog(store.listDocs('proj:cat'));
+    expect(catalog).toContain('[LARGE_AGGREGATE:');
+    expect(DREAM_STAGE1_SYSTEM_PROMPT).toContain('single-PR');
+    expect(DREAM_STAGE2_SYSTEM_PROMPT).toContain('NO SNOWBALLING');
+    expect(DREAM_STAGE2_SYSTEM_PROMPT).toContain('[LARGE_AGGREGATE');
+    expect(DREAM_STAGE2_SYSTEM_PROMPT).toContain('[[target/file.md]]');
+    store.close();
+  });
+
+  it('深度整理 memory_read 支持 offset 分段翻页读完 10k 长文，且每页不超工具截断上限', () => {
+    const body = Array.from(
+      { length: 30 },
+      (_, i) => `## 专题 ${i + 1}\n${'详细记录背景、原因与验证结论。'.repeat(18)}`
+    ).join('\n\n');
+    expect(body.length).toBeGreaterThan(DREAM_LARGE_AGGREGATE_CHARS);
+
+    const doc = {
+      relPath: 'decisions/v1-decisions.md',
+      title: '历史决策汇总',
+      abstract: 'v1 迁移汇总',
+      keywords: ['v1', '决策'],
+      source: 'migrated' as const,
+      usageCount: 0,
+      body,
+    };
+
+    const page1 = formatAgenticMemoryReadChunk(doc, 0);
+    expect(page1).toContain(`[LARGE_AGGREGATE: ${body.length} chars]`);
+    expect(page1).toContain('headings: 专题 1 | 专题 2');
+    expect(page1).toContain('hasMore=true');
+    expect(page1.length).toBeLessThan(3_200);
+
+    // 沿 nextOffset 翻页，应能完整覆盖至 EOF，且不会无限循环
+    let offset = 0;
+    let pages = 0;
+    let lastChunk = '';
+    while (pages < 20) {
+      lastChunk = formatAgenticMemoryReadChunk(doc, offset, AGENTIC_MEMORY_READ_CHUNK_CHARS);
+      pages += 1;
+      expect(lastChunk.length).toBeLessThan(3_200);
+      const nextMatch = lastChunk.match(/nextOffset=(\d+)/);
+      if (!nextMatch) break;
+      const nextOffset = Number(nextMatch[1]);
+      expect(nextOffset).toBeGreaterThan(offset);
+      offset = nextOffset;
+    }
+    expect(pages).toBeGreaterThanOrEqual(3);
+    expect(lastChunk).toContain('| EOF]');
+    expect(lastChunk).toContain('专题 30');
+  });
+
+  it('深度整理 memory_read 头部元数据很长时，翻页标记仍落在工具截断上限之内', () => {
+    const body = Array.from(
+      { length: 20 },
+      (_, i) => `## ${`迁移专题标题${i}`.repeat(4)}\n${'详细记录背景、原因与验证结论。'.repeat(30)}`
+    ).join('\n\n');
+    const doc = {
+      relPath: 'decisions/v1-decisions.md',
+      title: '历史决策汇总'.repeat(25),
+      abstract: '迁移自 v1 的历史决策大合集'.repeat(12),
+      keywords: Array.from({ length: 8 }, (_, i) => `legacy-keyword-${i}-${'x'.repeat(20)}`),
+      source: 'migrated' as const,
+      usageCount: 0,
+      body,
+    };
+    for (const offset of [0, 3000]) {
+      const page = formatAgenticMemoryReadChunk(doc, offset);
+      expect(page.length).toBeLessThan(3_200);
+      expect(page).toMatch(/nextOffset=\d+/);
+    }
+
+    // 短文快路径同样不能让正文尾部被工具截断吞掉
+    const shortDoc = { ...doc, body: '短正文。'.repeat(550) };
+    const shortPage = formatAgenticMemoryReadChunk(shortDoc, 0);
+    expect(shortPage.length).toBeLessThan(3_200);
+    expect(shortPage).toMatch(/短正文。$|nextOffset=\d+/);
+  });
+
+  it('深度整理 memory_read 翻页不切开 UTF-16 代理对', () => {
+    const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    const body = `x${'😀'.repeat(5000)}`;
+    const doc = {
+      relPath: 'decisions/emoji.md',
+      title: 'emoji',
+      abstract: 'emoji',
+      keywords: ['emoji'],
+      source: 'migrated' as const,
+      usageCount: 0,
+      body,
+    };
+    let offset = 0;
+    let seen = '';
+    for (let pages = 0; pages < 20; pages++) {
+      const page = formatAgenticMemoryReadChunk(doc, offset);
+      expect(page).not.toMatch(loneSurrogate);
+      const chunk = page.slice(page.indexOf('\n\n') + 2, page.lastIndexOf('\n\n[CHUNK'));
+      seen += chunk;
+      const next = page.match(/nextOffset=(\d+)/);
+      if (!next) break;
+      offset = Number(next[1]);
+    }
+    expect(seen).toBe(body);
+  });
+
+  it('runDreamNow({ mode: deep, spaceId }) 仅定向整理指定空间，支持分页读大文件并放宽拆解新建配额', async () => {
+    const dir = makeTempDir('enso-target-space-deep-');
+    const hugeBody = Array.from(
+      { length: 24 },
+      (_, i) => `## 旧决策 ${i + 1}\n${'这是历史迁移的大段记录文本内容。'.repeat(18)}`
+    ).join('\n\n');
+
+    let step = 0;
+    const seenPrompts: string[] = [];
+    const svc = new MemoryV2Service({
+      memoryRoot: () => dir,
+      sessionsDir: () => path.join(dir, 'sessions'),
+      llmResolver: async () => async (_sys, user) => {
+        seenPrompts.push(user);
+        step += 1;
+        if (step === 1) {
+          return JSON.stringify({
+            action: 'memory_read',
+            path: 'decisions/v1-decisions.md',
+            offset: 0,
+          });
+        }
+        if (step === 2) {
+          const nextMatch = user.match(/nextOffset=(\d+)/);
+          const nextOffset = nextMatch ? Number(nextMatch[1]) : 2400;
+          return JSON.stringify({
+            action: 'memory_read',
+            path: 'decisions/v1-decisions.md',
+            offset: nextOffset,
+          });
+        }
+        if (step === 3) {
+          // 含 LARGE_AGGREGATE 的定向空间单轮允许拆出 3 篇新专题（超过默认 2 篇）
+          return JSON.stringify({
+            actions: [
+              {
+                action: 'memory_write',
+                path: 'decisions/topic-a.md',
+                title: '专题 A',
+                abstract: '拆出专题 A',
+                body: '从 v1 拆出的专题 A，关联 [[decisions/topic-b.md]]。',
+                reason: '拆分巨型汇总',
+              },
+              {
+                action: 'memory_write',
+                path: 'decisions/topic-b.md',
+                title: '专题 B',
+                abstract: '拆出专题 B',
+                body: '从 v1 拆出的专题 B。',
+                reason: '拆分巨型汇总',
+              },
+              {
+                action: 'memory_write',
+                path: 'decisions/topic-c.md',
+                title: '专题 C',
+                abstract: '拆出专题 C',
+                body: '从 v1 拆出的专题 C。',
+                reason: '拆分巨型汇总',
+              },
+            ],
+          });
+        }
+        return JSON.stringify({ action: 'finish', summary: '已定向拆解 3 个专题' });
+      },
+      transcriptReader: async () => [],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+    });
+
+    // 其他更大的空间（按默认排序本会排在前面）
+    for (let s = 1; s <= 4; s++) {
+      for (let d = 1; d <= 5; d++) {
+        svc.getStore().writeDoc({
+          spaceId: `proj:other-${s}`,
+          relPath: `experiences/doc-${d}.md`,
+          title: `其他空间 ${s}-${d}`,
+          body: '不应被定向整理触碰',
+          source: 'observed',
+          allowResurrect: true,
+        });
+      }
+    }
+    // 目标空间：含 1 篇超大 v1 聚合
+    svc.getStore().writeDoc({
+      spaceId: 'proj:target',
+      relPath: 'decisions/v1-decisions.md',
+      title: '历史决策汇总',
+      body: hugeBody,
+      source: 'migrated',
+      allowResurrect: true,
+    });
+
+    const res = await svc.runDreamNow({ mode: 'deep', spaceId: 'proj:target' });
+    expect(res.ok).toBe(true);
+    expect(res.stage2Applied).toBe(3);
+    // 只处理了 proj:target，绝不碰其他空间
+    expect(seenPrompts[0]).toContain('SPACE: proj:target');
+    expect(seenPrompts.some((p) => p.includes('SPACE: proj:other-'))).toBe(false);
+    // 第二页工具回包包含翻页后的 CHUNK
+    expect(seenPrompts[1]).toContain('hasMore=true, nextOffset=');
+    expect(seenPrompts[2]).toContain('[CHUNK ');
+    expect(svc.getStore().readDoc('proj:target', 'decisions/topic-c.md')).not.toBeNull();
+    svc.close();
+  });
+
+  it('Stage2 输出示例不硬编码目录外的 Wiki 链接，防止模型照抄出悬空链接', () => {
+    const example = JSON.parse(
+      DREAM_STAGE2_SYSTEM_PROMPT.slice(DREAM_STAGE2_SYSTEM_PROMPT.indexOf('{\n  "summary"'))
+    ) as { operations: { path: string; body: string }[] };
+    const examplePaths = new Set(example.operations.map((op) => op.path));
+    for (const op of example.operations) {
+      for (const link of extractWikiLinks(op.body, op.path)) {
+        expect(examplePaths).toContain(link);
+      }
+    }
+  });
+});
+
+describe('Dream 触发：门槛判定、空闲定时检查与并发去重', () => {
+  const HOUR = 3_600_000;
+  const base = { oldestPendingAt: null, lastDeepAt: null, deepEnabled: false, cooldownUntil: 0 };
+
+  it('decideDreamRun 在会话数与时间门槛的边界上精确判定', () => {
+    const now = Date.UTC(2026, 0, 10, 12);
+    const recent = now - HOUR;
+    expect(decideDreamRun({ ...base, pendingCount: 0, lastFastAt: now - 99 * HOUR, now })).toEqual({
+      kind: 'none',
+    });
+    expect(decideDreamRun({ ...base, pendingCount: 2, lastFastAt: recent, now })).toEqual({
+      kind: 'none',
+    });
+    expect(decideDreamRun({ ...base, pendingCount: 3, lastFastAt: recent, now })).toEqual({
+      kind: 'fast',
+    });
+    expect(
+      decideDreamRun({ ...base, pendingCount: 3, lastFastAt: recent, cooldownUntil: now + 1, now })
+    ).toEqual({ kind: 'none' });
+    expect(
+      decideDreamRun({ ...base, pendingCount: 3, lastFastAt: recent, cooldownUntil: now, now })
+    ).toEqual({ kind: 'fast' });
+    expect(
+      decideDreamRun({ ...base, pendingCount: 1, lastFastAt: now - 12 * HOUR + 1, now })
+    ).toEqual({ kind: 'none' });
+    expect(decideDreamRun({ ...base, pendingCount: 1, lastFastAt: now - 12 * HOUR, now })).toEqual({
+      kind: 'fast',
+    });
+    expect(
+      decideDreamRun({
+        ...base,
+        pendingCount: 1,
+        lastFastAt: null,
+        oldestPendingAt: now - 12 * HOUR,
+        now,
+      })
+    ).toEqual({ kind: 'fast' });
+    const deep = { ...base, deepEnabled: true, lastFastAt: recent, lastDeepAt: recent, now };
+    expect(decideDreamRun({ ...deep, pendingCount: 9 })).toEqual({ kind: 'fast' });
+    expect(decideDreamRun({ ...deep, pendingCount: 10 })).toEqual({ kind: 'deep' });
+    expect(decideDreamRun({ ...deep, pendingCount: 1, lastDeepAt: now - 24 * HOUR })).toEqual({
+      kind: 'deep',
+    });
+    expect(decideDreamRun({ ...deep, deepEnabled: false, pendingCount: 10 })).toEqual({
+      kind: 'fast',
+    });
+  });
+
+  function makeIdleService(enabled: { value: boolean }) {
+    const memoryRoot = makeTempDir('enso-idle-dream-');
+    const calls = { extract: 0, consolidate: 0 };
+    const svc = new MemoryV2Service({
+      memoryRoot: () => memoryRoot,
+      sessionsDir: () => memoryRoot,
+      llmResolver: async () => async (sys) => {
+        if (sys === DREAM_STAGE1_SYSTEM_PROMPT) {
+          calls.extract += 1;
+          return JSON.stringify({ noop: true, rollout_summary: '', raw_memory: '' });
+        }
+        calls.consolidate += 1;
+        return JSON.stringify({ summary: 'ok', operations: [] });
+      },
+      transcriptReader: async () => [{ role: 'user', text: '记住：构建一律走 pnpm build' }],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => enabled.value,
+    });
+    const markPending = (sessionId: string) =>
+      markSessionPendingDream(svc.getStore(), {
+        sessionId,
+        spaceId: 'proj:p1',
+        sessionFile: path.join(memoryRoot, `${sessionId}.jsonl`),
+        lastEntryId: 'e1',
+      });
+    return { svc, calls, markPending };
+  }
+
+  it('空闲检查：无待整理会话不调用模型；到门槛才整理；开关关闭时什么都不做', async () => {
+    const enabled = { value: true };
+    const { svc, calls, markPending } = makeIdleService(enabled);
+    const now = Date.now();
+    svc.getStore().setMeta('last_dream_at', new Date(now - 13 * HOUR).toISOString());
+
+    expect(await svc.runIdleDreamTick(now)).toBeNull();
+    expect(calls.extract).toBe(0);
+
+    markPending('s1');
+    enabled.value = false;
+    expect(await svc.runIdleDreamTick(now)).toBeNull();
+    expect(calls.extract).toBe(0);
+
+    enabled.value = true;
+    svc.getStore().setMeta('last_dream_at', new Date(now - 12 * HOUR + 60_000).toISOString());
+    expect(await svc.runIdleDreamTick(now)).toBeNull();
+    expect(calls.extract).toBe(0);
+
+    svc.getStore().setMeta('last_dream_at', new Date(now - 12 * HOUR).toISOString());
+    const res = await svc.runIdleDreamTick(now);
+    expect(res?.ok).toBe(true);
+    expect(res?.sessionsScanned).toBe(1);
+    expect(calls.extract).toBe(1);
+    expect(svc.getStats().pendingSessions).toBe(0);
+    svc.close();
+  });
+
+  it('空闲检查每个本地自然日最多自行整理 IDLE_DREAM_DAILY_CAP 次，次日重新计数', async () => {
+    const { svc, calls, markPending } = makeIdleService({ value: true });
+    const day1 = new Date(2026, 0, 10, 12).getTime();
+    const day2 = new Date(2026, 0, 11, 9).getTime();
+    svc.getStore().setMeta('last_dream_at', new Date(day1 - 13 * HOUR).toISOString());
+
+    const ran: boolean[] = [];
+    for (let i = 0; i <= IDLE_DREAM_DAILY_CAP; i++) {
+      markPending(`day1-${i}`);
+      ran.push((await svc.runIdleDreamTick(day1 + i * 60_000)) !== null);
+    }
+    expect(ran).toEqual([...Array(IDLE_DREAM_DAILY_CAP).fill(true), false]);
+    expect(calls.extract).toBe(IDLE_DREAM_DAILY_CAP);
+    expect(svc.getStats().pendingSessions).toBe(1);
+
+    expect(await svc.runIdleDreamTick(day2)).not.toBeNull();
+    expect(calls.extract).toBe(IDLE_DREAM_DAILY_CAP + 1);
+    expect(svc.getStats().pendingSessions).toBe(0);
+    svc.close();
+  });
+
+  it('空闲检查、会话结束与会中信号同时到达只跑一次整理，同一段内容不会重复整合', async () => {
+    const memoryRoot = makeTempDir('enso-concurrent-dream-');
+    const calls = { extract: 0, consolidate: 0 };
+    const signalsSeen: string[] = [];
+    const svc = new MemoryV2Service({
+      memoryRoot: () => memoryRoot,
+      sessionsDir: () => memoryRoot,
+      llmResolver: async () => async (sys, user) => {
+        if (sys === DREAM_STAGE1_SYSTEM_PROMPT) {
+          calls.extract += 1;
+          return JSON.stringify({
+            noop: false,
+            rollout_summary: '定下构建命令',
+            raw_memory: '- 构建一律走 pnpm build',
+          });
+        }
+        calls.consolidate += 1;
+        signalsSeen.push(user);
+        return JSON.stringify({
+          summary: 'ok',
+          operations: [
+            { op: 'upsert', path: 'rules/build.md', title: '构建命令', body: 'pnpm build' },
+          ],
+        });
+      },
+      transcriptReader: async () => [
+        { role: 'user', text: '记住：构建一律走 pnpm build', entryId: 'e1' },
+        { role: 'assistant', text: '好的', entryId: 'e2' },
+      ],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => true,
+    });
+    svc.getStore().setMeta('last_dream_at', new Date(Date.now() - 13 * HOUR).toISOString());
+    const payload = {
+      sessionId: 'long',
+      sessionFile: path.join(memoryRoot, 'long.jsonl'),
+      projectId: 'p1',
+    };
+    markSessionPendingDream(svc.getStore(), {
+      sessionId: 'long',
+      spaceId: 'proj:p1',
+      sessionFile: payload.sessionFile,
+    });
+
+    await Promise.all([
+      svc.runIdleDreamTick(),
+      svc.scheduleSessionDream({ ...payload, toEntryId: 'e2' }),
+      svc.scheduleSessionDream(payload),
+      svc.runDreamNow({ mode: 'fast' }),
+    ]);
+
+    expect(calls.extract).toBe(1);
+    expect(calls.consolidate).toBe(1);
+    expect(signalsSeen[0].match(/pnpm build/g)).toHaveLength(1);
+
+    await svc.scheduleSessionDream(payload);
+    await svc.runDreamNow({ mode: 'fast' });
+    expect(calls.extract).toBe(1);
+    expect(calls.consolidate).toBe(1);
+    expect(
+      svc
+        .getStore()
+        .listDocs('proj:p1')
+        .map((d) => d.relPath)
+    ).toEqual(['rules/build.md']);
+    svc.close();
+  });
+
+  it('自动整理一直失败时进入冷却：会中信号与会话结束不再次次调模型，冷却逐次翻倍，手动整理不受限', async () => {
+    const memoryRoot = makeTempDir('enso-dream-backoff-');
+    let modelCalls = 0;
+    const svc = new MemoryV2Service({
+      memoryRoot: () => memoryRoot,
+      sessionsDir: () => memoryRoot,
+      llmResolver: async () => async () => {
+        modelCalls += 1;
+        throw new Error('400 Bad Request');
+      },
+      transcriptReader: async () => [{ role: 'user', text: '记住：构建一律走 pnpm build' }],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => true,
+    });
+    // #799 场景：失败不推进 last_dream_at，12h 门槛一直成立
+    svc.getStore().setMeta('last_dream_at', new Date(Date.now() - 13 * HOUR).toISOString());
+    const payload = {
+      sessionId: 'busy',
+      sessionFile: path.join(memoryRoot, 'busy.jsonl'),
+      projectId: 'p1',
+    };
+    const settle = () => new Promise((r) => setTimeout(r, 0));
+
+    for (let i = 0; i < 5; i++) {
+      await svc.scheduleSessionDream(payload);
+      await settle();
+    }
+    expect(modelCalls).toBe(1);
+
+    const t0 = Date.now();
+    expect(await svc.runIdleDreamTick(t0 + 20 * 60_000)).toBeNull();
+    expect(modelCalls).toBe(1);
+
+    await expect(svc.runIdleDreamTick(t0 + 31 * 60_000)).rejects.toThrow('400');
+    expect(modelCalls).toBe(2);
+    expect(await svc.runIdleDreamTick(Date.now() + 31 * 60_000)).toBeNull();
+    expect(modelCalls).toBe(2);
+
+    await expect(svc.runDreamNow({ mode: 'fast' })).rejects.toThrow('400');
+    expect(modelCalls).toBe(3);
+    svc.close();
   });
 });
 

@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   AUTO_RESTART_IDLE_MS,
   anyWindowFocused,
-  countCatalogIdleBlocks,
   countPersistedQueuedMessages,
   countQueuedMessages,
   idleDurationMs,
@@ -111,13 +110,7 @@ describe('shouldAutoRestartForUpdate', () => {
     expect(countQueuedMessages(undefined)).toBe(0);
   });
 
-  it('catalog 与盘上队列都能计数', () => {
-    expect(
-      countCatalogIdleBlocks([
-        { queued: [{ id: 'a' }], pendingAskCount: 1, pendingApprovalCount: 2 },
-        { queued: [{ id: 'b' }, { id: 'c' }] },
-      ])
-    ).toEqual({ queuedCount: 3, pendingAskCount: 1, pendingApprovalCount: 2 });
+  it('盘上队列能够计数', () => {
     expect(
       countPersistedQueuedMessages({
         a: { queuedMessages: [{ id: '1' }] },

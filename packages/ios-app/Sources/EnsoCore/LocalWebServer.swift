@@ -496,13 +496,8 @@ public final class LocalWebServer: @unchecked Sendable {
         var candidate = webRoot.appendingPathComponent(rel)
         let fm = FileManager.default
         if !fm.fileExists(atPath: candidate.path) {
-            if !rel.contains(".") {
-                let htmlCandidate = webRoot.appendingPathComponent("\(rel).html")
-                if fm.fileExists(atPath: htmlCandidate.path) {
-                    candidate = htmlCandidate
-                } else {
-                    candidate = webRoot.appendingPathComponent("index.html")
-                }
+            if !rel.contains(".") || rel == "desk.html" {
+                candidate = webRoot.appendingPathComponent("index.html")
             } else {
                 sendResponse(status: 404, mime: "text/plain", body: Data("not found".utf8), keepAlive: keepAlive, leftover: leftover, on: conn)
                 return

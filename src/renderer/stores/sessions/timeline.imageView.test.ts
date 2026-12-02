@@ -17,15 +17,22 @@ const CALLS = {
   m: { id: 'm', name: 'mcp__srv__lookup', arguments: { q: 'x' } },
   w: { id: 'w', name: 'image_view', arguments: { path: '/Users/me/x.png' } },
   v: { id: 'v', name: 'image_view', arguments: { path: '/tmp/shot.png' } },
+  s: { id: 's', name: 'chrome_devtools.take_screenshot', arguments: { pageId: 2 } },
+  g: { id: 'g', name: 'ImageGen', arguments: { prompt: 'cat' } },
 };
 
 function turn(secretarySession: boolean, order: (keyof typeof CALLS)[], reply = true) {
   const calls = order.map((id) => CALLS[id]);
-  const results: Record<string, { content: unknown[]; isError?: boolean }> = {
+  const results: Record<
+    string,
+    { content: unknown[]; isError?: boolean; generatedImages?: string[] }
+  > = {
     b: { content: [{ type: 'text', text: 'a.txt' }] },
     m: { content: [{ type: 'text', text: 'ok' }] },
     v: { content: [{ type: 'text', text: facts }, png] },
     w: { content: [{ type: 'text', text: 'path is out of scope' }], isError: true },
+    s: { content: [png, { type: 'text', text: 'Took a screenshot.' }] },
+    g: { content: [{ type: 'text', text: 'saved' }, png], generatedImages: ['/tmp/cat.png'] },
   };
   return buildTimeline(
     [
@@ -58,6 +65,14 @@ describe('image_view 的图片进时间线', () => {
     expect(ok?.image).toMatchObject({ data: png.data, mimeType: png.mimeType });
     expect(refused).toMatchObject({ state: 'error', output: 'path is out of scope' });
     expect(refused?.image).toBeUndefined();
+  });
+
+  it('其它工具（如 MCP 截图）结果里的图片也进时间线；生成图已单独展示，不再重复带图', () => {
+    const [shot, gen] = tools(turn(false, ['s', 'g']));
+    expect(shot).toMatchObject({ name: 'chrome_devtools.take_screenshot', state: 'ok' });
+    expect(shot?.image).toMatchObject({ data: png.data, mimeType: png.mimeType });
+    expect(gen).toMatchObject({ name: 'ImageGen', generatedImages: ['/tmp/cat.png'] });
+    expect(gen?.image).toBeUndefined();
   });
 
   it('普通会话：都是工具行；完成后 bash、MCP 收进「已工作」组，看到的图留在组外', () => {

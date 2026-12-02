@@ -115,3 +115,40 @@ describe('运行中的图片 read', () => {
     expect(held).not.toContain('data-slot="read-image"');
   });
 });
+
+/** MCP 截图工具的结果：文字说明 + 图片字节，和 pi 归一化后的真实形状一致 */
+const screenshotTool = (state: 'running' | 'ok'): Extract<TimelineItem, { kind: 'tool' }> => ({
+  kind: 'tool',
+  key: 'tool-shot',
+  name: 'chrome_devtools.take_screenshot',
+  summary: 'take_screenshot',
+  output: "Took a screenshot of the current page's viewport.",
+  state,
+  edits: null,
+  writeContent: null,
+  todos: null,
+  agentMeta: null,
+  durationMs: null,
+  image: { data: 'iVBORw0KGgo=', mimeType: 'image/png' },
+});
+
+describe('工具结果里的图片', () => {
+  it('普通会话里截图工具的结果默认展开显示截图', () => {
+    const html = renderToStaticMarkup(createElement(TimelineRow, { item: screenshotTool('ok') }));
+    expect(html).toContain('src="data:image/png;base64,iVBORw0KGgo="');
+    expect(html).not.toContain('data-slot="tool-image-missing"');
+  });
+
+  it('codemode 脚本 image() 输出的图和沙箱输出一起显示，不是展开了却没有图', () => {
+    const item = { ...screenshotTool('ok'), key: 'tool-code', name: 'codemode', output: 'done' };
+    const html = renderToStaticMarkup(createElement(TimelineRow, { item }));
+    expect(html).toContain('src="data:image/png;base64,iVBORw0KGgo="');
+  });
+
+  it('结果里的图无法显示（非白名单格式）时写明「图片无法显示」', () => {
+    const item = { ...screenshotTool('ok'), image: { data: 'Qk0=', mimeType: 'image/bmp' } };
+    const html = renderToStaticMarkup(createElement(TimelineRow, { item }));
+    expect(html).toContain('data-slot="tool-image-missing"');
+    expect(html).not.toContain('data:image/bmp');
+  });
+});

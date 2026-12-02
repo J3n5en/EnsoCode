@@ -34,6 +34,12 @@ export interface MemoryV2Frontmatter {
   derivedFrom?: string[];
 }
 
+export interface MemoryV2DerivedSessionMeta {
+  sessionId: string;
+  rolloutSummary?: string | null;
+  updatedAt?: string | null;
+}
+
 export interface MemoryV2Doc {
   /** 逻辑唯一键：`${spaceId}/${relPath}` */
   id: string;
@@ -53,6 +59,8 @@ export interface MemoryV2Doc {
   createdAt: string;
   updatedAt: string;
   derivedFrom?: string[];
+  /** 来源会话的提炼摘要元数据（从 session_cursors 关联，用于展示人类可读血缘信息） */
+  derivedSessions?: MemoryV2DerivedSessionMeta[];
   usageCount: number;
   /** 在 memory_search 中被返回的累计次数（避免仅检索即用的高价值笔记被误判冷记忆） */
   appearances?: number;
@@ -115,6 +123,8 @@ export interface MemoryV2DreamProgress {
   completedSpaces: number;
   totalSpaces: number;
   currentSpaceId?: string;
+  /** Main 解析好的空间展示名 */
+  currentSpaceLabel?: string;
   currentStep: number;
   maxSteps: number;
   codeChecks: number;
@@ -332,6 +342,31 @@ export function extractWikiLinks(markdown: string, currentRelPath?: string): str
   }
 
   return [...found];
+}
+
+const MARKDOWN_HEADING_MAX_CHARS = 80;
+
+/** 提取代码块之外的二级/三级 Markdown 标题，供超长文档给出章节大纲（单条标题按字符截到 80） */
+export function extractMarkdownHeadings(body: string, limit = 18): string[] {
+  const headings: string[] = [];
+  let fence: string | null = null;
+  for (const line of body.split('\n')) {
+    if (fence !== null) {
+      const close = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/)?.[1];
+      if (close && close[0] === fence[0] && close.length >= fence.length) fence = null;
+      continue;
+    }
+    const open = line.match(/^ {0,3}(`{3,}|~{3,})/)?.[1];
+    if (open) {
+      fence = open;
+      continue;
+    }
+    const text = line.match(/^#{2,3}\s+(.+?)\s*$/)?.[1]?.trim();
+    if (!text) continue;
+    headings.push(Array.from(text).slice(0, MARKDOWN_HEADING_MAX_CHARS).join(''));
+    if (headings.length >= limit) break;
+  }
+  return headings;
 }
 
 /** 将逻辑 spaceId（global / proj:<id> / bot:<id> / chat:<id>）映射为安全子目录相对路径 */

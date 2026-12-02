@@ -11,6 +11,7 @@ const PROJECT_PREFIX = 'project:';
 const PROJECT_GROUP_PREFIX = 'project-group:';
 const SELECTOR_GROUP_PREFIX = 'selector-group:';
 const PINNED_CHAT_PREFIX = 'pinned-chat:';
+const SECRETARY_PREFIX = 'secretary:';
 
 export const projectDragId = (projectId: string): string => `${PROJECT_PREFIX}${projectId}`;
 export const projectGroupDragId = (groupId: string): string => `${PROJECT_GROUP_PREFIX}${groupId}`;
@@ -22,10 +23,12 @@ export const pinnedChatDragId = (conversationId: string): string =>
   `${PINNED_CHAT_PREFIX}${conversationId}`;
 /** 活跃中栏目用独立 id:同一会话同时出现在活跃中与项目组 */
 export const activeChatDragId = (conversationId: string): string => `active-chat:${conversationId}`;
+export const secretaryDragId = (id: string): string => `${SECRETARY_PREFIX}${id}`;
 
 export type DragPayload =
   | { type: 'project'; projectId: string; path: string; name: string }
   | { type: 'project-group'; groupId: string }
+  | { type: 'secretary'; secretaryId: string }
   | {
       type: 'chat';
       conversationId: string;
@@ -39,6 +42,7 @@ export type DropAction =
   | { kind: 'reorder-projects'; activeId: string; overId: string }
   | { kind: 'reorder-pinned'; activeId: string; overId: string }
   | { kind: 'reorder-groups'; activeId: string; overId: string }
+  | { kind: 'reorder-secretaries'; activeId: string; overId: string }
   | {
       kind: 'move-project-to-group';
       projectId: string;
@@ -90,6 +94,14 @@ export function routeDrop(
     const targetId = parseGroupDrop(overId);
     if (!targetId || targetId === active.groupId) return null;
     return { kind: 'reorder-groups', activeId: active.groupId, overId: targetId };
+  }
+
+  if (active.type === 'secretary') {
+    // 秘书只在秘书之间重排，拖到别处一律不动
+    if (!overId.startsWith(SECRETARY_PREFIX)) return null;
+    const targetId = overId.slice(SECRETARY_PREFIX.length);
+    if (targetId === active.secretaryId) return null;
+    return { kind: 'reorder-secretaries', activeId: active.secretaryId, overId: targetId };
   }
 
   if (active.type === 'project') {

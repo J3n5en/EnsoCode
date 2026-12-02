@@ -9,6 +9,7 @@ import type {
   UpdateStatus,
 } from '@shared/types/updater';
 import { applyUpdateChannel, type UpdateChannel } from '@shared/updater/channel';
+import { classifyUpdateCheckError } from '@shared/updater/checkError';
 import { AUTO_RESTART_IDLE_MS, type AutoRestartMode } from '@shared/updater/idleRestart';
 import { normalizeReleaseNotes } from '@shared/updater/releaseNotes';
 import { app, BrowserWindow, dialog, autoUpdater as nativeAutoUpdater } from 'electron';
@@ -37,6 +38,9 @@ const { autoUpdater } = electronUpdater;
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 // focus 检查最小间隔:30 分钟
 const MIN_FOCUS_CHECK_INTERVAL_MS = 30 * 60 * 1000;
+// 渠道元数据取不到时补一次短延后重试：最新构建可能刚好在发布，别让用户等满 4 小时
+const CHANNEL_FILE_RETRY_MS = 5 * 60 * 1000;
+const CHANNEL_FILE_RETRY_LIMIT = 3;
 const BUSY_POLL_MS = 5_000;
 // 渲染层落盘只等在途的设置写入（毫秒级）；短于通用的 5s，超时由这里记日志
 const UPDATE_FLUSH_TIMEOUT_MS = 3_000;
@@ -53,6 +57,8 @@ class AutoUpdaterService {
   private updateDownloaded = false;
   private checkIntervalId: NodeJS.Timeout | null = null;
   private initialCheckTimer: NodeJS.Timeout | null = null;
+  private channelFileRetryTimer: NodeJS.Timeout | null = null;
+  private channelFileRetries = 0;
   private lastCheckTime = 0;
   private onFocusHandler: (() => void) | null = null;
   private quittingForUpdate = false;
@@ -125,6 +131,7 @@ class AutoUpdaterService {
     });
     autoUpdater.on('error', (error) => {
       const installing = this.quittingForUpdate;
+      const errorKind = classifyUpdateCheckError(error);
       const manualInstall =
         this.localBuild && isCodeSignatureError(error.message)
           ? this.fallBackToManualInstall()
@@ -135,8 +142,10 @@ class AutoUpdaterService {
       this.sendStatus({
         status: 'error',
         error: error.message,
+        ...(errorKind ? { errorKind } : {}),
         ...(manualInstall ? { manualInstall } : {}),
       });
+      if (errorKind === 'channel-metadata-missing') this.scheduleChannelFileRetry();
       if (installing) this.recoverFailedInstall(error.message);
     });
     // Squirrel 接手后先关全部窗口、再发 before-quit：安全点已过，收尾期限收紧
@@ -275,14 +284,38 @@ class AutoUpdaterService {
       if (this.localBuildReady) await this.localBuildReady;
       const result = await autoUpdater.checkForUpdates();
       const version = result?.updateInfo?.version;
+      this.channelFileRetries = 0;
       if (typeof version === 'string' && isNewerRelease(version, app.getVersion())) {
         return { ok: true, status: 'available' };
       }
       return { ok: true, status: 'up-to-date' };
     } catch (error) {
       console.error('Failed to check for updates:', error);
-      return { ok: false, error: publicCheckError(error) };
+      const errorKind = classifyUpdateCheckError(error);
+      return { ok: false, error: publicCheckError(error), ...(errorKind ? { errorKind } : {}) };
     }
+  }
+
+  /**
+   * 渠道元数据暂时取不到（最新构建还在发布、CDN/网络中间层回了 404）：短延后重试几次。
+   * 连续失败到上限就不再补，回落到常规周期，避免长期失效时一直打 GitHub。
+   */
+  private scheduleChannelFileRetry(): void {
+    if (!this.autoUpdateEnabled || this.channelFileRetryTimer) return;
+    if (this.channelFileRetries >= CHANNEL_FILE_RETRY_LIMIT) return;
+    this.channelFileRetries += 1;
+    this.channelFileRetryTimer = setTimeout(() => {
+      this.channelFileRetryTimer = null;
+      if (this.autoUpdateEnabled) void this.checkForUpdates();
+    }, CHANNEL_FILE_RETRY_MS);
+  }
+
+  private clearChannelFileRetry(): void {
+    if (this.channelFileRetryTimer) {
+      clearTimeout(this.channelFileRetryTimer);
+      this.channelFileRetryTimer = null;
+    }
+    this.channelFileRetries = 0;
   }
 
   async downloadUpdate(): Promise<void> {
@@ -337,6 +370,7 @@ class AutoUpdaterService {
   setAutoUpdateEnabled(enabled: boolean): void {
     this.autoUpdateEnabled = enabled;
     this.applyAutoDownload();
+    if (!enabled) this.clearChannelFileRetry();
     if (enabled) {
       if (!this.checkIntervalId) {
         this.checkIntervalId = setInterval(() => void this.checkForUpdates(), CHECK_INTERVAL_MS);
@@ -362,6 +396,8 @@ class AutoUpdaterService {
   /** 切渠道只影响之后的检查；切回稳定版不降级，等下一个正式版 */
   setChannel(channel: UpdateChannel): void {
     applyUpdateChannel(autoUpdater, channel);
+    // 换渠道是换一套元数据，重试额度重新给
+    this.clearChannelFileRetry();
     if (this.autoUpdateEnabled) void this.checkForUpdates();
   }
 

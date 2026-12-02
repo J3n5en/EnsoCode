@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  extractMarkdownHeadings,
   type MemoryV2DiffOp,
+  type MemoryV2Doc,
   type MemoryV2DreamProgress,
   type MemoryV2DreamResult,
   type MemoryV2Source,
@@ -17,16 +19,19 @@ import {
 } from '../memory/distill';
 import {
   acquireDreamLease,
+  DREAM_LARGE_AGGREGATE_CHARS,
   DREAM_MAX_NEW_DOCS_PER_CYCLE,
   DREAM_SPACE_MERGE_PRESSURE,
   DREAM_SPACE_SOFT_CAP,
+  DREAM_TOPIC_SOFT_MAX_CHARS,
   detectHighAuthorityConflictGuard,
   formatBoundedWorkspaceCatalog,
+  isPlaceholderDeleteReason,
   releaseDreamLease,
   runDreamStage1Pending,
   shouldBlockHighAuthorityDelete,
 } from './dream';
-import { searchSessionTranscripts } from './sessionSearch';
+import { searchSessionTranscripts, sessionFilesInSpaces } from './sessionSearch';
 import type { MemoryV2Store } from './store';
 
 /**
@@ -42,6 +47,21 @@ import type { MemoryV2Store } from './store';
 export const MAX_AGENTIC_STEPS = 8;
 const MAX_ACTIONS_PER_STEP = 4;
 const MAX_TOOL_OUTPUT_CHARS = 3_200;
+/** 深度整理 `memory_read` 单页正文切片上限（低于 MAX_TOOL_OUTPUT_CHARS，确保头部大纲与尾部翻页标记不被二次截断） */
+export const AGENTIC_MEMORY_READ_CHUNK_CHARS = 2_400;
+/** 定向整理含超大 `[LARGE_AGGREGATE]` 文件的单一空间时，单轮新建专题上限（仍受 24 篇空间软上限硬约束） */
+export const DREAM_LARGE_SPLIT_MAX_NEW_DOCS = 4;
+/** 翻页页脚 `[CHUNK a..b/n | hasMore=true, nextOffset=b — ...]` 的预留长度 */
+const CHUNK_FOOTER_RESERVE = 160;
+
+/** 按 UTF-16 长度截断并加省略号，切点不落在代理对中间 */
+function clipChars(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let cut = max - 1;
+  const prev = text.charCodeAt(cut - 1);
+  if (prev >= 0xd800 && prev <= 0xdbff) cut -= 1;
+  return `${text.slice(0, cut)}…`;
+}
 const CODE_READ_MAX_LINES = 120;
 const CODE_READ_MAX_CHARS = 8_000;
 const CODE_FIND_MAX_RESULTS = 30;
@@ -292,23 +312,24 @@ You MUST verify uncertain claims before writing, repair outdated memories that c
 
 Available tools (return ONLY a single JSON object per turn — either {"action":...} or {"actions":[...]} with at most ${MAX_ACTIONS_PER_STEP} actions):
 Memory & Evidence Tools:
-- {"action":"memory_list"} — list full catalog of existing memories in this space (paths, abstracts, links, hits, [STALE_CANDIDATE]).
-- {"action":"memory_read","path":"<relPath>"} — read the full markdown body of an existing memory file.
+- {"action":"memory_list"} — list full catalog of existing memories in this space (paths, abstracts, links, hits, [STALE_CANDIDATE], [LARGE_AGGREGATE]).
+- {"action":"memory_read","path":"<relPath>","offset":0} — read an existing memory file. Long files return a bounded chunk with [CHUNK start..end/total | hasMore=true, nextOffset=N]; pass offset=N on the next step to page through the rest before splitting or pruning.
 - {"action":"memory_write","path":"<relPath>","title":"...","abstract":"<=120 chars","keywords":["中文","English",...],"body":"markdown with [[other/topic.md]] links","reason":"why","contested":false} — create or update a memory in place. Set "contested":true when preserving a "## Pending Conflict" section. Allowed paths: profile.md, context.md, preferences/<slug>.md, decisions/<slug>.md, experiences/<slug>.md, or clean 1-3 level domain folders like release/<slug>.md, architecture/<slug>.md.
 - {"action":"memory_delete","path":"<relPath>","reason":"why"} — delete obsolete, contradicted, or duplicate memory. NEVER delete source="user_stated" unless the user explicitly asked to forget it.
 - {"action":"session_search","query":"<keywords>","after":"<optional ISO date>","before":"<optional ISO date>"} — search raw L2 session transcripts to double-check exact commands, flags, or user wording.${codeToolDocs}
 - {"action":"finish","summary":"1 concise sentence in the user's primary language describing what was verified and changed"} — end the session.
 
 Strict rules:
-1. MERGE FIRST & STAY SMALL: Keep the space <= ${DREAM_SPACE_SOFT_CAP} files (at most ${DREAM_MAX_NEW_DOCS_PER_CYCLE} new files per run; prefer updating existing files in place).
-2. CONFLICT DISCIPLINE (PROTECT HIGH-AUTHORITY MEMORIES): For high-authority memories (source="user_stated", decisions/*, preferences/*, profile.md):
+1. MERGE FIRST & STAY CONCISE: Keep the space <= ${DREAM_SPACE_SOFT_CAP} files (at most ${DREAM_MAX_NEW_DOCS_PER_CYCLE} new files per run; prefer updating existing files in place). Keep each topic file focused (soft target <= ${DREAM_TOPIC_SOFT_MAX_CHARS} chars): rewrite rules concisely instead of appending per-PR case logs or ephemeral review chatter.
+2. SLIM [LARGE_AGGREGATE] DUMPS: When the catalog shows an oversized legacy file marked [LARGE_AGGREGATE: ...] (e.g. v1-*.md > ${DREAM_LARGE_AGGREGATE_CHARS} chars), NEVER append to it. You may extract 1-2 high-value durable topics into clean dedicated files and remove verified-obsolete one-off entries, while keeping unmigrated unique facts intact (never blindly delete the whole file if unique items remain).
+3. CONFLICT DISCIPLINE (PROTECT HIGH-AUTHORITY MEMORIES): For high-authority memories (source="user_stated", decisions/*, preferences/*, profile.md):
    - Only overwrite in place when a newer session contains an explicit user reversal ("改为/换成/改用/不再使用/废弃/推翻/actually switch to/stop using"), and concisely note the superseded choice.
    - If a newer session contradicts a high-authority memory WITHOUT clear explicit user reversal (e.g. an experimental session or conflicting observation), DO NOT silently erase the prior constraint. Preserve it, append/maintain a concise "## Pending Conflict" section documenting both sides with date/session context, and set "contested": true.
-3. VERIFY BEFORE TRUSTING:${hasCodeTools ? ' When an existing memory or new signal mentions specific file paths, scripts, or architecture, use code_find/code_grep/code_read to confirm it matches reality. Fix stale paths in place or delete defunct notes.' : ' Read relevant existing memories before modifying them so you never lose valid prior constraints.'}
-4. WIKI CROSS-LINKS: Link related notes with \`[[target/file.md]]\` where helpful.
-5. Preserve exact commands, flags, and file paths verbatim. Include 4-6 bilingual (Chinese + English) keywords.
-6. Be token-efficient: batch read/verify calls together using {"actions":[...]}, and call {"action":"finish","summary":"..."} as soon as consolidation is complete. If nothing needs changing, finish immediately.
-7. Output ONLY valid JSON — no prose outside JSON.`;
+4. VERIFY BEFORE TRUSTING:${hasCodeTools ? ' When an existing memory or new signal mentions specific file paths, scripts, or architecture, use code_find/code_grep/code_read to confirm it matches reality. Fix stale paths in place or delete defunct notes.' : ' Read relevant existing memories before modifying them so you never lose valid prior constraints.'}
+5. WIKI CROSS-LINKS: Actively link 1-3 closely related catalog notes with \`[[target/file.md]]\` using exact relative paths.
+6. Preserve exact commands, flags, and file paths verbatim. Include 4-6 clean bilingual (Chinese + English) keywords without 1-2 char truncated fragments.
+7. Be token-efficient: batch read/verify calls together using {"actions":[...]}, and call {"action":"finish","summary":"..."} as soon as consolidation is complete. If nothing needs changing, finish immediately.
+8. Output ONLY valid JSON — no prose outside JSON.`;
 }
 
 interface ParsedAgentAction {
@@ -361,8 +382,74 @@ export interface AgenticDreamOptions {
   projectRoot?: string | null;
   nowMs?: number;
   maxSteps?: number;
+  maxNewDocsPerCycle?: number;
   allowWithoutSignals?: boolean;
   onStepProgress?: (step: AgenticDreamStepProgress) => void;
+}
+
+/**
+ * 为深度整理 `memory_read` 构造支持 `offset` 分段翻页的安全输出：
+ * - 普通短文档（offset=0 且放得进本页预算）一次返回全文；
+ * - 超长文档（如 2 万字 `v1-decisions.md`）按换行符边界切片，并在首页附带章节大纲，尾部返回 `nextOffset` 便于多步翻页拆解。
+ * 本页正文预算 = 工具截断上限 − 头部 − 页脚预留，头部字段各自限长，保证页脚不会被 MAX_TOOL_OUTPUT_CHARS 截掉；
+ * 切点不落在代理对中间。
+ */
+export function formatAgenticMemoryReadChunk(
+  doc: Pick<
+    MemoryV2Doc,
+    'relPath' | 'title' | 'abstract' | 'keywords' | 'source' | 'usageCount' | 'body'
+  >,
+  rawOffset?: unknown,
+  chunkChars = AGENTIC_MEMORY_READ_CHUNK_CHARS
+): string {
+  const totalChars = doc.body.length;
+  const offset =
+    typeof rawOffset === 'number' && Number.isFinite(rawOffset)
+      ? Math.max(0, Math.min(totalChars, Math.floor(rawOffset)))
+      : 0;
+
+  let largeHeader = '';
+  if (totalChars > DREAM_LARGE_AGGREGATE_CHARS) {
+    largeHeader = `\n[LARGE_AGGREGATE: ${totalChars} chars]`;
+    if (offset === 0) {
+      const headings = extractMarkdownHeadings(doc.body, 15);
+      if (headings.length > 0) {
+        largeHeader += `\nheadings: ${clipChars(headings.join(' | '), 360)}`;
+      }
+    }
+  }
+
+  const header = `FILE: ${doc.relPath}\ntitle: ${clipChars(doc.title, 160)}\nabstract: ${clipChars(doc.abstract, 160)}\nkeywords: ${clipChars(doc.keywords.join(', '), 240)}\nsource: ${doc.source} | hits: ${doc.usageCount}${largeHeader}`;
+  const budget = Math.max(
+    200,
+    Math.min(chunkChars, MAX_TOOL_OUTPUT_CHARS - header.length - 4 - CHUNK_FOOTER_RESERVE)
+  );
+
+  if (offset === 0 && totalChars <= budget) {
+    return `${header}\n\n${doc.body}`;
+  }
+
+  if (offset >= totalChars) {
+    return `${header}\n\n[CHUNK ${totalChars}..${totalChars}/${totalChars} | EOF]`;
+  }
+
+  const maxEnd = Math.min(totalChars, offset + budget);
+  let end = maxEnd;
+  if (maxEnd < totalChars) {
+    const nl = doc.body.lastIndexOf('\n', maxEnd - 1);
+    if (nl > offset + Math.floor(budget * 0.65)) {
+      end = nl + 1;
+    } else {
+      const prev = doc.body.charCodeAt(end - 1);
+      if (prev >= 0xd800 && prev <= 0xdbff) end -= 1;
+    }
+  }
+  const slice = doc.body.slice(offset, end);
+  const hasMore = end < totalChars;
+  const footer = hasMore
+    ? `[CHUNK ${offset}..${end}/${totalChars} | hasMore=true, nextOffset=${end} — call memory_read with offset=${end} to continue]`
+    : `[CHUNK ${offset}..${end}/${totalChars} | EOF]`;
+  return `${header}\n\n${slice}\n\n${footer}`;
 }
 
 export interface AgenticDreamSpaceResult {
@@ -432,6 +519,13 @@ export async function runAgenticDream(
     const existingPathSet = new Set(existingDocs.map((d) => d.relPath));
     let currentDocCount = existingDocs.length;
     let newDocsCreatedThisCycle = 0;
+    const maxNewDocs = Math.max(
+      1,
+      Math.min(
+        DREAM_LARGE_SPLIT_MAX_NEW_DOCS,
+        Math.floor(opts.maxNewDocsPerCycle ?? DREAM_MAX_NEW_DOCS_PER_CYCLE)
+      )
+    );
 
     const sessionIds = pendingRows.map((r) => r.session_id);
     const diffOps: MemoryV2DiffOp[] = [];
@@ -441,8 +535,8 @@ export async function runAgenticDream(
 
     const budgetNote =
       existingDocs.length >= DREAM_SPACE_MERGE_PRESSURE
-        ? `BUDGET WARNING: Workspace currently has ${existingDocs.length}/${DREAM_SPACE_SOFT_CAP} files. Merge or prune obsolete [STALE_CANDIDATE] files.`
-        : `Workspace files: ${existingDocs.length}/${DREAM_SPACE_SOFT_CAP} (at most ${DREAM_MAX_NEW_DOCS_PER_CYCLE} new files this run).`;
+        ? `BUDGET WARNING: Workspace currently has ${existingDocs.length}/${DREAM_SPACE_SOFT_CAP} files. Merge or prune obsolete [STALE_CANDIDATE] files (at most ${maxNewDocs} new files this run).`
+        : `Workspace files: ${existingDocs.length}/${DREAM_SPACE_SOFT_CAP} (at most ${maxNewDocs} new files this run).`;
 
     const signalsSection =
       pendingRows.length > 0
@@ -479,7 +573,9 @@ export async function runAgenticDream(
       },
     ];
 
-    const executeAction = (act: ParsedAgentAction): { done: boolean; output: string } => {
+    const executeAction = async (
+      act: ParsedAgentAction
+    ): Promise<{ done: boolean; output: string }> => {
       switch (act.action) {
         case 'finish': {
           const s =
@@ -500,7 +596,7 @@ export async function runAgenticDream(
           if (!doc) return { done: false, output: `Not found: ${norm}` };
           return {
             done: false,
-            output: `FILE: ${doc.relPath}\ntitle: ${doc.title}\nabstract: ${doc.abstract}\nkeywords: ${doc.keywords.join(', ')}\nsource: ${doc.source} | hits: ${doc.usageCount}\n\n${doc.body}`,
+            output: formatAgenticMemoryReadChunk(doc, act.offset),
           };
         }
         case 'memory_write': {
@@ -513,12 +609,11 @@ export async function runAgenticDream(
           const isNewFile = !existingPathSet.has(norm);
           if (
             isNewFile &&
-            (newDocsCreatedThisCycle >= DREAM_MAX_NEW_DOCS_PER_CYCLE ||
-              currentDocCount >= DREAM_SPACE_SOFT_CAP)
+            (newDocsCreatedThisCycle >= maxNewDocs || currentDocCount >= DREAM_SPACE_SOFT_CAP)
           ) {
             return {
               done: false,
-              output: `Rejected: space budget cap reached (newDocs=${newDocsCreatedThisCycle}/${DREAM_MAX_NEW_DOCS_PER_CYCLE}, total=${currentDocCount}/${DREAM_SPACE_SOFT_CAP}). Update an existing file or delete a stale file first.`,
+              output: `Rejected: space budget cap reached (newDocs=${newDocsCreatedThisCycle}/${maxNewDocs}, total=${currentDocCount}/${DREAM_SPACE_SOFT_CAP}). Update an existing file or delete a stale file first.`,
             };
           }
 
@@ -605,6 +700,9 @@ export async function runAgenticDream(
             typeof act.reason === 'string' && act.reason.trim()
               ? act.reason.trim()
               : 'deep_dream_prune';
+          if (isPlaceholderDeleteReason(reason)) {
+            return { done: false, output: `Skipped placeholder delete for ${norm}.` };
+          }
           if (prev && shouldBlockHighAuthorityDelete(prev, reason, signalsSection)) {
             return {
               done: false,
@@ -629,22 +727,12 @@ export async function runAgenticDream(
         case 'session_search': {
           const q = typeof act.query === 'string' ? act.query.trim() : '';
           if (!q) return { done: false, output: 'Error: query is required.' };
-          const spaceFiles = store.db
-            .prepare('SELECT session_id, session_file FROM session_cursors WHERE space_id = ?')
-            .all(spaceId) as { session_id: string; session_file: string }[];
-          const hits = searchSessionTranscripts({
+          const { hits } = await searchSessionTranscripts({
             sessionsDir: opts.sessionsDir,
             query: q,
             after: typeof act.after === 'string' ? act.after : undefined,
             before: typeof act.before === 'string' ? act.before : undefined,
-            allowedFiles:
-              spaceFiles.length > 0
-                ? spaceFiles.map((f) => ({
-                    sessionId: f.session_id,
-                    projectId: spaceId.startsWith('proj:') ? spaceId.slice(5) : null,
-                    filePath: f.session_file,
-                  }))
-                : undefined,
+            allowedFiles: sessionFilesInSpaces(store, [spaceId]),
             limit: 6,
           });
           if (hits.length === 0) return { done: false, output: `No session matches for "${q}".` };
@@ -733,7 +821,7 @@ export async function runAgenticDream(
       let lastActionLabel: string | undefined;
       const stepLogs: string[] = [];
       for (const act of actions) {
-        const res = executeAction(act);
+        const res = await executeAction(act);
         const label =
           typeof act.path === 'string'
             ? `${act.action}(${act.path})`
@@ -826,6 +914,8 @@ export async function runAgenticDreamCycle(
     sessionsDir: string;
     projectRootResolver?: (spaceId: string) => string | null;
     auditExistingWhenIdle?: boolean;
+    /** 仅针对指定单一空间执行深度整理（手动定向瘦身/核验，无新会话时也强制执行） */
+    targetSpaceId?: string;
     maxStepsPerSpace?: number;
     onProgress?: (progress: MemoryV2DreamProgress) => void;
   }
@@ -853,9 +943,11 @@ export async function runAgenticDreamCycle(
   emit({ phase: 'stage1' });
   const s1 = await runDreamStage1Pending(store, readTranscript, complete);
 
-  let targetSpaces = [...s1.dirtySpaceIds];
-  const allowWithoutSignals = targetSpaces.length === 0 && Boolean(opts.auditExistingWhenIdle);
-  if (allowWithoutSignals) {
+  const explicitSpaceId = opts.targetSpaceId?.trim() || undefined;
+  let targetSpaces = explicitSpaceId ? [explicitSpaceId] : [...s1.dirtySpaceIds];
+  const allowWithoutSignals =
+    Boolean(explicitSpaceId) || (targetSpaces.length === 0 && Boolean(opts.auditExistingWhenIdle));
+  if (!explicitSpaceId && allowWithoutSignals) {
     const spaces = store
       .listSpaces()
       .filter((sp) => sp.docCount > 0)
@@ -891,10 +983,16 @@ export async function runAgenticDreamCycle(
     const projectRoot = opts.projectRootResolver?.(spaceId) ?? null;
     const baseApplied = stage2Applied;
     const baseCodeChecks = totalCodeChecks;
+    const hasLargeAggregate =
+      Boolean(explicitSpaceId) &&
+      store.listDocs(spaceId).some((d) => d.body.length > DREAM_LARGE_AGGREGATE_CHARS);
     const res = await runAgenticDream(store, spaceId, complete, {
       sessionsDir: opts.sessionsDir,
       projectRoot,
       maxSteps: opts.maxStepsPerSpace,
+      maxNewDocsPerCycle: hasLargeAggregate
+        ? DREAM_LARGE_SPLIT_MAX_NEW_DOCS
+        : DREAM_MAX_NEW_DOCS_PER_CYCLE,
       allowWithoutSignals,
       onStepProgress: (step) => {
         emit({
