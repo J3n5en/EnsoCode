@@ -504,6 +504,11 @@ export function observedSessionMeta(
   return agentSessionIndex.sessionMeta(sessionId);
 }
 
+/** 运行中会话当轮最近一次实时活跃时刻（模型流式输出 / 工具起止）；未运行或无活动为 undefined */
+export function observedSessionLiveActivityAt(sessionId: string): number | undefined {
+  return agentSessionIndex.liveActivity(sessionId)?.lastActivityAt ?? undefined;
+}
+
 /** 冷启动时该父会话是否有停在安全点、正在按 #418 自动续跑的子代理 Run */
 export function hasRestartResumingSubagent(sessionId: string): boolean {
   return agentService?.hasRestartPendingOwner(sessionId) ?? false;
@@ -1971,24 +1976,32 @@ export async function readSessionMessage(
   );
 }
 
-/** 秘书 session_activity：最近工具调用，不含任何工具输出 */
+/** 秘书 session_activity：最近工具调用，不含任何工具输出（合并运行中尚未落盘的当轮调用） */
 export async function readSessionActivity(
   sessionFile: string | undefined,
-  limit: number
+  limit: number,
+  conversationId?: string
 ): Promise<SessionToolActivity[]> {
   const bounded = Math.min(
     ACTIVITY_LIMIT_MAX,
     Math.max(1, Math.floor(Number.isFinite(limit) ? limit : ACTIVITY_LIMIT_DEFAULT))
   );
-  return projectSessionActivity(await readFullSessionHistory(sessionFile), bounded);
+  const live = conversationId ? agentSessionIndex.liveActivity(conversationId) : undefined;
+  return projectSessionActivity(await readFullSessionHistory(sessionFile), bounded, live);
 }
 
-/** 秘书 session_stats：对全量投影跑一次性统计（与 activity 共用同一份备忘解析结果） */
+/** 秘书 session_stats：对全量投影跑一次性统计，并合并运行中会话尚未落盘的当轮实时活动 */
 export async function readSessionHistoryStats(
-  sessionFile: string | undefined
+  sessionFile: string | undefined,
+  conversationId?: string
 ): Promise<SessionHistoryStats | null> {
   const messages = await readFullSessionHistory(sessionFile);
-  return messages.length === 0 ? null : projectSessionHistoryStats(messages);
+  const live = conversationId ? agentSessionIndex.liveActivity(conversationId) : undefined;
+  const hasLive = Boolean(
+    live && (live.calls.some((call) => call.name) || live.lastActivityAt !== null)
+  );
+  if (messages.length === 0 && !hasLive) return null;
+  return projectSessionHistoryStats(messages, Date.now(), live);
 }
 
 /**
