@@ -1,15 +1,15 @@
 import type { MemoryV2Category } from '@shared/memory/v2';
 
 /**
- * Memory v2 双语 FTS5 分词、意图清洗与开发领域双语概念扩展。
+ * Memory v2 双语分词、意图识别与通用查询解析。
  *
  * 设计要点：
  * 1. 索引仅切「英文词（按 . : / - _ 拆分，跳过单字符）+ CJK 2-gram」，去掉查询端不使用的 CJK 3-gram，
  *    索引体积与写入/重建耗时大幅下降；
  * 2. 先做零成本规则意图识别，再在保留核心主题词的前提下剥离自然语言意图壳词（如「为什么决定用」「报错怎么修」），
  *    避免壳词碎片污染覆盖度门控；
- * 3. 内置零依赖中英双语软件工程概念同义表，以概念组（AND-of-tokens 变体）参与召回与覆盖度门控，
- *    既打通中英跨语种查询，又不稀释覆盖度分母，守住 0% 误报拒答边界。
+ * 3. 对连续 CJK 片段的重叠 2-gram 按片段长度与整句上限压缩分母权重，
+ *    防止长中文自然句因重叠切分被覆盖度门控误杀，同时保持零硬编码同义词表与 0% 误报拒答边界。
  */
 
 const EN_STOPWORDS = new Set([
@@ -305,366 +305,16 @@ export function tokenizeForFtsIndex(text: string): string {
   return tokenizeToArray(text).join(' ');
 }
 
-// ---------------------------------------------------------------------------
-// 内置零依赖中英双语软件工程概念同义表（~160 个通用研发概念）
-// 每个概念组由若干规范化表达组成：多词表达采用 AND 变体，避免单词误召回。
-// ---------------------------------------------------------------------------
-
-const DEV_CONCEPT_SYNONYMS: readonly (readonly string[])[] = [
-  // Git / Code Review / VCS
-  ['合并请求', '拉取请求', 'pr', 'pull request'],
-  ['代码审查', '代码评审', 'code review', 'review', '审查'],
-  ['改动', '变更', '差异', 'diff', 'diffs'],
-  ['改动范围', '变更范围', '范围', 'scope', 'scoped'],
-  ['最小', '极简', '精简', 'minimal', 'concise'],
-  ['重构', 'refactor', 'refactoring'],
-  ['提交', 'commit', 'commits'],
-  ['分支', 'branch', 'branches'],
-  ['工作树', 'worktree', 'worktrees'],
-  ['合并', 'merge', 'merging'],
-  ['变基', 'rebase'],
-  ['冲突', 'conflict', 'conflicts'],
-  ['回滚', '撤回', 'revert', 'rollback'],
-  ['强推', '强制推送', 'force push'],
-  ['锁文件', 'lockfile', 'pnpm lock'],
-
-  // Testing / QA
-  ['单元测试', '单测', 'unit test', 'unit testing', 'testing'],
-  ['集成测试', 'integration test'],
-  ['端到端测试', '端到端', 'e2e'],
-  ['临时目录', 'temp dir', 'tmpdir', 'temporary directory'],
-  ['隔离', 'isolated', 'isolate'],
-  ['确定性', 'deterministic'],
-  ['压测', '基准测试', '性能测试', 'benchmark', 'benchmarks'],
-  ['模拟', 'mock', 'stub'],
-  ['快照', 'snapshot'],
-  ['覆盖率', 'coverage'],
-  ['回归测试', 'regression'],
-  ['断言', 'assert', 'assertion'],
-
-  // Containers / Docker / Infra / Build
-  [
-    '容器镜像',
-    '镜像',
-    '容器',
-    'docker',
-    'dockerfile',
-    'container',
-    'containers',
-    'docker image',
-    'container image',
-  ],
-  ['分层', '镜像层', '多阶段', 'layer', 'layers', 'multi stage'],
-  ['缓存', 'cache', 'caching', 'cached'],
-  ['瘦身', '轻量', 'slim', 'shrink'],
-  ['优化', '提速', '加速', 'optimization', 'optimize', 'acceleration'],
-  ['依赖', 'dependency', 'dependencies'],
-  ['单仓', '多包仓库', '多包', 'monorepo', 'workspace'],
-  ['增量编译', '增量构建', 'incremental', 'incremental build'],
-  ['持续集成', '流水线', 'pipeline', 'ci'],
-  ['构建', '打包', 'build', 'bundle', 'bundler', 'packaging'],
-  ['编译', 'compile', 'compiler', 'recompilation'],
-  ['调度', '编排', 'orchestrate', 'orchestration'],
-  ['包管理器', '包管理', 'package manager'],
-  ['发布', '发版', '部署', 'release', 'deploy', 'deployment', 'distribution'],
-  ['产物', '构件', 'artifact', 'artifacts'],
-  ['摘要', '校验和', 'digest', 'checksum'],
-  ['只读挂载', '挂载', 'mount', 'readonly'],
-
-  // Observability / Telemetry / Queues / Distributed Systems
-  ['遥测', 'telemetry'],
-  ['链路追踪', '追踪', 'trace', 'tracing', 'span'],
-  ['可观测性', '可观测', 'observability', 'metrics'],
-  ['背压', '反压', 'backpressure'],
-  ['积压', '堆积', 'lag', 'backlog', 'queue'],
-  ['丢弃', '抛弃', 'drop', 'dropped', 'discard'],
-  ['环形缓冲', '有界队列', '缓冲区', 'ring buffer', 'bounded queue'],
-  ['队列', '消息队列', 'queue'],
-  ['消息', '帧', 'frames', 'frame', 'messages'],
-  ['策略', 'policy'],
-  ['日志', '结构化日志', 'logging', 'structured json'],
-  ['采样', '采样率', 'sampling'],
-  ['告警', '报警', 'alert', 'alerts', 'pager'],
-  ['告警风暴', 'alert storm', 'suppression'],
-  ['值班', 'oncall', 'escalation'],
-  ['静默时段', 'quiet hours'],
-  ['去重', 'dedup', 'deduplicate', 'fingerprint'],
-  ['熔断', '断路器', 'circuit breaker'],
-  ['限流', '速率限制', 'rate limit', 'throttle'],
-  ['分布式锁', '锁租约', 'distributed lock', 'lease'],
-  ['续期', 'renew', 'renewal'],
-  ['死锁', 'deadlock'],
-  ['超时', 'timeout', 'timeouts'],
-  ['重试', '退避', 'retry', 'backoff'],
-  ['心跳', 'heartbeat'],
-  ['挂起', '卡死', '阻塞', 'stall', 'stalling', 'hang', 'blocking'],
-  ['重入', 'reentrant'],
-
-  // Web / Frontend / SSR / Network
-  ['服务端渲染', 'ssr', 'server render', 'server side rendering'],
-  ['水合', '注水', 'hydration', 'hydrate'],
-  ['不一致', '不匹配', '不兼容', 'mismatch', 'incompatible'],
-  ['日期', '时间', '时区', 'date', 'timezone', 'timestamp'],
-  ['警告', 'warning', 'warnings'],
-  ['跨域', 'cors'],
-  ['跨域预检', '预检', 'preflight'],
-  ['反向代理', '代理', 'proxy'],
-  ['缓冲', 'buffering', 'flush'],
-  ['流式', '流式推送', '事件流', 'sse', 'streaming', 'event stream'],
-  ['重连', '断线重连', '断点续传', 'reconnect', 'resumption'],
-  ['认证', '鉴权', '登录态', 'auth', 'authentication', 'jwt'],
-  ['令牌', '刷新令牌', 'token', 'refresh token', 'token rotation'],
-  ['会话', 'session'],
-  ['状态管理', 'state management', 'store'],
-  ['前端', 'frontend'],
-  ['后端', '服务端', 'backend', 'server'],
-  ['客户端', 'client', 'http client'],
-  ['连接池', 'pool', 'connection pool'],
-  ['热更新', 'hmr', 'hot reload'],
-  ['拦截器', 'interceptor'],
-  ['网关', 'gateway'],
-  ['端口', 'port'],
-
-  // Native / Electron / Desktop / macOS
-  ['原生扩展', '原生模块', '原生插件', 'native addon', 'native module'],
-  ['二进制', 'abi', 'binary'],
-  ['版本', 'version'],
-  ['公证', '苹果公证', 'notarization', 'notarytool'],
-  ['签名', '代码签名', 'codesign', 'signing'],
-  ['证书', 'certificate', 'cert'],
-  ['沙箱', 'sandbox'],
-  ['预加载', 'preload'],
-  ['进程通信', '跨进程', '主进程通信', 'ipc'],
-  ['通道', 'channel'],
-  ['主进程', 'main process'],
-  ['渲染进程', 'renderer'],
-  ['子进程', '工作进程', 'worker', 'child process'],
-  ['白屏', 'blank screen'],
-  ['托盘', '状态栏', 'tray', 'status bar'],
-  ['增量更新', '自动更新', 'updater'],
-
-  // Storage / Databases
-  ['本地数据库', '嵌入式数据库', 'sqlite', 'embedded database'],
-  ['数据库', 'database', 'db'],
-  ['全文检索', '全文索引', 'fts', 'fts5', 'full text'],
-  ['分词', '分词器', 'tokenizer'],
-  ['主库', '权威源', 'source of truth', 'primary store'],
-  ['迁移', '表结构演进', 'migration', 'migrate', 'schema'],
-  ['索引', 'index', 'indexing'],
-  ['锁表', '表锁', 'table lock'],
-  ['锁冲突', '数据库锁', 'busy timeout'],
-  ['并发', 'concurrent', 'concurrency', 'wal'],
-  ['事务', 'transaction'],
-  ['持久化', '存储引擎', '存储', 'storage', 'persistence'],
-  ['检查点', 'checkpoint'],
-
-  // Memory / Runtime / Tooling / Security
-  ['内存泄漏', '泄漏', 'listener leak', 'memory leak', 'leak'],
-  ['内存溢出', '内存暴涨', 'oom', 'heap', 'rss'],
-  ['事件监听', '监听器', 'eventemitter', 'listener', 'listeners'],
-  ['内存限额', '堆上限', 'cgroup', 'memory limit'],
-  ['流式读取', '逐行读取', 'readline', 'line by line'],
-  ['垃圾回收', 'gc'],
-  ['格式化', '代码格式', 'format', 'formatting'],
-  ['代码检查', '静态检查', 'lint', 'linter'],
-  ['类型检查', '静态类型', 'typecheck', 'typescript'],
-  ['校验库', '参数校验', 'schema validation', 'json schema'],
-  ['缩进', 'indent', 'indentation'],
-  ['行宽', 'line width', 'linewidth'],
-  ['快捷键', '键位', 'shortcuts', 'keymap'],
-  ['多光标', 'multicursor'],
-  ['安全边界', '权限边界', 'security', 'boundary'],
-  ['密钥', '脱敏', 'secret', 'secrets', 'redact'],
-  ['环境变量', 'env', 'environment'],
-  ['配置文件', '配置', 'config', 'configuration'],
-  ['代理地址', 'proxy'],
-  ['排障记录', '故障排查', 'troubleshooting', 'incident'],
-  ['回复风格', '输出风格', 'reply style'],
-  ['简洁中文', '中文回复', 'concise chinese'],
-];
-
-interface CompiledConceptEntry {
-  variants: string[][];
-  isStrongDomain: boolean;
-}
-
-const MAX_CJK_CONCEPT_LEN = 6;
-const cjkConceptMap = new Map<string, CompiledConceptEntry>();
-const cjkConceptFirstChar = new Set<number>();
-const enWordConceptMap = new Map<string, CompiledConceptEntry>();
-const enBigramConceptMap = new Map<string, CompiledConceptEntry>();
-
-function isAllCjk(s: string): boolean {
-  if (!s) return false;
-  for (let i = 0; i < s.length; i++) {
-    if (!isCjk(s.charCodeAt(i))) return false;
-  }
-  return true;
-}
-
-function phraseToVariantTokens(phrase: string): string[] {
-  const toks = tokenizeToArray(phrase);
-  if (toks.length === 0) return [];
-  // Deduplicate while keeping order
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (let i = 0; i < toks.length; i++) {
-    const t = toks[i];
-    if (!seen.has(t)) {
-      seen.add(t);
-      out.push(t);
-    }
-  }
-  return out;
-}
-
-function isStrongVariant(variant: readonly string[]): boolean {
-  if (variant.length >= 2) return true;
-  if (variant.length === 1) {
-    const t = variant[0];
-    return t.length >= 5 && isStrongSingleTerm(t);
-  }
-  return false;
-}
-
-// 仅对高区分度技术英文单词启用 EN->CN 反向扩展，避免 build/release/date/store 等通用词拉入无关中文文档
-const EN_SINGLE_CONCEPT_ALLOWLIST = new Set([
-  'pr',
-  'e2e',
-  'ci',
-  'ssr',
-  'abi',
-  'ipc',
-  'cors',
-  'sse',
-  'oom',
-  'oomkilled',
-  'jwt',
-  'auth',
-  'authentication',
-  'docker',
-  'dockerfile',
-  'container',
-  'containers',
-  'monorepo',
-  'worktree',
-  'worktrees',
-  'notarization',
-  'notarytool',
-  'codesign',
-  'stapler',
-  'sqlite',
-  'fts',
-  'fts5',
-  'backpressure',
-  'telemetry',
-  'observability',
-  'hydration',
-  'hydrate',
-  'deadlock',
-  'benchmark',
-  'benchmarks',
-  'migration',
-  'sandbox',
-  'preload',
-  'preflight',
-  'watchdog',
-  'debounce',
-  'throttle',
-  'dedup',
-  'deduplicate',
-  'oncall',
-  'hmr',
-  'cgroup',
-  'readline',
-  'eventemitter',
-  'lockfile',
-  'tmpdir',
-  'vitest',
-  'playwright',
-]);
-
-// Pre-compile bilingual concept maps once at module load (< 0.5ms)
-(function initConceptTables() {
-  for (let g = 0; g < DEV_CONCEPT_SYNONYMS.length; g++) {
-    const group = DEV_CONCEPT_SYNONYMS[g];
-    const variants: string[][] = [];
-    const seenVariantKeys = new Set<string>();
-    let hasStrong = false;
-
-    for (let i = 0; i < group.length; i++) {
-      const v = phraseToVariantTokens(group[i]);
-      if (v.length === 0) continue;
-      const key = v.join('\0');
-      if (seenVariantKeys.has(key)) continue;
-      seenVariantKeys.add(key);
-      variants.push(v);
-      if (!hasStrong && isStrongVariant(v)) hasStrong = true;
-    }
-    if (variants.length === 0) continue;
-
-    const entry: CompiledConceptEntry = { variants, isStrongDomain: hasStrong };
-
-    const mergeInto = (map: Map<string, CompiledConceptEntry>, key: string) => {
-      const existing = map.get(key);
-      if (!existing) {
-        map.set(key, entry);
-        return;
-      }
-      const mergedKeys = new Set(existing.variants.map((v) => v.join('\0')));
-      const mergedVariants = [...existing.variants];
-      for (const v of variants) {
-        const vk = v.join('\0');
-        if (!mergedKeys.has(vk)) {
-          mergedKeys.add(vk);
-          mergedVariants.push(v);
-        }
-      }
-      map.set(key, {
-        variants: mergedVariants,
-        isStrongDomain: existing.isStrongDomain || hasStrong,
-      });
-    };
-
-    for (let i = 0; i < group.length; i++) {
-      const raw = group[i].trim().toLowerCase();
-      if (!raw) continue;
-      if (isAllCjk(raw)) {
-        if (raw.length >= 2 && raw.length <= MAX_CJK_CONCEPT_LEN) {
-          cjkConceptFirstChar.add(raw.charCodeAt(0));
-          mergeInto(cjkConceptMap, raw);
-        }
-      } else {
-        const parts = raw.split(/[\s_-]+/).filter(Boolean);
-        if (
-          parts.length === 1 &&
-          parts[0].length >= 2 &&
-          !EN_STOPWORDS.has(parts[0]) &&
-          EN_SINGLE_CONCEPT_ALLOWLIST.has(parts[0])
-        ) {
-          mergeInto(enWordConceptMap, parts[0]);
-        } else if (parts.length === 2) {
-          mergeInto(enBigramConceptMap, `${parts[0]} ${parts[1]}`);
-        }
-      }
-    }
-  }
-})();
-
-export type QueryConceptKind = 'ascii' | 'cjk_concept' | 'cjk_uncovered';
+export type QueryConceptKind = 'ascii' | 'cjk';
 
 export interface QueryConceptGroup {
-  /** 查询原文切出的核心词（不含同义词扩展） */
-  originalTokens: string[];
-  /** 命中该概念的候选变体列表；每个变体需全部 token 命中（AND），变体之间为 OR */
-  variants: string[][];
-  /** 原词本身是否为高区分度单英文实词 */
-  isStrongOriginal: boolean;
-  /** 该概念组是否包含明确技术领域多词/高区分度同义变体 */
-  isStrongDomain: boolean;
-  /** 概念组结构权重：显式英文/已识别 CJK 概念为 1.0，未覆盖连续 CJK 重叠 2-gram 按片段长度降权 */
+  /** 查询原文切出的单个检索词 */
+  token: string;
+  /** 是否为高区分度单英文实词 */
+  isStrong: boolean;
+  /** 结构权重：ASCII 实词为 1.0，连续 CJK 重叠 2-gram 按片段长度与整句上限压缩 */
   weight: number;
-  /** 概念组来源类型 */
+  /** 来源类型 */
   kind: QueryConceptKind;
 }
 
@@ -678,11 +328,11 @@ export interface ParseSearchQueryOptions {
 export interface ParsedSearchQuery {
   /** 用于 FTS5 MATCH 的安全查询串（OR 召回候选，再由覆盖度 + BM25 精筛） */
   ftsMatch: string;
-  /** 查询中的实义核心词（原文切词，用于向后兼容的覆盖度门控与 dream 对比） */
+  /** 查询中的实义核心词（原文切词，用于覆盖度门控与 dream 对比） */
   substantiveTerms: string[];
   /** 查询中所有原子检索词（原文切词，含 CJK 2-gram 与英文词） */
   queryUnits: string[];
-  /** 概念组（用于双语同义扩展检索与无分母稀释的覆盖度门控） */
+  /** 检索词组（携带单 token 结构权重，用于覆盖度与 IDF 门控） */
   conceptGroups: QueryConceptGroup[];
   /** 检测到的查询意图 */
   intent: QueryIntentResult;
@@ -735,107 +385,16 @@ interface ExtractedUnitsAndGroups {
 }
 
 function extractUnitsAndConceptGroups(lower: string): ExtractedUnitsAndGroups {
-  const units = new Set<string>();
+  const queryUnits: string[] = [];
   const conceptGroups: QueryConceptGroup[] = [];
-  const seenGroupKeys = new Set<string>();
+  const seenTokens = new Set<string>();
   const len = lower.length;
 
-  const pushGroup = (group: QueryConceptGroup) => {
-    const key = group.originalTokens.join('\0');
-    if (!key || seenGroupKeys.has(key)) return;
-    seenGroupKeys.add(key);
-    conceptGroups.push(group);
-  };
-
-  // 先收集连续的 ASCII 词序列（用于识别 2-word 英文概念如 "pull request", "unit test"）
-  const asciiTokens: { word: string; endIdx: number }[] = [];
-  const flushAsciiTokens = () => {
-    let idx = 0;
-    while (idx < asciiTokens.length) {
-      if (idx + 1 < asciiTokens.length) {
-        const pairKey = `${asciiTokens[idx].word} ${asciiTokens[idx + 1].word}`;
-        const biEntry = enBigramConceptMap.get(pairKey);
-        if (biEntry) {
-          const orig = [asciiTokens[idx].word, asciiTokens[idx + 1].word];
-          units.add(orig[0]);
-          units.add(orig[1]);
-          pushGroup({
-            originalTokens: orig,
-            variants: reorderVariantsWithOriginal(orig, biEntry.variants),
-            isStrongOriginal: true,
-            isStrongDomain: true,
-            weight: 1,
-            kind: 'ascii',
-          });
-          idx += 2;
-          continue;
-        }
-      }
-      const w = asciiTokens[idx].word;
-      units.add(w);
-      const wordEntry = enWordConceptMap.get(w);
-      if (wordEntry) {
-        pushGroup({
-          originalTokens: [w],
-          variants: reorderVariantsWithOriginal([w], wordEntry.variants),
-          isStrongOriginal: isStrongSingleTerm(w),
-          isStrongDomain: wordEntry.isStrongDomain,
-          weight: 1,
-          kind: 'ascii',
-        });
-      } else {
-        pushGroup({
-          originalTokens: [w],
-          variants: [[w]],
-          isStrongOriginal: isStrongSingleTerm(w),
-          isStrongDomain: false,
-          weight: 1,
-          kind: 'ascii',
-        });
-      }
-      idx += 1;
-    }
-    asciiTokens.length = 0;
-  };
-
-  const emitUncoveredCjk = (seg: string, totalLen: number) => {
-    if (seg.length === 1) {
-      if (totalLen <= 2) {
-        units.add(seg);
-        pushGroup({
-          originalTokens: [seg],
-          variants: [[seg]],
-          isStrongOriginal: false,
-          isStrongDomain: false,
-          weight: 1,
-          kind: 'cjk_uncovered',
-        });
-      }
-      return;
-    }
-    const bigrams: string[] = [];
-    for (let k = 0; k + 1 < seg.length; k++) {
-      const bg = seg.slice(k, k + 2);
-      if (!CJK_STOP_2GRAMS.has(bg)) {
-        bigrams.push(bg);
-      }
-    }
-    if (bigrams.length === 0) return;
-    // 连续未覆盖 CJK 片段的重叠 2-gram 共享字符且约半数跨词界：将整段总权重按上限封顶，防止长中文自然句撑爆分母
-    const perBigramWeight =
-      bigrams.length === 1 ? 0.8 : Math.min(1.5, 0.55 + 0.22 * bigrams.length) / bigrams.length;
-    for (let k = 0; k < bigrams.length; k++) {
-      const bg = bigrams[k];
-      units.add(bg);
-      pushGroup({
-        originalTokens: [bg],
-        variants: [[bg]],
-        isStrongOriginal: false,
-        isStrongDomain: false,
-        weight: perBigramWeight,
-        kind: 'cjk_uncovered',
-      });
-    }
+  const pushToken = (token: string, isStrong: boolean, weight: number, kind: QueryConceptKind) => {
+    if (!token || seenTokens.has(token)) return;
+    seenTokens.add(token);
+    queryUnits.push(token);
+    conceptGroups.push({ token, isStrong, weight, kind });
   };
 
   let i = 0;
@@ -855,128 +414,74 @@ function extractUnitsAndConceptGroups(lower: string): ExtractedUnitsAndGroups {
       if ((hasLetter && wLen >= 2) || (!hasLetter && wLen >= 4)) {
         const w = lower.slice(start, i);
         if (!EN_STOPWORDS.has(w)) {
-          asciiTokens.push({ word: w, endIdx: i });
-        } else {
-          flushAsciiTokens();
+          pushToken(w, isStrongSingleTerm(w), 1, 'ascii');
         }
-      } else {
-        flushAsciiTokens();
       }
       continue;
     }
 
     if (isCjk(c)) {
-      flushAsciiTokens();
       const start = i;
       i += 1;
       while (i < len && isCjk(lower.charCodeAt(i))) i += 1;
-      const run = lower.slice(start, i);
-      if (run.length === 1) {
-        emitUncoveredCjk(run, len);
+      const runLen = i - start;
+      if (runLen === 1) {
+        if (len <= 2) {
+          pushToken(lower.slice(start, i), false, 1, 'cjk');
+        }
         continue;
       }
 
-      // 最长优先匹配 CJK 领域概念，未匹配片段照常切 2-gram
-      let pos = 0;
-      let uncoveredStart = 0;
-      while (pos < run.length) {
-        let matchedPhrase: string | null = null;
-        let matchedEntry: CompiledConceptEntry | undefined;
-        if (cjkConceptFirstChar.has(run.charCodeAt(pos))) {
-          const maxTry = Math.min(MAX_CJK_CONCEPT_LEN, run.length - pos);
-          for (let tryLen = maxTry; tryLen >= 2; tryLen--) {
-            const sub = run.slice(pos, pos + tryLen);
-            const found = cjkConceptMap.get(sub);
-            if (found) {
-              matchedPhrase = sub;
-              matchedEntry = found;
-              break;
-            }
-          }
-        }
-        if (matchedPhrase && matchedEntry) {
-          if (pos > uncoveredStart) {
-            emitUncoveredCjk(run.slice(uncoveredStart, pos), len);
-          }
-          const origTokens = phraseToVariantTokens(matchedPhrase);
-          for (let t = 0; t < origTokens.length; t++) {
-            if (!CJK_STOP_2GRAMS.has(origTokens[t])) units.add(origTokens[t]);
-          }
-          if (origTokens.length > 0) {
-            pushGroup({
-              originalTokens: origTokens,
-              variants: reorderVariantsWithOriginal(origTokens, matchedEntry.variants),
-              isStrongOriginal: false,
-              isStrongDomain: matchedEntry.isStrongDomain,
-              weight: 1,
-              kind: 'cjk_concept',
-            });
-          }
-          pos += matchedPhrase.length;
-          uncoveredStart = pos;
-        } else {
-          pos += 1;
+      const bigrams: string[] = [];
+      for (let k = start; k + 1 < i; k++) {
+        const bg = lower.slice(k, k + 2);
+        if (!CJK_STOP_2GRAMS.has(bg) && !seenTokens.has(bg)) {
+          bigrams.push(bg);
         }
       }
-      if (uncoveredStart < run.length) {
-        emitUncoveredCjk(run.slice(uncoveredStart), len);
+      if (bigrams.length > 0) {
+        // 连续 CJK 片段的重叠 2-gram 共享字符且约半数跨词界：将整段总权重按上限封顶，防止长中文自然句撑爆分母
+        const perBigramWeight =
+          bigrams.length === 1 ? 0.8 : Math.min(1.5, 0.55 + 0.22 * bigrams.length) / bigrams.length;
+        for (let k = 0; k < bigrams.length; k++) {
+          pushToken(bigrams[k], false, perBigramWeight, 'cjk');
+        }
       }
       continue;
     }
 
-    // 空格或连字符/下划线保持英文 2-word 概念连续性，其它标点断开
-    if (c !== 32 && c !== 45 && c !== 95 && c !== 9) {
-      flushAsciiTokens();
-    }
     i += 1;
   }
 
-  flushAsciiTokens();
-
-  // 整句未覆盖 CJK 总权重封顶（满足单调性：识别出更多领域概念不应反而把切碎的未覆盖中文段权重翻倍）
-  let hasStructuredConcept = false;
-  let uncoveredWeightSum = 0;
+  // 整句 CJK 2-gram 总权重封顶：混合查询中避免中文上下文淹没英文核心词，纯中文长句保持可控分母
+  let hasAscii = false;
+  let cjkWeightSum = 0;
   for (let idx = 0; idx < conceptGroups.length; idx++) {
     const g = conceptGroups[idx];
-    if (g.kind === 'cjk_uncovered') {
-      uncoveredWeightSum += g.weight;
+    if (g.kind === 'cjk') {
+      cjkWeightSum += g.weight;
     } else {
-      hasStructuredConcept = true;
+      hasAscii = true;
     }
   }
-  const maxUncoveredTotal = hasStructuredConcept ? 1.2 : 1.5;
-  if (uncoveredWeightSum > maxUncoveredTotal) {
-    const scale = maxUncoveredTotal / uncoveredWeightSum;
+  const maxCjkTotal = hasAscii ? 1.2 : 1.5;
+  if (cjkWeightSum > maxCjkTotal) {
+    const scale = maxCjkTotal / cjkWeightSum;
     for (let idx = 0; idx < conceptGroups.length; idx++) {
-      if (conceptGroups[idx].kind === 'cjk_uncovered') {
+      if (conceptGroups[idx].kind === 'cjk') {
         conceptGroups[idx].weight *= scale;
       }
     }
   }
 
-  return { queryUnits: [...units], conceptGroups };
-}
-
-function reorderVariantsWithOriginal(
-  originalTokens: string[],
-  compiledVariants: readonly string[][]
-): string[][] {
-  const origKey = originalTokens.join('\0');
-  const out: string[][] = [originalTokens];
-  for (let i = 0; i < compiledVariants.length; i++) {
-    const v = compiledVariants[i];
-    if (v.join('\0') !== origKey) {
-      out.push(v);
-    }
-  }
-  return out;
+  return { queryUnits, conceptGroups };
 }
 
 /**
  * 解析用户输入查询：
  * 1. 先识别查询意图；
  * 2. 剥离自然语言意图壳词（仅当剥离后仍保留核心主题词时生效，避免纯意图查询变空）；
- * 3. 抽出高区分度实词与双语概念组，过滤停用词和单数字噪声。
+ * 3. 抽出实词与带分母压缩权重的检索词组，过滤停用词和单数字噪声。
  */
 export function parseSearchQuery(query: string, opts?: ParseSearchQueryOptions): ParsedSearchQuery {
   const trimmed = query.trim();
@@ -1023,23 +528,11 @@ export function parseSearchQuery(query: string, opts?: ParseSearchQueryOptions):
 
   let ftsMatch = '';
   if (opts?.buildFtsMatch !== false) {
-    // 构建 FTS5 MATCH 串（含概念同义词 token，供外置/回退 FTS5 查询复用）
-    const ftsTokens = new Set<string>();
-    for (let i = 0; i < queryUnits.length && ftsTokens.size < 32; i++) {
-      ftsTokens.add(queryUnits[i]);
-    }
-    for (let g = 0; g < conceptGroups.length && ftsTokens.size < 40; g++) {
-      const vars = conceptGroups[g].variants;
-      for (let v = 1; v < vars.length && ftsTokens.size < 40; v++) {
-        for (let t = 0; t < vars[v].length && ftsTokens.size < 40; t++) {
-          ftsTokens.add(vars[v][t]);
-        }
-      }
-    }
-
-    const ftsParts: string[] = [];
-    for (const t of ftsTokens) {
-      ftsParts.push(t.includes('"') ? `"${t.replace(/"/g, '""')}"` : `"${t}"`);
+    const limit = Math.min(queryUnits.length, 32);
+    const ftsParts: string[] = new Array(limit);
+    for (let i = 0; i < limit; i++) {
+      const t = queryUnits[i];
+      ftsParts[i] = t.includes('"') ? `"${t.replace(/"/g, '""')}"` : `"${t}"`;
     }
     ftsMatch = ftsParts.join(' OR ');
   }
@@ -1122,10 +615,9 @@ export interface ConceptGateResult {
 }
 
 /**
- * 概念组级覆盖度与相关性门控（供内存倒排索引 O(groups) 评估）：
- * - 概念扩展绝不增加分母（`groups.length` 始终等于查询核心概念数）；
- * - 每个变体要求全部 token 同时命中（AND），防止多词概念退化为泛词误匹配；
- * - 4+ 概念查询严格要求命中 >=2 个概念且覆盖 >= 22%，确保无关查询 0% FPR。
+ * 单 token 检索词组级覆盖度与相关性门控（供内存倒排索引与 1-hop 邻居 O(groups) 评估）：
+ * - 对连续 CJK 2-gram 使用分母压缩权重，防止长中文自然句被重叠切分稀释覆盖度；
+ * - 4+ 词长查询在无高区分度单实词命中时严格要求命中 >=2 且覆盖 >= 22%，守住无关查询 0% FPR。
  */
 export function evaluateConceptGate(
   groups: readonly QueryConceptGroup[],
@@ -1147,45 +639,15 @@ export function evaluateConceptGate(
     const group = groups[g];
     const w = group.weight;
     totalWeight += w;
-    const variants = group.variants;
-    let groupMatched = false;
-    let groupHeaderMatched = false;
-
-    for (let v = 0; v < variants.length; v++) {
-      const variant = variants[v];
-      let allPresent = true;
-      for (let t = 0; t < variant.length; t++) {
-        if (!hasToken(variant[t])) {
-          allPresent = false;
-          break;
-        }
-      }
-      if (allPresent) {
-        groupMatched = true;
-        if (
-          !hasStrongSingleMatch &&
-          ((v === 0 && group.isStrongOriginal) || (v > 0 && isStrongVariant(variant)))
-        ) {
-          hasStrongSingleMatch = true;
-        }
-        if (hasHeaderToken && !groupHeaderMatched) {
-          let allHeader = true;
-          for (let t = 0; t < variant.length; t++) {
-            if (!hasHeaderToken(variant[t])) {
-              allHeader = false;
-              break;
-            }
-          }
-          if (allHeader) groupHeaderMatched = true;
-        }
-      }
+    if (!hasToken(group.token)) continue;
+    matchedCount += 1;
+    matchedWeight += w;
+    if (!hasStrongSingleMatch && group.isStrong) {
+      hasStrongSingleMatch = true;
     }
-
-    if (groupMatched) {
-      matchedCount += 1;
-      matchedWeight += w;
+    if (hasHeaderToken?.(group.token)) {
+      headerMatchedWeight += w;
     }
-    if (groupHeaderMatched) headerMatchedWeight += w;
   }
 
   if (matchedCount === 0 || totalWeight <= 0) {
@@ -1198,7 +660,9 @@ export function evaluateConceptGate(
   if (total <= 1) {
     pass = true;
   } else if (totalWeight <= 3.2) {
-    pass = matchedCount >= 2 || hasStrongSingleMatch || coverage >= 0.5;
+    pass =
+      hasStrongSingleMatch ||
+      (total <= 3 ? matchedCount >= 2 || coverage >= 0.5 : matchedCount >= 2 && coverage >= 0.22);
   } else {
     pass = matchedCount >= 2 && coverage >= 0.22;
   }

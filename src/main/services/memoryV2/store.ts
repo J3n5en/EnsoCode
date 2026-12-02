@@ -506,18 +506,14 @@ export class MemoryV2Store {
   private indexLoaded = false;
   private nextDocSlot = 0;
   private visitStamp = new Uint32Array(256);
-  private groupStamp = new Uint32Array(256);
   private slotMatchCount = new Uint16Array(256);
   private slotMatchedWeight = new Float32Array(256);
   private slotMatchedIdf = new Float32Array(256);
   private slotHeaderWeight = new Float32Array(256);
   private slotTitleWeight = new Float32Array(256);
   private slotBm25 = new Float32Array(256);
-  private slotGroupBest = new Float32Array(256);
   private slotFlags = new Uint8Array(256);
-  private slotGroupFlags = new Uint8Array(256);
   private visitEpoch = 0;
-  private groupEpoch = 0;
   private readonly docById = new Map<string, IndexedDoc>();
   private readonly spaceIndexes = new Map<string, SpaceInvertedIndex>();
   private linkGraph: LinkGraph | null = null;
@@ -904,18 +900,13 @@ export class MemoryV2Store {
       const nextVisit = new Uint32Array(nextLen);
       nextVisit.set(this.visitStamp);
       this.visitStamp = nextVisit;
-      const nextGroup = new Uint32Array(nextLen);
-      nextGroup.set(this.groupStamp);
-      this.groupStamp = nextGroup;
       this.slotMatchCount = new Uint16Array(nextLen);
       this.slotMatchedWeight = new Float32Array(nextLen);
       this.slotMatchedIdf = new Float32Array(nextLen);
       this.slotHeaderWeight = new Float32Array(nextLen);
       this.slotTitleWeight = new Float32Array(nextLen);
       this.slotBm25 = new Float32Array(nextLen);
-      this.slotGroupBest = new Float32Array(nextLen);
       this.slotFlags = new Uint8Array(nextLen);
-      this.slotGroupFlags = new Uint8Array(nextLen);
     }
     return slot;
   }
@@ -971,9 +962,7 @@ export class MemoryV2Store {
     this.docById.clear();
     this.nextDocSlot = 0;
     this.visitEpoch = 0;
-    this.groupEpoch = 0;
     this.visitStamp.fill(0);
-    this.groupStamp.fill(0);
     this.linkGraph = null;
 
     const rows = this.stmts.selectAllDocsForIndex.all() as DocRow[];
@@ -1689,7 +1678,7 @@ export class MemoryV2Store {
     const avgWeightedLen = totalWeightedLen / totalDocs;
     const groups = parsed.conceptGroups;
 
-    // 2. 预过滤在当前空间中 df>0 的活跃变体，预计算扁平 IDF 数组，并用 epoch 数组零哈希去重收集候选文档
+    // 2. 预过滤在当前空间中 df>0 的活跃检索词，计算语料 IDF 与未见实词分母
     let epoch = ++this.visitEpoch;
     if (epoch >= 0xffff_fffe) {
       this.visitStamp.fill(0);
@@ -1698,129 +1687,65 @@ export class MemoryV2Store {
     }
     const stamp = this.visitStamp;
     const candidates: IndexedDoc[] = [];
-    const dfCache = new Map<string, number>();
-
-    const getTokenDf = (tok: string): number => {
-      let df = dfCache.get(tok);
-      if (df !== undefined) return df;
-      df = 0;
-      for (let s = 0; s < activeSpaces.length; s++) {
-        const p = activeSpaces[s].postings.get(tok);
-        if (p) df += p.docs.length;
-      }
-      dfCache.set(tok, df);
-      return df;
-    };
 
     const calcIdf = (df: number): number => Math.log(1 + (totalDocs - df + 0.5) / (df + 0.5));
     const maxCorpusIdf = calcIdf(0);
     const rareCorpusIdf = calcIdf(Math.min(1, totalDocs));
     const unseenCjkIdf = Math.min(1.2, rareCorpusIdf * 0.4);
 
-    interface CompiledSearchVariant {
-      isOriginal: boolean;
-      tokens: string[];
-      idfs: number[];
-      estDf: number;
-      isStrong: boolean;
-    }
-    interface CompiledSearchGroup {
+    interface CompiledSearchTerm {
+      token: string;
+      idf: number;
       weight: number;
       denomWeight: number;
-      estDf: number;
-      canBeStrongSingle: boolean;
-      activeVariants: CompiledSearchVariant[];
+      df: number;
+      isStrong: boolean;
     }
 
-    const activeGroups: CompiledSearchGroup[] = [];
+    const activeTerms: CompiledSearchTerm[] = [];
+    const numSpaces = activeSpaces.length;
     let effectiveTotalWeight = 0;
     let totalIdfWeight = 0;
     let unseenAsciiCount = 0;
 
     for (let g = 0; g < groups.length; g++) {
       const group = groups[g];
-      const variants = group.variants;
-      const activeVariants: CompiledSearchVariant[] = [];
-      let origAvgIdf = 0;
-      let maxActiveAvgIdf = 0;
-      let groupEstDf = 0;
-      let canBeStrongSingle = false;
-
+      const tok = group.token;
       effectiveTotalWeight += group.weight;
 
-      for (let v = 0; v < variants.length; v++) {
-        const variant = variants[v];
-        const vLen = variant.length;
-        let allLive = true;
-        let minVarDf = Number.MAX_SAFE_INTEGER;
-        let idfSum = 0;
-        const idfs: number[] = new Array(vLen);
-
-        for (let t = 0; t < vLen; t++) {
-          const df = getTokenDf(variant[t]);
-          if (df === 0) {
-            allLive = false;
-            break;
-          }
-          if (df < minVarDf) minVarDf = df;
-          const idf = calcIdf(df);
-          idfs[t] = idf;
-          idfSum += idf;
-        }
-        if (!allLive) continue;
-
-        const avgIdf = idfSum / vLen;
-        if (v === 0) {
-          origAvgIdf = avgIdf;
-        } else if (origAvgIdf > 0) {
-          // 同义词单 token IDF 不超过原查询词平均 IDF，防止低频同义词反超精确原词
-          for (let t = 0; t < vLen; t++) {
-            if (idfs[t] > origAvgIdf) idfs[t] = origAvgIdf;
-          }
-        }
-        if (avgIdf > maxActiveAvgIdf) maxActiveAvgIdf = avgIdf;
-
-        const isStrong =
-          v === 0 ? group.isStrongOriginal : vLen >= 2 || (vLen === 1 && group.isStrongDomain);
-        if (isStrong) canBeStrongSingle = true;
-
-        groupEstDf += minVarDf;
-        activeVariants.push({
-          isOriginal: v === 0,
-          tokens: variant,
-          idfs,
-          estDf: minVarDf,
-          isStrong,
-        });
+      let df = 0;
+      for (let s = 0; s < numSpaces; s++) {
+        const p = activeSpaces[s].postings.get(tok);
+        if (p) df += p.docs.length;
       }
 
-      if (activeVariants.length > 0) {
-        const groupIdf = origAvgIdf > 0 ? origAvgIdf : maxActiveAvgIdf;
-        const denomWeight = group.weight * groupIdf;
+      if (df > 0) {
+        const idf = calcIdf(df);
+        const denomWeight = group.weight * idf;
         totalIdfWeight += denomWeight;
-        activeGroups.push({
+        activeTerms.push({
+          token: tok,
+          idf,
           weight: group.weight,
           denomWeight,
-          estDf: groupEstDf,
-          canBeStrongSingle,
-          activeVariants,
+          df,
+          isStrong: group.isStrong,
         });
       } else if (group.kind === 'ascii') {
         unseenAsciiCount += 1;
         totalIdfWeight += group.weight * maxCorpusIdf;
-      } else if (group.kind === 'cjk_concept') {
-        totalIdfWeight += group.weight * rareCorpusIdf;
       } else {
         totalIdfWeight += group.weight * unseenCjkIdf;
       }
     }
 
-    const activeCount = activeGroups.length;
+    const activeCount = activeTerms.length;
     if (activeCount === 0 || effectiveTotalWeight <= 0 || totalIdfWeight <= 0) return [];
 
-    // 2b. 基于实际语料 IDF 覆盖度 + 未见实词锚定的统一门控，按最稀缺概念优先排序并做无损 WAND/MaxScore 候选剪枝
+    // 2b. 基于实际语料 IDF 覆盖度 + 未见实词锚定的统一门控，按最稀缺词优先排序并做无损 WAND/MaxScore 候选剪枝
     const isSingleGroup = groups.length <= 1;
     const isShortQuery = !isSingleGroup && effectiveTotalWeight <= 3.2;
+    const isFewGroups = groups.length <= 3;
     const minIdfCoverage = isSingleGroup
       ? 0
       : unseenAsciiCount >= 2
@@ -1842,25 +1767,28 @@ export class MemoryV2Store {
       if (isSingleGroup) return true;
       if (matchedIdfWeight < minRequiredIdf) return false;
       if (isShortQuery) {
-        return matchedCount >= 2 || hasStrongSingleMatch || matchedWeight >= minShortHalfWeight;
+        if (hasStrongSingleMatch) return true;
+        return isFewGroups
+          ? matchedCount >= 2 || matchedWeight >= minShortHalfWeight
+          : matchedCount >= 2 && matchedWeight >= minLongWeight;
       }
       return matchedCount >= 2 && matchedWeight >= minLongWeight;
     };
 
     if (activeCount > 1) {
-      activeGroups.sort((a, b) => a.estDf - b.estDf || b.denomWeight - a.denomWeight);
+      activeTerms.sort((a, b) => a.df - b.df || b.denomWeight - a.denomWeight);
     }
 
     const suffixWeight = new Float64Array(activeCount + 1);
     const suffixIdf = new Float64Array(activeCount + 1);
     const suffixHasStrong = new Uint8Array(activeCount + 1);
     for (let i = activeCount - 1; i >= 0; i--) {
-      suffixWeight[i] = suffixWeight[i + 1] + activeGroups[i].weight;
-      suffixIdf[i] = suffixIdf[i + 1] + activeGroups[i].denomWeight;
-      suffixHasStrong[i] = suffixHasStrong[i + 1] || activeGroups[i].canBeStrongSingle ? 1 : 0;
+      suffixWeight[i] = suffixWeight[i + 1] + activeTerms[i].weight;
+      suffixIdf[i] = suffixIdf[i + 1] + activeTerms[i].denomWeight;
+      suffixHasStrong[i] = suffixHasStrong[i + 1] || activeTerms[i].isStrong ? 1 : 0;
     }
 
-    // 若全语料所有活跃概念全命中仍无法通过门控（如长查询绝大多数实体均未见），零候选遍历直接返回空集
+    // 若全语料所有活跃词全命中仍无法通过门控（如长查询绝大多数实体均未见），零候选遍历直接返回空集
     if (!passesGate(activeCount, suffixWeight[0], suffixIdf[0], suffixHasStrong[0] === 1)) {
       return [];
     }
@@ -1885,441 +1813,140 @@ export class MemoryV2Store {
     const c2 = (BM25_K1 * BM25_B) / avgWeightedLen;
     const k1Plus1 = BM25_K1 + 1;
 
-    const gStamp = this.groupStamp;
     const sMatchCount = this.slotMatchCount;
     const sMatchedWeight = this.slotMatchedWeight;
     const sMatchedIdf = this.slotMatchedIdf;
     const sHeaderWeight = this.slotHeaderWeight;
     const sTitleWeight = this.slotTitleWeight;
     const sBm25 = this.slotBm25;
-    const sGroupBest = this.slotGroupBest;
     const sFlags = this.slotFlags;
-    const sGroupFlags = this.slotGroupFlags;
-    const numSpaces = activeSpaces.length;
 
     for (let g = 0; g < activeCount; g++) {
-      const group = activeGroups[g];
+      const term = activeTerms[g];
       const allowNew = g < collectCount;
       if (!allowNew && candidates.length === 0) break;
 
-      let gEpoch = ++this.groupEpoch;
-      if (gEpoch >= 0xffff_fffe) {
-        gStamp.fill(0);
-        this.groupEpoch = 1;
-        gEpoch = 1;
-      }
+      const tok = term.token;
+      const groupWeight = term.weight;
+      const groupDenom = term.denomWeight;
+      const isStrong = term.isStrong;
+      const idfScaled = term.idf * k1Plus1;
 
-      const groupWeight = group.weight;
-      const groupDenom = group.denomWeight;
-      const variants = group.activeVariants;
-      const varCount = variants.length;
-
-      // 高频非枢轴概念且候选集极小时，对小候选集做 DAAT 查表避免扫描千级倒排表
-      if (!allowNew && group.estDf > candidates.length * 2) {
+      // 高频非枢轴词且候选集极小时，对小候选集做 DAAT 查表避免扫描千级倒排表
+      if (!allowNew && term.df > candidates.length * 2) {
         for (let ci = 0; ci < candidates.length; ci++) {
           const doc = candidates[ci];
+          const packed = doc.tokenPackedTf.get(tok);
+          if (packed === undefined) continue;
           const slot = doc.slot;
-          const tfMap = doc.tokenPackedTf;
-          const lenNorm = c1 + c2 * doc.weightedLen;
-
-          for (let v = 0; v < varCount; v++) {
-            const cv = variants[v];
-            if (!cv.isOriginal && gStamp[slot] === gEpoch && sGroupBest[slot] < 0) break;
-            const tokens = cv.tokens;
-            const idfs = cv.idfs;
-            const vLen = tokens.length;
-
-            if (vLen === 1) {
-              const packed = tfMap.get(tokens[0]);
-              if (packed === undefined) continue;
-              const titleTf = packed >>> 20;
-              const kwTf = (packed >>> 10) & 0x3ff;
-              const wtf =
-                BM25_W_TITLE * titleTf + BM25_W_KEYWORDS * kwTf + BM25_W_BODY * (packed & 0x3ff);
-              const rawScore = idfs[0] * ((wtf * k1Plus1) / (wtf + lenNorm));
-              const score = cv.isOriginal ? rawScore : rawScore * 0.8;
-              const isHeader = titleTf > 0 || kwTf > 0;
-              const isTitle = titleTf > 0;
-
-              if (gStamp[slot] !== gEpoch) {
-                gStamp[slot] = gEpoch;
-                sMatchCount[slot] += 1;
-                sMatchedWeight[slot] += groupWeight;
-                sMatchedIdf[slot] += groupDenom;
-                sBm25[slot] += score;
-                sGroupBest[slot] = cv.isOriginal ? -1 : score;
-                let gf = 0;
-                if (isHeader) {
-                  sHeaderWeight[slot] += groupWeight;
-                  gf |= 1;
-                }
-                if (isTitle) {
-                  sTitleWeight[slot] += groupWeight;
-                  gf |= 2;
-                }
-                sGroupFlags[slot] = gf;
-                if (cv.isStrong) sFlags[slot] = 1;
-              } else {
-                if (score > sGroupBest[slot]) {
-                  sBm25[slot] += score - sGroupBest[slot];
-                  sGroupBest[slot] = score;
-                }
-                let gf = sGroupFlags[slot];
-                if (isHeader && (gf & 1) === 0) {
-                  sHeaderWeight[slot] += groupWeight;
-                  gf |= 1;
-                }
-                if (isTitle && (gf & 2) === 0) {
-                  sTitleWeight[slot] += groupWeight;
-                  gf |= 2;
-                }
-                sGroupFlags[slot] = gf;
-                if (cv.isStrong) sFlags[slot] = 1;
-              }
-              if (cv.isOriginal) break;
-            } else {
-              let vScore = 0;
-              let allHit = true;
-              let allHeader = true;
-              let allTitle = true;
-              for (let t = 0; t < vLen; t++) {
-                const packed = tfMap.get(tokens[t]);
-                if (packed === undefined) {
-                  allHit = false;
-                  break;
-                }
-                const titleTf = packed >>> 20;
-                const kwTf = (packed >>> 10) & 0x3ff;
-                if (allTitle && titleTf === 0) allTitle = false;
-                if (allHeader && titleTf === 0 && kwTf === 0) allHeader = false;
-                const wtf =
-                  BM25_W_TITLE * titleTf + BM25_W_KEYWORDS * kwTf + BM25_W_BODY * (packed & 0x3ff);
-                vScore += idfs[t] * ((wtf * k1Plus1) / (wtf + lenNorm));
-              }
-              if (!allHit) continue;
-              vScore /= vLen;
-              const score = cv.isOriginal ? vScore : vScore * 0.8;
-              if (gStamp[slot] !== gEpoch) {
-                gStamp[slot] = gEpoch;
-                sMatchCount[slot] += 1;
-                sMatchedWeight[slot] += groupWeight;
-                sMatchedIdf[slot] += groupDenom;
-                sBm25[slot] += score;
-                sGroupBest[slot] = cv.isOriginal ? -1 : score;
-                let gf = 0;
-                if (allHeader) {
-                  sHeaderWeight[slot] += groupWeight;
-                  gf |= 1;
-                }
-                if (allTitle) {
-                  sTitleWeight[slot] += groupWeight;
-                  gf |= 2;
-                }
-                sGroupFlags[slot] = gf;
-                if (cv.isStrong) sFlags[slot] = 1;
-              } else {
-                if (score > sGroupBest[slot]) {
-                  sBm25[slot] += score - sGroupBest[slot];
-                  sGroupBest[slot] = score;
-                }
-                let gf = sGroupFlags[slot];
-                if (allHeader && (gf & 1) === 0) {
-                  sHeaderWeight[slot] += groupWeight;
-                  gf |= 1;
-                }
-                if (allTitle && (gf & 2) === 0) {
-                  sTitleWeight[slot] += groupWeight;
-                  gf |= 2;
-                }
-                sGroupFlags[slot] = gf;
-                if (cv.isStrong) sFlags[slot] = 1;
-              }
-              if (cv.isOriginal) break;
-            }
+          const titleTf = packed >>> 20;
+          const kwTf = (packed >>> 10) & 0x3ff;
+          const wtf =
+            BM25_W_TITLE * titleTf + BM25_W_KEYWORDS * kwTf + BM25_W_BODY * (packed & 0x3ff);
+          const score = (idfScaled * wtf) / (wtf + c1 + c2 * doc.weightedLen);
+          sMatchCount[slot] += 1;
+          sMatchedWeight[slot] += groupWeight;
+          sMatchedIdf[slot] += groupDenom;
+          sBm25[slot] += score;
+          if (titleTf > 0) {
+            sTitleWeight[slot] += groupWeight;
+            sHeaderWeight[slot] += groupWeight;
+          } else if (kwTf > 0) {
+            sHeaderWeight[slot] += groupWeight;
           }
+          if (isStrong) sFlags[slot] = 1;
         }
         continue;
       }
 
-      // TAAT 线性倒排累加：直接读取并行 packedTfs 数组，单 token 零哈希查找
-      for (let v = 0; v < varCount; v++) {
-        const cv = variants[v];
-        const isOriginal = cv.isOriginal;
-        const isStrong = cv.isStrong;
-        const tokens = cv.tokens;
-        const idfs = cv.idfs;
-        const vLen = tokens.length;
+      // TAAT 线性倒排累加：直接读取并行 packedTfs 数组，零哈希查找
+      for (let s = 0; s < numSpaces; s++) {
+        const posting = activeSpaces[s].postings.get(tok);
+        if (!posting) continue;
+        const pDocs = posting.docs;
+        const pTfs = posting.packedTfs;
+        const pLen = pDocs.length;
 
-        if (vLen === 1) {
-          const tok = tokens[0];
-          const idfScaled = (isOriginal ? idfs[0] : idfs[0] * 0.8) * k1Plus1;
-          for (let s = 0; s < numSpaces; s++) {
-            const posting = activeSpaces[s].postings.get(tok);
-            if (!posting) continue;
-            const pDocs = posting.docs;
-            const pTfs = posting.packedTfs;
-            const pLen = pDocs.length;
+        if (!catFilter && !hasDateFilter) {
+          for (let k = 0; k < pLen; k++) {
+            const doc = pDocs[k];
+            const slot = doc.slot;
+            const visited = stamp[slot] === epoch;
+            if (!visited && !allowNew) continue;
 
-            if (isOriginal && !catFilter && !hasDateFilter) {
-              // 原查询单 token 最热无过滤快路径：isOriginal 必为该组首个变体，无需检查 gStamp === gEpoch
-              for (let k = 0; k < pLen; k++) {
-                const doc = pDocs[k];
-                const slot = doc.slot;
-                const visited = stamp[slot] === epoch;
-                if (!visited && !allowNew) continue;
+            const packed = pTfs[k];
+            const titleTf = packed >>> 20;
+            const kwTf = (packed >>> 10) & 0x3ff;
+            const wtf =
+              BM25_W_TITLE * titleTf + BM25_W_KEYWORDS * kwTf + BM25_W_BODY * (packed & 0x3ff);
+            const score = (idfScaled * wtf) / (wtf + c1 + c2 * doc.weightedLen);
+            const isTitle = titleTf > 0;
+            const isHeader = isTitle || kwTf > 0;
 
-                const packed = pTfs[k];
-                const titleTf = packed >>> 20;
-                const kwTf = (packed >>> 10) & 0x3ff;
-                const wtf =
-                  BM25_W_TITLE * titleTf + BM25_W_KEYWORDS * kwTf + BM25_W_BODY * (packed & 0x3ff);
-                const score = (idfScaled * wtf) / (wtf + c1 + c2 * doc.weightedLen);
-                const isTitle = titleTf > 0;
-                const isHeader = isTitle || kwTf > 0;
-
-                if (!visited) {
-                  stamp[slot] = epoch;
-                  gStamp[slot] = gEpoch;
-                  sMatchCount[slot] = 1;
-                  sMatchedWeight[slot] = groupWeight;
-                  sMatchedIdf[slot] = groupDenom;
-                  sBm25[slot] = score;
-                  sGroupBest[slot] = -1;
-                  sHeaderWeight[slot] = isHeader ? groupWeight : 0;
-                  sTitleWeight[slot] = isTitle ? groupWeight : 0;
-                  sFlags[slot] = isStrong ? 1 : 0;
-                  candidates.push(doc);
-                } else {
-                  gStamp[slot] = gEpoch;
-                  sMatchCount[slot] += 1;
-                  sMatchedWeight[slot] += groupWeight;
-                  sMatchedIdf[slot] += groupDenom;
-                  sBm25[slot] += score;
-                  sGroupBest[slot] = -1;
-                  if (isHeader) sHeaderWeight[slot] += groupWeight;
-                  if (isTitle) sTitleWeight[slot] += groupWeight;
-                  if (isStrong) sFlags[slot] = 1;
-                }
-              }
-              continue;
-            }
-
-            for (let k = 0; k < pLen; k++) {
-              const doc = pDocs[k];
-              const slot = doc.slot;
-              const visited = stamp[slot] === epoch;
-              if (!visited) {
-                if (!allowNew) continue;
-                if (catFilter && doc.category !== catFilter) continue;
-                if (hasDateFilter) {
-                  if (!doc.updatedMs) continue;
-                  if (afterMs !== null && doc.updatedMs < afterMs) continue;
-                  if (beforeMs !== null && doc.updatedMs > beforeMs) continue;
-                }
-              } else if (!isOriginal && gStamp[slot] === gEpoch && sGroupBest[slot] < 0) {
-                continue;
-              }
-
-              const packed = pTfs[k];
-              const titleTf = packed >>> 20;
-              const kwTf = (packed >>> 10) & 0x3ff;
-              const wtf =
-                BM25_W_TITLE * titleTf + BM25_W_KEYWORDS * kwTf + BM25_W_BODY * (packed & 0x3ff);
-              const score = (idfScaled * wtf) / (wtf + c1 + c2 * doc.weightedLen);
-              const isHeader = titleTf > 0 || kwTf > 0;
-              const isTitle = titleTf > 0;
-
-              if (!visited) {
-                stamp[slot] = epoch;
-                gStamp[slot] = gEpoch;
-                sMatchCount[slot] = 1;
-                sMatchedWeight[slot] = groupWeight;
-                sMatchedIdf[slot] = groupDenom;
-                sBm25[slot] = score;
-                sGroupBest[slot] = isOriginal ? -1 : score;
-                let gf = 0;
-                if (isHeader) {
-                  sHeaderWeight[slot] = groupWeight;
-                  gf |= 1;
-                } else {
-                  sHeaderWeight[slot] = 0;
-                }
-                if (isTitle) {
-                  sTitleWeight[slot] = groupWeight;
-                  gf |= 2;
-                } else {
-                  sTitleWeight[slot] = 0;
-                }
-                sGroupFlags[slot] = gf;
-                sFlags[slot] = isStrong ? 1 : 0;
-                candidates.push(doc);
-              } else if (gStamp[slot] !== gEpoch) {
-                gStamp[slot] = gEpoch;
-                sMatchCount[slot] += 1;
-                sMatchedWeight[slot] += groupWeight;
-                sMatchedIdf[slot] += groupDenom;
-                sBm25[slot] += score;
-                sGroupBest[slot] = isOriginal ? -1 : score;
-                let gf = 0;
-                if (isHeader) {
-                  sHeaderWeight[slot] += groupWeight;
-                  gf |= 1;
-                }
-                if (isTitle) {
-                  sTitleWeight[slot] += groupWeight;
-                  gf |= 2;
-                }
-                sGroupFlags[slot] = gf;
-                if (isStrong) sFlags[slot] = 1;
-              } else {
-                if (score > sGroupBest[slot]) {
-                  sBm25[slot] += score - sGroupBest[slot];
-                  sGroupBest[slot] = score;
-                }
-                let gf = sGroupFlags[slot];
-                if (isHeader && (gf & 1) === 0) {
-                  sHeaderWeight[slot] += groupWeight;
-                  gf |= 1;
-                }
-                if (isTitle && (gf & 2) === 0) {
-                  sTitleWeight[slot] += groupWeight;
-                  gf |= 2;
-                }
-                sGroupFlags[slot] = gf;
-                if (isStrong) sFlags[slot] = 1;
-              }
+            if (!visited) {
+              stamp[slot] = epoch;
+              sMatchCount[slot] = 1;
+              sMatchedWeight[slot] = groupWeight;
+              sMatchedIdf[slot] = groupDenom;
+              sBm25[slot] = score;
+              sHeaderWeight[slot] = isHeader ? groupWeight : 0;
+              sTitleWeight[slot] = isTitle ? groupWeight : 0;
+              sFlags[slot] = isStrong ? 1 : 0;
+              candidates.push(doc);
+            } else {
+              sMatchCount[slot] += 1;
+              sMatchedWeight[slot] += groupWeight;
+              sMatchedIdf[slot] += groupDenom;
+              sBm25[slot] += score;
+              if (isHeader) sHeaderWeight[slot] += groupWeight;
+              if (isTitle) sTitleWeight[slot] += groupWeight;
+              if (isStrong) sFlags[slot] = 1;
             }
           }
-        } else {
-          const invVLenScale = (isOriginal ? 1 : 0.8) / vLen;
-          for (let s = 0; s < numSpaces; s++) {
-            const postings = activeSpaces[s].postings;
-            let rarest: PostingList | undefined;
-            let rarestIdx = 0;
-            for (let t = 0; t < vLen; t++) {
-              const p = postings.get(tokens[t]);
-              if (!p || p.docs.length === 0) {
-                rarest = undefined;
-                break;
-              }
-              if (!rarest || p.docs.length < rarest.docs.length) {
-                rarest = p;
-                rarestIdx = t;
-              }
+          continue;
+        }
+
+        for (let k = 0; k < pLen; k++) {
+          const doc = pDocs[k];
+          const slot = doc.slot;
+          const visited = stamp[slot] === epoch;
+          if (!visited) {
+            if (!allowNew) continue;
+            if (catFilter && doc.category !== catFilter) continue;
+            if (hasDateFilter) {
+              if (!doc.updatedMs) continue;
+              if (afterMs !== null && doc.updatedMs < afterMs) continue;
+              if (beforeMs !== null && doc.updatedMs > beforeMs) continue;
             }
-            if (!rarest) continue;
+          }
 
-            const rDocs = rarest.docs;
-            const rTfs = rarest.packedTfs;
-            const rLen = rDocs.length;
-            const rIdf = idfs[rarestIdx];
+          const packed = pTfs[k];
+          const titleTf = packed >>> 20;
+          const kwTf = (packed >>> 10) & 0x3ff;
+          const wtf =
+            BM25_W_TITLE * titleTf + BM25_W_KEYWORDS * kwTf + BM25_W_BODY * (packed & 0x3ff);
+          const score = (idfScaled * wtf) / (wtf + c1 + c2 * doc.weightedLen);
+          const isTitle = titleTf > 0;
+          const isHeader = isTitle || kwTf > 0;
 
-            for (let k = 0; k < rLen; k++) {
-              const doc = rDocs[k];
-              const slot = doc.slot;
-              const visited = stamp[slot] === epoch;
-              if (!visited) {
-                if (!allowNew) continue;
-                if (catFilter && doc.category !== catFilter) continue;
-                if (hasDateFilter) {
-                  if (!doc.updatedMs) continue;
-                  if (afterMs !== null && doc.updatedMs < afterMs) continue;
-                  if (beforeMs !== null && doc.updatedMs > beforeMs) continue;
-                }
-              } else if (!isOriginal && gStamp[slot] === gEpoch && sGroupBest[slot] < 0) {
-                continue;
-              }
-
-              const tfMap = doc.tokenPackedTf;
-              const lenNorm = c1 + c2 * doc.weightedLen;
-              const rPacked = rTfs[k];
-              const rTitleTf = rPacked >>> 20;
-              const rKwTf = (rPacked >>> 10) & 0x3ff;
-              const rWtf =
-                BM25_W_TITLE * rTitleTf + BM25_W_KEYWORDS * rKwTf + BM25_W_BODY * (rPacked & 0x3ff);
-              let vScore = rIdf * ((rWtf * k1Plus1) / (rWtf + lenNorm));
-              let allHit = true;
-              let allHeader = rTitleTf > 0 || rKwTf > 0;
-              let allTitle = rTitleTf > 0;
-
-              for (let t = 0; t < vLen; t++) {
-                if (t === rarestIdx) continue;
-                const packed = tfMap.get(tokens[t]);
-                if (packed === undefined) {
-                  allHit = false;
-                  break;
-                }
-                const titleTf = packed >>> 20;
-                const kwTf = (packed >>> 10) & 0x3ff;
-                if (allTitle && titleTf === 0) allTitle = false;
-                if (allHeader && titleTf === 0 && kwTf === 0) allHeader = false;
-                const wtf =
-                  BM25_W_TITLE * titleTf + BM25_W_KEYWORDS * kwTf + BM25_W_BODY * (packed & 0x3ff);
-                vScore += idfs[t] * ((wtf * k1Plus1) / (wtf + lenNorm));
-              }
-              if (!allHit) continue;
-
-              const score = vScore * invVLenScale;
-              if (!visited) {
-                stamp[slot] = epoch;
-                gStamp[slot] = gEpoch;
-                sMatchCount[slot] = 1;
-                sMatchedWeight[slot] = groupWeight;
-                sMatchedIdf[slot] = groupDenom;
-                sBm25[slot] = score;
-                sGroupBest[slot] = isOriginal ? -1 : score;
-                let gf = 0;
-                if (allHeader) {
-                  sHeaderWeight[slot] = groupWeight;
-                  gf |= 1;
-                } else {
-                  sHeaderWeight[slot] = 0;
-                }
-                if (allTitle) {
-                  sTitleWeight[slot] = groupWeight;
-                  gf |= 2;
-                } else {
-                  sTitleWeight[slot] = 0;
-                }
-                sGroupFlags[slot] = gf;
-                sFlags[slot] = isStrong ? 1 : 0;
-                candidates.push(doc);
-              } else if (gStamp[slot] !== gEpoch) {
-                gStamp[slot] = gEpoch;
-                sMatchCount[slot] += 1;
-                sMatchedWeight[slot] += groupWeight;
-                sMatchedIdf[slot] += groupDenom;
-                sBm25[slot] += score;
-                sGroupBest[slot] = isOriginal ? -1 : score;
-                let gf = 0;
-                if (allHeader) {
-                  sHeaderWeight[slot] += groupWeight;
-                  gf |= 1;
-                }
-                if (allTitle) {
-                  sTitleWeight[slot] += groupWeight;
-                  gf |= 2;
-                }
-                sGroupFlags[slot] = gf;
-                if (isStrong) sFlags[slot] = 1;
-              } else {
-                if (score > sGroupBest[slot]) {
-                  sBm25[slot] += score - sGroupBest[slot];
-                  sGroupBest[slot] = score;
-                }
-                let gf = sGroupFlags[slot];
-                if (allHeader && (gf & 1) === 0) {
-                  sHeaderWeight[slot] += groupWeight;
-                  gf |= 1;
-                }
-                if (allTitle && (gf & 2) === 0) {
-                  sTitleWeight[slot] += groupWeight;
-                  gf |= 2;
-                }
-                sGroupFlags[slot] = gf;
-                if (isStrong) sFlags[slot] = 1;
-              }
-            }
+          if (!visited) {
+            stamp[slot] = epoch;
+            sMatchCount[slot] = 1;
+            sMatchedWeight[slot] = groupWeight;
+            sMatchedIdf[slot] = groupDenom;
+            sBm25[slot] = score;
+            sHeaderWeight[slot] = isHeader ? groupWeight : 0;
+            sTitleWeight[slot] = isTitle ? groupWeight : 0;
+            sFlags[slot] = isStrong ? 1 : 0;
+            candidates.push(doc);
+          } else {
+            sMatchCount[slot] += 1;
+            sMatchedWeight[slot] += groupWeight;
+            sMatchedIdf[slot] += groupDenom;
+            sBm25[slot] += score;
+            if (isHeader) sHeaderWeight[slot] += groupWeight;
+            if (isTitle) sTitleWeight[slot] += groupWeight;
+            if (isStrong) sFlags[slot] = 1;
           }
         }
       }
@@ -2351,8 +1978,12 @@ export class MemoryV2Store {
       if (!isSingleGroup) {
         if (sMatchedIdf[slot] < minRequiredIdf) continue;
         if (isShortQuery) {
-          if (!(matchedCount >= 2 || sFlags[slot] === 1 || matchedWeight >= minShortHalfWeight)) {
-            continue;
+          if (sFlags[slot] !== 1) {
+            if (isFewGroups) {
+              if (matchedCount < 2 && matchedWeight < minShortHalfWeight) continue;
+            } else if (matchedCount < 2 || matchedWeight < minLongWeight) {
+              continue;
+            }
           }
         } else if (matchedCount < 2 || matchedWeight < minLongWeight) {
           continue;

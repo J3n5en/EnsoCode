@@ -1842,7 +1842,7 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
     store.close();
   });
 
-  it('意图壳词剥离 + 双语开发概念扩展：无 aliases 英文文档可被纯中文查中，且无关查询 0% 误报', () => {
+  it('意图壳词剥离 + 零硬编码同义词表：仅通过显式 aliases/双语 keywords 跨语种召回，且无关查询 0% 误报', () => {
     // 剥离壳词后不产生跨界垃圾 2-gram（如「么决」「定用」「错怎」）
     const parsed = parseSearchQuery('为什么决定用 Biome');
     expect(parsed.substantiveTerms).toEqual(['biome']);
@@ -1864,6 +1864,7 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
       relPath: 'infra/docker-layer.md',
       title: 'Multi-Stage Dockerfile Alpine Layer Optimization',
       keywords: ['Dockerfile', 'layer cache', 'slim'],
+      aliases: ['容器镜像', '分层缓存'],
       body: 'Copy lockfile before source tree to preserve layer cache and keep image slim.',
       source: 'observed',
       allowResurrect: true,
@@ -1872,20 +1873,22 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
       spaceId: 'proj:bi',
       relPath: 'experiences/hydration-mismatch.md',
       title: 'Fixing React SSR Hydration Mismatch on Dates',
-      keywords: ['SSR', 'hydration mismatch', 'Date', 'timezone'],
+      keywords: ['SSR', 'hydration mismatch', 'Date', 'timezone', '服务端渲染', '水合不一致'],
       body: 'Defer locale Date formatting to client effect to prevent hydration mismatch warnings.',
       source: 'observed',
       allowResurrect: true,
     });
 
-    // 无 aliases 纯英文文档，纯中文概念查询精准召回
+    // 零硬编码同义词表：未声明 aliases/中文关键词的纯英文文档，纯中文查询应诚实返回空集
     expect(
       store.search({
         query: '合并请求改动范围审查要求',
         spaceIds: ['proj:bi'],
         recordAppearances: false,
-      })[0]?.relPath
-    ).toBe('preferences/code-review.md');
+      })
+    ).toEqual([]);
+
+    // 显式声明 aliases 或双语 keywords 的英文文档，纯中文自然查询可精准召回
     expect(
       store.search({
         query: '容器镜像分层缓存瘦身优化',
@@ -2334,7 +2337,7 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
     s2.close();
   });
 
-  it('原则性 IR 门控：杜绝 docker->image 跨领域污染、中文长句分母膨胀与缺失实体泛词误召回', () => {
+  it('原则性 IR 门控：杜绝中文长句分母膨胀与缺失核心实体时的泛词误召回', () => {
     const dir = makeTempDir('enso-ir-principled-');
     const store = new MemoryV2Store(dir);
 
@@ -2370,12 +2373,13 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
       relPath: 'experiences/react-dom-leak.md',
       title: 'React Detached DOM Memory Leak',
       keywords: ['react', 'detached', 'dom', 'memory leak'],
+      aliases: ['内存泄漏'],
       body: 'Clean up ResizeObserver refs on unmount to eliminate React detached DOM memory leak.',
       source: 'observed',
       allowResurrect: true,
     });
 
-    // 1. docker 不再误扩展到泛词 image，避免命中无关 WebP 图片流水线
+    // 1. 缺失核心实体时，仅命中泛词（pipeline）绝不跨领域误召回 WebP 图片流水线
     expect(
       store.search({
         query: 'Jenkinsfile declarative pipeline agent docker timeout',
@@ -2400,7 +2404,7 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
       })
     ).toEqual([]);
 
-    // 3. 自然中文与中英混合长句不被未覆盖 2-gram 撑爆分母，准确召回对应英文文档
+    // 3. 自然中文与中英混合长句经连续 CJK 分母压缩，不被重叠 2-gram 淹没，结合实词或 aliases 准确召回
     const pgHits = store.search({
       query: 'PostgreSQL 生产库零停机迁移加列需要注意什么',
       spaceIds: ['proj:ir'],
