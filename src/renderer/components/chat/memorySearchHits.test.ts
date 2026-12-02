@@ -201,6 +201,39 @@ describe('Memory v2 parsers (search hits / read / write / session_search)', () =
     expect(parseMemorySearchHits('{"hits":[],"total":0}')).toEqual([]);
   });
 
+  it('v2 摘要命中没有 content 时仍解析，并用 abstract 作为展示文本', () => {
+    const out = JSON.stringify({
+      hits: [
+        {
+          id: 'proj:enso/experiences/zephyr.md',
+          spaceId: 'proj:enso',
+          path: 'experiences/zephyr.md',
+          category: 'experiences',
+          title: 'Zephyr relay note',
+          abstract: 'Index line for the zephyr relay',
+          keywords: ['zephyrquartz'],
+          space: 'project',
+          score: 3.5,
+        },
+      ],
+      total: 1,
+    });
+    expect(parseMemorySearchHits(out)).toEqual([
+      {
+        id: 'proj:enso/experiences/zephyr.md',
+        title: 'Zephyr relay note',
+        content: 'Index line for the zephyr relay',
+        unitType: 'experiences',
+        space: 'project',
+        relevance: 3.5,
+        path: 'experiences/zephyr.md',
+        abstract: 'Index line for the zephyr relay',
+        keywords: ['zephyrquartz'],
+        category: 'experiences',
+      },
+    ]);
+  });
+
   it('parseMemoryRead 解析已找到与未找到两种回执', () => {
     const found = parseMemoryRead(
       JSON.stringify({

@@ -34,6 +34,10 @@ describe('Memory v2 agent tools', () => {
       'memory_write',
       'session_search',
     ]);
+    const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
+    expect(byName.memory_search.description).toContain('no note body');
+    expect(byName.memory_search.description).toContain('memory_read');
+    expect(byName.memory_read.description).toMatch(/full/i);
   });
 
   it('memory_read / memory_search / memory_write / session_search 归一化并校验入参', async () => {

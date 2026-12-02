@@ -1,5 +1,9 @@
+import fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import type { MemoryRecallHit } from '@shared/memory/recall';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { MemoryV2Service } from '../memoryV2/service';
 import {
   formatRecallSection,
   pickRecallHits,
@@ -139,5 +143,45 @@ describe('recallSectionText', () => {
     };
     expect(await recallSectionText(input, ports)).toBe('');
     expect(called).toBe(0);
+  });
+
+  it('真实 recallForDispatch 只注入标题、路径和摘要，并提示 memory_read，不注入正文也不增加 usageCount', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'enso-recall-summary-'));
+    const body = 'BODY_ONLY_dispatch_7qk1 hidden fix steps';
+    const svc = new MemoryV2Service({
+      memoryRoot: () => dir,
+      sessionsDir: () => path.join(dir, 'sessions'),
+      llmResolver: async () => null,
+      transcriptReader: async () => [],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+    });
+    try {
+      svc.getStore().writeDoc({
+        spaceId: 'proj:p1',
+        relPath: 'experiences/dispatch-prompt.md',
+        title: '派发 prompt 组装',
+        abstract: '注入要在建会话那一刻完成',
+        keywords: ['dispatchprompt', 'queuedStart'],
+        body,
+        source: 'observed',
+        allowResurrect: true,
+      });
+      const section = await recallSectionText(
+        { prompt: 'dispatchprompt queuedStart', projectId: 'p1' },
+        { search: async (input) => svc.recallForDispatch(input) }
+      );
+      expect(section).not.toContain(body);
+      expect(section).toContain('派发 prompt 组装');
+      expect(section).toContain('experiences/dispatch-prompt.md');
+      expect(section).toContain('注入要在建会话那一刻完成');
+      expect(section).toContain('memory_read');
+      expect(svc.getStore().readDoc('proj:p1', 'experiences/dispatch-prompt.md')?.usageCount).toBe(
+        0
+      );
+    } finally {
+      svc.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
