@@ -3523,6 +3523,11 @@ function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
           )}
           {!hasDiff && !hasWrite && !hasFileChanges && (hasBody || showsImage) && (
             <ToolContentScroller follow={item.state === 'running'}>
+              {showsViewedImage && item.name !== 'image_view' && (
+                <div className="px-3 py-2">
+                  <ToolImagePreview image={item.image} alt={item.summary} />
+                </div>
+              )}
               {isSandboxTool(item.name) ? (
                 <SandboxOutput source={item.source} output={item.output} view={sandbox} />
               ) : item.name === 'bash' || item.name === 'powershell' ? (
@@ -3566,11 +3571,6 @@ function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
                 <MemoryCaptureResult view={memoryCapture} />
               ) : (
                 <>
-                  {showsViewedImage && (
-                    <div className="px-3 py-2">
-                      <ToolImagePreview image={item.image} alt={item.summary} />
-                    </div>
-                  )}
                   {item.ask && <AskUserResult ask={item.ask} waiting={item.state === 'running'} />}
                   {sentMessage && (
                     <div className="px-3 py-2 text-sm">

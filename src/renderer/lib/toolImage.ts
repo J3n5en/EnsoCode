@@ -13,17 +13,23 @@ export interface ImageViewFacts {
 
 const VIEWABLE = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
-/** 结果里第一个可显示的图片块，返回原对象以保持引用稳定（行 memo 靠它判等） */
+const viewable = (image: ToolImage) =>
+  Boolean(image.data) && typeof image.mimeType === 'string' && VIEWABLE.has(image.mimeType);
+
+/**
+ * 结果里的图片块，优先第一个可显示的；都显示不了时取第一个，预览据此写明「图片无法显示」。
+ * 返回原对象以保持引用稳定（行 memo 靠它判等）
+ */
 export function toolImageOf(content: readonly unknown[]): ToolImage | undefined {
+  let fallback: ToolImage | undefined;
   for (const part of content) {
     if (!part || typeof part !== 'object') continue;
     const image = part as { type?: unknown; data?: unknown; mimeType?: unknown };
-    if (image.type !== 'image' || typeof image.data !== 'string' || !image.data) continue;
-    if (typeof image.mimeType === 'string' && VIEWABLE.has(image.mimeType)) {
-      return image as ToolImage;
-    }
+    if (image.type !== 'image' || typeof image.data !== 'string') continue;
+    if (viewable(image as ToolImage)) return image as ToolImage;
+    fallback ??= image as ToolImage;
   }
-  return undefined;
+  return fallback;
 }
 
 const num = (value: unknown) => (typeof value === 'number' ? value : null);
@@ -54,5 +60,5 @@ export function parseImageViewFacts(output: string | null): ImageViewFacts | nul
  * 远程端因此不经 /desk/li 隧道取任意路径。
  */
 export function toolImageSrc(image: ToolImage | undefined): string | null {
-  return image ? `data:${image.mimeType};base64,${image.data}` : null;
+  return image && viewable(image) ? `data:${image.mimeType};base64,${image.data}` : null;
 }
