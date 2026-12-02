@@ -470,6 +470,10 @@ const EXPLICIT_USER_OVERRIDE_RE =
 const EXPLICIT_USER_FORGET_RE =
   /\buser[\s_-]+(?:explicitly[\s_-]+)?(?:requested|asked|told|wants?|instructed)[\s_-]+(?:to[\s_-]+)?(?:forget|delete|remove|drop|erase)\b|\bexplicit(?:ly)?[\s_-]+(?:user[\s_-]+)?(?:forget|delete|remove|erase)\b|\bforget\s+(?:this|that|it|the\s+memory|about)\b|\bplease\s+(?:forget|delete|remove|erase)\b|\bdo\s+not\s+remember\b|\bdon't\s+remember\b|用户(?:明确)?(?:要求|请求|希望|让|指示)?(?:忘记|忘掉|遗忘|删除|删掉|移除|清除)|明确(?:要求)?(?:忘记|忘掉|遗忘|删除|删掉)|请(?:帮我)?(?:忘记|忘掉|遗忘|删除|删掉)|不要再记住|别再记住|不需要再记住|不用再记住|(?<!防止|避免|不易|别|免得)遗忘/i;
 
+// 会话信号里充斥与记忆无关的删改请求（删文件、移除 import），只认针对记忆本身的遗忘/删除
+const SIGNAL_MEMORY_FORGET_RE =
+  /(?<!\b(?:don't|dont|do\s+not|never|not)\s+)\bforget\s+(?:this|that|it|about|the\s+(?:memory|rule|preference|note))\b|\b(?:user|please|asked|requested|wants?)\b[^.\n]{0,24}\bforget\b|\b(?:delete|remove|erase|drop)\b[^.\n]{0,24}\bmemor(?:y|ies)\b|(?<!防止|避免|不易|别|免得|不要|不会|不能)(?:忘记|忘掉|遗忘)|不要再记住|别再记住|不需要再记住|不用再记住|(?:删除|删掉|移除|清除)[^。\n]{0,12}记忆/i;
+
 const GENERIC_EN_TERMS = new Set([
   'use',
   'used',
@@ -537,8 +541,10 @@ export function shouldBlockHighAuthorityDelete(
   signalsText?: string
 ): boolean {
   if (doc?.source !== 'user_stated') return false;
-  const combined = `${(reason ?? '').trim()}\n${(signalsText ?? '').trim()}`;
-  return !EXPLICIT_USER_FORGET_RE.test(combined);
+  return (
+    !EXPLICIT_USER_FORGET_RE.test((reason ?? '').trim()) &&
+    !SIGNAL_MEMORY_FORGET_RE.test((signalsText ?? '').trim())
+  );
 }
 
 function splitPendingConflictSection(body: string): {
