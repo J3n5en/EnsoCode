@@ -1598,6 +1598,8 @@ export type AgentCommand =
       secretaryTrustedToolNames?: string[];
       /** 仅秘书会话：按当前环境裁剪后允许下发的内置秘书工具名子集；缺省按全量 SECRETARY_OPS */
       secretaryOps?: string[];
+      /** 是否允许随全局开关启用 1h 长缓存；缺省 true，btw 等短生命周期旁路会话传 false */
+      longCacheEligible?: boolean;
       /** 期望的 Plan 模式；与会话 jsonl 折叠结果不同时由 worker 追加切换条目 */
       planMode?: boolean;
     }
@@ -4359,6 +4361,7 @@ const agentCommandParsers = {
         'planMode',
         'instanceId',
         'forkFrom',
+        'longCacheEligible',
       ]) ||
       !parseSessionIdentity(value.identity) ||
       typeof value.cwd !== 'string' ||
@@ -4455,6 +4458,7 @@ const agentCommandParsers = {
       (value.botRoutines !== undefined && typeof value.botRoutines !== 'boolean') ||
       (value.secretaryMode !== undefined && typeof value.secretaryMode !== 'boolean') ||
       (value.botDelegationTask !== undefined && typeof value.botDelegationTask !== 'boolean') ||
+      (value.longCacheEligible !== undefined && typeof value.longCacheEligible !== 'boolean') ||
       (value.botWriteLock !== undefined &&
         (!isRecord(value.botWriteLock) ||
           !isNonEmptyString(value.botWriteLock.label) ||
