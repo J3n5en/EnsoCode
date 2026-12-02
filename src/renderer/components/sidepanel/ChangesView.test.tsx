@@ -69,6 +69,34 @@ vi.mock('@/stores/sessions/timeline', () => ({
   buildTimeline: () => harness.toolItems,
   completedEditWriteFingerprint: () => '',
 }));
+// 右键菜单的弹出交互由 changeFileMenu.interaction.test 覆盖；这里把条目直接摊成按钮，只验 ChangesView 怎么处理动作
+vi.mock('./changeFileMenu', () => ({
+  ChangeFileMenu: ({
+    entries,
+    onAction,
+    children,
+  }: {
+    entries: ({ id: string; label: string } | 'separator')[];
+    onAction: (id: string) => void;
+    children: ReactElement;
+  }) => (
+    <>
+      {children}
+      {entries.map((entry) =>
+        entry === 'separator' ? null : (
+          <button
+            key={entry.id}
+            type="button"
+            data-change-file-action={entry.id}
+            onClick={() => onAction(entry.id)}
+          >
+            {entry.label}
+          </button>
+        )
+      )}
+    </>
+  ),
+}));
 // CodeView 是 shadow DOM 里的第三方组件，这里只暴露它收到的 item 折叠态和自绘 header
 vi.mock('@pierre/diffs/react', () => ({
   CodeView: ({
@@ -166,6 +194,20 @@ describe('Changes 折叠态跨视图切换保持', () => {
     await click(container.querySelector('[data-change-item="diff:src/a.ts"] button'));
     expect(itemState('diff:src/a.ts')).toBe('true');
     expect(itemState('diff:src/b.ts')).toBe('false');
+
+    await remount();
+    expect(itemState('diff:src/a.ts')).toBe('true');
+    expect(itemState('diff:src/b.ts')).toBe('false');
+  });
+
+  it('右键菜单「折叠」后切走再切回，仍然折叠', async () => {
+    await render();
+    await click(
+      container.querySelector(
+        '[data-change-item="diff:src/a.ts"] [data-change-file-action="toggle"]'
+      )
+    );
+    expect(itemState('diff:src/a.ts')).toBe('true');
 
     await remount();
     expect(itemState('diff:src/a.ts')).toBe('true');
