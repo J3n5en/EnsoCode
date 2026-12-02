@@ -31,7 +31,7 @@ const store = () => useTurnCollapseStore.getState();
 
 beforeEach(() => {
   storage.clear();
-  useTurnCollapseStore.setState({ byConversation: {} });
+  useTurnCollapseStore.setState({ byConversation: {}, toolRowsByConversation: {} });
 });
 
 describe('轮次折叠态按会话记', () => {
@@ -101,5 +101,48 @@ describe('轮次折叠默认值的首帧快照', () => {
 
     storage.set('enso-auto-collapse-turns', 'yes');
     expect(readAutoCollapseFirstPaint()).toBeNull();
+  });
+});
+
+describe('带图工具行的收起选择', () => {
+  const rows = (conversationId: string) => store().toolRowsByConversation[conversationId] ?? {};
+
+  it('收起记一笔、重新点开清掉，会话之间互不影响', () => {
+    store().setToolRowCollapsed('c1', 'call-a', true);
+    expect(rows('c1')).toEqual({ 'call-a': true });
+    expect(rows('c2')).toEqual({});
+
+    store().setToolRowCollapsed('c1', 'call-a', false);
+    expect(rows('c1')).toEqual({});
+  });
+
+  it('单会话收起记录封顶：超出上限丢最早收起的', () => {
+    for (let i = 0; i < TURN_COLLAPSE_LIMIT + 5; i++) {
+      store().setToolRowCollapsed('c1', `call-${i}`, true);
+    }
+    const kept = rows('c1');
+    expect(Object.keys(kept)).toHaveLength(TURN_COLLAPSE_LIMIT);
+    expect(kept['call-4']).toBeUndefined();
+    expect(kept['call-5']).toBe(true);
+    expect(kept[`call-${TURN_COLLAPSE_LIMIT + 4}`]).toBe(true);
+  });
+
+  it('删会话时连轮次折叠态一起清掉', () => {
+    store().setTurnCollapsed('c1', 'entry-a', true);
+    store().setToolRowCollapsed('c1', 'call-a', true);
+    store().setToolRowCollapsed('c2', 'call-b', true);
+
+    store().forgetConversation('c1');
+
+    expect(store().byConversation.c1).toBeUndefined();
+    expect(rows('c1')).toEqual({});
+    expect(rows('c2')).toEqual({ 'call-b': true });
+  });
+
+  it('和轮次折叠态落同一份 localStorage，重开应用还能读回', () => {
+    store().setToolRowCollapsed('c1', 'call-a', true);
+    expect(JSON.parse(String(storage.get('enso-turn-collapse')))).toMatchObject({
+      state: { toolRowsByConversation: { c1: { 'call-a': true } } },
+    });
   });
 });

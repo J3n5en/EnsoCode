@@ -10,10 +10,13 @@ import { createJSONStorage, persist, type StateStorage } from 'zustand/middlewar
  *
  * 记录以轮次标识（用户消息的 entryId，没有时退回行 key）为键，不按行下标：
  * 老代的轮次行 key 会随上滑翻页重新编号，按下标记的折叠态在翻页后就会失配。
+ *
+ * 同一份 store 还记带图工具行/卡片的收起选择（默认展开，用户收起过的不再自己弹开），
+ * 以工具调用 id 为键，和轮次折叠态共用落盘、上限与删会话清理。
  */
 export type TurnCollapseMap = Record<string, boolean>;
 
-/** 每个会话最多记住多少条；超出按写入顺序丢最早的，历史很长的会话不会无限增长。 */
+/** 每个会话每类记录最多记住多少条；超出按写入顺序丢最早的，历史很长的会话不会无限增长。 */
 export const TURN_COLLAPSE_LIMIT = 400;
 
 const STORE_NAME = 'enso-turn-collapse';
@@ -23,8 +26,20 @@ export const EMPTY_TURN_OVERRIDES: ReadonlyMap<string, boolean> = new Map();
 
 interface TurnCollapseState {
   byConversation: Record<string, TurnCollapseMap>;
+  /** 用户收起过的带图工具行/卡片：会话 → 工具调用 id → true */
+  toolRowsByConversation: Record<string, Record<string, true>>;
   setTurnCollapsed: (conversationId: string, turnId: string, collapsed: boolean) => void;
+  setToolRowCollapsed: (conversationId: string, rowId: string, collapsed: boolean) => void;
   forgetConversation: (conversationId: string) => void;
+}
+
+/** 对象的插入顺序即写入顺序：超限时丢最早写入的那些 */
+function capOldest<T extends Record<string, unknown>>(map: T): T {
+  const ids = Object.keys(map);
+  for (const stale of ids.slice(0, Math.max(0, ids.length - TURN_COLLAPSE_LIMIT))) {
+    delete map[stale];
+  }
+  return map;
 }
 
 /** 没有可用 localStorage（node 测试、隐私模式）时的兜底：本次运行内有效，不落盘。 */
@@ -85,33 +100,53 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
   persist(
     (set) => ({
       byConversation: {},
+      toolRowsByConversation: {},
 
       setTurnCollapsed: (conversationId, turnId, collapsed) =>
         set((state) => {
           const current = state.byConversation[conversationId] ?? {};
           if (current[turnId] === collapsed) return state;
-          const next: TurnCollapseMap = { ...current, [turnId]: collapsed };
-          // 对象的插入顺序即写入顺序：超限时丢最早写入的那些
-          const ids = Object.keys(next);
-          for (const stale of ids.slice(0, Math.max(0, ids.length - TURN_COLLAPSE_LIMIT))) {
-            delete next[stale];
-          }
+          const next = capOldest<TurnCollapseMap>({ ...current, [turnId]: collapsed });
           return { byConversation: { ...state.byConversation, [conversationId]: next } };
+        }),
+
+      setToolRowCollapsed: (conversationId, rowId, collapsed) =>
+        set((state) => {
+          const current = state.toolRowsByConversation[conversationId] ?? {};
+          if ((current[rowId] === true) === collapsed) return state;
+          const next = { ...current };
+          if (collapsed) next[rowId] = true;
+          else delete next[rowId];
+          const { [conversationId]: _previous, ...rest } = state.toolRowsByConversation;
+          return {
+            toolRowsByConversation:
+              Object.keys(next).length > 0 ? { ...rest, [conversationId]: capOldest(next) } : rest,
+          };
         }),
 
       forgetConversation: (conversationId) => {
         // 没记录过就别动 state：删会话时的空写会把整份折叠态重写一遍 localStorage
-        if (!(conversationId in useTurnCollapseStore.getState().byConversation)) return;
+        const current = useTurnCollapseStore.getState();
+        if (
+          !(conversationId in current.byConversation) &&
+          !(conversationId in current.toolRowsByConversation)
+        )
+          return;
         set((state) => {
           const { [conversationId]: _forgotten, ...byConversation } = state.byConversation;
-          return { byConversation };
+          const { [conversationId]: _rows, ...toolRowsByConversation } =
+            state.toolRowsByConversation;
+          return { byConversation, toolRowsByConversation };
         });
       },
     }),
     {
       name: STORE_NAME,
       storage: createJSONStorage(() => quietStorage),
-      partialize: (state) => ({ byConversation: state.byConversation }),
+      partialize: (state) => ({
+        byConversation: state.byConversation,
+        toolRowsByConversation: state.toolRowsByConversation,
+      }),
     }
   )
 );
