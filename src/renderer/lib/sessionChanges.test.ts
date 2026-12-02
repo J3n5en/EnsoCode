@@ -181,6 +181,49 @@ describe('aggregateSessionChanges', () => {
     expect(result.files.some((file) => file.path === 'old.ts')).toBe(false);
   });
 
+  // 只有这条路径的第一笔操作就是 add 才能断定会话前不存在；之前有 write/edit 时，
+  // 文件在会话开始时可能已存在（write 覆盖、外部再删掉），还原成「删除」会删掉用户原有文件
+  it('add 之前已有 write 时不算会话新建', () => {
+    const result = aggregateSessionChanges({
+      tools: [
+        { path: 'x.ts', edits: null, writeContent: 'v1' },
+        {
+          path: 'x.ts',
+          edits: null,
+          writeContent: null,
+          fileChange: { path: 'x.ts', oldText: '', newText: 'v2', type: 'add' },
+        },
+      ],
+      snapshots: {},
+      currentByPath: { 'x.ts': 'v2' },
+    });
+    expect(result.files).toEqual([{ path: 'x.ts', oldText: '', newText: 'v2' }]);
+    expect(result.createdPaths).toBeUndefined();
+  });
+
+  it('会话先删后建：基线是删除前的原文，不算新建', () => {
+    const result = aggregateSessionChanges({
+      tools: [
+        {
+          path: 'x.ts',
+          edits: null,
+          writeContent: null,
+          fileChange: { path: 'x.ts', oldText: 'orig', newText: '', type: 'delete' },
+        },
+        {
+          path: 'x.ts',
+          edits: null,
+          writeContent: null,
+          fileChange: { path: 'x.ts', oldText: '', newText: 'fresh', type: 'add' },
+        },
+      ],
+      snapshots: {},
+      currentByPath: { 'x.ts': 'fresh' },
+    });
+    expect(result.files).toEqual([{ path: 'x.ts', oldText: 'orig', newText: 'fresh' }]);
+    expect(result.createdPaths).toBeUndefined();
+  });
+
   it('空文件 add/delete 仍保留操作事实，不因 oldText===newText 丢弃', () => {
     const result = aggregateSessionChanges({
       tools: [

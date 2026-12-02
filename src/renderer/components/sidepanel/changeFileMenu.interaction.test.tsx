@@ -115,6 +115,26 @@ describe('ChangeFileMenu 在真实菜单组件下的交互', () => {
     expect(popup()).toBeNull();
   });
 
+  it('右键与点菜单项都不触发行本身的折叠', async () => {
+    const onAction = vi.fn();
+    const onToggle = vi.fn();
+    await render(menu(onAction, onToggle));
+    const row = container.querySelector('button') as HTMLElement;
+    await act(async () => {
+      row.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 2 }));
+      row.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 2 }));
+    });
+    await rightClick(row);
+    await flush();
+    const item = document.querySelector('[data-change-file-action="copyPath"]') as HTMLElement;
+    await act(async () => {
+      item.click();
+    });
+    await flush();
+    expect(onAction).toHaveBeenCalledWith('copyPath');
+    expect(onToggle).not.toHaveBeenCalled();
+  });
+
   it('挂在 shadow DOM 里也能右键弹出（CodeView 的 header 就是这么挂的）', async () => {
     const host = document.createElement('div');
     document.body.append(host);

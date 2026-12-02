@@ -6,6 +6,7 @@ import {
   changeFileDiscard,
   changeFileMenuItems,
   changeFileName,
+  discardChangeFile,
 } from './changeFileActions';
 
 const t = (key: string) => key;
@@ -149,5 +150,96 @@ describe('changeDiffText', () => {
     expect(text.match(/^@@ /gm)).toHaveLength(2);
     expect(text).toContain('-line2\n+changed2\n');
     expect(text).toContain('-line30\n+changed30\n');
+  });
+
+  // 少了 "\ No newline at end of file"，git apply 会因上下文对不上而拒绝，或给文件补上换行
+  it('无尾换行的一侧在最后一行后标注 No newline', () => {
+    const diff = (oldText: string, newText: string) =>
+      changeDiffText(
+        parseDiffFromFile({ name: 'f', contents: oldText }, { name: 'f', contents: newText })
+      );
+    const marker = '\\ No newline at end of file';
+    expect(diff('a\nb', 'a\nc')).toBe(
+      `--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n${marker}\n+c\n${marker}\n`
+    );
+    expect(diff('a\nb\n', 'a\nc')).toBe(
+      `--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n+c\n${marker}\n`
+    );
+    expect(diff('', 'x')).toBe(`--- a/f\n+++ b/f\n@@ -0,0 +1,1 @@\n+x\n${marker}\n`);
+    expect(diff('a\nb\nc', 'A\nb\nc')).toBe(
+      `--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n-a\n+A\n b\n c\n${marker}\n`
+    );
+  });
+});
+
+describe('discardChangeFile', () => {
+  function io(current: string | null, create: 'ok' | 'exists' = 'ok') {
+    const calls: string[] = [];
+    return {
+      calls,
+      read: async () => current,
+      write: async (content: string) => {
+        calls.push(`write:${content}`);
+        return { ok: true as const };
+      },
+      remove: async () => {
+        calls.push('remove');
+        return { ok: true as const };
+      },
+      create: async () => {
+        calls.push('create');
+        return create === 'ok' ? { ok: true as const } : { ok: false as const, error: 'exists' };
+      },
+    };
+  }
+  const restore = { kind: 'restore', content: 'orig\n' } as const;
+
+  it('磁盘内容与 diff 展示的一致才写回原文', async () => {
+    const fs = io('session\n');
+    expect(await discardChangeFile(restore, 'session\n', fs)).toEqual({ ok: true });
+    expect(fs.calls).toEqual(['write:orig\n']);
+  });
+
+  it('展示之后磁盘又被改过（用户或别的会话）时拒绝，什么都不写', async () => {
+    const fs = io('session\nuser edit\n');
+    expect(await discardChangeFile(restore, 'session\n', fs)).toEqual({
+      ok: false,
+      error: 'changed',
+    });
+    expect(fs.calls).toEqual([]);
+  });
+
+  it('删除会话新建的文件同样先核对内容', async () => {
+    const same = io('new\n');
+    expect(await discardChangeFile({ kind: 'delete' }, 'new\n', same)).toEqual({ ok: true });
+    expect(same.calls).toEqual(['remove']);
+    const edited = io('new\nmore\n');
+    expect(await discardChangeFile({ kind: 'delete' }, 'new\n', edited)).toEqual({
+      ok: false,
+      error: 'changed',
+    });
+    expect(edited.calls).toEqual([]);
+  });
+
+  it('读不到当前内容时不删除', async () => {
+    const fs = io(null);
+    expect(await discardChangeFile({ kind: 'delete' }, 'new\n', fs)).toEqual({
+      ok: false,
+      error: 'changed',
+    });
+    expect(fs.calls).toEqual([]);
+  });
+
+  it('读不到时只在文件确实不存在（独占新建成功）才写回原文', async () => {
+    const missing = io(null);
+    expect(await discardChangeFile(restore, '', missing)).toEqual({ ok: true });
+    expect(missing.calls).toEqual(['create', 'write:orig\n']);
+    // 存在但读不到（过大/二进制）：不能盲写覆盖
+    const unreadable = io(null, 'exists');
+    expect(await discardChangeFile(restore, '', unreadable)).toEqual({
+      ok: false,
+      error: 'changed',
+    });
+    expect(unreadable.calls).toEqual(['create']);
   });
 });
