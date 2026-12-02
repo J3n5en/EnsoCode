@@ -614,7 +614,8 @@ export function renderIndexMarkdown(
     if (list.length === 0) continue;
     list.sort(
       (a, b) =>
-        b.usageCount + (b.appearances ?? 0) - (a.usageCount + (a.appearances ?? 0)) ||
+        computeEffectiveMemoryWeight(b.usageCount, b.appearances) -
+          computeEffectiveMemoryWeight(a.usageCount, a.appearances) ||
         (b.updatedAt > a.updatedAt ? 1 : b.updatedAt < a.updatedAt ? -1 : 0) ||
         a.relPath.localeCompare(b.relPath)
     );
@@ -719,9 +720,32 @@ export function buildFrozenMemorySnapshot(
 // ---------------------------------------------------------------------------
 
 const SPACE_ACTIVITY_HALF_LIFE_DAYS = 14;
+/** 触发「高曝光未精读（低采纳噪声）」判定的最低检索曝光次数 */
+export const MEMORY_LOW_ADOPTION_MIN_APPEARANCES = 5;
+const RETRIEVAL_WEIGHT_PER_HIT = 0.2;
+const UNREAD_RETRIEVAL_WEIGHT_CAP =
+  (MEMORY_LOW_ADOPTION_MIN_APPEARANCES - 1) * RETRIEVAL_WEIGHT_PER_HIT;
+
+/**
+ * 区分「主动精读（Application / usageCount）」与「检索曝光（Retrieval / appearances）」的有效热度权重：
+ * - 每次主动 `memory_read` 记 1.0（证明模型真正采纳并展开该笔记）；
+ * - 每次 `memory_search` / 派发召回曝光仅记 0.2；
+ * - 若一条笔记曝光 >= 5 次但从未被精读（usageCount === 0），其曝光权重封顶在 0.8，
+ *   防止“高曝光、低采纳”噪声记忆在排序和热前缀中自我强化霸榜。
+ */
+export function computeEffectiveMemoryWeight(usageCount: number, appearances = 0): number {
+  const reads = Math.max(0, usageCount || 0);
+  const retrievals = Math.max(0, appearances || 0);
+  const rawRetrievalWeight = retrievals * RETRIEVAL_WEIGHT_PER_HIT;
+  const retrievalWeight =
+    reads === 0 ? Math.min(UNREAD_RETRIEVAL_WEIGHT_CAP, rawRetrievalWeight) : rawRetrievalWeight;
+  return reads + retrievalWeight;
+}
 
 export interface SpaceActivityMetrics {
   totalUsage: number;
+  totalReads: number;
+  totalRetrievals: number;
   lastActiveAt: string | null;
   activityScore: number;
 }
@@ -729,7 +753,7 @@ export interface SpaceActivityMetrics {
 /**
  * 计算空间综合活跃度：
  * - 时间衰减：以最近一次命中或更新时间（max(lastUsedAt, updatedAt)）按 14 天半衰期衰减；
- * - 热度加权：累计命中数占主权重（log1p * 1.4），文档基数微权（log1p * 0.35）防止僵尸大空间霸榜。
+ * - 热度加权：主动精读占主权重（1.0），检索曝光占轻权重（0.2，且未精读单篇封顶防假热），文档基数微权（log1p * 0.35）。
  */
 export function computeSpaceActivity(
   docs: readonly {
@@ -740,12 +764,18 @@ export function computeSpaceActivity(
   }[],
   nowMs: number = Date.now()
 ): SpaceActivityMetrics {
-  let totalUsage = 0;
+  let totalReads = 0;
+  let totalRetrievals = 0;
+  let weightedUsage = 0;
   let latestMs = Number.NEGATIVE_INFINITY;
   let lastActiveAt: string | null = null;
 
   for (const d of docs) {
-    totalUsage += Math.max(0, d.usageCount ?? 0) + Math.max(0, d.appearances ?? 0);
+    const reads = Math.max(0, d.usageCount ?? 0);
+    const retrievals = Math.max(0, d.appearances ?? 0);
+    totalReads += reads;
+    totalRetrievals += retrievals;
+    weightedUsage += computeEffectiveMemoryWeight(reads, retrievals);
     for (const ts of [d.lastUsedAt, d.updatedAt]) {
       if (!ts) continue;
       const ms = Date.parse(ts);
@@ -756,13 +786,16 @@ export function computeSpaceActivity(
     }
   }
 
+  const totalUsage = totalReads + totalRetrievals;
   const ageDays = Number.isFinite(latestMs) ? Math.max(0, (nowMs - latestMs) / 86_400_000) : 365;
   const recency = 1 / (1 + ageDays / SPACE_ACTIVITY_HALF_LIFE_DAYS);
   const activityScore =
-    recency * (1 + Math.log1p(totalUsage) * 1.4 + Math.log1p(docs.length) * 0.35);
+    recency * (1 + Math.log1p(weightedUsage) * 1.4 + Math.log1p(docs.length) * 0.35);
 
   return {
     totalUsage,
+    totalReads,
+    totalRetrievals,
     lastActiveAt,
     activityScore: Math.round(activityScore * 1000) / 1000,
   };
@@ -776,8 +809,13 @@ export function sortMemorySpaces<T extends MemoryV2SpaceSummary>(
   mode: MemoryV2SpaceSortMode = 'activity',
   nowMs: number = Date.now()
 ): T[] {
-  const metrics = new Map<string, SpaceActivityMetrics>();
-  const getMetrics = (sp: T): SpaceActivityMetrics => {
+  const metrics = new Map<
+    string,
+    Pick<SpaceActivityMetrics, 'totalUsage' | 'lastActiveAt' | 'activityScore'>
+  >();
+  const getMetrics = (
+    sp: T
+  ): Pick<SpaceActivityMetrics, 'totalUsage' | 'lastActiveAt' | 'activityScore'> => {
     let m = metrics.get(sp.spaceId);
     if (!m) {
       m =

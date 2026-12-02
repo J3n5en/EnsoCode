@@ -1726,7 +1726,7 @@ describe('L2 sessionSearch & v1→v2 Migration', () => {
     expect(bounded.headings).toEqual(['安装', '发布']);
   });
 
-  it('memory_search 与 recallForDispatch 自动累计 Top-3 命中次数，UI searchDocs 保持只读不刷热度', async () => {
+  it('memory_search 与 recallForDispatch 仅累计检索曝光 appearances，memory_read 才累计精读 usageCount，UI searchDocs 保持只读', async () => {
     const dir = makeTempDir('enso-search-usage-');
     const svc = new MemoryV2Service({
       memoryRoot: () => dir,
@@ -1749,42 +1749,167 @@ describe('L2 sessionSearch & v1→v2 Migration', () => {
       });
     }
 
-    // 1. 设置页 UI 搜索不刷 usageCount
+    // 1. 设置页 UI 搜索既不刷 usageCount 也不刷 appearances
     const uiHits = svc.searchDocs('Cosmos 阻尼', ['proj:hits'], 5);
     expect(uiHits.length).toBe(5);
     expect(
       svc
         .getStore()
         .listDocs('proj:hits')
-        .every((d) => d.usageCount === 0 && d.lastUsedAt === null)
+        .every((d) => d.usageCount === 0 && (d.appearances ?? 0) === 0 && d.lastUsedAt === null)
     ).toBe(true);
 
-    // 2. Agent memory_search 仅对 Top-3 累加命中
+    // 2. Agent memory_search 仅对 Top-3 累加 appearances，绝不污染 usageCount
     const searchRes = (await svc.invokeTool(
       'search',
       { query: 'Cosmos 阻尼', limit: 5 },
       { projectId: 'hits' }
-    )) as { hits: Array<{ id: string }>; total: number };
+    )) as { hits: Array<{ id: string; path: string }>; total: number };
     expect(searchRes.total).toBe(5);
     const top3Ids = new Set(searchRes.hits.slice(0, 3).map((h) => h.id));
     for (const d of svc.getStore().listDocs('proj:hits')) {
-      expect(d.usageCount).toBe(top3Ids.has(d.id) ? 1 : 0);
+      expect(d.usageCount).toBe(0);
+      expect(d.appearances ?? 0).toBe(top3Ids.has(d.id) ? 1 : 0);
       expect(Boolean(d.lastUsedAt)).toBe(top3Ids.has(d.id));
     }
 
-    // 3. 秘书派发召回也累加命中
+    // 3. 秘书派发召回也仅累加 appearances
     const dispatchHits = svc.recallForDispatch({
       query: 'Cosmos 阻尼',
       spaceIds: ['proj:hits'],
       limit: 2,
     });
     expect(dispatchHits.length).toBe(2);
-    const totalUsage = svc
+    const totalAppearances = svc
+      .getStore()
+      .listDocs('proj:hits')
+      .reduce((sum, d) => sum + (d.appearances ?? 0), 0);
+    const totalReadsBeforeOpen = svc
       .getStore()
       .listDocs('proj:hits')
       .reduce((sum, d) => sum + d.usageCount, 0);
-    expect(totalUsage).toBe(5);
+    expect(totalAppearances).toBe(5);
+    expect(totalReadsBeforeOpen).toBe(0);
+
+    // 4. 只有 Agent 主动调用 memory_read 精读时才递增 usageCount
+    const readRes = (await svc.invokeTool(
+      'read',
+      { path: searchRes.hits[0].path },
+      { projectId: 'hits' }
+    )) as { found: boolean };
+    expect(readRes.found).toBe(true);
+    const openedDoc = svc.getStore().readDoc('proj:hits', searchRes.hits[0].path);
+    expect(openedDoc?.usageCount).toBe(1);
+    expect(openedDoc?.appearances).toBeGreaterThanOrEqual(1);
     svc.close();
+  });
+
+  it('区分精读与检索曝光权重：主动精读高于纯高曝光，且高曝光未精读记标 [LOW_ADOPTION]（user_stated 豁免）', () => {
+    const dir = makeTempDir('enso-low-adoption-');
+    const store = new MemoryV2Store(dir);
+    const now = new Date('2026-12-02T00:00:00.000Z');
+
+    // A: 反复被搜出 12 次但从未被精读的观察噪声
+    store.writeDoc({
+      spaceId: 'proj:adopt',
+      relPath: 'experiences/noisy-broad.md',
+      title: '宽泛通用总结',
+      keywords: ['deploy', '发布'],
+      body: '每次发布前注意检查日志。',
+      source: 'observed',
+      allowResurrect: true,
+      now,
+    });
+    for (let i = 0; i < 12; i++) {
+      store.recordAppearances(['proj:adopt/experiences/noisy-broad.md'], now);
+    }
+
+    // B: 同样匹配关键词，仅曝光 1 次但被主动精读 2 次的精确约束
+    store.writeDoc({
+      spaceId: 'proj:adopt',
+      relPath: 'experiences/exact-deploy.md',
+      title: '精确发布命令',
+      keywords: ['deploy', '发布'],
+      body: '每次发布前注意检查日志，执行 pnpm release:check。',
+      source: 'observed',
+      allowResurrect: true,
+      now,
+    });
+    store.recordAppearances(['proj:adopt/experiences/exact-deploy.md'], now);
+    store.readDoc('proj:adopt', 'experiences/exact-deploy.md', { recordUsage: true });
+    store.readDoc('proj:adopt', 'experiences/exact-deploy.md', { recordUsage: true });
+
+    // C: 用户显式声明的高曝光未精读记忆不应被标成低采纳噪声
+    store.writeDoc({
+      spaceId: 'proj:adopt',
+      relPath: 'preferences/user-rule.md',
+      title: '用户硬规范',
+      keywords: ['deploy', '发布'],
+      body: '不要自动推送 tag。',
+      source: 'user_stated',
+      allowResurrect: true,
+      now,
+    });
+    for (let i = 0; i < 8; i++) {
+      store.recordAppearances(['proj:adopt/preferences/user-rule.md'], now);
+    }
+
+    // 1. 检索排序：精读 2 次的精确笔记应排在纯曝光 12 次的噪声前面
+    const hits = store.search({
+      query: 'deploy 发布 检查日志',
+      spaceIds: ['proj:adopt'],
+      limit: 5,
+      recordAppearances: false,
+      nowMs: now.getTime(),
+    });
+    expect(hits[0]?.relPath).toBe('experiences/exact-deploy.md');
+
+    // 2. 整理目录：区分 reads / retrievals，且仅对非 user_stated 的高曝光未精读贴 [LOW_ADOPTION]
+    const catalog = formatBoundedWorkspaceCatalog(store.listDocs('proj:adopt'), now.getTime());
+    expect(catalog).toContain('reads=0 | retrievals=12');
+    expect(catalog).toContain('[LOW_ADOPTION: 12 retrievals, 0 reads]');
+    expect(catalog).toContain('reads=2 | retrievals=1');
+    const userLine = catalog.split('\n').find((l) => l.includes('preferences/user-rule.md')) ?? '';
+    expect(userLine).toContain('reads=0 | retrievals=8');
+    expect(userLine).not.toContain('[LOW_ADOPTION');
+    expect(DREAM_STAGE2_SYSTEM_PROMPT).toContain('[LOW_ADOPTION');
+    store.close();
+  });
+
+  it('高权威路径（decisions/preferences/profile）即使高曝光未精读也不贴 [LOW_ADOPTION]，避免诱导 Dream 改写或删除', () => {
+    const dir = makeTempDir('enso-low-adoption-authority-');
+    const store = new MemoryV2Store(dir);
+    const now = new Date('2026-12-02T00:00:00.000Z');
+    const paths = [
+      'decisions/storage.md',
+      'preferences/workflow.md',
+      'profile.md',
+      'experiences/broad.md',
+    ];
+    for (const relPath of paths) {
+      store.writeDoc({
+        spaceId: 'proj:auth',
+        relPath,
+        title: relPath,
+        keywords: ['deploy', '发布'],
+        body: `${relPath} 的内容`,
+        source: 'observed',
+        allowResurrect: true,
+        now,
+      });
+      for (let i = 0; i < 9; i++) store.recordAppearances([`proj:auth/${relPath}`], now);
+    }
+
+    const lines = formatBoundedWorkspaceCatalog(store.listDocs('proj:auth'), now.getTime()).split(
+      '\n'
+    );
+    const lineOf = (relPath: string) => lines.find((l) => l.startsWith(`- ${relPath} |`)) ?? '';
+    expect(lineOf('decisions/storage.md')).toContain('reads=0 | retrievals=9');
+    expect(lineOf('decisions/storage.md')).not.toContain('[LOW_ADOPTION');
+    expect(lineOf('preferences/workflow.md')).not.toContain('[LOW_ADOPTION');
+    expect(lineOf('profile.md')).not.toContain('[LOW_ADOPTION');
+    expect(lineOf('experiences/broad.md')).toContain('[LOW_ADOPTION: 9 retrievals, 0 reads]');
+    store.close();
   });
 
   it('目录标记超大聚合文件 [LARGE_AGGREGATE] 且 Stage1/Stage2 提示词包含去噪与防滚雪球约束', () => {

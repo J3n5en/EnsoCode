@@ -427,11 +427,18 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
   );
 
   const totalDocs = stats?.totalDocs ?? allDocs.length;
-  const totalUsage = React.useMemo(
+  const totalReads = React.useMemo(
     () => allDocs.reduce((sum, d) => sum + d.usageCount, 0),
     [allDocs]
   );
-  const citedDocs = React.useMemo(() => allDocs.filter((d) => d.usageCount > 0).length, [allDocs]);
+  const totalRetrievals = React.useMemo(
+    () => allDocs.reduce((sum, d) => sum + (d.appearances ?? 0), 0),
+    [allDocs]
+  );
+  const citedDocs = React.useMemo(
+    () => allDocs.filter((d) => d.usageCount > 0 || (d.appearances ?? 0) > 0).length,
+    [allDocs]
+  );
   const activeRatio = totalDocs > 0 ? Math.round((citedDocs / totalDocs) * 100) : 0;
 
   const docGroups = React.useMemo(() => {
@@ -698,17 +705,19 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                 </div>
               </div>
 
-              {/* KPI 2：引用热度与激活率 */}
+              {/* KPI 2：精读采纳与检索曝光 */}
               <div className="rounded-xl bg-background/90 px-3 py-2.5 ring-1 ring-inset ring-border/75">
                 <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-                  <span>Agent 召回热度</span>
+                  <span>Agent 精读 / 曝光</span>
                   <Flame className="h-3.5 w-3.5 text-amber-500" />
                 </div>
                 <div className="mt-1 flex items-baseline gap-1.5">
                   <span className="font-mono text-[20px] font-semibold tracking-tight text-foreground">
-                    {totalUsage}
+                    {totalReads}
                   </span>
-                  <span className="text-[11px] text-muted-foreground">次引用</span>
+                  <span className="text-[11px] text-muted-foreground">
+                    次精读 · 曝光 {totalRetrievals}
+                  </span>
                 </div>
                 <div className="mt-1.5 flex items-center gap-2">
                   <div className="h-1 flex-1 overflow-hidden rounded-full bg-muted">
@@ -718,7 +727,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                     />
                   </div>
                   <span className="font-mono text-[10px] text-muted-foreground">
-                    {activeRatio}% 激活
+                    {activeRatio}% 触达
                   </span>
                 </div>
               </div>
@@ -1104,7 +1113,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                       </code>
                       <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
                         <Flame className="h-3 w-3 text-amber-500" />
-                        引用 {activeDoc.usageCount} 次 · 更新于{' '}
+                        精读 {activeDoc.usageCount} · 曝光 {activeDoc.appearances ?? 0} · 更新于{' '}
                         {formatShortTime(activeDoc.updatedAt)}
                       </span>
                     </div>
