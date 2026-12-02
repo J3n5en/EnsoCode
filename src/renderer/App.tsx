@@ -91,6 +91,7 @@ import {
   addSidePanelTerminal,
   closeActiveSidePanelTab,
 } from '@/lib/sidePanelDock';
+import { installInputActivityMonitor } from '@/lib/unsentDraft';
 import { cn } from '@/lib/utils';
 import {
   createViewTransition,
@@ -284,6 +285,9 @@ export default function App() {
       }),
     []
   );
+
+  // 正在打字/IME 组词时上报给 Main，避免自动更新中途重启打断输入
+  useEffect(() => installInputActivityMonitor(), []);
 
   // 节点列表与可见层来自界面所在电脑：本机桌面，或以远程节点层跑在另一台桌面里（nodes: 交给那台的 main）
   useEffect(() => {

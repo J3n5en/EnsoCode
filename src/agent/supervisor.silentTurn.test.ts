@@ -692,6 +692,115 @@ describe('SessionSupervisor terminal turn handling', () => {
     await supervisor.shutdown();
   });
 
+  it('长缓存不作用于 btw / botDelegationTask / 秘书无人值守会话 / 子代理，且释放后注销', async () => {
+    const { shouldUseLongCacheForSession } = await import('./longCacheRetention');
+    type SessionWithId = ReturnType<typeof session> & { sessionId: string };
+    const seen = new Map<string, Array<string | undefined>>();
+    let seq = 0;
+    mocks.createAgentSession.mockImplementation(async (options: Record<string, unknown>) => {
+      const value = Object.assign(session(options), { sessionId: `pi-cache-${++seq}` });
+      const bucket: Array<string | undefined> = [];
+      seen.set(value.sessionId, bucket);
+      Object.assign(value.agent, {
+        streamFunction: (_m: { api: string }, _c: unknown, o?: { cacheRetention?: string }) => {
+          bucket.push(o?.cacheRetention);
+          return undefined;
+        },
+      });
+      return { session: value };
+    });
+
+    const events: AgentWorkerEvent[] = [];
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir,
+    });
+    supervisor.handleCommand({ type: 'set-long-cache-retention', enabled: true });
+
+    const cases: Array<{
+      id: string;
+      extra: Partial<
+        Extract<Parameters<SessionSupervisor['handleCommand']>[0], { type: 'spawn-parent' }>
+      >;
+      expected: 'long' | undefined;
+    }> = [
+      { id: 'main', extra: {}, expected: 'long' },
+      { id: 'sec', extra: { secretaryMode: true }, expected: 'long' },
+      { id: 'btw', extra: { longCacheEligible: false }, expected: undefined },
+      { id: 'delegation', extra: { botMode: true, botDelegationTask: true }, expected: undefined },
+      { id: 'unattended', extra: { askRelay: { name: 'Ada' } }, expected: undefined },
+    ];
+
+    const spawned: Array<{ id: string; expected: 'long' | undefined; session: SessionWithId }> = [];
+    for (const item of cases) {
+      const before = mocks.sessions.length;
+      supervisor.handleCommand({
+        type: 'spawn-parent',
+        identity: { sessionId: item.id, generation: `gen-${item.id}` },
+        cwd: '/workspace',
+        model,
+        ...item.extra,
+      });
+      await vi.waitFor(() => expect(mocks.sessions.length).toBeGreaterThan(before));
+      spawned.push({
+        id: item.id,
+        expected: item.expected,
+        session: mocks.sessions[before] as SessionWithId,
+      });
+    }
+
+    for (const item of spawned) {
+      const stream = (
+        item.session.agent as unknown as {
+          streamFunction: (m: unknown, c: unknown, o: unknown) => unknown;
+        }
+      ).streamFunction;
+      stream(
+        { api: 'anthropic-messages', id: 'm', provider: 'p' },
+        { messages: [] },
+        { sessionId: item.session.sessionId }
+      );
+      expect(seen.get(item.session.sessionId)).toEqual([item.expected]);
+      expect(shouldUseLongCacheForSession(item.session.sessionId, true)).toBe(
+        item.expected === 'long'
+      );
+    }
+
+    // 通过主会话的 subagent 工具拉起子代理：不走长缓存（agent 与 runtime 均不命中）
+    const mainManaged = (
+      supervisor as unknown as {
+        sessions: Map<
+          string,
+          {
+            factory: { createChildSession: (opts: unknown) => Promise<{ session: SessionWithId }> };
+            gate: unknown;
+          }
+        >;
+      }
+    ).sessions.get('main');
+    expect(mainManaged).toBeDefined();
+    const { session: childSession } = await mainManaged!.factory.createChildSession({
+      gate: mainManaged!.gate,
+      ephemeral: true,
+    });
+    (
+      childSession.agent as unknown as {
+        streamFunction: (m: unknown, c: unknown, o: unknown) => unknown;
+      }
+    ).streamFunction(
+      { api: 'anthropic-messages', id: 'm', provider: 'p' },
+      { messages: [] },
+      { sessionId: childSession.sessionId }
+    );
+    expect(seen.get(childSession.sessionId)).toEqual([undefined]);
+    expect(shouldUseLongCacheForSession(childSession.sessionId, true)).toBe(false);
+
+    const mainPiSessionId = spawned[0]!.session.sessionId;
+    await supervisor.shutdown();
+    expect(shouldUseLongCacheForSession(mainPiSessionId, true)).toBe(false);
+  });
+
   it('自动重试上限实时覆盖会话的 pi 重试设置；无限重试的 turn-retry 以 0 下发', async () => {
     const { events, supervisor, parentSession } = await spawn();
     const retry = parentSession.settingsManager;

@@ -91,14 +91,18 @@ describe('shouldAutoRestartForUpdate', () => {
     ).toBe('idle');
   });
 
-  it('running、队列、ask、审批、窗口焦点都挡', () => {
+  it('running、队列、ask、审批、窗口焦点、近期输入、未发草稿都挡', () => {
     expect(isAutoRestartBlocked({ ...ready, agentBusy: true })).toBe(true);
     expect(isAutoRestartBlocked({ ...ready, queuedCount: 1 })).toBe(true);
     expect(isAutoRestartBlocked({ ...ready, pendingAskCount: 1 })).toBe(true);
     expect(isAutoRestartBlocked({ ...ready, pendingApprovalCount: 1 })).toBe(true);
     expect(isAutoRestartBlocked({ ...ready, windowFocused: true })).toBe(true);
+    expect(isAutoRestartBlocked({ ...ready, userActive: true })).toBe(true);
+    expect(isAutoRestartBlocked({ ...ready, unsentDraft: true })).toBe(true);
     expect(shouldAutoRestartForUpdate({ ...ready, queuedCount: 1 })).toBe(false);
     expect(shouldAutoRestartForUpdate({ ...ready, windowFocused: true })).toBe(false);
+    expect(shouldAutoRestartForUpdate({ ...ready, userActive: true })).toBe(false);
+    expect(shouldAutoRestartForUpdate({ ...ready, unsentDraft: true })).toBe(false);
   });
 
   it('queuedMessages 按条数计', () => {

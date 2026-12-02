@@ -32,7 +32,7 @@ import {
 } from '@/hooks/useMentionSearch';
 import { useIsMobile } from '@/hooks/useViewport';
 import { useI18n } from '@/i18n';
-import { composerDraftHasContent, composerDrafts as drafts } from '@/lib/composerDrafts';
+import { composerDraftLostOnRestart, composerDrafts as drafts } from '@/lib/composerDrafts';
 import { effectiveKeybindings, eventToBinding, formatBinding } from '@/lib/keybindings';
 import { setUnsentDraft } from '@/lib/unsentDraft';
 import { cn } from '@/lib/utils';
@@ -256,8 +256,13 @@ export function Composer({
   // 编辑器的纯文本投影与卡片存在性（DOM 是事实源，这里只存渲染需要的派生态）
   const [editorPlain, setEditorPlain] = useState('');
   const [editorHasMentions, setEditorHasMentions] = useState(false);
+  const [composing, setComposing] = useState(false);
   const draftHolder = useRef(Symbol('composer'));
-  const hasDraft = editorPlain.trim() !== '' || editorHasMentions || images.length > 0;
+  // 文本与卡片写穿 localStorage，重启后还原；只有图片和不落盘会话的草稿会丢
+  const hasDraft =
+    composing ||
+    images.length > 0 ||
+    (isolated && (editorPlain.trim() !== '' || editorHasMentions));
   useEffect(() => setUnsentDraft(draftHolder.current, hasDraft), [hasDraft]);
   useEffect(() => () => setUnsentDraft(draftHolder.current, false), []);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
@@ -339,7 +344,7 @@ export function Composer({
           recipient,
         };
         drafts.set(previous, saved, !isolated);
-        setUnsentDraft(`draft:${previous}`, composerDraftHasContent(saved));
+        setUnsentDraft(`draft:${previous}`, composerDraftLostOnRestart(saved, !isolated));
       }
       const draft = focusKey ? drafts.get(focusKey) : undefined;
       // 存着的草稿回到编辑器，由下面按编辑器内容报
@@ -972,9 +977,11 @@ export function Composer({
             }}
             onCompositionStart={() => {
               composingRef.current = true;
+              setComposing(true);
             }}
             onCompositionEnd={() => {
               composingRef.current = false;
+              setComposing(false);
             }}
             ariaProps={{
               role: 'combobox',

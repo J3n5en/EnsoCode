@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { draftFromSentText, EMPTY_BOT_DRAFT, readBotDraft, writeBotDraft } from './botDraft';
+import {
+  botDraftLostOnRestart,
+  draftFromSentText,
+  EMPTY_BOT_DRAFT,
+  readBotDraft,
+  writeBotDraft,
+} from './botDraft';
 
 function memoryStorage() {
   const data = new Map<string, string>();
@@ -69,5 +75,28 @@ describe('bot composer drafts', () => {
       },
     };
     expect(() => writeBotDraft(storage, 'a', { ...EMPTY_BOT_DRAFT, text: 'x' })).not.toThrow();
+  });
+});
+
+describe('botDraftLostOnRestart 重启后会丢的 Bot 草稿', () => {
+  it('文本、引用随 localStorage 还原，不算会丢', () => {
+    const storage = memoryStorage();
+    const draft = { text: '写到一半', files: ['src/a.ts'], chats: ['c1'] };
+    writeBotDraft(storage, 'chat', draft);
+    expect(readBotDraft(storage, 'chat')).toEqual(draft);
+    expect(botDraftLostOnRestart(draft, 0)).toBe(false);
+  });
+
+  it('图片不落盘、只有文件引用的草稿不落盘，算会丢', () => {
+    const storage = memoryStorage();
+    const filesOnly = { text: '', files: ['src/a.ts'], chats: [] };
+    writeBotDraft(storage, 'chat', filesOnly);
+    expect(readBotDraft(storage, 'chat')).toEqual(EMPTY_BOT_DRAFT);
+    expect(botDraftLostOnRestart(filesOnly, 0)).toBe(true);
+    expect(botDraftLostOnRestart({ text: '看图', files: [], chats: [] }, 1)).toBe(true);
+  });
+
+  it('空草稿不算会丢', () => {
+    expect(botDraftLostOnRestart(EMPTY_BOT_DRAFT, 0)).toBe(false);
   });
 });

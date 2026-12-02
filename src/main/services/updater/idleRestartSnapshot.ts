@@ -6,7 +6,7 @@ import {
 } from '@shared/updater/idleRestart';
 import { agentSessionIndex } from '../../ipc/sessionIndex';
 import { readSettings } from '../../ipc/settings';
-import { anyUnsentDraft } from '../../ipc/unsentDrafts';
+import { anyRendererInputActive, anyUnsentDraft } from '../../ipc/unsentDrafts';
 import { headlessIdleBlocks, isPairHeadless } from '../pairSessionHost';
 import { anyRendererFocused, userRecentlyActive } from '../renderers';
 import type { IdleRestartObservation } from './idleRestartGate';
@@ -23,7 +23,7 @@ export function currentIdleRestartObservation(): IdleRestartObservation {
   return {
     agentBusy: agentSessionIndex.anyWorkspaceBusy(),
     windowFocused: anyRendererFocused(),
-    userActive: userRecentlyActive(RECENT_INPUT_MS),
+    userActive: userRecentlyActive(RECENT_INPUT_MS) || anyRendererInputActive(RECENT_INPUT_MS),
     unsentDraft: anyUnsentDraft(),
     ...blocks,
   };

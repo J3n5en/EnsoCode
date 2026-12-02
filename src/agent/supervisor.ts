@@ -285,9 +285,9 @@ import { type ContextMessage, sanitizeContextMessages } from './imageContext';
 import { localReadOperations } from './localReadOperations';
 import {
   installLongCacheRetention,
-  isSecretaryCacheSession,
-  registerSecretaryCacheSession,
-  unregisterSecretaryCacheSession,
+  registerLongCacheSession,
+  shouldUseLongCacheForSession,
+  unregisterLongCacheSession,
 } from './longCacheRetention';
 import { McpManager } from './mcp';
 import { partitionMcpNamespaces, withoutMcpServers } from './mcpNames';
@@ -1756,7 +1756,7 @@ export class SessionSupervisor {
     managed.unsubscribe();
     try {
       releaseOauthPoolSession(managed.session.sessionId);
-      unregisterSecretaryCacheSession(managed.session.sessionId);
+      unregisterLongCacheSession(managed.session.sessionId);
       managed.session.dispose();
     } catch {}
     this.sessions.delete(parentId);
@@ -2317,7 +2317,8 @@ export class SessionSupervisor {
           command.secretaryTrustedToolNames,
           command.sessionPluginTools,
           command.sessionEnv,
-          command.sessionMcpServers
+          command.sessionMcpServers,
+          command.longCacheEligible
         );
         if (command.forkFrom) this.injectForkTranscript(command.identity, command.forkFrom);
         return;
@@ -3100,7 +3101,9 @@ export class SessionSupervisor {
     /** session_open 注入本地 shell 的变量：只给父会话，子会话不继承 */
     sessionEnv?: Readonly<Record<string, string>>,
     /** mcpServers 里只属于本会话（session_open）的服务：子会话不继承 */
-    sessionMcpServerNames: readonly string[] = []
+    sessionMcpServerNames: readonly string[] = [],
+    /** 是否允许随全局开关走 1h 长缓存；缺省 true，btw 等短生命周期旁路会话传 false */
+    longCacheEligible = true
   ): Promise<void> {
     const sessionId = identity.sessionId;
     const sessionEditMode = resolveEditMode(requestedEditMode, hashlineEditEnabled);
@@ -3747,7 +3750,7 @@ export class SessionSupervisor {
           resourceLoader: subLoader,
           sessionManager,
         });
-        installLongCacheRetention(session.agent, this.isLongCacheRetention);
+        // 子代理（一次性 subagent / coworker）生命周期远短于 1h，保持默认 5m 缓存，不按 2× 价写 1h
         const childExtraTools = childCodemode.activeToolNames();
         const childCursor = isCursorModel(subModel)
           ? attachCursorBridgeToSession(
@@ -4201,11 +4204,18 @@ export class SessionSupervisor {
         : SessionManager.create(cwd, this.options.sessionDir),
     });
     ownerGate.syncFromMessages(session.messages);
-    if (secretaryMode) registerSecretaryCacheSession(session.sessionId);
-    installLongCacheRetention(
-      session.agent,
-      secretaryMode ? () => true : this.isLongCacheRetention
-    );
+    const longCacheMode = secretaryMode
+      ? 'always'
+      : !botDelegationTask && !askRelay && longCacheEligible
+        ? 'global'
+        : null;
+    if (longCacheMode) {
+      registerLongCacheSession(session.sessionId, longCacheMode);
+      installLongCacheRetention(
+        session.agent,
+        longCacheMode === 'always' ? () => true : this.isLongCacheRetention
+      );
+    }
     const codemodeTools = codemodeHost.activeToolNames();
     const cursorBridge = isCursorModel(piModel)
       ? attachCursorBridgeToSession(
@@ -6281,8 +6291,8 @@ export class SessionSupervisor {
 
       // 释放旧 sessionId 的 OAuth 粘性与 1h 缓存集合，登记新 sessionId
       releaseOauthPoolSession(oldSessionId);
-      unregisterSecretaryCacheSession(oldSessionId);
-      registerSecretaryCacheSession(managed.session.sessionId);
+      unregisterLongCacheSession(oldSessionId);
+      registerLongCacheSession(managed.session.sessionId, 'always');
 
       this.emitSessionMeta(managed);
       this.options.emit({
@@ -7289,6 +7299,7 @@ export class SessionSupervisor {
       managed.computer?.cancelAll('Enso worker shutdown');
       managed.pluginTools?.cancelAll('Enso worker shutdown');
       managed.pluginEvents?.cancelAll();
+      unregisterLongCacheSession(managed.session.sessionId);
       // pi 的 bash 是 detached 进程组，只在中断信号上 killProcessTree；SDK 未导出退出清理，
       // 这里同步触发中断（不等 waitForIdle），否则 worker 退出后命令成孤儿进程。
       // 优雅重启已落断点时没有工具在跑，也不能再中断：被挂起的 loop 一放行就会写进会话文件
@@ -7383,9 +7394,8 @@ export class SessionSupervisor {
       installOauthPoolSelector(runtime, this.selectOauthPool);
       installStreamGuard(runtime);
       installStableToolOrder(runtime);
-      installLongCacheRetention(
-        runtime,
-        (options) => this.isLongCacheRetention() || isSecretaryCacheSession(options?.sessionId)
+      installLongCacheRetention(runtime, (options) =>
+        shouldUseLongCacheForSession(options?.sessionId, this.isLongCacheRetention())
       );
       return runtime;
     })();

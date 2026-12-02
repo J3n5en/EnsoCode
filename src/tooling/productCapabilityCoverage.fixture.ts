@@ -970,6 +970,9 @@ export const IPC_PRODUCT_COVERAGE = {
   COMPOSER_UNSENT_DRAFT: excluded(
     'Renderer reports unsent composer drafts so auto-restart for updates can wait.'
   ),
+  COMPOSER_INPUT_ACTIVITY: excluded(
+    'Renderer reports active typing/input so auto-restart for updates can defer.'
+  ),
   UPDATER_SET_CHANNEL: excluded('Device update channel policy; not an Enso capability.'),
   PROXY_APPLY: surfaces('general.proxy-mode', 'general.custom-proxy-url'),
   CA_CERT_STATUS: excluded('Device-local CA certificate status for TLS trust.'),

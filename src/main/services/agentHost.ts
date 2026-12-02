@@ -1697,6 +1697,8 @@ export function spawnSession(
      * retry 自动带上，worker 在 parent-rejected / parent-ended 里回显，调用方据此确定结束事件属于哪个实例
      */
     instanceId?: string;
+    /** 是否允许随全局开关启用 1h 长缓存；缺省 true，短生命周期旁路会话（如 btw）传 false */
+    longCacheEligible?: boolean;
   }
 ): { ok: boolean; error?: string } {
   if (request.resumeFile && !existsSync(request.resumeFile)) {
@@ -1994,6 +1996,7 @@ export function spawnSession(
     ...(options?.bot || state?.protectedActionsInCode === true ? { protectedActions: true } : {}),
     ...(options?.instanceId ? { instanceId: options.instanceId } : {}),
     ...(options?.forkFrom ? { forkFrom: options.forkFrom } : {}),
+    ...(options?.longCacheEligible === false ? { longCacheEligible: false } : {}),
   });
   if (sent.ok) {
     builtinToolScopes.remember(

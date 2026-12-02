@@ -17,6 +17,7 @@ import electronUpdater from 'electron-updater';
 import { waitWithExitDialog } from '../../ipc/appRestart';
 import { needsQuitCheckpoint } from '../../ipc/sessionIndex';
 import { flushSettings, readLocale, writeTrayReenterAfterUpdate } from '../../ipc/settings';
+import { onUserInputActivityChange } from '../../ipc/unsentDrafts';
 import { sendToAllWindows } from '../../windows/createAppWindow';
 import { cancelAgentQuitCheckpoint, prepareAgentWorkerForQuit } from '../agentHost';
 import { quitWatchdog } from '../appQuitWatchdog';
@@ -74,6 +75,7 @@ class AutoUpdaterService {
   private localBuildReady: Promise<void> | null = null;
   private availableInfo: electronUpdater.UpdateInfo | undefined;
   private lastStatus: UpdateStatus | null = null;
+  private offUserInput: (() => void) | null = null;
 
   init(
     window: BrowserWindow,
@@ -173,6 +175,8 @@ class AutoUpdaterService {
     this.setAutoUpdateEnabled(autoUpdateEnabled);
     app.on('browser-window-focus', () => this.notifyIdleStateChanged());
     app.on('browser-window-blur', () => this.notifyIdleStateChanged());
+    this.offUserInput?.();
+    this.offUserInput = onUserInputActivityChange(() => this.notifyIdleStateChanged());
   }
 
   /** --dir 构建缺 app-update.yml：改用内置 feed；macOS 上再看签名能否通过 Squirrel.Mac 校验 */
