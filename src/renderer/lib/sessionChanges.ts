@@ -196,7 +196,9 @@ export function aggregateSessionChanges(input: {
     }
     if (oldText === newText && changes.length === 0) continue;
     snapshots[path] = oldText;
-    if (changes[0]?.type === 'add' && oldText === '') createdPaths.add(path);
+    if (firstChangeIndex === 0 && changes[0].type === 'add' && oldText === '') {
+      createdPaths.add(path);
+    }
     files.push({ path, oldText, newText });
   }
 

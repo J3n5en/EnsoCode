@@ -24,6 +24,7 @@ import {
   changeFileDiscard,
   changeFileMenuItems,
   changeFileName,
+  discardChangeFile,
 } from '@/lib/changeFileActions';
 import { buildChangeItems, type ChangeItemMemo } from '@/lib/changesItems';
 import { copyText } from '@/lib/copyText';
@@ -171,6 +172,8 @@ export function ChangesView({
     path: string;
     rel: string;
     action: ChangeFileDiscard;
+    /** diff 展示的当前内容；确认时磁盘与它不一致就拒绝 */
+    shown: string;
   } | null>(null);
 
   useEffect(() => {
@@ -290,30 +293,48 @@ export function ChangesView({
     },
     [t]
   );
-  // 还原只在基线可信、且此刻没人写这个文件时出现：会话运行中/工作区迁移中一律不给
+  // 还原只在基线可信、且此刻没人写这个文件时出现：会话运行中/工作区迁移中一律不给；
+  // SSH 项目读不到远端当前内容，diff 不代表磁盘，也不给
   const discardFor = useCallback(
     (file: SessionChangeFile | undefined): ChangeFileDiscard | null => {
-      if (!file || running || workspaceMigrating || !relOf(file.path)) return null;
+      if (!file || !local || running || workspaceMigrating || !relOf(file.path)) return null;
       return changeFileDiscard({
         created: createdPathSet.has(file.path),
         oldText: file.oldText,
         incomplete: incompletePathSet.has(file.path),
       });
     },
-    [createdPathSet, incompletePathSet, relOf, running, workspaceMigrating]
+    [createdPathSet, incompletePathSet, local, relOf, running, workspaceMigrating]
   );
   const applyDiscard = useCallback(
-    async (request: { path: string; rel: string; action: ChangeFileDiscard }) => {
+    async (request: { path: string; rel: string; action: ChangeFileDiscard; shown: string }) => {
+      // 确认框开着时会话可能又跑起来了
+      if (running || workspaceMigrating) {
+        fail(t('Could not discard the change.'), t('The conversation is still running.'));
+        return;
+      }
       const target = { conversationId, projectId, rel: request.rel };
-      const result =
-        request.action.kind === 'delete'
-          ? await window.electronAPI.workspaceFiles.remove(target)
-          : await window.electronAPI.workspaceFiles.write({
-              ...target,
-              content: request.action.content,
-            });
+      const cut = request.rel.lastIndexOf('/');
+      const result = await discardChangeFile(request.action, request.shown, {
+        read: () => window.electronAPI.files.read(target),
+        write: (content) => window.electronAPI.workspaceFiles.write({ ...target, content }),
+        remove: () => window.electronAPI.workspaceFiles.remove(target),
+        create: () =>
+          window.electronAPI.workspaceFiles.createFile({
+            conversationId,
+            projectId,
+            rel: cut === -1 ? '' : request.rel.slice(0, cut),
+            name: request.rel.slice(cut + 1),
+          }),
+      });
       if (!result.ok) {
-        fail(t('Could not discard the change.'), result.error);
+        if (result.error === 'changed') setRefreshTick((value) => value + 1);
+        fail(
+          t('Could not discard the change.'),
+          result.error === 'changed'
+            ? t('The file changed after this diff was shown. Nothing was changed.')
+            : result.error
+        );
         return;
       }
       setRefreshTick((value) => value + 1);
@@ -322,7 +343,7 @@ export function ChangesView({
         title: t(request.action.kind === 'delete' ? 'File deleted' : 'Change discarded'),
       });
     },
-    [conversationId, fail, projectId, t]
+    [conversationId, fail, projectId, running, t, workspaceMigrating]
   );
   const runAction = useCallback(
     async (action: ChangeFileActionId, item: CodeViewItem, file: SessionChangeFile | undefined) => {
@@ -386,7 +407,9 @@ export function ChangesView({
         return;
       }
       const discard = discardFor(file);
-      if (discard) setDiscardRequest({ path, rel: rel ?? '', action: discard });
+      if (discard && file && rel) {
+        setDiscardRequest({ path, rel, action: discard, shown: file.newText });
+      }
     },
     [conversationId, copyValue, discardFor, fail, projectId, relOf, t, toggleCollapsed]
   );
@@ -500,11 +523,12 @@ export function ChangesView({
         title={t(discardRequest?.action.kind === 'delete' ? 'Delete file' : 'Discard changes')}
         description={
           discardRequest?.action.kind === 'delete'
-            ? t('Delete {{path}}? This conversation created the file.', {
-                path: discardRequest.path,
-              })
+            ? t(
+                'Delete {{path}}? This conversation created the file. Any later edits to it, including your own, are lost.',
+                { path: discardRequest.path }
+              )
             : t(
-                'Restore {{path}} to its content before this conversation changed it? Edits made since then are lost.',
+                'Restore {{path}} to its content before this conversation changed it? Every change shown in this diff is lost, including edits made outside this conversation.',
                 { path: discardRequest?.path ?? '' }
               )
         }

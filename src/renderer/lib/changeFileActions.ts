@@ -81,8 +81,43 @@ export function changeFileMenuItems(input: {
   return entries;
 }
 
-function stripNewline(line: string): string {
-  return line.endsWith('\n') ? line.slice(0, -1) : line;
+type IoResult = { ok: true } | { ok: false; error: string };
+
+/**
+ * 执行还原。diff 展示的是会话基线 → 读盘时的内容，确认时磁盘可能已被用户或别的会话改过：
+ * 先重读，与展示的 newText 不一致就拒绝（error 'changed'），只丢掉用户看到的那份改动。
+ * 读不到时只有「文件确实不存在」才能安全写回原文，用独占新建判定；删除则一律拒绝。
+ */
+export async function discardChangeFile(
+  action: ChangeFileDiscard,
+  shown: string,
+  io: {
+    read: () => Promise<string | null>;
+    write: (content: string) => Promise<IoResult>;
+    remove: () => Promise<IoResult>;
+    create: () => Promise<IoResult>;
+  }
+): Promise<IoResult> {
+  const current = await io.read();
+  if (current === null) {
+    if (action.kind === 'delete') return { ok: false, error: 'changed' };
+    const created = await io.create();
+    if (!created.ok) return created.error === 'exists' ? { ok: false, error: 'changed' } : created;
+    return io.write(action.content);
+  }
+  if (current !== shown) return { ok: false, error: 'changed' };
+  return action.kind === 'delete' ? io.remove() : io.write(action.content);
+}
+
+const NO_NEWLINE = '\\ No newline at end of file';
+
+function pushLine(out: string[], prefix: string, line: string | undefined): void {
+  if (line === undefined) return;
+  if (line.endsWith('\n')) {
+    out.push(`${prefix}${line.slice(0, -1)}`);
+    return;
+  }
+  out.push(`${prefix}${line}`, NO_NEWLINE);
 }
 
 /** 把 CodeView 已经算好的 hunk 还原成 unified diff 文本，供「复制 Diff」用 */
@@ -96,15 +131,15 @@ export function changeDiffText(fileDiff: FileDiffMetadata): string {
     for (const segment of hunk.hunkContent) {
       if (segment.type === 'context') {
         for (let i = 0; i < segment.lines; i++) {
-          out.push(` ${stripNewline(fileDiff.deletionLines[segment.deletionLineIndex + i] ?? '')}`);
+          pushLine(out, ' ', fileDiff.deletionLines[segment.deletionLineIndex + i]);
         }
         continue;
       }
       for (let i = 0; i < segment.deletions; i++) {
-        out.push(`-${stripNewline(fileDiff.deletionLines[segment.deletionLineIndex + i] ?? '')}`);
+        pushLine(out, '-', fileDiff.deletionLines[segment.deletionLineIndex + i]);
       }
       for (let i = 0; i < segment.additions; i++) {
-        out.push(`+${stripNewline(fileDiff.additionLines[segment.additionLineIndex + i] ?? '')}`);
+        pushLine(out, '+', fileDiff.additionLines[segment.additionLineIndex + i]);
       }
     }
   }
