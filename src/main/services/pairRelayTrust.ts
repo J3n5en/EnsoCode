@@ -1,5 +1,5 @@
-import { Agent, fetch as undiciFetch } from 'undici';
 import { normalizeRelayUrl } from '@enso/pair';
+import { Agent, fetch as undiciFetch } from 'undici';
 
 /**
  * 中继 TLS 信任：只作用于用户显式填写的那一个中继地址。
