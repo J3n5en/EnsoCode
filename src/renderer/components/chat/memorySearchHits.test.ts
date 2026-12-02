@@ -234,6 +234,34 @@ describe('Memory v2 parsers (search hits / read / write / session_search)', () =
     ]);
   });
 
+  it('v2 摘要命中 abstract 为空时不让整组结果解析失败', () => {
+    const out = JSON.stringify({
+      hits: [
+        {
+          id: 'global/experiences/a.md',
+          spaceId: 'global',
+          path: 'experiences/a.md',
+          title: 'A',
+          abstract: '',
+          score: 2,
+        },
+        {
+          id: 'global/experiences/b.md',
+          spaceId: 'global',
+          path: 'experiences/b.md',
+          title: 'B',
+          abstract: 'B summary',
+          score: 1,
+        },
+      ],
+      total: 2,
+    });
+    expect(parseMemorySearchHits(out)?.map((h) => [h.title, h.content])).toEqual([
+      ['A', ''],
+      ['B', 'B summary'],
+    ]);
+  });
+
   it('parseMemoryRead 解析已找到与未找到两种回执', () => {
     const found = parseMemoryRead(
       JSON.stringify({
