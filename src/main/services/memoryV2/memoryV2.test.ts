@@ -236,6 +236,180 @@ describe('MemoryV2Store: Markdown authority, FTS5, Tombstone & rebuild', () => {
   });
 });
 
+describe('检索只给摘要，打开全文才算精读', () => {
+  const BODY = 'BODY_ONLY_zephyr_9f3c hidden operational constraint stays out of cards';
+
+  function openService(dir: string): MemoryV2Service {
+    return new MemoryV2Service({
+      memoryRoot: () => dir,
+      sessionsDir: () => path.join(dir, 'sessions'),
+      llmResolver: async () => null,
+      transcriptReader: async () => [],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+    });
+  }
+
+  it('memory_search 返回路径、标题、摘要、关键词和 space，不含正文，也不增加 usageCount', async () => {
+    const dir = makeTempDir('enso-search-summary-');
+    const svc = openService(dir);
+    svc.getStore().writeDoc({
+      spaceId: 'proj:alpha',
+      relPath: 'experiences/zephyr.md',
+      title: 'Zephyr relay note',
+      abstract: 'Index line for the zephyr relay',
+      keywords: ['zephyrquartz'],
+      body: BODY,
+      source: 'observed',
+      allowResurrect: true,
+    });
+
+    const searchRes = (await svc.invokeTool(
+      'search',
+      { query: 'zephyrquartz' },
+      { projectId: 'alpha' }
+    )) as { hits: Array<Record<string, unknown>> };
+    expect(searchRes.hits).toHaveLength(1);
+    const hit = searchRes.hits[0];
+    const serialized = JSON.stringify(hit);
+    expect(serialized).not.toContain(BODY);
+    expect(hit).not.toHaveProperty('content');
+    expect(hit).toMatchObject({
+      path: 'experiences/zephyr.md',
+      title: 'Zephyr relay note',
+      abstract: 'Index line for the zephyr relay',
+      keywords: ['zephyrquartz'],
+      space: 'project',
+    });
+
+    const stored = svc.getStore().readDoc('proj:alpha', 'experiences/zephyr.md');
+    expect(stored?.usageCount).toBe(0);
+    expect(stored?.appearances).toBe(1);
+
+    const readRes = (await svc.invokeTool(
+      'read',
+      { path: 'experiences/zephyr.md', spaceId: 'project' },
+      { projectId: 'alpha' }
+    )) as { found: boolean; content: string };
+    expect(readRes.found).toBe(true);
+    expect(readRes.content).toContain(BODY);
+    expect(svc.getStore().readDoc('proj:alpha', 'experiences/zephyr.md')?.usageCount).toBe(1);
+    svc.close();
+  });
+
+  it('项目空间命中带 space=project，全局命中带 global，秘书看到的其它项目带 projectId 且不带 space', async () => {
+    const dir = makeTempDir('enso-search-space-');
+    const svc = openService(dir);
+    const store = svc.getStore();
+    store.writeDoc({
+      spaceId: 'proj:alpha',
+      relPath: 'experiences/local-zephyr.md',
+      title: 'Local zephyr',
+      abstract: 'Project-local zephyr note',
+      keywords: ['zephyrquartz'],
+      body: 'local body',
+      source: 'observed',
+      allowResurrect: true,
+    });
+    store.writeDoc({
+      spaceId: 'global',
+      relPath: 'experiences/global-zephyr.md',
+      title: 'Global zephyr',
+      abstract: 'Global zephyr note',
+      keywords: ['zephyrquartz'],
+      body: 'global body',
+      source: 'observed',
+      allowResurrect: true,
+    });
+    store.writeDoc({
+      spaceId: 'proj:other',
+      relPath: 'experiences/other-zephyr.md',
+      title: 'Other project zephyr',
+      abstract: 'Visible project zephyr note',
+      keywords: ['zephyrquartz'],
+      body: 'other body',
+      source: 'observed',
+      allowResurrect: true,
+    });
+
+    const mixed = (await svc.invokeTool(
+      'search',
+      { query: 'zephyrquartz' },
+      { projectId: 'alpha' }
+    )) as {
+      hits: Array<Record<string, unknown>>;
+    };
+    const projectHit = mixed.hits.find((h) => h.path === 'experiences/local-zephyr.md');
+    const globalHit = mixed.hits.find((h) => h.path === 'experiences/global-zephyr.md');
+    expect(projectHit).toMatchObject({ space: 'project' });
+    expect(projectHit).not.toHaveProperty('projectId');
+    expect(globalHit).toMatchObject({ space: 'global' });
+
+    const readRes = (await svc.invokeTool(
+      'read',
+      { path: 'experiences/local-zephyr.md', spaceId: projectHit?.space },
+      { projectId: 'alpha' }
+    )) as { found: boolean; content: string };
+    expect(readRes.found).toBe(true);
+    expect(readRes.content).toContain('local body');
+
+    const foreign = (await svc.invokeTool(
+      'search',
+      { query: 'zephyrquartz', projectId: 'other' },
+      { projectId: 'home', secretary: { projectIds: ['other'], sessionId: 'sec-1' } }
+    )) as { hits: Array<Record<string, unknown>> };
+    expect(foreign.hits).toHaveLength(1);
+    expect(foreign.hits[0]).toMatchObject({
+      path: 'experiences/other-zephyr.md',
+      projectId: 'other',
+    });
+    expect(foreign.hits[0]).not.toHaveProperty('space');
+    svc.close();
+  });
+
+  it('热前缀注入的 profile.md 每次计入一次精读，其它笔记不计入，且快照缓存不被 usage 写坏', () => {
+    const dir = makeTempDir('enso-hot-read-');
+    const svc = openService(dir);
+    const store = svc.getStore();
+    const profileBody = 'PROFILE_BODY_keep_identity_rules_9c2';
+    store.writeDoc({
+      spaceId: 'proj:alpha',
+      relPath: 'profile.md',
+      title: 'Project profile',
+      abstract: 'Identity rules',
+      body: profileBody,
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+    store.writeDoc({
+      spaceId: 'proj:alpha',
+      relPath: 'experiences/other.md',
+      title: 'Other note',
+      abstract: 'Not injected as a body',
+      keywords: ['othernote'],
+      body: 'OTHER_BODY_not_a_read_4aa',
+      source: 'observed',
+      allowResurrect: true,
+    });
+
+    const spaces = [
+      { spaceId: 'global', label: 'global' },
+      { spaceId: 'proj:alpha', label: 'proj:alpha' },
+    ];
+    const cached = store.getHotSnapshot(spaces);
+    const text = svc.getHotSnapshot({ projectId: 'alpha' });
+    expect(text).toContain(profileBody);
+    expect(store.readDoc('proj:alpha', 'profile.md')?.usageCount).toBe(1);
+    expect(store.readDoc('proj:alpha', 'experiences/other.md')?.usageCount).toBe(0);
+
+    svc.getHotSnapshot({ projectId: 'alpha' });
+    expect(store.readDoc('proj:alpha', 'profile.md')?.usageCount).toBe(2);
+    expect(store.readDoc('proj:alpha', 'experiences/other.md')?.usageCount).toBe(0);
+    expect(store.getHotSnapshot(spaces)).toBe(cached);
+    svc.close();
+  });
+});
+
 describe('Two-Phase Dreaming & Undoable Diff', () => {
   it('剥离注入的 <long_term_memory> 块、原地覆写冲突决策并支持一键撤销', async () => {
     const dir = makeTempDir();

@@ -36,7 +36,7 @@ import {
   type MemorySpaceContext,
   resolveSpaceIds,
 } from '../memory/space';
-import { GLOBAL_SPACE, projectSpaceId } from '../memory/types';
+import { GLOBAL_SPACE, parseSpaceId, projectSpaceId } from '../memory/types';
 import { runAgenticDreamCycle } from './agenticDream';
 import { markSessionPendingDream, runDreamCycle } from './dream';
 import { cleanupLegacyV1Models, getV1MigrationStatus, migrateV1ToV2 } from './migrateV1';
@@ -194,6 +194,31 @@ function resolveScope(scope: MemorySpaceContext | string | null): MemorySpaceCon
   return scope;
 }
 
+function searchHitReadScope(
+  spaceId: string,
+  ctx: MemorySpaceContext
+): { space?: 'global' | 'project' | 'bot' | 'chat'; projectId?: string } {
+  if (spaceId === GLOBAL_SPACE) return { space: 'global' };
+  if (ctx.projectId && spaceId === projectSpaceId(ctx.projectId)) return { space: 'project' };
+  const parsed = parseSpaceId(spaceId);
+  if (parsed?.kind === 'bot' && ctx.botId === parsed.id) return { space: 'bot' };
+  if (parsed?.kind === 'chat' && ctx.chatId === parsed.id) return { space: 'chat' };
+  if (parsed?.kind === 'project') return { projectId: parsed.id };
+  return {};
+}
+
+function profileBodyIncluded(text: string, label: string, spaceId: string): boolean {
+  const header = `### ${label} (${spaceId}) — Profile`;
+  const index = text.indexOf(header);
+  if (index < 0) return false;
+  const nextLine =
+    text
+      .slice(index + header.length)
+      .replace(/^\n/, '')
+      .split('\n', 1)[0] ?? '';
+  return nextLine.trim().length > 0 && !nextLine.startsWith('### ');
+}
+
 function resolveTargetSpace(
   rawSpace: unknown,
   rawProjectId: unknown,
@@ -309,8 +334,14 @@ export class MemoryV2Service {
       ...spaceIds.filter((s) => s !== GLOBAL_SPACE),
     ];
     if (ordered.length === 0) return '';
-    return store.getHotSnapshot(ordered.map((spaceId) => ({ spaceId, label: labeler(spaceId) })))
-      .text;
+    const text = store.getHotSnapshot(
+      ordered.map((spaceId) => ({ spaceId, label: labeler(spaceId) }))
+    ).text;
+    const profileIds = ordered
+      .filter((spaceId) => profileBodyIncluded(text, labeler(spaceId), spaceId))
+      .map((spaceId) => `${spaceId}/profile.md`);
+    if (profileIds.length > 0) store.recordUsage(profileIds);
+    return text;
   }
 
   // ---------------------------------------------------------------------------
@@ -395,10 +426,10 @@ export class MemoryV2Service {
           category: h.category,
           title: h.title,
           abstract: h.abstract,
-          content: h.body,
           keywords: h.keywords,
           updatedAt: h.updatedAt,
           score: Number(h.score.toFixed(3)),
+          ...searchHitReadScope(h.spaceId, ctx),
           ...(h.relatedPaths && h.relatedPaths.length > 0 ? { relatedPaths: h.relatedPaths } : {}),
           ...(h.linkedFrom ? { linkedFrom: h.linkedFrom } : {}),
         })),
@@ -555,7 +586,8 @@ export class MemoryV2Service {
     return hits.map((h) => ({
       id: h.id,
       title: h.title,
-      content: h.body,
+      abstract: h.abstract,
+      path: h.relPath,
       spaceId: h.spaceId,
       // 归一化到 [0.55, 0.99]，确保通过 dispatchRecall.ts 的 >=0.4 门槛（已经过 v2 FTS5 覆盖度门控）
       relevance: Number((0.55 + 0.44 * Math.min(1, h.score / maxScore)).toFixed(3)),
