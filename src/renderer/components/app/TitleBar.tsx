@@ -1,4 +1,4 @@
-import { WINDOWS_CAPTION_BUTTONS_WIDTH } from '@shared/windowControls';
+import { nativeCaptionInsetCss } from '@shared/windowControls';
 import { useRef } from 'react';
 import { useNativeWindowControls } from '@/hooks/useNativeWindowControls';
 import { cn } from '@/lib/utils';
@@ -35,14 +35,12 @@ export function TitleBar({ title, className, actions, leading, centered, middle 
   const isWindows = kind === 'windows';
   const headerRef = useRef<HTMLElement>(null);
   useNativeWindowControls(headerRef);
-  const nativeControlsInset = `calc(100% - env(titlebar-area-width, calc(100% - ${WINDOWS_CAPTION_BUTTONS_WIDTH}px)))`;
-
   return (
     <header
       ref={headerRef}
       data-enso="title-bar"
       data-native-window-controls={isWindows || undefined}
-      style={isWindows ? { paddingRight: nativeControlsInset } : undefined}
+      style={isWindows ? { paddingRight: nativeCaptionInsetCss() } : undefined}
       className={cn(
         // 固定像素高度：红绿灯位置 (y:16) 按 44px 高度对齐，不随 rem 缩放
         'relative flex h-[44px] shrink-0 items-center border-b bg-background',

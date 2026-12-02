@@ -28,8 +28,14 @@ export interface PairedDevice {
   deviceName: string;
   relayUrl: string;
   pairedAt: number;
-  /** host 侧授权：read 只能查看，operate 可发送/审批/停止；缺省（旧记录）为 operate */
-  scope?: PairScope;
 }
 
-export type PairScope = 'read' | 'operate';
+/** 解绑：清中继房间（含 DO storage token），两端重连即被拒。需持本端 token 鉴权。 */
+export async function revokePairing(
+  relayUrl: string,
+  pairId: string,
+  token: string
+): Promise<void> {
+  const url = `${normalizeRelayUrl(relayUrl)}/v1/pair/${encodeURIComponent(pairId)}?token=${encodeURIComponent(token)}`;
+  await fetch(url, { method: 'DELETE' });
+}

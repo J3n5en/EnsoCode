@@ -42,6 +42,7 @@ export const SECRETARY_OPS = [
   'todo_item_remove',
   'todo_item_reopen',
   'todo_item_dispatch',
+  'todo_triage',
   'schedule_add',
   'schedule_update',
   'schedule_list',
@@ -109,6 +110,75 @@ export const SECRETARY_INTERNAL_OPS = ['tool_run'] as const;
 export type SecretaryInternalOp = (typeof SECRETARY_INTERNAL_OPS)[number];
 
 export type SecretaryInvokeOp = SecretaryOp | SecretaryInternalOp;
+
+/**
+ * worker 等 Main 回包的上限。缺省 10s 够本地读写；下表的 op 在 Main 里跑 git / gh / 建 worktree / 上传，
+ * 上限取 Main 已有的内部超时，加一点进程间余量。tool_run 由调用方按工具自己的 timeoutSec 传入。
+ */
+export const SECRETARY_DEFAULT_WAIT_MS = 10_000;
+const SECRETARY_SLOW_OP_WAIT_MS: Partial<Record<SecretaryInvokeOp, number>> = {
+  // 建 worktree 的依赖播种与 include 拷贝各自 60s（worktree/seed.ts、worktree/include.ts），整体没有上限：
+  // 等满一段仍没回包就回 creating，同参重试由 Main 并入同一次请求
+  session_create: 60_000,
+  todo_item_dispatch: 60_000,
+  // 扫描截止 10s + du 1.5s（cleanup.ts CLEANUP_SCAN_DEADLINE_MS / CLEANUP_SIZE_BUDGET_MS）
+  cleanup_list: 20_000,
+  // 先扫描（≤10s），跳过确认时每个 worktree 再 git status 10s + 移除 30s（worktree/trash.ts）
+  cleanup_apply: 60_000,
+  // 每次 gh 15s（githubOps.ts GH_TIMEOUT_MS）：列表 / 查看一次，合并与删分支要串行三次网络调用
+  github_pr_list: 30_000,
+  github_pr_view: 30_000,
+  github_merge_pr: 60_000,
+  github_delete_branch: 60_000,
+  // 每次 git 10s（repoStatus.ts GIT_TIMEOUT_MS），要串行跑多条
+  repo_status: 30_000,
+  repo_diff: 30_000,
+  // 停止后最多再等 10s 确认 worker 真停了（dispatch.ts STOP_CONFIRM_TIMEOUT_MS）
+  session_stop: 20_000,
+  // 上传 120s + 失败补发说明 15s（contact/client.ts）
+  contact_send_file: 150_000,
+};
+
+export function secretaryOpWaitMs(op: SecretaryInvokeOp): number {
+  return SECRETARY_SLOW_OP_WAIT_MS[op] ?? SECRETARY_DEFAULT_WAIT_MS;
+}
+
+/** 会建会话的 op：等超时时 Main 多半还在建，不能报失败；同参重试由 Main 并入同一次请求 */
+export const SECRETARY_CREATE_OPS: ReadonlySet<SecretaryInvokeOp> = new Set([
+  'session_create',
+  'todo_item_dispatch',
+]);
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, item]) => item !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+/**
+ * 同一个请求的标识：op + 键序无关的参数。worker 在 creating 结果里回给模型，
+ * Main 拿它（再加秘书会话）合并重试；两边算法必须一致，所以放在 shared。
+ */
+export function secretaryRequestKey(op: SecretaryInvokeOp, params: unknown): string {
+  const text = `${op}\n${canonicalJson(params)}`;
+  // cyrb53：纯 JS、renderer 也能 import，不碰 node:crypto
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 2654435761);
+    h2 = Math.imul(h2 ^ code, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  const hex = (n: number) => (n >>> 0).toString(16).padStart(8, '0');
+  return `${op}:${hex(h2)}${hex(h1)}`;
+}
 
 /** 模型侧 schema 与 Main 校验共用的上限：两边各写一份会漂移 */
 export const SECRETARY_ID_MAX = 200;

@@ -108,6 +108,24 @@ function compactedCount(
   return cut >= 0 ? cut : 0;
 }
 
+/** 当前分支上的压缩次数与最近一次的时刻（条目时间戳无法解析时不带时刻） */
+function compactionHistory(branch: readonly OccupancyBranchEntry[]): {
+  compactionCount: number;
+  lastCompactionAt?: number;
+} {
+  let compactionCount = 0;
+  let lastCompactionAt: number | undefined;
+  for (const entry of branch) {
+    if (entry.type !== 'compaction') continue;
+    compactionCount += 1;
+    const at = entry.timestamp === undefined ? Number.NaN : Date.parse(entry.timestamp);
+    lastCompactionAt = Number.isFinite(at) && at >= 0 ? at : undefined;
+  }
+  return lastCompactionAt === undefined
+    ? { compactionCount }
+    : { compactionCount, lastCompactionAt };
+}
+
 /** firstKept 起、压缩条目之前的消息：压缩后仍留在上下文里 */
 function keptTokens(
   branch: readonly OccupancyBranchEntry[],
@@ -154,7 +172,7 @@ export function collectContextOccupancy(input: CollectContextOccupancyInput): Co
     conversationTokens += Math.max(0, estimate(message));
   }
   const instructionText = input.agentsFiles.map((file) => file.content).join('\n');
-  return summarizeContextOccupancy({
+  const occupancy = summarizeContextOccupancy({
     systemText: input.systemPrompt,
     instructionText,
     skillTexts: input.skills.map(skillOccupancyText),
@@ -171,6 +189,7 @@ export function collectContextOccupancy(input: CollectContextOccupancyInput): Co
     contextWindow: input.contextWindow,
     compactionEntryId: compaction?.id,
   });
+  return { ...occupancy, ...compactionHistory(input.branch) };
 }
 
 /** Pi system 消息承载系统提示与工具定义，已计入 system/tools 桶，不算对话。 */

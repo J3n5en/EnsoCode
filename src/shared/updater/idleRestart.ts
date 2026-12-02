@@ -48,7 +48,7 @@ export function isTurnRestartBlocked(snapshot: TurnBlocks): boolean {
 }
 
 /**
- * 空闲时：回合、排队、提问、审批、窗口在前台都挡。
+ * 空闲时：回合、排队、提问、审批、窗口在前台、近期输入、未发草稿都挡。
  * 不等空闲：在跑的会话按恢复清单续跑、排队消息落盘，都不挡；用户正在操作、草稿会丢时先等；
  * 待答与待审批是在跑的工具，安全点等它到上限就中止，提问与审批会丢，也先等
  */
@@ -63,7 +63,12 @@ export function isAutoRestartBlocked(
       snapshot.pendingAskCount > 0 ||
       snapshot.pendingApprovalCount > 0
     );
-  return isTurnRestartBlocked(snapshot) || snapshot.windowFocused;
+  return (
+    isTurnRestartBlocked(snapshot) ||
+    snapshot.windowFocused ||
+    snapshot.userActive ||
+    snapshot.unsentDraft
+  );
 }
 
 /** 空闲时：无忙态连续保持满 5 分钟才重启安装；不等空闲：不挡就装 */
@@ -74,24 +79,6 @@ export function shouldAutoRestartForUpdate(snapshot: AutoRestartIdleSnapshot): b
 
 export function countQueuedMessages(value: unknown): number {
   return Array.isArray(value) ? value.length : 0;
-}
-
-export function countCatalogIdleBlocks(
-  catalog: ReadonlyArray<{
-    queued?: readonly unknown[];
-    pendingAskCount?: number;
-    pendingApprovalCount?: number;
-  }>
-): { queuedCount: number; pendingAskCount: number; pendingApprovalCount: number } {
-  let queuedCount = 0;
-  let pendingAskCount = 0;
-  let pendingApprovalCount = 0;
-  for (const entry of catalog) {
-    queuedCount += entry.queued?.length ?? 0;
-    pendingAskCount += entry.pendingAskCount ?? 0;
-    pendingApprovalCount += entry.pendingApprovalCount ?? 0;
-  }
-  return { queuedCount, pendingAskCount, pendingApprovalCount };
 }
 
 export function persistedConversations(settings: unknown): Record<string, unknown> | null {

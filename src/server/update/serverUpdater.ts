@@ -12,6 +12,8 @@ import { compareVersions, DEFAULT_NPM_REGISTRY, npmDistTagUrl, parseNpmLatest } 
 /** 应用更新时等正在跑的 turn 收完的上限；超时后安全中断（断点续跑机制兜底） */
 const WAIT_FOR_TASKS_MS = 5 * 60 * 1000;
 const WAIT_POLL_MS = 1_000;
+/** 用户正在输入/有草稿时，服务端自动应用的复查间隔 */
+const INPUT_DEFER_POLL_MS = 5_000;
 
 /** 全局 npm 安装能力；装在 npx 缓存或不可写前缀时为 null */
 export interface NpmInstaller {
@@ -33,6 +35,8 @@ export interface ServerUpdaterDeps {
   pid?: number;
   /** 还在跑回合的工作区数（应用前等待用） */
   busyCount?: () => number;
+  /** 是否有用户正在输入或保留未发送草稿（自动应用据此暂缓，手动点击重启不受限） */
+  isUserTyping?: () => boolean;
   /** 无守护时拉起替代进程 */
   spawnReexec?: () => void;
   /** 健康检查标记：安装前写入、安装失败清除 */
@@ -41,6 +45,8 @@ export interface ServerUpdaterDeps {
   /** 测试缩短等待上限/轮询 */
   waitForTasksMs?: number;
   waitPollMs?: number;
+  /** 测试缩短输入暂缓复查间隔 */
+  deferPollMs?: number;
 }
 
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -63,6 +69,7 @@ export class ServerUpdater {
   private channel: UpdateChannel = 'stable';
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   private interval: ReturnType<typeof setInterval> | null = null;
+  private deferTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly deps: ServerUpdaterDeps) {}
 
@@ -103,6 +110,13 @@ export class ServerUpdater {
     this.timers.clear();
     if (this.interval) clearInterval(this.interval);
     this.interval = null;
+    this.clearDeferTimer();
+  }
+
+  private clearDeferTimer(): void {
+    if (!this.deferTimer) return;
+    clearTimeout(this.deferTimer);
+    this.deferTimer = null;
   }
 
   private later(ms: number, fn: () => void): void {
@@ -339,12 +353,25 @@ export class ServerUpdater {
   // 服务端没有自动重启档位：应用本身等待任务收完，设置保留通道只为不报错
   setAutoRestartMode(_mode: AutoRestartMode): void {}
 
-  private notifyIdleStateChanged(): void {
+  notifyIdleStateChanged(): void {
     if (!this.downloadedVersion || !this.autoUpdate || this.applying || !this.canRestart()) {
+      this.clearDeferTimer();
       return;
     }
+    if (this.deps.isUserTyping?.()) {
+      if (!this.deferTimer) {
+        const delay = this.deps.deferPollMs ?? INPUT_DEFER_POLL_MS;
+        this.deferTimer = setTimeout(() => {
+          this.deferTimer = null;
+          this.notifyIdleStateChanged();
+        }, delay);
+        this.deferTimer.unref?.();
+      }
+      return;
+    }
+    this.clearDeferTimer();
     // 服务端应用的等待逻辑（等任务收完/超时安全中断）都在 quitAndInstall 内，
-    // 下载完成立即优雅应用，不再需要桌面那套空闲判定与「只提示不重启」档位。
+    // 未在输入时下载完成立即优雅应用，不再需要桌面那套空闲判定与「只提示不重启」档位。
     void this.quitAndInstall();
   }
 }

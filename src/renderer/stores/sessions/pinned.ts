@@ -469,7 +469,10 @@ export function staleUnarchivedConversationIds(input: {
   idleDays: number;
   activeId?: string | null;
   cleanupMergedWorktrees?: boolean;
-  worktreeStatuses?: Record<string, Pick<WorktreeStatus, 'exists' | 'dirty' | 'ahead'> | undefined>;
+  worktreeStatuses?: Record<
+    string,
+    Pick<WorktreeStatus, 'exists' | 'dirty' | 'ahead' | 'error'> | undefined
+  >;
 }): string[] {
   const {
     order,

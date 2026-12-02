@@ -1163,6 +1163,10 @@ export interface ContextOccupancy {
   compactionTokensAfter?: number;
   /** 七类拆分条目（系统、工具、技能、指令、读入文件、工具输出、会话）；缺省时面板只显示分桶 */
   parts?: ContextPart[];
+  /** 当前分支上的压缩次数；旧快照缺省 */
+  compactionCount?: number;
+  /** 最近一次压缩的时刻（epoch ms）；没压缩过或条目无时间戳时缺省 */
+  lastCompactionAt?: number;
 }
 
 /** worker 按完整消息记录算的会话用量（手机只持有尾窗消息，靠它显示全量） */
@@ -1375,7 +1379,13 @@ export type ConversationReloadResult =
   | { ok: true; source: 'live'; snapshot: SessionSnapshot; seq: number }
   | { ok: true; source: 'history'; projection: SafeJournalProjection }
   /** 根会话不在 worker 里：pi jsonl 尾窗（baseIndex 为绝对起点，与上滑翻页契约一致） */
-  | { ok: true; source: 'tail'; messages: ProjectedMessage[]; baseIndex: number }
+  | {
+      ok: true;
+      source: 'tail';
+      messages: ProjectedMessage[];
+      baseIndex: number;
+      customEntries?: AgentSessionCustomEntry[];
+    }
   | { ok: false; error: string };
 
 export interface PriorGenerationCursor {
@@ -1409,6 +1419,7 @@ export type ParentHistoryTailResult =
       ok: true;
       messages: ProjectedMessage[];
       baseIndex: number;
+      customEntries?: AgentSessionCustomEntry[];
       projectId?: string;
       priorGenerations?: PriorGenerationsState;
     }
@@ -1594,6 +1605,8 @@ export type AgentCommand =
       secretaryTrustedToolNames?: string[];
       /** 仅秘书会话：按当前环境裁剪后允许下发的内置秘书工具名子集；缺省按全量 SECRETARY_OPS */
       secretaryOps?: string[];
+      /** 是否允许随全局开关启用 1h 长缓存；缺省 true，btw 等短生命周期旁路会话传 false */
+      longCacheEligible?: boolean;
       /** 期望的 Plan 模式；与会话 jsonl 折叠结果不同时由 worker 追加切换条目 */
       planMode?: boolean;
     }
@@ -1755,8 +1768,16 @@ export type AgentCommand =
   | { type: 'set-privacy-masking'; settings: PrivacyMaskSettings }
   /** 全局 settings.shell 经 resolveShellLimits 规范化后的命令时限；worker 级后台任务管理器共用 */
   | { type: 'set-shell-limits'; limits: ShellLimits }
-  /** 统一模型目录 + 自定义 provider 全量注册信息。载荷在 worker 内再收窄。 */
-  | { type: 'set-model-directory'; snapshot: unknown; customProviders: unknown }
+  /**
+   * 统一模型目录 + 自定义 provider 全量注册信息 + 订阅条目的服务商代理。
+   * 载荷在 worker 内再收窄；accountProxies 缺省表示所有订阅条目跟随全局代理。
+   */
+  | {
+      type: 'set-model-directory';
+      snapshot: unknown;
+      customProviders: unknown;
+      accountProxies?: unknown;
+    }
   | { type: 'compact'; identity: SessionIdentity; instructions?: string }
   | {
       type: 'ask-respond';
@@ -1798,8 +1819,8 @@ export type AgentCommand =
   | { type: 'task-keep'; sessionId: string; taskId: string; reason: string | null }
   /** 按会话 id 寻址：把已到点的自定提醒交给会话；会话没打开就不动，打开时补发 */
   | { type: 'reminders-fire'; sessionId: string }
-  /** 清掉根会话及其子会话的自定提醒与链计数（用户停止、删除、归档） */
-  | { type: 'reminders-clear'; sessionId: string }
+  /** 清掉根会话及其子会话的自定提醒与链计数（用户停止、删除、归档）；传 reminderId 时只取消该条 */
+  | { type: 'reminders-clear'; sessionId: string; reminderId?: string }
   | { type: 'tool-background'; identity: SessionIdentity; toolCallId: string }
   | { type: 'workflow-stop'; identity: SessionIdentity; runId: string }
   | { type: 'subagent-stop'; identity: SessionIdentity; agentId: string }
@@ -1927,8 +1948,9 @@ export type AgentCommand =
       requestsUsed?: number;
     }
   /** 释放父会话：中断并销毁 worker 侧会话（含全部 coworker/child），jsonl 留盘可 resume。
-   *  用于 Move to worktree 等需要换 cwd 重新 spawn 的场景。 */
-  | { type: 'release-parent'; identity: SessionIdentity }
+   *  用于 Move to worktree 等需要换 cwd 重新 spawn 的场景；带 ifIdle 时仅在 worker 权威空闲时释放，
+   *  忙时绝不 abort，经 parent-release-result 回执给 Main（用于秘书技能/工具/档案变更后重建）。 */
+  | { type: 'release-parent'; identity: SessionIdentity; ifIdle?: true; requestId?: string }
   | {
       type: 'append-session-custom-entry';
       identity: SessionIdentity;
@@ -1995,6 +2017,8 @@ export interface TokenUsage {
   output: number;
   cacheRead: number;
   cacheWrite: number;
+  /** pi 按目录价算的本步费用（USD）；价格未知（pi 记 0）时缺省 */
+  cost?: number;
 }
 
 /** 一条 assistant step 的性能读数（hover 操作条显示；由渲染层从 timing 现算） */
@@ -2104,7 +2128,7 @@ export interface ProjectedMessage {
   /** subagent 工具 toolResult 的执行元数据 */
   subagentMeta?: { modelId?: string; outputTokens?: number; steps?: number };
   /** Hashline edit 成功结果：补丁前后全文（不含 patch） */
-  editDiff?: { oldText: string; newText: string };
+  editDiff?: { oldText: string; newText: string; truncated?: true };
   /** apply_patch toolResult 中已确实落盘的物理文件操作 */
   fileChanges?: ProjectedFileChange[];
   /** 托管代审判定记录（放行或拒绝） */
@@ -2285,6 +2309,7 @@ export type RendererAgentEvent =
       | { type: 'oauth-pool-select' }
       | { type: 'privacy-mask-ledger' }
       | { type: 'tool-batch-completed' }
+      | { type: 'memory-distill-ready' }
       | { type: 'graceful-restart-deferred' }
       | { type: 'graceful-restart-ready' }
       | { type: 'background-tasks-detached' }
@@ -2307,6 +2332,7 @@ export type RendererAgentEvent =
         >
       | { type: 'session-reloaded' }
       | { type: 'rotate-session-result' }
+      | { type: 'parent-release-result' }
     >
   | RendererChildLifecycleEvent
   | WorkerExitedEvent;
@@ -2379,6 +2405,12 @@ export type AgentWorkerEvent =
       previousSessionFile?: string;
       at?: number;
       error?: string;
+    }
+  | {
+      type: 'parent-release-result';
+      identity: SessionIdentity;
+      requestId: string;
+      released: boolean;
     }
   | ChildLifecycleEvent
   | {
@@ -2704,6 +2736,11 @@ export type AgentWorkerEvent =
       type: 'tool-batch-completed';
       identity: SessionIdentity;
       digest: ToolBatchDigest;
+    }
+  | {
+      /** 父会话会中出现可整理的内容（记下 reflections / 清掉旧工具结果）：Main 旁路登记长期记忆待整理 */
+      type: 'memory-distill-ready';
+      identity: SessionIdentity;
     }
   | {
       /** 优雅重启被推迟：列出还没到安全点的会话。Main 旁路消费，不进渲染层 */
@@ -3358,7 +3395,9 @@ export function parseContextOccupancy(value: unknown): ContextOccupancy | null {
       !(typeof value.contextWindow === 'number' && value.contextWindow > 0)) ||
     (value.percent !== undefined && !isSequence(value.percent)) ||
     (value.compactionEntryId !== undefined && !isNonEmptyString(value.compactionEntryId)) ||
-    (value.compactionTokensAfter !== undefined && !isSequence(value.compactionTokensAfter))
+    (value.compactionTokensAfter !== undefined && !isSequence(value.compactionTokensAfter)) ||
+    (value.compactionCount !== undefined && !isSequence(value.compactionCount)) ||
+    (value.lastCompactionAt !== undefined && !isSequence(value.lastCompactionAt))
   ) {
     return null;
   }
@@ -3514,8 +3553,8 @@ function parsePhysicalSpawnModelConfig(value: unknown): SpawnModelConfig | null 
       (!parseOauthAccountPool(value.oauthAccountPool) ||
         !isCodexAccountKey(value.oauthAccountKey) ||
         value.apiKey !== '')) ||
-    (value.proxy !== undefined &&
-      (value.oauthAccountKey !== undefined || !parseProviderProxy(value.proxy)))
+    // 订阅条目与 API Key 条目一样可以带服务商代理：undefined 表示跟随全局代理
+    (value.proxy !== undefined && !parseProviderProxy(value.proxy))
   ) {
     return null;
   }
@@ -4351,6 +4390,7 @@ const agentCommandParsers = {
         'planMode',
         'instanceId',
         'forkFrom',
+        'longCacheEligible',
       ]) ||
       !parseSessionIdentity(value.identity) ||
       typeof value.cwd !== 'string' ||
@@ -4447,6 +4487,7 @@ const agentCommandParsers = {
       (value.botRoutines !== undefined && typeof value.botRoutines !== 'boolean') ||
       (value.secretaryMode !== undefined && typeof value.secretaryMode !== 'boolean') ||
       (value.botDelegationTask !== undefined && typeof value.botDelegationTask !== 'boolean') ||
+      (value.longCacheEligible !== undefined && typeof value.longCacheEligible !== 'boolean') ||
       (value.botWriteLock !== undefined &&
         (!isRecord(value.botWriteLock) ||
           !isNonEmptyString(value.botWriteLock.label) ||
@@ -4853,7 +4894,10 @@ const agentCommandParsers = {
       : null;
   },
   'set-model-directory': (value: Record<string, unknown>): AgentCommand | null => {
-    return hasExactKeys(value, ['type', 'snapshot', 'customProviders'])
+    // snapshot / customProviders 必填；accountProxies 是订阅条目代理表，旧 Main 不带也能收
+    return hasOnlyKeys(value, ['type', 'snapshot', 'customProviders', 'accountProxies']) &&
+      Object.hasOwn(value, 'snapshot') &&
+      Object.hasOwn(value, 'customProviders')
       ? (value as unknown as AgentCommand)
       : null;
   },
@@ -4970,7 +5014,9 @@ const agentCommandParsers = {
       : null;
   },
   'reminders-clear': (value: Record<string, unknown>): AgentCommand | null => {
-    return hasExactKeys(value, ['type', 'sessionId']) && isNonEmptyString(value.sessionId)
+    return hasOnlyKeys(value, ['type', 'sessionId', 'reminderId']) &&
+      isNonEmptyString(value.sessionId) &&
+      (value.reminderId === undefined || isNonEmptyString(value.reminderId))
       ? (value as unknown as AgentCommand)
       : null;
   },
@@ -5034,7 +5080,17 @@ const agentCommandParsers = {
   },
   abort: parseIdentityOnlyCommand,
   'abort-retry': parseIdentityOnlyCommand,
-  'release-parent': parseIdentityOnlyCommand,
+  'release-parent': (value: Record<string, unknown>): AgentCommand | null => {
+    if (value.ifIdle === undefined && value.requestId === undefined)
+      return parseIdentityOnlyCommand(value);
+    // 仅空闲释放必须带 requestId：worker 只按它回执，缺了 Main 只能干等超时
+    return hasExactKeys(value, ['type', 'identity', 'ifIdle', 'requestId']) &&
+      parseSessionIdentity(value.identity) !== null &&
+      value.ifIdle === true &&
+      isNonEmptyString(value.requestId)
+      ? (value as unknown as AgentCommand)
+      : null;
+  },
   'withdraw-steer': (value: Record<string, unknown>): AgentCommand | null => {
     return hasExactKeys(value, ['type', 'identity', 'deliveryId']) &&
       parseAnySessionIdentity(value.identity) &&
@@ -5386,6 +5442,11 @@ const agentWorkerEventParsers = {
       ? (value as unknown as AgentWorkerEvent)
       : null;
   },
+  'memory-distill-ready': (value: Record<string, unknown>): AgentWorkerEvent | null => {
+    return hasExactKeys(value, ['type', 'identity']) && parseSessionIdentity(value.identity)
+      ? (value as unknown as AgentWorkerEvent)
+      : null;
+  },
   'graceful-restart-deferred': (value: Record<string, unknown>): AgentWorkerEvent | null => {
     return hasExactKeys(value, ['type', 'sessions']) &&
       Array.isArray(value.sessions) &&
@@ -5446,12 +5507,20 @@ const agentWorkerEventParsers = {
     for (const item of value.reminders) {
       if (
         !isRecord(item) ||
-        !hasOnlyKeys(item, ['id', 'dueAt', 'label']) ||
+        !hasOnlyKeys(item, ['id', 'dueAt', 'label', 'everyMs', 'expiresAt']) ||
         !isNonEmptyString(item.id) ||
         typeof item.dueAt !== 'number' ||
         !Number.isFinite(item.dueAt) ||
         item.dueAt < 0 ||
-        (item.label !== undefined && typeof item.label !== 'string')
+        (item.label !== undefined && typeof item.label !== 'string') ||
+        (item.everyMs !== undefined &&
+          (typeof item.everyMs !== 'number' ||
+            !Number.isInteger(item.everyMs) ||
+            item.everyMs <= 0)) ||
+        (item.expiresAt !== undefined &&
+          (typeof item.expiresAt !== 'number' ||
+            !Number.isFinite(item.expiresAt) ||
+            item.expiresAt < 0))
       ) {
         return null;
       }
@@ -6054,6 +6123,14 @@ const agentWorkerEventParsers = {
       (value.previousSessionFile === undefined || isNonEmptyString(value.previousSessionFile)) &&
       (value.at === undefined || (typeof value.at === 'number' && Number.isFinite(value.at))) &&
       (value.error === undefined || typeof value.error === 'string')
+      ? (value as unknown as AgentWorkerEvent)
+      : null;
+  },
+  'parent-release-result': (value: Record<string, unknown>): AgentWorkerEvent | null => {
+    return hasExactKeys(value, ['type', 'identity', 'requestId', 'released']) &&
+      parseSessionIdentity(value.identity) !== null &&
+      isNonEmptyString(value.requestId) &&
+      typeof value.released === 'boolean'
       ? (value as unknown as AgentWorkerEvent)
       : null;
   },

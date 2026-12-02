@@ -2,11 +2,13 @@ import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { takeSnapshotTail } from '@shared/snapshotTail';
-import type {
-  PriorGenerationCursor,
-  PriorGenerationEntry,
-  PriorGenerationPageResult,
-  ProjectedMessage,
+import {
+  type AgentSessionCustomEntry,
+  type PriorGenerationCursor,
+  type PriorGenerationEntry,
+  type PriorGenerationPageResult,
+  type ProjectedMessage,
+  parseAgentSessionCustomEntry,
 } from '@shared/types/agent';
 import { projectMessage } from '../../agent/projection';
 import { sessionEntryToContextMessages } from '../../agent/sessionEntryMessages';
@@ -19,6 +21,44 @@ import {
 export interface HistoryProjectionOptions {
   /** 每条消息带上 jsonl entry id（任意角色）；秘书跨分页定位用，渲染层历史不带 */
   messageIds?: boolean;
+}
+
+/** 提取会话分支里已校验的 enso-agent-session custom entries（与 worker 启动口径一致） */
+export function extractSessionCustomEntries(
+  branch: readonly SessionEntry[]
+): AgentSessionCustomEntry[] {
+  return branch.flatMap((entry) => {
+    if (entry.type !== 'custom' || entry.customType !== 'enso-agent-session') return [];
+    const parsed = parseAgentSessionCustomEntry(entry.data);
+    return parsed ? [parsed] : [];
+  });
+}
+
+function windowToolCallIds(messages: readonly ProjectedMessage[]): Set<string> {
+  const ids = new Set<string>();
+  for (const message of messages) {
+    for (const part of message.content) {
+      if (part.type === 'toolCall' && typeof part.id === 'string') ids.add(part.id);
+    }
+  }
+  return ids;
+}
+
+/**
+ * 按当前页消息裁剪 customEntries：
+ * - 尾窗首读（olderPage=false）：保留全部非标签条目 + 命中本页工具调用的 tool-batch-label；
+ * - 向上翻页（olderPage=true）：仅补命中本页工具调用的 tool-batch-label，避免重复发送其他条目。
+ */
+export function filterHistoryCustomEntries(
+  entries: readonly AgentSessionCustomEntry[],
+  messages: readonly ProjectedMessage[],
+  olderPage = false
+): AgentSessionCustomEntry[] {
+  if (entries.length === 0) return [];
+  const ids = windowToolCallIds(messages);
+  return entries.filter((entry) =>
+    entry.kind === 'tool-batch-label' ? ids.has(entry.callId) : !olderPage
+  );
 }
 
 /** jsonl 分支 → 显示用消息（脱敏、带 user entryId、过滤 display:false）；分页按它的绝对下标切 */

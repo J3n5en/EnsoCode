@@ -528,10 +528,17 @@ describe('nativeBridge (iOS 原生壳桥接 + QUIC Happy Eyeballs 回落)', () =
     expect(nativeMock.openQuic).toHaveBeenCalledTimes(1);
     const id = nativeMock.openQuic.mock.calls[0][0].id as string;
 
-    diagCb?.(id, 'group-waiting:POSIXErrorCode(50)');
+    (diagCb as ((id: string, detail: string) => void) | null)?.(
+      id,
+      'group-waiting:POSIXErrorCode(50)'
+    );
     expect(sock.transportDetail).toBe('quic-pending(group-waiting:POSIXErrorCode(50))');
 
-    closeCb?.(id, 1006, 'quic-failed:TLSHandshakeFailed');
+    (closeCb as ((id: string, code: number, reason: string) => void) | null)?.(
+      id,
+      1006,
+      'quic-failed:TLSHandshakeFailed'
+    );
     expect(sock.transportKind).toBe('ws');
     expect(sock.transportDetail).toBe(
       'quic-close(1006,quic-failed:TLSHandshakeFailed;group-waiting:POSIXErrorCode(50))'
@@ -591,8 +598,15 @@ describe('nativeBridge (iOS 原生壳桥接 + QUIC Happy Eyeballs 回落)', () =
     });
     await vi.advanceTimersByTimeAsync(10);
     const id1 = nativeMock.openQuic.mock.calls[0][0].id as string;
-    diagCb?.(id1, 'group-waiting:POSIXErrorCode(rawValue: 50): Network is down');
-    closeCb?.(id1, 1006, 'quic-failed:POSIXErrorCode(rawValue: 12): Cannot allocate memory');
+    (diagCb as ((id: string, detail: string) => void) | null)?.(
+      id1,
+      'group-waiting:POSIXErrorCode(rawValue: 50): Network is down'
+    );
+    (closeCb as ((id: string, code: number, reason: string) => void) | null)?.(
+      id1,
+      1006,
+      'quic-failed:POSIXErrorCode(rawValue: 12): Cannot allocate memory'
+    );
     expect(sock1.transportKind).toBe('ws');
     expect(wsCreated).toHaveLength(1);
     sock1.close();
@@ -673,8 +687,15 @@ describe('nativeBridge (iOS 原生壳桥接 + QUIC Happy Eyeballs 回落)', () =
     const sock1 = open();
     await vi.advanceTimersByTimeAsync(10);
     const id1 = nativeMock.openQuic.mock.calls[0][0].id as string;
-    diagCb?.(id1, 'group-waiting:POSIXErrorCode(rawValue: 50): Network is down');
-    closeCb?.(id1, 1006, 'quic-failed:-9836: bad protocol version');
+    (diagCb as ((id: string, detail: string) => void) | null)?.(
+      id1,
+      'group-waiting:POSIXErrorCode(rawValue: 50): Network is down'
+    );
+    (closeCb as ((id: string, code: number, reason: string) => void) | null)?.(
+      id1,
+      1006,
+      'quic-failed:-9836: bad protocol version'
+    );
     expect(sock1.transportKind).toBe('ws');
     sock1.close();
 

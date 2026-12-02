@@ -660,6 +660,74 @@ describe('parseDispatchFile', () => {
     ).toBe(1);
   });
 
+  it('保留投递失败标记和 10 分钟结果记忆，坏哈希丢掉', () => {
+    const hash = 'a'.repeat(64);
+    const file = parseDispatchFile({
+      inflight: {
+        deliveryId: 'd1',
+        secretaryConversationId: 's1',
+        keys: ['k1'],
+        attempt: 2,
+        nextAttemptAt: 30,
+        started: true,
+        failed: true,
+      },
+      deliveredResults: [
+        { key: 'c1|failed|1', hash, at: 10 },
+        { key: 'bad', hash: 'nope', at: 10 },
+        { key: 'future', hash, at: -1 },
+      ],
+      dispatched: {
+        c1: {
+          conversationId: 'c1',
+          projectId: 'p1',
+          secretaryConversationId: 's1',
+          createdAt: 1,
+          turn: 2,
+          run: 3,
+          lastState: 'error',
+          lastEventAt: 4,
+          lastResult: { kind: 'failed', turn: 2, at: 4, run: 3 },
+        },
+      },
+    });
+    expect(file.inflight).toMatchObject({ failed: true, started: true, attempt: 2 });
+    expect(file.deliveredResults).toEqual([{ key: 'c1|failed|1', hash, at: 10 }]);
+    expect(file.dispatched.c1).toMatchObject({ run: 3, lastResult: { kind: 'failed', run: 3 } });
+  });
+
+  it('结果回传的运行号重启后还在，坏值丢掉', () => {
+    const file = parseDispatchFile({
+      outbox: [
+        {
+          key: 'c1|needs-user|1',
+          at: 1,
+          kind: 'needs-user',
+          conversationId: 'c1',
+          text: 'a',
+          run: 2,
+        },
+        {
+          key: 'c2|needs-user|1',
+          at: 1,
+          kind: 'needs-user',
+          conversationId: 'c2',
+          text: 'b',
+          run: -1,
+        },
+        {
+          key: 'c3|needs-user|1',
+          at: 1,
+          kind: 'needs-user',
+          conversationId: 'c3',
+          text: 'c',
+          run: 'x',
+        },
+      ],
+    });
+    expect(file.outbox.map((update) => update.run)).toEqual([2, undefined, undefined]);
+  });
+
   it('keeps the dismissed mark on a result', () => {
     const file = parseDispatchFile({
       dispatched: {

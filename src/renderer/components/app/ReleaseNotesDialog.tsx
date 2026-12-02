@@ -1,4 +1,5 @@
 import type { UpdaterState, UpdateStatus } from '@shared/types/updater';
+import { CHANNEL_METADATA_MISSING_TEXT } from '@shared/updater/checkError';
 import { useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import rehypeRaw from 'rehype-raw';
@@ -52,9 +53,11 @@ export function ReleaseNotesDialog({
           percent: Math.round(status.progress?.percent ?? 0),
         })
       : status?.status === 'error'
-        ? status.error
-          ? t('Update failed: {{error}}', { error: status.error })
-          : t('Update check failed')
+        ? status.errorKind === 'channel-metadata-missing'
+          ? t(CHANNEL_METADATA_MISSING_TEXT)
+          : status.error
+            ? t('Update failed: {{error}}', { error: status.error })
+            : t('Update check failed')
         : null;
   const action =
     status?.status === 'downloaded' ? (

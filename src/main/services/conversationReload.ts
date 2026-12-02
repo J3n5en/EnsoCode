@@ -40,7 +40,13 @@ export async function reloadConversation(
     }
     const tail = await deps.readParentTail(conversationId);
     return tail.ok
-      ? { ok: true, source: 'tail', messages: tail.messages, baseIndex: tail.baseIndex }
+      ? {
+          ok: true,
+          source: 'tail',
+          messages: tail.messages,
+          baseIndex: tail.baseIndex,
+          ...(tail.customEntries?.length ? { customEntries: tail.customEntries } : {}),
+        }
       : { ok: false, error: tail.error };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };

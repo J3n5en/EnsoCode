@@ -53,11 +53,11 @@ describe('computeStats', () => {
     ]);
     expect(withTiming.llmMs).toBe(2000);
     expect(withTiming.ttftAvgMs).toBe(200);
-    // 吞吐按整段请求：10 tok / 2s = 5，不用解码窗 1.8s（会把思考算快）
-    expect(withTiming.tokensPerSecond).toBe(5);
+    // 吞吐按首 token 到完成：10 tok / 1.8s，不含首 token 等待
+    expect(withTiming.tokensPerSecond).toBe(5.6);
   });
 
-  it('优先用 pi 的 ttft/duration，吞吐分母是整段 duration', () => {
+  it('优先用 pi 的 ttft/duration；吞吐优先用 worker 打点的流式时长', () => {
     const stats = computeStats([
       {
         role: 'assistant',
@@ -70,7 +70,8 @@ describe('computeStats', () => {
     ]);
     expect(stats.ttftAvgMs).toBe(400);
     expect(stats.llmMs).toBe(2000);
-    expect(stats.tokensPerSecond).toBe(10);
+    // 20 tok / (9999 − 50)ms
+    expect(stats.tokensPerSecond).toBe(2);
   });
 
   it('工具墙钟 = 同一轮内相邻 step 的间隙，跨轮尾不计', () => {

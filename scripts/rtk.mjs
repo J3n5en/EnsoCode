@@ -13,6 +13,8 @@ const TARGETS = new Map([
   ['win32-x64', ['rtk-x86_64-pc-windows-msvc.zip', 'rtk.exe']],
 ]);
 const SHA256 = /^[a-f0-9]{64}$/;
+// 每项是一次重试前的等待；总尝试次数 = 长度 + 1。
+const RETRY_DELAYS_MS = [2_000, 4_000, 8_000];
 
 function targetKey(platform, arch) {
   const key = `${platform}-${arch}`;
@@ -137,6 +139,39 @@ export async function loadManifest(root) {
   return parseManifest(JSON.parse(await readFile(file, 'utf8')));
 }
 
+// 网络错误、超时、408/429、5xx 及 GitHub CDN 偶发的非标准状态码（如 618）可重试；404 等直接失败。
+async function downloadOnce(url, asset, fetchImpl, timeoutMs) {
+  let response;
+  try {
+    response = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
+    if (response.ok) return Buffer.from(await response.arrayBuffer());
+  } catch (error) {
+    const message =
+      error?.name === 'TimeoutError'
+        ? `Timed out downloading RTK ${asset} after ${timeoutMs}ms`
+        : `Failed to download RTK ${asset}: ${error?.message ?? String(error)}`;
+    throw Object.assign(new Error(message, { cause: error }), { retryable: true });
+  }
+  const { status } = response;
+  throw Object.assign(new Error(`Failed to download RTK ${asset}: HTTP ${status}`), {
+    retryable: status === 408 || status === 429 || status >= 500,
+  });
+}
+
+async function downloadArchive(url, asset, fetchImpl, timeoutMs, retryDelaysMs) {
+  const attempts = retryDelaysMs.length + 1;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await downloadOnce(url, asset, fetchImpl, timeoutMs);
+    } catch (error) {
+      if (!error.retryable || attempt === attempts) throw error;
+      const delay = retryDelaysMs[attempt - 1];
+      console.warn(`${error.message} (attempt ${attempt}/${attempts}), retrying in ${delay}ms`);
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
 export async function prepareRtk({
   root,
   platform = process.platform,
@@ -144,6 +179,7 @@ export async function prepareRtk({
   manifest,
   fetchImpl = globalThis.fetch,
   downloadTimeoutMs = 60_000,
+  retryDelaysMs = RETRY_DELAYS_MS,
 }) {
   const checkedManifest = manifest ? parseManifest(manifest) : await loadManifest(root);
   const target = targetFor(checkedManifest, platform, arch);
@@ -151,24 +187,13 @@ export async function prepareRtk({
   if ((await fileSha256(destination)) === target.binarySha256) return destination;
 
   await rm(destination, { force: true });
-  let response;
-  try {
-    response = await fetchImpl(`${checkedManifest.baseUrl}/${target.asset}`, {
-      signal: AbortSignal.timeout(downloadTimeoutMs),
-    });
-  } catch (error) {
-    if (error?.name === 'TimeoutError') {
-      throw new Error(`Timed out downloading RTK ${target.asset} after ${downloadTimeoutMs}ms`, {
-        cause: error,
-      });
-    }
-    throw new Error(`Failed to download RTK ${target.asset}: ${error?.message ?? String(error)}`, {
-      cause: error,
-    });
-  }
-  if (!response.ok)
-    throw new Error(`Failed to download RTK ${target.asset}: HTTP ${response.status}`);
-  const archive = Buffer.from(await response.arrayBuffer());
+  const archive = await downloadArchive(
+    `${checkedManifest.baseUrl}/${target.asset}`,
+    target.asset,
+    fetchImpl,
+    downloadTimeoutMs,
+    retryDelaysMs
+  );
   const actualArchiveSha = sha256(archive);
   if (actualArchiveSha !== target.sha256) {
     throw new Error(

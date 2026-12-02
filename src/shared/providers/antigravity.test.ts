@@ -323,6 +323,38 @@ describe('normalizeToolSchema', () => {
     });
   });
 
+  // rancher MCP 拿 "" 当「不过滤」占位放在 enum 首项：Google 的 Schema.enum 是 repeated string，
+  // 空串让整单 400 `properties[sortBy].enum[0]: cannot be empty`
+  it('剔除 enum 里的空串，全空时删掉 enum 键退化为无约束', () => {
+    expect(
+      normalizeToolSchema({
+        type: 'object',
+        properties: {
+          sortBy: { type: 'string', enum: ['', 'name', 'age'] },
+          scope: { type: 'string', enum: [''] },
+          list: { type: 'array', items: { type: 'string', enum: ['', 'a'] } },
+          choice: { anyOf: [{ type: 'string', enum: [''] }, { type: 'number' }] },
+        },
+      })
+    ).toEqual({
+      type: 'object',
+      properties: {
+        sortBy: { type: 'string', enum: ['name', 'age'] },
+        scope: { type: 'string' },
+        list: { type: 'array', items: { type: 'string', enum: ['a'] } },
+        choice: { anyOf: [{ type: 'string' }, { type: 'number' }] },
+      },
+    });
+  });
+
+  it('const: "" 不折成单值空 enum', () => {
+    expect(normalizeToolSchema({ type: 'string', const: '' })).toEqual({ type: 'string' });
+    expect(normalizeToolSchema({ type: 'string', const: 'x' })).toEqual({
+      type: 'string',
+      enum: ['x'],
+    });
+  });
+
   it('type 数组含 null 时抽成 nullable', () => {
     expect(normalizeToolSchema({ type: ['string', 'null'] })).toEqual({
       type: 'string',

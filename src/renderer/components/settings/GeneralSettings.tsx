@@ -12,6 +12,7 @@ import {
   manualInstallSpec,
   type UpdateChannel,
 } from '@shared/updater/channel';
+import { CHANNEL_METADATA_MISSING_TEXT } from '@shared/updater/checkError';
 import { isAutoRestartMode } from '@shared/updater/idleRestart';
 import { AnimatePresence, MotionGlobalConfig, motion, useReducedMotion } from 'framer-motion';
 import * as React from 'react';
@@ -437,6 +438,9 @@ function updateCheckToast(
 ): { type: 'success' | 'info' | 'warning' | 'error'; title: string } | null {
   if (!result || typeof result !== 'object' || !('ok' in result)) return null;
   if (!result.ok) {
+    if (result.errorKind === 'channel-metadata-missing') {
+      return { type: 'error', title: t(CHANNEL_METADATA_MISSING_TEXT) };
+    }
     return {
       type: 'error',
       title: t('Update check failed: {{error}}', {
@@ -550,6 +554,11 @@ function UpdateSection() {
             "This local build is signed differently from the release and can't install updates automatically. Download it manually."
           );
         }
+        // 渠道元数据取不到（最新构建还在发布、预发布只带 beta*.yml）时给可读说明，
+        // 不把 electron-updater 的英文原文（还常常指向 latest-mac.yml）甩给用户
+        if (status.errorKind === 'channel-metadata-missing') {
+          return t(CHANNEL_METADATA_MISSING_TEXT);
+        }
         // 下载后安装器的错误（如签名校验失败）也走这里：桌面端同样要看到真实原因
         return status.error
           ? t('Update failed: {{error}}', { error: status.error })
@@ -560,6 +569,8 @@ function UpdateSection() {
   };
   const text = statusText();
   const busy = status?.status === 'checking' || status?.status === 'downloading';
+  // 归类过的错误只用可读说明，原始英文错误留在 title 里，排查时鼠标悬停可看
+  const rawError = status?.status === 'error' && status.errorKind ? status.error : undefined;
 
   const runCheck = async () => {
     if (checking) return;
@@ -631,7 +642,9 @@ function UpdateSection() {
         }
         description={
           text ? (
-            <span className={cn('block', !status?.manualInstall && 'truncate')}>{text}</span>
+            <span className={cn('block', !status?.manualInstall && 'truncate')} title={rawError}>
+              {text}
+            </span>
           ) : undefined
         }
       >

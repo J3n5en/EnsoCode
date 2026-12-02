@@ -1269,6 +1269,7 @@ describe('登录事件安全边界', () => {
       getProviders: () => providers,
       listCredentials: async () => [],
       refresh: async () => {},
+      getAuth: async () => undefined,
       login: async (
         _providerId: string,
         _method: string,
@@ -1602,6 +1603,7 @@ describe('OAuth 模型清单变化通知', () => {
       getProviders: () => providers,
       listCredentials: async () => [],
       refresh: async () => ({ aborted: false, errors: new Map() }),
+      getAuth: async () => undefined,
     };
     vi.doMock('@earendil-works/pi-coding-agent', () => ({
       ModelRuntime: { create: async () => runtime },

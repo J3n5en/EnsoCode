@@ -921,6 +921,73 @@ describe('插件能力', () => {
       });
       expect(bridge).not.toHaveBeenCalled();
     });
+
+    it('声明了 process.background 的后台/定时插件，脱离调用后允许回投曾调用过它的原会话，仍拒绝未交互会话', async () => {
+      const { service, bridge } = createService();
+      await install(service, {
+        'enso-plugin.json': manifest({
+          permissions: ['agent.tool', 'agent.inject', 'process.background'],
+          contributes: {
+            agentTools: [
+              {
+                name: 'lookup',
+                description: 'arm',
+                parameters: { type: 'object', properties: { op: { type: 'string' } } },
+              },
+            ],
+            schedules: [{ id: 'tick', intervalSeconds: 60 }],
+          },
+        }),
+        'main.mjs': `export function activate(enso) {
+          let release;
+          const released = new Promise((r) => (release = r));
+          let outcome;
+          const run = async (f) => { try { await f(); return 'ok'; } catch (e) { return e.code; } };
+          enso.schedules.register('tick', () => {});
+          enso.tools.register('lookup', async (args) => {
+            if (args.op === 'arm') {
+              outcome = new Promise((done) =>
+                setTimeout(async () => {
+                  await released;
+                  done({
+                    backToS1: await run(() => enso.session.inject({ text: 'tick', sessionId: 's1' })),
+                    toUnseenS3: await run(() => enso.session.inject({ text: 'tick', sessionId: 's3' })),
+                  });
+                }, 0)
+              );
+              return 'armed';
+            }
+            release();
+            return JSON.stringify(await outcome);
+          });
+        }`,
+      });
+      await service.setEnabled('example.demo', true);
+      expect(
+        (
+          await service.callTool({
+            toolName: 'plugin_example-demo__lookup',
+            args: { op: 'arm' },
+            sessionId: 's1',
+            projectRoot: null,
+          })
+        ).content
+      ).toBe('armed');
+      const outcome = JSON.parse(
+        String(
+          (
+            await service.callTool({
+              toolName: 'plugin_example-demo__lookup',
+              args: { op: 'collect' },
+              sessionId: 's2',
+              projectRoot: null,
+            })
+          ).content
+        )
+      );
+      expect(outcome).toEqual({ backToS1: 'ok', toUnseenS3: 'PERMISSION_DENIED' });
+      expect(bridge.mock.calls.map((call) => (call as unknown[])[0])).toEqual(['s1']);
+    });
   });
 
   it('并发的两个调用各用各的调用上下文，注入落回各自会话', async () => {

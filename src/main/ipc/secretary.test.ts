@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import {
   parseDismissRequest,
   parseReferenceRequest,
+  parseReorderRequest,
   parseResolveProposalRequest,
   parseTodoMutateRequest,
   type ReferencePorts,
@@ -178,6 +179,30 @@ describe('referenceConversations', () => {
 });
 
 describe('IPC 入参收窄', () => {
+  it('秘书重排只收在册、不重复、不超过在册数的 id 数组，坏请求整单拒绝', () => {
+    const registered = ['default', 's-a', 's-b'];
+    expect(parseReorderRequest({ secretaryIds: ['s-b', 'default'] }, registered)).toEqual([
+      's-b',
+      'default',
+    ]);
+    for (const request of [
+      null,
+      'default',
+      ['default'],
+      {},
+      { secretaryIds: 'default' },
+      { secretaryIds: [] },
+      { secretaryIds: ['default', 1] },
+      { secretaryIds: ['default', 's-nope'] },
+      { secretaryIds: ['../x'] },
+      { secretaryIds: ['s-a', 's-a'] },
+      { secretaryIds: ['default', 's-a', 's-b', 's-a'] },
+      { secretaryIds: Array.from({ length: 100_000 }, () => 'default') },
+    ]) {
+      expect(parseReorderRequest(request, registered)).toBeNull();
+    }
+  });
+
   it('确认提案请求只接受 confirm 与 reject', () => {
     expect(parseResolveProposalRequest({ proposalId: 'p1', action: 'confirm' })).toEqual({
       proposalId: 'p1',

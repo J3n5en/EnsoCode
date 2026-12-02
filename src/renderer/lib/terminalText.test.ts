@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { stripAnsi } from './terminalText';
+import { formatTerminalOutput, stripAnsi } from './terminalText';
 
 describe('stripAnsi', () => {
   it('task_output 的 Vitest 日志去掉颜色和字重控制码，保留测试正文', () => {
@@ -36,5 +36,13 @@ describe('stripAnsi', () => {
     const text = '  ✓ 中文\t🙂\r\n[33m literal \\x1b[32m \\u001b[0m\n';
     expect(stripAnsi(text)).toBe(text);
     expect(stripAnsi('')).toBe('');
+  });
+});
+
+describe('formatTerminalOutput', () => {
+  it('先剥 ANSI 再折叠裸 \\r 进度行，保留最终状态', () => {
+    expect(formatTerminalOutput('\x1b[33m10%\x1b[0m\r\x1b[32m100% done\x1b[0m\nnext')).toBe(
+      '100% done\nnext'
+    );
   });
 });

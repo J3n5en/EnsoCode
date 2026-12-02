@@ -1,8 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { buildUsageSegmentValues, resolveContextUsage, toSessionUsageStats } from './usageSegments';
+import {
+  buildUsageSegmentValues,
+  formatUsd,
+  resolveContextUsage,
+  toSessionUsageStats,
+} from './usageSegments';
 
 const t = (key: string, params?: Record<string, string | number>) =>
   key.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(params?.[name] ?? ''));
+
+describe('formatUsd', () => {
+  it('不足 1 美分、常规两位小数、百元以上取整', () => {
+    expect(formatUsd(0)).toBe('< $0.01');
+    expect(formatUsd(0.004)).toBe('< $0.01');
+    expect(formatUsd(0.01)).toBe('$0.01');
+    expect(formatUsd(1.234)).toBe('$1.23');
+    expect(formatUsd(99.994)).toBe('$99.99');
+    expect(formatUsd(123.6)).toBe('$124');
+  });
+});
 
 describe('resolveContextUsage', () => {
   it('无占用时不产值', () => {

@@ -52,6 +52,7 @@
 | [bg-task-output-empty.md](bg-task-output-empty.md) | 后台任务展开「输出」总是「(暂无输出)」，进程在跑、日志里有内容 |
 | [pin-probe-render-flush-timing.md](pin-probe-render-flush-timing.md) | pin 快照测试「跳过重复渲染」后快照字节级失配、IPC 测量串扰 |
 | [mcp-server-orphans.md](mcp-server-orphans.md) | 应用退出 / 更新后 HopperMCPServer、`npm exec` 等 stdio MCP server 成孤儿，旧版 crashpad_handler 退不掉 |
+| [beta-update-metadata.md](beta-update-metadata.md) | 内测渠道更新报 Cannot find latest-mac.yml，但 Release 里 `beta-mac.yml` 明明在；CI 与渠道都没问题 |
 
 ## 共同教训
 

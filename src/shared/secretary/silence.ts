@@ -27,7 +27,7 @@ export function isSecretaryFlushText(text: string): boolean {
 /** 去掉回传包裹后没有别的正文：这是系统注入，不是用户打的字 */
 export function isPureSessionUpdate(text: string): boolean {
   if (
-    !/<session-updates>|<secretary-schedule>|<secretary-message>|<secretary-trigger>|<secretary-flush>|<agent-notification>/.test(
+    !/<session-updates>|<secretary-schedule>|<secretary-todo>|<secretary-message>|<secretary-trigger>|<secretary-flush>|<agent-notification>/.test(
       text
     )
   )
@@ -35,6 +35,7 @@ export function isPureSessionUpdate(text: string): boolean {
   const stripped = text
     .replace(/<session-updates>[\s\S]*?<\/session-updates>/g, '')
     .replace(/<secretary-schedule>[\s\S]*?<\/secretary-schedule>/g, '')
+    .replace(/<secretary-todo>[\s\S]*?<\/secretary-todo>/g, '')
     .replace(/<secretary-message>[\s\S]*?<\/secretary-message>/g, '')
     .replace(/<secretary-trigger>[\s\S]*?<\/secretary-trigger>/g, '')
     .replace(/<secretary-flush>[\s\S]*?<\/secretary-flush>/g, '')

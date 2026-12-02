@@ -23,6 +23,7 @@ import { Runtime } from './vendor/runtime.js';
 import {
   buildCompactionProjection,
   type Entry,
+  OM_REFLECTIONS_RECORDED,
   rawTokensSinceLastCompaction,
   renderSummary,
 } from './vendor/session-ledger/index.js';
@@ -35,6 +36,8 @@ export interface ContinuousMemoryOptions {
   compact?: EnsoCompactOptions;
   /** 设置页的触发点；每轮结束时现读，已打开的会话不用重开 */
   trigger?: () => ContinuousMemoryTrigger;
+  /** 仅父会话：会中记下一批 reflections 时通知，供长期记忆提前整理 */
+  onReflectionsRecorded?: () => void;
 }
 
 /** 上游 consolidation 无跨会话 abort 句柄；关机路径仍调用以保持 supervisor 签名。 */
@@ -136,6 +139,20 @@ function recordingTriggerApi(
   return api;
 }
 
+/** vendor 直接 pi.appendEntry 落 reflections，不改 vendor 就在这里旁听 */
+export function notifyingReflectionsApi(
+  pi: ExtensionAPI,
+  onReflectionsRecorded: (() => void) | undefined
+): ExtensionAPI {
+  if (!onReflectionsRecorded) return pi;
+  const api = Object.create(pi) as ExtensionAPI;
+  api.appendEntry = ((customType: string, data: unknown) => {
+    pi.appendEntry(customType, data);
+    if (customType === OM_REFLECTIONS_RECORDED) onReflectionsRecorded();
+  }) as ExtensionAPI['appendEntry'];
+  return api;
+}
+
 function registerEnsoCompactionHook(
   pi: ExtensionAPI,
   runtime: Runtime,
@@ -198,7 +215,10 @@ export function createContinuousMemoryFactory(options: ContinuousMemoryOptions =
       compact,
       options.trigger ?? (() => DEFAULT_CONTINUOUS_MEMORY_TRIGGER)
     );
-    registerConsolidationTrigger(pi, runtime);
+    registerConsolidationTrigger(
+      notifyingReflectionsApi(pi, options.onReflectionsRecorded),
+      runtime
+    );
     registerCompactionTrigger(recordingTriggerApi(pi, runtime, userTrigger), runtime);
     registerEnsoCompactionHook(pi, runtime, fallback);
     registerRecallTool(pi);

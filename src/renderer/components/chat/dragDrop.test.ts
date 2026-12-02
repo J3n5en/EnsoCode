@@ -6,6 +6,7 @@ import {
   pinnedChatDragId,
   projectGroupDragId,
   routeDrop,
+  secretaryDragId,
   selectorGroupDropId,
   UNGROUPED_GROUP_DROP_ID,
 } from './dragDrop';
@@ -232,5 +233,49 @@ describe('routeDrop: 项目分组拖拽', () => {
       projectId: 'p1',
       groupId: 'work',
     });
+  });
+});
+
+describe('routeDrop: 秘书', () => {
+  const secretary: DragPayload = { type: 'secretary', secretaryId: 'default' };
+
+  it('秘书拖到另一秘书 → reorder-secretaries，带秘书 id', () => {
+    expect(routeDrop(secretary, secretaryDragId('s-ab12'), undefined)).toEqual({
+      kind: 'reorder-secretaries',
+      activeId: 'default',
+      overId: 's-ab12',
+    });
+  });
+
+  it('拖到自身 → 不动', () => {
+    expect(routeDrop(secretary, secretaryDragId('default'), undefined)).toBeNull();
+  });
+
+  it('拖到项目、组头、置顶行、Pinned 区、Composer 或无落点 → 不动', () => {
+    for (const overId of [
+      'project:p1',
+      projectGroupDragId('work'),
+      UNGROUPED_GROUP_DROP_ID,
+      pinnedChatDragId('c1'),
+      PINNED_DROP_ID,
+      COMPOSER_DROP_ID,
+      null,
+    ]) {
+      expect(routeDrop(secretary, overId, undefined)).toBeNull();
+    }
+  });
+
+  it('项目、组头、会话、文件拖到秘书上 → 不动', () => {
+    const ctx = { projectGroupId: () => 'work' };
+    const others: DragPayload[] = [
+      project,
+      { type: 'project-group', groupId: 'work' },
+      chat,
+      { ...chat, pinned: true },
+      { type: 'workspace-file', relativePath: 'src/a.ts', name: 'a.ts' },
+    ];
+    for (const active of others) {
+      expect(routeDrop(active, secretaryDragId('default'), undefined, ctx)).toBeNull();
+    }
   });
 });

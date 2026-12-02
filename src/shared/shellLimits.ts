@@ -21,16 +21,31 @@ export interface ShellLimits {
   killGraceMs: number;
 }
 
+/** 前台命令显式 wait_ms 的夹取上下界（毫秒） */
+export const COMMAND_WAIT_MIN_MS = 500;
+export const COMMAND_WAIT_MAX_MS = 180_000;
+
 export const SHELL_LIMITS: Readonly<ShellLimits> = Object.freeze({
-  yieldDefaultMs: 45_000,
-  yieldBuildMs: 180_000,
-  yieldServerMs: 10_000,
+  yieldDefaultMs: 15_000,
+  yieldBuildMs: 30_000,
+  yieldServerMs: 5_000,
   quietMs: SHELL_QUIET_MS,
   taskWaitMaxMs: 30_000,
   maxTasks: 20,
   logMaxBytes: 256 * 1024 * 1024,
   killGraceMs: 5_000,
 });
+
+/** 把模型显式传入的 wait_ms 夹到安全区间；允许在 [500ms, max(180s, limits.*)] 内覆盖默认让位 */
+export function clampCommandWaitMs(value: number, limits: ShellLimits = SHELL_LIMITS): number {
+  const ceiling = Math.max(
+    COMMAND_WAIT_MAX_MS,
+    limits.yieldDefaultMs,
+    limits.yieldBuildMs,
+    limits.yieldServerMs
+  );
+  return Math.min(ceiling, Math.max(COMMAND_WAIT_MIN_MS, Math.round(value)));
+}
 
 /** setTimeout 上限，超出会被 Node 当成 1ms */
 const MAX_TIMER_MS = 2_147_483_647;

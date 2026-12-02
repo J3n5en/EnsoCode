@@ -1162,6 +1162,7 @@ describe('session_stats', () => {
     cacheHitPercent: 80,
     ttftAvgMs: 500,
     tokensPerSecond: 40,
+    throughput: { avg: 40, samples: [] },
     toolCalls: 12,
     topTools: [
       { name: 'bash', count: 7 },
@@ -1303,6 +1304,34 @@ describe('session_stats', () => {
     expect(notFoundResult).toEqual({ ok: false, error: 'not-found' });
     const invalid = await handlers.session_stats({}, { secretaryConversationId: 'sec-1' });
     expect(invalid.ok).toBe(false);
+  });
+
+  it('向 activity / historyStats 透传 conversationId，并用实时活跃时间推进顶层 lastActiveAt', async () => {
+    const seenActivityIds: Array<string | undefined> = [];
+    const seenStatsIds: Array<string | undefined> = [];
+    const liveAt = Date.now() - 1_000;
+    const handlers = createSecretaryReadHandlers(
+      statsPorts({
+        rows: () => ({ s1: { ...row(), createdAt: 1_000, lastActiveAt: 1_200 } }),
+        activity: async (_file, _limit, conversationId) => {
+          seenActivityIds.push(conversationId);
+          return [{ name: 'ssh_connect', pending: true, at: liveAt }];
+        },
+        historyStats: async (_file, conversationId) => {
+          seenStatsIds.push(conversationId);
+          return { ...baseStats, lastActivityAt: liveAt };
+        },
+        liveActivityAt: async () => liveAt,
+      })
+    );
+    const activityRes = await run(handlers.session_activity, { conversationId: 's1' });
+    const statsRes = await run(handlers.session_stats, { conversationId: 's1' });
+    const listRes = await run(handlers.session_list, { projectId: 'p1' });
+    expect(seenActivityIds).toEqual(['s1']);
+    expect(seenStatsIds).toEqual(['s1']);
+    expect(activityRes.calls).toEqual([{ name: 'ssh_connect', pending: true, at: liveAt }]);
+    expect(statsRes.lastActiveAt).toBe(liveAt);
+    expect((listRes.sessions as Array<{ lastActiveAt: number }>)[0]?.lastActiveAt).toBe(liveAt);
   });
 });
 
@@ -1720,7 +1749,15 @@ describe('readPortsFor 逐行查询派发记录', () => {
 
     const snap = await run(handlers.board_snapshot);
     expect(snap.pending).toEqual([expect.objectContaining({ pendingId: 'pend-1', after: ['s1'] })]);
-    expect(snap.todoCounts).toEqual({ todo: 1, active: 0, problem: 0 });
+    expect(snap.todoCounts).toEqual({
+      todo: 1,
+      active: 0,
+      problem: 0,
+      overdue: 0,
+      waitingOnUser: 0,
+      waitingOnEvent: 0,
+      fired: 0,
+    });
 
     const onlyRunning = await run(handlers.session_list, { state: 'running' });
     expect(

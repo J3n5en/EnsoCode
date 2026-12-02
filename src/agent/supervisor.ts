@@ -17,6 +17,7 @@ import {
   type Model,
   type SimpleStreamOptions,
 } from '@earendil-works/pi-ai';
+import { thinkingBudgetForLevel } from '@earendil-works/pi-ai/api/simple-options';
 import {
   type AgentSession,
   type AgentSessionEvent,
@@ -78,7 +79,6 @@ import type { ModelDirectorySnapshot } from '@shared/modelDirectory';
 import { cloneModelsDevOauthModel, findModelsDevModel } from '@shared/modelsDevCatalog';
 import { isOauthAccountPool } from '@shared/oauthAccountPool';
 import { resolveOauthCatalogModel } from '@shared/oauthCatalog';
-import { ensureAccountProvider } from '@shared/piAccounts';
 import { EMPTY_PLAN_STATE, PLAN_ENTRY_TYPE, parsePlanMessage } from '@shared/planMode';
 import {
   type MaskReport,
@@ -150,6 +150,12 @@ import { VIRTUAL_PROVIDER_ID } from '@shared/virtualModels';
 import type { WebSearchChainEntry } from '@shared/webSearchChain';
 import type { WindowsLocalShell } from '@shared/windowsLocalShell';
 import { version as appVersion } from '../../package.json';
+import {
+  accountProxyFor,
+  applyAccountProxies,
+  ensureAccountProviderWithProxy,
+  setAccountProxies,
+} from './accountProviderProxy';
 import { AgentControlInvoker } from './agentControl';
 import { agyCompactGuardExtension, withAgyCompactGuard } from './agy/compactGuard';
 import { isAgyModel, registerAgyProvider } from './agy/provider';
@@ -238,6 +244,7 @@ import {
   indexCursorTools,
   isCursorModel,
 } from './cursor/sessionBridge';
+import { configureCursorSdkAgentDataDir } from './cursorSdk/provider';
 import { attachCursorSdkBridgeToSession } from './cursorSdk/sessionBridge';
 import {
   installPushedCustomProviders,
@@ -245,7 +252,7 @@ import {
   previewModelDirectoryPush,
   registerCustomProviderModels,
 } from './customProviderRegistry';
-import { createDcgGuard, withDcgExemptions, withTempRootGuard } from './dcg';
+import { resolveSessionCommandGuard } from './dcg';
 import {
   appendInterruptedTasks,
   DETACHED_TASKS_FILE,
@@ -278,13 +285,14 @@ import { type ContextMessage, sanitizeContextMessages } from './imageContext';
 import { localReadOperations } from './localReadOperations';
 import {
   installLongCacheRetention,
-  isSecretaryCacheSession,
-  registerSecretaryCacheSession,
-  unregisterSecretaryCacheSession,
+  registerLongCacheSession,
+  shouldUseLongCacheForSession,
+  unregisterLongCacheSession,
 } from './longCacheRetention';
 import { McpManager } from './mcp';
 import { partitionMcpNamespaces, withoutMcpServers } from './mcpNames';
 import { MCP_SERVER_REGISTRY_DIR } from './mcpStdio';
+import { throttledMemoryDistillSignal } from './memoryDistillSignal';
 import { createMessageCoworkerTool } from './messageCoworker';
 import { createMessageMainTool } from './messageMain';
 import { microcompactExtension } from './microcompact';
@@ -326,7 +334,7 @@ import {
 import { createProjectSettingsManager } from './projectCode';
 import { projectMessage, projectTodos } from './projection';
 import { promptCatalogExtension } from './promptCatalog';
-import { applyWorkerProxyEnv, runWithProviderProxy } from './proxyEnv';
+import { applyWorkerProxyEnv, installAccountProxyRouting, runWithProviderProxy } from './proxyEnv';
 import { withReadTruncationMeta } from './readTruncation';
 import { enqueueReminder, REMINDER_QUEUE_LIMIT } from './reminderQueue';
 import { createReminderTools, REMINDER_RETRY_MS, ReminderStore, reminderNotice } from './reminders';
@@ -782,6 +790,8 @@ function createSessionResourceLoader(options: {
   compactRoute?: EnsoCompactOptions;
   /** 持续记忆触发点；每轮结束时现读 */
   continuousMemoryTrigger?: () => ContinuousMemoryTrigger;
+  /** 仅父会话：会中出现可整理内容时通知 Main 登记长期记忆待整理（已节流） */
+  memoryDistillReady?: () => void;
   /** 仅普通 parent：替换 pi 默认提示词开头的角色段落；会强制整段提示词，故排在扩展最后。 */
   persona?: PersonaHolder;
   /** skills/cwd 之后的真尾 */
@@ -794,6 +804,8 @@ function createSessionResourceLoader(options: {
   autoRejectApprovals?: boolean;
   /** 无人值守时 ask_user 会转给秘书：换用转发变体 */
   askRelay?: boolean;
+  /** 本会话注册了 goal 工具：无人值守说明才写「完成时调 goal_complete」 */
+  goalTools?: boolean;
 }): DefaultResourceLoader {
   const harness = options.loadHarnessAssets && !options.remoteAgentsFiles;
   const skillPaths = harness
@@ -830,7 +842,7 @@ function createSessionResourceLoader(options: {
           }));
         },
       } satisfies InlineExtension,
-      microcompactExtension(),
+      microcompactExtension(Date.now, options.memoryDistillReady),
       outputLimitRecoveryExtension,
       ...(options.exploreFold ? [exploreFoldExtension(options.exploreFold)] : []),
       ...(options.turnDiscard ? [turnDiscardExtension(options.turnDiscard)] : []),
@@ -862,6 +874,7 @@ function createSessionResourceLoader(options: {
                 mode: options.smartCompactMode,
                 compact: options.compactRoute,
                 trigger: options.continuousMemoryTrigger,
+                onReflectionsRecorded: options.memoryDistillReady,
               })
             ),
           ]
@@ -891,7 +904,12 @@ function createSessionResourceLoader(options: {
         ? [appendSystemPromptExtension('subagent-contract', SUBAGENT_CONTRACT_PROMPT)]
         : []),
       ...(options.autoRejectApprovals
-        ? [appendSystemPromptExtension('unattended', unattendedPrompt(options.askRelay === true))]
+        ? [
+            appendSystemPromptExtension(
+              'unattended',
+              unattendedPrompt(options.askRelay === true, options.goalTools === true)
+            ),
+          ]
         : []),
       ...(options.systemPromptAppend
         ? [tailSystemPromptSection('preset_tail', options.systemPromptAppend)]
@@ -1409,23 +1427,29 @@ export class SessionSupervisor {
     if (this.restart || this.sessions.get(id) !== managed) return;
     const child = id.includes('::');
     const busy = this.reminderBusy(managed);
+    const now = Date.now();
     const texts: string[] = [];
     let chain = 0;
-    for (const item of this.reminders.due(Date.now())) {
+    for (const item of this.reminders.due(now)) {
       if (item.sessionId !== id) continue;
       if (child && !managed.agentRun) {
         this.reminders.take(item.id);
         continue;
       }
       if (busy && item.ifIdle) continue;
-      if (!this.reminders.take(item.id)) continue;
+      const late = this.reminders.missedWhileDown(item.id);
+      const fired = this.reminders.fire(item.id, now);
+      if (!fired) continue;
       texts.push(
-        reminderNotice(item, this.reminders.missedWhileDown(item.id) ? Date.now() : undefined)
+        reminderNotice(fired.reminder, late ? now : undefined, {
+          nextDueAt: fired.nextDueAt,
+          expired: fired.expired,
+        })
       );
-      chain = Math.max(chain, item.chain);
+      if (fired.reminder.everyMs === undefined) chain = Math.max(chain, fired.reminder.chain);
     }
     if (texts.length === 0) return;
-    this.reminders.setChain(id, chain);
+    if (chain > 0) this.reminders.setChain(id, chain);
     this.reminderDueSent.delete(id);
     const text = texts.join('\n\n---\n\n');
     if (child && busy) {
@@ -1467,6 +1491,7 @@ export class SessionSupervisor {
   }
 
   constructor(private readonly options: SupervisorOptions) {
+    configureCursorSdkAgentDataDir(this.restartDataDir());
     const restartFile = options.restartCheckpointFile;
     if (restartFile) {
       const archive = path.join(path.dirname(restartFile), RESTART_CHECKPOINT_ARCHIVE);
@@ -1643,6 +1668,45 @@ export class SessionSupervisor {
     }
   }
 
+  /** 仅空闲释放（如秘书技能/工具/档案变更后重建）的权威忙判：绝不打断正在跑、即将跑、或等人的回合 */
+  private isParentBusyForIdleRelease(managed: ManagedSession): boolean {
+    const id = managed.identity.sessionId;
+    return (
+      managed.status === 'running' ||
+      managed.session.isStreaming ||
+      managed.session.isRetrying ||
+      managed.session.isCompacting ||
+      managed.session.pendingMessageCount > 0 ||
+      managed.currentTurnId !== undefined ||
+      managed.settlePending === true ||
+      managed.roundPending === true ||
+      Boolean(managed.compaction) ||
+      Boolean(managed.pendingCompact) ||
+      managed.pendingBranch !== undefined ||
+      Boolean(managed.pendingVerifications) ||
+      (managed.queuedPrompts?.length ?? 0) > 0 ||
+      (managed.steerDeliveries?.length ?? 0) > 0 ||
+      managed.gate.snapshot().length > 0 ||
+      managed.asks.snapshot().length > 0 ||
+      hasPendingCalls(managed) ||
+      managed.pendingTaskReminders.length > 0 ||
+      (managed.workflowRuns?.size ?? 0) > 0 ||
+      (this.pendingCommands.get(id) ?? 0) > 1 ||
+      this.workspaceSwitch.isLocked(id) ||
+      // 释放会收掉整棵子会话树：子代理还在跑、Run 持有中或有排队命令时同样算忙
+      [...this.sessions].some(
+        ([childId, child]) =>
+          childId.startsWith(`${id}::`) &&
+          (child.status === 'running' ||
+            child.currentTurnId !== undefined ||
+            child.roundPending === true ||
+            child.agentRun !== undefined ||
+            hasPendingCalls(child) ||
+            this.pendingCommands.has(childId))
+      )
+    );
+  }
+
   /** 释放父会话：中断 + 销毁 worker 侧会话树，jsonl 留盘。下游靠 parent-ended 把 started
    *  清回 false，之后可携新 cwd + resumeFile 重新 spawn（Move to worktree / 闲置回收后再点开）。 */
   private async releaseParent(managed: ManagedSession, reason: string): Promise<void> {
@@ -1692,7 +1756,7 @@ export class SessionSupervisor {
     managed.unsubscribe();
     try {
       releaseOauthPoolSession(managed.session.sessionId);
-      unregisterSecretaryCacheSession(managed.session.sessionId);
+      unregisterLongCacheSession(managed.session.sessionId);
       managed.session.dispose();
     } catch {}
     this.sessions.delete(parentId);
@@ -1975,7 +2039,7 @@ export class SessionSupervisor {
       void this.getRuntime()
         .then((runtime) => {
           for (const ref of command.chain) {
-            ensureAccountProvider(runtime, ref.providerId);
+            ensureAccountProviderWithProxy(runtime, ref.providerId);
             const exact = runtime.getModel(ref.providerId, ref.modelId);
             if (!exact) {
               const baseId = providerIdOfAccountKey(ref.providerId);
@@ -1997,12 +2061,14 @@ export class SessionSupervisor {
         ? {
             snapshot: this.modelDirectory,
             providers: this.modelDirectoryPush?.providers ?? [],
+            accountProxies: this.modelDirectoryPush?.accountProxies ?? {},
           }
         : undefined;
       const preview = previewModelDirectoryPush(
         previous,
         command.snapshot,
-        command.customProviders
+        command.customProviders,
+        command.accountProxies
       );
       if (preview.status === 'ignored') {
         console.warn(`[model-directory] ignored push: ${preview.reason}`);
@@ -2012,9 +2078,12 @@ export class SessionSupervisor {
       const parsed = preview.parsed;
       this.modelDirectory = parsed.snapshot;
       this.modelDirectoryPush = parsed;
+      setAccountProxies(parsed.accountProxies);
       void this.getRuntime()
         .then((runtime) => {
           installPushedCustomProviders(runtime, parsed.providers);
+          // 订阅条目的代理同一次推送里生效；目录没变时也要走这一步（preview 已把代理纳入变化判断）
+          applyAccountProxies(runtime);
         })
         .catch((error) => {
           // 回滚只覆盖簿记：累积语义下中途已注册的 provider 留在注册表无害
@@ -2054,7 +2123,7 @@ export class SessionSupervisor {
     }
     if (command.type === 'reminders-clear') {
       this.reminderDueSent.delete(command.sessionId);
-      this.reminders.clear(command.sessionId);
+      this.reminders.clear(command.sessionId, command.reminderId);
       return;
     }
     const identity =
@@ -2248,7 +2317,8 @@ export class SessionSupervisor {
           command.secretaryTrustedToolNames,
           command.sessionPluginTools,
           command.sessionEnv,
-          command.sessionMcpServers
+          command.sessionMcpServers,
+          command.longCacheEligible
         );
         if (command.forkFrom) this.injectForkTranscript(command.identity, command.forkFrom);
         return;
@@ -2916,9 +2986,45 @@ export class SessionSupervisor {
           });
         return;
       }
-      case 'release-parent':
+      case 'release-parent': {
+        if (command.ifIdle) {
+          const managed = this.sessions.get(command.identity.sessionId);
+          if (!managed || !isSameGeneration(managed.identity, command.identity)) {
+            if (command.requestId) {
+              this.options.emit({
+                type: 'parent-release-result',
+                identity: command.identity,
+                requestId: command.requestId,
+                released: true,
+              });
+            }
+            return;
+          }
+          if (this.isParentBusyForIdleRelease(managed)) {
+            if (command.requestId) {
+              this.options.emit({
+                type: 'parent-release-result',
+                identity: command.identity,
+                requestId: command.requestId,
+                released: false,
+              });
+            }
+            return;
+          }
+          await this.releaseParent(managed, 'released');
+          if (command.requestId) {
+            this.options.emit({
+              type: 'parent-release-result',
+              identity: command.identity,
+              requestId: command.requestId,
+              released: true,
+            });
+          }
+          return;
+        }
         await this.releaseParent(this.must(command.identity), 'released');
         return;
+      }
     }
   }
 
@@ -2995,11 +3101,14 @@ export class SessionSupervisor {
     /** session_open 注入本地 shell 的变量：只给父会话，子会话不继承 */
     sessionEnv?: Readonly<Record<string, string>>,
     /** mcpServers 里只属于本会话（session_open）的服务：子会话不继承 */
-    sessionMcpServerNames: readonly string[] = []
+    sessionMcpServerNames: readonly string[] = [],
+    /** 是否允许随全局开关走 1h 长缓存；缺省 true，btw 等短生命周期旁路会话传 false */
+    longCacheEligible = true
   ): Promise<void> {
     const sessionId = identity.sessionId;
     const sessionEditMode = resolveEditMode(requestedEditMode, hashlineEditEnabled);
     const toolEnabled = (id: string) => !disabledTools.includes(id);
+    const goalToolsEnabled = toolEnabled('goal');
     this.publishCompactRoute(smartCompactSummaryModel, smartCompactMode);
     const existing = this.sessions.get(sessionId);
     if (existing) {
@@ -3096,6 +3205,10 @@ export class SessionSupervisor {
         managedRef.silentTurnNudgeUsed = true;
         managedRef.silentTurnKind = kind;
       }),
+      memoryDistillReady: throttledMemoryDistillSignal(() => {
+        if (!managedRef || managedRef.childIdentity || managedRef.coworkerName) return;
+        this.options.emit({ type: 'memory-distill-ready', identity: managedRef.identity });
+      }),
       cwd,
       agentDir: this.options.agentDir,
       noSkills: loadLocalSkills === false,
@@ -3117,6 +3230,7 @@ export class SessionSupervisor {
       systemPromptBoost,
       autoRejectApprovals,
       askRelay: Boolean(askRelay),
+      goalTools: goalToolsEnabled,
       ...(compactStrategy !== 'standard'
         ? {
             compactStrategy,
@@ -3136,6 +3250,7 @@ export class SessionSupervisor {
     if (approvalReviewer) this.approvalReviewer = approvalReviewer;
 
     let managedRef: ManagedSession | undefined;
+    const protectedFloor = botMode || protectedActions;
     const gate = new ApprovalGate(
       approvalMode,
       (request) => {
@@ -3161,14 +3276,15 @@ export class SessionSupervisor {
       },
       {
         review: (info, signal) => this.reviewApproval(info, signal),
-        protectedFloor: botMode || protectedActions,
+        protectedFloor,
         autoReject: autoRejectApprovals,
         ...(botMode ? { exemptFull: true, humanTimeoutMs: HUMAN_REQUEST_TIMEOUT_MS } : {}),
-        commandGuard: withTempRootGuard(
-          dcgPath
-            ? withDcgExemptions(createDcgGuard(dcgPath, undefined, dcgExtraPacks), dcgExemptRules)
-            : undefined
-        ),
+        commandGuard: resolveSessionCommandGuard({
+          protectedFloor,
+          dcgPath,
+          dcgExtraPacks,
+          dcgExemptRules,
+        }),
         sessionTempDir: remote ? null : sessionTempDir(sessionId, { cwd }),
       }
     );
@@ -3220,6 +3336,7 @@ export class SessionSupervisor {
     const runaway = new RunawayGuard();
     const budget = new ToolOutputBudget({
       rootDir: path.join(this.options.sessionDir, 'tool-output', sessionId),
+      resolveTaskLog: (taskId) => this.bgTasks.accessibleLogPath(taskId, sessionId),
     });
     // 只读探索四件套(read/grep/find/ls,免审):readonly 子代理的全部工具,也是 base 的底座。
     // 远程会话经 operations 注入落到 ssh(grep 无注入点,换整个定义)
@@ -3606,6 +3723,8 @@ export class SessionSupervisor {
             'tool-output',
             childIdentity?.sessionId ?? `${sessionId}-child`
           ),
+          resolveTaskLog: (taskId) =>
+            this.bgTasks.accessibleLogPath(taskId, taskOwnerId ?? sessionId),
         });
         const rawSubTools = childTools;
         const decorateChild = (tools: Def[]) =>
@@ -3631,7 +3750,7 @@ export class SessionSupervisor {
           resourceLoader: subLoader,
           sessionManager,
         });
-        installLongCacheRetention(session.agent, this.isLongCacheRetention);
+        // 子代理（一次性 subagent / coworker）生命周期远短于 1h，保持默认 5m 缓存，不按 2× 价写 1h
         const childExtraTools = childCodemode.activeToolNames();
         const childCursor = isCursorModel(subModel)
           ? attachCursorBridgeToSession(
@@ -3782,32 +3901,40 @@ export class SessionSupervisor {
       });
     });
     const delegation = botMode
-      ? new MemoryInvoker<DelegationOp>(identity, (request) => {
-          const managed = managedRef ?? this.sessions.get(sessionId);
-          if (!managed) throw new Error('Session is not ready for delegations.');
-          this.options.emit({
-            type: 'delegation-invoke',
-            identity: managed.identity,
-            seq: ++managed.seq,
-            requestId: request.requestId,
-            op: request.op,
-            params: request.params,
-          });
-        })
+      ? new MemoryInvoker<DelegationOp>(
+          identity,
+          (request) => {
+            const managed = managedRef ?? this.sessions.get(sessionId);
+            if (!managed) throw new Error('Session is not ready for delegations.');
+            this.options.emit({
+              type: 'delegation-invoke',
+              identity: managed.identity,
+              seq: ++managed.seq,
+              requestId: request.requestId,
+              op: request.op,
+              params: request.params,
+            });
+          },
+          { label: 'Delegation action' }
+        )
       : undefined;
     const secretary = secretaryMode
-      ? new MemoryInvoker<SecretaryInvokeOp>(identity, (request) => {
-          const managed = managedRef ?? this.sessions.get(sessionId);
-          if (!managed) throw new Error('Session is not ready for secretary actions.');
-          this.options.emit({
-            type: 'secretary-invoke',
-            identity: managed.identity,
-            seq: ++managed.seq,
-            requestId: request.requestId,
-            op: request.op,
-            params: request.params,
-          });
-        })
+      ? new MemoryInvoker<SecretaryInvokeOp>(
+          identity,
+          (request) => {
+            const managed = managedRef ?? this.sessions.get(sessionId);
+            if (!managed) throw new Error('Session is not ready for secretary actions.');
+            this.options.emit({
+              type: 'secretary-invoke',
+              identity: managed.identity,
+              seq: ++managed.seq,
+              requestId: request.requestId,
+              op: request.op,
+              params: request.params,
+            });
+          },
+          { label: 'Secretary tool' }
+        )
       : undefined;
     const workflowRoots = workflowPresetRoots(remote ? undefined : cwd, {
       customDir: this.options.workflowDir,
@@ -3990,7 +4117,7 @@ export class SessionSupervisor {
         ...createTaskTools(this.bgTasks, sessionId),
         ...createReminderTools(this.reminders, sessionId, { maxDelayMs: REMINDER_MAX_DELAY_MS }),
       ]),
-      ...(toolEnabled('goal')
+      ...(goalToolsEnabled
         ? createGoalTools(
             (kind, note, result) => {
               const managed = managedRef ?? this.sessions.get(sessionId);
@@ -4077,11 +4204,18 @@ export class SessionSupervisor {
         : SessionManager.create(cwd, this.options.sessionDir),
     });
     ownerGate.syncFromMessages(session.messages);
-    if (secretaryMode) registerSecretaryCacheSession(session.sessionId);
-    installLongCacheRetention(
-      session.agent,
-      secretaryMode ? () => true : this.isLongCacheRetention
-    );
+    const longCacheMode = secretaryMode
+      ? 'always'
+      : !botDelegationTask && !askRelay && longCacheEligible
+        ? 'global'
+        : null;
+    if (longCacheMode) {
+      registerLongCacheSession(session.sessionId, longCacheMode);
+      installLongCacheRetention(
+        session.agent,
+        longCacheMode === 'always' ? () => true : this.isLongCacheRetention
+      );
+    }
     const codemodeTools = codemodeHost.activeToolNames();
     const cursorBridge = isCursorModel(piModel)
       ? attachCursorBridgeToSession(
@@ -6157,8 +6291,8 @@ export class SessionSupervisor {
 
       // 释放旧 sessionId 的 OAuth 粘性与 1h 缓存集合，登记新 sessionId
       releaseOauthPoolSession(oldSessionId);
-      unregisterSecretaryCacheSession(oldSessionId);
-      registerSecretaryCacheSession(managed.session.sessionId);
+      unregisterLongCacheSession(oldSessionId);
+      registerLongCacheSession(managed.session.sessionId, 'always');
 
       this.emitSessionMeta(managed);
       this.options.emit({
@@ -7165,6 +7299,7 @@ export class SessionSupervisor {
       managed.computer?.cancelAll('Enso worker shutdown');
       managed.pluginTools?.cancelAll('Enso worker shutdown');
       managed.pluginEvents?.cancelAll();
+      unregisterLongCacheSession(managed.session.sessionId);
       // pi 的 bash 是 detached 进程组，只在中断信号上 killProcessTree；SDK 未导出退出清理，
       // 这里同步触发中断（不等 waitForIdle），否则 worker 退出后命令成孤儿进程。
       // 优雅重启已落断点时没有工具在跑，也不能再中断：被挂起的 loop 一放行就会写进会话文件
@@ -7241,6 +7376,8 @@ export class SessionSupervisor {
         modelsPath: null,
         refreshOnCreate: false,
       });
+      // 须在启动发现之前：发现会先刷新订阅 token
+      installAccountProxyRouting(runtime, accountProxyFor);
       await initializeWorkerRuntime(runtime);
       installPrivacyMasking(runtime, (report, model) =>
         this.options.emit({
@@ -7257,9 +7394,8 @@ export class SessionSupervisor {
       installOauthPoolSelector(runtime, this.selectOauthPool);
       installStreamGuard(runtime);
       installStableToolOrder(runtime);
-      installLongCacheRetention(
-        runtime,
-        (options) => this.isLongCacheRetention() || isSecretaryCacheSession(options?.sessionId)
+      installLongCacheRetention(runtime, (options) =>
+        shouldUseLongCacheForSession(options?.sessionId, this.isLongCacheRetention())
       );
       return runtime;
     })();
@@ -7450,7 +7586,7 @@ export class SessionSupervisor {
     try {
       const runtime = await this.getRuntime();
       const nowMs = Date.now();
-      let lastError = 'no candidates';
+      const failures: string[] = [];
       let streamed = false;
       for (const candidate of command.candidates) {
         if (userAbort.signal.aborted) break;
@@ -7464,7 +7600,17 @@ export class SessionSupervisor {
         userAbort.signal.addEventListener('abort', onAbort);
         const timer = setTimeout(() => controller.abort(), command.timeoutMs);
         try {
-          const model = await resolveBaseModelOrRefresh(runtime, candidate);
+          const resolved = await resolveBaseModelOrRefresh(runtime, candidate);
+          // 没显式给档位（或给的是 off）时按模型推理配置补：off 会让强制推理的模型断流
+          const requested = command.reasoning;
+          const reasoning =
+            requested && requested !== 'off' ? requested : auxiliaryReasoning(candidate);
+          const model = reasoning ? withAuxiliaryAdaptiveThinking(resolved) : resolved;
+          // 探测只判连通，截断也算通，不为它放大预算
+          const maxTokens =
+            command.maxTokens !== undefined && reasoning && !command.probe
+              ? withThinkingRoom(command.maxTokens, reasoning, model.maxTokens)
+              : command.maxTokens;
           const zeroUsage = {
             input: 0,
             output: 0,
@@ -7497,13 +7643,9 @@ export class SessionSupervisor {
                   )
                 : [{ role: 'user' as const, content: command.userText, timestamp: nowMs }],
           };
-          // 没显式给档位（或给的是 off）时按模型推理配置补：off 会让强制推理的模型断流
-          const requested = command.reasoning;
-          const reasoning =
-            requested && requested !== 'off' ? requested : auxiliaryReasoning(candidate);
           const options = {
             signal: controller.signal,
-            ...(command.maxTokens !== undefined ? { maxTokens: command.maxTokens } : {}),
+            ...(maxTokens !== undefined ? { maxTokens } : {}),
             ...(reasoning ? { reasoning } : {}),
             ...(command.sessionId ? { sessionId: command.sessionId } : {}),
             ...(command.cacheRetention ? { cacheRetention: command.cacheRetention } : {}),
@@ -7522,11 +7664,11 @@ export class SessionSupervisor {
             : await runtime.completeSimple(model, context, options);
           if (message.stopReason === 'aborted') {
             if (userAbort.signal.aborted) break;
-            lastError = `${label}: timed out after ${Math.round(command.timeoutMs / 1000)}s`;
+            failures.push(`${label}: timed out after ${Math.round(command.timeoutMs / 1000)}s`);
             continue;
           }
           if (message.stopReason === 'error') {
-            lastError = `${label}: ${message.errorMessage?.trim() || 'model error'}`;
+            failures.push(`${label}: ${message.errorMessage?.trim() || 'model error'}`);
             continue;
           }
           const text = message.content
@@ -7539,13 +7681,13 @@ export class SessionSupervisor {
               this.options.emit({ type: 'text-completed', requestId: command.requestId, text });
               return;
             }
-            lastError = `${label}: empty completion`;
+            failures.push(`${label}: empty completion`);
             continue;
           }
           this.options.emit({ type: 'text-completed', requestId: command.requestId, text });
           return;
         } catch (error) {
-          lastError = `${label}: ${toErrorMessage(error)}`;
+          failures.push(`${label}: ${toErrorMessage(error)}`);
         } finally {
           userAbort.signal.removeEventListener('abort', onAbort);
           clearTimeout(timer);
@@ -7555,7 +7697,12 @@ export class SessionSupervisor {
         this.options.emit({ type: 'text-failed', requestId: command.requestId, error: 'aborted' });
         return;
       }
-      this.options.emit({ type: 'text-failed', requestId: command.requestId, error: lastError });
+      // 每个候选各自的失败原因都带上：只报最后一个会把前面模型的真实原因藏掉
+      this.options.emit({
+        type: 'text-failed',
+        requestId: command.requestId,
+        error: failures.join('; ') || 'no candidates',
+      });
     } finally {
       this.completeTextAborts.delete(command.requestId);
       this.completeTextPendingAborts.delete(command.requestId);
@@ -8226,8 +8373,9 @@ export function resolveBaseModel(runtime: ModelRuntime, model: SpawnModelConfig)
   if (isOauthAccountPool(model)) return resolveOauthPoolModel(runtime, model);
   if (model.oauthAccountKey) {
     // worker 与 Main 是两个 ModelRuntime 实例，只共用 auth.json。合成 id（第 2+ 个账号）
-    // 的克隆 provider 必须在本进程也注册一遍，否则 getModel 取不到
-    ensureAccountProvider(runtime, model.oauthAccountKey);
+    // 的克隆 provider 必须在本进程也注册一遍，否则 getModel 取不到；
+    // 注册后立刻套上该条目的服务商代理（推送通常已生效，spawn 配置是兜底）
+    ensureAccountProviderWithProxy(runtime, model.oauthAccountKey, model.proxy);
     const providerId = providerIdOfAccountKey(model.oauthAccountKey);
     const devModels = modelsDevModelsFromEnv();
     const exact = runtime.getModel(model.oauthAccountKey, model.modelId);
@@ -8383,6 +8531,31 @@ function applyReasoningToModel<T extends { reasoning?: boolean; compat?: unknown
   compat.forceAdaptiveThinking = adaptive ? true : undefined;
   model.compat = compat;
   return model;
+}
+
+/**
+ * 辅助补全不经 applyReasoningToModel：带推理档位时按同一判定补 adaptive（副本，不改目录模型），
+ * 否则只收 adaptive thinking 的 Claude（如 claude-opus-5-5）收到 budget 式 thinking 会 400。
+ */
+function withAuxiliaryAdaptiveThinking(model: Model<Api>): Model<Api> {
+  if (model.api !== 'anthropic-messages' || !supportsAdaptiveThinking(model.id)) return model;
+  const compat = model.compat as { forceAdaptiveThinking?: boolean } | undefined;
+  if (compat?.forceAdaptiveThinking !== undefined) return model;
+  return { ...model, compat: { ...compat, forceAdaptiveThinking: true } } as Model<Api>;
+}
+
+/**
+ * 辅助补全的 maxTokens 是正文预算。思考与正文共用输出上限的出口（Responses、adaptive Claude 等）
+ * 开推理时思维链会先把上限花光、正文为空（真机：DeepSeek high 档 900 token 全是 reasoning）。
+ * 按 pi 同款档位预算补出思考余量，不超过模型自身输出上限。
+ */
+function withThinkingRoom(
+  answerTokens: number,
+  reasoning: ThinkingLevel,
+  modelMax: number
+): number {
+  const withRoom = answerTokens + thinkingBudgetForLevel(reasoning);
+  return modelMax > 0 ? Math.max(answerTokens, Math.min(withRoom, modelMax)) : withRoom;
 }
 
 /** 从 pi 的资源加载器收集可用斜杠命令：skills（/skill:name）与 prompt templates（/name） */

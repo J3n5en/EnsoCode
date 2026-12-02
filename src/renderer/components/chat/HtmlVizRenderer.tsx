@@ -1,5 +1,7 @@
+import { nativeCaptionInsetCss } from '@shared/windowControls';
 import { Code, Eye, Maximize2, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useWindowChromeKind } from '@/components/app/WindowChrome';
 import { useColorScheme } from '@/hooks/useColorScheme';
 import { useOverlayGuard } from '@/hooks/useOverlayGuard';
 import { useI18n } from '@/i18n';
@@ -104,6 +106,8 @@ function HtmlVizPreview({ code }: { code: string }) {
   const [viz, setViz] = useState<VizState>(VIZ_INITIAL_STATE);
   const [showSource, setShowSource] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  // Windows 原生窗口按钮压在 web 内容之上且吃掉点击，全屏顶栏要让出那块占位
+  const windows = useWindowChromeKind() === 'windows';
   useOverlayGuard(fullscreen && viz.failure === null);
 
   useEffect(() => {
@@ -194,7 +198,10 @@ function HtmlVizPreview({ code }: { code: string }) {
           style={{ zIndex: Z_INDEX.TOAST }}
           data-enso-float=""
         >
-          <div className="flex shrink-0 items-center justify-between border-b border-border bg-muted/30 px-4 py-2">
+          <div
+            className="flex shrink-0 items-center justify-between border-b border-border bg-muted/30 px-4 py-2"
+            style={windows ? { paddingRight: nativeCaptionInsetCss('1rem') } : undefined}
+          >
             <span className="text-sm font-medium text-muted-foreground">{title}</span>
             <button
               type="button"

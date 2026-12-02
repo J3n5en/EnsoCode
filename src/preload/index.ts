@@ -95,6 +95,12 @@ import type { FeedEvent } from '@shared/secretary/feed';
 import type { SettingsOpenRequest } from '@shared/settingsDeepLink';
 import type { ShellIntegration } from '@shared/shellIntegration';
 import type {
+  TaskLogReadRequest,
+  TaskLogReadResult,
+  TaskLogSearchRequest,
+  TaskLogSearchResult,
+} from '@shared/taskLog';
+import type {
   AssetOccupancyRow,
   CollectedAsset,
   CollectedProvider,
@@ -150,10 +156,6 @@ import type {
   OauthCodexImportResult,
   OauthProviderInfo,
   OpenInApp,
-  PairCatalogPayload,
-  PairCreatedSession,
-  PairQueueAction,
-  PairSessionConfig,
   PairStatus,
   ProviderApiConfig,
   RecentProject,
@@ -516,6 +518,11 @@ const electronAPI = {
     create: (): Promise<
       { ok: true; secretaryId: string; projectId: string | null } | { ok: false; error: string }
     > => ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_CREATE),
+    /** 侧栏拖拽后的整份顺序；成功时带回新清单 */
+    reorder: (
+      secretaryIds: string[]
+    ): Promise<{ ok: true; list: SecretarySummary[] } | { ok: false; error: string }> =>
+      ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_REORDER, { secretaryIds }),
     /** 删除前的提醒：它在管的会话、待办、定时、联系方式与记忆 */
     deletePreview: (
       secretaryId: string
@@ -593,8 +600,10 @@ const electronAPI = {
     mutateTodo: (
       request: SecretaryTodoMutate,
       secretaryId?: string
-    ): Promise<{ ok: true; todoId: string } | { ok: false; error: string }> =>
-      ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_TODO_MUTATE, request, secretaryId),
+    ): Promise<
+      | { ok: true; todoId: string; triggered?: boolean; count?: number }
+      | { ok: false; error: string }
+    > => ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_TODO_MUTATE, request, secretaryId),
     /** 结果卡「知道了」：这条结果不再占工作台的「需要你处理」 */
     dismissResult: (conversationId: string): Promise<{ ok: true } | { ok: false; error: string }> =>
       ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_DISMISS_RESULT, { conversationId }),
@@ -792,12 +801,24 @@ const electronAPI = {
       secretaryId?: string
     ): Promise<{ ok: true } | { ok: false; error: string }> =>
       ipcRenderer.invoke(IPC_CHANNELS.SECRETARY_CONTACT_FOLLOWING, request, secretaryId),
-    /** 深链 enso://secretary?conversation=<id>[&proposal=<id>]：选中会话，带卡就定位那张卡 */
+    /** 深链 enso://secretary?conversation=<id>[&proposal=<id>] 或小组件 enso://open?secretary=<id> */
     onOpenConversation: (
-      callback: (target: { conversationId: string; proposalId?: string }) => void
+      callback: (target: {
+        conversationId?: string;
+        proposalId?: string;
+        secretaryId?: string;
+        requestId?: string;
+      }) => void
     ): (() => void) => {
-      const listener = (_event: unknown, target: { conversationId: string; proposalId?: string }) =>
-        callback(target);
+      const listener = (
+        _event: unknown,
+        target: {
+          conversationId?: string;
+          proposalId?: string;
+          secretaryId?: string;
+          requestId?: string;
+        }
+      ) => callback(target);
       ipcRenderer.on(IPC_CHANNELS.SECRETARY_OPEN_CONVERSATION, listener);
       return () => ipcRenderer.removeListener(IPC_CHANNELS.SECRETARY_OPEN_CONVERSATION, listener);
     },
@@ -1059,7 +1080,10 @@ const electronAPI = {
       search: (query: string, spaceIds?: string[], limit?: number): Promise<MemoryV2SearchHit[]> =>
         ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_SEARCH, { query, spaceIds, limit }),
       stats: (): Promise<MemoryV2Stats> => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_STATS),
-      dreamNow: (opts?: { mode?: 'auto' | 'fast' | 'deep' }): Promise<MemoryV2DreamResult> =>
+      dreamNow: (opts?: {
+        mode?: 'auto' | 'fast' | 'deep';
+        spaceId?: string;
+      }): Promise<MemoryV2DreamResult> =>
         ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_DREAM_NOW, opts),
       diffs: (limit?: number): Promise<MemoryV2DiffRecord[]> =>
         ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_DIFFS, { limit }),
@@ -1658,6 +1682,12 @@ const electronAPI = {
       reason: string | null
     ): Promise<AgentActionResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.AGENT_TASK_KEEP, sessionId, taskId, reason),
+    /** 按 taskId 分页读取后台任务完整日志（O(1) 字节窗口） */
+    readTaskLog: (request: TaskLogReadRequest): Promise<TaskLogReadResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.AGENT_TASK_LOG_READ, request),
+    /** 按 taskId 流式全文搜索后台任务日志 */
+    searchTaskLog: (request: TaskLogSearchRequest): Promise<TaskLogSearchResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.AGENT_TASK_LOG_SEARCH, request),
     backgroundTool: (sessionId: string, toolCallId: string): Promise<AgentActionResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.AGENT_TOOL_BACKGROUND, sessionId, toolCallId),
     subagentProgress: (sessionId: string): Promise<AgentRunProgress[]> =>
@@ -1673,6 +1703,8 @@ const electronAPI = {
     },
     listReminders: (): Promise<Record<string, SessionReminderSummary[]>> =>
       ipcRenderer.invoke(IPC_CHANNELS.AGENT_REMINDERS_LIST),
+    cancelReminders: (sessionId: string, reminderId?: string): Promise<AgentActionResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.AGENT_REMINDERS_CANCEL, sessionId, reminderId),
     onRemindersChanged: (
       callback: (push: { sessionId: string; reminders: SessionReminderSummary[] }) => void
     ): (() => void) => {
@@ -1944,6 +1976,8 @@ const electronAPI = {
     /** 输入框里有没有重启后会丢的未发送草稿：只在有无变化时报 */
     reportUnsentDraft: (has: boolean): void =>
       ipcRenderer.send(IPC_CHANNELS.COMPOSER_UNSENT_DRAFT, has),
+    /** 渲染层正在输入或组词：节流上报，供自动重启暂缓 */
+    reportInputActivity: (): void => ipcRenderer.send(IPC_CHANNELS.COMPOSER_INPUT_ACTIVITY),
     setChannel: (channel: UpdateChannel): Promise<void> =>
       ipcRenderer.invoke(IPC_CHANNELS.UPDATER_SET_CHANNEL, channel),
     getState: (): Promise<UpdaterState> => ipcRenderer.invoke(IPC_CHANNELS.UPDATER_GET_STATE),
@@ -1964,45 +1998,13 @@ const electronAPI = {
     revoke: (pairId: string): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.PAIR_REVOKE, pairId),
     rename: (pairId: string, deviceName: string): Promise<{ ok: boolean; error?: string }> =>
       ipcRenderer.invoke(IPC_CHANNELS.PAIR_RENAME, pairId, deviceName),
-    setScope: (
-      pairId: string,
-      scope: 'read' | 'operate'
-    ): Promise<{ ok: boolean; error?: string }> =>
-      ipcRenderer.invoke(IPC_CHANNELS.PAIR_SET_SCOPE, pairId, scope),
     status: (): Promise<PairStatus> => ipcRenderer.invoke(IPC_CHANNELS.PAIR_STATUS),
     setRelayUrl: (url: string): Promise<PairStatus> =>
       ipcRenderer.invoke(IPC_CHANNELS.PAIR_SET_RELAY, url),
-    /** renderer → main 推会话目录 / 项目 / provider（provider 须已剥密） */
-    pushCatalog: (payload: PairCatalogPayload): void =>
-      ipcRenderer.send(IPC_CHANNELS.PAIR_CATALOG, payload),
     onStatusChanged: (callback: (status: PairStatus) => void): (() => void) => {
       const listener = (_: unknown, status: PairStatus) => callback(status);
       ipcRenderer.on(IPC_CHANNELS.PAIR_STATUS_CHANGED, listener);
       return () => ipcRenderer.removeListener(IPC_CHANNELS.PAIR_STATUS_CHANGED, listener);
-    },
-    /** main 请求恢复某会话（手机订阅了历史会话） */
-    onResumeSession: (callback: (sessionId: string) => void): (() => void) => {
-      const listener = (_: unknown, sessionId: string) => callback(sessionId);
-      ipcRenderer.on(IPC_CHANNELS.PAIR_RESUME_SESSION, listener);
-      return () => ipcRenderer.removeListener(IPC_CHANNELS.PAIR_RESUME_SESSION, listener);
-    },
-    /** main 通知：手机新建了会话，请求登记到桌面列表 */
-    onSessionCreated: (callback: (session: PairCreatedSession) => void): (() => void) => {
-      const listener = (_: unknown, session: PairCreatedSession) => callback(session);
-      ipcRenderer.on(IPC_CHANNELS.PAIR_SESSION_CREATED, listener);
-      return () => ipcRenderer.removeListener(IPC_CHANNELS.PAIR_SESSION_CREATED, listener);
-    },
-    /** main 通知：手机改了会话模型/推理档位，应用到会话 store */
-    onSessionConfig: (callback: (config: PairSessionConfig) => void): (() => void) => {
-      const listener = (_: unknown, config: PairSessionConfig) => callback(config);
-      ipcRenderer.on(IPC_CHANNELS.PAIR_SESSION_CONFIG, listener);
-      return () => ipcRenderer.removeListener(IPC_CHANNELS.PAIR_SESSION_CONFIG, listener);
-    },
-    /** main 通知：手机操作了排队消息 / 会话目标，应用到会话 store */
-    onQueueAction: (callback: (action: PairQueueAction) => void): (() => void) => {
-      const listener = (_: unknown, action: PairQueueAction) => callback(action);
-      ipcRenderer.on(IPC_CHANNELS.PAIR_QUEUE_ACTION, listener);
-      return () => ipcRenderer.removeListener(IPC_CHANNELS.PAIR_QUEUE_ACTION, listener);
     },
   },
 

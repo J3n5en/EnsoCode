@@ -32,7 +32,7 @@ import {
 } from '@/hooks/useMentionSearch';
 import { useIsMobile } from '@/hooks/useViewport';
 import { useI18n } from '@/i18n';
-import { composerDraftHasContent, composerDrafts as drafts } from '@/lib/composerDrafts';
+import { composerDraftLostOnRestart, composerDrafts as drafts } from '@/lib/composerDrafts';
 import { effectiveKeybindings, eventToBinding, formatBinding } from '@/lib/keybindings';
 import { setUnsentDraft } from '@/lib/unsentDraft';
 import { cn } from '@/lib/utils';
@@ -59,13 +59,11 @@ import {
 } from './composerMentionBridge';
 import { COMPOSER_DROP_ID } from './dragDrop';
 import { applyInjectedDraft } from './injectedDraft';
-import { MentionChip } from './MentionChip';
 import { MentionEditor, type MentionEditorHandle, type MentionEditorState } from './MentionEditor';
 import { MentionPicker } from './MentionPicker';
 import { requestOpenChatModelPicker } from './ModelPicker';
 import type { ComposerPayload, MentionSegment } from './mentionComposer';
 import { createEditorPayload, mentionPopupLayout, resolvePopupKeyAction } from './mentionComposer';
-import { SlashChip } from './SlashChip';
 import { filterComposerCommands } from './skillCompletion';
 import { pushSlash } from './slashChain';
 
@@ -258,8 +256,13 @@ export function Composer({
   // 编辑器的纯文本投影与卡片存在性（DOM 是事实源，这里只存渲染需要的派生态）
   const [editorPlain, setEditorPlain] = useState('');
   const [editorHasMentions, setEditorHasMentions] = useState(false);
+  const [composing, setComposing] = useState(false);
   const draftHolder = useRef(Symbol('composer'));
-  const hasDraft = editorPlain.trim() !== '' || editorHasMentions || images.length > 0;
+  // 文本与卡片写穿 localStorage，重启后还原；只有图片和不落盘会话的草稿会丢
+  const hasDraft =
+    composing ||
+    images.length > 0 ||
+    (isolated && (editorPlain.trim() !== '' || editorHasMentions));
   useEffect(() => setUnsentDraft(draftHolder.current, hasDraft), [hasDraft]);
   useEffect(() => () => setUnsentDraft(draftHolder.current, false), []);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
@@ -341,7 +344,7 @@ export function Composer({
           recipient,
         };
         drafts.set(previous, saved, !isolated);
-        setUnsentDraft(`draft:${previous}`, composerDraftHasContent(saved));
+        setUnsentDraft(`draft:${previous}`, composerDraftLostOnRestart(saved, !isolated));
       }
       const draft = focusKey ? drafts.get(focusKey) : undefined;
       // 存着的草稿回到编辑器，由下面按编辑器内容报
@@ -738,7 +741,7 @@ export function Composer({
       return;
     }
     // 文件/会话卡片是 cE=false 原子块，Backspace 浏览器原生整块删除；
-    // 只剩 recipient（编辑器外的顶部 chip）需要在编辑器全空时兼顾
+    // 光标不紧贴前置胶囊时（MentionEditor 已处理紧贴的情况），编辑器全空也删掉 recipient
     if (
       event.key === 'Backspace' &&
       recipient &&
@@ -822,6 +825,7 @@ export function Composer({
               type="button"
               role="option"
               aria-selected={index === activeIndex}
+              onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 setActiveIndex(index);
                 if (popupKind === 'slash') {
@@ -905,31 +909,19 @@ export function Composer({
               ))}
           </div>
         )}
-        <div
-          className={cn('flex items-start gap-1.5 px-4', images.length > 0 ? 'pt-1.5' : 'pt-3.5')}
-        >
-          {recipient && (
-            <MentionChip recipient={recipient} onRemove={() => setRecipient(undefined)} />
-          )}
-          {slashes.map((name) => (
-            <SlashChip
-              key={name}
-              name={name}
-              className="mt-0.5 shrink-0"
-              trailing={
-                <button
-                  type="button"
-                  onClick={() => setSlashes((current) => current.filter((item) => item !== name))}
-                  className="rounded-sm opacity-70 hover:opacity-100"
-                  aria-label={t('Remove')}
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              }
-            />
-          ))}
+        <div className={cn('px-4', images.length > 0 ? 'pt-1.5' : 'pt-3.5')}>
           <MentionEditor
             ref={editorRef}
+            slashes={slashes}
+            recipient={recipient}
+            onRemoveSlash={(name) =>
+              setSlashes((current) => current.filter((item) => item !== name))
+            }
+            onRemoveRecipient={() => setRecipient(undefined)}
+            onPrefixChange={(prefix) => {
+              setSlashes(prefix.slashes);
+              setRecipient(prefix.recipient);
+            }}
             placeholder={
               slashes.length > 0
                 ? ''
@@ -985,9 +977,11 @@ export function Composer({
             }}
             onCompositionStart={() => {
               composingRef.current = true;
+              setComposing(true);
             }}
             onCompositionEnd={() => {
               composingRef.current = false;
+              setComposing(false);
             }}
             ariaProps={{
               role: 'combobox',

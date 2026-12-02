@@ -1,5 +1,6 @@
-// image_view 时间线出图验收。隔离 dev 实例（ENSO_VERIFY=1、临时 userData、假 provider、关动画），
-// 注入一段含 image_view 成功/失败调用的历史，证明普通会话与秘书会话里看到的图默认摆在工具行下面、
+// 工具结果出图验收。隔离 dev 实例（ENSO_VERIFY=1、临时 userData、假 provider、关动画），
+// 注入一段含 image_view 成功/失败调用、以及 MCP 截图工具（mcp__chrome_devtools__take_screenshot）
+// 返回图片块的历史，证明普通会话与秘书会话里看到的图默认摆在工具行/卡片下面、
 // 失败调用只显示错误、点行头可以收起。不发模型请求。隔离逻辑复制自 verify-ask-card-layout.mjs。
 //
 //   node scripts/verify-image-view-timeline.mjs [--root <repo>] [--keep]
@@ -515,6 +516,22 @@ function history(data) {
         { type: 'image', data, mimeType: 'image/png' },
       ],
     },
+    // pi 归一化 MCP 工具结果图片后的真实形状：文字 + 图片块 + 缩放提示
+    call('shot-1', 'mcp__chrome_devtools__take_screenshot', { pageId: 2 }, 4000),
+    {
+      role: 'toolResult',
+      toolCallId: 'shot-1',
+      toolName: 'mcp__chrome_devtools__take_screenshot',
+      timestamp: at + 4300,
+      content: [
+        { type: 'text', text: "Took a screenshot of the current page's viewport." },
+        { type: 'image', data, mimeType: 'image/png' },
+        {
+          type: 'text',
+          text: '[Image: original 3840x1874, displayed at 2000x976. Multiply coordinates by 1.92 to map to original image.]',
+        },
+      ],
+    },
     {
       role: 'assistant',
       content: [
@@ -584,7 +601,7 @@ async function activate(cdp, id) {
   })()`);
 }
 
-/** 时间线里 image_view 的出图与被拒行；scope 为 tool-row（普通会话）或 tool-card（秘书会话） */
+/** 时间线里的出图（image_view 与 MCP 截图）与被拒行；scope 为 tool-row（普通会话）或 tool-card（秘书会话） */
 function probeExpr(scope) {
   return `(() => {
     const scope = ${JSON.stringify(scope)};
@@ -592,6 +609,7 @@ function probeExpr(scope) {
     const rows = [...document.querySelectorAll('[data-enso="' + scope + '"]')].filter(visible);
     const deniedRows = rows.filter((node) => node.textContent.includes('private.png'));
     const imgs = [...document.querySelectorAll('img[src^="data:image/png"]')].filter(visible);
+    const scopedImgs = imgs.filter((node) => node.closest('[data-enso="' + scope + '"]'));
     const img = imgs[0] ?? null;
     img?.scrollIntoView({ block: 'center', inline: 'nearest' });
     const box = img ? img.getBoundingClientRect() : null;
@@ -604,6 +622,8 @@ function probeExpr(scope) {
       deniedOpen: deniedRows.map((node) => node.getAttribute('data-open') ?? '-'),
       deniedText: deniedRows.map((node) => node.textContent.slice(0, 200)),
       dataImgs: imgs.length,
+      scopedImgs: scopedImgs.length,
+      allLoaded: imgs.every((node) => node.complete && node.naturalWidth === 1280),
       img: box
         ? { w: Math.round(box.width), h: Math.round(box.height), right: Math.round(box.right), nw: img.naturalWidth, nh: img.naturalHeight, complete: img.complete }
         : null,
@@ -615,7 +635,7 @@ async function probe(cdp, scope, label) {
   return waitFor(
     async () => {
       const value = await cdp.eval(probeExpr(scope));
-      return value.img?.complete && value.img.nw === 1280 ? value : null;
+      return value.img?.complete && value.img.nw === 1280 && value.allLoaded ? value : null;
     },
     { timeout: 20_000, label }
   );
@@ -632,7 +652,10 @@ function sceneErrors(name, m, scope) {
     if (Math.abs(ratio - 1280 / 720) > 0.03)
       errors.push(`${name}: 比例 ${ratio.toFixed(3)} 不是 16:9`);
   }
-  if (m.dataImgs !== 1) errors.push(`${name}: 页面里有 ${m.dataImgs} 张 data 图，应只有 1 张`);
+  if (m.dataImgs !== 2)
+    errors.push(`${name}: 页面里有 ${m.dataImgs} 张 data 图，应有 2 张（image_view + MCP 截图）`);
+  if (m.scopedImgs !== 2)
+    errors.push(`${name}: 只有 ${m.scopedImgs}/${m.dataImgs} 张图落在 ${scope} 里`);
   if (m.deniedRows !== 1) errors.push(`${name}: 被拒那次的行数 ${m.deniedRows}`);
   if (m.deniedImgs !== 0) errors.push(`${name}: 被拒那次出了图`);
   if (scope === 'tool-row' && !m.deniedText.some((text) => text.includes('out of scope')))
@@ -665,12 +688,13 @@ async function collapseAndRestore(cdp) {
     })()`);
   const count = 'document.querySelectorAll(\'img[src^="data:image/png"]\').length';
   assert.equal(await toggle(), 'clicked');
-  await waitFor(() => cdp.eval(`${count} === 0`), { timeout: 5_000, label: '收起后图消失' });
+  // 只收起 image_view 那一行：MCP 截图的图还在，图数从 2 掉到 1
+  await waitFor(() => cdp.eval(`${count} === 1`), { timeout: 5_000, label: '收起后图消失' });
   await sleep(150);
   const png = await shoot(cdp, SHOTS.collapsed, DESKTOP);
   log(`${SHOTS.collapsed} ${png.width}x${png.height}`);
   assert.equal(await toggle(), 'clicked');
-  await waitFor(() => cdp.eval(`${count} === 1`), { timeout: 5_000, label: '再展开后图回来' });
+  await waitFor(() => cdp.eval(`${count} === 2`), { timeout: 5_000, label: '再展开后图回来' });
 }
 
 async function main() {
@@ -728,6 +752,7 @@ async function main() {
         scene: row.name,
         ...row.metrics.img,
         dataImgs: row.metrics.dataImgs,
+        scopedImgs: row.metrics.scopedImgs,
         denied: row.metrics.deniedRows,
         deniedOpen: row.metrics.deniedOpen.join(','),
       }))
