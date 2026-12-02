@@ -11,6 +11,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react';
 import { type ListProps, Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
 import { SecretaryAvatar } from '@/components/secretary/SecretaryAvatar';
@@ -28,6 +29,12 @@ import {
   type TimelineItem,
 } from '@/stores/sessions/timeline';
 import { useSettingsStore } from '@/stores/settings';
+import {
+  readAutoCollapseFirstPaint,
+  type TurnCollapseMap,
+  turnOverridesFor,
+  useTurnCollapseStore,
+} from '@/stores/turnCollapse';
 import { useChatHost } from './chatHost';
 import { EnsoMark } from './EnsoMark';
 import { diffFoldMotion, EMPTY_FOLD_MOTION } from './foldMotion';
@@ -293,16 +300,42 @@ export function MessageTimeline({
       return next;
     });
   }, []);
-  // 轮次折叠态：用户显式展开/收起过的轮次（会话内记忆），未记录的轮次按 autoCollapseTurns 默认值
-  const [turnOverrides, setTurnOverrides] = useState<ReadonlyMap<string, boolean>>(new Map());
+  /*
+   * 轮次折叠态：用户显式展开/收起过的轮次，按会话存进 localStorage 里的 store。
+   * 不能留在本组件 state：切走会话、重开会话、Bot 模式来回切都会重挂整棵时间线，
+   * 局部 state 归零后上次的展开/收起就丢了。没有 conversationId 的只读时间线
+   *（历史弹窗、旁观预览）仍然只记在本次挂载里，不写进别的会话。
+   */
+  const storedTurnOverrides = useTurnCollapseStore((s) => s.byConversation[conversationId ?? '']);
+  const [localTurnOverrides, setLocalTurnOverrides] = useState<TurnCollapseMap>({});
+  const turnOverrides = useMemo(
+    () => turnOverridesFor(conversationId ? storedTurnOverrides : localTurnOverrides),
+    [conversationId, localTurnOverrides, storedTurnOverrides]
+  );
+  /*
+   * 自动折叠开关来自 settings，而 settings 走 IPC 异步水合：水合前内存里是默认值 false，
+   * 照它渲染会让历史轮次先全部展开、等设置回包再收起——重开会话时那一下闪烁。
+   * 首个渲染帧改用 localStorage 里同步镜像的上次值。
+   */
   const autoCollapseTurns = useSettingsStore((s) => s.autoCollapseTurns);
+  const settingsHydrated = useSyncExternalStore(
+    (onChange) => useSettingsStore.persist?.onFinishHydration?.(onChange) ?? (() => {}),
+    () => useSettingsStore.persist?.hasHydrated?.() ?? true
+  );
+  const [autoCollapseFirstPaint, setAutoCollapseFirstPaint] = useState(readAutoCollapseFirstPaint);
+  // 快照只管首次水合前：之后别处改设置会触发重读，hasHydrated 在途期间回到 false，不能退回挂载时的旧值
+  if (settingsHydrated && autoCollapseFirstPaint !== null) setAutoCollapseFirstPaint(null);
+  const collapseCompletedTurns =
+    settingsHydrated || autoCollapseFirstPaint === null
+      ? autoCollapseTurns
+      : autoCollapseFirstPaint;
   const collapseCompletedActivity = useSettingsStore((s) => s.collapseCompletedActivity);
   const collapseLiveActivity = useSettingsStore((s) => s.collapseLiveActivity);
   const liveActivityFoldDelaySec = useSettingsStore((s) => s.liveActivityFoldDelaySec);
   const compact = useSettingsStore((s) => s.compactReadOnlyTools);
   const folded = useFoldedTimeline(items, running, expandedGroups, {
     compact,
-    autoCollapseCompletedTurns: autoCollapseTurns,
+    autoCollapseCompletedTurns: collapseCompletedTurns,
     collapseCompletedActivity,
     collapseLiveActivity,
     liveActivityFoldDelaySec,
@@ -348,15 +381,33 @@ export function MessageTimeline({
     renderedStartRef.current = null;
   }
   const firstItemIndex = rowOrigin.firstItemIndex;
+  /** 行 key → 轮次标识。折叠态按轮次标识存：老代轮次的行 key 会随上滑翻页重新编号 */
+  const turnIdByRow = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of items) {
+      if (item.kind === 'user') map.set(item.key, item.turnId ?? item.key);
+    }
+    return map;
+  }, [items]);
+  const turnIdByRowRef = useRef(turnIdByRow);
+  turnIdByRowRef.current = turnIdByRow;
   // 引用必须稳定：TimelineRow 的 memo 比较不含回调
-  const setTurnCollapsed = useCallback((key: string, collapsed: boolean) => {
-    setTurnOverrides((prev) =>
-      prev.get(key) === collapsed ? prev : new Map(prev).set(key, collapsed)
-    );
-  }, []);
+  const setTurnCollapsed = useCallback(
+    (key: string, collapsed: boolean) => {
+      const turnId = turnIdByRowRef.current.get(key) ?? key;
+      if (conversationId) {
+        useTurnCollapseStore.getState().setTurnCollapsed(conversationId, turnId, collapsed);
+        return;
+      }
+      setLocalTurnOverrides((prev) =>
+        prev[turnId] === collapsed ? prev : { ...prev, [turnId]: collapsed }
+      );
+    },
+    [conversationId]
+  );
   const turnSpans = useMemo(
-    () => (autoCollapseTurns ? expandedCollapsibleTurns(folded) : NO_TURN_SPANS),
-    [autoCollapseTurns, folded]
+    () => (collapseCompletedTurns ? expandedCollapsibleTurns(folded) : NO_TURN_SPANS),
+    [collapseCompletedTurns, folded]
   );
   /** 从轮次末尾或 Esc 收起后，待把该轮用户行拉回视口 */
   const restoreTurnRef = useRef<string | null>(null);

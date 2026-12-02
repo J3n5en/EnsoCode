@@ -48,6 +48,11 @@ export type TimelineItem =
       deliveryState?: 'pending' | 'rejected' | 'stuck';
       collapsed?: boolean;
       canCollapse?: boolean;
+      /**
+       * 折叠态的身份：用已落盘 user entry 的 entryId。
+       * 行 key 是位置性的（老代轮次随上滑翻页重新编号），折叠态不能按下标记。
+       */
+      turnId?: string;
       /** 本轮首个 assistant 回复的模型与时间，供回复身份头显示 */
       replyModel?: string;
       replyAt?: number;
@@ -1094,6 +1099,7 @@ function buildMessageTimeline(
           images,
           timestamp: message.timestamp,
           canCollapse,
+          ...(message.entryId ? { turnId: message.entryId } : {}),
         };
         items.push(userItem);
         currentTurnUserItem = userItem;
@@ -2234,7 +2240,8 @@ function prepareTimeline(
         const isCollapsed =
           !item.deliveryState &&
           !(running && isLastUser) &&
-          (turnOverrides?.get(item.key) ?? defaultCollapsed);
+          // 按轮次身份查，不按行 key：老代轮次的行 key 会随上滑翻页重新编号
+          (turnOverrides?.get(item.turnId ?? item.key) ?? defaultCollapsed);
         nextItems.push(isCollapsed ? { ...item, collapsed: true } : item);
         idx += 1;
         if (isCollapsed) {
