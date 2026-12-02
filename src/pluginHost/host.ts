@@ -13,6 +13,7 @@ import type {
   PluginErrorShape,
   PluginHostApi,
   PluginHostToMain,
+  PluginSessionKind,
   PluginToolResult,
 } from '@shared/extensionPlugins/protocol';
 import { pluginFailureLogLevel } from '@shared/extensionPlugins/protocol';
@@ -56,6 +57,8 @@ interface Invocation {
 
 interface HandlerContext {
   sessionId: string | null;
+  /** 宿主按会话真实类型填写；没有会话时为 null */
+  sessionKind: PluginSessionKind | null;
   projectRoot: string | null;
   /** 来自子会话时的来源；主会话与非会话调用为 null */
   agent: PluginAgentSource | null;
@@ -712,6 +715,7 @@ export function runPluginHost(transport: HostTransport): void {
     invocations.set(invocation.id, invocation);
     const ctx: HandlerContext = {
       sessionId: message.sessionId,
+      sessionKind: message.sessionId ? (message.sessionKind ?? 'normal') : null,
       projectRoot: message.projectRoot ?? null,
       agent: message.agent ?? null,
       invocationId: invocation.id,

@@ -105,7 +105,7 @@ export interface EnsoSessionInfo {
   projectId?: string;
   projectName?: string;
   /** 仅 `list({ scope: 'all', includeSecretary: true })` 列出的秘书会话带 `'secretary'`；其 projectName 为秘书名 */
-  kind?: 'normal' | 'secretary';
+  kind?: EnsoSessionKind;
 }
 
 export type EnsoSessionStatus = PluginSessionStatus;
@@ -530,8 +530,13 @@ export interface EnsoAgentRunInput {
   signal?: AbortSignal;
 }
 
+/** 宿主按会话真实类型填写：`'secretary'` 是秘书会话，`'normal'` 是普通会话；子会话随所属主会话 */
+export type EnsoSessionKind = 'normal' | 'secretary';
+
 export interface EnsoCallContext {
   sessionId: string | null;
+  /** 没有会话时为 null。由宿主填写，插件传参改不了 */
+  sessionKind: EnsoSessionKind | null;
   projectRoot: string | null;
   agent: PluginAgentSource | null;
   invocationId: string;
@@ -778,9 +783,16 @@ export interface EnsoView {
    * 页面当前对应的会话。会话页面打开后不变；`scope: "global"` 的页面跨会话常驻，
    * 用户切会话时更新并回调 `onSession`。没有当前会话时为 null。
    */
-  readonly session: null | { readonly sessionId: string; readonly projectId: string | null };
+  readonly session: null | {
+    readonly sessionId: string;
+    readonly projectId: string | null;
+    /** 宿主按会话所在项目的真实类型填写；对象冻结，页面改不了 */
+    readonly kind: EnsoSessionKind;
+  };
   onSession(
-    listener: (session: null | { sessionId: string; projectId: string | null }) => void
+    listener: (
+      session: null | { sessionId: string; projectId: string | null; kind: EnsoSessionKind }
+    ) => void
   ): () => void;
   on(name: string, listener: (data: unknown) => void): () => void;
   /**

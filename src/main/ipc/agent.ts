@@ -201,6 +201,7 @@ import {
   setPluginAskAnswerer,
   setPluginPhonePush,
   setPluginSessionDirectory,
+  setPluginSessionKindProbe,
   setPluginSessionResume,
 } from '../services/extensionPlugins';
 import { PluginApprovalEvents } from '../services/extensionPlugins/approvalEvents';
@@ -2399,6 +2400,9 @@ async function runAgentControl(
 
 export function registerAgentHandlers(): void {
   setDemandOwnerResolver((source) => demandRequesterIsOwner(source, pluginOwnerBindings()));
+  setPluginSessionKindProbe((sessionId) =>
+    isSecretaryConversation(sessionId) ? 'secretary' : 'normal'
+  );
   setDemandSessionReassignedHook(releaseReassignedDemandClaims);
   getDemandThreadStore();
   setPreferredClaimOwnerResolver(

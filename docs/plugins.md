@@ -279,7 +279,7 @@ export async function activate(enso) {
 | `config.set(patch)` | 改本插件的配置，只能在用户手势触发的调用里用（如命令、侧栏操作）。键须在 `configuration` 里声明，值为字符串、数字、布尔或 `null`（清除）；校验与落盘同设置页，返回 `{ ok: true }`，不合法报 `INVALID_ARGS` / `PLUGIN_ERROR` |
 | `mcp.tools()` / `mcp.call(server, tool, args?)` | 见下 |
 
-每次 `register` 都返回一个取消函数。`ctx` 含 `sessionId`（可能为 `null`）、`projectRoot`（当前会话的本机项目绝对路径，没有本机项目时为 `null`）、`agent`（来自子会话时的来源，主会话和非会话调用为 `null`，见「子代理与 coworker」）、`invocationId`、`signal`（调用被取消或超时时 abort）和 `progress(text)`（只在工具调用里有效，见下）。
+每次 `register` 都返回一个取消函数。`ctx` 含 `sessionId`（可能为 `null`）、`sessionKind`（`'secretary'` 是秘书会话，`'normal'` 是普通会话，子会话随所属主会话，没有会话时为 `null`；由宿主按会话的真实类型填写，插件传的参数改不了它）、`projectRoot`（当前会话的本机项目绝对路径，没有本机项目时为 `null`）、`agent`（来自子会话时的来源，主会话和非会话调用为 `null`，见「子代理与 coworker」）、`invocationId`、`signal`（调用被取消或超时时 abort）和 `progress(text)`（只在工具调用里有效，见下）。
 
 插件进程不继承 Enso 的环境变量，只保留 `PATH`、`HOME` 等运行必需项、`HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`（含小写写法）和清单 `env` 里声明的变量。上面这些宿主接口每次调用都回到主进程校验，校验失败抛带 `code` 的错误，见文末错误码。
 
@@ -608,7 +608,7 @@ export function onLoad(enso) {
 - `enso.call(method, args)`：调用本插件 `renderer.handle` 注册的方法，返回 Promise。
 - `enso.submitAsOwner({ formId?, summary, payload? })`：以 owner 身份把内容交给秘书，见下文「提交给秘书」。
 - `enso.storage.get(key)` / `set(key, value)` / `remove(key)`：页面状态，关闭重开后仍在。值按字符串保存。页面里的 `localStorage` 是另一份包装，方法名是标准的 `getItem` / `setItem` / `removeItem` / `clear`，读写同一份数据。读取是同步的（打开页面时的快照加本页写入），写入异步保存。每个插件合计不超过 1MB，卸载时删除。
-- `enso.session`：`{ sessionId, projectId }`，页面当前对应的会话；没有当前会话时为 `null`。
+- `enso.session`：`{ sessionId, projectId, kind }`，页面当前对应的会话；没有当前会话时为 `null`。`kind` 为 `'secretary'`（秘书会话）或 `'normal'`（普通会话），由宿主按会话所在项目的真实类型填写；对象是冻结的，页面改不了，窗口里伪造的推送也不认。要判断该用 `enso.submitAsOwner` 还是 `enso.call` + `session.inject`，看它即可，不需要 `session.readAll`。插件后端的处理函数看 `ctx.sessionKind`，取值相同。
 - `enso.onSession(listener)`：当前会话变化时调用 `listener(session)`，返回取消订阅的函数。只有全局页面会变。
 
 iframe 只有 `allow-scripts`，没有 `allow-modals`，`alert`、`confirm`、`prompt` 都不可用。

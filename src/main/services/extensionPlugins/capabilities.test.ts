@@ -79,6 +79,7 @@ function createService(
       list(origin: string): { id: string; title: string; updatedAt: number; state: 'idle' }[];
     };
     notify?: (input: unknown) => boolean;
+    sessionKind?: (sessionId: string) => 'normal' | 'secretary';
   } = {}
 ) {
   const root = temp('plugins-root-');
@@ -90,6 +91,7 @@ function createService(
     env: extra.env ?? { PATH: '/bin' },
     sourceEnv: extra.sourceEnv,
     sessionBridge: () => ({ inject: bridge, abort: vi.fn(() => ({ ok: true as const })) }),
+    ...(extra.sessionKind ? { sessionKind: extra.sessionKind } : {}),
     fork: fork as never,
     pluginLoggingEnabled: () => true,
     gate: {
@@ -1699,5 +1701,58 @@ describe('submitAsOwner：宿主确认条签发的 owner 投递', () => {
     expect(message).not.toHaveProperty('via');
     expect(decide(message).origin).toBe('external');
     expect(decide(message, false).origin).toBe('owner');
+  });
+});
+
+describe('ctx.sessionKind：宿主按会话真实类型填写', () => {
+  it('工具与侧栏页面调用都带上；子会话随主会话；没有会话为 null；插件传参改不了', async () => {
+    const asked: string[] = [];
+    const { service } = createService(undefined, {
+      sessionKind: (sessionId) => {
+        asked.push(sessionId);
+        return sessionId === 'sec' ? 'secretary' : 'normal';
+      },
+    });
+    await install(service, {
+      'enso-plugin.json': manifest({
+        permissions: ['agent.tool', 'ui.view'],
+        contributes: {
+          agentTools: [{ name: 'lookup', description: '查询', parameters: { type: 'object' } }],
+          views: [{ id: 'v', title: 'V', entry: 'v.html' }],
+        },
+      }),
+      'v.html': '<p>v</p>',
+      'main.mjs': `export function activate(enso) {
+        enso.tools.register('lookup', (_args, ctx) => String(ctx.sessionKind));
+        enso.renderer.handle('kind', (_args, ctx) => ctx.sessionKind);
+      }`,
+    });
+    await service.setEnabled('example.demo', true);
+    const tool = async (sessionId: string, args: Record<string, unknown> = {}) =>
+      (
+        await service.callTool({
+          toolName: 'plugin_example-demo__lookup',
+          args,
+          sessionId,
+          projectRoot: null,
+        })
+      ).content;
+    expect(await tool('sec')).toBe('secretary');
+    expect(await tool('s1')).toBe('normal');
+    expect(await tool('sec::agent-1')).toBe('secretary');
+    expect(await tool('s1', { sessionKind: 'secretary' })).toBe('normal');
+    expect(asked).toContain('sec');
+    expect(asked).not.toContain('sec::agent-1');
+    const view = (sessionId: string | null) =>
+      service.callUi({
+        pluginId: 'example.demo',
+        method: 'renderer.call',
+        payload: { method: 'kind', args: { sessionKind: 'secretary' } },
+        sessionId,
+        projectRoot: null,
+      });
+    expect(await view('sec')).toBe('secretary');
+    expect(await view('s1')).toBe('normal');
+    expect(await view(null)).toBeNull();
   });
 });

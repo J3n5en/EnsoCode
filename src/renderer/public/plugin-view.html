@@ -67,11 +67,14 @@
               ? Object.freeze({
                   sessionId: next.sessionId,
                   projectId: typeof next.projectId === 'string' ? next.projectId : null,
+                  // 宿主按会话真实类型填写；页面改不了这个冻结对象，也收不到别人发来的推送
+                  kind: next.kind === 'secretary' ? 'secretary' : 'normal',
                 })
               : null;
           const changed =
             (value ? value.sessionId : null) !== (session ? session.sessionId : null) ||
-            (value ? value.projectId : null) !== (session ? session.projectId : null);
+            (value ? value.projectId : null) !== (session ? session.projectId : null) ||
+            (value ? value.kind : null) !== (session ? session.kind : null);
           session = value;
           if (!changed || !notify) return;
           for (const listener of [...sessionListeners]) {

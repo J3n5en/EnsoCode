@@ -55,6 +55,7 @@ import {
   type PluginInjectImage,
   type PluginInjectSender,
   type PluginInjectVia,
+  type PluginSessionKind,
   type PluginToolResult,
   pluginFailureLogLevel,
 } from '@shared/extensionPlugins/protocol';
@@ -252,6 +253,8 @@ export interface ExtensionPluginServiceOptions {
   sourceEnv?: NodeJS.ProcessEnv;
   capabilities?: PluginHostCapabilities;
   sessionBridge?: () => PluginSessionBridge | null;
+  /** 会话的真实类型；子会话传进来的是所属主会话 id */
+  sessionKind?: (sessionId: string) => PluginSessionKind;
   fork(modulePath: string, args: string[], options: WorkerForkOptions): WorkerProcess;
   gate: Omit<GateDeps, 'manifest' | 'config' | 'setConfig'>;
   market?: PluginMarket;
@@ -2384,6 +2387,13 @@ export class ExtensionPluginService {
       return await proc.call(method, payload, {
         invocationId,
         sessionId: ctx.sessionId,
+        ...(ctx.sessionId
+          ? {
+              sessionKind:
+                this.options.sessionKind?.(ctx.sessionId.split('::')[0] ?? ctx.sessionId) ??
+                'normal',
+            }
+          : {}),
         projectRoot: ctx.projectRoot,
         ...(ctx.agent ? { agent: ctx.agent } : {}),
         timeoutMs: ctx.timeoutMs,

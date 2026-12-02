@@ -130,13 +130,30 @@ export function shouldDeliverViewEvent(
   return true;
 }
 
-/** 宿主推给文件查看器的当前文件内容 */
-/** 全局页面换了当前会话时推给页面；会话页面打开时也带一次 */
+export type ViewSessionKind = 'normal' | 'secretary';
+
+/** 会话所在项目是秘书项目就是秘书会话，与 Main 判定投递来源同一口径（看项目类型，不看开关） */
+export function viewSessionKind(
+  projects: readonly { id: string; kind?: string }[],
+  projectId: string | null
+): ViewSessionKind {
+  return projectId && projects.some((p) => p.id === projectId && p.kind === 'secretary')
+    ? 'secretary'
+    : 'normal';
+}
+
+/** 全局页面换了当前会话时推给页面；会话页面打开时也带一次。kind 由宿主填，没有会话时为 null */
 export function viewSessionPush(
   sessionId: string | null,
-  projectId: string | null
-): { type: 'enso-view-session'; sessionId: string | null; projectId: string | null } {
-  return { type: 'enso-view-session', sessionId, projectId };
+  projectId: string | null,
+  kind: ViewSessionKind
+): {
+  type: 'enso-view-session';
+  sessionId: string | null;
+  projectId: string | null;
+  kind: ViewSessionKind | null;
+} {
+  return { type: 'enso-view-session', sessionId, projectId, kind: sessionId ? kind : null };
 }
 
 /** 宿主推给文件查看器的当前文件内容 */

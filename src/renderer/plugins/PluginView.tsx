@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { useSessionsStore } from '@/stores/sessions';
+import { useSettingsStore } from '@/stores/settings';
 import { inlinePluginViewHtml } from './inlineAssets';
 import { OwnerSubmitBar } from './OwnerSubmitBar';
 import {
@@ -16,6 +17,7 @@ import {
   viewFileEdit,
   viewFilePush,
   viewOwnerSubmit,
+  viewSessionKind,
   viewSessionPush,
   viewStoragePatch,
   viewThemePush,
@@ -93,6 +95,9 @@ export function PluginFrame({
   );
   const projectRef = useRef(projectId);
   projectRef.current = projectId;
+  const sessionKind = useSettingsStore((s) => viewSessionKind(s.projects, projectId));
+  const kindRef = useRef(sessionKind);
+  kindRef.current = sessionKind;
   const fileRef = useRef(file);
   fileRef.current = file;
   const channelRef = useRef<MessageChannel | null>(null);
@@ -257,7 +262,7 @@ export function PluginFrame({
           html,
           theme: documentTheme(),
           storage: state.ok ? state.state : {},
-          session: viewSessionPush(sessionRef.current, projectRef.current),
+          session: viewSessionPush(sessionRef.current, projectRef.current, kindRef.current),
           ...(doc ? { file: { rel: doc.rel, text: doc.text } } : {}),
         },
         '*',
@@ -288,11 +293,11 @@ export function PluginFrame({
       setSubmitBar(null);
     }
     try {
-      channelRef.current?.port1.postMessage(viewSessionPush(sessionId, projectId));
+      channelRef.current?.port1.postMessage(viewSessionPush(sessionId, projectId, sessionKind));
     } catch {
       /* 端口已关闭 */
     }
-  }, [sessionId, projectId]);
+  }, [sessionId, projectId, sessionKind]);
 
   const fileRel = file?.rel;
   const fileText = file?.text;

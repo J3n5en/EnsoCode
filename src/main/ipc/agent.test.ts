@@ -12,7 +12,7 @@ import path from 'node:path';
 import { DUPLICATE_QUEUED_DELIVERY } from '@shared/types/agent';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { setPluginOwnerBindingsProbe } from '../services/extensionPlugins';
+import { pluginSessionKind, setPluginOwnerBindingsProbe } from '../services/extensionPlugins';
 
 const mocks = vi.hoisted(() => ({
   dispatchHost: { resolveSubagentModel: undefined as unknown },
@@ -412,6 +412,7 @@ describe('agent IPC Main identity boundary', () => {
       permissions: ['agent.inject'],
       source: { kind: 'market' as const, id: 'enso.scheduler' },
     };
+    expect(pluginSessionKind('sec')).toBe('secretary');
     expect(prepare('sec', { ...github, text }).text).toBe(wrapped);
     expect(prepare('sec', { ...github, text }).origin).toBe('external');
     expect(prepare('sec', { ...github, text: 'token: abcdefgh' }).text).toContain('[REDACTED]');
@@ -428,6 +429,7 @@ describe('agent IPC Main identity boundary', () => {
       state: 'active',
       version: 1,
     });
+    expect(pluginSessionKind('sec')).toBe('normal');
     expect(prepare('sec', { ...github, text }).text).toBe(wrapped);
     expect(prepare('sec', { ...github, text: wrapped }).text).toBe(wrapped);
     expect(prepare('sec', { ...scheduler, text: '跑一遍测试' })).toMatchObject({

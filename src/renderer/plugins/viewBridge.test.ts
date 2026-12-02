@@ -8,6 +8,8 @@ import {
   viewFileEdit,
   viewFilePush,
   viewOwnerSubmit,
+  viewSessionKind,
+  viewSessionPush,
   viewStoragePatch,
   viewThemeNotice,
   viewThemePush,
@@ -164,5 +166,27 @@ describe('侧栏页面桥', () => {
     expect(viewFileEdit({ type: 'enso-file-edit', text: 1 })).toBeNull();
     expect(viewFileEdit({ type: 'enso-storage', patch: {} })).toBeNull();
     expect(viewFileEdit(null)).toBeNull();
+  });
+});
+
+describe('会话类型', () => {
+  const projects = [{ id: 'sp', kind: 'secretary' }, { id: 'p1', kind: 'normal' }, { id: 'p2' }];
+
+  it('看会话所在项目：秘书项目是 secretary，其余是 normal', () => {
+    expect(viewSessionKind(projects, 'sp')).toBe('secretary');
+    expect(viewSessionKind(projects, 'p1')).toBe('normal');
+    expect(viewSessionKind(projects, 'p2')).toBe('normal');
+    expect(viewSessionKind(projects, 'missing')).toBe('normal');
+    expect(viewSessionKind(projects, null)).toBe('normal');
+  });
+
+  it('推给页面的会话带 kind；没有会话时 kind 为 null', () => {
+    expect(viewSessionPush('s1', 'sp', 'secretary')).toEqual({
+      type: 'enso-view-session',
+      sessionId: 's1',
+      projectId: 'sp',
+      kind: 'secretary',
+    });
+    expect(viewSessionPush(null, null, 'secretary').kind).toBeNull();
   });
 });
