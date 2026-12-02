@@ -138,4 +138,17 @@ describe('工具结果里的图片', () => {
     expect(html).toContain('src="data:image/png;base64,iVBORw0KGgo="');
     expect(html).not.toContain('data-slot="tool-image-missing"');
   });
+
+  it('codemode 脚本 image() 输出的图和沙箱输出一起显示，不是展开了却没有图', () => {
+    const item = { ...screenshotTool('ok'), key: 'tool-code', name: 'codemode', output: 'done' };
+    const html = renderToStaticMarkup(createElement(TimelineRow, { item }));
+    expect(html).toContain('src="data:image/png;base64,iVBORw0KGgo="');
+  });
+
+  it('结果里的图无法显示（非白名单格式）时写明「图片无法显示」', () => {
+    const item = { ...screenshotTool('ok'), image: { data: 'Qk0=', mimeType: 'image/bmp' } };
+    const html = renderToStaticMarkup(createElement(TimelineRow, { item }));
+    expect(html).toContain('data-slot="tool-image-missing"');
+    expect(html).not.toContain('data:image/bmp');
+  });
 });
