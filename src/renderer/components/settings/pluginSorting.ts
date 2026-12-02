@@ -14,7 +14,8 @@ export interface StorageLike {
   setItem(key: string, value: string): void;
 }
 
-export const DEFAULT_PLUGIN_SORT: PluginSortChoice = { key: 'name', direction: 'asc' };
+// Main 按注册表顺序返回，即安装先后；默认沿用它，升级后列表不重排
+export const DEFAULT_PLUGIN_SORT: PluginSortChoice = { key: 'installed', direction: 'asc' };
 export const PLUGIN_SORT_STORAGE_KEY = 'enso-plugin-sort';
 
 // 每个依据先给用户最想看的一端：名称 A→Z、启用在前、最新安装在前

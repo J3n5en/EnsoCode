@@ -745,15 +745,18 @@ describe('已安装插件排序', () => {
     harness.list.mockResolvedValue(installed);
   });
 
-  it('默认按名称升序', async () => {
+  it('默认按安装先后显示，和升级前 Main 返回的顺序一致', async () => {
     vi.stubGlobal('localStorage', memoryStorage());
     await remount();
-    expect(shownOrder()).toEqual(['p.alpha', 'p.beta', 'p.charlie']);
+    expect(shownOrder()).toEqual(['p.alpha', 'p.charlie', 'p.beta']);
   });
 
-  it('选安装时间后最新在前，点方向按钮反转', async () => {
+  it('换到安装时间时最新在前，点方向按钮反转', async () => {
     vi.stubGlobal('localStorage', memoryStorage());
     await remount();
+
+    await act(async () => byText('Name').click());
+    expect(shownOrder()).toEqual(['p.alpha', 'p.beta', 'p.charlie']);
 
     await act(async () => byText('Install time').click());
     expect(shownOrder()).toEqual(['p.beta', 'p.charlie', 'p.alpha']);

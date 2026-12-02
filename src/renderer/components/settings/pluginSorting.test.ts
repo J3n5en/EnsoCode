@@ -59,7 +59,7 @@ describe('sortPlugins', () => {
   });
 
   it('按安装时间排序，默认最新在前', () => {
-    expect(order(withSortKey(DEFAULT_PLUGIN_SORT, 'installed'))).toEqual([
+    expect(order(withSortKey({ key: 'name', direction: 'asc' }, 'installed'))).toEqual([
       'Beta',
       'Charlie',
       'Alpha',
@@ -98,8 +98,13 @@ describe('sortPlugins', () => {
 });
 
 describe('排序选择', () => {
-  it('默认名称升序', () => {
-    expect(DEFAULT_PLUGIN_SORT).toEqual({ key: 'name', direction: 'asc' });
+  it('默认沿用升级前的顺序：Main 按注册表即安装先后返回，最早安装在前', () => {
+    const registryOrder = [
+      summary('p.zulu', 'Zulu', 10, 'disabled'),
+      summary('p.mike', 'mike', 20, 'enabled'),
+      summary('p.alpha', 'Alpha', 30, 'crashed'),
+    ];
+    expect(names(sortPlugins(registryOrder, DEFAULT_PLUGIN_SORT))).toEqual(names(registryOrder));
   });
 
   it('各依据的自然方向', () => {
