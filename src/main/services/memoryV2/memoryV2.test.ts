@@ -1876,6 +1876,42 @@ describe('L2 sessionSearch & v1→v2 Migration', () => {
     store.close();
   });
 
+  it('高权威路径（decisions/preferences/profile）即使高曝光未精读也不贴 [LOW_ADOPTION]，避免诱导 Dream 改写或删除', () => {
+    const dir = makeTempDir('enso-low-adoption-authority-');
+    const store = new MemoryV2Store(dir);
+    const now = new Date('2026-12-02T00:00:00.000Z');
+    const paths = [
+      'decisions/storage.md',
+      'preferences/workflow.md',
+      'profile.md',
+      'experiences/broad.md',
+    ];
+    for (const relPath of paths) {
+      store.writeDoc({
+        spaceId: 'proj:auth',
+        relPath,
+        title: relPath,
+        keywords: ['deploy', '发布'],
+        body: `${relPath} 的内容`,
+        source: 'observed',
+        allowResurrect: true,
+        now,
+      });
+      for (let i = 0; i < 9; i++) store.recordAppearances([`proj:auth/${relPath}`], now);
+    }
+
+    const lines = formatBoundedWorkspaceCatalog(store.listDocs('proj:auth'), now.getTime()).split(
+      '\n'
+    );
+    const lineOf = (relPath: string) => lines.find((l) => l.startsWith(`- ${relPath} |`)) ?? '';
+    expect(lineOf('decisions/storage.md')).toContain('reads=0 | retrievals=9');
+    expect(lineOf('decisions/storage.md')).not.toContain('[LOW_ADOPTION');
+    expect(lineOf('preferences/workflow.md')).not.toContain('[LOW_ADOPTION');
+    expect(lineOf('profile.md')).not.toContain('[LOW_ADOPTION');
+    expect(lineOf('experiences/broad.md')).toContain('[LOW_ADOPTION: 9 retrievals, 0 reads]');
+    store.close();
+  });
+
   it('目录标记超大聚合文件 [LARGE_AGGREGATE] 且 Stage1/Stage2 提示词包含去噪与防滚雪球约束', () => {
     const dir = makeTempDir('enso-large-catalog-');
     const store = new MemoryV2Store(dir);
