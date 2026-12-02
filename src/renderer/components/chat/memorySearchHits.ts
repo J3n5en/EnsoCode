@@ -163,15 +163,16 @@ function parseHits(
   if (!Array.isArray(list)) return null;
   const hits: MemorySearchHit[] = [];
   for (const raw of list) {
-    if (
-      !isRecord(raw) ||
-      typeof raw.id !== 'string' ||
-      !raw.id ||
-      typeof raw.title !== 'string' ||
-      typeof raw.content !== 'string'
-    ) {
+    if (!isRecord(raw) || typeof raw.id !== 'string' || !raw.id || typeof raw.title !== 'string') {
       return null;
     }
+    const content =
+      typeof raw.content === 'string'
+        ? raw.content
+        : typeof raw.abstract === 'string' && raw.abstract
+          ? raw.abstract
+          : undefined;
+    if (content === undefined) return null;
     const { spaceId, [relevanceKey]: relevance } = raw;
     const relPath = typeof raw.path === 'string' && raw.path ? raw.path : undefined;
     const category = isCategory(raw.category)
@@ -185,7 +186,7 @@ function parseHits(
     hits.push({
       id: raw.id,
       title: raw.title,
-      content: raw.content,
+      content,
       unitType:
         typeof raw.unitType === 'string' && raw.unitType ? raw.unitType : (category ?? null),
       space: parseSpace(spaceId),

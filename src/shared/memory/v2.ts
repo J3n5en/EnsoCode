@@ -722,6 +722,30 @@ export function buildFrozenMemorySnapshot(
 const SPACE_ACTIVITY_HALF_LIFE_DAYS = 14;
 /** 触发「高曝光未精读（低采纳噪声）」判定的最低检索曝光次数 */
 export const MEMORY_LOW_ADOPTION_MIN_APPEARANCES = 5;
+
+/** 用户声明、决策、偏好和 profile 不标低采纳，避免诱导 Dream 改写或删除这些约束。 */
+export function isHighAuthorityMemoryDoc(
+  doc: Pick<MemoryV2Doc, 'relPath' | 'category' | 'source'>
+): boolean {
+  return (
+    doc.source === 'user_stated' ||
+    doc.category === 'decisions' ||
+    doc.category === 'preferences' ||
+    doc.category === 'profile' ||
+    doc.relPath.startsWith('decisions/') ||
+    doc.relPath.startsWith('preferences/') ||
+    doc.relPath === 'profile.md'
+  );
+}
+
+/** 多次被检索召回、但从未被 memory_read 打开的非高权威笔记。 */
+export function isLowAdoptionNoiseDoc(
+  doc: Pick<MemoryV2Doc, 'relPath' | 'category' | 'source' | 'usageCount' | 'appearances'>
+): boolean {
+  if (isHighAuthorityMemoryDoc(doc)) return false;
+  return doc.usageCount === 0 && (doc.appearances ?? 0) >= MEMORY_LOW_ADOPTION_MIN_APPEARANCES;
+}
+
 const RETRIEVAL_WEIGHT_PER_HIT = 0.2;
 const UNREAD_RETRIEVAL_WEIGHT_CAP =
   (MEMORY_LOW_ADOPTION_MIN_APPEARANCES - 1) * RETRIEVAL_WEIGHT_PER_HIT;

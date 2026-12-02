@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import {
   computeEffectiveMemoryWeight,
-  MEMORY_LOW_ADOPTION_MIN_APPEARANCES,
+  isHighAuthorityMemoryDoc,
+  isLowAdoptionNoiseDoc,
   type MemoryV2DiffOp,
   type MemoryV2Doc,
   type MemoryV2DreamResult,
@@ -521,20 +522,6 @@ export interface HighAuthorityConflictGuardResult {
   guardReason?: string;
 }
 
-export function isHighAuthorityMemoryDoc(
-  doc: Pick<MemoryV2Doc, 'relPath' | 'category' | 'source'>
-): boolean {
-  return (
-    doc.source === 'user_stated' ||
-    doc.category === 'decisions' ||
-    doc.category === 'preferences' ||
-    doc.category === 'profile' ||
-    doc.relPath.startsWith('decisions/') ||
-    doc.relPath.startsWith('preferences/') ||
-    doc.relPath === 'profile.md'
-  );
-}
-
 /**
  * 代码级高权威删除护栏：
  * 禁止后台整理（Stage 2 / Agentic Dream）在缺少用户明确遗忘/删除请求时静默删除 `user_stated` 记忆。
@@ -754,17 +741,6 @@ export function isStaleCandidateDoc(
   const updatedMs = Date.parse(doc.updatedAt);
   if (!Number.isFinite(updatedMs)) return false;
   return nowMs - updatedMs >= DREAM_STALE_DAYS * 86_400_000;
-}
-
-/**
- * 判定「高曝光低采纳」噪声记忆：多次被检索召回，但从未被模型主动 `memory_read` 精读。
- * 高权威记忆（user_stated / decisions / preferences / profile）豁免：删除护栏只拦 user_stated，
- * 贴标会诱导 Dream 改写或删除这些约束。
- */
-export function isLowAdoptionNoiseDoc(doc: MemoryV2Doc & { appearances?: number }): boolean {
-  if (isHighAuthorityMemoryDoc(doc)) return false;
-  const appearances = doc.appearances ?? 0;
-  return doc.usageCount === 0 && appearances >= MEMORY_LOW_ADOPTION_MIN_APPEARANCES;
 }
 
 /**

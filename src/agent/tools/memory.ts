@@ -337,6 +337,8 @@ export function createMemoryTools(
       'memory_search',
       'Memory search',
       'Fast local full-text search over long-term memory topics not shown in the top index. ' +
+        'Returns only path, title, abstract, keywords, and space (no note body). ' +
+        'To use any detail, call memory_read with that path and space or projectId. ' +
         'Returns empty when nothing matches (never pads with unrelated entries). Keep technical terms and proper nouns verbatim.',
       schema(
         {

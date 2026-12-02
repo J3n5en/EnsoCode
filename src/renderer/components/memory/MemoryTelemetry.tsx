@@ -1,6 +1,6 @@
 import {
   computeEffectiveMemoryWeight,
-  MEMORY_LOW_ADOPTION_MIN_APPEARANCES,
+  isLowAdoptionNoiseDoc,
   type MemoryV2Category,
   type MemoryV2DiffRecord,
   type MemoryV2Stats,
@@ -569,10 +569,7 @@ export function MemoryTelemetry({
                 const appearances = doc.appearances ?? 0;
                 const weight = computeEffectiveMemoryWeight(doc.usageCount, appearances);
                 const pct = Math.max(8, Math.round((weight / maxWeight) * 100));
-                const lowAdoption =
-                  doc.source !== 'user_stated' &&
-                  doc.usageCount === 0 &&
-                  appearances >= MEMORY_LOW_ADOPTION_MIN_APPEARANCES;
+                const lowAdoption = isLowAdoptionNoiseDoc(doc);
                 return (
                   <button
                     key={doc.id}
