@@ -1,4 +1,4 @@
-import type { ProjectedMessage } from '@shared/types/agent';
+import type { PriorGenerationEntry, ProjectedMessage } from '@shared/types/agent';
 import { parseHTML } from 'linkedom';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -8,11 +8,16 @@ import { buildTimeline, type TimelineItem } from '@/stores/sessions/timeline';
 import { TimelineRow } from './TimelineRow';
 
 // persist 在模块加载时就要拿到 storage，所以放在 hoisted 里先备好
-vi.hoisted(() => {
+const storageControl = vi.hoisted(() => {
+  const control = { failWrites: false };
   const cells = new Map<string, string>();
   const storage = {
     getItem: (key: string) => cells.get(key) ?? null,
-    setItem: (key: string, value: string) => void cells.set(key, value),
+    setItem: (key: string, value: string) => {
+      // 模拟 localStorage 配额写满：浏览器在这里抛 QuotaExceededError
+      if (control.failWrites) throw new Error('QuotaExceededError');
+      cells.set(key, value);
+    },
     removeItem: (key: string) => void cells.delete(key),
     clear: () => cells.clear(),
     key: (index: number) => [...cells.keys()][index] ?? null,
@@ -21,6 +26,7 @@ vi.hoisted(() => {
     },
   };
   Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+  return control;
 });
 
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
@@ -96,6 +102,7 @@ beforeEach(() => {
 afterEach(async () => {
   if (root) await act(async () => root?.unmount());
   root = null;
+  storageControl.failWrites = false;
   vi.unstubAllGlobals();
 });
 
@@ -103,10 +110,10 @@ const details = () => container.querySelector('[data-slot="tool-details"]');
 const rowHeader = () =>
   container.querySelector('[data-enso="tool-row"] button') as HTMLElement | null;
 
-async function mount(item: TimelineItem, conversationId = 'c1') {
+async function mount(item: TimelineItem, conversationId = 'c1', secretarySession = false) {
   root = createRoot(container);
   await act(async () => {
-    root?.render(createElement(TimelineRow, { item, conversationId }));
+    root?.render(createElement(TimelineRow, { item, conversationId, secretarySession }));
   });
 }
 
@@ -168,5 +175,91 @@ describe('带图工具行的收起态', () => {
       root?.render(createElement(TimelineRow, { item: arrived, conversationId: 'c1' }));
     });
     expect(details()).not.toBeNull();
+  });
+});
+
+/**
+ * 老代（上下文轮换前）的行 key 是 prior-<段号>-<下标>，上滑翻页前置更早一页时整段重新编号。
+ * 收起选择要跟着这次工具调用走，不能跟着位置性的行 key 走。
+ */
+describe('带图工具行的收起态跨上滑翻页稳定', () => {
+  const page = (prefix: string, at: number, generationIndex: number): PriorGenerationEntry[] =>
+    [
+      { role: 'user', entryId: `${prefix}-u`, content: [{ type: 'text', text: '截图' }], timestamp: at },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'toolCall', id: `${prefix}-shot`, name: 'mcp__srv__take_screenshot', arguments: {} },
+        ],
+        timestamp: at + 1,
+      },
+      {
+        role: 'toolResult',
+        toolCallId: `${prefix}-shot`,
+        toolName: 'mcp__srv__take_screenshot',
+        content: [SHOT, { type: 'text', text: `${prefix} shot` }],
+        timestamp: at + 2,
+      },
+      { kind: 'generation', at: at + 3, generationIndex },
+    ] as unknown as PriorGenerationEntry[];
+  const current = [
+    { role: 'user', entryId: 'cur-u', content: [{ type: 'text', text: '本轮' }], timestamp: 9000 },
+  ] as unknown as ProjectedMessage[];
+  const shotOf = (pages: PriorGenerationEntry[], prefix: string) => {
+    const row = buildTimeline(current, false, [], '/tmp', { priorGenerations: pages }).find(
+      (item) => item.kind === 'tool' && item.output?.includes(`${prefix} shot`)
+    );
+    if (row?.kind !== 'tool') throw new Error(`没有 ${prefix} 的工具行`);
+    return row;
+  };
+  const gen2 = page('g2', 1000, 2);
+  const gen3 = page('g3', 2000, 3);
+
+  it('收起的老代截图行在前置更早一页后仍然收起，占了它旧 key 的新行照常展开', async () => {
+    const before = shotOf(gen3, 'g3');
+    await mount(before);
+    await click();
+    expect(details()).toBeNull();
+
+    const after = shotOf([...gen2, ...gen3], 'g3');
+    await remount(after);
+    expect(details()).toBeNull();
+
+    // 前置后 g2 那一行拿到了 g3 原来的位置性 key，但用户从没收起过它
+    const newcomer = shotOf([...gen2, ...gen3], 'g2');
+    await remount(newcomer);
+    expect(details()).not.toBeNull();
+  });
+});
+
+describe('localStorage 写不进时', () => {
+  it.each([
+    [false, '[data-enso="tool-row"] button'],
+    [true, '[data-enso="tool-card-expand"]'],
+  ])('secretarySession=%s：点行头照样收起，不把写盘错误抛给点击', async (secretary, header) => {
+    // React 把事件回调里的异常转成 window 上的 error 事件；linkedom 没有 ErrorEvent，补一个才收得到
+    const win = window as unknown as Record<string, unknown>;
+    win.ErrorEvent = class extends (win.Event as typeof Event) {
+      error: unknown;
+      constructor(type: string, init: { error?: unknown; cancelable?: boolean } = {}) {
+        super(type, init);
+        this.error = init.error;
+      }
+    };
+    const errors: unknown[] = [];
+    const onError = (event: Event & { error?: unknown }) => {
+      errors.push(event.error);
+      event.preventDefault();
+    };
+    window.addEventListener('error', onError as never);
+    const row = shotRow();
+    await mount(row, 'c1', secretary);
+    expect(container.querySelector('img')).not.toBeNull();
+
+    storageControl.failWrites = true;
+    await act(async () => (container.querySelector(header) as HTMLElement).click());
+    expect(container.querySelector('img')).toBeNull();
+    expect(errors).toEqual([]);
+    window.removeEventListener('error', onError as never);
   });
 });
