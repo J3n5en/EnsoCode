@@ -693,3 +693,76 @@ describe('shouldBlockHighAuthorityDelete & end-to-end delete protection', () => 
     store.close();
   });
 });
+
+describe('review #811 regressions', () => {
+  it('does not treat unrelated delete/remove requests in session signals as a memory forget request', () => {
+    const userDoc = makeDoc();
+    expect(
+      shouldBlockHighAuthorityDelete(
+        userDoc,
+        'stale 0-hit noise',
+        'User asked to remove the unused lodash import. Please delete the tmp/ folder after the build.'
+      )
+    ).toBe(true);
+    expect(
+      shouldBlockHighAuthorityDelete(
+        userDoc,
+        'routine prune',
+        "Don't forget about the release checklist before tagging."
+      )
+    ).toBe(true);
+    expect(
+      shouldBlockHighAuthorityDelete(userDoc, 'routine prune', '用户要求删除旧的测试文件')
+    ).toBe(true);
+    expect(
+      shouldBlockHighAuthorityDelete(userDoc, 'routine prune', 'User asked to forget this rule')
+    ).toBe(false);
+    expect(shouldBlockHighAuthorityDelete(userDoc, 'routine prune', '用户要求删除这条记忆')).toBe(
+      false
+    );
+  });
+
+  it('runDreamStage2 reading full bodies does not count as search appearances for stale pruning', async () => {
+    const dir = makeTempDir();
+    const store = new MemoryV2Store(dir);
+    const writtenAt = new Date('2026-01-01T00:00:00.000Z');
+    for (let i = 0; i < 14; i++) {
+      store.writeDoc({
+        spaceId: 'global',
+        relPath: `experiences/kafka-note-${i}.md`,
+        title: `Kafka consumer lag note ${i}`,
+        abstract: `Kafka consumer lag observation ${i}`,
+        keywords: ['kafka', 'consumer', 'lag'],
+        body: `Kafka consumer lag spiked during rebalance ${i}.`,
+        source: 'observed',
+        now: writtenAt,
+      });
+    }
+    markSessionPendingDream(store, {
+      sessionId: 'sess-kafka-1',
+      spaceId: 'global',
+      sessionFile: 'sess-kafka-1.jsonl',
+      lastEntryId: 'e1',
+    });
+    store.db
+      .prepare(
+        "UPDATE session_cursors SET stage1_status = 'done', rollout_summary = 'Kafka consumer lag during rebalance', raw_memory = 'kafka consumer lag', consumed_in_s2 = 0 WHERE session_id = 'sess-kafka-1'"
+      )
+      .run();
+
+    const nowMs = Date.parse('2026-12-01T10:00:00.000Z');
+    await runDreamStage2(
+      store,
+      'global',
+      async () => JSON.stringify({ summary: 'Nothing to change', operations: [] }),
+      { nowMs }
+    );
+
+    store.flushPendingAppearances();
+    for (const doc of store.listDocs('global')) {
+      expect(doc.appearances ?? 0).toBe(0);
+      expect(isStaleCandidateDoc(doc, nowMs)).toBe(true);
+    }
+    store.close();
+  });
+});
