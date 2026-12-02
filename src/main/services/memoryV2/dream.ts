@@ -817,7 +817,12 @@ function pickFullBodyDocs(
   const seen = new Set<string>();
 
   if (signalQuery.trim()) {
-    const hits = store.search({ query: signalQuery.slice(0, 240), spaceIds: [spaceId], limit });
+    const hits = store.search({
+      query: signalQuery.slice(0, 240),
+      spaceIds: [spaceId],
+      limit,
+      recordAppearances: false,
+    });
     for (const h of hits) {
       const doc = byId.get(h.id);
       if (doc && !seen.has(doc.id)) {
