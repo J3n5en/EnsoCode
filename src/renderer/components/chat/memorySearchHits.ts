@@ -169,7 +169,7 @@ function parseHits(
     const content =
       typeof raw.content === 'string'
         ? raw.content
-        : typeof raw.abstract === 'string' && raw.abstract
+        : typeof raw.abstract === 'string'
           ? raw.abstract
           : undefined;
     if (content === undefined) return null;
