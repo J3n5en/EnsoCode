@@ -1,21 +1,18 @@
 /**
  * 自签证书中继的真实握手：起一个自签 127.0.0.1 的 wss 服务，用真的 TLS 栈验证
  * 「只有显式允许的那一个中继地址被接受，其他请求继续严格校验」。
- * 证书是 __fixtures__ 里的一次性测试凭据，只对 localhost / 127.0.0.1 有效。
+ * 证书是 __fixtures__/selfSignedRelayTls.ts 里的一次性测试凭据，只对 localhost / 127.0.0.1 有效。
  */
-import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:https';
 import type { AddressInfo } from 'node:net';
-import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocketServer } from 'ws';
+import { SELF_SIGNED_RELAY_CERT, SELF_SIGNED_RELAY_KEY } from './__fixtures__/selfSignedRelayTls';
 import { openPairRelayWebSocket } from './pairRelayOpen';
 import { closeRelayFetchAgentForTests, relayFetch } from './pairRelayTrust';
 
-const fixture = (name: string): string =>
-  fileURLToPath(new URL(`./__fixtures__/${name}`, import.meta.url));
-const KEY = readFileSync(fixture('relay-self-signed.key.pem'));
-const CERT = readFileSync(fixture('relay-self-signed.crt.pem'));
+const KEY = SELF_SIGNED_RELAY_KEY;
+const CERT = SELF_SIGNED_RELAY_CERT;
 
 const cleanups: Array<() => Promise<void> | void> = [];
 
