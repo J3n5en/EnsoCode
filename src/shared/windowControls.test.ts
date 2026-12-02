@@ -1,5 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { parseTitleBarAppearance, toTitleBarHex, windowSurfaceColor } from './windowControls';
+import {
+  nativeCaptionInsetCss,
+  parseTitleBarAppearance,
+  toTitleBarHex,
+  windowSurfaceColor,
+} from './windowControls';
+
+describe('nativeCaptionInsetCss', () => {
+  // Windows 原生窗口按钮压在 web 内容之上且收不到 DOM 事件，全屏层顶栏必须按它让位
+  it('reads the overlay geometry from titlebar-area-width and falls back to 138 DIP', () => {
+    expect(nativeCaptionInsetCss()).toBe(
+      'calc(100% - env(titlebar-area-width, calc(100% - 138px)) + 0px)'
+    );
+  });
+
+  it('keeps the calling row own right gap inside the reserved area', () => {
+    expect(nativeCaptionInsetCss('1rem')).toBe(
+      'calc(100% - env(titlebar-area-width, calc(100% - 138px)) + 1rem)'
+    );
+  });
+});
 
 describe('parseTitleBarAppearance', () => {
   it('accepts opaque RGB colors without forwarding other window options', () => {
