@@ -942,3 +942,128 @@ describe('AgentSessionIndex busyWorkspaceCount', () => {
     expect(sessions.busyWorkspaceCount()).toBe(2);
   });
 });
+
+describe('AgentSessionIndex liveActivity', () => {
+  it('记录当轮流式输出与未落盘工具起止，空占位不伪造活跃，回合结束自动清空', () => {
+    let clock = 10_000;
+    const sessions = new AgentSessionIndex({
+      readSettings: () => null,
+      randomUuid: uuids(),
+      now: () => clock,
+    });
+    sessions.prepareParent(parent);
+    sessions.observe({
+      type: 'parent-ready',
+      identity: parent,
+      seq: 1,
+      sessionFile: '/tmp/a.jsonl',
+      model: { providerId: 'cursor', modelId: 'default' },
+    });
+    sessions.observe({ type: 'status', identity: parent, seq: 2, status: 'running', turnId: 't1' });
+
+    // 空 message_start 占位不推进 lastActivityAt，保证真正卡在首 token 的会话仍可被识别
+    clock = 11_000;
+    sessions.observe({
+      type: 'message-upsert',
+      identity: parent,
+      seq: 3,
+      index: 1,
+      message: { role: 'assistant', content: [], timestamp: clock },
+    });
+    expect(sessions.liveActivity(parent.sessionId)).toEqual({
+      calls: [],
+      lastActivityAt: null,
+      recentEventTimestamps: [],
+      hasAssistantOutput: false,
+    });
+
+    // cursor-sdk / agy-acp：先 message-upsert 追加 toolCall，再 tool-output 上报 start/output/end
+    clock = 15_000;
+    sessions.observe({
+      type: 'message-upsert',
+      identity: parent,
+      seq: 4,
+      index: 1,
+      message: {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', text: '检查中' },
+          { type: 'toolCall', id: 'enso_1', name: 'bash', arguments: { command: 'ls -la' } },
+        ],
+        timestamp: clock,
+      },
+    });
+    sessions.observe({
+      type: 'tool-output',
+      identity: parent,
+      seq: 5,
+      toolCallId: 'enso_1',
+      output: '',
+      startedAt: 15_010,
+    });
+    clock = 17_500;
+    sessions.observe({
+      type: 'tool-output',
+      identity: parent,
+      seq: 6,
+      toolCallId: 'enso_1',
+      output: 'total 12',
+      ended: 'ok',
+    });
+
+    // 工具 2 正在跑且有增量输出，且 tool-output 先于 message-upsert 到达也能正确合入
+    clock = 19_000;
+    sessions.observe({
+      type: 'tool-output',
+      identity: parent,
+      seq: 7,
+      toolCallId: 'enso_2',
+      output: '',
+      startedAt: 19_000,
+    });
+    clock = 19_050;
+    sessions.observe({
+      type: 'message-upsert',
+      identity: parent,
+      seq: 8,
+      index: 1,
+      message: {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', text: '检查中' },
+          { type: 'toolCall', id: 'enso_1', name: 'bash', arguments: { command: 'ls -la' } },
+          { type: 'toolCall', id: 'enso_2', name: 'ssh_connect', arguments: { host: '10.0.0.1' } },
+        ],
+        timestamp: 15_000,
+      },
+    });
+
+    const snap = sessions.liveActivity(parent.sessionId);
+    expect(snap).toBeDefined();
+    expect(snap?.hasAssistantOutput).toBe(true);
+    expect(snap?.lastActivityAt).toBe(19_050);
+    expect(snap?.calls).toEqual([
+      {
+        id: 'enso_1',
+        name: 'bash',
+        command: 'ls -la',
+        startedAt: 15_010,
+        endedAt: 17_500,
+        ok: true,
+        durationMs: 2_490,
+      },
+      {
+        id: 'enso_2',
+        name: 'ssh_connect',
+        startedAt: 19_000,
+      },
+    ]);
+    expect(snap?.recentEventTimestamps.length).toBeGreaterThanOrEqual(3);
+
+    // 回合结束即清空，避免旧轮残留
+    sessions.observe({ type: 'turn-completed', identity: parent, seq: 9, turnId: 't1' });
+    expect(sessions.liveActivity(parent.sessionId)).toBeUndefined();
+    sessions.observe({ type: 'status', identity: parent, seq: 10, status: 'idle' });
+    expect(sessions.liveActivity(parent.sessionId)).toBeUndefined();
+  });
+});

@@ -64,4 +64,42 @@ describe('projectSessionActivity', () => {
       'cmd-29',
     ]);
   });
+
+  it('合并运行中尚未落盘的实时工具调用，按 toolCallId 去重并升级已收口调用', () => {
+    const activity = projectSessionActivity(
+      [
+        call('c1', 'read', { path: '/a.ts' }, 1_000),
+        result('c1', { durationMs: 10, timestamp: 1_010 }),
+        call('c2', 'bash', { command: 'npm test' }, 2_000),
+      ],
+      20,
+      {
+        calls: [
+          { id: 'c1', name: 'read', startedAt: 1_000, endedAt: 1_010, ok: true, durationMs: 10 },
+          {
+            id: 'c2',
+            name: 'bash',
+            command: 'npm test',
+            startedAt: 2_000,
+            endedAt: 2_500,
+            ok: false,
+            durationMs: 500,
+          },
+          { id: 'c3', name: 'grep', startedAt: 3_000, endedAt: 3_120, ok: true, durationMs: 120 },
+          { id: 'c4', name: 'ssh_connect', startedAt: 4_000 },
+          // tool-output 先到、尚未补齐工具名的占位条目不外泄
+          { id: 'c5', name: '', startedAt: 4_500 },
+        ],
+        lastActivityAt: 4_500,
+        recentEventTimestamps: [2_500, 3_000, 3_120, 4_000],
+        hasAssistantOutput: true,
+      }
+    );
+    expect(activity).toEqual([
+      { name: 'read', ok: true, durationMs: 10, at: 1_010 },
+      { name: 'bash', ok: false, durationMs: 500, at: 2_500, command: 'npm test' },
+      { name: 'grep', ok: true, durationMs: 120, at: 3_120 },
+      { name: 'ssh_connect', pending: true, at: 4_000 },
+    ]);
+  });
 });

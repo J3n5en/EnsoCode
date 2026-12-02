@@ -1305,6 +1305,34 @@ describe('session_stats', () => {
     const invalid = await handlers.session_stats({}, { secretaryConversationId: 'sec-1' });
     expect(invalid.ok).toBe(false);
   });
+
+  it('向 activity / historyStats 透传 conversationId，并用实时活跃时间推进顶层 lastActiveAt', async () => {
+    const seenActivityIds: Array<string | undefined> = [];
+    const seenStatsIds: Array<string | undefined> = [];
+    const liveAt = Date.now() - 1_000;
+    const handlers = createSecretaryReadHandlers(
+      statsPorts({
+        rows: () => ({ s1: { ...row(), createdAt: 1_000, lastActiveAt: 1_200 } }),
+        activity: async (_file, _limit, conversationId) => {
+          seenActivityIds.push(conversationId);
+          return [{ name: 'ssh_connect', pending: true, at: liveAt }];
+        },
+        historyStats: async (_file, conversationId) => {
+          seenStatsIds.push(conversationId);
+          return { ...baseStats, lastActivityAt: liveAt };
+        },
+        liveActivityAt: async () => liveAt,
+      })
+    );
+    const activityRes = await run(handlers.session_activity, { conversationId: 's1' });
+    const statsRes = await run(handlers.session_stats, { conversationId: 's1' });
+    const listRes = await run(handlers.session_list, { projectId: 'p1' });
+    expect(seenActivityIds).toEqual(['s1']);
+    expect(seenStatsIds).toEqual(['s1']);
+    expect(activityRes.calls).toEqual([{ name: 'ssh_connect', pending: true, at: liveAt }]);
+    expect(statsRes.lastActiveAt).toBe(liveAt);
+    expect((listRes.sessions as Array<{ lastActiveAt: number }>)[0]?.lastActiveAt).toBe(liveAt);
+  });
 });
 
 describe('repo_status', () => {

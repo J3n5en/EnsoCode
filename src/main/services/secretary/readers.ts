@@ -109,9 +109,18 @@ export interface SecretaryReadPorts {
     target: { entryId: string } | { index: number }
   ): MaybePromise<{ index: number; message: ProjectedMessage } | null>;
   /** 最近工具调用，不含任何工具输出 */
-  activity(sessionFile: string | undefined, limit: number): MaybePromise<SessionToolActivity[]>;
+  activity(
+    sessionFile: string | undefined,
+    limit: number,
+    conversationId?: string
+  ): MaybePromise<SessionToolActivity[]>;
   /** 权威 jsonl 的一次性统计（轮次、工具分布、token、压缩、最近活跃度）；读不到文件或空历史为 null */
-  historyStats?(sessionFile: string | undefined): MaybePromise<SessionHistoryStats | null>;
+  historyStats?(
+    sessionFile: string | undefined,
+    conversationId?: string
+  ): MaybePromise<SessionHistoryStats | null>;
+  /** 运行中会话当轮最近一次实时活动时间戳；缺省表示未运行或未观察到活动 */
+  liveActivityAt?(conversationId: string): MaybePromise<number | undefined>;
   /** 运行中会话最近一次 session-meta 的读数（上下文占用、窗口）；没观察到为 undefined */
   meta?(
     conversationId: string
@@ -719,6 +728,11 @@ export function createSecretaryReadHandlers(ports: SecretaryReadPorts): Secretar
           `session:${session.conversationId}`
         );
         const claims = held.get(session.conversationId);
+        const liveAt = await ports.liveActivityAt?.(session.conversationId);
+        const lastActiveAt =
+          typeof liveAt === 'number'
+            ? Math.max(session.lastActiveAt, liveAt)
+            : session.lastActiveAt;
         rows.push({
           conversationId: session.conversationId,
           projectId: session.projectId,
@@ -727,7 +741,7 @@ export function createSecretaryReadHandlers(ports: SecretaryReadPorts): Secretar
           ...queueFields(session),
           ...(session.archived ? { archived: true } : {}),
           pending: { approvals: status.pendingApprovals, asks: status.pendingAsks },
-          lastActiveAt: session.lastActiveAt,
+          lastActiveAt,
           ...(session.goal ? { goal: session.goal } : {}),
           ...(subagents.length > 0 ? { subagents } : {}),
           ...(claims && claims.length > 0 ? { claims } : {}),
@@ -940,13 +954,15 @@ export function createSecretaryReadHandlers(ports: SecretaryReadPorts): Secretar
       const session = sessions.find((candidate) => candidate.conversationId === conversationId);
       if (!session) return notFound;
       const source = `session:${conversationId}`;
-      const calls = (await ports.activity(session.sessionFile, limit)).map((call) => ({
-        name: call.name,
-        ...(call.pending ? { pending: true } : { ok: call.ok === true }),
-        ...(call.durationMs === undefined ? {} : { durationMs: call.durationMs }),
-        ...(call.at === undefined ? {} : { at: call.at }),
-        ...(call.command ? { command: wrapUntrusted(source, redactSecrets(call.command)) } : {}),
-      }));
+      const calls = (await ports.activity(session.sessionFile, limit, conversationId)).map(
+        (call) => ({
+          name: call.name,
+          ...(call.pending ? { pending: true } : { ok: call.ok === true }),
+          ...(call.durationMs === undefined ? {} : { durationMs: call.durationMs }),
+          ...(call.at === undefined ? {} : { at: call.at }),
+          ...(call.command ? { command: wrapUntrusted(source, redactSecrets(call.command)) } : {}),
+        })
+      );
       const subagents = presentSubagents((await ports.subagents?.(conversationId)) ?? [], source);
       return {
         ok: true,
@@ -981,8 +997,14 @@ export function createSecretaryReadHandlers(ports: SecretaryReadPorts): Secretar
       const session = sessions.find((candidate) => candidate.conversationId === conversationId);
       if (!session) return notFound;
       const status = await ports.status(conversationId);
-      const stats = (await ports.historyStats?.(session.sessionFile)) ?? null;
+      const stats = (await ports.historyStats?.(session.sessionFile, conversationId)) ?? null;
       const meta = (await ports.meta?.(conversationId)) ?? undefined;
+      const liveAt = await ports.liveActivityAt?.(conversationId);
+      const effectiveLastActiveAt = Math.max(
+        session.lastActiveAt,
+        stats?.lastActivityAt ?? 0,
+        typeof liveAt === 'number' ? liveAt : 0
+      );
       const now = Date.now();
       const missing: string[] = [];
       if (!stats) missing.push('usage: 会话历史不可读或为空，token 用量与轮次不可得');
@@ -1027,7 +1049,7 @@ export function createSecretaryReadHandlers(ports: SecretaryReadPorts): Secretar
                 ageMs: Math.max(0, now - session.createdAt),
               }
             : {}),
-          lastActiveAt: session.lastActiveAt,
+          lastActiveAt: effectiveLastActiveAt,
           ...(session.goal ? { goal: session.goal } : {}),
           ...(stats
             ? {
@@ -1215,11 +1237,20 @@ export function readPortsFor(
     async message(sessionFile, target) {
       return (await import('../../ipc/agent')).readSessionMessage(sessionFile, target);
     },
-    async activity(sessionFile, limit) {
-      return (await import('../../ipc/agent')).readSessionActivity(sessionFile, limit);
+    async activity(sessionFile, limit, conversationId) {
+      return (await import('../../ipc/agent')).readSessionActivity(
+        sessionFile,
+        limit,
+        conversationId
+      );
     },
-    async historyStats(sessionFile) {
-      return (await import('../../ipc/agent')).readSessionHistoryStats(sessionFile);
+    async historyStats(sessionFile, conversationId) {
+      return (await import('../../ipc/agent')).readSessionHistoryStats(sessionFile, conversationId);
+    },
+    liveActivityAt(conversationId) {
+      return import('../../ipc/agent').then((mod) =>
+        mod.observedSessionLiveActivityAt(conversationId)
+      );
     },
     async meta(conversationId) {
       return (await import('../../ipc/agent')).observedSessionMeta(conversationId);

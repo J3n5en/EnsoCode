@@ -123,4 +123,74 @@ describe('projectSessionHistoryStats', () => {
     expect(stats.recentEvents).toBe(2);
     expect(stats.lastActivityAt).toBe(NOW + 1000);
   });
+
+  it('延迟落盘回合（jsonl 仅有首条 user）合并实时活动后如实反映工具数、步数与最近活跃度', () => {
+    const turnStart = NOW - 150_000;
+    const stats = projectSessionHistoryStats([user(turnStart)], NOW, {
+      calls: [
+        {
+          id: 'enso_1',
+          name: 'memory_search',
+          startedAt: NOW - 40_000,
+          endedAt: NOW - 38_000,
+          ok: true,
+          durationMs: 2_000,
+        },
+        {
+          id: 'enso_2',
+          name: 'read',
+          startedAt: NOW - 20_000,
+          endedAt: NOW - 19_000,
+          ok: true,
+          durationMs: 1_000,
+        },
+        { id: 'enso_3', name: 'read', startedAt: NOW - 3_000 },
+      ],
+      lastActivityAt: NOW - 3_000,
+      recentEventTimestamps: [NOW - 40_000, NOW - 38_000, NOW - 20_000, NOW - 19_000, NOW - 3_000],
+      hasAssistantOutput: true,
+    });
+    expect(stats.turns).toBe(1);
+    expect(stats.steps).toBe(1);
+    expect(stats.toolCalls).toBe(3);
+    expect(stats.topTools).toEqual([
+      { name: 'read', count: 2 },
+      { name: 'memory_search', count: 1 },
+    ]);
+    expect(stats.lastActivityAt).toBe(NOW - 3_000);
+    expect(stats.recentEvents).toBe(5);
+  });
+
+  it('与已落盘消息共存时按 toolCallId 去重，不重复计数工具与已落盘窗口事件', () => {
+    const persistedAt = NOW - 10_000;
+    const stats = projectSessionHistoryStats(
+      [user(NOW - 20_000), assistant(persistedAt, { calls: ['bash'] })],
+      NOW,
+      {
+        calls: [
+          // 与上面 assistant 里的 id `c${persistedAt}-0` 一致：不得重复计
+          {
+            id: `c${persistedAt}-0`,
+            name: 'bash',
+            startedAt: persistedAt,
+            endedAt: NOW - 5_000,
+            ok: true,
+          },
+          { id: 'live_2', name: 'read', startedAt: NOW - 2_000 },
+        ],
+        lastActivityAt: NOW - 2_000,
+        // persistedAt 之前/同时刻的不重复加，只有严格晚于 persistedAt 的实时事件计入
+        recentEventTimestamps: [persistedAt, NOW - 5_000, NOW - 2_000],
+        hasAssistantOutput: true,
+      }
+    );
+    expect(stats.toolCalls).toBe(2);
+    expect(stats.topTools).toEqual([
+      { name: 'bash', count: 1 },
+      { name: 'read', count: 1 },
+    ]);
+    expect(stats.lastActivityAt).toBe(NOW - 2_000);
+    // 1 条已落盘 assistant + 2 条晚于 persistedAt 的实时事件
+    expect(stats.recentEvents).toBe(3);
+  });
 });
