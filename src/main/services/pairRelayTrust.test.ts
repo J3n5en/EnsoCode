@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocketServer } from 'ws';
 import { SELF_SIGNED_RELAY_CERT, SELF_SIGNED_RELAY_KEY } from './__fixtures__/selfSignedRelayTls';
 import { openPairRelayWebSocket } from './pairRelayOpen';
-import { closeRelayFetchAgentForTests, relayFetch } from './pairRelayTrust';
+import { closeRelayFetchAgentForTests, relayFetch, selfSignedRelayOrigin } from './pairRelayTrust';
 
 const KEY = SELF_SIGNED_RELAY_KEY;
 const CERT = SELF_SIGNED_RELAY_CERT;
@@ -22,7 +22,14 @@ afterEach(async () => {
 });
 
 async function startRelay(): Promise<{ port: number; wss: WebSocketServer; server: Server }> {
-  const server = createServer({ key: KEY, cert: CERT }, (_req, res) => {
+  const server = createServer({ key: KEY, cert: CERT }, (req, res) => {
+    // 把请求重定向到同一服务的另一个 origin（127.0.0.1），用来验证信任不随重定向扩散
+    if (req.url?.startsWith('/redirect')) {
+      const port = (server.address() as AddressInfo).port;
+      res.writeHead(302, { location: `https://127.0.0.1:${port}/v1/pair/request` });
+      res.end();
+      return;
+    }
     res.writeHead(200, { 'content-type': 'text/plain' });
     res.end('ok');
   });
@@ -62,10 +69,20 @@ describe('中继自签证书信任', () => {
   it('允许自签时，配置的那一个中继地址握手成功', async () => {
     const { port } = await startRelay();
     const ws = await openPairRelayWebSocket(`wss://127.0.0.1:${port}/v1/pair/p1?role=host`, {
-      allowSelfSigned: true,
+      selfSignedOrigin: `https://127.0.0.1:${port}`,
     });
     cleanups.push(() => closeQuietly(ws));
     expect(await settle(ws)).toBe('open');
+  });
+
+  it('允许自签的是另一个中继地址时，这个地址仍被证书校验拒绝', async () => {
+    const { port } = await startRelay();
+    // 设备/访客节点挂在别的中继上（例如官方中继或对端邀请里的中继）
+    const ws = await openPairRelayWebSocket(`wss://127.0.0.1:${port}/v1/pair/p1?role=guest`, {
+      selfSignedOrigin: `https://localhost:${port}`,
+    });
+    cleanups.push(() => closeQuietly(ws));
+    expect(await settle(ws)).toBe('error');
   });
 
   it('默认（未允许自签）时同一地址被证书校验拒绝', async () => {
@@ -78,7 +95,7 @@ describe('中继自签证书信任', () => {
   it('钉 IP 时自签开关仍然生效：SNI 用原域名，连接落到解析出的地址', async () => {
     const { port } = await startRelay();
     const ws = await openPairRelayWebSocket(`wss://localhost:${port}/v1/pair/p1?role=host`, {
-      allowSelfSigned: true,
+      selfSignedOrigin: `https://localhost:${port}`,
       resolveTarget: async () => ({
         hostname: 'localhost',
         resolved: { address: '127.0.0.1', family: 4 },
@@ -92,7 +109,7 @@ describe('中继自签证书信任', () => {
   it('自签开关不削弱其他出站请求：全局 fetch 对同一地址仍然严格校验', async () => {
     const { port } = await startRelay();
     const ws = await openPairRelayWebSocket(`wss://127.0.0.1:${port}/v1/pair/p1?role=host`, {
-      allowSelfSigned: true,
+      selfSignedOrigin: `https://127.0.0.1:${port}`,
     });
     cleanups.push(() => closeQuietly(ws));
     expect(await settle(ws)).toBe('open');
@@ -104,12 +121,12 @@ describe('中继自签证书信任', () => {
 
 describe('中继 HTTP 调用的信任', () => {
   it('未允许自签时不提供替换 fetch，调用方沿用全局实现', () => {
-    expect(relayFetch(false)).toBeUndefined();
+    expect(relayFetch(null)).toBeUndefined();
   });
 
   it('允许自签时中继上的 HTTP 调用可用，且只走中继专用 dispatcher', async () => {
     const { port } = await startRelay();
-    const fetchImpl = relayFetch(true);
+    const fetchImpl = relayFetch(`https://127.0.0.1:${port}`);
     expect(fetchImpl).toBeTypeOf('function');
     const res = await fetchImpl?.(`https://127.0.0.1:${port}/v1/pair/request`, { method: 'POST' });
     expect(res?.status).toBe(200);
@@ -117,5 +134,43 @@ describe('中继 HTTP 调用的信任', () => {
     await expect(fetch(`https://127.0.0.1:${port}/`)).rejects.toMatchObject({
       cause: { code: 'DEPTH_ZERO_SELF_SIGNED_CERT' },
     });
+  });
+
+  it('中继专用 fetch 访问别的地址时仍严格校验证书', async () => {
+    const { port } = await startRelay();
+    const fetchImpl = relayFetch(`https://localhost:${port}`);
+    await expect(
+      fetchImpl?.(`https://127.0.0.1:${port}/v1/pair/request`, { method: 'POST' })
+    ).rejects.toThrow();
+  });
+
+  it('中继重定向到别的地址时不跟随，信任不扩散', async () => {
+    const { port } = await startRelay();
+    const fetchImpl = relayFetch(`https://localhost:${port}`);
+    await expect(
+      fetchImpl?.(`https://localhost:${port}/redirect`, { method: 'POST' })
+    ).rejects.toThrow();
+  });
+});
+
+describe('自签信任的作用范围', () => {
+  it('只有用户填了自定义中继地址并打开开关时才有被信任的 origin', () => {
+    expect(
+      selfSignedRelayOrigin({ relayUrl: 'https://relay.example.com/', allowSelfSigned: true })
+    ).toBe('https://relay.example.com');
+    expect(
+      selfSignedRelayOrigin({ relayUrl: ' https://relay.example.com:8443 ', allowSelfSigned: true })
+    ).toBe('https://relay.example.com:8443');
+    expect(
+      selfSignedRelayOrigin({ relayUrl: 'https://relay.example.com', allowSelfSigned: false })
+    ).toBeNull();
+  });
+
+  it('没填自定义地址时开关不影响默认中继', () => {
+    expect(selfSignedRelayOrigin({ relayUrl: null, allowSelfSigned: true })).toBeNull();
+  });
+
+  it('坏地址不产生任何信任', () => {
+    expect(selfSignedRelayOrigin({ relayUrl: 'not a url', allowSelfSigned: true })).toBeNull();
   });
 });

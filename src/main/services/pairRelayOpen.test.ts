@@ -45,11 +45,11 @@ describe('openPairRelayWebSocket', () => {
     expect(openNamed).not.toHaveBeenCalled();
   });
 
-  it('中继允许自签时把信任决定交给域名 opener，钉 IP 时同样带上', async () => {
+  it('被信任的中继地址把信任决定交给域名 opener，钉 IP 时同样带上', async () => {
     const openNamed = vi.fn(() => ({ kind: 'named' }) as unknown as WebSocket);
     const openPinned = vi.fn(() => ({ kind: 'pinned' }) as unknown as WebSocket);
     const deps = {
-      allowSelfSigned: true,
+      selfSignedOrigin: 'https://relay.example.com',
       openNamed,
       openPinned,
     };
@@ -80,5 +80,17 @@ describe('openPairRelayWebSocket', () => {
         allowSelfSigned: true,
       }
     );
+  });
+
+  it('信任的是另一个中继地址时，这个地址不跳过证书校验', async () => {
+    const openNamed = vi.fn(() => ({ kind: 'named' }) as unknown as WebSocket);
+    await openPairRelayWebSocket('wss://enso-relay.j3.do/v1/pair/p1?role=guest', {
+      selfSignedOrigin: 'https://relay.example.com',
+      openNamed,
+      resolveTarget: async () => ({ hostname: 'enso-relay.j3.do', resolved: null, pin: false }),
+    });
+    expect(openNamed).toHaveBeenCalledWith('wss://enso-relay.j3.do/v1/pair/p1?role=guest', {
+      allowSelfSigned: false,
+    });
   });
 });
