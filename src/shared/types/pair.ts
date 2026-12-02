@@ -16,6 +16,8 @@ export interface PairStatusDevice {
 
 export interface PairStatus {
   relayUrl: string;
+  /** 该中继地址被显式允许使用自签证书（只影响这一个地址） */
+  allowSelfSigned: boolean;
   pairing: boolean;
   /** 配对中的 QR 内容 */
   inviteUri?: string;

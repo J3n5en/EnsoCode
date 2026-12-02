@@ -95,6 +95,38 @@ describe('中继地址持久化', () => {
     saveRelayUrl('https://relay.example.com');
     expect(loadDevices()).toEqual([]);
   });
+
+  it('自签开关与地址一起存，默认关闭', async () => {
+    const { loadRelaySettings, saveRelaySettings } = await store();
+    expect(loadRelaySettings()).toEqual({ relayUrl: null, allowSelfSigned: false });
+    saveRelaySettings({ relayUrl: 'https://relay.home.arpa', allowSelfSigned: true });
+    expect(loadRelaySettings()).toEqual({
+      relayUrl: 'https://relay.home.arpa',
+      allowSelfSigned: true,
+    });
+  });
+
+  it('旧文件只有地址时按未允许自签处理', async () => {
+    const { loadRelaySettings } = await store();
+    writeFileSync(
+      path.join(dir, 'phone-relay.json'),
+      JSON.stringify({ relayUrl: 'https://relay.example.com' })
+    );
+    expect(loadRelaySettings()).toEqual({
+      relayUrl: 'https://relay.example.com',
+      allowSelfSigned: false,
+    });
+  });
+
+  it('只改地址不清掉已打开的自签开关', async () => {
+    const { loadRelaySettings, saveRelaySettings, saveRelayUrl } = await store();
+    saveRelaySettings({ relayUrl: 'https://a.example.com', allowSelfSigned: true });
+    saveRelayUrl('https://b.example.com');
+    expect(loadRelaySettings()).toEqual({
+      relayUrl: 'https://b.example.com',
+      allowSelfSigned: true,
+    });
+  });
 });
 
 describe('中继 IP 缓存', () => {

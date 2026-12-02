@@ -1502,6 +1502,9 @@ export const zhTranslations: Record<string, string> = {
   'Relay server': '中继服务器',
   'The relay only forwards encrypted frames and cannot read your messages.':
     '中继只转发密文，无法读取你的消息内容。',
+  'Allow self-signed certificate': '允许自签证书',
+  'Only this relay URL skips certificate validation. Other requests keep full verification.':
+    '仅这一个中继地址跳过证书校验，其他请求继续完整校验。',
   'Global CLAUDE.md / AGENTS.md style files from local AI tools':
     '本机 AI 工具的全局 CLAUDE.md / AGENTS.md 类文件',
   'No instruction files yet': '暂无指令文件',

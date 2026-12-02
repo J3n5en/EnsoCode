@@ -2001,6 +2001,8 @@ const electronAPI = {
     status: (): Promise<PairStatus> => ipcRenderer.invoke(IPC_CHANNELS.PAIR_STATUS),
     setRelayUrl: (url: string): Promise<PairStatus> =>
       ipcRenderer.invoke(IPC_CHANNELS.PAIR_SET_RELAY, url),
+    setRelayTrust: (allowSelfSigned: boolean): Promise<PairStatus> =>
+      ipcRenderer.invoke(IPC_CHANNELS.PAIR_SET_RELAY_TRUST, allowSelfSigned),
     onStatusChanged: (callback: (status: PairStatus) => void): (() => void) => {
       const listener = (_: unknown, status: PairStatus) => callback(status);
       ipcRenderer.on(IPC_CHANNELS.PAIR_STATUS_CHANGED, listener);

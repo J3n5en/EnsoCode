@@ -31,6 +31,7 @@ import { startPairGuest, stopPairGuest } from '../main/services/pairGuest';
 import {
   getPairStatus,
   revokeDevice,
+  setRelayAllowSelfSigned,
   setRelayUrl,
   startPairHost,
   startPairing,
@@ -241,6 +242,9 @@ async function serve(web: WebConfig | null): Promise<void> {
     .whenReady()
     .finally(() => startAgentWorker());
   const relayUrl = process.env.ENSO_RELAY_URL?.trim();
+  // 无头宿主只能靠 config.toml / 环境变量控制自签开关：每次启动按它覆盖，删掉配置即恢复严格校验。
+  // 不受内置 web 影响：访客节点连接也可能走同一个中继
+  setRelayAllowSelfSigned(process.env.ENSO_RELAY_SELF_SIGNED === '1');
   if (relayUrl && !web) setRelayUrl(relayUrl);
   if (relayUrl && web) console.warn('[server] 已开启内置 web，忽略 ENSO_RELAY_URL');
   startPairHost();
