@@ -807,8 +807,10 @@ export const IPC_CHANNELS = {
   EXTENSION_PLUGINS_MARKET_SET_MIRROR: 'extension-plugins:market-set-mirror',
   /** 插件使用说明。渲染层只传 id 和来源，路径由 Main 推导或按索引拉取 */
   EXTENSION_PLUGINS_README: 'extension-plugins:readme',
-  /** 运行期：界面发起的插件调用（命令、挂件、侧栏页面、补全），算用户手势 */
+  /** 运行期：界面发起的插件调用（命令、挂件、侧栏页面、补全）；renderer.call 只有宿主核验到用户激活才算手势 */
   EXTENSION_PLUGINS_CALL: 'extension-plugins:call',
+  /** 运行期：用户在宿主绘制的确认条上点了发送，把侧栏页面的内容以 owner 身份交给秘书 */
+  EXTENSION_PLUGINS_SUBMIT_AS_OWNER: 'extension-plugins:submit-as-owner',
   /** 运行期：按插件 id + 相对路径取渲染资源，渲染层不传磁盘路径 */
   EXTENSION_PLUGINS_ASSET: 'extension-plugins:asset',
   /** Main → 发起窗口：插件读写草稿的请求；只发给发起手势的那个窗口 */

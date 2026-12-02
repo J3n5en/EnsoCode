@@ -116,7 +116,7 @@
 | `agent.observe` | 有通知型 `events` | 收到会话事件 |
 | `agent.intercept` | 有拦截型 `events` | 拦截并改写工具调用、工具结果和用户输入 |
 | `agent.inject` | 要向会话发消息 | `enso.session.inject` / `enso.session.abort` / `enso.session.answerAsk`：向会话发送消息（可带图片）、触发或中止该会话的执行。默认只能发到发起调用的会话；用户单独允许后可发到任意运行中的会话 |
-| `agent.injectTrusted` | 投递的是用户自己定的任务 | `enso.session.inject` 带 `trusted: true` 时，普通会话里不包不可信包裹，见「向会话发消息」。要和 `agent.inject` 一起声明 |
+| `agent.injectTrusted` | 投递的是用户自己定的任务 | `enso.session.inject` 带 `trusted: true` 时，普通会话里不包不可信包裹、按 owner 处理，见「向会话发消息」。秘书会话不认，照常按外部数据处理。要和 `agent.inject` 一起声明 |
 | `process.background` | `resident` 或有 `schedules` | 常驻进程、定时任务 |
 | `plugin.call` | 有 `interop.call` | 调用其他插件导出的方法 |
 | `ui.clipboard` | 要写剪贴板 | `enso.ui.clipboard.writeText` |
@@ -279,7 +279,7 @@ export async function activate(enso) {
 | `config.set(patch)` | 改本插件的配置，只能在用户手势触发的调用里用（如命令、侧栏操作）。键须在 `configuration` 里声明，值为字符串、数字、布尔或 `null`（清除）；校验与落盘同设置页，返回 `{ ok: true }`，不合法报 `INVALID_ARGS` / `PLUGIN_ERROR` |
 | `mcp.tools()` / `mcp.call(server, tool, args?)` | 见下 |
 
-每次 `register` 都返回一个取消函数。`ctx` 含 `sessionId`（可能为 `null`）、`projectRoot`（当前会话的本机项目绝对路径，没有本机项目时为 `null`）、`agent`（来自子会话时的来源，主会话和非会话调用为 `null`，见「子代理与 coworker」）、`invocationId`、`signal`（调用被取消或超时时 abort）和 `progress(text)`（只在工具调用里有效，见下）。
+每次 `register` 都返回一个取消函数。`ctx` 含 `sessionId`（可能为 `null`）、`sessionKind`（`'secretary'` 是秘书会话，`'normal'` 是普通会话，子会话随所属主会话，没有会话时为 `null`；由宿主按会话的真实类型填写，插件传的参数改不了它）、`projectRoot`（当前会话的本机项目绝对路径，没有本机项目时为 `null`）、`agent`（来自子会话时的来源，主会话和非会话调用为 `null`，见「子代理与 coworker」）、`invocationId`、`signal`（调用被取消或超时时 abort）和 `progress(text)`（只在工具调用里有效，见下）。
 
 插件进程不继承 Enso 的环境变量，只保留 `PATH`、`HOME` 等运行必需项、`HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`（含小写写法）和清单 `env` 里声明的变量。上面这些宿主接口每次调用都回到主进程校验，校验失败抛带 `code` 的错误，见文末错误码。
 
@@ -426,7 +426,8 @@ export function activate(enso) {
 
 模型侧按用户角色收到，整段包在 `<untrusted-content source="plugin:<插件 id>">…</untrusted-content>` 里。正文里的开始、结束标签会被转义，不能提前闭合，也不能伪造新的一层。插件不用自己再包。旧版插件已经把整段包成同来源的一层时，宿主不会再叠一层。
 
-- `trusted: true`：声明了 `agent.injectTrusted` 的插件，可以给普通会话发不包裹的消息，用于转达用户自己定的任务（定时任务、看板任务等）。秘书会话不认这个参数，一律包裹。没有声明这项权限时传了也不生效，照常包裹，插件日志里记一行。
+- `trusted: true`：声明了 `agent.injectTrusted` 的插件，可以给普通会话发不包裹的消息，用于转达用户自己定的任务（定时任务、看板任务等），这类消息按 owner 处理。秘书会话不认这个参数：照常包裹，标 `role="external"`，主人打开「外部消息必须确认」时，其中的派发、推送等动作要先问主人。没有声明这项权限时传了也不生效，照常包裹，插件日志里记一行。
+- 秘书会话里的 `role="owner"` 只有两个来源：`sender` 经秘书联系方式里绑定的主人核验通过；或者用户在宿主确认条上亲手点了发送（侧栏页面的 `enso.submitAsOwner`，标 `via="ui"`）。插件不能自己设 `via`。
 - 过渡：`enso.scheduler`、`enso.kanban`、`enso.bridge` 三个从市场安装的旧版本，没有声明这项权限时也按 `trusted` 处理。它们发了声明这项权限的新版以后，宿主会删掉这条过渡。
 
 - `sessionId` 缺省取当前调用所属的会话，都没有则返回 `NO_SESSION`。目标会话当前未运行时，宿主会尝试拉起并恢复该会话再投递；拉起失败或超时仍返回 `INJECT_FAILED`。
@@ -529,7 +530,7 @@ export function activate(enso) {
 
 ### 草稿
 
-`main.mjs` 里只能在用户操作触发的调用里使用：点了渲染模块里的按钮、选了补全、或在侧栏页面里发起的调用。这类调用自带 30 秒的手势，超时后拒绝。Agent 工具里没有手势，不能改草稿。耗时可能超过 30 秒的操作，让后端只返回文本，由渲染模块用自己的 `enso.composer` 写回（见 `ui.js`）。
+`main.mjs` 里只能在用户操作触发的调用里使用：运行命令、选了补全，或者用户刚点击、按键后由渲染模块、侧栏页面发起的调用。渲染模块和侧栏页面的调用只有宿主核验到用户激活（浏览器的 `navigator.userActivation`，点击或按键后几秒内有效）时才算手势，页面脚本自己在定时器、加载时或合成事件里发的调用不算。这类调用自带 30 秒的手势，超时后拒绝。Agent 工具里没有手势，不能改草稿。耗时可能超过 30 秒的操作，让后端只返回文本，由渲染模块用自己的 `enso.composer` 写回（见 `ui.js`）。
 
 - `readDraft()` 返回 `{ text, hasReferences, generation, rev }`。`text` 只含纯文本，文件和会话引用会被跳过。
 - `insertText({ text })` 把文字插到光标处，返回新的 `{ rev }`。
@@ -605,8 +606,9 @@ export function onLoad(enso) {
 - `enso.onTheme(listener)`：主题变化时调用 `listener(theme)`，返回取消订阅的函数。打开页面时不会立刻回调，当前值读 `enso.theme`。
 - `enso.on(name, listener)`：主进程 `enso.ui.view.emit` 的同名事件到达时调用 `listener(data)`，返回取消订阅的函数。只发给本插件自己的侧栏页面。
 - `enso.call(method, args)`：调用本插件 `renderer.handle` 注册的方法，返回 Promise。
+- `enso.submitAsOwner({ formId?, summary, payload? })`：以 owner 身份把内容交给秘书，见下文「提交给秘书」。
 - `enso.storage.get(key)` / `set(key, value)` / `remove(key)`：页面状态，关闭重开后仍在。值按字符串保存。页面里的 `localStorage` 是另一份包装，方法名是标准的 `getItem` / `setItem` / `removeItem` / `clear`，读写同一份数据。读取是同步的（打开页面时的快照加本页写入），写入异步保存。每个插件合计不超过 1MB，卸载时删除。
-- `enso.session`：`{ sessionId, projectId }`，页面当前对应的会话；没有当前会话时为 `null`。
+- `enso.session`：`{ sessionId, projectId, kind }`，页面当前对应的会话；没有当前会话时为 `null`。`kind` 为 `'secretary'`（秘书会话）或 `'normal'`（普通会话），由宿主按会话所在项目的真实类型填写；对象是冻结的，页面改不了，窗口里伪造的推送也不认。要判断该用 `enso.submitAsOwner` 还是 `enso.call` + `session.inject`，看它即可，不需要 `session.readAll`。插件后端的处理函数看 `ctx.sessionKind`，取值相同。
 - `enso.onSession(listener)`：当前会话变化时调用 `listener(session)`，返回取消订阅的函数。只有全局页面会变。
 
 iframe 只有 `allow-scripts`，没有 `allow-modals`，`alert`、`confirm`、`prompt` 都不可用。
@@ -620,7 +622,24 @@ iframe 只有 `allow-scripts`，没有 `allow-modals`，`alert`、`confirm`、`p
 </script>
 ```
 
-从侧栏页面发起的调用算用户操作，所以在这里可以改草稿。页面不能直接发系统通知，需要的话在 `main.mjs` 的处理函数里调 `enso.ui.notify`。
+用户点击或按键后从侧栏页面发起的调用算用户操作，所以在按钮的点击处理里可以改草稿。页面不能直接发系统通知，需要的话在 `main.mjs` 的处理函数里调 `enso.ui.notify`。
+
+### 提交给秘书
+
+`enso.session.inject` 投到秘书会话的消息一律按外部数据处理，`trusted` 也不例外。页面里要以主人身份交给秘书，用 `enso.submitAsOwner({ formId?, summary, payload? })`：
+
+- 宿主在插件页面外面、自己的界面上画一条确认条「提交给秘书：summary ［发送］［取消］」，可以展开查看 `payload`。页面碰不到这块界面，脚本模拟的点击不算数，只有用户亲手点「发送」才会投递。
+- 投递正文带确认条原文、`formId` 和 `payload` 的 JSON，包在 `<untrusted-content source="plugin:<插件 id>" role="owner" via="ui">` 里，秘书按主人指令处理，也能核对数据和摘要是否一致。
+- 只在秘书会话里可用，且插件需要 `ui.view`、在该秘书勾选的插件里。`summary` 1–200 字；`payload` 须可 JSON 序列化，序列化后不超过 32K 字符；每个插件每分钟最多 5 次。不满足时 Promise reject。
+- 返回 `{ sent: true }`；用户点取消、切走会话时返回 `{ sent: false }`。同一页面同时只能有一条在等确认。
+
+```js
+const { sent } = await window.enso.submitAsOwner({
+  formId: 'weekly',
+  summary: '发本周周报',
+  payload: { items },
+});
+```
 
 ### 通知
 
@@ -690,7 +709,7 @@ const { status } = await enso.ui.notify('构建完成', 'main 分支 #128 通过
 - `icon`：插件内的图片（svg / png / jpg / webp），缺省用插件的 `icon`。
 - `entry`：插件内的 `.html` 页面。
 
-页面和侧栏页面跑在同一种沙箱 iframe 里，`window.enso` 的能力都一样，没有额外的接口。设置页不对应任何会话，`enso.session` 是 `null`。和侧栏页面一样，从这里发起的调用算用户操作。
+页面和侧栏页面跑在同一种沙箱 iframe 里，`window.enso` 的能力都一样，没有额外的接口。设置页不对应任何会话，`enso.session` 是 `null`，`enso.submitAsOwner` 也因此不可用。和侧栏页面一样，用户点击或按键后从这里发起的调用算用户操作。
 
 清单同时声明了 `configuration` 时，页面上方是宿主生成的配置表单，下方是插件的页面。插件停用或卸载后，入口跟着消失，打开中的页面回到插件列表；插件更新或重装后，打开中的页面按新版本重新加载。
 

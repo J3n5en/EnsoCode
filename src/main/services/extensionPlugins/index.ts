@@ -10,7 +10,7 @@ import {
   utilityProcess,
 } from '@platform';
 import type { ExtensionPluginManifest } from '@shared/extensionPlugins/manifest';
-import type { PluginHostCapabilities } from '@shared/extensionPlugins/protocol';
+import type { PluginHostCapabilities, PluginSessionKind } from '@shared/extensionPlugins/protocol';
 import { isHeadlessRun } from '@shared/headlessRun';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { readSettings } from '../../ipc/settings';
@@ -52,6 +52,20 @@ export function setPluginContactBridge(bridge: PluginContactBridge | null): void
 
 export function setPluginOwnerBindingsProbe(probe: (() => OwnerBindings) | null): void {
   ownerBindingsProbe = probe;
+}
+
+let sessionKindProbe: ((sessionId: string) => PluginSessionKind) | null = null;
+
+/** 会话类型由持有会话权威记录的 agent IPC 注入；没接上时一律按普通会话 */
+export function setPluginSessionKindProbe(
+  probe: ((sessionId: string) => PluginSessionKind) | null
+): void {
+  sessionKindProbe = probe;
+}
+
+/** 插件调用上下文里的会话类型；子会话由调用方先换成所属主会话 id */
+export function pluginSessionKind(sessionId: string): PluginSessionKind {
+  return sessionKindProbe?.(sessionId) ?? 'normal';
 }
 
 /** 秘书把 GitHub 轮询静音记进 audit.jsonl。没接上时插件服务改记插件日志 */
@@ -286,6 +300,7 @@ export function getExtensionPlugins(): ExtensionPluginService {
     sourceEnv: process.env,
     capabilities,
     sessionBridge: () => sessionBridge,
+    sessionKind: pluginSessionKind,
     fork: (modulePath, args, options) => utilityProcess.fork(modulePath, args, options),
     // 开发时插件 stdout 也照常出现在终端；打包后只进日志
     mirrorPluginOutput: !app.isPackaged,

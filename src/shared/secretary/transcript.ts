@@ -1,4 +1,8 @@
-import type { PluginInjectOrigin, PluginInjectSender } from '../extensionPlugins/protocol';
+import type {
+  PluginInjectOrigin,
+  PluginInjectSender,
+  PluginInjectVia,
+} from '../extensionPlugins/protocol';
 import type { ProjectedMessage } from '../types/agent';
 
 /** 单条正文上限：秘书只需要判断"最后说了什么"，细节让用户自己打开会话看 */
@@ -89,7 +93,7 @@ function senderOpenTag(
 export function wrapPluginDelivery(
   pluginId: string,
   text: string,
-  meta?: { sender?: PluginInjectSender; role?: PluginInjectOrigin }
+  meta?: { sender?: PluginInjectSender; role?: PluginInjectOrigin; via?: PluginInjectVia }
 ): string {
   const source = `plugin:${pluginId}`;
   const head = `<untrusted-content source="${source}">`;
@@ -98,7 +102,7 @@ export function wrapPluginDelivery(
   const open = meta?.sender
     ? senderOpenTag(source, meta.sender, role ?? 'external')
     : role
-      ? `<untrusted-content source="${source}" role="${role}">`
+      ? `<untrusted-content source="${source}" role="${role}"${meta?.via ? ` via="${meta.via}"` : ''}>`
       : head;
   // 只认旧插件的裸包裹头，或与宿主这次判定完全相同的头；自带别的 role/sender 一律当正文转义
   const own = [head, open].find((tag) => text.startsWith(tag) && text.endsWith(tail));

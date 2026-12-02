@@ -102,6 +102,7 @@ const ui = (pluginId: string, method: string, payload: Record<string, unknown>) 
     sessionId: 'c1',
     projectRoot: null,
     origin: 1,
+    gesture: true,
   });
 
 async function loadUi(
@@ -195,6 +196,31 @@ describe('示例插件', () => {
     expect(await ui(id, 'renderer.call', { method: 'remove', args: { id: added[0]?.id } })).toEqual(
       []
     );
+  });
+
+  it('侧栏页面的调用只有宿主核验到用户激活才算手势，页面脚本自己发的不算', async () => {
+    const id = await installExample('notes');
+    const added = (await ui(id, 'renderer.call', {
+      method: 'add',
+      args: { text: 'hello' },
+    })) as { id: string }[];
+    const insert = (gesture?: boolean) =>
+      service.callUi({
+        pluginId: id,
+        method: 'renderer.call',
+        payload: { method: 'insert', args: { id: added[0]?.id } },
+        sessionId: 'c1',
+        projectRoot: null,
+        origin: 1,
+        ...(gesture === undefined ? {} : { gesture }),
+      });
+    await expect(insert()).rejects.toThrow(/用户操作/);
+    await expect(insert(false)).rejects.toThrow(/用户操作/);
+    expect(composer).not.toHaveBeenCalled();
+    await insert(true);
+    expect(composer).toHaveBeenLastCalledWith({ sessionId: 'c1', origin: 1 }, 'insertText', {
+      text: 'hello',
+    });
   });
 
   it('github-repo：只经白名单域名取数据', async () => {

@@ -54,6 +54,8 @@ import {
   type PluginHostCapabilities,
   type PluginInjectImage,
   type PluginInjectSender,
+  type PluginInjectVia,
+  type PluginSessionKind,
   type PluginToolResult,
   pluginFailureLogLevel,
 } from '@shared/extensionPlugins/protocol';
@@ -123,6 +125,7 @@ import { applyPluginAction, type PluginAction, type PluginRecord } from './lifec
 import { PluginLogger } from './log';
 import { type PluginLogSource, PluginLogTail, sourcedMessage } from './logTail';
 import { marketIconUrl, type PluginMarket } from './market';
+import { OwnerSubmitLimiter, type OwnerSubmitRequest, ownerSubmitText } from './ownerSubmit';
 import { type PluginLogLevel, PluginProcess, pluginError } from './process';
 import { type ReadmeResult, readPackageReadme } from './readme';
 import {
@@ -210,6 +213,8 @@ export interface PluginSessionBridge {
       permissions: ExtensionPluginManifest['permissions'];
       source?: PluginInstallSource;
       sender?: PluginInjectSender;
+      /** 宿主确认条签发；只有 submitAsOwner 会带 */
+      via?: PluginInjectVia;
     }
   ):
     | {
@@ -248,6 +253,8 @@ export interface ExtensionPluginServiceOptions {
   sourceEnv?: NodeJS.ProcessEnv;
   capabilities?: PluginHostCapabilities;
   sessionBridge?: () => PluginSessionBridge | null;
+  /** 会话的真实类型；子会话传进来的是所属主会话 id */
+  sessionKind?: (sessionId: string) => PluginSessionKind;
   fork(modulePath: string, args: string[], options: WorkerForkOptions): WorkerProcess;
   gate: Omit<GateDeps, 'manifest' | 'config' | 'setConfig'>;
   market?: PluginMarket;
@@ -350,6 +357,7 @@ export class ExtensionPluginService {
     string,
     { stamps: number[]; failures: number; openUntil: number }
   >();
+  private readonly ownerSubmits = new OwnerSubmitLimiter();
   private readonly listeners = new Set<() => void>();
   private readonly noticeListeners = new Set<(notice: ExtensionPluginNotice) => void>();
   private readonly injectDeniedNotified = new Set<string>();
@@ -2045,7 +2053,10 @@ export class ExtensionPluginService {
     };
   }
 
-  /** 界面发起的调用（命令、挂件、侧栏页面、补全）：算用户手势 */
+  /**
+   * 界面发起的调用（命令、挂件、侧栏页面、补全）。命令与补全由宿主界面发起，算用户手势；
+   * renderer.call 来自插件代码（侧栏页面经端口转发、挂件模块），只有宿主核验到用户激活才算
+   */
   async callUi(input: {
     pluginId: string;
     method: UiCallMethod;
@@ -2056,6 +2067,8 @@ export class ExtensionPluginService {
     origin?: number | null;
     /** 来自远端窗口：不能动宿主桌面（剪贴板、外链） */
     remote?: boolean;
+    /** 宿主在转发 renderer.call 时核验到的用户激活（navigator.userActivation） */
+    gesture?: boolean;
   }): Promise<unknown> {
     const manifest = this.enabledManifest(input.pluginId);
     if (!manifest) throw pluginError('PLUGIN_DISABLED', '插件未启用');
@@ -2074,7 +2087,7 @@ export class ExtensionPluginService {
       const value = await this.invoke(input.pluginId, input.method, input.payload, {
         sessionId: input.sessionId,
         projectRoot: input.projectRoot,
-        gesture: true,
+        gesture: input.method === 'renderer.call' ? input.gesture === true : true,
         origin: input.origin ?? null,
         remote: input.remote === true,
         timeoutMs: uiCallTimeout(manifest, input.method, input.payload),
@@ -2374,6 +2387,13 @@ export class ExtensionPluginService {
       return await proc.call(method, payload, {
         invocationId,
         sessionId: ctx.sessionId,
+        ...(ctx.sessionId
+          ? {
+              sessionKind:
+                this.options.sessionKind?.(ctx.sessionId.split('::')[0] ?? ctx.sessionId) ??
+                'normal',
+            }
+          : {}),
         projectRoot: ctx.projectRoot,
         ...(ctx.agent ? { agent: ctx.agent } : {}),
         timeoutMs: ctx.timeoutMs,
@@ -2601,9 +2621,47 @@ export class ExtensionPluginService {
     });
   }
 
+  /**
+   * 侧栏页面经宿主确认条提交、用户在宿主 DOM 里亲手点了发送。只投给秘书会话，
+   * 且插件在该秘书的勾选列表里；来源由宿主签发为 owner（via=ui），插件没有别的途径设置。
+   * secretaryPluginIds 为 null 表示目标不是秘书会话
+   */
+  submitAsOwner(
+    input: OwnerSubmitRequest,
+    secretaryPluginIds: readonly string[] | null
+  ): SessionAttempt {
+    const manifest = this.enabledManifest(input.pluginId);
+    if (!manifest?.permissions.includes('ui.view'))
+      return { ok: false, error: '插件未启用或没有侧栏页面' };
+    if (!secretaryPluginIds) return { ok: false, error: '只能提交给秘书会话' };
+    if (!secretaryPluginIds.includes(input.pluginId))
+      return { ok: false, error: '秘书没有勾选这个插件' };
+    if (!this.ownerSubmits.admit(input.pluginId))
+      return { ok: false, error: '提交过于频繁，稍后再试' };
+    const sent = this.injectMessage(
+      input.pluginId,
+      {
+        sessionId: input.sessionId,
+        text: ownerSubmitText({ pluginName: manifest.name, ...input }),
+        images: [],
+        deliverAs: 'followUp',
+        triggerTurn: true,
+        trusted: false,
+      },
+      'ui'
+    );
+    this.appendLog(
+      input.pluginId,
+      sent.ok ? 'info' : 'warn',
+      `submitAsOwner ${sent.ok ? '已投递' : `失败：${sent.error}`}${input.formId ? ` form=${input.formId}` : ''}`
+    );
+    return sent;
+  }
+
   private injectMessage(
     pluginId: string,
-    input: Parameters<NonNullable<GateDeps['inject']>>[1]
+    input: Parameters<NonNullable<GateDeps['inject']>>[1],
+    via?: PluginInjectVia
   ): SessionAttempt {
     const manifest = this.enabledManifest(pluginId) ?? this.gateManifests.get(pluginId);
     const bridge = this.options.sessionBridge?.() ?? null;
@@ -2634,6 +2692,7 @@ export class ExtensionPluginService {
       permissions: manifest.permissions,
       ...(source ? { source } : {}),
       ...(input.sender ? { sender: input.sender } : {}),
+      ...(via ? { via } : {}),
     };
     if (!input.claimKey) {
       const result = bridge.inject(input.sessionId, message);

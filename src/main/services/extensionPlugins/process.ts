@@ -7,6 +7,7 @@ import type {
   PluginHostApi,
   PluginLogLevel,
   PluginRegistrations,
+  PluginSessionKind,
 } from '@shared/extensionPlugins/protocol';
 import { PLUGIN_HOST_APIS } from '@shared/extensionPlugins/protocol';
 import type { WorkerForkOptions, WorkerProcess } from '../../platform/types';
@@ -98,6 +99,7 @@ export class PluginProcess {
     options: {
       invocationId: string;
       sessionId: string | null;
+      sessionKind?: PluginSessionKind;
       projectRoot: string | null;
       agent?: PluginAgentSource;
       timeoutMs: number;
@@ -122,6 +124,7 @@ export class PluginProcess {
         payload,
         invocationId: options.invocationId,
         sessionId: options.sessionId,
+        ...(options.sessionKind ? { sessionKind: options.sessionKind } : {}),
         projectRoot: options.projectRoot,
         ...(options.agent ? { agent: options.agent } : {}),
       });

@@ -2514,6 +2514,7 @@ export function registerPluginSessionBridge(
         permissions,
         source,
         sender,
+        via,
         ...rest
       } = message;
       const decision = prepare?.(sessionId, {
@@ -2523,6 +2524,7 @@ export function registerPluginSessionBridge(
         permissions,
         source,
         sender,
+        ...(via ? { via } : {}),
       });
       const text = decision?.text ?? rawText;
       if (text.length > PLUGIN_INJECT_WIRE_MAX_CHARS) return { ok: false, error: '注入文本过长' };

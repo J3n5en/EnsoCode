@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { useSessionsStore } from '@/stores/sessions';
+import { useSettingsStore } from '@/stores/settings';
 import { inlinePluginViewHtml } from './inlineAssets';
+import { OwnerSubmitBar } from './OwnerSubmitBar';
 import {
   createViewBridge,
   decodeUtf8Base64,
@@ -9,9 +11,13 @@ import {
   pluginViewSource,
   shouldDeliverViewEvent,
   usePluginViews,
+  type ViewOwnerSubmit,
+  type ViewReply,
   viewEventPush,
   viewFileEdit,
   viewFilePush,
+  viewOwnerSubmit,
+  viewSessionKind,
   viewSessionPush,
   viewStoragePatch,
   viewThemePush,
@@ -63,6 +69,9 @@ export interface PluginFrameFile {
   onEdit(text: string): void;
 }
 
+/** 页面发来、还没回复的 submitAsOwner；会话在发起时钉住，切走就当取消 */
+type PendingOwnerSubmit = ViewOwnerSubmit & { sessionId: string; reply(reply: ViewReply): void };
+
 /** 跑插件页面的沙箱 iframe；带 file 时是文件查看器，页面经 enso.file 读写当前文件 */
 export function PluginFrame({
   pluginId,
@@ -86,11 +95,55 @@ export function PluginFrame({
   );
   const projectRef = useRef(projectId);
   projectRef.current = projectId;
+  const sessionKind = useSettingsStore((s) => viewSessionKind(s.projects, projectId));
+  const kindRef = useRef(sessionKind);
+  kindRef.current = sessionKind;
   const fileRef = useRef(file);
   fileRef.current = file;
   const channelRef = useRef<MessageChannel | null>(null);
   /** 查看器自己提交的内容，回推时跳过，避免把它刚写的又推回去 */
   const echoRef = useRef<string | null>(null);
+  const submitRef = useRef<PendingOwnerSubmit | null>(null);
+  const [submitBar, setSubmitBar] = useState<{
+    summary: string;
+    payloadJson: string;
+    busy: boolean;
+    error: string | null;
+  } | null>(null);
+
+  /** 关掉确认条；还在等回复的页面收到 { sent } */
+  const closeSubmit = (sent: boolean) => {
+    const pending = submitRef.current;
+    submitRef.current = null;
+    pending?.reply({ id: pending.id, ok: true, value: { sent } });
+    setSubmitBar(null);
+  };
+
+  const sendSubmit = async () => {
+    const pending = submitRef.current;
+    if (!pending) return;
+    setSubmitBar((bar) => bar && { ...bar, busy: true });
+    const res = await window.electronAPI.extensionPlugins
+      .submitAsOwner({
+        pluginId,
+        sessionId: pending.sessionId,
+        summary: pending.summary,
+        payload: pending.payload,
+        ...(pending.formId ? { formId: pending.formId } : {}),
+      })
+      .catch((error: unknown) => ({
+        ok: false as const,
+        error: error instanceof Error ? error.message : String(error),
+      }));
+    if (submitRef.current !== pending) return;
+    if (res.ok) {
+      closeSubmit(true);
+      return;
+    }
+    submitRef.current = null;
+    pending.reply({ id: pending.id, ok: false, error: res.error });
+    setSubmitBar((bar) => bar && { ...bar, busy: false, error: res.error });
+  };
 
   useEffect(() => {
     const frame = frameRef.current;
@@ -132,12 +185,13 @@ export function PluginFrame({
         /* 端口已关闭 */
       }
     });
-    const handle = createViewBridge(async (method, args) => {
+    const handle = createViewBridge(async (method, args, gesture) => {
       const res = await window.electronAPI.extensionPlugins.call({
         pluginId,
         method: 'renderer.call',
         payload: { method, args },
         sessionId: sessionRef.current,
+        gesture,
       });
       if (!res.ok) throw new Error(res.error);
       return res.value;
@@ -160,6 +214,27 @@ export function PluginFrame({
         if (edit !== null) {
           echoRef.current = edit;
           fileRef.current?.onEdit(edit);
+          return;
+        }
+        const submit = viewOwnerSubmit(event.data);
+        if (submit) {
+          const reply = (value: ViewReply) => {
+            if (!disposed && channel === current) current.port1.postMessage(value);
+          };
+          const sessionId = sessionRef.current;
+          if ('error' in submit) reply({ id: submit.id, ok: false, error: submit.error });
+          else if (!sessionId) reply({ id: submit.id, ok: false, error: '当前没有会话' });
+          else if (submitRef.current)
+            reply({ id: submit.id, ok: false, error: '已有一条提交在等你确认' });
+          else {
+            submitRef.current = { ...submit, sessionId, reply };
+            setSubmitBar({
+              summary: submit.summary,
+              payloadJson: submit.payloadJson,
+              busy: false,
+              error: null,
+            });
+          }
           return;
         }
         void handle(event.data).then((reply) => {
@@ -187,7 +262,7 @@ export function PluginFrame({
           html,
           theme: documentTheme(),
           storage: state.ok ? state.state : {},
-          session: viewSessionPush(sessionRef.current, projectRef.current),
+          session: viewSessionPush(sessionRef.current, projectRef.current, kindRef.current),
           ...(doc ? { file: { rel: doc.rel, text: doc.text } } : {}),
         },
         '*',
@@ -203,18 +278,26 @@ export function PluginFrame({
       window.removeEventListener('message', onReady);
       channel?.port1.close();
       channelRef.current = null;
+      submitRef.current = null;
+      setSubmitBar(null);
       frame.removeAttribute('src');
     };
   }, [pluginId, entry, embed]);
 
   // 全局页面跨会话常驻：当前会话变了告诉页面，不重载
   useEffect(() => {
+    if (submitRef.current && submitRef.current.sessionId !== sessionId) {
+      const pending = submitRef.current;
+      submitRef.current = null;
+      pending.reply({ id: pending.id, ok: true, value: { sent: false } });
+      setSubmitBar(null);
+    }
     try {
-      channelRef.current?.port1.postMessage(viewSessionPush(sessionId, projectId));
+      channelRef.current?.port1.postMessage(viewSessionPush(sessionId, projectId, sessionKind));
     } catch {
       /* 端口已关闭 */
     }
-  }, [sessionId, projectId]);
+  }, [sessionId, projectId, sessionKind]);
 
   const fileRel = file?.rel;
   const fileText = file?.text;
@@ -234,6 +317,13 @@ export function PluginFrame({
   return (
     <div className="flex h-full min-h-0 flex-col">
       {error && <div className="shrink-0 px-3 py-2 text-xs text-destructive">{error}</div>}
+      {submitBar && (
+        <OwnerSubmitBar
+          {...submitBar}
+          onSend={() => void sendSubmit()}
+          onCancel={() => closeSubmit(false)}
+        />
+      )}
       <iframe
         ref={frameRef}
         title={title}

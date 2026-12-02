@@ -2,10 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   createViewBridge,
   decodeUtf8Base64,
+  hostUserActivation,
   shouldDeliverViewEvent,
   viewEventPush,
   viewFileEdit,
   viewFilePush,
+  viewOwnerSubmit,
+  viewSessionKind,
+  viewSessionPush,
   viewStoragePatch,
   viewThemeNotice,
   viewThemePush,
@@ -20,7 +24,66 @@ describe('侧栏页面桥', () => {
       ok: true,
       value: { n: 1 },
     });
-    expect(call).toHaveBeenCalledWith('stats', { a: 1 });
+    expect(call).toHaveBeenCalledWith('stats', { a: 1 }, false);
+  });
+
+  it('只有宿主核验到用户激活时才把这次调用标成手势', async () => {
+    const call = vi.fn(async (_method: string, _args: unknown, _gesture: boolean) => null);
+    let active = false;
+    const handle = createViewBridge(call, () => active);
+    await handle({ id: 1, method: 'send', args: null });
+    active = true;
+    await handle({ id: 2, method: 'send', args: null });
+    expect(call.mock.calls.map((args) => args[2])).toEqual([false, true]);
+  });
+
+  it('宿主页面没有 userActivation 时不算手势', () => {
+    vi.stubGlobal('navigator', {});
+    expect(hostUserActivation()).toBe(false);
+    vi.stubGlobal('navigator', { userActivation: { isActive: true } });
+    expect(hostUserActivation()).toBe(true);
+    vi.unstubAllGlobals();
+  });
+
+  describe('submitAsOwner 请求', () => {
+    const base = { type: 'enso-owner-submit', id: 7, summary: ' 发周报 ', payload: { a: 1 } };
+
+    it('合法请求带回给确认条显示的 JSON', () => {
+      expect(viewOwnerSubmit({ ...base, formId: 'weekly' })).toEqual({
+        id: 7,
+        formId: 'weekly',
+        summary: '发周报',
+        payload: { a: 1 },
+        payloadJson: '{"a":1}',
+      });
+      expect(viewOwnerSubmit({ ...base, payload: undefined })).toMatchObject({
+        payload: null,
+        payloadJson: 'null',
+      });
+    });
+
+    it('不是提交消息、没有 id 时返回 null，交给别的分支', () => {
+      expect(viewOwnerSubmit({ id: 1, method: 'send' })).toBeNull();
+      expect(viewOwnerSubmit({ ...base, id: undefined })).toBeNull();
+      expect(viewOwnerSubmit(null)).toBeNull();
+    });
+
+    it('空摘要、超长摘要、超大或不能序列化的 payload 直接拒绝，不弹确认条', () => {
+      const circular: Record<string, unknown> = {};
+      circular.self = circular;
+      for (const bad of [
+        { ...base, summary: '   ' },
+        { ...base, summary: 'x'.repeat(201) },
+        { ...base, formId: 3 },
+        { ...base, payload: 'x'.repeat(32 * 1024) },
+        { ...base, payload: circular },
+        { ...base, payload: 1n },
+      ])
+        expect(viewOwnerSubmit(bad)).toMatchObject({ id: 7, error: expect.any(String) });
+      expect(viewOwnerSubmit({ ...base, payload: 'x'.repeat(32 * 1024 - 2) })).toMatchObject({
+        summary: '发周报',
+      });
+    });
   });
 
   it('调用失败时回错误文本', async () => {
@@ -103,5 +166,27 @@ describe('侧栏页面桥', () => {
     expect(viewFileEdit({ type: 'enso-file-edit', text: 1 })).toBeNull();
     expect(viewFileEdit({ type: 'enso-storage', patch: {} })).toBeNull();
     expect(viewFileEdit(null)).toBeNull();
+  });
+});
+
+describe('会话类型', () => {
+  const projects = [{ id: 'sp', kind: 'secretary' }, { id: 'p1', kind: 'normal' }, { id: 'p2' }];
+
+  it('看会话所在项目：秘书项目是 secretary，其余是 normal', () => {
+    expect(viewSessionKind(projects, 'sp')).toBe('secretary');
+    expect(viewSessionKind(projects, 'p1')).toBe('normal');
+    expect(viewSessionKind(projects, 'p2')).toBe('normal');
+    expect(viewSessionKind(projects, 'missing')).toBe('normal');
+    expect(viewSessionKind(projects, null)).toBe('normal');
+  });
+
+  it('推给页面的会话带 kind；没有会话时 kind 为 null', () => {
+    expect(viewSessionPush('s1', 'sp', 'secretary')).toEqual({
+      type: 'enso-view-session',
+      sessionId: 's1',
+      projectId: 'sp',
+      kind: 'secretary',
+    });
+    expect(viewSessionPush(null, null, 'secretary').kind).toBeNull();
   });
 });

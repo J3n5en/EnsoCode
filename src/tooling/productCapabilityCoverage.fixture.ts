@@ -1312,6 +1312,9 @@ export const IPC_PRODUCT_COVERAGE = {
   EXTENSION_PLUGINS_README: excluded('Enso 插件使用说明。渲染层只传插件 id 和来源。'),
   EXTENSION_PLUGINS_RESTAGE: excluded('Enso 插件从记录的安装来源重新暂存，渲染层只传 id。'),
   EXTENSION_PLUGINS_CALL: excluded('Enso 插件运行期调用：命令、挂件、侧栏页面与补全。'),
+  EXTENSION_PLUGINS_SUBMIT_AS_OWNER: excluded(
+    'Enso 插件侧栏页面经宿主确认条、用户亲手点击后以 owner 身份提交给秘书。'
+  ),
   EXTENSION_PLUGINS_ASSET: excluded('Enso 插件渲染资源读取：只收插件 id 与相对路径。'),
   EXTENSION_PLUGINS_DRAFT_REQUEST: excluded('Enso 插件草稿请求：Main 推给发起手势的窗口。'),
   EXTENSION_PLUGINS_VIEW_EVENT: excluded('Enso 插件侧栏事件：Main 推给已打开的侧栏页面。'),

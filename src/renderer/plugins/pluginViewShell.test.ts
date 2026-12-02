@@ -157,7 +157,11 @@ describe('壳页面', () => {
 
 function bootShell(
   file?: { rel: string; text: string },
-  session?: { sessionId: string | null; projectId: string | null }
+  session?: {
+    sessionId: string | null;
+    projectId: string | null;
+    kind?: 'normal' | 'secretary';
+  }
 ) {
   const html = readFileSync(new URL('../public/plugin-view.html', import.meta.url), 'utf8');
   const script = html.match(/id="enso-view-bridge">([\s\S]*?)<\/script>/)?.[1];
@@ -214,7 +218,15 @@ function bootShell(
         html: '<p>notes</p>',
         storage: {},
         ...(file ? { file } : {}),
-        ...(session ? { session: viewSessionPush(session.sessionId, session.projectId) } : {}),
+        ...(session
+          ? {
+              session: viewSessionPush(
+                session.sessionId,
+                session.projectId,
+                session.kind ?? 'normal'
+              ),
+            }
+          : {}),
       },
       ports: [port],
     });
@@ -233,20 +245,32 @@ function bootShell(
     pushFile(rel: string, text: string) {
       portHandler?.({ data: { type: 'enso-file', rel, text } });
     },
-    pushSession(sessionId: string | null, projectId: string | null) {
-      portHandler?.({ data: viewSessionPush(sessionId, projectId) });
+    pushSession(
+      sessionId: string | null,
+      projectId: string | null,
+      kind: 'normal' | 'secretary' = 'normal'
+    ) {
+      portHandler?.({ data: viewSessionPush(sessionId, projectId, kind) });
+    },
+    /** 模拟谁都能往页面窗口 postMessage 的伪造推送 */
+    forgeWindowMessage(data: unknown) {
+      for (const listener of listeners.get('message') ?? []) listener({ source: window, data });
+    },
+    pushReply(reply: unknown) {
+      portHandler?.({ data: reply });
     },
   };
 }
 
 interface ShellEnso {
   theme: string;
-  session: null | { sessionId: string | null; projectId: string | null };
+  session: null | { sessionId: string | null; projectId: string | null; kind: string };
   onSession(
     listener: (session: { sessionId: string | null; projectId: string | null }) => void
   ): () => void;
   onTheme(listener: (theme: string) => void): () => void;
   on(name: string, listener: (data: unknown) => void): () => void;
+  submitAsOwner(input: unknown): Promise<{ sent: boolean }>;
   file: null | {
     rel: string;
     text: string;
@@ -255,10 +279,38 @@ interface ShellEnso {
   };
 }
 
+describe('enso.submitAsOwner', () => {
+  it('只把请求交给宿主，等宿主确认条回话才结束；页面自己拿不到发送结果', async () => {
+    const shell = bootShell();
+    let settled: unknown = 'pending';
+    const result = shell.enso.submitAsOwner({
+      formId: 'weekly',
+      summary: '发周报',
+      payload: { items: [1, 2] },
+    });
+    void result.then((value) => {
+      settled = value;
+    });
+    expect(shell.posted).toEqual([
+      {
+        type: 'enso-owner-submit',
+        id: 1,
+        formId: 'weekly',
+        summary: '发周报',
+        payload: { items: [1, 2] },
+      },
+    ]);
+    await Promise.resolve();
+    expect(settled).toBe('pending');
+    shell.pushReply({ id: 1, ok: true, value: { sent: false } });
+    await expect(result).resolves.toEqual({ sent: false });
+  });
+});
+
 describe('当前会话', () => {
   it('初始化带会话；全局页面换会话时收到推送，不变不回调', () => {
     const shell = bootShell(undefined, { sessionId: 's1', projectId: 'p1' });
-    expect(shell.enso.session).toEqual({ sessionId: 's1', projectId: 'p1' });
+    expect(shell.enso.session).toEqual({ sessionId: 's1', projectId: 'p1', kind: 'normal' });
     const seen: unknown[] = [];
     const off = shell.enso.onSession((next) => seen.push(next));
     shell.enso.onSession(() => {
@@ -267,8 +319,8 @@ describe('当前会话', () => {
     shell.pushSession('s1', 'p1');
     expect(seen).toEqual([]);
     shell.pushSession('s2', 'p2');
-    expect(seen).toEqual([{ sessionId: 's2', projectId: 'p2' }]);
-    expect(shell.enso.session).toEqual({ sessionId: 's2', projectId: 'p2' });
+    expect(seen).toEqual([{ sessionId: 's2', projectId: 'p2', kind: 'normal' }]);
+    expect(shell.enso.session).toEqual({ sessionId: 's2', projectId: 'p2', kind: 'normal' });
     shell.pushSession(null, null);
     expect(shell.enso.session).toBeNull();
     off();
@@ -278,6 +330,36 @@ describe('当前会话', () => {
 
   it('宿主没带会话时为 null', () => {
     expect(bootShell().enso.session).toBeNull();
+  });
+
+  it('kind 由宿主填：秘书会话为 secretary，换到普通会话会回调', () => {
+    const shell = bootShell(undefined, { sessionId: 'sec', projectId: 'sp', kind: 'secretary' });
+    expect(shell.enso.session).toEqual({ sessionId: 'sec', projectId: 'sp', kind: 'secretary' });
+    const seen: unknown[] = [];
+    shell.enso.onSession((next) => seen.push(next));
+    shell.pushSession('sec', 'sp', 'normal');
+    expect(seen).toEqual([{ sessionId: 'sec', projectId: 'sp', kind: 'normal' }]);
+  });
+
+  it('页面改不了 kind：会话对象冻结，窗口里伪造的会话推送不认', () => {
+    const shell = bootShell(undefined, { sessionId: 's1', projectId: 'p1' });
+    const session = shell.enso.session as { kind: string };
+    expect(() => {
+      session.kind = 'secretary';
+    }).toThrow(TypeError);
+    shell.forgeWindowMessage(viewSessionPush('s1', 'p1', 'secretary'));
+    shell.forgeWindowMessage({
+      type: 'enso-view-init',
+      session: viewSessionPush('s1', 'p1', 'secretary'),
+    });
+    expect(shell.enso.session).toEqual({ sessionId: 's1', projectId: 'p1', kind: 'normal' });
+    expect(Object.getOwnPropertyDescriptor(shell.enso, 'session')?.set).toBeUndefined();
+  });
+
+  it('宿主推来的未知 kind 按普通会话处理', () => {
+    const shell = bootShell();
+    shell.pushReply({ type: 'enso-view-session', sessionId: 's1', projectId: null, kind: 'admin' });
+    expect(shell.enso.session).toEqual({ sessionId: 's1', projectId: null, kind: 'normal' });
   });
 });
 
