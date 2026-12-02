@@ -1,8 +1,15 @@
-import type { ProjectedFileChange, SessionChangeSnapshots } from '@shared/types/fileChanges';
+import {
+  isProjectedTextTruncated,
+  type ProjectedFileChange,
+  type SessionChangeSnapshots,
+} from '@shared/types/fileChanges';
+import { toWorkspaceRelativePath } from '@/components/chat/markdownLinks';
 
 export interface EditBlock {
   oldText: string;
   newText: string;
+  /** 文本被投影截断，只能当预览，不能逆推会话基线 */
+  truncated?: true;
 }
 
 export interface SessionChangeTool {
@@ -42,6 +49,8 @@ export function reconstructOld(current: string, blocks: EditBlock[]): string | n
   let text = current;
   for (let i = blocks.length - 1; i >= 0; i--) {
     const { oldText, newText } = blocks[i];
+    // 只拿到 32K 预览时 indexOf 定位不到，插回去的会是错误基线
+    if (blockTruncated(blocks[i])) return null;
     // 纯删除没有可匹配的新文本，indexOf('') 恒为 0 会把删掉的内容插到开头；
     // 只有文本已空时删除位置才唯一，其余情况放弃还原，避免错误 old 被当快照落盘。
     if (newText === '' && text !== '') return null;
@@ -52,10 +61,60 @@ export function reconstructOld(current: string, blocks: EditBlock[]): string | n
   return text;
 }
 
+function blockTruncated(block: EditBlock): boolean {
+  return (
+    block.truncated === true ||
+    isProjectedTextTruncated(block.oldText) ||
+    isProjectedTextTruncated(block.newText)
+  );
+}
+
+/**
+ * 同一个物理文件在 apply_patch 里可能写成相对路径、绝对路径或反斜杠路径。
+ * 工作区内的绝对路径按根折成相对路径；工作区外保留绝对路径，只统一分隔符与盘符大小写。
+ */
+export function normalizeChangePath(raw: string, workspaceRoot?: string): string {
+  const relative = toWorkspaceRelativePath(raw, workspaceRoot);
+  if (relative) return relative;
+  const absolute = raw.replace(/\\/g, '/');
+  return /^[a-z]:\//i.test(absolute) ? absolute[0].toLowerCase() + absolute.slice(1) : absolute;
+}
+
+/**
+ * 投影把文件前后文本裁到 32K 时只留一个合并的 truncated 标记，这里按长度拆回两侧：
+ * 旧消息没有逐侧标记，靠长度仍能判断哪一侧被裁。两侧长度都看不出被裁时保守按都不可信处理。
+ */
+function usableTexts(change: ProjectedFileChange): {
+  oldText: string | null;
+  newText: string | null;
+} {
+  const oldTruncated = isProjectedTextTruncated(change.oldText);
+  const newTruncated = isProjectedTextTruncated(change.newText);
+  const unknown = change.truncated === true && !oldTruncated && !newTruncated;
+  return {
+    oldText: oldTruncated || unknown ? null : change.oldText,
+    newText: newTruncated || unknown ? null : change.newText,
+  };
+}
+
+/** 同一个文件可能被读过多次；按时间线里出现过的原始写法取第一次读到的内容 */
+function currentTextOf(
+  path: string,
+  tools: SessionChangeTool[],
+  currentByPath: Record<string, string | null>
+): string | null | undefined {
+  for (const tool of tools) {
+    if (Object.hasOwn(currentByPath, tool.path)) return currentByPath[tool.path];
+  }
+  return Object.hasOwn(currentByPath, path) ? currentByPath[path] : undefined;
+}
+
 export function aggregateSessionChanges(input: {
   tools: SessionChangeTool[];
   snapshots: SessionChangeSnapshots;
   currentByPath: Record<string, string | null>;
+  /** 工作区根：把绝对路径折成相对路径，同一文件的不同写法才能合成一条 */
+  workspaceRoot?: string;
 }): {
   files: SessionChangeFile[];
   snapshots: SessionChangeSnapshots;
@@ -64,71 +123,75 @@ export function aggregateSessionChanges(input: {
   const byPath = new Map<string, SessionChangeTool[]>();
   for (const tool of input.tools) {
     if (!tool.path) continue;
-    const list = byPath.get(tool.path) ?? [];
+    const path = normalizeChangePath(tool.path, input.workspaceRoot);
+    const list = byPath.get(path) ?? [];
+    if (list.length === 0) byPath.set(path, list);
     list.push(tool);
-    byPath.set(tool.path, list);
+  }
+
+  // 旧快照按 apply_patch 的原始写法落盘（绝对路径、反斜杠）：读入时统一到归一化 key。
+  // 旧 key 按首次出现的顺序写入，先出现的那条才是会话初始状态；后来的字符串只是中途状态。
+  // 先出现的 null 若是旧逻辑误判，下面按时间线重算会撤销它。
+  const snapshots: SessionChangeSnapshots = {};
+  for (const [key, value] of Object.entries(input.snapshots)) {
+    const path = normalizeChangePath(key, input.workspaceRoot);
+    if (!Object.hasOwn(snapshots, path)) snapshots[path] = value;
   }
 
   const files: SessionChangeFile[] = [];
-  const incompletePaths = new Set(
-    Object.entries(input.snapshots).flatMap(([path, snapshot]) => (snapshot === null ? [path] : []))
-  );
-  const snapshots = { ...input.snapshots };
-
+  const incompletePaths = new Set<string>();
   for (const [path, tools] of byPath) {
-    const current = input.currentByPath[path];
-    const edits = tools.flatMap((tool) => tool.edits ?? []);
-    const exactChanges = tools.flatMap((tool) =>
-      tool.fileChange && tool.fileChange.truncated !== true ? [tool.fileChange] : []
-    );
-    const lastWrite = [...tools].reverse().find((tool) => tool.writeContent != null)?.writeContent;
-    const firstFileChange = tools.find((tool) => tool.fileChange)?.fileChange;
+    const current = currentTextOf(path, tools, input.currentByPath);
     const changes = tools.flatMap((tool) => (tool.fileChange ? [tool.fileChange] : []));
-    // 全新文件的基线就是空文件；截断只让预览变短，不该把这类路径判成基线不可知
-    const addsOnly = changes.length > 0 && changes.every((change) => change.type === 'add');
     const lastOperation = [...tools]
       .reverse()
       .find((tool) => tool.fileChange || tool.writeContent != null || tool.edits?.length);
-    const fallbackNew = lastOperation?.fileChange
-      ? lastOperation.fileChange.truncated === true
-        ? null
-        : lastOperation.fileChange.newText
-      : (lastOperation?.writeContent ?? null);
-    const hasSnapshot = Object.hasOwn(snapshots, path);
+    const lastChange = lastOperation?.fileChange ?? null;
+    const firstTexts = changes[0] ? usableTexts(changes[0]) : null;
+    const lastTexts = lastChange ? usableTexts(lastChange) : null;
     const snapshot = snapshots[path];
 
-    if (!hasSnapshot && firstFileChange?.truncated === true && !addsOnly) {
-      snapshots[path] = null;
-      incompletePaths.add(path);
-      continue;
-    }
-    if (hasSnapshot && snapshot === null && !addsOnly) {
-      incompletePaths.add(path);
-      continue;
+    // 基线 = 会话开始时该文件的内容。字符串快照最权威；否则从第一笔 apply_patch 之前的状态
+    // （它自己记下的 oldText，没有 apply_patch 就是当前全文）倒推掉在它之前的 edit。
+    // 中途的 oldText 不能冒充会话初始状态，倒推也不能跨过 apply_patch。
+    const firstChangeIndex = tools.findIndex((tool) => tool.fileChange);
+    const leading = firstChangeIndex === -1 ? tools : tools.slice(0, firstChangeIndex);
+    const leadingEdits = leading.flatMap((tool) => tool.edits ?? []);
+    const anchor = changes[0]
+      ? changes[0].type === 'add'
+        ? ''
+        : (firstTexts?.oldText ?? null)
+      : typeof current === 'string'
+        ? current
+        : null;
+    const baselineTruncated =
+      (changes[0] != null && changes[0].type !== 'add' && firstTexts?.oldText == null) ||
+      leadingEdits.some(blockTruncated);
+    let oldText: string | null = typeof snapshot === 'string' ? snapshot : null;
+    if (oldText == null && !baselineTruncated) {
+      if (leadingEdits.length > 0)
+        oldText = anchor == null ? null : reconstructOld(anchor, leadingEdits);
+      else if (leading.some((tool) => tool.writeContent != null)) oldText = '';
+      // 全新文件的基线就是空文件；截断只让预览变短，不该把这类路径判成基线不可知
+      else oldText = anchor;
     }
 
-    let oldText: string | null =
-      typeof snapshot === 'string'
-        ? snapshot
-        : (exactChanges[0]?.oldText ?? (addsOnly ? '' : null));
-    const newText: string | null = typeof current === 'string' ? current : fallbackNew;
+    const newText: string | null =
+      typeof current === 'string'
+        ? current
+        : (lastTexts?.newText ?? lastOperation?.writeContent ?? null);
 
+    // 旧逻辑把「只有新文本被截断」也写成 null；只要这次能算出完整基线就撤销它
     if (oldText == null) {
-      if (edits.length > 0 && typeof current === 'string') {
-        oldText = reconstructOld(current, edits);
-      } else if (lastWrite != null && edits.length === 0) {
-        oldText = '';
-      }
+      if (snapshot === undefined && baselineTruncated) snapshots[path] = null;
+      if (snapshot === null || baselineTruncated) incompletePaths.add(path);
+      continue;
     }
-
-    if (newText == null && lastOperation?.fileChange?.truncated === true) {
-      incompletePaths.add(path);
+    if (newText == null) {
+      if (lastChange != null && lastTexts?.newText == null) incompletePaths.add(path);
+      continue;
     }
-    if (oldText == null || newText == null) continue;
-    // 旧的 null 标记在能算出完整基线后要撤掉，否则恢复出来的差异旁边仍挂着不完整提示
-    incompletePaths.delete(path);
-    if (oldText === newText && exactChanges.length === 0) continue;
-
+    if (oldText === newText && changes.length === 0) continue;
     snapshots[path] = oldText;
     files.push({ path, oldText, newText });
   }

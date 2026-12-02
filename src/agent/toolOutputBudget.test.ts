@@ -247,4 +247,65 @@ describe('ToolOutputBudget', () => {
     expect(text.text).toContain('0123');
     expect((result.details as { fallback?: boolean }).fallback).toBe(true);
   });
+
+  it('拦截 enso-task-log://<taskId> 供 read/grep 流式查日志，拒绝未知或越权日志', async () => {
+    const logDir = mkdtempSync(path.join(tmpdir(), 'enso-budget-tasklog-'));
+    dirs.push(logDir);
+    const logFile = path.join(logDir, 'task-7-ok.log');
+    writeFileSync(logFile, 'alpha\n10%\rERROR: boom\nomega\n', 'utf8');
+    const store = new ToolOutputBudget({
+      rootDir: logDir,
+      maxInlineBytes: 1024,
+      resolveTaskLog: (taskId) =>
+        taskId === 'task-7-ok'
+          ? { ok: true, path: logFile }
+          : taskId === 'task-8-legacy'
+            ? { ok: false, error: 'task log task-8-legacy has no owner record' }
+            : { ok: false, error: `unknown task log: enso-task-log://${taskId}` },
+    });
+    const read = withToolOutputBudget(textTool('read', 'fallback'), store);
+    const grep = withToolOutputBudget(textTool('grep', 'fallback'), store);
+
+    const readRes = await read.execute(
+      'r1',
+      { path: 'enso-task-log://task-7-ok', offset: 2, limit: 1 },
+      undefined,
+      undefined,
+      undefined as never
+    );
+    expect(readRes.content[0]?.type === 'text' ? readRes.content[0].text : '').toContain(
+      'ERROR: boom'
+    );
+
+    const grepRes = await grep.execute(
+      'g1',
+      { path: 'enso-task-log://task-7-ok', pattern: 'boom', context: 1 },
+      undefined,
+      undefined,
+      undefined as never
+    );
+    expect(grepRes.content[0]?.type === 'text' ? grepRes.content[0].text : '').toBe(
+      '1- alpha\n2: ERROR: boom\n3- omega'
+    );
+
+    await expect(
+      read.execute(
+        'r2',
+        { path: 'enso-task-log://task-9-other' },
+        undefined,
+        undefined,
+        undefined as never
+      )
+    ).rejects.toThrow(/unknown task log/);
+
+    await expect(
+      grep.execute(
+        'g2',
+        { path: 'enso-task-log://task-8-legacy', pattern: 'x' },
+        undefined,
+        undefined,
+        undefined as never
+      )
+    ).rejects.toThrow(/no owner record/);
+  });
 });

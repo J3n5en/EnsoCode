@@ -76,24 +76,6 @@ export function countQueuedMessages(value: unknown): number {
   return Array.isArray(value) ? value.length : 0;
 }
 
-export function countCatalogIdleBlocks(
-  catalog: ReadonlyArray<{
-    queued?: readonly unknown[];
-    pendingAskCount?: number;
-    pendingApprovalCount?: number;
-  }>
-): { queuedCount: number; pendingAskCount: number; pendingApprovalCount: number } {
-  let queuedCount = 0;
-  let pendingAskCount = 0;
-  let pendingApprovalCount = 0;
-  for (const entry of catalog) {
-    queuedCount += entry.queued?.length ?? 0;
-    pendingAskCount += entry.pendingAskCount ?? 0;
-    pendingApprovalCount += entry.pendingApprovalCount ?? 0;
-  }
-  return { queuedCount, pendingAskCount, pendingApprovalCount };
-}
-
 export function persistedConversations(settings: unknown): Record<string, unknown> | null {
   if (!settings || typeof settings !== 'object') return null;
   const store = (settings as Record<string, unknown>)['enso-conversations'];

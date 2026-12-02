@@ -287,8 +287,7 @@ func TestStaticDeskShellNotCached(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = st.close() })
 	static := fstest.MapFS{
-		"index.html":      {Data: []byte("phone")},
-		"desk.html":       {Data: []byte("desk")},
+		"index.html":      {Data: []byte("shell")},
 		"sw.js":           {Data: []byte("sw")},
 		"assets/app-1.js": {Data: []byte("js")},
 	}
@@ -303,8 +302,8 @@ func TestStaticDeskShellNotCached(t *testing.T) {
 		b, _ := io.ReadAll(res.Body)
 		return string(b), res.Header.Get("Cache-Control")
 	}
-	for _, p := range []string{"/desk.html", "/desk"} {
-		if body, cc := get(p); body != "desk" || cc != "no-cache" {
+	for _, p := range []string{"/", "/desk", "/desk.html"} {
+		if body, cc := get(p); body != "shell" || cc != "no-cache" {
 			t.Fatalf("%s => %q %q", p, body, cc)
 		}
 	}

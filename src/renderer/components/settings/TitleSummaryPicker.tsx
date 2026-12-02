@@ -5,13 +5,15 @@ import { useSettingsStore } from '@/stores/settings';
 import { SettingsButton, SettingsRow, SettingsSubRow, SettingsSwitch } from './kit';
 
 /**
- * 会话标题总结设置：开关 + 独立模型（null = 跟随全局默认）。
- * 模型菜单复用聊天区 ModelPicker；标题总结不开推理，不展示 reasoning 控件。
+ * 会话标题总结与工具批次标签设置：各自独立开关 + 共用总结模型（null = 跟随全局默认）。
+ * 模型菜单复用聊天区 ModelPicker；总结任务不开推理，不展示 reasoning 控件。
  */
 export function TitleSummaryPicker() {
   const { t } = useI18n();
   const enabled = useSettingsStore((state) => state.titleSummaryEnabled);
   const setEnabled = useSettingsStore((state) => state.setTitleSummaryEnabled);
+  const toolBatchLabelEnabled = useSettingsStore((state) => state.toolBatchLabelEnabled);
+  const setToolBatchLabelEnabled = useSettingsStore((state) => state.setToolBatchLabelEnabled);
   const model = useSettingsStore((state) => state.titleSummaryModel);
   const setModel = useSettingsStore((state) => state.setTitleSummaryModel);
   const candidates = useOneShotProviders();
@@ -19,6 +21,7 @@ export function TitleSummaryPicker() {
     ? candidates.find((entry) => entry.id === model.providerId)
     : undefined;
   const selectedModel = selectedProvider?.models.find((entry) => entry.id === model?.modelId);
+  const anyEnabled = enabled || toolBatchLabelEnabled;
 
   return (
     <>
@@ -29,7 +32,19 @@ export function TitleSummaryPicker() {
       >
         <SettingsSwitch checked={enabled} onCheckedChange={setEnabled} />
       </SettingsRow>
-      {enabled && (
+      <SettingsRow
+        rowId="providers.tool-batch-label"
+        label={t('Tool batch labels')}
+        description={t(
+          'Summarize each completed tool batch into a short label on collapsed tool groups. Shares the summary model.'
+        )}
+      >
+        <SettingsSwitch
+          checked={toolBatchLabelEnabled}
+          onCheckedChange={setToolBatchLabelEnabled}
+        />
+      </SettingsRow>
+      {anyEnabled && (
         <SettingsSubRow
           rowId="providers.titleSummaryModel"
           label={t('Model')}

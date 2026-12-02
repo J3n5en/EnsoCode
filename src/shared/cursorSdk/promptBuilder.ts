@@ -143,3 +143,43 @@ export function buildCursorSdkPrompt(input: {
   sections.push(`<user_request>\n${text}\n</user_request>`);
   return { text: sections.join('\n\n'), images };
 }
+
+/**
+ * 一次性纯文本补全（标题总结、提交信息、代审、压缩摘要、记忆等）的 prompt 组装。
+ * Cursor SDK 的 `Agent.create({ systemPrompt })` 需要账号开通服务端白名单，普通账号会报
+ * InvalidArgument，因此将 systemPrompt 内联进消息开头并明确禁止工具和多余解释。
+ */
+export function buildCursorSdkOneShotPrompt(input: {
+  systemPrompt?: string;
+  messages: readonly CursorSdkPromptMessage[];
+}): BuiltCursorSdkPrompt {
+  const { prior, trailingUsers } = splitPriorAndTrailingUsers(input.messages);
+  const userText = trailingUsers
+    .map((msg) => textOfContent(msg.content))
+    .filter(Boolean)
+    .join('\n\n')
+    .trim();
+  const images = input.messages
+    .filter((msg) => msg.role === 'user')
+    .flatMap((msg) => imagesOfContent(msg.content));
+  const systemPrompt = input.systemPrompt?.trim() ?? '';
+  const priorBlock = formatPriorHistory(prior);
+
+  const sections: string[] = [];
+  if (systemPrompt) {
+    sections.push(
+      [
+        `<system_instructions>\n${systemPrompt}\n</system_instructions>`,
+        'Follow the instructions in <system_instructions> strictly and reply directly with the requested output only. Do not use tools or add extra commentary.',
+      ].join('\n\n')
+    );
+  }
+  if (priorBlock) {
+    sections.push(`<prior_conversation>\n${priorBlock}\n</prior_conversation>`);
+  }
+  if (userText) {
+    sections.push(sections.length > 0 ? `<user_input>\n${userText}\n</user_input>` : userText);
+  }
+
+  return { text: sections.join('\n\n'), images };
+}

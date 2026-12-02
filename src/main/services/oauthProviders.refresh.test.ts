@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => {
     refresh,
     runtime: {
       refresh,
+      getAuth: vi.fn(),
       registerProvider: vi.fn(),
       listCredentials: vi.fn(async () => []),
       getProviders: vi.fn(() => []),

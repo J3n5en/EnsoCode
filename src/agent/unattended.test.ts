@@ -89,8 +89,8 @@ describe('有提问转发（askRelay）的无人值守变体', () => {
   });
 
   it('按是否转发选常驻说明；没有转发时就是原文', () => {
-    expect(unattendedPrompt(false)).toBe(UNATTENDED_PROMPT);
-    expect(unattendedPrompt(true)).toBe(UNATTENDED_RELAY_PROMPT);
+    expect(unattendedPrompt(false, true)).toBe(UNATTENDED_PROMPT);
+    expect(unattendedPrompt(true, true)).toBe(UNATTENDED_RELAY_PROMPT);
   });
 
   it('热切换提示被展示层识别为「开启」', () => {
@@ -100,6 +100,23 @@ describe('有提问转发（askRelay）的无人值守变体', () => {
     });
     expect(UNATTENDED_RELAY_ON_NOTE).toMatch(/secretary/i);
     expect(UNATTENDED_RELAY_ON_NOTE).toMatch(/default_option/);
+  });
+});
+
+describe('收尾指引跟着 goal 工具走', () => {
+  it('没有 goal 工具时不要求调用 goal_complete（工具不存在，调了只会报错）', () => {
+    for (const relay of [false, true]) {
+      const prompt = unattendedPrompt(relay, false);
+      expect(prompt).not.toMatch(/goal_complete|goal_blocked|goal_wait/);
+      expect(prompt).toMatch(/no human watching/i);
+      expect(prompt.endsWith('</unattended>')).toBe(true);
+    }
+  });
+
+  it('有 goal 工具时照常要求 call goal_complete', () => {
+    for (const relay of [false, true]) {
+      expect(unattendedPrompt(relay, true)).toMatch(/When you finish, call goal_complete/);
+    }
   });
 });
 

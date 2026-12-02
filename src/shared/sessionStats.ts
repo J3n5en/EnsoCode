@@ -1,4 +1,21 @@
-import type { ProjectedMessage, SessionUsageTotals } from '@shared/types/agent';
+import type { ProjectedMessage, SessionUsageTotals, TokenUsage } from '@shared/types/agent';
+
+/** 输出不足这个数的步不进峰值/最近/曲线：尾部几个 token 的突发会把速率算得虚高 */
+export const MIN_RATE_OUTPUT_TOKENS = 32;
+/** 速率曲线保留的最近步数 */
+export const THROUGHPUT_SAMPLE_LIMIT = 30;
+
+/** 出字速率（tok/s），分母只算首 token 到完成的流式时长，不含首 token 等待 */
+export interface StreamThroughput {
+  /** Σ输出 / Σ流式时长，所有可测步 */
+  avg?: number;
+  /** 输出达到 MIN_RATE_OUTPUT_TOKENS 的步里的最高速率 */
+  peak?: number;
+  /** 输出达到 MIN_RATE_OUTPUT_TOKENS 的最近一步速率 */
+  latest?: number;
+  /** 最近 THROUGHPUT_SAMPLE_LIMIT 个达标步的速率，旧→新 */
+  samples: number[];
+}
 
 export interface SessionStats {
   /** 轮数 = user 消息数（每次 prompt 一轮） */
@@ -16,8 +33,11 @@ export interface SessionStats {
   cacheHitPercent: number | null;
   /** 首 token 平均延迟（ms）；无采样步时为 null */
   ttftAvgMs: number | null;
-  /** 解码吞吐（tok/s）；按整段请求墙钟，与 OMP 同口径；无采样或无输出时为 null */
+  /** 解码吞吐（tok/s）：有可测流式时长时等于 throughput.avg，否则按整段请求墙钟；都无则为 null */
   tokensPerSecond: number | null;
+  throughput: StreamThroughput;
+  /** 有费用的步之和（USD）；没有任何一步带费用时缺省 */
+  costUsd?: number;
 }
 
 function stepTtftMs(message: ProjectedMessage): number | undefined {
@@ -34,6 +54,48 @@ function stepGenMs(message: ProjectedMessage): number | undefined {
   return Math.max(0, timing.completedMs - timing.stepStartMs);
 }
 
+/** 首 token 到完成的流式时长；时刻缺失时退回 pi 的 duration − ttft，都没有则不可测 */
+function stepStreamMs(message: ProjectedMessage): number | undefined {
+  const timing = message.timing;
+  if (timing?.firstTokenMs !== undefined && timing.completedMs !== undefined)
+    return timing.completedMs - timing.firstTokenMs;
+  if (typeof message.duration === 'number' && typeof message.ttft === 'number')
+    return message.duration - message.ttft;
+  return undefined;
+}
+
+const roundRate = (tokens: number, ms: number): number =>
+  Math.round((tokens / (ms / 1000)) * 10) / 10;
+
+export interface InputSplit {
+  /** 缓存读：复用的前缀 */
+  reused: number;
+  /** 未命中输入 + 缓存写：本步按全价处理的新内容 */
+  fresh: number;
+  reusedPercent: number;
+  freshPercent: number;
+}
+
+/** 最近一步（输入非零）的缓存复用/新增拆分；没有这样的步时为 undefined */
+export function lastStepInputSplit(messages: readonly ProjectedMessage[]): InputSplit | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message.role !== 'assistant' || !message.usage) continue;
+    const split = inputSplit(message.usage);
+    if (split) return split;
+  }
+  return undefined;
+}
+
+function inputSplit(usage: TokenUsage): InputSplit | undefined {
+  const reused = usage.cacheRead;
+  const fresh = usage.input + usage.cacheWrite;
+  const total = reused + fresh;
+  if (total <= 0) return undefined;
+  const reusedPercent = Math.round((reused / total) * 100);
+  return { reused, fresh, reusedPercent, freshPercent: 100 - reusedPercent };
+}
+
 /** 从消息投影累计会话统计。纯函数。 */
 export function computeStats(messages: ProjectedMessage[]): SessionStats {
   let turns = 0;
@@ -48,6 +110,11 @@ export function computeStats(messages: ProjectedMessage[]): SessionStats {
   let ttftSteps = 0;
   let decodeMs = 0;
   let decodeTokens = 0;
+  let streamMs = 0;
+  let streamTokens = 0;
+  let peak: number | undefined;
+  const samples: number[] = [];
+  let costUsd: number | undefined;
   // 工具间隙基准：上一 step 的完成时刻；遇到 user 消息重置（轮尾后的间隙是用户等待，不计）
   let prevStepEndMs: number | null = null;
 
@@ -77,6 +144,19 @@ export function computeStats(messages: ProjectedMessage[]): SessionStats {
       decodeMs += genMs;
       decodeTokens += out;
     }
+    const stream = stepStreamMs(message);
+    if (stream !== undefined && stream > 0 && out > 0) {
+      streamMs += stream;
+      streamTokens += out;
+      if (out >= MIN_RATE_OUTPUT_TOKENS) {
+        const rate = roundRate(out, stream);
+        peak = peak === undefined ? rate : Math.max(peak, rate);
+        samples.push(rate);
+        if (samples.length > THROUGHPUT_SAMPLE_LIMIT) samples.shift();
+      }
+    }
+    const cost = message.usage?.cost;
+    if (cost !== undefined) costUsd = (costUsd ?? 0) + cost;
     if (timing) {
       if (prevStepEndMs !== null) {
         toolMs += Math.max(0, timing.stepStartMs - prevStepEndMs);
@@ -86,6 +166,7 @@ export function computeStats(messages: ProjectedMessage[]): SessionStats {
   }
 
   const inputTokens = uncached + cacheRead + cacheWrite;
+  const avg = streamMs > 0 ? roundRate(streamTokens, streamMs) : undefined;
   return {
     turns,
     steps,
@@ -96,9 +177,14 @@ export function computeStats(messages: ProjectedMessage[]): SessionStats {
     cacheHitPercent: inputTokens === 0 ? null : Math.round((cacheRead / inputTokens) * 100),
     ttftAvgMs: ttftSteps > 0 ? ttftMs / ttftSteps : null,
     tokensPerSecond:
-      decodeMs > 0 && decodeTokens > 0
-        ? Math.round((decodeTokens / (decodeMs / 1000)) * 10) / 10
-        : null,
+      avg ?? (decodeMs > 0 && decodeTokens > 0 ? roundRate(decodeTokens, decodeMs) : null),
+    throughput: {
+      ...(avg !== undefined ? { avg } : {}),
+      ...(peak !== undefined ? { peak } : {}),
+      ...(samples.length > 0 ? { latest: samples[samples.length - 1] } : {}),
+      samples,
+    },
+    ...(costUsd !== undefined ? { costUsd } : {}),
   };
 }
 

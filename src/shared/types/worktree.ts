@@ -33,6 +33,8 @@ export interface WorktreeStatus {
   dirty: boolean;
   /** 领先 base 的提交数（>0 即「未合并」） */
   ahead: number;
+  /** 这次没能查清（git 超时/出错）：状态未知，既不算干净也不算丢失，其余字段无意义 */
+  error?: string;
 }
 
 export interface WorkspaceBranch {

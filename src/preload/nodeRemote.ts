@@ -63,7 +63,7 @@ function remoteBridge(platform: string): RemoteBridge {
     platform,
     attach,
     leader: () => false,
-    // 不提供 exitDesk / linkStatus / vapidPublicKey / setPush* 等手机壳专属方法：
+    // 不提供 linkStatus / vapidPublicKey / setPush* 等手机壳专属方法：
     // 节点界面没有手机版、「手机→桌面」链路与浏览器推送，宿主界面按缺省隐藏这组入口。
   };
 }

@@ -9,25 +9,25 @@ import {
   parseResolveProxy,
   proxyEnvPatch,
 } from '@shared/proxy';
-import { Agent, EnvHttpProxyAgent, setGlobalDispatcher } from 'undici';
+import { Agent, EnvHttpProxyAgent } from 'undici';
+import { installProviderProxyRouter } from '../../agent/proxyEnv';
 import { sendAgentCommand } from './agentHost';
 
 const FETCH_DISPATCHER_TIMEOUTS = { headersTimeout: 0, bodyTimeout: 0 } as const;
 const SYSTEM_PROBE_URL = 'https://www.google.com';
 
+/** 与 worker 同一个路由：订阅条目的 token 刷新与模型发现按服务商代理分流，其余走全局代理 */
 function installFetchDispatcher(proxyUrl: string | null, noProxy: string): void {
-  if (proxyUrl) {
-    setGlobalDispatcher(
-      new EnvHttpProxyAgent({
-        httpProxy: proxyUrl,
-        httpsProxy: proxyUrl,
-        noProxy,
-        ...FETCH_DISPATCHER_TIMEOUTS,
-      })
-    );
-    return;
-  }
-  setGlobalDispatcher(new Agent(FETCH_DISPATCHER_TIMEOUTS));
+  installProviderProxyRouter(
+    proxyUrl
+      ? new EnvHttpProxyAgent({
+          httpProxy: proxyUrl,
+          httpsProxy: proxyUrl,
+          noProxy,
+          ...FETCH_DISPATCHER_TIMEOUTS,
+        })
+      : new Agent(FETCH_DISPATCHER_TIMEOUTS)
+  );
 }
 
 function applyEnv(patch: ProxyEnvPatch): void {

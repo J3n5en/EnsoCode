@@ -49,6 +49,25 @@ let llmResolver: (() => Promise<Complete | null>) | null = null;
 let autoDreamEnabled = false;
 let deepDreamEnabled = false;
 let projectRootResolver: ((spaceId: string) => string | null) | null = null;
+let idleDreamTimer: ReturnType<typeof setInterval> | null = null;
+
+/** 长会话既不结束也不压缩时，靠定时检查把已到门槛的待整理会话整理掉 */
+export const IDLE_DREAM_CHECK_INTERVAL_MS = 30 * 60_000;
+
+// 用定时器而非系统空闲检测：@platform 的 powerMonitor 只有 resume 事件，server 宿主也没有空闲时间
+function syncIdleDreamTimer(): void {
+  if (autoDreamEnabled && !idleDreamTimer) {
+    idleDreamTimer = setInterval(() => {
+      void getMemoryV2Service()
+        .runIdleDreamTick()
+        .catch((err) => console.warn('[memory-v2] idle dream failed:', err));
+    }, IDLE_DREAM_CHECK_INTERVAL_MS);
+    idleDreamTimer.unref?.();
+  } else if (!autoDreamEnabled && idleDreamTimer) {
+    clearInterval(idleDreamTimer);
+    idleDreamTimer = null;
+  }
+}
 
 export function setMemoryChangeListener(listener: (() => void) | null): void {
   onMemoryChanged = listener;
@@ -273,6 +292,10 @@ export async function refreshMemoryEmbedding(_opts?: { reembed?: boolean }): Pro
 export async function releaseMemoryChatSlot(): Promise<void> {}
 
 export function closeMemoryDb(): void {
+  if (idleDreamTimer) {
+    clearInterval(idleDreamTimer);
+    idleDreamTimer = null;
+  }
   serviceInstance?.close();
   serviceInstance = null;
 }
@@ -310,6 +333,7 @@ export function syncMemoryDistillFromSettings(state: Record<string, unknown>): v
     : false;
   autoDreamEnabled = state.memoryDistillEnabled === true && !disabled;
   deepDreamEnabled = state.memoryDeepDreamEnabled === true && !disabled;
+  syncIdleDreamTimer();
 }
 
 export function syncMemoryKgFromSettings(_state: Record<string, unknown>): void {}
@@ -322,6 +346,7 @@ export function configureMemoryDistill(next: Partial<MemoryDistillConfig>): void
   }
   if (next.enabled !== undefined) {
     autoDreamEnabled = next.enabled;
+    syncIdleDreamTimer();
   }
   if (next.deepEnabled !== undefined) {
     deepDreamEnabled = next.deepEnabled;

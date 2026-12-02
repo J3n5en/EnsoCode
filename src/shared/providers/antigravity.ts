@@ -712,6 +712,26 @@ type SchemaRecord = Record<string, unknown>;
 const isSchemaRecord = (value: unknown): value is SchemaRecord =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
+/** 键是名字而不是关键字：这些键下的 key 是参数名，不能当 schema 关键字处理 */
+const SCHEMA_NAME_MAPS: ReadonlySet<string> = new Set([
+  'properties',
+  'patternProperties',
+  '$defs',
+  'definitions',
+  'dependentSchemas',
+]);
+
+/**
+ * Google 的 `Schema.enum` 是 repeated string，空串让整单 400
+ * （`function_declarations[N].parameters.properties[x].enum[0]: cannot be empty`）。
+ * MCP 工具常拿 `""` 当「不过滤」占位，所以剔除空串；剔完为空就不再声明 enum，
+ * 退化成无约束，约束写进 description。
+ */
+function enumWithoutEmptyStrings(values: readonly unknown[]): unknown[] | undefined {
+  const kept = values.filter((entry) => entry !== '');
+  return kept.length > 0 ? kept : undefined;
+}
+
 /** 引用嵌套深度上限：超过的引用直接退化 */
 const MAX_REF_DEPTH = 16;
 /**
@@ -810,6 +830,12 @@ export function normalizeToolSchema(value: unknown): unknown {
     }
     out[key] = normalizeToolSchema(raw);
   }
+  // 也覆盖 const: '' 折出来的 enum: ['']：Google 不接受空串，只能整条退化为无约束
+  if (Array.isArray(out.enum)) {
+    const kept = enumWithoutEmptyStrings(out.enum);
+    if (kept) out.enum = kept;
+    else delete out.enum;
+  }
   if (out.type === 'object' && out.properties === undefined) out.properties = {};
   const declared = out.properties;
   if (Array.isArray(out.required) && declared && typeof declared === 'object') {
@@ -823,6 +849,34 @@ export function normalizeToolSchema(value: unknown): unknown {
 
 export function cleanGeminiToolSchema(schema: unknown): unknown {
   return normalizeToolSchema(expandSchemaRefs(schema));
+}
+
+/**
+ * 走 pi-ai 原生 `google-generative-ai` / `google-vertex` 出口时，工具 schema 以
+ * `parametersJsonSchema`（全量 JSON Schema）发出，Google 仍按 Schema proto 校验 enum，
+ * 所以只按 enum 规则收口，不套 normalizeToolSchema（那会丢掉 additionalProperties 等
+ * parametersJsonSchema 本来就支持的写法）。
+ */
+export function stripEmptyEnumStrings(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(stripEmptyEnumStrings);
+  if (!schema || typeof schema !== 'object') return schema;
+
+  const out: Record<string, unknown> = {};
+  for (const [key, raw] of Object.entries(schema as Record<string, unknown>)) {
+    if (key === 'enum' && Array.isArray(raw)) {
+      const kept = enumWithoutEmptyStrings(raw);
+      if (kept) out.enum = kept;
+      continue;
+    }
+    if (SCHEMA_NAME_MAPS.has(key) && isSchemaRecord(raw)) {
+      out[key] = Object.fromEntries(
+        Object.entries(raw).map(([name, sub]) => [name, stripEmptyEnumStrings(sub)])
+      );
+      continue;
+    }
+    out[key] = stripEmptyEnumStrings(raw);
+  }
+  return out;
 }
 
 /** Gemini 后端不认 type 数组、$ref 等写法，整次请求回不透明的 invalid_argument */

@@ -17,11 +17,9 @@ import {
   splitRemoteBinaryFrame,
   splitRemoteFrame,
 } from '@enso/pair';
-import { PREFETCH_READ_CHANNELS } from '@shared/remoteDelta';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { type ConnState, PairClient } from '../client';
 import { attachPageLifecycle } from '../pageLifecycle';
-import type { PhoneCacheStore } from '../sessionCache';
 import { gapResyncDelay, needsRehello, stallDelay } from './stall';
 
 export interface DeskLinkHooks {
@@ -96,21 +94,16 @@ const MAX_RECENT_SENDS = 200;
 const WATCH_MS = 2_000;
 /** 连续多少轮 rehello-watch 后仍无回包的挂死请求直接超时收口，避免每 60s 无限空转 */
 const MAX_PENDING_REHELLOS = 3;
-/** 低优后台通道（worktree:list 等）单次超时：直接收口，不因慢 git 命令逼迫整个主 slot 反复 rehello */
-const BACKGROUND_INVOKE_TIMEOUT_MS = 30_000;
 /**
- * 幂等只读通道：rehello-watch 时换新 req id 重发。宿主按 id 去重，原 id 若已被受理但
- * 回包在切链/切后台时丢失且不在重放窗口里，同 id 重发会被静默吞掉，请求就挂到超时。
+ * 低优后台通道（worktree:list 等）单次超时：按墙钟直接收口，不看链路与 slot 是否就绪。
+ * 不因慢 git 命令逼迫整个主 slot 反复 rehello，也不让切后台/离线期间的请求无限挂着。
  */
-const REKEY_READ_CHANNELS: ReadonlySet<string> = new Set([
-  ...PREFETCH_READ_CHANNELS,
-  IPC_CHANNELS.WORKTREE_BRANCHES,
-  IPC_CHANNELS.AGENT_SNAPSHOT,
-]);
+const BACKGROUND_INVOKE_TIMEOUT_MS = 30_000;
 /** 不阻塞首屏内容可读的低优后台通道：仍在途时不拖住快照遮罩揭开 */
 const BACKGROUND_IDLE_CHANNELS: ReadonlySet<string> = new Set([
   'worktree:list',
   'worktree:statuses',
+  IPC_CHANNELS.WORKTREE_BRANCHES,
   'projects:get-icon',
   'projects:get-icons',
   'updater:getState',
@@ -124,13 +117,6 @@ const SLOW_GAP_MS = 300;
 const CAN_GUNZIP = typeof DecompressionStream === 'function';
 const PREFETCH_TIMEOUT_MS = 4_000;
 const PREFETCH_READY_TTL_MS = 30_000;
-
-/** 桌面模式不用手机版的会话缓存：连接前读 IndexedDB 里的全部会话正文只会拖慢启动 */
-const NO_CACHE: PhoneCacheStore = {
-  load: async () => null,
-  save: async () => {},
-  clear: async () => {},
-};
 
 /**
  * 远程桌面隧道：复用手机 PairClient 的中继/直连/重连，承载 rpc-* 与 asset 帧。
@@ -168,7 +154,6 @@ export class DeskTunnel {
   private ackedBytes = 0;
   private resuming = false;
   leader = false;
-  private readOnly = false;
   private prefetchPending = new Map<
     string,
     Map<
@@ -204,36 +189,23 @@ export class DeskTunnel {
     private onFatal: (error: string) => void,
     private link: DeskLinkHooks = {}
   ) {
-    this.client = new PairClient(
-      device,
-      {
-        onState: (state) => this.setState(state),
-        onCatalog() {},
-        onProjects() {},
-        onProviders() {},
-        onSession() {},
-        onRemoteFrame: (frame) => this.receive(frame),
-        onTransport: (transport) => {
-          this.note(`transport ${transport}`);
-          this.link.onTransport?.(transport);
-          // 直连掉了，在途帧可能丢在上面：立即按 seq 补。升级到直连时中继仍在送、没丢东西，
-          // 补发会让宿主把在途大帧再排一遍（启动期实测 500KB 结果被重放两遍）
-          if (this.online && transport === 'relay') this.resync();
-        },
-        onRtt: (rttMs) => this.link.onRtt?.(rttMs),
-        onPushConfig: (key) => this.link.onPushConfig?.(key),
-        // host-info 先报 readOnly 再报 remoteDesktop：不支持时区分只读与旧桌面
-        onReadOnly: (readOnly) => {
-          this.readOnly = readOnly;
-        },
-        onRemoteDesktop: (available) => {
-          if (!available) this.onFatal(this.readOnly ? 'read-only' : 'host-outdated');
-        },
+    this.client = new PairClient(device, {
+      onState: (state) => this.setState(state),
+      onRemoteFrame: (frame) => this.receive(frame),
+      onTransport: (transport) => {
+        this.note(`transport ${transport}`);
+        this.link.onTransport?.(transport);
+        // 直连掉了，在途帧可能丢在上面：立即按 seq 补。升级到直连时中继仍在送、没丢东西，
+        // 补发会让宿主把在途大帧再排一遍（启动期实测 500KB 结果被重放两遍）
+        if (this.online && transport === 'relay') this.resync();
       },
-      undefined,
-      NO_CACHE,
-      true
-    );
+      onRtt: (rttMs) => this.link.onRtt?.(rttMs),
+      onDirectDiagnostic: (line) => this.note(line),
+      onPushConfig: (key) => this.link.onPushConfig?.(key),
+      onRemoteDesktop: (available) => {
+        if (!available) this.onFatal('host-outdated');
+      },
+    });
   }
 
   /** 推送订阅帧走手机协议，不进 renderer 隧道 */
@@ -329,24 +301,11 @@ export class DeskTunnel {
   }
 
   private watch(): void {
+    this.expireBackground(Date.now());
     if (this.online) {
       const now = Date.now();
       let acked = false;
       for (const slot of this.slots.values()) {
-        // 先独立收口超时的低优后台请求（worktree:list 等），不让单个慢 git 命令拖着主 slot 反复 rehello
-        if (slot.ready) {
-          for (const [id, entry] of [...slot.pending]) {
-            const ch = entry.message.ch ?? '';
-            if (
-              BACKGROUND_IDLE_CHANNELS.has(ch) &&
-              now - entry.at >= BACKGROUND_INVOKE_TIMEOUT_MS
-            ) {
-              slot.pending.delete(id);
-              this.note(`bg-timeout ${slot.cid.slice(0, 4)} ${ch} ${now - entry.at}ms`);
-              entry.reject(new Error('remote-invoke-timeout'));
-            }
-          }
-        }
         let oldestId: number | undefined;
         let oldest:
           | {
@@ -386,7 +345,6 @@ export class DeskTunnel {
           continue;
         }
         if (slot.ready && oldest) oldest.rehellos += 1;
-        if (slot.ready && oldest) this.rekeyStaleReads(slot);
         if (!acked) this.ack();
         acked = true;
         const detail = oldest
@@ -399,22 +357,32 @@ export class DeskTunnel {
     this.reportResuming();
   }
 
+  /**
+   * 独立收口超时的低优后台请求（worktree:list 等）：不论在线、slot 是否就绪都按墙钟判断，
+   * 同时从离线队列摘掉，续上后不再补发，宿主迟到的回包按 id 找不到而被忽略
+   */
+  private expireBackground(now: number): void {
+    for (const slot of this.slots.values()) {
+      for (const [id, entry] of [...slot.pending]) {
+        const ch = entry.message.ch ?? '';
+        if (!BACKGROUND_IDLE_CHANNELS.has(ch) || now - entry.at < BACKGROUND_INVOKE_TIMEOUT_MS)
+          continue;
+        slot.pending.delete(id);
+        slot.queue = slot.queue.filter(
+          (message) => message !== entry.message && !('id' in message && message.id === id)
+        );
+        this.note(`bg-timeout ${slot.cid.slice(0, 4)} ${ch} ${now - entry.at}ms`);
+        entry.reject(new Error('remote-invoke-timeout'));
+      }
+    }
+  }
+
   private reportResuming(): void {
     const active =
       this.online && [...this.slots.values()].some((slot) => slot.everReady && !slot.ready);
     if (active === this.resuming) return;
     this.resuming = active;
     this.link.onResuming?.(active);
-  }
-
-  /** 把挂住的幂等读换成新 id（随后的 hello → resend 会重发），旧 id 的迟到回包被忽略 */
-  private rekeyStaleReads(slot: Slot): void {
-    for (const [id, entry] of [...slot.pending]) {
-      if (!REKEY_READ_CHANNELS.has(entry.message.ch ?? '')) continue;
-      const nextId = ++this.seq;
-      slot.pending.delete(id);
-      slot.pending.set(nextId, { ...entry, message: { ...entry.message, id: nextId } });
-    }
   }
 
   private post(message: RemoteToHost): void {
@@ -793,7 +761,9 @@ export class DeskTunnel {
           this.reset(slot);
           return;
         }
-        if (resumed && frame.replay) this.resend(slot);
+        // 不看 frame.replay：它与 E2E 防重放层的 replay 戳同名，开帧时总被剥掉；
+        // 能续上（resumed）的宿主都按 id 去重，重发是安全的
+        if (resumed) this.resend(slot);
         if (slot.kind === 'main') {
           this.leader = frame.leader;
           this.dispatch(slot, IPC_CHANNELS.REMOTE_LEADER_CHANGED, encodedArgs([frame.leader]));

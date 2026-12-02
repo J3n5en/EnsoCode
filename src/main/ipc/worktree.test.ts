@@ -52,7 +52,9 @@ vi.mock('./sessionIndex', () => ({
     btwTreeRunning: mocks.btwRunning,
   },
 }));
-vi.mock('../services/worktree/service', () => ({
+vi.mock('../services/worktree/service', async (importOriginal) => ({
+  collectWorktreeStatuses: (await importOriginal<typeof import('../services/worktree/service')>())
+    .collectWorktreeStatuses,
   createSessionWorktree: mocks.create,
   rebuildSessionWorktree: mocks.rebuild,
   removeSessionWorktree: mocks.remove,
@@ -99,7 +101,7 @@ beforeEach(async () => {
 afterEach(() => rmSync(mocks.root, { recursive: true, force: true }));
 
 describe('worktree statuses (batch)', () => {
-  it('一次返回全部登记的状态；查失败的不在结果里', async () => {
+  it('一次返回全部登记的状态；查失败的给出带 error 的未知条目，不拖累其余', async () => {
     readRegistry().set({ ...record, conversationId: 'b', path: '/managed/b' });
     readRegistry().set({ ...record, conversationId: 'c', path: '/managed/c' });
     mocks.status.mockImplementation(async (r: SessionWorktree) => {
@@ -109,6 +111,7 @@ describe('worktree statuses (batch)', () => {
     expect(await invoke(IPC_CHANNELS.WORKTREE_STATUSES)).toEqual({
       source: { exists: true, dirty: false, ahead: 0 },
       b: { exists: true, dirty: true, ahead: 0 },
+      c: { exists: true, dirty: false, ahead: 0, error: 'git broke' },
     });
   });
 

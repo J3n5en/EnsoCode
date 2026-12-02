@@ -14,17 +14,17 @@ export const DIRTY_MAIN_TREE = 'dirty-main-tree';
 
 export { workspaceBranchChangedNote } from '@shared/types/agent';
 
-/** worktree 有未落地成果（未提交或领先未合并），清理/归档/删除前需要确认 */
+/** worktree 有未落地成果（未提交或领先未合并），清理/归档/删除前需要确认。带 error 的状态同未知 */
 export function worktreeHasPendingWork(status: WorktreeStatus | undefined): boolean {
-  if (!status) return false;
+  if (!status || status.error) return false;
   return status.dirty || status.ahead > 0;
 }
 
-/** 已合并且干净：才允许后台自动清理。未知 / 不存在 / dirty / 未合并一律 false */
+/** 已合并且干净：才允许后台自动清理。未知（含带 error 的状态）/ 不存在 / dirty / 未合并一律 false */
 export function worktreeReadyToAutoCleanup(
-  status: Pick<WorktreeStatus, 'exists' | 'dirty' | 'ahead'> | undefined
+  status: Pick<WorktreeStatus, 'exists' | 'dirty' | 'ahead' | 'error'> | undefined
 ): boolean {
-  return status?.exists === true && status.dirty === false && status.ahead === 0;
+  return status?.exists === true && status.dirty === false && status.ahead === 0 && !status.error;
 }
 
 /**

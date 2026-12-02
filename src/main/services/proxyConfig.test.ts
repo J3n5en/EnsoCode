@@ -12,6 +12,7 @@ const undiciMocks = vi.hoisted(() => ({
   EnvHttpProxyAgent: vi.fn(function EnvHttpProxyAgent() {
     return {};
   }),
+  Dispatcher: class Dispatcher {},
   setGlobalDispatcher: vi.fn(),
 }));
 

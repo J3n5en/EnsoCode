@@ -165,6 +165,7 @@ export const SETTINGS_STATE_FIELDS = [
   'defaultModel',
   'defaultModelFollowLast',
   'titleSummaryEnabled',
+  'toolBatchLabelEnabled',
   'titleSummaryModel',
   'gitCommitModel',
   'gitCommitPromptCustomized',
@@ -198,6 +199,7 @@ export const SETTINGS_STATE_FIELDS = [
   'memoryEmbeddingRemoteProviderId',
   'memoryDistillEnabled',
   'memoryDeepDreamEnabled',
+  'memoryDistillReasoning',
   'memoryDistillWindowMinutes',
   'memoryDispatchRecallEnabled',
   'botModeEnabled',
@@ -286,6 +288,7 @@ const CONFIG_SYNC_EXCLUDED_STATE_FIELDS = new Set<SettingsStateField>([
   'memoryDistillWindowMinutes',
   // 深度 Agentic Dream 模式为本机高消耗策略，不跨机复制
   'memoryDeepDreamEnabled',
+  'memoryDistillReasoning',
   // 派发注入读的是本机记忆库，跨机同步到另一台机器没有意义
   'memoryDispatchRecallEnabled',
   'botModeEnabled',

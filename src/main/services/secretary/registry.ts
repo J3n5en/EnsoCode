@@ -117,6 +117,24 @@ export class SecretaryRegistry {
     this.write({ ...file, secretaries: file.secretaries.filter((entry) => entry.id !== id) });
   }
 
+  /** 按给定 id 重排：没列到的按原顺序接在后面，未知与重复的忽略；顺序没变不写盘 */
+  reorder(ids: readonly string[]): SecretaryEntry[] {
+    const file = this.read();
+    const wanted = [...new Set(ids)];
+    const rank = (entry: SecretaryEntry): number => {
+      const index = wanted.indexOf(entry.id);
+      return index === -1 ? wanted.length : index;
+    };
+    const secretaries = [...file.secretaries]
+      .sort((a, b) => rank(a) - rank(b))
+      .map((entry, order) => ({ ...entry, order }));
+    if (secretaries.every((entry, index) => entry.id === file.secretaries[index]?.id)) {
+      return file.secretaries;
+    }
+    this.write({ ...file, secretaries });
+    return secretaries;
+  }
+
   private taken(file: SecretaryRegistryFile, id: string): boolean {
     return (
       file.secretaries.some((entry) => entry.id === id) ||
