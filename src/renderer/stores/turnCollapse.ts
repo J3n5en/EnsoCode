@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { createJSONStorage, persist } from 'zustand/middleware';
+import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware';
 
 /**
  * 轮次折叠态：用户显式收起/展开过的轮次，按会话记。
@@ -59,6 +59,28 @@ function safeLocalStorage(): Storage {
   return memoryStorage;
 }
 
+/**
+ * 折叠态和首帧镜像都只是便利：localStorage 配额写满或被禁用时丢掉这一笔。
+ * 不能抛出去——首帧镜像写在 settings 水合回调里，抛了会让设置永远停在「未水合」。
+ */
+const quietStorage: StateStorage = {
+  getItem: (key) => safeLocalStorage().getItem(key),
+  setItem: (key, value) => {
+    try {
+      safeLocalStorage().setItem(key, value);
+    } catch {
+      // 写不进就只留在内存
+    }
+  },
+  removeItem: (key) => {
+    try {
+      safeLocalStorage().removeItem(key);
+    } catch {
+      // 同上
+    }
+  },
+};
+
 export const useTurnCollapseStore = create<TurnCollapseState>()(
   persist(
     (set) => ({
@@ -88,7 +110,7 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
     }),
     {
       name: STORE_NAME,
-      storage: createJSONStorage(() => safeLocalStorage()),
+      storage: createJSONStorage(() => quietStorage),
       partialize: (state) => ({ byConversation: state.byConversation }),
     }
   )
@@ -117,5 +139,5 @@ export function readAutoCollapseFirstPaint(): boolean | null {
 }
 
 export function writeAutoCollapseFirstPaint(value: boolean): void {
-  safeLocalStorage().setItem(AUTO_COLLAPSE_FIRST_PAINT_KEY, value ? '1' : '0');
+  quietStorage.setItem(AUTO_COLLAPSE_FIRST_PAINT_KEY, value ? '1' : '0');
 }
