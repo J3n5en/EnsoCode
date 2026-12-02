@@ -756,9 +756,13 @@ export function isStaleCandidateDoc(
   return nowMs - updatedMs >= DREAM_STALE_DAYS * 86_400_000;
 }
 
-/** 判定「高曝光低采纳」噪声记忆：多次被检索召回，但从未被模型主动 `memory_read` 精读 */
+/**
+ * 判定「高曝光低采纳」噪声记忆：多次被检索召回，但从未被模型主动 `memory_read` 精读。
+ * 高权威记忆（user_stated / decisions / preferences / profile）豁免：删除护栏只拦 user_stated，
+ * 贴标会诱导 Dream 改写或删除这些约束。
+ */
 export function isLowAdoptionNoiseDoc(doc: MemoryV2Doc & { appearances?: number }): boolean {
-  if (doc.source === 'user_stated') return false;
+  if (isHighAuthorityMemoryDoc(doc)) return false;
   const appearances = doc.appearances ?? 0;
   return doc.usageCount === 0 && appearances >= MEMORY_LOW_ADOPTION_MIN_APPEARANCES;
 }
