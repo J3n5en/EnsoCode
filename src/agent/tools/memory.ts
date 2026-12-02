@@ -6,6 +6,7 @@ import {
   MEMORY_SEARCH_MAX_LIMIT,
   MEMORY_SEARCH_SPACES,
 } from '@shared/memory/toolParams';
+import { MEMORY_V2_CATEGORIES } from '@shared/memory/v2';
 import type { MemoryOp, SessionIdentity } from '@shared/types/agent';
 
 export interface MemoryInvokeRequest<Op extends string = MemoryOp> {
@@ -147,19 +148,61 @@ const textResult = (value: unknown) => ({
   details: undefined,
 });
 
-const asRecord = (raw: unknown): Record<string, unknown> =>
-  raw && typeof raw === 'object' && !Array.isArray(raw)
+const asRecord = (raw: unknown): Record<string, unknown> => {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return { ...(parsed as Record<string, unknown>) };
+        }
+      } catch {}
+    }
+    return {};
+  }
+  return raw && typeof raw === 'object' && !Array.isArray(raw)
     ? { ...(raw as Record<string, unknown>) }
     : {};
+};
 
 const trimStr = (v: unknown): string | undefined =>
   typeof v === 'string' && v.trim() ? v.trim() : undefined;
 
-const normalizeReadParams = (raw: unknown): Record<string, unknown> => {
+const asClampedInt = (v: unknown, min: number, max: number): number | undefined => {
+  const n =
+    typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v.trim()) : Number.NaN;
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.floor(n))) : undefined;
+};
+
+const asStringArray = (v: unknown): string[] | undefined => {
+  let list: unknown = v;
+  if (typeof v === 'string') {
+    const trimmed = v.trim();
+    if (!trimmed) return undefined;
+    if (trimmed.startsWith('[')) {
+      try {
+        list = JSON.parse(trimmed);
+      } catch {
+        list = trimmed.split(/[,，]/);
+      }
+    } else {
+      list = trimmed.split(/[,，]/);
+    }
+  }
+  if (!Array.isArray(list)) return undefined;
+  const cleaned = [...new Set(list.map((item) => String(item).trim()).filter(Boolean))];
+  return cleaned.length > 0 ? cleaned : undefined;
+};
+
+const inEnum = (value: string | undefined, allowed: readonly string[]): string | undefined =>
+  value && allowed.includes(value) ? value : undefined;
+
+const normalizeReadParams = (raw: unknown, secretary: boolean): Record<string, unknown> => {
   const o = asRecord(raw);
   const path = trimStr(o.path) ?? trimStr(o.topic);
-  const spaceId = trimStr(o.spaceId) ?? trimStr(o.space);
-  const projectId = trimStr(o.projectId);
+  const spaceId = inEnum(trimStr(o.spaceId) ?? trimStr(o.space), MEMORY_SEARCH_SPACES);
+  const projectId = secretary ? trimStr(o.projectId) : undefined;
   return {
     ...(path ? { path } : {}),
     ...(spaceId ? { spaceId } : {}),
@@ -167,35 +210,37 @@ const normalizeReadParams = (raw: unknown): Record<string, unknown> => {
   };
 };
 
-const normalizeSearchParams = (raw: unknown): Record<string, unknown> => {
+const normalizeSearchParams = (raw: unknown, secretary: boolean): Record<string, unknown> => {
   const o = asRecord(raw);
   const query = trimStr(o.query) ?? trimStr(o.q);
-  const spaceId = trimStr(o.spaceId) ?? trimStr(o.space);
-  const projectId = trimStr(o.projectId);
-  const limit =
-    typeof o.limit === 'number' && Number.isFinite(o.limit)
-      ? Math.max(1, Math.min(MEMORY_SEARCH_MAX_LIMIT, Math.floor(o.limit)))
-      : undefined;
+  const spaceId = inEnum(trimStr(o.spaceId) ?? trimStr(o.space), MEMORY_SEARCH_SPACES);
+  const projectId = secretary ? trimStr(o.projectId) : undefined;
+  const limit = asClampedInt(o.limit, 1, MEMORY_SEARCH_MAX_LIMIT);
+  const category = inEnum(trimStr(o.category)?.toLowerCase(), MEMORY_V2_CATEGORIES);
+  const updatedAfter = trimStr(o.updatedAfter) ?? trimStr(o.after);
+  const updatedBefore = trimStr(o.updatedBefore) ?? trimStr(o.before);
   return {
     ...(query ? { query } : {}),
     ...(spaceId ? { spaceId } : {}),
     ...(projectId ? { projectId } : {}),
     ...(limit !== undefined ? { limit } : {}),
+    ...(category ? { category } : {}),
+    ...(updatedAfter ? { updatedAfter } : {}),
+    ...(updatedBefore ? { updatedBefore } : {}),
   };
 };
 
-const normalizeWriteParams = (raw: unknown): Record<string, unknown> => {
+const normalizeWriteParams = (raw: unknown, secretary: boolean): Record<string, unknown> => {
   const o = asRecord(raw);
   const action = o.action === 'delete' ? 'delete' : 'upsert';
   const path = trimStr(o.path) ?? trimStr(o.topic);
   const title = trimStr(o.title);
   const abstract = trimStr(o.abstract);
   const content = trimStr(o.content) ?? trimStr(o.body);
-  const spaceId = trimStr(o.spaceId) ?? trimStr(o.space);
-  const projectId = trimStr(o.projectId);
-  const keywords = Array.isArray(o.keywords)
-    ? o.keywords.map((k) => String(k).trim()).filter(Boolean)
-    : undefined;
+  const spaceId = inEnum(trimStr(o.spaceId) ?? trimStr(o.space), MEMORY_CAPTURE_SPACES);
+  const projectId = secretary ? trimStr(o.projectId) : undefined;
+  const keywords = asStringArray(o.keywords);
+  const aliases = asStringArray(o.aliases);
   return {
     action,
     ...(path ? { path } : {}),
@@ -204,17 +249,15 @@ const normalizeWriteParams = (raw: unknown): Record<string, unknown> => {
     ...(content ? { content } : {}),
     ...(spaceId ? { spaceId } : {}),
     ...(projectId ? { projectId } : {}),
-    ...(keywords && keywords.length > 0 ? { keywords } : {}),
+    ...(keywords ? { keywords } : {}),
+    ...(aliases ? { aliases } : {}),
   };
 };
 
 const normalizeSessionSearchParams = (raw: unknown): Record<string, unknown> => {
   const o = asRecord(raw);
   const query = trimStr(o.query) ?? trimStr(o.q);
-  const limit =
-    typeof o.limit === 'number' && Number.isFinite(o.limit)
-      ? Math.max(1, Math.min(15, Math.floor(o.limit)))
-      : undefined;
+  const limit = asClampedInt(o.limit, 1, 15);
   return {
     ...(query ? { query } : {}),
     ...(limit !== undefined ? { limit } : {}),
@@ -284,7 +327,7 @@ export function createMemoryTools(
         ['path']
       ),
       'read',
-      normalizeReadParams,
+      (raw) => normalizeReadParams(raw, secretary),
       (p) => {
         if (!p.path) throw new Error('path is required');
       }
@@ -309,12 +352,26 @@ export function createMemoryTools(
             enum: [...MEMORY_SEARCH_SPACES],
             description: "'all' (default), 'global', 'project', 'bot', or 'chat'",
           },
+          category: {
+            type: 'string',
+            enum: [...MEMORY_V2_CATEGORIES],
+            description:
+              "Optional category filter ('profile', 'preferences', 'decisions', 'experiences', or 'context')",
+          },
+          updatedAfter: {
+            type: 'string',
+            description: 'Optional inclusive lower bound ISO date or timestamp (e.g. 2026-01-01)',
+          },
+          updatedBefore: {
+            type: 'string',
+            description: 'Optional inclusive upper bound ISO date or timestamp (e.g. 2026-12-31)',
+          },
           ...(secretary ? secretaryProjectId('search only that project space.') : {}),
         },
         ['query']
       ),
       'search',
-      normalizeSearchParams,
+      (raw) => normalizeSearchParams(raw, secretary),
       (p) => {
         if (!p.query) throw new Error('query is required');
       }
@@ -356,6 +413,11 @@ export function createMemoryTools(
             items: { type: 'string' },
             description: '4-6 Chinese/English keywords for fast full-text search',
           },
+          aliases: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional synonym, bilingual, or abbreviation aliases for search recall',
+          },
           spaceId: {
             type: 'string',
             enum: [...MEMORY_CAPTURE_SPACES],
@@ -367,7 +429,7 @@ export function createMemoryTools(
         ['path']
       ),
       'write',
-      normalizeWriteParams,
+      (raw) => normalizeWriteParams(raw, secretary),
       (p) => {
         if (!p.path) throw new Error('path is required');
         if (p.action !== 'delete' && !p.content) throw new Error('content is required for upsert');

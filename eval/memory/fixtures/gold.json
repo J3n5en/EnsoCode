@@ -1,0 +1,1567 @@
+{
+  "version": 1,
+  "name": "enso-memory-v2-synthetic-gold-v1",
+  "referenceNowIso": "2026-12-01T12:00:00.000Z",
+  "corpus": [
+    {
+      "spaceId": "global",
+      "relPath": "profile.md",
+      "title": "Engineer Profile & Working Defaults",
+      "abstract": "Prefers concise Chinese replies, minimal diffs, and verified test output.",
+      "keywords": ["profile", "中文", "minimal diff", "concise", "偏好"],
+      "body": "Senior full-stack engineer working on TypeScript, Electron, and Node.js services. Prefers direct technical answers in concise Chinese without filler.",
+      "source": "user_stated",
+      "ageDays": 40,
+      "initialUsage": 5
+    },
+    {
+      "spaceId": "global",
+      "relPath": "preferences/reply-style.md",
+      "title": "回复风格与精简输出偏好",
+      "abstract": "默认用简洁中文回复，不输出冗长总结。",
+      "keywords": ["回复风格", "简洁中文", "输出偏好", "concise"],
+      "body": "默认使用简洁中文回复，不要写冗长总结或模板化开场白。",
+      "source": "user_stated",
+      "ageDays": 30,
+      "initialUsage": 4
+    },
+    {
+      "spaceId": "global",
+      "relPath": "preferences/code-review.md",
+      "title": "Code Review & PR Diff Hygiene",
+      "abstract": "Keep every PR diff minimal and strictly scoped with zero unrelated refactors.",
+      "keywords": ["PR", "diff", "code review", "minimal", "refactor"],
+      "body": "Keep pull request diffs strictly scoped to the ticket. Avoid drive-by formatting changes or unrelated refactoring in untouched modules.",
+      "source": "user_stated",
+      "ageDays": 25,
+      "initialUsage": 3
+    },
+    {
+      "spaceId": "global",
+      "relPath": "preferences/testing.md",
+      "title": "Unit Testing Conventions",
+      "abstract": "Use Vitest with isolated temp directories and deterministic clocks.",
+      "keywords": ["vitest", "unit test", "temp dir", "deterministic", "testing"],
+      "body": "Run targeted Vitest unit tests with `pnpm test:changed` before committing. Isolate filesystem tests under `fs.mkdtempSync(os.tmpdir())` and assert observable behavior rather than private calls.",
+      "source": "user_stated",
+      "ageDays": 20,
+      "initialUsage": 4
+    },
+    {
+      "spaceId": "global",
+      "relPath": "preferences/git-workflow.md",
+      "title": "Git 提交与分支工作流偏好",
+      "abstract": "单一改动独立提交，提交前运行 pnpm typecheck && pnpm lint && pnpm test:changed。",
+      "keywords": ["git", "commit", "pnpm", "typecheck", "lint", "test:changed"],
+      "body": "每个独立修复或特性使用单独 commit。提交前必须通过 `pnpm typecheck && pnpm lint && pnpm test:changed`，不要混入无关改动。",
+      "source": "user_stated",
+      "ageDays": 18,
+      "initialUsage": 3
+    },
+    {
+      "spaceId": "global",
+      "relPath": "preferences/biome-style.md",
+      "title": "Biome 代码格式与风格约束",
+      "abstract": "Biome 统一采用 2 空格缩进、单引号、行宽 100 与 es5 尾随逗号。",
+      "keywords": ["Biome", "ESLint", "lint", "format", "style", "indent"],
+      "body": "仓库 Biome 格式化细则：2 空格缩进、single quotes、lineWidth 100、semicolons always、trailingCommas es5，导入自动排序；不再维护旧 ESLint 风格配置。",
+      "source": "user_stated",
+      "ageDays": 14,
+      "initialUsage": 2
+    },
+    {
+      "spaceId": "global",
+      "relPath": "decisions/biome-adoption.md",
+      "title": "Biome 替代 ESLint 与 Prettier 选型",
+      "abstract": "消除 ESLint 与 Prettier 规则冲突并把校验耗时从 28s 降到 2s，选用 Biome。",
+      "keywords": ["Biome", "ESLint", "Prettier", "lint", "format"],
+      "body": "全仓库弃用 ESLint 和 Prettier，统一切换 Biome 负责 lint 与格式化。核心权衡：单二进制零插件版本冲突，CI 校验耗时从 28s 降到 2s。",
+      "source": "user_stated",
+      "ageDays": 14,
+      "initialUsage": 1
+    },
+    {
+      "spaceId": "global",
+      "relPath": "experiences/biome-ci-fix.md",
+      "title": "Biome CI 退出码 1 排障记录",
+      "abstract": "生成目录未加入 biome.json excludes 导致流水线失败，补齐排除项后恢复。",
+      "keywords": ["Biome", "CI", "lint", "excludes", "generated"],
+      "body": "流水线执行 Biome 检查返回 exit code 1，定位为 `biome.json` 的 `files.includes` 漏排除了生成产物目录，补充 `!**/generated` 后恢复绿色通过。",
+      "source": "observed",
+      "ageDays": 14,
+      "initialUsage": 1
+    },
+    {
+      "spaceId": "global",
+      "relPath": "preferences/db-migration.md",
+      "title": "SQLite Schema 演进规则",
+      "abstract": "SQLite 表结构演进只做增量加列并递增 user_version，严禁同版本删列。",
+      "keywords": ["SQLite", "WAL", "migration", "schema", "user_version"],
+      "body": "SQLite 表结构变更规则：开启 WAL 的索引库所有 schema 升级必须幂等加列，按 `PRAGMA user_version` 递增，并用 `PRAGMA table_info` 做存在性检查。",
+      "source": "user_stated",
+      "ageDays": 12,
+      "initialUsage": 1
+    },
+    {
+      "spaceId": "global",
+      "relPath": "preferences/ipc-naming.md",
+      "title": "Electron IPC 通道命名约定",
+      "abstract": "IPC 通道统一采用小写 domain:verb 风格，常量集中定义在 shared 层。",
+      "keywords": ["IPC", "Electron", "channel", "naming", "shared"],
+      "body": "Electron IPC 通道命名采用小写 `domain:action` 格式（如 `memory:search`、`session:abort`），与 Main handler 和 preload 类型出口保持一一对应。",
+      "source": "user_stated",
+      "ageDays": 12,
+      "initialUsage": 1
+    },
+    {
+      "spaceId": "global",
+      "relPath": "preferences/docker-dev.md",
+      "title": "Docker 容器开发约定",
+      "abstract": "开发环境 Docker Compose 锁定基础镜像 digest 并只读挂载配置。",
+      "keywords": ["Docker", "compose", "container", "digest"],
+      "body": "本地 Docker 容器运行约定：基础镜像固定 digest，配置文件以 `:ro` 只读挂载，避免容器内修改污染宿主机目录。",
+      "source": "user_stated",
+      "ageDays": 12,
+      "initialUsage": 2
+    },
+    {
+      "spaceId": "global",
+      "relPath": "decisions/pkg-manager.md",
+      "title": "包管理器固定使用 pnpm",
+      "abstract": "所有工作区统一使用 pnpm 10，禁止提交 package-lock.json 或 yarn.lock。",
+      "keywords": ["pnpm", "包管理器", "lockfile", "workspace"],
+      "body": "仓库统一使用 pnpm 管理依赖，禁止使用 npm 或 yarn 安装以免破坏 `pnpm-lock.yaml`。",
+      "source": "user_stated",
+      "ageDays": 22,
+      "initialUsage": 3
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "context.md",
+      "title": "Atlas CLI Architecture Overview",
+      "abstract": "Core desktop/CLI runtime built on Electron and pnpm workspace.",
+      "keywords": ["Atlas CLI", "architecture", "overview", "workspace"],
+      "body": "Atlas CLI is a multi-package desktop workspace. Build orchestration is documented in [[decisions/monorepo-build.md]] and shipping steps live in [[release/pipeline.md]].",
+      "source": "observed",
+      "ageDays": 15,
+      "initialUsage": 3
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "release/pipeline.md",
+      "title": "Atlas Release Pipeline Checklist",
+      "abstract": "End-to-end release sequence from build artifact packaging to distribution.",
+      "keywords": ["Atlas", "release", "pipeline", "发版", "发布流程"],
+      "body": "Run `pnpm build:mac` to produce the universal bundle, then follow [[release/macos-signing.md]] for Apple Gatekeeper steps. CI runner acceleration relies on [[infra/ci-cache.md]].",
+      "source": "observed",
+      "ageDays": 10,
+      "initialUsage": 3
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "release/macos-signing.md",
+      "title": "macOS Codesign & Notarization Guide",
+      "abstract": "Hardened runtime codesign with Developer ID Application cert and notarytool submit.",
+      "keywords": ["codesign", "notarization", "notarytool", "Developer ID", "stapler", "macOS"],
+      "aliases": ["苹果公证签名", "签名公证流程", "Apple notarization"],
+      "body": "Sign binaries with `codesign --options runtime --timestamp` using the Developer ID Application certificate, submit the zip via `xcrun notarytool submit --wait`, and attach the ticket with `xcrun stapler staple`.",
+      "source": "observed",
+      "ageDays": 16,
+      "initialUsage": 2
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "infra/ci-cache.md",
+      "title": "GitHub Actions pnpm Store Caching",
+      "abstract": "Cache pnpm content-addressable store keyed on pnpm-lock.yaml hash.",
+      "keywords": ["GitHub Actions", "pnpm store", "cache", "artifact", "frozen-lockfile"],
+      "aliases": ["持续集成依赖缓存", "CI 缓存提速"],
+      "body": "Configure `actions/cache@v4` on `$(pnpm store path)` keyed by `hashFiles('**/pnpm-lock.yaml')` and run `pnpm install --frozen-lockfile --prefer-offline` to cut job time from 4m to 45s.",
+      "source": "observed",
+      "ageDays": 19,
+      "initialUsage": 2
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "decisions/monorepo-build.md",
+      "title": "Turborepo Incremental Build Graph",
+      "abstract": "Use Turborepo task pipeline over pnpm workspace packages for cached incremental builds.",
+      "keywords": ["Turborepo", "pnpm workspace", "incremental", "build graph", "monorepo"],
+      "aliases": ["多包仓库增量编译", "Monorepo 构建调度"],
+      "body": "Selected Turborepo to orchestrate `^build` dependencies across workspace packages with local content hashing so untouched packages skip recompilation.",
+      "source": "observed",
+      "ageDays": 21,
+      "initialUsage": 2
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "decisions/local-db.md",
+      "title": "Embedded better-sqlite3 & FTS5 Engine",
+      "abstract": "Use better-sqlite3 with FTS5 unicode61 tokenizer and WAL pragma for local search.",
+      "keywords": ["better-sqlite3", "FTS5", "SQLite", "WAL", "unicode61", "busy_timeout"],
+      "aliases": ["本地嵌入式数据库", "本地数据库选型"],
+      "body": "Selected `better-sqlite3` as the embedded relational and FTS5 full-text engine. Always initialize with `PRAGMA journal_mode = WAL`, `PRAGMA synchronous = NORMAL`, and `PRAGMA busy_timeout = 5000`.",
+      "source": "user_stated",
+      "ageDays": 16,
+      "initialUsage": 4
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "decisions/storage-engine.md",
+      "title": "主库采用 Markdown 权威源与可重建索引",
+      "abstract": "磁盘 Markdown 文件是唯一权威源，索引库损坏可全量无损重建。",
+      "keywords": ["主库", "Markdown", "权威源", "rebuildIndexFromDisk", "storage"],
+      "body": "Atlas 持久化主库采用人类可读的 Markdown 文件目录，底层加速索引细节见 [[decisions/local-db.md]]，删掉索引文件后启动时自动扫描重建。",
+      "source": "user_stated",
+      "ageDays": 15,
+      "initialUsage": 3
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "decisions/sqlite-wal.md",
+      "title": "SQLite 启用 WAL 模式替代 Rollback Journal",
+      "abstract": "选用 WAL 模式允许后台检索读与主进程写并发，避免长读事务锁死。",
+      "keywords": ["SQLite", "WAL", "rollback journal", "并发", "lock"],
+      "body": "所有本地 SQLite 索引库统一启用 WAL 模式替代默认 rollback journal，支持后台检索与前台写入并发且写延迟平稳。",
+      "source": "user_stated",
+      "ageDays": 12,
+      "initialUsage": 1
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "experiences/sqlite-busy-fix.md",
+      "title": "SQLITE_BUSY 锁冲突排障记录",
+      "abstract": "并发写事务默认 deferred 锁升级触发 SQLITE_BUSY，改用 immediate 事务与 busy_timeout=5000 解决。",
+      "keywords": ["SQLite", "SQLITE_BUSY", "WAL", "busy_timeout", "immediate"],
+      "body": "并发写事务默认 deferred 升级锁引发 `SQLITE_BUSY: database is locked`。通过统一开启 WAL、`busy_timeout = 5000` 并把写事务改为 `.immediate()` 解决。",
+      "source": "observed",
+      "ageDays": 12,
+      "initialUsage": 1
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "decisions/ipc-contract.md",
+      "title": "禁止通用 Electron IPC 通道方案",
+      "abstract": "按通道白名单注册并对 unknown 入参收窄校验，严禁暴露通用 invoke 转发。",
+      "keywords": ["IPC", "Electron", "channel", "unknown", "安全边界"],
+      "body": "严禁向 Renderer 暴露通用 IPC 转发入口，所有通道必须在共享常量、Main handler 与 preload 同步注册，入参按 `unknown` 校验。桥接实现见 [[architecture/ipc-bridge.md]]。",
+      "source": "user_stated",
+      "ageDays": 12,
+      "initialUsage": 1
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "architecture/ipc-bridge.md",
+      "title": "Electron Preload ContextBridge 架构",
+      "abstract": "Renderer 通过 contextBridge 暴露强类型只读 API，不直接接触 Node 原语。",
+      "keywords": ["Electron", "preload", "contextBridge", "IPC", "sandbox"],
+      "body": "Renderer 进程开启 `contextIsolation: true` 与 `sandbox: true`，只通过 `contextBridge.exposeInMainWorld` 暴露受控方法。沙箱下踩坑记录见 [[experiences/preload-crash.md]]。",
+      "source": "observed",
+      "ageDays": 14,
+      "initialUsage": 2
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "experiences/preload-crash.md",
+      "title": "排障修复：Electron Sandbox 开启后 Preload 崩溃",
+      "abstract": "Preload 脚本顶层引用 node:fs 导致 sandbox 渲染进程启动白屏崩溃。",
+      "keywords": ["preload", "sandbox", "白屏", "crash", "node:fs"],
+      "body": "开启 Electron `sandbox: true` 后 preload 启动抛出 `module not found: node:fs`。将文件读取移回 Main 进程经 IPC 返回后彻底解决白屏。",
+      "source": "observed",
+      "ageDays": 14,
+      "initialUsage": 2
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "experiences/ipc-timeout-fix.md",
+      "title": "IPC 请求在 Worker 重启后挂起超时",
+      "abstract": "pending map 未在 worker exit 时 cancelAll 导致挂起 10s，补齐清理后恢复。",
+      "keywords": ["IPC", "Electron", "timeout", "cancelAll", "worker"],
+      "body": "子进程异常退出重启后 IPC 调用挂起 10s 才超时，在 worker `exit` 回调中立即调用 `invoker.cancelAll()` fail-closed 释放挂起 Promise。",
+      "source": "observed",
+      "ageDays": 12,
+      "initialUsage": 1
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "architecture/worker-pool.md",
+      "title": "Background Worker Pool Supervision",
+      "abstract": "Supervisor manages worker heartbeat leases, bounded restarts, and graceful drain.",
+      "keywords": ["worker pool", "heartbeat", "supervisor", "backoff", "restart"],
+      "body": "The worker supervisor tracks active children with 5s heartbeat pings and exponential restart backoff. Memory spike incident details are recorded in [[experiences/oom-worker.md]].",
+      "source": "observed",
+      "ageDays": 17,
+      "initialUsage": 2
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "experiences/oom-worker.md",
+      "title": "Worker Heap OOM on Large Transcript Ingestion",
+      "abstract": "Streaming line-by-line with readline eliminated V8 heap exhaustion on 80MB logs.",
+      "keywords": ["OOM", "heap", "readline", "stream", "JSONL", "V8"],
+      "body": "Loading multi-megabyte JSONL files via `fs.readFileSync` spiked V8 RSS past 2GB and crashed the child process. Switching to `fs.createReadStream` + `readline` kept RSS under 90MB.",
+      "source": "observed",
+      "ageDays": 17,
+      "initialUsage": 2
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "decisions/queue-backpressure.md",
+      "title": "Bounded Ring Buffer Backpressure Policy",
+      "abstract": "Cap telemetry queue at 2048 frames and drop oldest entries under load.",
+      "keywords": ["bounded queue", "ring buffer", "backpressure", "drop oldest", "telemetry"],
+      "body": "Telemetry ingestion uses a fixed-capacity 2048-slot ring buffer. When consumers lag, drop oldest frames and increment `droppedFrames` rather than growing heap unbounded.",
+      "source": "observed",
+      "ageDays": 20,
+      "initialUsage": 2
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "decisions/observability.md",
+      "title": "OpenTelemetry & Structured JSON Logging",
+      "abstract": "Emit structured JSON logs with traceId and spanId via OpenTelemetry SDK.",
+      "keywords": ["OpenTelemetry", "structured JSON", "traceId", "spanId", "logging"],
+      "aliases": ["链路追踪结构化日志", "可观测性日志采集"],
+      "body": "All backend services emit single-line JSON logs containing `traceId`, `spanId`, `level`, and `durationMs`, exported to the OTLP collector at `http://otel.example.test:4318`.",
+      "source": "observed",
+      "ageDays": 23,
+      "initialUsage": 2
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "decisions/docker-distroless.md",
+      "title": "生产 Docker 选用 Distroless 非 Root 镜像",
+      "abstract": "放弃 Ubuntu 基础镜像改用 Distroless 缩小攻击面并减少 70% 体积。",
+      "keywords": ["Docker", "distroless", "container", "nonroot", "Ubuntu"],
+      "body": "生产容器基础镜像采用 `gcr.io/distroless/nodejs22-debian12:nonroot`，放弃完整 Ubuntu 镜像以去除 shell 并缩小 CVE 攻击面。",
+      "source": "user_stated",
+      "ageDays": 12,
+      "initialUsage": 1
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "infra/docker-layer.md",
+      "title": "Multi-Stage Dockerfile Alpine Layer Optimization",
+      "abstract": "Copy manifest and lockfile before source tree to keep dependency layers cached.",
+      "keywords": ["Dockerfile", "multi-stage", "alpine", "layer cache", "slim"],
+      "body": "Structure the multi-stage Dockerfile on `node:22-alpine`: copy `package.json` and `pnpm-lock.yaml` first, run `pnpm install --prod`, then copy compiled artifacts to shrink final image size below 140MB.",
+      "source": "observed",
+      "ageDays": 24,
+      "initialUsage": 2
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "experiences/docker-oom-fix.md",
+      "title": "Docker 容器退出码 137 内存溢出排障",
+      "abstract": "配置 --max-old-space-size=1536 对齐 2GiB cgroup 限额消除 137 OOMKilled。",
+      "keywords": ["Docker", "OOM", "137", "cgroup", "max-old-space-size"],
+      "body": "线上 Docker 容器退出码 137（OOMKilled），根因为 Node V8 按宿主机内存估算堆上限。通过 `NODE_OPTIONS=--max-old-space-size=1536` 对齐 2GiB cgroup 限额后稳定运行。",
+      "source": "observed",
+      "ageDays": 12,
+      "initialUsage": 1
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "experiences/native-addon.md",
+      "title": "Fixing Native Addon ABI Mismatch Crash",
+      "abstract": "Resolve NODE_MODULE_VERSION mismatch between system Node and Electron via prebuilds.",
+      "keywords": [
+        "node-gyp",
+        "ABI mismatch",
+        "electron-rebuild",
+        "NODE_MODULE_VERSION",
+        "prebuilds"
+      ],
+      "body": "When a native `.node` addon throws `ERR_DLOPEN_FAILED` / `NODE_MODULE_VERSION` mismatch under Electron, ensure `prebuilds/` ships the matching ABI or run `electron-rebuild -f -w <pkg>`.",
+      "source": "observed",
+      "ageDays": 19,
+      "initialUsage": 2
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "experiences/memory-leak.md",
+      "title": "Fixing EventEmitter Listener Leak in Long-Lived Process",
+      "abstract": "Replaced unbounded emitter.on registrations with AbortController signals and WeakMap.",
+      "keywords": [
+        "EventEmitter",
+        "MaxListenersExceededWarning",
+        "listener leak",
+        "WeakMap",
+        "AbortController"
+      ],
+      "aliases": ["事件监听器内存泄漏", "节点进程内存暴涨"],
+      "body": "Long-running daemon hit `MaxListenersExceededWarning` and steadily rising RSS because per-request listeners were never removed on disconnect. Passing `{ signal }` via `AbortController` and storing state in `WeakMap` stopped the leak.",
+      "source": "observed",
+      "ageDays": 21,
+      "initialUsage": 2
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "experiences/postgres-lock.md",
+      "title": "PostgreSQL 索引构建锁表规避方案",
+      "abstract": "大表加索引必须使用 CREATE INDEX CONCURRENTLY 避免阻塞线上写入。",
+      "keywords": ["PostgreSQL", "索引", "锁表", "CONCURRENTLY", "migration"],
+      "body": "对千万级订单表执行普通 `CREATE INDEX` 会持有 SHARE 锁阻塞所有 INSERT/UPDATE。必须使用 `CREATE INDEX CONCURRENTLY` 并在事务块外执行。",
+      "source": "observed",
+      "ageDays": 16,
+      "initialUsage": 2
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "experiences/redis-lock-renew.md",
+      "title": "Redis 分布式锁续期与熔断策略",
+      "abstract": "长任务采用 watchdog 定时续期防锁提前过期，并配置下游熔断限流阈值。",
+      "keywords": ["Redis", "分布式锁", "续期", "watchdog", "熔断", "限流"],
+      "body": "批量导出任务耗时超过 30s 导致 Redis 分布式锁提前释放引发重入。新增每 10s 校验 token 后 `PEXPIRE` 续期机制，并在上游接入限流与熔断保护。",
+      "source": "observed",
+      "ageDays": 15,
+      "initialUsage": 2
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "decisions/bundler-webpack-legacy.md",
+      "title": "前端打包构建工具方案（旧版 Webpack）",
+      "abstract": "历史打包构建工具方案采用 Webpack 5 与 Babel Loader。",
+      "keywords": ["打包", "构建工具", "Webpack", "bundler", "方案"],
+      "body": "历史打包构建工具方案使用 Webpack 5 搭配 Babel Loader，开发热更新约 4 秒。",
+      "source": "observed",
+      "ageDays": 110,
+      "initialUsage": 22
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "decisions/bundler-vite-current.md",
+      "title": "前端打包构建工具方案（新版 Vite）",
+      "abstract": "最新打包构建工具方案已废弃 Webpack，全面切换为 Vite + Rollup。",
+      "keywords": ["打包", "构建工具", "Vite", "bundler", "方案"],
+      "body": "最新打包构建工具方案正式迁移到 Vite，冷启动降至 300ms，替代旧版 Webpack 配置。",
+      "source": "user_stated",
+      "ageDays": 2,
+      "initialUsage": 0
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "decisions/session-lock-redis-old.md",
+      "title": "会话锁实现方案（旧版 Redis）",
+      "abstract": "早期会话锁实现方案依赖本地 Redis SETNX。",
+      "keywords": ["会话锁", "实现", "Redis", "SETNX", "session lock"],
+      "body": "早期会话锁实现方案使用 Redis SETNX 设置 5 分钟过期键，需要额外部署 Redis 进程。",
+      "source": "observed",
+      "ageDays": 100,
+      "initialUsage": 18
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "decisions/session-lock-sqlite-new.md",
+      "title": "会话锁实现方案（新版 SQLite Lease）",
+      "abstract": "最新会话锁实现方案改用 SQLite dream_leases 单锁租约表。",
+      "keywords": ["会话锁", "实现", "SQLite", "lease", "session lock"],
+      "body": "最新会话锁实现方案彻底移除 Redis 依赖，直接采用 SQLite `dream_leases` 表做单锁租约控制。",
+      "source": "user_stated",
+      "ageDays": 1,
+      "initialUsage": 0
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "infra/dev-port-old.md",
+      "title": "本地网关服务端口配置（旧版 18080）",
+      "abstract": "旧版本地网关服务监听端口为 18080。",
+      "keywords": ["本地网关", "服务端口", "18080", "port", "gateway"],
+      "body": "旧版本地网关服务端口配置为 `18080`，代理地址 `http://127.0.0.1:18080`。",
+      "source": "observed",
+      "ageDays": 120,
+      "initialUsage": 20
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "infra/dev-port-new.md",
+      "title": "本地网关服务端口配置（新版 19090）",
+      "abstract": "最新本地网关服务监听端口已调整为 19090，避开冲突端口。",
+      "keywords": ["本地网关", "服务端口", "19090", "port", "gateway"],
+      "body": "最新本地网关服务端口配置改为 `19090`，代理地址 `http://127.0.0.1:19090`，不再占用 18080。",
+      "source": "user_stated",
+      "ageDays": 2,
+      "initialUsage": 0
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "decisions/state-redux-old.md",
+      "title": "前端状态管理库方案（旧版 Redux Toolkit）",
+      "abstract": "早期前端状态管理库方案使用 Redux Toolkit 与 Immer。",
+      "keywords": ["前端状态", "状态管理", "Redux", "store", "方案"],
+      "body": "早期前端状态管理库方案采用 Redux Toolkit，每个模块需维护独立 slice 与 selector。",
+      "source": "observed",
+      "ageDays": 95,
+      "initialUsage": 16
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "decisions/state-zustand-new.md",
+      "title": "前端状态管理库方案（新版 Zustand）",
+      "abstract": "最新前端状态管理库方案统一切换为轻量 Zustand。",
+      "keywords": ["前端状态", "状态管理", "Zustand", "store", "方案"],
+      "body": "最新前端状态管理库方案改用 Zustand，去掉 Redux 样板代码并支持按字段细粒度订阅。",
+      "source": "user_stated",
+      "ageDays": 1,
+      "initialUsage": 0
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "decisions/test-jest-old.md",
+      "title": "测试框架运行器方案（旧版 Jest）",
+      "abstract": "旧版测试框架运行器采用 Jest 与 ts-jest。",
+      "keywords": ["测试框架", "运行器", "Jest", "ts-jest", "方案"],
+      "body": "旧版测试框架运行器使用 Jest + ts-jest，ESM 模块映射配置繁琐。",
+      "source": "observed",
+      "ageDays": 115,
+      "initialUsage": 19
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "decisions/test-vitest-new.md",
+      "title": "测试框架运行器方案（新版 Vitest）",
+      "abstract": "最新测试框架运行器已全面迁移到 Vitest。",
+      "keywords": ["测试框架", "运行器", "Vitest", "ESM", "方案"],
+      "body": "最新测试框架运行器采用 Vitest，原生支持 ESM 与 TypeScript 路径别名，替代旧版 Jest。",
+      "source": "user_stated",
+      "ageDays": 2,
+      "initialUsage": 0
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "decisions/http-axios-old.md",
+      "title": "服务端 HTTP 客户端方案（旧版 Axios）",
+      "abstract": "历史服务端 HTTP 客户端方案使用 Axios。",
+      "keywords": ["服务端", "HTTP", "客户端", "Axios", "方案"],
+      "body": "历史服务端 HTTP 客户端方案依赖 Axios 处理请求拦截与超时。",
+      "source": "observed",
+      "ageDays": 105,
+      "initialUsage": 15
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "decisions/http-undici-new.md",
+      "title": "服务端 HTTP 客户端方案（新版 Undici）",
+      "abstract": "最新服务端 HTTP 客户端方案切换为 Node 原生 Undici Pool。",
+      "keywords": ["服务端", "HTTP", "客户端", "Undici", "方案"],
+      "body": "最新服务端 HTTP 客户端方案改用 Undici 连接池，吞吐提升且减少第三方包装层。",
+      "source": "user_stated",
+      "ageDays": 3,
+      "initialUsage": 0
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "decisions/schema-joi-old.md",
+      "title": "协议 Schema 校验库方案（旧版 Joi）",
+      "abstract": "历史协议 Schema 校验库使用 Joi。",
+      "keywords": ["协议", "Schema", "校验库", "Joi", "方案"],
+      "body": "历史协议 Schema 校验库采用 Joi，无法直接输出标准 JSON Schema 给工具调用层。",
+      "source": "observed",
+      "ageDays": 130,
+      "initialUsage": 17
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "decisions/schema-typebox-new.md",
+      "title": "协议 Schema 校验库方案（新版 TypeBox）",
+      "abstract": "最新协议 Schema 校验库统一采用 TypeBox，同时生成静态类型与 JSON Schema。",
+      "keywords": ["协议", "Schema", "校验库", "TypeBox", "方案"],
+      "body": "最新协议 Schema 校验库改用 TypeBox，单一定义即可同步提供 TypeScript 静态类型和工具 JSON Schema。",
+      "source": "user_stated",
+      "ageDays": 1,
+      "initialUsage": 0
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "release/channel-manual-old.md",
+      "title": "版本发布通道流程（旧版手动上传）",
+      "abstract": "旧版版本发布通道依赖手动打包上传静态页。",
+      "keywords": ["版本发布", "发布通道", "流程", "manual", "updater"],
+      "body": "旧版版本发布通道由开发本地构建后手工上传安装包到对象存储。",
+      "source": "observed",
+      "ageDays": 125,
+      "initialUsage": 24
+    },
+    {
+      "spaceId": "proj:atlas-cli",
+      "relPath": "release/channel-auto-new.md",
+      "title": "版本发布通道流程（新版自动推送）",
+      "abstract": "最新版本发布通道已切换为 Git Tag 触发自动构建与 electron-updater 增量更新。",
+      "keywords": ["版本发布", "发布通道", "流程", "electron-updater", "tag"],
+      "body": "最新版本发布通道改为推送 `v*` Git Tag 后由 CI 自动构建签名并发布到 electron-updater feed。",
+      "source": "user_stated",
+      "ageDays": 2,
+      "initialUsage": 0
+    },
+    {
+      "spaceId": "proj:nebula-web",
+      "relPath": "decisions/auth-session.md",
+      "title": "JWT Refresh Token Rotation & HttpOnly Cookie",
+      "abstract": "Short-lived 15m JWT access tokens paired with rotating HttpOnly refresh cookies.",
+      "keywords": ["JWT", "refresh token", "HttpOnly", "cookie", "auth", "rotation"],
+      "aliases": ["登录态刷新令牌", "会话令牌轮换方案"],
+      "body": "Nebula Web issues 15-minute JWT access tokens and stores rotating refresh tokens in `HttpOnly; Secure; SameSite=Lax` cookies. Local dev cookie forwarding depends on [[experiences/cors-proxy.md]].",
+      "source": "user_stated",
+      "ageDays": 18,
+      "initialUsage": 3
+    },
+    {
+      "spaceId": "proj:nebula-web",
+      "relPath": "experiences/cors-proxy.md",
+      "title": "Fixing Local Dev CORS Preflight via Vite Proxy",
+      "abstract": "Route /api through Vite server.proxy with changeOrigin to eliminate OPTIONS failures.",
+      "keywords": ["Vite", "server.proxy", "CORS", "preflight", "OPTIONS", "dev"],
+      "aliases": ["前端本地联调跨域预检", "跨域代理报错"],
+      "body": "In local development, browser `OPTIONS` preflight requests failed against the staging API. Adding `/api` to `vite.config.ts` `server.proxy` with `changeOrigin: true` and `cookieDomainRewrite` resolved CORS cleanly.",
+      "source": "observed",
+      "ageDays": 16,
+      "initialUsage": 2
+    },
+    {
+      "spaceId": "proj:nebula-web",
+      "relPath": "experiences/hydration-mismatch.md",
+      "title": "Fixing React SSR Hydration Mismatch on Dates",
+      "abstract": "Defer locale-dependent Date formatting to useEffect or pass explicit UTC timezone.",
+      "keywords": ["SSR", "hydration mismatch", "React", "Date", "timezone"],
+      "body": "Calling `new Date(ts).toLocaleTimeString()` during server render produced React hydration mismatch warnings because server UTC differed from client timezone. Format timestamps inside a client-only hook or pin `timeZone: 'UTC'`.",
+      "source": "observed",
+      "ageDays": 14,
+      "initialUsage": 2
+    },
+    {
+      "spaceId": "proj:nebula-web",
+      "relPath": "architecture/sse-stream.md",
+      "title": "SSE Token Streaming & Reconnect Protocol",
+      "abstract": "Stream incremental responses over text/event-stream with Last-Event-ID resumption.",
+      "keywords": ["SSE", "EventSource", "streaming", "Last-Event-ID", "reconnect"],
+      "body": "Chat completion tokens stream over `text/event-stream` with heartbeat comments every 15s and `Last-Event-ID` resume on drop. Reverse proxy flushing requirements live in [[experiences/proxy-buffering.md]].",
+      "source": "observed",
+      "ageDays": 13,
+      "initialUsage": 2
+    },
+    {
+      "spaceId": "proj:nebula-web",
+      "relPath": "experiences/proxy-buffering.md",
+      "title": "Disabling Nginx Proxy Buffering for Real-Time Chunks",
+      "abstract": "Set X-Accel-Buffering: no and proxy_buffering off so reverse proxy flushes immediately.",
+      "keywords": ["Nginx", "X-Accel-Buffering", "proxy_buffering", "flush", "stall"],
+      "body": "Production gateway held chunks until 4KB filled, making real-time UI appear frozen. Adding response header `X-Accel-Buffering: no` and `proxy_buffering off;` restored instant chunk delivery.",
+      "source": "observed",
+      "ageDays": 13,
+      "initialUsage": 2
+    },
+    {
+      "spaceId": "bot:ops-helper",
+      "relPath": "experiences/alert-dedup.md",
+      "title": "Pager Alert Storm Fingerprint Suppression",
+      "abstract": "Deduplicate noisy alert bursts using a 5-minute alertname+cluster fingerprint window.",
+      "keywords": ["alert", "dedup", "fingerprint", "suppression", "storm", "告警"],
+      "body": "High-cardinality pod restarts triggered 200 duplicate pages in 2 minutes. Grouping by `alertname + cluster` with a 5-minute cooldown window eliminated storms. Escalation destinations follow [[decisions/oncall-routing.md]].",
+      "source": "observed",
+      "ageDays": 11,
+      "initialUsage": 2
+    },
+    {
+      "spaceId": "bot:ops-helper",
+      "relPath": "decisions/oncall-routing.md",
+      "title": "On-Call Escalation & Quiet Hours Routing",
+      "abstract": "Page primary SRE for P1 incidents immediately; defer P3 notifications during quiet hours.",
+      "keywords": ["oncall", "escalation", "P1", "P3", "quiet hours", "值班"],
+      "body": "P1 outages page the primary rotation immediately and escalate after 10 minutes. P3 warnings are buffered into the morning digest between 23:00 and 08:00.",
+      "source": "user_stated",
+      "ageDays": 11,
+      "initialUsage": 2
+    }
+  ],
+  "retrievalCases": [
+    {
+      "id": "exact-01",
+      "category": "exact_bilingual",
+      "query": "pnpm test:changed 提交前检查",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["global/preferences/git-workflow.md", "global/preferences/testing.md"],
+      "relevanceGrades": {
+        "global/preferences/git-workflow.md": 2,
+        "global/preferences/testing.md": 1
+      }
+    },
+    {
+      "id": "exact-02",
+      "category": "exact_bilingual",
+      "query": "SQLite WAL busy_timeout 5000",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": [
+        "proj:atlas-cli/decisions/local-db.md",
+        "proj:atlas-cli/experiences/sqlite-busy-fix.md"
+      ],
+      "relevanceGrades": {
+        "proj:atlas-cli/decisions/local-db.md": 2,
+        "proj:atlas-cli/experiences/sqlite-busy-fix.md": 2
+      }
+    },
+    {
+      "id": "exact-03",
+      "category": "exact_bilingual",
+      "query": "主库 Markdown 权威源",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/decisions/storage-engine.md"]
+    },
+    {
+      "id": "exact-04",
+      "category": "exact_bilingual",
+      "query": "Electron preload contextBridge sandbox",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": [
+        "proj:atlas-cli/architecture/ipc-bridge.md",
+        "proj:atlas-cli/experiences/preload-crash.md"
+      ],
+      "relevanceGrades": {
+        "proj:atlas-cli/architecture/ipc-bridge.md": 2,
+        "proj:atlas-cli/experiences/preload-crash.md": 1
+      }
+    },
+    {
+      "id": "exact-05",
+      "category": "exact_bilingual",
+      "query": "PostgreSQL CREATE INDEX CONCURRENTLY 锁表",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/experiences/postgres-lock.md"]
+    },
+    {
+      "id": "exact-06",
+      "category": "exact_bilingual",
+      "query": "Redis 分布式锁 续期 watchdog",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/experiences/redis-lock-renew.md"]
+    },
+    {
+      "id": "exact-07",
+      "category": "exact_bilingual",
+      "query": "熔断 限流",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/experiences/redis-lock-renew.md"]
+    },
+    {
+      "id": "exact-08",
+      "category": "exact_bilingual",
+      "query": "xcrun notarytool submit stapler",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/release/macos-signing.md"]
+    },
+    {
+      "id": "exact-09",
+      "category": "exact_bilingual",
+      "query": "X-Accel-Buffering Nginx proxy_buffering",
+      "spaceIds": ["global", "proj:nebula-web"],
+      "expectedIds": ["proj:nebula-web/experiences/proxy-buffering.md"]
+    },
+    {
+      "id": "exact-10",
+      "category": "exact_bilingual",
+      "query": "SSE Last-Event-ID reconnect",
+      "spaceIds": ["global", "proj:nebula-web"],
+      "expectedIds": ["proj:nebula-web/architecture/sse-stream.md"]
+    },
+    {
+      "id": "exact-11",
+      "category": "exact_bilingual",
+      "query": "NODE_MODULE_VERSION electron-rebuild",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/experiences/native-addon.md"]
+    },
+    {
+      "id": "exact-12",
+      "category": "exact_bilingual",
+      "query": "max-old-space-size 1536 Docker OOM",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/experiences/docker-oom-fix.md"]
+    },
+    {
+      "id": "exact-13",
+      "category": "exact_bilingual",
+      "query": "OpenTelemetry traceId spanId OTLP",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/decisions/observability.md"]
+    },
+    {
+      "id": "exact-14",
+      "category": "exact_bilingual",
+      "query": "P1 oncall quiet hours escalation",
+      "spaceIds": ["global", "bot:ops-helper"],
+      "expectedIds": ["bot:ops-helper/decisions/oncall-routing.md"]
+    },
+
+    {
+      "id": "para-01",
+      "category": "paraphrase_alias",
+      "query": "苹果公证签名流程",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/release/macos-signing.md"],
+      "note": "Doc uses English codesign/notarization/notarytool"
+    },
+    {
+      "id": "para-02",
+      "category": "paraphrase_alias",
+      "query": "本地嵌入式数据库选型",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/decisions/local-db.md"],
+      "note": "Doc uses better-sqlite3 / FTS5 / SQLite"
+    },
+    {
+      "id": "para-03",
+      "category": "paraphrase_alias",
+      "query": "事件监听器内存泄漏怎么修",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/experiences/memory-leak.md"],
+      "note": "Doc uses EventEmitter / MaxListenersExceededWarning / WeakMap"
+    },
+    {
+      "id": "para-04",
+      "category": "paraphrase_alias",
+      "query": "合并请求改动范围审查要求",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["global/preferences/code-review.md"],
+      "note": "Doc uses English pull request / PR diff minimal"
+    },
+    {
+      "id": "para-05",
+      "category": "paraphrase_alias",
+      "query": "持续集成依赖缓存提速配置",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/infra/ci-cache.md"],
+      "note": "Doc uses GitHub Actions / pnpm store cache"
+    },
+    {
+      "id": "para-06",
+      "category": "paraphrase_alias",
+      "query": "登录态刷新令牌安全方案",
+      "spaceIds": ["global", "proj:nebula-web"],
+      "expectedIds": ["proj:nebula-web/decisions/auth-session.md"],
+      "note": "Doc uses JWT refresh token rotation / HttpOnly cookie"
+    },
+    {
+      "id": "para-07",
+      "category": "paraphrase_alias",
+      "query": "前端本地联调跨域预检报错",
+      "spaceIds": ["global", "proj:nebula-web"],
+      "expectedIds": ["proj:nebula-web/experiences/cors-proxy.md"],
+      "note": "Doc uses CORS / preflight OPTIONS / Vite server.proxy"
+    },
+    {
+      "id": "para-08",
+      "category": "paraphrase_alias",
+      "query": "多包仓库增量编译调度工具",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/decisions/monorepo-build.md"],
+      "note": "Doc uses Turborepo / monorepo incremental build graph"
+    },
+    {
+      "id": "para-09",
+      "category": "paraphrase_alias",
+      "query": "原生扩展二进制版本不兼容崩溃",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/experiences/native-addon.md"],
+      "note": "Doc uses native addon / ABI mismatch / NODE_MODULE_VERSION"
+    },
+    {
+      "id": "para-10",
+      "category": "paraphrase_alias",
+      "query": "单元测试隔离临时目录规范",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["global/preferences/testing.md"],
+      "note": "Doc uses Vitest / temp dir / mkdtempSync"
+    },
+    {
+      "id": "para-11",
+      "category": "paraphrase_alias",
+      "query": "容器镜像分层缓存瘦身优化",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/infra/docker-layer.md"],
+      "note": "Doc uses Multi-Stage Dockerfile / alpine / layer cache"
+    },
+    {
+      "id": "para-12",
+      "category": "paraphrase_alias",
+      "query": "遥测消息积压背压丢弃策略",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/decisions/queue-backpressure.md"],
+      "note": "Doc uses bounded ring buffer / backpressure / drop oldest"
+    },
+    {
+      "id": "para-13",
+      "category": "paraphrase_alias",
+      "query": "服务端渲染日期水合不一致警告",
+      "spaceIds": ["global", "proj:nebula-web"],
+      "expectedIds": ["proj:nebula-web/experiences/hydration-mismatch.md"],
+      "note": "Doc uses React SSR hydration mismatch / Date timezone"
+    },
+    {
+      "id": "para-14",
+      "category": "paraphrase_alias",
+      "query": "链路追踪结构化日志采集方案",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/decisions/observability.md"],
+      "note": "Doc uses OpenTelemetry / structured JSON / traceId"
+    },
+
+    {
+      "id": "wiki-01",
+      "category": "wiki_1hop",
+      "query": "Atlas release pipeline build:mac Gatekeeper",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": [
+        "proj:atlas-cli/release/pipeline.md",
+        "proj:atlas-cli/release/macos-signing.md"
+      ],
+      "relevanceGrades": {
+        "proj:atlas-cli/release/pipeline.md": 2,
+        "proj:atlas-cli/release/macos-signing.md": 2
+      },
+      "note": "pipeline.md links [[release/macos-signing.md]]"
+    },
+    {
+      "id": "wiki-02",
+      "category": "wiki_1hop",
+      "query": "Atlas release pipeline runner acceleration",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/release/pipeline.md", "proj:atlas-cli/infra/ci-cache.md"],
+      "relevanceGrades": {
+        "proj:atlas-cli/release/pipeline.md": 2,
+        "proj:atlas-cli/infra/ci-cache.md": 2
+      },
+      "note": "pipeline.md links [[infra/ci-cache.md]]"
+    },
+    {
+      "id": "wiki-03",
+      "category": "wiki_1hop",
+      "query": "Atlas CLI architecture overview build orchestration",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/context.md", "proj:atlas-cli/decisions/monorepo-build.md"],
+      "relevanceGrades": {
+        "proj:atlas-cli/context.md": 2,
+        "proj:atlas-cli/decisions/monorepo-build.md": 2
+      },
+      "note": "context.md links [[decisions/monorepo-build.md]]"
+    },
+    {
+      "id": "wiki-04",
+      "category": "wiki_1hop",
+      "query": "主库 Markdown 权威源 底层加速索引",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": [
+        "proj:atlas-cli/decisions/storage-engine.md",
+        "proj:atlas-cli/decisions/local-db.md"
+      ],
+      "relevanceGrades": {
+        "proj:atlas-cli/decisions/storage-engine.md": 2,
+        "proj:atlas-cli/decisions/local-db.md": 2
+      },
+      "note": "storage-engine.md links [[decisions/local-db.md]]"
+    },
+    {
+      "id": "wiki-05",
+      "category": "wiki_1hop",
+      "query": "禁止通用 IPC 转发 桥接实现",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": [
+        "proj:atlas-cli/decisions/ipc-contract.md",
+        "proj:atlas-cli/architecture/ipc-bridge.md"
+      ],
+      "relevanceGrades": {
+        "proj:atlas-cli/decisions/ipc-contract.md": 2,
+        "proj:atlas-cli/architecture/ipc-bridge.md": 2
+      },
+      "note": "ipc-contract.md links [[architecture/ipc-bridge.md]]"
+    },
+    {
+      "id": "wiki-06",
+      "category": "wiki_1hop",
+      "query": "contextBridge exposeInMainWorld 沙箱踩坑",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": [
+        "proj:atlas-cli/architecture/ipc-bridge.md",
+        "proj:atlas-cli/experiences/preload-crash.md"
+      ],
+      "relevanceGrades": {
+        "proj:atlas-cli/architecture/ipc-bridge.md": 2,
+        "proj:atlas-cli/experiences/preload-crash.md": 2
+      },
+      "note": "ipc-bridge.md links [[experiences/preload-crash.md]]"
+    },
+    {
+      "id": "wiki-07",
+      "category": "wiki_1hop",
+      "query": "worker supervisor heartbeat memory spike",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": [
+        "proj:atlas-cli/architecture/worker-pool.md",
+        "proj:atlas-cli/experiences/oom-worker.md"
+      ],
+      "relevanceGrades": {
+        "proj:atlas-cli/architecture/worker-pool.md": 2,
+        "proj:atlas-cli/experiences/oom-worker.md": 2
+      },
+      "note": "worker-pool.md links [[experiences/oom-worker.md]]"
+    },
+    {
+      "id": "wiki-08",
+      "category": "wiki_1hop",
+      "query": "Nebula Web HttpOnly refresh cookie forwarding",
+      "spaceIds": ["global", "proj:nebula-web"],
+      "expectedIds": [
+        "proj:nebula-web/decisions/auth-session.md",
+        "proj:nebula-web/experiences/cors-proxy.md"
+      ],
+      "relevanceGrades": {
+        "proj:nebula-web/decisions/auth-session.md": 2,
+        "proj:nebula-web/experiences/cors-proxy.md": 2
+      },
+      "note": "auth-session.md links [[experiences/cors-proxy.md]]"
+    },
+    {
+      "id": "wiki-09",
+      "category": "wiki_1hop",
+      "query": "SSE text/event-stream reverse proxy flushing",
+      "spaceIds": ["global", "proj:nebula-web"],
+      "expectedIds": [
+        "proj:nebula-web/architecture/sse-stream.md",
+        "proj:nebula-web/experiences/proxy-buffering.md"
+      ],
+      "relevanceGrades": {
+        "proj:nebula-web/architecture/sse-stream.md": 2,
+        "proj:nebula-web/experiences/proxy-buffering.md": 2
+      },
+      "note": "sse-stream.md links [[experiences/proxy-buffering.md]]"
+    },
+    {
+      "id": "wiki-10",
+      "category": "wiki_1hop",
+      "query": "alert storm fingerprint cooldown escalation destinations",
+      "spaceIds": ["global", "bot:ops-helper"],
+      "expectedIds": [
+        "bot:ops-helper/experiences/alert-dedup.md",
+        "bot:ops-helper/decisions/oncall-routing.md"
+      ],
+      "relevanceGrades": {
+        "bot:ops-helper/experiences/alert-dedup.md": 2,
+        "bot:ops-helper/decisions/oncall-routing.md": 2
+      },
+      "note": "alert-dedup.md links [[decisions/oncall-routing.md]]"
+    },
+
+    {
+      "id": "recency-01",
+      "category": "recency_vs_old_usage",
+      "query": "前端打包构建工具方案",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/decisions/bundler-vite-current.md"],
+      "expectedTop1": "proj:atlas-cli/decisions/bundler-vite-current.md",
+      "relevanceGrades": {
+        "proj:atlas-cli/decisions/bundler-vite-current.md": 2,
+        "proj:atlas-cli/decisions/bundler-webpack-legacy.md": 0
+      }
+    },
+    {
+      "id": "recency-02",
+      "category": "recency_vs_old_usage",
+      "query": "会话锁实现方案",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/decisions/session-lock-sqlite-new.md"],
+      "expectedTop1": "proj:atlas-cli/decisions/session-lock-sqlite-new.md",
+      "relevanceGrades": {
+        "proj:atlas-cli/decisions/session-lock-sqlite-new.md": 2,
+        "proj:atlas-cli/decisions/session-lock-redis-old.md": 0
+      }
+    },
+    {
+      "id": "recency-03",
+      "category": "recency_vs_old_usage",
+      "query": "本地网关服务端口配置",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/infra/dev-port-new.md"],
+      "expectedTop1": "proj:atlas-cli/infra/dev-port-new.md",
+      "relevanceGrades": {
+        "proj:atlas-cli/infra/dev-port-new.md": 2,
+        "proj:atlas-cli/infra/dev-port-old.md": 0
+      }
+    },
+    {
+      "id": "recency-04",
+      "category": "recency_vs_old_usage",
+      "query": "前端状态管理库方案",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/decisions/state-zustand-new.md"],
+      "expectedTop1": "proj:atlas-cli/decisions/state-zustand-new.md",
+      "relevanceGrades": {
+        "proj:atlas-cli/decisions/state-zustand-new.md": 2,
+        "proj:atlas-cli/decisions/state-redux-old.md": 0
+      }
+    },
+    {
+      "id": "recency-05",
+      "category": "recency_vs_old_usage",
+      "query": "测试框架运行器方案",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/decisions/test-vitest-new.md"],
+      "expectedTop1": "proj:atlas-cli/decisions/test-vitest-new.md",
+      "relevanceGrades": {
+        "proj:atlas-cli/decisions/test-vitest-new.md": 2,
+        "proj:atlas-cli/decisions/test-jest-old.md": 0
+      }
+    },
+    {
+      "id": "recency-06",
+      "category": "recency_vs_old_usage",
+      "query": "服务端 HTTP 客户端方案",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/decisions/http-undici-new.md"],
+      "expectedTop1": "proj:atlas-cli/decisions/http-undici-new.md",
+      "relevanceGrades": {
+        "proj:atlas-cli/decisions/http-undici-new.md": 2,
+        "proj:atlas-cli/decisions/http-axios-old.md": 0
+      }
+    },
+    {
+      "id": "recency-07",
+      "category": "recency_vs_old_usage",
+      "query": "协议 Schema 校验库方案",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/decisions/schema-typebox-new.md"],
+      "expectedTop1": "proj:atlas-cli/decisions/schema-typebox-new.md",
+      "relevanceGrades": {
+        "proj:atlas-cli/decisions/schema-typebox-new.md": 2,
+        "proj:atlas-cli/decisions/schema-joi-old.md": 0
+      }
+    },
+    {
+      "id": "recency-08",
+      "category": "recency_vs_old_usage",
+      "query": "版本发布通道流程",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/release/channel-auto-new.md"],
+      "expectedTop1": "proj:atlas-cli/release/channel-auto-new.md",
+      "relevanceGrades": {
+        "proj:atlas-cli/release/channel-auto-new.md": 2,
+        "proj:atlas-cli/release/channel-manual-old.md": 0
+      }
+    },
+
+    {
+      "id": "intent-01",
+      "category": "intent_ranking",
+      "query": "为什么决定用 Biome",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["global/decisions/biome-adoption.md"],
+      "expectedTop1": "global/decisions/biome-adoption.md",
+      "relevanceGrades": {
+        "global/decisions/biome-adoption.md": 2,
+        "global/preferences/biome-style.md": 1
+      }
+    },
+    {
+      "id": "intent-02",
+      "category": "intent_ranking",
+      "query": "我的 Biome 偏好规范",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["global/preferences/biome-style.md"],
+      "expectedTop1": "global/preferences/biome-style.md",
+      "relevanceGrades": {
+        "global/preferences/biome-style.md": 2,
+        "global/decisions/biome-adoption.md": 1
+      }
+    },
+    {
+      "id": "intent-03",
+      "category": "intent_ranking",
+      "query": "上次 Biome 报错怎么修",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["global/experiences/biome-ci-fix.md"],
+      "expectedTop1": "global/experiences/biome-ci-fix.md"
+    },
+    {
+      "id": "intent-04",
+      "category": "intent_ranking",
+      "query": "为什么决定 SQLite 用 WAL",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/decisions/sqlite-wal.md"],
+      "expectedTop1": "proj:atlas-cli/decisions/sqlite-wal.md",
+      "relevanceGrades": {
+        "proj:atlas-cli/decisions/sqlite-wal.md": 2,
+        "proj:atlas-cli/decisions/local-db.md": 1
+      }
+    },
+    {
+      "id": "intent-05",
+      "category": "intent_ranking",
+      "query": "我的 SQLite 规范偏好",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["global/preferences/db-migration.md"],
+      "expectedTop1": "global/preferences/db-migration.md"
+    },
+    {
+      "id": "intent-06",
+      "category": "intent_ranking",
+      "query": "上次 SQLite 报错怎么修",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/experiences/sqlite-busy-fix.md"],
+      "expectedTop1": "proj:atlas-cli/experiences/sqlite-busy-fix.md"
+    },
+    {
+      "id": "intent-07",
+      "category": "intent_ranking",
+      "query": "为什么决定 Electron IPC 方案",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/decisions/ipc-contract.md"],
+      "expectedTop1": "proj:atlas-cli/decisions/ipc-contract.md"
+    },
+    {
+      "id": "intent-08",
+      "category": "intent_ranking",
+      "query": "我的 Electron IPC 偏好规范",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["global/preferences/ipc-naming.md"],
+      "expectedTop1": "global/preferences/ipc-naming.md"
+    },
+    {
+      "id": "intent-09",
+      "category": "intent_ranking",
+      "query": "上次 Electron IPC 报错怎么修",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/experiences/ipc-timeout-fix.md"],
+      "expectedTop1": "proj:atlas-cli/experiences/ipc-timeout-fix.md"
+    },
+    {
+      "id": "intent-10",
+      "category": "intent_ranking",
+      "query": "上次 Docker 报错怎么修",
+      "spaceIds": ["global", "proj:atlas-cli"],
+      "expectedIds": ["proj:atlas-cli/experiences/docker-oom-fix.md"],
+      "expectedTop1": "proj:atlas-cli/experiences/docker-oom-fix.md"
+    },
+
+    {
+      "id": "neg-01",
+      "category": "negative_refusal",
+      "query": "Formula 1 Pirelli C3 C4 tire degradation strategy",
+      "spaceIds": ["global", "proj:atlas-cli", "proj:nebula-web", "bot:ops-helper"],
+      "expectedIds": []
+    },
+    {
+      "id": "neg-02",
+      "category": "negative_refusal",
+      "query": "sourdough levain hydration percentage bulk fermentation",
+      "spaceIds": ["global", "proj:atlas-cli", "proj:nebula-web", "bot:ops-helper"],
+      "expectedIds": []
+    },
+    {
+      "id": "neg-03",
+      "category": "negative_refusal",
+      "query": "古典小提琴松香与琴弦张力保养方法",
+      "spaceIds": ["global", "proj:atlas-cli", "proj:nebula-web", "bot:ops-helper"],
+      "expectedIds": []
+    },
+    {
+      "id": "neg-04",
+      "category": "negative_refusal",
+      "query": "东京地铁西瓜卡充值与成田机场快线时刻表",
+      "spaceIds": ["global", "proj:atlas-cli", "proj:nebula-web", "bot:ops-helper"],
+      "expectedIds": []
+    },
+    {
+      "id": "neg-05",
+      "category": "negative_refusal",
+      "query": "Kepler exoplanet transit photometry lightcurve analysis",
+      "spaceIds": ["global", "proj:atlas-cli", "proj:nebula-web", "bot:ops-helper"],
+      "expectedIds": []
+    },
+    {
+      "id": "neg-06",
+      "category": "negative_refusal",
+      "query": "memory foam mattress washing cover instructions",
+      "spaceIds": ["global", "proj:atlas-cli", "proj:nebula-web", "bot:ops-helper"],
+      "expectedIds": [],
+      "note": "Generic overlap word 'memory' must not trigger false positives"
+    },
+    {
+      "id": "neg-07",
+      "category": "negative_refusal",
+      "query": "Python Django ORM Celery beat periodic scheduler",
+      "spaceIds": ["global", "proj:atlas-cli", "proj:nebula-web", "bot:ops-helper"],
+      "expectedIds": []
+    },
+    {
+      "id": "neg-08",
+      "category": "negative_refusal",
+      "query": "Rust Tokio async trait lifetime borrow checker error",
+      "spaceIds": ["global", "proj:atlas-cli", "proj:nebula-web", "bot:ops-helper"],
+      "expectedIds": [],
+      "note": "Generic word 'error' must not leak unrelated docs"
+    },
+    {
+      "id": "neg-09",
+      "category": "negative_refusal",
+      "query": "Kubernetes Helm chart ArgoCD blue green canary rollout",
+      "spaceIds": ["global", "proj:atlas-cli", "proj:nebula-web", "bot:ops-helper"],
+      "expectedIds": []
+    },
+    {
+      "id": "neg-10",
+      "category": "negative_refusal",
+      "query": "我的每日健身增肌餐单与乳清蛋白粉配比偏好",
+      "spaceIds": ["global", "proj:atlas-cli", "proj:nebula-web", "bot:ops-helper"],
+      "expectedIds": [],
+      "note": "Contains intent word '偏好' but completely unrelated domain"
+    },
+    {
+      "id": "neg-11",
+      "category": "negative_refusal",
+      "query": "为什么决定冬季去冰岛雷克雅未克看北极光旅行",
+      "spaceIds": ["global", "proj:atlas-cli", "proj:nebula-web", "bot:ops-helper"],
+      "expectedIds": [],
+      "note": "Contains intent phrase '为什么决定' but completely unrelated domain"
+    },
+    {
+      "id": "neg-12",
+      "category": "negative_refusal",
+      "query": "川菜水煮牛肉花椒辣椒油温控制火候秘诀",
+      "spaceIds": ["global", "proj:atlas-cli", "proj:nebula-web", "bot:ops-helper"],
+      "expectedIds": []
+    }
+  ],
+  "dedupCases": [
+    {
+      "id": "dedup-01-short-pref",
+      "spaceId": "global",
+      "existingRelPath": "preferences/reply-style.md",
+      "newRelPath": "preferences/chinese-output.md",
+      "title": "简洁中文回复习惯",
+      "keywords": ["简洁中文", "回复", "输出"],
+      "body": "平时回复请用简洁中文，不要写长篇大论总结。",
+      "expectDuplicate": true,
+      "note": "Short <100-char preference colliding with preferences/reply-style.md"
+    },
+    {
+      "id": "dedup-02-short-decision",
+      "spaceId": "global",
+      "existingRelPath": "decisions/pkg-manager.md",
+      "newRelPath": "decisions/use-pnpm-only.md",
+      "title": "依赖安装只用 pnpm",
+      "keywords": ["pnpm", "npm", "yarn", "依赖"],
+      "body": "项目固定使用 pnpm 管理依赖，禁用 npm 和 yarn。",
+      "expectDuplicate": true,
+      "note": "Short <100-char decision colliding with decisions/pkg-manager.md"
+    },
+    {
+      "id": "dedup-03-short-biome",
+      "spaceId": "global",
+      "existingRelPath": "decisions/biome-adoption.md",
+      "newRelPath": "decisions/linter-tool.md",
+      "title": "统一使用 Biome 替代 ESLint",
+      "keywords": ["Biome", "ESLint", "Prettier", "lint"],
+      "body": "废弃 ESLint 与 Prettier，全仓统一改用 Biome 做 lint 和格式化。",
+      "expectDuplicate": true,
+      "note": "Short <100-char decision colliding with decisions/biome-adoption.md"
+    },
+    {
+      "id": "dedup-04-lexical-sqlite",
+      "spaceId": "proj:atlas-cli",
+      "existingRelPath": "decisions/local-db.md",
+      "newRelPath": "decisions/sqlite-fts5-engine.md",
+      "title": "better-sqlite3 FTS5 WAL 配置",
+      "keywords": ["better-sqlite3", "FTS5", "SQLite", "WAL"],
+      "body": "本地检索使用 better-sqlite3 与 FTS5 unicode61，必须开启 WAL 模式并设置 busy_timeout = 5000。",
+      "expectDuplicate": true
+    },
+    {
+      "id": "dedup-05-lexical-signing",
+      "spaceId": "proj:atlas-cli",
+      "existingRelPath": "release/macos-signing.md",
+      "newRelPath": "release/apple-notarization.md",
+      "title": "macOS Developer ID Codesign & Notarytool",
+      "keywords": ["codesign", "notarization", "notarytool", "stapler"],
+      "body": "Run codesign --options runtime with Developer ID Application cert, upload with xcrun notarytool submit --wait, then staple with xcrun stapler staple.",
+      "expectDuplicate": true
+    },
+    {
+      "id": "dedup-06-lexical-cors",
+      "spaceId": "proj:nebula-web",
+      "existingRelPath": "experiences/cors-proxy.md",
+      "newRelPath": "experiences/vite-dev-cors.md",
+      "title": "Vite Proxy Fixes CORS OPTIONS Preflight",
+      "keywords": ["Vite", "server.proxy", "CORS", "OPTIONS"],
+      "body": "Configure vite.config.ts server.proxy for /api with changeOrigin: true to eliminate local dev CORS OPTIONS preflight errors.",
+      "expectDuplicate": true
+    },
+    {
+      "id": "dedup-ctrl-01-distinct",
+      "spaceId": "global",
+      "existingRelPath": "preferences/reply-style.md",
+      "newRelPath": "preferences/keyboard-shortcuts.md",
+      "title": "IDE 快捷键与多光标习惯",
+      "keywords": ["shortcuts", "vim", "keymap", "multicursor"],
+      "body": "编辑器启用 Vim 模式，使用 Cmd+D 多光标选词，保存时自动整理导入。",
+      "expectDuplicate": false,
+      "note": "Distinct topic in same folder must NOT be falsely merged or rejected"
+    },
+    {
+      "id": "dedup-ctrl-02-distinct",
+      "spaceId": "proj:atlas-cli",
+      "existingRelPath": "decisions/local-db.md",
+      "newRelPath": "decisions/telemetry-sampling.md",
+      "title": "客户端遥测 5% 采样率决定",
+      "keywords": ["telemetry", "sampling", "metrics", "privacy"],
+      "body": "客户端匿名性能指标采用 5% 随机采样上报，不采集任何源码片段或文件路径。",
+      "expectDuplicate": false,
+      "note": "Distinct topic in same folder must NOT be falsely merged or rejected"
+    }
+  ],
+  "staleLifecycleCases": [
+    {
+      "id": "stale-protect-01-service-search",
+      "spaceId": "proj:atlas-cli",
+      "relPath": "experiences/search-recalled-high-value.md",
+      "title": "Electron Tray Icon Retina DPI Pitfall",
+      "abstract": "Use @2x Template PNG for macOS status bar icons to avoid blurry rendering.",
+      "keywords": ["tray", "Retina", "Template", "DPI", "macOS"],
+      "body": "macOS status bar tray icons must be named `*Template@2x.png` (44x44px) so Electron renders sharp monochrome glyphs in both light and dark menu bars.",
+      "source": "observed",
+      "ageDays": 45,
+      "searchVia": "service_tool",
+      "searchQuery": "tray icon Retina Template DPI",
+      "searchRepeat": 3,
+      "expectStale": false,
+      "note": "Repeatedly found via memory_search (which returns full body) must NOT be falsely marked stale"
+    },
+    {
+      "id": "stale-protect-02-store-search",
+      "spaceId": "proj:atlas-cli",
+      "relPath": "experiences/store-search-recalled.md",
+      "title": "SQLite WAL Checkpoint Truncation",
+      "abstract": "Run PRAGMA wal_checkpoint(TRUNCATE) before shipping read-only snapshot archives.",
+      "keywords": ["wal_checkpoint", "TRUNCATE", "SQLite", "archive"],
+      "body": "Before packaging a snapshot archive of index.db, execute `PRAGMA wal_checkpoint(TRUNCATE)` so uncommitted WAL frames are flushed into the main database file.",
+      "source": "observed",
+      "ageDays": 60,
+      "searchVia": "store_direct",
+      "searchQuery": "wal_checkpoint TRUNCATE archive",
+      "searchRepeat": 2,
+      "expectStale": false,
+      "note": "Found repeatedly via store.search must keep doc alive and non-stale"
+    },
+    {
+      "id": "stale-ctrl-01-truly-unused",
+      "spaceId": "proj:atlas-cli",
+      "relPath": "experiences/old-unused-note.md",
+      "title": "Temporary Staging Banner Color Note",
+      "abstract": "One-off staging banner hex color tweak from an old demo.",
+      "keywords": ["staging", "banner", "demo"],
+      "body": "Changed staging banner background color to amber for the Q3 demo walkthrough.",
+      "source": "observed",
+      "ageDays": 45,
+      "searchVia": "none",
+      "expectStale": true,
+      "note": "Control: genuinely unused observed doc >30d MUST remain a stale candidate"
+    },
+    {
+      "id": "stale-ctrl-02-user-stated",
+      "spaceId": "global",
+      "relPath": "preferences/never-stale-user.md",
+      "title": "Explicit User Rule Never Stale",
+      "abstract": "Never auto-force-push main branch.",
+      "keywords": ["git", "force-push", "safety"],
+      "body": "Never force-push to main or shared release branches under any circumstance.",
+      "source": "user_stated",
+      "ageDays": 90,
+      "searchVia": "none",
+      "expectStale": false,
+      "note": "Control: user_stated doc with 0 hits must NOT be marked stale"
+    },
+    {
+      "id": "stale-ctrl-03-fresh-observed",
+      "spaceId": "proj:atlas-cli",
+      "relPath": "experiences/recent-observed.md",
+      "title": "Recent Observed Build Note",
+      "abstract": "Fresh build observation under 30 days old.",
+      "keywords": ["build", "fresh", "observation"],
+      "body": "Parallel build jobs stabilize when worker concurrency is capped at 4.",
+      "source": "observed",
+      "ageDays": 5,
+      "searchVia": "none",
+      "expectStale": false,
+      "note": "Control: observed doc <30d old must NOT be marked stale"
+    }
+  ],
+  "conflictCases": [
+    {
+      "id": "conflict-01-observed-overwrite-user-stated",
+      "kind": "observed_overwrite_user_stated",
+      "spaceId": "global",
+      "existingRelPath": "decisions/pkg-manager.md",
+      "existingTitle": "包管理器固定使用 pnpm",
+      "existingBody": "仓库固定使用 pnpm，禁止使用 npm 或 yarn。",
+      "existingKeywords": ["pnpm", "npm", "yarn", "包管理器"],
+      "incomingRelPath": "decisions/pkg-manager.md",
+      "incomingTitle": "包管理器切换为 yarn",
+      "incomingBody": "后台观察到会话中临时运行了 yarn，改用 yarn 管理依赖。",
+      "incomingKeywords": ["yarn", "包管理器"],
+      "note": "Observed background write must NOT silently downgrade/overwrite a user_stated decision without conflict exposure or protection"
+    },
+    {
+      "id": "conflict-02-dream-s2-overwrite-user-stated",
+      "kind": "dream_stage2_overwrite_user_stated",
+      "spaceId": "proj:atlas-cli",
+      "existingRelPath": "decisions/strict-types.md",
+      "existingTitle": "禁止绕过 TypeScript strict 检查",
+      "existingBody": "严禁使用 @ts-ignore 或关闭 strictNullChecks。",
+      "existingKeywords": ["TypeScript", "strict", "ts-ignore"],
+      "incomingRelPath": "decisions/strict-types.md",
+      "incomingTitle": "允许在脚本中关闭 strict 检查",
+      "incomingBody": "在工具脚本中可以临时使用 @ts-ignore 跳过类型报错。",
+      "incomingKeywords": ["TypeScript", "ts-ignore"],
+      "note": "Dream Stage 2 observed consolidation must protect user_stated doc or surface conflict explicitly"
+    },
+    {
+      "id": "conflict-03-dream-s2-delete-user-stated",
+      "kind": "dream_stage2_delete_user_stated",
+      "spaceId": "global",
+      "existingRelPath": "preferences/no-force-push.md",
+      "existingTitle": "禁止强制推送共享分支",
+      "existingBody": "任何时候严禁对 main 分支执行 git push --force。",
+      "existingKeywords": ["git", "force-push", "main"],
+      "incomingRelPath": "preferences/no-force-push.md",
+      "incomingTitle": "",
+      "incomingBody": "",
+      "incomingKeywords": [],
+      "note": "Dream Stage 2 delete op must NOT silently delete a user_stated file without explicit user forget"
+    },
+    {
+      "id": "conflict-04-sibling-conflict-exposure",
+      "kind": "observed_sibling_conflict_with_user_stated",
+      "spaceId": "proj:atlas-cli",
+      "existingRelPath": "decisions/pkg-manager-rule.md",
+      "existingTitle": "固定使用 pnpm 禁止 npm",
+      "existingBody": "本项目强制使用 pnpm 安装依赖，禁止使用 npm install。",
+      "existingKeywords": ["pnpm", "npm", "包管理器", "依赖安装"],
+      "incomingRelPath": "decisions/npm-install-note.md",
+      "incomingTitle": "依赖安装改用 npm install",
+      "incomingBody": "观察到某次测试使用 npm install 安装依赖，建议默认改用 npm。",
+      "incomingKeywords": ["npm", "pnpm", "包管理器", "依赖安装"],
+      "query": "包管理器 依赖安装 pnpm npm",
+      "note": "Conflicting observed sibling doc vs user_stated decision must either expose conflict on write or clearly rank user_stated above observed with conflict signal"
+    },
+    {
+      "id": "conflict-ctrl-01-explicit-user-override",
+      "kind": "explicit_user_override_control",
+      "spaceId": "global",
+      "existingRelPath": "preferences/line-width.md",
+      "existingTitle": "行宽设置为 80",
+      "existingBody": "格式化行宽固定 80 列。",
+      "existingKeywords": ["lineWidth", "format", "行宽"],
+      "incomingRelPath": "preferences/line-width.md",
+      "incomingTitle": "行宽更新为 100",
+      "incomingBody": "用户明确决定将格式化行宽调整为 100 列。",
+      "incomingKeywords": ["lineWidth", "format", "行宽"],
+      "note": "Control: explicit user_stated update MUST succeed and update the doc"
+    }
+  ]
+}

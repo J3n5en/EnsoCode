@@ -12,6 +12,8 @@ import type {
 import type { MemoryRecallHit } from '@shared/memory/recall';
 import {
   extractMarkdownHeadings,
+  MEMORY_V2_CATEGORIES,
+  type MemoryV2Category,
   type MemoryV2CleanupModelsResult,
   type MemoryV2DiffRecord,
   type MemoryV2Doc,
@@ -238,7 +240,7 @@ function docToLegacyListItem(doc: MemoryV2Doc, spaceLabel: string): MemoryListIt
     lifecycleState: 'active',
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
-    appearances: doc.usageCount,
+    appearances: doc.appearances ?? doc.usageCount,
     hitCount: doc.usageCount,
     lastHitAt: doc.lastUsedAt,
     archiveCandidateAt: null,
@@ -340,6 +342,7 @@ export class MemoryV2Service {
             title: doc.title,
             abstract: doc.abstract,
             keywords: doc.keywords,
+            ...(doc.aliases && doc.aliases.length > 0 ? { aliases: doc.aliases } : {}),
             ...(doc.links && doc.links.length > 0 ? { links: doc.links } : {}),
             source: doc.source,
             updatedAt: doc.updatedAt,
@@ -365,9 +368,28 @@ export class MemoryV2Service {
         typeof params.limit === 'number' && Number.isFinite(params.limit)
           ? Math.max(1, Math.min(20, Math.floor(params.limit)))
           : 8;
-      const hits = store.search({ query, spaceIds, limit });
+      const rawCategory = asNonEmptyString(params.category)?.toLowerCase();
+      const category =
+        rawCategory && (MEMORY_V2_CATEGORIES as readonly string[]).includes(rawCategory)
+          ? (rawCategory as MemoryV2Category)
+          : undefined;
+      const updatedAfter = asNonEmptyString(params.updatedAfter);
+      const updatedBefore = asNonEmptyString(params.updatedBefore);
+      const hits = store.search({
+        query,
+        spaceIds,
+        limit,
+        category,
+        updatedAfter,
+        updatedBefore,
+        recordAppearances: false,
+      });
       if (hits.length > 0) {
-        store.recordUsage(hits.slice(0, SEARCH_USAGE_RECORD_TOP_K).map((h) => h.id));
+        store.recordUsage(
+          hits.slice(0, SEARCH_USAGE_RECORD_TOP_K).map((h) => h.id),
+          undefined,
+          { recordAppearances: true }
+        );
       }
       return {
         hits: hits.map((h) => ({
@@ -381,6 +403,8 @@ export class MemoryV2Service {
           keywords: h.keywords,
           updatedAt: h.updatedAt,
           score: Number(h.score.toFixed(3)),
+          ...(h.relatedPaths && h.relatedPaths.length > 0 ? { relatedPaths: h.relatedPaths } : {}),
+          ...(h.linkedFrom ? { linkedFrom: h.linkedFrom } : {}),
         })),
         total: hits.length,
       };
@@ -425,13 +449,32 @@ export class MemoryV2Service {
       const keywords = Array.isArray(params.keywords)
         ? params.keywords.map((k) => String(k).trim()).filter(Boolean)
         : undefined;
+      const aliases = Array.isArray(params.aliases)
+        ? params.aliases.map((a) => String(a).trim()).filter(Boolean)
+        : undefined;
+      const abstract = asNonEmptyString(params.abstract);
+
+      const isNewPath = !store.docExists(spaceId, relPath);
+      const similarExisting = isNewPath
+        ? store.findSimilarDocs({
+            spaceId,
+            excludeRelPath: relPath,
+            title,
+            abstract,
+            keywords,
+            aliases,
+            body: content,
+            limit: 3,
+          })
+        : [];
 
       const res = store.writeDoc({
         spaceId,
         relPath,
         title,
-        abstract: asNonEmptyString(params.abstract),
+        abstract,
         keywords,
+        aliases,
         body: content,
         source: 'user_stated',
         allowResurrect: true,
@@ -447,6 +490,7 @@ export class MemoryV2Service {
         spaceId: res.doc.spaceId,
         path: res.doc.relPath,
         title: res.doc.title,
+        ...(similarExisting.length > 0 ? { similarExisting } : {}),
       };
     }
 
@@ -507,9 +551,14 @@ export class MemoryV2Service {
       query: opts.query,
       spaceIds: opts.spaceIds,
       limit: opts.limit,
+      recordAppearances: false,
     });
     if (hits.length === 0) return [];
-    store.recordUsage(hits.slice(0, SEARCH_USAGE_RECORD_TOP_K).map((h) => h.id));
+    store.recordUsage(
+      hits.slice(0, SEARCH_USAGE_RECORD_TOP_K).map((h) => h.id),
+      undefined,
+      { recordAppearances: true }
+    );
     const maxScore = Math.max(...hits.map((h) => h.score), 1);
     return hits.map((h) => ({
       id: h.id,
@@ -688,6 +737,7 @@ export class MemoryV2Service {
     title?: string;
     abstract?: string;
     keywords?: string[];
+    aliases?: string[];
     body: string;
   }): { ok: boolean; doc?: MemoryV2Doc; error?: string } {
     const res = this.getStore().writeDoc({
@@ -712,7 +762,7 @@ export class MemoryV2Service {
     const store = this.getStore();
     const spaces =
       spaceIds && spaceIds.length > 0 ? spaceIds : store.listSpaces().map((s) => s.spaceId);
-    return store.search({ query, spaceIds: spaces, limit });
+    return store.search({ query, spaceIds: spaces, limit, recordAppearances: false });
   }
 
   getStats(): MemoryV2Stats {
@@ -826,7 +876,12 @@ export class MemoryV2Service {
     }
     if (query.query?.trim()) {
       const spaceIds = spaceFilter ? [spaceFilter] : [...new Set(docs.map((d) => d.spaceId))];
-      const hits = store.search({ query: query.query.trim(), spaceIds, limit: 100 });
+      const hits = store.search({
+        query: query.query.trim(),
+        spaceIds,
+        limit: 100,
+        recordAppearances: false,
+      });
       const byId = new Map(docs.map((d) => [d.id, d]));
       docs = hits.map((h) => byId.get(h.id)).filter((d): d is MemoryV2Doc => Boolean(d));
     }
@@ -855,6 +910,7 @@ export class MemoryV2Service {
       title: patch.title ?? existing.title,
       body: patch.content ?? existing.body,
       keywords: existing.keywords,
+      aliases: existing.aliases,
       source: 'user_stated',
       allowResurrect: true,
     });
@@ -881,7 +937,7 @@ export class MemoryV2Service {
       bySpace[d.spaceId] = (bySpace[d.spaceId] ?? 0) + 1;
       if (!spaceLabels[d.spaceId]) spaceLabels[d.spaceId] = labeler(d.spaceId);
       if (d.createdAt >= sevenDaysAgo) addedLast7Days += 1;
-      if (d.usageCount === 0) neverHit += 1;
+      if (d.usageCount === 0 && (d.appearances ?? 0) === 0) neverHit += 1;
     }
 
     return {
