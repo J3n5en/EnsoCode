@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { Api, Model } from '@earendil-works/pi-ai';
 import type {
   ExtensionAPI,
   InlineExtension,
@@ -8,6 +9,7 @@ import type {
 } from '@earendil-works/pi-coding-agent';
 import {
   AGENT_END_TEXT_MAX,
+  type AgentStartPayload,
   BEFORE_AGENT_START_APPEND_MAX,
   BEFORE_AGENT_START_PROMPT_MAX,
   CONTEXT_USAGE_BUCKETS,
@@ -27,6 +29,7 @@ import type { PluginEventPlan } from '@shared/extensionPlugins/types';
 import { turnCalledSilenceTurn } from '@shared/secretary/silence';
 import { nestedToolCallParent } from '@shared/toolCallId';
 import type { ContextOccupancy, PluginInterceptRequest, TokenUsage } from '@shared/types/agent';
+import { isVirtualPiModel } from './virtualModels';
 
 /** Main 等待 before_compact 最多 10 秒，本地再留余量后照常压缩 */
 export const PLUGIN_COMPACT_TIMEOUT_MS = 12_000;
@@ -337,6 +340,13 @@ function applyInput(
   return undefined;
 }
 
+export function agentStartPayload(
+  model: Pick<Model<Api>, 'provider' | 'id' | 'api'> | undefined
+): AgentStartPayload {
+  if (!model || isVirtualPiModel(model) || model.provider === '' || model.id === '') return {};
+  return { model: { provider: model.provider, modelId: model.id } };
+}
+
 /** 只订阅计划里声明的事件。工具不在过滤名单里的拦截不上报。 */
 export function createPluginEventsExtension(invoker: PluginEventInvoker): InlineExtension {
   const observe = new Set(invoker.plan.observe);
@@ -356,8 +366,8 @@ export function createPluginEventsExtension(invoker: PluginEventInvoker): Inline
         });
       }
       if (observe.has('agent_start')) {
-        pi.on('agent_start', () => {
-          invoker.notify('agent_start', {});
+        pi.on('agent_start', (_event, ctx) => {
+          invoker.notify('agent_start', agentStartPayload(ctx.model));
         });
       }
       if (observe.has('agent_end')) {
