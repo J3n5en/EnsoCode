@@ -1,3 +1,5 @@
+import type { FilesLinkQuery } from '@shared/types';
+
 export type MarkdownLinkKind = 'local' | 'external' | 'blocked';
 
 export type MarkdownLink =
@@ -166,4 +168,15 @@ export function toExternalAbsolutePath(raw: string, cwd?: string): string | null
   if (!root || toWorkspaceRelativePath(raw, cwd) !== null) return null;
   const targetPath = root.windows && /^\/[a-z]:[\\/]/i.test(raw) ? raw.slice(1) : raw;
   return canonicalAbsolutePath(targetPath) ? targetPath : null;
+}
+
+/**
+ * 交给 Main 的链接查询：工作区内走相对路径；工作区外的本机绝对路径带上原文，
+ * 由 Main 按已注册项目根归属（渲染进程不推导别人的根）。
+ */
+export function localFileQuery(raw: string, cwd?: string): FilesLinkQuery | null {
+  const rel = toWorkspaceRelativePath(raw, cwd);
+  if (rel) return { rel };
+  const abs = toExternalAbsolutePath(raw, cwd);
+  return abs ? { abs } : null;
 }
