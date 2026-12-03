@@ -2956,6 +2956,28 @@ export class MemoryV2Store {
     const row = this.stmts.countTombstones.get() as { c: number };
     return row.c;
   }
+
+  /** 删会话时同步移除 session_cursors 与 L2 FTS5 索引（保留 L1 Markdown 笔记），返回原 session_file 供驱逐搜索缓存 */
+  forgetSession(sessionId: string): { deleted: boolean; sessionFile: string | null } {
+    const trimmed = sessionId.trim();
+    if (!trimmed) return { deleted: false, sessionFile: null };
+    const row = this.db
+      .prepare('SELECT session_file FROM session_cursors WHERE session_id = ?')
+      .get(trimmed) as { session_file: string } | undefined;
+    const ftsRow = this.db
+      .prepare('SELECT file_path FROM session_fts_files WHERE session_id = ?')
+      .get(trimmed) as { file_path: string } | undefined;
+    const tx = this.db.transaction(() => {
+      if (row) this.db.prepare('DELETE FROM session_cursors WHERE session_id = ?').run(trimmed);
+      this.db.prepare('DELETE FROM session_turns_fts WHERE session_id = ?').run(trimmed);
+      this.db.prepare('DELETE FROM session_fts_files WHERE session_id = ?').run(trimmed);
+    });
+    tx();
+    return {
+      deleted: Boolean(row || ftsRow),
+      sessionFile: row?.session_file ?? ftsRow?.file_path ?? null,
+    };
+  }
 }
 
 export function splitDocId(id: string): { spaceId: string; relPath: string } | null {

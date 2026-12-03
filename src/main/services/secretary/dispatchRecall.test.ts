@@ -29,7 +29,7 @@ const hit = (overrides: Partial<MemoryRecallHit> = {}): MemoryRecallHit => ({
 });
 
 beforeEach(() => {
-  settings.state = {};
+  settings.state = { memoryDispatchRecallEnabled: true };
 });
 
 describe('pickRecallHits', () => {
@@ -134,17 +134,19 @@ describe('recallSectionText', () => {
     expect(Date.now() - started).toBeLessThan(1000);
   });
 
-  it('开关关闭时不注入也不检索', async () => {
-    settings.state = { memoryDispatchRecallEnabled: false };
-    let called = 0;
-    const ports = {
-      search: async () => {
-        called += 1;
-        return [hit()];
-      },
-    };
-    expect(await recallSectionText(input, ports)).toBe('');
-    expect(called).toBe(0);
+  it('默认未开启或开关关闭时不注入也不检索', async () => {
+    for (const state of [{}, { memoryDispatchRecallEnabled: false }, null]) {
+      settings.state = state;
+      let called = 0;
+      const ports = {
+        search: async () => {
+          called += 1;
+          return [hit()];
+        },
+      };
+      expect(await recallSectionText(input, ports)).toBe('');
+      expect(called).toBe(0);
+    }
   });
 
   it('真实 recallForDispatch 只注入标题、路径和摘要，并提示 memory_read，不注入正文也不增加 usageCount', async () => {

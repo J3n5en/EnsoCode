@@ -25,7 +25,7 @@ describe('Memory v2 agent tools', () => {
     }
   });
 
-  it('暴露 4 个极简工具（memory_read / memory_search / memory_write / session_search）', () => {
+  it('暴露 6 个工具（memory_read / memory_search / memory_write / session_search / transcript_list / transcript_read）', () => {
     const invoker = new MemoryInvoker(IDENTITY, () => {});
     const tools = createMemoryTools(invoker);
     expect(tools.map((t) => t.name)).toEqual([
@@ -33,6 +33,8 @@ describe('Memory v2 agent tools', () => {
       'memory_search',
       'memory_write',
       'session_search',
+      'transcript_list',
+      'transcript_read',
     ]);
     const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
     expect(byName.memory_search.description).toContain('no note body');
@@ -86,7 +88,21 @@ describe('Memory v2 agent tools', () => {
     );
     await byName.session_search.execute(
       '5',
-      { q: 'Apple ID 公证' } as never,
+      { q: 'Apple ID 公证', after: '2026-01-01', session_id: 'sess-1' } as never,
+      undefined,
+      undefined,
+      CTX
+    );
+    await byName.transcript_list.execute(
+      '5b',
+      { limit: 10, after: '2026-01-01' } as never,
+      undefined,
+      undefined,
+      CTX
+    );
+    await byName.transcript_read.execute(
+      '5c',
+      { session_id: 'sess-1', entry_id: 'e-42', window: 2 } as never,
       undefined,
       undefined,
       CTX
@@ -106,7 +122,12 @@ describe('Memory v2 agent tools', () => {
         },
       },
       { op: 'write', params: { action: 'delete', path: 'decisions/old.md' } },
-      { op: 'session_search', params: { query: 'Apple ID 公证' } },
+      {
+        op: 'session_search',
+        params: { query: 'Apple ID 公证', after: '2026-01-01', sessionId: 'sess-1' },
+      },
+      { op: 'transcript_list', params: { limit: 10, after: '2026-01-01' } },
+      { op: 'transcript_read', params: { sessionId: 'sess-1', entryId: 'e-42', window: 2 } },
     ]);
 
     await expect(

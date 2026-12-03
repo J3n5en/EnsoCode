@@ -893,6 +893,8 @@ describe('SessionSupervisor deterministic child lifecycle', () => {
       'memory_search',
       'memory_write',
       'session_search',
+      'transcript_list',
+      'transcript_read',
       'image_view',
       'computer',
     ];

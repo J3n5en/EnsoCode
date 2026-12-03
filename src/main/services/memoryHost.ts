@@ -313,6 +313,13 @@ export function notifyMemoryChanged(): void {
   } catch {}
 }
 
+/** 删会话时同步清理 Memory v2 的 session_cursors 与搜索缓存（best-effort，不建空库） */
+export function forgetMemorySession(sessionId: string): void {
+  try {
+    getMemoryV2Service().forgetSession(sessionId);
+  } catch {}
+}
+
 /** 子会话（coworker `${parentId}::cw-x` / enso child）归属父会话所在项目。 */
 export function rootSessionId(identity: SessionIdentity | ChildSessionIdentity): string {
   const parent = (identity as ChildSessionIdentity).parent?.sessionId;

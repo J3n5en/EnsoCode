@@ -36,6 +36,8 @@ const READ_TOOLS = new Set([
   'task_output',
   'memory_search',
   'session_search',
+  'transcript_list',
+  'transcript_read',
 ]);
 const WRITE_TOOLS = new Set(['bash', 'edit', 'write', 'apply_patch', 'codemode']);
 
