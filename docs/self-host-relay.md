@@ -51,7 +51,7 @@ iOS App 的推送链路如下：
 
 ### 未签名 ipa 和巨魔（TrollStore）拿不到 device token
 
-CI 产出的 ipa 是用 `CODE_SIGNING_ALLOWED=NO` 打的未签名包（`.github/workflows/ios-ipa.yml:80`）。工程里虽然声明了 `aps-environment: production`（`packages/ios-app/project.yml:33`），但未签名包里没有嵌入 entitlement，也没有签名团队。
+CI 产出的 ipa 是用 `CODE_SIGNING_ALLOWED=NO` 打的未签名包（`.github/workflows/ios-ipa.yml:70`）。工程里虽然声明了 `aps-environment: production`（`packages/ios-app/project.yml:33`），但未签名包里没有嵌入 entitlement，也没有签名团队。
 
 巨魔和 CoreTrust 伪签名能写入任意 entitlement，但 APNs 要的是团队级的推送权限，伪签名给不了。系统不会下发 device token。
 
