@@ -1349,6 +1349,12 @@ export const zhTranslations: Record<string, string> = {
   'The link is outside the current workspace.': '链接位于当前工作区之外。',
   'This link is not available on the local computer.': '此链接不在本机工作区中，无法打开。',
   'The linked file or folder is unavailable.': '链接的文件或文件夹不可用。',
+  '{{path}} is not in this session workspace or any registered project':
+    '{{path}} 不在本会话工作区，也不在任何已注册项目中',
+  'This path exists in more than one project: {{projects}}':
+    '这个路径在多个项目里都存在，无法确定打开哪一个：{{projects}}',
+  'Project {{project}} has no session to open this file in':
+    '项目「{{project}}」没有可用的会话，无法在这里打开该文件',
   'Delete {{name}} permanently?': '永久删除 {{name}}？',
   'Close others': '关闭其他',
   'Close tabs to the right': '关闭右侧标签页',

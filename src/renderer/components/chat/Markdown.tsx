@@ -33,7 +33,7 @@ import { useI18n } from '@/i18n';
 import { copyText } from '@/lib/copyText';
 import { IS_MAC } from '@/lib/keybindings';
 import { isRemoteClient } from '@/lib/remoteClient';
-import { openSidePanelBrowserUrl, openSidePanelFile } from '@/lib/sidePanelDock';
+import { openFileInProject, openSidePanelBrowserUrl, openSidePanelFile } from '@/lib/sidePanelDock';
 import { cn } from '@/lib/utils';
 import { useSettingsStore } from '@/stores/settings';
 import { type PluginSlotEntry, parsePluginFence, pluginMessageLeaf } from '../../plugins/registry';
@@ -41,6 +41,7 @@ import { PluginBlock, PluginMessageLeaf } from '../../plugins/slots';
 import { usePluginSlotsVersion } from '../../plugins/usePluginSlots';
 import { CodeBlock } from './CodeBlock';
 import { CopyButton } from './CopyButton';
+import { revealErrorDescription, useFileLinkFeedback } from './fileLinkFeedback';
 import { confirmFileLink, useFileLink } from './fileLinkResolver';
 import { HtmlVizRenderer } from './HtmlVizRenderer';
 import { highlightNode } from './highlightQuery';
@@ -49,6 +50,7 @@ import { JsonTree } from './JsonTree';
 import { MermaidRenderer } from './MermaidRenderer';
 import {
   classifyMarkdownLink,
+  localFileQuery,
   parseWebUrl,
   splitFileLineRef,
   toExternalAbsolutePath,
@@ -246,27 +248,6 @@ function useSettled(text: string, streaming: boolean): boolean {
   return !streaming || settled === text;
 }
 
-function revealErrorDescription(error: string, t: (key: string) => string): string {
-  switch (error) {
-    case 'invalid-path':
-      return t('The link is outside the current workspace.');
-    case 'unsupported':
-      return t('This link is not available on the local computer.');
-    case 'unavailable':
-      return t('The linked file or folder is unavailable.');
-    case 'unsupported-viewer':
-      return t('This file format cannot be previewed inside EnsoCode.');
-    case 'too-large':
-      return t('The image is too large to preview.');
-    case 'invalid-application':
-      return t('The selected application path is invalid.');
-    case 'application-unavailable':
-      return t('VS Code is unavailable. Install it or select another application.');
-    default:
-      return error;
-  }
-}
-
 async function openFileLinkContext(
   context: MarkdownLinkContextValue,
   file: string,
@@ -364,16 +345,31 @@ function soleInlineCodeText(node: unknown): string | null {
 
 /** 本地文件打开/定位：Markdown 链接与气泡文件卡片共用；path 为 null 表示非本地链接 */
 function useLocalFileOpen(path: string | null, line?: number) {
-  const { t } = useI18n();
   const linkContext = useContext(MarkdownLinkContext);
+  const feedback = useFileLinkFeedback();
   const [imagePreview, setImagePreview] = useState<{ rel: string; dataUrl: string } | null>(null);
 
-  const fail = (error: string) => {
-    addToast({
-      type: 'error',
-      title: t('Could not open local file link'),
-      description: revealErrorDescription(error, t),
+  const fail = feedback.failError;
+
+  /**
+   * 链接属于别的已注册项目：切到那个项目里同一个工作区的会话再打开。
+   * 没有匹配的会话就明说，不退回别的工作区打开同名文件。
+   */
+  const openProjectFile = (target: {
+    projectId: string;
+    worktreeConversationId?: string;
+    rel: string;
+  }) => {
+    const opened = openFileInProject({
+      projectId: target.projectId,
+      ...(target.worktreeConversationId
+        ? { worktreeConversationId: target.worktreeConversationId }
+        : {}),
+      rel: target.rel,
+      ...(line ? { line } : {}),
     });
+    if (!opened) feedback.failNoSession(target.projectId);
+    return opened;
   };
 
   const external =
@@ -459,7 +455,7 @@ function useLocalFileOpen(path: string | null, line?: number) {
   const preview = (
     <WorkspaceImagePreview image={imagePreview} onClose={() => setImagePreview(null)} />
   );
-  return { linkContext, external, openLocal, preview };
+  return { linkContext, external, openLocal, openProjectFile, preview };
 }
 
 /**
@@ -544,20 +540,22 @@ function MarkdownAnchor({
   node?: unknown;
 }) {
   const { t } = useI18n();
+  const feedback = useFileLinkFeedback();
   const { classification, line } = classifyFileReference(href ?? '');
-  const { linkContext, external, openLocal, preview } = useLocalFileOpen(
+  const { linkContext, external, openLocal, openProjectFile, preview } = useLocalFileOpen(
     classification.kind === 'local' ? classification.path : null,
     line
   );
-  const local = classification.kind === 'local' && linkContext !== null;
+  const localPath = classification.kind === 'local' ? classification.path : null;
+  const local = localPath !== null && linkContext !== null;
   const codeText = local ? soleInlineCodeText(node) : null;
   const gate = useContext(FileLinkGateContext);
-  // 工作区内的本地链接先判定能否打开；工作区外的绝对路径沿用只定位（#157）
-  const rel =
-    local && !external && classification.kind === 'local'
-      ? toWorkspaceRelativePath(classification.path, linkContext?.cwd) || null
-      : null;
-  const link = useFileLink(rel ? linkContext : null, rel, gate);
+  /*
+   * 本地链接先问 Main 这个文件到底在哪：工作区内走相对路径，
+   * 工作区外的绝对路径由 Main 按已注册项目根 / worktree 归属。
+   */
+  const query = local && localPath !== null ? localFileQuery(localPath, linkContext?.cwd) : null;
+  const link = useFileLink(query ? linkContext : null, query, gate);
   const builtinBrowser = useSettingsStore(
     (state) =>
       state.openLinksInBuiltinBrowser &&
@@ -590,14 +588,24 @@ function MarkdownAnchor({
   };
 
   const confirmThenOpen = async () => {
-    if (rel && linkContext) {
-      const state = await confirmFileLink(linkContext, rel);
-      if (state.status !== 'ok') {
-        addToast({
-          type: 'error',
-          title: t('Could not open local file link'),
-          description: revealErrorDescription('unavailable', t),
+    if (query && linkContext) {
+      const state = await confirmFileLink(linkContext, query);
+      if (state.status === 'ambiguous') {
+        feedback.failAmbiguous(state.projectIds);
+        return;
+      }
+      if (state.status === 'ok' && state.projectId) {
+        openProjectFile({
+          projectId: state.projectId,
+          ...(state.worktreeConversationId
+            ? { worktreeConversationId: state.worktreeConversationId }
+            : {}),
+          rel: state.rel,
         });
+        return;
+      }
+      if (state.status === 'missing' && !external) {
+        feedback.failNotFound(localPath ?? '');
         return;
       }
     }
@@ -631,17 +639,22 @@ function MarkdownAnchor({
     </a>
   );
   if (!local || classification.kind !== 'local' || !linkContext) return anchorElement;
-  if (!external && link?.status !== 'ok') {
+  // 命中别的项目时不再套当前工作区的菜单：里面的应用/定位都按当前工作区解析，会开错文件
+  const cross = link?.status === 'ok' && link.projectId !== undefined;
+  const actionable = cross || link?.status === 'ok' || link?.status === 'ambiguous';
+  if (!external && !actionable) {
     // 判定中：中性样式；打不开（含越界）：普通文本，inline code 链接可点击复制
     if (codeText === null) return <span>{children}</span>;
-    return rel && !link ? (
+    return query && !link ? (
       <code className={CODE_CLASS}>{codeText}</code>
     ) : (
       <CopyableCode text={codeText} />
     );
   }
   // 工作区外：菜单不提供按设置打开的应用，只保留定位
-  const anchor = external ? (
+  const anchor = cross ? (
+    anchorElement
+  ) : external ? (
     <FileLinkContextMenu
       context={null}
       file={classification.path}
@@ -663,15 +676,17 @@ function MarkdownAnchor({
     return (
       <span className="inline-flex max-w-full items-center gap-0.5 rounded-[5px] border border-border/70 bg-muted/70 py-px pr-0.5 pl-1 align-baseline font-mono text-(length:--chat-inline-code-size) [font-weight:var(--chat-inline-code-weight)]">
         {anchor}
-        <button
-          type="button"
-          className="inline-flex shrink-0 rounded-[3px] p-0.5 text-muted-foreground hover:bg-background hover:text-foreground"
-          aria-label={t(revealLabel())}
-          title={t(revealLabel())}
-          onClick={() => void openLocal(true)}
-        >
-          <FolderOpen className="h-3 w-3" />
-        </button>
+        {!cross && (
+          <button
+            type="button"
+            className="inline-flex shrink-0 rounded-[3px] p-0.5 text-muted-foreground hover:bg-background hover:text-foreground"
+            aria-label={t(revealLabel())}
+            title={t(revealLabel())}
+            onClick={() => void openLocal(true)}
+          >
+            <FolderOpen className="h-3 w-3" />
+          </button>
+        )}
         {preview}
       </span>
     );
@@ -680,15 +695,17 @@ function MarkdownAnchor({
   return (
     <span className="inline">
       {anchor}
-      <button
-        type="button"
-        className="ml-1 inline-flex rounded p-0.5 align-middle text-muted-foreground hover:bg-muted hover:text-foreground"
-        aria-label={t(revealLabel())}
-        title={t(revealLabel())}
-        onClick={() => void openLocal(true)}
-      >
-        <FolderOpen className="h-3.5 w-3.5" />
-      </button>
+      {!cross && (
+        <button
+          type="button"
+          className="ml-1 inline-flex rounded p-0.5 align-middle text-muted-foreground hover:bg-muted hover:text-foreground"
+          aria-label={t(revealLabel())}
+          title={t(revealLabel())}
+          onClick={() => void openLocal(true)}
+        >
+          <FolderOpen className="h-3.5 w-3.5" />
+        </button>
+      )}
       {preview}
     </span>
   );
@@ -706,33 +723,44 @@ export function markdownUrlTransform(value: string, key?: string, allowLocal = t
 const P_CLASS = 'my-2 leading-[1.625] first:mt-0 last:mb-0';
 
 function InlineCode({ children }: { children?: ReactNode }) {
-  const { t } = useI18n();
+  const feedback = useFileLinkFeedback();
   const linkContext = useContext(MarkdownLinkContext);
   const gate = useContext(FileLinkGateContext);
   const value = typeof children === 'string' ? children : '';
   const candidate = DIR_PATH_RE.test(value) || FILE_PATH_RE.test(value);
   const { path, line } = splitFileLineRef(value);
   // 远程客户端调不了宿主文件管理器：目录不判定，直接按打不开处理
-  const rel =
+  const query =
     candidate && linkContext && !(DIR_PATH_RE.test(value) && isRemoteClient())
-      ? toWorkspaceRelativePath(path, linkContext.cwd) || null
+      ? localFileQuery(path, linkContext.cwd)
       : null;
-  const link = useFileLink(rel ? linkContext : null, rel, gate);
+  const link = useFileLink(query ? linkContext : null, query, gate);
+  const { openProjectFile } = useLocalFileOpen(null, line);
   if (!candidate) return <code className={CODE_CLASS}>{children}</code>;
-  if (!rel || !linkContext || link?.status === 'missing') return <CopyableCode text={value} />;
+  if (!query || !linkContext || link?.status === 'missing') return <CopyableCode text={value} />;
   if (!link) return <code className={CODE_CLASS}>{children}</code>;
-  if (link.kind === 'dir' && isRemoteClient()) return <CopyableCode text={value} />;
+  if (link.status === 'ok' && link.kind === 'dir' && isRemoteClient())
+    return <CopyableCode text={value} />;
 
-  const fail = (error: string) =>
-    addToast({
-      type: 'error',
-      title: t('Could not open local file link'),
-      description: revealErrorDescription(error, t),
-    });
+  const fail = feedback.failError;
   const onClick = async () => {
-    const state = await confirmFileLink(linkContext, rel);
+    const state = await confirmFileLink(linkContext, query);
+    if (state.status === 'ambiguous') {
+      feedback.failAmbiguous(state.projectIds);
+      return;
+    }
     if (state.status !== 'ok') {
-      fail('unavailable');
+      feedback.failNotFound(path);
+      return;
+    }
+    if (state.projectId) {
+      openProjectFile({
+        projectId: state.projectId,
+        ...(state.worktreeConversationId
+          ? { worktreeConversationId: state.worktreeConversationId }
+          : {}),
+        rel: state.rel,
+      });
       return;
     }
     if (state.kind === 'file') {
@@ -750,16 +778,23 @@ function InlineCode({ children }: { children?: ReactNode }) {
       fail(error instanceof Error ? error.message : String(error));
     }
   };
+  // 命中别的项目时菜单里的按设置打开/定位都按当前工作区解析，会开错文件，只留点击
+  const cross = link.status === 'ok' && link.projectId !== undefined;
+  const button = (
+    <button
+      type="button"
+      onClick={() => void onClick()}
+      title={value}
+      className="inline-flex max-w-full items-center rounded-[5px] border border-border/70 bg-muted/70 px-1 py-px align-baseline font-mono text-(length:--chat-inline-code-size) [font-weight:var(--chat-inline-code-weight)] text-brand transition-colors hover:bg-muted"
+    >
+      <span className="truncate">{value}</span>
+    </button>
+  );
+  if (cross) return button;
+  if (link.status !== 'ok') return button;
   return (
     <FileLinkContextMenu context={linkContext} file={link.rel}>
-      <button
-        type="button"
-        onClick={() => void onClick()}
-        title={value}
-        className="inline-flex max-w-full items-center rounded-[5px] border border-border/70 bg-muted/70 px-1 py-px align-baseline font-mono text-(length:--chat-inline-code-size) [font-weight:var(--chat-inline-code-weight)] text-brand transition-colors hover:bg-muted"
-      >
-        <span className="truncate">{value}</span>
-      </button>
+      {button}
     </FileLinkContextMenu>
   );
 }
