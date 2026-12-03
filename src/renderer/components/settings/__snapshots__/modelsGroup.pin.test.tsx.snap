@@ -376,6 +376,21 @@ exports[`模型与服务商组设置迁移前后行为一致 > 关掉标题总�
         "api": [],
         "store": {
           "disabledBuiltinAgentTypes": [
+            "browser",
+          ],
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": null,
+  },
+  {
+    "current": "true",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "disabledBuiltinAgentTypes": [
             "reviewer",
           ],
         },
@@ -812,6 +827,21 @@ exports[`模型与服务商组设置迁移前后行为一致 > 每个控件的�
       "{"store":{},"api":[]}",
     ],
     "kind": "choice",
+    "row": null,
+  },
+  {
+    "current": "true",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "disabledBuiltinAgentTypes": [
+            "browser",
+          ],
+        },
+      },
+    ],
+    "kind": "switch",
     "row": null,
   },
   {

@@ -1,7 +1,18 @@
+import { BROWSER_AGENT_TOOL_IDS } from '@shared/childProfileTools';
 import { describe, expect, it, vi } from 'vitest';
 import { BrowserInvoker, createBrowserTools, withNavigateApproval } from './browser';
 
 const identity = { sessionId: 's1', generation: '11111111-1111-4111-8111-111111111111' };
+
+describe('createBrowserTools 与 committed 工具名表一致', () => {
+  // 浏览器子代理的 proof 工具名来自 shared 的静态表；工具改了名这里立刻报
+  it('BROWSER_AGENT_TOOL_IDS 覆盖且只覆盖 createBrowserTools 的产物', () => {
+    const names = createBrowserTools(new BrowserInvoker(identity, () => {})).map(
+      (tool) => tool.name
+    );
+    expect([...names].sort()).toEqual([...BROWSER_AGENT_TOOL_IDS].sort());
+  });
+});
 
 describe('BrowserInvoker', () => {
   it('发 browser-invoke 并等 result；成功/失败按 ok 分派', async () => {

@@ -1536,7 +1536,12 @@ export function expectedAgentTypeToolIds(
   const remembered = options?.parentSessionId
     ? parentToolProfiles.get(options.parentSessionId)
     : undefined;
-  return childProfileToolIds(tools, remembered ?? options);
+  // 父会话档位（editMode/shell/沙箱/写/联网）以 spawn 时记下的为准；
+  // 类型自己的名字不属于父会话档位，永远取本次调用的。
+  return childProfileToolIds(tools, {
+    ...(remembered ?? options),
+    ...(options?.agentTypeName ? { agentTypeName: options.agentTypeName } : {}),
+  });
 }
 
 export function resolveAgentTypeSpawnConfig(
@@ -1596,9 +1601,12 @@ export function resolveAgentTypeSpawnConfig(
     exploreFold: state?.exploreFoldEnabled === true,
     isolatedSandbox: !disabledTools.includes('isolated_sandbox'),
     workspaceWrite: !disabledTools.includes(WORKSPACE_WRITE_TOOL_ID),
+    web: !disabledTools.includes('web'),
+    browserTools: !disabledTools.includes('browser'),
   };
   const expectedToolIds = expectedAgentTypeToolIds(definition.tools, {
     ...liveProfile,
+    agentTypeName: definition.name,
     ...(context?.parentSessionId ? { parentSessionId: context.parentSessionId } : {}),
   });
   return {
@@ -2017,6 +2025,8 @@ export function spawnSession(
       exploreFold: exploreFoldEnabled,
       isolatedSandbox: !presetApplied.disabledTools.includes('isolated_sandbox'),
       workspaceWrite: !presetApplied.disabledTools.includes(WORKSPACE_WRITE_TOOL_ID),
+      web: !presetApplied.disabledTools.includes('web'),
+      browserTools: !presetApplied.disabledTools.includes('browser'),
     });
   }
   return sent;
