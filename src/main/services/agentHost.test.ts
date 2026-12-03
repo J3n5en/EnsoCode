@@ -1080,6 +1080,25 @@ describe('resolveAgentTypeSpawnConfig 类型级推理预设', () => {
     expect(resolved.config).not.toHaveProperty('thinkingLevel');
   });
 
+  it('自定义只读类型重名 browser 时仍是只读档，只有内置 browser 才拿浏览器档', () => {
+    setTypeSettings({ name: 'browser' });
+    const parent = resolveModelSelection('p1', 'strong', new Set());
+    if (!parent.ok) throw new Error(parent.error);
+    // worker 按 typeKey 装配：custom 类型落只读档（文件只读 + 联网），proof 必须与之一致
+    const custom = resolveAgentTypeSpawnConfig(`custom:${TYPE_ID}`, parent.selection, new Set());
+    expect(custom.ok).toBe(true);
+    if (!custom.ok) return;
+    expect(custom.expectedToolIds).toEqual(expect.arrayContaining(['read', 'grep', 'web_fetch']));
+    expect(custom.expectedToolIds).not.toContain('browser_navigate');
+
+    setTypeSettings({});
+    const builtin = resolveAgentTypeSpawnConfig('builtin:browser', parent.selection, new Set());
+    expect(builtin.ok).toBe(true);
+    if (!builtin.ok) return;
+    expect(builtin.expectedToolIds).toContain('browser_navigate');
+    expect(builtin.expectedToolIds).not.toContain('read');
+  });
+
   it('follow 不绑模型，类型级思考档仍下发，模型用父会话的', () => {
     settingsMock.value = {
       'enso-settings': {
