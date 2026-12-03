@@ -3707,8 +3707,8 @@ export class SessionSupervisor {
         const childBaseTools = (): Def[] => {
           const tier = childToolTier({
             agentTypeTools: agentType?.tools ?? resolved?.tools,
-            // typed-spawn 只带 resolved（Main 组装的类型配置），类型名从 typeKey 取
-            agentTypeName: agentType?.name ?? builtinAgentTypeName(resolved?.typeKey),
+            // 只从 typeKey 取内置类型名（与 Main 的 proof 同口径）：按名字认会让同名自定义类型冒充内置
+            agentTypeName: builtinAgentTypeName(resolved?.typeKey),
             workspaceWrite: toolEnabled(WORKSPACE_WRITE_TOOL_ID),
           });
           if (tier === 'browser') {

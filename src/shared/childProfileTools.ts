@@ -43,7 +43,7 @@ export type ChildToolTier = 'browser' | 'readonly' | 'full';
 export interface ChildToolTierInput {
   /** 类型生效的工具档：typed-spawn 取 resolved.tools，直雇取 agentType.tools */
   agentTypeTools?: 'all' | 'readonly' | undefined;
-  /** 类型名；只认内置的 browser，自定义类型重名时按它自己的档走 */
+  /** 内置类型名（由 typeKey 推出）；自定义类型不传，重名 browser 时按它自己的档走 */
   agentTypeName?: string | undefined;
   /** 父会话是否开着工作区写 */
   workspaceWrite: boolean;
@@ -66,7 +66,7 @@ export interface ChildProfileToolOptions {
   /** 缺省开启，与「disabledBuiltinTools 不含 isolated_sandbox」一致 */
   isolatedSandbox?: boolean;
   workspaceWrite?: boolean;
-  /** 类型名（见 childToolTier）；缺省按无名类型算 */
+  /** 内置类型名（见 childToolTier）；自定义类型与缺省都按无名类型算 */
   agentTypeName?: string;
   /** 联网分组是否可用；缺省可用 */
   web?: boolean;

@@ -16,6 +16,7 @@ import {
   type AgentTypeKey,
   type AgentTypeRegistrySnapshot,
   buildAgentTypeRegistrySnapshot,
+  builtinAgentTypeName,
   type ChildSessionIdentity,
   isReservedAgentTypeName,
   type SessionIdentity,
@@ -1555,6 +1556,7 @@ export function resolveAgentTypeSpawnConfig(
   if (!candidate) return { ok: false, error: 'Agent type is unavailable.' };
 
   const state = readSettingsState();
+  const builtinName = builtinAgentTypeName(typeKey);
   let definition: Omit<AgentTypeEntry, 'id'> | RuntimeAgentType | undefined;
   if (typeKey.startsWith('builtin:')) {
     const name = typeKey.slice('builtin:'.length);
@@ -1606,7 +1608,8 @@ export function resolveAgentTypeSpawnConfig(
   };
   const expectedToolIds = expectedAgentTypeToolIds(definition.tools, {
     ...liveProfile,
-    agentTypeName: definition.name,
+    // 浏览器档只认内置类型：与 worker 同样从 typeKey 推，同名自定义类型按它自己的档走
+    ...(builtinName ? { agentTypeName: builtinName } : {}),
     ...(context?.parentSessionId ? { parentSessionId: context.parentSessionId } : {}),
   });
   return {
