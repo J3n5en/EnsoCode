@@ -5,6 +5,7 @@ import { ArrowDown, ArrowUp, Check, Copy, FolderOpen, Search, WrapText } from 'l
 import type { Root } from 'mdast';
 import {
   Children,
+  type CSSProperties,
   cloneElement,
   createContext,
   isValidElement,
@@ -14,6 +15,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from 'react';
@@ -848,13 +850,34 @@ function TableHeader({
   );
 }
 
+const SHELL_CLASS = 'group/table relative my-2 min-w-0 max-w-full';
+
+/**
+ * 悬停时表格左右各外扩的上限（px）：与消息列的 px-4 对齐；实际外扩量按消息容器
+ * 左右真实可用的 gutter 收敛（见 measureGrow），窄窗口下会缩到 0。
+ */
+const TABLE_HOVER_GROW_PX = 16;
+
+/*
+ * 对话页里被横向裁掉的表格：滚动条在悬停时显示，让「还能横向滚」可被发现；
+ * 同时吃掉消息列左右内边距，把这一列能给的宽度用满。样式见 globals.css 的
+ * .enso-table-scroll（滑块只在悬停时上色，轨道一直占位，所以悬停不会让页面跳）。
+ */
+const TABLE_SCROLL_CLASS = 'enso-table-scroll';
+
 /** 表格：点表头排序（升 → 降 → 原序，数值列按数值），行多时可搜索；流式中保持原样 */
 function MarkdownTable({ children, node }: { children?: ReactNode; node?: Element }) {
   const { t } = useI18n();
   const { text, streaming } = useContext(MarkdownCtx);
+  // 对话页消息区才有 MarkdownLinkContext；设置页、文件预览等复用点保持原来的表格行为
+  const inChatMessage = useContext(MarkdownLinkContext) !== null;
   const wrap = useSyncExternalStore(subscribeTableWrap, getTableWrap, getTableWrap);
   const [sort, setSort] = useState<TableSort>(null);
   const [query, setQuery] = useState<string | null>(null);
+  const [scrollable, setScrollable] = useState(false);
+  const [growPx, setGrowPx] = useState(TABLE_HOVER_GROW_PX);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const hoveringRef = useRef(false);
   const start = node?.position?.start?.offset;
   const end = node?.position?.end?.offset;
   const raw = start !== undefined && end !== undefined ? text.slice(start, end) : null;
@@ -873,6 +896,69 @@ function MarkdownTable({ children, node }: { children?: ReactNode; node?: Elemen
   const numeric = useMemo(() => inferNumericColumns(rows), [rows]);
   const interactive =
     !streaming && head !== undefined && rows.length >= 2 && rowElements.length === rows.length;
+
+  /*
+   * 只有横向真的被裁掉的表格才做滚动条/加宽：换行模式下表格铺满容器、不溢出，
+   * 因此不会与「换行」开关打架。
+   * 悬停期间容器被放宽，不用放宽后的宽度判断（否则状态会在悬停中来回翻，页面跳动）。
+   */
+  useEffect(() => {
+    if (!inChatMessage) return;
+    const scroller = viewportRef.current?.querySelector('[data-table-scroll]');
+    if (!scroller) return;
+    /*
+     * 左右两侧能安全让出的空间：每侧各自向外找最近一层比表格壳宽的祖先（卡片/气泡的内边距、
+     * 列表缩进、消息行的 px-4），取到它内边框（padding box）的距离，最远到消息行为止。
+     * 只按消息行算会越过卡片自己的内边距，压到边框上、被 overflow 裁掉或撑出卡片内横向滚动条。
+     */
+    const measureGrow = () => {
+      const shell = viewportRef.current;
+      if (!shell) return;
+      const shellRect = shell.getBoundingClientRect();
+      if (!shellRect.width) return;
+      const row = shell.closest('[data-nav-key]');
+      const room = (side: 'left' | 'right') => {
+        for (let box = shell.parentElement; box; box = box.parentElement) {
+          const rect = box.getBoundingClientRect();
+          if (!rect.width) continue;
+          const inner = rect.left + box.clientLeft;
+          const gap =
+            side === 'left' ? shellRect.left - inner : inner + box.clientWidth - shellRect.right;
+          // 没有消息行（侧栏等）时只看直接容器，保持保守
+          if (gap >= 1 || box === row || !row) return gap;
+        }
+        return 0;
+      };
+      const gutter = Math.min(room('left'), room('right'));
+      setGrowPx(Math.max(0, Math.min(TABLE_HOVER_GROW_PX, Math.floor(gutter))));
+    };
+    const measure = () => {
+      if (hoveringRef.current) return;
+      setScrollable(scroller.scrollWidth > scroller.clientWidth + 2);
+      measureGrow();
+    };
+    const onEnter = () => {
+      hoveringRef.current = true;
+    };
+    const onLeave = () => {
+      hoveringRef.current = false;
+      measure();
+    };
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    for (const target of [scroller, scroller.querySelector('table')]) {
+      if (target) observer?.observe(target);
+    }
+    scroller.addEventListener('mouseenter', onEnter);
+    scroller.addEventListener('mouseleave', onLeave);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer?.disconnect();
+      scroller.removeEventListener('mouseenter', onEnter);
+      scroller.removeEventListener('mouseleave', onLeave);
+      window.removeEventListener('resize', measure);
+    };
+  }, [inChatMessage]);
 
   let content = children;
   if (interactive) {
@@ -905,8 +991,19 @@ function MarkdownTable({ children, node }: { children?: ReactNode; node?: Elemen
 
   const toolClass =
     'rounded-md border bg-background/80 p-1.5 text-muted-foreground opacity-0 backdrop-blur transition-opacity group-hover/table:opacity-100';
+  const tableClass = cn(
+    'border-collapse text-(length:--chat-table-size) [font-weight:var(--chat-table-weight)] leading-[1.5]',
+    wrap
+      ? 'w-full [overflow-wrap:anywhere] [&_th]:whitespace-normal [&_td]:whitespace-normal [&_td]:align-top'
+      : 'w-max min-w-full [overflow-wrap:normal] [&_th]:whitespace-nowrap [&_td]:whitespace-nowrap'
+  );
   return (
-    <div className="group/table relative my-2 min-w-0 max-w-full">
+    <div
+      ref={viewportRef}
+      data-table-viewport="true"
+      className={SHELL_CLASS}
+      style={{ '--table-hover-grow': `${growPx}px` } as CSSProperties}
+    >
       {interactive && query !== null && (
         <input
           // biome-ignore lint/a11y/noAutofocus: 用户刚点了搜索按钮
@@ -920,16 +1017,15 @@ function MarkdownTable({ children, node }: { children?: ReactNode; node?: Elemen
           className="mb-1 h-7 w-56 rounded-md border bg-background px-2 text-xs outline-none focus:border-ring"
         />
       )}
-      <div className="overflow-x-auto overscroll-x-contain [-webkit-overflow-scrolling:touch]">
-        <table
-          data-wrap={wrap ? 'true' : 'false'}
-          className={cn(
-            'border-collapse text-(length:--chat-table-size) [font-weight:var(--chat-table-weight)] leading-[1.5]',
-            wrap
-              ? 'w-full [overflow-wrap:anywhere] [&_th]:whitespace-normal [&_td]:whitespace-normal [&_td]:align-top'
-              : 'w-max min-w-full [overflow-wrap:normal] [&_th]:whitespace-nowrap [&_td]:whitespace-nowrap'
-          )}
-        >
+      <div
+        data-table-scroll="true"
+        data-table-scrollable={scrollable ? 'true' : undefined}
+        className={cn(
+          'overflow-x-auto overscroll-x-contain [-webkit-overflow-scrolling:touch]',
+          scrollable && TABLE_SCROLL_CLASS
+        )}
+      >
+        <table data-wrap={wrap ? 'true' : 'false'} className={tableClass}>
           {content}
         </table>
       </div>
