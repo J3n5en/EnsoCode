@@ -272,6 +272,15 @@ function dropCoworkerTab(
   forgetUnknownSessionClocks(conversations);
 }
 
+/** 投影里已经没有这个会话才清折叠分桶。set 回调里可能提前 return，所以放在 set 之后。 */
+function forgetCollapsedIfGone(
+  conversations: Record<string, unknown>,
+  conversationId: string
+): void {
+  if (conversationId in conversations) return;
+  useTurnCollapseStore.getState().forgetConversation(conversationId);
+}
+
 /**
  * worker 回流的 child metadata 来源恒为 typed-mention、不带 mode；这两项沿用 Main 预约时的权威值。
  * 落盘的就是这份，Main 重启后靠它认领 agent-tool coworker。
@@ -1703,16 +1712,15 @@ export const useSessionsStore = create<SessionsState>()(
                   ended: true,
                   historyOnly: true,
                 };
-                setTimeout(
-                  () =>
-                    set((current) => {
-                      if (!current.conversations[coworker.id]?.ended) return current;
-                      const next = { ...current.conversations };
-                      dropCoworkerTab(next, id, coworker.id);
-                      return { conversations: next };
-                    }),
-                  TASK_TAB_LINGER_MS
-                );
+                setTimeout(() => {
+                  set((current) => {
+                    if (!current.conversations[coworker.id]?.ended) return current;
+                    const next = { ...current.conversations };
+                    dropCoworkerTab(next, id, coworker.id);
+                    return { conversations: next };
+                  });
+                  forgetCollapsedIfGone(get().conversations, coworker.id);
+                }, TASK_TAB_LINGER_MS);
                 return { conversations };
               }
               dropCoworkerTab(conversations, id, coworker.id);
@@ -1770,6 +1778,9 @@ export const useSessionsStore = create<SessionsState>()(
             }
             return { conversations };
           });
+          if (event.coworker.status === 'dismissed') {
+            forgetCollapsedIfGone(get().conversations, event.coworker.id);
+          }
           return;
         }
 
@@ -3549,6 +3560,7 @@ export const useSessionsStore = create<SessionsState>()(
             delete conversations[id];
             return { conversations };
           });
+          forgetCollapsedIfGone(get().conversations, id);
         },
 
         async send(text, target, images, conversationId) {
@@ -4422,6 +4434,7 @@ export const useSessionsStore = create<SessionsState>()(
             forgetUnknownSessionClocks(conversations);
             return { conversations };
           });
+          forgetCollapsedIfGone(get().conversations, coworkerId);
         },
 
         removeQueuedMessage(conversationId, messageId) {
