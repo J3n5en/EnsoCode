@@ -1,3 +1,4 @@
+import { isBuiltinSkillId } from '@shared/builtinSkills';
 import { isStoredComposerToolbar } from '@shared/composerToolbar';
 import { parseContinuousMemoryTrigger } from '@shared/continuousMemoryTrigger';
 import { MEMORY_DISTILL_WINDOW_MINUTES } from '@shared/memory/distillWindow';
@@ -317,6 +318,13 @@ function validateField(field: string, value: unknown): string | null {
     !(THINKING_LEVELS as readonly unknown[]).includes(value)
   )
     return `memoryDistillReasoning must be null, "off", or one of ${THINKING_LEVELS.join(', ')}`;
+  if (
+    field === 'disabledBuiltinSkills' &&
+    (!Array.isArray(value) ||
+      new Set(value).size !== value.length ||
+      value.some((item) => !isBuiltinSkillId(item)))
+  )
+    return 'disabledBuiltinSkills must be an array of unique built-in skill ids';
   if (
     field === 'memoryDistillWindowMinutes' &&
     !(MEMORY_DISTILL_WINDOW_MINUTES as readonly unknown[]).includes(value)

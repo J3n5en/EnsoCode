@@ -246,6 +246,10 @@ export const CONFIG_SYNC_FIELD_POLICY = {
   subagentModelsEnabled: { mode: 'portable' },
   subagentModels: { mode: 'portable' },
   skills: { mode: 'portable' },
+  disabledBuiltinSkills: {
+    mode: 'excluded',
+    reason: 'device-local built-in skill toggles',
+  },
   mcpServers: { mode: 'portable' },
   instructions: { mode: 'portable' },
   presets: { mode: 'portable' },

@@ -31,6 +31,7 @@ import {
 } from '../services/assetOccupancy';
 import { collectAssetImport, scanLocalAssets } from '../services/assetScan';
 import { resolveLocalCwdForBrowser } from '../services/browserFileRoot';
+import { visibleBuiltinSkillEntries } from '../services/builtinSkills';
 import {
   deleteInstruction,
   readInstruction,
@@ -170,9 +171,14 @@ export function registerAssetHandlers(): void {
     typeof id === 'string' ? deleteCustomWorkflowPreset(customWorkflowPresetDir(), id) : false
   );
 
-  ipcMain.handle(IPC_CHANNELS.ASSETS_SKILL_OCCUPANCY, (_event, ids: unknown) =>
-    occupancyForSkills(parseOccupancyIds(ids), asSkills(settingsState().skills))
-  );
+  ipcMain.handle(IPC_CHANNELS.ASSETS_SKILL_OCCUPANCY, (_event, ids: unknown) => {
+    const userSkills = asSkills(settingsState().skills);
+    const allSkills = [
+      ...userSkills,
+      ...visibleBuiltinSkillEntries(userSkills.map((skill) => skill.name)),
+    ];
+    return occupancyForSkills(parseOccupancyIds(ids), allSkills);
+  });
 
   ipcMain.handle(IPC_CHANNELS.ASSETS_INSTRUCTION_OCCUPANCY, (_event, ids: unknown) =>
     occupancyForInstructions(

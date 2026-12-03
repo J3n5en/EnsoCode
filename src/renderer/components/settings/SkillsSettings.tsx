@@ -1,3 +1,4 @@
+import { visibleBuiltinSkills } from '@shared/builtinSkills';
 import type { SkillEntry } from '@shared/types';
 import { HardDriveDownload, Sparkles, Trash2 } from 'lucide-react';
 import * as React from 'react';
@@ -29,6 +30,8 @@ import {
 export function SkillsSettings() {
   const { t } = useI18n();
   const skills = useSettingsStore((state) => state.skills);
+  const disabledBuiltinSkills = useSettingsStore((state) => state.disabledBuiltinSkills);
+  const toggleBuiltinSkill = useSettingsStore((state) => state.toggleBuiltinSkill);
   const updateSkill = useSettingsStore((state) => state.updateSkill);
   const setSkillsEnabled = useSettingsStore((state) => state.setSkillsEnabled);
   const removeSkill = useSettingsStore((state) => state.removeSkill);
@@ -39,18 +42,29 @@ export function SkillsSettings() {
   const [importOpen, setImportOpen] = React.useState(false);
   const [pendingRemove, setPendingRemove] = React.useState<SkillEntry | null>(null);
   const [query, setQuery] = React.useState('');
+  const builtinSkills = React.useMemo(
+    () => visibleBuiltinSkills(skills.map((skill) => skill.name)),
+    [skills]
+  );
+  const visibleBuiltins = builtinSkills.filter((skill) =>
+    matchesFilter(query, [skill.name, skill.description, 'built-in', t('Built-in')])
+  );
   const visible = skills.filter((skill) =>
     matchesFilter(query, [skill.name, skill.source, skill.description, skill.path])
   );
   const visibleIds = visible.map((skill) => skill.id);
   const selection = useVisibleSelection(visibleIds);
-  const enabledCount = skills.filter((skill) => skill.enabled).length;
-  const skillIds = skills.map((skill) => skill.id);
+  const enabledBuiltinIds = builtinSkills
+    .filter((skill) => !disabledBuiltinSkills.includes(skill.id))
+    .map((skill) => skill.id);
+  const totalCount = builtinSkills.length + skills.length;
+  const enabledCount = enabledBuiltinIds.length + skills.filter((skill) => skill.enabled).length;
+  const skillIds = [...builtinSkills.map((skill) => skill.id), ...skills.map((skill) => skill.id)];
   const occupancy = useOccupancyRows(skillIds, (ids) =>
     window.electronAPI.assets.skillOccupancy(ids)
   );
   const enabledTokens = enabledOccupancyTotal(
-    skills.filter((skill) => skill.enabled).map((skill) => skill.id),
+    [...enabledBuiltinIds, ...skills.filter((skill) => skill.enabled).map((skill) => skill.id)],
     occupancy.rows
   );
 
@@ -60,11 +74,11 @@ export function SkillsSettings() {
       title={
         <>
           {t('Skills')}
-          {skills.length > 0 && (
+          {totalCount > 0 && (
             <span className="font-normal text-muted-foreground text-xs">
               {t('{{enabled}}/{{total}} enabled', {
                 enabled: enabledCount,
-                total: skills.length,
+                total: totalCount,
               })}
               <OccupancyEnabledTotal tokens={enabledTokens} />
             </span>
@@ -104,6 +118,42 @@ export function SkillsSettings() {
           <SettingsSwitch checked={loadHarnessAssets} onCheckedChange={setLoadHarnessAssets} />
         </SettingsRow>
       </SettingsSection>
+
+      {visibleBuiltins.length > 0 && (
+        <SettingsSection title={t('Built-in')}>
+          {visibleBuiltins.map((skill) => {
+            const enabled = !disabledBuiltinSkills.includes(skill.id);
+            return (
+              <SettingsRow
+                key={skill.id}
+                rowId={`skills.${skill.id}`}
+                label={
+                  <span className={cn(!enabled && 'text-muted-foreground line-through')}>
+                    {skill.name}
+                  </span>
+                }
+                description={<span className="block truncate">{skill.description}</span>}
+                status={
+                  <>
+                    <Badge variant="secondary" className="shrink-0 text-[11px]">
+                      {t('Built-in')}
+                    </Badge>
+                    <OccupancyMark
+                      row={occupancy.rows[skill.id]}
+                      pending={occupancy.pending && !occupancy.rows[skill.id]}
+                    />
+                  </>
+                }
+              >
+                <SettingsSwitch
+                  checked={enabled}
+                  onCheckedChange={(next) => toggleBuiltinSkill(skill.id, next)}
+                />
+              </SettingsRow>
+            );
+          })}
+        </SettingsSection>
+      )}
 
       <SettingsSection>
         {skills.length === 0 ? (

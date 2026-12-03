@@ -158,6 +158,7 @@ import {
 import { cachedAgyModels, forgetAgyProbe } from './agyProbe';
 import { backgroundTaskStates } from './backgroundTaskTracker';
 import { type MemberAgentType, memberSpawnDescription } from './bots/botAgentType';
+import { enabledBuiltinSkillPaths, resolveBuiltinSkillEntry } from './builtinSkills';
 import { BuiltinToolScopes, sessionDisabledTools, withoutKeepEnabled } from './builtinToolScopes';
 import { isComputerPlatformSupported } from './computer/support';
 import { compareDcgVersions, DCG_VERSION, dcgRoot, resolveInstalledDcg } from './dcgBinary';
@@ -1772,15 +1773,14 @@ export function spawnSession(
   const activePluginPresets = pluginPreset ? overlayIds : [];
   // 无插件预设也要按 undefined 调一次：秘书按勾选 id 圈定 / 普通会话拿不受预设圈定的部分
   const pluginPresetScopes = activePluginPresets.length > 0 ? activePluginPresets : [undefined];
-  const skillPaths = [
+  const skillPaths = dedupePaths([
     ...enabledSkillPaths(preset),
-    ...dedupePaths(
-      pluginPresetScopes.flatMap(
-        (id) => extensionPlugins?.skillPathsForSpawn(id, secretaryPluginIds) ?? []
-      )
+    ...(secretary ? [] : enabledBuiltinSkillPaths(state, preset)),
+    ...pluginPresetScopes.flatMap(
+      (id) => extensionPlugins?.skillPathsForSpawn(id, secretaryPluginIds) ?? []
     ),
     ...secretarySkillPaths(secretary),
-  ];
+  ]);
   // 秘书不挂插件的 MCP 与 workflow：插件进程与凭据不该为它拉起，workflow 也不在它的能力里
   const workflowPresetFiles = secretary
     ? []
@@ -3433,7 +3433,7 @@ function resolveAgentTypeResources(
   const skills = Array.isArray(state?.skills) ? state.skills.filter(isSkillEntry) : [];
   const servers = Array.isArray(state?.mcpServers) ? state.mcpServers.filter(isMcpServerEntry) : [];
   const skillPaths = (definition.skillIds ?? []).map(
-    (id) => skills.find((skill) => skill.id === id)?.path
+    (id) => skills.find((skill) => skill.id === id)?.path ?? resolveBuiltinSkillEntry(id)?.path
   );
   if (skillPaths.some((entry) => !entry)) {
     return { ok: false, error: 'Agent type references an unavailable skill.' };
@@ -3467,7 +3467,7 @@ function enabledSkillPaths(preset?: Preset): string[] {
   return picked.map((skill) => skill.path);
 }
 
-/** 秘书的 skill：启用的自有目录总是挂，全局 skill 只挂勾选的 */
+/** 秘书的 skill：启用的自有目录总是挂，全局 skill（含内置）只挂勾选的 */
 function secretarySkillPaths(
   secretary?: { skillIds?: readonly string[]; skillDirs?: readonly string[] } | undefined
 ): string[] {
@@ -3475,7 +3475,12 @@ function secretarySkillPaths(
   const ids = secretary.skillIds ?? [];
   const state = readSettingsState();
   const skills = Array.isArray(state?.skills) ? state.skills.filter(isSkillEntry) : [];
-  const picked = skills.filter((skill) => ids.includes(skill.id)).map((skill) => skill.path);
+  const picked: string[] = [];
+  for (const id of ids) {
+    const matched =
+      skills.find((skill) => skill.id === id)?.path ?? resolveBuiltinSkillEntry(id)?.path;
+    if (matched) picked.push(matched);
+  }
   return [...(secretary.skillDirs ?? []), ...picked];
 }
 
