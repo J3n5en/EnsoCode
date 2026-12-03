@@ -10,14 +10,14 @@ import {
   withToolOutputBudget,
 } from './toolOutputBudget';
 
-function textTool(name: string, text: string): ToolDefinition {
+function textTool(name: string, text: string, details: unknown = { kept: true }): ToolDefinition {
   return {
     name,
     label: name,
     description: name,
     parameters: { type: 'object', properties: {} } as ToolDefinition['parameters'],
     async execute() {
-      return { content: [{ type: 'text' as const, text }], details: { kept: true } };
+      return { content: [{ type: 'text' as const, text }], details };
     },
   };
 }
@@ -170,6 +170,58 @@ describe('ToolOutputBudget', () => {
     const details = result.details as { excerpted?: boolean; reference?: string };
     expect(details.excerpted).toBe(true);
     expect(store.read(details.reference ?? '')).toBe(body);
+  });
+
+  // pi 超限时只保留尾部，正文开头已是原输出的中段；再切「头」就是把中段当开头给模型看
+  it('pi 已截断时不给假头，预算全给尾巴', async () => {
+    const store = budget(1024);
+    const body = [
+      'HEAD_MARKER prepared workspace',
+      ...Array.from({ length: 4000 }, (_, i) => `plain run line ${i}`),
+      'ERROR: 3 tests failed',
+    ].join('\n');
+    const wrapped = withToolOutputBudget(
+      textTool('bash', body, { truncation: { truncated: true, totalLines: 9000 } }),
+      store
+    );
+    const result = await wrapped.execute(
+      'call-11',
+      { command: 'pnpm test' },
+      undefined,
+      undefined,
+      undefined as never
+    );
+    const part = result.content[0];
+    if (part?.type !== 'text') throw new Error('expected text');
+    expect(part.text).not.toContain('HEAD_MARKER');
+    expect(part.text.startsWith('… [')).toBe(true);
+    expect(part.text).toContain('ERROR: 3 tests failed');
+    expect(part.text).toContain('bytes omitted');
+    expect((result.details as { excerpted?: boolean }).excerpted).toBe(true);
+  });
+
+  it('pi 未截断时保留真头', async () => {
+    const store = budget(1024);
+    const body = [
+      'HEAD_MARKER prepared workspace',
+      ...Array.from({ length: 4000 }, (_, i) => `plain run line ${i}`),
+      'ERROR: 3 tests failed',
+    ].join('\n');
+    const wrapped = withToolOutputBudget(
+      textTool('bash', body, { truncation: { truncated: false } }),
+      store
+    );
+    const result = await wrapped.execute(
+      'call-12',
+      { command: 'pnpm build' },
+      undefined,
+      undefined,
+      undefined as never
+    );
+    const part = result.content[0];
+    if (part?.type !== 'text') throw new Error('expected text');
+    expect(part.text).toContain('HEAD_MARKER');
+    expect(part.text).toContain('ERROR: 3 tests failed');
   });
 
   it('bash 输出超字节预算但摘录装得下时不落盘', async () => {
