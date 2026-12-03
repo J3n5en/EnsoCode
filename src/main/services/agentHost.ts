@@ -16,6 +16,7 @@ import {
   type AgentTypeKey,
   type AgentTypeRegistrySnapshot,
   buildAgentTypeRegistrySnapshot,
+  builtinAgentTypeName,
   type ChildSessionIdentity,
   isReservedAgentTypeName,
   type SessionIdentity,
@@ -1536,7 +1537,12 @@ export function expectedAgentTypeToolIds(
   const remembered = options?.parentSessionId
     ? parentToolProfiles.get(options.parentSessionId)
     : undefined;
-  return childProfileToolIds(tools, remembered ?? options);
+  // 父会话档位（editMode/shell/沙箱/写/联网）以 spawn 时记下的为准；
+  // 类型自己的名字不属于父会话档位，永远取本次调用的。
+  return childProfileToolIds(tools, {
+    ...(remembered ?? options),
+    ...(options?.agentTypeName ? { agentTypeName: options.agentTypeName } : {}),
+  });
 }
 
 export function resolveAgentTypeSpawnConfig(
@@ -1550,6 +1556,7 @@ export function resolveAgentTypeSpawnConfig(
   if (!candidate) return { ok: false, error: 'Agent type is unavailable.' };
 
   const state = readSettingsState();
+  const builtinName = builtinAgentTypeName(typeKey);
   let definition: Omit<AgentTypeEntry, 'id'> | RuntimeAgentType | undefined;
   if (typeKey.startsWith('builtin:')) {
     const name = typeKey.slice('builtin:'.length);
@@ -1596,9 +1603,13 @@ export function resolveAgentTypeSpawnConfig(
     exploreFold: state?.exploreFoldEnabled === true,
     isolatedSandbox: !disabledTools.includes('isolated_sandbox'),
     workspaceWrite: !disabledTools.includes(WORKSPACE_WRITE_TOOL_ID),
+    web: !disabledTools.includes('web'),
+    browserTools: !disabledTools.includes('browser'),
   };
   const expectedToolIds = expectedAgentTypeToolIds(definition.tools, {
     ...liveProfile,
+    // 浏览器档只认内置类型：与 worker 同样从 typeKey 推，同名自定义类型按它自己的档走
+    ...(builtinName ? { agentTypeName: builtinName } : {}),
     ...(context?.parentSessionId ? { parentSessionId: context.parentSessionId } : {}),
   });
   return {
@@ -2017,6 +2028,8 @@ export function spawnSession(
       exploreFold: exploreFoldEnabled,
       isolatedSandbox: !presetApplied.disabledTools.includes('isolated_sandbox'),
       workspaceWrite: !presetApplied.disabledTools.includes(WORKSPACE_WRITE_TOOL_ID),
+      web: !presetApplied.disabledTools.includes('web'),
+      browserTools: !presetApplied.disabledTools.includes('browser'),
     });
   }
   return sent;

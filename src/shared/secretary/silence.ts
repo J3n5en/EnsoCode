@@ -1,3 +1,5 @@
+import { SILENCEABLE_BLOCK_TAGS } from './transcript';
+
 /** 回复只有这一句时，表示这批 session-updates 已处理、不用打扰用户。旧写法，新回合用 silence_turn。 */
 export const SILENT_MARKER = '<secretary-silent/>';
 
@@ -24,24 +26,14 @@ export function isSecretaryFlushText(text: string): boolean {
   return text.replace(/<secretary-flush>[\s\S]*?<\/secretary-flush>/g, '').trim().length === 0;
 }
 
-/** 去掉回传包裹后没有别的正文：这是系统注入，不是用户打的字 */
+const SILENCEABLE = SILENCEABLE_BLOCK_TAGS.join('|');
+const SILENCEABLE_OPEN = new RegExp(`<(?:${SILENCEABLE})>`);
+const SILENCEABLE_BLOCK = new RegExp(`<(${SILENCEABLE})>[\\s\\S]*?</\\1>`, 'g');
+
+/** 去掉可静默的注入块后没有别的正文：这是系统注入，不是用户打的字 */
 export function isPureSessionUpdate(text: string): boolean {
-  if (
-    !/<session-updates>|<secretary-schedule>|<secretary-todo>|<secretary-message>|<secretary-trigger>|<secretary-flush>|<agent-notification>/.test(
-      text
-    )
-  )
-    return false;
-  const stripped = text
-    .replace(/<session-updates>[\s\S]*?<\/session-updates>/g, '')
-    .replace(/<secretary-schedule>[\s\S]*?<\/secretary-schedule>/g, '')
-    .replace(/<secretary-todo>[\s\S]*?<\/secretary-todo>/g, '')
-    .replace(/<secretary-message>[\s\S]*?<\/secretary-message>/g, '')
-    .replace(/<secretary-trigger>[\s\S]*?<\/secretary-trigger>/g, '')
-    .replace(/<secretary-flush>[\s\S]*?<\/secretary-flush>/g, '')
-    .replace(/<agent-notification>[\s\S]*?<\/agent-notification>/g, '')
-    .trim();
-  return stripped.length === 0;
+  if (!SILENCEABLE_OPEN.test(text)) return false;
+  return text.replace(SILENCEABLE_BLOCK, '').trim().length === 0;
 }
 
 export function isSilentMarker(text: string): boolean {
