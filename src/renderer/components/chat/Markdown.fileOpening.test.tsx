@@ -1,4 +1,5 @@
 import type { ContextMenuOpen } from '@shared/fileOpening';
+import type { FilesLinkQuery } from '@shared/types';
 import { parseHTML } from 'linkedom';
 import { act, type ReactElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -14,7 +15,11 @@ const harness = vi.hoisted(() => ({
   readImage: vi.fn(),
   resolveLinks: vi.fn(),
   missing: new Set<string>(),
+  ambiguous: new Set<string>(),
+  /** 相对路径 → 命中的别的项目（模拟 Main 的跨项目归属） */
+  crossProject: new Map<string, { projectId: string; worktreeConversationId?: string }>(),
   openSidePanelFile: vi.fn(),
+  openFileInProject: vi.fn(),
   openSidePanelBrowserUrl: vi.fn(),
   toast: vi.fn(),
   contextMenuOpen: [] as ContextMenuOpen,
@@ -25,6 +30,7 @@ const harness = vi.hoisted(() => ({
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock('@/lib/sidePanelDock', () => ({
   openSidePanelFile: harness.openSidePanelFile,
+  openFileInProject: harness.openFileInProject,
   openSidePanelBrowserUrl: harness.openSidePanelBrowserUrl,
 }));
 vi.mock('@/components/ui/toast', () => ({ addToast: harness.toast }));
@@ -141,12 +147,30 @@ beforeEach(() => {
   vi.clearAllMocks();
   resetFileLinkCache();
   harness.missing = new Set();
-  harness.resolveLinks.mockImplementation(async ({ rels }: { rels: string[] }) => ({
+  harness.ambiguous = new Set();
+  harness.crossProject = new Map();
+  harness.resolveLinks.mockImplementation(async ({ links }: { links: FilesLinkQuery[] }) => ({
     ok: true,
-    items: rels.map((rel) =>
-      harness.missing.has(rel) ? null : { rel, kind: /\.\w+$/.test(rel) ? 'file' : 'dir' }
-    ),
+    items: links.map((link) => {
+      const rel = 'rel' in link ? link.rel : link.abs;
+      if (harness.missing.has(rel)) return null;
+      if (harness.ambiguous.has(rel)) return { scope: 'ambiguous', projectIds: ['p1', 'p2'] };
+      const kind = /\.\w+$/.test(rel) ? 'file' : 'dir';
+      const project = harness.crossProject.get(rel);
+      return project
+        ? {
+            scope: 'project',
+            projectId: project.projectId,
+            ...(project.worktreeConversationId
+              ? { worktreeConversationId: project.worktreeConversationId }
+              : {}),
+            rel,
+            kind,
+          }
+        : { scope: 'workspace', rel, kind };
+    }),
   }));
+  harness.openFileInProject.mockReset();
   harness.open.mockResolvedValue({ ok: true, target: 'internal', viewer: 'text', rel: 'src/a.ts' });
   harness.reveal.mockResolvedValue({ ok: true });
   harness.revealExternal.mockResolvedValue({ ok: true });
@@ -489,7 +513,7 @@ describe('行内 code 路径 chip', () => {
     expect(buttons[0].textContent).toBe('src/foo.ts');
     expect(container.querySelector('[data-copy-code] code')?.textContent).toBe('src/renderer/');
     expect(harness.resolveLinks).toHaveBeenCalledTimes(1);
-    expect(harness.resolveLinks.mock.calls[0][0].rels).toEqual(['src/foo.ts']);
+    expect(harness.resolveLinks.mock.calls[0][0].links).toEqual([{ rel: 'src/foo.ts' }]);
   });
 
   it('末尾带斜杠的目录点击交给系统文件管理器，不打开 Files 面板', async () => {
@@ -513,6 +537,66 @@ describe('行内 code 路径 chip', () => {
     await click('button');
     expect(harness.openSidePanelFile).toHaveBeenCalledWith('child', 'src/foo.ts', 12);
     expect(harness.reveal).not.toHaveBeenCalled();
+  });
+
+  it('命中别的项目：照常算可点的 chip，点击切到文件真正所属的项目再打开', async () => {
+    harness.crossProject.set('src/renderer/App.tsx', { projectId: 'other-project' });
+    await render('`src/renderer/App.tsx:12` [link](src/renderer/App.tsx)');
+    expect(container.querySelector('button')?.textContent).toBe('src/renderer/App.tsx:12');
+    await click('button');
+    expect(harness.openFileInProject).toHaveBeenCalledWith({
+      projectId: 'other-project',
+      rel: 'src/renderer/App.tsx',
+      line: 12,
+    });
+    // 当前工作区的侧栏/打开通道都不该被串用
+    expect(harness.openSidePanelFile).not.toHaveBeenCalled();
+    expect(harness.open).not.toHaveBeenCalled();
+    expect(harness.reveal).not.toHaveBeenCalled();
+    harness.openFileInProject.mockClear();
+    await click('a');
+    expect(harness.openFileInProject).toHaveBeenCalledWith({
+      projectId: 'other-project',
+      rel: 'src/renderer/App.tsx',
+    });
+  });
+
+  it('worktree 命中：带上它的会话 id，打开落到同一个工作区', async () => {
+    harness.crossProject.set('src/a.ts', {
+      projectId: 'other-project',
+      worktreeConversationId: 'worktree-conversation',
+    });
+    await render('`src/a.ts`');
+    await click('button');
+    expect(harness.openFileInProject).toHaveBeenCalledWith({
+      projectId: 'other-project',
+      worktreeConversationId: 'worktree-conversation',
+      rel: 'src/a.ts',
+    });
+  });
+
+  it('工作区外的绝对路径命中已注册项目时直接打开，不再只定位', async () => {
+    harness.crossProject.set('/repo/other/src/a.ts', { projectId: 'other-project' });
+    await render('[abs](/repo/other/src/a.ts)');
+    await click('a');
+    expect(harness.openFileInProject).toHaveBeenCalledWith({
+      projectId: 'other-project',
+      rel: '/repo/other/src/a.ts',
+    });
+    expect(harness.revealExternal).not.toHaveBeenCalled();
+  });
+
+  it('多个项目都有这个路径时不猜：给出候选项目名', async () => {
+    harness.ambiguous = new Set(['src/a.ts']);
+    await render('`src/a.ts`');
+    await click('button');
+    expect(harness.openFileInProject).not.toHaveBeenCalled();
+    expect(harness.openSidePanelFile).not.toHaveBeenCalled();
+    expect(harness.toast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        description: 'This path exists in more than one project: {{projects}}',
+      })
+    );
   });
 
   it('目录 chip 右键按所选应用打开（软链接由 Main 解析真实路径）', async () => {
@@ -668,7 +752,12 @@ describe('打不开的文件链接不高亮（先判定再渲染）', () => {
     expect(harness.resolveLinks.mock.calls[0][0]).toEqual({
       conversationId: 'child',
       projectId: 'project',
-      rels: ['src/a.ts', 'src/missing.ts', 'oauthProviders.ts', 'top.ts'],
+      links: [
+        { rel: 'src/a.ts' },
+        { rel: 'src/missing.ts' },
+        { rel: 'oauthProviders.ts' },
+        { rel: 'top.ts' },
+      ],
     });
     const web = container.querySelector('a');
     expect(web?.getAttribute('href')).toBe('https://example.com');
@@ -723,12 +812,16 @@ describe('打不开的文件链接不高亮（先判定再渲染）', () => {
   it('一条消息里的候选路径合并成一次 IPC，重渲染命中缓存不再请求；超 200 条分批', async () => {
     await render('`src/a.ts` [b](src/b.md) `src/c/` `src/a.ts:9`');
     expect(harness.resolveLinks).toHaveBeenCalledTimes(1);
-    expect(harness.resolveLinks.mock.calls[0][0].rels).toEqual(['src/a.ts', 'src/b.md', 'src/c']);
+    expect(harness.resolveLinks.mock.calls[0][0].links).toEqual([
+      { rel: 'src/a.ts' },
+      { rel: 'src/b.md' },
+      { rel: 'src/c' },
+    ]);
     await render('`src/a.ts` [b](src/b.md) `src/c/` again');
     expect(harness.resolveLinks).toHaveBeenCalledTimes(1);
     harness.resolveLinks.mockClear();
     await render(Array.from({ length: 250 }, (_, index) => `\`p/f${index}.ts\``).join(' '));
-    expect(harness.resolveLinks.mock.calls.map(([request]) => request.rels.length)).toEqual([
+    expect(harness.resolveLinks.mock.calls.map(([request]) => request.links.length)).toEqual([
       200, 50,
     ]);
   });
@@ -750,8 +843,8 @@ describe('打不开的文件链接不高亮（先判定再渲染）', () => {
       finish({
         ok: true,
         items: [
-          { rel: 'src/a.ts', kind: 'file' },
-          { rel: 'README.md', kind: 'file' },
+          { scope: 'workspace', rel: 'src/a.ts', kind: 'file' },
+          { scope: 'workspace', rel: 'README.md', kind: 'file' },
         ],
       })
     );
@@ -805,14 +898,16 @@ describe('打不开的文件链接不高亮（先判定再渲染）', () => {
     expect(copies()).toEqual(['src/b.ts']);
   });
 
-  it('点击时实时复查：文件已被删除则提示不可用并退回可复制', async () => {
+  it('点击时实时复查：文件已被删除则提示找不到（带路径）并退回可复制', async () => {
     await render('`src/a.ts:3`');
     harness.missing = new Set(['src/a.ts']);
     await click('button');
     expect(harness.resolveLinks).toHaveBeenCalledTimes(2);
     expect(harness.openSidePanelFile).not.toHaveBeenCalled();
     expect(harness.toast).toHaveBeenCalledWith(
-      expect.objectContaining({ description: 'The linked file or folder is unavailable.' })
+      expect.objectContaining({
+        description: '{{path}} is not in this session workspace or any registered project',
+      })
     );
     expect(copies()).toEqual(['src/a.ts:3']);
   });
