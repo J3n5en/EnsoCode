@@ -6,10 +6,25 @@ import {
   silentMessageIndexes,
   turnRequestedSilence,
 } from './silence';
+import { INJECTED_BLOCK_TAGS, SILENCEABLE_BLOCK_TAGS } from './transcript';
 
 const updates = '<session-updates>\n- [turn-ended session:c1] 结束了\n</session-updates>';
 
 describe('静默回传', () => {
+  it('可静默的注入块取自共享清单：清单里每个标签的静默判定都与它一致', () => {
+    expect(SILENCEABLE_BLOCK_TAGS).toContain('secretary-todo');
+    for (const keep of ['goal-continuation', 'secretary-brief']) {
+      expect(SILENCEABLE_BLOCK_TAGS).not.toContain(keep);
+    }
+    for (const tag of INJECTED_BLOCK_TAGS) {
+      const block = `<${tag}>\n- 合成内容\n</${tag}>`;
+      expect({ tag, pure: isPureSessionUpdate(block) }).toEqual({
+        tag,
+        pure: SILENCEABLE_BLOCK_TAGS.includes(tag),
+      });
+    }
+  });
+
   it('只有系统注入的回传配上静默标记才隐藏', () => {
     expect(shouldSilenceTurn(updates, SILENT_MARKER)).toBe(true);
     expect(shouldSilenceTurn(`帮我看看\n${updates}`, SILENT_MARKER)).toBe(false);

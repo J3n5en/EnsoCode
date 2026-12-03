@@ -1,4 +1,5 @@
 import type { SecretaryProfile } from '@shared/types/secretary';
+import { SILENCEABLE_BLOCK_TAGS } from '@shared/secretary/transcript';
 import { describe, expect, it } from 'vitest';
 import { buildSecretarySystemPrompt } from './prompt';
 
@@ -132,6 +133,18 @@ describe('buildSecretarySystemPrompt', () => {
     expect(prompt).toContain('turn-ended');
     expect(prompt).toContain('silence_turn');
     expect(prompt).not.toContain('<secretary-silent/>');
+  });
+
+  it('静默口径：待办推送可静默但处置过待办不行，且只点名宿主允许静默的注入块', () => {
+    const prompt = buildSecretarySystemPrompt({ profile, persona: '', uiLanguage: 'en' });
+    const lines = prompt.split('\n');
+    const noise = lines.find((line) => line.startsWith('Noise:')) ?? '';
+    const todos = lines.find((line) => line.startsWith('Todos:')) ?? '';
+    expect(noise).toContain('<secretary-todo>');
+    expect(noise).toMatch(/resolved no todo/);
+    expect(todos).toMatch(/do not call silence_turn when you actually triaged items/);
+    const named = [...noise.matchAll(/<([a-z-]+)>/g)].map((match) => match[1]);
+    for (const tag of named) expect(SILENCEABLE_BLOCK_TAGS).toContain(tag);
   });
 
   it('看图与清理规则写进提示词', () => {
