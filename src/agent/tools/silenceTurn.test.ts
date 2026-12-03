@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
 import { SILENCEABLE_BLOCK_TAGS } from '@shared/secretary/transcript';
+import { describe, expect, it } from 'vitest';
 import { createSilenceTurnTool } from './silenceTurn';
 
 describe('createSilenceTurnTool', () => {

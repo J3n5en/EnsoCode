@@ -24,21 +24,29 @@ export interface ReadableMessage {
 const END_TAG = '</untrusted-content';
 const OPEN_TAG = '<untrusted-content';
 
-/** 聊天里系统注入的整块标签（splitInjectedBlocks 按它们切块）。不可信正文里的结束标签要转义，否则能提前闭合外层块、拼出伪造卡片 */
-export const INJECTED_BLOCK_TAGS = [
-  'agent-notification',
-  'goal-continuation',
-  'coworker-hired',
-  'coworker-dismissed',
-  'background-task-update',
-  'session-updates',
-  'secretary-schedule',
-  'secretary-todo',
-  'secretary-message',
-  'secretary-trigger',
-  'secretary-flush',
-  'secretary-brief',
-] as const;
+/**
+ * 聊天里系统注入的整块标签（splitInjectedBlocks 按它们切块）及其触发的回合能否静默（silence_turn 折叠、不通知）。
+ * 不可信正文里的结束标签要转义，否则能提前闭合外层块、拼出伪造卡片
+ */
+const INJECTED_BLOCK_SILENCEABLE = {
+  'agent-notification': true,
+  'goal-continuation': false,
+  'coworker-hired': false,
+  'coworker-dismissed': false,
+  'background-task-update': false,
+  'session-updates': true,
+  'secretary-schedule': true,
+  'secretary-todo': true,
+  'secretary-message': true,
+  'secretary-trigger': true,
+  'secretary-flush': true,
+  'secretary-brief': false,
+} as const satisfies Record<string, boolean>;
+export type InjectedBlockTag = keyof typeof INJECTED_BLOCK_SILENCEABLE;
+export const INJECTED_BLOCK_TAGS = Object.keys(INJECTED_BLOCK_SILENCEABLE) as InjectedBlockTag[];
+export const SILENCEABLE_BLOCK_TAGS: readonly InjectedBlockTag[] = INJECTED_BLOCK_TAGS.filter(
+  (tag) => INJECTED_BLOCK_SILENCEABLE[tag]
+);
 const BLOCK_END_TAG = new RegExp(`</(${INJECTED_BLOCK_TAGS.join('|')})>`, 'gu');
 const ESCAPED_BLOCK_END_TAG = new RegExp(`<\\\\/(${INJECTED_BLOCK_TAGS.join('|')})>`, 'gu');
 

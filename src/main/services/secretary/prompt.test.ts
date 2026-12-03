@@ -1,5 +1,5 @@
-import type { SecretaryProfile } from '@shared/types/secretary';
 import { SILENCEABLE_BLOCK_TAGS } from '@shared/secretary/transcript';
+import type { SecretaryProfile } from '@shared/types/secretary';
 import { describe, expect, it } from 'vitest';
 import { buildSecretarySystemPrompt } from './prompt';
 
