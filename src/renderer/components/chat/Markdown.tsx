@@ -906,15 +906,30 @@ function MarkdownTable({ children, node }: { children?: ReactNode; node?: Elemen
     if (!inChatMessage) return;
     const scroller = viewportRef.current?.querySelector('[data-table-scroll]');
     if (!scroller) return;
-    // 左右两侧能安全让出的空间：表格壳到消息行（CHAT_COL，含 px-4）左右边界的距离
+    /*
+     * 左右两侧能安全让出的空间：每侧各自向外找最近一层比表格壳宽的祖先（卡片/气泡的内边距、
+     * 列表缩进、消息行的 px-4），取到它内边框（padding box）的距离，最远到消息行为止。
+     * 只按消息行算会越过卡片自己的内边距，压到边框上、被 overflow 裁掉或撑出卡片内横向滚动条。
+     */
     const measureGrow = () => {
       const shell = viewportRef.current;
-      const row = shell?.closest('[data-nav-key]') ?? shell?.parentElement;
-      if (!shell || !row) return;
+      if (!shell) return;
       const shellRect = shell.getBoundingClientRect();
-      const rowRect = row.getBoundingClientRect();
-      if (!rowRect.width) return;
-      const gutter = Math.min(shellRect.left - rowRect.left, rowRect.right - shellRect.right);
+      if (!shellRect.width) return;
+      const row = shell.closest('[data-nav-key]');
+      const room = (side: 'left' | 'right') => {
+        for (let box = shell.parentElement; box; box = box.parentElement) {
+          const rect = box.getBoundingClientRect();
+          if (!rect.width) continue;
+          const inner = rect.left + box.clientLeft;
+          const gap =
+            side === 'left' ? shellRect.left - inner : inner + box.clientWidth - shellRect.right;
+          // 没有消息行（侧栏等）时只看直接容器，保持保守
+          if (gap >= 1 || box === row || !row) return gap;
+        }
+        return 0;
+      };
+      const gutter = Math.min(room('left'), room('right'));
       setGrowPx(Math.max(0, Math.min(TABLE_HOVER_GROW_PX, Math.floor(gutter))));
     };
     const measure = () => {

@@ -1,5 +1,5 @@
 import { parseHTML } from 'linkedom';
-import { act } from 'react';
+import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Markdown, MarkdownLinkContext } from './Markdown';
@@ -54,37 +54,50 @@ function stubDom() {
   vi.stubGlobal('document', dom.document);
   vi.stubGlobal('navigator', { userAgent: 'Mac', clipboard: { writeText: vi.fn() } });
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  // linkedom 没有布局：用 data-table-scroll 当锚点给出滚动/可视宽度
-  for (const [name, key] of [
-    ['scrollWidth', 'scrollWidth'],
-    ['clientWidth', 'clientWidth'],
-  ] as const) {
-    Object.defineProperty(dom.window.HTMLElement.prototype, name, {
-      configurable: true,
-      get(this: Element) {
-        return this.hasAttribute('data-table-scroll') ? layout[key] : 0;
-      },
-    });
-  }
-  // 消息行（data-nav-key）与表格壳（data-table-viewport）之间的差值就是可用 gutter
+  // linkedom 没有布局：用 data-table-scroll 当锚点给出滚动/可视宽度，其他元素的内宽取盒子宽度
+  Object.defineProperty(dom.window.HTMLElement.prototype, 'scrollWidth', {
+    configurable: true,
+    get(this: Element) {
+      return this.hasAttribute('data-table-scroll') ? layout.scrollWidth : 0;
+    },
+  });
+  Object.defineProperty(dom.window.HTMLElement.prototype, 'clientWidth', {
+    configurable: true,
+    get(this: Element) {
+      return this.hasAttribute('data-table-scroll')
+        ? layout.clientWidth
+        : this.getBoundingClientRect().width;
+    },
+  });
+  Object.defineProperty(dom.window.HTMLElement.prototype, 'clientLeft', {
+    configurable: true,
+    get: () => 0,
+  });
+  // 消息行（data-nav-key）、带内边距的容器（data-test-box="left,right"）与表格壳
+  // （data-table-viewport）之间的差值就是可用 gutter
   Object.defineProperty(dom.window.Element.prototype, 'getBoundingClientRect', {
     configurable: true,
     value(this: Element) {
       if (this.hasAttribute('data-nav-key')) return box(rowBox.left, rowBox.right);
       if (this.hasAttribute('data-table-viewport'))
         return box(rowBox.left + layout.gutterLeft, rowBox.right - layout.gutterRight);
+      const testBox = this.getAttribute('data-test-box');
+      if (testBox) {
+        const [left, right] = testBox.split(',').map(Number);
+        return box(left, right);
+      }
       return box(0, 0);
     },
   });
   return dom;
 }
 
-async function render(text: string, inChat = true) {
-  const markdown = (
-    <div data-nav-key="row">
-      <Markdown text={text} />
-    </div>
-  );
+async function render(
+  text: string,
+  inChat = true,
+  wrapBody: (body: ReactNode) => ReactNode = (body) => body
+) {
+  const markdown = <div data-nav-key="row">{wrapBody(<Markdown text={text} />)}</div>;
   await act(async () =>
     root.render(
       inChat ? (
@@ -173,6 +186,24 @@ describe('对话页宽表格横向滚动', () => {
     await render(table);
     expect(isScrollable()).toBe(true);
     expect(grow()).toBe('0px');
+  });
+
+  it('卡片里的表格只吃卡片自己的内边距，不外扩到卡片边框之外', async () => {
+    // 消息行 0–500，卡片内容层 20–480（px-3），表格壳 32–468：离消息行 32px，离卡片边只有 12px。
+    // 按消息行算会外扩 16px，压到卡片边框上、被 overflow-hidden 裁掉或撑出卡片内横向滚动条。
+    layout.gutterLeft = 32;
+    layout.gutterRight = 32;
+    await render(table, true, (body) => <div data-test-box="20,480">{body}</div>);
+    expect(isScrollable()).toBe(true);
+    expect(grow()).toBe('12px');
+  });
+
+  it('列表缩进只占一侧时，另一侧继续向外找可让出的空间', async () => {
+    // 列表容器 16–484，表格壳 36–484：左侧有 20px 缩进，右侧贴边；右侧只能用消息行的 px-4（16px）
+    layout.gutterLeft = 36;
+    layout.gutterRight = 16;
+    await render(table, true, (body) => <div data-test-box="16,484">{body}</div>);
+    expect(grow()).toBe('16px');
   });
 
   it('换行开关照常工作：换行后表格铺满容器，不再标记可滚动', async () => {
