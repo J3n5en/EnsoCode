@@ -7,7 +7,7 @@ export function createSilenceTurnTool(): ToolDefinition {
     name: SILENCE_TURN_TOOL,
     label: 'Silence turn',
     description:
-      'End this turn without disturbing the user. Use only for a system <session-updates> or <secretary-schedule> message that needs no action: a normal patrol, intermediate progress, or a false alarm. Call it and stop. Do not write any other text. It does not silence a message the user typed themselves.',
+      'End this turn without disturbing the user. Use only for a system <session-updates>, <secretary-schedule>, <secretary-trigger> or <secretary-todo> message that needs no action: a normal patrol, intermediate progress, a noisy event, or a false alarm. A <secretary-todo> turn qualifies only when you resolved no todo in it; if you dispatched, triaged or closed a todo, reply instead. Call it and stop. Do not write any other text. It does not silence a message the user typed themselves.',
     promptSnippet:
       'silence_turn: system update needs nothing from the user — call it and stop, with no other text. Never use it to answer the user.',
     parameters: {
