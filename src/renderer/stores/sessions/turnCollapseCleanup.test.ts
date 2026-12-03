@@ -145,6 +145,32 @@ describe('会话离开投影时清掉折叠分桶', () => {
     }
   });
 
+  it('task 停留期间被复活后，到点不删会话也不清折叠记录', () => {
+    const id = 'parent::cw-revived';
+    vi.useFakeTimers();
+    try {
+      seedCoworker(id, { child: { mode: 'task' } });
+      mark(id);
+      onAgentEvent?.(dismissed(id));
+      sessionsModule.useSessionsStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          [id]: {
+            ...state.conversations[id],
+            ended: undefined,
+            historyOnly: undefined,
+            started: true,
+          },
+        },
+      }));
+      vi.advanceTimersByTime(8_000);
+      expect(sessionsModule.useSessionsStore.getState().conversations[id]).toBeDefined();
+      expect(buckets(id)).toEqual({ turns: { entry: true }, rows: { call: true } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('死 tab 兑底删掉会话时清掉折叠记录', async () => {
     const id = 'parent::cw-dead';
     seedCoworker(id, { started: false });
