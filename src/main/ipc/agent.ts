@@ -221,6 +221,7 @@ import { type Complete, redactSecrets } from '../services/memory/distill';
 import { memorySpaceContext, secretaryProjectIds } from '../services/memory/space';
 import {
   configureMemoryDistill,
+  forgetMemorySession,
   invokeMemory,
   rootSessionId,
   scheduleMemoryDistill,
@@ -810,6 +811,7 @@ function removeConversationFiles(conversation: {
   const previousSessionFiles = conversation.previousSessionFiles ?? authority?.previousSessionFiles;
   peekExtensionPlugins()?.forgetSession(conversation.conversationId);
   peekEventClaimStore()?.releaseSession(conversation.conversationId);
+  forgetMemorySession(conversation.conversationId);
   getSecretaryImageStore()?.remove(conversation.conversationId);
   getSecretaryReportStore()?.remove(conversation.conversationId);
   removeConversationSessionFiles({

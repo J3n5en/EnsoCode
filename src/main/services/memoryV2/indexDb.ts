@@ -11,7 +11,7 @@ import Database from 'better-sqlite3';
  *   消除冗余写入与潜在重复 posting 风险，同时加速写盘与全量重建。
  * - 零 sqlite-vec、零向量 BLOB、零 KG 实体与关系表。
  */
-export const MEMORY_V2_INDEX_SCHEMA_VERSION = 6;
+export const MEMORY_V2_INDEX_SCHEMA_VERSION = 7;
 
 export function openMemoryV2IndexDb(dbPath: string): Database.Database {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -102,6 +102,28 @@ export function openMemoryV2IndexDb(dbPath: string): Database.Database {
         CREATE TABLE IF NOT EXISTS meta (
           key   TEXT PRIMARY KEY,
           value TEXT NOT NULL
+        );
+
+        -- L2 会话原文增量 FTS5 索引（.jsonl 仍是权威源，可无损重建；删会话时同步删除防隐私残留）
+        CREATE TABLE IF NOT EXISTS session_fts_files (
+          session_id TEXT PRIMARY KEY,
+          space_id   TEXT NOT NULL,
+          file_path  TEXT NOT NULL,
+          mtime_ms   REAL NOT NULL,
+          size       INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS session_fts_files_space ON session_fts_files (space_id);
+
+        CREATE VIRTUAL TABLE IF NOT EXISTS session_turns_fts USING fts5(
+          session_id UNINDEXED,
+          space_id   UNINDEXED,
+          entry_id   UNINDEXED,
+          seq        UNINDEXED,
+          role       UNINDEXED,
+          ts         UNINDEXED,
+          text       UNINDEXED,
+          search_tokens,
+          tokenize='unicode61'
         );
       `);
       // v1 -> v2：增量补齐 processed_entry_id（已存在的老索引库无损升级）

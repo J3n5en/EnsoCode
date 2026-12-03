@@ -323,6 +323,8 @@ export const MEMORY_OPS = [
   'search',
   'write',
   'session_search',
+  'transcript_list',
+  'transcript_read',
   'capture',
   'crystallize',
   'delete',

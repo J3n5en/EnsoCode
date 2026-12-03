@@ -101,8 +101,9 @@ export async function recallSectionText(
   timeoutMs = RECALL_TIMEOUT_MS
 ): Promise<string> {
   try {
-    // 开关默认开；顺着 settings 体系（memoryDispatchRecallEnabled），读取失败按开处理
-    if (readSettingsState()?.memoryDispatchRecallEnabled === false) return '';
+    // 默认关闭开环预召回（被派发会话启动时已自带 <long_term_memory> 热前缀与闭环检索工具）；
+    // 仅在用户显式开启 memoryDispatchRecallEnabled 时才执行派发前检索注入。
+    if (readSettingsState()?.memoryDispatchRecallEnabled !== true) return '';
   } catch {
     return '';
   }

@@ -77,6 +77,8 @@ const CORE: ReadonlyArray<string | RegExp> = [
   /^reminder_/,
   /^memory_/,
   'session_search',
+  'transcript_list',
+  'transcript_read',
   'image_view',
   'computer',
 ];

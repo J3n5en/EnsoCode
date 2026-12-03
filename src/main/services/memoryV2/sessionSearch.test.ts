@@ -3,9 +3,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { openMemoryV2IndexDb } from './indexDb';
+import { MemoryV2Service } from './service';
 import {
   clearSessionSearchCache,
   getSessionSearchCacheStats,
+  listSessionTranscripts,
+  readSessionTranscriptWindow,
   searchSessionTranscripts,
 } from './sessionSearch';
 
@@ -600,5 +604,428 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
       query: 'nginx 报错 规则 偏好',
     });
     expect(cnHits.map((h) => h.entryId)).toEqual(['cn-rule-err']);
+  });
+
+  it('supports session_list with rolloutSummary, after/before bounds, and filters deleted files', () => {
+    const dir = makeTempDir();
+    const f1 = path.join(dir, 's1.jsonl');
+    const f2 = path.join(dir, 's2.jsonl');
+    const missing = path.join(dir, 'deleted.jsonl');
+    writeJsonl(
+      f1,
+      [
+        {
+          id: 'a1',
+          type: 'message',
+          timestamp: '2026-10-01T10:00:00Z',
+          message: { role: 'user', content: 'old' },
+        },
+      ],
+      '2026-10-01T10:00:00Z'
+    );
+    writeJsonl(
+      f2,
+      [
+        {
+          id: 'b1',
+          type: 'message',
+          timestamp: '2026-11-15T10:00:00Z',
+          message: { role: 'user', content: 'new' },
+        },
+      ],
+      '2026-11-15T10:00:00Z'
+    );
+
+    const allowed = [
+      {
+        sessionId: 's1',
+        projectId: 'p1',
+        spaceId: 'proj:p1',
+        filePath: f1,
+        rolloutSummary: '排查早期 SQLite 锁表问题',
+        updatedAt: '2026-10-01T10:00:00Z',
+      },
+      {
+        sessionId: 's2',
+        projectId: 'p1',
+        spaceId: 'proj:p1',
+        filePath: f2,
+        rolloutSummary: '迁移 macOS 公证脚本到 notarytool',
+        updatedAt: '2026-11-15T10:00:00Z',
+      },
+      {
+        sessionId: 's-deleted',
+        projectId: 'p1',
+        spaceId: 'proj:p1',
+        filePath: missing,
+        rolloutSummary: '已删除会话不应出现',
+        updatedAt: '2026-11-20T10:00:00Z',
+      },
+    ];
+
+    const all = listSessionTranscripts({ sessionsDir: dir, allowedFiles: allowed });
+    expect(all.total).toBe(2);
+    expect(all.sessions.map((s) => s.sessionId)).toEqual(['s2', 's1']);
+    expect(all.sessions[0].rolloutSummary).toContain('notarytool');
+
+    const recent = listSessionTranscripts({
+      sessionsDir: dir,
+      allowedFiles: allowed,
+      after: '2026-11-01',
+    });
+    expect(recent.sessions.map((s) => s.sessionId)).toEqual(['s2']);
+  });
+
+  it('supports session_read window around entryId, paging by fromSeq, stripping memory blocks, and deleted degradation', async () => {
+    const dir = makeTempDir();
+    const f1 = path.join(dir, 's1.jsonl');
+    writeJsonl(f1, [
+      {
+        id: 'e0',
+        type: 'message',
+        timestamp: '2026-11-20T10:00:00Z',
+        message: {
+          role: 'user',
+          content: '<long_term_memory>INJECTED_SECRET</long_term_memory>\nTurn zero',
+        },
+      },
+      {
+        id: 'e1',
+        type: 'message',
+        timestamp: '2026-11-20T10:01:00Z',
+        message: { role: 'assistant', content: 'Turn one' },
+      },
+      {
+        id: 'e2',
+        type: 'message',
+        timestamp: '2026-11-20T10:02:00Z',
+        message: { role: 'user', content: 'Turn two target' },
+      },
+      {
+        id: 'e3',
+        type: 'message',
+        timestamp: '2026-11-20T10:03:00Z',
+        message: { role: 'assistant', content: 'Turn three' },
+      },
+      {
+        id: 'e4',
+        type: 'message',
+        timestamp: '2026-11-20T10:04:00Z',
+        message: { role: 'user', content: 'Turn four' },
+      },
+    ]);
+
+    const allowed = [{ sessionId: 's1', projectId: 'p1', filePath: f1 }];
+
+    const around = await readSessionTranscriptWindow({
+      sessionsDir: dir,
+      allowedFiles: allowed,
+      sessionId: 's1',
+      entryId: 'e2',
+      window: 1,
+    });
+    expect(around.found).toBe(true);
+    if (around.found) {
+      expect(around.fromSeq).toBe(1);
+      expect(around.toSeq).toBe(3);
+      expect(around.hasMoreBefore).toBe(true);
+      expect(around.hasMoreAfter).toBe(true);
+      expect(around.turns.map((t) => t.entryId)).toEqual(['e1', 'e2', 'e3']);
+    }
+
+    const head = await readSessionTranscriptWindow({
+      sessionsDir: dir,
+      allowedFiles: allowed,
+      sessionId: 's1',
+      fromSeq: 0,
+      limit: 2,
+    });
+    expect(head.found).toBe(true);
+    if (head.found) {
+      expect(head.turns[0].text).toBe('Turn zero');
+      expect(head.turns[0].text).not.toContain('INJECTED_SECRET');
+    }
+
+    const missing = await readSessionTranscriptWindow({
+      sessionsDir: dir,
+      allowedFiles: allowed,
+      sessionId: 'other-space-or-deleted',
+    });
+    expect(missing).toEqual({
+      found: false,
+      sessionId: 'other-space-or-deleted',
+      reason: 'session_deleted',
+    });
+  });
+
+  it('runs incremental SQLite FTS5 search, exposes derivedFrom on memory_read, and purges FTS5 + cursor on forgetSession', async () => {
+    const root = makeTempDir('enso-memv2-l2-');
+    const memRoot = path.join(root, 'memory');
+    const sessionsDir = path.join(root, 'sessions');
+    const sessFile = path.join(sessionsDir, 'sess-alpha.jsonl');
+    writeJsonl(
+      sessFile,
+      [
+        {
+          id: 'u1',
+          type: 'message',
+          timestamp: '2026-11-25T10:00:00Z',
+          message: { role: 'user', content: '遇到 SQLITE_BUSY 锁表问题，怎么调整 WAL 参数？' },
+        },
+        {
+          id: 'a1',
+          type: 'message',
+          timestamp: '2026-11-25T10:01:00Z',
+          message: {
+            role: 'assistant',
+            content: '开启 WAL 并设置 busy_timeout = 5000 即可稳定解决。',
+          },
+        },
+      ],
+      '2026-11-25T10:01:00Z'
+    );
+
+    const svc = new MemoryV2Service({
+      memoryRoot: () => memRoot,
+      sessionsDir: () => sessionsDir,
+      llmResolver: async () => null,
+      transcriptReader: async () => [],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+    });
+
+    try {
+      const store = svc.getStore();
+      store.db
+        .prepare(
+          `INSERT INTO session_cursors (session_id, space_id, session_file, stage1_status, rollout_summary, updated_at)
+           VALUES (?, ?, ?, 'done', ?, ?)`
+        )
+        .run(
+          'sess-alpha',
+          'proj:alpha',
+          sessFile,
+          '排查本地数据库并发写入阻塞',
+          '2026-11-25T10:05:00Z'
+        );
+      store.writeDoc({
+        spaceId: 'proj:alpha',
+        relPath: 'decisions/sqlite-wal.md',
+        title: 'SQLite WAL 策略',
+        abstract: '启用 WAL 与 busy_timeout=5000',
+        body: '所有本地库统一启用 WAL 模式。',
+        source: 'observed',
+        derivedFrom: ['sess-alpha'],
+      });
+
+      const scope = { projectId: 'alpha' };
+
+      // 1. memory_read 透出 derivedFrom，实现 L1 → L2 一跳核验
+      const doc = (await svc.invokeTool('read', { path: 'decisions/sqlite-wal.md' }, scope)) as {
+        found: boolean;
+        derivedFrom?: string[];
+      };
+      expect(doc.found).toBe(true);
+      expect(doc.derivedFrom).toEqual(['sess-alpha']);
+
+      // 2. session_search 走增量 SQLite FTS5，支持中英文、时间过滤、以及 rolloutSummary 高气味召回
+      const ftsHits = (await svc.invokeTool(
+        'session_search',
+        { query: 'SQLITE_BUSY 锁表', after: '2026-11-20' },
+        scope
+      )) as { hits: { sessionId: string; entryId?: string; seq?: number }[] };
+      expect(ftsHits.hits.length).toBeGreaterThanOrEqual(1);
+      expect(ftsHits.hits[0].sessionId).toBe('sess-alpha');
+      expect(ftsHits.hits[0].entryId).toBe('u1');
+      expect(ftsHits.hits[0].seq).toBe(0);
+
+      const summaryHits = (await svc.invokeTool(
+        'session_search',
+        { query: '并发写入阻塞' },
+        scope
+      )) as { hits: { sessionId: string; role: string }[] };
+      expect(summaryHits.hits).toHaveLength(1);
+      expect(summaryHits.hits[0].role).toBe('summary');
+
+      // 3. transcript_read 展开前后文
+      const readRes = (await svc.invokeTool(
+        'transcript_read',
+        { sessionId: 'sess-alpha', entryId: 'u1', window: 2 },
+        scope
+      )) as { found: boolean; turns?: { entryId?: string }[] };
+      expect(readRes.found).toBe(true);
+      expect(readRes.turns?.map((t) => t.entryId)).toEqual(['u1', 'a1']);
+
+      // 4. 删会话：同步清理 session_cursors 与 FTS5 索引（零隐私残留），L1 笔记仍保留，transcript_read 优雅降级
+      fs.rmSync(sessFile, { force: true });
+      expect(svc.forgetSession('sess-alpha')).toBe(true);
+
+      const afterForgetSearch = (await svc.invokeTool(
+        'session_search',
+        { query: 'SQLITE_BUSY 锁表' },
+        scope
+      )) as { hits: unknown[] };
+      expect(afterForgetSearch.hits).toEqual([]);
+
+      const afterForgetFtsCount = (
+        store.db
+          .prepare('SELECT count(*) AS c FROM session_turns_fts WHERE session_id = ?')
+          .get('sess-alpha') as { c: number }
+      ).c;
+      expect(afterForgetFtsCount).toBe(0);
+
+      const afterForgetRead = (await svc.invokeTool(
+        'transcript_read',
+        { sessionId: 'sess-alpha' },
+        scope
+      )) as { found: boolean; reason?: string };
+      expect(afterForgetRead).toEqual({
+        found: false,
+        sessionId: 'sess-alpha',
+        reason: 'session_deleted',
+      });
+
+      const docStillThere = (await svc.invokeTool(
+        'read',
+        { path: 'decisions/sqlite-wal.md' },
+        scope
+      )) as { found: boolean };
+      expect(docStillThere.found).toBe(true);
+    } finally {
+      svc.close();
+    }
+  });
+
+  it('does not silently promote observed docs to user_stated on agent memory_write upsert', async () => {
+    const root = makeTempDir('enso-memv2-source-');
+    const svc = new MemoryV2Service({
+      memoryRoot: () => path.join(root, 'memory'),
+      sessionsDir: () => path.join(root, 'sessions'),
+      llmResolver: async () => null,
+      transcriptReader: async () => [],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+    });
+
+    try {
+      const store = svc.getStore();
+      const scope = { projectId: 'alpha' };
+
+      // 1. 已有 observed 文档：agent 无 source 参数 upsert 后必须保持 observed
+      store.writeDoc({
+        spaceId: 'proj:alpha',
+        relPath: 'architecture/images.md',
+        title: 'Tool Result Images',
+        abstract: '旧观察记录',
+        body: '旧观察正文',
+        source: 'observed',
+      });
+      const updated = (await svc.invokeTool(
+        'write',
+        {
+          path: 'architecture/images.md',
+          title: 'Tool Result Images',
+          content: '补充的新观察正文',
+        },
+        scope
+      )) as { status: string; source: string };
+      expect(updated.status).toBe('updated');
+      expect(updated.source).toBe('observed');
+
+      // 2. agent 新建笔记未传 source：默认 observed（不能一出生就升权为 user_stated）
+      const created = (await svc.invokeTool(
+        'write',
+        {
+          path: 'experiences/new-lesson.md',
+          title: '排查教训',
+          content: 'Agent 自行总结的排查教训',
+        },
+        scope
+      )) as { status: string; source: string };
+      expect(created.status).toBe('created');
+      expect(created.source).toBe('observed');
+
+      // 3. 显式传 source="user_stated" 才写入高权威
+      const explicit = (await svc.invokeTool(
+        'write',
+        {
+          path: 'preferences/style.md',
+          title: '代码风格',
+          content: '用户明确要求：严禁自动提交。',
+          source: 'user_stated',
+        },
+        scope
+      )) as { status: string; source: string };
+      expect(explicit.source).toBe('user_stated');
+
+      // 4. 非显式 user_stated 试图覆写已有 user_stated：触发高权威护栏，不直接覆盖
+      const contested = (await svc.invokeTool(
+        'write',
+        {
+          path: 'preferences/style.md',
+          title: '代码风格',
+          content: '每次改完自动提交。',
+        },
+        scope
+      )) as { status: string; source: string; conflictExposed?: boolean };
+      expect(contested.source).toBe('user_stated');
+      expect(contested.conflictExposed).toBe(true);
+      const after = (await svc.invokeTool('read', { path: 'preferences/style.md' }, scope)) as {
+        content: string;
+      };
+      expect(after.content).toContain('用户明确要求：严禁自动提交。');
+      expect(after.content).toContain('## Pending Conflict');
+    } finally {
+      svc.close();
+    }
+  });
+
+  it('FTS5 path keeps the recall of the in-memory scan for ASCII glued to CJK and ASCII substrings', async () => {
+    const dir = makeTempDir();
+    writeJsonl(path.join(dir, 'mixed.jsonl'), [
+      {
+        id: 'glued',
+        type: 'message',
+        timestamp: '2026-11-25T10:00:00Z',
+        message: { role: 'user', content: '帮我用pnpm跑一下测试' },
+      },
+      {
+        id: 'infix',
+        type: 'message',
+        timestamp: '2026-11-25T10:01:00Z',
+        message: { role: 'assistant', content: 'WebSocket auto-reconnecting handler fixed' },
+      },
+      {
+        id: 'camel',
+        type: 'message',
+        timestamp: '2026-11-25T10:02:00Z',
+        message: { role: 'assistant', content: '改了memoryDispatchRecallEnabled的默认值' },
+      },
+      {
+        id: 'spaced',
+        type: 'message',
+        timestamp: '2026-11-25T10:03:00Z',
+        message: { role: 'assistant', content: 'Run pnpm install first' },
+      },
+    ]);
+    const db = openMemoryV2IndexDb(path.join(dir, 'index.db'));
+    try {
+      for (const [query, entryIds] of [
+        // 有一条空格分隔的命中时也不能漏掉中英粘连的那条
+        ['pnpm', ['glued', 'spaced']],
+        ['PNPM 测试', ['glued']],
+        ['socket connect', ['infix']],
+        ['recall', ['camel']],
+      ] as const) {
+        const hits = await searchHits({ sessionsDir: dir, query, db });
+        expect(
+          hits.map((h) => h.entryId),
+          query
+        ).toEqual(expect.arrayContaining([...entryIds]));
+      }
+      expect(await searchHits({ sessionsDir: dir, query: 'Kepler exoplanet', db })).toEqual([]);
+    } finally {
+      db.close();
+    }
   });
 });

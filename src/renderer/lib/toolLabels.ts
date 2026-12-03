@@ -27,6 +27,8 @@ export const TOOL_LABEL_KEYS: Partial<Record<string, string>> = {
   memory_search: 'Memory search',
   memory_write: 'Memory write',
   session_search: 'Session search',
+  transcript_list: 'Transcript list',
+  transcript_read: 'Transcript read',
   memory_capture: 'Memory capture',
   memory_crystallize: 'Memory crystallize',
   memory_delete: 'Memory delete',

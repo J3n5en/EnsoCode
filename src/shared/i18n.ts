@@ -3020,6 +3020,8 @@ export const zhTranslations: Record<string, string> = {
   'Memory read': '读取记忆',
   'Memory search': '搜索记忆',
   'Session search': '检索历史会话',
+  'Transcript list': '列出历史会话',
+  'Transcript read': '读取历史会话',
   'Memory capture': '记录记忆',
   'Memory crystallize': '提炼记忆',
   'Memory delete': '删除记忆',

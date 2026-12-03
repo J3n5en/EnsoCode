@@ -1,7 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import type { SessionSearchHit } from '@shared/memory/v2';
+import type {
+  SessionListEntry,
+  SessionReadResult,
+  SessionReadTurn,
+  SessionSearchHit,
+} from '@shared/memory/v2';
 import { parseSearchQuery, passesRelevanceGate } from './fts';
 import type { MemoryV2Store } from './store';
 
@@ -18,7 +23,10 @@ const DEFAULT_BUDGET: SessionSearchBudget = { maxBytes: 64 * 1024 * 1024, maxMs:
 export interface SessionSearchFile {
   sessionId: string;
   projectId: string | null;
+  spaceId?: string;
   filePath: string;
+  rolloutSummary?: string | null;
+  updatedAt?: string;
 }
 
 export interface SessionSearchResult {
@@ -40,12 +48,45 @@ export interface SearchSessionTranscriptsOptions {
   sessionsDir: string;
   query: string;
   allowedFiles?: readonly SessionSearchFile[];
+  /** Optional SQLite index db (MemoryV2Store.db) for incremental FTS5 L2 search without 64-file LRU thrash. */
+  db?: MemoryV2Store['db'];
+  /** Optional single-session filter (matches target.sessionId). */
+  sessionId?: string;
   limit?: number;
   /** Optional ISO date (YYYY-MM-DD) or ISO timestamp; prunes older files by mtimeMs and filters entries. */
   after?: string;
   /** Optional ISO date (YYYY-MM-DD, inclusive end-of-day) or ISO timestamp; filters out newer entries. */
   before?: string;
   budget?: Partial<SessionSearchBudget>;
+}
+
+export interface ListSessionTranscriptsOptions {
+  sessionsDir: string;
+  allowedFiles: readonly SessionSearchFile[];
+  after?: string;
+  before?: string;
+  limit?: number;
+}
+
+export interface ListSessionTranscriptsResult {
+  sessions: SessionListEntry[];
+  total: number;
+}
+
+export interface ReadSessionTranscriptOptions {
+  sessionsDir: string;
+  allowedFiles: readonly SessionSearchFile[];
+  sessionId: string;
+  /** Center window around this entryId (from session_search hit). */
+  entryId?: string;
+  /** 0-based turn index to start reading from (used when entryId is omitted). */
+  fromSeq?: number;
+  /** Number of turns to return (or half-window radius when entryId is specified). */
+  limit?: number;
+  /** Radius of turns before/after entryId (default 3, max 10). */
+  window?: number;
+  maxTurnChars?: number;
+  maxTotalChars?: number;
 }
 
 interface CachedMessageEntry {
@@ -82,7 +123,10 @@ interface CachedDirListing {
 interface TargetFile {
   sessionId: string;
   projectId: string | null;
+  spaceId?: string;
   filePath: string;
+  rolloutSummary?: string | null;
+  updatedAt?: string;
   mtimeMs: number;
   ctimeMs: number;
   size: number;
@@ -110,6 +154,18 @@ export function clearSessionSearchCache(): void {
   dirListingCache.clear();
   cacheTotalChars = 0;
   lruAccessSeq = 0;
+}
+
+/** 删会话时立即从内存 LRU 缓存驱逐单个会话文件 */
+export function evictSessionSearchCacheFile(filePath: string): void {
+  const resolved = path.resolve(filePath);
+  for (const key of [filePath, resolved]) {
+    const cached = transcriptCache.get(key);
+    if (cached) {
+      transcriptCache.delete(key);
+      cacheTotalChars = Math.max(0, cacheTotalChars - cached.charCount);
+    }
+  }
 }
 
 /** 返回当前会话搜索 LRU 缓存统计（供单测验证容量与驱逐边界） */
@@ -727,10 +783,12 @@ function collectRecentJsonlTargets(rootDir: string, afterMs: number | undefined)
 function resolveAllowedTargets(
   root: string,
   allowedFiles: readonly SessionSearchFile[],
-  afterMs: number | undefined
+  afterMs: number | undefined,
+  sessionIdFilter?: string
 ): TargetFile[] {
   const targets: TargetFile[] = [];
   for (const f of allowedFiles) {
+    if (sessionIdFilter && f.sessionId !== sessionIdFilter) continue;
     const resolved = path.resolve(f.filePath);
     if (!resolved.startsWith(`${root}${path.sep}`)) continue;
     let st: fs.Stats;
@@ -744,7 +802,10 @@ function resolveAllowedTargets(
     targets.push({
       sessionId: f.sessionId,
       projectId: f.projectId,
+      ...(f.spaceId ? { spaceId: f.spaceId } : {}),
       filePath: resolved,
+      ...(f.rolloutSummary ? { rolloutSummary: f.rolloutSummary } : {}),
+      ...(f.updatedAt ? { updatedAt: f.updatedAt } : {}),
       mtimeMs: st.mtimeMs,
       ctimeMs: st.ctimeMs,
       size: st.size,
@@ -762,14 +823,23 @@ export function sessionFilesInSpaces(
   if (spaceIds.length === 0) return [];
   const rows = store.db
     .prepare(
-      `SELECT session_id, space_id, session_file FROM session_cursors
+      `SELECT session_id, space_id, session_file, rollout_summary, updated_at FROM session_cursors
        WHERE space_id IN (${spaceIds.map(() => '?').join(',')})`
     )
-    .all(...spaceIds) as { session_id: string; space_id: string; session_file: string }[];
+    .all(...spaceIds) as {
+    session_id: string;
+    space_id: string;
+    session_file: string;
+    rollout_summary: string | null;
+    updated_at: string;
+  }[];
   return rows.map((r) => ({
     sessionId: r.session_id,
     projectId: r.space_id.startsWith('proj:') ? r.space_id.slice('proj:'.length) : null,
+    spaceId: r.space_id,
     filePath: r.session_file,
+    rolloutSummary: r.rollout_summary,
+    updatedAt: r.updated_at,
   }));
 }
 
@@ -798,9 +868,14 @@ export async function searchSessionTranscripts(
   const root = path.resolve(opts.sessionsDir);
   const budget = { ...DEFAULT_BUDGET, ...opts.budget };
 
+  const sessionIdFilter =
+    typeof opts.sessionId === 'string' && opts.sessionId.trim() ? opts.sessionId.trim() : undefined;
+
   const targets: TargetFile[] = opts.allowedFiles
-    ? resolveAllowedTargets(root, opts.allowedFiles, afterMs)
-    : collectRecentJsonlTargets(root, afterMs);
+    ? resolveAllowedTargets(root, opts.allowedFiles, afterMs, sessionIdFilter)
+    : collectRecentJsonlTargets(root, afterMs).filter(
+        (t) => !sessionIdFilter || t.sessionId === sessionIdFilter
+      );
 
   const terms = parsed.substantiveTerms;
   const termKinds: TermKind[] = new Array(terms.length);
@@ -810,25 +885,74 @@ export async function searchSessionTranscripts(
     termKinds[i] = kind;
     if (kind === 'other') hasOtherTerm = true;
   }
+
+  // 当传入 SQLite index.db 且所有检索词均可由 FTS5 表达时，走增量 FTS5 路径（无 64 文件 LRU 颠簸与预算截断）
+  if (opts.db && !hasOtherTerm && targets.length > 0) {
+    const ftsRes = await searchSessionTranscriptsViaFts({
+      db: opts.db,
+      targets,
+      terms,
+      termKinds,
+      afterMs,
+      beforeMs,
+      limit,
+    });
+    // FTS5 只做整词/前缀匹配；零命中时回落内存扫描，保住 ASCII 子串（"socket" ⊂ "websocket"）等召回
+    if (ftsRes && ftsRes.hits.length > 0) return ftsRes;
+  }
   const minMatchedTerms = computeMinMatchedTerms(terms.length);
   const hasNonAsciiTerm = terms.some((t) => NON_ASCII_RE.test(t));
-  const scored: { target: TargetFile; entry: CachedMessageEntry; score: number }[] = [];
+  const scored: {
+    target: TargetFile;
+    role: 'user' | 'assistant' | 'summary';
+    text: string;
+    lowerText: string;
+    entryId?: string;
+    seq?: number;
+    timestamp?: string;
+    score: number;
+  }[] = [];
 
   const startedAt = Date.now();
   let bytesRead = 0;
   const exhausted = () => bytesRead >= budget.maxBytes || Date.now() - startedAt >= budget.maxMs;
   let truncated = false;
 
-  const scoreEntry = (target: TargetFile, entry: CachedMessageEntry): boolean => {
+  const scoreEntry = (target: TargetFile, entry: CachedMessageEntry, seq: number): boolean => {
     if (!matchesTimeWindow(entry.timestampMs, target.mtimeMs, afterMs, beforeMs)) return false;
     const gate = passesRelevanceGate(terms, entry.lowerText);
     if (!gate.pass) return false;
     scored.push({
       target,
-      entry,
+      role: entry.role,
+      text: entry.text,
+      lowerText: entry.lowerText,
+      entryId: entry.entryId,
+      seq,
+      timestamp: entry.timestamp,
       score: gate.coverage * 10 + gate.matchedCount + (entry.role === 'user' ? 0.5 : 0),
     });
     return true;
+  };
+
+  const scoreSummary = (target: TargetFile): void => {
+    const summary = target.rolloutSummary?.trim();
+    if (!summary) return;
+    const tsMs = target.updatedAt ? Date.parse(target.updatedAt) : target.mtimeMs;
+    const refTsMs = Number.isFinite(tsMs) ? tsMs : target.mtimeMs;
+    if (!matchesTimeWindow(refTsMs, target.mtimeMs, afterMs, beforeMs)) return;
+    const lower = summary.toLowerCase();
+    const gate = passesRelevanceGate(terms, lower);
+    if (!gate.pass) return;
+    // 摘要命中作为高信息气味入口，分数略低于同等覆盖度的原文命中，避免盖过精确原文
+    scored.push({
+      target,
+      role: 'summary',
+      text: summary,
+      lowerText: lower,
+      timestamp: target.updatedAt ?? new Date(target.mtimeMs).toISOString(),
+      score: gate.coverage * 8 + gate.matchedCount * 0.8,
+    });
   };
 
   for (const target of targets) {
@@ -837,23 +961,29 @@ export async function searchSessionTranscripts(
       break;
     }
 
+    let matchedInSession = false;
+
     // 超大单文件跳过 LRU 缓存，逐行流式预检再 JSON.parse，避免整文件常驻内存与 OOM
     if (target.size > MAX_CACHE_SINGLE_FILE_CHARS) {
       const stream = fs.createReadStream(target.filePath, { encoding: 'utf8' });
       const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
       let fileHits = 0;
+      let seq = 0;
       try {
         for await (const line of lines) {
           bytesRead += Buffer.byteLength(line) + 1;
-          if (
-            line.length >= 10 &&
-            (line.includes('"user"') || line.includes('"assistant"')) &&
-            lineMayMatchAnyTerm(line, terms, hasNonAsciiTerm)
-          ) {
+          if (line.length >= 10 && (line.includes('"user"') || line.includes('"assistant"'))) {
             const entry = extractEntryFromJsonlLine(line);
-            if (entry && scoreEntry(target, entry)) {
-              // 单个会话最多贡献 limit 条，够了就不再读它的剩余部分
-              if (++fileHits >= limit) break;
+            if (entry) {
+              const currentSeq = seq++;
+              if (
+                lineMayMatchAnyTerm(line, terms, hasNonAsciiTerm) &&
+                scoreEntry(target, entry, currentSeq)
+              ) {
+                matchedInSession = true;
+                // 单个会话最多贡献 limit 条，够了就不再读它的剩余部分
+                if (++fileHits >= limit) break;
+              }
             }
           }
           if (exhausted()) {
@@ -867,6 +997,7 @@ export async function searchSessionTranscripts(
         lines.close();
         stream.destroy();
       }
+      if (!matchedInSession) scoreSummary(target);
       if (truncated) break;
       continue;
     }
@@ -885,7 +1016,10 @@ export async function searchSessionTranscripts(
 
     bytesRead += target.size;
 
-    if (cached.entries.length === 0) continue;
+    if (cached.entries.length === 0) {
+      scoreSummary(target);
+      continue;
+    }
     if (cached.allHaveTimestamps) {
       if (beforeMs !== undefined && cached.minTsMs !== null && cached.minTsMs > beforeMs) continue;
       if (afterMs !== undefined && cached.maxTsMs !== null && cached.maxTsMs < afterMs) continue;
@@ -893,29 +1027,480 @@ export async function searchSessionTranscripts(
 
     if (hasOtherTerm) {
       for (let i = 0; i < cached.entries.length; i++) {
-        scoreEntry(target, cached.entries[i]);
+        if (scoreEntry(target, cached.entries[i], i)) matchedInSession = true;
       }
+      if (!matchedInSession) scoreSummary(target);
       continue;
     }
 
     if (!findCandidateEntries(cached, terms, termKinds, minMatchedTerms, scratchCandidates)) {
+      scoreSummary(target);
       continue;
     }
     for (let i = 0; i < scratchCandidates.length; i++) {
-      scoreEntry(target, cached.entries[scratchCandidates[i]]);
+      const idx = scratchCandidates[i];
+      if (scoreEntry(target, cached.entries[idx], idx)) matchedInSession = true;
     }
+    if (!matchedInSession) scoreSummary(target);
   }
 
   scored.sort((a, b) => b.score - a.score);
   return {
-    hits: scored.slice(0, limit).map(({ target, entry }) => ({
-      sessionId: target.sessionId,
-      projectId: target.projectId,
-      role: entry.role,
-      snippet: makeSnippet(entry.text, entry.lowerText, terms),
-      entryId: entry.entryId,
-      timestamp: entry.timestamp,
+    hits: scored.slice(0, limit).map((item) => ({
+      sessionId: item.target.sessionId,
+      projectId: item.target.projectId,
+      role: item.role,
+      snippet: makeSnippet(item.text, item.lowerText, terms),
+      ...(item.entryId ? { entryId: item.entryId } : {}),
+      ...(item.seq !== undefined ? { seq: item.seq } : {}),
+      ...(item.timestamp ? { timestamp: item.timestamp } : {}),
     })),
     truncated,
+  };
+}
+
+const DEFAULT_SESSION_LIST_LIMIT = 20;
+const MAX_SESSION_LIST_LIMIT = 50;
+const DEFAULT_SESSION_READ_LIMIT = 8;
+const MAX_SESSION_READ_LIMIT = 20;
+const DEFAULT_SESSION_READ_WINDOW = 3;
+const MAX_SESSION_READ_WINDOW = 10;
+const DEFAULT_SESSION_READ_TURN_CHARS = 2_000;
+const DEFAULT_SESSION_READ_TOTAL_CHARS = 10_000;
+
+function clipTurnText(text: string, maxChars: number): { text: string; truncated: boolean } {
+  if (text.length <= maxChars) return { text, truncated: false };
+  let cut = Math.max(0, maxChars - 1);
+  const prev = text.charCodeAt(cut - 1);
+  if (prev >= 0xd800 && prev <= 0xdbff) cut -= 1;
+  return { text: `${text.slice(0, cut)}…`, truncated: true };
+}
+
+const FTS_MAX_CANDIDATES = 200;
+
+/** 中英粘连处（"用pnpm跑"）补空格：unicode61 会把整段当一个 token，ASCII 词就检索不到 */
+const CJK_ASCII_BOUNDARY_RE =
+  /(?<=[\u3400-\u9fff])(?=[A-Za-z0-9])|(?<=[A-Za-z0-9])(?=[\u3400-\u9fff])/g;
+
+/** 为 FTS5 构造双语可检索 token 串：原文本在中英边界断开（供 unicode61 分词）并追加 CJK 2-gram */
+function buildFtsSearchTokens(text: string): string {
+  const bigrams: string[] = [];
+  const len = text.length;
+  let i = 0;
+  while (i < len) {
+    if (isCjk(text.charCodeAt(i))) {
+      const start = i;
+      i += 1;
+      while (i < len && isCjk(text.charCodeAt(i))) i += 1;
+      for (let k = start; k + 1 < i; k++) {
+        bigrams.push(text.slice(k, k + 2));
+      }
+      continue;
+    }
+    i += 1;
+  }
+  const spaced = text.replace(CJK_ASCII_BOUNDARY_RE, ' ');
+  return bigrams.length > 0 ? `${spaced}\n${bigrams.join(' ')}` : spaced;
+}
+
+function buildFtsMatchParts(terms: readonly string[], termKinds: readonly TermKind[]): string[] {
+  const parts: string[] = [];
+  for (let i = 0; i < terms.length; i++) {
+    const t = terms[i];
+    const kind = termKinds[i];
+    if (kind === 'cjk2') {
+      parts.push(`"${t.replace(/"/g, '')}"`);
+    } else if (kind === 'ascii') {
+      const safe = t.replace(/"/g, '');
+      parts.push(safe.length >= 3 ? `"${safe}"*` : `"${safe}"`);
+    }
+  }
+  return parts;
+}
+
+async function syncSessionFtsIndex(
+  db: MemoryV2Store['db'],
+  targets: readonly TargetFile[]
+): Promise<void> {
+  if (targets.length === 0) return;
+
+  const existingRows = db
+    .prepare('SELECT session_id, file_path, mtime_ms, size FROM session_fts_files')
+    .all() as { session_id: string; file_path: string; mtime_ms: number; size: number }[];
+  const existing = new Map(existingRows.map((r) => [r.session_id, r]));
+  const activeIds = new Set(targets.map((t) => t.sessionId));
+
+  const toSync: TargetFile[] = [];
+  for (const t of targets) {
+    const prev = existing.get(t.sessionId);
+    if (
+      !prev ||
+      prev.file_path !== t.filePath ||
+      prev.mtime_ms !== t.mtimeMs ||
+      prev.size !== t.size
+    ) {
+      toSync.push(t);
+    }
+  }
+
+  // 仅对不在本次活跃 targets 中的历史索引检查磁盘是否已删，避免热态对存活文件重复 stat
+  const staleIds: string[] = [];
+  for (const row of existingRows) {
+    if (activeIds.has(row.session_id)) continue;
+    if (!fs.existsSync(row.file_path)) {
+      staleIds.push(row.session_id);
+    }
+  }
+
+  if (toSync.length === 0 && staleIds.length === 0) return;
+
+  const parsedEntries: { target: TargetFile; entries: CachedMessageEntry[] }[] = [];
+  for (const t of toSync) {
+    try {
+      const entries = await loadEntriesForRead(t);
+      parsedEntries.push({ target: t, entries });
+    } catch {
+      // 单文件读失败不阻断其它会话索引
+    }
+  }
+
+  const delTurns = db.prepare('DELETE FROM session_turns_fts WHERE session_id = ?');
+  const delFile = db.prepare('DELETE FROM session_fts_files WHERE session_id = ?');
+  const insFile = db.prepare(
+    `INSERT OR REPLACE INTO session_fts_files (session_id, space_id, file_path, mtime_ms, size)
+     VALUES (?, ?, ?, ?, ?)`
+  );
+  const insTurn = db.prepare(
+    `INSERT INTO session_turns_fts (session_id, space_id, entry_id, seq, role, ts, text, search_tokens)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+
+  const tx = db.transaction(() => {
+    for (const sid of staleIds) {
+      delTurns.run(sid);
+      delFile.run(sid);
+    }
+    for (const { target, entries } of parsedEntries) {
+      delTurns.run(target.sessionId);
+      insFile.run(
+        target.sessionId,
+        target.spaceId ?? (target.projectId ? `proj:${target.projectId}` : 'global'),
+        target.filePath,
+        target.mtimeMs,
+        target.size
+      );
+      for (let seq = 0; seq < entries.length; seq++) {
+        const e = entries[seq];
+        insTurn.run(
+          target.sessionId,
+          target.spaceId ?? (target.projectId ? `proj:${target.projectId}` : 'global'),
+          e.entryId ?? '',
+          seq,
+          e.role,
+          e.timestamp ?? '',
+          e.text,
+          buildFtsSearchTokens(e.text)
+        );
+      }
+    }
+  });
+  tx();
+}
+
+async function searchSessionTranscriptsViaFts(opts: {
+  db: MemoryV2Store['db'];
+  targets: readonly TargetFile[];
+  terms: readonly string[];
+  termKinds: readonly TermKind[];
+  afterMs: number | undefined;
+  beforeMs: number | undefined;
+  limit: number;
+}): Promise<SessionSearchResult | null> {
+  const parts = buildFtsMatchParts(opts.terms, opts.termKinds);
+  if (parts.length === 0 || opts.targets.length === 0) return null;
+
+  await syncSessionFtsIndex(opts.db, opts.targets);
+
+  const targetById = new Map(opts.targets.map((t) => [t.sessionId, t]));
+  const ids = [...targetById.keys()];
+  const placeholders = ids.map(() => '?').join(',');
+  const stmt = opts.db.prepare(
+    `SELECT session_id, entry_id, seq, role, ts, text
+     FROM session_turns_fts
+     WHERE session_turns_fts MATCH ? AND session_id IN (${placeholders})
+     ORDER BY bm25(session_turns_fts)
+     LIMIT ?`
+  );
+
+  type FtsRow = {
+    session_id: string;
+    entry_id: string;
+    seq: number;
+    role: 'user' | 'assistant';
+    ts: string;
+    text: string;
+  };
+
+  // 先跑 AND 交集（极快且高精度）；仅当结果不足 limit 且多词时回退 OR 补齐部分匹配
+  const rows = stmt.all(parts.join(' AND '), ...ids, FTS_MAX_CANDIDATES) as FtsRow[];
+  if (parts.length > 1 && rows.length < opts.limit) {
+    const seen = new Set(rows.map((r) => `${r.session_id}:${r.seq}`));
+    const orRows = stmt.all(parts.join(' OR '), ...ids, FTS_MAX_CANDIDATES) as FtsRow[];
+    for (const r of orRows) {
+      const k = `${r.session_id}:${r.seq}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        rows.push(r);
+      }
+    }
+  }
+
+  const scored: {
+    target: TargetFile;
+    role: 'user' | 'assistant' | 'summary';
+    text: string;
+    lowerText: string;
+    entryId?: string;
+    seq?: number;
+    timestamp?: string;
+    score: number;
+  }[] = [];
+  const matchedSessions = new Set<string>();
+
+  for (const r of rows) {
+    const target = targetById.get(r.session_id);
+    if (!target) continue;
+    const tsMs = r.ts ? Date.parse(r.ts) : Number.NaN;
+    const entryTsMs = Number.isFinite(tsMs) ? tsMs : null;
+    if (!matchesTimeWindow(entryTsMs, target.mtimeMs, opts.afterMs, opts.beforeMs)) continue;
+    const lowerText = r.text.toLowerCase();
+    const gate = passesRelevanceGate(opts.terms, lowerText);
+    if (!gate.pass) continue;
+    matchedSessions.add(target.sessionId);
+    scored.push({
+      target,
+      role: r.role,
+      text: r.text,
+      lowerText,
+      ...(r.entry_id ? { entryId: r.entry_id } : {}),
+      seq: r.seq,
+      ...(r.ts ? { timestamp: r.ts } : {}),
+      score: gate.coverage * 10 + gate.matchedCount + (r.role === 'user' ? 0.5 : 0),
+    });
+  }
+
+  // 对原文未命中的会话补充 rolloutSummary 高信息气味匹配
+  for (const target of opts.targets) {
+    if (matchedSessions.has(target.sessionId)) continue;
+    const summary = target.rolloutSummary?.trim();
+    if (!summary) continue;
+    const tsMs = target.updatedAt ? Date.parse(target.updatedAt) : target.mtimeMs;
+    const refTsMs = Number.isFinite(tsMs) ? tsMs : target.mtimeMs;
+    if (!matchesTimeWindow(refTsMs, target.mtimeMs, opts.afterMs, opts.beforeMs)) continue;
+    const lower = summary.toLowerCase();
+    const gate = passesRelevanceGate(opts.terms, lower);
+    if (!gate.pass) continue;
+    scored.push({
+      target,
+      role: 'summary',
+      text: summary,
+      lowerText: lower,
+      timestamp: target.updatedAt ?? new Date(target.mtimeMs).toISOString(),
+      score: gate.coverage * 8 + gate.matchedCount * 0.8,
+    });
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  return {
+    hits: scored.slice(0, opts.limit).map((item) => ({
+      sessionId: item.target.sessionId,
+      projectId: item.target.projectId,
+      role: item.role,
+      snippet: makeSnippet(item.text, item.lowerText, opts.terms),
+      ...(item.entryId ? { entryId: item.entryId } : {}),
+      ...(item.seq !== undefined ? { seq: item.seq } : {}),
+      ...(item.timestamp ? { timestamp: item.timestamp } : {}),
+    })),
+    truncated: false,
+  };
+}
+
+/**
+ * L2 会话目录列表（对齐 ls 心智模型）：列出当前可见空间中磁盘仍存在的会话，
+ * 附带 Stage 1 产出的 `rolloutSummary` 作为高信息气味入口，支持 after/before 时间过滤。
+ */
+export function listSessionTranscripts(
+  opts: ListSessionTranscriptsOptions
+): ListSessionTranscriptsResult {
+  const afterMs = parseTimeBound(opts.after, 'after');
+  const beforeMs = parseTimeBound(opts.before, 'before');
+  if (afterMs !== undefined && beforeMs !== undefined && afterMs > beforeMs) {
+    return { sessions: [], total: 0 };
+  }
+  const limit = Math.max(
+    1,
+    Math.min(MAX_SESSION_LIST_LIMIT, opts.limit ?? DEFAULT_SESSION_LIST_LIMIT)
+  );
+  const root = path.resolve(opts.sessionsDir);
+  const targets = resolveAllowedTargets(root, opts.allowedFiles, afterMs);
+
+  const filtered: SessionListEntry[] = [];
+  for (const t of targets) {
+    const parsedUpdated = t.updatedAt ? Date.parse(t.updatedAt) : Number.NaN;
+    const refMs = Number.isFinite(parsedUpdated) ? parsedUpdated : t.mtimeMs;
+    if (afterMs !== undefined && refMs < afterMs) continue;
+    if (beforeMs !== undefined && refMs > beforeMs) continue;
+    const summary = t.rolloutSummary?.trim();
+    filtered.push({
+      sessionId: t.sessionId,
+      projectId: t.projectId,
+      ...(t.spaceId ? { spaceId: t.spaceId } : {}),
+      updatedAt: t.updatedAt ?? new Date(t.mtimeMs).toISOString(),
+      ...(summary ? { rolloutSummary: summary } : {}),
+    });
+  }
+  filtered.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  return {
+    sessions: filtered.slice(0, limit),
+    total: filtered.length,
+  };
+}
+
+async function loadEntriesForRead(target: TargetFile): Promise<CachedMessageEntry[]> {
+  if (target.size <= MAX_CACHE_SINGLE_FILE_CHARS) {
+    let cached = getCachedFile(target.filePath, target.mtimeMs, target.ctimeMs, target.size);
+    if (!cached) {
+      const raw = fs.readFileSync(target.filePath, 'utf8');
+      cached = parseTranscriptFileForCache(raw, target.mtimeMs, target.ctimeMs, target.size);
+      putCachedFile(target.filePath, cached);
+    }
+    return cached.entries;
+  }
+  const entries: CachedMessageEntry[] = [];
+  const stream = fs.createReadStream(target.filePath, { encoding: 'utf8' });
+  const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      const entry = extractEntryFromJsonlLine(line);
+      if (entry) entries.push(entry);
+    }
+  } finally {
+    lines.close();
+    stream.destroy();
+  }
+  return entries;
+}
+
+/**
+ * L2 原始会话窗口展开（对齐 open/read 心智模型）：
+ * - 严格按 allowedFiles + sessionsDir 校验空间权限与路径边界；
+ * - 若会话已被用户删除或不在白名单，返回 `{ found: false, reason: 'session_deleted' }` 优雅降级；
+ * - 自动剥离 `<long_term_memory>` 注入块并对单条/总返回字符做有界截断。
+ */
+export async function readSessionTranscriptWindow(
+  opts: ReadSessionTranscriptOptions
+): Promise<SessionReadResult> {
+  const sessionId = opts.sessionId.trim();
+  const root = path.resolve(opts.sessionsDir);
+  const matched = opts.allowedFiles.find((f) => f.sessionId === sessionId);
+  if (!matched) {
+    return { found: false, sessionId, reason: 'session_deleted' };
+  }
+  const resolved = path.resolve(matched.filePath);
+  if (!resolved.startsWith(`${root}${path.sep}`)) {
+    return { found: false, sessionId, reason: 'session_deleted' };
+  }
+  let st: fs.Stats;
+  try {
+    st = fs.statSync(resolved);
+  } catch {
+    return { found: false, sessionId, reason: 'session_deleted' };
+  }
+  if (!st.isFile() || st.size === 0) {
+    return { found: false, sessionId, reason: 'empty_session' };
+  }
+
+  let entries: CachedMessageEntry[];
+  try {
+    entries = await loadEntriesForRead({
+      sessionId: matched.sessionId,
+      projectId: matched.projectId,
+      filePath: resolved,
+      mtimeMs: st.mtimeMs,
+      ctimeMs: st.ctimeMs,
+      size: st.size,
+    });
+  } catch {
+    return { found: false, sessionId, reason: 'session_deleted' };
+  }
+
+  const totalTurns = entries.length;
+  if (totalTurns === 0) {
+    return { found: false, sessionId, reason: 'empty_session' };
+  }
+
+  const maxTurnChars = opts.maxTurnChars ?? DEFAULT_SESSION_READ_TURN_CHARS;
+  const maxTotalChars = opts.maxTotalChars ?? DEFAULT_SESSION_READ_TOTAL_CHARS;
+
+  let start = 0;
+  let end = totalTurns - 1;
+
+  const targetEntryId = opts.entryId?.trim();
+  if (targetEntryId) {
+    const idx = entries.findIndex((e) => e.entryId === targetEntryId);
+    if (idx < 0) {
+      return { found: false, sessionId, reason: 'entry_not_found' };
+    }
+    const radius = Math.max(
+      0,
+      Math.min(MAX_SESSION_READ_WINDOW, opts.window ?? DEFAULT_SESSION_READ_WINDOW)
+    );
+    start = Math.max(0, idx - radius);
+    end = Math.min(totalTurns - 1, idx + radius);
+  } else {
+    const limit = Math.max(
+      1,
+      Math.min(MAX_SESSION_READ_LIMIT, opts.limit ?? DEFAULT_SESSION_READ_LIMIT)
+    );
+    if (typeof opts.fromSeq === 'number' && Number.isFinite(opts.fromSeq)) {
+      start = Math.max(0, Math.min(totalTurns - 1, Math.floor(opts.fromSeq)));
+      end = Math.min(totalTurns - 1, start + limit - 1);
+    } else {
+      start = Math.max(0, totalTurns - limit);
+      end = totalTurns - 1;
+    }
+  }
+
+  const turns: SessionReadTurn[] = [];
+  let remainingChars = maxTotalChars;
+  let actualEnd = start - 1;
+
+  for (let i = start; i <= end; i++) {
+    if (remainingChars <= 0) break;
+    const e = entries[i];
+    const budget = Math.min(maxTurnChars, remainingChars);
+    const clipped = clipTurnText(e.text, budget);
+    turns.push({
+      seq: i,
+      role: e.role,
+      text: clipped.text,
+      ...(e.entryId ? { entryId: e.entryId } : {}),
+      ...(e.timestamp ? { timestamp: e.timestamp } : {}),
+      ...(clipped.truncated ? { truncated: true } : {}),
+    });
+    remainingChars -= clipped.text.length;
+    actualEnd = i;
+  }
+
+  return {
+    found: true,
+    sessionId,
+    projectId: matched.projectId,
+    totalTurns,
+    fromSeq: start,
+    toSeq: Math.max(start, actualEnd),
+    hasMoreBefore: start > 0,
+    hasMoreAfter: actualEnd < totalTurns - 1,
+    turns,
   };
 }

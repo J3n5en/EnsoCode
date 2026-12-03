@@ -40,7 +40,13 @@ import { GLOBAL_SPACE, parseSpaceId, projectSpaceId } from '../memory/types';
 import { runAgenticDreamCycle } from './agenticDream';
 import { markSessionPendingDream, runDreamCycle } from './dream';
 import { cleanupLegacyV1Models, getV1MigrationStatus, migrateV1ToV2 } from './migrateV1';
-import { searchSessionTranscripts, sessionFilesInSpaces } from './sessionSearch';
+import {
+  evictSessionSearchCacheFile,
+  listSessionTranscripts,
+  readSessionTranscriptWindow,
+  searchSessionTranscripts,
+  sessionFilesInSpaces,
+} from './sessionSearch';
 import { MemoryV2Store, splitDocId } from './store';
 
 /**
@@ -315,6 +321,15 @@ export class MemoryV2Service {
     }
   }
 
+  /** 删会话时同步清理 session_cursors 与内存 LRU 缓存，避免僵尸会话或隐私残留 */
+  forgetSession(sessionId: string): boolean {
+    if (!this.store && !fs.existsSync(path.join(this.v2RootDir, 'index.db'))) return false;
+    const store = this.getStore();
+    const res = store.forgetSession(sessionId);
+    if (res.sessionFile) evictSessionSearchCacheFile(res.sessionFile);
+    return res.deleted;
+  }
+
   private notify(): void {
     try {
       this.deps.onChanged();
@@ -375,6 +390,9 @@ export class MemoryV2Service {
             keywords: doc.keywords,
             ...(doc.aliases && doc.aliases.length > 0 ? { aliases: doc.aliases } : {}),
             ...(doc.links && doc.links.length > 0 ? { links: doc.links } : {}),
+            ...(doc.derivedFrom && doc.derivedFrom.length > 0
+              ? { derivedFrom: doc.derivedFrom }
+              : {}),
             source: doc.source,
             updatedAt: doc.updatedAt,
             content: bounded.content,
@@ -495,6 +513,10 @@ export class MemoryV2Service {
           })
         : [];
 
+      const rawSource = asNonEmptyString(params.source)?.toLowerCase();
+      const explicitSource: 'observed' | 'user_stated' | undefined =
+        rawSource === 'user_stated' || rawSource === 'observed' ? rawSource : undefined;
+
       const res = store.writeDoc({
         spaceId,
         relPath,
@@ -503,8 +525,8 @@ export class MemoryV2Service {
         keywords,
         aliases,
         body: content,
-        source: 'user_stated',
-        allowResurrect: true,
+        ...(explicitSource ? { source: explicitSource } : {}),
+        allowResurrect: explicitSource === 'user_stated',
       });
 
       if (res.status !== 'written') {
@@ -517,6 +539,8 @@ export class MemoryV2Service {
         spaceId: res.doc.spaceId,
         path: res.doc.relPath,
         title: res.doc.title,
+        source: res.doc.source,
+        ...(res.conflictExposed ? { conflictExposed: true, conflict: res.conflict } : {}),
         ...(similarExisting.length > 0 ? { similarExisting } : {}),
       };
     }
@@ -545,6 +569,9 @@ export class MemoryV2Service {
         typeof params.limit === 'number' && Number.isFinite(params.limit)
           ? Math.max(1, Math.min(15, Math.floor(params.limit)))
           : 6;
+      const after = asNonEmptyString(params.after);
+      const before = asNonEmptyString(params.before);
+      const sessionId = asNonEmptyString(params.sessionId);
       // 只搜当前会话可见 space 已登记的会话（与 memory_search 同口径）；无项目上下文时只剩 global，
       // 绝不回退到扫描全部项目的 transcript
       const spaceIds = resolveTargetSpace(undefined, undefined, ctx, false);
@@ -552,9 +579,58 @@ export class MemoryV2Service {
         sessionsDir: this.deps.sessionsDir(),
         query,
         limit,
+        db: store.db,
+        ...(after ? { after } : {}),
+        ...(before ? { before } : {}),
+        ...(sessionId ? { sessionId } : {}),
         allowedFiles: sessionFilesInSpaces(store, spaceIds),
       });
       return { hits, total: hits.length, ...(truncated ? { truncated: true } : {}) };
+    }
+
+    if (op === 'transcript_list') {
+      const limit =
+        typeof params.limit === 'number' && Number.isFinite(params.limit)
+          ? Math.max(1, Math.min(50, Math.floor(params.limit)))
+          : 20;
+      const after = asNonEmptyString(params.after);
+      const before = asNonEmptyString(params.before);
+      const spaceIds = resolveTargetSpace(undefined, undefined, ctx, false);
+      return listSessionTranscripts({
+        sessionsDir: this.deps.sessionsDir(),
+        allowedFiles: sessionFilesInSpaces(store, spaceIds),
+        limit,
+        ...(after ? { after } : {}),
+        ...(before ? { before } : {}),
+      });
+    }
+
+    if (op === 'transcript_read') {
+      const sessionId = asNonEmptyString(params.sessionId);
+      if (!sessionId) throw new Error('sessionId is required');
+      const entryId = asNonEmptyString(params.entryId);
+      const fromSeq =
+        typeof params.fromSeq === 'number' && Number.isFinite(params.fromSeq)
+          ? Math.max(0, Math.floor(params.fromSeq))
+          : undefined;
+      const limit =
+        typeof params.limit === 'number' && Number.isFinite(params.limit)
+          ? Math.max(1, Math.min(20, Math.floor(params.limit)))
+          : undefined;
+      const window =
+        typeof params.window === 'number' && Number.isFinite(params.window)
+          ? Math.max(0, Math.min(10, Math.floor(params.window)))
+          : undefined;
+      const spaceIds = resolveTargetSpace(undefined, undefined, ctx, false);
+      return readSessionTranscriptWindow({
+        sessionsDir: this.deps.sessionsDir(),
+        allowedFiles: sessionFilesInSpaces(store, spaceIds),
+        sessionId,
+        ...(entryId ? { entryId } : {}),
+        ...(fromSeq !== undefined ? { fromSeq } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(window !== undefined ? { window } : {}),
+      });
     }
 
     if (op === 'crystallize') {

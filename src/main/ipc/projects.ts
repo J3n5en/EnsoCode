@@ -344,6 +344,9 @@ export function registerProjectHandlers(): void {
           conversationId: conversation.conversationId,
           ...(conversation.sessionFile ? { sessionFile: conversation.sessionFile } : {}),
         });
+        void import('../services/memoryHost')
+          .then((m) => m.forgetMemorySession(conversation.conversationId))
+          .catch(() => {});
         // 项目删了，会话也不在了：手机关注里的这些一并移除
         void unfollowTargetEverywhere(conversation.conversationId);
       }

@@ -455,6 +455,9 @@ function createRuntime(botsRoot: string): BotRuntimePort {
         conversationId: conversation.conversationId,
         ...(conversation.sessionFile ? { sessionFile: conversation.sessionFile } : {}),
       });
+      void import('../services/memoryHost')
+        .then((m) => m.forgetMemorySession(conversation.conversationId))
+        .catch(() => {});
     },
   };
 }

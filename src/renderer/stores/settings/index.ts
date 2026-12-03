@@ -247,7 +247,7 @@ const initialState = {
   memoryDecayMaxImportance: DEFAULT_FORGETTING_SETTINGS.maxImportance,
   memoryDecayIntervalDays: DEFAULT_FORGETTING_SETTINGS.intervalDays,
   // 派发时注入相关记忆：缺省开；关掉后秘书派活不再检索记忆库
-  memoryDispatchRecallEnabled: true,
+  memoryDispatchRecallEnabled: false,
   botModeEnabled: false,
   scratchSessionsEnabled: false,
   dropShelfEnabled: false,
