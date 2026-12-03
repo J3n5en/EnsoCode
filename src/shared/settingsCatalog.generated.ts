@@ -933,6 +933,7 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     title: 'Shortcuts',
     description: 'Click a shortcut to rebind it. Backspace removes it; Esc cancels.',
   },
+  { id: 'skills.built-in', category: 'skills', title: 'Built-in' },
   {
     id: 'skills.load-local-skills',
     category: 'skills',

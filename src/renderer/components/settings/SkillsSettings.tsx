@@ -120,7 +120,7 @@ export function SkillsSettings() {
       </SettingsSection>
 
       {visibleBuiltins.length > 0 && (
-        <SettingsSection title={t('Built-in')}>
+        <SettingsSection rowId="skills.built-in" title={t('Built-in')}>
           {visibleBuiltins.map((skill) => {
             const enabled = !disabledBuiltinSkills.includes(skill.id);
             return (
