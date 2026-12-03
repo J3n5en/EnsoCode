@@ -31,14 +31,7 @@ const store = () => useTurnCollapseStore.getState();
 
 beforeEach(() => {
   storage.clear();
-  const state = useTurnCollapseStore.getState();
-  const reset: {
-    byConversation: typeof state.byConversation;
-    toolRowsByConversation: typeof state.toolRowsByConversation;
-    recent?: string[];
-  } = { byConversation: {}, toolRowsByConversation: {} };
-  if (Object.hasOwn(state, 'recent')) reset.recent = [];
-  useTurnCollapseStore.setState(reset);
+  useTurnCollapseStore.setState({ byConversation: {}, toolRowsByConversation: {}, recent: [] });
 });
 
 function persisted(): {

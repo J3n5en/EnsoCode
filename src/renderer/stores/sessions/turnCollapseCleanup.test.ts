@@ -55,7 +55,7 @@ describe('会话离开投影时清掉折叠分桶', () => {
     btwDispose.mockResolvedValue({ ok: true });
     nextConversationId = 'parent';
     await resetSessionHarness();
-    useTurnCollapseStore.setState({ byConversation: {}, toolRowsByConversation: {} });
+    useTurnCollapseStore.setState({ byConversation: {}, toolRowsByConversation: {}, recent: [] });
   });
 
   function seedCoworker(id: string, extra: Record<string, unknown> = {}) {
