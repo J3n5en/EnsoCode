@@ -114,6 +114,13 @@ export function parseAgentTypeKey(value: unknown): AgentTypeKey | null {
   return null;
 }
 
+/** `builtin:<name>` → name；其它形态返回 undefined（自定义类型不得冒充内置类型） */
+export function builtinAgentTypeName(typeKey: unknown): string | undefined {
+  return typeof typeKey === 'string' && typeKey.startsWith('builtin:')
+    ? typeKey.slice('builtin:'.length)
+    : undefined;
+}
+
 export function parseSessionIdentity(value: unknown): SessionIdentity | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const identity = value as Record<string, unknown>;

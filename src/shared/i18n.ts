@@ -1393,7 +1393,10 @@ export const zhTranslations: Record<string, string> = {
     '完整版暂不支持内置浏览器，请在电脑上查看。',
   Locked: '已锁定',
   'This Agent name is reserved': '此 Agent 名称为系统保留名称',
-  'Fast read-only recon; returns compressed findings': '快速只读调研，返回精简结论',
+  'Fast read-only recon over the codebase and the web; returns compressed findings':
+    '在代码库与互联网上快速只读调研，返回精简结论',
+  'Operates the built-in browser on live pages (navigate/read/click/fill/scroll); no shell, no file access. Use it for anything that has to happen in a real page — visual sites, JS-rendered apps, localhost previews, multi-step UI flows — instead of curling or scripting around the UI.':
+    '操作内置浏览器访问真实网页（导航/读取/点击/填写/滚动）；没有 shell、不能读写文件。凡是必须在真实页面里完成的活（可视化站点、JS 渲染的应用、localhost 预览、多步 UI 流程）都派给它，而不是用 curl 或脚本绕过界面。',
   'Implements a self-contained coding subtask end to end': '端到端实现自包含编码子任务',
   'Reviews code or diffs; read-only, returns prioritized issues':
     '只读审查代码或差异，并按优先级返回问题',
