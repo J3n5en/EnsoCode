@@ -33,7 +33,7 @@ xcodebuild -project packages/ios-app/EnsoCode.xcodeproj \
 
 ## CI 产物
 
-GitHub Actions 的 `iOS IPA` 工作流（`.github/workflows/ios-ipa.yml`）在 main 推送、相关 PR 或手动触发时产出 `EnsoCode-<版本>-<构建号>-<短sha>-unsigned.ipa` artifact。Beta 工作流也复用它，把 `EnsoCode-<内测版本>-ios-<版本>-<构建号>-unsigned.ipa` 作为内测 Release 的 asset 与桌面安装包一起发布。它是未签名的 ipa，不能直接安装，需要自行重签（AltStore、Sideloadly 或企业证书等）。
+main 上的 ipa 由 Beta 工作流产出：它经 workflow_call 复用 `iOS IPA` 工作流（`.github/workflows/ios-ipa.yml`），把 `EnsoCode-<内测版本>-ios-<版本>-<构建号>-unsigned.ipa` 作为内测 Release 的 asset 与桌面安装包一起发布。PR 改到 iOS 相关路径时，`iOS IPA` 仍会单独构建检查；需要时也可以手动触发它，产出 `EnsoCode-<版本>-<构建号>-<短sha>-unsigned.ipa` artifact。它是未签名的 ipa，不能直接安装，需要自行重签（AltStore、Sideloadly 或企业证书等）。
 
 ## 自签包收不到推送
 
