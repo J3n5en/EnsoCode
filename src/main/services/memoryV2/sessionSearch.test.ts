@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { openMemoryV2IndexDb } from './indexDb';
 import { MemoryV2Service } from './service';
 import {
   clearSessionSearchCache,
@@ -976,6 +977,55 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
       expect(after.content).toContain('## Pending Conflict');
     } finally {
       svc.close();
+    }
+  });
+
+  it('FTS5 path keeps the recall of the in-memory scan for ASCII glued to CJK and ASCII substrings', async () => {
+    const dir = makeTempDir();
+    writeJsonl(path.join(dir, 'mixed.jsonl'), [
+      {
+        id: 'glued',
+        type: 'message',
+        timestamp: '2026-11-25T10:00:00Z',
+        message: { role: 'user', content: '帮我用pnpm跑一下测试' },
+      },
+      {
+        id: 'infix',
+        type: 'message',
+        timestamp: '2026-11-25T10:01:00Z',
+        message: { role: 'assistant', content: 'WebSocket auto-reconnecting handler fixed' },
+      },
+      {
+        id: 'camel',
+        type: 'message',
+        timestamp: '2026-11-25T10:02:00Z',
+        message: { role: 'assistant', content: '改了memoryDispatchRecallEnabled的默认值' },
+      },
+      {
+        id: 'spaced',
+        type: 'message',
+        timestamp: '2026-11-25T10:03:00Z',
+        message: { role: 'assistant', content: 'Run pnpm install first' },
+      },
+    ]);
+    const db = openMemoryV2IndexDb(path.join(dir, 'index.db'));
+    try {
+      for (const [query, entryIds] of [
+        // 有一条空格分隔的命中时也不能漏掉中英粘连的那条
+        ['pnpm', ['glued', 'spaced']],
+        ['PNPM 测试', ['glued']],
+        ['socket connect', ['infix']],
+        ['recall', ['camel']],
+      ] as const) {
+        const hits = await searchHits({ sessionsDir: dir, query, db });
+        expect(
+          hits.map((h) => h.entryId),
+          query
+        ).toEqual(expect.arrayContaining([...entryIds]));
+      }
+      expect(await searchHits({ sessionsDir: dir, query: 'Kepler exoplanet', db })).toEqual([]);
+    } finally {
+      db.close();
     }
   });
 });

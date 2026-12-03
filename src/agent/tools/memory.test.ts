@@ -1,3 +1,4 @@
+import { SECRETARY_TOOL_ALLOWLIST } from '@shared/secretary/tools';
 import { describe, expect, it, vi } from 'vitest';
 import { ActionTimeoutError, createMemoryTools, MemoryInvoker } from './memory';
 
@@ -152,6 +153,19 @@ describe('Memory v2 agent tools', () => {
       searchTool?.parameters as { properties?: Record<string, unknown> } | undefined
     )?.properties;
     expect(searchProps).toHaveProperty('projectId');
+  });
+
+  it('secretary 模式只产出秘书白名单内的记忆工具（transcript_* 由 session_list / session_read 承担）', () => {
+    const tools = createMemoryTools(new MemoryInvoker(IDENTITY, vi.fn()), { secretary: true });
+    expect(tools.map((t) => t.name)).toEqual([
+      'memory_read',
+      'memory_search',
+      'memory_write',
+      'session_search',
+    ]);
+    for (const tool of tools) expect(SECRETARY_TOOL_ALLOWLIST.has(tool.name), tool.name).toBe(true);
+    const sessionSearch = tools.find((t) => t.name === 'session_search');
+    expect(sessionSearch?.description).not.toContain('transcript_read');
   });
 
   it('prepareArguments 严格满足各工具 JSON Schema（additionalProperties: false、枚举与类型校验）', () => {
