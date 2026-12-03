@@ -486,7 +486,10 @@ export function createMemoryTools(
       'session_search',
       'Session search',
       'Search raw past conversation transcripts and session summaries (L2 evidence) when you need exact error outputs, ' +
-        'original wording, or details not captured in distilled memory files. Use transcript_read with the returned sessionId/entryId to inspect surrounding turns.',
+        'original wording, or details not captured in distilled memory files.' +
+        (secretary
+          ? ''
+          : ' Use transcript_read with the returned sessionId/entryId to inspect surrounding turns.'),
       schema(
         {
           query: { type: 'string', description: 'Specific keywords, error snippet, or identifier' },
@@ -517,77 +520,81 @@ export function createMemoryTools(
         if (!p.query) throw new Error('query is required');
       }
     ),
+    // 秘书白名单已有 session_list / session_read，不重复暴露 transcript_*
+    ...(secretary
+      ? []
+      : [
+          define(
+            'transcript_list',
+            'Transcript list',
+            'List recent past sessions in the current visible memory space with their timestamps and rollout summaries (L2 directory).',
+            schema(
+              {
+                limit: {
+                  type: 'integer',
+                  minimum: 1,
+                  maximum: 50,
+                  description: 'Max sessions to return (default 20)',
+                },
+                after: {
+                  type: 'string',
+                  description: 'Optional inclusive lower bound ISO date or timestamp',
+                },
+                before: {
+                  type: 'string',
+                  description: 'Optional inclusive upper bound ISO date or timestamp',
+                },
+              },
+              []
+            ),
+            'transcript_list',
+            normalizeSessionListParams,
+            () => {}
+          ),
 
-    define(
-      'transcript_list',
-      'Transcript list',
-      'List recent past sessions in the current visible memory space with their timestamps and rollout summaries (L2 directory).',
-      schema(
-        {
-          limit: {
-            type: 'integer',
-            minimum: 1,
-            maximum: 50,
-            description: 'Max sessions to return (default 20)',
-          },
-          after: {
-            type: 'string',
-            description: 'Optional inclusive lower bound ISO date or timestamp',
-          },
-          before: {
-            type: 'string',
-            description: 'Optional inclusive upper bound ISO date or timestamp',
-          },
-        },
-        []
-      ),
-      'transcript_list',
-      normalizeSessionListParams,
-      () => {}
-    ),
-
-    define(
-      'transcript_read',
-      'Transcript read',
-      'Read a bounded window of verbatim user/assistant turns from a past session transcript (L2). ' +
-        'Pass entryId (from session_search) to inspect turns around a match, or fromSeq + limit to page through a session (or derivedFrom sessionId from memory_read).',
-      schema(
-        {
-          sessionId: {
-            type: 'string',
-            description:
-              'Session ID from transcript_list, session_search, or memory_read derivedFrom',
-          },
-          entryId: {
-            type: 'string',
-            description: 'Optional entryId to center the read window around',
-          },
-          fromSeq: {
-            type: 'integer',
-            minimum: 0,
-            description:
-              'Optional 0-based turn index to start reading from (omit for latest turns)',
-          },
-          limit: {
-            type: 'integer',
-            minimum: 1,
-            maximum: 20,
-            description: 'Max turns when reading by fromSeq or tail (default 8)',
-          },
-          window: {
-            type: 'integer',
-            minimum: 0,
-            maximum: 10,
-            description: 'Turns before and after entryId to include (default 3)',
-          },
-        },
-        ['sessionId']
-      ),
-      'transcript_read',
-      normalizeSessionReadParams,
-      (p) => {
-        if (!p.sessionId) throw new Error('sessionId is required');
-      }
-    ),
+          define(
+            'transcript_read',
+            'Transcript read',
+            'Read a bounded window of verbatim user/assistant turns from a past session transcript (L2). ' +
+              'Pass entryId (from session_search) to inspect turns around a match, or fromSeq + limit to page through a session (or derivedFrom sessionId from memory_read).',
+            schema(
+              {
+                sessionId: {
+                  type: 'string',
+                  description:
+                    'Session ID from transcript_list, session_search, or memory_read derivedFrom',
+                },
+                entryId: {
+                  type: 'string',
+                  description: 'Optional entryId to center the read window around',
+                },
+                fromSeq: {
+                  type: 'integer',
+                  minimum: 0,
+                  description:
+                    'Optional 0-based turn index to start reading from (omit for latest turns)',
+                },
+                limit: {
+                  type: 'integer',
+                  minimum: 1,
+                  maximum: 20,
+                  description: 'Max turns when reading by fromSeq or tail (default 8)',
+                },
+                window: {
+                  type: 'integer',
+                  minimum: 0,
+                  maximum: 10,
+                  description: 'Turns before and after entryId to include (default 3)',
+                },
+              },
+              ['sessionId']
+            ),
+            'transcript_read',
+            normalizeSessionReadParams,
+            (p) => {
+              if (!p.sessionId) throw new Error('sessionId is required');
+            }
+          ),
+        ]),
   ];
 }

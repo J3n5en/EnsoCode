@@ -897,7 +897,8 @@ export async function searchSessionTranscripts(
       beforeMs,
       limit,
     });
-    if (ftsRes) return ftsRes;
+    // FTS5 只做整词/前缀匹配；零命中时回落内存扫描，保住 ASCII 子串（"socket" ⊂ "websocket"）等召回
+    if (ftsRes && ftsRes.hits.length > 0) return ftsRes;
   }
   const minMatchedTerms = computeMinMatchedTerms(terms.length);
   const hasNonAsciiTerm = terms.some((t) => NON_ASCII_RE.test(t));
@@ -1077,7 +1078,11 @@ function clipTurnText(text: string, maxChars: number): { text: string; truncated
 
 const FTS_MAX_CANDIDATES = 200;
 
-/** 为 FTS5 构造双语可检索 token 串：保留原文本（供 unicode61 分词）并追加 CJK 2-gram */
+/** 中英粘连处（"用pnpm跑"）补空格：unicode61 会把整段当一个 token，ASCII 词就检索不到 */
+const CJK_ASCII_BOUNDARY_RE =
+  /(?<=[\u3400-\u9fff])(?=[A-Za-z0-9])|(?<=[A-Za-z0-9])(?=[\u3400-\u9fff])/g;
+
+/** 为 FTS5 构造双语可检索 token 串：原文本在中英边界断开（供 unicode61 分词）并追加 CJK 2-gram */
 function buildFtsSearchTokens(text: string): string {
   const bigrams: string[] = [];
   const len = text.length;
@@ -1094,7 +1099,8 @@ function buildFtsSearchTokens(text: string): string {
     }
     i += 1;
   }
-  return bigrams.length > 0 ? `${text}\n${bigrams.join(' ')}` : text;
+  const spaced = text.replace(CJK_ASCII_BOUNDARY_RE, ' ');
+  return bigrams.length > 0 ? `${spaced}\n${bigrams.join(' ')}` : spaced;
 }
 
 function buildFtsMatchParts(terms: readonly string[], termKinds: readonly TermKind[]): string[] {
