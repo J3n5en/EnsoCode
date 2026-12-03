@@ -146,6 +146,7 @@ beforeEach(() => {
   });
   vi.stubGlobal('window', dom.window);
   vi.stubGlobal('document', dom.document);
+  vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   container = dom.document.getElementById('root') as unknown as HTMLElement;
 });
@@ -593,15 +594,16 @@ describe('设置 → 秘书：人设', () => {
 });
 
 describe('设置 → 秘书：技能分组', () => {
-  it('全局技能为空时和秘书自有技能一样平铺一行提示，不套带框容器', async () => {
+  it('自有技能为空时平铺一行提示、全局技能展示内置 enso-config，均不套带框容器', async () => {
     api.getProfile.mockResolvedValue({ ok: true, profile: profile(3), persona: '' });
     await mount();
     const section = container.querySelector('[data-settings-row="secretary.skills"]') as Element;
     expect(section.textContent).toContain('Global skills');
+    expect(section.textContent).toContain('enso-config');
     const empties = [...section.querySelectorAll('p')].filter(
       (el) => el.textContent === 'No skills yet'
     );
-    expect(empties).toHaveLength(2);
+    expect(empties).toHaveLength(1);
     for (const empty of empties) {
       let el: Element | null = empty;
       while (el && el !== section) {

@@ -1,4 +1,5 @@
 import { AVATAR_MAX_BYTES, sniffAvatar } from '@shared/bots/cardPng';
+import { visibleBuiltinSkills } from '@shared/builtinSkills';
 import type { ExtensionPluginSummary } from '@shared/extensionPlugins/types';
 import { secretaryAvatarUrl } from '@shared/localImage';
 import { MAX_RUNNING_DISPATCHES, MIN_RUNNING_DISPATCHES } from '@shared/secretary/parse';
@@ -680,13 +681,26 @@ function GlobalSkillPicker({
   const { t } = useI18n();
   const skills = useSettingsStore((state) => state.skills);
   const [query, setQuery] = React.useState('');
-  const visible = skills.filter((skill) => matchesFilter(query, [skill.name, skill.source]));
+  const allSkills = React.useMemo(
+    () => [
+      ...visibleBuiltinSkills(skills.map((skill) => skill.name)).map((skill) => ({
+        id: skill.id,
+        name: skill.name,
+        description: skill.description,
+        source: t('Built-in'),
+        path: '',
+      })),
+      ...skills,
+    ],
+    [skills, t]
+  );
+  const visible = allSkills.filter((skill) => matchesFilter(query, [skill.name, skill.source]));
   return (
     <div>
       <p className="px-4 pt-3 pb-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase max-sm:px-3">
         {t('Global skills')}
       </p>
-      {skills.length === 0 ? (
+      {allSkills.length === 0 ? (
         <p className="px-4 py-3 text-xs text-muted-foreground max-sm:px-3">{t('No skills yet')}</p>
       ) : (
         <>

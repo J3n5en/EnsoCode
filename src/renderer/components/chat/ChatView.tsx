@@ -1,4 +1,5 @@
 import { agentTypeDisplayName } from '@shared/builtinAgents';
+import { activeBuiltinSkills } from '@shared/builtinSkills';
 import { conversationDotTone, userAskCount } from '@shared/conversationDotTone';
 import { resolveChatModel, scopedDefaultModels } from '@shared/defaultModel';
 import { presetOverlay } from '@shared/extensionPlugins/preset';
@@ -249,6 +250,7 @@ export function ChatView() {
     chrome?.parentWorktreeBranch ??
     (localBranch?.id === chrome?.parentId ? localBranch?.branch : undefined);
   const skills = useSettingsStore((state) => state.skills);
+  const disabledBuiltinSkills = useSettingsStore((state) => state.disabledBuiltinSkills);
   const loadLocalSkills = useSettingsStore((state) => state.loadLocalSkills);
   const planAvailable = useSettingsStore((state) =>
     isBuiltinToolEnabledForProject(
@@ -299,6 +301,13 @@ export function ChatView() {
         name: `/skill:${skill.name}`,
         description: skill.description,
       }));
+    const fromBuiltins = activeBuiltinSkills(
+      disabledBuiltinSkills,
+      skills.map((skill) => skill.name)
+    ).map((skill) => ({
+      name: `/skill:${skill.name}`,
+      description: skill.description,
+    }));
     const fromProject = projectSkills.map((skill) => ({
       name: `/skill:${skill.name}`,
       description: skill.description,
@@ -309,11 +318,20 @@ export function ChatView() {
       compact,
       ...(planAvailable ? [plan] : []),
       ...fromSettings,
+      ...fromBuiltins,
       ...fromProject,
       ...chromeCommands,
       ...pluginCommands,
     ]);
-  }, [t, skills, projectSkills, chromeCommands, pluginCommands, planAvailable]);
+  }, [
+    t,
+    skills,
+    disabledBuiltinSkills,
+    projectSkills,
+    chromeCommands,
+    pluginCommands,
+    planAvailable,
+  ]);
 
   const timelineRef = useRef<MessageTimelineHandle>(null);
   const planning =

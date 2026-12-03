@@ -331,6 +331,7 @@ const initialState = {
   defaultReasoningEnabled: true,
   defaultThinkingLevel: 'medium' as import('@shared/types/agent').ThinkingLevel,
   skills: [] as import('@shared/types').SkillEntry[],
+  disabledBuiltinSkills: [] as string[],
   mcpServers: [] as import('@shared/types').McpServerEntry[],
   instructions: [] as import('@shared/types').InstructionEntry[],
   presets: [] as import('@shared/types').Preset[],
@@ -815,6 +816,13 @@ export const useSettingsStore = create<SettingsState>()(
       },
 
       removeSkill: (id) => set((state) => ({ skills: state.skills.filter((s) => s.id !== id) })),
+
+      toggleBuiltinSkill: (id, enabled) =>
+        set((state) => ({
+          disabledBuiltinSkills: enabled
+            ? state.disabledBuiltinSkills.filter((entry) => entry !== id)
+            : [...new Set([...state.disabledBuiltinSkills, id])],
+        })),
 
       // 按启动命令或 URL 去重
       addMcpServers: (servers) => {

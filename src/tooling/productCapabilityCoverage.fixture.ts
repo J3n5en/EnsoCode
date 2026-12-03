@@ -203,6 +203,7 @@ export const SETTINGS_DATA_COVERAGE = {
   approvalAllowThreshold: excluded('Assistant approval allow threshold; desktop settings only.'),
   lastApprovalMode: excluded('Last used approval mode is a desktop session preference.'),
   skills: surfaces('skills.list'),
+  disabledBuiltinSkills: excluded('Built-in skill toggles in Settings → Skills.'),
   mcpServers: surfaces('mcp.list'),
   instructions: surfaces('instructions.list'),
   presets: surfaces('presets.list'),
@@ -532,6 +533,7 @@ export const SETTINGS_ACTION_COVERAGE = {
   setBackgroundComposerOpacity: excluded('Appearance-only background decoration.'),
   setBackgroundCodeOpacity: excluded('Appearance-only background decoration.'),
   setBackgroundSizeMode: excluded('Appearance-only background decoration.'),
+  toggleBuiltinSkill: excluded('Built-in skill toggle in Settings → Skills.'),
   bumpBackgroundRefresh: excluded('Internal repaint nonce; not user-facing state.'),
 } satisfies Record<SettingsActionKey, CoverageDisposition>;
 

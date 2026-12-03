@@ -183,6 +183,7 @@ export const SETTINGS_STATE_FIELDS = [
   'subagentModels',
   'virtualModels',
   'skills',
+  'disabledBuiltinSkills',
   'mcpServers',
   'instructions',
   'presets',
@@ -309,6 +310,7 @@ const CONFIG_SYNC_EXCLUDED_STATE_FIELDS = new Set<SettingsStateField>([
   'projects',
   'projectGroups',
   'disabledWorkflowPresets',
+  'disabledBuiltinSkills',
   // 与 CONFIG_SYNC_FIELD_POLICY 的 excluded 一致：引用本机 provider 条目，跨机悬空
   'webSearchChain',
 ]);

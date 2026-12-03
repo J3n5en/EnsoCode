@@ -772,6 +772,28 @@ describe('config CLI socket', () => {
     await config({ action: 'set', key: 'toolBatchLabelEnabled', value: false });
   });
 
+  it('disabledBuiltinSkills 仅接受不重复的已知内置 skill id 并热写入', async () => {
+    expect(
+      await config({
+        action: 'set',
+        key: 'disabledBuiltinSkills',
+        value: ['builtin:enso-config'],
+      })
+    ).toEqual({ ok: true });
+    expect((await state()).disabledBuiltinSkills).toEqual(['builtin:enso-config']);
+    expect(
+      await config({ action: 'set', key: 'disabledBuiltinSkills', value: ['unknown'] })
+    ).toMatchObject({ ok: false });
+    expect(
+      await config({
+        action: 'set',
+        key: 'disabledBuiltinSkills',
+        value: ['builtin:enso-config', 'builtin:enso-config'],
+      })
+    ).toMatchObject({ ok: false });
+    await config({ action: 'set', key: 'disabledBuiltinSkills', value: [] });
+  });
+
   it('关闭后清理 socket 与 token', async () => {
     const { startConfigCli } = await import('./server');
     const dir = mkdtempSync(path.join(tmpdir(), 'enso-cli-close-'));

@@ -125,6 +125,8 @@ enso config get providers.<id>            # apiKey、Authorization 等显示为 
 
 `toolBatchLabelEnabled`（布尔，缺省 `false`）控制每批工具调用完成后是否用总结模型生成一句话标签并显示在时间线折叠工具组头部（与会话标题总结共用 `titleSummaryModel` 回退链）。只接受布尔值，热生效（下一次工具批次完成时读取），无需重启，参与配置同步。
 
+`disabledBuiltinSkills`（字符串数组，缺省 `[]`）记录在「设置 → Skills」中停用的通用内置 skill id（如 `"builtin:enso-config"`）。只接受不重复的已知内置 skill id，热生效（斜杠菜单立即更新，新会话生效），无需重启，不参与配置同步。
+
 以下键由更新器在启动时读取，设置页修改时还会另外调用专用 IPC，只改设置不会生效：
 
 - `autoUpdate`、`autoRestartForUpdate`（`off` / `idle` / `immediate`）、`updateChannel`
