@@ -109,6 +109,7 @@ import {
   forkDepth,
   MAX_FORK_DEPTH,
   resolveRewindTarget,
+  rewindDraftText,
   rewindKeepCount,
   rewindWorkerPhase,
   shouldSendRewindCommand,
@@ -1929,7 +1930,7 @@ export const useSessionsStore = create<SessionsState>()(
               ...(event.filesRestored !== undefined ? { restoringFiles: undefined } : {}),
               ...(hasDraft && !edited
                 ? {
-                    draftText: event.editorText,
+                    draftText: event.editorText && rewindDraftText(event.editorText),
                     draftImages: event.editorImages?.length ? event.editorImages : undefined,
                     draftAppend: undefined,
                   }

@@ -69,12 +69,86 @@ describe('插件挂点错误隔离', () => {
         sessionId: 's1',
         draft: '',
         busy: false,
-        pluginPresetId: 'plugin:enso.pstack:poteto',
+        pluginPresetIds: ['plugin:enso.pstack:poteto'],
       })
     );
     expect(html).toContain('data-slot="one"');
     expect(html).toContain('data-slot="two"');
     expect(html).toContain('data-preset="plugin:enso.pstack:poteto"');
+  });
+
+  describe('自建预设叠加多个插件预设时每个插件的输入框按钮', () => {
+    const PSTACK = 'plugin:enso.pstack:poteto';
+    const SWARM = 'plugin:enso.swarm:swarm';
+
+    // 与 pstack 插件 ui.js 相同的判定：只在收到自己的预设 id 时出按钮
+    function renderWithStack(pluginPresetIds: string[]): string {
+      registerPluginSlot({
+        pluginId: 'enso.pstack',
+        slot: 'composer.left',
+        component: (props) =>
+          props.pluginPresetId === PSTACK
+            ? createElement('button', { type: 'button', 'data-pstack': '' })
+            : null,
+      });
+      registerPluginSlot({
+        pluginId: 'enso.swarm',
+        slot: 'composer.left',
+        component: (props) =>
+          props.pluginPresetId === SWARM
+            ? createElement('button', { type: 'button', 'data-swarm': '' })
+            : null,
+      });
+      return renderToStaticMarkup(
+        createElement(PluginComposerSlots, {
+          side: 'left',
+          sessionId: 's1',
+          draft: '',
+          busy: false,
+          pluginPresetIds,
+        })
+      );
+    }
+
+    it('叠加 [pstack, swarm] 时两个插件的按钮都出现', () => {
+      const html = renderWithStack([PSTACK, SWARM]);
+      expect(html).toContain('data-pstack');
+      expect(html).toContain('data-swarm');
+    });
+
+    it('叠加顺序颠倒为 [swarm, pstack] 时两个按钮也都出现', () => {
+      const html = renderWithStack([SWARM, PSTACK]);
+      expect(html).toContain('data-pstack');
+      expect(html).toContain('data-swarm');
+    });
+
+    it('只叠加 pstack 时 pstack 按钮出现、swarm 按钮不出现', () => {
+      const html = renderWithStack([PSTACK]);
+      expect(html).toContain('data-pstack');
+      expect(html).not.toContain('data-swarm');
+    });
+
+    it('不叠加插件预设时两个按钮都不出现', () => {
+      const html = renderWithStack([]);
+      expect(html).not.toContain('data-pstack');
+      expect(html).not.toContain('data-swarm');
+    });
+
+    it('没有自己预设的插件仍收到最后叠加的插件预设 id', () => {
+      registerPluginSlot({
+        pluginId: 'example.other',
+        slot: 'composer.left',
+        component: (props) => createElement('i', { 'data-other': String(props.pluginPresetId) }),
+      });
+      expect(renderWithStack([PSTACK, SWARM])).toContain(`data-other="${SWARM}"`);
+      resetPluginSlots();
+      registerPluginSlot({
+        pluginId: 'example.other',
+        slot: 'composer.left',
+        component: (props) => createElement('i', { 'data-other': String(props.pluginPresetId) }),
+      });
+      expect(renderWithStack([])).toContain('data-other="null"');
+    });
   });
 
   it('没有思考正文挂点时仍渲染原文段落', () => {

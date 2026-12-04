@@ -831,7 +831,7 @@ export function formatBoundedWorkspaceCatalog(
 }
 
 /**
- * 选取 Stage 2 展开全文的 Top N 篇：优先命中本批次新信号的 FTS5 相关篇，再补高引用/最近更新篇。
+ * 选取 Stage 2 展开全文的 Top N 篇：优先命中本批次新信号的检索相关篇，再补高引用/最近更新篇。
  * 这样既保持全量目录 100% 可见，又把 Stage 2 输入 token 严控在低水位。
  */
 function pickFullBodyDocs(

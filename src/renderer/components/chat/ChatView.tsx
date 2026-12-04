@@ -106,10 +106,9 @@ export function ChatView() {
   const coworkerIds = useSessionsStore(
     (state) => state.conversations[chrome?.parentId ?? '']?.coworkerIds
   );
-  const pluginPresetId =
-    presetOverlay(chrome?.presetId, (id) =>
-      presets.find((preset) => preset.id === id)
-    ).pluginPresetIds?.at(-1) ?? null;
+  const pluginPresetIds = presetOverlay(chrome?.presetId, (id) =>
+    presets.find((preset) => preset.id === id)
+  ).pluginPresetIds;
   const memberName = useMemberName(chrome?.displayedParentId ? chrome.agentType : undefined);
   const oauthSnapshot = useOauthCredentialStore((state) => state.snapshot);
   const enabledProviders = useUsableProviders();
@@ -541,7 +540,7 @@ export function ChatView() {
             locked={composerLocked}
             hideBuiltinImageButton={!chrome.displayedParentId}
             focusKey={chrome.id}
-            pluginPresetId={pluginPresetId}
+            pluginPresetIds={pluginPresetIds}
             planMode={planning}
             savePastedText={
               project?.kind === 'ssh'
