@@ -170,7 +170,9 @@
    */
   [data-slot="menu-positioner"],
   [data-slot="menu-popup"],
-  [data-slot="menu-item"] {
+  [data-slot="menu-item"],
+  [data-slot="context-menu-positioner"],
+  [data-slot="context-menu-popup"] {
     -webkit-app-region: no-drag !important;
     pointer-events: auto !important;
   }
@@ -290,6 +292,30 @@ html.bg-image-enabled .shiki {
 
 html.bg-image-enabled .shiki span {
   background-color: transparent !important;
+}
+
+/*
+ * 对话页里被横向裁掉的 Markdown 表格（Markdown.tsx 只在真的溢出时加这个类）：
+ * - 滑块在悬停时显示：全局规则只在滚动中（data-scrolling）或指针压在滑块上才显色，
+ *   宽表格不滚就看不出还能横滚；
+ * - 悬停时吃掉消息列的左右内边距（px-4），把这一列能给的宽度用满，少裁掉几列；
+ * - 只动宽度不动高度：轨道本来就有 8px 命中区并一直占位，悬停只改颜色和 margin。
+ */
+@media (hover: hover) {
+  .enso-table-scroll::-webkit-scrollbar-button {
+    display: none;
+  }
+
+  /* 左右对称外扩：两侧各让出 --table-hover-grow（Markdown.tsx 按消息容器 gutter 收敛），
+     宽度补两份，水平中心保持不变；轨道始终占位，高度不参与变化。 */
+  .enso-table-scroll:hover {
+    width: calc(100% + var(--table-hover-grow, 0px) * 2);
+    margin-inline: calc(var(--table-hover-grow, 0px) * -1);
+  }
+
+  .enso-table-scroll:hover::-webkit-scrollbar-thumb {
+    background-color: color-mix(in oklab, var(--color-foreground) 18%, transparent);
+  }
 }
 
 /* 聊天列铺满：覆盖 CHAT_COL 的阶梯 max-w，两侧只留 padding */
@@ -1120,6 +1146,11 @@ html.bg-image-enabled [data-slot='settings-sub-group'] {
 /*
  * 触屏（远程浏览器的手机/平板；桌面主窗口是精确指针，不命中）：
  * 不回弹、不双击缩放、不出灰色点击高亮和长按系统菜单；消息正文、代码块仍可选中。
+ *
+ * 不回弹只写在 html/body 上。不要给 `*` 加 overscroll-behavior: 只写了
+ * overflow-x 的元素（代码块、markdown 表格这些 `overflow-x: auto`）按规范会让
+ * overflow-y 也算成 auto，于是变成纵向滚动容器；再叠上 contain 就吞掉整页的
+ * 竖滑——手指落在代码块上页面滑不动。链式滚动交回浏览器默认。
  */
 @layer base {
   @media (pointer: coarse) {
@@ -1130,7 +1161,6 @@ html.bg-image-enabled [data-slot='settings-sub-group'] {
     }
 
     * {
-      overscroll-behavior: contain;
       -webkit-tap-highlight-color: transparent;
       -webkit-touch-callout: none;
     }

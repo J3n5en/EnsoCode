@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { providerKeyFor } from '@shared/providers/providerKey';
 import type { McpServerEntry, ModelProvider } from '@shared/types';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { botToAgentType } from './bots/botAgentType';
 import { createModelProbe } from './bots/modelProbe';
 import { McpToolCatalogStore } from './mcpToolCatalog';
@@ -36,6 +36,8 @@ vi.mock('./modelDirectory', () => ({
 }));
 
 import {
+  accountProxiesForWorker,
+  accountProxyFromSettings,
   agentTypeRegistrySnapshot,
   configuredAgentTypes,
   customProvidersForWorker,
@@ -165,6 +167,105 @@ describe('resolveWebSearchConfig', () => {
     // 坏代理整单拒绝，不能静默退回全局代理
     expect(degraded.ok).toBe(false);
     expect(customProvidersForWorker()).toEqual([]);
+  });
+});
+
+describe('订阅条目的独立代理', () => {
+  const keys = new Set(['qoder-cn']);
+  const oauthProvider = (proxy?: unknown): ModelProvider => ({
+    id: 'qoder-cn-entry',
+    name: 'Qoder-CN',
+    // 订阅条目的 api 字段不参与路由（runtime 用 oauthAccountKey），取目录缺省值
+    api: 'openai-completions',
+    baseUrl: 'https://gateway.qoder.com.cn',
+    apiKey: '',
+    enabled: true,
+    oauthAccountKey: 'qoder-cn',
+    models: [],
+    ...(proxy === undefined ? {} : { proxy: proxy as ModelProvider['proxy'] }),
+  });
+
+  beforeEach(() => {
+    directoryMock.snapshot = {
+      revision: 1,
+      generatedAt: 1,
+      providers: [
+        { key: 'qoder-cn', kind: 'oauth', label: 'Qoder-CN', models: [{ id: 'qwen3-max' }] },
+      ],
+    };
+  });
+
+  afterEach(() => {
+    directoryMock.snapshot = { revision: 0, generatedAt: 0, providers: [] };
+  });
+
+  it('spawn 配置与 worker 推送都带上订阅条目的代理', () => {
+    settingsMock.value = {
+      'enso-settings': { version: 99, state: { providers: [oauthProvider({ mode: 'none' })] } },
+    };
+    const selected = resolveModelSelection('qoder-cn-entry', 'qwen3-max', keys);
+    expect(selected.ok).toBe(true);
+    if (selected.ok) {
+      expect(selected.selection.config).toMatchObject({
+        oauthAccountKey: 'qoder-cn',
+        proxy: { mode: 'none' },
+      });
+    }
+    expect(accountProxiesForWorker()).toEqual({ 'qoder-cn': { mode: 'none' } });
+  });
+
+  it('跟随全局不推送代理表；坏代理整单拒绝且不推送', () => {
+    settingsMock.value = {
+      'enso-settings': { version: 99, state: { providers: [oauthProvider()] } },
+    };
+    expect(accountProxiesForWorker()).toEqual({});
+    expect(resolveModelSelection('qoder-cn-entry', 'qwen3-max', keys)).toMatchObject({
+      ok: true,
+    });
+
+    settingsMock.value = {
+      'enso-settings': {
+        version: 99,
+        state: { providers: [oauthProvider({ mode: 'custom', url: 'socks5://h:1' })] },
+      },
+    };
+    expect(resolveModelSelection('qoder-cn-entry', 'qwen3-max', keys)).toEqual({
+      ok: false,
+      error: 'Model provider proxy configuration is invalid.',
+    });
+    expect(accountProxiesForWorker()).toEqual({});
+  });
+
+  it('Main 侧按账号现查设置：只有带合法代理的单账号订阅条目生效', () => {
+    const withProviders = (providers: unknown[]) => {
+      settingsMock.value = { 'enso-settings': { version: 99, state: { providers } } };
+    };
+    const custom = { mode: 'custom', url: 'http://127.0.0.1:7890' };
+
+    withProviders([oauthProvider(custom)]);
+    expect(accountProxyFromSettings('qoder-cn')).toEqual(custom);
+    expect(accountProxyFromSettings('qoder-cn#2')).toBeUndefined();
+
+    // 改成直连后立刻按新设置生效
+    withProviders([oauthProvider({ mode: 'none' })]);
+    expect(accountProxyFromSettings('qoder-cn')).toEqual({ mode: 'none' });
+
+    // 旧配置（没有代理字段）跟随全局
+    withProviders([oauthProvider()]);
+    expect(accountProxyFromSettings('qoder-cn')).toBeUndefined();
+
+    // 坏代理不降级成别的出口
+    withProviders([oauthProvider({ mode: 'custom', url: 'socks5://h:1' })]);
+    expect(accountProxyFromSettings('qoder-cn')).toBeUndefined();
+
+    // 顺序池条目走自己的账号路由
+    withProviders([{ ...oauthProvider(custom), oauthAccountPool: { accountKeys: ['qoder-cn'] } }]);
+    expect(accountProxyFromSettings('qoder-cn')).toBeUndefined();
+
+    // API Key 条目即使 id 与账号 key 同名也不参与
+    const { oauthAccountKey: _key, ...apiKeyEntry } = oauthProvider(custom);
+    withProviders([{ ...apiKeyEntry, id: 'qoder-cn', apiKey: 'sk-test' }]);
+    expect(accountProxyFromSettings('qoder-cn')).toBeUndefined();
   });
 });
 
@@ -770,7 +871,11 @@ describe('agentHost 成员 agent type', () => {
         systemPrompt: 'you review',
         tools: 'readonly',
         allowModelOverride: false,
-        skillPaths: ['/plugins/example.demo/skills/review'],
+        // 插件声明的 skill 在前，随后是生效中的内置 skill（electron 桩的 userData）
+        skillPaths: [
+          '/plugins/example.demo/skills/review',
+          path.join('/tmp/enso-code-test/userData', 'builtin-skills', 'enso-config'),
+        ],
       });
       expect(
         configuredAgentTypes(new Set(), false, []).some((entry) => entry.name === 'demo:reviewer')
@@ -977,6 +1082,25 @@ describe('resolveAgentTypeSpawnConfig 类型级推理预设', () => {
     if (!resolved.ok) return;
     expect(resolved.config).not.toHaveProperty('reasoning');
     expect(resolved.config).not.toHaveProperty('thinkingLevel');
+  });
+
+  it('自定义只读类型重名 browser 时仍是只读档，只有内置 browser 才拿浏览器档', () => {
+    setTypeSettings({ name: 'browser' });
+    const parent = resolveModelSelection('p1', 'strong', new Set());
+    if (!parent.ok) throw new Error(parent.error);
+    // worker 按 typeKey 装配：custom 类型落只读档（文件只读 + 联网），proof 必须与之一致
+    const custom = resolveAgentTypeSpawnConfig(`custom:${TYPE_ID}`, parent.selection, new Set());
+    expect(custom.ok).toBe(true);
+    if (!custom.ok) return;
+    expect(custom.expectedToolIds).toEqual(expect.arrayContaining(['read', 'grep', 'web_fetch']));
+    expect(custom.expectedToolIds).not.toContain('browser_navigate');
+
+    setTypeSettings({});
+    const builtin = resolveAgentTypeSpawnConfig('builtin:browser', parent.selection, new Set());
+    expect(builtin.ok).toBe(true);
+    if (!builtin.ok) return;
+    expect(builtin.expectedToolIds).toContain('browser_navigate');
+    expect(builtin.expectedToolIds).not.toContain('read');
   });
 
   it('follow 不绑模型，类型级思考档仍下发，模型用父会话的', () => {

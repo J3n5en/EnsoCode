@@ -6,8 +6,10 @@ import {
   ContextMenuTrigger,
 } from '@/components/ui/context-menu';
 import { addToast } from '@/components/ui/toast';
+import { useImageZoom } from '@/hooks/useImageZoom';
 import { useOverlayGuard } from '@/hooks/useOverlayGuard';
 import { useI18n } from '@/i18n';
+import { MIN_ZOOM, zoomTransform } from '@/lib/imageZoom';
 import { cn } from '@/lib/utils';
 import { Z_INDEX } from '@/lib/z-index';
 
@@ -47,6 +49,36 @@ async function copyImageToClipboard(src: string): Promise<void> {
     png = await canvas.convertToBlob({ type: 'image/png' });
   }
   await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+}
+
+/** 全屏预览层：捏合/滚轮缩放、放大后拖动平移，单击或 Esc 关闭 */
+function ImageLightbox({ src, onClose }: { src: string; onClose: () => void }) {
+  const { viewportRef, imageRef, view } = useImageZoom(onClose);
+  return (
+    <div
+      ref={viewportRef}
+      role="dialog"
+      aria-modal="true"
+      data-enso="image-lightbox"
+      data-zoom={view.zoom}
+      className={cn(
+        'fixed inset-0 flex touch-none select-none items-center justify-center bg-black/75',
+        view.zoom > MIN_ZOOM ? 'cursor-grab' : 'cursor-zoom-out'
+      )}
+      style={{ zIndex: Z_INDEX.NESTED_MODAL_BACKDROP }}
+      data-enso-float=""
+    >
+      <img
+        ref={imageRef}
+        src={src}
+        alt=""
+        draggable={false}
+        data-enso="image-lightbox-image"
+        className="max-h-[92vh] max-w-[92vw] rounded-lg object-contain"
+        style={{ transform: zoomTransform(view) }}
+      />
+    </div>
+  );
 }
 
 /** 消息里的图片：点击全屏预览，点遮罩或 Esc 关闭；右键复制图片 */
@@ -115,19 +147,7 @@ export function ZoomableImage({
           </ContextMenuItem>
         </ContextMenuPopup>
       </ContextMenu>
-      {open && (
-        <button
-          type="button"
-          onClick={() => setOpen(false)}
-          className={cn(
-            'fixed inset-0 flex cursor-zoom-out items-center justify-center bg-black/75'
-          )}
-          style={{ zIndex: Z_INDEX.NESTED_MODAL_BACKDROP }}
-          data-enso-float=""
-        >
-          <img src={src} alt="" className="max-h-[92vh] max-w-[92vw] rounded-lg object-contain" />
-        </button>
-      )}
+      {open && <ImageLightbox src={src} onClose={() => setOpen(false)} />}
     </>
   );
 }

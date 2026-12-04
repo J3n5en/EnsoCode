@@ -51,3 +51,17 @@ resources/rtk/*/rtk.tmp-*
 # 本地开发用插件（不入库）
 local-plugins/
 *.tsbuildinfo
+
+# 秘书通知质量检查：真实样本、标注表、账本与成绩单只落 userData/secretary-audit，防误提交
+secretary-audit/
+*turns.jsonl
+spend.jsonl
+labels.jsonl
+rule-audit.jsonl
+judge-*.jsonl
+calibration.json
+scorecard.json
+scorecard.md
+
+# 本地私有 Memory 评测集（不入库）
+eval/memory/local/

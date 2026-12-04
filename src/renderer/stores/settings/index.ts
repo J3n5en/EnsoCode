@@ -99,6 +99,7 @@ import {
   oauthCredentialContext,
   useOauthCredentialStore,
 } from '@/stores/oauthCredentials';
+import { writeAutoCollapseFirstPaint } from '@/stores/turnCollapse';
 import {
   DEFAULT_ACTIVE_RETENTION_MINUTES,
   DEFAULT_HEADER_RECENT_MINUTES,
@@ -246,7 +247,7 @@ const initialState = {
   memoryDecayMaxImportance: DEFAULT_FORGETTING_SETTINGS.maxImportance,
   memoryDecayIntervalDays: DEFAULT_FORGETTING_SETTINGS.intervalDays,
   // 派发时注入相关记忆：缺省开；关掉后秘书派活不再检索记忆库
-  memoryDispatchRecallEnabled: true,
+  memoryDispatchRecallEnabled: false,
   botModeEnabled: false,
   scratchSessionsEnabled: false,
   dropShelfEnabled: false,
@@ -314,11 +315,13 @@ const initialState = {
   defaultModel: null,
   defaultModelFollowLast: false,
   titleSummaryEnabled: false,
+  toolBatchLabelEnabled: false,
   titleSummaryModel: null as import('@shared/defaultModel').DefaultModelRef | null,
   gitCommitModel: null as import('@shared/defaultModel').DefaultModelRef | null,
   gitCommitPromptCustomized: false,
   imageGenerationModel: null as import('@shared/defaultModel').DefaultModelRef | null,
   memoryDistillModel: null as import('@shared/defaultModel').DefaultModelRef | null,
+  memoryDistillReasoning: null as import('@shared/types/agent').ThinkingLevel | 'off' | null,
   memoryChatModel: 'remote',
   memoryLanguage: 'en',
   approvalReviewer: null as import('@shared/defaultModel').DefaultModelRef | null,
@@ -328,6 +331,7 @@ const initialState = {
   defaultReasoningEnabled: true,
   defaultThinkingLevel: 'medium' as import('@shared/types/agent').ThinkingLevel,
   skills: [] as import('@shared/types').SkillEntry[],
+  disabledBuiltinSkills: [] as string[],
   mcpServers: [] as import('@shared/types').McpServerEntry[],
   instructions: [] as import('@shared/types').InstructionEntry[],
   presets: [] as import('@shared/types').Preset[],
@@ -547,7 +551,11 @@ export const useSettingsStore = create<SettingsState>()(
       setCompactReadOnlyTools: (compactReadOnlyTools) => set({ compactReadOnlyTools }),
       setExpandLiveEdits: (expandLiveEdits) => set({ expandLiveEdits }),
       setExpandLiveReasoning: (expandLiveReasoning) => set({ expandLiveReasoning }),
-      setAutoCollapseTurns: (autoCollapseTurns) => set({ autoCollapseTurns }),
+      setAutoCollapseTurns: (autoCollapseTurns) => {
+        // 同步镜像给时间线首帧用：settings 重新水合要等 IPC，轮次不能先展开再收起
+        writeAutoCollapseFirstPaint(autoCollapseTurns);
+        set({ autoCollapseTurns });
+      },
       setQuoteSelectionButton: (quoteSelectionButton) => set({ quoteSelectionButton }),
       setLearnButtonEnabled: (learnButtonEnabled) => set({ learnButtonEnabled }),
       setComposerToolbar: (value) => set({ composerToolbar: normalizeComposerToolbar(value) }),
@@ -689,12 +697,14 @@ export const useSettingsStore = create<SettingsState>()(
       setDefaultThinkingLevel: (defaultThinkingLevel) => set({ defaultThinkingLevel }),
 
       setTitleSummaryEnabled: (titleSummaryEnabled) => set({ titleSummaryEnabled }),
+      setToolBatchLabelEnabled: (toolBatchLabelEnabled) => set({ toolBatchLabelEnabled }),
       setTitleSummaryModel: (titleSummaryModel) => set({ titleSummaryModel }),
       setGitCommitModel: (gitCommitModel) => set({ gitCommitModel }),
       setGitCommitPromptCustomized: (gitCommitPromptCustomized) =>
         set({ gitCommitPromptCustomized }),
       setImageGenerationModel: (imageGenerationModel) => set({ imageGenerationModel }),
       setMemoryDistillModel: (memoryDistillModel) => set({ memoryDistillModel }),
+      setMemoryDistillReasoning: (memoryDistillReasoning) => set({ memoryDistillReasoning }),
       setMemoryChatModel: (memoryChatModel) => set({ memoryChatModel }),
       setMemoryLanguage: (memoryLanguage) => set({ memoryLanguage }),
       setApprovalReviewer: (approvalReviewer) => set({ approvalReviewer }),
@@ -806,6 +816,13 @@ export const useSettingsStore = create<SettingsState>()(
       },
 
       removeSkill: (id) => set((state) => ({ skills: state.skills.filter((s) => s.id !== id) })),
+
+      toggleBuiltinSkill: (id, enabled) =>
+        set((state) => ({
+          disabledBuiltinSkills: enabled
+            ? state.disabledBuiltinSkills.filter((entry) => entry !== id)
+            : [...new Set([...state.disabledBuiltinSkills, id])],
+        })),
 
       // 按启动命令或 URL 去重
       addMcpServers: (servers) => {
@@ -1288,6 +1305,8 @@ export const useSettingsStore = create<SettingsState>()(
         if (!error) openPersistWriteGate('enso-settings');
         const s = state ?? useSettingsStore.getState();
         applySettings(s);
+        // 磁盘上的折叠开关同步进首帧镜像：下次冷启动首帧就能按它收起历史轮次
+        if (!error) writeAutoCollapseFirstPaint(s.autoCollapseTurns);
         const fileOpenRules = normalizeFileOpenRules(s.fileOpenRules);
         if (JSON.stringify(fileOpenRules) !== JSON.stringify(s.fileOpenRules)) {
           useSettingsStore.setState({ fileOpenRules });

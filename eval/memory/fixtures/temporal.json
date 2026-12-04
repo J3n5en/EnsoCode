@@ -1,0 +1,1403 @@
+{
+  "version": 1,
+  "name": "memory-v2-relative-time-v1",
+  "referenceNowIso": "2026-12-04T12:00:00.000Z",
+  "corpus": [
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/weekly-sync/sync-01.md",
+      "title": "周会纪要：接口限流灰度",
+      "abstract": "周三例会纪要，主要讨论接口限流灰度。",
+      "keywords": ["周会", "纪要", "weekly sync", "接口限流灰度"],
+      "body": "周三例会纪要。本次主要讨论：接口限流灰度。会上确认了负责人和截止时间，待办在下周例会同步进展。",
+      "source": "observed",
+      "ageDays": 121
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/weekly-sync/sync-02.md",
+      "title": "周会纪要：发版冻结窗口",
+      "abstract": "周三例会纪要，主要讨论发版冻结窗口。",
+      "keywords": ["周会", "纪要", "weekly sync", "发版冻结窗口"],
+      "body": "周三例会纪要。本次主要讨论：发版冻结窗口。会上确认了负责人和截止时间，待办在下周例会同步进展。",
+      "source": "observed",
+      "ageDays": 114
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/weekly-sync/sync-03.md",
+      "title": "周会纪要：压测排期",
+      "abstract": "周三例会纪要，主要讨论压测排期。",
+      "keywords": ["周会", "纪要", "weekly sync", "压测排期"],
+      "body": "周三例会纪要。本次主要讨论：压测排期。会上确认了负责人和截止时间，待办在下周例会同步进展。",
+      "source": "observed",
+      "ageDays": 107
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/weekly-sync/sync-04.md",
+      "title": "周会纪要：OKR 对齐",
+      "abstract": "周三例会纪要，主要讨论OKR 对齐。",
+      "keywords": ["周会", "纪要", "weekly sync", "OKR 对齐"],
+      "body": "周三例会纪要。本次主要讨论：OKR 对齐。会上确认了负责人和截止时间，待办在下周例会同步进展。",
+      "source": "observed",
+      "ageDays": 100
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/weekly-sync/sync-05.md",
+      "title": "周会纪要：on-call 轮值调整",
+      "abstract": "周三例会纪要，主要讨论on-call 轮值调整。",
+      "keywords": ["周会", "纪要", "weekly sync", "on-call 轮值调整"],
+      "body": "周三例会纪要。本次主要讨论：on-call 轮值调整。会上确认了负责人和截止时间，待办在下周例会同步进展。",
+      "source": "observed",
+      "ageDays": 93
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/weekly-sync/sync-06.md",
+      "title": "周会纪要：数据库迁移进度",
+      "abstract": "周三例会纪要，主要讨论数据库迁移进度。",
+      "keywords": ["周会", "纪要", "weekly sync", "数据库迁移进度"],
+      "body": "周三例会纪要。本次主要讨论：数据库迁移进度。会上确认了负责人和截止时间，待办在下周例会同步进展。",
+      "source": "observed",
+      "ageDays": 86
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/weekly-sync/sync-07.md",
+      "title": "周会纪要：缓存层 TTL",
+      "abstract": "周三例会纪要，主要讨论缓存层 TTL。",
+      "keywords": ["周会", "纪要", "weekly sync", "缓存层 TTL"],
+      "body": "周三例会纪要。本次主要讨论：缓存层 TTL。会上确认了负责人和截止时间，待办在下周例会同步进展。",
+      "source": "observed",
+      "ageDays": 79
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/weekly-sync/sync-08.md",
+      "title": "周会纪要：日志采样率",
+      "abstract": "周三例会纪要，主要讨论日志采样率。",
+      "keywords": ["周会", "纪要", "weekly sync", "日志采样率"],
+      "body": "周三例会纪要。本次主要讨论：日志采样率。会上确认了负责人和截止时间，待办在下周例会同步进展。",
+      "source": "observed",
+      "ageDays": 72
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/weekly-sync/sync-09.md",
+      "title": "周会纪要：前端包体积",
+      "abstract": "周三例会纪要，主要讨论前端包体积。",
+      "keywords": ["周会", "纪要", "weekly sync", "前端包体积"],
+      "body": "周三例会纪要。本次主要讨论：前端包体积。会上确认了负责人和截止时间，待办在下周例会同步进展。",
+      "source": "observed",
+      "ageDays": 65
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/weekly-sync/sync-10.md",
+      "title": "周会纪要：CI 超时治理",
+      "abstract": "周三例会纪要，主要讨论CI 超时治理。",
+      "keywords": ["周会", "纪要", "weekly sync", "CI 超时治理"],
+      "body": "周三例会纪要。本次主要讨论：CI 超时治理。会上确认了负责人和截止时间，待办在下周例会同步进展。",
+      "source": "observed",
+      "ageDays": 58
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/weekly-sync/sync-11.md",
+      "title": "周会纪要：灰度开关清理",
+      "abstract": "周三例会纪要，主要讨论灰度开关清理。",
+      "keywords": ["周会", "纪要", "weekly sync", "灰度开关清理"],
+      "body": "周三例会纪要。本次主要讨论：灰度开关清理。会上确认了负责人和截止时间，待办在下周例会同步进展。",
+      "source": "observed",
+      "ageDays": 51
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/weekly-sync/sync-12.md",
+      "title": "周会纪要：告警降噪",
+      "abstract": "周三例会纪要，主要讨论告警降噪。",
+      "keywords": ["周会", "纪要", "weekly sync", "告警降噪"],
+      "body": "周三例会纪要。本次主要讨论：告警降噪。会上确认了负责人和截止时间，待办在下周例会同步进展。",
+      "source": "observed",
+      "ageDays": 44
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/weekly-sync/sync-13.md",
+      "title": "周会纪要：容量规划",
+      "abstract": "周三例会纪要，主要讨论容量规划。",
+      "keywords": ["周会", "纪要", "weekly sync", "容量规划"],
+      "body": "周三例会纪要。本次主要讨论：容量规划。会上确认了负责人和截止时间，待办在下周例会同步进展。",
+      "source": "observed",
+      "ageDays": 37
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/weekly-sync/sync-14.md",
+      "title": "周会纪要：依赖升级",
+      "abstract": "周三例会纪要，主要讨论依赖升级。",
+      "keywords": ["周会", "纪要", "weekly sync", "依赖升级"],
+      "body": "周三例会纪要。本次主要讨论：依赖升级。会上确认了负责人和截止时间，待办在下周例会同步进展。",
+      "source": "observed",
+      "ageDays": 30
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/weekly-sync/sync-15.md",
+      "title": "周会纪要：安全扫描",
+      "abstract": "周三例会纪要，主要讨论安全扫描。",
+      "keywords": ["周会", "纪要", "weekly sync", "安全扫描"],
+      "body": "周三例会纪要。本次主要讨论：安全扫描。会上确认了负责人和截止时间，待办在下周例会同步进展。",
+      "source": "observed",
+      "ageDays": 23
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/weekly-sync/sync-16.md",
+      "title": "周会纪要：文档整理",
+      "abstract": "周三例会纪要，主要讨论文档整理。",
+      "keywords": ["周会", "纪要", "weekly sync", "文档整理"],
+      "body": "周三例会纪要。本次主要讨论：文档整理。会上确认了负责人和截止时间，待办在下周例会同步进展。",
+      "source": "observed",
+      "ageDays": 16
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/weekly-sync/sync-17.md",
+      "title": "周会纪要：新人入职",
+      "abstract": "周三例会纪要，主要讨论新人入职。",
+      "keywords": ["周会", "纪要", "weekly sync", "新人入职"],
+      "body": "周三例会纪要。本次主要讨论：新人入职。会上确认了负责人和截止时间，待办在下周例会同步进展。",
+      "source": "observed",
+      "ageDays": 9
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/weekly-sync/sync-18.md",
+      "title": "周会纪要：年终复盘准备",
+      "abstract": "周三例会纪要，主要讨论年终复盘准备。",
+      "keywords": ["周会", "纪要", "weekly sync", "年终复盘准备"],
+      "body": "周三例会纪要。本次主要讨论：年终复盘准备。会上确认了负责人和截止时间，待办在下周例会同步进展。",
+      "source": "observed",
+      "ageDays": 2
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-01.md",
+      "title": "日报 Standup notes: gateway retry budget",
+      "abstract": "Daily standup 日报, focus on gateway retry budget.",
+      "keywords": ["日报", "standup", "daily", "gateway retry budget"],
+      "body": "Daily standup 日报. Yesterday: progress on gateway retry budget. Today: continue gateway retry budget. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 32
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-02.md",
+      "title": "日报 Standup notes: flaky e2e suite",
+      "abstract": "Daily standup 日报, focus on flaky e2e suite.",
+      "keywords": ["日报", "standup", "daily", "flaky e2e suite"],
+      "body": "Daily standup 日报. Yesterday: progress on flaky e2e suite. Today: continue flaky e2e suite. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 31
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-03.md",
+      "title": "日报 Standup notes: schema migration dry run",
+      "abstract": "Daily standup 日报, focus on schema migration dry run.",
+      "keywords": ["日报", "standup", "daily", "schema migration dry run"],
+      "body": "Daily standup 日报. Yesterday: progress on schema migration dry run. Today: continue schema migration dry run. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 30
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-04.md",
+      "title": "日报 Standup notes: alert routing",
+      "abstract": "Daily standup 日报, focus on alert routing.",
+      "keywords": ["日报", "standup", "daily", "alert routing"],
+      "body": "Daily standup 日报. Yesterday: progress on alert routing. Today: continue alert routing. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 29
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-05.md",
+      "title": "日报 Standup notes: bundle size audit",
+      "abstract": "Daily standup 日报, focus on bundle size audit.",
+      "keywords": ["日报", "standup", "daily", "bundle size audit"],
+      "body": "Daily standup 日报. Yesterday: progress on bundle size audit. Today: continue bundle size audit. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 28
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-06.md",
+      "title": "日报 Standup notes: queue consumer lag",
+      "abstract": "Daily standup 日报, focus on queue consumer lag.",
+      "keywords": ["日报", "standup", "daily", "queue consumer lag"],
+      "body": "Daily standup 日报. Yesterday: progress on queue consumer lag. Today: continue queue consumer lag. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 25
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-07.md",
+      "title": "日报 Standup notes: feature flag cleanup",
+      "abstract": "Daily standup 日报, focus on feature flag cleanup.",
+      "keywords": ["日报", "standup", "daily", "feature flag cleanup"],
+      "body": "Daily standup 日报. Yesterday: progress on feature flag cleanup. Today: continue feature flag cleanup. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 24
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-08.md",
+      "title": "日报 Standup notes: release checklist",
+      "abstract": "Daily standup 日报, focus on release checklist.",
+      "keywords": ["日报", "standup", "daily", "release checklist"],
+      "body": "Daily standup 日报. Yesterday: progress on release checklist. Today: continue release checklist. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 23
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-09.md",
+      "title": "日报 Standup notes: cache warmup job",
+      "abstract": "Daily standup 日报, focus on cache warmup job.",
+      "keywords": ["日报", "standup", "daily", "cache warmup job"],
+      "body": "Daily standup 日报. Yesterday: progress on cache warmup job. Today: continue cache warmup job. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 22
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-10.md",
+      "title": "日报 Standup notes: on-call runbook",
+      "abstract": "Daily standup 日报, focus on on-call runbook.",
+      "keywords": ["日报", "standup", "daily", "on-call runbook"],
+      "body": "Daily standup 日报. Yesterday: progress on on-call runbook. Today: continue on-call runbook. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 21
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-11.md",
+      "title": "日报 Standup notes: log sampling",
+      "abstract": "Daily standup 日报, focus on log sampling.",
+      "keywords": ["日报", "standup", "daily", "log sampling"],
+      "body": "Daily standup 日报. Yesterday: progress on log sampling. Today: continue log sampling. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 18
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-12.md",
+      "title": "日报 Standup notes: rate limiter metrics",
+      "abstract": "Daily standup 日报, focus on rate limiter metrics.",
+      "keywords": ["日报", "standup", "daily", "rate limiter metrics"],
+      "body": "Daily standup 日报. Yesterday: progress on rate limiter metrics. Today: continue rate limiter metrics. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 17
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-13.md",
+      "title": "日报 Standup notes: payment callback timeout",
+      "abstract": "Daily standup 日报, focus on payment callback timeout.",
+      "keywords": ["日报", "standup", "daily", "payment callback timeout"],
+      "body": "Daily standup 日报. Yesterday: progress on payment callback timeout. Today: continue payment callback timeout. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 16
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-14.md",
+      "title": "日报 Standup notes: canary dashboard",
+      "abstract": "Daily standup 日报, focus on canary dashboard.",
+      "keywords": ["日报", "standup", "daily", "canary dashboard"],
+      "body": "Daily standup 日报. Yesterday: progress on canary dashboard. Today: continue canary dashboard. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 15
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-15.md",
+      "title": "日报 Standup notes: dependency bump",
+      "abstract": "Daily standup 日报, focus on dependency bump.",
+      "keywords": ["日报", "standup", "daily", "dependency bump"],
+      "body": "Daily standup 日报. Yesterday: progress on dependency bump. Today: continue dependency bump. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 14
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-16.md",
+      "title": "日报 Standup notes: load test prep",
+      "abstract": "Daily standup 日报, focus on load test prep.",
+      "keywords": ["日报", "standup", "daily", "load test prep"],
+      "body": "Daily standup 日报. Yesterday: progress on load test prep. Today: continue load test prep. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 11
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-17.md",
+      "title": "日报 Standup notes: db index review",
+      "abstract": "Daily standup 日报, focus on db index review.",
+      "keywords": ["日报", "standup", "daily", "db index review"],
+      "body": "Daily standup 日报. Yesterday: progress on db index review. Today: continue db index review. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 10
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-18.md",
+      "title": "日报 Standup notes: incident follow-ups",
+      "abstract": "Daily standup 日报, focus on incident follow-ups.",
+      "keywords": ["日报", "standup", "daily", "incident follow-ups"],
+      "body": "Daily standup 日报. Yesterday: progress on incident follow-ups. Today: continue incident follow-ups. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 9
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-19.md",
+      "title": "日报 Standup notes: docs cleanup",
+      "abstract": "Daily standup 日报, focus on docs cleanup.",
+      "keywords": ["日报", "standup", "daily", "docs cleanup"],
+      "body": "Daily standup 日报. Yesterday: progress on docs cleanup. Today: continue docs cleanup. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 8
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-20.md",
+      "title": "日报 Standup notes: perf budget",
+      "abstract": "Daily standup 日报, focus on perf budget.",
+      "keywords": ["日报", "standup", "daily", "perf budget"],
+      "body": "Daily standup 日报. Yesterday: progress on perf budget. Today: continue perf budget. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 7
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-21.md",
+      "title": "日报 Standup notes: access review",
+      "abstract": "Daily standup 日报, focus on access review.",
+      "keywords": ["日报", "standup", "daily", "access review"],
+      "body": "Daily standup 日报. Yesterday: progress on access review. Today: continue access review. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 4
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-22.md",
+      "title": "日报 Standup notes: retry storm guard",
+      "abstract": "Daily standup 日报, focus on retry storm guard.",
+      "keywords": ["日报", "standup", "daily", "retry storm guard"],
+      "body": "Daily standup 日报. Yesterday: progress on retry storm guard. Today: continue retry storm guard. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 3
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-23.md",
+      "title": "日报 Standup notes: build cache",
+      "abstract": "Daily standup 日报, focus on build cache.",
+      "keywords": ["日报", "standup", "daily", "build cache"],
+      "body": "Daily standup 日报. Yesterday: progress on build cache. Today: continue build cache. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 2
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-24.md",
+      "title": "日报 Standup notes: error budget",
+      "abstract": "Daily standup 日报, focus on error budget.",
+      "keywords": ["日报", "standup", "daily", "error budget"],
+      "body": "Daily standup 日报. Yesterday: progress on error budget. Today: continue error budget. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 1
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/standup/standup-25.md",
+      "title": "日报 Standup notes: sprint wrap-up",
+      "abstract": "Daily standup 日报, focus on sprint wrap-up.",
+      "keywords": ["日报", "standup", "daily", "sprint wrap-up"],
+      "body": "Daily standup 日报. Yesterday: progress on sprint wrap-up. Today: continue sprint wrap-up. Blockers: none reported.",
+      "source": "observed",
+      "ageDays": 0
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/releases/release-v3.1.md",
+      "title": "发版记录 v3.1 release notes",
+      "abstract": "发版记录：v3.1 上线内容与回滚预案。",
+      "keywords": ["发版记录", "release notes", "v3.1"],
+      "body": "发版记录 v3.1。Release notes: 本次上线包含若干修复与小功能，按灰度 10% → 50% → 100% 推进，附回滚预案。",
+      "source": "observed",
+      "ageDays": 213
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/releases/release-v3.2.md",
+      "title": "发版记录 v3.2 release notes",
+      "abstract": "发版记录：v3.2 上线内容与回滚预案。",
+      "keywords": ["发版记录", "release notes", "v3.2"],
+      "body": "发版记录 v3.2。Release notes: 本次上线包含若干修复与小功能，按灰度 10% → 50% → 100% 推进，附回滚预案。",
+      "source": "observed",
+      "ageDays": 199
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/releases/release-v3.3.md",
+      "title": "发版记录 v3.3 release notes",
+      "abstract": "发版记录：v3.3 上线内容与回滚预案。",
+      "keywords": ["发版记录", "release notes", "v3.3"],
+      "body": "发版记录 v3.3。Release notes: 本次上线包含若干修复与小功能，按灰度 10% → 50% → 100% 推进，附回滚预案。",
+      "source": "observed",
+      "ageDays": 185
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/releases/release-v3.4.md",
+      "title": "发版记录 v3.4 release notes",
+      "abstract": "发版记录：v3.4 上线内容与回滚预案。",
+      "keywords": ["发版记录", "release notes", "v3.4"],
+      "body": "发版记录 v3.4。Release notes: 本次上线包含若干修复与小功能，按灰度 10% → 50% → 100% 推进，附回滚预案。",
+      "source": "observed",
+      "ageDays": 171
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/releases/release-v3.5.md",
+      "title": "发版记录 v3.5 release notes",
+      "abstract": "发版记录：v3.5 上线内容与回滚预案。",
+      "keywords": ["发版记录", "release notes", "v3.5"],
+      "body": "发版记录 v3.5。Release notes: 本次上线包含若干修复与小功能，按灰度 10% → 50% → 100% 推进，附回滚预案。",
+      "source": "observed",
+      "ageDays": 157
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/releases/release-v3.6.md",
+      "title": "发版记录 v3.6 release notes",
+      "abstract": "发版记录：v3.6 上线内容与回滚预案。",
+      "keywords": ["发版记录", "release notes", "v3.6"],
+      "body": "发版记录 v3.6。Release notes: 本次上线包含若干修复与小功能，按灰度 10% → 50% → 100% 推进，附回滚预案。",
+      "source": "observed",
+      "ageDays": 143
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/releases/release-v3.7.md",
+      "title": "发版记录 v3.7 release notes",
+      "abstract": "发版记录：v3.7 上线内容与回滚预案。",
+      "keywords": ["发版记录", "release notes", "v3.7"],
+      "body": "发版记录 v3.7。Release notes: 本次上线包含若干修复与小功能，按灰度 10% → 50% → 100% 推进，附回滚预案。",
+      "source": "observed",
+      "ageDays": 129
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/releases/release-v3.8.md",
+      "title": "发版记录 v3.8 release notes",
+      "abstract": "发版记录：v3.8 上线内容与回滚预案。",
+      "keywords": ["发版记录", "release notes", "v3.8"],
+      "body": "发版记录 v3.8。Release notes: 本次上线包含若干修复与小功能，按灰度 10% → 50% → 100% 推进，附回滚预案。",
+      "source": "observed",
+      "ageDays": 115
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/releases/release-v3.9.md",
+      "title": "发版记录 v3.9 release notes",
+      "abstract": "发版记录：v3.9 上线内容与回滚预案。",
+      "keywords": ["发版记录", "release notes", "v3.9"],
+      "body": "发版记录 v3.9。Release notes: 本次上线包含若干修复与小功能，按灰度 10% → 50% → 100% 推进，附回滚预案。",
+      "source": "observed",
+      "ageDays": 101
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/releases/release-v3.10.md",
+      "title": "发版记录 v3.10 release notes",
+      "abstract": "发版记录：v3.10 上线内容与回滚预案。",
+      "keywords": ["发版记录", "release notes", "v3.10"],
+      "body": "发版记录 v3.10。Release notes: 本次上线包含若干修复与小功能，按灰度 10% → 50% → 100% 推进，附回滚预案。",
+      "source": "observed",
+      "ageDays": 87
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/releases/release-v3.11.md",
+      "title": "发版记录 v3.11 release notes",
+      "abstract": "发版记录：v3.11 上线内容与回滚预案。",
+      "keywords": ["发版记录", "release notes", "v3.11"],
+      "body": "发版记录 v3.11。Release notes: 本次上线包含若干修复与小功能，按灰度 10% → 50% → 100% 推进，附回滚预案。",
+      "source": "observed",
+      "ageDays": 73
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/releases/release-v3.12.md",
+      "title": "发版记录 v3.12 release notes",
+      "abstract": "发版记录：v3.12 上线内容与回滚预案。",
+      "keywords": ["发版记录", "release notes", "v3.12"],
+      "body": "发版记录 v3.12。Release notes: 本次上线包含若干修复与小功能，按灰度 10% → 50% → 100% 推进，附回滚预案。",
+      "source": "observed",
+      "ageDays": 59
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/releases/release-v3.13.md",
+      "title": "发版记录 v3.13 release notes",
+      "abstract": "发版记录：v3.13 上线内容与回滚预案。",
+      "keywords": ["发版记录", "release notes", "v3.13"],
+      "body": "发版记录 v3.13。Release notes: 本次上线包含若干修复与小功能，按灰度 10% → 50% → 100% 推进，附回滚预案。",
+      "source": "observed",
+      "ageDays": 45
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/releases/release-v3.14.md",
+      "title": "发版记录 v3.14 release notes",
+      "abstract": "发版记录：v3.14 上线内容与回滚预案。",
+      "keywords": ["发版记录", "release notes", "v3.14"],
+      "body": "发版记录 v3.14。Release notes: 本次上线包含若干修复与小功能，按灰度 10% → 50% → 100% 推进，附回滚预案。",
+      "source": "observed",
+      "ageDays": 31
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/releases/release-v3.15.md",
+      "title": "发版记录 v3.15 release notes",
+      "abstract": "发版记录：v3.15 上线内容与回滚预案。",
+      "keywords": ["发版记录", "release notes", "v3.15"],
+      "body": "发版记录 v3.15。Release notes: 本次上线包含若干修复与小功能，按灰度 10% → 50% → 100% 推进，附回滚预案。",
+      "source": "observed",
+      "ageDays": 17
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/releases/release-v3.16.md",
+      "title": "发版记录 v3.16 release notes",
+      "abstract": "发版记录：v3.16 上线内容与回滚预案。",
+      "keywords": ["发版记录", "release notes", "v3.16"],
+      "body": "发版记录 v3.16。Release notes: 本次上线包含若干修复与小功能，按灰度 10% → 50% → 100% 推进，附回滚预案。",
+      "source": "observed",
+      "ageDays": 3
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/load-test/report-2025-05.md",
+      "title": "月度压测报告 5 月",
+      "abstract": "月度例行全链路压测报告。",
+      "keywords": ["压测报告", "load test"],
+      "body": "月度全链路压测报告。峰值 QPS、错误率与扩容建议见正文。",
+      "source": "observed",
+      "ageDays": 571
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/load-test/report-2025-06.md",
+      "title": "618 大促压测报告",
+      "abstract": "618 大促前的全链路压测报告。",
+      "keywords": ["压测报告", "load test", "618 大促"],
+      "body": "618 大促全链路压测报告（活动前一天开压，次日整理）。峰值 QPS、错误率与扩容建议见正文。",
+      "source": "observed",
+      "ageDays": 540
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/load-test/report-2025-07.md",
+      "title": "月度压测报告 7 月",
+      "abstract": "月度例行全链路压测报告。",
+      "keywords": ["压测报告", "load test"],
+      "body": "月度全链路压测报告。峰值 QPS、错误率与扩容建议见正文。",
+      "source": "observed",
+      "ageDays": 510
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/load-test/report-2025-08.md",
+      "title": "月度压测报告 8 月",
+      "abstract": "月度例行全链路压测报告。",
+      "keywords": ["压测报告", "load test"],
+      "body": "月度全链路压测报告。峰值 QPS、错误率与扩容建议见正文。",
+      "source": "observed",
+      "ageDays": 479
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/load-test/report-2025-09.md",
+      "title": "月度压测报告 9 月",
+      "abstract": "月度例行全链路压测报告。",
+      "keywords": ["压测报告", "load test"],
+      "body": "月度全链路压测报告。峰值 QPS、错误率与扩容建议见正文。",
+      "source": "observed",
+      "ageDays": 448
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/load-test/report-2025-10.md",
+      "title": "月度压测报告 10 月",
+      "abstract": "月度例行全链路压测报告。",
+      "keywords": ["压测报告", "load test"],
+      "body": "月度全链路压测报告。峰值 QPS、错误率与扩容建议见正文。",
+      "source": "observed",
+      "ageDays": 418
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/load-test/report-2025-11.md",
+      "title": "双十一大促压测报告",
+      "abstract": "双十一大促前的全链路压测报告。",
+      "keywords": ["压测报告", "load test", "双十一大促"],
+      "body": "双十一大促全链路压测报告（活动前一天开压，次日整理）。峰值 QPS、错误率与扩容建议见正文。",
+      "source": "observed",
+      "ageDays": 387
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/load-test/report-2025-12.md",
+      "title": "月度压测报告 12 月",
+      "abstract": "月度例行全链路压测报告。",
+      "keywords": ["压测报告", "load test"],
+      "body": "月度全链路压测报告。峰值 QPS、错误率与扩容建议见正文。",
+      "source": "observed",
+      "ageDays": 357
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/load-test/report-2026-01.md",
+      "title": "月度压测报告 1 月",
+      "abstract": "月度例行全链路压测报告。",
+      "keywords": ["压测报告", "load test"],
+      "body": "月度全链路压测报告。峰值 QPS、错误率与扩容建议见正文。",
+      "source": "observed",
+      "ageDays": 326
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/load-test/report-2026-02.md",
+      "title": "月度压测报告 2 月",
+      "abstract": "月度例行全链路压测报告。",
+      "keywords": ["压测报告", "load test"],
+      "body": "月度全链路压测报告。峰值 QPS、错误率与扩容建议见正文。",
+      "source": "observed",
+      "ageDays": 295
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/load-test/report-2026-03.md",
+      "title": "月度压测报告 3 月",
+      "abstract": "月度例行全链路压测报告。",
+      "keywords": ["压测报告", "load test"],
+      "body": "月度全链路压测报告。峰值 QPS、错误率与扩容建议见正文。",
+      "source": "observed",
+      "ageDays": 267
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/load-test/report-2026-04.md",
+      "title": "月度压测报告 4 月",
+      "abstract": "月度例行全链路压测报告。",
+      "keywords": ["压测报告", "load test"],
+      "body": "月度全链路压测报告。峰值 QPS、错误率与扩容建议见正文。",
+      "source": "observed",
+      "ageDays": 236
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/load-test/report-2026-05.md",
+      "title": "月度压测报告 5 月",
+      "abstract": "月度例行全链路压测报告。",
+      "keywords": ["压测报告", "load test"],
+      "body": "月度全链路压测报告。峰值 QPS、错误率与扩容建议见正文。",
+      "source": "observed",
+      "ageDays": 206
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/load-test/report-2026-06.md",
+      "title": "618 大促压测报告",
+      "abstract": "618 大促前的全链路压测报告。",
+      "keywords": ["压测报告", "load test", "618 大促"],
+      "body": "618 大促全链路压测报告（活动前一天开压，次日整理）。峰值 QPS、错误率与扩容建议见正文。",
+      "source": "observed",
+      "ageDays": 175
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/load-test/report-2026-07.md",
+      "title": "月度压测报告 7 月",
+      "abstract": "月度例行全链路压测报告。",
+      "keywords": ["压测报告", "load test"],
+      "body": "月度全链路压测报告。峰值 QPS、错误率与扩容建议见正文。",
+      "source": "observed",
+      "ageDays": 145
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/load-test/report-2026-08.md",
+      "title": "月度压测报告 8 月",
+      "abstract": "月度例行全链路压测报告。",
+      "keywords": ["压测报告", "load test"],
+      "body": "月度全链路压测报告。峰值 QPS、错误率与扩容建议见正文。",
+      "source": "observed",
+      "ageDays": 114
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/load-test/report-2026-09.md",
+      "title": "月度压测报告 9 月",
+      "abstract": "月度例行全链路压测报告。",
+      "keywords": ["压测报告", "load test"],
+      "body": "月度全链路压测报告。峰值 QPS、错误率与扩容建议见正文。",
+      "source": "observed",
+      "ageDays": 83
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/load-test/report-2026-10.md",
+      "title": "月度压测报告 10 月",
+      "abstract": "月度例行全链路压测报告。",
+      "keywords": ["压测报告", "load test"],
+      "body": "月度全链路压测报告。峰值 QPS、错误率与扩容建议见正文。",
+      "source": "observed",
+      "ageDays": 53
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/load-test/report-2026-11.md",
+      "title": "双十一大促压测报告",
+      "abstract": "双十一大促前的全链路压测报告。",
+      "keywords": ["压测报告", "load test", "双十一大促"],
+      "body": "双十一大促全链路压测报告（活动前一天开压，次日整理）。峰值 QPS、错误率与扩容建议见正文。",
+      "source": "observed",
+      "ageDays": 22
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/incidents/incident-cdn-purge.md",
+      "title": "线上事故：CDN 缓存误清 / Incident: CDN purge wiped hot cache",
+      "abstract": "线上事故：CDN 缓存误清，当天复盘 postmortem。",
+      "keywords": ["线上事故", "incident", "postmortem", "复盘"],
+      "body": "Incident: CDN purge wiped hot cache. 线上事故当天复盘 postmortem：影响范围、时间线、根因与改进项。",
+      "source": "observed",
+      "ageDays": 150
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/incidents/incident-dns.md",
+      "title": "线上事故：DNS 解析抖动 / Incident: DNS resolution flapping",
+      "abstract": "线上事故：DNS 解析抖动，当天复盘 postmortem。",
+      "keywords": ["线上事故", "incident", "postmortem", "复盘"],
+      "body": "Incident: DNS resolution flapping. 线上事故当天复盘 postmortem：影响范围、时间线、根因与改进项。",
+      "source": "observed",
+      "ageDays": 96
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/incidents/incident-disk-full.md",
+      "title": "线上事故：日志盘写满 / Incident: log disk full",
+      "abstract": "线上事故：日志盘写满，当天复盘 postmortem。",
+      "keywords": ["线上事故", "incident", "postmortem", "复盘"],
+      "body": "Incident: log disk full. 线上事故当天复盘 postmortem：影响范围、时间线、根因与改进项。",
+      "source": "observed",
+      "ageDays": 80
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/incidents/incident-cert-expiry.md",
+      "title": "线上事故：证书过期 / Incident: certificate expiry",
+      "abstract": "线上事故：证书过期，当天复盘 postmortem。",
+      "keywords": ["线上事故", "incident", "postmortem", "复盘"],
+      "body": "Incident: certificate expiry. 线上事故当天复盘 postmortem：影响范围、时间线、根因与改进项。",
+      "source": "observed",
+      "ageDays": 44
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/incidents/incident-redis-failover.md",
+      "title": "线上事故：Redis 主从切换 / Incident: Redis failover",
+      "abstract": "线上事故：Redis 主从切换，当天复盘 postmortem。",
+      "keywords": ["线上事故", "incident", "postmortem", "复盘"],
+      "body": "Incident: Redis failover. 线上事故当天复盘 postmortem：影响范围、时间线、根因与改进项。",
+      "source": "observed",
+      "ageDays": 24
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/incidents/deploy-rollback-gateway.md",
+      "title": "部署回滚：网关配置错误 / Deploy rollback: gateway config",
+      "abstract": "下午发版后网关配置错误，执行部署回滚。",
+      "keywords": ["部署回滚", "rollback", "网关", "线上事故"],
+      "body": "下午 15:40 发版后网关路由配置错误，5 分钟内执行部署回滚，影响约 3% 请求。",
+      "source": "observed",
+      "ageDays": 2
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/incidents/payment-callback-timeout.md",
+      "title": "线上事故复盘：支付回调超时 / Postmortem: payment callback timeout",
+      "abstract": "12 月 2 日支付回调超时事故，次日补写复盘 postmortem。",
+      "keywords": ["线上事故", "复盘", "postmortem", "支付回调"],
+      "body": "事故发生在 12 月 2 日晚高峰，支付回调超时导致订单状态延迟。12 月 3 日补写复盘：根因是下游连接池耗尽。",
+      "source": "observed",
+      "ageDays": 1
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/incidents/queue-backlog.md",
+      "title": "Incident postmortem: queue backlog / 线上事故：队列积压",
+      "abstract": "Same-day postmortem for the queue backlog incident.",
+      "keywords": ["incident", "postmortem", "queue backlog", "线上事故"],
+      "body": "Queue consumers stalled for 40 minutes; same-day postmortem lists timeline, root cause and follow-ups.",
+      "source": "observed",
+      "ageDays": 1
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/okr/progress-2026-01.md",
+      "title": "OKR 月度进展 1 月",
+      "abstract": "1 月 OKR 进展与风险。",
+      "keywords": ["OKR", "进展", "progress"],
+      "body": "OKR 月度进展：各 KR 完成度、风险与下月重点。",
+      "source": "observed",
+      "ageDays": 308
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/okr/progress-2026-02.md",
+      "title": "OKR 月度进展 2 月",
+      "abstract": "2 月 OKR 进展与风险。",
+      "keywords": ["OKR", "进展", "progress"],
+      "body": "OKR 月度进展：各 KR 完成度、风险与下月重点。",
+      "source": "observed",
+      "ageDays": 280
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/okr/progress-2026-03.md",
+      "title": "OKR 月度进展 3 月",
+      "abstract": "3 月 OKR 进展与风险。",
+      "keywords": ["OKR", "进展", "progress"],
+      "body": "OKR 月度进展：各 KR 完成度、风险与下月重点。",
+      "source": "observed",
+      "ageDays": 252
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/okr/progress-2026-04.md",
+      "title": "OKR 月度进展 4 月",
+      "abstract": "4 月 OKR 进展与风险。",
+      "keywords": ["OKR", "进展", "progress"],
+      "body": "OKR 月度进展：各 KR 完成度、风险与下月重点。",
+      "source": "observed",
+      "ageDays": 224
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/okr/progress-2026-05.md",
+      "title": "OKR 月度进展 5 月",
+      "abstract": "5 月 OKR 进展与风险。",
+      "keywords": ["OKR", "进展", "progress"],
+      "body": "OKR 月度进展：各 KR 完成度、风险与下月重点。",
+      "source": "observed",
+      "ageDays": 189
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/okr/progress-2026-06.md",
+      "title": "OKR 月度进展 6 月",
+      "abstract": "6 月 OKR 进展与风险。",
+      "keywords": ["OKR", "进展", "progress"],
+      "body": "OKR 月度进展：各 KR 完成度、风险与下月重点。",
+      "source": "observed",
+      "ageDays": 161
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/okr/progress-2026-07.md",
+      "title": "OKR 月度进展 7 月",
+      "abstract": "7 月 OKR 进展与风险。",
+      "keywords": ["OKR", "进展", "progress"],
+      "body": "OKR 月度进展：各 KR 完成度、风险与下月重点。",
+      "source": "observed",
+      "ageDays": 126
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/okr/progress-2026-08.md",
+      "title": "OKR 月度进展 8 月",
+      "abstract": "8 月 OKR 进展与风险。",
+      "keywords": ["OKR", "进展", "progress"],
+      "body": "OKR 月度进展：各 KR 完成度、风险与下月重点。",
+      "source": "observed",
+      "ageDays": 98
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/okr/progress-2026-09.md",
+      "title": "OKR 月度进展 9 月",
+      "abstract": "9 月 OKR 进展与风险。",
+      "keywords": ["OKR", "进展", "progress"],
+      "body": "OKR 月度进展：各 KR 完成度、风险与下月重点。",
+      "source": "observed",
+      "ageDays": 70
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/okr/progress-2026-10.md",
+      "title": "OKR 月度进展 10 月",
+      "abstract": "10 月 OKR 进展与风险。",
+      "keywords": ["OKR", "进展", "progress"],
+      "body": "OKR 月度进展：各 KR 完成度、风险与下月重点。",
+      "source": "observed",
+      "ageDays": 35
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/okr/progress-2026-11.md",
+      "title": "OKR 月度进展 11 月",
+      "abstract": "11 月 OKR 进展与风险。",
+      "keywords": ["OKR", "进展", "progress"],
+      "body": "OKR 月度进展：各 KR 完成度、风险与下月重点。",
+      "source": "observed",
+      "ageDays": 7
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/okr/retro-annual-2024.md",
+      "title": "2024 年终复盘",
+      "abstract": "2024 年终复盘：OKR 复盘，周期结束后整理。",
+      "keywords": ["OKR", "复盘", "retrospective", "年终复盘"],
+      "body": "2024 年终复盘。OKR 复盘 retrospective：做得好的、需要改进的、下个周期的调整。周期结束后一周内整理成文。",
+      "source": "observed",
+      "ageDays": 707
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/okr/retro-annual-2025.md",
+      "title": "2025 年终复盘",
+      "abstract": "2025 年终复盘：OKR 复盘，周期结束后整理。",
+      "keywords": ["OKR", "复盘", "retrospective", "年终复盘"],
+      "body": "2025 年终复盘。OKR 复盘 retrospective：做得好的、需要改进的、下个周期的调整。周期结束后一周内整理成文。",
+      "source": "observed",
+      "ageDays": 341
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/okr/retro-q4-2025.md",
+      "title": "2025 Q4 季度复盘 retrospective",
+      "abstract": "2025 Q4 季度复盘 retrospective：OKR 复盘，周期结束后整理。",
+      "keywords": ["OKR", "复盘", "retrospective", "季度复盘"],
+      "body": "2025 Q4 季度复盘 retrospective。OKR 复盘 retrospective：做得好的、需要改进的、下个周期的调整。周期结束后一周内整理成文。",
+      "source": "observed",
+      "ageDays": 332
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/okr/retro-q1-2026.md",
+      "title": "Q1 季度复盘 retrospective",
+      "abstract": "Q1 季度复盘 retrospective：OKR 复盘，周期结束后整理。",
+      "keywords": ["OKR", "复盘", "retrospective", "季度复盘"],
+      "body": "Q1 季度复盘 retrospective。OKR 复盘 retrospective：做得好的、需要改进的、下个周期的调整。周期结束后一周内整理成文。",
+      "source": "observed",
+      "ageDays": 245
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/okr/retro-q2-2026.md",
+      "title": "Q2 季度复盘 retrospective",
+      "abstract": "Q2 季度复盘 retrospective：OKR 复盘，周期结束后整理。",
+      "keywords": ["OKR", "复盘", "retrospective", "季度复盘"],
+      "body": "Q2 季度复盘 retrospective。OKR 复盘 retrospective：做得好的、需要改进的、下个周期的调整。周期结束后一周内整理成文。",
+      "source": "observed",
+      "ageDays": 151
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/okr/retro-q3-2026.md",
+      "title": "Q3 季度复盘 retrospective",
+      "abstract": "Q3 季度复盘 retrospective：OKR 复盘，周期结束后整理。",
+      "keywords": ["OKR", "复盘", "retrospective", "季度复盘"],
+      "body": "Q3 季度复盘 retrospective。OKR 复盘 retrospective：做得好的、需要改进的、下个周期的调整。周期结束后一周内整理成文。",
+      "source": "observed",
+      "ageDays": 57
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/oncall/handoff-01.md",
+      "title": "On-call handoff 值班交接 #1",
+      "abstract": "Weekly on-call handoff: open alerts, risky deploys, pending follow-ups.",
+      "keywords": ["on-call", "handoff", "值班交接"],
+      "body": "Weekly on-call handoff 值班交接: open alerts, risky deploys next week, pending incident follow-ups.",
+      "source": "observed",
+      "ageDays": 70
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/oncall/handoff-02.md",
+      "title": "On-call handoff 值班交接 #2",
+      "abstract": "Weekly on-call handoff: open alerts, risky deploys, pending follow-ups.",
+      "keywords": ["on-call", "handoff", "值班交接"],
+      "body": "Weekly on-call handoff 值班交接: open alerts, risky deploys next week, pending incident follow-ups.",
+      "source": "observed",
+      "ageDays": 63
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/oncall/handoff-03.md",
+      "title": "On-call handoff 值班交接 #3",
+      "abstract": "Weekly on-call handoff: open alerts, risky deploys, pending follow-ups.",
+      "keywords": ["on-call", "handoff", "值班交接"],
+      "body": "Weekly on-call handoff 值班交接: open alerts, risky deploys next week, pending incident follow-ups.",
+      "source": "observed",
+      "ageDays": 56
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/oncall/handoff-04.md",
+      "title": "On-call handoff 值班交接 #4",
+      "abstract": "Weekly on-call handoff: open alerts, risky deploys, pending follow-ups.",
+      "keywords": ["on-call", "handoff", "值班交接"],
+      "body": "Weekly on-call handoff 值班交接: open alerts, risky deploys next week, pending incident follow-ups.",
+      "source": "observed",
+      "ageDays": 49
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/oncall/handoff-05.md",
+      "title": "On-call handoff 值班交接 #5",
+      "abstract": "Weekly on-call handoff: open alerts, risky deploys, pending follow-ups.",
+      "keywords": ["on-call", "handoff", "值班交接"],
+      "body": "Weekly on-call handoff 值班交接: open alerts, risky deploys next week, pending incident follow-ups.",
+      "source": "observed",
+      "ageDays": 42
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/oncall/handoff-06.md",
+      "title": "On-call handoff 值班交接 #6",
+      "abstract": "Weekly on-call handoff: open alerts, risky deploys, pending follow-ups.",
+      "keywords": ["on-call", "handoff", "值班交接"],
+      "body": "Weekly on-call handoff 值班交接: open alerts, risky deploys next week, pending incident follow-ups.",
+      "source": "observed",
+      "ageDays": 35
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/oncall/handoff-07.md",
+      "title": "On-call handoff 值班交接 #7",
+      "abstract": "Weekly on-call handoff: open alerts, risky deploys, pending follow-ups.",
+      "keywords": ["on-call", "handoff", "值班交接"],
+      "body": "Weekly on-call handoff 值班交接: open alerts, risky deploys next week, pending incident follow-ups.",
+      "source": "observed",
+      "ageDays": 28
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/oncall/handoff-08.md",
+      "title": "On-call handoff 值班交接 #8",
+      "abstract": "Weekly on-call handoff: open alerts, risky deploys, pending follow-ups.",
+      "keywords": ["on-call", "handoff", "值班交接"],
+      "body": "Weekly on-call handoff 值班交接: open alerts, risky deploys next week, pending incident follow-ups.",
+      "source": "observed",
+      "ageDays": 21
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/oncall/handoff-09.md",
+      "title": "On-call handoff 值班交接 #9",
+      "abstract": "Weekly on-call handoff: open alerts, risky deploys, pending follow-ups.",
+      "keywords": ["on-call", "handoff", "值班交接"],
+      "body": "Weekly on-call handoff 值班交接: open alerts, risky deploys next week, pending incident follow-ups.",
+      "source": "observed",
+      "ageDays": 14
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "context/oncall/handoff-10.md",
+      "title": "On-call handoff 值班交接 #10",
+      "abstract": "Weekly on-call handoff: open alerts, risky deploys, pending follow-ups.",
+      "keywords": ["on-call", "handoff", "值班交接"],
+      "body": "Weekly on-call handoff 值班交接: open alerts, risky deploys next week, pending incident follow-ups.",
+      "source": "observed",
+      "ageDays": 7
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "decisions/release-freeze.md",
+      "title": "发版冻结规则",
+      "abstract": "每周四 18:00 后冻结发版，节假日前一天全天冻结。",
+      "keywords": ["发版冻结", "release freeze", "规则"],
+      "body": "11 月 18 日周会定下发版冻结规则：每周四 18:00 后冻结发版。12 月 3 日补充：节假日前一天全天冻结。",
+      "source": "user_stated",
+      "ageDays": 1
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "decisions/api-rate-limit.md",
+      "title": "接口限流方案：令牌桶",
+      "abstract": "2026 年 3 月定下令牌桶限流，10 月调整阈值。",
+      "keywords": ["接口限流", "rate limit", "令牌桶"],
+      "body": "2026年3月决定接口限流采用令牌桶，单用户 20 rps。10 月 15 日按压测结果把阈值调到 30 rps。",
+      "source": "user_stated",
+      "ageDays": 50
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "decisions/cache-layer-ttl.md",
+      "title": "Cache layer TTL decision",
+      "abstract": "Cache layer uses 300s TTL with jittered refresh.",
+      "keywords": ["cache layer", "TTL", "decision", "缓存"],
+      "body": "Decided at the Wednesday sync: the cache layer uses a 300s TTL with jittered background refresh.",
+      "source": "user_stated",
+      "ageDays": 9
+    },
+    {
+      "spaceId": "proj:orbit",
+      "relPath": "experiences/db-migration-pg16.md",
+      "title": "数据库迁移到 Postgres 16",
+      "abstract": "9 月初完成数据库迁移，附回滚方案。",
+      "keywords": ["数据库迁移", "Postgres 16", "migration", "回滚方案"],
+      "body": "9 月 3 日完成数据库迁移到 Postgres 16：先双写一周再切读，回滚方案是切回旧库只读副本。",
+      "source": "observed",
+      "ageDays": 92
+    }
+  ],
+  "retrievalCases": [
+    {
+      "id": "rt-01",
+      "category": "relative_time",
+      "query": "上个月的发版记录",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": [
+        "proj:orbit/context/releases/release-v3.14.md",
+        "proj:orbit/context/releases/release-v3.15.md"
+      ],
+      "note": "上个月 = 2026-11"
+    },
+    {
+      "id": "rt-02",
+      "category": "relative_time",
+      "query": "上周三的周会纪要",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": ["proj:orbit/context/weekly-sync/sync-17.md"],
+      "note": "上周三 = 2026-11-25"
+    },
+    {
+      "id": "rt-03",
+      "category": "relative_time",
+      "query": "上周三我们讨论了什么",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": ["proj:orbit/context/weekly-sync/sync-17.md"],
+      "note": "无主题词，只有时间 + 泛词"
+    },
+    {
+      "id": "rt-04",
+      "category": "relative_time",
+      "query": "上上周的周会纪要",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": ["proj:orbit/context/weekly-sync/sync-16.md"],
+      "note": "上上周 = 2026-11-16..22"
+    },
+    {
+      "id": "rt-05",
+      "category": "relative_time",
+      "query": "前天的线上事故复盘",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": ["proj:orbit/experiences/incidents/payment-callback-timeout.md"],
+      "note": "事件 12-02，复盘 12-03 才写：updated_at ≠ 事件时间"
+    },
+    {
+      "id": "rt-06",
+      "category": "relative_time",
+      "query": "前天下午的部署回滚",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": ["proj:orbit/experiences/incidents/deploy-rollback-gateway.md"],
+      "note": "前天下午 = 2026-12-02（时刻被丢弃）"
+    },
+    {
+      "id": "rt-07",
+      "category": "relative_time",
+      "query": "去年双十一的压测报告",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": ["proj:orbit/experiences/load-test/report-2025-11.md"],
+      "note": "活动 2025-11-11，报告 11-12 写"
+    },
+    {
+      "id": "rt-08",
+      "category": "relative_time",
+      "query": "三月份的压测报告",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": ["proj:orbit/experiences/load-test/report-2026-03.md"],
+      "note": "目标被 8 篇更新的压测报告压在 top5 外"
+    },
+    {
+      "id": "rt-09",
+      "category": "relative_time",
+      "query": "本季度的 OKR 进展",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": [
+        "proj:orbit/context/okr/progress-2026-10.md",
+        "proj:orbit/context/okr/progress-2026-11.md"
+      ],
+      "note": "本季度 = 2026 Q4"
+    },
+    {
+      "id": "rt-10",
+      "category": "relative_time",
+      "query": "上半年的 OKR 复盘",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": [
+        "proj:orbit/context/okr/retro-q1-2026.md",
+        "proj:orbit/context/okr/retro-q2-2026.md"
+      ],
+      "note": "Q2 复盘 7 月才写：updated_at 落在上半年之外"
+    },
+    {
+      "id": "rt-11",
+      "category": "relative_time",
+      "query": "去年的年终复盘",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": ["proj:orbit/context/okr/retro-annual-2025.md"],
+      "note": "去年 = 2025"
+    },
+    {
+      "id": "rt-12",
+      "category": "relative_time",
+      "query": "三个月前的数据库迁移",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": ["proj:orbit/experiences/db-migration-pg16.md"],
+      "note": "三个月前 ≈ 2026-09"
+    },
+    {
+      "id": "rt-13",
+      "category": "relative_time",
+      "query": "上个月定的发版冻结规则",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": ["proj:orbit/decisions/release-freeze.md"],
+      "note": "11 月定、12-03 原地更新：updated_at ≠ 事件时间"
+    },
+    {
+      "id": "rt-14",
+      "category": "relative_time",
+      "query": "2026年3月定的接口限流方案",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": ["proj:orbit/decisions/api-rate-limit.md"],
+      "note": "3 月定、10 月原地更新：updated_at ≠ 事件时间"
+    },
+    {
+      "id": "rt-15",
+      "category": "relative_time",
+      "query": "昨天的日报",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": ["proj:orbit/context/standup/standup-24.md"],
+      "note": "昨天 = 2026-12-03"
+    },
+    {
+      "id": "rt-16",
+      "category": "relative_time",
+      "query": "what did we decide about the cache layer last week",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": ["proj:orbit/decisions/cache-layer-ttl.md"],
+      "note": "last week = 2026-11-23..29"
+    },
+    {
+      "id": "rt-17",
+      "category": "relative_time",
+      "query": "incident postmortem from yesterday",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": ["proj:orbit/experiences/incidents/queue-backlog.md"],
+      "note": "yesterday = 2026-12-03"
+    },
+    {
+      "id": "rt-18",
+      "category": "relative_time",
+      "query": "release notes from October",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": [
+        "proj:orbit/context/releases/release-v3.12.md",
+        "proj:orbit/context/releases/release-v3.13.md"
+      ],
+      "note": "October = 2026-10"
+    },
+    {
+      "id": "rt-19",
+      "category": "relative_time",
+      "query": "this week's standup notes",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": [
+        "proj:orbit/context/standup/standup-21.md",
+        "proj:orbit/context/standup/standup-22.md",
+        "proj:orbit/context/standup/standup-23.md",
+        "proj:orbit/context/standup/standup-24.md",
+        "proj:orbit/context/standup/standup-25.md"
+      ],
+      "note": "this week = 2026-11-30..12-06"
+    },
+    {
+      "id": "rt-20",
+      "category": "relative_time",
+      "query": "last Friday's on-call handoff",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": ["proj:orbit/context/oncall/handoff-10.md"],
+      "note": "last Friday = 2026-11-27"
+    },
+    {
+      "id": "rt-21",
+      "category": "relative_time",
+      "query": "what changed in the Q3 retrospective",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": ["proj:orbit/context/okr/retro-q3-2026.md"],
+      "note": "Q3 复盘 10 月才写：updated_at 落在 Q3 之外"
+    },
+    {
+      "id": "rt-ctl-01",
+      "category": "relative_time_control",
+      "query": "发版冻结规则",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": ["proj:orbit/decisions/release-freeze.md"],
+      "note": "无时间词对照"
+    },
+    {
+      "id": "rt-ctl-02",
+      "category": "relative_time_control",
+      "query": "数据库迁移 回滚方案",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": ["proj:orbit/experiences/db-migration-pg16.md"],
+      "note": "无时间词对照"
+    },
+    {
+      "id": "rt-ctl-03",
+      "category": "relative_time_control",
+      "query": "cache layer TTL decision",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": ["proj:orbit/decisions/cache-layer-ttl.md"],
+      "note": "无时间词对照"
+    },
+    {
+      "id": "rt-ctl-04",
+      "category": "relative_time_control",
+      "query": "双十一大促压测报告",
+      "spaceIds": ["proj:orbit"],
+      "expectedIds": [
+        "proj:orbit/experiences/load-test/report-2025-11.md",
+        "proj:orbit/experiences/load-test/report-2026-11.md"
+      ],
+      "note": "无时间词对照"
+    }
+  ],
+  "dedupCases": [],
+  "staleLifecycleCases": [],
+  "conflictCases": []
+}

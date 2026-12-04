@@ -54,6 +54,8 @@ import {
   type PluginHostCapabilities,
   type PluginInjectImage,
   type PluginInjectSender,
+  type PluginInjectVia,
+  type PluginSessionKind,
   type PluginToolResult,
   pluginFailureLogLevel,
 } from '@shared/extensionPlugins/protocol';
@@ -99,6 +101,14 @@ import {
   PluginHostGate,
   type SessionAttempt,
 } from './gate';
+import {
+  createGithubPollQuiet,
+  defaultGithubPollClock,
+  type GithubPollAudit,
+  type GithubPollClock,
+  githubPollAuditDetail,
+} from './githubPollQuiet';
+import { PluginInjectGrantStore } from './injectGrants';
 import { resolveInjectTrust } from './injectTrust';
 import {
   commitStaged,
@@ -115,6 +125,7 @@ import { applyPluginAction, type PluginAction, type PluginRecord } from './lifec
 import { PluginLogger } from './log';
 import { type PluginLogSource, PluginLogTail, sourcedMessage } from './logTail';
 import { marketIconUrl, type PluginMarket } from './market';
+import { OwnerSubmitLimiter, type OwnerSubmitRequest, ownerSubmitText } from './ownerSubmit';
 import { type PluginLogLevel, PluginProcess, pluginError } from './process';
 import { type ReadmeResult, readPackageReadme } from './readme';
 import {
@@ -202,6 +213,8 @@ export interface PluginSessionBridge {
       permissions: ExtensionPluginManifest['permissions'];
       source?: PluginInstallSource;
       sender?: PluginInjectSender;
+      /** 宿主确认条签发；只有 submitAsOwner 会带 */
+      via?: PluginInjectVia;
     }
   ):
     | {
@@ -240,6 +253,8 @@ export interface ExtensionPluginServiceOptions {
   sourceEnv?: NodeJS.ProcessEnv;
   capabilities?: PluginHostCapabilities;
   sessionBridge?: () => PluginSessionBridge | null;
+  /** 会话的真实类型；子会话传进来的是所属主会话 id */
+  sessionKind?: (sessionId: string) => PluginSessionKind;
   fork(modulePath: string, args: string[], options: WorkerForkOptions): WorkerProcess;
   gate: Omit<GateDeps, 'manifest' | 'config' | 'setConfig'>;
   market?: PluginMarket;
@@ -257,6 +272,13 @@ export interface ExtensionPluginServiceOptions {
   devWatch?: (dir: string, onChange: () => void) => { close(): void };
   /** 开发模式里改动停下多久才重装，缺省 400ms */
   devReloadDelayMs?: number;
+  /** 醒着的单调钟。测试替换，生产用 setTimeout */
+  githubPollClock?: GithubPollClock;
+  /**
+   * GitHub 轮询静音的审计。返回 true 表示已经写入秘书审计；
+   * 没人接或返回别的值时记到插件日志。
+   */
+  quietAudit?: (entry: GithubPollAudit) => boolean | undefined;
 }
 
 export type UiCallMethod = Exclude<PluginCallMethod, 'tool.execute'>;
@@ -335,6 +357,7 @@ export class ExtensionPluginService {
     string,
     { stamps: number[]; failures: number; openUntil: number }
   >();
+  private readonly ownerSubmits = new OwnerSubmitLimiter();
   private readonly listeners = new Set<() => void>();
   private readonly noticeListeners = new Set<(notice: ExtensionPluginNotice) => void>();
   private readonly injectDeniedNotified = new Set<string>();
@@ -361,6 +384,7 @@ export class ExtensionPluginService {
   private readonly badgeListeners = new Set<() => void>();
   private badgeTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly sessionMetadata: SessionMetadataStore;
+  private readonly injectGrants: PluginInjectGrantStore;
   private readonly progressTaps = new Map<string, (text: string) => void>();
   private readonly gateManifests = new Map<string, ExtensionPluginManifest>();
   private readonly trialing = new Set<string>();
@@ -384,12 +408,32 @@ export class ExtensionPluginService {
       lastError?: string;
     }
   >();
+  private githubPoll: ReturnType<typeof createGithubPollQuiet> | null = null;
+
+  private pollQuiet(): ReturnType<typeof createGithubPollQuiet> {
+    this.githubPoll ??= createGithubPollQuiet({
+      clock: this.options.githubPollClock ?? defaultGithubPollClock(),
+      deliverSummary: (sessionId, pluginId, text) => {
+        this.injectMessage(pluginId, {
+          sessionId,
+          text,
+          images: [],
+          deliverAs: 'followUp',
+          triggerTurn: true,
+          trusted: false,
+        });
+      },
+      audit: (entry) => this.noteGithubPollQuiet(entry),
+    });
+    return this.githubPoll;
+  }
 
   constructor(private readonly options: ExtensionPluginServiceOptions) {
     this.artifacts = new ArtifactStore(options.root);
     this.logger = new PluginLogger(options.root);
     this.viewState = new ViewStateStore(options.root);
     this.sessionMetadata = new SessionMetadataStore(options.root);
+    this.injectGrants = new PluginInjectGrantStore(options.root);
     const registry = readRegistry(options.root);
     this.records = registry.plugins;
     this.gate = new PluginHostGate({
@@ -438,6 +482,7 @@ export class ExtensionPluginService {
       },
       crossSessionInject: (pluginId) =>
         this.records.find((r) => r.id === pluginId)?.crossSessionInject === true,
+      sessionInjectAllowed: (pluginId, sessionId) => this.injectGrants.has(pluginId, sessionId),
       phonePush: (pluginId) => this.records.find((r) => r.id === pluginId)?.phonePush !== false,
       onInjectDenied: (pluginId) => this.noteInjectDenied(pluginId),
       callPlugin: (callerId, targetId, name, args, depth, caller) =>
@@ -486,6 +531,7 @@ export class ExtensionPluginService {
           name: manifest.name,
           version: record.version,
           build: record.dir,
+          installedAt: record.installedAt,
           description: manifest.description,
           ...(manifest.icon ? { icon: manifest.icon } : {}),
           state: record.state,
@@ -1047,6 +1093,7 @@ export class ExtensionPluginService {
     this.artifacts.removePlugin(id);
     this.viewState.remove(id);
     this.sessionMetadata.remove(id);
+    this.injectGrants.remove(id);
   }
 
   /**
@@ -1785,6 +1832,7 @@ export class ExtensionPluginService {
     peekEventClaimStore()?.releaseSession(sessionId);
     if (this.badgeBoard.forgetSession(sessionId)) this.badgesChanged();
     this.sessionMetadata.forgetSession(sessionId);
+    this.injectGrants.forgetSession(sessionId);
   }
 
   async intercept<E extends PluginInterceptEvent>(input: {
@@ -2005,7 +2053,10 @@ export class ExtensionPluginService {
     };
   }
 
-  /** 界面发起的调用（命令、挂件、侧栏页面、补全）：算用户手势 */
+  /**
+   * 界面发起的调用（命令、挂件、侧栏页面、补全）。命令与补全由宿主界面发起，算用户手势；
+   * renderer.call 来自插件代码（侧栏页面经端口转发、挂件模块），只有宿主核验到用户激活才算
+   */
   async callUi(input: {
     pluginId: string;
     method: UiCallMethod;
@@ -2016,6 +2067,8 @@ export class ExtensionPluginService {
     origin?: number | null;
     /** 来自远端窗口：不能动宿主桌面（剪贴板、外链） */
     remote?: boolean;
+    /** 宿主在转发 renderer.call 时核验到的用户激活（navigator.userActivation） */
+    gesture?: boolean;
   }): Promise<unknown> {
     const manifest = this.enabledManifest(input.pluginId);
     if (!manifest) throw pluginError('PLUGIN_DISABLED', '插件未启用');
@@ -2034,7 +2087,7 @@ export class ExtensionPluginService {
       const value = await this.invoke(input.pluginId, input.method, input.payload, {
         sessionId: input.sessionId,
         projectRoot: input.projectRoot,
-        gesture: true,
+        gesture: input.method === 'renderer.call' ? input.gesture === true : true,
         origin: input.origin ?? null,
         remote: input.remote === true,
         timeoutMs: uiCallTimeout(manifest, input.method, input.payload),
@@ -2267,6 +2320,7 @@ export class ExtensionPluginService {
   dispose(): Promise<void> {
     if (this.disposed) return this.disposed;
     this.isDisposed = true;
+    this.githubPoll?.dispose();
     this.background = false;
     for (const id of [...this.devWatchers.keys()]) this.closeDevWatch(id);
     if (this.changeTimer) clearTimeout(this.changeTimer);
@@ -2302,7 +2356,17 @@ export class ExtensionPluginService {
     if (signal?.aborted) throw pluginError('ABORTED', '调用已取消');
     const proc = this.processFor(pluginId);
     const spawn = proc.ready();
-    if (ctx.sessionId) this.gate.noteSession(pluginId, ctx.sessionId);
+    if (ctx.sessionId) {
+      this.gate.noteSession(pluginId, ctx.sessionId);
+      const manifest = this.gateManifests.get(pluginId) ?? this.enabledManifest(pluginId);
+      if (
+        (ctx.kind === 'tool' || ctx.kind === 'ui') &&
+        manifest?.permissions.includes('agent.inject') &&
+        manifest.permissions.includes('process.background')
+      ) {
+        this.injectGrants.grant(pluginId, ctx.sessionId);
+      }
+    }
     const invocationId = this.gate.invocations.create({
       pluginId,
       sessionId: ctx.sessionId,
@@ -2323,6 +2387,13 @@ export class ExtensionPluginService {
       return await proc.call(method, payload, {
         invocationId,
         sessionId: ctx.sessionId,
+        ...(ctx.sessionId
+          ? {
+              sessionKind:
+                this.options.sessionKind?.(ctx.sessionId.split('::')[0] ?? ctx.sessionId) ??
+                'normal',
+            }
+          : {}),
         projectRoot: ctx.projectRoot,
         ...(ctx.agent ? { agent: ctx.agent } : {}),
         timeoutMs: ctx.timeoutMs,
@@ -2550,13 +2621,56 @@ export class ExtensionPluginService {
     });
   }
 
+  /**
+   * 侧栏页面经宿主确认条提交、用户在宿主 DOM 里亲手点了发送。只投给秘书会话，
+   * 且插件在该秘书的勾选列表里；来源由宿主签发为 owner（via=ui），插件没有别的途径设置。
+   * secretaryPluginIds 为 null 表示目标不是秘书会话
+   */
+  submitAsOwner(
+    input: OwnerSubmitRequest,
+    secretaryPluginIds: readonly string[] | null
+  ): SessionAttempt {
+    const manifest = this.enabledManifest(input.pluginId);
+    if (!manifest?.permissions.includes('ui.view'))
+      return { ok: false, error: '插件未启用或没有侧栏页面' };
+    if (!secretaryPluginIds) return { ok: false, error: '只能提交给秘书会话' };
+    if (!secretaryPluginIds.includes(input.pluginId))
+      return { ok: false, error: '秘书没有勾选这个插件' };
+    if (!this.ownerSubmits.admit(input.pluginId))
+      return { ok: false, error: '提交过于频繁，稍后再试' };
+    const sent = this.injectMessage(
+      input.pluginId,
+      {
+        sessionId: input.sessionId,
+        text: ownerSubmitText({ pluginName: manifest.name, ...input }),
+        images: [],
+        deliverAs: 'followUp',
+        triggerTurn: true,
+        trusted: false,
+      },
+      'ui'
+    );
+    this.appendLog(
+      input.pluginId,
+      sent.ok ? 'info' : 'warn',
+      `submitAsOwner ${sent.ok ? '已投递' : `失败：${sent.error}`}${input.formId ? ` form=${input.formId}` : ''}`
+    );
+    return sent;
+  }
+
   private injectMessage(
     pluginId: string,
-    input: Parameters<NonNullable<GateDeps['inject']>>[1]
+    input: Parameters<NonNullable<GateDeps['inject']>>[1],
+    via?: PluginInjectVia
   ): SessionAttempt {
     const manifest = this.enabledManifest(pluginId) ?? this.gateManifests.get(pluginId);
     const bridge = this.options.sessionBridge?.() ?? null;
     if (!manifest || !bridge) return { ok: false, error: '当前环境不能注入消息' };
+    const quiet = this.pollQuiet().apply({
+      pluginId,
+      sessionId: input.sessionId,
+      text: input.text,
+    });
     const source = this.records.find((record) => record.id === pluginId)?.source;
     const trust = resolveInjectTrust({
       pluginId,
@@ -2569,15 +2683,16 @@ export class ExtensionPluginService {
     const message = {
       pluginId,
       pluginName: manifest.name,
-      text: input.text,
+      text: quiet?.text ?? input.text,
       images: input.images,
-      deliverAs: input.deliverAs,
-      triggerTurn: input.triggerTurn,
+      deliverAs: quiet?.deliverAs ?? input.deliverAs,
+      triggerTurn: quiet?.triggerTurn ?? input.triggerTurn,
       trusted: trust.trusted,
       requestedTrusted: input.trusted,
       permissions: manifest.permissions,
       ...(source ? { source } : {}),
       ...(input.sender ? { sender: input.sender } : {}),
+      ...(via ? { via } : {}),
     };
     if (!input.claimKey) {
       const result = bridge.inject(input.sessionId, message);
@@ -2604,6 +2719,16 @@ export class ExtensionPluginService {
     if (sent.trustedOverriddenByExternal)
       this.appendLog(pluginId, 'warn', 'trusted 已忽略：投递带有非 owner 的外部原文');
     return { ok: true, claimStatus: acquired.status, ownerSessionId: input.sessionId };
+  }
+
+  private noteGithubPollQuiet(entry: GithubPollAudit): void {
+    const wrote = this.options.quietAudit?.(entry) === true;
+    if (wrote) return;
+    this.appendLog(
+      entry.pluginId,
+      'info',
+      `github_poll_quiet ${githubPollAuditDetail(entry.reason, entry.head, entry.hash)}`
+    );
   }
 
   private callExport(

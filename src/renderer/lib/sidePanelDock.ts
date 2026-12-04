@@ -21,6 +21,7 @@ import {
   withGlobalTab,
 } from '@/stores/sidePanel/globalTabs';
 import { getPluginViews, pluginViewsReady, subscribePluginViews } from '../plugins/viewBridge';
+import { type ProjectFileTarget, pickProjectFileConversation } from './projectFileConversation';
 import { isRemoteClient } from './remoteClient';
 import { resolveSidePanelDockConversationId } from './sidePanelDockId';
 import { releaseTerminal } from './terminalInstances';
@@ -47,6 +48,12 @@ const pendingPluginViewReveal: {
   pluginId: string;
   viewId: string;
   title: string;
+}[] = [];
+const pendingTaskLogReveal: {
+  conversationId: string;
+  ownerId: string;
+  taskId: string;
+  title?: string;
 }[] = [];
 const revealedWorkflowRuns = new Set<string>();
 
@@ -174,6 +181,19 @@ export function bindSidePanelDock(conversationId: string, api: DockviewApi): voi
       conversationId: item.ownerId,
       pluginId: item.pluginId,
       viewId: item.viewId,
+      title: item.title,
+    });
+  }
+  const taskLogDue = pendingTaskLogReveal.filter((item) => item.conversationId === conversationId);
+  pendingTaskLogReveal.splice(
+    0,
+    pendingTaskLogReveal.length,
+    ...pendingTaskLogReveal.filter((item) => item.conversationId !== conversationId)
+  );
+  for (const item of taskLogDue) {
+    openSidePanelTaskLog({
+      conversationId: item.ownerId,
+      taskId: item.taskId,
       title: item.title,
     });
   }
@@ -494,6 +514,21 @@ export function openSidePanelFile(
   else pendingFilesReveal.add(dockId);
 }
 
+/**
+ * 跨项目文件链接：先切到目标项目里同一个工作区的会话，再走普通文件链接打开。
+ * 没有匹配的会话时返回 null（调用方给出可读提示），绝不退回别的工作区。
+ */
+export function openFileInProject(
+  target: ProjectFileTarget & { rel: string; line?: number; viewer?: 'text' | 'markdown' }
+): string | null {
+  const sessions = useSessionsStore.getState();
+  const conversationId = pickProjectFileConversation(sessions.conversations, target);
+  if (!conversationId) return null;
+  if (sessions.activeId !== conversationId) sessions.selectConversation(conversationId);
+  openSidePanelFile(conversationId, target.rel, target.line, target.viewer);
+  return conversationId;
+}
+
 export function addSidePanelBrowser(opts?: {
   title?: string;
   conversationId?: string;
@@ -523,6 +558,49 @@ export function addSidePanelBrowser(opts?: {
     component: 'browser',
     title: opts?.title ?? 'Browser',
     params: { conversationId: ownerId, projectId: conversation.projectId },
+  });
+}
+
+/** 在会话所属侧栏打开后台任务完整日志 tab；同一 taskId 已打开则直接激活 */
+export function openSidePanelTaskLog(opts: {
+  conversationId?: string;
+  taskId: string;
+  title?: string;
+}): void {
+  const sessions = useSessionsStore.getState();
+  const ownerId = opts.conversationId ?? sessions.activeId;
+  if (!ownerId) return;
+  const conversation = sessions.conversations[ownerId];
+  if (!conversation) return;
+  const dockId = resolveSidePanelDockConversationId(sessions.conversations, ownerId);
+  const api = docks.get(dockId);
+  useSidePanelStore.getState().ensureOpen(dockId);
+  const panelId = `task-log:${opts.taskId}`;
+  if (!api) {
+    pendingTaskLogReveal.push({
+      conversationId: dockId,
+      ownerId,
+      taskId: opts.taskId,
+      title: opts.title,
+    });
+    return;
+  }
+  const existing = api.getPanel(panelId);
+  if (existing) {
+    existing.focus();
+    return;
+  }
+  const rawTitle = opts.title?.trim().replace(/\s+/g, ' ');
+  const label = rawTitle
+    ? rawTitle.length > 28
+      ? `${rawTitle.slice(0, 28)}…`
+      : rawTitle
+    : opts.taskId;
+  api.addPanel({
+    id: panelId,
+    component: 'task-log',
+    title: label,
+    params: { conversationId: ownerId, projectId: conversation.projectId, taskId: opts.taskId },
   });
 }
 

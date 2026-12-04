@@ -4,10 +4,14 @@ import { streamSimple as anthropicStream } from '@earendil-works/pi-ai/api/anthr
 import { streamSimple as completionsStream } from '@earendil-works/pi-ai/api/openai-completions';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  clearLongCacheSessions,
   clearSecretaryCacheSessions,
   installLongCacheRetention,
   isSecretaryCacheSession,
+  registerLongCacheSession,
   registerSecretaryCacheSession,
+  shouldUseLongCacheForSession,
+  unregisterLongCacheSession,
   unregisterSecretaryCacheSession,
   withLongCacheRetention,
 } from './longCacheRetention';
@@ -67,6 +71,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  clearLongCacheSessions();
   clearSecretaryCacheSessions();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
@@ -211,6 +216,54 @@ describe('installLongCacheRetention', () => {
       'none',
       'none',
       undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it('全局开启时 runtime 只给登记的主会话与秘书加 long，未登记的子代理走默认 5m', () => {
+    const seen: Array<SimpleStreamOptions | undefined> = [];
+    const record = (_model: Model<Api>, _context: unknown, options?: SimpleStreamOptions) => {
+      seen.push(options);
+      return undefined as never;
+    };
+    const runtime = { stream: record, streamSimple: record };
+    let globalEnabled = true;
+
+    registerLongCacheSession('main-pi-1', 'global');
+    registerLongCacheSession('sec-pi-1', 'always');
+    installLongCacheRetention(runtime, (options) =>
+      shouldUseLongCacheForSession(options?.sessionId, globalEnabled)
+    );
+
+    const mainOptions = { ...session, sessionId: 'main-pi-1' };
+    const secOptions = { ...session, sessionId: 'sec-pi-1' };
+    const subagentOptions = { ...session, sessionId: 'sub-pi-1' };
+
+    // 全局开：主会话与秘书走 long，未登记子代理走默认 5m
+    runtime.streamSimple(anthropic, context, mainOptions);
+    runtime.streamSimple(anthropic, context, secOptions);
+    runtime.streamSimple(anthropic, context, subagentOptions);
+
+    // 全局关：仅秘书走 long，主会话与子代理都走默认 5m
+    globalEnabled = false;
+    runtime.streamSimple(anthropic, context, mainOptions);
+    runtime.streamSimple(anthropic, context, secOptions);
+    runtime.streamSimple(anthropic, context, subagentOptions);
+
+    // 注销主会话后，全局再开也不再命中
+    globalEnabled = true;
+    unregisterLongCacheSession('main-pi-1');
+    runtime.streamSimple(anthropic, context, mainOptions);
+
+    expect(isSecretaryCacheSession('sec-pi-1')).toBe(true);
+    expect(isSecretaryCacheSession('main-pi-1')).toBe(false);
+    expect(seen.map((options) => options?.cacheRetention)).toEqual([
+      'long',
+      'long',
+      undefined,
+      undefined,
+      'long',
       undefined,
       undefined,
     ]);

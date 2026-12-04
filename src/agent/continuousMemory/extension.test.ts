@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { createContinuousMemoryFactory } from './extension';
-import { OM_FOLDED, OM_OBSERVATIONS_RECORDED } from './vendor/session-ledger/types.js';
+import { createContinuousMemoryFactory, notifyingReflectionsApi } from './extension';
+import {
+  OM_FOLDED,
+  OM_OBSERVATIONS_RECORDED,
+  OM_REFLECTIONS_RECORDED,
+} from './vendor/session-ledger/types.js';
 
 type CompactResult = { compaction?: { summary: string; details?: { type?: string } } } | undefined;
 
@@ -15,6 +19,22 @@ function compactHook() {
 }
 
 describe('continuous memory 3.1.4 wrapper', () => {
+  it('落 reflections 时照常写入并通知一次，其它条目不通知', () => {
+    const written: string[] = [];
+    let notified = 0;
+    const api = notifyingReflectionsApi(
+      { appendEntry: (customType: string) => written.push(customType) } as never,
+      () => {
+        notified += 1;
+      }
+    );
+    api.appendEntry(OM_OBSERVATIONS_RECORDED, {});
+    expect(notified).toBe(0);
+    api.appendEntry(OM_REFLECTIONS_RECORDED, {});
+    expect(written).toEqual([OM_OBSERVATIONS_RECORDED, OM_REFLECTIONS_RECORDED]);
+    expect(notified).toBe(1);
+  });
+
   it('有观察时渲染 om.folded，不因覆盖缺口拒绝', async () => {
     const hook = compactHook();
     const branch = [

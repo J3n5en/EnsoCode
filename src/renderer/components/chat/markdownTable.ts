@@ -55,3 +55,44 @@ export function nextSort(current: TableSort, column: number): TableSort {
   if (current?.column !== column) return { column, dir: 'asc' };
   return current.dir === 'asc' ? { column, dir: 'desc' } : null;
 }
+
+const TABLE_WRAP_KEY = 'enso-markdown-table-wrap';
+const wrapListeners = new Set<() => void>();
+let wrapCache: boolean | null = null;
+
+function readTableWrap(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(TABLE_WRAP_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function getTableWrap(): boolean {
+  if (wrapCache === null) wrapCache = readTableWrap();
+  return wrapCache;
+}
+
+export function setTableWrap(wrap: boolean): void {
+  wrapCache = wrap;
+  try {
+    globalThis.localStorage?.setItem(TABLE_WRAP_KEY, wrap ? '1' : '0');
+  } catch {
+    // 存储不可用时仅在内存内同步当前会话
+  }
+  for (const listener of wrapListeners) listener();
+}
+
+export function subscribeTableWrap(listener: () => void): () => void {
+  wrapListeners.add(listener);
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== TABLE_WRAP_KEY) return;
+    wrapCache = event.newValue === '1';
+    listener();
+  };
+  globalThis.window?.addEventListener?.('storage', onStorage);
+  return () => {
+    wrapListeners.delete(listener);
+    globalThis.window?.removeEventListener?.('storage', onStorage);
+  };
+}

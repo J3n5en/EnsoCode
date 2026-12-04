@@ -4,9 +4,11 @@ import {
   generateContentKey,
   generatePairKeypair,
   openBoxedContentKey,
-} from './crypto';
+} from './box';
 import { fromBase64Url, toBase64Url } from './encoding';
-import { normalizeRelayUrl } from './relay';
+import { normalizeRelayUrl, revokePairing } from './relay';
+
+export { revokePairing };
 
 /** 配对握手：host 侧与 phone 侧共用，Electron 与 PWA 都调这里，避免两处实现漂移。 */
 
@@ -25,12 +27,16 @@ export function decodeBoxedKey(s: string): BoxedContentKey {
   };
 }
 
-async function postJson(url: string, body: unknown): Promise<Record<string, unknown>> {
+async function postJson(
+  url: string,
+  body: unknown,
+  fetchImpl: typeof fetch = fetch
+): Promise<Record<string, unknown>> {
   // 网络抖动重试一次；10s 超时避免卡住配对流程
   let lastError: unknown;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const res = await fetch(url, {
+      const res = await fetchImpl(url, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
@@ -58,11 +64,14 @@ export interface HostPairSession {
 }
 
 /** 生成一次性 box 密钥对并向中继登记，返回可编成 QR 的会话 */
-export async function startHostPairing(relayUrl: string): Promise<HostPairSession> {
+export async function startHostPairing(
+  relayUrl: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<HostPairSession> {
   const relay = normalizeRelayUrl(relayUrl);
   const kp = generatePairKeypair();
   const publicKeyB64 = toBase64Url(kp.publicKey);
-  await postJson(`${relay}/v1/pair/request`, { publicKey: publicKeyB64 });
+  await postJson(`${relay}/v1/pair/request`, { publicKey: publicKeyB64 }, fetchImpl);
   return { publicKeyB64, secretKey: kp.secretKey, relayUrl: relay };
 }
 
@@ -74,10 +83,15 @@ export interface HostPairResult {
 }
 
 /** 轮询一次：未认领返回 null，已认领则解开 box 拿到 contentKey */
-export async function pollHostPairing(session: HostPairSession): Promise<HostPairResult | null> {
-  const json = await postJson(`${session.relayUrl}/v1/pair/request`, {
-    publicKey: session.publicKeyB64,
-  });
+export async function pollHostPairing(
+  session: HostPairSession,
+  fetchImpl: typeof fetch = fetch
+): Promise<HostPairResult | null> {
+  const json = await postJson(
+    `${session.relayUrl}/v1/pair/request`,
+    { publicKey: session.publicKeyB64 },
+    fetchImpl
+  );
   if (json.state !== 'authorized') return null;
   const contentKey = openBoxedContentKey(
     decodeBoxedKey(json.response as string),
@@ -103,29 +117,24 @@ export interface PhonePairResult {
 export async function claimPairing(
   relayUrl: string,
   hostPublicKey: Uint8Array,
-  deviceName: string
+  deviceName: string,
+  fetchImpl: typeof fetch = fetch
 ): Promise<PhonePairResult> {
   const relay = normalizeRelayUrl(relayUrl);
   const contentKey = generateContentKey();
   const boxed = boxContentKey(contentKey, hostPublicKey);
-  const json = await postJson(`${relay}/v1/pair/claim`, {
-    publicKey: toBase64Url(hostPublicKey),
-    boxedKey: encodeBoxedKey(boxed),
-    deviceName,
-  });
+  const json = await postJson(
+    `${relay}/v1/pair/claim`,
+    {
+      publicKey: toBase64Url(hostPublicKey),
+      boxedKey: encodeBoxedKey(boxed),
+      deviceName,
+    },
+    fetchImpl
+  );
   return {
     pairId: json.pairId as string,
     deviceToken: json.deviceToken as string,
     contentKey,
   };
-}
-
-/** 解绑：清中继房间（含 DO storage token），两端重连即被拒。需持本端 token 鉴权。 */
-export async function revokePairing(
-  relayUrl: string,
-  pairId: string,
-  token: string
-): Promise<void> {
-  const url = `${normalizeRelayUrl(relayUrl)}/v1/pair/${encodeURIComponent(pairId)}?token=${encodeURIComponent(token)}`;
-  await fetch(url, { method: 'DELETE' });
 }

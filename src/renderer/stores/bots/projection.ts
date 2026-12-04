@@ -1,4 +1,8 @@
-import type { ProjectedMessage, RendererAgentEvent } from '@shared/types/agent';
+import type {
+  AgentSessionCustomEntry,
+  ProjectedMessage,
+  RendererAgentEvent,
+} from '@shared/types/agent';
 import {
   applyAgentEvent,
   type SessionProjection,
@@ -78,12 +82,17 @@ export function applyBotAgentEvent(
 /** 首次打开：事件流尚未带来正文时，用 jsonl 尾窗补齐 */
 export function seedHistory(
   state: SessionProjection,
-  page: { baseIndex: number; messages: readonly ProjectedMessage[] }
+  page: {
+    baseIndex: number;
+    messages: readonly ProjectedMessage[];
+    customEntries?: readonly AgentSessionCustomEntry[];
+  }
 ): SessionProjection {
   if (state.generation !== undefined || state.messages.length > 0) return state;
   return {
     ...state,
     messages: [...page.messages],
+    customEntries: page.customEntries ? [...page.customEntries] : [],
     historyBaseIndex: page.baseIndex > 0 ? page.baseIndex : undefined,
   };
 }

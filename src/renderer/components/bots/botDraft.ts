@@ -38,9 +38,17 @@ export function readBotDraft(storage: Pick<Storage, 'getItem'>, chatId: string):
   }
 }
 
+const persistable = (draft: BotComposerDraft) =>
+  Boolean(draft.text || draft.chats.length || draft.skill);
+
+/** 应用重启后会丢的草稿：图片不落盘，只有文件引用的草稿也不落盘 */
+export function botDraftLostOnRestart(draft: BotComposerDraft, imageCount: number): boolean {
+  return imageCount > 0 || (draft.files.length > 0 && !persistable(draft));
+}
+
 export function writeBotDraft(storage: DraftStorage, chatId: string, draft: BotComposerDraft) {
   try {
-    if (!draft.text && !draft.chats.length && !draft.skill) storage.removeItem(key(chatId));
+    if (!persistable(draft)) storage.removeItem(key(chatId));
     else
       storage.setItem(
         key(chatId),

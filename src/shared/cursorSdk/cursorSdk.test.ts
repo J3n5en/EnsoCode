@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { buildCursorSdkPrompt, countPriorAssistantTurns } from './promptBuilder';
+import {
+  buildCursorSdkOneShotPrompt,
+  buildCursorSdkPrompt,
+  countPriorAssistantTurns,
+} from './promptBuilder';
 import { buildCursorSdkToolSpecs, isExposedToCursorSdk } from './tools';
 
 describe('cursorSdk promptBuilder', () => {
@@ -63,6 +67,55 @@ describe('cursorSdk promptBuilder', () => {
     expect(out.text).toContain('Secret word is pineapple');
     expect(out.text).toContain('Got it, pineapple.');
     expect(out.text).toContain('<user_request>\nWhat was the secret word?\n</user_request>');
+  });
+
+  it('builds one-shot prompt with inline system instructions and preserves images', () => {
+    const out = buildCursorSdkOneShotPrompt({
+      systemPrompt: 'Generate a short title only.',
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Fix login redirect loop' },
+            { type: 'image', data: 'aW1n', mimeType: 'image/webp' },
+          ],
+        },
+      ],
+    });
+
+    expect(out.text).toContain(
+      '<system_instructions>\nGenerate a short title only.\n</system_instructions>'
+    );
+    expect(out.text).toContain('Do not use tools');
+    expect(out.text).toContain('<user_input>\nFix login redirect loop\n</user_input>');
+    expect(out.text).not.toContain('<prior_conversation>');
+    expect(out.images).toEqual([{ data: 'aW1n', mimeType: 'image/webp' }]);
+  });
+
+  it('returns plain user text for one-shot prompt when no systemPrompt or prior history exists', () => {
+    const out = buildCursorSdkOneShotPrompt({
+      messages: [{ role: 'user', content: 'Hello world' }],
+    });
+
+    expect(out.text).toBe('Hello world');
+    expect(out.images).toEqual([]);
+  });
+
+  it('includes prior conversation history in multi-turn one-shot prompts', () => {
+    const out = buildCursorSdkOneShotPrompt({
+      systemPrompt: 'Answer concisely.',
+      messages: [
+        { role: 'user', content: 'What is 1+1?' },
+        { role: 'assistant', content: '2' },
+        { role: 'user', content: 'And plus 3?' },
+      ],
+    });
+
+    expect(out.text).toContain('<system_instructions>\nAnswer concisely.\n</system_instructions>');
+    expect(out.text).toContain('<prior_conversation>');
+    expect(out.text).toContain('User:\nWhat is 1+1?');
+    expect(out.text).toContain('Assistant:\n2');
+    expect(out.text).toContain('<user_input>\nAnd plus 3?\n</user_input>');
   });
 });
 

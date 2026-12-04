@@ -1,0 +1,851 @@
+{
+  "generator": {
+    "package": "text2date 0.1.3 (PyPI, MIT)",
+    "model": "hindsight-ai/hs-date-1 (weights bundled in the text2date wheel, MIT)",
+    "runtime": "Python 3.12.11, numpy 2.5.5, isolated uv venv under /tmp",
+    "call": "text2date.runtime.Parser().parse(query, anchor=<dataset referenceNowIso date>, tz='UTC'); code/confidence from Parser().code(query)",
+    "note": "Offline parse results only. Regenerate with eval/memory/README.md instructions; no Python runtime or weights are committed."
+  },
+  "suites": {
+    "gold": {
+      "anchorDate": "2026-12-01",
+      "queries": {
+        "pnpm test:changed 提交前检查": {
+          "code": "none",
+          "confidence": 0.92,
+          "ranges": []
+        },
+        "SQLite WAL busy_timeout 5000": {
+          "code": "none",
+          "confidence": 0.949,
+          "ranges": []
+        },
+        "主库 Markdown 权威源": {
+          "code": "none",
+          "confidence": 0.9487,
+          "ranges": []
+        },
+        "Electron preload contextBridge sandbox": {
+          "code": "none",
+          "confidence": 0.9506,
+          "ranges": []
+        },
+        "PostgreSQL CREATE INDEX CONCURRENTLY 锁表": {
+          "code": "none",
+          "confidence": 0.9498,
+          "ranges": []
+        },
+        "Redis 分布式锁 续期 watchdog": {
+          "code": "none",
+          "confidence": 0.9491,
+          "ranges": []
+        },
+        "熔断 限流": {
+          "code": "none",
+          "confidence": 0.9473,
+          "ranges": []
+        },
+        "xcrun notarytool submit stapler": {
+          "code": "none",
+          "confidence": 0.9499,
+          "ranges": []
+        },
+        "X-Accel-Buffering Nginx proxy_buffering": {
+          "code": "none",
+          "confidence": 0.9492,
+          "ranges": []
+        },
+        "SSE Last-Event-ID reconnect": {
+          "code": "none",
+          "confidence": 0.789,
+          "ranges": []
+        },
+        "NODE_MODULE_VERSION electron-rebuild": {
+          "code": "none",
+          "confidence": 0.9478,
+          "ranges": []
+        },
+        "max-old-space-size 1536 Docker OOM": {
+          "code": "none",
+          "confidence": 0.9488,
+          "ranges": []
+        },
+        "OpenTelemetry traceId spanId OTLP": {
+          "code": "none",
+          "confidence": 0.949,
+          "ranges": []
+        },
+        "P1 oncall quiet hours escalation": {
+          "code": "none",
+          "confidence": 0.9501,
+          "ranges": []
+        },
+        "苹果公证签名流程": {
+          "code": "none",
+          "confidence": 0.9496,
+          "ranges": []
+        },
+        "本地嵌入式数据库选型": {
+          "code": "none",
+          "confidence": 0.898,
+          "ranges": []
+        },
+        "事件监听器内存泄漏怎么修": {
+          "code": "none",
+          "confidence": 0.9501,
+          "ranges": []
+        },
+        "合并请求改动范围审查要求": {
+          "code": "none",
+          "confidence": 0.95,
+          "ranges": []
+        },
+        "持续集成依赖缓存提速配置": {
+          "code": "none",
+          "confidence": 0.9493,
+          "ranges": []
+        },
+        "登录态刷新令牌安全方案": {
+          "code": "none",
+          "confidence": 0.9474,
+          "ranges": []
+        },
+        "前端本地联调跨域预检报错": {
+          "code": "none",
+          "confidence": 0.9336,
+          "ranges": []
+        },
+        "多包仓库增量编译调度工具": {
+          "code": "none",
+          "confidence": 0.9489,
+          "ranges": []
+        },
+        "原生扩展二进制版本不兼容崩溃": {
+          "code": "none",
+          "confidence": 0.9493,
+          "ranges": []
+        },
+        "单元测试隔离临时目录规范": {
+          "code": "none",
+          "confidence": 0.9483,
+          "ranges": []
+        },
+        "容器镜像分层缓存瘦身优化": {
+          "code": "none",
+          "confidence": 0.9464,
+          "ranges": []
+        },
+        "遥测消息积压背压丢弃策略": {
+          "code": "none",
+          "confidence": 0.9488,
+          "ranges": []
+        },
+        "服务端渲染日期水合不一致警告": {
+          "code": "none",
+          "confidence": 0.9474,
+          "ranges": []
+        },
+        "链路追踪结构化日志采集方案": {
+          "code": "none",
+          "confidence": 0.9497,
+          "ranges": []
+        },
+        "Atlas release pipeline build:mac Gatekeeper": {
+          "code": "none",
+          "confidence": 0.9487,
+          "ranges": []
+        },
+        "Atlas release pipeline runner acceleration": {
+          "code": "none",
+          "confidence": 0.9494,
+          "ranges": []
+        },
+        "Atlas CLI architecture overview build orchestration": {
+          "code": "none",
+          "confidence": 0.9505,
+          "ranges": []
+        },
+        "主库 Markdown 权威源 底层加速索引": {
+          "code": "none",
+          "confidence": 0.9487,
+          "ranges": []
+        },
+        "禁止通用 IPC 转发 桥接实现": {
+          "code": "none",
+          "confidence": 0.9497,
+          "ranges": []
+        },
+        "contextBridge exposeInMainWorld 沙箱踩坑": {
+          "code": "none",
+          "confidence": 0.9512,
+          "ranges": []
+        },
+        "worker supervisor heartbeat memory spike": {
+          "code": "none",
+          "confidence": 0.9496,
+          "ranges": []
+        },
+        "Nebula Web HttpOnly refresh cookie forwarding": {
+          "code": "none",
+          "confidence": 0.9475,
+          "ranges": []
+        },
+        "SSE text/event-stream reverse proxy flushing": {
+          "code": "none",
+          "confidence": 0.9497,
+          "ranges": []
+        },
+        "alert storm fingerprint cooldown escalation destinations": {
+          "code": "none",
+          "confidence": 0.9494,
+          "ranges": []
+        },
+        "前端打包构建工具方案": {
+          "code": "none",
+          "confidence": 0.9501,
+          "ranges": []
+        },
+        "会话锁实现方案": {
+          "code": "none",
+          "confidence": 0.9488,
+          "ranges": []
+        },
+        "本地网关服务端口配置": {
+          "code": "none",
+          "confidence": 0.7178,
+          "ranges": []
+        },
+        "前端状态管理库方案": {
+          "code": "none",
+          "confidence": 0.9501,
+          "ranges": []
+        },
+        "测试框架运行器方案": {
+          "code": "none",
+          "confidence": 0.9484,
+          "ranges": []
+        },
+        "服务端 HTTP 客户端方案": {
+          "code": "none",
+          "confidence": 0.9494,
+          "ranges": []
+        },
+        "协议 Schema 校验库方案": {
+          "code": "none",
+          "confidence": 0.9405,
+          "ranges": []
+        },
+        "版本发布通道流程": {
+          "code": "none",
+          "confidence": 0.9464,
+          "ranges": []
+        },
+        "为什么决定用 Biome": {
+          "code": "none",
+          "confidence": 0.9496,
+          "ranges": []
+        },
+        "我的 Biome 偏好规范": {
+          "code": "none",
+          "confidence": 0.9494,
+          "ranges": []
+        },
+        "上次 Biome 报错怎么修": {
+          "code": "none",
+          "confidence": 0.95,
+          "ranges": []
+        },
+        "为什么决定 SQLite 用 WAL": {
+          "code": "none",
+          "confidence": 0.9502,
+          "ranges": []
+        },
+        "我的 SQLite 规范偏好": {
+          "code": "none",
+          "confidence": 0.9472,
+          "ranges": []
+        },
+        "上次 SQLite 报错怎么修": {
+          "code": "none",
+          "confidence": 0.9502,
+          "ranges": []
+        },
+        "为什么决定 Electron IPC 方案": {
+          "code": "none",
+          "confidence": 0.9499,
+          "ranges": []
+        },
+        "我的 Electron IPC 偏好规范": {
+          "code": "none",
+          "confidence": 0.9487,
+          "ranges": []
+        },
+        "上次 Electron IPC 报错怎么修": {
+          "code": "none",
+          "confidence": 0.9366,
+          "ranges": []
+        },
+        "上次 Docker 报错怎么修": {
+          "code": "none",
+          "confidence": 0.9355,
+          "ranges": []
+        },
+        "Formula 1 Pirelli C3 C4 tire degradation strategy": {
+          "code": "none",
+          "confidence": 0.9501,
+          "ranges": []
+        },
+        "sourdough levain hydration percentage bulk fermentation": {
+          "code": "none",
+          "confidence": 0.9476,
+          "ranges": []
+        },
+        "古典小提琴松香与琴弦张力保养方法": {
+          "code": "none",
+          "confidence": 0.9457,
+          "ranges": []
+        },
+        "东京地铁西瓜卡充值与成田机场快线时刻表": {
+          "code": "none",
+          "confidence": 0.9489,
+          "ranges": []
+        },
+        "Kepler exoplanet transit photometry lightcurve analysis": {
+          "code": "none",
+          "confidence": 0.9481,
+          "ranges": []
+        },
+        "memory foam mattress washing cover instructions": {
+          "code": "none",
+          "confidence": 0.9453,
+          "ranges": []
+        },
+        "Python Django ORM Celery beat periodic scheduler": {
+          "code": "none",
+          "confidence": 0.9276,
+          "ranges": []
+        },
+        "Rust Tokio async trait lifetime borrow checker error": {
+          "code": "none",
+          "confidence": 0.9498,
+          "ranges": []
+        },
+        "Kubernetes Helm chart ArgoCD blue green canary rollout": {
+          "code": "longago",
+          "confidence": 0.5409,
+          "ranges": [
+            {
+              "start": null,
+              "end": "2025-12-01"
+            }
+          ]
+        },
+        "我的每日健身增肌餐单与乳清蛋白粉配比偏好": {
+          "code": "none",
+          "confidence": 0.9503,
+          "ranges": []
+        },
+        "为什么决定冬季去冰岛雷克雅未克看北极光旅行": {
+          "code": "none",
+          "confidence": 0.8578,
+          "ranges": []
+        },
+        "川菜水煮牛肉花椒辣椒油温控制火候秘诀": {
+          "code": "none",
+          "confidence": 0.9497,
+          "ranges": []
+        }
+      }
+    },
+    "adversarial": {
+      "anchorDate": "2026-12-01",
+      "queries": {
+        "GraphQL federation subgraph schema composition": {
+          "code": "none",
+          "confidence": 0.9477,
+          "ranges": []
+        },
+        "Redis cluster failover sentinel quorum configuration": {
+          "code": "none",
+          "confidence": 0.9497,
+          "ranges": []
+        },
+        "Windows MSI installer WiX Authenticode signing": {
+          "code": "none",
+          "confidence": 0.9476,
+          "ranges": []
+        },
+        "MongoDB replica set sharding oplog tailing": {
+          "code": "none",
+          "confidence": 0.9477,
+          "ranges": []
+        },
+        "SAML 2.0 XML assertion IdP metadata SSO login": {
+          "code": "none",
+          "confidence": 0.9311,
+          "ranges": []
+        },
+        "gRPC HTTP/2 protobuf bidirectional streaming keepalive": {
+          "code": "none",
+          "confidence": 0.948,
+          "ranges": []
+        },
+        "Jenkinsfile declarative pipeline agent docker timeout": {
+          "code": "none",
+          "confidence": 0.9497,
+          "ranges": []
+        },
+        "Angular NgZone Ivy change detection memory leak": {
+          "code": "none",
+          "confidence": 0.9497,
+          "ranges": []
+        },
+        "Selenium WebDriver grid chromedriver flaky test retry": {
+          "code": "none",
+          "confidence": 0.9498,
+          "ranges": []
+        },
+        "Kafka consumer group partition rebalance offset commit": {
+          "code": "none",
+          "confidence": 0.9501,
+          "ranges": []
+        },
+        "Rust Tokio async runtime Pin Unpin channel backpressure": {
+          "code": "none",
+          "confidence": 0.9482,
+          "ranges": []
+        },
+        "Kotlin coroutines StateFlow SharedFlow structured concurrency": {
+          "code": "none",
+          "confidence": 0.9486,
+          "ranges": []
+        },
+        "Elasticsearch Lucene shard allocation inverted index": {
+          "code": "none",
+          "confidence": 0.9471,
+          "ranges": []
+        },
+        "Kubernetes Helm chart ingress controller TLS annotation": {
+          "code": "none",
+          "confidence": 0.9455,
+          "ranges": []
+        },
+        "Cargo.lock Rust workspace resolver version 2": {
+          "code": "none",
+          "confidence": 0.9499,
+          "ranges": []
+        },
+        "PyTorch GPU 显存溢出 CUDA OOM 梯度累积排查": {
+          "code": "none",
+          "confidence": 0.9464,
+          "ranges": []
+        },
+        "Nginx upstream 负载均衡权重与健康检查配置": {
+          "code": "none",
+          "confidence": 0.9498,
+          "ranges": []
+        },
+        "RabbitMQ AMQP 死信队列 DLQ 延迟交换机重试机制": {
+          "code": "none",
+          "confidence": 0.4939,
+          "ranges": []
+        },
+        "Terraform HCL remote state S3 DynamoDB lock table": {
+          "code": "none",
+          "confidence": 0.9481,
+          "ranges": []
+        },
+        "SwiftUI CoreData NSManagedObjectContext iOS Xcode archive": {
+          "code": "none",
+          "confidence": 0.9475,
+          "ranges": []
+        },
+        "ECONNRESET": {
+          "code": "none",
+          "confidence": 0.9492,
+          "ranges": []
+        },
+        "--frozen-lockfile": {
+          "code": "none",
+          "confidence": 0.9503,
+          "ranges": []
+        },
+        "src/main/ipc/memory.ts": {
+          "code": "none",
+          "confidence": 0.9414,
+          "ranges": []
+        },
+        "SQLITE_BUSY": {
+          "code": "none",
+          "confidence": 0.9462,
+          "ranges": []
+        },
+        "ERR_MODULE_NOT_FOUND": {
+          "code": "none",
+          "confidence": 0.9507,
+          "ranges": []
+        },
+        "429 Too Many Requests": {
+          "code": "*-04-29",
+          "confidence": 0.416,
+          "ranges": []
+        },
+        "ERR_WORKER_OUT_OF_MEMORY": {
+          "code": "none",
+          "confidence": 0.9484,
+          "ranges": []
+        },
+        "EADDRINUSE": {
+          "code": "none",
+          "confidence": 0.9487,
+          "ranges": []
+        },
+        "git commit --no-verify": {
+          "code": "none",
+          "confidence": 0.9452,
+          "ranges": []
+        },
+        "X-Request-Id": {
+          "code": "none",
+          "confidence": 0.9491,
+          "ranges": []
+        },
+        "src/renderer/stores/sessionReducer.ts": {
+          "code": "none",
+          "confidence": 0.9488,
+          "ranges": []
+        },
+        "CORS_ALLOWED_ORIGINS": {
+          "code": "none",
+          "confidence": 0.9508,
+          "ranges": []
+        },
+        "NODE_OPTIONS=--enable-source-maps": {
+          "code": "none",
+          "confidence": 0.9453,
+          "ranges": []
+        },
+        "ETIMEDOUT": {
+          "code": "none",
+          "confidence": 0.9499,
+          "ranges": []
+        },
+        "PRAGMA foreign_keys = ON": {
+          "code": "none",
+          "confidence": 0.9486,
+          "ranges": []
+        },
+        "CI 构建经常超时卡住不退出怎么排查": {
+          "code": "none",
+          "confidence": 0.9503,
+          "ranges": []
+        },
+        "端到端测试偶发失败不稳定怎么治": {
+          "code": "none",
+          "confidence": 0.9493,
+          "ranges": []
+        },
+        "前端页面开久了内存泄漏一直涨怎么定位": {
+          "code": "none",
+          "confidence": 0.9505,
+          "ranges": []
+        },
+        "PostgreSQL 线上改表结构怎么不停机平滑迁移": {
+          "code": "none",
+          "confidence": 0.9487,
+          "ranges": []
+        },
+        "外部接口被限流返回 429 后如何退避重试": {
+          "code": "none",
+          "confidence": 0.9462,
+          "ranges": []
+        },
+        "OAuth2 登录态刷新令牌并发刷新被吊销怎么处理": {
+          "code": "none",
+          "confidence": 0.9424,
+          "ranges": []
+        },
+        "WebSocket 长连接断网重连怎么防止惊群风暴": {
+          "code": "none",
+          "confidence": 0.9505,
+          "ranges": []
+        },
+        "how to prevent REST cursor pagination drift on concurrent inserts": {
+          "code": "none",
+          "confidence": 0.9498,
+          "ranges": []
+        },
+        "in-process LRU cache maxEntries and TTL eviction policy": {
+          "code": "none",
+          "confidence": 0.936,
+          "ranges": []
+        },
+        "how to handle Node writable stream backpressure drain without OOM": {
+          "code": "none",
+          "confidence": 0.9458,
+          "ranges": []
+        },
+        "生产环境 Node 崩溃堆栈看不出 TypeScript 源码行号怎么办": {
+          "code": "none",
+          "confidence": 0.9499,
+          "ranges": []
+        },
+        "macOS 打包 DMG 后苹果公证审核被拒怎么排查": {
+          "code": "none",
+          "confidence": 0.9499,
+          "ranges": []
+        },
+        "为什么 SQLite 删除父表记录时外键级联没有生效": {
+          "code": "none",
+          "confidence": 0.95,
+          "ranges": []
+        },
+        "reused HTTP keep-alive connection resets abruptly against load balancer": {
+          "code": "none",
+          "confidence": 0.9486,
+          "ranges": []
+        },
+        "企业 VPN 环境下 IPv6 超时卡死怎么切回 IPv4": {
+          "code": "none",
+          "confidence": 0.9487,
+          "ranges": []
+        }
+      }
+    },
+    "temporal": {
+      "anchorDate": "2026-12-04",
+      "queries": {
+        "上个月的发版记录": {
+          "code": "month -1",
+          "confidence": 0.9464,
+          "ranges": [
+            {
+              "start": "2026-11-01",
+              "end": "2026-11-30"
+            }
+          ]
+        },
+        "上周三的周会纪要": {
+          "code": "week -1 wed",
+          "confidence": 0.9358,
+          "ranges": [
+            {
+              "start": "2026-11-25",
+              "end": "2026-11-25"
+            }
+          ]
+        },
+        "上周三我们讨论了什么": {
+          "code": "week -1 wed",
+          "confidence": 0.9005,
+          "ranges": [
+            {
+              "start": "2026-11-25",
+              "end": "2026-11-25"
+            }
+          ]
+        },
+        "上上周的周会纪要": {
+          "code": "week -2",
+          "confidence": 0.8766,
+          "ranges": [
+            {
+              "start": "2026-11-16",
+              "end": "2026-11-22"
+            }
+          ]
+        },
+        "前天的线上事故复盘": {
+          "code": "day -2",
+          "confidence": 0.9471,
+          "ranges": [
+            {
+              "start": "2026-12-02",
+              "end": "2026-12-02"
+            }
+          ]
+        },
+        "前天下午的部署回滚": {
+          "code": "day -2",
+          "confidence": 0.9493,
+          "ranges": [
+            {
+              "start": "2026-12-02",
+              "end": "2026-12-02"
+            }
+          ]
+        },
+        "去年双十一的压测报告": {
+          "code": "year -1 nov",
+          "confidence": 0.8196,
+          "ranges": [
+            {
+              "start": "2025-11-01",
+              "end": "2025-11-30"
+            }
+          ]
+        },
+        "三月份的压测报告": {
+          "code": "mar",
+          "confidence": 0.9151,
+          "ranges": [
+            {
+              "start": "2026-03-01",
+              "end": "2026-03-31"
+            }
+          ]
+        },
+        "本季度的 OKR 进展": {
+          "code": "quarter 0",
+          "confidence": 0.9483,
+          "ranges": [
+            {
+              "start": "2026-10-01",
+              "end": "2026-12-31"
+            }
+          ]
+        },
+        "上半年的 OKR 复盘": {
+          "code": "h1 year 0",
+          "confidence": 0.8912,
+          "ranges": [
+            {
+              "start": "2026-01-01",
+              "end": "2026-06-30"
+            }
+          ]
+        },
+        "去年的年终复盘": {
+          "code": "year -1",
+          "confidence": 0.9189,
+          "ranges": [
+            {
+              "start": "2025-01-01",
+              "end": "2025-12-31"
+            }
+          ]
+        },
+        "三个月前的数据库迁移": {
+          "code": "month -3",
+          "confidence": 0.9359,
+          "ranges": [
+            {
+              "start": "2026-09-01",
+              "end": "2026-09-30"
+            }
+          ]
+        },
+        "上个月定的发版冻结规则": {
+          "code": "month -1",
+          "confidence": 0.9476,
+          "ranges": [
+            {
+              "start": "2026-11-01",
+              "end": "2026-11-30"
+            }
+          ]
+        },
+        "2026年3月定的接口限流方案": {
+          "code": "2026-03",
+          "confidence": 0.9375,
+          "ranges": [
+            {
+              "start": "2026-03-01",
+              "end": "2026-03-31"
+            }
+          ]
+        },
+        "昨天的日报": {
+          "code": "day -1",
+          "confidence": 0.6877,
+          "ranges": [
+            {
+              "start": "2026-12-03",
+              "end": "2026-12-03"
+            }
+          ]
+        },
+        "what did we decide about the cache layer last week": {
+          "code": "week -1",
+          "confidence": 0.9399,
+          "ranges": [
+            {
+              "start": "2026-11-23",
+              "end": "2026-11-29"
+            }
+          ]
+        },
+        "incident postmortem from yesterday": {
+          "code": "day -1",
+          "confidence": 0.9426,
+          "ranges": [
+            {
+              "start": "2026-12-03",
+              "end": "2026-12-03"
+            }
+          ]
+        },
+        "release notes from October": {
+          "code": "oct",
+          "confidence": 0.9491,
+          "ranges": [
+            {
+              "start": "2026-10-01",
+              "end": "2026-10-31"
+            }
+          ]
+        },
+        "this week's standup notes": {
+          "code": "week 0",
+          "confidence": 0.9413,
+          "ranges": [
+            {
+              "start": "2026-11-30",
+              "end": "2026-12-06"
+            }
+          ]
+        },
+        "last Friday's on-call handoff": {
+          "code": "fri",
+          "confidence": 0.939,
+          "ranges": [
+            {
+              "start": "2026-11-27",
+              "end": "2026-11-27"
+            }
+          ]
+        },
+        "what changed in the Q3 retrospective": {
+          "code": "q3",
+          "confidence": 0.95,
+          "ranges": [
+            {
+              "start": "2026-07-01",
+              "end": "2026-09-30"
+            }
+          ]
+        },
+        "发版冻结规则": {
+          "code": "none",
+          "confidence": 0.9494,
+          "ranges": []
+        },
+        "数据库迁移 回滚方案": {
+          "code": "none",
+          "confidence": 0.95,
+          "ranges": []
+        },
+        "cache layer TTL decision": {
+          "code": "day -1",
+          "confidence": 0.3871,
+          "ranges": []
+        },
+        "双十一大促压测报告": {
+          "code": "none",
+          "confidence": 0.6337,
+          "ranges": []
+        }
+      }
+    }
+  }
+}

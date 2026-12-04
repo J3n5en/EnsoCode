@@ -13,6 +13,29 @@ describe('parseProfileDraft', () => {
     expect(parseProfileDraft([])).toEqual({ ok: false, error: 'invalid profile' });
   });
 
+  it('accepts an absolute or ~ default project dir and rejects a relative one', () => {
+    expect(parseProfileDraft({ defaultProjectDir: '/tmp/projects' })).toEqual({
+      ok: true,
+      draft: { defaultProjectDir: '/tmp/projects' },
+    });
+    expect(parseProfileDraft({ defaultProjectDir: '~/code' })).toEqual({
+      ok: true,
+      draft: { defaultProjectDir: '~/code' },
+    });
+    expect(parseProfileDraft({ defaultProjectDir: null })).toEqual({
+      ok: true,
+      draft: { defaultProjectDir: null },
+    });
+    expect(parseProfileDraft({ defaultProjectDir: 'projects' })).toEqual({
+      ok: false,
+      error: 'invalid defaultProjectDir',
+    });
+    expect(parseProfile({ defaultProjectDir: '/tmp/projects' })?.defaultProjectDir).toBe(
+      '/tmp/projects'
+    );
+    expect(parseProfile({ defaultProjectDir: 'projects' })?.defaultProjectDir).toBeUndefined();
+  });
+
   it('rejects out-of-range enum values instead of falling back to defaults', () => {
     expect(parseProfileDraft({ notify: 'always' })).toEqual({
       ok: false,
@@ -658,6 +681,74 @@ describe('parseDispatchFile', () => {
         inflight: { deliveryId: 'd', secretaryConversationId: 's', attempt: 0 },
       }).inflight?.attempt
     ).toBe(1);
+  });
+
+  it('保留投递失败标记和 10 分钟结果记忆，坏哈希丢掉', () => {
+    const hash = 'a'.repeat(64);
+    const file = parseDispatchFile({
+      inflight: {
+        deliveryId: 'd1',
+        secretaryConversationId: 's1',
+        keys: ['k1'],
+        attempt: 2,
+        nextAttemptAt: 30,
+        started: true,
+        failed: true,
+      },
+      deliveredResults: [
+        { key: 'c1|failed|1', hash, at: 10 },
+        { key: 'bad', hash: 'nope', at: 10 },
+        { key: 'future', hash, at: -1 },
+      ],
+      dispatched: {
+        c1: {
+          conversationId: 'c1',
+          projectId: 'p1',
+          secretaryConversationId: 's1',
+          createdAt: 1,
+          turn: 2,
+          run: 3,
+          lastState: 'error',
+          lastEventAt: 4,
+          lastResult: { kind: 'failed', turn: 2, at: 4, run: 3 },
+        },
+      },
+    });
+    expect(file.inflight).toMatchObject({ failed: true, started: true, attempt: 2 });
+    expect(file.deliveredResults).toEqual([{ key: 'c1|failed|1', hash, at: 10 }]);
+    expect(file.dispatched.c1).toMatchObject({ run: 3, lastResult: { kind: 'failed', run: 3 } });
+  });
+
+  it('结果回传的运行号重启后还在，坏值丢掉', () => {
+    const file = parseDispatchFile({
+      outbox: [
+        {
+          key: 'c1|needs-user|1',
+          at: 1,
+          kind: 'needs-user',
+          conversationId: 'c1',
+          text: 'a',
+          run: 2,
+        },
+        {
+          key: 'c2|needs-user|1',
+          at: 1,
+          kind: 'needs-user',
+          conversationId: 'c2',
+          text: 'b',
+          run: -1,
+        },
+        {
+          key: 'c3|needs-user|1',
+          at: 1,
+          kind: 'needs-user',
+          conversationId: 'c3',
+          text: 'c',
+          run: 'x',
+        },
+      ],
+    });
+    expect(file.outbox.map((update) => update.run)).toEqual([2, undefined, undefined]);
   });
 
   it('keeps the dismissed mark on a result', () => {

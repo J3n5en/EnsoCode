@@ -139,6 +139,7 @@ const plugin = {
   id: 'local.missionops',
   name: 'Mission Ops',
   version: '0.1.0',
+  installedAt: 1,
   state: 'enabled' as const,
   permissions: ['agent.tool', 'agent.observe'],
   events: [
@@ -709,6 +710,76 @@ describe('插件市场安装', () => {
     expect(harness.restage).toHaveBeenCalledWith('local.missionops');
     expect(marketDialog()).toBeUndefined();
     expect(container.querySelector('[data-dialog="open"]')?.textContent).toContain('Market A');
+  });
+});
+
+describe('已安装插件排序', () => {
+  const installed = [
+    { ...plugin, id: 'p.beta', name: 'Beta', installedAt: 3, state: 'disabled' as const },
+    { ...plugin, id: 'p.charlie', name: 'Charlie', installedAt: 2, state: 'crashed' as const },
+    { ...plugin, id: 'p.alpha', name: 'Alpha', installedAt: 1, state: 'enabled' as const },
+  ];
+
+  const memoryStorage = (initial: Record<string, string> = {}) => {
+    const data = new Map(Object.entries(initial));
+    return {
+      getItem: vi.fn((key: string) => data.get(key) ?? null),
+      setItem: vi.fn((key: string, value: string) => {
+        data.set(key, value);
+      }),
+    };
+  };
+
+  const shownOrder = () =>
+    [...container.querySelectorAll('[data-plugin-id]')].map((row) =>
+      row.getAttribute('data-plugin-id')
+    );
+
+  const remount = async () => {
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render();
+  };
+
+  beforeEach(() => {
+    harness.list.mockResolvedValue(installed);
+  });
+
+  it('默认按安装先后显示，和升级前 Main 返回的顺序一致', async () => {
+    vi.stubGlobal('localStorage', memoryStorage());
+    await remount();
+    expect(shownOrder()).toEqual(['p.alpha', 'p.charlie', 'p.beta']);
+  });
+
+  it('换到安装时间时最新在前，点方向按钮反转', async () => {
+    vi.stubGlobal('localStorage', memoryStorage());
+    await remount();
+
+    await act(async () => byText('Name').click());
+    expect(shownOrder()).toEqual(['p.alpha', 'p.beta', 'p.charlie']);
+
+    await act(async () => byText('Install time').click());
+    expect(shownOrder()).toEqual(['p.beta', 'p.charlie', 'p.alpha']);
+
+    await act(async () => byLabel('Descending').click());
+    expect(shownOrder()).toEqual(['p.alpha', 'p.charlie', 'p.beta']);
+    expect(byLabel('Ascending')).toBeTruthy();
+  });
+
+  it('选择写进 localStorage，重新打开设置页沿用', async () => {
+    const storage = memoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    await remount();
+
+    await act(async () => byText('Enabled state').click());
+    await act(async () => byLabel('Ascending').click());
+    const [storedKey, storedValue] = storage.setItem.mock.lastCall ?? [];
+    expect(storedKey).toBe('enso-plugin-sort');
+    expect(JSON.parse(storedValue ?? 'null')).toEqual({ key: 'state', direction: 'desc' });
+    expect(shownOrder()).toEqual(['p.beta', 'p.charlie', 'p.alpha']);
+
+    await remount();
+    expect(shownOrder()).toEqual(['p.beta', 'p.charlie', 'p.alpha']);
   });
 });
 

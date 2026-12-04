@@ -1,3 +1,4 @@
+import { parsePluginPresetId } from '@shared/extensionPlugins/preset';
 import { parsePluginToolName } from '@shared/extensionPlugins/toolName';
 import { Component, type ReactNode } from 'react';
 import { PluginSlotView } from './loader';
@@ -160,12 +161,18 @@ export function PluginBlock({
   return <IsolatedSlot entry={entry} props={{ language: lang, source }} />;
 }
 
+/** 叠加多个插件预设时，插件收到属于自己的那个；自己没有则沿用最后叠加的那个 */
+function slotPluginPresetId(pluginId: string, pluginPresetIds: readonly string[]): string | null {
+  const own = pluginPresetIds.find((id) => parsePluginPresetId(id)?.pluginId === pluginId);
+  return own ?? pluginPresetIds.at(-1) ?? null;
+}
+
 export function PluginComposerSlots({
   side,
   sessionId,
   draft,
   busy,
-  pluginPresetId,
+  pluginPresetIds,
 }: {
   side: 'left' | 'right';
   /** 草稿接口能写到的会话；侧栏等隔离输入框为 null */
@@ -173,8 +180,8 @@ export function PluginComposerSlots({
   /** 当前草稿的纯文本（不含文件 / 会话引用） */
   draft: string;
   busy: boolean;
-  /** 当前会话生效的插件预设 id；没有则为 null */
-  pluginPresetId: string | null;
+  /** 当前会话生效的插件预设 id，按叠加顺序 */
+  pluginPresetIds: readonly string[];
 }) {
   usePluginSlotsVersion();
   const slots = pluginComposerSlots(side);
@@ -185,7 +192,13 @@ export function PluginComposerSlots({
         <IsolatedSlot
           key={`${entry.pluginId}:${entry.uid}`}
           entry={entry}
-          props={{ position: side, sessionId, draft, busy, pluginPresetId }}
+          props={{
+            position: side,
+            sessionId,
+            draft,
+            busy,
+            pluginPresetId: slotPluginPresetId(entry.pluginId, pluginPresetIds),
+          }}
         />
       ))}
     </>

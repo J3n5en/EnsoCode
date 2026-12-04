@@ -62,6 +62,9 @@ export const SETTINGS_DATA_COVERAGE = {
   memoryDeepDreamEnabled: excluded(
     'Deep agentic memory dreaming preference; not an Enso capability.'
   ),
+  memoryDistillReasoning: excluded(
+    'Memory consolidation reasoning depth preference; not an Enso capability.'
+  ),
   memoryDistillWindowMinutes: excluded(
     'Memory distillation batching window; not an Enso capability.'
   ),
@@ -183,6 +186,7 @@ export const SETTINGS_DATA_COVERAGE = {
   defaultReasoningEnabled: surfaces('providers.default-model'),
   defaultThinkingLevel: surfaces('providers.default-model'),
   titleSummaryEnabled: excluded('Conversation title summary preference; not an Enso capability.'),
+  toolBatchLabelEnabled: excluded('Tool batch label summary preference; not an Enso capability.'),
   titleSummaryModel: excluded('Conversation title summary preference; not an Enso capability.'),
   gitCommitModel: excluded('Changes panel AI commit message model; not an Enso capability.'),
   gitCommitPromptCustomized: excluded(
@@ -199,6 +203,7 @@ export const SETTINGS_DATA_COVERAGE = {
   approvalAllowThreshold: excluded('Assistant approval allow threshold; desktop settings only.'),
   lastApprovalMode: excluded('Last used approval mode is a desktop session preference.'),
   skills: surfaces('skills.list'),
+  disabledBuiltinSkills: excluded('Built-in skill toggles in Settings → Skills.'),
   mcpServers: surfaces('mcp.list'),
   instructions: surfaces('instructions.list'),
   presets: surfaces('presets.list'),
@@ -282,6 +287,9 @@ export const SETTINGS_ACTION_COVERAGE = {
   setMemoryDistillEnabled: excluded('Memory auto-distillation preference; not an Enso capability.'),
   setMemoryDeepDreamEnabled: excluded(
     'Deep agentic memory dreaming preference; not an Enso capability.'
+  ),
+  setMemoryDistillReasoning: excluded(
+    'Memory consolidation reasoning depth preference; not an Enso capability.'
   ),
   setMemoryDistillWindowMinutes: excluded(
     'Memory distillation batching window; not an Enso capability.'
@@ -428,6 +436,9 @@ export const SETTINGS_ACTION_COVERAGE = {
   setTitleSummaryEnabled: excluded(
     'Conversation title summary preference; not an Enso capability.'
   ),
+  setToolBatchLabelEnabled: excluded(
+    'Tool batch label summary preference; not an Enso capability.'
+  ),
   setTitleSummaryModel: excluded('Conversation title summary preference; not an Enso capability.'),
   setGitCommitModel: excluded('Changes panel AI commit message model; not an Enso capability.'),
   setGitCommitPromptCustomized: excluded(
@@ -522,6 +533,7 @@ export const SETTINGS_ACTION_COVERAGE = {
   setBackgroundComposerOpacity: excluded('Appearance-only background decoration.'),
   setBackgroundCodeOpacity: excluded('Appearance-only background decoration.'),
   setBackgroundSizeMode: excluded('Appearance-only background decoration.'),
+  toggleBuiltinSkill: excluded('Built-in skill toggle in Settings → Skills.'),
   bumpBackgroundRefresh: excluded('Internal repaint nonce; not user-facing state.'),
 } satisfies Record<SettingsActionKey, CoverageDisposition>;
 
@@ -548,6 +560,7 @@ export const BUILTIN_AGENT_TYPE_COVERAGE: Readonly<Record<string, CoverageDispos
   worker: surfaces('agent-types.list', 'team.list-agent-types'),
   reviewer: surfaces('agent-types.list', 'team.list-agent-types'),
   tester: surfaces('agent-types.list', 'team.list-agent-types'),
+  browser: surfaces('agent-types.list', 'team.list-agent-types'),
 };
 
 /** 每条 IPC 单独登记；传输/lifecycle 必须逐项给出排除理由，不按目录 blanket 排除。 */
@@ -621,6 +634,7 @@ export const IPC_PRODUCT_COVERAGE = {
   SECRETARY_LIST: excluded('Experimental secretary agent; not an Enso capability.'),
   SECRETARY_LIST_CHANGED: excluded('Experimental secretary agent; not an Enso capability.'),
   SECRETARY_CREATE: excluded('Experimental secretary agent; not an Enso capability.'),
+  SECRETARY_REORDER: excluded('Experimental secretary agent; not an Enso capability.'),
   SECRETARY_DELETE_PREVIEW: excluded('Experimental secretary agent; not an Enso capability.'),
   SECRETARY_DELETE: excluded('Experimental secretary agent; not an Enso capability.'),
   SECRETARY_TRANSFER: excluded('Experimental secretary agent; not an Enso capability.'),
@@ -827,6 +841,12 @@ export const IPC_PRODUCT_COVERAGE = {
   AGENT_TASK_KEEP: excluded(
     'Desktop task-bar control that marks a running background task as kept (or unkept) so idle hints are suppressed for an hour; no execution rights.'
   ),
+  AGENT_TASK_LOG_READ: excluded(
+    'Read-only paginated byte-range reader for background task disk logs shown in the desktop/remote task log viewer; no execution rights.'
+  ),
+  AGENT_TASK_LOG_SEARCH: excluded(
+    'Read-only streaming full-log search for background task disk logs shown in the desktop/remote task log viewer; no execution rights.'
+  ),
   AGENT_TOOL_BACKGROUND: excluded(
     'Desktop tool-row control that moves a running foreground shell command into a background task; renderer-only, not an Enso capability.'
   ),
@@ -838,6 +858,9 @@ export const IPC_PRODUCT_COVERAGE = {
   ),
   AGENT_REMINDERS_LIST: excluded(
     'Read-only snapshot of pending session reminders shown in the desktop sidebar and GoalBar; renderer-only, not an Enso capability.'
+  ),
+  AGENT_REMINDERS_CANCEL: excluded(
+    'Desktop ReminderBar, GoalBar and /goal clear control to cancel pending session reminders; renderer-only, not an Enso capability.'
   ),
   AGENT_REMINDERS_CHANGED: excluded(
     'Main-to-renderer push of pending session reminder updates for the desktop sidebar and GoalBar.'
@@ -950,6 +973,9 @@ export const IPC_PRODUCT_COVERAGE = {
   COMPOSER_UNSENT_DRAFT: excluded(
     'Renderer reports unsent composer drafts so auto-restart for updates can wait.'
   ),
+  COMPOSER_INPUT_ACTIVITY: excluded(
+    'Renderer reports active typing/input so auto-restart for updates can defer.'
+  ),
   UPDATER_SET_CHANNEL: excluded('Device update channel policy; not an Enso capability.'),
   PROXY_APPLY: surfaces('general.proxy-mode', 'general.custom-proxy-url'),
   CA_CERT_STATUS: excluded('Device-local CA certificate status for TLS trust.'),
@@ -997,18 +1023,13 @@ export const IPC_PRODUCT_COVERAGE = {
     'Chat file link rendering checks which workspace paths exist; not a model capability.'
   ),
   PAIR_CANCEL: excluded('Phone second-screen pairing transport; not an Enso capability.'),
-  PAIR_CATALOG: excluded('Phone second-screen pairing transport; not an Enso capability.'),
-  PAIR_RESUME_SESSION: excluded('Phone second-screen pairing transport; not an Enso capability.'),
   PAIR_REVOKE: excluded('Phone second-screen pairing transport; not an Enso capability.'),
   PAIR_RENAME: excluded('Phone second-screen pairing transport; not an Enso capability.'),
-  PAIR_SET_SCOPE: excluded('Phone second-screen pairing transport; not an Enso capability.'),
-  PAIR_SESSION_CREATED: excluded('Phone second-screen pairing transport; not an Enso capability.'),
   PAIR_SET_RELAY: excluded('Phone second-screen pairing transport; not an Enso capability.'),
+  PAIR_SET_RELAY_TRUST: excluded('Phone second-screen pairing transport; not an Enso capability.'),
   PAIR_START: excluded('Phone second-screen pairing transport; not an Enso capability.'),
   PAIR_STATUS: excluded('Phone second-screen pairing transport; not an Enso capability.'),
   PAIR_STATUS_CHANGED: excluded('Phone second-screen pairing transport; not an Enso capability.'),
-  PAIR_SESSION_CONFIG: excluded('Phone second-screen pairing transport; not an Enso capability.'),
-  PAIR_QUEUE_ACTION: excluded('Phone second-screen pairing transport; not an Enso capability.'),
   NODES_LIST: excluded('Remote node (desktop guest) pairing transport; not an Enso capability.'),
   NODES_PAIR: excluded('Remote node (desktop guest) pairing transport; not an Enso capability.'),
   NODES_REQUEST_PAIR: excluded(
@@ -1294,6 +1315,9 @@ export const IPC_PRODUCT_COVERAGE = {
   EXTENSION_PLUGINS_README: excluded('Enso 插件使用说明。渲染层只传插件 id 和来源。'),
   EXTENSION_PLUGINS_RESTAGE: excluded('Enso 插件从记录的安装来源重新暂存，渲染层只传 id。'),
   EXTENSION_PLUGINS_CALL: excluded('Enso 插件运行期调用：命令、挂件、侧栏页面与补全。'),
+  EXTENSION_PLUGINS_SUBMIT_AS_OWNER: excluded(
+    'Enso 插件侧栏页面经宿主确认条、用户亲手点击后以 owner 身份提交给秘书。'
+  ),
   EXTENSION_PLUGINS_ASSET: excluded('Enso 插件渲染资源读取：只收插件 id 与相对路径。'),
   EXTENSION_PLUGINS_DRAFT_REQUEST: excluded('Enso 插件草稿请求：Main 推给发起手势的窗口。'),
   EXTENSION_PLUGINS_VIEW_EVENT: excluded('Enso 插件侧栏事件：Main 推给已打开的侧栏页面。'),
@@ -1320,7 +1344,7 @@ export const IPC_PRODUCT_COVERAGE = {
   MEMORY_V2_READ: excluded('Memory v2 双栏记忆本：读取单篇 Markdown 笔记。'),
   MEMORY_V2_WRITE: excluded('Memory v2 双栏记忆本：保存/编辑单篇 Markdown 笔记。'),
   MEMORY_V2_DELETE: excluded('Memory v2 双栏记忆本：删除笔记并写入 Tombstone。'),
-  MEMORY_V2_SEARCH: excluded('Memory v2 双栏记忆本：FTS5 毫秒全文搜索。'),
+  MEMORY_V2_SEARCH: excluded('Memory v2 双栏记忆本：本地 BM25F 全文搜索。'),
   MEMORY_V2_STATS: excluded('Memory v2 设置页：极简统计（笔记数/空间数/体积/待整理数）。'),
   MEMORY_V2_DREAM_NOW: excluded('Memory v2 设置页：手动触发两阶段睡眠整理。'),
   MEMORY_V2_DIFFS: excluded('Memory v2 双栏记忆本：查看最近 Dreaming/迁移 Diff 审计记录。'),

@@ -41,10 +41,44 @@ type StreamMethod = (
   options?: unknown
 ) => AssistantMessageEventStream;
 
+const RESPONSES_APIS = new Set<string>([
+  'openai-responses',
+  'azure-openai-responses',
+  'openai-codex-responses',
+]);
+
+type ProviderStreamHook = (event: unknown, model: Model<Api>) => unknown;
+
+/**
+ * 部分 Responses 网关（magpie 上的 DeepSeek）把输出预算截断报成 incomplete_details.reason = "length"，
+ * pi 只认官方的 "max_output_tokens"，别的原因一律判 error 并丢掉截断前的正文。
+ * 在 pi 解析终态事件之前把 "length" 改写成 "max_output_tokens"，按正常截断（stopReason length）处理。
+ */
+function normalizeLengthStop(event: unknown): void {
+  const response = (event as { response?: { incomplete_details?: { reason?: unknown } | null } })
+    ?.response;
+  const details = response?.incomplete_details;
+  if (details?.reason === 'length') details.reason = 'max_output_tokens';
+}
+
+function prepareOptions(model: Model<Api>, options: unknown): unknown {
+  if (!RESPONSES_APIS.has(model.api)) return options;
+  const caller = (options as { onProviderStreamEvent?: ProviderStreamHook } | undefined)
+    ?.onProviderStreamEvent;
+  return {
+    ...(options as object | undefined),
+    onProviderStreamEvent: async (event: unknown, eventModel: Model<Api>) => {
+      normalizeLengthStop(event);
+      await caller?.(event, eventModel);
+    },
+  };
+}
+
 const installed = new WeakSet<ModelRuntime>();
 
 /**
  * 保留已有 xAI Responses 的 signed reasoning + tool-call 文本槽兼容，但只作用于物理 Grok。
+ * Responses 出口另把非标准的 "length" 截断归一成 max_output_tokens（见 normalizeLengthStop）。
  * context hook 的 ctx.model 可能仍是虚拟模型，不能在那里判断目标厂商。
  * Pi 1.4 的 complete(Simple) 和虚拟 streamSimple 路由动态调用 this.stream(Simple)；
  * 沿用 privacyMask/runtime 的实例出口包装，Pi 升级时须复检该派发契约。
@@ -61,6 +95,6 @@ export function installModelContextCompat(runtime: ModelRuntime): void {
     if (typeof method !== 'function') continue;
     const original = method.bind(runtime);
     target[name] = (model, context, options) =>
-      original(model, prepareContext(model, context), options);
+      original(model, prepareContext(model, context), prepareOptions(model, options));
   }
 }

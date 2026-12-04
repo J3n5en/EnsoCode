@@ -38,7 +38,7 @@ export interface SecretaryProfilePorts {
   conversations(): MaybePromise<{ conversationId: string }[]>;
   status(conversationId: string): MaybePromise<SecretarySessionStatus>;
   alive(conversationId: string): MaybePromise<boolean>;
-  release(conversationId: string): Promise<{ ok: boolean; error?: string }>;
+  release(conversationId: string): Promise<{ ok: boolean; released?: boolean; error?: string }>;
   /** 活着的会话就地换成按盘上档案现拼的系统提示词，下一条消息生效 */
   refreshPrompt(conversationId: string): MaybePromise<unknown>;
   dispatchFile(): SecretaryDispatchFile;
@@ -80,7 +80,7 @@ function mergeProfile(
   draft: SecretaryProfileDraft,
   now: number
 ): SecretaryProfile {
-  const { persona: _persona, avatar, addressAs, dailyBriefAt, ...rest } = draft;
+  const { persona: _persona, avatar, addressAs, dailyBriefAt, defaultProjectDir, ...rest } = draft;
   const base = current ?? defaultProfile();
   const merged: SecretaryProfile = {
     ...base,
@@ -96,6 +96,8 @@ function mergeProfile(
   else if (addressAs) merged.addressAs = addressAs;
   if (dailyBriefAt === null) delete merged.dailyBriefAt;
   else if (dailyBriefAt) merged.dailyBriefAt = dailyBriefAt;
+  if (defaultProjectDir === null) delete merged.defaultProjectDir;
+  else if (defaultProjectDir) merged.defaultProjectDir = defaultProjectDir;
   return merged;
 }
 
@@ -142,11 +144,14 @@ export function createSecretaryProfile(ports: SecretaryProfilePorts): SecretaryP
     if (!(await ports.alive(conversationId))) return;
     const status = await ports.status(conversationId);
     if (
-      status.state === 'idle' &&
+      (status.state === 'idle' || status.state === 'error') &&
       status.pendingAsks + status.pendingApprovals === 0 &&
       !delivering(conversationId)
     ) {
-      await ports.release(conversationId);
+      const result = await ports.release(conversationId);
+      if (!result.ok || result.released === false) {
+        pendingReleases.add(conversationId);
+      }
     } else {
       pendingReleases.add(conversationId);
     }
@@ -236,10 +241,10 @@ export function createSecretaryProfile(ports: SecretaryProfilePorts): SecretaryP
     },
 
     async onTurnEnded(conversationId) {
-      // 宿主在这一轮结束时可能已经接着投出下一批：等那一轮结束再释放
-      if (!pendingReleases.has(conversationId) || delivering(conversationId)) return;
+      // 宿主或用户可能已在本轮结束时立刻发起下一轮：统一走 releaseIfIdle 与 worker 权威判空
+      if (!pendingReleases.has(conversationId)) return;
       pendingReleases.delete(conversationId);
-      await ports.release(conversationId);
+      await releaseIfIdle(conversationId);
     },
 
     async releaseSessions() {
@@ -335,6 +340,9 @@ function profileChanges(
   if (draft.notify) put('notify', before?.notify ?? null, draft.notify);
   if ('dailyBriefAt' in draft)
     put('dailyBriefAt', before?.dailyBriefAt ?? null, draft.dailyBriefAt ?? null);
+  if ('defaultProjectDir' in draft) {
+    put('defaultProjectDir', before?.defaultProjectDir ?? null, draft.defaultProjectDir ?? null);
+  }
   if (draft.persona !== undefined) put('persona', persona || null, draft.persona);
   return rows;
 }
@@ -380,7 +388,7 @@ export function profilePortsFor(ctx: SecretaryContext): SecretaryProfilePorts {
     alive: async (conversationId) =>
       (await import('../../ipc/agent')).isRootSessionAlive(conversationId),
     release: async (conversationId) =>
-      (await import('../../ipc/agent')).releaseRootFromMain(conversationId),
+      (await import('../../ipc/agent')).releaseRootIfIdleFromMain(conversationId),
     refreshPrompt: async (conversationId) =>
       (await import('../../ipc/agent')).refreshSecretaryPromptFromMain(conversationId),
     dispatchFile: () => store().dispatch(),

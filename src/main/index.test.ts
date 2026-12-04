@@ -158,6 +158,7 @@ vi.mock('./windows/MainWindow', () => ({
 }));
 vi.mock('./services/appServerMode', () => ({
   ensureTray: vi.fn(() => mocks.order.push('tray')),
+  flushRendererPersist: vi.fn(async () => {}),
   leaveServerMode: vi.fn(),
   enterServerMode: vi.fn(),
   isServerMode: () => false,

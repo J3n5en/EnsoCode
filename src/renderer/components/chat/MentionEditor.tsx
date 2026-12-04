@@ -1,12 +1,21 @@
 import type {
+  AgentTypeMentionCandidate,
   ChatMentionCandidate,
   FileMentionCandidate,
   UiElementMentionCandidate,
 } from '@shared/types/mentions';
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 'react';
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+} from 'react';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { extractTriggerQuery } from '../../plugins/triggers';
+import { mentionChipClass } from './MentionChip';
 import {
   extractMentionQuery,
   fileMentionBasename,
@@ -14,6 +23,7 @@ import {
   type QuoteSegment,
 } from './mentionComposer';
 import { quoteLineCount, quotePreview } from './quoteSelection';
+import { type SlashKind, slashChipClass, slashKind, slashLabel } from './SlashChip';
 import { extractSkillQuery } from './skillCompletion';
 
 /**
@@ -64,6 +74,12 @@ interface MentionEditorProps {
   placeholder: string;
   disabled?: boolean;
   className?: string;
+  slashes?: readonly string[];
+  recipient?: AgentTypeMentionCandidate;
+  onRemoveSlash?: (name: string) => void;
+  onRemoveRecipient?: () => void;
+  /** 原生编辑（全选删除、剪切、撤销/重做）增删了前置胶囊后，DOM 里剩下的就是新的前置状态 */
+  onPrefixChange?: (prefix: { slashes: string[]; recipient?: AgentTypeMentionCandidate }) => void;
   onStateChange: (state: MentionEditorState) => void;
   onKeyDown: (event: React.KeyboardEvent) => void;
   onPaste: (event: React.ClipboardEvent) => void;
@@ -85,6 +101,20 @@ const ICON_SVG: Record<'file' | 'chat' | 'ui-element', string> = {
 
 const FOLDER_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>';
+
+const SLASH_ICON_SVG: Record<SlashKind, string> = {
+  skill:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/><path d="M20 2v4"/><path d="M22 4h-4"/><circle cx="4" cy="20" r="2"/></svg>',
+  goal: '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>',
+  command:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><line x1="9" x2="15" y1="15" y2="9"/></svg>',
+};
+
+const BOT_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>';
+
+const X_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
 
 const CHIP_CLASS: Record<'file' | 'chat' | 'ui-element', string> = {
   file: 'bg-success/15 text-success',
@@ -248,6 +278,102 @@ function segmentFromChip(chip: HTMLElement): MentionSegment | null {
   return null;
 }
 
+function isPrefixChip(node: Node | null | undefined): node is HTMLElement {
+  return node instanceof HTMLElement && Boolean(node.dataset.prefixKind);
+}
+
+function prefixChipKey(chip: HTMLElement): string {
+  return chip.dataset.prefixKind === 'recipient'
+    ? `recipient:${chip.dataset.recipientKey ?? ''}:${chip.dataset.recipientLabel ?? ''}`
+    : `slash:${chip.dataset.slash ?? ''}`;
+}
+
+function recipientPrefixKey(recipient: AgentTypeMentionCandidate): string {
+  return `recipient:${recipient.typeKey}:${recipient.label}`;
+}
+
+function prefixChildCount(root: HTMLElement): number {
+  let count = 0;
+  let node = root.firstChild;
+  while (node && isPrefixChip(node)) {
+    count += 1;
+    node = node.nextSibling;
+  }
+  return count;
+}
+
+function firstContentChild(root: HTMLElement): ChildNode | null {
+  let node = root.firstChild;
+  while (node && isPrefixChip(node)) node = node.nextSibling;
+  return node;
+}
+
+function clearContentNodes(root: HTMLElement): void {
+  let node = root.firstChild;
+  while (node) {
+    const next = node.nextSibling;
+    if (!isPrefixChip(node)) node.remove();
+    node = next;
+  }
+}
+
+function hasContentNodes(root: HTMLElement): boolean {
+  for (const node of root.childNodes) {
+    if (isPrefixChip(node)) continue;
+    if (node.nodeType !== Node.TEXT_NODE || (node.textContent ?? '').length > 0) return true;
+  }
+  return false;
+}
+
+function buildRemoveButton(ariaLabel: string): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.dataset.prefixRemove = '';
+  button.setAttribute('aria-label', ariaLabel);
+  button.className = 'shrink-0 rounded-sm opacity-70 transition-opacity hover:opacity-100';
+  button.innerHTML = X_SVG;
+  return button;
+}
+
+function buildSlashPrefixChip(name: string, removeLabel: string): HTMLSpanElement {
+  const kind = slashKind(name);
+  const chip = document.createElement('span');
+  chip.setAttribute('contenteditable', 'false');
+  chip.dataset.prefixKind = 'slash';
+  chip.dataset.slash = name;
+  chip.className = cn(slashChipClass(kind), 'mr-1.5 leading-4 select-none');
+  const icon = document.createElement('span');
+  icon.className = 'shrink-0 inline-flex';
+  icon.innerHTML = SLASH_ICON_SVG[kind];
+  chip.appendChild(icon);
+  chip.appendChild(document.createTextNode(slashLabel(name)));
+  chip.appendChild(buildRemoveButton(removeLabel));
+  return chip;
+}
+
+function buildRecipientPrefixChip(
+  recipient: AgentTypeMentionCandidate,
+  removeLabel: string
+): HTMLSpanElement {
+  const chip = document.createElement('span');
+  chip.setAttribute('contenteditable', 'false');
+  chip.dataset.prefixKind = 'recipient';
+  chip.dataset.recipientKey = recipient.typeKey;
+  chip.dataset.recipientLabel = recipient.label;
+  chip.className = cn(mentionChipClass('agent-type'), 'mr-1.5 leading-4 select-none');
+  const icon = document.createElement('span');
+  icon.className = 'shrink-0 inline-flex';
+  icon.innerHTML = BOT_SVG;
+  const label = document.createElement('span');
+  label.className = 'truncate';
+  label.textContent = recipient.label;
+  const srOnly = document.createElement('span');
+  srOnly.className = 'sr-only';
+  srOnly.textContent = recipient.typeKey;
+  chip.append(icon, label, buildRemoveButton(removeLabel), srOnly);
+  return chip;
+}
+
 function walkSegments(root: HTMLElement): MentionSegment[] {
   const segments: MentionSegment[] = [];
   const pushText = (text: string) => {
@@ -262,6 +388,7 @@ function walkSegments(root: HTMLElement): MentionSegment[] {
       return;
     }
     if (!(node instanceof HTMLElement)) return;
+    if (node.dataset.prefixKind) return;
     if (node.dataset.mentionKind) {
       const segment = segmentFromChip(node);
       if (segment) segments.push(segment);
@@ -290,6 +417,21 @@ function caretContext(root: HTMLElement): { node: Text; offset: number } | null 
   return { node: anchorNode as Text, offset: anchorOffset };
 }
 
+function placeCaretAtContentStart(root: HTMLElement): void {
+  const selection = window.getSelection();
+  if (!selection) return;
+  const first = firstContentChild(root);
+  const range = document.createRange();
+  if (first?.nodeType === Node.TEXT_NODE) {
+    range.setStart(first, 0);
+  } else {
+    range.setStart(root, prefixChildCount(root));
+  }
+  range.collapse(true);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
 /**
  * iOS 第三方键盘（搜狗等）的光标移动键不发 KeyEvent，走 UITextInput 的
  * setSelectedTextRange，到达边界后再按会越界，有两种形态：
@@ -303,9 +445,18 @@ function normalizedCaretRange(root: HTMLElement, selection: Selection): Range | 
   const { anchorNode, anchorOffset } = selection;
   if (!anchorNode || anchorNode.nodeType === Node.TEXT_NODE) return null;
   if (anchorNode !== root && !root.contains(anchorNode)) return null;
+  const prefixCount = anchorNode === root ? prefixChildCount(root) : 0;
+  if (anchorNode === root && anchorOffset < prefixCount) {
+    const first = firstContentChild(root);
+    const range = document.createRange();
+    if (first?.nodeType === Node.TEXT_NODE) range.setStart(first, 0);
+    else range.setStart(root, prefixCount);
+    range.collapse(true);
+    return range;
+  }
   const children = anchorNode.childNodes;
   const after = children[anchorOffset];
-  const before = anchorOffset > 0 ? children[anchorOffset - 1] : undefined;
+  const before = anchorOffset > prefixCount ? children[anchorOffset - 1] : undefined;
   const target =
     after?.nodeType === Node.TEXT_NODE
       ? { node: after as Text, offset: 0 }
@@ -317,6 +468,30 @@ function normalizedCaretRange(root: HTMLElement, selection: Selection): Range | 
   range.setStart(target.node, target.offset);
   range.collapse(true);
   return range;
+}
+
+function prefixChipBesideCaret(root: HTMLElement): HTMLElement | null {
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0 || !selection.isCollapsed) return null;
+  const { anchorNode, anchorOffset } = selection;
+  if (!anchorNode || (anchorNode !== root && !root.contains(anchorNode))) return null;
+  if (anchorNode.nodeType === Node.TEXT_NODE) {
+    if (anchorOffset !== 0) return null;
+    let current: Node | null = anchorNode.previousSibling;
+    while (current instanceof Text && current.length === 0) current = current.previousSibling;
+    return isPrefixChip(current) ? current : null;
+  }
+  if (anchorNode !== root) return null;
+  let index = anchorOffset - 1;
+  while (index >= 0) {
+    const node = root.childNodes[index];
+    if (node instanceof Text && node.length === 0) {
+      index -= 1;
+      continue;
+    }
+    return isPrefixChip(node) ? node : null;
+  }
+  return null;
 }
 
 function isMentionChip(node: Node | null | undefined): node is HTMLElement {
@@ -388,12 +563,19 @@ function placeCaretAfter(node: Node): void {
   selection.addRange(range);
 }
 
+const EMPTY_SLASHES: readonly string[] = [];
+
 export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>(
   function MentionEditor(
     {
       placeholder,
       disabled,
       className,
+      slashes = EMPTY_SLASHES,
+      recipient,
+      onRemoveSlash,
+      onRemoveRecipient,
+      onPrefixChange,
       onStateChange,
       onKeyDown,
       onPaste,
@@ -415,8 +597,90 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
     };
     const labelsRef = useRef(labels);
     labelsRef.current = labels;
+    const prefixRef = useRef({ slashes, recipient, placeholder, onPrefixChange });
+    prefixRef.current = { slashes, recipient, placeholder, onPrefixChange };
+    /** 撤销会把已删的收件人胶囊放回 DOM，凭键找回完整候选项 */
+    const knownRecipientsRef = useRef(new Map<string, AgentTypeMentionCandidate>());
+    const removeSlashLabel = t('Remove');
+    const removeRecipientLabel = t('Remove Agent recipient');
     /** 最近一次落在编辑器内文本节点上的光标，选区被 IME 推出去时用它拉回 */
     const lastCaretRef = useRef<{ node: Text; offset: number } | null>(null);
+
+    const syncEmptyAttr = useCallback((root: HTMLElement) => {
+      root.dataset.empty =
+        !hasContentNodes(root) && Boolean(prefixRef.current.placeholder) ? 'true' : 'false';
+    }, []);
+
+    // 将前置收件人与斜杠/技能胶囊同步为编辑器首部 cE=false 原子块，使正文同流内联、换行贴左
+    useLayoutEffect(() => {
+      const root = rootRef.current;
+      if (!root) return;
+      const desiredKeys = [
+        ...(recipient ? [recipientPrefixKey(recipient)] : []),
+        ...slashes.map((name) => `slash:${name}`),
+      ];
+      if (recipient) knownRecipientsRef.current.set(recipientPrefixKey(recipient), recipient);
+      const existing = Array.from(root.childNodes).filter(isPrefixChip);
+      const leadingMatch =
+        existing.length === desiredKeys.length &&
+        desiredKeys.every((key, index) => {
+          const child = root.childNodes[index];
+          return isPrefixChip(child) && prefixChipKey(child) === key;
+        });
+
+      if (!leadingMatch) {
+        const selection = window.getSelection();
+        const hadFocus = document.activeElement === root;
+        const oldPrefixCount = prefixChildCount(root);
+        const caretInContent =
+          hadFocus &&
+          selection !== null &&
+          selection.rangeCount > 0 &&
+          selection.anchorNode !== null &&
+          selection.anchorNode !== root &&
+          root.contains(selection.anchorNode) &&
+          !existing.some((chip) => chip.contains(selection.anchorNode));
+        const caretAtContentSlot =
+          hadFocus &&
+          selection !== null &&
+          selection.rangeCount > 0 &&
+          selection.anchorNode === root &&
+          selection.anchorOffset > oldPrefixCount;
+        const caretOffsetAfterPrefix = caretAtContentSlot
+          ? selection.anchorOffset - oldPrefixCount
+          : null;
+
+        for (const chip of existing) chip.remove();
+        if (desiredKeys.length > 0) {
+          const fragment = document.createDocumentFragment();
+          if (recipient) {
+            fragment.appendChild(buildRecipientPrefixChip(recipient, removeRecipientLabel));
+          }
+          for (const name of slashes) {
+            fragment.appendChild(buildSlashPrefixChip(name, removeSlashLabel));
+          }
+          root.insertBefore(fragment, root.firstChild);
+        }
+
+        if (hadFocus && !caretInContent && selection) {
+          if (caretOffsetAfterPrefix !== null) {
+            const range = document.createRange();
+            const targetOffset = Math.min(
+              desiredKeys.length + caretOffsetAfterPrefix,
+              root.childNodes.length
+            );
+            range.setStart(root, targetOffset);
+            range.collapse(true);
+            selection.removeAllRanges();
+            selection.addRange(range);
+          } else {
+            placeCaretAtContentStart(root);
+          }
+        }
+      }
+
+      root.dataset.empty = !hasContentNodes(root) && Boolean(placeholder) ? 'true' : 'false';
+    }, [slashes, recipient, placeholder, removeSlashLabel, removeRecipientLabel]);
 
     // 展开的引用块：点它以外的任何地方就缩回
     useEffect(() => {
@@ -455,16 +719,15 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         }
         // 焦点还在编辑器而选区已在外面：IME 把光标推出去了，拉回最近位置
         const last = lastCaretRef.current;
-        const range = document.createRange();
         if (last?.node.isConnected && root.contains(last.node)) {
+          const range = document.createRange();
           range.setStart(last.node, Math.min(last.offset, last.node.length));
           range.collapse(true);
+          selection.removeAllRanges();
+          selection.addRange(range);
         } else {
-          range.selectNodeContents(root);
-          range.collapse(true);
+          placeCaretAtContentStart(root);
         }
-        selection.removeAllRanges();
-        selection.addRange(range);
       };
       document.addEventListener('selectionchange', handler);
       return () => document.removeEventListener('selectionchange', handler);
@@ -473,6 +736,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
     const emitState = useCallback(() => {
       const root = rootRef.current;
       if (!root) return;
+      syncEmptyAttr(root);
       const segments = walkSegments(root);
       const plainText = segments
         .map((segment) => (segment.type === 'text' ? segment.text : '\uFFFC'))
@@ -488,8 +752,12 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         mentionQuery = extractMentionQuery(before, before.length);
         if (mentionQuery === null) skillQuery = extractSkillQuery(before, before.length);
         if (mentionQuery === null && skillQuery === null) pluginQuery = extractTriggerQuery(before);
-        // slash 仅当光标在首个文本节点、且 token 从 0 开始
-        if (mentionQuery === null && caret.node === root.firstChild && /^\/[^\s]*$/.test(before)) {
+        // slash 仅当光标在首个正文文本节点、且 token 从 0 开始
+        if (
+          mentionQuery === null &&
+          caret.node === firstContentChild(root) &&
+          /^\/[^\s]*$/.test(before)
+        ) {
           slashQuery = before.slice(1);
         }
       }
@@ -502,7 +770,33 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         skillQuery,
         pluginQuery,
       });
-    }, [onStateChange]);
+    }, [onStateChange, syncEmptyAttr]);
+
+    const handleInput = useCallback(() => {
+      const root = rootRef.current;
+      if (root) {
+        // 原生编辑只会整块删掉或（撤销时）放回前置胶囊：以 DOM 为准回写，看到的胶囊就是会发送的胶囊
+        const { slashes: expected, recipient: expectedRecipient } = prefixRef.current;
+        const slashes: string[] = [];
+        let recipientKey: string | undefined;
+        for (const node of root.childNodes) {
+          if (!isPrefixChip(node)) continue;
+          if (node.dataset.prefixKind === 'recipient') recipientKey = prefixChipKey(node);
+          else if (node.dataset.slash) slashes.push(node.dataset.slash);
+        }
+        const changed =
+          recipientKey !== (expectedRecipient && recipientPrefixKey(expectedRecipient)) ||
+          slashes.length !== expected.length ||
+          slashes.some((name, index) => name !== expected[index]);
+        if (changed) {
+          prefixRef.current.onPrefixChange?.({
+            slashes,
+            recipient: recipientKey ? knownRecipientsRef.current.get(recipientKey) : undefined,
+          });
+        }
+      }
+      emitState();
+    }, [emitState]);
 
     /** 光标处活动 token 的范围(@、/、$ 或 #) */
     const activeTokenRange = useCallback(
@@ -525,7 +819,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
           if (query === null) return null;
           return { node: caret.node, start: before.length - query.length - 1, end: caret.offset };
         }
-        if (caret.node !== root.firstChild || !/^\/[^\s]*$/.test(before)) return null;
+        if (caret.node !== firstContentChild(root) || !/^\/[^\s]*$/.test(before)) return null;
         return { node: caret.node, start: 0, end: caret.offset };
       },
       []
@@ -565,7 +859,27 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
     useImperativeHandle(
       ref,
       () => ({
-        focus: () => rootRef.current?.focus(),
+        focus: () => {
+          const root = rootRef.current;
+          if (!root) return;
+          root.focus();
+          const selection = window.getSelection();
+          const prefixCount = prefixChildCount(root);
+          if (!selection || prefixCount === 0) return;
+          const inRoot =
+            selection.rangeCount > 0 &&
+            selection.anchorNode !== null &&
+            (selection.anchorNode === root || root.contains(selection.anchorNode));
+          if (!inRoot) {
+            const range = document.createRange();
+            range.selectNodeContents(root);
+            range.collapse(false);
+            selection.removeAllRanges();
+            selection.addRange(range);
+          } else if (selection.anchorNode === root && selection.anchorOffset < prefixCount) {
+            placeCaretAtContentStart(root);
+          }
+        },
         isEmpty: () => {
           const root = rootRef.current;
           if (!root) return true;
@@ -578,7 +892,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         setSegments: (segments) => {
           const root = rootRef.current;
           if (!root) return;
-          root.textContent = '';
+          clearContentNodes(root);
           for (const segment of segments) {
             if (segment.type === 'text') {
               root.appendChild(document.createTextNode(segment.text));
@@ -591,7 +905,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         clear: () => {
           const root = rootRef.current;
           if (!root) return;
-          root.textContent = '';
+          clearContentNodes(root);
           emitState();
         },
         insertMention: (candidate) => {
@@ -668,7 +982,13 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         aria-placeholder={placeholder}
         data-placeholder={placeholder}
         {...ariaProps}
-        onInput={emitState}
+        onInput={handleInput}
+        onMouseDown={(event) => {
+          const target = event.target;
+          if (target instanceof Element && target.closest('[data-prefix-remove]')) {
+            event.preventDefault();
+          }
+        }}
         onKeyDown={(event) => {
           if (
             !event.nativeEvent.isComposing &&
@@ -683,6 +1003,18 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
               emitState();
               return;
             }
+            if (event.key === 'Backspace' && root) {
+              const prefixChip = prefixChipBesideCaret(root);
+              if (prefixChip) {
+                event.preventDefault();
+                if (prefixChip.dataset.prefixKind === 'recipient') {
+                  onRemoveRecipient?.();
+                } else if (prefixChip.dataset.slash) {
+                  onRemoveSlash?.(prefixChip.dataset.slash);
+                }
+                return;
+              }
+            }
           }
           // Shift+Enter 不拦截：浏览器原生 insertLineBreak 会处理末尾双 <br> 占位等
           // 边界（手工插 \n/<br> 后尾部光标会被折回，后续输入位置错乱）；
@@ -692,6 +1024,19 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         onClick={(event) => {
           const target = event.target;
           if (!(target instanceof Element)) return;
+          const prefixRemove = target.closest('[data-prefix-remove]');
+          if (prefixRemove) {
+            const prefixChip = prefixRemove.closest('[data-prefix-kind]');
+            if (prefixChip instanceof HTMLElement && rootRef.current?.contains(prefixChip)) {
+              if (prefixChip.dataset.prefixKind === 'recipient') {
+                onRemoveRecipient?.();
+              } else if (prefixChip.dataset.slash) {
+                onRemoveSlash?.(prefixChip.dataset.slash);
+              }
+              rootRef.current.focus();
+            }
+            return;
+          }
           const chip = target.closest('[data-mention-kind]');
           if (!(chip instanceof HTMLElement) || !rootRef.current?.contains(chip)) return;
           if (chip.dataset.mentionKind === 'quote') {
@@ -732,7 +1077,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         className={cn(
           // min-h-10 对齐旧 textarea rows={2}（text-sm 行高 20px × 2）
           'max-h-40 min-h-10 min-w-0 flex-1 overflow-y-auto pt-0.5 text-sm break-words whitespace-pre-wrap outline-none',
-          'empty:before:pointer-events-none empty:before:text-muted-foreground empty:before:content-[attr(data-placeholder)]',
+          'data-[empty=true]:after:pointer-events-none data-[empty=true]:after:text-muted-foreground data-[empty=true]:after:content-[attr(data-placeholder)]',
           disabled && 'opacity-60',
           className
         )}

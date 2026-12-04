@@ -1,0 +1,854 @@
+{
+  "version": 1,
+  "name": "memory-v2-adversarial-holdout-v1",
+  "referenceNowIso": "2026-12-01T12:00:00.000Z",
+  "scaleQuality": {
+    "targetDocCount": 1500,
+    "seed": 20261202
+  },
+  "corpus": [
+    {
+      "spaceId": "proj:adv",
+      "relPath": "decisions/rest-cursor-pagination.md",
+      "title": "REST 接口游标分页防数据漂移约定",
+      "abstract": "所有列表型 REST OpenAPI 接口统一采用不透明游标分页，禁止深翻页使用 OFFSET。",
+      "keywords": ["REST", "OpenAPI", "游标分页", "cursor", "OFFSET"],
+      "body": "高并发写入场景下使用 OFFSET/LIMIT 会导致翻页重复或漏行。统一要求列表接口采用 `(created_at, id)` 复合键编码的不透明 base64 游标（cursor pagination），保证插入新记录时下一页不会发生数据漂移，同时稳定走复合索引。",
+      "source": "user_stated",
+      "ageDays": 18
+    },
+    {
+      "spaceId": "proj:adv",
+      "relPath": "decisions/inprocess-lru-cache.md",
+      "title": "进程内 LRU 内存缓存容量与 TTL 淘汰策略",
+      "abstract": "单机热数据使用进程内 LRU 缓存，配置最大条目上限与按条 TTL 过期机制。",
+      "keywords": ["LRU", "内存缓存", "TTL", "淘汰策略", "maxEntries"],
+      "body": "高频元数据查询直接缓存在 Node 进程内 LRU Map 中，设置 `maxEntries: 5000` 和默认 120s TTL。避免在缓存值里存放完整 Buffer，否则容易引发热门条目被突发大对象挤出淘汰；命中热点条目时刷新最近访问位置但保持硬 TTL 上限。",
+      "source": "user_stated",
+      "ageDays": 25
+    },
+    {
+      "spaceId": "proj:adv",
+      "relPath": "release/macos-dmg-notarization.md",
+      "title": "macOS DMG Signing & Apple Notarization Runbook",
+      "abstract": "Sign hardened-runtime app bundles, submit DMG to Apple notarization, and staple tickets.",
+      "keywords": ["macOS", "DMG", "codesign", "notarization", "stapler"],
+      "body": "Every macOS release artifact must be signed with Developer ID Application and hardened runtime entitlements before creating the DMG. Submit with `xcrun notarytool submit --wait`, inspect Apple's JSON audit log on rejection (commonly missing timestamp or unsigned helper binary), and run `xcrun stapler staple` before upload.",
+      "source": "user_stated",
+      "ageDays": 30
+    },
+    {
+      "spaceId": "proj:adv",
+      "relPath": "decisions/zero-downtime-pg-migration.md",
+      "title": "Zero-Downtime PostgreSQL Expand-and-Contract Migrations",
+      "abstract": "Always split destructive column renames or type changes into expand, backfill, and contract deploys.",
+      "keywords": ["PostgreSQL", "migration", "expand-and-contract", "backfill", "lock_timeout"],
+      "body": "Never run `ALTER TABLE ... RENAME COLUMN` or `ALTER COLUMN TYPE` directly in production. Use the expand-and-contract pattern: add nullable column first, dual-write in app code, backfill in batched transactions with `SET lock_timeout = '2s'`, switch reads, then drop the old column in a later release.",
+      "source": "user_stated",
+      "ageDays": 12
+    },
+    {
+      "spaceId": "proj:adv",
+      "relPath": "decisions/oauth2-pkce-refresh.md",
+      "title": "OAuth2 PKCE Refresh Token Rotation & Single-Flight Lock",
+      "abstract": "Deduplicate concurrent access-token refreshes with an in-flight promise to avoid token family revocation.",
+      "keywords": ["OAuth2", "PKCE", "refresh-token", "single-flight", "rotation"],
+      "body": "Desktop clients authenticate with OAuth2 Authorization Code + PKCE. Because the auth server enforces single-use rotating refresh tokens, concurrent 401 responses must share one single-flight refresh promise; otherwise the second request replays an already-rotated token and triggers full session family revocation.",
+      "source": "user_stated",
+      "ageDays": 16
+    },
+    {
+      "spaceId": "proj:adv",
+      "relPath": "architecture/websocket-reconnect-backoff.md",
+      "title": "WebSocket Reconnect Jittered Backoff & Heartbeat Protocol",
+      "abstract": "Use full-jitter exponential backoff and 25s ping/pong liveness checks to prevent reconnect storms.",
+      "keywords": ["WebSocket", "reconnect", "backoff", "jitter", "heartbeat"],
+      "body": "When a WebSocket disconnects unexpectedly, clients wait `random(0, min(30000, 500 * 2^attempt))` milliseconds before reconnecting so a gateway restart does not cause a thundering herd. Send application ping frames every 25s and treat 2 missed pongs as a dead half-open socket.",
+      "source": "user_stated",
+      "ageDays": 14
+    },
+    {
+      "spaceId": "proj:adv",
+      "relPath": "experiences/gh-actions-ci-timeout.md",
+      "title": "Diagnosing Hanging GitHub Actions CI Jobs & Step Timeouts",
+      "abstract": "Add explicit timeout-minutes on jobs and close open handles that keep Vitest or Node processes hanging.",
+      "keywords": ["GitHub Actions", "CI", "timeout", "hang", "timeout-minutes"],
+      "body": "CI runners stalled for 6 hours when unref'd timers or leaked child processes kept Node alive after test completion. Always set `timeout-minutes: 20` on workflow jobs, run with `--pool=forks` or detect open handles, and capture process tree dumps before the step timeout kills the runner.",
+      "source": "observed",
+      "ageDays": 9
+    },
+    {
+      "spaceId": "proj:web",
+      "relPath": "experiences/react-detached-dom-leak.md",
+      "title": "Hunting React Detached DOM & Subscription Memory Leaks",
+      "abstract": "Clean up ResizeObserver, window listeners, and virtualized row caches on component unmount.",
+      "keywords": ["React", "memory-leak", "detached-DOM", "ResizeObserver", "heap-snapshot"],
+      "body": "Long-running browser tabs grew past 2 GB RAM because a module-level map retained references to detached DOM nodes and `ResizeObserver` callbacks were never disconnected in `useEffect` cleanup. Compare two Chrome DevTools heap snapshots taken after forcing GC and filter retainers by `Detached`.",
+      "source": "observed",
+      "ageDays": 11
+    },
+    {
+      "spaceId": "proj:web",
+      "relPath": "experiences/playwright-flaky-waits.md",
+      "title": "Eliminating Flaky Playwright E2E Tests with Deterministic Waits",
+      "abstract": "Replace waitForTimeout sleeps with web-first locator assertions and isolated browser storage states.",
+      "keywords": ["Playwright", "flaky", "E2E", "locator", "deterministic"],
+      "body": "Intermittent CI E2E failures came from hardcoded `page.waitForTimeout(500)` delays racing slow animations and shared localStorage across specs. Replace arbitrary sleeps with auto-retrying `expect(locator).toBeVisible()`, wait on explicit API response predicates, and give each test a fresh BrowserContext.",
+      "source": "observed",
+      "ageDays": 7
+    },
+    {
+      "spaceId": "proj:adv",
+      "relPath": "experiences/rate-limit-429-backoff.md",
+      "title": "Handling 429 Too Many Requests with Token Bucket & Retry-After",
+      "abstract": "Respect upstream Retry-After headers and pace outbound calls with a token bucket limiter.",
+      "keywords": ["429 Too Many Requests", "rate-limit", "Retry-After", "token-bucket", "backoff"],
+      "body": "When external APIs respond with HTTP `429 Too Many Requests`, parse the `Retry-After` header (delta seconds or HTTP-date) before retrying, add 10-25% random jitter, and cap total attempts at 5. Pair client-side token bucket pacing so bursty batch jobs stay below vendor quotas.",
+      "source": "observed",
+      "ageDays": 10
+    },
+    {
+      "spaceId": "proj:adv",
+      "relPath": "experiences/node-stream-backpressure.md",
+      "title": "Node 可写流背压处理与 pause/drain 内存防爆",
+      "abstract": "下游消费缓慢时必须检查 write() 返回值并等待 drain 事件，避免缓冲区无限膨胀。",
+      "keywords": ["Node", "stream", "backpressure", "drain", "背压"],
+      "body": "导出大文件或转发慢速下游时，直接循环调用 `writable.write(chunk)` 不看返回值会把高水位缓冲撑爆导致进程 OOM。必须使用 `stream.pipeline()`，或在手动写入时一旦 `write()` 返回 `false` 立即暂停上游并在 `drain` 事件触发后再恢复。",
+      "source": "user_stated",
+      "ageDays": 20
+    },
+    {
+      "spaceId": "global",
+      "relPath": "preferences/ts-strict-tsconfig.md",
+      "title": "TypeScript Strict Mode & Exact Optional Properties Rule",
+      "abstract": "Keep strict, noUncheckedIndexedAccess, and noImplicitOverride enabled in tsconfig.",
+      "keywords": ["TypeScript", "tsconfig", "strict", "noUncheckedIndexedAccess"],
+      "body": "All TypeScript packages must enable `strict: true` and `noUncheckedIndexedAccess: true`. Narrow `unknown` inputs explicitly at IPC and HTTP boundaries instead of silencing errors with `as any` casts.",
+      "source": "user_stated",
+      "ageDays": 40
+    },
+    {
+      "spaceId": "proj:adv",
+      "relPath": "experiences/sqlite-busy-wal-tuning.md",
+      "title": "Resolving SQLITE_BUSY Contention Under Concurrent WAL Writers",
+      "abstract": "Set busy_timeout=5000, use BEGIN IMMEDIATE for write transactions, and keep transactions short.",
+      "keywords": ["SQLITE_BUSY", "SQLite", "WAL", "busy_timeout", "BEGIN IMMEDIATE"],
+      "body": "Concurrent background jobs threw `SQLITE_BUSY` because deferred transactions tried to upgrade from read to write mid-flight while another writer held the WAL lock. Configure `PRAGMA busy_timeout = 5000`, wrap multi-step writes in `BEGIN IMMEDIATE`, and move disk/network I/O outside SQLite transactions.",
+      "source": "observed",
+      "ageDays": 15
+    },
+    {
+      "spaceId": "proj:adv",
+      "relPath": "decisions/sqlite-foreign-keys-pragma.md",
+      "title": "Enabling PRAGMA foreign_keys = ON Per SQLite Connection",
+      "abstract": "SQLite disables foreign key cascades by default on every new connection unless enabled explicitly.",
+      "keywords": ["SQLite", "PRAGMA foreign_keys = ON", "cascade", "外键约束"],
+      "body": "SQLite ignores `ON DELETE CASCADE` and foreign key constraints unless `PRAGMA foreign_keys = ON` is executed immediately after opening every database handle. Verify the pragma in the DB bootstrap helper and add a unit test confirming deleting a parent row cascades to child rows.",
+      "source": "user_stated",
+      "ageDays": 22
+    },
+    {
+      "spaceId": "proj:web",
+      "relPath": "infra/cors-allowed-origins.md",
+      "title": "Preview Deploy Security Headers & CORS_ALLOWED_ORIGINS Env",
+      "abstract": "Allow preview subdomains explicitly via CORS_ALLOWED_ORIGINS rather than wildcard with credentials.",
+      "keywords": ["CORS", "CSP", "CORS_ALLOWED_ORIGINS", "credentials", "security-headers"],
+      "body": "Never return `Access-Control-Allow-Origin: *` alongside `Access-Control-Allow-Credentials: true`. Parse comma-separated origin allowlists from the `CORS_ALLOWED_ORIGINS` environment variable, validate exact scheme+host+port matches, and emit `Vary: Origin`.",
+      "source": "user_stated",
+      "ageDays": 19
+    },
+    {
+      "spaceId": "global",
+      "relPath": "decisions/pnpm-frozen-lockfile-ci.md",
+      "title": "Deterministic CI Dependency Installs with --frozen-lockfile",
+      "abstract": "Always pass --frozen-lockfile in CI so drifting dependency trees fail fast before build.",
+      "keywords": ["pnpm", "--frozen-lockfile", "CI", "lockfile", "reproducible"],
+      "body": "CI workflows must invoke `pnpm install --frozen-lockfile` so any uncommitted package.json mismatch aborts immediately instead of silently mutating `pnpm-lock.yaml` on the runner.",
+      "source": "user_stated",
+      "ageDays": 35
+    },
+    {
+      "spaceId": "proj:adv",
+      "relPath": "experiences/http-keepalive-econnreset.md",
+      "title": "Fixing Idle HTTP Keep-Alive Socket Hangup (ECONNRESET)",
+      "abstract": "Align client keepAliveTimeout below upstream LB idle timeout and retry idempotent GET on ECONNRESET.",
+      "keywords": ["ECONNRESET", "keep-alive", "socket-hangup", "undici", "timeout"],
+      "body": "Sporadic `ECONNRESET` errors happened when the Node HTTP pool reused an idle keep-alive socket at the exact millisecond the upstream load balancer closed it. Lower the client `keepAliveTimeout` to 4s (below the LB's 60s idle window) and allow one safe retry on idempotent GET requests.",
+      "source": "observed",
+      "ageDays": 8
+    },
+    {
+      "spaceId": "proj:adv",
+      "relPath": "architecture/ipc-memory-handler.md",
+      "title": "IPC Channel Input Narrowing in src/main/ipc/memory.ts",
+      "abstract": "Validate unknown IPC payloads inside src/main/ipc/memory.ts before invoking MemoryV2Service.",
+      "keywords": ["IPC", "src/main/ipc/memory.ts", "validation", "Main", "preload"],
+      "body": "All renderer requests for memory CRUD and search enter through `src/main/ipc/memory.ts`. Every handler narrows `unknown` parameters with explicit runtime guards, resolves space identifiers server-side, and rejects path traversal attempts before delegating to the store.",
+      "source": "user_stated",
+      "ageDays": 17
+    },
+    {
+      "spaceId": "proj:adv",
+      "relPath": "experiences/esm-module-not-found.md",
+      "title": "Resolving Node ESM ERR_MODULE_NOT_FOUND Extension Errors",
+      "abstract": "Explicit .js extensions or bundler moduleResolution are required for native Node ESM relative imports.",
+      "keywords": ["ESM", "ERR_MODULE_NOT_FOUND", "moduleResolution", "exports", "Node"],
+      "body": "Running compiled ESM scripts under Node threw `ERR_MODULE_NOT_FOUND` on extensionless relative imports and directory index imports. Add explicit `.js` extensions in pure ESM entrypoints or verify `package.json` `exports` fields match compiled dist paths.",
+      "source": "observed",
+      "ageDays": 13
+    },
+    {
+      "spaceId": "proj:adv",
+      "relPath": "experiences/worker-oom-heap-cap.md",
+      "title": "Recovering from ERR_WORKER_OUT_OF_MEMORY in Indexing Workers",
+      "abstract": "Stream large files in chunks and cap worker heap via resourceLimits or --max-old-space-size=4096.",
+      "keywords": ["ERR_WORKER_OUT_OF_MEMORY", "worker_threads", "OOM", "max-old-space-size"],
+      "body": "Background indexing workers terminated with `ERR_WORKER_OUT_OF_MEMORY` when materializing multi-hundred-MB JSON arrays at once. Switch to line-by-line streaming parsers, bound worker `resourceLimits.maxOldGenerationSizeMb`, and pass `--max-old-space-size=4096` only for explicit batch rebuild commands.",
+      "source": "observed",
+      "ageDays": 6
+    },
+    {
+      "spaceId": "proj:web",
+      "relPath": "experiences/dev-port-eaddrinuse.md",
+      "title": "Cleaning Stale Dev Server Processes on EADDRINUSE",
+      "abstract": "Inspect listening PIDs with lsof and shut down orphaned Vite processes before restarting.",
+      "keywords": ["EADDRINUSE", "port-conflict", "lsof", "Vite", "dev-server"],
+      "body": "When restarting the local dev server fails with `listen EADDRINUSE: address already in use`, check the owner with `lsof -iTCP:5173 -sTCP:LISTEN` and terminate the stale parent process cleanly rather than binding random ports silently.",
+      "source": "observed",
+      "ageDays": 21
+    },
+    {
+      "spaceId": "global",
+      "relPath": "preferences/ban-git-no-verify.md",
+      "title": "Never Bypass Pre-Commit Hooks with --no-verify",
+      "abstract": "Fix lint or type failures directly instead of passing git commit --no-verify.",
+      "keywords": ["git", "--no-verify", "pre-commit", "hooks", "policy"],
+      "body": "Do not use `git commit --no-verify` or `git push --no-verify` to bypass local formatting, typecheck, or secret-scanning hooks. If a hook fails unexpectedly, diagnose the failing check and fix the root cause.",
+      "source": "user_stated",
+      "ageDays": 45
+    },
+    {
+      "spaceId": "bot:ops",
+      "relPath": "architecture/x-request-id-propagation.md",
+      "title": "Propagating X-Request-Id Across Gateway & Async Workers",
+      "abstract": "Attach X-Request-Id at ingress and thread it through AsyncLocalStorage into all structured logs.",
+      "keywords": ["X-Request-Id", "AsyncLocalStorage", "correlation-id", "logging", "tracing"],
+      "body": "Generate a UUIDv7 `X-Request-Id` header at the HTTP ingress middleware if absent, echo it back on every response, and store it inside Node `AsyncLocalStorage` so downstream worker RPCs and error logs correlate cleanly.",
+      "source": "user_stated",
+      "ageDays": 18
+    },
+    {
+      "spaceId": "proj:web",
+      "relPath": "architecture/session-reducer-echo.md",
+      "title": "Optimistic Echo Reconciliation in src/renderer/stores/sessionReducer.ts",
+      "abstract": "Keep worker jsonl authoritative and reconcile optimistic user bubbles strictly by sequence order.",
+      "keywords": [
+        "src/renderer/stores/sessionReducer.ts",
+        "optimistic-echo",
+        "reducer",
+        "timeline"
+      ],
+      "body": "In `src/renderer/stores/sessionReducer.ts`, optimistic user message bubbles are reconciled against authoritative worker `message-upsert` events and dropped on stale sequence numbers so every sent prompt renders exactly once without duplicates.",
+      "source": "user_stated",
+      "ageDays": 5
+    },
+    {
+      "spaceId": "bot:ops",
+      "relPath": "infra/node-enable-source-maps.md",
+      "title": "Readable Production Stack Traces via NODE_OPTIONS=--enable-source-maps",
+      "abstract": "Ship .js.map files alongside dist bundles and enable Node native source map stack translation.",
+      "keywords": [
+        "NODE_OPTIONS=--enable-source-maps",
+        "source-maps",
+        "stack-trace",
+        "TypeScript",
+        "production"
+      ],
+      "body": "Production Node crashes showed unreadable minified bundle line numbers instead of original `.ts` file locations. Start production services with `NODE_OPTIONS=--enable-source-maps` and include matching `.js.map` files in the release artifact so uncaught exceptions print exact TypeScript file and line numbers.",
+      "source": "user_stated",
+      "ageDays": 14
+    },
+    {
+      "spaceId": "bot:ops",
+      "relPath": "experiences/ipv6-dualstack-etimedout.md",
+      "title": "Fixing Dual-Stack IPv6 Connect ETIMEDOUT with Happy Eyeballs",
+      "abstract": "Enable autoSelectFamily or prefer IPv4 DNS order when corporate VPNs blackhole IPv6 SYN packets.",
+      "keywords": ["ETIMEDOUT", "IPv6", "Happy-Eyeballs", "autoSelectFamily", "DNS"],
+      "body": "Outbound HTTPS calls hung for 75s before failing with `connect ETIMEDOUT` on networks where AAAA records resolved but IPv6 routing was blackholed. Enable Node's `autoSelectFamily: true` (Happy Eyeballs) with a 250ms attempt timeout so connections fall back to IPv4 immediately.",
+      "source": "observed",
+      "ageDays": 9
+    }
+  ],
+  "retrievalCases": [
+    {
+      "id": "adv-neg-01",
+      "category": "hard_negative_refusal",
+      "query": "GraphQL federation subgraph schema composition",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": [],
+      "note": "Trap against REST OpenAPI pagination doc"
+    },
+    {
+      "id": "adv-neg-02",
+      "category": "hard_negative_refusal",
+      "query": "Redis cluster failover sentinel quorum configuration",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": [],
+      "note": "Trap against in-process LRU memory cache doc"
+    },
+    {
+      "id": "adv-neg-03",
+      "category": "hard_negative_refusal",
+      "query": "Windows MSI installer WiX Authenticode signing",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": [],
+      "note": "Trap against macOS DMG notarization doc"
+    },
+    {
+      "id": "adv-neg-04",
+      "category": "hard_negative_refusal",
+      "query": "MongoDB replica set sharding oplog tailing",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": [],
+      "note": "Trap against PostgreSQL migration doc"
+    },
+    {
+      "id": "adv-neg-05",
+      "category": "hard_negative_refusal",
+      "query": "SAML 2.0 XML assertion IdP metadata SSO login",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": [],
+      "note": "Trap against OAuth2 PKCE refresh token doc"
+    },
+    {
+      "id": "adv-neg-06",
+      "category": "hard_negative_refusal",
+      "query": "gRPC HTTP/2 protobuf bidirectional streaming keepalive",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": [],
+      "note": "Trap against WebSocket reconnect & HTTP keep-alive docs"
+    },
+    {
+      "id": "adv-neg-07",
+      "category": "hard_negative_refusal",
+      "query": "Jenkinsfile declarative pipeline agent docker timeout",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": [],
+      "note": "Trap against GitHub Actions CI timeout doc"
+    },
+    {
+      "id": "adv-neg-08",
+      "category": "hard_negative_refusal",
+      "query": "Angular NgZone Ivy change detection memory leak",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": [],
+      "note": "Trap against React detached DOM memory leak doc"
+    },
+    {
+      "id": "adv-neg-09",
+      "category": "hard_negative_refusal",
+      "query": "Selenium WebDriver grid chromedriver flaky test retry",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": [],
+      "note": "Trap against Playwright flaky tests doc"
+    },
+    {
+      "id": "adv-neg-10",
+      "category": "hard_negative_refusal",
+      "query": "Kafka consumer group partition rebalance offset commit",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": [],
+      "note": "Trap against rate limiting & stream backpressure docs"
+    },
+    {
+      "id": "adv-neg-11",
+      "category": "hard_negative_refusal",
+      "query": "Rust Tokio async runtime Pin Unpin channel backpressure",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": [],
+      "note": "Trap against Node stream backpressure doc"
+    },
+    {
+      "id": "adv-neg-12",
+      "category": "hard_negative_refusal",
+      "query": "Kotlin coroutines StateFlow SharedFlow structured concurrency",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": [],
+      "note": "Trap against TypeScript & async worker docs"
+    },
+    {
+      "id": "adv-neg-13",
+      "category": "hard_negative_refusal",
+      "query": "Elasticsearch Lucene shard allocation inverted index",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": [],
+      "note": "Trap against SQLite WAL & indexing worker docs"
+    },
+    {
+      "id": "adv-neg-14",
+      "category": "hard_negative_refusal",
+      "query": "Kubernetes Helm chart ingress controller TLS annotation",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": [],
+      "note": "Trap against preview deploy CORS/security headers doc"
+    },
+    {
+      "id": "adv-neg-15",
+      "category": "hard_negative_refusal",
+      "query": "Cargo.lock Rust workspace resolver version 2",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": [],
+      "note": "Trap against pnpm frozen-lockfile doc"
+    },
+    {
+      "id": "adv-neg-16",
+      "category": "hard_negative_refusal",
+      "query": "PyTorch GPU 显存溢出 CUDA OOM 梯度累积排查",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": [],
+      "note": "Chinese trap against OOM / memory leak docs"
+    },
+    {
+      "id": "adv-neg-17",
+      "category": "hard_negative_refusal",
+      "query": "Nginx upstream 负载均衡权重与健康检查配置",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": [],
+      "note": "Chinese trap against rate limiting & keepalive LB docs"
+    },
+    {
+      "id": "adv-neg-18",
+      "category": "hard_negative_refusal",
+      "query": "RabbitMQ AMQP 死信队列 DLQ 延迟交换机重试机制",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": [],
+      "note": "Chinese trap against retry/backoff & migration docs"
+    },
+    {
+      "id": "adv-neg-19",
+      "category": "hard_negative_refusal",
+      "query": "Terraform HCL remote state S3 DynamoDB lock table",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": [],
+      "note": "Trap against lock/WAL/migration docs"
+    },
+    {
+      "id": "adv-neg-20",
+      "category": "hard_negative_refusal",
+      "query": "SwiftUI CoreData NSManagedObjectContext iOS Xcode archive",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": [],
+      "note": "Trap against macOS notarization doc"
+    },
+    {
+      "id": "adv-sym-01",
+      "category": "exact_symbol_path",
+      "query": "ECONNRESET",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["proj:adv/experiences/http-keepalive-econnreset.md"]
+    },
+    {
+      "id": "adv-sym-02",
+      "category": "exact_symbol_path",
+      "query": "--frozen-lockfile",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["global/decisions/pnpm-frozen-lockfile-ci.md"]
+    },
+    {
+      "id": "adv-sym-03",
+      "category": "exact_symbol_path",
+      "query": "src/main/ipc/memory.ts",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["proj:adv/architecture/ipc-memory-handler.md"]
+    },
+    {
+      "id": "adv-sym-04",
+      "category": "exact_symbol_path",
+      "query": "SQLITE_BUSY",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["proj:adv/experiences/sqlite-busy-wal-tuning.md"]
+    },
+    {
+      "id": "adv-sym-05",
+      "category": "exact_symbol_path",
+      "query": "ERR_MODULE_NOT_FOUND",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["proj:adv/experiences/esm-module-not-found.md"]
+    },
+    {
+      "id": "adv-sym-06",
+      "category": "exact_symbol_path",
+      "query": "429 Too Many Requests",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["proj:adv/experiences/rate-limit-429-backoff.md"]
+    },
+    {
+      "id": "adv-sym-07",
+      "category": "exact_symbol_path",
+      "query": "ERR_WORKER_OUT_OF_MEMORY",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["proj:adv/experiences/worker-oom-heap-cap.md"]
+    },
+    {
+      "id": "adv-sym-08",
+      "category": "exact_symbol_path",
+      "query": "EADDRINUSE",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["proj:web/experiences/dev-port-eaddrinuse.md"]
+    },
+    {
+      "id": "adv-sym-09",
+      "category": "exact_symbol_path",
+      "query": "git commit --no-verify",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["global/preferences/ban-git-no-verify.md"]
+    },
+    {
+      "id": "adv-sym-10",
+      "category": "exact_symbol_path",
+      "query": "X-Request-Id",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["bot:ops/architecture/x-request-id-propagation.md"]
+    },
+    {
+      "id": "adv-sym-11",
+      "category": "exact_symbol_path",
+      "query": "src/renderer/stores/sessionReducer.ts",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["proj:web/architecture/session-reducer-echo.md"]
+    },
+    {
+      "id": "adv-sym-12",
+      "category": "exact_symbol_path",
+      "query": "CORS_ALLOWED_ORIGINS",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["proj:web/infra/cors-allowed-origins.md"]
+    },
+    {
+      "id": "adv-sym-13",
+      "category": "exact_symbol_path",
+      "query": "NODE_OPTIONS=--enable-source-maps",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["bot:ops/infra/node-enable-source-maps.md"]
+    },
+    {
+      "id": "adv-sym-14",
+      "category": "exact_symbol_path",
+      "query": "ETIMEDOUT",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["bot:ops/experiences/ipv6-dualstack-etimedout.md"]
+    },
+    {
+      "id": "adv-sym-15",
+      "category": "exact_symbol_path",
+      "query": "PRAGMA foreign_keys = ON",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["proj:adv/decisions/sqlite-foreign-keys-pragma.md"]
+    },
+    {
+      "id": "adv-xl-01",
+      "category": "cross_lingual_variation",
+      "query": "CI 构建经常超时卡住不退出怎么排查",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["proj:adv/experiences/gh-actions-ci-timeout.md"],
+      "note": "CN query -> EN GitHub Actions timeout doc"
+    },
+    {
+      "id": "adv-xl-02",
+      "category": "cross_lingual_variation",
+      "query": "端到端测试偶发失败不稳定怎么治",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["proj:web/experiences/playwright-flaky-waits.md"],
+      "note": "CN query -> EN Playwright flaky test doc"
+    },
+    {
+      "id": "adv-xl-03",
+      "category": "cross_lingual_variation",
+      "query": "前端页面开久了内存泄漏一直涨怎么定位",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["proj:web/experiences/react-detached-dom-leak.md"],
+      "note": "CN query -> EN React detached DOM leak doc"
+    },
+    {
+      "id": "adv-xl-04",
+      "category": "cross_lingual_variation",
+      "query": "PostgreSQL 线上改表结构怎么不停机平滑迁移",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["proj:adv/decisions/zero-downtime-pg-migration.md"],
+      "note": "Mixed CN/EN query -> EN zero-downtime migration doc"
+    },
+    {
+      "id": "adv-xl-05",
+      "category": "cross_lingual_variation",
+      "query": "外部接口被限流返回 429 后如何退避重试",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["proj:adv/experiences/rate-limit-429-backoff.md"],
+      "note": "CN query -> EN rate limit 429 backoff doc"
+    },
+    {
+      "id": "adv-xl-06",
+      "category": "cross_lingual_variation",
+      "query": "OAuth2 登录态刷新令牌并发刷新被吊销怎么处理",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["proj:adv/decisions/oauth2-pkce-refresh.md"],
+      "note": "Mixed CN/EN query -> EN OAuth2 PKCE refresh doc"
+    },
+    {
+      "id": "adv-xl-07",
+      "category": "cross_lingual_variation",
+      "query": "WebSocket 长连接断网重连怎么防止惊群风暴",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["proj:adv/architecture/websocket-reconnect-backoff.md"],
+      "note": "Mixed CN/EN query -> EN WebSocket reconnect doc"
+    },
+    {
+      "id": "adv-xl-08",
+      "category": "cross_lingual_variation",
+      "query": "how to prevent REST cursor pagination drift on concurrent inserts",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["proj:adv/decisions/rest-cursor-pagination.md"],
+      "note": "EN query -> CN REST cursor pagination doc"
+    },
+    {
+      "id": "adv-xl-09",
+      "category": "cross_lingual_variation",
+      "query": "in-process LRU cache maxEntries and TTL eviction policy",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["proj:adv/decisions/inprocess-lru-cache.md"],
+      "note": "EN query -> CN LRU cache doc"
+    },
+    {
+      "id": "adv-xl-10",
+      "category": "cross_lingual_variation",
+      "query": "how to handle Node writable stream backpressure drain without OOM",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["proj:adv/experiences/node-stream-backpressure.md"],
+      "note": "EN query -> CN Node stream backpressure doc"
+    },
+    {
+      "id": "adv-xl-11",
+      "category": "cross_lingual_variation",
+      "query": "生产环境 Node 崩溃堆栈看不出 TypeScript 源码行号怎么办",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["bot:ops/infra/node-enable-source-maps.md"],
+      "note": "Mixed CN/EN query -> EN source maps doc"
+    },
+    {
+      "id": "adv-xl-12",
+      "category": "cross_lingual_variation",
+      "query": "macOS 打包 DMG 后苹果公证审核被拒怎么排查",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["proj:adv/release/macos-dmg-notarization.md"],
+      "note": "Mixed CN/EN query -> EN macOS notarization doc"
+    },
+    {
+      "id": "adv-xl-13",
+      "category": "cross_lingual_variation",
+      "query": "为什么 SQLite 删除父表记录时外键级联没有生效",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["proj:adv/decisions/sqlite-foreign-keys-pragma.md"],
+      "note": "Mixed CN/EN query -> EN SQLite foreign_keys doc"
+    },
+    {
+      "id": "adv-xl-14",
+      "category": "cross_lingual_variation",
+      "query": "reused HTTP keep-alive connection resets abruptly against load balancer",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["proj:adv/experiences/http-keepalive-econnreset.md"],
+      "note": "EN paraphrase -> ECONNRESET doc"
+    },
+    {
+      "id": "adv-xl-15",
+      "category": "cross_lingual_variation",
+      "query": "企业 VPN 环境下 IPv6 超时卡死怎么切回 IPv4",
+      "spaceIds": ["global", "proj:adv", "proj:web", "bot:ops"],
+      "expectedIds": ["bot:ops/experiences/ipv6-dualstack-etimedout.md"],
+      "note": "Mixed CN/EN query -> EN IPv6 Happy Eyeballs doc"
+    }
+  ],
+  "dedupCases": [],
+  "staleLifecycleCases": [],
+  "conflictCases": [],
+  "lifecycleCases": [
+    {
+      "id": "lc-01-update-in-place-replace",
+      "kind": "update_in_place_replace",
+      "spaceId": "proj:lc",
+      "relPath": "decisions/metrics-backend.md",
+      "initialTitle": "Metrics Backend: Graphite StatsD",
+      "initialAbstract": "Emit counters over UDP to Graphite StatsD.",
+      "initialKeywords": ["Graphite", "StatsD", "UDP"],
+      "initialBody": "Application metrics are pushed over UDP packets to our legacy Graphite StatsD aggregator.",
+      "updatedTitle": "Metrics Backend: Prometheus OpenMetrics",
+      "updatedAbstract": "Expose pull-based OpenMetrics scrape endpoints for Prometheus.",
+      "updatedKeywords": ["Prometheus", "OpenMetrics", "scrape"],
+      "updatedBody": "We replaced the old UDP pipeline with pull-based Prometheus OpenMetrics scrape endpoints on /metrics.",
+      "oldQuery": "Graphite StatsD UDP",
+      "newQuery": "Prometheus OpenMetrics scrape"
+    },
+    {
+      "id": "lc-02-update-in-place-keywords-aliases",
+      "kind": "update_in_place_keywords_aliases",
+      "spaceId": "proj:lc",
+      "relPath": "architecture/bus-protocol.md",
+      "initialTitle": "Internal Transport Layer",
+      "initialAbstract": "Core message transport conventions.",
+      "initialKeywords": ["legacy-rpc-v1", "transport"],
+      "initialAliases": ["old-thrift-wire"],
+      "initialBody": "Internal services communicate over the unified transport envelope.",
+      "updatedTitle": "Internal Transport Layer",
+      "updatedAbstract": "Core message transport conventions.",
+      "updatedKeywords": ["modern-bus-v2", "transport"],
+      "updatedAliases": ["nats-jetstream-wire"],
+      "updatedBody": "Internal services communicate over the unified transport envelope.",
+      "oldQuery": "legacy-rpc-v1 old-thrift-wire",
+      "newQuery": "modern-bus-v2 nats-jetstream-wire"
+    },
+    {
+      "id": "lc-03-delete-immediate-and-tombstone",
+      "kind": "delete_immediate_and_tombstone",
+      "spaceId": "proj:lc",
+      "relPath": "decisions/sveltekit-adapter.md",
+      "initialTitle": "SvelteKit Adapter-Node Deployment",
+      "initialAbstract": "Run SvelteKit SSR builds on adapter-node.",
+      "initialKeywords": ["SvelteKit", "adapter-node", "SSR"],
+      "initialBody": "Deploy frontend routes using SvelteKit adapter-node behind the reverse proxy.",
+      "oldQuery": "SvelteKit adapter-node"
+    },
+    {
+      "id": "lc-04-delete-tombstone-rephrased-body",
+      "kind": "delete_tombstone_rephrased_body",
+      "spaceId": "proj:lc",
+      "relPath": "preferences/legacy-tab-width.md",
+      "secondaryRelPath": "preferences/tab-width-restored.md",
+      "initialTitle": "Legacy Tab Indentation Preference",
+      "initialKeywords": ["indentation", "tabwidth-four-spaces"],
+      "initialBody": "Always format configuration YAML templates using tabwidth-four-spaces indentation policy across every module.",
+      "updatedTitle": "Tab Width Convention",
+      "updatedKeywords": ["indentation", "tabwidth-four-spaces"],
+      "updatedBody": "always format configuration yaml templates using tabwidth-four-spaces indentation policy across every module!",
+      "oldQuery": "tabwidth-four-spaces indentation"
+    },
+    {
+      "id": "lc-05-delete-explicit-resurrect",
+      "kind": "delete_explicit_resurrect",
+      "spaceId": "proj:lc",
+      "relPath": "decisions/biome-formatter.md",
+      "initialTitle": "Adopt Oxlint Experimental Checker",
+      "initialKeywords": ["Oxlint", "linter", "experimental-checker"],
+      "initialBody": "Run Oxlint experimental-checker in pre-push verification for fast AST diagnostics.",
+      "oldQuery": "Oxlint experimental-checker"
+    },
+    {
+      "id": "lc-06-undo-delete-restores-search",
+      "kind": "undo_delete_restores_search",
+      "spaceId": "proj:lc",
+      "relPath": "infra/caddy-auto-tls.md",
+      "initialTitle": "Caddy Reverse Proxy Automatic TLS",
+      "initialAbstract": "Use Caddyfile automatic HTTPS provisioning for internal tools.",
+      "initialKeywords": ["Caddy", "Caddyfile", "reverse-proxy", "TLS"],
+      "initialBody": "Internal admin dashboards sit behind Caddy reverse proxy with automatic TLS issuance.",
+      "oldQuery": "Caddy reverse proxy TLS"
+    },
+    {
+      "id": "lc-07-undo-add-removes-search",
+      "kind": "undo_add_removes_search",
+      "spaceId": "proj:lc",
+      "relPath": "decisions/duckdb-parquet.md",
+      "initialTitle": "DuckDB Parquet Local Analytics Engine",
+      "initialAbstract": "Query exported Parquet logs locally with DuckDB CLI.",
+      "initialKeywords": ["DuckDB", "Parquet", "OLAP"],
+      "initialBody": "Use DuckDB to aggregate multi-gigabyte Parquet telemetry dumps directly from disk.",
+      "oldQuery": "DuckDB Parquet telemetry"
+    },
+    {
+      "id": "lc-08-undo-update-reverts-index",
+      "kind": "undo_update_reverts_index",
+      "spaceId": "proj:lc",
+      "relPath": "decisions/test-runner-choice.md",
+      "initialTitle": "Bun Built-In Test Runner",
+      "initialKeywords": ["BunTestRunner", "bun-test"],
+      "initialBody": "Execute CLI smoke suites with BunTestRunner for sub-second startup.",
+      "updatedTitle": "Deno Built-In Test Harness",
+      "updatedKeywords": ["DenoTestHarness", "deno-test"],
+      "updatedBody": "Execute CLI smoke suites with DenoTestHarness and strict permission flags.",
+      "oldQuery": "BunTestRunner",
+      "newQuery": "DenoTestHarness"
+    },
+    {
+      "id": "lc-09-external-disk-edit-read-doc",
+      "kind": "external_disk_edit_read_doc",
+      "spaceId": "proj:lc",
+      "relPath": "decisions/search-engine.md",
+      "initialTitle": "Legacy Solr Full-Text Cluster",
+      "initialAbstract": "Run Apache Solr for catalog search.",
+      "initialKeywords": ["ApacheSolr", "LuceneCluster"],
+      "initialBody": "Catalog queries previously went through ApacheSolr nodes with ZooKeeper coordination.",
+      "updatedTitle": "Meilisearch Typo-Tolerant Engine",
+      "updatedAbstract": "Switch catalog search to Meilisearch.",
+      "updatedKeywords": ["Meilisearch", "typo-tolerance"],
+      "updatedBody": "Catalog search now runs on Meilisearch with instant prefix matching and typo-tolerance.",
+      "oldQuery": "ApacheSolr ZooKeeper",
+      "newQuery": "Meilisearch typo-tolerance"
+    },
+    {
+      "id": "lc-10-external-disk-edit-frontmatter-read-doc",
+      "kind": "external_disk_edit_frontmatter_read_doc",
+      "spaceId": "proj:lc",
+      "relPath": "decisions/frontmatter-only-edit.md",
+      "initialTitle": "AlphaBeacon Routing Policy",
+      "initialAbstract": "Routing rules for AlphaBeacon.",
+      "initialKeywords": ["AlphaBeacon", "routing-v1"],
+      "initialAliases": ["beacon-route-alpha"],
+      "initialBody": "Shared body text that stays identical when an external editor only edits YAML frontmatter metadata.",
+      "updatedTitle": "ZetaLighthouse Dispatch Policy",
+      "updatedAbstract": "Dispatch rules for ZetaLighthouse.",
+      "updatedKeywords": ["ZetaLighthouse", "dispatch-v2"],
+      "updatedAliases": ["lighthouse-dispatch-zeta"],
+      "oldQuery": "AlphaBeacon beacon-route-alpha",
+      "newQuery": "ZetaLighthouse lighthouse-dispatch-zeta"
+    },
+    {
+      "id": "lc-11-external-disk-edit-rebuild-index",
+      "kind": "external_disk_edit_rebuild_index",
+      "spaceId": "proj:lc",
+      "relPath": "infra/iac-tooling.md",
+      "secondaryRelPath": "infra/opentofu-state.md",
+      "initialTitle": "Legacy CloudFormation YAML Stacks",
+      "initialKeywords": ["CloudFormationLegacy", "cfn-stack"],
+      "initialBody": "Provision VPC networks using CloudFormationLegacy nested templates.",
+      "updatedTitle": "Pulumi TypeScript Infrastructure",
+      "updatedKeywords": ["PulumiIaC", "pulumi-ts"],
+      "updatedBody": "Provision VPC networks using PulumiIaC TypeScript programs with typed outputs.",
+      "oldQuery": "CloudFormationLegacy",
+      "newQuery": "PulumiIaC TypeScript"
+    },
+    {
+      "id": "lc-12-reopen-persistence-appearances",
+      "kind": "reopen_persistence_appearances",
+      "spaceId": "proj:lc",
+      "relPath": "experiences/cold-start-cache.md",
+      "initialTitle": "Cold-Start Warmup Appearance Persistence",
+      "initialAbstract": "Verify buffered search appearances flush cleanly on store close.",
+      "initialKeywords": ["ColdStartWarmup", "AppearanceFlush"],
+      "initialBody": "Repeated hits for ColdStartWarmup must survive store close and lazy SQLite reload with preserved appearance counts.",
+      "oldQuery": "ColdStartWarmup AppearanceFlush",
+      "searchRepeat": 4
+    },
+    {
+      "id": "lc-13-reopen-after-delete-and-update",
+      "kind": "reopen_after_delete_and_update",
+      "spaceId": "proj:lc",
+      "relPath": "decisions/job-queue.md",
+      "secondaryRelPath": "infra/ephemeral-ingress.md",
+      "initialTitle": "Legacy Beanstalkd Tube Worker",
+      "initialKeywords": ["BeanstalkdLegacy", "tube-worker"],
+      "initialBody": "Background emails were enqueued onto BeanstalkdLegacy tubes.",
+      "updatedTitle": "PgBoss Transactional Job Queue",
+      "updatedKeywords": ["PgBossQueue", "postgres-jobs"],
+      "updatedBody": "Background emails now run on PgBossQueue inside the primary transactional database.",
+      "oldQuery": "BeanstalkdLegacy",
+      "newQuery": "PgBossQueue"
+    }
+  ]
+}

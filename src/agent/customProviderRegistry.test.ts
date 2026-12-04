@@ -197,6 +197,37 @@ describe('registerCustomProviderModels headers', () => {
     ]);
     expect(next.status).toBe('apply');
   });
+
+  it('订阅条目代理随推送下发：缺省为空表，坏值只丢该账号，非法整表拒绝', () => {
+    const legacy = parseModelDirectoryPush(snapshot, [], undefined);
+    expect(legacy.ok && legacy.parsed.accountProxies).toEqual({});
+    const parsed = parseModelDirectoryPush(snapshot, [], {
+      'qoder-cn': { mode: 'none' },
+      'anthropic#2': { mode: 'custom', url: 'http://127.0.0.1:7890' },
+      broken: { mode: 'custom', url: 'socks5://h:1' },
+    });
+    expect(parsed.ok && parsed.parsed.accountProxies).toEqual({
+      'qoder-cn': { mode: 'none' },
+      'anthropic#2': { mode: 'custom', url: 'http://127.0.0.1:7890' },
+    });
+    expect(parseModelDirectoryPush(snapshot, [], 'nope')).toEqual({
+      ok: false,
+      reason: 'accountProxies',
+    });
+  });
+
+  it('只有代理变化也算新推送：目录 revision 不变也要 apply', () => {
+    const providers = [provider([{ id: 'a' }])];
+    const first = previewModelDirectoryPush(undefined, snapshot, providers, {});
+    expect(first.status).toBe('apply');
+    if (first.status !== 'apply') return;
+    const same = previewModelDirectoryPush(first.parsed, snapshot, providers, {});
+    expect(same.status).toBe('unchanged');
+    const changed = previewModelDirectoryPush(first.parsed, snapshot, providers, {
+      'qoder-cn': { mode: 'none' },
+    });
+    expect(changed.status).toBe('apply');
+  });
 });
 
 describe('自定义 provider 的独立代理', () => {

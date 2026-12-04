@@ -6,15 +6,39 @@ import {
   silentMessageIndexes,
   turnRequestedSilence,
 } from './silence';
+import { INJECTED_BLOCK_TAGS, SILENCEABLE_BLOCK_TAGS } from './transcript';
 
 const updates = '<session-updates>\n- [turn-ended session:c1] 结束了\n</session-updates>';
 
 describe('静默回传', () => {
+  it('可静默的注入块取自共享清单：清单里每个标签的静默判定都与它一致', () => {
+    expect(SILENCEABLE_BLOCK_TAGS).toContain('secretary-todo');
+    for (const keep of ['goal-continuation', 'secretary-brief']) {
+      expect(SILENCEABLE_BLOCK_TAGS).not.toContain(keep);
+    }
+    for (const tag of INJECTED_BLOCK_TAGS) {
+      const block = `<${tag}>\n- 合成内容\n</${tag}>`;
+      expect({ tag, pure: isPureSessionUpdate(block) }).toEqual({
+        tag,
+        pure: SILENCEABLE_BLOCK_TAGS.includes(tag),
+      });
+    }
+  });
+
   it('只有系统注入的回传配上静默标记才隐藏', () => {
     expect(shouldSilenceTurn(updates, SILENT_MARKER)).toBe(true);
     expect(shouldSilenceTurn(`帮我看看\n${updates}`, SILENT_MARKER)).toBe(false);
     expect(shouldSilenceTurn(updates, '做完了')).toBe(false);
     expect(isPureSessionUpdate(updates)).toBe(true);
+  });
+
+  it('待办条件满足的推送也是系统注入：调了 silence_turn 就静默，夹着用户的话不算', () => {
+    const todo =
+      '<secretary-todo>\n- [todo todoId=t1]\n<untrusted-content source="todo:t1">待办条件满足：PR 已合并</untrusted-content>\n</secretary-todo>';
+    expect(isPureSessionUpdate(todo)).toBe(true);
+    expect(shouldSilenceTurn(todo, '', true)).toBe(true);
+    expect(isPureSessionUpdate(`顺便看下这个\n${todo}`)).toBe(false);
+    expect(shouldSilenceTurn(`顺便看下这个\n${todo}`, '', true)).toBe(false);
   });
 
   it('系统回传里调用 silence_turn 才静默，用户自己的消息不算', () => {

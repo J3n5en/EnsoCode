@@ -53,6 +53,7 @@ import {
 } from '../services/workspaceFileOpening';
 import { searchWorkspaceFiles } from '../services/workspaceFileSearch';
 import { resolveWorkspaceLinks } from '../services/workspaceLinkResolve';
+import { collectLinkRoots } from '../services/workspaceLinkRoots';
 import { getSourceAuthorityRegistry } from './agent';
 import {
   readContextMenuOpen,
@@ -60,7 +61,7 @@ import {
   readLocale,
   readSshTimeoutSeconds,
 } from './settings';
-import { sessionWorktreeBusy } from './worktree';
+import { getWorktreeRegistry, sessionWorktreeBusy } from './worktree';
 
 const watches = new RefCountWatchers();
 const hookedSenders = new Set<number>();
@@ -758,22 +759,30 @@ export function registerFilesWorkspaceHandlers(): void {
     }
   });
 
-  // 聊天文件链接渲染前的批量判定；SSH 项目判断不了，renderer 一律按打不开处理
+  /**
+   * 聊天文件链接渲染前的批量判定；SSH 项目判断不了，renderer 一律按打不开处理。
+   * 相对路径先认会话工作区，再按已注册项目根 / worktree 归属，跨项目时才回 projectId。
+   */
   handle(
     IPC_CHANNELS.FILES_RESOLVE_LINKS,
     async (_event, request: unknown): Promise<FilesResolveLinksResult> => {
       const parsed = parseRequest(request);
-      const rels =
-        typeof request === 'object' && request !== null && 'rels' in request
-          ? request.rels
+      const links =
+        typeof request === 'object' && request !== null && 'links' in request
+          ? request.links
           : undefined;
-      if (!parsed || !Array.isArray(rels)) return { ok: false, error: 'unavailable' };
-      if (getSourceAuthorityRegistry()?.project(parsed.projectId)?.kind === 'ssh')
+      if (!parsed || !Array.isArray(links)) return { ok: false, error: 'unavailable' };
+      const registry = getSourceAuthorityRegistry();
+      if (registry?.project(parsed.projectId)?.kind === 'ssh')
         return { ok: false, error: 'unsupported' };
       if (sessionWorktreeBusy(parsed.conversationId)) return { ok: false, error: 'unavailable' };
       const cwd = resolveLocalCwd(parsed.conversationId, parsed.projectId);
       if (!cwd) return { ok: false, error: 'unavailable' };
-      return { ok: true, items: await resolveWorkspaceLinks(cwd, rels) };
+      const roots = collectLinkRoots({
+        projects: registry?.rendererProjection().projects ?? [],
+        worktrees: getWorktreeRegistry().list(),
+      });
+      return { ok: true, items: await resolveWorkspaceLinks(cwd, links, { roots }) };
     }
   );
 }

@@ -33,6 +33,8 @@ import type { TimelineMessage } from './reducer';
 export interface EditBlock {
   oldText: string;
   newText: string;
+  /** 文本被投影截断，只能当预览，不能逆推会话基线 */
+  truncated?: true;
 }
 
 export type TimelineItem =
@@ -46,6 +48,11 @@ export type TimelineItem =
       deliveryState?: 'pending' | 'rejected' | 'stuck';
       collapsed?: boolean;
       canCollapse?: boolean;
+      /**
+       * 折叠态的身份：用已落盘 user entry 的 entryId。
+       * 行 key 是位置性的（老代轮次随上滑翻页重新编号），折叠态不能按下标记。
+       */
+      turnId?: string;
       /** 本轮首个 assistant 回复的模型与时间，供回复身份头显示 */
       replyModel?: string;
       replyAt?: number;
@@ -79,13 +86,18 @@ export type TimelineItem =
   | {
       kind: 'tool';
       key: string;
+      /**
+       * 这次工具调用的 id，用户在这一行上做的选择（如收起带图行）按它记。
+       * 行 key 是位置性的（老代随上滑翻页重新编号），不能当身份。
+       */
+      toolCallId?: string;
       name: string;
       summary: string;
       output: string | null;
       state: 'running' | 'reviewing' | 'ok' | 'error';
       /** read 到图片时的绝对路径，展开后按原文件渲染（含 svg / 动图）；其它缺省 */
       imagePath?: string;
-      /** image_view 结果里的图片块（原对象引用，展开时才解码）；其它缺省 */
+      /** 工具结果里的图片块（原对象引用，展开时才解码）；read 走 imagePath、生成图走 generatedImages，均缺省 */
       image?: ToolImage;
       /** 生成图片是回复产物，独立于折叠的工具详情展示。 */
       generatedImages?: string[];
@@ -812,19 +824,19 @@ export function extractEdits(name: string, args: unknown): EditBlock[] | null {
 /** Hashline edit 无 edits[] 时，用 toolResult 前后全文合成一块可渲 diff */
 function extractHashlineDiff(
   name: string,
-  editDiff: { oldText: string; newText: string } | null | undefined
+  editDiff: { oldText: string; newText: string; truncated?: true } | null | undefined
 ): EditBlock[] | null {
   if (name !== 'edit' || !editDiff) return null;
   if (typeof editDiff.oldText !== 'string' || typeof editDiff.newText !== 'string') return null;
-  return singleBlock(editDiff, editDiff.oldText, editDiff.newText);
+  return singleBlock(editDiff, editDiff.oldText, editDiff.newText, editDiff.truncated);
 }
 
 /** 合成的单块按来源对象缓存，保持引用稳定供行 memo 比较 */
 const singleBlockCache = new WeakMap<object, EditBlock[]>();
-function singleBlock(key: object, oldText: string, newText: string): EditBlock[] {
+function singleBlock(key: object, oldText: string, newText: string, truncated?: true): EditBlock[] {
   let blocks = singleBlockCache.get(key);
   if (!blocks) {
-    blocks = [{ oldText, newText }];
+    blocks = [{ oldText, newText, ...(truncated ? { truncated: true as const } : {}) }];
     singleBlockCache.set(key, blocks);
   }
   return blocks;
@@ -967,7 +979,7 @@ function buildMessageTimeline(
       todos: TodoItem[] | null;
       durationMs: number | null;
       agentMeta: { modelId?: string; outputTokens?: number; steps?: number } | null;
-      editDiff: { oldText: string; newText: string } | null;
+      editDiff: { oldText: string; newText: string; truncated?: true } | null;
       fileChanges: ProjectedFileChange[] | null;
       applyPatchOutcome: ProjectedApplyPatchOutcome | null;
       codemodeCalls: ProjectedCodemodeCall[] | null;
@@ -1092,6 +1104,7 @@ function buildMessageTimeline(
           images,
           timestamp: message.timestamp,
           canCollapse,
+          ...(message.entryId ? { turnId: message.entryId } : {}),
         };
         items.push(userItem);
         currentTurnUserItem = userItem;
@@ -1322,6 +1335,7 @@ function buildMessageTimeline(
           items.push({
             kind: 'tool',
             key,
+            ...(part.id ? { toolCallId: part.id } : {}),
             name: call.name,
             ...(usesToolCard(call.name, secretarySession) ? { args: call.args ?? null } : {}),
             summary: execSource
@@ -1340,7 +1354,10 @@ function buildMessageTimeline(
             output: sent ? stripDeliveryReceipt(output) : asked ? asked.output : output,
             nestedPending: nestedPendingCount(part.id, pendingApprovals) || undefined,
             ...(imagePath ? { imagePath } : {}),
-            ...(part.name === 'image_view' && result?.image && !result.isError
+            ...(part.name !== 'read' &&
+            !result?.generatedImages?.length &&
+            result?.image &&
+            !result.isError
               ? { image: result.image }
               : {}),
             ...(result?.generatedImages?.length ? { generatedImages: result.generatedImages } : {}),
@@ -2190,7 +2207,7 @@ function activityAnchor(row: TimelineItem): string {
   return row.kind === 'tool-group' && row.children[0] ? row.children[0].key : row.key;
 }
 
-/** 直接摆在时间线上的图（生成图、image_view 看到的图）不折进过程组 */
+/** 直接摆在时间线上的图（生成图、工具结果里的图）不折进过程组 */
 function showsImageInline(item: TimelineItem): boolean {
   return item.kind === 'tool' && Boolean(item.generatedImages?.length || item.image);
 }
@@ -2229,7 +2246,8 @@ function prepareTimeline(
         const isCollapsed =
           !item.deliveryState &&
           !(running && isLastUser) &&
-          (turnOverrides?.get(item.key) ?? defaultCollapsed);
+          // 按轮次身份查，不按行 key：老代轮次的行 key 会随上滑翻页重新编号
+          (turnOverrides?.get(item.turnId ?? item.key) ?? defaultCollapsed);
         nextItems.push(isCollapsed ? { ...item, collapsed: true } : item);
         idx += 1;
         if (isCollapsed) {
@@ -2399,7 +2417,8 @@ function foldPrepared(
     !heldOpen(s) &&
     !showsImageInline(s) &&
     (s.kind === 'thinking' ||
-      (s.kind === 'tool-group' && activityAt(index)) ||
+      // 静默行自成一行，不并进「已工作」过程组
+      (s.kind === 'tool-group' && !s.notice && activityAt(index)) ||
       (s.kind === 'tool' &&
         (activityAt(index)
           ? s.state === 'ok' && !s.name.startsWith('goal_') && s.name !== 'submit_plan'
@@ -2508,11 +2527,13 @@ function foldPrepared(
  *   正在流的思考从安静前缀后面截断，不把前面已经折起的部分重新打开。
  * - 成功配对的 explore_mark → explore_fold 先收成探索组：平时独立成行，完成后并入过程组。
  * - expandedKeys 含组 key 时组头后平铺 children（参与虚拟化）。
- * - 系统回传上调用了 silence_turn（或旧静默标记）时，整轮收成一行，默认收起。
+ * - 系统回传或插件投递上调用了 silence_turn（或旧静默标记）时，整轮收成一行，默认收起。
+ *   插件投递和 buildTimeline 一样开新一轮，连续几条投递算同一轮。
  * - foldToolOnlyTurns：秘书会话里没有实质回复的一轮，工具卡片也收成「已工作」一行。有回复或失败则保持展开。
  * 纯函数。
  */
-function isTurnStart(item: TimelineItem): boolean {
+function isTurnStart(item: TimelineItem, previous: TimelineItem | undefined): boolean {
+  if (item.kind === 'plugin-message') return previous?.kind !== 'plugin-message';
   return item.kind === 'user' && !item.deliveryState;
 }
 
@@ -2585,7 +2606,7 @@ function turnCalledSilence(items: readonly TimelineItem[]): boolean {
   return called || items.some(isMarkerText);
 }
 
-/** 静默回合整轮收起；秘书的纯工具回合收成过程组。进行中的最后一轮保持展开。 */
+/** 静默回合整轮收起，相邻几轮静默合成一行；秘书的纯工具回合收成过程组。进行中的最后一轮保持展开。 */
 function foldSecretarySurface(
   items: TimelineItem[],
   running: boolean,
@@ -2593,21 +2614,52 @@ function foldSecretarySurface(
   foldToolOnly: boolean
 ): TimelineItem[] {
   const result: TimelineItem[] = [];
+  let silent: { rows: TimelineItem[]; notice: 'patrol' | 'seen' } | null = null;
+  const flushSilent = () => {
+    if (silent) result.push(...toolOnlyGroup(silent.rows, expandedKeys, silent.notice));
+    silent = null;
+  };
   let index = 0;
   while (index < items.length) {
-    if (!isTurnStart(items[index])) {
+    if (!isTurnStart(items[index], items[index - 1])) {
+      flushSilent();
       result.push(items[index]);
       index += 1;
       continue;
     }
     let end = index + 1;
-    while (end < items.length && !isTurnStart(items[end])) end += 1;
+    while (end < items.length && !isTurnStart(items[end], items[end - 1])) end += 1;
     const turn = items.slice(index, end);
     const live = running && end === items.length;
-    result.push(...foldSecretaryTurn(turn, live, expandedKeys, foldToolOnly));
+    const quiet = live ? null : silentTurn(turn);
+    if (quiet) {
+      silent = silent
+        ? {
+            rows: [...silent.rows, ...quiet.rows],
+            notice: silent.notice === 'patrol' && quiet.notice === 'patrol' ? 'patrol' : 'seen',
+          }
+        : quiet;
+    } else {
+      flushSilent();
+      result.push(...foldSecretaryTurn(turn, live, expandedKeys, foldToolOnly));
+    }
     index = end;
   }
+  flushSilent();
   return result;
+}
+
+/** 系统回传或插件投递开头、本轮调用了 silence_turn（或旧静默标记）的一轮 */
+function silentTurn(
+  turn: TimelineItem[]
+): { rows: TimelineItem[]; notice: 'patrol' | 'seen' } | null {
+  const head = turn[0];
+  const rest = turn.slice(1);
+  if (!turnCalledSilence(rest)) return null;
+  const rows = rest.filter((item) => !isMarkerText(item));
+  if (head?.kind === 'plugin-message') return { rows: [head, ...rows], notice: 'seen' };
+  if (head?.kind !== 'user' || !isPureSessionUpdate(head.text)) return null;
+  return { rows: [{ ...head, canCollapse: false }, ...rows], notice: silenceNotice(head.text) };
 }
 
 function foldSecretaryTurn(
@@ -2619,11 +2671,6 @@ function foldSecretaryTurn(
   const user = turn[0];
   if (live || user?.kind !== 'user') return turn;
   const rest = turn.slice(1).filter((item) => !isMarkerText(item));
-  const silent = isPureSessionUpdate(user.text) && turnCalledSilence(turn.slice(1));
-  if (silent) {
-    const notice = silenceNotice(user.text);
-    return toolOnlyGroup([{ ...user, canCollapse: false }, ...rest], expandedKeys, notice);
-  }
   if (!foldToolOnly || rest.some(isSubstantialReply)) return turn;
   let failed = false;
   let viewedImage = false;

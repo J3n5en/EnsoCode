@@ -11,8 +11,13 @@ const spawn = {
 } as const;
 
 describe('secretary worker protocol', () => {
-  it('spawn-parent 接受 secretaryMode 布尔，拒绝其他类型与多余键', () => {
+  it('spawn-parent 接受 secretaryMode / longCacheEligible 布尔，拒绝其他类型与多余键', () => {
     expect(parseAgentCommand(spawn)).toEqual(spawn);
+    expect(parseAgentCommand({ ...spawn, longCacheEligible: false })).toEqual({
+      ...spawn,
+      longCacheEligible: false,
+    });
+    expect(parseAgentCommand({ ...spawn, longCacheEligible: 'no' })).toBeNull();
     expect(parseAgentCommand({ ...spawn, secretaryMode: 'yes' })).toBeNull();
     expect(parseAgentCommand({ ...spawn, secretary: true })).toBeNull();
   });

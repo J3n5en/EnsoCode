@@ -502,7 +502,8 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     id: 'memory.distillation-model',
     category: 'memory',
     title: '整理模型',
-    description: '用于自动睡眠整理、深度整理与旧版智能浓缩迁移；默认自动复用标题/摘要模型。',
+    description:
+      '用于自动睡眠整理、深度整理与旧版智能浓缩迁移，可独立设置推理深度；默认自动复用标题/摘要模型。',
   },
   {
     id: 'memory.enabled',
@@ -514,7 +515,7 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     id: 'memory.notebook',
     category: 'memory',
     title: '记忆本（Memory Studio）',
-    description: '本地 Markdown 权威源 · 拓扑图谱 · 全生命周期链路与 FTS5 毫秒检索',
+    description: '本地 Markdown 权威源 · 拓扑图谱 · 全生命周期链路与本地全文检索',
   },
   {
     id: 'memory.openFolder',
@@ -532,6 +533,13 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
       'Browse and drive conversations on another EnsoCode desktop. Its agent, keys and history stay there.',
   },
   { id: 'phone.devices', category: 'phone', title: 'Devices' },
+  {
+    id: 'phone.relay-self-signed',
+    category: 'phone',
+    title: 'Allow self-signed certificate',
+    description:
+      'Only this relay URL skips certificate validation. Other requests keep full verification.',
+  },
   {
     id: 'phone.relay-server',
     category: 'phone',
@@ -552,6 +560,7 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     description:
       'Installing a plugin lets it run code on this machine. Review what it asks for before confirming.',
   },
+  { id: 'plugins.installed', category: 'plugins', title: 'Installed plugins' },
   {
     id: 'plugins.update-plugins-automatically',
     category: 'plugins',
@@ -746,6 +755,13 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
   },
   { id: 'providers.titleSummaryModel', category: 'providers', title: 'Model' },
   {
+    id: 'providers.tool-batch-label',
+    category: 'providers',
+    title: 'Tool batch labels',
+    description:
+      'Summarize each completed tool batch into a short label on collapsed tool groups. Shares the summary model.',
+  },
+  {
     id: 'providers.virtual-models',
     category: 'providers',
     title: 'Virtual models',
@@ -917,6 +933,7 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     title: 'Shortcuts',
     description: 'Click a shortcut to rebind it. Backspace removes it; Esc cancels.',
   },
+  { id: 'skills.built-in', category: 'skills', title: 'Built-in' },
   {
     id: 'skills.load-local-skills',
     category: 'skills',

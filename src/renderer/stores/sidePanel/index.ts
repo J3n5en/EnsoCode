@@ -63,6 +63,11 @@ interface SidePanelState {
   liveGlobalTabs: string[];
   changesModeByConversation: Record<string, ChangesMode>;
   /**
+   * Changes「Session」列表里被折叠的文件 item id，按会话记。
+   * 放在 store 而不是面板局部 state：切到 Bot 会卸载整棵 Code 子树，局部 state 会跟着重置。
+   */
+  collapsedChangesByConversation: Record<string, readonly string[]>;
+  /**
    * Changes「Session」模式的编辑前全文，按会话惰性从主进程回读（运行态，不 persist）。
    * 会话键不存在 = 尚未加载；已加载但无快照为 `{}`。
    */
@@ -97,6 +102,8 @@ interface SidePanelState {
   saveLayout: (conversationId: string, layout: SerializedDockview) => void;
   forgetConversation: (conversationId: string) => void;
   setChangesMode: (conversationId: string, mode: ChangesMode) => void;
+  toggleChangesCollapsed: (conversationId: string, id: string) => void;
+  setChangesCollapsed: (conversationId: string, ids: readonly string[]) => void;
   saveSnapshots: (conversationId: string, snapshots: SessionChangeSnapshots) => void;
   loadSnapshots: (conversationId: string) => void;
   setBrowserHole: (key: string, rect: ScreenRect | null) => void;
@@ -165,6 +172,7 @@ export const useSidePanelStore = create<SidePanelState>()(
       globalScopeOverrides: {},
       liveGlobalTabs: [],
       changesModeByConversation: {},
+      collapsedChangesByConversation: {},
       snapshotsByConversation: {},
       newTabMenuPrompt: null,
 
@@ -329,6 +337,8 @@ export const useSidePanelStore = create<SidePanelState>()(
           get().fullscreenByConversation;
         const { [conversationId]: _mode, ...changesModeByConversation } =
           get().changesModeByConversation;
+        const { [conversationId]: _collapsed, ...collapsedChangesByConversation } =
+          get().collapsedChangesByConversation;
         const { [conversationId]: _snap, ...snapshotsByConversation } =
           get().snapshotsByConversation;
         set({
@@ -336,6 +346,7 @@ export const useSidePanelStore = create<SidePanelState>()(
           uiByConversation,
           fullscreenByConversation,
           changesModeByConversation,
+          collapsedChangesByConversation,
           snapshotsByConversation,
         });
       },
@@ -343,6 +354,27 @@ export const useSidePanelStore = create<SidePanelState>()(
       setChangesMode: (conversationId, mode) => {
         set({
           changesModeByConversation: { ...get().changesModeByConversation, [conversationId]: mode },
+        });
+      },
+
+      toggleChangesCollapsed: (conversationId, id) => {
+        const collapsed = get().collapsedChangesByConversation[conversationId] ?? [];
+        set({
+          collapsedChangesByConversation: {
+            ...get().collapsedChangesByConversation,
+            [conversationId]: collapsed.includes(id)
+              ? collapsed.filter((item) => item !== id)
+              : [...collapsed, id],
+          },
+        });
+      },
+
+      setChangesCollapsed: (conversationId, ids) => {
+        set({
+          collapsedChangesByConversation: {
+            ...get().collapsedChangesByConversation,
+            [conversationId]: [...ids],
+          },
         });
       },
 
@@ -387,6 +419,7 @@ export const useSidePanelStore = create<SidePanelState>()(
         globalTabs: state.globalTabs,
         globalScopeOverrides: state.globalScopeOverrides,
         changesModeByConversation: state.changesModeByConversation,
+        collapsedChangesByConversation: state.collapsedChangesByConversation,
       }),
       merge: (persisted, current) => {
         const state = (persisted && typeof persisted === 'object' ? persisted : {}) as Record<

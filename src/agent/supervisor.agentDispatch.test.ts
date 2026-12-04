@@ -893,6 +893,8 @@ describe('SessionSupervisor deterministic child lifecycle', () => {
       'memory_search',
       'memory_write',
       'session_search',
+      'transcript_list',
+      'transcript_read',
       'image_view',
       'computer',
     ];
@@ -2067,6 +2069,14 @@ describe('SessionSupervisor deterministic child lifecycle', () => {
         workspaceWrite: false,
         tools: 'all' as const,
       },
+      {
+        label: 'browser 类型',
+        editMode: 'apply_patch' as const,
+        exploreFold: false,
+        isolatedSandbox: false,
+        tools: 'readonly' as const,
+        typeKey: 'builtin:browser' as const,
+      },
     ].flatMap((spec) => [false, true].map((boundMcp) => ({ ...spec, boundMcp })))
   )('$label / boundMcp=$boundMcp 的 child proof 工具与共享推导一致', async (spec) => {
     const events: AgentWorkerEvent[] = [];
@@ -2089,7 +2099,8 @@ describe('SessionSupervisor deterministic child lifecycle', () => {
     });
     await waitFor(events, 'parent-ready');
     const typeKey =
-      spec.tools === 'readonly' ? ('builtin:scout' as const) : ('builtin:worker' as const);
+      ('typeKey' in spec ? spec.typeKey : undefined) ??
+      (spec.tools === 'readonly' ? ('builtin:scout' as const) : ('builtin:worker' as const));
     const mcpServers = spec.boundMcp
       ? ['notes', 'search'].map((name) => ({ name, transport: 'stdio' as const, command: 'mock' }))
       : [];
@@ -2159,6 +2170,7 @@ describe('SessionSupervisor deterministic child lifecycle', () => {
           exploreFold: spec.exploreFold,
           isolatedSandbox: spec.isolatedSandbox,
           workspaceWrite: !('workspaceWrite' in spec && spec.workspaceWrite === false),
+          ...('typeKey' in spec ? { agentTypeName: 'browser' } : {}),
         }),
       ].sort()
     );

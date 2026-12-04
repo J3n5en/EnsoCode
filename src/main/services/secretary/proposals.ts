@@ -20,6 +20,8 @@ export const HIGH_RISK_PROFILE_FIELDS = [
 
 export function proposalRemoteTier(proposal: SecretaryProposal): ProposalRemoteTier {
   if (proposal.kind === 'tool') return 'desktop';
+  // 打开已有目录等于把这份内容交给秘书，和放宽可见项目一样必须回电脑确认
+  if (proposal.kind === 'project' && proposal.draft.action === 'open') return 'desktop';
   if (proposal.kind === 'profile') {
     const draft = proposal.draft as Record<string, unknown>;
     if (HIGH_RISK_PROFILE_FIELDS.some((field) => field in draft && draft[field] !== undefined)) {

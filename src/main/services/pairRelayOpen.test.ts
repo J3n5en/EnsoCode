@@ -15,7 +15,9 @@ describe('openPairRelayWebSocket', () => {
       openPinned,
     });
     expect(ws).toEqual({ kind: 'named' });
-    expect(openNamed).toHaveBeenCalledWith('wss://enso-relay.j3.do/v1/pair/p1?role=host');
+    expect(openNamed).toHaveBeenCalledWith('wss://enso-relay.j3.do/v1/pair/p1?role=host', {
+      allowSelfSigned: false,
+    });
     expect(openPinned).not.toHaveBeenCalled();
   });
 
@@ -35,8 +37,60 @@ describe('openPairRelayWebSocket', () => {
     expect(openPinned).toHaveBeenCalledWith(
       'wss://1.2.3.4/v1/pair/p1?role=host',
       'enso-relay.j3.do',
-      ''
+      '',
+      {
+        allowSelfSigned: false,
+      }
     );
     expect(openNamed).not.toHaveBeenCalled();
+  });
+
+  it('被信任的中继地址把信任决定交给域名 opener，钉 IP 时同样带上', async () => {
+    const openNamed = vi.fn(() => ({ kind: 'named' }) as unknown as WebSocket);
+    const openPinned = vi.fn(() => ({ kind: 'pinned' }) as unknown as WebSocket);
+    const deps = {
+      selfSignedOrigin: 'https://relay.example.com',
+      openNamed,
+      openPinned,
+    };
+    await openPairRelayWebSocket('wss://relay.example.com/v1/pair/p1?role=host', {
+      ...deps,
+      resolveTarget: async () => ({
+        hostname: 'relay.example.com',
+        resolved: { address: '1.2.3.4', family: 4 },
+        pin: false,
+      }),
+    });
+    expect(openNamed).toHaveBeenCalledWith('wss://relay.example.com/v1/pair/p1?role=host', {
+      allowSelfSigned: true,
+    });
+    await openPairRelayWebSocket('wss://relay.example.com/v1/pair/p1?role=host', {
+      ...deps,
+      resolveTarget: async () => ({
+        hostname: 'relay.example.com',
+        resolved: { address: '1.2.3.4', family: 4 },
+        pin: true,
+      }),
+    });
+    expect(openPinned).toHaveBeenCalledWith(
+      'wss://1.2.3.4/v1/pair/p1?role=host',
+      'relay.example.com',
+      '',
+      {
+        allowSelfSigned: true,
+      }
+    );
+  });
+
+  it('信任的是另一个中继地址时，这个地址不跳过证书校验', async () => {
+    const openNamed = vi.fn(() => ({ kind: 'named' }) as unknown as WebSocket);
+    await openPairRelayWebSocket('wss://enso-relay.j3.do/v1/pair/p1?role=guest', {
+      selfSignedOrigin: 'https://relay.example.com',
+      openNamed,
+      resolveTarget: async () => ({ hostname: 'enso-relay.j3.do', resolved: null, pin: false }),
+    });
+    expect(openNamed).toHaveBeenCalledWith('wss://enso-relay.j3.do/v1/pair/p1?role=guest', {
+      allowSelfSigned: false,
+    });
   });
 });

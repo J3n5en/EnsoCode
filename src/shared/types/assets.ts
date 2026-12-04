@@ -86,13 +86,21 @@ export const DEFAULT_PRESET_ID = 'default';
 export type AgentTypeModelMode = 'agent_pick' | 'follow' | 'fixed';
 
 /** 内置 subagent 类型（默认启用,可关闭不可删；模型默认由主 agent 选择） */
+/**
+ * 浏览器子代理的类型名：子会话按名字换成浏览器专用工具集（只给浏览器工具，
+ * 不给文件与 shell）。这里用名字而不是新增 `tools` 取值，是因为 `tools` 同时
+ * 被 Bot 档案、设置页与 IPC 校验共用，多一个取值会波及无关模块。
+ */
+export const BROWSER_AGENT_TYPE_NAME = 'browser' as const;
+
 export const BUILTIN_AGENT_TYPES: Omit<AgentTypeEntry, 'id'>[] = [
   {
     name: 'scout',
-    description: 'Fast read-only recon; returns compressed findings',
+    description: 'Fast read-only recon over the codebase and the web; returns compressed findings',
     systemPrompt:
-      'You are a fast reconnaissance agent. Read and search only — never modify files or run commands with side effects. ' +
-      'Return a compact, well-structured report of findings with concrete file paths.',
+      'You are a fast reconnaissance agent. Read, search and look things up — never modify files or run commands with side effects. ' +
+      'Use web_search / web_fetch for external documentation and references instead of guessing from memory. ' +
+      'Return a compact, well-structured report of findings with concrete file paths and source URLs.',
     tools: 'readonly',
     modelMode: 'agent_pick',
   },
@@ -129,6 +137,22 @@ export const BUILTIN_AGENT_TYPES: Omit<AgentTypeEntry, 'id'>[] = [
       'Report the test files, case counts, and the exact failure reasons.',
     tools: 'all',
     writeScope: ['**/*.test.ts', '**/*.test.tsx', '**/*.spec.ts', '**/*.spec.tsx', 'test/**'],
+    modelMode: 'agent_pick',
+  },
+  {
+    name: BROWSER_AGENT_TYPE_NAME,
+    description:
+      'Operates the built-in browser on live pages (navigate/read/click/fill/scroll); no shell, no file access. ' +
+      'Use it for anything that has to happen in a real page — visual sites, JS-rendered apps, localhost previews, ' +
+      'multi-step UI flows — instead of curling or scripting around the UI.',
+    systemPrompt:
+      'You are a browser agent. Your only tools drive the built-in browser: browser_navigate, browser_snapshot, ' +
+      'browser_click, browser_fill, browser_type, browser_press_key, browser_scroll, browser_select_option, ' +
+      'browser_tabs, browser_screenshot, browser_cdp. You have no shell and no file access, so never plan around ' +
+      'reading or writing local files. Work from browser_snapshot refs, do one action at a time, and re-snapshot after ' +
+      'anything that navigates or rewrites the DOM. If a page needs a login, 2FA, a captcha or a payment, stop and ' +
+      'report exactly what the user has to do. Finish by reporting the final URL and the outcome you verified on the page.',
+    tools: 'readonly',
     modelMode: 'agent_pick',
   },
 ];

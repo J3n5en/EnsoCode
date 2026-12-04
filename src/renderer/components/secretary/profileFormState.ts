@@ -35,6 +35,7 @@ export function draftFromProfile(
     notify: base.notify,
     addressAs: base.addressAs ?? null,
     dailyBriefAt: base.dailyBriefAt ?? null,
+    defaultProjectDir: base.defaultProjectDir ?? null,
   };
 }
 

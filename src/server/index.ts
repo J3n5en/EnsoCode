@@ -27,21 +27,15 @@ import {
   syncMemoryForgettingFromSettings,
   syncMemoryKgFromSettings,
 } from '../main/services/memoryHost';
-import {
-  flushPairCatalogSnapshot,
-  loadPairCatalogSnapshot,
-  savePairCatalogSnapshot,
-} from '../main/services/pairCatalogStore';
 import { startPairGuest, stopPairGuest } from '../main/services/pairGuest';
 import {
   getPairStatus,
   revokeDevice,
-  setPairCatalogSink,
+  setRelayAllowSelfSigned,
   setRelayUrl,
   startPairHost,
   startPairing,
   stopPairHost,
-  updatePairCatalog,
 } from '../main/services/pairHost';
 import { getProxyConfig } from '../main/services/proxyConfig';
 import { refreshRemoteLeadership, setupRemoteRenderer } from '../main/services/remoteRenderer';
@@ -242,16 +236,15 @@ async function serve(web: WebConfig | null): Promise<void> {
   syncMemoryDistillFromSettings(state);
   syncMemoryKgFromSettings(state);
   syncMemoryForgettingFromSettings(state);
-  // 目录平时由 leader 渲染器推送；重启后先用快照，headless 接管的会话才有据可依
-  const snapshot = loadPairCatalogSnapshot();
-  if (snapshot) updatePairCatalog(snapshot);
-  setPairCatalogSink(savePairCatalogSnapshot);
-  // 没有本地窗口：无远端 leader 时由宿主接管 pair 会话
+  // 没有本地窗口：无远端 leader 时由宿主接管无头看门狗与排队泵
   refreshRemoteLeadership();
   void getProxyConfig()
     .whenReady()
     .finally(() => startAgentWorker());
   const relayUrl = process.env.ENSO_RELAY_URL?.trim();
+  // 无头宿主只能靠 config.toml / 环境变量控制自签开关：每次启动按它覆盖，删掉配置即恢复严格校验。
+  // 不受内置 web 影响：访客节点连接也可能走同一个中继
+  setRelayAllowSelfSigned(process.env.ENSO_RELAY_SELF_SIGNED === '1');
   if (relayUrl && !web) setRelayUrl(relayUrl);
   if (relayUrl && web) console.warn('[server] 已开启内置 web，忽略 ENSO_RELAY_URL');
   startPairHost();
@@ -261,7 +254,6 @@ async function serve(web: WebConfig | null): Promise<void> {
 
   app.on('before-quit', () => {
     void relay?.close();
-    flushPairCatalogSnapshot();
     stopPairHost();
     stopPairGuest();
     closeMemoryDb();

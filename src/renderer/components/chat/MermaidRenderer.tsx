@@ -1,5 +1,7 @@
+import { nativeCaptionInsetCss } from '@shared/windowControls';
 import { Download, ImageDown, Maximize2, Minimize2, Minus, Plus, RotateCcw, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useWindowChromeKind } from '@/components/app/WindowChrome';
 import { addToast } from '@/components/ui/toast';
 import { useColorScheme } from '@/hooks/useColorScheme';
 import { useOverlayGuard } from '@/hooks/useOverlayGuard';
@@ -149,6 +151,8 @@ export function MermaidRenderer({
   className?: string;
 }) {
   const { t } = useI18n();
+  // Windows 原生窗口按钮压在 web 内容之上且吃掉点击，全屏顶栏要让出那块占位
+  const windows = useWindowChromeKind() === 'windows';
   const containerRef = useRef<HTMLDivElement>(null);
   const [svg, setSvg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -490,6 +494,7 @@ export function MermaidRenderer({
         >
           <div
             className="relative z-10 flex shrink-0 items-center justify-between border-b border-border bg-muted/30 px-4 py-2"
+            style={windows ? { paddingRight: nativeCaptionInsetCss('1rem') } : undefined}
             onClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => e.stopPropagation()}
           >

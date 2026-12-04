@@ -344,7 +344,9 @@ export interface SettingsState {
   defaultModelFollowLast: boolean;
   /** 会话标题总结：首条用户消息后用小模型生成短标题；缺省关 */
   titleSummaryEnabled: boolean;
-  /** 标题总结独立模型；null = 跟随全局默认模型 */
+  /** 工具批次一句话标签：每批工具调用完成后用总结模型生成短标签显示在折叠组头；缺省关 */
+  toolBatchLabelEnabled: boolean;
+  /** 标题总结与工具批次标签共用的独立模型；null = 跟随全局默认模型 */
   titleSummaryModel: DefaultModelRef | null;
   /** Git 提交面板「AI 生成」用的模型；null = 未配置 */
   gitCommitModel: DefaultModelRef | null;
@@ -353,6 +355,8 @@ export interface SettingsState {
   imageGenerationModel: DefaultModelRef | null;
   /** 记忆提炼模型；null = 跟随标题模型 → 全局默认的既有回退链 */
   memoryDistillModel: DefaultModelRef | null;
+  /** 记忆整理/深度整理模型的推理深度；null = 跟随模型默认，'off' = 关闭推理，或指定 ThinkingLevel */
+  memoryDistillReasoning: ThinkingLevel | 'off' | null;
   /** 记忆补全走远程还是本地 GGUF；`remote` 或 `local:*` 注册表 id */
   memoryChatModel: string;
   /** 提炼出的记忆用什么语言写；缺省英文（检索与去重都对英文更稳） */
@@ -388,6 +392,8 @@ export interface SettingsState {
   virtualModels: VirtualModelEntry[];
   /** 被关闭的内置子代理类型（name 集合） */
   disabledBuiltinAgentTypes: string[];
+  /** 被关闭的通用内置 skill（id 集合；默认全开） */
+  disabledBuiltinSkills: string[];
   /** 被关闭的内置工具（id 集合;默认全开） */
   disabledBuiltinTools: string[];
   /** web_search 全局候选链（空 = 现行行为：会话模型原生 → Exa） */
@@ -554,6 +560,7 @@ export interface SettingsState {
   setDefaultThinkingLevel: (level: ThinkingLevel) => void;
   // 标题总结操作
   setTitleSummaryEnabled: (value: boolean) => void;
+  setToolBatchLabelEnabled: (value: boolean) => void;
   /** 设置标题总结独立模型；null = 回到跟随全局默认 */
   setTitleSummaryModel: (model: DefaultModelRef | null) => void;
   setGitCommitModel: (model: DefaultModelRef | null) => void;
@@ -561,6 +568,7 @@ export interface SettingsState {
   setImageGenerationModel: (model: DefaultModelRef | null) => void;
   /** 记忆提炼独立模型；null = 回落到标题模型 → 全局默认 */
   setMemoryDistillModel: (model: DefaultModelRef | null) => void;
+  setMemoryDistillReasoning: (reasoning: ThinkingLevel | 'off' | null) => void;
   setMemoryChatModel: (modelId: string) => void;
   setMemoryLanguage: (language: string) => void;
   setApprovalReviewer: (model: DefaultModelRef | null) => void;
@@ -574,6 +582,7 @@ export interface SettingsState {
   /** 一次写入筛选结果的 enabled，避免逐条 persist */
   setSkillsEnabled: (ids: string[], enabled: boolean) => void;
   removeSkill: (id: string) => void;
+  toggleBuiltinSkill: (id: string, enabled: boolean) => void;
 
   // MCP 操作
   /** 按启动命令或 URL 去重，返回实际新增数量 */

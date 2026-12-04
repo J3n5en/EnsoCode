@@ -6,16 +6,20 @@ import Database from 'better-sqlite3';
  * Memory v2 轻量 SQLite 索引与状态库（`<memoryV2Root>/index.db`）。
  *
  * 与 v1 的本质区别：
- * - Markdown 文件才是唯一权威源；本库只存可 100ms 无损重建的 FTS5 索引 + 后台运行态（游标/锁/Tombstone/Diff/引用统计）。
+ * - Markdown 文件才是唯一权威源；本库只存可 50ms 无损重建的文档快照表 + 后台运行态（游标/锁/Tombstone/Diff/引用统计）；
+ * - 检索由内存增量 BM25F 倒排索引完成，v6 起移除已无读者的只写 shadow table `docs_fts`，
+ *   消除冗余写入与潜在重复 posting 风险，同时加速写盘与全量重建。
  * - 零 sqlite-vec、零向量 BLOB、零 KG 实体与关系表。
  */
-export const MEMORY_V2_INDEX_SCHEMA_VERSION = 3;
+export const MEMORY_V2_INDEX_SCHEMA_VERSION = 7;
 
 export function openMemoryV2IndexDb(dbPath: string): Database.Database {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new Database(dbPath);
   db.pragma('journal_mode = WAL');
   db.pragma('synchronous = NORMAL');
+  db.pragma('temp_store = MEMORY');
+  db.pragma('cache_size = -16000');
   db.pragma('busy_timeout = 5000');
 
   const currentVersion = Number(db.pragma('user_version', { simple: true }) ?? 0);
@@ -30,6 +34,7 @@ export function openMemoryV2IndexDb(dbPath: string): Database.Database {
           title         TEXT NOT NULL,
           abstract      TEXT NOT NULL,
           keywords_json TEXT NOT NULL DEFAULT '[]',
+          aliases_json  TEXT NOT NULL DEFAULT '[]',
           links_json    TEXT NOT NULL DEFAULT '[]',
           body          TEXT NOT NULL,
           source        TEXT NOT NULL DEFAULT 'observed',
@@ -38,19 +43,11 @@ export function openMemoryV2IndexDb(dbPath: string): Database.Database {
           created_at    TEXT NOT NULL,
           updated_at    TEXT NOT NULL,
           usage_count   INTEGER NOT NULL DEFAULT 0,
+          appearances   INTEGER NOT NULL DEFAULT 0,
           last_used_at  TEXT
         );
         CREATE INDEX IF NOT EXISTS docs_space ON docs (space_id, category, updated_at DESC);
         CREATE INDEX IF NOT EXISTS docs_hash ON docs (space_id, content_hash);
-
-        CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(
-          doc_id UNINDEXED,
-          space_id UNINDEXED,
-          title_tok,
-          keywords_tok,
-          body_tok,
-          tokenize='unicode61 remove_diacritics 2'
-        );
 
         -- 同步删除墓碑：防止删除前启动的后台异步 Dreaming 完成后把已删内容换 ID 复活
         CREATE TABLE IF NOT EXISTS tombstones (
@@ -106,6 +103,28 @@ export function openMemoryV2IndexDb(dbPath: string): Database.Database {
           key   TEXT PRIMARY KEY,
           value TEXT NOT NULL
         );
+
+        -- L2 会话原文增量 FTS5 索引（.jsonl 仍是权威源，可无损重建；删会话时同步删除防隐私残留）
+        CREATE TABLE IF NOT EXISTS session_fts_files (
+          session_id TEXT PRIMARY KEY,
+          space_id   TEXT NOT NULL,
+          file_path  TEXT NOT NULL,
+          mtime_ms   REAL NOT NULL,
+          size       INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS session_fts_files_space ON session_fts_files (space_id);
+
+        CREATE VIRTUAL TABLE IF NOT EXISTS session_turns_fts USING fts5(
+          session_id UNINDEXED,
+          space_id   UNINDEXED,
+          entry_id   UNINDEXED,
+          seq        UNINDEXED,
+          role       UNINDEXED,
+          ts         UNINDEXED,
+          text       UNINDEXED,
+          search_tokens,
+          tokenize='unicode61'
+        );
       `);
       // v1 -> v2：增量补齐 processed_entry_id（已存在的老索引库无损升级）
       const cols = new Set(
@@ -122,6 +141,17 @@ export function openMemoryV2IndexDb(dbPath: string): Database.Database {
       );
       if (!docCols.has('links_json')) {
         db.exec("ALTER TABLE docs ADD COLUMN links_json TEXT NOT NULL DEFAULT '[]'");
+      }
+      // v3 -> v4：补齐检索曝光计数 appearances 与同义词别名 aliases_json
+      if (!docCols.has('aliases_json')) {
+        db.exec("ALTER TABLE docs ADD COLUMN aliases_json TEXT NOT NULL DEFAULT '[]'");
+      }
+      if (!docCols.has('appearances')) {
+        db.exec('ALTER TABLE docs ADD COLUMN appearances INTEGER NOT NULL DEFAULT 0');
+      }
+      // v5 -> v6：移除已无读者的只写 FTS5 表 docs_fts（检索由内存 BM25F 倒排索引承担）
+      if (currentVersion > 0 && currentVersion < 6) {
+        db.exec('DROP TABLE IF EXISTS docs_fts;');
       }
       db.pragma(`user_version = ${MEMORY_V2_INDEX_SCHEMA_VERSION}`);
     }).immediate();

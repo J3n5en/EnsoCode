@@ -11,6 +11,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react';
 import { type ListProps, Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
 import { SecretaryAvatar } from '@/components/secretary/SecretaryAvatar';
@@ -28,6 +29,12 @@ import {
   type TimelineItem,
 } from '@/stores/sessions/timeline';
 import { useSettingsStore } from '@/stores/settings';
+import {
+  readAutoCollapseFirstPaint,
+  type TurnCollapseMap,
+  turnOverridesFor,
+  useTurnCollapseStore,
+} from '@/stores/turnCollapse';
 import { useChatHost } from './chatHost';
 import { EnsoMark } from './EnsoMark';
 import { diffFoldMotion, EMPTY_FOLD_MOTION } from './foldMotion';
@@ -44,6 +51,7 @@ import {
   TimelineRow,
   TurnCollapseFooter,
 } from './TimelineRow';
+import { ThinkingCollapseProvider } from './thinkingCollapse';
 import { nextTimelineReveal } from './timelineReveal';
 import {
   nextTimelineRowOrigin,
@@ -292,16 +300,42 @@ export function MessageTimeline({
       return next;
     });
   }, []);
-  // 轮次折叠态：用户显式展开/收起过的轮次（会话内记忆），未记录的轮次按 autoCollapseTurns 默认值
-  const [turnOverrides, setTurnOverrides] = useState<ReadonlyMap<string, boolean>>(new Map());
+  /*
+   * 轮次折叠态：用户显式展开/收起过的轮次，按会话存进 localStorage 里的 store。
+   * 不能留在本组件 state：切走会话、重开会话、Bot 模式来回切都会重挂整棵时间线，
+   * 局部 state 归零后上次的展开/收起就丢了。没有 conversationId 的只读时间线
+   *（历史弹窗、旁观预览）仍然只记在本次挂载里，不写进别的会话。
+   */
+  const storedTurnOverrides = useTurnCollapseStore((s) => s.byConversation[conversationId ?? '']);
+  const [localTurnOverrides, setLocalTurnOverrides] = useState<TurnCollapseMap>({});
+  const turnOverrides = useMemo(
+    () => turnOverridesFor(conversationId ? storedTurnOverrides : localTurnOverrides),
+    [conversationId, localTurnOverrides, storedTurnOverrides]
+  );
+  /*
+   * 自动折叠开关来自 settings，而 settings 走 IPC 异步水合：水合前内存里是默认值 false，
+   * 照它渲染会让历史轮次先全部展开、等设置回包再收起——重开会话时那一下闪烁。
+   * 首个渲染帧改用 localStorage 里同步镜像的上次值。
+   */
   const autoCollapseTurns = useSettingsStore((s) => s.autoCollapseTurns);
+  const settingsHydrated = useSyncExternalStore(
+    (onChange) => useSettingsStore.persist?.onFinishHydration?.(onChange) ?? (() => {}),
+    () => useSettingsStore.persist?.hasHydrated?.() ?? true
+  );
+  const [autoCollapseFirstPaint, setAutoCollapseFirstPaint] = useState(readAutoCollapseFirstPaint);
+  // 快照只管首次水合前：之后别处改设置会触发重读，hasHydrated 在途期间回到 false，不能退回挂载时的旧值
+  if (settingsHydrated && autoCollapseFirstPaint !== null) setAutoCollapseFirstPaint(null);
+  const collapseCompletedTurns =
+    settingsHydrated || autoCollapseFirstPaint === null
+      ? autoCollapseTurns
+      : autoCollapseFirstPaint;
   const collapseCompletedActivity = useSettingsStore((s) => s.collapseCompletedActivity);
   const collapseLiveActivity = useSettingsStore((s) => s.collapseLiveActivity);
   const liveActivityFoldDelaySec = useSettingsStore((s) => s.liveActivityFoldDelaySec);
   const compact = useSettingsStore((s) => s.compactReadOnlyTools);
   const folded = useFoldedTimeline(items, running, expandedGroups, {
     compact,
-    autoCollapseCompletedTurns: autoCollapseTurns,
+    autoCollapseCompletedTurns: collapseCompletedTurns,
     collapseCompletedActivity,
     collapseLiveActivity,
     liveActivityFoldDelaySec,
@@ -347,15 +381,33 @@ export function MessageTimeline({
     renderedStartRef.current = null;
   }
   const firstItemIndex = rowOrigin.firstItemIndex;
+  /** 行 key → 轮次标识。折叠态按轮次标识存：老代轮次的行 key 会随上滑翻页重新编号 */
+  const turnIdByRow = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of items) {
+      if (item.kind === 'user') map.set(item.key, item.turnId ?? item.key);
+    }
+    return map;
+  }, [items]);
+  const turnIdByRowRef = useRef(turnIdByRow);
+  turnIdByRowRef.current = turnIdByRow;
   // 引用必须稳定：TimelineRow 的 memo 比较不含回调
-  const setTurnCollapsed = useCallback((key: string, collapsed: boolean) => {
-    setTurnOverrides((prev) =>
-      prev.get(key) === collapsed ? prev : new Map(prev).set(key, collapsed)
-    );
-  }, []);
+  const setTurnCollapsed = useCallback(
+    (key: string, collapsed: boolean) => {
+      const turnId = turnIdByRowRef.current.get(key) ?? key;
+      if (conversationId) {
+        useTurnCollapseStore.getState().setTurnCollapsed(conversationId, turnId, collapsed);
+        return;
+      }
+      setLocalTurnOverrides((prev) =>
+        prev[turnId] === collapsed ? prev : { ...prev, [turnId]: collapsed }
+      );
+    },
+    [conversationId]
+  );
   const turnSpans = useMemo(
-    () => (autoCollapseTurns ? expandedCollapsibleTurns(folded) : NO_TURN_SPANS),
-    [autoCollapseTurns, folded]
+    () => (collapseCompletedTurns ? expandedCollapsibleTurns(folded) : NO_TURN_SPANS),
+    [collapseCompletedTurns, folded]
   );
   /** 从轮次末尾或 Esc 收起后，待把该轮用户行拉回视口 */
   const restoreTurnRef = useRef<string | null>(null);
@@ -740,6 +792,7 @@ export function MessageTimeline({
           <TimelineRow
             item={item}
             secretarySession={secretaryChat}
+            conversationId={conversationId}
             onToggleGroup={toggleGroup}
             onToggleTurn={setTurnCollapsed}
           />
@@ -794,220 +847,222 @@ export function MessageTimeline({
   return (
     <ChatSearchHighlightContext.Provider value={searchHighlight}>
       <ToolHoldProvider value={toolHold.current}>
-        <div
-          ref={rootRef}
-          data-enso="timeline"
-          className="@container relative min-h-24 flex-1"
-          onWheel={markUserScroll}
-          onKeyDown={(e) => {
-            markUserScroll();
-            collapseTurnOnEscape(e);
-          }}
-          onTouchStart={(e) => {
-            // 只认落在滚动容器内的触摸；点「回到底部」等浮层按钮不算，否则纠正循环首帧即中止
-            if (scrollerRef.current?.contains(e.target as Node)) holdUserScroll();
-          }}
-          onTouchEnd={releaseUserScroll}
-          onPointerDown={(e) => {
-            // 只认滚动条拖拽（落点即滚动容器本身）；点行内按钮不算滚动意图
-            if (e.target !== scrollerRef.current) return;
-            holdUserScroll();
-            window.addEventListener('pointerup', releaseUserScroll, { once: true });
-          }}
-        >
-          <NavRail items={navItems} activeKey={activeNavKey} onJump={jumpTo} />
-          {quotable && <QuoteSelectionButton containerRef={rootRef} />}
-          {items.length === 0 && !busy ? (
-            <EmptyReveal className="flex h-full flex-col items-center justify-center gap-2 overflow-y-auto px-4 text-center">
-              <span className="t-stagger-line t-stagger-line--1 mb-3">
-                {secretaryMark ? (
-                  <SecretaryAvatar
-                    name={secretaryMark.name}
-                    color={secretaryMark.color}
-                    image={secretaryMark.image}
-                    needsYou={0}
-                    running={0}
-                    size="lg"
-                    enso="secretary-chat-avatar"
-                  />
-                ) : (
-                  <span className="flex size-11 items-center justify-center rounded-[13px] border border-brand/20 bg-brand/8 text-brand dark:bg-brand/14">
-                    <EnsoMark className="size-6" />
-                  </span>
-                )}
-              </span>
-              <p className="t-stagger-line t-stagger-line--1 text-[22px] font-semibold tracking-tight">
-                {emptyTitle}
-              </p>
-              {error ? (
-                <>
-                  <p className="t-stagger-line t-stagger-line--2 max-w-md text-sm text-destructive whitespace-pre-wrap">
-                    {t(error)}
-                  </p>
-                  {onRetryResume && (
-                    <Button size="sm" variant="outline" onClick={onRetryResume}>
-                      {t('Retry resume')}
-                    </Button>
+        <ThinkingCollapseProvider>
+          <div
+            ref={rootRef}
+            data-enso="timeline"
+            className="@container relative min-h-24 flex-1"
+            onWheel={markUserScroll}
+            onKeyDown={(e) => {
+              markUserScroll();
+              collapseTurnOnEscape(e);
+            }}
+            onTouchStart={(e) => {
+              // 只认落在滚动容器内的触摸；点「回到底部」等浮层按钮不算，否则纠正循环首帧即中止
+              if (scrollerRef.current?.contains(e.target as Node)) holdUserScroll();
+            }}
+            onTouchEnd={releaseUserScroll}
+            onPointerDown={(e) => {
+              // 只认滚动条拖拽（落点即滚动容器本身）；点行内按钮不算滚动意图
+              if (e.target !== scrollerRef.current) return;
+              holdUserScroll();
+              window.addEventListener('pointerup', releaseUserScroll, { once: true });
+            }}
+          >
+            <NavRail items={navItems} activeKey={activeNavKey} onJump={jumpTo} />
+            {quotable && <QuoteSelectionButton containerRef={rootRef} />}
+            {items.length === 0 && !busy ? (
+              <EmptyReveal className="flex h-full flex-col items-center justify-center gap-2 overflow-y-auto px-4 text-center">
+                <span className="t-stagger-line t-stagger-line--1 mb-3">
+                  {secretaryMark ? (
+                    <SecretaryAvatar
+                      name={secretaryMark.name}
+                      color={secretaryMark.color}
+                      image={secretaryMark.image}
+                      needsYou={0}
+                      running={0}
+                      size="lg"
+                      enso="secretary-chat-avatar"
+                    />
+                  ) : (
+                    <span className="flex size-11 items-center justify-center rounded-[13px] border border-brand/20 bg-brand/8 text-brand dark:bg-brand/14">
+                      <EnsoMark className="size-6" />
+                    </span>
                   )}
-                </>
-              ) : (
-                <>
-                  {onRetrySync ? (
-                    <>
-                      <p className="t-stagger-line t-stagger-line--2 max-w-md text-sm text-muted-foreground">
-                        {t('Session is not ready yet — no history to show.')}
-                      </p>
-                      <Button size="sm" variant="outline" onClick={onRetrySync}>
-                        {t('Retry sync')}
-                      </Button>
-                    </>
-                  ) : emptyDescription !== '' ? (
-                    <p className="t-stagger-line t-stagger-line--2 text-sm text-muted-foreground">
-                      {emptyDescription ??
-                        (emptyVariant === 'secretary'
-                          ? t('Tell the secretary what to take care of…')
-                          : t('Ask the agent…'))}
+                </span>
+                <p className="t-stagger-line t-stagger-line--1 text-[22px] font-semibold tracking-tight">
+                  {emptyTitle}
+                </p>
+                {error ? (
+                  <>
+                    <p className="t-stagger-line t-stagger-line--2 max-w-md text-sm text-destructive whitespace-pre-wrap">
+                      {t(error)}
                     </p>
-                  ) : null}
-                  {onSuggestion && (
-                    <div className="t-stagger-line t-stagger-line--3 mt-5 w-full">
-                      <WelcomeSuggestions onPick={onSuggestion} variant={emptyVariant} />
-                    </div>
-                  )}
-                </>
-              )}
-            </EmptyReveal>
-          ) : items.length === 0 && error ? (
-            <EmptyReveal className="flex h-full flex-col items-center justify-center gap-2 text-center">
-              <p className="t-stagger-line t-stagger-line--1 max-w-md text-sm text-destructive whitespace-pre-wrap">
-                {t(error)}
-              </p>
-              {onRetryResume && (
-                <Button size="sm" variant="outline" onClick={onRetryResume}>
-                  {t('Retry resume')}
-                </Button>
-              )}
-            </EmptyReveal>
-          ) : items.length === 0 ? (
-            // spawn/resume 期间（历史消息尚未回放）：明确的加载态，不留空白页
-            <div
-              data-timeline-loading=""
-              className="flex h-full flex-col items-center justify-center gap-2.5 text-center"
-            >
-              <LoaderCircle className="h-5 w-5 animate-spin text-muted-foreground" />
-              <p className="text-sm text-muted-foreground">{t('Preparing session…')}</p>
-            </div>
-          ) : !virtualize ? (
-            <div
-              ref={(el) => {
-                scrollerRef.current = el;
-              }}
-              onScroll={(e) => {
-                const el = e.currentTarget;
-                if (pinningRef.current) {
-                  pinningRef.current = false;
-                  atBottomRef.current = true;
-                  setAtBottom(true);
-                  return;
-                }
-                /*
-                 * 进行中的 write/edit 会先以标题贴底、再突然插入 max-h-96 正文。
-                 * 浏览器会为这次长高发一次非用户 scroll（钉住工具头），若据此解除跟随，
-                 * 画面就停在工具开头。完成态不再默认展开，所以只有 loading 才复现。
-                 */
-                if (!userScrollingRef.current) {
-                  if (atBottomRef.current) pinToBottom();
-                  return;
-                }
-                const value =
-                  el.scrollHeight - el.scrollTop - el.clientHeight <= AT_BOTTOM_THRESHOLD;
-                if (value !== atBottomRef.current) {
-                  atBottomRef.current = value;
-                  setAtBottom(value);
-                }
-                if (onStartReached) {
-                  if (el.scrollTop < 80 && !startReachedLatch.current) {
-                    startReachedLatch.current = true;
-                    onStartReached();
-                  } else if (el.scrollTop > 240) {
-                    startReachedLatch.current = false;
-                  }
-                }
-              }}
-              className="h-full select-text overflow-y-auto [overflow-anchor:none]"
-            >
-              <div ref={attachContent}>
-                <TimelineHeader context={chrome} />
-                {folded.map((item, index) => renderRow(item, index))}
-                <TimelineFooter context={chrome} />
+                    {onRetryResume && (
+                      <Button size="sm" variant="outline" onClick={onRetryResume}>
+                        {t('Retry resume')}
+                      </Button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {onRetrySync ? (
+                      <>
+                        <p className="t-stagger-line t-stagger-line--2 max-w-md text-sm text-muted-foreground">
+                          {t('Session is not ready yet — no history to show.')}
+                        </p>
+                        <Button size="sm" variant="outline" onClick={onRetrySync}>
+                          {t('Retry sync')}
+                        </Button>
+                      </>
+                    ) : emptyDescription !== '' ? (
+                      <p className="t-stagger-line t-stagger-line--2 text-sm text-muted-foreground">
+                        {emptyDescription ??
+                          (emptyVariant === 'secretary'
+                            ? t('Tell the secretary what to take care of…')
+                            : t('Ask the agent…'))}
+                      </p>
+                    ) : null}
+                    {onSuggestion && (
+                      <div className="t-stagger-line t-stagger-line--3 mt-5 w-full">
+                        <WelcomeSuggestions onPick={onSuggestion} variant={emptyVariant} />
+                      </div>
+                    )}
+                  </>
+                )}
+              </EmptyReveal>
+            ) : items.length === 0 && error ? (
+              <EmptyReveal className="flex h-full flex-col items-center justify-center gap-2 text-center">
+                <p className="t-stagger-line t-stagger-line--1 max-w-md text-sm text-destructive whitespace-pre-wrap">
+                  {t(error)}
+                </p>
+                {onRetryResume && (
+                  <Button size="sm" variant="outline" onClick={onRetryResume}>
+                    {t('Retry resume')}
+                  </Button>
+                )}
+              </EmptyReveal>
+            ) : items.length === 0 ? (
+              // spawn/resume 期间（历史消息尚未回放）：明确的加载态，不留空白页
+              <div
+                data-timeline-loading=""
+                className="flex h-full flex-col items-center justify-center gap-2.5 text-center"
+              >
+                <LoaderCircle className="h-5 w-5 animate-spin text-muted-foreground" />
+                <p className="text-sm text-muted-foreground">{t('Preparing session…')}</p>
               </div>
-            </div>
-          ) : (
-            <Virtuoso
-              key={rowEpoch.current}
-              ref={virtuosoRef}
-              data={folded}
-              // 不用首条长消息探测整段高度，否则初始定位反复校正，正文隐藏只剩脚点。
-              defaultItemHeight={80}
-              computeItemKey={(_, item) => item.key}
-              firstItemIndex={firstItemIndex}
-              startReached={requestOlder}
-              // 贴底时新内容自动跟随（含流式增高）；非贴底不抢滚
-              followOutput={followChatOutput}
-              atBottomThreshold={AT_BOTTOM_THRESHOLD}
-              atBottomStateChange={(value) => {
-                /*
-                 * 非用户滚动导致的离底 = 内容高度变化：流式思考单次增高超过阈值，或思考收起后
-                 * 浏览器钳位 scrollTop、Virtuoso 再按「上滚」补偿一整段，视口落到本轮开头。
-                 * 此前贴底就重新贴回去，不解除跟随。
-                 */
-                if (!value && atBottomRef.current && !userScrollingRef.current) {
-                  if (isLayoutAnimating()) {
-                    layoutDriftRef.current = true;
+            ) : !virtualize ? (
+              <div
+                ref={(el) => {
+                  scrollerRef.current = el;
+                }}
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  if (pinningRef.current) {
+                    pinningRef.current = false;
+                    atBottomRef.current = true;
+                    setAtBottom(true);
                     return;
                   }
-                  scrollToBottom();
-                  return;
-                }
-                setAtBottom(value);
-                atBottomRef.current = value;
-              }}
-              increaseViewportBy={VIEWPORT_OVERSCAN}
-              initialTopMostItemIndex={INITIAL_TOP_MOST_ITEM_INDEX}
-              // 可视范围起点附近的 user 轮次作为导航条高亮
-              rangeChanged={({ startIndex }) => {
-                renderedStartRef.current = startIndex;
-                if (startIndex > firstItemIndex + 4) startReachedLatch.current = false;
-                scheduleActiveNavKey(() => {
-                  const dataIndex = Math.max(0, startIndex - firstItemIndex);
-                  let current: string | null = null;
-                  for (let i = 0; i <= Math.min(dataIndex + 1, folded.length - 1); i++) {
-                    if (folded[i]?.kind === 'user') current = folded[i].key;
+                  /*
+                   * 进行中的 write/edit 会先以标题贴底、再突然插入 max-h-96 正文。
+                   * 浏览器会为这次长高发一次非用户 scroll（钉住工具头），若据此解除跟随，
+                   * 画面就停在工具开头。完成态不再默认展开，所以只有 loading 才复现。
+                   */
+                  if (!userScrollingRef.current) {
+                    if (atBottomRef.current) pinToBottom();
+                    return;
                   }
-                  return current;
-                });
-              }}
-              scrollerRef={(el) => {
-                scrollerRef.current = el instanceof HTMLElement ? el : null;
-              }}
-              className="h-full select-text"
-              context={chrome}
-              components={TIMELINE_COMPONENTS}
-              // Virtuoso 传入的是含 firstItemIndex 的绝对下标，换算回 folded 下标
-              itemContent={(index, item) => renderRow(item, index - firstItemIndex)}
-            />
-          )}
-          {!atBottom && items.length > 0 && (
-            <button
-              type="button"
-              onClick={scrollToBottom}
-              className="absolute bottom-4 left-1/2 z-10 inline-flex h-7 -translate-x-1/2 items-center gap-1.5 rounded-full border bg-card px-3 text-xs text-muted-foreground shadow-float transition-colors hover:text-foreground"
-            >
-              <ArrowDown className="h-3 w-3" />
-              {t('Scroll to bottom')}
-            </button>
-          )}
-        </div>
+                  const value =
+                    el.scrollHeight - el.scrollTop - el.clientHeight <= AT_BOTTOM_THRESHOLD;
+                  if (value !== atBottomRef.current) {
+                    atBottomRef.current = value;
+                    setAtBottom(value);
+                  }
+                  if (onStartReached) {
+                    if (el.scrollTop < 80 && !startReachedLatch.current) {
+                      startReachedLatch.current = true;
+                      onStartReached();
+                    } else if (el.scrollTop > 240) {
+                      startReachedLatch.current = false;
+                    }
+                  }
+                }}
+                className="h-full select-text overflow-y-auto [overflow-anchor:none]"
+              >
+                <div ref={attachContent}>
+                  <TimelineHeader context={chrome} />
+                  {folded.map((item, index) => renderRow(item, index))}
+                  <TimelineFooter context={chrome} />
+                </div>
+              </div>
+            ) : (
+              <Virtuoso
+                key={rowEpoch.current}
+                ref={virtuosoRef}
+                data={folded}
+                // 不用首条长消息探测整段高度，否则初始定位反复校正，正文隐藏只剩脚点。
+                defaultItemHeight={80}
+                computeItemKey={(_, item) => item.key}
+                firstItemIndex={firstItemIndex}
+                startReached={requestOlder}
+                // 贴底时新内容自动跟随（含流式增高）；非贴底不抢滚
+                followOutput={followChatOutput}
+                atBottomThreshold={AT_BOTTOM_THRESHOLD}
+                atBottomStateChange={(value) => {
+                  /*
+                   * 非用户滚动导致的离底 = 内容高度变化：流式思考单次增高超过阈值，或思考收起后
+                   * 浏览器钳位 scrollTop、Virtuoso 再按「上滚」补偿一整段，视口落到本轮开头。
+                   * 此前贴底就重新贴回去，不解除跟随。
+                   */
+                  if (!value && atBottomRef.current && !userScrollingRef.current) {
+                    if (isLayoutAnimating()) {
+                      layoutDriftRef.current = true;
+                      return;
+                    }
+                    scrollToBottom();
+                    return;
+                  }
+                  setAtBottom(value);
+                  atBottomRef.current = value;
+                }}
+                increaseViewportBy={VIEWPORT_OVERSCAN}
+                initialTopMostItemIndex={INITIAL_TOP_MOST_ITEM_INDEX}
+                // 可视范围起点附近的 user 轮次作为导航条高亮
+                rangeChanged={({ startIndex }) => {
+                  renderedStartRef.current = startIndex;
+                  if (startIndex > firstItemIndex + 4) startReachedLatch.current = false;
+                  scheduleActiveNavKey(() => {
+                    const dataIndex = Math.max(0, startIndex - firstItemIndex);
+                    let current: string | null = null;
+                    for (let i = 0; i <= Math.min(dataIndex + 1, folded.length - 1); i++) {
+                      if (folded[i]?.kind === 'user') current = folded[i].key;
+                    }
+                    return current;
+                  });
+                }}
+                scrollerRef={(el) => {
+                  scrollerRef.current = el instanceof HTMLElement ? el : null;
+                }}
+                className="h-full select-text"
+                context={chrome}
+                components={TIMELINE_COMPONENTS}
+                // Virtuoso 传入的是含 firstItemIndex 的绝对下标，换算回 folded 下标
+                itemContent={(index, item) => renderRow(item, index - firstItemIndex)}
+              />
+            )}
+            {!atBottom && items.length > 0 && (
+              <button
+                type="button"
+                onClick={scrollToBottom}
+                className="absolute bottom-4 left-1/2 z-10 inline-flex h-7 -translate-x-1/2 items-center gap-1.5 rounded-full border bg-card px-3 text-xs text-muted-foreground shadow-float transition-colors hover:text-foreground"
+              >
+                <ArrowDown className="h-3 w-3" />
+                {t('Scroll to bottom')}
+              </button>
+            )}
+          </div>
+        </ThinkingCollapseProvider>
       </ToolHoldProvider>
     </ChatSearchHighlightContext.Provider>
   );

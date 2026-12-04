@@ -102,6 +102,10 @@ export const CONFIG_SYNC_FIELD_POLICY = {
   },
   memoryDistillEnabled: { mode: 'portable' },
   memoryDeepDreamEnabled: { mode: 'excluded', reason: 'device-local deep agentic dreaming policy' },
+  memoryDistillReasoning: {
+    mode: 'excluded',
+    reason: 'device-local memory consolidation reasoning policy',
+  },
   memoryKgEnabled: { mode: 'portable' },
   // 记忆库是每台机器一份（userData/memory/memory.db），遗忘策略作用于本机库：
   // 同步到另一台机器等于在那边按同一阈值归档，属于不该跨机复制的数据决策
@@ -216,6 +220,7 @@ export const CONFIG_SYNC_FIELD_POLICY = {
   defaultModel: { mode: 'portable' },
   defaultModelFollowLast: { mode: 'portable' },
   titleSummaryEnabled: { mode: 'portable' },
+  toolBatchLabelEnabled: { mode: 'portable' },
   titleSummaryModel: { mode: 'portable' },
   gitCommitModel: { mode: 'portable' },
   gitCommitPromptCustomized: {
@@ -241,6 +246,10 @@ export const CONFIG_SYNC_FIELD_POLICY = {
   subagentModelsEnabled: { mode: 'portable' },
   subagentModels: { mode: 'portable' },
   skills: { mode: 'portable' },
+  disabledBuiltinSkills: {
+    mode: 'excluded',
+    reason: 'device-local built-in skill toggles',
+  },
   mcpServers: { mode: 'portable' },
   instructions: { mode: 'portable' },
   presets: { mode: 'portable' },

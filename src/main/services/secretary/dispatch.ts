@@ -18,7 +18,7 @@ import {
   stripGoalResultNeedsUser,
 } from '@shared/secretary/goalResult';
 import { probeImageView, readImageView } from '@shared/secretary/imageView';
-import { parseProfile, RELAY_ASK_MAX_CHARS } from '@shared/secretary/parse';
+import { parseProfile, parseTodoUserWait, RELAY_ASK_MAX_CHARS } from '@shared/secretary/parse';
 import { type DependencyFacts, pendingOutcome } from '@shared/secretary/pending';
 import {
   canOperate,
@@ -35,6 +35,25 @@ import {
   validateDispatchBase,
 } from '@shared/secretary/policy';
 import { queuedCount, queuedStartOf, queuePositions } from '@shared/secretary/queuedSession';
+import {
+  appendTriage,
+  consecutiveDeferCount,
+  formatTodoEventLabel,
+  localDateKey,
+  makeSweepBatchId,
+  REPO_SLUG_RE,
+  TODO_DUE_FIRED_TEXT,
+  TODO_NOTE_MAX,
+  TODO_OPTION_MAX,
+  TODO_OPTIONS_MAX,
+  TODO_QUESTION_MAX,
+  TODO_SWEEP_MAX_DISPATCH,
+  TODO_WAIT_TEXT_MAX,
+  todoHasPendingExit,
+  todoIdleDays,
+  todoIsOverdue,
+  todoSweepCheck,
+} from '@shared/secretary/todoExits';
 import {
   SECRETARY_ATTACHMENT_MAX,
   SECRETARY_ATTACHMENT_PATH_MAX,
@@ -79,6 +98,9 @@ import {
   type SecretaryToolDraft,
   type SecretaryUntrackedView,
   type TakeoverVia,
+  type TodoEvent,
+  type TodoUserWait,
+  type TodoWait,
 } from '@shared/types/secretary';
 import { classifyUpstreamError, nextPendingRetryDelayMs } from '@shared/upstreamRecovery';
 import type { ObservedTask } from '../backgroundTaskTracker';
@@ -94,16 +116,19 @@ import {
   renameFollowedTarget,
   unfollowTarget,
 } from './following';
+import { parseGithubRepo } from './githubOps';
 import { realImageViewDeps } from './imageView';
 import { projectAliasesFromSettings, secretaryProjectName } from './projectLabel';
 import { type SavedProposal, saveProposalRecord } from './proposals';
 import { type SecretarySessionStatus, visibleProjects } from './readers';
 import { closeRelayAsk, dropRelaysFor, pendingRelay, relayKey, sessionLabel } from './relay';
+import { runGit } from './repoStatus';
 import {
   buildBoard,
   countsAsRunning,
   enqueueUpdate,
   linkedTodoSession,
+  noteQuietUpdate,
   pendingUpdate,
   proposalUpdate,
   SETTLED_RESULTS,
@@ -115,13 +140,18 @@ import type { SecretaryContext } from './secretaries';
 import type { MainSessionRequest, MainSessionResult } from './sessionFactory';
 import { SecretaryStore } from './store';
 import {
+  answerTodoWaitingOn,
+  applyTodoTriage,
+  completeLinkedTodo,
   linkTodo,
   markTodoProblem,
   reopenTodo,
   resumeLinkedTodo,
   TODO_STATUSES,
   type TodoStatus,
+  type TodoTriageApplyResult,
   todoStatus,
+  undoTodoTriage,
 } from './todoLifecycle';
 import type { SecretaryOpContext, SecretaryOpHandler, SecretaryOpResult } from './tools';
 
@@ -348,6 +378,22 @@ export interface SecretaryDispatchPorts {
    * 实现必须自行保证失败/超时静默降级，绝不抛出阻塞派发。缺省表示不注入。
    */
   memoryRecall?(input: { prompt: string; goal?: string; projectId: string }): Promise<string>;
+  /** 推导项目对应的 GitHub owner/repo；测试可注入，生产从项目目录 git origin 读取 */
+  resolveProjectRepo?(projectId: string): MaybePromise<string | undefined>;
+  /** 待办进入 waitingOn（秘书 ask_user 或第 3 次推迟强转）时触发桌面通知与手机推送 */
+  onTodoWaitingOn?(todo: SecretaryTodo): void;
+  /** 用户答复 waitingOn 后向 outbox 投递唤醒秘书 */
+  onTodoAnswered?(todo: SecretaryTodo, answer: string): void;
+  /** 工作台点「立刻巡检」时由宿主立即执行一轮巡检 */
+  onTodoSweepNow?(): MaybePromise<
+    { ok: true; triggered: boolean; count: number } | { ok: false; error: string }
+  >;
+  /** 外部事件检查失败弱提示（按 todoId 索引） */
+  triggerErrors?(): MaybePromise<Readonly<Record<string, string>>>;
+  /** 下一次每日待办巡检时间戳 */
+  nextSweepAt?(): MaybePromise<number | undefined>;
+  /** 最近一次待办巡检（定时或手动）的时刻：派发限额按这一轮的批次计数 */
+  lastSweepAt?(): MaybePromise<number | undefined>;
 }
 
 const DISPATCH_OPS = [
@@ -371,6 +417,7 @@ const DISPATCH_OPS = [
   'todo_item_remove',
   'todo_item_reopen',
   'todo_item_dispatch',
+  'todo_triage',
 ] as const;
 
 export type SecretaryDispatchHandlers = Record<(typeof DISPATCH_OPS)[number], SecretaryOpHandler>;
@@ -707,6 +754,21 @@ export function setProposalAcceptedListener(listener: (() => void) | null): void
   acceptedListener = listener;
 }
 
+export interface TodoHostHooks {
+  onWaitingOn(secretaryId: string, todo: SecretaryTodo): void;
+  onAnswered(secretaryId: string, todo: SecretaryTodo, answer: string): void;
+  sweepNow(
+    secretaryId: string
+  ): Promise<{ ok: true; triggered: boolean; count: number } | { ok: false; error: string }>;
+  triggerErrors(secretaryId: string): Readonly<Record<string, string>>;
+}
+
+let todoHostHooks: TodoHostHooks | null = null;
+
+export function setTodoHostHooks(hooks: TodoHostHooks | null): void {
+  todoHostHooks = hooks;
+}
+
 function notifyProposalAccepted(): void {
   try {
     acceptedListener?.();
@@ -817,6 +879,7 @@ async function noteDispatchResumed(
   delete record.closedGoal;
   delete record.stalledTurn;
   delete record.patrol;
+  record.run = (record.run ?? 0) + 1;
   ports.saveDispatch(file);
   const resumed = resumeLinkedTodo(await ports.todos(), conversationId, now);
   if (resumed.changed) ports.saveTodos(resumed.todos);
@@ -965,13 +1028,29 @@ export function saveCleanupProposal(
   return saved;
 }
 
+/** 项目提案：和清理共用同一套去重与推送，确认后才建目录 */
+export function saveProjectProposal(
+  proposal: SecretaryProposal,
+  ports: Pick<SecretaryDispatchPorts, 'dispatchFile' | 'saveDispatch'>
+): SavedProposal {
+  const file = ports.dispatchFile();
+  const { saved, changed } = saveProposalRecord(file, proposal);
+  if (!changed) return saved;
+  ports.saveDispatch(file);
+  notifySecretaryChanged();
+  return saved;
+}
+
+type TodoDispatchTriage = { by: 'secretary' | 'user'; note: string; sweepBatchId?: string };
+
 async function executeDispatch(
   ports: SecretaryDispatchPorts,
   draft: DispatchDraft,
   secretaryConversationId: string,
   profile: SecretaryProfile,
   attachments?: MainSessionRequest['attachments'],
-  limit?: DispatchLimit
+  limit?: DispatchLimit,
+  todoTriage?: TodoDispatchTriage
 ): Promise<DispatchOutcome> {
   // 排队的会话只存图片路径，开始时再读
   const queuedPaths = limit ? draft.attachments : undefined;
@@ -1036,7 +1115,13 @@ async function executeDispatch(
   };
   ports.saveDispatch(file);
   if (draft.todoId) {
-    const linked = linkTodo(await ports.todos(), draft.todoId, created.conversationId, ports.now());
+    const linked = linkTodo(
+      await ports.todos(),
+      draft.todoId,
+      created.conversationId,
+      ports.now(),
+      todoTriage
+    );
     if (linked.changed) ports.saveTodos(linked.todos);
   }
   notifySecretaryChanged();
@@ -1088,7 +1173,8 @@ async function startDispatch(
   secretaryConversationId: string,
   profile: SecretaryProfile,
   attachments?: MainSessionRequest['attachments'],
-  limit?: DispatchLimit
+  limit?: DispatchLimit,
+  todoTriage?: TodoDispatchTriage
 ): Promise<DispatchOutcome> {
   if ((draft.after?.length ?? 0) > 0) {
     return {
@@ -1096,7 +1182,15 @@ async function startDispatch(
       pendingId: await queuePending(ports, draft, secretaryConversationId),
     };
   }
-  return executeDispatch(ports, draft, secretaryConversationId, profile, attachments, limit);
+  return executeDispatch(
+    ports,
+    draft,
+    secretaryConversationId,
+    profile,
+    attachments,
+    limit,
+    todoTriage
+  );
 }
 
 /**
@@ -1117,7 +1211,8 @@ async function resolveDraftModel(
 async function dispatchDraft(
   ports: SecretaryDispatchPorts,
   secretaryConversationId: string,
-  draft: DispatchDraft
+  draft: DispatchDraft,
+  todoTriage?: TodoDispatchTriage
 ): Promise<DispatchOutcome> {
   const profile = await profileOf(ports);
   const withModel = await resolveDraftModel(ports, draft);
@@ -1140,7 +1235,8 @@ async function dispatchDraft(
     secretaryConversationId,
     profile,
     prepared.attachments,
-    limit
+    limit,
+    todoTriage
   );
   noteFollow(ports, secretaryConversationId, validated.draft, outcome);
   return outcome;
@@ -2598,6 +2694,12 @@ export function createSecretaryDispatchHandlers(
         const project = todo.projectId
           ? projects.find((candidate) => candidate.projectId === todo.projectId)
           : undefined;
+        const now = ports.now();
+        const history = todo.triage ?? [];
+        const lastTriage = history.length > 0 ? history[history.length - 1] : undefined;
+        const deferCount = consecutiveDeferCount(history);
+        const idleDays = !todoHasPendingExit(todo, now) ? todoIdleDays(todo, now) : 0;
+        const overdue = todoIsOverdue(todo, now);
         todos.push({
           id: todo.id,
           text: wrapUntrusted(`todo:${todo.id}`, redactSecrets(todo.text)),
@@ -2605,9 +2707,32 @@ export function createSecretaryDispatchHandlers(
             ? { detail: wrapUntrusted(`todo:${todo.id}:detail`, redactSecrets(todo.detail)) }
             : {}),
           status: phase,
+          createdAt: todo.createdAt,
+          updatedAt: todo.updatedAt,
+          idleDays,
+          ...(overdue ? { overdue: true } : {}),
           ...(todo.projectId ? { projectId: todo.projectId } : {}),
           ...(project ? { projectName: secretaryProjectName(project, aliases) } : {}),
           ...(todo.dueAt !== undefined ? { dueAt: todo.dueAt } : {}),
+          ...(todo.waitFor ? { waitFor: todo.waitFor } : {}),
+          ...(todo.waitingOn
+            ? {
+                waitingOn: {
+                  ...todo.waitingOn,
+                  question: wrapUntrusted(
+                    `todo:${todo.id}:question`,
+                    redactSecrets(todo.waitingOn.question)
+                  ),
+                },
+              }
+            : {}),
+          ...(todo.firedAt !== undefined ? { firedAt: todo.firedAt } : {}),
+          ...(todo.firedText
+            ? { firedText: wrapUntrusted(`todo:${todo.id}:fired`, redactSecrets(todo.firedText)) }
+            : {}),
+          ...(todo.closedAs ? { closedAs: todo.closedAs } : {}),
+          ...(deferCount > 0 ? { deferCount } : {}),
+          ...(lastTriage ? { lastTriage } : {}),
           ...(todo.conversationId ? { conversationId: todo.conversationId } : {}),
           ...(session ? { sessionState: session.present ? session.state : 'gone' } : {}),
           ...(session?.title
@@ -2730,6 +2855,21 @@ export function createSecretaryDispatchHandlers(
         if (!projects.some((project) => project.projectId === projectId))
           return auditFailure(ports, ctx, 'todo_item_add', 'not-found', projectId);
       }
+      const resolvedWait =
+        params.waitFor !== undefined
+          ? await resolveTodoWaitInput(ports, params.waitFor, projectId, now)
+          : { ok: true as const, value: undefined };
+      if (!resolvedWait.ok) return auditFailure(ports, ctx, 'todo_item_add', resolvedWait.error);
+      const waitingOn =
+        params.waitingOn !== undefined ? parseTodoUserWaitInput(params.waitingOn, now) : undefined;
+      if (params.waitingOn !== undefined && !waitingOn) {
+        return auditFailure(
+          ports,
+          ctx,
+          'todo_item_add',
+          'invalid arguments: waitingOn.question required'
+        );
+      }
       const todo: SecretaryTodo = {
         id: ports.newId(),
         text,
@@ -2738,6 +2878,8 @@ export function createSecretaryDispatchHandlers(
         updatedAt: now,
         ...(dueAt !== undefined ? { dueAt } : {}),
         ...(projectId ? { projectId } : {}),
+        ...(resolvedWait.value ? { waitFor: resolvedWait.value } : {}),
+        ...(waitingOn ? { waitingOn } : {}),
       };
       const todos = [...(await ports.todos()), todo];
       ports.saveTodos(todos);
@@ -2748,7 +2890,9 @@ export function createSecretaryDispatchHandlers(
         targetId: todo.id,
         ok: true,
       });
+      if (waitingOn) ports.onTodoWaitingOn?.(todo);
       notifySecretaryChanged();
+      const noExit = dueAt === undefined && !resolvedWait.value && !waitingOn;
       return {
         ok: true,
         result: {
@@ -2757,6 +2901,9 @@ export function createSecretaryDispatchHandlers(
           ...(detail ? { detail } : {}),
           ...(dueAt !== undefined ? { dueAt } : {}),
           ...(projectId ? { projectId } : {}),
+          ...(resolvedWait.value ? { waitFor: resolvedWait.value } : {}),
+          ...(waitingOn ? { waitingOn } : {}),
+          ...(noExit ? { hint: '未设时间或事件。秘书会在每日巡检时自动跟进或安排。' } : {}),
         },
       };
     },
@@ -2764,9 +2911,8 @@ export function createSecretaryDispatchHandlers(
     async todo_item_update(params, ctx) {
       const todoId = stringParam(params, 'todoId');
       if (!todoId) return invalidArguments;
-      const todos = await ports.todos();
-      const todo = todos.find((candidate) => candidate.id === todoId);
-      if (!todo) return auditFailure(ports, ctx, 'todo_item_update', 'not-found', todoId);
+      const existing = (await ports.todos()).find((candidate) => candidate.id === todoId);
+      if (!existing) return auditFailure(ports, ctx, 'todo_item_update', 'not-found', todoId);
       const now = ports.now();
       const text = stringParam(params, 'text');
       const detail = params.detail === null ? null : stringParam(params, 'detail');
@@ -2784,6 +2930,49 @@ export function createSecretaryDispatchHandlers(
         if (!projects.some((project) => project.projectId === projectId))
           return auditFailure(ports, ctx, 'todo_item_update', 'not-found', projectId);
       }
+      const effectiveProjectId = projectId === null ? undefined : (projectId ?? existing.projectId);
+      let waitFor: TodoWait | null | undefined;
+      if (params.waitFor === null) {
+        waitFor = null;
+      } else if (params.waitFor !== undefined) {
+        const resolved = await resolveTodoWaitInput(ports, params.waitFor, effectiveProjectId, now);
+        if (!resolved.ok)
+          return auditFailure(ports, ctx, 'todo_item_update', resolved.error, todoId);
+        waitFor = resolved.value;
+      }
+      let waitingOn: TodoUserWait | null | undefined;
+      if (params.waitingOn === null) {
+        waitingOn = null;
+      } else if (params.waitingOn !== undefined) {
+        const parsedWait = parseTodoUserWaitInput(params.waitingOn, now);
+        if (!parsedWait) {
+          return auditFailure(
+            ports,
+            ctx,
+            'todo_item_update',
+            'invalid arguments: waitingOn.question required',
+            todoId
+          );
+        }
+        waitingOn = parsedWait;
+      }
+      // 上面有 await（查项目、解析仓库）：按最新清单改，别用旧快照盖掉期间别处写入的待办
+      const todos = await ports.todos();
+      const todo = todos.find((candidate) => candidate.id === todoId);
+      if (!todo) return auditFailure(ports, ctx, 'todo_item_update', 'not-found', todoId);
+      if (
+        ctx.secretaryConversationId !== null &&
+        (waitFor !== undefined || dueAt !== undefined) &&
+        (await todoNeedsTriage(ports, todo, now))
+      ) {
+        return auditFailure(
+          ports,
+          ctx,
+          'todo_item_update',
+          'todo-needs-triage: this todo has fired, is overdue or idle, so moving dueAt/waitFor is not allowed here; use todo_triage (defer with waitText + until, obsolete, or ask_user) or todo_item_dispatch',
+          todoId
+        );
+      }
       const next: SecretaryTodo = {
         ...todo,
         updatedAt: now,
@@ -2795,8 +2984,45 @@ export function createSecretaryDispatchHandlers(
           : projectId !== undefined
             ? { projectId }
             : {}),
+        ...(waitFor === null ? { waitFor: undefined } : waitFor !== undefined ? { waitFor } : {}),
+        ...(waitingOn === null
+          ? { waitingOn: undefined }
+          : waitingOn !== undefined
+            ? { waitingOn }
+            : {}),
         ...(done === undefined ? {} : { doneAt: done ? (todo.doneAt ?? now) : undefined }),
       };
+      if (done === true || done === false) delete next.closedAs;
+      // 只改时间时只收回「到点」那次触发；事件命中、用户答复的触发状态留着，
+      // 否则轮询看到事件仍成立会再叫醒秘书一次
+      if (
+        waitFor !== undefined ||
+        (dueAt !== undefined && todo.firedText === TODO_DUE_FIRED_TEXT)
+      ) {
+        delete next.firedAt;
+        delete next.firedText;
+      }
+      if (done === true) {
+        delete next.waitingOn;
+        delete next.firedAt;
+        delete next.firedText;
+      }
+      // 界面里用户改了触发条件：记一条 by:'user', outcome:'edit' 方便秘书下次巡检感知
+      if (ctx.secretaryConversationId === null && (waitFor !== undefined || dueAt !== undefined)) {
+        const editDesc = waitFor?.text
+          ? `改为${waitFor.text}`
+          : waitFor === null && dueAt === null
+            ? '清除了触发条件'
+            : dueAt
+              ? `改了截止时间`
+              : '修改了触发条件';
+        next.triage = appendTriage(todo.triage, {
+          at: now,
+          by: 'user',
+          outcome: 'edit',
+          note: editDesc,
+        });
+      }
       ports.saveTodos(todos.map((candidate) => (candidate.id === todoId ? next : candidate)));
       ports.audit({
         at: now,
@@ -2805,6 +3031,7 @@ export function createSecretaryDispatchHandlers(
         targetId: todoId,
         ok: true,
       });
+      if (waitingOn) ports.onTodoWaitingOn?.(next);
       notifySecretaryChanged();
       return {
         ok: true,
@@ -2862,6 +3089,33 @@ export function createSecretaryDispatchHandlers(
       if (!projectId) {
         return auditFailure(ports, ctx, 'todo_item_dispatch', 'project-required', todoId);
       }
+      const triageNote = stringParam(params, 'triageNote');
+      const isUi = params._fromUi === true;
+      // 防暴走硬限流：一轮巡检最多自动派发 3 条。批次号由宿主按最近一次巡检时刻推出，
+      // 不信秘书传来的值：秘书传了批次号、或派的是待处置（已触发 / 到点 / 闲置）的待办，都计入当前批次
+      const sweepBatchId =
+        !isUi &&
+        (stringParam(params, 'sweepBatchId') !== undefined ||
+          (await todoNeedsTriage(ports, todo, ports.now())))
+          ? await hostSweepBatchId(ports, ports.now())
+          : undefined;
+      if (sweepBatchId) {
+        const batchDispatches = todos.reduce((sum, item) => {
+          const hit = (item.triage ?? []).some(
+            (entry) => entry.sweepBatchId === sweepBatchId && entry.outcome === 'dispatch'
+          );
+          return sum + (hit ? 1 : 0);
+        }, 0);
+        if (batchDispatches >= TODO_SWEEP_MAX_DISPATCH) {
+          return auditFailure(
+            ports,
+            ctx,
+            'todo_item_dispatch',
+            `sweep-dispatch-limit: at most ${TODO_SWEEP_MAX_DISPATCH} auto-dispatches per sweep batch; defer remaining items to tomorrow or use ask_user`,
+            todoId
+          );
+        }
+      }
       const title = stringParam(params, 'title') ?? todoTitle(todo.text);
       // 待办多半是改代码的活：秘书没说就开 worktree，只读调查时它会显式传 false
       const worktree = typeof params.worktree === 'boolean' ? params.worktree : true;
@@ -2884,11 +3138,275 @@ export function createSecretaryDispatchHandlers(
       const model = modelParam(params.model);
       if (model) draft.model = model;
       if (paths.value.length > 0) draft.attachments = paths.value;
-      const outcome = await dispatchDraft(ports, ctx.secretaryConversationId, draft);
+      const dispatchTriage: TodoDispatchTriage = {
+        by: isUi ? 'user' : 'secretary',
+        note: (triageNote ?? (isUi ? '手动派发' : `已派发到项目 ${projectId}`)).slice(
+          0,
+          TODO_NOTE_MAX
+        ),
+        ...(sweepBatchId ? { sweepBatchId } : {}),
+      };
+      const outcome = await dispatchDraft(
+        ports,
+        ctx.secretaryConversationId,
+        draft,
+        dispatchTriage
+      );
       return outcomeResult(ports, ctx, 'todo_item_dispatch', outcome, todoId);
+    },
+
+    async todo_triage(params, ctx) {
+      const todoId = stringParam(params, 'todoId');
+      const outcome = stringParam(params, 'outcome');
+      const note = stringParam(params, 'note');
+      if (!todoId || !note) return invalidArguments;
+      if (outcome !== 'defer' && outcome !== 'obsolete' && outcome !== 'ask_user') {
+        return auditFailure(
+          ports,
+          ctx,
+          'todo_triage',
+          'invalid arguments: outcome must be defer, obsolete, or ask_user',
+          todoId
+        );
+      }
+      const target = (await ports.todos()).find((candidate) => candidate.id === todoId);
+      if (!target) return auditFailure(ports, ctx, 'todo_triage', 'not-found', todoId);
+      const now = ports.now();
+      const sweepBatchId = stringParam(params, 'sweepBatchId');
+
+      let applied: TodoTriageApplyResult;
+      if (outcome === 'defer') {
+        const until =
+          typeof params.until === 'number' && Number.isFinite(params.until)
+            ? params.until
+            : undefined;
+        let event: TodoEvent | undefined;
+        let waitForText: string | undefined;
+        if (params.waitFor !== undefined) {
+          const resolved = await resolveTodoWaitInput(ports, params.waitFor, target.projectId, now);
+          if (!resolved.ok) return auditFailure(ports, ctx, 'todo_triage', resolved.error, todoId);
+          event = resolved.value?.event;
+          waitForText = resolved.value?.text;
+        }
+        // 只给了 waitFor 时它的人话描述就是 waitText，不为一个可推出的字段让模型重试
+        const waitText = stringParam(params, 'waitText') ?? waitForText;
+        if (!waitText || until === undefined) {
+          return auditFailure(
+            ports,
+            ctx,
+            'todo_triage',
+            `invalid arguments: defer needs waitText (what you are waiting for) and until (epoch ms deadline within 30 days; now=${now})`,
+            todoId
+          );
+        }
+        // resolveTodoWaitInput 可能等 git：按最新清单落盘，别用旧快照盖掉期间别处写入的待办
+        applied = applyTodoTriage(
+          await ports.todos(),
+          {
+            todoId,
+            outcome: 'defer',
+            note,
+            waitText,
+            until,
+            ...(event ? { event } : {}),
+            ...(sweepBatchId ? { sweepBatchId } : {}),
+          },
+          now
+        );
+      } else if (outcome === 'obsolete') {
+        applied = applyTodoTriage(
+          await ports.todos(),
+          { todoId, outcome: 'obsolete', note, ...(sweepBatchId ? { sweepBatchId } : {}) },
+          now
+        );
+      } else {
+        const question = stringParam(params, 'question');
+        if (!question) {
+          return auditFailure(
+            ports,
+            ctx,
+            'todo_triage',
+            'invalid arguments: ask_user needs question',
+            todoId
+          );
+        }
+        const options = Array.isArray(params.options)
+          ? params.options.filter(
+              (opt): opt is string => typeof opt === 'string' && opt.trim().length > 0
+            )
+          : undefined;
+        applied = applyTodoTriage(
+          await ports.todos(),
+          {
+            todoId,
+            outcome: 'ask_user',
+            note,
+            question,
+            ...(options && options.length > 0 ? { options } : {}),
+            ...(sweepBatchId ? { sweepBatchId } : {}),
+          },
+          now
+        );
+      }
+      if (!applied.ok) return auditFailure(ports, ctx, 'todo_triage', applied.error, todoId);
+      ports.saveTodos(applied.todos);
+      ports.audit({
+        at: now,
+        secretaryConversationId: ctx.secretaryConversationId,
+        op: 'todo_triage',
+        targetId: todoId,
+        ok: true,
+        detail: applied.forced ? `${applied.outcome} (${applied.forced})` : applied.outcome,
+      });
+      if (applied.enteredWaitingOn) ports.onTodoWaitingOn?.(applied.todo);
+      notifySecretaryChanged();
+      return {
+        ok: true,
+        result: {
+          todoId,
+          outcome: applied.outcome,
+          ...(applied.forced ? { forced: applied.forced } : {}),
+          deferCount: applied.deferCount,
+        },
+      };
     },
   };
   return handlers;
+}
+
+function parseTodoUserWaitInput(raw: unknown, now: number): TodoUserWait | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const question = typeof rec.question === 'string' ? rec.question.trim() : '';
+  if (!question) return undefined;
+  const parsed = parseTodoUserWait({ ...rec, askedAt: now }, now);
+  if (!parsed) return undefined;
+  return {
+    ...parsed,
+    question: parsed.question.slice(0, TODO_QUESTION_MAX),
+    ...(parsed.options
+      ? {
+          options: parsed.options
+            .map((opt) => opt.slice(0, TODO_OPTION_MAX))
+            .slice(0, TODO_OPTIONS_MAX),
+        }
+      : {}),
+  };
+}
+
+async function resolveProjectRepoFromPorts(
+  ports: SecretaryDispatchPorts,
+  projectId: string | undefined
+): Promise<string | undefined> {
+  if (!projectId) return undefined;
+  if (ports.resolveProjectRepo) return await ports.resolveProjectRepo(projectId);
+  const project = (await ports.projects()).find((item) => item.projectId === projectId);
+  if (!project?.canonicalPath || project.kind === 'ssh') return undefined;
+  const remote = await runGit(project.canonicalPath, ['remote', 'get-url', 'origin']);
+  if (remote.code !== 0 || !remote.stdout.trim()) return undefined;
+  return parseGithubRepo(remote.stdout.trim());
+}
+
+async function resolveTodoWaitInput(
+  ports: SecretaryDispatchPorts,
+  raw: unknown,
+  projectId: string | undefined,
+  now: number
+): Promise<{ ok: true; value: TodoWait } | { ok: false; error: string }> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'invalid arguments: waitFor must be an object' };
+  }
+  const rec = raw as Record<string, unknown>;
+  const eventKind =
+    typeof rec.event === 'string'
+      ? rec.event.trim()
+      : rec.event && typeof rec.event === 'object' && !Array.isArray(rec.event)
+        ? String((rec.event as Record<string, unknown>).kind ?? '').trim()
+        : '';
+  const inner =
+    rec.event && typeof rec.event === 'object' && !Array.isArray(rec.event)
+      ? (rec.event as Record<string, unknown>)
+      : rec;
+  const explicitText = typeof rec.text === 'string' ? rec.text.trim() : '';
+
+  if (!eventKind) {
+    if (!explicitText) {
+      return { ok: false, error: 'invalid arguments: waitFor needs text or event' };
+    }
+    return { ok: true, value: { text: explicitText.slice(0, TODO_WAIT_TEXT_MAX), since: now } };
+  }
+
+  let event: TodoEvent;
+  if (eventKind === 'pr_merged' || eventKind === 'ci_passed') {
+    const pr =
+      typeof inner.pr === 'number' && Number.isInteger(inner.pr) && inner.pr > 0
+        ? inner.pr
+        : undefined;
+    if (!pr) return { ok: false, error: 'invalid arguments: waitFor.pr required' };
+    const repoInput = typeof inner.repo === 'string' ? inner.repo.trim() : '';
+    const repo = repoInput || (await resolveProjectRepoFromPorts(ports, projectId));
+    if (!repo || !REPO_SLUG_RE.test(repo)) return { ok: false, error: 'repo-unknown' };
+    event = { kind: eventKind, repo, pr };
+  } else if (eventKind === 'release') {
+    const repoInput = typeof inner.repo === 'string' ? inner.repo.trim() : '';
+    const repo = repoInput || (await resolveProjectRepoFromPorts(ports, projectId));
+    if (!repo || !REPO_SLUG_RE.test(repo)) return { ok: false, error: 'repo-unknown' };
+    const tag =
+      typeof inner.tag === 'string' && inner.tag.trim()
+        ? inner.tag.trim().slice(0, 120)
+        : undefined;
+    event = { kind: 'release', repo, ...(tag ? { tag } : {}) };
+  } else if (eventKind === 'session_end') {
+    const sid =
+      typeof inner.sessionId === 'string'
+        ? inner.sessionId.trim()
+        : typeof inner.conversationId === 'string'
+          ? inner.conversationId.trim()
+          : '';
+    if (!sid) return { ok: false, error: 'invalid arguments: waitFor.sessionId required' };
+    const rows = await ports.rows();
+    const file = ports.dispatchFile();
+    if (!rows[sid] && !file.dispatched[sid]) return { ok: false, error: 'not-found' };
+    event = { kind: 'session_end', conversationId: sid };
+  } else {
+    return { ok: false, error: `invalid arguments: unknown waitFor.event "${eventKind}"` };
+  }
+
+  const label = explicitText || formatTodoEventLabel(event);
+  return {
+    ok: true,
+    value: {
+      text: label.slice(0, TODO_WAIT_TEXT_MAX),
+      event,
+      since: now,
+    },
+  };
+}
+
+/** 当前巡检批次：今天跑过巡检（定时或手动）就是那一轮的批次号，否则按当天的隐式批次 */
+async function hostSweepBatchId(ports: SecretaryDispatchPorts, now: number): Promise<string> {
+  const last = await ports.lastSweepAt?.();
+  return last !== undefined && last <= now && localDateKey(last) === localDateKey(now)
+    ? makeSweepBatchId(last)
+    : `sweep:auto:${localDateKey(now)}`;
+}
+
+/** 与巡检同口径：已触发 / 已到点 / 长期闲置、等秘书给出处置的待办 */
+async function todoNeedsTriage(
+  ports: SecretaryDispatchPorts,
+  todo: SecretaryTodo,
+  now: number
+): Promise<boolean> {
+  const session = todo.conversationId
+    ? linkedTodoSession(
+        ports.dispatchFile().dispatched[todo.conversationId],
+        (await ports.rows())[todo.conversationId],
+        await ports.status(todo.conversationId),
+        false,
+        ((await ports.subagents?.(todo.conversationId))?.length ?? 0) > 0
+      )
+    : null;
+  return todoSweepCheck(todo, todoStatus(todo, session), now).needed;
 }
 
 /** 渲染要看出改了什么，不能只回一个 id */
@@ -2915,7 +3433,9 @@ export type ResolveProposalResult =
 async function finishProposal(
   ports: SecretaryDispatchPorts,
   proposalId: string,
-  outcome: { ok: true; conversationId?: string; report?: string } | { ok: false; error: string }
+  outcome:
+    | { ok: true; conversationId?: string; report?: string; projectId?: string }
+    | { ok: false; error: string }
 ): Promise<ResolveProposalResult> {
   const file = ports.dispatchFile();
   const current = file.proposals[proposalId];
@@ -2924,7 +3444,9 @@ async function finishProposal(
   const transitioned = transitionProposal(current, { type: 'finish', ...outcome }, now);
   if (!transitioned.changed) return { ok: false, error: 'not-executing' };
   file.proposals[proposalId] = transitioned.proposal;
-  file.outbox.push(proposalUpdate(transitioned.proposal, now));
+  const finished = proposalUpdate(transitioned.proposal, now);
+  file.outbox.push(finished);
+  noteQuietUpdate(finished, ports.audit, now);
   ports.saveDispatch(file);
   ports.audit({
     at: now,
@@ -2989,7 +3511,10 @@ export async function resolveProposal(
       transitioned.proposal.kind === 'skill' ||
       transitioned.proposal.kind === 'tool');
   if (!writesKit) {
-    file.outbox = enqueueUpdate(file.outbox, proposalUpdate(transitioned.proposal, now));
+    const update = proposalUpdate(transitioned.proposal, now);
+    const added = !file.outbox.some((entry) => entry.key === update.key);
+    file.outbox = enqueueUpdate(file.outbox, update);
+    if (added) noteQuietUpdate(update, ports.audit, now);
   }
   ports.saveDispatch(file);
   ports.audit({
@@ -3066,6 +3591,26 @@ export async function resolveProposal(
     );
     return finishProposal(ports, proposalId, granted);
   }
+  if (transitioned.proposal.kind === 'project') {
+    const { confirmProject, projectPortsForConfirm } = await import('./projects');
+    const executed = await confirmProject(
+      projectPortsForConfirm({
+        now: ports.now,
+        newId: ports.newId,
+        profile: () => ports.profile(),
+        applyProfile: (draft, secretaryConversationId) =>
+          ports.applyProfile(draft, secretaryConversationId),
+      }),
+      transitioned.proposal
+    );
+    return finishProposal(
+      ports,
+      proposalId,
+      executed.ok
+        ? { ok: true, report: executed.report, projectId: executed.projectId }
+        : { ok: false, error: executed.error }
+    );
+  }
 
   const profile = await profileOf(ports);
   const draft = mergeDraft(transitioned.proposal.draft, edits);
@@ -3099,7 +3644,9 @@ export async function resolveProposal(
   );
 }
 
-export type TodoMutateResult = { ok: true; todoId: string } | { ok: false; error: string };
+export type TodoMutateResult =
+  | { ok: true; todoId: string; triggered?: boolean; count?: number }
+  | { ok: false; error: string };
 
 export type DismissResultResult = { ok: true } | { ok: false; error: string };
 
@@ -3199,6 +3746,13 @@ export async function markResult(
     delete record.closedGoal;
   }
   ports.saveDispatch(file);
+  if (action === 'done') {
+    const completed = completeLinkedTodo(await ports.todos(), conversationId, now);
+    if (completed.changed) ports.saveTodos(completed.todos);
+  } else if (action === 'undo') {
+    const resumed = resumeLinkedTodo(await ports.todos(), conversationId, now);
+    if (resumed.changed) ports.saveTodos(resumed.todos);
+  }
   ports.audit({
     at: now,
     secretaryConversationId: record.secretaryConversationId,
@@ -3457,6 +4011,8 @@ export async function mutateTodo(
         ...(request.detail ? { detail: request.detail } : {}),
         ...(request.dueAt !== undefined ? { dueAt: request.dueAt } : {}),
         ...(request.projectId ? { projectId: request.projectId } : {}),
+        ...(request.waitFor ? { waitFor: request.waitFor } : {}),
+        ...(request.waitingOn ? { waitingOn: request.waitingOn } : {}),
       },
       ctx
     );
@@ -3471,6 +4027,8 @@ export async function mutateTodo(
         ...(request.text !== undefined ? { text: request.text } : {}),
         ...(request.detail !== undefined ? { detail: request.detail } : {}),
         ...(request.dueAt !== undefined ? { dueAt: request.dueAt } : {}),
+        ...(request.waitFor !== undefined ? { waitFor: request.waitFor } : {}),
+        ...(request.waitingOn !== undefined ? { waitingOn: request.waitingOn } : {}),
         ...(request.done !== undefined ? { done: request.done } : {}),
       },
       ctx
@@ -3506,6 +4064,62 @@ export async function mutateTodo(
     notifySecretaryChanged();
     return { ok: true, todoId: request.todoId };
   }
+  if (request.action === 'answer') {
+    const answered = answerTodoWaitingOn(await ports.todos(), request.todoId, request.answer, now);
+    if (!answered.ok) return answered;
+    ports.saveTodos(answered.todos);
+    ports.audit({
+      at: now,
+      secretaryConversationId: null,
+      op: 'todo_answer',
+      targetId: request.todoId,
+      ok: true,
+    });
+    if (ports.onTodoAnswered) {
+      ports.onTodoAnswered(answered.todo, request.answer);
+    } else {
+      const file = ports.dispatchFile();
+      file.outbox = enqueueUpdate(file.outbox, {
+        key: `todo-answer:${answered.todo.id}:${now}`,
+        at: now,
+        kind: 'todo',
+        todoId: answered.todo.id,
+        text: `用户对待办「${answered.todo.text}」作出决定：${request.answer}`,
+        ...(answered.todo.detail ? { lastText: answered.todo.detail.slice(0, 600) } : {}),
+      });
+      ports.saveDispatch(file);
+    }
+    notifySecretaryChanged();
+    return { ok: true, todoId: request.todoId };
+  }
+  if (request.action === 'undoTriage') {
+    const undone = undoTodoTriage(await ports.todos(), request.todoId, now);
+    if (!undone.ok) return undone;
+    ports.saveTodos(undone.todos);
+    ports.audit({
+      at: now,
+      secretaryConversationId: null,
+      op: 'todo_undo_triage',
+      targetId: request.todoId,
+      ok: true,
+      detail: undone.undoneOutcome,
+    });
+    notifySecretaryChanged();
+    return { ok: true, todoId: request.todoId };
+  }
+  if (request.action === 'sweepNow') {
+    if (!ports.onTodoSweepNow) return { ok: false, error: 'sweep-unavailable' };
+    const swept = await ports.onTodoSweepNow();
+    if (!swept.ok) return swept;
+    ports.audit({
+      at: now,
+      secretaryConversationId: null,
+      op: 'todo_sweep_now',
+      ok: true,
+      detail: swept.triggered ? `count=${swept.count}` : 'empty',
+    });
+    return { ok: true, todoId: '', triggered: swept.triggered, count: swept.count };
+  }
   const secretaryConversationId = await latestSecretaryConversation(ports);
   if (!secretaryConversationId) return { ok: false, error: 'no-secretary-conversation' };
   const result = await handlers.todo_item_dispatch(
@@ -3513,6 +4127,7 @@ export async function mutateTodo(
       todoId: request.todoId,
       ...(request.projectId ? { projectId: request.projectId } : {}),
       ...(request.prompt ? { prompt: request.prompt } : {}),
+      _fromUi: true,
     },
     { secretaryConversationId }
   );
@@ -3533,6 +4148,10 @@ export interface SecretaryStatePorts {
   threads?(): MaybePromise<readonly SecretaryDemandThreadView[]>;
   /** 秘书功能开关；缺省按开着 */
   secretaryEnabled?(): MaybePromise<boolean>;
+  /** 外部事件检查失败弱提示（按 todoId 索引） */
+  triggerErrors?(): MaybePromise<Readonly<Record<string, string>>>;
+  /** 下一次每日待办巡检时间戳 */
+  nextSweepAt?(): MaybePromise<number | undefined>;
 }
 
 export async function buildSecretaryState(
@@ -3603,6 +4222,8 @@ async function loadSecretaryBoard(ports: SecretaryStatePorts): Promise<{
       todos: await ports.todos(),
       threads: (await ports.threads?.()) ?? [],
       secretaryEnabled: (await ports.secretaryEnabled?.()) ?? true,
+      ...(ports.triggerErrors ? { triggerErrors: await ports.triggerErrors() } : {}),
+      ...(ports.nextSweepAt ? { nextSweepAt: await ports.nextSweepAt() } : {}),
     }),
   };
 }
@@ -3874,5 +4495,49 @@ export function dispatchPortsFor(ctx: SecretaryContext): SecretaryDispatchPorts 
     unfollow: (targetId) => unfollowTarget(targetId, follow()),
     // 按任务内容检索过往经验注入首条 prompt；检索/超时/开关的降级全部收敛在 dispatchRecall 里
     memoryRecall: async (input) => (await import('./dispatchRecall')).recallSectionText(input),
+    onTodoWaitingOn: (todo) => {
+      try {
+        todoHostHooks?.onWaitingOn(ctx.id, todo);
+      } catch {
+        // 通知失败不影响待办落盘
+      }
+    },
+    onTodoAnswered: (todo, answer) => {
+      const s = store();
+      const file = s.dispatch();
+      const now = Date.now();
+      file.outbox = enqueueUpdate(file.outbox, {
+        key: `todo-answer:${todo.id}:${now}`,
+        at: now,
+        kind: 'todo',
+        todoId: todo.id,
+        text: `用户对待办「${todo.text}」作出决定：${answer}`,
+        ...(todo.detail ? { lastText: todo.detail.slice(0, 600) } : {}),
+      });
+      s.saveDispatch(file);
+      try {
+        todoHostHooks?.onAnswered(ctx.id, todo, answer);
+      } catch {
+        // 唤醒失败由下一次 tick 兜底
+      }
+    },
+    onTodoSweepNow: async () => {
+      if (!todoHostHooks) return { ok: false, error: 'sweep-unavailable' };
+      return todoHostHooks.sweepNow(ctx.id);
+    },
+    triggerErrors: () => todoHostHooks?.triggerErrors(ctx.id) ?? {},
+    nextSweepAt: async () => {
+      const { nextRunAt, TODO_SWEEP_ID } = await import('./schedules');
+      const sweep = store()
+        .schedules()
+        .find((item) => item.id === TODO_SWEEP_ID);
+      return sweep ? nextRunAt(sweep, Date.now()) : undefined;
+    },
+    lastSweepAt: async () => {
+      const { TODO_SWEEP_ID } = await import('./schedules');
+      return store()
+        .schedules()
+        .find((item) => item.id === TODO_SWEEP_ID)?.lastFiredAt;
+    },
   };
 }

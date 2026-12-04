@@ -1,11 +1,32 @@
+import { SECRETARY_TOOL_ALLOWLIST } from '@shared/secretary/tools';
 import { describe, expect, it, vi } from 'vitest';
-import { createMemoryTools, MemoryInvoker } from './memory';
+import { ActionTimeoutError, createMemoryTools, MemoryInvoker } from './memory';
 
 const IDENTITY = { sessionId: 'sess-1', generation: 'gen-1' };
 const CTX = {} as never;
 
 describe('Memory v2 agent tools', () => {
-  it('暴露 4 个极简工具（memory_read / memory_search / memory_write / session_search）', () => {
+  it('等待超时抛 ActionTimeoutError，文案用调用方的名字并说明可能仍在进行', async () => {
+    vi.useFakeTimers();
+    try {
+      const invoker = new MemoryInvoker<'cleanup_list'>(IDENTITY, () => {}, {
+        label: 'Secretary tool',
+      });
+      const pending = invoker.invoke('cleanup_list', {}, undefined, 1_000);
+      const caught = pending.catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(1_000);
+      const error = await caught;
+      expect(error).toBeInstanceOf(ActionTimeoutError);
+      expect((error as ActionTimeoutError).op).toBe('cleanup_list');
+      expect((error as Error).message).toMatch(/^still-running: Secretary tool cleanup_list /);
+      expect((error as Error).message).not.toContain('Memory action');
+      expect(invoker.pendingCount).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('暴露 6 个工具（memory_read / memory_search / memory_write / session_search / transcript_list / transcript_read）', () => {
     const invoker = new MemoryInvoker(IDENTITY, () => {});
     const tools = createMemoryTools(invoker);
     expect(tools.map((t) => t.name)).toEqual([
@@ -13,7 +34,13 @@ describe('Memory v2 agent tools', () => {
       'memory_search',
       'memory_write',
       'session_search',
+      'transcript_list',
+      'transcript_read',
     ]);
+    const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
+    expect(byName.memory_search.description).toContain('no note body');
+    expect(byName.memory_search.description).toContain('memory_read');
+    expect(byName.memory_read.description).toMatch(/full/i);
   });
 
   it('memory_read / memory_search / memory_write / session_search 归一化并校验入参', async () => {
@@ -62,7 +89,21 @@ describe('Memory v2 agent tools', () => {
     );
     await byName.session_search.execute(
       '5',
-      { q: 'Apple ID 公证' } as never,
+      { q: 'Apple ID 公证', after: '2026-01-01', session_id: 'sess-1' } as never,
+      undefined,
+      undefined,
+      CTX
+    );
+    await byName.transcript_list.execute(
+      '5b',
+      { limit: 10, after: '2026-01-01' } as never,
+      undefined,
+      undefined,
+      CTX
+    );
+    await byName.transcript_read.execute(
+      '5c',
+      { session_id: 'sess-1', entry_id: 'e-42', window: 2 } as never,
       undefined,
       undefined,
       CTX
@@ -82,7 +123,12 @@ describe('Memory v2 agent tools', () => {
         },
       },
       { op: 'write', params: { action: 'delete', path: 'decisions/old.md' } },
-      { op: 'session_search', params: { query: 'Apple ID 公证' } },
+      {
+        op: 'session_search',
+        params: { query: 'Apple ID 公证', after: '2026-01-01', sessionId: 'sess-1' },
+      },
+      { op: 'transcript_list', params: { limit: 10, after: '2026-01-01' } },
+      { op: 'transcript_read', params: { sessionId: 'sess-1', entryId: 'e-42', window: 2 } },
     ]);
 
     await expect(
@@ -107,5 +153,129 @@ describe('Memory v2 agent tools', () => {
       searchTool?.parameters as { properties?: Record<string, unknown> } | undefined
     )?.properties;
     expect(searchProps).toHaveProperty('projectId');
+  });
+
+  it('secretary 模式只产出秘书白名单内的记忆工具（transcript_* 由 session_list / session_read 承担）', () => {
+    const tools = createMemoryTools(new MemoryInvoker(IDENTITY, vi.fn()), { secretary: true });
+    expect(tools.map((t) => t.name)).toEqual([
+      'memory_read',
+      'memory_search',
+      'memory_write',
+      'session_search',
+    ]);
+    for (const tool of tools) expect(SECRETARY_TOOL_ALLOWLIST.has(tool.name), tool.name).toBe(true);
+    const sessionSearch = tools.find((t) => t.name === 'session_search');
+    expect(sessionSearch?.description).not.toContain('transcript_read');
+  });
+
+  it('prepareArguments 严格满足各工具 JSON Schema（additionalProperties: false、枚举与类型校验）', () => {
+    const invoker = new MemoryInvoker(IDENTITY, vi.fn());
+    const regularTools = Object.fromEntries(createMemoryTools(invoker).map((t) => [t.name, t]));
+    const secretaryTools = Object.fromEntries(
+      createMemoryTools(invoker, { secretary: true }).map((t) => [t.name, t])
+    );
+
+    const assertConformsToSchema = (
+      tool: (typeof regularTools)[string],
+      prepared: Record<string, unknown>
+    ) => {
+      const schemaObj = tool.parameters as unknown as {
+        properties: Record<
+          string,
+          { type: string; enum?: string[]; minimum?: number; maximum?: number }
+        >;
+        additionalProperties: boolean;
+      };
+      expect(schemaObj.additionalProperties).toBe(false);
+      for (const [k, v] of Object.entries(prepared)) {
+        expect(schemaObj.properties, `${tool.name} unexpected key ${k}`).toHaveProperty(k);
+        const prop = schemaObj.properties[k];
+        if (prop.type === 'string') {
+          expect(typeof v, `${tool.name}.${k}`).toBe('string');
+          if (prop.enum) expect(prop.enum, `${tool.name}.${k}`).toContain(v);
+        } else if (prop.type === 'integer') {
+          expect(typeof v, `${tool.name}.${k}`).toBe('number');
+          expect(Number.isInteger(v), `${tool.name}.${k}`).toBe(true);
+          if (prop.minimum !== undefined) expect(v as number).toBeGreaterThanOrEqual(prop.minimum);
+          if (prop.maximum !== undefined) expect(v as number).toBeLessThanOrEqual(prop.maximum);
+        } else if (prop.type === 'array') {
+          expect(Array.isArray(v), `${tool.name}.${k}`).toBe(true);
+          for (const item of v as unknown[]) expect(typeof item).toBe('string');
+        }
+      }
+    };
+
+    // memory_search: 过滤字段归一、非法枚举剥离、非 secretary 剥离 projectId、支持 JSON 字符串
+    const searchPrepared = regularTools.memory_search.prepareArguments?.({
+      q: ' SQLite ',
+      limit: '12',
+      space: 'invalid-space',
+      category: ' Decisions ',
+      after: '2026-01-01',
+      before: '2026-12-31',
+      projectId: 'proj-secret',
+      extraJunk: 123,
+    }) as Record<string, unknown>;
+    expect(searchPrepared).toEqual({
+      query: 'SQLite',
+      limit: 12,
+      category: 'decisions',
+      updatedAfter: '2026-01-01',
+      updatedBefore: '2026-12-31',
+    });
+    assertConformsToSchema(regularTools.memory_search, searchPrepared);
+
+    // 非法 category 被安全剥离而非破坏枚举校验
+    const badCategory = regularTools.memory_search.prepareArguments?.(
+      JSON.stringify({ query: 'SQLite', category: 'bogus', limit: 999 })
+    ) as Record<string, unknown>;
+    expect(badCategory).toEqual({ query: 'SQLite', limit: 50 });
+    assertConformsToSchema(regularTools.memory_search, badCategory);
+
+    // secretary 模式保留合法 projectId
+    const secSearch = secretaryTools.memory_search.prepareArguments?.({
+      query: 'SQLite',
+      projectId: 'p-1',
+    }) as Record<string, unknown>;
+    expect(secSearch).toEqual({ query: 'SQLite', projectId: 'p-1' });
+    assertConformsToSchema(secretaryTools.memory_search, secSearch);
+
+    // memory_write: 支持 aliases（数组/逗号串）、去重、剥离非法 spaceId 与多余键
+    const writePrepared = regularTools.memory_write.prepareArguments?.({
+      topic: 'release/notary.md',
+      title: 'macOS 公证',
+      body: '使用 notarytool 提交公证。',
+      keywords: 'notarytool, dmg, dmg',
+      aliases: '["苹果公证", "codesign", "苹果公证"]',
+      spaceId: 'all',
+      projectId: 'should-strip',
+      unknownKey: true,
+    }) as Record<string, unknown>;
+    expect(writePrepared).toEqual({
+      action: 'upsert',
+      path: 'release/notary.md',
+      title: 'macOS 公证',
+      content: '使用 notarytool 提交公证。',
+      keywords: ['notarytool', 'dmg'],
+      aliases: ['苹果公证', 'codesign'],
+    });
+    assertConformsToSchema(regularTools.memory_write, writePrepared);
+
+    // memory_read & session_search
+    const readPrepared = regularTools.memory_read.prepareArguments?.({
+      topic: 'profile.md',
+      space: 'global',
+      projectId: 'strip-me',
+    }) as Record<string, unknown>;
+    expect(readPrepared).toEqual({ path: 'profile.md', spaceId: 'global' });
+    assertConformsToSchema(regularTools.memory_read, readPrepared);
+
+    const sessionPrepared = regularTools.session_search.prepareArguments?.({
+      q: 'ECONNREFUSED',
+      limit: '99',
+      junk: 'x',
+    }) as Record<string, unknown>;
+    expect(sessionPrepared).toEqual({ query: 'ECONNREFUSED', limit: 15 });
+    assertConformsToSchema(regularTools.session_search, sessionPrepared);
   });
 });

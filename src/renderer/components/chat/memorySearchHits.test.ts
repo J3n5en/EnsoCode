@@ -201,6 +201,67 @@ describe('Memory v2 parsers (search hits / read / write / session_search)', () =
     expect(parseMemorySearchHits('{"hits":[],"total":0}')).toEqual([]);
   });
 
+  it('v2 摘要命中没有 content 时仍解析，并用 abstract 作为展示文本', () => {
+    const out = JSON.stringify({
+      hits: [
+        {
+          id: 'proj:enso/experiences/zephyr.md',
+          spaceId: 'proj:enso',
+          path: 'experiences/zephyr.md',
+          category: 'experiences',
+          title: 'Zephyr relay note',
+          abstract: 'Index line for the zephyr relay',
+          keywords: ['zephyrquartz'],
+          space: 'project',
+          score: 3.5,
+        },
+      ],
+      total: 1,
+    });
+    expect(parseMemorySearchHits(out)).toEqual([
+      {
+        id: 'proj:enso/experiences/zephyr.md',
+        title: 'Zephyr relay note',
+        content: 'Index line for the zephyr relay',
+        unitType: 'experiences',
+        space: 'project',
+        relevance: 3.5,
+        path: 'experiences/zephyr.md',
+        abstract: 'Index line for the zephyr relay',
+        keywords: ['zephyrquartz'],
+        category: 'experiences',
+      },
+    ]);
+  });
+
+  it('v2 摘要命中 abstract 为空时不让整组结果解析失败', () => {
+    const out = JSON.stringify({
+      hits: [
+        {
+          id: 'global/experiences/a.md',
+          spaceId: 'global',
+          path: 'experiences/a.md',
+          title: 'A',
+          abstract: '',
+          score: 2,
+        },
+        {
+          id: 'global/experiences/b.md',
+          spaceId: 'global',
+          path: 'experiences/b.md',
+          title: 'B',
+          abstract: 'B summary',
+          score: 1,
+        },
+      ],
+      total: 2,
+    });
+    expect(parseMemorySearchHits(out)?.map((h) => [h.title, h.content])).toEqual([
+      ['A', ''],
+      ['B', 'B summary'],
+    ]);
+  });
+
   it('parseMemoryRead 解析已找到与未找到两种回执', () => {
     const found = parseMemoryRead(
       JSON.stringify({
@@ -227,6 +288,32 @@ describe('Memory v2 parsers (search hits / read / write / session_search)', () =
     expect(parseMemoryRead(JSON.stringify({ found: false, path: 'decisions/none.md' }))).toEqual({
       found: false,
       path: 'decisions/none.md',
+    });
+
+    // 带前后系统提醒与尾部 <source_reference> 的真实输出也能稳定解析，不退回裸 JSON 源码
+    const wrapped =
+      '<system-reminder>\n后台任务已完成\n</system-reminder>\n\n' +
+      JSON.stringify({
+        found: true,
+        spaceId: 'proj:enso',
+        path: 'preferences/pr-watch-loop.md',
+        title: 'PR 监听流程',
+        abstract: '自动监听并评审',
+        keywords: ['PR监听', 'github'],
+        content: '## 规则\n- 自动评审并合入',
+        truncated: true,
+        totalChars: 21533,
+      }) +
+      '\n<source_reference type="file" path="preferences/pr-watch-loop.md" />\n';
+    expect(parseMemoryRead(wrapped)).toMatchObject({
+      found: true,
+      id: 'preferences/pr-watch-loop.md',
+      path: 'preferences/pr-watch-loop.md',
+      title: 'PR 监听流程',
+      category: 'preferences',
+      space: 'project',
+      truncated: true,
+      totalChars: 21533,
     });
   });
 

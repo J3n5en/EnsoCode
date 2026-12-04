@@ -8,6 +8,8 @@ const toggleBuiltinTool = vi.fn();
 const setMemoryDistillEnabled = vi.fn();
 const setMemoryDeepDreamEnabled = vi.fn();
 const setMemoryDistillModel = vi.fn();
+const setMemoryDistillReasoning = vi.fn();
+let capturedModelPickerProps: Record<string, unknown> | null = null;
 
 vi.mock('@/i18n', async () => {
   const { translate } = await import('@shared/i18n');
@@ -29,16 +31,27 @@ vi.mock('@/stores/settings', () => ({
       setMemoryDeepDreamEnabled,
       memoryDistillModel: null,
       setMemoryDistillModel,
+      memoryDistillReasoning: 'high',
+      setMemoryDistillReasoning,
     }),
 }));
 
 vi.mock('@/stores/modelDirectory/useProviders', () => ({
-  useOneShotProviders: () => [],
+  useOneShotProviders: () => [
+    {
+      id: 'prov-1',
+      name: 'Provider 1',
+      models: [{ id: 'model-1', name: 'Model 1', reasoning: true }],
+    },
+  ],
 }));
 
 vi.mock('@/components/chat/ModelPicker', () => ({
   MODEL_PICKER_FORM_TRIGGER_CLASS: 'form-trigger',
-  ModelPicker: () => null,
+  ModelPicker: (props: Record<string, unknown>) => {
+    capturedModelPickerProps = props;
+    return null;
+  },
 }));
 
 vi.mock('@/components/ui/toast', () => ({
@@ -236,6 +249,7 @@ describe('MemorySettings v2 (极简 3 行设置 + 迁移卡片 + 立即整理)',
         completedSpaces: 1,
         totalSpaces: 3,
         currentSpaceId: 'proj:enso',
+        currentSpaceLabel: 'enso-code',
         currentStep: 4,
         maxSteps: 8,
         codeChecks: 5,
@@ -254,7 +268,8 @@ describe('MemorySettings v2 (极简 3 行设置 + 迁移卡片 + 立即整理)',
 
     const bar = container.querySelector('[data-enso="memory-deep-dream-progress"]');
     expect(bar).toBeTruthy();
-    expect(bar?.textContent).toContain('空间 2/3（proj:enso）');
+    expect(bar?.textContent).toContain('空间 2/3（enso-code）');
+    expect(bar?.textContent).not.toContain('proj:enso');
     expect(bar?.textContent).toContain('第 4/8 步');
     expect(bar?.textContent).toContain('代码核验 5 次');
     expect(bar?.textContent).toContain('code_grep(MemoryV2Store)');
@@ -263,5 +278,18 @@ describe('MemorySettings v2 (极简 3 行设置 + 迁移卡片 + 立即整理)',
       b.textContent?.includes('深度核验中')
     );
     expect(deepBtn?.disabled).toBe(true);
+
+    // 验证整理模型 ModelPicker 开启了推理深度控件并正确双向映射三态（follow / off / ThinkingLevel）
+    expect(capturedModelPickerProps).not.toBeNull();
+    const pickerProps = capturedModelPickerProps!;
+    expect(pickerProps.showReasoningControls).toBe(true);
+    expect(pickerProps.reasoningMode).toBe('on');
+    expect(pickerProps.thinkingLevel).toBe('high');
+    (pickerProps.onReasoningModeChange as (m: string, l: string) => void)('off', 'high');
+    expect(setMemoryDistillReasoning).toHaveBeenLastCalledWith('off');
+    (pickerProps.onReasoningModeChange as (m: string, l: string) => void)('follow', 'medium');
+    expect(setMemoryDistillReasoning).toHaveBeenLastCalledWith(null);
+    (pickerProps.onThinkingChange as (l: string) => void)('xhigh');
+    expect(setMemoryDistillReasoning).toHaveBeenLastCalledWith('xhigh');
   });
 });

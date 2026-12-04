@@ -65,6 +65,10 @@ const zh: Record<string, string> = {
   'merged into {{refs}}': '已合入 {{refs}}',
   'Not merged yet': '还没合入',
   'Cleanup card': '清理卡片',
+  'Project card': '项目卡片',
+  'Create project {{name}}': '新建项目 {{name}}',
+  'Parent directory': '上级目录',
+  'Initialize a git repository': '初始化 git 仓库',
   'Clean tree': '工作区干净',
   'No local branch': '没有本机分支',
   'Search memory {{query}} · {{count}}': '搜索记忆 {{query}} · {{count}} 条',
@@ -728,6 +732,34 @@ describe('只读核实卡片', () => {
     expect(cardPlainText(card)).toContain('path-out-of-scope');
   });
 
+  it('等 Main 超时与真正被拒绝分开显示', () => {
+    const timeout =
+      'still-running: Secretary tool cleanup_apply got no answer within 60s; the action may still be in progress.';
+    for (const name of ['cleanup_apply', 'cleanup_list', 'session_send', 'repo_status']) {
+      const card = renderToolCall(call(name, {}, timeout, 'error'), ctx('en'));
+      expect(card.status, name).toEqual({
+        tone: 'pending',
+        label: 'No answer yet · may still be running',
+      });
+      const refused = renderToolCall(call(name, {}, 'not-found', 'error'), ctx('en'));
+      expect(refused.status, name).toEqual({ tone: 'error', label: 'Refused' });
+    }
+  });
+
+  it('session_create / todo_item_dispatch 等满上限仍在建：显示仍在创建，不是被拒绝', () => {
+    for (const name of ['session_create', 'todo_item_dispatch']) {
+      const card = renderToolCall(
+        call(
+          name,
+          { projectId: 'p1', prompt: '修 bug', todoId: 't1' },
+          { status: 'creating', requestId: 'r-1a2b' }
+        ),
+        ctx('en')
+      );
+      expect(card.status, name).toEqual({ tone: 'pending', label: 'Still creating' });
+    }
+  });
+
   it('repo_diff 显示基线、目标、增删统计与文件清单', () => {
     const card = renderToolCall(
       call(
@@ -989,6 +1021,30 @@ describe('看图与清理卡片', () => {
     expect(cardPlainText(card)).toContain('path is out of scope');
   });
 
+  it('没有专属渲染器的工具（如 MCP 截图）结果里有图片时也出缩略图', () => {
+    const image = { data: 'iVBORw0KGgo=', mimeType: 'image/png' };
+    const card = renderToolCall(
+      {
+        ...call(
+          'chrome_devtools.take_screenshot',
+          { pageId: 2 },
+          "Took a screenshot of the current page's viewport.\n[Image: original 3840x1874, displayed at 2000x976. Multiply coordinates by 1.92 to map to original image.]"
+        ),
+        image,
+      },
+      ctx('zh')
+    );
+    const block = card.blocks.find((entry) => entry.kind === 'image');
+    expect(block && block.kind === 'image' ? block.image : null).toBe(image);
+    // 文字结果照旧保留：截图工具自己的说明与 pi 的缩放提示都不是噪音
+    expect(cardPlainText(card)).toContain("Took a screenshot of the current page's viewport.");
+  });
+
+  it('没有图片字节的工具结果不出图块', () => {
+    const card = renderToolCall(call('mcp__srv__lookup', { q: 'x' }, 'ok'), ctx('zh'));
+    expect(card.blocks.some((block) => block.kind === 'image')).toBe(false);
+  });
+
   it('cleanup_list 列出条目、合入基线与占用空间', () => {
     const card = renderToolCall(
       call(
@@ -1042,6 +1098,22 @@ describe('看图与清理卡片', () => {
     expect(card.status?.label).toContain('清理卡片');
   });
 
+  it('project_create 等确认卡时显示目录、git 和等待状态', () => {
+    const card = renderToolCall(
+      call(
+        'project_create',
+        { name: 'fresh', parentDir: '/tmp/work', gitInit: true },
+        { status: 'awaiting_confirmation', proposalId: 'pr-project' }
+      ),
+      ctx('zh', { proposal: () => ({ status: 'pending', kind: 'project' }) })
+    );
+    expect(card.title).toBe('新建项目 fresh');
+    expect(card.status?.tone).toBe('pending');
+    expect(card.status?.label).toContain('项目卡片');
+    expect(cardPlainText(card)).toContain('/tmp/work');
+    expect(cardPlainText(card)).toContain('是');
+  });
+
   it('cleanup_apply 用 all: true 时按 Main 回的总数显示', () => {
     const card = renderToolCall(
       call(
@@ -1052,5 +1124,73 @@ describe('看图与清理卡片', () => {
       ctx('zh', { proposal: () => ({ status: 'pending', kind: 'cleanup' }) })
     );
     expect(card.title).toBe('清理 7 项');
+  });
+
+  it('memory_read 剥离 <source_reference> 与提醒块并渲染元信息与 Markdown 正文块', () => {
+    const payload = JSON.stringify({
+      found: true,
+      id: 'proj:enso/preferences/pr-watch-loop.md',
+      spaceId: 'proj:enso',
+      path: 'preferences/pr-watch-loop.md',
+      title: 'PR 监听流程',
+      abstract: 'review → 修复 → 合并一条龙',
+      keywords: ['PR监听', 'github'],
+      content: '## 流程\n- 自动评审并合入',
+      truncated: true,
+    });
+    const raw = `<system-reminder>\n后台提醒\n</system-reminder>\n\n${payload}\n<source_reference type="file" path="preferences/pr-watch-loop.md" />`;
+
+    const card = renderToolCall(
+      call('memory_read', { path: 'preferences/pr-watch-loop.md' }, raw),
+      ctx('en')
+    );
+    expect(card.title).toBe('Read memory PR 监听流程');
+    expect(card.status).toEqual({ tone: 'neutral', label: 'Truncated' });
+    expect(card.blocks.find((b) => b.kind === 'kv')).toEqual({
+      kind: 'kv',
+      rows: [
+        { label: 'Path', value: 'preferences/pr-watch-loop.md', display: 'path' },
+        { label: 'Space', value: 'Project' },
+        { label: 'Memory', value: '#PR监听 #github' },
+      ],
+    });
+    expect(card.blocks.find((b) => b.kind === 'note')).toEqual({
+      kind: 'note',
+      text: 'review → 修复 → 合并一条龙',
+    });
+    expect(card.blocks.find((b) => b.kind === 'prompt')).toEqual({
+      kind: 'prompt',
+      label: 'preferences/pr-watch-loop.md',
+      text: '## 流程\n- 自动评审并合入',
+    });
+  });
+
+  it('memory_write 剥离 <source_reference> 并渲染写入的 Markdown 正文块', () => {
+    const payload = JSON.stringify({
+      status: 'updated',
+      id: 'global/profile.md',
+      spaceId: 'global',
+      path: 'profile.md',
+      title: '用户画像',
+    });
+    const raw = `${payload}\n<source_reference type="file" path="profile.md" />`;
+
+    const card = renderToolCall(
+      call('memory_write', { path: 'profile.md', content: '## 偏好\n- 中文简洁回复' }, raw),
+      ctx('en')
+    );
+    expect(card.title).toBe('Update memory 用户画像');
+    expect(card.blocks.find((b) => b.kind === 'kv')).toEqual({
+      kind: 'kv',
+      rows: [
+        { label: 'Path', value: 'profile.md', display: 'path' },
+        { label: 'Space', value: 'Global' },
+      ],
+    });
+    expect(card.blocks.find((b) => b.kind === 'prompt')).toEqual({
+      kind: 'prompt',
+      label: 'profile.md',
+      text: '## 偏好\n- 中文简洁回复',
+    });
   });
 });

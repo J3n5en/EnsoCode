@@ -136,6 +136,7 @@ export function registerBtwHandlers(): void {
       workspace.projectId,
       {
         rolePrompt: parsed.rolePrompt,
+        longCacheEligible: false,
         ...(parsed.forkFrom ? { forkFrom: parsed.forkFrom } : {}),
         // 复盘旁路（forkFrom）要保持与主会话一致的工具表：工具声明不同会让提示词前缀失配，
         // 注入的消息序列吃不到缓存。普通旁路照旧关掉派发与重资源工具。
@@ -167,6 +168,9 @@ export function registerBtwHandlers(): void {
       conversationId: parsed.sessionId,
       ...(file ? { sessionFile: file } : {}),
     });
+    void import('../services/memoryHost')
+      .then((m) => m.forgetMemorySession(parsed.sessionId))
+      .catch(() => {});
     return { ok: true };
   });
 }
