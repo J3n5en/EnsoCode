@@ -51,7 +51,7 @@ describe('builtinSkills service', () => {
     expect(statSync(skillFile).mtimeMs).toBe(firstMtime);
   });
 
-  it('respects disabledBuiltinSkills, user overrides, and explicit presets', () => {
+  it('respects disabledBuiltinSkills, user overrides, and picked ids', () => {
     const userData = makeTempUserData();
     const expectedDir = path.join(userData, 'builtin-skills', 'enso-config');
 
@@ -71,21 +71,15 @@ describe('builtinSkills service', () => {
       )
     ).toEqual([]);
 
-    // 自定义预设显式指定时忽略全局禁用开关
+    // 按勾选圈定（Bot）时只挂勾选的内置 skill，不看全局停用开关
     expect(
       enabledBuiltinSkillPaths(
         { disabledBuiltinSkills: [ENSO_CONFIG_SKILL_ID] },
-        { id: 'p1', name: 'Custom', skillIds: [ENSO_CONFIG_SKILL_ID], mcpServerIds: [] },
+        [ENSO_CONFIG_SKILL_ID],
         userData
       )
     ).toEqual([expectedDir]);
-    expect(
-      enabledBuiltinSkillPaths(
-        {},
-        { id: 'p2', name: 'Empty', skillIds: [], mcpServerIds: [] },
-        userData
-      )
-    ).toEqual([]);
+    expect(enabledBuiltinSkillPaths({}, [], userData)).toEqual([]);
 
     expect(resolveBuiltinSkillEntry(ENSO_CONFIG_SKILL_ID, userData)?.path).toBe(expectedDir);
     expect(visibleBuiltinSkillEntries(['enso-config'], userData)).toEqual([]);

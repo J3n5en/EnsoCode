@@ -9,7 +9,7 @@ import {
   isBuiltinSkillId,
   visibleBuiltinSkills,
 } from '@shared/builtinSkills';
-import type { Preset, SkillEntry } from '@shared/types';
+import type { SkillEntry } from '@shared/types';
 import ensoCliSource from '../../../scripts/enso-cli.mjs?raw';
 import { writeAtomic } from './bots/files';
 
@@ -169,16 +169,17 @@ function readUserSkillNames(state: Record<string, unknown> | null | undefined): 
 
 /**
  * 返回当前会话应挂载的内置 skill 目录列表：
- * - 自定义预设：只挂载 preset.skillIds 显式包含的内置 skill（与用户 skill 同口径）
- * - 默认预设：挂载所有未停用且未被用户同名 skill 覆盖的内置 skill
+ * - 缺省：挂载所有未停用且未被用户同名 skill 覆盖的内置 skill（默认预设与自定义预设、
+ *   指定类型子代理同口径；预设不圈定内置 skill，停用开关是关掉它的唯一方式）
+ * - pickedIds：只挂载其中的内置 skill（Bot 按成员档案勾选圈定）
  */
 export function enabledBuiltinSkillPaths(
   state: Record<string, unknown> | null | undefined,
-  preset?: Preset,
+  pickedIds?: readonly string[],
   userDataDir: string = defaultUserDataDir()
 ): string[] {
-  const targetIds = preset
-    ? preset.skillIds.filter((id) => isBuiltinSkillId(id))
+  const targetIds = pickedIds
+    ? pickedIds.filter((id) => isBuiltinSkillId(id))
     : activeBuiltinSkills(readDisabledBuiltinSkillIds(state), readUserSkillNames(state)).map(
         (skill) => skill.id
       );

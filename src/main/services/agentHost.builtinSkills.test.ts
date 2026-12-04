@@ -46,8 +46,6 @@ vi.mock('../ipc/settings', async (importOriginal) => ({
   readSettings: () => ({ 'enso-settings': { version: 1, state } }),
 }));
 
-import { botToAgentType } from './bots/botAgentType';
-
 import {
   configuredAgentTypes,
   resolveAgentTypeSpawnConfig,
@@ -56,6 +54,7 @@ import {
   spawnSession,
   startAgentWorker,
 } from './agentHost';
+import { botToAgentType } from './bots/botAgentType';
 
 env.userData = mkdtempSync(path.join(tmpdir(), 'enso-agenthost-builtin-skills-'));
 const builtinDir = path.join(env.userData, 'builtin-skills', 'enso-config');
