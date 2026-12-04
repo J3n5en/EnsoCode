@@ -127,7 +127,7 @@ function ProviderFetchFailure({
 }
 
 export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null } = {}) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const providers = useSettingsStore((state) => state.providers);
   const virtualModels = useSettingsStore((state) => state.virtualModels);
   const materializedProviders = useMaterializedProviders();
@@ -238,7 +238,8 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
       (names) =>
         t(
           'Virtual models affected: {{names}}. They are kept as-is; re-pick their models afterward.',
-          { names }
+          // 中文枚举用顿号，英文保持逗号
+          { names: names.join(locale === 'zh' ? '、' : ', ') }
         )
     );
   };

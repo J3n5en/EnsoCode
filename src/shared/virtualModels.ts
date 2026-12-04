@@ -195,14 +195,14 @@ export function virtualModelsAffectedByProvider(
   );
 }
 
-/** 删除确认只追加受影响的名字，不改虚拟模型配置。没有受影响条目则原样返回。 */
+/** 删除确认只追加受影响的名字，不改虚拟模型配置。没有受影响条目则原样返回。分隔符由调用方按界面语言拼好。 */
 export function withAffectedVirtualModels(
   description: string,
   affected: readonly Pick<VirtualModelEntry, 'name'>[],
-  line: (names: string) => string
+  line: (names: string[]) => string
 ): string {
   if (affected.length === 0) return description;
-  return `${description} ${line(affected.map((entry) => entry.name).join(', '))}`;
+  return `${description} ${line(affected.map((entry) => entry.name))}`;
 }
 
 /** 不走路由的辅助场景（标题、代审、btw…）落到虚拟引用时用的真实成员。 */

@@ -233,8 +233,9 @@ describe('失效的成员引用', () => {
   });
 
   it('删除确认在有受影响虚拟模型时附上名字，没有则保持原文', () => {
-    const line = (names: string) =>
-      `Virtual models affected: ${names}. They are kept as-is; re-pick their models afterward.`;
+    // 名字数组交给调用方拼接：分隔符随界面语言（中文「、」/ 英文「, 」）
+    const line = (names: string[]) =>
+      `Virtual models affected: ${names.join(', ')}. They are kept as-is; re-pick their models afterward.`;
     expect(
       withAffectedVirtualModels(
         'This permanently deletes the "p1" provider configuration.',
@@ -245,6 +246,10 @@ describe('失效的成员引用', () => {
       'This permanently deletes the "p1" provider configuration. Virtual models affected: Auto, Coder. They are kept as-is; re-pick their models afterward.'
     );
     expect(withAffectedVirtualModels('base', [], line)).toBe('base');
+    const zhLine = (names: string[]) => `受影响的虚拟模型：${names.join('、')}。`;
+    expect(withAffectedVirtualModels('base', [auto, { name: 'Coder' }], zhLine)).toBe(
+      'base 受影响的虚拟模型：Auto、Coder。'
+    );
   });
 });
 
