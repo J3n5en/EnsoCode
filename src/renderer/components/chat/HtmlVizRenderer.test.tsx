@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { parseHTML } from 'linkedom';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -27,9 +28,16 @@ vi.mock('./CodeBlock', () => ({
     createElement('pre', { 'data-enso': 'code-block' }, code),
 }));
 vi.mock('./CopyButton', () => ({ CopyButton: () => createElement('span') }));
+vi.mock('@/components/ui/toast', () => ({ addToast: vi.fn() }));
+vi.mock('./mermaidExport', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./mermaidExport')>();
+  return { ...actual, downloadFile: vi.fn() };
+});
 
+import { addToast } from '@/components/ui/toast';
 import { HtmlVizRenderer } from './HtmlVizRenderer';
-import { VIZ_READY_TIMEOUT_MS } from './htmlViz';
+import { VIZ_EXPORT_TIMEOUT_MS, VIZ_READY_TIMEOUT_MS } from './htmlViz';
+import { downloadFile } from './mermaidExport';
 
 /** linkedom 的 iframe 没有 contentWindow，伪造一个以便模拟壳页面 postMessage */
 function fakeFrameWindow(container: HTMLElement): object {
@@ -172,5 +180,133 @@ describe('HtmlVizRenderer 全屏预览顶栏', () => {
   it('Linux：窗口按钮是自绘的 web 内容，不属于原生占位', () => {
     chromeKind = 'linux';
     expect(openFullscreen().style.paddingRight).toBe('');
+  });
+});
+
+describe('HtmlVizRenderer 保存图片', () => {
+  let root: Root;
+  let container: HTMLElement;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    const { window } = parseHTML(
+      '<!doctype html><html><head><base href="https://enso.local/"></head><body><div id="root"></div></body></html>'
+    );
+    globalThis.window = window as unknown as Window & typeof globalThis;
+    globalThis.document = window.document as unknown as Document;
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.mocked(addToast).mockClear();
+    vi.mocked(downloadFile).mockClear();
+    container = document.getElementById('root')!;
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    vi.useRealTimers();
+  });
+
+  /** 渲染 + 建立伪 contentWindow，并把预览推进到「已上报高度」的正常态 */
+  function mount(): { postMessage: ReturnType<typeof vi.fn> } {
+    act(() => {
+      root.render(createElement(HtmlVizRenderer, { code: '<p>x</p>', streaming: false }));
+    });
+    const frameWindow = fakeFrameWindow(container) as { postMessage: ReturnType<typeof vi.fn> };
+    act(() => postMessage(frameWindow, { type: 'enso-viz-height', height: 200 }));
+    return frameWindow;
+  }
+
+  function clickSave() {
+    const button = container.querySelector('button[title="Save image"]');
+    if (!button) throw new Error('找不到保存图片按钮');
+    act(() => {
+      button.dispatchEvent(new document.defaultView!.Event('click', { bubbles: true }));
+    });
+  }
+
+  const flush = async () => {
+    await act(async () => {
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    });
+  };
+
+  it('点保存向内层要图，收到 PNG 回包后按块序号+时间下载', async () => {
+    const frameWindow = mount();
+    clickSave();
+    const request = frameWindow.postMessage.mock.calls
+      .map((call) => call[0] as { type?: string; id?: number })
+      .find((message) => message.type === 'enso-viz-save-image');
+    expect(request).toBeDefined();
+    expect(typeof request?.id).toBe('number');
+
+    act(() =>
+      postMessage(frameWindow, {
+        type: 'enso-viz-image',
+        id: request?.id,
+        kind: 'png',
+        dataUrl: 'data:image/png;base64,AAAA',
+        width: 800,
+        height: 400,
+      })
+    );
+    await flush();
+
+    expect(downloadFile).toHaveBeenCalledTimes(1);
+    const [data, fileName] = vi.mocked(downloadFile).mock.calls[0];
+    expect(data).toBe('data:image/png;base64,AAAA');
+    expect(fileName).toMatch(/^html-viz-01-\d{8}-\d{6}\.png$/);
+    expect(addToast).not.toHaveBeenCalled();
+  });
+
+  it('内层报失败时给出可见提示，不静默', async () => {
+    const frameWindow = mount();
+    clickSave();
+    const id = frameWindow.postMessage.mock.calls
+      .map((call) => call[0] as { type?: string; id?: number })
+      .find((message) => message.type === 'enso-viz-save-image')?.id;
+    act(() =>
+      postMessage(frameWindow, { type: 'enso-viz-image', id, kind: 'failed', reason: 'hidden' })
+    );
+    await flush();
+
+    expect(downloadFile).not.toHaveBeenCalled();
+    expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+  });
+
+  it('降级成 SVG 时下载 .svg 并给警告提示', async () => {
+    const frameWindow = mount();
+    clickSave();
+    const id = frameWindow.postMessage.mock.calls
+      .map((call) => call[0] as { type?: string; id?: number })
+      .find((message) => message.type === 'enso-viz-save-image')?.id;
+    act(() =>
+      postMessage(frameWindow, {
+        type: 'enso-viz-image',
+        id,
+        kind: 'svg',
+        svg: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+        reason: 'blank',
+      })
+    );
+    await flush();
+
+    const [, fileName] = vi.mocked(downloadFile).mock.calls[0];
+    expect(fileName).toMatch(/^html-viz-01-\d{8}-\d{6}\.svg$/);
+    expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'warning' }));
+  });
+
+  it('内层一直不回包：超时后提示失败，按钮不会卡在转圈', async () => {
+    mount();
+    clickSave();
+    act(() => {
+      vi.advanceTimersByTime(VIZ_EXPORT_TIMEOUT_MS + 100);
+    });
+    await flush();
+
+    expect(downloadFile).not.toHaveBeenCalled();
+    expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+    expect(container.querySelector('button[title="Save image"]')?.hasAttribute('disabled')).toBe(
+      false
+    );
   });
 });

@@ -1602,6 +1602,7 @@ export const zhTranslations: Record<string, string> = {
   'Fit to original size': '适应初始大小',
   'View fullscreen': '全屏查看',
   'Exit fullscreen': '退出全屏',
+  'Save image': '保存图片',
   'Export SVG': '导出 SVG',
   'Export PNG': '导出 PNG',
   'Diagram is too large for PNG, exported SVG instead': '图太大，无法导出 PNG，已改为导出 SVG',
