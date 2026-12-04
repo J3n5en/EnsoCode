@@ -51,7 +51,7 @@ import { MemoryV2Store, splitDocId } from './store';
 
 /**
  * Memory v2 主进程单实例服务（完全运行于 Main 进程，无需独立 utilityProcess）。
- * - 开库 ~3ms、热前缀 ~1ms、FTS5 检索 ~1-4ms；
+ * - 检索走进程内 BM25F 倒排索引（FTS5 只用于 session_search 的 L2 会话原文）；
  * - 同时服务：Agent 4 工具、会话启动 Frozen Snapshot、秘书派发召回、两阶段 Dreaming、v1 迁移、
  *   以及新版双栏记忆本 + 既有 Bot/秘书面板。
  */
@@ -665,7 +665,7 @@ export class MemoryV2Service {
       abstract: h.abstract,
       path: h.relPath,
       spaceId: h.spaceId,
-      // 归一化到 [0.55, 0.99]，确保通过 dispatchRecall.ts 的 >=0.4 门槛（已经过 v2 FTS5 覆盖度门控）
+      // 归一化到 [0.55, 0.99]，确保通过 dispatchRecall.ts 的 >=0.4 门槛（已经过 v2 BM25F 覆盖度门控）
       relevance: Number((0.55 + 0.44 * Math.min(1, h.score / maxScore)).toFixed(3)),
     }));
   }

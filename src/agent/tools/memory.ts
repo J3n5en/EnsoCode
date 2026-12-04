@@ -29,7 +29,7 @@ interface Pending {
   cancel(error: Error): void;
 }
 
-// Memory v2 零冷启动、纯本地文件与 FTS5（<5ms），10s 超时仅作 IPC 兜底；秘书慢操作按 op 传更长的上限
+// Memory v2 零冷启动、纯本地文件与内存 BM25F 索引，10s 超时仅作 IPC 兜底；秘书慢操作按 op 传更长的上限
 const MEMORY_TOOL_TIMEOUT_MS = 10_000;
 const CANCELLED_MEMORY = 256;
 
@@ -312,7 +312,7 @@ const secretaryProjectId = (purpose: string) => ({
 /**
  * Memory v2 极简 4 工具（遵循 Anthropic「只讲 What，不过度脚本化 How」原则）：
  * 1. memory_read — 按热前缀 INDEX.md 中的路径直读专题 Markdown
- * 2. memory_search — 毫秒级双语 FTS5 全文检索（无命中直接返空）
+ * 2. memory_search — 进程内 BM25F 检索（title/keywords/body 加权，无命中直接返空）
  * 3. memory_write — 同步原地写入/更新或 Tombstone 删除
  * 4. session_search — 按需回溯 L2 原始历史会话（.jsonl）证据
  */
