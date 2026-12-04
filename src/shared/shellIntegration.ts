@@ -1,3 +1,5 @@
+export const ENSO_COMMAND_TARGET = '/usr/local/bin/enso';
+
 export const SHELL_INTEGRATIONS = ['ensoCommand', 'finderQuickAction'] as const;
 
 export type ShellIntegration = (typeof SHELL_INTEGRATIONS)[number];

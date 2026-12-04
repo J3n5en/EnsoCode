@@ -1,12 +1,22 @@
-import { execFile } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { execFile, spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { ENSO_CONFIG_SKILL_ID } from '@shared/builtinSkills';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   enabledBuiltinSkillPaths,
+  ensoCliCommand,
   materializeBuiltinSkill,
   resolveBuiltinSkillEntry,
   visibleBuiltinSkillEntries,
@@ -44,6 +54,10 @@ describe('builtinSkills service', () => {
     const content = readFileSync(skillFile, 'utf8');
     expect(content).toContain('name: enso-config');
     expect(content).toContain(JSON.stringify(scriptFile));
+    expect(content).toContain(
+      `ELECTRON_RUN_AS_NODE=1 ${JSON.stringify(process.execPath)} ${JSON.stringify(scriptFile)}`
+    );
+    expect(content).not.toContain('node "');
 
     const firstMtime = statSync(skillFile).mtimeMs;
     const secondDir = materializeBuiltinSkill(ENSO_CONFIG_SKILL_ID, userData);
@@ -121,5 +135,46 @@ describe('builtinSkills service', () => {
     } finally {
       cli.close();
     }
+  });
+
+  it('uses enso only when the PATH link is this package shim', () => {
+    const root = makeTempUserData();
+    const shim = path.join(root, 'shim');
+    const link = path.join(root, 'link');
+    const elsewhere = path.join(root, 'elsewhere');
+    const script = path.join(root, 'enso-cli.mjs');
+    const execPath = path.join(root, 'EnsoCode');
+    writeFileSync(shim, '#!/bin/sh\n');
+    writeFileSync(elsewhere, '#!/bin/sh\n');
+    const env = { link, shim, execPath };
+    const fallback = `ELECTRON_RUN_AS_NODE=1 ${JSON.stringify(execPath)} ${JSON.stringify(script)}`;
+
+    symlinkSync(shim, link);
+    expect(ensoCliCommand(script, env)).toBe('enso');
+
+    rmSync(link);
+    expect(ensoCliCommand(script, env)).toBe(fallback);
+
+    writeFileSync(link, 'regular');
+    expect(ensoCliCommand(script, env)).toBe(fallback);
+
+    rmSync(link);
+    symlinkSync(elsewhere, link);
+    expect(ensoCliCommand(script, env)).toBe(fallback);
+  });
+
+  it('runs config help through the fallback command line without node on PATH', () => {
+    const script = fileURLToPath(new URL('../../../scripts/enso-cli.mjs', import.meta.url));
+    const command = ensoCliCommand(script, {
+      link: path.join(makeTempUserData(), 'missing-enso-link'),
+      shim: '/tmp/resources/bin/enso',
+      execPath: process.execPath,
+    });
+    const result = spawnSync('bash', ['-c', `${command} config help`], {
+      encoding: 'utf8',
+      env: { PATH: '/usr/bin:/bin' },
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('enso config get');
   });
 });

@@ -1,6 +1,6 @@
-import { chmodSync, existsSync, readFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, readlinkSync } from 'node:fs';
 import path from 'node:path';
-import { app } from '@platform';
+import { app, resourcesPath } from '@platform';
 import {
   activeBuiltinSkills,
   type BuiltinSkillDefinition,
@@ -9,6 +9,7 @@ import {
   isBuiltinSkillId,
   visibleBuiltinSkills,
 } from '@shared/builtinSkills';
+import { ENSO_COMMAND_TARGET } from '@shared/shellIntegration';
 import type { SkillEntry } from '@shared/types';
 import ensoCliSource from '../../../scripts/enso-cli.mjs?raw';
 import { writeAtomic } from './bots/files';
@@ -33,14 +34,34 @@ function writeIfChanged(filePath: string, content: string, executable = false): 
       try {
         chmodSync(filePath, 0o755);
       } catch {
-        // 忽略权限设置失败；调用方始终通过 `node <script>` 执行
+        // 忽略权限设置失败；调用方用 enso 或打包运行时执行，不依赖脚本可执行位
       }
     }
   }
 }
 
-function renderEnsoConfigSkill(skill: BuiltinSkillDefinition, scriptPath: string): string {
-  const quotedScript = JSON.stringify(scriptPath);
+export function ensoCliCommand(
+  scriptPath: string,
+  env: { link: string; shim: string; execPath: string } = {
+    link: ENSO_COMMAND_TARGET,
+    shim: path.join(resourcesPath, 'bin', 'enso'),
+    execPath: process.execPath,
+  }
+): string {
+  let linked: string | null = null;
+  try {
+    linked = readlinkSync(env.link);
+  } catch {
+    linked = null;
+  }
+  if (linked === env.shim) return 'enso';
+  return `ELECTRON_RUN_AS_NODE=1 ${JSON.stringify(env.execPath)} ${JSON.stringify(scriptPath)}`;
+}
+
+function renderEnsoConfigSkill(skill: BuiltinSkillDefinition, cli: string): string {
+  const runtimeNote = cli.startsWith('ELECTRON_RUN_AS_NODE=1 ')
+    ? "\nThe `ELECTRON_RUN_AS_NODE=1` prefix runs EnsoCode's bundled runtime as Node and must be kept."
+    : '';
   return `---
 name: ${skill.name}
 description: ${skill.description}
@@ -52,10 +73,10 @@ Use this skill whenever the user asks to inspect, change, or automate live EnsoC
 
 ## Bundled CLI
 
-Run the bundled CLI script directly with Node (it automatically connects to this running EnsoCode instance via its local socket and \`cli-token\`):
+Run the EnsoCode CLI below (it connects to this running EnsoCode instance via its local socket and \`cli-token\`). It needs no system Node.js.${runtimeNote}
 
 \`\`\`bash
-node ${quotedScript} config help --json
+${cli} config help --json
 \`\`\`
 
 If you need to target another EnsoCode instance, pass \`--data-dir <dir>\` (or set \`ENSO_USER_DATA_DIR\`) or \`--dev\`.
@@ -64,16 +85,16 @@ Never edit \`settings.json\` directly while EnsoCode is running — Main holds t
 ## Recommended Workflow
 
 1. **Discover keys and rules first**:
-   - Run \`node ${quotedScript} config help --json\` (or \`config schema\`) to inspect every live setting path, JSON type, \`writable\`, \`requiresRestart\`, and \`secret\` flag.
-   - Or inspect a specific subtree with \`node ${quotedScript} config list [prefix]\` and \`node ${quotedScript} config get <key>\`.
+   - Run \`${cli} config help --json\` (or \`config schema\`) to inspect every live setting path, JSON type, \`writable\`, \`requiresRestart\`, and \`secret\` flag.
+   - Or inspect a specific subtree with \`${cli} config list [prefix]\` and \`${cli} config get <key>\`.
 2. **Apply live changes**:
-   - Run \`node ${quotedScript} config set <key> <value>\`.
+   - Run \`${cli} config set <key> <value>\`.
    - \`<value>\` is parsed as JSON (\`true\`, \`15\`, \`{"providerId":"...","modelId":"..."}\`), falling back to a plain string when JSON parsing fails.
    - Key format: \`<field>[.<subkey>...]\`. Array segments match element \`id\` first, then numeric index (e.g. \`providers.<id>.autoFetchModels\`, \`mcpServers.<id>.callTimeoutSec\`, \`skills.<id>.enabled\`).
    - All commands return JSON (\`{"ok":true,...}\` on success, \`{"ok":false,"error":"..."}\` with non-zero exit code on failure).
 3. **Verify the result**:
    - Check the returned JSON and confirm the live value with \`config get <key>\` when needed.
-   - Use \`node ${quotedScript} config reload\` only if the user explicitly asks to reload \`settings.json\` from disk.
+   - Use \`${cli} config reload\` only if the user explicitly asks to reload \`settings.json\` from disk.
 
 ## Safety Boundaries (Enforced by Main)
 
@@ -91,14 +112,14 @@ Do not attempt to bypass these restrictions; if the user wants to change a restr
 Manage loopback-only (\`127.0.0.1\`) HTTP POST and WebSocket trigger channels that wake a secretary:
 
 \`\`\`bash
-node ${quotedScript} trigger help
-node ${quotedScript} trigger list [--secretary <id|name>]
-node ${quotedScript} trigger create --name "<label>" [--secretary <id|name>] [--instruction "<rule>"] [--coalesce-ms 3000]
-node ${quotedScript} trigger update <triggerId> [--secretary <id|name>] [--enabled true|false] [--name "<label>"] [--instruction "<rule>"] [--coalesce-ms <ms>]
-node ${quotedScript} trigger rotate-token <triggerId> [--secretary <id|name>]
-node ${quotedScript} trigger remove <triggerId> [--secretary <id|name>]
-node ${quotedScript} trigger port <1024-65535|0>
-node ${quotedScript} trigger test <triggerId> [--secretary <id|name>] [--text "ping"]
+${cli} trigger help
+${cli} trigger list [--secretary <id|name>]
+${cli} trigger create --name "<label>" [--secretary <id|name>] [--instruction "<rule>"] [--coalesce-ms 3000]
+${cli} trigger update <triggerId> [--secretary <id|name>] [--enabled true|false] [--name "<label>"] [--instruction "<rule>"] [--coalesce-ms <ms>]
+${cli} trigger rotate-token <triggerId> [--secretary <id|name>]
+${cli} trigger remove <triggerId> [--secretary <id|name>]
+${cli} trigger port <1024-65535|0>
+${cli} trigger test <triggerId> [--secretary <id|name>] [--text "ping"]
 \`\`\`
 
 - Omit \`--secretary\` when only one secretary exists; otherwise pass its id or name.
@@ -120,7 +141,10 @@ export function materializeBuiltinSkill(
     if (skill.id === ENSO_CONFIG_SKILL_ID) {
       const scriptPath = path.join(skillDir, CLI_RELATIVE_PATH);
       writeIfChanged(scriptPath, ensoCliSource, true);
-      writeIfChanged(path.join(skillDir, SKILL_FILE), renderEnsoConfigSkill(skill, scriptPath));
+      writeIfChanged(
+        path.join(skillDir, SKILL_FILE),
+        renderEnsoConfigSkill(skill, ensoCliCommand(scriptPath))
+      );
       return skillDir;
     }
     return null;

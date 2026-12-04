@@ -16,7 +16,7 @@ enso config help --json            # 机器可读 schema（别名 enso config sc
 ```
 
 选项：`--data-dir <dir>` 指定 userData（也可用环境变量 `ENSO_USER_DATA_DIR`）；`--dev` 连接开发版（`enso-code-dev`）。
-在仓库里可以直接运行 `node scripts/enso-cli.mjs ...`，全局安装后命令名是 `enso`。
+macOS 在应用菜单安装 `enso`（Install 'enso' Command in PATH），Windows 安装包把它放进 PATH。`config`、`trigger`、`plugin`、`help`、`-h`、`--help` 进入 CLI，并用应用自带运行时（`ELECTRON_RUN_AS_NODE=1`）；其它参数打开文件夹。名为 `config` 等的文件夹要写成 `enso ./config`。Linux 没有这条 shim，用内置 enso-config skill 给出的命令，或 `ELECTRON_RUN_AS_NODE=1 <应用二进制> <path>/resources/cli/enso-cli.mjs ...`。在仓库里仍然可以 `node scripts/enso-cli.mjs ...`。
 
 返回值都是 JSON。成功为 `{ "ok": true, ... }`，失败为 `{ "ok": false, "error": "..." }`，退出码非 0。
 

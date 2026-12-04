@@ -18,6 +18,8 @@ extraResources:
     to: icon.ico
   - from: build/icon-win.png
     to: icon-win.png
+  - from: scripts/enso-cli.mjs
+    to: cli/enso-cli.mjs
 files:
   - out/**
   - '!**/.vscode/*'
