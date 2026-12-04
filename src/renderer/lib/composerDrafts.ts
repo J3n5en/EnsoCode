@@ -117,6 +117,10 @@ export const composerDraftHasContent = (draft: ComposerDraft): boolean =>
   draft.recipient !== undefined ||
   segmentsHaveContent(draft.segments);
 
+/** 应用重启后会丢的草稿：图片不落盘，不落盘的会话（如旁路）整份只在内存 */
+export const composerDraftLostOnRestart = (draft: ComposerDraft, persisted: boolean): boolean =>
+  draft.images.length > 0 || (!persisted && composerDraftHasContent(draft));
+
 /** 会落盘的那部分草稿；图片之外都空时为 null */
 function durablePart(draft: ComposerDraft): Omit<StoredDraft, 'v' | 'at'> | null {
   if (

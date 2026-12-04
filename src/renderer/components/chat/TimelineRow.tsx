@@ -14,14 +14,17 @@ import {
   goalHeadline,
   type InjectedSegment,
   scheduleFolds,
+  scheduleTodoResultKind,
   splitInjectedBlocks,
   stripInjectedWrapperLines,
+  todoFolds,
   triggerFolds,
   updatesFold,
 } from '@shared/secretary/injectedBlocks';
 import { parseSecretaryUpdates, type SecretaryUpdateLine } from '@shared/secretary/updatesText';
 import { shellFailureHeadline } from '@shared/shellHints';
 import { parseSkillCommands, splitSkillBlocks } from '@shared/skillCommands';
+import { extractTaskIdFromLogText } from '@shared/taskLog';
 import {
   leadingTaskWrapUp,
   splitTaskWrapUpPrefix,
@@ -47,6 +50,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronsUp,
   ChevronUp,
   CircleAlert,
   CircleX,
@@ -98,6 +102,7 @@ import {
   SecretaryProposalRow,
   secretaryProposalId,
 } from '@/components/secretary/SecretaryProposalRow';
+import { SecretaryTodoTriageSummary } from '@/components/secretary/SecretaryTodoTriageSummary';
 import { TelegramInboundCard } from '@/components/secretary/TelegramInboundCard';
 import type { SecretaryFaceModel } from '@/components/secretary/useSecretaryFace';
 import { useSecretaryFace } from '@/components/secretary/useSecretaryFace';
@@ -114,11 +119,12 @@ import { useOauthAccountEmails } from '@/hooks/useOauthAccountEmails';
 import { type TFunction, useI18n } from '@/i18n';
 import { diffCacheKey } from '@/lib/diffCacheKey';
 import { parseMcpToolName } from '@/lib/mcpToolName';
-import { addSidePanelChanges } from '@/lib/sidePanelDock';
-import { stripAnsi } from '@/lib/terminalText';
+import { addSidePanelChanges, openSidePanelTaskLog } from '@/lib/sidePanelDock';
+import { formatTerminalOutput, stripAnsi } from '@/lib/terminalText';
 import { usesToolCard } from '@/lib/toolCards';
 import { SUBAGENT_OP_LABEL_KEYS, TOOL_LABEL_KEYS, toolLabel } from '@/lib/toolLabels';
 import { cn } from '@/lib/utils';
+import { useSecretaryStore } from '@/stores/secretary';
 import { openSessionFromSecretary } from '@/stores/secretaryReturn';
 import { useSessionsStore } from '@/stores/sessions';
 import {
@@ -191,8 +197,18 @@ const ReadFileView = lazy(() =>
 import { TerminalOutput } from './TerminalOutput';
 import { TodoList, TodoProgress } from './TodoBar';
 import { ToolCallCards } from './ToolCallCard';
-import { ImageViewResult } from './ToolImagePreview';
+import { ImageViewResult, ToolImagePreview } from './ToolImagePreview';
+import {
+  captureThinkingCollapseAnchor,
+  findScrollContainer,
+  settleThinkingCollapseAnchor,
+  type ThinkingCollapseAnchor,
+  type ThinkingToggle,
+  thinkingToggleAtEpoch,
+  useThinkingCollapse,
+} from './thinkingCollapse';
 import { useToolHold } from './toolHold';
+import { useRowCollapseMemory } from './toolRowCollapse';
 import { ZoomableImage } from './ZoomableImage';
 
 const perfEqual = (a?: TurnPerf, b?: TurnPerf): boolean =>
@@ -233,6 +249,8 @@ interface TimelineRowProps {
    * 读全局「当前打开的会话」会在切标签的一瞬间和 buildTimeline 的判断对不上。
    */
   secretarySession?: boolean;
+  /** 这条时间线自己的会话：工具行/卡片的收起选择按会话记，重挂后仍然生效 */
+  conversationId?: string;
   /** tool-group 组头点击展开/收拢 */
   onToggleGroup?: (key: string) => void;
   /** 轮次（Turn）折叠/展开：行自身知道目标状态，父级不必回查 */
@@ -246,6 +264,7 @@ interface TimelineRowProps {
  */
 function itemEqual(prev: TimelineRowProps, next: TimelineRowProps): boolean {
   if (prev.secretarySession !== next.secretarySession) return false;
+  if (prev.conversationId !== next.conversationId) return false;
   const a = prev.item;
   const b = next.item;
   if (a === b) return true;
@@ -282,6 +301,7 @@ function itemEqual(prev: TimelineRowProps, next: TimelineRowProps): boolean {
     case 'tool':
       return (
         b.kind === 'tool' &&
+        a.toolCallId === b.toolCallId &&
         a.state === b.state &&
         a.name === b.name &&
         a.summary === b.summary &&
@@ -550,11 +570,13 @@ function FoldedInjectedCard({
   icon: Icon,
   title,
   body,
+  children,
 }: {
   enso: string;
   icon: typeof Bot;
   title: string;
   body: string;
+  children?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -569,18 +591,47 @@ function FoldedInjectedCard({
         <span className="min-w-0 flex-1 truncate">{title}</span>
       </button>
       {open && body && <p className="mt-1.5 whitespace-pre-wrap text-foreground">{body}</p>}
+      {children}
     </div>
   );
+}
+
+/**
+ * 这条时间线属于哪个秘书：按正在展示的会话所在的秘书隐藏项目找。
+ * 认不出（非秘书会话、清单未到且不是当前秘书）返回 undefined，由调用方回退当前秘书。
+ */
+function useTimelineSecretaryId(): string | undefined {
+  const host = useChatHost();
+  const projectId = useSessionsStore((state) =>
+    host ? undefined : displayedConversation(state)?.projectId
+  );
+  return useSecretaryStore((state) => {
+    if (!projectId) return undefined;
+    const listed = state.secretaries.find((entry) => entry.projectId === projectId)?.id;
+    if (listed) return listed;
+    return state.secretary.projectId === projectId
+      ? (state.secretary.secretaryId ?? undefined)
+      : undefined;
+  });
+}
+
+/** 日报 / 巡检卡下的处置清单：读写都落到这条时间线自己的秘书，而不是当前聚焦的秘书 */
+function TimelineTriageSummary({ batchId, at }: { batchId?: string; at?: number }) {
+  const secretaryId = useTimelineSecretaryId();
+  return <SecretaryTodoTriageSummary batchId={batchId} at={at} secretaryId={secretaryId} />;
 }
 
 function InjectedSegments({
   segments,
   searchQuery,
   activeNth,
+  at,
 }: {
   segments: InjectedSegment[];
   searchQuery: string;
   activeNth: number;
+  /** 这条注入消息自己的时间；日报卡没有批次号时按它圈出当天的处置项 */
+  at?: number;
 }) {
   const { t } = useI18n();
   return (
@@ -603,6 +654,7 @@ function InjectedSegments({
         if (segment.kind === 'schedule') {
           const folds = scheduleFolds(segment.raw);
           const cards = folds.length > 0 ? folds : [{ summary: '', body: '' }];
+          const todoResult = scheduleTodoResultKind(segment.raw);
           return (
             <Fragment key={key}>
               {cards.map((fold, foldIndex) => (
@@ -615,6 +667,33 @@ function InjectedSegments({
                     fold.summary
                       ? t('Scheduled: {{summary}}', { summary: fold.summary })
                       : t('Scheduled')
+                  }
+                  body={fold.body}
+                >
+                  {foldIndex === 0 && todoResult && (
+                    <TimelineTriageSummary
+                      batchId={todoResult.kind === 'todo-sweep' ? todoResult.batchId : undefined}
+                      at={at}
+                    />
+                  )}
+                </FoldedInjectedCard>
+              ))}
+            </Fragment>
+          );
+        }
+        if (segment.kind === 'todo') {
+          const folds = todoFolds(segment.raw);
+          const cards = folds.length > 0 ? folds : [{ summary: '', body: '' }];
+          return (
+            <Fragment key={key}>
+              {cards.map((fold, foldIndex) => (
+                <FoldedInjectedCard
+                  // biome-ignore lint/suspicious/noArrayIndexKey: 同一条注入消息里的待办事件顺序即身份
+                  key={foldIndex}
+                  enso="secretary-todo-card"
+                  icon={Zap}
+                  title={
+                    fold.summary ? t('To-do: {{summary}}', { summary: fold.summary }) : t('To-do')
                   }
                   body={fold.body}
                 />
@@ -1199,6 +1278,7 @@ function UserText({
   thumbnails = 0,
   align = 'end',
   hostTaskWrapUp = false,
+  at,
 }: {
   text: string;
   searchQuery?: string;
@@ -1208,6 +1288,8 @@ function UserText({
   align?: 'start' | 'end';
   /** 正文前的收尾清单由宿主搭上（时间线按收尾提醒条目判定）；用户自己贴的照常显示 */
   hostTaskWrapUp?: boolean;
+  /** 这条消息的时间：秘书注入块（日报卡）按它对齐当天的处置结果 */
+  at?: number;
 }) {
   const { t } = useI18n();
   const host = useChatHost();
@@ -1393,7 +1475,12 @@ function UserText({
   const injectedBlocks = splitInjectedBlocks(text);
   if (injectedBlocks) {
     return (
-      <InjectedSegments segments={injectedBlocks} searchQuery={searchQuery} activeNth={activeNth} />
+      <InjectedSegments
+        segments={injectedBlocks}
+        searchQuery={searchQuery}
+        activeNth={activeNth}
+        at={at}
+      />
     );
   }
   const updates = parseSecretaryUpdates(text);
@@ -1516,6 +1603,7 @@ export function ReplyHeader({
 export const TimelineRow = memo(function TimelineRow({
   item,
   secretarySession = false,
+  conversationId,
   onToggleGroup,
   onToggleTurn,
 }: TimelineRowProps) {
@@ -1549,6 +1637,7 @@ export const TimelineRow = memo(function TimelineRow({
               thumbnails={item.images.length}
               align={fromMain ? 'start' : 'end'}
               hostTaskWrapUp={item.hostTaskWrapUp === true}
+              at={item.timestamp}
             />
           )}
           {isCollapsed ? (
@@ -1598,7 +1687,11 @@ export const TimelineRow = memo(function TimelineRow({
       const body = (
         <>
           <PluginToolCardSlot name={item.name} output={item.output} state={item.state} />
-          {card ? <ToolCallCards item={item} framed={secretaryChat} /> : <ToolRow item={item} />}
+          {card ? (
+            <ToolCallCards item={item} framed={secretaryChat} conversationId={conversationId} />
+          ) : (
+            <ToolRow item={item} conversationId={conversationId} />
+          )}
           {proposalIds.map((id) => (
             <SecretaryProposalRow key={id} proposalId={id} />
           ))}
@@ -2557,20 +2650,6 @@ export function thinkingCollapseScrollDelta(
   return 0;
 }
 
-function findScrollContainer(element: HTMLElement): HTMLElement | null {
-  let current = element.parentElement;
-  while (current) {
-    if (current.hasAttribute('data-virtuoso-scroller')) return current;
-    const overflowY =
-      typeof window.getComputedStyle === 'function'
-        ? window.getComputedStyle(current).overflowY
-        : current.style.overflowY;
-    if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') return current;
-    current = current.parentElement;
-  }
-  return null;
-}
-
 /** 收起后行头若已滚出视口，把它拉回视口内；scroller 缺省时向上查找滚动容器 */
 export function restoreRowIntoView(
   row: HTMLElement,
@@ -2603,23 +2682,33 @@ function ThinkingRow({
 }) {
   const { t } = useI18n();
   const expandLiveReasoning = useSettingsStore((s) => s.expandLiveReasoning);
-  const [userToggled, setUserToggled] = useState<boolean | null>(null);
+  const { epoch, collapseAll } = useThinkingCollapse();
+  const [toggle, setToggle] = useState<ThinkingToggle>(() => ({ toggled: null, epoch }));
+  const userToggled = thinkingToggleAtEpoch(toggle, epoch);
   const expanded = thinkingRowExpanded(userToggled, streaming, expandLiveReasoning);
   const rowRef = useRef<HTMLDivElement>(null);
-  const restoreScrollRef = useRef(false);
+  const anchorRef = useRef<ThinkingCollapseAnchor | null>(null);
 
+  /** 折叠后按点击前的锚点把滚动位置一次放到位；只由被点的那一行负责整条时间线的补偿 */
   useLayoutEffect(() => {
-    if (expanded || !restoreScrollRef.current) return;
-    restoreScrollRef.current = false;
-    if (rowRef.current) restoreRowIntoView(rowRef.current);
+    const anchor = anchorRef.current;
+    if (expanded || !anchor) return;
+    anchorRef.current = null;
+    const head = rowRef.current?.querySelector('button');
+    if (head) settleThinkingCollapseAnchor(anchor, head);
   }, [expanded]);
+
+  const collapse = () => {
+    anchorRef.current = rowRef.current ? captureThinkingCollapseAnchor(rowRef.current) : null;
+    setToggle({ toggled: false, epoch });
+  };
 
   return (
     <div ref={rowRef} data-enso="thinking" data-live={streaming || undefined}>
       <button
         type="button"
         data-quote-skip=""
-        onClick={() => setUserToggled(!expanded)}
+        onClick={() => setToggle({ toggled: !expanded, epoch })}
         className={cn(
           'flex min-h-6 select-none items-center gap-2 text-[13px] transition-colors hover:text-foreground',
           SUBTLE_TEXT
@@ -2640,51 +2729,81 @@ function ThinkingRow({
       </button>
       {expanded && <PluginThinkingBody text={text} streaming={streaming} itemKey={itemKey} />}
       {expanded && !streaming && (
-        <button
-          type="button"
-          data-enso="thinking-collapse"
-          data-quote-skip=""
-          onClick={() => {
-            restoreScrollRef.current = true;
-            setUserToggled(false);
-          }}
-          className={cn(
-            'mt-1 ml-[31px] flex min-h-6 select-none items-center gap-1 text-[12px] transition-colors hover:text-foreground',
-            SUBTLE_TEXT
-          )}
-        >
-          <ChevronUp className="h-3 w-3" />
-          <span>{t('Collapse thinking')}</span>
-        </button>
+        <div className="mt-1 ml-[31px] flex items-center gap-3">
+          <button
+            type="button"
+            data-enso="thinking-collapse"
+            data-quote-skip=""
+            onClick={collapse}
+            className={cn(
+              'flex min-h-6 select-none items-center gap-1 text-[12px] transition-colors hover:text-foreground',
+              SUBTLE_TEXT
+            )}
+          >
+            <ChevronUp className="h-3 w-3" />
+            <span>{t('Collapse thinking')}</span>
+          </button>
+          <button
+            type="button"
+            data-enso="thinking-collapse-all"
+            data-quote-skip=""
+            onClick={() => {
+              collapse();
+              collapseAll();
+            }}
+            className={cn(
+              'flex min-h-6 select-none items-center gap-1 text-[12px] transition-colors hover:text-foreground',
+              SUBTLE_TEXT
+            )}
+          >
+            <ChevronsUp className="h-3 w-3" />
+            <span>{t('Collapse all thinking')}</span>
+          </button>
+        </div>
       )}
     </div>
   );
 }
 
-/** 后台任务完成事件：分隔线嵌字；点击展开详情与完整日志 */
-function TaskNoteRow({ item }: { item: Extract<TimelineItem, { kind: 'task-note' }> }) {
+/** 后台任务完成事件：分隔线嵌字；点击展开摘要与尾部预览，或一键在侧栏打开完整分页日志 */
+function TaskNoteRow({
+  item,
+  conversationId,
+}: {
+  item: Extract<TimelineItem, { kind: 'task-note' }>;
+  conversationId?: string;
+}) {
   const { t } = useI18n();
+  const fallbackConversationId = useSessionsStore((state) => displayedConversation(state)?.id);
+  const resolvedConversationId = conversationId ?? fallbackConversationId;
   const [expanded, setExpanded] = useState(false);
-  /** undefined=未读, null=文件不存在, string=内容。占位文案在渲染时 t()，切语言才会更新 */
+  /** undefined=未读, null=文件不存在, string=尾部预览内容 */
   const [log, setLog] = useState<string | null | undefined>(undefined);
+  const [hasMoreBefore, setHasMoreBefore] = useState(false);
   const match = /^Background task (\S+) finished \((.+?), ran (.+?)\)/.exec(item.summary);
   const text = match ? `${match[1]} · ${match[2]} · ${match[3]}` : item.summary;
-  const logPath =
-    /(?:read ((?:\/|[A-Za-z]:[\\/]).+?\.log) for the complete log|Full log: ((?:\/|[A-Za-z]:[\\/])\S+?\.log))/
-      .exec(item.detail)
-      ?.slice(1)
-      .find(Boolean) ?? null;
+  const taskId = extractTaskIdFromLogText(item.detail) ?? (match?.[1] || null);
+  const commandMatch = /^Command:\s*(.+)$/m.exec(item.detail);
+  const logTitle = commandMatch?.[1]?.trim() || taskId || undefined;
 
   useEffect(() => {
-    if (!expanded || !logPath || log !== undefined) return;
-    void window.electronAPI.files
-      .read(logPath)
-      .then((content) => {
-        setLog(typeof content === 'string' ? content : null);
+    if (!expanded || !taskId || log !== undefined) return;
+    const reader = window.electronAPI?.agent?.readTaskLog;
+    if (!reader) {
+      setLog(null);
+      return;
+    }
+    void reader({ taskId, mode: 'tail', maxBytes: 32 * 1024 })
+      .then((result) => {
+        if (!result.ok) {
+          setLog(null);
+          return;
+        }
+        setHasMoreBefore(result.hasMoreBefore);
+        setLog(result.text);
       })
-      // 同 EditDiff：读失败也要落地成明确状态，否则一直是「加载中」
       .catch(() => setLog(null));
-  }, [expanded, logPath, log]);
+  }, [expanded, taskId, log]);
 
   return (
     <div>
@@ -2704,14 +2823,38 @@ function TaskNoteRow({ item }: { item: Extract<TimelineItem, { kind: 'task-note'
       </button>
       {expanded && (
         <div className="mt-1.5 rounded-lg border border-border/60 bg-muted/20">
-          <pre className="border-b border-border/60 px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-muted-foreground">
-            {item.detail}
-          </pre>
+          <div className="flex items-start gap-2 border-b border-border/60 px-3 py-2">
+            <pre className="min-w-0 flex-1 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-muted-foreground">
+              {item.detail}
+            </pre>
+            {taskId && resolvedConversationId && (
+              <button
+                type="button"
+                data-enso="task-note-open-log"
+                onClick={() =>
+                  openSidePanelTaskLog({
+                    conversationId: resolvedConversationId,
+                    taskId,
+                    title: logTitle,
+                  })
+                }
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/70 bg-background px-2 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-muted"
+              >
+                <FileText className="h-3 w-3" />
+                {t('Open full log')}
+              </button>
+            )}
+          </div>
+          {hasMoreBefore && (
+            <div className="border-b border-border/40 bg-muted/30 px-3 py-1 text-[11px] text-muted-foreground">
+              {t('Showing tail preview — open full log to browse and search the entire output.')}
+            </div>
+          )}
           <pre className="max-h-64 overflow-auto px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">
-            {logPath
+            {taskId
               ? log === undefined
                 ? t('Loading…')
-                : stripAnsi(log ?? t('(log unavailable)'))
+                : formatTerminalOutput(log ?? t('(log unavailable)'))
               : t('(no log available)')}
           </pre>
         </div>
@@ -3122,7 +3265,13 @@ export function ReadImagePreview({ path, fallback }: { path: string; fallback: R
 }
 
 /** 单行工具摘要：状态点/图标 + 工具名 + 参数摘要；edit 展开为 diff,write 展开为写入内容,其余为输出 */
-function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
+function ToolRow({
+  item,
+  conversationId,
+}: {
+  item: Extract<TimelineItem, { kind: 'tool' }>;
+  conversationId?: string;
+}) {
   const { t } = useI18n();
   const host = useChatHost();
   const compactReadOnly = useSettingsStore((s) => s.compactReadOnlyTools);
@@ -3135,8 +3284,11 @@ function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
   // 消息类工具展开显示发出的正文（投递回执已在 timeline 剥掉）；出错时只显示错误输出
   const sentMessage = item.state === 'error' ? null : item.sentMessage;
   const hasImage = Boolean(item.imagePath) && item.state !== 'error';
-  // image_view 成功看到的图默认摆在时间线上，和 edit 的 diff 一样点行头收起
-  const showsViewedImage = item.name === 'image_view' && item.state === 'ok' && Boolean(item.image);
+  // 工具结果里的图（image_view、MCP 截图等）成功后默认摆在时间线上，和 edit 的 diff 一样点行头收起
+  const showsViewedImage = item.state === 'ok' && Boolean(item.image);
+  const showsImage = hasImage || showsViewedImage;
+  // 收起选择记在 store：窗口失焦/聚焦重建时间线、renderer 重载后这一行不会自己弹开
+  const imageRow = useRowCollapseMemory(conversationId, item.toolCallId ?? item.key);
   const labelKey = TOOL_LABEL_KEYS[item.name];
   const mcp = parseMcpToolName(item.name);
   // 空清单是「清空」而不是产物：不画 0/0 卡片，收成一行
@@ -3156,13 +3308,13 @@ function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
   const hasBody = !todoCleared && Boolean(item.output || item.source || sentMessage || item.ask);
   // 子代理等待行：运行中可展开看在等的子代理各自在干什么
   const waitProgress = item.state === 'running' && item.waiting === 'subagent' && !host;
-  const expandable = hasDiff || hasWrite || hasFileChanges || hasBody || waitProgress || hasImage;
+  const expandable = hasDiff || hasWrite || hasFileChanges || hasBody || waitProgress || showsImage;
   // edit 的 diff 与 write 的内容只在本轮直播（running）且开启 expandLiveEdits 时默认展开；
   // 历史会话挂载时全部折叠——否则切会话时视口内成排 FileDiff 同步解析+高亮，
   // 主线程阻塞几秒白屏
   const autoExpand =
     expandLiveEdits && (hasDiff || hasWrite || hasImage) && item.state === 'running';
-  const [expanded, setExpanded] = useState(autoExpand || showsViewedImage);
+  const [expanded, setExpanded] = useState((autoExpand || showsViewedImage) && !imageRow.collapsed);
   const [userOpened, setUserOpened] = useState(false);
   const rowRef = useRef<HTMLDivElement>(null);
   const hold = useToolHold();
@@ -3213,8 +3365,9 @@ function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
   }, [autoExpand, expandLiveEdits, hasFileChanges, item]);
   // 只在图到达时展开一次：用户收起后，同一行重新投影不会再弹开
   useEffect(() => {
-    if (showsViewedImage) setExpanded(true);
-  }, [showsViewedImage]);
+    if (imageRow.collapsed) setExpanded(false);
+    else if (showsViewedImage) setExpanded(true);
+  }, [showsViewedImage, imageRow.collapsed]);
 
   if (item.todos && item.todos.length > 0) return <TodoRow todos={item.todos} />;
   if (item.name.startsWith('goal_')) return <GoalSignalRow item={item} />;
@@ -3236,6 +3389,8 @@ function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
             setExpanded(next);
             setUserOpened(next);
             hold.report(item.key, next);
+            // 默认展开的行要记住用户收起过；重新点开就把记录清掉
+            if (showsViewedImage) imageRow.remember(!next);
           }}
           className={cn(
             'group/step flex min-h-6 min-w-0 flex-1 items-center gap-2 text-left text-[13px]',
@@ -3408,8 +3563,13 @@ function ToolRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
               </Suspense>
             </ToolContentScroller>
           )}
-          {!hasDiff && !hasWrite && !hasFileChanges && (hasBody || hasImage) && (
+          {!hasDiff && !hasWrite && !hasFileChanges && (hasBody || showsImage) && (
             <ToolContentScroller follow={item.state === 'running'}>
+              {showsViewedImage && item.name !== 'image_view' && (
+                <div className="px-3 py-2">
+                  <ToolImagePreview image={item.image} alt={item.summary} />
+                </div>
+              )}
               {isSandboxTool(item.name) ? (
                 <SandboxOutput source={item.source} output={item.output} view={sandbox} />
               ) : item.name === 'bash' || item.name === 'powershell' ? (

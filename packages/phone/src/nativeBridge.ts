@@ -61,6 +61,8 @@ export interface EnsoNativeBridge {
   readonly liveActivity?: boolean;
   /** 把会话聚合快照同步给原生 App Group（小组件）与 ActivityKit（灵动岛） */
   updateWidgetState?(snapshot: NativeWidgetSnapshot): void;
+  /** 把小组件用的秘书头像图片字节落盘到原生 App Group 容器 */
+  saveWidgetAvatar?(fileName: string, base64: string): void;
   /** 回传 /desk/* 资源给原生 LocalDeskProxyServer */
   replyDeskAsset?(reqId: string, status: number, mime: string, bodyBase64: string): void;
   /** 是否具备原生画中画（AVPictureInPictureController）实时对话浮窗 */
@@ -150,7 +152,22 @@ export interface NativeWidgetSessionItem {
   status: string;
   pendingCount: number;
   unread: boolean;
+  /** 由秘书派出、接管或属于秘书自身的会话：展示该秘书的小头像 */
+  secretaryName?: string | null;
+  secretaryAvatarColor?: string | null;
+  secretaryAvatarFile?: string | null;
+  secretaryTakenOver?: boolean;
   updatedAt: number;
+}
+
+export interface NativeWidgetSecretaryItem {
+  id: string;
+  name: string;
+  avatarColor: string;
+  avatarFile?: string | null;
+  needsYou: number;
+  running: number;
+  unread: boolean;
 }
 
 export interface NativeWidgetSnapshot {
@@ -168,6 +185,8 @@ export interface NativeWidgetSnapshot {
   activeDetail: string | null;
   startedAt: number | null;
   sessions: NativeWidgetSessionItem[];
+  /** Desk 模式下按侧栏顺序同步的前 4 个秘书；未收到清单前省略以保留原生上次持久化结果 */
+  secretaries?: NativeWidgetSecretaryItem[];
   updatedAt: number;
 }
 
@@ -288,6 +307,19 @@ export function pushNativeWidgetState(snapshot: NativeWidgetSnapshot): void {
   if (!bridge?.updateWidgetState) return;
   try {
     bridge.updateWidgetState(snapshot);
+  } catch {}
+}
+
+export function hasNativeWidgetAvatarSync(): boolean {
+  const bridge = getNativeBridge();
+  return typeof bridge?.saveWidgetAvatar === 'function';
+}
+
+export function pushNativeWidgetAvatar(fileName: string, bytes: Uint8Array): void {
+  const bridge = getNativeBridge();
+  if (!bridge?.saveWidgetAvatar || !fileName || bytes.byteLength === 0) return;
+  try {
+    bridge.saveWidgetAvatar(fileName, bytesToBase64(bytes));
   } catch {}
 }
 

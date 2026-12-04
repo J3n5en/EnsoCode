@@ -43,7 +43,12 @@ describe('AgentType registry and legacy Enso read compatibility', () => {
     const typeKeys = snapshot.candidates.map((candidate) => candidate.typeKey);
     expect(typeKeys).not.toContain(LEGACY_ENSO_TYPE_KEY);
     expect(typeKeys).toEqual(
-      expect.arrayContaining(['builtin:scout', 'builtin:reviewer', 'builtin:worker'])
+      expect.arrayContaining([
+        'builtin:scout',
+        'builtin:reviewer',
+        'builtin:worker',
+        'builtin:browser',
+      ])
     );
     expect(parseAgentTypeRegistrySnapshot(snapshot)).toEqual(snapshot);
 
@@ -97,6 +102,7 @@ describe('AgentType registry and legacy Enso read compatibility', () => {
     expect(snapshot.candidates.map((candidate) => candidate.typeKey)).toEqual([
       'builtin:reviewer',
       'builtin:tester',
+      'builtin:browser',
       `custom:${CUSTOM_ID}`,
     ]);
     expect(parseAgentTypeRegistrySnapshot(snapshot)).toEqual(snapshot);

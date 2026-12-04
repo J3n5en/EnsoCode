@@ -110,6 +110,9 @@ function harness(
         log.push('removeWorktree');
         state.removedWorktrees.push(record);
       },
+      deleteUntouchedBranch: async () => {
+        log.push('deleteUntouchedBranch');
+      },
       writeRow: (row) => {
         log.push('writeRow');
         rows.set(String(row.id), row);
@@ -320,6 +323,20 @@ describe('createSessionFromMain', () => {
     h.spawnResult = { ok: false, error: 'x' };
     await createSessionFromMain(h.ports, REQUEST);
     expect(h.log).not.toContain('release');
+  });
+
+  it('回滚清不掉 worktree 或分支：照样交回原始启动错误，行与会话照删', async () => {
+    for (const failing of ['removeWorktree', 'deleteUntouchedBranch'] as const) {
+      const h = harness();
+      h.spawnResult = { ok: false, error: 'spawn boom' };
+      h.ports[failing] = async () => {
+        throw new Error('git busy');
+      };
+      const result = await createSessionFromMain(h.ports, { ...REQUEST, worktree: true });
+      expect(result).toEqual({ ok: false, error: 'spawn boom' });
+      expect(h.removedRows).toEqual(['conv-1']);
+      expect(h.removedConversations).toEqual(['conv-1']);
+    }
   });
 
   it('只接受 active 的本地项目', async () => {

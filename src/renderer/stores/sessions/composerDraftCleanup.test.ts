@@ -103,7 +103,10 @@ describe('删除会话清理输入框草稿', () => {
     expect(sessions.useSessionsStore.getState().conversations.a).toBeUndefined();
     expect(composerDrafts.get('a')).toBeUndefined();
     expect(composerDrafts.get('cw')).toBeUndefined();
-    expect([...local.keys()]).toEqual(['enso-composer-draft:b']);
+    // 只管草稿键：localStorage 里还有其它功能的键（如轮次折叠态），不影响这条结论
+    expect([...local.keys()].filter((key) => key.startsWith('enso-composer-draft:'))).toEqual([
+      'enso-composer-draft:b',
+    ]);
     expect(composerDrafts.get('b')?.segments).toEqual([{ type: 'text', text: 'b 的草稿' }]);
   });
 

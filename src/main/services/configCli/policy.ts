@@ -1,3 +1,4 @@
+import { isBuiltinSkillId } from '@shared/builtinSkills';
 import { isStoredComposerToolbar } from '@shared/composerToolbar';
 import { parseContinuousMemoryTrigger } from '@shared/continuousMemoryTrigger';
 import { MEMORY_DISTILL_WINDOW_MINUTES } from '@shared/memory/distillWindow';
@@ -11,6 +12,7 @@ import {
 import { redactProxyUrlCredentials } from '@shared/providers/providerProxy';
 import { isValidProxyUrl, PROXY_MODES } from '@shared/proxy';
 import { isRecentModelList, MAX_RECENT_MODELS } from '@shared/recentModels';
+import { THINKING_LEVELS } from '@shared/types/agentConstants';
 
 /**
  * 本机配置 CLI 的键策略：键 = `<state 字段>[.<子键>…]`，数组段按元素 id（或下标）定位。
@@ -307,6 +309,22 @@ function validateField(field: string, value: unknown): string | null {
     return `recentModels must be at most ${MAX_RECENT_MODELS} unique { providerId, modelId } entries`;
   if (field === 'memoryDeepDreamEnabled' && typeof value !== 'boolean')
     return 'memoryDeepDreamEnabled must be a boolean';
+  if (field === 'toolBatchLabelEnabled' && typeof value !== 'boolean')
+    return 'toolBatchLabelEnabled must be a boolean';
+  if (
+    field === 'memoryDistillReasoning' &&
+    value !== null &&
+    value !== 'off' &&
+    !(THINKING_LEVELS as readonly unknown[]).includes(value)
+  )
+    return `memoryDistillReasoning must be null, "off", or one of ${THINKING_LEVELS.join(', ')}`;
+  if (
+    field === 'disabledBuiltinSkills' &&
+    (!Array.isArray(value) ||
+      new Set(value).size !== value.length ||
+      value.some((item) => !isBuiltinSkillId(item)))
+  )
+    return 'disabledBuiltinSkills must be an array of unique built-in skill ids';
   if (
     field === 'memoryDistillWindowMinutes' &&
     !(MEMORY_DISTILL_WINDOW_MINUTES as readonly unknown[]).includes(value)
@@ -423,7 +441,9 @@ export function planSet(
     };
   if (current.found && current.value != null) {
     const expected = jsonType(current.value);
-    const nullable = expected === 'object' && value === null;
+    const nullable =
+      (expected === 'object' || (segs.length === 1 && field === 'memoryDistillReasoning')) &&
+      value === null;
     if (!nullable && jsonType(value) !== expected)
       return {
         ok: false,

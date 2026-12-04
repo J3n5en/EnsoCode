@@ -17,6 +17,7 @@ import { IPC_CHANNELS } from '@shared/types/ipc';
 import type { SecretarySkillView, SecretaryState, SecretarySummary } from '@shared/types/secretary';
 import { resumesAfterQuit } from '../services/agentHost';
 import { backgroundTaskStates } from '../services/backgroundTaskTracker';
+import { visibleBuiltinSkillEntries } from '../services/builtinSkills';
 import { coldResumedSessionIds, onColdResumeFailed } from '../services/coldRestart';
 import { getDemandThreadStore } from '../services/demandThreads';
 import { notifyDesktop } from '../services/desktopHooks';
@@ -59,6 +60,7 @@ import {
   setProposalAcceptedListener,
   setSecretaryForgetListener,
   setSecretaryStateListener,
+  setTodoHostHooks,
   startPendingDispatches,
   stopLeftoverTasks,
   untrack,
@@ -74,6 +76,7 @@ import {
   secretaryContextGenerationsEnabled,
   secretaryEnabled,
 } from '../services/secretary/enabled';
+import { runGhOps } from '../services/secretary/githubOps';
 import { verifyDispatchedGoalResult } from '../services/secretary/goalResultVerify';
 import {
   ensureHomeConversation,
@@ -111,6 +114,7 @@ import {
   parseMarkResultRequest,
   parseQueuedStartRequest,
   parseReferenceRequest,
+  parseReorderRequest,
   parseResolveProposalRequest,
   parseTodoMutateRequest,
   referenceConversations,
@@ -210,6 +214,7 @@ function conversationPorts(): Omit<SessionFactoryPorts, 'defaults'> {
       return created.value;
     },
     removeWorktree: (record) => removeRegisteredWorktree(record.conversationId, record),
+    deleteUntouchedBranch: (record) => deleteUntouchedSessionBranch(record),
     writeRow: (row) => {
       const id = String(row.id);
       patchConversationsState((state) => {
@@ -263,7 +268,7 @@ function queuedSessionPorts(): QueuedSessionPorts {
     // 取消排队：没跑过的会话，分支还停在基线上就一起删掉，同名分支能马上重新派发
     removeWorktree: async (record) => {
       await conversations.removeWorktree(record);
-      await deleteUntouchedSessionBranch(record);
+      await conversations.deleteUntouchedBranch(record);
     },
     removeRow: conversations.removeRow,
     removeConversation: conversations.removeConversation,
@@ -509,6 +514,7 @@ function hostPortsFor(
       });
     },
     viewed: (conversationId) => viewedConversation() === conversationId,
+    gh: runGhOps,
     newId: () => randomUUID(),
     audit: (entry) => appendAudit(ctx.dir, entry),
     recordDaily: (entry) => appendDailyRecord(ctx.dir, entry),
@@ -760,23 +766,32 @@ function broadcastState(): void {
   for (const ctx of secretaryContexts()) statePublisherFor(ctx)();
 }
 
-/** 设置里的全局 skill：坏条目跳过，路径只认这里给出的 */
+/** 设置里的全局 skill（含未被同名覆盖的内置 skill）：坏条目跳过，路径只认这里给出的 */
 function globalSkillEntries(): { id: string; name: string; description: string; path: string }[] {
   const raw = readSettingsState()?.skills;
-  if (!Array.isArray(raw)) return [];
   const entries: { id: string; name: string; description: string; path: string }[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const record = item as Record<string, unknown>;
-    const id = typeof record.id === 'string' ? record.id : '';
-    const name = typeof record.name === 'string' ? record.name : '';
-    const skillPath = typeof record.path === 'string' ? record.path : '';
-    if (!id || !name || !skillPath) continue;
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const record = item as Record<string, unknown>;
+      const id = typeof record.id === 'string' ? record.id : '';
+      const name = typeof record.name === 'string' ? record.name : '';
+      const skillPath = typeof record.path === 'string' ? record.path : '';
+      if (!id || !name || !skillPath) continue;
+      entries.push({
+        id,
+        name,
+        description: typeof record.description === 'string' ? record.description : '',
+        path: skillPath,
+      });
+    }
+  }
+  for (const builtin of visibleBuiltinSkillEntries(entries.map((entry) => entry.name))) {
     entries.push({
-      id,
-      name,
-      description: typeof record.description === 'string' ? record.description : '',
-      path: skillPath,
+      id: builtin.id,
+      name: builtin.name,
+      description: builtin.description,
+      path: builtin.path,
     });
   }
   return entries;
@@ -936,6 +951,22 @@ export function registerSecretaryHandlers(): void {
   setProposalAcceptedListener(() => {
     for (const instance of hosts.values()) instance.flushNow();
   });
+  setTodoHostHooks({
+    onWaitingOn: (secretaryId, todo) => {
+      hosts.get(secretaryId)?.notifyTodoWaitingOn(todo);
+    },
+    onAnswered: (secretaryId, todo, answer) => {
+      contacts?.service(secretaryId)?.onTodoAnswered?.(todo.id, answer);
+      hosts.get(secretaryId)?.flushNow();
+    },
+    sweepNow: async (secretaryId) => {
+      const instance = hosts.get(secretaryId);
+      if (!instance) return { ok: false, error: 'secretary-not-running' };
+      const res = instance.triggerSweepNow();
+      return { ok: true, triggered: res.triggered, count: res.count };
+    },
+    triggerErrors: (secretaryId) => hosts.get(secretaryId)?.todoTriggerErrors() ?? {},
+  });
   contacts = createSecretaryContacts({
     delivery: (ctx) => hostPortsFor(ctx),
     publish: broadcastState,
@@ -979,8 +1010,12 @@ export function registerSecretaryHandlers(): void {
     driver?.observe(event);
     for (const instance of hosts.values()) instance.onAgentEvent(event, changes);
     contacts?.observeAgentEvent(event);
-    // 改了名字或人设的会话等本轮跑完再释放，免得打断正在跑的一轮
-    if (event.type === 'turn-completed' || event.type === 'turn-failed') {
+    // 改了名字或人设的会话等本轮跑完再释放，免得打断正在跑的一轮；压缩结束也补判一次
+    if (
+      event.type === 'turn-completed' ||
+      event.type === 'turn-failed' ||
+      (event.type === 'compaction' && event.state === 'end')
+    ) {
       const sessionId = 'identity' in event && event.identity ? event.identity.sessionId : null;
       const ctx = sessionId ? secretaryContext(secretaryIdOfConversation(sessionId) ?? '') : null;
       if (sessionId && ctx) void secretaryProfileFor(ctx).onTurnEnded(sessionId);
@@ -1027,6 +1062,23 @@ export function registerSecretaryHandlers(): void {
     notifySecretariesChanged();
     broadcastState();
     return { ok: true, secretaryId: ctx.id, projectId: ctx.projectId };
+  });
+
+  ipcMain.handle(IPC_CHANNELS.SECRETARY_REORDER, async (event, request: unknown) => {
+    if (!isProfileEditor(event.sender.id)) return { ok: false, error: 'invalid sender' };
+    if (!secretaryEnabled()) return { ok: false, error: 'disabled' };
+    const registered = secretaryRegistry()
+      .list()
+      .map((entry) => entry.id);
+    const ids = parseReorderRequest(request, registered);
+    if (!ids) return { ok: false, error: 'invalid request' };
+    try {
+      secretaryRegistry().reorder(ids);
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+    broadcastState();
+    return { ok: true, list: secretarySummaries() };
   });
 
   ipcMain.handle(IPC_CHANNELS.SECRETARY_DELETE_PREVIEW, async (event, secretaryId: unknown) => {

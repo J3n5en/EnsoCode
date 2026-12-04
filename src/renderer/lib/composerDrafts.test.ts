@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { MentionSegment } from '@/components/chat/mentionComposer';
-import { type ComposerDraft, createComposerDrafts, type DraftStorage } from './composerDrafts';
+import {
+  type ComposerDraft,
+  composerDraftLostOnRestart,
+  createComposerDrafts,
+  type DraftStorage,
+} from './composerDrafts';
 
 function memoryStorage(): DraftStorage & { data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -236,5 +241,33 @@ describe('composerDrafts 输入框草稿持久化', () => {
     const missing = createComposerDrafts({ storage: () => undefined });
     expect(() => missing.set('a', text('a'))).not.toThrow();
     expect(missing.get('a')).toBeDefined();
+  });
+});
+
+describe('composerDraftLostOnRestart 重启后会丢的草稿', () => {
+  const image = { data: 'aGk=', mimeType: 'image/png' };
+
+  it('落盘会话的文本、斜杠命令重载后原样还原，不算会丢', () => {
+    const storage = memoryStorage();
+    const draft = { ...text('写到一半'), slashes: ['/plan'] };
+    reload(storage).set('c1', draft);
+    expect(reload(storage).get('c1')).toEqual(draft);
+    expect(composerDraftLostOnRestart(draft, true)).toBe(false);
+  });
+
+  it('图片不落盘、不落盘会话的草稿只在内存，重载后没了，算会丢', () => {
+    const storage = memoryStorage();
+    const withImage = { ...text('看图'), images: [image] };
+    reload(storage).set('c1', withImage);
+    expect(reload(storage).get('c1')?.images).toEqual([]);
+    expect(composerDraftLostOnRestart(withImage, true)).toBe(true);
+
+    reload(storage).set('side', text('旁路'), false);
+    expect(reload(storage).get('side')).toBeUndefined();
+    expect(composerDraftLostOnRestart(text('旁路'), false)).toBe(true);
+  });
+
+  it('空草稿不算会丢', () => {
+    expect(composerDraftLostOnRestart(text('  '), false)).toBe(false);
   });
 });

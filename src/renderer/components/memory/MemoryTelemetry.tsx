@@ -1,4 +1,10 @@
-import type { MemoryV2Category, MemoryV2DiffRecord, MemoryV2Stats } from '@shared/memory/v2';
+import {
+  computeEffectiveMemoryWeight,
+  isLowAdoptionNoiseDoc,
+  type MemoryV2Category,
+  type MemoryV2DiffRecord,
+  type MemoryV2Stats,
+} from '@shared/memory/v2';
 import {
   Activity,
   ChevronDown,
@@ -14,6 +20,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { cn } from '@/lib/utils';
+import { MemoryDiffOperationsList } from './MemoryDiffOperationsList';
 import {
   aggregateTopKeywords,
   buildDailyPulse,
@@ -61,7 +68,11 @@ export function MemoryTelemetry({
   const [hoveredDay, setHoveredDay] = React.useState<number | null>(null);
   const [expandedDiffId, setExpandedDiffId] = React.useState<string | null>(diffs[0]?.id ?? null);
 
-  const totalUsage = React.useMemo(() => docs.reduce((sum, d) => sum + d.usageCount, 0), [docs]);
+  const totalReads = React.useMemo(() => docs.reduce((sum, d) => sum + d.usageCount, 0), [docs]);
+  const totalRetrievals = React.useMemo(
+    () => docs.reduce((sum, d) => sum + (d.appearances ?? 0), 0),
+    [docs]
+  );
 
   const stages: PipelineStage[] = React.useMemo(
     () => [
@@ -101,7 +112,7 @@ export function MemoryTelemetry({
       {
         id: 'store',
         step: '04',
-        title: 'Markdown + FTS5',
+        title: 'Markdown + BM25F',
         subtitle: '唯一权威源 · 毫秒检索',
         metric: `${stats?.totalDocs ?? docs.length} 篇 · ${formatCompactBytes(stats?.diskBytes ?? 0)}`,
         color: '#d97706',
@@ -114,14 +125,14 @@ export function MemoryTelemetry({
         step: '05',
         title: 'Frozen Snapshot',
         subtitle: '热前缀 · Cache 友好',
-        metric: `${totalUsage} 次引用`,
+        metric: `精读 ${totalReads} · 曝光 ${totalRetrievals}`,
         color: '#ea580c',
         detail:
-          '会话启动以 <2ms 读取 L0/L1 热前缀注入 System Prompt，会话期间保持冻结最大化命中 Prompt Cache；需要细节时由 Agent 按路径直读。',
+          '会话启动以 <2ms 读取 L0/L1 热前缀注入 System Prompt，会话期间保持冻结最大化命中 Prompt Cache；区分检索曝光与主动精读，识别高曝光低采纳噪声。',
         x: 820,
       },
     ],
-    [stats, docs.length, totalUsage]
+    [stats, docs.length, totalReads, totalRetrievals]
   );
 
   const activeStage = stages.find((s) => s.id === activeStageId) ?? stages[3];
@@ -174,15 +185,23 @@ export function MemoryTelemetry({
       ? `${linePath} L ${plotCoords[plotCoords.length - 1].x.toFixed(1)} ${(chartH - padY).toFixed(1)} L ${plotCoords[0].x.toFixed(1)} ${(chartH - padY).toFixed(1)} Z`
       : '';
 
-  // 高频记忆 Top 6 & 关键词云
+  // 高频记忆 Top 6（精读优先于检索曝光）& 关键词云
   const hotDocs = React.useMemo(
     () =>
       [...docs]
-        .sort((a, b) => b.usageCount - a.usageCount || (b.updatedAt > a.updatedAt ? 1 : -1))
+        .sort(
+          (a, b) =>
+            computeEffectiveMemoryWeight(b.usageCount, b.appearances) -
+              computeEffectiveMemoryWeight(a.usageCount, a.appearances) ||
+            (b.updatedAt > a.updatedAt ? 1 : -1)
+        )
         .slice(0, 6),
     [docs]
   );
-  const maxUsage = Math.max(1, ...hotDocs.map((d) => d.usageCount));
+  const maxWeight = Math.max(
+    1,
+    ...hotDocs.map((d) => computeEffectiveMemoryWeight(d.usageCount, d.appearances))
+  );
   const topKeywords = React.useMemo(() => aggregateTopKeywords(docs, 20), [docs]);
 
   return (
@@ -203,7 +222,7 @@ export function MemoryTelemetry({
           </div>
           <div className="inline-flex items-center gap-1.5 rounded-full bg-background px-2.5 py-1 text-[10.5px] font-mono text-teal-700 dark:text-teal-300 ring-1 ring-inset ring-border/75">
             <Zap className="h-3 w-3" />
-            <span>ZERO-EMBEDDING · FTS5 &lt;3ms</span>
+            <span>ZERO-EMBEDDING · BM25F</span>
           </div>
         </div>
 
@@ -538,7 +557,7 @@ export function MemoryTelemetry({
               <Flame className="h-3.5 w-3.5 text-amber-500" />
               核心记忆热度榜（点击直达编辑）
             </div>
-            <span className="text-[10px] text-muted-foreground">按 Agent 引用次数排序</span>
+            <span className="text-[10px] text-muted-foreground">按精读采纳权重排序</span>
           </div>
 
           {hotDocs.length === 0 ? (
@@ -547,7 +566,10 @@ export function MemoryTelemetry({
             <div className="space-y-2">
               {hotDocs.map((doc, idx) => {
                 const theme = CATEGORY_THEME[doc.category];
-                const pct = Math.max(8, Math.round((doc.usageCount / maxUsage) * 100));
+                const appearances = doc.appearances ?? 0;
+                const weight = computeEffectiveMemoryWeight(doc.usageCount, appearances);
+                const pct = Math.max(8, Math.round((weight / maxWeight) * 100));
+                const lowAdoption = isLowAdoptionNoiseDoc(doc);
                 return (
                   <button
                     key={doc.id}
@@ -564,9 +586,14 @@ export function MemoryTelemetry({
                         <span className="truncate font-medium text-foreground group-hover:text-teal-700 dark:group-hover:text-teal-300">
                           {doc.title}
                         </span>
+                        {lowAdoption && (
+                          <span className="shrink-0 rounded-full bg-amber-500/12 px-1.5 py-0.2 text-[9.5px] font-medium text-amber-700 dark:text-amber-300">
+                            高曝光未精读
+                          </span>
+                        )}
                       </div>
                       <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-                        {doc.usageCount} 次
+                        精读 {doc.usageCount} · 曝光 {appearances}
                       </span>
                     </div>
                     <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-muted/85">
@@ -575,7 +602,7 @@ export function MemoryTelemetry({
                           'h-full rounded-full transition-all duration-300',
                           theme.barClass
                         )}
-                        style={{ width: `${doc.usageCount === 0 ? 6 : pct}%` }}
+                        style={{ width: `${weight === 0 ? 6 : pct}%` }}
                       />
                     </div>
                   </button>
@@ -717,33 +744,12 @@ export function MemoryTelemetry({
                   </div>
 
                   {expanded && (
-                    <div className="mt-2 space-y-1 border-t border-border/50 pt-2">
-                      {diff.operations.map((op) => (
-                        <div
-                          key={`${diff.id}-${op.op}-${op.spaceId}-${op.relPath}`}
-                          className="flex flex-wrap items-center gap-2 text-[11px]"
-                        >
-                          <span
-                            className={cn(
-                              'rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold',
-                              op.op === 'add'
-                                ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                                : op.op === 'update'
-                                  ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
-                                  : 'bg-orange-500/12 text-orange-700 dark:text-orange-300'
-                            )}
-                          >
-                            {op.op === 'add' ? '+新增' : op.op === 'update' ? '~覆写' : '-遗忘'}
-                          </span>
-                          <code className="font-mono text-[10px] text-muted-foreground">
-                            {op.relPath}
-                          </code>
-                          <span className="font-medium text-foreground">{op.title}</span>
-                          {op.reason && (
-                            <span className="text-muted-foreground">— {op.reason}</span>
-                          )}
-                        </div>
-                      ))}
+                    <div className="mt-2">
+                      <MemoryDiffOperationsList
+                        diffId={diff.id}
+                        operations={diff.operations}
+                        labels={{ add: '+新增', update: '~覆写', delete: '-遗忘' }}
+                      />
                     </div>
                   )}
                 </div>

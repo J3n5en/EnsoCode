@@ -145,4 +145,35 @@ describe('proposalRemoteTier', () => {
       })
     ).toBe('remote');
   });
+
+  it('打开已有目录必须回桌面确认，新建和克隆可以在手机确认', () => {
+    expect(
+      proposalRemoteTier({
+        ...base,
+        kind: 'project',
+        draft: { action: 'open', path: '/tmp/app' },
+      })
+    ).toBe('desktop');
+    expect(
+      proposalRemoteTier({
+        ...base,
+        kind: 'project',
+        draft: { action: 'create', path: '/tmp/app', gitInit: true },
+      })
+    ).toBe('remote');
+    expect(
+      proposalRemoteTier({
+        ...base,
+        kind: 'project',
+        draft: { action: 'clone', path: '/tmp/app', url: 'https://example.com/app.git' },
+      })
+    ).toBe('remote');
+    expect(
+      proposalRemoteTier({
+        ...base,
+        kind: 'profile',
+        draft: { defaultProjectDir: '/tmp/projects' },
+      })
+    ).toBe('remote');
+  });
 });

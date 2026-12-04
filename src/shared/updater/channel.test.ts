@@ -7,6 +7,7 @@ import {
   manualInstallSpecForVersion,
   type UpdateChannel,
 } from './channel';
+import { classifyUpdateCheckError } from './checkError';
 
 // 直接跑 electron-updater 真实的 GitHub provider，只把 HTTP 换成内存里的 Release 列表
 const req = createRequire(import.meta.url);
@@ -38,13 +39,13 @@ function yml(version: string): string {
 }
 
 /** feed：releases.atom 顺序（新的在前）；latest：/releases/latest 指向的正式版 */
-async function resolve(
+function makeProvider(
   channel: UpdateChannel,
   currentVersion: string,
   feed: Release[],
-  latest: string
+  latest: string,
+  requested: string[]
 ) {
-  const requested: string[] = [];
   const executor = {
     request: async (options: { path: string }) => {
       const p = options.path;
@@ -70,6 +71,17 @@ async function resolve(
     updater,
     { executor, platform: 'darwin', isUseMultipleRangeRequest: false }
   );
+  return { provider, updater };
+}
+
+async function resolve(
+  channel: UpdateChannel,
+  currentVersion: string,
+  feed: Release[],
+  latest: string
+) {
+  const requested: string[] = [];
+  const { provider, updater } = makeProvider(channel, currentVersion, feed, latest, requested);
   const info = await provider.getLatestVersion();
   return {
     tag: info.tag as string,
@@ -77,6 +89,23 @@ async function resolve(
     ymls: requested.filter((p) => p.endsWith('.yml')).map((p) => p.slice(p.indexOf('/download/'))),
     allowDowngrade: updater.allowDowngrade,
   };
+}
+
+/** 取不到渠道元数据时 electron-updater 原样抛出的错误（用户看到的就是它） */
+async function resolveError(
+  channel: UpdateChannel,
+  currentVersion: string,
+  feed: Release[],
+  latest: string
+): Promise<Error & { code?: string }> {
+  const requested: string[] = [];
+  const { provider } = makeProvider(channel, currentVersion, feed, latest, requested);
+  try {
+    await provider.getLatestVersion();
+  } catch (error) {
+    return error as Error & { code?: string };
+  }
+  throw new Error('expected the channel file lookup to fail');
 }
 
 const STABLE = { tag: 'v0.3.12', ymls: ['latest-mac.yml'] };
@@ -110,6 +139,28 @@ describe('更新渠道（electron-updater GitHub provider）', () => {
   it('内测版也不允许降级', async () => {
     const result = await resolve('beta', '0.3.13-beta.9', [BETA, STABLE], 'v0.3.12');
     expect(result.allowDowngrade).toBe(false);
+  });
+
+  // 内测 Release 只带 beta*.yml，缺了它 electron-updater 会回退找 latest*.yml，
+  // 两者都 404 时用户看到的就是这条英文错误（文件名是 latest-mac.yml，看不出问题在 beta 产物）
+  it('内测版：最新内测版缺 beta-mac.yml 时报 latest-mac.yml 的 404，可归类成渠道元数据缺失', async () => {
+    const brokenBeta = { tag: 'v0.3.13-beta.7', ymls: [] };
+    const error = await resolveError('beta', '0.3.13-beta.5', [brokenBeta, STABLE], 'v0.3.12');
+    expect(error.code).toBe('ERR_UPDATER_CHANNEL_FILE_NOT_FOUND');
+    expect(error.message).toContain('Cannot find latest-mac.yml');
+    expect(classifyUpdateCheckError(error)).toBe('channel-metadata-missing');
+  });
+
+  it('内测版：预发布只带 latest-mac.yml 时也能回退成功，不用归类成失败', async () => {
+    // 老版本内测（#299 之前）没有 beta*.yml，electron-updater 的兜底把这种情况救回来了
+    const oldBeta = { tag: 'v0.3.13-beta.7', ymls: ['latest-mac.yml'] };
+    const result = await resolve('beta', '0.3.13-beta.5', [oldBeta, STABLE], 'v0.3.12');
+    expect(result).toMatchObject({ tag: 'v0.3.13-beta.7', version: '0.3.13-beta.7' });
+    // 先试 beta-mac.yml（404），再回退 latest-mac.yml
+    expect(result.ymls).toEqual([
+      '/download/v0.3.13-beta.7/beta-mac.yml',
+      '/download/v0.3.13-beta.7/latest-mac.yml',
+    ]);
   });
 
   it('不碰 autoUpdater.channel（其 setter 会打开降级）', () => {

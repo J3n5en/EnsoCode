@@ -59,11 +59,6 @@ vi.mock('./pairDirectPeer', () => ({
   mainDirectPeerFactory: null,
   preloadDirectPeer: () => Promise.resolve(),
 }));
-vi.mock('./pairMetaFlush', () => ({
-  bumpPairMetaEpoch: vi.fn(),
-  flushChangedMeta: vi.fn(async () => ({})),
-  requestPairMeta: vi.fn(),
-}));
 vi.mock('./pairNetworkWatch', () => ({ startPairNetworkWatch: () => vi.fn() }));
 vi.mock('./pairRelayLookup', () => ({ seedRelayHostCache: vi.fn() }));
 vi.mock('./pairRelayOpen', () => ({
@@ -82,6 +77,7 @@ vi.mock('./pairStore', () => ({
     },
   ],
   loadRelayHostCache: () => null,
+  loadRelaySettings: () => ({ relayUrl: null, allowSelfSigned: false }),
   loadRelayUrl: () => null,
   renameDevice: (devices: unknown) => devices,
   saveDevices: vi.fn(),

@@ -53,6 +53,8 @@ export interface SecretaryProfile {
   /** 同一会话的普通回传合并窗口，毫秒。缺省 45 秒；可配 1–60 秒 */
   updateWindowMs?: number;
   updatedAt: number;
+  /** 新建和克隆项目没传 parentDir 时用的目录。绝对路径，或 ~ 开头 */
+  defaultProjectDir?: string;
 }
 
 /**
@@ -60,11 +62,16 @@ export interface SecretaryProfile {
  * 人设文字不落 profile.json，随草案一起传，由 Main 写 persona.md。
  */
 export type SecretaryProfileDraft = Partial<
-  Omit<SecretaryProfile, 'version' | 'updatedAt' | 'addressAs' | 'dailyBriefAt' | 'avatar'>
+  Omit<
+    SecretaryProfile,
+    'version' | 'updatedAt' | 'addressAs' | 'dailyBriefAt' | 'defaultProjectDir' | 'avatar'
+  >
 > & {
   avatar?: Partial<SecretaryProfile['avatar']>;
   addressAs?: string | null;
   dailyBriefAt?: string | null;
+  /** null 清掉默认项目位置 */
+  defaultProjectDir?: string | null;
   persona?: string;
 };
 
@@ -228,7 +235,7 @@ export interface CleanupListSummary {
   warnings?: string[];
 }
 
-/** cleanup_list 传 detail: true 时返回的一页完整清单，正文控制在四千字以内 */
+/** cleanup_list 传 detail: true 时返回的一页完整清单，每页 20 条，正文控制在 24KB 以内 */
 export interface CleanupListDetail {
   mode: 'detail';
   total: number;
@@ -280,6 +287,12 @@ export interface SecretaryToolDraft {
   code: string;
 }
 
+/** 项目确认卡上的目标。path 在提案时就算好，执行时再验一次 */
+export type SecretaryProjectDraft =
+  | { action: 'open'; path: string }
+  | { action: 'create'; path: string; gitInit: boolean }
+  | { action: 'clone'; path: string; url: string };
+
 /** 随 spawn 下发给 worker 的工具描述符；name 是 worker 里的工具名（my_*） */
 export interface SecretaryToolDescriptor {
   name: string;
@@ -310,6 +323,8 @@ export type SecretaryProposal = {
   | { kind: 'tool'; draft: SecretaryToolDraft; previous?: SecretaryToolDraft }
   | { kind: 'takeover'; draft: TakeoverDraft }
   | { kind: 'cleanup'; draft: CleanupDraft }
+  /** projectId 在确认执行成功后写入 */
+  | { kind: 'project'; draft: SecretaryProjectDraft; projectId?: string }
 );
 
 export type SecretaryResultKind =
@@ -379,6 +394,11 @@ export interface DispatchRecord {
   goal?: string;
   /** 每次 turn-completed / turn-failed 加一 */
   turn: number;
+  /**
+   * 一次运行。进入 running，或 session_send 重新打开时加一。
+   * 同一次运行的失败只记一条；缺省是 0，不落盘。
+   */
+  run?: number;
   lastState: 'running' | 'idle' | 'waiting' | 'error';
   /** 心跳：派出会话每个事件都刷新，只用于判断卡住，不能当动态时间 */
   lastEventAt: number;
@@ -407,6 +427,8 @@ export interface DispatchRecord {
     dismissed?: true;
     /** 用户手动标记完成：卡片给「撤销标记」，新结果整体替换后自然失效 */
     manual?: true;
+    /** 记下这条结果时的运行号。只在失败上用来挡住同一次运行的第二次失败 */
+    run?: number;
   };
   /**
    * 秘书 session_send 追加任务的时间：旧终态已撤下、重新跟踪，这一轮还没结束。
@@ -475,6 +497,11 @@ export type SecretaryUpdate = {
   deliverAt?: number;
   /** 只有 goal-complete 带：结构化结果与宿主核验 */
   goalResult?: GoalResultView;
+  /**
+   * 结果回传入队时派出记录的运行号。审批、会话没能启动等不推进轮次的结果，
+   * 同一轮里也会再出现：10 分钟去重靠它分清是不是同一次运行
+   */
+  run?: number;
 } & (
   | { kind: SecretaryResultKind; conversationId: string }
   /** 转交给秘书的提问：pending 要秘书处理，其余是收尾通知 */
@@ -509,6 +536,8 @@ export type SecretaryUpdate = {
       source?: string;
       payload: string;
     }
+  /** 待办事件命中或用户回答 waitingOn 后唤醒秘书 */
+  | { kind: 'todo'; todoId: string }
 );
 
 /** 右侧动态的一条历史：压掉、合并和静默处理的更新都留在这里 */
@@ -537,6 +566,11 @@ export interface SecretaryDispatchFile {
   untracked?: string[];
   proposals: Record<string, SecretaryProposal>;
   outbox: SecretaryUpdate[];
+  /**
+   * 最近一次投递成功的结果回传。10 分钟内 key 与正文哈希都相同的 outbox 副本不再投。
+   * 只压 outbox，动态和看板不动。时钟回拨（now < at）的条目直接丢掉。
+   */
+  deliveredResults?: DeliveredResult[];
   /** 按时间的动态，最多留最近 400 条 */
   activity?: SecretaryActivity[];
   inflight?: {
@@ -550,7 +584,62 @@ export interface SecretaryDispatchFile {
     idleGraceUntil?: number;
     /** worker 回执这一批已上屏（delivery-settled）：之后的轮次结束才是投递这一轮的结局 */
     started?: boolean;
+    /**
+     * 这一轮已经按失败记过一次并排了重投。同一个 deliveryId 在下一次真正重新注入之前，
+     * 再来的失败（turn-failed 与 worker-exited）不再加次数。
+     */
+    failed?: true;
   };
+}
+
+/** 投递成功时记下的结果回传，用来挡 10 分钟内的重复 */
+export interface DeliveredResult {
+  key: string;
+  /** updateBodyHash：kind、text、lastText、goalResult、run 的 sha256 */
+  hash: string;
+  at: number;
+}
+
+export type TodoEvent =
+  | { kind: 'pr_merged'; repo: string; pr: number }
+  | { kind: 'ci_passed'; repo: string; pr: number }
+  | { kind: 'release'; repo: string; tag?: string }
+  | { kind: 'session_end'; conversationId: string };
+
+export interface TodoWait {
+  /** 等什么（人话），卡片上原样显示：「等 v0.3.15 发版」 */
+  text: string;
+  /** 机器能判定的事件；缺省时只靠 dueAt 兜底叫醒 */
+  event?: TodoEvent;
+  /** 写入此等待条件的时刻（无 tag release 以此为基准防旧版误命中） */
+  since: number;
+}
+
+export interface TodoUserWait {
+  question: string;
+  options?: string[];
+  askedAt: number;
+  /** 连续推迟达到上限，由系统强制升级给用户决定 */
+  forced?: 'defer-limit';
+}
+
+export const TODO_TRIAGE_OUTCOMES = ['dispatch', 'defer', 'obsolete', 'ask_user'] as const;
+
+export type TodoTriageOutcome = (typeof TODO_TRIAGE_OUTCOMES)[number];
+
+export interface TodoTriageEntry {
+  at: number;
+  by: 'secretary' | 'user' | 'system';
+  /** 秘书四种处置；answered = 用户答复 waitingOn；undo = 用户撤销；edit = 用户改条件 */
+  outcome: TodoTriageOutcome | 'answered' | 'undo' | 'edit';
+  note: string;
+  /** 绑定到某次巡检/日报批次，避免历史回看串台 */
+  sweepBatchId?: string;
+  conversationId?: string;
+  /** 撤销用：处置前的字段快照 */
+  prev?: Partial<
+    Pick<SecretaryTodo, 'dueAt' | 'waitFor' | 'waitingOn' | 'doneAt' | 'closedAs' | 'problem'>
+  >;
 }
 
 export interface SecretaryTodo {
@@ -570,6 +659,18 @@ export interface SecretaryTodo {
   from?: { secretaryId: string; name: string };
   /** 已经回告过发起秘书的终态：同一个终态只回告一次 */
   reportedAs?: 'done' | TodoProblemCode;
+  /** 等待外部事件或人工条件 */
+  waitFor?: TodoWait;
+  /** 等用户拍板：有此字段时在工作台分流进「需要你」并触发通知 */
+  waitingOn?: TodoUserWait;
+  /** dueAt 到点 / waitFor 命中 / 用户答完 waitingOn 时记下，秘书处置后清掉 */
+  firedAt?: number;
+  /** 触发事实摘要，卡片显示用，如「PR #1290 CI 已通过」 */
+  firedText?: string;
+  /** 区分「做完了」和「确认过时软关闭（可撤销）」 */
+  closedAs?: 'obsolete';
+  /** 处置记录（只留最近 20 条）；连续 defer 次数由此实时算出 */
+  triage?: TodoTriageEntry[];
 }
 
 export const TODO_PROBLEM_CODES = ['failed', 'stopped', 'deleted'] as const;
@@ -586,22 +687,56 @@ export interface SecretaryBoardTodo extends SecretaryTodo {
   sessionState?: 'running' | 'idle' | 'waiting' | 'error' | 'not-started' | 'gone' | 'queued';
   /** 关联会话空闲且挂着未到点提醒：工作台待办显示「等提醒 · HH:MM」，不显示「运行中」 */
   pendingReminder?: PendingReminderView;
+  /** 距离 updatedAt 的整天数（仅无待触发出口时有意义） */
+  idleDays?: number;
+  /** dueAt 已过且无 waitingOn */
+  overdue?: boolean;
+  /** 连续推迟次数 */
+  deferCount?: number;
+  /** 最近一条处理记录（卡片单行展示） */
+  lastTriage?: TodoTriageEntry;
+  /** 外部事件检查遇到环境问题（如 gh 未登录）时的弱提示 */
+  triggerError?: string;
+}
+
+/** 日报/巡检虚线框下渲染的秘书处置结果项 */
+export interface SecretaryRecentTriageItem {
+  todoId: string;
+  title: string;
+  entry: TodoTriageEntry;
+  currentPhase: SecretaryTodoPhase | 'done';
+  closedAs?: 'obsolete';
+  conversationId?: string;
+  hasWaitingOn?: boolean;
 }
 
 /** 界面对待办的操作；dispatch 是用户亲手点出，直接派发 */
 export type SecretaryTodoMutate =
-  | { action: 'add'; text: string; detail?: string; dueAt?: number; projectId?: string }
+  | {
+      action: 'add';
+      text: string;
+      detail?: string;
+      dueAt?: number;
+      projectId?: string;
+      waitFor?: TodoWait;
+      waitingOn?: TodoUserWait;
+    }
   | {
       action: 'update';
       todoId: string;
       text?: string;
       detail?: string | null;
       dueAt?: number | null;
+      waitFor?: TodoWait | null;
+      waitingOn?: TodoUserWait | null;
       done?: boolean;
     }
   | { action: 'remove'; todoId: string }
   | { action: 'reopen'; todoId: string }
-  | { action: 'dispatch'; todoId: string; projectId?: string; prompt?: string };
+  | { action: 'dispatch'; todoId: string; projectId?: string; prompt?: string }
+  | { action: 'answer'; todoId: string; answer: string }
+  | { action: 'undoTriage'; todoId: string }
+  | { action: 'sweepNow' };
 
 export type SecretarySchedule = {
   id: string;
@@ -613,7 +748,7 @@ export type SecretarySchedule = {
   enabled?: boolean;
   /** 创建这条定时的秘书会话。到点投回这里；没有则投到最近活跃会话。系统定时不带 */
   secretaryConversationId?: string;
-  system?: 'daily-brief' | { todoId: string };
+  system?: 'daily-brief' | 'todo-sweep' | { todoId: string };
 } & (
   | { /** 一次性，ISO 时间 */ at: string; cron?: never }
   | { /** 五段式本地时间 */ cron: string; at?: never }
@@ -631,7 +766,7 @@ export interface SecretaryScheduleView {
   nextRunAt?: number;
   lastFiredAt?: number;
   secretaryConversationId?: string;
-  system?: 'daily-brief' | { todoId: string };
+  system?: 'daily-brief' | 'todo-sweep' | { todoId: string };
 }
 
 /** 侧栏、设置页与新建流程用的秘书清单：只带认人的字段，完整状态另取 */
@@ -791,7 +926,9 @@ export type SecretaryCard =
     }
   /** 等依赖的派发：等待中在进行中，出问题在需要你处理 */
   | { kind: 'pending'; pending: PendingDispatch; projectName: string }
-  | { kind: 'proposal'; proposal: SecretaryProposal; projectName?: string };
+  | { kind: 'proposal'; proposal: SecretaryProposal; projectName?: string }
+  /** 等用户决定的待办：放进「需要你处理」，不再留在普通待办列 */
+  | { kind: 'todo'; todo: SecretaryBoardTodo };
 
 export interface SecretaryBoard {
   needsYou: SecretaryCard[];
@@ -800,6 +937,12 @@ export interface SecretaryBoard {
   done: SecretaryCard[];
   activity?: SecretaryActivity[];
   threads?: SecretaryDemandThreadView[];
+  /** 最近 48 小时的秘书处置结果（含已关闭待办），供日报与巡检虚线框下方渲染 */
+  recentTriage?: SecretaryRecentTriageItem[];
+  /** 当前符合巡检口径的待处理待办条数（用于工作台顶部弱提示条） */
+  sweepPendingCount?: number;
+  /** 下一次每日待办巡检的时间戳（epoch ms） */
+  nextSweepAt?: number;
 }
 
 /** 一条需求从群消息到负责会话和 PR 的关联 */

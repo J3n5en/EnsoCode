@@ -33,9 +33,7 @@ export function upsertDevice(list: readonly PairedDevice[], device: PairedDevice
   const existing = list.find((d) => d.pairId === device.pairId);
   if (existing) {
     return list.map((d) =>
-      d.pairId === device.pairId
-        ? { ...device, deviceName: d.deviceName, ...(d.scope ? { scope: d.scope } : {}) }
-        : d
+      d.pairId === device.pairId ? { ...device, deviceName: d.deviceName } : d
     );
   }
   return [...list, device];
@@ -67,26 +65,49 @@ function relayPath(): string {
   return path.join(app.getPath('userData'), 'phone-relay.json');
 }
 
-export function loadRelayUrl(): string | null {
+export interface RelaySettings {
+  relayUrl: string | null;
+  /** 用户显式允许该中继使用自签证书；只影响这一个地址，不碰全局 TLS 校验 */
+  allowSelfSigned: boolean;
+}
+
+export function loadRelaySettings(): RelaySettings {
   try {
     const file = relayPath();
-    if (!existsSync(file)) return null;
-    const parsed = JSON.parse(readFileSync(file, 'utf-8')) as { relayUrl?: unknown };
-    return typeof parsed.relayUrl === 'string' && parsed.relayUrl ? parsed.relayUrl : null;
+    if (!existsSync(file)) return { relayUrl: null, allowSelfSigned: false };
+    const parsed = JSON.parse(readFileSync(file, 'utf-8')) as {
+      relayUrl?: unknown;
+      allowSelfSigned?: unknown;
+    };
+    return {
+      relayUrl: typeof parsed.relayUrl === 'string' && parsed.relayUrl ? parsed.relayUrl : null,
+      allowSelfSigned: parsed.allowSelfSigned === true,
+    };
   } catch {
-    return null;
+    return { relayUrl: null, allowSelfSigned: false };
   }
 }
 
-export function saveRelayUrl(relayUrl: string | null): void {
+export function saveRelaySettings(next: RelaySettings): void {
   try {
     const file = relayPath();
     const tmp = `${file}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ relayUrl }));
+    writeFileSync(
+      tmp,
+      JSON.stringify({ relayUrl: next.relayUrl, allowSelfSigned: next.allowSelfSigned })
+    );
     renameSync(tmp, file);
   } catch (error) {
-    console.warn('[pair] save relay url failed', error);
+    console.warn('[pair] save relay settings failed', error);
   }
+}
+
+export function loadRelayUrl(): string | null {
+  return loadRelaySettings().relayUrl;
+}
+
+export function saveRelayUrl(relayUrl: string | null): void {
+  saveRelaySettings({ ...loadRelaySettings(), relayUrl });
 }
 
 function relayHostCachePath(): string {

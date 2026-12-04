@@ -1,4 +1,4 @@
-import type { ProjectedMessage } from '@shared/types/agent';
+import type { PriorGenerationEntry, ProjectedMessage } from '@shared/types/agent';
 import { describe, expect, it } from 'vitest';
 import { applyAgentEvent, emptyProjection, type TimelineMessage } from './reducer';
 import {
@@ -769,5 +769,75 @@ describe('buildTimeline', () => {
       expect(folded.map((i) => i.kind)).toEqual(['user', 'error', 'compaction', 'user', 'text']);
       expect(folded[0]).toMatchObject({ kind: 'user', text: '问题1', collapsed: true });
     });
+  });
+});
+
+/**
+ * 上滑翻页会把更早的一代整页前置进 priorGenerations，老代的行 key（prior-<段号>-<下标>）
+ * 会跟着重新编号。折叠态必须按轮次身份记，否则用户展开的老代轮次在翻页那一刻又被收起。
+ */
+describe('老代轮次的折叠态跨上滑翻页稳定', () => {
+  const page = (prefix: string, at: number, generationIndex: number): PriorGenerationEntry[] => [
+    {
+      role: 'user',
+      entryId: `${prefix}-u`,
+      content: [{ type: 'text', text: `${prefix} 问题` }],
+      timestamp: at,
+    },
+    { role: 'assistant', content: [{ type: 'text', text: `${prefix} 回答` }], timestamp: at + 1 },
+    { kind: 'generation', at: at + 2, generationIndex },
+  ];
+  const current: ProjectedMessage[] = [
+    {
+      role: 'user',
+      entryId: 'cur-u',
+      content: [{ type: 'text', text: '本轮问题' }],
+      timestamp: 4000,
+    },
+    { role: 'assistant', content: [{ type: 'text', text: '本轮回答' }], timestamp: 4001 },
+  ];
+  const build = (pages: PriorGenerationEntry[]) =>
+    buildTimeline(current, false, [], undefined, {
+      priorGenerations: pages,
+    });
+  const gen2 = page('g2', 1000, 2);
+  const gen3 = page('g3', 2000, 3);
+
+  it('轮次身份用用户 entryId：前置更早一页后不变，行 key 会变', () => {
+    const before = build(gen3);
+    const turn = userByText(before, 'g3 问题');
+    expect(turn.turnId).toBe('g3-u');
+
+    const after = build([...gen2, ...gen3]);
+    const again = userByText(after, 'g3 问题');
+    expect(again.turnId).toBe('g3-u');
+    // 行 key 是位置性的（既有行为），身份不能跟着它走
+    expect(again.key).not.toBe(turn.key);
+  });
+
+  it('展开过的老代轮次在前置更早一页后仍然展开', () => {
+    const overrides = new Map([['g3-u', false]]);
+    const before = foldTimeline(build(gen3), false, new Set(), {
+      autoCollapseCompletedTurns: true,
+      turnOverrides: overrides,
+    });
+    expect(userByText(before, 'g3 问题').collapsed).toBeFalsy();
+    expect(before.some((item) => item.kind === 'text' && item.text === 'g3 回答')).toBe(true);
+
+    const after = foldTimeline(build([...gen2, ...gen3]), false, new Set(), {
+      autoCollapseCompletedTurns: true,
+      turnOverrides: overrides,
+    });
+    expect(userByText(after, 'g3 问题').collapsed).toBeFalsy();
+    expect(after.some((item) => item.kind === 'text' && item.text === 'g3 回答')).toBe(true);
+  });
+
+  it('没记录的老代轮次仍按默认值折叠：展开态只跟显式操作走', () => {
+    const folded = foldTimeline(build([...gen2, ...gen3]), false, new Set(), {
+      autoCollapseCompletedTurns: true,
+      turnOverrides: new Map(),
+    });
+    expect(userByText(folded, 'g3 问题').collapsed).toBe(true);
+    expect(folded.some((item) => item.kind === 'text' && item.text === 'g2 回答')).toBe(false);
   });
 });

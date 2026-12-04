@@ -22,6 +22,7 @@ import type {
   NodeStatus,
   PluginAgentWorkerEvent,
   PluginMcpResultEvent,
+  ProjectedMessage,
   ResolvedChildProfileProof,
   SessionUsageTotals,
   WorkspaceLockEvent,
@@ -29,8 +30,100 @@ import type {
 import { type AgentTypeEntry, BUILTIN_AGENT_TYPES } from '@shared/types/assets';
 import { normalizeChildRunTitle, recordChildRun } from './childRunCatalog';
 import { withPluginAgentTypes } from './pluginRuntime';
+import {
+  extractActivityCommand,
+  type LiveSessionActivitySnapshot,
+  type LiveToolCallRecord,
+} from './sessionActivity';
 
 export const MAX_ORIGIN_COWORKERS = DEFAULT_MAX_ACTIVE_COWORKERS;
+
+const MAX_LIVE_TOOL_CALLS = 500;
+const MAX_LIVE_RECENT_TIMESTAMPS = 500;
+const LIVE_RECENT_WINDOW_MS = 60_000;
+const LIVE_STREAM_PULSE_INTERVAL_MS = 1_000;
+
+interface LiveActivityState {
+  callsById: Map<string, LiveToolCallRecord>;
+  callsOrder: string[];
+  lastActivityAt: number | null;
+  recentEventTimestamps: number[];
+  hasAssistantOutput: boolean;
+  assistantSignatures: Map<number, string>;
+  lastStreamPulseAt: number;
+}
+
+function createLiveActivityState(): LiveActivityState {
+  return {
+    callsById: new Map(),
+    callsOrder: [],
+    lastActivityAt: null,
+    recentEventTimestamps: [],
+    hasAssistantOutput: false,
+    assistantSignatures: new Map(),
+    lastStreamPulseAt: -Infinity,
+  };
+}
+
+function pushLiveRecentEvent(live: LiveActivityState, at: number): void {
+  const cutoff = at - LIVE_RECENT_WINDOW_MS;
+  while (live.recentEventTimestamps.length > 0 && live.recentEventTimestamps[0] < cutoff) {
+    live.recentEventTimestamps.shift();
+  }
+  live.recentEventTimestamps.push(at);
+  if (live.recentEventTimestamps.length > MAX_LIVE_RECENT_TIMESTAMPS) {
+    live.recentEventTimestamps.splice(
+      0,
+      live.recentEventTimestamps.length - MAX_LIVE_RECENT_TIMESTAMPS
+    );
+  }
+}
+
+function bumpLiveActivityAt(live: LiveActivityState, at: number): void {
+  live.lastActivityAt = live.lastActivityAt === null ? at : Math.max(live.lastActivityAt, at);
+}
+
+function upsertLiveToolCall(
+  live: LiveActivityState,
+  id: string,
+  name: string,
+  command: string | undefined,
+  startedAt: number
+): { record: LiveToolCallRecord; created: boolean } {
+  const existing = live.callsById.get(id);
+  if (existing) {
+    if (!existing.name && name) existing.name = name;
+    if (!existing.command && command) existing.command = command;
+    return { record: existing, created: false };
+  }
+  const record: LiveToolCallRecord = {
+    id,
+    name,
+    ...(command ? { command } : {}),
+    startedAt,
+  };
+  live.callsById.set(id, record);
+  live.callsOrder.push(id);
+  while (live.callsOrder.length > MAX_LIVE_TOOL_CALLS) {
+    const oldest = live.callsOrder.shift();
+    if (oldest) live.callsById.delete(oldest);
+  }
+  return { record, created: true };
+}
+
+function assistantContentSignature(message: ProjectedMessage): string {
+  let textChars = 0;
+  let thinkingChars = 0;
+  let toolCalls = 0;
+  let images = 0;
+  for (const part of message.content) {
+    if (part.type === 'text') textChars += part.text.length;
+    else if (part.type === 'thinking') thinkingChars += part.text.length;
+    else if (part.type === 'toolCall') toolCalls += 1;
+    else if (part.type === 'image') images += 1;
+  }
+  return `${message.content.length}:${textChars}:${thinkingChars}:${toolCalls}:${images}`;
+}
 
 interface IndexedSession {
   identity: SessionIdentity | ChildSessionIdentity;
@@ -54,6 +147,8 @@ interface IndexedSession {
   lastMessageIndex?: number;
   /** 最近一次 session-meta 的运行时读数（上下文占用、窗口、累计用量）；秘书 session_stats 读它，不落盘 */
   meta?: { contextWindow?: number; occupancy?: ContextOccupancy; usageTotals?: SessionUsageTotals };
+  /** 当前运行回合中尚未落盘到 jsonl 的实时活动（工具调用与流式输出）；回合结束即清空 */
+  liveActivity?: LiveActivityState;
 }
 
 export interface ChildReservation {
@@ -416,6 +511,24 @@ export class AgentSessionIndex {
     return this.sessions.get(sessionId)?.meta;
   }
 
+  /** 运行中会话当轮尚未落盘的实时活动快照；未运行、释放或无观察记录时为 undefined */
+  liveActivity(sessionId: string): LiveSessionActivitySnapshot | undefined {
+    const session = this.sessions.get(sessionId);
+    if (!session?.alive || session.status !== 'running' || !session.liveActivity) return undefined;
+    const live = session.liveActivity;
+    const calls: LiveToolCallRecord[] = [];
+    for (const id of live.callsOrder) {
+      const record = live.callsById.get(id);
+      if (record) calls.push({ ...record });
+    }
+    return {
+      calls,
+      lastActivityAt: live.lastActivityAt,
+      recentEventTimestamps: [...live.recentEventTimestamps],
+      hasAssistantOutput: live.hasAssistantOutput,
+    };
+  }
+
   model(identity: SessionIdentity): ModelRef | undefined {
     const current = this.sessions.get(identity.sessionId);
     return current && isSameGeneration(current.identity, identity) ? current.model : undefined;
@@ -556,6 +669,7 @@ export class AgentSessionIndex {
         session.detached = true;
         // 运行时读数随 worker 一起失效：复活是新的 generation，不能拿旧读数冒充
         session.meta = undefined;
+        session.liveActivity = undefined;
         // worker 重建后会话 seq 从 0 重计；不重置则 parent-ready 被当重复丢弃，索引永远不 ready
         session.lastSeq = -1;
       }
@@ -601,6 +715,7 @@ export class AgentSessionIndex {
       event.type === 'title-generated' ||
       event.type === 'title-failed' ||
       event.type === 'tool-batch-completed' ||
+      event.type === 'memory-distill-ready' ||
       event.type === 'graceful-restart-deferred' ||
       event.type === 'graceful-restart-ready' ||
       event.type === 'background-tasks-detached' ||
@@ -608,7 +723,8 @@ export class AgentSessionIndex {
       event.type === 'session-reminder-due' ||
       event.type === 'session-reminders-changed' ||
       event.type === 'unopened-background-tasks' ||
-      event.type === 'rotate-session-result'
+      event.type === 'rotate-session-result' ||
+      event.type === 'parent-release-result'
     )
       return false;
     if (
@@ -656,6 +772,7 @@ export class AgentSessionIndex {
       current.alive = false;
       current.detached = true;
       current.status = 'failed';
+      current.liveActivity = undefined;
       // ended/rejected 是该 worker 会话的末事件；同 generation 重建（驱逐后 resume）seq 从 0 重计
       current.lastSeq = -1;
       this.releaseParentReservations(identity.sessionId);
@@ -667,6 +784,7 @@ export class AgentSessionIndex {
         session.ready = false;
         session.alive = false;
         session.status = 'failed';
+        session.liveActivity = undefined;
         session.coworkers.clear();
       }
       return true;
@@ -719,6 +837,7 @@ export class AgentSessionIndex {
         child.ready = false;
         child.alive = false;
         child.status = 'failed';
+        child.liveActivity = undefined;
       }
       return true;
     }
@@ -726,24 +845,107 @@ export class AgentSessionIndex {
     if (event.type === 'status') {
       current.started = true;
       if (event.status === 'running') {
-        if (current.status !== 'running' || !current.turnStartedAt)
+        if (current.status !== 'running' || !current.turnStartedAt) {
           current.turnStartedAt = this.now();
+          current.liveActivity = createLiveActivityState();
+        } else if (!current.liveActivity) {
+          current.liveActivity = createLiveActivityState();
+        }
         if (event.turnId) current.turnId = event.turnId;
       } else {
         current.turnId = undefined;
         current.turnStartedAt = undefined;
+        current.liveActivity = undefined;
       }
       current.status = event.status;
       current.alive = event.status !== 'failed';
       return true;
     }
+    if (event.type === 'turn-completed' || event.type === 'turn-failed') {
+      current.liveActivity = undefined;
+      return true;
+    }
     if (event.type === 'message-upsert') {
       current.lastMessageIndex = Math.max(current.lastMessageIndex ?? -1, event.index);
+      if (current.status === 'running') {
+        if (!current.liveActivity) current.liveActivity = createLiveActivityState();
+        const live = current.liveActivity;
+        const now = this.now();
+        if (event.message.role === 'assistant') {
+          let addedToolCall = false;
+          for (const part of event.message.content) {
+            if (part.type !== 'toolCall' || !part.id) continue;
+            const command = extractActivityCommand(part.arguments);
+            const { created } = upsertLiveToolCall(live, part.id, part.name, command, now);
+            if (created) {
+              addedToolCall = true;
+              pushLiveRecentEvent(live, now);
+            }
+          }
+          if (event.message.content.length > 0) {
+            const sig = assistantContentSignature(event.message);
+            if (live.assistantSignatures.get(event.index) !== sig) {
+              live.assistantSignatures.set(event.index, sig);
+              live.hasAssistantOutput = true;
+              bumpLiveActivityAt(live, now);
+              if (!addedToolCall && now - live.lastStreamPulseAt >= LIVE_STREAM_PULSE_INTERVAL_MS) {
+                pushLiveRecentEvent(live, now);
+                live.lastStreamPulseAt = now;
+              }
+            }
+          }
+          if (addedToolCall) {
+            live.hasAssistantOutput = true;
+            bumpLiveActivityAt(live, now);
+          }
+        } else if (event.message.role === 'toolResult') {
+          bumpLiveActivityAt(live, now);
+          const id = event.message.toolCallId;
+          const existing = id ? live.callsById.get(id) : undefined;
+          if (existing && existing.endedAt === undefined) {
+            existing.endedAt = now;
+            existing.ok = event.message.isError !== true;
+            existing.durationMs =
+              typeof event.message.toolDurationMs === 'number'
+                ? event.message.toolDurationMs
+                : Math.max(0, now - existing.startedAt);
+            pushLiveRecentEvent(live, now);
+          }
+        }
+      }
+      return true;
+    }
+    if (event.type === 'tool-output') {
+      if (current.status === 'running') {
+        if (!current.liveActivity) current.liveActivity = createLiveActivityState();
+        const live = current.liveActivity;
+        const now = this.now();
+        const startedAt = typeof event.startedAt === 'number' ? event.startedAt : now;
+        const { record } = upsertLiveToolCall(live, event.toolCallId, '', undefined, startedAt);
+        if (typeof event.startedAt === 'number') {
+          record.startedAt = event.startedAt;
+          bumpLiveActivityAt(live, now);
+        }
+        if (event.ended === 'ok' || event.ended === 'error') {
+          record.endedAt = now;
+          record.ok = event.ended === 'ok';
+          record.durationMs = Math.max(0, now - record.startedAt);
+          bumpLiveActivityAt(live, now);
+          pushLiveRecentEvent(live, now);
+        } else if (event.output.length > 0) {
+          bumpLiveActivityAt(live, now);
+          if (now - live.lastStreamPulseAt >= LIVE_STREAM_PULSE_INTERVAL_MS) {
+            pushLiveRecentEvent(live, now);
+            live.lastStreamPulseAt = now;
+          }
+        }
+      }
       return true;
     }
     if (event.type === 'session-rotated') {
       current.sessionFile = event.sessionFile;
       current.lastMessageIndex = undefined;
+      current.liveActivity = undefined;
       return true;
     }
     if (event.type === 'session-meta') {

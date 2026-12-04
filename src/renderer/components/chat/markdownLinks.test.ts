@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   classifyMarkdownLink,
+  localFileQuery,
   splitFileLineRef,
   toExternalAbsolutePath,
   toWorkspaceRelativePath,
@@ -134,5 +135,24 @@ describe('toExternalAbsolutePath', () => {
     expect(toExternalAbsolutePath('src/a.ts', '/repo')).toBeNull();
     expect(toExternalAbsolutePath('../secret.txt', '/repo')).toBeNull();
     expect(toExternalAbsolutePath('/tmp/x', undefined)).toBeNull();
+  });
+});
+
+describe('localFileQuery', () => {
+  it('工作区内走相对路径，工作区外的绝对路径带上原文交给 Main 归属', () => {
+    expect(localFileQuery('/repo/src/a.ts', '/repo')).toEqual({ rel: 'src/a.ts' });
+    expect(localFileQuery('src/a.ts', '/repo')).toEqual({ rel: 'src/a.ts' });
+    // 同一个工作区里的绝对路径一律折算成相对路径，不占跨项目解析
+    expect(localFileQuery('/repo/other/a.ts', '/repo')).toEqual({ rel: 'other/a.ts' });
+    expect(localFileQuery('/srv/other/a.ts', '/repo')).toEqual({ abs: '/srv/other/a.ts' });
+    expect(localFileQuery('/worktrees/x/src/a.ts', '/repo')).toEqual({
+      abs: '/worktrees/x/src/a.ts',
+    });
+  });
+
+  it('越界相对路径、协议和缺工作区都不发查询', () => {
+    expect(localFileQuery('../secret.txt', '/repo')).toBeNull();
+    expect(localFileQuery('src/a.ts', undefined)).toEqual({ rel: 'src/a.ts' });
+    expect(localFileQuery('/tmp/x', undefined)).toBeNull();
   });
 });

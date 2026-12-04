@@ -147,6 +147,7 @@ function proposalTitle(proposal: SecretaryProposal): string {
   if (proposal.kind === 'tool') return `Tool: ${proposal.draft.name}`;
   if (proposal.kind === 'takeover') return proposal.draft.title ?? proposal.draft.conversationId;
   if (proposal.kind === 'cleanup') return `Clean up ${proposal.draft.items.length} items`;
+  if (proposal.kind === 'project') return proposal.draft.path;
   return proposal.draft.title?.trim() || proposal.draft.prompt.split('\n')[0]?.trim() || '';
 }
 
@@ -240,7 +241,17 @@ export function feedEvents(board: SecretaryBoard): FeedEvent[] {
         ? proposalEvent(card)
         : card.kind === 'pending'
           ? pendingEvent(card)
-          : sessionEvent(card)
+          : card.kind === 'todo'
+            ? {
+                id: `todo:${card.todo.id}`,
+                at: card.todo.waitingOn?.askedAt ?? card.todo.updatedAt,
+                tone: 'warn' as const,
+                projectName: card.todo.projectName ?? '',
+                title: card.todo.text,
+                label: 'To-do · Needs your decision',
+                ...(card.todo.waitingOn?.question ? { detail: card.todo.waitingOn.question } : {}),
+              }
+            : sessionEvent(card)
     )
     .concat(
       (board.activity ?? []).map((entry) => activityEvent(entry, cards.get(entry.conversationId)))

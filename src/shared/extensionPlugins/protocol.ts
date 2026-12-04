@@ -47,6 +47,10 @@ export interface PluginInjectSender {
 }
 
 export type PluginInjectOrigin = 'owner' | 'external';
+/** 宿主按会话权威记录判定的会话类型；子会话随所属主会话 */
+export type PluginSessionKind = 'normal' | 'secretary';
+/** 宿主核验过的投递途径：ui 是用户在宿主绘制的确认条上亲手点了发送 */
+export type PluginInjectVia = 'ui';
 
 const SENDER_CHANNEL = /^[a-zA-Z0-9._:-]{1,64}$/;
 
@@ -404,6 +408,8 @@ export type MainToPluginHost =
       payload: unknown;
       invocationId: string;
       sessionId: string | null;
+      /** Main 按会话权威记录填写；没有会话时不带 */
+      sessionKind?: PluginSessionKind;
       /** Main 推导的项目根；无本机项目为 null */
       projectRoot: string | null;
       /** 来自子会话时的来源；主会话不带 */

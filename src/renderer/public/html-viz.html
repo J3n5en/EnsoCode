@@ -48,6 +48,9 @@
                 /* 不可序列化的错误只报类型 */
               }
               up({ type: 'enso-viz-error', message });
+            } else if (data.type === 'enso-viz-image') {
+              // 导出结果（dataURL / 自包含 SVG）经这里回传；形状与体积由宿主侧再校验
+              up(data);
             }
             return;
           }
@@ -57,6 +60,8 @@
             inner.srcdoc = data.srcdoc;
           } else if (data.type === 'enso-viz-theme') {
             theme = data;
+            inner.contentWindow?.postMessage(data, '*');
+          } else if (data.type === 'enso-viz-save-image') {
             inner.contentWindow?.postMessage(data, '*');
           }
         });

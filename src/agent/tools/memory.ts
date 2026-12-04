@@ -6,6 +6,7 @@ import {
   MEMORY_SEARCH_MAX_LIMIT,
   MEMORY_SEARCH_SPACES,
 } from '@shared/memory/toolParams';
+import { MEMORY_V2_CATEGORIES } from '@shared/memory/v2';
 import type { MemoryOp, SessionIdentity } from '@shared/types/agent';
 
 export interface MemoryInvokeRequest<Op extends string = MemoryOp> {
@@ -28,35 +29,57 @@ interface Pending {
   cancel(error: Error): void;
 }
 
-// Memory v2 零冷启动、纯本地文件与 FTS5（<5ms），10s 超时仅作 IPC 兜底
+// Memory v2 零冷启动、纯本地文件与内存 BM25F 索引，10s 超时仅作 IPC 兜底；秘书慢操作按 op 传更长的上限
 const MEMORY_TOOL_TIMEOUT_MS = 10_000;
 const CANCELLED_MEMORY = 256;
 
 /**
- * worker ↔ Main 的记忆库挂起调用表（同 BrowserInvoker 范式）。请求经 `memory-invoke` 事件上抛，
- * 结果经 `memory-result` 命令回落；abort / 超时 / shutdown 全部 fail-closed。
+ * 等 Main 回包超时：只说明 worker 不再等，Main 那边可能还在做，不是被拒绝。
+ * 文案以 `still-running:` 开头，界面按这个码和真正的拒绝分开显示。
+ */
+export class ActionTimeoutError extends Error {
+  constructor(
+    readonly label: string,
+    readonly op: string,
+    readonly waitMs: number
+  ) {
+    super(
+      `still-running: ${label} ${op} got no answer within ${Math.round(waitMs / 1000)}s; ` +
+        'the action may still be in progress. Check its result before retrying.'
+    );
+    this.name = 'ActionTimeoutError';
+  }
+}
+
+/**
+ * worker ↔ Main 的挂起调用表（同 BrowserInvoker 范式）。记忆、委派、秘书工具各用一个实例，
+ * 请求经各自的 `*-invoke` 事件上抛，结果经 `*-result` 命令回落；abort / 超时 / shutdown 全部 fail-closed。
+ * label 是报错里的动作名，按实例区分。
  */
 export class MemoryInvoker<Op extends string = MemoryOp> {
   private readonly pending = new Map<string, Pending>();
   private readonly cancelled = new Set<string>();
+  private readonly label: string;
 
   constructor(
     private readonly identity: SessionIdentity | ChildSessionIdentity,
     private readonly emit: (request: MemoryInvokeRequest<Op>) => void,
-    private readonly options: { timeoutMs?: number } = {}
-  ) {}
+    private readonly options: { timeoutMs?: number; label?: string } = {}
+  ) {
+    this.label = options.label ?? 'Memory action';
+  }
 
-  /** timeoutMs 只给秘书自造工具用：它自己的超时可能远长于默认值 */
+  /** timeoutMs 给秘书工具按 op 传：慢操作与自造工具的上限远长于默认值 */
   invoke(op: Op, params: unknown, signal?: AbortSignal, timeoutMs?: number): Promise<unknown> {
-    if (signal?.aborted) return Promise.reject(new Error('Memory action aborted'));
+    if (signal?.aborted) return Promise.reject(new Error(`${this.label} aborted`));
     const requestId = randomUUID();
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
     const waitMs = timeoutMs ?? this.options.timeoutMs ?? MEMORY_TOOL_TIMEOUT_MS;
     const timer = setTimeout(
-      () => settle(new Error(`Memory action ${op} timed out after ${waitMs}ms`), true),
+      () => settle(new ActionTimeoutError(this.label, op, waitMs), true),
       waitMs
     );
-    const onAbort = () => settle(new Error('Memory action aborted'), true);
+    const onAbort = () => settle(new Error(`${this.label} aborted`), true);
     const settle = (outcome: unknown, cancelled = false) => {
       if (!this.pending.delete(requestId)) return;
       clearTimeout(timer);
@@ -84,7 +107,7 @@ export class MemoryInvoker<Op extends string = MemoryOp> {
     const entry = this.pending.get(result.requestId);
     if (!entry) return false;
     if (result.ok) entry.resolve(result.result);
-    else entry.reject(new Error(result.error || 'Memory action failed'));
+    else entry.reject(new Error(result.error || `${this.label} failed`));
     return true;
   }
 
@@ -100,7 +123,7 @@ export class MemoryInvoker<Op extends string = MemoryOp> {
     }
   }
 
-  cancelAll(reason = 'Memory action cancelled'): void {
+  cancelAll(reason = `${this.label} cancelled`): void {
     for (const entry of [...this.pending.values()]) entry.cancel(new Error(reason));
   }
 
@@ -125,19 +148,61 @@ const textResult = (value: unknown) => ({
   details: undefined,
 });
 
-const asRecord = (raw: unknown): Record<string, unknown> =>
-  raw && typeof raw === 'object' && !Array.isArray(raw)
+const asRecord = (raw: unknown): Record<string, unknown> => {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return { ...(parsed as Record<string, unknown>) };
+        }
+      } catch {}
+    }
+    return {};
+  }
+  return raw && typeof raw === 'object' && !Array.isArray(raw)
     ? { ...(raw as Record<string, unknown>) }
     : {};
+};
 
 const trimStr = (v: unknown): string | undefined =>
   typeof v === 'string' && v.trim() ? v.trim() : undefined;
 
-const normalizeReadParams = (raw: unknown): Record<string, unknown> => {
+const asClampedInt = (v: unknown, min: number, max: number): number | undefined => {
+  const n =
+    typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v.trim()) : Number.NaN;
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.floor(n))) : undefined;
+};
+
+const asStringArray = (v: unknown): string[] | undefined => {
+  let list: unknown = v;
+  if (typeof v === 'string') {
+    const trimmed = v.trim();
+    if (!trimmed) return undefined;
+    if (trimmed.startsWith('[')) {
+      try {
+        list = JSON.parse(trimmed);
+      } catch {
+        list = trimmed.split(/[,，]/);
+      }
+    } else {
+      list = trimmed.split(/[,，]/);
+    }
+  }
+  if (!Array.isArray(list)) return undefined;
+  const cleaned = [...new Set(list.map((item) => String(item).trim()).filter(Boolean))];
+  return cleaned.length > 0 ? cleaned : undefined;
+};
+
+const inEnum = (value: string | undefined, allowed: readonly string[]): string | undefined =>
+  value && allowed.includes(value) ? value : undefined;
+
+const normalizeReadParams = (raw: unknown, secretary: boolean): Record<string, unknown> => {
   const o = asRecord(raw);
   const path = trimStr(o.path) ?? trimStr(o.topic);
-  const spaceId = trimStr(o.spaceId) ?? trimStr(o.space);
-  const projectId = trimStr(o.projectId);
+  const spaceId = inEnum(trimStr(o.spaceId) ?? trimStr(o.space), MEMORY_SEARCH_SPACES);
+  const projectId = secretary ? trimStr(o.projectId) : undefined;
   return {
     ...(path ? { path } : {}),
     ...(spaceId ? { spaceId } : {}),
@@ -145,35 +210,40 @@ const normalizeReadParams = (raw: unknown): Record<string, unknown> => {
   };
 };
 
-const normalizeSearchParams = (raw: unknown): Record<string, unknown> => {
+const normalizeSearchParams = (raw: unknown, secretary: boolean): Record<string, unknown> => {
   const o = asRecord(raw);
   const query = trimStr(o.query) ?? trimStr(o.q);
-  const spaceId = trimStr(o.spaceId) ?? trimStr(o.space);
-  const projectId = trimStr(o.projectId);
-  const limit =
-    typeof o.limit === 'number' && Number.isFinite(o.limit)
-      ? Math.max(1, Math.min(MEMORY_SEARCH_MAX_LIMIT, Math.floor(o.limit)))
-      : undefined;
+  const spaceId = inEnum(trimStr(o.spaceId) ?? trimStr(o.space), MEMORY_SEARCH_SPACES);
+  const projectId = secretary ? trimStr(o.projectId) : undefined;
+  const limit = asClampedInt(o.limit, 1, MEMORY_SEARCH_MAX_LIMIT);
+  const category = inEnum(trimStr(o.category)?.toLowerCase(), MEMORY_V2_CATEGORIES);
+  const updatedAfter = trimStr(o.updatedAfter) ?? trimStr(o.after);
+  const updatedBefore = trimStr(o.updatedBefore) ?? trimStr(o.before);
   return {
     ...(query ? { query } : {}),
     ...(spaceId ? { spaceId } : {}),
     ...(projectId ? { projectId } : {}),
     ...(limit !== undefined ? { limit } : {}),
+    ...(category ? { category } : {}),
+    ...(updatedAfter ? { updatedAfter } : {}),
+    ...(updatedBefore ? { updatedBefore } : {}),
   };
 };
 
-const normalizeWriteParams = (raw: unknown): Record<string, unknown> => {
+const MEMORY_WRITE_SOURCES = ['observed', 'user_stated'] as const;
+
+const normalizeWriteParams = (raw: unknown, secretary: boolean): Record<string, unknown> => {
   const o = asRecord(raw);
   const action = o.action === 'delete' ? 'delete' : 'upsert';
   const path = trimStr(o.path) ?? trimStr(o.topic);
   const title = trimStr(o.title);
   const abstract = trimStr(o.abstract);
   const content = trimStr(o.content) ?? trimStr(o.body);
-  const spaceId = trimStr(o.spaceId) ?? trimStr(o.space);
-  const projectId = trimStr(o.projectId);
-  const keywords = Array.isArray(o.keywords)
-    ? o.keywords.map((k) => String(k).trim()).filter(Boolean)
-    : undefined;
+  const spaceId = inEnum(trimStr(o.spaceId) ?? trimStr(o.space), MEMORY_CAPTURE_SPACES);
+  const projectId = secretary ? trimStr(o.projectId) : undefined;
+  const keywords = asStringArray(o.keywords);
+  const aliases = asStringArray(o.aliases);
+  const source = inEnum(trimStr(o.source)?.toLowerCase(), MEMORY_WRITE_SOURCES);
   return {
     action,
     ...(path ? { path } : {}),
@@ -182,20 +252,53 @@ const normalizeWriteParams = (raw: unknown): Record<string, unknown> => {
     ...(content ? { content } : {}),
     ...(spaceId ? { spaceId } : {}),
     ...(projectId ? { projectId } : {}),
-    ...(keywords && keywords.length > 0 ? { keywords } : {}),
+    ...(keywords ? { keywords } : {}),
+    ...(aliases ? { aliases } : {}),
+    ...(source ? { source } : {}),
   };
 };
 
 const normalizeSessionSearchParams = (raw: unknown): Record<string, unknown> => {
   const o = asRecord(raw);
   const query = trimStr(o.query) ?? trimStr(o.q);
-  const limit =
-    typeof o.limit === 'number' && Number.isFinite(o.limit)
-      ? Math.max(1, Math.min(15, Math.floor(o.limit)))
-      : undefined;
+  const limit = asClampedInt(o.limit, 1, 15);
+  const after = trimStr(o.after);
+  const before = trimStr(o.before);
+  const sessionId = trimStr(o.sessionId) ?? trimStr(o.session_id);
   return {
     ...(query ? { query } : {}),
     ...(limit !== undefined ? { limit } : {}),
+    ...(after ? { after } : {}),
+    ...(before ? { before } : {}),
+    ...(sessionId ? { sessionId } : {}),
+  };
+};
+
+const normalizeSessionListParams = (raw: unknown): Record<string, unknown> => {
+  const o = asRecord(raw);
+  const limit = asClampedInt(o.limit, 1, 50);
+  const after = trimStr(o.after);
+  const before = trimStr(o.before);
+  return {
+    ...(limit !== undefined ? { limit } : {}),
+    ...(after ? { after } : {}),
+    ...(before ? { before } : {}),
+  };
+};
+
+const normalizeSessionReadParams = (raw: unknown): Record<string, unknown> => {
+  const o = asRecord(raw);
+  const sessionId = trimStr(o.sessionId) ?? trimStr(o.session_id);
+  const entryId = trimStr(o.entryId) ?? trimStr(o.entry_id);
+  const fromSeq = asClampedInt(o.fromSeq ?? o.from_seq, 0, 1_000_000);
+  const limit = asClampedInt(o.limit, 1, 20);
+  const window = asClampedInt(o.window, 0, 10);
+  return {
+    ...(sessionId ? { sessionId } : {}),
+    ...(entryId ? { entryId } : {}),
+    ...(fromSeq !== undefined ? { fromSeq } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+    ...(window !== undefined ? { window } : {}),
   };
 };
 
@@ -209,7 +312,7 @@ const secretaryProjectId = (purpose: string) => ({
 /**
  * Memory v2 极简 4 工具（遵循 Anthropic「只讲 What，不过度脚本化 How」原则）：
  * 1. memory_read — 按热前缀 INDEX.md 中的路径直读专题 Markdown
- * 2. memory_search — 毫秒级双语 FTS5 全文检索（无命中直接返空）
+ * 2. memory_search — 进程内 BM25F 检索（title/keywords/body 加权，无命中直接返空）
  * 3. memory_write — 同步原地写入/更新或 Tombstone 删除
  * 4. session_search — 按需回溯 L2 原始历史会话（.jsonl）证据
  */
@@ -262,7 +365,7 @@ export function createMemoryTools(
         ['path']
       ),
       'read',
-      normalizeReadParams,
+      (raw) => normalizeReadParams(raw, secretary),
       (p) => {
         if (!p.path) throw new Error('path is required');
       }
@@ -272,6 +375,8 @@ export function createMemoryTools(
       'memory_search',
       'Memory search',
       'Fast local full-text search over long-term memory topics not shown in the top index. ' +
+        'Returns only path, title, abstract, keywords, and space (no note body). ' +
+        'To use any detail, call memory_read with that path and space or projectId. ' +
         'Returns empty when nothing matches (never pads with unrelated entries). Keep technical terms and proper nouns verbatim.',
       schema(
         {
@@ -287,12 +392,26 @@ export function createMemoryTools(
             enum: [...MEMORY_SEARCH_SPACES],
             description: "'all' (default), 'global', 'project', 'bot', or 'chat'",
           },
+          category: {
+            type: 'string',
+            enum: [...MEMORY_V2_CATEGORIES],
+            description:
+              "Optional category filter ('profile', 'preferences', 'decisions', 'experiences', or 'context')",
+          },
+          updatedAfter: {
+            type: 'string',
+            description: 'Optional inclusive lower bound ISO date or timestamp (e.g. 2026-01-01)',
+          },
+          updatedBefore: {
+            type: 'string',
+            description: 'Optional inclusive upper bound ISO date or timestamp (e.g. 2026-12-31)',
+          },
           ...(secretary ? secretaryProjectId('search only that project space.') : {}),
         },
         ['query']
       ),
       'search',
-      normalizeSearchParams,
+      (raw) => normalizeSearchParams(raw, secretary),
       (p) => {
         if (!p.query) throw new Error('query is required');
       }
@@ -334,6 +453,17 @@ export function createMemoryTools(
             items: { type: 'string' },
             description: '4-6 Chinese/English keywords for fast full-text search',
           },
+          aliases: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional synonym, bilingual, or abbreviation aliases for search recall',
+          },
+          source: {
+            type: 'string',
+            enum: [...MEMORY_WRITE_SOURCES],
+            description:
+              "Optional authority source: pass 'user_stated' ONLY when the user explicitly stated a preference/rule or asked to remember this; omit or pass 'observed' for agent-inferred findings (omitting preserves existing source on update and defaults to 'observed' on create)",
+          },
           spaceId: {
             type: 'string',
             enum: [...MEMORY_CAPTURE_SPACES],
@@ -345,7 +475,7 @@ export function createMemoryTools(
         ['path']
       ),
       'write',
-      normalizeWriteParams,
+      (raw) => normalizeWriteParams(raw, secretary),
       (p) => {
         if (!p.path) throw new Error('path is required');
         if (p.action !== 'delete' && !p.content) throw new Error('content is required for upsert');
@@ -355,10 +485,13 @@ export function createMemoryTools(
     define(
       'session_search',
       'Session search',
-      'Search raw past conversation transcripts (L2 evidence) when you need exact error outputs, ' +
-        'original wording, or details not captured in distilled memory files. ' +
-        'Scope: only transcripts belonging to this session’s own memory spaces (this project, or this bot/chat, ' +
-        'plus global); other projects are never searched.',
+      'Search raw past conversation transcripts and session summaries (L2 evidence) when you need exact error outputs, ' +
+        'original wording, or details not captured in distilled memory files.' +
+        (secretary
+          ? ''
+          : ' Use transcript_read with the returned sessionId/entryId to inspect surrounding turns.') +
+        ' Scope: only transcripts belonging to this memory’s visible spaces ' +
+        '(this project, or this bot/chat, plus global); other projects are never searched.',
       schema(
         {
           query: { type: 'string', description: 'Specific keywords, error snippet, or identifier' },
@@ -367,6 +500,18 @@ export function createMemoryTools(
             minimum: 1,
             maximum: 15,
             description: 'Max matching snippets (default 6)',
+          },
+          after: {
+            type: 'string',
+            description: 'Optional inclusive lower bound ISO date or timestamp (e.g. 2026-01-01)',
+          },
+          before: {
+            type: 'string',
+            description: 'Optional inclusive upper bound ISO date or timestamp (e.g. 2026-12-31)',
+          },
+          sessionId: {
+            type: 'string',
+            description: 'Optional sessionId to restrict search to a single past session',
           },
         },
         ['query']
@@ -377,5 +522,81 @@ export function createMemoryTools(
         if (!p.query) throw new Error('query is required');
       }
     ),
+    // 秘书白名单已有 session_list / session_read，不重复暴露 transcript_*
+    ...(secretary
+      ? []
+      : [
+          define(
+            'transcript_list',
+            'Transcript list',
+            'List recent past sessions in the current visible memory space with their timestamps and rollout summaries (L2 directory).',
+            schema(
+              {
+                limit: {
+                  type: 'integer',
+                  minimum: 1,
+                  maximum: 50,
+                  description: 'Max sessions to return (default 20)',
+                },
+                after: {
+                  type: 'string',
+                  description: 'Optional inclusive lower bound ISO date or timestamp',
+                },
+                before: {
+                  type: 'string',
+                  description: 'Optional inclusive upper bound ISO date or timestamp',
+                },
+              },
+              []
+            ),
+            'transcript_list',
+            normalizeSessionListParams,
+            () => {}
+          ),
+
+          define(
+            'transcript_read',
+            'Transcript read',
+            'Read a bounded window of verbatim user/assistant turns from a past session transcript (L2). ' +
+              'Pass entryId (from session_search) to inspect turns around a match, or fromSeq + limit to page through a session (or derivedFrom sessionId from memory_read).',
+            schema(
+              {
+                sessionId: {
+                  type: 'string',
+                  description:
+                    'Session ID from transcript_list, session_search, or memory_read derivedFrom',
+                },
+                entryId: {
+                  type: 'string',
+                  description: 'Optional entryId to center the read window around',
+                },
+                fromSeq: {
+                  type: 'integer',
+                  minimum: 0,
+                  description:
+                    'Optional 0-based turn index to start reading from (omit for latest turns)',
+                },
+                limit: {
+                  type: 'integer',
+                  minimum: 1,
+                  maximum: 20,
+                  description: 'Max turns when reading by fromSeq or tail (default 8)',
+                },
+                window: {
+                  type: 'integer',
+                  minimum: 0,
+                  maximum: 10,
+                  description: 'Turns before and after entryId to include (default 3)',
+                },
+              },
+              ['sessionId']
+            ),
+            'transcript_read',
+            normalizeSessionReadParams,
+            (p) => {
+              if (!p.sessionId) throw new Error('sessionId is required');
+            }
+          ),
+        ]),
   ];
 }

@@ -1,6 +1,18 @@
 export const WINDOW_TITLE_BAR_HEIGHT = 44;
 export const WINDOWS_CAPTION_BUTTONS_WIDTH = 138;
 
+/**
+ * 顶部右侧原生窗口按钮（Windows Window Controls Overlay）占位的宽度表达式。
+ *
+ * 这块矩形由系统绘制、且收不到 DOM 事件（Electron 文档原话：DOM elements cannot use
+ * the area underneath this region），所以任何全屏层的顶栏都得按它让位，否则自己的关闭
+ * 按钮会正好落在系统关闭按钮下面，点下去关的是窗口。独立 `WebContentsView` 拿不到
+ * `titlebar-area-*` 时按 138 DIP 兜底；`gap` 是占位内侧再留的间距。
+ */
+export function nativeCaptionInsetCss(gap = '0px'): string {
+  return `calc(100% - env(titlebar-area-width, calc(100% - ${WINDOWS_CAPTION_BUTTONS_WIDTH}px)) + ${gap})`;
+}
+
 export interface TitleBarAppearance {
   /** `#rrggbb`，或带 alpha 的 `#rrggbbaa`（壁纸透过原生按钮区） */
   color: string;

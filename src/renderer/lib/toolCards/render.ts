@@ -206,6 +206,8 @@ const REASONS: Record<string, string> = {
     'The message changed (the session was rewound or switched branches). List the session again and read it with the new id.',
   'not-readable':
     'Only user and assistant messages can be read; tool calls and tool output are not shown.',
+  'still-running':
+    'Timed out waiting for the result; the action may still be in progress. Check before retrying.',
 };
 
 function errorText(call: ToolCallInput, ctx: ToolCardContext): string | null {
@@ -215,6 +217,13 @@ function errorText(call: ToolCallInput, ctx: ToolCardContext): string | null {
   // 错误可能是「码: 说明」，按码取译文
   const key = REASONS[text] ?? REASONS[/^([a-z][a-z-]*):\s/u.exec(text)?.[1] ?? ''];
   return key ? ctx.t(key) : text;
+}
+
+/** worker 等 Main 超时报 `still-running:`：操作可能还在进行，不能和真正的拒绝显示成一样 */
+function failureStatus(call: ToolCallInput, ctx: ToolCardContext): ToolCardStatus {
+  return call.output?.trimStart().startsWith('still-running:')
+    ? { tone: 'pending', label: ctx.t('No answer yet · may still be running') }
+    : { tone: 'error', label: ctx.t('Refused') };
 }
 
 function sessionLabel(id: string | undefined, ctx: ToolCardContext): string {
@@ -292,6 +301,7 @@ const CARD_KIND: Record<string, string> = {
   tool: 'Tool card',
   takeover: 'Takeover card',
   cleanup: 'Cleanup card',
+  project: 'Project card',
 };
 
 function confirmation(
@@ -341,7 +351,7 @@ register('session_send', (call, ctx) => {
   const error = errorText(call, ctx);
   if (error) blocks.unshift({ kind: 'error', text: error });
   let status: ToolCardStatus | undefined;
-  if (error) status = { tone: 'error', label: ctx.t('Refused') };
+  if (error) status = failureStatus(call, ctx);
   else if (output?.status === 'steered') {
     status = { tone: 'ok', label: ctx.t('Steered into the current turn') };
   } else if (output?.status === 'queued') {
@@ -374,7 +384,7 @@ register('session_answer', (call, ctx) => {
       ...(error ? [{ kind: 'error' as const, text: error }] : []),
     ],
     error
-      ? { tone: 'error', label: ctx.t('Refused') }
+      ? failureStatus(call, ctx)
       : output?.status === 'answered'
         ? { tone: 'ok', label: ctx.t('Answered') }
         : call.state === 'running'
@@ -450,7 +460,7 @@ register('session_task_stop', (call, ctx) => {
       ...(error ? [{ kind: 'error' as const, text: error }] : []),
     ],
     error
-      ? { tone: 'error', label: ctx.t('Refused') }
+      ? failureStatus(call, ctx)
       : output?.status === 'stopped'
         ? { tone: 'ok', label: ctx.t('Stopped') }
         : call.state === 'running'
@@ -477,7 +487,7 @@ register('session_stop', (call, ctx) => {
       ...(error ? [{ kind: 'error' as const, text: error }] : []),
     ],
     error
-      ? { tone: 'error', label: ctx.t('Refused') }
+      ? failureStatus(call, ctx)
       : stillRunning
         ? { tone: 'queued', label: ctx.t('Still running') }
         : cancelled
@@ -550,19 +560,21 @@ function dispatchCard(
     ctx.t(key, { title: titleText || ctx.t('New session') }),
     blocks,
     error
-      ? { tone: 'error', label: ctx.t('Refused') }
-      : output?.status === 'waiting'
-        ? { tone: 'queued', label: ctx.t('Waiting for dependencies') }
-        : output?.status === 'queued'
-          ? {
-              tone: 'queued',
-              label:
-                typeof output.position === 'number'
-                  ? ctx.t('Queued at #{{n}}', { n: output.position })
-                  : ctx.t('Queued'),
-            }
-          : (confirmation(output, ctx) ??
-            (created ? { tone: 'ok', label: ctx.t('Created the session') } : undefined))
+      ? failureStatus(call, ctx)
+      : output?.status === 'creating'
+        ? { tone: 'pending', label: ctx.t('Still creating') }
+        : output?.status === 'waiting'
+          ? { tone: 'queued', label: ctx.t('Waiting for dependencies') }
+          : output?.status === 'queued'
+            ? {
+                tone: 'queued',
+                label:
+                  typeof output.position === 'number'
+                    ? ctx.t('Queued at #{{n}}', { n: output.position })
+                    : ctx.t('Queued'),
+              }
+            : (confirmation(output, ctx) ??
+              (created ? { tone: 'ok', label: ctx.t('Created the session') } : undefined))
   );
 }
 
@@ -663,7 +675,7 @@ register('todo_item_update', (call, ctx) => {
     call,
     ctx.t('Update to-do {{text}}', { text: todoTextOf(call, ctx) }),
     blocks,
-    error ? { tone: 'error', label: ctx.t('Refused') } : undefined
+    error ? failureStatus(call, ctx) : undefined
   );
 });
 
@@ -697,7 +709,7 @@ register('todo_list', (call, ctx) => {
       ...(error ? [{ kind: 'error' as const, text: error }] : []),
       ...(items.length > 0 ? [{ kind: 'list' as const, items }] : []),
     ],
-    error ? { tone: 'error', label: ctx.t('Refused') } : undefined
+    error ? failureStatus(call, ctx) : undefined
   );
 });
 
@@ -733,7 +745,7 @@ register('schedule_add', (call, ctx) => {
     call,
     ctx.t('Add schedule {{name}}', { name }),
     blocks,
-    error ? { tone: 'error', label: ctx.t('Refused') } : undefined
+    error ? failureStatus(call, ctx) : undefined
   );
 });
 
@@ -747,7 +759,7 @@ register('schedule_remove', (call, ctx) => {
     call,
     ctx.t('Remove schedule {{name}}', { name }),
     error ? [{ kind: 'error', text: error }] : [],
-    error ? { tone: 'error', label: ctx.t('Refused') } : undefined
+    error ? failureStatus(call, ctx) : undefined
   );
 });
 
@@ -797,7 +809,7 @@ register('session_read', (call, ctx) => {
       call,
       ctx.t('Read message {{index}} in {{title}}', { index: String(output.index), title }),
       blocks,
-      error ? { tone: 'error', label: ctx.t('Refused') } : { tone: 'neutral', label: ctx.t('Read') }
+      error ? failureStatus(call, ctx) : { tone: 'neutral', label: ctx.t('Read') }
     );
   }
   const badge = stateBadge(output?.state, ctx);
@@ -846,7 +858,7 @@ register('session_read', (call, ctx) => {
     call,
     ctx.t('Read session {{title}}', { title }),
     blocks,
-    error ? { tone: 'error', label: ctx.t('Refused') } : status
+    error ? failureStatus(call, ctx) : status
   );
 });
 
@@ -993,7 +1005,7 @@ register('repo_status', (call, ctx) => {
     ctx.t('Repository status {{project}}', { project }),
     blocks,
     error
-      ? { tone: 'error', label: ctx.t('Refused') }
+      ? failureStatus(call, ctx)
       : { tone: 'neutral', label: branch ?? ctx.t('No local branch') }
   );
 });
@@ -1064,7 +1076,7 @@ register('repo_diff', (call, ctx) => {
     ctx.t('Repository diff {{project}}', { project }),
     blocks,
     error
-      ? { tone: 'error', label: ctx.t('Refused') }
+      ? failureStatus(call, ctx)
       : {
           tone: 'neutral',
           label: ctx.t('+{{added}} −{{deleted}}', { added, deleted }),
@@ -1122,7 +1134,7 @@ register('session_tasks', (call, ctx) => {
     ctx.t('Background tasks in {{title}}', { title }),
     blocks,
     error
-      ? { tone: 'error', label: ctx.t('Refused') }
+      ? failureStatus(call, ctx)
       : running > 0
         ? { tone: 'ok', label: ctx.t('{{count}} running', { count: running }) }
         : { tone: 'neutral', label: ctx.t('{{count}} tasks', { count: tasks.length }) }
@@ -1170,7 +1182,7 @@ register('session_activity', (call, ctx) => {
     ctx.t('Recent tool calls in {{title}}', { title }),
     blocks,
     error
-      ? { tone: 'error', label: ctx.t('Refused') }
+      ? failureStatus(call, ctx)
       : failed > 0
         ? { tone: 'error', label: ctx.t('{{count}} failed', { count: failed }) }
         : { tone: 'ok', label: ctx.t('{{count}} calls', { count: calls.length }) }
@@ -1226,7 +1238,7 @@ register('session_stats', (call, ctx) => {
     ctx.t('Session stats of {{title}}', { title }),
     blocks,
     error
-      ? { tone: 'error', label: ctx.t('Refused') }
+      ? failureStatus(call, ctx)
       : typeof output?.turns === 'number'
         ? { tone: 'ok', label: ctx.t('{{count}} turns', { count: output.turns }) }
         : { tone: 'neutral', label: ctx.t('Stats') }
@@ -1249,6 +1261,7 @@ const PROFILE_FIELDS: Record<string, string> = {
   notify: 'System notifications',
   dailyBriefAt: 'Daily brief time',
   persona: 'Persona',
+  defaultProjectDir: 'Default project location',
 };
 
 register('secretary_profile_propose', (call, ctx) => {
@@ -1274,7 +1287,7 @@ register('secretary_profile_propose', (call, ctx) => {
       ...(error ? [{ kind: 'error' as const, text: error }] : []),
       ...(rows.length > 0 ? [{ kind: 'diff' as const, rows }] : []),
     ],
-    error ? { tone: 'error', label: ctx.t('Refused') } : confirmation(output, ctx)
+    error ? failureStatus(call, ctx) : confirmation(output, ctx)
   );
 });
 
@@ -1293,12 +1306,78 @@ function proposalBody(call: ToolCallInput, ctx: ToolCardContext, titleKey: strin
       ...(description ? [{ kind: 'note' as const, text: description }] : []),
       ...(body ? [{ kind: 'markdown' as const, text: body, collapsed: true }] : []),
     ],
-    error ? { tone: 'error', label: ctx.t('Refused') } : confirmation(output, ctx)
+    error ? failureStatus(call, ctx) : confirmation(output, ctx)
   );
 }
 
 register('skill_propose', (call, ctx) => proposalBody(call, ctx, 'Propose skill {{name}}'));
 register('tool_propose', (call, ctx) => proposalBody(call, ctx, 'Propose tool {{name}}'));
+
+function projectToolCard(
+  call: ToolCallInput,
+  ctx: ToolCardContext,
+  title: string,
+  rows: { label: string; value: string }[]
+): ToolCardView {
+  const output = rec(parseJson(call.output));
+  const error = errorText(call, ctx);
+  return view(
+    call,
+    title,
+    [
+      ...(error ? [{ kind: 'error' as const, text: error }] : []),
+      ...(rows.length > 0 ? [{ kind: 'kv' as const, rows }] : []),
+    ],
+    error ? failureStatus(call, ctx) : confirmation(output, ctx)
+  );
+}
+
+/** 失败调用里如果地址带了凭证，卡片上不要再显示出来 */
+function publicCloneUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (!parsed.username && !parsed.password) return url;
+    parsed.username = '';
+    parsed.password = '';
+    return parsed.toString();
+  } catch {
+    return url;
+  }
+}
+
+register('project_open', (call, ctx) => {
+  const args = rec(call.args);
+  const target = str(args?.path) ?? ctx.t('Not set');
+  return projectToolCard(call, ctx, ctx.t('Open project {{path}}', { path: target }), [
+    { label: ctx.t('Path'), value: target },
+  ]);
+});
+
+register('project_create', (call, ctx) => {
+  const args = rec(call.args);
+  const name = str(args?.name) ?? ctx.t('Not set');
+  const parent = str(args?.parentDir);
+  return projectToolCard(call, ctx, ctx.t('Create project {{name}}', { name }), [
+    { label: ctx.t('Name'), value: name },
+    ...(parent ? [{ label: ctx.t('Parent directory'), value: parent }] : []),
+    {
+      label: ctx.t('Initialize a git repository'),
+      value: ctx.t(args?.gitInit === false ? 'No' : 'Yes'),
+    },
+  ]);
+});
+
+register('project_clone', (call, ctx) => {
+  const args = rec(call.args);
+  const url = publicCloneUrl(str(args?.url) ?? '');
+  const name = str(args?.name);
+  const parent = str(args?.parentDir);
+  return projectToolCard(call, ctx, ctx.t('Clone {{url}}', { url: url || ctx.t('Not set') }), [
+    { label: ctx.t('URL'), value: url || ctx.t('Not set') },
+    ...(name ? [{ label: ctx.t('Name'), value: name }] : []),
+    ...(parent ? [{ label: ctx.t('Parent directory'), value: parent }] : []),
+  ]);
+});
 
 register('session_takeover_propose', (call, ctx) => {
   const args = rec(call.args);
@@ -1313,7 +1392,7 @@ register('session_takeover_propose', (call, ctx) => {
       ...(error ? [{ kind: 'error' as const, text: error }] : []),
       ...(reason ? [{ kind: 'note' as const, text: reason }] : []),
     ],
-    error ? { tone: 'error', label: ctx.t('Refused') } : confirmation(output, ctx)
+    error ? failureStatus(call, ctx) : confirmation(output, ctx)
   );
 });
 
@@ -1384,7 +1463,7 @@ register('image_view', (call, ctx) => {
     call,
     ctx.t('Look at {{name}}', { name }),
     blocks,
-    error ? { tone: 'error', label: ctx.t('Refused') } : undefined
+    error ? failureStatus(call, ctx) : undefined
   );
 });
 
@@ -1405,7 +1484,7 @@ register('cleanup_list', (call, ctx) => {
         ? [{ kind: 'list' as const, items: items.map((item) => cleanupRow(item, ctx)) }]
         : []),
     ],
-    error ? { tone: 'error', label: ctx.t('Refused') } : undefined
+    error ? failureStatus(call, ctx) : undefined
   );
 });
 
@@ -1420,7 +1499,7 @@ register('cleanup_apply', (call, ctx) => {
     call,
     ctx.t('Clean up {{count}} items', { count }),
     error ? [{ kind: 'error', text: error }] : [],
-    error ? { tone: 'error', label: ctx.t('Refused') } : confirmation(output, ctx)
+    error ? failureStatus(call, ctx) : confirmation(output, ctx)
   );
 });
 
@@ -1433,9 +1512,41 @@ register('memory_read', (call, ctx) => {
       { kind: 'note', text: ctx.t('Memory not found') },
     ]);
   }
-  return view(call, ctx.t('Read memory {{path}}', { path: parsed.title || parsed.path }), [
-    { kind: 'note', text: parsed.abstract || firstLine(parsed.content) },
-  ]);
+  const rows: { label: string; value: string; display?: 'path' | 'long' }[] = [
+    { label: ctx.t('Path'), value: parsed.path, display: 'path' },
+  ];
+  if (parsed.space) {
+    rows.push({
+      label: ctx.t('Space'),
+      value: ctx.t(parsed.space === 'global' ? 'Global' : 'Project'),
+    });
+  }
+  if (parsed.keywords.length > 0) {
+    rows.push({
+      label: ctx.t('Memory'),
+      value: parsed.keywords
+        .slice(0, 5)
+        .map((kw) => `#${kw}`)
+        .join(' '),
+    });
+  }
+  const blocks: ToolCardBlock[] = [{ kind: 'kv', rows }];
+  if (parsed.abstract && parsed.abstract !== parsed.title) {
+    blocks.push({ kind: 'note', text: parsed.abstract });
+  }
+  if (parsed.content.trim()) {
+    blocks.push({
+      kind: 'prompt',
+      label: parsed.path || ctx.t('Content'),
+      text: parsed.content,
+    });
+  }
+  return view(
+    call,
+    ctx.t('Read memory {{path}}', { path: parsed.title || parsed.path }),
+    blocks,
+    parsed.truncated ? { tone: 'neutral', label: ctx.t('Truncated') } : undefined
+  );
 });
 
 register('memory_search', (call, ctx) => {
@@ -1474,9 +1585,28 @@ register('memory_write', (call, ctx) => {
       },
     ]);
   }
-  return view(call, ctx.t('Update memory {{title}}', { title: parsed.title || parsed.path }), [
-    ...(parsed.content ? [{ kind: 'note' as const, text: firstLine(parsed.content) }] : []),
-  ]);
+  const rows: { label: string; value: string; display?: 'path' | 'long' }[] = [
+    { label: ctx.t('Path'), value: parsed.path, display: 'path' },
+  ];
+  if (parsed.space) {
+    rows.push({
+      label: ctx.t('Space'),
+      value: ctx.t(parsed.space === 'global' ? 'Global' : 'Project'),
+    });
+  }
+  const blocks: ToolCardBlock[] = [{ kind: 'kv', rows }];
+  if (parsed.content) {
+    blocks.push({
+      kind: 'prompt',
+      label: parsed.path || ctx.t('Content'),
+      text: parsed.content,
+    });
+  }
+  return view(
+    call,
+    ctx.t('Update memory {{title}}', { title: parsed.title || parsed.path }),
+    blocks
+  );
 });
 
 register('session_search', (call, ctx) => {
@@ -1528,7 +1658,7 @@ register('history_search', (call, ctx) => {
     call,
     ctx.t('Search history {{query}} · {{count}}', { query, count: matches.length }),
     blocks,
-    error ? { tone: 'error', label: ctx.t('Refused') } : undefined
+    error ? failureStatus(call, ctx) : undefined
   );
 });
 
@@ -1564,7 +1694,7 @@ register('memory_delete', (call, ctx) => {
       ...(error ? [{ kind: 'error' as const, text: error }] : []),
       ...(content ? [{ kind: 'note' as const, text: firstLine(content) }] : []),
     ],
-    error ? { tone: 'error', label: ctx.t('Refused') } : undefined
+    error ? failureStatus(call, ctx) : undefined
   );
 });
 
@@ -1610,7 +1740,9 @@ function genericRenderer(call: ToolCallInput, ctx: ToolCardContext): ToolCardVie
   const output = parseJson(call.output);
   const blocks: ToolCardBlock[] = [];
   const error = errorText(call, ctx);
+  const title = friendlyName(call.name, ctx);
   if (error) blocks.push({ kind: 'error', text: error });
+  else if (call.image) blocks.push({ kind: 'image', image: call.image, alt: title });
   if (args && Object.keys(args).length > 0) {
     blocks.push({ kind: 'kv', rows: kvRows(args, ctx) });
   }
@@ -1618,12 +1750,7 @@ function genericRenderer(call: ToolCallInput, ctx: ToolCardContext): ToolCardVie
   else if (typeof call.output === 'string' && call.output.trim() && !error) {
     blocks.push({ kind: 'note', text: call.output.trim(), collapsed: longText(call.output) });
   }
-  return view(
-    call,
-    friendlyName(call.name, ctx),
-    blocks,
-    error ? { tone: 'error', label: ctx.t('Refused') } : undefined
-  );
+  return view(call, title, blocks, error ? failureStatus(call, ctx) : undefined);
 }
 
 export function aggregateState(states: readonly ToolCardState[]): ToolCardState {

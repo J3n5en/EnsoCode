@@ -25,6 +25,9 @@ const PROPOSAL_TOOLS = new Set([
   'tool_propose',
   'session_takeover_propose',
   'cleanup_apply',
+  'project_open',
+  'project_create',
+  'project_clone',
 ]);
 
 /**
@@ -128,6 +131,7 @@ export function SecretaryProposalRow({
   if (card.kind === 'takeover')
     return <TakeoverProposalCard proposal={card} prominent={prominent} />;
   if (card.kind === 'cleanup') return <CleanupProposalCard proposal={card} prominent={prominent} />;
+  if (card.kind === 'project') return <ProjectProposalCard proposal={card} prominent={prominent} />;
 
   const project = projects.find((entry) => entry.id === card.draft.projectId);
   const failed = card.status === 'failed';
@@ -222,6 +226,87 @@ export function SecretaryProposalRow({
   );
 }
 
+const PROJECT_STATUS_LABELS: Record<ProposalStatus, string> = {
+  ...STATUS_LABELS,
+  executing: 'Preparing the project…',
+  succeeded: 'Project ready',
+};
+
+const PROJECT_ACTION_LABELS = {
+  open: 'Open an existing directory',
+  create: 'Create a project',
+  clone: 'Clone a repository',
+} as const;
+
+/** 项目确认卡：打开、新建或克隆。路径在提案时已经算好，确认后才写盘 */
+function ProjectProposalCard({
+  proposal,
+  prominent,
+}: {
+  proposal: Extract<SecretaryProposal, { kind: 'project' }>;
+  prominent?: boolean;
+}) {
+  const { t } = useI18n();
+  const resolving = useSecretaryStore((state) => state.resolving[proposal.id] === true);
+  const resolveProposal = useSecretaryStore((state) => state.resolveProposal);
+  const draft = proposal.draft;
+  const failed = proposal.status === 'failed';
+
+  return (
+    <div data-enso="secretary-proposal" data-kind="project" className={cardClass(prominent)}>
+      <div className="flex items-center gap-2 text-xs">
+        <span className="shrink-0 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
+          {t('Project')}
+        </span>
+        <span className="min-w-0 flex-1 truncate">{t(PROJECT_ACTION_LABELS[draft.action])}</span>
+      </div>
+      <p className="mt-1 truncate font-mono text-[11px] text-foreground" title={draft.path}>
+        {draft.path}
+      </p>
+      {draft.action === 'clone' && (
+        <p
+          className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground"
+          title={draft.url}
+        >
+          {draft.url}
+        </p>
+      )}
+      {draft.action === 'create' && (
+        <p className="mt-0.5 text-[11px] text-muted-foreground">
+          {t(draft.gitInit ? 'Initialize a git repository' : 'Do not initialize git')}
+        </p>
+      )}
+      <div className="mt-1.5 flex items-center gap-1.5">
+        <span className={cn('text-[11px]', failed ? 'text-destructive' : 'text-muted-foreground')}>
+          {t(PROJECT_STATUS_LABELS[proposal.status])}
+          {failed && proposal.error ? ` · ${proposal.error}` : ''}
+        </span>
+        {proposal.status === 'pending' && (
+          <span className="ml-auto flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              data-enso="secretary-project-confirm"
+              disabled={resolving}
+              onClick={() => void resolveProposal(proposal.id, 'confirm')}
+              className="rounded-md bg-primary px-2.5 py-1 text-xs text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
+            >
+              {t('Confirm project')}
+            </button>
+            <button
+              type="button"
+              disabled={resolving}
+              onClick={() => void resolveProposal(proposal.id, 'reject')}
+              className="rounded-md px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+            >
+              {t('Reject')}
+            </button>
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /**
  * 配置草案卡片：秘书只能提案，用户点确认后 Main 才写入。
  * 「就地修改」复用三步表单，确认时把改过的整份草案交给 Main。
@@ -259,6 +344,11 @@ function ProfileProposalCard({
         <span>
           {t(draft.cleanupSkipConfirm ? 'Cleanup without confirmation' : 'Cleanup asks first')}
         </span>
+        {'defaultProjectDir' in draft && (
+          <span className="min-w-0 truncate" title={draft.defaultProjectDir ?? t('Not set')}>
+            {t('Default project location')}: {draft.defaultProjectDir ?? t('Not set')}
+          </span>
+        )}
       </div>
       {editing ? (
         <div className="mt-2 border-t border-border/60 pt-2">

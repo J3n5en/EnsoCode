@@ -10,7 +10,7 @@ export interface MemorySearchHit {
   content: string;
   unitType: string | null;
   space: 'global' | 'project' | null;
-  /** 原始相关度（v1 向量余弦 / v2 FTS5 BM25 分值）；没有时为 null */
+  /** 原始相关度（v1 向量余弦 / v2 BM25F 分值）；没有时为 null */
   relevance: number | null;
   /** v2 主题相对路径（例如 `decisions/storage.md`） */
   path?: string;
@@ -41,6 +41,8 @@ export type MemoryReadView =
       keywords: string[];
       source: string | null;
       updatedAt: string | null;
+      truncated?: boolean;
+      totalChars?: number;
     }
   | { found: false; path: string };
 
@@ -114,14 +116,44 @@ function parseStringArray(value: unknown): string[] {
   return value.filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
 }
 
-function parseRecord(output: string | null): Record<string, unknown> | null {
-  if (!output) return null;
+const LEADING_TOOL_ENVELOPE =
+  /^\s*<(system-reminder|background-task-update)(?:\s[^>]*)?>[\s\S]*?<\/\1>\s*/;
+const TRAILING_TOOL_ENVELOPE =
+  /\s*(?:<source_reference\s+type="(?:file|web)"\s+(?:path|url)="[^"\n]*"\s*\/>|<(system-reminder|background-task-update)(?:\s[^>]*)?>[\s\S]*?<\/\1>)\s*$/;
+
+/**
+ * 剥离 worker 装饰器附加在工具输出前后的系统包裹块（`<system-reminder>` / `<background-task-update>` / `<source_reference>`），
+ * 防止带 `path` 参数的 `memory_read` / `memory_write` 或带提醒的 `memory_search` 解析失败回落成裸 JSON 源码。
+ */
+function stripToolEnvelopes(output: string): string {
+  let text = output.trim();
+  while (true) {
+    const next = text.replace(LEADING_TOOL_ENVELOPE, '').replace(TRAILING_TOOL_ENVELOPE, '').trim();
+    if (next === text) break;
+    text = next;
+  }
+  return text;
+}
+
+function tryParseJsonObject(text: string): Record<string, unknown> | null {
+  if (!text) return null;
   try {
-    const parsed: unknown = JSON.parse(output);
+    const parsed: unknown = JSON.parse(text);
     return isRecord(parsed) ? parsed : null;
   } catch {
     return null;
   }
+}
+
+function parseRecord(output: string | null): Record<string, unknown> | null {
+  if (!output) return null;
+  const cleaned = stripToolEnvelopes(output);
+  if (!cleaned) return null;
+  const whole = tryParseJsonObject(cleaned);
+  if (whole) return whole;
+  // 兜底：若结尾仍残留未知单行尾注，尝试解析首行 JSON
+  const firstLine = cleaned.split('\n', 1)[0]?.trim() ?? '';
+  return firstLine && firstLine !== cleaned ? tryParseJsonObject(firstLine) : null;
 }
 
 function parseHits(
@@ -131,15 +163,16 @@ function parseHits(
   if (!Array.isArray(list)) return null;
   const hits: MemorySearchHit[] = [];
   for (const raw of list) {
-    if (
-      !isRecord(raw) ||
-      typeof raw.id !== 'string' ||
-      !raw.id ||
-      typeof raw.title !== 'string' ||
-      typeof raw.content !== 'string'
-    ) {
+    if (!isRecord(raw) || typeof raw.id !== 'string' || !raw.id || typeof raw.title !== 'string') {
       return null;
     }
+    const content =
+      typeof raw.content === 'string'
+        ? raw.content
+        : typeof raw.abstract === 'string'
+          ? raw.abstract
+          : undefined;
+    if (content === undefined) return null;
     const { spaceId, [relevanceKey]: relevance } = raw;
     const relPath = typeof raw.path === 'string' && raw.path ? raw.path : undefined;
     const category = isCategory(raw.category)
@@ -153,7 +186,7 @@ function parseHits(
     hits.push({
       id: raw.id,
       title: raw.title,
-      content: raw.content,
+      content,
       unitType:
         typeof raw.unitType === 'string' && raw.unitType ? raw.unitType : (category ?? null),
       space: parseSpace(spaceId),
@@ -197,30 +230,35 @@ export function parseMemoryCapture(
 export function parseMemoryRead(output: string | null): MemoryReadView | null {
   const parsed = parseRecord(output);
   if (!parsed || typeof parsed.found !== 'boolean') return null;
-  const relPath = typeof parsed.path === 'string' ? parsed.path : '';
+  const relPath = typeof parsed.path === 'string' ? parsed.path.trim() : '';
   if (!parsed.found) {
     return relPath ? { found: false, path: relPath } : null;
   }
-  if (
-    typeof parsed.id !== 'string' ||
-    !parsed.id ||
-    typeof parsed.title !== 'string' ||
-    typeof parsed.content !== 'string'
-  ) {
+  const id = typeof parsed.id === 'string' && parsed.id.trim() ? parsed.id.trim() : relPath;
+  if (!id || typeof parsed.content !== 'string') {
     return null;
   }
+  const title =
+    typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : relPath || id;
+  const truncated = parsed.truncated === true;
+  const totalChars =
+    typeof parsed.totalChars === 'number' && Number.isFinite(parsed.totalChars)
+      ? parsed.totalChars
+      : undefined;
   return {
     found: true,
-    id: parsed.id,
-    path: relPath || parsed.id,
-    title: parsed.title,
+    id,
+    path: relPath || id,
+    title,
     abstract: typeof parsed.abstract === 'string' ? parsed.abstract : '',
     content: parsed.content,
-    category: inferCategoryFromRelPath(relPath),
+    category: inferCategoryFromRelPath(relPath || id),
     space: parseSpace(parsed.spaceId),
     keywords: parseStringArray(parsed.keywords),
     source: typeof parsed.source === 'string' && parsed.source ? parsed.source : null,
     updatedAt: typeof parsed.updatedAt === 'string' && parsed.updatedAt ? parsed.updatedAt : null,
+    ...(truncated ? { truncated: true } : {}),
+    ...(totalChars !== undefined ? { totalChars } : {}),
   };
 }
 

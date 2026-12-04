@@ -112,6 +112,8 @@ export const IPC_CHANNELS = {
   SECRETARY_LIST_CHANGED: 'secretary:list-changed',
   /** 新建一个秘书：只建目录与隐藏项目，档案走欢迎页 */
   SECRETARY_CREATE: 'secretary:create',
+  /** 侧栏拖拽后的秘书顺序：写回 secretaries.json 的 order */
+  SECRETARY_REORDER: 'secretary:reorder',
   /** 删除秘书前的提醒：列出它在管的会话、待办、定时、联系方式与记忆 */
   SECRETARY_DELETE_PREVIEW: 'secretary:delete-preview',
   /** 删除秘书：必须带二次确认标记 */
@@ -404,6 +406,10 @@ export const IPC_CHANNELS = {
   AGENT_SESSION_MUTED: 'agent:session-muted',
   AGENT_TASK_STOP: 'agent:task-stop',
   AGENT_TASK_KEEP: 'agent:task-keep',
+  /** 按 taskId 分页读取后台任务磁盘日志（O(1) 字节窗口，远端渲染层可用） */
+  AGENT_TASK_LOG_READ: 'agent:task-log-read',
+  /** 按 taskId 流式搜索后台任务完整磁盘日志 */
+  AGENT_TASK_LOG_SEARCH: 'agent:task-log-search',
   /** 把运行中的前台命令移交为后台任务 */
   AGENT_TOOL_BACKGROUND: 'agent:tool-background',
   /** 会话名下在跑子代理的进度（等待行展开） */
@@ -412,6 +418,8 @@ export const IPC_CHANNELS = {
   AGENT_SUBAGENT_PROGRESS_CHANGED: 'agent:subagent-progress-changed',
   /** 获取所有会话当前挂着的自定提醒摘要快照（含冷会话） */
   AGENT_REMINDERS_LIST: 'agent:reminders-list',
+  /** 取消单个会话的全部或指定自定提醒（ReminderBar / GoalBar / `/goal clear` 共用） */
+  AGENT_REMINDERS_CANCEL: 'agent:reminders-cancel',
   /** Main → renderer：单个根会话的自定提醒摘要全量推送（REPLACE 语义） */
   AGENT_REMINDERS_CHANGED: 'agent:reminders-changed',
   AGENT_SUBAGENT_STOP: 'agent:subagent-stop',
@@ -613,8 +621,10 @@ export const IPC_CHANNELS = {
   UPDATER_SET_AUTO_UPDATE_ENABLED: 'updater:setAutoUpdateEnabled',
   UPDATER_SET_AUTO_RESTART_MODE: 'updater:setAutoRestartMode',
   UPDATER_SET_CHANNEL: 'updater:setChannel',
-  /** renderer → Main：输入框里有没有重启后会丢的未发送草稿（不等空闲的自动重启据此先等） */
+  /** renderer → Main：输入框里有没有重启后会丢的未发送草稿（自动重启据此先等） */
   COMPOSER_UNSENT_DRAFT: 'composer:unsent-draft',
+  /** renderer → Main：用户正在键盘输入或 IME 组词（自动重启据此暂缓） */
+  COMPOSER_INPUT_ACTIVITY: 'composer:input-activity',
   UPDATER_STATUS: 'updater:status',
   UPDATER_GET_STATE: 'updater:getState',
   UPDATER_RESTART: 'updater:restart',
@@ -640,19 +650,10 @@ export const IPC_CHANNELS = {
   PAIR_CANCEL: 'pair:cancel',
   PAIR_REVOKE: 'pair:revoke',
   PAIR_RENAME: 'pair:rename',
-  PAIR_SET_SCOPE: 'pair:set-scope',
   PAIR_STATUS: 'pair:status',
   PAIR_SET_RELAY: 'pair:set-relay',
-  PAIR_CATALOG: 'pair:catalog',
+  PAIR_SET_RELAY_TRUST: 'pair:set-relay-trust',
   PAIR_STATUS_CHANGED: 'pair:status-changed',
-  /** main → renderer：手机订阅了某会话，请求恢复（历史会话在 worker 里没有投影） */
-  PAIR_RESUME_SESSION: 'pair:resume-session',
-  /** main → renderer：手机新建了会话，请求登记（否则桌面列表里没有它，其事件也会被丢弃） */
-  PAIR_SESSION_CREATED: 'pair:session-created',
-  /** main → renderer：手机改了会话模型/推理档位，请求应用到会话 store（与桌面同一路径） */
-  PAIR_SESSION_CONFIG: 'pair:session-config',
-  /** main → renderer：手机的排队消息 / 会话目标操作（只存于 renderer store，不走 agent bridge） */
-  PAIR_QUEUE_ACTION: 'pair:queue-action',
 
   // 远程节点：本机作为 guest 连接另一台 EnsoCode 桌面端
   NODES_LIST: 'nodes:list',
@@ -806,8 +807,10 @@ export const IPC_CHANNELS = {
   EXTENSION_PLUGINS_MARKET_SET_MIRROR: 'extension-plugins:market-set-mirror',
   /** 插件使用说明。渲染层只传 id 和来源，路径由 Main 推导或按索引拉取 */
   EXTENSION_PLUGINS_README: 'extension-plugins:readme',
-  /** 运行期：界面发起的插件调用（命令、挂件、侧栏页面、补全），算用户手势 */
+  /** 运行期：界面发起的插件调用（命令、挂件、侧栏页面、补全）；renderer.call 只有宿主核验到用户激活才算手势 */
   EXTENSION_PLUGINS_CALL: 'extension-plugins:call',
+  /** 运行期：用户在宿主绘制的确认条上点了发送，把侧栏页面的内容以 owner 身份交给秘书 */
+  EXTENSION_PLUGINS_SUBMIT_AS_OWNER: 'extension-plugins:submit-as-owner',
   /** 运行期：按插件 id + 相对路径取渲染资源，渲染层不传磁盘路径 */
   EXTENSION_PLUGINS_ASSET: 'extension-plugins:asset',
   /** Main → 发起窗口：插件读写草稿的请求；只发给发起手势的那个窗口 */

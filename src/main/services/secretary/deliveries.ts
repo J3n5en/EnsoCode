@@ -1,13 +1,24 @@
 import type { ConversationAuthority, ProjectAuthority } from '@shared/types/agent';
-import type { SecretaryDispatchFile, SecretaryUpdate } from '@shared/types/secretary';
+import type {
+  DeliveredResult,
+  SecretaryAuditEntry,
+  SecretaryDispatchFile,
+  SecretaryUpdate,
+} from '@shared/types/secretary';
 import type { HomeConversationResult } from './homeConversation';
 import type { SecretarySessionStatus } from './readers';
 import {
   BATCH_MAX_CHARS,
   BATCH_MAX_ITEMS,
+  deliveryAuditDetail,
   dueUpdates,
   formatSessionUpdates,
+  inDedupWindow,
+  isDedupableResult,
+  isQuietUpdate,
+  RESULT_DEDUP_MAX,
   takeBatch,
+  updateBodyHash,
 } from './results';
 
 export const RETRY_BASE_MS = 30_000;
@@ -35,6 +46,8 @@ export interface DeliveryPorts {
   secretaryProjectId?(): string | null;
   /** 还没有会话时建一条：要秘书动手的定时与同事消息不能一直等用户打开它 */
   startConversation?(): Promise<HomeConversationResult>;
+  /** 压掉重复回传时记一笔。缺省不记 */
+  audit?(entry: SecretaryAuditEntry): void;
 }
 
 function retryDelay(attempt: number): number {
@@ -98,18 +111,23 @@ function armRetry(
   now: number
 ): void {
   const file = ports.file();
+  const prior = file.inflight;
   if (attempt >= MAX_ATTEMPTS) {
     file.outbox = file.outbox.filter((update) => !keys.includes(update.key));
     delete file.inflight;
     ports.save(file);
     return;
   }
+  // 已经上屏的这一轮失败后仍算「这一轮」：秘书自己的回合被上游打断后往往会原样续跑，
+  // 续跑正常结束就该算投成，不能因为丢掉 started 再把同一批注入一次。
   file.inflight = {
-    deliveryId: file.inflight?.deliveryId ?? ports.newId(),
+    deliveryId: prior?.deliveryId ?? ports.newId(),
     secretaryConversationId: target,
     keys: [...keys],
     attempt: attempt + 1,
     nextAttemptAt: now + retryDelay(attempt),
+    ...(prior?.started ? { started: true as const } : {}),
+    failed: true,
   };
   ports.save(file);
 }
@@ -132,12 +150,84 @@ export function settleDelivery(
     return;
   }
   if (outcome === 'failed') {
+    if (inflight.failed) return;
     armRetry(ports, inflight.secretaryConversationId, inflight.keys, inflight.attempt, now);
     return;
   }
   const file = ports.file();
+  rememberDelivered(file, inflight.keys, now);
   file.outbox = file.outbox.filter((update) => !inflight.keys.includes(update.key));
   delete file.inflight;
+  ports.save(file);
+}
+
+function pruneDelivered(entries: readonly DeliveredResult[], now: number): DeliveredResult[] {
+  return entries.filter((entry) => inDedupWindow(entry.at, now)).slice(-RESULT_DEDUP_MAX);
+}
+
+/** 这一批里的结果回传记入 10 分钟窗口。提问、巡检、排队通知不记 */
+function rememberDelivered(
+  file: SecretaryDispatchFile,
+  keys: readonly string[],
+  now: number
+): void {
+  const keySet = new Set(keys);
+  const next = [...(file.deliveredResults ?? [])];
+  for (const update of file.outbox) {
+    if (!keySet.has(update.key) || !isDedupableResult(update)) continue;
+    const hash = updateBodyHash(update);
+    const existing = next.find((entry) => entry.key === update.key && entry.hash === hash);
+    if (existing) existing.at = now;
+    else next.push({ key: update.key, hash, at: now });
+  }
+  const pruned = pruneDelivered(next, now);
+  if (pruned.length > 0) file.deliveredResults = pruned;
+  else delete file.deliveredResults;
+}
+
+/**
+ * 规划批次之前丢掉窗口内的重复结果。只动 outbox。
+ * 没有记忆时不复制派发记录。时钟回拨的条目先剪掉，对应的更新照常投。
+ */
+function dropDuplicateResults(ports: DeliveryPorts, now: number): void {
+  const current = view(ports);
+  if (!current.deliveredResults?.length) return;
+  const inflightKeys = new Set(current.inflight?.keys ?? []);
+  const memory = pruneDelivered(current.deliveredResults, now);
+  const dropped: { update: SecretaryUpdate; hash: string }[] = [];
+  for (const update of current.outbox) {
+    if (inflightKeys.has(update.key) || !isDedupableResult(update)) continue;
+    const hash = updateBodyHash(update);
+    if (memory.some((entry) => entry.key === update.key && entry.hash === hash)) {
+      dropped.push({ update, hash });
+    }
+  }
+  const sameMemory =
+    memory.length === current.deliveredResults.length &&
+    memory.every(
+      (entry, index) =>
+        entry.key === current.deliveredResults?.[index]?.key &&
+        entry.hash === current.deliveredResults?.[index]?.hash &&
+        entry.at === current.deliveredResults?.[index]?.at
+    );
+  if (dropped.length === 0 && sameMemory) return;
+  const file = ports.file();
+  if (dropped.length > 0) {
+    const keys = new Set(dropped.map((item) => item.update.key));
+    file.outbox = file.outbox.filter((update) => !keys.has(update.key));
+    for (const item of dropped) {
+      ports.audit?.({
+        at: now,
+        secretaryConversationId: item.update.secretaryConversationId ?? null,
+        op: 'update_dedup',
+        ok: true,
+        ...('conversationId' in item.update ? { targetId: item.update.conversationId } : {}),
+        detail: deliveryAuditDetail('window', item.update.text, item.hash),
+      });
+    }
+  }
+  if (memory.length > 0) file.deliveredResults = memory;
+  else delete file.deliveredResults;
   ports.save(file);
 }
 
@@ -179,6 +269,7 @@ function needsNewConversation(ports: DeliveryPorts, now: number): boolean {
   return view(ports).outbox.some(
     (update) =>
       due.has(update.key) &&
+      !isQuietUpdate(update) &&
       WAKES_SECRETARY.has(update.kind) &&
       !resolveTarget(ports, update.secretaryConversationId)
   );
@@ -187,16 +278,25 @@ function needsNewConversation(ports: DeliveryPorts, now: number): boolean {
 function planGroups(ports: DeliveryPorts, now: number): Group[] {
   const file = view(ports);
   const due = dueKeys(ports, now);
-  const groups = new Map<string, SecretaryUpdate[]>();
+  const inflightKeys = new Set(file.inflight?.keys ?? []);
+  const byTarget = new Map<string, SecretaryUpdate[]>();
   for (const update of file.outbox) {
-    if (!due.has(update.key)) continue;
+    if (inflightKeys.has(update.key)) continue;
     const target = resolveTarget(ports, update.secretaryConversationId);
     if (!target) continue;
-    const list = groups.get(target);
+    const list = byTarget.get(target);
     if (list) list.push(update);
-    else groups.set(target, [update]);
+    else byTarget.set(target, [update]);
   }
-  return [...groups].map(([target, updates]) => ({ target, updates }));
+  const groups: Group[] = [];
+  for (const [target, updates] of byTarget) {
+    if (!updates.some((update) => due.has(update.key) && !isQuietUpdate(update))) continue;
+    groups.push({
+      target,
+      updates: updates.filter((update) => due.has(update.key) || isQuietUpdate(update)),
+    });
+  }
+  return groups;
 }
 
 /**
@@ -215,6 +315,7 @@ export function flushDeliveries(ports: DeliveryPorts, now: number): Promise<void
 const flushing = new WeakMap<DeliveryPorts, Promise<void>>();
 
 async function flushOnce(ports: DeliveryPorts, now: number): Promise<void> {
+  dropDuplicateResults(ports, now);
   let attempt = 1;
   const pending = view(ports).inflight;
   if (pending) {

@@ -6,14 +6,18 @@ import {
   clampVizHeight,
   isHtmlVizLanguage,
   nextVizState,
+  parseVizImageReply,
   parseVizMessage,
   scriptSafeJson,
   VIZ_CSP,
+  VIZ_IMAGE_MAX_CHARS,
   VIZ_INITIAL_STATE,
   VIZ_MAX_HEIGHT,
   VIZ_MIN_HEIGHT,
   VIZ_SANDBOX,
   VIZ_TOKEN_NAMES,
+  vizExportRuntime,
+  vizSaveImageMessage,
   vizTokens,
 } from './htmlViz';
 
@@ -248,5 +252,421 @@ describe('harness 脚本', () => {
       { type: 'enso-viz-error', message: 'x is not defined' },
       { type: 'enso-viz-error', message: 'nope' },
     ]);
+  });
+});
+
+describe('parseVizImageReply', () => {
+  const png = {
+    type: 'enso-viz-image',
+    id: 3,
+    kind: 'png',
+    dataUrl: 'data:image/png;base64,AAAA',
+    width: 800,
+    height: 400,
+  };
+
+  it('认 PNG / 降级 SVG / 失败三种回包', () => {
+    expect(parseVizImageReply(png)).toEqual(png);
+    expect(
+      parseVizImageReply({
+        type: 'enso-viz-image',
+        id: 4,
+        kind: 'svg',
+        svg: '<svg/>',
+        reason: 'blank',
+      })
+    ).toEqual({ type: 'enso-viz-image', id: 4, kind: 'svg', svg: '<svg/>', reason: 'blank' });
+    expect(
+      parseVizImageReply({ type: 'enso-viz-image', id: 5, kind: 'failed', reason: 'x' })
+    ).toEqual({ type: 'enso-viz-image', id: 5, kind: 'failed', reason: 'x' });
+  });
+
+  it('脏输入一律不认：坏类型、坏前缀、缺字段、超体积', () => {
+    expect(parseVizImageReply(null)).toBeNull();
+    expect(parseVizImageReply('enso-viz-image')).toBeNull();
+    expect(parseVizImageReply({ type: 'enso-viz-height', height: 1 })).toBeNull();
+    expect(parseVizImageReply({ ...png, id: '3' })).toBeNull();
+    expect(parseVizImageReply({ ...png, id: Number.NaN })).toBeNull();
+    expect(parseVizImageReply({ ...png, kind: 'gif' })).toBeNull();
+    expect(parseVizImageReply({ ...png, dataUrl: 'data:image/svg+xml;base64,AA' })).toBeNull();
+    expect(parseVizImageReply({ ...png, dataUrl: 'javascript:alert(1)' })).toBeNull();
+    expect(parseVizImageReply({ ...png, width: 0 })).toBeNull();
+    expect(parseVizImageReply({ ...png, height: '400' })).toBeNull();
+    expect(
+      parseVizImageReply({ type: 'enso-viz-image', id: 1, kind: 'svg', svg: 'oops' })
+    ).toBeNull();
+    expect(
+      parseVizImageReply({
+        ...png,
+        dataUrl: `data:image/png;base64,${'A'.repeat(VIZ_IMAGE_MAX_CHARS)}`,
+      })
+    ).toBeNull();
+  });
+
+  it('请求消息带 id，供内层回包对上号', () => {
+    expect(vizSaveImageMessage(9)).toEqual({ type: 'enso-viz-save-image', id: 9 });
+  });
+});
+
+describe('导出脚本（跑在内层沙箱）', () => {
+  const SVGNS = 'http://www.w3.org/2000/svg';
+  const HTMLNS = 'http://www.w3.org/1999/xhtml';
+
+  interface StubElement {
+    nodeType: number;
+    localName: string;
+    namespaceURI: string;
+    children: StubElement[];
+    childNodes: any[];
+    scrollHeight: number;
+    scrollWidth: number;
+    attributes: unknown[];
+    attrs: Map<string, string>;
+    style: Record<string, string>;
+    setAttribute(name: string, value: unknown): void;
+    getAttribute(name: string): string | null;
+    removeAttribute(name: string): void;
+    getBoundingClientRect(): { width: number; height: number };
+    cloneNode(): StubElement;
+    querySelectorAll(): StubElement[];
+    appendChild(child: any): void;
+  }
+
+  interface NodeInit {
+    ns?: string;
+    style?: Record<string, string>;
+    rect?: { width: number; height: number };
+    children?: StubElement[];
+    scrollHeight?: number;
+    scrollWidth?: number;
+  }
+
+  function node(tag: string, init: NodeInit = {}): StubElement {
+    const attrs = new Map<string, string>();
+    const created: StubElement = {
+      nodeType: 1,
+      localName: tag,
+      namespaceURI: init.ns ?? HTMLNS,
+      children: init.children ?? [],
+      childNodes: init.children ? [...init.children] : [],
+      scrollHeight: init.scrollHeight ?? 0,
+      scrollWidth: init.scrollWidth ?? 0,
+      attributes: [],
+      attrs,
+      style: init.style ?? {},
+      setAttribute: (name, value) => void attrs.set(name, String(value)),
+      getAttribute: (name) => attrs.get(name) ?? null,
+      removeAttribute: (name) => void attrs.delete(name),
+      getBoundingClientRect: () => ({
+        width: init.rect?.width ?? 0,
+        height: init.rect?.height ?? 0,
+      }),
+      cloneNode: () => node(tag, { ...init, ns: created.namespaceURI }),
+      querySelectorAll: () => [],
+      appendChild: (child) => void created.childNodes.push(child),
+    };
+    return created;
+  }
+
+  function computed(el: StubElement) {
+    const style = el.style ?? {};
+    return {
+      backgroundColor: style['background-color'] ?? 'rgba(0, 0, 0, 0)',
+      marginTop: style['margin-top'] ?? '0px',
+      marginBottom: style['margin-bottom'] ?? '0px',
+      getPropertyValue: (name: string) => style[name] ?? '',
+    };
+  }
+
+  function dump(el: StubElement): string {
+    const attrs = [...el.attrs.entries()].map(([k, v]) => `${k}=${v}`).join(' ');
+    const kids = el.childNodes
+      .map((child) => (child.nodeType === 3 ? `#text(${child.nodeValue})` : dump(child)))
+      .join(',');
+    return `<${el.localName} ${attrs}>[${kids}]`;
+  }
+
+  function rgbOf(value: string): [number, number, number] {
+    const rgb = /^rgb\((\d+),\s*(\d+),\s*(\d+)\)$/.exec(value);
+    if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+    const hex = /^#([0-9a-fA-F]{6})$/.exec(value);
+    if (hex)
+      return [0, 2, 4].map((i) => Number.parseInt(hex[1].slice(i, i + 2), 16)) as [
+        number,
+        number,
+        number,
+      ];
+    return [255, 255, 255];
+  }
+
+  function canvasStub(bg: [number, number, number], opts: { ink: boolean; taint: boolean }) {
+    const ctx = {
+      fillStyle: '',
+      imageSmoothingEnabled: true,
+      fillRect: () => {},
+      drawImage: () => {},
+      getImageData: (_x: number, _y: number, w: number, h: number) => {
+        const data = new Uint8ClampedArray(w * h * 4);
+        for (let i = 0; i < data.length; i += 4) {
+          data[i] = bg[0];
+          data[i + 1] = bg[1];
+          data[i + 2] = bg[2];
+          data[i + 3] = 255;
+        }
+        if (opts.ink) {
+          data[0] = 0;
+          data[1] = 0;
+          data[2] = 0;
+        }
+        return { data };
+      },
+    };
+    return {
+      width: 0,
+      height: 0,
+      ctx,
+      getContext: () => ctx,
+      toDataURL: () => {
+        if (opts.taint) throw new Error('SecurityError');
+        return 'data:image/png;base64,AAAA';
+      },
+    };
+  }
+
+  interface BootOptions {
+    bodyBg?: string;
+    tokenBg?: string;
+    width?: number;
+    height?: number;
+    scrollWidth?: number;
+    roots?: 'html' | 'svg';
+    withCanvas?: boolean;
+    canvasTainted?: boolean;
+    ink?: boolean;
+    taint?: boolean;
+    decodeFails?: boolean;
+  }
+
+  function bootExport(options: BootOptions = {}) {
+    const bodyBg = options.bodyBg ?? 'rgb(247, 247, 249)';
+    const tokenBg = options.tokenBg ?? '#f7f7f9';
+    const width = options.width ?? 400;
+    const height = options.height ?? 200;
+    const bg = rgbOf(bodyBg.startsWith('rgb(0, 0, 0') ? tokenBg : bodyBg);
+
+    const svg = node('svg', {
+      ns: SVGNS,
+      rect: { width: 260, height: 90 },
+      style: { fill: 'rgb(91, 75, 213)' },
+    });
+    const div = node('div', {
+      rect: { width, height: 100 },
+      style: { color: 'rgb(29, 28, 35)', 'background-color': 'rgb(231, 230, 236)' },
+    });
+    const canvas = Object.assign(node('canvas', { rect: { width: 120, height: 40 } }), {
+      width: 120,
+      height: 40,
+      toDataURL: () => {
+        if (options.canvasTainted) throw new Error('SecurityError');
+        return 'data:image/png;base64,CV';
+      },
+    });
+    const kids = [div];
+    if (options.withCanvas) kids.push(canvas);
+    const body = node('body', {
+      rect: { width, height },
+      scrollHeight: height,
+      scrollWidth: options.scrollWidth ?? width,
+      style: { 'background-color': bodyBg },
+      children: options.roots === 'svg' ? [svg] : kids,
+    });
+    const documentElement = node('html', { style: { '--enso-viz-bg': tokenBg } });
+
+    const canvases: ReturnType<typeof canvasStub>[] = [];
+    const document = {
+      body,
+      documentElement,
+      createElement: (tag: string) => {
+        if (tag !== 'canvas') return node(tag);
+        const made = canvasStub(bg, { ink: options.ink ?? true, taint: options.taint ?? false });
+        canvases.push(made);
+        return made;
+      },
+      createElementNS: (ns: string, tag: string) => node(tag, { ns }),
+      createTextNode: (value: string) => ({ nodeType: 3, nodeValue: value }),
+    };
+
+    const sources: string[] = [];
+    class FakeImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(value: string) {
+        sources.push(value);
+        void Promise.resolve().then(() => {
+          if (options.decodeFails) this.onerror?.();
+          else this.onload?.();
+        });
+      }
+      get src() {
+        return sources[sources.length - 1] ?? '';
+      }
+    }
+
+    const listeners = new Map<string, ((event: unknown) => void)[]>();
+    const posted: any[] = [];
+    const parent = { postMessage: (message: unknown) => void posted.push(message) };
+    const context = createContext({
+      parent,
+      document,
+      getComputedStyle: (el: StubElement) => computed(el),
+      Image: FakeImage,
+      XMLSerializer: class {
+        serializeToString(el: StubElement) {
+          return dump(el);
+        }
+      },
+      setTimeout,
+      encodeURIComponent,
+      addEventListener: (type: string, fn: (event: unknown) => void) => {
+        listeners.set(type, [...(listeners.get(type) ?? []), fn]);
+      },
+    });
+    runInContext(vizExportRuntime(), context);
+
+    const emit = (event: unknown) => {
+      for (const fn of listeners.get('message') ?? []) fn(event);
+    };
+    return {
+      posted,
+      sources,
+      canvases,
+      parent,
+      save: (id: number) => emit({ source: parent, data: vizSaveImageMessage(id) }),
+      emit,
+      markup: () =>
+        decodeURIComponent((sources[0] ?? '').replace('data:image/svg+xml;charset=utf-8,', '')),
+    };
+  }
+
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it('含 HTML 时整页塞进 foreignObject，2x 出 PNG，底色用 body 解析后的主题色', async () => {
+    const boot = bootExport();
+    boot.save(7);
+    await flush();
+    expect(boot.posted).toHaveLength(1);
+    expect(boot.posted[0]).toMatchObject({
+      type: 'enso-viz-image',
+      id: 7,
+      kind: 'png',
+      dataUrl: 'data:image/png;base64,AAAA',
+      width: 800,
+      height: 400,
+    });
+    // 画布先按主题底色铺满，再叠图片
+    expect(boot.canvases[0].ctx.fillStyle).toBe('rgb(247, 247, 249)');
+    const markup = boot.markup();
+    expect(markup).toContain('<foreignObject');
+    expect(markup).toContain('fill="rgb(247, 247, 249)"');
+    // 子元素的计算样式被摊平进导出文档，图片文档里没有样式表也能画
+    expect(markup).toContain('background-color:rgb(231, 230, 236)');
+  });
+
+  it('body 背景透明时退回 --enso-viz-bg，深色主题不会导成白底', async () => {
+    const boot = bootExport({ bodyBg: 'rgba(0, 0, 0, 0)', tokenBg: '#1e1e23' });
+    boot.save(1);
+    await flush();
+    expect(boot.canvases[0].ctx.fillStyle).toBe('#1e1e23');
+    const markup = boot.markup();
+    expect(markup).toContain('fill="#1e1e23"');
+    expect(markup).toContain('background-color:rgb(231, 230, 236)');
+  });
+
+  it('只有一个 <svg> 时走纯矢量路径，尺寸取实际渲染尺寸，不裹 foreignObject', async () => {
+    const boot = bootExport({ roots: 'svg' });
+    boot.save(2);
+    await flush();
+    expect(boot.posted[0]).toMatchObject({ kind: 'png', width: 520, height: 180 });
+    const markup = boot.markup();
+    expect(markup).not.toContain('foreignObject');
+    expect(markup).toContain('width=260');
+    expect(markup).toContain('height=90');
+    // CSS 变量在图片文档里解析不到，强调色必须已经烤成实际颜色
+    expect(markup).toContain('fill:rgb(91, 75, 213)');
+  });
+
+  it('<canvas> 的位图内联成 <img>，画布内容跟着导出', async () => {
+    const boot = bootExport({ withCanvas: true });
+    boot.save(3);
+    await flush();
+    expect(boot.posted[0]).toMatchObject({ kind: 'png' });
+    expect(boot.markup()).toContain('src=data:image/png;base64,CV');
+  });
+
+  it('被污染的 canvas 读不出位图：序列化阶段就失败，直接报错而不是给个缺内容的图', async () => {
+    const boot = bootExport({ withCanvas: true, canvasTainted: true });
+    boot.save(4);
+    await flush();
+    expect(boot.posted[0]).toMatchObject({ kind: 'failed', reason: 'canvas-tainted' });
+  });
+
+  it('超过画布上限时降级成 SVG，不再去栅格化', async () => {
+    const boot = bootExport({ width: 20000, height: 20000 });
+    boot.save(5);
+    await flush();
+    expect(boot.posted[0]).toMatchObject({ kind: 'svg', reason: 'too-large' });
+    expect(boot.sources).toHaveLength(0);
+  });
+
+  it('内层横向溢出时按 scrollWidth 导出，不把右边裁掉', async () => {
+    const boot = bootExport({ width: 300, scrollWidth: 420, height: 120 });
+    boot.save(10);
+    await flush();
+    expect(boot.posted[0]).toMatchObject({ kind: 'png', width: 840, height: 240 });
+  });
+
+  it('画完仍是空白时降级成 SVG（引擎不画 foreignObject 的静默失败）', async () => {
+    const boot = bootExport({ ink: false });
+    boot.save(6);
+    await flush();
+    expect(boot.posted[0]).toMatchObject({ kind: 'svg', reason: 'blank' });
+  });
+
+  it('图片解码失败时降级成 SVG', async () => {
+    const boot = bootExport({ decodeFails: true });
+    boot.save(7);
+    await flush();
+    expect(boot.posted[0]).toMatchObject({ kind: 'svg', reason: 'svg-decode-failed' });
+  });
+
+  it('画布被污染（toDataURL 抛错）时降级成 SVG', async () => {
+    const boot = bootExport({ taint: true });
+    boot.save(8);
+    await flush();
+    expect(boot.posted[0]).toMatchObject({ kind: 'svg', reason: 'SecurityError' });
+  });
+
+  it('iframe 被隐藏、视口为 0 时直接报失败，不产出空图', () => {
+    const boot = bootExport({ width: 0, height: 0 });
+    boot.save(9);
+    expect(boot.posted[0]).toMatchObject({ kind: 'failed', reason: 'hidden' });
+  });
+
+  it('只认父窗口发来的导出请求', () => {
+    const boot = bootExport();
+    boot.emit({ source: {}, data: vizSaveImageMessage(1) });
+    boot.emit({ source: boot.parent, data: { type: 'enso-viz-save-image', id: '1' } });
+    boot.emit({ source: boot.parent, data: { type: 'enso-viz-theme', id: 1 } });
+    boot.emit({ source: boot.parent, data: null });
+    expect(boot.posted).toHaveLength(0);
+  });
+});
+
+describe('壳页面转发', () => {
+  it('放行导出请求与导出结果，其余消息仍按白名单转', () => {
+    const shell = readFileSync(new URL('../../public/html-viz.html', import.meta.url), 'utf8');
+    expect(shell).toContain("'enso-viz-save-image'");
+    expect(shell).toContain("'enso-viz-image'");
+    expect(shell).not.toContain('allow-same-origin');
   });
 });

@@ -9,6 +9,7 @@ import { applyHistoryPage, emptyProjection } from '@/stores/sessions/reducer';
 import { buildTimeline, type TimelineItem } from '@/stores/sessions/timeline';
 import { quoteButtonPosition } from './quoteSelection';
 import { TimelineRow } from './TimelineRow';
+import { ThinkingCollapseProvider } from './thinkingCollapse';
 
 vi.mock('@/i18n', () => ({
   useI18n: () => ({
@@ -199,9 +200,14 @@ describe('思考块底部收起入口', () => {
     vi.stubGlobal('window', dom.window);
     vi.stubGlobal('document', dom.document);
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    // 折叠补偿靠 rAF 追高度变化；这里只量同步那一次，别让后续帧改结果
+    vi.stubGlobal('requestAnimationFrame', () => 0);
     const scroller = dom.document.getElementById('scroller') as unknown as HTMLElement;
     const container = dom.document.getElementById('root') as unknown as HTMLElement;
     scroller.scrollTop = 1500;
+    // 离底还有一大截：不该走贴底分支
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 4000 });
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 600 });
     Object.defineProperty(scroller, 'getBoundingClientRect', {
       value: () => ({ top: 0, bottom: 600, left: 0, right: 390, width: 390, height: 600 }),
     });
@@ -211,11 +217,28 @@ describe('思考块底部收起入口', () => {
       await act(async () => root.render(createElement(TimelineRow, { item: thinking(false) })));
       await act(async () => buttons()[0].click());
       const row = container.querySelector('[data-enso="thinking"]') as HTMLElement;
-      // 模拟长思考块：用户滚到底部，行头已滚出视口上方 900px
-      Object.defineProperty(row, 'getBoundingClientRect', {
-        configurable: true,
-        value: () => ({ top: -900, bottom: -876, left: 16, right: 374, width: 358, height: 24 }),
+      // 折叠补偿的锚点是行头（行内第一个 button），两处一起摆
+      const head = row.querySelector('button') as HTMLElement;
+      const rowRect = (top: number) => () => ({
+        top,
+        bottom: top + 24,
+        left: 16,
+        right: 374,
+        width: 358,
+        height: 24,
       });
+      const place = (top: number) => {
+        Object.defineProperty(row, 'getBoundingClientRect', {
+          configurable: true,
+          value: rowRect(top),
+        });
+        Object.defineProperty(head, 'getBoundingClientRect', {
+          configurable: true,
+          value: rowRect(top),
+        });
+      };
+      // 模拟长思考块：用户滚到底部，行头已滚出视口上方 900px
+      place(-900);
       const bottom = buttons().find((b) => b.textContent?.includes(COLLAPSE));
       await act(async () => bottom?.click());
       expect(scroller.scrollTop).toBe(584);
@@ -223,10 +246,7 @@ describe('思考块底部收起入口', () => {
       // 短思考块：行头仍在视口内，点底部收起不动 scrollTop
       await act(async () => buttons()[0].click());
       scroller.scrollTop = 300;
-      Object.defineProperty(row, 'getBoundingClientRect', {
-        configurable: true,
-        value: () => ({ top: 120, bottom: 144, left: 16, right: 374, width: 358, height: 24 }),
-      });
+      place(120);
       const bottom2 = buttons().find((b) => b.textContent?.includes(COLLAPSE));
       await act(async () => bottom2?.click());
       expect(scroller.scrollTop).toBe(300);
@@ -238,5 +258,130 @@ describe('思考块底部收起入口', () => {
   it('底部收起文案在中英文环境下均有对应文本', () => {
     expect(translate('en', 'Collapse thinking')).toBe('Collapse thinking');
     expect(translate('zh', 'Collapse thinking')).toBe('收起思考过程');
+  });
+});
+
+describe('收起全部思考过程', () => {
+  const A = '甲块：先读配置';
+  const B = '乙块：再查日志';
+  const block = (key: string, text: string, streaming = false): TimelineItem => ({
+    kind: 'thinking',
+    key,
+    text,
+    streaming,
+    durationMs: 1200,
+  });
+
+  function mountPair() {
+    const dom = parseHTML('<html><body><div id="root"></div></body></html>');
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.document);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const container = dom.document.getElementById('root') as unknown as HTMLElement;
+    const root = createRoot(container);
+    const rows = () =>
+      [...container.querySelectorAll('[data-enso="thinking"]')] as unknown as HTMLElement[];
+    return {
+      container,
+      render: (items: TimelineItem[]) =>
+        act(async () =>
+          root.render(
+            createElement(
+              ThinkingCollapseProvider,
+              null,
+              items.map((item) => createElement(TimelineRow, { key: item.key, item }))
+            )
+          )
+        ),
+      head: (index: number) => rows()[index].querySelector('button') as HTMLButtonElement,
+      collapseAll: (index: number) =>
+        rows()[index].querySelector(
+          '[data-enso="thinking-collapse-all"]'
+        ) as HTMLButtonElement | null,
+      collapses: () => container.querySelectorAll('[data-enso="thinking-collapse"]').length,
+      unmount: () => act(async () => root.unmount()),
+    };
+  }
+
+  it('两个思考块都展开后，点其中一个的「收起全部」两个都收起，底部入口也一并消失', async () => {
+    const view = mountPair();
+    try {
+      await view.render([block('1-0', A), block('3-0', B)]);
+      await act(async () => view.head(0).click());
+      await act(async () => view.head(1).click());
+      expect(view.container.textContent).toContain(A);
+      expect(view.container.textContent).toContain(B);
+      expect(view.collapses()).toBe(2);
+      await act(async () => view.collapseAll(1)?.click());
+      expect(view.container.textContent).not.toContain(A);
+      expect(view.container.textContent).not.toContain(B);
+      expect(view.collapses()).toBe(0);
+      expect(view.collapseAll(0)).toBe(null);
+      expect(view.collapseAll(1)).toBe(null);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it('收起全部之后再点行头能重新展开，且只展开这一块', async () => {
+    const view = mountPair();
+    try {
+      await view.render([block('1-0', A), block('3-0', B)]);
+      await act(async () => view.head(0).click());
+      await act(async () => view.head(1).click());
+      await act(async () => view.collapseAll(0)?.click());
+      await act(async () => view.head(1).click());
+      expect(view.container.textContent).toContain(B);
+      expect(view.container.textContent).not.toContain(A);
+      // 后续重渲染（如流式更新别的行）不会把刚展开的块重置
+      await view.render([block('1-0', A), block('3-0', B)]);
+      expect(view.container.textContent).toContain(B);
+      expect(view.collapses()).toBe(1);
+      // 再收起全部一次仍然生效
+      await act(async () => view.collapseAll(1)?.click());
+      expect(view.container.textContent).not.toContain(B);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it('「收起全部」标记 data-quote-skip；流式中不出现', async () => {
+    const view = mountPair();
+    try {
+      await view.render([block('1-0', A, true)]);
+      expect(view.container.textContent).toContain(A);
+      expect(view.collapseAll(0)).toBe(null);
+      await view.render([block('1-0', A)]);
+      await act(async () => view.head(0).click());
+      const all = view.collapseAll(0);
+      expect(all?.getAttribute('data-enso')).toBe('thinking-collapse-all');
+      expect(all?.hasAttribute('data-quote-skip')).toBe(true);
+      expect(all?.className).toContain('select-none');
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it('没有外层 Provider 时，「收起全部」仍收起所在的思考块', async () => {
+    const view = mount();
+    try {
+      await view.render(thinking(false));
+      await act(async () => view.head().click());
+      expect(view.container.textContent).toContain(BODY);
+      const all = view.container.querySelector(
+        '[data-enso="thinking-collapse-all"]'
+      ) as HTMLButtonElement | null;
+      await act(async () => all?.click());
+      expect(view.container.textContent).not.toContain(BODY);
+      await act(async () => view.head().click());
+      expect(view.container.textContent).toContain(BODY);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it('「收起全部」文案在中英文环境下均有对应文本', () => {
+    expect(translate('en', 'Collapse all thinking')).toBe('Collapse all thinking');
+    expect(translate('zh', 'Collapse all thinking')).toBe('收起全部思考过程');
   });
 });

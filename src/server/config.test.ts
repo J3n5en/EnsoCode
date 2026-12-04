@@ -15,6 +15,7 @@ describe('parseServerConfig', () => {
   it('reads relay, registry and web settings', () => {
     const text = `
 relay_url = "https://relay.example.com"
+relay_self_signed = true
 npm_registry = "https://registry.example.com"
 
 [web]
@@ -26,6 +27,7 @@ public_url = "https://enso.example.com"
       ok: true,
       config: {
         relayUrl: 'https://relay.example.com',
+        relaySelfSigned: true,
         npmRegistry: 'https://registry.example.com',
         web: { enabled: true, host: '0.0.0.0', port: 9000, publicUrl: 'https://enso.example.com' },
       },
@@ -42,6 +44,10 @@ public_url = "https://enso.example.com"
     expect(parseServerConfig('relay_url = 1')).toEqual({
       ok: false,
       error: 'relay_url 应为字符串',
+    });
+    expect(parseServerConfig('relay_self_signed = "true"')).toEqual({
+      ok: false,
+      error: 'relay_self_signed 应为 true / false',
     });
     expect(parseServerConfig('[web]\nport = "80"')).toEqual({
       ok: false,
@@ -80,6 +86,19 @@ describe('config env', () => {
   it('keeps disabled web settings out of env', () => {
     expect(configEnv({ web: { enabled: false, port: 9000 } })).toEqual({});
   });
+
+  it('emits ENSO_RELAY_SELF_SIGNED only when true', () => {
+    expect(configEnv({ relayUrl: 'https://relay.example.com', relaySelfSigned: true })).toEqual({
+      ENSO_RELAY_URL: 'https://relay.example.com',
+      ENSO_RELAY_SELF_SIGNED: '1',
+    });
+    expect(configEnv({ relayUrl: 'https://relay.example.com' })).toEqual({
+      ENSO_RELAY_URL: 'https://relay.example.com',
+    });
+    expect(configEnv({ relayUrl: 'https://relay.example.com', relaySelfSigned: false })).toEqual({
+      ENSO_RELAY_URL: 'https://relay.example.com',
+    });
+  });
 });
 
 describe('config file', () => {
@@ -93,6 +112,7 @@ describe('config file', () => {
     expect(readServerConfig(dir)).toEqual({ ok: true, config: {} });
     const config = {
       relayUrl: 'https://relay.example.com/"x"',
+      relaySelfSigned: true,
       web: { enabled: true, host: '127.0.0.1', port: 7878, publicUrl: 'https://a.example.com' },
     };
     const file = writeServerConfig(dir, config);

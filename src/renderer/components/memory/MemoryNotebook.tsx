@@ -25,6 +25,7 @@ import {
   Loader2,
   Orbit,
   Plus,
+  Radar,
   RotateCcw,
   Save,
   Search,
@@ -53,6 +54,9 @@ import { Textarea } from '@/components/ui/textarea';
 import { addToast } from '@/components/ui/toast';
 import { cn } from '@/lib/utils';
 import { MemoryConstellation } from './MemoryConstellation';
+import { MemoryDiffOperationsList } from './MemoryDiffOperationsList';
+import { MemoryLineageChips } from './MemoryLineageChips';
+import { MemorySpaceBar } from './MemorySpaceBar';
 import { MemoryTelemetry } from './MemoryTelemetry';
 import { buildMemoryFileTree, type MemoryFileTreeNode } from './memoryGraphLayout';
 import {
@@ -85,6 +89,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
     relPath: string;
   } | null>(null);
   const [activeDoc, setActiveDoc] = React.useState<MemoryV2Doc | null>(null);
+  const [spaceDreamBusy, setSpaceDreamBusy] = React.useState(false);
   const [docLoading, setDocLoading] = React.useState(false);
 
   // 编辑态（默认预览，阅读更直观）
@@ -96,7 +101,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
   const [saving, setSaving] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
 
-  // 顶部 FTS5 毫秒检索
+  // 顶部全文检索
   const [query, setQuery] = React.useState('');
   const [searchHits, setSearchHits] = React.useState<MemoryV2SearchHit[] | null>(null);
   const [searching, setSearching] = React.useState(false);
@@ -187,7 +192,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
     }
   }, [spaces, activeSpaceId, selectedRef]);
 
-  // 实时 FTS5 毫秒检索
+  // 实时全文检索
   React.useEffect(() => {
     const trimmed = query.trim();
     if (!trimmed) {
@@ -222,6 +227,44 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
       keywordsDraft !== activeDoc.keywords.join(', ') ||
       bodyDraft !== activeDoc.body);
 
+  const handleDeepDreamSpace = React.useCallback(
+    async (space: MemoryV2SpaceSummary) => {
+      setSpaceDreamBusy(true);
+      try {
+        const res = await window.electronAPI.memory.v2.dreamNow({
+          mode: 'deep',
+          spaceId: space.spaceId,
+        });
+        if (res.ok) {
+          const metricsSuffix =
+            typeof res.stepsExecuted === 'number'
+              ? `（${res.stepsExecuted} 步 · 代码核验 ${res.codeChecks ?? 0} 次）`
+              : '';
+          addToast({
+            type: 'success',
+            title:
+              res.stage2Applied > 0
+                ? `「${space.label}」深度整理完成：更新 ${res.stage2Applied} 篇记忆`
+                : `「${space.label}」深度整理完成：暂无需要更新的内容`,
+            description: `${res.summary}${metricsSuffix}`,
+          });
+          await loadStudioData();
+        } else {
+          addToast({
+            type: 'error',
+            title: `「${space.label}」深度整理未完成`,
+            description: res.error ?? res.summary,
+          });
+        }
+      } finally {
+        setSpaceDreamBusy(false);
+      }
+    },
+    [loadStudioData]
+  );
+
+  const isSpaceDreamRunning = spaceDreamBusy || stats?.dreamProgress?.mode === 'deep';
+
   const handleSave = React.useCallback(async () => {
     if (!activeDoc || !bodyDraft.trim()) return;
     setSaving(true);
@@ -244,7 +287,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
         setAbstractDraft(res.doc.abstract);
         setKeywordsDraft(res.doc.keywords.join(', '));
         setBodyDraft(res.doc.body);
-        addToast({ type: 'success', title: '已保存记忆并刷新 FTS5 索引' });
+        addToast({ type: 'success', title: '已保存记忆并刷新检索索引' });
         void loadStudioData();
       } else {
         addToast({ type: 'error', title: '保存失败', description: res.error });
@@ -384,11 +427,18 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
   );
 
   const totalDocs = stats?.totalDocs ?? allDocs.length;
-  const totalUsage = React.useMemo(
+  const totalReads = React.useMemo(
     () => allDocs.reduce((sum, d) => sum + d.usageCount, 0),
     [allDocs]
   );
-  const citedDocs = React.useMemo(() => allDocs.filter((d) => d.usageCount > 0).length, [allDocs]);
+  const totalRetrievals = React.useMemo(
+    () => allDocs.reduce((sum, d) => sum + (d.appearances ?? 0), 0),
+    [allDocs]
+  );
+  const citedDocs = React.useMemo(
+    () => allDocs.filter((d) => d.usageCount > 0 || (d.appearances ?? 0) > 0).length,
+    [allDocs]
+  );
   const activeRatio = totalDocs > 0 ? Math.round((citedDocs / totalDocs) * 100) : 0;
 
   const docGroups = React.useMemo(() => {
@@ -540,7 +590,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
     <SettingsSection
       rowId="memory.notebook"
       title="记忆本（Memory Studio）"
-      description="本地 Markdown 权威源 · 拓扑图谱 · 全生命周期链路与 FTS5 毫秒检索"
+      description="本地 Markdown 权威源 · 拓扑图谱 · 全生命周期链路与本地全文检索"
     >
       <div className="w-full" data-enso="memory-notebook">
         {/* =============================================================== */}
@@ -548,7 +598,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
         {/* =============================================================== */}
         <div className="border-b border-border/70 bg-muted/30 px-4 py-3.5">
           <div className="space-y-3">
-            {/* 第一行：3 视图分段切换 + FTS5 检索 + 快捷操作 */}
+            {/* 第一行：3 视图分段切换 + 全文检索 + 快捷操作 */}
             <div className="flex flex-wrap items-center justify-between gap-2.5">
               <div
                 role="tablist"
@@ -593,7 +643,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                       setQuery(e.target.value);
                       if (e.target.value.trim() && view !== 'workbench') setView('workbench');
                     }}
-                    placeholder="FTS5 毫秒检索全空间记忆…"
+                    placeholder="全文检索全空间记忆…"
                     className="h-8 bg-background pl-8 pr-7 text-[12px]"
                   />
                   {query && (
@@ -655,17 +705,19 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                 </div>
               </div>
 
-              {/* KPI 2：引用热度与激活率 */}
+              {/* KPI 2：精读采纳与检索曝光 */}
               <div className="rounded-xl bg-background/90 px-3 py-2.5 ring-1 ring-inset ring-border/75">
                 <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-                  <span>Agent 召回热度</span>
+                  <span>Agent 精读 / 曝光</span>
                   <Flame className="h-3.5 w-3.5 text-amber-500" />
                 </div>
                 <div className="mt-1 flex items-baseline gap-1.5">
                   <span className="font-mono text-[20px] font-semibold tracking-tight text-foreground">
-                    {totalUsage}
+                    {totalReads}
                   </span>
-                  <span className="text-[11px] text-muted-foreground">次引用</span>
+                  <span className="text-[11px] text-muted-foreground">
+                    次精读 · 曝光 {totalRetrievals}
+                  </span>
                 </div>
                 <div className="mt-1.5 flex items-center gap-2">
                   <div className="h-1 flex-1 overflow-hidden rounded-full bg-muted">
@@ -675,7 +727,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                     />
                   </div>
                   <span className="font-mono text-[10px] text-muted-foreground">
-                    {activeRatio}% 激活
+                    {activeRatio}% 触达
                   </span>
                 </div>
               </div>
@@ -694,7 +746,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                 </div>
                 <div className="mt-1 inline-flex items-center gap-1 font-mono text-[10px] text-emerald-700 dark:text-emerald-400">
                   <Zap className="h-2.5 w-2.5" />
-                  100% 防复活 · FTS5 &lt;3ms
+                  100% 防复活 · 本地检索
                 </div>
               </div>
 
@@ -720,45 +772,44 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
         </div>
 
         {/* =============================================================== */}
-        {/* 2. 空间切换条（工作台 & 图谱共用）                              */}
+        {/* 2. 空间切换条（单行热空间 + 可搜索分组弹层，工作台 & 图谱共用） */}
         {/* =============================================================== */}
         {spaces.length > 0 && view !== 'telemetry' && (
-          <div className="flex flex-wrap items-center gap-1.5 border-b border-border/60 bg-background px-4 py-2">
-            <span className="mr-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-              空间视角
-            </span>
-            {spaces.map((sp) => {
-              const active = sp.spaceId === activeSpace?.spaceId;
-              return (
+          <MemorySpaceBar
+            spaces={spaces}
+            activeSpaceId={activeSpace?.spaceId ?? ''}
+            onSelect={(sp) => {
+              setActiveSpaceId(sp.spaceId);
+              setQuery('');
+              setSelectedRef(
+                sp.docs[0] ? { spaceId: sp.spaceId, relPath: sp.docs[0].relPath } : null
+              );
+            }}
+            trailingAction={
+              activeSpace && activeSpace.docCount > 0 ? (
                 <button
-                  key={sp.spaceId}
                   type="button"
-                  onClick={() => {
-                    setActiveSpaceId(sp.spaceId);
-                    setQuery('');
-                    setSelectedRef(
-                      sp.docs[0] ? { spaceId: sp.spaceId, relPath: sp.docs[0].relPath } : null
-                    );
-                  }}
+                  data-enso="memory-space-deep-dream"
+                  disabled={isSpaceDreamRunning}
+                  onClick={() => void handleDeepDreamSpace(activeSpace)}
+                  title={`仅对「${activeSpace.label}」空间执行多轮深度核验与瘦身整理`}
                   className={cn(
-                    'inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors',
-                    active
-                      ? 'bg-teal-500/12 text-teal-800 dark:text-teal-200 ring-1 ring-inset ring-teal-500/30'
-                      : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground'
+                    'inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ring-1 ring-inset',
+                    isSpaceDreamRunning
+                      ? 'cursor-not-allowed bg-muted/60 text-muted-foreground ring-border/60'
+                      : 'bg-background text-teal-700 ring-teal-500/30 hover:bg-teal-500/10 dark:text-teal-300'
                   )}
                 >
-                  <span
-                    className={cn(
-                      'h-1.5 w-1.5 rounded-full',
-                      active ? 'bg-teal-600 dark:bg-teal-400' : 'bg-muted-foreground/45'
-                    )}
-                  />
-                  <span>{sp.label}</span>
-                  <span className="font-mono text-[10px] opacity-70">{sp.docCount}</span>
+                  {isSpaceDreamRunning ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Radar className="h-3 w-3" />
+                  )}
+                  <span>{isSpaceDreamRunning ? '整理中…' : '深度整理此空间'}</span>
                 </button>
-              );
-            })}
-          </div>
+              ) : null
+            }
+          />
         )}
 
         {/* =============================================================== */}
@@ -796,7 +847,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between px-2 py-1 text-[11px]">
                       <span className="font-medium text-teal-700 dark:text-teal-300">
-                        {searching ? 'FTS5 检索中…' : `命中 ${searchHits.length} 篇记忆`}
+                        {searching ? '检索中…' : `命中 ${searchHits.length} 篇记忆`}
                       </span>
                       <button
                         type="button"
@@ -848,7 +899,9 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                             {hit.abstract}
                           </div>
                           <div className="mt-1 flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground/80">
-                            <span>{hit.spaceId}</span>
+                            <span>
+                              {spaces.find((s) => s.spaceId === hit.spaceId)?.label ?? hit.spaceId}
+                            </span>
                             <span>·</span>
                             <span className="truncate">{hit.relPath}</span>
                           </div>
@@ -1060,7 +1113,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                       </code>
                       <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
                         <Flame className="h-3 w-3 text-amber-500" />
-                        引用 {activeDoc.usageCount} 次 · 更新于{' '}
+                        精读 {activeDoc.usageCount} · 曝光 {activeDoc.appearances ?? 0} · 更新于{' '}
                         {formatShortTime(activeDoc.updatedAt)}
                       </span>
                     </div>
@@ -1164,17 +1217,15 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                       )}
 
                       {(activeDoc.derivedFrom?.length ?? 0) > 0 && (
-                        <div className="ml-auto flex items-center gap-1 text-[10px] text-muted-foreground">
-                          <GitBranch className="h-3 w-3 text-blue-600 dark:text-blue-400" />
-                          <span>血缘来源：</span>
-                          {activeDoc.derivedFrom!.slice(0, 3).map((sid) => (
-                            <span
-                              key={sid}
-                              className="rounded bg-blue-500/10 px-1.5 py-0.5 font-mono text-blue-700 dark:text-blue-300"
-                            >
-                              {sid.slice(0, 10)}
-                            </span>
-                          ))}
+                        <div className="ml-auto flex flex-wrap items-center gap-1 text-[10px] text-muted-foreground">
+                          <GitBranch className="h-3 w-3 shrink-0 text-blue-600 dark:text-blue-400" />
+                          <span className="shrink-0">血缘来源：</span>
+                          <MemoryLineageChips
+                            sessionIds={activeDoc.derivedFrom!}
+                            derivedSessions={activeDoc.derivedSessions}
+                            maxItems={3}
+                            variant="inline"
+                          />
                         </div>
                       )}
                     </div>
@@ -1265,7 +1316,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
             <DialogTitle>新建记忆笔记</DialogTitle>
             <DialogDescription>
               笔记将以纯 Markdown 文件写入当前空间（{activeSpace?.label ?? '全局'}
-              ），并立即刷新 INDEX.md、拓扑图谱与 FTS5 索引。
+              ），并立即刷新 INDEX.md、拓扑图谱与检索索引。
             </DialogDescription>
           </DialogHeader>
           <DialogPanel className="space-y-3">
@@ -1322,14 +1373,15 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
 
       {/* Dream Diff 审阅与一键撤回弹窗 */}
       <Dialog open={diffOpen} onOpenChange={setDiffOpen}>
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="max-w-4xl">
           <DialogHeader>
             <DialogTitle>最近整理记录（Dream Diff）</DialogTitle>
             <DialogDescription>
-              每次后台睡眠整理或 v1 迁移都会记录完整变更前后内容，随时可一键撤回。
+              每次后台睡眠整理或 v1 迁移都会记录完整变更前后内容，可逐条展开增删改
+              Diff，随时一键撤回。
             </DialogDescription>
           </DialogHeader>
-          <DialogPanel className="max-h-[420px] space-y-3 overflow-y-auto">
+          <DialogPanel className="max-h-[68vh] space-y-3 overflow-y-auto">
             {diffsLoading ? (
               <div className="flex items-center justify-center py-10 text-[12px] text-muted-foreground">
                 <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
@@ -1393,32 +1445,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                       )}
                     </div>
                   </div>
-                  <div className="space-y-1 border-t border-border/50 pt-2">
-                    {diff.operations.map((op) => (
-                      <div
-                        key={`${diff.id}-${op.op}-${op.spaceId}-${op.relPath}`}
-                        className="flex flex-wrap items-center gap-2 text-[11px]"
-                      >
-                        <span
-                          className={cn(
-                            'rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold',
-                            op.op === 'add'
-                              ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                              : op.op === 'update'
-                                ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
-                                : 'bg-orange-500/12 text-orange-700 dark:text-orange-300'
-                          )}
-                        >
-                          {op.op === 'add' ? '+新增' : op.op === 'update' ? '~更新' : '-删除'}
-                        </span>
-                        <code className="font-mono text-[10px] text-muted-foreground">
-                          {op.relPath}
-                        </code>
-                        <span className="text-foreground">{op.title}</span>
-                        {op.reason && <span className="text-muted-foreground">— {op.reason}</span>}
-                      </div>
-                    ))}
-                  </div>
+                  <MemoryDiffOperationsList diffId={diff.id} operations={diff.operations} />
                 </div>
               ))
             )}

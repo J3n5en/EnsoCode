@@ -178,6 +178,42 @@ describe('插件工具协议', () => {
     ).toBeNull();
     expect(
       parseAgentWorkerEvent({
+        type: 'plugin-event',
+        identity: parent,
+        seq: 1,
+        event: 'agent_start',
+        data: {},
+      })
+    ).not.toBeNull();
+    expect(
+      parseAgentWorkerEvent({
+        type: 'plugin-event',
+        identity: parent,
+        seq: 1,
+        event: 'agent_start',
+        data: { model: { provider: 'anthropic', modelId: 'claude-opus' } },
+      })
+    ).not.toBeNull();
+    expect(
+      parseAgentWorkerEvent({
+        type: 'plugin-event',
+        identity: parent,
+        seq: 1,
+        event: 'agent_start',
+        data: { model: { provider: 'anthropic', modelId: 'claude-opus', baseUrl: 'https://x' } },
+      })
+    ).toBeNull();
+    expect(
+      parseAgentWorkerEvent({
+        type: 'plugin-event',
+        identity: parent,
+        seq: 1,
+        event: 'agent_start',
+        data: { model: { provider: '', modelId: 'claude-opus' } },
+      })
+    ).toBeNull();
+    expect(
+      parseAgentWorkerEvent({
         type: 'plugin-intercept',
         identity: parent,
         seq: 2,
@@ -444,7 +480,7 @@ describe('插件工具协议', () => {
     expect(snapshot({ pluginId: '../x', pluginName: 'N' })).toBeNull();
   });
 
-  it('agent_end 只接受字符串 text（≤64KB），agent_start 仍为空对象', () => {
+  it('agent_end 只接受字符串 text（≤64KB），agent_start 拒绝无关字段', () => {
     const event = (name: string, data: unknown) =>
       parseAgentWorkerEvent({ type: 'plugin-event', identity: parent, seq: 1, event: name, data });
     expect(event('agent_end', { text: '答' })).not.toBeNull();

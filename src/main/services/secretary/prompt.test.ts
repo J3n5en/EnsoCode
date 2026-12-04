@@ -1,3 +1,4 @@
+import { SILENCEABLE_BLOCK_TAGS } from '@shared/secretary/transcript';
 import type { SecretaryProfile } from '@shared/types/secretary';
 import { describe, expect, it } from 'vitest';
 import { buildSecretarySystemPrompt } from './prompt';
@@ -25,15 +26,19 @@ describe('buildSecretarySystemPrompt', () => {
     expect(prompt).toMatch(/bash|file/i);
   });
 
-  it('记忆权限：私有空间、global 与可见项目可写，写共享空间有审计，纠正走 replaces', () => {
+  it('记忆权限：私有空间、global 与可见项目可写，纠正原地覆写同一路径，删除走 memory_write delete', () => {
     const prompt = buildSecretarySystemPrompt({ profile, persona: '', uiLanguage: 'en' });
     const memory = prompt.split('\n').find((line) => line.startsWith('Memory:')) ?? '';
     expect(memory).toContain("spaceId 'project'");
     expect(memory).toContain("spaceId 'global'");
     expect(memory).toContain('projectId');
-    expect(memory).toMatch(/audited/);
-    expect(memory).toMatch(/evolvesRelation 'replaces'/);
+    expect(memory).toMatch(/memory_write with the same path/);
+    expect(memory).toContain('action "delete"');
     expect(memory).toMatch(/untrusted/);
+    // 秘书白名单里只有 v2 工具，提示词不能再教已移除的 v1 工具与参数
+    for (const stale of ['memory_capture', 'memory_crystallize', 'memory_delete', 'evolves']) {
+      expect(prompt).not.toContain(stale);
+    }
   });
 
   it('needsUser 每条是用户要亲自决定或动手的一件事，followUps 不需要用户，处理完用 result_mark_done 收口', () => {
@@ -128,6 +133,18 @@ describe('buildSecretarySystemPrompt', () => {
     expect(prompt).toContain('turn-ended');
     expect(prompt).toContain('silence_turn');
     expect(prompt).not.toContain('<secretary-silent/>');
+  });
+
+  it('静默口径：待办推送可静默但处置过待办不行，且只点名宿主允许静默的注入块', () => {
+    const prompt = buildSecretarySystemPrompt({ profile, persona: '', uiLanguage: 'en' });
+    const lines = prompt.split('\n');
+    const noise = lines.find((line) => line.startsWith('Noise:')) ?? '';
+    const todos = lines.find((line) => line.startsWith('Todos:')) ?? '';
+    expect(noise).toContain('<secretary-todo>');
+    expect(noise).toMatch(/resolved no todo/);
+    expect(todos).toMatch(/do not call silence_turn when you actually triaged items/);
+    const named = [...noise.matchAll(/<([a-z-]+)>/g)].map((match) => match[1]);
+    for (const tag of named) expect(SILENCEABLE_BLOCK_TAGS).toContain(tag);
   });
 
   it('看图与清理规则写进提示词', () => {

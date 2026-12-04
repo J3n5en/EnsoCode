@@ -4,7 +4,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { splashEntryVisible } from './deviceEntry';
 
-const DESK_HTML = readFileSync(path.resolve(import.meta.dirname, '../../desk.html'), 'utf8');
+const INDEX_HTML = readFileSync(path.resolve(import.meta.dirname, '../../index.html'), 'utf8');
 
 describe('splashEntryVisible', () => {
   const base = { stopped: false, canOpen: true, splash: true };
@@ -23,9 +23,9 @@ describe('splashEntryVisible', () => {
   });
 });
 
-describe('desk.html', () => {
+describe('index.html', () => {
   it('启动画面里有默认隐藏的切换设备按钮，状态胶囊里没有可点的东西', () => {
-    const doc = new DOMParser().parseFromString(DESK_HTML, 'text/html');
+    const doc = new DOMParser().parseFromString(INDEX_HTML, 'text/html');
     const button = doc.querySelector<HTMLButtonElement>('#splash #splash-devices');
     expect(button?.hidden).toBe(true);
     expect(doc.querySelectorAll('button')).toHaveLength(1);

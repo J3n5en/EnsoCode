@@ -75,11 +75,6 @@ final class EnsoCoreTests: XCTestCase {
             atomically: true,
             encoding: .utf8
         )
-        try "<!doctype html><title>Desk</title>".write(
-            to: webDir.appendingPathComponent("desk.html"),
-            atomically: true,
-            encoding: .utf8
-        )
         defer { try? FileManager.default.removeItem(at: tmp) }
 
         let server = LocalWebServer(webRoot: webDir, cacheRoot: cacheDir)
@@ -92,12 +87,12 @@ final class EnsoCoreTests: XCTestCase {
         defer { server.stop() }
         XCTAssertGreaterThan(port, 0)
 
-        // 1. Static /desk maps to desk.html
+        // 1. Static /desk falls back to single-entry index.html
         let (deskData, deskResp) = try await URLSession.shared.data(
             from: URL(string: "http://127.0.0.1:\(port)/desk")!
         )
         XCTAssertEqual((deskResp as? HTTPURLResponse)?.statusCode, 200)
-        XCTAssertEqual(String(data: deskData, encoding: .utf8), "<!doctype html><title>Desk</title>")
+        XCTAssertEqual(String(data: deskData, encoding: .utf8), "<!doctype html><title>Enso</title>")
 
         // 2. Desk tunnel proxy hits fetcher once, second fetch hits disk cache
         let assetURL = URL(string: "http://127.0.0.1:\(port)/desk/r/p1/v1/assets/app.js")!
@@ -328,6 +323,128 @@ final class EnsoCoreTests: XCTestCase {
 
         let url = EnsoWidgetSnapshot.deepLinkURL(sessionId: "s-1")
         XCTAssertEqual(url.absoluteString, "enso://open?session=s-1")
+
+        let secUrl = EnsoWidgetSnapshot.deepLinkURL(secretaryId: "s-ops")
+        XCTAssertEqual(secUrl.absoluteString, "enso://open?secretary=s-ops")
+    }
+
+    func testWidgetSecretarySnapshotPersistenceAvatarsAndPushMerge() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("enso-widget-sec-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = SharedWidgetStore(directory: tmpDir)
+
+        // 旧版快照无 secretaries 字段时必须平滑解码为空数组
+        let legacyJson = """
+        {
+          "deviceLabel": "Mac",
+          "connectionState": "online",
+          "transport": "direct",
+          "rttMs": 8,
+          "runningCount": 0,
+          "pendingCount": 0,
+          "unreadCount": 0,
+          "activeStatus": "idle",
+          "sessions": [],
+          "updatedAt": 1700000000000
+        }
+        """
+        let legacyDecoded = try JSONDecoder().decode(EnsoWidgetSnapshot.self, from: Data(legacyJson.utf8))
+        XCTAssertEqual(legacyDecoded.secretaries, [])
+
+        // 写入含秘书快照后，后台 NSE mergePushNotification 必须保留原秘书列表
+        let secretaries = [
+            EnsoWidgetSecretaryItem(
+                id: "default",
+                name: "小圆",
+                avatarColor: "#7c5cff",
+                avatarFile: "sec-default-v1-abcd.img",
+                needsYou: 1,
+                running: 0,
+                unread: true
+            ),
+            EnsoWidgetSecretaryItem(
+                id: "s-ops",
+                name: "运维",
+                avatarColor: "#2f9e75",
+                avatarFile: nil,
+                needsYou: 0,
+                running: 1,
+                unread: false
+            ),
+        ]
+        let snap = legacyDecoded.withSecretaries(secretaries)
+        XCTAssertTrue(store.save(snap))
+        let merged = store.mergePushNotification(
+            title: "新消息",
+            body: "请确认",
+            sessionId: "s-99",
+            pending: true,
+            nowMs: 1_700_000_050_000
+        )
+        XCTAssertEqual(merged.secretaries, secretaries)
+
+        // 托管会话的秘书头像元数据编解码与推送合入保留
+        let managedSession = EnsoWidgetSessionItem(
+            id: "s-managed",
+            title: "重构直连",
+            projectName: "enso-code",
+            status: "running",
+            pendingCount: 0,
+            unread: false,
+            secretaryName: "爱酱",
+            secretaryAvatarColor: "#7c5cff",
+            secretaryAvatarFile: "sec-default-v1-abcd.img",
+            secretaryTakenOver: true,
+            updatedAt: 1_700_000_010_000
+        )
+        let withManaged = EnsoWidgetSnapshot(
+            deviceLabel: "Mac",
+            connectionState: "online",
+            transport: "direct",
+            rttMs: 8,
+            runningCount: 1,
+            pendingCount: 0,
+            unreadCount: 0,
+            activeTitle: "重构直连",
+            activeProject: "enso-code",
+            activeSessionId: "s-managed",
+            activeStatus: "running",
+            activeDetail: nil,
+            startedAt: nil,
+            sessions: [managedSession],
+            secretaries: secretaries,
+            updatedAt: 1_700_000_010_000
+        )
+        XCTAssertTrue(store.save(withManaged))
+        let mergedManaged = store.mergePushNotification(
+            title: "重构直连",
+            body: "等待审批",
+            sessionId: "s-managed",
+            pending: true,
+            nowMs: 1_700_000_060_000
+        )
+        XCTAssertEqual(mergedManaged.sessions.first?.secretaryName, "爱酱")
+        XCTAssertEqual(mergedManaged.sessions.first?.secretaryAvatarFile, "sec-default-v1-abcd.img")
+        XCTAssertEqual(mergedManaged.sessions.first?.secretaryTakenOver, true)
+
+        // App Group 头像安全校验、写入、读取与过期清理
+        XCTAssertFalse(SharedWidgetStore.isValidAvatarFileName("../escape.png"))
+        XCTAssertFalse(SharedWidgetStore.isValidAvatarFileName("/abs/path.png"))
+        XCTAssertFalse(SharedWidgetStore.isValidAvatarFileName(".hidden.png"))
+        XCTAssertTrue(SharedWidgetStore.isValidAvatarFileName("sec-default-v1-abcd.img"))
+
+        let avatarBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A])
+        XCTAssertTrue(store.saveAvatarData(avatarBytes, fileName: "sec-default-v1-abcd.img"))
+        XCTAssertTrue(store.saveAvatarData(Data([1, 2, 3]), fileName: "sec-old-v0.img"))
+        XCTAssertFalse(store.saveAvatarData(avatarBytes, fileName: "../bad.img"))
+        XCTAssertEqual(store.loadAvatarData(fileName: "sec-default-v1-abcd.img"), avatarBytes)
+
+        store.pruneAvatars(keeping: ["sec-default-v1-abcd.img"])
+        XCTAssertTrue(store.avatarExists(fileName: "sec-default-v1-abcd.img"))
+        XCTAssertFalse(store.avatarExists(fileName: "sec-old-v0.img"))
     }
 
     func testPiPSnapshotDecodesFrontendJsonWithNullsAndIntegerTimestamps() throws {

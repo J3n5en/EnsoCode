@@ -16,6 +16,7 @@ import {
   type AgentTypeKey,
   type AgentTypeRegistrySnapshot,
   buildAgentTypeRegistrySnapshot,
+  builtinAgentTypeName,
   type ChildSessionIdentity,
   isReservedAgentTypeName,
   type SessionIdentity,
@@ -56,7 +57,7 @@ import { parsePrivacyMaskSettings } from '@shared/privacyMask/settings';
 import { isClassifierOnlyProvider } from '@shared/providerCatalog';
 import { parseProviderHeaders } from '@shared/providers/providerHeaders';
 import { providerKeyFor } from '@shared/providers/providerKey';
-import { parseProviderProxy } from '@shared/providers/providerProxy';
+import { type ProviderProxyConfig, parseProviderProxy } from '@shared/providers/providerProxy';
 import { proxyEnvPatchFromEnv } from '@shared/proxy';
 import { reminderReviveDelay } from '@shared/reminders';
 import { appUserImageDirs } from '@shared/secretary/imageView';
@@ -158,6 +159,7 @@ import {
 import { cachedAgyModels, forgetAgyProbe } from './agyProbe';
 import { backgroundTaskStates } from './backgroundTaskTracker';
 import { type MemberAgentType, memberSpawnDescription } from './bots/botAgentType';
+import { enabledBuiltinSkillPaths, resolveBuiltinSkillEntry } from './builtinSkills';
 import { BuiltinToolScopes, sessionDisabledTools, withoutKeepEnabled } from './builtinToolScopes';
 import { isComputerPlatformSupported } from './computer/support';
 import { compareDcgVersions, DCG_VERSION, dcgRoot, resolveInstalledDcg } from './dcgBinary';
@@ -559,7 +561,13 @@ export function startAgentWorker(options: { restartCheckpointFile?: string } = {
         pluginAgents.settle(event)
       )
         return;
-      if (settleCompletion(event) || settleChoice(event) || settleRotateSession(event)) return;
+      if (
+        settleCompletion(event) ||
+        settleChoice(event) ||
+        settleRotateSession(event) ||
+        settleIdleRelease(event)
+      )
+        return;
       onEvent?.(event);
     }
   });
@@ -617,7 +625,7 @@ export function startAgentWorker(options: { restartCheckpointFile?: string } = {
       p.reject(new Error('agent worker exited'));
     }
     // 会话树随 worker 进程一起销毁，release 已达成；不唤醒就只能等到 8 秒超时报失败
-    resolveAllReleaseWaiters();
+    resolveAllReleaseWaiters(swap.swap);
     if (swap.swap) {
       // 优雅重启：会话不算失败，下一代按断点重建并接着跑；先重发 spawn，再发换代期间排队的命令
       commandsPending = [...swap.replay, ...commandsPending];
@@ -1445,8 +1453,8 @@ function classifierCredentialsFor(
   } else if (!provider.apiKey) {
     return undefined;
   }
-  // 坏代理不下发分类器：不能退回全局代理
-  const proxy = provider.oauthAccountKey ? undefined : parseProviderProxy(provider.proxy);
+  // 坏代理不下发分类器：不能退回全局代理。订阅条目与 API Key 条目同一条规则
+  const proxy = parseProviderProxy(provider.proxy);
   if (proxy === null) return undefined;
   return {
     provider: piProvider,
@@ -1472,7 +1480,7 @@ function resolvePhysicalModelSelection(
   }
   const provider = providers.find((entry) => entry.id === providerId);
   if (!provider) return { ok: false, error: 'Model provider is unavailable.' };
-  if (!provider.oauthAccountKey && parseProviderProxy(provider.proxy) === null) {
+  if (parseProviderProxy(provider.proxy) === null) {
     return { ok: false, error: 'Model provider proxy configuration is invalid.' };
   }
   const config = spawnModelConfig(provider, modelId);
@@ -1530,7 +1538,12 @@ export function expectedAgentTypeToolIds(
   const remembered = options?.parentSessionId
     ? parentToolProfiles.get(options.parentSessionId)
     : undefined;
-  return childProfileToolIds(tools, remembered ?? options);
+  // 父会话档位（editMode/shell/沙箱/写/联网）以 spawn 时记下的为准；
+  // 类型自己的名字不属于父会话档位，永远取本次调用的。
+  return childProfileToolIds(tools, {
+    ...(remembered ?? options),
+    ...(options?.agentTypeName ? { agentTypeName: options.agentTypeName } : {}),
+  });
 }
 
 export function resolveAgentTypeSpawnConfig(
@@ -1544,6 +1557,7 @@ export function resolveAgentTypeSpawnConfig(
   if (!candidate) return { ok: false, error: 'Agent type is unavailable.' };
 
   const state = readSettingsState();
+  const builtinName = builtinAgentTypeName(typeKey);
   let definition: Omit<AgentTypeEntry, 'id'> | RuntimeAgentType | undefined;
   if (typeKey.startsWith('builtin:')) {
     const name = typeKey.slice('builtin:'.length);
@@ -1590,9 +1604,13 @@ export function resolveAgentTypeSpawnConfig(
     exploreFold: state?.exploreFoldEnabled === true,
     isolatedSandbox: !disabledTools.includes('isolated_sandbox'),
     workspaceWrite: !disabledTools.includes(WORKSPACE_WRITE_TOOL_ID),
+    web: !disabledTools.includes('web'),
+    browserTools: !disabledTools.includes('browser'),
   };
   const expectedToolIds = expectedAgentTypeToolIds(definition.tools, {
     ...liveProfile,
+    // 浏览器档只认内置类型：与 worker 同样从 typeKey 推，同名自定义类型按它自己的档走
+    ...(builtinName ? { agentTypeName: builtinName } : {}),
     ...(context?.parentSessionId ? { parentSessionId: context.parentSessionId } : {}),
   });
   return {
@@ -1691,6 +1709,8 @@ export function spawnSession(
      * retry 自动带上，worker 在 parent-rejected / parent-ended 里回显，调用方据此确定结束事件属于哪个实例
      */
     instanceId?: string;
+    /** 是否允许随全局开关启用 1h 长缓存；缺省 true，短生命周期旁路会话（如 btw）传 false */
+    longCacheEligible?: boolean;
   }
 ): { ok: boolean; error?: string } {
   if (request.resumeFile && !existsSync(request.resumeFile)) {
@@ -1764,15 +1784,15 @@ export function spawnSession(
   const activePluginPresets = pluginPreset ? overlayIds : [];
   // 无插件预设也要按 undefined 调一次：秘书按勾选 id 圈定 / 普通会话拿不受预设圈定的部分
   const pluginPresetScopes = activePluginPresets.length > 0 ? activePluginPresets : [undefined];
-  const skillPaths = [
+  const skillPaths = dedupePaths([
     ...enabledSkillPaths(preset),
-    ...dedupePaths(
-      pluginPresetScopes.flatMap(
-        (id) => extensionPlugins?.skillPathsForSpawn(id, secretaryPluginIds) ?? []
-      )
+    // 内置 skill 不受预设圈定（与默认预设同口径）；秘书走 secretarySkillPaths，Bot 只挂勾选的
+    ...(secretary ? [] : enabledBuiltinSkillPaths(state, bot?.skillIds)),
+    ...pluginPresetScopes.flatMap(
+      (id) => extensionPlugins?.skillPathsForSpawn(id, secretaryPluginIds) ?? []
     ),
     ...secretarySkillPaths(secretary),
-  ];
+  ]);
   // 秘书不挂插件的 MCP 与 workflow：插件进程与凭据不该为它拉起，workflow 也不在它的能力里
   const workflowPresetFiles = secretary
     ? []
@@ -1988,6 +2008,7 @@ export function spawnSession(
     ...(options?.bot || state?.protectedActionsInCode === true ? { protectedActions: true } : {}),
     ...(options?.instanceId ? { instanceId: options.instanceId } : {}),
     ...(options?.forkFrom ? { forkFrom: options.forkFrom } : {}),
+    ...(options?.longCacheEligible === false ? { longCacheEligible: false } : {}),
   });
   if (sent.ok) {
     builtinToolScopes.remember(
@@ -2008,6 +2029,8 @@ export function spawnSession(
       exploreFold: exploreFoldEnabled,
       isolatedSandbox: !presetApplied.disabledTools.includes('isolated_sandbox'),
       workspaceWrite: !presetApplied.disabledTools.includes(WORKSPACE_WRITE_TOOL_ID),
+      web: !presetApplied.disabledTools.includes('web'),
+      browserTools: !presetApplied.disabledTools.includes('browser'),
     });
   }
   return sent;
@@ -2505,6 +2528,7 @@ export function registerPluginSessionBridge(
         permissions,
         source,
         sender,
+        via,
         ...rest
       } = message;
       const decision = prepare?.(sessionId, {
@@ -2514,6 +2538,7 @@ export function registerPluginSessionBridge(
         permissions,
         source,
         sender,
+        ...(via ? { via } : {}),
       });
       const text = decision?.text ?? rawText;
       if (text.length > PLUGIN_INJECT_WIRE_MAX_CHARS) return { ok: false, error: '注入文本过长' };
@@ -2890,6 +2915,24 @@ export function reloadSession(sessionId: string): Promise<SessionReloadResult> {
   return pending;
 }
 
+export interface IdleReleaseResult {
+  ok: boolean;
+  released: boolean;
+  error?: string;
+}
+
+/** 仅空闲释放等待者：requestId → resolve。由 worker 的 parent-release-result 或 worker 退出唤醒 */
+const pendingIdleReleases = new Map<string, (result: IdleReleaseResult) => void>();
+
+function settleIdleRelease(event: AgentWorkerEvent): boolean {
+  if (event.type !== 'parent-release-result') return false;
+  const resolve = pendingIdleReleases.get(event.requestId);
+  if (!resolve) return true;
+  pendingIdleReleases.delete(event.requestId);
+  resolve({ ok: true, released: event.released });
+  return true;
+}
+
 /** release 等待者：sessionId → resolve。parent-ended / parent-rejected 回流或 worker 退出时唤醒 */
 const releaseWaiters = new Map<string, (() => void)[]>();
 
@@ -2901,10 +2944,19 @@ function resolveReleaseWaiters(event: AgentWorkerEvent): void {
   for (const resolve of waiters) resolve();
 }
 
-function resolveAllReleaseWaiters(): void {
+/** swapped：优雅换代时会话按断点在下一代重建，仅空闲释放并未达成，按未释放收口让调用方稍后重试 */
+function resolveAllReleaseWaiters(swapped: boolean): void {
   const waiters = [...releaseWaiters.values()].flat();
   releaseWaiters.clear();
   for (const resolve of waiters) resolve();
+  const idleResolvers = [...pendingIdleReleases.values()];
+  pendingIdleReleases.clear();
+  for (const resolve of idleResolvers)
+    resolve(
+      swapped
+        ? { ok: false, released: false, error: 'agent worker restarting' }
+        : { ok: true, released: true }
+    );
 }
 
 /**
@@ -2952,6 +3004,50 @@ export function releaseParentSession(
       ...(releaseWaiters.get(identity.sessionId) ?? []),
       done,
     ]);
+  });
+}
+
+/**
+ * 仅在 worker 权威判定父会话彻底空闲时释放：忙时绝不 abort，返回 { ok: true, released: false }
+ * 让调用方留在待释放集合中，等本轮结束后重试。
+ */
+export function releaseParentSessionIfIdle(identity: SessionIdentity): Promise<IdleReleaseResult> {
+  if (
+    !workerReady &&
+    // 优雅换代窗口：会话会在下一代按断点重建，命令要排给下一代
+    !gracefulRestart.pending &&
+    !('parent' in identity) &&
+    !commandsPending.some(
+      (command) =>
+        command.type === 'spawn-parent' &&
+        command.identity.sessionId === identity.sessionId &&
+        command.identity.generation === identity.generation
+    )
+  ) {
+    return Promise.resolve({ ok: true, released: true });
+  }
+  const requestId = randomUUID();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      if (!pendingIdleReleases.delete(requestId)) return;
+      resolve({ ok: false, released: false, error: 'release timed out' });
+    }, 8000);
+    timer.unref?.();
+    pendingIdleReleases.set(requestId, (result) => {
+      clearTimeout(timer);
+      resolve(result);
+    });
+    const posted = sendAgentCommand({
+      type: 'release-parent',
+      identity,
+      ifIdle: true,
+      requestId,
+    });
+    if (!posted.ok) {
+      clearTimeout(timer);
+      pendingIdleReleases.delete(requestId);
+      resolve({ ok: false, released: false, error: posted.error });
+    }
   });
 }
 
@@ -3077,9 +3173,16 @@ export function keepBackgroundTask(
   return sendAgentCommand({ type: 'task-keep', sessionId, taskId, reason });
 }
 
-/** 清掉根会话及其子会话的自定提醒（用户停止、删除、会话已不可用） */
-export function clearSessionReminders(sessionId: string): { ok: boolean; error?: string } {
-  return sendAgentCommand({ type: 'reminders-clear', sessionId });
+/** 清掉根会话及其子会话的自定提醒（用户停止、删除、会话已不可用）；传 reminderId 只取消该条 */
+export function clearSessionReminders(
+  sessionId: string,
+  reminderId?: string
+): { ok: boolean; error?: string } {
+  return sendAgentCommand({
+    type: 'reminders-clear',
+    sessionId,
+    ...(reminderId !== undefined ? { reminderId } : {}),
+  });
 }
 
 /** 把已到点的自定提醒交给会话（会话已在 worker 里） */
@@ -3169,12 +3272,16 @@ export function configuredAgentTypes(
       (type.modelMode ?? 'agent_pick') === 'agent_pick' && hasSubagentModels
         ? 'agent_pick'
         : 'follow';
+    const resources = resolveAgentTypeResources(type);
     return {
       name: type.name,
       description: type.description,
       systemPrompt: type.systemPrompt,
       tools: type.tools,
       ...(type.writeScope ? { writeScope: [...type.writeScope] } : {}),
+      ...(resources.ok && resources.skillPaths.length > 0
+        ? { skillPaths: [...resources.skillPaths] }
+        : {}),
       allowModelOverride: effectiveMode === 'agent_pick',
     };
   });
@@ -3336,7 +3443,9 @@ function isSubagentModelEntry(value: unknown): value is SubagentModelEntry {
 }
 
 function resolveAgentTypeResources(
-  definition: Pick<RuntimeAgentType, 'skillIds' | 'mcpServerIds' | 'pluginSkillPaths'>
+  definition: Pick<RuntimeAgentType, 'skillIds' | 'mcpServerIds' | 'pluginSkillPaths'> & {
+    source?: MemberAgentType['source'];
+  }
 ):
   | { ok: true; skillPaths: readonly string[]; mcpServers: readonly McpServerSpawnConfig[] }
   | { ok: false; error: string } {
@@ -3344,7 +3453,7 @@ function resolveAgentTypeResources(
   const skills = Array.isArray(state?.skills) ? state.skills.filter(isSkillEntry) : [];
   const servers = Array.isArray(state?.mcpServers) ? state.mcpServers.filter(isMcpServerEntry) : [];
   const skillPaths = (definition.skillIds ?? []).map(
-    (id) => skills.find((skill) => skill.id === id)?.path
+    (id) => skills.find((skill) => skill.id === id)?.path ?? resolveBuiltinSkillEntry(id)?.path
   );
   if (skillPaths.some((entry) => !entry)) {
     return { ok: false, error: 'Agent type references an unavailable skill.' };
@@ -3357,7 +3466,12 @@ function resolveAgentTypeResources(
   }
   return {
     ok: true,
-    skillPaths: [...(skillPaths as string[]), ...(definition.pluginSkillPaths ?? [])],
+    skillPaths: dedupePaths([
+      ...(skillPaths as string[]),
+      ...(definition.pluginSkillPaths ?? []),
+      // 与父会话同口径挂上生效中的内置 skill；Bot 成员与 Bot 会话一样只挂勾选的
+      ...(definition.source === 'bot' ? [] : enabledBuiltinSkillPaths(state)),
+    ]),
     mcpServers: mcpEntries.map((entry) => toMcpSpawnConfig(entry!)),
   };
 }
@@ -3378,7 +3492,7 @@ function enabledSkillPaths(preset?: Preset): string[] {
   return picked.map((skill) => skill.path);
 }
 
-/** 秘书的 skill：启用的自有目录总是挂，全局 skill 只挂勾选的 */
+/** 秘书的 skill：启用的自有目录总是挂，全局 skill（含内置）只挂勾选的 */
 function secretarySkillPaths(
   secretary?: { skillIds?: readonly string[]; skillDirs?: readonly string[] } | undefined
 ): string[] {
@@ -3386,7 +3500,12 @@ function secretarySkillPaths(
   const ids = secretary.skillIds ?? [];
   const state = readSettingsState();
   const skills = Array.isArray(state?.skills) ? state.skills.filter(isSkillEntry) : [];
-  const picked = skills.filter((skill) => ids.includes(skill.id)).map((skill) => skill.path);
+  const picked: string[] = [];
+  for (const id of ids) {
+    const matched =
+      skills.find((skill) => skill.id === id)?.path ?? resolveBuiltinSkillEntry(id)?.path;
+    if (matched) picked.push(matched);
+  }
   return [...(secretary.skillDirs ?? []), ...picked];
 }
 
@@ -3729,6 +3848,30 @@ export function customProvidersForWorker(): WorkerCustomProvider[] {
   return out;
 }
 
+/**
+ * 订阅条目的服务商代理下发给 worker：worker 侧没有 settings，只能靠这张表在
+ * 注册账号 provider 之后套 withProviderProxy。
+ * 跟随全局（缺省）不下发，保持改动前行为；坏值也不下发——spawn 入口会整单拒绝。
+ */
+export function accountProxiesForWorker(): Record<string, ProviderProxyConfig> {
+  const out: Record<string, ProviderProxyConfig> = {};
+  for (const item of providersFromSettings()) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const provider = item as Partial<ModelProvider>;
+    // 顺序池条目走自己的账号路由，独立代理不在本轮范围内
+    if (!provider.oauthAccountKey || provider.oauthAccountPool !== undefined) continue;
+    const proxy = parseProviderProxy(provider.proxy);
+    if (!proxy) continue;
+    out[provider.oauthAccountKey] = proxy;
+  }
+  return out;
+}
+
+/** Main 自己的订阅 runtime 按账号现查设置，与下发给 worker 的是同一张表 */
+export function accountProxyFromSettings(accountKey: string): ProviderProxyConfig | undefined {
+  return accountProxiesForWorker()[accountKey];
+}
+
 /** 把目录快照和自定义 provider 注册信息推给 worker。worker 未就绪时丢掉，ready 时会再推一次。 */
 export function pushModelDirectory(): void {
   bindModelDirectoryListener();
@@ -3737,6 +3880,7 @@ export function pushModelDirectory(): void {
     type: 'set-model-directory',
     snapshot: getModelDirectorySnapshot(),
     customProviders: customProvidersForWorker(),
+    accountProxies: accountProxiesForWorker(),
   } satisfies AgentCommand);
 }
 
@@ -3785,8 +3929,9 @@ function spawnModelConfig(
     throw new Error('Invalid ChatGPT OAuth pool configuration.');
   const entry = provider.models.find((model: ModelEntry) => model.id === modelId);
   const headers = parseProviderHeaders(provider.headers);
-  // 订阅条目不支持独立代理；坏值已在 resolvePhysicalModelSelection 拒绝
-  const proxy = provider.oauthAccountKey ? undefined : parseProviderProxy(provider.proxy);
+  // 订阅条目与 API Key 条目都能带服务商代理；坏值已在 resolvePhysicalModelSelection 拒绝。
+  // 顺序池条目走自己的账号路由，暂不支持独立代理（表单也不提供）
+  const proxy = isOauthAccountPool(provider) ? undefined : parseProviderProxy(provider.proxy);
   return {
     api: provider.api,
     baseUrl: provider.baseUrl,

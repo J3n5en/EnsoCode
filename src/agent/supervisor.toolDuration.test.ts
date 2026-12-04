@@ -248,11 +248,11 @@ describe('SessionSupervisor tool duration', () => {
       (event): event is Extract<AgentWorkerEvent, { type: 'tool-output' }> =>
         event.type === 'tool-output' && event.toolCallId === 'bash-1'
     );
-    // 前台命令带截止时间 = 让位时刻（显式 timeout 900s 晚于 45s 让位，前台 45s 就回执）
+    // 前台命令带截止时间 = 让位时刻（显式 timeout 900s 晚于 15s 让位，前台 15s 就回执）
     expect(bashStart).toMatchObject({
       toolCallId: 'bash-1',
       startedAt: 1_000_000,
-      deadlineAt: 1_045_000,
+      deadlineAt: 1_015_000,
       output: '',
     });
 

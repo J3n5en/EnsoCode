@@ -121,7 +121,10 @@ vi.mock('./pairRelayOpen', () => ({
     return Promise.resolve(socket);
   },
 }));
-vi.mock('./pairStore', () => ({ loadRelayHostCache: () => null }));
+vi.mock('./pairStore', () => ({
+  loadRelayHostCache: () => null,
+  loadRelaySettings: () => ({ relayUrl: null, allowSelfSigned: false }),
+}));
 vi.mock('./nodeStore', () => ({
   adoptHostname: (nodes: unknown) => nodes,
   isNodeStoreSecure: () => true,

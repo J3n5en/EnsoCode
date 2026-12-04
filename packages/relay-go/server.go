@@ -322,12 +322,6 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 		rel = "index.html"
 	}
 	b, err := fs.ReadFile(s.static, rel)
-	if err != nil && path.Ext(rel) == "" {
-		// Cloudflare 等前置会把 /desk.html 规范成 /desk
-		if hb, herr := fs.ReadFile(s.static, rel+".html"); herr == nil {
-			b, err, rel = hb, nil, rel+".html"
-		}
-	}
 	if err != nil {
 		b, err = fs.ReadFile(s.static, "index.html")
 		rel = "index.html"

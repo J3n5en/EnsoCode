@@ -332,4 +332,26 @@ describe('ServerUpdater 重启能力与优雅应用', () => {
     await u.quitAndInstall();
     expect(clearPending).toHaveBeenCalledOnce();
   });
+
+  it('用户正在输入或有草稿时暂缓自动应用，停敲清空后再重启；手动触发不受限', async () => {
+    let typing = true;
+    const quit = vi.fn();
+    const u = updater({
+      env: { INVOCATION_ID: 'x' },
+      quit,
+      isUserTyping: () => typing,
+      deferPollMs: 20,
+    });
+    u.start(true, 'immediate');
+    await u.checkForUpdates();
+    await new Promise((r) => setTimeout(r, 80));
+    expect(quit).not.toHaveBeenCalled();
+    expect(statuses.at(-1)?.status).toBe('downloaded');
+
+    // 用户结束输入后自动推进安装重启
+    typing = false;
+    u.notifyIdleStateChanged();
+    await vi.waitFor(() => expect(quit).toHaveBeenCalledOnce(), { timeout: 5_000 });
+    u.stop();
+  });
 });

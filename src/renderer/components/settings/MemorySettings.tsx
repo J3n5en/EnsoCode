@@ -38,7 +38,8 @@ function formatDeepDreamStatus(progress: MemoryV2DreamProgress | null): string {
     return `正在汇总整理结果（已更新 ${progress.appliedChanges} 处 · 代码核验 ${progress.codeChecks} 次）…`;
   }
   const spaceNum = Math.min(progress.totalSpaces, progress.completedSpaces + 1);
-  const spaceTag = progress.currentSpaceId ? `（${progress.currentSpaceId}）` : '';
+  const spaceName = progress.currentSpaceLabel ?? progress.currentSpaceId;
+  const spaceTag = spaceName ? `（${spaceName}）` : '';
   const stepPart =
     progress.currentStep > 0 ? `第 ${progress.currentStep}/${progress.maxSteps} 步` : '准备核验';
   const actionPart = progress.lastAction ? ` · ${progress.lastAction}` : '';
@@ -74,6 +75,8 @@ export function MemorySettings({
   const setDeepDreamEnabled = useSettingsStore((state) => state.setMemoryDeepDreamEnabled);
   const distillModel = useSettingsStore((state) => state.memoryDistillModel);
   const setDistillModel = useSettingsStore((state) => state.setMemoryDistillModel);
+  const distillReasoning = useSettingsStore((state) => state.memoryDistillReasoning);
+  const setDistillReasoning = useSettingsStore((state) => state.setMemoryDistillReasoning);
   const modelCandidates = useOneShotProviders();
 
   const memoryEnabled = !disabledBuiltinTools.includes('memory');
@@ -215,8 +218,8 @@ export function MemorySettings({
           title={`检测到旧版记忆库（${migration.v1ActiveCount} 条有效记忆 · ${migration.v1SpaceCount} 个空间）`}
           description={
             migration.legacyModelBytes > 0
-              ? `Memory v2 改用本地 Markdown 目录 + FTS5 毫秒检索。迁移在后台执行（可随时关闭设置页），迁移前自动无损备份且不覆盖新版笔记；完成后可在下方一键清理 ${formatBytes(migration.legacyModelBytes)} 旧版离线模型。`
-              : 'Memory v2 改用本地 Markdown 目录 + FTS5 毫秒检索。迁移在后台执行（可随时关闭设置页），迁移前自动无损备份为 memory.v1.backup.db 且不覆盖新版笔记。'
+              ? `Memory v2 改用本地 Markdown 目录 + 本地全文检索。迁移在后台执行（可随时关闭设置页），迁移前自动无损备份且不覆盖新版笔记；完成后可在下方一键清理 ${formatBytes(migration.legacyModelBytes)} 旧版离线模型。`
+              : 'Memory v2 改用本地 Markdown 目录 + 本地全文检索。迁移在后台执行（可随时关闭设置页），迁移前自动无损备份为 memory.v1.backup.db 且不覆盖新版笔记。'
           }
         >
           <div data-enso="memory-v1-migration-banner" className="space-y-2.5 px-4 py-3">
@@ -296,7 +299,7 @@ export function MemorySettings({
         title={t('Memory')}
         description={
           stats
-            ? `共 ${stats.totalDocs} 篇笔记 · ${stats.totalSpaces} 个空间 · 占用 ${formatBytes(stats.diskBytes)}（本地 Markdown + FTS5，零模型下载）`
+            ? `共 ${stats.totalDocs} 篇笔记 · ${stats.totalSpaces} 个空间 · 占用 ${formatBytes(stats.diskBytes)}（本地 Markdown + 全文检索，零模型下载）`
             : '本地 Markdown 分层记忆：会话启动热注入极简索引，按需毫秒检索。'
         }
       >
@@ -390,7 +393,7 @@ export function MemorySettings({
         <SettingsRow
           rowId="memory.distillation-model"
           label="整理模型"
-          description="用于自动睡眠整理、深度整理与旧版智能浓缩迁移；默认自动复用标题/摘要模型。"
+          description="用于自动睡眠整理、深度整理与旧版智能浓缩迁移，可独立设置推理深度；默认自动复用标题/摘要模型。"
         >
           <div className="flex items-center gap-2">
             {distillModel && (
@@ -399,20 +402,36 @@ export function MemorySettings({
               </SettingsButton>
             )}
             {modelCandidates.length > 0 && (
-              <div className="w-[220px] max-w-full">
+              <div className="w-[260px] max-w-full">
                 <ModelPicker
                   providers={modelCandidates}
                   providerId={distillProvider?.id ?? ''}
                   modelId={distillModelEntry?.id ?? ''}
-                  reasoningEnabled={false}
-                  thinkingLevel="medium"
-                  showReasoningControls={false}
+                  reasoningMode={
+                    distillReasoning == null ? 'follow' : distillReasoning === 'off' ? 'off' : 'on'
+                  }
+                  reasoningEnabled={distillReasoning != null && distillReasoning !== 'off'}
+                  thinkingLevel={
+                    distillReasoning && distillReasoning !== 'off' ? distillReasoning : 'medium'
+                  }
+                  showReasoningControls={true}
                   emptyLabel="跟随标题摘要模型"
                   side="bottom"
                   triggerClassName={MODEL_PICKER_FORM_TRIGGER_CLASS}
                   onSelect={(providerId, modelId) => setDistillModel({ providerId, modelId })}
-                  onReasoningChange={() => {}}
-                  onThinkingChange={() => {}}
+                  onReasoningModeChange={(mode, level) =>
+                    setDistillReasoning(mode === 'follow' ? null : mode === 'off' ? 'off' : level)
+                  }
+                  onReasoningChange={(enabled) =>
+                    setDistillReasoning(
+                      enabled
+                        ? distillReasoning && distillReasoning !== 'off'
+                          ? distillReasoning
+                          : 'medium'
+                        : 'off'
+                    )
+                  }
+                  onThinkingChange={(level) => setDistillReasoning(level)}
                 />
               </div>
             )}

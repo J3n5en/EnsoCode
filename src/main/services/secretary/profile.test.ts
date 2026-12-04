@@ -186,6 +186,21 @@ describe('保存档案', () => {
     expect(h.saved?.dailyBriefAt).toBeUndefined();
   });
 
+  it('默认项目位置可写入，null 清掉，相对路径拒绝', async () => {
+    const h = harness();
+    const saved = await h.service.save({ defaultProjectDir: '/tmp/enso-projects' }, null);
+    expect(saved.ok).toBe(true);
+    expect(h.saved?.defaultProjectDir).toBe('/tmp/enso-projects');
+    await h.service.save({ defaultProjectDir: '~/code' }, null);
+    expect(h.saved?.defaultProjectDir).toBe('~/code');
+    await h.service.save({ defaultProjectDir: null }, null);
+    expect(h.saved?.defaultProjectDir).toBeUndefined();
+    expect(h.saved?.name).toBe('秘书');
+    const rejected = await h.service.save({ defaultProjectDir: 'relative' }, null);
+    expect(rejected).toEqual({ ok: false, error: 'invalid defaultProjectDir' });
+    expect(h.saved?.defaultProjectDir).toBeUndefined();
+  });
+
   it('写人设并保留头像图片版本', async () => {
     const h = harness({
       profile: { ...baseProfile(), avatar: { color: '#111111', imageVersion: 3 } },
@@ -310,6 +325,7 @@ describe('保存后的副作用', () => {
     });
     await h.service.releaseSessions();
     expect(h.released).toEqual(['sec-1']);
+    running.delete('sec-2');
     await h.service.onTurnEnded('sec-2');
     expect(h.released).toEqual(['sec-1', 'sec-2']);
   });
@@ -335,6 +351,47 @@ describe('保存后的副作用', () => {
 
     delete h.file.inflight;
     await h.service.onTurnEnded('sec-1');
+    expect(h.released).toEqual(['sec-1']);
+  });
+
+  it('onTurnEnded 时若会话已因用户消息/换代等进入 running 或 worker 判忙，留到下一轮结束再释放', async () => {
+    let busyOnWorker = true;
+    const running = new Set(['sec-1']);
+    const h = harness({
+      conversations: ['sec-1'],
+      status: (conversationId) =>
+        running.has(conversationId) ? { ...idle, state: 'running' } : idle,
+    });
+    h.ports.release = async (conversationId) => {
+      if (busyOnWorker) return { ok: true, released: false };
+      h.released.push(conversationId);
+      return { ok: true, released: true };
+    };
+
+    await h.service.releaseSessions();
+    expect(h.released).toEqual([]);
+
+    // 即使没有 inflight（例如用户刚发消息/换代 flush），status 仍为 running 时不能释放
+    await h.service.onTurnEnded('sec-1');
+    expect(h.released).toEqual([]);
+
+    // Main 侧看到 idle，但 worker 权威判忙（如 prompt 刚提交还没回 running）：推迟释放并保留待释放标记
+    running.delete('sec-1');
+    await h.service.onTurnEnded('sec-1');
+    expect(h.released).toEqual([]);
+
+    // 下一轮真正空闲结束：成功释放
+    busyOnWorker = false;
+    await h.service.onTurnEnded('sec-1');
+    expect(h.released).toEqual(['sec-1']);
+  });
+
+  it('会话停在 error 终态且无挂起交互时允许释放，不会永久卡在待释放集合', async () => {
+    const h = harness({
+      conversations: ['sec-1'],
+      status: () => ({ ...idle, state: 'error' }),
+    });
+    await h.service.releaseSessions();
     expect(h.released).toEqual(['sec-1']);
   });
 
@@ -387,8 +444,12 @@ describe('保存后的副作用', () => {
   it('每日简报时间变化时重算系统定时', async () => {
     const h = harness();
     await h.service.save({ dailyBriefAt: '08:30' }, null);
-    expect(h.schedules.map((schedule) => schedule.id)).toEqual(['system:daily-brief']);
+    expect(h.schedules.map((schedule) => schedule.id)).toEqual([
+      'system:daily-brief',
+      'system:todo-sweep',
+    ]);
     expect(h.schedules[0]?.cron).toBe('30 8 * * *');
+    expect(h.schedules[1]?.cron).toBe('0 8 * * *');
   });
 });
 

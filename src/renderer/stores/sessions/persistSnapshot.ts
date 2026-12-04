@@ -61,6 +61,17 @@ export const RUNTIME_CONVERSATION_KEYS = [
   'lastTurnDigest',
 ] as const;
 
+/**
+ * 照常持久化、但运行中每回合都在变的元数据：只有它们变了时晚些落盘（与下一次实质变化一起写，
+ * 或慢窗口到期、进托盘 / 更新 / 卸载页面时写）。崩溃至多丢最后一个慢窗口里的这几项：
+ * 活跃时刻只影响重启后的排序，计时随新一代归零，用量与占用在会话再 spawn 时由 worker 重发。
+ */
+const VOLATILE_PERSIST_KEYS = ['lastActiveAt', 'activeMs', 'usageTotals', 'occupancy'] as const;
+/** 实质变化（归档、改名、新会话、排队消息……）：空闲后第一笔立即写，之后 1 秒内的变化合并 */
+const STABLE_WRITE_INTERVAL_MS = 1_000;
+/** 只有上面几项变化时的落盘间隔 */
+const VOLATILE_WRITE_INTERVAL_MS = 30_000;
+
 function persistOne(conversation: PersistableConversation): PersistableConversation {
   const kept: PersistableConversation = { ...conversation };
   for (const key of RUNTIME_CONVERSATION_KEYS) Reflect.deleteProperty(kept, key);
@@ -125,6 +136,8 @@ function persistOne(conversation: PersistableConversation): PersistableConversat
 type PersistedEntry = {
   value: PersistableConversation;
   json: string;
+  /** 去掉易变元数据后的序列化，用来判断这次变化是否只动了易变元数据 */
+  stableJson: string;
   /** queuedStart 的对象身份。同一会话对象上删掉它时必须重算，不能把旧值写回去 */
   queuedStamp: unknown;
 };
@@ -136,6 +149,15 @@ let cached: {
   order: string[];
   value: SessionsPersistSlice;
 } | null = null;
+/** 实质内容的版本号：只有易变元数据之外的部分变了才递增 */
+let stableRevision = 0;
+const revisions = new WeakMap<SessionsPersistSlice, number>();
+
+function stableJsonOf(value: PersistableConversation): string {
+  const stable: Record<string, unknown> = { ...value };
+  for (const key of VOLATILE_PERSIST_KEYS) delete stable[key];
+  return JSON.stringify(stable);
+}
 
 function entryOf(conversation: PersistableConversation): PersistedEntry {
   const queuedStamp = conversation.queuedStart;
@@ -143,7 +165,7 @@ function entryOf(conversation: PersistableConversation): PersistedEntry {
   if (entry && entry.queuedStamp !== queuedStamp) entry = undefined;
   if (!entry) {
     const value = persistOne(conversation);
-    entry = { value, json: JSON.stringify(value), queuedStamp };
+    entry = { value, json: JSON.stringify(value), stableJson: stableJsonOf(value), queuedStamp };
     entries.set(conversation, entry);
   }
   return entry;
@@ -156,6 +178,7 @@ export function cachedPartializeSessions(state: SessionsPersistSlice): SessionsP
   const previous = cached;
   const next = new Map<string, PersistedEntry>();
   let changed = !previous;
+  let stableChanged = !previous;
   for (const [id, conversation] of Object.entries(state.conversations)) {
     if (conversation.btwParentId) continue;
     let entry = entryOf(conversation);
@@ -166,6 +189,7 @@ export function cachedPartializeSessions(state: SessionsPersistSlice): SessionsP
       entries.set(conversation, old);
     }
     if (old !== entry) changed = true;
+    if (old?.stableJson !== entry.stableJson) stableChanged = true;
     next.set(id, entry);
   }
   const order = state.order.filter(listed);
@@ -188,6 +212,25 @@ export function cachedPartializeSessions(state: SessionsPersistSlice): SessionsP
     order,
     activeId,
   };
+  const sameShape =
+    previous &&
+    previous.entries.size === next.size &&
+    previous.value.activeId === activeId &&
+    previous.order.length === order.length &&
+    previous.order.every((id, index) => order[index] === id);
+  if (stableChanged || !sameShape) stableRevision++;
+  revisions.set(value, stableRevision);
   cached = { entries: next, order, value };
   return value;
+}
+
+/** 会话表两次写回之间的最小间隔：上次写出之后只动了易变元数据就走慢窗口 */
+export function sessionsWriteIntervalMs(
+  previous: SessionsPersistSlice | undefined,
+  next: SessionsPersistSlice
+): number {
+  const before = previous && revisions.get(previous);
+  return before !== undefined && before === revisions.get(next)
+    ? VOLATILE_WRITE_INTERVAL_MS
+    : STABLE_WRITE_INTERVAL_MS;
 }

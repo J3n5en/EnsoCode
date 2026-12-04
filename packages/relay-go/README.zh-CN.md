@@ -60,7 +60,7 @@ GitHub Release 构建（带版本 ldflags）默认开启：启动时检查最新
 
 ## Docker
 
-公共镜像在 `ghcr.io/j3n5en/enso-relay`（`linux/amd64`、`linux/arm64`），无需登录即可拉取。Release tag 会打上该版本号和 `latest`；手动触发工作流打 `edge` —— 那是尝鲜未发布构建的，别用在生产。
+公共镜像在 `ghcr.io/j3n5en/enso-relay`（`linux/amd64`、`linux/arm64`），无需登录即可拉取。Release tag 会打上该版本号和 `latest`；手动触发工作流打 `edge` —— 那是尝鲜未发布构建的，别用在生产。main 上每次内测构建打 `beta` 和 `X.Y.Z-beta.N`（另有 `vX.Y.Z-beta.N`），与桌面内测版同号，不动 `latest`。
 
 ```bash
 docker run -d --name enso-relay --restart unless-stopped \

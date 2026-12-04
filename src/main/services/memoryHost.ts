@@ -2,7 +2,7 @@
  * 记忆子系统的 Main 侧门面（Memory v2）。
  *
  * v2 彻底移除独立的 enso-memory-service utilityProcess、本地 Embedding 模型、sqlite-vec 与 KG 图谱：
- * 所有操作直接在 Main 进程以本地 Markdown 语义目录 + 轻量可重建 FTS5 索引执行（开库 ~3ms、检索 ~1-4ms）。
+ * 所有操作直接在 Main 进程以本地 Markdown 语义目录 + 内存 BM25F 倒排索引执行。
  * 同时保留原导出签名以兼容 main/index.ts、ipc/agent.ts、ipc/bots.ts 与 secretary/dispatchRecall.ts。
  */
 import path from 'node:path';
@@ -49,6 +49,25 @@ let llmResolver: (() => Promise<Complete | null>) | null = null;
 let autoDreamEnabled = false;
 let deepDreamEnabled = false;
 let projectRootResolver: ((spaceId: string) => string | null) | null = null;
+let idleDreamTimer: ReturnType<typeof setInterval> | null = null;
+
+/** 长会话既不结束也不压缩时，靠定时检查把已到门槛的待整理会话整理掉 */
+export const IDLE_DREAM_CHECK_INTERVAL_MS = 30 * 60_000;
+
+// 用定时器而非系统空闲检测：@platform 的 powerMonitor 只有 resume 事件，server 宿主也没有空闲时间
+function syncIdleDreamTimer(): void {
+  if (autoDreamEnabled && !idleDreamTimer) {
+    idleDreamTimer = setInterval(() => {
+      void getMemoryV2Service()
+        .runIdleDreamTick()
+        .catch((err) => console.warn('[memory-v2] idle dream failed:', err));
+    }, IDLE_DREAM_CHECK_INTERVAL_MS);
+    idleDreamTimer.unref?.();
+  } else if (!autoDreamEnabled && idleDreamTimer) {
+    clearInterval(idleDreamTimer);
+    idleDreamTimer = null;
+  }
+}
 
 export function setMemoryChangeListener(listener: (() => void) | null): void {
   onMemoryChanged = listener;
@@ -176,7 +195,7 @@ export function getMemoryHotSnapshot(
   }
 }
 
-/** 秘书派发注入的记忆检索：毫秒级 FTS5 直返 */
+/** 秘书派发注入的记忆检索：本地 BM25F 检索直返 */
 export async function recallMemoriesForDispatch(opts: {
   query: string;
   spaceIds: string[];
@@ -278,6 +297,10 @@ export async function refreshMemoryEmbedding(_opts?: { reembed?: boolean }): Pro
 export async function releaseMemoryChatSlot(): Promise<void> {}
 
 export function closeMemoryDb(): void {
+  if (idleDreamTimer) {
+    clearInterval(idleDreamTimer);
+    idleDreamTimer = null;
+  }
   serviceInstance?.close();
   serviceInstance = null;
 }
@@ -292,6 +315,13 @@ export async function shutdownMemoryService(): Promise<void> {
 export function notifyMemoryChanged(): void {
   try {
     onMemoryChanged?.();
+  } catch {}
+}
+
+/** 删会话时同步清理 Memory v2 的 session_cursors 与搜索缓存（best-effort，不建空库） */
+export function forgetMemorySession(sessionId: string): void {
+  try {
+    getMemoryV2Service().forgetSession(sessionId);
   } catch {}
 }
 
@@ -315,6 +345,7 @@ export function syncMemoryDistillFromSettings(state: Record<string, unknown>): v
     : false;
   autoDreamEnabled = state.memoryDistillEnabled === true && !disabled;
   deepDreamEnabled = state.memoryDeepDreamEnabled === true && !disabled;
+  syncIdleDreamTimer();
 }
 
 export function syncMemoryKgFromSettings(_state: Record<string, unknown>): void {}
@@ -327,6 +358,7 @@ export function configureMemoryDistill(next: Partial<MemoryDistillConfig>): void
   }
   if (next.enabled !== undefined) {
     autoDreamEnabled = next.enabled;
+    syncIdleDreamTimer();
   }
   if (next.deepEnabled !== undefined) {
     deepDreamEnabled = next.deepEnabled;

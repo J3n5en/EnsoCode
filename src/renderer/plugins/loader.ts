@@ -7,6 +7,7 @@ import {
   type PluginSlotEntry,
   registerPluginSlot,
 } from './registry';
+import { hostUserActivation } from './viewBridge';
 
 export interface PluginRendererDeps {
   importModule(pluginId: string, rel: string): Promise<{ onLoad?: (enso: unknown) => unknown }>;
@@ -44,6 +45,7 @@ export function createRendererDeps(sessionId: () => string | null): PluginRender
         method: 'renderer.call',
         payload: { method, args },
         sessionId: sid,
+        gesture: hostUserActivation(),
       });
       if (!result.ok) throw new Error(result.error);
       return result.value;

@@ -2,7 +2,9 @@
  * 直连协商状态机（纯 reducer，三端共用）。guest 发起并驱动重试，host 只应答；
  * `gen` 每轮递增，不等于当前代的信令/事件一律丢弃，防网络切换后迟到的候选污染新一轮。
  * 例外：访客进程重启从 gen=1 再发 offer，主机即使当前代更高也接受（杀 PWA 后不必空等 15s）。
- * 中继侧断开（peer-online false / ws close）不拆直连：直连生死只看自身与本机网络变化。
+ * 中继侧断开（peer-online false / ws close）不拆已连通的直连：直连生死只看自身与本机网络变化。
+ * 但协商中的一代靠中继传信令，中继断了就中止，等中继回来（peer-online true）立刻重来，不空等 15s。
+ * guest 回前台（resume）：冷却中立刻重连；之后短窗口内的断开视为后台挂起所致，不计失败、不退避。
  */
 
 export type DirectRole = 'guest' | 'host';
@@ -31,10 +33,12 @@ export type DirectEvent =
   | { type: 'ice'; gen: number }
   | { type: 'remote-close'; gen: number }
   | { type: 'dc-open'; gen: number }
-  | { type: 'dc-close'; gen: number }
+  /** resumed：回前台窗口内的断开（iOS 后台掐了 UDP），guest 不退避立刻重连 */
+  | { type: 'dc-close'; gen: number; resumed?: boolean }
   | { type: 'negotiate-timeout'; gen: number }
   | { type: 'cooldown-elapsed' }
   | { type: 'network-change' }
+  | { type: 'resume' }
   | { type: 'peer-gone' }
   | { type: 'prefer-relay' };
 
@@ -121,6 +125,9 @@ function reduceGuest(state: DirectState, event: DirectEvent): DirectStep {
     }
     case 'peer-online': {
       const next = { ...state, peerOnline: event.online };
+      if (!event.online && state.phase === 'negotiating') {
+        return { state: { ...next, phase: 'idle' }, actions: [{ type: 'destroy-peer' }] };
+      }
       return event.online && state.phase === 'idle' ? maybeStart(next, []) : noop(next);
     }
     case 'answer':
@@ -152,6 +159,9 @@ function reduceGuest(state: DirectState, event: DirectEvent): DirectStep {
     }
     case 'dc-close': {
       if (!current(event.gen)) return noop(state);
+      if (state.phase === 'connected' && event.resumed) {
+        return maybeStart({ ...state, attempt: 0 }, teardown(state));
+      }
       const attempt = state.attempt + 1;
       if (state.phase === 'connected') {
         return {
@@ -173,6 +183,10 @@ function reduceGuest(state: DirectState, event: DirectEvent): DirectStep {
     }
     case 'cooldown-elapsed':
       return state.phase === 'cooldown' ? maybeStart(state, []) : noop(state);
+    case 'resume':
+      return state.phase === 'cooldown' || state.phase === 'idle'
+        ? maybeStart({ ...state, attempt: 0 }, [])
+        : noop(state);
     case 'network-change': {
       const prefix: DirectAction[] =
         state.phase === 'negotiating' || state.phase === 'connected'

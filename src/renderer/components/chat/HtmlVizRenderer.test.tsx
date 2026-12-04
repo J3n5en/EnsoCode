@@ -1,7 +1,10 @@
+// @vitest-environment jsdom
 import { parseHTML } from 'linkedom';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+let chromeKind: 'mac' | 'windows' | 'linux' | 'web' | 'mobile' = 'windows';
 
 vi.mock('@/i18n', () => ({
   useI18n: () => ({
@@ -11,14 +14,30 @@ vi.mock('@/i18n', () => ({
 }));
 vi.mock('@/hooks/useColorScheme', () => ({ useColorScheme: () => 'light' }));
 vi.mock('@/hooks/useOverlayGuard', () => ({ useOverlayGuard: () => {} }));
+vi.mock('@/components/app/WindowChrome', () => ({
+  useWindowChromeKind: () => chromeKind,
+}));
+// linkedom 的 CSS 解析器不接受 env()/calc()，这里用可解析的哨兵值证「接线」；
+// 表达式本身由 shared/windowControls.test.ts 钉住
+vi.mock('@shared/windowControls', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@shared/windowControls')>();
+  return { ...actual, nativeCaptionInsetCss: () => '137px' };
+});
 vi.mock('./CodeBlock', () => ({
   CodeBlock: ({ code }: { code: string }) =>
     createElement('pre', { 'data-enso': 'code-block' }, code),
 }));
 vi.mock('./CopyButton', () => ({ CopyButton: () => createElement('span') }));
+vi.mock('@/components/ui/toast', () => ({ addToast: vi.fn() }));
+vi.mock('./mermaidExport', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./mermaidExport')>();
+  return { ...actual, downloadFile: vi.fn() };
+});
 
+import { addToast } from '@/components/ui/toast';
 import { HtmlVizRenderer } from './HtmlVizRenderer';
-import { VIZ_READY_TIMEOUT_MS } from './htmlViz';
+import { VIZ_EXPORT_TIMEOUT_MS, VIZ_READY_TIMEOUT_MS } from './htmlViz';
+import { downloadFile } from './mermaidExport';
 
 /** linkedom 的 iframe 没有 contentWindow，伪造一个以便模拟壳页面 postMessage */
 function fakeFrameWindow(container: HTMLElement): object {
@@ -105,5 +124,189 @@ describe('HtmlVizRenderer 超时降级与恢复', () => {
     act(() => postMessage(frameWindow, { type: 'enso-viz-height', height: 200 }));
     expect(container.querySelector('details')).toBeNull();
     expect(container.querySelector('iframe')?.style.height).toBe('200px');
+  });
+});
+
+/**
+ * 全屏预览的关闭按钮不能落进 Windows 原生窗口按钮的占位：那块矩形由系统绘制、
+ * 收不到 DOM 事件，压在上面等于把「退出预览」变成「关窗口」。
+ */
+describe('HtmlVizRenderer 全屏预览顶栏', () => {
+  let root: Root;
+  let container: HTMLElement;
+
+  beforeEach(() => {
+    const { window } = parseHTML(
+      '<!doctype html><html><head><base href="https://enso.local/"></head><body><div id="root"></div></body></html>'
+    );
+    globalThis.window = window as unknown as Window & typeof globalThis;
+    globalThis.document = window.document as unknown as Document;
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    container = document.getElementById('root')!;
+    root = createRoot(container);
+    act(() => {
+      root.render(createElement(HtmlVizRenderer, { code: '<p>x</p>', streaming: false }));
+    });
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  });
+
+  function openFullscreen(): HTMLElement {
+    const enter = [...container.querySelectorAll('button')].find(
+      (button) => button.getAttribute('title') === 'View fullscreen'
+    );
+    expect(enter).toBeTruthy();
+    act(() => enter?.click());
+    const overlay = container.querySelector('[data-enso-float]');
+    expect(overlay).toBeTruthy();
+    const exit = overlay?.querySelector('button[title="Exit fullscreen"]');
+    expect(exit).toBeTruthy();
+    return exit?.parentElement as HTMLElement;
+  }
+
+  it('Windows：顶栏按原生窗口按钮占位留出右内边距', () => {
+    chromeKind = 'windows';
+    expect(openFullscreen().style.paddingRight).toBe('137px');
+  });
+
+  it('macOS：红绿灯在左上，右侧不预留原生占位', () => {
+    chromeKind = 'mac';
+    expect(openFullscreen().style.paddingRight).toBe('');
+  });
+
+  it('Linux：窗口按钮是自绘的 web 内容，不属于原生占位', () => {
+    chromeKind = 'linux';
+    expect(openFullscreen().style.paddingRight).toBe('');
+  });
+});
+
+describe('HtmlVizRenderer 保存图片', () => {
+  let root: Root;
+  let container: HTMLElement;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    const { window } = parseHTML(
+      '<!doctype html><html><head><base href="https://enso.local/"></head><body><div id="root"></div></body></html>'
+    );
+    globalThis.window = window as unknown as Window & typeof globalThis;
+    globalThis.document = window.document as unknown as Document;
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.mocked(addToast).mockClear();
+    vi.mocked(downloadFile).mockClear();
+    container = document.getElementById('root')!;
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    vi.useRealTimers();
+  });
+
+  /** 渲染 + 建立伪 contentWindow，并把预览推进到「已上报高度」的正常态 */
+  function mount(): { postMessage: ReturnType<typeof vi.fn> } {
+    act(() => {
+      root.render(createElement(HtmlVizRenderer, { code: '<p>x</p>', streaming: false }));
+    });
+    const frameWindow = fakeFrameWindow(container) as { postMessage: ReturnType<typeof vi.fn> };
+    act(() => postMessage(frameWindow, { type: 'enso-viz-height', height: 200 }));
+    return frameWindow;
+  }
+
+  function clickSave() {
+    const button = container.querySelector('button[title="Save image"]');
+    if (!button) throw new Error('找不到保存图片按钮');
+    act(() => {
+      button.dispatchEvent(new document.defaultView!.Event('click', { bubbles: true }));
+    });
+  }
+
+  const flush = async () => {
+    await act(async () => {
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    });
+  };
+
+  it('点保存向内层要图，收到 PNG 回包后按块序号+时间下载', async () => {
+    const frameWindow = mount();
+    clickSave();
+    const request = frameWindow.postMessage.mock.calls
+      .map((call) => call[0] as { type?: string; id?: number })
+      .find((message) => message.type === 'enso-viz-save-image');
+    expect(request).toBeDefined();
+    expect(typeof request?.id).toBe('number');
+
+    act(() =>
+      postMessage(frameWindow, {
+        type: 'enso-viz-image',
+        id: request?.id,
+        kind: 'png',
+        dataUrl: 'data:image/png;base64,AAAA',
+        width: 800,
+        height: 400,
+      })
+    );
+    await flush();
+
+    expect(downloadFile).toHaveBeenCalledTimes(1);
+    const [data, fileName] = vi.mocked(downloadFile).mock.calls[0];
+    expect(data).toBe('data:image/png;base64,AAAA');
+    expect(fileName).toMatch(/^html-viz-01-\d{8}-\d{6}\.png$/);
+    expect(addToast).not.toHaveBeenCalled();
+  });
+
+  it('内层报失败时给出可见提示，不静默', async () => {
+    const frameWindow = mount();
+    clickSave();
+    const id = frameWindow.postMessage.mock.calls
+      .map((call) => call[0] as { type?: string; id?: number })
+      .find((message) => message.type === 'enso-viz-save-image')?.id;
+    act(() =>
+      postMessage(frameWindow, { type: 'enso-viz-image', id, kind: 'failed', reason: 'hidden' })
+    );
+    await flush();
+
+    expect(downloadFile).not.toHaveBeenCalled();
+    expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+  });
+
+  it('降级成 SVG 时下载 .svg 并给警告提示', async () => {
+    const frameWindow = mount();
+    clickSave();
+    const id = frameWindow.postMessage.mock.calls
+      .map((call) => call[0] as { type?: string; id?: number })
+      .find((message) => message.type === 'enso-viz-save-image')?.id;
+    act(() =>
+      postMessage(frameWindow, {
+        type: 'enso-viz-image',
+        id,
+        kind: 'svg',
+        svg: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+        reason: 'blank',
+      })
+    );
+    await flush();
+
+    const [, fileName] = vi.mocked(downloadFile).mock.calls[0];
+    expect(fileName).toMatch(/^html-viz-01-\d{8}-\d{6}\.svg$/);
+    expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'warning' }));
+  });
+
+  it('内层一直不回包：超时后提示失败，按钮不会卡在转圈', async () => {
+    mount();
+    clickSave();
+    act(() => {
+      vi.advanceTimersByTime(VIZ_EXPORT_TIMEOUT_MS + 100);
+    });
+    await flush();
+
+    expect(downloadFile).not.toHaveBeenCalled();
+    expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+    expect(container.querySelector('button[title="Save image"]')?.hasAttribute('disabled')).toBe(
+      false
+    );
   });
 });

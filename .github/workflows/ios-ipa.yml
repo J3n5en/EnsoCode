@@ -1,8 +1,8 @@
 name: iOS IPA
 
 # 构建未签名的 iOS ipa 并传成 artifact：不导入证书/描述文件、不上传 TestFlight，装机前需自行重签。
-# 不是 PR 必需检查；PR 只在动到 iOS 壳及其前端时跑，main 上还覆盖被打进 WebApp 的桌面渲染层源码。
-# Beta 经 workflow_call 复用本工作流并传 version，产物改传成 release-ios artifact 并进内测 Release。
+# main 上的 ipa 只由 Beta 经 workflow_call 产出（传 version，改传成 release-ios artifact 并进内测 Release）。
+# 单独运行只剩两种：PR 动到 iOS 相关路径时构建检查（不是必需检查），以及需要时手动触发。
 on:
   workflow_call:
     inputs:
@@ -10,16 +10,6 @@ on:
         description: 调用方 Release 的版本号（如 X.Y.Z-beta.N）；非空时 ipa 文件名带上它，并传成 release-ios artifact 供调用方组装 Release
         type: string
         default: ''
-  push:
-    branches: [main]
-    paths:
-      - packages/ios-app/**
-      - packages/phone/**
-      - packages/pair/**
-      - src/renderer/**
-      - src/shared/**
-      - pnpm-lock.yaml
-      - .github/workflows/ios-ipa.yml
   pull_request:
     paths:
       - packages/ios-app/**
@@ -29,7 +19,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # 被调用时 github.workflow 是调用方的名字：Beta 里的这一轮和同一推送触发的独立 iOS IPA 不会互相取消
+  # 被调用时 github.workflow 是调用方的名字：Beta 里的这一轮和手动触发的独立 iOS IPA 不会互相取消
   group: ${{ github.workflow }}-ios-ipa-${{ github.ref }}
   cancel-in-progress: true
 
@@ -58,7 +48,7 @@ jobs:
 
       - name: Install XcodeGen
         run: |
-          curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip" -o "$RUNNER_TEMP/xcodegen.zip"
+          curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip" -o "$RUNNER_TEMP/xcodegen.zip"
           unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
 

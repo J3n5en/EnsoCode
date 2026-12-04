@@ -19,6 +19,7 @@ export interface RunningOrigins {
 function originOf(card: SecretaryCard): string | undefined {
   if (card.kind === 'session') return card.secretaryConversationId;
   if (card.kind === 'pending') return card.pending.secretaryConversationId;
+  if (card.kind === 'todo') return undefined;
   return card.proposal.secretaryConversationId;
 }
 
@@ -65,6 +66,7 @@ export function runningBySecretary(
 function cardKey(card: SecretaryCard): string {
   if (card.kind === 'session') return `s:${card.conversationId}`;
   if (card.kind === 'pending') return `p:${card.pending.id}`;
+  if (card.kind === 'todo') return `t:${card.todo.id}`;
   return `x:${card.proposal.id}`;
 }
 

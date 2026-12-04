@@ -14,6 +14,9 @@ import type { PersistStorage, StorageValue } from 'zustand/middleware';
  */
 const hydratedNames = new Set<string>();
 const inflight = new Set<Promise<void>>();
+/** 节流中的写入：立即发出积压值（进托盘、更新、卸载页面前） */
+const flushers = new Set<() => void>();
+let unloadFlushInstalled = false;
 
 /** 本渲染进程接受的落盘更新次数（含合并中的更新），用于检测跨窗口重读期间的本地变更。 */
 let writeGeneration = 0;
@@ -25,9 +28,17 @@ function trackWrite(done: Promise<void>): Promise<void> {
   return done;
 }
 
-/** 等所有在途 persist 写完，供进托盘前落盘。 */
+/** 立即发出节流中的写入并等所有在途 persist 写完，供进托盘、更新、退出前落盘。 */
 export async function flushElectronPersist(): Promise<void> {
+  for (const flush of flushers) flush();
   await Promise.all([...inflight]);
+}
+
+/** 刷新 / 关窗卸载页面时把节流中的积压写出去：IPC 在 pagehide 里同步发出，Main 照常收到 */
+function installUnloadFlush(): void {
+  if (unloadFlushInstalled || typeof window.addEventListener !== 'function') return;
+  unloadFlushInstalled = true;
+  window.addEventListener('pagehide', () => void flushElectronPersist());
 }
 
 /** persist 已把磁盘状态 merge 进内存，之后的落盘可放行。读失败（error 有值）不得调用。 */
@@ -65,19 +76,37 @@ export interface PersistStorageOptions<State> {
   read?: (name: string) => Promise<StorageValue<State> | null>;
   /** 写回时附带的确认号；缺省不传，其他 store 的 IPC 形状不变 */
   ackSeq?: () => number;
+  /**
+   * 距上一次发出至少隔多久再发这份 state；previous 是上一次发出的 state。
+   * 缺省不节流（只合并在途期间的更新）。删除、flushElectronPersist、读取都不等。
+   */
+  minIntervalMs?: (previous: State | undefined, next: State) => number;
 }
 
 /**
  * 流式会话使用对象级入口，在序列化和跨进程复制之前合并更新。
  * 同键只保留一个在途写入与一个最新待写值；整个批次共享完成 Promise。
+ * 给了 minIntervalMs 时，待写值在节流窗口内继续合并，到期才发出。
  */
 export function createElectronPersistStorage<State>(
   options: PersistStorageOptions<State> = {}
 ): PersistStorage<State> {
   type Write = { value: StorageValue<State> | undefined; ackSeq: number | undefined };
-  type Queue = { pending?: Write; done: Promise<void> };
+  type Queue = { pending?: Write; done: Promise<void>; flush: boolean; wake?: () => void };
   const queues = new Map<string, Queue>();
   const lastWrite = new Map<string, { state: State | undefined; ackSeq: number | undefined }>();
+  const lastSent = new Map<string, { at: number; state: State | undefined }>();
+
+  function dueAt(name: string, queue: Queue, write: Write): number {
+    const sent = lastSent.get(name);
+    if (queue.flush || !options.minIntervalMs || !sent || !write.value) return 0;
+    return sent.at + options.minIntervalMs(sent.state, write.value.state);
+  }
+
+  function flushQueue(queue: Queue): void {
+    queue.flush = true;
+    queue.wake?.();
+  }
 
   function enqueue(name: string, value: StorageValue<State> | undefined): Promise<void> | void {
     if (!hydratedNames.has(name)) return;
@@ -92,6 +121,8 @@ export function createElectronPersistStorage<State>(
     const existing = queues.get(name);
     if (existing) {
       existing.pending = { value, ackSeq };
+      // 睡着的节流按最新值重算到期时刻（有实质变化会提前）
+      existing.wake?.();
       return existing.done;
     }
 
@@ -99,20 +130,37 @@ export function createElectronPersistStorage<State>(
     let fail!: (error: unknown) => void;
     const queue: Queue = {
       pending: { value, ackSeq },
+      flush: false,
       done: new Promise<void>((resolve, reject) => {
         finish = resolve;
         fail = reject;
       }),
     };
     queues.set(name, queue);
+    const flush = () => flushQueue(queue);
+    flushers.add(flush);
+    if (options.minIntervalMs) installUnloadFlush();
     // persist 通常不等待写入；报告失败并标记已处理，同时保留调用方可等待的拒绝结果。
     void queue.done.catch((error: unknown) => console.error('会话持久化失败', name, error));
     void trackWrite(queue.done.catch(() => undefined));
     async function drain(): Promise<void> {
       let failure: { error: unknown } | undefined;
       while (queue.pending) {
+        const wait = dueAt(name, queue, queue.pending) - Date.now();
+        if (wait > 0) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, wait);
+            queue.wake = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+          });
+          queue.wake = undefined;
+          continue;
+        }
         const next = queue.pending;
         queue.pending = undefined;
+        lastSent.set(name, { at: Date.now(), state: next.value?.state });
         try {
           const written =
             next.ackSeq === undefined
@@ -128,6 +176,7 @@ export function createElectronPersistStorage<State>(
         }
       }
       queues.delete(name);
+      flushers.delete(flush);
       if (failure) fail(failure.error);
       else finish();
     }
@@ -137,7 +186,11 @@ export function createElectronPersistStorage<State>(
 
   return {
     async getItem(name) {
-      await queues.get(name)?.done;
+      const queue = queues.get(name);
+      if (queue) {
+        flushQueue(queue);
+        await queue.done;
+      }
       if (options.read) return options.read(name);
       const data = await window.electronAPI.settings.read();
       return data && typeof data === 'object' && name in data

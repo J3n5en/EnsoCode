@@ -39,7 +39,6 @@ import type {
 } from '@shared/types/agent';
 import { DUPLICATE_QUEUED_DELIVERY, STALE_SESSION_ERROR } from '@shared/types/agent';
 import type { AgentDispatchResult, AgentDispatchTask } from '@shared/types/mentions';
-import type { PairCreatedSession } from '@shared/types/pair';
 import type {
   SessionWorktree,
   WorkspaceBranchSwitchResult,
@@ -57,8 +56,9 @@ import {
   cleanTitleSummarySource,
   extractRepresentativeTitle,
 } from '@/components/chat/mentionComposer';
-import { useSessionRemindersStore } from '@/stores/sessionReminders';
+import { cancelSessionReminder, useSessionRemindersStore } from '@/stores/sessionReminders';
 import { useSubagentRunsStore } from '@/stores/subagentRuns';
+import { useTurnCollapseStore } from '@/stores/turnCollapse';
 import { useWorkflowRunsStore } from '@/stores/workflowRuns';
 
 /** 会话目标(pi-goal 式):active 时每次轮次收束自动续跑一次,直到终止信号或安全限制 */
@@ -109,6 +109,7 @@ import {
   forkDepth,
   MAX_FORK_DEPTH,
   resolveRewindTarget,
+  rewindDraftText,
   rewindKeepCount,
   rewindWorkerPhase,
   shouldSendRewindCommand,
@@ -132,7 +133,11 @@ import {
   viewedConversationId,
 } from './messageCache';
 import { migrateSessions, SESSIONS_VERSION } from './migrate';
-import { cachedPartializeSessions, type SessionsPersistSlice } from './persistSnapshot';
+import {
+  cachedPartializeSessions,
+  type SessionsPersistSlice,
+  sessionsWriteIntervalMs,
+} from './persistSnapshot';
 import {
   activeConversationIds,
   SIDEBAR_TICK_MS,
@@ -171,7 +176,7 @@ import {
   resyncConversationsState,
 } from './remotePatch';
 import { isSecretaryOwned } from './secretaryOwned';
-import { isPairViewed, nextUnread } from './unread';
+import { nextUnread } from './unread';
 import {
   DIRTY_MAIN_TREE,
   workspaceBranchChangedNote,
@@ -270,6 +275,15 @@ function dropCoworkerTab(
     };
   }
   forgetUnknownSessionClocks(conversations);
+}
+
+/** 投影里已经没有这个会话才清折叠分桶。set 回调里可能提前 return，所以放在 set 之后。 */
+function forgetCollapsedIfGone(
+  conversations: Record<string, unknown>,
+  conversationId: string
+): void {
+  if (conversationId in conversations) return;
+  useTurnCollapseStore.getState().forgetConversation(conversationId);
 }
 
 /**
@@ -542,8 +556,6 @@ interface SessionsState {
   retrySessionSync(id: string): void;
   /** 重启根会话：释放 worker 侧会话后按当前设置从 jsonl 重新 spawn。运行中拒绝；成功返 null */
   restartConversation(id: string): Promise<string | null>;
-  /** 登记一条手机端新建的会话（worker 侧已 spawn，这里只补桌面投影） */
-  adoptPairSession(session: PairCreatedSession): void;
   /** 登记一条从外部应用导入的对话（选中后自动 resume 回放） */
   addImportedConversation(
     projectId: string,
@@ -620,6 +632,8 @@ interface SessionsState {
   pauseGoal(conversationId: string): void;
   resumeGoal(conversationId: string): void;
   clearGoal(conversationId: string): void;
+  /** 用户取消会话的单条或全部提醒；Goal 正在等的提醒被撤光时把 Goal 置为暂停 */
+  cancelReminders(conversationId: string, reminderId?: string): void;
   /** 各 provider 上游健康快照（仅包含降级或探测中的 provider） */
   upstreamHealth: ProviderHealthSnapshot[];
   /** 立即重试等待上游恢复的会话或子代理 */
@@ -1340,6 +1354,7 @@ export const useSessionsStore = create<SessionsState>()(
       });
       window.electronAPI.agent.onRemindersChanged?.((push) => {
         useSessionRemindersStore.getState().replace(push.sessionId, push.reminders);
+        if (push.reminders.length === 0) awaitingReminder.delete(push.sessionId);
       });
       void window.electronAPI.agent
         .listReminders?.()
@@ -1702,16 +1717,15 @@ export const useSessionsStore = create<SessionsState>()(
                   ended: true,
                   historyOnly: true,
                 };
-                setTimeout(
-                  () =>
-                    set((current) => {
-                      if (!current.conversations[coworker.id]?.ended) return current;
-                      const next = { ...current.conversations };
-                      dropCoworkerTab(next, id, coworker.id);
-                      return { conversations: next };
-                    }),
-                  TASK_TAB_LINGER_MS
-                );
+                setTimeout(() => {
+                  set((current) => {
+                    if (!current.conversations[coworker.id]?.ended) return current;
+                    const next = { ...current.conversations };
+                    dropCoworkerTab(next, id, coworker.id);
+                    return { conversations: next };
+                  });
+                  forgetCollapsedIfGone(get().conversations, coworker.id);
+                }, TASK_TAB_LINGER_MS);
                 return { conversations };
               }
               dropCoworkerTab(conversations, id, coworker.id);
@@ -1769,6 +1783,9 @@ export const useSessionsStore = create<SessionsState>()(
             }
             return { conversations };
           });
+          if (event.coworker.status === 'dismissed') {
+            forgetCollapsedIfGone(get().conversations, event.coworker.id);
+          }
           return;
         }
 
@@ -1917,7 +1934,7 @@ export const useSessionsStore = create<SessionsState>()(
               ...(event.filesRestored !== undefined ? { restoringFiles: undefined } : {}),
               ...(hasDraft && !edited
                 ? {
-                    draftText: event.editorText,
+                    draftText: event.editorText && rewindDraftText(event.editorText),
                     draftImages: event.editorImages?.length ? event.editorImages : undefined,
                     draftAppend: undefined,
                   }
@@ -2057,7 +2074,7 @@ export const useSessionsStore = create<SessionsState>()(
               prevStatus: conversation.status,
               nextStatus: (next as Conversation).status,
               prevUnread: conversation.unread,
-              viewed: state.activeId === id || isPairViewed(id),
+              viewed: state.activeId === id,
               secretaryOwned: isSecretaryOwned(conversation),
               silent: event.type === 'status' && event.silent === true,
             }),
@@ -2899,7 +2916,11 @@ export const useSessionsStore = create<SessionsState>()(
             ]);
             const entries = records
               .filter((record) => targets[record.conversationId])
-              .map((record) => ({ record, status: statuses[record.conversationId] }));
+              .map((record) => {
+                const status = statuses[record.conversationId];
+                // 宿主没查清（git 超时等）：按未知处理，保留上次已知状态与 worktreeMissing
+                return { record, status: status?.error ? undefined : status };
+              });
             set((state) => {
               const conversations = { ...state.conversations };
               const worktreeStatuses = { ...state.worktreeStatuses };
@@ -3082,40 +3103,6 @@ export const useSessionsStore = create<SessionsState>()(
           registerConversationRow(id);
           await activateConversationAuthority(id);
           return id;
-        },
-
-        adoptPairSession(session) {
-          // 幂等：手机重连可能重发，已登记就别覆盖本地状态
-          if (get().conversations[session.sessionId]) return;
-          const conversation: Conversation = {
-            ...emptyProjection,
-            id: session.sessionId,
-            projectId: session.projectId,
-            // 标题留空，首条用户消息到达时再补（手机建会话时还没有内容）
-            title: '',
-            // worker 侧已经起来了，这里直接标记为已启动，否则发消息会重复 spawn
-            started: true,
-            spawning: false,
-            createdAt: Date.now(),
-            reasoningEnabled: session.reasoningEnabled,
-            thinkingLevel: (session.thinkingLevel as Conversation['thinkingLevel']) ?? 'medium',
-            lastProviderId: session.providerId,
-            lastModelId: session.modelId,
-            ...(session.presetId ? { presetId: session.presetId } : {}),
-            ...(session.approvalMode
-              ? { approvalMode: session.approvalMode as Conversation['approvalMode'] }
-              : {}),
-            ...(session.autoRejectApprovals ? { autoRejectApprovals: true } : {}),
-          };
-          set((state) => ({
-            conversations: { ...state.conversations, [session.sessionId]: conversation },
-            order: [session.sessionId, ...state.order],
-          }));
-          // 手机 spawn 自带 sessionId，桌面 newConversation 才会走 Main 发号。
-          // 不登记的话点开会话会被当成 history-only。
-          void adoptMissingRootAuthority(session.sessionId, session.projectId).then((adopted) => {
-            if (adopted) registerConversationRow(session.sessionId);
-          });
         },
 
         markConversationRead(id) {
@@ -3390,6 +3377,11 @@ export const useSessionsStore = create<SessionsState>()(
           composerDrafts.delete(id);
           for (const coworkerId of conversation.coworkerIds ?? [])
             composerDrafts.delete(coworkerId);
+          // 轮次折叠态按会话存：会话删掉就一起清，别在 localStorage 里留孤儿记录
+          useTurnCollapseStore.getState().forgetConversation(id);
+          for (const coworkerId of conversation.coworkerIds ?? []) {
+            useTurnCollapseStore.getState().forgetConversation(coworkerId);
+          }
           set((state) => {
             const conversations = { ...state.conversations };
             for (const coworkerId of conversation.coworkerIds ?? []) {
@@ -3573,6 +3565,7 @@ export const useSessionsStore = create<SessionsState>()(
             delete conversations[id];
             return { conversations };
           });
+          forgetCollapsedIfGone(get().conversations, id);
         },
 
         async send(text, target, images, conversationId) {
@@ -3945,6 +3938,7 @@ export const useSessionsStore = create<SessionsState>()(
                 const next = applyHistoryPage(current, {
                   baseIndex: result.baseIndex,
                   messages: result.messages,
+                  ...(result.customEntries?.length ? { customEntries: result.customEntries } : {}),
                 });
                 return next === current ? state : patch(state, id, next);
               });
@@ -4374,12 +4368,28 @@ export const useSessionsStore = create<SessionsState>()(
         clearGoal(conversationId) {
           const conversation = get().conversations[conversationId];
           if (!conversation) return;
+          void window.electronAPI.agent.cancelReminders?.(conversationId);
+          useSessionRemindersStore.getState().replace(conversationId, []);
           if (conversation.driver === 'main') {
             mainGoalAction(conversationId, 'clear');
             return;
           }
           void window.electronAPI.agent.cancelUpstreamWait?.(conversationId);
           set((state) => patch(state, conversationId, { goal: undefined }));
+        },
+
+        cancelReminders(conversationId, reminderId) {
+          const left = reminderId
+            ? (useSessionRemindersStore.getState().byConversation[conversationId] ?? []).filter(
+                (item) => item.id !== reminderId
+              )
+            : [];
+          void cancelSessionReminder(conversationId, reminderId);
+          // 没人再叫醒它：照旧显示 working 却一直空闲，如实暂停，用户点继续再跑
+          if (left.length > 0 || !awaitingReminder.delete(conversationId)) return;
+          if (get().conversations[conversationId]?.goal?.status === 'active') {
+            get().pauseGoal(conversationId);
+          }
         },
 
         async retryUpstreamNow(waiterId) {
@@ -4429,6 +4439,7 @@ export const useSessionsStore = create<SessionsState>()(
             forgetUnknownSessionClocks(conversations);
             return { conversations };
           });
+          forgetCollapsedIfGone(get().conversations, coworkerId);
         },
 
         removeQueuedMessage(conversationId, messageId) {
@@ -4827,6 +4838,8 @@ export const useSessionsStore = create<SessionsState>()(
           return (value as StorageValue<SessionsPersistSlice> | undefined) ?? null;
         },
         ackSeq: conversationsAppliedSeq,
+        // 运行中每回合都在变的活跃时刻 / 计时 / 用量不再触发 2MB+ 整表写回，实质变化 1 秒内写出
+        minIntervalMs: sessionsWriteIntervalMs,
       }),
       // 只存元数据：messages 由 worker snapshot 补回（刷新场景）；app 重启后拿不回则标结束
       partialize: (state) => cachedPartializeSessions(state),
@@ -4973,6 +4986,7 @@ async function hydrateParentHistoryTail(conversationId: string): Promise<void> {
         [conversationId]: {
           ...latest,
           messages: optimistic.length > 0 ? [...result.messages, ...optimistic] : result.messages,
+          customEntries: result.customEntries ?? [],
           historyBaseIndex: result.baseIndex > 0 ? result.baseIndex : undefined,
           ...(result.priorGenerations ? { priorGenerations: result.priorGenerations } : {}),
           ...(result.messages.length === 0 && hasPrior ? { historyLoadAttempted: true } : {}),

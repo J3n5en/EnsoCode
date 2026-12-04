@@ -255,6 +255,48 @@ export function SecretaryProfileForm({
           />
         </>
       )}
+      {!compact && (
+        <Field
+          label="Default project location"
+          hint="Where new projects are created when a directory is not specified."
+        >
+          <div className="flex max-w-md flex-wrap items-center gap-2">
+            <Input
+              data-enso="secretary-form-project-dir"
+              value={draft.defaultProjectDir ?? ''}
+              onChange={(event) =>
+                patch({ defaultProjectDir: event.target.value ? event.target.value : null })
+              }
+              className="min-w-0 flex-1"
+            />
+            {typeof window.electronAPI?.dialog?.selectDirectory === 'function' && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-enso="secretary-form-project-dir-pick"
+                onClick={() => {
+                  void window.electronAPI.dialog.selectDirectory().then((dir) => {
+                    if (dir) patch({ defaultProjectDir: dir });
+                  });
+                }}
+              >
+                {t('Choose…')}
+              </Button>
+            )}
+            {draft.defaultProjectDir ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => patch({ defaultProjectDir: null })}
+              >
+                {t('Clear')}
+              </Button>
+            ) : null}
+          </div>
+        </Field>
+      )}
 
       {error ? <p className="text-xs text-destructive">{error}</p> : null}
 

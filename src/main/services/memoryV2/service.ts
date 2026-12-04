@@ -11,6 +11,9 @@ import type {
 } from '@shared/memory/dto';
 import type { MemoryRecallHit } from '@shared/memory/recall';
 import {
+  extractMarkdownHeadings,
+  MEMORY_V2_CATEGORIES,
+  type MemoryV2Category,
   type MemoryV2CleanupModelsResult,
   type MemoryV2DiffRecord,
   type MemoryV2Doc,
@@ -23,7 +26,6 @@ import {
   type MemoryV2SpaceSummary,
   type MemoryV2Stats,
   normalizeMemoryRelPath,
-  type SessionSearchHit,
   slugifyTopic,
 } from '@shared/memory/v2';
 import type { MemoryOp } from '@shared/types/agent';
@@ -34,16 +36,22 @@ import {
   type MemorySpaceContext,
   resolveSpaceIds,
 } from '../memory/space';
-import { GLOBAL_SPACE, projectSpaceId } from '../memory/types';
+import { GLOBAL_SPACE, parseSpaceId, projectSpaceId } from '../memory/types';
 import { runAgenticDreamCycle } from './agenticDream';
 import { markSessionPendingDream, runDreamCycle } from './dream';
 import { cleanupLegacyV1Models, getV1MigrationStatus, migrateV1ToV2 } from './migrateV1';
-import { searchSessionTranscripts } from './sessionSearch';
+import {
+  evictSessionSearchCacheFile,
+  listSessionTranscripts,
+  readSessionTranscriptWindow,
+  searchSessionTranscripts,
+  sessionFilesInSpaces,
+} from './sessionSearch';
 import { MemoryV2Store, splitDocId } from './store';
 
 /**
  * Memory v2 主进程单实例服务（完全运行于 Main 进程，无需独立 utilityProcess）。
- * - 开库 ~3ms、热前缀 ~1ms、FTS5 检索 ~1-4ms；
+ * - 检索走进程内 BM25F 倒排索引（FTS5 只用于 session_search 的 L2 会话原文）；
  * - 同时服务：Agent 4 工具、会话启动 Frozen Snapshot、秘书派发召回、两阶段 Dreaming、v1 迁移、
  *   以及新版双栏记忆本 + 既有 Bot/秘书面板。
  */
@@ -53,6 +61,112 @@ const AUTO_DREAM_INTERVAL_MS = 12 * 3_600_000;
 /** 深度 Agentic Dream 独立长周期：默认满 10 个待整理会话或距上次深度整理满 24 小时才自动触发 */
 export const AUTO_DEEP_DREAM_THRESHOLD = 10;
 export const AUTO_DEEP_DREAM_INTERVAL_MS = 24 * 3_600_000;
+/** 空闲定时器每个本地自然日最多自行发起的整理次数（会话结束等事件触发的不计入） */
+export const IDLE_DREAM_DAILY_CAP = 3;
+const IDLE_DREAM_RUNS_META_KEY = 'idle_dream_runs';
+/** 整理失败后自动触发的冷却：30 分钟起逐次翻倍，封顶 6 小时；成功即清零，手动整理不受限 */
+const AUTO_DREAM_FAILURE_COOLDOWN_MS = 30 * 60_000;
+const AUTO_DREAM_FAILURE_COOLDOWN_MAX_MS = 6 * 3_600_000;
+/** `memory_read` 工具单次返回正文的安全上限（防止 2 万字历史汇总文件直接撑爆会话上下文） */
+export const MEMORY_READ_MAX_CHARS = 6_000;
+/** 单次 `memory_search` / 秘书派发召回自动记录命中的 Top-N 篇数 */
+const SEARCH_USAGE_RECORD_TOP_K = 3;
+
+export interface DreamRunInput {
+  pendingCount: number;
+  oldestPendingAt: number | null;
+  lastFastAt: number | null;
+  lastDeepAt: number | null;
+  deepEnabled: boolean;
+  /** 失败冷却截止时刻；失败不推进 last_dream_at，没有它每个信号都会重试 */
+  cooldownUntil: number;
+  now: number;
+}
+
+export type DreamRunDecision = { kind: 'none' } | { kind: 'fast' } | { kind: 'deep' };
+
+function dueSince(refMs: number | null, now: number, intervalMs: number): boolean {
+  return refMs !== null && Number.isFinite(refMs) && now - refMs >= intervalMs;
+}
+
+/** 快速整理：≥3 个待整理会话或距上次整理 ≥12h；深度整理（开启时）：≥10 个或距上次深度整理 ≥24h */
+export function decideDreamRun(input: DreamRunInput): DreamRunDecision {
+  if (input.pendingCount < 1 || input.now < input.cooldownUntil) return { kind: 'none' };
+  const deepDue =
+    input.deepEnabled &&
+    (input.pendingCount >= AUTO_DEEP_DREAM_THRESHOLD ||
+      dueSince(input.lastDeepAt ?? input.oldestPendingAt, input.now, AUTO_DEEP_DREAM_INTERVAL_MS));
+  if (deepDue) return { kind: 'deep' };
+  const fastDue =
+    input.pendingCount >= AUTO_DREAM_THRESHOLD ||
+    dueSince(input.lastFastAt ?? input.oldestPendingAt, input.now, AUTO_DREAM_INTERVAL_MS);
+  return fastDue ? { kind: 'fast' } : { kind: 'none' };
+}
+
+function parseMetaTime(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function localDayKey(nowMs: number): string {
+  const d = new Date(nowMs);
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
+function readIdleDreamRuns(raw: string | null): { day: string; count: number } {
+  try {
+    const v = asRecord(raw ? JSON.parse(raw) : null);
+    if (typeof v.day === 'string' && typeof v.count === 'number') {
+      return { day: v.day, count: v.count };
+    }
+  } catch {}
+  return { day: '', count: 0 };
+}
+
+export interface BoundedMemoryReadContent {
+  content: string;
+  truncated: boolean;
+  totalChars: number;
+  headings?: string[];
+}
+
+/**
+ * 对 Agent `memory_read` 返回的正文做有界截断保护：
+ * - 普通文档（<= maxChars）原样直出，零额外开销；
+ * - 超长历史汇总（如 20k+ 字的 v1-decisions.md）优先在换行处截断、绝不切开代理对，
+ *   章节大纲只放在 `headings` 字段，正文只追加定长提示，保证 content 不超过上限。
+ */
+export function formatBoundedMemoryReadContent(
+  body: string,
+  maxChars = MEMORY_READ_MAX_CHARS
+): BoundedMemoryReadContent {
+  const totalChars = body.length;
+  if (totalChars <= maxChars) {
+    return { content: body, truncated: false, totalChars };
+  }
+
+  const headings = extractMarkdownHeadings(body);
+  const notice =
+    `\n\n...[truncated: showing first section of ${totalChars} chars to protect context window. ` +
+    (headings.length > 0 ? 'See `headings` for the section outline. ' : '') +
+    `Use memory_search with specific keywords to fetch targeted sections.]`;
+
+  const sliceBudget = Math.max(0, maxChars - notice.length);
+  let cut = body.lastIndexOf('\n', sliceBudget);
+  if (cut < Math.floor(sliceBudget * 0.7)) {
+    cut = sliceBudget;
+    const prev = body.charCodeAt(cut - 1);
+    if (prev >= 0xd800 && prev <= 0xdbff) cut -= 1;
+  }
+
+  return {
+    content: `${body.slice(0, cut).trimEnd()}${notice}`,
+    truncated: true,
+    totalChars,
+    ...(headings.length > 0 ? { headings } : {}),
+  };
+}
 
 export interface MemoryV2ServiceDeps {
   memoryRoot: () => string;
@@ -84,6 +198,31 @@ function resolveScope(scope: MemorySpaceContext | string | null): MemorySpaceCon
     return { projectId: scope };
   }
   return scope;
+}
+
+function searchHitReadScope(
+  spaceId: string,
+  ctx: MemorySpaceContext
+): { space?: 'global' | 'project' | 'bot' | 'chat'; projectId?: string } {
+  if (spaceId === GLOBAL_SPACE) return { space: 'global' };
+  if (ctx.projectId && spaceId === projectSpaceId(ctx.projectId)) return { space: 'project' };
+  const parsed = parseSpaceId(spaceId);
+  if (parsed?.kind === 'bot' && ctx.botId === parsed.id) return { space: 'bot' };
+  if (parsed?.kind === 'chat' && ctx.chatId === parsed.id) return { space: 'chat' };
+  if (parsed?.kind === 'project') return { projectId: parsed.id };
+  return {};
+}
+
+function profileBodyIncluded(text: string, label: string, spaceId: string): boolean {
+  const header = `### ${label} (${spaceId}) — Profile`;
+  const index = text.indexOf(header);
+  if (index < 0) return false;
+  const nextLine =
+    text
+      .slice(index + header.length)
+      .replace(/^\n/, '')
+      .split('\n', 1)[0] ?? '';
+  return nextLine.trim().length > 0 && !nextLine.startsWith('### ');
 }
 
 function resolveTargetSpace(
@@ -132,7 +271,7 @@ function docToLegacyListItem(doc: MemoryV2Doc, spaceLabel: string): MemoryListIt
     lifecycleState: 'active',
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
-    appearances: doc.usageCount,
+    appearances: doc.appearances ?? doc.usageCount,
     hitCount: doc.usageCount,
     lastHitAt: doc.lastUsedAt,
     archiveCandidateAt: null,
@@ -156,6 +295,8 @@ function docToLegacyDetail(doc: MemoryV2Doc, spaceLabel: string): MemoryDetail {
 export class MemoryV2Service {
   private store: MemoryV2Store | null = null;
   private dreamRunning: Promise<MemoryV2DreamResult> | null = null;
+  private dreamFailures = 0;
+  private dreamCooldownUntil = 0;
   private dreamProgress: MemoryV2DreamProgress | null = null;
   private migrationRunning: Promise<MemoryV2MigrationResult> | null = null;
   private migrationProgress: MemoryV2MigrationProgress | null = null;
@@ -180,6 +321,15 @@ export class MemoryV2Service {
     }
   }
 
+  /** 删会话时同步清理 session_cursors 与内存 LRU 缓存，避免僵尸会话或隐私残留 */
+  forgetSession(sessionId: string): boolean {
+    if (!this.store && !fs.existsSync(path.join(this.v2RootDir, 'index.db'))) return false;
+    const store = this.getStore();
+    const res = store.forgetSession(sessionId);
+    if (res.sessionFile) evictSessionSearchCacheFile(res.sessionFile);
+    return res.deleted;
+  }
+
   private notify(): void {
     try {
       this.deps.onChanged();
@@ -196,8 +346,10 @@ export class MemoryV2Service {
    */
   removeSpace(spaceId: string): { removed: boolean; docs: number } {
     const result = this.getStore().removeSpace(spaceId);
+    // L2 搜索缓存按会话文件记内存，删空间后立即失效，避免原文继续从缓存里被召回
+    for (const sessionFile of result.sessionFiles) evictSessionSearchCacheFile(sessionFile);
     if (result.removed) this.notify();
-    return result;
+    return { removed: result.removed, docs: result.docs };
   }
 
   getHotSnapshot(ctx: MemorySpaceContext, labeler: (spaceId: string) => string = (s) => s): string {
@@ -209,8 +361,14 @@ export class MemoryV2Service {
       ...spaceIds.filter((s) => s !== GLOBAL_SPACE),
     ];
     if (ordered.length === 0) return '';
-    return store.getHotSnapshot(ordered.map((spaceId) => ({ spaceId, label: labeler(spaceId) })))
-      .text;
+    const text = store.getHotSnapshot(
+      ordered.map((spaceId) => ({ spaceId, label: labeler(spaceId) }))
+    ).text;
+    const profileIds = ordered
+      .filter((spaceId) => profileBodyIncluded(text, labeler(spaceId), spaceId))
+      .map((spaceId) => `${spaceId}/profile.md`);
+    if (profileIds.length > 0) store.recordUsage(profileIds);
+    return text;
   }
 
   // ---------------------------------------------------------------------------
@@ -233,6 +391,7 @@ export class MemoryV2Service {
       for (const sp of spaceIds) {
         const doc = store.readDoc(sp, rawPath, { recordUsage: true });
         if (doc) {
+          const bounded = formatBoundedMemoryReadContent(doc.body);
           return {
             found: true,
             id: doc.id,
@@ -241,10 +400,21 @@ export class MemoryV2Service {
             title: doc.title,
             abstract: doc.abstract,
             keywords: doc.keywords,
+            ...(doc.aliases && doc.aliases.length > 0 ? { aliases: doc.aliases } : {}),
             ...(doc.links && doc.links.length > 0 ? { links: doc.links } : {}),
+            ...(doc.derivedFrom && doc.derivedFrom.length > 0
+              ? { derivedFrom: doc.derivedFrom }
+              : {}),
             source: doc.source,
             updatedAt: doc.updatedAt,
-            content: doc.body,
+            content: bounded.content,
+            ...(bounded.truncated
+              ? {
+                  truncated: true,
+                  totalChars: bounded.totalChars,
+                  ...(bounded.headings ? { headings: bounded.headings } : {}),
+                }
+              : {}),
           };
         }
       }
@@ -259,7 +429,25 @@ export class MemoryV2Service {
         typeof params.limit === 'number' && Number.isFinite(params.limit)
           ? Math.max(1, Math.min(20, Math.floor(params.limit)))
           : 8;
-      const hits = store.search({ query, spaceIds, limit });
+      const rawCategory = asNonEmptyString(params.category)?.toLowerCase();
+      const category =
+        rawCategory && (MEMORY_V2_CATEGORIES as readonly string[]).includes(rawCategory)
+          ? (rawCategory as MemoryV2Category)
+          : undefined;
+      const updatedAfter = asNonEmptyString(params.updatedAfter);
+      const updatedBefore = asNonEmptyString(params.updatedBefore);
+      const hits = store.search({
+        query,
+        spaceIds,
+        limit,
+        category,
+        updatedAfter,
+        updatedBefore,
+        recordAppearances: false,
+      });
+      if (hits.length > 0) {
+        store.recordAppearances(hits.slice(0, SEARCH_USAGE_RECORD_TOP_K).map((h) => h.id));
+      }
       return {
         hits: hits.map((h) => ({
           id: h.id,
@@ -268,10 +456,12 @@ export class MemoryV2Service {
           category: h.category,
           title: h.title,
           abstract: h.abstract,
-          content: h.body,
           keywords: h.keywords,
           updatedAt: h.updatedAt,
           score: Number(h.score.toFixed(3)),
+          ...searchHitReadScope(h.spaceId, ctx),
+          ...(h.relatedPaths && h.relatedPaths.length > 0 ? { relatedPaths: h.relatedPaths } : {}),
+          ...(h.linkedFrom ? { linkedFrom: h.linkedFrom } : {}),
         })),
         total: hits.length,
       };
@@ -316,16 +506,39 @@ export class MemoryV2Service {
       const keywords = Array.isArray(params.keywords)
         ? params.keywords.map((k) => String(k).trim()).filter(Boolean)
         : undefined;
+      const aliases = Array.isArray(params.aliases)
+        ? params.aliases.map((a) => String(a).trim()).filter(Boolean)
+        : undefined;
+      const abstract = asNonEmptyString(params.abstract);
+
+      const isNewPath = !store.docExists(spaceId, relPath);
+      const similarExisting = isNewPath
+        ? store.findSimilarDocs({
+            spaceId,
+            excludeRelPath: relPath,
+            title,
+            abstract,
+            keywords,
+            aliases,
+            body: content,
+            limit: 3,
+          })
+        : [];
+
+      const rawSource = asNonEmptyString(params.source)?.toLowerCase();
+      const explicitSource: 'observed' | 'user_stated' | undefined =
+        rawSource === 'user_stated' || rawSource === 'observed' ? rawSource : undefined;
 
       const res = store.writeDoc({
         spaceId,
         relPath,
         title,
-        abstract: asNonEmptyString(params.abstract),
+        abstract,
         keywords,
+        aliases,
         body: content,
-        source: 'user_stated',
-        allowResurrect: true,
+        ...(explicitSource ? { source: explicitSource } : {}),
+        allowResurrect: explicitSource === 'user_stated',
       });
 
       if (res.status !== 'written') {
@@ -338,6 +551,9 @@ export class MemoryV2Service {
         spaceId: res.doc.spaceId,
         path: res.doc.relPath,
         title: res.doc.title,
+        source: res.doc.source,
+        ...(res.conflictExposed ? { conflictExposed: true, conflict: res.conflict } : {}),
+        ...(similarExisting.length > 0 ? { similarExisting } : {}),
       };
     }
 
@@ -365,20 +581,68 @@ export class MemoryV2Service {
         typeof params.limit === 'number' && Number.isFinite(params.limit)
           ? Math.max(1, Math.min(15, Math.floor(params.limit)))
           : 6;
-      // 项目隔离：只搜本会话可见空间（project/bot/chat + global，秘书再加它可见的项目）登记过的会话。
-      // 其它项目的原文是别的空间的私有证据，不在这里出现；空集合 = 搜不到任何文件（fail-closed）。
-      const allowedFiles = store.sessionFilesForSpaces(resolveSpaceIds('all', ctx)).map((row) => ({
-        sessionId: row.sessionId,
-        projectId: row.spaceId.startsWith('proj:') ? row.spaceId.slice('proj:'.length) : null,
-        filePath: row.filePath,
-      }));
-      const hits: SessionSearchHit[] = searchSessionTranscripts({
+      const after = asNonEmptyString(params.after);
+      const before = asNonEmptyString(params.before);
+      const sessionId = asNonEmptyString(params.sessionId);
+      // 只搜当前会话可见 space 已登记的会话（与 memory_search 同口径）；无项目上下文时只剩 global，
+      // 绝不回退到扫描全部项目的 transcript
+      const spaceIds = resolveTargetSpace(undefined, undefined, ctx, false);
+      const { hits, truncated } = await searchSessionTranscripts({
         sessionsDir: this.deps.sessionsDir(),
         query,
-        allowedFiles,
         limit,
+        db: store.db,
+        ...(after ? { after } : {}),
+        ...(before ? { before } : {}),
+        ...(sessionId ? { sessionId } : {}),
+        allowedFiles: sessionFilesInSpaces(store, spaceIds),
       });
-      return { hits, total: hits.length };
+      return { hits, total: hits.length, ...(truncated ? { truncated: true } : {}) };
+    }
+
+    if (op === 'transcript_list') {
+      const limit =
+        typeof params.limit === 'number' && Number.isFinite(params.limit)
+          ? Math.max(1, Math.min(50, Math.floor(params.limit)))
+          : 20;
+      const after = asNonEmptyString(params.after);
+      const before = asNonEmptyString(params.before);
+      const spaceIds = resolveTargetSpace(undefined, undefined, ctx, false);
+      return listSessionTranscripts({
+        sessionsDir: this.deps.sessionsDir(),
+        allowedFiles: sessionFilesInSpaces(store, spaceIds),
+        limit,
+        ...(after ? { after } : {}),
+        ...(before ? { before } : {}),
+      });
+    }
+
+    if (op === 'transcript_read') {
+      const sessionId = asNonEmptyString(params.sessionId);
+      if (!sessionId) throw new Error('sessionId is required');
+      const entryId = asNonEmptyString(params.entryId);
+      const fromSeq =
+        typeof params.fromSeq === 'number' && Number.isFinite(params.fromSeq)
+          ? Math.max(0, Math.floor(params.fromSeq))
+          : undefined;
+      const limit =
+        typeof params.limit === 'number' && Number.isFinite(params.limit)
+          ? Math.max(1, Math.min(20, Math.floor(params.limit)))
+          : undefined;
+      const window =
+        typeof params.window === 'number' && Number.isFinite(params.window)
+          ? Math.max(0, Math.min(10, Math.floor(params.window)))
+          : undefined;
+      const spaceIds = resolveTargetSpace(undefined, undefined, ctx, false);
+      return readSessionTranscriptWindow({
+        sessionsDir: this.deps.sessionsDir(),
+        allowedFiles: sessionFilesInSpaces(store, spaceIds),
+        sessionId,
+        ...(entryId ? { entryId } : {}),
+        ...(fromSeq !== undefined ? { fromSeq } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(window !== undefined ? { window } : {}),
+      });
     }
 
     if (op === 'crystallize') {
@@ -402,15 +666,18 @@ export class MemoryV2Service {
       query: opts.query,
       spaceIds: opts.spaceIds,
       limit: opts.limit,
+      recordAppearances: false,
     });
     if (hits.length === 0) return [];
+    store.recordAppearances(hits.slice(0, SEARCH_USAGE_RECORD_TOP_K).map((h) => h.id));
     const maxScore = Math.max(...hits.map((h) => h.score), 1);
     return hits.map((h) => ({
       id: h.id,
       title: h.title,
-      content: h.body,
+      abstract: h.abstract,
+      path: h.relPath,
       spaceId: h.spaceId,
-      // 归一化到 [0.55, 0.99]，确保通过 dispatchRecall.ts 的 >=0.4 门槛（已经过 v2 FTS5 覆盖度门控）
+      // 归一化到 [0.55, 0.99]，确保通过 dispatchRecall.ts 的 >=0.4 门槛（已经过 v2 BM25F 覆盖度门控）
       relevance: Number((0.55 + 0.44 * Math.min(1, h.score / maxScore)).toFixed(3)),
     }));
   }
@@ -435,47 +702,69 @@ export class MemoryV2Service {
 
     if (!this.deps.isAutoDreamEnabled()) return payload.toEntryId;
 
-    const pendingRow = store.db
-      .prepare(
-        "SELECT count(*) AS c, min(updated_at) AS oldest FROM session_cursors WHERE stage1_status = 'pending'"
-      )
-      .get() as { c: number; oldest: string | null };
-    const lastDreamAt = store.getMeta('last_dream_at');
-    const lastDeepDreamAt = store.getMeta('last_deep_dream_at');
-    const nowMs = Date.now();
-    const oldestMs = pendingRow.oldest ? Date.parse(pendingRow.oldest) : Number.NaN;
-    const refTimeMs = lastDreamAt ? Date.parse(lastDreamAt) : oldestMs;
-    const dueByTime =
-      pendingRow.c >= 1 &&
-      Number.isFinite(refTimeMs) &&
-      nowMs - refTimeMs >= AUTO_DREAM_INTERVAL_MS;
-
-    // 深度整理采用独立长周期（≥10 待整理会话或距上次深度整理 ≥24h），日常 3 会话仍走低成本快速整理
-    const deepRefMs = lastDeepDreamAt ? Date.parse(lastDeepDreamAt) : oldestMs;
-    const deepDueByTime =
-      pendingRow.c >= 1 &&
-      Number.isFinite(deepRefMs) &&
-      nowMs - deepRefMs >= AUTO_DEEP_DREAM_INTERVAL_MS;
-    const deepDue =
-      this.deps.isDeepDreamEnabled?.() === true &&
-      (pendingRow.c >= AUTO_DEEP_DREAM_THRESHOLD || deepDueByTime);
-    const fastDue = pendingRow.c >= AUTO_DREAM_THRESHOLD || dueByTime;
-
-    if ((deepDue || fastDue) && !this.dreamRunning) {
-      const targetMode = deepDue ? 'deep' : 'fast';
-      void this.runDreamNow({ mode: targetMode }).catch((err) => {
+    const decision = this.decidePendingDream(Date.now());
+    if (decision.kind !== 'none' && !this.dreamRunning) {
+      void this.runDreamNow({ mode: decision.kind }).catch((err) => {
         console.warn('[memory-v2] auto dream failed:', err);
       });
     }
     return payload.toEntryId;
   }
 
-  async runDreamNow(opts: { mode?: 'auto' | 'fast' | 'deep' } = {}): Promise<MemoryV2DreamResult> {
+  /** 空闲定时检查：不登记任何会话，只看已有待整理会话是否到门槛；每个本地自然日至多 IDLE_DREAM_DAILY_CAP 次 */
+  async runIdleDreamTick(now = Date.now()): Promise<MemoryV2DreamResult | null> {
+    if (!this.deps.isAutoDreamEnabled() || this.dreamRunning) return null;
+    const decision = this.decidePendingDream(now);
+    if (decision.kind === 'none') return null;
+
+    const store = this.getStore();
+    const day = localDayKey(now);
+    const used = readIdleDreamRuns(store.getMeta(IDLE_DREAM_RUNS_META_KEY));
+    const count = used.day === day ? used.count : 0;
+    if (count >= IDLE_DREAM_DAILY_CAP) return null;
+    store.setMeta(IDLE_DREAM_RUNS_META_KEY, JSON.stringify({ day, count: count + 1 }));
+    return this.runDreamNow({ mode: decision.kind });
+  }
+
+  private decidePendingDream(now: number): DreamRunDecision {
+    const store = this.getStore();
+    const pendingRow = store.db
+      .prepare(
+        "SELECT count(*) AS c, min(updated_at) AS oldest FROM session_cursors WHERE stage1_status = 'pending'"
+      )
+      .get() as { c: number; oldest: string | null };
+    return decideDreamRun({
+      pendingCount: pendingRow.c,
+      oldestPendingAt: parseMetaTime(pendingRow.oldest),
+      lastFastAt: parseMetaTime(store.getMeta('last_dream_at')),
+      lastDeepAt: parseMetaTime(store.getMeta('last_deep_dream_at')),
+      deepEnabled: this.deps.isDeepDreamEnabled?.() === true,
+      cooldownUntil: this.dreamCooldownUntil,
+      now,
+    });
+  }
+
+  private recordDreamOutcome(ok: boolean): void {
+    this.dreamFailures = ok ? 0 : this.dreamFailures + 1;
+    this.dreamCooldownUntil = ok
+      ? 0
+      : Date.now() +
+        Math.min(
+          AUTO_DREAM_FAILURE_COOLDOWN_MS * 2 ** (this.dreamFailures - 1),
+          AUTO_DREAM_FAILURE_COOLDOWN_MAX_MS
+        );
+  }
+
+  async runDreamNow(
+    opts: { mode?: 'auto' | 'fast' | 'deep'; spaceId?: string } = {}
+  ): Promise<MemoryV2DreamResult> {
     if (this.dreamRunning) return this.dreamRunning;
     let trackedProgress = false;
     this.dreamRunning = (async () => {
       const requestedMode = opts.mode ?? 'auto';
+      const targetSpaceId = asNonEmptyString(opts.spaceId);
       const useDeep =
+        Boolean(targetSpaceId) ||
         requestedMode === 'deep' ||
         (requestedMode === 'auto' && this.deps.isDeepDreamEnabled?.() === true);
       const complete = await this.deps.llmResolver();
@@ -498,7 +787,8 @@ export class MemoryV2Service {
           mode: 'deep',
           phase: 'stage1',
           completedSpaces: 0,
-          totalSpaces: 0,
+          totalSpaces: targetSpaceId ? 1 : 0,
+          ...(targetSpaceId ? { currentSpaceId: targetSpaceId } : {}),
           currentStep: 0,
           maxSteps: 8,
           codeChecks: 0,
@@ -511,7 +801,8 @@ export class MemoryV2Service {
         ? await runAgenticDreamCycle(this.getStore(), this.deps.transcriptReader, complete, {
             sessionsDir: this.deps.sessionsDir(),
             projectRootResolver: this.deps.projectRootResolver,
-            auditExistingWhenIdle: requestedMode === 'deep',
+            auditExistingWhenIdle: requestedMode === 'deep' || Boolean(targetSpaceId),
+            ...(targetSpaceId ? { targetSpaceId } : {}),
             onProgress: (progress) => {
               this.dreamProgress = progress;
               this.notify();
@@ -525,7 +816,12 @@ export class MemoryV2Service {
       return res;
     })();
     try {
-      return await this.dreamRunning;
+      const res = await this.dreamRunning;
+      this.recordDreamOutcome(res.ok);
+      return res;
+    } catch (err) {
+      this.recordDreamOutcome(false);
+      throw err;
     } finally {
       this.dreamRunning = null;
       if (trackedProgress || this.dreamProgress) {
@@ -553,6 +849,7 @@ export class MemoryV2Service {
     title?: string;
     abstract?: string;
     keywords?: string[];
+    aliases?: string[];
     body: string;
   }): { ok: boolean; doc?: MemoryV2Doc; error?: string } {
     const res = this.getStore().writeDoc({
@@ -577,7 +874,7 @@ export class MemoryV2Service {
     const store = this.getStore();
     const spaces =
       spaceIds && spaceIds.length > 0 ? spaceIds : store.listSpaces().map((s) => s.spaceId);
-    return store.search({ query, spaceIds: spaces, limit });
+    return store.search({ query, spaceIds: spaces, limit, recordAppearances: false });
   }
 
   getStats(): MemoryV2Stats {
@@ -691,7 +988,12 @@ export class MemoryV2Service {
     }
     if (query.query?.trim()) {
       const spaceIds = spaceFilter ? [spaceFilter] : [...new Set(docs.map((d) => d.spaceId))];
-      const hits = store.search({ query: query.query.trim(), spaceIds, limit: 100 });
+      const hits = store.search({
+        query: query.query.trim(),
+        spaceIds,
+        limit: 100,
+        recordAppearances: false,
+      });
       const byId = new Map(docs.map((d) => [d.id, d]));
       docs = hits.map((h) => byId.get(h.id)).filter((d): d is MemoryV2Doc => Boolean(d));
     }
@@ -720,6 +1022,7 @@ export class MemoryV2Service {
       title: patch.title ?? existing.title,
       body: patch.content ?? existing.body,
       keywords: existing.keywords,
+      aliases: existing.aliases,
       source: 'user_stated',
       allowResurrect: true,
     });
@@ -746,7 +1049,7 @@ export class MemoryV2Service {
       bySpace[d.spaceId] = (bySpace[d.spaceId] ?? 0) + 1;
       if (!spaceLabels[d.spaceId]) spaceLabels[d.spaceId] = labeler(d.spaceId);
       if (d.createdAt >= sevenDaysAgo) addedLast7Days += 1;
-      if (d.usageCount === 0) neverHit += 1;
+      if (d.usageCount === 0 && (d.appearances ?? 0) === 0) neverHit += 1;
     }
 
     return {

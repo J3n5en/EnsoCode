@@ -652,6 +652,69 @@ describe('settings广播策略', () => {
     expect(readTraySleepPolicy()).toBe('never');
     expect(readTrayPreventDisplaySleep()).toBe(false);
   });
+
+  it('会话表内容没变的写回不重写 settings.json，也不唤醒其他窗口整份重读', async () => {
+    const settings = await import('./settings');
+    settings.registerSettingsHandlers();
+    const write = mocks.handlers.get(IPC_CHANNELS.SETTINGS_WRITE_KEY);
+    const read = mocks.handlers.get(IPC_CHANNELS.CONVERSATIONS_READ);
+    if (!write || !read) throw new Error('conversations handlers missing');
+    const [owner] = mocks.windows;
+    const sender = { sender: owner.webContents };
+    const file = path.join(userData, 'settings.json');
+    const value = (title: string) => ({
+      state: { conversations: { k: { id: 'k', title } }, order: ['k'], activeId: 'k' },
+      version: 3,
+    });
+
+    const { seq } = (await read(sender)) as { seq: number };
+    expect(await write(sender, 'enso-conversations', value('keep'), seq)).toBe(true);
+    expect(settings.flushSettings()).toBe(true);
+    const written = statSync(file).ino;
+    mocks.sends[1].mockClear();
+
+    // 同内容的新对象：renderer 每次 partialize 都可能给出新引用
+    expect(await write(sender, 'enso-conversations', value('keep'), seq)).toBe(true);
+    expect(settings.flushSettings()).toBe(true);
+    expect(statSync(file).ino).toBe(written);
+    expect(mocks.sends[1]).not.toHaveBeenCalledWith(IPC_CHANNELS.SETTINGS_CHANGED);
+
+    // 真改了照常落盘；设置 store 不消费会话表，其他窗口仍不必整份重读
+    expect(await write(sender, 'enso-conversations', value('renamed'), seq)).toBe(true);
+    expect(settings.flushSettings()).toBe(true);
+    expect(statSync(file).ino).not.toBe(written);
+    expect(
+      JSON.parse(readFileSync(file, 'utf8'))['enso-conversations'].state.conversations.k
+    ).toEqual({ id: 'k', title: 'renamed' });
+    expect(mocks.sends[1]).not.toHaveBeenCalledWith(IPC_CHANNELS.SETTINGS_CHANGED);
+  });
+
+  it('设置内容没变的写回不重写 settings.json、不广播；变了照常写', async () => {
+    const settings = await import('./settings');
+    settings.registerSettingsHandlers();
+    const write = mocks.handlers.get(IPC_CHANNELS.SETTINGS_WRITE_KEY);
+    if (!write) throw new Error('SETTINGS_WRITE_KEY handler missing');
+    const [owner] = mocks.windows;
+    const sender = { sender: owner.webContents };
+    const file = path.join(userData, 'settings.json');
+    const current = settings.readSettings()?.['enso-settings'] as { state: object };
+    const store = (theme: string) => ({ ...current, state: { ...current.state, theme } });
+
+    expect(await write(sender, 'enso-settings', store('dark'))).toBe(true);
+    expect(settings.flushSettings()).toBe(true);
+    const written = statSync(file).ino;
+    mocks.sends[1].mockClear();
+
+    expect(await write(sender, 'enso-settings', store('dark'))).toBe(true);
+    expect(settings.flushSettings()).toBe(true);
+    expect(statSync(file).ino).toBe(written);
+    expect(mocks.sends[1]).not.toHaveBeenCalled();
+
+    expect(await write(sender, 'enso-settings', store('light'))).toBe(true);
+    expect(settings.flushSettings()).toBe(true);
+    expect(statSync(file).ino).not.toBe(written);
+    expect(mocks.sends[1]).toHaveBeenCalledWith(IPC_CHANNELS.SETTINGS_CHANGED);
+  });
 });
 
 // settings.json 里有 providers 的 apiKey、MCP env 明文；默认 0644 时本机其他用户都能读到

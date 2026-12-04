@@ -1,5 +1,5 @@
 import { ChevronRight } from 'lucide-react';
-import { type CSSProperties, useEffect, useState } from 'react';
+import { type CSSProperties, useCallback, useEffect, useState } from 'react';
 import { useI18n } from '@/i18n';
 import {
   aggregateState,
@@ -20,6 +20,7 @@ import { CopyButton } from './CopyButton';
 import { Markdown } from './Markdown';
 import { StepDot } from './StepNode';
 import { ToolImagePreview } from './ToolImagePreview';
+import { useRowCollapseMemory } from './toolRowCollapse';
 
 type ToolItem = Extract<TimelineItem, { kind: 'tool' }>;
 
@@ -27,13 +28,23 @@ type ToolItem = Extract<TimelineItem, { kind: 'tool' }>;
 const showsImage = (card: ToolCardView): boolean =>
   card.blocks.some((block) => block.kind === 'image');
 
-/** shown 变真时展开一次（直播里结果后到也算）；用户收起后不再自己打开 */
-function useOpenWhen(shown: boolean) {
-  const [open, setOpen] = useState(shown);
+/**
+ * shown 变真时展开一次（直播里结果后到也算）；用户收起后不再自己打开。
+ * 收起选择记在 store 里：卡片重挂、时间线重建、renderer 重载后仍然生效。
+ */
+function useOpenWhen(shown: boolean, conversationId: string | undefined, rowKey: string) {
+  const { collapsed, remember } = useRowCollapseMemory(conversationId, rowKey);
+  const [open, setOpen] = useState(shown && !collapsed);
   useEffect(() => {
-    if (shown) setOpen(true);
-  }, [shown]);
-  return [open, setOpen] as const;
+    if (collapsed) setOpen(false);
+    else if (shown) setOpen(true);
+  }, [shown, collapsed]);
+  const toggle = useCallback(() => {
+    // 收起时记一笔，重新点开就清掉
+    if (shown) remember(open);
+    setOpen(!open);
+  }, [open, shown, remember]);
+  return [open, toggle] as const;
 }
 
 function useToolCardLookup(): ToolCardLookup {
@@ -85,7 +96,16 @@ function callsOf(item: ToolItem): ToolCallInput[] {
  * framed：展开后的详情收进卡片自己的边框，和外面的聊天正文分开。
  * 由调用方按显式传入的会话类型决定，只给秘书会话开。
  */
-export function ToolCallCards({ item, framed = false }: { item: ToolItem; framed?: boolean }) {
+export function ToolCallCards({
+  item,
+  framed = false,
+  conversationId,
+}: {
+  item: ToolItem;
+  framed?: boolean;
+  /** 收起选择按会话记，重挂后仍然生效；缺省则只在本次挂载里有效 */
+  conversationId?: string;
+}) {
   const { t, locale } = useI18n();
   const lookup = useToolCardLookup();
   const knownSessions = useSessionsStore((state) => state.conversations);
@@ -95,8 +115,9 @@ export function ToolCallCards({ item, framed = false }: { item: ToolItem; framed
     lookup,
   });
   const state = aggregateState(present.cards.map((card) => card.state));
+  const rowId = item.toolCallId ?? item.key;
   // 和普通工具行一样默认收成一行，点开才看详情；带图的默认展开
-  const [open, setOpen] = useOpenWhen(present.cards.some(showsImage));
+  const [open, toggleOpen] = useOpenWhen(present.cards.some(showsImage), conversationId, rowId);
   const single = present.grouped ? null : (present.cards[0] ?? null);
   return (
     <div
@@ -111,7 +132,7 @@ export function ToolCallCards({ item, framed = false }: { item: ToolItem; framed
         type="button"
         data-enso="tool-card-expand"
         aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
+        onClick={toggleOpen}
         className="group/step flex min-h-6 w-full min-w-0 items-center gap-2 text-left text-[13px] text-muted-foreground"
       >
         <StepDot state={state} />
@@ -135,6 +156,8 @@ export function ToolCallCards({ item, framed = false }: { item: ToolItem; framed
               known={knownSessions}
               onOpen={openSessionFromSecretary}
               framed={framed}
+              conversationId={conversationId}
+              rowId={`${rowId}#${index}`}
             />
           ))
         : null}
@@ -173,20 +196,24 @@ function NestedCard({
   known,
   onOpen,
   framed,
+  conversationId,
+  rowId,
 }: {
   card: ToolCardView;
   known: Record<string, { title?: string } | undefined>;
   onOpen: (id: string) => void;
   framed: boolean;
+  conversationId?: string;
+  rowId: string;
 }) {
-  const [open, setOpen] = useOpenWhen(showsImage(card));
+  const [open, toggleOpen] = useOpenWhen(showsImage(card), conversationId, rowId);
   return (
     <div className="pl-5">
       <button
         type="button"
         data-enso="tool-card-expand"
         aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
+        onClick={toggleOpen}
         className="group/step flex min-h-6 w-full min-w-0 items-center gap-2 text-left text-[13px] text-muted-foreground"
       >
         <span className="min-w-0 flex-1 truncate">{card.title}</span>

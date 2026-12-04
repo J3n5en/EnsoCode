@@ -1,4 +1,4 @@
-import path, { basename } from 'node:path';
+import path from 'node:path';
 import { app, ipcMain, shell } from '@platform';
 import {
   isMemoryEditPatch,
@@ -27,10 +27,10 @@ import { IPC_CHANNELS } from '@shared/types/ipc';
 import { BotStore } from '../services/bots/botStore';
 import { BotChatStore } from '../services/bots/chatStore';
 import { getMemoryV2Service, setMemoryChangeListener } from '../services/memoryHost';
+import { createMemorySpaceLabeler } from '../services/memoryV2/spaceLabel';
 import { broadcastToRenderers, isMainRenderer } from '../services/renderers';
 import { readSettingsState } from './settings';
 
-const GLOBAL_SPACE_LABEL = '全局';
 const PROJECT_SPACE_PREFIX = 'proj:';
 
 const EMPTY_LIST: MemoryListResult = { items: [], total: 0 };
@@ -89,20 +89,6 @@ function memoryChanged(): void {
   broadcastToRenderers(IPC_CHANNELS.MEMORY_CHANGED);
 }
 
-function settingsProjectNames(): Map<string, string> {
-  const names = new Map<string, string>();
-  const projects = readSettingsState().projects;
-  if (!Array.isArray(projects)) return names;
-  for (const entry of projects) {
-    if (!entry || typeof entry !== 'object') continue;
-    const { id, name } = entry as { id?: unknown; name?: unknown };
-    if (typeof id === 'string' && typeof name === 'string' && name.trim()) {
-      names.set(id, name.trim());
-    }
-  }
-  return names;
-}
-
 async function spaceKinder(): Promise<(spaceId: string) => MemorySpaceKind> {
   const { getSourceAuthorityRegistry } = await import('./agent');
   const secretary = new Set(
@@ -120,31 +106,28 @@ async function spaceKinder(): Promise<(spaceId: string) => MemorySpaceKind> {
 
 async function spaceLabeler(): Promise<(spaceId: string) => string> {
   const { getSourceAuthorityRegistry } = await import('./agent');
-  const registry = getSourceAuthorityRegistry();
-  const names = settingsProjectNames();
-  for (const project of registry?.projection().projects ?? []) {
-    if (project.kind === 'bot-home') continue;
-    if (project.kind === 'scratch') {
-      names.set(project.projectId, '临时会话');
-      continue;
-    }
-    if (project.kind === 'secretary') {
-      names.set(project.projectId, '秘书');
-      continue;
-    }
-    names.set(project.projectId, basename(project.canonicalPath));
+  const projects = getSourceAuthorityRegistry()?.projection().projects ?? [];
+  let secretaryName: (projectId: string) => string | undefined = () => undefined;
+  if (projects.some((project) => project.kind === 'secretary')) {
+    const { secretaryIdOfProject, secretaryRegistry } = await import(
+      '../services/secretary/secretaries'
+    );
+    const { SecretaryStore } = await import('../services/secretary/store');
+    secretaryName = (projectId) => {
+      const id = secretaryIdOfProject(projectId);
+      if (!id) return undefined;
+      return new SecretaryStore(secretaryRegistry().dir(id)).profile()?.name;
+    };
   }
   const bots = new BotStore(path.join(app.getPath('userData'), 'bots'));
   const chats = new BotChatStore(path.join(app.getPath('userData'), 'bot-chats'));
-  return (spaceId) => {
-    if (spaceId.startsWith('bot:'))
-      return `成员：${bots.get(spaceId.slice(4))?.name ?? '已删除成员'}`;
-    if (spaceId.startsWith('chat:'))
-      return `群：${chats.get(spaceId.slice(5))?.title ?? '已删除群'}`;
-    if (!spaceId.startsWith(PROJECT_SPACE_PREFIX)) return GLOBAL_SPACE_LABEL;
-    const projectId = spaceId.slice(PROJECT_SPACE_PREFIX.length);
-    return names.get(projectId) ?? projectId.slice(0, 8);
-  };
+  return createMemorySpaceLabeler({
+    settingsProjects: readSettingsState().projects,
+    registryProjects: projects,
+    secretaryName,
+    botName: (botId) => bots.get(botId)?.name,
+    chatTitle: (chatId) => chats.get(chatId)?.title,
+  });
 }
 
 export function registerMemoryHandlers(): void {
@@ -231,7 +214,14 @@ export function registerMemoryHandlers(): void {
 
   ipcMain.handle(IPC_CHANNELS.MEMORY_V2_STATS, async (event): Promise<MemoryV2Stats> => {
     if (!isTrustedWindow(event.sender.id)) return EMPTY_V2_STATS;
-    return getMemoryV2Service().getStats();
+    const stats = getMemoryV2Service().getStats();
+    const progress = stats.dreamProgress;
+    if (!progress?.currentSpaceId) return stats;
+    const label = await spaceLabeler();
+    return {
+      ...stats,
+      dreamProgress: { ...progress, currentSpaceLabel: label(progress.currentSpaceId) },
+    };
   });
 
   ipcMain.handle(
@@ -252,7 +242,11 @@ export function registerMemoryHandlers(): void {
       const req = asRecord(raw);
       const mode =
         req?.mode === 'fast' || req?.mode === 'deep' || req?.mode === 'auto' ? req.mode : 'auto';
-      return getMemoryV2Service().runDreamNow({ mode });
+      const spaceId = asNonEmptyString(req?.spaceId);
+      return getMemoryV2Service().runDreamNow({
+        mode,
+        ...(spaceId ? { spaceId } : {}),
+      });
     }
   );
 

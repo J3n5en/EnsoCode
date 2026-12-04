@@ -79,6 +79,7 @@ const STATE_KEYS = [
   'smartCompactModel',
   'approvalReviewer',
   'titleSummaryEnabled',
+  'toolBatchLabelEnabled',
   'compactStrategy',
   'smartCompactEnabled',
   'smartCompactMode',
@@ -1072,6 +1073,7 @@ export function validateBundle(
   if (enabledInstructions.length > 1) throw new Error('Multiple enabled instructions');
   for (const key of [
     'titleSummaryEnabled',
+    'toolBatchLabelEnabled',
     'smartCompactEnabled',
     'memoryDistillEnabled',
     'memoryKgEnabled',

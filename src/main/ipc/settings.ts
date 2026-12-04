@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { app, ipcMain, type RendererContents } from '@platform';
 import { parseAgySettings } from '@shared/agy/settings';
 import { isAppLoggingEnabled, setAppLoggingEnabled } from '@shared/appLogFile';
@@ -165,6 +166,7 @@ export const SETTINGS_STATE_FIELDS = [
   'defaultModel',
   'defaultModelFollowLast',
   'titleSummaryEnabled',
+  'toolBatchLabelEnabled',
   'titleSummaryModel',
   'gitCommitModel',
   'gitCommitPromptCustomized',
@@ -182,6 +184,7 @@ export const SETTINGS_STATE_FIELDS = [
   'subagentModels',
   'virtualModels',
   'skills',
+  'disabledBuiltinSkills',
   'mcpServers',
   'instructions',
   'presets',
@@ -198,6 +201,7 @@ export const SETTINGS_STATE_FIELDS = [
   'memoryEmbeddingRemoteProviderId',
   'memoryDistillEnabled',
   'memoryDeepDreamEnabled',
+  'memoryDistillReasoning',
   'memoryDistillWindowMinutes',
   'memoryDispatchRecallEnabled',
   'botModeEnabled',
@@ -286,6 +290,7 @@ const CONFIG_SYNC_EXCLUDED_STATE_FIELDS = new Set<SettingsStateField>([
   'memoryDistillWindowMinutes',
   // 深度 Agentic Dream 模式为本机高消耗策略，不跨机复制
   'memoryDeepDreamEnabled',
+  'memoryDistillReasoning',
   // 派发注入读的是本机记忆库，跨机同步到另一台机器没有意义
   'memoryDispatchRecallEnabled',
   'botModeEnabled',
@@ -306,6 +311,7 @@ const CONFIG_SYNC_EXCLUDED_STATE_FIELDS = new Set<SettingsStateField>([
   'projects',
   'projectGroups',
   'disabledWorkflowPresets',
+  'disabledBuiltinSkills',
   // 与 CONFIG_SYNC_FIELD_POLICY 的 excluded 一致：引用本机 provider 条目，跨机悬空
   'webSearchChain',
 ]);
@@ -498,8 +504,8 @@ function scheduleWrite(
   data: Record<string, unknown>,
   sender?: RendererContents,
   broadcast: SettingsBroadcast = 'exclude-sender',
-  /** 远端主界面已经通过会话补丁拿到这次变化：不再让它经中继整份重读 settings */
-  patchedRemoteMain = false
+  /** 只改了会话表：主界面已经通过会话补丁拿到这次变化，设置 store 不消费会话表，任何窗口都不必整份重读 */
+  conversationsOnly = false
 ): boolean {
   try {
     const store = objectRecord(data['enso-settings']);
@@ -562,13 +568,14 @@ function scheduleWrite(
     }
 
     // 普通 store 写排除 sender；Gateway 写显式选择 all-renderers。
-    for (const contents of localUi()?.allContents() ?? []) {
-      if (broadcast === 'all-renderers' || !sender || contents !== sender) {
-        contents.send(IPC_CHANNELS.SETTINGS_CHANGED);
+    // 会话表写入不广播：SETTINGS_CHANGED 只让设置 store 整份重读（含 2MB+ 会话表），它不消费会话；
+    // 主界面的会话变化走 CONVERSATIONS_PATCH，远端 settings:read 也已剥离 enso-conversations
+    if (!conversationsOnly) {
+      for (const contents of localUi()?.allContents() ?? []) {
+        if (broadcast === 'all-renderers' || !sender || contents !== sender) {
+          contents.send(IPC_CHANNELS.SETTINGS_CHANGED);
+        }
       }
-    }
-    // 远端 settings:read 已剥离 enso-conversations，主界面走会话补丁、设置页不消费会话，无需唤醒任何远端重读
-    if (!patchedRemoteMain) {
       sendToRemoteRenderers(
         IPC_CHANNELS.SETTINGS_CHANGED,
         [],
@@ -1311,6 +1318,8 @@ export function registerSettingsHandlers(): void {
           : (kept ?? value);
       if (merged === undefined) delete next[name];
       else next[name] = merged;
+      // 内容没变（流式中 renderer 的确认号写回、同值重写）：不重写整份 settings.json、不广播
+      if (!kept && isDeepStrictEqual(merged, current[name])) return true;
       // 补回了后台模型时 sender 也要重读，否则它的旧快照下次又会写回
       return scheduleWrite(
         next,

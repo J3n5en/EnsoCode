@@ -3,18 +3,37 @@ import type { DirectChannelKind, DirectPeer, DirectPeerFactory } from './peer';
 
 /** 浏览器 / Electron renderer 侧的 DirectPeer：包一层 RTCPeerConnection，只做 DataChannel */
 
+/**
+ * libwebrtc 在没有可写候选对时按优先级每 ~60ms 才检查一对新候选；桌面多网卡时唯一通的那对
+ * 可能排到第 k 个。把上次选中的远端地址提到最高优先级让它先查；记忆过期至多白查一对。
+ * 桌面每代新建 PeerConnection 端口必变，只按地址认；不认类型：选中的可能是 prflx（桌面的检查先到），
+ * 信令里不会有 typ prflx，但同地址的 host/srflx 会来
+ */
+const TOP_PRIORITY = 2147483647;
+const CANDIDATE_RE = /^(candidate:\S+ \d+ \S+ )\d+( (\S+) \d+ typ )/;
+
+type Stat = Record<string, unknown>;
+const addressOf = (s: Stat): string => String(s.address ?? s.ip ?? '').toLowerCase();
+const familyOf = (s: Stat): string => (addressOf(s).includes(':') ? 'v6' : 'v4');
+
 export function createBrowserDirectPeerFactory(): DirectPeerFactory | null {
   if (typeof RTCPeerConnection === 'undefined') return null;
-  return (iceServers) => createBrowserPeer(iceServers);
+  const memory: { last: string | null } = { last: null };
+  return (iceServers) => createBrowserPeer(iceServers, memory);
 }
 
-function createBrowserPeer(iceServers: IceServerEntry[]): DirectPeer {
+function createBrowserPeer(
+  iceServers: IceServerEntry[],
+  memory: { last: string | null }
+): DirectPeer {
   const pc = new RTCPeerConnection({ iceServers, iceTransportPolicy: 'all' });
   let dc: RTCDataChannel | null = null;
   let bulkDc: RTCDataChannel | null = null;
   let closed = false;
   let closeEmitted = false;
   let remoteSet = false;
+  let boosted: string | null = null;
+  let path: Promise<string | null> = Promise.resolve(null);
   const queuedCandidates: DirectCandidate[] = [];
   const iceCbs: ((c: DirectCandidate) => void)[] = [];
   const openCbs: (() => void)[] = [];
@@ -27,12 +46,52 @@ function createBrowserPeer(iceServers: IceServerEntry[]): DirectPeer {
     for (const cb of closeCbs) cb();
   };
 
+  const boost = (c: DirectCandidate): DirectCandidate => {
+    const m = CANDIDATE_RE.exec(c.candidate);
+    const last = memory.last;
+    if (!m || !last || m[3].toLowerCase() !== last) return c;
+    boosted = last;
+    return { ...c, candidate: c.candidate.replace(CANDIDATE_RE, `$1${TOP_PRIORITY}$2`) };
+  };
+
+  const readPath = async (): Promise<string | null> => {
+    try {
+      const stats = await pc.getStats();
+      const all: Stat[] = [];
+      stats.forEach((s: Stat) => {
+        all.push(s);
+      });
+      const pairId = all.find(
+        (s) => s.type === 'transport' && s.selectedCandidatePairId
+      )?.selectedCandidatePairId;
+      // WebKit 等未必给 selectedCandidatePairId：退到已提名且成功、或标了 selected 的候选对
+      const pair: Stat | undefined = pairId
+        ? stats.get(String(pairId))
+        : all.find(
+            (s) =>
+              s.type === 'candidate-pair' &&
+              ((s.nominated === true && s.state === 'succeeded') || s.selected === true)
+          );
+      const local: Stat = stats.get(String(pair?.localCandidateId)) ?? {};
+      const remote: Stat = stats.get(String(pair?.remoteCandidateId)) ?? {};
+      const address = addressOf(remote);
+      if (!address) return null;
+      memory.last = address;
+      const hit = boosted === null ? 'none' : boosted === address ? 'hit' : 'miss';
+      return `local=${String(local.candidateType)}/${familyOf(local)} remote=${String(remote.candidateType)}/${familyOf(remote)} boost=${hit}`;
+    } catch {
+      return null;
+    }
+  };
+
   const attach = (channel: RTCDataChannel, kind: DirectChannelKind): void => {
     if (kind === 'bulk') bulkDc = channel;
     else dc = channel;
     channel.binaryType = 'arraybuffer';
     channel.onopen = () => {
-      if (!closed && kind === 'ctrl') for (const cb of openCbs) cb();
+      if (closed || kind !== 'ctrl') return;
+      path = readPath();
+      for (const cb of openCbs) cb();
     };
     channel.onmessage = (event) => {
       if (closed) return;
@@ -97,13 +156,15 @@ function createBrowserPeer(iceServers: IceServerEntry[]): DirectPeer {
       await flushCandidates();
     },
     async addIceCandidate(c) {
+      const candidate = boost(c);
       // 候选可能先于 answer 到达：远端描述未设前先排队
       if (!remoteSet) {
-        queuedCandidates.push(c);
+        queuedCandidates.push(candidate);
         return;
       }
-      await pc.addIceCandidate(c);
+      await pc.addIceCandidate(candidate);
     },
+    describePath: () => path,
     onIceCandidate(cb) {
       iceCbs.push(cb);
       return () => void iceCbs.splice(iceCbs.indexOf(cb), 1);

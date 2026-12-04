@@ -1,4 +1,8 @@
-import type { PluginInjectOrigin, PluginInjectSender } from '../extensionPlugins/protocol';
+import type {
+  PluginInjectOrigin,
+  PluginInjectSender,
+  PluginInjectVia,
+} from '../extensionPlugins/protocol';
 import type { ProjectedMessage } from '../types/agent';
 
 /** 单条正文上限：秘书只需要判断"最后说了什么"，细节让用户自己打开会话看 */
@@ -21,21 +25,52 @@ const END_TAG = '</untrusted-content';
 const OPEN_TAG = '<untrusted-content';
 
 /**
+ * 聊天里系统注入的整块标签（splitInjectedBlocks 按它们切块）及其触发的回合能否静默（silence_turn 折叠、不通知）。
+ * 不可信正文里的结束标签要转义，否则能提前闭合外层块、拼出伪造卡片
+ */
+const INJECTED_BLOCK_SILENCEABLE = {
+  'agent-notification': true,
+  'goal-continuation': false,
+  'coworker-hired': false,
+  'coworker-dismissed': false,
+  'background-task-update': false,
+  'session-updates': true,
+  'secretary-schedule': true,
+  'secretary-todo': true,
+  'secretary-message': true,
+  'secretary-trigger': true,
+  'secretary-flush': true,
+  'secretary-brief': false,
+} as const satisfies Record<string, boolean>;
+export type InjectedBlockTag = keyof typeof INJECTED_BLOCK_SILENCEABLE;
+export const INJECTED_BLOCK_TAGS = Object.keys(INJECTED_BLOCK_SILENCEABLE) as InjectedBlockTag[];
+export const SILENCEABLE_BLOCK_TAGS: readonly InjectedBlockTag[] = INJECTED_BLOCK_TAGS.filter(
+  (tag) => INJECTED_BLOCK_SILENCEABLE[tag]
+);
+const BLOCK_END_TAG = new RegExp(`</(${INJECTED_BLOCK_TAGS.join('|')})>`, 'gu');
+const ESCAPED_BLOCK_END_TAG = new RegExp(`<\\\\/(${INJECTED_BLOCK_TAGS.join('|')})>`, 'gu');
+
+/**
  * 不可信内容包裹。正文里的结束标签先转义，否则内容可以提前闭合包裹，让后半段落回"可信"位置；
  * 开始标签也转义，否则内容能伪造出另一层来源。转义幂等，包过的正文再包不会越转越多。
  */
-export function wrapUntrusted(source: string, text: string): string {
-  const escaped = text
+function escapeUntrustedBody(text: string): string {
+  return text
     .split(END_TAG)
     .join('<\\/untrusted-content')
     .split(OPEN_TAG)
-    .join('<\\untrusted-content');
-  return `<untrusted-content source="${source}">${escaped}</untrusted-content>`;
+    .join('<\\untrusted-content')
+    .replace(BLOCK_END_TAG, '<\\/$1>');
+}
+
+export function wrapUntrusted(source: string, text: string): string {
+  return `<untrusted-content source="${source}">${escapeUntrustedBody(text)}</untrusted-content>`;
 }
 
 /** wrapUntrusted 转义的逆操作：界面上还原成原本打的字 */
 export function unescapeUntrusted(text: string): string {
   return text
+    .replace(ESCAPED_BLOCK_END_TAG, '</$1>')
     .split('<\\/untrusted-content')
     .join(END_TAG)
     .split('<\\untrusted-content')
@@ -66,7 +101,7 @@ function senderOpenTag(
 export function wrapPluginDelivery(
   pluginId: string,
   text: string,
-  meta?: { sender?: PluginInjectSender; role?: PluginInjectOrigin }
+  meta?: { sender?: PluginInjectSender; role?: PluginInjectOrigin; via?: PluginInjectVia }
 ): string {
   const source = `plugin:${pluginId}`;
   const head = `<untrusted-content source="${source}">`;
@@ -75,19 +110,14 @@ export function wrapPluginDelivery(
   const open = meta?.sender
     ? senderOpenTag(source, meta.sender, role ?? 'external')
     : role
-      ? `<untrusted-content source="${source}" role="${role}">`
+      ? `<untrusted-content source="${source}" role="${role}"${meta?.via ? ` via="${meta.via}"` : ''}>`
       : head;
   // 只认旧插件的裸包裹头，或与宿主这次判定完全相同的头；自带别的 role/sender 一律当正文转义
   const own = [head, open].find((tag) => text.startsWith(tag) && text.endsWith(tail));
   const inner = own ? text.slice(own.length, text.length - tail.length) : null;
   const body = inner !== null && !inner.includes(END_TAG) ? inner : text;
   if (open === head) return wrapUntrusted(source, body);
-  const escaped = body
-    .split(END_TAG)
-    .join('<\\/untrusted-content')
-    .split(OPEN_TAG)
-    .join('<\\untrusted-content');
-  return `${open}${escaped}</untrusted-content>`;
+  return `${open}${escapeUntrustedBody(body)}</untrusted-content>`;
 }
 
 const HOST_WRAP = /^<untrusted-content(?:\s[^<>\n]*)?>([\s\S]*)<\/untrusted-content>$/u;

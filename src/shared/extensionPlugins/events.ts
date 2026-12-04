@@ -227,6 +227,10 @@ export interface BeforeAgentStartPayload {
   prompt: string;
   kind: 'user' | 'custom';
 }
+/** 本轮实际使用的模型；虚拟模型（如 Auto）在 agent_start 时尚未路由，与模型未知时一样不带 */
+export interface AgentStartPayload {
+  model?: { provider: string; modelId: string };
+}
 export interface ModelSelectPayload {
   provider: string;
   modelId: string;

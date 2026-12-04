@@ -1,5 +1,11 @@
 #!/bin/sh
 self=$(readlink "$0" || printf '%s' "$0")
 app=$(cd "$(dirname "$self")/../../.." && pwd) || exit 1
+case "$1" in
+  config|trigger|plugin|help|-h|--help)
+    export ELECTRON_RUN_AS_NODE=1
+    exec "$app/Contents/MacOS/EnsoCode" "$app/Contents/Resources/cli/enso-cli.mjs" "$@"
+    ;;
+esac
 dir=$(cd "${1:-.}" && pwd) || exit 1
 exec open -a "$app" "$dir"
