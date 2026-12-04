@@ -6,6 +6,7 @@
 // 在真实 renderer 里挂一棵真 MessageTimeline（Virtuoso 虚拟化），展开多个思考块，
 // 分别从「贴底」和「中段」点「收起全部思考过程」，逐帧记 scrollTop / scrollHeight / 参考行的视口位置。
 // 断言：视口里那几行只能单向让位，不许先被推下去再弹回来——弹回来就是用户报的上下高度闪烁。
+// 另跑一次长思考块底部单条收起（行头已在视口上方）：行头要一次拉回视口，不许来回跳。
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -59,6 +60,8 @@ const expression = `(async () => {
         collapsed[0].click();
         await frames(5);
       }
+      // 中段要先发滚轮：没有用户滚动意图的离底会被时间线当成内容收缩拉回底部
+      if (place !== 'bottom') scroller.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
       scroller.scrollTop = place === 'bottom' ? scroller.scrollHeight : place;
       await frames(14);
       const view = scroller.getBoundingClientRect();
@@ -92,7 +95,64 @@ const expression = `(async () => {
     } finally { root.unmount(); host.remove(); }
   };
 
-  return [await run('at-bottom', 'bottom'), await run('mid-scroll', 1400)];
+  // 长思考块底部单条收起：行头在视口上方、下面还有大段内容，收起后行头该一次回到视口顶部
+  const runLongBlock = async () => {
+    const LONG = Array.from({ length: 160 }, (_, i) => 'long line ' + i + ' of the thinking block.').join('\\n');
+    const longMessages = [];
+    for (let turn = 0; turn < 8; turn++) {
+      longMessages.push({ role: 'user', content: [{ type: 'text', text: 'question ' + turn }] });
+      const content = turn === 2 ? [{ type: 'thinking', text: 'long\\n' + LONG }] : [];
+      content.push({ type: 'text', text: Array.from({ length: 12 }, (_, i) => 'answer ' + turn + ' paragraph ' + i).join('\\n\\n') });
+      longMessages.push({ role: 'assistant', content, stopReason: 'stop' });
+    }
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;top:0;left:0;z-index:2147483647;width:900px;height:720px;display:flex;flex-direction:column;background:#fff';
+    document.body.append(host);
+    const root = ReactDOM.createRoot(host);
+    try {
+      root.render(React.createElement(MessageTimeline, { items: buildTimeline(longMessages, false), busy: false, running: false, emptyTitle: 'flicker', virtualize: true }));
+      // 等挂载时 1.2s 的贴底循环跑完，否则下面往上翻会被它拉回底部
+      await frames(90);
+      const scroller = host.querySelector('[data-virtuoso-scroller]');
+      // 先发一次滚轮：没有用户滚动意图的离底会被时间线当成内容收缩拉回底部
+      const userScroll = top => { scroller.dispatchEvent(new WheelEvent('wheel', { bubbles: true })); scroller.scrollTop = top; };
+      userScroll(0);
+      await frames(10);
+      const findRow = () => host.querySelector('[data-enso="thinking"]');
+      for (let guard = 0; guard < 20 && !findRow(); guard++) { userScroll(scroller.scrollTop + 400); await frames(4); }
+      const row = findRow();
+      if (!row) throw new Error('long-block: thinking row not rendered');
+      row.querySelector(':scope > button').click();
+      await frames(10);
+      const view = () => scroller.getBoundingClientRect();
+      const bottomBtn = () => host.querySelector('[data-enso="thinking-collapse"]');
+      if (!bottomBtn()) throw new Error('long-block: no bottom collapse button');
+      // 把底部收起按钮摆到视口中部，此时行头远在视口上方
+      for (let i = 0; i < 4; i++) {
+        userScroll(scroller.scrollTop + bottomBtn().getBoundingClientRect().top - view().top - 360);
+        await frames(6);
+      }
+      const head = () => { const r = findRow(); return r && r.querySelector(':scope > button'); };
+      const headOffset = () => { const h = head(); return h ? Math.round(h.getBoundingClientRect().top - view().top) : null; };
+      const before = headOffset();
+      if (before === null || before > -200) throw new Error('long-block: head should start well above the viewport, got ' + before);
+      const samples = [];
+      let live = true;
+      const sampler = () => {
+        if (!live) return;
+        samples.push({ st: Math.round(scroller.scrollTop), sh: scroller.scrollHeight, ref: headOffset() });
+        requestAnimationFrame(sampler);
+      };
+      requestAnimationFrame(sampler);
+      await frame();
+      bottomBtn().click();
+      await frames(30);
+      live = false;
+      return { label: 'long-block', expanded: 1, refKey: 'thinking head', samples, final: headOffset(), clientHeight: scroller.clientHeight };
+    } finally { root.unmount(); host.remove(); }
+  };
+
+  return [await run('at-bottom', 'bottom'), await run('mid-scroll', 1400), await runLongBlock()];
 })()`;
 
 const output = execFileSync(
@@ -134,6 +194,17 @@ for (const result of results) {
     [],
     `${result.label}: 参考行先被推开又弹回来，就是高度闪烁: ${JSON.stringify(backtracks)}`
   );
-  assert.ok(trail.length >= 2, `${result.label}: 没量到折叠后的位置变化`);
+  // 参考行原地不动（中段收起下方的块）也是对的，只要求确实量到了
+  assert.ok(
+    result.samples.filter((s) => s.ref !== null).length >= 2,
+    `${result.label}: 没量到参考行的位置`
+  );
+  if (result.final !== undefined) {
+    console.log(`  收起后行头视口位置: ${result.final}`);
+    assert.ok(
+      result.final !== null && result.final >= 0 && result.final < result.clientHeight,
+      `${result.label}: 收起后行头不在视口里: ${result.final}`
+    );
+  }
 }
 console.log('OK：折叠只单向让位，没有回弹');
