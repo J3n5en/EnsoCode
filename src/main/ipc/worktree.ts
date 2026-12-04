@@ -451,9 +451,13 @@ export function registerWorktreeHandlers(): void {
   setTimeout(() => {
     void (async () => {
       const { defaultCleanupWorktreeRoots } = await import('../services/secretary/cleanup');
+      const { reapOrphansUnder } = await import('../services/worktree/procs');
       const managed = path.join(app.getPath('userData'), 'worktrees');
       const roots = new Set([worktreesRoot(), ...defaultCleanupWorktreeRoots(managed)]);
       for (const root of roots) await worktreeTrash.sweep(root);
+      await reapOrphansUnder([...roots], {
+        taskLogDir: path.join(app.getPath('userData'), 'agent', 'pi-agent', 'task-logs'),
+      });
     })().catch((error) => console.warn('[worktree-trash] startup sweep failed', error));
   }, 30_000).unref?.();
   ipcMain.handle(
