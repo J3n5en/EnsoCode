@@ -44,6 +44,7 @@ describe('defaultDraft', () => {
       notify: 'needs-user',
       addressAs: null,
       dailyBriefAt: null,
+      defaultProjectDir: null,
     });
     expect(draft.avatar?.color).toMatch(/^#[0-9a-f]{6}$/u);
     for (const key of REMOVED) expect(draft, key).not.toHaveProperty(key);
@@ -67,6 +68,7 @@ describe('draftFromProfile', () => {
       style: 'detailed',
       notify: 'with-done',
       dailyBriefAt: '09:00',
+      defaultProjectDir: null,
     });
   });
 

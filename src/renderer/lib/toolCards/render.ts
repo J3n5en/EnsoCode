@@ -301,6 +301,7 @@ const CARD_KIND: Record<string, string> = {
   tool: 'Tool card',
   takeover: 'Takeover card',
   cleanup: 'Cleanup card',
+  project: 'Project card',
 };
 
 function confirmation(
@@ -1260,6 +1261,7 @@ const PROFILE_FIELDS: Record<string, string> = {
   notify: 'System notifications',
   dailyBriefAt: 'Daily brief time',
   persona: 'Persona',
+  defaultProjectDir: 'Default project location',
 };
 
 register('secretary_profile_propose', (call, ctx) => {
@@ -1310,6 +1312,72 @@ function proposalBody(call: ToolCallInput, ctx: ToolCardContext, titleKey: strin
 
 register('skill_propose', (call, ctx) => proposalBody(call, ctx, 'Propose skill {{name}}'));
 register('tool_propose', (call, ctx) => proposalBody(call, ctx, 'Propose tool {{name}}'));
+
+function projectToolCard(
+  call: ToolCallInput,
+  ctx: ToolCardContext,
+  title: string,
+  rows: { label: string; value: string }[]
+): ToolCardView {
+  const output = rec(parseJson(call.output));
+  const error = errorText(call, ctx);
+  return view(
+    call,
+    title,
+    [
+      ...(error ? [{ kind: 'error' as const, text: error }] : []),
+      ...(rows.length > 0 ? [{ kind: 'kv' as const, rows }] : []),
+    ],
+    error ? failureStatus(call, ctx) : confirmation(output, ctx)
+  );
+}
+
+/** 失败调用里如果地址带了凭证，卡片上不要再显示出来 */
+function publicCloneUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (!parsed.username && !parsed.password) return url;
+    parsed.username = '';
+    parsed.password = '';
+    return parsed.toString();
+  } catch {
+    return url;
+  }
+}
+
+register('project_open', (call, ctx) => {
+  const args = rec(call.args);
+  const target = str(args?.path) ?? ctx.t('Not set');
+  return projectToolCard(call, ctx, ctx.t('Open project {{path}}', { path: target }), [
+    { label: ctx.t('Path'), value: target },
+  ]);
+});
+
+register('project_create', (call, ctx) => {
+  const args = rec(call.args);
+  const name = str(args?.name) ?? ctx.t('Not set');
+  const parent = str(args?.parentDir);
+  return projectToolCard(call, ctx, ctx.t('Create project {{name}}', { name }), [
+    { label: ctx.t('Name'), value: name },
+    ...(parent ? [{ label: ctx.t('Parent directory'), value: parent }] : []),
+    {
+      label: ctx.t('Initialize a git repository'),
+      value: ctx.t(args?.gitInit === false ? 'No' : 'Yes'),
+    },
+  ]);
+});
+
+register('project_clone', (call, ctx) => {
+  const args = rec(call.args);
+  const url = publicCloneUrl(str(args?.url) ?? '');
+  const name = str(args?.name);
+  const parent = str(args?.parentDir);
+  return projectToolCard(call, ctx, ctx.t('Clone {{url}}', { url: url || ctx.t('Not set') }), [
+    { label: ctx.t('URL'), value: url || ctx.t('Not set') },
+    ...(name ? [{ label: ctx.t('Name'), value: name }] : []),
+    ...(parent ? [{ label: ctx.t('Parent directory'), value: parent }] : []),
+  ]);
+});
 
 register('session_takeover_propose', (call, ctx) => {
   const args = rec(call.args);
