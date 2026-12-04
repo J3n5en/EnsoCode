@@ -21,6 +21,7 @@ import {
   PROJECTED_APPLY_PATCH_PATH_COUNT_LIMIT,
   PROJECTED_APPLY_PATCH_PATH_TEXT_LIMIT,
   PROJECTED_FILE_CHANGE_LIMIT,
+  PROJECTED_FILE_HUNKS_LIMIT,
   PROJECTED_FILE_TEXT_LIMIT,
   type ProjectedApplyPatchOutcome,
   type ProjectedFileChange,
@@ -73,6 +74,7 @@ function projectFileChanges(value: unknown): ProjectedFileChange[] | null {
     }
     const truncated =
       item.oldText.length > PROJECTED_TEXT_LIMIT || item.newText.length > PROJECTED_TEXT_LIMIT;
+    const hunks = item.type === 'update' ? projectHunks(item.hunks) : undefined;
     return [
       {
         path: item.path,
@@ -80,9 +82,56 @@ function projectFileChanges(value: unknown): ProjectedFileChange[] | null {
         newText: capText(item.newText),
         type: item.type,
         ...(truncated ? { truncated: true as const } : {}),
+        ...(hunks ? { hunks } : {}),
       },
     ];
   });
+}
+
+const NO_NEWLINE_LINE = '\\ No newline at end of file';
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
+
+function isHunkLine(line: string): boolean {
+  if (line === NO_NEWLINE_LINE) return true;
+  const prefix = line[0];
+  return prefix === ' ' || prefix === '-' || prefix === '+';
+}
+
+/** 任一字段不合法或超过字符上限就整组丢弃，不留半份 hunks。 */
+function projectHunks(value: unknown): ProjectedFileChange['hunks'] {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  let chars = 0;
+  const hunks: NonNullable<ProjectedFileChange['hunks']> = [];
+  for (const item of value) {
+    if (
+      !isRecord(item) ||
+      !isNonNegativeInteger(item.oldStart) ||
+      !isNonNegativeInteger(item.oldLines) ||
+      !isNonNegativeInteger(item.newStart) ||
+      !isNonNegativeInteger(item.newLines) ||
+      !Array.isArray(item.lines)
+    ) {
+      return undefined;
+    }
+    const lines: string[] = [];
+    for (const line of item.lines) {
+      if (typeof line !== 'string' || !isHunkLine(line)) return undefined;
+      chars += line.length;
+      if (chars > PROJECTED_FILE_HUNKS_LIMIT) return undefined;
+      lines.push(line);
+    }
+    hunks.push({
+      oldStart: item.oldStart,
+      oldLines: item.oldLines,
+      newStart: item.newStart,
+      newLines: item.newLines,
+      lines,
+    });
+  }
+  return hunks;
 }
 
 function projectApplyPatchOutcome(

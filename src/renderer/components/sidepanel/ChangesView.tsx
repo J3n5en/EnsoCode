@@ -67,6 +67,7 @@ const NO_FILES: {
   snapshots: SessionChangeSnapshots;
   incompletePaths?: string[];
   createdPaths?: string[];
+  patchFiles?: { path: string; patches: string[] }[];
 } = {
   files: [],
   snapshots: {},
@@ -249,6 +250,7 @@ export function ChangesView({
 
   const files = allResult.files;
   const incompletePaths = allResult.incompletePaths ?? [];
+  const patchFiles = allResult.patchFiles ?? [];
   // 折叠态按 item id 记，存在 store 里：切 Code/Bot 会卸载整棵 Code 子树，局部 state 留不住。
   // 折叠的文件 CodeView 只渲 header，不解析不高亮
   const collapsedKeys = useSidePanelStore((s) => s.collapsedChangesByConversation[conversationId]);
@@ -261,8 +263,8 @@ export function ChangesView({
   );
   const memoRef = useRef<ChangeItemMemo>(new Map());
   const items = useMemo<CodeViewItem[]>(
-    () => buildChangeItems(files, collapsedIds, memoRef.current),
-    [files, collapsedIds]
+    () => buildChangeItems(files, collapsedIds, memoRef.current, { patchFiles }),
+    [files, collapsedIds, patchFiles]
   );
   const allCollapsed = items.length > 0 && items.every((item) => item.collapsed);
   const toggleAll = () =>
@@ -424,7 +426,7 @@ export function ChangesView({
     (item: CodeViewItem) => {
       const file = filesByItemId.get(item.id);
       const path = file?.path ?? (item.type === 'diff' ? item.fileDiff.name : '');
-      const rel = file ? relOf(file.path) : null;
+      const rel = path ? relOf(path) : null;
       return (
         <ChangeFileHeader
           item={item}
@@ -482,7 +484,8 @@ export function ChangesView({
             unavailable={project?.kind === 'ssh'}
             editWriteKey={editWriteKey}
           />
-        ) : loading || (files.length === 0 && incompletePaths.length === 0) ? (
+        ) : loading ||
+          (files.length === 0 && incompletePaths.length === 0 && patchFiles.length === 0) ? (
           <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
             {loading ? t('Loading...') : t('No file changes in this conversation yet.')}
           </div>
@@ -502,7 +505,7 @@ export function ChangesView({
                 </div>
               </div>
             ))}
-            {files.length > 0 && (
+            {(files.length > 0 || patchFiles.length > 0) && (
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                 <CodeView
                   className="min-h-0 w-full"
