@@ -124,6 +124,7 @@ const HELP = `${USAGE}
   autoUpdate、autoRestartForUpdate、updateChannel 启动时读取：set 返回 requiresRestart 且不写入。
 连接:
   仅本机 socket <userData>/cli/cli.sock（Windows 命名管道）+ 每次启动生成的 <userData>/cli-token。
+同名文件夹: 名为 config、trigger、plugin、help 的文件夹要用 enso ./config 打开。
 完整键清单（含类型、是否可写/需重启/密钥）：enso config help --json（需应用在运行）
 秘书触发器帮助：enso trigger help
 示例:

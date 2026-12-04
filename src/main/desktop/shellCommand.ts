@@ -5,10 +5,9 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { type Locale, translate } from '@shared/i18n';
-import type { ShellIntegration } from '@shared/shellIntegration';
+import { ENSO_COMMAND_TARGET, type ShellIntegration } from '@shared/shellIntegration';
 import { dialog } from 'electron';
 
-const ENSO_COMMAND_TARGET = '/usr/local/bin/enso';
 const QUICK_ACTION = 'Open with EnsoCode.workflow';
 const execFileAsync = promisify(execFile);
 
