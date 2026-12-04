@@ -61,6 +61,9 @@ vi.mock('../services/worktree/service', async (importOriginal) => ({
   repoIsClean: vi.fn(),
   worktreeStatus: mocks.status,
 }));
+vi.mock('../services/worktree/procs', () => ({
+  reapOrphansUnder: vi.fn(async () => {}),
+}));
 
 await import('./worktree');
 

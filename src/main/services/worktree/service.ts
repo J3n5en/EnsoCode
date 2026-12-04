@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { mapLimited } from '../../../shared/coalesceRuns';
 import type { SessionWorktree, WorktreeStatus } from '../../../shared/types/worktree';
 import { copyWorktreeIncludes } from './include';
+import { stopProcessesUnder } from './procs';
 import { seedWorktreeDependencies } from './seed';
 import { worktreeTrash } from './trash';
 
@@ -307,6 +308,7 @@ export async function currentBranch(repoPath: string): Promise<string | null> {
  */
 export async function removeSessionWorktree(record: SessionWorktree, root?: string): Promise<void> {
   if (existsSync(record.path)) {
+    let stopped = false;
     if (root) {
       const retired = await worktreeTrash.retire({
         repoPath: record.repoPath,
@@ -314,6 +316,14 @@ export async function removeSessionWorktree(record: SessionWorktree, root?: stri
         root,
       });
       if (retired.status !== 'failed') return;
+      stopped = retired.reason !== 'not-under-root';
+    }
+    if (!stopped) {
+      try {
+        await stopProcessesUnder(record.path);
+      } catch (error) {
+        console.warn('[worktree-procs] stop before remove failed', error);
+      }
     }
     try {
       await git(record.repoPath, 'worktree', 'remove', '--force', record.path);
