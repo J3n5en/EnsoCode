@@ -1,0 +1,166 @@
+import fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { MemoryV2Service } from './service';
+import type { MemoryV2Store } from './store';
+
+const tempDirs: string[] = [];
+
+function makeTempUserData(): string {
+  const dir = fs.mkdtempSync(path.join(tmpdir(), 'enso-mem-space-removal-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+/** 隔离 userData：v2 根目录是 `<userData>/memory/v2`，与真实 profile 完全分开 */
+function makeService(userData: string): MemoryV2Service {
+  return new MemoryV2Service({
+    memoryRoot: () => path.join(userData, 'memory'),
+    sessionsDir: () => path.join(userData, 'agent', 'sessions'),
+    llmResolver: async () => null,
+    transcriptReader: async () => [],
+    onChanged: () => {},
+    isAutoDreamEnabled: () => false,
+  });
+}
+
+function seedSpace(store: MemoryV2Store, spaceId: string, marker: string): void {
+  writeDocOrFail(store, spaceId, 'profile.md', `# ${marker}\n\n${marker} 的长期偏好。`);
+  writeDocOrFail(
+    store,
+    spaceId,
+    `decisions/${marker}.md`,
+    `# ${marker} 决策\n\n采用 ${marker} 方案。`
+  );
+  store.db
+    .prepare(
+      `INSERT INTO session_cursors (session_id, space_id, session_file, updated_at)
+       VALUES (?, ?, ?, ?)`
+    )
+    .run(`sess-${marker}`, spaceId, `/tmp/${marker}.jsonl`, new Date().toISOString());
+  store.recordDiff({
+    spaceId,
+    trigger: 'dream',
+    summary: `${marker} diff`,
+    operations: [
+      {
+        op: 'update',
+        spaceId,
+        relPath: 'profile.md',
+        title: marker,
+        beforeMarkdown: null,
+        afterMarkdown: `# ${marker}`,
+      },
+    ],
+  });
+}
+
+function writeDocOrFail(
+  store: MemoryV2Store,
+  spaceId: string,
+  relPath: string,
+  body: string
+): void {
+  const result = store.writeDoc({ spaceId, relPath, body, source: 'user_stated' });
+  expect(result.status, `${spaceId}/${relPath}: ${JSON.stringify(result)}`).toBe('written');
+}
+
+function rowsFor(store: MemoryV2Store, table: string, spaceId: string): number {
+  const row = store.db
+    .prepare(`SELECT count(*) AS c FROM ${table} WHERE space_id = ?`)
+    .get(spaceId) as {
+    c: number;
+  };
+  return row.c;
+}
+
+describe('删除记忆空间（Bot / 聊天 / 项目被删）', () => {
+  it('只清被删空间的目录、索引、游标与 Diff，其他空间仍可读可检索', () => {
+    const userData = makeTempUserData();
+    const svc = makeService(userData);
+    const store = svc.getStore();
+    seedSpace(store, 'bot:b1', 'botnote');
+    seedSpace(store, 'proj:p1', 'projnote');
+    writeDocOrFail(store, 'global', 'profile.md', '# 全局\n\n始终用中文回复。');
+    // 空间删除路径必然会产生的墓碑
+    store.deleteDoc('bot:b1', 'decisions/botnote.md');
+    const v2Root = path.join(userData, 'memory', 'v2');
+    expect(fs.existsSync(path.join(v2Root, 'bots', 'b1'))).toBe(true);
+
+    const result = svc.removeSpace('bot:b1');
+    expect(result.removed).toBe(true);
+
+    // 目录与 Markdown 快照彻底不存在
+    expect(fs.existsSync(path.join(v2Root, 'bots', 'b1'))).toBe(false);
+    // 空了的分组目录一并收掉
+    expect(fs.existsSync(path.join(v2Root, 'bots'))).toBe(false);
+    // 索引行、FTS、墓碑、游标、Diff 全部清空
+    for (const table of ['docs', 'docs_fts', 'tombstones', 'session_cursors', 'memory_diffs']) {
+      expect(rowsFor(store, table, 'bot:b1'), table).toBe(0);
+    }
+    expect(store.listDocs('bot:b1')).toEqual([]);
+    expect(store.search({ query: 'botnote 方案', spaceIds: ['bot:b1'] })).toEqual([]);
+    expect(store.getHotSnapshot([{ spaceId: 'bot:b1' }]).text).toBe('');
+
+    // 其他空间原样保留：目录、索引、检索、热快照
+    expect(fs.existsSync(path.join(v2Root, 'projects', 'p1', 'profile.md'))).toBe(true);
+    expect(store.listDocs('proj:p1').length).toBe(2);
+    expect(rowsFor(store, 'session_cursors', 'proj:p1')).toBe(1);
+    expect(rowsFor(store, 'memory_diffs', 'proj:p1')).toBe(1);
+    expect(store.search({ query: 'projnote 方案', spaceIds: ['proj:p1'] }).length).toBeGreaterThan(
+      0
+    );
+    expect(svc.getHotSnapshot({ projectId: 'p1' })).toContain('projnote');
+    expect(fs.existsSync(path.join(v2Root, 'global', 'profile.md'))).toBe(true);
+    expect(store.search({ query: '中文回复', spaceIds: ['global'] }).length).toBeGreaterThan(0);
+    store.close();
+  });
+
+  it('删除后在途 Dreaming 的迟到写入被拒绝，不会把目录重建出来', () => {
+    const userData = makeTempUserData();
+    const svc = makeService(userData);
+    const store = svc.getStore();
+    seedSpace(store, 'chat:c1', 'chatnote');
+
+    svc.removeSpace('chat:c1');
+
+    const late = store.writeDoc({
+      spaceId: 'chat:c1',
+      relPath: 'profile.md',
+      body: '# 迟到写回\n\n不该复活。',
+      source: 'observed',
+    });
+    expect(late.status).toBe('rejected');
+    expect(fs.existsSync(path.join(userData, 'memory', 'v2', 'chats', 'c1'))).toBe(false);
+    store.close();
+  });
+
+  it('非法 spaceId 抛错而不是猜一个目录：路径穿越不会波及其他空间', () => {
+    const userData = makeTempUserData();
+    const svc = makeService(userData);
+    const store = svc.getStore();
+    seedSpace(store, 'proj:p1', 'projnote');
+    const v2Root = path.join(userData, 'memory', 'v2');
+
+    for (const bad of ['../global', 'bot:..', 'proj:p1/../../global', '', 'nonsense']) {
+      expect(() => svc.removeSpace(bad), bad).toThrow();
+    }
+    expect(fs.existsSync(path.join(v2Root, 'global'))).toBe(false);
+    expect(store.listDocs('proj:p1').length).toBe(2);
+    store.close();
+  });
+
+  it('删除不存在的空间是空操作', () => {
+    const userData = makeTempUserData();
+    const svc = makeService(userData);
+    expect(svc.removeSpace('bot:missing')).toEqual({ removed: false, docs: 0 });
+    svc.getStore().close();
+  });
+});

@@ -190,6 +190,16 @@ export class MemoryV2Service {
   // 1. Frozen Snapshot（会话启动热前缀注入，< 2ms）
   // ---------------------------------------------------------------------------
 
+  /**
+   * 删除一个记忆空间（Bot / 聊天 / 项目被删时调用）。索引行、游标、Diff 与 Markdown 目录一起清，
+   * 其它空间与 global 不受影响；之后新会话的 Frozen Snapshot 不会再读到它。
+   */
+  removeSpace(spaceId: string): { removed: boolean; docs: number } {
+    const result = this.getStore().removeSpace(spaceId);
+    if (result.removed) this.notify();
+    return result;
+  }
+
   getHotSnapshot(ctx: MemorySpaceContext, labeler: (spaceId: string) => string = (s) => s): string {
     const store = this.getStore();
     const spaceIds = resolveSpaceIds('all', ctx);

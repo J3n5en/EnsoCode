@@ -1886,7 +1886,7 @@ export function registerBotHandlers(): void {
       if (result.ok) {
         // discardBot 会连带删掉该成员的私聊：按删除前后的差集认出这些聊天，像删聊天那样清本地副本
         const removed = before.filter((id) => !chats.get(id));
-        await removeMemorySpace(app.getPath('userData'), `bot:${botId}`);
+        await removeMemorySpace(`bot:${botId}`);
         for (const id of removed) await removeChatCopies(id);
       }
       return result.ok
@@ -2023,7 +2023,7 @@ export function registerBotHandlers(): void {
         chatId,
         threads.map((thread) => thread.id)
       );
-      await removeMemorySpace(app.getPath('userData'), `chat:${chatId}`);
+      await removeMemorySpace(`chat:${chatId}`);
       return { ok: true };
     }
   );

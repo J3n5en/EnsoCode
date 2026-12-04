@@ -163,6 +163,8 @@ export class MemoryV2Store {
   readonly rootDir: string;
   readonly db: Database.Database;
   private closed = false;
+  /** 已删除的空间：在途 Dreaming 收尾时写回会被拒绝，避免把删掉的目录重建出来 */
+  private readonly removedSpaces = new Set<string>();
 
   constructor(rootDir: string) {
     this.rootDir = path.resolve(rootDir);
@@ -321,6 +323,10 @@ export class MemoryV2Store {
   writeDoc(input: WriteMemoryV2Input): WriteMemoryV2Result {
     const rawBody = input.body.trim();
     if (!rawBody) return { status: 'rejected', reason: 'Memory content cannot be empty.' };
+    // 空间已删：在途 Dreaming 的迟到写回直接丢弃，不能把刚删掉的目录重建出来
+    if (this.removedSpaces.has(input.spaceId)) {
+      return { status: 'rejected', reason: 'Memory space was deleted.' };
+    }
 
     let absPath: string;
     let normRel: string;
@@ -570,6 +576,38 @@ export class MemoryV2Store {
     const split = splitDocId(id);
     if (!split) return { deleted: false, beforeMarkdown: null };
     return this.deleteDoc(split.spaceId, split.relPath, reason);
+  }
+
+  /**
+   * 彻底删除一个记忆空间（Bot / 聊天 / 项目被删时调用）：
+   * 1. 删掉 index.db 里属于它的 docs、FTS、墓碑、会话游标与可撤回 Diff；
+   * 2. 删掉 `<root>/<group>/<id>` 目录（Markdown 权威源 + INDEX.md 快照）；
+   * 3. 记入 removedSpaces，在途 Dreaming 迟到的写回被拒绝，不会重建目录。
+   * global 与其他空间的行、目录、游标一概不动。spaceId 非法时抛错而不是猜一个目录。
+   */
+  removeSpace(spaceId: string): { removed: boolean; docs: number } {
+    const spaceDir = this.resolveSpaceDir(spaceId);
+    const docs = this.db.transaction(() => {
+      const changes = this.db.prepare('DELETE FROM docs WHERE space_id = ?').run(spaceId).changes;
+      this.db.prepare('DELETE FROM docs_fts WHERE space_id = ?').run(spaceId);
+      this.db.prepare('DELETE FROM tombstones WHERE space_id = ?').run(spaceId);
+      this.db.prepare('DELETE FROM session_cursors WHERE space_id = ?').run(spaceId);
+      this.db.prepare('DELETE FROM memory_diffs WHERE space_id = ?').run(spaceId);
+      return changes;
+    })();
+    const existedOnDisk = fs.existsSync(spaceDir);
+    if (existedOnDisk) {
+      fs.rmSync(spaceDir, { recursive: true, force: true });
+      // 分组目录空了也收掉（v2/projects|bots|chats），根目录永远保留；下次写入会 mkdirSync 重建
+      const groupDir = path.dirname(spaceDir);
+      try {
+        if (groupDir !== this.rootDir && fs.readdirSync(groupDir).length === 0) {
+          fs.rmdirSync(groupDir);
+        }
+      } catch {}
+    }
+    this.removedSpaces.add(spaceId);
+    return { removed: existedOnDisk || docs > 0, docs };
   }
 
   /**
