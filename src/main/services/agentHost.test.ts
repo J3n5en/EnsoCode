@@ -871,7 +871,11 @@ describe('agentHost 成员 agent type', () => {
         systemPrompt: 'you review',
         tools: 'readonly',
         allowModelOverride: false,
-        skillPaths: ['/plugins/example.demo/skills/review'],
+        // 插件声明的 skill 在前，随后是生效中的内置 skill（electron 桩的 userData）
+        skillPaths: [
+          '/plugins/example.demo/skills/review',
+          path.join('/tmp/enso-code-test/userData', 'builtin-skills', 'enso-config'),
+        ],
       });
       expect(
         configuredAgentTypes(new Set(), false, []).some((entry) => entry.name === 'demo:reviewer')

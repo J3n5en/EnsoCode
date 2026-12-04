@@ -1786,7 +1786,8 @@ export function spawnSession(
   const pluginPresetScopes = activePluginPresets.length > 0 ? activePluginPresets : [undefined];
   const skillPaths = dedupePaths([
     ...enabledSkillPaths(preset),
-    ...(secretary ? [] : enabledBuiltinSkillPaths(state, preset)),
+    // 内置 skill 不受预设圈定（与默认预设同口径）；秘书走 secretarySkillPaths，Bot 只挂勾选的
+    ...(secretary ? [] : enabledBuiltinSkillPaths(state, bot?.skillIds)),
     ...pluginPresetScopes.flatMap(
       (id) => extensionPlugins?.skillPathsForSpawn(id, secretaryPluginIds) ?? []
     ),
@@ -3271,12 +3272,16 @@ export function configuredAgentTypes(
       (type.modelMode ?? 'agent_pick') === 'agent_pick' && hasSubagentModels
         ? 'agent_pick'
         : 'follow';
+    const resources = resolveAgentTypeResources(type);
     return {
       name: type.name,
       description: type.description,
       systemPrompt: type.systemPrompt,
       tools: type.tools,
       ...(type.writeScope ? { writeScope: [...type.writeScope] } : {}),
+      ...(resources.ok && resources.skillPaths.length > 0
+        ? { skillPaths: [...resources.skillPaths] }
+        : {}),
       allowModelOverride: effectiveMode === 'agent_pick',
     };
   });
@@ -3438,7 +3443,9 @@ function isSubagentModelEntry(value: unknown): value is SubagentModelEntry {
 }
 
 function resolveAgentTypeResources(
-  definition: Pick<RuntimeAgentType, 'skillIds' | 'mcpServerIds' | 'pluginSkillPaths'>
+  definition: Pick<RuntimeAgentType, 'skillIds' | 'mcpServerIds' | 'pluginSkillPaths'> & {
+    source?: MemberAgentType['source'];
+  }
 ):
   | { ok: true; skillPaths: readonly string[]; mcpServers: readonly McpServerSpawnConfig[] }
   | { ok: false; error: string } {
@@ -3459,7 +3466,12 @@ function resolveAgentTypeResources(
   }
   return {
     ok: true,
-    skillPaths: [...(skillPaths as string[]), ...(definition.pluginSkillPaths ?? [])],
+    skillPaths: dedupePaths([
+      ...(skillPaths as string[]),
+      ...(definition.pluginSkillPaths ?? []),
+      // 与父会话同口径挂上生效中的内置 skill；Bot 成员与 Bot 会话一样只挂勾选的
+      ...(definition.source === 'bot' ? [] : enabledBuiltinSkillPaths(state)),
+    ]),
     mcpServers: mcpEntries.map((entry) => toMcpSpawnConfig(entry!)),
   };
 }
