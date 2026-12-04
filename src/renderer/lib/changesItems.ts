@@ -1,6 +1,11 @@
-import { type CodeViewDiffItem, type FileDiffMetadata, parseDiffFromFile } from '@pierre/diffs';
+import {
+  type CodeViewDiffItem,
+  type FileDiffMetadata,
+  getSingularPatch,
+  parseDiffFromFile,
+} from '@pierre/diffs';
 import { diffCacheKey } from './diffCacheKey';
-import type { SessionChangeFile } from './sessionChanges';
+import type { SessionChangeFile, SessionChangePatchFile } from './sessionChanges';
 
 interface MemoEntry {
   oldText: string;
@@ -17,7 +22,7 @@ export function buildChangeItems(
   files: SessionChangeFile[],
   collapsedIds: ReadonlySet<string>,
   memo: ChangeItemMemo,
-  options: { ignoreLineEndings?: boolean } = {}
+  options: { ignoreLineEndings?: boolean; patchFiles?: SessionChangePatchFile[] } = {}
 ): CodeViewDiffItem[] {
   const seen = new Set<string>();
   const items = files.map((file) => {
@@ -44,6 +49,24 @@ export function buildChangeItems(
     memo.set(id, { oldText, newText, collapsed, version, fileDiff });
     return { id, type: 'diff' as const, fileDiff, version, collapsed };
   });
+  const patchItems = (options.patchFiles ?? []).flatMap((file) =>
+    file.patches.map((patch, index) => {
+      const id = `diff:${file.path}#${index}`;
+      seen.add(id);
+      const collapsed = collapsedIds.has(id);
+      const prev = memo.get(id);
+      const contentChanged = !prev || prev.oldText !== patch || prev.newText !== '';
+      const fileDiff = contentChanged || !prev ? getSingularPatch(patch) : prev.fileDiff;
+      if (contentChanged || !prev) fileDiff.cacheKey = diffCacheKey(id, patch, '');
+      const version = !prev
+        ? 0
+        : contentChanged || prev.collapsed !== collapsed
+          ? prev.version + 1
+          : prev.version;
+      memo.set(id, { oldText: patch, newText: '', collapsed, version, fileDiff });
+      return { id, type: 'diff' as const, fileDiff, version, collapsed };
+    })
+  );
   for (const id of memo.keys()) if (!seen.has(id)) memo.delete(id);
-  return items;
+  return [...items, ...patchItems];
 }

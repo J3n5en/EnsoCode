@@ -3,6 +3,7 @@ import path from 'node:path';
 import { withFileMutationQueue } from '@earendil-works/pi-coding-agent';
 import { type AppliedFileChange, PROJECTED_FILE_TEXT_LIMIT } from '@shared/types/fileChanges';
 import { APPLY_PATCH_NO_EDITS_HINT } from './guidance';
+import { fileChangeHunks } from './hunks';
 import { createLocalApplyPatchIo, normalizePatchPath } from './localIo';
 import { parseApplyPatch, requireApplyPatchInput } from './parser';
 import { applyUpdateChunks, decodePatchText, type MatchBudget } from './text';
@@ -323,11 +324,7 @@ function result(
     kind: 'apply_patch',
     status,
     // details 随会话落盘且常驻 worker 内存，全文会让会话涨到数十 MB；只留投影用得到的部分
-    fileChanges: fileChanges.map((change) => ({
-      ...change,
-      oldText: capDetailText(change.oldText),
-      newText: capDetailText(change.newText),
-    })),
+    fileChanges: fileChanges.map(detailChange),
     applied,
     failed,
     ...(error ? { error } : {}),
@@ -357,6 +354,22 @@ function capDetailText(text: string): string {
   return text.length <= PROJECTED_FILE_TEXT_LIMIT
     ? text
     : `${text.slice(0, PROJECTED_FILE_TEXT_LIMIT)}\n…`;
+}
+
+/** 全文只在这里还在内存里。截断前算出 hunks，details 仍只留预览。 */
+function detailChange(change: AppliedFileChange): AppliedFileChange {
+  const truncated =
+    change.type === 'update' &&
+    (change.oldText.length > PROJECTED_FILE_TEXT_LIMIT ||
+      change.newText.length > PROJECTED_FILE_TEXT_LIMIT);
+  const hunks = truncated ? fileChangeHunks(change.oldText, change.newText) : undefined;
+  return {
+    path: change.path,
+    oldText: capDetailText(change.oldText),
+    newText: capDetailText(change.newText),
+    type: change.type,
+    ...(hunks ? { hunks } : {}),
+  };
 }
 
 async function runPlan(plan: ReadyPlan, signal?: AbortSignal) {

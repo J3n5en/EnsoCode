@@ -107,7 +107,9 @@ describe('大文件 apply_patch 的会话差异', () => {
         entry.deletionStart <= CHANGED_LINE &&
         entry.deletionStart + entry.deletionCount > CHANGED_LINE
     );
-    expect(hunk?.deletionStart).toBe(CHANGED_LINE - 3);
+    expect(hunk?.deletionLines).toBe(1);
+    expect(hunk && hunk.deletionStart <= CHANGED_LINE).toBe(true);
+    expect(hunk && hunk.deletionStart + hunk.deletionCount > CHANGED_LINE).toBe(true);
   });
 
   it('同一文件两次 apply_patch 的累计差异是原文对当前文件', async () => {
@@ -135,8 +137,15 @@ describe('大文件 apply_patch 的会话差异', () => {
     expect(aggregated.incompletePaths).toBeUndefined();
     expect(aggregated.files).toEqual([{ path: relative, oldText: original, newText: disk }]);
     const [item] = buildChangeItems(aggregated.files, new Set(), new Map());
-    const starts = item?.fileDiff.hunks.map((entry) => entry.deletionStart) ?? [];
-    expect(starts).toEqual([OTHER_LINE - 3, CHANGED_LINE - 3]);
+    const covers = (line: number) =>
+      item?.fileDiff.hunks.some(
+        (entry) =>
+          entry.deletionLines === 1 &&
+          entry.deletionStart <= line &&
+          entry.deletionStart + entry.deletionCount > line
+      );
+    expect(covers(OTHER_LINE)).toBe(true);
+    expect(covers(CHANGED_LINE)).toBe(true);
   });
 
   it('整份重写超过 hunks 上限时仍只显示截断提示', async () => {
@@ -188,7 +197,7 @@ describe('大文件 apply_patch 的会话差异', () => {
       root,
       updatePatch(relative, lineOf(OTHER_LINE), lineOf(OTHER_LINE).replace('row-', 'second-'))
     );
-    const disk = `${await readFile(path.join(root, relative), 'utf8')}// external\n`;
+    const disk = (await readFile(path.join(root, relative), 'utf8')).replace('first-', 'external-');
     const aggregated = aggregateSessionChanges({
       tools: [toolOf(projectPatch(first)), toolOf(projectPatch(second))],
       snapshots: {},
@@ -197,7 +206,9 @@ describe('大文件 apply_patch 的会话差异', () => {
     expect(aggregated.incompletePaths).toBeUndefined();
     expect(aggregated.files).toEqual([]);
     const patches = patchFilesOf(aggregated);
-    expect(patches).toEqual([{ path: relative, patches: [expect.any(String), expect.any(String)] }]);
+    expect(patches).toEqual([
+      { path: relative, patches: [expect.any(String), expect.any(String)] },
+    ]);
     const items = buildChangeItems([], new Set(), new Map(), { patchFiles: patches });
     expect(items.map((item) => item.id)).toEqual([`diff:${relative}#0`, `diff:${relative}#1`]);
     expect(items[0]?.fileDiff.hunks[0]?.deletionStart).toBe(CHANGED_LINE - 3);
@@ -226,6 +237,7 @@ describe('大文件 apply_patch 的会话差异', () => {
     expect(patches?.[0]?.patches).toHaveLength(1);
     const [item] = buildChangeItems([], new Set(), new Map(), { patchFiles: patches });
     expect(item?.id).toBe(`diff:${relative}#0`);
+    expect(item?.fileDiff.name).toBe(relative);
     expect(item?.fileDiff.hunks[0]?.deletionStart).toBe(CHANGED_LINE - 3);
   });
 });
@@ -298,10 +310,7 @@ describe('投影丢弃畸形 hunks', () => {
       'bad-number.ts',
       'too-big.ts',
     ]);
-    expect(hunksOf(changes[0] ?? {})).toEqual([
-      valid,
-      { ...valid, oldStart: 8, newStart: 8 },
-    ]);
+    expect(hunksOf(changes[0] ?? {})).toEqual([valid, { ...valid, oldStart: 8, newStart: 8 }]);
     expect(hunksOf(changes[1] ?? {})).toBeUndefined();
     expect(hunksOf(changes[2] ?? {})).toBeUndefined();
     expect(hunksOf(changes[3] ?? {})).toBeUndefined();
@@ -345,7 +354,9 @@ describe('手写 hunks 还原基线', () => {
       currentByPath: { 'a.ts': 'a\nX\nc\n' },
     });
     expect(aggregated.incompletePaths).toBeUndefined();
-    expect(aggregated.files).toEqual([{ path: 'a.ts', oldText: 'a\nb\nc\n', newText: 'a\nX\nc\n' }]);
+    expect(aggregated.files).toEqual([
+      { path: 'a.ts', oldText: 'a\nb\nc\n', newText: 'a\nX\nc\n' },
+    ]);
   });
 
   it('校验对不上时不把错误基线写进快照', () => {

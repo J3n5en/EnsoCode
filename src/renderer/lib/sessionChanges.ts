@@ -4,6 +4,7 @@ import {
   type SessionChangeSnapshots,
 } from '@shared/types/fileChanges';
 import { toWorkspaceRelativePath } from '@/components/chat/markdownLinks';
+import { formatHunkPatch, formatTextPatch, revertHunks } from './revertHunks';
 
 export interface EditBlock {
   oldText: string;
@@ -24,6 +25,12 @@ export interface SessionChangeFile {
   path: string;
   oldText: string;
   newText: string;
+}
+
+/** 主路径还原失败时按次显示。每段是一份 unified diff 文本。 */
+export interface SessionChangePatchFile {
+  path: string;
+  patches: string[];
 }
 
 /** 逐项引用比较：流式重建 timeline 时 tools 内容未变则复用旧引用，避免下游读盘/解析 diff 重跑 */
@@ -121,6 +128,8 @@ export function aggregateSessionChanges(input: {
   incompletePaths?: string[];
   /** 会话新建的文件：第一笔物理操作就是 add，基线只能是空文件（还原即删除） */
   createdPaths?: string[];
+  /** 基线还原失败、但每一笔截断的 apply_patch 都有 hunks 时，按时间顺序分段 */
+  patchFiles?: SessionChangePatchFile[];
 } {
   const byPath = new Map<string, SessionChangeTool[]>();
   for (const tool of input.tools) {
@@ -141,6 +150,7 @@ export function aggregateSessionChanges(input: {
   }
 
   const files: SessionChangeFile[] = [];
+  const patchFiles: SessionChangePatchFile[] = [];
   const incompletePaths = new Set<string>();
   const createdPaths = new Set<string>();
   for (const [path, tools] of byPath) {
@@ -154,22 +164,27 @@ export function aggregateSessionChanges(input: {
     const lastTexts = lastChange ? usableTexts(lastChange) : null;
     const snapshot = snapshots[path];
 
-    // 基线 = 会话开始时该文件的内容。字符串快照最权威；否则从第一笔 apply_patch 之前的状态
-    // （它自己记下的 oldText，没有 apply_patch 就是当前全文）倒推掉在它之前的 edit。
-    // 中途的 oldText 不能冒充会话初始状态，倒推也不能跨过 apply_patch。
+    // 基线 = 会话开始时该文件的内容。字符串快照最权威。
+    // 否则用第一笔 apply_patch 的完整 oldText；它被截断时从当前全文按 hunks 倒推。
+    // 再倒推第一笔 apply_patch 之前的 edit。中途的 oldText 不能冒充会话初始状态。
     const firstChangeIndex = tools.findIndex((tool) => tool.fileChange);
     const leading = firstChangeIndex === -1 ? tools : tools.slice(0, firstChangeIndex);
     const leadingEdits = leading.flatMap((tool) => tool.edits ?? []);
-    const anchor = changes[0]
+    const firstOldMissing =
+      changes[0] != null && changes[0].type !== 'add' && firstTexts?.oldText == null;
+    let anchor = changes[0]
       ? changes[0].type === 'add'
         ? ''
         : (firstTexts?.oldText ?? null)
       : typeof current === 'string'
         ? current
         : null;
+    if (firstOldMissing && typeof current === 'string' && firstChangeIndex !== -1) {
+      const recovered = revertToAnchor(tools, firstChangeIndex, current);
+      if (recovered != null) anchor = recovered;
+    }
     const baselineTruncated =
-      (changes[0] != null && changes[0].type !== 'add' && firstTexts?.oldText == null) ||
-      leadingEdits.some(blockTruncated);
+      (firstOldMissing && anchor == null) || leadingEdits.some(blockTruncated);
     let oldText: string | null = typeof snapshot === 'string' ? snapshot : null;
     if (oldText == null && !baselineTruncated) {
       if (leadingEdits.length > 0)
@@ -184,6 +199,22 @@ export function aggregateSessionChanges(input: {
         ? current
         : (lastTexts?.newText ?? lastOperation?.writeContent ?? null);
 
+    if (oldText != null && newText != null) {
+      if (oldText === newText && changes.length === 0) continue;
+      snapshots[path] = oldText;
+      if (firstChangeIndex === 0 && changes[0].type === 'add' && oldText === '') {
+        createdPaths.add(path);
+      }
+      files.push({ path, oldText, newText });
+      continue;
+    }
+
+    const segments = degradedPatches(tools);
+    if (segments) {
+      patchFiles.push({ path, patches: segments });
+      continue;
+    }
+
     // 旧逻辑把「只有新文本被截断」也写成 null；只要这次能算出完整基线就撤销它
     if (oldText == null) {
       if (snapshot === undefined && baselineTruncated) snapshots[path] = null;
@@ -192,14 +223,7 @@ export function aggregateSessionChanges(input: {
     }
     if (newText == null) {
       if (lastChange != null && lastTexts?.newText == null) incompletePaths.add(path);
-      continue;
     }
-    if (oldText === newText && changes.length === 0) continue;
-    snapshots[path] = oldText;
-    if (firstChangeIndex === 0 && changes[0].type === 'add' && oldText === '') {
-      createdPaths.add(path);
-    }
-    files.push({ path, oldText, newText });
   }
 
   return {
@@ -207,5 +231,67 @@ export function aggregateSessionChanges(input: {
     snapshots,
     ...(incompletePaths.size > 0 ? { incompletePaths: [...incompletePaths] } : {}),
     ...(createdPaths.size > 0 ? { createdPaths: [...createdPaths] } : {}),
+    ...(patchFiles.length > 0 ? { patchFiles } : {}),
   };
+}
+
+/** 从当前全文倒推到第一笔 apply_patch 之前。对不上或遇到 write 就放弃。 */
+function revertToAnchor(
+  tools: SessionChangeTool[],
+  firstChangeIndex: number,
+  current: string
+): string | null {
+  let text = current;
+  for (let index = tools.length - 1; index >= firstChangeIndex; index -= 1) {
+    const tool = tools[index];
+    if (!tool) return null;
+    if (tool.writeContent != null) return null;
+    if (tool.edits?.length) {
+      if (tool.edits.some(blockTruncated)) return null;
+      const previous = reconstructOld(text, tool.edits);
+      if (previous == null) return null;
+      text = previous;
+    }
+    const change = tool.fileChange;
+    if (!change) continue;
+    const texts = usableTexts(change);
+    if (texts.oldText != null) {
+      if (texts.newText != null && texts.newText !== text) return null;
+      text = texts.oldText;
+      continue;
+    }
+    if (change.type === 'update' && change.hunks?.length) {
+      const previous = revertHunks(text, change.hunks);
+      if (previous == null) return null;
+      text = previous;
+      continue;
+    }
+    return null;
+  }
+  return text;
+}
+
+/** 链上仍有无 hunks 的截断变更时返回 null，调用方保持截断提示。 */
+function degradedPatches(tools: SessionChangeTool[]): string[] | null {
+  const patches: string[] = [];
+  for (const tool of tools) {
+    if (tool.writeContent != null && isProjectedTextTruncated(tool.writeContent)) return null;
+    if (tool.edits?.some(blockTruncated)) return null;
+    const change = tool.fileChange;
+    if (!change) continue;
+    if (change.hunks?.length) {
+      patches.push(formatHunkPatch(change.path, change.hunks));
+      continue;
+    }
+    const texts = usableTexts(change);
+    if (texts.oldText != null && texts.newText != null) {
+      if (texts.oldText === texts.newText) continue;
+      const patch = formatTextPatch(change.path, texts.oldText, texts.newText);
+      if (!patch) return null;
+      patches.push(patch);
+      continue;
+    }
+    return null;
+  }
+  return patches.length > 0 ? patches : null;
 }
