@@ -47,6 +47,22 @@ describe('effectiveDisabledBuiltinTools', () => {
     }
   });
 
+  it('memory 的默认关闭理由不再声称依赖 embedding（v2 零向量、零模型下载）', () => {
+    const memory = BUILTIN_TOOLS.find((tool) => tool.id === 'memory');
+    expect(memory?.defaultOffReason).toBeTruthy();
+    // 现在唯一的代价是每轮常驻的上下文占用
+    expect(memory?.defaultOffReason).toMatch(/context/i);
+    // v1 的理由（依赖不内置的 embedding 模型）随 Memory v2 失效，不许写回来
+    expect(memory?.defaultOffReason).not.toMatch(/embedding|向量|GGUF/i);
+  });
+
+  it('每个默认关闭的工具都声明了自己的默认关闭理由', () => {
+    for (const id of DEFAULT_DISABLED_BUILTIN_TOOLS) {
+      const tool = BUILTIN_TOOLS.find((candidate) => candidate.id === id);
+      expect(tool?.defaultOffReason?.trim(), id).toBeTruthy();
+    }
+  });
+
   it('用户显式存了空列表 = 全开（不重新叠加默认关闭）', () => {
     expect(effectiveDisabledBuiltinTools([])).toEqual([]);
   });

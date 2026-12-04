@@ -1,6 +1,5 @@
 import { rmSync } from 'node:fs';
 import path from 'node:path';
-import { app } from '@platform';
 import type { DispatchRecord, SecretaryDeletePreview } from '@shared/types/secretary';
 import { appendAudit } from './audit';
 import type { ContactService } from './contact/service';
@@ -202,7 +201,7 @@ export async function deleteSecretary(
     try {
       const { projectSpaceId } = await import('../memory/types');
       const { removeMemorySpace } = await import('../memoryCleanup');
-      await removeMemorySpace(app.getPath('userData'), projectSpaceId(projectId));
+      await removeMemorySpace(projectSpaceId(projectId));
     } catch (error) {
       console.warn('[secretary] removing private memory failed:', error);
     }
