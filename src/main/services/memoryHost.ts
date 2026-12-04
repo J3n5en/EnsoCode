@@ -2,7 +2,7 @@
  * 记忆子系统的 Main 侧门面（Memory v2）。
  *
  * v2 彻底移除独立的 enso-memory-service utilityProcess、本地 Embedding 模型、sqlite-vec 与 KG 图谱：
- * 所有操作直接在 Main 进程以本地 Markdown 语义目录 + 轻量可重建 FTS5 索引执行（开库 ~3ms、检索 ~1-4ms）。
+ * 所有操作直接在 Main 进程以本地 Markdown 语义目录 + 内存 BM25F 倒排索引执行。
  * 同时保留原导出签名以兼容 main/index.ts、ipc/agent.ts、ipc/bots.ts 与 secretary/dispatchRecall.ts。
  */
 import path from 'node:path';
@@ -190,7 +190,7 @@ export function getMemoryHotSnapshot(
   }
 }
 
-/** 秘书派发注入的记忆检索：毫秒级 FTS5 直返 */
+/** 秘书派发注入的记忆检索：本地 BM25F 检索直返 */
 export async function recallMemoriesForDispatch(opts: {
   query: string;
   spaceIds: string[];

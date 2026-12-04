@@ -10,7 +10,7 @@ export interface MemorySearchHit {
   content: string;
   unitType: string | null;
   space: 'global' | 'project' | null;
-  /** 原始相关度（v1 向量余弦 / v2 FTS5 BM25 分值）；没有时为 null */
+  /** 原始相关度（v1 向量余弦 / v2 BM25F 分值）；没有时为 null */
   relevance: number | null;
   /** v2 主题相对路径（例如 `decisions/storage.md`） */
   path?: string;

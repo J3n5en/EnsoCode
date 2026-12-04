@@ -119,7 +119,7 @@ describe('memoryHost (Memory v2 in-process)', () => {
     expect(readRes.found).toBe(true);
     expect(readRes.content).toContain('Markdown 语义目录');
 
-    // 秘书派发召回直接走 FTS5，无冷启动、无向量依赖
+    // 秘书派发召回直接走内存 BM25F，无冷启动、无向量依赖
     const dispatchHits = await recallMemoriesForDispatch({
       query: 'Markdown FTS5 存储',
       spaceIds: ['proj:enso-proj', 'global'],
