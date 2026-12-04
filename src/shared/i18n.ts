@@ -2866,6 +2866,7 @@ export const zhTranslations: Record<string, string> = {
   'Enable virtual model': '启用虚拟模型',
   'Primary model': '主模型',
   'Default for each new turn': '每轮默认使用',
+  'Model unavailable — pick another': '模型不可用，请另选',
   'Fast model': '快模型',
   'Summaries and simple turns': '摘要与简单问题',
   'Fallback models': '备用模型',
@@ -3064,6 +3065,8 @@ export const zhTranslations: Record<string, string> = {
     '删除会同时退登「{{name}}」。同一厂商下的其他账号仍保持登录。',
   'This permanently deletes the "{{name}}" provider configuration.':
     '将永久删除「{{name}}」这项配置。',
+  'Virtual models affected: {{names}}. They are kept as-is; re-pick their models afterward.':
+    '受影响的虚拟模型：{{names}}。配置保持原样，之后请重新选择模型。',
   'Sign-out failed: {{message}}': '退登失败：{{message}}',
   Retry: '重试',
   'This panel crashed': '面板出错了',

@@ -7,12 +7,16 @@ import {
   classifierProviderFor,
   directMemberRef,
   findVirtualModel,
+  modelRefUsable,
   moveFallback,
   parseVirtualClassifier,
   parseVirtualModels,
   selectableVirtualModels,
   VIRTUAL_PROVIDER_ID,
   type VirtualModelEntry,
+  virtualModelBrokenRefs,
+  virtualModelsAffectedByProvider,
+  withAffectedVirtualModels,
 } from './virtualModels';
 
 const ready = {
@@ -137,6 +141,110 @@ describe('parseVirtualModels', () => {
     );
     expect(listed.map((entry) => entry.id)).toEqual(['auto']);
     expect(selectableVirtualModels(undefined, providers)).toEqual([]);
+  });
+});
+
+describe('失效的成员引用', () => {
+  it('服务商被删、模型被禁用或不在列表里都不可用；enabled 缺省视为启用', () => {
+    const disabledRow = provider('p1', [], {
+      models: [
+        { id: 'strong', enabled: true },
+        { id: 'weak', enabled: false },
+      ],
+    });
+    expect(modelRefUsable(auto.primary, [disabledRow, providers[1]!])).toBe(true);
+    expect(modelRefUsable(auto.fast ?? auto.primary, [disabledRow])).toBe(false);
+    expect(modelRefUsable({ providerId: 'gone', modelId: 'strong' }, providers)).toBe(false);
+    expect(modelRefUsable({ providerId: 'p2', modelId: 'missing' }, providers)).toBe(false);
+    expect(modelRefUsable({ providerId: 'p2', modelId: 'other' }, providers)).toBe(true);
+  });
+
+  it('只标失效的引用；快模型失效但主模型可用时选择器仍列出该条目', () => {
+    const entry: VirtualModelEntry = {
+      ...auto,
+      fallbacks: [
+        { providerId: 'p2', modelId: 'other' },
+        { providerId: 'gone', modelId: 'x' },
+        { providerId: 'p1', modelId: 'weak' },
+      ],
+    };
+    const disabledFast = provider('p1', [], {
+      models: [
+        { id: 'strong', enabled: true },
+        { id: 'weak', enabled: false },
+      ],
+    });
+    expect(virtualModelBrokenRefs(entry, [disabledFast, providers[1]!])).toEqual({
+      primary: false,
+      fast: true,
+      fallbacks: [false, true, true],
+    });
+    expect(
+      selectableVirtualModels([entry], [disabledFast, providers[1]!]).map((item) => item.id)
+    ).toEqual(['auto']);
+    expect(virtualModelBrokenRefs({ ...auto, fast: undefined }, providers)).toEqual({
+      primary: false,
+      fast: false,
+      fallbacks: [false],
+    });
+  });
+
+  it('删除服务商时，主模型、快模型或备用引用了它即受影响，模型是否启用不论', () => {
+    const onlyFast: VirtualModelEntry = {
+      ...auto,
+      id: 'fast-only',
+      name: 'Fast only',
+      primary: { providerId: 'p2', modelId: 'other' },
+      fast: { providerId: 'p1', modelId: 'weak' },
+      fallbacks: [],
+    };
+    const onlyFallback: VirtualModelEntry = {
+      ...auto,
+      id: 'fb',
+      name: 'Fallback',
+      primary: { providerId: 'p2', modelId: 'other' },
+      fast: undefined,
+      fallbacks: [{ providerId: 'p1', modelId: 'strong' }],
+    };
+    const untouched: VirtualModelEntry = {
+      ...auto,
+      id: 'other',
+      name: 'Other',
+      primary: { providerId: 'p2', modelId: 'other' },
+      fast: undefined,
+      fallbacks: [],
+    };
+    expect(
+      virtualModelsAffectedByProvider([auto, onlyFast, onlyFallback, untouched], 'p1').map(
+        (entry) => entry.id
+      )
+    ).toEqual(['auto', 'fast-only', 'fb']);
+    expect(virtualModelsAffectedByProvider([untouched], 'missing')).toEqual([]);
+    const disabled = provider('p1', [], {
+      models: [{ id: 'strong', enabled: false }, { id: 'weak' }],
+    });
+    expect(virtualModelBrokenRefs(auto, [disabled, providers[1]!]).primary).toBe(true);
+    expect(virtualModelsAffectedByProvider([auto], 'p1').map((entry) => entry.name)).toEqual([
+      'Auto',
+    ]);
+    expect(modelRefUsable(auto.primary, [disabled, providers[1]!])).toBe(false);
+    expect(modelRefUsable(auto.fast ?? auto.primary, providers)).toBe(true);
+    expect(virtualModelsAffectedByProvider([auto], 'p1')).toEqual([auto]);
+  });
+
+  it('删除确认在有受影响虚拟模型时附上名字，没有则保持原文', () => {
+    const line = (names: string) =>
+      `Virtual models affected: ${names}. They are kept as-is; re-pick their models afterward.`;
+    expect(
+      withAffectedVirtualModels(
+        'This permanently deletes the "p1" provider configuration.',
+        [auto, { name: 'Coder' }],
+        line
+      )
+    ).toBe(
+      'This permanently deletes the "p1" provider configuration. Virtual models affected: Auto, Coder. They are kept as-is; re-pick their models afterward.'
+    );
+    expect(withAffectedVirtualModels('base', [], line)).toBe('base');
   });
 });
 
