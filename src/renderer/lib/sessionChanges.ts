@@ -271,12 +271,17 @@ function revertToAnchor(
   return text;
 }
 
-/** 链上仍有无 hunks 的截断变更时返回 null，调用方保持截断提示。 */
+/**
+ * 只在这条路径全是 apply_patch、且至少一笔带 hunks 时按次分段。
+ * 混有 edit 或 write 时分段会漏掉那些改动，返回 null，调用方保持原来的截断提示。
+ */
 function degradedPatches(tools: SessionChangeTool[]): string[] | null {
+  const fileOnly = tools.every(
+    (tool) => tool.fileChange != null && !tool.edits?.length && tool.writeContent == null
+  );
+  if (!fileOnly || !tools.some((tool) => (tool.fileChange?.hunks?.length ?? 0) > 0)) return null;
   const patches: string[] = [];
   for (const tool of tools) {
-    if (tool.writeContent != null && isProjectedTextTruncated(tool.writeContent)) return null;
-    if (tool.edits?.some(blockTruncated)) return null;
     const change = tool.fileChange;
     if (!change) continue;
     if (change.hunks?.length) {

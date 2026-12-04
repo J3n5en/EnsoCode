@@ -392,3 +392,68 @@ describe('手写 hunks 还原基线', () => {
     expect(patchFilesOf(aggregated)?.[0]?.patches).toHaveLength(1);
   });
 });
+
+describe('降级分段的范围', () => {
+  const preview = `${'p'.repeat(PROJECTED_FILE_TEXT_LIMIT)}\n…`;
+  const hunks = [
+    {
+      oldStart: 1,
+      oldLines: 3,
+      newStart: 1,
+      newLines: 3,
+      lines: [' a', '-B', '+X', ' c'],
+    },
+  ];
+
+  it('edit 与带 hunks 的截断 apply_patch 主路径失败时仍是截断提示', () => {
+    const aggregated = aggregateSessionChanges({
+      tools: [
+        {
+          path: 'a.ts',
+          edits: [{ oldText: 'b', newText: 'missing-from-anchor' }],
+          writeContent: null,
+        },
+        {
+          path: 'a.ts',
+          edits: null,
+          writeContent: null,
+          fileChange: {
+            path: 'a.ts',
+            oldText: preview,
+            newText: preview,
+            type: 'update',
+            truncated: true,
+            hunks,
+          },
+        },
+      ],
+      snapshots: {},
+      currentByPath: { 'a.ts': 'a\nNO\nc\n' },
+    });
+    expect(aggregated.files).toEqual([]);
+    expect(patchFilesOf(aggregated)).toBeUndefined();
+    expect(aggregated.incompletePaths).toEqual(['a.ts']);
+    expect(aggregated.snapshots['a.ts']).toBeNull();
+  });
+
+  it('没有 hunks 时，edit 倒推失败不显示分段', () => {
+    const aggregated = aggregateSessionChanges({
+      tools: [
+        {
+          path: 'a.ts',
+          edits: [{ oldText: 'one', newText: 'missing' }],
+          writeContent: null,
+        },
+        {
+          path: 'a.ts',
+          edits: null,
+          writeContent: null,
+          fileChange: { path: 'a.ts', oldText: 'full old', newText: 'full new', type: 'update' },
+        },
+      ],
+      snapshots: {},
+      currentByPath: { 'a.ts': 'full new' },
+    });
+    expect(aggregated).toEqual({ files: [], snapshots: {} });
+  });
+});

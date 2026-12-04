@@ -3,7 +3,7 @@ import path from 'node:path';
 import { withFileMutationQueue } from '@earendil-works/pi-coding-agent';
 import { type AppliedFileChange, PROJECTED_FILE_TEXT_LIMIT } from '@shared/types/fileChanges';
 import { APPLY_PATCH_NO_EDITS_HINT } from './guidance';
-import { fileChangeHunks } from './hunks';
+import { fileChangeHunksWithinBudget } from './hunks';
 import { createLocalApplyPatchIo, normalizePatchPath } from './localIo';
 import { parseApplyPatch, requireApplyPatchInput } from './parser';
 import { applyUpdateChunks, decodePatchText, type MatchBudget } from './text';
@@ -316,15 +316,17 @@ function result(
   failed: string[] = [],
   unattempted: string[] = [],
   uncertain: string[] = [],
-  input?: string
+  input?: string,
+  now?: () => number
 ): { content: Array<{ type: 'text'; text: string }>; details: ApplyPatchDetails } {
   const applied = fileChanges.map((change) => change.path);
   const status = error ? (applied.length > 0 ? 'partial' : 'failed') : 'success';
+  const hunkLists = fileChangeHunksWithinBudget(fileChanges, now ?? Date.now);
   const details: ApplyPatchDetails = {
     kind: 'apply_patch',
     status,
     // details 随会话落盘且常驻 worker 内存，全文会让会话涨到数十 MB；只留投影用得到的部分
-    fileChanges: fileChanges.map(detailChange),
+    fileChanges: fileChanges.map((change, index) => detailChange(change, hunkLists[index])),
     applied,
     failed,
     ...(error ? { error } : {}),
@@ -356,13 +358,11 @@ function capDetailText(text: string): string {
     : `${text.slice(0, PROJECTED_FILE_TEXT_LIMIT)}\n…`;
 }
 
-/** 全文只在这里还在内存里。截断前算出 hunks，details 仍只留预览。 */
-function detailChange(change: AppliedFileChange): AppliedFileChange {
-  const truncated =
-    change.type === 'update' &&
-    (change.oldText.length > PROJECTED_FILE_TEXT_LIMIT ||
-      change.newText.length > PROJECTED_FILE_TEXT_LIMIT);
-  const hunks = truncated ? fileChangeHunks(change.oldText, change.newText) : undefined;
+/** 全文只在 result 里还在内存里。hunks 已在截断前算好，这里只留预览。 */
+function detailChange(
+  change: AppliedFileChange,
+  hunks?: AppliedFileChange['hunks']
+): AppliedFileChange {
   return {
     path: change.path,
     oldText: capDetailText(change.oldText),
@@ -372,14 +372,14 @@ function detailChange(change: AppliedFileChange): AppliedFileChange {
   };
 }
 
-async function runPlan(plan: ReadyPlan, signal?: AbortSignal) {
+async function runPlan(plan: ReadyPlan, signal?: AbortSignal, now?: () => number) {
   const fail = (
     fileChanges: AppliedFileChange[],
     error: string,
     failed: string[] = [],
     unattempted: string[] = [],
     uncertain: string[] = []
-  ) => result(fileChanges, error, failed, unattempted, uncertain, plan.input);
+  ) => result(fileChanges, error, failed, unattempted, uncertain, plan.input, now);
   for (const target of plan.paths) await recheck(plan, target, signal);
   const changes: AppliedFileChange[] = [];
   for (let index = 0; index < plan.actions.length; index += 1) {
@@ -448,7 +448,7 @@ async function runPlan(plan: ReadyPlan, signal?: AbortSignal) {
       );
     }
   }
-  return result(changes);
+  return result(changes, undefined, [], [], [], undefined, now);
 }
 
 function peekApplyPatchInput(params: unknown): string | undefined {
@@ -500,12 +500,21 @@ function withMutationQueues<T>(targets: readonly string[], task: () => Promise<T
 export function executeApplyPatch(
   cwd: string,
   params: unknown,
-  options: { io?: PatchIo; signal?: AbortSignal } = {}
+  options: {
+    io?: PatchIo;
+    signal?: AbortSignal;
+    /** 同一次结果的 hunks 预算读这个时钟。生产调用不传。 */
+    now?: () => number;
+  } = {}
 ): Promise<{ content: Array<{ type: 'text'; text: string }>; details: ApplyPatchDetails }> {
   return enqueue(async () => {
     try {
       return await withMutationQueues(await mutationTargets(cwd, params, options.io), async () =>
-        runPlan(await buildPlan(cwd, params, options.io, options.signal), options.signal)
+        runPlan(
+          await buildPlan(cwd, params, options.io, options.signal),
+          options.signal,
+          options.now
+        )
       );
     } catch (error) {
       return result(
