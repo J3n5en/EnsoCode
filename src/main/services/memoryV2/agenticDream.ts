@@ -585,14 +585,12 @@ export async function runAgenticDream(
           const hits = searchSessionTranscripts({
             sessionsDir: opts.sessionsDir,
             query: q,
-            allowedFiles:
-              spaceFiles.length > 0
-                ? spaceFiles.map((f) => ({
-                    sessionId: f.session_id,
-                    projectId: spaceId.startsWith('proj:') ? spaceId.slice(5) : null,
-                    filePath: f.session_file,
-                  }))
-                : undefined,
+            // 空集合就是没有可查证据；不退回「扫全部会话」，否则这次整理会读到别的空间
+            allowedFiles: spaceFiles.map((f) => ({
+              sessionId: f.session_id,
+              projectId: spaceId.startsWith('proj:') ? spaceId.slice(5) : null,
+              filePath: f.session_file,
+            })),
             limit: 6,
           });
           if (hits.length === 0) return { done: false, output: `No session matches for "${q}".` };

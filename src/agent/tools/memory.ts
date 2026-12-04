@@ -356,7 +356,9 @@ export function createMemoryTools(
       'session_search',
       'Session search',
       'Search raw past conversation transcripts (L2 evidence) when you need exact error outputs, ' +
-        'original wording, or details not captured in distilled memory files.',
+        'original wording, or details not captured in distilled memory files. ' +
+        'Scope: only transcripts belonging to this session’s own memory spaces (this project, or this bot/chat, ' +
+        'plus global); other projects are never searched.',
       schema(
         {
           query: { type: 'string', description: 'Specific keywords, error snippet, or identifier' },

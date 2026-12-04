@@ -365,9 +365,17 @@ export class MemoryV2Service {
         typeof params.limit === 'number' && Number.isFinite(params.limit)
           ? Math.max(1, Math.min(15, Math.floor(params.limit)))
           : 6;
+      // 项目隔离：只搜本会话可见空间（project/bot/chat + global，秘书再加它可见的项目）登记过的会话。
+      // 其它项目的原文是别的空间的私有证据，不在这里出现；空集合 = 搜不到任何文件（fail-closed）。
+      const allowedFiles = store.sessionFilesForSpaces(resolveSpaceIds('all', ctx)).map((row) => ({
+        sessionId: row.sessionId,
+        projectId: row.spaceId.startsWith('proj:') ? row.spaceId.slice('proj:'.length) : null,
+        filePath: row.filePath,
+      }));
       const hits: SessionSearchHit[] = searchSessionTranscripts({
         sessionsDir: this.deps.sessionsDir(),
         query,
+        allowedFiles,
         limit,
       });
       return { hits, total: hits.length };

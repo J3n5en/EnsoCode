@@ -714,6 +714,28 @@ export class MemoryV2Store {
     return rows.map(rowToDoc);
   }
 
+  /**
+   * 一批空间登记过的历史会话文件。session_cursors 里 space_id 就是「这场会话属于谁」的唯一权威
+   * （Markdown 蒸馏与 Dreaming 都按它分流），所以 L2 原文检索也按它划可见范围。
+   */
+  sessionFilesForSpaces(
+    spaceIds: readonly string[]
+  ): { sessionId: string; spaceId: string; filePath: string }[] {
+    if (spaceIds.length === 0) return [];
+    const placeholders = spaceIds.map(() => '?').join(',');
+    const rows = this.db
+      .prepare(
+        `SELECT session_id, space_id, session_file FROM session_cursors
+         WHERE space_id IN (${placeholders})`
+      )
+      .all(...spaceIds) as { session_id: string; space_id: string; session_file: string }[];
+    return rows.map((row) => ({
+      sessionId: row.session_id,
+      spaceId: row.space_id,
+      filePath: row.session_file,
+    }));
+  }
+
   listSpaces(labeler: (spaceId: string) => string = (s) => s): MemoryV2SpaceSummary[] {
     const all = this.listDocs();
     const bySpace = new Map<string, MemoryV2Doc[]>();
