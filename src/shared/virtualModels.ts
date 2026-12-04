@@ -149,22 +149,60 @@ export function findVirtualModel(
   return virtualModels?.find((entry) => entry.id === ref.modelId);
 }
 
+/** 服务商还在，且该模型行存在、未被禁用（enabled 缺省视为启用）。 */
+export function modelRefUsable(
+  ref: DefaultModelRef,
+  providers: readonly Pick<ModelProvider, 'id' | 'models'>[]
+): boolean {
+  return providers.some(
+    (provider) =>
+      provider.id === ref.providerId &&
+      provider.models.some((model) => model.id === ref.modelId && model.enabled !== false)
+  );
+}
+
 /** 选择器可展示的虚拟模型：条目启用，且主模型行存在并启用。不判断凭证。 */
 export function selectableVirtualModels(
   virtualModels: readonly VirtualModelEntry[] | undefined,
   providers: readonly Pick<ModelProvider, 'id' | 'models'>[]
 ): VirtualModelEntry[] {
   return (virtualModels ?? []).filter(
-    (entry) =>
-      entry.enabled &&
-      providers.some(
-        (provider) =>
-          provider.id === entry.primary.providerId &&
-          provider.models.some(
-            (model) => model.id === entry.primary.modelId && model.enabled !== false
-          )
-      )
+    (entry) => entry.enabled && modelRefUsable(entry.primary, providers)
   );
+}
+
+/** 这条虚拟模型里哪些引用已经对不上现有且启用的模型行。没有快模型不算失效。 */
+export function virtualModelBrokenRefs(
+  entry: VirtualModelEntry,
+  providers: readonly Pick<ModelProvider, 'id' | 'models'>[]
+): { primary: boolean; fast: boolean; fallbacks: boolean[] } {
+  return {
+    primary: !modelRefUsable(entry.primary, providers),
+    fast: entry.fast !== undefined && !modelRefUsable(entry.fast, providers),
+    fallbacks: entry.fallbacks.map((ref) => !modelRefUsable(ref, providers)),
+  };
+}
+
+/** 主模型、快模型或备用引用了该服务商的条目。只看引用，不看模型是否还启用。 */
+export function virtualModelsAffectedByProvider(
+  virtualModels: readonly VirtualModelEntry[],
+  providerId: string
+): VirtualModelEntry[] {
+  return virtualModels.filter((entry) =>
+    [entry.primary, ...(entry.fast ? [entry.fast] : []), ...entry.fallbacks].some(
+      (ref) => ref.providerId === providerId
+    )
+  );
+}
+
+/** 删除确认只追加受影响的名字，不改虚拟模型配置。没有受影响条目则原样返回。分隔符由调用方按界面语言拼好。 */
+export function withAffectedVirtualModels(
+  description: string,
+  affected: readonly Pick<VirtualModelEntry, 'name'>[],
+  line: (names: string[]) => string
+): string {
+  if (affected.length === 0) return description;
+  return `${description} ${line(affected.map((entry) => entry.name))}`;
 }
 
 /** 不走路由的辅助场景（标题、代审、btw…）落到虚拟引用时用的真实成员。 */

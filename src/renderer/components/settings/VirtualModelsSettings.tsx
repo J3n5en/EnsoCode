@@ -9,6 +9,7 @@ import {
   VIRTUAL_CLASSIFIER_DEFAULT_TIMEOUT_MS,
   type VirtualClassifierConfig,
   type VirtualModelEntry,
+  virtualModelBrokenRefs,
 } from '@shared/virtualModels';
 import { ArrowDown, ArrowUp, Plus, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -25,6 +26,7 @@ import {
 import { Switch } from '@/components/ui/switch';
 import { useI18n } from '@/i18n';
 import {
+  useMaterializedProviders,
   useUsableClassifierProviders,
   useUsableProviders,
 } from '@/stores/modelDirectory/useProviders';
@@ -326,6 +328,12 @@ function VirtualModelCard({
   const { t } = useI18n();
   const updateEntry = useSettingsStore((state) => state.updateVirtualModel);
   const removeEntry = useSettingsStore((state) => state.removeVirtualModel);
+  const allProviders = useMaterializedProviders();
+  const broken = virtualModelBrokenRefs(entry, allProviders);
+  const unavailableNote = (show: boolean) =>
+    show ? (
+      <p className="text-[11px] text-destructive">{t('Model unavailable — pick another')}</p>
+    ) : null;
   const used = [entry.primary, ...(entry.fast ? [entry.fast] : []), ...entry.fallbacks];
   let nextFallback: DefaultModelRef | undefined;
   for (const provider of providers) {
@@ -383,20 +391,23 @@ function VirtualModelCard({
           label={t('Primary model')}
           description={t('Default for each new turn')}
         >
-          <div className={memberColumn}>
-            <MemberPicker
-              providers={providers}
-              value={entry.primary}
-              onSelect={(primary) =>
-                update({
-                  primary,
-                  fallbacks: entry.fallbacks.filter(
-                    (ref) =>
-                      ref.providerId !== primary.providerId || ref.modelId !== primary.modelId
-                  ),
-                })
-              }
-            />
+          <div className="flex w-[280px] max-w-full flex-col gap-1">
+            <div className={memberColumn}>
+              <MemberPicker
+                providers={providers}
+                value={entry.primary}
+                onSelect={(primary) =>
+                  update({
+                    primary,
+                    fallbacks: entry.fallbacks.filter(
+                      (ref) =>
+                        ref.providerId !== primary.providerId || ref.modelId !== primary.modelId
+                    ),
+                  })
+                }
+              />
+            </div>
+            {unavailableNote(broken.primary)}
           </div>
         </SettingsSubRow>
         <SettingsSubRow
@@ -404,25 +415,28 @@ function VirtualModelCard({
           label={t('Fast model')}
           description={t('Summaries and simple turns')}
         >
-          <div className={memberColumn}>
-            <MemberPicker
-              providers={providers}
-              value={entry.fast}
-              emptyLabel={t('Not used')}
-              onSelect={(fast) => update({ fast })}
-            />
-            {entry.fast && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label={t('Clear')}
-                className="text-muted-foreground"
-                onClick={() => update({ fast: undefined })}
-              >
-                <X className="h-3.5 w-3.5" />
-              </Button>
-            )}
+          <div className="flex w-[280px] max-w-full flex-col gap-1">
+            <div className={memberColumn}>
+              <MemberPicker
+                providers={providers}
+                value={entry.fast}
+                emptyLabel={t('Not used')}
+                onSelect={(fast) => update({ fast })}
+              />
+              {entry.fast && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t('Clear')}
+                  className="text-muted-foreground"
+                  onClick={() => update({ fast: undefined })}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </Button>
+              )}
+            </div>
+            {unavailableNote(broken.fast)}
           </div>
         </SettingsSubRow>
         <SettingsSubRow
@@ -432,54 +446,59 @@ function VirtualModelCard({
         >
           <div className="flex w-[280px] max-w-full flex-col items-stretch gap-1">
             {entry.fallbacks.map((ref, index) => (
-              <div key={`${ref.providerId}/${ref.modelId}`} className="flex items-center gap-1">
-                {entry.fallbacks.length > 1 && (
-                  <>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={t('Move up')}
-                      disabled={index === 0}
-                      onClick={() =>
-                        update({ fallbacks: moveFallback(entry.fallbacks, index, -1) })
-                      }
-                    >
-                      <ArrowUp className="h-3.5 w-3.5" />
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={t('Move down')}
-                      disabled={index === entry.fallbacks.length - 1}
-                      onClick={() => update({ fallbacks: moveFallback(entry.fallbacks, index, 1) })}
-                    >
-                      <ArrowDown className="h-3.5 w-3.5" />
-                    </Button>
-                  </>
-                )}
-                <MemberPicker
-                  providers={providers}
-                  value={ref}
-                  onSelect={(next) =>
-                    update({
-                      fallbacks: entry.fallbacks.map((item, at) => (at === index ? next : item)),
-                    })
-                  }
-                />
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={t('Delete')}
-                  className="text-muted-foreground hover:text-destructive"
-                  onClick={() =>
-                    update({ fallbacks: entry.fallbacks.filter((_, at) => at !== index) })
-                  }
-                >
-                  <X className="h-3.5 w-3.5" />
-                </Button>
+              <div key={`${ref.providerId}/${ref.modelId}`} className="flex flex-col gap-0.5">
+                <div className="flex items-center gap-1">
+                  {entry.fallbacks.length > 1 && (
+                    <>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={t('Move up')}
+                        disabled={index === 0}
+                        onClick={() =>
+                          update({ fallbacks: moveFallback(entry.fallbacks, index, -1) })
+                        }
+                      >
+                        <ArrowUp className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={t('Move down')}
+                        disabled={index === entry.fallbacks.length - 1}
+                        onClick={() =>
+                          update({ fallbacks: moveFallback(entry.fallbacks, index, 1) })
+                        }
+                      >
+                        <ArrowDown className="h-3.5 w-3.5" />
+                      </Button>
+                    </>
+                  )}
+                  <MemberPicker
+                    providers={providers}
+                    value={ref}
+                    onSelect={(next) =>
+                      update({
+                        fallbacks: entry.fallbacks.map((item, at) => (at === index ? next : item)),
+                      })
+                    }
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={t('Delete')}
+                    className="text-muted-foreground hover:text-destructive"
+                    onClick={() =>
+                      update({ fallbacks: entry.fallbacks.filter((_, at) => at !== index) })
+                    }
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+                {unavailableNote(broken.fallbacks[index] === true)}
               </div>
             ))}
             <SettingsButton
