@@ -1,3 +1,4 @@
+import { expandSkillCommands } from '@shared/skillCommands';
 import type { RendererAgentEvent, SourceAuthorityProjection } from '@shared/types/agent';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -519,6 +520,66 @@ describe('rewind 在 failed 状态放行、running 仍拦截', () => {
     expect(sessionsModule.useSessionsStore.getState().workspaceRevisionByConversation.parent).toBe(
       revisionAfterRewind + 1
     );
+  });
+
+  describe('带 skill 的消息回退', () => {
+    const poteto = {
+      name: 'poteto-mode',
+      filePath: '/p/poteto-mode/SKILL.md',
+      baseDir: '/p/poteto-mode',
+    };
+    // 与 pi 存进会话的 user 正文一致：/skill:poteto-mode 已展开成 XML 块
+    const sent = expandSkillCommands(
+      '/skill:poteto-mode 修 bug',
+      (name) => (name === poteto.name ? poteto : undefined),
+      () => '# Poteto'
+    );
+
+    function rewindSkillMessage(): string | undefined {
+      sessionsModule.useSessionsStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          parent: {
+            ...state.conversations.parent,
+            started: true,
+            spawning: false,
+            status: 'idle' as const,
+            generation: 'g1',
+            messages: [
+              { role: 'user', entryId: 'entry-skill', content: [{ type: 'text', text: sent }] },
+            ],
+          },
+        },
+      }));
+      sessionsModule.useSessionsStore.getState().rewind('parent', 0, false);
+      // 输入框消费乐观草稿后清空 store，随后 worker 的 rewind-done 带回会话里存的原文
+      sessionsModule.useSessionsStore.getState().clearDraft('parent');
+      onAgentEvent?.({
+        type: 'rewind-done',
+        identity: { sessionId: 'parent', generation: 'g1' },
+        seq: 1,
+        editorText: sent,
+      });
+      return sessionsModule.useSessionsStore.getState().conversations.parent.draftText;
+    }
+
+    it('rewind-done 回填的是 /skill: 引用和正文，不是展开后的 XML', () => {
+      expect(rewindSkillMessage()).toBe('/skill:poteto-mode 修 bug');
+    });
+
+    it('poteto-mode 开着时原样再发，只展开一个 poteto-mode 块', () => {
+      const draft = rewindSkillMessage() ?? '';
+      // pstack 插件 input 拦截：已以 /skill:poteto-mode 开头就不再前置
+      const intercepted = /^\/skill:poteto-mode(?:\s|$)/.test(draft)
+        ? draft
+        : `/skill:poteto-mode ${draft}`;
+      const expanded = expandSkillCommands(
+        intercepted,
+        (name) => (name === poteto.name ? poteto : undefined),
+        () => '# Poteto'
+      );
+      expect(expanded.match(/<skill name="poteto-mode"/g)).toHaveLength(1);
+    });
   });
 
   // 真实场景：回退 IPC 已返回 ok 后 worker 退出 / 会话被释放或拒绝，或 worker 侧 navigateTree

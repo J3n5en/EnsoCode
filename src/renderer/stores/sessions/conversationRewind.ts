@@ -257,13 +257,13 @@ export function extractRewindDraft(
   );
   if (!text && images.length === 0) return {};
   return {
-    ...(text ? { text: collapseSkillBlock(text) } : {}),
+    ...(text ? { text: rewindDraftText(text) } : {}),
     ...(images.length > 0 ? { images } : {}),
   };
 }
 
-// pi 已把 /skill:name 展开成 XML；原样回填会让输入拦截器（如 poteto 模式）再包一层
-function collapseSkillBlock(text: string): string {
+/** 回退回填输入框的正文。pi 已把 /skill:name 展开成 XML；原样回填会让输入拦截器（如 poteto 模式）再包一层 */
+export function rewindDraftText(text: string): string {
   const blocks = splitSkillBlocks(text);
   return blocks
     ? joinSkillCommands(
