@@ -1344,7 +1344,7 @@ export const IPC_PRODUCT_COVERAGE = {
   MEMORY_V2_READ: excluded('Memory v2 双栏记忆本：读取单篇 Markdown 笔记。'),
   MEMORY_V2_WRITE: excluded('Memory v2 双栏记忆本：保存/编辑单篇 Markdown 笔记。'),
   MEMORY_V2_DELETE: excluded('Memory v2 双栏记忆本：删除笔记并写入 Tombstone。'),
-  MEMORY_V2_SEARCH: excluded('Memory v2 双栏记忆本：FTS5 毫秒全文搜索。'),
+  MEMORY_V2_SEARCH: excluded('Memory v2 双栏记忆本：本地 BM25F 全文搜索。'),
   MEMORY_V2_STATS: excluded('Memory v2 设置页：极简统计（笔记数/空间数/体积/待整理数）。'),
   MEMORY_V2_DREAM_NOW: excluded('Memory v2 设置页：手动触发两阶段睡眠整理。'),
   MEMORY_V2_DIFFS: excluded('Memory v2 双栏记忆本：查看最近 Dreaming/迁移 Diff 审计记录。'),

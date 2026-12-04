@@ -317,7 +317,7 @@ export const BROWSER_OPS = [
 ] as const;
 export type BrowserOp = (typeof BROWSER_OPS)[number];
 
-/** 记忆库活在 Main（Memory v2 本地 Markdown + FTS5），worker 只发 memory-invoke 事件；op 闭集在这里冻结 */
+/** 记忆库活在 Main（Memory v2 本地 Markdown + 内存 BM25F 索引），worker 只发 memory-invoke 事件；op 闭集在这里冻结 */
 export const MEMORY_OPS = [
   'read',
   'search',

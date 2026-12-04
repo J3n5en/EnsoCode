@@ -153,7 +153,7 @@ describe('shared/memory/v2 pure helpers', () => {
   });
 });
 
-describe('MemoryV2Store: Markdown authority, FTS5, Tombstone & rebuild', () => {
+describe('MemoryV2Store: Markdown authority, BM25F search, Tombstone & rebuild', () => {
   it('写入自动生成 Markdown + INDEX.md，删掉 index.db 后可 100% 从磁盘无损重建', () => {
     const dir = makeTempDir();
     let store = new MemoryV2Store(dir);
@@ -171,7 +171,7 @@ describe('MemoryV2Store: Markdown authority, FTS5, Tombstone & rebuild', () => {
     expect(fs.existsSync(path.join(dir, 'projects', 'enso', 'decisions', 'storage.md'))).toBe(true);
     expect(fs.existsSync(path.join(dir, 'projects', 'enso', 'INDEX.md'))).toBe(true);
 
-    // 2 字中文词「主库」直接走 FTS5 命中
+    // 2 字中文词「主库」直接走 BM25F 倒排索引命中
     const hits = store.search({ query: '主库存储', spaceIds: ['proj:enso'] });
     expect(hits.length).toBe(1);
     expect(hits[0].relPath).toBe('decisions/storage.md');

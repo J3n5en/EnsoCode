@@ -218,8 +218,8 @@ export function MemorySettings({
           title={`检测到旧版记忆库（${migration.v1ActiveCount} 条有效记忆 · ${migration.v1SpaceCount} 个空间）`}
           description={
             migration.legacyModelBytes > 0
-              ? `Memory v2 改用本地 Markdown 目录 + FTS5 毫秒检索。迁移在后台执行（可随时关闭设置页），迁移前自动无损备份且不覆盖新版笔记；完成后可在下方一键清理 ${formatBytes(migration.legacyModelBytes)} 旧版离线模型。`
-              : 'Memory v2 改用本地 Markdown 目录 + FTS5 毫秒检索。迁移在后台执行（可随时关闭设置页），迁移前自动无损备份为 memory.v1.backup.db 且不覆盖新版笔记。'
+              ? `Memory v2 改用本地 Markdown 目录 + 本地全文检索。迁移在后台执行（可随时关闭设置页），迁移前自动无损备份且不覆盖新版笔记；完成后可在下方一键清理 ${formatBytes(migration.legacyModelBytes)} 旧版离线模型。`
+              : 'Memory v2 改用本地 Markdown 目录 + 本地全文检索。迁移在后台执行（可随时关闭设置页），迁移前自动无损备份为 memory.v1.backup.db 且不覆盖新版笔记。'
           }
         >
           <div data-enso="memory-v1-migration-banner" className="space-y-2.5 px-4 py-3">
@@ -299,7 +299,7 @@ export function MemorySettings({
         title={t('Memory')}
         description={
           stats
-            ? `共 ${stats.totalDocs} 篇笔记 · ${stats.totalSpaces} 个空间 · 占用 ${formatBytes(stats.diskBytes)}（本地 Markdown + FTS5，零模型下载）`
+            ? `共 ${stats.totalDocs} 篇笔记 · ${stats.totalSpaces} 个空间 · 占用 ${formatBytes(stats.diskBytes)}（本地 Markdown + 全文检索，零模型下载）`
             : '本地 Markdown 分层记忆：会话启动热注入极简索引，按需毫秒检索。'
         }
       >

@@ -1686,7 +1686,7 @@ export class MemoryV2Store {
 
   /**
    * 同步删除文档并写入 Tombstone：
-   * 1. 立即移除磁盘 .md 与 FTS5/docs/内存索引；
+   * 1. 立即移除磁盘 .md 与 docs 表/内存索引；
    * 2. 写入 tombstones 表阻断后台异步任务复活；
    * 3. 1ms 重刷新 INDEX.md。
    */
