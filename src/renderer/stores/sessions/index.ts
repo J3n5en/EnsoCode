@@ -132,7 +132,11 @@ import {
   viewedConversationId,
 } from './messageCache';
 import { migrateSessions, SESSIONS_VERSION } from './migrate';
-import { cachedPartializeSessions, type SessionsPersistSlice } from './persistSnapshot';
+import {
+  cachedPartializeSessions,
+  type SessionsPersistSlice,
+  sessionsWriteIntervalMs,
+} from './persistSnapshot';
 import {
   activeConversationIds,
   SIDEBAR_TICK_MS,
@@ -4833,6 +4837,8 @@ export const useSessionsStore = create<SessionsState>()(
           return (value as StorageValue<SessionsPersistSlice> | undefined) ?? null;
         },
         ackSeq: conversationsAppliedSeq,
+        // 运行中每回合都在变的活跃时刻 / 计时 / 用量不再触发 2MB+ 整表写回，实质变化 1 秒内写出
+        minIntervalMs: sessionsWriteIntervalMs,
       }),
       // 只存元数据：messages 由 worker snapshot 补回（刷新场景）；app 重启后拿不回则标结束
       partialize: (state) => cachedPartializeSessions(state),
