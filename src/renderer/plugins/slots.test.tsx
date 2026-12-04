@@ -87,13 +87,17 @@ describe('插件挂点错误隔离', () => {
         pluginId: 'enso.pstack',
         slot: 'composer.left',
         component: (props) =>
-          props.pluginPresetId === PSTACK ? createElement('button', { 'data-pstack': '' }) : null,
+          props.pluginPresetId === PSTACK
+            ? createElement('button', { type: 'button', 'data-pstack': '' })
+            : null,
       });
       registerPluginSlot({
         pluginId: 'enso.swarm',
         slot: 'composer.left',
         component: (props) =>
-          props.pluginPresetId === SWARM ? createElement('button', { 'data-swarm': '' }) : null,
+          props.pluginPresetId === SWARM
+            ? createElement('button', { type: 'button', 'data-swarm': '' })
+            : null,
       });
       return renderToStaticMarkup(
         createElement(PluginComposerSlots, {
@@ -134,16 +138,14 @@ describe('插件挂点错误隔离', () => {
       registerPluginSlot({
         pluginId: 'example.other',
         slot: 'composer.left',
-        component: (props) =>
-          createElement('i', { 'data-other': String(props.pluginPresetId) }),
+        component: (props) => createElement('i', { 'data-other': String(props.pluginPresetId) }),
       });
       expect(renderWithStack([PSTACK, SWARM])).toContain(`data-other="${SWARM}"`);
       resetPluginSlots();
       registerPluginSlot({
         pluginId: 'example.other',
         slot: 'composer.left',
-        component: (props) =>
-          createElement('i', { 'data-other': String(props.pluginPresetId) }),
+        component: (props) => createElement('i', { 'data-other': String(props.pluginPresetId) }),
       });
       expect(renderWithStack([])).toContain('data-other="null"');
     });
