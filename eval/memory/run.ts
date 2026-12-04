@@ -16,11 +16,15 @@ interface CliOptions {
   verbose: boolean;
   runs: number;
   scales: number[];
+  /** null = no date filter; otherwise pass text2date ranges with the end widened by this many days */
+  text2datePadDays: number | null;
 }
 
 function parseSuite(raw: string): EvalSuiteName {
-  if (raw === 'gold' || raw === 'adversarial' || raw === 'all') return raw;
-  throw new Error(`Invalid --suite value "${raw}". Expected one of: gold, adversarial, all.`);
+  if (raw === 'gold' || raw === 'adversarial' || raw === 'temporal' || raw === 'all') return raw;
+  throw new Error(
+    `Invalid --suite value "${raw}". Expected one of: gold, adversarial, temporal, all.`
+  );
 }
 
 function parseArgs(argv: readonly string[]): CliOptions {
@@ -34,6 +38,7 @@ function parseArgs(argv: readonly string[]): CliOptions {
     verbose: false,
     runs: 7,
     scales: [200, 1500],
+    text2datePadDays: null,
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -44,7 +49,14 @@ function parseArgs(argv: readonly string[]): CliOptions {
     else if (arg === '--check-sanitization') opts.checkSanitizationOnly = true;
     else if (arg === '--no-local') opts.includeLocal = false;
     else if (arg === '--verbose') opts.verbose = true;
-    else if (arg === '--suite' && argv[i + 1]) {
+    else if (arg === '--text2date') opts.text2datePadDays ??= 0;
+    else if (arg === '--text2date-pad-days' && argv[i + 1]) {
+      const n = Number(argv[++i]);
+      if (!Number.isInteger(n) || n < 0) {
+        throw new Error(`Invalid --text2date-pad-days "${argv[i]}". Expected an integer >= 0.`);
+      }
+      opts.text2datePadDays = n;
+    } else if (arg === '--suite' && argv[i + 1]) {
       opts.suite = parseSuite(argv[++i]);
     } else if (arg.startsWith('--suite=')) {
       opts.suite = parseSuite(arg.slice('--suite='.length));
@@ -91,8 +103,17 @@ function printQualitySection(q: QualityEvalResult, verbose: boolean): void {
   console.log(
     `\n--- Quality (${q.datasetName} | corpus=${q.corpusDocCount} docs | cases=${q.totalCases} | local=${q.localFilesLoaded.length}) ---`
   );
+  if (q.dateFilter) {
+    console.log(
+      `  Date filter: ${q.dateFilter.source} (pad ${q.dateFilter.padDays}d) applied to ${q.dateFilter.filteredCases}/${q.dateFilter.totalCases} retrieval cases`
+    );
+  }
+  const refusal =
+    q.negativeRetrievalCases > 0
+      ? `  Refusal=${pct(s.refusalAccuracy)} (FPR=${pct(s.falsePositiveRate)})`
+      : '';
   console.log(
-    `  Retrieval (${q.positiveRetrievalCases} pos / ${q.negativeRetrievalCases} neg): Recall@5=${pct(s.recallAt5)}  MRR@5=${pct(s.mrrAt5)}  nDCG@5=${pct(s.ndcgAt5)}  Refusal=${pct(s.refusalAccuracy)} (FPR=${pct(s.falsePositiveRate)})`
+    `  Retrieval (${q.positiveRetrievalCases} pos / ${q.negativeRetrievalCases} neg): Recall@5=${pct(s.recallAt5)}  MRR@5=${pct(s.mrrAt5)}  nDCG@5=${pct(s.ndcgAt5)}${refusal}`
   );
   if (q.byCategory.paraphrase_alias || q.byCategory.wiki_1hop) {
     console.log(
@@ -187,6 +208,9 @@ function printHumanReport(report: EvalRunReport, verbose: boolean): void {
   if (report.adversarialQuality) {
     printQualitySection(report.adversarialQuality, verbose);
   }
+  if (report.temporalQuality) {
+    printQualitySection(report.temporalQuality, verbose);
+  }
 
   if (report.perf) {
     const p = report.perf;
@@ -256,24 +280,29 @@ async function main(): Promise<void> {
   };
 
   if (!opts.perfOnly) {
-    if (opts.suite === 'gold') {
+    const text2date =
+      opts.text2datePadDays === null ? undefined : { padDays: opts.text2datePadDays };
+    if (opts.suite !== 'all') {
       report.quality = await runQualityEval(evalDir, {
-        includeLocal: opts.includeLocal,
-        suite: 'gold',
-      });
-    } else if (opts.suite === 'adversarial') {
-      report.quality = await runQualityEval(evalDir, {
-        includeLocal: false,
-        suite: 'adversarial',
+        includeLocal: opts.suite === 'gold' && opts.includeLocal,
+        suite: opts.suite,
+        text2date,
       });
     } else {
       report.quality = await runQualityEval(evalDir, {
         includeLocal: opts.includeLocal,
         suite: 'gold',
+        text2date,
       });
       report.adversarialQuality = await runQualityEval(evalDir, {
         includeLocal: false,
         suite: 'adversarial',
+        text2date,
+      });
+      report.temporalQuality = await runQualityEval(evalDir, {
+        includeLocal: false,
+        suite: 'temporal',
+        text2date,
       });
     }
   }
