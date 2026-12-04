@@ -7,6 +7,11 @@ export interface BuiltinToolInfo {
   name: string;
   /** i18n key（英文原文）；模块级不能调 hook，设置页消费侧 t() */
   description: string;
+  /**
+   * 默认关闭的理由（仅 DEFAULT_DISABLED_BUILTIN_TOOLS 成员需要）。
+   * 写成数据而不是注释：理由随实现失效时，builtinTools.test.ts 会先红。
+   */
+  defaultOffReason?: string;
 }
 
 export const BUILTIN_TOOLS: BuiltinToolInfo[] = [
@@ -63,6 +68,11 @@ export const BUILTIN_TOOLS: BuiltinToolInfo[] = [
     name: 'Memory',
     description:
       'Long-term memory: the agent can search, capture and consolidate durable decisions, preferences and lessons across sessions',
+    // v1 的默认关闭理由是「依赖不内置的 embedding 模型」；Memory v2 零 Embedding、零模型下载、
+    // 纯本地 Markdown + FTS5，那条理由已失效。剩下的唯一代价是每轮常驻的上下文占用
+    //（记忆工具 schema + 热快照），由用户在设置页按需打开。
+    defaultOffReason:
+      'Every session pays for it in context: the memory tool schemas and the long-term memory snapshot stay in the prompt on every turn, so enabling it is a deliberate choice.',
   },
   {
     id: 'turn_discard',
@@ -81,13 +91,15 @@ export const BUILTIN_TOOLS: BuiltinToolInfo[] = [
     name: 'Computer',
     description:
       'Host desktop: list windows, screenshot, accessibility tree, and input. Default off. Not the built-in browser.',
+    defaultOffReason:
+      'Desktop input cannot be undone: it needs an explicit opt-in and system permissions first.',
   },
 ];
 
 /**
  * 新会话/新安装默认关闭的内置工具。用户打开后从 disabledBuiltinTools 里去掉。
- * memory 默认关闭是产品决策：它依赖的 embedding 模型不随安装包内置。
- * computer 默认关闭：桌面键鼠不可回滚，需显式打开并授予系统权限。
+ * 每个成员的默认关闭理由写在该工具的 `defaultOffReason` 上，并由测试断言，
+ * 避免理由随实现变化而失修。
  */
 export const DEFAULT_DISABLED_BUILTIN_TOOLS = ['memory', 'computer'] as const;
 

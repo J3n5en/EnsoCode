@@ -169,6 +169,11 @@ export async function memoryServiceOp<T>(_op: string, _args?: unknown): Promise<
 
 // ---- 核心运行时入口（全面走 Memory v2） ----
 
+/** 删除一个记忆空间（Bot / 聊天 / 项目被删时调用），索引 + Markdown 目录一起清 */
+export function removeMemoryV2Space(spaceId: string): { removed: boolean; docs: number } {
+  return getMemoryV2Service().removeSpace(spaceId);
+}
+
 export function invokeMemory(
   op: MemoryOp,
   params: unknown,

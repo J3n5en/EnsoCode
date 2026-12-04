@@ -486,7 +486,9 @@ export function createMemoryTools(
       'session_search',
       'Session search',
       'Search raw past conversation transcripts and session summaries (L2 evidence) when you need exact error outputs, ' +
-        'original wording, or details not captured in distilled memory files.' +
+        'original wording, or details not captured in distilled memory files. ' +
+        'Scope: only transcripts belonging to this session’s own memory spaces (this project, or this bot/chat, ' +
+        'plus global); other projects are never searched.' +
         (secretary
           ? ''
           : ' Use transcript_read with the returned sessionId/entryId to inspect surrounding turns.'),

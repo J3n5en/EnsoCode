@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { app } from '@platform';
 import { parseProfile, parseProfileDraft } from '@shared/secretary/parse';
 import type {
   SecretaryAuditEntry,
@@ -364,7 +363,7 @@ export function profilePortsFor(ctx: SecretaryContext): SecretaryProfilePorts {
       if (!ctx.projectId) return;
       const { projectSpaceId } = await import('../memory/types');
       const { removeMemorySpace } = await import('../memoryCleanup');
-      await removeMemorySpace(app.getPath('userData'), projectSpaceId(ctx.projectId));
+      await removeMemorySpace(projectSpaceId(ctx.projectId));
     },
     todos: () => store().todos(),
     schedules: () => store().schedules(),
