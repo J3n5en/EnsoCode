@@ -102,7 +102,14 @@ describe('删除记忆空间（Bot / 聊天 / 项目被删）', () => {
     // 空了的分组目录一并收掉
     expect(fs.existsSync(path.join(v2Root, 'bots'))).toBe(false);
     // 索引行、FTS、墓碑、游标、Diff 全部清空
-    for (const table of ['docs', 'docs_fts', 'tombstones', 'session_cursors', 'memory_diffs']) {
+    for (const table of [
+      'docs',
+      'tombstones',
+      'session_cursors',
+      'memory_diffs',
+      'session_turns_fts',
+      'session_fts_files',
+    ]) {
       expect(rowsFor(store, table, 'bot:b1'), table).toBe(0);
     }
     expect(store.listDocs('bot:b1')).toEqual([]);
@@ -129,6 +136,8 @@ describe('删除记忆空间（Bot / 聊天 / 项目被删）', () => {
     const store = svc.getStore();
     seedSpace(store, 'chat:c1', 'chatnote');
 
+    // Dreaming 在整理周期开始捕获 generation；等 LLM 期间空间被删，写回时 generation 已过期
+    const captured = store.spaceGeneration('chat:c1');
     svc.removeSpace('chat:c1');
 
     const late = store.writeDoc({
@@ -136,6 +145,7 @@ describe('删除记忆空间（Bot / 聊天 / 项目被删）', () => {
       relPath: 'profile.md',
       body: '# 迟到写回\n\n不该复活。',
       source: 'observed',
+      expectedSpaceGeneration: captured,
     });
     expect(late.status).toBe('rejected');
     expect(fs.existsSync(path.join(userData, 'memory', 'v2', 'chats', 'c1'))).toBe(false);
@@ -162,5 +172,60 @@ describe('删除记忆空间（Bot / 聊天 / 项目被删）', () => {
     const svc = makeService(userData);
     expect(svc.removeSpace('bot:missing')).toEqual({ removed: false, docs: 0 });
     svc.getStore().close();
+  });
+});
+
+describe('删除后同 id 空间重建', () => {
+  it('删掉项目/成员后又重新建同 id 空间：写入不被误伤，目录正常重建', () => {
+    const userData = makeTempUserData();
+    const svc = makeService(userData);
+    const store = svc.getStore();
+    seedSpace(store, 'proj:p1', 'projnote');
+
+    svc.removeSpace('proj:p1');
+
+    // 用户重新添加了同一个 id 的项目：新会话在这里写入自己的记忆
+    const result = store.writeDoc({
+      spaceId: 'proj:p1',
+      relPath: 'profile.md',
+      body: '# 新项目\n\n同 id 重建后的记忆。',
+      source: 'user_stated',
+    });
+    expect(result.status).toBe('written');
+    expect(fs.existsSync(path.join(userData, 'memory', 'v2', 'projects', 'p1'))).toBe(true);
+    expect(store.search({ query: '同 id 重建', spaceIds: ['proj:p1'] }).length).toBeGreaterThan(0);
+    store.close();
+  });
+
+  it('删除时刻已在跑的 Dreaming 带过期 generation 写回：被拒且不重建目录', () => {
+    const userData = makeTempUserData();
+    const svc = makeService(userData);
+    const store = svc.getStore();
+    seedSpace(store, 'chat:c1', 'chatnote');
+
+    // Dreaming 在自己的整理周期开始时捕获 generation，随后在 LLM 等待期间空间被删
+    const captured = store.spaceGeneration('chat:c1');
+    svc.removeSpace('chat:c1');
+
+    const late = store.writeDoc({
+      spaceId: 'chat:c1',
+      relPath: 'profile.md',
+      body: '# 迟到写回\n\n不该复活。',
+      source: 'observed',
+      expectedSpaceGeneration: captured,
+    });
+    expect(late.status).toBe('rejected');
+    expect(fs.existsSync(path.join(userData, 'memory', 'v2', 'chats', 'c1'))).toBe(false);
+
+    // 但 generation 与当前一致的写入（新一轮 dreaming 或重建后的整理）照常通过
+    const fresh = store.writeDoc({
+      spaceId: 'chat:c1',
+      relPath: 'profile.md',
+      body: '# 新一轮整理\n\n这一代可以写。',
+      source: 'observed',
+      expectedSpaceGeneration: store.spaceGeneration('chat:c1'),
+    });
+    expect(fresh.status).toBe('written');
+    store.close();
   });
 });

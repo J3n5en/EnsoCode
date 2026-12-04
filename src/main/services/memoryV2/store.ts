@@ -55,6 +55,11 @@ export interface WriteMemoryV2Input {
   allowResurrect?: boolean;
   /** 写审计原因（可选） */
   now?: Date;
+  /**
+   * Dreaming 整理周期开始时捕获的空间代次（见 spaceGeneration）。
+   * 与当前代次不一致（期间空间被删）时写入被拒绝；普通写入不传。
+   */
+  expectedSpaceGeneration?: number;
 }
 
 export interface WriteMemoryV2ConflictInfo {
@@ -582,8 +587,12 @@ export class MemoryV2Store {
   readonly rootDir: string;
   readonly db: Database.Database;
   private closed = false;
-  /** 已删除的空间：在途 Dreaming 收尾时写回会被拒绝，避免把删掉的目录重建出来 */
-  private readonly removedSpaces = new Set<string>();
+  /**
+   * 每空间单调递增代次：removeSpace 时 +1。Dreaming 在整理周期开始捕获代次、写回时带上，
+   * 捕获后空间被删（代次已变）的迟到写回被拒；直接写入不带代次不受限，
+   * 同 id 空间重建后新会话/新一轮 dreaming 用的是新代次，不会被误伤。
+   */
+  private readonly spaceGenerations = new Map<string, number>();
   private mutationVersion = 0;
   private lastDataVersion = 0;
 
@@ -1249,9 +1258,16 @@ export class MemoryV2Store {
     this.syncExternalDbChanges();
     const rawBody = input.body.trim();
     if (!rawBody) return { status: 'rejected', reason: 'Memory content cannot be empty.' };
-    // 空间已删：在途 Dreaming 的迟到写回直接丢弃，不能把刚删掉的目录重建出来
-    if (this.removedSpaces.has(input.spaceId)) {
-      return { status: 'rejected', reason: 'Memory space was deleted.' };
+    // 在途 Dreaming 的迟到写回：捕获代次后空间被删则拒绝，不把刚删掉的目录重建出来。
+    // 只约束带 expectedSpaceGeneration 的 dreaming 写回；直接写入与重建空间的新会话不受影响。
+    if (
+      input.expectedSpaceGeneration !== undefined &&
+      input.expectedSpaceGeneration !== this.spaceGeneration(input.spaceId)
+    ) {
+      return {
+        status: 'rejected',
+        reason: 'Memory space was deleted since consolidation started.',
+      };
     }
 
     let absPath: string;
@@ -1766,21 +1782,27 @@ export class MemoryV2Store {
     return this.deleteDoc(split.spaceId, split.relPath, reason);
   }
 
+  /** 空间当前代次：removeSpace 每执行一次 +1；Dreaming 用它识别「捕获后空间已被删」 */
+  spaceGeneration(spaceId: string): number {
+    return this.spaceGenerations.get(spaceId) ?? 0;
+  }
+
   /**
    * 彻底删除一个记忆空间（Bot / 聊天 / 项目被删时调用）：
-   * 1. 一个事务里删掉 index.db 里属于它的 docs、FTS、墓碑、会话游标与可撤回 Diff；
+   * 1. 一个事务里删掉 index.db 里属于它的 docs、墓碑、会话游标、L2 会话 FTS 与可撤回 Diff；
    * 2. 删掉 `<root>/<group>/<id>` 目录（Markdown 权威源 + INDEX.md 快照）；
-   * 3. 记入 removedSpaces，在途 Dreaming 迟到的写回被拒绝，不会重建目录；
-   *    同一 id 的空间之后被新会话重新登记游标时解除拒绝（见 registerSessionCursor）。
+   * 3. 空间代次 +1：捕获旧代次的在途 Dreaming 写回被拒绝，不会重建目录；
+   *    同 id 空间重建后的直接写入与新一轮 dreaming 用的是新代次，不受影响。
    * 内存倒排索引、目录缓存、快照缓存与 linkGraph 同步失效，检索与 Frozen Snapshot 立刻不可见。
    * global 与其他空间的行、目录、游标一概不动。spaceId 非法时 resolveSpaceDir 抛错而不是猜一个目录。
    */
   removeSpace(spaceId: string): { removed: boolean; docs: number } {
+    if (spaceId === 'global') {
+      throw new Error('refusing to remove the global memory space');
+    }
     const spaceDir = this.resolveSpaceDir(spaceId);
     // 先把该空间在内存里的全部引用清掉，再落库落盘，保证失败重试时也不会读到半删状态
-    const docIds = [...this.docById.values()]
-      .filter((d) => d.spaceId === spaceId)
-      .map((d) => d.id);
+    const docIds = [...this.docById.values()].filter((d) => d.spaceId === spaceId).map((d) => d.id);
     for (const id of docIds) {
       this.removeIndexedDoc(id);
       this.pendingAppearances.delete(id);
@@ -1796,10 +1818,13 @@ export class MemoryV2Store {
 
     const docs = this.db.transaction(() => {
       const changes = this.db.prepare('DELETE FROM docs WHERE space_id = ?').run(spaceId).changes;
-      this.db.prepare('DELETE FROM docs_fts WHERE space_id = ?').run(spaceId);
       this.db.prepare('DELETE FROM tombstones WHERE space_id = ?').run(spaceId);
       this.db.prepare('DELETE FROM session_cursors WHERE space_id = ?').run(spaceId);
       this.db.prepare('DELETE FROM memory_diffs WHERE space_id = ?').run(spaceId);
+      // v6 起 docs_fts 已移除（内存 BM25F 倒排索引在上面重建），但 L2 会话原文的
+      // FTS 行与文件登记仍按 space_id 分空间，必须与游标一起清掉
+      this.db.prepare('DELETE FROM session_turns_fts WHERE space_id = ?').run(spaceId);
+      this.db.prepare('DELETE FROM session_fts_files WHERE space_id = ?').run(spaceId);
       return changes;
     })();
     const existedOnDisk = fs.existsSync(spaceDir);
@@ -1813,7 +1838,7 @@ export class MemoryV2Store {
         }
       } catch {}
     }
-    this.removedSpaces.add(spaceId);
+    this.spaceGenerations.set(spaceId, this.spaceGeneration(spaceId) + 1);
     this.invalidateCaches(spaceId, true);
     return { removed: existedOnDisk || docs > 0, docs };
   }
@@ -2650,28 +2675,6 @@ export class MemoryV2Store {
       return rows.map((r) => rowToDoc(r));
     }
     return rows.map((r) => rowToDoc(r, this.pendingAppearances.get(r.id)));
-  }
-
-  /**
-   * 一批空间登记过的历史会话文件。session_cursors 里 space_id 就是「这场会话属于谁」的唯一权威
-   * （Markdown 蒸馏与 Dreaming 都按它分流），所以 L2 原文检索也按它划可见范围。
-   */
-  sessionFilesForSpaces(
-    spaceIds: readonly string[]
-  ): { sessionId: string; spaceId: string; filePath: string }[] {
-    if (spaceIds.length === 0) return [];
-    const placeholders = spaceIds.map(() => '?').join(',');
-    const rows = this.db
-      .prepare(
-        `SELECT session_id, space_id, session_file FROM session_cursors
-         WHERE space_id IN (${placeholders})`
-      )
-      .all(...spaceIds) as { session_id: string; space_id: string; session_file: string }[];
-    return rows.map((row) => ({
-      sessionId: row.session_id,
-      spaceId: row.space_id,
-      filePath: row.session_file,
-    }));
   }
 
   listSpaces(labeler: (spaceId: string) => string = (s) => s): MemoryV2SpaceSummary[] {

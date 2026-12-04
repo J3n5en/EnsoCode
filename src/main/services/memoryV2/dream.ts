@@ -889,6 +889,9 @@ export async function runDreamStage2(
   }
 
   try {
+    // 整理周期开始即捕获空间代次：等 LLM 期间空间被删时，写回会因代次过期被拒，
+    // 不会把刚删除的目录重建出来；同 id 空间重建后的新一轮 dreaming 用新代次不受影响
+    const spaceGeneration = store.spaceGeneration(spaceId);
     const pendingRows = store.db
       .prepare(
         `SELECT session_id, rollout_summary, raw_memory, updated_at
@@ -1054,6 +1057,7 @@ export async function runDreamStage2(
           derivedFrom: sessionIds,
           // 关键安全边界：后台 Dreaming 禁止复活用户显式删除的 Tombstone 主题
           allowResurrect: false,
+          expectedSpaceGeneration: spaceGeneration,
         });
         if (res.status === 'written') {
           if (isNewFile) {
