@@ -39,12 +39,26 @@ function seedSpace(store: MemoryV2Store, spaceId: string, marker: string): void 
     `decisions/${marker}.md`,
     `# ${marker} 决策\n\n采用 ${marker} 方案。`
   );
+  const sessionFile = `/tmp/${marker}.jsonl`;
   store.db
     .prepare(
       `INSERT INTO session_cursors (session_id, space_id, session_file, updated_at)
        VALUES (?, ?, ?, ?)`
     )
-    .run(`sess-${marker}`, spaceId, `/tmp/${marker}.jsonl`, new Date().toISOString());
+    .run(`sess-${marker}`, spaceId, sessionFile, new Date().toISOString());
+  // L2 会话原文索引（main 新增）：删空间时也必须一起清，否则原文仍可从 FTS 里被召回
+  store.db
+    .prepare(
+      `INSERT INTO session_fts_files (session_id, space_id, file_path, mtime_ms, size)
+       VALUES (?, ?, ?, ?, ?)`
+    )
+    .run(`sess-${marker}`, spaceId, sessionFile, 0, 128);
+  store.db
+    .prepare(
+      `INSERT INTO session_turns_fts (session_id, space_id, entry_id, seq, role, ts, text, search_tokens)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(`sess-${marker}`, spaceId, 'e1', 0, 'user', null, `${marker} 原文`, marker);
   store.recordDiff({
     spaceId,
     trigger: 'dream',
@@ -93,6 +107,9 @@ describe('删除记忆空间（Bot / 聊天 / 项目被删）', () => {
     store.deleteDoc('bot:b1', 'decisions/botnote.md');
     const v2Root = path.join(userData, 'memory', 'v2');
     expect(fs.existsSync(path.join(v2Root, 'bots', 'b1'))).toBe(true);
+    // 先把热快照与内存 BM25F 索引焐热：删除后必须都命中不到，不能靠旧缓存/旧索引还回来
+    expect(store.getHotSnapshot([{ spaceId: 'bot:b1' }]).text).toContain('botnote');
+    expect(store.search({ query: 'botnote 方案', spaceIds: ['bot:b1'] }).length).toBeGreaterThan(0);
 
     const result = svc.removeSpace('bot:b1');
     expect(result.removed).toBe(true);

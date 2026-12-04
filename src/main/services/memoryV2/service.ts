@@ -346,8 +346,10 @@ export class MemoryV2Service {
    */
   removeSpace(spaceId: string): { removed: boolean; docs: number } {
     const result = this.getStore().removeSpace(spaceId);
+    // L2 搜索缓存按会话文件记内存，删空间后立即失效，避免原文继续从缓存里被召回
+    for (const sessionFile of result.sessionFiles) evictSessionSearchCacheFile(sessionFile);
     if (result.removed) this.notify();
-    return result;
+    return { removed: result.removed, docs: result.docs };
   }
 
   getHotSnapshot(ctx: MemorySpaceContext, labeler: (spaceId: string) => string = (s) => s): string {
