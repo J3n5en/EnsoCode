@@ -53,6 +53,8 @@ export interface SecretaryProfile {
   /** 同一会话的普通回传合并窗口，毫秒。缺省 45 秒；可配 1–60 秒 */
   updateWindowMs?: number;
   updatedAt: number;
+  /** 新建和克隆项目没传 parentDir 时用的目录。绝对路径，或 ~ 开头 */
+  defaultProjectDir?: string;
 }
 
 /**
@@ -60,11 +62,16 @@ export interface SecretaryProfile {
  * 人设文字不落 profile.json，随草案一起传，由 Main 写 persona.md。
  */
 export type SecretaryProfileDraft = Partial<
-  Omit<SecretaryProfile, 'version' | 'updatedAt' | 'addressAs' | 'dailyBriefAt' | 'avatar'>
+  Omit<
+    SecretaryProfile,
+    'version' | 'updatedAt' | 'addressAs' | 'dailyBriefAt' | 'defaultProjectDir' | 'avatar'
+  >
 > & {
   avatar?: Partial<SecretaryProfile['avatar']>;
   addressAs?: string | null;
   dailyBriefAt?: string | null;
+  /** null 清掉默认项目位置 */
+  defaultProjectDir?: string | null;
   persona?: string;
 };
 
@@ -280,6 +287,12 @@ export interface SecretaryToolDraft {
   code: string;
 }
 
+/** 项目确认卡上的目标。path 在提案时就算好，执行时再验一次 */
+export type SecretaryProjectDraft =
+  | { action: 'open'; path: string }
+  | { action: 'create'; path: string; gitInit: boolean }
+  | { action: 'clone'; path: string; url: string };
+
 /** 随 spawn 下发给 worker 的工具描述符；name 是 worker 里的工具名（my_*） */
 export interface SecretaryToolDescriptor {
   name: string;
@@ -310,6 +323,8 @@ export type SecretaryProposal = {
   | { kind: 'tool'; draft: SecretaryToolDraft; previous?: SecretaryToolDraft }
   | { kind: 'takeover'; draft: TakeoverDraft }
   | { kind: 'cleanup'; draft: CleanupDraft }
+  /** projectId 在确认执行成功后写入 */
+  | { kind: 'project'; draft: SecretaryProjectDraft; projectId?: string }
 );
 
 export type SecretaryResultKind =

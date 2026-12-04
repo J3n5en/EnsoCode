@@ -1028,6 +1028,19 @@ export function saveCleanupProposal(
   return saved;
 }
 
+/** 项目提案：和清理共用同一套去重与推送，确认后才建目录 */
+export function saveProjectProposal(
+  proposal: SecretaryProposal,
+  ports: Pick<SecretaryDispatchPorts, 'dispatchFile' | 'saveDispatch'>
+): SavedProposal {
+  const file = ports.dispatchFile();
+  const { saved, changed } = saveProposalRecord(file, proposal);
+  if (!changed) return saved;
+  ports.saveDispatch(file);
+  notifySecretaryChanged();
+  return saved;
+}
+
 type TodoDispatchTriage = { by: 'secretary' | 'user'; note: string; sweepBatchId?: string };
 
 async function executeDispatch(
@@ -3420,7 +3433,9 @@ export type ResolveProposalResult =
 async function finishProposal(
   ports: SecretaryDispatchPorts,
   proposalId: string,
-  outcome: { ok: true; conversationId?: string; report?: string } | { ok: false; error: string }
+  outcome:
+    | { ok: true; conversationId?: string; report?: string; projectId?: string }
+    | { ok: false; error: string }
 ): Promise<ResolveProposalResult> {
   const file = ports.dispatchFile();
   const current = file.proposals[proposalId];
@@ -3575,6 +3590,26 @@ export async function resolveProposal(
       proposal.secretaryConversationId
     );
     return finishProposal(ports, proposalId, granted);
+  }
+  if (transitioned.proposal.kind === 'project') {
+    const { confirmProject, projectPortsForConfirm } = await import('./projects');
+    const executed = await confirmProject(
+      projectPortsForConfirm({
+        now: ports.now,
+        newId: ports.newId,
+        profile: () => ports.profile(),
+        applyProfile: (draft, secretaryConversationId) =>
+          ports.applyProfile(draft, secretaryConversationId),
+      }),
+      transitioned.proposal
+    );
+    return finishProposal(
+      ports,
+      proposalId,
+      executed.ok
+        ? { ok: true, report: executed.report, projectId: executed.projectId }
+        : { ok: false, error: executed.error }
+    );
   }
 
   const profile = await profileOf(ports);

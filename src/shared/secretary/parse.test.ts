@@ -13,6 +13,29 @@ describe('parseProfileDraft', () => {
     expect(parseProfileDraft([])).toEqual({ ok: false, error: 'invalid profile' });
   });
 
+  it('accepts an absolute or ~ default project dir and rejects a relative one', () => {
+    expect(parseProfileDraft({ defaultProjectDir: '/tmp/projects' })).toEqual({
+      ok: true,
+      draft: { defaultProjectDir: '/tmp/projects' },
+    });
+    expect(parseProfileDraft({ defaultProjectDir: '~/code' })).toEqual({
+      ok: true,
+      draft: { defaultProjectDir: '~/code' },
+    });
+    expect(parseProfileDraft({ defaultProjectDir: null })).toEqual({
+      ok: true,
+      draft: { defaultProjectDir: null },
+    });
+    expect(parseProfileDraft({ defaultProjectDir: 'projects' })).toEqual({
+      ok: false,
+      error: 'invalid defaultProjectDir',
+    });
+    expect(parseProfile({ defaultProjectDir: '/tmp/projects' })?.defaultProjectDir).toBe(
+      '/tmp/projects'
+    );
+    expect(parseProfile({ defaultProjectDir: 'projects' })?.defaultProjectDir).toBeUndefined();
+  });
+
   it('rejects out-of-range enum values instead of falling back to defaults', () => {
     expect(parseProfileDraft({ notify: 'always' })).toEqual({
       ok: false,
