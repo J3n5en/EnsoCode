@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   captureThinkingCollapseAnchor,
   findScrollContainer,
+  settleThinkingCollapseAnchor,
   thinkingCollapseScrollTop,
   thinkingToggleAtEpoch,
 } from './thinkingCollapse';
@@ -42,12 +43,29 @@ describe('thinkingCollapseScrollTop', () => {
     expect(thinkingCollapseScrollTop({ ...base, currentOffset: 80 })).toBe(880);
   });
 
-  it('行头被挤出视口上方时贴到上边距', () => {
-    expect(thinkingCollapseScrollTop({ ...base, currentOffset: -400 })).toBe(1000 - 400 - 16);
+  it('行头折叠后被挤出视口，也放回折叠前的位置', () => {
+    expect(thinkingCollapseScrollTop({ ...base, currentOffset: -400 })).toBe(1000 - 400 - 200);
+    expect(thinkingCollapseScrollTop({ ...base, currentOffset: 900 })).toBe(1000 + 900 - 200);
   });
 
-  it('行头被挤出视口下方时贴到下边距', () => {
-    expect(thinkingCollapseScrollTop({ ...base, currentOffset: 900 })).toBe(1000 + 900 - 720 + 16);
+  it('折叠前行头就在视口外时贴到最近的边距', () => {
+    // 长块底部收起：行头在视口上方
+    expect(thinkingCollapseScrollTop({ ...base, offset: -900, currentOffset: -900 })).toBe(
+      1000 - 900 - 16
+    );
+    expect(thinkingCollapseScrollTop({ ...base, offset: 900, currentOffset: 900 })).toBe(
+      1000 + 900 - 720 + 16
+    );
+  });
+
+  it('落到位后再算一次不再挪动', () => {
+    for (const offset of [-900, 5, 200, 900]) {
+      const first = thinkingCollapseScrollTop({ ...base, offset, currentOffset: offset });
+      const settled = offset + 1000 - first;
+      expect(
+        thinkingCollapseScrollTop({ ...base, offset, currentOffset: settled, scrollTop: first })
+      ).toBe(first);
+    }
   });
 
   it('结果落在可滚动范围内', () => {
@@ -112,5 +130,51 @@ describe('captureThinkingCollapseAnchor / findScrollContainer', () => {
     expect(captureThinkingCollapseAnchor(body.querySelector('#row') as HTMLElement)?.pinned).toBe(
       false
     );
+  });
+});
+
+describe('settleThinkingCollapseAnchor', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** 折叠已落定的时间线：行头在内容里的位置固定，视口位置只随 scrollTop 走 */
+  const settle = (input: { offset: number; headTop: number; scrollTop: number }) => {
+    const { window } = parseHTML(
+      '<html><body><div data-virtuoso-scroller><div id="row"><button>head</button></div></div></body></html>'
+    );
+    vi.stubGlobal('window', window);
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
+    const scroller = window.document.querySelector('[data-virtuoso-scroller]') as HTMLElement;
+    const head = window.document.querySelector('button') as HTMLElement;
+    let scrollTop = input.scrollTop;
+    const writes: number[] = [];
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+        writes.push(value);
+      },
+    });
+    Object.assign(scroller, { scrollHeight: 4000, clientHeight: 600 });
+    scroller.getBoundingClientRect = () => ({ top: 0, bottom: 600 }) as DOMRect;
+    head.getBoundingClientRect = () =>
+      ({ top: input.headTop - scrollTop, bottom: input.headTop - scrollTop + 24 }) as DOMRect;
+    settleThinkingCollapseAnchor({ scroller, offset: input.offset, pinned: false }, head);
+    for (let guard = 0; frames.length > 0 && guard < 100; guard++) frames.shift()?.(0);
+    return { writes, headOffset: input.headTop - scrollTop };
+  };
+
+  it('长块底部收起：行头一次拉回视口上边距，之后每帧都不再挪', () => {
+    // 用户滚到长思考块底部点收起，行头在视口上方 900px，下面还有大段内容
+    const { writes, headOffset } = settle({ offset: -900, headTop: 600, scrollTop: 1500 });
+    expect(headOffset).toBe(16);
+    expect(writes).toEqual([584]);
+  });
+
+  it('行头原本在视口里、被上方内容收缩挤出去：一次放回折叠前的位置', () => {
+    // 折叠前行头在 200，上方的块一起收起后它被挤到 -400
+    const { writes, headOffset } = settle({ offset: 200, headTop: 600, scrollTop: 1000 });
+    expect(headOffset).toBe(200);
+    expect(writes).toEqual([400]);
   });
 });

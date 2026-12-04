@@ -9,7 +9,10 @@ export interface ThinkingCollapseAnchor {
   pinned: boolean;
 }
 
-/** 折叠后该写的 scrollTop：贴底钉住底部；否则行头还在视口里就钉住它，被挤出去了就贴边拉回 */
+/**
+ * 折叠后该写的 scrollTop：贴底钉住底部；否则把行头放回折叠前的位置，那位置在视口外就贴边。
+ * 目标位置只由折叠前的锚点决定，每帧重算都落在同一处，不会在两个落点之间来回跳。
+ */
 export function thinkingCollapseScrollTop(input: {
   /** 折叠前行头相对滚动容器顶部的位置 */
   offset: number;
@@ -26,17 +29,8 @@ export function thinkingCollapseScrollTop(input: {
   const padding = input.padding ?? 16;
   const max = Math.max(0, input.scrollHeight - input.clientHeight);
   if (input.pinned) return max;
-  // 行头在视口里：按折叠前的偏移钉住，避免内容变短把正在读的那行挤走
-  const visible =
-    input.currentOffset >= padding && input.currentOffset <= input.clientHeight - padding;
-  if (visible) {
-    return Math.min(max, Math.max(0, input.scrollTop + input.currentOffset - input.offset));
-  }
-  const edge =
-    input.currentOffset < padding
-      ? input.currentOffset - padding
-      : input.currentOffset - input.clientHeight + padding;
-  return Math.min(max, Math.max(0, input.scrollTop + edge));
+  const target = Math.min(Math.max(input.offset, padding), input.clientHeight - padding);
+  return Math.min(max, Math.max(0, input.scrollTop + input.currentOffset - target));
 }
 
 /** 折叠后滚动补偿的有效期（ms）与最多跟的帧数：多跟一会儿不写值，但别无限期缠着滚动 */
