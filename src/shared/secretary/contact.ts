@@ -272,6 +272,7 @@ const CARD_KIND_LABEL: Record<ContactLang, Record<SecretaryCardKind, string>> = 
     tool: '工具',
     takeover: '接管',
     cleanup: '清理',
+    project: '项目',
   },
   en: {
     dispatch: 'dispatch',
@@ -280,6 +281,7 @@ const CARD_KIND_LABEL: Record<ContactLang, Record<SecretaryCardKind, string>> = 
     tool: 'tool',
     takeover: 'takeover',
     cleanup: 'cleanup',
+    project: 'project',
   },
 };
 
@@ -290,7 +292,8 @@ export function isSecretaryCardKind(value: unknown): value is SecretaryCardKind 
     value === 'skill' ||
     value === 'tool' ||
     value === 'takeover' ||
-    value === 'cleanup'
+    value === 'cleanup' ||
+    value === 'project'
   );
 }
 
@@ -312,6 +315,8 @@ export function proposalCardTitle(proposal: SecretaryProposal): string | undefin
       return proposal.draft.items.length > 0
         ? `${proposal.draft.items.length} 项待清理`
         : undefined;
+    case 'project':
+      return proposal.draft.path;
   }
 }
 

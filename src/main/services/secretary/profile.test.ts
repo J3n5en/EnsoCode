@@ -186,6 +186,21 @@ describe('保存档案', () => {
     expect(h.saved?.dailyBriefAt).toBeUndefined();
   });
 
+  it('默认项目位置可写入，null 清掉，相对路径拒绝', async () => {
+    const h = harness();
+    const saved = await h.service.save({ defaultProjectDir: '/tmp/enso-projects' }, null);
+    expect(saved.ok).toBe(true);
+    expect(h.saved?.defaultProjectDir).toBe('/tmp/enso-projects');
+    await h.service.save({ defaultProjectDir: '~/code' }, null);
+    expect(h.saved?.defaultProjectDir).toBe('~/code');
+    await h.service.save({ defaultProjectDir: null }, null);
+    expect(h.saved?.defaultProjectDir).toBeUndefined();
+    expect(h.saved?.name).toBe('秘书');
+    const rejected = await h.service.save({ defaultProjectDir: 'relative' }, null);
+    expect(rejected).toEqual({ ok: false, error: 'invalid defaultProjectDir' });
+    expect(h.saved?.defaultProjectDir).toBeUndefined();
+  });
+
   it('写人设并保留头像图片版本', async () => {
     const h = harness({
       profile: { ...baseProfile(), avatar: { color: '#111111', imageVersion: 3 } },

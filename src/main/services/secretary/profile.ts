@@ -81,7 +81,7 @@ function mergeProfile(
   draft: SecretaryProfileDraft,
   now: number
 ): SecretaryProfile {
-  const { persona: _persona, avatar, addressAs, dailyBriefAt, ...rest } = draft;
+  const { persona: _persona, avatar, addressAs, dailyBriefAt, defaultProjectDir, ...rest } = draft;
   const base = current ?? defaultProfile();
   const merged: SecretaryProfile = {
     ...base,
@@ -97,6 +97,8 @@ function mergeProfile(
   else if (addressAs) merged.addressAs = addressAs;
   if (dailyBriefAt === null) delete merged.dailyBriefAt;
   else if (dailyBriefAt) merged.dailyBriefAt = dailyBriefAt;
+  if (defaultProjectDir === null) delete merged.defaultProjectDir;
+  else if (defaultProjectDir) merged.defaultProjectDir = defaultProjectDir;
   return merged;
 }
 
@@ -339,6 +341,9 @@ function profileChanges(
   if (draft.notify) put('notify', before?.notify ?? null, draft.notify);
   if ('dailyBriefAt' in draft)
     put('dailyBriefAt', before?.dailyBriefAt ?? null, draft.dailyBriefAt ?? null);
+  if ('defaultProjectDir' in draft) {
+    put('defaultProjectDir', before?.defaultProjectDir ?? null, draft.defaultProjectDir ?? null);
+  }
   if (draft.persona !== undefined) put('persona', persona || null, draft.persona);
   return rows;
 }

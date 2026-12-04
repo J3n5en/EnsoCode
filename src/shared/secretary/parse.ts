@@ -26,6 +26,7 @@ import {
   type SecretaryDispatchFile,
   type SecretaryProfile,
   type SecretaryProfileDraft,
+  type SecretaryProjectDraft,
   type SecretaryProposal,
   type SecretaryRelayAsk,
   type SecretaryResultKind,
@@ -237,9 +238,21 @@ export function parseProfile(value: unknown): SecretaryProfile | null {
   if (trustedToolNames.length > 0) profile.trustedToolNames = trustedToolNames;
   const addressAs = text(value.addressAs);
   if (addressAs) profile.addressAs = addressAs;
+  const defaultProjectDir = text(value.defaultProjectDir);
+  if (defaultProjectDir && isDefaultProjectDir(defaultProjectDir)) {
+    profile.defaultProjectDir = defaultProjectDir;
+  }
   if (typeof value.dailyBriefAt === 'string' && CLOCK_RE.test(value.dailyBriefAt))
     profile.dailyBriefAt = value.dailyBriefAt;
   return profile;
+}
+
+/** 默认项目位置只接受绝对路径或 ~ 开头，相对路径在读盘时丢掉 */
+function isDefaultProjectDir(value: string): boolean {
+  if (value.includes('\0')) return false;
+  if (value === '~' || value.startsWith('~/') || value.startsWith('~\\')) return true;
+  if (value.startsWith('/')) return true;
+  return /^[A-Za-z]:[\\/]/.test(value);
 }
 
 export type ProfileDraftResult =
@@ -364,6 +377,15 @@ export function parseProfileDraft(value: unknown): ProfileDraftResult {
     else if (typeof value.dailyBriefAt === 'string' && CLOCK_RE.test(value.dailyBriefAt)) {
       draft.dailyBriefAt = value.dailyBriefAt;
     } else return { ok: false, error: 'invalid dailyBriefAt' };
+  }
+  if (value.defaultProjectDir !== undefined) {
+    if (value.defaultProjectDir === null) draft.defaultProjectDir = null;
+    else {
+      const dir = text(value.defaultProjectDir);
+      if (!dir || !isDefaultProjectDir(dir))
+        return { ok: false, error: 'invalid defaultProjectDir' };
+      draft.defaultProjectDir = dir;
+    }
   }
   if (value.replyLanguage !== undefined) {
     draft.replyLanguage = value.replyLanguage as SecretaryProfile['replyLanguage'];
@@ -525,6 +547,34 @@ function parseProposal(value: unknown): SecretaryProposal | undefined {
     const draft = parseCleanupDraft(value.draft);
     if (!draft) return undefined;
     return { ...base, kind: 'cleanup', draft, ...extra };
+  }
+  if (value.kind === 'project') {
+    const draft = parseProjectDraft(value.draft);
+    if (!draft) return undefined;
+    const projectId = text(value.projectId);
+    return {
+      ...base,
+      kind: 'project',
+      draft,
+      ...(projectId ? { projectId } : {}),
+      ...extra,
+    };
+  }
+  return undefined;
+}
+
+function parseProjectDraft(value: unknown): SecretaryProjectDraft | undefined {
+  if (!isObject(value)) return undefined;
+  const target = text(value.path);
+  if (!target) return undefined;
+  if (value.action === 'open') return { action: 'open', path: target };
+  if (value.action === 'create' && typeof value.gitInit === 'boolean') {
+    return { action: 'create', path: target, gitInit: value.gitInit };
+  }
+  if (value.action === 'clone') {
+    const url = text(value.url);
+    if (!url) return undefined;
+    return { action: 'clone', path: target, url };
   }
   return undefined;
 }

@@ -147,7 +147,9 @@ export function createContactCommands(ports: ContactCommandPorts) {
                 ? p.draft.name
                 : p.kind === 'cleanup'
                   ? `${p.draft.items.length} items`
-                  : p.draft.name;
+                  : p.kind === 'project'
+                    ? p.draft.path
+                    : p.draft.name;
         return {
           id: p.id,
           kind: p.kind,
