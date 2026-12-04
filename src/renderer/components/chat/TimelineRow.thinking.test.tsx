@@ -200,9 +200,14 @@ describe('思考块底部收起入口', () => {
     vi.stubGlobal('window', dom.window);
     vi.stubGlobal('document', dom.document);
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    // 折叠补偿靠 rAF 追高度变化；这里只量同步那一次，别让后续帧改结果
+    vi.stubGlobal('requestAnimationFrame', () => 0);
     const scroller = dom.document.getElementById('scroller') as unknown as HTMLElement;
     const container = dom.document.getElementById('root') as unknown as HTMLElement;
     scroller.scrollTop = 1500;
+    // 离底还有一大截：不该走贴底分支
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 4000 });
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 600 });
     Object.defineProperty(scroller, 'getBoundingClientRect', {
       value: () => ({ top: 0, bottom: 600, left: 0, right: 390, width: 390, height: 600 }),
     });
@@ -212,11 +217,28 @@ describe('思考块底部收起入口', () => {
       await act(async () => root.render(createElement(TimelineRow, { item: thinking(false) })));
       await act(async () => buttons()[0].click());
       const row = container.querySelector('[data-enso="thinking"]') as HTMLElement;
-      // 模拟长思考块：用户滚到底部，行头已滚出视口上方 900px
-      Object.defineProperty(row, 'getBoundingClientRect', {
-        configurable: true,
-        value: () => ({ top: -900, bottom: -876, left: 16, right: 374, width: 358, height: 24 }),
+      // 折叠补偿的锚点是行头（行内第一个 button），两处一起摆
+      const head = row.querySelector('button') as HTMLElement;
+      const rowRect = (top: number) => () => ({
+        top,
+        bottom: top + 24,
+        left: 16,
+        right: 374,
+        width: 358,
+        height: 24,
       });
+      const place = (top: number) => {
+        Object.defineProperty(row, 'getBoundingClientRect', {
+          configurable: true,
+          value: rowRect(top),
+        });
+        Object.defineProperty(head, 'getBoundingClientRect', {
+          configurable: true,
+          value: rowRect(top),
+        });
+      };
+      // 模拟长思考块：用户滚到底部，行头已滚出视口上方 900px
+      place(-900);
       const bottom = buttons().find((b) => b.textContent?.includes(COLLAPSE));
       await act(async () => bottom?.click());
       expect(scroller.scrollTop).toBe(584);
@@ -224,10 +246,7 @@ describe('思考块底部收起入口', () => {
       // 短思考块：行头仍在视口内，点底部收起不动 scrollTop
       await act(async () => buttons()[0].click());
       scroller.scrollTop = 300;
-      Object.defineProperty(row, 'getBoundingClientRect', {
-        configurable: true,
-        value: () => ({ top: 120, bottom: 144, left: 16, right: 374, width: 358, height: 24 }),
-      });
+      place(120);
       const bottom2 = buttons().find((b) => b.textContent?.includes(COLLAPSE));
       await act(async () => bottom2?.click());
       expect(scroller.scrollTop).toBe(300);
