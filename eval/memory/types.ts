@@ -1,6 +1,8 @@
 import type { MemoryV2Source } from '@shared/memory/v2';
 
-export type EvalSuiteName = 'gold' | 'adversarial' | 'all';
+export type EvalSuiteName = 'gold' | 'adversarial' | 'temporal' | 'all';
+
+export type QualitySuiteName = Exclude<EvalSuiteName, 'all'>;
 
 export type RetrievalCategory =
   | 'exact_bilingual'
@@ -11,7 +13,9 @@ export type RetrievalCategory =
   | 'negative_refusal'
   | 'hard_negative_refusal'
   | 'exact_symbol_path'
-  | 'cross_lingual_variation';
+  | 'cross_lingual_variation'
+  | 'relative_time'
+  | 'relative_time_control';
 
 export interface GoldCorpusDoc {
   spaceId: string;
@@ -179,6 +183,37 @@ export interface LocalDatasetExtension {
   lifecycleCases?: LifecycleConsistencyCase[];
 }
 
+/** One day range as text2date returns it: inclusive whole days, `YYYY-MM-DD`; null = open end. */
+export interface Text2DateRange {
+  start: string | null;
+  end: string | null;
+}
+
+export interface Text2DateParse {
+  /** Raw meaning code from the model, e.g. `month -1` or `none` */
+  code: string;
+  /** Lowest token probability on the decode path */
+  confidence: number;
+  /** Ranges after text2date's own confidence gate; empty = no date found */
+  ranges: Text2DateRange[];
+}
+
+/** `fixtures/text2date-ranges.json`: offline text2date output for every retrieval query. */
+export interface Text2DateFixture {
+  generator: Record<string, string>;
+  suites: Partial<
+    Record<QualitySuiteName, { anchorDate: string; queries: Record<string, Text2DateParse> }>
+  >;
+}
+
+export interface DateFilterSummary {
+  source: 'text2date';
+  padDays: number;
+  /** Retrieval cases whose search actually received updatedAfter/updatedBefore */
+  filteredCases: number;
+  totalCases: number;
+}
+
 export interface CategoryMetrics {
   count: number;
   recallAt5: number;
@@ -245,6 +280,7 @@ export interface QualityEvalResult {
     passRate: number;
   };
   scaleQuality?: ScaleQualityResult;
+  dateFilter?: DateFilterSummary;
   failures: QualityCaseFailure[];
 }
 
@@ -328,5 +364,6 @@ export interface EvalRunReport {
   sanitization: SanitizationReport;
   quality?: QualityEvalResult;
   adversarialQuality?: QualityEvalResult;
+  temporalQuality?: QualityEvalResult;
   perf?: PerfBenchmarkResult;
 }
