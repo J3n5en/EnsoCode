@@ -109,6 +109,9 @@ describe('chatImageCache', () => {
 
   it('leaves unsupported MIME types and already-externalized parts untouched', () => {
     const large = makePayload(CHAT_IMAGE_EXTERNALIZE_MIN_BYTES + 1024, 0x44);
+    expect(
+      cacheBase64Image(large.base64, 'image/svg+xml', { cacheDir, skipAutoPrune: true })
+    ).toBeNull();
     const messages: ProjectedMessage[] = [
       {
         role: 'toolResult',

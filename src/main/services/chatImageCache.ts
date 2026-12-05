@@ -25,6 +25,7 @@ const MAX_KNOWN_FILES = 2048;
 /** 严格匹配 <64位小写sha256>.<允许的扩展名> */
 export const CHAT_IMAGE_FILENAME_RE = /^[0-9a-f]{64}\.(png|jpg|jpeg|gif|webp|bmp|svg|avif)$/;
 
+// svg 不外置：保持 data: 内联（隔离源），不经 /desk/li/ 以 image/svg+xml 同源下发
 const MIME_TO_EXT: Record<string, string> = {
   'image/png': 'png',
   'image/jpeg': 'jpg',
@@ -32,7 +33,6 @@ const MIME_TO_EXT: Record<string, string> = {
   'image/gif': 'gif',
   'image/webp': 'webp',
   'image/bmp': 'bmp',
-  'image/svg+xml': 'svg',
   'image/avif': 'avif',
 };
 
