@@ -29,6 +29,8 @@ export function withoutConversations<T>(settings: T): T {
 interface PeerLedger {
   base: unknown;
   pending: { seq: number; patch: ConversationsPatch }[];
+  /** 未确认补丁溢出后丢了账：重读（conversations:read）之前它的写回一律拒收 */
+  overflowed?: true;
 }
 
 const ledgers = new Map<number, PeerLedger>();
@@ -108,8 +110,10 @@ function pushTo(peer: Peer, patch: ConversationsPatch): void {
   const seq = ++patchSeq;
   const ledger = ledgers.get(peer.id);
   if (ledger) {
+    if (ledger.overflowed) return;
     if (ledger.pending.length >= MAX_PENDING_PATCHES) {
-      ledgers.delete(peer.id);
+      // 只丢补丁内存、不删账：删了账它的旧写回会以磁盘为基线，把没送达的补丁当成本端删除
+      ledgers.set(peer.id, { base: undefined, pending: [], overflowed: true });
       peer.resync();
       return;
     }
@@ -221,6 +225,7 @@ export function mergeConversationsWrite(
     return current;
   }
   const ledger = ledgers.get(sender.id) ?? { base: current, pending: [] };
+  if (ledger.overflowed) return rejectWrite(sender, current, '账本溢出后未重读的');
   let expected = ledger.base;
   const pending: { seq: number; patch: ConversationsPatch }[] = [];
   for (const entry of ledger.pending) {
