@@ -3739,7 +3739,7 @@ export function asModelRef(value: unknown): DefaultModelRef | null {
     candidate.providerId.trim() &&
     typeof candidate.modelId === 'string' &&
     candidate.modelId.trim()
-    ? { providerId: candidate.providerId, modelId: candidate.modelId }
+    ? { providerId: candidate.providerId.trim(), modelId: candidate.modelId.trim() }
     : null;
 }
 

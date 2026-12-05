@@ -39,6 +39,7 @@ import {
   accountProxiesForWorker,
   accountProxyFromSettings,
   agentTypeRegistrySnapshot,
+  asModelRef,
   configuredAgentTypes,
   customProvidersForWorker,
   expectedAgentTypeToolIds,
@@ -1346,5 +1347,41 @@ describe('resolveApprovalReviewer', () => {
       withReviewer([provider, chat], { providerId: 'jev', modelId: 'jev-latest' });
       expect(resolveApprovalReviewer(new Set()).ok).toBe(false);
     }
+  });
+});
+
+describe('asModelRef', () => {
+  it('首尾空白在返回前去掉，落盘的引用能对上精确匹配', () => {
+    expect(asModelRef({ providerId: ' openai-codex ', modelId: ' gpt-6.1-sol ' })).toEqual({
+      providerId: 'openai-codex',
+      modelId: 'gpt-6.1-sol',
+    });
+    expect(asModelRef({ providerId: 'p\t', modelId: '\tgpt-6.1-sol\n' })).toEqual({
+      providerId: 'p',
+      modelId: 'gpt-6.1-sol',
+    });
+    expect(asModelRef({ providerId: '\u3000p\u3000', modelId: '\u3000m\u3000' })).toEqual({
+      providerId: 'p',
+      modelId: 'm',
+    });
+  });
+
+  it('只有空白的 id 仍然不合法', () => {
+    for (const blank of ['', '   ', '\t', '\n', '\u3000']) {
+      expect(asModelRef({ providerId: 'p', modelId: blank })).toBeNull();
+      expect(asModelRef({ providerId: blank, modelId: 'm' })).toBeNull();
+    }
+  });
+
+  it('干净的值原样返回，非对象与非字符串一律 null', () => {
+    expect(asModelRef({ providerId: 'p', modelId: 'm' })).toEqual({
+      providerId: 'p',
+      modelId: 'm',
+    });
+    expect(asModelRef(null)).toBeNull();
+    expect(asModelRef('p/m')).toBeNull();
+    expect(asModelRef([{ providerId: 'p', modelId: 'm' }])).toBeNull();
+    expect(asModelRef({ providerId: 'p' })).toBeNull();
+    expect(asModelRef({ providerId: 'p', modelId: 7 })).toBeNull();
   });
 });
