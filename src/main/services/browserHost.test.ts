@@ -370,20 +370,54 @@ describe('BrowserHost memory & lifecycle bounds', () => {
     await host.dispose();
   });
 
-  it('createTab arms idleTimer and hibernates idle tabs including file: protocol tabs', async () => {
+  it('hibernates a hidden in-app http tab but keeps file previews and headless bot or agent tabs', async () => {
     vi.useFakeTimers();
     try {
       fakeTabs.length = 0;
       const host = new BrowserHost();
       await host.userNavigate('tab-idle', 'session-idle', 'https://example.com');
-      const tabContents = fakeTabs[0]!.contents;
-      // Switch URL to file: to verify file: tabs also hibernate when idle
-      await (tabContents.loadURL as (url: string) => Promise<void>)('file:///tmp/preview.html');
-
+      const httpContents = fakeTabs[0]!.contents;
+      const viewport = { x: 0, y: 0, width: 320, height: 240 };
+      host.setViewport('tab-idle', 'session-idle', viewport);
+      host.setViewport('tab-idle', 'session-idle', null);
       await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 30_000);
-      expect(tabContents.close).toHaveBeenCalledOnce();
+      expect(httpContents.close).toHaveBeenCalledOnce();
       expect(host.state('tab-idle').tabId).toBeNull();
+
+      fakeTabs.length = 0;
+      const preview = new BrowserHost();
+      await preview.userNavigate('tab-file', 'session-file', 'https://example.com');
+      const fileContents = fakeTabs[0]!.contents;
+      await (fileContents.loadURL as (url: string) => Promise<void>)('file:///tmp/preview.html');
+      preview.setViewport('tab-file', 'session-file', viewport);
+      preview.setViewport('tab-file', 'session-file', null);
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 30_000);
+      expect(fileContents.close).not.toHaveBeenCalled();
+      expect(preview.state('tab-file').url).toBe('file:///tmp/preview.html');
+
+      fakeTabs.length = 0;
+      const headless = new BrowserHost();
+      await headless.invoke(
+        'bot-chat:chat-1',
+        'navigate',
+        { url: 'https://example.com' },
+        { sessionId: 'bot-1', name: 'Ada' }
+      );
+      headless.releaseActor('bot-1');
+      const botContents = fakeTabs[0]!.contents;
+      await headless.invoke(
+        'conv-agent',
+        'navigate',
+        { url: 'https://example.org' },
+        { sessionId: 'agent-1', name: 'Agent' }
+      );
+      const agentContents = fakeTabs[1]!.contents;
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 30_000);
+      expect(botContents.close).not.toHaveBeenCalled();
+      expect(agentContents.close).not.toHaveBeenCalled();
       await host.dispose();
+      await preview.dispose();
+      await headless.dispose();
     } finally {
       vi.useRealTimers();
     }

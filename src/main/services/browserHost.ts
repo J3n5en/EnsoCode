@@ -1385,7 +1385,8 @@ export class BrowserHost {
       navigateTab ?? (op !== 'navigate' && op !== 'tabs' ? this.tabFor(sessionId) : undefined);
     if (trackedTab) {
       trackedTab.activeOps += 1;
-      this.touch(trackedTab.id);
+      // 只记最近使用，不为无头 tab 启动休眠计时（改前只有面板里显示过的 tab 才会被休眠）
+      this.lastSeen.set(trackedTab.id, Date.now());
       this.syncBackgroundThrottling(trackedTab);
     }
     try {
@@ -1904,7 +1905,6 @@ export class BrowserHost {
     this.cancelEmptyCacheClear();
     this.tabs.set(id, tab);
     this.currentBySession.set(sessionId, id);
-    this.touch(id);
     this.layout();
     this.emitState(sessionId, id);
     return tab;
@@ -2053,6 +2053,8 @@ export class BrowserHost {
       const seen = this.lastSeen.get(tab.id) ?? tab.createdAt;
       if (now - seen < IDLE_MS) continue;
       const state = this.stateOf(tab);
+      // file: 预览不记 URL，回收后无法恢复，留着
+      if (state.url.startsWith('file:')) continue;
       if (state.url.startsWith('http')) {
         this.rememberTab(tab.id, {
           url: state.url,
