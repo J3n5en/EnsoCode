@@ -15,6 +15,8 @@ const UPSERT_RESET = '__ensoUpsertReset';
 export const UPSERT_MARK = '__ensoUpsert';
 /** 事件只带标识：远端据此走缓存重读（宿主回 same/增量），不必每次接收整份大状态 */
 export const REREAD_MARK = '__ensoReread';
+/** 远端 shim 乐观返回尾窗缓存后，后台校对发现新消息时的纯本地通知通道 */
+export const PARENT_HISTORY_TAIL_REFRESHED_CHANNEL = 'agent:parent-history-tail-refreshed';
 
 const DELTA_RATIO = 0.5;
 const UPSERT_BASES = 32;

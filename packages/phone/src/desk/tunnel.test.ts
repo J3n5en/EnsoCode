@@ -698,6 +698,59 @@ describe('DeskTunnel', () => {
     ]);
   });
 
+  it('回前台重连（resumed=true）仍在 relay 阶段时，同样优先发核心通道并暂缓后台通道', async () => {
+    const { frame, cid } = createOnlineTunnel();
+    // 模拟切后台断线，再回前台重连（relay 阶段）
+    mockState.events?.onState('offline');
+    mockState.events?.onTransport?.('relay');
+    const tailP = frame.invoke('agent:parent-history-tail', '[{"conversationId":"c2"}]');
+    void frame.invoke('worktree:list', '[]');
+    void frame.invoke('secretary:schedules-list', '[]');
+
+    mockState.events?.onState('online');
+    mockState.sent = [];
+    mockState.events?.onRemoteFrame?.({
+      type: 'rpc-ready',
+      cid,
+      ok: true,
+      resumed: true,
+      version: 'v1',
+      platform: 'darwin',
+      leader: true,
+      replay: true,
+    });
+
+    const sentBefore = mockState.sent
+      .filter((m): m is Extract<PhoneToHost, { type: 'rpc-invoke' }> => m.type === 'rpc-invoke')
+      .map((m) => m.ch);
+    expect(sentBefore).toEqual(['agent:parent-history-tail']);
+
+    // 直连打通后立即放行后台通道
+    mockState.events?.onTransport?.('direct');
+    const sentAfter = mockState.sent
+      .filter((m): m is Extract<PhoneToHost, { type: 'rpc-invoke' }> => m.type === 'rpc-invoke')
+      .map((m) => m.ch);
+    expect(sentAfter).toEqual([
+      'agent:parent-history-tail',
+      'worktree:list',
+      'secretary:schedules-list',
+    ]);
+
+    const tailInvoke = mockState.sent.find(
+      (m): m is Extract<PhoneToHost, { type: 'rpc-invoke' }> =>
+        m.type === 'rpc-invoke' && m.ch === 'agent:parent-history-tail'
+    )!;
+    mockState.events?.onRemoteFrame?.({
+      type: 'rpc-result',
+      cid,
+      id: tailInvoke.id,
+      seq: 1,
+      ok: true,
+      data: { ok: true, messages: [] },
+    });
+    await tailP;
+  });
+
   it('原生 iOS 退后台 enso:background 只 conceal 不发 rpc-bye，避免切回被宿主拒掉续连', () => {
     const listeners = new Map<string, Array<(event: Event) => void>>();
     const origWindow = globalThis.window;

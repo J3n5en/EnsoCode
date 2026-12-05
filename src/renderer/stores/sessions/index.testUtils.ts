@@ -17,6 +17,9 @@ export let onAgentEvent: ((event: RendererAgentEvent) => void) | undefined;
 export let onDispatchEvent: ((event: DispatchMainEvent) => void) | undefined;
 export let onConversationsResync: (() => void) | undefined;
 export let onConversationsPatch: ((patch: unknown) => void) | undefined;
+export let onParentHistoryTailRefreshed:
+  | ((conversationId: string, result: ParentHistoryTailResult) => void)
+  | undefined;
 export let onUpstreamHealth: ((snapshots: ProviderHealthSnapshot[]) => void) | undefined;
 export let onUpstreamWake:
   | ((event: { conversationId: string; reason: 'probe' | 'recovered' | 'manual' }) => void)
@@ -261,6 +264,12 @@ export function installSessionGlobals(options?: { captureAsks?: boolean }) {
         }),
         requestSnapshot,
         readParentHistoryTail,
+        onParentHistoryTailRefreshed: vi.fn(
+          (callback: (conversationId: string, result: ParentHistoryTailResult) => void) => {
+            onParentHistoryTailRefreshed = callback;
+            return vi.fn();
+          }
+        ),
         loadPriorGenerationPage,
         readChildHistory,
         readChildRun,

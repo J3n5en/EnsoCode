@@ -5054,6 +5054,48 @@ function markParentHistoryAttempted(conversationId: string): void {
   });
 }
 
+// 远端乐观缓存秒出尾窗后，后台校对若拉到更新的尾窗则静默刷新（已被实时 worker 接管或已上翻旧页时不覆盖）
+window.electronAPI?.agent?.onParentHistoryTailRefreshed?.((conversationId, result) => {
+  const hasPrior = Boolean(
+    result.ok &&
+      result.priorGenerations &&
+      (result.priorGenerations.pages.length > 0 || result.priorGenerations.cursor !== null)
+  );
+  if (!result.ok || (result.messages.length === 0 && !hasPrior)) return;
+  const latest = useSessionsStore.getState().conversations[conversationId];
+  if (!latest || latest.parentId) return;
+  if (
+    latest.started ||
+    latest.lastSeq > 0 ||
+    (latest.historyBaseIndex !== undefined && result.baseIndex > latest.historyBaseIndex)
+  ) {
+    // 正文归 worker / 已上翻页，但旧代只来自尾窗读：乐观缓存可能早于换代，仍以宿主新鲜值为准
+    const priorGenerations = result.priorGenerations;
+    if (priorGenerations) {
+      useSessionsStore.setState((state) =>
+        state.conversations[conversationId]
+          ? patch(state, conversationId, { priorGenerations })
+          : state
+      );
+    }
+    return;
+  }
+  const optimistic = latest.messages.filter((message) => message.optimistic);
+  useSessionsStore.setState({
+    conversations: {
+      ...useSessionsStore.getState().conversations,
+      [conversationId]: {
+        ...latest,
+        messages: optimistic.length > 0 ? [...result.messages, ...optimistic] : result.messages,
+        customEntries: result.customEntries ?? [],
+        historyBaseIndex: result.baseIndex > 0 ? result.baseIndex : undefined,
+        ...(result.priorGenerations ? { priorGenerations: result.priorGenerations } : {}),
+        ...(result.messages.length === 0 && hasPrior ? { historyLoadAttempted: true } : {}),
+      },
+    },
+  });
+});
+
 function sweepColdMessages(current = useSessionsStore.getState()): void {
   const next = evictColdMessages(
     current.conversations,
