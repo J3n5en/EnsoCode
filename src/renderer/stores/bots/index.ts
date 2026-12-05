@@ -265,6 +265,7 @@ export const useBotsStore = create<BotsState>()((set, get) => {
       recentChatIds.splice(0, recentChatIds.length - MAX_HOT_BOT_CHATS * 2);
     }
   };
+  const coldSessionIds = new Set<string>();
   const evictCold = () => {
     const state = get();
     const evicted = evictColdBotState({
@@ -275,8 +276,10 @@ export const useBotsStore = create<BotsState>()((set, get) => {
       delegations: state.delegations,
       recentChatIds,
     });
+    coldSessionIds.clear();
     for (const id of evicted.evictedSessionIds) {
       seeding.delete(id);
+      coldSessionIds.add(id);
     }
     if (evicted.timelines !== state.timelines || evicted.sessions !== state.sessions) {
       set({ timelines: evicted.timelines, sessions: evicted.sessions });
@@ -289,8 +292,10 @@ export const useBotsStore = create<BotsState>()((set, get) => {
       void get().loadLatest(chat.id);
     }
     for (const session of Object.values(chat.sessions)) {
-      if (!get().sessions[session.conversationId]) {
-        void get().trackSession(session.conversationId);
+      const id = session.conversationId;
+      if (!get().sessions[id] || coldSessionIds.has(id)) {
+        coldSessionIds.delete(id);
+        void get().trackSession(id);
       }
     }
   };

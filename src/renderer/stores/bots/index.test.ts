@@ -4,7 +4,8 @@ import type { BotEvent } from '@shared/types/botIpc';
 import type { BrowserTabState } from '@shared/types/browser';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { addToast } from '@/components/ui/toast';
-import { chatSummary } from './selectors';
+import { emptyProjection } from '@/stores/sessions/reducer';
+import { chatSummary, pendingItems, sessionOwners } from './selectors';
 import { groupReadMark, isUnread } from './unread';
 
 vi.mock('@/components/ui/toast', () => ({ addToast: vi.fn() }));
@@ -575,6 +576,46 @@ describe('群话题', () => {
     expect(f.store.getState().taskFocus).not.toBeNull();
     f.store.getState().clearTaskFocus(nonce);
     expect(f.store.getState().taskFocus).toBeNull();
+    f.off();
+  });
+
+  it('冷回收后的审批仍进待处理，再次打开才重新拉取全文', async () => {
+    const f = await fixture();
+    const chats = Array.from({ length: 7 }, (_, index) => ({
+      ...chat,
+      id: `c${index}`,
+      sessions: { b: { conversationId: `s${index}`, cursor: 0 } },
+    }));
+    const sessions = Object.fromEntries(
+      chats.map((_, index) => [
+        `s${index}`,
+        {
+          ...emptyProjection,
+          generation: 'g1',
+          lastSeq: 2,
+          messages: [message(`旧${index}`), message(`新${index}`)],
+        },
+      ])
+    );
+    f.store.setState({ chats, sessions, view: null });
+    f.store.getState().setView({ kind: 'chat', chatId: 'c6' });
+    expect(f.store.getState().sessions.s0?.messages).toHaveLength(1);
+
+    f.emit({
+      type: 'approval-request',
+      identity: { sessionId: 's0', generation: 'g1' },
+      seq: 3,
+      request: { requestId: 'r-cold' },
+    } as RendererAgentEvent);
+    expect(
+      pendingItems(f.store.getState().sessions, sessionOwners(f.store.getState().chats))
+    ).toMatchObject([
+      { kind: 'approval', conversationId: 's0', chatId: 'c0', request: { requestId: 'r-cold' } },
+    ]);
+
+    f.requestSnapshot.mockClear();
+    f.store.getState().setView({ kind: 'chat', chatId: 'c0' });
+    expect(f.requestSnapshot).toHaveBeenCalledWith('s0');
     f.off();
   });
 });

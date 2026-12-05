@@ -1,6 +1,8 @@
 import type { BotChat, Delegation } from '@shared/types/bot';
+import { emptyProjection, type SessionProjection } from '@/stores/sessions/reducer';
 import { isActiveDelegation } from './delegations';
 import type { BotSessions } from './projection';
+import { directMarker } from './unread';
 
 export const MAX_HOT_BOT_CHATS = 5;
 
@@ -33,8 +35,62 @@ function isProtectedSession(session: BotSessions[string] | undefined): boolean {
  * 冷回收非当前视图的 Bot 群时间线与成员会话投影：
  * - 始终保留当前视图聊天（含其活跃话题 / 根群）、最近访问的 maxHot 个聊天
  * - 始终保留运行中 / 有待审批或提问的会话，以及进行中的委派子会话
- * - 被回收的会话 id 一并返回，供 store 清理 seeding 缓存以便重访时重新拉取
+ * - 其余会话收成轻量投影（状态、待审批、待提问、最后一条消息），id 仍返回，重访时重新拉全文
  */
+
+function isSlim(session: SessionProjection): boolean {
+  return (
+    session.messages.length <= 1 &&
+    session.customEntries.length === 0 &&
+    session.commands.length === 0 &&
+    Object.keys(session.toolOutputs).length === 0 &&
+    Object.keys(session.dispatchMainEvents).length === 0 &&
+    session.priorGenerations === undefined
+  );
+}
+
+function previewText(message: SessionProjection['messages'][number]): string {
+  return message.content
+    .map((part) => (part.type === 'text' ? part.text : ''))
+    .join(' ')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+
+function lastKeptMessage(
+  messages: SessionProjection['messages']
+): SessionProjection['messages'][number] | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if ((message.role === 'user' || message.role === 'assistant') && previewText(message)) {
+      return message;
+    }
+  }
+  return messages.at(-1);
+}
+
+function slimSession(session: SessionProjection): SessionProjection {
+  if (isSlim(session)) return session;
+  const keptMessage = lastKeptMessage(session.messages);
+  const messages = keptMessage ? [keptMessage] : [];
+  const confirmed = messages.filter((message) => !message.optimistic).length;
+  const historyBaseIndex = directMarker(session) - confirmed;
+  return {
+    ...emptyProjection,
+    status: session.status,
+    error: session.error,
+    interrupted: session.interrupted,
+    ended: session.ended,
+    generation: session.generation,
+    lastSeq: session.lastSeq,
+    activeMs: session.activeMs,
+    pendingApprovals: session.pendingApprovals,
+    pendingAsks: session.pendingAsks,
+    messages,
+    ...(historyBaseIndex > 0 ? { historyBaseIndex } : {}),
+  };
+}
+
 export function evictColdBotState<TTimeline>({
   chats,
   view,
@@ -114,7 +170,9 @@ export function evictColdBotState<TTimeline>({
       if (hotSessionIds.has(id)) {
         kept[id] = session;
       } else {
-        sessionsChanged = true;
+        const slim = slimSession(session);
+        if (slim !== session) sessionsChanged = true;
+        kept[id] = slim;
         evictedSessionIds.push(id);
       }
     }
