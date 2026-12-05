@@ -36,6 +36,7 @@ import {
   StopReason,
   toBinary,
 } from './devin/proto';
+import { DEVIN_PROVIDER_ID } from './oauthMeta';
 import {
   createEventStream,
   currentSystemPrompt,
@@ -56,7 +57,7 @@ import {
   type ProviderConfigInput,
 } from './piProviderTypes';
 
-export const DEVIN_PROVIDER_ID = 'devin';
+export { DEVIN_PROVIDER_ID };
 /**
  * 自定义 api 标识。pi 的 provider composer 要求注册 streamSimple 时必须给 api，
  * 且只有 `model.api === extension.api` 的模型才会走这条流。

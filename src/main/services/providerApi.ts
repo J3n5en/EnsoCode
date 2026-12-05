@@ -1,7 +1,5 @@
 import { createHash } from 'node:crypto';
 import { addAbortListener } from 'node:events';
-import { classify } from '@earendil-works/pi-ai/api/typesafe-system-one';
-import { typesafeProvider } from '@earendil-works/pi-ai/providers/typesafe';
 import { net, type PlatformSession, session } from '@platform';
 import { CURSOR_SDK_API_ID } from '@shared/cursorSdk/constants';
 import { positiveFiniteNumber } from '@shared/modelCatalog';
@@ -183,6 +181,7 @@ export async function listModels(
   const key = config.apiKey.trim();
   try {
     if (isClassifierOnlyProvider(config)) {
+      const { typesafeProvider } = await import('@earendil-works/pi-ai/providers/typesafe');
       return {
         ok: true,
         models: (typesafeProvider().getAllModels?.() ?? []).map((model) => ({ id: model.id })),
@@ -369,6 +368,10 @@ export async function testProvider(
   const model = modelId?.trim();
 
   if (isClassifierOnlyProvider(config)) {
+    const [{ typesafeProvider }, { classify }] = await Promise.all([
+      import('@earendil-works/pi-ai/providers/typesafe'),
+      import('@earendil-works/pi-ai/api/typesafe-system-one'),
+    ]);
     const catalog = typesafeProvider().getAllModels?.() ?? [];
     const classifier = catalog.find(
       (entry) => entry.type === 'classifier' && entry.id === (model || 'jev-latest')

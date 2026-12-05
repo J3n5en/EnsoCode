@@ -50,15 +50,20 @@ function fakeAuthServer(token: (params: URLSearchParams) => Response | Promise<R
   return { fetchFn, tokenRequests };
 }
 
-const newStore = (name = 'store') =>
-  new McpOAuthStore({
+/** store 落盘是 fire-and-forget：afterEach 先等写完再删目录，否则写入会重建目录或让 rmSync 撞上 ENOTEMPTY */
+let stores: McpOAuthStore[] = [];
+const newStore = (name = 'store') => {
+  const store = new McpOAuthStore({
     file: path.join(dir, `${name}.bin`),
     now: () => NOW,
   });
+  stores.push(store);
+  return store;
+};
 
 /** 一条已授权记录：DCR client + 有 refresh_token 的 token */
-function authorizedStore(tokens: Record<string, unknown> = {}) {
-  const store = newStore();
+function authorizedStore(tokens: Record<string, unknown> = {}, name?: string) {
+  const store = newStore(name);
   store.saveClientInformation('s1', { client_id: 'c1' }, SERVER_URL);
   store.saveTokens('s1', {
     access_token: 'a1',
@@ -82,7 +87,9 @@ const rejectedA1 = () => mcpOAuthFingerprint('a1');
 beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), 'enso-mcp-oauth-refresh-'));
 });
-afterEach(() => {
+afterEach(async () => {
+  await Promise.all(stores.map((store) => store.flush()));
+  stores = [];
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -140,14 +147,15 @@ describe('refreshMcpOAuthAccess', () => {
     const { fetchFn, tokenRequests } = fakeAuthServer(() =>
       json({ access_token: 'a2', token_type: 'Bearer' })
     );
-    const fresh = authorizedStore();
+    // 两个 store 各用一个文件：共用同一文件时两路 tmp→rename 会互撞
+    const fresh = authorizedStore({}, 'fresh');
     expect(await refreshMcpOAuthAccess('s1', undefined, depsFor(fresh, fetchFn))).toMatchObject({
       ok: true,
       access: { access_token: 'a1' },
     });
     expect(tokenRequests).toHaveLength(0);
 
-    const expiring = authorizedStore({ expires_in: 30 });
+    const expiring = authorizedStore({ expires_in: 30 }, 'expiring');
     expect(await refreshMcpOAuthAccess('s1', undefined, depsFor(expiring, fetchFn))).toMatchObject({
       ok: true,
       access: { access_token: 'a2' },
