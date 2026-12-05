@@ -173,7 +173,7 @@ import {
   spawnRootFromMain,
 } from './agent';
 import { createSecretaryContacts, type SecretaryContacts } from './secretaryContact';
-import type { SecretaryTriggers } from './secretaryTriggers';
+import { createSecretaryTriggers, type SecretaryTriggers } from './secretaryTriggers';
 import {
   patchConversationsState,
   readPersistedConversation,
@@ -908,54 +908,33 @@ export function registerSecretaryHandlers(): void {
   setPeerDeliveryListener((secretaryId) => hosts.get(secretaryId)?.flushNow());
   let runtimeReady: Promise<void> | null = null;
   let reviveTimer: ReturnType<typeof setInterval> | null = null;
+  let contactsBoot: Promise<void> | null = null;
+
+  const bootContacts = (): Promise<void> => {
+    if (!contacts) return Promise.resolve();
+    if (contactsBoot) return contactsBoot;
+    const pending = contacts.start();
+    contactsBoot = pending;
+    pending.catch(() => {
+      if (contactsBoot === pending) contactsBoot = null;
+    });
+    return pending;
+  };
 
   const ensureSecretaryRuntime = (): Promise<void> => {
     if (runtimeReady) return runtimeReady;
-    runtimeReady = (async () => {
-      driver = createDispatchDriver({
-        ...driverPorts,
-        upstreamRecovery: getUpstreamRecoveryService() ?? undefined,
-        providerOf: (conversationId) => {
-          const row = readPersistedConversation(conversationId);
-          if (typeof row?.lastProviderId === 'string' && row.lastProviderId) {
-            return row.lastProviderId;
-          }
-          return getSourceAuthorityRegistry()?.conversation(conversationId)?.selection?.providerId;
-        },
-        goalReportedComplete: (conversationId) =>
-          secretaryContexts().some((ctx) => {
-            const result = new SecretaryStore(ctx.dir).dispatchView().dispatched[conversationId]
-              ?.lastResult;
-            return result?.kind === 'goal-complete' && result.manual !== true;
-          }),
-      });
-      // 低频兜底：续跑只在 worker 事件时判，事件错过了（或目标被别的路径改回 active）就没人再推它
-      reviveTimer = setInterval(() => {
-        const ids = Object.entries(readPersistedConversations())
-          .filter(([, row]) => row.driver === 'main' && row.goal !== undefined)
-          .map(([id]) => id);
-        const revived = driver?.reviveIdleGoals(ids) ?? [];
-        if (revived.length > 0) console.info(`[secretary] 补续跑空闲目标 ${revived.join(',')}`);
-      }, 60_000);
-      reviveTimer.unref?.();
-
-      const { createSecretaryTriggers } = await import('./secretaryTriggers');
-      triggers = createSecretaryTriggers({
-        onEnqueued: (secretaryId, deliverAt) => {
-          hosts.get(secretaryId)?.scheduleFlush(deliverAt);
-          broadcastState();
-        },
-      });
-      triggers.register();
-
-      // 上次已经绑过就接着轮询；没绑过什么也不做
-      await contacts?.start();
-      // 先收尾上次认领中的排队会话，再起宿主：已起来的按运行中记，宿主恢复时照常报中断
+    const pending = (async () => {
+      await bootContacts();
+      // 宿主、排队恢复和触发器监听是重活；驱动者、续跑和 IPC 在注册时已经起来
       queued.recover();
       for (const ctx of secretaryContexts()) await startSecretary(ctx);
       requestQueuedDrain();
-      await triggers.start();
+      await triggers?.start();
     })();
+    runtimeReady = pending;
+    pending.catch(() => {
+      if (runtimeReady === pending) runtimeReady = null;
+    });
     return runtimeReady;
   };
 
@@ -1024,6 +1003,41 @@ export function registerSecretaryHandlers(): void {
     openInApp: (target) => openSecretaryTarget(target),
   });
   contacts.register();
+  driver = createDispatchDriver({
+    ...driverPorts,
+    upstreamRecovery: getUpstreamRecoveryService() ?? undefined,
+    providerOf: (conversationId) => {
+      const row = readPersistedConversation(conversationId);
+      if (typeof row?.lastProviderId === 'string' && row.lastProviderId) {
+        return row.lastProviderId;
+      }
+      return getSourceAuthorityRegistry()?.conversation(conversationId)?.selection?.providerId;
+    },
+    goalReportedComplete: (conversationId) =>
+      secretaryContexts().some((ctx) => {
+        const result = new SecretaryStore(ctx.dir).dispatchView().dispatched[conversationId]
+          ?.lastResult;
+        return result?.kind === 'goal-complete' && result.manual !== true;
+      }),
+  });
+  // 低频兜底：续跑只在 worker 事件时判，事件错过了（或目标被别的路径改回 active）就没人再推它
+  reviveTimer = setInterval(() => {
+    const ids = Object.entries(readPersistedConversations())
+      .filter(([, row]) => row.driver === 'main' && row.goal !== undefined)
+      .map(([id]) => id);
+    const revived = driver?.reviveIdleGoals(ids) ?? [];
+    if (revived.length > 0) console.info(`[secretary] 补续跑空闲目标 ${revived.join(',')}`);
+  }, 60_000);
+  reviveTimer.unref?.();
+  triggers = createSecretaryTriggers({
+    onEnqueued: (secretaryId, deliverAt) => {
+      hosts.get(secretaryId)?.scheduleFlush(deliverAt);
+      broadcastState();
+    },
+  });
+  triggers.register();
+  // 联系方式和主人绑定跟开关无关：插件投递靠它认 role=owner
+  void bootContacts();
   app.once('before-quit', () => {
     if (reviveTimer) {
       clearInterval(reviveTimer);
