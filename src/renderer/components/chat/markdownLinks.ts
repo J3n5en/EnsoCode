@@ -89,8 +89,30 @@ interface CanonicalAbsolutePath {
   windows: boolean;
 }
 
-function canonicalAbsolutePath(raw: string): CanonicalAbsolutePath | null {
-  const value = raw.replace(/\\/g, '/');
+/**
+ * `\` 是路径分隔符还是文件名里的普通字符。
+ *
+ * Windows 文件名不允许 `\`，POSIX 文件名允许，所以同一个字符在两个文件系统上语义相反，
+ * 只能按**路径所在文件系统**判断，不能按字符串形状猜：
+ * - 盘符（`C:\`、`C:/`）与 UNC（`\\server\share`）本身就是 Windows 绝对路径形态；
+ * - 其余看工作区根：根在 Windows 上，路径里的 `\` 才是分隔符。
+ *
+ * 根未知时按文件名处理（返回 false）。这是安全方向：把分隔符当文件名只是匹配不上，
+ * 把文件名当分隔符会改写出一个不存在的路径，打开/还原全部定位失败。
+ */
+export function usesBackslashSeparator(raw: string, cwd?: string): boolean {
+  if (/^[a-z]:[\\/]/i.test(raw)) return true;
+  // 只认 `\\host...`；孤立的 `\\` 或 `\` 在 POSIX 上是合法文件名，不能当 UNC。
+  if (/^\\\\[^\\/]/.test(raw)) return true;
+  if (!cwd) return false;
+  return /^(?:[a-z]:[\\/]|\\\\)/i.test(cwd);
+}
+
+function canonicalAbsolutePath(
+  raw: string,
+  backslashSeparator = true
+): CanonicalAbsolutePath | null {
+  const value = backslashSeparator ? raw.replace(/\\/g, '/') : raw;
   const windows = /^[a-z]:\//i.test(value) || value.startsWith('//');
   if (!windows && !value.startsWith('/')) return null;
 
@@ -113,8 +135,8 @@ function canonicalAbsolutePath(raw: string): CanonicalAbsolutePath | null {
   return { value: `/${stack.join('/')}`.replace(/\/$/, '') || '/', windows: false };
 }
 
-function normalizeRelativePath(raw: string): string | null {
-  const value = raw.replace(/\\/g, '/');
+function normalizeRelativePath(raw: string, backslashSeparator = true): string | null {
+  const value = backslashSeparator ? raw.replace(/\\/g, '/') : raw;
   const stack: string[] = [];
   for (const part of value.split('/')) {
     if (!part || part === '.') continue;
@@ -130,6 +152,14 @@ function normalizeRelativePath(raw: string): string | null {
 }
 
 /**
+ * 工作区根是真实路径：本身是 Windows 形态（盘符 / UNC）时必须折叠，POSIX 根里的 `\`
+ * 只是文件名的一部分、不能折叠。其余按调用方的推断走，根和目标路径规则不一致就折不出相对路径。
+ */
+function canonicalRoot(cwd: string, backslashSeparator: boolean): CanonicalAbsolutePath | null {
+  return canonicalAbsolutePath(cwd, backslashSeparator || usesBackslashSeparator(cwd));
+}
+
+/**
  * 本机绝对路径（Unix 或 Windows 盘符）。工作区外的 edit diff 用它改走会话写入记录。
  */
 export function isAbsoluteLocalPath(raw: string): boolean {
@@ -139,17 +169,26 @@ export function isAbsoluteLocalPath(raw: string): boolean {
 /**
  * 把链接路径转换成可交给 Main 的工作区相对标识；越界或根不匹配返回 null。
  */
-export function toWorkspaceRelativePath(raw: string, cwd?: string): string | null {
+export function toWorkspaceRelativePath(
+  raw: string,
+  cwd?: string,
+  options: { backslashSeparator?: boolean } = {}
+): string | null {
+  const backslashSeparator = options.backslashSeparator ?? true;
   if (!cwd) {
-    return canonicalAbsolutePath(raw) ? null : normalizeRelativePath(raw);
+    return canonicalAbsolutePath(raw, backslashSeparator)
+      ? null
+      : normalizeRelativePath(raw, backslashSeparator);
   }
-  const root = canonicalAbsolutePath(cwd);
+  const root = canonicalRoot(cwd, backslashSeparator);
   if (!root) return null;
 
   // Windows 链接可能带 URL 风格的前导斜杠；仅按 Windows 工作区解释，保留 Unix 路径语义。
   const targetPath = root.windows && /^\/[a-z]:[\\/]/i.test(raw) ? raw.slice(1) : raw;
-  const target = canonicalAbsolutePath(targetPath);
-  if (!target) return targetPath === raw ? normalizeRelativePath(raw) : null;
+  const target = canonicalAbsolutePath(targetPath, backslashSeparator);
+  if (!target) {
+    return targetPath === raw ? normalizeRelativePath(raw, backslashSeparator) : null;
+  }
   if (target.windows !== root.windows) return null;
 
   const comparisonRoot = root.value.toLowerCase();
@@ -157,7 +196,7 @@ export function toWorkspaceRelativePath(raw: string, cwd?: string): string | nul
   if (comparisonTarget === comparisonRoot) return '';
   const prefix = root.value.endsWith('/') ? root.value : `${root.value}/`;
   if (!comparisonTarget.startsWith(prefix.toLowerCase())) return null;
-  return normalizeRelativePath(target.value.slice(prefix.length));
+  return normalizeRelativePath(target.value.slice(prefix.length), backslashSeparator);
 }
 
 /**

@@ -3,7 +3,7 @@ import {
   type ProjectedFileChange,
   type SessionChangeSnapshots,
 } from '@shared/types/fileChanges';
-import { toWorkspaceRelativePath } from '@/components/chat/markdownLinks';
+import { toWorkspaceRelativePath, usesBackslashSeparator } from '@/components/chat/markdownLinks';
 import { formatHunkPatch, formatTextPatch, revertHunks } from './revertHunks';
 
 export interface EditBlock {
@@ -77,13 +77,29 @@ function blockTruncated(block: EditBlock): boolean {
 }
 
 /**
+ * 改动路径折成工作区相对路径，供打开、还原、读盘共用。
+ * 分隔符判定只在这里做一次（见 usesBackslashSeparator）：POSIX 文件名允许 `\`，
+ * 无条件替换会把 `dir/file\ x.txt` 改写成 `dir/file/ x.txt` 这种不存在的路径。
+ */
+export function toChangeRelativePath(raw: string, workspaceRoot?: string): string | null {
+  return toWorkspaceRelativePath(raw, workspaceRoot, {
+    backslashSeparator: usesBackslashSeparator(raw, workspaceRoot),
+  });
+}
+
+/**
  * 同一个物理文件在 apply_patch 里可能写成相对路径、绝对路径或反斜杠路径。
- * 工作区内的绝对路径按根折成相对路径；工作区外保留绝对路径，只统一分隔符与盘符大小写。
+ * 工作区内的绝对路径按根折成相对路径；工作区外保留绝对路径，只统一盘符大小写。
+ *
+ * `\` 只在 Windows 文件系统上才是分隔符（见 usesBackslashSeparator）：POSIX 文件名允许
+ * `\`，无条件替换会把 `dir/file\ x.txt` 改写成 `dir/file/ x.txt` 这种不存在的路径，
+ * 之后按它打开/还原都定位失败。
  */
 export function normalizeChangePath(raw: string, workspaceRoot?: string): string {
-  const relative = toWorkspaceRelativePath(raw, workspaceRoot);
+  const relative = toChangeRelativePath(raw, workspaceRoot);
   if (relative) return relative;
-  const absolute = raw.replace(/\\/g, '/');
+  const backslashSeparator = usesBackslashSeparator(raw, workspaceRoot);
+  const absolute = backslashSeparator ? raw.replace(/\\/g, '/') : raw;
   return /^[a-z]:\//i.test(absolute) ? absolute[0].toLowerCase() + absolute.slice(1) : absolute;
 }
 
@@ -209,7 +225,7 @@ export function aggregateSessionChanges(input: {
       continue;
     }
 
-    const segments = degradedPatches(tools);
+    const segments = degradedPatches(tools, path);
     if (segments) {
       patchFiles.push({ path, patches: segments });
       continue;
@@ -274,8 +290,11 @@ function revertToAnchor(
 /**
  * 只在这条路径全是 apply_patch、且至少一笔带 hunks 时按次分段。
  * 混有 edit 或 write 时分段会漏掉那些改动，返回 null，调用方保持原来的截断提示。
+ *
+ * 补丁头用调用方已归一化的 `path`，和 files/patchFiles 的行标签同一套判定：
+ * 同一份数据不能一处折成相对路径、另一处留原始绝对路径或反斜杠写法。
  */
-function degradedPatches(tools: SessionChangeTool[]): string[] | null {
+function degradedPatches(tools: SessionChangeTool[], path: string): string[] | null {
   const fileOnly = tools.every(
     (tool) => tool.fileChange != null && !tool.edits?.length && tool.writeContent == null
   );
@@ -285,13 +304,13 @@ function degradedPatches(tools: SessionChangeTool[]): string[] | null {
     const change = tool.fileChange;
     if (!change) continue;
     if (change.hunks?.length) {
-      patches.push(formatHunkPatch(change.path, change.hunks));
+      patches.push(formatHunkPatch(path, change.hunks));
       continue;
     }
     const texts = usableTexts(change);
     if (texts.oldText != null && texts.newText != null) {
       if (texts.oldText === texts.newText) continue;
-      const patch = formatTextPatch(change.path, texts.oldText, texts.newText);
+      const patch = formatTextPatch(path, texts.oldText, texts.newText);
       if (!patch) return null;
       patches.push(patch);
       continue;

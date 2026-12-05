@@ -1,6 +1,13 @@
 import { PROJECTED_FILE_TEXT_LIMIT } from '@shared/types/fileChanges';
 import { describe, expect, it } from 'vitest';
-import { aggregateSessionChanges, reconstructOld, sameRecord, sameTools } from './sessionChanges';
+import {
+  aggregateSessionChanges,
+  normalizeChangePath,
+  reconstructOld,
+  sameRecord,
+  sameTools,
+  toChangeRelativePath,
+} from './sessionChanges';
 
 /** 与 projection 的 capText 同形状：截断文本恒为 LIMIT + 2 个字符（前 LIMIT 字符 + "\n…"） */
 const capped = (mark: string): string => mark.repeat(PROJECTED_FILE_TEXT_LIMIT + 2);
@@ -586,7 +593,29 @@ describe('aggregateSessionChanges', () => {
     });
   });
 
-  it('旧快照里的绝对路径与反斜杠 key 兼容读入，并迁移成归一化 key', () => {
+  // 反斜杠 key 只可能来自 Windows 会话：POSIX 落盘前 normalizePatchPath 已把 `\` 换成 `/`
+  it('旧快照里的绝对路径与反斜杠 key 在 Windows 根下迁移成归一化 key', () => {
+    const result = aggregateSessionChanges({
+      tools: [
+        {
+          path: 'src/a.ts',
+          edits: null,
+          writeContent: null,
+          fileChange: { path: 'src/a.ts', oldText: 'a1', newText: 'a2', type: 'update' },
+        },
+      ],
+      snapshots: { 'C:/ws/src/a.ts': 'a0', 'src\\a.ts': null, 'gone.ts': 'stale' },
+      currentByPath: { 'src/a.ts': 'a2' },
+      workspaceRoot: 'C:/ws',
+    });
+    expect(result).toEqual({
+      files: [{ path: 'src/a.ts', oldText: 'a0', newText: 'a2' }],
+      snapshots: { 'src/a.ts': 'a0', 'gone.ts': 'stale' },
+    });
+  });
+
+  // POSIX 根下 `src\a.ts` 是一个文件名，不是 `src/a.ts`；改写成目录会指向不存在的路径
+  it('POSIX 根下反斜杠 key 不迁移，保留为独立文件名', () => {
     const result = aggregateSessionChanges({
       tools: [
         {
@@ -602,7 +631,7 @@ describe('aggregateSessionChanges', () => {
     });
     expect(result).toEqual({
       files: [{ path: 'src/a.ts', oldText: 'a0', newText: 'a2' }],
-      snapshots: { 'src/a.ts': 'a0', 'gone.ts': 'stale' },
+      snapshots: { 'src/a.ts': 'a0', 'src\\a.ts': null, 'gone.ts': 'stale' },
     });
   });
 
@@ -700,5 +729,153 @@ describe('aggregateSessionChanges', () => {
       snapshots: { 'big.ts': null },
       incompletePaths: ['big.ts'],
     });
+  });
+});
+
+describe('normalizeChangePath', () => {
+  it('已经是 `/` 分隔的仓库相对路径原样返回', () => {
+    expect(normalizeChangePath('a/b/中文.md', '/ws')).toBe('a/b/中文.md');
+    expect(normalizeChangePath('a/b/中文.md')).toBe('a/b/中文.md');
+  });
+
+  it('文件名里的字面反斜杠不改写（POSIX 允许文件名含 ``）', () => {
+    const literal = 'dir/file\\ with\\ backslash.txt';
+    expect(normalizeChangePath(literal, '/ws')).toBe(literal);
+    expect(normalizeChangePath(literal)).toBe(literal);
+  });
+
+  it('遇到已转义的八进制名字面串不改写', () => {
+    // 用户磁盘上真有这种名字时，面板必须原样显示，否则打开/还原定位不到
+    const escaped = 'PHP-\\351\\253\\230\\346\\230\\237';
+    expect(normalizeChangePath(escaped, '/ws')).toBe(escaped);
+  });
+
+  it('Windows 形态仍统一成 `/`，盘符统一小写', () => {
+    expect(normalizeChangePath('C:\\proj\\src\\a.ts', '/ws')).toBe('c:/proj/src/a.ts');
+    expect(normalizeChangePath('C:\\proj\\src\\a.ts')).toBe('c:/proj/src/a.ts');
+    expect(normalizeChangePath('h:\\code\\app\\a.ts', 'H:/code/app')).toBe('a.ts');
+  });
+
+  it('Windows 工作区里的相对反斜杠路径仍当分隔符', () => {
+    // 工作区本身在 Windows 上：那里的文件名不可能含 `\`，出现即分隔符
+    expect(normalizeChangePath('src\\lib\\a.ts', 'H:/code/app')).toBe('src/lib/a.ts');
+    expect(normalizeChangePath('src\\lib\\a.ts', 'C:\\ws')).toBe('src/lib/a.ts');
+  });
+
+  it('UNC 路径按分隔符统一', () => {
+    expect(normalizeChangePath('\\\\server\\share\\a.ts')).toBe('//server/share/a.ts');
+  });
+
+  it.each([
+    ['单字符文件名', 'a'],
+    ['含引号与空格', 'dir/a "b" c.md'],
+    ['含 emoji', 'dir/报告🚀.md'],
+  ])('%s 不受分隔符统一影响', (_label, raw) => {
+    expect(normalizeChangePath(raw, '/ws')).toBe(raw);
+  });
+
+  it('纯反斜杠与连续反斜杠不被当成路径分隔符拼坏', () => {
+    const gibberish = '\\\\';
+    expect(normalizeChangePath(gibberish, '/ws')).toBe(gibberish);
+  });
+
+  it('超长路径不被改写', () => {
+    const longName = `dir/${'x'.repeat(4000)}\\ tail.md`;
+    expect(normalizeChangePath(longName, '/ws')).toBe(longName);
+  });
+});
+
+describe('degraded 补丁与行标签用同一套路径判定', () => {
+  // 同一份数据在两处解析出不同路径，用户看到两个名字、只有一个能打开
+  it('工作区内绝对路径在补丁头和行标签里都折成同一个相对路径', () => {
+    const result = aggregateSessionChanges({
+      tools: [
+        {
+          path: '/ws/dir/a.ts',
+          edits: null,
+          writeContent: null,
+          fileChange: {
+            path: '/ws/dir/a.ts',
+            oldText: capped('o'),
+            newText: capped('n'),
+            type: 'update',
+            truncated: true,
+            hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [' x'] }],
+          },
+        },
+      ],
+      snapshots: {},
+      currentByPath: {},
+      workspaceRoot: '/ws',
+    });
+    expect(result.files).toEqual([]);
+    const [file] = result.patchFiles ?? [];
+    expect(file?.path).toBe('dir/a.ts');
+    expect(file?.patches[0]?.split('\n').slice(0, 2)).toEqual(['--- dir/a.ts', '+++ dir/a.ts']);
+  });
+
+  it('POSIX 文件名里的字面反斜杠在补丁头里原样保留', () => {
+    const literal = 'dir/file\\ with\\ backslash.ts';
+    const result = aggregateSessionChanges({
+      tools: [
+        {
+          path: literal,
+          edits: null,
+          writeContent: null,
+          fileChange: {
+            path: literal,
+            oldText: capped('o'),
+            newText: capped('n'),
+            type: 'update',
+            truncated: true,
+            hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [' x'] }],
+          },
+        },
+      ],
+      snapshots: {},
+      currentByPath: {},
+      workspaceRoot: '/ws',
+    });
+    const [file] = result.patchFiles ?? [];
+    expect(file?.path).toBe(literal);
+    expect(file?.patches[0]?.split('\n').slice(0, 2)).toEqual([`--- ${literal}`, `+++ ${literal}`]);
+  });
+});
+
+describe('toChangeRelativePath', () => {
+  // 打开 / 还原 / 读盘都走这里：路径必须和面板显示的那一行逐字节一致，否则定位失败
+  it('POSIX 根下字面反斜杠文件名的相对路径原样返回', () => {
+    const literal = 'dir/file\\ with\\ backslash.txt';
+    expect(toChangeRelativePath(literal, '/ws')).toBe(literal);
+    expect(toChangeRelativePath(`/ws/${literal}`, '/ws')).toBe(literal);
+    expect(toChangeRelativePath('PHP-\\351\\253\\230', '/ws')).toBe('PHP-\\351\\253\\230');
+  });
+
+  it('Windows 根下反斜杠仍折成 `/` 以便命中同一行', () => {
+    expect(toChangeRelativePath('src\\lib\\a.ts', 'H:/code/app')).toBe('src/lib/a.ts');
+    expect(toChangeRelativePath('H:\\code\\app\\src\\a.ts', 'H:/code/app')).toBe('src/a.ts');
+  });
+
+  // 根也是 POSIX 名字：根折叠了、目标没折叠，两边对不上就折不出相对路径
+  it('POSIX 根自身含反斜杠时不能折叠根', () => {
+    expect(toChangeRelativePath('/home/u/my\\proj/src/a.ts', '/home/u/my\\proj')).toBe('src/a.ts');
+    expect(toChangeRelativePath('/home/u/my\\proj/dir/f\\ x.ts', '/home/u/my\\proj')).toBe(
+      'dir/f\\ x.ts'
+    );
+  });
+
+  it.each([
+    ['盘符正斜杠根', 'C:/ws'],
+    ['盘符反斜杠根', 'c:\\ws'],
+    ['UNC 根', '\\\\server\\share\\ws'],
+    ['WSL 根', '\\\\wsl$\\Ubuntu\\home\\j\\ws'],
+  ])('%s 下相对反斜杠路径仍折成 `/`', (_label, root) => {
+    expect(toChangeRelativePath('src\\lib\\a.ts', root)).toBe('src/lib/a.ts');
+    expect(normalizeChangePath('src\\lib\\a.ts', root)).toBe('src/lib/a.ts');
+  });
+
+  it('工作区外与越界路径仍返回 null', () => {
+    expect(toChangeRelativePath('/other/a.ts', '/ws')).toBeNull();
+    expect(toChangeRelativePath('../a.ts', '/ws')).toBeNull();
   });
 });
