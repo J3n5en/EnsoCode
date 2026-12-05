@@ -69,8 +69,6 @@ export class ScreenshotCache {
   }
 
   push(sessionId: string, shot: CachedScreenshot): void {
-    const shotBytes = shot.data.byteLength;
-    if (shotBytes > this.maxBytes) return;
     const prev = this.sessions.get(sessionId);
     if (prev) {
       this.totalBytes -= listBytes(prev);

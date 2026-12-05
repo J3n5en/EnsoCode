@@ -176,6 +176,16 @@ describe('ScreenshotCache', () => {
     expect(cache.pick('a', 1)).toBeUndefined();
     expect(cache.pick('c', 1)?.source).toBe('desktop');
   });
+
+  it('超过总上限的单张截图仍是该会话的最新一张，不会退回发上一张旧图', () => {
+    const cache = new ScreenshotCache(16, 100);
+    cache.push('a', { data: png(40), source: 'web' });
+    cache.push('b', { data: png(30), source: 'web' });
+    cache.push('a', { data: png(150), source: 'desktop' });
+    expect(cache.pick('a', 1)?.data).toEqual(png(150));
+    expect(cache.pick('a', 2)).toBeUndefined();
+    expect(cache.pick('b', 1)).toBeUndefined();
+  });
 });
 
 describe('sendImage', () => {
