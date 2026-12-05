@@ -432,7 +432,7 @@ export type PluginHostToMain =
   | PluginResponse;
 
 /** 共享插件宿主的帧协议：按 pluginId 多路复用单插件帧，外加进程级停机与无归属日志 */
-export type SharedPluginSlotToMain = PluginHostToMain | { t: 'exited' };
+export type SharedPluginSlotToMain = PluginHostToMain | { t: 'exited'; unexpected?: boolean };
 
 export type MainToSharedPluginHost =
   | { t: 'mux'; pluginId: string; frame: MainToPluginHost }

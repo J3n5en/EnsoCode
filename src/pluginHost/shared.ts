@@ -77,7 +77,13 @@ export function captureSharedConsole(
 
 interface SlotHandle {
   deliver(frame: MainToPluginHost): void;
+  crash(message: string): void;
   done: Promise<void>;
+}
+
+export interface SharedPluginHostControl {
+  /** 未捕获异常归属到某个槽位时只结束该槽位并返回 true；归属不到返回 false，由调用方整体退出 */
+  failCurrentSlot(error: unknown): boolean;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -90,7 +96,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 export function runSharedPluginHost(
   transport: SharedHostTransport,
   scope = new AsyncLocalStorage<string>()
-): void {
+): SharedPluginHostControl {
   installChildProcessHooks();
   beginChildTracking();
   setChildTrackingScopeResolver(() => scope.getStore());
@@ -105,9 +111,26 @@ export function runSharedPluginHost(
       resolveDone = resolve;
     });
     let exited = false;
+    const finish = (unexpected: boolean) => {
+      if (exited) return;
+      exited = true;
+      if (slots.get(pluginId) === slot) slots.delete(pluginId);
+      transport.send({
+        t: 'mux',
+        pluginId,
+        frame: unexpected ? { t: 'exited', unexpected: true } : { t: 'exited' },
+      });
+      resolveDone();
+    };
     const slot: SlotHandle = {
       deliver: (frame) => {
         if (!exited) messageHandler?.(frame);
+      },
+      crash: (message) => {
+        if (exited) return;
+        transport.send({ t: 'mux', pluginId, frame: { t: 'log', level: 'error', message } });
+        killTrackedChildrenFor(pluginId);
+        finish(true);
       },
       done,
     };
@@ -119,13 +142,7 @@ export function runSharedPluginHost(
       onMessage: (handler) => {
         messageHandler = handler;
       },
-      exit: () => {
-        if (exited) return;
-        exited = true;
-        if (slots.get(pluginId) === slot) slots.delete(pluginId);
-        transport.send({ t: 'mux', pluginId, frame: { t: 'exited' } });
-        resolveDone();
-      },
+      exit: () => finish(false),
     };
     slots.set(pluginId, slot);
     runPluginHost(slotTransport, {
@@ -173,4 +190,17 @@ export function runSharedPluginHost(
     }
     slots.get(pluginId)?.deliver(frame);
   });
+
+  return {
+    failCurrentSlot: (error) => {
+      const slotId = scope.getStore();
+      if (!slotId) return false;
+      const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
+      const slot = slots.get(slotId);
+      if (slot) slot.crash(message);
+      // 已退出槽位遗留的定时器抛错：槽位早已不在，记成宿主日志，不连累其它插件
+      else transport.send({ t: 'host-log', level: 'error', message: `${slotId}: ${message}` });
+      return true;
+    },
+  };
 }

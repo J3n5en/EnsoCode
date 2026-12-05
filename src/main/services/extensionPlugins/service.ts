@@ -187,8 +187,8 @@ class InterceptDeadlineError extends Error {
 }
 const RESIDENT_LIMIT = 5;
 const RESIDENT_RESTART_MS = 5_000;
-/** 定时任务 / session_open 唤醒的非驻留插件空闲宽限，低于 60s 轮询周期，跑完即释放槽位 */
-const BACKGROUND_IDLE_MS = 15_000;
+/** 定时任务 / session_open 唤醒的非驻留插件空闲宽限，短于交互调用默认 5 分钟 */
+const BACKGROUND_IDLE_MS = 60_000;
 const TEXT_CACHE_MAX_ENTRIES = 128;
 const TEXT_CACHE_MAX_BYTES = 4 * 1024 * 1024;
 const PROGRESS_INTERVAL_MS = 200;

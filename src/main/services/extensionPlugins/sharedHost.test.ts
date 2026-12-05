@@ -254,4 +254,91 @@ describe('SharedPluginHost', () => {
     expect(v1Exits).toEqual([false]);
     expect(host.activeSlotCount).toBe(0);
   });
+
+  it('routes the timeout cancel to the slot that owns the call', async () => {
+    vi.useFakeTimers();
+    const workers: FakeSharedWorker[] = [];
+    const host = new SharedPluginHost({
+      fork: () => {
+        const w = new FakeSharedWorker();
+        workers.push(w);
+        queueMicrotask(() => w.emit('spawn'));
+        return w;
+      },
+      hostPath: '/fake/host.js',
+      env: {},
+    });
+    const slot = host.createSlot({
+      init: { pluginId: 'acme.slow', pluginRoot: '/s', main: 'main.mjs', dataDir: '/data/s' },
+      handleHostCall: async () => null,
+      onExit: () => {},
+      resident: true,
+    });
+    const ready = slot.ready();
+    await vi.advanceTimersByTimeAsync(0);
+    workers[0]!.reply({
+      t: 'mux',
+      pluginId: slot.slotId,
+      frame: { t: 'ready', registered: emptyReg },
+    });
+    await ready;
+
+    const call = slot.call(
+      'tool.execute',
+      { name: 'slow', args: {} },
+      { invocationId: 'inv-slow', sessionId: null, projectRoot: null, timeoutMs: 1_000 }
+    );
+    const settled = call.catch((error: { code?: string }) => error.code);
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(await settled).toBe('TIMEOUT');
+    expect(workers[0]!.posted).toContainEqual({
+      t: 'mux',
+      pluginId: slot.slotId,
+      frame: { t: 'cancel', invocationId: 'inv-slow' },
+    });
+  });
+
+  it('treats a crashed slot as an unexpected exit of that plugin only', async () => {
+    const workers: FakeSharedWorker[] = [];
+    const host = new SharedPluginHost({
+      fork: () => {
+        const w = new FakeSharedWorker();
+        workers.push(w);
+        queueMicrotask(() => w.emit('spawn'));
+        return w;
+      },
+      hostPath: '/fake/host.js',
+      env: {},
+    });
+    const aExits: boolean[] = [];
+    const bExits: boolean[] = [];
+    const slotA = host.createSlot({
+      init: { pluginId: 'acme.a', pluginRoot: '/a', main: 'main.mjs', dataDir: '/data/a' },
+      handleHostCall: async () => null,
+      onExit: ({ unexpected }) => aExits.push(unexpected),
+      resident: true,
+    });
+    const slotB = host.createSlot({
+      init: { pluginId: 'acme.b', pluginRoot: '/b', main: 'main.mjs', dataDir: '/data/b' },
+      handleHostCall: async () => null,
+      onExit: ({ unexpected }) => bExits.push(unexpected),
+      resident: true,
+    });
+    const pA = slotA.ready();
+    const pB = slotB.ready();
+    await Promise.resolve();
+    await Promise.resolve();
+    const w = workers[0]!;
+    w.reply({ t: 'mux', pluginId: slotA.slotId, frame: { t: 'ready', registered: emptyReg } });
+    w.reply({ t: 'mux', pluginId: slotB.slotId, frame: { t: 'ready', registered: emptyReg } });
+    await Promise.all([pA, pB]);
+
+    w.reply({ t: 'mux', pluginId: slotA.slotId, frame: { t: 'exited', unexpected: true } });
+
+    expect(aExits).toEqual([true]);
+    expect(bExits).toEqual([]);
+    expect(slotB.running).toBe(true);
+    expect(host.processRunning).toBe(true);
+  });
 });

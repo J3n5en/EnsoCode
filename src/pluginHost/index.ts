@@ -9,16 +9,14 @@ if (process.env.ENSO_PLUGIN_HOST_MODE === 'shared') {
   const send = transport.send;
 
   captureSharedConsole(console, scope, send);
-  runSharedPluginHost(transport, scope);
+  const host = runSharedPluginHost(transport, scope);
 
   process.on('uncaughtException', (error) => {
+    // 能归属到槽位的异常只停那个插件，其它插件照常运行
+    if (host.failCurrentSlot(error)) return;
     failHostProcess(
       error,
-      (message) => {
-        const pluginId = scope.getStore();
-        if (pluginId) send({ t: 'mux', pluginId, frame: { t: 'log', level: 'error', message } });
-        else send({ t: 'host-log', level: 'error', message });
-      },
+      (message) => send({ t: 'host-log', level: 'error', message }),
       (code) => process.exit(code)
     );
   });

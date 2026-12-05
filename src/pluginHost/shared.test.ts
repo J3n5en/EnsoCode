@@ -54,7 +54,7 @@ function createHarness() {
     },
   };
   captureSharedConsole(fakeConsole, scope, transport.send);
-  runSharedPluginHost(transport, scope);
+  const host = runSharedPluginHost(transport, scope);
   const deliver = (msg: MainToSharedPluginHost) => listener?.(msg);
   const waitFor = async <T extends SharedPluginHostToMain>(
     predicate: (m: SharedPluginHostToMain) => m is T
@@ -67,7 +67,7 @@ function createHarness() {
     }
     throw new Error(`timeout waiting for message; got=${JSON.stringify(sent)}`);
   };
-  return { sent, deliver, waitFor, fakeConsole, scope, getExitCode: () => exitCode };
+  return { sent, deliver, waitFor, fakeConsole, scope, host, getExitCode: () => exitCode };
 }
 
 afterEach(() => {
@@ -178,5 +178,77 @@ describe('runSharedPluginHost', () => {
       level: 'warn',
       message: 'host warning',
     });
+  });
+
+  it('stops only the slot an uncaught exception belongs to and keeps serving the others', async () => {
+    const h = createHarness();
+    const code = (tag: string) => `export function activate(enso) {
+      enso.tools.register('ping', async () => ({ content: 'pong-${tag}' }));
+    }`;
+    const a = makePlugin('acme.alpha', code('alpha'));
+    const b = makePlugin('acme.beta', code('beta'));
+    for (const [pluginId, dir] of [
+      ['acme.alpha', a],
+      ['acme.beta', b],
+    ] as const) {
+      h.deliver({
+        t: 'mux',
+        pluginId,
+        frame: {
+          t: 'init',
+          pluginId,
+          pluginRoot: dir.root,
+          main: 'main.mjs',
+          dataDir: dir.dataDir,
+        },
+      });
+      await h.waitFor(
+        (m): m is Extract<SharedPluginHostToMain, { t: 'mux' }> =>
+          m.t === 'mux' && m.pluginId === pluginId && m.frame.t === 'ready'
+      );
+    }
+
+    // Node 在 uncaughtException 里保留抛出处的 AsyncLocalStorage 上下文
+    const contained = h.scope.run('acme.alpha', () => h.host.failCurrentSlot(new Error('boom')));
+
+    expect(contained).toBe(true);
+    expect(h.getExitCode()).toBeNull();
+    expect(h.sent).toContainEqual({
+      t: 'mux',
+      pluginId: 'acme.alpha',
+      frame: { t: 'exited', unexpected: true },
+    });
+    expect(
+      h.sent.some(
+        (m) =>
+          m.t === 'mux' &&
+          m.pluginId === 'acme.alpha' &&
+          m.frame.t === 'log' &&
+          m.frame.level === 'error' &&
+          m.frame.message.includes('boom')
+      )
+    ).toBe(true);
+
+    h.deliver({
+      t: 'mux',
+      pluginId: 'acme.beta',
+      frame: {
+        t: 'call',
+        id: 'c2',
+        method: 'tool.execute',
+        payload: { name: 'ping', args: {} },
+        invocationId: 'inv-2',
+        sessionId: null,
+        projectRoot: null,
+      },
+    });
+    const res = await h.waitFor(
+      (m): m is Extract<SharedPluginHostToMain, { t: 'mux' }> =>
+        m.t === 'mux' && m.pluginId === 'acme.beta' && m.frame.t === 'res' && m.frame.id === 'c2'
+    );
+    expect(res.frame).toEqual({ t: 'res', id: 'c2', ok: true, value: { content: 'pong-beta' } });
+
+    // 归不到任何槽位的异常交还给调用方整体退出
+    expect(h.host.failCurrentSlot(new Error('host bug'))).toBe(false);
   });
 });

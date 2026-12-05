@@ -325,7 +325,7 @@ export class SharedPluginSlot implements PluginProcessHandle {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         if (!this.pending.delete(id)) return;
-        this.host.sendMux(this.pluginId, { t: 'cancel', invocationId: options.invocationId });
+        this.host.sendMux(this.slotId, { t: 'cancel', invocationId: options.invocationId });
         reject(pluginError('TIMEOUT', `插件调用超时（${options.timeoutMs}ms）`));
         this.onCallSettled(touchIdle, options.idleMs);
       }, options.timeoutMs);
@@ -388,7 +388,7 @@ export class SharedPluginSlot implements PluginProcessHandle {
   /** 由 SharedPluginHost 路由进来的本槽位消息 */
   handleFrame(frame: SharedPluginSlotToMain): void {
     if (frame.t === 'exited') {
-      this.completeStop(false);
+      this.completeStop(frame.unexpected === true && !this.stopping);
       return;
     }
     if (frame.t === 'ready' && this.readyResolve) {
@@ -578,7 +578,11 @@ export class SharedPluginSlot implements PluginProcessHandle {
     this.host.detachSlot(this);
     this.rejectAllPending();
     if (wasActive) {
-      this.deps.onLog?.('info', '共享宿主槽位已退出', 'lifecycle');
+      this.deps.onLog?.(
+        unexpected ? 'warn' : 'info',
+        unexpected ? '插件未捕获异常，共享宿主槽位已退出' : '共享宿主槽位已退出',
+        'lifecycle'
+      );
       this.deps.onExit({ unexpected });
     }
     this.finishStop?.();
