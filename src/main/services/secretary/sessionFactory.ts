@@ -30,7 +30,7 @@ import type {
 import { THINKING_LEVELS } from '@shared/types/agentConstants';
 import type { ModelProvider } from '@shared/types/llm';
 import type { SessionWorktree } from '@shared/types/worktree';
-import type { VirtualModelEntry } from '@shared/virtualModels';
+import { findVirtualModel, type VirtualModelEntry } from '@shared/virtualModels';
 
 export interface MainSessionRequest {
   projectId: string;
@@ -399,13 +399,18 @@ export function mainSessionDefaults(input: MainSessionDefaultsInput): MainSessio
   let model: DefaultModelRef;
   if (input.model) {
     // 显式模型不静默回退：调用方（派发）今天已先校验过，但那只是约定，不能只靠它
-    const reason = modelUsability(
-      input.model,
-      input.providers,
-      input.credentials,
-      input.virtualModels
-    );
-    if (reason !== 'usable') return { ok: false, error: `Model is unavailable: ${reason}` };
+    const usability = (ref: DefaultModelRef) =>
+      modelUsability(ref, input.providers, input.credentials, input.virtualModels);
+    const reason = usability(input.model);
+    // 派发按成员解析虚拟模型：主模型不可用时备用或快模型顶上，这里不能比派发更严
+    const entry = findVirtualModel(input.virtualModels, input.model);
+    const memberUsable =
+      entry?.enabled === true &&
+      [...entry.fallbacks, ...(entry.fast ? [entry.fast] : [])].some(
+        (ref) => usability(ref) === 'usable'
+      );
+    if (reason !== 'usable' && !memberUsable)
+      return { ok: false, error: `Model is unavailable: ${reason}` };
     model = input.model;
   } else {
     const resolution = resolveChatModel({
