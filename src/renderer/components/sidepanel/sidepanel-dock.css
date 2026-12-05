@@ -26,6 +26,12 @@
 .enso-global-plugin-layer iframe {
   pointer-events: auto;
 }
+/* dockview 给当前视图挂的状态类 visible 与 Tailwind 的 .visible 工具类同名，会把外层 invisible
+   （设置页盖住工作区、面板收起）重新顶成可见；背景图模式下设置页底色透明，右侧面板就透上来。
+   状态类只表示“当前视图”，可见性交回外层继承 */
+.dv-view.visible {
+  visibility: inherit;
+}
 /* 占位块所在的 always 浮层（z-index:1）叠在常驻层之上，必须透传点击 */
 .enso-side-dock .dv-render-overlay:has([data-global-plugin-slot]) {
   pointer-events: none;
