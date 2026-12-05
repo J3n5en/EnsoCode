@@ -361,6 +361,7 @@ import {
 import {
   EVICTION_SWEEP_INTERVAL_MS,
   type EvictionCandidate,
+  FORK_BASE_IDLE_TTL_MS,
   selectEvictable,
 } from './sessionEviction';
 import { branchSessionFromPersistedFile, resolveForkLeafId } from './sessionFork';
@@ -1097,6 +1098,13 @@ export class SessionSupervisor {
     refreshOAuth: (serverId, rejected) => this.requestMcpOAuthRefresh(serverId, rejected),
     processRegistryDir: () =>
       this.options.dataDir && path.join(this.options.dataDir, MCP_SERVER_REGISTRY_DIR),
+    hasActiveSessionReferences: (server) => {
+      const key = this.mcpServerKey(server);
+      for (const [sessionId, plug] of this.mcpHotplug) {
+        if (this.sessions.has(sessionId) && plug.serverKeys.has(key)) return true;
+      }
+      return false;
+    },
   });
   private readonly mcpOAuthPending = new Map<string, (result: McpOAuthRefreshResult) => void>();
   /** 插件经 Main 发起的宿主 MCP 调用，按 requestId 可取消 */
@@ -1624,35 +1632,69 @@ export class SessionSupervisor {
     this.evictionTimer.unref?.();
   }
 
+  private sessionHasPendingWork(managed: ManagedSession): boolean {
+    const id = managed.identity.sessionId;
+    return (
+      this.workspaceSwitch.isLocked(id) ||
+      // 串行门里还排着该会话的命令（prompt/steer 等）：此刻回收会让它们撞上已删除的会话
+      this.pendingCommands.has(id) ||
+      managed.pendingBranch !== undefined ||
+      !!managed.pendingVerifications ||
+      managed.currentTurnId !== undefined ||
+      managed.roundPending === true ||
+      managed.agentRun !== undefined ||
+      managed.gate.snapshot().length > 0 ||
+      managed.asks.snapshot().length > 0 ||
+      hasPendingCalls(managed) ||
+      (managed.workflowRuns?.size ?? 0) > 0 ||
+      managed.pendingTaskReminders.length > 0 ||
+      this.bgTasks.snapshot(id).some((task) => task.status === 'running')
+    );
+  }
+
   private evictionCandidate(managed: ManagedSession): EvictionCandidate {
     const id = managed.identity.sessionId;
+    const isChild = Boolean(managed.parentId || managed.childIdentity);
+    let lastActivityAt = managed.lastActivityAt;
+    let hasActiveChildren = false;
+    if (!isChild) {
+      const prefix = `${id}::`;
+      for (const [childId, child] of this.sessions) {
+        if (!childId.startsWith(prefix)) continue;
+        if (child.lastActivityAt > lastActivityAt) lastActivityAt = child.lastActivityAt;
+        if (
+          child.status === 'running' ||
+          this.pinned.has(childId) ||
+          this.sessionHasPendingWork(child)
+        ) {
+          hasActiveChildren = true;
+        }
+      }
+    }
     return {
       sessionId: id,
-      isChild: Boolean(managed.parentId || managed.childIdentity),
+      isChild,
       status: managed.status,
-      lastActivityAt: managed.lastActivityAt,
-      hasPendingWork:
-        this.workspaceSwitch.isLocked(id) ||
-        // 串行门里还排着该会话的命令（prompt/steer 等）：此刻回收会让它们撞上已删除的会话
-        this.pendingCommands.has(id) ||
-        managed.pendingBranch !== undefined ||
-        !!managed.pendingVerifications ||
-        managed.currentTurnId !== undefined ||
-        managed.gate.snapshot().length > 0 ||
-        managed.asks.snapshot().length > 0 ||
-        hasPendingCalls(managed) ||
-        (managed.workflowRuns?.size ?? 0) > 0 ||
-        managed.pendingTaskReminders.length > 0 ||
-        this.bgTasks.snapshot(id).some((task) => task.status === 'running'),
-      hasChildren:
-        managed.coworkers.size > 0 ||
-        [...this.sessions.keys()].some((key) => key.startsWith(`${id}::`)),
+      lastActivityAt,
+      hasPendingWork: this.sessionHasPendingWork(managed),
+      hasChildren: hasActiveChildren,
     };
   }
 
   private evictIdleSessions(): void {
+    const now = Date.now();
+    // 提示缓存 TTL（5 分钟）过后，释放不再可能命中缓存的 forkBase 底稿，避免长期持有整份请求消息数组
+    for (const managed of this.sessions.values()) {
+      if (
+        managed.forkBase &&
+        managed.status !== 'running' &&
+        now - managed.lastActivityAt >= FORK_BASE_IDLE_TTL_MS
+      ) {
+        managed.forkBase = undefined;
+      }
+    }
     const candidates = [...this.sessions.values()].map((m) => this.evictionCandidate(m));
-    for (const sessionId of selectEvictable(candidates, this.pinned, Date.now())) {
+    for (const sessionId of selectEvictable(candidates, this.pinned, now)) {
       void this.gate
         .run(sessionId, async () => {
           // 排队期间可能有 prompt/pin 插队，进门后重新校验
@@ -1761,6 +1803,7 @@ export class SessionSupervisor {
     } catch {}
     this.sessions.delete(parentId);
     this.mcpHotplug.delete(parentId);
+    this.bgTasks.releaseSession(parentId);
     this.options.emit({
       type: 'parent-ended',
       identity: managed.identity,
@@ -1851,7 +1894,7 @@ export class SessionSupervisor {
         ? this.snapshotSessions().filter(
             (session) => session.identity.sessionId === command.sessionId
           )
-        : this.snapshotSessions();
+        : this.snapshotSessions(command.bodySessionId);
       this.options.emit({
         type: 'snapshot',
         sessions,
@@ -2566,6 +2609,8 @@ export class SessionSupervisor {
         // 切走前记下：setModel 之后 session.model 已经是新模型
         const leavingAgy = isAgyModel(managed.session.model ?? {}) && !isAgyModel(next);
         await managed.session.setModel(next);
+        // 换模型后旧模型的请求底稿不可能再命中前缀缓存，立即释放
+        managed.forkBase = undefined;
         if (leavingAgy) {
           void closeAgySession(managed.identity.sessionId);
         }
@@ -5197,6 +5242,7 @@ export class SessionSupervisor {
       } catch {}
       this.sessions.delete(coworkerId);
       this.mcpHotplug.delete(coworkerId);
+      this.bgTasks.releaseSession(coworkerId);
       this.settleRound(managed);
     }
     let dismissedName = managed?.coworkerName ?? coworkerId.split('::cw-').at(-1) ?? coworkerId;
@@ -5698,6 +5744,8 @@ export class SessionSupervisor {
         const succeeded = !error && !event.aborted;
         // 锚点必须在对齐之后取：否则摘要消息未入列，与 guest 事件口径 maxIndex+1 差 1
         if (succeeded) {
+          managed.forkBase = undefined;
+          managed.forkPrefix = undefined;
           managed.compactionNoticeAt = managed.messages.length;
           managed.plan?.compacted();
         }
@@ -6196,7 +6244,7 @@ export class SessionSupervisor {
     projected.forEach((rawMessage, index) => {
       const known = managed.messages[index];
       const message = this.withTiming(managed, index, rawMessage);
-      if (known && JSON.stringify(known) === JSON.stringify(message)) return;
+      if (known && projectedMessageEqual(known, message)) return;
       managed.messages[index] = message;
       this.options.emit({
         type: 'message-upsert',
@@ -6976,13 +7024,16 @@ export class SessionSupervisor {
     }
   }
 
-  private snapshotSessions(): SessionSnapshot[] {
+  private snapshotSessions(bodySessionId?: string): SessionSnapshot[] {
     return Array.from(this.sessions.values()).map((managed) => {
       const backgroundTasks = this.bgTasks.snapshot(managed.identity.sessionId);
+      const omitMessages =
+        bodySessionId !== undefined && managed.identity.sessionId !== bodySessionId;
       return {
         identity: managed.identity,
         status: managed.status,
-        messages: managed.messages,
+        messages: omitMessages ? [] : managed.messages,
+        ...(omitMessages ? { messagesOmitted: true as const } : {}),
         commands: managed.commands,
         ...(managed.requestBody ? { requestBody: managed.requestBody } : {}),
         ...(managed.gate.snapshot().length > 0
@@ -8596,4 +8647,40 @@ function approvalReviewerSource(
     ...(managed ? { managed: true } : {}),
     ...(allowThreshold === undefined ? {} : { allowThreshold }),
   };
+}
+
+/**
+ * 零分配结构相等判断，替代 reconcileMessages 中的全量 JSON.stringify：
+ * 优先走引用/基础类型快路径，忽略值为 undefined 的对象键（与 JSON.stringify 语义对齐），
+ * 避免大段工具输出与 base64 图片反复序列化引起 GC 抖动。
+ */
+export function projectedMessageEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a === 'number' && typeof b === 'number') return Number.isNaN(a) && Number.isNaN(b);
+  if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object') return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!projectedMessageEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const recA = a as Record<string, unknown>;
+  const recB = b as Record<string, unknown>;
+  let countA = 0;
+  for (const key in recA) {
+    if (!Object.hasOwn(recA, key)) continue;
+    const valA = recA[key];
+    if (valA === undefined) continue;
+    countA++;
+    if (!Object.hasOwn(recB, key)) return false;
+    if (!projectedMessageEqual(valA, recB[key])) return false;
+  }
+  let countB = 0;
+  for (const key in recB) {
+    if (!Object.hasOwn(recB, key)) continue;
+    if (recB[key] !== undefined) countB++;
+  }
+  return countA === countB;
 }

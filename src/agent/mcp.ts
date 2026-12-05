@@ -22,12 +22,17 @@ import { createStdioTransport } from './mcpStdio';
 
 const INSTRUCTIONS_MAX = 2000;
 
+export const MCP_STDIO_IDLE_TTL_MS = 15 * 60_000;
+export const MCP_IDLE_SWEEP_INTERVAL_MS = 60_000;
+
 interface Connection {
   client: Client;
+  server: McpServerSpawnConfig;
   tools: ToolDefinition[];
   /** 与 tools 同序的 MCP 原始工具名（插件按原始名调用） */
   rawNames: string[];
   descriptions: string[];
+  lastUsedAt: number;
 }
 
 export interface McpManagerOptions {
@@ -36,6 +41,14 @@ export interface McpManagerOptions {
   refreshOAuth?(serverId: string, rejected?: string): Promise<McpOAuthRefreshResult>;
   /** stdio server 的 pid 登记目录：worker 被强杀后 Main 据此清扫 */
   processRegistryDir?(): string | undefined;
+  /** 返回该 server 当前是否仍被活跃会话引用（有引用时不主动回收空闲 stdio 连接） */
+  hasActiveSessionReferences?(server: McpServerSpawnConfig): boolean;
+  /** 空闲 stdio 回收 TTL（默认 15 分钟） */
+  idleStdioTtlMs?: number;
+  /** 空闲扫描周期（默认 60 秒；传 0 禁用定时扫描） */
+  idleSweepIntervalMs?: number;
+  /** 时钟源（测试可注入） */
+  now?: () => number;
 }
 
 /**
@@ -304,6 +317,10 @@ const MCP_FAIL_TTL_MS = 15_000;
 
 export class McpManager {
   private readonly connections = new Map<string, Promise<Connection | null>>();
+  /** 已建立完成的连接快照：用于同步更新 lastUsedAt 与空闲 stdio 回收 */
+  private readonly activeConnections = new Map<string, Connection>();
+  /** 正在执行中的 tool call 计数，防止调用进行中误关 stdio 子进程 */
+  private readonly inFlightCalls = new Map<string, number>();
   /** 每条连接最近一次被下发的 token 指纹，用来区分「换了凭据」与「回传了旧凭据」 */
   private readonly dispatched = new Map<string, string>();
   /** 同 server 并发 stale 调用合并成一次重连 */
@@ -319,8 +336,53 @@ export class McpManager {
   private readonly oauth = new Map<string, OAuthAccess>();
   /** 最近一次 insufficient_scope 挑战：建连随后失败时据此报「需授权」而非普通错误 */
   private readonly scopeChallenges = new Map<string, McpScopeChallenge>();
+  private readonly idleSweepTimer?: ReturnType<typeof setInterval>;
 
-  constructor(private readonly options: McpManagerOptions = { emit: () => {} }) {}
+  constructor(private readonly options: McpManagerOptions = { emit: () => {} }) {
+    const intervalMs = options.idleSweepIntervalMs ?? MCP_IDLE_SWEEP_INTERVAL_MS;
+    if (intervalMs > 0) {
+      this.idleSweepTimer = setInterval(() => {
+        void this.sweepIdleStdio();
+      }, intervalMs);
+      this.idleSweepTimer.unref?.();
+    }
+  }
+
+  private now(): number {
+    return this.options.now ? this.options.now() : Date.now();
+  }
+
+  private touch(key: string): void {
+    const active = this.activeConnections.get(key);
+    if (active) active.lastUsedAt = this.now();
+  }
+
+  /**
+   * 回收空闲超时的 stdio MCP 连接（无活跃会话引用、无在途调用）。
+   * 下次 toolsFor / resolve / callTool 时按需自动重连。
+   */
+  async sweepIdleStdio(): Promise<number> {
+    const ttlMs = this.options.idleStdioTtlMs ?? MCP_STDIO_IDLE_TTL_MS;
+    const now = this.now();
+    const toClose: Array<{ key: string; connection: Connection }> = [];
+    for (const [key, connection] of this.activeConnections) {
+      if (connection.server.transport !== 'stdio') continue;
+      if (this.reconnecting.has(key)) continue;
+      if ((this.inFlightCalls.get(key) ?? 0) > 0) continue;
+      if (now - connection.lastUsedAt < ttlMs) continue;
+      if (this.options.hasActiveSessionReferences?.(connection.server)) continue;
+      toClose.push({ key, connection });
+    }
+    for (const { key } of toClose) {
+      this.connections.delete(key);
+      this.activeConnections.delete(key);
+      this.dispatched.delete(key);
+    }
+    await Promise.allSettled(
+      toClose.map(({ connection }) => connection.client.close().catch(() => {}))
+    );
+    return toClose.length;
+  }
 
   /**
    * 为一组 server 配置解析工具列表；单个 server 失败只跳过并留痕，不抛。
@@ -467,25 +529,35 @@ export class McpManager {
     else if (failed && Date.now() < failed.until) return Promise.resolve(null);
     let pending = this.connections.get(key);
     if (pending) pending = this.applyDispatchedTokens(key, server, pending);
-    if (!pending) {
-      pending = this.connect(server).catch((error) => {
-        console.error(`[mcp] connect failed for "${server.name}":`, error);
-        const challenge = this.scopeChallenges.get(key);
-        const unauthorized = Boolean(challenge) || isUnauthorized(error);
-        const message = errorMessage(error);
-        this.emitStatus(server, unauthorized ? 'unauthorized' : 'error', {
-          error: message,
-          ...(challenge ? { scopeChallenge: challenge } : {}),
+    if (pending) {
+      this.touch(key);
+    } else {
+      pending = this.connect(server)
+        .then((connection) => {
+          if (this.connections.get(key) === pending) {
+            this.activeConnections.set(key, connection);
+          }
+          return connection;
+        })
+        .catch((error) => {
+          console.error(`[mcp] connect failed for "${server.name}":`, error);
+          const challenge = this.scopeChallenges.get(key);
+          const unauthorized = Boolean(challenge) || isUnauthorized(error);
+          const message = errorMessage(error);
+          this.emitStatus(server, unauthorized ? 'unauthorized' : 'error', {
+            error: message,
+            ...(challenge ? { scopeChallenge: challenge } : {}),
+          });
+          this.connections.delete(key);
+          this.activeConnections.delete(key);
+          this.failedUntil.set(key, {
+            until: this.now() + MCP_FAIL_TTL_MS,
+            fingerprint,
+            error: message,
+            unauthorized,
+          });
+          return null;
         });
-        this.connections.delete(key);
-        this.failedUntil.set(key, {
-          until: Date.now() + MCP_FAIL_TTL_MS,
-          fingerprint,
-          error: message,
-          unauthorized,
-        });
-        return null;
-      });
       this.connections.set(key, pending);
     }
     this.dispatched.set(key, fingerprint);
@@ -514,6 +586,7 @@ export class McpManager {
       if (resolved && resolved.client !== stale) return resolved;
     }
     this.connections.delete(key);
+    this.activeConnections.delete(key);
     this.dispatched.delete(key);
     await stale.close().catch(() => {});
     return this.connectionFor(server);
@@ -534,6 +607,7 @@ export class McpManager {
     if (previous === undefined || previous === fingerprint) return pending;
     if (!server.oauth) {
       this.connections.delete(key);
+      this.activeConnections.delete(key);
       this.failedUntil.delete(key);
       void pending.then((connection) => connection?.client.close().catch(() => {}));
       return undefined;
@@ -601,6 +675,8 @@ export class McpManager {
       : undefined;
     return {
       client,
+      server,
+      lastUsedAt: this.now(),
       rawNames: tools.map((tool) => tool.name),
       descriptions: tools.map((tool) => tool.description ?? ''),
       tools: (() => {
@@ -705,6 +781,9 @@ export class McpManager {
       },
       ...(annotations ? { annotations } : {}),
       execute: async (_toolCallId, params, signal) => {
+        const key = connectionKey(server);
+        this.touch(key);
+        this.inFlightCalls.set(key, (this.inFlightCalls.get(key) ?? 0) + 1);
         try {
           return mapToolResult(await invoke(active, params, signal), name);
         } catch (error) {
@@ -713,6 +792,11 @@ export class McpManager {
           if (!next) throw error;
           active = next.client;
           return mapToolResult(await invoke(active, params, signal), name);
+        } finally {
+          const remaining = (this.inFlightCalls.get(key) ?? 1) - 1;
+          if (remaining <= 0) this.inFlightCalls.delete(key);
+          else this.inFlightCalls.set(key, remaining);
+          this.touch(key);
         }
       },
     };
@@ -720,8 +804,11 @@ export class McpManager {
 
   /** worker 退出前断开全部连接（stdio 子进程随之终止） */
   async closeAll(): Promise<void> {
+    if (this.idleSweepTimer) clearInterval(this.idleSweepTimer);
     const pending = [...this.connections.values()];
     this.connections.clear();
+    this.activeConnections.clear();
+    this.inFlightCalls.clear();
     await Promise.allSettled(
       pending.map(async (entry) => {
         const connection = await entry;

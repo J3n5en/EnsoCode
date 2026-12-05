@@ -7,7 +7,12 @@ import { childProfileShell, childProfileToolIds } from '@shared/childProfileTool
 import { toolSchemaForModel } from '@shared/providers/antigravity';
 import { DEFAULT_PERSONA_PROMPT } from '@shared/systemPrompt';
 import { geminiSchemaIssues, portableSchemaIssues } from '@shared/tools/portableSchema';
-import type { AgentCommand, AgentWorkerEvent } from '@shared/types/agent';
+import {
+  type AgentCommand,
+  type AgentWorkerEvent,
+  parseAgentCommand,
+  parseSessionSnapshot,
+} from '@shared/types/agent';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -103,7 +108,11 @@ vi.mock('@earendil-works/pi-coding-agent', async (importOriginal) => {
 });
 
 import type { BackgroundTaskManager } from './backgroundTasks';
-import { EXTENSION_UI_ABORT_GRACE_MS, SessionSupervisor } from './supervisor';
+import {
+  EXTENSION_UI_ABORT_GRACE_MS,
+  projectedMessageEqual,
+  SessionSupervisor,
+} from './supervisor';
 
 const parent = {
   sessionId: 'parent',
@@ -3242,7 +3251,7 @@ describe('SessionSupervisor idle eviction', () => {
     vi.useRealTimers();
   });
 
-  it('子会话存活期间父会话不被闲置回收（子代理 Run 的保活不依赖额外登记）', async () => {
+  it('子会话活跃期间父会话不被闲置回收，子会话一同空闲超期后整棵树随父会话回收', async () => {
     const events: AgentWorkerEvent[] = [];
     const supervisor = new SessionSupervisor({
       emit: (event) => events.push(event),
@@ -3272,14 +3281,27 @@ describe('SessionSupervisor idle eviction', () => {
     });
     await waitFor(events, 'child-ready');
 
+    // 子会话运行中：父会话不被回收
+    const childSession = mocks.sessions[1] as ReturnType<typeof session>;
+    childSession.emit({ type: 'agent_start' });
     await vi.advanceTimersByTimeAsync(31 * 60_000);
     await settle();
-
     expect(
       events.filter(
         (event) => event.type === 'parent-ended' && event.identity.sessionId === 'parent'
       )
     ).toEqual([]);
+
+    // 子会话收口并一同空闲超期：父子整棵树一起回收
+    childSession.emit({ type: 'agent_end', messages: [] });
+    childSession.emit({ type: 'agent_settled' });
+    await vi.advanceTimersByTimeAsync(31 * 60_000);
+    await settle();
+    expect(
+      events.filter(
+        (event) => event.type === 'parent-ended' && event.identity.sessionId === 'parent'
+      )
+    ).toEqual([expect.objectContaining({ type: 'parent-ended', reason: 'evicted' })]);
     await supervisor.shutdown();
     vi.useRealTimers();
   });
@@ -3934,5 +3956,260 @@ describe('SessionSupervisor agy model switch', () => {
   it('keeps nothing to close when the session switches onto agy cli', async () => {
     await switched(model, agyModel);
     expect(mocks.closeAgySession).not.toHaveBeenCalledWith(parent.sessionId);
+  });
+});
+
+describe('supervisor memory & perf optimizations', () => {
+  beforeEach(() => {
+    mocks.sessions.length = 0;
+    mocks.managers.length = 0;
+    mocks.createAgentSession.mockReset();
+    mocks.createAgentSession.mockImplementation(async (options: Record<string, unknown>) => ({
+      session: session(options),
+    }));
+  });
+
+  it('evicts idle parent together with idle children past TTL, but blocks when a child is running', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-evict-child-')),
+    });
+    supervisor.handleCommand({ type: 'spawn-parent', identity: parent, cwd: '/w', model });
+    await settleUntil(() => events.some((event) => event.type === 'parent-ready'));
+
+    const internals = supervisor as unknown as {
+      sessions: Map<
+        string,
+        {
+          status: 'idle' | 'running' | 'failed';
+          lastActivityAt: number;
+          parentId?: string;
+          session: {
+            dispose: ReturnType<typeof vi.fn>;
+            abort: ReturnType<typeof vi.fn>;
+            sessionId: string;
+          };
+          unsubscribe: () => void;
+          gate: { cancelAll: () => void; snapshot: () => unknown[] };
+          asks: { cancelAll: () => void; snapshot: () => unknown[] };
+          pendingTaskReminders: unknown[];
+          coworkers: Map<string, unknown>;
+        }
+      >;
+      evictIdleSessions(): void;
+    };
+    const parentManaged = internals.sessions.get(parent.sessionId)!;
+    const stale = Date.now() - 31 * 60_000;
+    parentManaged.lastActivityAt = stale;
+
+    // Synthesize a child session entry under `${parentId}::`
+    const childDispose = vi.fn();
+    const childManaged = {
+      ...parentManaged,
+      identity: child,
+      parentId: parent.sessionId,
+      status: 'running' as 'idle' | 'running' | 'failed',
+      lastActivityAt: stale,
+      session: {
+        ...parentManaged.session,
+        sessionId: child.sessionId,
+        abort: vi.fn(async () => undefined),
+        dispose: childDispose,
+      },
+      unsubscribe: vi.fn(),
+      gate: { cancelAll: vi.fn(), snapshot: () => [] },
+      asks: { cancelAll: vi.fn(), snapshot: () => [] },
+      pendingTaskReminders: [],
+      coworkers: new Map(),
+    };
+    internals.sessions.set(child.sessionId, childManaged);
+    parentManaged.coworkers.set('scout', { id: child.sessionId });
+
+    // Running child blocks parent eviction
+    internals.evictIdleSessions();
+    await settle();
+    expect(events.filter((e) => e.type === 'parent-ended')).toHaveLength(0);
+
+    // Once child is idle past TTL, parent + child tree is evicted
+    childManaged.status = 'idle';
+    internals.evictIdleSessions();
+    await settleUntil(() => events.some((e) => e.type === 'parent-ended'));
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: 'parent-ended', identity: parent, reason: 'evicted' })
+    );
+    expect(childDispose).toHaveBeenCalled();
+    expect(internals.sessions.has(parent.sessionId)).toBe(false);
+    expect(internals.sessions.has(child.sessionId)).toBe(false);
+    await supervisor.shutdown();
+  });
+
+  it('evicts failed parent session past TTL', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-evict-failed-')),
+    });
+    supervisor.handleCommand({ type: 'spawn-parent', identity: parent, cwd: '/w', model });
+    await settleUntil(() => events.some((event) => event.type === 'parent-ready'));
+    const internals = supervisor as unknown as {
+      sessions: Map<string, { status: 'idle' | 'running' | 'failed'; lastActivityAt: number }>;
+      evictIdleSessions(): void;
+    };
+    const managed = internals.sessions.get(parent.sessionId)!;
+    managed.status = 'failed';
+    managed.lastActivityAt = Date.now() - 31 * 60_000;
+    internals.evictIdleSessions();
+    await settleUntil(() => events.some((e) => e.type === 'parent-ended'));
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: 'parent-ended', identity: parent, reason: 'evicted' })
+    );
+    await supervisor.shutdown();
+  });
+
+  it('releases forkBase and forkPrefix on compaction_end, set-model, and 5-minute idle sweep', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-forkbase-')),
+    });
+    supervisor.handleCommand({ type: 'spawn-parent', identity: parent, cwd: '/w', model });
+    await settleUntil(() => events.some((event) => event.type === 'parent-ready'));
+
+    const created = mocks.sessions[0] as ReturnType<typeof session> & {
+      listener?: (event: unknown) => void;
+    };
+    Object.assign(created, {
+      setModel: vi.fn(async (next: unknown) => {
+        created.model = next;
+      }),
+      getContextUsage: () => undefined,
+      settingsManager: { getCompactionSettings: () => ({ enabled: false, reserveTokens: 0 }) },
+    });
+
+    const internals = supervisor as unknown as {
+      sessions: Map<
+        string,
+        {
+          forkBase?: unknown;
+          forkPrefix?: unknown[];
+          lastActivityAt: number;
+          status: 'idle' | 'running' | 'failed';
+        }
+      >;
+      onSessionEvent(managed: unknown, event: unknown): void;
+      evictIdleSessions(): void;
+    };
+    const managed = internals.sessions.get(parent.sessionId)!;
+
+    // 1. compaction_end (aborted) preserves forkBase/forkPrefix; succeeded clears both
+    managed.forkBase = { messages: [{ role: 'user' }] };
+    managed.forkPrefix = [{ role: 'user' }];
+    internals.onSessionEvent(managed, { type: 'compaction_end', aborted: true });
+    expect(managed.forkBase).toBeDefined();
+    expect(managed.forkPrefix).toBeDefined();
+
+    internals.onSessionEvent(managed, { type: 'compaction_end', aborted: false });
+    expect(managed.forkBase).toBeUndefined();
+    expect(managed.forkPrefix).toBeUndefined();
+
+    // 2. set-model clears forkBase
+    managed.forkBase = { messages: [{ role: 'user' }] };
+    supervisor.handleCommand({
+      type: 'set-model',
+      identity: parent,
+      model: { ...model, modelId: 'gpt-4.1-mini' },
+    });
+    await settleUntil(() => events.some((event) => event.type === 'model-changed'));
+    expect(managed.forkBase).toBeUndefined();
+
+    // 3. Idle > 5 min clears forkBase during eviction sweep (even before 30 min session TTL)
+    managed.forkBase = { messages: [{ role: 'user' }] };
+    managed.lastActivityAt = Date.now() - 4 * 60_000;
+    internals.evictIdleSessions();
+    expect(managed.forkBase).toBeDefined();
+
+    managed.lastActivityAt = Date.now() - 6 * 60_000;
+    internals.evictIdleSessions();
+    expect(managed.forkBase).toBeUndefined();
+    // Session itself is still alive (< 30 min TTL)
+    expect(internals.sessions.has(parent.sessionId)).toBe(true);
+    await supervisor.shutdown();
+  });
+
+  it('snapshot with bodySessionId omits messages for other sessions and validates via parsers', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-snap-slim-')),
+    });
+    const other = { sessionId: 'other', generation: '44444444-4444-4444-8444-444444444444' };
+    supervisor.handleCommand({ type: 'spawn-parent', identity: parent, cwd: '/w', model });
+    supervisor.handleCommand({ type: 'spawn-parent', identity: other, cwd: '/w', model });
+    await settleUntil(() => events.filter((event) => event.type === 'parent-ready').length >= 2);
+
+    const internals = supervisor as unknown as {
+      sessions: Map<string, { messages: unknown[] }>;
+    };
+    internals.sessions.get(parent.sessionId)!.messages = [
+      { role: 'user', content: [{ type: 'text', text: 'hello parent' }], timestamp: 1 },
+    ];
+    internals.sessions.get(other.sessionId)!.messages = [
+      { role: 'user', content: [{ type: 'text', text: 'hello other' }], timestamp: 2 },
+    ];
+
+    const cmd = parseAgentCommand({ type: 'snapshot', bodySessionId: parent.sessionId });
+    expect(cmd).toEqual({ type: 'snapshot', bodySessionId: parent.sessionId });
+    expect(parseAgentCommand({ type: 'snapshot', bodySessionId: '' })).toBeNull();
+
+    supervisor.handleCommand(cmd!);
+    const snap = events.findLast((e) => e.type === 'snapshot');
+    expect(snap?.type).toBe('snapshot');
+    if (snap?.type === 'snapshot') {
+      const parentSnap = snap.sessions.find((s) => s.identity.sessionId === parent.sessionId)!;
+      const otherSnap = snap.sessions.find((s) => s.identity.sessionId === other.sessionId)!;
+      expect(parentSnap.messages).toHaveLength(1);
+      expect(parentSnap.messagesOmitted).toBeUndefined();
+      expect(otherSnap.messages).toEqual([]);
+      expect(otherSnap.messagesOmitted).toBe(true);
+      expect(parseSessionSnapshot(parentSnap)).not.toBeNull();
+      expect(parseSessionSnapshot(otherSnap)).not.toBeNull();
+      expect(parseSessionSnapshot({ ...otherSnap, messagesOmitted: false })).toBeNull();
+    }
+    await supervisor.shutdown();
+  });
+
+  it('projectedMessageEqual matches JSON.stringify semantics without serialization', () => {
+    const bigBase64 = 'A'.repeat(100_000);
+    const a = {
+      role: 'assistant',
+      content: [
+        { type: 'text', text: 'hello' },
+        { type: 'image', data: bigBase64, mimeType: 'image/png' },
+      ],
+      optionalField: undefined,
+    };
+    const b = {
+      role: 'assistant',
+      content: [
+        { type: 'text', text: 'hello' },
+        { type: 'image', data: bigBase64, mimeType: 'image/png' },
+      ],
+    };
+    expect(projectedMessageEqual(a, b)).toBe(true);
+    expect(projectedMessageEqual(a, { ...b, role: 'user' })).toBe(false);
+    expect(
+      projectedMessageEqual(a, {
+        ...b,
+        content: [
+          { type: 'text', text: 'hello' },
+          { type: 'image', data: `${bigBase64}B`, mimeType: 'image/png' },
+        ],
+      })
+    ).toBe(false);
   });
 });

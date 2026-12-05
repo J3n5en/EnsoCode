@@ -1798,4 +1798,58 @@ describe('疑似闲置与保留', () => {
     manager.stop(own, true);
     manager.stop(childTask, true);
   });
+
+  it('任务结束且完成通知消费后裁剪内存 output 至 TAIL_LIMIT，磁盘 logPath 仍保留全量', async () => {
+    const { manager, ended } = makeManager();
+    const taskId = manager.start(
+      's1',
+      `node -e "process.stdout.write('A'.repeat(25000))"`,
+      tmpdir()
+    );
+    await vi.waitFor(() => expect(ended.includes(taskId)).toBe(true), {
+      timeout: 5_000,
+    });
+    const internalTasks = (manager as unknown as { tasks: Map<string, { output: string }> }).tasks;
+    const task = internalTasks.get(taskId);
+    expect(task).toBeDefined();
+    expect(task!.output.length).toBeLessThanOrEqual(8_000);
+    const logPath = manager.logPathOf(taskId);
+    expect(logPath).toBeTruthy();
+    const { readFileSync } = await import('node:fs');
+    expect(readFileSync(logPath!, 'utf8').length).toBeGreaterThanOrEqual(25_000);
+  });
+
+  it('releaseSession 清理会话树的已完成任务与 owners 映射，保留运行中任务且磁盘日志权限仍可校验', async () => {
+    const { manager, ended } = makeManager();
+    const doneParent = manager.start('s-rel', 'echo done-parent', tmpdir());
+    const doneChild = manager.start('s-rel::cw-a', 'echo done-child', tmpdir());
+    const otherDone = manager.start('s-other', 'echo other', tmpdir());
+    const stillRunning = manager.start('s-rel', 'sleep 30', tmpdir());
+
+    await vi.waitFor(
+      () => expect([doneParent, doneChild, otherDone].every((id) => ended.includes(id))).toBe(true),
+      { timeout: 5_000 }
+    );
+
+    manager.releaseSession('s-rel');
+
+    const internals = manager as unknown as {
+      tasks: Map<string, unknown>;
+      owners: Map<string, string>;
+    };
+    expect(internals.tasks.has(doneParent)).toBe(false);
+    expect(internals.tasks.has(doneChild)).toBe(false);
+    expect(internals.owners.has(doneParent)).toBe(false);
+    expect(internals.owners.has(doneChild)).toBe(false);
+    // 运行中任务与其他会话任务不受影响
+    expect(internals.tasks.has(stillRunning)).toBe(true);
+    expect(internals.owners.has(stillRunning)).toBe(true);
+    expect(internals.tasks.has(otherDone)).toBe(true);
+    expect(internals.owners.has(otherDone)).toBe(true);
+    // 已释放任务的日志仍可通过磁盘 owner.json 校验权限
+    expect(manager.accessibleLogPath(doneParent, 's-rel').ok).toBe(true);
+    expect(manager.accessibleLogPath(doneParent, 's-other').ok).toBe(false);
+
+    manager.stop(stillRunning, true);
+  });
 });

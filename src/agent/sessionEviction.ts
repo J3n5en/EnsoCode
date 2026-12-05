@@ -4,6 +4,8 @@ import type { NodeStatus } from '@shared/types/agent';
  *  比 renderer 正文缓存（5 分钟）长得多：resume 要重跑 runtime/skill/MCP/回放，代价数秒。 */
 export const IDLE_SESSION_TTL_MS = 30 * 60_000;
 export const EVICTION_SWEEP_INTERVAL_MS = 60_000;
+/** 提示缓存 TTL（5 分钟）：空闲超过此时长后释放 forkBase 请求底稿 */
+export const FORK_BASE_IDLE_TTL_MS = 5 * 60_000;
 
 export interface EvictionCandidate {
   sessionId: string;
@@ -12,7 +14,7 @@ export interface EvictionCandidate {
   lastActivityAt: number;
   /** 挂起的 approval / ask / capability / 后台任务 / 待投递提醒 / 进行中的轮次 */
   hasPendingWork: boolean;
-  /** 仍有 coworker / subagent / 子会话挂在树上 */
+  /** 仍有活跃运行中、被 pin 或有挂起工作的 coworker / subagent / 子会话挂在树上 */
   hasChildren: boolean;
 }
 
@@ -28,7 +30,7 @@ export function selectEvictable(
       (c) =>
         !c.isChild &&
         !pinned.has(c.sessionId) &&
-        c.status === 'idle' &&
+        (c.status === 'idle' || c.status === 'failed') &&
         !c.hasPendingWork &&
         !c.hasChildren &&
         now - c.lastActivityAt >= ttl

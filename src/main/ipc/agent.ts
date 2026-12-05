@@ -3910,8 +3910,28 @@ export function registerAgentHandlers(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.AGENT_SNAPSHOT,
-    (_event, sessionId: unknown): AgentActionResult =>
-      requestSnapshot(typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : undefined)
+    (_event, sessionId: unknown, options: unknown): AgentActionResult => {
+      const parsedSessionId =
+        typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : undefined;
+      let parsedOptions: { bodySessionId?: string } | undefined;
+      if (options !== undefined && options !== null) {
+        if (typeof options !== 'object' || Array.isArray(options)) {
+          return { ok: false, error: 'invalid snapshot options' };
+        }
+        const record = options as Record<string, unknown>;
+        const bodySessionId = record.bodySessionId;
+        if (
+          bodySessionId !== undefined &&
+          (typeof bodySessionId !== 'string' || bodySessionId.length === 0)
+        ) {
+          return { ok: false, error: 'invalid snapshot bodySessionId' };
+        }
+        if (typeof bodySessionId === 'string') {
+          parsedOptions = { bodySessionId };
+        }
+      }
+      return requestSnapshot(parsedSessionId, parsedOptions);
+    }
   );
 
   // 上次应用退出（含安装更新时被 pkill）打断的回合：渲染层启动时取一次，用来把会话标成

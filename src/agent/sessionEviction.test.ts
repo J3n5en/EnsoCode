@@ -30,12 +30,15 @@ describe('selectEvictable', () => {
     expect(selectEvictable([candidate()], new Set(['p1']), now)).toEqual([]);
   });
 
-  it('非 idle 不回收', () => {
+  it('running 不回收，failed 到期允许回收', () => {
     expect(selectEvictable([candidate({ status: 'running' })], new Set(), now)).toEqual([]);
-    expect(selectEvictable([candidate({ status: 'failed' })], new Set(), now)).toEqual([]);
+    expect(selectEvictable([candidate({ status: 'failed' })], new Set(), now)).toEqual(['p1']);
+    expect(
+      selectEvictable([candidate({ status: 'failed', lastActivityAt: stale + 1 })], new Set(), now)
+    ).toEqual([]);
   });
 
-  it('有挂起工作（ask/approval/后台任务/提醒）或有子会话不回收', () => {
+  it('有挂起工作（ask/approval/后台任务/提醒）或有活跃子会话不回收', () => {
     expect(selectEvictable([candidate({ hasPendingWork: true })], new Set(), now)).toEqual([]);
     expect(selectEvictable([candidate({ hasChildren: true })], new Set(), now)).toEqual([]);
   });

@@ -847,7 +847,30 @@ export class BackgroundTaskManager {
           ...(task.restartResident ? { quiet: true } : {}),
         });
       else this.events.onCompletionNotify(task.sessionId, text);
+      task.consumed = true;
+      this.trimFinishedOutput(task);
+    } else if (!hadWaiters) {
+      // 模型已通过 task_stop 等知情且无阻塞等待者：直接裁剪内存缓冲（全量已在 logPath）
+      this.trimFinishedOutput(task);
     }
+  }
+
+  /** 已结束且完成通知已消费的任务：将内存 output 裁剪至 TAIL_LIMIT，全量输出已在磁盘 logPath */
+  private trimFinishedOutput(task: Task): void {
+    if (task.info.status === 'running') return;
+    const overflow = task.output.length - TAIL_LIMIT;
+    if (overflow <= 0) return;
+    let cut = overflow;
+    if (
+      cut < task.output.length &&
+      task.output.charCodeAt(cut) >= 0xdc00 &&
+      task.output.charCodeAt(cut) <= 0xdfff
+    ) {
+      cut += 1;
+    }
+    task.droppedChars += cut;
+    task.droppedMemBytes += Buffer.byteLength(task.output.slice(0, cut));
+    task.output = task.output.slice(cut);
   }
 
   private async settle(task: Task, status: 'done' | 'failed', exitCode?: number): Promise<void> {
@@ -975,7 +998,7 @@ export class BackgroundTaskManager {
       });
     }
     if (task.info.status !== 'running') task.consumed = true;
-    return {
+    const result = {
       status: task.info.status,
       output: task.output,
       unread: this.takeUnread(task),
@@ -985,6 +1008,32 @@ export class BackgroundTaskManager {
       details: task.details,
       failure: task.failure,
     };
+    if (task.info.status !== 'running' && task.waiters.length === 0) {
+      this.trimFinishedOutput(task);
+    }
+    return result;
+  }
+
+  /**
+   * 释放会话树（父会话及其 `${sessionId}::` 子会话）的已完成任务与 owners 内存映射。
+   * 运行中的任务保留；磁盘日志仍可通过 `<taskId>.owner.json` 回退校验权限。
+   */
+  releaseSession(sessionId: string): void {
+    const touched = new Set<string>();
+    for (const [taskId, task] of this.tasks) {
+      if (!inSessionTree(task.sessionId, sessionId)) continue;
+      if (task.info.status === 'running') continue;
+      task.logStream?.end();
+      this.tasks.delete(taskId);
+      this.owners.delete(taskId);
+      touched.add(task.sessionId);
+    }
+    for (const [taskId, owner] of this.owners) {
+      if (!inSessionTree(owner, sessionId)) continue;
+      if (this.tasks.has(taskId)) continue;
+      this.owners.delete(taskId);
+    }
+    for (const sid of touched) this.emitLevel(sid);
   }
 
   /** 任务的磁盘日志路径（回执用）；未知任务为 undefined */
@@ -1133,7 +1182,10 @@ export class BackgroundTaskManager {
   handOverNotices(taskIds: readonly string[]): void {
     for (const taskId of taskIds) {
       const task = this.tasks.get(taskId);
-      if (task) task.consumed = true;
+      if (task) {
+        task.consumed = true;
+        this.trimFinishedOutput(task);
+      }
     }
   }
 

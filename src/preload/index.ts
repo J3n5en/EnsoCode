@@ -1594,9 +1594,12 @@ const electronAPI = {
       agentType?: string
     ): Promise<AgentActionResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.AGENT_HIRE_COWORKER, parentConversationId, name, agentType),
-    /** 请求 worker 投影快照（结果经 onEvent 回来）。传 sessionId 只补这一路。 */
-    requestSnapshot: (sessionId?: string): Promise<AgentActionResult> =>
-      ipcRenderer.invoke(IPC_CHANNELS.AGENT_SNAPSHOT, sessionId),
+    /** 请求 worker 投影快照（结果经 onEvent 回来）。传 sessionId 只补这一路；options.bodySessionId 仅携带指定会话正文。 */
+    requestSnapshot: (
+      sessionId?: string,
+      options?: { bodySessionId?: string }
+    ): Promise<AgentActionResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.AGENT_SNAPSHOT, sessionId, options),
     /** 取走上次应用退出（含安装更新）打断的回合（取一次即清空） */
     takeInterruptedTurns: (): Promise<InterruptedTurn[]> =>
       ipcRenderer.invoke(IPC_CHANNELS.AGENT_TAKE_INTERRUPTED_TURNS),

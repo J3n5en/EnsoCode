@@ -332,7 +332,7 @@ let workerReady = false;
 let onEvent: ((event: AgentWorkerEvent | WorkerExitedEvent | WorkerSwappedEvent) => void) | null =
   null;
 /** worker 就绪前到达的快照请求，spawn 后补发。true = 全量，string = 单会话。 */
-let snapshotPending: false | true | string = false;
+let snapshotPending: false | { sessionId?: string; bodySessionId?: string } = false;
 /** worker 已 fork 未 spawn 窗口内到达的命令：postMessage 不保证送达，spawn 后按序补发 */
 let commandsPending: AgentCommand[] = [];
 /** worker 曾启动后退出：spawn 时可按需重建（首次启动前不行，要等 env/PATH 探测） */
@@ -438,11 +438,15 @@ export function startAgentWorker(options: { restartCheckpointFile?: string } = {
     pushMcpWarmup();
     pushPinnedSessions(true);
     if (snapshotPending !== false) {
-      const command: AgentCommand =
-        snapshotPending === true
-          ? { type: 'snapshot' }
-          : { type: 'snapshot', sessionId: snapshotPending };
+      const pending = snapshotPending;
       snapshotPending = false;
+      const command: AgentCommand = {
+        type: 'snapshot',
+        ...(pending.sessionId ? { sessionId: pending.sessionId } : {}),
+        ...(!pending.sessionId && pending.bodySessionId
+          ? { bodySessionId: pending.bodySessionId }
+          : {}),
+      };
       child.postMessage(command);
     }
     const queued = commandsPending;
@@ -3219,18 +3223,36 @@ export function setSessionApprovalMode(
   });
 }
 
-export function requestSnapshot(sessionId?: string): { ok: boolean; error?: string } {
+export function requestSnapshot(
+  sessionId?: string,
+  options?: { bodySessionId?: string }
+): { ok: boolean; error?: string } {
+  const bodySessionId = !sessionId && options?.bodySessionId ? options.bodySessionId : undefined;
   // renderer rehydrate 时就会要快照，而打包版 worker 要等 hydrateShellPath 才 fork；
   // 已 fork 未 spawn 的窗口里 postMessage 也不保证送达。直接拒绝或直发都会让
   // 请求丢失（调用方 void 掉返回值，无重试），会话消息接不回来。
   // 挂起等 spawn 后补发。注意：此处 ok:true 语义是「已入队」而非「已送达」。
   if (!worker || !workerReady) {
-    if (!sessionId) snapshotPending = true;
-    else if (snapshotPending === false) snapshotPending = sessionId;
-    else if (snapshotPending !== sessionId) snapshotPending = true;
+    if (!sessionId) {
+      if (snapshotPending === false) {
+        snapshotPending = bodySessionId ? { bodySessionId } : {};
+      } else if (!snapshotPending.sessionId && snapshotPending.bodySessionId === bodySessionId) {
+        // identical pending full snapshot
+      } else {
+        snapshotPending = {};
+      }
+    } else if (snapshotPending === false) {
+      snapshotPending = { sessionId };
+    } else if (snapshotPending.sessionId !== sessionId) {
+      snapshotPending = {};
+    }
     return { ok: true };
   }
-  return sendAgentCommand(sessionId ? { type: 'snapshot', sessionId } : { type: 'snapshot' });
+  return sendAgentCommand({
+    type: 'snapshot',
+    ...(sessionId ? { sessionId } : {}),
+    ...(bodySessionId ? { bodySessionId } : {}),
+  });
 }
 
 export function configuredAgentTypes(
