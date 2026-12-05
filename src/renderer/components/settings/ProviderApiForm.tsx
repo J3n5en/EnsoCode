@@ -854,7 +854,7 @@ export function ProviderApiForm({
               {/* 列表自己限高滚动，到边界后由 useScrollChain 把滚轮交给对话框 */}
               <div
                 ref={modelListRef}
-                className="max-h-72 w-full space-y-0.5 overflow-x-auto overflow-y-auto border-border border-y py-1"
+                className="max-h-72 w-full space-y-0.5 overflow-y-auto border-border border-y py-1"
               >
                 {visibleModels.map((model) => (
                   <ProviderModelRow
