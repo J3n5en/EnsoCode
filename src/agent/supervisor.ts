@@ -43,12 +43,13 @@ import type { ApprovalAllowThreshold } from '@shared/approvalReviewRecord';
 import { autoRetryOverrides, DEFAULT_AUTO_RETRY_LIMIT } from '@shared/autoRetry';
 import { snapshotMainConversation } from '@shared/btw';
 import {
+  builtinAgentTypeName,
   type ChildSessionIdentity,
   isSameChildSessionIdentity,
   type SessionIdentity,
 } from '@shared/builtinAgents';
 import { appendCappedLog } from '@shared/cappedLog';
-import { WORKSPACE_WRITE_TOOL_ID } from '@shared/childProfileTools';
+import { childToolTier, WORKSPACE_WRITE_TOOL_ID } from '@shared/childProfileTools';
 import { type CompactStrategy, resolveCompactStrategy } from '@shared/compactStrategy';
 import {
   type ContinuousMemoryTrigger,
@@ -3658,6 +3659,20 @@ export class SessionSupervisor {
     ];
     // 会话工厂：一次性 subagent 与持久 coworker 共用。gate 参数化——subagent 复用父门,
     // coworker 用独立门(否则审批条落错 tab、allowSession 白名单跨会话泄漏)
+    // 内嵌浏览器：页面活在 Main，worker 只发 browser-invoke 事件。每个父会话一张挂起表。
+    // 声明在 factory 之前：浏览器子代理要复用父会话这张表，事件才落在用户看得见的面板里。
+    const browser = new BrowserInvoker(identity, (request) => {
+      const managed = managedRef ?? this.sessions.get(sessionId);
+      if (!managed) throw new Error('Session is not ready for browser actions.');
+      this.options.emit({
+        type: 'browser-invoke',
+        identity: managed.identity,
+        seq: ++managed.seq,
+        requestId: request.requestId,
+        op: request.op,
+        params: request.params,
+      });
+    });
     const factory: SessionFactory = {
       cwd,
       remote: Boolean(remoteOps),
@@ -3791,28 +3806,50 @@ export class SessionSupervisor {
               withApproval(childGate, 'mcp', tool)
             )
           : [];
+        // 子会话工具集分三档：
+        // - browser 类型：只给浏览器工具（页面活在 Main，用户能在父会话的浏览器面板看见），
+        //   不给文件与 shell——否则等于把整个工作区只读权交给一个只会点网页的代理；
+        // - 只读档：文件只读四件套 + 联网（调研通常先要查文档，别把它退回父会话）；
+        // - 其余：完整工具集。
+        // 联网/浏览器仍受父会话的工具开关约束：关掉的分组不进子会话。
+        const childBaseTools = (): Def[] => {
+          const tier = childToolTier({
+            agentTypeTools: agentType?.tools ?? resolved?.tools,
+            // 只从 typeKey 取内置类型名（与 Main 的 proof 同口径）：按名字认会让同名自定义类型冒充内置
+            agentTypeName: builtinAgentTypeName(resolved?.typeKey),
+            workspaceWrite: toolEnabled(WORKSPACE_WRITE_TOOL_ID),
+          });
+          if (tier === 'browser') {
+            return !toolEnabled('browser')
+              ? []
+              : createBrowserTools(browser).map((tool) => withNavigateApproval(childGate, tool));
+          }
+          if (tier === 'readonly') {
+            return [
+              ...readOnlyTools(childGate),
+              ...(toolEnabled('web') ? createWebTools({ chain: () => this.webSearchChain }) : []),
+            ];
+          }
+          return [
+            ...buildBaseTools(childGate, undefined, agentType?.writeScope, taskOwnerId),
+            // 子代理要能读、停、表态自己起的任务，否则常驻任务会让持有中的 Run 收不了口
+            ...(taskOwnerId
+              ? [
+                  ...createTaskTools(this.bgTasks, taskOwnerId),
+                  // 子代理的提醒只叫醒它自己，最长不超过 Run 持有上限
+                  ...createReminderTools(this.reminders, taskOwnerId, {
+                    maxDelayMs: AGENT_RUN_HOLD_LIMIT_MS,
+                    unavailable: () =>
+                      this.sessions.get(taskOwnerId)?.agentRun
+                        ? undefined
+                        : 'Reminders only work while you run a subagent Run for your parent.',
+                  }),
+                ]
+              : []),
+          ];
+        };
         const childTools = [
-          ...(!toolEnabled(WORKSPACE_WRITE_TOOL_ID) ||
-          resolved?.tools === 'readonly' ||
-          agentType?.tools === 'readonly'
-            ? readOnlyTools(childGate)
-            : [
-                ...buildBaseTools(childGate, undefined, agentType?.writeScope, taskOwnerId),
-                // 子代理要能读、停、表态自己起的任务，否则常驻任务会让持有中的 Run 收不了口
-                ...(taskOwnerId
-                  ? [
-                      ...createTaskTools(this.bgTasks, taskOwnerId),
-                      // 子代理的提醒只叫醒它自己，最长不超过 Run 持有上限
-                      ...createReminderTools(this.reminders, taskOwnerId, {
-                        maxDelayMs: AGENT_RUN_HOLD_LIMIT_MS,
-                        unavailable: () =>
-                          this.sessions.get(taskOwnerId)?.agentRun
-                            ? undefined
-                            : 'Reminders only work while you run a subagent Run for your parent.',
-                      }),
-                    ]
-                  : []),
-              ]),
+          ...childBaseTools(),
           ...(typed ? typeMcpTools : wrapChildMcpTools(childGate)),
           ...childPluginTools,
           ...(extraTools as Def[]),
@@ -3982,19 +4019,6 @@ export class SessionSupervisor {
       builtinGroups.set(id, [...(builtinGroups.get(id) ?? []), ...tools.map((tool) => tool.name)]);
       return tools;
     };
-    // 内嵌浏览器：页面活在 Main，worker 只发 browser-invoke 事件。每个父会话一张挂起表。
-    const browser = new BrowserInvoker(identity, (request) => {
-      const managed = managedRef ?? this.sessions.get(sessionId);
-      if (!managed) throw new Error('Session is not ready for browser actions.');
-      this.options.emit({
-        type: 'browser-invoke',
-        identity: managed.identity,
-        seq: ++managed.seq,
-        requestId: request.requestId,
-        op: request.op,
-        params: request.params,
-      });
-    });
     // 记忆库活在 Main（better-sqlite3），worker 只发 memory-invoke 事件，同 browser 桥。
     const memory = new MemoryInvoker(identity, (request) => {
       const managed = managedRef ?? this.sessions.get(sessionId);

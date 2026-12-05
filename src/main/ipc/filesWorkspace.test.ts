@@ -29,6 +29,8 @@ const mocks = vi.hoisted(() => ({
   ),
   confirmReveal: vi.fn(async () => false),
   sessionMessages: vi.fn(async (): Promise<unknown[]> => []),
+  projects: [] as { projectId: string; canonicalPath: string; state: string; kind?: string }[],
+  worktrees: [] as { conversationId: string; projectId: string; path: string }[],
 }));
 vi.mock('node:path', async (importOriginal) => {
   const actual = await importOriginal<{ default: typeof import('node:path') }>();
@@ -40,7 +42,10 @@ vi.mock('electron', () => ({
   shell: { showItemInFolder: mocks.showItemInFolder, openPath: mocks.openPath },
   ipcMain: { handle: (key: string, fn: never) => mocks.handlers.set(key, fn) },
 }));
-vi.mock('./worktree', () => ({ sessionWorktreeBusy: mocks.busy }));
+vi.mock('./worktree', () => ({
+  sessionWorktreeBusy: mocks.busy,
+  getWorktreeRegistry: () => ({ list: () => mocks.worktrees }),
+}));
 vi.mock('./settings', async () => {
   const { normalizeContextMenuOpen, normalizeFileOpenRules } = await import('@shared/fileOpening');
   return {
@@ -66,6 +71,7 @@ vi.mock('./agent', () => ({
   getSourceAuthorityRegistry: () => ({
     conversation: () => mocks.conversation,
     project: () => mocks.project,
+    rendererProjection: () => ({ projects: mocks.projects, conversations: [] }),
   }),
 }));
 vi.mock('../services/browserFileRoot', () => ({
@@ -106,6 +112,8 @@ beforeEach(() => {
   mocks.sessionMessages.mockReset().mockResolvedValue([]);
   mocks.search.mockReset();
   mocks.search.mockResolvedValue({ ok: true, mode: 'names', hits: [] });
+  mocks.projects = [];
+  mocks.worktrees = [];
   registerFilesWorkspaceHandlers();
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
@@ -514,30 +522,108 @@ it('剪贴板异常返回结果', async () => {
     error: 'unavailable',
   });
 });
-it('聊天链接批量判定：按会话 cwd 校验存在性，SSH 与错会话一律判断不了', async () => {
+it('聊天链接批量判定：先认会话 cwd，再按已注册项目根/ worktree 归属，SSH 与错会话一律判断不了', async () => {
   mkdirSync(path.join(root, 'src'));
   writeFileSync(path.join(root, 'src/a.ts'), '');
   expect(
-    await invoke(IPC_CHANNELS.FILES_RESOLVE_LINKS, { rels: ['src/a.ts', 'src', 'x.ts', '../y'] })
+    await invoke(IPC_CHANNELS.FILES_RESOLVE_LINKS, {
+      links: [{ rel: 'src/a.ts' }, { rel: 'src' }, { rel: 'x.ts' }, { rel: '../y' }],
+    })
   ).toEqual({
     ok: true,
-    items: [{ rel: 'src/a.ts', kind: 'file' }, { rel: 'src', kind: 'dir' }, null, null],
+    items: [
+      { scope: 'workspace', rel: 'src/a.ts', kind: 'file' },
+      { scope: 'workspace', rel: 'src', kind: 'dir' },
+      null,
+      null,
+    ],
   });
-  expect(await invoke(IPC_CHANNELS.FILES_RESOLVE_LINKS, { rels: 'src/a.ts' })).toEqual({
+  expect(await invoke(IPC_CHANNELS.FILES_RESOLVE_LINKS, { links: 'src/a.ts' })).toEqual({
     ok: false,
     error: 'unavailable',
   });
   remote();
-  expect(await invoke(IPC_CHANNELS.FILES_RESOLVE_LINKS, { rels: ['src/a.ts'] })).toEqual({
+  expect(await invoke(IPC_CHANNELS.FILES_RESOLVE_LINKS, { links: [{ rel: 'src/a.ts' }] })).toEqual({
     ok: false,
     error: 'unsupported',
   });
   mocks.project.kind = 'local';
   mocks.conversation.projectId = 'other';
-  expect(await invoke(IPC_CHANNELS.FILES_RESOLVE_LINKS, { rels: ['src/a.ts'] })).toEqual({
+  expect(await invoke(IPC_CHANNELS.FILES_RESOLVE_LINKS, { links: [{ rel: 'src/a.ts' }] })).toEqual({
     ok: false,
     error: 'unavailable',
   });
+});
+
+it('聊天链接批量判定：跨项目相对路径按已注册项目根归属，绝对路径含 worktree，歧义不猜', async () => {
+  mkdirSync(path.join(root, 'src'));
+  writeFileSync(path.join(root, 'src/a.ts'), '');
+  const other = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'files-ipc-other-')));
+  const worktree = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'files-ipc-wt-')));
+  try {
+    mkdirSync(path.join(other, 'src/renderer'), { recursive: true });
+    writeFileSync(path.join(other, 'src/renderer/App.tsx'), '');
+    mkdirSync(path.join(worktree, 'src'), { recursive: true });
+    writeFileSync(path.join(worktree, 'src/a.ts'), '');
+    mocks.projects = [
+      { projectId: 'project', canonicalPath: root, state: 'active', kind: 'local' },
+      {
+        projectId: 'other',
+        canonicalPath: other,
+        state: 'active',
+        kind: 'local',
+      },
+    ];
+    mocks.worktrees = [{ conversationId: 'wt-conversation', projectId: 'other', path: worktree }];
+    expect(
+      await invoke(IPC_CHANNELS.FILES_RESOLVE_LINKS, {
+        links: [
+          { rel: 'src/a.ts' },
+          { rel: 'src/renderer/App.tsx' },
+          { abs: path.join(worktree, 'src/a.ts') },
+          { abs: '/etc/hosts' },
+        ],
+      })
+    ).toEqual({
+      ok: true,
+      items: [
+        { scope: 'workspace', rel: 'src/a.ts', kind: 'file' },
+        { scope: 'project', projectId: 'other', rel: 'src/renderer/App.tsx', kind: 'file' },
+        {
+          scope: 'project',
+          projectId: 'other',
+          worktreeConversationId: 'wt-conversation',
+          rel: 'src/a.ts',
+          kind: 'file',
+        },
+        null,
+      ],
+    });
+  } finally {
+    rmSync(other, { recursive: true, force: true });
+    rmSync(worktree, { recursive: true, force: true });
+  }
+});
+
+it('聊天链接批量判定：多个项目都有同一相对路径时判为歧义，不猜', async () => {
+  const first = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'files-ipc-p1-')));
+  const second = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'files-ipc-p2-')));
+  try {
+    for (const dir of [first, second]) {
+      mkdirSync(path.join(dir, 'src'), { recursive: true });
+      writeFileSync(path.join(dir, 'src/dup.ts'), '');
+    }
+    mocks.projects = [
+      { projectId: 'p1', canonicalPath: first, state: 'active', kind: 'local' },
+      { projectId: 'p2', canonicalPath: second, state: 'active', kind: 'local' },
+    ];
+    expect(
+      await invoke(IPC_CHANNELS.FILES_RESOLVE_LINKS, { links: [{ rel: 'src/dup.ts' }] })
+    ).toEqual({ ok: true, items: [{ scope: 'ambiguous', projectIds: ['p1', 'p2'] }] });
+  } finally {
+    rmSync(first, { recursive: true, force: true });
+    rmSync(second, { recursive: true, force: true });
+  }
 });
 it('工作区搜索拒绝不匹配的会话且不跑 rg', async () => {
   mocks.conversation.projectId = 'other';

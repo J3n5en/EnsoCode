@@ -52,6 +52,10 @@ interface Slot {
   /** 上次按序应用推进的时刻：宿主仍在送达 */
   appliedAt?: number;
   queue: RemoteToHost[];
+  /** 冷启动首屏核心加载窗口内暂缓发出的低优后台请求 */
+  deferredBg: Request[];
+  bgDeferActive: boolean;
+  bgDeferTimer: ReturnType<typeof setTimeout> | null;
   pending: Map<
     number,
     {
@@ -106,7 +110,19 @@ const BACKGROUND_IDLE_CHANNELS: ReadonlySet<string> = new Set([
   IPC_CHANNELS.WORKTREE_BRANCHES,
   'projects:get-icon',
   'projects:get-icons',
+  'projects:code-sources',
   'updater:getState',
+  'agy:cachedModels',
+  'memory:v2-migration-status',
+  'extension-plugins:session-badges',
+  'extension-plugins:call',
+  'oauth:credential-keys-list',
+  'elevation:pending',
+  'agent:reminders-list',
+  'agent:upstream-health-list',
+  'agent:child-runs-list',
+  'secretary:list',
+  'secretary:get-state',
 ]);
 /** 每收这么多分片字节回报一次，宿主据此放行下一段（窗口 512KB） */
 const ACK_STEP = 128 * 1024;
@@ -116,6 +132,11 @@ const SLOW_INVOKE_MS = 1_000;
 const SLOW_GAP_MS = 300;
 const CAN_GUNZIP = typeof DecompressionStream === 'function';
 const PREFETCH_TIMEOUT_MS = 4_000;
+/** 大帧分片仍在持续到达时顺延预取超时，避免传到一半掐断触发双倍重传 */
+const PREFETCH_BULK_GRACE_MS = 3_000;
+const PREFETCH_MAX_TIMEOUT_MS = 15_000;
+/** 冷启动首屏保护窗口：核心请求或预取在途时暂缓后台通道，最多延迟此时长即放行 */
+const COLD_BG_DEFER_MS = 1_500;
 const PREFETCH_READY_TTL_MS = 30_000;
 
 /**
@@ -169,6 +190,8 @@ export class DeskTunnel {
     >
   >();
   private prefetchReady = new Map<string, Map<string, { h: string; data: unknown; at: number }>>();
+  /** 超时后已从 pending 摘除但宿主仍可能在途的预取项哈希：晚到时回填 prefetchReady 不丢弃 */
+  private prefetchLateHashes = new Map<string, Map<string, string>>();
   private prefetchHits = 0;
   private watchTimer: ReturnType<typeof setInterval> | null = null;
   private stopLifecycle: (() => void) | null = null;
@@ -198,6 +221,9 @@ export class DeskTunnel {
         // 直连掉了，在途帧可能丢在上面：立即按 seq 补。升级到直连时中继仍在送、没丢东西，
         // 补发会让宿主把在途大帧再排一遍（启动期实测 500KB 结果被重放两遍）
         if (this.online && transport === 'relay') this.resync();
+        if (this.online && transport === 'direct') {
+          for (const slot of this.slots.values()) this.flushDeferredBg(slot);
+        }
       },
       onRtt: (rttMs) => this.link.onRtt?.(rttMs),
       onDirectDiagnostic: (line) => this.note(line),
@@ -371,6 +397,9 @@ export class DeskTunnel {
         slot.queue = slot.queue.filter(
           (message) => message !== entry.message && !('id' in message && message.id === id)
         );
+        slot.deferredBg = slot.deferredBg.filter(
+          (message) => message !== entry.message && message.id !== id
+        );
         this.note(`bg-timeout ${slot.cid.slice(0, 4)} ${ch} ${now - entry.at}ms`);
         entry.reject(new Error('remote-invoke-timeout'));
       }
@@ -434,6 +463,68 @@ export class DeskTunnel {
     });
   }
 
+  private schedulePrefetchTimeout(
+    cid: string,
+    map: Map<
+      string,
+      {
+        h: string;
+        promise: Promise<unknown>;
+        resolve: (data: unknown) => void;
+        settled: boolean;
+        taken: boolean;
+        timer: ReturnType<typeof setTimeout>;
+      }
+    >,
+    key: string,
+    entry: {
+      h: string;
+      promise: Promise<unknown>;
+      resolve: (data: unknown) => void;
+      settled: boolean;
+      taken: boolean;
+      timer: ReturnType<typeof setTimeout>;
+    },
+    delayMs: number,
+    deadlineAt: number
+  ): void {
+    clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => {
+      if (entry.settled) return;
+      const now = Date.now();
+      if (now < deadlineAt && now - this.lastBulk < PREFETCH_BULK_GRACE_MS) {
+        this.schedulePrefetchTimeout(
+          cid,
+          map,
+          key,
+          entry,
+          Math.min(PREFETCH_BULK_GRACE_MS, deadlineAt - now),
+          deadlineAt
+        );
+        return;
+      }
+      entry.settled = true;
+      map.delete(key);
+      let lateMap = this.prefetchLateHashes.get(cid);
+      if (!lateMap) {
+        lateMap = new Map();
+        this.prefetchLateHashes.set(cid, lateMap);
+      }
+      lateMap.set(key, entry.h);
+      entry.resolve(null);
+    }, delayMs);
+  }
+
+  private refreshPrefetchTimers(cid: string, timeoutMs = PREFETCH_TIMEOUT_MS): void {
+    const existingMap = this.prefetchPending.get(cid);
+    if (!existingMap || existingMap.size === 0) return;
+    const deadlineAt = Date.now() + Math.max(timeoutMs, PREFETCH_MAX_TIMEOUT_MS);
+    for (const [key, entry] of existingMap) {
+      if (entry.settled) continue;
+      this.schedulePrefetchTimeout(cid, existingMap, key, entry, timeoutMs, deadlineAt);
+    }
+  }
+
   private armPrefetch(slot: Slot, armTimeoutMs: number): RemotePrefetchItem[] {
     if (slot.everReady || slot.kind !== 'main') return [];
     const prefetch = this.link.getPrefetch?.() ?? [];
@@ -451,6 +542,7 @@ export class DeskTunnel {
         timer: ReturnType<typeof setTimeout>;
       }
     >();
+    const deadlineAt = Date.now() + Math.max(armTimeoutMs, PREFETCH_MAX_TIMEOUT_MS);
     for (const item of prefetch) {
       const key = `${item.ch}\0${JSON.stringify(item.args)}`;
       if (map.has(key)) continue;
@@ -464,13 +556,9 @@ export class DeskTunnel {
         resolve,
         settled: false,
         taken: false,
-        timer: setTimeout(() => {
-          if (entry.settled) return;
-          entry.settled = true;
-          map.delete(key);
-          resolve(null);
-        }, armTimeoutMs),
+        timer: setTimeout(() => {}, 0),
       };
+      this.schedulePrefetchTimeout(slot.cid, map, key, entry, armTimeoutMs, deadlineAt);
       map.set(key, entry);
     }
     this.prefetchPending.set(slot.cid, map);
@@ -493,16 +581,7 @@ export class DeskTunnel {
         // attach 早于 online 预挂好的 pending：保留已有 promise 让早到的 takePrefetch 直接命中，并重置超时
         prefetch = slot.armedPrefetch;
         slot.armedPrefetch = undefined;
-        for (const [key, entry] of existingMap) {
-          if (entry.settled) continue;
-          clearTimeout(entry.timer);
-          entry.timer = setTimeout(() => {
-            if (entry.settled) return;
-            entry.settled = true;
-            existingMap.delete(key);
-            entry.resolve(null);
-          }, PREFETCH_TIMEOUT_MS);
-        }
+        this.refreshPrefetchTimers(slot.cid, PREFETCH_TIMEOUT_MS);
       } else {
         prefetch = this.armPrefetch(slot, PREFETCH_TIMEOUT_MS);
         slot.armedPrefetch = undefined;
@@ -561,6 +640,7 @@ export class DeskTunnel {
   private clearPrefetch(cid: string): void {
     this.resolvePendingPrefetch(cid);
     this.prefetchReady.delete(cid);
+    this.prefetchLateHashes.delete(cid);
   }
 
   /** 续上后重发宿主可能没收到的请求：未决 invoke 与最近的 send，按发出顺序，排在离线队列之前 */
@@ -667,6 +747,7 @@ export class DeskTunnel {
       }
       if (frame.ok) pending.resolve(result);
       else pending.reject(new Error(frame.error));
+      this.maybeFlushDeferredBg(slot);
       return;
     }
     if (slot.kind === 'main' && frame.ch === IPC_CHANNELS.REMOTE_LEADER_CHANGED) {
@@ -753,6 +834,7 @@ export class DeskTunnel {
         }
         if (this.link.onBuild?.(frame.version, frame.platform)) return;
         if (frame.prefetch !== true) this.resolvePendingPrefetch(frame.cid);
+        else this.refreshPrefetchTimers(frame.cid, PREFETCH_TIMEOUT_MS);
         const lost = slot.everReady && !frame.resumed;
         const resumed = slot.everReady && frame.resumed;
         this.note(`ready ${slot.cid.slice(0, 4)} resumed=${frame.resumed}`);
@@ -771,7 +853,30 @@ export class DeskTunnel {
         slot.ready = true;
         const queued = slot.queue;
         slot.queue = [];
-        for (const message of queued) this.post(message);
+        const hasPendingPrefetch = (this.prefetchPending.get(slot.cid)?.size ?? 0) > 0;
+        const coreQueued: RemoteToHost[] = [];
+        const bgQueued: Request[] = [];
+        for (const message of queued) {
+          if (
+            !resumed &&
+            slot.kind === 'main' &&
+            message.type === 'rpc-invoke' &&
+            BACKGROUND_IDLE_CHANNELS.has(message.ch)
+          ) {
+            bgQueued.push(message);
+          } else {
+            coreQueued.push(message);
+          }
+        }
+        if (!resumed && slot.kind === 'main' && (coreQueued.length > 0 || hasPendingPrefetch)) {
+          slot.bgDeferActive = true;
+          slot.deferredBg.push(...bgQueued);
+          if (slot.bgDeferTimer) clearTimeout(slot.bgDeferTimer);
+          slot.bgDeferTimer = setTimeout(() => this.flushDeferredBg(slot), COLD_BG_DEFER_MS);
+          for (const message of coreQueued) this.post(message);
+        } else {
+          for (const message of queued) this.post(message);
+        }
         this.reportResuming();
         return;
       }
@@ -798,13 +903,25 @@ export class DeskTunnel {
           return;
         }
         const pendingMap = this.prefetchPending.get(frame.cid);
+        const lateMap = this.prefetchLateHashes.get(frame.cid);
         let readyMap = this.prefetchReady.get(frame.cid);
         const now = Date.now();
         for (const item of frame.items) {
           if (!item || typeof item.ch !== 'string' || !Array.isArray(item.args)) continue;
           const key = `${item.ch}\0${JSON.stringify(item.args)}`;
           const entry = pendingMap?.get(key);
-          if (!entry) continue;
+          if (!entry) {
+            const lateHash = lateMap?.get(key);
+            if (!lateHash) continue;
+            lateMap?.delete(key);
+            if (!readyMap) {
+              readyMap = new Map();
+              this.prefetchReady.set(frame.cid, readyMap);
+            }
+            readyMap.set(key, { h: lateHash, data: item.data, at: now });
+            this.note(`prefetch-late ${item.ch}`);
+            continue;
+          }
           clearTimeout(entry.timer);
           pendingMap?.delete(key);
           this.note(`prefetch ${item.ch}`);
@@ -827,14 +944,46 @@ export class DeskTunnel {
         }
         if (frame.more !== true) {
           this.resolvePendingPrefetch(frame.cid);
+          this.prefetchLateHashes.delete(frame.cid);
+          this.maybeFlushDeferredBg(slot);
         }
         return;
       }
     }
   }
 
+  private flushDeferredBg(slot: Slot): void {
+    if (slot.bgDeferTimer) {
+      clearTimeout(slot.bgDeferTimer);
+      slot.bgDeferTimer = null;
+    }
+    slot.bgDeferActive = false;
+    if (slot.deferredBg.length === 0) return;
+    const deferred = slot.deferredBg;
+    slot.deferredBg = [];
+    for (const message of deferred) {
+      if (slot.ready && this.online) this.post(message);
+      else slot.queue.push(message);
+    }
+  }
+
+  private maybeFlushDeferredBg(slot: Slot): void {
+    if (!slot.bgDeferActive) return;
+    if ((this.prefetchPending.get(slot.cid)?.size ?? 0) > 0) return;
+    for (const entry of slot.pending.values()) {
+      if (!BACKGROUND_IDLE_CHANNELS.has(entry.message.ch)) return;
+    }
+    this.flushDeferredBg(slot);
+  }
+
   private drop(slot: Slot, reason: string): void {
     this.clearPrefetch(slot.cid);
+    if (slot.bgDeferTimer) {
+      clearTimeout(slot.bgDeferTimer);
+      slot.bgDeferTimer = null;
+    }
+    slot.bgDeferActive = false;
+    slot.deferredBg = [];
     for (const pending of slot.pending.values()) pending.reject(new Error(reason));
     slot.pending.clear();
     slot.queue = [];
@@ -844,8 +993,17 @@ export class DeskTunnel {
   }
 
   private enqueue(slot: Slot, message: RemoteToHost): void {
-    if (slot.ready && this.online) this.post(message);
-    else slot.queue.push(message);
+    if (slot.ready && this.online) {
+      if (
+        slot.bgDeferActive &&
+        message.type === 'rpc-invoke' &&
+        BACKGROUND_IDLE_CHANNELS.has(message.ch)
+      ) {
+        slot.deferredBg.push(message);
+        return;
+      }
+      this.post(message);
+    } else slot.queue.push(message);
   }
 
   attach(kind: RemoteKind, onReset: () => void): DeskFrame {
@@ -856,6 +1014,9 @@ export class DeskTunnel {
       everReady: false,
       helloAt: 0,
       queue: [],
+      deferredBg: [],
+      bgDeferActive: false,
+      bgDeferTimer: null,
       pending: new Map(),
       sends: [],
       stream: createRemoteOrderedStream<Sequenced | null>(),

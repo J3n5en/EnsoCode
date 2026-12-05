@@ -21,6 +21,7 @@ import {
   withGlobalTab,
 } from '@/stores/sidePanel/globalTabs';
 import { getPluginViews, pluginViewsReady, subscribePluginViews } from '../plugins/viewBridge';
+import { type ProjectFileTarget, pickProjectFileConversation } from './projectFileConversation';
 import { isRemoteClient } from './remoteClient';
 import { resolveSidePanelDockConversationId } from './sidePanelDockId';
 import { releaseTerminal } from './terminalInstances';
@@ -534,6 +535,21 @@ export function openSidePanelFile(
   const api = docks.get(dockId);
   if (api) revealFilesPanel(api, dockId, projectId);
   else pendingFilesReveal.add(dockId);
+}
+
+/**
+ * 跨项目文件链接：先切到目标项目里同一个工作区的会话，再走普通文件链接打开。
+ * 没有匹配的会话时返回 null（调用方给出可读提示），绝不退回别的工作区。
+ */
+export function openFileInProject(
+  target: ProjectFileTarget & { rel: string; line?: number; viewer?: 'text' | 'markdown' }
+): string | null {
+  const sessions = useSessionsStore.getState();
+  const conversationId = pickProjectFileConversation(sessions.conversations, target);
+  if (!conversationId) return null;
+  if (sessions.activeId !== conversationId) sessions.selectConversation(conversationId);
+  openSidePanelFile(conversationId, target.rel, target.line, target.viewer);
+  return conversationId;
 }
 
 export function addSidePanelBrowser(opts?: {

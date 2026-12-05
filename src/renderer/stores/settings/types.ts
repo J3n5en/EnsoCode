@@ -392,6 +392,8 @@ export interface SettingsState {
   virtualModels: VirtualModelEntry[];
   /** 被关闭的内置子代理类型（name 集合） */
   disabledBuiltinAgentTypes: string[];
+  /** 被关闭的通用内置 skill（id 集合；默认全开） */
+  disabledBuiltinSkills: string[];
   /** 被关闭的内置工具（id 集合;默认全开） */
   disabledBuiltinTools: string[];
   /** web_search 全局候选链（空 = 现行行为：会话模型原生 → Exa） */
@@ -580,6 +582,7 @@ export interface SettingsState {
   /** 一次写入筛选结果的 enabled，避免逐条 persist */
   setSkillsEnabled: (ids: string[], enabled: boolean) => void;
   removeSkill: (id: string) => void;
+  toggleBuiltinSkill: (id: string, enabled: boolean) => void;
 
   // MCP 操作
   /** 按启动命令或 URL 去重，返回实际新增数量 */

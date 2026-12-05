@@ -200,6 +200,10 @@ import { TodoList, TodoProgress } from './TodoBar';
 import { ToolCallCards } from './ToolCallCard';
 import { ImageViewResult, ToolImagePreview } from './ToolImagePreview';
 import {
+  captureThinkingCollapseAnchor,
+  findScrollContainer,
+  settleThinkingCollapseAnchor,
+  type ThinkingCollapseAnchor,
   type ThinkingToggle,
   thinkingToggleAtEpoch,
   useThinkingCollapse,
@@ -2652,20 +2656,6 @@ export function thinkingCollapseScrollDelta(
   return 0;
 }
 
-function findScrollContainer(element: HTMLElement): HTMLElement | null {
-  let current = element.parentElement;
-  while (current) {
-    if (current.hasAttribute('data-virtuoso-scroller')) return current;
-    const overflowY =
-      typeof window.getComputedStyle === 'function'
-        ? window.getComputedStyle(current).overflowY
-        : current.style.overflowY;
-    if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') return current;
-    current = current.parentElement;
-  }
-  return null;
-}
-
 /** 收起后行头若已滚出视口，把它拉回视口内；scroller 缺省时向上查找滚动容器 */
 export function restoreRowIntoView(
   row: HTMLElement,
@@ -2703,13 +2693,21 @@ function ThinkingRow({
   const userToggled = thinkingToggleAtEpoch(toggle, epoch);
   const expanded = thinkingRowExpanded(userToggled, streaming, expandLiveReasoning);
   const rowRef = useRef<HTMLDivElement>(null);
-  const restoreScrollRef = useRef(false);
+  const anchorRef = useRef<ThinkingCollapseAnchor | null>(null);
 
+  /** 折叠后按点击前的锚点把滚动位置一次放到位；只由被点的那一行负责整条时间线的补偿 */
   useLayoutEffect(() => {
-    if (expanded || !restoreScrollRef.current) return;
-    restoreScrollRef.current = false;
-    if (rowRef.current) restoreRowIntoView(rowRef.current);
+    const anchor = anchorRef.current;
+    if (expanded || !anchor) return;
+    anchorRef.current = null;
+    const head = rowRef.current?.querySelector('button');
+    if (head) settleThinkingCollapseAnchor(anchor, head);
   }, [expanded]);
+
+  const collapse = () => {
+    anchorRef.current = rowRef.current ? captureThinkingCollapseAnchor(rowRef.current) : null;
+    setToggle({ toggled: false, epoch });
+  };
 
   return (
     <div ref={rowRef} data-enso="thinking" data-live={streaming || undefined}>
@@ -2742,10 +2740,7 @@ function ThinkingRow({
             type="button"
             data-enso="thinking-collapse"
             data-quote-skip=""
-            onClick={() => {
-              restoreScrollRef.current = true;
-              setToggle({ toggled: false, epoch });
-            }}
+            onClick={collapse}
             className={cn(
               'flex min-h-6 select-none items-center gap-1 text-[12px] transition-colors hover:text-foreground',
               SUBTLE_TEXT
@@ -2759,8 +2754,7 @@ function ThinkingRow({
             data-enso="thinking-collapse-all"
             data-quote-skip=""
             onClick={() => {
-              restoreScrollRef.current = true;
-              setToggle({ toggled: false, epoch });
+              collapse();
               collapseAll();
             }}
             className={cn(

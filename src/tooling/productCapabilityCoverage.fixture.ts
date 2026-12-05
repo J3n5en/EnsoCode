@@ -203,6 +203,7 @@ export const SETTINGS_DATA_COVERAGE = {
   approvalAllowThreshold: excluded('Assistant approval allow threshold; desktop settings only.'),
   lastApprovalMode: excluded('Last used approval mode is a desktop session preference.'),
   skills: surfaces('skills.list'),
+  disabledBuiltinSkills: excluded('Built-in skill toggles in Settings → Skills.'),
   mcpServers: surfaces('mcp.list'),
   instructions: surfaces('instructions.list'),
   presets: surfaces('presets.list'),
@@ -532,6 +533,7 @@ export const SETTINGS_ACTION_COVERAGE = {
   setBackgroundComposerOpacity: excluded('Appearance-only background decoration.'),
   setBackgroundCodeOpacity: excluded('Appearance-only background decoration.'),
   setBackgroundSizeMode: excluded('Appearance-only background decoration.'),
+  toggleBuiltinSkill: excluded('Built-in skill toggle in Settings → Skills.'),
   bumpBackgroundRefresh: excluded('Internal repaint nonce; not user-facing state.'),
 } satisfies Record<SettingsActionKey, CoverageDisposition>;
 
@@ -558,6 +560,7 @@ export const BUILTIN_AGENT_TYPE_COVERAGE: Readonly<Record<string, CoverageDispos
   worker: surfaces('agent-types.list', 'team.list-agent-types'),
   reviewer: surfaces('agent-types.list', 'team.list-agent-types'),
   tester: surfaces('agent-types.list', 'team.list-agent-types'),
+  browser: surfaces('agent-types.list', 'team.list-agent-types'),
 };
 
 /** 每条 IPC 单独登记；传输/lifecycle 必须逐项给出排除理由，不按目录 blanket 排除。 */
@@ -1344,7 +1347,7 @@ export const IPC_PRODUCT_COVERAGE = {
   MEMORY_V2_READ: excluded('Memory v2 双栏记忆本：读取单篇 Markdown 笔记。'),
   MEMORY_V2_WRITE: excluded('Memory v2 双栏记忆本：保存/编辑单篇 Markdown 笔记。'),
   MEMORY_V2_DELETE: excluded('Memory v2 双栏记忆本：删除笔记并写入 Tombstone。'),
-  MEMORY_V2_SEARCH: excluded('Memory v2 双栏记忆本：FTS5 毫秒全文搜索。'),
+  MEMORY_V2_SEARCH: excluded('Memory v2 双栏记忆本：本地 BM25F 全文搜索。'),
   MEMORY_V2_STATS: excluded('Memory v2 设置页：极简统计（笔记数/空间数/体积/待整理数）。'),
   MEMORY_V2_DREAM_NOW: excluded('Memory v2 设置页：手动触发两阶段睡眠整理。'),
   MEMORY_V2_DIFFS: excluded('Memory v2 双栏记忆本：查看最近 Dreaming/迁移 Diff 审计记录。'),

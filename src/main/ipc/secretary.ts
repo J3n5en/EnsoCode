@@ -17,6 +17,7 @@ import { IPC_CHANNELS } from '@shared/types/ipc';
 import type { SecretarySkillView, SecretaryState, SecretarySummary } from '@shared/types/secretary';
 import { resumesAfterQuit } from '../services/agentHost';
 import { backgroundTaskStates } from '../services/backgroundTaskTracker';
+import { visibleBuiltinSkillEntries } from '../services/builtinSkills';
 import { coldResumedSessionIds, onColdResumeFailed } from '../services/coldRestart';
 import { getDemandThreadStore } from '../services/demandThreads';
 import { notifyDesktop } from '../services/desktopHooks';
@@ -765,23 +766,32 @@ function broadcastState(): void {
   for (const ctx of secretaryContexts()) statePublisherFor(ctx)();
 }
 
-/** 设置里的全局 skill：坏条目跳过，路径只认这里给出的 */
+/** 设置里的全局 skill（含未被同名覆盖的内置 skill）：坏条目跳过，路径只认这里给出的 */
 function globalSkillEntries(): { id: string; name: string; description: string; path: string }[] {
   const raw = readSettingsState()?.skills;
-  if (!Array.isArray(raw)) return [];
   const entries: { id: string; name: string; description: string; path: string }[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const record = item as Record<string, unknown>;
-    const id = typeof record.id === 'string' ? record.id : '';
-    const name = typeof record.name === 'string' ? record.name : '';
-    const skillPath = typeof record.path === 'string' ? record.path : '';
-    if (!id || !name || !skillPath) continue;
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const record = item as Record<string, unknown>;
+      const id = typeof record.id === 'string' ? record.id : '';
+      const name = typeof record.name === 'string' ? record.name : '';
+      const skillPath = typeof record.path === 'string' ? record.path : '';
+      if (!id || !name || !skillPath) continue;
+      entries.push({
+        id,
+        name,
+        description: typeof record.description === 'string' ? record.description : '',
+        path: skillPath,
+      });
+    }
+  }
+  for (const builtin of visibleBuiltinSkillEntries(entries.map((entry) => entry.name))) {
     entries.push({
-      id,
-      name,
-      description: typeof record.description === 'string' ? record.description : '',
-      path: skillPath,
+      id: builtin.id,
+      name: builtin.name,
+      description: builtin.description,
+      path: builtin.path,
     });
   }
   return entries;

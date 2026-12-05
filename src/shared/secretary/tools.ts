@@ -5,6 +5,9 @@ import { SILENCE_TURN_TOOL } from './silence';
 export const SECRETARY_OPS = [
   'project_list',
   'project_info',
+  'project_open',
+  'project_create',
+  'project_clone',
   'model_list',
   'preset_list',
   'board_snapshot',

@@ -39,10 +39,14 @@ vi.mock('@/components/chat/ModelPicker', () => ({
   ModelPicker: ({ modelId }: { modelId: string }) => <span data-member={modelId} />,
 }));
 
-vi.mock('@/stores/modelDirectory/useProviders', () => ({
-  useUsableProviders: () => PROVIDERS,
-  useUsableClassifierProviders: () => PROVIDERS,
-}));
+vi.mock('@/stores/modelDirectory/useProviders', async () => {
+  const { useSettingsStore } = await import('@/stores/settings');
+  return {
+    useUsableProviders: () => PROVIDERS,
+    useUsableClassifierProviders: () => PROVIDERS,
+    useMaterializedProviders: () => useSettingsStore((state) => state.providers),
+  };
+});
 
 vi.mock('@/i18n', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -144,5 +148,29 @@ describe('备用模型的排序按钮', () => {
     await act(async () => root.render(<VirtualModelsSettings />));
     expect(arrows('Move up')).toHaveLength(0);
     expect(arrows('Move down')).toHaveLength(0);
+  });
+});
+
+const UNAVAILABLE = 'Model unavailable — pick another';
+
+describe('失效成员仍留在设置页并提示重选', () => {
+  it('主模型指向已删除的服务商时卡片仍在，并显示不可用提示', async () => {
+    const { useSettingsStore } = await import('@/stores/settings');
+    useSettingsStore.setState({ providers: [], virtualModels: [VIRTUAL] });
+    const { VirtualModelsSettings } = await import('./VirtualModelsSettings');
+    await act(async () => root.render(<VirtualModelsSettings />));
+    const card = container.querySelector('[data-slot="virtual-model-card"]');
+    expect(card).not.toBeNull();
+    expect(card?.textContent).toContain('Auto');
+    const notes = [...(card?.querySelectorAll('p.text-destructive') ?? [])];
+    expect(notes.map((note) => note.textContent)).toEqual([UNAVAILABLE, UNAVAILABLE, UNAVAILABLE]);
+  });
+
+  it('成员都可用时不显示不可用提示', async () => {
+    const { VirtualModelsSettings } = await import('./VirtualModelsSettings');
+    await act(async () => root.render(<VirtualModelsSettings />));
+    const card = container.querySelector('[data-slot="virtual-model-card"]');
+    expect(card?.textContent).toContain('Auto');
+    expect(card?.querySelector('p.text-destructive')).toBeNull();
   });
 });

@@ -515,7 +515,7 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     id: 'memory.notebook',
     category: 'memory',
     title: '记忆本（Memory Studio）',
-    description: '本地 Markdown 权威源 · 拓扑图谱 · 全生命周期链路与 FTS5 毫秒检索',
+    description: '本地 Markdown 权威源 · 拓扑图谱 · 全生命周期链路与本地全文检索',
   },
   {
     id: 'memory.openFolder',
@@ -933,6 +933,7 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     title: 'Shortcuts',
     description: 'Click a shortcut to rebind it. Backspace removes it; Esc cancels.',
   },
+  { id: 'skills.built-in', category: 'skills', title: 'Built-in' },
   {
     id: 'skills.load-local-skills',
     category: 'skills',

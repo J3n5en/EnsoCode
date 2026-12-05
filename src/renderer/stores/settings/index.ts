@@ -247,7 +247,7 @@ const initialState = {
   memoryDecayMaxImportance: DEFAULT_FORGETTING_SETTINGS.maxImportance,
   memoryDecayIntervalDays: DEFAULT_FORGETTING_SETTINGS.intervalDays,
   // 派发时注入相关记忆：缺省开；关掉后秘书派活不再检索记忆库
-  memoryDispatchRecallEnabled: true,
+  memoryDispatchRecallEnabled: false,
   botModeEnabled: false,
   scratchSessionsEnabled: false,
   dropShelfEnabled: false,
@@ -331,6 +331,7 @@ const initialState = {
   defaultReasoningEnabled: true,
   defaultThinkingLevel: 'medium' as import('@shared/types/agent').ThinkingLevel,
   skills: [] as import('@shared/types').SkillEntry[],
+  disabledBuiltinSkills: [] as string[],
   mcpServers: [] as import('@shared/types').McpServerEntry[],
   instructions: [] as import('@shared/types').InstructionEntry[],
   presets: [] as import('@shared/types').Preset[],
@@ -815,6 +816,13 @@ export const useSettingsStore = create<SettingsState>()(
       },
 
       removeSkill: (id) => set((state) => ({ skills: state.skills.filter((s) => s.id !== id) })),
+
+      toggleBuiltinSkill: (id, enabled) =>
+        set((state) => ({
+          disabledBuiltinSkills: enabled
+            ? state.disabledBuiltinSkills.filter((entry) => entry !== id)
+            : [...new Set([...state.disabledBuiltinSkills, id])],
+        })),
 
       // 按启动命令或 URL 去重
       addMcpServers: (servers) => {

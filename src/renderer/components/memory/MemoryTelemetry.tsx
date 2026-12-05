@@ -112,7 +112,7 @@ export function MemoryTelemetry({
       {
         id: 'store',
         step: '04',
-        title: 'Markdown + FTS5',
+        title: 'Markdown + BM25F',
         subtitle: '唯一权威源 · 毫秒检索',
         metric: `${stats?.totalDocs ?? docs.length} 篇 · ${formatCompactBytes(stats?.diskBytes ?? 0)}`,
         color: '#d97706',
@@ -222,7 +222,7 @@ export function MemoryTelemetry({
           </div>
           <div className="inline-flex items-center gap-1.5 rounded-full bg-background px-2.5 py-1 text-[10.5px] font-mono text-teal-700 dark:text-teal-300 ring-1 ring-inset ring-border/75">
             <Zap className="h-3 w-3" />
-            <span>ZERO-EMBEDDING · FTS5 &lt;3ms</span>
+            <span>ZERO-EMBEDDING · BM25F</span>
           </div>
         </div>
 

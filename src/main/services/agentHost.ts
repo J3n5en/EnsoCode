@@ -16,6 +16,7 @@ import {
   type AgentTypeKey,
   type AgentTypeRegistrySnapshot,
   buildAgentTypeRegistrySnapshot,
+  builtinAgentTypeName,
   type ChildSessionIdentity,
   isReservedAgentTypeName,
   type SessionIdentity,
@@ -159,6 +160,7 @@ import {
 import { cachedAgyModels, forgetAgyProbe } from './agyProbe';
 import { backgroundTaskStates } from './backgroundTaskTracker';
 import { type MemberAgentType, memberSpawnDescription } from './bots/botAgentType';
+import { enabledBuiltinSkillPaths, resolveBuiltinSkillEntry } from './builtinSkills';
 import { BuiltinToolScopes, sessionDisabledTools, withoutKeepEnabled } from './builtinToolScopes';
 import { isComputerPlatformSupported } from './computer/support';
 import { compareDcgVersions, DCG_VERSION, dcgRoot, resolveInstalledDcg } from './dcgBinary';
@@ -1679,7 +1681,12 @@ export function expectedAgentTypeToolIds(
   const remembered = options?.parentSessionId
     ? parentToolProfiles.get(options.parentSessionId)
     : undefined;
-  return childProfileToolIds(tools, remembered ?? options);
+  // 父会话档位（editMode/shell/沙箱/写/联网）以 spawn 时记下的为准；
+  // 类型自己的名字不属于父会话档位，永远取本次调用的。
+  return childProfileToolIds(tools, {
+    ...(remembered ?? options),
+    ...(options?.agentTypeName ? { agentTypeName: options.agentTypeName } : {}),
+  });
 }
 
 export function resolveAgentTypeSpawnConfig(
@@ -1693,6 +1700,7 @@ export function resolveAgentTypeSpawnConfig(
   if (!candidate) return { ok: false, error: 'Agent type is unavailable.' };
 
   const state = readSettingsState();
+  const builtinName = builtinAgentTypeName(typeKey);
   let definition: Omit<AgentTypeEntry, 'id'> | RuntimeAgentType | undefined;
   if (typeKey.startsWith('builtin:')) {
     const name = typeKey.slice('builtin:'.length);
@@ -1739,9 +1747,13 @@ export function resolveAgentTypeSpawnConfig(
     exploreFold: state?.exploreFoldEnabled === true,
     isolatedSandbox: !disabledTools.includes('isolated_sandbox'),
     workspaceWrite: !disabledTools.includes(WORKSPACE_WRITE_TOOL_ID),
+    web: !disabledTools.includes('web'),
+    browserTools: !disabledTools.includes('browser'),
   };
   const expectedToolIds = expectedAgentTypeToolIds(definition.tools, {
     ...liveProfile,
+    // 浏览器档只认内置类型：与 worker 同样从 typeKey 推，同名自定义类型按它自己的档走
+    ...(builtinName ? { agentTypeName: builtinName } : {}),
     ...(context?.parentSessionId ? { parentSessionId: context.parentSessionId } : {}),
   });
   return {
@@ -1915,15 +1927,15 @@ export function spawnSession(
   const activePluginPresets = pluginPreset ? overlayIds : [];
   // 无插件预设也要按 undefined 调一次：秘书按勾选 id 圈定 / 普通会话拿不受预设圈定的部分
   const pluginPresetScopes = activePluginPresets.length > 0 ? activePluginPresets : [undefined];
-  const skillPaths = [
+  const skillPaths = dedupePaths([
     ...enabledSkillPaths(preset),
-    ...dedupePaths(
-      pluginPresetScopes.flatMap(
-        (id) => extensionPlugins?.skillPathsForSpawn(id, secretaryPluginIds) ?? []
-      )
+    // 内置 skill 不受预设圈定（与默认预设同口径）；秘书走 secretarySkillPaths，Bot 只挂勾选的
+    ...(secretary ? [] : enabledBuiltinSkillPaths(state, bot?.skillIds)),
+    ...pluginPresetScopes.flatMap(
+      (id) => extensionPlugins?.skillPathsForSpawn(id, secretaryPluginIds) ?? []
     ),
     ...secretarySkillPaths(secretary),
-  ];
+  ]);
   // 秘书不挂插件的 MCP 与 workflow：插件进程与凭据不该为它拉起，workflow 也不在它的能力里
   const workflowPresetFiles = secretary
     ? []
@@ -2160,6 +2172,8 @@ export function spawnSession(
       exploreFold: exploreFoldEnabled,
       isolatedSandbox: !presetApplied.disabledTools.includes('isolated_sandbox'),
       workspaceWrite: !presetApplied.disabledTools.includes(WORKSPACE_WRITE_TOOL_ID),
+      web: !presetApplied.disabledTools.includes('web'),
+      browserTools: !presetApplied.disabledTools.includes('browser'),
     });
   }
   return sent;
@@ -3433,12 +3447,16 @@ export function configuredAgentTypes(
       (type.modelMode ?? 'agent_pick') === 'agent_pick' && hasSubagentModels
         ? 'agent_pick'
         : 'follow';
+    const resources = resolveAgentTypeResources(type);
     return {
       name: type.name,
       description: type.description,
       systemPrompt: type.systemPrompt,
       tools: type.tools,
       ...(type.writeScope ? { writeScope: [...type.writeScope] } : {}),
+      ...(resources.ok && resources.skillPaths.length > 0
+        ? { skillPaths: [...resources.skillPaths] }
+        : {}),
       allowModelOverride: effectiveMode === 'agent_pick',
     };
   });
@@ -3600,7 +3618,9 @@ function isSubagentModelEntry(value: unknown): value is SubagentModelEntry {
 }
 
 function resolveAgentTypeResources(
-  definition: Pick<RuntimeAgentType, 'skillIds' | 'mcpServerIds' | 'pluginSkillPaths'>
+  definition: Pick<RuntimeAgentType, 'skillIds' | 'mcpServerIds' | 'pluginSkillPaths'> & {
+    source?: MemberAgentType['source'];
+  }
 ):
   | { ok: true; skillPaths: readonly string[]; mcpServers: readonly McpServerSpawnConfig[] }
   | { ok: false; error: string } {
@@ -3608,7 +3628,7 @@ function resolveAgentTypeResources(
   const skills = Array.isArray(state?.skills) ? state.skills.filter(isSkillEntry) : [];
   const servers = Array.isArray(state?.mcpServers) ? state.mcpServers.filter(isMcpServerEntry) : [];
   const skillPaths = (definition.skillIds ?? []).map(
-    (id) => skills.find((skill) => skill.id === id)?.path
+    (id) => skills.find((skill) => skill.id === id)?.path ?? resolveBuiltinSkillEntry(id)?.path
   );
   if (skillPaths.some((entry) => !entry)) {
     return { ok: false, error: 'Agent type references an unavailable skill.' };
@@ -3621,7 +3641,12 @@ function resolveAgentTypeResources(
   }
   return {
     ok: true,
-    skillPaths: [...(skillPaths as string[]), ...(definition.pluginSkillPaths ?? [])],
+    skillPaths: dedupePaths([
+      ...(skillPaths as string[]),
+      ...(definition.pluginSkillPaths ?? []),
+      // 与父会话同口径挂上生效中的内置 skill；Bot 成员与 Bot 会话一样只挂勾选的
+      ...(definition.source === 'bot' ? [] : enabledBuiltinSkillPaths(state)),
+    ]),
     mcpServers: mcpEntries.map((entry) => toMcpSpawnConfig(entry!)),
   };
 }
@@ -3642,7 +3667,7 @@ function enabledSkillPaths(preset?: Preset): string[] {
   return picked.map((skill) => skill.path);
 }
 
-/** 秘书的 skill：启用的自有目录总是挂，全局 skill 只挂勾选的 */
+/** 秘书的 skill：启用的自有目录总是挂，全局 skill（含内置）只挂勾选的 */
 function secretarySkillPaths(
   secretary?: { skillIds?: readonly string[]; skillDirs?: readonly string[] } | undefined
 ): string[] {
@@ -3650,7 +3675,12 @@ function secretarySkillPaths(
   const ids = secretary.skillIds ?? [];
   const state = readSettingsState();
   const skills = Array.isArray(state?.skills) ? state.skills.filter(isSkillEntry) : [];
-  const picked = skills.filter((skill) => ids.includes(skill.id)).map((skill) => skill.path);
+  const picked: string[] = [];
+  for (const id of ids) {
+    const matched =
+      skills.find((skill) => skill.id === id)?.path ?? resolveBuiltinSkillEntry(id)?.path;
+    if (matched) picked.push(matched);
+  }
   return [...(secretary.skillDirs ?? []), ...picked];
 }
 

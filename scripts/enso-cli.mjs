@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // EnsoCode 本机配置与触发器 CLI：经 userData 下的 socket（Windows 命名管道）+ cli-token 操控运行中的应用
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const COMMANDS = [
   {
@@ -123,6 +124,7 @@ const HELP = `${USAGE}
   autoUpdate、autoRestartForUpdate、updateChannel 启动时读取：set 返回 requiresRestart 且不写入。
 连接:
   仅本机 socket <userData>/cli/cli.sock（Windows 命名管道）+ 每次启动生成的 <userData>/cli-token。
+同名文件夹: 名为 config、trigger、plugin、help 的文件夹要用 enso ./config 打开。
 完整键清单（含类型、是否可写/需重启/密钥）：enso config help --json（需应用在运行）
 秘书触发器帮助：enso trigger help
 示例:
@@ -162,6 +164,23 @@ ${OPTIONS.map((o) => `  ${o.name.padEnd(24)}${o.description}`).join('\n')}
   - 仅监听 127.0.0.1，且拒绝任何带 Origin 头的浏览器跨站请求。
   - 提供稳定 eventId 可保证断线重推幂等去重；短时间连续消息按 coalesceMs（默认 3000ms）合并唤醒。
   - 仅当至少有 1 条启用中的触发器时启动监听；运行时端口写入 <userData>/secretary/trigger-server.runtime.json。`;
+
+/** 若脚本被物化在 <userData>/builtin-skills/<name>/scripts/enso-cli.mjs，自动定位所属实例的 userData */
+function inferredBundledUserData() {
+  try {
+    const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+    const candidate = path.resolve(scriptDir, '..', '..', '..');
+    if (
+      path.basename(path.resolve(scriptDir, '..', '..')) === 'builtin-skills' &&
+      existsSync(path.join(candidate, 'cli-token'))
+    ) {
+      return candidate;
+    }
+  } catch {
+    // 忽略非文件 URL 场景，回退到系统默认路径
+  }
+  return '';
+}
 
 function defaultUserData(dev) {
   const name = dev ? 'enso-code-dev' : 'enso-code';
@@ -308,7 +327,11 @@ function parseArgs(argv) {
     else if (argv[i] === '--dev') dev = true;
     else rest.push(argv[i]);
   }
-  const userData = dataDir ? path.resolve(dataDir) : defaultUserData(dev);
+  const userData = dataDir
+    ? path.resolve(dataDir)
+    : dev
+      ? defaultUserData(true)
+      : inferredBundledUserData() || defaultUserData(false);
   const json = rest.includes('--json');
   const words = rest.filter((arg) => arg !== '--json');
   const [group, action, ...params] = words;

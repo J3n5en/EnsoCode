@@ -484,6 +484,8 @@ export async function runAgenticDream(
   }
 
   try {
+    // 整理周期开始即捕获空间代次：agentic 循环多轮等 LLM，期间空间被删时写回会因代次过期被拒
+    const spaceGeneration = store.spaceGeneration(spaceId);
     const pendingRows = store.db
       .prepare(
         `SELECT session_id, session_file, rollout_summary, raw_memory, updated_at
@@ -667,6 +669,7 @@ export async function runAgenticDream(
             source: finalSource,
             derivedFrom: sessionIds,
             allowResurrect: false,
+            expectedSpaceGeneration: spaceGeneration,
           });
           if (res.status !== 'written') {
             return { done: false, output: `Blocked (${res.status}): ${res.reason}` };

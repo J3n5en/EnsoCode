@@ -137,6 +137,7 @@ import {
   PROJECTED_APPLY_PATCH_PATH_COUNT_LIMIT,
   PROJECTED_APPLY_PATCH_PATH_TEXT_LIMIT,
   PROJECTED_FILE_CHANGE_LIMIT,
+  PROJECTED_FILE_HUNKS_LIMIT,
   PROJECTED_FILE_TEXT_LIMIT,
   type ProjectedApplyPatchOutcome,
   type ProjectedFileChange,
@@ -317,12 +318,14 @@ export const BROWSER_OPS = [
 ] as const;
 export type BrowserOp = (typeof BROWSER_OPS)[number];
 
-/** 记忆库活在 Main（Memory v2 本地 Markdown + FTS5），worker 只发 memory-invoke 事件；op 闭集在这里冻结 */
+/** 记忆库活在 Main（Memory v2 本地 Markdown + 内存 BM25F 索引），worker 只发 memory-invoke 事件；op 闭集在这里冻结 */
 export const MEMORY_OPS = [
   'read',
   'search',
   'write',
   'session_search',
+  'transcript_list',
+  'transcript_read',
   'capture',
   'crystallize',
   'delete',
@@ -3186,7 +3189,7 @@ function parseProjectedFileChanges(value: unknown): ProjectedFileChange[] | null
   for (const item of value) {
     if (
       !isRecord(item) ||
-      !hasOnlyKeys(item, ['path', 'oldText', 'newText', 'type', 'truncated']) ||
+      !hasOnlyKeys(item, ['path', 'oldText', 'newText', 'type', 'truncated', 'hunks']) ||
       !isNonEmptyString(item.path) ||
       item.path.length > PROJECTED_APPLY_PATCH_PATH_TEXT_LIMIT ||
       typeof item.oldText !== 'string' ||
@@ -3195,12 +3198,52 @@ function parseProjectedFileChanges(value: unknown): ProjectedFileChange[] | null
       (item.truncated !== undefined && item.truncated !== true) ||
       item.oldText.length > PROJECTED_FILE_TEXT_LIMIT + (item.truncated === true ? 2 : 0) ||
       item.newText.length > PROJECTED_FILE_TEXT_LIMIT + (item.truncated === true ? 2 : 0) ||
-      (item.truncated === true && !item.oldText.endsWith('\n…') && !item.newText.endsWith('\n…'))
+      (item.truncated === true && !item.oldText.endsWith('\n…') && !item.newText.endsWith('\n…')) ||
+      (item.hunks !== undefined && (item.type !== 'update' || !isProjectedHunks(item.hunks)))
     ) {
       return null;
     }
   }
   return value as ProjectedFileChange[];
+}
+
+const NO_NEWLINE_HUNK_LINE = '\\ No newline at end of file';
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
+
+function isProjectedHunkLine(line: unknown): line is string {
+  if (typeof line !== 'string' || line.length === 0) return false;
+  if (line === NO_NEWLINE_HUNK_LINE) return true;
+  const prefix = line[0];
+  return prefix === ' ' || prefix === '-' || prefix === '+';
+}
+
+/** 与投影同一上限。任一 hunk 不合法就整组拒绝，不把半份 diff 放进会话。 */
+function isProjectedHunks(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length === 0) return false;
+  let chars = 0;
+  for (const item of value) {
+    if (
+      !isRecord(item) ||
+      !hasOnlyKeys(item, ['oldStart', 'oldLines', 'newStart', 'newLines', 'lines']) ||
+      !isNonNegativeInteger(item.oldStart) ||
+      !isNonNegativeInteger(item.oldLines) ||
+      !isNonNegativeInteger(item.newStart) ||
+      !isNonNegativeInteger(item.newLines) ||
+      !Array.isArray(item.lines) ||
+      item.lines.length === 0
+    ) {
+      return false;
+    }
+    for (const line of item.lines) {
+      if (!isProjectedHunkLine(line)) return false;
+      chars += line.length;
+      if (chars > PROJECTED_FILE_HUNKS_LIMIT) return false;
+    }
+  }
+  return true;
 }
 
 function parseProjectedApplyPatchOutcome(value: unknown): ProjectedApplyPatchOutcome | null {

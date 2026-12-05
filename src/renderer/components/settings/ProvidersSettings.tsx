@@ -4,6 +4,7 @@ import { EMPTY_AGY_SETTINGS } from '@shared/agy/types';
 import { isClassifierOnlyProvider } from '@shared/providerCatalog';
 import { CUSTOM_VENDOR_ID, groupProviders } from '@shared/providerGroups';
 import type { ModelProvider, OauthProviderInfo } from '@shared/types';
+import { virtualModelsAffectedByProvider, withAffectedVirtualModels } from '@shared/virtualModels';
 import {
   BadgeCheck,
   HardDriveDownload,
@@ -126,8 +127,9 @@ function ProviderFetchFailure({
 }
 
 export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null } = {}) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const providers = useSettingsStore((state) => state.providers);
+  const virtualModels = useSettingsStore((state) => state.virtualModels);
   const materializedProviders = useMaterializedProviders();
   const updateProvider = useSettingsStore((state) => state.updateProvider);
   const addProviders = useSettingsStore((state) => state.addProviders);
@@ -218,6 +220,28 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
     const provider = pendingRemove;
     if (!provider) return;
     void performRemove(provider);
+  };
+
+  const removeDescription = (provider: ModelProvider) => {
+    const base =
+      provider.oauthAccountKey && !provider.oauthAccountPool
+        ? t(
+            'Removing this also signs out {{name}}. Other accounts for the same vendor stay signed in.',
+            { name: provider.name }
+          )
+        : t('This permanently deletes the "{{name}}" provider configuration.', {
+            name: provider.name,
+          });
+    return withAffectedVirtualModels(
+      base,
+      virtualModelsAffectedByProvider(virtualModels, provider.id),
+      (names) =>
+        t(
+          'Virtual models affected: {{names}}. They are kept as-is; re-pick their models afterward.',
+          // 中文枚举用顿号，英文保持逗号
+          { names: names.join(locale === 'zh' ? '、' : ', ') }
+        )
+    );
   };
 
   const fetchAllModels = async () => {
@@ -528,18 +552,7 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
           if (!open) setPendingRemove(null);
         }}
         title={t('Remove provider?')}
-        description={
-          pendingRemove
-            ? pendingRemove.oauthAccountKey && !pendingRemove.oauthAccountPool
-              ? t(
-                  'Removing this also signs out {{name}}. Other accounts for the same vendor stay signed in.',
-                  { name: pendingRemove.name }
-                )
-              : t('This permanently deletes the "{{name}}" provider configuration.', {
-                  name: pendingRemove.name,
-                })
-            : undefined
-        }
+        description={pendingRemove ? removeDescription(pendingRemove) : undefined}
         confirmLabel={t('Remove')}
         onConfirm={confirmRemove}
       />

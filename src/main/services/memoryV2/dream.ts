@@ -567,6 +567,21 @@ function hasExplicitUserReversal(reason?: string, signalContext?: string): boole
   return true;
 }
 
+const HARD_ANCHOR_RE = /`([^`\n]{4,80})`|\[\[([^\]\n]{3,80})\]\]/g;
+const CONDITION_GUARD_RE =
+  /(?:仅在|除非|严禁|禁止|不得|不要|切勿|不能|\bonly\s+(?:when|if|in|for)\b|\bunless\b|\bnever\b|\bmust\s+not\b|\bdo\s+not\b|\bdon't\b)/i;
+
+function extractHardAnchors(text: string): string[] {
+  const anchors = new Set<string>();
+  for (const m of text.matchAll(HARD_ANCHOR_RE)) {
+    const raw = (m[1] ?? m[2] ?? '').trim().toLowerCase();
+    if (raw.length >= 4 && /[a-z0-9\u4e00-\u9fff]/i.test(raw)) {
+      anchors.add(raw);
+    }
+  }
+  return [...anchors];
+}
+
 function detectCoreContentDrop(
   existingCore: string,
   proposedBody: string
@@ -577,26 +592,41 @@ function detectCoreContentDrop(
     return { dropped: false, retention: 1, droppedDistinctive: [] };
   }
 
+  // WMem Memory Damage Guard 1：检查反引号精确命令/路径/flag 与 [[wiki]] 链接是否被静默删掉
+  const droppedAnchors = extractHardAnchors(existingCore).filter((a) => !propNorm.includes(a));
+  // WMem Memory Damage Guard 2：检查适用条件/否定约束（仅在/除非/严禁/never 等）是否从有变无
+  const lostConditionGuard =
+    CONDITION_GUARD_RE.test(existingCore) && !CONDITION_GUARD_RE.test(proposedBody);
+
   const existingTerms = parseSearchQuery(existingCore, {
     stripIntentScaffolding: false,
     buildFtsMatch: false,
   }).substantiveTerms;
   if (existingTerms.length === 0) {
-    return { dropped: false, retention: 1, droppedDistinctive: [] };
+    return {
+      dropped: droppedAnchors.length > 0 || lostConditionGuard,
+      retention: droppedAnchors.length > 0 || lostConditionGuard ? 0.5 : 1,
+      droppedDistinctive: droppedAnchors,
+    };
   }
 
   let kept = 0;
-  const droppedDistinctive: string[] = [];
+  const droppedDistinctive: string[] = [...droppedAnchors];
   for (const term of existingTerms) {
     if (propNorm.includes(term)) {
       kept += 1;
     } else if (/^[a-z0-9]{3,}$/.test(term) && !GENERIC_EN_TERMS.has(term)) {
-      droppedDistinctive.push(term);
+      if (!droppedDistinctive.includes(term)) droppedDistinctive.push(term);
     }
   }
+  if (lostConditionGuard) droppedDistinctive.push('contextual_condition');
 
   const retention = kept / existingTerms.length;
-  const dropped = retention < 0.72 || (droppedDistinctive.length > 0 && retention < 0.95);
+  const dropped =
+    droppedAnchors.length > 0 ||
+    lostConditionGuard ||
+    retention < 0.72 ||
+    (droppedDistinctive.length > 0 && retention < 0.95);
   return { dropped, retention, droppedDistinctive };
 }
 
@@ -801,7 +831,7 @@ export function formatBoundedWorkspaceCatalog(
 }
 
 /**
- * 选取 Stage 2 展开全文的 Top N 篇：优先命中本批次新信号的 FTS5 相关篇，再补高引用/最近更新篇。
+ * 选取 Stage 2 展开全文的 Top N 篇：优先命中本批次新信号的检索相关篇，再补高引用/最近更新篇。
  * 这样既保持全量目录 100% 可见，又把 Stage 2 输入 token 严控在低水位。
  */
 function pickFullBodyDocs(
@@ -859,6 +889,9 @@ export async function runDreamStage2(
   }
 
   try {
+    // 整理周期开始即捕获空间代次：等 LLM 期间空间被删时，写回会因代次过期被拒，
+    // 不会把刚删除的目录重建出来；同 id 空间重建后的新一轮 dreaming 用新代次不受影响
+    const spaceGeneration = store.spaceGeneration(spaceId);
     const pendingRows = store.db
       .prepare(
         `SELECT session_id, rollout_summary, raw_memory, updated_at
@@ -1024,6 +1057,7 @@ export async function runDreamStage2(
           derivedFrom: sessionIds,
           // 关键安全边界：后台 Dreaming 禁止复活用户显式删除的 Tombstone 主题
           allowResurrect: false,
+          expectedSpaceGeneration: spaceGeneration,
         });
         if (res.status === 'written') {
           if (isNewFile) {

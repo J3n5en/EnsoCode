@@ -44,6 +44,9 @@ describe('invokeSecretaryOp', () => {
       'secretary_profile_propose',
       'skill_propose',
       'tool_propose',
+      'project_open',
+      'project_create',
+      'project_clone',
     ] as const) {
       expect(await handlers[op]({}, ctx), op).toEqual({
         ok: false,

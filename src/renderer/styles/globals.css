@@ -294,6 +294,30 @@ html.bg-image-enabled .shiki span {
   background-color: transparent !important;
 }
 
+/*
+ * 对话页里被横向裁掉的 Markdown 表格（Markdown.tsx 只在真的溢出时加这个类）：
+ * - 滑块在悬停时显示：全局规则只在滚动中（data-scrolling）或指针压在滑块上才显色，
+ *   宽表格不滚就看不出还能横滚；
+ * - 悬停时吃掉消息列的左右内边距（px-4），把这一列能给的宽度用满，少裁掉几列；
+ * - 只动宽度不动高度：轨道本来就有 8px 命中区并一直占位，悬停只改颜色和 margin。
+ */
+@media (hover: hover) {
+  .enso-table-scroll::-webkit-scrollbar-button {
+    display: none;
+  }
+
+  /* 左右对称外扩：两侧各让出 --table-hover-grow（Markdown.tsx 按消息容器 gutter 收敛），
+     宽度补两份，水平中心保持不变；轨道始终占位，高度不参与变化。 */
+  .enso-table-scroll:hover {
+    width: calc(100% + var(--table-hover-grow, 0px) * 2);
+    margin-inline: calc(var(--table-hover-grow, 0px) * -1);
+  }
+
+  .enso-table-scroll:hover::-webkit-scrollbar-thumb {
+    background-color: color-mix(in oklab, var(--color-foreground) 18%, transparent);
+  }
+}
+
 /* 聊天列铺满：覆盖 CHAT_COL 的阶梯 max-w，两侧只留 padding */
 html.enso-chat-wide .enso-chat-col {
   max-width: none;

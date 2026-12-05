@@ -32,17 +32,29 @@ export type FilesWriteResult = { ok: true } | { ok: false; error: string };
 
 export type FilesMutateResult = { ok: true; rel?: string } | { ok: false; error: string };
 
-/** 聊天文件链接批量判定：rels 为工作区相对路径，结果与之等长，null = 打不开 */
+/** 聊天文件链接查询：工作区相对路径，或本机绝对路径（绝对路径也只按 Main 的权威项目根归属） */
+export type FilesLinkQuery = { rel: string } | { abs: string };
+
+/** 聊天文件链接批量判定：结果与 links 等长，null = 哪都找不到 */
 export interface FilesResolveLinksRequest {
   conversationId: string;
   projectId: string;
-  rels: string[];
+  links: FilesLinkQuery[];
 }
 
-export interface FilesLinkResolution {
-  rel: string;
-  kind: 'file' | 'dir';
-}
+/** 文件归属：当前会话工作区，或另一个已注册项目（含它的 worktree） */
+export type FilesLinkResolution =
+  | { scope: 'workspace'; rel: string; kind: 'file' | 'dir' }
+  | {
+      scope: 'project';
+      projectId: string;
+      rel: string;
+      kind: 'file' | 'dir';
+      /** 命中 worktree 时为它的会话 id：renderer 据此切到同一工作区再打开 */
+      worktreeConversationId?: string;
+    }
+  /** 多个项目都有这个相对路径：不猜，交回 renderer 提示用户 */
+  | { scope: 'ambiguous'; projectIds: string[] };
 
 export type FilesResolveLinksResult =
   | { ok: true; items: (FilesLinkResolution | null)[] }

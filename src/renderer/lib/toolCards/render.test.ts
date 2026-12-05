@@ -65,6 +65,10 @@ const zh: Record<string, string> = {
   'merged into {{refs}}': '已合入 {{refs}}',
   'Not merged yet': '还没合入',
   'Cleanup card': '清理卡片',
+  'Project card': '项目卡片',
+  'Create project {{name}}': '新建项目 {{name}}',
+  'Parent directory': '上级目录',
+  'Initialize a git repository': '初始化 git 仓库',
   'Clean tree': '工作区干净',
   'No local branch': '没有本机分支',
   'Search memory {{query}} · {{count}}': '搜索记忆 {{query}} · {{count}} 条',
@@ -1092,6 +1096,22 @@ describe('看图与清理卡片', () => {
     expect(card.title).toBe('清理 1 项');
     expect(card.status?.tone).toBe('pending');
     expect(card.status?.label).toContain('清理卡片');
+  });
+
+  it('project_create 等确认卡时显示目录、git 和等待状态', () => {
+    const card = renderToolCall(
+      call(
+        'project_create',
+        { name: 'fresh', parentDir: '/tmp/work', gitInit: true },
+        { status: 'awaiting_confirmation', proposalId: 'pr-project' }
+      ),
+      ctx('zh', { proposal: () => ({ status: 'pending', kind: 'project' }) })
+    );
+    expect(card.title).toBe('新建项目 fresh');
+    expect(card.status?.tone).toBe('pending');
+    expect(card.status?.label).toContain('项目卡片');
+    expect(cardPlainText(card)).toContain('/tmp/work');
+    expect(cardPlainText(card)).toContain('是');
   });
 
   it('cleanup_apply 用 all: true 时按 Main 回的总数显示', () => {

@@ -2,7 +2,7 @@
  * 记忆子系统的 Main 侧门面（Memory v2）。
  *
  * v2 彻底移除独立的 enso-memory-service utilityProcess、本地 Embedding 模型、sqlite-vec 与 KG 图谱：
- * 所有操作直接在 Main 进程以本地 Markdown 语义目录 + 轻量可重建 FTS5 索引执行（开库 ~3ms、检索 ~1-4ms）。
+ * 所有操作直接在 Main 进程以本地 Markdown 语义目录 + 内存 BM25F 倒排索引执行。
  * 同时保留原导出签名以兼容 main/index.ts、ipc/agent.ts、ipc/bots.ts 与 secretary/dispatchRecall.ts。
  */
 import path from 'node:path';
@@ -172,6 +172,11 @@ export async function memoryServiceOp<T>(_op: string, _args?: unknown): Promise<
 
 // ---- 核心运行时入口（全面走 Memory v2） ----
 
+/** 删除一个记忆空间（Bot / 聊天 / 项目被删时调用），索引 + Markdown 目录一起清 */
+export function removeMemoryV2Space(spaceId: string): { removed: boolean; docs: number } {
+  return getMemoryV2Service().removeSpace(spaceId);
+}
+
 export function invokeMemory(
   op: MemoryOp,
   params: unknown,
@@ -193,7 +198,7 @@ export function getMemoryHotSnapshot(
   }
 }
 
-/** 秘书派发注入的记忆检索：毫秒级 FTS5 直返 */
+/** 秘书派发注入的记忆检索：本地 BM25F 检索直返 */
 export async function recallMemoriesForDispatch(opts: {
   query: string;
   spaceIds: string[];
@@ -313,6 +318,13 @@ export async function shutdownMemoryService(): Promise<void> {
 export function notifyMemoryChanged(): void {
   try {
     onMemoryChanged?.();
+  } catch {}
+}
+
+/** 删会话时同步清理 Memory v2 的 session_cursors 与搜索缓存（best-effort，不建空库） */
+export function forgetMemorySession(sessionId: string): void {
+  try {
+    getMemoryV2Service().forgetSession(sessionId);
   } catch {}
 }
 

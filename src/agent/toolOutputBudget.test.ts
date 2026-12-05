@@ -10,14 +10,14 @@ import {
   withToolOutputBudget,
 } from './toolOutputBudget';
 
-function textTool(name: string, text: string): ToolDefinition {
+function textTool(name: string, text: string, details: unknown = { kept: true }): ToolDefinition {
   return {
     name,
     label: name,
     description: name,
     parameters: { type: 'object', properties: {} } as ToolDefinition['parameters'],
     async execute() {
-      return { content: [{ type: 'text' as const, text }], details: { kept: true } };
+      return { content: [{ type: 'text' as const, text }], details };
     },
   };
 }
@@ -126,7 +126,7 @@ describe('ToolOutputBudget', () => {
 
   it('receipt 指引 read/grep 可直接使用 artifact uri，而不是 bash', async () => {
     const store = budget(16);
-    const wrapped = withToolOutputBudget(textTool('bash', 'x'.repeat(64)), store);
+    const wrapped = withToolOutputBudget(textTool('mcp__demo__tool', 'x'.repeat(64)), store);
     const result = await wrapped.execute(
       'call-2',
       { command: 'echo' },
@@ -139,6 +139,104 @@ describe('ToolOutputBudget', () => {
     expect(part.text).toContain(`grep(path="${ARTIFACT_URI_SCHEME}call-2"`);
     expect(part.text).toContain(`read(path="${ARTIFACT_URI_SCHEME}call-2"`);
     expect(part.text).toMatch(/not.*bash/i);
+  });
+
+  // bash 是流式长输出：整段换成回执会逼模型用 `| tail` / `> log 2>&1` 在源头截流，
+  // 而那些管道会掐死 UI 与任务日志的增量流。这里断言它拿到的是头尾摘录 + 全文兜底。
+  it('bash 超限输出保留头尾摘录，而不是整段回执', async () => {
+    const store = budget(1024);
+    const body = [
+      'prepared workspace',
+      ...Array.from({ length: 4000 }, (_, i) => `plain run line ${i}`),
+      'ERROR: 3 tests failed',
+    ].join('\n');
+    const wrapped = withToolOutputBudget(textTool('bash', body), store);
+    const result = await wrapped.execute(
+      'call-9',
+      { command: 'pnpm test' },
+      undefined,
+      undefined,
+      undefined as never
+    );
+    const part = result.content[0];
+    if (part?.type !== 'text') throw new Error('expected text');
+    expect(part.text).toContain('prepared workspace');
+    expect(part.text).toContain('ERROR: 3 tests failed');
+    expect(part.text).toContain('bytes omitted');
+    expect(part.text).toContain(`grep(path="${ARTIFACT_URI_SCHEME}call-9"`);
+    expect(part.text).toMatch(/not.*bash/i);
+    expect(part.text).not.toContain('[Tool output externalized');
+    expect(part.text).not.toContain('plain run line 2000');
+    const details = result.details as { excerpted?: boolean; reference?: string };
+    expect(details.excerpted).toBe(true);
+    expect(store.read(details.reference ?? '')).toBe(body);
+  });
+
+  // pi 超限时只保留尾部，正文开头已是原输出的中段；再切「头」就是把中段当开头给模型看
+  it('pi 已截断时不给假头，预算全给尾巴', async () => {
+    const store = budget(1024);
+    const body = [
+      'HEAD_MARKER prepared workspace',
+      ...Array.from({ length: 4000 }, (_, i) => `plain run line ${i}`),
+      'ERROR: 3 tests failed',
+    ].join('\n');
+    const wrapped = withToolOutputBudget(
+      textTool('bash', body, { truncation: { truncated: true, totalLines: 9000 } }),
+      store
+    );
+    const result = await wrapped.execute(
+      'call-11',
+      { command: 'pnpm test' },
+      undefined,
+      undefined,
+      undefined as never
+    );
+    const part = result.content[0];
+    if (part?.type !== 'text') throw new Error('expected text');
+    expect(part.text).not.toContain('HEAD_MARKER');
+    expect(part.text.startsWith('… [')).toBe(true);
+    expect(part.text).toContain('ERROR: 3 tests failed');
+    expect(part.text).toContain('bytes omitted');
+    expect((result.details as { excerpted?: boolean }).excerpted).toBe(true);
+  });
+
+  it('pi 未截断时保留真头', async () => {
+    const store = budget(1024);
+    const body = [
+      'HEAD_MARKER prepared workspace',
+      ...Array.from({ length: 4000 }, (_, i) => `plain run line ${i}`),
+      'ERROR: 3 tests failed',
+    ].join('\n');
+    const wrapped = withToolOutputBudget(
+      textTool('bash', body, { truncation: { truncated: false } }),
+      store
+    );
+    const result = await wrapped.execute(
+      'call-12',
+      { command: 'pnpm build' },
+      undefined,
+      undefined,
+      undefined as never
+    );
+    const part = result.content[0];
+    if (part?.type !== 'text') throw new Error('expected text');
+    expect(part.text).toContain('HEAD_MARKER');
+    expect(part.text).toContain('ERROR: 3 tests failed');
+  });
+
+  it('bash 输出超字节预算但摘录装得下时不落盘', async () => {
+    const store = budget(16);
+    const body = 'abcdefghij'.repeat(8);
+    const wrapped = withToolOutputBudget(textTool('bash', body), store);
+    const result = await wrapped.execute(
+      'call-10',
+      { command: 'echo' },
+      undefined,
+      undefined,
+      undefined as never
+    );
+    expect(result.content).toEqual([{ type: 'text', text: body }]);
+    expect(result.details).toEqual({ kept: true });
   });
 
   it('read artifact 遵守 offset/limit 并提示续读位置', async () => {
@@ -232,7 +330,7 @@ describe('ToolOutputBudget', () => {
     writeFileSync(blocker, 'not-a-dir');
     dirs.push(blocker);
     const store = new ToolOutputBudget({ rootDir: blocker, maxInlineBytes: 8 });
-    const wrapped = withToolOutputBudget(textTool('bash', '0123456789abcdef'), store);
+    const wrapped = withToolOutputBudget(textTool('bash', '0123456789abcdef'.repeat(700)), store);
     const result = await wrapped.execute(
       'c1',
       { command: 'x' },

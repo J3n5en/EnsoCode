@@ -62,6 +62,7 @@ import {
 import { createAppRestart, restartOverlayFor } from './services/appRestart';
 import {
   ensureTray,
+  flushRendererPersist,
   leaveServerMode,
   rebuildTrayMenu,
   restoreFromSecondInstance,
@@ -226,6 +227,8 @@ setBeforeConfirmedQuit(async () => {
         onWaitingForTools,
       })
     );
+    // 会话表写回有节流（运行中的活跃时刻、用量晚些写）：趁窗口还在把积压写出去，再由 before-quit 落盘
+    await flushRendererPersist();
   } finally {
     quitWatchdog.step('关窗退出', { finishing: true });
   }

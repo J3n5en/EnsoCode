@@ -432,6 +432,17 @@ function proposalUpdateText(proposal: SecretaryProposal): string {
     if (proposal.status === 'succeeded') return `用户同意了接管，${session} 现在交给你管`;
     if (proposal.status === 'rejected') return `用户取消了接管 ${session}`;
   }
+  if (proposal.kind === 'project') {
+    const where = proposal.draft.path;
+    const id = proposal.projectId ? `projectId=${proposal.projectId}` : '';
+    if (proposal.status === 'executing') return `已确认，正在准备项目 ${where}`;
+    if (proposal.status === 'succeeded') {
+      return id ? `项目已就绪：${id}，路径 ${where}` : `项目已就绪：${where}`;
+    }
+    if (proposal.status === 'failed')
+      return `项目没有就绪：${proposal.error ?? 'unknown'}（${where}）`;
+    if (proposal.status === 'rejected') return `用户取消了项目操作 ${where}`;
+  }
   switch (proposal.status) {
     case 'executing':
       return '已确认，正在执行';

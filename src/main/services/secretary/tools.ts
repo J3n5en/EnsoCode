@@ -13,6 +13,7 @@ import { githubOpsHandlersFor } from './githubOps';
 import { imageViewHandlerFor } from './imageView';
 import { peerHandlersFor, turnRestriction } from './peers';
 import { profileHandlersFor } from './profile';
+import { projectHandlersFor } from './projects';
 import { createSecretaryReadHandlers, readPortsFor } from './readers';
 import { scheduleHandlersFor } from './schedules';
 import { type SecretaryContext, secretaryContext } from './secretaries';
@@ -65,8 +66,12 @@ export function secretaryHandlersFor(
   const profiles = profileHandlersFor(ctx);
   const skills = skillHandlersFor(ctx);
   const customTools = toolHandlersFor(ctx);
+  const projects = projectHandlersFor(ctx);
   return {
     ...createSecretaryReadHandlers(readPortsFor(ctx, profile)),
+    project_open: denyWhenRestricted(projects.project_open, restricted),
+    project_create: denyWhenRestricted(projects.project_create, restricted),
+    project_clone: denyWhenRestricted(projects.project_clone, restricted),
     image_view: imageViewHandlerFor(ctx.dir),
     contact_send_file: denyWhenRestricted(contactSendFileHandlerFor(ctx.dir), restricted),
     ...cleanupHandlersFor(ctx, profile),

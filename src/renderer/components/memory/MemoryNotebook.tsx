@@ -101,7 +101,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
   const [saving, setSaving] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
 
-  // 顶部 FTS5 毫秒检索
+  // 顶部全文检索
   const [query, setQuery] = React.useState('');
   const [searchHits, setSearchHits] = React.useState<MemoryV2SearchHit[] | null>(null);
   const [searching, setSearching] = React.useState(false);
@@ -192,7 +192,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
     }
   }, [spaces, activeSpaceId, selectedRef]);
 
-  // 实时 FTS5 毫秒检索
+  // 实时全文检索
   React.useEffect(() => {
     const trimmed = query.trim();
     if (!trimmed) {
@@ -287,7 +287,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
         setAbstractDraft(res.doc.abstract);
         setKeywordsDraft(res.doc.keywords.join(', '));
         setBodyDraft(res.doc.body);
-        addToast({ type: 'success', title: '已保存记忆并刷新 FTS5 索引' });
+        addToast({ type: 'success', title: '已保存记忆并刷新检索索引' });
         void loadStudioData();
       } else {
         addToast({ type: 'error', title: '保存失败', description: res.error });
@@ -590,7 +590,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
     <SettingsSection
       rowId="memory.notebook"
       title="记忆本（Memory Studio）"
-      description="本地 Markdown 权威源 · 拓扑图谱 · 全生命周期链路与 FTS5 毫秒检索"
+      description="本地 Markdown 权威源 · 拓扑图谱 · 全生命周期链路与本地全文检索"
     >
       <div className="w-full" data-enso="memory-notebook">
         {/* =============================================================== */}
@@ -598,7 +598,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
         {/* =============================================================== */}
         <div className="border-b border-border/70 bg-muted/30 px-4 py-3.5">
           <div className="space-y-3">
-            {/* 第一行：3 视图分段切换 + FTS5 检索 + 快捷操作 */}
+            {/* 第一行：3 视图分段切换 + 全文检索 + 快捷操作 */}
             <div className="flex flex-wrap items-center justify-between gap-2.5">
               <div
                 role="tablist"
@@ -643,7 +643,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                       setQuery(e.target.value);
                       if (e.target.value.trim() && view !== 'workbench') setView('workbench');
                     }}
-                    placeholder="FTS5 毫秒检索全空间记忆…"
+                    placeholder="全文检索全空间记忆…"
                     className="h-8 bg-background pl-8 pr-7 text-[12px]"
                   />
                   {query && (
@@ -746,7 +746,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                 </div>
                 <div className="mt-1 inline-flex items-center gap-1 font-mono text-[10px] text-emerald-700 dark:text-emerald-400">
                   <Zap className="h-2.5 w-2.5" />
-                  100% 防复活 · FTS5 &lt;3ms
+                  100% 防复活 · 本地检索
                 </div>
               </div>
 
@@ -847,7 +847,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between px-2 py-1 text-[11px]">
                       <span className="font-medium text-teal-700 dark:text-teal-300">
-                        {searching ? 'FTS5 检索中…' : `命中 ${searchHits.length} 篇记忆`}
+                        {searching ? '检索中…' : `命中 ${searchHits.length} 篇记忆`}
                       </span>
                       <button
                         type="button"
@@ -1316,7 +1316,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
             <DialogTitle>新建记忆笔记</DialogTitle>
             <DialogDescription>
               笔记将以纯 Markdown 文件写入当前空间（{activeSpace?.label ?? '全局'}
-              ），并立即刷新 INDEX.md、拓扑图谱与 FTS5 索引。
+              ），并立即刷新 INDEX.md、拓扑图谱与检索索引。
             </DialogDescription>
           </DialogHeader>
           <DialogPanel className="space-y-3">

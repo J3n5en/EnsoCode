@@ -36,4 +36,10 @@ describe('WORKSPACE_POLICY_PROMPT', () => {
     expect(WORKSPACE_POLICY_PROMPT).toMatch(/no report, no commentary/);
     expect(WORKSPACE_POLICY_PROMPT).toMatch(/the task's literal wording exactly/);
   });
+
+  it('本机 CLI 只指向内置 enso-config skill', () => {
+    expect(WORKSPACE_POLICY_PROMPT).toContain('enso-config');
+    expect(WORKSPACE_POLICY_PROMPT).not.toContain('node scripts/enso-cli.mjs');
+    expect(WORKSPACE_POLICY_PROMPT).not.toContain('enso config help');
+  });
 });

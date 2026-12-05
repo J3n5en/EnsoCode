@@ -41,6 +41,8 @@ export const READ_ONLY_BUILTIN_TOOLS: ReadonlySet<string> = new Set([
   'memory_read',
   'memory_search',
   'session_search',
+  'transcript_list',
+  'transcript_read',
   'skill_read',
 ]);
 

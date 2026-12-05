@@ -657,6 +657,47 @@ describe('apply_patch fileChanges 事件收窄', () => {
       ).toBeNull();
     }
   });
+
+  it('接受截断 update 上的 hunks，拒绝脏 hunks', () => {
+    const hunks = [
+      { oldStart: 4997, oldLines: 1, newStart: 4997, newLines: 1, lines: ['-a', '+b'] },
+    ];
+    const fileChanges = [
+      {
+        path: 'a.ts',
+        oldText: 'a\n…',
+        newText: 'b\n…',
+        type: 'update' as const,
+        truncated: true as const,
+        hunks,
+      },
+    ];
+    expect(
+      parseAgentWorkerEvent({ ...event, message: { ...event.message, fileChanges } })
+    ).not.toBeNull();
+    for (const bad of [
+      [{ ...hunks[0], extra: 1 }],
+      [{ ...hunks[0], lines: ['bare'] }],
+      [{ ...hunks[0], oldStart: -1 }],
+      [],
+    ]) {
+      expect(
+        parseAgentWorkerEvent({
+          ...event,
+          message: { ...event.message, fileChanges: [{ ...fileChanges[0], hunks: bad }] },
+        })
+      ).toBeNull();
+    }
+    expect(
+      parseAgentWorkerEvent({
+        ...event,
+        message: {
+          ...event.message,
+          fileChanges: [{ path: 'a.ts', oldText: '', newText: 'b', type: 'add', hunks }],
+        },
+      })
+    ).toBeNull();
+  });
 });
 
 describe('spawn-parent system prompt 协议', () => {

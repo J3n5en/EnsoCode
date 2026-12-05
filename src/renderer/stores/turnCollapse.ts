@@ -18,6 +18,11 @@ export type TurnCollapseMap = Record<string, boolean>;
 
 /** 每个会话每类记录最多记住多少条；超出按写入顺序丢最早的，历史很长的会话不会无限增长。 */
 export const TURN_COLLAPSE_LIMIT = 400;
+/**
+ * 两类分桶按会话 id 合计的上限。单桶最多 400 条轮次加 400 条工具行，
+ * 100 个会话最坏约 3–4MB，仍在 localStorage 5MB 配额内；实际桶都很小。
+ */
+export const TURN_COLLAPSE_CONVERSATION_LIMIT = 100;
 
 const STORE_NAME = 'enso-turn-collapse';
 const AUTO_COLLAPSE_FIRST_PAINT_KEY = 'enso-auto-collapse-turns';
@@ -28,6 +33,8 @@ interface TurnCollapseState {
   byConversation: Record<string, TurnCollapseMap>;
   /** 用户收起过的带图工具行/卡片：会话 → 工具调用 id → true */
   toolRowsByConversation: Record<string, Record<string, true>>;
+  /** 最近改过折叠记录的会话 id，最近的在末尾。老数据里没有的会话视为最久未用。 */
+  recent: string[];
   setTurnCollapsed: (conversationId: string, turnId: string, collapsed: boolean) => void;
   setToolRowCollapsed: (conversationId: string, rowId: string, collapsed: boolean) => void;
   forgetConversation: (conversationId: string) => void;
@@ -40,6 +47,57 @@ function capOldest<T extends Record<string, unknown>>(map: T): T {
     delete map[stale];
   }
   return map;
+}
+
+function liveConversationIds(
+  byConversation: Record<string, unknown>,
+  toolRowsByConversation: Record<string, unknown>
+): string[] {
+  const ids = Object.keys(byConversation);
+  for (const id of Object.keys(toolRowsByConversation)) {
+    if (!(id in byConversation)) ids.push(id);
+  }
+  return ids;
+}
+
+/**
+ * 这次写入把会话标成最近使用，并在会话数超限时丢掉最久未用的整桶（两类记录一起）。
+ * 没进 recent 的老会话排在任何记过的会话之前，按当前键顺序淘汰。
+ */
+function boundConversations(
+  byConversation: Record<string, TurnCollapseMap>,
+  toolRowsByConversation: Record<string, Record<string, true>>,
+  recent: string[] | undefined,
+  touched: string
+): Pick<TurnCollapseState, 'byConversation' | 'toolRowsByConversation' | 'recent'> {
+  const liveList = liveConversationIds(byConversation, toolRowsByConversation);
+  const live = new Set(liveList);
+  const seen = new Set<string>();
+  const nextRecent: string[] = [];
+  for (const id of recent ?? []) {
+    if (id === touched || !live.has(id) || seen.has(id)) continue;
+    seen.add(id);
+    nextRecent.push(id);
+  }
+  if (live.has(touched)) nextRecent.push(touched);
+
+  const ranked = new Set(nextRecent);
+  const oldestFirst = [...liveList.filter((id) => !ranked.has(id)), ...nextRecent];
+  const overflow = oldestFirst.length - TURN_COLLAPSE_CONVERSATION_LIMIT;
+  if (overflow <= 0) return { byConversation, toolRowsByConversation, recent: nextRecent };
+
+  const drop = new Set(oldestFirst.slice(0, overflow));
+  const keptBy = { ...byConversation };
+  const keptRows = { ...toolRowsByConversation };
+  for (const id of drop) {
+    delete keptBy[id];
+    delete keptRows[id];
+  }
+  return {
+    byConversation: keptBy,
+    toolRowsByConversation: keptRows,
+    recent: nextRecent.filter((id) => !drop.has(id)),
+  };
 }
 
 /** 没有可用 localStorage（node 测试、隐私模式）时的兜底：本次运行内有效，不落盘。 */
@@ -101,13 +159,19 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
     (set) => ({
       byConversation: {},
       toolRowsByConversation: {},
+      recent: [],
 
       setTurnCollapsed: (conversationId, turnId, collapsed) =>
         set((state) => {
           const current = state.byConversation[conversationId] ?? {};
           if (current[turnId] === collapsed) return state;
           const next = capOldest<TurnCollapseMap>({ ...current, [turnId]: collapsed });
-          return { byConversation: { ...state.byConversation, [conversationId]: next } };
+          return boundConversations(
+            { ...state.byConversation, [conversationId]: next },
+            state.toolRowsByConversation,
+            state.recent,
+            conversationId
+          );
         }),
 
       setToolRowCollapsed: (conversationId, rowId, collapsed) =>
@@ -118,10 +182,14 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
           if (collapsed) next[rowId] = true;
           else delete next[rowId];
           const { [conversationId]: _previous, ...rest } = state.toolRowsByConversation;
-          return {
-            toolRowsByConversation:
-              Object.keys(next).length > 0 ? { ...rest, [conversationId]: capOldest(next) } : rest,
-          };
+          const toolRowsByConversation =
+            Object.keys(next).length > 0 ? { ...rest, [conversationId]: capOldest(next) } : rest;
+          return boundConversations(
+            state.byConversation,
+            toolRowsByConversation,
+            state.recent,
+            conversationId
+          );
         }),
 
       forgetConversation: (conversationId) => {
@@ -129,14 +197,19 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
         const current = useTurnCollapseStore.getState();
         if (
           !(conversationId in current.byConversation) &&
-          !(conversationId in current.toolRowsByConversation)
+          !(conversationId in current.toolRowsByConversation) &&
+          !current.recent.includes(conversationId)
         )
           return;
         set((state) => {
           const { [conversationId]: _forgotten, ...byConversation } = state.byConversation;
           const { [conversationId]: _rows, ...toolRowsByConversation } =
             state.toolRowsByConversation;
-          return { byConversation, toolRowsByConversation };
+          return {
+            byConversation,
+            toolRowsByConversation,
+            recent: state.recent.filter((id) => id !== conversationId),
+          };
         });
       },
     }),
@@ -146,6 +219,7 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
       partialize: (state) => ({
         byConversation: state.byConversation,
         toolRowsByConversation: state.toolRowsByConversation,
+        recent: state.recent,
       }),
     }
   )

@@ -765,4 +765,49 @@ describe('review #811 regressions', () => {
     }
     store.close();
   });
+
+  it('WMem 记忆损伤护栏：即使词保留率 >= 95%，静默删掉反引号硬锚点或适用条件也必须触发保护', () => {
+    const baseDoc = {
+      id: 'proj:enso/decisions/release.md',
+      spaceId: 'proj:enso',
+      relPath: 'decisions/release.md',
+      category: 'decisions' as const,
+      title: '发布校验约定',
+      abstract: '发布构建与签名约束',
+      keywords: ['release', 'codesign', 'notarytool'],
+      body: '每次发版前先运行完整构建、静态类型检查、代码规范检查与打包脚本，安装依赖时固定使用 `--frozen-lockfile` 保持锁文件一致，同时参考 [[release/notarization.md]]，仅在本地调试阶段可跳过签名步骤。',
+      source: 'user_stated' as const,
+      contentHash: 'h1',
+      createdAt: '2026-11-01T00:00:00Z',
+      updatedAt: '2026-11-01T00:00:00Z',
+      usageCount: 3,
+      lastUsedAt: '2026-11-10T00:00:00Z',
+    };
+
+    const droppedFlag = detectHighAuthorityConflictGuard({
+      existing: baseDoc,
+      proposedBody:
+        '每次发版前先运行完整构建、静态类型检查、代码规范检查与打包脚本，安装依赖时保持锁文件一致，同时参考 [[release/notarization.md]]，仅在本地调试阶段可跳过签名步骤。',
+      reason: '精简文案',
+      signalContext: '普通构建讨论',
+      sessionIds: ['s-anchor'],
+      nowIso: '2026-12-03T00:00:00Z',
+    });
+    expect(droppedFlag.guarded).toBe(true);
+    expect(droppedFlag.body).toContain('`--frozen-lockfile`');
+    expect(droppedFlag.body).toContain('## Pending Conflict');
+
+    const droppedCondition = detectHighAuthorityConflictGuard({
+      existing: baseDoc,
+      proposedBody:
+        '每次发版前先运行完整构建、静态类型检查、代码规范检查与打包脚本，安装依赖时固定使用 `--frozen-lockfile` 保持锁文件一致，同时参考 [[release/notarization.md]]，在本地调试阶段可跳过签名步骤。',
+      reason: '整理笔记',
+      signalContext: '普通构建讨论',
+      sessionIds: ['s-cond'],
+      nowIso: '2026-12-03T00:00:00Z',
+    });
+    expect(droppedCondition.guarded).toBe(true);
+    expect(droppedCondition.guardReason).toContain('contextual_condition');
+    expect(droppedCondition.body).toContain('仅在本地调试阶段');
+  });
 });

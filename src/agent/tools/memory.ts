@@ -29,7 +29,7 @@ interface Pending {
   cancel(error: Error): void;
 }
 
-// Memory v2 零冷启动、纯本地文件与 FTS5（<5ms），10s 超时仅作 IPC 兜底；秘书慢操作按 op 传更长的上限
+// Memory v2 零冷启动、纯本地文件与内存 BM25F 索引，10s 超时仅作 IPC 兜底；秘书慢操作按 op 传更长的上限
 const MEMORY_TOOL_TIMEOUT_MS = 10_000;
 const CANCELLED_MEMORY = 256;
 
@@ -230,6 +230,8 @@ const normalizeSearchParams = (raw: unknown, secretary: boolean): Record<string,
   };
 };
 
+const MEMORY_WRITE_SOURCES = ['observed', 'user_stated'] as const;
+
 const normalizeWriteParams = (raw: unknown, secretary: boolean): Record<string, unknown> => {
   const o = asRecord(raw);
   const action = o.action === 'delete' ? 'delete' : 'upsert';
@@ -241,6 +243,7 @@ const normalizeWriteParams = (raw: unknown, secretary: boolean): Record<string, 
   const projectId = secretary ? trimStr(o.projectId) : undefined;
   const keywords = asStringArray(o.keywords);
   const aliases = asStringArray(o.aliases);
+  const source = inEnum(trimStr(o.source)?.toLowerCase(), MEMORY_WRITE_SOURCES);
   return {
     action,
     ...(path ? { path } : {}),
@@ -251,6 +254,7 @@ const normalizeWriteParams = (raw: unknown, secretary: boolean): Record<string, 
     ...(projectId ? { projectId } : {}),
     ...(keywords ? { keywords } : {}),
     ...(aliases ? { aliases } : {}),
+    ...(source ? { source } : {}),
   };
 };
 
@@ -258,9 +262,43 @@ const normalizeSessionSearchParams = (raw: unknown): Record<string, unknown> => 
   const o = asRecord(raw);
   const query = trimStr(o.query) ?? trimStr(o.q);
   const limit = asClampedInt(o.limit, 1, 15);
+  const after = trimStr(o.after);
+  const before = trimStr(o.before);
+  const sessionId = trimStr(o.sessionId) ?? trimStr(o.session_id);
   return {
     ...(query ? { query } : {}),
     ...(limit !== undefined ? { limit } : {}),
+    ...(after ? { after } : {}),
+    ...(before ? { before } : {}),
+    ...(sessionId ? { sessionId } : {}),
+  };
+};
+
+const normalizeSessionListParams = (raw: unknown): Record<string, unknown> => {
+  const o = asRecord(raw);
+  const limit = asClampedInt(o.limit, 1, 50);
+  const after = trimStr(o.after);
+  const before = trimStr(o.before);
+  return {
+    ...(limit !== undefined ? { limit } : {}),
+    ...(after ? { after } : {}),
+    ...(before ? { before } : {}),
+  };
+};
+
+const normalizeSessionReadParams = (raw: unknown): Record<string, unknown> => {
+  const o = asRecord(raw);
+  const sessionId = trimStr(o.sessionId) ?? trimStr(o.session_id);
+  const entryId = trimStr(o.entryId) ?? trimStr(o.entry_id);
+  const fromSeq = asClampedInt(o.fromSeq ?? o.from_seq, 0, 1_000_000);
+  const limit = asClampedInt(o.limit, 1, 20);
+  const window = asClampedInt(o.window, 0, 10);
+  return {
+    ...(sessionId ? { sessionId } : {}),
+    ...(entryId ? { entryId } : {}),
+    ...(fromSeq !== undefined ? { fromSeq } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+    ...(window !== undefined ? { window } : {}),
   };
 };
 
@@ -274,7 +312,7 @@ const secretaryProjectId = (purpose: string) => ({
 /**
  * Memory v2 极简 4 工具（遵循 Anthropic「只讲 What，不过度脚本化 How」原则）：
  * 1. memory_read — 按热前缀 INDEX.md 中的路径直读专题 Markdown
- * 2. memory_search — 毫秒级双语 FTS5 全文检索（无命中直接返空）
+ * 2. memory_search — 进程内 BM25F 检索（title/keywords/body 加权，无命中直接返空）
  * 3. memory_write — 同步原地写入/更新或 Tombstone 删除
  * 4. session_search — 按需回溯 L2 原始历史会话（.jsonl）证据
  */
@@ -420,6 +458,12 @@ export function createMemoryTools(
             items: { type: 'string' },
             description: 'Optional synonym, bilingual, or abbreviation aliases for search recall',
           },
+          source: {
+            type: 'string',
+            enum: [...MEMORY_WRITE_SOURCES],
+            description:
+              "Optional authority source: pass 'user_stated' ONLY when the user explicitly stated a preference/rule or asked to remember this; omit or pass 'observed' for agent-inferred findings (omitting preserves existing source on update and defaults to 'observed' on create)",
+          },
           spaceId: {
             type: 'string',
             enum: [...MEMORY_CAPTURE_SPACES],
@@ -441,8 +485,13 @@ export function createMemoryTools(
     define(
       'session_search',
       'Session search',
-      'Search raw past conversation transcripts (L2 evidence) when you need exact error outputs, ' +
-        'original wording, or details not captured in distilled memory files.',
+      'Search raw past conversation transcripts and session summaries (L2 evidence) when you need exact error outputs, ' +
+        'original wording, or details not captured in distilled memory files. ' +
+        'Scope: only transcripts belonging to this session’s own memory spaces (this project, or this bot/chat, ' +
+        'plus global); other projects are never searched.' +
+        (secretary
+          ? ''
+          : ' Use transcript_read with the returned sessionId/entryId to inspect surrounding turns.'),
       schema(
         {
           query: { type: 'string', description: 'Specific keywords, error snippet, or identifier' },
@@ -451,6 +500,18 @@ export function createMemoryTools(
             minimum: 1,
             maximum: 15,
             description: 'Max matching snippets (default 6)',
+          },
+          after: {
+            type: 'string',
+            description: 'Optional inclusive lower bound ISO date or timestamp (e.g. 2026-01-01)',
+          },
+          before: {
+            type: 'string',
+            description: 'Optional inclusive upper bound ISO date or timestamp (e.g. 2026-12-31)',
+          },
+          sessionId: {
+            type: 'string',
+            description: 'Optional sessionId to restrict search to a single past session',
           },
         },
         ['query']
@@ -461,5 +522,81 @@ export function createMemoryTools(
         if (!p.query) throw new Error('query is required');
       }
     ),
+    // 秘书白名单已有 session_list / session_read，不重复暴露 transcript_*
+    ...(secretary
+      ? []
+      : [
+          define(
+            'transcript_list',
+            'Transcript list',
+            'List recent past sessions in the current visible memory space with their timestamps and rollout summaries (L2 directory).',
+            schema(
+              {
+                limit: {
+                  type: 'integer',
+                  minimum: 1,
+                  maximum: 50,
+                  description: 'Max sessions to return (default 20)',
+                },
+                after: {
+                  type: 'string',
+                  description: 'Optional inclusive lower bound ISO date or timestamp',
+                },
+                before: {
+                  type: 'string',
+                  description: 'Optional inclusive upper bound ISO date or timestamp',
+                },
+              },
+              []
+            ),
+            'transcript_list',
+            normalizeSessionListParams,
+            () => {}
+          ),
+
+          define(
+            'transcript_read',
+            'Transcript read',
+            'Read a bounded window of verbatim user/assistant turns from a past session transcript (L2). ' +
+              'Pass entryId (from session_search) to inspect turns around a match, or fromSeq + limit to page through a session (or derivedFrom sessionId from memory_read).',
+            schema(
+              {
+                sessionId: {
+                  type: 'string',
+                  description:
+                    'Session ID from transcript_list, session_search, or memory_read derivedFrom',
+                },
+                entryId: {
+                  type: 'string',
+                  description: 'Optional entryId to center the read window around',
+                },
+                fromSeq: {
+                  type: 'integer',
+                  minimum: 0,
+                  description:
+                    'Optional 0-based turn index to start reading from (omit for latest turns)',
+                },
+                limit: {
+                  type: 'integer',
+                  minimum: 1,
+                  maximum: 20,
+                  description: 'Max turns when reading by fromSeq or tail (default 8)',
+                },
+                window: {
+                  type: 'integer',
+                  minimum: 0,
+                  maximum: 10,
+                  description: 'Turns before and after entryId to include (default 3)',
+                },
+              },
+              ['sessionId']
+            ),
+            'transcript_read',
+            normalizeSessionReadParams,
+            (p) => {
+              if (!p.sessionId) throw new Error('sessionId is required');
+            }
+          ),
+        ]),
   ];
 }

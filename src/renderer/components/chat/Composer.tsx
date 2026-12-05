@@ -67,6 +67,8 @@ import { createEditorPayload, mentionPopupLayout, resolvePopupKeyAction } from '
 import { filterComposerCommands } from './skillCompletion';
 import { pushSlash } from './slashChain';
 
+const NO_PLUGIN_PRESETS: readonly string[] = [];
+
 /** 缩略图只列无 id 的附件，下标对不上完整列表；按对象身份删，带 id 的元素截图不受影响 */
 export function removeComposerImage(
   images: AttachedImage[],
@@ -82,8 +84,8 @@ interface ComposerProps {
   running: boolean;
   busy: boolean;
   focusKey?: string;
-  /** 当前会话生效的插件预设。侧栏和远程会话不传，挂点收到 null */
-  pluginPresetId?: string | null;
+  /** 当前会话生效的插件预设，按叠加顺序。侧栏和远程会话不传，挂点收到 null */
+  pluginPresetIds?: readonly string[];
   /** 挂载/切会话时是否自动聚焦。移动端/远程桌面（PWA）默认 false，否则一进会话就弹出键盘挡住内容 */
   autoFocus?: boolean;
   /**
@@ -135,7 +137,7 @@ export function Composer({
   running,
   busy,
   focusKey,
-  pluginPresetId = null,
+  pluginPresetIds = NO_PLUGIN_PRESETS,
   autoFocus = !window.electronAPI?.remote,
   enterToSend = !isTouchRemote(),
   toolbar,
@@ -577,7 +579,7 @@ export function Composer({
     sessionId: isolated ? null : (focusKey ?? null),
     draft: editorPlain.replaceAll('\uFFFC', ''),
     busy: locked,
-    pluginPresetId,
+    pluginPresetIds,
   };
   // 仅快捷键触发，无绑定时不提示
   const steerAvailable =

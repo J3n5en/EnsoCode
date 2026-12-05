@@ -54,6 +54,19 @@ interface OpSpec {
 const SPECS: Record<SecretaryOp, OpSpec> = {
   project_list: { keys: [] },
   project_info: { keys: ['projectId'], aliases: { id: 'projectId' } },
+  project_open: {
+    keys: ['path'],
+    aliases: { directory: 'path', dir: 'path' },
+  },
+  project_create: {
+    keys: ['name', 'parentDir', 'gitInit'],
+    booleans: ['gitInit'],
+    aliases: { directory: 'parentDir', dir: 'parentDir' },
+  },
+  project_clone: {
+    keys: ['url', 'parentDir', 'name'],
+    aliases: { directory: 'parentDir', dir: 'parentDir', repo: 'url' },
+  },
   model_list: { keys: [] },
   preset_list: { keys: [] },
   board_snapshot: {
@@ -444,10 +457,11 @@ const SPECS: Record<SecretaryOp, OpSpec> = {
       'style',
       'notify',
       'dailyBriefAt',
+      'defaultProjectDir',
       'persona',
     ],
     numbers: ['maxRunningDispatches'],
-    nullable: ['addressAs', 'dailyBriefAt'],
+    nullable: ['addressAs', 'dailyBriefAt', 'defaultProjectDir'],
     aliases: { displayName: 'name', language: 'replyLanguage', about: 'persona' },
   },
   skill_propose: {
@@ -719,6 +733,75 @@ const SCHEMAS: Record<
     description:
       'Metadata for one project: name, kind, path, current branch, whether it has uncommitted changes, last activity. name is the user alias when one is set (also in alias, with directoryName for the folder). Never returns file contents.',
     parameters: object({ projectId: id('Project id from project_list') }, ['projectId']),
+  },
+  project_open: {
+    description:
+      'Open an existing directory as a project. Nothing is registered until the user confirms the card. If that directory is already an active local project you can see, returns { status: "exists", projectId } and does not open a card. path must be an absolute directory, or start with ~.',
+    parameters: object(
+      {
+        path: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 1024,
+          description: 'Existing directory. Absolute, or starting with ~.',
+        },
+      },
+      ['path']
+    ),
+  },
+  project_create: {
+    description:
+      'Create a new project directory and register it after the user confirms the card. Nothing is written before confirmation. name is a single folder name. parentDir defaults to your default project location; if neither is set the call fails with default-project-dir-missing and you must ask the user, save the answer with secretary_profile_propose({ defaultProjectDir }), then retry. Never guess a directory. gitInit defaults to true.',
+    parameters: object(
+      {
+        name: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 255,
+          description: 'Single folder name. No slashes, not . or .., and not starting with -.',
+        },
+        parentDir: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 1024,
+          description:
+            'Existing directory the project is created in. Absolute, or starting with ~. Omit to use the default project location.',
+        },
+        gitInit: {
+          type: 'boolean',
+          description: 'Run git init in the new directory. Default true.',
+        },
+      },
+      ['name']
+    ),
+  },
+  project_clone: {
+    description:
+      'Clone a git repository and register it after the user confirms the card. Nothing is written before confirmation. url must be https://, ssh://, or scp-style user@host:path, with no embedded credentials. http, git:, file:, local paths and owner/repo shorthand are refused. parentDir defaults to your default project location; if neither is set the call fails with default-project-dir-missing and you must ask the user, save the answer with secretary_profile_propose({ defaultProjectDir }), then retry. Never guess a directory. name defaults to the repository name.',
+    parameters: object(
+      {
+        url: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 1024,
+          description: 'https://, ssh://, or user@host:path. No credentials, no leading -.',
+        },
+        parentDir: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 1024,
+          description:
+            'Existing directory the clone is created in. Absolute, or starting with ~. Omit to use the default project location.',
+        },
+        name: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 255,
+          description: 'Folder name. Default is the URL leaf without .git.',
+        },
+      },
+      ['url']
+    ),
   },
   model_list: {
     description:
@@ -1891,6 +1974,11 @@ const SCHEMAS: Record<
       dailyBriefAt: {
         anyOf: [{ type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d$' }, { type: 'null' }],
         description: 'Daily brief clock (HH:MM), or null to disable',
+      },
+      defaultProjectDir: {
+        anyOf: [{ type: 'string', minLength: 1, maxLength: 1024 }, { type: 'null' }],
+        description:
+          'Where new projects are created when parentDir is omitted. An absolute path, or a path starting with ~. Null clears it. Ask the user before setting it; never guess.',
       },
       persona: { type: 'string', maxLength: 4000, description: 'Extra persona text' },
     }),

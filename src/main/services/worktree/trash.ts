@@ -8,6 +8,8 @@ import { execFile } from 'node:child_process';
 import { mkdir, readdir, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 
+import { stopProcessesUnder } from './procs';
+
 export const TRASH_DIR_NAME = '.trash';
 
 export type TrashGit = (cwd: string, args: readonly string[]) => Promise<{ code: number }>;
@@ -170,6 +172,11 @@ export class WorktreeTrash {
     const trashDir = trashDirOf(root);
     if (!isInside(target, root) || target === trashDir || isInside(target, trashDir))
       return { status: 'failed', reason: 'not-under-root' };
+    try {
+      await stopProcessesUnder(target);
+    } catch (error) {
+      this.warn(`stop processes under ${target} failed`, error);
+    }
     this.seq += 1;
     const trashPath = path.join(
       trashDir,

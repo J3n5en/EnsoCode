@@ -109,6 +109,7 @@ import {
   forkDepth,
   MAX_FORK_DEPTH,
   resolveRewindTarget,
+  rewindDraftText,
   rewindKeepCount,
   rewindWorkerPhase,
   shouldSendRewindCommand,
@@ -136,6 +137,7 @@ import {
   cachedPartializeSessions,
   hydratePersistedSessions,
   type SessionsPersistSlice,
+  sessionsWriteIntervalMs,
 } from './persistSnapshot';
 import {
   activeConversationIds,
@@ -274,6 +276,15 @@ function dropCoworkerTab(
     };
   }
   forgetUnknownSessionClocks(conversations);
+}
+
+/** 投影里已经没有这个会话才清折叠分桶。set 回调里可能提前 return，所以放在 set 之后。 */
+function forgetCollapsedIfGone(
+  conversations: Record<string, unknown>,
+  conversationId: string
+): void {
+  if (conversationId in conversations) return;
+  useTurnCollapseStore.getState().forgetConversation(conversationId);
 }
 
 /**
@@ -1713,16 +1724,15 @@ export const useSessionsStore = create<SessionsState>()(
                   ended: true,
                   historyOnly: true,
                 };
-                setTimeout(
-                  () =>
-                    set((current) => {
-                      if (!current.conversations[coworker.id]?.ended) return current;
-                      const next = { ...current.conversations };
-                      dropCoworkerTab(next, id, coworker.id);
-                      return { conversations: next };
-                    }),
-                  TASK_TAB_LINGER_MS
-                );
+                setTimeout(() => {
+                  set((current) => {
+                    if (!current.conversations[coworker.id]?.ended) return current;
+                    const next = { ...current.conversations };
+                    dropCoworkerTab(next, id, coworker.id);
+                    return { conversations: next };
+                  });
+                  forgetCollapsedIfGone(get().conversations, coworker.id);
+                }, TASK_TAB_LINGER_MS);
                 return { conversations };
               }
               dropCoworkerTab(conversations, id, coworker.id);
@@ -1780,6 +1790,9 @@ export const useSessionsStore = create<SessionsState>()(
             }
             return { conversations };
           });
+          if (event.coworker.status === 'dismissed') {
+            forgetCollapsedIfGone(get().conversations, event.coworker.id);
+          }
           return;
         }
 
@@ -1928,7 +1941,7 @@ export const useSessionsStore = create<SessionsState>()(
               ...(event.filesRestored !== undefined ? { restoringFiles: undefined } : {}),
               ...(hasDraft && !edited
                 ? {
-                    draftText: event.editorText,
+                    draftText: event.editorText && rewindDraftText(event.editorText),
                     draftImages: event.editorImages?.length ? event.editorImages : undefined,
                     draftAppend: undefined,
                   }
@@ -3563,6 +3576,7 @@ export const useSessionsStore = create<SessionsState>()(
             delete conversations[id];
             return { conversations };
           });
+          forgetCollapsedIfGone(get().conversations, id);
         },
 
         async send(text, target, images, conversationId) {
@@ -4436,6 +4450,7 @@ export const useSessionsStore = create<SessionsState>()(
             forgetUnknownSessionClocks(conversations);
             return { conversations };
           });
+          forgetCollapsedIfGone(get().conversations, coworkerId);
         },
 
         removeQueuedMessage(conversationId, messageId) {
@@ -4834,6 +4849,8 @@ export const useSessionsStore = create<SessionsState>()(
           return (value as StorageValue<SessionsPersistSlice> | undefined) ?? null;
         },
         ackSeq: conversationsAppliedSeq,
+        // 运行中每回合都在变的活跃时刻 / 计时 / 用量不再触发 2MB+ 整表写回，实质变化 1 秒内写出
+        minIntervalMs: sessionsWriteIntervalMs,
       }),
       // 只存元数据：messages 由 worker snapshot 补回（刷新场景）；app 重启后拿不回则标结束
       partialize: (state) => cachedPartializeSessions(state),

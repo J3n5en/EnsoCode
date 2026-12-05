@@ -14,15 +14,18 @@ import { mean, mrrAtK, ndcgAtK, recallAtK, round4 } from './metrics';
 import type {
   CategoryMetrics,
   ConflictExposureCase,
+  DateFilterSummary,
   GoldCorpusDoc,
   GoldDataset,
   LifecycleConsistencyCase,
   LocalDatasetExtension,
   QualityCaseFailure,
   QualityEvalResult,
+  QualitySuiteName,
   RetrievalCategory,
   ScaleQualityResult,
   StaleLifecycleCase,
+  Text2DateFixture,
   WriteDedupCase,
 } from './types';
 
@@ -40,7 +43,63 @@ const ALL_RETRIEVAL_CATEGORIES: readonly RetrievalCategory[] = [
   'exact_symbol_path',
   'cross_lingual_variation',
   'hard_negative_refusal',
+  'relative_time',
+  'relative_time_control',
 ];
+
+interface DateBounds {
+  updatedAfter?: string;
+  updatedBefore?: string;
+}
+
+type DateBoundsFor = (query: string) => DateBounds;
+
+const NO_DATE_BOUNDS: DateBoundsFor = () => ({});
+
+const TEXT2DATE_FIXTURE = 'text2date-ranges.json';
+
+function shiftIsoDate(isoDate: string, days: number): string {
+  return new Date(Date.parse(`${isoDate}T00:00:00.000Z`) + days * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+}
+
+/** Maps a query to the envelope of its offline text2date ranges; queries without ranges get no filter. */
+function loadText2DateBounds(
+  evalDir: string,
+  suite: QualitySuiteName,
+  referenceNowIso: string,
+  padDays: number
+): DateBoundsFor {
+  const fixture = JSON.parse(
+    fs.readFileSync(path.join(evalDir, 'fixtures', TEXT2DATE_FIXTURE), 'utf8')
+  ) as Text2DateFixture;
+  const entry = fixture.suites[suite];
+  if (!entry) throw new Error(`${TEXT2DATE_FIXTURE} has no parses for suite "${suite}"`);
+  const refDate = referenceNowIso.slice(0, 10);
+  if (entry.anchorDate !== refDate) {
+    throw new Error(
+      `${TEXT2DATE_FIXTURE} suite "${suite}" was parsed with anchor ${entry.anchorDate}, dataset reference is ${refDate}`
+    );
+  }
+  return (query) => {
+    const parsed = entry.queries[query];
+    if (!parsed) {
+      throw new Error(
+        `${TEXT2DATE_FIXTURE} is missing query "${query}" (suite ${suite}); regenerate it per README or pass --no-local`
+      );
+    }
+    if (parsed.ranges.length === 0) return {};
+    const starts = parsed.ranges.map((r) => r.start);
+    const ends = parsed.ranges.map((r) => r.end);
+    const bounds: DateBounds = {};
+    if (!starts.includes(null)) bounds.updatedAfter = (starts as string[]).sort()[0];
+    if (!ends.includes(null)) {
+      bounds.updatedBefore = shiftIsoDate((ends as string[]).sort()[ends.length - 1], padDays);
+    }
+    return bounds;
+  };
+}
 
 function isNegativeCategory(cat: RetrievalCategory): boolean {
   return cat === 'negative_refusal' || cat === 'hard_negative_refusal';
@@ -153,10 +212,10 @@ function hasAnyTruthyKey(obj: Record<string, unknown>, keys: readonly string[]):
 
 export function loadDataset(
   evalDir: string,
-  suite: 'gold' | 'adversarial',
+  suite: QualitySuiteName,
   opts: { includeLocal?: boolean } = {}
 ): { dataset: GoldDataset; localFilesLoaded: string[] } {
-  const fixtureName = suite === 'adversarial' ? 'adversarial.json' : 'gold.json';
+  const fixtureName = `${suite}.json`;
   const fixturePath = path.join(evalDir, 'fixtures', fixtureName);
   const base = JSON.parse(fs.readFileSync(fixturePath, 'utf8')) as GoldDataset;
   const dataset: GoldDataset = {
@@ -1228,7 +1287,8 @@ function evalScaleQuality(
   dataset: GoldDataset,
   basePositiveRecall: number,
   baseRefusalAccuracy: number,
-  refNowMs: number
+  refNowMs: number,
+  dateBoundsFor: DateBoundsFor
 ): ScaleQualityResult {
   const cfg = dataset.scaleQuality!;
   const dir = makeTempDir('enso-eval-scale-quality-');
@@ -1279,6 +1339,7 @@ function evalScaleQuality(
         query: c.query,
         spaceIds: c.spaceIds,
         limit: c.limit ?? 8,
+        ...dateBoundsFor(c.query),
       });
       const retrievedIds = hits.map((h) => h.id);
 
@@ -1337,12 +1398,21 @@ function evalScaleQuality(
 
 export async function runQualityEval(
   evalDir: string,
-  opts: { includeLocal?: boolean; suite?: 'gold' | 'adversarial' } = {}
+  opts: {
+    includeLocal?: boolean;
+    suite?: QualitySuiteName;
+    /** Pass text2date's offline ranges as updatedAfter/updatedBefore; end widened by padDays */
+    text2date?: { padDays: number };
+  } = {}
 ): Promise<QualityEvalResult> {
   const suite = opts.suite ?? 'gold';
   const { dataset, localFilesLoaded } = loadDataset(evalDir, suite, opts);
   const refNowMs = Date.parse(dataset.referenceNowIso);
   const failures: QualityCaseFailure[] = [];
+  const dateBoundsFor = opts.text2date
+    ? loadText2DateBounds(evalDir, suite, dataset.referenceNowIso, opts.text2date.padDays)
+    : NO_DATE_BOUNDS;
+  let filteredCases = 0;
 
   // 1. Retrieval & Ranking Suite
   const retrievalDir = makeTempDir('enso-eval-retrieval-');
@@ -1370,10 +1440,13 @@ export async function runQualityEval(
     seedCorpus(store, dataset.corpus, refNowMs);
 
     for (const c of dataset.retrievalCases) {
+      const bounds = dateBoundsFor(c.query);
+      if (bounds.updatedAfter || bounds.updatedBefore) filteredCases += 1;
       const hits = store.search({
         query: c.query,
         spaceIds: c.spaceIds,
         limit: c.limit ?? 8,
+        ...bounds,
       });
       const retrievedIds = hits.map((h) => h.id);
 
@@ -1418,7 +1491,7 @@ export async function runQualityEval(
         failures.push({
           id: c.id,
           category: c.category,
-          detail: `Recall@5=${round4(r5)} expected=[${c.expectedIds.join(', ')}] got top5=[${retrievedIds.slice(0, 5).join(', ')}]`,
+          detail: `Recall@5=${round4(r5)} expected=[${c.expectedIds.join(', ')}] got top5=[${retrievedIds.slice(0, 5).join(', ')}]${bounds.updatedAfter || bounds.updatedBefore ? ` dateFilter=${bounds.updatedAfter ?? '*'}..${bounds.updatedBefore ?? '*'}` : ''}`,
         });
       }
     }
@@ -1473,7 +1546,15 @@ export async function runQualityEval(
 
   // 6. Optional Scale Quality Check (e.g., 1,500 docs)
   const scaleQuality = dataset.scaleQuality
-    ? evalScaleQuality(dataset, baseRecallAt5, refusalAccuracy, refNowMs)
+    ? evalScaleQuality(dataset, baseRecallAt5, refusalAccuracy, refNowMs, dateBoundsFor)
+    : undefined;
+  const dateFilter: DateFilterSummary | undefined = opts.text2date
+    ? {
+        source: 'text2date',
+        padDays: opts.text2date.padDays,
+        filteredCases,
+        totalCases: dataset.retrievalCases.length,
+      }
     : undefined;
 
   const totalCases =
@@ -1537,6 +1618,7 @@ export async function runQualityEval(
     conflictExposure,
     ...(lifecycle ? { lifecycle } : {}),
     ...(scaleQuality ? { scaleQuality } : {}),
+    ...(dateFilter ? { dateFilter } : {}),
     failures,
   };
 }

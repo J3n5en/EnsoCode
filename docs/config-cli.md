@@ -16,7 +16,7 @@ enso config help --json            # 机器可读 schema（别名 enso config sc
 ```
 
 选项：`--data-dir <dir>` 指定 userData（也可用环境变量 `ENSO_USER_DATA_DIR`）；`--dev` 连接开发版（`enso-code-dev`）。
-在仓库里可以直接运行 `node scripts/enso-cli.mjs ...`，全局安装后命令名是 `enso`。
+macOS 在应用菜单安装 `enso`（Install 'enso' Command in PATH），Windows 安装包把它放进 PATH。`config`、`trigger`、`plugin`、`help`、`-h`、`--help` 进入 CLI，并用应用自带运行时（`ELECTRON_RUN_AS_NODE=1`）；其它参数打开文件夹。名为 `config` 等的文件夹要写成 `enso ./config`。Linux 没有这条 shim，用内置 enso-config skill 给出的命令，或 `ELECTRON_RUN_AS_NODE=1 <应用二进制> <path>/resources/cli/enso-cli.mjs ...`。在仓库里仍然可以 `node scripts/enso-cli.mjs ...`。
 
 返回值都是 JSON。成功为 `{ "ok": true, ... }`，失败为 `{ "ok": false, "error": "..." }`，退出码非 0。
 
@@ -87,7 +87,7 @@ enso config get providers.<id>            # apiKey、Authorization 等显示为 
 
 `memoryReconcileEnabled` 只控制写入新记忆后是否自动复核，写入后立即生效；设置页的「立即复核」不受它限制。它是普通布尔开关，不是密钥、路径或执行入口，也不在启动时一次性读取，所以 `policy.ts` 不需要为它加规则。
 
-`memoryDispatchRecallEnabled`（缺省开）控制秘书派发会话时是否按任务内容检索本机记忆库并把相关经验注入首条 prompt。写入后立即生效（在派发时读取）；注入失败或超时静默降级，不阻塞派发。它只作用于本机记忆库，不参与配置同步；同样是普通布尔开关，`policy.ts` 不需要为它加规则。
+`memoryDispatchRecallEnabled`（缺省关）控制秘书派发会话时是否按任务内容检索本机记忆库并把相关经验注入首条 prompt。写入后立即生效（在派发时读取）；注入失败或超时静默降级，不阻塞派发。它只作用于本机记忆库，不参与配置同步；同样是普通布尔开关，`policy.ts` 不需要为它加规则。
 
 `memoryDeepDreamEnabled`（布尔，缺省 `false`）控制自动睡眠整理是否启用多轮工具调用与只读代码核对的深度 Agentic Dream 模式（开启后按独立的 24 小时 / 10 个待整理会话节律触发；手动触发不受此开关限制）。只接受布尔值，热生效，无需重启，不参与配置同步。
 
@@ -124,6 +124,8 @@ enso config get providers.<id>            # apiKey、Authorization 等显示为 
 `secretaryContextGenerationsEnabled`（布尔，缺省 `false`）是「实验功能 → 秘书」下的上下文分代开关：开启后秘书家会话在上下文超过阈值时自动执行静默 flush 并就地换代；关闭后停止触发新换代（退回单文件追加 + pi 原生压缩），已有旧代历史依然完整可读、可检索。热生效，无需重启，仅限本机，不参与配置同步。因字段名含 `secret` 子串，已在 `policy.ts` 的 `NOT_SECRET_FIELDS` 豁免。
 
 `toolBatchLabelEnabled`（布尔，缺省 `false`）控制每批工具调用完成后是否用总结模型生成一句话标签并显示在时间线折叠工具组头部（与会话标题总结共用 `titleSummaryModel` 回退链）。只接受布尔值，热生效（下一次工具批次完成时读取），无需重启，参与配置同步。
+
+`disabledBuiltinSkills`（字符串数组，缺省 `[]`）记录在「设置 → Skills」中停用的通用内置 skill id（如 `"builtin:enso-config"`）。只接受不重复的已知内置 skill id，热生效（斜杠菜单立即更新，新会话生效），无需重启，不参与配置同步。
 
 以下键由更新器在启动时读取，设置页修改时还会另外调用专用 IPC，只改设置不会生效：
 

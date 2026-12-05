@@ -55,6 +55,11 @@ export interface WriteMemoryV2Input {
   allowResurrect?: boolean;
   /** 写审计原因（可选） */
   now?: Date;
+  /**
+   * Dreaming 整理周期开始时捕获的空间代次（见 spaceGeneration）。
+   * 与当前代次不一致（期间空间被删）时写入被拒绝；普通写入不传。
+   */
+  expectedSpaceGeneration?: number;
 }
 
 export interface WriteMemoryV2ConflictInfo {
@@ -588,6 +593,12 @@ export class MemoryV2Store {
   readonly rootDir: string;
   readonly db: Database.Database;
   private closed = false;
+  /**
+   * 每空间单调递增代次：removeSpace 时 +1。Dreaming 在整理周期开始捕获代次、写回时带上，
+   * 捕获后空间被删（代次已变）的迟到写回被拒；直接写入不带代次不受限，
+   * 同 id 空间重建后新会话/新一轮 dreaming 用的是新代次，不会被误伤。
+   */
+  private readonly spaceGenerations = new Map<string, number>();
   private mutationVersion = 0;
   private lastDataVersion = 0;
 
@@ -1329,6 +1340,17 @@ export class MemoryV2Store {
     this.syncExternalDbChanges();
     const rawBody = input.body.trim();
     if (!rawBody) return { status: 'rejected', reason: 'Memory content cannot be empty.' };
+    // 在途 Dreaming 的迟到写回：捕获代次后空间被删则拒绝，不把刚删掉的目录重建出来。
+    // 只约束带 expectedSpaceGeneration 的 dreaming 写回；直接写入与重建空间的新会话不受影响。
+    if (
+      input.expectedSpaceGeneration !== undefined &&
+      input.expectedSpaceGeneration !== this.spaceGeneration(input.spaceId)
+    ) {
+      return {
+        status: 'rejected',
+        reason: 'Memory space was deleted since consolidation started.',
+      };
+    }
 
     let absPath: string;
     let normRel: string;
@@ -1768,7 +1790,7 @@ export class MemoryV2Store {
 
   /**
    * 同步删除文档并写入 Tombstone：
-   * 1. 立即移除磁盘 .md 与 FTS5/docs/内存索引；
+   * 1. 立即移除磁盘 .md 与 docs 表/内存索引；
    * 2. 写入 tombstones 表阻断后台异步任务复活；
    * 3. 1ms 重刷新 INDEX.md。
    */
@@ -1840,6 +1862,93 @@ export class MemoryV2Store {
     const split = splitDocId(id);
     if (!split) return { deleted: false, beforeMarkdown: null };
     return this.deleteDoc(split.spaceId, split.relPath, reason);
+  }
+
+  /** 空间当前代次：removeSpace 每执行一次 +1；Dreaming 用它识别「捕获后空间已被删」 */
+  spaceGeneration(spaceId: string): number {
+    return this.spaceGenerations.get(spaceId) ?? 0;
+  }
+
+  /**
+   * 彻底删除一个记忆空间（Bot / 聊天 / 项目被删时调用）：
+   * 1. 清 index.db 里属于它的行：docs、墓碑、会话游标、可撤回 Diff、L2 会话 FTS 索引；
+   * 2. 清本实例里属于它的内存索引与缓存（BM25F 倒排、空间目录、热快照、写入与目录缓存）；
+   * 3. 删掉 `<root>/<group>/<id>` 目录（Markdown 权威源 + INDEX.md），空了的分组目录一并收掉；
+   * 4. 空间代次 +1：捕获旧代次的在途 Dreaming 写回被拒绝，不会重建目录；
+   *    同 id 空间重建后的直接写入与新一轮 dreaming 用的是新代次，不受影响。
+   * global 与其他空间的行、内存索引、目录一概不动。spaceId 非法时抛错而不是猜一个目录。
+   */
+  removeSpace(spaceId: string): { removed: boolean; docs: number; sessionFiles: string[] } {
+    if (spaceId === 'global') {
+      throw new Error('refusing to remove the global memory space');
+    }
+    const spaceDir = this.resolveSpaceDir(spaceId);
+    this.syncExternalDbChanges();
+
+    const docIds = (
+      this.db.prepare('SELECT id FROM docs WHERE space_id = ?').all(spaceId) as { id: string }[]
+    ).map((row) => row.id);
+    // 该空间登记过的会话文件；删完要由调用方驱逐 L2 搜索缓存（同 forgetSession 的约定）
+    const sessionFiles = [
+      ...new Set([
+        ...(
+          this.db
+            .prepare('SELECT session_file AS file FROM session_cursors WHERE space_id = ?')
+            .all(spaceId) as { file: string }[]
+        ).map((row) => row.file),
+        ...(
+          this.db
+            .prepare('SELECT file_path AS file FROM session_fts_files WHERE space_id = ?')
+            .all(spaceId) as { file: string }[]
+        ).map((row) => row.file),
+      ]),
+    ].filter((file) => typeof file === 'string' && file.length > 0);
+
+    this.db
+      .transaction(() => {
+        this.db.prepare('DELETE FROM docs WHERE space_id = ?').run(spaceId);
+        this.db.prepare('DELETE FROM tombstones WHERE space_id = ?').run(spaceId);
+        this.db.prepare('DELETE FROM session_cursors WHERE space_id = ?').run(spaceId);
+        this.db.prepare('DELETE FROM memory_diffs WHERE space_id = ?').run(spaceId);
+        this.db.prepare('DELETE FROM session_fts_files WHERE space_id = ?').run(spaceId);
+        // space_id 在 session_turns_fts 里是 UNINDEXED 列，按普通 WHERE 删除（同 forgetSession）
+        this.db.prepare('DELETE FROM session_turns_fts WHERE space_id = ?').run(spaceId);
+      })
+      .immediate();
+
+    // 内存索引与缓存：删除后不能靠它们把已删空间还回来
+    if (this.indexLoaded) {
+      for (const id of docIds) this.removeIndexedDoc(id);
+    }
+    this.spaceIndexes.delete(spaceId);
+    this.spaceCatalog.delete(spaceId);
+    this.lastRenderedIndex.delete(spaceId);
+    this.knownIndexFiles.delete(spaceId);
+    for (const id of docIds) this.pendingAppearances.delete(id);
+    const dirPrefix = `${spaceDir}${path.sep}`;
+    for (const file of [...this.writtenDocCache.keys()]) {
+      if (file === spaceDir || file.startsWith(dirPrefix)) this.writtenDocCache.delete(file);
+    }
+    for (const dir of [...this.knownDirs]) {
+      if (dir === spaceDir || dir.startsWith(dirPrefix)) this.knownDirs.delete(dir);
+    }
+    this.linkGraph = null;
+    // mutationVersion++ / snapshotCache / spaceFileCache 统一走这里
+    this.invalidateCaches(spaceId, false);
+
+    const existedOnDisk = fs.existsSync(spaceDir);
+    if (existedOnDisk) {
+      fs.rmSync(spaceDir, { recursive: true, force: true });
+      // 分组目录空了也收掉（v2/projects|bots|chats），根目录永远保留；下次写入会 mkdirSync 重建
+      const groupDir = path.dirname(spaceDir);
+      try {
+        if (groupDir !== this.rootDir && fs.readdirSync(groupDir).length === 0) {
+          fs.rmdirSync(groupDir);
+        }
+      } catch {}
+    }
+    this.spaceGenerations.set(spaceId, this.spaceGeneration(spaceId) + 1);
+    return { removed: existedOnDisk || docIds.length > 0, docs: docIds.length, sessionFiles };
   }
 
   /**
@@ -3043,6 +3152,28 @@ export class MemoryV2Store {
   tombstoneCount(): number {
     const row = this.stmts.countTombstones.get() as { c: number };
     return row.c;
+  }
+
+  /** 删会话时同步移除 session_cursors 与 L2 FTS5 索引（保留 L1 Markdown 笔记），返回原 session_file 供驱逐搜索缓存 */
+  forgetSession(sessionId: string): { deleted: boolean; sessionFile: string | null } {
+    const trimmed = sessionId.trim();
+    if (!trimmed) return { deleted: false, sessionFile: null };
+    const row = this.db
+      .prepare('SELECT session_file FROM session_cursors WHERE session_id = ?')
+      .get(trimmed) as { session_file: string } | undefined;
+    const ftsRow = this.db
+      .prepare('SELECT file_path FROM session_fts_files WHERE session_id = ?')
+      .get(trimmed) as { file_path: string } | undefined;
+    const tx = this.db.transaction(() => {
+      if (row) this.db.prepare('DELETE FROM session_cursors WHERE session_id = ?').run(trimmed);
+      this.db.prepare('DELETE FROM session_turns_fts WHERE session_id = ?').run(trimmed);
+      this.db.prepare('DELETE FROM session_fts_files WHERE session_id = ?').run(trimmed);
+    });
+    tx();
+    return {
+      deleted: Boolean(row || ftsRow),
+      sessionFile: row?.session_file ?? ftsRow?.file_path ?? null,
+    };
   }
 }
 

@@ -168,6 +168,9 @@ export function registerBtwHandlers(): void {
       conversationId: parsed.sessionId,
       ...(file ? { sessionFile: file } : {}),
     });
+    void import('../services/memoryHost')
+      .then((m) => m.forgetMemorySession(parsed.sessionId))
+      .catch(() => {});
     return { ok: true };
   });
 }

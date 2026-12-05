@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { parseTaskLogUri, type TaskLogAccess } from '@shared/taskLog';
 import { grepTaskLogLines, readTaskLogLines } from '@shared/taskLogFile';
+import { excerpt } from './shell/receipts';
 import { toolResultIsError, toolResultText } from './systemReminder';
 
 export const ARTIFACT_URI_SCHEME = 'enso-artifact://';
@@ -16,6 +17,16 @@ const ARTIFACT_GREP_LINE_CHARS = 500;
 const TOOL_INLINE_BYTES: Record<string, number> = {
   read: Number.POSITIVE_INFINITY,
   web_fetch: 64 * 1024,
+};
+/**
+ * 超限时保留头尾摘录、而不是整段换成回执的工具（流式长输出只放 bash）。
+ * 整段外置会让「输出啰嗦」的收益归零，模型于是把过滤搬到命令行里（`| tail -12`、`> log 2>&1`），
+ * 而这些管道与重定向恰好会掐死 UI 滚动和任务日志的增量流；留一段可读的头尾，它就没有在源头截流的动机。
+ * pi 已经做过「只留尾部」的截断时不再切头（见 truncatedByPi）。
+ * 数值是摘录的 UTF-16 字符上限（excerpt 的切片单位）。
+ */
+const TOOL_EXCERPT_CHARS: Record<string, number> = {
+  bash: 8_192,
 };
 
 export function parseArtifactUri(value: string): string | undefined {
@@ -157,6 +168,25 @@ function buildReceipt(
     .join('\n');
 }
 
+function excerptText(reference: string, shown: { text: string; omittedBytes: number }): string {
+  return [
+    // 纯尾摘录时 head 为空，excerpt 会以换行开头，去掉这个空行
+    shown.text.replace(/^\n+/, ''),
+    '',
+    `[Tool output kept as artifact ${reference}: ${shown.omittedBytes} bytes omitted from the middle.`,
+    `Search it with grep(path="${reference}", pattern), then read ranges with read(path="${reference}", offset, limit).`,
+    'The artifact URI works only with read/grep; do not pass it to bash or guess a filesystem path.]',
+  ].join('\n');
+}
+
+/** pi 的 bash 在超过 2000 行 / 50KB 时只留尾部，此时正文开头已是原输出的中段 */
+function truncatedByPi(details: unknown): boolean {
+  if (!details || typeof details !== 'object') return false;
+  const truncation = (details as { truncation?: unknown }).truncation;
+  if (!truncation || typeof truncation !== 'object') return false;
+  return (truncation as { truncated?: unknown }).truncated === true;
+}
+
 export class ToolOutputBudget {
   readonly rootDir: string;
   readonly maxInlineBytes: number;
@@ -246,6 +276,19 @@ export function withToolOutputBudget(
       const originalBytes = Buffer.byteLength(text);
       if (!text || originalBytes <= Math.max(inlineBytes, budget.maxInlineBytes)) return result;
       const media = result.content.filter((part) => part.type !== 'text');
+      const excerptChars = TOOL_EXCERPT_CHARS[definition.name];
+      const shown =
+        excerptChars === undefined
+          ? undefined
+          : excerpt(
+              text.trimEnd(),
+              excerptChars,
+              // 截过头就别再切「头」：那一段是原输出的中段，当开头展示等于骗模型；
+              // 把预算全给尾巴，真正的开头在 pi 提示里给的临时日志路径，按需 read 即可。
+              truncatedByPi(result.details) ? { head: '' } : {}
+            );
+      // 摘录装得下就不落盘：正文本身已经能一次读完
+      if (shown && shown.omittedBytes === 0) return result;
       try {
         const reference = budget.write(toolCallId, text);
         return {
@@ -253,12 +296,15 @@ export function withToolOutputBudget(
           content: [
             {
               type: 'text',
-              text: buildReceipt(definition.name, params, reference, toolResultIsError(result)),
+              text: shown
+                ? excerptText(reference, shown)
+                : buildReceipt(definition.name, params, reference, toolResultIsError(result)),
             },
             ...media,
           ],
           details: mergeDetails(result.details, {
             externalized: true,
+            excerpted: shown !== undefined,
             fallback: false,
             original_bytes: originalBytes,
             reference,

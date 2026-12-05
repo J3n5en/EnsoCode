@@ -125,6 +125,8 @@ export type ProposalAction =
       ok: boolean;
       error?: string;
       conversationId?: string;
+      /** 项目提案确认成功后把登记到的 id 写回卡片 */
+      projectId?: string;
       /** 一次动很多条的动作（清理）把结果摘要带回去，秘书才知道到底删了什么 */
       report?: string;
     };
@@ -163,6 +165,9 @@ export function transitionProposal(
         ...(action.report ? { report: action.report } : {}),
       };
       if (succeeded.kind !== 'dispatch' || !action.conversationId) {
+        if (succeeded.kind === 'project' && action.projectId) {
+          return { proposal: { ...succeeded, projectId: action.projectId }, changed: true };
+        }
         return { proposal: succeeded, changed: true };
       }
       return { proposal: { ...succeeded, conversationId: action.conversationId }, changed: true };
@@ -201,6 +206,10 @@ export function proposalSignature(proposal: SecretaryProposal): string {
       return `skill:${stableKey(proposal.draft)}`;
     case 'tool':
       return `tool:${stableKey(proposal.draft)}`;
+    case 'project': {
+      const url = proposal.draft.action === 'clone' ? `:${proposal.draft.url}` : '';
+      return `project:${proposal.draft.action}:${proposal.draft.path}${url}`;
+    }
   }
 }
 
