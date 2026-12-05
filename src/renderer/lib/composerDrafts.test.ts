@@ -190,9 +190,9 @@ describe('composerDrafts 输入框草稿持久化', () => {
     expect(storage.data.size).toBe(0);
   });
 
-  it('纯图片草稿与 persist=false 草稿也受内存 LRU 上限约束', () => {
+  it('图片、persist=false 和超长草稿留在内存，可从存储恢复的仍可被淘汰后再读回', () => {
     const storage = memoryStorage();
-    const drafts = reload(storage, { limit: 2 });
+    const drafts = reload(storage, { limit: 3, maxChars: 80 });
     const imgDraft = (data: string) => ({
       segments: [],
       images: [{ data, mimeType: 'image/png' }],
@@ -200,12 +200,25 @@ describe('composerDrafts 输入框草稿持久化', () => {
     });
     drafts.set('img-1', imgDraft('AAA'));
     drafts.set('btw-2', text('b'), false);
-    // 读取 img-1 提升为最近使用，写入第 3 条应淘汰 btw-2
+    drafts.set('cap', {
+      segments: [{ type: 'text', text: '图' }],
+      images: [{ data: 'BBB', mimeType: 'image/png' }],
+      slashes: [],
+    });
+    drafts.set('long', text('长'.repeat(30)));
+    drafts.set('saved', text('短'));
+    drafts.set('saved-2', text('也短'));
+
     expect(drafts.get('img-1')?.images[0]?.data).toBe('AAA');
-    drafts.set('img-3', imgDraft('CCC'));
-    expect(drafts.get('btw-2')).toBeUndefined();
-    expect(drafts.get('img-1')?.images[0]?.data).toBe('AAA');
-    expect(drafts.get('img-3')?.images[0]?.data).toBe('CCC');
+    expect(drafts.get('btw-2')?.segments).toEqual([{ type: 'text', text: 'b' }]);
+    expect(drafts.get('cap')?.images[0]?.data).toBe('BBB');
+    expect(drafts.get('long')?.segments[0]).toEqual({ type: 'text', text: '长'.repeat(30) });
+    storage.removeItem('enso-composer-draft:saved');
+    expect(drafts.get('saved')).toBeUndefined();
+    expect(reload(storage).get('saved-2')?.segments).toEqual([{ type: 'text', text: '也短' }]);
+    expect(storage.data.has('enso-composer-draft:img-1')).toBe(false);
+    expect(storage.data.has('enso-composer-draft:btw-2')).toBe(false);
+    expect(storage.data.has('enso-composer-draft:long')).toBe(false);
   });
 
   it('另一个窗口已发出并清掉的草稿，本窗口原样回写不会把它写回来；真改了才写', () => {

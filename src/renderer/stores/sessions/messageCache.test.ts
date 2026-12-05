@@ -1,3 +1,4 @@
+import { shouldAbortStalledGeneration, stallHeartbeatAt } from '@shared/stallTimeout';
 import { describe, expect, it } from 'vitest';
 import {
   btwHotSessionIds,
@@ -411,6 +412,51 @@ describe('tool-output 与运行态辅助表冷回收', () => {
     expect(next.cold.toolDeadlineAt).toEqual({});
     expect(next.cold.toolEnded).toEqual({});
     expect(next.cold.dispatchMainEvents).toEqual({});
+  });
+
+  it('运行中的冷会话清正文时保留工具运行态，stallHeartbeatAt 仍看得到截止时间', () => {
+    const runningCold = {
+      messages: [{ timestamp: 1 }],
+      customEntries: [] as unknown[],
+      status: 'running' as const,
+      lastOutputAt: 1_000,
+      toolOutputs: { t2: 'large stdout' },
+      toolTodos: { t2: [{ content: 'x', status: 'pending' }] },
+      toolStartedAt: { t2: 100 },
+      toolDeadlineAt: { t2: 601_000 },
+      toolEnded: { t2: 'ok' as const },
+      dispatchMainEvents: { d1: { dispatchId: 'd1' } },
+    };
+    const next = evictColdMessages(
+      {
+        active: {
+          messages: [{ timestamp: 10 }],
+          customEntries: [],
+          toolOutputs: { t1: 'keep' },
+        },
+        runningCold,
+      },
+      'active',
+      { runningCold: 1_000 },
+      1_000 + MESSAGE_CACHE_TTL_MS + 1
+    );
+    expect(next.runningCold.messages).toEqual([]);
+    expect(next.runningCold.toolOutputs).toEqual({ t2: 'large stdout' });
+    expect(next.runningCold.toolTodos).toEqual({ t2: [{ content: 'x', status: 'pending' }] });
+    expect(next.runningCold.toolStartedAt).toEqual({ t2: 100 });
+    expect(next.runningCold.toolDeadlineAt).toEqual({ t2: 601_000 });
+    expect(next.runningCold.toolEnded).toEqual({ t2: 'ok' });
+    expect(next.runningCold.dispatchMainEvents).toEqual({});
+    const heartbeat = stallHeartbeatAt(next.runningCold, {});
+    expect(heartbeat).toBe(601_000);
+    expect(
+      shouldAbortStalledGeneration({
+        status: next.runningCold.status,
+        lastOutputAt: heartbeat,
+        now: 200_000,
+        timeoutMs: 120_000,
+      })
+    ).toBe(false);
   });
 });
 

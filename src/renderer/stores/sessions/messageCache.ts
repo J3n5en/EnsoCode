@@ -209,6 +209,7 @@ type EvictableConversation = {
   customEntries: unknown[];
   priorGenerations?: { pages: readonly unknown[] };
   lastActiveAt?: number;
+  status?: string;
   toolOutputs?: Record<string, unknown>;
   toolTodos?: Record<string, unknown>;
   toolStartedAt?: Record<string, unknown>;
@@ -296,16 +297,18 @@ function evictColdMessageBodies<T extends EvictableConversation>(
     const hasToolDeadlineAt = hasOwnEntries(conversation.toolDeadlineAt);
     const hasToolEnded = hasOwnEntries(conversation.toolEnded);
     const hasDispatchMainEvents = hasOwnEntries(conversation.dispatchMainEvents);
+    const keepToolRuntime = conversation.status === 'running';
     if (
       conversation.messages.length === 0 &&
       conversation.customEntries.length === 0 &&
       !conversation.priorGenerations &&
-      !hasToolOutputs &&
-      !hasToolTodos &&
-      !hasToolStartedAt &&
-      !hasToolDeadlineAt &&
-      !hasToolEnded &&
-      !hasDispatchMainEvents
+      !hasDispatchMainEvents &&
+      (keepToolRuntime ||
+        (!hasToolOutputs &&
+          !hasToolTodos &&
+          !hasToolStartedAt &&
+          !hasToolDeadlineAt &&
+          !hasToolEnded))
     )
       continue;
     next[id] = {
@@ -317,11 +320,15 @@ function evictColdMessageBodies<T extends EvictableConversation>(
       historyBaseIndex: undefined,
       historyLoading: undefined,
       historyLoadAttempted: undefined,
-      ...(hasToolOutputs ? { toolOutputs: {} } : {}),
-      ...(hasToolTodos ? { toolTodos: {} } : {}),
-      ...(hasToolStartedAt ? { toolStartedAt: {} } : {}),
-      ...(hasToolDeadlineAt ? { toolDeadlineAt: {} } : {}),
-      ...(hasToolEnded ? { toolEnded: {} } : {}),
+      ...(keepToolRuntime
+        ? {}
+        : {
+            ...(hasToolOutputs ? { toolOutputs: {} } : {}),
+            ...(hasToolTodos ? { toolTodos: {} } : {}),
+            ...(hasToolStartedAt ? { toolStartedAt: {} } : {}),
+            ...(hasToolDeadlineAt ? { toolDeadlineAt: {} } : {}),
+            ...(hasToolEnded ? { toolEnded: {} } : {}),
+          }),
       ...(hasDispatchMainEvents ? { dispatchMainEvents: {} } : {}),
     };
     changed = true;

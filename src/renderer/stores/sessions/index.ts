@@ -2010,6 +2010,7 @@ export const useSessionsStore = create<SessionsState>()(
           // 正文不落地，但可见输出仍要续心跳，否则 watchdog 会把后台仍在跑的会话当卡死。
           // 没有旧正文可比对，重复快照也算；代价只是最多每 5s 一次写入。
           // 新消息的时间戳推进 lastActiveAt，流式续写同一条消息不重复写
+          // tool-output 同样不落正文，但截止时间与有输出的心跳要记，否则长工具被当成卡死。
           const now = Date.now();
           const heartbeat =
             event.type === 'message-upsert' &&
@@ -2019,11 +2020,32 @@ export const useSessionsStore = create<SessionsState>()(
           const activeAt = event.type === 'message-upsert' ? event.message.timestamp : undefined;
           const advance =
             activeAt !== undefined && activeAt > (currentConversation.lastActiveAt ?? 0);
-          if (heartbeat || advance) {
+          const toolDeadline =
+            event.type === 'tool-output' &&
+            currentConversation.status === 'running' &&
+            typeof event.deadlineAt === 'number' &&
+            currentConversation.toolDeadlineAt?.[event.toolCallId] !== event.deadlineAt
+              ? event.deadlineAt
+              : undefined;
+          const toolCallId = event.type === 'tool-output' ? event.toolCallId : undefined;
+          const toolHeartbeat =
+            event.type === 'tool-output' &&
+            currentConversation.status === 'running' &&
+            (Boolean(event.ended) || event.output.trim() !== '') &&
+            now - (currentConversation.lastOutputAt ?? 0) >= COLD_HEARTBEAT_INTERVAL_MS;
+          if (heartbeat || advance || toolHeartbeat || toolDeadline !== undefined) {
             set((state) =>
               patch(state, id, {
-                ...(heartbeat ? { lastOutputAt: now } : {}),
+                ...(heartbeat || toolHeartbeat ? { lastOutputAt: now } : {}),
                 ...(advance ? { lastActiveAt: activeAt } : {}),
+                ...(toolDeadline !== undefined && toolCallId !== undefined
+                  ? {
+                      toolDeadlineAt: {
+                        ...(state.conversations[id]?.toolDeadlineAt ?? {}),
+                        [toolCallId]: toolDeadline,
+                      },
+                    }
+                  : {}),
               })
             );
           }

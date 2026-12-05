@@ -1,3 +1,4 @@
+import { shouldAbortStalledGeneration, stallHeartbeatAt } from '@shared/stallTimeout';
 import type {
   ParentHistoryTailResult,
   RendererAgentEvent,
@@ -860,6 +861,83 @@ describe('parent history tail hydrate', () => {
     vi.setSystemTime(62_000);
     upsert(3, { role: 'assistant', content: [{ type: 'text', text: 'working more' }] });
     expect(bgRun().lastOutputAt).toBe(60_000);
+  });
+
+  it('冷会话丢掉 tool-output 正文仍推进 stallHeartbeatAt 读的心跳', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const template = sessionsModule.useSessionsStore.getState().conversations.parent;
+    sessionsModule.useSessionsStore.setState({
+      conversations: {
+        stay: {
+          ...template,
+          id: 'stay',
+          started: false,
+          sessionFile: undefined,
+          activeTabId: undefined,
+          parentId: undefined,
+          messages: [],
+        },
+        bgRun: {
+          ...template,
+          id: 'bgRun',
+          started: true,
+          sessionFile: '/tmp/bgRun.jsonl',
+          status: 'running',
+          generation: 'g1',
+          lastSeq: 0,
+          lastOutputAt: 1_000,
+          toolOutputs: {},
+          toolDeadlineAt: {},
+          historyBaseIndex: undefined,
+          activeTabId: undefined,
+          parentId: undefined,
+          messages: [],
+        },
+      },
+      order: ['stay', 'bgRun'],
+      activeId: 'stay',
+    });
+    const emit = (
+      seq: number,
+      extra: { output: string; startedAt?: number; deadlineAt?: number }
+    ) =>
+      onAgentEvent?.({
+        type: 'tool-output',
+        identity: { sessionId: 'bgRun', generation: 'g1' },
+        seq,
+        toolCallId: 't1',
+        ...extra,
+      });
+    const bgRun = () => sessionsModule.useSessionsStore.getState().conversations.bgRun;
+    const abortAt = (now: number) =>
+      shouldAbortStalledGeneration({
+        status: 'running',
+        lastOutputAt: stallHeartbeatAt(bgRun(), {}),
+        now,
+        timeoutMs: 2 * 60_000,
+      });
+
+    vi.setSystemTime(60_000);
+    emit(1, { output: '', startedAt: 60_000, deadlineAt: 660_000 });
+    expect(bgRun().toolOutputs.t1).toBeUndefined();
+    expect(bgRun().messages).toEqual([]);
+    expect(stallHeartbeatAt(bgRun(), {})).toBe(660_000);
+    expect(abortAt(60_000 + 5 * 60_000)).toBe(false);
+
+    vi.setSystemTime(700_000);
+    const bulky = 'still going\n'.repeat(200);
+    emit(2, { output: bulky });
+    expect(bgRun().toolOutputs.t1).toBeUndefined();
+    expect(bgRun().messages).toEqual([]);
+    expect(bgRun().lastOutputAt).toBe(700_000);
+    expect(stallHeartbeatAt(bgRun(), {})).toBe(700_000);
+    expect(abortAt(700_000 + 60_000)).toBe(false);
+
+    vi.setSystemTime(702_000);
+    emit(3, { output: `${bulky}more` });
+    expect(bgRun().lastOutputAt).toBe(700_000);
+    expect(bgRun().toolOutputs.t1).toBeUndefined();
   });
 
   it('冷会话新消息推进 lastActiveAt，侧栏时间不停在冷却那一刻', () => {

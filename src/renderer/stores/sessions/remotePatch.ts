@@ -5,7 +5,7 @@ import {
   parseConversationsPatch,
   type SequencedConversationsPatch,
 } from '@shared/conversationsPatch';
-import { RUNTIME_CONVERSATION_KEYS } from './persistSnapshot';
+import { hydratePersistedConversation, RUNTIME_CONVERSATION_KEYS } from './persistSnapshot';
 
 const RUNTIME_KEYS: ReadonlySet<string> = new Set(RUNTIME_CONVERSATION_KEYS);
 
@@ -26,7 +26,11 @@ export function applyConversationsPatchToState<C extends object>(
     if (!current) {
       // 本地已删/从未有过的会话只收到字段级差量时，拼不出完整会话，丢弃
       if (typeof row.set.id !== 'string') continue;
-      conversations[id] = { ...row.set, messages: [] } as C;
+      // 补丁来自落盘形状：空运行态集合被省略。不补齐的话 customEntries.length / toolOutputs 会抛。
+      conversations[id] = hydratePersistedConversation({
+        ...row.set,
+        messages: [],
+      }) as C;
       continue;
     }
     const merged: Record<string, unknown> = Object.fromEntries(Object.entries(current));
