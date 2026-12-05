@@ -2059,6 +2059,8 @@ const electronAPI = {
       ipcRenderer.invoke(IPC_CHANNELS.WINDOW_SET_TITLE_BAR_APPEARANCE, appearance),
     setTrafficLightsVisible: (visible: boolean): Promise<void> =>
       ipcRenderer.invoke(IPC_CHANNELS.WINDOW_SET_TRAFFIC_LIGHTS_VISIBLE, visible),
+    setWorkbenchTransparent: (transparent: boolean): Promise<void> =>
+      ipcRenderer.invoke(IPC_CHANNELS.WINDOW_SET_WORKBENCH_TRANSPARENT, transparent),
     refreshDragRegions: (): Promise<void> =>
       ipcRenderer.invoke(IPC_CHANNELS.WINDOW_REFRESH_DRAG_REGIONS),
     openDevTools: (): Promise<OpenDevToolsResult> =>

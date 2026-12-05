@@ -3,6 +3,7 @@ import type { SerializedDockview } from 'dockview-react';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { isMobileViewport, useIsMobile } from '@/hooks/useViewport';
+import { syncBrowserHoleTransparency } from '@/lib/browserHoleMask';
 import type { ScreenRect } from '@/lib/guestViewOcclusion';
 import { useSessionsStore } from '@/stores/sessions';
 import { useSettingsStore } from '@/stores/settings';
@@ -330,7 +331,9 @@ export const useSidePanelStore = create<SidePanelState>()(
       setBrowserHole: (key, rect) => {
         const { [key]: prev, ...rest } = get().browserHoles;
         if (!rect && !prev) return;
-        set({ browserHoles: rect ? { ...rest, [key]: rect } : rest });
+        const next = rect ? { ...rest, [key]: rect } : rest;
+        set({ browserHoles: next });
+        syncBrowserHoleTransparency(Object.keys(next).length > 0);
       },
 
       setGlobalTabs: (globalTabs) => set({ globalTabs }),

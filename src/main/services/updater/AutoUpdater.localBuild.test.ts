@@ -17,6 +17,7 @@ vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }));
 vi.mock('electron', () => ({
   app: { getPath: () => m.userData, on: vi.fn() },
   autoUpdater: { on: vi.fn() },
+  BaseWindow: { getAllWindows: () => [{}], getFocusedWindow: () => null },
   BrowserWindow: { getAllWindows: () => [{}] },
 }));
 vi.mock('electron-updater', () => ({

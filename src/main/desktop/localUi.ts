@@ -1,15 +1,36 @@
-import { app, BrowserWindow, powerMonitor, session, type WebContents, webContents } from 'electron';
+import {
+  app,
+  BaseWindow,
+  type BrowserWindow,
+  powerMonitor,
+  session,
+  type WebContents,
+  webContents,
+} from 'electron';
 import { isServerMode } from '../services/appServerMode';
 import { partitionName } from '../services/browserPartition';
 import { isMainRenderer } from '../services/renderers';
 import { type ChromiumRendererInfo, installLocalUi, type LocalUi } from '../services/uiHost';
-import { getWindowWebContents, getWorkbenchView } from '../windows/createAppWindow';
+import {
+  getWindowWebContents,
+  getWorkbenchView,
+  onAppWindowCreated,
+} from '../windows/createAppWindow';
 import { focusMainWindow, getMainWindow } from '../windows/MainWindow';
 
 const windowClosed = new Set<(webContentsId: number) => void>();
+const trackedWindows = new WeakSet<BaseWindow>();
 
-function contentsOf(win: Electron.BrowserWindow): WebContents {
-  return getWindowWebContents(win);
+function ownWebContents(win: BaseWindow): WebContents | undefined {
+  return 'webContents' in win ? (win as BrowserWindow).webContents : undefined;
+}
+
+function contentsOf(win: BaseWindow): WebContents | null {
+  try {
+    return getWindowWebContents(win);
+  } catch {
+    return null;
+  }
 }
 
 function alive(contents: WebContents | null | undefined): contents is WebContents {
@@ -41,21 +62,25 @@ const desktopUi: LocalUi = {
     return alive(contents) ? contents : null;
   },
   allContents() {
-    return BrowserWindow.getAllWindows()
+    return BaseWindow.getAllWindows()
       .filter((win) => !win.isDestroyed())
       .map(contentsOf)
       .filter(alive);
   },
   windowContentIds() {
-    return BrowserWindow.getAllWindows()
-      .filter((win) => !win.isDestroyed() && !win.webContents.isDestroyed())
-      .map((win) => win.webContents.id);
+    const ids: number[] = [];
+    for (const win of BaseWindow.getAllWindows()) {
+      if (win.isDestroyed()) continue;
+      const contents = contentsOf(win);
+      if (alive(contents)) ids.push(contents.id);
+    }
+    return ids;
   },
   onWindowClosed(listener) {
     windowClosed.add(listener);
   },
   anyFocused() {
-    return BrowserWindow.getAllWindows().some((win) => !win.isDestroyed() && win.isFocused());
+    return BaseWindow.getAllWindows().some((win) => !win.isDestroyed() && win.isFocused());
   },
   inputIdleMs() {
     return powerMonitor.getSystemIdleTime() * 1000;
@@ -67,19 +92,29 @@ const desktopUi: LocalUi = {
   trayMode: isServerMode,
 };
 
+function trackWindowClosed(window: BaseWindow): void {
+  if (trackedWindows.has(window)) return;
+  trackedWindows.add(window);
+  // closed 时窗口已销毁，win.webContents 会抛错，创建时先记下已有 webContents 的 id
+  const own = ownWebContents(window);
+  const ownId = own && !own.isDestroyed() ? own.id : undefined;
+  const workbench = getWorkbenchView(window)?.webContents;
+  const workbenchId = workbench && !workbench.isDestroyed() ? workbench.id : undefined;
+  window.once('closed', () => {
+    const ids = new Set<number>();
+    if (ownId !== undefined) ids.add(ownId);
+    if (workbenchId !== undefined) ids.add(workbenchId);
+    // 非 BaseWindow 路径若创建事件早于 view 挂载，closed 时再补取一次
+    const ui = getWorkbenchView(window)?.webContents;
+    if (ui && !ui.isDestroyed()) ids.add(ui.id);
+    for (const id of ids) for (const listener of windowClosed) listener(id);
+  });
+}
+
 export function installDesktopLocalUi(): void {
   installLocalUi(desktopUi);
+  onAppWindowCreated(trackWindowClosed);
   app.on('browser-window-created', (_event, window) => {
-    // closed 时窗口已销毁，win.webContents 会抛错，外壳 id 只能在这里取
-    const webContentsId = window.webContents.id;
-    window.once('closed', () => {
-      const ids = new Set([webContentsId]);
-      // 主窗口 UI 在 pinned WebContentsView 里，询问等归属记的是它的 id。创建事件触发时 view
-      // 还没挂上，要到 closed 再取：此时 view 的 webContents 尚未销毁（随后才销毁）；若已先销毁，
-      // 运行时取到的是 undefined
-      const ui = getWorkbenchView(window)?.webContents;
-      if (ui && !ui.isDestroyed()) ids.add(ui.id);
-      for (const id of ids) for (const listener of windowClosed) listener(id);
-    });
+    trackWindowClosed(window);
   });
 }

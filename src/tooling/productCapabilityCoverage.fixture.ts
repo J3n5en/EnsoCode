@@ -664,6 +664,9 @@ export const IPC_PRODUCT_COVERAGE = {
   WINDOW_MAXIMIZED_CHANGED: excluded('Renderer window-state event transport.'),
   WINDOW_FULLSCREEN_CHANGED: excluded('Renderer fullscreen-state event transport.'),
   WINDOW_SET_TRAFFIC_LIGHTS_VISIBLE: excluded('macOS title-bar implementation detail.'),
+  WINDOW_SET_WORKBENCH_TRANSPARENT: excluded(
+    'Desktop workbench transparency toggle for embedded browser holes; not a user product action.'
+  ),
   WINDOW_REFRESH_DRAG_REGIONS: excluded(
     'macOS window-shape refresh after a layout change; not a user product action.'
   ),

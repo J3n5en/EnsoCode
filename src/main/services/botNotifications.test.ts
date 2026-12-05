@@ -11,6 +11,7 @@ const env = vi.hoisted(() => ({
 }));
 vi.mock('electron', () => ({
   app: { isPackaged: true },
+  BaseWindow: { getAllWindows: () => [] },
   BrowserWindow: { getAllWindows: () => [] },
   Notification: class {
     static isSupported() {

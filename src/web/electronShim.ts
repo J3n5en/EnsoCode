@@ -393,6 +393,7 @@ const local: Record<string, (...args: unknown[]) => unknown> = {
   [IPC_CHANNELS.WINDOW_IS_FULLSCREEN]: () => false,
   [IPC_CHANNELS.WINDOW_SET_TITLE_BAR_APPEARANCE]: () => undefined,
   [IPC_CHANNELS.WINDOW_SET_TRAFFIC_LIGHTS_VISIBLE]: () => undefined,
+  [IPC_CHANNELS.WINDOW_SET_WORKBENCH_TRANSPARENT]: () => undefined,
   [IPC_CHANNELS.WINDOW_POPUP_MENU]: () => null,
   // 远程界面没有托盘、应用菜单和 enso://，不会有主进程转来的「打开设置」
   [IPC_CHANNELS.SETTINGS_DEEP_LINK_CONSUME]: () => null,

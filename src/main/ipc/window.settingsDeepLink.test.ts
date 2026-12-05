@@ -5,6 +5,10 @@ const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   request: null as unknown,
   openSettingsInMainWindow: vi.fn(),
+  windowFromWebContents: vi.fn(),
+  setWindowSurfaceColor: vi.fn(),
+  setWorkbenchTransparent: vi.fn(),
+  getWindowWebContents: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
@@ -21,8 +25,11 @@ vi.mock('../windows/mainSettings', () => ({
   takeSettingsOpenRequest: () => mocks.request,
 }));
 vi.mock('../windows/createAppWindow', () => ({
-  getWindowWebContents: vi.fn(),
+  getWindowWebContents: mocks.getWindowWebContents,
   sendToWindow: vi.fn(),
+  setWindowSurfaceColor: mocks.setWindowSurfaceColor,
+  setWorkbenchTransparent: mocks.setWorkbenchTransparent,
+  windowFromWebContents: mocks.windowFromWebContents,
   TRAFFIC_LIGHT_POSITION: { x: 0, y: 0 },
 }));
 vi.mock('../windows/MainWindow', () => ({ focusMainWindow: vi.fn() }));
@@ -61,5 +68,25 @@ describe('设置只在主窗口里打开', () => {
     expect([...mocks.handlers.keys()].filter((channel) => /open-settings/.test(channel))).toEqual(
       []
     );
+  });
+
+  it('WINDOW_SET_WORKBENCH_TRANSPARENT 只允许窗口主渲染器切换布尔值', () => {
+    const win = { isDestroyed: () => false };
+    const sender = { id: 42 };
+    mocks.windowFromWebContents.mockReturnValue(win);
+    mocks.getWindowWebContents.mockReturnValue({ id: 42 });
+    mocks.setWorkbenchTransparent.mockClear();
+
+    const handler = mocks.handlers.get(IPC_CHANNELS.WINDOW_SET_WORKBENCH_TRANSPARENT);
+    handler?.({ sender }, 'yes');
+    expect(mocks.setWorkbenchTransparent).not.toHaveBeenCalled();
+
+    handler?.({ sender }, true);
+    expect(mocks.setWorkbenchTransparent).toHaveBeenCalledWith(win, true);
+
+    // 非窗口主渲染器不能切换
+    mocks.setWorkbenchTransparent.mockClear();
+    handler?.({ sender: { id: 99 } }, false);
+    expect(mocks.setWorkbenchTransparent).not.toHaveBeenCalled();
   });
 });

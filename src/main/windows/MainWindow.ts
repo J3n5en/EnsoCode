@@ -1,12 +1,17 @@
-import { app, type BrowserWindow } from 'electron';
+import { app, type BaseWindow, type BrowserWindow } from 'electron';
 import { attachAppCloseConfirm } from '../services/appCloseConfirm';
 import { switchNode } from '../services/nodeRemote';
 import { isRemoteMainSender } from '../services/remoteRenderer/senders';
 import { createAppWindow, getWindowWebContents, sendToWindow } from './createAppWindow';
 import { presentWindow } from './verifyLaunch';
 
-let mainWindow: BrowserWindow | null = null;
+let mainWindow: BaseWindow | null = null;
 
+/**
+ * 运行时主窗口是 BaseWindow（无空壳外层 renderer）。返回类型暂保留 BrowserWindow
+ * 以兼容尚未迁移类型的外围调用方（index.ts / browserHost.ts / appServerMode.ts / nodeRemote），
+ * 这些调用方均不访问 win.webContents。
+ */
 export function createMainWindow(): BrowserWindow {
   mainWindow = createAppWindow({
     entry: 'index',
@@ -28,7 +33,7 @@ export function createMainWindow(): BrowserWindow {
       switchNode('local');
       sendToWindow(mainWindow, channel, ...args);
     },
-    () => getWindowWebContents(mainWindow as BrowserWindow),
+    () => getWindowWebContents(mainWindow as BaseWindow),
     {
       interceptBeforeQuit: app.isPackaged,
       onTray: () => import('../services/appServerMode').then((mod) => mod.enterServerMode()),
@@ -41,7 +46,7 @@ export function createMainWindow(): BrowserWindow {
   });
   refreshRemoteLeadership();
 
-  return mainWindow;
+  return mainWindow as BrowserWindow;
 }
 
 function refreshRemoteLeadership(): void {
@@ -51,7 +56,7 @@ function refreshRemoteLeadership(): void {
 }
 
 export function getMainWindow(): BrowserWindow | null {
-  return mainWindow;
+  return mainWindow as BrowserWindow | null;
 }
 
 export function isMainWindowAlive(): boolean {
@@ -71,5 +76,5 @@ export function focusMainWindow(): BrowserWindow {
   const window = mainWindow && !mainWindow.isDestroyed() ? mainWindow : createMainWindow();
   presentWindow(window);
   switchNode('local');
-  return window;
+  return window as BrowserWindow;
 }

@@ -1,17 +1,21 @@
 import { WINDOW_TITLE_BAR_HEIGHT } from '@shared/windowControls';
-import type { BrowserWindowConstructorOptions } from 'electron';
+import type { BaseWindowConstructorOptions } from 'electron';
+
+export function defaultWindowSurfaceColor(dark: boolean): string {
+  return dark ? '#202020' : '#ffffff';
+}
 
 /**
- * Windows 顶层窗口保持不透明，保留系统缩放和贴靠；工作区视图自身仍可透明。
- * macOS 和 Linux 保留原有标题栏与透明窗口约定。
+ * 所有平台顶层窗口保持不透明，避免 macOS/Linux 全屏透明合成造成的额外 GPU 开销；
+ * 内嵌浏览器需要挖孔时再动态将工作区 WebContentsView 切为透明。
  */
 export function windowChromeOptions(
   platform: string,
-  pinnedWorkbench: boolean,
+  _pinnedWorkbench: boolean,
   dark: boolean
-): BrowserWindowConstructorOptions {
+): BaseWindowConstructorOptions {
+  const color = defaultWindowSurfaceColor(dark);
   if (platform === 'win32') {
-    const color = dark ? '#202020' : '#ffffff';
     return {
       frame: false,
       titleBarStyle: 'hidden',
@@ -28,6 +32,7 @@ export function windowChromeOptions(
   return {
     frame: platform === 'darwin',
     titleBarStyle: platform === 'darwin' ? 'hiddenInset' : 'hidden',
-    ...(pinnedWorkbench ? { transparent: true, backgroundColor: '#00000000' } : {}),
+    transparent: false,
+    backgroundColor: color,
   };
 }

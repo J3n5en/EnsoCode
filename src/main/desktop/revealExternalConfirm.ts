@@ -1,5 +1,6 @@
 import { type Locale, translate } from '@shared/i18n';
-import { BrowserWindow, dialog, webContents } from 'electron';
+import { dialog, webContents } from 'electron';
+import { windowFromWebContents } from '../windows/createAppWindow';
 
 const REVEAL_LABEL =
   process.platform === 'darwin'
@@ -15,7 +16,7 @@ export async function confirmRevealExternal(
   locale: Locale
 ): Promise<boolean> {
   const contents = webContents.fromId(senderId);
-  const win = contents ? BrowserWindow.fromWebContents(contents) : null;
+  const win = contents ? windowFromWebContents(contents) : null;
   const options: Electron.MessageBoxOptions = {
     type: 'warning',
     message: translate(

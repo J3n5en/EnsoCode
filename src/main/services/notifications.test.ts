@@ -48,6 +48,7 @@ vi.mock('electron', () => {
   }
   return {
     Notification,
+    BaseWindow: { getAllWindows: () => windows },
     BrowserWindow: { getAllWindows: () => windows },
     app: {
       getPath: () => '/tmp/enso-code-test',

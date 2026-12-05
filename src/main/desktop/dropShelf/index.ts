@@ -13,7 +13,7 @@ import {
 } from '@shared/dropShelf';
 import { translate } from '@shared/i18n';
 import { IPC_CHANNELS } from '@shared/types/ipc';
-import { app, BrowserWindow, screen, systemPreferences } from 'electron';
+import { app, BaseWindow, BrowserWindow, screen, systemPreferences } from 'electron';
 import { readLocale } from '../../ipc/settings';
 import { isServerMode, leaveServerMode } from '../../services/appServerMode';
 import { localMainContents } from '../../services/renderers';
@@ -27,6 +27,8 @@ const POLL_MS = 90;
 const RELEASE_GRACE_MS = 400;
 const DONE_HOLD_MS = 1400;
 const LEAVE_MS = 170;
+/** 隐藏后空闲多久销毁浮窗（释放独立 renderer 进程） */
+const IDLE_DESTROY_MS = 20_000;
 
 let enabled = false;
 let generation = 0;
@@ -35,8 +37,27 @@ let watch: DragWatchState | null = null;
 let shelf: BrowserWindow | null = null;
 let shelfLocale: string | null = null;
 let hideTimer: ReturnType<typeof setTimeout> | undefined;
+let destroyTimer: ReturnType<typeof setTimeout> | undefined;
 let presentToken = 0;
 let pending: DropShelfDelivery[] = [];
+
+function clearDestroyTimer(): void {
+  if (!destroyTimer) return;
+  clearTimeout(destroyTimer);
+  destroyTimer = undefined;
+}
+
+function scheduleIdleDestroy(win: BrowserWindow): void {
+  clearDestroyTimer();
+  destroyTimer = setTimeout(() => {
+    destroyTimer = undefined;
+    if (shelf === win && !win.isDestroyed() && !win.isVisible()) {
+      shelf = null;
+      win.destroy();
+    }
+  }, IDLE_DESTROY_MS);
+  destroyTimer.unref?.();
+}
 
 /** 设置开关变化或启动时调用；非 macOS 恒为空操作 */
 export function syncDropShelf(next: boolean): void {
@@ -50,7 +71,6 @@ export function syncDropShelf(next: boolean): void {
   void loadDragProbe().then((probe) => {
     if (!probe || epoch !== generation) return;
     watch = { count: probe.changeCount(), dragging: false };
-    ensureShelf();
     timer = setInterval(() => tick(probe), POLL_MS);
   });
 }
@@ -58,6 +78,7 @@ export function syncDropShelf(next: boolean): void {
 function stop(): void {
   clearInterval(timer);
   clearTimeout(hideTimer);
+  clearDestroyTimer();
   timer = undefined;
   watch = null;
   if (shelf && !shelf.isDestroyed()) shelf.destroy();
@@ -69,7 +90,7 @@ function tick(probe: DragProbe): void {
   const { state, event } = stepDragWatch(watch, {
     count: probe.changeCount(),
     mouseDown: probe.mouseDown(),
-    appActive: BrowserWindow.getFocusedWindow() !== null,
+    appActive: BaseWindow.getFocusedWindow() !== null,
     hasFiles: () => probe.hasFiles(),
   });
   watch = state;
@@ -134,7 +155,10 @@ function ensureShelf(): BrowserWindow {
   win.webContents.on('will-navigate', (event) => event.preventDefault());
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.on('closed', () => {
-    if (shelf === win) shelf = null;
+    if (shelf === win) {
+      clearDestroyTimer();
+      shelf = null;
+    }
   });
   void win.loadURL(url);
   shelf = win;
@@ -165,6 +189,7 @@ async function directoryFlags(paths: string[] | null): Promise<boolean[] | null>
 
 async function present(probe: DragProbe): Promise<void> {
   clearTimeout(hideTimer);
+  clearDestroyTimer();
   const token = ++presentToken;
   let dragged: string[] | null = null;
   try {
@@ -189,7 +214,10 @@ function scheduleDismiss(delay: number): void {
     if (!win || win.isDestroyed() || !win.isVisible()) return;
     sendState(win, { phase: 'out' });
     hideTimer = setTimeout(() => {
-      if (!win.isDestroyed()) win.hide();
+      if (!win.isDestroyed()) {
+        win.hide();
+        scheduleIdleDestroy(win);
+      }
     }, LEAVE_MS);
   }, delay);
 }

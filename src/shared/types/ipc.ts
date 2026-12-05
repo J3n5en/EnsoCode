@@ -163,6 +163,8 @@ export const IPC_CHANNELS = {
   WINDOW_MAXIMIZED_CHANGED: 'window:maximized-changed',
   WINDOW_FULLSCREEN_CHANGED: 'window:fullscreen-changed',
   WINDOW_SET_TRAFFIC_LIGHTS_VISIBLE: 'window:set-traffic-lights-visible',
+  /** renderer → main：内嵌浏览器挖孔激活时按需将工作区 WebContentsView 切为透明，关闭后恢复不透明 */
+  WINDOW_SET_WORKBENCH_TRANSPARENT: 'window:set-workbench-transparent',
   /** renderer → main：macOS 布局变化后重算窗口形状与拖拽命中区 */
   WINDOW_REFRESH_DRAG_REGIONS: 'window:refresh-drag-regions',
   /** renderer → main：给本机主窗口打开独立 DevTools（window: 前缀，远程一律不可调） */

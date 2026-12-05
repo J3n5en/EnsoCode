@@ -4,7 +4,7 @@ import { buildNotificationCopy, type NotificationLocale } from '@shared/notifica
 import { shouldSilenceTurn } from '@shared/secretary/silence';
 import type { RendererAgentEvent } from '@shared/types/agent';
 import { IPC_CHANNELS } from '@shared/types/ipc';
-import { app, BrowserWindow, Notification } from 'electron';
+import { app, BaseWindow, Notification } from 'electron';
 import { showSystemNotification } from '../desktop/systemNotification';
 import { readSettings } from '../ipc/settings';
 import { getWindowWebContents, sendToWindow } from '../windows/createAppWindow';
@@ -67,8 +67,7 @@ import { readNotifyMainAgentOnly } from './notifyPolicy';
 
 export { readNotifyMainAgentOnly };
 
-const mainWindowFocused = (): boolean =>
-  BrowserWindow.getAllWindows().some((win) => win.isFocused());
+const mainWindowFocused = (): boolean => BaseWindow.getAllWindows().some((win) => win.isFocused());
 
 /** renderer 上报的「当前正在查看的会话」（tab 生效时为 tab 的 session id） */
 let viewedSessionId: string | null = null;
