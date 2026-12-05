@@ -28,7 +28,7 @@ function recentHotSessionIds(
   for (const [id, at] of Object.entries(lastViewedAt)) {
     if (id === viewedId || extraHotIds?.has(id)) continue;
     if (knownIds && !knownIds.has(id)) continue;
-    if (now - at < ttl) candidates.push([id, at]);
+    if (at <= now && now - at < ttl) candidates.push([id, at]);
   }
   if (candidates.length > budget) {
     candidates.sort((a, b) => b[1] - a[1]);
@@ -46,12 +46,15 @@ export function isMessageCacheHot(
   now: number,
   ttl = MESSAGE_CACHE_TTL_MS,
   extraHotIds?: ReadonlySet<string>,
-  maxHot = MAX_HOT_CONVERSATIONS
+  maxHot = MAX_HOT_CONVERSATIONS,
+  knownIds?: ReadonlySet<string>
 ): boolean {
   if (sessionId === viewedId || extraHotIds?.has(sessionId)) return true;
   const at = lastViewedAt[sessionId];
   if (at === undefined || now - at >= ttl) return false;
-  return recentHotSessionIds(viewedId, lastViewedAt, now, ttl, extraHotIds, maxHot).has(sessionId);
+  return recentHotSessionIds(viewedId, lastViewedAt, now, ttl, extraHotIds, maxHot, knownIds).has(
+    sessionId
+  );
 }
 
 /** 旁路会话挂在主会话侧栏，不算冷缓存 */

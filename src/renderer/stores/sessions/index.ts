@@ -1411,7 +1411,9 @@ export const useSessionsStore = create<SessionsState>()(
 
             const viewed = viewedFromState(state);
             const now = Date.now();
-            for (const id of Object.keys(conversations)) {
+            const knownIds = new Set(Object.keys(conversations));
+            const extraHot = hotSessionIds(conversations);
+            for (const id of knownIds) {
               const conversation = conversations[id];
               const snapshot = alive.get(id);
               if (snapshot) {
@@ -1423,7 +1425,9 @@ export const useSessionsStore = create<SessionsState>()(
                   lastViewedAt,
                   now,
                   MESSAGE_CACHE_TTL_MS,
-                  hotSessionIds(conversations)
+                  extraHot,
+                  undefined,
+                  knownIds
                 );
                 const next = applyAgentEvent(conversation, id, event);
                 const title = conversation.title || firstUserText(next) || '';
@@ -1974,7 +1978,9 @@ export const useSessionsStore = create<SessionsState>()(
             lastViewedAt,
             Date.now(),
             MESSAGE_CACHE_TTL_MS,
-            hotSessionIds(current.conversations)
+            hotSessionIds(current.conversations),
+            undefined,
+            new Set(Object.keys(current.conversations))
           )
         ) {
           // 冷会话不落正文，但错过了运行态（如另一窗口新建的会话）仍要补：快照会领养 generation，只补一次
@@ -2117,7 +2123,9 @@ export const useSessionsStore = create<SessionsState>()(
               lastViewedAt,
               Date.now(),
               MESSAGE_CACHE_TTL_MS,
-              hotSessionIds(state.conversations)
+              hotSessionIds(state.conversations),
+              undefined,
+              new Set(Object.keys(state.conversations))
             ) &&
             (next.messages.length > 0 ||
               next.customEntries.length > 0 ||

@@ -421,6 +421,7 @@ describe('parent history tail hydrate', () => {
           id: 'phoneFed',
           parentId: undefined,
           activeTabId: undefined,
+          lastActiveAt: undefined,
           started: false,
           spawning: false,
           status: 'idle',
