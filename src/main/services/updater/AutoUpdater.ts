@@ -80,8 +80,8 @@ class AutoUpdaterService {
   private availableInfo: electronUpdater.UpdateInfo | undefined;
   private lastStatus: UpdateStatus | null = null;
   private offUserInput: (() => void) | null = null;
-  /** 已下载的旧包被远端更高版本替代：这一轮下载要说明是「重新下载」 */
-  private supersededFrom: string | undefined;
+  /** 已下载的旧包被远端更高版本替代：这一轮下载要说明是「重新下载」，以及在下哪个版本 */
+  private superseded: { from: string; to: string } | undefined;
   private revalidatePromise: Promise<boolean> | null = null;
 
   init(
@@ -120,7 +120,9 @@ class AutoUpdaterService {
           total: progress.total,
           transferred: progress.transferred,
         },
-        ...(this.supersededFrom ? { supersededFrom: this.supersededFrom } : {}),
+        ...(this.superseded
+          ? { info: { version: this.superseded.to }, supersededFrom: this.superseded.from }
+          : {}),
       });
     });
     autoUpdater.on('update-downloaded', (info) => {
@@ -130,7 +132,7 @@ class AutoUpdaterService {
       this.updateDownloaded = true;
       this.idleGate.reset();
       // 新包已经下好：这一轮不再算「重新下载」
-      this.supersededFrom = undefined;
+      this.superseded = undefined;
       // 上一个包被安装器拒绝时关掉了退出安装；新下载的包恢复按设置
       this.applyAutoDownload();
       // 不再发别的状态（见 sendStatus），但仍要复查：远端可能已经有更高的版本，
@@ -148,7 +150,7 @@ class AutoUpdaterService {
           ? this.fallBackToManualInstall()
           : undefined;
       // 重新下载新版本失败：这一轮不再是「重新下载」，状态交给下面的错误提示
-      this.supersededFrom = undefined;
+      this.superseded = undefined;
       // 下载完成之后检查已停，错误只会来自原生安装器（如 Squirrel 校验签名失败）：
       // 已下载的包装不上，撤掉待重启状态，否则错误被 downloaded 吞掉、「重启更新」点了没反应
       if (this.updateDownloaded && !installing) this.dropDownloadedUpdate();
@@ -297,7 +299,8 @@ class AutoUpdaterService {
 
   private async doRevalidateDownloadedUpdate(): Promise<boolean> {
     const downloaded = this.downloadedInfo?.version;
-    if (!this.updateDownloaded || !downloaded) return false;
+    // 已经在等安全点准备安装：这时一问远端，electron-updater 就会按 autoDownload 下起新版、清掉手里的安装包
+    if (!this.updateDownloaded || !downloaded || this.quittingForUpdate) return false;
     this.lastCheckTime = Date.now();
     let raced: { value: Awaited<ReturnType<typeof autoUpdater.checkForUpdates>> } | null;
     try {
@@ -319,7 +322,7 @@ class AutoUpdaterService {
     if (typeof latest !== 'string') return false;
     if (compareReleaseVersions(latest, downloaded) !== 1) return false;
     console.info(`[updater] 已下载 ${downloaded}，远端已到 ${latest}：丢弃旧包，改用最新版`);
-    this.discardDownloadedUpdate(latest);
+    this.discardDownloadedUpdate(downloaded, latest);
     return true;
   }
 
@@ -328,8 +331,7 @@ class AutoUpdaterService {
    * autoDownload 开着时 electron-updater 已经在这次检查里下起新版本了（缓存按 sha512 校验，旧文件会自动清掉），
    * 这里只把状态讲清楚；关着时改成「发现新版本」，等用户点下载。
    */
-  private discardDownloadedUpdate(latest: string): void {
-    const from = this.downloadedInfo?.version;
+  private discardDownloadedUpdate(from: string, latest: string): void {
     this.updateDownloaded = false;
     this.downloadedInfo = undefined;
     // 退出时的静默安装是同步的，没法在退出前再查一次：先关掉，最新版下好时 update-downloaded 里按设置恢复
@@ -337,16 +339,12 @@ class AutoUpdaterService {
     this.idleGate.reset();
     this.clearIdleTimer();
     if (!autoUpdater.autoDownload || this.manualInstallOnly) {
-      this.supersededFrom = undefined;
+      this.superseded = undefined;
       this.sendStatus({ status: 'available', info: { version: latest } });
       return;
     }
-    this.supersededFrom = from;
-    this.sendStatus({
-      status: 'downloading',
-      info: { version: latest },
-      ...(from ? { supersededFrom: from } : {}),
-    });
+    this.superseded = { from, to: latest };
+    this.sendStatus({ status: 'downloading', info: { version: latest }, supersededFrom: from });
   }
 
   private sendStatus(status: UpdateStatus): void {
@@ -550,12 +548,12 @@ class AutoUpdaterService {
     if (this.installingIdleRestart || this.quittingForUpdate) return { ok: false, reason: 'busy' };
     this.installingIdleRestart = true;
     try {
+      // 先问远端再落盘与复核：复查可能要等十几秒，落盘、复核到真正退出之间不能再隔一次网络等待
+      if (await this.revalidateDownloadedUpdate()) return { ok: false, reason: 'superseded' };
       const { flushRendererPersist, isServerMode } = await import('../appServerMode');
       await flushWithin(flushRendererPersist(), UPDATE_FLUSH_TIMEOUT_MS);
       flushSettings();
       if (!recheck()) return { ok: true };
-      // 真装之前再问一次远端：这个包可能是几步之前下的，远端已经有更高的了（beta.34 等重启，远端到了 beta.36）
-      if (await this.revalidateDownloadedUpdate()) return { ok: false, reason: 'superseded' };
       if (isServerMode()) writeTrayReenterAfterUpdate(true);
       await this.quitAndInstall();
       return { ok: true };
