@@ -2,6 +2,7 @@ import {
   type DefaultModelRef,
   defaultApprovalMode,
   type ModelCredentialContext,
+  modelUsability,
   NO_USABLE_MODEL_ERROR,
   resolveChatModel,
   resolveChatReasoning,
@@ -377,7 +378,7 @@ export interface MainSessionDefaultsInput {
   lastApprovalMode?: ApprovalMode | null;
   defaultPresetId: string;
   presets: readonly { id: string }[];
-  /** 调用方显式指定的模型：已在派发前校验，直接用，不再看默认模型 */
+  /** 调用方显式指定的模型：仍在这里做一次可用性校验，不看默认模型 */
   model?: DefaultModelRef;
   /** 调用方显式指定的预设：存在则覆盖默认预设，不存在则报错 */
   presetId?: string;
@@ -391,12 +392,20 @@ type ScopedReasoningSource = {
 
 /**
  * 与 renderer 的 newConversation 同口径：项目 > 分组 > 全局，预设只在存在时写。
- * 默认模型不可用时报错点名模型与原因，绝不改用其他可用模型。
+ * 默认模型不可用时报错点名模型与原因，绝不改用其他可用模型；显式 model 不可用同样直接报错。
  */
 export function mainSessionDefaults(input: MainSessionDefaultsInput): MainSessionDefaultsResult {
   const scoped = scopedDefaultModels(input.project, input.groups);
   let model: DefaultModelRef;
   if (input.model) {
+    // 显式模型不静默回退：调用方（派发）今天已先校验过，但那只是约定，不能只靠它
+    const reason = modelUsability(
+      input.model,
+      input.providers,
+      input.credentials,
+      input.virtualModels
+    );
+    if (reason !== 'usable') return { ok: false, error: `Model is unavailable: ${reason}` };
     model = input.model;
   } else {
     const resolution = resolveChatModel({
