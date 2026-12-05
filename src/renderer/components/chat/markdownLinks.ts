@@ -152,6 +152,14 @@ function normalizeRelativePath(raw: string, backslashSeparator = true): string |
 }
 
 /**
+ * 工作区根是真实路径：本身是 Windows 形态（盘符 / UNC）时必须折叠，POSIX 根里的 `\`
+ * 只是文件名的一部分、不能折叠。其余按调用方的推断走，根和目标路径规则不一致就折不出相对路径。
+ */
+function canonicalRoot(cwd: string, backslashSeparator: boolean): CanonicalAbsolutePath | null {
+  return canonicalAbsolutePath(cwd, backslashSeparator || usesBackslashSeparator(cwd));
+}
+
+/**
  * 本机绝对路径（Unix 或 Windows 盘符）。工作区外的 edit diff 用它改走会话写入记录。
  */
 export function isAbsoluteLocalPath(raw: string): boolean {
@@ -172,7 +180,7 @@ export function toWorkspaceRelativePath(
       ? null
       : normalizeRelativePath(raw, backslashSeparator);
   }
-  const root = canonicalAbsolutePath(cwd);
+  const root = canonicalRoot(cwd, backslashSeparator);
   if (!root) return null;
 
   // Windows 链接可能带 URL 风格的前导斜杠；仅按 Windows 工作区解释，保留 Unix 路径语义。

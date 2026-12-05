@@ -119,6 +119,13 @@ describe('toWorkspaceRelativePath', () => {
     expect(toWorkspaceRelativePath('../outside.txt')).toBeNull();
     expect(toWorkspaceRelativePath('H:/outside.txt')).toBeNull();
   });
+
+  // 根和目标路径必须按同一套规则折叠，否则根内文件折不出相对路径
+  it('POSIX 根自身含反斜杠时仍能折出根内相对路径', () => {
+    expect(toWorkspaceRelativePath('/home/u/my\\proj/src/a.ts', '/home/u/my\\proj')).toBe(
+      'src/a.ts'
+    );
+  });
 });
 
 describe('toExternalAbsolutePath', () => {

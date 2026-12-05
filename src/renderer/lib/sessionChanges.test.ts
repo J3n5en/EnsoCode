@@ -856,6 +856,24 @@ describe('toChangeRelativePath', () => {
     expect(toChangeRelativePath('H:\\code\\app\\src\\a.ts', 'H:/code/app')).toBe('src/a.ts');
   });
 
+  // 根也是 POSIX 名字：根折叠了、目标没折叠，两边对不上就折不出相对路径
+  it('POSIX 根自身含反斜杠时不能折叠根', () => {
+    expect(toChangeRelativePath('/home/u/my\\proj/src/a.ts', '/home/u/my\\proj')).toBe('src/a.ts');
+    expect(toChangeRelativePath('/home/u/my\\proj/dir/f\\ x.ts', '/home/u/my\\proj')).toBe(
+      'dir/f\\ x.ts'
+    );
+  });
+
+  it.each([
+    ['盘符正斜杠根', 'C:/ws'],
+    ['盘符反斜杠根', 'c:\\ws'],
+    ['UNC 根', '\\\\server\\share\\ws'],
+    ['WSL 根', '\\\\wsl$\\Ubuntu\\home\\j\\ws'],
+  ])('%s 下相对反斜杠路径仍折成 `/`', (_label, root) => {
+    expect(toChangeRelativePath('src\\lib\\a.ts', root)).toBe('src/lib/a.ts');
+    expect(normalizeChangePath('src\\lib\\a.ts', root)).toBe('src/lib/a.ts');
+  });
+
   it('工作区外与越界路径仍返回 null', () => {
     expect(toChangeRelativePath('/other/a.ts', '/ws')).toBeNull();
     expect(toChangeRelativePath('../a.ts', '/ws')).toBeNull();
