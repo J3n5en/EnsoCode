@@ -1,11 +1,12 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { localImageUrlToPath, pluginAssetUrl } from '@shared/localImage';
+import { chatImageUrl, localImageUrlToPath, pluginAssetUrl } from '@shared/localImage';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   handleLocalImageRequest,
   setBotAvatarResolver,
+  setChatImageResolver,
   setPluginAssetResolver,
   setSecretaryAvatarResolver,
 } from './localImageProtocol';
@@ -137,5 +138,54 @@ describe('bot-avatar', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('chat-image', () => {
+  let dir = '';
+
+  afterEach(() => {
+    setChatImageResolver(null);
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = '';
+  });
+
+  it('serves cached sha256 image with MIME, CORS, and immutable cache headers', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'enso-chat-img-proto-'));
+    const filename = `${'c'.repeat(64)}.png`;
+    const file = join(dir, filename);
+    const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
+    writeFileSync(file, bytes);
+    setChatImageResolver((name) => (name === filename ? file : null));
+
+    const response = await handleLocalImageRequest(chatImageUrl(filename), null);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('image/png');
+    expect(response.headers.get('access-control-allow-origin')).toBe('*');
+    expect(response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+  });
+
+  it('rejects path traversal, bad encoding, non-image extensions, and unregistered resolver', async () => {
+    const filename = `${'d'.repeat(64)}.png`;
+    expect((await handleLocalImageRequest(chatImageUrl(filename), null)).status).toBe(403);
+
+    setChatImageResolver(() => null);
+    expect(
+      (await handleLocalImageRequest('local-image://chat-image/../etc/passwd', null)).status
+    ).toBe(403);
+    expect(
+      (await handleLocalImageRequest('local-image://chat-image/%2e%2e%2fsecret.png', null)).status
+    ).toBe(403);
+    expect((await handleLocalImageRequest('local-image://chat-image/a/b.png', null)).status).toBe(
+      403
+    );
+    expect((await handleLocalImageRequest('local-image://chat-image/%ZZ.png', null)).status).toBe(
+      400
+    );
+    expect(
+      (await handleLocalImageRequest(`local-image://chat-image/${'d'.repeat(64)}.mp4`, null)).status
+    ).toBe(403);
+    expect(localImageUrlToPath(new URL(chatImageUrl(filename)))).toBeNull();
   });
 });

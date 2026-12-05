@@ -165,6 +165,11 @@ import {
   setBrowserFileRootResolver,
 } from '../services/browserFileRoot';
 import type { BrowserActor } from '../services/browserTabClaims';
+import {
+  externalizeAgentEvent,
+  externalizePriorGenerationEntries,
+  externalizeProjectedImages,
+} from '../services/chatImageCache';
 import { listChildRuns, resolveChildRunFile } from '../services/childRunCatalog';
 import {
   CONVERSATION_UNAVAILABLE,
@@ -592,8 +597,9 @@ function noteDemandThreadSignal(event: AgentWorkerEvent | WorkerExitedEvent): vo
 }
 
 function broadcastAgentEvent(event: RendererAgentEvent): void {
+  const outbound = externalizeAgentEvent(event);
   try {
-    broadcastToRenderers(IPC_CHANNELS.AGENT_EVENT, event);
+    broadcastToRenderers(IPC_CHANNELS.AGENT_EVENT, outbound);
   } catch {
     // renderer 已崩但 webContents 对象还在：Render frame was disposed
   }
@@ -3478,7 +3484,10 @@ export function registerAgentHandlers(): void {
     const rawBefore = record?.beforeIndex;
     const beforeIndex =
       typeof rawBefore === 'number' && Number.isFinite(rawBefore) ? rawBefore : undefined;
-    return readRegisteredChildRun(parentConversationId, childId, beforeIndex);
+    const result = await readRegisteredChildRun(parentConversationId, childId, beforeIndex);
+    return result.ok
+      ? { ...result, messages: externalizeProjectedImages(result.messages) }
+      : result;
   });
 
   // 手动重新读取会话：来源由 Main 按会话索引决定（worker 内存活着 → 带 seq 的快照，否则 safe journal）。
@@ -3490,7 +3499,7 @@ export function registerAgentHandlers(): void {
       if (!isNonEmptyString(conversationId)) {
         return { ok: false, error: 'conversationId is required' };
       }
-      return await reloadConversation(conversationId, {
+      const result = await reloadConversation(conversationId, {
         isLive: (id) => {
           const identity = agentSessionIndex.currentIdentity(id);
           return Boolean(identity && agentSessionIndex.isReady(identity));
@@ -3505,6 +3514,20 @@ export function registerAgentHandlers(): void {
         readHistory: readChildHistory,
         readParentTail: (id) => readParentHistoryTail(id),
       });
+      if (!result.ok) return result;
+      if (result.source === 'tail') {
+        return { ...result, messages: externalizeProjectedImages(result.messages) };
+      }
+      if (result.source === 'live') {
+        return {
+          ...result,
+          snapshot: {
+            ...result.snapshot,
+            messages: externalizeProjectedImages(result.snapshot.messages),
+          },
+        };
+      }
+      return result;
     }
   );
 
@@ -3517,7 +3540,10 @@ export function registerAgentHandlers(): void {
     const rawBefore = record?.beforeIndex;
     const beforeIndex =
       typeof rawBefore === 'number' && Number.isFinite(rawBefore) ? rawBefore : undefined;
-    return await readParentHistoryTail(conversationId, beforeIndex);
+    const result = await readParentHistoryTail(conversationId, beforeIndex);
+    return result.ok
+      ? { ...result, messages: externalizeProjectedImages(result.messages) }
+      : result;
   });
 
   ipcMain.handle(
@@ -3542,10 +3568,13 @@ export function registerAgentHandlers(): void {
       ) {
         return { ok: false, code: 'unavailable', error: 'Invalid prior generation beforeIndex.' };
       }
-      return await readPriorGenerationPage(conversationId, {
+      const result = await readPriorGenerationPage(conversationId, {
         genIndex: rawGenIndex,
         ...(rawBefore !== undefined ? { beforeIndex: rawBefore } : {}),
       });
+      return result.ok
+        ? { ...result, entries: externalizePriorGenerationEntries(result.entries) }
+        : result;
     }
   );
 

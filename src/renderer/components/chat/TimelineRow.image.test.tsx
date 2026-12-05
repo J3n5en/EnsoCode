@@ -1,6 +1,7 @@
+import { REMOTE_LOCAL_IMAGE_PREFIX_KEY } from '@shared/localImage';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildTimeline, foldTimeline, type TimelineItem } from '@/stores/sessions/timeline';
 import { ReadImagePreview, TimelineRow } from './TimelineRow';
 
@@ -151,4 +152,41 @@ describe('工具结果里的图片', () => {
     expect(html).toContain('data-slot="tool-image-missing"');
     expect(html).not.toContain('data:image/bmp');
   });
+
+  it('外置 imageUrl 在桌面端用 local-image:// 渲染，在远程 Web 端路由到 /desk/li/', () => {
+    const url = `local-image://chat-image/${'a'.repeat(64)}.png`;
+    const toolItem = { ...screenshotTool('ok'), image: { imageUrl: url, mimeType: 'image/png' } };
+    const userItem: TimelineItem = {
+      kind: 'user',
+      key: '0',
+      text: 'look',
+      images: [
+        { imageUrl: url, mimeType: 'image/png' },
+        { data: 'iVBORw0KGgo=', mimeType: 'image/png' },
+      ],
+    };
+
+    const desktopToolHtml = renderToStaticMarkup(createElement(TimelineRow, { item: toolItem }));
+    expect(desktopToolHtml).toContain(`src="${url}"`);
+
+    const desktopUserHtml = renderToStaticMarkup(createElement(TimelineRow, { item: userItem }));
+    expect(desktopUserHtml).toContain(`src="${url}"`);
+    expect(desktopUserHtml).toContain('src="data:image/png;base64,iVBORw0KGgo="');
+
+    const remoteGlobal = globalThis as Record<string, unknown>;
+    remoteGlobal[REMOTE_LOCAL_IMAGE_PREFIX_KEY] = '/desk/li/p1/';
+    try {
+      const expectedRemote = `/desk/li/p1/${encodeURIComponent(url)}`;
+      const remoteToolHtml = renderToStaticMarkup(createElement(TimelineRow, { item: toolItem }));
+      expect(remoteToolHtml).toContain(`src="${expectedRemote}"`);
+      const remoteUserHtml = renderToStaticMarkup(createElement(TimelineRow, { item: userItem }));
+      expect(remoteUserHtml).toContain(`src="${expectedRemote}"`);
+    } finally {
+      delete remoteGlobal[REMOTE_LOCAL_IMAGE_PREFIX_KEY];
+    }
+  });
+});
+
+afterEach(() => {
+  delete (globalThis as Record<string, unknown>)[REMOTE_LOCAL_IMAGE_PREFIX_KEY];
 });

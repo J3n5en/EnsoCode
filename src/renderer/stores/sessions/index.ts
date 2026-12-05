@@ -633,7 +633,9 @@ interface SessionsState {
 /** 未投递成功的乐观消息回队：文本 + 图片都不丢 */
 function toQueuedMessage(message: ProjectedMessage): QueuedMessage {
   const images = message.content.flatMap((part) =>
-    part.type === 'image' ? [{ data: part.data, mimeType: part.mimeType }] : []
+    part.type === 'image' && typeof part.data === 'string'
+      ? [{ data: part.data, mimeType: part.mimeType }]
+      : []
   );
   return {
     id: crypto.randomUUID(),

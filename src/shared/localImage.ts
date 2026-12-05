@@ -10,6 +10,7 @@
  * - 远程图片代理      `local-image://remote-fetch/?url=<encoded>`（主进程 net.fetch 代理，绕过 CSP/CORS）
  * - 插件图片和字体    `local-image://plugin-asset/<pluginId>/<rel>?v=<build>`
  * - 项目图标          `local-image://project-icon/<projectId>?v=<revision>`
+ * - 聊天外置图片缓存  `local-image://chat-image/<sha256>.<ext>`
  */
 
 export const LOCAL_IMAGE_SCHEME = 'local-image';
@@ -20,6 +21,11 @@ export const REMOTE_LOCAL_IMAGE_PREFIX_KEY = '__ensoRemoteLocalImagePrefix';
 function routed(url: string): string {
   const prefix = (globalThis as Record<string, unknown>)[REMOTE_LOCAL_IMAGE_PREFIX_KEY];
   return typeof prefix === 'string' ? `${prefix}${encodeURIComponent(url)}` : url;
+}
+
+/** 把主进程下发的 canonical `local-image://` URL 按当前环境路由（桌面原样，远程浏览器走 `/desk/li/<pairId>/`） */
+export function routeLocalImageUrl(url: string): string {
+  return url.startsWith(`${LOCAL_IMAGE_SCHEME}://`) ? routed(url) : url;
 }
 
 /** POSIX 绝对路径的固定 host（盘符 host 恒为单字母，二者不会撞） */
@@ -65,6 +71,11 @@ export const secretaryReportImageUrl = (
   routed(
     `${LOCAL_IMAGE_SCHEME}://${SECRETARY_REPORT_HOST}/${encodeURIComponent(conversationId)}/${encodeURIComponent(name)}?v=${version}`
   );
+
+/** 外置的大体积聊天/工具图片缓存：只按内容哈希文件名寻址，磁盘路径由 Main 推导 */
+export const CHAT_IMAGE_HOST = 'chat-image';
+export const chatImageUrl = (filename: string): string =>
+  `${LOCAL_IMAGE_SCHEME}://${CHAT_IMAGE_HOST}/${encodeURIComponent(filename)}`;
 
 /** 插件目录内图片和字体的保留 host。v 是安装代号，换包后缓存失效 */
 export const PLUGIN_ASSET_HOST = 'plugin-asset';
@@ -144,7 +155,8 @@ export function localImageUrlToPath(url: URL): string | null {
     host === SECRETARY_AVATAR_HOST ||
     host === SECRETARY_REPORT_HOST ||
     host === PLUGIN_ASSET_HOST ||
-    host === PROJECT_ICON_HOST
+    host === PROJECT_ICON_HOST ||
+    host === CHAT_IMAGE_HOST
   )
     return null;
   const segments = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
