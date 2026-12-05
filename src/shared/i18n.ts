@@ -285,6 +285,10 @@ export const zhTranslations: Record<string, string> = {
   'You are on the latest version': '已是最新版本',
   'You are up to date': '已是最新',
   'Downloading update… {{percent}}%': '正在下载更新… {{percent}}%',
+  'Found newer version {{version}}, downloading it instead… {{percent}}%':
+    '发现更新版本 {{version}}，正在重新下载… {{percent}}%',
+  'A newer version was published. Downloading it now; choose Restart to update again when it is ready.':
+    '远端已经发布了更高的版本，正在下载最新版；下好后再点一次「重启更新」',
   'New version {{version}} is downloaded. Restarting waits for the current tool to finish; background commands keep running.':
     '新版本 {{version}} 已下载。重启会在当前工具结束后进行，转到后台的命令会接着跑。',
   'Update downloaded. Restart to install.': '更新已下载可重启安装',
