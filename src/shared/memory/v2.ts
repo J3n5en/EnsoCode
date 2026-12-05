@@ -156,6 +156,8 @@ export interface MemoryV2Stats {
   totalSpaces: number;
   diskBytes: number;
   tombstoneCount: number;
+  /** 整理记录（Dream Diff）总条数；列表按页取，这里给的是全量计数 */
+  diffCount: number;
   lastDreamAt: string | null;
   pendingSessions: number;
   hasV1Db: boolean;

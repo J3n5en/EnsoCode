@@ -686,6 +686,7 @@ export class MemoryV2Store {
     getMeta: Database.Statement;
     setMeta: Database.Statement;
     countTombstones: Database.Statement;
+    countDiffs: Database.Statement;
   };
 
   private readonly upsertIndexTx: (doc: MemoryV2Doc, contentHash: string) => number;
@@ -811,6 +812,7 @@ export class MemoryV2Store {
         'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
       ),
       countTombstones: this.db.prepare('SELECT count(*) AS c FROM tombstones'),
+      countDiffs: this.db.prepare('SELECT count(*) AS c FROM memory_diffs'),
     };
 
     const rawUpsertTx = this.db.transaction((doc: MemoryV2Doc, contentHash: string): number => {
@@ -3254,6 +3256,12 @@ export class MemoryV2Store {
 
   tombstoneCount(): number {
     const row = this.stmts.countTombstones.get() as { c: number };
+    return row.c;
+  }
+
+  /** 整理记录总条数：只数索引行，不读 operations_json 正文 */
+  diffCount(): number {
+    const row = this.stmts.countDiffs.get() as { c: number };
     return row.c;
   }
 

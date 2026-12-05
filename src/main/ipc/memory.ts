@@ -53,6 +53,7 @@ const EMPTY_V2_STATS: MemoryV2Stats = {
   totalSpaces: 0,
   diskBytes: 0,
   tombstoneCount: 0,
+  diffCount: 0,
   lastDreamAt: null,
   pendingSessions: 0,
   hasV1Db: false,
