@@ -13,6 +13,7 @@ import {
   installSessionGlobals,
   loadSessionModules,
   onAgentEvent,
+  onParentHistoryTailRefreshed,
   readChildHistory,
   readParentHistoryTail,
   requestSnapshot,
@@ -1074,6 +1075,70 @@ describe('parent history tail hydrate', () => {
           sessionsModule.useSessionsStore.getState().conversations.rotLive.priorGenerations
         ).toEqual(priorTail.ok ? priorTail.priorGenerations : undefined)
       );
+    });
+
+    it('手机乐观缓存先回换代前的旧代、校对刷新到达时会话已 live：仍以宿主新鲜旧代为准', async () => {
+      seedWithBody('rotCached', ['/tmp/rotCached-g1.jsonl']);
+      // 远端 shim 乐观秒出：本地缓存是换代前读到的旧代（不含刚换下的那一代）
+      const staleTail: ParentHistoryTailResult = {
+        ok: true,
+        messages: [{ role: 'assistant', content: [{ type: 'text', text: '旧缓存' }] }],
+        baseIndex: 0,
+        priorGenerations: { pages: [], cursor: null },
+      };
+      readParentHistoryTail.mockResolvedValue(staleTail);
+      onAgentEvent?.({
+        type: 'session-rotated',
+        identity: { sessionId: 'rotCached', generation: 'g1' },
+        seq: 1,
+        sessionFile: '/tmp/rotCached-g3.jsonl',
+        previousSessionFile: '/tmp/rotCached-g2.jsonl',
+        at: 10,
+      });
+      await vi.waitFor(() => expect(readParentHistoryTail).toHaveBeenCalledWith('rotCached'));
+      await Promise.resolve();
+      // 后台校对拿到换代后的权威结果
+      onParentHistoryTailRefreshed?.('rotCached', priorTail);
+      const conversation = sessionsModule.useSessionsStore.getState().conversations.rotCached;
+      expect(conversation.priorGenerations).toEqual(
+        priorTail.ok ? priorTail.priorGenerations : undefined
+      );
+      // live worker 的当前代正文不被尾窗覆盖
+      expect(conversation.messages).toEqual([]);
+    });
+
+    it('未 live 的乐观尾窗收到校对刷新：换成新鲜尾窗、保留乐观回显，不动别的会话', () => {
+      seedWithBody('browseA');
+      seedWithBody('browseB');
+      const echo = {
+        role: 'user' as const,
+        content: [{ type: 'text' as const, text: '刚发的' }],
+        optimistic: true,
+      };
+      sessionsModule.useSessionsStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          browseA: {
+            ...state.conversations.browseA,
+            started: false,
+            messages: [...state.conversations.browseA.messages, echo],
+          },
+        },
+      }));
+      const bBefore = sessionsModule.useSessionsStore.getState().conversations.browseB;
+      const fresh = {
+        role: 'assistant' as const,
+        content: [{ type: 'text' as const, text: '新' }],
+      };
+      onParentHistoryTailRefreshed?.('browseA', {
+        ok: true,
+        messages: [fresh],
+        baseIndex: 3,
+      });
+      const state = sessionsModule.useSessionsStore.getState().conversations;
+      expect(state.browseA.messages).toEqual([fresh, echo]);
+      expect(state.browseA.historyBaseIndex).toBe(3);
+      expect(state.browseB).toBe(bBefore);
     });
   });
 });

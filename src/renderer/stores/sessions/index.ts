@@ -5063,8 +5063,23 @@ window.electronAPI?.agent?.onParentHistoryTailRefreshed?.((conversationId, resul
   );
   if (!result.ok || (result.messages.length === 0 && !hasPrior)) return;
   const latest = useSessionsStore.getState().conversations[conversationId];
-  if (!latest || latest.parentId || latest.started || latest.lastSeq > 0) return;
-  if (latest.historyBaseIndex !== undefined && result.baseIndex > latest.historyBaseIndex) return;
+  if (!latest || latest.parentId) return;
+  if (
+    latest.started ||
+    latest.lastSeq > 0 ||
+    (latest.historyBaseIndex !== undefined && result.baseIndex > latest.historyBaseIndex)
+  ) {
+    // 正文归 worker / 已上翻页，但旧代只来自尾窗读：乐观缓存可能早于换代，仍以宿主新鲜值为准
+    const priorGenerations = result.priorGenerations;
+    if (priorGenerations) {
+      useSessionsStore.setState((state) =>
+        state.conversations[conversationId]
+          ? patch(state, conversationId, { priorGenerations })
+          : state
+      );
+    }
+    return;
+  }
   const optimistic = latest.messages.filter((message) => message.optimistic);
   useSessionsStore.setState({
     conversations: {
