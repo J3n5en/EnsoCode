@@ -1,13 +1,11 @@
 import { randomBytes } from 'node:crypto';
-import {
-  authorizeMcp,
-  type OAuthClientInformationMixed,
-  type OAuthClientMetadata,
-  type OAuthClientProvider,
-  type OAuthFlowOptions,
-  type OAuthFlowResult,
-  type OAuthTokens,
-  stepUpScope,
+import type {
+  OAuthClientInformationMixed,
+  OAuthClientMetadata,
+  OAuthClientProvider,
+  OAuthFlowOptions,
+  OAuthFlowResult,
+  OAuthTokens,
 } from '@earendil-works/pi-mcp/oauth';
 import { shell } from '@platform';
 import {
@@ -156,7 +154,10 @@ function defaultDeps(): AuthorizeDeps {
     store: getMcpOAuthStore(),
     resolveServer: resolveServerFromSettings,
     startCallbackServer: startOauthCallbackServer,
-    auth: authorizeMcp,
+    auth: async (provider, flow) => {
+      const { authorizeMcp } = await import('@earendil-works/pi-mcp/oauth');
+      return authorizeMcp(provider, flow);
+    },
     scopeChallenge: (serverId) => mcpStatusFor(serverId)?.scopeChallenge,
     openExternal: (url) => shell.openExternal(url),
   };
@@ -237,15 +238,18 @@ async function runAuthorize(
       openExternal: deps.openExternal,
       ...(server.oauthClientName?.trim() ? { clientName: server.oauthClientName.trim() } : {}),
     });
+    const stepUpScopeFn = challenge
+      ? (await import('@earendil-works/pi-mcp/oauth')).stepUpScope
+      : undefined;
     const flow: OAuthFlowOptions = {
       serverUrl,
       ...(server.oauthMetadataUrl?.trim()
         ? { authorizationServerMetadataUrl: new URL(server.oauthMetadataUrl.trim()) }
         : {}),
-      ...(challenge
+      ...(challenge && stepUpScopeFn
         ? {
             // 挑战可能只列缺的 scope：叠加已授予的，否则新 token 会丢掉原有权限；刷新拿不到新 scope
-            scope: stepUpScope(previousTokens?.scope, challenge.scope),
+            scope: stepUpScopeFn(previousTokens?.scope, challenge.scope),
             skipRefresh: true,
             ...(challenge.resourceMetadataUrl
               ? { resourceMetadataUrl: new URL(challenge.resourceMetadataUrl) }

@@ -1,10 +1,4 @@
-import {
-  discoverOAuthServerInfo,
-  type OAuthClientInformationMixed,
-  OAuthError,
-  refreshAuthorization,
-  selectResource,
-} from '@earendil-works/pi-mcp/oauth';
+import type { OAuthClientInformationMixed } from '@earendil-works/pi-mcp/oauth';
 import { MCP_OAUTH_REFRESH_SKEW_MS, mcpOAuthFingerprint } from '@shared/mcpOAuth';
 import type { McpOAuthRefreshResult } from '@shared/types/agent';
 import type { McpServerEntry } from '@shared/types/assets';
@@ -81,6 +75,8 @@ async function runRefresh(
   if (!serverUrl) return unauthorized('MCP server not found.');
   // 刷新期间用户可能重新授权或撤销：只在凭据未被换掉时落结果
   const unchanged = () => store.tokens(serverId)?.refresh_token === tokens.refresh_token;
+  const { discoverOAuthServerInfo, OAuthError, refreshAuthorization, selectResource } =
+    await import('@earendil-works/pi-mcp/oauth');
   try {
     const metadataUrl = server?.oauthMetadataUrl?.trim();
     const info = await discoverOAuthServerInfo(serverUrl, {

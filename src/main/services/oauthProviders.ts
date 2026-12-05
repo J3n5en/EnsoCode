@@ -19,30 +19,23 @@ import {
   syncAccountProviders,
 } from '@shared/piAccounts';
 import {
-  ANTIGRAVITY_PROVIDER_ID,
-  antigravityProviderConfig,
-  fetchAntigravityUsage,
-  parseAntigravityApiKey,
-  sanitizeUpstreamBody,
-} from '@shared/providers/antigravity';
-import {
   CODEX_PROVIDER_ID,
   defaultCodexAuthPath,
   installCodexLinkedRefresh,
   parseCodexAuthJson,
 } from '@shared/providers/codexAuth';
-import { DEVIN_PROVIDER_ID, devinProviderConfig, fetchDevinUsage } from '@shared/providers/devin';
 import {
   KIMI_CODING_USAGE_URL,
   kimiCodingBearerToken,
   parseKimiCodingUsageWindows,
 } from '@shared/providers/kimiCoding';
 import {
+  ANTIGRAVITY_PROVIDER_ID,
+  DEVIN_PROVIDER_ID,
   QODER_CN_PROVIDER_ID,
   QODER_PROVIDER_ID,
-  qoderProviderConfig,
-} from '@shared/providers/qoder';
-import { verifyOauthProviders } from '@shared/providers/verifyOauth';
+  sanitizeUpstreamBody,
+} from '@shared/providers/oauthMeta';
 import type {
   OauthAccount,
   OauthAccountUsage,
@@ -145,6 +138,19 @@ export function getRuntime(): Promise<ModelRuntimeType> {
     installAccountProxyRouting(runtime, accountProxyFromSettings);
     // Antigravity / Cursor 都不在 pi 内置 catalog 里，先注册基础 provider 再对齐账号克隆；
     // Cursor 的合成账号会由 syncAccountProviders 按单账号能力显式排除
+    const [
+      { antigravityProviderConfig },
+      { devinProviderConfig },
+      { qoderProviderConfig },
+      { verifyOauthProviders },
+      { CURSOR_PROVIDER_ID, loadCursorProvider },
+    ] = await Promise.all([
+      import('@shared/providers/antigravity'),
+      import('@shared/providers/devin'),
+      import('@shared/providers/qoder'),
+      import('@shared/providers/verifyOauth'),
+      import('../../agent/cursor/loadProvider'),
+    ]);
     runtime.registerProvider(ANTIGRAVITY_PROVIDER_ID, antigravityProviderConfig());
     runtime.registerProvider(DEVIN_PROVIDER_ID, devinProviderConfig());
     runtime.registerProvider(QODER_PROVIDER_ID, qoderProviderConfig('global'));
@@ -152,9 +158,6 @@ export function getRuntime(): Promise<ModelRuntimeType> {
     for (const [id, config] of verifyOauthProviders(app.isPackaged)) {
       runtime.registerProvider(id, config);
     }
-    const { CURSOR_PROVIDER_ID, loadCursorProvider } = await import(
-      '../../agent/cursor/loadProvider'
-    );
     onlineCatalogProviderIds.add(CURSOR_PROVIDER_ID);
     await loadCursorProvider(runtime);
     // 须在对齐克隆之前：克隆从基础 provider 复制 auth
@@ -1214,6 +1217,9 @@ async function cursorProbe(token: string): Promise<AccountProbe> {
  * **不能把整段 JSON 当 Bearer 去打 Google 的额度接口**。email 也在这条 JSON 里，本地可得。
  */
 async function antigravityProbe(apiKeyRaw: string): Promise<AccountProbe> {
+  const { fetchAntigravityUsage, parseAntigravityApiKey } = await import(
+    '@shared/providers/antigravity'
+  );
   const credentials = parseAntigravityApiKey(apiKeyRaw);
   const probe: AccountProbe = {
     windows: [],
@@ -1224,6 +1230,7 @@ async function antigravityProbe(apiKeyRaw: string): Promise<AccountProbe> {
 }
 
 async function devinProbe(token: string): Promise<AccountProbe> {
+  const { fetchDevinUsage } = await import('@shared/providers/devin');
   const result = await fetchDevinUsage({ apiKey: token });
   return {
     windows: result.windows,

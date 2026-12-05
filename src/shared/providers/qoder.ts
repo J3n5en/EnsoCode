@@ -1,3 +1,4 @@
+import { QODER_CN_PROVIDER_ID, QODER_PROVIDER_ID } from './oauthMeta';
 import type { PiRefreshModelsContext, ProviderConfigInput } from './piProviderTypes';
 import { interactiveLogin } from './qoder/vendor/auth/login';
 import { encodeQoderKey, refreshQoderToken, resolveQoderIdentity } from './qoder/vendor/auth/oauth';
@@ -10,8 +11,7 @@ import {
 import { streamQoder } from './qoder/vendor/protocol/stream';
 import { getQoderBaseUrl, type QoderMode } from './qoder/vendor/region';
 
-export const QODER_PROVIDER_ID = 'qoder';
-export const QODER_CN_PROVIDER_ID = 'qoder-cn';
+export { QODER_CN_PROVIDER_ID, QODER_PROVIDER_ID };
 
 export function qoderProviderConfig(mode: QoderMode = 'global'): ProviderConfigInput {
   const name = mode === 'cn' ? 'Qoder-CN' : 'Qoder';
