@@ -5,9 +5,26 @@ import { killProcessTree } from '../agent/killTree';
 
 /** 当前插件宿主要负责收掉的子进程；只在 runPluginHost 期间收集 */
 let bucket: Set<ChildProcess> | null = null;
+/** 共享宿主模式按 pluginId 分桶追踪，单个插件卸载时只收它自己的子进程 */
+const scopedBuckets = new Map<string, Set<ChildProcess>>();
+let scopeResolver: (() => string | undefined) | null = null;
 let hooked = false;
 
 function track(child: ChildProcess): ChildProcess {
+  const scope = scopeResolver?.();
+  if (scope) {
+    let set = scopedBuckets.get(scope);
+    if (!set) {
+      set = new Set();
+      scopedBuckets.set(scope, set);
+    }
+    set.add(child);
+    child.once('exit', () => {
+      set?.delete(child);
+      if (set?.size === 0 && scopedBuckets.get(scope) === set) scopedBuckets.delete(scope);
+    });
+    return child;
+  }
   const current = bucket;
   if (!current) return child;
   current.add(child);
@@ -112,17 +129,35 @@ export function installChildProcessHooks(): void {
   }
 }
 
+export function setChildTrackingScopeResolver(resolver: (() => string | undefined) | null): void {
+  scopeResolver = resolver;
+}
+
 export function beginChildTracking(): void {
   bucket = new Set();
+}
+
+export function killTrackedChildrenFor(scope: string): void {
+  const set = scopedBuckets.get(scope);
+  if (!set) return;
+  scopedBuckets.delete(scope);
+  for (const child of set) killProcessTree(child, 'SIGTERM');
+  set.clear();
 }
 
 export function killTrackedChildren(): void {
   const current = bucket;
   bucket = null;
-  if (!current) return;
-  // 连同子进程派生的孙进程一起结束（npx 外壳下面的真实进程），只收直接子进程会留下孤儿
-  for (const child of current) killProcessTree(child, 'SIGTERM');
-  current.clear();
+  if (current) {
+    // 连同子进程派生的孙进程一起结束（npx 外壳下面的真实进程），只收直接子进程会留下孤儿
+    for (const child of current) killProcessTree(child, 'SIGTERM');
+    current.clear();
+  }
+  for (const [, set] of scopedBuckets) {
+    for (const child of set) killProcessTree(child, 'SIGTERM');
+    set.clear();
+  }
+  scopedBuckets.clear();
 }
 
 /** 未捕获异常退出前先关掉插件拉起的子进程，避免留下孤儿进程 */

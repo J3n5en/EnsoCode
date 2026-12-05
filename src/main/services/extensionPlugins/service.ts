@@ -126,7 +126,12 @@ import { PluginLogger } from './log';
 import { type PluginLogSource, PluginLogTail, sourcedMessage } from './logTail';
 import { marketIconUrl, type PluginMarket } from './market';
 import { OwnerSubmitLimiter, type OwnerSubmitRequest, ownerSubmitText } from './ownerSubmit';
-import { type PluginLogLevel, PluginProcess, pluginError } from './process';
+import {
+  type PluginLogLevel,
+  PluginProcess,
+  type PluginProcessHandle,
+  pluginError,
+} from './process';
 import { type ReadmeResult, readPackageReadme } from './readme';
 import {
   preserveUnreadableRegistry,
@@ -136,6 +141,7 @@ import {
 } from './registry';
 import { SessionBadgeBoard } from './sessionBadges';
 import { SessionMetadataStore } from './sessionMetadata';
+import { SharedPluginHost } from './sharedHost';
 import { ViewStateStore } from './viewState';
 
 // biome-ignore lint/suspicious/noTemplateCurlyInString: 清单里的占位符字面量
@@ -270,6 +276,10 @@ export interface ExtensionPluginServiceOptions {
   idleMs?: number;
   /** 定时任务 / session_open 唤醒的非驻留插件空闲退出时长，测试可缩短 */
   backgroundIdleMs?: number;
+  /** 缺省开启：无独立 env 声明的插件复用单一共享宿主进程，声明了 env 的插件仍走独立隔离进程 */
+  sharedHost?: boolean;
+  /** 共享宿主进程全部槽位退出后的回收宽限，测试可缩短 */
+  sharedHostIdleMs?: number;
   /** 插件文本缓存条数上限，默认 128 */
   textCacheMaxEntries?: number;
   /** 插件文本缓存字节上限，默认 4MB */
@@ -349,12 +359,13 @@ export class ExtensionPluginService {
     { generation: string; byPlugin: Map<string, PluginSessionInjection> | null }
   >();
   private readonly countedSpawns = new WeakSet<Promise<unknown>>();
-  private readonly lastSpawn = new WeakMap<PluginProcess, Promise<unknown>>();
+  private readonly lastSpawn = new WeakMap<PluginProcessHandle, Promise<unknown>>();
   private readonly idTails = new Map<string, Promise<void>>();
   private readonly observeLanes = new Map<string, ObserveLane>();
-  private readonly processes = new Map<string, PluginProcess>();
+  private readonly processes = new Map<string, PluginProcessHandle>();
+  private sharedHost: SharedPluginHost | null = null;
   /** 调过 session.watchTurnEnd 的进程；按进程实例记，换了进程就不再投递 */
-  private readonly turnEndWatchers = new Map<string, PluginProcess>();
+  private readonly turnEndWatchers = new Map<string, PluginProcessHandle>();
   /** 插件 → 在跑的代理 runId → 取消 */
   private readonly agentRuns = new Map<string, Map<string, () => void>>();
   private readonly staged = new Map<
@@ -377,7 +388,7 @@ export class ExtensionPluginService {
   private readonly logger: PluginLogger;
   private readonly logTail = new PluginLogTail();
   /** 卸载时停掉的进程：退出比卸载晚，之后的输出与退出记录不能把删掉的日志再写回来 */
-  private readonly silencedProcesses = new WeakSet<PluginProcess>();
+  private readonly silencedProcesses = new WeakSet<PluginProcessHandle>();
   /** 检查更新的结果，只在内存；装上不低于该版本的包后清掉 */
   private readonly updates = new Map<string, { version?: string; error?: string }>();
   private updateTimer: NodeJS.Timeout | null = null;
@@ -1332,7 +1343,7 @@ export class ExtensionPluginService {
     await Promise.all(
       targets.map(async ({ id }) => {
         if (this.isDisposed || this.prepareFailed.has(id)) return;
-        let proc: PluginProcess;
+        let proc: PluginProcessHandle;
         try {
           proc = this.processFor(id);
         } catch {
@@ -2334,6 +2345,13 @@ export class ExtensionPluginService {
     return parsed.manifest.version;
   }
 
+  /** 退出收尾要不要等：还有插件进程（含共享宿主）没退 */
+  get hasRunningHosts(): boolean {
+    if (this.sharedHost?.processRunning) return true;
+    for (const proc of this.processes.values()) if (proc.running) return true;
+    return false;
+  }
+
   dispose(): Promise<void> {
     if (this.disposed) return this.disposed;
     this.isDisposed = true;
@@ -2348,7 +2366,10 @@ export class ExtensionPluginService {
     for (const id of [...this.residentTimers.keys()]) this.cancelRestart(id);
     const waits = [...this.processes.values()].map((proc) => proc.whenStopped());
     for (const id of [...this.processes.keys()]) this.stopProcess(id);
-    this.disposed = Promise.all([...waits, this.logger.dispose()]).then(() => undefined);
+    const sharedWait = this.sharedHost ? this.sharedHost.dispose() : Promise.resolve();
+    this.disposed = Promise.all([...waits, sharedWait, this.logger.dispose()]).then(
+      () => undefined
+    );
     return this.disposed;
   }
 
@@ -2432,7 +2453,7 @@ export class ExtensionPluginService {
     }
   }
 
-  private processFor(pluginId: string): PluginProcess {
+  private processFor(pluginId: string): PluginProcessHandle {
     if (this.isDisposed) throw pluginError('NOT_FOUND', '插件服务已关闭');
     const existing = this.processes.get(pluginId);
     if (existing) return existing;
@@ -2448,14 +2469,79 @@ export class ExtensionPluginService {
     return proc;
   }
 
+  private ensureSharedHost(): SharedPluginHost {
+    this.sharedHost ??= new SharedPluginHost({
+      fork: this.options.fork,
+      hostPath: this.options.hostPath,
+      env: pluginProcessEnv(this.options.env, this.options.sourceEnv, []),
+      mirrorOutput: this.options.mirrorPluginOutput === true,
+      ...(this.options.sharedHostIdleMs !== undefined
+        ? { hostIdleMs: this.options.sharedHostIdleMs }
+        : {}),
+    });
+    return this.sharedHost;
+  }
+
   private createProcess(
     manifest: ExtensionPluginManifest,
     dir: string,
     onExit: (unexpected: boolean) => void
-  ) {
+  ): PluginProcessHandle {
     const dataDir = pluginDataPath(this.options.root, manifest.id);
     mkdirSync(dataDir, { recursive: true });
-    let proc!: PluginProcess;
+    const useSharedHost = this.options.sharedHost !== false && manifest.env.length === 0;
+    let proc!: PluginProcessHandle;
+    const init = {
+      pluginId: manifest.id,
+      pluginRoot: pluginPackagePath(this.options.root, manifest.id, dir),
+      main: manifest.main ?? '',
+      dataDir,
+    };
+    const handleHostCall = async (
+      api: Parameters<PluginHostGate['handle']>[1],
+      args: unknown,
+      invocationId: string | undefined
+    ) => {
+      const value = await this.gate.handle(manifest.id, api, args, invocationId);
+      if (api !== 'session.watchTurnEnd') return value;
+      if (value === true) this.turnEndWatchers.set(manifest.id, proc);
+      else if (this.turnEndWatchers.get(manifest.id) === proc)
+        this.turnEndWatchers.delete(manifest.id);
+      return null;
+    };
+    const handleExit = ({ unexpected }: { unexpected: boolean }) => {
+      if (this.turnEndWatchers.get(manifest.id) === proc) this.turnEndWatchers.delete(manifest.id);
+      if (this.processes.get(manifest.id) === proc) this.cancelAgentRuns(manifest.id);
+      if (this.processes.get(manifest.id) === proc && this.dynamic.clear(manifest.id)) this.touch();
+      onExit(unexpected);
+    };
+    const handleLog = (level: PluginLogLevel, message: string, source: PluginLogSource) => {
+      if (!this.silencedProcesses.has(proc)) this.appendLog(manifest.id, level, message, source);
+    };
+    const trackReady = (pending: Promise<unknown>) => {
+      this.lastSpawn.set(proc, pending);
+      void pending.then(
+        () => {
+          this.countedSpawns.delete(pending);
+        },
+        () => undefined
+      );
+    };
+
+    if (useSharedHost) {
+      proc = this.ensureSharedHost().createSlot({
+        init,
+        resident: manifest.resident,
+        ...(this.options.idleMs !== undefined ? { idleMs: this.options.idleMs } : {}),
+        busy: () => (this.agentRuns.get(manifest.id)?.size ?? 0) > 0,
+        handleHostCall,
+        onExit: handleExit,
+        onLog: handleLog,
+        onReadyAttempt: trackReady,
+      });
+      return proc;
+    }
+
     proc = new TrackedPluginProcess(
       {
         fork: this.options.fork,
@@ -2467,43 +2553,13 @@ export class ExtensionPluginService {
         resident: manifest.resident,
         ...(this.options.idleMs !== undefined ? { idleMs: this.options.idleMs } : {}),
         busy: () => (this.agentRuns.get(manifest.id)?.size ?? 0) > 0,
-        init: {
-          pluginId: manifest.id,
-          pluginRoot: pluginPackagePath(this.options.root, manifest.id, dir),
-          main: manifest.main ?? '',
-          dataDir,
-        },
-        handleHostCall: async (api, args, invocationId) => {
-          const value = await this.gate.handle(manifest.id, api, args, invocationId);
-          if (api !== 'session.watchTurnEnd') return value;
-          if (value === true) this.turnEndWatchers.set(manifest.id, proc);
-          else if (this.turnEndWatchers.get(manifest.id) === proc)
-            this.turnEndWatchers.delete(manifest.id);
-          return null;
-        },
-        onExit: ({ unexpected }) => {
-          if (this.turnEndWatchers.get(manifest.id) === proc)
-            this.turnEndWatchers.delete(manifest.id);
-          if (this.processes.get(manifest.id) === proc) this.cancelAgentRuns(manifest.id);
-          if (this.processes.get(manifest.id) === proc && this.dynamic.clear(manifest.id))
-            this.touch();
-          onExit(unexpected);
-        },
-        onLog: (level, message, source) => {
-          if (!this.silencedProcesses.has(proc))
-            this.appendLog(manifest.id, level, message, source);
-        },
+        init,
+        handleHostCall,
+        onExit: handleExit,
+        onLog: handleLog,
         mirrorOutput: this.options.mirrorPluginOutput === true,
       },
-      (pending) => {
-        this.lastSpawn.set(proc, pending);
-        void pending.then(
-          () => {
-            this.countedSpawns.delete(pending);
-          },
-          () => undefined
-        );
-      }
+      trackReady
     );
     return proc;
   }
@@ -2854,7 +2910,7 @@ export class ExtensionPluginService {
       this.starting.delete(id);
       return;
     }
-    let proc: PluginProcess | undefined;
+    let proc: PluginProcessHandle | undefined;
     try {
       proc = this.processFor(id);
       await proc.ready();
@@ -2942,7 +2998,7 @@ export class ExtensionPluginService {
     const state = this.scheduleRuns.get(key);
     if (this.isDisposed || !state || state.running || !this.enabledManifest(pluginId)) return;
     state.running = true;
-    let proc: PluginProcess | undefined;
+    let proc: PluginProcessHandle | undefined;
     try {
       proc = this.processFor(pluginId);
       await this.invoke(

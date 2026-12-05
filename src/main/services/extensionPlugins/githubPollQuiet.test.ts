@@ -1,9 +1,7 @@
-import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { runPluginHost } from '../../../pluginHost/host';
 import {
   classifyGithubPollAlert,
   createGithubPollQuiet,
@@ -15,6 +13,7 @@ import {
   isTransientPollError,
 } from './githubPollQuiet';
 import { ExtensionPluginService, type ExtensionPluginServiceOptions } from './service';
+import { InProcessPluginChild as InProcessChild } from './testInProcessChild';
 
 const HEADER =
   'GitHub 动态（github_watch：J3n5en/EnsoCode，共 1 条；github_watch_status 看状态，github_unwatch 停止）';
@@ -163,27 +162,6 @@ describe('GitHub 轮询失败分类', () => {
     recovered.quiet.dispose();
   });
 });
-
-class InProcessChild extends EventEmitter {
-  pid = 1;
-  private handler: (message: unknown) => void = () => {};
-  constructor() {
-    super();
-    runPluginHost({
-      send: (message) => queueMicrotask(() => this.emit('message', message)),
-      onMessage: (handler) => {
-        this.handler = handler;
-      },
-    });
-    queueMicrotask(() => this.emit('spawn'));
-  }
-  postMessage(message: unknown) {
-    queueMicrotask(() => this.handler(message));
-  }
-  kill() {
-    return true;
-  }
-}
 
 const temps: string[] = [];
 const services: ExtensionPluginService[] = [];

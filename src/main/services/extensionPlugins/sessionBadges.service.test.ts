@@ -1,34 +1,9 @@
-import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { runPluginHost } from '../../../pluginHost/host';
 import { ExtensionPluginService } from './service';
-
-class InProcessChild extends EventEmitter {
-  pid = 1;
-  private handler: (m: unknown) => void = () => {};
-  constructor() {
-    super();
-    runPluginHost({
-      send: (m) => queueMicrotask(() => this.emit('message', m)),
-      onMessage: (h) => (this.handler = h),
-    });
-    queueMicrotask(() => this.emit('spawn'));
-  }
-  postMessage(m: unknown) {
-    queueMicrotask(() => {
-      this.handler(m);
-      if (typeof m === 'object' && m !== null && (m as { t?: string }).t === 'shutdown')
-        this.emit('exit', 0);
-    });
-  }
-  kill() {
-    queueMicrotask(() => this.emit('exit', 0));
-    return true;
-  }
-}
+import { InProcessPluginChild as InProcessChild } from './testInProcessChild';
 
 const temps: string[] = [];
 const services: ExtensionPluginService[] = [];

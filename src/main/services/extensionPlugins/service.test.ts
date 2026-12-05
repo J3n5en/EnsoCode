@@ -13,6 +13,7 @@ import { basename, dirname, join } from 'node:path';
 import type { ExtensionPluginNotice } from '@shared/extensionPlugins/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { captureConsole, runPluginHost } from '../../../pluginHost/host';
+import { runSharedPluginHost } from '../../../pluginHost/shared';
 import { setNativeAgentTypeSource, withPluginAgentTypes } from '../pluginRuntime';
 import { readRegistry } from './registry';
 import {
@@ -21,22 +22,42 @@ import {
   uiCallTimeout,
 } from './service';
 
-/** 用进程内的插件宿主替代真实子进程，测试完整往返 */
+/** 用进程内的插件宿主替代真实子进程，测试完整往返（按首帧自动支持单插件与共享宿主模式） */
 class InProcessChild extends EventEmitter {
   pid = 1;
-  private handler: (m: unknown) => void = () => {};
+  private handler: ((m: unknown) => void) | null = null;
+  private shared = false;
   constructor() {
     super();
-    runPluginHost({
-      send: (m) => queueMicrotask(() => this.emit('message', m)),
-      onMessage: (h) => (this.handler = h),
-    });
     queueMicrotask(() => this.emit('spawn'));
+  }
+  private ensureHost(first: unknown) {
+    if (this.handler) return;
+    const t = typeof first === 'object' && first !== null ? (first as { t?: string }).t : undefined;
+    this.shared = t === 'mux' || t === 'host-shutdown';
+    if (this.shared) {
+      runSharedPluginHost({
+        send: (m) => queueMicrotask(() => this.emit('message', m)),
+        onMessage: (h) => (this.handler = h),
+        exit: (code) => queueMicrotask(() => this.emit('exit', code)),
+      });
+    } else {
+      runPluginHost({
+        send: (m) => queueMicrotask(() => this.emit('message', m)),
+        onMessage: (h) => (this.handler = h),
+      });
+    }
   }
   postMessage(m: unknown) {
     queueMicrotask(() => {
-      this.handler(m);
-      if (typeof m === 'object' && m !== null && (m as { t?: string }).t === 'shutdown')
+      this.ensureHost(m);
+      this.handler?.(m);
+      if (
+        !this.shared &&
+        typeof m === 'object' &&
+        m !== null &&
+        (m as { t?: string }).t === 'shutdown'
+      )
         this.emit('exit', 0);
     });
   }
@@ -860,6 +881,7 @@ describe('ExtensionPluginService', () => {
         hostVersion: '0.2.12',
         hostPath: '/unused',
         env: {},
+        sharedHost: false,
         fork: () => new SlowExitChild() as never,
         pluginLoggingEnabled: () => true,
         gate: {
@@ -1015,6 +1037,7 @@ describe('ExtensionPluginService', () => {
           hostVersion: '0.2.12',
           hostPath: '/unused',
           env: {},
+          sharedHost: false,
           fork: () => new LoggingChild() as never,
           pluginLoggingEnabled: () => loggingEnabled,
           gate: {
@@ -1499,6 +1522,7 @@ function bootService(dir: string, fork: () => unknown) {
     hostVersion: '0.2.12',
     hostPath: '/unused',
     env: {},
+    sharedHost: false,
     fork: fork as never,
     gate,
   });
@@ -2285,6 +2309,7 @@ describe('插件运行期收敛', () => {
       hostVersion: '0.2.12',
       hostPath: '/unused',
       env: {},
+      sharedHost: false,
       prepareTimeoutMs: 30,
       fork: (() => {
         spawned += 1;
@@ -3045,7 +3070,17 @@ describe('非驻留进程空闲退出与文本缓存边界', () => {
       fork: () => {
         const child = new InProcessChild();
         const idx = children.push(child) - 1;
-        child.once('exit', () => exits.push(idx));
+        let sawMux = false;
+        child.on('message', (m: unknown) => {
+          const msg = m as { t?: string; frame?: { t?: string } } | null;
+          if (msg?.t === 'mux') {
+            sawMux = true;
+            if (msg.frame?.t === 'exited') exits.push(idx);
+          }
+        });
+        child.once('exit', () => {
+          if (!sawMux) exits.push(idx);
+        });
         return child as never;
       },
       gate: {

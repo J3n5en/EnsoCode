@@ -26,6 +26,17 @@ export interface HostTransport {
   exit?(code: number): void;
 }
 
+export interface RunPluginHostOptions {
+  /** 共享宿主模式：由外层统一管理 child_process 钩子与进程退出 */
+  shared?: boolean;
+  /** 包裹本插件所有回调，供共享宿主用 AsyncLocalStorage 归属日志与子进程 */
+  runInScope?: <T>(fn: () => T) => T;
+  /** 共享模式下仅清理本插件子进程 */
+  killChildren?: () => void;
+}
+
+let sharedImportNonce = 0;
+
 /** 宿主所在进程的最小接口：桌面 utilityProcess 有 parentPort，服务端 child_process 走 IPC */
 export interface HostProcess {
   parentPort?: (NodeJS.EventEmitter & { postMessage(message: unknown): void }) | null;
@@ -222,9 +233,13 @@ function readDeclared(pluginRoot: string, pluginId: string): Declared {
  * 插件进程本体：自己不持有任何宿主能力，每个 `enso.*` 宿主调用都转回 Main 校验执行。
  * 处理器内的调用经 AsyncLocalStorage 自动带上本次调用 id，Main 据此找到会话与手势。
  */
-export function runPluginHost(transport: HostTransport): void {
-  installChildProcessHooks();
-  beginChildTracking();
+export function runPluginHost(transport: HostTransport, options?: RunPluginHostOptions): void {
+  const shared = options?.shared === true;
+  const inScope = <T>(fn: () => T): T => (options?.runInScope ? options.runInScope(fn) : fn());
+  if (!shared) {
+    installChildProcessHooks();
+    beginChildTracking();
+  }
   const tools = new Map<string, Handler>();
   const commands = new Map<string, Handler>();
   const triggers = new Map<string, TriggerHandlers>();
@@ -746,12 +761,13 @@ export function runPluginHost(transport: HostTransport): void {
     shuttingDown = true;
     await Promise.race([
       Promise.resolve()
-        .then(() => deactivate?.())
+        .then(() => inScope(() => deactivate?.()))
         .then(() => undefined)
         .catch(() => undefined),
       new Promise<void>((resolve) => setTimeout(resolve, SHUTDOWN_MS)),
     ]);
-    killTrackedChildren();
+    if (options?.killChildren) options.killChildren();
+    else killTrackedChildren();
     transport.exit?.(0);
   };
 
@@ -760,13 +776,15 @@ export function runPluginHost(transport: HostTransport): void {
     initialized = true;
     declared = readDeclared(message.pluginRoot, message.pluginId);
     try {
-      const mod = (await import(pathToFileURL(join(message.pluginRoot, message.main)).href)) as {
+      const entryUrl = pathToFileURL(join(message.pluginRoot, message.main)).href;
+      const specifier = shared ? `${entryUrl}?enso_slot=${++sharedImportNonce}` : entryUrl;
+      const mod = (await inScope(() => import(specifier))) as {
         activate?: (api: unknown) => unknown;
         deactivate?: () => unknown;
       };
       if (typeof mod.activate !== 'function') throw new Error('插件 main 未导出 activate');
       if (typeof mod.deactivate === 'function') deactivate = () => mod.deactivate?.();
-      await mod.activate(enso(message.pluginId, message.dataDir));
+      await inScope(() => mod.activate?.(enso(message.pluginId, message.dataDir)));
       const settled = await Promise.allSettled(pendingRegs);
       const failed = settled.find((item) => item.status === 'rejected');
       if (failed?.status === 'rejected') throw failed.reason;
@@ -797,20 +815,20 @@ export function runPluginHost(transport: HostTransport): void {
     if (!message || typeof message !== 'object') return;
     switch (message.t) {
       case 'init':
-        void onInit(message);
+        void inScope(() => onInit(message));
         return;
       case 'call':
-        void onCall(message);
+        void inScope(() => onCall(message));
         return;
       case 'shutdown':
-        void shutdown();
+        void inScope(() => shutdown());
         return;
       case 'session-turn-end':
-        if (typeof message.sessionId === 'string') emitTurnEnd(message.sessionId);
+        if (typeof message.sessionId === 'string') inScope(() => emitTurnEnd(message.sessionId));
         return;
       case 'agent-run':
         if (typeof message.runId === 'string' && isRecord(message.event))
-          emitAgentRun(message.runId, message.event);
+          inScope(() => emitAgentRun(message.runId, message.event));
         return;
       case 'cancel': {
         const invocation = invocations.get(message.invocationId);

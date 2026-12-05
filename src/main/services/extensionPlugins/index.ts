@@ -27,6 +27,7 @@ import type { GithubPollAudit } from './githubPollQuiet';
 import type { OwnerBindings } from './injectTrust';
 import { envMarketSources, marketPublicKeys, PluginMarket } from './market';
 import { pluginError } from './process';
+import { pluginQuitDrainStep } from './quitDrain';
 import { ExtensionPluginService, type PluginSessionBridge } from './service';
 
 export type { PluginSessionBridge };
@@ -425,3 +426,6 @@ export function getExtensionPlugins(): ExtensionPluginService {
   app.on('before-quit', () => service?.dispose());
   return service;
 }
+
+/** 应用退出收尾里等插件宿主的一步，挂在 Main 的 attachAppQuitDrain 上 */
+export const extensionPluginsQuitStep = pluginQuitDrainStep(() => service);

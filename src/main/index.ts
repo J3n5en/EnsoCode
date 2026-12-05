@@ -86,6 +86,7 @@ import {
   startExitInterruptRecovery,
   startRunningSessionsHeartbeat,
 } from './services/exitInterruptHost';
+import { extensionPluginsQuitStep } from './services/extensionPlugins';
 import {
   closeMemoryDb,
   memoryServiceActive,
@@ -505,6 +506,7 @@ if (!gotTheLock) {
         wait: () => shutdownMemoryService(),
       },
       agentQuit.step,
+      extensionPluginsQuitStep,
     ],
     // 窗口已关、退出不可撤回：过了安全点之后卡住由看门狗限时强退
     agentQuit.onProgress

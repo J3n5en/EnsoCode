@@ -3,35 +3,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { runPluginHost } from '../../../pluginHost/host';
 import type { WorkerForkOptions } from '../../platform/types';
 import { resolvePluginInjectDelivery } from './injectTrust';
 import { pluginDataPath } from './install';
 import { ExtensionPluginService } from './service';
-
-class InProcessChild extends EventEmitter {
-  pid = 1;
-  private handler: (m: unknown) => void = () => {};
-  constructor() {
-    super();
-    runPluginHost({
-      send: (m) => queueMicrotask(() => this.emit('message', m)),
-      onMessage: (h) => (this.handler = h),
-    });
-    queueMicrotask(() => this.emit('spawn'));
-  }
-  postMessage(m: unknown) {
-    queueMicrotask(() => {
-      this.handler(m);
-      if (typeof m === 'object' && m !== null && (m as { t?: string }).t === 'shutdown')
-        this.emit('exit', 0);
-    });
-  }
-  kill() {
-    queueMicrotask(() => this.emit('exit', 0));
-    return true;
-  }
-}
+import { InProcessPluginChild as InProcessChild } from './testInProcessChild';
 
 const temps: string[] = [];
 const services: ExtensionPluginService[] = [];
@@ -80,6 +56,7 @@ function createService(
     };
     notify?: (input: unknown) => boolean;
     sessionKind?: (sessionId: string) => 'normal' | 'secretary';
+    sharedHost?: boolean;
   } = {}
 ) {
   const root = temp('plugins-root-');
@@ -92,6 +69,7 @@ function createService(
     sourceEnv: extra.sourceEnv,
     sessionBridge: () => ({ inject: bridge, abort: vi.fn(() => ({ ok: true as const })) }),
     ...(extra.sessionKind ? { sessionKind: extra.sessionKind } : {}),
+    ...(extra.sharedHost !== undefined ? { sharedHost: extra.sharedHost } : {}),
     fork: fork as never,
     pluginLoggingEnabled: () => true,
     gate: {
@@ -1222,38 +1200,41 @@ describe('插件能力', () => {
   it('常驻不超过 5 个，意外退出 5 秒后重拉', async () => {
     vi.useFakeTimers();
     const children: EventEmitter[] = [];
-    const { service } = createService(() => {
-      const child = new EventEmitter() as EventEmitter & {
-        postMessage(message: unknown): void;
-        kill(): boolean;
-      };
-      child.postMessage = (message: unknown) => {
-        const kind = (message as { t?: string }).t;
-        if (kind === 'init')
-          queueMicrotask(() =>
-            child.emit('message', {
-              t: 'ready',
-              registered: {
-                tools: [],
-                commands: [],
-                triggers: [],
-                rendererMethods: [],
-                events: [],
-                schedules: [],
-                exports: [],
-              },
-            })
-          );
-        if (kind === 'shutdown') queueMicrotask(() => child.emit('exit', 0));
-      };
-      child.kill = () => {
-        queueMicrotask(() => child.emit('exit', 0));
-        return true;
-      };
-      children.push(child);
-      queueMicrotask(() => child.emit('spawn'));
-      return child;
-    });
+    const { service } = createService(
+      () => {
+        const child = new EventEmitter() as EventEmitter & {
+          postMessage(message: unknown): void;
+          kill(): boolean;
+        };
+        child.postMessage = (message: unknown) => {
+          const kind = (message as { t?: string }).t;
+          if (kind === 'init')
+            queueMicrotask(() =>
+              child.emit('message', {
+                t: 'ready',
+                registered: {
+                  tools: [],
+                  commands: [],
+                  triggers: [],
+                  rendererMethods: [],
+                  events: [],
+                  schedules: [],
+                  exports: [],
+                },
+              })
+            );
+          if (kind === 'shutdown') queueMicrotask(() => child.emit('exit', 0));
+        };
+        child.kill = () => {
+          queueMicrotask(() => child.emit('exit', 0));
+          return true;
+        };
+        children.push(child);
+        queueMicrotask(() => child.emit('spawn'));
+        return child;
+      },
+      { sharedHost: false }
+    );
     for (const id of ['a.a', 'a.b', 'a.c', 'a.d', 'a.e', 'a.f']) {
       await install(service, {
         'enso-plugin.json': manifest({

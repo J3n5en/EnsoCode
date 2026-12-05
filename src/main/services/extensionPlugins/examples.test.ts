@@ -1,10 +1,8 @@
-import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { runPluginHost } from '../../../pluginHost/host';
 import { loadPluginRenderer, type PluginRendererDeps } from '../../../renderer/plugins/loader';
 import {
   pluginBlock,
@@ -15,32 +13,9 @@ import {
 } from '../../../renderer/plugins/registry';
 import type { GateDeps } from './gate';
 import { ExtensionPluginService } from './service';
+import { InProcessPluginChild as InProcessChild } from './testInProcessChild';
 
 const EXAMPLES = resolve(import.meta.dirname, '../../../../examples/plugins');
-
-class InProcessChild extends EventEmitter {
-  pid = 1;
-  private handler: (m: unknown) => void = () => {};
-  constructor() {
-    super();
-    runPluginHost({
-      send: (m) => queueMicrotask(() => this.emit('message', m)),
-      onMessage: (h) => (this.handler = h),
-    });
-    queueMicrotask(() => this.emit('spawn'));
-  }
-  postMessage(m: unknown) {
-    queueMicrotask(() => {
-      this.handler(m);
-      if (typeof m === 'object' && m !== null && (m as { t?: string }).t === 'shutdown')
-        this.emit('exit', 0);
-    });
-  }
-  kill() {
-    queueMicrotask(() => this.emit('exit', 0));
-    return true;
-  }
-}
 
 const temps: string[] = [];
 const temp = (prefix: string) => {
