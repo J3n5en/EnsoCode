@@ -904,7 +904,7 @@ function MarkdownTable({ children, node }: { children?: ReactNode; node?: Elemen
   }
 
   const toolClass =
-    'rounded-md border bg-background/80 p-1.5 text-muted-foreground opacity-0 backdrop-blur transition-opacity group-hover/table:opacity-100';
+    'rounded-md border bg-background/95 p-1.5 text-muted-foreground opacity-0 transition-opacity group-hover/table:opacity-100';
   return (
     <div className="group/table relative my-2 min-w-0 max-w-full">
       {interactive && query !== null && (

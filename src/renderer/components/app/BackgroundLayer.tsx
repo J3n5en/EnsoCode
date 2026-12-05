@@ -150,8 +150,14 @@ interface MediaState {
   tick: number;
 }
 
-const lookFilter = ({ blur, brightness, saturation }: EffectiveBackground) =>
-  `blur(${blur}px) brightness(${brightness}) saturate(${saturation})`;
+export const lookFilter = ({
+  blur,
+  brightness,
+  saturation,
+}: EffectiveBackground): string | undefined => {
+  if (blur === 0 && brightness === 1 && saturation === 1) return undefined;
+  return `blur(${blur}px) brightness(${brightness}) saturate(${saturation})`;
+};
 
 // 模糊会在边缘产生透明晕边，内层向外扩 2×blur 再被外层裁掉
 const lookBleed = ({ blur }: EffectiveBackground) => (blur > 0 ? `-${blur * 2}px` : '0');
@@ -201,6 +207,7 @@ function BackgroundMedia({ state, look }: { state: MediaState; look: EffectiveBa
 
   if (!display) return null;
   const { src, video } = display;
+  const filter = lookFilter(look);
 
   return (
     <WallpaperLayer look={look}>
@@ -220,8 +227,8 @@ function BackgroundMedia({ state, look }: { state: MediaState; look: EffectiveBa
             minWidth: '100%',
             minHeight: '100%',
             objectFit: look.size === 'contain' ? 'contain' : 'cover',
-            filter: lookFilter(look),
-            transition: 'filter 0.3s ease',
+            filter,
+            transition: filter ? 'filter 0.3s ease' : undefined,
           }}
         />
       ) : (
@@ -252,6 +259,7 @@ function WallpaperLayer({
 }
 
 function ImageLayer({ image, look }: { image: string; look: EffectiveBackground }) {
+  const filter = lookFilter(look);
   return (
     <div
       className="absolute"
@@ -259,8 +267,8 @@ function ImageLayer({ image, look }: { image: string; look: EffectiveBackground 
         inset: lookBleed(look),
         backgroundImage: image,
         ...SIZE_MODE_STYLES[look.size],
-        filter: lookFilter(look),
-        transition: 'filter 0.3s ease',
+        filter,
+        transition: filter ? 'filter 0.3s ease' : undefined,
       }}
     />
   );

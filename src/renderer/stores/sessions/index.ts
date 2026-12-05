@@ -132,7 +132,11 @@ import {
   viewedConversationId,
 } from './messageCache';
 import { migrateSessions, SESSIONS_VERSION } from './migrate';
-import { cachedPartializeSessions, type SessionsPersistSlice } from './persistSnapshot';
+import {
+  cachedPartializeSessions,
+  hydratePersistedSessions,
+  type SessionsPersistSlice,
+} from './persistSnapshot';
 import {
   activeConversationIds,
   SIDEBAR_TICK_MS,
@@ -4823,9 +4827,13 @@ export const useSessionsStore = create<SessionsState>()(
       }),
       // 只存元数据：messages 由 worker snapshot 补回（刷新场景）；app 重启后拿不回则标结束
       partialize: (state) => cachedPartializeSessions(state),
-      // 远程界面的当前会话不在共享补丁里，水合时用本机记住的值盖过磁盘
+      // 远程界面的当前会话不在共享补丁里，水合时用本机记住的值盖过磁盘，同时补齐省略的运行态默认集合
       merge: (persisted, current) =>
-        mergeWithRememberedActive(current, persisted, readCurrentRememberedActive()),
+        mergeWithRememberedActive(
+          current,
+          hydratePersistedSessions(persisted),
+          readCurrentRememberedActive()
+        ),
       onRehydrateStorage: () => (_state, error) => {
         if (!error) {
           openPersistWriteGate('enso-conversations');

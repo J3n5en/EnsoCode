@@ -7,6 +7,7 @@ import {
   evictStampedColdMessages,
   isBulkyAgentEvent,
   isMessageCacheHot,
+  MAX_HOT_CONVERSATIONS,
   MESSAGE_CACHE_TTL_MS,
   needsHistoryHydration,
   nextColdEvictDelay,
@@ -410,5 +411,102 @@ describe('tool-output 与运行态辅助表冷回收', () => {
     expect(next.cold.toolDeadlineAt).toEqual({});
     expect(next.cold.toolEnded).toEqual({});
     expect(next.cold.dispatchMainEvents).toEqual({});
+  });
+});
+
+describe('MAX_HOT_CONVERSATIONS LRU cap', () => {
+  it('TTL 内快速切换超过上限的会话时，立即驱逐最旧的非当前/非旁路会话正文', () => {
+    expect(MAX_HOT_CONVERSATIONS).toBe(4);
+    const make = (
+      ts: number
+    ): {
+      messages: { timestamp?: number }[];
+      customEntries: unknown[];
+      lastActiveAt?: number;
+    } => ({ messages: [{ timestamp: ts }], customEntries: [] });
+    const conversations = {
+      c1: make(1),
+      c2: make(2),
+      c3: make(3),
+      c4: make(4),
+      c5: make(5),
+      current: make(6),
+      btw: make(7),
+    };
+    const lastViewedAt = {
+      c1: 1000,
+      c2: 2000,
+      c3: 3000,
+      c4: 4000,
+      c5: 5000,
+    };
+    const now = 5500; // 全部远未到 5 分钟 TTL
+    const extraHot = new Set(['btw']);
+
+    // current + 最近离开的 3 个 (c5, c4, c3) + extraHot (btw) 保热；c1, c2 超出上限立即变冷
+    expect(
+      isMessageCacheHot('current', 'current', lastViewedAt, now, MESSAGE_CACHE_TTL_MS, extraHot)
+    ).toBe(true);
+    expect(
+      isMessageCacheHot('btw', 'current', lastViewedAt, now, MESSAGE_CACHE_TTL_MS, extraHot)
+    ).toBe(true);
+    expect(
+      isMessageCacheHot('c5', 'current', lastViewedAt, now, MESSAGE_CACHE_TTL_MS, extraHot)
+    ).toBe(true);
+    expect(
+      isMessageCacheHot('c4', 'current', lastViewedAt, now, MESSAGE_CACHE_TTL_MS, extraHot)
+    ).toBe(true);
+    expect(
+      isMessageCacheHot('c3', 'current', lastViewedAt, now, MESSAGE_CACHE_TTL_MS, extraHot)
+    ).toBe(true);
+    expect(
+      isMessageCacheHot('c2', 'current', lastViewedAt, now, MESSAGE_CACHE_TTL_MS, extraHot)
+    ).toBe(false);
+    expect(
+      isMessageCacheHot('c1', 'current', lastViewedAt, now, MESSAGE_CACHE_TTL_MS, extraHot)
+    ).toBe(false);
+
+    const next = evictStampedColdMessages(
+      conversations,
+      'current',
+      lastViewedAt,
+      now,
+      MESSAGE_CACHE_TTL_MS,
+      extraHot
+    );
+    expect(next.current).toBe(conversations.current);
+    expect(next.btw).toBe(conversations.btw);
+    expect(next.c5).toBe(conversations.c5);
+    expect(next.c4).toBe(conversations.c4);
+    expect(next.c3).toBe(conversations.c3);
+    expect(next.c2.messages).toEqual([]);
+    expect(next.c1.messages).toEqual([]);
+    expect(next.c1.lastActiveAt).toBe(1);
+    expect(next.c2.lastActiveAt).toBe(2);
+  });
+
+  it('evictColdMessages 同样遵守 LRU 上限', () => {
+    const conversations = {
+      a: { messages: [{ timestamp: 1 }], customEntries: [] },
+      b: { messages: [{ timestamp: 2 }], customEntries: [] },
+      c: { messages: [{ timestamp: 3 }], customEntries: [] },
+      d: { messages: [{ timestamp: 4 }], customEntries: [] },
+      e: { messages: [{ timestamp: 5 }], customEntries: [] },
+    };
+    const next = evictColdMessages(
+      conversations,
+      'e',
+      { a: 10, b: 20, c: 30, d: 40 },
+      50,
+      MESSAGE_CACHE_TTL_MS,
+      undefined,
+      3
+    );
+    // maxHot=3: e (viewed) + d, c (2 recent) kept; a, b evicted
+    expect(next.e).toBe(conversations.e);
+    expect(next.d).toBe(conversations.d);
+    expect(next.c).toBe(conversations.c);
+    expect(next.b.messages).toEqual([]);
+    expect(next.a.messages).toEqual([]);
   });
 });

@@ -40,7 +40,6 @@ import { cn } from '@/lib/utils';
 import { PluginIcon } from '@/plugins/PluginIcon';
 import { usePluginSettingsPages } from '@/plugins/settingsPages';
 import { useSettingsStore } from '@/stores/settings';
-import { MemoryNotebook } from '../memory/MemoryNotebook';
 import { AgentTypesSettings } from './AgentTypesSettings';
 import { AppearanceSettings } from './AppearanceSettings';
 import { BotSettings } from './BotSettings';
@@ -49,7 +48,6 @@ import { BuiltinToolsSettings } from './BuiltinToolsSettings';
 import { ContactsSettings } from './ContactsSettings';
 import { ConversationSettings } from './ConversationSettings';
 import type { SettingsCategory } from './constants';
-import { DevicesSettings } from './DevicesSettings';
 import { ExperimentalSettings } from './ExperimentalSettings';
 import { GeneralSettings } from './GeneralSettings';
 import { InstructionsSettings } from './InstructionsSettings';
@@ -78,7 +76,16 @@ import {
 } from './settingsCategories';
 import { TerminalSettings } from './TerminalSettings';
 import { UsageSettings } from './UsageSettings';
-import { WorkflowsSettings } from './WorkflowsSettings';
+
+const MemoryNotebook = React.lazy(() =>
+  import('../memory/MemoryNotebook').then((m) => ({ default: m.MemoryNotebook }))
+);
+const WorkflowsSettings = React.lazy(() =>
+  import('./WorkflowsSettings').then((m) => ({ default: m.WorkflowsSettings }))
+);
+const DevicesSettings = React.lazy(() =>
+  import('./DevicesSettings').then((m) => ({ default: m.DevicesSettings }))
+);
 
 /** 行可能要等父项展开或异步数据才出现：短时间内反复找，找到再滚过去并闪一下 */
 function flashSettingsRow(rowId: string, cancelRestore: () => void): () => void {
@@ -601,14 +608,24 @@ export function SettingsContent({
             {activeCategory === 'instructions' && <InstructionsSettings />}
             {activeCategory === 'presets' && <PresetsSettings />}
             {activeCategory === 'agents' && <AgentTypesSettings />}
-            {activeCategory === 'workflows' && <WorkflowsSettings />}
+            {activeCategory === 'workflows' && (
+              <React.Suspense fallback={null}>
+                <WorkflowsSettings />
+              </React.Suspense>
+            )}
             {activeCategory === 'tools' && <BuiltinToolsSettings />}
             {activeCategory === 'memory' && (
               <MemorySettings onLibraryChanged={() => setMemoryRevision((n) => n + 1)}>
-                <MemoryNotebook revision={memoryRevision} />
+                <React.Suspense fallback={null}>
+                  <MemoryNotebook revision={memoryRevision} />
+                </React.Suspense>
               </MemorySettings>
             )}
-            {activeCategory === 'phone' && <DevicesSettings />}
+            {activeCategory === 'phone' && (
+              <React.Suspense fallback={null}>
+                <DevicesSettings />
+              </React.Suspense>
+            )}
             {activeCategory === 'ssh' && <SshSettings />}
             {activeCategory === 'usage' && <UsageSettings />}
             {activeCategory === 'privacy' && <PrivacySettings />}
