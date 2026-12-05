@@ -284,9 +284,11 @@ export function leaveServerMode(): void {
   const wasActive = active;
   active = false;
   setPairHeadless(false);
-  if (wasActive) writeTrayReenterAfterUpdate(false);
-  flushSettings();
-  if (!isVerifyLaunch()) app.dock?.show();
+  if (wasActive) {
+    writeTrayReenterAfterUpdate(false);
+    flushSettings();
+  }
+  if (!isVerifyLaunch() && app.dock && (wasActive || !app.dock.isVisible())) app.dock.show();
   if (!isMainWindowAlive()) createMainWindow();
   const win = getMainWindow();
   if (win && !win.isDestroyed()) presentWindow(win);

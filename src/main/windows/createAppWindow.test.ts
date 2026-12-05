@@ -167,41 +167,62 @@ describe('createAppWindow BaseWindow & dynamic transparency', () => {
     mocks.theme.shouldUseDarkColors = false;
   });
 
-  it('creates a native BaseWindow (no outer BrowserWindow) for pinWorkbenchView with opaque workbench', () => {
+  it('uses sandboxed preload-free BrowserWindow on macOS and native BaseWindow on Linux/Windows for pinWorkbenchView', () => {
+    const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
     const created: unknown[] = [];
     const unsubscribe = onAppWindowCreated((win) => created.push(win));
     try {
-      const win = createAppWindow({
+      Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+      const macWin = createAppWindow({
         entry: 'index',
         width: 1200,
         height: 800,
         pinWorkbenchView: true,
       });
 
-      expect(mocks.baseWindows).toHaveLength(1);
-      expect(mocks.browserWindows).toHaveLength(0);
-      expect(created).toEqual([win]);
+      expect(mocks.browserWindows).toHaveLength(1);
+      expect(mocks.baseWindows).toHaveLength(0);
+      expect(
+        (mocks.browserWindows[0]?.options.webPreferences as { preload?: string; sandbox?: boolean })
+          ?.preload
+      ).toBeUndefined();
+      expect(
+        (mocks.browserWindows[0]?.options.webPreferences as { sandbox?: boolean })?.sandbox
+      ).toBe(true);
+      expect(created).toEqual([macWin]);
 
-      const view = getWorkbenchView(win);
+      const view = getWorkbenchView(macWin);
       expect(view).toBeDefined();
       expect(view?.setBackgroundColor).toHaveBeenCalledWith('#ffffff');
-      expect(getWindowWebContents(win)).toBe(view?.webContents);
-      expect(windowFromWebContents(view!.webContents)).toBe(win);
+      expect(getWindowWebContents(macWin)).toBe(view?.webContents);
+      expect(windowFromWebContents(view!.webContents)).toBe(macWin);
 
       // 动态切换透明与恢复不透明（含去重）
-      setWorkbenchTransparent(win, true);
-      setWorkbenchTransparent(win, true);
+      setWorkbenchTransparent(macWin, true);
+      setWorkbenchTransparent(macWin, true);
       expect(view?.setBackgroundColor).toHaveBeenCalledTimes(2);
       expect(view?.setBackgroundColor).toHaveBeenLastCalledWith('#00000000');
 
       // 透明期间更新主题底色不会覆盖透明，关闭挖孔后恢复到新底色
-      setWindowSurfaceColor(win, '#18181b');
+      setWindowSurfaceColor(macWin, '#18181b');
       expect(view?.setBackgroundColor).toHaveBeenCalledTimes(2);
 
-      setWorkbenchTransparent(win, false);
+      setWorkbenchTransparent(macWin, false);
       expect(view?.setBackgroundColor).toHaveBeenCalledTimes(3);
       expect(view?.setBackgroundColor).toHaveBeenLastCalledWith('#18181b');
+
+      // 非 macOS 继续用原生 BaseWindow 消除外层空渲染进程
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      const linuxWin = createAppWindow({
+        entry: 'index',
+        width: 1200,
+        height: 800,
+        pinWorkbenchView: true,
+      });
+      expect(mocks.baseWindows).toHaveLength(1);
+      expect(created).toEqual([macWin, linuxWin]);
     } finally {
+      if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform);
       unsubscribe();
     }
   });

@@ -19,6 +19,7 @@ export function presentWindow(
 ): void {
   if (isVerifyLaunch()) return;
   if (win.isMinimized()) win.restore();
+  if (process.platform === 'darwin') app.focus?.({ steal: true });
   win.show();
   win.focus();
 }

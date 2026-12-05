@@ -356,13 +356,20 @@ export function createAppWindow(options: CreateWindowOptions): BaseWindow {
     ...(icon ? { icon } : {}),
   };
 
-  // pinWorkbenchView 窗口用原生 BaseWindow，消除无用的空壳外层 renderer 进程
-  const win: BaseWindow = pinnedWorkbench
+  // macOS 上 Electron 45 裸 BaseWindow 搭配 hiddenInset + WebContentsView 会导致
+  // Dock 点击无法激活置顶及右键误判无响应；macOS 保留 BrowserWindow 外壳（无 preload + sandbox），
+  // Windows/Linux 继续用原生 BaseWindow 消除外层空渲染进程。
+  const useBaseWindow = pinnedWorkbench && !isMac;
+  const win: BaseWindow = useBaseWindow
     ? new BaseWindow(baseOptions)
     : new BrowserWindow({
         ...baseOptions,
-        webPreferences: outerWindowWebPreferences(false),
+        webPreferences: outerWindowWebPreferences(pinnedWorkbench),
       });
+  if (!useBaseWindow) {
+    const browserWin = win as BrowserWindow;
+    windowFromWebContentsMap.set(browserWin.webContents, browserWin);
+  }
   windowSurfaceColors.set(win, surfaceColor);
 
   if (icon) win.setIcon(icon);
