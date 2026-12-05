@@ -54,7 +54,8 @@ function parseRef(value: unknown): DefaultModelRef | null {
   const { providerId, modelId } = value;
   if (typeof providerId !== 'string' || !providerId.trim()) return null;
   if (typeof modelId !== 'string' || !modelId.trim()) return null;
-  return { providerId, modelId };
+  // 首尾空白不进配置：能力查询归一到 trim 后的 id，精确匹配处却认原值，带空白会查得到参数却用不了
+  return { providerId: providerId.trim(), modelId: modelId.trim() };
 }
 
 /** 成员必须是真实模型：不嵌套虚拟模型。 */
