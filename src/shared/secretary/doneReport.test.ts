@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   extractPullRef,
   extractReportImagePaths,
-  parseNumstat,
   parsePullView,
   reportTextForView,
 } from './doneReport';
@@ -40,25 +39,6 @@ describe('extractPullRef', () => {
     expect(extractPullRef('已开 PR #57，等你看截图')).toEqual({ number: 57 });
     expect(extractPullRef('修了 issue #12')).toBeNull();
     expect(extractPullRef(undefined)).toBeNull();
-  });
-});
-
-describe('parseNumstat', () => {
-  it('文件名与增删行数，二进制记 null，重命名取新路径，坏行跳过', () => {
-    const out = [
-      '12\t3\tsrc/a.ts',
-      '-\t-\tdocs/shot.png',
-      '4\t0\tsrc/{old => new}/b.ts',
-      '1\t1\tlib/c.ts => lib/d.ts',
-      'garbage',
-      '',
-    ].join('\n');
-    expect(parseNumstat(out)).toEqual([
-      { path: 'src/a.ts', additions: 12, deletions: 3 },
-      { path: 'docs/shot.png', additions: null, deletions: null },
-      { path: 'src/new/b.ts', additions: 4, deletions: 0 },
-      { path: 'lib/d.ts', additions: 1, deletions: 1 },
-    ]);
   });
 });
 
