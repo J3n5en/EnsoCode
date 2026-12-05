@@ -4154,6 +4154,65 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
     store.close();
   });
 
+  it('高权威废弃护栏不被模型自写的 reason 解锁（deprecated / superseded / 废弃 是动作本身的措辞）', async () => {
+    const dir = makeTempDir('enso-dream-deprecate-reason-');
+    const store = new MemoryV2Store(dir);
+    const tOld = new Date('2026-10-01T10:00:00.000Z');
+    const tNow = new Date('2026-12-05T10:00:00.000Z');
+    store.writeDoc({
+      spaceId: 'proj:dr',
+      relPath: 'decisions/strict-pnpm.md',
+      title: '强制使用 pnpm',
+      keywords: ['pnpm', '包管理器'],
+      body: '仓库必须使用 pnpm 管理依赖。',
+      source: 'user_stated',
+      allowResurrect: true,
+      now: tOld,
+    });
+    const strictDoc = store.readDoc('proj:dr', 'decisions/strict-pnpm.md')!;
+
+    for (const reason of [
+      'deprecated: superseded by decisions/bun.md',
+      'Superseded by the newer bun decision',
+      '废弃旧方案，改由 decisions/bun.md 替代',
+    ]) {
+      expect(shouldBlockHighAuthorityDeprecate(strictDoc, reason, 'routine run')).toBe(true);
+    }
+    // 会话信号里有用户本人的推翻仍放行
+    expect(
+      shouldBlockHighAuthorityDeprecate(
+        strictDoc,
+        'superseded',
+        '用户：以后改用 bun，不再使用 pnpm'
+      )
+    ).toBe(false);
+
+    let step = 0;
+    const mockComplete: Complete = async () => {
+      step += 1;
+      if (step === 1) {
+        return JSON.stringify({
+          action: 'memory_write',
+          path: 'decisions/strict-pnpm.md',
+          title: '强制使用 pnpm',
+          body: '仓库必须使用 pnpm 管理依赖。',
+          status: 'deprecated',
+          supersededBy: 'decisions/bun.md',
+          reason: 'deprecated: superseded by decisions/bun.md',
+        });
+      }
+      return JSON.stringify({ action: 'finish', summary: '完成。' });
+    };
+    await runAgenticDream(store, 'proj:dr', mockComplete, {
+      sessionsDir: dir,
+      nowMs: tNow.getTime(),
+      allowWithoutSignals: true,
+      maxSteps: 3,
+    });
+    expect(store.readDoc('proj:dr', 'decisions/strict-pnpm.md')!.status ?? 'active').toBe('active');
+    store.close();
+  });
+
   it('从磁盘全量重建索引后 INDEX.md 仍剔除 deprecated 笔记（spaceCatalog 保留 status）', () => {
     const dir = makeTempDir('enso-lifecycle-rebuild-index-');
     const store = new MemoryV2Store(dir);

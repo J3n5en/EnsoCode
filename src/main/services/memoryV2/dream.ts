@@ -567,6 +567,7 @@ export function shouldBlockHighAuthorityDelete(
 /**
  * 代码级高权威废弃护栏：
  * 禁止后台整理在缺少明确用户推翻/遗忘信号时将高权威记忆标为 deprecated。
+ * 推翻证据只认会话信号：模型自写的 reason 天然带 deprecated / superseded / 废弃 等措辞，不能自证。
  */
 export function shouldBlockHighAuthorityDeprecate(
   doc: Pick<MemoryV2Doc, 'relPath' | 'category' | 'source' | 'status'> | null | undefined,
@@ -575,7 +576,7 @@ export function shouldBlockHighAuthorityDeprecate(
 ): boolean {
   if (!doc || doc.status === 'deprecated') return false;
   if (!isHighAuthorityMemoryDoc(doc)) return false;
-  if (hasExplicitUserReversal(reason, signalsText)) return false;
+  if (hasExplicitUserReversal(undefined, signalsText)) return false;
   if (doc.source === 'user_stated' && !shouldBlockHighAuthorityDelete(doc, reason, signalsText)) {
     return false;
   }
