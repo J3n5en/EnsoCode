@@ -894,6 +894,7 @@ export class MemoryV2Service {
       totalSpaces: spaces.size,
       diskBytes: store.diskBytes(),
       tombstoneCount: store.tombstoneCount(),
+      diffCount: store.diffCount(),
       lastDreamAt: store.getMeta('last_dream_at'),
       pendingSessions: pendingRow.c,
       hasV1Db: mig.hasV1Db,

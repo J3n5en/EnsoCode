@@ -666,9 +666,10 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                 >
                   <History className="h-3.5 w-3.5 text-muted-foreground" />
                   <span>整理记录</span>
-                  {diffs.length > 0 && (
+                  {/* 用全量计数，不用 diffs（那是按页加载的当前页条数） */}
+                  {(stats?.diffCount ?? 0) > 0 && (
                     <span className="rounded-full bg-muted px-1.5 font-mono text-[10px] text-foreground">
-                      {diffs.length}
+                      {stats?.diffCount}
                     </span>
                   )}
                 </Button>
