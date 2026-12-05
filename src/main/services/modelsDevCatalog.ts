@@ -106,6 +106,7 @@ export async function runModelsDevRefresh(input: {
 }
 
 const IDLE_RELEASE_MS = 5 * 60_000;
+const STARTUP_REFRESH_DELAY_MS = 30_000;
 
 let memory: ModelsDevCache | undefined;
 let loaded = false;
@@ -216,10 +217,14 @@ export async function refreshModelCatalogNow(): Promise<ModelCatalogRefreshResul
   return ensureModelsDevCatalog({ force: true });
 }
 
-/** 按需加载；定时每 4 小时后台检查刷新（启动时不急切将整份 catalog 载入内存）。 */
+/** 启动后延后一次检查（不挤占启动路径），之后每 4 小时；缓存仍新鲜时不会打网，加载后空闲 5 分钟释放内存。 */
 export function startModelsDevRefreshSchedule(): void {
   if (scheduleStarted) return;
   scheduleStarted = true;
+  const first = setTimeout(() => {
+    void ensureModelsDevCatalog();
+  }, STARTUP_REFRESH_DELAY_MS);
+  first.unref?.();
   const timer = setInterval(() => {
     void ensureModelsDevCatalog();
   }, MODELS_DEV_TTL_MS);

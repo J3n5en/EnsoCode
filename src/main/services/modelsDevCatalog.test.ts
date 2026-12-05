@@ -170,10 +170,16 @@ describe('modelsDevCatalog on-demand loading and idle release', () => {
     expect(getPathSpy).toHaveBeenCalledTimes(2);
   });
 
-  it('startModelsDevRefreshSchedule does not eagerly load cache on startup', () => {
-    const getPathSpy = vi.spyOn(app, 'getPath');
+  it('startModelsDevRefreshSchedule 不在启动当下加载，延后一次刷新（首装也能拿到目录）', async () => {
+    vi.useFakeTimers();
+    const dir = mkdtempSync(join(tmpdir(), 'models-dev-startup-'));
+    dirs.push(dir);
+    writeModelsDevCache(join(dir, MODELS_DEV_CACHE_NAME), cache(Date.now()));
+    const getPathSpy = vi.spyOn(app, 'getPath').mockReturnValue(dir);
     releaseModelsDevCatalogMemory();
     startModelsDevRefreshSchedule();
     expect(getPathSpy).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(getPathSpy).toHaveBeenCalled();
   });
 });
