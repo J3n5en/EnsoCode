@@ -58,9 +58,9 @@ const flowsInline = (a: Element, b: Element): boolean => {
 describe('已发送消息里的技能胶囊与正文内联排版', () => {
   it('展开后的技能块：胶囊后紧跟正文，同一行内排版', () => {
     const doc = render(`${skillBlock('poteto-mode')}\n\n是不是应该写这些流程的脚本作为 tool?`);
-    expect(
-      flowsInline(chipOf(doc, 'poteto-mode'), textOf(doc, '是不是应该写这些流程的脚本'))
-    ).toBe(true);
+    expect(flowsInline(chipOf(doc, 'poteto-mode'), textOf(doc, '是不是应该写这些流程的脚本'))).toBe(
+      true
+    );
   });
 
   it('多个技能块：每个胶囊都与正文同行内排版', () => {
@@ -78,7 +78,9 @@ describe('已发送消息里的技能胶囊与正文内联排版', () => {
   });
 
   it('多段正文：首段与胶囊同行，后续段落原样保留换行', () => {
-    const doc = render(`${skillBlock('poteto-mode')}\n\n第一段\n\n- 列表项\n\n\`\`\`\ncode\n\`\`\``);
+    const doc = render(
+      `${skillBlock('poteto-mode')}\n\n第一段\n\n- 列表项\n\n\`\`\`\ncode\n\`\`\``
+    );
     const body = textOf(doc, '第一段');
     expect(flowsInline(chipOf(doc, 'poteto-mode'), body)).toBe(true);
     expect(body.textContent).toContain('第一段\n\n- 列表项\n\n```\ncode\n```');
