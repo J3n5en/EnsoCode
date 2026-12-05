@@ -11,7 +11,7 @@ export interface NextMountedDockIdsParams {
 /**
  * 维护 SidePanel Dockview 已挂载会话列表（按访问时间升序，最近访问在末尾）：
  * - 移除已删除会话
- * - 始终保留当前激活会话与带活跃终端/浏览器的会话
+ * - 始终保留当前激活会话，以及 isPinned 为真的会话（终端/浏览器、未保存文件、会话级插件）
  * - 其余非激活会话最多保留最近访问的 maxRecent 个
  */
 export function nextMountedDockIds({

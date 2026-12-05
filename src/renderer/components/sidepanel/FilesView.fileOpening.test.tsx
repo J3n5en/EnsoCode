@@ -37,6 +37,7 @@ vi.mock('@/stores/sessions/messageCache', () => ({ hasAuthoritativeMessages: () 
 vi.mock('@/lib/sidePanelDock', () => ({
   addSidePanelBrowser: vi.fn(),
   registerFilesTabCloser: () => vi.fn(),
+  registerFilesDirty: () => vi.fn(),
   registerFilesOpener: (_owner: string, opener: NonNullable<typeof harness.opener>) => {
     harness.opener = opener;
     if (harness.pending) {

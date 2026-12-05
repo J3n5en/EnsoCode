@@ -29,6 +29,8 @@ import { releaseTerminal } from './terminalInstances';
 const docks = new Map<string, DockviewApi>();
 const dockRemoveDisposers = new Map<string, { dispose: () => void }>();
 const filesTabClosers = new Map<string, () => boolean>();
+/** Files 视图里还有未保存文档的会话：LRU 卸 dock 会把草稿一起丢掉 */
+const filesDirty = new Set<string>();
 type FileTarget = [rel: string, line?: number, viewer?: 'text' | 'markdown'];
 const filesOpeners = new Map<string, (...target: FileTarget) => void>();
 /** Files 视图未挂载时挂起的待开文件，视图注册 opener 时补开 */
@@ -86,6 +88,15 @@ export function registerFilesTabCloser(conversationId: string, close: () => bool
   filesTabClosers.set(conversationId, close);
   return () => {
     if (filesTabClosers.get(conversationId) === close) filesTabClosers.delete(conversationId);
+  };
+}
+
+/** Files 视图登记本会话是否还有未保存文档。返回的函数清掉这份登记。 */
+export function registerFilesDirty(conversationId: string, dirty: boolean): () => void {
+  if (dirty) filesDirty.add(conversationId);
+  else filesDirty.delete(conversationId);
+  return () => {
+    filesDirty.delete(conversationId);
   };
 }
 
@@ -225,6 +236,24 @@ export function hasActiveTerminalOrBrowser(conversationId: string): boolean {
     }
     return true;
   });
+}
+
+/** 会话级插件面板的 iframe 状态只活在这个 dock 里；全局插件有常驻层，不因此钉住 */
+function hasSessionPluginPanel(conversationId: string): boolean {
+  const api = docks.get(conversationId);
+  if (!api) return false;
+  const overrides = useSidePanelStore.getState().globalScopeOverrides ?? {};
+  const globalIds = globalPanelIds(getPluginViews(), overrides);
+  return api.panels.some((panel) => panel.id.startsWith('plugin:') && !globalIds.has(panel.id));
+}
+
+/** LRU 可以卸掉的是能重建的 dock。终端、浏览器、未保存文件、会话级插件面板留下。 */
+export function shouldKeepSidePanelDock(conversationId: string): boolean {
+  return (
+    hasActiveTerminalOrBrowser(conversationId) ||
+    filesDirty.has(conversationId) ||
+    hasSessionPluginPanel(conversationId)
+  );
 }
 
 // ---- 全局标签 ----
@@ -852,6 +881,7 @@ export function disposeConversationResources(conversationId: string): void {
   dockRemoveDisposers.get(conversationId)?.dispose();
   dockRemoveDisposers.delete(conversationId);
   filesTabClosers.delete(conversationId);
+  filesDirty.delete(conversationId);
   filesOpeners.delete(conversationId);
   pendingFileOpens.delete(conversationId);
   pendingFilesReveal.delete(conversationId);

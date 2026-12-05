@@ -65,11 +65,11 @@ import {
   bindSidePanelDock,
   closeSidePanelBrowser,
   disposeConversationResources,
-  hasActiveTerminalOrBrowser,
   selectBrowserAvailable,
   selectIsSecretaryProject,
   selectWorkflowAvailable,
   setPluginPanelScope,
+  shouldKeepSidePanelDock,
   syncDockGlobalTabs,
   unbindSidePanelDock,
   watchGlobalTabs,
@@ -1479,7 +1479,7 @@ export function SidePanel({
         mountedIds: ids,
         activeId,
         existingIds: useSessionsStore.getState().conversations,
-        isPinned: hasActiveTerminalOrBrowser,
+        isPinned: shouldKeepSidePanelDock,
       })
     );
   }
