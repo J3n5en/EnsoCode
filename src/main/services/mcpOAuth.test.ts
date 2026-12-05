@@ -12,14 +12,22 @@ vi.mock('electron', () => ({
 vi.mock('../ipc/settings', () => ({ readSettings: () => undefined }));
 
 import { authorizeMcpServer, McpOAuthClientProvider } from './mcpOAuth';
-import { McpOAuthStore } from './mcpOAuthStore';
+import { McpOAuthStore, type McpOAuthStoreOptions } from './mcpOAuthStore';
 
-const newStore = () => new McpOAuthStore({ file: path.join(dir, 'store.bin') });
+/** store 落盘是 fire-and-forget：afterEach 先等写完再删目录，否则写入会重建目录或让 rmSync 撞上 ENOTEMPTY */
+let stores: McpOAuthStore[] = [];
+const newStore = (options: Omit<McpOAuthStoreOptions, 'file'> = {}) => {
+  const store = new McpOAuthStore({ file: path.join(dir, 'store.bin'), ...options });
+  stores.push(store);
+  return store;
+};
 
 beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), 'enso-mcp-oauth-flow-'));
 });
-afterEach(() => {
+afterEach(async () => {
+  await Promise.all(stores.map((store) => store.flush()));
+  stores = [];
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -190,7 +198,7 @@ describe('authorizeMcpServer', () => {
   // token 只剩 5 分钟时点授权又取消：回滚若按 expires_in 重算，看起来还能用一小时，临期主动续期被跳过
   it('授权未完成回滚时保留旧 token 原来的过期时间', async () => {
     let now = 1_000_000;
-    const store = new McpOAuthStore({ file: path.join(dir, 'store.bin'), now: () => now });
+    const store = newStore({ now: () => now });
     store.saveTokens('s1', { access_token: 'old', refresh_token: 'r-old', expires_in: 3600 });
     const expiresAt = now + 3_600_000;
     now += 55 * 60_000;
