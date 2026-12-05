@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { parseImageViewFacts, toolImageOf, toolImageSrc } from './toolImage';
+import { REMOTE_LOCAL_IMAGE_PREFIX_KEY } from '@shared/localImage';
+import { afterEach, describe, expect, it } from 'vitest';
+import { parseImageViewFacts, projectedImageSrc, toolImageOf, toolImageSrc } from './toolImage';
 
 const facts = { path: '/tmp/shot.png', size: 2048, width: 1280, height: 720 };
 const output = `${JSON.stringify({ ...facts, mimeType: 'image/png' })}\n<source_reference type="file" path="/tmp/shot.png" />`;
@@ -46,5 +47,35 @@ describe('image_view 结果里的图片', () => {
   it('白名单外的格式不拼地址', () => {
     expect(toolImageSrc({ data: 'PHN2Zz4=', mimeType: 'image/svg+xml' })).toBeNull();
     expect(toolImageSrc({ data: 'AAAA', mimeType: 'text/html' })).toBeNull();
+  });
+
+  describe('外置 imageUrl 渲染与远程代理路由', () => {
+    const remoteGlobal = globalThis as Record<string, unknown>;
+    const url = `local-image://chat-image/${'f'.repeat(64)}.png`;
+
+    afterEach(() => {
+      delete remoteGlobal[REMOTE_LOCAL_IMAGE_PREFIX_KEY];
+    });
+
+    it('toolImageOf 支持外置 imageUrl 且保持引用稳定', () => {
+      const part = { type: 'image', imageUrl: url, mimeType: 'image/png' };
+      expect(toolImageOf([part])).toBe(part);
+    });
+
+    it('桌面端原样返回 local-image://，远程 Web 经前缀路由到 /desk/li/', () => {
+      expect(toolImageSrc({ imageUrl: url, mimeType: 'image/png' })).toBe(url);
+      expect(projectedImageSrc({ imageUrl: url, mimeType: 'image/png' })).toBe(url);
+
+      remoteGlobal[REMOTE_LOCAL_IMAGE_PREFIX_KEY] = '/desk/li/pair-1/';
+      const expectedRemote = `/desk/li/pair-1/${encodeURIComponent(url)}`;
+      expect(toolImageSrc({ imageUrl: url, mimeType: 'image/png' })).toBe(expectedRemote);
+      expect(projectedImageSrc({ imageUrl: url, mimeType: 'image/png' })).toBe(expectedRemote);
+    });
+
+    it('内联小图仍回退到 data URL', () => {
+      expect(projectedImageSrc({ data: 'AAAA', mimeType: 'image/webp' })).toBe(
+        'data:image/webp;base64,AAAA'
+      );
+    });
   });
 });

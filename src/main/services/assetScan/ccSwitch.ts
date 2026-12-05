@@ -1,9 +1,16 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import Database from 'better-sqlite3';
+import { createRequire } from 'node:module';
+import type Database from 'better-sqlite3';
 import type { DiscoveredInstruction } from './instructions';
 import type { DiscoveredMcpServer } from './mcp';
 import type { DiscoveredSkill } from './skills';
+
+let BetterSqlite3: typeof Database | undefined;
+function loadBetterSqlite3(): typeof Database {
+  BetterSqlite3 ??= createRequire(import.meta.url)('better-sqlite3') as typeof Database;
+  return BetterSqlite3;
+}
 
 const asText = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
 
@@ -22,7 +29,8 @@ const asStringRecord = (value: unknown): Record<string, string> => {
 function openDb(file: string): Database.Database | null {
   if (!fs.existsSync(file)) return null;
   try {
-    return new Database(file, { readonly: true, fileMustExist: true });
+    const DatabaseCtor = loadBetterSqlite3();
+    return new DatabaseCtor(file, { readonly: true, fileMustExist: true });
   } catch {
     return null;
   }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { windowChromeOptions } from './windowChrome';
+import { defaultWindowSurfaceColor, windowChromeOptions } from './windowChrome';
 
 describe('windowChromeOptions', () => {
   it('keeps the Windows host opaque and exposes native caption buttons for a pinned workbench', () => {
@@ -8,6 +8,7 @@ describe('windowChromeOptions', () => {
       titleBarStyle: 'hidden',
       thickFrame: true,
       transparent: false,
+      backgroundColor: '#ffffff',
       titleBarOverlay: { color: '#ffffff', symbolColor: '#111111', height: 44 },
     });
   });
@@ -19,18 +20,28 @@ describe('windowChromeOptions', () => {
     });
   });
 
-  it.each(['darwin', 'linux'])('preserves transparent pinned workbenches on %s', (platform) => {
-    const options = windowChromeOptions(platform, true, false);
-    expect(options.transparent).toBe(true);
-    expect(options.backgroundColor).toBe('#00000000');
-    expect(options.titleBarOverlay).toBeUndefined();
-    expect(options.frame).toBe(platform === 'darwin');
-  });
+  it.each(['darwin', 'linux'])(
+    'uses an opaque theme surface for pinned workbenches on %s to avoid full-screen transparency GPU bloat',
+    (platform) => {
+      const light = windowChromeOptions(platform, true, false);
+      expect(light.transparent).toBe(false);
+      expect(light.backgroundColor).toBe(defaultWindowSurfaceColor(false));
+      expect(light.titleBarOverlay).toBeUndefined();
+      expect(light.frame).toBe(platform === 'darwin');
+      expect(light.titleBarStyle).toBe(platform === 'darwin' ? 'hiddenInset' : 'hidden');
 
-  it('keeps Linux controls in the renderer', () => {
+      const dark = windowChromeOptions(platform, true, true);
+      expect(dark.transparent).toBe(false);
+      expect(dark.backgroundColor).toBe(defaultWindowSurfaceColor(true));
+    }
+  );
+
+  it('keeps Linux controls in the renderer with opaque surface', () => {
     expect(windowChromeOptions('linux', false, false)).toEqual({
       frame: false,
       titleBarStyle: 'hidden',
+      transparent: false,
+      backgroundColor: '#ffffff',
     });
   });
 });

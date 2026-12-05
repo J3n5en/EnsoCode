@@ -75,7 +75,7 @@ const types = (worker: number) =>
 it('菜单重启：没有会话明确返回 no-session；有会话只发一次请求，换代后按断点重建会话', () => {
   const events: unknown[] = [];
   setAgentEventListener((event) => events.push(event));
-  startAgentWorker();
+  startAgentWorker({ eager: true });
   fork.children[0].emit('spawn');
 
   expect(requestGracefulWorkerRestart()).toBe('no-session');

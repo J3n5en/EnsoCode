@@ -15,6 +15,7 @@ vi.mock('electron', () => ({
     getVersion: () => m.version,
     on: vi.fn(),
   },
+  BaseWindow: { getAllWindows: () => [{}], getFocusedWindow: () => null },
   BrowserWindow: { getAllWindows: () => [{}], getFocusedWindow: () => null },
   autoUpdater: { on: vi.fn() },
   dialog: { showMessageBox: vi.fn() },

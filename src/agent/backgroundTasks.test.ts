@@ -1798,4 +1798,24 @@ describe('疑似闲置与保留', () => {
     manager.stop(own, true);
     manager.stop(childTask, true);
   });
+
+  it('任务结束且完成通知消费后裁剪内存 output 至 TAIL_LIMIT，磁盘 logPath 仍保留全量', async () => {
+    const { manager, ended } = makeManager();
+    const taskId = manager.start(
+      's1',
+      `node -e "process.stdout.write('A'.repeat(25000))"`,
+      tmpdir()
+    );
+    await vi.waitFor(() => expect(ended.includes(taskId)).toBe(true), {
+      timeout: 5_000,
+    });
+    const internalTasks = (manager as unknown as { tasks: Map<string, { output: string }> }).tasks;
+    const task = internalTasks.get(taskId);
+    expect(task).toBeDefined();
+    expect(task!.output.length).toBeLessThanOrEqual(8_000);
+    const logPath = manager.logPathOf(taskId);
+    expect(logPath).toBeTruthy();
+    const { readFileSync } = await import('node:fs');
+    expect(readFileSync(logPath!, 'utf8').length).toBeGreaterThanOrEqual(25_000);
+  });
 });

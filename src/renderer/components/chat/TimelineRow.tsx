@@ -122,6 +122,7 @@ import { parseMcpToolName } from '@/lib/mcpToolName';
 import { addSidePanelChanges, openSidePanelTaskLog } from '@/lib/sidePanelDock';
 import { formatTerminalOutput, stripAnsi } from '@/lib/terminalText';
 import { usesToolCard } from '@/lib/toolCards';
+import { projectedImageSrc } from '@/lib/toolImage';
 import { SUBAGENT_OP_LABEL_KEYS, TOOL_LABEL_KEYS, toolLabel } from '@/lib/toolLabels';
 import { cn } from '@/lib/utils';
 import { useSecretaryStore } from '@/stores/secretary';
@@ -311,6 +312,7 @@ function itemEqual(prev: TimelineRowProps, next: TimelineRowProps): boolean {
         a.fileChanges === b.fileChanges &&
         a.imagePath === b.imagePath &&
         a.image?.data === b.image?.data &&
+        a.image?.imageUrl === b.image?.imageUrl &&
         a.image?.mimeType === b.image?.mimeType &&
         a.generatedImages === b.generatedImages &&
         a.todos === b.todos &&
@@ -1621,14 +1623,18 @@ export const TimelineRow = memo(function TimelineRow({
           data-enso="message-user"
           className={cn('group/user flex flex-col gap-1.5', fromMain ? 'items-start' : 'items-end')}
         >
-          {item.images.map((image, index) => (
-            <ZoomableImage
-              // biome-ignore lint/suspicious/noArrayIndexKey: 图片无稳定 id，消息整体快照替换
-              key={index}
-              src={`data:${image.mimeType};base64,${image.data}`}
-              className="max-h-48 max-w-full rounded-lg border object-contain"
-            />
-          ))}
+          {item.images.map((image, index) => {
+            const src = projectedImageSrc(image);
+            if (!src) return null;
+            return (
+              <ZoomableImage
+                // biome-ignore lint/suspicious/noArrayIndexKey: 图片无稳定 id，消息整体快照替换
+                key={index}
+                src={src}
+                className="max-h-48 max-w-full rounded-lg border object-contain"
+              />
+            );
+          })}
           {item.text && (
             <UserText
               text={item.text}
@@ -3726,7 +3732,18 @@ function TodoRow({ todos }: { todos: TodoItem[] }) {
 }
 
 /** 切会话会卸载时间线，挂载时刻不能当起点。有 since 用打点；否则按会话+行 key 记住第一次出现的时刻。 */
+const MAX_ELAPSED_START_ENTRIES = 500;
 const elapsedStartByKey = new Map<string, number>();
+
+function recordElapsedStart(key: string, startedAt: number): void {
+  if (elapsedStartByKey.has(key)) elapsedStartByKey.delete(key);
+  elapsedStartByKey.set(key, startedAt);
+  while (elapsedStartByKey.size > MAX_ELAPSED_START_ENTRIES) {
+    const oldest = elapsedStartByKey.keys().next().value;
+    if (oldest === undefined) break;
+    elapsedStartByKey.delete(oldest);
+  }
+}
 
 /** 运行中的前台命令移交为后台任务，或结束阻塞等待（被等的继续跑）；worker 拒绝时稍后恢复可点 */
 function MoveToBackgroundButton({ callId, waiting }: { callId: string; waiting: boolean }) {
@@ -3853,7 +3870,7 @@ function RunningElapsed({ itemKey, since }: { itemKey: string; since?: number })
   if (startRef.current === null) {
     const cacheKey = `${sessionId}:${itemKey}`;
     startRef.current = since ?? elapsedStartByKey.get(cacheKey) ?? Date.now();
-    if (since === undefined) elapsedStartByKey.set(cacheKey, startRef.current);
+    if (since === undefined) recordElapsedStart(cacheKey, startRef.current);
   }
   const origin = since ?? startRef.current;
   const [, tick] = useState(0);

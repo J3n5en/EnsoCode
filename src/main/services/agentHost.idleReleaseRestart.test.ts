@@ -90,7 +90,7 @@ const commandsTo = (worker: number) =>
 // 优雅换代时会话按断点在下一代重建（仍挂着 spawn 时定死的旧技能/工具）：
 // 仅空闲释放不能因换代就报「已释放」，否则秘书侧丢掉待释放标记，新技能永远不生效
 it('优雅换代：等待中的仅空闲释放不按 released=true 收口；换代窗口内的释放排给下一代，不当场报已释放', async () => {
-  startAgentWorker();
+  startAgentWorker({ eager: true });
   fork.children[0].emit('spawn');
   expect(sendAgentCommand(spawn)).toEqual({ ok: true });
   expect(requestGracefulWorkerRestart()).toBe('requested');

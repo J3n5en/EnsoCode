@@ -28,6 +28,7 @@ export type FileLinkState =
 
 const BATCH_DELAY_MS = 50;
 export const FILE_LINK_BATCH_MAX = 200;
+export const FILE_LINK_CACHE_MAX = 2000;
 const MISSING_TTL_MS = 30_000;
 const MISSING: FileLinkState = { status: 'missing' };
 
@@ -81,7 +82,13 @@ function store(key: string, state: FileLinkState): void {
   const previous = cache.get(key)?.state;
   const same = sameState(previous, state);
   // 内容没变就沿用旧对象，订阅方不重渲染
+  if (cache.has(key)) cache.delete(key);
   cache.set(key, { state: same && previous ? previous : state, epoch, at: Date.now() });
+  while (cache.size > FILE_LINK_CACHE_MAX) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
   if (!same) for (const listener of listeners.get(key) ?? []) listener();
 }
 
@@ -140,7 +147,14 @@ function flush(): void {
 
 function request(scope: FileLinkScope, query: FilesLinkQuery): void {
   const key = keyOf(scope, query);
-  if (inflight.has(key) || fresh(cache.get(key))) return;
+  const existing = cache.get(key);
+  if (inflight.has(key) || fresh(existing)) {
+    if (existing) {
+      cache.delete(key);
+      cache.set(key, existing);
+    }
+    return;
+  }
   inflight.add(key);
   const batchKey = `${scope.conversationId}\0${scope.projectId}`;
   const batch = pending.get(batchKey) ?? { scope, queries: new Map<string, FilesLinkQuery>() };

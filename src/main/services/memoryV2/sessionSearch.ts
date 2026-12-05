@@ -36,9 +36,10 @@ export interface SessionSearchResult {
 }
 
 const MAX_CACHE_FILES = 64;
-const MAX_CACHE_TOTAL_CHARS = 16 * 1024 * 1024;
+const MAX_CACHE_TOTAL_CHARS = 4 * 1024 * 1024;
 const MAX_CACHE_SINGLE_FILE_CHARS = 512 * 1024;
 const MAX_DIR_CACHE_ENTRIES = 32;
+const CACHE_IDLE_CLEAR_MS = 5 * 60 * 1000;
 
 const LONG_TERM_MEMORY_RE = /<long_term_memory>[\s\S]*?<\/long_term_memory>/g;
 const ISO_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -92,7 +93,6 @@ export interface ReadSessionTranscriptOptions {
 interface CachedMessageEntry {
   role: 'user' | 'assistant';
   text: string;
-  lowerText: string;
   entryId?: string;
   timestamp?: string;
   timestampMs: number | null;
@@ -138,6 +138,16 @@ const transcriptCache = new Map<string, CachedTranscriptFile>();
 const dirListingCache = new Map<string, CachedDirListing>();
 let cacheTotalChars = 0;
 let lruAccessSeq = 0;
+let idleClearTimer: ReturnType<typeof setTimeout> | undefined;
+
+function touchCacheIdleTimer(): void {
+  if (idleClearTimer) clearTimeout(idleClearTimer);
+  idleClearTimer = setTimeout(() => {
+    idleClearTimer = undefined;
+    clearSessionSearchCache();
+  }, CACHE_IDLE_CLEAR_MS);
+  idleClearTimer.unref?.();
+}
 
 // Reusable single-threaded scratch buffers for inverted-index entry counting (zero per-query allocs).
 let scratchCounts = new Uint16Array(256);
@@ -150,6 +160,10 @@ const scratchCandidates: number[] = [];
 
 /** 清空会话搜索内存 LRU 缓存（供测试或主动释放内存使用） */
 export function clearSessionSearchCache(): void {
+  if (idleClearTimer) {
+    clearTimeout(idleClearTimer);
+    idleClearTimer = undefined;
+  }
   transcriptCache.clear();
   dirListingCache.clear();
   cacheTotalChars = 0;
@@ -187,6 +201,7 @@ function getCachedFile(
     return null;
   }
   cached.lastAccessSeq = ++lruAccessSeq;
+  touchCacheIdleTimer();
   return cached;
 }
 
@@ -225,6 +240,7 @@ function putCachedFile(filePath: string, entry: CachedTranscriptFile): void {
   entry.lastAccessSeq = ++lruAccessSeq;
   transcriptCache.set(filePath, entry);
   cacheTotalChars += entry.charCount;
+  touchCacheIdleTimer();
 }
 
 function isAsciiLower(c: number): boolean {
@@ -542,7 +558,6 @@ function extractEntryFromJsonlLine(line: string): CachedMessageEntry | null {
   return {
     role,
     text,
-    lowerText: text.toLowerCase(),
     entryId: typeof obj.id === 'string' ? obj.id : undefined,
     timestamp,
     timestampMs,
@@ -575,8 +590,8 @@ function parseTranscriptFileForCache(
 
     const entryIdx = entries.length;
     entries.push(entry);
-    charCount += entry.text.length + entry.lowerText.length;
-    indexEntryTokens(entryIdx, entry.lowerText, tokenIndex, asciiWords);
+    charCount += entry.text.length;
+    indexEntryTokens(entryIdx, entry.text.toLowerCase(), tokenIndex, asciiWords);
     if (entry.timestampMs !== null) {
       if (minTsMs === null || entry.timestampMs < minTsMs) minTsMs = entry.timestampMs;
       if (maxTsMs === null || entry.timestampMs > maxTsMs) maxTsMs = entry.timestampMs;
@@ -657,6 +672,7 @@ function putDirListingCache(rootDir: string, entry: CachedDirListing): void {
   }
   entry.lastAccessSeq = ++lruAccessSeq;
   dirListingCache.set(rootDir, entry);
+  touchCacheIdleTimer();
 }
 
 function buildTargetsFromListing(
@@ -716,6 +732,7 @@ function tryReuseDirListing(rootDir: string): CachedDirListing | null {
   }
 
   cached.lastAccessSeq = ++lruAccessSeq;
+  touchCacheIdleTimer();
   return cached;
 }
 
@@ -906,7 +923,6 @@ export async function searchSessionTranscripts(
     target: TargetFile;
     role: 'user' | 'assistant' | 'summary';
     text: string;
-    lowerText: string;
     entryId?: string;
     seq?: number;
     timestamp?: string;
@@ -920,13 +936,12 @@ export async function searchSessionTranscripts(
 
   const scoreEntry = (target: TargetFile, entry: CachedMessageEntry, seq: number): boolean => {
     if (!matchesTimeWindow(entry.timestampMs, target.mtimeMs, afterMs, beforeMs)) return false;
-    const gate = passesRelevanceGate(terms, entry.lowerText);
+    const gate = passesRelevanceGate(terms, entry.text.toLowerCase());
     if (!gate.pass) return false;
     scored.push({
       target,
       role: entry.role,
       text: entry.text,
-      lowerText: entry.lowerText,
       entryId: entry.entryId,
       seq,
       timestamp: entry.timestamp,
@@ -949,7 +964,6 @@ export async function searchSessionTranscripts(
       target,
       role: 'summary',
       text: summary,
-      lowerText: lower,
       timestamp: target.updatedAt ?? new Date(target.mtimeMs).toISOString(),
       score: gate.coverage * 8 + gate.matchedCount * 0.8,
     });
@@ -1050,7 +1064,7 @@ export async function searchSessionTranscripts(
       sessionId: item.target.sessionId,
       projectId: item.target.projectId,
       role: item.role,
-      snippet: makeSnippet(item.text, item.lowerText, terms),
+      snippet: makeSnippet(item.text, item.text.toLowerCase(), terms),
       ...(item.entryId ? { entryId: item.entryId } : {}),
       ...(item.seq !== undefined ? { seq: item.seq } : {}),
       ...(item.timestamp ? { timestamp: item.timestamp } : {}),

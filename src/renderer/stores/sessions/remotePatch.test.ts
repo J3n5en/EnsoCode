@@ -91,9 +91,73 @@ describe('applyConversationsPatchToState', () => {
       upserts: { b: { set: incoming, unset: [] } },
       removes: [],
     });
-    expect(next.conversations.b).toEqual(incoming);
+    expect(next.conversations.b).toMatchObject(incoming);
+    expect(next.conversations.b.customEntries).toEqual([]);
+    expect(next.conversations.b.toolOutputs).toEqual({});
     expect(next.order).toEqual(['b', 'a']);
     expect(next.activeId).toBe('a');
+  });
+
+  it('跨窗口新会话补齐运行态集合，resync 走同一条水合', () => {
+    const incoming: Row = {
+      id: 'phone',
+      projectId: 'p',
+      title: 'from phone',
+      createdAt: 2,
+    };
+    const inserted = applyConversationsPatchToState(state({ a: row('a') }, ['a'], 'a'), {
+      upserts: { phone: { set: incoming, unset: [] } },
+      removes: [],
+    });
+    const phone = inserted.conversations.phone;
+    expect(phone.customEntries).toEqual([]);
+    expect(phone.commands).toEqual([]);
+    expect(phone.toolOutputs).toEqual({});
+    expect(phone.toolDeadlineAt).toEqual({});
+    expect(phone.toolStartedAt).toEqual({});
+    expect(phone.toolEnded).toEqual({});
+    expect(phone.toolTodos).toEqual({});
+    expect(phone.pendingApprovals).toEqual([]);
+    expect(phone.pendingAsks).toEqual([]);
+    expect(phone.backgroundTasks).toEqual([]);
+    expect(phone.subagents).toEqual([]);
+    expect(phone.dispatchMainEvents).toEqual({});
+    expect(phone.messages).toEqual([]);
+    expect(phone.title).toBe('from phone');
+    expect(phone.status).toBe('idle');
+    expect(phone.lastSeq).toBe(0);
+
+    const kept = applyConversationsPatchToState(state({}, [], null), {
+      upserts: {
+        b: {
+          set: {
+            id: 'b',
+            createdAt: 1,
+            customEntries: [{ kind: 'note' }],
+            toolOutputs: { t: 'x' },
+          },
+          unset: [],
+        },
+      },
+      removes: [],
+    });
+    expect(kept.conversations.b.customEntries).toEqual([{ kind: 'note' }]);
+    expect(kept.conversations.b.toolOutputs).toEqual({ t: 'x' });
+    expect(kept.conversations.b.commands).toEqual([]);
+
+    const resynced = resyncConversationsState(
+      state({ a: row('a', { status: 'running' }) }, ['a'], 'a'),
+      {
+        state: {
+          conversations: { a: row('a'), phone: incoming },
+          order: ['phone', 'a'],
+        },
+      }
+    );
+    expect(resynced.conversations.phone.customEntries).toEqual([]);
+    expect(resynced.conversations.phone.toolOutputs).toEqual({});
+    expect(resynced.conversations.a.status).toBe('running');
+    expect(resynced.conversations.a.messages).toEqual([]);
   });
 
   it('ignores partial patches for conversations this renderer does not have', () => {

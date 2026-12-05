@@ -45,7 +45,7 @@ afterEach(() => stopAgentWorker());
 const spawnWorker = (state: Record<string, unknown>) => {
   fork.state = state;
   fork.posted = [];
-  startAgentWorker();
+  startAgentWorker({ eager: true });
   fork.spawn?.();
   return fork.envs.at(-1) ?? {};
 };

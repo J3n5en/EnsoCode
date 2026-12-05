@@ -45,16 +45,16 @@ const appLoggingCommands = () =>
   fork.posted.filter((message) => (message as { type?: unknown }).type === 'set-app-logging');
 
 it('worker 启动时经 env 拿到 Main 当前的应用日志开关，缺省关', () => {
-  startAgentWorker();
+  startAgentWorker({ eager: true });
   expect(fork.envs.at(-1)?.[APP_LOGGING_ENV]).toBe('0');
   stopAgentWorker();
   setAppLoggingEnabled(true);
-  startAgentWorker();
+  startAgentWorker({ eager: true });
   expect(fork.envs.at(-1)?.[APP_LOGGING_ENV]).toBe('1');
 });
 
 it('切换后推给运行中的 worker，无需重启', () => {
-  startAgentWorker();
+  startAgentWorker({ eager: true });
   fork.spawn?.();
   const forks = fork.envs.length;
   setAppLoggingEnabled(true);

@@ -315,4 +315,91 @@ describe('release-parent ifIdle 不打断还在跑的子代理', () => {
       await ctx.supervisor.shutdown();
     }
   });
+
+  it('父会话释放后子代理已结束的后台任务仍可经 task_output 读取，任务条不被清空', async () => {
+    const ctx = await setup();
+    try {
+      ctx.supervisor.handleCommand({
+        type: 'prompt-child',
+        identity: child,
+        requestId: 'run-1',
+        task: { text: 'run it', images: [], fileMentions: [] },
+      });
+      ctx.childSession.emit({ type: 'agent_start' });
+      await ctx.childBash.execute('call-1', { command: 'echo finished-output', background: true });
+      const ended = () =>
+        ctx.events.find(
+          (event): event is Extract<AgentWorkerEvent, { type: 'task-ended' }> =>
+            event.type === 'task-ended'
+        );
+      await until(() => ended() !== undefined);
+      const taskId = ended()!.taskId;
+      finishRound(ctx.childSession, '做完了');
+      await until(() =>
+        ctx.events.some(
+          (event) => event.type === 'turn-completed' && event.identity.sessionId === child.sessionId
+        )
+      );
+
+      await release(ctx, 'rel-done');
+      expect(releaseResult(ctx.events, 'rel-done')).toMatchObject({ released: true });
+
+      const bgTasks = (
+        ctx.supervisor as unknown as {
+          bgTasks: {
+            read(taskId: string): Promise<{ status: string; output: string } | null>;
+            snapshot(sessionId: string): Array<{ taskId: string }>;
+          };
+        }
+      ).bgTasks;
+      expect(await bgTasks.read(taskId)).toMatchObject({
+        status: 'done',
+        output: expect.stringContaining('finished-output'),
+      });
+      expect(bgTasks.snapshot(child.sessionId).map((task) => task.taskId)).toContain(taskId);
+      const wiped = ctx.events.some(
+        (event) =>
+          event.type === 'unopened-background-tasks' &&
+          event.sessionId === child.sessionId &&
+          !event.tasks.some((task) => task.taskId === taskId)
+      );
+      expect(wiped).toBe(false);
+    } finally {
+      await ctx.supervisor.shutdown();
+    }
+  });
+
+  it('最后一个会话释放后上报 worker-idle=true，新命令到达时上报 worker-idle=false', async () => {
+    const ctx = await setup();
+    try {
+      const idleSignals = () =>
+        (ctx.events as Array<{ type: string; idle?: boolean }>).filter(
+          (event) => event.type === 'worker-idle'
+        );
+      expect(idleSignals()).toEqual([]);
+
+      await release(ctx, 'rel-last');
+      expect(releaseResult(ctx.events, 'rel-last')).toMatchObject({ released: true });
+      expect(idleSignals()).toEqual([{ type: 'worker-idle', idle: true }]);
+
+      ctx.supervisor.handleCommand({
+        type: 'spawn-parent',
+        identity: { sessionId: 'parent-2', generation: '33333333-3333-4333-8333-333333333333' },
+        cwd: tmpdir(),
+        model: {
+          api: 'openai-completions',
+          baseUrl: 'https://example.test/v1',
+          apiKey: 'fixture',
+          modelId: 'm',
+          settingsProviderId: 'p',
+        },
+      });
+      expect(idleSignals()).toEqual([
+        { type: 'worker-idle', idle: true },
+        { type: 'worker-idle', idle: false },
+      ]);
+    } finally {
+      await ctx.supervisor.shutdown();
+    }
+  });
 });

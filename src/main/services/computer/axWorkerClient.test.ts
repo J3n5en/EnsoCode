@@ -90,6 +90,21 @@ describe('createAxWorkerClient', () => {
     await expect(client.call({ op: 'snapshot', pid: 1, maxDepth: 1 })).resolves.toEqual([]);
     expect(terminate).not.toHaveBeenCalled();
   });
+
+  it('空闲超过 idleMs 自动终止 worker，下次调用懒重启', async () => {
+    const { spawned, spawn } = fakeWorkers();
+    const client = createAxWorkerClient({ timeoutMs: 1000, idleMs: 30, spawn });
+    const first = client.call({ op: 'focused' });
+    spawned[0].emit('message', { id: spawned[0].jobs[0].id, ok: true, result: 'ok1' });
+    await expect(first).resolves.toBe('ok1');
+
+    await vi.waitFor(() => expect(spawned[0].terminate).toHaveBeenCalledOnce());
+
+    const second = client.call({ op: 'focused' });
+    expect(spawned).toHaveLength(2);
+    spawned[1].emit('message', { id: spawned[1].jobs[0].id, ok: true, result: 'ok2' });
+    await expect(second).resolves.toBe('ok2');
+  });
 });
 
 describe('createAxWorkerClient crash isolation', () => {

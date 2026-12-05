@@ -1025,7 +1025,7 @@ function MarkdownTable({ children, node }: { children?: ReactNode; node?: Elemen
   }
 
   const toolClass =
-    'rounded-md border bg-background/80 p-1.5 text-muted-foreground opacity-0 backdrop-blur transition-opacity group-hover/table:opacity-100';
+    'rounded-md border bg-background/95 p-1.5 text-muted-foreground opacity-0 transition-opacity group-hover/table:opacity-100';
   const tableClass = cn(
     'border-collapse text-(length:--chat-table-size) [font-weight:var(--chat-table-weight)] leading-[1.5]',
     wrap

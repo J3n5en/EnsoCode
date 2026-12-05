@@ -85,4 +85,83 @@ describe('NodeLayers', () => {
     expect(layers.view('n1')).toBeUndefined();
     expect(changes.at(-1)).toBe('local');
   });
+
+  it('后台节点视图超过 maxInactive 时按 LRU 销毁最久未用的视图', () => {
+    const destroyed: string[] = [];
+    const layers = new NodeLayers<{ nodeId: string }>(
+      {
+        create: (nodeId) => ({ nodeId }),
+        show: () => {},
+        destroy: (view) => destroyed.push(view.nodeId),
+      },
+      () => {},
+      { maxInactive: 2, idleMs: 0 }
+    );
+    layers.switchTo('n1');
+    layers.switchTo('n2');
+    layers.switchTo('n3');
+    expect(destroyed).toEqual([]);
+    // 切到 n4 时后台已有 n1, n2, n3（共 3 个），最久未用的 n1 被销毁
+    layers.switchTo('n4');
+    expect(destroyed).toEqual(['n1']);
+    expect(layers.view('n1')).toBeUndefined();
+    expect(layers.view('n2')).toBeDefined();
+    expect(layers.view('n3')).toBeDefined();
+    expect(layers.view('n4')).toBeDefined();
+    layers.reset();
+  });
+
+  it('后台节点视图空闲超过 idleMs 后被自动销毁，当前激活视图不受影响', () => {
+    let now = 1_000;
+    const destroyed: string[] = [];
+    const layers = new NodeLayers<{ nodeId: string }>(
+      {
+        create: (nodeId) => ({ nodeId }),
+        show: () => {},
+        destroy: (view) => destroyed.push(view.nodeId),
+      },
+      () => {},
+      { maxInactive: 2, idleMs: 60_000, now: () => now }
+    );
+    layers.switchTo('n1');
+    layers.switchTo('n2');
+    now += 30_000;
+    layers.evictIdle();
+    expect(destroyed).toEqual([]);
+    now += 30_000;
+    layers.evictIdle();
+    expect(destroyed).toEqual(['n1']);
+    expect(layers.view('n1')).toBeUndefined();
+    expect(layers.view('n2')).toBeDefined();
+    layers.reset();
+  });
+
+  it('报了未发送草稿的后台层不被空闲超时或 LRU 销毁', () => {
+    let now = 1_000;
+    const destroyed: string[] = [];
+    const drafts = new Set(['n1']);
+    const layers = new NodeLayers<{ nodeId: string }>(
+      {
+        create: (nodeId) => ({ nodeId }),
+        show: () => {},
+        destroy: (view) => destroyed.push(view.nodeId),
+      },
+      () => {},
+      { maxInactive: 1, idleMs: 60_000, now: () => now, retain: (view) => drafts.has(view.nodeId) }
+    );
+    layers.switchTo('n1');
+    layers.switchTo('n2');
+    layers.switchTo('n3');
+    expect(destroyed).toEqual(['n2']);
+    expect(layers.view('n1')).toBeDefined();
+    now += 60_000;
+    layers.evictIdle();
+    expect(destroyed).toEqual(['n2']);
+    expect(layers.view('n1')).toBeDefined();
+    expect(layers.view('n3')).toBeDefined();
+    drafts.delete('n1');
+    layers.evictIdle();
+    expect(destroyed).toEqual(['n2', 'n1']);
+    layers.reset();
+  });
 });

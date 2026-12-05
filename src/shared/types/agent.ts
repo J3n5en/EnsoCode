@@ -1960,7 +1960,7 @@ export type AgentCommand =
       identity: SessionIdentity;
       entry: AgentSessionCustomEntry;
     }
-  | { type: 'snapshot'; sessionId?: string }
+  | { type: 'snapshot'; sessionId?: string; bodySessionId?: string }
   | { type: 'reload-session'; requestId: string; sessionId: string }
   /** 不可被闲置回收的会话全集（桌面正在查看 + 手机订阅中），每次全量覆盖 */
   | { type: 'pin-sessions'; sessionIds: string[] }
@@ -2012,8 +2012,28 @@ export type ProjectedPart =
   | { type: 'text'; text: string }
   | { type: 'thinking'; text: string }
   | { type: 'toolCall'; id: string; name: string; arguments?: unknown }
-  | { type: 'image'; data: string; mimeType: string }
+  | { type: 'image'; mimeType: string; data?: string; imageUrl?: string }
   | { type: 'unknown' };
+
+export type ProjectedImagePart = Extract<ProjectedPart, { type: 'image' }>;
+
+/** 校验图片片段：至少提供 inline data 或外置 imageUrl 之一，向后兼容纯 base64 */
+export function parseProjectedImagePart(value: unknown): ProjectedImagePart | null {
+  if (!isRecord(value) || value.type !== 'image' || typeof value.mimeType !== 'string') {
+    return null;
+  }
+  const hasData = value.data !== undefined;
+  const hasUrl = value.imageUrl !== undefined;
+  if (!hasData && !hasUrl) return null;
+  if (hasData && typeof value.data !== 'string') return null;
+  if (hasUrl && (typeof value.imageUrl !== 'string' || value.imageUrl.length === 0)) return null;
+  return {
+    type: 'image',
+    mimeType: value.mimeType,
+    ...(hasData ? { data: value.data as string } : {}),
+    ...(hasUrl ? { imageUrl: value.imageUrl as string } : {}),
+  };
+}
 
 /** assistant 消息的 token 用量（白名单投影自 pi 的 usage） */
 export interface TokenUsage {
@@ -2175,6 +2195,11 @@ export interface SessionSnapshot {
   planState?: PlanState;
   /** 压完提示的锚点，**绝对消息 index** 口径（压完那刻 messages.length），不随 baseIndex 平移 */
   compactionNoticeAt?: number;
+  /**
+   * 仅拉取指定会话正文（bodySessionId）时，其余会话的 messages 置为空数组并带此标记；
+   * 渲染层据此保留既有消息正文，仅更新状态与元数据。
+   */
+  messagesOmitted?: true;
 }
 
 /** 手动只读快照的水位仅用于重读，不改变自动 snapshot 的兼容契约。 */
@@ -3305,6 +3330,14 @@ function isProjectedCodemodeCalls(value: unknown): value is ProjectedCodemodeCal
 }
 
 function hasValidProjectedMetadata(value: Record<string, unknown>): boolean {
+  if (value.content !== undefined) {
+    if (!Array.isArray(value.content)) return false;
+    for (const part of value.content) {
+      if (isRecord(part) && part.type === 'image' && !parseProjectedImagePart(part)) {
+        return false;
+      }
+    }
+  }
   if (value.generatedImages !== undefined && !parseGeneratedImagePaths(value.generatedImages))
     return false;
   if (value.rtk !== undefined && !parseRtkToolStats(value.rtk)) return false;
@@ -4259,6 +4292,7 @@ export function parseSessionSnapshot(value: unknown): SessionSnapshot | null {
       'compactionNoticeAt',
       'planState',
       'requestBody',
+      'messagesOmitted',
     ]) ||
     !parseAnySessionIdentity(value.identity) ||
     (value.status !== 'idle' && value.status !== 'running' && value.status !== 'failed') ||
@@ -4281,7 +4315,8 @@ export function parseSessionSnapshot(value: unknown): SessionSnapshot | null {
     (value.baseIndex !== undefined &&
       (typeof value.baseIndex !== 'number' ||
         !Number.isInteger(value.baseIndex) ||
-        value.baseIndex < 0))
+        value.baseIndex < 0)) ||
+    (value.messagesOmitted !== undefined && value.messagesOmitted !== true)
   ) {
     return null;
   }
@@ -5193,10 +5228,14 @@ const agentCommandParsers = {
       : null;
   },
   snapshot: (value: Record<string, unknown>): AgentCommand | null => {
-    if (hasExactKeys(value, ['type'])) return { type: 'snapshot' };
-    return hasExactKeys(value, ['type', 'sessionId']) && isNonEmptyString(value.sessionId)
-      ? { type: 'snapshot', sessionId: value.sessionId }
-      : null;
+    if (!hasOnlyKeys(value, ['type', 'sessionId', 'bodySessionId'])) return null;
+    if (value.sessionId !== undefined && !isNonEmptyString(value.sessionId)) return null;
+    if (value.bodySessionId !== undefined && !isNonEmptyString(value.bodySessionId)) return null;
+    return {
+      type: 'snapshot',
+      ...(value.sessionId !== undefined ? { sessionId: value.sessionId } : {}),
+      ...(value.bodySessionId !== undefined ? { bodySessionId: value.bodySessionId } : {}),
+    };
   },
   'pin-sessions': (value: Record<string, unknown>): AgentCommand | null => {
     return hasExactKeys(value, ['type', 'sessionIds']) &&

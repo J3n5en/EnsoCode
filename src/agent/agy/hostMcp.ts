@@ -1,9 +1,34 @@
 import { randomBytes } from 'node:crypto';
 import { createServer, type Server as HttpServer, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+
+interface HostMcpSdk {
+  Server: typeof import('@modelcontextprotocol/sdk/server/index.js').Server;
+  StreamableHTTPServerTransport: typeof import('@modelcontextprotocol/sdk/server/streamableHttp.js').StreamableHTTPServerTransport;
+  CallToolRequestSchema: typeof import('@modelcontextprotocol/sdk/types.js').CallToolRequestSchema;
+  ListToolsRequestSchema: typeof import('@modelcontextprotocol/sdk/types.js').ListToolsRequestSchema;
+}
+
+let mcpSdkPromise: Promise<HostMcpSdk> | undefined;
+
+function loadMcpSdk(): Promise<HostMcpSdk> {
+  mcpSdkPromise ??= Promise.all([
+    import('@modelcontextprotocol/sdk/server/index.js'),
+    import('@modelcontextprotocol/sdk/server/streamableHttp.js'),
+    import('@modelcontextprotocol/sdk/types.js'),
+  ])
+    .then(([serverMod, transportMod, typesMod]) => ({
+      Server: serverMod.Server,
+      StreamableHTTPServerTransport: transportMod.StreamableHTTPServerTransport,
+      CallToolRequestSchema: typesMod.CallToolRequestSchema,
+      ListToolsRequestSchema: typesMod.ListToolsRequestSchema,
+    }))
+    .catch((error) => {
+      mcpSdkPromise = undefined;
+      throw error;
+    });
+  return mcpSdkPromise;
+}
 
 /** agy 里这个 server 的名字：工具在 agy 侧叫 `mcp_enso_<tool>`。 */
 export const ENSO_MCP_SERVER_NAME = 'enso';
@@ -104,6 +129,8 @@ async function handle(req: IncomingMessage, res: import('node:http').ServerRespo
     res.writeHead(401).end();
     return;
   }
+  const { Server, StreamableHTTPServerTransport, CallToolRequestSchema, ListToolsRequestSchema } =
+    await loadMcpSdk();
   const mcp = new Server(
     { name: ENSO_MCP_SERVER_NAME, version: '1.0.0' },
     { capabilities: { tools: {} } }

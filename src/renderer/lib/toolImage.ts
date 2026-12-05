@@ -1,6 +1,9 @@
-/** 工具结果里的图片块：按引用传递原 base64，展开时才拼成 data URL */
+import { routeLocalImageUrl } from '@shared/localImage';
+
+/** 工具结果或消息里的图片块：支持外置 `local-image://` URL 或内联 base64，展开时才解析 URL */
 export interface ToolImage {
-  data: string;
+  data?: string;
+  imageUrl?: string;
   mimeType: string;
 }
 
@@ -13,8 +16,10 @@ export interface ImageViewFacts {
 
 const VIEWABLE = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
+const hasPayload = (image: ToolImage) => Boolean(image.imageUrl || image.data);
+
 const viewable = (image: ToolImage) =>
-  Boolean(image.data) && typeof image.mimeType === 'string' && VIEWABLE.has(image.mimeType);
+  hasPayload(image) && typeof image.mimeType === 'string' && VIEWABLE.has(image.mimeType);
 
 /**
  * 结果里的图片块，优先第一个可显示的；都显示不了时取第一个，预览据此写明「图片无法显示」。
@@ -24,8 +29,18 @@ export function toolImageOf(content: readonly unknown[]): ToolImage | undefined 
   let fallback: ToolImage | undefined;
   for (const part of content) {
     if (!part || typeof part !== 'object') continue;
-    const image = part as { type?: unknown; data?: unknown; mimeType?: unknown };
-    if (image.type !== 'image' || typeof image.data !== 'string') continue;
+    const image = part as {
+      type?: unknown;
+      data?: unknown;
+      imageUrl?: unknown;
+      mimeType?: unknown;
+    };
+    if (
+      image.type !== 'image' ||
+      (typeof image.imageUrl !== 'string' && typeof image.data !== 'string')
+    ) {
+      continue;
+    }
     if (viewable(image as ToolImage)) return image as ToolImage;
     fallback ??= image as ToolImage;
   }
@@ -55,10 +70,22 @@ export function parseImageViewFacts(output: string | null): ImageViewFacts | nul
 }
 
 /**
- * 缩略图地址只来自结果里的图片字节（image_view 在白名单里读过一次、MCP 截图等直接回传），
- * 字节随会话消息走已有的历史通道到桌面和远程端，原文件删了也照样能看。不按路径回头读宿主文件，
- * 远程端因此不经 /desk/li 隧道取任意路径。
+ * 将消息/工具图片片段转为 `<img>` 可用的 src：
+ * 优先使用外置缓存 `imageUrl`（桌面走 `local-image://`，远程 Web 经 `routeLocalImageUrl` 走 `/desk/li/` 代理），
+ * 小图或历史内联消息回退为 `data:${mimeType};base64,${data}`。
+ */
+export function projectedImageSrc(image: ToolImage | undefined): string | null {
+  if (!image) return null;
+  if (image.imageUrl) return routeLocalImageUrl(image.imageUrl);
+  if (image.data && image.mimeType) return `data:${image.mimeType};base64,${image.data}`;
+  return null;
+}
+
+/**
+ * 缩略图地址来自结果里的图片缓存或内联字节（仅白名单可显示 MIME）：
+ * 大图由主进程外置到 `userData/cache/chat-images/` 经 `local-image://chat-image/` 协议提供，
+ * 远程端经 `/desk/li/` 隧道按 sha256 哈希读取，不开放任意宿主路径。
  */
 export function toolImageSrc(image: ToolImage | undefined): string | null {
-  return image && viewable(image) ? `data:${image.mimeType};base64,${image.data}` : null;
+  return image && viewable(image) ? projectedImageSrc(image) : null;
 }

@@ -59,7 +59,7 @@ function SummaryView({ kind, summary }: { kind: ApprovalKind; summary: string })
   const copy = (
     <CopyButton
       text={summary}
-      className="absolute top-1 right-1 z-10 rounded-md bg-background/80 p-1 text-muted-foreground backdrop-blur"
+      className="absolute top-1 right-1 z-10 rounded-md bg-background/95 p-1 text-muted-foreground"
     />
   );
 

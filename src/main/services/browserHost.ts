@@ -90,6 +90,8 @@ const MAX_HEADLESS_TABS = 4;
 /** 会话不在看的 Browser 进程，闲置这么久就卸掉（URL 仍落盘） */
 const IDLE_MS = 5 * 60 * 1000;
 const IDLE_TICK_MS = 30_000;
+/** 所有 tab 休眠/关闭且持续为空 2 分钟后，自动清理 persist:enso-browser 的 HTTP 缓存（保留 cookies/storage） */
+export const EMPTY_CACHE_CLEAR_MS = 2 * 60 * 1000;
 const SCREENSHOT_MAX_WIDTH = 1280;
 /**
  * 无头 tab 的布局 viewport。contentView 的子视图全画在 renderer 之上，无头只能
@@ -209,6 +211,8 @@ interface Tab {
   pickSeq: number;
   /** 正在发合成输入（drag / CDP Input.*），input-event 不算用户接管 */
   synthetic: number;
+  /** 正在执行的 agent 操作计数，用于隐藏时按需关闭后台节流 */
+  activeOps: number;
   /** 上一个占用该 tab 的成员会话；换人后旧快照的 ref 作废 */
   lastHolder?: string;
   /** CDP 截图改过页面视图尺寸，下次显示时要按容器重新对齐 */
@@ -270,7 +274,10 @@ export class BrowserHost {
   private readonly tabClaims = new BrowserTabClaims({
     onChange: (tabId) => {
       const tab = this.tabs.get(tabId);
-      if (tab) this.emitState(tab.ownerSessionId, tabId);
+      if (tab) {
+        this.syncBackgroundThrottling(tab);
+        this.emitState(tab.ownerSessionId, tabId);
+      }
     },
   });
   private counter = 0;
@@ -308,6 +315,7 @@ export class BrowserHost {
   private disposing = false;
   private readonly lastSeen = new Map<string, number>();
   private idleTimer: ReturnType<typeof setInterval> | undefined;
+  private emptyCacheTimer: ReturnType<typeof setTimeout> | undefined;
 
   /** guest view 需要挂在某扇窗口上才有 viewport；由 main/index.ts 注入主窗口获取器。 */
   setHostWindow(provider: () => BrowserWindow | null): void {
@@ -498,6 +506,7 @@ export class BrowserHost {
         // Windows 上 setVisible(false) 之后视图仍可能吃掉点击（设置页盖住工作区时最明显）：
         // 隐藏时把尺寸交出去，0×0 的视图不可能再参与命中测试
         tab.view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+        this.syncBackgroundThrottling(tab);
         if (!tab.devtoolsOpen) {
           for (const cmd of hiddenTabCdpCommands()) void this.cdp(tab, cmd.method, cmd.params);
         }
@@ -561,7 +570,16 @@ export class BrowserHost {
     if (tab.devtools) {
       this.detach(tab.devtools);
       tab.devtools.setVisible(false);
+      if (!tab.devtools.webContents.isDestroyed()) tab.devtools.webContents.close();
+      tab.devtools = undefined;
     }
+  }
+
+  private syncBackgroundThrottling(tab: Tab): void {
+    const contents = tab.view.webContents;
+    if (contents.isDestroyed()) return;
+    const agentActive = tab.locked || Boolean(this.tabClaims.holder(tab.id)) || tab.activeOps > 0;
+    contents.setBackgroundThrottling?.(!agentActive);
   }
 
   private async cdp(tab: Tab, method: string, params: Record<string, unknown>): Promise<unknown> {
@@ -683,6 +701,7 @@ export class BrowserHost {
     if (locked) {
       if (current.designMode) await this.setDesignMode(current.id, false);
       current.locked = true;
+      this.syncBackgroundThrottling(current);
       await this.syncLockOverlay(current);
       this.emitState(sessionId, current.id);
       return;
@@ -692,6 +711,7 @@ export class BrowserHost {
       if (!target && tab.locked) this.tabClaims.userTookOver(tab.id);
       // 遮罩没真删掉就不谎报 unlocked，用户可以再按一次
       if (await this.removeLockOverlay(tab)) tab.locked = false;
+      this.syncBackgroundThrottling(tab);
       this.emitState(tab.ownerSessionId, tab.id);
     }
   }
@@ -1361,6 +1381,31 @@ export class BrowserHost {
     mustTab: () => Tab,
     navigateTab?: Tab
   ): Promise<unknown> {
+    const trackedTab =
+      navigateTab ?? (op !== 'navigate' && op !== 'tabs' ? this.tabFor(sessionId) : undefined);
+    if (trackedTab) {
+      trackedTab.activeOps += 1;
+      // 只记最近使用，不为无头 tab 启动休眠计时（改前只有面板里显示过的 tab 才会被休眠）
+      this.lastSeen.set(trackedTab.id, Date.now());
+      this.syncBackgroundThrottling(trackedTab);
+    }
+    try {
+      return await this.runOp(sessionId, op, params, mustTab, navigateTab);
+    } finally {
+      if (trackedTab) {
+        trackedTab.activeOps = Math.max(0, trackedTab.activeOps - 1);
+        this.syncBackgroundThrottling(trackedTab);
+      }
+    }
+  }
+
+  private async runOp(
+    sessionId: string,
+    op: BrowserOp,
+    params: unknown,
+    mustTab: () => Tab,
+    navigateTab?: Tab
+  ): Promise<unknown> {
     switch (op) {
       case 'navigate':
         return this.navigate(
@@ -1759,7 +1804,7 @@ export class BrowserHost {
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
-        backgroundThrottling: false,
+        backgroundThrottling: true,
       },
     });
     // 默认透明会透过无边框窗口看到桌面；导航空白帧要垫一层不透明底
@@ -1777,6 +1822,7 @@ export class BrowserHost {
       favicon: null,
       pickSeq: 0,
       synthetic: 0,
+      activeOps: 0,
     };
     const contents = view.webContents;
     const push = () => this.emitState(sessionId, id);
@@ -1849,10 +1895,14 @@ export class BrowserHost {
       // destroyTab 已先摘表，等 flush 期间同 id 可能被重建：旧页面销毁只清理仍是自己的那条
       if (this.tabs.get(id) !== tab) return;
       this.tabs.delete(id);
+      this.lastSeen.delete(id);
+      this.userTabs.delete(id);
       this.tabClaims.closeTab(id);
       if (this.currentBySession.get(sessionId) === id) this.currentBySession.delete(sessionId);
       this.emitState(sessionId, id);
+      if (this.tabs.size === 0) this.scheduleEmptyCacheClear();
     });
+    this.cancelEmptyCacheClear();
     this.tabs.set(id, tab);
     this.currentBySession.set(sessionId, id);
     this.layout();
@@ -1898,6 +1948,7 @@ export class BrowserHost {
 
   private async destroyTab(tab: Tab, opts?: { keepPersist?: boolean }): Promise<void> {
     this.tabs.delete(tab.id);
+    this.lastSeen.delete(tab.id);
     this.tabClaims.closeTab(tab.id);
     if (this.currentBySession.get(tab.ownerSessionId) === tab.id) {
       this.currentBySession.delete(tab.ownerSessionId);
@@ -1905,17 +1956,31 @@ export class BrowserHost {
     if (!this.disposing && !opts?.keepPersist && !this.userTabs.has(tab.id)) {
       this.forgetTab(tab.id);
     }
+    this.userTabs.delete(tab.id);
     await this.flush();
     this.teardownDevTools(tab);
     if (this.shownDevtools?.tabId === tab.id) this.shownDevtools = null;
-    if (tab.devtools) {
-      this.detach(tab.devtools);
-      if (!tab.devtools.webContents.isDestroyed()) tab.devtools.webContents.close();
-      tab.devtools = undefined;
-    }
     this.detach(tab.view);
     if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
     this.emitState(tab.ownerSessionId, tab.id);
+    if (this.tabs.size === 0) this.scheduleEmptyCacheClear();
+  }
+
+  private cancelEmptyCacheClear(): void {
+    if (!this.emptyCacheTimer) return;
+    clearTimeout(this.emptyCacheTimer);
+    this.emptyCacheTimer = undefined;
+  }
+
+  private scheduleEmptyCacheClear(): void {
+    if (this.disposing || !this.guestSession || this.tabs.size > 0) return;
+    if (this.emptyCacheTimer) return;
+    this.emptyCacheTimer = setTimeout(() => {
+      this.emptyCacheTimer = undefined;
+      if (this.disposing || this.tabs.size > 0 || !this.guestSession) return;
+      void this.guestSession.clearCache().catch(() => {});
+    }, EMPTY_CACHE_CLEAR_MS);
+    this.emptyCacheTimer.unref?.();
   }
 
   async flush(): Promise<void> {
@@ -1978,6 +2043,7 @@ export class BrowserHost {
     this.lastSeen.set(tabId, Date.now());
     if (this.idleTimer) return;
     this.idleTimer = setInterval(() => void this.hibernateIdleTabs(), IDLE_TICK_MS);
+    this.idleTimer.unref?.();
   }
 
   private async hibernateIdleTabs(): Promise<void> {
@@ -1987,6 +2053,8 @@ export class BrowserHost {
       const seen = this.lastSeen.get(tab.id) ?? tab.createdAt;
       if (now - seen < IDLE_MS) continue;
       const state = this.stateOf(tab);
+      // file: 预览不记 URL，回收后无法恢复，留着
+      if (state.url.startsWith('file:')) continue;
       if (state.url.startsWith('http')) {
         this.rememberTab(tab.id, {
           url: state.url,
@@ -1995,7 +2063,6 @@ export class BrowserHost {
           at: seen,
         });
       }
-      if (state.url.startsWith('file:')) continue;
       await this.destroyTab(tab, { keepPersist: true });
     }
     if (this.tabs.size === 0 && this.idleTimer) {
@@ -2091,6 +2158,7 @@ export class BrowserHost {
   /** 退出前：flush 后关掉全部 tab。 */
   async dispose(): Promise<void> {
     this.disposing = true;
+    this.cancelEmptyCacheClear();
     if (this.idleTimer) {
       clearInterval(this.idleTimer);
       this.idleTimer = undefined;

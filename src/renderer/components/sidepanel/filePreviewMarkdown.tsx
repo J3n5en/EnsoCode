@@ -146,6 +146,27 @@ export function FileMarkdownPreview({
   );
 }
 
+const MAX_PREVIEW_IMAGE_CACHE = 32;
+
+function getPreviewImageCache(cache: Map<string, string>, key: string): string | undefined {
+  const hit = cache.get(key);
+  if (hit !== undefined) {
+    cache.delete(key);
+    cache.set(key, hit);
+  }
+  return hit;
+}
+
+function setPreviewImageCache(cache: Map<string, string>, key: string, dataUrl: string): void {
+  if (cache.has(key)) cache.delete(key);
+  cache.set(key, dataUrl);
+  while (cache.size > MAX_PREVIEW_IMAGE_CACHE) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
 function PreviewImage({
   src,
   alt,
@@ -180,7 +201,7 @@ function PreviewImage({
       setResolved(src);
       return;
     }
-    const cached = cacheKey ? cache.get(cacheKey) : undefined;
+    const cached = cacheKey ? getPreviewImageCache(cache, cacheKey) : undefined;
     if (cached) {
       setResolved(cached);
       return;
@@ -195,7 +216,7 @@ function PreviewImage({
         : resolveRemoteImage(normalizeRemoteImageUrl(src));
     void load.then((dataUrl) => {
       if (!alive) return;
-      if (dataUrl && cacheKey) cache.set(cacheKey, dataUrl);
+      if (dataUrl && cacheKey) setPreviewImageCache(cache, cacheKey, dataUrl);
       setResolved(dataUrl);
     });
     return () => {

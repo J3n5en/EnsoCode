@@ -5,6 +5,7 @@ import { is } from '@electron-toolkit/utils';
 import { firstExistingPath } from '@shared/appServerMode';
 import {
   app,
+  BaseWindow,
   BrowserWindow,
   Menu,
   nativeTheme,
@@ -19,7 +20,7 @@ import { shouldReloadRenderer } from './rendererGone';
 import { showWindow } from './verifyLaunch';
 import { attachPinnedWorkbenchBoundsSync, attachWindowsRestoreWake } from './win32Restore';
 import { fitWindowBounds } from './windowBounds';
-import { windowChromeOptions } from './windowChrome';
+import { defaultWindowSurfaceColor, windowChromeOptions } from './windowChrome';
 import {
   resolveWindowsAppUserModelId,
   shouldSetWindowIcon,
@@ -36,7 +37,7 @@ export interface CreateWindowOptions {
   minHeight?: number;
   /** 持久化窗口位置/尺寸的状态文件名，不传则不持久化 */
   stateFile?: string;
-  parent?: BrowserWindow;
+  parent?: BaseWindow;
   /** 主窗口：UI 走独立顶层 WebContentsView，guest 网页才能垫在下面 */
   pinWorkbenchView?: boolean;
 }
@@ -59,15 +60,66 @@ function loadWindowState(stateFile: string, defaults: WindowState): WindowState 
   return defaults;
 }
 
-const workbenchViews = new WeakMap<BrowserWindow, WebContentsView>();
-const coverViews = new WeakMap<BrowserWindow, WebContentsView>();
+const workbenchViews = new WeakMap<BaseWindow, WebContentsView>();
+const coverViews = new WeakMap<BaseWindow, WebContentsView>();
+const windowFromWebContentsMap = new WeakMap<WebContents, BaseWindow>();
+const windowSurfaceColors = new WeakMap<BaseWindow, string>();
+const workbenchTransparentState = new WeakMap<BaseWindow, boolean>();
 
-export function getWorkbenchView(win: BrowserWindow): WebContentsView | undefined {
+type AppWindowCreatedListener = (win: BaseWindow) => void;
+const appWindowCreatedListeners = new Set<AppWindowCreatedListener>();
+
+/**
+ * BaseWindow 不会触发 app 的 browser-window-created 事件，
+ * 需要感知所有应用窗口创建的模块（窗口状态同步、localUi 关闭追踪）在此注册。
+ */
+export function onAppWindowCreated(listener: AppWindowCreatedListener): () => void {
+  appWindowCreatedListeners.add(listener);
+  return () => {
+    appWindowCreatedListeners.delete(listener);
+  };
+}
+
+function ownWebContents(win: BaseWindow): WebContents | undefined {
+  return 'webContents' in win ? (win as BrowserWindow).webContents : undefined;
+}
+
+export function windowFromWebContents(contents: WebContents): BaseWindow | null {
+  const mapped = windowFromWebContentsMap.get(contents);
+  if (mapped) return mapped.isDestroyed() ? null : mapped;
+  const win = BrowserWindow.fromWebContents(contents);
+  return win && !win.isDestroyed() ? win : null;
+}
+
+export function getWorkbenchView(win: BaseWindow): WebContentsView | undefined {
   return workbenchViews.get(win);
 }
 
+/** 同步不透明主题底色：未开浏览器挖孔时工作区视图同步刷实底色，避免全屏透明合成 */
+export function setWindowSurfaceColor(win: BaseWindow, color: string): void {
+  if (win.isDestroyed()) return;
+  windowSurfaceColors.set(win, color);
+  win.setBackgroundColor(color);
+  const workbench = workbenchViews.get(win);
+  if (workbench && !workbench.webContents.isDestroyed() && !workbenchTransparentState.get(win)) {
+    workbench.setBackgroundColor(color);
+  }
+}
+
+/** 仅在内嵌浏览器挖孔激活时将工作区 WebContentsView 切为透明，关闭后恢复不透明底色 */
+export function setWorkbenchTransparent(win: BaseWindow, transparent: boolean): void {
+  if (win.isDestroyed()) return;
+  const workbench = workbenchViews.get(win);
+  if (!workbench || workbench.webContents.isDestroyed()) return;
+  if (Boolean(workbenchTransparentState.get(win)) === transparent) return;
+  workbenchTransparentState.set(win, transparent);
+  const surface =
+    windowSurfaceColors.get(win) ?? defaultWindowSurfaceColor(nativeTheme.shouldUseDarkColors);
+  workbench.setBackgroundColor(transparent ? '#00000000' : surface);
+}
+
 /** 盖在 workbench 之上铺满窗口的层（远程节点界面）；null 撤掉 */
-export function setWindowCover(win: BrowserWindow, view: WebContentsView | null): void {
+export function setWindowCover(win: BaseWindow, view: WebContentsView | null): void {
   if (!view) {
     coverViews.delete(win);
     return;
@@ -77,33 +129,38 @@ export function setWindowCover(win: BrowserWindow, view: WebContentsView | null)
 }
 
 /** 调整过子视图层级后（browserHost 会把 workbench 与网页提到最上）把覆盖层放回最上 */
-export function raiseWindowCover(win: BrowserWindow): void {
+export function raiseWindowCover(win: BaseWindow): void {
   const view = coverViews.get(win);
   if (view) win.contentView.addChildView(view);
 }
 
 /** 主窗口 UI 的 webContents（pin 后不是 win.webContents） */
-export function getWindowWebContents(win: BrowserWindow): WebContents {
-  return workbenchViews.get(win)?.webContents ?? win.webContents;
+export function getWindowWebContents(win: BaseWindow): WebContents {
+  const workbench = workbenchViews.get(win);
+  if (workbench) return workbench.webContents;
+  const own = ownWebContents(win);
+  if (own) return own;
+  throw new Error('BaseWindow has no attached WebContents');
 }
 
 /** destroy 窗口前先 close，避免 WebContentsView 把 renderer 进程留下来。 */
-export function closeWindowWebContents(win: BrowserWindow): void {
+export function closeWindowWebContents(win: BaseWindow): void {
   if (win.isDestroyed()) return;
   const workbench = workbenchViews.get(win);
   if (workbench && !workbench.webContents.isDestroyed()) workbench.webContents.close();
-  if (!win.webContents.isDestroyed()) win.webContents.close();
+  const own = ownWebContents(win);
+  if (own && !own.isDestroyed()) own.close();
 }
 
-export function sendToWindow(win: BrowserWindow, channel: string, ...args: unknown[]): void {
+export function sendToWindow(win: BaseWindow, channel: string, ...args: unknown[]): void {
   if (win.isDestroyed()) return;
-  const contents = getWindowWebContents(win);
-  if (contents.isDestroyed()) return;
+  const contents = workbenchViews.get(win)?.webContents ?? ownWebContents(win);
+  if (!contents || contents.isDestroyed()) return;
   contents.send(channel, ...args);
 }
 
 export function sendToAllWindows(channel: string, ...args: unknown[]): void {
-  for (const win of BrowserWindow.getAllWindows()) sendToWindow(win, channel, ...args);
+  for (const win of BaseWindow.getAllWindows()) sendToWindow(win, channel, ...args);
   sendToRemoteRenderers(channel, args);
 }
 
@@ -116,7 +173,17 @@ function webPreferences(): Electron.WebPreferences {
   };
 }
 
-export function attachEditContextMenu(win: BrowserWindow, contents: WebContents): void {
+/** 仅作原生外壳的 BrowserWindow 不挂 preload，避免空壳进程白加载 preload 与 node 环境 */
+export function outerWindowWebPreferences(pinWorkbenchView: boolean): Electron.WebPreferences {
+  if (!pinWorkbenchView) return webPreferences();
+  return {
+    nodeIntegration: false,
+    contextIsolation: true,
+    sandbox: true,
+  };
+}
+
+export function attachEditContextMenu(win: BaseWindow, contents: WebContents): void {
   contents.on('context-menu', (event, params) => {
     if (params.isEditable) {
       event.preventDefault();
@@ -140,7 +207,7 @@ export function attachEditContextMenu(win: BrowserWindow, contents: WebContents)
   });
 }
 
-function attachWebContentsHandlers(win: BrowserWindow, contents: WebContents, entry: string): void {
+function attachWebContentsHandlers(win: BaseWindow, contents: WebContents, entry: string): void {
   attachEditContextMenu(win, contents);
   contents.setWindowOpenHandler(({ url }) => {
     openExternalWebUrl(url);
@@ -190,9 +257,13 @@ function loadRenderer(contents: WebContents, entry: string): void {
   }
 }
 
-function createPinnedWorkbench(win: BrowserWindow, entry: string): WebContentsView {
+function createPinnedWorkbench(
+  win: BaseWindow,
+  entry: string,
+  surfaceColor: string
+): WebContentsView {
   const view = new WebContentsView({ webPreferences: webPreferences() });
-  view.setBackgroundColor('#00000000');
+  view.setBackgroundColor(surfaceColor);
   win.contentView.addChildView(view);
   const { resync } = attachPinnedWorkbenchBoundsSync(win, view);
   if (process.platform === 'win32') {
@@ -202,6 +273,8 @@ function createPinnedWorkbench(win: BrowserWindow, entry: string): WebContentsVi
     });
   }
   workbenchViews.set(win, view);
+  workbenchTransparentState.set(win, false);
+  windowFromWebContentsMap.set(view.webContents, win);
   attachWebContentsHandlers(win, view.webContents, entry);
   view.webContents.once('did-finish-load', () => {
     if (!win.isDestroyed()) showWindow(win);
@@ -210,7 +283,7 @@ function createPinnedWorkbench(win: BrowserWindow, entry: string): WebContentsVi
   return view;
 }
 
-function saveWindowState(win: BrowserWindow, stateFile: string): void {
+function saveWindowState(win: BaseWindow, stateFile: string): void {
   try {
     const bounds = win.getBounds();
     const state: WindowState = { ...bounds, isMaximized: win.isMaximized() };
@@ -248,9 +321,14 @@ function resolveWindowIcon(): string | undefined {
  * - Windows: 自定义标题栏内容与原生窗口按钮共存
  * - Linux: 隐藏标题栏，渲染层自绘窗口按钮
  */
-export function createAppWindow(options: CreateWindowOptions): BrowserWindow {
+export function createAppWindow(
+  options: CreateWindowOptions & { pinWorkbenchView: true }
+): BaseWindow;
+export function createAppWindow(options: CreateWindowOptions): BrowserWindow;
+export function createAppWindow(options: CreateWindowOptions): BaseWindow {
   const isMac = process.platform === 'darwin';
   const isWindows = process.platform === 'win32';
+  const pinnedWorkbench = Boolean(options.pinWorkbenchView);
 
   const defaults: WindowState = { width: options.width, height: options.height };
   const state = options.stateFile
@@ -262,7 +340,9 @@ export function createAppWindow(options: CreateWindowOptions): BrowserWindow {
     : defaults;
 
   const icon = resolveWindowIcon();
-  const win = new BrowserWindow({
+  const dark = nativeTheme.shouldUseDarkColors;
+  const surfaceColor = defaultWindowSurfaceColor(dark);
+  const baseOptions = {
     width: state.width,
     height: state.height,
     x: state.x,
@@ -270,16 +350,20 @@ export function createAppWindow(options: CreateWindowOptions): BrowserWindow {
     minWidth: options.minWidth,
     minHeight: options.minHeight,
     parent: options.parent,
-    ...windowChromeOptions(
-      process.platform,
-      Boolean(options.pinWorkbenchView),
-      isWindows && nativeTheme.shouldUseDarkColors
-    ),
+    ...windowChromeOptions(process.platform, pinnedWorkbench, dark),
     ...(isMac && { trafficLightPosition: TRAFFIC_LIGHT_POSITION }),
     show: false,
     ...(icon ? { icon } : {}),
-    webPreferences: webPreferences(),
-  });
+  };
+
+  // pinWorkbenchView 窗口用原生 BaseWindow，消除无用的空壳外层 renderer 进程
+  const win: BaseWindow = pinnedWorkbench
+    ? new BaseWindow(baseOptions)
+    : new BrowserWindow({
+        ...baseOptions,
+        webPreferences: outerWindowWebPreferences(false),
+      });
+  windowSurfaceColors.set(win, surfaceColor);
 
   if (icon) win.setIcon(icon);
 
@@ -315,14 +399,20 @@ export function createAppWindow(options: CreateWindowOptions): BrowserWindow {
     win.on('close', () => saveWindowState(win, options.stateFile as string));
   }
 
-  if (options.pinWorkbenchView) {
-    createPinnedWorkbench(win, options.entry);
+  if (pinnedWorkbench) {
+    createPinnedWorkbench(win, options.entry, surfaceColor);
   } else {
-    win.once('ready-to-show', () => {
-      showWindow(win);
+    const browserWin = win as BrowserWindow;
+    windowFromWebContentsMap.set(browserWin.webContents, browserWin);
+    browserWin.once('ready-to-show', () => {
+      showWindow(browserWin);
     });
-    attachWebContentsHandlers(win, win.webContents, options.entry);
-    loadRenderer(win.webContents, options.entry);
+    attachWebContentsHandlers(browserWin, browserWin.webContents, options.entry);
+    loadRenderer(browserWin.webContents, options.entry);
+  }
+
+  for (const listener of appWindowCreatedListeners) {
+    listener(win);
   }
 
   return win;

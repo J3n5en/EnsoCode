@@ -169,8 +169,10 @@ describe('typed Agent child projection', () => {
     const storage = sessionsModule.useSessionsStore.persist.getOptions().storage!;
     await storage.getItem('enso-conversations');
     const calls = vi.mocked(window.electronAPI.settings.writeKey).mock.calls;
-    const saved = calls.filter(([name]) => name === 'enso-conversations').at(-1)?.[1];
-    expect(saved).toMatchObject({ state: { conversations: { parent: { commands: [] } } } });
+    const saved = calls.filter(([name]) => name === 'enso-conversations').at(-1)?.[1] as {
+      state: { conversations: { parent: { commands?: unknown } } };
+    };
+    expect(saved.state.conversations.parent.commands).toBeUndefined();
   });
 
   it('冷会话已有标题时连续后台消息不触发持久化', async () => {
@@ -502,9 +504,10 @@ describe('typed Agent child projection', () => {
     };
     // started 是运行态，永不落盘；有 sessionFile 的降为 idle 等回放，
     // 无 sessionFile 的无从回放，直接落终态带错误文案。
-    expect(persisted.conversations.parent).toMatchObject({ started: false, status: 'idle' });
+    expect(persisted.conversations.parent.started).toBeUndefined();
+    expect(persisted.conversations.parent).toMatchObject({ status: 'idle' });
+    expect(persisted.conversations.orphan.started).toBeUndefined();
     expect(persisted.conversations.orphan).toMatchObject({
-      started: false,
       status: 'failed',
       error: 'Session ended — history not restored',
     });
@@ -943,10 +946,10 @@ describe('typed Agent child projection', () => {
     };
     expect(persisted.conversations[child.sessionId]).toMatchObject({
       child: { agentTypeKey: 'builtin:scout' },
-      generation: undefined,
-      messages: [],
-      customEntries: [],
     });
+    expect(persisted.conversations[child.sessionId].generation).toBeUndefined();
+    expect(persisted.conversations[child.sessionId].messages).toBeUndefined();
+    expect(persisted.conversations[child.sessionId].customEntries).toBeUndefined();
 
     const restored = childIdentity(1, 'child-g2');
     onAgentEvent?.({

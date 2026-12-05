@@ -173,6 +173,7 @@ interface CachedSpaceFiles {
   profileBody: string | null;
   indexSig: string;
   indexMarkdown: string | null;
+  bytes: number;
 }
 
 interface CachedSnapshotResult {
@@ -185,6 +186,7 @@ interface CachedWrittenDoc {
   markdown: string;
   frontmatter: MemoryV2Frontmatter;
   body: string;
+  bytes: number;
 }
 
 interface LinkGraph {
@@ -195,6 +197,10 @@ interface LinkGraph {
 const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const PENDING_CONFLICT_HEADING_RE = /^##\s+Pending Conflict\b/im;
 const MAX_SNAPSHOT_CACHE_ENTRIES = 32;
+const MAX_WRITTEN_DOC_CACHE_ENTRIES = 256;
+const MAX_WRITTEN_DOC_CACHE_BYTES = 8 * 1024 * 1024;
+const MAX_SPACE_FILE_CACHE_ENTRIES = 256;
+const MAX_SPACE_FILE_CACHE_BYTES = 8 * 1024 * 1024;
 const APPEARANCE_FLUSH_THRESHOLD = 256;
 const APPEARANCE_FLUSH_DEBOUNCE_MS = 2500;
 
@@ -623,9 +629,11 @@ export class MemoryV2Store {
   private readonly knownIndexFiles = new Set<string>();
   private readonly knownDirs = new Set<string>();
   private readonly writtenDocCache = new Map<string, CachedWrittenDoc>();
+  private writtenDocCacheBytes = 0;
   private hasTombstonesCache: boolean | null = null;
 
   private readonly spaceFileCache = new Map<string, CachedSpaceFiles>();
+  private spaceFileCacheBytes = 0;
   private readonly snapshotCache = new Map<string, CachedSnapshotResult>();
 
   private readonly stmts: {
@@ -903,12 +911,12 @@ export class MemoryV2Store {
     this.flushPendingAppearances();
     this.clearAppearanceFlushTimer();
     this.closed = true;
-    this.spaceFileCache.clear();
+    this.clearSpaceFileCache();
     this.snapshotCache.clear();
     this.spaceCatalog.clear();
     this.lastRenderedIndex.clear();
     this.knownIndexFiles.clear();
-    this.writtenDocCache.clear();
+    this.clearWrittenDocCache();
     this.spaceIndexes.clear();
     this.docById.clear();
     this.indexLoaded = false;
@@ -921,10 +929,84 @@ export class MemoryV2Store {
     if (invalidateLinks) this.linkGraph = null;
     this.snapshotCache.clear();
     if (spaceId) {
-      this.spaceFileCache.delete(spaceId);
+      this.deleteSpaceFileCache(spaceId);
     } else {
-      this.spaceFileCache.clear();
+      this.clearSpaceFileCache();
     }
+  }
+
+  private getWrittenDocCache(absPath: string): CachedWrittenDoc | undefined {
+    const entry = this.writtenDocCache.get(absPath);
+    if (!entry) return undefined;
+    this.writtenDocCache.delete(absPath);
+    this.writtenDocCache.set(absPath, entry);
+    return entry;
+  }
+
+  private setWrittenDocCache(absPath: string, entry: Omit<CachedWrittenDoc, 'bytes'>): void {
+    this.deleteWrittenDocCache(absPath);
+    const bytes = (entry.markdown.length + entry.body.length) * 2;
+    if (bytes > MAX_WRITTEN_DOC_CACHE_BYTES) return;
+    while (
+      this.writtenDocCache.size > 0 &&
+      (this.writtenDocCache.size >= MAX_WRITTEN_DOC_CACHE_ENTRIES ||
+        this.writtenDocCacheBytes + bytes > MAX_WRITTEN_DOC_CACHE_BYTES)
+    ) {
+      const oldestKey = this.writtenDocCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.deleteWrittenDocCache(oldestKey);
+    }
+    this.writtenDocCache.set(absPath, { ...entry, bytes });
+    this.writtenDocCacheBytes += bytes;
+  }
+
+  private deleteWrittenDocCache(absPath: string): void {
+    const existing = this.writtenDocCache.get(absPath);
+    if (!existing) return;
+    this.writtenDocCache.delete(absPath);
+    this.writtenDocCacheBytes = Math.max(0, this.writtenDocCacheBytes - existing.bytes);
+  }
+
+  private clearWrittenDocCache(): void {
+    this.writtenDocCache.clear();
+    this.writtenDocCacheBytes = 0;
+  }
+
+  private getSpaceFileCache(spaceId: string): CachedSpaceFiles | undefined {
+    const entry = this.spaceFileCache.get(spaceId);
+    if (!entry) return undefined;
+    this.spaceFileCache.delete(spaceId);
+    this.spaceFileCache.set(spaceId, entry);
+    return entry;
+  }
+
+  private setSpaceFileCache(spaceId: string, entry: Omit<CachedSpaceFiles, 'bytes'>): void {
+    this.deleteSpaceFileCache(spaceId);
+    const bytes = ((entry.profileBody?.length ?? 0) + (entry.indexMarkdown?.length ?? 0)) * 2;
+    if (bytes > MAX_SPACE_FILE_CACHE_BYTES) return;
+    while (
+      this.spaceFileCache.size > 0 &&
+      (this.spaceFileCache.size >= MAX_SPACE_FILE_CACHE_ENTRIES ||
+        this.spaceFileCacheBytes + bytes > MAX_SPACE_FILE_CACHE_BYTES)
+    ) {
+      const oldestKey = this.spaceFileCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.deleteSpaceFileCache(oldestKey);
+    }
+    this.spaceFileCache.set(spaceId, { ...entry, bytes });
+    this.spaceFileCacheBytes += bytes;
+  }
+
+  private deleteSpaceFileCache(spaceId: string): void {
+    const existing = this.spaceFileCache.get(spaceId);
+    if (!existing) return;
+    this.spaceFileCache.delete(spaceId);
+    this.spaceFileCacheBytes = Math.max(0, this.spaceFileCacheBytes - existing.bytes);
+  }
+
+  private clearSpaceFileCache(): void {
+    this.spaceFileCache.clear();
+    this.spaceFileCacheBytes = 0;
   }
 
   // ---------------------------------------------------------------------------
@@ -1308,7 +1390,7 @@ export class MemoryV2Store {
     let beforeMarkdown: string | null = null;
     let prevParsed: { frontmatter: MemoryV2Frontmatter; body: string } | null = null;
 
-    const cachedPrev = this.writtenDocCache.get(absPath);
+    const cachedPrev = this.getWrittenDocCache(absPath);
     if (cachedPrev) {
       const curSig = statFileSig(absPath);
       if (curSig && curSig === cachedPrev.sig) {
@@ -1318,7 +1400,7 @@ export class MemoryV2Store {
         beforeMarkdown = readFileIfExists(absPath);
         prevParsed = beforeMarkdown ? parseMemoryMarkdown(beforeMarkdown, normRel, nowIso) : null;
       } else {
-        this.writtenDocCache.delete(absPath);
+        this.deleteWrittenDocCache(absPath);
       }
     } else {
       beforeMarkdown = readFileIfExists(absPath);
@@ -1440,7 +1522,7 @@ export class MemoryV2Store {
 
     const afterMarkdown = serializeMemoryMarkdown(frontmatter, finalBody);
     const writtenSig = writeFileAtomicWithSig(absPath, afterMarkdown, this.knownDirs);
-    this.writtenDocCache.set(absPath, {
+    this.setWrittenDocCache(absPath, {
       sig: writtenSig,
       markdown: afterMarkdown,
       frontmatter,
@@ -1643,7 +1725,7 @@ export class MemoryV2Store {
         appearances: doc.appearances ?? 0,
       });
       this.refreshSpaceIndex(spaceId, { invalidateLinks: true });
-      this.writtenDocCache.set(absPath, {
+      this.setWrittenDocCache(absPath, {
         sig: `${st.mtimeMs}:${st.ctimeMs}:${st.size}`,
         markdown: raw,
         frontmatter: parsed.frontmatter,
@@ -1743,7 +1825,7 @@ export class MemoryV2Store {
       } catch {}
     }
 
-    this.writtenDocCache.delete(absPath);
+    this.deleteWrittenDocCache(absPath);
     this.pendingAppearances.delete(id);
 
     const nowIso = new Date().toISOString();
@@ -2657,14 +2739,20 @@ export class MemoryV2Store {
       const indexSig = statFileSig(indexFile);
       sigParts.push(`${sp.spaceId}:${label}:${profileSig}:${indexSig}`);
 
-      let cached = this.spaceFileCache.get(sp.spaceId);
+      let cached = this.getSpaceFileCache(sp.spaceId);
       if (!cached || cached.profileSig !== profileSig || cached.indexSig !== indexSig) {
         const profileRaw = profileSig ? readFileIfExists(profileFile) : null;
         const profileBody =
           profileRaw !== null ? parseMemoryMarkdown(profileRaw, 'profile.md').body : null;
         const indexMarkdown = indexSig ? readFileIfExists(indexFile) : null;
-        cached = { profileSig, profileBody, indexSig, indexMarkdown };
-        this.spaceFileCache.set(sp.spaceId, cached);
+        this.setSpaceFileCache(sp.spaceId, { profileSig, profileBody, indexSig, indexMarkdown });
+        cached = {
+          profileSig,
+          profileBody,
+          indexSig,
+          indexMarkdown,
+          bytes: 0,
+        };
       }
 
       inputs[i] = {
@@ -2887,7 +2975,7 @@ export class MemoryV2Store {
     this.indexLoaded = false;
     this.spaceIndexes.clear();
     this.docById.clear();
-    this.writtenDocCache.clear();
+    this.clearWrittenDocCache();
     this.spaceCatalog.clear();
     this.lastRenderedIndex.clear();
     this.knownIndexFiles.clear();
@@ -3013,7 +3101,7 @@ export class MemoryV2Store {
         try {
           const { absPath, normRel } = this.resolveDocPath(op.spaceId, op.relPath);
           if (fs.existsSync(absPath)) fs.unlinkSync(absPath);
-          this.writtenDocCache.delete(absPath);
+          this.deleteWrittenDocCache(absPath);
           const id = `${op.spaceId}/${normRel}`;
           this.pendingAppearances.delete(id);
           this.undoDeleteDocTx(id);

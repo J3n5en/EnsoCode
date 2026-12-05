@@ -42,7 +42,7 @@ export type TimelineItem =
       kind: 'user';
       key: string;
       text: string;
-      images: { data: string; mimeType: string }[];
+      images: ToolImage[];
       timestamp?: number;
       turnDurationMs?: number;
       deliveryState?: 'pending' | 'rejected' | 'stuck';

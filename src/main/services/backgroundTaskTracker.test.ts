@@ -148,4 +148,13 @@ describe('BackgroundTaskTracker', () => {
     tracker.markReported();
     expect(notified).toBe(2);
   });
+
+  it('单会话已结束任务受上限约束，保留最新已结束与全部运行中任务', () => {
+    const tracker = new BackgroundTaskTracker(2);
+    tracker.observe(started(task({ taskId: 'run-1', status: 'running', startedAt: 100 })));
+    tracker.observe(started(task({ taskId: 'done-1', status: 'done', startedAt: 200 })));
+    tracker.observe(started(task({ taskId: 'done-2', status: 'done', startedAt: 300 })));
+    tracker.observe(started(task({ taskId: 'done-3', status: 'failed', startedAt: 400 })));
+    expect(tracker.tasks('s1').map((item) => item.taskId)).toEqual(['done-3', 'done-2', 'run-1']);
+  });
 });

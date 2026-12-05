@@ -1,8 +1,5 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
-import { Readability } from '@mozilla/readability';
-import { parseHTML } from 'linkedom';
-import TurndownService from 'turndown';
 import type { Dispatcher } from 'undici';
 import { fetchWebResource } from './webFetchConnect';
 
@@ -137,16 +134,44 @@ function decode(bytes: Uint8Array, contentType: string, kind: BodyKind): string 
   }
 }
 
-const turndown = new TurndownService({
-  headingStyle: 'atx',
-  codeBlockStyle: 'fenced',
-  bulletListMarker: '-',
-});
+interface HtmlTools {
+  Readability: typeof import('@mozilla/readability').Readability;
+  parseHTML: typeof import('linkedom').parseHTML;
+  turndown: import('turndown');
+}
+
+let htmlToolsPromise: Promise<HtmlTools> | undefined;
+
+function loadHtmlTools(): Promise<HtmlTools> {
+  htmlToolsPromise ??= Promise.all([
+    import('@mozilla/readability'),
+    import('linkedom'),
+    import('turndown'),
+  ])
+    .then(([{ Readability }, { parseHTML }, turndownMod]) => {
+      const TurndownService = turndownMod.default;
+      const turndown = new TurndownService({
+        headingStyle: 'atx',
+        codeBlockStyle: 'fenced',
+        bulletListMarker: '-',
+      });
+      return { Readability, parseHTML, turndown };
+    })
+    .catch((error) => {
+      htmlToolsPromise = undefined;
+      throw error;
+    });
+  return htmlToolsPromise;
+}
 
 const NON_CONTENT =
   'script,style,noscript,template,iframe,object,embed,svg,canvas,[hidden],[aria-hidden="true"]';
 
-function cleanDocument(html: string, base: string) {
+function cleanDocument(
+  parseHTML: HtmlTools['parseHTML'],
+  html: string,
+  base: string
+): ReturnType<HtmlTools['parseHTML']>['document'] {
   const { document } = parseHTML(html);
   for (const node of document.querySelectorAll(NON_CONTENT)) node.remove();
   for (const [selector, attr] of [
@@ -164,8 +189,12 @@ function cleanDocument(html: string, base: string) {
   return document;
 }
 
-export function htmlToMarkdown(html: string, base: string): { title?: string; markdown: string } {
-  const document = cleanDocument(html, base);
+export async function htmlToMarkdown(
+  html: string,
+  base: string
+): Promise<{ title?: string; markdown: string }> {
+  const { Readability, parseHTML, turndown } = await loadHtmlTools();
+  const document = cleanDocument(parseHTML, html, base);
   const title = document.title?.trim() || undefined;
   let content: string | undefined;
   try {
@@ -176,7 +205,7 @@ export function htmlToMarkdown(html: string, base: string): { title?: string; ma
   } catch {
     // Readability 失败时退回整页正文
   }
-  content ??= cleanDocument(html, base).body?.innerHTML ?? '';
+  content ??= cleanDocument(parseHTML, html, base).body?.innerHTML ?? '';
   const markdown = turndown
     .turndown(content)
     .replace(/\n{3,}/g, '\n\n')
@@ -243,7 +272,7 @@ export async function webFetch(
     }
     const { bytes, cut } = await readCapped(response);
     const raw = decode(bytes, contentType, kind);
-    const page = kind === 'html' ? htmlToMarkdown(raw, url.href) : { markdown: raw };
+    const page = kind === 'html' ? await htmlToMarkdown(raw, url.href) : { markdown: raw };
     const full = page.markdown;
     const offset = Math.min(Math.max(0, Math.floor(options.offset ?? 0)), full.length);
     const end = offset + PAGE_CHARS;

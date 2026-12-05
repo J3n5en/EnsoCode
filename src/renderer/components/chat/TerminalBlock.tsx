@@ -89,7 +89,7 @@ export function TerminalBlock({ source }: { source: string }) {
       </div>
       <CopyButton
         text={() => stripAnsi(source)}
-        className="absolute top-1.5 right-1.5 rounded-md border bg-background/80 p-1.5 text-muted-foreground opacity-0 backdrop-blur transition-opacity group-hover/code:opacity-100"
+        className="absolute top-1.5 right-1.5 rounded-md border bg-background/95 p-1.5 text-muted-foreground opacity-0 transition-opacity group-hover/code:opacity-100"
       />
     </div>
   );

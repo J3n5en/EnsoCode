@@ -129,7 +129,7 @@ function typedSkillPaths(typeKey: `builtin:${string}` | `custom:${string}` | `bo
   return resolved.config.skillPaths;
 }
 
-startAgentWorker();
+startAgentWorker({ eager: true });
 env.children[0]?.emit('spawn');
 
 afterAll(() => {

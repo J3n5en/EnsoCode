@@ -394,6 +394,50 @@ describe('seedLazy 与 respondPrehashed 快路径', () => {
     expect('v' in reply.__ensoCached).toBe(false);
   });
 
+  it('RemoteReadCache 超出 maxChars 时按 LRU 淘汰旧条目，最新的大包（基线）仍可作增量底', () => {
+    const cache = new RemoteReadCache((json) => `h:${json}`, 1_000);
+    const small = { s: 'a'.repeat(400) };
+    const smallJson = JSON.stringify(small);
+    cache.respondPrehashed(small, `h:${smallJson}`, smallJson.length, '');
+    const big = { rows: 'x'.repeat(1_500), n: 1 };
+    const bigJson = JSON.stringify(big);
+    cache.respondPrehashed(big, `h:${bigJson}`, bigJson.length, '');
+
+    // 超限的大包本身仍在，下次变更走增量
+    const big2 = { rows: 'x'.repeat(1_500), n: 2 };
+    const big2Json = JSON.stringify(big2);
+    const delta = cache.respondPrehashed(big2, `h:${big2Json}`, big2Json.length, `h:${bigJson}`);
+    expect(delta.__ensoCached.ops).toBeDefined();
+    // 小条目早被挤出：拿它当底只能全量
+    const small2 = { s: 'b'.repeat(400) };
+    const small2Json = JSON.stringify(small2);
+    const evicted = cache.respondPrehashed(
+      small2,
+      `h:${small2Json}`,
+      small2Json.length,
+      `h:${smallJson}`
+    );
+    expect('v' in evicted.__ensoCached).toBe(true);
+  });
+
+  it('RemoteReadCache.clear 后旧 hash 不再命中，seed 可重新补回基线', () => {
+    const cache = new RemoteReadCache((json) => `h:${json.length}`);
+    const v1 = { a: 'x'.repeat(200), b: 1 };
+    const j1 = JSON.stringify(v1);
+    cache.seed(`h:${j1.length}`, v1, j1.length);
+    cache.clear();
+    const v2 = { a: 'x'.repeat(200), b: 22 };
+    const j2 = JSON.stringify(v2);
+    expect(
+      'v' in cache.respondPrehashed(v2, `h:${j2.length}`, j2.length, `h:${j1.length}`).__ensoCached
+    ).toBe(true);
+    cache.clear();
+    cache.seed(`h:${j1.length}`, v1, j1.length);
+    expect(
+      cache.respondPrehashed(v2, `h:${j2.length}`, j2.length, `h:${j1.length}`).__ensoCached.ops
+    ).toBeDefined();
+  });
+
   it('RemoteReadClient 在途超期后放行重试，不被挂死的旧请求永久锁死', async () => {
     let now = 1_000;
     const store = new Map<string, { h: string; json: string }>();

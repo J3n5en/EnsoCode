@@ -1,12 +1,13 @@
 import { withVersionSegment } from '@shared/providerCatalog';
 import type { ModelApiKind } from '@shared/types';
-import { net } from 'electron';
+import { net, session } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   extractModelEntries,
   isOfficialAnthropicHost,
   isValidModelListPayload,
   listModels,
+  resetProviderProxySessionsForTests,
   resolveBase,
   testProvider,
   toMessage,
@@ -1091,5 +1092,53 @@ describe('provider headers', () => {
       'Content-Type': 'application/json',
       ...headers,
     });
+  });
+});
+
+describe('proxySessions eviction cleanup', () => {
+  afterEach(() => {
+    resetProviderProxySessionsForTests();
+    vi.restoreAllMocks();
+  });
+
+  it('clears cache and closes connections when evicting the oldest proxy partition', async () => {
+    resetProviderProxySessionsForTests();
+    const created: Array<{
+      partition: string;
+      clearCache: ReturnType<typeof vi.fn>;
+      closeAllConnections: ReturnType<typeof vi.fn>;
+    }> = [];
+    vi.spyOn(session, 'fromPartition').mockImplementation((partition: string) => {
+      const clearCache = vi.fn(async () => {});
+      const closeAllConnections = vi.fn(async () => {});
+      created.push({ partition, clearCache, closeAllConnections });
+      return {
+        setProxy: vi.fn(async () => {}),
+        resolveProxy: vi.fn(async () => 'DIRECT'),
+        clearCache,
+        clearCodeCaches: vi.fn(async () => {}),
+        clearStorageData: vi.fn(async () => {}),
+        closeAllConnections,
+        fetch: vi.fn(async () => mockResponse(200, { data: [] })),
+      } as unknown as ReturnType<typeof session.fromPartition>;
+    });
+
+    // Trigger 17 distinct proxy partitions (MAX_PROXY_SESSIONS = 16) -> evicts the 1st
+    for (let i = 0; i < 17; i++) {
+      await listModels({
+        api: 'openai-completions',
+        apiKey: 'k',
+        baseUrl: 'https://api.example/v1',
+        proxy: { mode: 'custom', url: `http://127.0.0.1:${18000 + i}` },
+      });
+    }
+    // Allow fire-and-forget eviction promise chain to flush
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(created).toHaveLength(17);
+    expect(created[0]?.clearCache).toHaveBeenCalledOnce();
+    expect(created[0]?.closeAllConnections).toHaveBeenCalledOnce();
+    expect(created[1]?.clearCache).not.toHaveBeenCalled();
   });
 });

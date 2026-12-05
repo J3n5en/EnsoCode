@@ -92,10 +92,32 @@ export async function buildDoneReport(
 }
 
 const CACHE_MS = 60_000;
+const MAX_CACHE_ENTRIES = 64;
 const cache = new Map<
   string,
   { at: number; reportAt: number | null; value: SecretaryDoneReport }
 >();
+
+function setCache(
+  conversationId: string,
+  entry: { at: number; reportAt: number | null; value: SecretaryDoneReport }
+): void {
+  cache.delete(conversationId);
+  while (cache.size >= MAX_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+  cache.set(conversationId, entry);
+}
+
+export function clearDoneReportCache(): void {
+  cache.clear();
+}
+
+export function getDoneReportCacheSize(): number {
+  return cache.size;
+}
 
 /** 生产端口：gh 慢，同一份报告一分钟内复用；报告换了就重算 */
 export async function doneReportFor(conversationId: string): Promise<SecretaryDoneReport> {
@@ -107,8 +129,11 @@ export async function doneReportFor(conversationId: string): Promise<SecretaryDo
   const store = getSecretaryReportStore();
   const reportAt = store?.read(conversationId)?.at ?? null;
   const hit = cache.get(conversationId);
-  if (hit && hit.reportAt === reportAt && Date.now() - hit.at < CACHE_MS)
+  if (hit && hit.reportAt === reportAt && Date.now() - hit.at < CACHE_MS) {
+    cache.delete(conversationId);
+    cache.set(conversationId, hit);
     return { ...hit.value, report: store?.view(conversationId) ?? null };
+  }
   const value = await buildDoneReport(conversationId, {
     report: (id) => store?.view(id) ?? null,
     workspace: (id) => {
@@ -125,6 +150,6 @@ export async function doneReportFor(conversationId: string): Promise<SecretaryDo
     git: runGit,
     gh: runGh,
   });
-  cache.set(conversationId, { at: Date.now(), reportAt, value });
+  setCache(conversationId, { at: Date.now(), reportAt, value });
   return value;
 }

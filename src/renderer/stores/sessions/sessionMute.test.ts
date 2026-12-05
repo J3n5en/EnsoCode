@@ -127,7 +127,7 @@ describe('toggleMuteConversation', () => {
       activeId: state.activeId,
     });
     expect(persisted.conversations.a?.muted).toBe(true);
-    expect(persisted.conversations.a?.messages).toEqual([]);
-    expect(persisted.conversations.a?.pendingAsks).toEqual([]);
+    expect(persisted.conversations.a?.messages).toBeUndefined();
+    expect(persisted.conversations.a?.pendingAsks).toBeUndefined();
   });
 });

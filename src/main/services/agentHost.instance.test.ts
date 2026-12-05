@@ -73,7 +73,7 @@ it('阶段13：prompt / steer / retry 自动带上该父会话最近一次 spawn
   retrySession(parent);
   promptSession(child as unknown as typeof parent, 'tab', undefined, 'd-72');
   promptSession(other, 'hi', undefined, 'd-73');
-  startAgentWorker();
+  startAgentWorker({ eager: true });
   fork.children[0].emit('spawn');
   expect(sessionCommands()).toEqual([
     { type: 'prompt', sessionId: 'parent', instanceId: first },
@@ -101,7 +101,7 @@ it('阶段13：prompt / steer / retry 自动带上该父会话最近一次 spawn
 
 /** 本文件的用例共享模块级 worker 状态：取一个已 spawn 的 worker，不依赖前序用例留下什么 */
 function liveWorker() {
-  if (!agentWorkerAlive()) startAgentWorker();
+  if (!agentWorkerAlive()) startAgentWorker({ eager: true });
   const live = fork.children[fork.children.length - 1];
   live.emit('spawn');
   return live;

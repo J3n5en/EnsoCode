@@ -12,7 +12,7 @@ import { applyUpdateChannel, type UpdateChannel } from '@shared/updater/channel'
 import { classifyUpdateCheckError } from '@shared/updater/checkError';
 import { AUTO_RESTART_IDLE_MS, type AutoRestartMode } from '@shared/updater/idleRestart';
 import { normalizeReleaseNotes } from '@shared/updater/releaseNotes';
-import { app, BrowserWindow, dialog, autoUpdater as nativeAutoUpdater } from 'electron';
+import { app, BaseWindow, dialog, autoUpdater as nativeAutoUpdater } from 'electron';
 import electronUpdater from 'electron-updater';
 import { waitWithExitDialog } from '../../ipc/appRestart';
 import { needsQuitCheckpoint } from '../../ipc/sessionIndex';
@@ -53,7 +53,7 @@ const RELEASE_VERSION = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
  * 周期 + focus 去抖检查;下载完成后停后续检查并提示重启。
  */
 class AutoUpdaterService {
-  private mainWindow: BrowserWindow | null = null;
+  private mainWindow: BaseWindow | null = null;
   private updateDownloaded = false;
   private checkIntervalId: NodeJS.Timeout | null = null;
   private initialCheckTimer: NodeJS.Timeout | null = null;
@@ -78,7 +78,7 @@ class AutoUpdaterService {
   private offUserInput: (() => void) | null = null;
 
   init(
-    window: BrowserWindow,
+    window: BaseWindow,
     autoUpdateEnabled = true,
     autoRestartMode: AutoRestartMode = 'off',
     channel: UpdateChannel = 'stable'
@@ -165,6 +165,8 @@ class AutoUpdaterService {
       }
     };
     window.on('focus', this.onFocusHandler);
+    window.on('focus', () => this.notifyIdleStateChanged());
+    window.on('blur', () => this.notifyIdleStateChanged());
     window.once('closed', () => {
       if (this.mainWindow === window) {
         this.mainWindow = null;
@@ -238,7 +240,7 @@ class AutoUpdaterService {
       .then(({ leaveServerMode }) => {
         leaveServerMode();
         const text = readLocale() === 'zh' ? `重启失败：${message}` : `Restart failed: ${message}`;
-        const win = BrowserWindow.getFocusedWindow();
+        const win = BaseWindow.getFocusedWindow();
         return win && !win.isDestroyed()
           ? dialog.showMessageBox(win, { type: 'error', message: text })
           : dialog.showMessageBox({ type: 'error', message: text });

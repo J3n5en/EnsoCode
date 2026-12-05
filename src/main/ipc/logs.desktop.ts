@@ -2,9 +2,10 @@ import path from 'node:path';
 import { ipcMain, shell } from '@platform';
 import { type LogExportResult, parseLogExportHours, parseLogSummaryLevel } from '@shared/appLog';
 import { IPC_CHANNELS } from '@shared/types/ipc';
-import { app, BrowserWindow, dialog, type WebContents } from 'electron';
+import { app, BaseWindow, dialog, type WebContents } from 'electron';
 import { collectErrorSummary, ERROR_SUMMARY_LIMIT, exportLogs } from '../services/appLogs';
 import { isMainRenderer } from '../services/renderers';
+import { windowFromWebContents } from '../windows/createAppWindow';
 
 /** 最近一次导出的位置：「打开所在文件夹」只认它，renderer 不传路径 */
 let lastExportPath: string | null = null;
@@ -36,8 +37,8 @@ export function registerLogHandlers(): void {
       assertTrusted(event.sender.id);
       const window = parseLogExportHours(hours);
       if (window === null) return { ok: false, error: 'invalid-hours' };
-      const win = BrowserWindow.fromWebContents(event.sender as unknown as WebContents);
-      const owner = win && !win.isDestroyed() ? win : BrowserWindow.getFocusedWindow();
+      const win = windowFromWebContents(event.sender as unknown as WebContents);
+      const owner = win && !win.isDestroyed() ? win : BaseWindow.getFocusedWindow();
       const options = {
         defaultPath: path.join(app.getPath('downloads'), defaultExportName(new Date())),
         filters: [{ name: 'ZIP', extensions: ['zip'] }],

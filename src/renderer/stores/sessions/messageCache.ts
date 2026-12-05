@@ -1,6 +1,9 @@
 /** 离开会话后，正文在 renderer 里再留这么久；worker/jsonl 仍是全文。 */
 export const MESSAGE_CACHE_TTL_MS = 5 * 60_000;
 
+/** renderer 内存里最多同时保热的会话正文数（含当前正在看的会话；extraHotIds 如旁路会话不计入）。 */
+export const MAX_HOT_CONVERSATIONS = 4;
+
 export function viewedConversationId(
   activeId: string | null | undefined,
   activeTabId: string | undefined,
@@ -10,17 +13,48 @@ export function viewedConversationId(
   return activeId ?? null;
 }
 
+function recentHotSessionIds(
+  viewedId: string | null,
+  lastViewedAt: Readonly<Record<string, number>>,
+  now: number,
+  ttl: number,
+  extraHotIds?: ReadonlySet<string>,
+  maxHot = MAX_HOT_CONVERSATIONS,
+  knownIds?: ReadonlySet<string>
+): Set<string> {
+  const budget = viewedId ? Math.max(0, maxHot - 1) : Math.max(0, maxHot);
+  if (budget === 0) return new Set();
+  const candidates: Array<[string, number]> = [];
+  for (const [id, at] of Object.entries(lastViewedAt)) {
+    if (id === viewedId || extraHotIds?.has(id)) continue;
+    if (knownIds && !knownIds.has(id)) continue;
+    if (at <= now && now - at < ttl) candidates.push([id, at]);
+  }
+  if (candidates.length > budget) {
+    candidates.sort((a, b) => b[1] - a[1]);
+    candidates.length = budget;
+  }
+  const hot = new Set<string>();
+  for (const [id] of candidates) hot.add(id);
+  return hot;
+}
+
 export function isMessageCacheHot(
   sessionId: string,
   viewedId: string | null,
   lastViewedAt: Readonly<Record<string, number>>,
   now: number,
   ttl = MESSAGE_CACHE_TTL_MS,
-  extraHotIds?: ReadonlySet<string>
+  extraHotIds?: ReadonlySet<string>,
+  maxHot = MAX_HOT_CONVERSATIONS,
+  knownIds?: ReadonlySet<string>
 ): boolean {
   if (sessionId === viewedId || extraHotIds?.has(sessionId)) return true;
   const at = lastViewedAt[sessionId];
-  return at !== undefined && now - at < ttl;
+  if (at === undefined || now - at >= ttl) return false;
+  return recentHotSessionIds(viewedId, lastViewedAt, now, ttl, extraHotIds, maxHot, knownIds).has(
+    sessionId
+  );
 }
 
 /** 旁路会话挂在主会话侧栏，不算冷缓存 */
@@ -157,7 +191,7 @@ export function chatTimelineActivity(conversation: {
 }
 
 export function isBulkyAgentEvent(type: string): boolean {
-  return type === 'message-upsert' || type === 'session-custom-entry';
+  return type === 'message-upsert' || type === 'session-custom-entry' || type === 'tool-output';
 }
 
 /** 丢正文前留下最后活跃时刻，否则侧栏与排序回落到 createdAt */
@@ -175,7 +209,20 @@ type EvictableConversation = {
   customEntries: unknown[];
   priorGenerations?: { pages: readonly unknown[] };
   lastActiveAt?: number;
+  status?: string;
+  toolOutputs?: Record<string, unknown>;
+  toolTodos?: Record<string, unknown>;
+  toolStartedAt?: Record<string, unknown>;
+  toolDeadlineAt?: Record<string, unknown>;
+  toolEnded?: Record<string, unknown>;
+  dispatchMainEvents?: Record<string, unknown>;
 };
+
+function hasOwnEntries(record: Record<string, unknown> | undefined): boolean {
+  if (!record) return false;
+  for (const _ in record) return true;
+  return false;
+}
 
 export function evictColdMessages<T extends EvictableConversation>(
   conversations: Record<string, T>,
@@ -183,7 +230,8 @@ export function evictColdMessages<T extends EvictableConversation>(
   lastViewedAt: Readonly<Record<string, number>>,
   now: number,
   ttl = MESSAGE_CACHE_TTL_MS,
-  extraHotIds?: ReadonlySet<string>
+  extraHotIds?: ReadonlySet<string>,
+  maxHot = MAX_HOT_CONVERSATIONS
 ): Record<string, T> {
   return evictColdMessageBodies(
     conversations,
@@ -192,20 +240,31 @@ export function evictColdMessages<T extends EvictableConversation>(
     now,
     ttl,
     extraHotIds,
-    false
+    false,
+    maxHot
   );
 }
 
-/** 只清已经离开并过 TTL 的正文。没有盖章的留给定时全量清，避免同一次写入被切 tab 抹掉。 */
+/** 只清已经离开并过 TTL 或超出 LRU 上限的正文。没有盖章的留给定时全量清，避免同一次写入被切 tab 抹掉。 */
 export function evictStampedColdMessages<T extends EvictableConversation>(
   conversations: Record<string, T>,
   viewedId: string | null,
   lastViewedAt: Readonly<Record<string, number>>,
   now: number,
   ttl = MESSAGE_CACHE_TTL_MS,
-  extraHotIds?: ReadonlySet<string>
+  extraHotIds?: ReadonlySet<string>,
+  maxHot = MAX_HOT_CONVERSATIONS
 ): Record<string, T> {
-  return evictColdMessageBodies(conversations, viewedId, lastViewedAt, now, ttl, extraHotIds, true);
+  return evictColdMessageBodies(
+    conversations,
+    viewedId,
+    lastViewedAt,
+    now,
+    ttl,
+    extraHotIds,
+    true,
+    maxHot
+  );
 }
 
 function evictColdMessageBodies<T extends EvictableConversation>(
@@ -215,17 +274,41 @@ function evictColdMessageBodies<T extends EvictableConversation>(
   now: number,
   ttl: number,
   extraHotIds: ReadonlySet<string> | undefined,
-  requireStamp: boolean
+  requireStamp: boolean,
+  maxHot: number
 ): Record<string, T> {
+  const recentHot = recentHotSessionIds(
+    viewedId,
+    lastViewedAt,
+    now,
+    ttl,
+    extraHotIds,
+    maxHot,
+    new Set(Object.keys(conversations))
+  );
   let changed = false;
   const next: Record<string, T> = { ...conversations };
   for (const [id, conversation] of Object.entries(conversations)) {
     if (requireStamp && lastViewedAt[id] === undefined) continue;
-    if (isMessageCacheHot(id, viewedId, lastViewedAt, now, ttl, extraHotIds)) continue;
+    if (id === viewedId || extraHotIds?.has(id) || recentHot.has(id)) continue;
+    const hasToolOutputs = hasOwnEntries(conversation.toolOutputs);
+    const hasToolTodos = hasOwnEntries(conversation.toolTodos);
+    const hasToolStartedAt = hasOwnEntries(conversation.toolStartedAt);
+    const hasToolDeadlineAt = hasOwnEntries(conversation.toolDeadlineAt);
+    const hasToolEnded = hasOwnEntries(conversation.toolEnded);
+    const hasDispatchMainEvents = hasOwnEntries(conversation.dispatchMainEvents);
+    const keepToolRuntime = conversation.status === 'running';
     if (
       conversation.messages.length === 0 &&
       conversation.customEntries.length === 0 &&
-      !conversation.priorGenerations
+      !conversation.priorGenerations &&
+      !hasDispatchMainEvents &&
+      (keepToolRuntime ||
+        (!hasToolOutputs &&
+          !hasToolTodos &&
+          !hasToolStartedAt &&
+          !hasToolDeadlineAt &&
+          !hasToolEnded))
     )
       continue;
     next[id] = {
@@ -237,6 +320,16 @@ function evictColdMessageBodies<T extends EvictableConversation>(
       historyBaseIndex: undefined,
       historyLoading: undefined,
       historyLoadAttempted: undefined,
+      ...(keepToolRuntime
+        ? {}
+        : {
+            ...(hasToolOutputs ? { toolOutputs: {} } : {}),
+            ...(hasToolTodos ? { toolTodos: {} } : {}),
+            ...(hasToolStartedAt ? { toolStartedAt: {} } : {}),
+            ...(hasToolDeadlineAt ? { toolDeadlineAt: {} } : {}),
+            ...(hasToolEnded ? { toolEnded: {} } : {}),
+          }),
+      ...(hasDispatchMainEvents ? { dispatchMainEvents: {} } : {}),
     };
     changed = true;
   }

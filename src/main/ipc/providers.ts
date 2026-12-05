@@ -22,8 +22,6 @@ import {
   respondOauthPrompt,
   startOauthLogin,
 } from '../services/oauthProviders';
-import { listModels, testProvider } from '../services/providerApi';
-import { collectImport, scanLocalProviders } from '../services/providerScan';
 
 function toApiConfig(input: unknown): ProviderApiConfig | null {
   if (!input || typeof input !== 'object') return null;
@@ -78,13 +76,15 @@ function toModelMetaQuery(input: unknown): ModelMetaQuery | null {
 
 export function registerProviderHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.PROVIDERS_SCAN_LOCAL, async () => {
+    const { scanLocalProviders } = await import('../services/providerScan');
     return scanLocalProviders();
   });
 
   ipcMain.handle(
     IPC_CHANNELS.PROVIDERS_COLLECT_IMPORT,
-    (_event, scanId: unknown, candidateIds: unknown) => {
+    async (_event, scanId: unknown, candidateIds: unknown) => {
       if (typeof scanId !== 'string' || !Array.isArray(candidateIds)) return [];
+      const { collectImport } = await import('../services/providerScan');
       return collectImport(
         scanId,
         candidateIds.filter((id): id is string => typeof id === 'string')
@@ -92,15 +92,17 @@ export function registerProviderHandlers(): void {
     }
   );
 
-  ipcMain.handle(IPC_CHANNELS.PROVIDERS_LIST_MODELS, (_event, config: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.PROVIDERS_LIST_MODELS, async (_event, config: unknown) => {
     const parsed = toApiConfig(config);
     if (!parsed) return { ok: false, models: [], error: 'Invalid config' };
+    const { listModels } = await import('../services/providerApi');
     return listModels(parsed);
   });
 
-  ipcMain.handle(IPC_CHANNELS.PROVIDERS_TEST, (_event, config: unknown, modelId: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.PROVIDERS_TEST, async (_event, config: unknown, modelId: unknown) => {
     const parsed = toApiConfig(config);
     if (!parsed) return { ok: false, latencyMs: 0, message: 'Invalid config' };
+    const { testProvider } = await import('../services/providerApi');
     return testProvider(parsed, typeof modelId === 'string' ? modelId : undefined);
   });
 

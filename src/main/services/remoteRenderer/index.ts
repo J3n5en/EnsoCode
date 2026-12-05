@@ -55,6 +55,7 @@ export function setRemoteSecretaryIdProvider(provider: () => readonly string[]):
 
 const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
 const MAX_LOCAL_IMAGE_BYTES = 25 * 1024 * 1024;
+const REMOTE_READ_CACHE_MAX_CHARS = 4 * 1024 * 1024;
 
 export type { RemoteLink };
 
@@ -64,8 +65,8 @@ const leaderSent = new Map<number, boolean>();
 const readHash = (json: string): string =>
   createHash('sha1').update(json).digest('base64url').slice(0, 22);
 
-/** 只读结果按内容 hash 缓存（已脱敏），各远端共用 */
-const readCache = new RemoteReadCache(readHash);
+/** 只读结果按内容 hash 缓存（已脱敏），各远端共用；总字符数收紧至 4M，超出按 LRU 淘汰，最近一份大包（会话表基线）始终保留 */
+const readCache = new RemoteReadCache(readHash, REMOTE_READ_CACHE_MAX_CHARS);
 
 const CONV_BASELINE_FILE = 'remote-conversations-baseline.json';
 let savedConvBaselineHash = '';
@@ -295,10 +296,30 @@ function cancelGrace(sender: RemoteSender): void {
   graceTimers.delete(sender.id);
 }
 
+const REMOTE_READ_CACHE_IDLE_CLEAR_MS = 60_000;
+let readCacheIdleTimer: NodeJS.Timeout | undefined;
+
+/**
+ * 远端全部离开一段时间后才回收只读缓存：同一 hello 里先 dispose 旧 sender 再建新的、
+ * 手机切后台秒回都不能把增量基线清掉。清完从磁盘补回会话表基线，下次冷启动仍走增量。
+ */
+function clearRemoteReadCachesIfIdle(): void {
+  if (readCacheIdleTimer || remoteSenders().length > 0) return;
+  readCacheIdleTimer = setTimeout(() => {
+    readCacheIdleTimer = undefined;
+    if (remoteSenders().length > 0) return;
+    prehashedReads.clear();
+    readCache.clear();
+    void loadPersistedConvBaseline();
+  }, REMOTE_READ_CACHE_IDLE_CLEAR_MS);
+  readCacheIdleTimer.unref?.();
+}
+
 function dispose(sender: RemoteSender): void {
   cancelGrace(sender);
   leaderSent.delete(sender.id);
   sender.destroy();
+  clearRemoteReadCachesIfIdle();
 }
 
 function formatReadReply(

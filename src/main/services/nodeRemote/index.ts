@@ -19,7 +19,13 @@ import { isNodeHostOnline, sendRemoteToNode, setNodeRemoteHooks } from '../pairG
 import { registeredHandler } from '../remoteRenderer/ipcRegistry';
 import { broadcastToRenderers, isMainRenderer, sendToLocalMain } from '../renderers';
 import { waitUntil } from './boot';
-import { isNodePageUrl, type LocalCall, parseHostNotification, parseLocalCall } from './boundary';
+import {
+  isNodePageUrl,
+  type LocalCall,
+  parseHostNotification,
+  parseLocalCall,
+  unsentDraftFromRemoteSend,
+} from './boundary';
 import { type ActiveNode, NodeLayers } from './layers';
 import { type NodeAsset, NodeRemoteTunnel } from './tunnel';
 
@@ -39,6 +45,8 @@ interface Surface {
   viewed: string | null;
   /** 主界面没能在本页跑起来（宿主 renderer 不支持顶层运行）；壳页停在版本过旧提示，节点重连后重试 */
   bootFailed: boolean;
+  /** 该层 renderer 上报过重启会丢的草稿（图片、旁路、秘书未存编辑等） */
+  unsentDraft: boolean;
 }
 
 const tunnels = new Map<string, NodeRemoteTunnel>();
@@ -46,9 +54,68 @@ const tunnels = new Map<string, NodeRemoteTunnel>();
 const surfaces = new Map<number, Surface>();
 
 const ASSET_TIMEOUT_MS = 60_000;
+const ASSET_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 /** 带内容 hash 的构建产物不会变，按节点缓存在内存，再次打开窗口免下载 */
 const IMMUTABLE_ASSET = /^r\/assets\/[^/]+-[\w-]{8}\.\w+$/;
-const assetCache = new Map<string, Map<string, NodeAsset>>();
+
+export class NodeAssetCache {
+  private readonly entries = new Map<string, { nodeId: string; asset: NodeAsset; bytes: number }>();
+  private totalBytes = 0;
+
+  constructor(private readonly maxBytes = ASSET_CACHE_MAX_BYTES) {}
+
+  get bytes(): number {
+    return this.totalBytes;
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  get(nodeId: string, path: string): NodeAsset | undefined {
+    const key = `${nodeId}\0${path}`;
+    const entry = this.entries.get(key);
+    if (!entry) return undefined;
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    return entry.asset;
+  }
+
+  set(nodeId: string, path: string, asset: NodeAsset): void {
+    const bytes = asset.body.byteLength;
+    if (bytes > this.maxBytes) return;
+    const key = `${nodeId}\0${path}`;
+    const existing = this.entries.get(key);
+    if (existing) {
+      this.totalBytes -= existing.bytes;
+      this.entries.delete(key);
+    }
+    this.entries.set(key, { nodeId, asset, bytes });
+    this.totalBytes += bytes;
+    while (this.totalBytes > this.maxBytes && this.entries.size > 0) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = this.entries.get(oldestKey);
+      this.entries.delete(oldestKey);
+      if (oldest) this.totalBytes -= oldest.bytes;
+    }
+  }
+
+  deleteNode(nodeId: string): void {
+    for (const [key, entry] of [...this.entries.entries()]) {
+      if (entry.nodeId !== nodeId) continue;
+      this.entries.delete(key);
+      this.totalBytes -= entry.bytes;
+    }
+  }
+
+  clear(): void {
+    this.entries.clear();
+    this.totalBytes = 0;
+  }
+}
+
+const assetCache = new NodeAssetCache();
 
 function tunnelFor(nodeId: string): NodeRemoteTunnel {
   let tunnel = tunnels.get(nodeId);
@@ -63,20 +130,15 @@ function tunnelFor(nodeId: string): NodeRemoteTunnel {
 function dropTunnel(nodeId: string): void {
   tunnels.get(nodeId)?.close();
   tunnels.delete(nodeId);
-  assetCache.delete(nodeId);
+  assetCache.deleteNode(nodeId);
 }
 
 async function fetchCachedAsset(nodeId: string, path: string): Promise<NodeAsset> {
-  const cached = assetCache.get(nodeId)?.get(path);
+  const cached = assetCache.get(nodeId, path);
   if (cached) return cached;
   const asset = await fetchAsset(nodeId, path);
   if (asset.status === 200 && IMMUTABLE_ASSET.test(path)) {
-    let cache = assetCache.get(nodeId);
-    if (!cache) {
-      cache = new Map();
-      assetCache.set(nodeId, cache);
-    }
-    cache.set(path, asset);
+    assetCache.set(nodeId, path, asset);
   }
   return asset;
 }
@@ -137,7 +199,14 @@ function shellPreferences(): Electron.WebPreferences {
 /** 登记节点界面并收紧导航 */
 function attachSurface(contents: WebContents, nodeId: string): void {
   const id = contents.id;
-  surfaces.set(id, { nodeId, contents, cids: new Set(), viewed: null, bootFailed: false });
+  surfaces.set(id, {
+    nodeId,
+    contents,
+    cids: new Set(),
+    viewed: null,
+    bootFailed: false,
+    unsentDraft: false,
+  });
   contents.setWindowOpenHandler(({ url }) => {
     openExternalWebUrl(url);
     return { action: 'deny' };
@@ -207,7 +276,8 @@ const layers = new NodeLayers<WebContentsView>(
     setLocalLayerVisible(active === 'local');
     broadcastToRenderers(IPC_CHANNELS.NODES_ACTIVE_CHANGED, active);
     sendToNodeViews(IPC_CHANNELS.NODES_ACTIVE_CHANGED, active);
-  }
+  },
+  { retain: (view) => surfaces.get(view.webContents.id)?.unsentDraft === true }
 );
 
 function layerWindow(): BrowserWindow | null {
@@ -422,6 +492,8 @@ export function registerNodeRemoteHandlers(): void {
     (event, cid: unknown, channel: unknown, payload: unknown) => {
       const entry = owned(event, cid);
       if (!entry || typeof channel !== 'string' || typeof payload !== 'string') return;
+      const draft = unsentDraftFromRemoteSend(channel, payload);
+      if (draft !== null) entry.unsentDraft = draft;
       tunnelFor(entry.nodeId).send(cid as string, channel, payload);
     }
   );

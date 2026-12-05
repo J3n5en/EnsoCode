@@ -30,6 +30,7 @@ import { useI18n } from '@/i18n';
 import { IS_MAC } from '@/lib/keybindings';
 import {
   addSidePanelBrowser,
+  registerFilesDirty,
   registerFilesOpener,
   registerFilesTabCloser,
 } from '@/lib/sidePanelDock';
@@ -381,6 +382,13 @@ export function FilesView({ conversationId, projectId }: FilesViewProps) {
       return true;
     });
   }, [conversationId, requestCloseFile]);
+
+  useEffect(() => {
+    return registerFilesDirty(
+      conversationId,
+      openDocs.some((doc) => doc.dirty)
+    );
+  }, [conversationId, openDocs]);
 
   useEffect(() => {
     return () => {

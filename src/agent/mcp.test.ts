@@ -820,3 +820,87 @@ describe('McpManager 插件调用', () => {
     await expect(pending).rejects.toThrow(/abort/i);
   });
 });
+
+describe('McpManager idle stdio cleanup', () => {
+  const stdioServer: McpServerSpawnConfig = {
+    id: 'stdio-1',
+    name: 'local-fs',
+    transport: 'stdio',
+    command: 'node',
+    args: ['server.js'],
+  };
+
+  it('closes idle stdio connections after TTL with no active session references and reconnects on demand', async () => {
+    let now = 1_000_000;
+    let activeRefs = false;
+    clientState.listTools = vi.fn(async () => ({
+      tools: [{ name: 'ping', inputSchema: { type: 'object', properties: {} } }],
+    }));
+    const manager = new McpManager({
+      emit: () => {},
+      hasActiveSessionReferences: () => activeRefs,
+      idleStdioTtlMs: 15 * 60_000,
+      idleSweepIntervalMs: 0,
+      now: () => now,
+    });
+
+    const tools = await manager.toolsFor([stdioServer]);
+    expect(tools).toHaveLength(1);
+    expect(clientState.instances).toBe(1);
+    expect(clientState.closed).toBe(0);
+
+    // Not past TTL yet
+    now += 14 * 60_000;
+    expect(await manager.sweepIdleStdio()).toBe(0);
+    expect(clientState.closed).toBe(0);
+
+    // Past TTL, but active session references prevent closing
+    activeRefs = true;
+    now += 2 * 60_000;
+    expect(await manager.sweepIdleStdio()).toBe(0);
+    expect(clientState.closed).toBe(0);
+
+    // References dropped -> closed
+    activeRefs = false;
+    expect(await manager.sweepIdleStdio()).toBe(1);
+    expect(clientState.closed).toBe(1);
+
+    // Reconnects on demand on next toolsFor
+    const toolsAgain = await manager.toolsFor([stdioServer]);
+    expect(toolsAgain).toHaveLength(1);
+    expect(clientState.instances).toBe(2);
+
+    // Calling tool refreshes lastUsedAt and prevents premature eviction
+    now += 10 * 60_000;
+    await toolsAgain[0].execute('call-1', {}, undefined, undefined, {} as never);
+    now += 10 * 60_000; // 10 min since callTool, 20 min since connect
+    expect(await manager.sweepIdleStdio()).toBe(0);
+    expect(clientState.closed).toBe(1);
+
+    now += 6 * 60_000; // 16 min since callTool -> closed
+    expect(await manager.sweepIdleStdio()).toBe(1);
+    expect(clientState.closed).toBe(2);
+
+    await manager.closeAll();
+  });
+
+  it('does not close idle http/sse connections during stdio sweep', async () => {
+    let now = 1_000_000;
+    clientState.listTools = vi.fn(async () => ({
+      tools: [{ name: 'search', inputSchema: { type: 'object', properties: {} } }],
+    }));
+    const manager = new McpManager({
+      emit: () => {},
+      hasActiveSessionReferences: () => false,
+      idleStdioTtlMs: 15 * 60_000,
+      idleSweepIntervalMs: 0,
+      now: () => now,
+    });
+
+    await manager.toolsFor([httpServer]);
+    now += 60 * 60_000;
+    expect(await manager.sweepIdleStdio()).toBe(0);
+    expect(clientState.closed).toBe(0);
+    await manager.closeAll();
+  });
+});

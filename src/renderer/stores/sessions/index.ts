@@ -135,6 +135,7 @@ import {
 import { migrateSessions, SESSIONS_VERSION } from './migrate';
 import {
   cachedPartializeSessions,
+  hydratePersistedSessions,
   type SessionsPersistSlice,
   sessionsWriteIntervalMs,
 } from './persistSnapshot';
@@ -643,7 +644,9 @@ interface SessionsState {
 /** 未投递成功的乐观消息回队：文本 + 图片都不丢 */
 function toQueuedMessage(message: ProjectedMessage): QueuedMessage {
   const images = message.content.flatMap((part) =>
-    part.type === 'image' ? [{ data: part.data, mimeType: part.mimeType }] : []
+    part.type === 'image' && typeof part.data === 'string'
+      ? [{ data: part.data, mimeType: part.mimeType }]
+      : []
   );
   return {
     id: crypto.randomUUID(),
@@ -1419,7 +1422,9 @@ export const useSessionsStore = create<SessionsState>()(
 
             const viewed = viewedFromState(state);
             const now = Date.now();
-            for (const id of Object.keys(conversations)) {
+            const knownIds = new Set(Object.keys(conversations));
+            const extraHot = hotSessionIds(conversations);
+            for (const id of knownIds) {
               const conversation = conversations[id];
               const snapshot = alive.get(id);
               if (snapshot) {
@@ -1431,7 +1436,9 @@ export const useSessionsStore = create<SessionsState>()(
                   lastViewedAt,
                   now,
                   MESSAGE_CACHE_TTL_MS,
-                  hotSessionIds(conversations)
+                  extraHot,
+                  undefined,
+                  knownIds
                 );
                 const next = applyAgentEvent(conversation, id, event);
                 const title = conversation.title || firstUserText(next) || '';
@@ -1984,7 +1991,9 @@ export const useSessionsStore = create<SessionsState>()(
             lastViewedAt,
             Date.now(),
             MESSAGE_CACHE_TTL_MS,
-            hotSessionIds(current.conversations)
+            hotSessionIds(current.conversations),
+            undefined,
+            new Set(Object.keys(current.conversations))
           )
         ) {
           // 冷会话不落正文，但错过了运行态（如另一窗口新建的会话）仍要补：快照会领养 generation，只补一次
@@ -2001,6 +2010,7 @@ export const useSessionsStore = create<SessionsState>()(
           // 正文不落地，但可见输出仍要续心跳，否则 watchdog 会把后台仍在跑的会话当卡死。
           // 没有旧正文可比对，重复快照也算；代价只是最多每 5s 一次写入。
           // 新消息的时间戳推进 lastActiveAt，流式续写同一条消息不重复写
+          // tool-output 同样不落正文，但截止时间与有输出的心跳要记，否则长工具被当成卡死。
           const now = Date.now();
           const heartbeat =
             event.type === 'message-upsert' &&
@@ -2010,11 +2020,32 @@ export const useSessionsStore = create<SessionsState>()(
           const activeAt = event.type === 'message-upsert' ? event.message.timestamp : undefined;
           const advance =
             activeAt !== undefined && activeAt > (currentConversation.lastActiveAt ?? 0);
-          if (heartbeat || advance) {
+          const toolDeadline =
+            event.type === 'tool-output' &&
+            currentConversation.status === 'running' &&
+            typeof event.deadlineAt === 'number' &&
+            currentConversation.toolDeadlineAt?.[event.toolCallId] !== event.deadlineAt
+              ? event.deadlineAt
+              : undefined;
+          const toolCallId = event.type === 'tool-output' ? event.toolCallId : undefined;
+          const toolHeartbeat =
+            event.type === 'tool-output' &&
+            currentConversation.status === 'running' &&
+            (Boolean(event.ended) || event.output.trim() !== '') &&
+            now - (currentConversation.lastOutputAt ?? 0) >= COLD_HEARTBEAT_INTERVAL_MS;
+          if (heartbeat || advance || toolHeartbeat || toolDeadline !== undefined) {
             set((state) =>
               patch(state, id, {
-                ...(heartbeat ? { lastOutputAt: now } : {}),
+                ...(heartbeat || toolHeartbeat ? { lastOutputAt: now } : {}),
                 ...(advance ? { lastActiveAt: activeAt } : {}),
+                ...(toolDeadline !== undefined && toolCallId !== undefined
+                  ? {
+                      toolDeadlineAt: {
+                        ...(state.conversations[id]?.toolDeadlineAt ?? {}),
+                        [toolCallId]: toolDeadline,
+                      },
+                    }
+                  : {}),
               })
             );
           }
@@ -2127,7 +2158,9 @@ export const useSessionsStore = create<SessionsState>()(
               lastViewedAt,
               Date.now(),
               MESSAGE_CACHE_TTL_MS,
-              hotSessionIds(state.conversations)
+              hotSessionIds(state.conversations),
+              undefined,
+              new Set(Object.keys(state.conversations))
             ) &&
             (next.messages.length > 0 ||
               next.customEntries.length > 0 ||
@@ -4843,9 +4876,13 @@ export const useSessionsStore = create<SessionsState>()(
       }),
       // 只存元数据：messages 由 worker snapshot 补回（刷新场景）；app 重启后拿不回则标结束
       partialize: (state) => cachedPartializeSessions(state),
-      // 远程界面的当前会话不在共享补丁里，水合时用本机记住的值盖过磁盘
+      // 远程界面的当前会话不在共享补丁里，水合时用本机记住的值盖过磁盘，同时补齐省略的运行态默认集合
       merge: (persisted, current) =>
-        mergeWithRememberedActive(current, persisted, readCurrentRememberedActive()),
+        mergeWithRememberedActive(
+          current,
+          hydratePersistedSessions(persisted),
+          readCurrentRememberedActive()
+        ),
       onRehydrateStorage: () => (_state, error) => {
         if (!error) {
           openPersistWriteGate('enso-conversations');
@@ -4861,7 +4898,11 @@ export const useSessionsStore = create<SessionsState>()(
         if (viewed) {
           void hydrateParentHistoryTail(viewed);
         }
-        void window.electronAPI.agent.requestSnapshot();
+        void window.electronAPI.agent.requestSnapshot(
+          undefined,
+          viewed ? { bodySessionId: viewed } : undefined
+        );
+        armColdEvictTimer();
         void syncConversationProjectIds()
           .then(() => useSessionsStore.getState().refreshWorktreeStatuses())
           .catch(() => {});

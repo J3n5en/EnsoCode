@@ -407,7 +407,7 @@ function atomicWriteSettings(data: Record<string, unknown>): boolean {
     const settingsPath = getSettingsPath();
     const tempPath = `${settingsPath}.tmp`;
     // 含供应商 apiKey、MCP env 明文：只给本人读写，rename 后 settings.json 沿用这个权限
-    writeFileSync(tempPath, JSON.stringify(data, null, 2), { encoding: 'utf-8', mode: 0o600 });
+    writeFileSync(tempPath, JSON.stringify(data), { encoding: 'utf-8', mode: 0o600 });
     renameSync(tempPath, settingsPath);
     tightenOwnerOnly(settingsPath);
     // 正文只能在引用成功落盘后回收；失败/防抖窗口内必须保留旧磁盘配置的正文。
@@ -698,7 +698,7 @@ export function commitSettingsTransaction(
   try {
     // 导入前必须先做完整快照，包括所有不相关的 store。
     if (existsSync(settingsPath)) copyFileSync(settingsPath, backupPath);
-    else writeFileSync(backupPath, JSON.stringify(latest, null, 2), 'utf8');
+    else writeFileSync(backupPath, JSON.stringify(latest), 'utf8');
     chmodSync(backupPath, 0o600);
   } catch {
     return { ok: false, error: 'Unable to create settings backup.' };

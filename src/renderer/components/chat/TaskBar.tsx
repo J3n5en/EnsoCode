@@ -61,6 +61,18 @@ interface TaskBarProps {
   readOnly?: boolean;
 }
 
+const MAX_TASK_BAR_SESSIONS = 64;
+
+function setBoundedSessionEntry<V>(map: Map<string, V>, sessionId: string, value: V): void {
+  if (map.has(sessionId)) map.delete(sessionId);
+  map.set(sessionId, value);
+  while (map.size > MAX_TASK_BAR_SESSIONS) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
 /** 按会话记住已收起的条目。TaskBar 用 conversation.id 当 key，切会话/coworker 会卸载重挂，组件 state 会丢。 */
 const dismissedBySession = new Map<string, Set<string>>();
 
@@ -70,7 +82,7 @@ const readDismissed = (sessionId: string): Set<string> => {
 };
 
 const writeDismissed = (sessionId: string, next: Set<string>): Set<string> => {
-  dismissedBySession.set(sessionId, next);
+  setBoundedSessionEntry(dismissedBySession, sessionId, next);
   return next;
 };
 
@@ -79,7 +91,7 @@ const seenRunningBySession = new Map<string, Set<string>>();
 
 const trackRunning = (sessionId: string, ids: string[]): ReadonlySet<string> => {
   const seen = seenRunningBySession.get(sessionId) ?? new Set<string>();
-  seenRunningBySession.set(sessionId, seen);
+  setBoundedSessionEntry(seenRunningBySession, sessionId, seen);
   for (const id of ids) seen.add(id);
   return seen;
 };
@@ -101,7 +113,7 @@ const readExpanded = (sessionId: string): boolean =>
   expandedBySession.get(sessionId) ?? storedExpanded().includes(sessionId);
 
 const writeExpanded = (sessionId: string, expanded: boolean): boolean => {
-  expandedBySession.set(sessionId, expanded);
+  setBoundedSessionEntry(expandedBySession, sessionId, expanded);
   try {
     const rest = storedExpanded().filter((id) => id !== sessionId);
     window.sessionStorage.setItem(

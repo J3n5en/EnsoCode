@@ -24,6 +24,7 @@ vi.mock('node:fs', async (importActual) => {
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }));
 vi.mock('electron', () => ({
   app: { getPath: () => m.userData, on: vi.fn() },
+  BaseWindow: { getAllWindows: () => [{}], getFocusedWindow: () => null },
   BrowserWindow: { getAllWindows: () => [{}], getFocusedWindow: () => null },
   autoUpdater: {
     on: (event: string, handler: () => void) => m.nativeHandlers.set(event, handler),

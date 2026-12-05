@@ -82,9 +82,9 @@
     @apply bg-background text-foreground;
   }
 
-  /* 主窗口：body 不铺底，侧栏 Browser 才能挖洞让垫底的 guest view 透出来 */
-  html.enso-main-shell,
-  html.enso-main-shell body {
+  /* 主窗口：仅内嵌浏览器挖孔激活时置透，让垫底的 guest view 透出来 */
+  html.enso-main-shell.enso-browser-hole-active,
+  html.enso-main-shell.enso-browser-hole-active body {
     background: transparent;
   }
 
@@ -934,7 +934,6 @@ html.bg-image-enabled [data-slot='settings-sub-group'] {
   animation: t-input-shake calc(
       var(--shake-dur-a) * 2 + var(--shake-dur-b) * 2
     ) linear;
-  will-change: transform;
 }
 @keyframes t-input-shake {
   0%      { transform: translateX(0);                                 animation-timing-function: var(--shake-ease); }
@@ -958,7 +957,6 @@ html.bg-image-enabled [data-slot='settings-sub-group'] {
     opacity   var(--stagger-dur) var(--stagger-ease),
     transform var(--stagger-dur) var(--stagger-ease),
     filter    var(--stagger-dur) var(--stagger-ease);
-  will-change: transform, opacity, filter;
 }
 .t-stagger-line--2 { transition-delay: var(--stagger-stagger); }
 .t-stagger-line--3 { transition-delay: calc(var(--stagger-stagger) * 2); }
@@ -1101,7 +1099,6 @@ html.bg-image-enabled [data-slot='settings-sub-group'] {
     opacity   var(--page-fade-dur)  var(--page-fade-ease),
     transform var(--page-slide-dur) var(--page-slide-ease),
     filter    var(--page-slide-dur) var(--page-slide-ease);
-  will-change: opacity, transform, filter;
 }
 .t-page-slide[data-page="1"] .t-page[data-page-id="1"],
 .t-page-slide[data-page="2"] .t-page[data-page-id="2"] {

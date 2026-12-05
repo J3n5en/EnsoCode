@@ -29,6 +29,8 @@ export function withoutConversations<T>(settings: T): T {
 interface PeerLedger {
   base: unknown;
   pending: { seq: number; patch: ConversationsPatch }[];
+  /** 未确认补丁溢出后丢了账：重读（conversations:read）之前它的写回一律拒收 */
+  overflowed?: true;
 }
 
 const ledgers = new Map<number, PeerLedger>();
@@ -48,7 +50,10 @@ export const conversationsPatchSeq = (): number => patchSeq;
 interface Peer {
   id: number;
   send(patch: SequencedConversationsPatch): void;
+  resync(): void;
 }
+
+const MAX_PENDING_PATCHES = 200;
 
 function mainPeers(): Peer[] {
   const peers: Peer[] = [];
@@ -57,6 +62,7 @@ function mainPeers(): Peer[] {
     peers.push({
       id: contents.id,
       send: (patch) => contents.send(IPC_CHANNELS.CONVERSATIONS_PATCH, patch),
+      resync: () => contents.send(IPC_CHANNELS.CONVERSATIONS_RESYNC),
     });
   }
   for (const sender of remoteSenders()) {
@@ -64,6 +70,7 @@ function mainPeers(): Peer[] {
     peers.push({
       id: sender.id,
       send: (patch) => sender.send(IPC_CHANNELS.CONVERSATIONS_PATCH, patch),
+      resync: () => sender.send(IPC_CHANNELS.CONVERSATIONS_RESYNC),
     });
   }
   return peers;
@@ -101,7 +108,17 @@ export function readConversationsFor(
 /** 没有账本的 peer 不记 pending：它的写回以磁盘值为基线，本身就是正确的 */
 function pushTo(peer: Peer, patch: ConversationsPatch): void {
   const seq = ++patchSeq;
-  ledgers.get(peer.id)?.pending.push({ seq, patch });
+  const ledger = ledgers.get(peer.id);
+  if (ledger) {
+    if (ledger.overflowed) return;
+    if (ledger.pending.length >= MAX_PENDING_PATCHES) {
+      // 只丢补丁内存、不删账：删了账它的旧写回会以磁盘为基线，把没送达的补丁当成本端删除
+      ledgers.set(peer.id, { base: undefined, pending: [], overflowed: true });
+      peer.resync();
+      return;
+    }
+    ledger.pending.push({ seq, patch });
+  }
   peer.send({ ...patch, seq });
 }
 
@@ -208,6 +225,7 @@ export function mergeConversationsWrite(
     return current;
   }
   const ledger = ledgers.get(sender.id) ?? { base: current, pending: [] };
+  if (ledger.overflowed) return rejectWrite(sender, current, '账本溢出后未重读的');
   let expected = ledger.base;
   const pending: { seq: number; patch: ConversationsPatch }[] = [];
   for (const entry of ledger.pending) {

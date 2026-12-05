@@ -194,8 +194,9 @@ describe('typed Agent child projection', () => {
     expect(id).toBeTruthy();
     expect(registerConversation).toHaveBeenCalledTimes(1);
     const [row] = registerConversation.mock.calls[0] as [Record<string, unknown>];
-    expect(row).toMatchObject({ id, projectId: 'project', title: '', started: false });
-    expect(row.messages).toEqual([]);
+    expect(row).toMatchObject({ id, projectId: 'project', title: '' });
+    expect(row.started).toBeUndefined();
+    expect(row.messages).toBeUndefined();
 
     const again = await sessionsModule.useSessionsStore.getState().newConversation('project');
     expect(again).toBe(id);

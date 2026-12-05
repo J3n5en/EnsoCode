@@ -73,7 +73,7 @@ beforeEach(() => {
   fork.children.length = 0;
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   vi.setSystemTime(NOW);
-  startAgentWorker();
+  startAgentWorker({ eager: true });
   fork.children[0].emit('spawn');
 });
 
@@ -111,7 +111,7 @@ it('worker 崩溃但没有提醒：不主动拉起，照旧等下一条命令', 
 it('等着拉起期间已被别的命令拉起：到点不再多起一个', async () => {
   writeReminders([NOW + 60_000]);
   crashWorker();
-  startAgentWorker();
+  startAgentWorker({ eager: true });
   expect(fork.children).toHaveLength(2);
   await vi.advanceTimersByTimeAsync(2 * 60_000);
   expect(fork.children).toHaveLength(2);

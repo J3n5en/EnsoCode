@@ -3,14 +3,17 @@ import { openFolderPathsFromArgv } from '@shared/openFolder';
 import { parseShellIntegration } from '@shared/shellIntegration';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { parseTitleBarAppearance, windowSurfaceColor } from '@shared/windowControls';
-import { BrowserWindow, dialog, ipcMain, Menu } from 'electron';
+import { type BaseWindow, dialog, ipcMain, Menu } from 'electron';
 import { readShellIntegrationStatusSync, shellIntegrationAction } from '../desktop/shellCommand';
 import { installAppMenu } from '../services/appMenu';
 import { sendToNodeViews } from '../services/nodeRemote';
 import {
   getWindowWebContents,
   sendToWindow,
+  setWindowSurfaceColor,
+  setWorkbenchTransparent,
   TRAFFIC_LIGHT_POSITION,
+  windowFromWebContents,
 } from '../windows/createAppWindow';
 import { shouldRefreshDragRegions } from '../windows/dragRegionRefresh';
 import { focusMainWindow } from '../windows/MainWindow';
@@ -54,8 +57,8 @@ export function openPluginInstallFromProtocol(httpsUrl: string): void {
 
 /** 窗口控制：所有 handler 作用于发起 IPC 的窗口，天然支持多窗口 */
 export function registerWindowHandlers(): void {
-  const senderWindow = (event: Electron.IpcMainInvokeEvent): BrowserWindow | null => {
-    const win = BrowserWindow.fromWebContents(event.sender);
+  const senderWindow = (event: Electron.IpcMainInvokeEvent): BaseWindow | null => {
+    const win = windowFromWebContents(event.sender);
     return win && !win.isDestroyed() ? win : null;
   };
 
@@ -112,17 +115,19 @@ export function registerWindowHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.WINDOW_SET_TITLE_BAR_APPEARANCE, (event, raw: unknown) => {
     const appearance = parseTitleBarAppearance(raw);
     const win = senderWindow(event);
-    if (!appearance || !win || process.platform !== 'win32') {
+    if (!appearance || !win) {
       return { ok: false, error: 'Invalid native title bar appearance' };
     }
     if (getWindowWebContents(win).id !== event.sender.id) {
       return { ok: false, error: 'Only the window renderer may update its title bar' };
     }
     try {
-      win.setTitleBarOverlay({ color: appearance.color, symbolColor: appearance.symbolColor });
+      if (process.platform === 'win32') {
+        win.setTitleBarOverlay({ color: appearance.color, symbolColor: appearance.symbolColor });
+      }
       // 宿主窗口保持不透明；半透明标题栏没有可用底色时保留原值
       const surface = windowSurfaceColor(appearance);
-      if (surface) win.setBackgroundColor(surface);
+      if (surface) setWindowSurfaceColor(win, surface);
       return { ok: true };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -138,6 +143,13 @@ export function registerWindowHandlers(): void {
     if (visible) {
       win.setWindowButtonPosition(TRAFFIC_LIGHT_POSITION);
     }
+  });
+
+  ipcMain.handle(IPC_CHANNELS.WINDOW_SET_WORKBENCH_TRANSPARENT, (event, transparent: unknown) => {
+    if (typeof transparent !== 'boolean') return;
+    const win = senderWindow(event);
+    if (!win || getWindowWebContents(win).id !== event.sender.id) return;
+    setWorkbenchTransparent(win, transparent);
   });
 
   // macOS 透明窗口的点击形状按已绘制内容缓存。侧栏折叠动画把顶栏按钮移进
@@ -209,8 +221,12 @@ export function registerWindowHandlers(): void {
   );
 }
 
+const stateEventsAttached = new WeakSet<BaseWindow>();
+
 /** 向渲染层同步窗口最大化/全屏状态变化 */
-export function attachWindowStateEvents(win: BrowserWindow): void {
+export function attachWindowStateEvents(win: BaseWindow): void {
+  if (stateEventsAttached.has(win)) return;
+  stateEventsAttached.add(win);
   const send = (channel: string, value: boolean) => {
     sendToWindow(win, channel, value);
     sendToNodeViews(channel, value);

@@ -66,21 +66,21 @@ const exitEntries = () =>
   ).filter((entry) => entry.message.startsWith('exit pid='));
 
 it('worker code=0 退出不打 console.error，退出日志判 info', () => {
-  startAgentWorker();
+  startAgentWorker({ eager: true });
   fork.children.at(-1)?.emit('exit', 0);
   expect(error).not.toHaveBeenCalled();
   expect(exitEntries().at(-1)?.level).toBe('info');
 });
 
 it('worker 非 0 退出照旧打 console.error，退出日志判 error', () => {
-  startAgentWorker();
+  startAgentWorker({ eager: true });
   fork.children.at(-1)?.emit('exit', 1);
   expect(error.mock.calls.flat().join(' ')).toContain('worker exited');
   expect(exitEntries().at(-1)?.level).toBe('error');
 });
 
 it('退出应用 / 安装更新时终止 worker 的非 0 退出不算错误', async () => {
-  startAgentWorker();
+  startAgentWorker({ eager: true });
   const child = fork.children.at(-1);
   await stopAgentWorkerForQuit(1_000);
   child?.emit('exit', 15);

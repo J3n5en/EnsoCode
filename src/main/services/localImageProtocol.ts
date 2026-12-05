@@ -6,6 +6,7 @@ import { sniffAvatar } from '@shared/bots/cardPng';
 import { sniffImageMime } from '@shared/imageSniff';
 import {
   BOT_AVATAR_HOST,
+  CHAT_IMAGE_HOST,
   IMAGE_EXTENSIONS,
   isMediaPath,
   isVideoPath,
@@ -19,6 +20,7 @@ import {
   SECRETARY_REPORT_HOST,
 } from '@shared/localImage';
 import { isBotId } from '@shared/types/bot';
+import { resolveChatImageCachePath } from './chatImageCache';
 
 let botAvatarResolver: (botId: string) => string | null = () => null;
 
@@ -62,6 +64,16 @@ export function setPluginAssetResolver(
   resolve: ((pluginId: string, rel: string) => string | null) | null
 ): void {
   pluginAssetResolver = resolve;
+}
+
+const defaultChatImageResolver = (filename: string): string | null =>
+  resolveChatImageCachePath(filename);
+// 缺省就指向 userData 内的缓存目录：无界面宿主（server）同样外置图片，不能等桌面端注册
+let chatImageResolver: (filename: string) => string | null = defaultChatImageResolver;
+
+/** 外置聊天/工具图片缓存：sha256 文件名 → userData/cache/chat-images/ 内的绝对路径；非法返回 null。传 null 恢复缺省 */
+export function setChatImageResolver(resolve: ((filename: string) => string | null) | null): void {
+  chatImageResolver = resolve ?? defaultChatImageResolver;
 }
 
 /** botId → 该成员 avatar.png；非法 id / 无图返回 null */
@@ -122,6 +134,7 @@ export async function handleLocalImageRequest(
   if (url.hostname === SECRETARY_AVATAR_HOST) return serveSecretaryAvatar(url);
   if (url.hostname === PLUGIN_ASSET_HOST) return servePluginAsset(url);
   if (url.hostname === SECRETARY_REPORT_HOST) return serveSecretaryReport(url);
+  if (url.hostname === CHAT_IMAGE_HOST) return serveChatImage(url);
   return serveLocalMedia(url, rangeHeader);
 }
 
@@ -239,6 +252,35 @@ async function serveSecretaryReport(url: URL): Promise<Response> {
     // 文件名就是内容哈希，同一地址内容不变
     return new Response(new Uint8Array(await readFile(file)), {
       headers: { 'Content-Type': type, 'Cache-Control': 'max-age=31536000' },
+    });
+  } catch {
+    return new Response('Not found', { status: 404 });
+  }
+}
+
+async function serveChatImage(url: URL): Promise<Response> {
+  const rawParts = url.pathname.split('/').filter((part) => part.length > 0);
+  if (rawParts.length !== 1) return new Response('Forbidden', { status: 403 });
+  const name = decodeSegment(rawParts[0] ?? '');
+  if (name === null) return new Response('Bad path', { status: 400 });
+  const ext = mediaExtension(name);
+  const type = (IMAGE_EXTENSIONS as readonly string[]).includes(ext) ? MIME_TYPES[ext] : undefined;
+  if (!type) return new Response('Forbidden', { status: 403 });
+  let filePath: string | null;
+  try {
+    filePath = chatImageResolver(name);
+  } catch {
+    return new Response('Not found', { status: 404 });
+  }
+  if (!filePath) return new Response('Forbidden', { status: 403 });
+  try {
+    // 文件名为 sha256 内容哈希，内容不可变；CORS 供 ZoomableImage 右键复制 fetch 读字节
+    return new Response(new Uint8Array(await readFile(filePath)), {
+      headers: {
+        'Content-Type': type,
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'Access-Control-Allow-Origin': '*',
+      },
     });
   } catch {
     return new Response('Not found', { status: 404 });

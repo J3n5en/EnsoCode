@@ -61,6 +61,10 @@ vi.mock('electron', () => {
         isLoading: () => false,
         isDestroyed: () => destroyed,
         isDevToolsOpened: () => false,
+        setDevToolsWebContents: vi.fn(),
+        openDevTools: vi.fn(),
+        closeDevTools: vi.fn(),
+        setBackgroundThrottling: vi.fn(),
         close: vi.fn(() => {
           destroyed = true;
           wcEmitter.emit('destroyed');
@@ -81,24 +85,28 @@ vi.mock('electron', () => {
       fakeTabs.push({ contents });
     }
   }
+  const fakeSession = {
+    setPermissionRequestHandler: vi.fn(),
+    setPermissionCheckHandler: vi.fn(),
+    webRequest: { onBeforeRequest: vi.fn() },
+    cookies: { flushStore: vi.fn(async () => {}) },
+    flushStorageData: vi.fn(async () => {}),
+    clearCache: vi.fn(async () => {}),
+  };
   return {
     app: { isPackaged: false, getPath: () => '/tmp' },
     session: {
-      fromPartition: () => ({
-        setPermissionRequestHandler: vi.fn(),
-        setPermissionCheckHandler: vi.fn(),
-        webRequest: { onBeforeRequest: vi.fn() },
-        cookies: { flushStore: vi.fn(async () => {}) },
-        flushStorageData: vi.fn(async () => {}),
-      }),
+      fromPartition: () => fakeSession,
     },
     WebContentsView: FakeWebContentsView,
   };
 });
 
+import { session } from 'electron';
 import {
   BrowserHost,
   dragInputEvents,
+  EMPTY_CACHE_CLEAR_MS,
   hiddenTabCdpCommands,
   interpretPageAction,
   isBrowserPartition,
@@ -343,5 +351,122 @@ describe('dragInputEvents', () => {
     expect(firstMove).toBeDefined();
     const nudge = Math.hypot((firstMove?.x ?? 0) - 10, (firstMove?.y ?? 0) - 20);
     expect(nudge).toBeGreaterThanOrEqual(7);
+  });
+});
+
+describe('BrowserHost memory & lifecycle bounds', () => {
+  it('closing DevTools destroys its WebContentsView renderer process', async () => {
+    fakeTabs.length = 0;
+    const host = new BrowserHost();
+    await host.userNavigate('tab-dt', 'session-dt', 'https://example.com');
+    expect(fakeTabs).toHaveLength(1);
+
+    host.setDevTools('tab-dt', true);
+    expect(fakeTabs).toHaveLength(2);
+    const dtContents = fakeTabs[1]!.contents;
+
+    host.setDevTools('tab-dt', false);
+    expect(dtContents.close).toHaveBeenCalledOnce();
+    await host.dispose();
+  });
+
+  it('hibernates a hidden in-app http tab but keeps file previews and headless bot or agent tabs', async () => {
+    vi.useFakeTimers();
+    try {
+      fakeTabs.length = 0;
+      const host = new BrowserHost();
+      await host.userNavigate('tab-idle', 'session-idle', 'https://example.com');
+      const httpContents = fakeTabs[0]!.contents;
+      const viewport = { x: 0, y: 0, width: 320, height: 240 };
+      host.setViewport('tab-idle', 'session-idle', viewport);
+      host.setViewport('tab-idle', 'session-idle', null);
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 30_000);
+      expect(httpContents.close).toHaveBeenCalledOnce();
+      expect(host.state('tab-idle').tabId).toBeNull();
+
+      fakeTabs.length = 0;
+      const preview = new BrowserHost();
+      await preview.userNavigate('tab-file', 'session-file', 'https://example.com');
+      const fileContents = fakeTabs[0]!.contents;
+      await (fileContents.loadURL as (url: string) => Promise<void>)('file:///tmp/preview.html');
+      preview.setViewport('tab-file', 'session-file', viewport);
+      preview.setViewport('tab-file', 'session-file', null);
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 30_000);
+      expect(fileContents.close).not.toHaveBeenCalled();
+      expect(preview.state('tab-file').url).toBe('file:///tmp/preview.html');
+
+      fakeTabs.length = 0;
+      const headless = new BrowserHost();
+      await headless.invoke(
+        'bot-chat:chat-1',
+        'navigate',
+        { url: 'https://example.com' },
+        { sessionId: 'bot-1', name: 'Ada' }
+      );
+      headless.releaseActor('bot-1');
+      const botContents = fakeTabs[0]!.contents;
+      await headless.invoke(
+        'conv-agent',
+        'navigate',
+        { url: 'https://example.org' },
+        { sessionId: 'agent-1', name: 'Agent' }
+      );
+      const agentContents = fakeTabs[1]!.contents;
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 30_000);
+      expect(botContents.close).not.toHaveBeenCalled();
+      expect(agentContents.close).not.toHaveBeenCalled();
+      await host.dispose();
+      await preview.dispose();
+      await headless.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('auto-clears HTTP cache after all tabs stay closed/hibernated for 2 minutes', async () => {
+    vi.useFakeTimers();
+    try {
+      fakeTabs.length = 0;
+      const guestSession = session.fromPartition('persist:enso-dev-browser');
+      const clearCache = guestSession.clearCache as ReturnType<typeof vi.fn>;
+      clearCache.mockClear();
+
+      const host = new BrowserHost();
+      await host.userNavigate('tab-c1', 'session-c1', 'https://example.com');
+      await host.hibernateAll();
+      expect(clearCache).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(EMPTY_CACHE_CLEAR_MS - 1);
+      expect(clearCache).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(clearCache).toHaveBeenCalledOnce();
+      await host.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels pending empty-cache clear when a new tab opens before 2 minutes', async () => {
+    vi.useFakeTimers();
+    try {
+      fakeTabs.length = 0;
+      const guestSession = session.fromPartition('persist:enso-dev-browser');
+      const clearCache = guestSession.clearCache as ReturnType<typeof vi.fn>;
+      clearCache.mockClear();
+
+      const host = new BrowserHost();
+      await host.userNavigate('tab-c2', 'session-c2', 'https://example.com');
+      await host.hibernateAll();
+
+      await vi.advanceTimersByTimeAsync(EMPTY_CACHE_CLEAR_MS / 2);
+      await host.userNavigate('tab-c3', 'session-c3', 'https://example.org');
+
+      await vi.advanceTimersByTimeAsync(EMPTY_CACHE_CLEAR_MS);
+      expect(clearCache).not.toHaveBeenCalled();
+      await host.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -138,16 +138,61 @@ function readUtf8(filePath: string): string | null {
   }
 }
 
-function runGit(args: string[], cwd: string): Promise<GitRunResult> {
+const GIT_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
+const GIT_TIMEOUT_MS = 30_000;
+
+export function runGit(
+  args: string[],
+  cwd: string,
+  opts?: { maxBuffer?: number; timeoutMs?: number }
+): Promise<GitRunResult> {
+  const maxBuffer = opts?.maxBuffer ?? GIT_MAX_BUFFER_BYTES;
+  const timeoutMs = opts?.timeoutMs ?? GIT_TIMEOUT_MS;
   return new Promise((resolve) => {
     const child = spawn('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
-    child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk));
-    child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk));
-    child.on('error', () => resolve({ code: 1, stdout: '', stderr: 'spawn failed' }));
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let settled = false;
+
+    const finish = (result: GitRunResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {}
+      finish({ code: 1, stdout: '', stderr: 'git timed out' });
+    }, timeoutMs);
+    timer.unref?.();
+
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > maxBuffer) {
+        try {
+          child.kill('SIGKILL');
+        } catch {}
+        finish({ code: 1, stdout: '', stderr: 'git output exceeded maxBuffer' });
+        return;
+      }
+      stdout.push(chunk);
+    });
+    child.stderr.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      if (stderrBytes + chunk.length <= maxBuffer) {
+        stderr.push(chunk);
+        stderrBytes += chunk.length;
+      }
+    });
+    child.on('error', () => finish({ code: 1, stdout: '', stderr: 'spawn failed' }));
     child.on('close', (code) =>
-      resolve({
+      finish({
         code: code ?? 1,
         stdout: Buffer.concat(stdout).toString('utf8'),
         stderr: Buffer.concat(stderr).toString('utf8'),

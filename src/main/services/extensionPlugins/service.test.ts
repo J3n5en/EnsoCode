@@ -3031,3 +3031,259 @@ describe('插件市场', () => {
     expect(await service.marketList(false)).toMatchObject({ ok: false });
   });
 });
+
+describe('非驻留进程空闲退出与文本缓存边界', () => {
+  const createWithFork = (patch: Partial<ExtensionPluginServiceOptions> = {}) => {
+    const children: InProcessChild[] = [];
+    const exits: number[] = [];
+    const svcRoot = temp('plugins-idle-');
+    const svc = create({
+      root: svcRoot,
+      hostVersion: '0.2.12',
+      hostPath: '/unused',
+      env: {},
+      fork: () => {
+        const child = new InProcessChild();
+        const idx = children.push(child) - 1;
+        child.once('exit', () => exits.push(idx));
+        return child as never;
+      },
+      gate: {
+        fetch: vi.fn(),
+        notify: () => true,
+        composer: async () => null,
+        mcpTools: async () => [],
+        mcpCall: async () => ({ content: '', isError: false }),
+        now: () => Date.now(),
+      },
+      ...patch,
+    });
+    return { svc, svcRoot, children, exits };
+  };
+
+  async function installTo(svc: ExtensionPluginService, files: Record<string, string>) {
+    const preview = await svc.stage({ kind: 'dir', path: writePlugin(files) });
+    if (!preview.ok) throw new Error(preview.error);
+    const committed = await svc.commit(preview.preview.token);
+    if (!committed.ok) throw new Error(committed.error);
+  }
+
+  it('被动 observe 事件不会反复续命非驻留插件进程', async () => {
+    vi.useFakeTimers();
+    const { svc, exits } = createWithFork({ idleMs: 1000, backgroundIdleMs: 200 });
+    await installTo(svc, {
+      'enso-plugin.json': manifest({
+        permissions: ['agent.tool', 'agent.observe'],
+        contributes: {
+          agentTools: [{ name: 'lookup', description: '查询', parameters: { type: 'object' } }],
+          events: [{ event: 'tool_result', mode: 'observe' }],
+        },
+      }),
+      'main.mjs': `export function activate(enso) {
+        enso.tools.register('lookup', async () => 'ok');
+        enso.events.on('tool_result', async () => {});
+      }`,
+    });
+    await svc.setEnabled('example.demo', true);
+    const exitsBefore = exits.length;
+
+    // 交互工具调用拉起进程，进入 1000ms 空闲倒计时
+    await svc.callTool({
+      toolName: 'plugin_example-demo__lookup',
+      args: {},
+      sessionId: 's1',
+      projectRoot: null,
+    });
+    await vi.advanceTimersByTimeAsync(400);
+    await svc.dispatchEvent({
+      event: 'tool_result',
+      sessionId: 's1',
+      projectRoot: null,
+      data: { n: 1 },
+    });
+    await vi.advanceTimersByTimeAsync(400);
+    await svc.dispatchEvent({
+      event: 'tool_result',
+      sessionId: 's1',
+      projectRoot: null,
+      data: { n: 2 },
+    });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(exits.length).toBe(exitsBefore + 1);
+  });
+
+  it('schedule.run 与 session_open 唤醒的非驻留插件按短宽限退出，交互工具保留正常宽限', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    });
+    const { svc, exits } = createWithFork({ idleMs: 1000, backgroundIdleMs: 200 });
+    await installTo(svc, {
+      'enso-plugin.json': manifest({
+        permissions: ['agent.tool', 'process.background', 'session.open'],
+        contributes: {
+          agentTools: [{ name: 'lookup', description: '查询', parameters: { type: 'object' } }],
+          schedules: [{ id: 'poll', intervalSeconds: 60, description: '轮询' }],
+          sessionOpen: { tools: [], mcpServers: [], env: [] },
+        },
+      }),
+      'main.mjs': `export function activate(enso) {
+        enso.tools.register('lookup', async () => 'ok');
+        enso.schedules.register('poll', async () => {});
+        enso.events.on('session_open', async () => ({ systemPromptAppend: 'hi' }));
+      }`,
+    });
+    await svc.setEnabled('example.demo', true);
+    svc.startBackground();
+    const exitsAfterInstall = exits.length;
+
+    // 1. session_open 唤醒后在 200ms 短宽限内退出
+    await svc.openSession({
+      identity: { sessionId: 's1', generation: 'g1' },
+      projectRoot: null,
+      payload: {
+        sessionId: 's1',
+        generation: 'g1',
+        projectId: null,
+        cwd: '/tmp',
+        presetId: null,
+        secretary: false,
+        resumed: false,
+        parentSessionId: null,
+      },
+    });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(exits.length).toBe(exitsAfterInstall + 1);
+
+    // 2. 定时任务触发后在 200ms 短宽限内退出（远小于 1000ms 默认宽限）
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(svc.list()[0]?.schedules?.[0]?.lastRunAt).toBeTypeOf('number'));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(exits.length).toBe(exitsAfterInstall + 2);
+
+    // 3. 交互工具调用保持 1000ms 正常宽限：250ms 后仍在，1000ms 后退出
+    await svc.callTool({
+      toolName: 'plugin_example-demo__lookup',
+      args: {},
+      sessionId: 's1',
+      projectRoot: null,
+    });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(exits.length).toBe(exitsAfterInstall + 2);
+    await vi.advanceTimersByTimeAsync(800);
+    expect(exits.length).toBe(exitsAfterInstall + 3);
+  });
+
+  it('textCache 按 LRU 条数与字节上限淘汰旧条目', async () => {
+    const entryCase = createWithFork({ textCacheMaxEntries: 2, textCacheMaxBytes: 1024 });
+    await installTo(entryCase.svc, {
+      'enso-plugin.json': manifest({
+        main: undefined,
+        permissions: [],
+        contributes: {
+          presets: [
+            { id: 'p1', name: 'P1', systemPrompt: 'p1.md' },
+            { id: 'p2', name: 'P2', systemPrompt: 'p2.md' },
+            { id: 'p3', name: 'P3', systemPrompt: 'p3.md' },
+          ],
+        },
+      }),
+      'p1.md': 'v1-p1',
+      'p2.md': 'v1-p2',
+      'p3.md': 'v1-p3',
+    });
+    await entryCase.svc.setEnabled('example.demo', true);
+    const pkgDir = join(
+      entryCase.svcRoot,
+      'packages',
+      'example.demo',
+      readRegistry(entryCase.svcRoot).plugins[0]!.dir
+    );
+
+    expect(entryCase.svc.presetForSpawn('plugin:example.demo:p1')).toMatchObject({
+      ok: true,
+      systemPrompt: 'v1-p1',
+    });
+    expect(entryCase.svc.presetForSpawn('plugin:example.demo:p2')).toMatchObject({
+      ok: true,
+      systemPrompt: 'v1-p2',
+    });
+    // 再次访问 p1，使 p2 成为最久未用
+    expect(entryCase.svc.presetForSpawn('plugin:example.demo:p1')).toMatchObject({
+      ok: true,
+      systemPrompt: 'v1-p1',
+    });
+    // 读 p3 触发条数上限淘汰 p2
+    expect(entryCase.svc.presetForSpawn('plugin:example.demo:p3')).toMatchObject({
+      ok: true,
+      systemPrompt: 'v1-p3',
+    });
+
+    writeFileSync(join(pkgDir, 'p1.md'), 'v2-p1');
+    writeFileSync(join(pkgDir, 'p2.md'), 'v2-p2');
+    // p1 仍在缓存，p2 已被淘汰并重读磁盘
+    expect(entryCase.svc.presetForSpawn('plugin:example.demo:p1')).toMatchObject({
+      ok: true,
+      systemPrompt: 'v1-p1',
+    });
+    expect(entryCase.svc.presetForSpawn('plugin:example.demo:p2')).toMatchObject({
+      ok: true,
+      systemPrompt: 'v2-p2',
+    });
+
+    // 字节上限：总上限 20B，a=12B、b=12B 触发淘汰 a；超限单条 huge=30B 不写入且不驱逐 b
+    const byteCase = createWithFork({ textCacheMaxEntries: 10, textCacheMaxBytes: 20 });
+    await installTo(byteCase.svc, {
+      'enso-plugin.json': manifest({
+        main: undefined,
+        permissions: [],
+        contributes: {
+          presets: [
+            { id: 'a', name: 'A', systemPrompt: 'a.md' },
+            { id: 'b', name: 'B', systemPrompt: 'b.md' },
+            { id: 'huge', name: 'Huge', systemPrompt: 'huge.md' },
+          ],
+        },
+      }),
+      'a.md': 'aaaaaaaaaaaa',
+      'b.md': 'bbbbbbbbbbbb',
+      'huge.md': 'x'.repeat(30),
+    });
+    await byteCase.svc.setEnabled('example.demo', true);
+    const bytePkgDir = join(
+      byteCase.svcRoot,
+      'packages',
+      'example.demo',
+      readRegistry(byteCase.svcRoot).plugins[0]!.dir
+    );
+
+    expect(byteCase.svc.presetForSpawn('plugin:example.demo:a')).toMatchObject({
+      ok: true,
+      systemPrompt: 'aaaaaaaaaaaa',
+    });
+    expect(byteCase.svc.presetForSpawn('plugin:example.demo:b')).toMatchObject({
+      ok: true,
+      systemPrompt: 'bbbbbbbbbbbb',
+    });
+    expect(byteCase.svc.presetForSpawn('plugin:example.demo:huge')).toMatchObject({
+      ok: true,
+      systemPrompt: 'x'.repeat(30),
+    });
+
+    writeFileSync(join(bytePkgDir, 'a.md'), 'A'.repeat(12));
+    writeFileSync(join(bytePkgDir, 'b.md'), 'B'.repeat(12));
+    writeFileSync(join(bytePkgDir, 'huge.md'), 'y'.repeat(30));
+
+    expect(byteCase.svc.presetForSpawn('plugin:example.demo:b')).toMatchObject({
+      ok: true,
+      systemPrompt: 'bbbbbbbbbbbb',
+    });
+    expect(byteCase.svc.presetForSpawn('plugin:example.demo:huge')).toMatchObject({
+      ok: true,
+      systemPrompt: 'y'.repeat(30),
+    });
+    expect(byteCase.svc.presetForSpawn('plugin:example.demo:a')).toMatchObject({
+      ok: true,
+      systemPrompt: 'A'.repeat(12),
+    });
+  });
+});

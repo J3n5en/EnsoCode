@@ -498,4 +498,51 @@ describe('补丁序号带启动周期', () => {
     expect(fresh.signals).toEqual([IPC_CHANNELS.CONVERSATIONS_RESYNC]);
     info.mockRestore();
   });
+
+  it('未确认补丁累积超过 200 条时清空账本并触发 CONVERSATIONS_RESYNC', () => {
+    const remote = peer();
+    peers.remote = [remote];
+    const base = blob({ a: row('a') }, ['a']);
+    sync.readConversationsFor(remote, base);
+    let current: unknown = base;
+    for (let i = 0; i < 201; i++) {
+      current = sync.applyMainConversationsPatch(current, insert(`m${i}`, [`m${i}`, 'a']));
+    }
+    expect(remote.sent).toHaveLength(200);
+    expect(remote.signals).toEqual([IPC_CHANNELS.CONVERSATIONS_RESYNC]);
+  });
+
+  it('账本溢出后、重读之前的旧写回拒收：不会把未送达的 Main 补丁当成本端删除', () => {
+    const remote = peer();
+    peers.remote = [remote];
+    const base = blob({ a: row('a') }, ['a']);
+    sync.readConversationsFor(remote, base);
+    let current: unknown = base;
+    for (let i = 0; i < 201; i++) {
+      current = sync.applyMainConversationsPatch(current, insert(`m${i}`, [`m${i}`, 'a']));
+    }
+    const acked = (remote.sent.at(-1) as { seq: number }).seq;
+    // 远端应用完收到的 200 条后写回，但它从没见过第 201 条（m200）
+    const remoteView = applyConversationsPatch(base, {
+      upserts: Object.fromEntries(
+        Array.from({ length: 200 }, (_, i) => [`m${i}`, { set: row(`m${i}`), unset: [] }])
+      ),
+      removes: [],
+    });
+    remote.signals.length = 0;
+    const merged = sync.mergeConversationsWrite(remote, current, remoteView, acked) as Blob;
+    expect(merged.state.conversations.m200).toEqual(row('m200'));
+    expect(remote.signals).toEqual([IPC_CHANNELS.CONVERSATIONS_RESYNC]);
+
+    // 重读后账本恢复，正常写回照常合并
+    sync.readConversationsFor(remote, current);
+    const seq = sync.conversationsPatchSeq();
+    const edited = applyConversationsPatch(current, {
+      upserts: { a: { set: { title: 'A2' }, unset: [] } },
+      removes: [],
+    });
+    const after = sync.mergeConversationsWrite(remote, current, edited, seq) as Blob;
+    expect(after.state.conversations.a?.title).toBe('A2');
+    expect(after.state.conversations.m200).toEqual(row('m200'));
+  });
 });

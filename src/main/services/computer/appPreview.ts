@@ -7,6 +7,8 @@ import { placePreview, previewSize } from './appPreviewLayout';
 import { showOnAllSpaces } from './floatingWindow';
 
 const PARTITION = 'computer-preview';
+/** 隐藏后空闲多久销毁预览窗口（释放独立 renderer 进程与媒体上下文） */
+const IDLE_DESTROY_MS = 25_000;
 
 function previewHtml(zh: boolean): string {
   const failed = zh
@@ -96,11 +98,31 @@ function createView(onUserClose: (windowId: string) => void): PreviewView {
   let current: string | undefined;
   let anchor: { right: number; bottom: number } | undefined;
   let disposing = false;
+  let destroyTimer: ReturnType<typeof setTimeout> | undefined;
   const icons = new Map<string, string>();
   // 每次动作都会调 show：同一窗口只在内容真的变了才动浮窗，避免闪烁、跳位
   const sizes = new Map<string, { width: number; height: number }>();
   let label: string | undefined;
   let iconPath: string | undefined;
+  const clearDestroyTimer = () => {
+    if (!destroyTimer) return;
+    clearTimeout(destroyTimer);
+    destroyTimer = undefined;
+  };
+  const scheduleDestroy = () => {
+    clearDestroyTimer();
+    const target = win;
+    if (!target || target.isDestroyed()) return;
+    destroyTimer = setTimeout(() => {
+      destroyTimer = undefined;
+      if (win !== target || current || target.isDestroyed()) return;
+      target.destroy();
+      win = undefined;
+      label = undefined;
+      iconPath = undefined;
+    }, IDLE_DESTROY_MS);
+    destroyTimer.unref?.();
+  };
   // 只允许本预览页取窗口画面；Electron 45 起 chromeMediaSource 采集报 display-capture
   const capture = (contents: WebContents | null, permission: string) =>
     (permission === 'display-capture' || permission === 'media') && contents === win?.webContents;
@@ -152,6 +174,7 @@ function createView(onUserClose: (windowId: string) => void): PreviewView {
       current = undefined;
       run('window.__stop()');
       created.hide();
+      scheduleDestroy();
       if (closed) onUserClose(closed);
     };
     created.webContents.on('page-title-updated', (event, title) => {
@@ -185,6 +208,7 @@ function createView(onUserClose: (windowId: string) => void): PreviewView {
   return {
     show(input) {
       if (!app.isReady() || !/^\d+$/.test(input.windowId)) return;
+      clearDestroyTimer();
       const target = ensure();
       if (input.size) sizes.set(input.windowId, input.size);
       const size = previewSize(sizes.get(input.windowId));
@@ -228,6 +252,7 @@ function createView(onUserClose: (windowId: string) => void): PreviewView {
       if (!win || win.isDestroyed()) return;
       run('window.__stop()');
       win.hide();
+      scheduleDestroy();
     },
     pointer(fx, fy) {
       if (!current) return;
@@ -235,9 +260,12 @@ function createView(onUserClose: (windowId: string) => void): PreviewView {
     },
     dispose() {
       disposing = true;
+      clearDestroyTimer();
       if (win && !win.isDestroyed()) win.destroy();
       win = undefined;
       current = undefined;
+      label = undefined;
+      iconPath = undefined;
     },
   };
 }

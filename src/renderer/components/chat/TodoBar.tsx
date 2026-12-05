@@ -58,7 +58,18 @@ export function TodoProgress({
 }
 
 /** 会话内已手动隐藏的清单（按 todo toolCallId）；模型更新清单后换新 id 自动重新出现 */
+const MAX_HIDDEN_TODO_LISTS = 200;
 const hiddenTodoLists = new Set<string>();
+
+function hideTodoList(id: string): void {
+  if (hiddenTodoLists.has(id)) hiddenTodoLists.delete(id);
+  hiddenTodoLists.add(id);
+  while (hiddenTodoLists.size > MAX_HIDDEN_TODO_LISTS) {
+    const oldest = hiddenTodoLists.values().next().value;
+    if (oldest === undefined) break;
+    hiddenTodoLists.delete(oldest);
+  }
+}
 
 /** 输入框上方的固定待办条：最新清单仍有未完成项时显示，默认一行摘要，可展开 */
 export function TodoBar({ conversationId }: { conversationId: string }) {
@@ -109,7 +120,7 @@ export function TodoBar({ conversationId }: { conversationId: string }) {
           type="button"
           title={t('Hide until the todo list updates')}
           onClick={() => {
-            hiddenTodoLists.add(list.id);
+            hideTodoList(list.id);
             setHiddenVersion((value) => value + 1);
           }}
           className="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:text-foreground"

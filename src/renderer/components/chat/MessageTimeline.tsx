@@ -85,7 +85,7 @@ const AT_BOTTOM_THRESHOLD = 40;
 
 // 稳定引用。库每次渲染都重发 props；按引用去重的输入不能每次都是新对象。
 const INITIAL_TOP_MOST_ITEM_INDEX = { index: 'LAST', align: 'end' } as const;
-const VIEWPORT_OVERSCAN = { top: 600, bottom: 600 };
+const VIEWPORT_OVERSCAN = { top: 250, bottom: 250 };
 /** 面板宽度动画期间不跟随：逐帧重排时 Virtuoso 的滚动纠正会与测高互相拉扯 */
 const followChatOutput = (isAtBottom: boolean) =>
   isAtBottom && !isLayoutAnimating() ? 'auto' : false;

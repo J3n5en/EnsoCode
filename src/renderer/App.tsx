@@ -28,6 +28,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { AppTransientDialogs } from '@/components/app/appTransientDialogs';
 import { BackgroundLayer } from '@/components/app/BackgroundLayer';
 import { ChatAreaFrame } from '@/components/app/ChatAreaFrame';
 import { HeaderSessionTabs } from '@/components/app/HeaderSessionTabs';
@@ -42,21 +43,13 @@ import {
   useWindowChromeKind,
 } from '@/components/app/WindowChrome';
 import { ZoomBanner } from '@/components/app/ZoomBanner';
-import { BackgroundTasksPage } from '@/components/backgroundTasks/BackgroundTasksPage';
-import { BotView } from '@/components/bots/BotView';
 import { ModeSwitch } from '@/components/bots/ModeSwitch';
 import { requestOpenChatFind } from '@/components/chat/ChatFindBar';
 import { ChatView } from '@/components/chat/ChatView';
 import { requestFocusComposer } from '@/components/chat/composerMentionBridge';
 import { ResizeHandle } from '@/components/chat/ResizeHandle';
 import { Sidebar } from '@/components/chat/Sidebar';
-import { PairNodeDialog } from '@/components/nodes/PairNodeDialog';
 import { OauthCredentialBootstrap } from '@/components/oauth/OauthCredentialBootstrap';
-import { Onboarding } from '@/components/onboarding/Onboarding';
-import { WorkspaceSearchDialog } from '@/components/search/WorkspaceSearchDialog';
-import { SecretaryWelcome } from '@/components/secretary/SecretaryWelcome';
-import { SessionPeekDialog } from '@/components/secretary/SessionPeekDialog';
-import { SettingsView } from '@/components/settings/SettingsView';
 import { sidePanelCoversMain } from '@/components/sidepanel/sidePanelCover';
 import {
   AlertDialog,
@@ -125,6 +118,7 @@ import {
 } from '@/stores/bots/mode';
 import { useRemoteNodesStore } from '@/stores/remoteNodes';
 import { useSecretaryStore } from '@/stores/secretary';
+import { useSessionPeek } from '@/stores/sessionPeek';
 import { useSessionsStore } from '@/stores/sessions';
 import { runSessionClean } from '@/stores/sessions/storageClean';
 import { useSettingsStore } from '@/stores/settings';
@@ -134,6 +128,25 @@ import { bindSidePanelFullscreen, useSidePanelShown, useSidePanelStore } from '@
 // 右面板含 dockview / xterm / diffs，手机首屏用不到，打开时再加载
 const SidePanel = lazy(() =>
   import('@/components/sidepanel/SidePanel').then((m) => ({ default: m.SidePanel }))
+);
+const SettingsView = lazy(() =>
+  import('@/components/settings/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const BotView = lazy(() =>
+  import('@/components/bots/BotView').then((m) => ({ default: m.BotView }))
+);
+const BackgroundTasksPage = lazy(() =>
+  import('@/components/backgroundTasks/BackgroundTasksPage').then((m) => ({
+    default: m.BackgroundTasksPage,
+  }))
+);
+const Onboarding = lazy(() =>
+  import('@/components/onboarding/Onboarding').then((m) => ({ default: m.Onboarding }))
+);
+const SecretaryWelcome = lazy(() =>
+  import('@/components/secretary/SecretaryWelcome').then((m) => ({
+    default: m.SecretaryWelcome,
+  }))
 );
 
 import {
@@ -295,6 +308,7 @@ export default function App() {
     return remote && !remote.nativePlatform ? undefined : useRemoteNodesStore.getState().bind();
   }, []);
   const pairDialogOpen = useRemoteNodesStore((s) => s.pairDialogOpen);
+  const sessionPeekOpen = useSessionPeek((s) => Boolean(s.conversationId));
   const botModeActive = useBotModeActive();
   const botModeEnabled = useSettingsStore((s) => s.botModeEnabled);
   const headerSessionTabsEnabled = useSettingsStore((s) => s.headerSessionTabs);
@@ -573,7 +587,9 @@ export default function App() {
         viewMotion?.top === 'workbench' ? 'z-0' : 'z-[2]'
       )}
     >
-      <SettingsView navWidth={width} onNavResize={handleResize} open={settingsOpen} />
+      <Suspense fallback={null}>
+        <SettingsView navWidth={width} onNavResize={handleResize} open={settingsOpen} />
+      </Suspense>
     </div>
   ) : null;
 
@@ -809,13 +825,15 @@ export default function App() {
         >
           {botModeActive ? (
             // Bot 模式：成员/群聊侧栏 + 聊天区；Code 侧栏/会话/右侧面板卸载
-            <BotView
-              sidebarWidth={width}
-              collapsed={collapsed}
-              onToggleCollapse={toggleSidebar}
-              onResize={handleResize}
-              onResetSidebarWidth={resetSidebarWidth}
-            />
+            <Suspense fallback={null}>
+              <BotView
+                sidebarWidth={width}
+                collapsed={collapsed}
+                onToggleCollapse={toggleSidebar}
+                onResize={handleResize}
+                onResetSidebarWidth={resetSidebarWidth}
+              />
+            </Suspense>
           ) : (
             <DndContext sensors={dndSensors} collisionDetection={dndCollision}>
               {isMobile ? (
@@ -907,8 +925,16 @@ export default function App() {
                   {desktopShell && <MemoryMigrationBanner />}
                   {desktopShell && <ZoomBanner />}
                   {/* 初次设置只盖聊天区；远端浏览器（PWA 完整模式）同样走这条路径 */}
-                  {secretaryEnabled && secretaryWelcomeOpen && <SecretaryWelcome />}
-                  {backgroundTasksOpen && <BackgroundTasksPage />}
+                  {secretaryEnabled && secretaryWelcomeOpen && (
+                    <Suspense fallback={null}>
+                      <SecretaryWelcome />
+                    </Suspense>
+                  )}
+                  {backgroundTasksOpen && (
+                    <Suspense fallback={null}>
+                      <BackgroundTasksPage />
+                    </Suspense>
+                  )}
                 </div>
                 {/* 收起时也常驻：条件挂载会让开合首帧聊天区先跳一次宽度。gap 按外壳形态取，不随开合变 */}
                 {!sideFullscreen && !isMobile && (
@@ -936,12 +962,17 @@ export default function App() {
         {!isMobile && settingsLayer}
       </div>
       {isMobile && settingsLayer}
-      {settingsHydrated && !onboarded && !window.electronAPI.remote && <Onboarding />}
-      <WorkspaceSearchDialog open={searchOpen} onOpenChange={setSearchOpen} />
-      <SessionPeekDialog />
-      <PairNodeDialog
-        open={pairDialogOpen}
-        onOpenChange={useRemoteNodesStore.getState().setPairDialogOpen}
+      {settingsHydrated && !onboarded && !window.electronAPI.remote && (
+        <Suspense fallback={null}>
+          <Onboarding />
+        </Suspense>
+      )}
+      <AppTransientDialogs
+        searchOpen={searchOpen}
+        onSearchOpenChange={setSearchOpen}
+        sessionPeekOpen={sessionPeekOpen}
+        pairDialogOpen={pairDialogOpen}
+        onPairOpenChange={useRemoteNodesStore.getState().setPairDialogOpen}
       />
       <AlertDialog
         open={closeRequestId !== null}

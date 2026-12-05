@@ -165,6 +165,11 @@ import {
   setBrowserFileRootResolver,
 } from '../services/browserFileRoot';
 import type { BrowserActor } from '../services/browserTabClaims';
+import {
+  externalizeAgentEvent,
+  externalizePriorGenerationEntries,
+  externalizeProjectedImages,
+} from '../services/chatImageCache';
 import { listChildRuns, resolveChildRunFile } from '../services/childRunCatalog';
 import {
   CONVERSATION_UNAVAILABLE,
@@ -593,8 +598,9 @@ function noteDemandThreadSignal(event: AgentWorkerEvent | WorkerExitedEvent): vo
 }
 
 function broadcastAgentEvent(event: RendererAgentEvent): void {
+  const outbound = externalizeAgentEvent(event);
   try {
-    broadcastToRenderers(IPC_CHANNELS.AGENT_EVENT, event);
+    broadcastToRenderers(IPC_CHANNELS.AGENT_EVENT, outbound);
   } catch {
     // renderer 已崩但 webContents 对象还在：Render frame was disposed
   }
@@ -1870,6 +1876,7 @@ async function readParentHistoryTail(
 
 const historyMemo = createFileMemo<{
   raw: unknown[];
+  messageIds: (string | undefined)[];
   customEntries: AgentSessionCustomEntry[];
 }>({
   stat: (file) => {
@@ -1885,17 +1892,38 @@ const historyMemo = createFileMemo<{
 /** 整文件解析结果按文件签名复用：远端上翻分页、秘书逐条读不再每次重新解析几十 MB */
 async function readHistoryBranch(
   file: string,
-  sessionDir: string,
+  _sessionDir: string,
   options?: HistoryProjectionOptions
 ): Promise<{ raw: unknown[]; customEntries: AgentSessionCustomEntry[] }> {
-  const { SessionManager } = await import('@earendil-works/pi-coding-agent');
-  return historyMemo.get(file, options?.messageIds ? 'ids' : 'plain', () => {
-    const branch = SessionManager.open(file, sessionDir).getBranch();
+  const { readSessionBranch } = await import('../services/sessionJsonlReader');
+  const cached = historyMemo.get(file, 'history', () => {
+    const branch = readSessionBranch(file);
+    const withIds = displayMessages(branch, { messageIds: true });
+    const messageIds: (string | undefined)[] = new Array(withIds.length);
+    const raw = withIds.map((item, i) => {
+      if (item && typeof item === 'object' && 'messageId' in item) {
+        const { messageId, ...rest } = item as Record<string, unknown>;
+        messageIds[i] = typeof messageId === 'string' ? messageId : undefined;
+        return rest;
+      }
+      return item;
+    });
     return {
-      raw: displayMessages(branch, options),
+      raw,
+      messageIds,
       customEntries: extractSessionCustomEntries(branch),
     };
   });
+  if (!options?.messageIds) {
+    return { raw: cached.raw, customEntries: cached.customEntries };
+  }
+  return {
+    raw: cached.raw.map((item, i) => {
+      const messageId = cached.messageIds[i];
+      return messageId && typeof item === 'object' && item !== null ? { ...item, messageId } : item;
+    }),
+    customEntries: cached.customEntries,
+  };
 }
 
 async function displayHistory(
@@ -3457,7 +3485,10 @@ export function registerAgentHandlers(): void {
     const rawBefore = record?.beforeIndex;
     const beforeIndex =
       typeof rawBefore === 'number' && Number.isFinite(rawBefore) ? rawBefore : undefined;
-    return readRegisteredChildRun(parentConversationId, childId, beforeIndex);
+    const result = await readRegisteredChildRun(parentConversationId, childId, beforeIndex);
+    return result.ok
+      ? { ...result, messages: externalizeProjectedImages(result.messages) }
+      : result;
   });
 
   // 手动重新读取会话：来源由 Main 按会话索引决定（worker 内存活着 → 带 seq 的快照，否则 safe journal）。
@@ -3469,7 +3500,7 @@ export function registerAgentHandlers(): void {
       if (!isNonEmptyString(conversationId)) {
         return { ok: false, error: 'conversationId is required' };
       }
-      return await reloadConversation(conversationId, {
+      const result = await reloadConversation(conversationId, {
         isLive: (id) => {
           const identity = agentSessionIndex.currentIdentity(id);
           return Boolean(identity && agentSessionIndex.isReady(identity));
@@ -3484,6 +3515,20 @@ export function registerAgentHandlers(): void {
         readHistory: readChildHistory,
         readParentTail: (id) => readParentHistoryTail(id),
       });
+      if (!result.ok) return result;
+      if (result.source === 'tail') {
+        return { ...result, messages: externalizeProjectedImages(result.messages) };
+      }
+      if (result.source === 'live') {
+        return {
+          ...result,
+          snapshot: {
+            ...result.snapshot,
+            messages: externalizeProjectedImages(result.snapshot.messages),
+          },
+        };
+      }
+      return result;
     }
   );
 
@@ -3496,7 +3541,10 @@ export function registerAgentHandlers(): void {
     const rawBefore = record?.beforeIndex;
     const beforeIndex =
       typeof rawBefore === 'number' && Number.isFinite(rawBefore) ? rawBefore : undefined;
-    return await readParentHistoryTail(conversationId, beforeIndex);
+    const result = await readParentHistoryTail(conversationId, beforeIndex);
+    return result.ok
+      ? { ...result, messages: externalizeProjectedImages(result.messages) }
+      : result;
   });
 
   ipcMain.handle(
@@ -3521,10 +3569,13 @@ export function registerAgentHandlers(): void {
       ) {
         return { ok: false, code: 'unavailable', error: 'Invalid prior generation beforeIndex.' };
       }
-      return await readPriorGenerationPage(conversationId, {
+      const result = await readPriorGenerationPage(conversationId, {
         genIndex: rawGenIndex,
         ...(rawBefore !== undefined ? { beforeIndex: rawBefore } : {}),
       });
+      return result.ok
+        ? { ...result, entries: externalizePriorGenerationEntries(result.entries) }
+        : result;
     }
   );
 
@@ -3911,8 +3962,28 @@ export function registerAgentHandlers(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.AGENT_SNAPSHOT,
-    (_event, sessionId: unknown): AgentActionResult =>
-      requestSnapshot(typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : undefined)
+    (_event, sessionId: unknown, options: unknown): AgentActionResult => {
+      const parsedSessionId =
+        typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : undefined;
+      let parsedOptions: { bodySessionId?: string } | undefined;
+      if (options !== undefined && options !== null) {
+        if (typeof options !== 'object' || Array.isArray(options)) {
+          return { ok: false, error: 'invalid snapshot options' };
+        }
+        const record = options as Record<string, unknown>;
+        const bodySessionId = record.bodySessionId;
+        if (
+          bodySessionId !== undefined &&
+          (typeof bodySessionId !== 'string' || bodySessionId.length === 0)
+        ) {
+          return { ok: false, error: 'invalid snapshot bodySessionId' };
+        }
+        if (typeof bodySessionId === 'string') {
+          parsedOptions = { bodySessionId };
+        }
+      }
+      return requestSnapshot(parsedSessionId, parsedOptions);
+    }
   );
 
   // 上次应用退出（含安装更新时被 pkill）打断的回合：渲染层启动时取一次，用来把会话标成

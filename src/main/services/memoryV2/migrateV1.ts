@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import {
   type MemoryV2CleanupModelsResult,
@@ -10,10 +11,16 @@ import {
   slugifyTopic,
   spaceIdToSubdir,
 } from '@shared/memory/v2';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
 import { type Complete, looseParse } from '../memory/distill';
 import { parseStage2Response } from './dream';
 import type { MemoryV2Store } from './store';
+
+let BetterSqlite3: typeof Database | undefined;
+function loadBetterSqlite3(): typeof Database {
+  BetterSqlite3 ??= createRequire(import.meta.url)('better-sqlite3') as typeof Database;
+  return BetterSqlite3;
+}
 
 /**
  * v1 SQLite (`memory/memory.db`) → v2 Markdown 语义目录无损备份迁移引擎。
@@ -199,7 +206,8 @@ export function cleanupLegacyV1Models(
 
 function readV1ActiveRows(dbPath: string): V1MemoryRow[] {
   if (!fs.existsSync(dbPath)) return [];
-  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  const DatabaseCtor = loadBetterSqlite3();
+  const db = new DatabaseCtor(dbPath, { readonly: true, fileMustExist: true });
   try {
     const hasTable = db
       .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memories'")

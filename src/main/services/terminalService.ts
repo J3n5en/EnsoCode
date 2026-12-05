@@ -1,14 +1,44 @@
 import { statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import type { RendererContents } from '@platform';
 import { resolveTerminalShellFile, type TerminalShell } from '@shared/terminalShell';
 import type { TerminalCreateRequest, TerminalCreateResult } from '@shared/types';
 import { IPC_CHANNELS } from '@shared/types/ipc';
-import { type IPty, spawn } from 'node-pty';
+import type { IPty } from 'node-pty';
+
+let ptyModule: typeof import('node-pty') | undefined;
+function loadNodePty(): typeof import('node-pty') {
+  ptyModule ??= createRequire(import.meta.url)('node-pty') as typeof import('node-pty');
+  return ptyModule;
+}
 
 interface TerminalEntry {
   pty: IPty;
   sender: RendererContents;
+  onDestroyed: () => void;
+}
+
+function detachDestroyed(sender: RendererContents, listener: () => void): void {
+  const emitter = sender as unknown as {
+    removeListener?: (event: 'destroyed', fn: () => void) => void;
+    off?: (event: 'destroyed', fn: () => void) => void;
+  };
+  if (typeof emitter.removeListener === 'function') {
+    emitter.removeListener('destroyed', listener);
+  } else if (typeof emitter.off === 'function') {
+    emitter.off('destroyed', listener);
+  }
+}
+
+function bindDestroyed(termId: string, sender: RendererContents): () => void {
+  const onDestroyed = () => {
+    if (terminals.get(termId)?.sender === sender) {
+      disposeTerminal(termId);
+    }
+  };
+  sender.once('destroyed', onDestroyed);
+  return onDestroyed;
 }
 
 const terminals = new Map<string, TerminalEntry>();
@@ -105,7 +135,11 @@ export function createTerminal(
 ): TerminalCreateResult {
   const existing = terminals.get(request.termId);
   if (existing) {
-    existing.sender = sender;
+    if (existing.sender !== sender) {
+      detachDestroyed(existing.sender, existing.onDestroyed);
+      existing.sender = sender;
+      existing.onDestroyed = bindDestroyed(request.termId, sender);
+    }
     // 已有 pty 不抖动 resize:SIGWINCH 会让 shell 重绘,看起来像「历史丢了只剩新 prompt」
     const cols = request.cols ?? existing.pty.cols;
     const rows = request.rows ?? existing.pty.rows;
@@ -120,14 +154,15 @@ export function createTerminal(
   }
   try {
     const { cols, rows } = resolvePtySize(request.cols, request.rows);
-    const pty = spawn(spec.file, spec.args, {
+    const pty = loadNodePty().spawn(spec.file, spec.args, {
       name: 'xterm-256color',
       cwd: spec.cwd,
       cols,
       rows,
       env: withUtf8Locale(spec.env ?? process.env),
     });
-    const entry: TerminalEntry = { pty, sender };
+    const onDestroyed = bindDestroyed(request.termId, sender);
+    const entry: TerminalEntry = { pty, sender, onDestroyed };
     pendingPtys.add(pty);
     pty.onData((data) => {
       try {
@@ -139,6 +174,7 @@ export function createTerminal(
     });
     pty.onExit(({ exitCode }) => {
       pendingPtys.delete(pty);
+      detachDestroyed(entry.sender, entry.onDestroyed);
       terminals.delete(request.termId);
       try {
         if (!entry.sender.isDestroyed())
@@ -147,8 +183,6 @@ export function createTerminal(
         // 同上
       }
     });
-    // 窗口销毁时回收 pty,避免孤儿 shell
-    sender.once('destroyed', () => disposeTerminal(request.termId));
     terminals.set(request.termId, entry);
     return { ok: true };
   } catch (error) {
@@ -173,6 +207,7 @@ export function disposeTerminal(termId: string): void {
   const entry = terminals.get(termId);
   if (!entry) return;
   terminals.delete(termId);
+  detachDestroyed(entry.sender, entry.onDestroyed);
   try {
     entry.pty.kill();
   } catch {

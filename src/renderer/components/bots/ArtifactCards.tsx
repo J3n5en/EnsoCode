@@ -24,10 +24,32 @@ interface TurnArtifacts {
 }
 const EMPTY: TurnArtifacts = { artifacts: [], media: [] };
 
+const MAX_ARTIFACTS_CACHE = 64;
+const MAX_THUMBS_CACHE = 64;
+
 /** 只缓存非空结果：轮次刚结束时文件可能还没落盘，空结果下次挂载再问 */
 const cache = new Map<string, TurnArtifacts>();
 /** send_image 缩略图（内容哈希命名，不会变） */
 const thumbs = new Map<string, string>();
+
+function lruGet<V>(map: Map<string, V>, key: string): V | undefined {
+  const hit = map.get(key);
+  if (hit !== undefined) {
+    map.delete(key);
+    map.set(key, hit);
+  }
+  return hit;
+}
+
+function lruSet<V>(map: Map<string, V>, key: string, value: V, limit: number): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > limit) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
 const PREVIEWABLE = new Set<BotArtifact['kind']>(['image', 'markdown', 'html', 'text']);
 
 const sizeText = (size: number) =>
@@ -39,16 +61,18 @@ const sizeText = (size: number) =>
 
 function useArtifacts(target: BotArtifactTarget): TurnArtifacts {
   const key = JSON.stringify(target);
-  const [artifacts, setArtifacts] = useState<TurnArtifacts>(() => cache.get(key) ?? EMPTY);
+  const [artifacts, setArtifacts] = useState<TurnArtifacts>(() => lruGet(cache, key) ?? EMPTY);
   useEffect(() => {
-    if (cache.has(key)) return;
+    if (lruGet(cache, key) !== undefined) return;
     let alive = true;
     void window.electronAPI.bots.artifacts
       .list(JSON.parse(key) as BotArtifactTarget)
       .then((result) => {
         if (!alive || !result.ok) return;
         const found = { artifacts: result.artifacts, media: result.media ?? [] };
-        if (found.artifacts.length > 0 || found.media.length > 0) cache.set(key, found);
+        if (found.artifacts.length > 0 || found.media.length > 0) {
+          lruSet(cache, key, found, MAX_ARTIFACTS_CACHE);
+        }
         setArtifacts(found);
       })
       .catch(() => {});
@@ -107,12 +131,12 @@ function useMediaImage(
   variant: 'thumb' | 'full'
 ): BotArtifactReadResult | null {
   const key = JSON.stringify(target);
-  const cached = mediaId && variant === 'thumb' ? thumbs.get(mediaId) : undefined;
+  const cached = mediaId && variant === 'thumb' ? lruGet(thumbs, mediaId) : undefined;
   const [content, setContent] = useState<BotArtifactReadResult | null>(
     cached ? { ok: true, kind: 'image', dataUrl: cached } : null
   );
   useEffect(() => {
-    const hit = mediaId && variant === 'thumb' ? thumbs.get(mediaId) : undefined;
+    const hit = mediaId && variant === 'thumb' ? lruGet(thumbs, mediaId) : undefined;
     setContent(hit ? { ok: true, kind: 'image', dataUrl: hit } : null);
     if (!mediaId || hit) return;
     let alive = true;
@@ -120,7 +144,7 @@ function useMediaImage(
       .read({ ...(JSON.parse(key) as BotArtifactTarget), mediaId, variant })
       .then((result) => {
         if (variant === 'thumb' && result.ok && result.kind === 'image')
-          thumbs.set(mediaId, result.dataUrl);
+          lruSet(thumbs, mediaId, result.dataUrl, MAX_THUMBS_CACHE);
         if (alive) setContent(result);
       })
       .catch(() => alive && setContent({ ok: false, error: 'unavailable' }));

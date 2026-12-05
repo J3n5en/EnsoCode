@@ -160,7 +160,40 @@ export function createComposerDrafts({
   maxChars = COMPOSER_DRAFT_MAX_CHARS,
 }: ComposerDraftsOptions) {
   /** body 是这份草稿落盘部分的 JSON，和本 renderer 最后一次读到或写入的磁盘内容对应 */
-  const memory = new Map<string, { draft: ComposerDraft; body: string | null }>();
+  const memory = new Map<
+    string,
+    { draft: ComposerDraft; body: string | null; recoverable: boolean }
+  >();
+
+  const memoryRecoverable = (draft: ComposerDraft, body: string | null, persist: boolean) =>
+    persist && draft.images.length === 0 && body !== null && body.length <= maxChars;
+
+  const memoryGet = (focusKey: string) => {
+    const hit = memory.get(focusKey);
+    if (hit !== undefined) {
+      memory.delete(focusKey);
+      memory.set(focusKey, hit);
+    }
+    return hit;
+  };
+
+  const memorySet = (
+    focusKey: string,
+    entry: { draft: ComposerDraft; body: string | null; recoverable: boolean }
+  ) => {
+    if (memory.has(focusKey)) memory.delete(focusKey);
+    memory.set(focusKey, entry);
+    while (memory.size > limit) {
+      let victim: string | undefined;
+      for (const [key, cached] of memory) {
+        if (!cached.recoverable) continue;
+        victim = key;
+        break;
+      }
+      if (victim === undefined) break;
+      memory.delete(victim);
+    }
+  };
 
   const withStorage = (run: (store: DraftStorage) => void) => {
     try {
@@ -189,7 +222,7 @@ export function createComposerDrafts({
 
   return {
     get(focusKey: string): ComposerDraft | undefined {
-      const current = memory.get(focusKey);
+      const current = memoryGet(focusKey);
       if (current) return current.draft;
       let draft: ComposerDraft | undefined;
       withStorage((store) => {
@@ -202,7 +235,12 @@ export function createComposerDrafts({
           ...(stored.recipient ? { recipient: stored.recipient } : {}),
         };
         if (!composerDraftHasContent(restored)) return;
-        memory.set(focusKey, { draft: restored, body: durableBody(restored) });
+        const restoredBody = durableBody(restored);
+        memorySet(focusKey, {
+          draft: restored,
+          body: restoredBody,
+          recoverable: memoryRecoverable(restored, restoredBody, true),
+        });
         draft = restored;
       });
       return draft;
@@ -212,8 +250,15 @@ export function createComposerDrafts({
     set(focusKey: string, draft: ComposerDraft, persist = true): void {
       const previous = memory.get(focusKey);
       const body = durableBody(draft);
-      if (composerDraftHasContent(draft)) memory.set(focusKey, { draft, body });
-      else memory.delete(focusKey);
+      if (composerDraftHasContent(draft)) {
+        memorySet(focusKey, {
+          draft,
+          body,
+          recoverable: memoryRecoverable(draft, body, persist),
+        });
+      } else {
+        memory.delete(focusKey);
+      }
       if (!persist || (previous && previous.body === body)) return;
       const storageKey = PREFIX + focusKey;
       const part = durablePart(draft);

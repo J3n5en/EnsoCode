@@ -1,10 +1,10 @@
 import type { Conversation } from './index';
 
 type PersistableConversation = {
-  messages: { timestamp?: number }[];
+  messages?: { timestamp?: number }[];
   lastActiveAt?: number;
   createdAt: number;
-  started: boolean;
+  started?: boolean;
   sessionFile?: string;
   status?: string;
 } & Partial<Record<keyof Conversation, unknown>>;
@@ -81,63 +81,95 @@ function persistOne(conversation: PersistableConversation): PersistableConversat
     const { parts: _parts, ...totals } = occupancy;
     kept.occupancy = totals;
   }
+  const orphaned = conversation.started === true && !conversation.sessionFile;
+  kept.lastActiveAt =
+    conversation.messages?.at(-1)?.timestamp ?? conversation.lastActiveAt ?? conversation.createdAt;
+  if (orphaned) {
+    kept.status = 'failed';
+    kept.error = 'Session ended — history not restored';
+  } else {
+    // 被应用退出打断的会话重启后仍是 interrupted：用户要能看到原因再决定重试
+    kept.status = conversation.status === 'interrupted' ? 'interrupted' : 'idle';
+  }
+  return kept;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * 水合时补齐持久化省略的运行态默认集合，避免 1000+ 会话落盘/缓存重复携带空数组与空对象。
+ */
+export function hydratePersistedConversation<T extends Record<string, unknown>>(
+  conversation: T
+): T {
+  const c = conversation as Record<string, unknown>;
   return {
-    ...kept,
-    lastActiveAt:
-      conversation.messages.at(-1)?.timestamp ??
-      conversation.lastActiveAt ??
-      conversation.createdAt,
-    messages: [],
-    priorGenerations: undefined,
-    historyBaseIndex: undefined,
-    commands: [],
-    customEntries: [],
-    dispatchMainEvents: {},
-    generation: undefined,
-    lastSeq: 0,
-    spawning: false,
-    error: undefined,
-    ...(conversation.started && !conversation.sessionFile
-      ? { status: 'failed', error: 'Session ended — history not restored' }
-      : // 被应用退出打断的会话重启后仍是 interrupted：用户要能看到原因再决定重试
-        { status: conversation.status === 'interrupted' ? 'interrupted' : 'idle' }),
-    started: false,
-    runStartedAt: undefined,
-    lastOutputAt: undefined,
-    toolOutputs: {},
-    toolStartedAt: {},
-    toolDeadlineAt: {},
-    toolEnded: {},
-    toolTodos: {},
-    pendingApprovals: [],
-    pendingAsks: [],
-    historyOnly: undefined,
-    historyLoadAttempted: undefined,
-    historyLoading: undefined,
-    syncStalled: undefined,
-    reloading: undefined,
-    backgroundTasks: [],
-    subagents: [],
-    activeTabId: undefined,
-    draftText: undefined,
-    worktreeMissing: undefined,
-    workspaceMigrating: undefined,
-    abortRequested: undefined,
-    compaction: undefined,
-    compactionError: undefined,
-    rewinding: undefined,
-    restoringFiles: undefined,
-    titleSummaryPending: undefined,
-    titleSummaryError: undefined,
-    lastTurnDigest: undefined,
+    ...conversation,
+    messages: Array.isArray(c.messages) ? c.messages : [],
+    commands: Array.isArray(c.commands) ? c.commands : [],
+    customEntries: Array.isArray(c.customEntries) ? c.customEntries : [],
+    dispatchMainEvents: isPlainRecord(c.dispatchMainEvents) ? c.dispatchMainEvents : {},
+    lastSeq: typeof c.lastSeq === 'number' ? c.lastSeq : 0,
+    spawning: typeof c.spawning === 'boolean' ? c.spawning : false,
+    started: typeof c.started === 'boolean' ? c.started : false,
+    status: typeof c.status === 'string' ? c.status : 'idle',
+    toolOutputs: isPlainRecord(c.toolOutputs) ? c.toolOutputs : {},
+    toolStartedAt: isPlainRecord(c.toolStartedAt) ? c.toolStartedAt : {},
+    toolDeadlineAt: isPlainRecord(c.toolDeadlineAt) ? c.toolDeadlineAt : {},
+    toolEnded: isPlainRecord(c.toolEnded) ? c.toolEnded : {},
+    toolTodos: isPlainRecord(c.toolTodos) ? c.toolTodos : {},
+    pendingApprovals: Array.isArray(c.pendingApprovals) ? c.pendingApprovals : [],
+    pendingAsks: Array.isArray(c.pendingAsks) ? c.pendingAsks : [],
+    backgroundTasks: Array.isArray(c.backgroundTasks) ? c.backgroundTasks : [],
+    subagents: Array.isArray(c.subagents) ? c.subagents : [],
   };
 }
 
+export function hydratePersistedSessions(persisted: unknown): unknown {
+  if (!isPlainRecord(persisted) || !isPlainRecord(persisted.conversations)) return persisted;
+  const hydrated: Record<string, unknown> = {};
+  for (const [id, row] of Object.entries(persisted.conversations)) {
+    hydrated[id] = isPlainRecord(row) ? hydratePersistedConversation(row) : row;
+  }
+  return { ...persisted, conversations: hydrated };
+}
+
+/**
+ * 结构化浅/深相等，按 JSON 语义忽略 undefined 值，免去为 1000+ 会话常驻整份 JSON.stringify 字符串。
+ * ignoredKeys 只作用于最外层对象。
+ */
+function persistedValuesEqual(a: unknown, b: unknown, ignoredKeys?: ReadonlySet<string>): boolean {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!persistedValuesEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  let countA = 0;
+  for (const key of Object.keys(objA)) {
+    const valA = objA[key];
+    if (valA === undefined || ignoredKeys?.has(key)) continue;
+    countA += 1;
+    if (!persistedValuesEqual(valA, objB[key])) return false;
+  }
+  let countB = 0;
+  for (const key of Object.keys(objB)) {
+    if (objB[key] !== undefined && !ignoredKeys?.has(key)) countB += 1;
+  }
+  return countA === countB;
+}
+
+const VOLATILE_KEY_SET: ReadonlySet<string> = new Set(VOLATILE_PERSIST_KEYS);
+
 type PersistedEntry = {
   value: PersistableConversation;
-  json: string;
-  /** 去掉易变元数据后的序列化，用来判断这次变化是否只动了易变元数据 */
-  stableJson: string;
   /** queuedStart 的对象身份。同一会话对象上删掉它时必须重算，不能把旧值写回去 */
   queuedStamp: unknown;
 };
@@ -153,19 +185,12 @@ let cached: {
 let stableRevision = 0;
 const revisions = new WeakMap<SessionsPersistSlice, number>();
 
-function stableJsonOf(value: PersistableConversation): string {
-  const stable: Record<string, unknown> = { ...value };
-  for (const key of VOLATILE_PERSIST_KEYS) delete stable[key];
-  return JSON.stringify(stable);
-}
-
 function entryOf(conversation: PersistableConversation): PersistedEntry {
   const queuedStamp = conversation.queuedStart;
   let entry = entries.get(conversation);
   if (entry && entry.queuedStamp !== queuedStamp) entry = undefined;
   if (!entry) {
-    const value = persistOne(conversation);
-    entry = { value, json: JSON.stringify(value), stableJson: stableJsonOf(value), queuedStamp };
+    entry = { value: persistOne(conversation), queuedStamp };
     entries.set(conversation, entry);
   }
   return entry;
@@ -183,13 +208,19 @@ export function cachedPartializeSessions(state: SessionsPersistSlice): SessionsP
     if (conversation.btwParentId) continue;
     let entry = entryOf(conversation);
     const old = previous?.entries.get(id);
-    if (old && old !== entry && old.json === entry.json) {
+    if (old && old !== entry && persistedValuesEqual(old.value, entry.value)) {
       old.queuedStamp = conversation.queuedStart;
       entry = old;
       entries.set(conversation, old);
     }
     if (old !== entry) changed = true;
-    if (old?.stableJson !== entry.stableJson) stableChanged = true;
+    if (
+      !stableChanged &&
+      old !== entry &&
+      (!old || !persistedValuesEqual(old.value, entry.value, VOLATILE_KEY_SET))
+    ) {
+      stableChanged = true;
+    }
     next.set(id, entry);
   }
   const order = state.order.filter(listed);

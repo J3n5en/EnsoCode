@@ -11,6 +11,7 @@ import { loadProjectIcon } from './projectIconScanner';
 
 const HIT_TTL_MS = 10 * 60_000;
 const MISS_TTL_MS = 2 * 60_000;
+const MAX_CACHE_ENTRIES = 64;
 const NONE_INFO: ProjectIconInfo = { revision: 'none', kind: 'none' };
 
 export interface ProjectIconResult {
@@ -107,8 +108,19 @@ export class ProjectIconStore {
 
   constructor(
     private readonly userDataRoot: string,
-    private readonly now: () => number = Date.now
+    private readonly now: () => number = Date.now,
+    private readonly maxCacheEntries = MAX_CACHE_ENTRIES
   ) {}
+
+  private setCache(projectId: string, entry: HitCache | MissCache): void {
+    this.cache.delete(projectId);
+    while (this.cache.size >= this.maxCacheEntries) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest === undefined) break;
+      this.cache.delete(oldest);
+    }
+    this.cache.set(projectId, entry);
+  }
 
   setProjectLookup(lookup: (projectId: string) => ProjectLocation | null): void {
     this.lookup = lookup;
@@ -210,21 +222,27 @@ export class ProjectIconStore {
     if (!scansDirectory(projectKind) || !canonicalPath) return null;
     const now = this.now();
     const cached = this.cache.get(projectId);
-    if (cached?.kind === 'miss' && now - cached.checkedAt < MISS_TTL_MS) return null;
+    if (cached?.kind === 'miss' && now - cached.checkedAt < MISS_TTL_MS) {
+      this.cache.delete(projectId);
+      this.cache.set(projectId, cached);
+      return null;
+    }
     if (cached?.kind === 'hit') {
       const mtime = await fileMtime(cached.sourcePath);
       if (mtime !== null && mtime === cached.mtimeMs && now - cached.checkedAt < HIT_TTL_MS) {
+        this.cache.delete(projectId);
+        this.cache.set(projectId, cached);
         return cached;
       }
     }
     if (!(await isDirectory(canonicalPath))) {
-      this.cache.set(projectId, { kind: 'miss', checkedAt: now });
+      this.setCache(projectId, { kind: 'miss', checkedAt: now });
       return null;
     }
     const loaded = await loadProjectIcon(canonicalPath);
     // 抽不出 PNG 帧的 ICO 协议层画不了，不当命中。
     if (!loaded || loaded.mimeType === 'image/x-icon') {
-      this.cache.set(projectId, { kind: 'miss', checkedAt: now });
+      this.setCache(projectId, { kind: 'miss', checkedAt: now });
       return null;
     }
     const servePath = loaded.bytesAreSourceFile
@@ -240,7 +258,7 @@ export class ProjectIconStore {
       servePath,
       checkedAt: now,
     };
-    this.cache.set(projectId, hit);
+    this.setCache(projectId, hit);
     return hit;
   }
 

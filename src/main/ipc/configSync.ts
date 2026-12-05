@@ -8,7 +8,7 @@ import type {
   ConfigSyncPreviewResult,
 } from '@shared/types';
 import { IPC_CHANNELS } from '@shared/types/ipc';
-import { BrowserWindow, dialog, ipcMain } from 'electron';
+import { type BaseWindow, dialog, ipcMain } from 'electron';
 import {
   cancelImportForSender,
   commitImportForSender,
@@ -16,6 +16,7 @@ import {
   openImportForSender,
   previewImportForSender,
 } from '../services/configSync';
+import { windowFromWebContents } from '../windows/createAppWindow';
 
 function asExportOptions(value: unknown): ConfigSyncExportOptions | null {
   if (!value || typeof value !== 'object') return null;
@@ -49,8 +50,8 @@ function asCommitOptions(value: unknown): ConfigSyncCommitOptions | null {
   return { token: input.token, mode: input.mode };
 }
 
-function senderWindow(event: Electron.IpcMainInvokeEvent): BrowserWindow | null {
-  const win = BrowserWindow.fromWebContents(event.sender);
+function senderWindow(event: Electron.IpcMainInvokeEvent): BaseWindow | null {
+  const win = windowFromWebContents(event.sender);
   return win && !win.isDestroyed() ? win : null;
 }
 

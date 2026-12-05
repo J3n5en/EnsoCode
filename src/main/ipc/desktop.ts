@@ -1,6 +1,7 @@
-import { app, type BrowserWindow } from 'electron';
+import { app, type BaseWindow } from 'electron';
 import { registerDropShelfHandlers } from '../desktop/dropShelf';
 import { registerNodeRemoteHandlers } from '../services/nodeRemote';
+import { onAppWindowCreated } from '../windows/createAppWindow';
 import { registerBrowserHandlers } from './browser';
 import { registerComputerHandlers } from './computer';
 import { registerConfigSyncHandlers } from './configSync';
@@ -22,7 +23,8 @@ export function registerDesktopIpcHandlers(): void {
   registerNodeRemoteHandlers();
   registerDropShelfHandlers();
   registerLogHandlers();
-  app.on('browser-window-created', (_event, win: BrowserWindow) => {
+  onAppWindowCreated((win) => attachWindowStateEvents(win));
+  app.on('browser-window-created', (_event, win: BaseWindow) => {
     attachWindowStateEvents(win);
   });
 }

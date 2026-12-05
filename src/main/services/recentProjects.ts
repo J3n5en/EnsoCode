@@ -1,11 +1,18 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RecentProject } from '@shared/types';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
 import { readEnsoAiProjectPaths } from './ensoAiProjects';
 import { encodeClaudeProjectDir } from './sessionImport/claudeCode';
+
+let BetterSqlite3: typeof Database | undefined;
+function loadBetterSqlite3(): typeof Database {
+  BetterSqlite3 ??= createRequire(import.meta.url)('better-sqlite3') as typeof Database;
+  return BetterSqlite3;
+}
 
 const HOME = os.homedir();
 const MAX_PER_SOURCE = 50;
@@ -134,7 +141,12 @@ function readEditorProjects(editor: EditorConfig): Discovered[] {
 
   let db: Database.Database;
   try {
-    db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: SQLITE_TIMEOUT_MS });
+    const DatabaseCtor = loadBetterSqlite3();
+    db = new DatabaseCtor(dbPath, {
+      readonly: true,
+      fileMustExist: true,
+      timeout: SQLITE_TIMEOUT_MS,
+    });
   } catch {
     return [];
   }

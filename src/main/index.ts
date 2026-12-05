@@ -4,7 +4,7 @@ import { installConsoleLog, setAppLoggingEnabled } from '@shared/appLogFile';
 import type { AppExitReason } from '@shared/types/ipc';
 import { DEFAULT_UPDATE_CHANNEL, isUpdateChannel } from '@shared/updater/channel';
 import { resolveAutoRestartMode } from '@shared/updater/idleRestart';
-import { app, BrowserWindow, crashReporter, dialog } from 'electron';
+import { app, BaseWindow, type BrowserWindow, crashReporter, dialog } from 'electron';
 import { syncDropShelf } from './desktop/dropShelf';
 import {
   registerLocalImageProtocolHandler,
@@ -135,6 +135,9 @@ if (!app.isPackaged) {
   );
 }
 applyWindowsChromiumSwitches(app.commandLine);
+// 限制 Chromium 磁盘与 GPU shader 缓存上限，避免长期运行后缓存目录无限膨胀
+app.commandLine.appendSwitch('disk-cache-size', String(50 * 1024 * 1024));
+app.commandLine.appendSwitch('gpu-program-cache-size-kb', '16384');
 
 // 验收实例 app ready 前就降为 accessory：不进 Dock、不会被激活成前台应用
 if (isVerifyLaunch() && process.platform === 'darwin') app.setActivationPolicy('accessory');
@@ -173,7 +176,7 @@ const gotTheLock = app.requestSingleInstanceLock();
 const pluginInstallInbox = createPluginInstallInbox(process.platform);
 const secretaryLinkInbox = createSecretaryLinkInbox(process.platform);
 function showMenuError(message: string): void {
-  const parent = BrowserWindow.getFocusedWindow() ?? getMainWindow();
+  const parent = BaseWindow.getFocusedWindow() ?? getMainWindow();
   const options = { type: 'error' as const, message };
   void (
     parent && !parent.isDestroyed()
@@ -387,9 +390,6 @@ if (!gotTheLock) {
     registerIpcHandlers();
     registerDesktopIpcHandlers();
     void startDesktopConfigCli();
-    void import('./services/modelsDevCatalog').then(({ startModelsDevRefreshSchedule }) => {
-      startModelsDevRefreshSchedule();
-    });
     pluginInstallInbox.start((url) => openPluginInstallFromProtocol(url));
     // 手机上的「在应用里打开」与深链走同一个入口
     setSecretaryOpenTarget((target) => openSecretaryConversationFromProtocol(target));

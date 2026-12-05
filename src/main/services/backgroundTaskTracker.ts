@@ -38,10 +38,14 @@ const toObserved = (task: BackgroundTaskInfo): ObservedTask => ({
   ...(task.interrupted ? { interrupted: task.interrupted } : {}),
 });
 
+const MAX_FINISHED_TASKS_PER_SESSION = 32;
+
 export class BackgroundTaskTracker {
   private readonly bySession = new Map<string, Map<string, ObservedTask>>();
   private hasReported = false;
   private readonly reportedListeners = new Set<() => void>();
+
+  constructor(private readonly maxFinishedPerSession = MAX_FINISHED_TASKS_PER_SESSION) {}
 
   /**
    * worker 启动时已把认回的任务（含没打开的会话）全部报上来。在此之前空表只是「还不知道」，
@@ -140,13 +144,28 @@ export class BackgroundTaskTracker {
       this.bySession.set(sessionId, tasks);
     }
     tasks.set(task.taskId, task);
+    this.pruneFinished(tasks);
   }
 
   private replace(sessionId: string, tasks: readonly BackgroundTaskInfo[]): void {
     const next = new Map<string, ObservedTask>();
     for (const task of tasks) next.set(task.taskId, toObserved(task));
+    this.pruneFinished(next);
     if (next.size === 0) this.bySession.delete(sessionId);
     else this.bySession.set(sessionId, next);
+  }
+
+  private pruneFinished(tasks: Map<string, ObservedTask>): void {
+    if (this.maxFinishedPerSession < 0) return;
+    const finished: ObservedTask[] = [];
+    for (const task of tasks.values()) {
+      if (task.status !== 'running') finished.push(task);
+    }
+    if (finished.length <= this.maxFinishedPerSession) return;
+    finished.sort(byNewest);
+    for (const stale of finished.slice(this.maxFinishedPerSession)) {
+      tasks.delete(stale.taskId);
+    }
   }
 }
 

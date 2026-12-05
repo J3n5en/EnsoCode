@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { cachedPartializeSessions } from './persistSnapshot';
+import {
+  cachedPartializeSessions,
+  hydratePersistedConversation,
+  hydratePersistedSessions,
+} from './persistSnapshot';
 
 const conv = (id: string, extra: { title?: string; text?: string } = {}) => ({
   id,
@@ -88,7 +92,9 @@ describe('cachedPartializeSessions', () => {
       order: ['a'],
       activeId: 'a',
     });
-    const restored = JSON.parse(JSON.stringify(persisted));
+    const restored = hydratePersistedSessions(
+      JSON.parse(JSON.stringify(persisted))
+    ) as typeof persisted;
     expect(restored.conversations.a.worktree).toEqual(worktree);
     expect(restored.conversations.a.messages).toEqual([]);
     expect(restored.order).toEqual(['a']);
@@ -102,7 +108,7 @@ describe('cachedPartializeSessions', () => {
       activeId: 'a',
     });
     expect(muted.conversations.a.muted).toBe(true);
-    expect(muted.conversations.a.messages).toEqual([]);
+    expect('messages' in muted.conversations.a).toBe(false);
     const cleared = cachedPartializeSessions({
       conversations: { a: { ...conv('a') } },
       order: ['a'],
@@ -122,12 +128,24 @@ describe('cachedPartializeSessions', () => {
       activeId: 'a',
     });
     expect(first).toBe(second);
-    expect(first.conversations.a.messages).toEqual([]);
+    expect('messages' in first.conversations.a).toBe(false);
+    expect('commands' in first.conversations.a).toBe(false);
+    expect('customEntries' in first.conversations.a).toBe(false);
+    expect('toolOutputs' in first.conversations.a).toBe(false);
+    expect('toolStartedAt' in first.conversations.a).toBe(false);
     expect(first.conversations.a.lastActiveAt).toBe(10);
     expect(first.conversations.a.status).toBe('idle');
-    expect(first.conversations.a.toolOutputs).toEqual({});
-    expect(first.conversations.a.toolStartedAt).toEqual({});
     expect(first.conversations.a.historyLoading).toBeUndefined();
+
+    const hydrated = hydratePersistedConversation(first.conversations.a);
+    expect(hydrated.messages).toEqual([]);
+    expect(hydrated.commands).toEqual([]);
+    expect(hydrated.customEntries).toEqual([]);
+    expect(hydrated.toolOutputs).toEqual({});
+    expect(hydrated.toolStartedAt).toEqual({});
+    expect(hydrated.started).toBe(false);
+    expect(hydrated.spawning).toBe(false);
+    expect(hydrated.lastSeq).toBe(0);
   });
 
   it('rebuilds when a persisted field changes', () => {

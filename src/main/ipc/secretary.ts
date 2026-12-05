@@ -906,30 +906,38 @@ export function registerSecretaryHandlers(): void {
   });
   // 同事发来的消息：让收件秘书的宿主立刻试投
   setPeerDeliveryListener((secretaryId) => hosts.get(secretaryId)?.flushNow());
-  driver = createDispatchDriver({
-    ...driverPorts,
-    upstreamRecovery: getUpstreamRecoveryService() ?? undefined,
-    providerOf: (conversationId) => {
-      const row = readPersistedConversation(conversationId);
-      if (typeof row?.lastProviderId === 'string' && row.lastProviderId) return row.lastProviderId;
-      return getSourceAuthorityRegistry()?.conversation(conversationId)?.selection?.providerId;
-    },
-    goalReportedComplete: (conversationId) =>
-      secretaryContexts().some((ctx) => {
-        const result = new SecretaryStore(ctx.dir).dispatchView().dispatched[conversationId]
-          ?.lastResult;
-        return result?.kind === 'goal-complete' && result.manual !== true;
-      }),
-  });
-  // 低频兜底：续跑只在 worker 事件时判，事件错过了（或目标被别的路径改回 active）就没人再推它
-  const reviveTimer = setInterval(() => {
-    const ids = Object.entries(readPersistedConversations())
-      .filter(([, row]) => row.driver === 'main' && row.goal !== undefined)
-      .map(([id]) => id);
-    const revived = driver?.reviveIdleGoals(ids) ?? [];
-    if (revived.length > 0) console.info(`[secretary] 补续跑空闲目标 ${revived.join(',')}`);
-  }, 60_000);
-  reviveTimer.unref?.();
+  let runtimeReady: Promise<void> | null = null;
+  let reviveTimer: ReturnType<typeof setInterval> | null = null;
+  let contactsBoot: Promise<void> | null = null;
+
+  const bootContacts = (): Promise<void> => {
+    if (!contacts) return Promise.resolve();
+    if (contactsBoot) return contactsBoot;
+    const pending = contacts.start();
+    contactsBoot = pending;
+    pending.catch(() => {
+      if (contactsBoot === pending) contactsBoot = null;
+    });
+    return pending;
+  };
+
+  const ensureSecretaryRuntime = (): Promise<void> => {
+    if (runtimeReady) return runtimeReady;
+    const pending = (async () => {
+      await bootContacts();
+      // 宿主、排队恢复和触发器监听是重活；驱动者、续跑和 IPC 在注册时已经起来
+      queued.recover();
+      for (const ctx of secretaryContexts()) await startSecretary(ctx);
+      requestQueuedDrain();
+      await triggers?.start();
+    })();
+    runtimeReady = pending;
+    pending.catch(() => {
+      if (runtimeReady === pending) runtimeReady = null;
+    });
+    return runtimeReady;
+  };
+
   setUpstreamSessionWakeHandler((conversationId, reason) => {
     const outcome = driver?.wakeUpstream(conversationId, reason);
     // delivered / dropped 都按「已处理」交给布尔语义：dropped 时返回 false，
@@ -995,6 +1003,32 @@ export function registerSecretaryHandlers(): void {
     openInApp: (target) => openSecretaryTarget(target),
   });
   contacts.register();
+  driver = createDispatchDriver({
+    ...driverPorts,
+    upstreamRecovery: getUpstreamRecoveryService() ?? undefined,
+    providerOf: (conversationId) => {
+      const row = readPersistedConversation(conversationId);
+      if (typeof row?.lastProviderId === 'string' && row.lastProviderId) {
+        return row.lastProviderId;
+      }
+      return getSourceAuthorityRegistry()?.conversation(conversationId)?.selection?.providerId;
+    },
+    goalReportedComplete: (conversationId) =>
+      secretaryContexts().some((ctx) => {
+        const result = new SecretaryStore(ctx.dir).dispatchView().dispatched[conversationId]
+          ?.lastResult;
+        return result?.kind === 'goal-complete' && result.manual !== true;
+      }),
+  });
+  // 低频兜底：续跑只在 worker 事件时判，事件错过了（或目标被别的路径改回 active）就没人再推它
+  reviveTimer = setInterval(() => {
+    const ids = Object.entries(readPersistedConversations())
+      .filter(([, row]) => row.driver === 'main' && row.goal !== undefined)
+      .map(([id]) => id);
+    const revived = driver?.reviveIdleGoals(ids) ?? [];
+    if (revived.length > 0) console.info(`[secretary] 补续跑空闲目标 ${revived.join(',')}`);
+  }, 60_000);
+  reviveTimer.unref?.();
   triggers = createSecretaryTriggers({
     onEnqueued: (secretaryId, deliverAt) => {
       hosts.get(secretaryId)?.scheduleFlush(deliverAt);
@@ -1002,7 +1036,13 @@ export function registerSecretaryHandlers(): void {
     },
   });
   triggers.register();
+  // 联系方式和主人绑定跟开关无关：插件投递靠它认 role=owner
+  void bootContacts();
   app.once('before-quit', () => {
+    if (reviveTimer) {
+      clearInterval(reviveTimer);
+      reviveTimer = null;
+    }
     void triggers?.stop();
   });
   // 同一次 observe 的结果既给驱动也给每个秘书的回传宿主，事件入口只调一次
@@ -1026,23 +1066,21 @@ export function registerSecretaryHandlers(): void {
     // 会话被删：排队位次变了，也可能删的是占着名额的会话
     if (patch.removes.length > 0) requestQueuedDrain();
   });
-  // 上次已经绑过就接着轮询；没绑过什么也不做
-  void contacts.start().then(async () => {
-    // 先收尾上次认领中的排队会话，再起宿主：已起来的按运行中记，宿主恢复时照常报中断
-    queued.recover();
-    for (const ctx of secretaryContexts()) await startSecretary(ctx);
-    requestQueuedDrain();
-    await triggers?.start();
-  });
+  if (secretaryEnabled()) {
+    void ensureSecretaryRuntime();
+  }
 
   ipcMain.handle(IPC_CHANNELS.SECRETARY_LIST, async (event) => {
     if (!isProfileEditor(event.sender.id)) return [];
-    return secretaryEnabled() ? secretarySummaries() : [];
+    if (!secretaryEnabled()) return [];
+    await ensureSecretaryRuntime();
+    return secretarySummaries();
   });
 
   ipcMain.handle(IPC_CHANNELS.SECRETARY_CREATE, async (event) => {
     if (!isProfileEditor(event.sender.id)) return { ok: false, error: 'invalid sender' };
     if (!secretaryEnabled()) return { ok: false, error: 'disabled' };
+    await ensureSecretaryRuntime();
     let entry: { id: string };
     try {
       entry = secretaryRegistry().create();
@@ -1136,6 +1174,7 @@ export function registerSecretaryHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.SECRETARY_OVERVIEW, async (event) => {
     if (!isMainRenderer(event.sender.id)) return { ok: false, error: 'invalid sender' };
     if (!secretaryEnabled()) return { ok: false, error: 'disabled' };
+    await ensureSecretaryRuntime();
     const boards = [];
     for (const ctx of secretaryContexts()) {
       const state = await secretaryState(ctx);
@@ -1146,6 +1185,7 @@ export function registerSecretaryHandlers(): void {
 
   ipcMain.handle(IPC_CHANNELS.SECRETARY_GET_STATE, async (event, secretaryId: unknown) => {
     if (!isMainRenderer(event.sender.id)) return disabledState();
+    if (secretaryEnabled()) await ensureSecretaryRuntime();
     const ctx = resolveSecretaryRequest(secretaryId);
     if (!ctx) return disabledState();
     return secretaryState(ctx);

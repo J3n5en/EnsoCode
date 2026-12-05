@@ -263,7 +263,10 @@ export class RemoteReadCache {
   private lru = new Map<string, { v: unknown; chars: number }>();
   private chars = 0;
 
-  constructor(private hash: (json: string) => string) {}
+  constructor(
+    private hash: (json: string) => string,
+    private readonly maxChars = READ_CACHE_CHARS
+  ) {}
 
   respond(value: unknown, ifNone: string): { [CACHED]: CachedMark } {
     const json = JSON.stringify(value ?? null);
@@ -293,12 +296,18 @@ export class RemoteReadCache {
     this.put(h, value, chars);
   }
 
+  /** 释放全部缓存（无远端连接时回收内存） */
+  clear(): void {
+    this.lru.clear();
+    this.chars = 0;
+  }
+
   private put(h: string, v: unknown, chars: number): void {
     const old = this.lru.get(h);
     if (old) this.chars -= old.chars;
     touch(this.lru, h, { v, chars }, Number.POSITIVE_INFINITY);
     this.chars += chars;
-    while (this.lru.size > READ_CACHE_ENTRIES || this.chars > READ_CACHE_CHARS) {
+    while (this.lru.size > READ_CACHE_ENTRIES || this.chars > this.maxChars) {
       const [key, entry] = this.lru.entries().next().value as [string, { chars: number }];
       if (key === h) break;
       this.lru.delete(key);
