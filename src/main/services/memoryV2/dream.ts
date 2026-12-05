@@ -1,12 +1,16 @@
 import { randomUUID } from 'node:crypto';
+import { formatMemoryLintForDream, lintMemoryWorkspace } from '@shared/memory/lint';
 import {
   computeEffectiveMemoryWeight,
   isHighAuthorityMemoryDoc,
   isLowAdoptionNoiseDoc,
+  isMemoryV2Status,
+  isMemoryVerificationFresh,
   type MemoryV2DiffOp,
   type MemoryV2Doc,
   type MemoryV2DreamResult,
   type MemoryV2Source,
+  type MemoryV2Status,
   normalizeMemoryRelPath,
 } from '@shared/memory/v2';
 import { redactSecrets } from '@shared/redactSecrets';
@@ -79,11 +83,12 @@ Strict consolidation rules:
 2. CONFLICT DISCIPLINE (PROTECT HIGH-AUTHORITY MEMORIES):
    - For ordinary observed facts/experiences, update or overwrite outdated facts in place when newer sessions clearly supersede them.
    - For high-authority memories (source="user_stated", decisions/*, preferences/*, profile.md):
-     a) Explicit user reversal ("改为/换成/改用/不再使用/废弃/推翻/actually switch to/stop using"): update in place and concisely note the superseded choice.
-     b) Contradiction WITHOUT clear explicit user reversal (e.g. an experimental session, temporary workaround, or conflicting observation): DO NOT silently erase the prior constraint. Preserve the prior constraint, append/maintain a concise "## Pending Conflict" section documenting both sides with date/session context, and set "contested": true on the upsert operation.
-3. PRUNE STALE & LOW-ADOPTION NOISE:
+     a) Explicit user reversal ("改为/换成/改用/不再使用/废弃/推翻/actually switch to/stop using"): update in place and concisely note the superseded choice, OR mark the old note with "status": "deprecated" + "supersededBy": "<new/path.md>" when preserving historical rationale in a separate note is cleaner.
+     b) Contradiction WITHOUT clear explicit user reversal (e.g. an experimental session, temporary workaround, or conflicting observation): DO NOT silently erase or deprecate the prior constraint. Preserve the prior constraint, append/maintain a concise "## Pending Conflict" section documenting both sides with date/session context, and set "contested": true on the upsert operation.
+3. PRUNE STALE & LOW-ADOPTION NOISE & FIX LINT ISSUES:
    - Files marked [STALE_CANDIDATE] have 0 reads and 0 retrievals for >30 days and were not explicitly user-stated. When the workspace has >= 18 files or a candidate is obsolete/one-off, merge it into a broader topic or optionally emit {"op":"delete","path":"...","reason":"..."}.
    - Files marked [LOW_ADOPTION: N retrievals, 0 reads] are retrieved repeatedly by search but NEVER explicitly opened by the agent — a strong signal of overly broad keywords or vague, low-value prose. Tighten their title/keywords/body into concrete actionable facts, merge into a sharper topic, or prune obsolete noise. Never delete user_stated files unless the user explicitly asked to forget them.
+   - If a WORKSPACE LINT section is provided, repair broken [[wiki]] links or stale syntheses when touching related notes. Set "verified": true only when a note's claims are directly confirmed by the new evidence.
 4. SLIM [LARGE_AGGREGATE] LEGACY DUMPS: Files marked [LARGE_AGGREGATE: ...] (e.g. v1-*.md) are oversized legacy bundles. NEVER append new notes into them; when relevant, extract durable topics into clean focused files and trim obsolete one-off entries while preserving unmigrated unique facts.
 5. WIKI CROSS-LINKS: Actively include 1-3 \`[[target/file.md]]\` Wiki links inside the body whenever the note relates to existing files in the catalog (use exact relative paths from the catalog).
 6. Preserve exact commands, flags, file paths, and key constraints verbatim rather than vague summaries.
@@ -104,7 +109,10 @@ Return ONLY JSON (delete items are optional; omit delete entirely when nothing s
       "keywords": ["SQLite", "lease", "会话锁", "session lock"],
       "body": "Concise markdown body with exact reasoning and constraints, linking related catalog files as Wiki links",
       "reason": "why added/updated (state explicit user reversal if superseding a prior decision)",
-      "contested": false
+      "contested": false,
+      "status": "active",
+      "supersededBy": "(optional, only when status='deprecated')",
+      "verified": false
     }
   ]
 }`;
@@ -220,6 +228,9 @@ export interface Stage2Operation {
   body?: string;
   reason?: string;
   contested?: boolean;
+  status?: MemoryV2Status;
+  supersededBy?: string;
+  verified?: boolean;
 }
 
 export interface Stage2Plan {
@@ -247,6 +258,18 @@ export function parseStage2Response(raw: string): Stage2Plan | null {
       const keywords = Array.isArray(entry.keywords)
         ? entry.keywords.map((k) => String(k).trim()).filter(Boolean)
         : undefined;
+      const rawStatus =
+        typeof entry.status === 'string' ? entry.status.trim().toLowerCase() : undefined;
+      const status = isMemoryV2Status(rawStatus) ? rawStatus : undefined;
+      const rawSuperseded =
+        typeof entry.supersededBy === 'string'
+          ? entry.supersededBy
+          : typeof entry.superseded_by === 'string'
+            ? entry.superseded_by
+            : '';
+      const supersededBy = rawSuperseded
+        ? (normalizeMemoryRelPath(rawSuperseded) ?? undefined)
+        : undefined;
       operations.push({
         op,
         path: normPath,
@@ -256,6 +279,9 @@ export function parseStage2Response(raw: string): Stage2Plan | null {
         body,
         reason: typeof entry.reason === 'string' ? entry.reason.trim() : undefined,
         contested: entry.contested === true ? true : undefined,
+        ...(status ? { status } : {}),
+        ...(supersededBy ? { supersededBy } : {}),
+        ...(entry.verified === true ? { verified: true } : {}),
       });
     } else {
       operations.push({
@@ -538,6 +564,24 @@ export function shouldBlockHighAuthorityDelete(
   );
 }
 
+/**
+ * 代码级高权威废弃护栏：
+ * 禁止后台整理在缺少明确用户推翻/遗忘信号时将高权威记忆标为 deprecated。
+ */
+export function shouldBlockHighAuthorityDeprecate(
+  doc: Pick<MemoryV2Doc, 'relPath' | 'category' | 'source' | 'status'> | null | undefined,
+  reason?: string,
+  signalsText?: string
+): boolean {
+  if (!doc || doc.status === 'deprecated') return false;
+  if (!isHighAuthorityMemoryDoc(doc)) return false;
+  if (hasExplicitUserReversal(reason, signalsText)) return false;
+  if (doc.source === 'user_stated' && !shouldBlockHighAuthorityDelete(doc, reason, signalsText)) {
+    return false;
+  }
+  return true;
+}
+
 function splitPendingConflictSection(body: string): {
   coreBody: string;
   conflictSection: string;
@@ -765,6 +809,7 @@ export function isStaleCandidateDoc(
   doc: MemoryV2Doc & { appearances?: number },
   nowMs = Date.now()
 ): boolean {
+  if (doc.status === 'deprecated') return false;
   if (doc.source === 'user_stated') return false;
   const appearances = (doc as { appearances?: number }).appearances ?? 0;
   if (doc.usageCount > 0 || appearances > 0) return false;
@@ -788,6 +833,14 @@ export function formatBoundedWorkspaceCatalog(
 
   const formatLine = (d: MemoryV2Doc) => {
     const appearances = d.appearances ?? 0;
+    const lifecycleTag =
+      d.status === 'deprecated'
+        ? ` [DEPRECATED -> ${d.supersededBy ?? 'unspecified'}]`
+        : isMemoryVerificationFresh(d)
+          ? ' [VERIFIED]'
+          : d.verifiedAt
+            ? ' [STALE_VERIFICATION]'
+            : '';
     const staleTag = isStaleCandidateDoc(d, nowMs) ? ' [STALE_CANDIDATE: 0 hits >30d]' : '';
     const lowAdoptionTag = isLowAdoptionNoiseDoc(d)
       ? ` [LOW_ADOPTION: ${appearances} retrievals, 0 reads]`
@@ -795,7 +848,7 @@ export function formatBoundedWorkspaceCatalog(
     const largeTag =
       d.body.length > DREAM_LARGE_AGGREGATE_CHARS ? ` [LARGE_AGGREGATE: ${d.body.length}c]` : '';
     const linksTag = d.links && d.links.length > 0 ? ` | links=[${d.links.join(', ')}]` : '';
-    return `- ${d.relPath} | ${d.title} | ${d.abstract} | source=${d.source} | reads=${d.usageCount} | retrievals=${appearances} | updated=${d.updatedAt.slice(0, 10)}${linksTag}${largeTag}${lowAdoptionTag}${staleTag}`;
+    return `- ${d.relPath} | ${d.title} | ${d.abstract} | source=${d.source} | reads=${d.usageCount} | retrievals=${appearances} | updated=${d.updatedAt.slice(0, 10)}${linksTag}${lifecycleTag}${largeTag}${lowAdoptionTag}${staleTag}`;
   };
 
   if (allDocs.length <= maxEntries) {
@@ -945,12 +998,17 @@ export async function runDreamStage2(
         ? `BUDGET WARNING: Workspace currently has ${allDocs.length}/${DREAM_SPACE_SOFT_CAP} files. Strongly merge into existing files and delete obsolete [STALE_CANDIDATE] files.`
         : `Workspace files: ${allDocs.length}/${DREAM_SPACE_SOFT_CAP} (prefer updating existing files; at most ${DREAM_MAX_NEW_DOCS_PER_CYCLE} new files per consolidation).`;
 
+    const lintSection = formatMemoryLintForDream(lintMemoryWorkspace(allDocs));
+
     const userPrompt = [
       `SPACE: ${spaceId}`,
       budgetNote,
       '',
       '## FULL WORKSPACE CATALOG (all existing files — check here before creating any new path)',
       catalogSection,
+      ...(lintSection
+        ? ['', '## WORKSPACE LINT (deterministic static health check)', lintSection]
+        : []),
       '',
       '## RELEVANT EXISTING FILE BODIES (update in place or delete when superseded/obsolete)',
       existingSection,
@@ -1021,6 +1079,21 @@ export async function runDreamStage2(
         let finalSource: MemoryV2Source =
           existingDoc?.source === 'user_stated' ? 'user_stated' : 'observed';
         let finalReason = op.reason;
+        let finalStatus = op.status;
+        let finalSupersededBy = op.supersededBy;
+        let finalVerify = op.verified === true;
+
+        if (
+          existingDoc &&
+          finalStatus === 'deprecated' &&
+          shouldBlockHighAuthorityDeprecate(existingDoc, op.reason, signalTextForSearch)
+        ) {
+          finalStatus = existingDoc.status;
+          finalSupersededBy = undefined;
+          finalReason = finalReason
+            ? `${finalReason} [deprecate-guarded]`
+            : 'deprecate-guarded: blocked high-authority deprecation without explicit user reversal';
+        }
 
         if (existingDoc) {
           const guard = detectHighAuthorityConflictGuard({
@@ -1038,6 +1111,7 @@ export async function runDreamStage2(
             finalTitle = existingDoc.title;
             finalAbstract = existingDoc.abstract;
             finalKeywords = [...new Set([...existingDoc.keywords, ...(op.keywords ?? [])])];
+            finalVerify = false;
             finalReason = finalReason
               ? `${finalReason} [conflict-guarded]`
               : 'conflict-guarded: preserved high-authority memory under Pending Conflict';
@@ -1054,6 +1128,9 @@ export async function runDreamStage2(
           keywords: finalKeywords,
           body: finalBody,
           source: finalSource,
+          ...(finalStatus ? { status: finalStatus } : {}),
+          ...(finalSupersededBy ? { supersededBy: finalSupersededBy } : {}),
+          ...(finalVerify ? { verify: true } : {}),
           derivedFrom: sessionIds,
           // 关键安全边界：后台 Dreaming 禁止复活用户显式删除的 Tombstone 主题
           allowResurrect: false,

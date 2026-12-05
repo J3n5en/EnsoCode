@@ -1,4 +1,5 @@
 import {
+  isMemoryVerificationFresh,
   type MemoryV2Category,
   type MemoryV2DiffRecord,
   type MemoryV2Doc,
@@ -10,7 +11,10 @@ import {
 } from '@shared/memory/v2';
 import {
   Activity,
+  AlertTriangle,
+  ArrowRight,
   BookOpen,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   FileText,
@@ -568,7 +572,12 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
           <span className="flex min-w-0 items-center gap-1.5">
             <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', theme.dotClass)} />
             <span className="min-w-0">
-              <span className="block truncate text-[12px] font-medium leading-tight">
+              <span
+                className={cn(
+                  'block truncate text-[12px] font-medium leading-tight',
+                  doc.status === 'deprecated' && 'line-through opacity-65'
+                )}
+              >
                 {doc.title}
               </span>
               <span className="block truncate font-mono text-[10px] text-muted-foreground/80">
@@ -576,12 +585,29 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
               </span>
             </span>
           </span>
-          {doc.usageCount > 0 && (
-            <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/12 px-1.5 font-mono text-[9.5px] text-amber-700 dark:text-amber-300">
-              <Flame className="h-2.5 w-2.5" />
-              {doc.usageCount}
-            </span>
-          )}
+          <span className="flex shrink-0 items-center gap-1">
+            {doc.status === 'deprecated' ? (
+              <span className="rounded-full bg-muted px-1.5 text-[9px] text-muted-foreground">
+                废弃
+              </span>
+            ) : isMemoryVerificationFresh(doc) ? (
+              <CheckCircle2
+                className="h-3 w-3 text-emerald-600 dark:text-emerald-400"
+                aria-label="已核验"
+              />
+            ) : doc.verifiedAt ? (
+              <AlertTriangle
+                className="h-3 w-3 text-amber-600 dark:text-amber-400"
+                aria-label="核验已过期"
+              />
+            ) : null}
+            {doc.usageCount > 0 && (
+              <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/12 px-1.5 font-mono text-[9.5px] text-amber-700 dark:text-amber-300">
+                <Flame className="h-2.5 w-2.5" />
+                {doc.usageCount}
+              </span>
+            )}
+          </span>
         </button>
       );
     });
@@ -889,7 +915,19 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                               <span
                                 className={cn('h-2 w-2 shrink-0 rounded-full', theme.dotClass)}
                               />
-                              <span className="truncate">{hit.title}</span>
+                              <span
+                                className={cn(
+                                  'truncate',
+                                  hit.status === 'deprecated' && 'line-through opacity-65'
+                                )}
+                              >
+                                {hit.title}
+                              </span>
+                              {hit.status === 'deprecated' && (
+                                <span className="shrink-0 rounded-full bg-muted px-1.5 text-[9px] text-muted-foreground">
+                                  已废弃
+                                </span>
+                              )}
                             </span>
                             <span className="shrink-0 font-mono text-[10px] text-teal-700 dark:text-teal-300">
                               {hit.score.toFixed(1)}
@@ -1025,7 +1063,12 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                                       />
                                     )}
                                     <div className="flex items-center justify-between gap-1.5">
-                                      <span className="truncate text-[12px] font-medium text-foreground">
+                                      <span
+                                        className={cn(
+                                          'truncate text-[12px] font-medium text-foreground',
+                                          doc.status === 'deprecated' && 'line-through opacity-65'
+                                        )}
+                                      >
                                         {doc.title}
                                       </span>
                                       {doc.usageCount > 0 && (
@@ -1039,13 +1082,28 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                                       {doc.abstract}
                                     </div>
                                     <div className="mt-1 flex items-center justify-between gap-1 text-[10px]">
-                                      <span
-                                        className={cn(
-                                          'rounded-full px-1.5',
-                                          SOURCE_META[doc.source].className
-                                        )}
-                                      >
-                                        {SOURCE_META[doc.source].label}
+                                      <span className="flex items-center gap-1">
+                                        <span
+                                          className={cn(
+                                            'rounded-full px-1.5',
+                                            SOURCE_META[doc.source].className
+                                          )}
+                                        >
+                                          {SOURCE_META[doc.source].label}
+                                        </span>
+                                        {doc.status === 'deprecated' ? (
+                                          <span className="rounded-full bg-muted px-1.5 text-muted-foreground">
+                                            已废弃
+                                          </span>
+                                        ) : isMemoryVerificationFresh(doc) ? (
+                                          <span className="rounded-full bg-emerald-500/12 px-1.5 text-emerald-700 dark:text-emerald-300">
+                                            已核验
+                                          </span>
+                                        ) : doc.verifiedAt ? (
+                                          <span className="rounded-full bg-amber-500/12 px-1.5 text-amber-700 dark:text-amber-300">
+                                            核验过期
+                                          </span>
+                                        ) : null}
                                       </span>
                                       <span className="font-mono text-muted-foreground/75">
                                         {formatShortTime(doc.updatedAt)}
@@ -1108,6 +1166,56 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                       >
                         {SOURCE_META[activeDoc.source].label}
                       </span>
+                      {activeDoc.status === 'deprecated' && (
+                        <>
+                          <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground ring-1 ring-inset ring-border">
+                            已废弃
+                          </span>
+                          {activeDoc.supersededBy && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSelectedRef({
+                                  spaceId: activeDoc.spaceId,
+                                  relPath: activeDoc.supersededBy!,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] text-amber-700 ring-1 ring-inset ring-amber-500/25 hover:bg-amber-500/20 dark:text-amber-300"
+                              title={`跳转到替代记忆 ${activeDoc.supersededBy}`}
+                            >
+                              <ArrowRight className="h-2.5 w-2.5" />
+                              {activeDoc.supersededBy}
+                            </button>
+                          )}
+                        </>
+                      )}
+                      {activeDoc.status !== 'deprecated' && activeDoc.verifiedAt && (
+                        <span
+                          className={cn(
+                            'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset',
+                            isMemoryVerificationFresh(activeDoc)
+                              ? 'bg-emerald-500/10 text-emerald-700 ring-emerald-500/25 dark:text-emerald-300'
+                              : 'bg-amber-500/10 text-amber-700 ring-amber-500/25 dark:text-amber-300'
+                          )}
+                          title={
+                            isMemoryVerificationFresh(activeDoc)
+                              ? `最近核验时间：${activeDoc.verifiedAt}`
+                              : `核验于 ${activeDoc.verifiedAt}，早于文档更新时间 ${activeDoc.updatedAt}`
+                          }
+                        >
+                          {isMemoryVerificationFresh(activeDoc) ? (
+                            <>
+                              <CheckCircle2 className="h-2.5 w-2.5" />
+                              已核验 {activeDoc.verifiedAt.slice(0, 10)}
+                            </>
+                          ) : (
+                            <>
+                              <AlertTriangle className="h-2.5 w-2.5" />
+                              核验已过期
+                            </>
+                          )}
+                        </span>
+                      )}
                       <code className="truncate rounded-md bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] text-foreground">
                         {activeDoc.relPath}
                       </code>

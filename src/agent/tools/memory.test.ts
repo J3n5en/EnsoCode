@@ -198,6 +198,8 @@ describe('Memory v2 agent tools', () => {
           expect(Number.isInteger(v), `${tool.name}.${k}`).toBe(true);
           if (prop.minimum !== undefined) expect(v as number).toBeGreaterThanOrEqual(prop.minimum);
           if (prop.maximum !== undefined) expect(v as number).toBeLessThanOrEqual(prop.maximum);
+        } else if (prop.type === 'boolean') {
+          expect(typeof v, `${tool.name}.${k}`).toBe('boolean');
         } else if (prop.type === 'array') {
           expect(Array.isArray(v), `${tool.name}.${k}`).toBe(true);
           for (const item of v as unknown[]) expect(typeof item).toBe('string');
@@ -240,13 +242,16 @@ describe('Memory v2 agent tools', () => {
     expect(secSearch).toEqual({ query: 'SQLite', projectId: 'p-1' });
     assertConformsToSchema(secretaryTools.memory_search, secSearch);
 
-    // memory_write: 支持 aliases（数组/逗号串）、去重、剥离非法 spaceId 与多余键
+    // memory_write: 支持 aliases（数组/逗号串）、生命周期 status/supersededBy/verified、剥离非法值与多余键
     const writePrepared = regularTools.memory_write.prepareArguments?.({
       topic: 'release/notary.md',
       title: 'macOS 公证',
       body: '使用 notarytool 提交公证。',
       keywords: 'notarytool, dmg, dmg',
       aliases: '["苹果公证", "codesign", "苹果公证"]',
+      status: 'DEPRECATED',
+      superseded_by: 'release/notary-v2.md',
+      verified: 'true',
       spaceId: 'all',
       projectId: 'should-strip',
       unknownKey: true,
@@ -258,8 +263,24 @@ describe('Memory v2 agent tools', () => {
       content: '使用 notarytool 提交公证。',
       keywords: ['notarytool', 'dmg'],
       aliases: ['苹果公证', 'codesign'],
+      status: 'deprecated',
+      supersededBy: 'release/notary-v2.md',
+      verified: true,
     });
     assertConformsToSchema(regularTools.memory_write, writePrepared);
+
+    const writeBadLifecycle = regularTools.memory_write.prepareArguments?.({
+      path: 'decisions/x.md',
+      content: 'body',
+      status: 'archived',
+      verified: 'false',
+    }) as Record<string, unknown>;
+    expect(writeBadLifecycle).toEqual({
+      action: 'upsert',
+      path: 'decisions/x.md',
+      content: 'body',
+    });
+    assertConformsToSchema(regularTools.memory_write, writeBadLifecycle);
 
     // memory_read & session_search
     const readPrepared = regularTools.memory_read.prepareArguments?.({

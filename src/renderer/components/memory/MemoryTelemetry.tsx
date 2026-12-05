@@ -1,3 +1,4 @@
+import { lintMemoryWorkspace } from '@shared/memory/lint';
 import {
   computeEffectiveMemoryWeight,
   isLowAdoptionNoiseDoc,
@@ -7,6 +8,8 @@ import {
 } from '@shared/memory/v2';
 import {
   Activity,
+  AlertTriangle,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Flame,
@@ -203,6 +206,74 @@ export function MemoryTelemetry({
     ...hotDocs.map((d) => computeEffectiveMemoryWeight(d.usageCount, d.appearances))
   );
   const topKeywords = React.useMemo(() => aggregateTopKeywords(docs, 20), [docs]);
+  const lint = React.useMemo(() => lintMemoryWorkspace(docs), [docs]);
+  const lintPreview = React.useMemo(() => {
+    const items: {
+      key: string;
+      spaceId: string;
+      relPath: string;
+      title: string;
+      badge: string;
+      badgeClass: string;
+      detail: string;
+    }[] = [];
+    for (const item of lint.brokenLinks) {
+      items.push({
+        key: `broken:${item.spaceId}:${item.relPath}:${item.target}`,
+        spaceId: item.spaceId,
+        relPath: item.relPath,
+        title: item.title,
+        badge: item.kind === 'superseded_by' ? '替代断链' : '断链',
+        badgeClass: 'bg-rose-500/12 text-rose-700 dark:text-rose-300',
+        detail: `指向不存在的路径 ${item.target}`,
+      });
+    }
+    for (const item of lint.staleVerifications) {
+      items.push({
+        key: `verify:${item.spaceId}:${item.relPath}`,
+        spaceId: item.spaceId,
+        relPath: item.relPath,
+        title: item.title,
+        badge: '核验过期',
+        badgeClass: 'bg-amber-500/12 text-amber-700 dark:text-amber-300',
+        detail: `核验于 ${item.verifiedAt.slice(0, 10)}，晚于其后的文档更新 (${item.updatedAt.slice(0, 10)})`,
+      });
+    }
+    for (const item of lint.deprecatedWithoutReplacement) {
+      items.push({
+        key: `dep:${item.spaceId}:${item.relPath}`,
+        spaceId: item.spaceId,
+        relPath: item.relPath,
+        title: item.title,
+        badge: '缺替代路径',
+        badgeClass: 'bg-amber-500/12 text-amber-700 dark:text-amber-300',
+        detail: '已标记为 deprecated 但未指明 superseded_by',
+      });
+    }
+    for (const item of lint.staleSyntheses) {
+      items.push({
+        key: `synth:${item.spaceId}:${item.relPath}:${item.targetRelPath}`,
+        spaceId: item.spaceId,
+        relPath: item.relPath,
+        title: item.title,
+        badge: '汇总漂移',
+        badgeClass: 'bg-orange-500/12 text-orange-700 dark:text-orange-300',
+        detail: `引用的 ${item.targetRelPath} 更新于 ${item.targetUpdatedAt.slice(0, 10)}`,
+      });
+    }
+    for (const item of lint.orphans) {
+      items.push({
+        key: `orphan:${item.spaceId}:${item.relPath}`,
+        spaceId: item.spaceId,
+        relPath: item.relPath,
+        title: item.title,
+        badge: '孤岛笔记',
+        badgeClass: 'bg-slate-500/12 text-slate-700 dark:text-slate-300',
+        detail: '同空间无任何入链与出链',
+      });
+    }
+    return items.slice(0, 8);
+  }, [lint]);
 
   return (
     <div className="space-y-4 p-4" data-enso="memory-telemetry">
@@ -659,6 +730,93 @@ export function MemoryTelemetry({
             </span>
           </div>
         </div>
+      </div>
+
+      {/* 3.5. 静态健康体检（零 LLM Token） */}
+      <div
+        className="rounded-xl bg-muted/20 p-4 ring-1 ring-inset ring-border/75"
+        data-enso="memory-static-lint"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-[12px] font-semibold text-foreground">
+            {lint.totalIssues === 0 ? (
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+            ) : (
+              <AlertTriangle className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+            )}
+            <span>静态健康体检（零 Token）</span>
+          </div>
+          <span
+            className={cn(
+              'rounded-full px-2 py-0.5 font-mono text-[10px] font-medium',
+              lint.totalIssues === 0
+                ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                : 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+            )}
+          >
+            {lint.totalIssues === 0 ? '全部健康' : `${lint.totalIssues} 项待关注`}
+          </span>
+        </div>
+
+        <div className="mt-2.5 flex flex-wrap gap-1.5 text-[11px]">
+          {[
+            { label: '断链', count: lint.brokenLinks.length, warn: true },
+            { label: '核验过期', count: lint.staleVerifications.length, warn: true },
+            { label: '汇总漂移', count: lint.staleSyntheses.length, warn: false },
+            { label: '孤岛笔记', count: lint.orphans.length, warn: false },
+            {
+              label: '缺替代路径',
+              count: lint.deprecatedWithoutReplacement.length,
+              warn: false,
+            },
+          ].map((m) => (
+            <span
+              key={m.label}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 ring-1 ring-inset',
+                m.count > 0
+                  ? m.warn
+                    ? 'bg-rose-500/[0.08] text-rose-700 ring-rose-500/25 dark:text-rose-300'
+                    : 'bg-amber-500/[0.08] text-amber-700 ring-amber-500/25 dark:text-amber-300'
+                  : 'bg-background/70 text-muted-foreground ring-border/65'
+              )}
+            >
+              <span>{m.label}</span>
+              <span className="font-mono font-semibold">{m.count}</span>
+            </span>
+          ))}
+        </div>
+
+        {lintPreview.length > 0 && (
+          <div className="mt-3 space-y-1">
+            {lintPreview.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => onOpenDoc(item.spaceId, item.relPath)}
+                className="flex w-full items-center justify-between gap-2 rounded-lg bg-background/80 px-2.5 py-1.5 text-left text-[11.5px] ring-1 ring-inset ring-border/60 transition-colors hover:bg-muted/65"
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <span
+                    className={cn(
+                      'shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-medium',
+                      item.badgeClass
+                    )}
+                  >
+                    {item.badge}
+                  </span>
+                  <span className="truncate font-medium text-foreground">{item.title}</span>
+                  <span className="hidden truncate font-mono text-[10px] text-muted-foreground sm:inline">
+                    {item.relPath}
+                  </span>
+                </span>
+                <span className="shrink-0 truncate text-[10.5px] text-muted-foreground">
+                  {item.detail}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* 4. 记忆演化与 Dream Diff 时间轴 */}

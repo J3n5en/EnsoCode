@@ -4,6 +4,8 @@ import path from 'node:path';
 import {
   buildFrozenMemorySnapshot,
   extractWikiLinks,
+  isLowAdoptionNoiseDoc,
+  isMemoryVerificationFresh,
   normalizeMemoryRelPath,
   parseMemoryMarkdown,
   renderIndexMarkdown,
@@ -36,6 +38,7 @@ import {
   runDreamCycle,
   runDreamStage1,
   runDreamStage2,
+  shouldBlockHighAuthorityDeprecate,
   sliceMessagesAfter,
   stripInjectedMemoryBlocks,
 } from './dream';
@@ -3768,6 +3771,386 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
     );
     expect(rawParsed.optionalCueTerms).toEqual([]);
 
+    store.close();
+  });
+
+  it('生命周期与核验新鲜度：Frontmatter 无损往返、修改自动失效、INDEX 剔除 deprecated', () => {
+    const t1 = new Date('2026-12-01T10:00:00.000Z');
+    const t2 = new Date('2026-12-02T10:00:00.000Z');
+    const md = serializeMemoryMarkdown(
+      {
+        title: '旧认证方案',
+        abstract: '已由 OAuth2 取代',
+        keywords: ['auth', 'legacy'],
+        source: 'user_stated',
+        status: 'deprecated',
+        supersededBy: 'decisions/oauth2.md',
+        verifiedAt: t1.toISOString(),
+        createdAt: t1.toISOString(),
+        updatedAt: t1.toISOString(),
+      },
+      '历史 Cookie 认证方案。'
+    );
+    const parsed = parseMemoryMarkdown(md, 'decisions/legacy-auth.md');
+    expect(parsed.frontmatter.status).toBe('deprecated');
+    expect(parsed.frontmatter.supersededBy).toBe('decisions/oauth2.md');
+    expect(parsed.frontmatter.verifiedAt).toBe(t1.toISOString());
+    expect(
+      isMemoryVerificationFresh({
+        verifiedAt: parsed.frontmatter.verifiedAt,
+        updatedAt: parsed.frontmatter.updatedAt,
+      })
+    ).toBe(true);
+    expect(
+      isMemoryVerificationFresh({
+        verifiedAt: t1.toISOString(),
+        updatedAt: t2.toISOString(),
+      })
+    ).toBe(false);
+
+    const dir = makeTempDir('enso-lifecycle-roundtrip-');
+    const store = new MemoryV2Store(dir);
+    const w1 = store.writeDoc({
+      spaceId: 'proj:life',
+      relPath: 'decisions/cache.md',
+      title: '缓存策略',
+      body: '采用 LRU 缓存。',
+      source: 'user_stated',
+      verify: true,
+      allowResurrect: true,
+      now: t1,
+    });
+    expect(w1.status).toBe('written');
+    if (w1.status === 'written') {
+      expect(w1.doc.verifiedAt).toBe(t1.toISOString());
+      expect(isMemoryVerificationFresh(w1.doc)).toBe(true);
+    }
+
+    // 后续编辑不传 verify: true -> 保留历史 verifiedAt，但 updatedAt 前进导致自动失效（fail-closed）
+    const w2 = store.writeDoc({
+      spaceId: 'proj:life',
+      relPath: 'decisions/cache.md',
+      title: '缓存策略',
+      body: '采用两级 LRU + 磁盘缓存。',
+      source: 'user_stated',
+      allowResurrect: true,
+      now: t2,
+    });
+    expect(w2.status).toBe('written');
+    if (w2.status === 'written') {
+      expect(w2.doc.verifiedAt).toBe(t1.toISOString());
+      expect(isMemoryVerificationFresh(w2.doc)).toBe(false);
+    }
+
+    // deprecated 笔记不进入 L1 热前缀 INDEX.md
+    store.writeDoc({
+      spaceId: 'proj:life',
+      relPath: 'decisions/old-cache.md',
+      title: '旧缓存策略',
+      body: '已废弃。',
+      source: 'observed',
+      status: 'deprecated',
+      supersededBy: 'decisions/cache.md',
+      allowResurrect: true,
+      now: t2,
+    });
+    const idx = renderIndexMarkdown(
+      'proj:life',
+      store.listDocs('proj:life').map((d) => ({
+        relPath: d.relPath,
+        category: d.category,
+        title: d.title,
+        abstract: d.abstract,
+        status: d.status,
+        usageCount: d.usageCount,
+        appearances: d.appearances,
+        updatedAt: d.updatedAt,
+      }))
+    );
+    expect(idx).toContain('decisions/cache.md');
+    expect(idx).not.toContain('decisions/old-cache.md');
+
+    // 从磁盘全量重建索引后，status / supersededBy / verifiedAt 无损保留
+    store.rebuildIndexFromDisk();
+    const oldAfterRebuild = store.readDoc('proj:life', 'decisions/old-cache.md');
+    expect(oldAfterRebuild?.status).toBe('deprecated');
+    expect(oldAfterRebuild?.supersededBy).toBe('decisions/cache.md');
+    const cacheAfterRebuild = store.readDoc('proj:life', 'decisions/cache.md');
+    expect(cacheAfterRebuild?.verifiedAt).toBe(t1.toISOString());
+    store.close();
+  });
+
+  it('SQLite 索引库 v7 -> v8 幂等升级：自动补齐 status / superseded_by / verified_at 列', () => {
+    const dir = makeTempDir('enso-schema-v7-v8-');
+    const dbPath = path.join(dir, 'index.db');
+    const legacyDb = new Database(dbPath);
+    legacyDb.exec(`
+      CREATE TABLE docs (
+        id            TEXT PRIMARY KEY,
+        space_id      TEXT NOT NULL,
+        rel_path      TEXT NOT NULL,
+        category      TEXT NOT NULL,
+        title         TEXT NOT NULL,
+        abstract      TEXT NOT NULL,
+        keywords_json TEXT NOT NULL DEFAULT '[]',
+        aliases_json  TEXT NOT NULL DEFAULT '[]',
+        links_json    TEXT NOT NULL DEFAULT '[]',
+        body          TEXT NOT NULL,
+        source        TEXT NOT NULL DEFAULT 'observed',
+        derived_json  TEXT NOT NULL DEFAULT '[]',
+        content_hash  TEXT NOT NULL,
+        created_at    TEXT NOT NULL,
+        updated_at    TEXT NOT NULL,
+        usage_count   INTEGER NOT NULL DEFAULT 0,
+        appearances   INTEGER NOT NULL DEFAULT 0,
+        last_used_at  TEXT
+      );
+      INSERT INTO docs (id, space_id, rel_path, category, title, abstract, keywords_json, body, source, content_hash, created_at, updated_at)
+      VALUES ('proj:m/decisions/a.md', 'proj:m', 'decisions/a.md', 'decisions', 'A', 'abs', '[]', 'body', 'observed', 'hash1', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z');
+      PRAGMA user_version = 7;
+    `);
+    legacyDb.close();
+
+    const upgraded = openMemoryV2IndexDb(dbPath);
+    expect(upgraded.pragma('user_version', { simple: true })).toBe(MEMORY_V2_INDEX_SCHEMA_VERSION);
+    const row = upgraded
+      .prepare('SELECT status, superseded_by, verified_at FROM docs WHERE id = ?')
+      .get('proj:m/decisions/a.md') as {
+      status: string;
+      superseded_by: string | null;
+      verified_at: string | null;
+    };
+    expect(row).toEqual({ status: 'active', superseded_by: null, verified_at: null });
+    upgraded.close();
+  });
+
+  it('检索生命周期语义：默认隐藏 deprecated、includeDeprecated 降权、排除 1-hop 扩展、新鲜核验微幅提权', () => {
+    const dir = makeTempDir('enso-lifecycle-search-');
+    const store = new MemoryV2Store(dir);
+    const now = new Date('2026-12-05T10:00:00.000Z');
+
+    // 1. active vs deprecated 同词竞争
+    store.writeDoc({
+      spaceId: 'proj:ls',
+      relPath: 'decisions/auth-new.md',
+      title: 'Quartz Auth Protocol',
+      keywords: ['quartz', 'auth', 'protocol'],
+      body: 'Current Quartz Auth Protocol specification. Historical note [[decisions/auth-old.md]].',
+      source: 'observed',
+      allowResurrect: true,
+      now,
+    });
+    store.writeDoc({
+      spaceId: 'proj:ls',
+      relPath: 'decisions/auth-old.md',
+      title: 'Quartz Auth Protocol Legacy',
+      keywords: ['quartz', 'auth', 'protocol', 'legacy'],
+      body: 'Deprecated Quartz Auth Protocol legacy draft.',
+      source: 'observed',
+      status: 'deprecated',
+      supersededBy: 'decisions/auth-new.md',
+      allowResurrect: true,
+      now,
+    });
+
+    // 默认检索隐藏 deprecated
+    const defaultHits = store.search({
+      query: 'Quartz Auth Protocol',
+      spaceIds: ['proj:ls'],
+      nowMs: now.getTime(),
+      recordAppearances: false,
+    });
+    expect(defaultHits.map((h) => h.relPath)).toEqual(['decisions/auth-new.md']);
+
+    // includeDeprecated=true 返回 deprecated，但 0.25x 降权在 active 之后
+    const uiHits = store.search({
+      query: 'Quartz Auth Protocol',
+      spaceIds: ['proj:ls'],
+      includeDeprecated: true,
+      nowMs: now.getTime(),
+      recordAppearances: false,
+    });
+    expect(uiHits.map((h) => h.relPath)).toEqual([
+      'decisions/auth-new.md',
+      'decisions/auth-old.md',
+    ]);
+    expect(uiHits[1]?.status).toBe('deprecated');
+    expect(uiHits[1]?.supersededBy).toBe('decisions/auth-new.md');
+    expect(uiHits[0]!.score).toBeGreaterThan(uiHits[1]!.score * 2);
+
+    // 1-hop Wiki 扩展绝不把 deprecated 邻居拉入结果（即使 includeDeprecated=true）
+    store.writeDoc({
+      spaceId: 'proj:ls',
+      relPath: 'experiences/seed-note.md',
+      title: 'Kestrel Seed Pipeline',
+      keywords: ['kestrel', 'pipeline'],
+      body: 'Seed references [[decisions/dep-neighbor.md]] for old context.',
+      source: 'observed',
+      allowResurrect: true,
+      now,
+    });
+    store.writeDoc({
+      spaceId: 'proj:ls',
+      relPath: 'decisions/dep-neighbor.md',
+      title: 'Unrelated Obsolete Draft',
+      keywords: ['obsolete'],
+      body: 'Totally different topic.',
+      source: 'observed',
+      status: 'deprecated',
+      supersededBy: 'experiences/seed-note.md',
+      allowResurrect: true,
+      now,
+    });
+    const hopHits = store.search({
+      query: 'Kestrel Seed Pipeline',
+      spaceIds: ['proj:ls'],
+      includeDeprecated: true,
+      nowMs: now.getTime(),
+      recordAppearances: false,
+    });
+    expect(hopHits.map((h) => h.relPath)).toEqual(['experiences/seed-note.md']);
+
+    // 新鲜核验（1.08x）压过同分未核验文档
+    store.writeDoc({
+      spaceId: 'proj:ls',
+      relPath: 'experiences/verify-a.md',
+      title: 'Zephyr Build Rule',
+      keywords: ['zephyr', 'build', 'rule'],
+      body: 'Zephyr build rule details.',
+      source: 'observed',
+      allowResurrect: true,
+      now,
+    });
+    store.writeDoc({
+      spaceId: 'proj:ls',
+      relPath: 'experiences/verify-b.md',
+      title: 'Zephyr Build Rule',
+      keywords: ['zephyr', 'build', 'rule'],
+      body: 'Zephyr build rule details.',
+      source: 'observed',
+      verify: true,
+      allowResurrect: true,
+      now,
+    });
+    const verifyHits = store.search({
+      query: 'Zephyr Build Rule',
+      spaceIds: ['proj:ls'],
+      nowMs: now.getTime(),
+      recordAppearances: false,
+    });
+    expect(verifyHits[0]?.relPath).toBe('experiences/verify-b.md');
+    expect(verifyHits[0]!.score).toBeGreaterThan(verifyHits[1]!.score);
+    store.close();
+  });
+
+  it('Dream 目录标注、冷记忆豁免、WORKSPACE LINT 注入与高权威废弃护栏', async () => {
+    const dir = makeTempDir('enso-dream-lifecycle-');
+    const store = new MemoryV2Store(dir);
+    const tOld = new Date('2026-10-01T10:00:00.000Z');
+    const tNow = new Date('2026-12-05T10:00:00.000Z');
+
+    store.writeDoc({
+      spaceId: 'proj:dl',
+      relPath: 'decisions/strict-pnpm.md',
+      title: '强制使用 pnpm',
+      keywords: ['pnpm', '包管理器'],
+      body: '仓库必须使用 pnpm 管理依赖。',
+      source: 'user_stated',
+      verify: true,
+      allowResurrect: true,
+      now: tOld,
+    });
+    store.writeDoc({
+      spaceId: 'proj:dl',
+      relPath: 'experiences/broken-ref.md',
+      title: '断链排查笔记',
+      keywords: ['broken', 'link'],
+      body: '记录一次排查，误链接了 [[decisions/broken-link.md]]。',
+      source: 'observed',
+      allowResurrect: true,
+      now: tOld,
+    });
+    store.writeDoc({
+      spaceId: 'proj:dl',
+      relPath: 'decisions/old-yarn.md',
+      title: '旧 Yarn 方案',
+      keywords: ['yarn'],
+      body: '历史方案。',
+      source: 'observed',
+      status: 'deprecated',
+      supersededBy: 'decisions/strict-pnpm.md',
+      allowResurrect: true,
+      now: tOld,
+    });
+    store.db
+      .prepare('UPDATE docs SET appearances = 10 WHERE id = ?')
+      .run('proj:dl/decisions/old-yarn.md');
+
+    const docs = store.listDocs('proj:dl');
+    const depDoc = docs.find((d) => d.relPath === 'decisions/old-yarn.md')!;
+    expect(isStaleCandidateDoc(depDoc, tNow.getTime())).toBe(false);
+    expect(isLowAdoptionNoiseDoc(depDoc)).toBe(false);
+
+    const catalog = formatBoundedWorkspaceCatalog(docs, tNow.getTime());
+    expect(catalog).toContain('[VERIFIED]');
+    expect(catalog).toContain('[DEPRECATED -> decisions/strict-pnpm.md]');
+
+    // 高权威废弃护栏：无明确用户推翻时拦截；有明确用户推翻时放行
+    const strictDoc = docs.find((d) => d.relPath === 'decisions/strict-pnpm.md')!;
+    expect(shouldBlockHighAuthorityDeprecate(strictDoc, 'cleanup', 'routine run')).toBe(true);
+    expect(
+      shouldBlockHighAuthorityDeprecate(strictDoc, '用户明确改为 bun', '用户要求废弃 pnpm 改用 bun')
+    ).toBe(false);
+
+    // Agentic Dream：注入 WORKSPACE LINT，拦截无推翻废弃 user_stated，放行 verified 标记
+    const capturedPrompts: string[] = [];
+    let step = 0;
+    const mockComplete: Complete = async (_sys, userPrompt, opts) => {
+      const promptText =
+        opts?.messages && opts.messages.length > 0
+          ? opts.messages.map((m) => m.content).join('\n---\n')
+          : userPrompt;
+      capturedPrompts.push(promptText);
+      step += 1;
+      if (step === 1) {
+        return JSON.stringify({
+          action: 'memory_write',
+          path: 'decisions/strict-pnpm.md',
+          title: '强制使用 pnpm',
+          body: '尝试静默废弃。',
+          status: 'deprecated',
+          supersededBy: 'decisions/bun.md',
+          reason: 'routine cleanup',
+        });
+      }
+      if (step === 2) {
+        return JSON.stringify({
+          action: 'memory_write',
+          path: 'experiences/broken-ref.md',
+          title: '断链排查笔记',
+          body: '记录一次排查，已修复断链并关联 [[decisions/strict-pnpm.md]]。',
+          verified: true,
+          reason: 'repaired broken link',
+        });
+      }
+      return JSON.stringify({ action: 'finish', summary: '已修复断链并重新核验。' });
+    };
+
+    const res = await runAgenticDream(store, 'proj:dl', mockComplete, {
+      sessionsDir: dir,
+      nowMs: tNow.getTime(),
+      allowWithoutSignals: true,
+      maxSteps: 4,
+    });
+    expect(capturedPrompts[0]).toContain('## WORKSPACE LINT');
+    expect(capturedPrompts[0]).toContain('decisions/broken-link.md');
+    expect(capturedPrompts[1]).toContain('Blocked: cannot deprecate high-authority memory');
+    expect(res.applied).toBe(1);
+    const updatedStrict = store.readDoc('proj:dl', 'decisions/strict-pnpm.md')!;
+    expect(updatedStrict.status ?? 'active').toBe('active');
+    const updatedExp = store.readDoc('proj:dl', 'experiences/broken-ref.md')!;
+    expect(updatedExp.body).toContain('已修复断链');
+    expect(isMemoryVerificationFresh(updatedExp)).toBe(true);
     store.close();
   });
 });
