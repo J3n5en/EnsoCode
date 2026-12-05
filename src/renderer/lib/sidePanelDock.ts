@@ -112,6 +112,7 @@ export function watchSidePanelAutoCollapse(conversationId: string, api: Dockview
   dockRemoveDisposers.set(
     conversationId,
     api.onDidRemovePanel(() => {
+      if (docks.get(conversationId) !== api) return;
       if (api.panels.length !== 0) return;
       if (useSidePanelStore.getState().uiByConversation[conversationId]?.open !== true) return;
       useSidePanelStore.setState((state) => {
@@ -198,9 +199,31 @@ export function bindSidePanelDock(conversationId: string, api: DockviewApi): voi
   }
 }
 
-/** dock 卸载（Bot 模式、删会话）时先解绑：之后 dockview 自己清空面板不能当成用户关闭 */
+/** dock 卸载（Bot 模式、删会话、LRU 回收）时先解绑：之后 dockview 自己清空面板不能当成用户关闭 */
 export function unbindSidePanelDock(conversationId: string, api: DockviewApi): void {
   if (docks.get(conversationId) === api) docks.delete(conversationId);
+}
+
+/** 该会话的 dock 是否持有活跃终端或浏览器面板（LRU 回收时保留，避免打断状态） */
+export function hasActiveTerminalOrBrowser(conversationId: string): boolean {
+  const api = docks.get(conversationId);
+  if (!api) return false;
+  return api.panels.some((panel) => {
+    const id = panel.id;
+    if (id === 'browser' || id.startsWith('browser:')) return true;
+    if (
+      id === 'changes' ||
+      id === 'files' ||
+      id === 'workflow' ||
+      id === 'secretary' ||
+      id.startsWith('btw:') ||
+      id.startsWith('task-log:') ||
+      id.startsWith('plugin:')
+    ) {
+      return false;
+    }
+    return true;
+  });
 }
 
 // ---- 全局标签 ----

@@ -157,7 +157,7 @@ export function chatTimelineActivity(conversation: {
 }
 
 export function isBulkyAgentEvent(type: string): boolean {
-  return type === 'message-upsert' || type === 'session-custom-entry';
+  return type === 'message-upsert' || type === 'session-custom-entry' || type === 'tool-output';
 }
 
 /** 丢正文前留下最后活跃时刻，否则侧栏与排序回落到 createdAt */
@@ -175,7 +175,19 @@ type EvictableConversation = {
   customEntries: unknown[];
   priorGenerations?: { pages: readonly unknown[] };
   lastActiveAt?: number;
+  toolOutputs?: Record<string, unknown>;
+  toolTodos?: Record<string, unknown>;
+  toolStartedAt?: Record<string, unknown>;
+  toolDeadlineAt?: Record<string, unknown>;
+  toolEnded?: Record<string, unknown>;
+  dispatchMainEvents?: Record<string, unknown>;
 };
+
+function hasOwnEntries(record: Record<string, unknown> | undefined): boolean {
+  if (!record) return false;
+  for (const _ in record) return true;
+  return false;
+}
 
 export function evictColdMessages<T extends EvictableConversation>(
   conversations: Record<string, T>,
@@ -222,10 +234,22 @@ function evictColdMessageBodies<T extends EvictableConversation>(
   for (const [id, conversation] of Object.entries(conversations)) {
     if (requireStamp && lastViewedAt[id] === undefined) continue;
     if (isMessageCacheHot(id, viewedId, lastViewedAt, now, ttl, extraHotIds)) continue;
+    const hasToolOutputs = hasOwnEntries(conversation.toolOutputs);
+    const hasToolTodos = hasOwnEntries(conversation.toolTodos);
+    const hasToolStartedAt = hasOwnEntries(conversation.toolStartedAt);
+    const hasToolDeadlineAt = hasOwnEntries(conversation.toolDeadlineAt);
+    const hasToolEnded = hasOwnEntries(conversation.toolEnded);
+    const hasDispatchMainEvents = hasOwnEntries(conversation.dispatchMainEvents);
     if (
       conversation.messages.length === 0 &&
       conversation.customEntries.length === 0 &&
-      !conversation.priorGenerations
+      !conversation.priorGenerations &&
+      !hasToolOutputs &&
+      !hasToolTodos &&
+      !hasToolStartedAt &&
+      !hasToolDeadlineAt &&
+      !hasToolEnded &&
+      !hasDispatchMainEvents
     )
       continue;
     next[id] = {
@@ -237,6 +261,12 @@ function evictColdMessageBodies<T extends EvictableConversation>(
       historyBaseIndex: undefined,
       historyLoading: undefined,
       historyLoadAttempted: undefined,
+      ...(hasToolOutputs ? { toolOutputs: {} } : {}),
+      ...(hasToolTodos ? { toolTodos: {} } : {}),
+      ...(hasToolStartedAt ? { toolStartedAt: {} } : {}),
+      ...(hasToolDeadlineAt ? { toolDeadlineAt: {} } : {}),
+      ...(hasToolEnded ? { toolEnded: {} } : {}),
+      ...(hasDispatchMainEvents ? { dispatchMainEvents: {} } : {}),
     };
     changed = true;
   }

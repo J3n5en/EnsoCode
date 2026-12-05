@@ -28,6 +28,7 @@ import { resizeSidePanelWidth, SIDE_PANEL_DEFAULT_WIDTH } from '@/stores/sidePan
 import { type ChatBrowserTabs, closeChatTab, parseChatTabs, revealChatTab } from './browserTabs';
 import type { BotUsageSnapshot } from './budget';
 import { createCoalescer } from './coalesce';
+import { evictColdBotState, MAX_HOT_BOT_CHATS } from './coldEvict';
 import { isActiveDelegation } from './delegations';
 import { mergeLatest, mergeNewer, mergeOlder, TIMELINE_MAX, trimTimeline } from './groupTimeline';
 import { applyBotAgentEvent, type BotSessions, seedHistory } from './projection';
@@ -255,6 +256,44 @@ export const useBotsStore = create<BotsState>()((set, get) => {
   const timelineEpochs = new Map<string, number>();
   const epochOf = (chatId: string) => timelineEpochs.get(chatId) ?? 0;
   const bumpEpoch = (chatId: string) => timelineEpochs.set(chatId, epochOf(chatId) + 1);
+  const recentChatIds: string[] = [];
+  const touchRecentChat = (chatId: string) => {
+    const idx = recentChatIds.indexOf(chatId);
+    if (idx !== -1) recentChatIds.splice(idx, 1);
+    recentChatIds.push(chatId);
+    if (recentChatIds.length > MAX_HOT_BOT_CHATS * 4) {
+      recentChatIds.splice(0, recentChatIds.length - MAX_HOT_BOT_CHATS * 2);
+    }
+  };
+  const evictCold = () => {
+    const state = get();
+    const evicted = evictColdBotState({
+      chats: state.chats,
+      view: state.view,
+      timelines: state.timelines,
+      sessions: state.sessions,
+      delegations: state.delegations,
+      recentChatIds,
+    });
+    for (const id of evicted.evictedSessionIds) {
+      seeding.delete(id);
+    }
+    if (evicted.timelines !== state.timelines || evicted.sessions !== state.sessions) {
+      set({ timelines: evicted.timelines, sessions: evicted.sessions });
+    }
+  };
+  const rehydrateChatIfCold = (chatId: string) => {
+    const chat = get().chats.find((item) => item.id === chatId);
+    if (!chat) return;
+    if (chat.kind === 'group' && !get().timelines[chat.id]) {
+      void get().loadLatest(chat.id);
+    }
+    for (const session of Object.values(chat.sessions)) {
+      if (!get().sessions[session.conversationId]) {
+        void get().trackSession(session.conversationId);
+      }
+    }
+  };
   let storedReads = loadReads();
   let bindings = 0;
   let unbind: (() => void) | null = null;
@@ -862,7 +901,18 @@ export const useBotsStore = create<BotsState>()((set, get) => {
       if (view?.kind === 'chat') localStorage.setItem(VIEW_KEY, view.chatId);
       else if (view?.kind === 'inbox') localStorage.setItem(VIEW_KEY, 'inbox');
       else localStorage.removeItem(VIEW_KEY);
+      if (view?.kind === 'chat') {
+        touchRecentChat(view.chatId);
+        const root = get().chats.find((item) => item.id === view.chatId);
+        if (root?.activeThreadId) touchRecentChat(root.activeThreadId);
+      }
       set({ view });
+      if (view?.kind === 'chat') {
+        rehydrateChatIfCold(view.chatId);
+        const root = get().chats.find((item) => item.id === view.chatId);
+        if (root?.activeThreadId) rehydrateChatIfCold(root.activeThreadId);
+      }
+      evictCold();
     },
 
     openThread: (rootId, threadId) => {
@@ -876,7 +926,11 @@ export const useBotsStore = create<BotsState>()((set, get) => {
       if ((root.activeThreadId ?? rootId) === threadId && !threadChoices.get(rootId)?.pending)
         return;
       const choice = chooseThread(rootId, threadId);
+      touchRecentChat(rootId);
+      if (threadId !== rootId) touchRecentChat(threadId);
       get().upsertChat(withThread(root, threadId));
+      rehydrateChatIfCold(threadId);
+      evictCold();
       const finish = (ok: boolean) => {
         if (threadChoices.get(rootId) !== choice) return;
         choice.pending = false;

@@ -427,6 +427,37 @@ export function applyAgentEvent(
     const sameGeneration = state.generation === snapshot.identity.generation;
     const running = snapshot.status === 'running';
     const continuingRun = sameGeneration && state.status === 'running' && running;
+    if (snapshot.messagesOmitted === true) {
+      return {
+        generation: snapshot.identity.generation,
+        status: snapshot.status,
+        messages: state.messages,
+        customEntries: snapshot.customEntries ?? [],
+        commands: snapshot.commands,
+        requestBody: snapshot.requestBody,
+        dispatchMainEvents: {},
+        lastSeq: 0,
+        activeMs: sameGeneration
+          ? running
+            ? state.activeMs
+            : settleTiming(state, now).activeMs
+          : 0,
+        runStartedAt: running ? (continuingRun ? (state.runStartedAt ?? now) : now) : undefined,
+        lastOutputAt: continuingRun ? state.lastOutputAt : undefined,
+        pendingApprovals: snapshot.pendingApprovals ?? [],
+        pendingAsks: snapshot.pendingAsks ?? [],
+        backgroundTasks: snapshot.backgroundTasks ?? [],
+        subagents: snapshot.subagents ?? [],
+        toolOutputs: continuingRun ? state.toolOutputs : {},
+        toolStartedAt: continuingRun ? (state.toolStartedAt ?? {}) : {},
+        toolDeadlineAt: continuingRun ? (state.toolDeadlineAt ?? {}) : {},
+        toolEnded: continuingRun ? (state.toolEnded ?? {}) : {},
+        toolTodos: continuingRun ? (state.toolTodos ?? {}) : {},
+        historyBaseIndex: state.historyBaseIndex,
+        ...(state.priorGenerations ? { priorGenerations: state.priorGenerations } : {}),
+        ...(snapshot.planState ? { planState: snapshot.planState } : {}),
+      };
+    }
     const completedTools = new Set(
       snapshot.messages
         .filter((message) => message.role === 'toolResult')
@@ -571,6 +602,12 @@ export function applyAgentEvent(
         status: 'idle',
         pendingApprovals: [],
         pendingAsks: [],
+        toolOutputs: {},
+        toolTodos: {},
+        toolStartedAt: {},
+        toolDeadlineAt: {},
+        toolEnded: {},
+        dispatchMainEvents: {},
         // 只有 child 有「跨重启不复活」语义；父会话 ended 由 source authority 管
         ...(event.type === 'child-ended' ? { ended: true } : {}),
         // ended 是该 worker 会话的最后一条事件；同 generation 重建（驱逐后 resume）seq 从 0 重计，

@@ -190,6 +190,24 @@ describe('composerDrafts 输入框草稿持久化', () => {
     expect(storage.data.size).toBe(0);
   });
 
+  it('纯图片草稿与 persist=false 草稿也受内存 LRU 上限约束', () => {
+    const storage = memoryStorage();
+    const drafts = reload(storage, { limit: 2 });
+    const imgDraft = (data: string) => ({
+      segments: [],
+      images: [{ data, mimeType: 'image/png' }],
+      slashes: [],
+    });
+    drafts.set('img-1', imgDraft('AAA'));
+    drafts.set('btw-2', text('b'), false);
+    // 读取 img-1 提升为最近使用，写入第 3 条应淘汰 btw-2
+    expect(drafts.get('img-1')?.images[0]?.data).toBe('AAA');
+    drafts.set('img-3', imgDraft('CCC'));
+    expect(drafts.get('btw-2')).toBeUndefined();
+    expect(drafts.get('img-1')?.images[0]?.data).toBe('AAA');
+    expect(drafts.get('img-3')?.images[0]?.data).toBe('CCC');
+  });
+
   it('另一个窗口已发出并清掉的草稿，本窗口原样回写不会把它写回来；真改了才写', () => {
     const storage = memoryStorage();
     const tabA = reload(storage);

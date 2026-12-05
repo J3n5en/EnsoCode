@@ -4841,7 +4841,11 @@ export const useSessionsStore = create<SessionsState>()(
         if (viewed) {
           void hydrateParentHistoryTail(viewed);
         }
-        void window.electronAPI.agent.requestSnapshot();
+        void window.electronAPI.agent.requestSnapshot(
+          undefined,
+          viewed ? { bodySessionId: viewed } : undefined
+        );
+        armColdEvictTimer();
         void syncConversationProjectIds()
           .then(() => useSessionsStore.getState().refreshWorktreeStatuses())
           .catch(() => {});

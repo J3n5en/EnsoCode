@@ -57,7 +57,7 @@ export function acquireTerminal(termId: string, options: TerminalOptions): Termi
     // 背景图模式下 wrapper 半透明，xterm 自身不得再刷不透明底色
     allowTransparency: true,
     allowProposedApi: true,
-    scrollback: 5000,
+    scrollback: 2000,
   });
   const fit = new FitAddon();
   const search = new SearchAddon();

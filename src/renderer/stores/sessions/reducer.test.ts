@@ -2218,3 +2218,83 @@ describe('joinsMidStream', () => {
     expect(joinsMidStream({ generation: 'g1', lastSeq: 3 }, { seq: 9 })).toBe(false);
   });
 });
+
+describe('snapshot messagesOmitted 与 parent-ended 清理', () => {
+  it('snapshot 带 messagesOmitted=true 时保留已有 messages 与 historyBaseIndex 并更新运行态元数据', () => {
+    const existing = {
+      ...base,
+      generation: 'g1',
+      status: 'idle' as const,
+      messages: [
+        {
+          role: 'user' as const,
+          content: [{ type: 'text' as const, text: 'hello' }],
+          timestamp: 1,
+        },
+      ],
+      historyBaseIndex: 12,
+    };
+    const next = applyAgentEvent(existing, 's1', {
+      type: 'snapshot',
+      sessions: [
+        {
+          identity: identity('g1'),
+          status: 'running',
+          messages: [],
+          messagesOmitted: true,
+          commands: [],
+          pendingApprovals: [
+            {
+              requestId: 'req-1',
+              toolName: 'bash',
+              summary: 'ls',
+              input: {},
+            },
+          ],
+          pendingAsks: [],
+          backgroundTasks: [],
+          subagents: [],
+          planState: { active: true },
+        } as never,
+      ],
+    });
+    expect(next.messages).toBe(existing.messages);
+    expect(next.historyBaseIndex).toBe(12);
+    expect(next.status).toBe('running');
+    expect(next.pendingApprovals).toHaveLength(1);
+    expect(next.planState).toEqual({ active: true });
+  });
+
+  it('parent-ended 清空 toolOutputs/toolTodos/toolStartedAt/toolDeadlineAt/toolEnded/dispatchMainEvents', () => {
+    const dirty = {
+      ...base,
+      generation: 'g1',
+      status: 'running' as const,
+      toolOutputs: { c1: 'out' },
+      toolTodos: { c1: [{ content: 'a', status: 'in_progress' as const }] },
+      toolStartedAt: { c1: 10 },
+      toolDeadlineAt: { c1: 20 },
+      toolEnded: { c1: 'ok' as const },
+      dispatchMainEvents: {
+        d1: {
+          dispatchId: 'd1',
+          sessionId: 's1',
+          phase: 'started' as const,
+          at: 1,
+        } as never,
+      },
+    };
+    const next = applyAgentEvent(dirty, 's1', {
+      type: 'parent-ended',
+      identity: identity('g1'),
+      seq: 2,
+      reason: 'idle-evict',
+    });
+    expect(next.toolOutputs).toEqual({});
+    expect(next.toolTodos).toEqual({});
+    expect(next.toolStartedAt).toEqual({});
+    expect(next.toolDeadlineAt).toEqual({});
+    expect(next.toolEnded).toEqual({});
+    expect(next.dispatchMainEvents).toEqual({});
+  });
+});

@@ -356,3 +356,59 @@ describe('chatSurfaceBusy', () => {
     ).toBe('loading');
   });
 });
+
+describe('tool-output 与运行态辅助表冷回收', () => {
+  it('isBulkyAgentEvent 包含 tool-output', async () => {
+    const { isBulkyAgentEvent } = await import('./messageCache');
+    expect(isBulkyAgentEvent('tool-output')).toBe(true);
+    expect(isBulkyAgentEvent('message-upsert')).toBe(true);
+    expect(isBulkyAgentEvent('session-custom-entry')).toBe(true);
+    expect(isBulkyAgentEvent('status')).toBe(false);
+  });
+
+  it('evictColdMessages 同时清空 toolOutputs/toolTodos/toolStartedAt/toolDeadlineAt/toolEnded/dispatchMainEvents', async () => {
+    const { evictColdMessages, MESSAGE_CACHE_TTL_MS } = await import('./messageCache');
+    const conversations: Record<
+      string,
+      {
+        messages: { timestamp?: number }[];
+        customEntries: unknown[];
+        toolOutputs: Record<string, string>;
+        toolTodos?: Record<string, { content: string; status: string }[]>;
+        toolStartedAt?: Record<string, number>;
+        toolDeadlineAt?: Record<string, number>;
+        toolEnded?: Record<string, string>;
+        dispatchMainEvents?: Record<string, { dispatchId: string }>;
+      }
+    > = {
+      active: {
+        messages: [{ timestamp: 10 }],
+        customEntries: [],
+        toolOutputs: { t1: 'keep' },
+      },
+      cold: {
+        messages: [],
+        customEntries: [],
+        toolOutputs: { t2: 'large stdout' },
+        toolTodos: { t2: [{ content: 'x', status: 'pending' }] },
+        toolStartedAt: { t2: 100 },
+        toolDeadlineAt: { t2: 200 },
+        toolEnded: { t2: 'ok' },
+        dispatchMainEvents: { d1: { dispatchId: 'd1' } },
+      },
+    };
+    const next = evictColdMessages(
+      conversations,
+      'active',
+      { cold: 1000 },
+      1000 + MESSAGE_CACHE_TTL_MS + 1
+    );
+    expect(next.active.toolOutputs).toEqual({ t1: 'keep' });
+    expect(next.cold.toolOutputs).toEqual({});
+    expect(next.cold.toolTodos).toEqual({});
+    expect(next.cold.toolStartedAt).toEqual({});
+    expect(next.cold.toolDeadlineAt).toEqual({});
+    expect(next.cold.toolEnded).toEqual({});
+    expect(next.cold.dispatchMainEvents).toEqual({});
+  });
+});

@@ -109,6 +109,48 @@ interface SidePanelState {
   setBrowserHole: (key: string, rect: ScreenRect | null) => void;
 }
 
+export const MAX_CACHED_SNAPSHOT_CONVERSATIONS = 4;
+
+const snapshotLruOrder = new Set<string>();
+
+function touchSnapshotLru(
+  existing: Record<string, SessionChangeSnapshots>,
+  conversationId: string
+): void {
+  for (const key of Object.keys(existing)) {
+    if (!snapshotLruOrder.has(key)) snapshotLruOrder.add(key);
+  }
+  for (const key of snapshotLruOrder) {
+    if (!(key in existing)) snapshotLruOrder.delete(key);
+  }
+  snapshotLruOrder.delete(conversationId);
+  snapshotLruOrder.add(conversationId);
+}
+
+function putSnapshotsWithLru(
+  existing: Record<string, SessionChangeSnapshots>,
+  conversationId: string,
+  snapshots: SessionChangeSnapshots,
+  activeId: string | undefined
+): Record<string, SessionChangeSnapshots> {
+  const next: Record<string, SessionChangeSnapshots> = {
+    ...existing,
+    [conversationId]: snapshots,
+  };
+  touchSnapshotLru(next, conversationId);
+  let count = Object.keys(next).length;
+  if (count > MAX_CACHED_SNAPSHOT_CONVERSATIONS) {
+    for (const key of [...snapshotLruOrder]) {
+      if (count <= MAX_CACHED_SNAPSHOT_CONVERSATIONS) break;
+      if (key === conversationId || key === activeId) continue;
+      delete next[key];
+      snapshotLruOrder.delete(key);
+      count -= 1;
+    }
+  }
+  return next;
+}
+
 function activeConversationId(): string | undefined {
   return useSessionsStore.getState().activeId ?? undefined;
 }
@@ -341,6 +383,7 @@ export const useSidePanelStore = create<SidePanelState>()(
           get().collapsedChangesByConversation;
         const { [conversationId]: _snap, ...snapshotsByConversation } =
           get().snapshotsByConversation;
+        snapshotLruOrder.delete(conversationId);
         set({
           layouts,
           uiByConversation,
@@ -380,24 +423,32 @@ export const useSidePanelStore = create<SidePanelState>()(
 
       saveSnapshots: (conversationId, snapshots) => {
         set({
-          snapshotsByConversation: {
-            ...get().snapshotsByConversation,
-            [conversationId]: snapshots,
-          },
+          snapshotsByConversation: putSnapshotsWithLru(
+            get().snapshotsByConversation,
+            conversationId,
+            snapshots,
+            activeConversationId()
+          ),
         });
         void window.electronAPI.changes.writeSnapshots({ conversationId, snapshots });
       },
 
       loadSnapshots: (conversationId) => {
-        if (conversationId in get().snapshotsByConversation) return;
+        const existing = get().snapshotsByConversation;
+        if (conversationId in existing) {
+          touchSnapshotLru(existing, conversationId);
+          return;
+        }
         // 读失败也要标记已加载（空），否则 ChangesView 永不聚合；回包前已有 save 则不覆盖
         const apply = (snapshots: SessionChangeSnapshots) => {
           if (conversationId in get().snapshotsByConversation) return;
           set({
-            snapshotsByConversation: {
-              ...get().snapshotsByConversation,
-              [conversationId]: snapshots,
-            },
+            snapshotsByConversation: putSnapshotsWithLru(
+              get().snapshotsByConversation,
+              conversationId,
+              snapshots,
+              activeConversationId()
+            ),
           });
         };
         void window.electronAPI.changes

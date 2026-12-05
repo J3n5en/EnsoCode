@@ -3732,7 +3732,18 @@ function TodoRow({ todos }: { todos: TodoItem[] }) {
 }
 
 /** 切会话会卸载时间线，挂载时刻不能当起点。有 since 用打点；否则按会话+行 key 记住第一次出现的时刻。 */
+const MAX_ELAPSED_START_ENTRIES = 500;
 const elapsedStartByKey = new Map<string, number>();
+
+function recordElapsedStart(key: string, startedAt: number): void {
+  if (elapsedStartByKey.has(key)) elapsedStartByKey.delete(key);
+  elapsedStartByKey.set(key, startedAt);
+  while (elapsedStartByKey.size > MAX_ELAPSED_START_ENTRIES) {
+    const oldest = elapsedStartByKey.keys().next().value;
+    if (oldest === undefined) break;
+    elapsedStartByKey.delete(oldest);
+  }
+}
 
 /** 运行中的前台命令移交为后台任务，或结束阻塞等待（被等的继续跑）；worker 拒绝时稍后恢复可点 */
 function MoveToBackgroundButton({ callId, waiting }: { callId: string; waiting: boolean }) {
@@ -3859,7 +3870,7 @@ function RunningElapsed({ itemKey, since }: { itemKey: string; since?: number })
   if (startRef.current === null) {
     const cacheKey = `${sessionId}:${itemKey}`;
     startRef.current = since ?? elapsedStartByKey.get(cacheKey) ?? Date.now();
-    if (since === undefined) elapsedStartByKey.set(cacheKey, startRef.current);
+    if (since === undefined) recordElapsedStart(cacheKey, startRef.current);
   }
   const origin = since ?? startRef.current;
   const [, tick] = useState(0);

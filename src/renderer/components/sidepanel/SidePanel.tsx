@@ -65,6 +65,7 @@ import {
   bindSidePanelDock,
   closeSidePanelBrowser,
   disposeConversationResources,
+  hasActiveTerminalOrBrowser,
   selectBrowserAvailable,
   selectIsSecretaryProject,
   selectWorkflowAvailable,
@@ -105,6 +106,7 @@ import { restoreHostBrowserTabs } from './browserTabs';
 import { ChangesView } from './ChangesView';
 import { FilesView } from './FilesView';
 import { GlobalPluginLayer, GlobalPluginSlot } from './GlobalPluginLayer';
+import { nextMountedDockIds } from './mountedDockLru';
 import { headerActionsPinned, headerNewTabPromptAt, newTabAutoPopOpen } from './newTabPromptGate';
 import { overflowTabList, removeOverflowRows, snapshotOverflowRows } from './overflowTabClose';
 import { PanelErrorBoundary } from './PanelErrorBoundary';
@@ -1097,11 +1099,14 @@ function ConversationDock({
   const scopeOverrides = useSidePanelStore((state) => state.globalScopeOverrides);
   const viewsReady = usePluginViewsReady();
   const globalFullSynced = useRef(false);
-  // 卸载（Bot 模式、删会话）前先解绑：dockview 自己清面板时不能当成用户关了全局标签。
+  const unmountingRef = useRef(false);
+  // 卸载（Bot 模式、删会话、LRU 回收）前先解绑：dockview 自己清面板时不能当成用户关了全局标签或回收资源。
   // StrictMode 会卸了再装一次，装回时重新绑上
   useLayoutEffect(() => {
+    unmountingRef.current = false;
     if (dockApiRef.current) bindSidePanelDock(conversationId, dockApiRef.current);
     return () => {
+      unmountingRef.current = true;
       if (dockApiRef.current) unbindSidePanelDock(conversationId, dockApiRef.current);
     };
   }, [conversationId]);
@@ -1264,13 +1269,15 @@ function ConversationDock({
     watchSidePanelAutoCollapse(conversationId, event.api);
     watchGlobalTabs(conversationId, event.api);
     event.api.onDidLayoutChange(() => {
+      if (unmountingRef.current) return;
       const json = event.api.toJSON();
       if (ignoreEmptySave && Object.keys(json.panels ?? {}).length === 0) return;
       ignoreEmptySave = false;
       useSidePanelStore.getState().saveLayout(conversationId, json);
     });
-    // 只有用户关 tab 才回收;dock 本身不随切会话卸载
+    // 只有用户关 tab 才回收;dock 本身因 LRU 卸载时不回收底层资源
     event.api.onDidRemovePanel((panel) => {
+      if (unmountingRef.current) return;
       if (
         panel.id === 'changes' ||
         panel.id === 'files' ||
@@ -1378,13 +1385,26 @@ export function SidePanel({
   useEffect(
     () =>
       useSessionsStore.subscribe((state, prev) => {
+        let deleted = false;
         for (const id of Object.keys(prev.conversations)) {
-          if (!state.conversations[id]) disposeConversationResources(id);
+          if (!state.conversations[id]) {
+            deleted = true;
+            disposeConversationResources(id);
+          }
+        }
+        if (deleted) {
+          setMountedIds((ids) => {
+            const next = ids.filter((id) => Boolean(state.conversations[id]));
+            return next.length === ids.length ? ids : next;
+          });
         }
       }),
     []
   );
   const conversationId = useSessionsStore((s) => s.activeId);
+  const hasActiveConversation = useSessionsStore((s) =>
+    Boolean(conversationId && s.conversations[conversationId])
+  );
   const [mountedIds, setMountedIds] = useState<string[]>([]);
   const visibleKey = useSessionsStore((s) =>
     mountedIds.filter((id) => Boolean(s.conversations[id])).join('\n')
@@ -1453,8 +1473,15 @@ export function SidePanel({
     if (!isMobile) return;
     settleProgress(sheetProgress, open ? 1 : 0, skipWidthAnim ? instantTransition : easeOutLayout);
   }, [isMobile, open, sheetProgress, skipWidthAnim]);
-  if (activeId && !mountedIds.includes(activeId)) {
-    setMountedIds((ids) => (ids.includes(activeId) ? ids : [...ids, activeId]));
+  if (activeId && hasActiveConversation && mountedIds[mountedIds.length - 1] !== activeId) {
+    setMountedIds((ids) =>
+      nextMountedDockIds({
+        mountedIds: ids,
+        activeId,
+        existingIds: useSessionsStore.getState().conversations,
+        isPinned: hasActiveTerminalOrBrowser,
+      })
+    );
   }
   const visibleIds = visibleKey === '' ? [] : visibleKey.split('\n');
 
