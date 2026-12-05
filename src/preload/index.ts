@@ -1865,6 +1865,7 @@ const electronAPI = {
       port?: number;
       auth: SshConnection['auth'];
       password?: string;
+      keyPath?: string;
     }): Promise<{ ok: true; value: SshConnection } | { ok: false; error: string }> =>
       ipcRenderer.invoke(IPC_CHANNELS.SSH_CONNECTIONS_UPSERT, request),
     delete: (id: string): Promise<{ ok: true; value: null } | { ok: false; error: string }> =>
