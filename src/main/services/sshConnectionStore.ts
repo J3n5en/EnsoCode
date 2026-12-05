@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import os from 'node:os';
 import path from 'node:path';
 import { app } from '@platform';
+import { expandSshKeyPath, normalizeSshKeyPath, type SshExecArgsOptions } from '@shared/ssh';
 import type { SshAuth, SshConnection } from '@shared/types';
 import { type SecureCodec, SecureJsonFile } from './secureFile';
 
@@ -12,6 +14,8 @@ export interface SshConnectionSecret {
   port?: number;
   auth: SshAuth;
   password?: string;
+  /** 仅 key 认证:用户填写的私钥路径,未展开 ~ */
+  keyPath?: string;
 }
 
 export interface SshConnectionUpsert {
@@ -22,6 +26,7 @@ export interface SshConnectionUpsert {
   port?: number;
   auth: SshAuth;
   password?: string;
+  keyPath?: string;
 }
 
 export type StoreResult<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -73,6 +78,8 @@ export class SshConnectionStore {
     if (input.auth !== 'key' && input.auth !== 'password') {
       return { ok: false, error: '无效的认证方式。' };
     }
+    const normalizedKeyPath = normalizeSshKeyPath(input.keyPath);
+    if (!normalizedKeyPath.ok) return { ok: false, error: normalizedKeyPath.error };
     const rows = this.load();
     const existing = input.id ? rows.find((row) => row.id === input.id) : undefined;
     if (input.id && !existing) return { ok: false, error: '连接不存在。' };
@@ -86,6 +93,8 @@ export class SshConnectionStore {
     } else {
       password = undefined;
     }
+    // 设置表单是唯一写入方且总是提交它显示的值:缺省/空白即清除,密码认证一律丢弃
+    const keyPath = input.auth === 'key' ? normalizedKeyPath.keyPath : undefined;
     const record: SshConnectionSecret = {
       id: existing?.id ?? this.randomUuid(),
       name,
@@ -94,6 +103,7 @@ export class SshConnectionStore {
       ...(input.user?.trim() ? { user: input.user.trim() } : {}),
       ...(input.port && input.port !== 22 ? { port: input.port } : {}),
       ...(password ? { password } : {}),
+      ...(keyPath ? { keyPath } : {}),
     };
     const next = existing
       ? rows.map((row) => (row.id === record.id ? record : row))
@@ -127,6 +137,20 @@ function toPublic(row: SshConnectionSecret): SshConnection {
     hasPassword: Boolean(row.password),
     ...(row.user ? { user: row.user } : {}),
     ...(row.port ? { port: row.port } : {}),
+    ...(row.keyPath ? { keyPath: row.keyPath } : {}),
+  };
+}
+
+export function sshExecOptionsFromSecret(
+  secret: SshConnectionSecret,
+  home = os.homedir()
+): { auth: SshAuth } & Pick<SshExecArgsOptions, 'port' | 'keyPath'> {
+  return {
+    auth: secret.auth,
+    ...(secret.port ? { port: secret.port } : {}),
+    ...(secret.auth === 'key' && secret.keyPath
+      ? { keyPath: expandSshKeyPath(secret.keyPath, home) }
+      : {}),
   };
 }
 
