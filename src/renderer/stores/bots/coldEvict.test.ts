@@ -114,7 +114,7 @@ describe('evictColdBotState', () => {
     };
     const sessions: BotSessions = {
       ...Object.fromEntries(chats.map((c) => [`conv-${c.id}`, { ...emptyProjection }])),
-      'conv-g1': fat as BotSessions[string],
+      'conv-g1': fat as unknown as BotSessions[string],
     };
     const before = directMarker(sessions['conv-g1']);
     const evicted = evictColdBotState({

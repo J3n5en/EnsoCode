@@ -7,7 +7,7 @@ export interface NodeLayerHost<V> {
   destroy(view: V): void;
 }
 
-export interface NodeLayersOptions {
+export interface NodeLayersOptions<V = unknown> {
   /** 后台保活的远程节点视图上限，超出按 LRU 销毁 */
   maxInactive?: number;
   /** 后台节点视图空闲超过该时长后销毁 */
@@ -41,7 +41,7 @@ export class NodeLayers<V> {
   constructor(
     private readonly host: NodeLayerHost<V>,
     private readonly onChange: (active: ActiveNode) => void,
-    options?: NodeLayersOptions
+    options?: NodeLayersOptions<V>
   ) {
     this.maxInactive = Math.max(0, options?.maxInactive ?? DEFAULT_MAX_INACTIVE);
     this.idleMs = Math.max(0, options?.idleMs ?? DEFAULT_IDLE_MS);

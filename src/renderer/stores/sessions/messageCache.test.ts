@@ -440,18 +440,19 @@ describe('tool-output 与运行态辅助表冷回收', () => {
       { runningCold: 1_000 },
       1_000 + MESSAGE_CACHE_TTL_MS + 1
     );
-    expect(next.runningCold.messages).toEqual([]);
-    expect(next.runningCold.toolOutputs).toEqual({ t2: 'large stdout' });
-    expect(next.runningCold.toolTodos).toEqual({ t2: [{ content: 'x', status: 'pending' }] });
-    expect(next.runningCold.toolStartedAt).toEqual({ t2: 100 });
-    expect(next.runningCold.toolDeadlineAt).toEqual({ t2: 601_000 });
-    expect(next.runningCold.toolEnded).toEqual({ t2: 'ok' });
-    expect(next.runningCold.dispatchMainEvents).toEqual({});
-    const heartbeat = stallHeartbeatAt(next.runningCold, {});
+    const cold = next.runningCold as typeof runningCold;
+    expect(cold.messages).toEqual([]);
+    expect(cold.toolOutputs).toEqual({ t2: 'large stdout' });
+    expect(cold.toolTodos).toEqual({ t2: [{ content: 'x', status: 'pending' }] });
+    expect(cold.toolStartedAt).toEqual({ t2: 100 });
+    expect(cold.toolDeadlineAt).toEqual({ t2: 601_000 });
+    expect(cold.toolEnded).toEqual({ t2: 'ok' });
+    expect(cold.dispatchMainEvents).toEqual({});
+    const heartbeat = stallHeartbeatAt(cold, {});
     expect(heartbeat).toBe(601_000);
     expect(
       shouldAbortStalledGeneration({
-        status: next.runningCold.status,
+        status: cold.status,
         lastOutputAt: heartbeat,
         now: 200_000,
         timeoutMs: 120_000,
