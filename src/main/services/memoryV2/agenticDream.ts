@@ -1,13 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { formatMemoryLintForDream, lintMemoryWorkspace } from '@shared/memory/lint';
 import {
   extractMarkdownHeadings,
+  isMemoryV2Status,
+  isMemoryVerificationFresh,
   type MemoryV2DiffOp,
   type MemoryV2Doc,
   type MemoryV2DreamProgress,
   type MemoryV2DreamResult,
   type MemoryV2Source,
+  type MemoryV2Status,
   normalizeMemoryRelPath,
 } from '@shared/memory/v2';
 import { redactSecrets } from '@shared/redactSecrets';
@@ -30,6 +34,7 @@ import {
   releaseDreamLease,
   runDreamStage1Pending,
   shouldBlockHighAuthorityDelete,
+  shouldBlockHighAuthorityDeprecate,
 } from './dream';
 import { searchSessionTranscripts, sessionFilesInSpaces } from './sessionSearch';
 import type { MemoryV2Store } from './store';
@@ -312,9 +317,9 @@ You MUST verify uncertain claims before writing, repair outdated memories that c
 
 Available tools (return ONLY a single JSON object per turn — either {"action":...} or {"actions":[...]} with at most ${MAX_ACTIONS_PER_STEP} actions):
 Memory & Evidence Tools:
-- {"action":"memory_list"} — list full catalog of existing memories in this space (paths, abstracts, links, reads, retrievals, [STALE_CANDIDATE], [LOW_ADOPTION], [LARGE_AGGREGATE]).
+- {"action":"memory_list"} — list full catalog of existing memories in this space (paths, abstracts, links, reads, retrievals, [DEPRECATED], [VERIFIED], [STALE_VERIFICATION], [STALE_CANDIDATE], [LOW_ADOPTION], [LARGE_AGGREGATE]).
 - {"action":"memory_read","path":"<relPath>","offset":0} — read an existing memory file. Long files return a bounded chunk with [CHUNK start..end/total | hasMore=true, nextOffset=N]; pass offset=N on the next step to page through the rest before splitting or pruning.
-- {"action":"memory_write","path":"<relPath>","title":"...","abstract":"<=120 chars","keywords":["中文","English",...],"body":"markdown with [[other/topic.md]] links","reason":"why","contested":false} — create or update a memory in place. Set "contested":true when preserving a "## Pending Conflict" section. Allowed paths: profile.md, context.md, preferences/<slug>.md, decisions/<slug>.md, experiences/<slug>.md, or clean 1-3 level domain folders like release/<slug>.md, architecture/<slug>.md.
+- {"action":"memory_write","path":"<relPath>","title":"...","abstract":"<=120 chars","keywords":["中文","English",...],"body":"markdown with [[other/topic.md]] links","reason":"why","contested":false,"status":"active","supersededBy":"<optional replacement relPath>","verified":false} — create or update a memory in place. Set "contested":true when preserving a "## Pending Conflict" section; set "status":"deprecated" + "supersededBy" when preserving a superseded historical decision instead of deleting; set "verified":true after confirming facts against current code or evidence. Allowed paths: profile.md, context.md, preferences/<slug>.md, decisions/<slug>.md, experiences/<slug>.md, or clean 1-3 level domain folders like release/<slug>.md, architecture/<slug>.md.
 - {"action":"memory_delete","path":"<relPath>","reason":"why"} — delete obsolete, contradicted, or duplicate memory. NEVER delete source="user_stated" unless the user explicitly asked to forget it.
 - {"action":"session_search","query":"<keywords>","after":"<optional ISO date>","before":"<optional ISO date>"} — search raw L2 session transcripts to double-check exact commands, flags, or user wording.${codeToolDocs}
 - {"action":"finish","summary":"1 concise sentence in the user's primary language describing what was verified and changed"} — end the session.
@@ -326,7 +331,7 @@ Strict rules:
    - Only overwrite in place when a newer session contains an explicit user reversal ("改为/换成/改用/不再使用/废弃/推翻/actually switch to/stop using"), and concisely note the superseded choice.
    - If a newer session contradicts a high-authority memory WITHOUT clear explicit user reversal (e.g. an experimental session or conflicting observation), DO NOT silently erase the prior constraint. Preserve it, append/maintain a concise "## Pending Conflict" section documenting both sides with date/session context, and set "contested": true.
 4. PRUNE [STALE_CANDIDATE] & TIGHTEN [LOW_ADOPTION]: Files marked [LOW_ADOPTION: N retrievals, 0 reads] are retrieved repeatedly by search but never opened by the agent (likely overly broad keywords or vague prose). Inspect and tighten their title/keywords/body into concrete facts, merge into a sharper topic, or delete obsolete non-user_stated noise.
-5. VERIFY BEFORE TRUSTING:${hasCodeTools ? ' When an existing memory or new signal mentions specific file paths, scripts, or architecture, use code_find/code_grep/code_read to confirm it matches reality. Fix stale paths in place or delete defunct notes.' : ' Read relevant existing memories before modifying them so you never lose valid prior constraints.'}
+5. VERIFY BEFORE TRUSTING & RESOLVE WORKSPACE LINT:${hasCodeTools ? ' When an existing memory or new signal mentions specific file paths, scripts, or architecture, use code_find/code_grep/code_read to confirm it matches reality. Stamp "verified": true on notes you directly verified against the codebase. Fix stale paths in place, deprecate superseded decisions with "status":"deprecated" + "supersededBy", or delete defunct notes.' : ' Read relevant existing memories before modifying them so you never lose valid prior constraints.'} When a WORKSPACE LINT section lists broken links, stale syntheses, stale verifications, deprecated notes missing supersededBy, or unlinked mentions, address high-signal items concisely.
 6. WIKI CROSS-LINKS: Actively link 1-3 closely related catalog notes with \`[[target/file.md]]\` using exact relative paths.
 7. Preserve exact commands, flags, and file paths verbatim. Include 4-6 clean bilingual (Chinese + English) keywords without 1-2 char truncated fragments.
 8. Be token-efficient: batch read/verify calls together using {"actions":[...]}, and call {"action":"finish","summary":"..."} as soon as consolidation is complete. If nothing needs changing, finish immediately.
@@ -398,8 +403,18 @@ export interface AgenticDreamOptions {
 export function formatAgenticMemoryReadChunk(
   doc: Pick<
     MemoryV2Doc,
-    'relPath' | 'title' | 'abstract' | 'keywords' | 'source' | 'usageCount' | 'appearances' | 'body'
-  >,
+    | 'relPath'
+    | 'title'
+    | 'abstract'
+    | 'keywords'
+    | 'source'
+    | 'status'
+    | 'supersededBy'
+    | 'verifiedAt'
+    | 'usageCount'
+    | 'appearances'
+    | 'body'
+  > & { updatedAt?: string },
   rawOffset?: unknown,
   chunkChars = AGENTIC_MEMORY_READ_CHUNK_CHARS
 ): string {
@@ -420,7 +435,19 @@ export function formatAgenticMemoryReadChunk(
     }
   }
 
-  const header = `FILE: ${doc.relPath}\ntitle: ${clipChars(doc.title, 160)}\nabstract: ${clipChars(doc.abstract, 160)}\nkeywords: ${clipChars(doc.keywords.join(', '), 240)}\nsource: ${doc.source} | reads: ${doc.usageCount} | retrievals: ${doc.appearances ?? 0}${largeHeader}`;
+  const lifecycleMeta = [
+    doc.status === 'deprecated'
+      ? `status: deprecated${doc.supersededBy ? ` -> ${doc.supersededBy}` : ''}`
+      : null,
+    doc.verifiedAt
+      ? `verified: ${doc.verifiedAt.slice(0, 10)} (${doc.updatedAt && isMemoryVerificationFresh({ verifiedAt: doc.verifiedAt, updatedAt: doc.updatedAt }) ? 'fresh' : 'stale'})`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(' | ');
+  const lifecycleLine = lifecycleMeta ? `\n${lifecycleMeta}` : '';
+
+  const header = `FILE: ${doc.relPath}\ntitle: ${clipChars(doc.title, 160)}\nabstract: ${clipChars(doc.abstract, 160)}\nkeywords: ${clipChars(doc.keywords.join(', '), 240)}\nsource: ${doc.source} | reads: ${doc.usageCount} | retrievals: ${doc.appearances ?? 0}${lifecycleLine}${largeHeader}`;
   const budget = Math.max(
     200,
     Math.min(chunkChars, MAX_TOOL_OUTPUT_CHARS - header.length - 4 - CHUNK_FOOTER_RESERVE)
@@ -551,6 +578,8 @@ export async function runAgenticDream(
             .join('\n\n')
         : '(No new session signals — perform a codebase-verified audit of existing memories: repair outdated paths/decisions, add missing [[Wiki]] cross-links, and prune obsolete [STALE_CANDIDATE] noise.)';
 
+    const lintSection = formatMemoryLintForDream(lintMemoryWorkspace(existingDocs));
+
     const initialContext = [
       `SPACE: ${spaceId}`,
       hasCodeTools
@@ -560,6 +589,9 @@ export async function runAgenticDream(
       '',
       '## CURRENT MEMORY CATALOG',
       formatCatalog(store, spaceId, nowMs),
+      ...(lintSection
+        ? ['', '## WORKSPACE LINT (deterministic static health check)', lintSection]
+        : []),
       '',
       '## NEW SESSION SIGNALS',
       signalsSection,
@@ -634,6 +666,33 @@ export async function runAgenticDream(
           let finalReason = rawReason;
           let conflictGuarded = false;
 
+          const rawStatus =
+            typeof act.status === 'string' ? act.status.trim().toLowerCase() : undefined;
+          const requestedStatus: MemoryV2Status | undefined = isMemoryV2Status(rawStatus)
+            ? rawStatus
+            : undefined;
+          const rawSuperseded =
+            typeof act.supersededBy === 'string'
+              ? act.supersededBy
+              : typeof act.superseded_by === 'string'
+                ? act.superseded_by
+                : '';
+          const supersededBy = rawSuperseded
+            ? (normalizeMemoryRelPath(rawSuperseded) ?? undefined)
+            : undefined;
+          const requestedVerify = act.verified === true;
+
+          if (
+            existingDoc &&
+            requestedStatus === 'deprecated' &&
+            shouldBlockHighAuthorityDeprecate(existingDoc, rawReason, signalsSection)
+          ) {
+            return {
+              done: false,
+              output: `Blocked: cannot deprecate high-authority memory "${norm}" without an explicit user reversal or forget request.`,
+            };
+          }
+
           if (existingDoc) {
             const guard = detectHighAuthorityConflictGuard({
               existing: existingDoc,
@@ -667,6 +726,9 @@ export async function runAgenticDream(
             keywords: finalKeywords,
             body: finalBody,
             source: finalSource,
+            ...(requestedStatus ? { status: requestedStatus } : {}),
+            ...(supersededBy ? { supersededBy } : {}),
+            ...(!conflictGuarded && requestedVerify ? { verify: true } : {}),
             derivedFrom: sessionIds,
             allowResurrect: false,
             expectedSpaceGeneration: spaceGeneration,

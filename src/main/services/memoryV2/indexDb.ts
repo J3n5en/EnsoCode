@@ -18,7 +18,7 @@ function loadBetterSqlite3(): typeof Database {
  *   消除冗余写入与潜在重复 posting 风险，同时加速写盘与全量重建。
  * - 零 sqlite-vec、零向量 BLOB、零 KG 实体与关系表。
  */
-export const MEMORY_V2_INDEX_SCHEMA_VERSION = 7;
+export const MEMORY_V2_INDEX_SCHEMA_VERSION = 8;
 
 export function openMemoryV2IndexDb(dbPath: string): Database.Database {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -46,6 +46,9 @@ export function openMemoryV2IndexDb(dbPath: string): Database.Database {
           links_json    TEXT NOT NULL DEFAULT '[]',
           body          TEXT NOT NULL,
           source        TEXT NOT NULL DEFAULT 'observed',
+          status        TEXT NOT NULL DEFAULT 'active',
+          superseded_by TEXT,
+          verified_at   TEXT,
           derived_json  TEXT NOT NULL DEFAULT '[]',
           content_hash  TEXT NOT NULL,
           created_at    TEXT NOT NULL,
@@ -156,6 +159,16 @@ export function openMemoryV2IndexDb(dbPath: string): Database.Database {
       }
       if (!docCols.has('appearances')) {
         db.exec('ALTER TABLE docs ADD COLUMN appearances INTEGER NOT NULL DEFAULT 0');
+      }
+      // v7 -> v8：补齐生命周期状态 status、替代路径 superseded_by 与核验时间 verified_at
+      if (!docCols.has('status')) {
+        db.exec("ALTER TABLE docs ADD COLUMN status TEXT NOT NULL DEFAULT 'active'");
+      }
+      if (!docCols.has('superseded_by')) {
+        db.exec('ALTER TABLE docs ADD COLUMN superseded_by TEXT');
+      }
+      if (!docCols.has('verified_at')) {
+        db.exec('ALTER TABLE docs ADD COLUMN verified_at TEXT');
       }
       // v5 -> v6：移除已无读者的只写 FTS5 表 docs_fts（检索由内存 BM25F 倒排索引承担）
       if (currentVersion > 0 && currentVersion < 6) {

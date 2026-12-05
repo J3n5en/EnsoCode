@@ -6,7 +6,7 @@ import {
   MEMORY_SEARCH_MAX_LIMIT,
   MEMORY_SEARCH_SPACES,
 } from '@shared/memory/toolParams';
-import { MEMORY_V2_CATEGORIES } from '@shared/memory/v2';
+import { MEMORY_V2_CATEGORIES, MEMORY_V2_STATUSES } from '@shared/memory/v2';
 import type { MemoryOp, SessionIdentity } from '@shared/types/agent';
 
 export interface MemoryInvokeRequest<Op extends string = MemoryOp> {
@@ -244,6 +244,13 @@ const normalizeWriteParams = (raw: unknown, secretary: boolean): Record<string, 
   const keywords = asStringArray(o.keywords);
   const aliases = asStringArray(o.aliases);
   const source = inEnum(trimStr(o.source)?.toLowerCase(), MEMORY_WRITE_SOURCES);
+  const status = inEnum(trimStr(o.status)?.toLowerCase(), MEMORY_V2_STATUSES);
+  const supersededBy = trimStr(o.supersededBy) ?? trimStr(o.superseded_by);
+  const verified =
+    o.verified === true ||
+    (typeof o.verified === 'string' && o.verified.trim().toLowerCase() === 'true')
+      ? true
+      : undefined;
   return {
     action,
     ...(path ? { path } : {}),
@@ -255,6 +262,9 @@ const normalizeWriteParams = (raw: unknown, secretary: boolean): Record<string, 
     ...(keywords ? { keywords } : {}),
     ...(aliases ? { aliases } : {}),
     ...(source ? { source } : {}),
+    ...(status ? { status } : {}),
+    ...(supersededBy ? { supersededBy } : {}),
+    ...(verified ? { verified } : {}),
   };
 };
 
@@ -463,6 +473,22 @@ export function createMemoryTools(
             enum: [...MEMORY_WRITE_SOURCES],
             description:
               "Optional authority source: pass 'user_stated' ONLY when the user explicitly stated a preference/rule or asked to remember this; omit or pass 'observed' for agent-inferred findings (omitting preserves existing source on update and defaults to 'observed' on create)",
+          },
+          status: {
+            type: 'string',
+            enum: [...MEMORY_V2_STATUSES],
+            description:
+              "Optional lifecycle status: 'active' (default) or 'deprecated' when marking a superseded decision/note as historical instead of deleting it",
+          },
+          supersededBy: {
+            type: 'string',
+            description:
+              "Optional relative path of the newer memory that supersedes this note (recommended when status='deprecated')",
+          },
+          verified: {
+            type: 'boolean',
+            description:
+              'Set true when you have directly verified this note against current code, docs, or explicit user confirmation',
           },
           spaceId: {
             type: 'string',

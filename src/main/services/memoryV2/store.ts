@@ -11,6 +11,7 @@ import {
   extractWikiLinks,
   type IndexDocEntry,
   inferCategoryFromRelPath,
+  isMemoryVerificationFresh,
   MEMORY_V2_INDEX_FILE,
   MEMORY_V2_MAX_KEYWORDS,
   MEMORY_V2_MAX_SNAPSHOT_LINES,
@@ -22,6 +23,7 @@ import {
   type MemoryV2SearchHit,
   type MemoryV2Source,
   type MemoryV2SpaceSummary,
+  type MemoryV2Status,
   normalizeMemoryRelPath,
   parseMemoryMarkdown,
   renderIndexMarkdown,
@@ -50,6 +52,14 @@ export interface WriteMemoryV2Input {
   aliases?: string[];
   body: string;
   source?: MemoryV2Source;
+  /** 生命周期状态（'active' | 'deprecated'）；缺省沿用旧值或 active */
+  status?: MemoryV2Status;
+  /** 废弃时指向替代它的同空间相对路径；传 null 显式清除 */
+  supersededBy?: string | null;
+  /** 核验 ISO 时间戳；传 null 显式清除 */
+  verifiedAt?: string | null;
+  /** 便捷标记：true 时以本次写入时间作为 verifiedAt，表示已通过人工或代码核验 */
+  verify?: boolean;
   derivedFrom?: string[];
   /** true 表示用户显式主动写入，可覆盖同名墓碑；后台异步整理必须传 false（默认） */
   allowResurrect?: boolean;
@@ -94,6 +104,8 @@ export interface SearchMemoryV2Input {
   updatedBefore?: string;
   /** 是否在存在直接命中时做 1-hop Wiki 互链扩展（默认 true） */
   includeLinked?: boolean;
+  /** 是否在结果中包含已废弃（deprecated）笔记（默认 false，隐藏过时结论；UI 搜索可传 true） */
+  includeDeprecated?: boolean;
   /** 是否记录本次检索曝光计数 appearances 与 last_used_at（默认 true；只读 UI/内部去重可传 false） */
   recordAppearances?: boolean;
   /** 供单测注入的当前时间戳（毫秒），默认 Date.now() */
@@ -120,6 +132,9 @@ interface DocRow {
   links_json?: string;
   body: string;
   source: string;
+  status?: string;
+  superseded_by?: string | null;
+  verified_at?: string | null;
   derived_json: string;
   content_hash: string;
   created_at: string;
@@ -143,6 +158,10 @@ interface IndexedDoc {
   links: string[];
   body: string;
   source: MemoryV2Source;
+  status: MemoryV2Status;
+  supersededBy: string | null;
+  verifiedAt: string | null;
+  verificationFresh: boolean;
   createdAt: string;
   updatedAt: string;
   updatedMs: number;
@@ -473,6 +492,9 @@ function rowToDoc(
     ...(links.length > 0 ? { links } : {}),
     body: r.body,
     source: (r.source as MemoryV2Source) || 'observed',
+    ...(r.status === 'deprecated' ? { status: 'deprecated' as const } : {}),
+    ...(r.superseded_by ? { supersededBy: r.superseded_by } : {}),
+    ...(r.verified_at ? { verifiedAt: r.verified_at } : {}),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     ...(derivedFrom.length > 0 ? { derivedFrom } : {}),
@@ -710,9 +732,9 @@ export class MemoryV2Store {
       upsertDocReturningRowid: this.db.prepare(
         `INSERT INTO docs (
            id, space_id, rel_path, category, title, abstract, keywords_json, aliases_json, links_json,
-           body, source, derived_json, content_hash, created_at, updated_at,
+           body, source, status, superseded_by, verified_at, derived_json, content_hash, created_at, updated_at,
            usage_count, appearances, last_used_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            category = excluded.category,
            title = excluded.title,
@@ -722,6 +744,9 @@ export class MemoryV2Store {
            links_json = excluded.links_json,
            body = excluded.body,
            source = excluded.source,
+           status = excluded.status,
+           superseded_by = excluded.superseded_by,
+           verified_at = excluded.verified_at,
            derived_json = excluded.derived_json,
            content_hash = excluded.content_hash,
            updated_at = excluded.updated_at,
@@ -732,19 +757,19 @@ export class MemoryV2Store {
       insertDocWithRowid: this.db.prepare(
         `INSERT INTO docs (
            rowid, id, space_id, rel_path, category, title, abstract, keywords_json, aliases_json, links_json,
-           body, source, derived_json, content_hash, created_at, updated_at,
+           body, source, status, superseded_by, verified_at, derived_json, content_hash, created_at, updated_at,
            usage_count, appearances, last_used_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ),
       selectSpaceIndexRows: this.db.prepare(
-        `SELECT rel_path, category, title, abstract, updated_at, usage_count, appearances
+        `SELECT rel_path, category, title, abstract, updated_at, usage_count, appearances, status
          FROM docs WHERE space_id = ?`
       ),
       selectDocStats: this.db.prepare(
         'SELECT rowid, content_hash, usage_count, appearances, last_used_at FROM docs WHERE id = ?'
       ),
       selectDocSyncRow: this.db.prepare(
-        `SELECT rowid, title, abstract, keywords_json, aliases_json, links_json, source, derived_json,
+        `SELECT rowid, title, abstract, keywords_json, aliases_json, links_json, source, status, superseded_by, verified_at, derived_json,
                 content_hash, usage_count, appearances, last_used_at
          FROM docs WHERE id = ?`
       ),
@@ -803,6 +828,9 @@ export class MemoryV2Store {
         linksArr.length > 0 ? JSON.stringify(linksArr) : '[]',
         doc.body,
         doc.source,
+        doc.status === 'deprecated' ? 'deprecated' : 'active',
+        doc.supersededBy ?? null,
+        doc.verifiedAt ?? null,
         doc.derivedFrom && doc.derivedFrom.length > 0 ? JSON.stringify(doc.derivedFrom) : '[]',
         contentHash,
         doc.createdAt,
@@ -1118,6 +1146,10 @@ export class MemoryV2Store {
       links: doc.links ?? [],
       body: doc.body,
       source: doc.source,
+      status: doc.status === 'deprecated' ? 'deprecated' : 'active',
+      supersededBy: doc.supersededBy ?? null,
+      verifiedAt: doc.verifiedAt ?? null,
+      verificationFresh: isMemoryVerificationFresh(doc),
       createdAt: doc.createdAt,
       updatedAt: doc.updatedAt,
       updatedMs: Number.isFinite(updatedMs) ? updatedMs : 0,
@@ -1283,6 +1315,7 @@ export class MemoryV2Store {
         updated_at: string;
         usage_count: number;
         appearances: number;
+        status?: string;
       }[];
       for (let i = 0; i < rows.length; i++) {
         const r = rows[i];
@@ -1296,6 +1329,7 @@ export class MemoryV2Store {
           updatedAt: r.updated_at,
           usageCount: r.usage_count,
           appearances: (r.appearances ?? 0) + (pending?.delta ?? 0),
+          ...(r.status === 'deprecated' ? { status: 'deprecated' as const } : {}),
         });
       }
       this.spaceCatalog.set(spaceId, cat);
@@ -1509,12 +1543,40 @@ export class MemoryV2Store {
       ...new Set([...(prevParsed?.frontmatter.derivedFrom ?? []), ...(input.derivedFrom ?? [])]),
     ];
 
+    const finalStatus: MemoryV2Status | undefined =
+      input.status === 'deprecated'
+        ? 'deprecated'
+        : input.status === 'active'
+          ? undefined
+          : prevParsed?.frontmatter.status;
+    const rawSuperseded =
+      input.supersededBy === null
+        ? undefined
+        : input.supersededBy !== undefined
+          ? (normalizeMemoryRelPath(input.supersededBy) ?? undefined)
+          : finalStatus === 'deprecated'
+            ? prevParsed?.frontmatter.supersededBy
+            : undefined;
+    const finalSupersededBy =
+      rawSuperseded && rawSuperseded !== normRel ? rawSuperseded : undefined;
+    const finalVerifiedAt =
+      input.verify === true
+        ? nowIso
+        : input.verifiedAt === null
+          ? undefined
+          : input.verifiedAt !== undefined
+            ? input.verifiedAt.trim() || undefined
+            : prevParsed?.frontmatter.verifiedAt;
+
     const frontmatter: MemoryV2Frontmatter = {
       title: finalTitle,
       abstract: finalAbstract,
       keywords: finalKeywords,
       ...(aliases.length > 0 ? { aliases } : {}),
       source: finalSource,
+      ...(finalStatus ? { status: finalStatus } : {}),
+      ...(finalSupersededBy ? { supersededBy: finalSupersededBy } : {}),
+      ...(finalVerifiedAt ? { verifiedAt: finalVerifiedAt } : {}),
       createdAt: prevParsed?.frontmatter.createdAt ?? nowIso,
       updatedAt: nowIso,
       ...(mergedDerived.length > 0 ? { derivedFrom: mergedDerived } : {}),
@@ -1575,6 +1637,9 @@ export class MemoryV2Store {
       ...(links.length > 0 ? { links } : {}),
       body: finalBody,
       source: frontmatter.source,
+      ...(frontmatter.status ? { status: frontmatter.status } : {}),
+      ...(frontmatter.supersededBy ? { supersededBy: frontmatter.supersededBy } : {}),
+      ...(frontmatter.verifiedAt ? { verifiedAt: frontmatter.verifiedAt } : {}),
       createdAt: frontmatter.createdAt,
       updatedAt: frontmatter.updatedAt,
       ...(frontmatter.derivedFrom ? { derivedFrom: frontmatter.derivedFrom } : {}),
@@ -1596,6 +1661,7 @@ export class MemoryV2Store {
       updatedAt: doc.updatedAt,
       usageCount: doc.usageCount,
       appearances: doc.appearances ?? 0,
+      ...(doc.status === 'deprecated' ? { status: 'deprecated' as const } : {}),
     });
     this.refreshSpaceIndex(input.spaceId, { invalidateLinks: false });
 
@@ -1626,6 +1692,9 @@ export class MemoryV2Store {
       aliases: parsed.frontmatter.aliases,
       body: parsed.body,
       source: 'user_stated',
+      status: parsed.frontmatter.status ?? 'active',
+      supersededBy: parsed.frontmatter.supersededBy ?? null,
+      verifiedAt: parsed.frontmatter.verifiedAt ?? null,
       derivedFrom: parsed.frontmatter.derivedFrom,
       allowResurrect: true,
     });
@@ -1660,6 +1729,9 @@ export class MemoryV2Store {
           aliases_json: string;
           links_json: string;
           source: string;
+          status?: string;
+          superseded_by?: string | null;
+          verified_at?: string | null;
           derived_json: string;
           content_hash: string;
           usage_count: number;
@@ -1690,6 +1762,9 @@ export class MemoryV2Store {
       ...(links.length > 0 ? { links } : {}),
       body: parsed.body,
       source: parsed.frontmatter.source,
+      ...(parsed.frontmatter.status ? { status: parsed.frontmatter.status } : {}),
+      ...(parsed.frontmatter.supersededBy ? { supersededBy: parsed.frontmatter.supersededBy } : {}),
+      ...(parsed.frontmatter.verifiedAt ? { verifiedAt: parsed.frontmatter.verifiedAt } : {}),
       createdAt: parsed.frontmatter.createdAt,
       updatedAt: parsed.frontmatter.updatedAt,
       ...(derivedFrom ? { derivedFrom } : {}),
@@ -1706,6 +1781,9 @@ export class MemoryV2Store {
       row.title !== doc.title ||
       row.abstract !== doc.abstract ||
       row.source !== doc.source ||
+      (row.status ?? 'active') !== (doc.status ?? 'active') ||
+      (row.superseded_by ?? null) !== (doc.supersededBy ?? null) ||
+      (row.verified_at ?? null) !== (doc.verifiedAt ?? null) ||
       row.keywords_json !== JSON.stringify(doc.keywords) ||
       (row.aliases_json ?? '[]') !== JSON.stringify(doc.aliases ?? []) ||
       (row.links_json ?? '[]') !== JSON.stringify(doc.links ?? []) ||
@@ -1723,6 +1801,7 @@ export class MemoryV2Store {
         updatedAt: doc.updatedAt,
         usageCount: doc.usageCount,
         appearances: doc.appearances ?? 0,
+        ...(doc.status === 'deprecated' ? { status: 'deprecated' as const } : {}),
       });
       this.refreshSpaceIndex(spaceId, { invalidateLinks: true });
       this.setWrittenDocCache(absPath, {
@@ -2261,7 +2340,10 @@ export class MemoryV2Store {
             const doc = pDocs[k];
             const slot = doc.slot;
             const visited = stamp[slot] === epoch;
-            if (!visited && !allowNew) continue;
+            if (!visited) {
+              if (!allowNew) continue;
+              if (input.includeDeprecated !== true && doc.status === 'deprecated') continue;
+            }
 
             const packed = pTfs[k];
             const titleTf = packed >>> 20;
@@ -2301,6 +2383,7 @@ export class MemoryV2Store {
           const visited = stamp[slot] === epoch;
           if (!visited) {
             if (!allowNew) continue;
+            if (input.includeDeprecated !== true && doc.status === 'deprecated') continue;
             if (catFilter && doc.category !== catFilter) continue;
             if (hasDateFilter) {
               if (!doc.updatedMs) continue;
@@ -2386,7 +2469,8 @@ export class MemoryV2Store {
       const lexicalFactor = 0.35 + coverage * 1.05 + headerCoverage * 0.35 + titleCoverage * 0.3;
       const authorityMult = doc.source === 'user_stated' ? USER_STATED_AUTHORITY_BOOST : 1;
       const intentMult = hasIntent && intentCategories.includes(doc.category) ? intentBoost : 1;
-      const baseScore = bm25Score * lexicalFactor * authorityMult * intentMult;
+      const lifecycleMult = doc.status === 'deprecated' ? 0.25 : doc.verificationFresh ? 1.08 : 1;
+      const baseScore = bm25Score * lexicalFactor * authorityMult * intentMult * lifecycleMult;
       const hasUsage = doc.usageCount > 0 || doc.appearances > 0;
 
       // 无损上界：recency <= 1、usageBoost <= 1.16（0 命中时 === 1）、cueMult <= maxCueMult
@@ -2479,6 +2563,9 @@ export class MemoryV2Store {
         body: doc.body,
         keywords: doc.keywords,
         source: doc.source,
+        ...(doc.status === 'deprecated' ? { status: 'deprecated' as const } : {}),
+        ...(doc.supersededBy ? { supersededBy: doc.supersededBy } : {}),
+        ...(doc.verifiedAt ? { verifiedAt: doc.verifiedAt } : {}),
         updatedAt: doc.updatedAt,
         score,
       };
@@ -2518,6 +2605,7 @@ export class MemoryV2Store {
           }
           const neighborDoc = this.docById.get(neighborId);
           if (!neighborDoc || !seenSpaces.has(neighborDoc.spaceId)) continue;
+          if (neighborDoc.status === 'deprecated') continue;
           related.push(neighborDoc.relPath);
 
           if (i < seedLimit && input.includeLinked !== false) {
@@ -2595,6 +2683,7 @@ export class MemoryV2Store {
             body: neighbor.body,
             keywords: neighbor.keywords,
             source: neighbor.source,
+            ...(neighbor.verifiedAt ? { verifiedAt: neighbor.verifiedAt } : {}),
             updatedAt: neighbor.updatedAt,
             score,
             linkedFrom: seedRelPath,
@@ -2827,6 +2916,9 @@ export class MemoryV2Store {
           ...(d.aliases && d.aliases.length > 0 ? { aliases: d.aliases } : {}),
           ...(d.links && d.links.length > 0 ? { links: d.links } : {}),
           source: d.source,
+          ...(d.status === 'deprecated' ? { status: 'deprecated' as const } : {}),
+          ...(d.supersededBy ? { supersededBy: d.supersededBy } : {}),
+          ...(d.verifiedAt ? { verifiedAt: d.verifiedAt } : {}),
           createdAt: d.createdAt,
           updatedAt: d.updatedAt,
           lastUsedAt: d.lastUsedAt,
@@ -2885,6 +2977,13 @@ export class MemoryV2Store {
               ...(links.length > 0 ? { links } : {}),
               body: parsed.body,
               source: parsed.frontmatter.source,
+              ...(parsed.frontmatter.status ? { status: parsed.frontmatter.status } : {}),
+              ...(parsed.frontmatter.supersededBy
+                ? { supersededBy: parsed.frontmatter.supersededBy }
+                : {}),
+              ...(parsed.frontmatter.verifiedAt
+                ? { verifiedAt: parsed.frontmatter.verifiedAt }
+                : {}),
               createdAt,
               updatedAt,
               ...(parsed.frontmatter.derivedFrom
@@ -2959,6 +3058,9 @@ export class MemoryV2Store {
             doc.links && doc.links.length > 0 ? JSON.stringify(doc.links) : '[]',
             doc.body,
             doc.source,
+            doc.status === 'deprecated' ? 'deprecated' : 'active',
+            doc.supersededBy ?? null,
+            doc.verifiedAt ?? null,
             doc.derivedFrom && doc.derivedFrom.length > 0 ? JSON.stringify(doc.derivedFrom) : '[]',
             contentHash,
             doc.createdAt,
@@ -2996,6 +3098,7 @@ export class MemoryV2Store {
           updatedAt: d.updatedAt,
           usageCount: d.usageCount,
           appearances: d.appearances ?? 0,
+          ...(d.status === 'deprecated' ? { status: 'deprecated' as const } : {}),
         });
       }
     }

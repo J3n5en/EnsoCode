@@ -16,6 +16,9 @@ export type MemoryV2Category = (typeof MEMORY_V2_CATEGORIES)[number];
 export const MEMORY_V2_SOURCES = ['user_stated', 'observed', 'inferred', 'migrated'] as const;
 export type MemoryV2Source = (typeof MEMORY_V2_SOURCES)[number];
 
+export const MEMORY_V2_STATUSES = ['active', 'deprecated'] as const;
+export type MemoryV2Status = (typeof MEMORY_V2_STATUSES)[number];
+
 export const MEMORY_V2_INDEX_FILE = 'INDEX.md';
 export const MEMORY_V2_MAX_INDEX_LINES = 120;
 export const MEMORY_V2_MAX_SNAPSHOT_LINES = 150;
@@ -29,6 +32,12 @@ export interface MemoryV2Frontmatter {
   keywords: string[];
   aliases?: string[];
   source: MemoryV2Source;
+  /** 生命周期状态：缺省为 active；deprecated 表示已被新结论替代但保留历史脉络 */
+  status?: MemoryV2Status;
+  /** 废弃时指向替代它的同空间相对路径（例如 `decisions/storage-v2.md`） */
+  supersededBy?: string;
+  /** 最近一次人工或代码库核验的 ISO 时间戳；需 >= updatedAt 才视为新鲜有效（fail-closed） */
+  verifiedAt?: string;
   createdAt: string;
   updatedAt: string;
   derivedFrom?: string[];
@@ -56,6 +65,9 @@ export interface MemoryV2Doc {
   links?: string[];
   body: string;
   source: MemoryV2Source;
+  status?: MemoryV2Status;
+  supersededBy?: string;
+  verifiedAt?: string;
   createdAt: string;
   updatedAt: string;
   derivedFrom?: string[];
@@ -77,6 +89,9 @@ export interface MemoryV2SearchHit {
   body: string;
   keywords: string[];
   source: MemoryV2Source;
+  status?: MemoryV2Status;
+  supersededBy?: string;
+  verifiedAt?: string;
   updatedAt: string;
   score: number;
   /** 该命中文档在同空间内存在的一跳 Wiki 关联路径（出链 + 反链） */
@@ -108,6 +123,9 @@ export interface MemoryV2SpaceSummary {
     aliases?: string[];
     links?: string[];
     source: MemoryV2Source;
+    status?: MemoryV2Status;
+    supersededBy?: string;
+    verifiedAt?: string;
     createdAt?: string;
     updatedAt: string;
     lastUsedAt?: string | null;
@@ -479,6 +497,26 @@ export function isMemoryV2Source(v: unknown): v is MemoryV2Source {
   return typeof v === 'string' && (MEMORY_V2_SOURCES as readonly string[]).includes(v);
 }
 
+export function isMemoryV2Status(v: unknown): v is MemoryV2Status {
+  return typeof v === 'string' && (MEMORY_V2_STATUSES as readonly string[]).includes(v);
+}
+
+/**
+ * 核验新鲜度判定（fail-closed）：
+ * 仅当 `verifiedAt` 与 `updatedAt` 均为有效时间且 `verifiedAt >= updatedAt` 时返回 true；
+ * 笔记一经修改而未重新核验，或时间格式不可解析，均自动失效。
+ */
+export function isMemoryVerificationFresh(doc: {
+  updatedAt?: string | null;
+  verifiedAt?: string | null;
+}): boolean {
+  if (!doc.verifiedAt || !doc.updatedAt) return false;
+  const verifiedMs = Date.parse(doc.verifiedAt);
+  const updatedMs = Date.parse(doc.updatedAt);
+  if (!Number.isFinite(verifiedMs) || !Number.isFinite(updatedMs)) return false;
+  return verifiedMs >= updatedMs;
+}
+
 export function deriveTitleFromBody(body: string, fallbackRelPath: string): string {
   for (const line of body.split(/\r?\n/)) {
     const t = line.trim();
@@ -525,8 +563,20 @@ export function serializeMemoryMarkdown(frontmatter: MemoryV2Frontmatter, body: 
   if (aliases.length > 0) {
     lines.push(`aliases: ${JSON.stringify(aliases)}`);
   }
+  lines.push(`source: ${frontmatter.source}`);
+  if (frontmatter.status === 'deprecated') {
+    lines.push('status: deprecated');
+  }
+  const normSuperseded = frontmatter.supersededBy
+    ? normalizeMemoryRelPath(frontmatter.supersededBy)
+    : null;
+  if (normSuperseded) {
+    lines.push(`superseded_by: ${quoteYaml(normSuperseded)}`);
+  }
+  if (frontmatter.verifiedAt?.trim()) {
+    lines.push(`verified_at: ${quoteYaml(frontmatter.verifiedAt.trim())}`);
+  }
   lines.push(
-    `source: ${frontmatter.source}`,
     `created_at: ${quoteYaml(frontmatter.createdAt)}`,
     `updated_at: ${quoteYaml(frontmatter.updatedAt)}`
   );
@@ -571,6 +621,14 @@ export function parseMemoryMarkdown(
   const aliases = parseYamlStringArray(kv.get('aliases') ?? '').slice(0, MEMORY_V2_MAX_ALIASES);
   const rawSource = unquoteYaml(kv.get('source') ?? '');
   const source: MemoryV2Source = isMemoryV2Source(rawSource) ? rawSource : 'observed';
+  const rawStatus = unquoteYaml(kv.get('status') ?? '').toLowerCase();
+  const status: MemoryV2Status | undefined = rawStatus === 'deprecated' ? 'deprecated' : undefined;
+  const rawSuperseded = unquoteYaml(kv.get('superseded_by') ?? '');
+  const supersededBy = rawSuperseded
+    ? (normalizeMemoryRelPath(rawSuperseded) ?? undefined)
+    : undefined;
+  const rawVerified = unquoteYaml(kv.get('verified_at') ?? '');
+  const verifiedAt = rawVerified || undefined;
   const createdAt = unquoteYaml(kv.get('created_at') ?? '') || fallbackNow;
   const updatedAt = unquoteYaml(kv.get('updated_at') ?? '') || createdAt;
   const derivedFrom = parseYamlStringArray(kv.get('derived_from') ?? '');
@@ -582,6 +640,9 @@ export function parseMemoryMarkdown(
       keywords,
       ...(aliases.length > 0 ? { aliases } : {}),
       source,
+      ...(status ? { status } : {}),
+      ...(supersededBy ? { supersededBy } : {}),
+      ...(verifiedAt ? { verifiedAt } : {}),
       createdAt,
       updatedAt,
       ...(derivedFrom.length > 0 ? { derivedFrom } : {}),
@@ -604,20 +665,29 @@ const SECTION_LABELS: Record<MemoryV2Category, string> = {
 
 export type IndexDocEntry = Pick<
   MemoryV2Doc,
-  'relPath' | 'category' | 'title' | 'abstract' | 'updatedAt' | 'usageCount' | 'appearances'
+  | 'relPath'
+  | 'category'
+  | 'title'
+  | 'abstract'
+  | 'updatedAt'
+  | 'usageCount'
+  | 'appearances'
+  | 'status'
 >;
 
 /**
  * 1ms 纯模板渲染空间 INDEX.md（L1 导航层），无需调 LLM。
  * 既支持经典语义分区，也自动按自定义主题目录分组（如 `## release/`），严格遵守 maxLines 硬上限。
+ * 已废弃（deprecated）笔记不占 L1 热前缀配额。
  */
 export function renderIndexMarkdown(
   spaceId: string,
   docs: readonly IndexDocEntry[],
   maxLines = MEMORY_V2_MAX_INDEX_LINES
 ): string {
+  const activeDocs = docs.filter((d) => d.status !== 'deprecated');
   const lines: string[] = [`# Memory Index (${spaceId})`];
-  if (docs.length === 0) {
+  if (activeDocs.length === 0) {
     lines.push('', '_No memories yet._');
     return `${lines.join('\n')}\n`;
   }
@@ -631,7 +701,7 @@ export function renderIndexMarkdown(
     context: { heading: SECTION_LABELS.context, order: 4 },
   };
 
-  for (const doc of docs) {
+  for (const doc of activeDocs) {
     const folder = topFolderFromRelPath(doc.relPath);
     const key = folder || (doc.relPath === 'profile.md' ? 'profile' : 'context');
     const meta = classicOrder[key] ?? { heading: `${folder}/`, order: 10 };
@@ -774,10 +844,14 @@ export function isHighAuthorityMemoryDoc(
   );
 }
 
-/** 多次被检索召回、但从未被 memory_read 打开的非高权威笔记。 */
+/** 多次被检索召回、但从未被 memory_read 打开的非高权威活跃笔记。 */
 export function isLowAdoptionNoiseDoc(
-  doc: Pick<MemoryV2Doc, 'relPath' | 'category' | 'source' | 'usageCount' | 'appearances'>
+  doc: Pick<
+    MemoryV2Doc,
+    'relPath' | 'category' | 'source' | 'status' | 'usageCount' | 'appearances'
+  >
 ): boolean {
+  if (doc.status === 'deprecated') return false;
   if (isHighAuthorityMemoryDoc(doc)) return false;
   return doc.usageCount === 0 && (doc.appearances ?? 0) >= MEMORY_LOW_ADOPTION_MIN_APPEARANCES;
 }

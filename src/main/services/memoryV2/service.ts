@@ -12,6 +12,8 @@ import type {
 import type { MemoryRecallHit } from '@shared/memory/recall';
 import {
   extractMarkdownHeadings,
+  isMemoryV2Status,
+  isMemoryVerificationFresh,
   MEMORY_V2_CATEGORIES,
   type MemoryV2Category,
   type MemoryV2CleanupModelsResult,
@@ -25,6 +27,7 @@ import {
   type MemoryV2SearchHit,
   type MemoryV2SpaceSummary,
   type MemoryV2Stats,
+  type MemoryV2Status,
   normalizeMemoryRelPath,
   slugifyTopic,
 } from '@shared/memory/v2';
@@ -406,6 +409,14 @@ export class MemoryV2Service {
               ? { derivedFrom: doc.derivedFrom }
               : {}),
             source: doc.source,
+            ...(doc.status === 'deprecated' ? { status: 'deprecated' as const } : {}),
+            ...(doc.supersededBy ? { supersededBy: doc.supersededBy } : {}),
+            ...(doc.verifiedAt
+              ? {
+                  verifiedAt: doc.verifiedAt,
+                  verificationFresh: isMemoryVerificationFresh(doc),
+                }
+              : {}),
             updatedAt: doc.updatedAt,
             content: bounded.content,
             ...(bounded.truncated
@@ -528,6 +539,13 @@ export class MemoryV2Service {
       const rawSource = asNonEmptyString(params.source)?.toLowerCase();
       const explicitSource: 'observed' | 'user_stated' | undefined =
         rawSource === 'user_stated' || rawSource === 'observed' ? rawSource : undefined;
+      const rawStatus = asNonEmptyString(params.status)?.toLowerCase();
+      const explicitStatus: MemoryV2Status | undefined = isMemoryV2Status(rawStatus)
+        ? rawStatus
+        : undefined;
+      const supersededBy =
+        asNonEmptyString(params.supersededBy) ?? asNonEmptyString(params.superseded_by);
+      const verify = params.verified === true;
 
       const res = store.writeDoc({
         spaceId,
@@ -538,6 +556,9 @@ export class MemoryV2Service {
         aliases,
         body: content,
         ...(explicitSource ? { source: explicitSource } : {}),
+        ...(explicitStatus ? { status: explicitStatus } : {}),
+        ...(supersededBy ? { supersededBy } : {}),
+        ...(verify ? { verify: true } : {}),
         allowResurrect: explicitSource === 'user_stated',
       });
 
@@ -552,6 +573,9 @@ export class MemoryV2Service {
         path: res.doc.relPath,
         title: res.doc.title,
         source: res.doc.source,
+        ...(res.doc.status === 'deprecated' ? { docStatus: 'deprecated' as const } : {}),
+        ...(res.doc.supersededBy ? { supersededBy: res.doc.supersededBy } : {}),
+        ...(res.doc.verifiedAt ? { verifiedAt: res.doc.verifiedAt } : {}),
         ...(res.conflictExposed ? { conflictExposed: true, conflict: res.conflict } : {}),
         ...(similarExisting.length > 0 ? { similarExisting } : {}),
       };
@@ -850,6 +874,9 @@ export class MemoryV2Service {
     abstract?: string;
     keywords?: string[];
     aliases?: string[];
+    status?: MemoryV2Status;
+    supersededBy?: string | null;
+    verify?: boolean;
     body: string;
   }): { ok: boolean; doc?: MemoryV2Doc; error?: string } {
     const res = this.getStore().writeDoc({
@@ -874,7 +901,13 @@ export class MemoryV2Service {
     const store = this.getStore();
     const spaces =
       spaceIds && spaceIds.length > 0 ? spaceIds : store.listSpaces().map((s) => s.spaceId);
-    return store.search({ query, spaceIds: spaces, limit, recordAppearances: false });
+    return store.search({
+      query,
+      spaceIds: spaces,
+      limit,
+      recordAppearances: false,
+      includeDeprecated: true,
+    });
   }
 
   getStats(): MemoryV2Stats {
