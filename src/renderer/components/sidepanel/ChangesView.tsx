@@ -13,7 +13,7 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
 import { CODE_THEME, ensureHighlighter } from '@/components/chat/codeHighlighter';
-import { isAbsoluteLocalPath, toWorkspaceRelativePath } from '@/components/chat/markdownLinks';
+import { isAbsoluteLocalPath } from '@/components/chat/markdownLinks';
 import { addToast } from '@/components/ui/toast';
 import { useCodeHighlightOptions } from '@/hooks/useColorScheme';
 import { useI18n } from '@/i18n';
@@ -34,6 +34,7 @@ import {
   type SessionChangeTool,
   sameRecord,
   sameTools,
+  toChangeRelativePath,
 } from '@/lib/sessionChanges';
 import { openSidePanelFile } from '@/lib/sidePanelDock';
 import { cn } from '@/lib/utils';
@@ -200,7 +201,7 @@ export function ChangesView({
     void Promise.all(
       paths.map(async (path) => {
         // 工作区内走相对路径；工作区外的绝对路径交给 Main 按会话写入记录判断
-        const rel = toWorkspaceRelativePath(path, root);
+        const rel = toChangeRelativePath(path, root);
         const text = rel
           ? await window.electronAPI.files.read({ conversationId, projectId, rel })
           : isAbsoluteLocalPath(path)
@@ -276,7 +277,7 @@ export function ChangesView({
   // 工作区外（或拿不到 root）时没有相对路径：复制原样路径，不提供面板内打开
   const relOf = useCallback(
     (path: string) => {
-      const rel = toWorkspaceRelativePath(path, root);
+      const rel = toChangeRelativePath(path, root);
       return rel ? rel : null;
     },
     [root]
