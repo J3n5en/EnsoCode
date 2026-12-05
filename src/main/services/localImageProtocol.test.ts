@@ -1,8 +1,12 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chatImageUrl, localImageUrlToPath, pluginAssetUrl } from '@shared/localImage';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const env = vi.hoisted(() => ({ userData: '' }));
+vi.mock('electron', () => ({ app: { getPath: () => env.userData } }));
+
 import {
   handleLocalImageRequest,
   setBotAvatarResolver,
@@ -166,11 +170,26 @@ describe('chat-image', () => {
     expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
   });
 
-  it('rejects path traversal, bad encoding, non-image extensions, and unregistered resolver', async () => {
-    const filename = `${'d'.repeat(64)}.png`;
-    expect((await handleLocalImageRequest(chatImageUrl(filename), null)).status).toBe(403);
+  it('未显式注册时按 userData/cache/chat-images 解析（无界面宿主同样能出图）', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'enso-chat-img-default-'));
+    env.userData = dir;
+    const cacheDir = join(dir, 'cache', 'chat-images');
+    mkdirSync(cacheDir, { recursive: true });
+    const filename = `${'e'.repeat(64)}.png`;
+    const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 4, 5, 6]);
+    writeFileSync(join(cacheDir, filename), bytes);
 
+    const response = await handleLocalImageRequest(chatImageUrl(filename), null);
+    expect(response.status).toBe(200);
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+    const missing = chatImageUrl(`${'f'.repeat(64)}.png`);
+    expect((await handleLocalImageRequest(missing, null)).status).toBe(404);
+  });
+
+  it('rejects path traversal, bad encoding, non-image extensions, and resolver refusals', async () => {
+    const filename = `${'d'.repeat(64)}.png`;
     setChatImageResolver(() => null);
+    expect((await handleLocalImageRequest(chatImageUrl(filename), null)).status).toBe(403);
     expect(
       (await handleLocalImageRequest('local-image://chat-image/../etc/passwd', null)).status
     ).toBe(403);

@@ -20,6 +20,7 @@ import {
   SECRETARY_REPORT_HOST,
 } from '@shared/localImage';
 import { isBotId } from '@shared/types/bot';
+import { resolveChatImageCachePath } from './chatImageCache';
 
 let botAvatarResolver: (botId: string) => string | null = () => null;
 
@@ -65,11 +66,14 @@ export function setPluginAssetResolver(
   pluginAssetResolver = resolve;
 }
 
-let chatImageResolver: ((filename: string) => string | null) | null = null;
+const defaultChatImageResolver = (filename: string): string | null =>
+  resolveChatImageCachePath(filename);
+// 缺省就指向 userData 内的缓存目录：无界面宿主（server）同样外置图片，不能等桌面端注册
+let chatImageResolver: (filename: string) => string | null = defaultChatImageResolver;
 
-/** 外置聊天/工具图片缓存：sha256 文件名 → userData/cache/chat-images/ 内的绝对路径；非法返回 null */
+/** 外置聊天/工具图片缓存：sha256 文件名 → userData/cache/chat-images/ 内的绝对路径；非法返回 null。传 null 恢复缺省 */
 export function setChatImageResolver(resolve: ((filename: string) => string | null) | null): void {
-  chatImageResolver = resolve;
+  chatImageResolver = resolve ?? defaultChatImageResolver;
 }
 
 /** botId → 该成员 avatar.png；非法 id / 无图返回 null */
@@ -264,7 +268,7 @@ async function serveChatImage(url: URL): Promise<Response> {
   if (!type) return new Response('Forbidden', { status: 403 });
   let filePath: string | null;
   try {
-    filePath = chatImageResolver?.(name) ?? null;
+    filePath = chatImageResolver(name);
   } catch {
     return new Response('Not found', { status: 404 });
   }
