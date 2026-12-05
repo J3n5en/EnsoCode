@@ -552,6 +552,152 @@ describe('DeskTunnel', () => {
     await expect(earlyPending!).resolves.toEqual({ __ensoCached: { h: 'hs-early', same: 1 } });
   });
 
+  it('rpc-ready(prefetch) 刷新预取超时，大帧持续传输时顺延超时，晚到结果回填 prefetchReady', async () => {
+    vi.useFakeTimers();
+    try {
+      const tunnel = new DeskTunnel(
+        DEVICE,
+        () => {},
+        () => {},
+        {
+          getPrefetch: () => [{ ch: 'conversations:read', args: [], h: 'hc-slow' }],
+        }
+      );
+      tunnel.attach('main', () => {});
+      mockState.events?.onState('online');
+      const hello = hellos()[0];
+      const t = tunnel as unknown as {
+        takePrefetch: (key: string, expectedHash: string) => Promise<unknown> | null;
+      };
+      const pending = t.takePrefetch('conversations:read\0[]', 'hc-slow');
+      expect(pending).not.toBeNull();
+
+      // 握手 3s 后才收到 rpc-ready(prefetch: true)：应刷新 4s 超时，不在第 4s 提前掐断
+      await vi.advanceTimersByTimeAsync(3_000);
+      mockState.events?.onRemoteFrame?.({
+        type: 'rpc-ready',
+        cid: hello.cid,
+        ok: true,
+        resumed: false,
+        version: 'v1',
+        platform: 'darwin',
+        leader: true,
+        replay: true,
+        prefetch: true,
+      });
+
+      // 再过 2.5s（总计 5.5s > 4s）且期间收到大帧分片：不应超时
+      await vi.advanceTimersByTimeAsync(2_500);
+      mockState.events?.onRemoteFrame?.({
+        type: 'part',
+        pid: 'p1',
+        index: 0,
+        total: 2,
+        data: 'chunk-0',
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      let settled = false;
+      void pending!.then(() => {
+        settled = true;
+      });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+
+      // 后续不再有分片，等待超过顺延窗口后超时 resolve(null)
+      await vi.advanceTimersByTimeAsync(4_000);
+      await expect(pending!).resolves.toBeNull();
+
+      // 晚到的 rpc-prefetch 回填到 prefetchReady，不白白丢弃
+      mockState.events?.onRemoteFrame?.({
+        type: 'rpc-prefetch',
+        cid: hello.cid,
+        more: true,
+        items: [
+          {
+            ch: 'conversations:read',
+            args: [],
+            data: { __ensoCached: { h: 'hc-slow', same: 1 } },
+          },
+        ],
+      });
+      const lateHit = t.takePrefetch('conversations:read\0[]', 'hc-slow');
+      expect(lateHit).not.toBeNull();
+      await expect(lateHit!).resolves.toEqual({ __ensoCached: { h: 'hc-slow', same: 1 } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('非首屏后台通道（agy:cachedModels / secretary:list 等）在途时不阻塞 idle', () => {
+    const { tunnel, frame } = createOnlineTunnel();
+    expect(tunnel.idle('main')).toBe(true);
+    void frame.invoke('agy:cachedModels', '[]');
+    void frame.invoke('memory:v2-migration-status', '[]');
+    void frame.invoke('secretary:list', '[]');
+    expect(tunnel.idle('main')).toBe(true);
+    // 核心首屏通道仍在途时必须阻塞 idle
+    void frame.invoke('agent:parent-history-tail', '[{"conversationId":"c1"}]');
+    expect(tunnel.idle('main')).toBe(false);
+  });
+
+  it('冷启动核心通道加载期间暂缓发送后台通道，核心完成或切直连后立即放行', async () => {
+    const tunnel = new DeskTunnel(
+      DEVICE,
+      () => {},
+      () => {}
+    );
+    const frame = tunnel.attach('main', () => {});
+    // 离线期间同时排队核心通道与后台通道
+    const tailP = frame.invoke('agent:parent-history-tail', '[{"conversationId":"c1"}]');
+    void frame.invoke('agy:cachedModels', '[]');
+    void frame.invoke('secretary:list', '[]');
+
+    mockState.events?.onState('online');
+    const hello = hellos()[0];
+    mockState.sent = [];
+    mockState.events?.onRemoteFrame?.({
+      type: 'rpc-ready',
+      cid: hello.cid,
+      ok: true,
+      resumed: false,
+      version: 'v1',
+      platform: 'darwin',
+      leader: true,
+      replay: true,
+    });
+
+    // 首次 ready 后只发出核心通道，后台通道暂缓
+    const sentChannels1 = mockState.sent
+      .filter((m): m is Extract<PhoneToHost, { type: 'rpc-invoke' }> => m.type === 'rpc-invoke')
+      .map((m) => m.ch);
+    expect(sentChannels1).toEqual(['agent:parent-history-tail']);
+
+    // 核心通道返回后，后台通道立刻放行
+    const tailInvoke = mockState.sent.find(
+      (m): m is Extract<PhoneToHost, { type: 'rpc-invoke' }> =>
+        m.type === 'rpc-invoke' && m.ch === 'agent:parent-history-tail'
+    )!;
+    mockState.events?.onRemoteFrame?.({
+      type: 'rpc-result',
+      cid: hello.cid,
+      id: tailInvoke.id,
+      seq: 1,
+      ok: true,
+      data: { ok: true, messages: [] },
+    });
+    await tailP;
+
+    const sentChannels2 = mockState.sent
+      .filter((m): m is Extract<PhoneToHost, { type: 'rpc-invoke' }> => m.type === 'rpc-invoke')
+      .map((m) => m.ch);
+    expect(sentChannels2).toEqual([
+      'agent:parent-history-tail',
+      'agy:cachedModels',
+      'secretary:list',
+    ]);
+  });
+
   it('原生 iOS 退后台 enso:background 只 conceal 不发 rpc-bye，避免切回被宿主拒掉续连', () => {
     const listeners = new Map<string, Array<(event: Event) => void>>();
     const origWindow = globalThis.window;
