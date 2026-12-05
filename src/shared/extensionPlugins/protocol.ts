@@ -431,6 +431,17 @@ export type PluginHostToMain =
   | { t: 'log'; level: PluginLogLevel; message: string }
   | PluginResponse;
 
+/** 共享插件宿主的帧协议：按 pluginId 多路复用单插件帧，外加进程级停机与无归属日志 */
+export type SharedPluginSlotToMain = PluginHostToMain | { t: 'exited' };
+
+export type MainToSharedPluginHost =
+  | { t: 'mux'; pluginId: string; frame: MainToPluginHost }
+  | { t: 'host-shutdown' };
+
+export type SharedPluginHostToMain =
+  | { t: 'mux'; pluginId: string; frame: SharedPluginSlotToMain }
+  | { t: 'host-log'; level: PluginLogLevel; message: string };
+
 /** 工具结果：插件可返回字符串或 { content, details } */
 export interface PluginToolResult {
   content: string;

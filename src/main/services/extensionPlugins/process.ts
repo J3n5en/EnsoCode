@@ -61,8 +61,35 @@ const LOG_LEVELS: readonly unknown[] = ['debug', 'info', 'warn', 'error'];
 /** 没有换行的输出攒到这么长就先记一条，免得缓冲无限增长 */
 const MAX_PARTIAL_CHARS = 8192;
 
+export interface PluginCallOptions {
+  invocationId: string;
+  sessionId: string | null;
+  sessionKind?: PluginSessionKind;
+  projectRoot: string | null;
+  agent?: PluginAgentSource;
+  timeoutMs: number;
+  /** 被动事件（如 observe）传 false：不重置空闲计时器，避免高频事件无限续命 */
+  touchIdle?: boolean;
+  /** 本次调用结束后的空闲宽限；若已有更长的交互空闲截止时间则保留更长者 */
+  idleMs?: number;
+}
+
+/** 单插件独立进程与共享宿主槽位共用的最小控制接口 */
+export interface PluginProcessHandle {
+  readonly running: boolean;
+  readonly inflight: number;
+  readonly stopped: boolean;
+  ready(): Promise<PluginRegistrations>;
+  call(method: PluginCallMethod, payload: unknown, options: PluginCallOptions): Promise<unknown>;
+  cancel(invocationId: string): void;
+  stop(): void;
+  whenStopped(): Promise<void>;
+  notifyTurnEnd(sessionId: string): void;
+  notifyAgentRun(runId: string, event: PluginAgentRunEvent): void;
+}
+
 /** 一个插件一个进程：按需拉起、闲置退出；超时先 cancel 再失败，晚到结果丢弃 */
-export class PluginProcess {
+export class PluginProcess implements PluginProcessHandle {
   private child: WorkerProcess | null = null;
   private readyPromise: Promise<PluginRegistrations> | null = null;
   private stopping = false;
