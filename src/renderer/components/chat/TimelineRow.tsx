@@ -967,12 +967,12 @@ function SkillTag({ name, content }: { name: string; content: string }) {
 
 function ChipBubble({ chip, extra }: { chip: ReactNode; extra?: string }) {
   return (
-    <div className="max-w-[80%] rounded-2xl rounded-br-md bg-muted px-4 py-2.5 text-sm">
-      <div className="flex flex-wrap items-center gap-1">{chip}</div>
+    <div className="max-w-[80%] break-words rounded-2xl rounded-br-md bg-muted px-4 py-2.5 text-sm leading-relaxed">
+      {chip}
       {extra ? (
-        <div className="mt-1.5 whitespace-pre-wrap break-words leading-relaxed">
+        <span className="ml-1.5">
           <InlineMentionText text={extra} />
-        </div>
+        </span>
       ) : null}
     </div>
   );
