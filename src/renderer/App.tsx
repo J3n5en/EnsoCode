@@ -28,6 +28,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { AppTransientDialogs } from '@/components/app/appTransientDialogs';
 import { BackgroundLayer } from '@/components/app/BackgroundLayer';
 import { ChatAreaFrame } from '@/components/app/ChatAreaFrame';
 import { HeaderSessionTabs } from '@/components/app/HeaderSessionTabs';
@@ -142,23 +143,10 @@ const BackgroundTasksPage = lazy(() =>
 const Onboarding = lazy(() =>
   import('@/components/onboarding/Onboarding').then((m) => ({ default: m.Onboarding }))
 );
-const WorkspaceSearchDialog = lazy(() =>
-  import('@/components/search/WorkspaceSearchDialog').then((m) => ({
-    default: m.WorkspaceSearchDialog,
-  }))
-);
 const SecretaryWelcome = lazy(() =>
   import('@/components/secretary/SecretaryWelcome').then((m) => ({
     default: m.SecretaryWelcome,
   }))
-);
-const SessionPeekDialog = lazy(() =>
-  import('@/components/secretary/SessionPeekDialog').then((m) => ({
-    default: m.SessionPeekDialog,
-  }))
-);
-const PairNodeDialog = lazy(() =>
-  import('@/components/nodes/PairNodeDialog').then((m) => ({ default: m.PairNodeDialog }))
 );
 
 import {
@@ -979,24 +967,13 @@ export default function App() {
           <Onboarding />
         </Suspense>
       )}
-      {searchOpen && (
-        <Suspense fallback={null}>
-          <WorkspaceSearchDialog open={searchOpen} onOpenChange={setSearchOpen} />
-        </Suspense>
-      )}
-      {sessionPeekOpen && (
-        <Suspense fallback={null}>
-          <SessionPeekDialog />
-        </Suspense>
-      )}
-      {pairDialogOpen && (
-        <Suspense fallback={null}>
-          <PairNodeDialog
-            open={pairDialogOpen}
-            onOpenChange={useRemoteNodesStore.getState().setPairDialogOpen}
-          />
-        </Suspense>
-      )}
+      <AppTransientDialogs
+        searchOpen={searchOpen}
+        onSearchOpenChange={setSearchOpen}
+        sessionPeekOpen={sessionPeekOpen}
+        pairDialogOpen={pairDialogOpen}
+        onPairOpenChange={useRemoteNodesStore.getState().setPairDialogOpen}
+      />
       <AlertDialog
         open={closeRequestId !== null}
         onOpenChange={(open) => {
