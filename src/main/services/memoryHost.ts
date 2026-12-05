@@ -102,13 +102,16 @@ function sessionsRoot(): string {
 }
 
 async function readTranscriptMain(sessionFile: string): Promise<TranscriptMessage[]> {
-  const [{ SessionManager, sessionEntryToContextMessages }, { projectMessage }] = await Promise.all(
-    [import('@earendil-works/pi-coding-agent'), import('../../agent/projection')]
-  );
+  const [{ readSessionBranch }, { sessionEntryToContextMessages }, { projectMessage }] =
+    await Promise.all([
+      import('./sessionJsonlReader'),
+      import('../../agent/sessionEntryMessages'),
+      import('../../agent/projection'),
+    ]);
   const root = path.resolve(sessionsRoot());
   const resolved = path.resolve(sessionFile);
   if (!resolved.startsWith(`${root}${path.sep}`)) return [];
-  const branch = SessionManager.open(resolved, root).getBranch();
+  const branch = readSessionBranch(resolved);
   const out: TranscriptMessage[] = [];
   for (const entry of branch) {
     for (const raw of sessionEntryToContextMessages(entry)) {

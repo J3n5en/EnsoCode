@@ -85,24 +85,28 @@ vi.mock('electron', () => {
       fakeTabs.push({ contents });
     }
   }
+  const fakeSession = {
+    setPermissionRequestHandler: vi.fn(),
+    setPermissionCheckHandler: vi.fn(),
+    webRequest: { onBeforeRequest: vi.fn() },
+    cookies: { flushStore: vi.fn(async () => {}) },
+    flushStorageData: vi.fn(async () => {}),
+    clearCache: vi.fn(async () => {}),
+  };
   return {
     app: { isPackaged: false, getPath: () => '/tmp' },
     session: {
-      fromPartition: () => ({
-        setPermissionRequestHandler: vi.fn(),
-        setPermissionCheckHandler: vi.fn(),
-        webRequest: { onBeforeRequest: vi.fn() },
-        cookies: { flushStore: vi.fn(async () => {}) },
-        flushStorageData: vi.fn(async () => {}),
-      }),
+      fromPartition: () => fakeSession,
     },
     WebContentsView: FakeWebContentsView,
   };
 });
 
+import { session } from 'electron';
 import {
   BrowserHost,
   dragInputEvents,
+  EMPTY_CACHE_CLEAR_MS,
   hiddenTabCdpCommands,
   interpretPageAction,
   isBrowserPartition,
@@ -379,6 +383,53 @@ describe('BrowserHost memory & lifecycle bounds', () => {
       await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 30_000);
       expect(tabContents.close).toHaveBeenCalledOnce();
       expect(host.state('tab-idle').tabId).toBeNull();
+      await host.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('auto-clears HTTP cache after all tabs stay closed/hibernated for 2 minutes', async () => {
+    vi.useFakeTimers();
+    try {
+      fakeTabs.length = 0;
+      const guestSession = session.fromPartition('persist:enso-dev-browser');
+      const clearCache = guestSession.clearCache as ReturnType<typeof vi.fn>;
+      clearCache.mockClear();
+
+      const host = new BrowserHost();
+      await host.userNavigate('tab-c1', 'session-c1', 'https://example.com');
+      await host.hibernateAll();
+      expect(clearCache).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(EMPTY_CACHE_CLEAR_MS - 1);
+      expect(clearCache).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(clearCache).toHaveBeenCalledOnce();
+      await host.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels pending empty-cache clear when a new tab opens before 2 minutes', async () => {
+    vi.useFakeTimers();
+    try {
+      fakeTabs.length = 0;
+      const guestSession = session.fromPartition('persist:enso-dev-browser');
+      const clearCache = guestSession.clearCache as ReturnType<typeof vi.fn>;
+      clearCache.mockClear();
+
+      const host = new BrowserHost();
+      await host.userNavigate('tab-c2', 'session-c2', 'https://example.com');
+      await host.hibernateAll();
+
+      await vi.advanceTimersByTimeAsync(EMPTY_CACHE_CLEAR_MS / 2);
+      await host.userNavigate('tab-c3', 'session-c3', 'https://example.org');
+
+      await vi.advanceTimersByTimeAsync(EMPTY_CACHE_CLEAR_MS);
+      expect(clearCache).not.toHaveBeenCalled();
       await host.dispose();
     } finally {
       vi.useRealTimers();

@@ -11,9 +11,9 @@ export interface FileMemoOptions {
 }
 
 export function createFileMemo<T>(options: FileMemoOptions) {
-  const maxEntries = options.maxEntries ?? 4;
-  const maxBytes = options.maxBytes ?? 160 * 1024 * 1024;
-  const idleMs = options.idleMs ?? 5 * 60_000;
+  const maxEntries = options.maxEntries ?? 2;
+  const maxBytes = options.maxBytes ?? 24 * 1024 * 1024;
+  const idleMs = options.idleMs ?? 60_000;
   const entries = new Map<string, { sig: string; size: number; value: T }>();
   let bytes = 0;
   let idle: ReturnType<typeof setTimeout> | null = null;

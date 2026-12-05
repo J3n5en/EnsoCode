@@ -101,7 +101,20 @@ function proxySession(proxy: ProviderProxyConfig): Promise<PlatformSession> {
   });
   proxySessions.set(key, ready);
   if (proxySessions.size > MAX_PROXY_SESSIONS) {
-    proxySessions.delete(proxySessions.keys().next().value as string);
+    const oldestKey = proxySessions.keys().next().value as string;
+    const evicted = proxySessions.get(oldestKey);
+    proxySessions.delete(oldestKey);
+    if (evicted) {
+      void evicted
+        .then((oldSession) => {
+          const closable = oldSession as PlatformSession & {
+            closeAllConnections?: () => Promise<void>;
+          };
+          void closable.clearCache?.().catch(() => {});
+          void closable.closeAllConnections?.().catch(() => {});
+        })
+        .catch(() => {});
+    }
   }
   return ready;
 }

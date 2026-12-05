@@ -1,6 +1,13 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+
+let BetterSqlite3: typeof Database | undefined;
+function loadBetterSqlite3(): typeof Database {
+  BetterSqlite3 ??= createRequire(import.meta.url)('better-sqlite3') as typeof Database;
+  return BetterSqlite3;
+}
 
 /**
  * Memory v2 轻量 SQLite 索引与状态库（`<memoryV2Root>/index.db`）。
@@ -15,7 +22,8 @@ export const MEMORY_V2_INDEX_SCHEMA_VERSION = 6;
 
 export function openMemoryV2IndexDb(dbPath: string): Database.Database {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-  const db = new Database(dbPath);
+  const DatabaseCtor = loadBetterSqlite3();
+  const db = new DatabaseCtor(dbPath);
   db.pragma('journal_mode = WAL');
   db.pragma('synchronous = NORMAL');
   db.pragma('temp_store = MEMORY');

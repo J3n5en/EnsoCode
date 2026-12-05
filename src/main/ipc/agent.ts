@@ -1869,6 +1869,7 @@ async function readParentHistoryTail(
 
 const historyMemo = createFileMemo<{
   raw: unknown[];
+  messageIds: (string | undefined)[];
   customEntries: AgentSessionCustomEntry[];
 }>({
   stat: (file) => {
@@ -1884,17 +1885,38 @@ const historyMemo = createFileMemo<{
 /** 整文件解析结果按文件签名复用：远端上翻分页、秘书逐条读不再每次重新解析几十 MB */
 async function readHistoryBranch(
   file: string,
-  sessionDir: string,
+  _sessionDir: string,
   options?: HistoryProjectionOptions
 ): Promise<{ raw: unknown[]; customEntries: AgentSessionCustomEntry[] }> {
-  const { SessionManager } = await import('@earendil-works/pi-coding-agent');
-  return historyMemo.get(file, options?.messageIds ? 'ids' : 'plain', () => {
-    const branch = SessionManager.open(file, sessionDir).getBranch();
+  const { readSessionBranch } = await import('../services/sessionJsonlReader');
+  const cached = historyMemo.get(file, 'history', () => {
+    const branch = readSessionBranch(file);
+    const withIds = displayMessages(branch, { messageIds: true });
+    const messageIds: (string | undefined)[] = new Array(withIds.length);
+    const raw = withIds.map((item, i) => {
+      if (item && typeof item === 'object' && 'messageId' in item) {
+        const { messageId, ...rest } = item as Record<string, unknown>;
+        messageIds[i] = typeof messageId === 'string' ? messageId : undefined;
+        return rest;
+      }
+      return item;
+    });
     return {
-      raw: displayMessages(branch, options),
+      raw,
+      messageIds,
       customEntries: extractSessionCustomEntries(branch),
     };
   });
+  if (!options?.messageIds) {
+    return { raw: cached.raw, customEntries: cached.customEntries };
+  }
+  return {
+    raw: cached.raw.map((item, i) => {
+      const messageId = cached.messageIds[i];
+      return messageId && typeof item === 'object' && item !== null ? { ...item, messageId } : item;
+    }),
+    customEntries: cached.customEntries,
+  };
 }
 
 async function displayHistory(

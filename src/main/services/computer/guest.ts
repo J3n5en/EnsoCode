@@ -17,7 +17,7 @@ import type {
   ComputerScreenshot,
   ComputerWindowInfo,
 } from '@shared/computer/types';
-import { JSException, type JSValueHandle, QuickJS } from 'quickjs-wasi';
+import type { JSValueHandle, QuickJS } from 'quickjs-wasi';
 import { describeAxOutcome, describeAxWorkerExited } from './axStatus';
 import { AX_WORKER_EXITED } from './axWorkerClient';
 import type { DesktopBackend, PointerOptions } from './backend';
@@ -31,6 +31,12 @@ import { matchWindow, resolveWindow } from './windowMatch';
 
 const require = createRequire(import.meta.url);
 let wasmModule: Promise<WebAssembly.Module> | undefined;
+let quickJsModule: Promise<typeof import('quickjs-wasi')> | undefined;
+
+function loadQuickJsModule(): Promise<typeof import('quickjs-wasi')> {
+  quickJsModule ??= import('quickjs-wasi');
+  return quickJsModule;
+}
 
 function loadQuickJsWasm(): Promise<WebAssembly.Module> {
   wasmModule ??= readFile(require.resolve('quickjs-wasi/quickjs.wasm')).then((bytes) =>
@@ -592,6 +598,7 @@ export async function runComputerGuest(input: {
     if (isProtectedAuthText(blob)) throw new Error(PROTECTED_SETTING_MESSAGE);
   };
 
+  const { QuickJS, JSException: JSExceptionCtor } = await loadQuickJsModule();
   const reuse = persist && session.vm !== undefined;
   const vm =
     reuse && session.vm
@@ -1160,13 +1167,13 @@ export async function runComputerGuest(input: {
     if (signal.aborted) throw abortError(signal);
     clean = true;
 
-    if (settled instanceof JSException) {
+    if (settled instanceof JSExceptionCtor) {
       throw new Error(withDisposition(settled.message));
     }
     if (!settled) throw new Error('computer guest did not settle');
     if ('error' in settled) {
       const message =
-        settled.error instanceof JSException
+        settled.error instanceof JSExceptionCtor
           ? `${settled.error.name}: ${settled.error.message}`
           : String(vm.dump(settled.error));
       settled.error.dispose();

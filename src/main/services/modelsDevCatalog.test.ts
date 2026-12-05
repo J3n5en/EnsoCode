@@ -1,9 +1,20 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MODELS_DEV_TTL_MS, type ModelsDevCache } from '@shared/modelsDevCatalog';
-import { afterEach, describe, expect, it } from 'vitest';
-import { runModelsDevRefresh } from './modelsDevCatalog';
+import { app } from '@platform';
+import { writeModelsDevCache } from '@shared/modelsDevCacheFile';
+import {
+  MODELS_DEV_CACHE_NAME,
+  MODELS_DEV_TTL_MS,
+  type ModelsDevCache,
+} from '@shared/modelsDevCatalog';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  getModelsDevModels,
+  releaseModelsDevCatalogMemory,
+  runModelsDevRefresh,
+  startModelsDevRefreshSchedule,
+} from './modelsDevCatalog';
 
 const NOW = 1_700_000_000_000;
 
@@ -122,5 +133,47 @@ describe('runModelsDevRefresh', () => {
     });
     expect(outcome.result.ok).toBe(false);
     expect(outcome.cache).toBe(previous);
+  });
+});
+
+describe('modelsDevCatalog on-demand loading and idle release', () => {
+  const dirs: string[] = [];
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    releaseModelsDevCatalogMemory();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('loads on demand and releases memory after 5 minutes idle', () => {
+    vi.useFakeTimers();
+    const dir = mkdtempSync(join(tmpdir(), 'models-dev-idle-'));
+    dirs.push(dir);
+    const cacheFile = join(dir, MODELS_DEV_CACHE_NAME);
+    writeModelsDevCache(cacheFile, cache(NOW));
+
+    const getPathSpy = vi.spyOn(app, 'getPath').mockReturnValue(dir);
+    releaseModelsDevCatalogMemory();
+
+    // First read loads from disk
+    expect(getModelsDevModels()).toHaveLength(1);
+    expect(getPathSpy).toHaveBeenCalledTimes(1);
+
+    // Second read within 5 min hits memory
+    expect(getModelsDevModels()).toHaveLength(1);
+    expect(getPathSpy).toHaveBeenCalledTimes(1);
+
+    // After 5 min idle, memory is released and next read reloads from disk
+    vi.advanceTimersByTime(5 * 60_000 + 1);
+    expect(getModelsDevModels()).toHaveLength(1);
+    expect(getPathSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('startModelsDevRefreshSchedule does not eagerly load cache on startup', () => {
+    const getPathSpy = vi.spyOn(app, 'getPath');
+    releaseModelsDevCatalogMemory();
+    startModelsDevRefreshSchedule();
+    expect(getPathSpy).not.toHaveBeenCalled();
   });
 });

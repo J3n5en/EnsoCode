@@ -111,4 +111,36 @@ describe('createFileMemo', () => {
     memo.get('a', 'k');
     expect(load).toHaveBeenCalledTimes(2);
   });
+
+  it('默认预算收紧为 maxEntries=2、maxBytes=24MB、idleMs=60s', () => {
+    vi.useFakeTimers();
+    try {
+      const files = new Map<string, { mtimeMs: number; size: number }>();
+      const load = vi.fn((file: string) => file);
+      const memo = createFileMemo<string>({
+        stat: (file) => files.get(file) ?? null,
+      });
+
+      // maxEntries=2: 第三条挤掉第一条
+      for (const f of ['a', 'b', 'c']) files.set(f, { mtimeMs: 1, size: 1024 });
+      memo.get('a', 'k', load);
+      memo.get('b', 'k', load);
+      memo.get('c', 'k', load);
+      memo.get('a', 'k', load);
+      expect(load).toHaveBeenCalledTimes(4);
+
+      // maxBytes=24MB: 超过 24MB 的单文件不缓存
+      files.set('oversized', { mtimeMs: 1, size: 24 * 1024 * 1024 + 1 });
+      memo.get('oversized', 'k', load);
+      memo.get('oversized', 'k', load);
+      expect(load).toHaveBeenCalledTimes(6);
+
+      // idleMs=60_000: 空闲超过 60s 自动清空
+      vi.advanceTimersByTime(60_001);
+      memo.get('c', 'k', load);
+      expect(load).toHaveBeenCalledTimes(7);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

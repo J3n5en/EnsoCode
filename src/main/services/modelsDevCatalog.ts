@@ -105,14 +105,36 @@ export async function runModelsDevRefresh(input: {
   return { cache: next, result: refreshResult(next, true, false) };
 }
 
+const IDLE_RELEASE_MS = 5 * 60_000;
+
 let memory: ModelsDevCache | undefined;
 let loaded = false;
 let lastFailureAt = 0;
 let tail: Promise<void> = Promise.resolve();
 let scheduleStarted = false;
+let idleReleaseTimer: ReturnType<typeof setTimeout> | null = null;
 
 function cachePath(): string {
   return join(app.getPath('userData'), MODELS_DEV_CACHE_NAME);
+}
+
+export function releaseModelsDevCatalogMemory(): void {
+  if (idleReleaseTimer) {
+    clearTimeout(idleReleaseTimer);
+    idleReleaseTimer = null;
+  }
+  memory = undefined;
+  loaded = false;
+}
+
+function armIdleRelease(): void {
+  if (idleReleaseTimer) clearTimeout(idleReleaseTimer);
+  idleReleaseTimer = setTimeout(() => {
+    idleReleaseTimer = null;
+    memory = undefined;
+    loaded = false;
+  }, IDLE_RELEASE_MS);
+  idleReleaseTimer.unref?.();
 }
 
 function loadCache(): ModelsDevCache | undefined {
@@ -120,6 +142,7 @@ function loadCache(): ModelsDevCache | undefined {
     loaded = true;
     memory = readModelsDevCache(cachePath());
   }
+  if (memory) armIdleRelease();
   return memory;
 }
 
@@ -172,6 +195,7 @@ export function ensureModelsDevCatalog(options?: {
     });
     memory = outcome.cache;
     loaded = true;
+    if (memory) armIdleRelease();
     lastFailureAt = outcome.result.ok ? 0 : Date.now();
     result = outcome.result;
     if (outcome.result.ok && !outcome.result.fromCache) {
@@ -192,11 +216,10 @@ export async function refreshModelCatalogNow(): Promise<ModelCatalogRefreshResul
   return ensureModelsDevCatalog({ force: true });
 }
 
-/** 启动后拉一次，之后每 4 小时检查。缓存仍新鲜时不会打网。 */
+/** 按需加载；定时每 4 小时后台检查刷新（启动时不急切将整份 catalog 载入内存）。 */
 export function startModelsDevRefreshSchedule(): void {
   if (scheduleStarted) return;
   scheduleStarted = true;
-  void ensureModelsDevCatalog();
   const timer = setInterval(() => {
     void ensureModelsDevCatalog();
   }, MODELS_DEV_TTL_MS);

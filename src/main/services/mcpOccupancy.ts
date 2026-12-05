@@ -1,11 +1,7 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { mcpHeaders } from '@shared/mcpConfig';
 import type { OccupancyTool } from '@shared/occupancy';
 import type { McpServerEntry } from '@shared/types';
 import { assignMcpToolNames } from '../../agent/mcpNames';
-import { createStdioTransport } from '../../agent/mcpStdio';
 import { getMcpToolCatalog } from './mcpToolCatalog';
 
 const PROBE_TIMEOUT_MS = 8_000;
@@ -32,10 +28,11 @@ function requestInit(server: McpServerEntry) {
   return headers ? { requestInit: { headers } } : undefined;
 }
 
-function transport(server: McpServerEntry) {
+async function createTransport(server: McpServerEntry) {
   switch (server.transport) {
     case 'stdio': {
       if (!server.command) throw new Error('stdio server missing command');
+      const { createStdioTransport } = await import('../../agent/mcpStdio');
       return createStdioTransport({
         command: server.command,
         args: server.args ?? [],
@@ -44,10 +41,14 @@ function transport(server: McpServerEntry) {
     }
     case 'http': {
       if (!server.url) throw new Error('http server missing url');
+      const { StreamableHTTPClientTransport } = await import(
+        '@modelcontextprotocol/sdk/client/streamableHttp.js'
+      );
       return new StreamableHTTPClientTransport(new URL(server.url), requestInit(server));
     }
     case 'sse': {
       if (!server.url) throw new Error('sse server missing url');
+      const { SSEClientTransport } = await import('@modelcontextprotocol/sdk/client/sse.js');
       return new SSEClientTransport(new URL(server.url), requestInit(server));
     }
     default:
@@ -116,11 +117,12 @@ export async function listMcpOccupancyTools(server: McpServerEntry): Promise<Occ
 }
 
 async function probeMcpTools(server: McpServerEntry): Promise<ProbedTool[]> {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
   const client = new Client({ name: 'enso-code', version: '0.1.0' });
   try {
     return await withTimeout(
       (async () => {
-        await client.connect(transport(server));
+        await client.connect(await createTransport(server));
         return (await client.listTools()).tools;
       })(),
       PROBE_TIMEOUT_MS,

@@ -1,10 +1,17 @@
 import { statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import type { RendererContents } from '@platform';
 import { resolveTerminalShellFile, type TerminalShell } from '@shared/terminalShell';
 import type { TerminalCreateRequest, TerminalCreateResult } from '@shared/types';
 import { IPC_CHANNELS } from '@shared/types/ipc';
-import { type IPty, spawn } from 'node-pty';
+import type { IPty } from 'node-pty';
+
+let ptyModule: typeof import('node-pty') | undefined;
+function loadNodePty(): typeof import('node-pty') {
+  ptyModule ??= createRequire(import.meta.url)('node-pty') as typeof import('node-pty');
+  return ptyModule;
+}
 
 interface TerminalEntry {
   pty: IPty;
@@ -147,7 +154,7 @@ export function createTerminal(
   }
   try {
     const { cols, rows } = resolvePtySize(request.cols, request.rows);
-    const pty = spawn(spec.file, spec.args, {
+    const pty = loadNodePty().spawn(spec.file, spec.args, {
       name: 'xterm-256color',
       cwd: spec.cwd,
       cols,

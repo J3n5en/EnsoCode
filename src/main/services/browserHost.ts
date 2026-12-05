@@ -90,6 +90,8 @@ const MAX_HEADLESS_TABS = 4;
 /** 会话不在看的 Browser 进程，闲置这么久就卸掉（URL 仍落盘） */
 const IDLE_MS = 5 * 60 * 1000;
 const IDLE_TICK_MS = 30_000;
+/** 所有 tab 休眠/关闭且持续为空 2 分钟后，自动清理 persist:enso-browser 的 HTTP 缓存（保留 cookies/storage） */
+export const EMPTY_CACHE_CLEAR_MS = 2 * 60 * 1000;
 const SCREENSHOT_MAX_WIDTH = 1280;
 /**
  * 无头 tab 的布局 viewport。contentView 的子视图全画在 renderer 之上，无头只能
@@ -313,6 +315,7 @@ export class BrowserHost {
   private disposing = false;
   private readonly lastSeen = new Map<string, number>();
   private idleTimer: ReturnType<typeof setInterval> | undefined;
+  private emptyCacheTimer: ReturnType<typeof setTimeout> | undefined;
 
   /** guest view 需要挂在某扇窗口上才有 viewport；由 main/index.ts 注入主窗口获取器。 */
   setHostWindow(provider: () => BrowserWindow | null): void {
@@ -1896,7 +1899,9 @@ export class BrowserHost {
       this.tabClaims.closeTab(id);
       if (this.currentBySession.get(sessionId) === id) this.currentBySession.delete(sessionId);
       this.emitState(sessionId, id);
+      if (this.tabs.size === 0) this.scheduleEmptyCacheClear();
     });
+    this.cancelEmptyCacheClear();
     this.tabs.set(id, tab);
     this.currentBySession.set(sessionId, id);
     this.touch(id);
@@ -1958,6 +1963,24 @@ export class BrowserHost {
     this.detach(tab.view);
     if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
     this.emitState(tab.ownerSessionId, tab.id);
+    if (this.tabs.size === 0) this.scheduleEmptyCacheClear();
+  }
+
+  private cancelEmptyCacheClear(): void {
+    if (!this.emptyCacheTimer) return;
+    clearTimeout(this.emptyCacheTimer);
+    this.emptyCacheTimer = undefined;
+  }
+
+  private scheduleEmptyCacheClear(): void {
+    if (this.disposing || !this.guestSession || this.tabs.size > 0) return;
+    if (this.emptyCacheTimer) return;
+    this.emptyCacheTimer = setTimeout(() => {
+      this.emptyCacheTimer = undefined;
+      if (this.disposing || this.tabs.size > 0 || !this.guestSession) return;
+      void this.guestSession.clearCache().catch(() => {});
+    }, EMPTY_CACHE_CLEAR_MS);
+    this.emptyCacheTimer.unref?.();
   }
 
   async flush(): Promise<void> {
@@ -2133,6 +2156,7 @@ export class BrowserHost {
   /** 退出前：flush 后关掉全部 tab。 */
   async dispose(): Promise<void> {
     this.disposing = true;
+    this.cancelEmptyCacheClear();
     if (this.idleTimer) {
       clearInterval(this.idleTimer);
       this.idleTimer = undefined;

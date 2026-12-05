@@ -35,6 +35,7 @@ export default defineConfig({
     build: {
       // Agent utilityProcess 走 `?modulePath` isolated build；Main 保持官方单入口，
       // 避免手工 multi-input 把无 export 的启动入口 tree-shake 成 0B facade。
+      minify: 'esbuild',
       externalizeDeps: true,
     },
     resolve: {
@@ -47,6 +48,7 @@ export default defineConfig({
   },
   preload: {
     build: {
+      minify: 'esbuild',
       externalizeDeps: true,
       rollupOptions: {
         input: {
