@@ -23,7 +23,7 @@ import { getRecentProjects } from '../services/recentProjects';
 import { isMainRenderer } from '../services/renderers';
 import { unfollowTargetEverywhere } from '../services/secretary/following';
 import { removeConversationSessionFiles } from '../services/sessionFileCleanup';
-import { getSshConnectionStore } from '../services/sshConnectionStore';
+import { getSshConnectionStore, sshExecOptionsFromSecret } from '../services/sshConnectionStore';
 import { sshProbeDirectory } from '../services/sshProbe';
 import { getSourceAuthorityRegistry } from './agent';
 import { sessionWorktree } from './worktree';
@@ -307,8 +307,7 @@ export function registerProjectHandlers(): void {
       const secret = getSshConnectionStore().getSecret(parsed.sshConnectionId);
       if (!secret) return { accepted: false, error: 'SSH 连接不存在。' };
       const failure = await sshProbeDirectory(resolveSshTarget(secret), parsed.path, {
-        auth: secret.auth,
-        port: secret.port,
+        ...sshExecOptionsFromSecret(secret),
         password: secret.password,
         keyscanHost: secret.host,
       });

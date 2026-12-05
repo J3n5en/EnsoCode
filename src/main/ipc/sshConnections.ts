@@ -1,9 +1,13 @@
 import { ipcMain } from '@platform';
-import { resolveSshTarget } from '@shared/ssh';
+import { normalizeSshKeyPath, resolveSshTarget } from '@shared/ssh';
 import type { SshHostKeyChallenge } from '@shared/types';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { isMainRenderer } from '../services/renderers';
-import { getSshConnectionStore, type SshConnectionUpsert } from '../services/sshConnectionStore';
+import {
+  getSshConnectionStore,
+  type SshConnectionUpsert,
+  sshExecOptionsFromSecret,
+} from '../services/sshConnectionStore';
 import { trustSshHostKey } from '../services/sshHostKey';
 import { type SshProbeError, sshListRemoteDirs, sshProbeLogin } from '../services/sshProbe';
 import { getSourceAuthorityRegistry } from './agent';
@@ -39,7 +43,7 @@ function isTrustedWindow(webContentsId: number): boolean {
   return isMainRenderer(webContentsId);
 }
 
-function parseUpsert(value: unknown): SshConnectionUpsert | null {
+function parseUpsert(value: unknown): SshConnectionUpsert | { error: string } | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const row = value as Record<string, unknown>;
   if (typeof row.name !== 'string' || typeof row.host !== 'string') return null;
@@ -48,6 +52,8 @@ function parseUpsert(value: unknown): SshConnectionUpsert | null {
   if (row.user !== undefined && typeof row.user !== 'string') return null;
   if (row.port !== undefined && typeof row.port !== 'number') return null;
   if (row.password !== undefined && typeof row.password !== 'string') return null;
+  const keyPath = normalizeSshKeyPath(row.keyPath);
+  if (!keyPath.ok) return { error: keyPath.error };
   return {
     name: row.name,
     host: row.host,
@@ -56,6 +62,7 @@ function parseUpsert(value: unknown): SshConnectionUpsert | null {
     ...(typeof row.user === 'string' ? { user: row.user } : {}),
     ...(typeof row.port === 'number' ? { port: row.port } : {}),
     ...(typeof row.password === 'string' ? { password: row.password } : {}),
+    ...(keyPath.keyPath ? { keyPath: keyPath.keyPath } : {}),
   };
 }
 
@@ -69,6 +76,7 @@ export function registerSshConnectionHandlers(): void {
     if (!isTrustedWindow(event.sender.id)) return { ok: false, error: 'Invalid request.' };
     const parsed = parseUpsert(request);
     if (!parsed) return { ok: false, error: 'Invalid SSH connection.' };
+    if ('error' in parsed) return { ok: false, error: parsed.error };
     const result = getSshConnectionStore().upsert(parsed);
     if (result.ok) getSourceAuthorityRegistry()?.notifyProjection();
     return result;
@@ -97,8 +105,7 @@ export function registerSshConnectionHandlers(): void {
       const secret = getSshConnectionStore().getSecret(id);
       if (!secret) return { ok: false, error: '连接不存在。' };
       const result = await sshListRemoteDirs(resolveSshTarget(secret), remotePath || undefined, {
-        auth: secret.auth,
-        port: secret.port,
+        ...sshExecOptionsFromSecret(secret),
         password: secret.password,
         keyscanHost: secret.host,
       });
@@ -115,8 +122,7 @@ export function registerSshConnectionHandlers(): void {
     const secret = getSshConnectionStore().getSecret(id);
     if (!secret) return { ok: false, error: '连接不存在。' };
     const failure = await sshProbeLogin(resolveSshTarget(secret), {
-      auth: secret.auth,
-      port: secret.port,
+      ...sshExecOptionsFromSecret(secret),
       password: secret.password,
       keyscanHost: secret.host,
     });
@@ -133,7 +139,7 @@ export function registerSshConnectionHandlers(): void {
     const shown = shownHostKey(id);
     if (!shown) return { ok: false, error: '请先测试连接并核对主机密钥。' };
     const target = resolveSshTarget(secret);
-    const login = { auth: secret.auth, port: secret.port, password: secret.password };
+    const login = { ...sshExecOptionsFromSecret(secret), password: secret.password };
     const trusted = await trustSshHostKey(shown);
     // 写入后不带 accept-new 再登录一次，确认 ssh 认这条记录（别名与 HostName 对不上时会失败）
     if (trusted.ok) return trustOutcome(await sshProbeLogin(target, login));

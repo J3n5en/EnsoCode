@@ -47,6 +47,7 @@ export function SshSettings() {
   const [port, setPort] = React.useState('');
   const [auth, setAuth] = React.useState<SshAuth>('key');
   const [password, setPassword] = React.useState('');
+  const [keyPath, setKeyPath] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [testingId, setTestingId] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -74,6 +75,7 @@ export function SshSettings() {
     setPort('');
     setAuth('key');
     setPassword('');
+    setKeyPath('');
     setError(null);
     setOpen(true);
   };
@@ -86,6 +88,7 @@ export function SshSettings() {
     setPort(connection.port ? String(connection.port) : '');
     setAuth(connection.auth);
     setPassword('');
+    setKeyPath(connection.keyPath ?? '');
     setError(null);
     setOpen(true);
   };
@@ -103,6 +106,7 @@ export function SshSettings() {
       ...(parsedPort && Number.isInteger(parsedPort) ? { port: parsedPort } : {}),
       auth,
       ...(auth === 'password' && password ? { password } : {}),
+      ...(auth === 'key' && keyPath.trim() ? { keyPath: keyPath.trim() } : {}),
     });
     setBusy(false);
     if (!result.ok) {
@@ -302,6 +306,16 @@ export function SshSettings() {
                   </SelectPopup>
                 </Select>
               </Field>
+              {auth === 'key' && (
+                <Field>
+                  <FieldLabel>{t('Private key path (optional)')}</FieldLabel>
+                  <Input
+                    value={keyPath}
+                    onChange={(event) => setKeyPath(event.target.value)}
+                    placeholder={t('Leave blank to use ssh-agent or ~/.ssh/config')}
+                  />
+                </Field>
+              )}
               {auth === 'password' && (
                 <Field>
                   <FieldLabel>
