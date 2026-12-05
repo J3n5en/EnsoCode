@@ -299,6 +299,8 @@ export async function pruneChatImageCache(
     }
 
     if (!isValidChatImageFilename(name)) continue;
+    // 本次运行已把 URL 发给渲染层的文件不删：界面不会为它重新拉历史，删了就是裂图；下次启动再参与淘汰
+    if (known?.has(name)) continue;
 
     const lastUsedMs = Math.max(info.mtimeMs, info.atimeMs);
     if (now - lastUsedMs > maxAgeMs) {
@@ -321,6 +323,7 @@ export async function pruneChatImageCache(
     kept.sort((a, b) => a.lastUsedMs - b.lastUsedMs);
     for (const entry of kept) {
       if (totalBytes <= maxBytes) break;
+      if (known?.has(entry.name)) continue;
       try {
         await unlink(entry.path);
         known?.delete(entry.name);

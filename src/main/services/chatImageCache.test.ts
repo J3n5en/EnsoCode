@@ -258,6 +258,23 @@ describe('chatImageCache', () => {
     expect(existsSync(join(cacheDir, newFile))).toBe(true);
   });
 
+  it('本次运行已发给渲染层的图片不被清理，下次启动才可淘汰（界面上不出裂图）', async () => {
+    const large = makePayload(CHAT_IMAGE_EXTERNALIZE_MIN_BYTES + 2048, 0x77);
+    const url = cacheBase64Image(large.base64, 'image/png', { cacheDir, skipAutoPrune: true });
+    expect(url).toBe(`local-image://chat-image/${large.hash}.png`);
+    const file = join(cacheDir, `${large.hash}.png`);
+    const far = Date.now() + 30 * 24 * 60 * 60 * 1000;
+
+    const during = await pruneChatImageCache(cacheDir, { maxBytes: 0, maxAgeMs: 0, now: far });
+    expect(during.removedCount).toBe(0);
+    expect(existsSync(file)).toBe(true);
+
+    resetChatImageCacheStateForTest();
+    const nextLaunch = await pruneChatImageCache(cacheDir, { maxBytes: 0, maxAgeMs: 0, now: far });
+    expect(nextLaunch.removedCount).toBe(1);
+    expect(existsSync(file)).toBe(false);
+  });
+
   it('parseProjectedImagePart accepts inline data, imageUrl, or both, and rejects malformed parts', () => {
     expect(parseProjectedImagePart({ type: 'image', mimeType: 'image/png', data: 'AAAA' })).toEqual(
       {
