@@ -236,7 +236,7 @@ export function MemoryTelemetry({
         title: item.title,
         badge: '核验过期',
         badgeClass: 'bg-amber-500/12 text-amber-700 dark:text-amber-300',
-        detail: `核验于 ${item.verifiedAt.slice(0, 10)}，晚于其后的文档更新 (${item.updatedAt.slice(0, 10)})`,
+        detail: `核验于 ${item.verifiedAt.slice(0, 10)}，早于其后的文档更新 (${item.updatedAt.slice(0, 10)})`,
       });
     }
     for (const item of lint.deprecatedWithoutReplacement) {

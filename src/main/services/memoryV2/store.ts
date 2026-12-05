@@ -3098,6 +3098,7 @@ export class MemoryV2Store {
           updatedAt: d.updatedAt,
           usageCount: d.usageCount,
           appearances: d.appearances ?? 0,
+          ...(d.status === 'deprecated' ? { status: 'deprecated' as const } : {}),
         });
       }
     }

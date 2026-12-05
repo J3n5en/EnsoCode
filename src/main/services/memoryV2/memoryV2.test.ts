@@ -4153,4 +4153,39 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
     expect(isMemoryVerificationFresh(updatedExp)).toBe(true);
     store.close();
   });
+
+  it('从磁盘全量重建索引后 INDEX.md 仍剔除 deprecated 笔记（spaceCatalog 保留 status）', () => {
+    const dir = makeTempDir('enso-lifecycle-rebuild-index-');
+    const store = new MemoryV2Store(dir);
+    const now = new Date('2026-12-05T10:00:00.000Z');
+    store.writeDoc({
+      spaceId: 'proj:rb',
+      relPath: 'decisions/current.md',
+      title: '当前方案',
+      body: '现行方案。',
+      source: 'user_stated',
+      allowResurrect: true,
+      now,
+    });
+    store.writeDoc({
+      spaceId: 'proj:rb',
+      relPath: 'decisions/retired.md',
+      title: '已废弃方案',
+      body: '历史方案。',
+      source: 'observed',
+      status: 'deprecated',
+      supersededBy: 'decisions/current.md',
+      allowResurrect: true,
+      now,
+    });
+    const indexPath = path.join(dir, 'projects', 'rb', 'INDEX.md');
+    expect(fs.readFileSync(indexPath, 'utf8')).not.toContain('decisions/retired.md');
+
+    store.rebuildIndexFromDisk();
+
+    const rebuiltIndex = fs.readFileSync(indexPath, 'utf8');
+    expect(rebuiltIndex).toContain('decisions/current.md');
+    expect(rebuiltIndex).not.toContain('decisions/retired.md');
+    store.close();
+  });
 });
