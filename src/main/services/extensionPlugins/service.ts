@@ -2345,6 +2345,13 @@ export class ExtensionPluginService {
     return parsed.manifest.version;
   }
 
+  /** 退出收尾要不要等：还有插件进程（含共享宿主）没退 */
+  get hasRunningHosts(): boolean {
+    if (this.sharedHost?.processRunning) return true;
+    for (const proc of this.processes.values()) if (proc.running) return true;
+    return false;
+  }
+
   dispose(): Promise<void> {
     if (this.disposed) return this.disposed;
     this.isDisposed = true;

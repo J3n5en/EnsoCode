@@ -251,4 +251,82 @@ describe('runSharedPluginHost', () => {
     // 归不到任何槽位的异常交还给调用方整体退出
     expect(h.host.failCurrentSlot(new Error('host bug'))).toBe(false);
   });
+
+  it('still reaps the children of a slot that was restarted after a crash', async () => {
+    const h = createHarness();
+    const p = makePlugin(
+      'acme.crashy',
+      `import { spawn } from 'node:child_process';
+      let child = null;
+      export function activate(enso) {
+        enso.tools.register('ping', async () => {
+          if (!child) child = spawn('sleep', ['30'], { stdio: 'ignore' });
+          return { content: String(child.pid) };
+        });
+      }`
+    );
+    const pids: number[] = [];
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const until = async (cond: () => boolean) => {
+      const deadline = Date.now() + 3000;
+      while (!cond() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+    };
+    try {
+      for (let round = 0; round < 2; round++) {
+        h.deliver({
+          t: 'mux',
+          pluginId: 'acme.crashy',
+          frame: {
+            t: 'init',
+            pluginId: 'acme.crashy',
+            pluginRoot: p.root,
+            main: 'main.mjs',
+            dataDir: p.dataDir,
+          },
+        });
+        await until(
+          () => h.sent.filter((m) => m.t === 'mux' && m.frame.t === 'ready').length > round
+        );
+        const id = `c${round}`;
+        h.deliver({
+          t: 'mux',
+          pluginId: 'acme.crashy',
+          frame: {
+            t: 'call',
+            id,
+            method: 'tool.execute',
+            payload: { name: 'ping', args: {} },
+            invocationId: `inv-${round}`,
+            sessionId: null,
+            projectRoot: null,
+          },
+        });
+        const res = await h.waitFor(
+          (m): m is Extract<SharedPluginHostToMain, { t: 'mux' }> =>
+            m.t === 'mux' && m.frame.t === 'res' && m.frame.id === id
+        );
+        const frame = res.frame as { value: { content: string } };
+        pids.push(Number(frame.value.content));
+        if (round === 0) {
+          h.scope.run('acme.crashy', () => h.host.failCurrentSlot(new Error('boom')));
+          await until(() => !alive(pids[0]!));
+          expect(alive(pids[0]!)).toBe(false);
+        }
+      }
+      expect(alive(pids[1]!)).toBe(true);
+
+      h.deliver({ t: 'mux', pluginId: 'acme.crashy', frame: { t: 'shutdown' } });
+      await until(() => !alive(pids[1]!));
+      expect(alive(pids[1]!)).toBe(false);
+    } finally {
+      for (const pid of pids) if (alive(pid)) process.kill(pid, 'SIGKILL');
+    }
+  });
 });
