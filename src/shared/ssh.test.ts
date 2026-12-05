@@ -4,6 +4,8 @@ import {
   buildSshExecArgs,
   buildSshPtyArgs,
   buildSshShellCommand,
+  expandSshKeyPath,
+  normalizeSshKeyPath,
   resolveSshTarget,
   shellQuote,
 } from './ssh';
@@ -117,5 +119,116 @@ describe('buildSshShellCommand', () => {
     expect(cmd).toContain("'user@dev-box'");
     // 远端命令整体作为最后一个参数,内层 quote 嵌套安全
     expect(cmd).toContain(shellQuote("cd '/srv/my app' && bash -lc 'npm run dev'"));
+  });
+});
+
+describe('私钥路径', () => {
+  const keyWithControl = [
+    '-o',
+    'BatchMode=yes',
+    '-p',
+    '2222',
+    '-o',
+    'ConnectTimeout=10',
+    '-o',
+    'ControlMaster=auto',
+    '-o',
+    'ControlPath=/tmp/cm-%C',
+    '-o',
+    'ControlPersist=600',
+    '--',
+    'user@dev-box',
+    "'ls'",
+  ];
+  const plainKey = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '--', 'h', 'true'];
+  const password = [
+    '-o',
+    'PreferredAuthentications=password,keyboard-interactive',
+    '-o',
+    'NumberOfPasswordPrompts=1',
+    '-o',
+    'IdentitiesOnly=yes',
+    '-o',
+    'ConnectTimeout=10',
+    '--',
+    'h',
+    'true',
+  ];
+
+  it('未填私钥路径:argv 与今天逐项一致', () => {
+    for (const keyPath of [undefined, '']) {
+      expect(
+        buildSshExecArgs('user@dev-box', "'ls'", {
+          auth: 'key',
+          port: 2222,
+          controlPath: '/tmp/cm-%C',
+          keyPath,
+        })
+      ).toEqual(keyWithControl);
+      expect(buildSshExecArgs('h', 'true', { keyPath })).toEqual(plainKey);
+      expect(buildSshExecArgs('h', 'true', { auth: 'password', keyPath })).toEqual(password);
+    }
+  });
+
+  it('填了私钥路径:-i 独占一个参数并只用这把钥匙,目标与远端命令仍收尾', () => {
+    expect(
+      buildSshExecArgs('user@dev-box', "'ls'", {
+        auth: 'key',
+        controlPath: '/tmp/cm-%C',
+        keyPath: '/home/u/my keys/id_work',
+      })
+    ).toEqual([
+      '-o',
+      'BatchMode=yes',
+      '-i',
+      '/home/u/my keys/id_work',
+      '-o',
+      'IdentitiesOnly=yes',
+      '-o',
+      'ConnectTimeout=10',
+      '-o',
+      'ControlMaster=auto',
+      '-o',
+      'ControlPath=/tmp/cm-%C',
+      '-o',
+      'ControlPersist=600',
+      '--',
+      'user@dev-box',
+      "'ls'",
+    ]);
+    expect(buildSshShellCommand('h', 'true', { keyPath: '/home/u/my keys/id' })).toContain(
+      "'-i' '/home/u/my keys/id' '-o' 'IdentitiesOnly=yes'"
+    );
+    const pty = buildSshPtyArgs('h', { auth: 'key', keyPath: '/k' });
+    expect(pty.slice(0, 6)).toEqual(['-tt', '-o', 'BatchMode=yes', '-i', '/k', '-o']);
+  });
+
+  it('密码认证忽略私钥路径', () => {
+    expect(buildSshExecArgs('h', 'true', { auth: 'password', keyPath: '/k' })).toEqual(password);
+  });
+
+  it('expandSshKeyPath 只展开当前用户的 ~', () => {
+    expect(expandSshKeyPath('~/k', '/home/u')).toBe('/home/u/k');
+    expect(expandSshKeyPath('~', '/home/u')).toBe('/home/u');
+    expect(expandSshKeyPath('~\\k', 'C:\\Users\\u')).toBe('C:\\Users\\u\\k');
+    expect(expandSshKeyPath('~user/k', '/home/u')).toBe('~user/k');
+    expect(expandSshKeyPath('~/my keys/id', '/home/u')).toBe('/home/u/my keys/id');
+    expect(expandSshKeyPath('/etc/k', '/home/u')).toBe('/etc/k');
+  });
+
+  it('normalizeSshKeyPath:空白即沿用系统默认,控制字符/超长/非字符串拒绝', () => {
+    expect(normalizeSshKeyPath('   ')).toEqual({ ok: true });
+    expect(normalizeSshKeyPath(undefined)).toEqual({ ok: true });
+    expect(normalizeSshKeyPath('  ~/.ssh/id_work ')).toEqual({
+      ok: true,
+      keyPath: '~/.ssh/id_work',
+    });
+    expect(normalizeSshKeyPath(`/${'a'.repeat(1023)}`)).toEqual({
+      ok: true,
+      keyPath: `/${'a'.repeat(1023)}`,
+    });
+    for (const bad of ['/a\nb', '/a\u0000b', '/a\u007fb', `/${'a'.repeat(1024)}`, 42, null]) {
+      expect(normalizeSshKeyPath(bad).ok).toBe(false);
+    }
   });
 });

@@ -1,4 +1,5 @@
 import { isUuid } from '../builtinAgents';
+import { normalizeSshKeyPath } from '../ssh';
 
 export type SshAuth = 'key' | 'password';
 
@@ -19,6 +20,8 @@ export interface SshConnection {
   port?: number;
   auth: SshAuth;
   hasPassword: boolean;
+  /** 仅 key 认证:用户填写的私钥路径(未展开 ~),回填编辑表单用 */
+  keyPath?: string;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -27,7 +30,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const isNonEmptyString = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0;
 
-const allowed = ['id', 'name', 'host', 'user', 'port', 'auth', 'hasPassword'] as const;
+const allowed = ['id', 'name', 'host', 'user', 'port', 'auth', 'hasPassword', 'keyPath'] as const;
 const hostKeyKeys = ['host', 'port', 'fingerprint', 'keyType'] as const;
 
 export function parseSshConnection(value: unknown): SshConnection | null {
@@ -48,6 +51,10 @@ export function parseSshConnection(value: unknown): SshConnection | null {
     (!Number.isInteger(value.port) || (value.port as number) < 1 || (value.port as number) > 65535)
   ) {
     return null;
+  }
+  if (value.keyPath !== undefined) {
+    const normalized = normalizeSshKeyPath(value.keyPath);
+    if (!normalized.ok || normalized.keyPath !== value.keyPath) return null;
   }
   return value as unknown as SshConnection;
 }
