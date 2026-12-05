@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => {
   const baseWindows: MockWindow[] = [];
@@ -147,6 +147,19 @@ describe('outerWindowWebPreferences', () => {
 });
 
 describe('createAppWindow BaseWindow & dynamic transparency', () => {
+  // Electron 运行时恒有 resourcesPath；Node 下没有，Linux/Windows 解析窗口图标时要用
+  const resourcesPath = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+  beforeAll(() => {
+    Object.defineProperty(process, 'resourcesPath', {
+      value: '/tmp/enso-resources',
+      configurable: true,
+    });
+  });
+  afterAll(() => {
+    if (resourcesPath) Object.defineProperty(process, 'resourcesPath', resourcesPath);
+    else Reflect.deleteProperty(process, 'resourcesPath');
+  });
+
   beforeEach(() => {
     mocks.baseWindows.length = 0;
     mocks.browserWindows.length = 0;
@@ -203,5 +216,23 @@ describe('createAppWindow BaseWindow & dynamic transparency', () => {
     expect(mocks.browserWindows).toHaveLength(1);
     expect(mocks.baseWindows).toHaveLength(0);
     expect(windowFromWebContents(win.webContents)).toBe(win);
+  });
+
+  it.each(['linux', 'win32'] as const)('%s 上解析窗口图标后照常建主窗口与副窗口', (platform) => {
+    const original = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+    try {
+      const main = createAppWindow({
+        entry: 'index',
+        width: 1200,
+        height: 800,
+        pinWorkbenchView: true,
+      });
+      const secondary = createAppWindow({ entry: 'pdf', width: 900, height: 700 });
+      expect(mocks.baseWindows).toEqual([main]);
+      expect(mocks.browserWindows).toEqual([secondary]);
+    } finally {
+      if (original) Object.defineProperty(process, 'platform', original);
+    }
   });
 });
