@@ -4,11 +4,11 @@ import { type RefObject, useEffect } from 'react';
 /**
  * 用实际标题栏配色同步原生按钮。画布将 OKLCH 等 CSS 颜色转为 Electron 可接受的十六进制色。
  * 按钮底色保留 alpha：标题栏透明/半透明（壁纸模式）时原生按钮区一起透出壁纸，
- * 不再是一块实色。宿主窗口底色取画布色，必须不透明。
+ * 不再是一块实色。宿主窗口底色取画布色，必须不透明；每个平台都要同步，否则
+ * 应用主题和系统主题不一致时，缩放和首帧会闪出启动时的系统色。
  */
 export function useNativeWindowControls(ref: RefObject<HTMLElement | null>): void {
   useEffect(() => {
-    if (window.electronAPI.env.platform !== 'win32') return;
     const header = ref.current;
     if (!header) return;
     const canvas = document.createElement('canvas');

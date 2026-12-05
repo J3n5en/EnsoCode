@@ -115,14 +115,16 @@ export function registerWindowHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.WINDOW_SET_TITLE_BAR_APPEARANCE, (event, raw: unknown) => {
     const appearance = parseTitleBarAppearance(raw);
     const win = senderWindow(event);
-    if (!appearance || !win || process.platform !== 'win32') {
+    if (!appearance || !win) {
       return { ok: false, error: 'Invalid native title bar appearance' };
     }
     if (getWindowWebContents(win).id !== event.sender.id) {
       return { ok: false, error: 'Only the window renderer may update its title bar' };
     }
     try {
-      win.setTitleBarOverlay({ color: appearance.color, symbolColor: appearance.symbolColor });
+      if (process.platform === 'win32') {
+        win.setTitleBarOverlay({ color: appearance.color, symbolColor: appearance.symbolColor });
+      }
       // 宿主窗口保持不透明；半透明标题栏没有可用底色时保留原值
       const surface = windowSurfaceColor(appearance);
       if (surface) setWindowSurfaceColor(win, surface);

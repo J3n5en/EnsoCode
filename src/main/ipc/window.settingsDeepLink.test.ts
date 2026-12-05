@@ -89,4 +89,40 @@ describe('设置只在主窗口里打开', () => {
     handler?.({ sender: { id: 99 } }, false);
     expect(mocks.setWorkbenchTransparent).not.toHaveBeenCalled();
   });
+
+  it('applies the renderer surface colour on every platform and keeps the caption overlay on Windows', () => {
+    const win = {
+      isDestroyed: () => false,
+      setTitleBarOverlay: vi.fn(),
+    };
+    const sender = { id: 7 };
+    mocks.windowFromWebContents.mockReturnValue(win);
+    mocks.getWindowWebContents.mockReturnValue({ id: 7 });
+    mocks.setWindowSurfaceColor.mockClear();
+    const handler = mocks.handlers.get(IPC_CHANNELS.WINDOW_SET_TITLE_BAR_APPEARANCE);
+    const appearance = { color: '#112233cc', symbolColor: '#ffffff', surface: '#18181b' };
+    const previous = process.platform;
+    try {
+      Object.defineProperty(process, 'platform', { value: 'darwin' });
+      expect(handler?.({ sender }, appearance)).toEqual({ ok: true });
+      expect(mocks.setWindowSurfaceColor).toHaveBeenCalledWith(win, '#18181b');
+      expect(win.setTitleBarOverlay).not.toHaveBeenCalled();
+
+      Object.defineProperty(process, 'platform', { value: 'linux' });
+      mocks.setWindowSurfaceColor.mockClear();
+      expect(handler?.({ sender }, appearance)).toEqual({ ok: true });
+      expect(mocks.setWindowSurfaceColor).toHaveBeenCalledWith(win, '#18181b');
+      expect(win.setTitleBarOverlay).not.toHaveBeenCalled();
+
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      expect(handler?.({ sender }, appearance)).toEqual({ ok: true });
+      expect(win.setTitleBarOverlay).toHaveBeenCalledWith({
+        color: '#112233cc',
+        symbolColor: '#ffffff',
+      });
+      expect(mocks.setWindowSurfaceColor).toHaveBeenCalledWith(win, '#18181b');
+    } finally {
+      Object.defineProperty(process, 'platform', { value: previous });
+    }
+  });
 });
