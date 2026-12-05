@@ -521,6 +521,19 @@ describe('parent/child commands', () => {
         parseAgentCommand({ ...base, remote: { host: 'h', auth: 'key', timeoutSeconds } })
       ).toBeNull();
     }
+    const withKeyPath = {
+      ...base,
+      remote: { host: 'h', auth: 'key', keyPath: '/home/u/my keys/id_work' },
+    };
+    expect(parseAgentCommand(withKeyPath)).toEqual(withKeyPath);
+    for (const remote of [
+      { host: 'h', auth: 'password', password: 's3cret', keyPath: '/home/u/.ssh/id' },
+      { host: 'h', auth: 'key', keyPath: '' },
+      { host: 'h', auth: 'key', keyPath: '/home/u/id\n-oProxyCommand=x' },
+      { host: 'h', auth: 'key', keyPath: 42 },
+    ]) {
+      expect(parseAgentCommand({ ...base, remote })).toBeNull();
+    }
   });
 
   it('release-parent 可解析（Move to worktree 依赖；漏白名单会被 worker 静默丢弃）', () => {
