@@ -46,32 +46,6 @@ export function extractPullRef(
   return number ? { number: Number(number[1]) } : null;
 }
 
-function count(raw: string): number | null {
-  return /^\d+$/u.test(raw) ? Number(raw) : null;
-}
-
-/** 重命名的两种写法都取新路径：a/{old => new}/b 与 old => new */
-function renamedPath(raw: string): string {
-  const braced = raw.replace(/\{[^{}]* => ([^{}]*)\}/gu, '$1').replace(/\/{2,}/gu, '/');
-  const arrow = braced.lastIndexOf(' => ');
-  return arrow >= 0 ? braced.slice(arrow + 4) : braced;
-}
-
-/** `git diff --numstat` / `git show --numstat` 的输出 */
-export function parseNumstat(stdout: string): SecretaryReportFile[] {
-  const files: SecretaryReportFile[] = [];
-  for (const line of stdout.split('\n')) {
-    const match = /^(\d+|-)\t(\d+|-)\t(.+)$/u.exec(line);
-    if (!match) continue;
-    files.push({
-      path: renamedPath(match[3] ?? ''),
-      additions: count(match[1] ?? ''),
-      deletions: count(match[2] ?? ''),
-    });
-  }
-  return files;
-}
-
 const PULL_STATES = new Set(['OPEN', 'MERGED', 'CLOSED']);
 
 function record(value: unknown): Record<string, unknown> | null {

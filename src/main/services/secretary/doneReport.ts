@@ -1,12 +1,13 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { extractReportRefs } from '@shared/secretary/daily';
-import { extractPullRef, parseNumstat, parsePullView } from '@shared/secretary/doneReport';
+import { extractPullRef, parsePullView } from '@shared/secretary/doneReport';
 import type {
   SecretaryDoneReport,
   SecretaryReportFile,
   SecretaryStoredReport,
 } from '@shared/types/secretary';
+import { parseNumstatZ } from './repoDiff';
 import type { GitRunner } from './repoStatus';
 
 /** 结果视图最多列这么多文件，其余只给条数 */
@@ -44,7 +45,15 @@ async function numstat(
   args: readonly string[]
 ): Promise<SecretaryReportFile[] | null> {
   const result = await deps.git(cwd, args);
-  return result.code === 0 ? parseNumstat(result.stdout) : null;
+  if (result.code !== 0) return null;
+  // 必须带 -z 读：不加时 git 把非 ASCII、含引号/反斜杠/换行/制表符的路径按 C 风格转义再加双引号
+  // （"PHP-\351\253\230…" 就是 core.quotePath=true 的输出），-z 才是原样 UTF-8，且 quotePath=false 也挡不住
+  // 引号与换行；这里的路径就是要给用户看的真实文件名，落到磁盘上才对得上。
+  return parseNumstatZ(result.stdout).map((entry) => ({
+    path: entry.path,
+    additions: entry.added,
+    deletions: entry.deleted,
+  }));
 }
 
 /**
@@ -75,11 +84,12 @@ export async function buildDoneReport(
   if (!files && workspace) {
     const commit = extractReportRefs(report?.text).commit;
     if (commit)
-      files = await numstat(deps, workspace.cwd, ['show', '--numstat', '--format=', commit]);
+      files = await numstat(deps, workspace.cwd, ['show', '--numstat', '-z', '--format=', commit]);
     else if (workspace.baseCommit)
       files = await numstat(deps, workspace.cwd, [
         'diff',
         '--numstat',
+        '-z',
         workspace.baseCommit,
         'HEAD',
       ]);
