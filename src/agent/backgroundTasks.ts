@@ -1014,28 +1014,6 @@ export class BackgroundTaskManager {
     return result;
   }
 
-  /**
-   * 释放会话树（父会话及其 `${sessionId}::` 子会话）的已完成任务与 owners 内存映射。
-   * 运行中的任务保留；磁盘日志仍可通过 `<taskId>.owner.json` 回退校验权限。
-   */
-  releaseSession(sessionId: string): void {
-    const touched = new Set<string>();
-    for (const [taskId, task] of this.tasks) {
-      if (!inSessionTree(task.sessionId, sessionId)) continue;
-      if (task.info.status === 'running') continue;
-      task.logStream?.end();
-      this.tasks.delete(taskId);
-      this.owners.delete(taskId);
-      touched.add(task.sessionId);
-    }
-    for (const [taskId, owner] of this.owners) {
-      if (!inSessionTree(owner, sessionId)) continue;
-      if (this.tasks.has(taskId)) continue;
-      this.owners.delete(taskId);
-    }
-    for (const sid of touched) this.emitLevel(sid);
-  }
-
   /** 任务的磁盘日志路径（回执用）；未知任务为 undefined */
   logPathOf(taskId: string): string | undefined {
     return this.tasks.get(taskId)?.logPath;

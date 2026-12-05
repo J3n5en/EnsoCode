@@ -362,7 +362,6 @@ import {
 import {
   EVICTION_SWEEP_INTERVAL_MS,
   type EvictionCandidate,
-  FORK_BASE_IDLE_TTL_MS,
   selectEvictable,
 } from './sessionEviction';
 import { branchSessionFromPersistedFile, resolveForkLeafId } from './sessionFork';
@@ -690,6 +689,8 @@ interface ManagedSession {
 /** 会话 spawn 时选中的常驻 MCP。授权后把当时没连上的工具补进这个会话。 */
 interface McpHotplug {
   serverKeys: ReadonlySet<string>;
+  /** 会话正在用的 MCP（常驻 + 已按需连上的，秘书也算）：有引用的 stdio 连接不做空闲回收 */
+  refs: Set<string>;
   adopt: (tools: readonly ToolDefinition[]) => void;
   pending: ToolDefinition[];
 }
@@ -1102,7 +1103,7 @@ export class SessionSupervisor {
     hasActiveSessionReferences: (server) => {
       const key = this.mcpServerKey(server);
       for (const [sessionId, plug] of this.mcpHotplug) {
-        if (this.sessions.has(sessionId) && plug.serverKeys.has(key)) return true;
+        if (this.sessions.has(sessionId) && plug.refs.has(key)) return true;
       }
       return false;
     },
@@ -1657,47 +1658,21 @@ export class SessionSupervisor {
 
   private evictionCandidate(managed: ManagedSession): EvictionCandidate {
     const id = managed.identity.sessionId;
-    const isChild = Boolean(managed.parentId || managed.childIdentity);
-    let lastActivityAt = managed.lastActivityAt;
-    let hasActiveChildren = false;
-    if (!isChild) {
-      const prefix = `${id}::`;
-      for (const [childId, child] of this.sessions) {
-        if (!childId.startsWith(prefix)) continue;
-        if (child.lastActivityAt > lastActivityAt) lastActivityAt = child.lastActivityAt;
-        if (
-          child.status === 'running' ||
-          this.pinned.has(childId) ||
-          this.sessionHasPendingWork(child)
-        ) {
-          hasActiveChildren = true;
-        }
-      }
-    }
     return {
       sessionId: id,
-      isChild,
+      isChild: Boolean(managed.parentId || managed.childIdentity),
       status: managed.status,
-      lastActivityAt,
+      lastActivityAt: managed.lastActivityAt,
       hasPendingWork: this.sessionHasPendingWork(managed),
-      hasChildren: hasActiveChildren,
+      hasChildren:
+        managed.coworkers.size > 0 ||
+        [...this.sessions.keys()].some((key) => key.startsWith(`${id}::`)),
     };
   }
 
   private evictIdleSessions(): void {
-    const now = Date.now();
-    // 提示缓存 TTL（5 分钟）过后，释放不再可能命中缓存的 forkBase 底稿，避免长期持有整份请求消息数组
-    for (const managed of this.sessions.values()) {
-      if (
-        managed.forkBase &&
-        managed.status !== 'running' &&
-        now - managed.lastActivityAt >= FORK_BASE_IDLE_TTL_MS
-      ) {
-        managed.forkBase = undefined;
-      }
-    }
     const candidates = [...this.sessions.values()].map((m) => this.evictionCandidate(m));
-    const evictable = selectEvictable(candidates, this.pinned, now);
+    const evictable = selectEvictable(candidates, this.pinned, Date.now());
     if (evictable.length === 0) {
       this.updateWorkerIdle();
       return;
@@ -1850,7 +1825,6 @@ export class SessionSupervisor {
     } catch {}
     this.sessions.delete(parentId);
     this.mcpHotplug.delete(parentId);
-    this.bgTasks.releaseSession(parentId);
     this.options.emit({
       type: 'parent-ended',
       identity: managed.identity,
@@ -3644,12 +3618,12 @@ export class SessionSupervisor {
       );
     /** 按需 MCP：首次 codemode / tool_search 调用时连接，工具经同一套审批与装饰后动态注册 */
     const deferredMcpLoader =
-      (toolGate: ApprovalGate, finish: (tools: Def[]) => Def[]) =>
+      (ownerId: string, toolGate: ApprovalGate, finish: (tools: Def[]) => Def[]) =>
       async (server: McpServerSpawnConfig): Promise<Def[] | null> => {
         const resolved = await this.mcp.resolve(server);
-        return resolved.ok
-          ? finish(resolved.tools.map((tool) => withApproval(toolGate, 'mcp', tool)))
-          : null;
+        if (!resolved.ok) return null;
+        this.mcpHotplug.get(ownerId)?.refs.add(this.mcpServerKey(server));
+        return finish(resolved.tools.map((tool) => withApproval(toolGate, 'mcp', tool)));
       };
     const buildCoreTools = (): Def[] => [
       ...(toolEnabled(WORKSPACE_WRITE_TOOL_ID)
@@ -3878,7 +3852,9 @@ export class SessionSupervisor {
             budget: childBudget,
           });
         const subTools = omitNamedTools(decorateChild(rawSubTools), disabledTools);
-        childCodemode.bindDeferredTools(deferredMcpLoader(childGate, decorateChild));
+        childCodemode.bindDeferredTools(
+          deferredMcpLoader(childIdentity?.sessionId ?? sessionId, childGate, decorateChild)
+        );
         const sessionManager = childResume
           ? SessionManager.open(childResume, this.options.sessionDir, cwd)
           : ephemeral
@@ -4317,7 +4293,7 @@ export class SessionSupervisor {
       (tool) => !secretaryMode || isSecretaryToolAllowed(tool.name, secretaryExtraToolNames)
     );
     codemodeHost.bindDeferredTools(
-      deferredMcpLoader(gate, (tools) =>
+      deferredMcpLoader(sessionId, gate, (tools) =>
         decorateSessionTools(planGated(tools), { runaway, budget })
       )
     );
@@ -4389,7 +4365,8 @@ export class SessionSupervisor {
           cursorBridge,
           reminders
         );
-      }
+      },
+      directMcp.map((server) => this.mcpServerKey(server))
     );
     if (instanceId) managedRef.instanceId = instanceId;
     managedRef.agentControl = agentControl;
@@ -5329,7 +5306,6 @@ export class SessionSupervisor {
       } catch {}
       this.sessions.delete(coworkerId);
       this.mcpHotplug.delete(coworkerId);
-      this.bgTasks.releaseSession(coworkerId);
       this.settleRound(managed);
     }
     let dismissedName = managed?.coworkerName ?? coworkerId.split('::cw-').at(-1) ?? coworkerId;
@@ -5535,9 +5511,10 @@ export class SessionSupervisor {
   private rememberMcpHotplug(
     sessionId: string,
     serverKeys: ReadonlySet<string>,
-    adopt: (tools: readonly ToolDefinition[]) => void
+    adopt: (tools: readonly ToolDefinition[]) => void,
+    refs: Iterable<string> = serverKeys
   ): void {
-    this.mcpHotplug.set(sessionId, { serverKeys, adopt, pending: [] });
+    this.mcpHotplug.set(sessionId, { serverKeys, refs: new Set(refs), adopt, pending: [] });
   }
 
   /** 会话正忙时先攒着：中途重建工具表会碰到还在执行的工具。 */

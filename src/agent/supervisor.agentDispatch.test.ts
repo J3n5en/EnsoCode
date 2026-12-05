@@ -21,6 +21,9 @@ const mocks = vi.hoisted(() => ({
   mcpToolsFor: vi.fn(),
   mcpResolve: vi.fn(),
   mcpRefresh: vi.fn(),
+  mcpOptions: undefined as
+    | { hasActiveSessionReferences?: (server: { id?: string; name: string }) => boolean }
+    | undefined,
   createAgentSession: vi.fn(),
   loaderOptions: [] as Array<Record<string, unknown>>,
   closeAgySession: vi.fn(async (_sessionId: string) => undefined),
@@ -38,6 +41,9 @@ vi.mock('./cursor/loadProvider', () => ({
 
 vi.mock('./mcp', () => ({
   McpManager: class {
+    constructor(options: typeof mocks.mcpOptions) {
+      mocks.mcpOptions = options;
+    }
     toolsFor = mocks.mcpToolsFor;
     resolve = mocks.mcpResolve;
     refresh = mocks.mcpRefresh;
@@ -1103,6 +1109,77 @@ describe('SessionSupervisor deterministic child lifecycle', () => {
     await settleUntil(() => events.some((event) => event.type === 'approval-request'));
     const request = events.find((event) => event.type === 'approval-request');
     expect(request).toMatchObject({ request: { tool: 'mcp__notes__read', kind: 'mcp' } });
+    await supervisor.shutdown();
+  });
+
+  it('会话按需连上的 MCP 与秘书会话的常驻 MCP 都算活跃引用：空闲回收不关掉它们，会话结束后才放行', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const direct = { id: 'd', name: 'direct', transport: 'stdio' as const, command: 'd' };
+    const deferred = {
+      id: 'n',
+      name: 'notes',
+      transport: 'stdio' as const,
+      command: 'n',
+      loadMode: 'deferred' as const,
+      toolNames: ['read'],
+    };
+    mocks.mcpResolve.mockReset().mockResolvedValue({ ok: true, tools: [] });
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-dispatch-mcp-refs-')),
+    });
+    const referenced = mocks.mcpOptions!.hasActiveSessionReferences!;
+    supervisor.handleCommand({
+      type: 'spawn-parent',
+      identity: parent,
+      cwd: '/workspace',
+      model,
+      mcpServers: [deferred],
+    });
+    await waitFor(events, 'parent-ready');
+    expect(referenced(deferred)).toBe(false);
+    const factories = (mocks.loaderOptions.at(-1) as { extensionFactories: unknown[] })
+      .extensionFactories as Array<{ name?: string; factory?: (pi: unknown) => void }>;
+    const handlers = new Map<string, Array<(event: unknown) => unknown>>();
+    factories[0]?.factory?.({
+      on: (event: string, handler: (event: unknown) => unknown) =>
+        handlers.set(event, [...(handlers.get(event) ?? []), handler]),
+      registerTool: () => {},
+      appendEntry: () => {},
+      getAllTools: () => [],
+      getActiveTools: () => [],
+      getSettings: () => ({}),
+    });
+    for (const handler of handlers.get('tool_call') ?? []) {
+      await handler({ toolName: 'codemode', toolCallId: 'c1', input: { code: 'return 1;' } });
+    }
+    expect(mocks.mcpResolve).toHaveBeenCalledWith(deferred);
+    expect(referenced(deferred)).toBe(true);
+
+    const secretary = {
+      sessionId: 'secretary',
+      generation: '55555555-5555-4555-8555-555555555555',
+    };
+    supervisor.handleCommand({
+      type: 'spawn-parent',
+      identity: secretary,
+      cwd: '/workspace',
+      model,
+      mcpServers: [direct],
+      secretaryMode: true,
+    });
+    await settleUntil(
+      () =>
+        events.filter(
+          (event) => event.type === 'parent-ready' && event.identity.sessionId === 'secretary'
+        ).length > 0
+    );
+    expect(referenced(direct)).toBe(true);
+
+    supervisor.handleCommand({ type: 'release-parent', identity: parent });
+    await settleUntil(() => events.some((event) => event.type === 'parent-ended'));
+    expect(referenced(deferred)).toBe(false);
     await supervisor.shutdown();
   });
 
@@ -3263,7 +3340,7 @@ describe('SessionSupervisor idle eviction', () => {
     vi.useRealTimers();
   });
 
-  it('子会话活跃期间父会话不被闲置回收，子会话一同空闲超期后整棵树随父会话回收', async () => {
+  it('子会话存活期间父会话不被闲置回收（运行中或空闲的子代理都保活，回收会丢失 coworker）', async () => {
     const events: AgentWorkerEvent[] = [];
     const supervisor = new SessionSupervisor({
       emit: (event) => events.push(event),
@@ -3304,7 +3381,7 @@ describe('SessionSupervisor idle eviction', () => {
       )
     ).toEqual([]);
 
-    // 子会话收口并一同空闲超期：父子整棵树一起回收
+    // 子会话收口并一同空闲超期：子代理仍挂在树上，父会话照样不回收
     childSession.emit({ type: 'agent_end', messages: [] });
     childSession.emit({ type: 'agent_settled' });
     await vi.advanceTimersByTimeAsync(31 * 60_000);
@@ -3313,7 +3390,7 @@ describe('SessionSupervisor idle eviction', () => {
       events.filter(
         (event) => event.type === 'parent-ended' && event.identity.sessionId === 'parent'
       )
-    ).toEqual([expect.objectContaining({ type: 'parent-ended', reason: 'evicted' })]);
+    ).toEqual([]);
     await supervisor.shutdown();
     vi.useRealTimers();
   });
@@ -3981,7 +4058,7 @@ describe('supervisor memory & perf optimizations', () => {
     }));
   });
 
-  it('evicts idle parent together with idle children past TTL, but blocks when a child is running', async () => {
+  it('does not evict a parent while any child session exists, running or idle', async () => {
     const events: AgentWorkerEvent[] = [];
     const supervisor = new SessionSupervisor({
       emit: (event) => events.push(event),
@@ -4044,20 +4121,18 @@ describe('supervisor memory & perf optimizations', () => {
     await settle();
     expect(events.filter((e) => e.type === 'parent-ended')).toHaveLength(0);
 
-    // Once child is idle past TTL, parent + child tree is evicted
+    // An idle child past TTL still blocks: evicting would destroy the coworker for good
     childManaged.status = 'idle';
     internals.evictIdleSessions();
-    await settleUntil(() => events.some((e) => e.type === 'parent-ended'));
-    expect(events).toContainEqual(
-      expect.objectContaining({ type: 'parent-ended', identity: parent, reason: 'evicted' })
-    );
-    expect(childDispose).toHaveBeenCalled();
-    expect(internals.sessions.has(parent.sessionId)).toBe(false);
-    expect(internals.sessions.has(child.sessionId)).toBe(false);
+    await settle();
+    expect(events.filter((e) => e.type === 'parent-ended')).toHaveLength(0);
+    expect(childDispose).not.toHaveBeenCalled();
+    expect(internals.sessions.has(parent.sessionId)).toBe(true);
+    expect(internals.sessions.has(child.sessionId)).toBe(true);
     await supervisor.shutdown();
   });
 
-  it('evicts failed parent session past TTL', async () => {
+  it('does not evict a failed parent session past TTL (keeps its failed state visible)', async () => {
     const events: AgentWorkerEvent[] = [];
     const supervisor = new SessionSupervisor({
       emit: (event) => events.push(event),
@@ -4074,14 +4149,13 @@ describe('supervisor memory & perf optimizations', () => {
     managed.status = 'failed';
     managed.lastActivityAt = Date.now() - 31 * 60_000;
     internals.evictIdleSessions();
-    await settleUntil(() => events.some((e) => e.type === 'parent-ended'));
-    expect(events).toContainEqual(
-      expect.objectContaining({ type: 'parent-ended', identity: parent, reason: 'evicted' })
-    );
+    await settle();
+    expect(events.filter((e) => e.type === 'parent-ended')).toHaveLength(0);
+    expect(internals.sessions.has(parent.sessionId)).toBe(true);
     await supervisor.shutdown();
   });
 
-  it('releases forkBase and forkPrefix on compaction_end, set-model, and 5-minute idle sweep', async () => {
+  it('releases forkBase and forkPrefix on compaction_end and set-model, but not on idle sweep', async () => {
     const events: AgentWorkerEvent[] = [];
     const supervisor = new SessionSupervisor({
       emit: (event) => events.push(event),
@@ -4138,15 +4212,11 @@ describe('supervisor memory & perf optimizations', () => {
     await settleUntil(() => events.some((event) => event.type === 'model-changed'));
     expect(managed.forkBase).toBeUndefined();
 
-    // 3. Idle > 5 min clears forkBase during eviction sweep (even before 30 min session TTL)
+    // 3. Idle sweep keeps forkBase: learn/btw fork, fork plugin agents and fork subagents need it
     managed.forkBase = { messages: [{ role: 'user' }] };
-    managed.lastActivityAt = Date.now() - 4 * 60_000;
-    internals.evictIdleSessions();
-    expect(managed.forkBase).toBeDefined();
-
     managed.lastActivityAt = Date.now() - 6 * 60_000;
     internals.evictIdleSessions();
-    expect(managed.forkBase).toBeUndefined();
+    expect(managed.forkBase).toBeDefined();
     // Session itself is still alive (< 30 min TTL)
     expect(internals.sessions.has(parent.sessionId)).toBe(true);
     await supervisor.shutdown();
