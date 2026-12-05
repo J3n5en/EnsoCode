@@ -232,6 +232,8 @@ interface CachedMark {
   b?: string;
   ops?: JsonOp[];
   v?: unknown;
+  /** 附带在缓存回包外的会话确认序号：内容未变时也可返回当前启动周期的真实 seq */
+  seq?: number;
 }
 
 export function withIfNone(encodedArgs: unknown[], hash: string): unknown[] {
@@ -285,6 +287,12 @@ export class RemoteReadCache {
     return { [CACHED]: { h, v: value } };
   }
 
+  /** 预置历史基线（如宿主重启后从磁盘恢复的会话快照），用于首次读取直接算增量 */
+  seed(h: string, value: unknown, chars: number): void {
+    if (!h || this.lru.has(h)) return;
+    this.put(h, value, chars);
+  }
+
   private put(h: string, v: unknown, chars: number): void {
     const old = this.lru.get(h);
     if (old) this.chars -= old.chars;
@@ -332,9 +340,9 @@ export const PREFETCH_READ_CHANNELS: ReadonlySet<string> = new Set([
 
 const PREFETCH_PRIORITY: readonly string[] = [
   IPC_CHANNELS.SETTINGS_READ,
-  IPC_CHANNELS.CONVERSATIONS_READ,
   IPC_CHANNELS.SOURCE_AUTHORITY_READ,
   IPC_CHANNELS.AGENT_PARENT_HISTORY_TAIL,
+  IPC_CHANNELS.CONVERSATIONS_READ,
   IPC_CHANNELS.MODEL_DIRECTORY_GET,
   IPC_CHANNELS.PROVIDERS_MODEL_META,
   IPC_CHANNELS.EXTENSION_PLUGINS_LIST,
@@ -434,6 +442,14 @@ export class RemoteReadClient {
       return this.fetch(key, send);
     }
     this.save(key, { h: mark.h, json });
+    if (typeof mark.seq === 'number') {
+      try {
+        const parsed = JSON.parse(json) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return JSON.stringify({ ...(parsed as Record<string, unknown>), seq: mark.seq });
+        }
+      } catch {}
+    }
     return json;
   }
 

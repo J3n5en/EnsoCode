@@ -150,6 +150,93 @@ describe('remoteRenderer rpc-hello 1-RTT prefetch', () => {
     await handleRemoteCommand(link, { type: 'rpc-bye', cid: 'cid-2' });
   });
 
+  it('conversations:read 仅 seq 变化时仍命中 same 并附带最新 seq，且大包不阻塞当前会话尾部预取', async () => {
+    let seq = 1001;
+    const bigNote = 'x'.repeat(40 * 1024);
+    mocks.handlers.set(IPC_CHANNELS.SETTINGS_READ, async () => ({
+      'enso-settings': { state: { theme: 'dark' } },
+    }));
+    mocks.handlers.set(IPC_CHANNELS.AGENT_PARENT_HISTORY_TAIL, async () => ({
+      ok: true,
+      messages: [{ role: 'assistant', text: 'tail' }],
+      baseIndex: 10,
+    }));
+    mocks.handlers.set(IPC_CHANNELS.CONVERSATIONS_READ, async () => ({
+      seq,
+      value: { state: { conversations: { c1: { id: 'c1', title: bigNote } } } },
+    }));
+    mocks.handlers.set(IPC_CHANNELS.MODEL_DIRECTORY_GET, async () => ({ providers: [] }));
+
+    const sent: HostToPhone[] = [];
+    const link: RemoteLink = {
+      pairId: 'pair-conv-split',
+      gzip: true,
+      v2: true,
+      send: (frame) => sent.push(frame),
+    };
+
+    await handleRemoteCommand(link, {
+      type: 'rpc-hello',
+      cid: 'cid-split-1',
+      kind: 'main',
+      prefetch: [
+        { ch: IPC_CHANNELS.SETTINGS_READ, args: [], h: 'miss-1' },
+        {
+          ch: IPC_CHANNELS.AGENT_PARENT_HISTORY_TAIL,
+          args: [{ conversationId: 'c1' }],
+          h: 'miss-2',
+        },
+        { ch: IPC_CHANNELS.CONVERSATIONS_READ, args: [], h: 'miss-3' },
+        { ch: IPC_CHANNELS.MODEL_DIRECTORY_GET, args: [], h: 'miss-4' },
+      ],
+    });
+
+    await vi.waitFor(() => {
+      expect(sent.filter((f) => f.type === 'rpc-prefetch')).toHaveLength(3);
+    });
+    const frames = sent.filter(
+      (f): f is Extract<HostToRemote, { type: 'rpc-prefetch' }> => f.type === 'rpc-prefetch'
+    );
+    // 第 1 帧：settings:read 与当前会话尾部先到达，不等大包 conversations:read
+    expect(frames[0].more).toBe(true);
+    expect(frames[0].items.map((i) => i.ch)).toEqual([
+      IPC_CHANNELS.SETTINGS_READ,
+      IPC_CHANNELS.AGENT_PARENT_HISTORY_TAIL,
+    ]);
+    // 第 2 帧：小包 modelDirectory:get 先于 40KB+ 的 conversations:read 发出
+    expect(frames[1].more).toBe(true);
+    expect(frames[1].items.map((i) => i.ch)).toEqual([IPC_CHANNELS.MODEL_DIRECTORY_GET]);
+    // 第 3 帧：大包 conversations:read 独立成帧放最后
+    expect(frames[2].more).toBeUndefined();
+    expect(frames[2].items.map((i) => i.ch)).toEqual([IPC_CHANNELS.CONVERSATIONS_READ]);
+
+    const convCached = (frames[2].items[0].data as { __ensoCached: { h: string; seq?: number } })
+      .__ensoCached;
+    expect(convCached.seq).toBe(1001);
+
+    // 模拟桌面重启导致 seq 变更但会话内容未变：依然命中 same: 1 并带回新 seq
+    seq = 9999;
+    sent.length = 0;
+    await handleRemoteCommand(link, {
+      type: 'rpc-hello',
+      cid: 'cid-split-2',
+      kind: 'main',
+      prefetch: [{ ch: IPC_CHANNELS.CONVERSATIONS_READ, args: [], h: convCached.h }],
+    });
+    await vi.waitFor(() => {
+      expect(sent.some((f) => f.type === 'rpc-prefetch')).toBe(true);
+    });
+    const sameFrame = sent.find(
+      (f): f is Extract<HostToRemote, { type: 'rpc-prefetch' }> => f.type === 'rpc-prefetch'
+    )!;
+    expect(sameFrame.items[0].data).toEqual({
+      __ensoCached: { h: convCached.h, same: 1, seq: 9999 },
+    });
+
+    await handleRemoteCommand(link, { type: 'rpc-bye', cid: 'cid-split-1' });
+    await handleRemoteCommand(link, { type: 'rpc-bye', cid: 'cid-split-2' });
+  });
+
   it('无桌面窗口下断链续连：补发旧 leader=false 之后必须追加权威 leader=true', async () => {
     const sent: HostToPhone[] = [];
     const link: RemoteLink = {

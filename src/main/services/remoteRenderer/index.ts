@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import {
   decodeRemoteValue,
@@ -67,36 +67,101 @@ const readHash = (json: string): string =>
 /** 只读结果按内容 hash 缓存（已脱敏），各远端共用 */
 const readCache = new RemoteReadCache(readHash);
 
+const CONV_BASELINE_FILE = 'remote-conversations-baseline.json';
+let savedConvBaselineHash = '';
+
+function convBaselinePath(): string | null {
+  try {
+    const dir = app.getPath('userData');
+    return typeof dir === 'string' && dir.length > 0 ? join(dir, CONV_BASELINE_FILE) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 宿主启动时异步恢复上次发给远端的 conversations 基线，重启后改少量会话也可直接走 diffJson 增量 */
+async function loadPersistedConvBaseline(): Promise<void> {
+  const file = convBaselinePath();
+  if (!file) return;
+  try {
+    const raw = await readFile(file, 'utf8');
+    const parsed = JSON.parse(raw) as { h?: unknown; data?: unknown } | null;
+    if (
+      !parsed ||
+      typeof parsed.h !== 'string' ||
+      !parsed.data ||
+      typeof parsed.data !== 'object'
+    ) {
+      return;
+    }
+    const json = JSON.stringify(parsed.data);
+    if (readHash(json) !== parsed.h) return;
+    readCache.seed(parsed.h, parsed.data, json.length);
+    savedConvBaselineHash = parsed.h;
+  } catch {}
+}
+
+function persistConvBaseline(h: string, json: string): void {
+  if (!h || h === savedConvBaselineHash) return;
+  const file = convBaselinePath();
+  if (!file) return;
+  savedConvBaselineHash = h;
+  const payload = `{"h":${JSON.stringify(h)},"data":${json}}`;
+  void writeFile(file, payload, 'utf8').catch(() => {
+    if (savedConvBaselineHash === h) savedConvBaselineHash = '';
+  });
+}
+
 /** 按数据源 revision 复用已编码/序列化/哈希的大读包，跳过重复 JSON.stringify 与 sha1 */
 const prehashedReads = new Map<
   string,
   { rev: string; data: unknown; json: string; h: string; chars: number }
 >();
 
+function extractConversationsSeq(
+  channel: string,
+  rawResult: unknown
+): { body: unknown; seq?: number } {
+  if (
+    channel !== IPC_CHANNELS.CONVERSATIONS_READ ||
+    !rawResult ||
+    typeof rawResult !== 'object' ||
+    Array.isArray(rawResult)
+  ) {
+    return { body: rawResult };
+  }
+  const record = rawResult as Record<string, unknown>;
+  if (typeof record.seq !== 'number') return { body: rawResult };
+  const { seq, ...rest } = record;
+  return { body: rest, seq };
+}
+
 function encodePrehashedRead(
   channel: string,
   rawResult: unknown
-): { data: unknown; json: string; h: string; chars: number } | null {
+): { data: unknown; json: string; h: string; chars: number; seq?: number } | null {
   let rev: string | null = null;
+  let body = rawResult;
+  let seq: number | undefined;
   if (channel === IPC_CHANNELS.SETTINGS_READ) {
     rev = String(settingsRevision());
   } else if (channel === IPC_CHANNELS.CONVERSATIONS_READ) {
-    rev =
-      rawResult && typeof rawResult === 'object'
-        ? `${settingsRevision()}:${(rawResult as { seq?: number }).seq ?? -1}`
-        : null;
+    const extracted = extractConversationsSeq(channel, rawResult);
+    body = extracted.body;
+    seq = extracted.seq;
+    rev = String(settingsRevision());
   } else if (channel === IPC_CHANNELS.SOURCE_AUTHORITY_READ) {
     const registry = getSourceAuthorityRegistry();
     rev = registry ? String(registry.revision) : null;
   }
   if (rev === null) return null;
   const cached = prehashedReads.get(channel);
-  if (cached?.rev === rev) return cached;
-  const data = encodeRemoteValue(prepareResult(channel, rawResult));
+  if (cached?.rev === rev) return seq === undefined ? cached : { ...cached, seq };
+  const data = encodeRemoteValue(prepareResult(channel, body));
   const json = JSON.stringify(data ?? null);
   const entry = { rev, data, json, h: readHash(json), chars: json.length };
   prehashedReads.set(channel, entry);
-  return entry;
+  return seq === undefined ? entry : { ...entry, seq };
 }
 
 const rendererRoot = (): string => join(app.getAppPath(), 'out', 'renderer');
@@ -104,6 +169,7 @@ const rendererRoot = (): string => join(app.getAppPath(), 'out', 'renderer');
 /** 必须早于 registerIpcHandlers：之后注册的 handler 才会进镜像表 */
 export function setupRemoteRenderer(): void {
   installIpcRegistry(ipcMain as never);
+  void loadPersistedConvBaseline();
   setRemoteHostHooks({
     command: handleRemoteCommand,
     linkDown: remoteLinkDown,
@@ -250,9 +316,30 @@ function formatReadReply(
     if (seed) {
       sender.writes.seedLazy(seed.name, () => expandedSeed(JSON.parse(prehashed.json)));
     }
-    return ifNone === undefined
-      ? prehashed.data
-      : readCache.respondPrehashed(prehashed.data, prehashed.h, prehashed.chars, ifNone);
+    if (ifNone === undefined) {
+      if (
+        prehashed.seq !== undefined &&
+        prehashed.data &&
+        typeof prehashed.data === 'object' &&
+        !Array.isArray(prehashed.data)
+      ) {
+        return { ...(prehashed.data as Record<string, unknown>), seq: prehashed.seq };
+      }
+      return prehashed.data;
+    }
+    const cachedReply = readCache.respondPrehashed(
+      prehashed.data,
+      prehashed.h,
+      prehashed.chars,
+      ifNone
+    );
+    if (channel === IPC_CHANNELS.CONVERSATIONS_READ) {
+      persistConvBaseline(prehashed.h, prehashed.json);
+    }
+    if (prehashed.seq !== undefined) {
+      return { __ensoCached: { ...cachedReply.__ensoCached, seq: prehashed.seq } };
+    }
+    return cachedReply;
   }
   const data = encodeRemoteValue(prepareResult(channel, rawResult, args));
   const seed = writeSeedOf(channel, data);
@@ -263,12 +350,28 @@ function formatReadReply(
   return ifNone === undefined ? data : readCache.respond(data, ifNone);
 }
 
-/** 首屏遮罩揭开直接依赖的轻量核心通道：先独立成帧发出，不等大体积历史尾窗拖慢整体 */
+/** 首屏当前会话尾部可读直接依赖的优先通道：独立先发，不等全量会话表与后台缓存 */
 const PREFETCH_CORE_CHANNELS: ReadonlySet<string> = new Set([
   IPC_CHANNELS.SETTINGS_READ,
-  IPC_CHANNELS.CONVERSATIONS_READ,
   IPC_CHANNELS.SOURCE_AUTHORITY_READ,
+  IPC_CHANNELS.AGENT_PARENT_HISTORY_TAIL,
 ]);
+/** 超过此体积的单个预取结果拆成独立帧后发，避免兆级全量包队头阻塞小包与 same 响应 */
+const PREFETCH_LARGE_ITEM_CHARS = 32 * 1024;
+
+function splitPrefetchChunks(items: RemotePrefetchResultItem[]): RemotePrefetchResultItem[][] {
+  const small: RemotePrefetchResultItem[] = [];
+  const large: RemotePrefetchResultItem[] = [];
+  for (const item of items) {
+    const size = JSON.stringify(item.data ?? null).length;
+    if (size >= PREFETCH_LARGE_ITEM_CHARS) large.push(item);
+    else small.push(item);
+  }
+  const chunks: RemotePrefetchResultItem[][] = [];
+  if (small.length > 0) chunks.push(small);
+  for (const item of large) chunks.push([item]);
+  return chunks;
+}
 
 async function runPrefetch(
   link: RemoteLink,
@@ -304,17 +407,31 @@ async function runPrefetch(
   }
   const emitBatch = async (
     batch: Promise<RemotePrefetchResultItem | null>[],
-    more: boolean
+    hasMoreBatches: boolean
   ): Promise<void> => {
     const settled = await Promise.all(batch);
     if (!sender.online || sender.isDestroyed()) return;
     const items = settled.filter((entry): entry is RemotePrefetchResultItem => entry !== null);
-    link.send({
-      type: 'rpc-prefetch',
-      cid: sender.cid,
-      items,
-      ...(more ? { more: true as const } : {}),
-    });
+    const chunks = splitPrefetchChunks(items);
+    if (chunks.length === 0) {
+      link.send({
+        type: 'rpc-prefetch',
+        cid: sender.cid,
+        items: [],
+        ...(hasMoreBatches ? { more: true as const } : {}),
+      });
+      return;
+    }
+    for (let i = 0; i < chunks.length; i += 1) {
+      if (!sender.online || sender.isDestroyed()) return;
+      const more = hasMoreBatches || i < chunks.length - 1;
+      link.send({
+        type: 'rpc-prefetch',
+        cid: sender.cid,
+        items: chunks[i],
+        ...(more ? { more: true as const } : {}),
+      });
+    }
   };
   if (coreTasks.length > 0 && restTasks.length > 0) {
     await emitBatch(coreTasks, true);

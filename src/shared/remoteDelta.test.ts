@@ -336,6 +336,62 @@ describe('seedLazy 与 respondPrehashed 快路径', () => {
       { ch: 'secretary:get-state', args: ['latest'], h: 's3' },
       { ch: 'projects:get-icons', args: [['b']], h: 'i2' },
     ]);
+
+    // 当前会话尾部优先级高于整份会话表，确保冷启动尾部先可读
+    const tailVsConv = new Map<string, { h: string; json: string }>([
+      ['conversations:read\0[]', { h: 'hc', json: '{}' }],
+      ['agent:parent-history-tail\0[{"conversationId":"c1"}]', { h: 'ht', json: '{}' }],
+      ['settings:read\0[]', { h: 'hs', json: '{}' }],
+    ]);
+    const ordered = (
+      mod as unknown as {
+        collectPrefetchItems: (
+          s: typeof tailVsConv,
+          limit?: number
+        ) => { ch: string; args: unknown[]; h: string }[];
+      }
+    ).collectPrefetchItems(tailVsConv, 3);
+    expect(ordered.map((item) => item.ch)).toEqual([
+      'settings:read',
+      'agent:parent-history-tail',
+      'conversations:read',
+    ]);
+  });
+
+  it('RemoteReadClient 命中 same 且附带 seq 时复用缓存正文并注入最新 seq', async () => {
+    const store = new Map<string, { h: string; json: string }>([
+      [
+        'conversations:read\0[]',
+        { h: 'h-conv', json: JSON.stringify({ value: { state: { a: 1 } } }) },
+      ],
+    ]);
+    const client = new RemoteReadClient(store);
+    const json = await client.readJson('conversations:read\0[]', async (ifNone) => {
+      expect(ifNone).toBe('h-conv');
+      return { __ensoCached: { h: 'h-conv', same: 1, seq: 98765 } };
+    });
+    expect(JSON.parse(json)).toEqual({ value: { state: { a: 1 } }, seq: 98765 });
+    // 缓存里仍保持不含 seq 的纯净基线，便于下次继续 same/delta
+    expect(JSON.parse(store.get('conversations:read\0[]')!.json)).toEqual({
+      value: { state: { a: 1 } },
+    });
+  });
+
+  it('RemoteReadCache.seed 预置旧基线后，首次读取变更可直接走增量 ops 而非全量', () => {
+    const cache = new RemoteReadCache((json) => `h:${json.length}`);
+    const v1 = { a: 'x'.repeat(200), b: 1 };
+    const j1 = JSON.stringify(v1);
+    const h1 = `h:${j1.length}`;
+    cache.seed(h1, v1, j1.length);
+
+    const v2 = { a: 'x'.repeat(200), b: 22 };
+    const j2 = JSON.stringify(v2);
+    const h2 = `h:${j2.length}`;
+    const reply = cache.respondPrehashed(v2, h2, j2.length, h1);
+    expect(reply.__ensoCached.h).toBe(h2);
+    expect(reply.__ensoCached.b).toBe(h1);
+    expect(reply.__ensoCached.ops).toBeDefined();
+    expect('v' in reply.__ensoCached).toBe(false);
   });
 
   it('RemoteReadClient 在途超期后放行重试，不被挂死的旧请求永久锁死', async () => {
