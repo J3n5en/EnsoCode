@@ -584,6 +584,95 @@ describe('mainSessionDefaults', () => {
       })
     ).toMatchObject({ ok: true, value: { providerId: 'other', modelId: 'o1' } });
   });
+
+  it('显式模型不可用：给派发同款错误，绝不换成其他可用模型', () => {
+    expect(
+      mainSessionDefaults({
+        ...bare,
+        defaultModel: { providerId: 'p', modelId: 'm1' },
+        providers: [provider('p', ['m1']), provider('other', ['o1'])],
+        model: { providerId: 'p', modelId: 'gone' },
+      })
+    ).toEqual({ ok: false, error: 'Model is unavailable: model-missing' });
+    expect(
+      mainSessionDefaults({
+        ...bare,
+        defaultModel: { providerId: 'p', modelId: 'm1' },
+        providers: [provider('p', ['m1']), provider('other', ['o1'])],
+        model: { providerId: 'gone', modelId: 'm1' },
+      })
+    ).toEqual({ ok: false, error: 'Model is unavailable: provider-missing' });
+  });
+
+  it('显式虚拟模型按虚拟模型判定；可用时照旧通过', () => {
+    const virtualModels = [
+      {
+        id: 'auto',
+        name: 'Auto',
+        enabled: true,
+        primary: { providerId: 'p', modelId: 'm1' },
+        fallbacks: [],
+      },
+    ];
+    expect(
+      mainSessionDefaults({
+        ...bare,
+        defaultModel: null,
+        providers: [provider('p', ['m1'])],
+        virtualModels,
+        model: { providerId: 'enso-virtual', modelId: 'auto' },
+      })
+    ).toMatchObject({ ok: true, value: { providerId: 'enso-virtual', modelId: 'auto' } });
+    expect(
+      mainSessionDefaults({
+        ...bare,
+        defaultModel: null,
+        providers: [provider('p', ['m1'])],
+        virtualModels,
+        model: { providerId: 'enso-virtual', modelId: 'gone' },
+      })
+    ).toEqual({ ok: false, error: 'Model is unavailable: model-missing' });
+  });
+
+  it('显式虚拟模型主模型不可用但备用可用：与派发同口径放行', () => {
+    const keyless = { ...provider('p', ['m1']), apiKey: '' };
+    const entry = {
+      id: 'auto',
+      name: 'Auto',
+      enabled: true,
+      primary: { providerId: 'p', modelId: 'm1' },
+      fallbacks: [{ providerId: 'other', modelId: 'o1' }],
+    };
+    const input = {
+      ...bare,
+      defaultModel: null,
+      model: { providerId: 'enso-virtual', modelId: 'auto' },
+    };
+    expect(
+      mainSessionDefaults({
+        ...input,
+        providers: [keyless, provider('other', ['o1'])],
+        virtualModels: [entry],
+      })
+    ).toMatchObject({ ok: true, value: { providerId: 'enso-virtual', modelId: 'auto' } });
+    expect(
+      mainSessionDefaults({
+        ...input,
+        providers: [keyless, provider('other', ['o1'])],
+        virtualModels: [{ ...entry, fallbacks: [], fast: { providerId: 'other', modelId: 'o1' } }],
+      })
+    ).toMatchObject({ ok: true, value: { providerId: 'enso-virtual', modelId: 'auto' } });
+    expect(mainSessionDefaults({ ...input, providers: [keyless], virtualModels: [entry] })).toEqual(
+      { ok: false, error: 'Model is unavailable: api-key-missing' }
+    );
+    expect(
+      mainSessionDefaults({
+        ...input,
+        providers: [keyless, provider('other', ['o1'])],
+        virtualModels: [{ ...entry, enabled: false }],
+      })
+    ).toEqual({ ok: false, error: 'Model is unavailable: model-disabled' });
+  });
 });
 
 describe('派出会话的静音与无人值守', () => {

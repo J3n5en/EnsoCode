@@ -144,6 +144,71 @@ describe('parseVirtualModels', () => {
   });
 });
 
+describe('成员引用解析时 trim', () => {
+  it('主模型、快模型、备用与分类器引用的首尾空白都不进配置', () => {
+    const parsed = parseVirtualModels([
+      {
+        id: 'trimmed',
+        name: 'Trimmed',
+        primary: { providerId: ' p1 ', modelId: ' gpt-6.1-sol ' },
+        fast: { providerId: 'p2\t', modelId: '\tother' },
+        fallbacks: [
+          { providerId: 'p1\n', modelId: 'weak\n' },
+          { providerId: 'p1', modelId: 'weak' },
+        ],
+        classifier: {
+          source: 'judge',
+          model: { providerId: 'p1', modelId: ' gpt-6.1-sol\t' },
+        },
+      },
+    ]);
+    expect(parsed).toEqual([
+      {
+        id: 'trimmed',
+        name: 'Trimmed',
+        enabled: true,
+        primary: { providerId: 'p1', modelId: 'gpt-6.1-sol' },
+        fast: { providerId: 'p2', modelId: 'other' },
+        // 去掉空白后与另一条备用重复，只留一条
+        fallbacks: [{ providerId: 'p1', modelId: 'weak' }],
+        classifier: {
+          source: 'judge',
+          model: { providerId: 'p1', modelId: 'gpt-6.1-sol' },
+          timeoutMs: 3000,
+        },
+      },
+    ]);
+  });
+
+  it('只有空白（含制表符、换行、全角空格）的 id 仍不合法', () => {
+    for (const blank of ['', '   ', '\t', '\n', '\u3000']) {
+      expect(
+        parseVirtualModels([{ id: 'x', primary: { providerId: 'p1', modelId: blank } }])
+      ).toEqual([]);
+      expect(
+        parseVirtualModels([{ id: 'x', primary: { providerId: blank, modelId: 'strong' } }])
+      ).toEqual([]);
+      expect(
+        parseVirtualClassifier({ source: 'judge', model: { providerId: 'p1', modelId: blank } })
+      ).toBeUndefined();
+    }
+  });
+
+  it('没有空白的引用原样保留', () => {
+    expect(
+      parseVirtualModels([{ id: 'plain', primary: { providerId: 'p1', modelId: 'strong' } }])
+    ).toEqual([
+      {
+        id: 'plain',
+        name: 'Auto',
+        enabled: true,
+        primary: { providerId: 'p1', modelId: 'strong' },
+        fallbacks: [],
+      },
+    ]);
+  });
+});
+
 describe('失效的成员引用', () => {
   it('服务商被删、模型被禁用或不在列表里都不可用；enabled 缺省视为启用', () => {
     const disabledRow = provider('p1', [], {
