@@ -1,11 +1,12 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   getSecret: vi.fn(),
+  upsert: vi.fn(),
   probeLogin: vi.fn(),
   listDirs: vi.fn(),
   keyscan: vi.fn(),
@@ -22,8 +23,9 @@ vi.mock('electron', () => ({
 vi.mock('../services/renderers', () => ({
   isMainRenderer: (id: number) => id === 1,
 }));
-vi.mock('../services/sshConnectionStore', () => ({
-  getSshConnectionStore: () => ({ getSecret: mocks.getSecret }),
+vi.mock('../services/sshConnectionStore', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../services/sshConnectionStore')>()),
+  getSshConnectionStore: () => ({ getSecret: mocks.getSecret, upsert: mocks.upsert }),
 }));
 vi.mock('../services/sshProbe', () => ({
   sshProbeLogin: mocks.probeLogin,
@@ -40,6 +42,7 @@ vi.mock('../services/sshHostKey', async (importOriginal) => {
   };
 });
 
+import { buildSshExecArgs } from '@shared/ssh';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { sshKeyFingerprint } from '../services/sshHostKey';
 import { registerSshConnectionHandlers } from './sshConnections';
@@ -177,5 +180,45 @@ describe('SSH 信任主机', () => {
 
     expect(result).toEqual({ ok: true });
     expect(acceptNewLogins()).toHaveLength(1);
+  });
+});
+
+describe('SSH 私钥路径', () => {
+  beforeEach(() => {
+    mocks.handlers.clear();
+    mocks.getSecret.mockReset();
+    mocks.upsert.mockReset().mockReturnValue({ ok: true, value: {} });
+    mocks.probeLogin.mockReset().mockResolvedValue(null);
+    registerSshConnectionHandlers();
+  });
+
+  it('保存时非字符串或超长私钥路径被拒,不进 store', async () => {
+    const row = { name: 'k', host: 'h', auth: 'key' };
+    for (const keyPath of [42, `/${'a'.repeat(1024)}`]) {
+      const result = await invoke(IPC_CHANNELS.SSH_CONNECTIONS_UPSERT, { ...row, keyPath });
+      expect(result).toMatchObject({ ok: false });
+    }
+    expect(mocks.upsert).not.toHaveBeenCalled();
+    await invoke(IPC_CHANNELS.SSH_CONNECTIONS_UPSERT, { ...row, keyPath: ' ~/.ssh/id ' });
+    expect(mocks.upsert).toHaveBeenCalledWith({ ...row, keyPath: '~/.ssh/id' });
+  });
+
+  it('测试连接时 ssh 收到展开后的 -i', async () => {
+    mocks.getSecret.mockReturnValue({
+      id: 'conn-key',
+      name: 'k',
+      host: 'dev.example',
+      auth: 'key',
+      keyPath: '~/.ssh/id work',
+    });
+    await invoke(IPC_CHANNELS.SSH_CONNECTIONS_TEST, 'conn-key');
+    const [target, options] = mocks.probeLogin.mock.calls[0] ?? [];
+    const argv = buildSshExecArgs(target, 'true', options);
+    expect(argv.slice(argv.indexOf('-i'), argv.indexOf('-i') + 4)).toEqual([
+      '-i',
+      `${homedir()}/.ssh/id work`,
+      '-o',
+      'IdentitiesOnly=yes',
+    ]);
   });
 });

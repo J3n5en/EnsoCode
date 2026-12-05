@@ -48,6 +48,17 @@ describe('parseSshConnection', () => {
     ).toBeNull();
     expect(parseSshConnection(null)).toBeNull();
   });
+
+  it('key 认证可带私钥路径;空串、控制字符、未知字段仍拒绝', () => {
+    const base = { id, name: 'x', host: 'h', auth: 'key', hasPassword: false };
+    const withKey = { ...base, keyPath: '~/.ssh/id work' };
+    expect(parseSshConnection(withKey)).toEqual(withKey);
+    expect(parseSshConnection(base)).toEqual(base);
+    expect(parseSshConnection({ ...base, keyPath: '' })).toBeNull();
+    expect(parseSshConnection({ ...base, keyPath: '/k\u0000' })).toBeNull();
+    expect(parseSshConnection({ ...base, keyPath: 7 })).toBeNull();
+    expect(parseSshConnection({ ...withKey, identityFile: '/k' })).toBeNull();
+  });
 });
 
 describe('parseSshHostKeyChallenge', () => {

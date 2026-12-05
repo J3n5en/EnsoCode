@@ -116,6 +116,7 @@ import {
 } from '../secretary/tools';
 import { resolveShellLimits, type ShellLimits } from '../shellLimits';
 import { parseSmartCompactMode, type SmartCompactMode } from '../smartCompactMode';
+import { isSshKeyPath } from '../ssh';
 import { parseSshTimeoutSeconds } from '../sshTimeout';
 import { parseToolBatchDigest, type ToolBatchDigest } from '../toolBatchLabel';
 import {
@@ -2195,6 +2196,8 @@ export interface AgentRemoteConfig {
   port?: number;
   /** 仅 password 认证、仅 spawn 内存,禁止落盘 */
   password?: string;
+  /** 仅 key 认证:已展开 ~ 的私钥路径,同 password 只在 spawn 内存 */
+  keyPath?: string;
   /** 远端单次命令超时（设置项 sshTimeoutSeconds） */
   timeoutSeconds?: number;
 }
@@ -3671,7 +3674,7 @@ function isValidCreateProjectRemoteFields(value: Record<string, unknown>): boole
 export function parseAgentRemoteConfig(value: unknown): AgentRemoteConfig | null {
   if (
     !isRecord(value) ||
-    !hasOnlyKeys(value, ['host', 'auth', 'port', 'password', 'timeoutSeconds']) ||
+    !hasOnlyKeys(value, ['host', 'auth', 'port', 'password', 'keyPath', 'timeoutSeconds']) ||
     !isNonEmptyString(value.host) ||
     (value.auth !== 'key' && value.auth !== 'password')
   ) {
@@ -3687,8 +3690,11 @@ export function parseAgentRemoteConfig(value: unknown): AgentRemoteConfig | null
     return null;
   }
   if (value.auth === 'password') {
-    if (!isNonEmptyString(value.password)) return null;
+    if (!isNonEmptyString(value.password) || value.keyPath !== undefined) return null;
   } else if (value.password !== undefined) {
+    return null;
+  }
+  if (value.keyPath !== undefined && !isSshKeyPath(value.keyPath)) {
     return null;
   }
   return value as unknown as AgentRemoteConfig;

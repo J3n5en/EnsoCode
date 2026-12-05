@@ -1801,6 +1801,8 @@ export const zhTranslations: Record<string, string> = {
   Trust: '信任',
   'Could not save host key.': '无法保存主机密钥。',
   'Password (leave blank to keep)': '密码(留空则保持原密码)',
+  'Private key path (optional)': '私钥路径(可选)',
+  'Leave blank to use ssh-agent or ~/.ssh/config': '留空则使用 ssh-agent 或 ~/.ssh/config',
   'Failed to add project': '添加项目失败',
   'Failed to add project.': '添加项目失败。',
   'New project': '新建项目',

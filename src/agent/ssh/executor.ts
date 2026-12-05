@@ -121,7 +121,7 @@ export function createSshExecutor(
   host: string,
   controlDir: string,
   spawnImpl: SpawnLike = spawn,
-  remote: Pick<AgentRemoteConfig, 'auth' | 'port' | 'password'> = { auth: 'key' },
+  remote: Pick<AgentRemoteConfig, 'auth' | 'port' | 'password' | 'keyPath'> = { auth: 'key' },
   platform: NodeJS.Platform = process.platform
 ): SshExecutor {
   const controlPath = resolveSshControlPath(controlDir, platform);
@@ -129,6 +129,7 @@ export function createSshExecutor(
     ...(controlPath ? { controlPath } : {}),
     auth: remote.auth,
     ...(remote.port ? { port: remote.port } : {}),
+    ...(remote.auth === 'key' && remote.keyPath ? { keyPath: remote.keyPath } : {}),
   };
   const env =
     remote.auth === 'password' && remote.password

@@ -312,7 +312,7 @@ import {
 import { setSessionMuteOverride } from '../services/sessionMuteGate';
 import { readAllSessionReminders } from '../services/sessionReminders';
 import { SourceAuthorityRegistry } from '../services/sourceAuthorityRegistry';
-import { getSshConnectionStore } from '../services/sshConnectionStore';
+import { getSshConnectionStore, sshExecOptionsFromSecret } from '../services/sshConnectionStore';
 import { SubagentProgressPush } from '../services/subagentProgressPush';
 import { titleModelCandidates } from '../services/titleSummary';
 import {
@@ -859,8 +859,7 @@ function remoteConfigFor(sessionId: string): AgentRemoteConfig | undefined {
   if (secret) {
     return {
       host: resolveSshTarget(secret),
-      auth: secret.auth,
-      ...(secret.port ? { port: secret.port } : {}),
+      ...sshExecOptionsFromSecret(secret),
       ...(secret.auth === 'password' && secret.password ? { password: secret.password } : {}),
       timeoutSeconds,
     };

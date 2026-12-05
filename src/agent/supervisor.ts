@@ -3406,6 +3406,7 @@ export class SessionSupervisor {
             controlPath: resolveSshControlPath(controlDir),
             auth: remote.auth,
             port: remote.port,
+            ...(remote.auth === 'key' && remote.keyPath ? { keyPath: remote.keyPath } : {}),
           });
           if (remote.auth === 'password' && remote.password) {
             const env = sshPasswordEnv(controlDir, remote.password);

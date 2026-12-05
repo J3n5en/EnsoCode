@@ -46,7 +46,7 @@ import {
 } from '../services/filesWorkspace';
 import { writeFileToClipboard } from '../services/filesWorkspaceClipboard';
 import { fetchRemoteImageDataUrl, REMOTE_IMAGE_MAX_BYTES } from '../services/remoteImageFetch';
-import { getSshConnectionStore } from '../services/sshConnectionStore';
+import { getSshConnectionStore, sshExecOptionsFromSecret } from '../services/sshConnectionStore';
 import {
   openLocalWorkspaceFile,
   openLocalWorkspaceFileContext,
@@ -152,11 +152,17 @@ function createProjectSsh(projectId: string) {
       : undefined;
   if (!host) return null;
   const controlDir = sshControlDir();
-  const executor = createSshExecutor(host, controlDir, undefined, {
-    auth: secret?.auth ?? 'key',
-    ...(secret?.port ? { port: secret.port } : {}),
-    ...(secret?.password ? { password: secret.password } : {}),
-  });
+  const executor = createSshExecutor(
+    host,
+    controlDir,
+    undefined,
+    secret
+      ? {
+          ...sshExecOptionsFromSecret(secret),
+          ...(secret.password ? { password: secret.password } : {}),
+        }
+      : { auth: 'key' }
+  );
   return { executor, cwd: project.canonicalPath };
 }
 
