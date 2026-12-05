@@ -12,18 +12,31 @@ import type {
   WorkflowPresetSummary,
   WorkflowRunSnapshot,
 } from '@shared/types/workflow';
-import { JSException, type JSValueHandle, QuickJS } from 'quickjs-wasi';
+import type { JSValueHandle } from 'quickjs-wasi';
 import { describeSubagentModels } from './subagent';
 import { agentCallKey, WorkflowJournal, type WorkflowLaunch } from './workflowJournal';
 import { resolveWorkflowPresetArgs, type WorkflowPreset } from './workflowPresets';
 
 const require = createRequire(import.meta.url);
+type QuickJsModule = typeof import('quickjs-wasi');
+let quickJsModule: Promise<QuickJsModule> | undefined;
 let wasmModule: Promise<WebAssembly.Module> | undefined;
 
+function loadQuickJs(): Promise<QuickJsModule> {
+  quickJsModule ??= import('quickjs-wasi').catch((error) => {
+    quickJsModule = undefined;
+    throw error;
+  });
+  return quickJsModule;
+}
+
 function loadQuickJsWasm(): Promise<WebAssembly.Module> {
-  wasmModule ??= readFile(require.resolve('quickjs-wasi/quickjs.wasm')).then((bytes) =>
-    WebAssembly.compile(bytes)
-  );
+  wasmModule ??= readFile(require.resolve('quickjs-wasi/quickjs.wasm'))
+    .then((bytes) => WebAssembly.compile(bytes))
+    .catch((error) => {
+      wasmModule = undefined;
+      throw error;
+    });
   return wasmModule;
 }
 
@@ -350,8 +363,9 @@ async function runScript(
     started -
     pausedMs -
     (pauseStarted === 0 ? 0 : performance.now() - pauseStarted);
+  const [{ JSException, QuickJS }, wasm] = await Promise.all([loadQuickJs(), loadQuickJsWasm()]);
   const vm = await QuickJS.create({
-    wasm: await loadQuickJsWasm(),
+    wasm,
     memoryLimit: MEMORY_LIMIT_BYTES,
     interruptHandler: () => elapsed() > TIMEOUT_MS || Boolean(signal?.aborted),
   });

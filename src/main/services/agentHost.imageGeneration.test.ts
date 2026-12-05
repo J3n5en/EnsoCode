@@ -50,7 +50,7 @@ function start() {
     kill: vi.fn(() => true),
   });
   fixture.fork.mockReturnValue(worker);
-  host.startAgentWorker();
+  host.startAgentWorker({ eager: true });
   return worker;
 }
 

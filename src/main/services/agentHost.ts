@@ -138,6 +138,7 @@ import {
 } from '@shared/virtualModels';
 import { parseWebSearchChain, type WebSearchChainEntry } from '@shared/webSearchChain';
 import { parseWindowsLocalShell } from '@shared/windowsLocalShell';
+import { DETACHED_TASKS_FILE, INTERRUPTED_TASKS_FILE } from '../../agent/detachedTasksManifest';
 import { MCP_SERVER_REGISTRY_DIR, sweepOrphanMcpServers } from '../../agent/mcpStdio';
 import { readSettings } from '../ipc/settings';
 import { agentCommandDispatch } from './agentCommandDispatch';
@@ -344,6 +345,14 @@ let workerExited = false;
 let quitStopped = false;
 /** worker 意外退出后为挂着的提醒拉起它：提醒定时器在 worker 里，没有 worker 就没人到点叫醒 */
 let reminderRevive: ReturnType<typeof setTimeout> | undefined;
+/** startAgentWorker 已被调用（Main 的 proxy/PATH 就绪），允许按需 fork */
+let workerStartupAllowed = false;
+/** worker 报告全部会话已空闲/回收后，延迟 2 分钟自动退出释放内存 */
+export const WORKER_IDLE_EXIT_MS = 2 * 60_000;
+let idleExitTimer: ReturnType<typeof setTimeout> | undefined;
+let workerIdle = false;
+/** 因闲置自动停掉的旧 worker：exit 时按预期退出处理，不发 worker-exited 告警 */
+const idleStoppingChildren = new WeakSet<WorkerProcess>();
 const gracefulRestart = new GracefulWorkerRestart<WorkerProcess>();
 /** 不可闲置回收的会话，按来源（桌面查看 / 手机订阅）分桶；worker 重启后需重发并集 */
 const pinnedBySource = new Map<string, readonly string[]>();
@@ -388,8 +397,110 @@ function sweepMcpServers(exitedWorker?: number): void {
   }
 }
 
-export function startAgentWorker(options: { restartCheckpointFile?: string } = {}): void {
+function clearIdleExitTimer(): void {
+  clearTimeout(idleExitTimer);
+  idleExitTimer = undefined;
+}
+
+function hasMainPendingWork(): boolean {
+  return (
+    commandsPending.length > 0 ||
+    pendingCompletions.size > 0 ||
+    pendingChoices.size > 0 ||
+    pendingRotations.size > 0 ||
+    pendingIdleReleases.size > 0 ||
+    gracefulRestart.pending
+  );
+}
+
+function handleWorkerIdleSignal(child: WorkerProcess, idle: boolean): void {
+  if (worker !== child) return;
+  workerIdle = idle;
+  if (!idle) {
+    clearIdleExitTimer();
+    return;
+  }
+  if (idleExitTimer || hasMainPendingWork() || quitStopped) return;
+  idleExitTimer = setTimeout(() => {
+    idleExitTimer = undefined;
+    if (worker !== child || !workerIdle || quitStopped || hasMainPendingWork()) return;
+    stopAgentWorkerForIdle();
+  }, WORKER_IDLE_EXIT_MS);
+  idleExitTimer.unref?.();
+}
+
+function stopAgentWorkerForIdle(): void {
+  const child = worker;
+  if (!child) return;
+  idleStoppingChildren.add(child);
+  clearIdleExitTimer();
+  workerIdle = false;
+  gracefulRestart.reset();
+  workspaceLocks.failAll('agent worker stopped');
+  pluginMcp.failAll('agent worker stopped');
+  pluginAgents.failAll('agent worker stopped');
+  worker = null;
+  workerReady = false;
+  snapshotPending = false;
+  commandsPending = [];
+  workerExited = false;
+  child.kill();
+}
+
+function flushPendingEmptySnapshot(): void {
+  if (snapshotPending === false) return;
+  const pending = snapshotPending;
+  snapshotPending = false;
+  onEvent?.({
+    type: 'snapshot',
+    sessions: [],
+    ...(pending.sessionId ? { partial: true, sessionId: pending.sessionId } : {}),
+  });
+}
+
+/** 按需拉起 worker（已运行直接返回 true；应用退出中返回 false） */
+export function ensureAgentWorker(options: { restartCheckpointFile?: string } = {}): boolean {
+  if (quitStopped) return false;
+  workerStartupAllowed = true;
+  if (worker) return true;
+  forkAgentWorker(options);
+  return worker !== null;
+}
+
+/**
+ * 启动期入口（Main 的 proxy/PATH 就绪后调用）：默认延迟到首条实际需求再 fork，
+ * 仅在存在冷重启断点、待恢复后台任务、已到点提醒、已积压命令或显式 eager 时立刻 fork。
+ */
+export function startAgentWorker(
+  options: { restartCheckpointFile?: string; eager?: boolean } = {}
+): void {
   if (worker || quitStopped) return;
+  workerStartupAllowed = true;
+  const dataDir = agentDataDir();
+  const dueAts = Object.values(readAllSessionReminders(path.join(dataDir, 'sessions')))
+    .flat()
+    .map((item) => item.dueAt);
+  const hasOverdueReminder = dueAts.length > 0 && Math.min(...dueAts) <= Date.now();
+  const shouldForkNow =
+    options.eager === true ||
+    Boolean(options.restartCheckpointFile) ||
+    commandsPending.length > 0 ||
+    hasOverdueReminder ||
+    existsSync(path.join(dataDir, DETACHED_TASKS_FILE)) ||
+    existsSync(path.join(dataDir, INTERRUPTED_TASKS_FILE));
+  if (!shouldForkNow) {
+    sweepMcpServers();
+    if (dueAts.length > 0) scheduleReminderRevive();
+    flushPendingEmptySnapshot();
+    return;
+  }
+  forkAgentWorker(options);
+}
+
+function forkAgentWorker(options: { restartCheckpointFile?: string } = {}): void {
+  if (worker || quitStopped) return;
+  clearIdleExitTimer();
+  workerIdle = false;
   clearTimeout(reminderRevive);
   reminderRevive = undefined;
   sweepMcpServers();
@@ -466,6 +577,11 @@ export function startAgentWorker(options: { restartCheckpointFile?: string } = {
     // worker 构造完（认回的后台任务都已报过）才发 ready：Main 的任务表从这里起算全量
     if ((raw as { type?: unknown } | null)?.type === 'ready') {
       if (worker === child) backgroundTaskStates.markReported();
+      return;
+    }
+    if ((raw as { type?: unknown } | null)?.type === 'worker-idle') {
+      const idle = (raw as { idle?: unknown }).idle;
+      if (worker === child && typeof idle === 'boolean') handleWorkerIdleSignal(child, idle);
       return;
     }
     const event = parseAgentWorkerEvent(raw);
@@ -574,6 +690,16 @@ export function startAgentWorker(options: { restartCheckpointFile?: string } = {
     }
   });
   child.on('exit', (code: unknown) => {
+    const idleStop = idleStoppingChildren.delete(child);
+    if (idleStop) {
+      const dataDir = agentDataDir();
+      sweepMcpServers(childPid);
+      const detail = `${describeAgentWorkerExit(code, null)} (idle exit)`;
+      console.info(`[agent] worker exited pid=${childPid ?? '?'} ${detail}`);
+      appendAgentWorkerExitLog(dataDir, `exit pid=${childPid ?? '?'} ${detail}`);
+      if (!worker && !quitStopped) scheduleReminderRevive();
+      return;
+    }
     const current = worker === child;
     const swap = current ? gracefulRestart.exited(child) : { swap: false as const };
     if (current) lastRestartDeferred = null;
@@ -581,6 +707,8 @@ export function startAgentWorker(options: { restartCheckpointFile?: string } = {
     if (worker === child) quitCheckpoint?.settle('skipped');
     if (worker === child) detachAck?.();
     if (worker === child) {
+      clearIdleExitTimer();
+      workerIdle = false;
       worker = null;
       workerReady = false;
       workerExited = true;
@@ -652,7 +780,7 @@ function scheduleReminderRevive(): void {
   clearTimeout(reminderRevive);
   reminderRevive = setTimeout(() => {
     reminderRevive = undefined;
-    if (!worker && workerExited && !quitStopped) startAgentWorker();
+    if (!worker && (workerExited || workerStartupAllowed) && !quitStopped) ensureAgentWorker();
   }, delay);
   reminderRevive.unref?.();
 }
@@ -701,6 +829,11 @@ export function recordAgentWorkerGone(details: {
 }
 
 export function stopAgentWorker(): void {
+  clearIdleExitTimer();
+  clearTimeout(reminderRevive);
+  reminderRevive = undefined;
+  workerIdle = false;
+  workerStartupAllowed = false;
   gracefulRestart.reset();
   keepBackgroundOnQuit = false;
   quitStopped = false;
@@ -740,7 +873,7 @@ export async function restartAgentWorker(timeoutMs = 5_000): Promise<boolean> {
   if (!child) return false;
   await killAndWaitExit(child, timeoutMs);
   if (worker === child) stopAgentWorker();
-  if (!worker) startAgentWorker();
+  if (!worker) ensureAgentWorker();
   return true;
 }
 
@@ -758,6 +891,10 @@ export async function stopAgentWorkerForQuit(
   options: { keepBackgroundTasks?: boolean } = {}
 ): Promise<void> {
   quitStopped = true;
+  clearIdleExitTimer();
+  clearTimeout(reminderRevive);
+  reminderRevive = undefined;
+  workerIdle = false;
   const child = worker;
   const pending = quitCheckpoint;
   // 清会话前留一份设置：补写清单时要配上（worker 退出时写，没等到退出就在这里补写）
@@ -1298,12 +1435,14 @@ export function sendAgentCommand(command: AgentCommand): { ok: boolean; error?: 
   if (workspaceCommandBlocked(command, workspaceBusy))
     return { ok: false, error: 'Workspace operation in progress.' };
   gracefulRestart.record(command);
+  clearIdleExitTimer();
+  workerIdle = false;
   const action = agentCommandDispatch({
     hasWorker: worker !== null,
     workerReady,
-    workerExited,
+    workerExited: workerExited || workerStartupAllowed,
   });
-  if (action === 'restart-then-queue') startAgentWorker();
+  if (action === 'restart-then-queue') ensureAgentWorker();
   if (action === 'post' && worker) {
     worker.postMessage(command);
     return { ok: true };
@@ -1920,8 +2059,8 @@ export function spawnSession(
   });
   if (!presetApplied.ok) return { ok: false, error: presetApplied.error };
   const pluginEvents = extensionPlugins?.eventPlanForSpawn(secretaryPluginIds) ?? null;
-  // worker 崩溃/退出后不自动拉起的话，所有会话都只能靠重启 app 恢复；在 spawn 入口按需重建
-  if (!worker && workerExited) startAgentWorker();
+  // worker 崩溃/退出或延迟按需启动：在 spawn 入口拉起
+  if (!worker && (workerExited || workerStartupAllowed)) ensureAgentWorker();
   const installedDcg = state?.dcgEnabled === true ? resolveInstalledDcg(dcgRoot()) : null;
   const dcgPath = installedDcg?.path ?? null;
   const dcgActiveVersion = installedDcg?.version ?? DCG_VERSION;
@@ -2724,9 +2863,9 @@ function settleCompletion(event: AgentWorkerEvent): boolean {
   return true;
 }
 
-/** 后台任务（记忆蒸馏）用：worker 不在线时保留任务而不是白跑一次失败 */
+/** 后台任务（记忆蒸馏）用：worker 在线或已允许按需拉起时为 true */
 export function isAgentWorkerReady(): boolean {
-  return Boolean(worker && workerReady);
+  return Boolean((worker && workerReady) || (!worker && workerStartupAllowed && !quitStopped));
 }
 
 /**
@@ -2749,7 +2888,9 @@ export function completeText(input: {
   probe?: boolean;
   signal?: AbortSignal;
 }): Promise<string> {
-  if (!worker || !workerReady) return Promise.reject(new Error('Agent worker is not running.'));
+  if (!worker && workerStartupAllowed && !quitStopped) ensureAgentWorker();
+  if (!worker || (!workerReady && !workerStartupAllowed))
+    return Promise.reject(new Error('Agent worker is not running.'));
   if (input.signal?.aborted) return Promise.reject(new Error('aborted'));
   const requestId = input.requestId?.trim() || randomUUID();
   const { requestId: _requestId, stream, reasoning, probe, signal, ...rest } = input;
@@ -2824,7 +2965,9 @@ export function classifyChoice(
   },
   signal?: AbortSignal
 ): Promise<Record<string, number>> {
-  if (!worker || !workerReady) return Promise.reject(new Error('Agent worker is not running.'));
+  if (!worker && workerStartupAllowed && !quitStopped) ensureAgentWorker();
+  if (!worker || (!workerReady && !workerStartupAllowed))
+    return Promise.reject(new Error('Agent worker is not running.'));
   if (signal?.aborted) return Promise.reject(new Error('aborted'));
   const requestId = randomUUID();
   return new Promise((resolve, reject) => {
@@ -2871,6 +3014,7 @@ export function abortCompleteText(requestId: string): { ok: boolean; error?: str
     pendingCompletions.delete(id);
     pending.reject(new Error('aborted'));
   }
+  if (!worker) return { ok: true };
   return sendAgentCommand({ type: 'abort-complete-text', requestId: id });
 }
 
@@ -3232,6 +3376,15 @@ export function requestSnapshot(
   // 已 fork 未 spawn 的窗口里 postMessage 也不保证送达。直接拒绝或直发都会让
   // 请求丢失（调用方 void 掉返回值，无重试），会话消息接不回来。
   // 挂起等 spawn 后补发。注意：此处 ok:true 语义是「已入队」而非「已送达」。
+  if (!worker && (workerStartupAllowed || workerExited) && commandsPending.length === 0) {
+    // worker 尚未按需启动或已因闲置退出：此时无任何存活会话，直接回空快照而不触发冷 fork
+    onEvent?.({
+      type: 'snapshot',
+      sessions: [],
+      ...(sessionId ? { partial: true, sessionId } : {}),
+    });
+    return { ok: true };
+  }
   if (!worker || !workerReady) {
     if (!sessionId) {
       if (snapshotPending === false) {

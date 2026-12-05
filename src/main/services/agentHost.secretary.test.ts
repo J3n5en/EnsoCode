@@ -58,7 +58,7 @@ import { spawnSession, startAgentWorker } from './agentHost';
 const identity = { sessionId: 'secretary', generation: '11111111-1111-4111-8111-111111111111' };
 
 it('秘书 spawn-parent 不带插件、技能、MCP、hooks、命令与子代理类型，并带强制禁用列表', () => {
-  startAgentWorker();
+  startAgentWorker({ eager: true });
   fork.children[0].emit('spawn');
   fork.posted.length = 0;
   const result = spawnSession(

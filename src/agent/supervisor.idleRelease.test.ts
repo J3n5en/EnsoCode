@@ -315,4 +315,38 @@ describe('release-parent ifIdle 不打断还在跑的子代理', () => {
       await ctx.supervisor.shutdown();
     }
   });
+
+  it('最后一个会话释放后上报 worker-idle=true，新命令到达时上报 worker-idle=false', async () => {
+    const ctx = await setup();
+    try {
+      const idleSignals = () =>
+        (ctx.events as Array<{ type: string; idle?: boolean }>).filter(
+          (event) => event.type === 'worker-idle'
+        );
+      expect(idleSignals()).toEqual([]);
+
+      await release(ctx, 'rel-last');
+      expect(releaseResult(ctx.events, 'rel-last')).toMatchObject({ released: true });
+      expect(idleSignals()).toEqual([{ type: 'worker-idle', idle: true }]);
+
+      ctx.supervisor.handleCommand({
+        type: 'spawn-parent',
+        identity: { sessionId: 'parent-2', generation: '33333333-3333-4333-8333-333333333333' },
+        cwd: tmpdir(),
+        model: {
+          api: 'openai-completions',
+          baseUrl: 'https://example.test/v1',
+          apiKey: 'fixture',
+          modelId: 'm',
+          settingsProviderId: 'p',
+        },
+      });
+      expect(idleSignals()).toEqual([
+        { type: 'worker-idle', idle: true },
+        { type: 'worker-idle', idle: false },
+      ]);
+    } finally {
+      await ctx.supervisor.shutdown();
+    }
+  });
 });

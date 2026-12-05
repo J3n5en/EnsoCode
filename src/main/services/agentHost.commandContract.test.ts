@@ -33,7 +33,7 @@ vi.mock('../ipc/settings', async (importOriginal) => ({
 import { sendAgentCommand, startAgentWorker } from './agentHost';
 
 it('worker 解析不了的命令在 Main 当场拒绝并带命令类型，不再发给 worker', () => {
-  startAgentWorker();
+  startAgentWorker({ eager: true });
   fork.children[0].emit('spawn');
   fork.posted.splice(0);
   const identity = { sessionId: 'parent', generation: '11111111-1111-4111-8111-111111111111' };

@@ -1247,6 +1247,8 @@ export class SessionSupervisor {
   private readonly completeTextPendingAborts = new Set<string>();
   private readonly classifyAborts = new Map<string, AbortController>();
   private readonly classifyPendingAborts = new Set<string>();
+  private titleSummaryInFlight = 0;
+  private lastReportedWorkerIdle = false;
 
   private branchContextExtension(getSession: () => ManagedSession | undefined): InlineExtension {
     return workspaceBranchContextExtension(getSession, (requestId) => {
@@ -1694,7 +1696,12 @@ export class SessionSupervisor {
       }
     }
     const candidates = [...this.sessions.values()].map((m) => this.evictionCandidate(m));
-    for (const sessionId of selectEvictable(candidates, this.pinned, now)) {
+    const evictable = selectEvictable(candidates, this.pinned, now);
+    if (evictable.length === 0) {
+      this.updateWorkerIdle();
+      return;
+    }
+    for (const sessionId of evictable) {
       void this.gate
         .run(sessionId, async () => {
           // 排队期间可能有 prompt/pin 插队，进门后重新校验
@@ -1708,6 +1715,45 @@ export class SessionSupervisor {
           console.error('[evict] failed:', toErrorMessage(error));
         });
     }
+  }
+
+  private isWorkerIdle(): boolean {
+    if (
+      this.exiting ||
+      this.restart ||
+      this.sessions.size > 0 ||
+      this.spawning.size > 0 ||
+      this.pendingCommands.size > 0 ||
+      this.restartResume.size > 0 ||
+      this.wakeOnOpen.size > 0 ||
+      this.reminderDueSent.size > 0 ||
+      this.pluginMcpCalls.size > 0 ||
+      this.pluginAgentRuns.size > 0 ||
+      this.completeTextAborts.size > 0 ||
+      this.classifyAborts.size > 0 ||
+      this.titleSummaryInFlight > 0 ||
+      this.oauthPoolPending.size > 0 ||
+      this.mcpOAuthPending.size > 0
+    ) {
+      return false;
+    }
+    if (this.reminders.due(Number.MAX_SAFE_INTEGER).length > 0) return false;
+    for (const id of this.bgTasks.sessionIds()) {
+      if (this.bgTasks.snapshot(id).some((task) => task.status === 'running')) return false;
+    }
+    return true;
+  }
+
+  private emitWorkerIdle(idle: boolean): void {
+    if (this.lastReportedWorkerIdle === idle) return;
+    this.lastReportedWorkerIdle = idle;
+    // 内部控制消息（同 index.ts 的 { type: 'ready' }），由 agentHost.ts 在 parseAgentWorkerEvent 前拦截
+    (this.options.emit as (event: unknown) => void)({ type: 'worker-idle', idle });
+  }
+
+  private updateWorkerIdle(): void {
+    if (this.exiting) return;
+    this.emitWorkerIdle(this.isWorkerIdle());
   }
 
   /** 仅空闲释放（如秘书技能/工具/档案变更后重建）的权威忙判：绝不打断正在跑、即将跑、或等人的回合 */
@@ -1812,9 +1858,20 @@ export class SessionSupervisor {
       ...(managed.instanceId ? { instanceId: managed.instanceId } : {}),
     });
     this.scheduleRestartCheck();
+    this.updateWorkerIdle();
   }
 
   handleCommand(command: AgentCommand): void {
+    if (
+      this.lastReportedWorkerIdle &&
+      command.type !== 'pin-sessions' &&
+      command.type !== 'snapshot' &&
+      command.type !== 'graceful-restart' &&
+      command.type !== 'detach-background-tasks' &&
+      !command.type.startsWith('set-')
+    ) {
+      this.emitWorkerIdle(false);
+    }
     if (command.type === 'graceful-restart') {
       this.restart ??= { committed: false };
       if (command.keepBackgroundTasks) this.restart.keepBackground = true;
@@ -1960,7 +2017,12 @@ export class SessionSupervisor {
     }
     if (command.type === 'summarize-title') {
       // 标题总结不属于任何会话：旁路串行门；失败静默（截断标题已是可用兑底，不值得报错打扰）
-      void this.summarizeTitle(command).catch(() => {});
+      this.titleSummaryInFlight += 1;
+      void this.summarizeTitle(command)
+        .catch(() => {})
+        .finally(() => {
+          this.titleSummaryInFlight = Math.max(0, this.titleSummaryInFlight - 1);
+        });
       return;
     }
     if (command.type === 'complete-text') {
@@ -2226,6 +2288,7 @@ export class SessionSupervisor {
         if (spawning && this.spawning.get(spawning.sessionId) === spawning)
           this.spawning.delete(spawning.sessionId);
         this.scheduleRestartCheck();
+        if (command.type === 'release-parent') this.updateWorkerIdle();
       })
       .catch((error) => {
         const message = toErrorMessage(error);

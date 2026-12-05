@@ -135,7 +135,7 @@ const manifestFile = () => path.join(dataDir(), RESTART_MANIFEST_FILE);
 
 /** 起一代 worker，登记一个普通根会话（spawn 请求 + 之后的设置） */
 function bootWithSession(): number {
-  startAgentWorker();
+  startAgentWorker({ eager: true });
   const index = fork.children.length - 1;
   fork.children[index].emit('spawn');
   expect(sendAgentCommand(spawn)).toEqual({ ok: true });
@@ -237,7 +237,7 @@ describe('应用退出走优雅重启', () => {
     stopAgentWorker();
     const plan = loadColdRestartPlan(dataDir());
     expect(plan?.resume.map((entry) => entry.sessionId)).toEqual([identity.sessionId]);
-    startAgentWorker({ restartCheckpointFile: plan?.checkpointFile });
+    startAgentWorker({ restartCheckpointFile: plan?.checkpointFile, eager: true });
     expect(fork.envs.at(-1)?.[RESTART_CHECKPOINT_ENV]).toBe(
       path.join(dataDir(), RESTART_CHECKPOINT_FILE)
     );
@@ -709,7 +709,7 @@ describe('应用退出走优雅重启', () => {
     const plan = loadColdRestartPlan(dataDir());
     expect(plan?.resume.map((entry) => entry.sessionId)).toEqual([identity.sessionId]);
     stopAgentWorker();
-    startAgentWorker({ restartCheckpointFile: plan?.checkpointFile });
+    startAgentWorker({ restartCheckpointFile: plan?.checkpointFile, eager: true });
     expect(fork.envs.at(-1)?.[RESTART_CHECKPOINT_ENV]).toBe(
       path.join(dataDir(), RESTART_CHECKPOINT_FILE)
     );
