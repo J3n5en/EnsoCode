@@ -528,4 +528,122 @@ describe('PluginProcess', () => {
     await vi.advanceTimersByTimeAsync(600);
     await assertion;
   });
+
+  it('touchIdle=false 的被动调用不刷新空闲计时器', async () => {
+    const s = setup({ idleMs: 1000 });
+    await readyProcess(s);
+    await vi.advanceTimersByTimeAsync(600);
+    const call = s.proc.call(
+      'event.dispatch',
+      { event: 'tool_result' },
+      {
+        invocationId: 'obs-1',
+        sessionId: 's1',
+        projectRoot: null,
+        timeoutMs: 500,
+        touchIdle: false,
+      }
+    );
+    await flush();
+    const sent = s.child().inbox.find((m) => m.t === 'call');
+    if (sent?.t !== 'call') throw new Error('no call');
+    s.child().reply({ t: 'res', id: sent.id, ok: true, value: null });
+    await expect(call).resolves.toBeNull();
+    // 距离 ready 满 1000ms 时就应退出，而不是从 600ms 重新算 1000ms
+    await vi.advanceTimersByTimeAsync(400);
+    expect(s.child().inbox).toContainEqual({ t: 'shutdown' });
+  });
+
+  it('touchIdle=false 调用进行中时空闲到期不中途停进程，调用结束后立即退出', async () => {
+    const s = setup({ idleMs: 1000 });
+    await readyProcess(s);
+    await vi.advanceTimersByTimeAsync(900);
+    const call = s.proc.call(
+      'event.dispatch',
+      { event: 'tool_result' },
+      {
+        invocationId: 'obs-2',
+        sessionId: 's1',
+        projectRoot: null,
+        timeoutMs: 500,
+        touchIdle: false,
+      }
+    );
+    await flush();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(s.child().inbox).not.toContainEqual({ t: 'shutdown' });
+    const sent = s.child().inbox.find((m) => m.t === 'call');
+    if (sent?.t !== 'call') throw new Error('no call');
+    s.child().reply({ t: 'res', id: sent.id, ok: true, value: null });
+    await expect(call).resolves.toBeNull();
+    expect(s.child().inbox).toContainEqual({ t: 'shutdown' });
+  });
+
+  it('空闲计时到期时 busy() 为真会重排计时器，busy() 变假后能正常空闲退出', async () => {
+    let busy = false;
+    const s = setup({ idleMs: 1000, busy: () => busy });
+    await readyProcess(s);
+    await vi.advanceTimersByTimeAsync(500);
+    busy = true;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(s.child().inbox).not.toContainEqual({ t: 'shutdown' });
+    busy = false;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(s.child().inbox).toContainEqual({ t: 'shutdown' });
+  });
+
+  it('短 idleMs 调用唤醒后按短宽限退出，但不缩短已有交互调用的正常宽限', async () => {
+    const s = setup({ idleMs: 1000 });
+    // 冷启动由短 idleMs 调用唤醒
+    const bg = s.proc.call(
+      'schedule.run',
+      { id: 'tick' },
+      { invocationId: 'bg-1', sessionId: null, projectRoot: null, timeoutMs: 500, idleMs: 200 }
+    );
+    await flush();
+    s.child().reply({ t: 'ready', registered });
+    await flush();
+    const bgSent = s.child().inbox.find((m) => m.t === 'call');
+    if (bgSent?.t !== 'call') throw new Error('no call');
+    s.child().reply({ t: 'res', id: bgSent.id, ok: true, value: null });
+    await bg;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(s.child().inbox).toContainEqual({ t: 'shutdown' });
+    s.child().emit('exit', 0);
+    await flush();
+
+    // 交互调用后紧跟短 idleMs 调用，保留原 1000ms 宽限
+    const interactive = s.proc.call(
+      'tool.execute',
+      { name: 'lookup' },
+      { invocationId: 'ui-1', sessionId: 's1', projectRoot: null, timeoutMs: 500 }
+    );
+    await flush();
+    s.child().reply({ t: 'ready', registered });
+    await flush();
+    const uiSent = s.child().inbox.find((m) => m.t === 'call');
+    if (uiSent?.t !== 'call') throw new Error('no call');
+    s.child().reply({ t: 'res', id: uiSent.id, ok: true, value: 'ok' });
+    await interactive;
+
+    await vi.advanceTimersByTimeAsync(100);
+    const bg2 = s.proc.call(
+      'schedule.run',
+      { id: 'tick' },
+      { invocationId: 'bg-2', sessionId: null, projectRoot: null, timeoutMs: 500, idleMs: 200 }
+    );
+    await flush();
+    const bg2Sent = s
+      .child()
+      .inbox.filter((m) => m.t === 'call')
+      .at(-1);
+    if (bg2Sent?.t !== 'call') throw new Error('no call');
+    s.child().reply({ t: 'res', id: bg2Sent.id, ok: true, value: null });
+    await bg2;
+
+    await vi.advanceTimersByTimeAsync(300);
+    expect(s.child().inbox).not.toContainEqual({ t: 'shutdown' });
+    await vi.advanceTimersByTimeAsync(700);
+    expect(s.child().inbox).toContainEqual({ t: 'shutdown' });
+  });
 });

@@ -181,6 +181,10 @@ class InterceptDeadlineError extends Error {
 }
 const RESIDENT_LIMIT = 5;
 const RESIDENT_RESTART_MS = 5_000;
+/** 定时任务 / session_open 唤醒的非驻留插件空闲宽限，短于交互调用默认 5 分钟 */
+const BACKGROUND_IDLE_MS = 60_000;
+const TEXT_CACHE_MAX_ENTRIES = 128;
+const TEXT_CACHE_MAX_BYTES = 4 * 1024 * 1024;
 const PROGRESS_INTERVAL_MS = 200;
 const MAX_TOOL_RESULT_BYTES = 1024 * 1024;
 const MAX_UI_PAYLOAD_BYTES = 1024 * 1024;
@@ -262,6 +266,14 @@ export interface ExtensionPluginServiceOptions {
   prepareTimeoutMs?: number;
   /** session_open 单个插件的等待上限，测试可缩短 */
   sessionOpenTimeoutMs?: number;
+  /** 非驻留插件默认空闲退出时长，测试可缩短 */
+  idleMs?: number;
+  /** 定时任务 / session_open 唤醒的非驻留插件空闲退出时长，测试可缩短 */
+  backgroundIdleMs?: number;
+  /** 插件文本缓存条数上限，默认 128 */
+  textCacheMaxEntries?: number;
+  /** 插件文本缓存字节上限，默认 4MB */
+  textCacheMaxBytes?: number;
   /** 缺省开启。返回 false 时市场更新只提示，不安装 */
   autoUpdatePlugins?: () => boolean;
   /** 缺省关闭。返回 true 时才把插件日志写盘；内存里的最近日志始终记录 */
@@ -328,7 +340,7 @@ export class ExtensionPluginService {
   readonly gate: PluginHostGate;
   private records: PluginRecord[];
   private readonly loaded = new Map<string, Loaded | null>();
-  private readonly textCache = new Map<string, { ok: true; content: string } | { ok: false }>();
+  private readonly textCache: BoundedTextCache;
   private readonly configCache = new Map<string, Record<string, ConfigValue>>();
   private readonly prepareFailed = new Set<string>();
   /** session_open 的结果按会话记一代；byPlugin 为 null 表示这一代还在询问 */
@@ -429,6 +441,10 @@ export class ExtensionPluginService {
   }
 
   constructor(private readonly options: ExtensionPluginServiceOptions) {
+    this.textCache = new BoundedTextCache(
+      options.textCacheMaxEntries ?? TEXT_CACHE_MAX_ENTRIES,
+      options.textCacheMaxBytes ?? TEXT_CACHE_MAX_BYTES
+    );
     this.artifacts = new ArtifactStore(options.root);
     this.logger = new PluginLogger(options.root);
     this.viewState = new ViewStateStore(options.root);
@@ -1525,6 +1541,7 @@ export class ExtensionPluginService {
                 gesture: false,
                 timeoutMs,
                 kind: 'event',
+                idleMs: this.backgroundIdleMs,
               }
             ),
             new Promise<never>((_, reject) => {
@@ -2350,6 +2367,8 @@ export class ExtensionPluginService {
       depth?: number;
       onProgress?: (text: string) => void;
       agent?: PluginAgentSource;
+      touchIdle?: boolean;
+      idleMs?: number;
     },
     signal?: AbortSignal
   ): Promise<unknown> {
@@ -2397,6 +2416,8 @@ export class ExtensionPluginService {
         projectRoot: ctx.projectRoot,
         ...(ctx.agent ? { agent: ctx.agent } : {}),
         timeoutMs: ctx.timeoutMs,
+        ...(ctx.touchIdle === false ? { touchIdle: false } : {}),
+        ...(ctx.idleMs !== undefined ? { idleMs: ctx.idleMs } : {}),
       });
     } catch (error) {
       // 超时或失败后中止这次调用里仍在进行的宿主请求（如 MCP 调用）
@@ -2444,6 +2465,7 @@ export class ExtensionPluginService {
           ENSO_PLUGIN_DATA: dataDir,
         },
         resident: manifest.resident,
+        ...(this.options.idleMs !== undefined ? { idleMs: this.options.idleMs } : {}),
         busy: () => (this.agentRuns.get(manifest.id)?.size ?? 0) > 0,
         init: {
           pluginId: manifest.id,
@@ -2933,6 +2955,7 @@ export class ExtensionPluginService {
           gesture: false,
           timeoutMs: schedule.timeoutMs ?? SCHEDULE_TIMEOUT_MS,
           kind: 'schedule',
+          idleMs: this.backgroundIdleMs,
         }
       );
       state.lastRunAt = Date.now();
@@ -3144,6 +3167,7 @@ export class ExtensionPluginService {
             gesture: false,
             timeoutMs: OBSERVE_TIMEOUT_MS,
             kind: 'event',
+            touchIdle: false,
             ...(job.agent ? { agent: job.agent } : {}),
           }
         );
@@ -3157,10 +3181,14 @@ export class ExtensionPluginService {
     }
   }
 
+  private get backgroundIdleMs(): number {
+    return this.options.backgroundIdleMs ?? BACKGROUND_IDLE_MS;
+  }
+
   private invalidatePackageCache(id: string): void {
     const prefix = `${id}/`;
     for (const key of this.loaded.keys()) if (key.startsWith(prefix)) this.loaded.delete(key);
-    for (const key of this.textCache.keys()) if (key.startsWith(prefix)) this.textCache.delete(key);
+    this.textCache.deleteByPrefix(prefix);
     for (const key of this.configCache.keys())
       if (key.startsWith(prefix)) this.configCache.delete(key);
   }
@@ -3176,6 +3204,51 @@ export class ExtensionPluginService {
     const result = readPluginText(pluginPackagePath(this.options.root, id, dir), rel);
     this.textCache.set(key, result);
     return result;
+  }
+}
+
+type TextCacheEntry = { ok: true; content: string } | { ok: false };
+
+class BoundedTextCache {
+  private readonly entries = new Map<string, { value: TextCacheEntry; bytes: number }>();
+  private totalBytes = 0;
+
+  constructor(
+    private readonly maxEntries: number,
+    private readonly maxBytes: number
+  ) {}
+
+  get(key: string): TextCacheEntry | undefined {
+    const hit = this.entries.get(key);
+    if (!hit) return undefined;
+    this.entries.delete(key);
+    this.entries.set(key, hit);
+    return hit.value;
+  }
+
+  set(key: string, value: TextCacheEntry): void {
+    const prev = this.entries.get(key);
+    if (prev) {
+      this.entries.delete(key);
+      this.totalBytes -= prev.bytes;
+    }
+    const bytes = value.ok ? Buffer.byteLength(value.content, 'utf8') : 0;
+    if (this.maxEntries <= 0 || bytes > this.maxBytes) return;
+    for (const [oldKey, oldEntry] of this.entries) {
+      if (this.entries.size < this.maxEntries && this.totalBytes + bytes <= this.maxBytes) break;
+      this.entries.delete(oldKey);
+      this.totalBytes -= oldEntry.bytes;
+    }
+    this.entries.set(key, { value, bytes });
+    this.totalBytes += bytes;
+  }
+
+  deleteByPrefix(prefix: string): void {
+    for (const [key, entry] of this.entries) {
+      if (!key.startsWith(prefix)) continue;
+      this.entries.delete(key);
+      this.totalBytes -= entry.bytes;
+    }
   }
 }
 

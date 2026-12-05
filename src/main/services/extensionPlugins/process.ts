@@ -46,6 +46,8 @@ interface Pending {
   reject(error: Error): void;
   timer: ReturnType<typeof setTimeout>;
   invocationId: string;
+  touchIdle: boolean;
+  idleMs: number;
 }
 
 const DEFAULT_IDLE_MS = 5 * 60_000;
@@ -68,6 +70,8 @@ export class PluginProcess {
   private closed = false;
   private readonly pending = new Map<string, Pending>();
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private idleDeadline = 0;
+  private idleExpired = false;
   private stopWait: Promise<void> = Promise.resolve();
   private finishStop: (() => void) | null = null;
   private nextId = 1;
@@ -103,20 +107,38 @@ export class PluginProcess {
       projectRoot: string | null;
       agent?: PluginAgentSource;
       timeoutMs: number;
+      /** 为 false 时不刷新空闲计时（例如被动 observe 事件），进行中仍不因空闲停进程 */
+      touchIdle?: boolean;
+      /** 本次调用结束后的空闲宽限；缺省用进程配置，不缩短已有更长宽限 */
+      idleMs?: number;
     }
   ): Promise<unknown> {
     await this.ensureCallable();
     if (!this.child || this.stopping) throw pluginError('PLUGIN_EXITED', '插件进程已退出');
-    this.clearIdle();
+    const touchIdle = options.touchIdle !== false;
+    const idleMs = options.idleMs ?? this.defaultIdleMs;
+    if (touchIdle) {
+      this.idleExpired = false;
+      this.clearIdle();
+    }
     const id = `m${this.nextId++}`;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (!this.pending.delete(id)) return;
+        const entry = this.pending.get(id);
+        if (!entry) return;
+        this.pending.delete(id);
         this.post({ t: 'cancel', invocationId: options.invocationId });
         reject(pluginError('TIMEOUT', `插件调用超时（${options.timeoutMs}ms）`));
-        this.armIdle();
+        this.onCallSettled(entry);
       }, options.timeoutMs);
-      this.pending.set(id, { resolve, reject, timer, invocationId: options.invocationId });
+      this.pending.set(id, {
+        resolve,
+        reject,
+        timer,
+        invocationId: options.invocationId,
+        touchIdle,
+        idleMs,
+      });
       this.post({
         t: 'call',
         id,
@@ -145,14 +167,22 @@ export class PluginProcess {
 
   /** 主动取消一次调用：通知插件并立即以 ABORTED 失败 */
   cancel(invocationId: string): void {
+    let touched = false;
+    let maxIdleMs = 0;
     for (const [id, entry] of this.pending) {
       if (entry.invocationId !== invocationId) continue;
       this.pending.delete(id);
       clearTimeout(entry.timer);
+      if (entry.touchIdle) {
+        touched = true;
+        maxIdleMs = Math.max(maxIdleMs, entry.idleMs);
+      }
       entry.reject(pluginError('ABORTED', '调用已取消'));
     }
     this.post({ t: 'cancel', invocationId });
-    this.armIdle();
+    if (touched) this.onCallSettled({ touchIdle: true, idleMs: maxIdleMs });
+    else if (this.pending.size === 0 && this.idleExpired)
+      this.onCallSettled({ touchIdle: false, idleMs: 0 });
   }
 
   /** 服务主动停进程：退出后不再拉起 */
@@ -170,12 +200,16 @@ export class PluginProcess {
   notifyAgentRun(runId: string, event: PluginAgentRunEvent): void {
     if (!this.child || this.stopping) return;
     this.post({ t: 'agent-run', runId, event });
-    if (event.type === 'end') this.armIdle();
+    if (event.type === 'end') {
+      this.idleExpired = false;
+      this.idleDeadline = Date.now() + this.defaultIdleMs;
+      this.armIdle(this.defaultIdleMs);
+    }
   }
 
   /** 先发 shutdown，最多等 3 秒再 kill；再过 5 秒仍无 exit 则 SIGKILL 并结束等待 */
   private beginStop(): void {
-    this.clearIdle();
+    this.resetIdle();
     const child = this.child;
     if (!child || this.stopping) return;
     this.stopping = true;
@@ -194,7 +228,7 @@ export class PluginProcess {
       if (this.child === child) {
         this.child = null;
         this.readyPromise = null;
-        this.clearIdle();
+        this.resetIdle();
         for (const [id, entry] of this.pending) {
           this.pending.delete(id);
           clearTimeout(entry.timer);
@@ -287,7 +321,9 @@ export class PluginProcess {
           settled = true;
           clearTimeout(readyTimer);
           resolve(raw.registered as PluginRegistrations);
-          this.armIdle();
+          this.idleExpired = false;
+          this.idleDeadline = 0;
+          this.armIdle(this.defaultIdleMs);
           return;
         }
         if (raw.t === 'init-error') {
@@ -307,7 +343,7 @@ export class PluginProcess {
         );
         this.child = null;
         this.readyPromise = null;
-        this.clearIdle();
+        this.resetIdle();
         for (const [id, entry] of this.pending) {
           this.pending.delete(id);
           clearTimeout(entry.timer);
@@ -342,7 +378,7 @@ export class PluginProcess {
         if (error.expected === true) failure.expected = true;
         entry.reject(failure);
       }
-      this.armIdle();
+      this.onCallSettled(entry);
       return;
     }
     if (message.t === 'call' && typeof message.id === 'string') {
@@ -378,18 +414,55 @@ export class PluginProcess {
     }
   }
 
-  private armIdle(): void {
+  private get defaultIdleMs(): number {
+    return this.deps.idleMs ?? DEFAULT_IDLE_MS;
+  }
+
+  private onCallSettled(entry: Pick<Pending, 'touchIdle' | 'idleMs'>): void {
+    if (entry.touchIdle) {
+      this.idleExpired = false;
+      this.idleDeadline = Math.max(this.idleDeadline, Date.now() + entry.idleMs);
+      if (this.pending.size > 0) return;
+      this.armIdle(Math.max(0, this.idleDeadline - Date.now()));
+      return;
+    }
+    if (this.pending.size > 0 || !this.idleExpired) return;
+    this.idleExpired = false;
+    if (this.deps.resident || !this.child || this.stopping) return;
+    if (this.deps.busy?.()) {
+      this.armIdle(this.defaultIdleMs);
+      return;
+    }
+    this.beginStop();
+  }
+
+  private armIdle(delayMs = this.defaultIdleMs): void {
     this.clearIdle();
-    if (this.deps.resident || this.pending.size > 0 || !this.child || this.deps.busy?.()) return;
-    this.idleTimer = setTimeout(
-      () => (this.deps.busy?.() ? this.clearIdle() : this.beginStop()),
-      this.deps.idleMs ?? DEFAULT_IDLE_MS
-    );
+    if (this.deps.resident || this.pending.size > 0 || !this.child || this.stopping) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (this.deps.resident || !this.child || this.stopping) return;
+      if (this.pending.size > 0) {
+        this.idleExpired = true;
+        return;
+      }
+      if (this.deps.busy?.()) {
+        this.armIdle(this.defaultIdleMs);
+        return;
+      }
+      this.beginStop();
+    }, delayMs);
   }
 
   private clearIdle(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = null;
+  }
+
+  private resetIdle(): void {
+    this.clearIdle();
+    this.idleDeadline = 0;
+    this.idleExpired = false;
   }
 }
 
