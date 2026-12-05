@@ -113,8 +113,12 @@ export function ProviderModelRow({
               )}
             />
             <span
+              data-slot="provider-model-id"
+              title={model.id}
               className={cn(
-                'min-w-0 flex-1 truncate font-mono text-xs',
+                // 不截断：模型 id 是唯一标识，长名称换行显示，单行省略号会让用户认不出是哪个模型。
+                // wrap-anywhere 优先在 / - 处断行，只有单段放不下才拆字；break-all 会在词中间硬断。
+                'min-w-0 flex-1 wrap-anywhere font-mono text-xs',
                 !isEnabled(model) && 'text-muted-foreground line-through'
               )}
             >
@@ -131,8 +135,10 @@ export function ProviderModelRow({
           </button>
         ) : (
           <span
+            data-slot="provider-model-id"
+            title={model.id}
             className={cn(
-              'min-w-0 flex-1 truncate font-mono text-xs',
+              'min-w-0 flex-1 wrap-anywhere font-mono text-xs',
               !isEnabled(model) && 'text-muted-foreground line-through'
             )}
           >

@@ -172,7 +172,9 @@ export function ProviderEditDialog({ provider, onClose }: ProviderEditDialogProp
 
   return (
     <Dialog open={provider !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent>
+      {/* 默认 max-w-lg（512px）放不下模型行的开关 + 名称 + 覆盖徽标 + Image generation + 删除；
+          与 SubagentModelsWizard 同宽。窄屏由 DialogPopup 自带的 w-full 收缩。 */}
+      <DialogContent className="max-w-[720px]">
         <DialogHeader>
           <DialogTitle>
             {provider?.oauthAccountPool ? providerDisplayName(provider, t) : t('Edit Provider')}
