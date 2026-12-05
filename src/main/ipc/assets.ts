@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { ipcMain } from '@platform';
+import { ipcMain, shell } from '@platform';
 import { fetchPresetImport } from '@shared/presetImport';
 import type { InstructionEntry, McpServerEntry, SkillEntry } from '@shared/types';
 import { IPC_CHANNELS } from '@shared/types/ipc';
@@ -31,7 +31,7 @@ import {
 } from '../services/assetOccupancy';
 import { collectAssetImport, scanLocalAssets } from '../services/assetScan';
 import { resolveLocalCwdForBrowser } from '../services/browserFileRoot';
-import { visibleBuiltinSkillEntries } from '../services/builtinSkills';
+import { resolveBuiltinSkillEntry, visibleBuiltinSkillEntries } from '../services/builtinSkills';
 import {
   deleteInstruction,
   readInstruction,
@@ -41,6 +41,11 @@ import {
 } from '../services/instructionStore';
 import { listMcpOccupancyTools } from '../services/mcpOccupancy';
 import { getMcpToolCatalog } from '../services/mcpToolCatalog';
+import {
+  readSkillDocument,
+  resolveSkillFile,
+  SKILL_DOCUMENT_FILE,
+} from '../services/skillDocument';
 import { readSystemPrompt, writeSystemPrompt } from '../services/systemPromptStore';
 import { readSettings } from './settings';
 
@@ -73,6 +78,16 @@ function asMcp(value: unknown): McpServerEntry[] {
       typeof (entry as McpServerEntry).id === 'string' &&
       typeof (entry as McpServerEntry).name === 'string'
   );
+}
+
+/**
+ * 按 id 取技能条目：设置里登记的用户技能优先，其次是内置技能。
+ * 渲染层只传 id，读取位置全部由这里推导。
+ */
+function skillEntryById(id: unknown): SkillEntry | null {
+  if (typeof id !== 'string' || !id) return null;
+  const own = asSkills(settingsState().skills).find((skill) => skill.id === id);
+  return own ?? resolveBuiltinSkillEntry(id);
 }
 
 function asInstructions(value: unknown): InstructionEntry[] {
@@ -178,6 +193,22 @@ export function registerAssetHandlers(): void {
       ...visibleBuiltinSkillEntries(userSkills.map((skill) => skill.name)),
     ];
     return occupancyForSkills(parseOccupancyIds(ids), allSkills);
+  });
+
+  // 设置 → Skills 右键菜单：正文与路径都按登记的技能条目推导，renderer 不传路径
+  ipcMain.handle(IPC_CHANNELS.ASSETS_SKILL_READ, (_event, id: unknown) => {
+    const entry = skillEntryById(id);
+    return entry ? readSkillDocument(entry.path) : { ok: false, error: 'not-found' };
+  });
+
+  // rel 只在技能目录内取值：SKILL.md 本身，或与其同层之外的一层文件
+  ipcMain.handle(IPC_CHANNELS.ASSETS_SKILL_REVEAL, (_event, id: unknown, rel: unknown) => {
+    const entry = skillEntryById(id);
+    if (!entry) return { ok: false, error: 'not-found' };
+    const target = resolveSkillFile(entry.path, rel === undefined ? SKILL_DOCUMENT_FILE : rel);
+    if (!target.ok) return target;
+    shell.showItemInFolder(target.real);
+    return { ok: true };
   });
 
   ipcMain.handle(IPC_CHANNELS.ASSETS_INSTRUCTION_OCCUPANCY, (_event, ids: unknown) =>
