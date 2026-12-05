@@ -2,11 +2,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
   userData: '',
-  sent: [] as Array<{ restartPending?: boolean }>,
+  sent: [] as Array<{
+    restartPending?: boolean;
+    status?: string;
+    info?: { version: string };
+    supersededFrom?: string;
+  }>,
   observation: {} as Record<string, unknown>,
   handlers: new Map<string, (...args: unknown[]) => void>(),
   order: [] as string[],
   quitAndInstall: vi.fn(),
+  check: vi.fn(),
   prepare: vi.fn(),
   cancel: vi.fn(),
   needsCheckpoint: true,
@@ -36,7 +42,7 @@ vi.mock('electron-updater', () => ({
     autoUpdater: {
       on: (event: string, handler: (...args: unknown[]) => void) => m.handlers.set(event, handler),
       quitAndInstall: m.quitAndInstall,
-      checkForUpdates: vi.fn(),
+      checkForUpdates: m.check,
       downloadUpdate: vi.fn(),
     },
   },
@@ -87,6 +93,7 @@ m.handlers.get('update-downloaded')?.({ version: '9.9.9' });
 beforeEach(() => {
   m.order.length = 0;
   m.quitAndInstall.mockReset().mockImplementation(() => m.order.push('quitAndInstall'));
+  m.check.mockReset();
   m.sent.length = 0;
   m.observation = {};
   m.cancel.mockReset().mockImplementation(() => m.order.push('cancel'));
@@ -373,5 +380,192 @@ describe('安装更新途中失败', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(m.leaveServerMode).not.toHaveBeenCalled();
     expect(m.watchdog.cancel).not.toHaveBeenCalled();
+  });
+});
+
+// 内测渠道里最常见的坑：包已经下好躺在硬盘上，用户还没重启装，远端已经发了更高的版本。
+// 只装手里的包 → 用户装完还是旧版，得再检查一次才拿到新版，等于更新两遍。
+describe('安装前复查远端版本', () => {
+  async function downloaded(version: string, autoUpdate = true) {
+    vi.resetModules();
+    const { autoUpdaterService: service } = await import('./AutoUpdater');
+    m.prepare.mockReset().mockResolvedValue('checkpointed');
+    service.init({ on: vi.fn(), once: vi.fn() } as never, autoUpdate, 'off');
+    m.handlers.get('update-downloaded')?.({ version });
+    m.sent.length = 0;
+    return service;
+  }
+
+  it('已下载 beta.34、远端已到 beta.36：不装 34，直接改成下 36', async () => {
+    const service = await downloaded('0.3.16-beta.34');
+    m.check.mockResolvedValue({ updateInfo: { version: '0.3.16-beta.36' } });
+
+    await expect(service.requestRestart()).resolves.toEqual({ ok: false, reason: 'superseded' });
+    expect(m.quitAndInstall).not.toHaveBeenCalled();
+    // 连 agent 安全点都还没进：不该为了装旧包打断在跑的会话
+    expect(m.prepare).not.toHaveBeenCalled();
+    expect(m.sent.at(-1)).toMatchObject({
+      status: 'downloading',
+      info: { version: '0.3.16-beta.36' },
+      supersededFrom: '0.3.16-beta.34',
+    });
+
+    // 36 下好之后再点重启：这次没有更高的版本，正常安装
+    m.handlers.get('update-downloaded')?.({ version: '0.3.16-beta.36' });
+    await expect(service.requestRestart()).resolves.toEqual({ ok: true });
+    expect(m.quitAndInstall).toHaveBeenCalledOnce();
+  });
+
+  it('已下载与远端同版本：复查不拦，正常安装', async () => {
+    const service = await downloaded('0.3.16-beta.36');
+    m.check.mockResolvedValue({ updateInfo: { version: '0.3.16-beta.36' } });
+    await expect(service.requestRestart()).resolves.toEqual({ ok: true });
+    expect(m.quitAndInstall).toHaveBeenCalledOnce();
+    expect(m.sent.some((status) => status.supersededFrom)).toBe(false);
+  });
+
+  it('远端更低（回滚场景）：不自动降级，照装手里的', async () => {
+    const service = await downloaded('0.3.16-beta.36');
+    m.check.mockResolvedValue({ updateInfo: { version: '0.3.16-beta.35' } });
+    await expect(service.requestRestart()).resolves.toEqual({ ok: true });
+    expect(m.quitAndInstall).toHaveBeenCalledOnce();
+  });
+
+  it('远端版本串比较不了：不猜，照装手里的', async () => {
+    const service = await downloaded('0.3.16-beta.34');
+    m.check.mockResolvedValue({ updateInfo: { version: 'latest-beta' } });
+    await expect(service.requestRestart()).resolves.toEqual({ ok: true });
+    expect(m.quitAndInstall).toHaveBeenCalledOnce();
+  });
+
+  it('复查本身失败（断网）：不挡住用户装已下载的包', async () => {
+    const service = await downloaded('0.3.16-beta.34');
+    m.check.mockRejectedValue(new Error('net::ERR_INTERNET_DISCONNECTED'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(service.requestRestart()).resolves.toEqual({ ok: true });
+      expect(m.quitAndInstall).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('[updater]'), expect.anything());
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('自动更新关着（不会自动下载）：撤掉旧包后改成「发现新版本」，等用户点下载', async () => {
+    const service = await downloaded('0.3.16-beta.34', false);
+    m.check.mockResolvedValue({ updateInfo: { version: '0.3.16-beta.36' } });
+    await expect(service.requestRestart()).resolves.toEqual({ ok: false, reason: 'superseded' });
+    expect(m.quitAndInstall).not.toHaveBeenCalled();
+    expect(m.sent.at(-1)).toMatchObject({
+      status: 'available',
+      info: { version: '0.3.16-beta.36' },
+    });
+  });
+
+  it('包躺在硬盘上时也会复查：远端发了更高版本就换掉，退出静默安装不会装上旧版', async () => {
+    vi.useFakeTimers();
+    try {
+      const service = await downloaded('0.3.16-beta.34');
+      m.check.mockResolvedValue({ updateInfo: { version: '0.3.16-beta.36' } });
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      expect(m.check).toHaveBeenCalledOnce();
+      expect(m.sent.at(-1)).toMatchObject({
+        status: 'downloading',
+        supersededFrom: '0.3.16-beta.34',
+      });
+      expect(m.quitAndInstall).not.toHaveBeenCalled();
+      expect(service.isQuittingForUpdate()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('同一个包被复查时重新校验（electron-updater 会再发一次 update-downloaded）：不重置空闲计时、不重发状态', async () => {
+    const service = await downloaded('0.3.16-beta.36');
+    m.check.mockResolvedValue({ updateInfo: { version: '0.3.16-beta.36' } });
+    await service.checkForUpdates();
+    const sent = m.sent.length;
+    m.handlers.get('update-downloaded')?.({ version: '0.3.16-beta.36' });
+    expect(m.sent.length).toBe(sent);
+    await expect(service.requestRestart()).resolves.toEqual({ ok: true });
+    expect(m.quitAndInstall).toHaveBeenCalledOnce();
+  });
+
+  it('重新下载最新版的进度条一直带着目标版本号，不会只剩「发现更新版本 ，正在重新下载」', async () => {
+    const service = await downloaded('0.3.16-beta.34');
+    m.check.mockResolvedValue({ updateInfo: { version: '0.3.16-beta.36' } });
+    await expect(service.requestRestart()).resolves.toEqual({ ok: false, reason: 'superseded' });
+    m.handlers.get('download-progress')?.({
+      percent: 40,
+      bytesPerSecond: 1,
+      total: 100,
+      transferred: 40,
+    });
+    expect(m.sent.at(-1)).toMatchObject({
+      status: 'downloading',
+      info: { version: '0.3.16-beta.36' },
+      supersededFrom: '0.3.16-beta.34',
+    });
+  });
+
+  it('已经在等 agent 安全点准备安装：定时复查不再去问远端，不会在安装途中把手里的包换掉', async () => {
+    vi.useFakeTimers();
+    try {
+      const service = await downloaded('0.3.16-beta.34');
+      m.check.mockResolvedValue({ updateInfo: { version: '0.3.16-beta.34' } });
+      let release!: (value: string) => void;
+      m.prepare.mockReset().mockImplementation(() => new Promise((resolve) => (release = resolve)));
+      const pending = service.requestRestart();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(m.prepare).toHaveBeenCalledOnce();
+      expect(m.check).toHaveBeenCalledOnce();
+
+      // 等安全点期间远端发了更高版本，30 分钟复查正好到点
+      m.check.mockResolvedValue({ updateInfo: { version: '0.3.16-beta.36' } });
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      expect(m.check).toHaveBeenCalledOnce();
+      expect(m.sent.some((status) => status.supersededFrom)).toBe(false);
+
+      release('checkpointed');
+      await expect(pending).resolves.toEqual({ ok: true });
+      expect(m.quitAndInstall).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('自动重启：复查远端期间用户开始输入，不在他手下重启', async () => {
+    vi.useFakeTimers();
+    try {
+      const calm = {
+        agentBusy: false,
+        queuedCount: 0,
+        pendingAskCount: 0,
+        pendingApprovalCount: 0,
+        windowFocused: false,
+        userActive: false,
+        unsentDraft: false,
+      };
+      m.observation = calm;
+      m.check.mockImplementation(
+        () =>
+          new Promise((resolve) =>
+            setTimeout(() => resolve({ updateInfo: { version: '0.3.16-beta.34' } }), 10_000)
+          )
+      );
+      vi.resetModules();
+      const { autoUpdaterService: service } = await import('./AutoUpdater');
+      m.prepare.mockReset().mockResolvedValue('checkpointed');
+      service.init({ on: vi.fn(), once: vi.fn() } as never, true, 'immediate');
+      m.handlers.get('update-downloaded')?.({ version: '0.3.16-beta.34' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(m.check).toHaveBeenCalledOnce();
+
+      m.observation = { ...calm, windowFocused: true, userActive: true };
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(m.quitAndInstall).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

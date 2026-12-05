@@ -27,6 +27,11 @@ export interface UpdateStatus {
     total: number;
     transferred: number;
   };
+  /**
+   * 已下载的包被远端更高版本替代、正在改下最新版时，这里带上被替代的版本。
+   * 渲染层据此说明「为什么点了重启更新却在下载」，而不是让用户以为在重复下同一个包。
+   */
+  supersededFrom?: string;
   error?: string;
   /** error 时可归类的原因；渲染层据此给可读说明，而不是直接甩出 electron-updater 的英文原文 */
   errorKind?: UpdateCheckErrorKind;
@@ -51,7 +56,8 @@ export interface ManualInstall {
 /** 重启更新的受理结果：没装成时渲染层据此提示 */
 export type RestartToUpdateResult =
   | { ok: true }
-  | { ok: false; reason: 'not-downloaded' | 'busy' }
+  /** superseded: 手里这个包已经落后，已改成下载最新版，本次不安装 */
+  | { ok: false; reason: 'not-downloaded' | 'busy' | 'superseded' }
   | { ok: false; reason: 'error'; error: string };
 
 /** 手动检查更新的结果：渲染层据此提示，不能再只靠被吞掉的副作用 */

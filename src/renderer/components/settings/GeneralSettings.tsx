@@ -523,6 +523,12 @@ function UpdateSection() {
       case 'not-available':
         return t('You are on the latest version');
       case 'downloading':
+        if (status.supersededFrom) {
+          return t('Found newer version {{version}}, downloading it instead… {{percent}}%', {
+            version: status.info?.version ?? '',
+            percent: Math.round(status.progress?.percent ?? 0),
+          });
+        }
         return t('Downloading update… {{percent}}%', {
           percent: Math.round(status.progress?.percent ?? 0),
         });

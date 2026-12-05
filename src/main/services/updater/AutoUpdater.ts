@@ -12,6 +12,7 @@ import { applyUpdateChannel, type UpdateChannel } from '@shared/updater/channel'
 import { classifyUpdateCheckError } from '@shared/updater/checkError';
 import { AUTO_RESTART_IDLE_MS, type AutoRestartMode } from '@shared/updater/idleRestart';
 import { normalizeReleaseNotes } from '@shared/updater/releaseNotes';
+import { compareReleaseVersions, isNewerRelease } from '@shared/updater/releaseVersion';
 import { app, BaseWindow, dialog, autoUpdater as nativeAutoUpdater } from 'electron';
 import electronUpdater from 'electron-updater';
 import { waitWithExitDialog } from '../../ipc/appRestart';
@@ -36,8 +37,12 @@ const { autoUpdater } = electronUpdater;
 
 // 周期检查:4 小时
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
+// 已下载但还没装时的复查间隔：退出时静默安装是同步的，只能在应用还开着的时候把旧包换掉
+const DOWNLOADED_RECHECK_INTERVAL_MS = 30 * 60 * 1000;
 // focus 检查最小间隔:30 分钟
 const MIN_FOCUS_CHECK_INTERVAL_MS = 30 * 60 * 1000;
+// 安装前复查远端的等待上限：网络卡住不该让「重启更新」一直没反应
+const RECHECK_TIMEOUT_MS = 15_000;
 // 渠道元数据取不到时补一次短延后重试：最新构建可能刚好在发布，别让用户等满 4 小时
 const CHANNEL_FILE_RETRY_MS = 5 * 60 * 1000;
 const CHANNEL_FILE_RETRY_LIMIT = 3;
@@ -45,7 +50,6 @@ const BUSY_POLL_MS = 5_000;
 // 渲染层落盘只等在途的设置写入（毫秒级）；短于通用的 5s，超时由这里记日志
 const UPDATE_FLUSH_TIMEOUT_MS = 3_000;
 const UPDATE_CHECK_ERROR_MAX = 200;
-const RELEASE_VERSION = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
 
 /**
  * 自动更新单例(移植自 EnsoAI,剥离 proxy 耦合)。
@@ -76,6 +80,9 @@ class AutoUpdaterService {
   private availableInfo: electronUpdater.UpdateInfo | undefined;
   private lastStatus: UpdateStatus | null = null;
   private offUserInput: (() => void) | null = null;
+  /** 已下载的旧包被远端更高版本替代：这一轮下载要说明是「重新下载」，以及在下哪个版本 */
+  private superseded: { from: string; to: string } | undefined;
+  private revalidatePromise: Promise<boolean> | null = null;
 
   init(
     window: BaseWindow,
@@ -113,18 +120,24 @@ class AutoUpdaterService {
           total: progress.total,
           transferred: progress.transferred,
         },
+        ...(this.superseded
+          ? { info: { version: this.superseded.to }, supersededFrom: this.superseded.from }
+          : {}),
       });
     });
     autoUpdater.on('update-downloaded', (info) => {
+      // 复查时 electron-updater 会把手里这个包按 sha512 再校验一遍，然后照样发一次 update-downloaded：
+      // 同一个版本不要重置空闲计时，也不要把用户关掉的横幅又弹回来
+      if (this.updateDownloaded && this.downloadedInfo?.version === info.version) return;
       this.updateDownloaded = true;
       this.idleGate.reset();
+      // 新包已经下好：这一轮不再算「重新下载」
+      this.superseded = undefined;
       // 上一个包被安装器拒绝时关掉了退出安装；新下载的包恢复按设置
       this.applyAutoDownload();
-      // 停掉后续检查,防止竞态把下载完成的状态覆盖掉
-      if (this.checkIntervalId) {
-        clearInterval(this.checkIntervalId);
-        this.checkIntervalId = null;
-      }
+      // 不再发别的状态（见 sendStatus），但仍要复查：远端可能已经有更高的版本，
+      // 别让「重启更新」和退出时的静默安装把手里这个旧包装上
+      if (this.autoUpdateEnabled) this.startCheckTimer(DOWNLOADED_RECHECK_INTERVAL_MS);
       this.downloadedInfo = projectInfo(info);
       this.sendStatus({ status: 'downloaded', info: this.downloadedInfo });
       this.notifyIdleStateChanged();
@@ -136,6 +149,8 @@ class AutoUpdaterService {
         this.localBuild && isCodeSignatureError(error.message)
           ? this.fallBackToManualInstall()
           : undefined;
+      // 重新下载新版本失败：这一轮不再是「重新下载」，状态交给下面的错误提示
+      this.superseded = undefined;
       // 下载完成之后检查已停，错误只会来自原生安装器（如 Squirrel 校验签名失败）：
       // 已下载的包装不上，撤掉待重启状态，否则错误被 downloaded 吞掉、「重启更新」点了没反应
       if (this.updateDownloaded && !installing) this.dropDownloadedUpdate();
@@ -161,7 +176,7 @@ class AutoUpdaterService {
         this.autoUpdateEnabled &&
         Date.now() - this.lastCheckTime >= MIN_FOCUS_CHECK_INTERVAL_MS
       ) {
-        void this.checkForUpdates();
+        this.runScheduledCheck();
       }
     };
     window.on('focus', this.onFocusHandler);
@@ -221,7 +236,7 @@ class AutoUpdaterService {
       cancelAgentQuitCheckpoint();
     }
     if (this.autoUpdateEnabled && !this.checkIntervalId) {
-      this.checkIntervalId = setInterval(() => void this.checkForUpdates(), CHECK_INTERVAL_MS);
+      this.startCheckTimer(CHECK_INTERVAL_MS);
     }
     return manualInstallFor(this.availableInfo, process.arch);
   }
@@ -255,9 +270,9 @@ class AutoUpdaterService {
     autoUpdater.autoInstallOnAppQuit = false;
     this.idleGate.markFailed();
     this.clearIdleTimer();
-    // 下载完成时停掉的定时检查要接上，否则只剩手动检查和窗口聚焦能找到修好的新版
+    // 撤掉已下载状态后要接上常规检查，否则只剩手动检查和窗口聚焦能找到修好的新版
     if (this.autoUpdateEnabled && !this.checkIntervalId) {
-      this.checkIntervalId = setInterval(() => void this.checkForUpdates(), CHECK_INTERVAL_MS);
+      this.startCheckTimer(CHECK_INTERVAL_MS);
     }
   }
 
@@ -265,6 +280,71 @@ class AutoUpdaterService {
     const auto = this.autoUpdateEnabled && !this.manualInstallOnly;
     autoUpdater.autoDownload = auto;
     autoUpdater.autoInstallOnAppQuit = auto;
+  }
+
+  /**
+   * 手里的包可能已经过时：它躺在硬盘上等重启、或者等退出时静默安装的这段时间里，远端可能已经发了更高的版本。
+   * 真装之前、以及它待在硬盘上的时候再问一次远端；远端更高就丢掉旧的、改下最新版。
+   * 没有更高版本、版本串比较不了、或者这次问不通都保留现状——复查是为了别让用户装过期的包，
+   * 不是给安装加一道网络关卡。
+   * @returns 是否因为远端有更高版本而撤掉了手里这个包
+   */
+  private revalidateDownloadedUpdate(): Promise<boolean> {
+    // 定时复查和「重启更新」可能同时来：共用同一趟，两个调用拿到同一个结论
+    this.revalidatePromise ??= this.doRevalidateDownloadedUpdate().finally(() => {
+      this.revalidatePromise = null;
+    });
+    return this.revalidatePromise;
+  }
+
+  private async doRevalidateDownloadedUpdate(): Promise<boolean> {
+    const downloaded = this.downloadedInfo?.version;
+    // 已经在等安全点准备安装：这时一问远端，electron-updater 就会按 autoDownload 下起新版、清掉手里的安装包
+    if (!this.updateDownloaded || !downloaded || this.quittingForUpdate) return false;
+    this.lastCheckTime = Date.now();
+    let raced: { value: Awaited<ReturnType<typeof autoUpdater.checkForUpdates>> } | null;
+    try {
+      raced = await withinMs(autoUpdater.checkForUpdates(), RECHECK_TIMEOUT_MS);
+    } catch (error) {
+      // 断网或 feed 挂了：手里这个包照装，复查失败不该挡住用户
+      console.warn('[updater] 复查远端失败，继续用已下载的包:', error);
+      return false;
+    }
+    if (raced === null) {
+      console.warn(
+        `[updater] 复查远端超过 ${RECHECK_TIMEOUT_MS}ms 没有结果，继续用已下载的 ${downloaded}`
+      );
+      return false;
+    }
+    // 期间安装已经开始、或者包已经被别的路径撤掉：不再动它
+    if (!this.updateDownloaded) return false;
+    const latest = raced.value?.updateInfo?.version;
+    if (typeof latest !== 'string') return false;
+    if (compareReleaseVersions(latest, downloaded) !== 1) return false;
+    console.info(`[updater] 已下载 ${downloaded}，远端已到 ${latest}：丢弃旧包，改用最新版`);
+    this.discardDownloadedUpdate(downloaded, latest);
+    return true;
+  }
+
+  /**
+   * 手里的包落后于远端：撤掉「已下载」和退出安装，让最新版接到同一个位置。
+   * autoDownload 开着时 electron-updater 已经在这次检查里下起新版本了（缓存按 sha512 校验，旧文件会自动清掉），
+   * 这里只把状态讲清楚；关着时改成「发现新版本」，等用户点下载。
+   */
+  private discardDownloadedUpdate(from: string, latest: string): void {
+    this.updateDownloaded = false;
+    this.downloadedInfo = undefined;
+    // 退出时的静默安装是同步的，没法在退出前再查一次：先关掉，最新版下好时 update-downloaded 里按设置恢复
+    autoUpdater.autoInstallOnAppQuit = false;
+    this.idleGate.reset();
+    this.clearIdleTimer();
+    if (!autoUpdater.autoDownload || this.manualInstallOnly) {
+      this.superseded = undefined;
+      this.sendStatus({ status: 'available', info: { version: latest } });
+      return;
+    }
+    this.superseded = { from, to: latest };
+    this.sendStatus({ status: 'downloading', info: { version: latest }, supersededFrom: from });
   }
 
   private sendStatus(status: UpdateStatus): void {
@@ -318,6 +398,20 @@ class AutoUpdaterService {
       this.channelFileRetryTimer = null;
     }
     this.channelFileRetries = 0;
+  }
+
+  /** 定时与窗口聚焦都走这里：手里已经有下载好的包时，要问的是「它是不是已经过时了」 */
+  private runScheduledCheck(): void {
+    if (this.updateDownloaded) {
+      void this.revalidateDownloadedUpdate();
+      return;
+    }
+    void this.checkForUpdates();
+  }
+
+  private startCheckTimer(intervalMs: number): void {
+    if (this.checkIntervalId) clearInterval(this.checkIntervalId);
+    this.checkIntervalId = setInterval(() => this.runScheduledCheck(), intervalMs);
   }
 
   async downloadUpdate(): Promise<void> {
@@ -375,7 +469,7 @@ class AutoUpdaterService {
     if (!enabled) this.clearChannelFileRetry();
     if (enabled) {
       if (!this.checkIntervalId) {
-        this.checkIntervalId = setInterval(() => void this.checkForUpdates(), CHECK_INTERVAL_MS);
+        this.startCheckTimer(CHECK_INTERVAL_MS);
       }
       if (this.initialCheckTimer) clearTimeout(this.initialCheckTimer);
       this.initialCheckTimer = setTimeout(() => {
@@ -454,6 +548,8 @@ class AutoUpdaterService {
     if (this.installingIdleRestart || this.quittingForUpdate) return { ok: false, reason: 'busy' };
     this.installingIdleRestart = true;
     try {
+      // 先问远端再落盘与复核：复查可能要等十几秒，落盘、复核到真正退出之间不能再隔一次网络等待
+      if (await this.revalidateDownloadedUpdate()) return { ok: false, reason: 'superseded' };
       const { flushRendererPersist, isServerMode } = await import('../appServerMode');
       await flushWithin(flushRendererPersist(), UPDATE_FLUSH_TIMEOUT_MS);
       flushSettings();
@@ -490,6 +586,20 @@ async function flushWithin(flush: Promise<void>, ms: number): Promise<void> {
   if (timedOut) console.warn(`[updater] 渲染层落盘 ${ms}ms 未回应，跳过等待继续安装`);
 }
 
+/** 最多等 ms 毫秒；超时返回 null（和「结果是 null / undefined」区分开），调用方按「这次没有结论」处理 */
+async function withinMs<T>(work: Promise<T>, ms: number): Promise<{ value: T } | null> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms);
+  });
+  try {
+    const raced = await Promise.race([Promise.resolve(work).then((value) => ({ value })), timeout]);
+    return raced;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** electron-updater 的 UpdateInfo 收窄成可序列化的白名单形状 */
 function projectInfo(info: electronUpdater.UpdateInfo): UpdateStatus['info'] {
   const notes = normalizeReleaseNotes(info.releaseNotes);
@@ -498,37 +608,6 @@ function projectInfo(info: electronUpdater.UpdateInfo): UpdateStatus['info'] {
     ...(notes ? { releaseNotes: notes } : {}),
     ...(info.releaseName ? { releaseName: info.releaseName } : {}),
   };
-}
-
-/** 无法解析的版本不当成更新：dev / 垃圾标签保持 up-to-date */
-function isNewerRelease(candidate: string, current: string): boolean {
-  const next = RELEASE_VERSION.exec(candidate.trim());
-  const installed = RELEASE_VERSION.exec(current.trim());
-  if (!next || !installed) return false;
-  for (let i = 1; i <= 3; i++) {
-    const diff = Number(next[i]) - Number(installed[i]);
-    if (diff !== 0) return diff > 0;
-  }
-  return comparePrerelease(next[4], installed[4]) > 0;
-}
-
-function comparePrerelease(left: string | undefined, right: string | undefined): number {
-  if (left === right) return 0;
-  if (left === undefined) return 1;
-  if (right === undefined) return -1;
-  const a = left.split('.');
-  const b = right.split('.');
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    const x = a[i];
-    const y = b[i];
-    if (x === undefined) return -1;
-    if (y === undefined) return 1;
-    const nx = /^\d+$/.test(x) ? Number(x) : Number.NaN;
-    const ny = /^\d+$/.test(y) ? Number(y) : Number.NaN;
-    const diff = Number.isNaN(nx) || Number.isNaN(ny) ? x.localeCompare(y) : Math.sign(nx - ny);
-    if (diff !== 0) return diff;
-  }
-  return 0;
 }
 
 function publicCheckError(error: unknown): string {

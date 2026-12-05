@@ -16,6 +16,15 @@ export async function restartToUpdate(t: TFunction): Promise<void> {
     addToast({ type: 'info', title: t('Restart to update is already in progress. Please wait.') });
     return;
   }
+  if (result.reason === 'superseded') {
+    addToast({
+      type: 'info',
+      title: t(
+        'A newer version was published. Downloading it now; choose Restart to update again when it is ready.'
+      ),
+    });
+    return;
+  }
   addToast({
     type: 'error',
     title:

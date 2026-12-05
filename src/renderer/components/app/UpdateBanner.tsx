@@ -105,9 +105,17 @@ export function UpdateBanner() {
                       )
                     : isAvailable
                       ? t('New version {{version}} found', { version: version ?? '' })
-                      : t('Downloading update… {{percent}}%', {
-                          percent: Math.round(status.progress?.percent ?? 0),
-                        })}
+                      : status.supersededFrom
+                        ? t(
+                            'Found newer version {{version}}, downloading it instead… {{percent}}%',
+                            {
+                              version: version ?? '',
+                              percent: Math.round(status.progress?.percent ?? 0),
+                            }
+                          )
+                        : t('Downloading update… {{percent}}%', {
+                            percent: Math.round(status.progress?.percent ?? 0),
+                          })}
               </span>
               {(isDownloaded || isAvailable) && (
                 <button
