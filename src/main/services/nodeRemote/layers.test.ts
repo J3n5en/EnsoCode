@@ -135,4 +135,33 @@ describe('NodeLayers', () => {
     expect(layers.view('n2')).toBeDefined();
     layers.reset();
   });
+
+  it('报了未发送草稿的后台层不被空闲超时或 LRU 销毁', () => {
+    let now = 1_000;
+    const destroyed: string[] = [];
+    const drafts = new Set(['n1']);
+    const layers = new NodeLayers<{ nodeId: string }>(
+      {
+        create: (nodeId) => ({ nodeId }),
+        show: () => {},
+        destroy: (view) => destroyed.push(view.nodeId),
+      },
+      () => {},
+      { maxInactive: 1, idleMs: 60_000, now: () => now, retain: (view) => drafts.has(view.nodeId) }
+    );
+    layers.switchTo('n1');
+    layers.switchTo('n2');
+    layers.switchTo('n3');
+    expect(destroyed).toEqual(['n2']);
+    expect(layers.view('n1')).toBeDefined();
+    now += 60_000;
+    layers.evictIdle();
+    expect(destroyed).toEqual(['n2']);
+    expect(layers.view('n1')).toBeDefined();
+    expect(layers.view('n3')).toBeDefined();
+    drafts.delete('n1');
+    layers.evictIdle();
+    expect(destroyed).toEqual(['n2', 'n1']);
+    layers.reset();
+  });
 });

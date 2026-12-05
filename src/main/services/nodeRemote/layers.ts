@@ -15,6 +15,8 @@ export interface NodeLayersOptions {
   /** 空闲清理轮询间隔 */
   sweepIntervalMs?: number;
   now?: () => number;
+  /** 为真的后台层不销毁（未发送草稿等拆掉就丢的状态） */
+  retain?: (view: V) => boolean;
 }
 
 const DEFAULT_MAX_INACTIVE = 2;
@@ -33,6 +35,7 @@ export class NodeLayers<V> {
   private readonly idleMs: number;
   private readonly sweepIntervalMs: number;
   private readonly now: () => number;
+  private readonly retain: (view: V) => boolean;
   private idleTimer: ReturnType<typeof setInterval> | undefined;
 
   constructor(
@@ -44,6 +47,7 @@ export class NodeLayers<V> {
     this.idleMs = Math.max(0, options?.idleMs ?? DEFAULT_IDLE_MS);
     this.sweepIntervalMs = Math.max(100, options?.sweepIntervalMs ?? DEFAULT_SWEEP_INTERVAL_MS);
     this.now = options?.now ?? (() => Date.now());
+    this.retain = options?.retain ?? (() => false);
   }
 
   get active(): ActiveNode {
@@ -101,6 +105,7 @@ export class NodeLayers<V> {
     const cutoff = this.now() - this.idleMs;
     for (const [nodeId, view] of [...this.views.entries()]) {
       if (nodeId === this.current) continue;
+      if (this.retain(view)) continue;
       const idleSince = this.lastInactiveAt.get(nodeId) ?? 0;
       if (idleSince > cutoff) continue;
       this.views.delete(nodeId);
@@ -130,6 +135,7 @@ export class NodeLayers<V> {
     let overflow = inactive.length - this.maxInactive;
     for (const [nodeId, view] of inactive) {
       if (overflow <= 0) break;
+      if (this.retain(view)) continue;
       this.views.delete(nodeId);
       this.lastInactiveAt.delete(nodeId);
       this.host.destroy(view);

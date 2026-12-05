@@ -90,3 +90,18 @@ export function parseHostNotification(payload: string): HostNotification | null 
 export function isNodePageUrl(url: string, nodeId: string): boolean {
   return parseNodeSettingsUrl(url)?.nodeId === nodeId;
 }
+
+/**
+ * 远程界面的未发送草稿走隧道上的 composer:unsent-draft，不进本机 ipcMain。
+ * payload 是 encodeRemoteValue([has]) 的 JSON。认不出时返回 null，不当成「没有草稿」。
+ */
+export function unsentDraftFromRemoteSend(channel: unknown, payload: unknown): boolean | null {
+  if (channel !== IPC_CHANNELS.COMPOSER_UNSENT_DRAFT || typeof payload !== 'string') return null;
+  let args: unknown;
+  try {
+    args = JSON.parse(payload);
+  } catch {
+    return null;
+  }
+  return Array.isArray(args) && typeof args[0] === 'boolean' ? args[0] : null;
+}

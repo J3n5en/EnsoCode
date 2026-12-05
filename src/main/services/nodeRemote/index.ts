@@ -19,7 +19,13 @@ import { isNodeHostOnline, sendRemoteToNode, setNodeRemoteHooks } from '../pairG
 import { registeredHandler } from '../remoteRenderer/ipcRegistry';
 import { broadcastToRenderers, isMainRenderer, sendToLocalMain } from '../renderers';
 import { waitUntil } from './boot';
-import { isNodePageUrl, type LocalCall, parseHostNotification, parseLocalCall } from './boundary';
+import {
+  isNodePageUrl,
+  type LocalCall,
+  parseHostNotification,
+  parseLocalCall,
+  unsentDraftFromRemoteSend,
+} from './boundary';
 import { type ActiveNode, NodeLayers } from './layers';
 import { type NodeAsset, NodeRemoteTunnel } from './tunnel';
 
@@ -39,6 +45,8 @@ interface Surface {
   viewed: string | null;
   /** 主界面没能在本页跑起来（宿主 renderer 不支持顶层运行）；壳页停在版本过旧提示，节点重连后重试 */
   bootFailed: boolean;
+  /** 该层 renderer 上报过重启会丢的草稿（图片、旁路、秘书未存编辑等） */
+  unsentDraft: boolean;
 }
 
 const tunnels = new Map<string, NodeRemoteTunnel>();
@@ -191,7 +199,14 @@ function shellPreferences(): Electron.WebPreferences {
 /** 登记节点界面并收紧导航 */
 function attachSurface(contents: WebContents, nodeId: string): void {
   const id = contents.id;
-  surfaces.set(id, { nodeId, contents, cids: new Set(), viewed: null, bootFailed: false });
+  surfaces.set(id, {
+    nodeId,
+    contents,
+    cids: new Set(),
+    viewed: null,
+    bootFailed: false,
+    unsentDraft: false,
+  });
   contents.setWindowOpenHandler(({ url }) => {
     openExternalWebUrl(url);
     return { action: 'deny' };
@@ -261,7 +276,8 @@ const layers = new NodeLayers<WebContentsView>(
     setLocalLayerVisible(active === 'local');
     broadcastToRenderers(IPC_CHANNELS.NODES_ACTIVE_CHANGED, active);
     sendToNodeViews(IPC_CHANNELS.NODES_ACTIVE_CHANGED, active);
-  }
+  },
+  { retain: (view) => surfaces.get(view.webContents.id)?.unsentDraft === true }
 );
 
 function layerWindow(): BrowserWindow | null {
@@ -476,6 +492,8 @@ export function registerNodeRemoteHandlers(): void {
     (event, cid: unknown, channel: unknown, payload: unknown) => {
       const entry = owned(event, cid);
       if (!entry || typeof channel !== 'string' || typeof payload !== 'string') return;
+      const draft = unsentDraftFromRemoteSend(channel, payload);
+      if (draft !== null) entry.unsentDraft = draft;
       tunnelFor(entry.nodeId).send(cid as string, channel, payload);
     }
   );

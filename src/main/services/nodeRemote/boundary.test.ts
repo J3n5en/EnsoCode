@@ -2,8 +2,14 @@ import { nodeShellUrl } from '@shared/nodeSettings';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { shell, type WebContents } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { encodeRemoteValue } from '../../../../packages/pair/src/remote';
 import { attachNavigationGuard } from '../../windows/appNavigation';
-import { isNodePageUrl, parseHostNotification, parseLocalCall } from './boundary';
+import {
+  isNodePageUrl,
+  parseHostNotification,
+  parseLocalCall,
+  unsentDraftFromRemoteSend,
+} from './boundary';
 
 const call = (channel: unknown, ...args: unknown[]) =>
   parseLocalCall(channel, JSON.stringify(args));
@@ -154,5 +160,19 @@ describe('attachNodeNavigationGuard', () => {
     expect(fire('will-frame-navigate', other, false)).toHaveBeenCalled();
     expect(fire('will-frame-navigate', 'https://evil.example/', false)).toHaveBeenCalled();
     expect(open).not.toHaveBeenCalled();
+  });
+});
+
+describe('unsentDraftFromRemoteSend', () => {
+  it('认出隧道上的未发送草稿上报，其它通道与坏包不当成草稿', () => {
+    const send = (has: boolean) =>
+      unsentDraftFromRemoteSend(
+        IPC_CHANNELS.COMPOSER_UNSENT_DRAFT,
+        JSON.stringify(encodeRemoteValue([has]))
+      );
+    expect(send(true)).toBe(true);
+    expect(send(false)).toBe(false);
+    expect(unsentDraftFromRemoteSend(IPC_CHANNELS.COMPOSER_UNSENT_DRAFT, 'nope')).toBeNull();
+    expect(unsentDraftFromRemoteSend(IPC_CHANNELS.NODES_LIST, JSON.stringify([true]))).toBeNull();
   });
 });
