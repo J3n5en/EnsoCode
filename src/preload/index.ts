@@ -160,6 +160,7 @@ import type {
   PairStatus,
   ProviderApiConfig,
   RecentProject,
+  SkillDocumentResult,
   SshConnection,
   SshHostKeyChallenge,
   TestProviderResult,
@@ -1202,6 +1203,15 @@ const electronAPI = {
       ipcRenderer.invoke(IPC_CHANNELS.ASSETS_LIST_WORKFLOW_PRESETS, conversationId, presetId),
     skillOccupancy: (ids: string[]): Promise<AssetOccupancyRow[]> =>
       ipcRenderer.invoke(IPC_CHANNELS.ASSETS_SKILL_OCCUPANCY, ids),
+    /** 读技能的 SKILL.md：正文与绝对路径都由 Main 按登记条目推导，renderer 不拼路径 */
+    readSkillDocument: (id: string): Promise<SkillDocumentResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.ASSETS_SKILL_READ, id),
+    /** 在文件管理器中定位技能目录内的文件；rel 缺省为 SKILL.md，越出目录一律拒绝 */
+    revealSkillFile: (
+      id: string,
+      rel?: string
+    ): Promise<{ ok: true } | { ok: false; error: string }> =>
+      ipcRenderer.invoke(IPC_CHANNELS.ASSETS_SKILL_REVEAL, id, rel),
     instructionOccupancy: (ids: string[]): Promise<AssetOccupancyRow[]> =>
       ipcRenderer.invoke(IPC_CHANNELS.ASSETS_INSTRUCTION_OCCUPANCY, ids),
     mcpOccupancy: (ids: string[]): Promise<AssetOccupancyRow[]> =>
