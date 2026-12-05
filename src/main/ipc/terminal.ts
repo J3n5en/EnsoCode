@@ -8,7 +8,7 @@ import type { TerminalCreateRequest, TerminalCreateResult } from '@shared/types'
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { resolveSshControlPath, sshPasswordEnv } from '../../agent/ssh/executor';
 import { readSettingsState } from '../services/agentHost';
-import { getSshConnectionStore } from '../services/sshConnectionStore';
+import { getSshConnectionStore, sshExecOptionsFromSecret } from '../services/sshConnectionStore';
 import {
   createTerminal,
   disposeTerminal,
@@ -50,8 +50,7 @@ function resolveSpawnSpec(conversationId?: string, projectId?: string): Terminal
       const args = buildSshPtyArgs(host, {
         cwd: project.canonicalPath,
         controlPath: resolveSshControlPath(controlDir),
-        auth,
-        ...(secret?.port ? { port: secret.port } : {}),
+        ...(secret ? sshExecOptionsFromSecret(secret) : { auth }),
       });
       const env =
         auth === 'password' && secret?.password
