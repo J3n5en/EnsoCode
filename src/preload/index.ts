@@ -81,6 +81,7 @@ import type { PrivacyMaskRecord } from '@shared/privacyMask/report';
 import type { ProjectIconInfo } from '@shared/projectIcon';
 import type { SessionReminderSummary } from '@shared/reminders';
 import type { RemoteApi } from '@shared/remoteBridge';
+import { PARENT_HISTORY_TAIL_REFRESHED_CHANNEL } from '@shared/remoteDelta';
 import type {
   ResourceSnapshot,
   SessionCleanRequest,
@@ -1626,6 +1627,19 @@ const electronAPI = {
       beforeIndex?: number
     ): Promise<ParentHistoryTailResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.AGENT_PARENT_HISTORY_TAIL, { conversationId, beforeIndex }),
+    onParentHistoryTailRefreshed: (
+      callback: (conversationId: string, result: ParentHistoryTailResult) => void
+    ): (() => void) => {
+      const listener = (
+        _event: unknown,
+        conversationId: string,
+        result: ParentHistoryTailResult
+      ) => {
+        callback(conversationId, result);
+      };
+      ipcRenderer.on(PARENT_HISTORY_TAIL_REFRESHED_CHANNEL, listener);
+      return () => ipcRenderer.removeListener(PARENT_HISTORY_TAIL_REFRESHED_CHANNEL, listener);
+    },
     loadPriorGenerationPage: (
       conversationId: string,
       cursor: PriorGenerationCursor

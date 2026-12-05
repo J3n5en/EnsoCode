@@ -6,6 +6,7 @@
 import { coalesceRuns } from '@shared/coalesceRuns';
 import { REMOTE_LOCAL_PREFIXES, type RemoteBridge } from '@shared/remoteBridge';
 import {
+  PARENT_HISTORY_TAIL_REFRESHED_CHANNEL,
   REREAD_MARK,
   RemoteReadClient,
   type RemoteReadStore,
@@ -138,11 +139,11 @@ function startOptimisticVerify(
       const changed = latestHash !== undefined && latestHash !== cachedHash;
       // 会话表乐观水合时确认号被清零（见下）：没变也要整份重读一次，拿到本次启动周期的真实序号
       const reread = changed || channel === IPC_CHANNELS.CONVERSATIONS_READ;
-      if (!reread) {
-        const expanded = () => expandRemoteWireResult(channel, JSON.parse(freshJson));
-        const seed = writeSeedOf(channel, expanded());
-        if (seed) writes.seedLazy(seed.name, () => writeSeedOf(channel, expanded())?.value);
-      } else {
+      const expanded = () => expandRemoteWireResult(channel, JSON.parse(freshJson));
+      const seed = writeSeedOf(channel, expanded());
+      // 无论是否触发 reread，解除写入门禁前必须先种好写入基线，防止异步 resync 落地前的首次写回退化为 1.78MB 全量上传
+      if (seed) writes.seedLazy(seed.name, () => writeSeedOf(channel, expanded())?.value);
+      if (reread) {
         optimisticFreshJson.set(key, freshJson);
       }
       pendingOptimisticStores.delete(storeKey);
@@ -155,6 +156,54 @@ function startOptimisticVerify(
     .catch(() => {
       pendingOptimisticStores.delete(storeKey);
       remoteBridge.optimistic?.onVerified?.(channel, false);
+    });
+}
+
+function extractOptimisticTailConversationId(channel: string, args: unknown[]): string | null {
+  if (channel !== IPC_CHANNELS.AGENT_PARENT_HISTORY_TAIL) return null;
+  const first = args[0];
+  if (!first || typeof first !== 'object' || Array.isArray(first)) return null;
+  const record = first as { conversationId?: unknown; beforeIndex?: unknown };
+  if (typeof record.conversationId !== 'string' || !record.conversationId) return null;
+  if (record.beforeIndex !== undefined) return null;
+  return record.conversationId;
+}
+
+function hasCachedTailContent(parsed: unknown): boolean {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  const record = parsed as {
+    ok?: unknown;
+    messages?: unknown;
+    priorGenerations?: { pages?: unknown; cursor?: unknown };
+  };
+  if (record.ok !== true) return false;
+  if (Array.isArray(record.messages) && record.messages.length > 0) return true;
+  const prior = record.priorGenerations;
+  return Boolean(
+    prior && ((Array.isArray(prior.pages) && prior.pages.length > 0) || prior.cursor !== null)
+  );
+}
+
+function startOptimisticTailVerify(
+  conversationId: string,
+  key: string,
+  encodedArgs: unknown[],
+  cachedHash: string
+): void {
+  void reads
+    .readJson(key, (hash) =>
+      fetchCachedWithPrefetch(IPC_CHANNELS.AGENT_PARENT_HISTORY_TAIL, key, encodedArgs, hash)
+    )
+    .then((freshJson) => {
+      const latestHash = host.__ensoRemoteReads?.get(key)?.h;
+      const changed = latestHash !== undefined && latestHash !== cachedHash;
+      remoteBridge.optimistic?.onVerified?.(IPC_CHANNELS.AGENT_PARENT_HISTORY_TAIL, changed);
+      if (!changed) return;
+      const freshResult = decodeRemoteValue(JSON.parse(freshJson));
+      emitLocalChannel(PARENT_HISTORY_TAIL_REFRESHED_CHANNEL, [conversationId, freshResult]);
+    })
+    .catch(() => {
+      remoteBridge.optimistic?.onVerified?.(IPC_CHANNELS.AGENT_PARENT_HISTORY_TAIL, false);
     });
 }
 
@@ -196,6 +245,20 @@ async function invokeEncoded(channel: string, args: unknown[]): Promise<unknown>
         return decodeRemoteValue(
           withoutCachedSeq(channel, expandRemoteWireResult(channel, JSON.parse(cached.json)))
         );
+      }
+    }
+    const tailConversationId = extractOptimisticTailConversationId(channel, args);
+    if (tailConversationId && remoteBridge.optimistic?.enabled) {
+      const cached = host.__ensoRemoteReads?.get(key);
+      if (cached) {
+        try {
+          const parsed = JSON.parse(cached.json);
+          if (hasCachedTailContent(parsed)) {
+            startOptimisticTailVerify(tailConversationId, key, encoded, cached.h);
+            remoteBridge.optimistic.onHydrated?.(channel);
+            return decodeRemoteValue(parsed);
+          }
+        } catch {}
       }
     }
     const json = await reads.readJson(key, (hash) =>

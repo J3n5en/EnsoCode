@@ -5054,6 +5054,33 @@ function markParentHistoryAttempted(conversationId: string): void {
   });
 }
 
+// 远端乐观缓存秒出尾窗后，后台校对若拉到更新的尾窗则静默刷新（已被实时 worker 接管或已上翻旧页时不覆盖）
+window.electronAPI?.agent?.onParentHistoryTailRefreshed?.((conversationId, result) => {
+  const hasPrior = Boolean(
+    result.ok &&
+      result.priorGenerations &&
+      (result.priorGenerations.pages.length > 0 || result.priorGenerations.cursor !== null)
+  );
+  if (!result.ok || (result.messages.length === 0 && !hasPrior)) return;
+  const latest = useSessionsStore.getState().conversations[conversationId];
+  if (!latest || latest.parentId || latest.started || latest.lastSeq > 0) return;
+  if (latest.historyBaseIndex !== undefined && result.baseIndex > latest.historyBaseIndex) return;
+  const optimistic = latest.messages.filter((message) => message.optimistic);
+  useSessionsStore.setState({
+    conversations: {
+      ...useSessionsStore.getState().conversations,
+      [conversationId]: {
+        ...latest,
+        messages: optimistic.length > 0 ? [...result.messages, ...optimistic] : result.messages,
+        customEntries: result.customEntries ?? [],
+        historyBaseIndex: result.baseIndex > 0 ? result.baseIndex : undefined,
+        ...(result.priorGenerations ? { priorGenerations: result.priorGenerations } : {}),
+        ...(result.messages.length === 0 && hasPrior ? { historyLoadAttempted: true } : {}),
+      },
+    },
+  });
+});
+
 function sweepColdMessages(current = useSessionsStore.getState()): void {
   const next = evictColdMessages(
     current.conversations,

@@ -123,6 +123,7 @@ const BACKGROUND_IDLE_CHANNELS: ReadonlySet<string> = new Set([
   'agent:child-runs-list',
   'secretary:list',
   'secretary:get-state',
+  'secretary:schedules-list',
 ]);
 /** 每收这么多分片字节回报一次，宿主据此放行下一段（窗口 512KB） */
 const ACK_STEP = 128 * 1024;
@@ -146,6 +147,7 @@ const PREFETCH_READY_TTL_MS = 30_000;
 export class DeskTunnel {
   private client: PairClient;
   private online = false;
+  private transport: 'relay' | 'direct' = 'relay';
   private seq = 0;
   private slots = new Map<string, Slot>();
   /** 离线期间关闭的 slot：重连上线后补发 rpc-bye，避免宿主残留幽灵 slot */
@@ -216,6 +218,7 @@ export class DeskTunnel {
       onState: (state) => this.setState(state),
       onRemoteFrame: (frame) => this.receive(frame),
       onTransport: (transport) => {
+        this.transport = transport;
         this.note(`transport ${transport}`);
         this.link.onTransport?.(transport);
         // 直连掉了，在途帧可能丢在上面：立即按 seq 补。升级到直连时中继仍在送、没丢东西，
@@ -644,12 +647,15 @@ export class DeskTunnel {
   }
 
   /** 续上后重发宿主可能没收到的请求：未决 invoke 与最近的 send，按发出顺序，排在离线队列之前 */
-  private resend(slot: Slot): void {
+  private resend(slot: Slot): Request[] {
     const queued = new Set(slot.queue.map((message) => ('id' in message ? message.id : undefined)));
-    const lost = [...[...slot.pending.values()].map((entry) => entry.message), ...slot.sends]
-      .filter((message) => message.id === undefined || !queued.has(message.id))
+    const deferred = new Set(slot.deferredBg.map((message) => message.id));
+    return [...[...slot.pending.values()].map((entry) => entry.message), ...slot.sends]
+      .filter(
+        (message) =>
+          message.id === undefined || (!queued.has(message.id) && !deferred.has(message.id))
+      )
       .sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
-    for (const message of lost) this.post(message);
   }
 
   private ordered(slot: Slot, frame: Sequenced): void {
@@ -845,7 +851,8 @@ export class DeskTunnel {
         }
         // 不看 frame.replay：它与 E2E 防重放层的 replay 戳同名，开帧时总被剥掉；
         // 能续上（resumed）的宿主都按 id 去重，重发是安全的
-        if (resumed) this.resend(slot);
+        const resent = resumed ? this.resend(slot) : [];
+        for (const message of resent) this.post(message);
         if (slot.kind === 'main') {
           this.leader = frame.leader;
           this.dispatch(slot, IPC_CHANNELS.REMOTE_LEADER_CHANGED, encodedArgs([frame.leader]));
@@ -854,12 +861,12 @@ export class DeskTunnel {
         const queued = slot.queue;
         slot.queue = [];
         const hasPendingPrefetch = (this.prefetchPending.get(slot.cid)?.size ?? 0) > 0;
+        const canDeferBg = slot.kind === 'main' && (!resumed || this.transport === 'relay');
         const coreQueued: RemoteToHost[] = [];
         const bgQueued: Request[] = [];
         for (const message of queued) {
           if (
-            !resumed &&
-            slot.kind === 'main' &&
+            canDeferBg &&
             message.type === 'rpc-invoke' &&
             BACKGROUND_IDLE_CHANNELS.has(message.ch)
           ) {
@@ -868,7 +875,7 @@ export class DeskTunnel {
             coreQueued.push(message);
           }
         }
-        if (!resumed && slot.kind === 'main' && (coreQueued.length > 0 || hasPendingPrefetch)) {
+        if (canDeferBg && (coreQueued.length > 0 || hasPendingPrefetch)) {
           slot.bgDeferActive = true;
           slot.deferredBg.push(...bgQueued);
           if (slot.bgDeferTimer) clearTimeout(slot.bgDeferTimer);

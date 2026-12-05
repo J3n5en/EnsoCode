@@ -350,4 +350,120 @@ describe('electronShim 乐观缓存水合与写入门禁', () => {
     ipcRenderer.removeListener(IPC_CHANNELS.CONVERSATIONS_RESYNC, convResync);
     remoteBridge.optimistic = undefined;
   });
+
+  it('会话表乐观校对完成后、resync 重读前触发写回仍走增量而非全量上传', async () => {
+    vi.resetModules();
+    const { ipcRenderer, remoteBridge } = await import('./electronShim');
+    const reads = (
+      window.parent as unknown as { __ensoRemoteReads: Map<string, { h: string; json: string }> }
+    ).__ensoRemoteReads;
+    const filler = 'x'.repeat(2000);
+    const cached = {
+      seq: 9,
+      value: { state: { order: ['c1'], conversations: { c1: { id: 'c1', title: filler } } } },
+    };
+    reads.set(`${IPC_CHANNELS.CONVERSATIONS_READ}\0[]`, {
+      h: 'h-same-write',
+      json: JSON.stringify(cached),
+    });
+    let releaseConv!: (v: string) => void;
+    invoke.mockClear();
+    invoke.mockImplementation((ch: string) =>
+      ch === IPC_CHANNELS.CONVERSATIONS_READ
+        ? new Promise<string>((r) => {
+            releaseConv = r;
+          })
+        : Promise.resolve('true')
+    );
+    const onVerified = vi.fn();
+    remoteBridge.optimistic = { enabled: true, onVerified };
+
+    await ipcRenderer.invoke(IPC_CHANNELS.CONVERSATIONS_READ);
+    releaseConv(JSON.stringify({ __ensoCached: { h: 'h-same-write', same: 1, seq: 15 } }));
+    await vi.waitFor(() =>
+      expect(onVerified).toHaveBeenCalledWith(IPC_CHANNELS.CONVERSATIONS_READ, false)
+    );
+
+    // 故意在未再次 invoke(CONVERSATIONS_READ) 消费 optimisticFreshJson 前直接写回
+    const updated = {
+      state: {
+        order: ['c1'],
+        conversations: { c1: { id: 'c1', title: filler, pinned: true } },
+      },
+    };
+    await ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_WRITE_KEY, 'enso-conversations', updated, 15);
+    const writeCall = invoke.mock.calls.find(([ch]) => ch === IPC_CHANNELS.SETTINGS_WRITE_KEY);
+    expect(writeCall).toBeDefined();
+    const writeArgs = JSON.parse(writeCall![1]) as [
+      string,
+      { __ensoWrite?: { ops?: unknown[]; v?: unknown } },
+    ];
+    expect(writeArgs[1].__ensoWrite?.ops).toBeDefined();
+    expect(writeArgs[1].__ensoWrite?.v).toBeUndefined();
+
+    remoteBridge.optimistic = undefined;
+  });
+
+  it('AGENT_PARENT_HISTORY_TAIL 命中本地缓存时乐观秒出，后台校对有更新再静默派发', async () => {
+    vi.resetModules();
+    const { PARENT_HISTORY_TAIL_REFRESHED_CHANNEL } = await import('@shared/remoteDelta');
+    const { ipcRenderer, remoteBridge } = await import('./electronShim');
+    const reads = (
+      window.parent as unknown as { __ensoRemoteReads: Map<string, { h: string; json: string }> }
+    ).__ensoRemoteReads;
+    const req = { conversationId: 'conv-tail-1' };
+    const tailKey = `${IPC_CHANNELS.AGENT_PARENT_HISTORY_TAIL}\0${JSON.stringify([req])}`;
+    const cachedTail = { ok: true, messages: [{ role: 'assistant', text: 'old' }], baseIndex: 5 };
+    const freshTail = {
+      ok: true,
+      messages: [
+        { role: 'assistant', text: 'old' },
+        { role: 'assistant', text: 'new' },
+      ],
+      baseIndex: 5,
+    };
+    reads.set(tailKey, { h: 'h-tail-old', json: JSON.stringify(cachedTail) });
+
+    let releaseTail!: (v: string) => void;
+    invoke.mockClear();
+    invoke.mockImplementation((ch: string) =>
+      ch === IPC_CHANNELS.AGENT_PARENT_HISTORY_TAIL
+        ? new Promise<string>((r) => {
+            releaseTail = r;
+          })
+        : Promise.resolve('null')
+    );
+
+    const onRefreshed = vi.fn();
+    const onHydrated = vi.fn();
+    const onVerified = vi.fn();
+    ipcRenderer.on(PARENT_HISTORY_TAIL_REFRESHED_CHANNEL, onRefreshed);
+    remoteBridge.optimistic = { enabled: true, onHydrated, onVerified };
+
+    // 1. 尾窗首读立刻返回本地缓存，不等待网络
+    const first = await ipcRenderer.invoke(IPC_CHANNELS.AGENT_PARENT_HISTORY_TAIL, req);
+    expect(first).toEqual(cachedTail);
+    expect(onHydrated).toHaveBeenCalledWith(IPC_CHANNELS.AGENT_PARENT_HISTORY_TAIL);
+
+    // 2. 后台校对返回新尾窗，触发本地静默刷新事件
+    releaseTail(JSON.stringify({ __ensoCached: { h: 'h-tail-new', v: freshTail } }));
+    await vi.waitFor(() =>
+      expect(onVerified).toHaveBeenCalledWith(IPC_CHANNELS.AGENT_PARENT_HISTORY_TAIL, true)
+    );
+    expect(onRefreshed).toHaveBeenCalledTimes(1);
+    expect(onRefreshed.mock.calls[0]?.slice(1)).toEqual(['conv-tail-1', freshTail]);
+
+    // 3. 再次读取命中 same 时不重复派发刷新事件
+    onRefreshed.mockClear();
+    const second = await ipcRenderer.invoke(IPC_CHANNELS.AGENT_PARENT_HISTORY_TAIL, req);
+    expect(second).toEqual(freshTail);
+    releaseTail(JSON.stringify({ __ensoCached: { h: 'h-tail-new', same: 1 } }));
+    await vi.waitFor(() =>
+      expect(onVerified).toHaveBeenCalledWith(IPC_CHANNELS.AGENT_PARENT_HISTORY_TAIL, false)
+    );
+    expect(onRefreshed).not.toHaveBeenCalled();
+
+    ipcRenderer.removeListener(PARENT_HISTORY_TAIL_REFRESHED_CHANNEL, onRefreshed);
+    remoteBridge.optimistic = undefined;
+  });
 });
