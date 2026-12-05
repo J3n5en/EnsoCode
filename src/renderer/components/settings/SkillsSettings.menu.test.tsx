@@ -11,6 +11,7 @@ import {
 } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { findNestedBoxes } from './kit/boxes';
 import { SkillsSettings } from './SkillsSettings';
 
 const harness = vi.hoisted(() => ({
@@ -145,8 +146,11 @@ afterEach(async () => {
 });
 
 describe('Skills 列表右键菜单', () => {
-  it('右键列表行弹出四项，其它位置不拦浏览器默认右键', async () => {
+  it('只有列表行上的右键才弹菜单', async () => {
+    // 页面别处（这里是标题区）不挂触发器，右键什么也不发生
+    await click('[data-slot="settings-page"]', 'contextmenu');
     expect(container.querySelector('[role="menu"]')).toBeNull();
+
     await click('[data-settings-row="skills.skill-1"]', 'contextmenu');
     const labels = [...container.querySelectorAll('[role="menuitem"]')].map(
       (item) => item.textContent
@@ -178,6 +182,8 @@ describe('Skills 列表右键菜单', () => {
     await click('[data-skill-menu-action="preview"]');
     expect(container.querySelector('[data-enso="skill-preview"]')).not.toBeNull();
     expect(container.querySelector('[data-test-markdown]')?.textContent).toBe('# 正文\n');
+    // 预览区不是卡片套卡片：设置页内容已经在主区那层框里
+    expect(findNestedBoxes(container)).toEqual([]);
 
     await click('[data-settings-row="skills.skill-1"]', 'contextmenu');
     expect(
@@ -202,6 +208,24 @@ describe('Skills 列表右键菜单', () => {
     expect(harness.toast).toHaveBeenCalledWith({
       type: 'error',
       title: 'This skill has no SKILL.md',
+    });
+  });
+
+  it('预览面板的关闭按钮收起预览', async () => {
+    await click('[data-settings-row="skills.skill-1"]', 'contextmenu');
+    await click('[data-skill-menu-action="preview"]');
+    expect(container.querySelector('[data-enso="skill-preview"]')).not.toBeNull();
+    await click('[aria-label="Close preview"]');
+    expect(container.querySelector('[data-enso="skill-preview"]')).toBeNull();
+  });
+
+  it('IPC 直接失败时也有提示，不静默', async () => {
+    harness.readSkillDocument.mockRejectedValue(new Error('ipc down'));
+    await click('[data-settings-row="skills.skill-1"]', 'contextmenu');
+    await click('[data-skill-menu-action="copyPath"]');
+    expect(harness.toast).toHaveBeenCalledWith({
+      type: 'error',
+      title: 'Could not complete the skill action',
     });
   });
 });

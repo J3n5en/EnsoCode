@@ -37,6 +37,7 @@ vi.mock('@/stores/settings', () => ({
 
 let root: Root;
 let container: HTMLElement;
+const onClose = vi.fn();
 
 beforeEach(() => {
   const dom = parseHTML('<html><body><div id="root"></div></body></html>');
@@ -46,6 +47,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   container = dom.document.getElementById('root') as unknown as HTMLElement;
   root = createRoot(container);
+  onClose.mockReset();
 });
 
 afterEach(async () => {
@@ -54,7 +56,7 @@ afterEach(async () => {
 });
 
 async function render(body: string) {
-  await act(async () => root.render(<SkillPreviewPanel body={body} />));
+  await act(async () => root.render(<SkillPreviewPanel body={body} onClose={onClose} />));
 }
 
 const LONG_LINE = `长行:${'a'.repeat(4000)}`;
@@ -100,5 +102,15 @@ describe('SKILL.md 预览', () => {
   it('只有中文名的技能正文同样可渲染', async () => {
     await render('# 只有中文\n\n内容');
     expect(container.innerHTML).toContain('只有中文');
+  });
+
+  it('右上角的关闭按钮把面板交给调用方收起', async () => {
+    await render('# 技能说明');
+    const close = container.querySelector('[aria-label="Close preview"]');
+    expect(close).not.toBeNull();
+    await act(async () => {
+      close?.dispatchEvent(new window.Event('click', { bubbles: true }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

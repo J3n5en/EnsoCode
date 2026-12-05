@@ -82,6 +82,9 @@ export function SkillsSettings() {
       reveal: (id, rel) => window.electronAPI.assets.revealSkillFile(id, rel),
       notify: (notice) => addToast(noticeToast(notice)),
       openPreview: (target, body) => setPreview({ id: target.id, body }),
+    }).catch(() => {
+      // IPC 本身失败时也得有反馈，不能静默什么也不发生
+      addToast({ type: 'error', title: t('Could not complete the skill action') });
     });
   };
 
@@ -204,7 +207,9 @@ export function SkillsSettings() {
                     />
                   </SettingsRow>
                 </SkillContextMenu>
-                {preview?.id === skill.id && <SkillPreviewPanel body={preview.body} />}
+                {preview?.id === skill.id && (
+                  <SkillPreviewPanel body={preview.body} onClose={() => setPreview(null)} />
+                )}
               </React.Fragment>
             );
           })}
@@ -299,7 +304,9 @@ export function SkillsSettings() {
                       </SettingsRow>
                     </div>
                   </SkillContextMenu>
-                  {preview?.id === skill.id && <SkillPreviewPanel body={preview.body} />}
+                  {preview?.id === skill.id && (
+                    <SkillPreviewPanel body={preview.body} onClose={() => setPreview(null)} />
+                  )}
                 </React.Fragment>
               ))
             )}

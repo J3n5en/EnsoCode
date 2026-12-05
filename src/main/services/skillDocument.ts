@@ -1,4 +1,12 @@
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
 import path from 'node:path';
 import type { SkillDocumentResult } from '@shared/types/assets';
 
@@ -64,12 +72,21 @@ export function resolveSkillFile(skillDir: string, rel: unknown): SkillFileTarge
 export function readSkillDocument(skillDir: string): SkillDocumentResult {
   const target = resolveSkillFile(skillDir, SKILL_DOCUMENT_FILE);
   if (!target.ok) return { ok: false, error: 'missing' };
+  let fd: number | null = null;
   try {
-    if (statSync(target.real).size > SKILL_DOCUMENT_MAX_BYTES) {
+    // realpath 判定到打开之间文件可能被换成指向目录外的符号链接：O_NOFOLLOW 让这次打开直接失败
+    // （Windows 上该标志恒为 0，等于关闭这一层，跨平台仍靠下面的 fstat 定大小）
+    fd = openSync(target.real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return { ok: false, error: 'missing' };
+    // 大小与内容是同一个 fd 上的判定，文件在中间变长也不会读超上限
+    if (stat.size > SKILL_DOCUMENT_MAX_BYTES) {
       return { ok: false, error: 'too-large' };
     }
-    return { ok: true, filePath: target.filePath, body: readFileSync(target.real, 'utf8') };
+    return { ok: true, filePath: target.filePath, body: readFileSync(fd, 'utf8') };
   } catch {
     return { ok: false, error: 'unreadable' };
+  } finally {
+    if (fd !== null) closeSync(fd);
   }
 }
