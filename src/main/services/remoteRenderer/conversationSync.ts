@@ -48,7 +48,10 @@ export const conversationsPatchSeq = (): number => patchSeq;
 interface Peer {
   id: number;
   send(patch: SequencedConversationsPatch): void;
+  resync(): void;
 }
+
+const MAX_PENDING_PATCHES = 200;
 
 function mainPeers(): Peer[] {
   const peers: Peer[] = [];
@@ -57,6 +60,7 @@ function mainPeers(): Peer[] {
     peers.push({
       id: contents.id,
       send: (patch) => contents.send(IPC_CHANNELS.CONVERSATIONS_PATCH, patch),
+      resync: () => contents.send(IPC_CHANNELS.CONVERSATIONS_RESYNC),
     });
   }
   for (const sender of remoteSenders()) {
@@ -64,6 +68,7 @@ function mainPeers(): Peer[] {
     peers.push({
       id: sender.id,
       send: (patch) => sender.send(IPC_CHANNELS.CONVERSATIONS_PATCH, patch),
+      resync: () => sender.send(IPC_CHANNELS.CONVERSATIONS_RESYNC),
     });
   }
   return peers;
@@ -101,7 +106,15 @@ export function readConversationsFor(
 /** 没有账本的 peer 不记 pending：它的写回以磁盘值为基线，本身就是正确的 */
 function pushTo(peer: Peer, patch: ConversationsPatch): void {
   const seq = ++patchSeq;
-  ledgers.get(peer.id)?.pending.push({ seq, patch });
+  const ledger = ledgers.get(peer.id);
+  if (ledger) {
+    if (ledger.pending.length >= MAX_PENDING_PATCHES) {
+      ledgers.delete(peer.id);
+      peer.resync();
+      return;
+    }
+    ledger.pending.push({ seq, patch });
+  }
   peer.send({ ...patch, seq });
 }
 

@@ -19,7 +19,7 @@ export function openMemoryV2IndexDb(dbPath: string): Database.Database {
   db.pragma('journal_mode = WAL');
   db.pragma('synchronous = NORMAL');
   db.pragma('temp_store = MEMORY');
-  db.pragma('cache_size = -16000');
+  db.pragma('cache_size = -2000');
   db.pragma('busy_timeout = 5000');
 
   const currentVersion = Number(db.pragma('user_version', { simple: true }) ?? 0);

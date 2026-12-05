@@ -61,6 +61,10 @@ vi.mock('electron', () => {
         isLoading: () => false,
         isDestroyed: () => destroyed,
         isDevToolsOpened: () => false,
+        setDevToolsWebContents: vi.fn(),
+        openDevTools: vi.fn(),
+        closeDevTools: vi.fn(),
+        setBackgroundThrottling: vi.fn(),
         close: vi.fn(() => {
           destroyed = true;
           wcEmitter.emit('destroyed');
@@ -343,5 +347,41 @@ describe('dragInputEvents', () => {
     expect(firstMove).toBeDefined();
     const nudge = Math.hypot((firstMove?.x ?? 0) - 10, (firstMove?.y ?? 0) - 20);
     expect(nudge).toBeGreaterThanOrEqual(7);
+  });
+});
+
+describe('BrowserHost memory & lifecycle bounds', () => {
+  it('closing DevTools destroys its WebContentsView renderer process', async () => {
+    fakeTabs.length = 0;
+    const host = new BrowserHost();
+    await host.userNavigate('tab-dt', 'session-dt', 'https://example.com');
+    expect(fakeTabs).toHaveLength(1);
+
+    host.setDevTools('tab-dt', true);
+    expect(fakeTabs).toHaveLength(2);
+    const dtContents = fakeTabs[1]!.contents;
+
+    host.setDevTools('tab-dt', false);
+    expect(dtContents.close).toHaveBeenCalledOnce();
+    await host.dispose();
+  });
+
+  it('createTab arms idleTimer and hibernates idle tabs including file: protocol tabs', async () => {
+    vi.useFakeTimers();
+    try {
+      fakeTabs.length = 0;
+      const host = new BrowserHost();
+      await host.userNavigate('tab-idle', 'session-idle', 'https://example.com');
+      const tabContents = fakeTabs[0]!.contents;
+      // Switch URL to file: to verify file: tabs also hibernate when idle
+      await (tabContents.loadURL as (url: string) => Promise<void>)('file:///tmp/preview.html');
+
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 30_000);
+      expect(tabContents.close).toHaveBeenCalledOnce();
+      expect(host.state('tab-idle').tabId).toBeNull();
+      await host.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

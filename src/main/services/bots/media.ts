@@ -52,24 +52,65 @@ export interface CachedScreenshot {
   source: Exclude<BotMediaSource, 'file'>;
 }
 
-/** 按会话缓存最近 3 张截图（新的在前）；会话数 LRU 封顶，只在内存 */
+const SCREENSHOT_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+
+/** 按会话缓存最近 3 张截图（新的在前）；会话数与总字节数 LRU 封顶，只在内存 */
 export class ScreenshotCache {
   private readonly sessions = new Map<string, CachedScreenshot[]>();
+  private totalBytes = 0;
 
-  constructor(private readonly maxSessions = 16) {}
+  constructor(
+    private readonly maxSessions = 16,
+    private readonly maxBytes = SCREENSHOT_CACHE_MAX_BYTES
+  ) {}
+
+  get bytes(): number {
+    return this.totalBytes;
+  }
 
   push(sessionId: string, shot: CachedScreenshot): void {
-    const list = [shot, ...(this.sessions.get(sessionId) ?? [])].slice(0, SCREENSHOT_KEEP);
-    this.sessions.delete(sessionId);
+    const shotBytes = shot.data.byteLength;
+    if (shotBytes > this.maxBytes) return;
+    const prev = this.sessions.get(sessionId);
+    if (prev) {
+      this.totalBytes -= listBytes(prev);
+      this.sessions.delete(sessionId);
+    }
+    const list = [shot, ...(prev ?? [])].slice(0, SCREENSHOT_KEEP);
+    while (list.length > 1 && listBytes(list) > this.maxBytes) {
+      list.pop();
+    }
     this.sessions.set(sessionId, list);
-    while (this.sessions.size > this.maxSessions)
-      this.sessions.delete(this.sessions.keys().next().value as string);
+    this.totalBytes += listBytes(list);
+    while (
+      this.sessions.size > 0 &&
+      (this.sessions.size > this.maxSessions || this.totalBytes > this.maxBytes)
+    ) {
+      const oldestKey = this.sessions.keys().next().value;
+      if (oldestKey === undefined) break;
+      if (oldestKey === sessionId) {
+        const cur = this.sessions.get(sessionId);
+        if (!cur || cur.length <= 1) break;
+        const removed = cur.pop();
+        if (removed) this.totalBytes -= removed.data.byteLength;
+        continue;
+      }
+      const evicted = this.sessions.get(oldestKey);
+      this.sessions.delete(oldestKey);
+      if (evicted) this.totalBytes -= listBytes(evicted);
+    }
   }
 
   /** nth：1 = 最近一张 */
   pick(sessionId: string, nth: number): CachedScreenshot | undefined {
     return this.sessions.get(sessionId)?.[nth - 1];
   }
+}
+
+function listBytes(list: readonly CachedScreenshot[]): number {
+  let sum = 0;
+  for (const item of list) sum += item.data.byteLength;
+  return sum;
 }
 
 function regularFile(file: string): { size: number } | null {

@@ -498,4 +498,17 @@ describe('补丁序号带启动周期', () => {
     expect(fresh.signals).toEqual([IPC_CHANNELS.CONVERSATIONS_RESYNC]);
     info.mockRestore();
   });
+
+  it('未确认补丁累积超过 200 条时清空账本并触发 CONVERSATIONS_RESYNC', () => {
+    const remote = peer();
+    peers.remote = [remote];
+    const base = blob({ a: row('a') }, ['a']);
+    sync.readConversationsFor(remote, base);
+    let current: unknown = base;
+    for (let i = 0; i < 201; i++) {
+      current = sync.applyMainConversationsPatch(current, insert(`m${i}`, [`m${i}`, 'a']));
+    }
+    expect(remote.sent).toHaveLength(200);
+    expect(remote.signals).toEqual([IPC_CHANNELS.CONVERSATIONS_RESYNC]);
+  });
 });

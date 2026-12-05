@@ -11,8 +11,44 @@ interface LedgerEntry {
   session: ParsedSession | null;
 }
 
+const MAX_LEDGER_MEMORY_ENTRIES = 128;
+const LEDGER_IDLE_CLEAR_MS = 5 * 60 * 1000;
+
 /** 账本文件按 mtime/size 复用，避免每次打开用量页都重读全部快照 */
 const ledgerMemory = new Map<string, LedgerEntry>();
+let ledgerIdleTimer: ReturnType<typeof setTimeout> | undefined;
+
+function touchLedgerIdleTimer(): void {
+  if (ledgerIdleTimer) clearTimeout(ledgerIdleTimer);
+  ledgerIdleTimer = setTimeout(() => {
+    ledgerIdleTimer = undefined;
+    ledgerMemory.clear();
+  }, LEDGER_IDLE_CLEAR_MS);
+  ledgerIdleTimer.unref?.();
+}
+
+function setLedgerMemoryEntry(file: string, entry: LedgerEntry): void {
+  ledgerMemory.delete(file);
+  while (ledgerMemory.size >= MAX_LEDGER_MEMORY_ENTRIES) {
+    const oldest = ledgerMemory.keys().next().value;
+    if (oldest === undefined) break;
+    ledgerMemory.delete(oldest);
+  }
+  ledgerMemory.set(file, entry);
+  touchLedgerIdleTimer();
+}
+
+export function clearLedgerMemory(): void {
+  if (ledgerIdleTimer) {
+    clearTimeout(ledgerIdleTimer);
+    ledgerIdleTimer = undefined;
+  }
+  ledgerMemory.clear();
+}
+
+export function getLedgerMemorySize(): number {
+  return ledgerMemory.size;
+}
 
 export function usageLedgerDir(sessionDir: string): string {
   return path.join(path.dirname(sessionDir), 'usage-ledger');
@@ -73,7 +109,12 @@ async function loadLedgerFile(file: string): Promise<ParsedSession | null> {
     return null;
   }
   const hit = ledgerMemory.get(file);
-  if (hit && hit.mtimeMs === mtimeMs && hit.size === size) return hit.session;
+  if (hit && hit.mtimeMs === mtimeMs && hit.size === size) {
+    ledgerMemory.delete(file);
+    ledgerMemory.set(file, hit);
+    touchLedgerIdleTimer();
+    return hit.session;
+  }
   let text: string;
   try {
     text = await readFile(file, 'utf8');
@@ -84,6 +125,6 @@ async function loadLedgerFile(file: string): Promise<ParsedSession | null> {
   try {
     session = coerceParsedSession(JSON.parse(text));
   } catch {}
-  ledgerMemory.set(file, { mtimeMs, size, session });
+  setLedgerMemoryEntry(file, { mtimeMs, size, session });
   return session;
 }

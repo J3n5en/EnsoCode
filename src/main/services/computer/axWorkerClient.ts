@@ -122,18 +122,48 @@ export function spawnAxWorker(
   return spawnAxWorkerThread(filename);
 }
 
-export function createAxWorkerClient(opts: { timeoutMs?: number; spawn: () => AxWorkerHandle }) {
+const AX_WORKER_IDLE_MS = 3 * 60 * 1000;
+
+export function createAxWorkerClient(opts: {
+  timeoutMs?: number;
+  idleMs?: number;
+  spawn: () => AxWorkerHandle;
+}) {
   const timeoutMs = opts.timeoutMs ?? AX_WORKER_TIMEOUT_MS;
+  const idleMs = opts.idleMs ?? AX_WORKER_IDLE_MS;
   let worker: AxWorkerHandle | undefined;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let seq = 0;
   const pending = new Map<
     string,
     { owner: AxWorkerHandle; resolve: (value: unknown) => void; reject: (error: Error) => void }
   >();
 
+  const clearIdleTimer = () => {
+    if (!idleTimer) return;
+    clearTimeout(idleTimer);
+    idleTimer = undefined;
+  };
+
+  const scheduleIdleExit = () => {
+    clearIdleTimer();
+    if (!worker || pending.size > 0 || idleMs <= 0) return;
+    const current = worker;
+    idleTimer = setTimeout(() => {
+      idleTimer = undefined;
+      if (worker !== current || pending.size > 0) return;
+      worker = undefined;
+      void Promise.resolve(current.terminate()).catch(() => undefined);
+    }, idleMs);
+    idleTimer.unref?.();
+  };
+
   // 只清理属于 owner 的请求；旧实例的迟到事件不能波及新 worker
   const retire = (owner: AxWorkerHandle, error: Error) => {
-    if (worker === owner) worker = undefined;
+    if (worker === owner) {
+      clearIdleTimer();
+      worker = undefined;
+    }
     const waiting = [...pending].filter(([, item]) => item.owner === owner);
     for (const [id] of waiting) pending.delete(id);
     for (const [, item] of waiting) item.reject(error);
@@ -152,6 +182,7 @@ export function createAxWorkerClient(opts: { timeoutMs?: number; spawn: () => Ax
       pending.delete(msg.id);
       if (msg.ok) item.resolve(msg.result);
       else item.reject(new Error(msg.error));
+      scheduleIdleExit();
     });
     spawned.on('error', (value) => {
       if (worker !== spawned) return;
@@ -167,6 +198,7 @@ export function createAxWorkerClient(opts: { timeoutMs?: number; spawn: () => Ax
 
   return {
     async call(request: AxWorkerRequest): Promise<unknown> {
+      clearIdleTimer();
       const id = String(++seq);
       const current = ensure();
       return await new Promise((resolve, reject) => {
@@ -191,6 +223,7 @@ export function createAxWorkerClient(opts: { timeoutMs?: number; spawn: () => Ax
         } catch (error) {
           pending.delete(id);
           clearTimeout(timer);
+          scheduleIdleExit();
           reject(error instanceof Error ? error : new Error(String(error)));
         }
       });

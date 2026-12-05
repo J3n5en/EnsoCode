@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { diffHead, type GitDiffHost, localGitDiffHost } from './gitDiff';
+import { diffHead, type GitDiffHost, localGitDiffHost, runGit } from './gitDiff';
 
 function host(opts: {
   inside?: boolean;
@@ -160,5 +160,14 @@ describe('diffHead 真实仓库', () => {
     fs.symlinkSync(secret, path.join(repo, 'leak.txt'));
 
     expect(await diffHead(repo, localGitDiffHost())).toEqual({ ok: true, files: [] });
+  });
+
+  it('runGit 输出超过 maxBuffer 时中止子进程并返回失败', async () => {
+    fs.writeFileSync(path.join(repo, 'big.txt'), 'a'.repeat(4096));
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'big');
+    const result = await runGit(['show', 'HEAD:./big.txt'], repo, { maxBuffer: 512 });
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain('maxBuffer');
   });
 });

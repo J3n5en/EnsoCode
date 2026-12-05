@@ -116,6 +116,16 @@ function webPreferences(): Electron.WebPreferences {
   };
 }
 
+/** 仅作原生外壳的 BrowserWindow 不挂 preload，避免空壳进程白加载 preload 与 node 环境 */
+export function outerWindowWebPreferences(pinWorkbenchView: boolean): Electron.WebPreferences {
+  if (!pinWorkbenchView) return webPreferences();
+  return {
+    nodeIntegration: false,
+    contextIsolation: true,
+    sandbox: true,
+  };
+}
+
 export function attachEditContextMenu(win: BrowserWindow, contents: WebContents): void {
   contents.on('context-menu', (event, params) => {
     if (params.isEditable) {
@@ -278,7 +288,7 @@ export function createAppWindow(options: CreateWindowOptions): BrowserWindow {
     ...(isMac && { trafficLightPosition: TRAFFIC_LIGHT_POSITION }),
     show: false,
     ...(icon ? { icon } : {}),
-    webPreferences: webPreferences(),
+    webPreferences: outerWindowWebPreferences(Boolean(options.pinWorkbenchView)),
   });
 
   if (icon) win.setIcon(icon);

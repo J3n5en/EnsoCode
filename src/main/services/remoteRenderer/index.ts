@@ -55,6 +55,7 @@ export function setRemoteSecretaryIdProvider(provider: () => readonly string[]):
 
 const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
 const MAX_LOCAL_IMAGE_BYTES = 25 * 1024 * 1024;
+const REMOTE_READ_CACHE_MAX_CHARS = 4 * 1024 * 1024;
 
 export type { RemoteLink };
 
@@ -64,8 +65,56 @@ const leaderSent = new Map<number, boolean>();
 const readHash = (json: string): string =>
   createHash('sha1').update(json).digest('base64url').slice(0, 22);
 
-/** 只读结果按内容 hash 缓存（已脱敏），各远端共用 */
-const readCache = new RemoteReadCache(readHash);
+/** 只读结果按内容 hash 缓存（已脱敏），各远端共用，总字符数收紧至 4M */
+export class BoundedRemoteReadCache {
+  private inner: RemoteReadCache;
+  private trackedChars = new Map<string, number>();
+  private totalChars = 0;
+
+  constructor(
+    private readonly hash: (json: string) => string,
+    private readonly maxChars = REMOTE_READ_CACHE_MAX_CHARS
+  ) {
+    this.inner = new RemoteReadCache(hash);
+  }
+
+  get chars(): number {
+    return this.totalChars;
+  }
+
+  respond(value: unknown, ifNone: string) {
+    const json = JSON.stringify(value ?? null);
+    return this.respondPrehashed(value, this.hash(json), json.length, ifNone);
+  }
+
+  respondPrehashed(value: unknown, h: string, chars: number, ifNone: string) {
+    if (chars > this.maxChars) {
+      return new RemoteReadCache(this.hash).respondPrehashed(value, h, chars, ifNone);
+    }
+    const prev = this.trackedChars.get(h);
+    const nextTotal = this.totalChars - (prev ?? 0) + chars;
+    if (nextTotal > this.maxChars) {
+      this.clear();
+    }
+    const result = this.inner.respondPrehashed(value, h, chars, ifNone);
+    const existing = this.trackedChars.get(h);
+    if (existing !== undefined) {
+      this.totalChars -= existing;
+      this.trackedChars.delete(h);
+    }
+    this.trackedChars.set(h, chars);
+    this.totalChars += chars;
+    return result;
+  }
+
+  clear(): void {
+    this.inner = new RemoteReadCache(this.hash);
+    this.trackedChars.clear();
+    this.totalChars = 0;
+  }
+}
+
+const readCache = new BoundedRemoteReadCache(readHash);
 
 /** 按数据源 revision 复用已编码/序列化/哈希的大读包，跳过重复 JSON.stringify 与 sha1 */
 const prehashedReads = new Map<
@@ -229,10 +278,17 @@ function cancelGrace(sender: RemoteSender): void {
   graceTimers.delete(sender.id);
 }
 
+function clearRemoteReadCachesIfIdle(): void {
+  if (remoteSenders().length > 0) return;
+  prehashedReads.clear();
+  readCache.clear();
+}
+
 function dispose(sender: RemoteSender): void {
   cancelGrace(sender);
   leaderSent.delete(sender.id);
   sender.destroy();
+  clearRemoteReadCachesIfIdle();
 }
 
 function formatReadReply(

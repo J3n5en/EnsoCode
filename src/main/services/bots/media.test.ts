@@ -165,6 +165,17 @@ describe('ScreenshotCache', () => {
     expect(cache.pick('a', 1)).toBeUndefined();
     expect(cache.pick('c', 1)?.source).toBe('desktop');
   });
+
+  it('enforces total byte cap across sessions', () => {
+    const cache = new ScreenshotCache(16, 100);
+    cache.push('a', { data: png(40), source: 'web' });
+    cache.push('b', { data: png(40), source: 'web' });
+    expect(cache.bytes).toBeLessThanOrEqual(100);
+    cache.push('c', { data: png(40), source: 'desktop' });
+    expect(cache.bytes).toBeLessThanOrEqual(100);
+    expect(cache.pick('a', 1)).toBeUndefined();
+    expect(cache.pick('c', 1)?.source).toBe('desktop');
+  });
 });
 
 describe('sendImage', () => {

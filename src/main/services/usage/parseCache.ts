@@ -5,6 +5,8 @@ import { coerceParsedSession, type ParsedSession, parseSessionJsonl } from './pa
 /** parser 输出语义变化时递增，旧缓存整体失效 */
 const CACHE_VERSION = 1;
 const CACHE_SUFFIX = '.json';
+const MAX_MEMORY_ENTRIES = 128;
+const MEMORY_IDLE_CLEAR_MS = 5 * 60 * 1000;
 
 interface CacheEntry {
   mtimeMs: number;
@@ -13,7 +15,40 @@ interface CacheEntry {
 }
 
 const memory = new Map<string, CacheEntry>();
+let idleTimer: ReturnType<typeof setTimeout> | undefined;
 let tmpSeq = 0;
+
+function touchIdleTimer(): void {
+  if (idleTimer) clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => {
+    idleTimer = undefined;
+    memory.clear();
+  }, MEMORY_IDLE_CLEAR_MS);
+  idleTimer.unref?.();
+}
+
+function setMemoryEntry(file: string, entry: CacheEntry): void {
+  memory.delete(file);
+  while (memory.size >= MAX_MEMORY_ENTRIES) {
+    const oldest = memory.keys().next().value;
+    if (oldest === undefined) break;
+    memory.delete(oldest);
+  }
+  memory.set(file, entry);
+  touchIdleTimer();
+}
+
+export function clearParseCacheMemory(): void {
+  if (idleTimer) {
+    clearTimeout(idleTimer);
+    idleTimer = undefined;
+  }
+  memory.clear();
+}
+
+export function getParseCacheMemorySize(): number {
+  return memory.size;
+}
 
 export function usageCacheDir(sessionDir: string): string {
   return path.join(path.dirname(sessionDir), 'usage-cache');
@@ -66,7 +101,12 @@ export async function loadParsedSession(
     return null;
   }
   const hit = memory.get(file);
-  if (hit && hit.mtimeMs === mtimeMs && hit.size === size) return hit.parsed;
+  if (hit && hit.mtimeMs === mtimeMs && hit.size === size) {
+    memory.delete(file);
+    memory.set(file, hit);
+    touchIdleTimer();
+    return hit.parsed;
+  }
   const target = cachePath(cacheDir, file);
   let entry = await readDiskEntry(target, mtimeMs, size);
   if (!entry) {
@@ -79,7 +119,7 @@ export async function loadParsedSession(
     entry = { mtimeMs, size, parsed: parseSessionJsonl(text) };
     await writeDiskEntry(target, entry);
   }
-  memory.set(file, entry);
+  setMemoryEntry(file, entry);
   return entry.parsed;
 }
 
