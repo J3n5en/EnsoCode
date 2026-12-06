@@ -26,14 +26,21 @@ export function terminalShellsForPlatform(platform: string): readonly TerminalSh
   return ['auto', ...(platform === 'win32' ? WINDOWS_TERMINAL_SHELLS : UNIX_TERMINAL_SHELLS)];
 }
 
-/** 平台不匹配的预设按 auto 处理，auto 沿用系统默认（COMSPEC / SHELL） */
+/**
+ * 平台不匹配的预设按 auto 处理，auto 沿用系统默认（COMSPEC / SHELL）。
+ * gitBashPath 是探测到的 Git Bash 绝对路径：裸 bash.exe 在装了 WSL 的机器上是 WSL 启动器。
+ */
 export function resolveTerminalShellFile(
   preference: TerminalShell,
   platform: string,
-  env: Record<string, string | undefined>
+  env: Record<string, string | undefined>,
+  gitBashPath?: string
 ): string {
   if (platform === 'win32') {
-    if (preference in WINDOWS_FILES) return WINDOWS_FILES[preference as keyof typeof WINDOWS_FILES];
+    if (preference in WINDOWS_FILES) {
+      const file = WINDOWS_FILES[preference as keyof typeof WINDOWS_FILES];
+      return preference === 'git-bash' ? (gitBashPath ?? file) : file;
+    }
     return env.COMSPEC || 'cmd.exe';
   }
   if ((UNIX_TERMINAL_SHELLS as readonly string[]).includes(preference)) return preference;

@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { getShellConfig, type ToolDefinition } from '@earendil-works/pi-coding-agent';
+import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { RtkToolStats } from '@shared/rtk';
 import { attachBackgroundCommandHooks, type PreparedBackgroundCommand } from '../backgroundTasks';
 import { ForegroundDetachedError } from '../foregroundCommand';
+import { isWslBashPath, sessionBashConfig } from '../shell/windowsBash';
 import {
   bindPowerShellRtk,
   isPowerShellRtkCandidate,
@@ -32,7 +33,7 @@ export interface RtkOptimizationOptions {
   enabled?: boolean;
   shell?: 'bash' | 'powershell';
   platform?: string;
-  /** 与本地 bash 工具同一解析依据（sessionShell 未传 shellPath） */
+  /** 与本地 bash 工具同一解析依据（sessionBashConfig：Windows 上即同一个 Git Bash） */
   resolveBashShell?: () => BashShellConfig;
   rewriteTimeoutMs?: number;
   gainTimeoutMs?: number;
@@ -147,18 +148,14 @@ const quotePowerShell = (value: string): string => `'${value.replaceAll("'", "''
 export function isRtkCompatibleWindowsBash(config: BashShellConfig): boolean {
   if (config.commandTransport === 'stdin') return false;
   const segments = path.win32.normalize(config.shell).toLowerCase().split('\\');
-  const name = segments.at(-1) ?? '';
-  if (name === 'wsl.exe' || name === 'wsl') return false;
   // Cygwin 的 bash 固定在 <安装根>\bin\bash.exe；只看安装根，嵌在 cygwin 目录里的 Git Bash 不误判
   if (segments.at(-2) === 'bin' && /^cygwin(?:32|64)?$/.test(segments.at(-3) ?? '')) return false;
-  return !segments.some(
-    (segment) => segment === 'system32' || segment === 'sysnative' || segment === 'windowsapps'
-  );
+  return !isWslBashPath(config.shell);
 }
 
 function unsupportedBashReason(options: RtkOptimizationOptions): string | undefined {
   try {
-    return isRtkCompatibleWindowsBash((options.resolveBashShell ?? (() => getShellConfig()))())
+    return isRtkCompatibleWindowsBash((options.resolveBashShell ?? sessionBashConfig)())
       ? undefined
       : 'unsupported-shell';
   } catch {

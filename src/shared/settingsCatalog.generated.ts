@@ -417,7 +417,7 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     category: 'terminal',
     title: 'Windows local command shell',
     description:
-      'Only the Windows local agent command tool. SSH and other platforms stay on bash. Takes effect on the next session.',
+      'Only the Windows local agent command tool. SSH and other platforms stay on bash. Looks for Git Bash first and falls back to the bash on PATH; when that is the WSL launcher the command output says so. Takes effect on the next session.',
   },
   {
     id: 'general.worktreeRoot',

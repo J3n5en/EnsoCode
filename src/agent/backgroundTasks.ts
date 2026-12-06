@@ -3,11 +3,7 @@ import { createWriteStream, mkdirSync, statSync, type WriteStream } from 'node:f
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { stripVTControlCharacters } from 'node:util';
-import {
-  getPowerShellConfig,
-  getShellConfig,
-  type ToolDefinition,
-} from '@earendil-works/pi-coding-agent';
+import { getPowerShellConfig, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { SHELL_READ_HINT, SHELL_SLEEP_HINT, SHELL_TIMEOUT_HINT } from '@shared/shellHints';
 import {
   COMMAND_WAIT_MAX_MS,
@@ -65,6 +61,7 @@ import {
   yieldReceiptText,
 } from './shell/receipts';
 import { classifyFailure, type FailureVerdict } from './shell/taxonomy';
+import { sessionBashConfig } from './shell/windowsBash';
 import {
   ActivitySampler,
   IDLE_QUIET_MS,
@@ -1463,8 +1460,9 @@ export function resolveBackgroundLaunch(
     const ps = (deps.resolvePowerShell ?? getPowerShellConfig)();
     return { command, cwd, file: ps.shell, argsPrefix: [...ps.args] };
   }
-  // 与前台 bash 同一 getShellConfig：不落到 shell:true 的 cmd.exe / /bin/sh（Linux 上常是 dash）
-  const bash = (deps.resolveBash ?? (() => getShellConfig()))();
+  // 与前台 bash 工具同一解析（sessionBashConfig）：Windows 上也是同一个 Git Bash，
+  // 不落到 shell:true 的 cmd.exe / /bin/sh（Linux 上常是 dash）
+  const bash = (deps.resolveBash ?? sessionBashConfig)();
   return {
     command,
     cwd,

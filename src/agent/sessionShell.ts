@@ -12,6 +12,12 @@ import type { WindowsLocalShell } from '@shared/windowsLocalShell';
 import { withDetachableExec } from './foregroundCommand';
 import { withFileBackedExec } from './shell/detachedRun';
 import { withHardenedEnv } from './shell/hardenedEnv';
+import {
+  resolveWindowsBash,
+  type WindowsBashResolution,
+  withFirstCallNotice,
+  wslBashNotice,
+} from './shell/windowsBash';
 
 export type SessionShellKind = 'bash' | 'powershell';
 
@@ -50,21 +56,34 @@ export function createSessionCommandTool(input: {
   env?: Readonly<Record<string, string>>;
   /** 测试注入；缺省与执行阶段相同的 pi 解析顺序（pwsh 优先，回落 Windows PowerShell） */
   resolvePowerShell?: () => { shell: string };
+  /** 测试注入；缺省按 WindowsBashProbe 找 Git Bash */
+  resolveBashShell?: () => WindowsBashResolution;
 }): ReturnType<typeof createBashToolDefinition> {
+  const platform = input.platform ?? process.platform;
   const kind = resolveSessionShellKind({
-    platform: input.platform ?? process.platform,
+    platform,
     remote: input.remote,
     preference: input.preference,
   });
+  // Windows 本地 bash 显式指定探测到的 Git Bash：pi 自己只回退到 PATH 上第一个 bash.exe，
+  // 装了 WSL 的机器上那就是 System32 的 WSL 启动器
+  const bash =
+    kind === 'bash' && platform === 'win32' && !input.remote && !input.operations
+      ? (input.resolveBashShell ?? resolveWindowsBash)()
+      : undefined;
   // 本地 POSIX bash：前台命令输出直写文件，转后台后重启时能脱离 worker 活下来（Windows 没有进程组 / setsid，照旧走管道）
   const local =
     kind === 'powershell'
       ? createLocalPowerShellOperations
-      : (input.platform ?? process.platform) === 'win32'
-        ? createLocalBashOperations
+      : platform === 'win32'
+        ? () =>
+            createLocalBashOperations(bash?.shellPath ? { shellPath: bash.shellPath } : undefined)
         : () => withFileBackedExec(createLocalBashOperations());
   // 远程 operations 由 ssh 执行器负责环境，不套本地硬化
-  const operations = input.operations ?? withHardenedEnv(local(), kind, input.env);
+  const hardened = withHardenedEnv(local(), kind, input.env);
+  // 只找到 WSL bash：命令照常执行，但第一次的输出里标明当前不是 Git Bash
+  const operations =
+    input.operations ?? (bash?.wsl ? withFirstCallNotice(hardened, wslBashNotice()) : hardened);
   const options = { operations: withDetachableExec(operations) };
   if (kind === 'bash') return createBashToolDefinition(input.cwd, options);
   const definition = createPowerShellToolDefinition(input.cwd, options);
