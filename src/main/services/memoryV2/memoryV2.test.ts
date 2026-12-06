@@ -12,7 +12,7 @@ import {
   serializeMemoryMarkdown,
 } from '@shared/memory/v2';
 import Database from 'better-sqlite3';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Complete } from '../memory/distill';
 import {
   AGENTIC_MEMORY_READ_CHUNK_CHARS,
@@ -4246,5 +4246,191 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
     expect(rebuiltIndex).toContain('decisions/current.md');
     expect(rebuiltIndex).not.toContain('decisions/retired.md');
     store.close();
+  });
+
+  it('MemoryV2Service.repairBrokenLinks 零 Token 清理断链并保留原 source、新鲜核验态且支持一键撤回', () => {
+    const root = makeTempDir('enso-repair-broken-');
+    const svc = new MemoryV2Service({
+      memoryRoot: () => root,
+      sessionsDir: () => path.join(root, 'sessions'),
+      llmResolver: async () => null,
+      transcriptReader: async () => [],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+    });
+    const store = svc.getStore();
+    const t = new Date('2026-12-06T08:00:00.000Z');
+
+    store.writeDoc({
+      spaceId: 'proj:fix',
+      relPath: 'decisions/valid.md',
+      title: '有效决策',
+      body: '保持有效。',
+      source: 'user_stated',
+      allowResurrect: true,
+      now: t,
+    });
+    store.writeDoc({
+      spaceId: 'proj:fix',
+      relPath: 'experiences/with-broken.md',
+      title: '含断链经验',
+      body: '关联 [[decisions/valid.md]] 与已删除的 [[decisions/deleted.md]]。',
+      source: 'observed',
+      verify: true,
+      allowResurrect: true,
+      now: t,
+    });
+    store.writeDoc({
+      spaceId: 'proj:fix',
+      relPath: 'decisions/old-broken-sup.md',
+      title: '失效替代链',
+      body: '历史草稿。',
+      source: 'observed',
+      status: 'deprecated',
+      supersededBy: 'decisions/nonexistent.md',
+      allowResurrect: true,
+      now: t,
+    });
+
+    const res = svc.repairBrokenLinks();
+    expect(res.ok).toBe(true);
+    expect(res.repairedDocs).toBe(2);
+    expect(res.removedLinks).toBe(2);
+    expect(res.diffIds).toHaveLength(1);
+
+    const fixedExp = svc.readDoc('proj:fix', 'experiences/with-broken.md')!;
+    expect(fixedExp.source).toBe('observed');
+    expect(fixedExp.body).toContain('[[decisions/valid.md]]');
+    expect(fixedExp.body).not.toContain('[[decisions/deleted.md]]');
+    expect(fixedExp.body).toContain('decisions/deleted.md');
+    expect(isMemoryVerificationFresh(fixedExp)).toBe(true);
+
+    const fixedDep = svc.readDoc('proj:fix', 'decisions/old-broken-sup.md')!;
+    expect(fixedDep.status).toBe('deprecated');
+    expect(fixedDep.supersededBy).toBeUndefined();
+
+    // 幂等：再次清理无剩余断链
+    const again = svc.repairBrokenLinks();
+    expect(again).toEqual({ ok: true, repairedDocs: 0, removedLinks: 0, diffIds: [] });
+
+    // 可一键撤回恢复原内容
+    const undone = svc.undoDiff(res.diffIds[0]);
+    expect(undone.ok).toBe(true);
+    const restoredExp = svc.readDoc('proj:fix', 'experiences/with-broken.md')!;
+    expect(restoredExp.body).toContain('[[decisions/deleted.md]]');
+    svc.close();
+  });
+
+  function makeRepairService(prefix: string): MemoryV2Service {
+    const root = makeTempDir(prefix);
+    return new MemoryV2Service({
+      memoryRoot: () => root,
+      sessionsDir: () => path.join(root, 'sessions'),
+      llmResolver: async () => null,
+      transcriptReader: async () => [],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+    });
+  }
+
+  it('repairBrokenLinks 撤回后恢复被清空的 superseded_by 与原核验新鲜态', () => {
+    const svc = makeRepairService('enso-repair-undo-meta-');
+    const store = svc.getStore();
+    const t = new Date('2026-12-06T08:00:00.000Z');
+    store.writeDoc({
+      spaceId: 'proj:fix',
+      relPath: 'decisions/old-broken-sup.md',
+      title: '失效替代链',
+      body: '历史草稿，参见 [[decisions/gone.md]]。',
+      source: 'observed',
+      status: 'deprecated',
+      supersededBy: 'decisions/nonexistent.md',
+      verify: true,
+      allowResurrect: true,
+      now: t,
+    });
+
+    const res = svc.repairBrokenLinks();
+    expect(res.repairedDocs).toBe(1);
+    expect(svc.readDoc('proj:fix', 'decisions/old-broken-sup.md')!.supersededBy).toBeUndefined();
+
+    expect(svc.undoDiff(res.diffIds[0]).ok).toBe(true);
+    const restored = svc.readDoc('proj:fix', 'decisions/old-broken-sup.md')!;
+    expect(restored.status).toBe('deprecated');
+    expect(restored.supersededBy).toBe('decisions/nonexistent.md');
+    expect(restored.body).toContain('[[decisions/gone.md]]');
+    expect(isMemoryVerificationFresh(restored)).toBe(true);
+    svc.close();
+  });
+
+  it('repairBrokenLinks 不清除用户删除记忆留下的墓碑', () => {
+    const svc = makeRepairService('enso-repair-tombstone-');
+    const store = svc.getStore();
+    const deletedBody = '关联 decisions/deleted.md 的说明。';
+    store.writeDoc({
+      spaceId: 'proj:fix',
+      relPath: 'experiences/with-broken.md',
+      title: '含断链经验',
+      body: '关联 [[decisions/deleted.md]] 的说明。',
+      source: 'observed',
+      allowResurrect: true,
+    });
+    store.writeDoc({
+      spaceId: 'proj:fix',
+      relPath: 'experiences/user-deleted.md',
+      title: '用户删掉的经验',
+      body: deletedBody,
+      source: 'observed',
+      allowResurrect: true,
+    });
+    expect(svc.deleteDocFromUi('proj:fix', 'experiences/user-deleted.md').ok).toBe(true);
+    expect(store.isBlockedByTombstone('proj:fix', 'experiences/user-deleted.md', deletedBody)).toBe(
+      true
+    );
+
+    svc.repairBrokenLinks();
+
+    expect(store.isBlockedByTombstone('proj:fix', 'experiences/user-deleted.md', deletedBody)).toBe(
+      true
+    );
+    svc.close();
+  });
+
+  it('repairBrokenLinks 中途写入失败时已改的记忆仍可一键撤回', () => {
+    const svc = makeRepairService('enso-repair-partial-');
+    const store = svc.getStore();
+    for (const name of ['a', 'b']) {
+      store.writeDoc({
+        spaceId: 'proj:fix',
+        relPath: `experiences/${name}.md`,
+        title: `经验 ${name}`,
+        body: `${name} 关联 [[decisions/missing-${name}.md]]。`,
+        source: 'observed',
+        allowResurrect: true,
+      });
+    }
+
+    const realWrite = store.writeDoc.bind(store);
+    let calls = 0;
+    const spy = vi.spyOn(store, 'writeDoc').mockImplementation((input) => {
+      calls += 1;
+      if (calls === 2) throw new Error('disk full');
+      return realWrite(input);
+    });
+    const res = svc.repairBrokenLinks();
+    spy.mockRestore();
+
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain('disk full');
+    expect(res.repairedDocs).toBe(1);
+    expect(res.diffIds).toHaveLength(1);
+
+    expect(svc.undoDiff(res.diffIds[0]).ok).toBe(true);
+    for (const name of ['a', 'b']) {
+      expect(svc.readDoc('proj:fix', `experiences/${name}.md`)!.body).toContain(
+        `[[decisions/missing-${name}.md]]`
+      );
+    }
+    svc.close();
   });
 });

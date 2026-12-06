@@ -427,3 +427,87 @@ export function formatMemoryLintForDream(report: MemoryV2LintReport, maxPerGroup
 
   return lines.join('\n');
 }
+
+/** 统计真正需要修复的硬问题数量（断链 + 核验过期 + 缺替代路径），不含后台参考项（孤岛/汇总漂移）。 */
+export function countActionableLintIssues(report: MemoryV2LintReport): number {
+  return (
+    report.brokenLinks.length +
+    report.staleVerifications.length +
+    report.deprecatedWithoutReplacement.length
+  );
+}
+
+/** 提取包含硬问题（断链 / 核验过期 / 缺替代路径）的空间 ID 列表（按出现顺序去重）。 */
+export function collectActionableLintSpaces(report: MemoryV2LintReport): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (spaceId: string) => {
+    if (!seen.has(spaceId)) {
+      seen.add(spaceId);
+      out.push(spaceId);
+    }
+  };
+  for (const item of report.brokenLinks) push(item.spaceId);
+  for (const item of report.staleVerifications) push(item.spaceId);
+  for (const item of report.deprecatedWithoutReplacement) push(item.spaceId);
+  return out;
+}
+
+const FENCE_SPLIT_RE = /(```[\s\S]*?```|~~~[\s\S]*?~~~)/g;
+const WIKI_LINK_REPLACE_RE = /\[\[([^\]]{1,160})\]\]/g;
+const MD_LINK_REPLACE_RE = /\[([^\]]{1,120})\]\(([^)\s]{1,180}\.md(?:#[^)]*)?)\)/gi;
+const EXTERNAL_HREF_RE = /^(https?:|mailto:|file:|#)/i;
+
+/**
+ * 零成本安全脱链：将正文中指向 `missingRelPaths` 的 `[[target]]` / `[[target|别名]]` / `[文案](target.md)`
+ * 还原为可读纯文本，保留语义且不修改围栏代码块（``` / ~~~）。
+ */
+export function stripBrokenMemoryLinks(
+  body: string,
+  missingRelPaths: ReadonlySet<string>
+): { body: string; removedCount: number } {
+  if (!body || missingRelPaths.size === 0) return { body, removedCount: 0 };
+
+  const normalizedMissing = new Set<string>();
+  for (const p of missingRelPaths) {
+    const norm = normalizeMemoryRelPath(p);
+    if (norm) normalizedMissing.add(norm);
+  }
+  if (normalizedMissing.size === 0) return { body, removedCount: 0 };
+
+  let removedCount = 0;
+  const segments = body.split(FENCE_SPLIT_RE);
+  for (let i = 0; i < segments.length; i++) {
+    // 奇数段是围栏代码块，保持原样
+    if (i % 2 === 1) continue;
+    let seg = segments[i];
+    if (seg.includes('[[')) {
+      seg = seg.replace(WIKI_LINK_REPLACE_RE, (full, inner: string) => {
+        const pipeIdx = inner.indexOf('|');
+        const rawTarget = (pipeIdx >= 0 ? inner.slice(0, pipeIdx) : inner)
+          .split('#')[0]
+          .trim()
+          .replace(/^\.\//, '');
+        if (!rawTarget || EXTERNAL_HREF_RE.test(rawTarget)) return full;
+        const norm = normalizeMemoryRelPath(rawTarget);
+        if (!norm || !normalizedMissing.has(norm)) return full;
+        removedCount += 1;
+        const label = pipeIdx >= 0 ? inner.slice(pipeIdx + 1).trim() : '';
+        return label || rawTarget;
+      });
+    }
+    if (seg.includes('.md') || seg.includes('.MD')) {
+      seg = seg.replace(MD_LINK_REPLACE_RE, (full, label: string, rawHref: string) => {
+        const rawTarget = rawHref.split('#')[0].trim().replace(/^\.\//, '');
+        if (!rawTarget || EXTERNAL_HREF_RE.test(rawTarget)) return full;
+        const norm = normalizeMemoryRelPath(rawTarget);
+        if (!norm || !normalizedMissing.has(norm)) return full;
+        removedCount += 1;
+        return label.trim() || rawTarget;
+      });
+    }
+    segments[i] = seg;
+  }
+
+  return { body: segments.join(''), removedCount };
+}

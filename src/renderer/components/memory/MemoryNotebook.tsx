@@ -94,6 +94,8 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
   } | null>(null);
   const [activeDoc, setActiveDoc] = React.useState<MemoryV2Doc | null>(null);
   const [spaceDreamBusy, setSpaceDreamBusy] = React.useState(false);
+  const [fixingLint, setFixingLint] = React.useState(false);
+  const [cleaningBrokenLinks, setCleaningBrokenLinks] = React.useState(false);
   const [docLoading, setDocLoading] = React.useState(false);
 
   // 编辑态（默认预览，阅读更直观）
@@ -268,6 +270,78 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
   );
 
   const isSpaceDreamRunning = spaceDreamBusy || stats?.dreamProgress?.mode === 'deep';
+
+  const handleCleanBrokenLinks = React.useCallback(async () => {
+    setCleaningBrokenLinks(true);
+    try {
+      const res = await window.electronAPI.memory.v2.repairBrokenLinks();
+      if (res.ok) {
+        addToast({
+          type: 'success',
+          title:
+            res.removedLinks > 0
+              ? `已清理 ${res.removedLinks} 条失效断链（涉及 ${res.repairedDocs} 篇记忆）`
+              : '当前没有需要清理的失效断链',
+          description:
+            res.removedLinks > 0 ? '所有修改均已记录到下方演化时间轴，可随时一键撤回。' : undefined,
+        });
+      } else {
+        addToast({
+          type: 'error',
+          title:
+            res.repairedDocs > 0
+              ? `清理失效断链中途失败（已改 ${res.repairedDocs} 篇，可在演化时间轴撤回）`
+              : '清理失效断链失败',
+          description: res.error,
+        });
+      }
+      await loadStudioData();
+    } finally {
+      setCleaningBrokenLinks(false);
+    }
+  }, [loadStudioData]);
+
+  const handleAutoFixLint = React.useCallback(
+    async (spaceIds: string[]) => {
+      if (spaceIds.length === 0) return;
+      setFixingLint(true);
+      try {
+        let totalApplied = 0;
+        let succeeded = 0;
+        const errors: string[] = [];
+        for (const spaceId of spaceIds) {
+          const res = await window.electronAPI.memory.v2.dreamNow({ mode: 'deep', spaceId });
+          if (res.ok) {
+            succeeded += 1;
+            totalApplied += res.stage2Applied;
+          } else {
+            errors.push(res.error ?? res.summary);
+          }
+        }
+        await loadStudioData();
+        if (errors.length === 0) {
+          addToast({
+            type: 'success',
+            title:
+              totalApplied > 0
+                ? `AI 自动修复完成：已整理 ${succeeded} 个空间，更新 ${totalApplied} 篇记忆`
+                : `AI 自动修复完成：已检查 ${succeeded} 个空间，无需改动`,
+            description:
+              totalApplied > 0 ? '所有变更已写入下方演化时间轴，可随时一键撤回。' : undefined,
+          });
+        } else {
+          addToast({
+            type: 'error',
+            title: `AI 自动修复部分未完成（成功 ${succeeded}/${spaceIds.length} 个空间）`,
+            description: errors[0],
+          });
+        }
+      } finally {
+        setFixingLint(false);
+      }
+    },
+    [loadStudioData]
+  );
 
   const handleSave = React.useCallback(async () => {
     if (!activeDoc || !bodyDraft.trim()) return;
@@ -858,10 +932,14 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
             stats={stats}
             diffs={diffs}
             undoingId={undoingId}
+            fixingLint={fixingLint || isSpaceDreamRunning}
+            cleaningBrokenLinks={cleaningBrokenLinks}
             onUndoDiff={(id) => void handleUndoDiff(id)}
             onOpenDoc={openDocFromVisual}
             onSearchKeyword={searchKeywordFromVisual}
             onJumpCategory={() => setView('constellation')}
+            onAutoFixLint={(spaceIds) => void handleAutoFixLint(spaceIds)}
+            onCleanBrokenLinks={() => void handleCleanBrokenLinks()}
           />
         )}
 

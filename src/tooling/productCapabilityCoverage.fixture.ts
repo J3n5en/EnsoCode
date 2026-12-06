@@ -1354,6 +1354,9 @@ export const IPC_PRODUCT_COVERAGE = {
   MEMORY_V2_DREAM_NOW: excluded('Memory v2 设置页：手动触发两阶段睡眠整理。'),
   MEMORY_V2_DIFFS: excluded('Memory v2 双栏记忆本：查看最近 Dreaming/迁移 Diff 审计记录。'),
   MEMORY_V2_UNDO_DIFF: excluded('Memory v2 双栏记忆本：一键撤回某次整理或迁移变更。'),
+  MEMORY_V2_REPAIR_BROKEN_LINKS: excluded(
+    'Memory v2 静态健康体检：零 Token 一键脱链清理失效断链并记录可撤回 Diff。'
+  ),
   MEMORY_V2_MIGRATION_STATUS: excluded('Memory v2 设置页：检测旧版 v1 SQLite 迁移状态。'),
   MEMORY_V2_MIGRATE: excluded('Memory v2 设置页：一键无损备份并迁移旧版记忆库。'),
   MEMORY_V2_CLEANUP_LEGACY_MODELS: excluded(

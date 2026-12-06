@@ -303,6 +303,7 @@ export const IPC_CHANNELS = {
   MEMORY_V2_DREAM_NOW: 'memory:v2-dream-now',
   MEMORY_V2_DIFFS: 'memory:v2-diffs',
   MEMORY_V2_UNDO_DIFF: 'memory:v2-undo-diff',
+  MEMORY_V2_REPAIR_BROKEN_LINKS: 'memory:v2-repair-broken-links',
   MEMORY_V2_MIGRATION_STATUS: 'memory:v2-migration-status',
   MEMORY_V2_MIGRATE: 'memory:v2-migrate',
   MEMORY_V2_CLEANUP_LEGACY_MODELS: 'memory:v2-cleanup-legacy-models',

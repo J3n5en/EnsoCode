@@ -57,6 +57,7 @@ import type {
   MemoryV2DreamResult,
   MemoryV2MigrationResult,
   MemoryV2MigrationStatus,
+  MemoryV2RepairBrokenLinksResult,
   MemoryV2SearchHit,
   MemoryV2SpaceSummary,
   MemoryV2Stats,
@@ -1091,6 +1092,8 @@ const electronAPI = {
         ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_DIFFS, { limit }),
       undoDiff: (diffId: string): Promise<{ ok: boolean; error?: string; restored: number }> =>
         ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_UNDO_DIFF, { diffId }),
+      repairBrokenLinks: (opts?: { spaceId?: string }): Promise<MemoryV2RepairBrokenLinksResult> =>
+        ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_REPAIR_BROKEN_LINKS, opts ?? {}),
       migrationStatus: (): Promise<MemoryV2MigrationStatus> =>
         ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_MIGRATION_STATUS),
       migrate: (opts?: { useLlm?: boolean }): Promise<MemoryV2MigrationResult> =>
