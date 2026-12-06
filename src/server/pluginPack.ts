@@ -55,7 +55,12 @@ function collect(root: string): string[] {
       }
       if (!entry.isFile() || entry.name.endsWith('.zip')) continue;
       // 测试桩和类型检查配置只在开发时用
-      if (dir === root && (entry.name === 'enso-testing.mjs' || entry.name === 'jsconfig.json'))
+      if (
+        dir === root &&
+        (entry.name === 'enso-testing.mjs' ||
+          entry.name === 'enso-testing.d.mts' ||
+          entry.name === 'jsconfig.json')
+      )
         continue;
       names.push(relative(root, full).split(sep).join('/'));
     }

@@ -326,6 +326,9 @@ describe('enso-server plugin validate / init', () => {
     const { call, out, deps: d } = deps();
     await runPluginCommand(['testing', plugin], d);
     expect(readFileSync(join(plugin, 'enso-testing.mjs'), 'utf8')).toContain('mountMain');
+    expect(readFileSync(join(plugin, 'enso-testing.d.mts'), 'utf8')).toContain(
+      'function mountMain'
+    );
     expect(readFileSync(join(plugin, 'test', 'main.test.mjs'), 'utf8')).toContain('mountMain');
     await runPluginCommand(['pack', plugin, '--out', join(root, 'out.zip')], d);
     expect(out.join('\n')).toMatch(/enso\.example\.hello 0\.1\.0 → .*out\.zip/);
@@ -411,6 +414,18 @@ describe('enso-server plugin validate / init', () => {
       expect(out.join('\n')).toContain('通过');
       typecheck(dir);
       expect(nodeTest(dir)).toMatch(/# pass 1\b/);
+      expect(existsSync(join(dir, 'enso-testing.d.mts'))).toBe(true);
+      writeFileSync(join(dir, 'test/mount-types.mjs'), MOUNT_TYPES);
+      const jsconfigPath = join(dir, 'jsconfig.json');
+      const jsconfig = JSON.parse(readFileSync(jsconfigPath, 'utf8')) as { include: string[] };
+      jsconfig.include.push('test/mount-types.mjs');
+      writeFileSync(jsconfigPath, `${JSON.stringify(jsconfig, null, 2)}\n`);
+      typecheck(dir);
+      writeFileSync(
+        join(dir, 'test/mount-types.mjs'),
+        MOUNT_TYPES.replace('focusSubagent', 'notReal')
+      );
+      expect(() => typecheck(dir)).toThrow();
       await runPluginCommand(['pack', dir, '--out', join(root, 'hello.zip')], d);
       expect(out.join('\n')).toMatch(/enso\.example\.hello 0\.1\.0 → .*hello\.zip/);
     },
@@ -515,6 +530,26 @@ describe('enso-server plugin validate / init', () => {
 });
 
 // 在插件目录里跑 `tsc -p jsconfig.json`，和用户的用法一致；临时目录在 macOS 上经过符号链接
+const MOUNT_TYPES = `import { fire, mountMain } from '../enso-testing.mjs';
+import { activate } from '../main.mjs';
+
+export async function typecheckMount() {
+  const plugin = await mountMain(activate, {
+    manifest: { permissions: ['session.focus', 'session.read'] },
+    dir: new URL('.', import.meta.url),
+  });
+  const stop = plugin.enso.session.onTurnEnd(() => {});
+  stop();
+  plugin.logs.map((entry) => entry.level + entry.args.length);
+  await plugin.enso.session.focusSubagent('parent', 'agent');
+  await plugin.enso.session.openChildRun('parent', 'child');
+  await plugin.exported('noop', {});
+  await fire([plugin], 'input', { text: '' }, undefined, { timeoutMs: 1, totalTimeoutMs: 2 });
+  const listed = await plugin.enso.session.list({ scope: 'project' });
+  listed.sessions.map((session) => session.id);
+}
+`;
+
 function typecheck(dir: string): void {
   execFileSync(
     process.execPath,

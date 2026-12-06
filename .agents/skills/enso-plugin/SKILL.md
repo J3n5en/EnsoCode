@@ -27,11 +27,11 @@ enso-server plugin dev com.example.hello    # 目录改动后自动重装
 enso-server plugin logs com.example.hello   # 内存里最近 500 条：console、stdout/stderr、异常、进程起停；--file 看日志文件
 ```
 
-- `init` 不覆盖已有文件，生成 `enso-plugin.json`、带一个 `hello` 工具的 `main.mjs`、`jsconfig.json`、`enso-testing.mjs` 和 `test/main.test.mjs`。`--ui` 加 `ui.js`，`--view` 加 `view.html` + `view.js` 和它调用的 `renderer.handle` 方法。已有插件补测试桩用 `enso-server plugin testing <目录>`。
+- `init` 不覆盖已有文件，生成 `enso-plugin.json`、带一个 `hello` 工具的 `main.mjs`、`jsconfig.json`、`enso-testing.mjs`、`enso-testing.d.mts` 和 `test/main.test.mjs`。`--ui` 加 `ui.js`，`--view` 加 `view.html` + `view.js` 和它调用的 `renderer.handle` 方法。已有插件补测试桩用 `enso-server plugin testing <目录>`，它写入 `enso-testing.mjs` 和 `enso-testing.d.mts`。
 - `jsconfig.json` 的 `paths.enso-plugin` 指向 EnsoCode 仓库里的 `types/enso-plugin.d.ts`。`init` 在仓库外找不到这份声明时会提示，按实际位置手改。不要复制声明文件。
 - 开发模式下授权扩大时不会自动重装，用 `enso-server plugin reload <id>` 走确认。已装插件的更新扩大了授权，要 `enso-server plugin approve <id>` 才切到新版。
 - 桌面端在 设置 → 插件 里安装目录、开关开发模式、看日志。
-- 交付前至少跑通 tsc、`node --test`、`validate`。测试桩不校验清单和权限，`validate` 才校验。
+- 交付前至少跑通 tsc、`node --test`、`validate`。测试桩按清单拒绝未声明的事件、定时任务和导出，并按权限拒绝 `enso.*` 调用。清单 schema、路径、域名仍由 `validate` 和真宿主负责。
 
 ## 清单要点
 
@@ -99,7 +99,7 @@ export function activate(enso) {
 }
 ```
 
-`mountMain(activate, { config?, host? })` 用假的 `enso` 调起 `activate`，返回 `tool`、`command`、`fire`、`schedule`、`method`、`turnEnd` 去调注册的处理函数。宿主调用记在 `calls` 里，返回值由 `host['<api>']` 提供。
+`mountMain(activate, options?)` 用假的 `enso` 调起 `activate`。清单用 `options.manifest`，否则读 `enso-testing.mjs` 旁边的 `enso-plugin.json`。返回 `tool`、`command`、`fire`、`schedule`、`method`、`exported`、`turnEnd`。宿主调用记在 `calls` 里，返回值由 `host['<api>']` 提供。没声明的权限会以 `PERMISSION_DENIED` 拒绝。多个插件的拦截用 `fire(mounts, event, data)`。细节和仿真边界见 `docs/plugins.md` 的「测试插件」。
 
 ```js
 // test/main.test.mjs
@@ -314,7 +314,7 @@ export function activate(enso) {
 ## 打包与依赖
 
 - 安装只复制目录，不跑 `npm install`，也不编译。依赖由作者打包进插件：把 `main.mjs` 和依赖用 esbuild 打成单文件最干净；只能原样带 `node_modules` 时，确认里面没有 `.node` 原生模块，并且不要用 `pack`（它排除 `node_modules`），直接安装目录或自己打 zip。
-- 插件包最多 5000 个文件、合计 200MB，依赖多时文件数通常先到上限。`pack` 还排除隐藏文件、`test/`、zip、`enso-testing.mjs` 和 `jsconfig.json`。
+- 插件包最多 5000 个文件、合计 200MB，依赖多时文件数通常先到上限。`pack` 还排除隐藏文件、`test/`、zip、`enso-testing.mjs`、`enso-testing.d.mts` 和 `jsconfig.json`。
 
 ## 常见坑
 
@@ -322,7 +322,7 @@ export function activate(enso) {
 - 草稿、剪贴板、外链只能在用户操作触发的调用里用（命令、按钮、补全、侧栏页面，30 秒手势）。Agent 工具里没有手势，会报 `GESTURE_REQUIRED`。
 - `fs.readText` / `writeText` 相对当前会话的项目根，不是插件目录，也不是 `dataDir`。
 - `jsconfig.json` 的 `types` 是 `[]`，所以 `node:` 模块没有类型。要用就在插件目录装 `@types/node`，把 `types` 改成 `["node"]`。
-- 测试桩只覆盖常用的 `enso.*` 成员，不检查权限和清单声明。桩里没有的成员（如 `config.set`）在测试里是 `undefined`。
+- 测试桩的 `enso` 对齐 `EnsoMain`（另有 `session.focusSubagent` 和 `session.openChildRun`）。未声明的事件、定时任务、导出和权限会失败。它不模拟手势、路径、域名、熔断和子会话拦截预算。
 - 界面发起的调用每插件每秒最多 10 次，连续失败 5 次熔断 30 秒（`CIRCUIT_OPEN`）。10 分钟内崩溃 3 次自动停用（`crashed`），先看 `enso-server plugin logs <id>`，修好后重新启用。
 
 ## 维护这个 skill

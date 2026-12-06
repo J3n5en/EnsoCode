@@ -20,7 +20,7 @@ import type {
 import { version } from '../../package.json';
 import type { PluginControlCommand } from './control';
 import { packPlugin } from './pluginPack';
-import { PLUGIN_TESTING_SOURCE } from './pluginTesting';
+import { PLUGIN_TESTING_SOURCE, PLUGIN_TESTING_TYPES } from './pluginTesting';
 
 export const PLUGIN_USAGE = `用法: enso-server plugin <action>
 
@@ -43,7 +43,7 @@ export const PLUGIN_USAGE = `用法: enso-server plugin <action>
   init <目录> [--id <id>]      生成最小插件（清单、带 hello 工具的 main.mjs、示例 skill、测试、类型引用）
            [--ui] [--view]     --ui 加渲染模块 ui.js，--view 加侧栏页面
   pack <目录> [--out <zip>]    校验后打成确定性 zip（排除隐藏文件、node_modules、test/），输出 sha256
-  testing <目录>               写入 enso-testing.mjs 与 test/main.test.mjs，用 node --test 测 main.mjs`;
+  testing <目录>               写入 enso-testing.mjs、enso-testing.d.mts 与 test/main.test.mjs，用 node --test 测 main.mjs`;
 
 type Reply = Record<string, unknown> & { ok?: boolean; error?: string };
 
@@ -301,12 +301,13 @@ function runTesting(target: string, deps: PluginCliDeps): void {
   const dir = pluginDir(target, deps.cwd);
   if (!existsSync(join(dir, 'enso-plugin.json'))) throw new Error('找不到 enso-plugin.json');
   writeFileSync(join(dir, 'enso-testing.mjs'), PLUGIN_TESTING_SOURCE);
+  writeFileSync(join(dir, 'enso-testing.d.mts'), PLUGIN_TESTING_TYPES);
   const sample = join(dir, 'test', 'main.test.mjs');
   if (!existsSync(sample)) {
     mkdirSync(dirname(sample), { recursive: true });
     writeFileSync(sample, TEST_SAMPLE);
   }
-  deps.log(`已写入 enso-testing.mjs，运行：cd ${dir} && node --test`);
+  deps.log(`已写入 enso-testing.mjs 与 enso-testing.d.mts，运行：cd ${dir} && node --test`);
 }
 
 function pluginDir(target: string, cwd: string): string {
@@ -608,6 +609,7 @@ function scaffoldFiles(
       : []),
     ['jsconfig.json', json(pluginJsconfig(typesPath, sources))],
     ['enso-testing.mjs', PLUGIN_TESTING_SOURCE],
+    ['enso-testing.d.mts', PLUGIN_TESTING_TYPES],
     ['test/main.test.mjs', testSource(view)],
   ];
 }
