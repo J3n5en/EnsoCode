@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { IPC_CHANNELS } from '@shared/types/ipc';
@@ -141,6 +141,23 @@ describe('ASSETS_SKILL_READ / ASSETS_SKILL_REVEAL 只认登记的技能条目', 
     expect(reveal('skill-1', 'scripts/run.sh')).toEqual({ ok: true });
     expect(mocks.showItemInFolder).toHaveBeenCalledWith(path.join(skillDir, 'scripts', 'run.sh'));
   });
+
+  it.skipIf(process.platform === 'win32')(
+    '技能目录是符号链接时定位登记的路径，与「复制路径」给出的一致',
+    () => {
+      const linked = path.join(tmp, 'linked-skill');
+      symlinkSync(skillDir, linked, 'dir');
+      mocks.settings = {
+        'enso-settings': {
+          state: { skills: [{ id: 'skill-1', name: '中文技能', path: linked }] },
+        },
+      };
+      const copied = read('skill-1') as { filePath: string };
+      expect(reveal('skill-1')).toEqual({ ok: true });
+      expect(mocks.showItemInFolder).toHaveBeenCalledWith(copied.filePath);
+      expect(copied.filePath).toBe(path.join(linked, 'SKILL.md'));
+    }
+  );
 
   it.each(['../secret.md', '../../etc/passwd', '/etc/passwd', 'scripts/../../secret.md'])(
     '越界路径 %s 被拒绝且不打开文件管理器',
