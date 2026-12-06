@@ -219,6 +219,11 @@ function currentTextOf(
   return Object.hasOwn(currentByPath, path) ? currentByPath[path] : undefined;
 }
 
+/** 会话里有过把该文件整份写成空内容的记录 */
+function wroteEmptyContent(tools: SessionChangeTool[]): boolean {
+  return tools.some((tool) => tool.writeContent === '');
+}
+
 export function aggregateSessionChanges(input: {
   tools: SessionChangeTool[];
   snapshots: SessionChangeSnapshots;
@@ -303,7 +308,12 @@ export function aggregateSessionChanges(input: {
         : (lastTexts?.newText ?? lastOperation?.writeContent ?? null);
 
     if (oldText != null && newText != null) {
-      if (oldText === newText && changes.length === 0) continue;
+      // 空文件写入：write('') 的基线是假定的 ''，于是 old/new 都是 ''，「新旧相等」只说明这次写进去
+      // 的字节是空的，不说明文件没变 —— 会话新建的空文件会在这条判断下从列表里彻底消失，与文件名
+      // 语言无关。判定回到记录本身：会话写过这个文件就别吞。反过来也不能把所有空内容都当成变化，
+      // 所以只有这条 write 记录存在时才列；基线出自记录（快照字符串、apply_patch 的 oldText）时，
+      // 新旧相等仍按没变化处理。
+      if (oldText === newText && changes.length === 0 && !wroteEmptyContent(tools)) continue;
       snapshots[path] = oldText;
       if (firstChangeIndex === 0 && changes[0].type === 'add' && oldText === '') {
         createdPaths.add(path);
