@@ -207,7 +207,8 @@ export function registerAssetHandlers(): void {
     if (!entry) return { ok: false, error: 'not-found' };
     const target = resolveSkillFile(entry.path, rel === undefined ? SKILL_DOCUMENT_FILE : rel);
     if (!target.ok) return target;
-    shell.showItemInFolder(target.real);
+    // 定位登记的路径（与「复制路径」一致）；越界判定已在 resolveSkillFile 里按词法与真实路径各做一次
+    shell.showItemInFolder(target.filePath);
     return { ok: true };
   });
 
