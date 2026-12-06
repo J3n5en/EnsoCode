@@ -434,6 +434,7 @@ export function createMemoryTools(
         'Use for lasting user preferences/corrections, committed decisions (including rejected alternatives), ' +
         'hard-won failure fixes, or explicit "remember / forget this" requests. ' +
         'Update an existing path in place when a decision or preference changes instead of creating duplicates; ' +
+        'NEVER create date-stamped diary or PR-batch log paths (e.g. `YYYY-MM-DD-*.md` or `*-pr-batch-*.md`) — organize by stable topic paths and distill concisely instead of appending chronological logs. ' +
         'use action="delete" when the user asks to forget something. Organize by clear topic folders and link related notes with `[[other/topic.md]]`. Preserve exact commands/paths verbatim and include 4-6 bilingual keywords.',
       schema(
         {
@@ -472,7 +473,7 @@ export function createMemoryTools(
             type: 'string',
             enum: [...MEMORY_WRITE_SOURCES],
             description:
-              "Optional authority source: pass 'user_stated' ONLY when the user explicitly stated a preference/rule or asked to remember this; omit or pass 'observed' for agent-inferred findings (omitting preserves existing source on update and defaults to 'observed' on create)",
+              "Optional authority source: pass 'user_stated' ONLY for explicit standing user preferences, rules, or decisions (`profile.md`, `preferences/*`, `decisions/*`) — NEVER for daily session recaps or agent-observed experiences; omit or pass 'observed' for inferred findings",
           },
           status: {
             type: 'string',

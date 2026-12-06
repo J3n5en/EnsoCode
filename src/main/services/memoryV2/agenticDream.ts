@@ -4,6 +4,7 @@ import path from 'node:path';
 import { formatMemoryLintForDream, lintMemoryWorkspace } from '@shared/memory/lint';
 import {
   extractMarkdownHeadings,
+  isDatedLogMemoryPath,
   isMemoryV2Status,
   isMemoryVerificationFresh,
   type MemoryV2DiffOp,
@@ -317,7 +318,7 @@ You MUST verify uncertain claims before writing, repair outdated memories that c
 
 Available tools (return ONLY a single JSON object per turn — either {"action":...} or {"actions":[...]} with at most ${MAX_ACTIONS_PER_STEP} actions):
 Memory & Evidence Tools:
-- {"action":"memory_list"} — list full catalog of existing memories in this space (paths, abstracts, links, reads, retrievals, [DEPRECATED], [VERIFIED], [STALE_VERIFICATION], [STALE_CANDIDATE], [LOW_ADOPTION], [LARGE_AGGREGATE]).
+- {"action":"memory_list"} — list full catalog of existing memories in this space (paths, abstracts, links, reads, retrievals, [DEPRECATED], [VERIFIED], [STALE_VERIFICATION], [DATED_LOG], [OVERSIZED_TOPIC], [STALE_CANDIDATE], [LOW_ADOPTION], [LARGE_AGGREGATE]).
 - {"action":"memory_read","path":"<relPath>","offset":0} — read an existing memory file. Long files return a bounded chunk with [CHUNK start..end/total | hasMore=true, nextOffset=N]; pass offset=N on the next step to page through the rest before splitting or pruning.
 - {"action":"memory_write","path":"<relPath>","title":"...","abstract":"<=120 chars","keywords":["中文","English",...],"body":"markdown with [[other/topic.md]] links","reason":"why","contested":false,"status":"active","supersededBy":"<optional replacement relPath>","verified":false} — create or update a memory in place. Set "contested":true when preserving a "## Pending Conflict" section; set "status":"deprecated" + "supersededBy" when preserving a superseded historical decision instead of deleting; set "verified":true after confirming facts against current code or evidence. Allowed paths: profile.md, context.md, preferences/<slug>.md, decisions/<slug>.md, experiences/<slug>.md, or clean 1-3 level domain folders like release/<slug>.md, architecture/<slug>.md.
 - {"action":"memory_delete","path":"<relPath>","reason":"why"} — delete obsolete, contradicted, or duplicate memory. NEVER delete source="user_stated" unless the user explicitly asked to forget it.
@@ -326,7 +327,10 @@ Memory & Evidence Tools:
 
 Strict rules:
 1. MERGE FIRST & STAY CONCISE: Keep the space <= ${DREAM_SPACE_SOFT_CAP} files (at most ${DREAM_MAX_NEW_DOCS_PER_CYCLE} new files per run; prefer updating existing files in place). Keep each topic file focused (soft target <= ${DREAM_TOPIC_SOFT_MAX_CHARS} chars): rewrite rules concisely instead of appending per-PR case logs or ephemeral review chatter.
-2. SLIM [LARGE_AGGREGATE] DUMPS: When the catalog shows an oversized legacy file marked [LARGE_AGGREGATE: ...] (e.g. v1-*.md > ${DREAM_LARGE_AGGREGATE_CHARS} chars), NEVER append to it. You may extract 1-2 high-value durable topics into clean dedicated files and remove verified-obsolete one-off entries, while keeping unmigrated unique facts intact (never blindly delete the whole file if unique items remain).
+2. SLIM [LARGE_AGGREGATE] / [OVERSIZED_TOPIC] & FOLD [DATED_LOG]:
+   - NEVER create new date-stamped diary or PR-batch files (e.g. YYYY-MM-DD-*.md, *-pr-batch-*.md).
+   - For existing [DATED_LOG] files: extract durable rules/decisions into clean topic files first, then mark the old dated log "status":"deprecated" + "supersededBy":"<target/topic.md>" (preserves history losslessly while cleaning L1 index).
+   - For [OVERSIZED_TOPIC: ...] (> 3000c) or [LARGE_AGGREGATE: ...] (> ${DREAM_LARGE_AGGREGATE_CHARS}c): NEVER append to them. Distill and rewrite concisely toward <= ${DREAM_TOPIC_SOFT_MAX_CHARS} chars by dropping one-off PR numbers/event logs while keeping every durable rule, command, and invariant intact.
 3. CONFLICT DISCIPLINE (PROTECT HIGH-AUTHORITY MEMORIES): For high-authority memories (source="user_stated", decisions/*, preferences/*, profile.md):
    - Only overwrite in place when a newer session contains an explicit user reversal ("改为/换成/改用/不再使用/废弃/推翻/actually switch to/stop using"), and concisely note the superseded choice.
    - If a newer session contradicts a high-authority memory WITHOUT clear explicit user reversal (e.g. an experimental session or conflicting observation), DO NOT silently erase the prior constraint. Preserve it, append/maintain a concise "## Pending Conflict" section documenting both sides with date/session context, and set "contested": true.
@@ -547,7 +551,7 @@ export async function runAgenticDream(
     const systemPrompt = buildAgenticSystemPrompt(hasCodeTools);
 
     const existingPathSet = new Set(existingDocs.map((d) => d.relPath));
-    let currentDocCount = existingDocs.length;
+    let currentDocCount = existingDocs.filter((d) => d.status !== 'deprecated').length;
     let newDocsCreatedThisCycle = 0;
     const maxNewDocs = Math.max(
       1,
@@ -642,6 +646,12 @@ export async function runAgenticDream(
           if (!body) return { done: false, output: 'Error: body is required for memory_write.' };
 
           const isNewFile = !existingPathSet.has(norm);
+          if (isNewFile && isDatedLogMemoryPath(norm)) {
+            return {
+              done: false,
+              output: `Rejected: dated diary/batch path "${norm}" is disallowed. Write durable rules into a clean topic path (e.g. decisions/<topic>.md, preferences/<topic>.md, experiences/<topic>.md) instead.`,
+            };
+          }
           if (
             isNewFile &&
             (newDocsCreatedThisCycle >= maxNewDocs || currentDocCount >= DREAM_SPACE_SOFT_CAP)
@@ -682,18 +692,33 @@ export async function runAgenticDream(
             : undefined;
           const requestedVerify = act.verified === true;
 
+          const validReplacement =
+            supersededBy && existingPathSet.has(supersededBy) ? supersededBy : undefined;
           if (
             existingDoc &&
             requestedStatus === 'deprecated' &&
-            shouldBlockHighAuthorityDeprecate(existingDoc, rawReason, signalsSection)
+            shouldBlockHighAuthorityDeprecate(
+              existingDoc,
+              rawReason,
+              signalsSection,
+              validReplacement
+            )
           ) {
             return {
               done: false,
-              output: `Blocked: cannot deprecate high-authority memory "${norm}" without an explicit user reversal or forget request.`,
+              output: isDatedLogMemoryPath(existingDoc.relPath)
+                ? `Blocked: to deprecate legacy dated log "${norm}", first write/update its replacement topic file and pass a valid existing non-dated "supersededBy" path.`
+                : `Blocked: cannot deprecate high-authority memory "${norm}" without an explicit user reversal or forget request.`,
             };
           }
 
-          if (existingDoc) {
+          const isAuthorizedDatedFold = Boolean(
+            existingDoc &&
+              requestedStatus === 'deprecated' &&
+              validReplacement &&
+              isDatedLogMemoryPath(existingDoc.relPath)
+          );
+          if (existingDoc && !isAuthorizedDatedFold) {
             const guard = detectHighAuthorityConflictGuard({
               existing: existingDoc,
               proposedBody: body,
@@ -738,8 +763,10 @@ export async function runAgenticDream(
           }
           if (isNewFile) {
             existingPathSet.add(res.doc.relPath);
-            currentDocCount += 1;
+            if (res.doc.status !== 'deprecated') currentDocCount += 1;
             newDocsCreatedThisCycle += 1;
+          } else if (existingDoc?.status !== 'deprecated' && res.doc.status === 'deprecated') {
+            currentDocCount = Math.max(0, currentDocCount - 1);
           }
           diffOps.push({
             op: res.beforeMarkdown === null ? 'add' : 'update',
@@ -778,7 +805,9 @@ export async function runAgenticDream(
           const del = store.deleteDoc(spaceId, norm, reason);
           if (!del.deleted) return { done: false, output: `Not found: ${norm}` };
           existingPathSet.delete(norm);
-          currentDocCount = Math.max(0, currentDocCount - 1);
+          if (prev?.status !== 'deprecated') {
+            currentDocCount = Math.max(0, currentDocCount - 1);
+          }
           diffOps.push({
             op: 'delete',
             spaceId,

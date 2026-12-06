@@ -17,10 +17,12 @@ import {
 import * as React from 'react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { MemoryLayeredMap } from './MemoryLayeredMap';
 import { MemoryLineageChips } from './MemoryLineageChips';
 import {
   buildMemoryCosmosGraph,
   COSMOS_SPACE_SIZE,
+  type ConstellationViewMode,
   type GraphLayoutMode,
   type MemoryCosmosGraphData,
 } from './memoryGraphLayout';
@@ -110,7 +112,9 @@ export function MemoryConstellation({
 
   const hasMultiSpace = Boolean(allDocs && allDocs.length > docs.length);
   const [scopeMode, setScopeMode] = React.useState<'current' | 'all'>('current');
-  const [layoutMode, setLayoutMode] = React.useState<GraphLayoutMode>('clustered');
+  const [viewMode, setViewMode] = React.useState<ConstellationViewMode>('layered');
+  const isCosmos = viewMode !== 'layered';
+  const layoutMode: GraphLayoutMode = viewMode === 'nebula' ? 'nebula' : 'clustered';
   const [filterCat, setFilterCat] = React.useState<MemoryV2Category | 'all'>('all');
   const [showResonance, setShowResonance] = React.useState(true);
   const [showConcepts, setShowConcepts] = React.useState(true);
@@ -423,10 +427,10 @@ export function MemoryConstellation({
 
   const hasDocs = effectiveDocs.length > 0;
 
-  // 创建并生命周期管理 @cosmos.gl/graph WebGL 实例
+  // 创建并生命周期管理 @cosmos.gl/graph WebGL 实例（仅在力导视图挂载）
   React.useEffect(() => {
     const host = hostRef.current;
-    if (!host || !hasDocs) return;
+    if (!host || !hasDocs || !isCosmos) return;
 
     try {
       const probe = document.createElement('canvas');
@@ -566,12 +570,12 @@ export function MemoryConstellation({
       graph.destroy();
       graphRef.current = null;
     };
-  }, [hasDocs, scheduleOverlaySync]);
+  }, [hasDocs, isCosmos, scheduleOverlaySync]);
 
   // 推送 TypedArrays 进 GPU，按规模自适应集群紧凑度
   React.useEffect(() => {
     const graph = graphRef.current;
-    if (!graph) return;
+    if (!graph || !isCosmos) return;
     void reheatNonce;
     let cancelled = false;
 
@@ -625,7 +629,7 @@ export function MemoryConstellation({
     return () => {
       cancelled = true;
     };
-  }, [built, layoutMode, reheatNonce, scheduleOverlaySync]);
+  }, [built, isCosmos, layoutMode, reheatNonce, scheduleOverlaySync]);
 
   // GPU 原生一跳高亮
   React.useEffect(() => {
@@ -782,14 +786,27 @@ export function MemoryConstellation({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {/* 聚团星图 / 自由星云 切换 */}
+          {/* 结构分层图 / 有机聚簇 / 自由星云 切换 */}
           <div className="inline-flex items-center rounded-lg bg-muted/70 p-0.5 text-[11px] ring-1 ring-inset ring-border/60">
             <button
               type="button"
-              onClick={() => setLayoutMode('clustered')}
+              onClick={() => setViewMode('layered')}
               className={cn(
                 'inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors',
-                layoutMode === 'clustered'
+                viewMode === 'layered'
+                  ? 'bg-background text-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+            >
+              <Layers className="h-3 w-3" />
+              结构分层图
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('clustered')}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors',
+                viewMode === 'clustered'
                   ? 'bg-background text-foreground shadow-xs'
                   : 'text-muted-foreground hover:text-foreground'
               )}
@@ -799,10 +816,10 @@ export function MemoryConstellation({
             </button>
             <button
               type="button"
-              onClick={() => setLayoutMode('nebula')}
+              onClick={() => setViewMode('nebula')}
               className={cn(
                 'inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors',
-                layoutMode === 'nebula'
+                viewMode === 'nebula'
                   ? 'bg-background text-foreground shadow-xs'
                   : 'text-muted-foreground hover:text-foreground'
               )}
@@ -811,296 +828,310 @@ export function MemoryConstellation({
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowConcepts((v) => !v)}
-            className={cn(
-              'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition-colors',
-              showConcepts
-                ? 'bg-sky-500/12 text-sky-700 dark:text-sky-300 ring-1 ring-inset ring-sky-500/25'
-                : 'text-muted-foreground hover:bg-muted/70'
-            )}
-            title="把高频关键词展开为环绕主星的语义概念卫星"
-          >
-            <Tag className="h-3 w-3" />
-            概念星点 ({built.conceptCount})
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowResonance((v) => !v)}
-            className={cn(
-              'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition-colors',
-              showResonance
-                ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 ring-1 ring-inset ring-emerald-500/25'
-                : 'text-muted-foreground hover:bg-muted/70'
-            )}
-          >
-            <Network className="h-3 w-3" />
-            丝线 ({built.resonanceCount})
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedNodeId(null);
-              setHoveredIdx(null);
-              setReheatNonce((n) => n + 1);
-            }}
-            className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] text-muted-foreground ring-1 ring-inset ring-border/70 hover:bg-muted/70 hover:text-foreground"
-            title="重新舒展 GPU 星图并居中"
-          >
-            <RotateCcw className="h-3 w-3" />
-            复原
-          </button>
-        </div>
-      </div>
-
-      {/* @cosmos.gl/graph GPU 星点图画布 + Retina 星晕与簇浮标叠加层 */}
-      <div className="px-4 pb-4">
-        <div className="relative h-[540px] w-full overflow-hidden rounded-xl bg-muted/20 ring-1 ring-inset ring-border/75">
-          {effectiveDocs.length === 0 ? (
-            <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
-              <div className="flex h-11 w-11 items-center justify-center rounded-full bg-teal-500/12 ring-1 ring-inset ring-teal-500/25">
-                <Sparkles className="h-5 w-5 text-teal-600 dark:text-teal-400" />
-              </div>
-              <div className="text-[13px] font-medium text-foreground">当前空间暂无记忆星点</div>
-              <div className="max-w-sm text-[12px] text-muted-foreground">
-                在工作台新建记忆、或完成旧版迁移 / 睡眠整理后，所有主题、概念卫星与 Wiki
-                互链将自动聚合成 GPU 实时星图。
-              </div>
-            </div>
-          ) : (
+          {isCosmos && (
             <>
-              <div ref={hostRef} className="h-full w-full" />
-              <canvas
-                ref={overlayCanvasRef}
-                className="pointer-events-none absolute inset-0 h-full w-full"
-              />
+              <button
+                type="button"
+                onClick={() => setShowConcepts((v) => !v)}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition-colors',
+                  showConcepts
+                    ? 'bg-sky-500/12 text-sky-700 dark:text-sky-300 ring-1 ring-inset ring-sky-500/25'
+                    : 'text-muted-foreground hover:bg-muted/70'
+                )}
+                title="把高频关键词展开为环绕主星的语义概念卫星"
+              >
+                <Tag className="h-3 w-3" />
+                概念星点 ({built.conceptCount})
+              </button>
 
-              {/* 左上角克制图例胶囊 */}
-              <div className="pointer-events-none absolute top-3 left-3 z-10 flex flex-wrap items-center gap-2.5 rounded-lg bg-background/88 px-2.5 py-1.5 text-[10px] text-muted-foreground backdrop-blur-md ring-1 ring-inset ring-border/75 shadow-xs">
-                <span className="font-medium text-foreground">{effectiveLabel}</span>
-                <span className="text-border">|</span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-emerald-600" />
-                  记忆星点
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                  共享概念桥
-                </span>
-                <span>悬停点亮一跳丝线 · 双击直达</span>
-              </div>
+              <button
+                type="button"
+                onClick={() => setShowResonance((v) => !v)}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition-colors',
+                  showResonance
+                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 ring-1 ring-inset ring-emerald-500/25'
+                    : 'text-muted-foreground hover:bg-muted/70'
+                )}
+              >
+                <Network className="h-3 w-3" />
+                丝线 ({built.resonanceCount})
+              </button>
 
-              {/* 左下角极简缩放与居中控件 */}
-              <div className="absolute bottom-3 left-3 z-10 inline-flex items-center overflow-hidden rounded-lg bg-background/90 backdrop-blur-md ring-1 ring-inset ring-border/75 shadow-xs">
-                <button
-                  type="button"
-                  onClick={() => handleZoomStep(1.4)}
-                  className="p-1.5 text-muted-foreground hover:bg-muted/70 hover:text-foreground"
-                  title="放大"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleZoomStep(0.72)}
-                  className="border-x border-border/60 p-1.5 text-muted-foreground hover:bg-muted/70 hover:text-foreground"
-                  title="缩小"
-                >
-                  <Minus className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    graphRef.current?.fitView(320, built.nodes.length <= 45 ? 0.12 : 0.2)
-                  }
-                  className="px-2 py-1.5 text-[10.5px] font-medium text-muted-foreground hover:bg-muted/70 hover:text-foreground"
-                  title="适配画布居中"
-                >
-                  适配
-                </button>
-              </div>
-
-              {/* 右侧焦点抽屉 */}
-              {selectedNode && (selectedDoc || selectedNode.kind === 'keyword') && (
-                <div className="absolute top-3 right-3 bottom-3 z-10 flex w-[280px] flex-col overflow-hidden rounded-xl bg-background/95 text-foreground backdrop-blur-md ring-1 ring-inset ring-border shadow-lg">
-                  <div className="flex items-start justify-between gap-2 border-b border-border/70 px-3.5 py-3">
-                    <div className="min-w-0">
-                      {selectedDoc ? (
-                        <>
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              className={cn(
-                                'rounded-full px-2 py-0.5 text-[10px] font-medium',
-                                CATEGORY_THEME[selectedDoc.category].pillClass
-                              )}
-                            >
-                              {CATEGORY_THEME[selectedDoc.category].shortLabel}
-                            </span>
-                            <span
-                              className={cn(
-                                'rounded-full px-2 py-0.5 text-[10px]',
-                                SOURCE_META[selectedDoc.source].className
-                              )}
-                            >
-                              {SOURCE_META[selectedDoc.source].label}
-                            </span>
-                          </div>
-                          <h4 className="mt-1.5 text-[13px] font-semibold leading-snug text-foreground">
-                            {selectedDoc.title}
-                          </h4>
-                          <div className="mt-0.5 font-mono text-[10px] text-muted-foreground">
-                            {selectedDoc.spaceLabel} · {selectedDoc.relPath}
-                          </div>
-                        </>
-                      ) : (
-                        <>
-                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
-                            <Tag className="h-2.5 w-2.5" />
-                            概念实体
-                          </span>
-                          <h4 className="mt-1.5 text-[13px] font-semibold leading-snug text-foreground">
-                            {selectedNode.label}
-                          </h4>
-                          <div className="mt-0.5 text-[11px] text-muted-foreground">
-                            关联 {selectedNeighbors.length} 篇记忆
-                          </div>
-                        </>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedNodeId(null)}
-                      className="rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
-                    >
-                      ✕
-                    </button>
-                  </div>
-
-                  <div className="flex-1 space-y-3 overflow-y-auto px-3.5 py-3 text-[12px]">
-                    {selectedDoc && (
-                      <>
-                        <p className="leading-relaxed text-muted-foreground">
-                          {selectedDoc.abstract}
-                        </p>
-
-                        <div className="grid grid-cols-2 gap-2">
-                          <div className="rounded-lg bg-muted/45 px-2.5 py-2 ring-1 ring-inset ring-border/60">
-                            <div className="text-[10px] text-muted-foreground">精读 / 曝光</div>
-                            <div className="mt-0.5 flex items-center gap-1 text-[12.5px] font-semibold text-amber-600 dark:text-amber-400">
-                              <Flame className="h-3.5 w-3.5 shrink-0" />
-                              <span>{selectedDoc.usageCount}</span>
-                              <span className="font-normal text-[10.5px] text-muted-foreground">
-                                / {selectedDoc.appearances ?? 0}
-                              </span>
-                            </div>
-                          </div>
-                          <div className="rounded-lg bg-muted/45 px-2.5 py-2 ring-1 ring-inset ring-border/60">
-                            <div className="text-[10px] text-muted-foreground">最近更新</div>
-                            <div className="mt-0.5 font-mono text-[11px] text-foreground">
-                              {formatShortTime(selectedDoc.updatedAt)}
-                            </div>
-                          </div>
-                        </div>
-
-                        {(selectedDoc.keywords?.length ?? 0) > 0 && (
-                          <div>
-                            <div className="mb-1.5 flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-                              <Tag className="h-3 w-3" />
-                              关键词（点击检索）
-                            </div>
-                            <div className="flex flex-wrap gap-1.5">
-                              {selectedDoc.keywords!.map((kw) => (
-                                <button
-                                  key={kw}
-                                  type="button"
-                                  onClick={() => onSearchKeyword(kw)}
-                                  className="rounded-full bg-teal-500/10 px-2 py-0.5 text-[10px] text-teal-700 dark:text-teal-300 ring-1 ring-inset ring-teal-500/25 hover:bg-teal-500/20"
-                                >
-                                  #{kw}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {(selectedDoc.derivedFrom?.length ?? 0) > 0 && (
-                          <div>
-                            <div className="mb-1.5 flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-                              <GitBranch className="h-3 w-3" />
-                              血缘来源会话
-                            </div>
-                            <div className="flex flex-wrap gap-1">
-                              <MemoryLineageChips
-                                sessionIds={selectedDoc.derivedFrom!}
-                                maxItems={4}
-                                variant="inspector"
-                              />
-                            </div>
-                          </div>
-                        )}
-                      </>
-                    )}
-
-                    {selectedNeighbors.length > 0 && (
-                      <div>
-                        <div className="mb-1.5 flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-                          <Layers className="h-3 w-3" />
-                          关联记忆 ({selectedNeighbors.length})
-                        </div>
-                        <div className="space-y-1">
-                          {selectedNeighbors.map(({ doc: nb, relation, color }) => (
-                            <button
-                              key={nb.id}
-                              type="button"
-                              onClick={() => focusNodeById(nb.id)}
-                              className="flex w-full items-center justify-between gap-2 rounded-lg bg-muted/40 px-2.5 py-1.5 text-left hover:bg-muted/80"
-                            >
-                              <span className="truncate text-[11px] text-foreground">
-                                {nb.title}
-                              </span>
-                              <span
-                                className="shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-medium"
-                                style={{ color, backgroundColor: `${color}18` }}
-                              >
-                                {relation}
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="border-t border-border/70 p-3">
-                    {selectedDoc ? (
-                      <Button
-                        size="sm"
-                        className="w-full gap-1.5 text-[12px]"
-                        onClick={() => onOpenDoc(selectedDoc.spaceId, selectedDoc.relPath)}
-                      >
-                        <span>在工作台打开编辑</span>
-                        <ArrowUpRight className="h-3.5 w-3.5" />
-                      </Button>
-                    ) : selectedNode.keyword ? (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="w-full gap-1.5 text-[12px]"
-                        onClick={() => onSearchKeyword(selectedNode.keyword!)}
-                      >
-                        <span>在工作台按此概念检索</span>
-                        <ArrowUpRight className="h-3.5 w-3.5" />
-                      </Button>
-                    ) : null}
-                  </div>
-                </div>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedNodeId(null);
+                  setHoveredIdx(null);
+                  setReheatNonce((n) => n + 1);
+                }}
+                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] text-muted-foreground ring-1 ring-inset ring-border/70 hover:bg-muted/70 hover:text-foreground"
+                title="重新舒展 GPU 星图并居中"
+              >
+                <RotateCcw className="h-3 w-3" />
+                复原
+              </button>
             </>
           )}
         </div>
+      </div>
+
+      {/* 结构分层图（默认）或 @cosmos.gl/graph GPU 力导星图 */}
+      <div className="px-4 pb-4">
+        {viewMode === 'layered' ? (
+          <MemoryLayeredMap
+            docs={effectiveDocs}
+            groupBy={scopeMode === 'all' ? 'space' : 'folder'}
+            filterCategory={filterCat}
+            onOpenDoc={onOpenDoc}
+            onSearchKeyword={onSearchKeyword}
+          />
+        ) : (
+          <div className="relative h-[540px] w-full overflow-hidden rounded-xl bg-muted/20 ring-1 ring-inset ring-border/75">
+            {effectiveDocs.length === 0 ? (
+              <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
+                <div className="flex h-11 w-11 items-center justify-center rounded-full bg-teal-500/12 ring-1 ring-inset ring-teal-500/25">
+                  <Sparkles className="h-5 w-5 text-teal-600 dark:text-teal-400" />
+                </div>
+                <div className="text-[13px] font-medium text-foreground">当前空间暂无记忆星点</div>
+                <div className="max-w-sm text-[12px] text-muted-foreground">
+                  在工作台新建记忆、或完成旧版迁移 / 睡眠整理后，所有主题、概念卫星与 Wiki
+                  互链将自动聚合成 GPU 实时星图。
+                </div>
+              </div>
+            ) : (
+              <>
+                <div ref={hostRef} className="h-full w-full" />
+                <canvas
+                  ref={overlayCanvasRef}
+                  className="pointer-events-none absolute inset-0 h-full w-full"
+                />
+
+                {/* 左上角克制图例胶囊 */}
+                <div className="pointer-events-none absolute top-3 left-3 z-10 flex flex-wrap items-center gap-2.5 rounded-lg bg-background/88 px-2.5 py-1.5 text-[10px] text-muted-foreground backdrop-blur-md ring-1 ring-inset ring-border/75 shadow-xs">
+                  <span className="font-medium text-foreground">{effectiveLabel}</span>
+                  <span className="text-border">|</span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-emerald-600" />
+                    记忆星点
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                    共享概念桥
+                  </span>
+                  <span>悬停点亮一跳丝线 · 双击直达</span>
+                </div>
+
+                {/* 左下角极简缩放与居中控件 */}
+                <div className="absolute bottom-3 left-3 z-10 inline-flex items-center overflow-hidden rounded-lg bg-background/90 backdrop-blur-md ring-1 ring-inset ring-border/75 shadow-xs">
+                  <button
+                    type="button"
+                    onClick={() => handleZoomStep(1.4)}
+                    className="p-1.5 text-muted-foreground hover:bg-muted/70 hover:text-foreground"
+                    title="放大"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleZoomStep(0.72)}
+                    className="border-x border-border/60 p-1.5 text-muted-foreground hover:bg-muted/70 hover:text-foreground"
+                    title="缩小"
+                  >
+                    <Minus className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      graphRef.current?.fitView(320, built.nodes.length <= 45 ? 0.12 : 0.2)
+                    }
+                    className="px-2 py-1.5 text-[10.5px] font-medium text-muted-foreground hover:bg-muted/70 hover:text-foreground"
+                    title="适配画布居中"
+                  >
+                    适配
+                  </button>
+                </div>
+
+                {/* 右侧焦点抽屉 */}
+                {selectedNode && (selectedDoc || selectedNode.kind === 'keyword') && (
+                  <div className="absolute top-3 right-3 bottom-3 z-10 flex w-[280px] flex-col overflow-hidden rounded-xl bg-background/95 text-foreground backdrop-blur-md ring-1 ring-inset ring-border shadow-lg">
+                    <div className="flex items-start justify-between gap-2 border-b border-border/70 px-3.5 py-3">
+                      <div className="min-w-0">
+                        {selectedDoc ? (
+                          <>
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={cn(
+                                  'rounded-full px-2 py-0.5 text-[10px] font-medium',
+                                  CATEGORY_THEME[selectedDoc.category].pillClass
+                                )}
+                              >
+                                {CATEGORY_THEME[selectedDoc.category].shortLabel}
+                              </span>
+                              <span
+                                className={cn(
+                                  'rounded-full px-2 py-0.5 text-[10px]',
+                                  SOURCE_META[selectedDoc.source].className
+                                )}
+                              >
+                                {SOURCE_META[selectedDoc.source].label}
+                              </span>
+                            </div>
+                            <h4 className="mt-1.5 text-[13px] font-semibold leading-snug text-foreground">
+                              {selectedDoc.title}
+                            </h4>
+                            <div className="mt-0.5 font-mono text-[10px] text-muted-foreground">
+                              {selectedDoc.spaceLabel} · {selectedDoc.relPath}
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                              <Tag className="h-2.5 w-2.5" />
+                              概念实体
+                            </span>
+                            <h4 className="mt-1.5 text-[13px] font-semibold leading-snug text-foreground">
+                              {selectedNode.label}
+                            </h4>
+                            <div className="mt-0.5 text-[11px] text-muted-foreground">
+                              关联 {selectedNeighbors.length} 篇记忆
+                            </div>
+                          </>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedNodeId(null)}
+                        className="rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                      >
+                        ✕
+                      </button>
+                    </div>
+
+                    <div className="flex-1 space-y-3 overflow-y-auto px-3.5 py-3 text-[12px]">
+                      {selectedDoc && (
+                        <>
+                          <p className="leading-relaxed text-muted-foreground">
+                            {selectedDoc.abstract}
+                          </p>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            <div className="rounded-lg bg-muted/45 px-2.5 py-2 ring-1 ring-inset ring-border/60">
+                              <div className="text-[10px] text-muted-foreground">精读 / 曝光</div>
+                              <div className="mt-0.5 flex items-center gap-1 text-[12.5px] font-semibold text-amber-600 dark:text-amber-400">
+                                <Flame className="h-3.5 w-3.5 shrink-0" />
+                                <span>{selectedDoc.usageCount}</span>
+                                <span className="font-normal text-[10.5px] text-muted-foreground">
+                                  / {selectedDoc.appearances ?? 0}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="rounded-lg bg-muted/45 px-2.5 py-2 ring-1 ring-inset ring-border/60">
+                              <div className="text-[10px] text-muted-foreground">最近更新</div>
+                              <div className="mt-0.5 font-mono text-[11px] text-foreground">
+                                {formatShortTime(selectedDoc.updatedAt)}
+                              </div>
+                            </div>
+                          </div>
+
+                          {(selectedDoc.keywords?.length ?? 0) > 0 && (
+                            <div>
+                              <div className="mb-1.5 flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                                <Tag className="h-3 w-3" />
+                                关键词（点击检索）
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {selectedDoc.keywords!.map((kw) => (
+                                  <button
+                                    key={kw}
+                                    type="button"
+                                    onClick={() => onSearchKeyword(kw)}
+                                    className="rounded-full bg-teal-500/10 px-2 py-0.5 text-[10px] text-teal-700 dark:text-teal-300 ring-1 ring-inset ring-teal-500/25 hover:bg-teal-500/20"
+                                  >
+                                    #{kw}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {(selectedDoc.derivedFrom?.length ?? 0) > 0 && (
+                            <div>
+                              <div className="mb-1.5 flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                                <GitBranch className="h-3 w-3" />
+                                血缘来源会话
+                              </div>
+                              <div className="flex flex-wrap gap-1">
+                                <MemoryLineageChips
+                                  sessionIds={selectedDoc.derivedFrom!}
+                                  maxItems={4}
+                                  variant="inspector"
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      )}
+
+                      {selectedNeighbors.length > 0 && (
+                        <div>
+                          <div className="mb-1.5 flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                            <Layers className="h-3 w-3" />
+                            关联记忆 ({selectedNeighbors.length})
+                          </div>
+                          <div className="space-y-1">
+                            {selectedNeighbors.map(({ doc: nb, relation, color }) => (
+                              <button
+                                key={nb.id}
+                                type="button"
+                                onClick={() => focusNodeById(nb.id)}
+                                className="flex w-full items-center justify-between gap-2 rounded-lg bg-muted/40 px-2.5 py-1.5 text-left hover:bg-muted/80"
+                              >
+                                <span className="truncate text-[11px] text-foreground">
+                                  {nb.title}
+                                </span>
+                                <span
+                                  className="shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-medium"
+                                  style={{ color, backgroundColor: `${color}18` }}
+                                >
+                                  {relation}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="border-t border-border/70 p-3">
+                      {selectedDoc ? (
+                        <Button
+                          size="sm"
+                          className="w-full gap-1.5 text-[12px]"
+                          onClick={() => onOpenDoc(selectedDoc.spaceId, selectedDoc.relPath)}
+                        >
+                          <span>在工作台打开编辑</span>
+                          <ArrowUpRight className="h-3.5 w-3.5" />
+                        </Button>
+                      ) : selectedNode.keyword ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="w-full gap-1.5 text-[12px]"
+                          onClick={() => onSearchKeyword(selectedNode.keyword!)}
+                        >
+                          <span>在工作台按此概念检索</span>
+                          <ArrowUpRight className="h-3.5 w-3.5" />
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

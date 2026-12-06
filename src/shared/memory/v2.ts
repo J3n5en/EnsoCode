@@ -317,6 +317,28 @@ export function topFolderFromRelPath(relPath: string): string {
   return slash > 0 ? relPath.slice(0, slash) : '';
 }
 
+/** 单篇主题笔记超过此字符数视为「发胖/超长待瘦身」（高于 1500 字软目标、低于 6000 字历史大包） */
+export const MEMORY_V2_TOPIC_OVERSIZE_CHARS = 3_000;
+
+const DATED_LOG_FILENAME_RE =
+  /^(?:20\d{2}[-_]?(?:0[1-9]|1[0-2])[-_]?(?:0[1-9]|[12]\d|3[01])|(?:0[1-9]|1[0-2])[-_](?:0[1-9]|[12]\d|3[01]))(?:[-_.]|$)|(?:^|[-_])pr[-_]?batch(?:[-_.]|$)/i;
+
+/**
+ * 判定路径是否为按日期/批次命名的流水账日记（如 `experiences/2026-12-05-evening-pr-batch.md`）。
+ * 长期记忆应按稳定主题组织并原地更新，而非每天新建一篇流水账。
+ */
+export function isDatedLogMemoryPath(relPath: string): boolean {
+  const norm = normalizeMemoryRelPath(relPath);
+  if (!norm) return false;
+  const base = norm.slice(norm.lastIndexOf('/') + 1).replace(/\.md$/i, '');
+  return DATED_LOG_FILENAME_RE.test(base);
+}
+
+/** 活跃主题笔记是否超过 3,000 字发胖阈值（供整理阶段提示提炼瘦身） */
+export function isOversizedTopicDoc(doc: Pick<MemoryV2Doc, 'body' | 'status'>): boolean {
+  return doc.status !== 'deprecated' && doc.body.length > MEMORY_V2_TOPIC_OVERSIZE_CHARS;
+}
+
 export function slugifyTopic(input: string, fallback = 'note'): string {
   const cleaned = input
     .trim()

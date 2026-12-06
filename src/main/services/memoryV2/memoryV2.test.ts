@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   buildFrozenMemorySnapshot,
   extractWikiLinks,
+  isDatedLogMemoryPath,
   isLowAdoptionNoiseDoc,
   isMemoryVerificationFresh,
   normalizeMemoryRelPath,
@@ -4431,6 +4432,118 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
         `[[decisions/missing-${name}.md]]`
       );
     }
+    svc.close();
+  });
+
+  it('源头止血与存量日记归并：拦截新建日期/批次流水账、提示超长发胖、允许 Agentic Dream 无损废弃旧日记', async () => {
+    expect(isDatedLogMemoryPath('experiences/2026-12-05-evening-pr-batch.md')).toBe(true);
+    expect(isDatedLogMemoryPath('experiences/12-05-summary.md')).toBe(true);
+    expect(isDatedLogMemoryPath('experiences/pr-batch-860.md')).toBe(true);
+    expect(isDatedLogMemoryPath('decisions/storage.md')).toBe(false);
+    expect(isDatedLogMemoryPath('experiences/oauth-2026-migration.md')).toBe(false);
+
+    const root = makeTempDir('enso-hygiene-guard-');
+    const svc = new MemoryV2Service({
+      memoryRoot: () => root,
+      sessionsDir: () => path.join(root, 'sessions'),
+      llmResolver: async () => null,
+      transcriptReader: async () => [],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+    });
+
+    // 1. memory_write 工具拒绝新建按日期/批次命名的流水账
+    const rejected = (await svc.invokeTool(
+      'write',
+      {
+        path: 'experiences/2026-12-06-daily-recap.md',
+        title: '12-06 流水账',
+        content: '今天做了三件事。',
+      },
+      'proj:hygiene'
+    )) as { status: string; error?: string };
+    expect(rejected.status).toBe('rejected');
+    expect(rejected.error).toContain('Dated diary/batch paths');
+
+    // 2. 写入超长活跃主题（>3000 字）返回 oversizedWarning 提醒瘦身
+    const big = (await svc.invokeTool(
+      'write',
+      {
+        path: 'preferences/pr-workflow.md',
+        title: 'PR 流程',
+        content: '长期规则。'.repeat(700),
+      },
+      'proj:hygiene'
+    )) as { status: string; oversizedWarning?: string };
+    expect(big.status).toBe('created');
+    expect(big.oversizedWarning).toContain('3000c');
+
+    // 3. 存量旧日记（即便是 user_stated）在目录标注 [DATED_LOG]，Agentic Dream 可提炼后无损标为 deprecated
+    const store = svc.getStore();
+    store.writeDoc({
+      spaceId: 'proj:hygiene',
+      relPath: 'experiences/2026-12-01-pr-batch-notes.md',
+      title: '12-01 流水账',
+      body: '记录 PR 合并规则与若干临时排查。',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+
+    const catalog = formatBoundedWorkspaceCatalog(store.listDocs('proj:hygiene'));
+    expect(catalog).toContain('[DATED_LOG]');
+    expect(catalog).toContain('[OVERSIZED_TOPIC:');
+
+    let step = 0;
+    const prompts: string[] = [];
+    const mockComplete: Complete = async (_sys, userPrompt, opts) => {
+      prompts.push(opts?.messages ? opts.messages.map((m) => m.content).join('\n') : userPrompt);
+      step += 1;
+      if (step === 1) {
+        // 试图新建另一篇流水账 -> 被拦截
+        return JSON.stringify({
+          action: 'memory_write',
+          path: 'experiences/2026-12-07-new-log.md',
+          title: '新日记',
+          body: '不应创建。',
+        });
+      }
+      if (step === 2) {
+        // 试图不指定已存在替代主题直接废弃旧日记 -> 被拦截
+        return JSON.stringify({
+          action: 'memory_write',
+          path: 'experiences/2026-12-01-pr-batch-notes.md',
+          title: '12-01 流水账',
+          body: '归档。',
+          status: 'deprecated',
+        });
+      }
+      if (step === 3) {
+        // 先归并入正式主题（preferences/pr-workflow.md 已存在），再无损废弃旧日记
+        return JSON.stringify({
+          action: 'memory_write',
+          path: 'experiences/2026-12-01-pr-batch-notes.md',
+          title: '12-01 流水账',
+          body: '已提炼归并至 [[preferences/pr-workflow.md]]。',
+          status: 'deprecated',
+          supersededBy: 'preferences/pr-workflow.md',
+          reason: 'fold legacy dated log into durable topic',
+        });
+      }
+      return JSON.stringify({ action: 'finish', summary: '已归并历史流水账。' });
+    };
+
+    const res = await runAgenticDream(store, 'proj:hygiene', mockComplete, {
+      sessionsDir: root,
+      allowWithoutSignals: true,
+      maxSteps: 5,
+    });
+    expect(prompts[1]).toContain('Rejected: dated diary/batch path');
+    expect(prompts[2]).toContain('Blocked: to deprecate legacy dated log');
+    expect(res.applied).toBe(1);
+    const folded = store.readDoc('proj:hygiene', 'experiences/2026-12-01-pr-batch-notes.md')!;
+    expect(folded.status).toBe('deprecated');
+    expect(folded.supersededBy).toBe('preferences/pr-workflow.md');
+    expect(folded.body).not.toContain('## Pending Conflict');
     svc.close();
   });
 });
