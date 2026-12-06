@@ -454,7 +454,8 @@ const local: Record<string, (...args: unknown[]) => unknown> = {
   [IPC_CHANNELS.WINDOW_CLOSE]: () => undefined,
   [IPC_CHANNELS.WINDOW_IS_MAXIMIZED]: () => false,
   [IPC_CHANNELS.WINDOW_IS_FULLSCREEN]: () => false,
-  [IPC_CHANNELS.WINDOW_SET_TITLE_BAR_APPEARANCE]: () => undefined,
+  // 调用方按 { ok, error? } 读结果：浏览器没有原生标题栏，照样回成功
+  [IPC_CHANNELS.WINDOW_SET_TITLE_BAR_APPEARANCE]: () => ({ ok: true }),
   [IPC_CHANNELS.WINDOW_SET_TRAFFIC_LIGHTS_VISIBLE]: () => undefined,
   [IPC_CHANNELS.WINDOW_SET_WORKBENCH_TRANSPARENT]: () => undefined,
   [IPC_CHANNELS.WINDOW_POPUP_MENU]: () => null,

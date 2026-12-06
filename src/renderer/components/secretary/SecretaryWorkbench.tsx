@@ -284,7 +284,13 @@ function TodoDecisionCard({
 }
 
 /** 等你拍板的会话卡：只留标题、一句话摘要/待决项与直接动作，细节交由 Peek 或会话承载 */
-function AttentionCard({ card }: { card: SecretarySessionCard }) {
+function AttentionCard({
+  card,
+  onDismiss,
+}: {
+  card: SecretarySessionCard;
+  onDismiss: (conversationId: string) => void;
+}) {
   const { t, locale } = useI18n();
   const face = useSecretaryFace(card.conversationId);
   const approvals = useSessionsStore((s) => s.conversations[card.conversationId]?.pendingApprovals);
@@ -458,7 +464,7 @@ function AttentionCard({ card }: { card: SecretarySessionCard }) {
           <button
             type="button"
             data-enso="secretary-dismiss-result"
-            onClick={() => void window.electronAPI.secretary.dismissResult(card.conversationId)}
+            onClick={() => onDismiss(card.conversationId)}
             className="rounded-md px-2.5 py-1 text-[12px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
             {t('Got it')}
@@ -1068,7 +1074,7 @@ export function SecretaryWorkbench({
       off();
     };
   }, [filterId]);
-  const board: SecretaryBoard = useMemo(() => {
+  const sourceBoard: SecretaryBoard = useMemo(() => {
     if (filterId === 'own' || !overviewBoards) return ownBoard;
     const picked =
       filterId === 'all'
@@ -1086,6 +1092,64 @@ export function SecretaryWorkbench({
       ...(sweepPendingCount > 0 ? { sweepPendingCount } : {}),
     };
   }, [filterId, overviewBoards, ownBoard]);
+  /** 点过「知道了」、新看板还没到的卡：先从「需要你」拿掉，Main 拒绝或调用失败再放回 */
+  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
+  const board: SecretaryBoard = useMemo(
+    () =>
+      dismissed.size === 0
+        ? sourceBoard
+        : {
+            ...sourceBoard,
+            needsYou: sourceBoard.needsYou.filter(
+              (card) => card.kind !== 'session' || !dismissed.has(card.conversationId)
+            ),
+          },
+    [sourceBoard, dismissed]
+  );
+  // 新看板里已经没有这张卡就是 Main 记上了；放掉标记，同一会话之后的新结果照常出现
+  useEffect(() => {
+    setDismissed((current) => {
+      if (current.size === 0) return current;
+      const live = new Set(
+        sourceBoard.needsYou.flatMap((card) =>
+          card.kind === 'session' ? [card.conversationId] : []
+        )
+      );
+      const kept = [...current].filter((id) => live.has(id));
+      return kept.length === current.size ? current : new Set(kept);
+    });
+  }, [sourceBoard]);
+  // 状态推送会丢（弱网、手机切后台）：成功后自己重读一次看板，不只等推送
+  const refreshBoard = () => {
+    if (filterId === 'own') {
+      void useSecretaryStore.getState().reload(secretaryId);
+      return;
+    }
+    void window.electronAPI.secretary.overview().then(
+      (result) => {
+        if (result.ok) setOverviewBoards(result.boards);
+      },
+      () => undefined
+    );
+  };
+  const dismissResult = (conversationId: string) => {
+    const restore = (description: string) => {
+      setDismissed((current) => {
+        const next = new Set(current);
+        next.delete(conversationId);
+        return next;
+      });
+      addToast({ type: 'error', title: t('Operation failed'), description });
+    };
+    setDismissed((current) => new Set(current).add(conversationId));
+    void window.electronAPI.secretary.dismissResult(conversationId).then(
+      (result) => {
+        if (result.ok) refreshBoard();
+        else restore(result.error);
+      },
+      (error: unknown) => restore(String(error))
+    );
+  };
   /** 总览把多个秘书的看板摊平了：待办的操作要发给它所属的秘书，不是当前秘书 */
   const todoOwners = useMemo(() => {
     const owners = new Map<string, string>();
@@ -1241,7 +1305,7 @@ export function SecretaryWorkbench({
                 secretaryId={todoOwner(card.todo.id)}
               />
             ) : (
-              <AttentionCard key={card.conversationId} card={card} />
+              <AttentionCard key={card.conversationId} card={card} onDismiss={dismissResult} />
             )
           )}
         </section>

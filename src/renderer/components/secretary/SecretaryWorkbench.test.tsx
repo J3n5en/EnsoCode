@@ -11,6 +11,12 @@ const h = vi.hoisted(() => ({
   targets: [] as unknown[],
   mutateResult: null as unknown,
   toasts: [] as { type: string; title?: string; description?: string }[],
+  /** 「知道了」交给 Main 的结果；缺省成功 */
+  dismiss: null as null | ((conversationId: string) => Promise<unknown>),
+  /** 秘书状态重读：模拟 Main 回来的最新看板 */
+  reload: null as null | (() => void),
+  /** 通知订阅了秘书 store 的组件重渲染（模拟推送或重读落地） */
+  notify: () => {},
   overview: [] as { secretaryId: string; name: string | null; board: SecretaryBoard }[],
   upstreamHealth: [] as {
     provider: string;
@@ -71,11 +77,38 @@ vi.mock('@/stores/sessions', () => {
   useSessionsStore.subscribe = () => () => undefined;
   return { useSessionsStore };
 });
-vi.mock('@/stores/secretary', () => ({
-  focusedSecretaryId: () => undefined,
-  useSecretaryStore: (selector: (state: unknown) => unknown) =>
-    selector({ secretary: { board: h.board }, secretaries: [], states: {}, focusedId: null }),
-}));
+vi.mock('@/stores/secretary', async () => {
+  const { useEffect, useReducer } = await import('react');
+  const listeners = new Set<() => void>();
+  h.notify = () => {
+    for (const listener of [...listeners]) listener();
+  };
+  const snapshot = () => ({
+    secretary: { board: h.board },
+    secretaries: [],
+    states: {},
+    focusedId: null,
+  });
+  const useSecretaryStore = (selector: (state: unknown) => unknown) => {
+    const [, rerender] = useReducer((n: number) => n + 1, 0);
+    useEffect(() => {
+      listeners.add(rerender);
+      return () => {
+        listeners.delete(rerender);
+      };
+    }, []);
+    return selector(snapshot());
+  };
+  useSecretaryStore.getState = () => ({
+    ...snapshot(),
+    reload: async (secretaryId?: string) => {
+      h.calls.push({ name: 'reload', args: secretaryId });
+      h.reload?.();
+      h.notify();
+    },
+  });
+  return { focusedSecretaryId: () => undefined, useSecretaryStore };
+});
 
 const { SecretaryWorkbench } = await import('./SecretaryWorkbench');
 const { useSecretaryReturn } = await import('@/stores/secretaryReturn');
@@ -126,6 +159,8 @@ beforeEach(() => {
   h.targets = [];
   h.mutateResult = null;
   h.toasts = [];
+  h.dismiss = null;
+  h.reload = null;
   h.overview = [];
   h.upstreamHealth = [];
   useSecretaryReturn.setState({ back: null });
@@ -136,7 +171,7 @@ beforeEach(() => {
       onListChanged: () => () => {},
       dismissResult: async (conversationId: string) => {
         h.calls.push({ name: 'dismissResult', args: conversationId });
-        return { ok: true };
+        return h.dismiss ? h.dismiss(conversationId) : { ok: true };
       },
       dismissPending: async (pendingId: string) => {
         h.calls.push({ name: 'dismissPending', args: pendingId });
@@ -344,6 +379,68 @@ describe('SecretaryWorkbench 等依赖的派发出问题', () => {
     act(() => (dismissButton() as unknown as HTMLElement).click());
     expect(h.calls).toContainEqual({ name: 'dismissResult', args: 'c1' });
     expect(ignoreButton()).not.toBeNull();
+  });
+});
+
+describe('SecretaryWorkbench「知道了」不等推送', () => {
+  const decisionCard = () =>
+    sessionCard({ state: 'idle', result: 'goal-complete', needsUser: ['合并 #62'] });
+  const cardShown = () => container.querySelector('[data-enso="secretary-card"]') !== null;
+  const clickDismiss = async () => {
+    await act(async () => {
+      (dismissButton() as unknown as HTMLElement).click();
+    });
+  };
+
+  it('点了立即从需要你移走，不等 Main 返回或推送', async () => {
+    let settle: (value: unknown) => void = () => {};
+    h.dismiss = () => new Promise((resolve) => (settle = resolve));
+    h.board = board([decisionCard()]);
+    await render(<SecretaryWorkbench name="小安" />);
+    await clickDismiss();
+    expect(cardShown()).toBe(false);
+    await act(async () => settle({ ok: true }));
+    expect(cardShown()).toBe(false);
+    expect(h.toasts).toEqual([]);
+  });
+
+  it('推送没来：成功后主动重读这个秘书的状态，之后同一会话的新结果照常出现', async () => {
+    h.board = board([decisionCard()]);
+    h.reload = () => {
+      h.board = board([]);
+    };
+    await render(<SecretaryWorkbench name="小安" secretaryId="s1" />);
+    await clickDismiss();
+    expect(h.calls).toContainEqual({ name: 'reload', args: 's1' });
+    expect(cardShown()).toBe(false);
+    h.board = board([decisionCard()]);
+    await act(async () => h.notify());
+    expect(cardShown()).toBe(true);
+  });
+
+  it('Main 拒绝：卡片回来并提示原因', async () => {
+    h.dismiss = async () => ({ ok: false, error: 'not-dismissible' });
+    h.board = board([decisionCard()]);
+    await render(<SecretaryWorkbench name="小安" />);
+    await clickDismiss();
+    expect(cardShown()).toBe(true);
+    expect(h.toasts).toEqual([
+      expect.objectContaining({ type: 'error', description: 'not-dismissible' }),
+    ]);
+    expect(h.calls.some((call) => call.name === 'reload')).toBe(false);
+  });
+
+  it('调用抛错（链路断开等）：卡片回来并提示，不留未捕获异常', async () => {
+    h.dismiss = async () => {
+      throw new Error('remote-invoke-timeout');
+    };
+    h.board = board([decisionCard()]);
+    await render(<SecretaryWorkbench name="小安" />);
+    await clickDismiss();
+    expect(cardShown()).toBe(true);
+    expect(h.toasts).toEqual([
+      expect.objectContaining({ type: 'error', description: 'Error: remote-invoke-timeout' }),
+    ]);
   });
 });
 
