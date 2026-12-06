@@ -3894,6 +3894,7 @@ export class SessionSupervisor {
           gate: childGate,
           planActive: () => false,
           readRoots: () => [cwd, ...(agyChildTemp ? [agyChildTemp] : [])],
+          skills: () => session.resourceLoader.getSkills().skills,
         });
         attachCursorSdkBridgeToSession(session, {
           ensoSessionId: agyChildId,
@@ -3902,6 +3903,7 @@ export class SessionSupervisor {
           sessionDir: this.options.sessionDir,
           agentDataDir: this.restartDataDir(),
           planActive: () => false,
+          skills: () => session.resourceLoader.getSkills().skills,
         });
         if (childIdentity) {
           const childServers = typed
@@ -4397,6 +4399,7 @@ export class SessionSupervisor {
       planActive: () => plan.state().active,
       readRoots: () => [cwd, ...(agyTemp ? [agyTemp] : [])],
       ...(persona ? { persona: () => persona.current } : {}),
+      skills: () => session.resourceLoader.getSkills().skills,
     });
     attachCursorSdkBridgeToSession(session, {
       ensoSessionId: sessionId,
@@ -4404,6 +4407,7 @@ export class SessionSupervisor {
       sessionDir: this.options.sessionDir,
       agentDataDir: this.restartDataDir(),
       planActive: () => plan.state().active,
+      skills: () => session.resourceLoader.getSkills().skills,
     });
     // 关掉 plan 时先退出 plan 模式，再撤掉控制器：工具门不再限制，set-plan-mode 不再生效
     const setPlanEnabled = (enabled: boolean) => {

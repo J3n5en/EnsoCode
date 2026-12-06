@@ -500,6 +500,115 @@ describe('cursorSdk sessionBridge', () => {
     await runUserTurn('Fourth message');
     expect(sentTexts[3]).toBe('Fourth message');
   });
+
+  it('puts the skill list in the system append sent to the SDK', async () => {
+    const dir = makeTempDir();
+    const sent: string[] = [];
+    const fakeModule: CursorSdkModule = {
+      JsonlLocalAgentStore: class {},
+      configureCursorSdk: () => {},
+      Cursor: {
+        me: async () => ({ apiKeyName: 'test' }),
+        models: { list: async () => [] },
+      },
+      Agent: {
+        async create() {
+          return {
+            agentId: 'sdk-skills',
+            close: () => {},
+            summarize: async () => {
+              throw new Error('unused');
+            },
+            async send(message) {
+              sent.push(typeof message === 'string' ? message : message.text);
+              return {
+                id: 'run-skills',
+                agentId: 'sdk-skills',
+                status: 'finished',
+                cancel: async () => {},
+                async *stream() {
+                  yield {
+                    type: 'usage',
+                    usage: {
+                      inputTokens: 1,
+                      outputTokens: 1,
+                      cacheReadTokens: 0,
+                      cacheWriteTokens: 0,
+                      totalTokens: 2,
+                    },
+                  };
+                },
+                wait: async () => ({
+                  id: 'run-skills',
+                  status: 'finished',
+                  result: 'ok',
+                  usage: {
+                    inputTokens: 1,
+                    outputTokens: 1,
+                    cacheReadTokens: 0,
+                    cacheWriteTokens: 0,
+                    totalTokens: 2,
+                  },
+                }),
+              };
+            },
+          };
+        },
+        async resume() {
+          throw new Error('unused');
+        },
+      },
+    };
+
+    const { session, messages } = createFakeSession([]);
+    attachCursorSdkBridgeToSession(session as never, {
+      ensoSessionId: 'enso-skills',
+      cwd: dir,
+      sessionDir: dir,
+      agentDataDir: dir,
+      planActive: () => false,
+      loadSdk: async () => fakeModule,
+      skills: () => [
+        {
+          name: 'zeta',
+          description: 'later playbook',
+          filePath: '/skills/zeta/SKILL.md',
+        },
+        {
+          name: 'hidden-skill',
+          description: 'HIDDEN-SKILL-TOKEN',
+          filePath: '/skills/hidden/SKILL.md',
+          disableModelInvocation: true,
+        },
+        {
+          name: 'alpha',
+          description: 'first playbook',
+          filePath: '/skills/alpha/SKILL.md',
+        },
+      ],
+    });
+
+    messages.push({ role: 'user', content: [{ type: 'text', text: 'hello' }] });
+    const result = await session.agent
+      .streamFunction(
+        {
+          id: 'composer-2.5',
+          name: 'Composer 2.5',
+          provider: 'custom-cursor',
+          api: CURSOR_SDK_API_ID,
+        },
+        { messages: [...messages] },
+        { apiKey: 'grok_test_key', convertToLlm: (value: unknown) => value }
+      )
+      .result();
+    expect(result.stopReason).toBe('stop');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain('- alpha [/skills/alpha/SKILL.md] — first playbook');
+    expect(sent[0]).toContain('- zeta [/skills/zeta/SKILL.md] — later playbook');
+    expect(sent[0]?.indexOf('- alpha ')).toBeLessThan(sent[0]?.indexOf('- zeta ') ?? -1);
+    expect(sent[0]).not.toContain('HIDDEN-SKILL-TOKEN');
+    expect(sent[0]).not.toContain('hidden-skill');
+  });
 });
 
 describe('cursorSdk one-shot completion', () => {

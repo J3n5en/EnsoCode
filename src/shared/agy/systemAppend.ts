@@ -1,16 +1,26 @@
 /**
- * 交给 agy 的 EnsoCode 自有系统提示词段。
+ * 交给 agy 和 Cursor SDK 的 EnsoCode 自有系统提示词段。
  *
- * agy 有自己的系统提示词，pi 的整段系统提示词不发（开头角色段那类客户端身份句会被 Google 以 429 拒掉）。
- * 但 EnsoCode 经 pi 扩展追加的产品说明要让 agy 知道，只取这几段：
+ * 这两个运行时有自己的系统提示词，pi 的整段不发（开头角色段那类客户端身份句会被 Google 以 429 拒掉）。
+ * 但 EnsoCode 经 pi 扩展追加的产品说明要让它们知道，只取这几段：
  * - `addendum`：appendSystemPrompt 汇总（workspace-policy、viz-guidance、subagent-contract、unattended、
  *   pi 的 APPEND_SYSTEM）；
  * - `preset_tail` / `preset_boost`：预设尾段（插件 systemPromptAppend 也合进 preset_tail）。
- * 其余 pi 段（preamble、tools、rules、docs、project_context、skills、cwd）和 Enso 的工具目录类段一律不取。
+ * 其余 pi 段（preamble、tools、rules、docs、project_context、cwd）和 Enso 的工具目录类段一律不取。
+ * pi 渲染出的 `<skills>` 段也不拆：有没有、带不带路径取决于当时的读文件工具。
+ * 技能目录由调用方每轮从 resourceLoader 现取，在这里另渲成 `<skills>`，优先级最低。
  *
  * 秘书 / Bot 的人设由 personaExtension 换进 pi 的开头角色段，那里不带标签，上面的取段认不出来；
  * 它由调用方从人设本身传进来，作为 `<role>` 段放在最前。
  */
+/** 与 pi 的 CatalogSkill 同形。shared 不引用 agent，所以在这里另声明一份。 */
+export interface EnsoAppendSkill {
+  name: string;
+  description: string;
+  filePath: string;
+  disableModelInvocation?: boolean;
+}
+
 const ADDENDUM = 'addendum';
 const TAIL_SECTIONS = ['preset_tail', 'preset_boost'] as const;
 /**
@@ -20,9 +30,17 @@ const TAIL_SECTIONS = ['preset_tail', 'preset_boost'] as const;
 export const AGY_SYSTEM_APPEND_MAX_BYTES = 40 * 1024;
 /** role 以外的 Enso 段（addendum、预设尾段）最多这么多；没有 role 的会话就是原来的 16 KiB 上限 */
 export const AGY_ENSO_SECTIONS_MAX_BYTES = 16 * 1024;
+/** 技能目录自己的上限，并且只能用 role 与其它 Enso 段用剩的总预算 */
+export const AGY_SKILLS_MAX_BYTES = 8 * 1024;
+const SKILL_DESCRIPTION_MAX = 160;
 const TRUNCATED = '[EnsoCode instructions truncated]';
 /** 客户端身份句：不论出现在哪段，整行剥掉 */
 const PI_IDENTITY = /running inside pi/i;
+const SKILLS_INTRO = [
+  'Skills are tested playbooks kept as SKILL.md files.',
+  'When a request falls under a skill, read its SKILL.md with your file-read tool before starting the work.',
+  'Relative paths inside a skill resolve against the directory that contains its SKILL.md.',
+].join('\n');
 
 /** pi 按 `<name>\n…\n</name>` 渲染具名段，标签各占一行 */
 function sectionBody(prompt: string, name: string): string | undefined {
@@ -58,10 +76,15 @@ function capped(text: string, limit: number): string {
 }
 
 /**
- * 从 pi 渲染出的当前系统提示词里取 EnsoCode 自有段；没有就返回空串。
+ * 从 pi 渲染出的当前系统提示词里取 EnsoCode 自有段，再附上调用方给的技能目录。没有就返回空串。
  * role 是会话的人设（秘书规则等），优先级最高：整段保留，从不截断，其余段在剩下的预算里按顺序让位。
+ * 技能排在最后，只拿总预算里 role 和其它段用剩的部分，并且不超过 AGY_SKILLS_MAX_BYTES。
  */
-export function ensoSystemAppend(systemPrompt: string, role = ''): string {
+export function ensoSystemAppend(
+  systemPrompt: string,
+  role = '',
+  skills: readonly EnsoAppendSkill[] = []
+): string {
   const prompt = systemPrompt.replace(/\r\n/g, '\n');
   const parts: string[] = [];
   const addendum = withoutIdentity(sectionBody(prompt, ADDENDUM) ?? '');
@@ -72,12 +95,65 @@ export function ensoSystemAppend(systemPrompt: string, role = ''): string {
   }
   const rest = parts.join('\n\n');
   const lead = withoutIdentity(role.replace(/\r\n/g, '\n'));
-  if (!lead) return capped(rest, AGY_ENSO_SECTIONS_MAX_BYTES);
-  const pinned = `<role>\n${lead}\n</role>`;
-  if (!rest) return pinned;
-  const room = Math.min(
-    AGY_ENSO_SECTIONS_MAX_BYTES,
-    AGY_SYSTEM_APPEND_MAX_BYTES - bytes(pinned) - 2
+  let base: string;
+  if (!lead) {
+    base = capped(rest, AGY_ENSO_SECTIONS_MAX_BYTES);
+  } else if (!rest) {
+    base = `<role>\n${lead}\n</role>`;
+  } else {
+    const pinned = `<role>\n${lead}\n</role>`;
+    const room = Math.min(
+      AGY_ENSO_SECTIONS_MAX_BYTES,
+      AGY_SYSTEM_APPEND_MAX_BYTES - bytes(pinned) - 2
+    );
+    base = `${pinned}\n\n${capped(rest, room)}`;
+  }
+  const skillsRoom = Math.min(
+    AGY_SKILLS_MAX_BYTES,
+    AGY_SYSTEM_APPEND_MAX_BYTES - bytes(base) - (base ? 2 : 0)
   );
-  return `${pinned}\n\n${capped(rest, room)}`;
+  const block = renderSkillsBlock(skills, skillsRoom);
+  if (!block) return base;
+  return base ? `${base}\n\n${block}` : block;
+}
+
+function oneLine(text: string, max: number): string {
+  const line = text.replace(/\s+/g, ' ').trim();
+  return line.length <= max ? line : `${line.slice(0, Math.max(0, max - 1))}…`;
+}
+
+function skillLine(skill: EnsoAppendSkill): string {
+  const name = oneLine(skill.name, 10_000);
+  const filePath = oneLine(skill.filePath, 10_000);
+  const description = oneLine(skill.description, SKILL_DESCRIPTION_MAX);
+  return description ? `- ${name} [${filePath}] — ${description}` : `- ${name} [${filePath}]`;
+}
+
+function wrapSkills(body: string): string {
+  return `<skills>\n${body}\n</skills>`;
+}
+
+/** 按名字排序后整行截断。放不下一整行，或没有任何可见技能时，不输出空标签。 */
+function renderSkillsBlock(skills: readonly EnsoAppendSkill[], limit: number): string {
+  if (limit <= 0) return '';
+  const visible = skills
+    .filter((item) => !item.disableModelInvocation)
+    .slice()
+    .sort((a, b) => a.name.localeCompare(b.name, 'en'));
+  if (visible.length === 0) return '';
+  const rows = visible.map(skillLine);
+  const kept: string[] = [];
+  for (const row of rows) {
+    if (bytes(wrapSkills([SKILLS_INTRO, ...kept, row].join('\n'))) > limit) break;
+    kept.push(row);
+  }
+  if (kept.length === 0) return '';
+  if (kept.length === rows.length) return wrapSkills([SKILLS_INTRO, ...kept].join('\n'));
+  while (kept.length > 0) {
+    const note = `[${rows.length - kept.length} more skills omitted]`;
+    const block = wrapSkills([SKILLS_INTRO, ...kept, note].join('\n'));
+    if (bytes(block) <= limit) return block;
+    kept.pop();
+  }
+  return '';
 }

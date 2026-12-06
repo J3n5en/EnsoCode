@@ -9,7 +9,7 @@ import {
   type ToolCall,
 } from '@earendil-works/pi-ai';
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
-import { ensoSystemAppend } from '@shared/agy/systemAppend';
+import { type EnsoAppendSkill, ensoSystemAppend } from '@shared/agy/systemAppend';
 import { CURSOR_SDK_API_ID } from '@shared/cursorSdk/constants';
 import {
   buildCursorSdkPrompt,
@@ -109,6 +109,8 @@ export function attachCursorSdkBridgeToSession(
     planActive: () => boolean;
     resumable?: boolean;
     loadSdk?: () => Promise<CursorSdkModule>;
+    /** 当轮技能。不从 pi 的 skills 段拆，每轮现取，重载后下一轮跟上 */
+    skills?: () => readonly EnsoAppendSkill[];
   }
 ): CursorSdkSessionBridge {
   const tools = new Map<string, ToolCard>();
@@ -215,7 +217,11 @@ export function attachCursorSdkBridgeToSession(
       const store = openSessionStore(sdk, options.agentDataDir, options.ensoSessionId);
       const planMode = options.planActive();
       const mode: 'agent' | 'plan' = planMode ? 'plan' : 'agent';
-      const systemAppend = ensoSystemAppend(getCurrentSystemPrompt(input.messages as never));
+      const systemAppend = ensoSystemAppend(
+        getCurrentSystemPrompt(input.messages as never),
+        '',
+        options.skills?.()
+      );
       const keyFingerprint = fingerprintCursorApiKey(input.apiKey);
       const priorTurns = countPriorAssistantTurns(input.messages);
       const saved = resumable ? readCursorSdkSession(storeFile, options.ensoSessionId) : undefined;

@@ -18,7 +18,7 @@ import {
   mcpContent,
   searchLazyTools,
 } from '@shared/agy/hostTools';
-import { ensoSystemAppend } from '@shared/agy/systemAppend';
+import { type EnsoAppendSkill, ensoSystemAppend } from '@shared/agy/systemAppend';
 import type { AgyToolCard, PromptMessage, TranslatorEffect } from '@shared/agy/types';
 import { emptyUsage } from '@shared/providers/piProviderTypes';
 import type { ApprovalMode } from '@shared/types/agentConstants';
@@ -71,6 +71,8 @@ export function attachAgyBridgeToSession(
     resumable?: boolean;
     /** 当轮人设（秘书规则、Bot 人设）；它换的是 pi 不带标签的开头角色段，ensoSystemAppend 取不到，从这里给 */
     persona?: () => string;
+    /** 当轮技能。不从 pi 的 skills 段拆，每轮现取，重载后下一轮跟上 */
+    skills?: () => readonly EnsoAppendSkill[];
   }
 ): AgySessionBridge {
   const tools = new Map<string, Card>();
@@ -196,10 +198,11 @@ export function attachAgyBridgeToSession(
 
   const bridge: AgySessionBridge = {
     async runTurn(input) {
-      // pi 这一轮的系统提示词（含 Enso 扩展追加的段）在上下文的 system 消息里；只取 Enso 自有段
+      // pi 这一轮的系统提示词在上下文的 system 消息里；只取 Enso 自有段。技能每轮从调用方现取
       const systemAppend = ensoSystemAppend(
         getCurrentSystemPrompt(input.messages),
-        options.persona?.()
+        options.persona?.(),
+        options.skills?.()
       );
       const runtime = await openBoundAgySession({
         ensoSessionId: options.ensoSessionId,

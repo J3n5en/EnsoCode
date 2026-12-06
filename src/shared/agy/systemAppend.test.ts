@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   AGY_ENSO_SECTIONS_MAX_BYTES,
+  AGY_SKILLS_MAX_BYTES,
   AGY_SYSTEM_APPEND_MAX_BYTES,
+  type EnsoAppendSkill,
   ensoSystemAppend,
 } from './systemAppend';
 
@@ -167,5 +169,105 @@ describe('ensoSystemAppend', () => {
         .slice(0, -1)
         .every((row) => row === line)
     ).toBe(true);
+  });
+
+  it('lists each visible skill by name, path and one-line description', () => {
+    const text = ensoSystemAppend('', '', [
+      {
+        name: 'zeta',
+        description: 'later\nplaybook',
+        filePath: '/skills/zeta/SKILL.md',
+      },
+      {
+        name: 'secret',
+        description: 'do not list',
+        filePath: '/skills/secret/SKILL.md',
+        disableModelInvocation: true,
+      },
+      {
+        name: 'alpha',
+        description: `first ${'x'.repeat(300)}`,
+        filePath: '/skills/alpha/SKILL.md',
+      },
+    ]);
+    const description = text
+      .split('\n')
+      .find((row) => row.startsWith('- alpha '))
+      ?.split(' — ')[1];
+    expect(text).toBe(`<skills>
+Skills are tested playbooks kept as SKILL.md files.
+When a request falls under a skill, read its SKILL.md with your file-read tool before starting the work.
+Relative paths inside a skill resolve against the directory that contains its SKILL.md.
+- alpha [/skills/alpha/SKILL.md] — ${description}
+- zeta [/skills/zeta/SKILL.md] — later playbook
+</skills>`);
+    expect(description?.length).toBeLessThanOrEqual(160);
+    expect(description?.startsWith('first xxx')).toBe(true);
+    expect(description).not.toContain('\n');
+    expect(text).not.toContain('secret');
+    expect(text).not.toContain('<role>');
+    expect(text.indexOf('- alpha ')).toBeLessThan(text.indexOf('- zeta '));
+  });
+
+  it('omits the skills block when the list is empty or every skill is hidden', () => {
+    const hidden = [
+      {
+        name: 'secret',
+        description: 'do not list',
+        filePath: '/skills/secret/SKILL.md',
+        disableModelInvocation: true,
+      },
+    ];
+    expect(ensoSystemAppend(FULL, 'Ada', [])).toBe(ensoSystemAppend(FULL, 'Ada'));
+    expect(ensoSystemAppend(FULL, 'Ada', hidden)).toBe(ensoSystemAppend(FULL, 'Ada'));
+    expect(ensoSystemAppend(FULL, 'Ada', hidden)).not.toContain('<skills>');
+    expect(ensoSystemAppend('', '', [])).toBe('');
+  });
+
+  it('truncates the skill list by whole lines and stays inside both byte caps', () => {
+    const encoder = new TextEncoder();
+    const size = (text: string) => encoder.encode(text).length;
+    const skills: EnsoAppendSkill[] = Array.from({ length: 80 }, (_, index) => ({
+      name: `skill-${String(index).padStart(3, '0')}`,
+      description: '雨'.repeat(80),
+      filePath: `/tmp/skill-${index}/SKILL.md`,
+    }));
+    skills.push({
+      name: 'skill-hidden',
+      description: '雨'.repeat(80),
+      filePath: '/tmp/hidden/SKILL.md',
+      disableModelInvocation: true,
+    });
+    const text = ensoSystemAppend(piPrompt({ addendum: 'keep-addendum' }), '', skills);
+    const block = text.slice(text.indexOf('<skills>'));
+    const shown = text.match(/^- skill-\d+ /gm)?.length ?? 0;
+    const omitted = Number(text.match(/\[(\d+) more skills omitted\]/)?.[1]);
+    expect(text.startsWith('keep-addendum\n\n<skills>\n')).toBe(true);
+    expect(size(block)).toBeLessThanOrEqual(AGY_SKILLS_MAX_BYTES);
+    expect(size(text)).toBeLessThanOrEqual(AGY_SYSTEM_APPEND_MAX_BYTES);
+    expect(shown).toBeGreaterThan(0);
+    expect(shown + omitted).toBe(80);
+    expect(text).toContain('- skill-000 ');
+    expect(text).not.toContain('skill-hidden');
+    expect(text).not.toContain(`[${omitted + 1} more skills omitted]`);
+  });
+
+  it('keeps a large role whole and drops skills that would pass the append cap', () => {
+    const encoder = new TextEncoder();
+    const role = 'R'.repeat(AGY_SYSTEM_APPEND_MAX_BYTES - 80);
+    const skills = [
+      {
+        name: 'poteto',
+        description: 'concise verified work',
+        filePath: '/skills/poteto/SKILL.md',
+      },
+    ];
+    const prompt = piPrompt({ addendum: `${'A'.repeat(99)}\n`.repeat(40), preset_tail: 'TAIL' });
+    const text = ensoSystemAppend(prompt, role, skills);
+    expect(encoder.encode(text).length).toBeLessThanOrEqual(AGY_SYSTEM_APPEND_MAX_BYTES);
+    expect(text.startsWith(`<role>\n${role}\n</role>`)).toBe(true);
+    expect(text).not.toContain('<skills>');
+    expect(text).not.toContain('poteto');
+    expect(text).toBe(ensoSystemAppend(prompt, role));
   });
 });

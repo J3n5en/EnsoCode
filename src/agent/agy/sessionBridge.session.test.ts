@@ -16,7 +16,7 @@ import {
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { AGY_PROVIDER_ID } from '@shared/agy/constants';
-import { AGY_SYSTEM_APPEND_MAX_BYTES } from '@shared/agy/systemAppend';
+import { AGY_SYSTEM_APPEND_MAX_BYTES, type EnsoAppendSkill } from '@shared/agy/systemAppend';
 import type { SecretaryProfile } from '@shared/types/secretary';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildSecretarySystemPrompt } from '../../main/services/secretary/prompt';
@@ -90,6 +90,8 @@ interface SetupOptions {
   piPrompt?: { agentsMd: string };
   /** 秘书 / Bot 的人设，照 supervisor 那样同时交给 personaExtension 和桥 */
   persona?: PersonaHolder;
+  /** 当轮技能，照 supervisor 那样从资源加载器现取 */
+  skills?: () => readonly EnsoAppendSkill[];
 }
 
 const other = getModel('openai', 'gpt-4o-mini');
@@ -194,6 +196,7 @@ async function setup(ensoSessionId = 'enso-1', options: SetupOptions = {}) {
     planActive: () => false,
     readRoots: () => [cwd],
     ...(options.persona ? { persona: () => options.persona!.current } : {}),
+    ...(options.skills ? { skills: options.skills } : {}),
   });
   let disposed = false;
   const dispose = () => {
@@ -925,6 +928,49 @@ describe('Enso system append handed to agy', () => {
     expect(text).toContain('session_create and todo_item_dispatch run right away');
     expect(text).toContain('How the user wants you to behave:\nCall me J.');
     expect(new TextEncoder().encode(text).length).toBeLessThanOrEqual(AGY_SYSTEM_APPEND_MAX_BYTES);
+  });
+
+  it('lists the skills the getter returns on each turn', async () => {
+    const listed: EnsoAppendSkill[] = [
+      {
+        name: 'alpha',
+        description: 'first playbook',
+        filePath: '/skills/alpha/SKILL.md',
+      },
+      {
+        name: 'hidden-skill',
+        description: 'HIDDEN-SKILL-TOKEN',
+        filePath: '/skills/secret/SKILL.md',
+        disableModelInvocation: true,
+      },
+    ];
+    const atTurn: Array<string | undefined> = [];
+    setAgySessionOpener(async () =>
+      fakeAgy(async (input) => {
+        atTurn.push(input.systemAppend);
+        return result('ok');
+      })
+    );
+    const { session } = await setup('enso-skills', {
+      extensions: ensoExtensions(false),
+      skills: () => listed,
+    });
+    await session.prompt('one');
+    await session.waitForIdle();
+    listed.splice(0, listed.length, {
+      name: 'beta',
+      description: 'second playbook',
+      filePath: '/skills/beta/SKILL.md',
+    });
+    await session.prompt('two');
+    await session.waitForIdle();
+    expect(atTurn).toHaveLength(2);
+    expect(atTurn[0]).toContain('- alpha [/skills/alpha/SKILL.md] — first playbook');
+    expect(atTurn[0]).not.toContain('HIDDEN-SKILL-TOKEN');
+    expect(atTurn[0]).not.toContain('hidden-skill');
+    expect(atTurn[1]).toContain('- beta [/skills/beta/SKILL.md] — second playbook');
+    expect(atTurn[1]).not.toContain('/skills/alpha/SKILL.md');
+    expect(atTurn[1]).toContain('<preset_tail>\nPRESET-TAIL-MARKER\n</preset_tail>');
   });
 });
 

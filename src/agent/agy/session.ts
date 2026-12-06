@@ -60,7 +60,7 @@ export interface AgyTurnInput {
   modelId: string;
   thinkingLevel: string;
   modelLabel: string;
-  /** 本轮 pi 系统提示词里的 EnsoCode 自有段（见 ensoSystemAppend）；和 agy 已有的不同时随指令重发 */
+  /** 本轮交给 agy 的 Enso 段（自有说明、人设、技能目录）；和已发给 agy 的不同时随指令重发 */
   systemAppend?: string;
   signal?: AbortSignal;
   ask: (request: AgyPermissionRequest, signal: AbortSignal) => Promise<UserPermissionDecision>;
