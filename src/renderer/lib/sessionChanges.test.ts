@@ -255,6 +255,24 @@ describe('aggregateSessionChanges', () => {
     expect(result.createdPaths).toEqual(['empty-added.ts']);
   });
 
+  it('引号写法与真实写法折成同一行，快照 key 一起归一化', () => {
+    const result = aggregateSessionChanges({
+      tools: [
+        {
+          path: '"PHP-\\351\\253\\230.md"',
+          edits: [{ oldText: 'a', newText: 'b' }],
+          writeContent: null,
+        },
+        { path: 'PHP-高.md', edits: [{ oldText: 'b', newText: 'c' }], writeContent: null },
+      ],
+      snapshots: {},
+      currentByPath: { '"PHP-\\351\\253\\230.md"': 'c', 'PHP-高.md': 'c' },
+    });
+    // 显示、打开、还原共用这条 path：解不开就永远定位不到文件
+    expect(result.files).toEqual([{ path: 'PHP-高.md', oldText: 'a', newText: 'c' }]);
+    expect(result.snapshots).toEqual({ 'PHP-高.md': 'a' });
+  });
+
   it('truncated 预览不作为完整 snapshot 聚合，也不污染持久快照', () => {
     const result = aggregateSessionChanges({
       tools: [
@@ -738,6 +756,12 @@ describe('normalizeChangePath', () => {
     expect(normalizeChangePath('a/b/中文.md')).toBe('a/b/中文.md');
   });
 
+  it('记录里的 git 引号形态先解成真实文件名，再折成 key', () => {
+    expect(normalizeChangePath('"PHP-\\351\\253\\230.md"', '/ws')).toBe('PHP-高.md');
+    // 工作区内的绝对路径被引号整串包住时也要先解，否则根前缀对不上、折不出相对路径
+    expect(normalizeChangePath('"/ws/PHP-\\351\\253\\230.md"', '/ws')).toBe('PHP-高.md');
+  });
+
   it('文件名里的字面反斜杠不改写（POSIX 允许文件名含 ``）', () => {
     const literal = 'dir/file\\ with\\ backslash.txt';
     expect(normalizeChangePath(literal, '/ws')).toBe(literal);
@@ -849,6 +873,12 @@ describe('toChangeRelativePath', () => {
     expect(toChangeRelativePath(literal, '/ws')).toBe(literal);
     expect(toChangeRelativePath(`/ws/${literal}`, '/ws')).toBe(literal);
     expect(toChangeRelativePath('PHP-\\351\\253\\230', '/ws')).toBe('PHP-\\351\\253\\230');
+  });
+
+  // 读盘也走这里：引号形态不解开，读 current 全文就永远拿不到内容
+  it('git 引号形态在读盘路径上也解成真实名字', () => {
+    expect(toChangeRelativePath('"PHP-\\351\\253\\230.md"', '/ws')).toBe('PHP-高.md');
+    expect(toChangeRelativePath('"/ws/dir/\\346\\265\\213.md"', '/ws')).toBe('dir/测.md');
   });
 
   it('Windows 根下反斜杠仍折成 `/` 以便命中同一行', () => {
