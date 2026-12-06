@@ -9,6 +9,8 @@ describe('isRemoteChannelAllowed', () => {
       IPC_CHANNELS.SETTINGS_READ,
       IPC_CHANNELS.SETTINGS_WRITE_KEY,
       IPC_CHANNELS.FILES_READ,
+      // 预览 SKILL.md 只回正文，远端与本机一样可用
+      IPC_CHANNELS.ASSETS_SKILL_READ,
       IPC_CHANNELS.TERMINAL_CREATE,
       // 秘书：远端（PWA）与桌面共用同一套状态推送与提案确认
       IPC_CHANNELS.SECRETARY_GET_STATE,
@@ -32,6 +34,8 @@ describe('isRemoteChannelAllowed', () => {
       IPC_CHANNELS.FILES_REVEAL,
       IPC_CHANNELS.FILES_REVEAL_EXTERNAL,
       IPC_CHANNELS.FILES_COPY_PATH,
+      // 设置 → Skills 右键「在文件管理器中显示」：同样是在宿主桌面弹 Finder / 资源管理器
+      IPC_CHANNELS.ASSETS_SKILL_REVEAL,
       IPC_CHANNELS.PAIR_REVOKE,
       IPC_CHANNELS.PAIR_START,
       IPC_CHANNELS.NOTIFICATION_ACTIVE_SESSION,
