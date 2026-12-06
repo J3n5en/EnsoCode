@@ -285,10 +285,17 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
           description:
             res.removedLinks > 0 ? '所有修改均已记录到下方演化时间轴，可随时一键撤回。' : undefined,
         });
-        await loadStudioData();
       } else {
-        addToast({ type: 'error', title: '清理失效断链失败', description: res.error });
+        addToast({
+          type: 'error',
+          title:
+            res.repairedDocs > 0
+              ? `清理失效断链中途失败（已改 ${res.repairedDocs} 篇，可在演化时间轴撤回）`
+              : '清理失效断链失败',
+          description: res.error,
+        });
       }
+      await loadStudioData();
     } finally {
       setCleaningBrokenLinks(false);
     }

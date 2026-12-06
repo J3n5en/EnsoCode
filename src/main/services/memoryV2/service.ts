@@ -987,50 +987,56 @@ export class MemoryV2Service {
 
     let repairedDocs = 0;
     let removedLinks = 0;
+    let error: string | undefined;
     const opsBySpace = new Map<string, MemoryV2DiffOp[]>();
 
-    for (const entry of targetsByDoc.values()) {
-      const doc = store.readDoc(entry.spaceId, entry.relPath);
-      if (!doc) continue;
-      const stripped = stripBrokenMemoryLinks(doc.body, entry.missingWiki);
-      const removedHere = stripped.removedCount + (entry.clearSupersededBy ? 1 : 0);
-      if (removedHere === 0) continue;
+    try {
+      for (const entry of targetsByDoc.values()) {
+        const doc = store.readDoc(entry.spaceId, entry.relPath);
+        if (!doc) continue;
+        const stripped = stripBrokenMemoryLinks(doc.body, entry.missingWiki);
+        const removedHere = stripped.removedCount + (entry.clearSupersededBy ? 1 : 0);
+        if (removedHere === 0) continue;
 
-      const keepFresh = isMemoryVerificationFresh(doc);
-      const writeRes = store.writeDoc({
-        spaceId: doc.spaceId,
-        relPath: doc.relPath,
-        title: doc.title,
-        abstract: doc.abstract,
-        keywords: doc.keywords,
-        aliases: doc.aliases,
-        body: stripped.body,
-        source: doc.source,
-        ...(doc.status ? { status: doc.status } : {}),
-        ...(entry.clearSupersededBy
-          ? { supersededBy: null }
-          : doc.supersededBy
-            ? { supersededBy: doc.supersededBy }
-            : {}),
-        ...(keepFresh ? { verify: true } : {}),
-        derivedFrom: doc.derivedFrom,
-        allowResurrect: true,
-      });
-      if (writeRes.status !== 'written') continue;
+        const keepFresh = isMemoryVerificationFresh(doc);
+        // 后台式清理，不是用户显式重写：不得复活或清除用户删除留下的墓碑
+        const writeRes = store.writeDoc({
+          spaceId: doc.spaceId,
+          relPath: doc.relPath,
+          title: doc.title,
+          abstract: doc.abstract,
+          keywords: doc.keywords,
+          aliases: doc.aliases,
+          body: stripped.body,
+          source: doc.source,
+          ...(doc.status ? { status: doc.status } : {}),
+          ...(entry.clearSupersededBy
+            ? { supersededBy: null }
+            : doc.supersededBy
+              ? { supersededBy: doc.supersededBy }
+              : {}),
+          ...(keepFresh ? { verify: true } : {}),
+          derivedFrom: doc.derivedFrom,
+        });
+        if (writeRes.status !== 'written') continue;
 
-      repairedDocs += 1;
-      removedLinks += removedHere;
-      const list = opsBySpace.get(doc.spaceId) ?? [];
-      list.push({
-        op: 'update',
-        spaceId: doc.spaceId,
-        relPath: doc.relPath,
-        title: writeRes.doc.title,
-        beforeMarkdown: writeRes.beforeMarkdown,
-        afterMarkdown: writeRes.afterMarkdown,
-        reason: `auto-clean ${removedHere} broken link(s)`,
-      });
-      opsBySpace.set(doc.spaceId, list);
+        repairedDocs += 1;
+        removedLinks += removedHere;
+        const list = opsBySpace.get(doc.spaceId) ?? [];
+        list.push({
+          op: 'update',
+          spaceId: doc.spaceId,
+          relPath: doc.relPath,
+          title: writeRes.doc.title,
+          beforeMarkdown: writeRes.beforeMarkdown,
+          afterMarkdown: writeRes.afterMarkdown,
+          reason: `auto-clean ${removedHere} broken link(s)`,
+        });
+        opsBySpace.set(doc.spaceId, list);
+      }
+    } catch (err) {
+      // 已写入的文档仍要落 Diff，保证中途失败后也能一键撤回
+      error = err instanceof Error ? err.message : String(err);
     }
 
     const diffIds: string[] = [];
@@ -1045,7 +1051,9 @@ export class MemoryV2Service {
     }
 
     if (repairedDocs > 0) this.notify();
-    return { ok: true, repairedDocs, removedLinks, diffIds };
+    return error
+      ? { ok: false, error, repairedDocs, removedLinks, diffIds }
+      : { ok: true, repairedDocs, removedLinks, diffIds };
   }
 
   getMigrationStatus(): MemoryV2MigrationStatus {

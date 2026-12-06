@@ -3221,16 +3221,22 @@ export class MemoryV2Store {
       } else {
         // 恢复修改前/删除前的完整 Markdown
         const parsed = parseMemoryMarkdown(op.beforeMarkdown, op.relPath);
+        const fm = parsed.frontmatter;
         const res = this.writeDoc({
           spaceId: op.spaceId,
           relPath: op.relPath,
-          title: parsed.frontmatter.title,
-          abstract: parsed.frontmatter.abstract,
-          keywords: parsed.frontmatter.keywords,
-          aliases: parsed.frontmatter.aliases,
+          title: fm.title,
+          abstract: fm.abstract,
+          keywords: fm.keywords,
+          aliases: fm.aliases,
           body: parsed.body,
-          source: parsed.frontmatter.source,
-          derivedFrom: parsed.frontmatter.derivedFrom,
+          source: fm.source,
+          status: fm.status ?? 'active',
+          supersededBy: fm.supersededBy ?? null,
+          ...(isMemoryVerificationFresh(fm)
+            ? { verify: true }
+            : { verifiedAt: fm.verifiedAt ?? null }),
+          derivedFrom: fm.derivedFrom,
           allowResurrect: true,
         });
         if (res.status === 'written') restored += 1;
