@@ -16,6 +16,7 @@ import { captureConsole, runPluginHost } from '../../../pluginHost/host';
 import { runSharedPluginHost } from '../../../pluginHost/shared';
 import { setNativeAgentTypeSource, withPluginAgentTypes } from '../pluginRuntime';
 import { readRegistry } from './registry';
+import { ScheduleRunStore } from './scheduleRuns';
 import {
   ExtensionPluginService,
   type ExtensionPluginServiceOptions,
@@ -3151,7 +3152,7 @@ describe('非驻留进程空闲退出与文本缓存边界', () => {
     vi.useFakeTimers({
       toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
     });
-    const { svc, exits } = createWithFork({ idleMs: 1000, backgroundIdleMs: 200 });
+    const { svc, svcRoot, exits } = createWithFork({ idleMs: 1000, backgroundIdleMs: 200 });
     await installTo(svc, {
       'enso-plugin.json': manifest({
         permissions: ['agent.tool', 'process.background', 'session.open'],
@@ -3168,6 +3169,8 @@ describe('非驻留进程空闲退出与文本缓存边界', () => {
       }`,
     });
     await svc.setEnabled('example.demo', true);
+    // 刚跑过：第一次触发排在 60 秒后，不在启动时立刻补跑
+    new ScheduleRunStore(svcRoot).markStarted('example.demo', 'poll', Date.now());
     svc.startBackground();
     const exitsAfterInstall = exits.length;
 
