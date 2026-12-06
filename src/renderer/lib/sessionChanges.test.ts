@@ -2,7 +2,6 @@ import { PROJECTED_FILE_TEXT_LIMIT } from '@shared/types/fileChanges';
 import { describe, expect, it } from 'vitest';
 import {
   aggregateSessionChanges,
-  decodeGitQuotedPath,
   normalizeChangePath,
   reconstructOld,
   sameRecord,
@@ -276,24 +275,6 @@ describe('aggregateSessionChanges', () => {
     });
     expect(result.files.map((file) => file.path)).toEqual([quoted]);
     expect(result.createdPaths).toEqual([quoted]);
-  });
-
-  it('引号写法与真实写法折成同一行，快照 key 一起归一化', () => {
-    const result = aggregateSessionChanges({
-      tools: [
-        {
-          path: '"PHP-\\351\\253\\230.md"',
-          edits: [{ oldText: 'a', newText: 'b' }],
-          writeContent: null,
-        },
-        { path: 'PHP-高.md', edits: [{ oldText: 'b', newText: 'c' }], writeContent: null },
-      ],
-      snapshots: {},
-      currentByPath: { '"PHP-\\351\\253\\230.md"': 'c', 'PHP-高.md': 'c' },
-    });
-    // 显示、打开、还原共用这条 path：解不开就永远定位不到文件
-    expect(result.files).toEqual([{ path: 'PHP-高.md', oldText: 'a', newText: 'c' }]);
-    expect(result.snapshots).toEqual({ 'PHP-高.md': 'a' });
   });
 
   // 缺陷现场：write('') 让 old/new 都是 ''，用「内容相等」推断「没变化」就把整条吞掉，
@@ -814,70 +795,10 @@ describe('aggregateSessionChanges', () => {
   });
 });
 
-describe('decodeGitQuotedPath', () => {
-  // 旧记录里 git 会给非 ASCII 文件名套引号并写八进制：不解码就显示转义、点开/还原都定位不到
-  it('整串带引号且转义合法时解成真实文件名', () => {
-    expect(decodeGitQuotedPath('"PHP-\\351\\253\\230.md"')).toBe('PHP-高.md');
-    expect(decodeGitQuotedPath('"a\\351\\253\\230"')).toBe('a高');
-    expect(decodeGitQuotedPath('"\\346\\265\\213.md"')).toBe('测.md');
-    expect(decodeGitQuotedPath('"/ws/dir/\\360\\237\\232\\200.md"')).toBe('/ws/dir/🚀.md');
-  });
-
-  // 这是 #862 锁定的场景：裸形态是合法的 POSIX 文件名，解码等于把用户文件改名
-  it('裸形态不改写', () => {
-    expect(decodeGitQuotedPath('PHP-\\351\\253\\230')).toBe('PHP-\\351\\253\\230');
-    expect(decodeGitQuotedPath('PHP-\\351\\253\\230.md')).toBe('PHP-\\351\\253\\230.md');
-  });
-
-  it('不是整串带引号就不动，文件名中间的引号属于名字本身', () => {
-    expect(decodeGitQuotedPath('dir/a "b" c.md')).toBe('dir/a "b" c.md');
-    expect(decodeGitQuotedPath('"a"b"')).toBe('"a"b"');
-    expect(decodeGitQuotedPath('"a')).toBe('"a');
-    expect(decodeGitQuotedPath('"')).toBe('"');
-    expect(decodeGitQuotedPath('')).toBe('');
-  });
-
-  it('单字符转义按 C 风格还原', () => {
-    expect(decodeGitQuotedPath('"a\\\\b.txt"')).toBe('a\\b.txt');
-    expect(decodeGitQuotedPath('"\\\\"')).toBe('\\');
-    expect(decodeGitQuotedPath('"a\\"b"')).toBe('a"b');
-    expect(decodeGitQuotedPath('"\\a\\b\\f\\n\\r\\t\\v"')).toBe('\x07\b\f\n\r\t\v');
-    expect(decodeGitQuotedPath('""')).toBe('');
-  });
-
-  it('空格与中文混排的整串照常解码', () => {
-    expect(decodeGitQuotedPath('"dir/a \\"b\\" \\346\\265\\213.md"')).toBe('dir/a "b" 测.md');
-  });
-
-  it('超长路径照样只受同样判定约束', () => {
-    const quoted = `"dir/${'\\346\\265\\213'.repeat(50)}.md"`;
-    expect(decodeGitQuotedPath(quoted)).toBe(`dir/${'测'.repeat(50)}.md`);
-    const bare = `dir/${'\\346\\265\\213'.repeat(50)}.md`;
-    expect(decodeGitQuotedPath(bare)).toBe(bare);
-  });
-
-  it.each([
-    ['非法转义', '"a\\9zz"'],
-    ['不足三位的八进制', '"a\\35"'],
-    ['结尾孤立的反斜杠', '"a\\"'],
-    ['八进制超出单字节', '"\\777"'],
-    ['非法 UTF-8 字节', '"\\351"'],
-    ['一半合法一半非法的 UTF-8', '"\\346\\265x"'],
-  ])('%s 时整串原样不动', (_label, raw) => {
-    expect(decodeGitQuotedPath(raw)).toBe(raw);
-  });
-});
-
 describe('normalizeChangePath', () => {
   it('已经是 `/` 分隔的仓库相对路径原样返回', () => {
     expect(normalizeChangePath('a/b/中文.md', '/ws')).toBe('a/b/中文.md');
     expect(normalizeChangePath('a/b/中文.md')).toBe('a/b/中文.md');
-  });
-
-  it('记录里的 git 引号形态先解成真实文件名，再折成 key', () => {
-    expect(normalizeChangePath('"PHP-\\351\\253\\230.md"', '/ws')).toBe('PHP-高.md');
-    // 工作区内的绝对路径被引号整串包住时也要先解，否则根前缀对不上、折不出相对路径
-    expect(normalizeChangePath('"/ws/PHP-\\351\\253\\230.md"', '/ws')).toBe('PHP-高.md');
   });
 
   it('文件名里的字面反斜杠不改写（POSIX 允许文件名含 ``）', () => {
@@ -1000,12 +921,6 @@ describe('toChangeRelativePath', () => {
       '"PHP-\\351\\253\\230.md"'
     );
     expect(toChangeRelativePath('"notes.md"', '/ws')).toBe('"notes.md"');
-  });
-
-  // 读盘也走这里：引号形态不解开，读 current 全文就永远拿不到内容
-  it('git 引号形态在读盘路径上也解成真实名字', () => {
-    expect(toChangeRelativePath('"PHP-\\351\\253\\230.md"', '/ws')).toBe('PHP-高.md');
-    expect(toChangeRelativePath('"/ws/dir/\\346\\265\\213.md"', '/ws')).toBe('dir/测.md');
   });
 
   it('Windows 根下反斜杠仍折成 `/` 以便命中同一行', () => {

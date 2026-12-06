@@ -76,101 +76,15 @@ function blockTruncated(block: EditBlock): boolean {
   );
 }
 
-/** git 只对控制字符用单字符转义，其余非 ASCII 字节一律写成 `\ooo` */
-const C_ESCAPE_CHARS: Record<string, string> = {
-  a: '\x07',
-  b: '\b',
-  f: '\f',
-  n: '\n',
-  r: '\r',
-  t: '\t',
-  v: '\v',
-  '\\': '\\',
-  '"': '"',
-};
-
-/** 八进制字节按 UTF-8 还原；解不出合法 UTF-8（截断的多字节序列、非法首字节）返回 null */
-function decodeUtf8Bytes(bytes: number[]): string | null {
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(bytes));
-  } catch {
-    return null;
-  }
-}
-
-/** 已经确认整串首尾带引号后，按 C 转义还原引号内的内容；任一处不合法返回 null */
-function unquoteGitPathBody(body: string): string | null {
-  let text = '';
-  // 连续的 `\ooo` 是一个 UTF-8 序列，攒够一段再整体解码
-  let octets: number[] = [];
-  const flushOctets = (): boolean => {
-    if (octets.length === 0) return true;
-    const decoded = decodeUtf8Bytes(octets);
-    octets = [];
-    if (decoded == null) return false;
-    text += decoded;
-    return true;
-  };
-  for (let i = 0; i < body.length; i += 1) {
-    const char = body[i];
-    // 裸引号不在转义里：git 会把名字里的 `"` 写成 `\"`，出现裸引号说明整串不是 git 写出来的
-    if (char === '"') return null;
-    if (char !== '\\') {
-      if (!flushOctets()) return null;
-      text += char;
-      continue;
-    }
-    const octal = body.slice(i + 1, i + 4);
-    if (/^[0-7]{3}$/.test(octal)) {
-      const byte = Number.parseInt(octal, 8);
-      if (byte > 0xff) return null;
-      octets.push(byte);
-      i += 3;
-      continue;
-    }
-    const escaped = C_ESCAPE_CHARS[body[i + 1] ?? ''];
-    // `\9zz`、`\35` 这种不足三位的八进制、结尾孤零零的反斜杠：都不是 git 会写出来的转义
-    if (escaped == null) return null;
-    if (!flushOctets()) return null;
-    text += escaped;
-    i += 1;
-  }
-  return flushOctets() ? text : null;
-}
-
 /**
- * 旧记录里可能留着 git 的 C 风格引号写法：`git status` / `git diff` 的默认输出会给含非 ASCII
- * 字节、`"`、`\` 或控制字符的路径套一层引号并把字节写成八进制，如 `"PHP-\351\253\230.md"`。
- * 这种串直接当文件名用，面板显示的是转义，打开和还原都定位不到。
- *
- * 判定从严，任一处不合法就整串原样返回：
- * - 整串首尾必须都是 `"`。裸形态 `PHP-\351\253\230` 是合法的 POSIX 文件名，绝不解码（#862）；
- * - 串内每个 `\` 都必须开始一个合法 C 转义（`\ooo` 三位八进制、`\\`、`\"`、`\a\b\f\n\r\t\v`）；
- * - 八进制字节能拼出合法 UTF-8。
- * 误解码会把打开/还原指到另一个文件上，代价远大于多显示一串转义，所以宁可不解码。
- */
-export function decodeGitQuotedPath(raw: string): string {
-  if (raw.length < 2 || !raw.startsWith('"') || !raw.endsWith('"')) return raw;
-  return unquoteGitPathBody(raw.slice(1, -1)) ?? raw;
-}
-
-/**
- * 已归一化路径折成工作区相对路径。**不再解码**：files / patchFiles 的 path 都是
- * normalizeChangePath 的输出，再解一次会把真实文件名里的引号形状改写掉。
- */
-export function normalizedRelativePath(path: string, workspaceRoot?: string): string | null {
-  return toWorkspaceRelativePath(path, workspaceRoot, {
-    backslashSeparator: usesBackslashSeparator(path, workspaceRoot),
-  });
-}
-
-/**
- * 改动路径折成工作区相对路径，供打开、还原、读盘共用。记录里的原始写法先解一次 git 引号形态。
+ * 改动路径折成工作区相对路径，供打开、还原、读盘共用。
  * 分隔符判定只在这里做一次（见 usesBackslashSeparator）：POSIX 文件名允许 `\`，
  * 无条件替换会把 `dir/file\ x.txt` 改写成 `dir/file/ x.txt` 这种不存在的路径。
  */
 export function toChangeRelativePath(raw: string, workspaceRoot?: string): string | null {
-  return normalizedRelativePath(decodeGitQuotedPath(raw), workspaceRoot);
+  return toWorkspaceRelativePath(raw, workspaceRoot, {
+    backslashSeparator: usesBackslashSeparator(raw, workspaceRoot),
+  });
 }
 
 /**
@@ -182,11 +96,10 @@ export function toChangeRelativePath(raw: string, workspaceRoot?: string): strin
  * 之后按它打开/还原都定位失败。
  */
 export function normalizeChangePath(raw: string, workspaceRoot?: string): string {
-  const decoded = decodeGitQuotedPath(raw);
-  const relative = normalizedRelativePath(decoded, workspaceRoot);
+  const relative = toChangeRelativePath(raw, workspaceRoot);
   if (relative) return relative;
-  const backslashSeparator = usesBackslashSeparator(decoded, workspaceRoot);
-  const absolute = backslashSeparator ? decoded.replace(/\\/g, '/') : decoded;
+  const backslashSeparator = usesBackslashSeparator(raw, workspaceRoot);
+  const absolute = backslashSeparator ? raw.replace(/\\/g, '/') : raw;
   return /^[a-z]:\//i.test(absolute) ? absolute[0].toLowerCase() + absolute.slice(1) : absolute;
 }
 
@@ -311,8 +224,8 @@ export function aggregateSessionChanges(input: {
       // 空文件写入：write('') 的基线是假定的 ''，于是 old/new 都是 ''，「新旧相等」只说明这次写进去
       // 的字节是空的，不说明文件没变 —— 会话新建的空文件会在这条判断下从列表里彻底消失，与文件名
       // 语言无关。判定回到记录本身：会话写过这个文件就别吞。反过来也不能把所有空内容都当成变化，
-      // 所以只有这条 write 记录存在时才列；基线出自记录（快照字符串、apply_patch 的 oldText）时，
-      // 新旧相等仍按没变化处理。
+      // 所以只有这条 write('') 记录存在时才列（第一次聚合会把 '' 落成快照，快照字符串也挡不住它）；
+      // 没有这条记录时，新旧相等仍按没变化处理。
       if (oldText === newText && changes.length === 0 && !wroteEmptyContent(tools)) continue;
       snapshots[path] = oldText;
       if (firstChangeIndex === 0 && changes[0].type === 'add' && oldText === '') {
