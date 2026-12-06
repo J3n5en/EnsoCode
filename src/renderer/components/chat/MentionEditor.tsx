@@ -50,6 +50,8 @@ export interface MentionEditorState {
 
 export interface MentionEditorHandle {
   focus(): void;
+  /** 聚焦并把光标放到正文末尾（预填开场白后接着写） */
+  focusAtEnd(): void;
   isEmpty(): boolean;
   getSegments(): MentionSegment[];
   setSegments(segments: readonly MentionSegment[]): void;
@@ -424,6 +426,24 @@ function placeCaretAtContentStart(root: HTMLElement): void {
   const range = document.createRange();
   if (first?.nodeType === Node.TEXT_NODE) {
     range.setStart(first, 0);
+  } else {
+    range.setStart(root, prefixChildCount(root));
+  }
+  range.collapse(true);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+function placeCaretAtContentEnd(root: HTMLElement): void {
+  const selection = window.getSelection();
+  if (!selection) return;
+  let last: ChildNode | null = null;
+  for (let node = firstContentChild(root); node; node = node.nextSibling) last = node;
+  const range = document.createRange();
+  if (last?.nodeType === Node.TEXT_NODE) {
+    range.setStart(last, last.textContent?.length ?? 0);
+  } else if (last) {
+    range.setStartAfter(last);
   } else {
     range.setStart(root, prefixChildCount(root));
   }
@@ -879,6 +899,12 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
           } else if (selection.anchorNode === root && selection.anchorOffset < prefixCount) {
             placeCaretAtContentStart(root);
           }
+        },
+        focusAtEnd: () => {
+          const root = rootRef.current;
+          if (!root) return;
+          root.focus();
+          placeCaretAtContentEnd(root);
         },
         isEmpty: () => {
           const root = rootRef.current;

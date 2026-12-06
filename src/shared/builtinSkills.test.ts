@@ -3,6 +3,7 @@ import {
   activeBuiltinSkills,
   BUILTIN_SKILLS,
   ENSO_CONFIG_SKILL_ID,
+  ENSO_PLUGIN_SKILL_ID,
   findBuiltinSkill,
   isBuiltinSkillId,
   visibleBuiltinSkills,
@@ -28,7 +29,15 @@ describe('builtinSkills', () => {
 
   it('filters out disabled or overridden built-in skills when computing active list', () => {
     expect(activeBuiltinSkills([], []).map((skill) => skill.id)).toContain(ENSO_CONFIG_SKILL_ID);
-    expect(activeBuiltinSkills([ENSO_CONFIG_SKILL_ID], [])).toEqual([]);
-    expect(activeBuiltinSkills([], ['enso-config'])).toEqual([]);
+    expect(activeBuiltinSkills([ENSO_CONFIG_SKILL_ID], []).map((skill) => skill.id)).toEqual([
+      ENSO_PLUGIN_SKILL_ID,
+    ]);
+    expect(activeBuiltinSkills([ENSO_CONFIG_SKILL_ID, ENSO_PLUGIN_SKILL_ID], [])).toEqual([]);
+    expect(activeBuiltinSkills([], ['enso-config']).map((skill) => skill.id)).toEqual([
+      ENSO_PLUGIN_SKILL_ID,
+    ]);
+    expect(activeBuiltinSkills([], ['enso-plugin']).map((skill) => skill.id)).toEqual([
+      ENSO_CONFIG_SKILL_ID,
+    ]);
   });
 });

@@ -5,6 +5,7 @@ import {
   activeBuiltinSkills,
   type BuiltinSkillDefinition,
   ENSO_CONFIG_SKILL_ID,
+  ENSO_PLUGIN_SKILL_ID,
   findBuiltinSkill,
   isBuiltinSkillId,
   visibleBuiltinSkills,
@@ -13,10 +14,15 @@ import { ENSO_COMMAND_TARGET } from '@shared/shellIntegration';
 import type { SkillEntry } from '@shared/types';
 import ensoCliSource from '../../../scripts/enso-cli.mjs?raw';
 import { writeAtomic } from './bots/files';
+import ensoPluginSkillTemplate from './enso-plugin.skill.md?raw';
 
 const BUILTIN_SKILLS_DIR = 'builtin-skills';
 const SKILL_FILE = 'SKILL.md';
 const CLI_RELATIVE_PATH = path.join('scripts', 'enso-cli.mjs');
+const PLUGIN_AUTHOR_REL = 'plugin-author.mjs';
+const PLUGIN_AUTHOR_BUNDLE = path.join('out', 'plugin-author', 'plugin-author.mjs');
+const PLUGIN_TYPES_REL = path.join('types', 'enso-plugin.d.ts');
+const PLUGIN_TYPES_BUNDLE = path.join('out', 'plugin-author', 'types', 'enso-plugin.d.ts');
 
 function defaultUserDataDir(): string {
   return app.getPath('userData');
@@ -127,6 +133,55 @@ ${cli} trigger test <triggerId> [--secretary <id|name>] [--text "ping"]
 `;
 }
 
+interface BuiltinSkillFile {
+  relPath: string;
+  content: string;
+  executable?: boolean;
+}
+
+function readBundled(relPath: string): string {
+  return readFileSync(path.join(app.getAppPath(), relPath), 'utf8');
+}
+
+function pluginAuthorCommand(scriptPath: string): string {
+  return `ELECTRON_RUN_AS_NODE=1 ${JSON.stringify(process.execPath)} ${JSON.stringify(scriptPath)}`;
+}
+
+function renderEnsoPluginSkill(skill: BuiltinSkillDefinition, cli: string): string {
+  return ensoPluginSkillTemplate
+    .replaceAll('{{NAME}}', skill.name)
+    .replaceAll('{{DESCRIPTION}}', skill.description)
+    .replaceAll('{{CLI}}', cli);
+}
+
+const BUILTIN_SKILL_FILES: Record<
+  string,
+  (skill: BuiltinSkillDefinition, skillDir: string) => BuiltinSkillFile[]
+> = {
+  [ENSO_CONFIG_SKILL_ID](skill, skillDir) {
+    const scriptPath = path.join(skillDir, CLI_RELATIVE_PATH);
+    return [
+      { relPath: CLI_RELATIVE_PATH, content: ensoCliSource, executable: true },
+      { relPath: SKILL_FILE, content: renderEnsoConfigSkill(skill, ensoCliCommand(scriptPath)) },
+    ];
+  },
+  [ENSO_PLUGIN_SKILL_ID](skill, skillDir) {
+    const scriptPath = path.join(skillDir, PLUGIN_AUTHOR_REL);
+    return [
+      {
+        relPath: PLUGIN_AUTHOR_REL,
+        content: readBundled(PLUGIN_AUTHOR_BUNDLE),
+        executable: true,
+      },
+      { relPath: PLUGIN_TYPES_REL, content: readBundled(PLUGIN_TYPES_BUNDLE) },
+      {
+        relPath: SKILL_FILE,
+        content: renderEnsoPluginSkill(skill, pluginAuthorCommand(scriptPath)),
+      },
+    ];
+  },
+};
+
 /**
  * 将指定内置 skill 惰性物化到 `<userData>/builtin-skills/<name>/`，返回目录路径。
  */
@@ -138,16 +193,12 @@ export function materializeBuiltinSkill(
   if (!skill) return null;
   const skillDir = skillRootDir(userDataDir, skill.name);
   try {
-    if (skill.id === ENSO_CONFIG_SKILL_ID) {
-      const scriptPath = path.join(skillDir, CLI_RELATIVE_PATH);
-      writeIfChanged(scriptPath, ensoCliSource, true);
-      writeIfChanged(
-        path.join(skillDir, SKILL_FILE),
-        renderEnsoConfigSkill(skill, ensoCliCommand(scriptPath))
-      );
-      return skillDir;
+    const filesFor = BUILTIN_SKILL_FILES[skill.id];
+    if (!filesFor) return null;
+    for (const file of filesFor(skill, skillDir)) {
+      writeIfChanged(path.join(skillDir, file.relPath), file.content, file.executable === true);
     }
-    return null;
+    return skillDir;
   } catch (error) {
     console.warn(`[builtin-skills] failed to materialize ${skill.id}:`, error);
     return null;

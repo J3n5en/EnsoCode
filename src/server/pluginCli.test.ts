@@ -490,6 +490,27 @@ describe('enso-server plugin validate / init', () => {
     expect(readdirSync(outside)).toEqual([]);
     expect(existsSync(join(dangling, 'enso-plugin.json'))).toBe(false);
     expect(existsSync(join(linkedTest, 'enso-plugin.json'))).toBe(false);
+
+    const linkedSkills = join(root, 'linked-skills');
+    mkdirSync(linkedSkills);
+    symlinkSync(outside, join(linkedSkills, 'skills'));
+    await expect(runPluginCommand(['init', linkedSkills], d)).rejects.toThrow('skills');
+    expect(readdirSync(outside)).toEqual([]);
+    expect(existsSync(join(linkedSkills, 'enso-plugin.json'))).toBe(false);
+  });
+
+  it('init：示例 skill 的 frontmatter 名等于目录名，且 validate 通过', async () => {
+    const root = tempDir();
+    const { out, deps: d } = deps();
+    await runPluginCommand(['init', 'hello', '--id', 'enso.example.notes'], { ...d, cwd: root });
+    const skillFile = join(root, 'hello', 'skills', 'notes', 'SKILL.md');
+    expect(readFileSync(skillFile, 'utf8').startsWith('---\nname: notes\n')).toBe(true);
+    const manifest = JSON.parse(readFileSync(join(root, 'hello', 'enso-plugin.json'), 'utf8')) as {
+      contributes: { skills: string[] };
+    };
+    expect(manifest.contributes.skills).toEqual(['skills/notes']);
+    await runPluginCommand(['validate', join(root, 'hello')], d);
+    expect(out.join('\n')).toContain('通过');
   });
 });
 

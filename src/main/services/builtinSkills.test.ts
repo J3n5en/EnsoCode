@@ -1,6 +1,7 @@
 import { execFile, spawnSync } from 'node:child_process';
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -12,8 +13,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { ENSO_CONFIG_SKILL_ID } from '@shared/builtinSkills';
+import { app } from '@platform';
+import { ENSO_CONFIG_SKILL_ID, ENSO_PLUGIN_SKILL_ID } from '@shared/builtinSkills';
 import { afterEach, describe, expect, it } from 'vitest';
+import { PLUGIN_USAGE } from '../../server/pluginCli';
 import {
   enabledBuiltinSkillPaths,
   ensoCliCommand,
@@ -63,6 +66,68 @@ describe('builtinSkills service', () => {
     const secondDir = materializeBuiltinSkill(ENSO_CONFIG_SKILL_ID, userData);
     expect(secondDir).toBe(skillDir);
     expect(statSync(skillFile).mtimeMs).toBe(firstMtime);
+  });
+
+  it('loads enso-plugin beside enso-config, and drops it when disabled or overridden', () => {
+    const userData = makeTempUserData();
+    const appRoot = makeTempUserData();
+    const bundle = path.join(appRoot, 'out', 'plugin-author', 'plugin-author.mjs');
+    const types = path.join(appRoot, 'out', 'plugin-author', 'types', 'enso-plugin.d.ts');
+    mkdirSync(path.dirname(types), { recursive: true });
+    const scriptBody = 'export {}\n';
+    const typesBody = 'export {}\n';
+    writeFileSync(bundle, scriptBody);
+    writeFileSync(types, typesBody);
+
+    const mutableApp = app as { getAppPath: () => string };
+    const previous = mutableApp.getAppPath;
+    mutableApp.getAppPath = () => appRoot;
+    try {
+      const configDir = path.join(userData, 'builtin-skills', 'enso-config');
+      const pluginDir = path.join(userData, 'builtin-skills', 'enso-plugin');
+      expect(enabledBuiltinSkillPaths({}, undefined, userData)).toEqual([configDir, pluginDir]);
+
+      const content = readFileSync(path.join(pluginDir, 'SKILL.md'), 'utf8');
+      expect(content.startsWith('---\nname: enso-plugin\n')).toBe(true);
+      const scriptFile = path.join(pluginDir, 'plugin-author.mjs');
+      expect(content).toContain(
+        `ELECTRON_RUN_AS_NODE=1 ${JSON.stringify(process.execPath)} ${JSON.stringify(scriptFile)}`
+      );
+      expect(content).not.toContain('{{CLI}}');
+      expect(readFileSync(scriptFile, 'utf8')).toBe(scriptBody);
+      expect(readFileSync(path.join(pluginDir, 'types', 'enso-plugin.d.ts'), 'utf8')).toBe(
+        typesBody
+      );
+
+      const actions = new Set(
+        PLUGIN_USAGE.split('\n').flatMap((line) =>
+          /^ {2}\S/.test(line) ? line.split(' / ').map((part) => part.trim().split(' ')[0]) : []
+        )
+      );
+      const mentions = [...content.matchAll(/plugin-author\.mjs" plugin ([a-z-]+)([^\n`]*)/g)];
+      expect(mentions.length).toBeGreaterThan(3);
+      for (const [, action, rest] of mentions) {
+        expect(actions, action).toContain(action);
+        for (const flag of rest?.match(/--[a-z-]+/g) ?? []) expect(PLUGIN_USAGE).toContain(flag);
+      }
+
+      expect(
+        enabledBuiltinSkillPaths(
+          { disabledBuiltinSkills: [ENSO_PLUGIN_SKILL_ID] },
+          undefined,
+          userData
+        )
+      ).toEqual([configDir]);
+      expect(
+        enabledBuiltinSkillPaths(
+          { skills: [{ id: 'u1', name: 'Enso-Plugin', path: '/tmp/custom' }] },
+          undefined,
+          userData
+        )
+      ).toEqual([configDir]);
+    } finally {
+      mutableApp.getAppPath = previous;
+    }
   });
 
   it('respects disabledBuiltinSkills, user overrides, and picked ids', () => {

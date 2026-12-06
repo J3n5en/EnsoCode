@@ -8,6 +8,7 @@ export interface BuiltinSkillDefinition {
 }
 
 export const ENSO_CONFIG_SKILL_ID = 'builtin:enso-config';
+export const ENSO_PLUGIN_SKILL_ID = 'builtin:enso-plugin';
 
 /**
  * 通用内置 skill 清单：
@@ -20,6 +21,12 @@ export const BUILTIN_SKILLS: readonly BuiltinSkillDefinition[] = [
     name: 'enso-config',
     description:
       'Programmatically inspect and update live EnsoCode settings and local secretary triggers via the bundled enso CLI.',
+  },
+  {
+    id: ENSO_PLUGIN_SKILL_ID,
+    name: 'enso-plugin',
+    description:
+      'Write and validate an EnsoCode plugin with the bundled author CLI, then load the plugin in the installed app.',
   },
 ];
 

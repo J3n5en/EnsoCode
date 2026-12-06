@@ -17,6 +17,7 @@ import {
   FolderOpen,
   Link2,
   Package,
+  PackagePlus,
   Puzzle,
   RefreshCw,
   RotateCw,
@@ -57,6 +58,7 @@ import { PluginIcon } from '@/plugins/PluginIcon';
 import { pluginPermissionLabel } from '@/plugins/pluginMeta';
 import { openSettings } from '@/stores/appView';
 import { usePluginThemesStore } from '@/stores/pluginThemes';
+import { useSessionsStore } from '@/stores/sessions';
 import { useSettingsStore } from '@/stores/settings';
 import {
   SettingsButton,
@@ -73,6 +75,11 @@ import { NewSessionBadge } from './NewSessionBadge';
 import { PluginMarket } from './PluginMarket';
 import { PluginModelConfigField } from './PluginModelConfigField';
 import { PluginReadmeDialog } from './PluginReadmeDialog';
+import {
+  openNewPluginConversation,
+  PLUGIN_CREATE_PROMPT_KEY,
+  pluginCreateProjectId,
+} from './pluginCreate';
 import {
   type PluginSortChoice,
   readPluginSortChoice,
@@ -1019,6 +1026,11 @@ export function EnsoPluginsSettings({
   const { t } = useI18n();
   const pluginAutoUpdate = useSettingsStore((state) => state.pluginAutoUpdate !== false);
   const setPluginAutoUpdate = useSettingsStore((state) => state.setPluginAutoUpdate);
+  const activeProjectId = useSessionsStore((state) =>
+    state.activeId ? state.conversations[state.activeId]?.projectId : undefined
+  );
+  const fallbackProjectId = useSettingsStore((state) => state.projects[0]?.id);
+  const canCreatePlugin = pluginCreateProjectId(activeProjectId, fallbackProjectId) !== undefined;
   const [plugins, setPlugins] = React.useState<ExtensionPluginSummary[]>([]);
   const [sortChoice, setSortChoice] = React.useState<PluginSortChoice>(readPluginSortChoice);
   const changeSort = (next: PluginSortChoice) => {
@@ -1226,6 +1238,13 @@ export function EnsoPluginsSettings({
       )}
       actions={
         <>
+          <SettingsButton
+            disabled={!canCreatePlugin}
+            onClick={() => void openNewPluginConversation(t(PLUGIN_CREATE_PROMPT_KEY))}
+          >
+            <PackagePlus className="size-4" />
+            {t('New plugin')}
+          </SettingsButton>
           {plugins.length > 0 && (
             <SettingsButton disabled={checking} onClick={() => void checkUpdates()}>
               {checking ? <Spinner /> : <RefreshCw className="size-4" />}

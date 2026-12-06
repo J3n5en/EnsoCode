@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MentionSegment } from '@/components/chat/mentionComposer';
 import {
   draftRev,
@@ -10,8 +10,10 @@ import {
 
 function fakeTarget(key: string, initial: MentionSegment[]) {
   const state = { segments: initial, busy: false };
+  const focusAtEnd = vi.fn();
   return {
     state,
+    focusAtEnd,
     target: {
       key,
       segments: () => state.segments,
@@ -21,6 +23,7 @@ function fakeTarget(key: string, initial: MentionSegment[]) {
       setText: (text: string) => {
         state.segments = text ? [{ type: 'text', text }] : [];
       },
+      focusAtEnd,
       busy: () => state.busy,
     },
   };
@@ -34,14 +37,16 @@ afterEach(() => {
 
 describe('草稿桥', () => {
   it('预填：输入框已切到该会话时直接写入，否则留到切过去时取走一次', () => {
-    const { state, target } = fakeTarget('s1', []);
+    const { state, target, focusAtEnd } = fakeTarget('s1', []);
     dispose = registerDraftTarget(target);
     prefillDraft('s1', '已在前台');
     expect(state.segments).toEqual([{ type: 'text', text: '已在前台' }]);
+    expect(focusAtEnd).toHaveBeenCalledTimes(1);
     expect(takePendingDraft('s1')).toBeUndefined();
 
     prefillDraft('s2', '稍后');
     expect(state.segments).toEqual([{ type: 'text', text: '已在前台' }]);
+    expect(focusAtEnd).toHaveBeenCalledTimes(1);
     expect(takePendingDraft('s2')).toBe('稍后');
     expect(takePendingDraft('s2')).toBeUndefined();
   });
