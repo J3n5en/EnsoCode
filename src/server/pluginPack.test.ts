@@ -96,7 +96,7 @@ function readZip(buf: Buffer): ZipEntry[] {
 }
 
 describe('packPlugin', () => {
-  it('打包清单校验通过的目录，排除隐藏项、node_modules、zip、test 目录、测试桩和 jsconfig', () => {
+  it('打包清单校验通过的目录，排除隐藏项、node_modules、zip、test 目录、测试桩、类型声明和 jsconfig', () => {
     const root = tempRoot();
     const dir = join(root, 'plugin');
     writeTree(dir, {
@@ -118,6 +118,7 @@ describe('packPlugin', () => {
       'test/skip.js': 'no\n',
       'src/test/nope.js': 'no\n',
       'enso-testing.mjs': 'no\n',
+      'enso-testing.d.mts': 'no\n',
       'jsconfig.json': '{}\n',
     });
 

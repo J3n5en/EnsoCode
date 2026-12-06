@@ -24,8 +24,47 @@
 ### 开发工具
 
 - 开发模式：从目录安装的插件，在设置页插件详情里打开「开发模式」，或 `enso-server plugin dev <id>`（`dev-off` 关闭）。目录里的文件改动停下约 400ms 后自动从来源重装；隐藏文件、`node_modules` 和 zip 的改动不算。授权没变大时直接替换，变大时停下并在插件行显示错误，需要「从来源重新安装」走确认。开关只在内存里，重启后关闭。
-- 打包：`enso-server plugin pack <目录> [--out <zip>]` 先按安装时的规则校验清单，再把目录打成 zip，排除隐藏文件、`node_modules`、`test/`、zip、`enso-testing.mjs` 和 `jsconfig.json`。条目按路径排序、时间戳固定，同样的内容得到同样的 sha256，输出里给出大小和哈希。
-- 测试：`init` 生成的插件已经带好 `enso-testing.mjs` 和调用 `hello` 工具的 `test/main.test.mjs`；已有插件用 `enso-server plugin testing <目录>` 写入零依赖的 `enso-testing.mjs` 和示例 `test/main.test.mjs`。`mountMain(activate, { config?, host? })` 用一个假的 `enso` 调起 `activate`，返回 `tool(name, args, ctx?)`、`command(id, ctx?)`、`fire(event, data, ctx?)`、`schedule(id)`、`method(name, args, ctx?)`、`turnEnd(sessionId)` 去调注册的处理函数；宿主调用记在 `calls` 里（如 `{ api: 'ui.status.update', args }`），返回值由 `host['ui.status.update']` 这样的函数提供。在插件目录运行 `node --test`。
+- 打包：`enso-server plugin pack <目录> [--out <zip>]` 先按安装时的规则校验清单，再把目录打成 zip，排除隐藏文件、`node_modules`、`test/`、zip、`enso-testing.mjs`、`enso-testing.d.mts` 和 `jsconfig.json`。条目按路径排序、时间戳固定，同样的内容得到同样的 sha256，输出里给出大小和哈希。
+- 测试：见下文「测试插件」。`init` 和 `plugin testing` 都会写入测试桩。
+
+### 测试插件
+
+`init` 生成 `enso-testing.mjs`、`enso-testing.d.mts` 和 `test/main.test.mjs`。已有插件用 `enso-server plugin testing <目录>` 写入前两个文件。示例测试只在还没有 `test/main.test.mjs` 时写入。在插件目录运行 `node --test`。
+
+`mountMain(activate, options?)` 读清单，用假的 `enso` 调用 `activate`，再把已经注册的处理函数交还给测试。`options` 可以带 `manifest`、`dir`、`config`、`host`、`pluginId`、`dataDir`。
+
+清单按这个顺序找。`options.manifest` 是对象时直接用它，不读磁盘。否则读 `options.dir`（目录路径或 `file:` URL）下的 `enso-plugin.json`。两个都没给，就读 `enso-testing.mjs` 所在目录。找不到或解析不了会抛错，错误里有路径，也有 `options.manifest` 和 `options.dir` 这两个名字。读法与插件进程一样宽松，不跑 `plugin validate`。`permissions` 只保留字符串项。`pluginId` 缺省用清单里的 `id`。
+
+没声明的权限让对应调用返回一个被拒绝的 Promise。`code` 是 `PERMISSION_DENIED`，文案是 `插件未获授权：<权限>`，和真宿主相同。满足列出的任意一项即通过。`session.readAll` 涵盖需要 `session.read` 的读取。`session.list({ scope: 'all' })` 只认 `session.readAll`。被拒绝的调用不进 `calls`。
+
+通过的调用记成 `{ api, args }`。`api` 是公开名字，例如 `ui.status.update`，`args` 是插件传入的参数。返回值先看 `host` 里的同名函数，没有就用缺省值。`config.get()` 返回 `options.config`（缺省 `{}`）。`session.list()` 返回 `{ current: 'test-session', sessions: [] }`。`claims.list`、`threads.list`、`mcp.tools` 返回 `[]`。`ui.notify` 返回 `{ status: 'sent' }`。其余缺省是 `undefined`。
+
+`events.on`、`schedules.register`、`exports.handle` 只接受清单里声明过的名字，否则同步抛 `TypeError`，文案以 `清单未声明` 开头。`contributes.sessionOpen` 等于声明了 `session_open`。清单里的工具和命令直接注册。清单外的要带 `meta`，并且 `contributes.dynamic.tools` 或 `commands` 要有配额。没有配额时同步抛 `TypeError`。超过配额时注册返回的 Promise 以 `code: 'QUOTA'` 拒绝，文案是 `动态工具已达上限` 或 `动态命令已达上限`。
+
+单个插件的 `mounted.fire(event, data, ctx?, opts?)` 对拦截订阅走下面的合并链。其他事件调用那个处理函数并返回原值。没注册则抛 `未注册`。
+
+多个插件用导出的 `fire(mounts, event, data, ctx?, opts?)`。它只合并 `tool_call`、`tool_result`、`input`、`before_agent_start`。插件按 id 排序。后一个看到前一个改写后的数据。`block: true` 或 `input` 的 `handled` 之后不再询问。`before_agent_start` 的 `append` 按 id 用空行拼起来，合计不超过 16KB。工具订阅上的 `tools` 按最初的 payload 过滤。
+
+每个插件的等待时间是 `opts.timeoutMs`（缺省 5 秒）和剩余总时间里较短的那个。总时间是 `opts.totalTimeoutMs`（缺省 25 秒）。处理函数抛错或超时，声明了 `failClosed: true` 的插件立刻返回拒绝结果，文案与真宿主的 `failClosedResult` 相同。没声明的跳过，保留前面的改写。没人改结果时，`input` 是 `{ action: 'continue' }`，其他事件是 `{}`。
+
+`mounted.exported(name, args, ctx?)` 调用 `exports.handle` 注册的函数。`turnEnd(sessionId)` 调用 `session.onTurnEnd` 的监听。有 `session.read` 或 `session.readAll` 时 `onTurnEnd` 同步返回取消函数，监听本身不进 `calls`。
+
+`enso-testing.d.mts` 把 `enso` 标成 `EnsoMain`，并补上 `session.focusSubagent` 和 `session.openChildRun`。`jsconfig.json` 的 `paths` 指向 `enso-plugin` 时，把测试文件放进 `include`，`tsc -p jsconfig.json` 就能检查这些调用。
+
+### 仿真边界
+
+夹具不模拟这些真宿主行为。
+
+- 熔断。同一事件连续失败不会在 30 秒内跳过该插件。
+- 子会话单独的拦截预算，以及子会话只拦 `tool_call`。
+- 文件路径是否在 `fs.read` / `fs.write` 范围内，网络域名，MCP 工具是否在清单里，`interop.call` 是否允许调用那个插件。
+- 清单 schema。用 `enso-server plugin validate`。
+- `ui.notify` 的 `open.viewId` 还要有 `ui.view`，以及通知节流和会话静音。
+- 用户手势、必须处于某次宿主调用、会话是否存在、跨会话注入。
+- 参数校验，例如 `session.list` 的 `scope` 只能是 `project` 或 `all`。缺权限仍会拒绝。
+- 真实的 5 秒和 25 秒只是缺省值。测试传入更小的 `timeoutMs` 和 `totalTimeoutMs`。计时用真实时钟。
+- `session.onTurnEnd` 没权限时，真宿主仍返回取消函数，并把拒绝写进插件日志。夹具让返回的 Promise 拒绝，测试才能断言 `PERMISSION_DENIED`。
+- 动态注册不会把 `contrib.register` 记进 `calls`。配额、名字和 `meta` 检查仍在。
 
 ## 清单 `enso-plugin.json`
 
@@ -224,7 +263,7 @@ const enso = /** @type {any} */ (window).enso;
 
 清单用 `import('enso-plugin').EnsoPluginManifest`（作者写的 JSON，版本约束是 `engines.enso`）。解析之后的形状是 `ExtensionPluginManifest`（`ensoRange`）。
 
-`enso-server plugin init <目录> [--id <id>] [--ui] [--view]` 生成带上述引用的最小插件：清单、带 `hello` 工具的 `main.mjs`、`jsconfig.json`，以及能直接 `node --test` 的 `enso-testing.mjs` 和 `test/main.test.mjs`。`--ui` 加渲染模块 `ui.js`，`--view` 加侧栏页面（`view.html` 引用 `view.js`）和它调用的 `renderer.handle` 方法。不覆盖已有文件；找不到 `types/enso-plugin.d.ts`（不在 EnsoCode 仓库里）时提示手改 `jsconfig.json` 的 `paths`。写插件的流程和常见坑见仓库里的 [`enso-plugin` skill](../.agents/skills/enso-plugin/SKILL.md)。`enso-server plugin validate <目录>` 用同一套清单校验检查 `enso-plugin.json`，并确认 `main` / `renderer` 指向的文件存在；失败时错误打到 stderr，退出码为 1。
+`enso-server plugin init <目录> [--id <id>] [--ui] [--view]` 生成带上述引用的最小插件：清单、带 `hello` 工具的 `main.mjs`、`jsconfig.json`，以及能直接 `node --test` 的 `enso-testing.mjs`、`enso-testing.d.mts` 和 `test/main.test.mjs`。`--ui` 加渲染模块 `ui.js`，`--view` 加侧栏页面（`view.html` 引用 `view.js`）和它调用的 `renderer.handle` 方法。不覆盖已有文件；找不到 `types/enso-plugin.d.ts`（不在 EnsoCode 仓库里）时提示手改 `jsconfig.json` 的 `paths`。写插件的流程和常见坑见仓库里的 [`enso-plugin` skill](../.agents/skills/enso-plugin/SKILL.md)。`enso-server plugin validate <目录>` 用同一套清单校验检查 `enso-plugin.json`，并确认 `main` / `renderer` 指向的文件存在；失败时错误打到 stderr，退出码为 1。
 
 ## `main.mjs`
 
