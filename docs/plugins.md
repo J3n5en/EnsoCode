@@ -7,6 +7,7 @@
 ## 安装与管理
 
 - 桌面：设置 → 插件 → Enso plugins → 安装目录。
+- 已安装的桌面应用带有内置 skill `enso-plugin`。Agent 用其中的作者命令生成插件并校验清单，再从设置里的「从文件夹安装」加载。
 - 桌面也可以粘贴链接安装：http(s) 的 zip，或 GitHub 仓库（`https://github.com/owner/repo`；仓库里的子目录用 `.../tree/分支/子目录`）。本机下载 zip 后复制进数据目录。私有仓库不支持。
 - 服务端：`enso-server plugin install <目录、zip 或 http(s) 链接>`，确认后 `enso-server plugin enable <id>`。
 - 新装的插件默认停用，需要手动启用。
