@@ -166,4 +166,86 @@ describe('createSessionCommandTool', () => {
       vi.unstubAllEnvs();
     }
   });
+
+  describe('Windows 本地 bash 的 shellPath 与 WSL 告警', () => {
+    const wsl = { wsl: true, source: 'path' as const };
+    const run = async (tool: ReturnType<typeof createSessionCommandTool>, command: string) => {
+      const result = await tool.execute(
+        't1',
+        { command },
+        undefined,
+        undefined,
+        undefined as never
+      );
+      return result.content.map((part) => (part.type === 'text' ? part.text : '')).join('');
+    };
+
+    it('探测到的绝对路径作为 shellPath 交给 pi', async () => {
+      const tool = createSessionCommandTool({
+        cwd: '/tmp',
+        platform: 'win32',
+        preference: 'bash',
+        // 不存在的路径：pi 会拒绝，以此证明 shellPath 真的传进去了
+        resolveBashShell: () => ({
+          shellPath: '/nonexistent/git-bash',
+          wsl: false,
+          source: 'path-git',
+        }),
+      });
+      await expect(run(tool, 'true')).rejects.toThrow(
+        /Custom shell path not found: \/nonexistent\/git-bash/
+      );
+    });
+
+    it.skipIf(process.platform === 'win32')('shellPath 指定的那个 shell 真的被启动', async () => {
+      // $0 是实际启动的 shell：默认解析到 /bin/bash，指定成 /bin/sh 才能看出区别
+      const tool = createSessionCommandTool({
+        cwd: process.cwd(),
+        platform: 'win32',
+        preference: 'bash',
+        resolveBashShell: () => ({ shellPath: '/bin/sh', wsl: false, source: 'program-files' }),
+      });
+      expect(await run(tool, 'printf "%s" "$0"')).toBe('/bin/sh');
+    });
+
+    it('只找到 WSL bash 时首次输出标注，命令照常执行且之后不再重复', async () => {
+      const tool = createSessionCommandTool({
+        cwd: process.cwd(),
+        platform: 'win32',
+        preference: 'bash',
+        resolveBashShell: () => wsl,
+      });
+      const first = await run(tool, 'printf hi');
+      expect(first).toContain('No Git Bash was found');
+      expect(first).toContain('/mnt/');
+      expect(first).toContain('hi');
+      const second = await run(tool, 'printf hi');
+      expect(second).not.toContain('No Git Bash was found');
+      expect(second).toContain('hi');
+    });
+
+    it('没有 WSL 迹象时不加告警', async () => {
+      const tool = createSessionCommandTool({
+        cwd: process.cwd(),
+        platform: 'win32',
+        preference: 'bash',
+        resolveBashShell: () => ({ wsl: false, source: 'path' }),
+      });
+      expect(await run(tool, 'printf hi')).toBe('hi');
+    });
+
+    it('PowerShell 会话与远程会话不探测 Windows bash', () => {
+      const resolveBashShell = vi.fn(() => wsl);
+      createSessionCommandTool({ cwd: '/tmp', platform: 'win32', resolveBashShell });
+      createSessionCommandTool({
+        cwd: '/tmp',
+        platform: 'win32',
+        preference: 'bash',
+        remote: true,
+        resolveBashShell,
+      });
+      createSessionCommandTool({ cwd: '/tmp', platform: 'darwin', resolveBashShell });
+      expect(resolveBashShell).not.toHaveBeenCalled();
+    });
+  });
 });

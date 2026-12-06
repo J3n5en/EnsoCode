@@ -6,6 +6,7 @@ import { resolveTerminalShellFile, type TerminalShell } from '@shared/terminalSh
 import type { TerminalCreateRequest, TerminalCreateResult } from '@shared/types';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import type { IPty } from 'node-pty';
+import { resolveWindowsBash } from '../../agent/shell/windowsBash';
 
 let ptyModule: typeof import('node-pty') | undefined;
 function loadNodePty(): typeof import('node-pty') {
@@ -113,7 +114,13 @@ export function withUtf8Locale(
 
 export function localShellSpec(cwd: string, shell: TerminalShell = 'auto'): TerminalSpawnSpec {
   return {
-    file: resolveTerminalShellFile(shell, process.platform, process.env),
+    // 'git-bash' 要用探测到的绝对路径：裸 bash.exe 在装了 WSL 的机器上会开成 WSL
+    file: resolveTerminalShellFile(
+      shell,
+      process.platform,
+      process.env,
+      shell === 'git-bash' ? resolveWindowsBash().shellPath : undefined
+    ),
     args: [],
     cwd: isDirectory(cwd) ? cwd : os.homedir(),
     env: withUtf8Locale({ ...process.env, TERM: 'xterm-256color', TERM_PROGRAM: 'EnsoCode' }),

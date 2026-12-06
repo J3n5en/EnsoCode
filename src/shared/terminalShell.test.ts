@@ -38,6 +38,14 @@ describe('resolveTerminalShellFile', () => {
     expect(resolveTerminalShellFile('git-bash', 'win32', {})).toBe('bash.exe');
   });
 
+  it('git-bash 拿到探测路径时用绝对路径,其它预设不受影响', () => {
+    const gitBash = 'D:\\Git\\bin\\bash.exe';
+    expect(resolveTerminalShellFile('git-bash', 'win32', {}, gitBash)).toBe(gitBash);
+    expect(resolveTerminalShellFile('powershell', 'win32', {}, gitBash)).toBe('powershell.exe');
+    // 裸 bash.exe 的兼容回退：探测不到 Git Bash 时仍按名字启动
+    expect(resolveTerminalShellFile('git-bash', 'win32', {}, undefined)).toBe('bash.exe');
+  });
+
   it('非 win32 预设映射到 shell 名', () => {
     expect(resolveTerminalShellFile('zsh', 'darwin', {})).toBe('zsh');
     expect(resolveTerminalShellFile('bash', 'linux', {})).toBe('bash');

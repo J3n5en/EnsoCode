@@ -460,10 +460,11 @@ export const zhTranslations: Record<string, string> = {
   'Reset to default': '恢复默认',
   Language: '语言',
   'Windows local command shell': 'Windows 本地命令壳',
-  'Only the Windows local agent command tool. SSH and other platforms stay on bash. Takes effect on the next session.':
-    '只影响 Windows 本机 agent 命令工具。SSH 与其它平台仍用 bash。下次开会话生效。',
+  'Only the Windows local agent command tool. SSH and other platforms stay on bash. Looks for Git Bash first and falls back to the bash on PATH; when that is the WSL launcher the command output says so. Takes effect on the next session.':
+    '只影响 Windows 本机 agent 命令工具。SSH 与其它平台仍用 bash。会优先寻找 Git Bash，找不到才退回 PATH 上的 bash；退回的是 WSL 启动器时，命令输出里会写明。下次开会话生效。',
   'Windows default (PowerShell)': 'Windows 默认（PowerShell）',
   PowerShell: 'PowerShell',
+  'Unix shell (bash)': 'Unix Shell（bash）',
   'Git Bash': 'Git Bash',
   Light: '浅色',
   'No favorite themes yet. Click the heart icon to add favorites.':
