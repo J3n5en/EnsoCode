@@ -194,6 +194,12 @@ export const PRODUCT_SURFACE_INVENTORY = {
   'skills.import-local': { domain: 'skills', kind: 'action', label: 'Import local skills' },
   'skills.toggle': { domain: 'skills', kind: 'setting', label: 'Enable or disable skill' },
   'skills.remove': { domain: 'skills', kind: 'action', label: 'Remove skill registration' },
+  'skills.read-document': { domain: 'skills', kind: 'action', label: 'Read a skill SKILL.md' },
+  'skills.reveal': {
+    domain: 'skills',
+    kind: 'action',
+    label: 'Show a skill file in the file manager',
+  },
 
   'mcp.list': { domain: 'mcp', kind: 'action', label: 'List MCP servers' },
   'mcp.import-local': { domain: 'mcp', kind: 'action', label: 'Import local MCP servers' },

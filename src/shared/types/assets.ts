@@ -21,6 +21,17 @@ export interface SkillEntry {
   enabled: boolean;
 }
 
+/** 技能的 SKILL.md 读不出来时的原因；渲染层按它决定提示文案 */
+export type SkillDocumentError = 'not-found' | 'missing' | 'too-large' | 'unreadable';
+
+/**
+ * SKILL.md 的正文与绝对路径。路径由 Main 从设置里登记的技能条目推导，
+ * renderer 拿到什么用什么，自己不拼路径。
+ */
+export type SkillDocumentResult =
+  | { ok: true; filePath: string; body: string }
+  | { ok: false; error: SkillDocumentError };
+
 export const MCP_TRANSPORTS = ['stdio', 'http', 'sse'] as const;
 export type McpTransport = (typeof MCP_TRANSPORTS)[number];
 

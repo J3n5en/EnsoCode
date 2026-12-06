@@ -331,6 +331,10 @@ export const IPC_CHANNELS = {
   ASSETS_LIST_PROJECT_SKILLS: 'assets:list-project-skills',
   ASSETS_LIST_WORKFLOW_PRESETS: 'assets:list-workflow-presets',
   ASSETS_SKILL_OCCUPANCY: 'assets:skill-occupancy',
+  /** 设置 → Skills：按 id 读 SKILL.md 正文与真实路径，renderer 只传 id */
+  ASSETS_SKILL_READ: 'assets:skill-read',
+  /** 设置 → Skills：在文件管理器中定位技能目录内的文件，路径白名单在 Main 里判 */
+  ASSETS_SKILL_REVEAL: 'assets:skill-reveal',
   ASSETS_INSTRUCTION_OCCUPANCY: 'assets:instruction-occupancy',
   ASSETS_MCP_OCCUPANCY: 'assets:mcp-occupancy',
   ASSETS_BUILTIN_TOOL_OCCUPANCY: 'assets:builtin-tool-occupancy',

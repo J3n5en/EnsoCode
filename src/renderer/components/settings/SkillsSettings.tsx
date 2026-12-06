@@ -3,10 +3,21 @@ import type { SkillEntry } from '@shared/types';
 import { HardDriveDownload, Sparkles, Trash2 } from 'lucide-react';
 import * as React from 'react';
 import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
+import { revealLabel } from '@/components/sidepanel/fileTreeMenu';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { addToast } from '@/components/ui/toast';
 import { useI18n } from '@/i18n';
+import { copyText } from '@/lib/copyText';
+import {
+  runSkillMenuAction,
+  type SkillMenuActionId,
+  type SkillMenuNotice,
+  type SkillMenuTarget,
+  skillDocumentErrorText,
+  skillMenuItems,
+} from '@/lib/skillMenu';
 import { cn } from '@/lib/utils';
 import { useSettingsStore } from '@/stores/settings';
 import {
@@ -26,6 +37,8 @@ import {
   OccupancyMark,
   useOccupancyRows,
 } from './OccupancyMark';
+import { SkillContextMenu } from './SkillContextMenu';
+import { SkillPreviewPanel } from './SkillPreviewPanel';
 
 export function SkillsSettings() {
   const { t } = useI18n();
@@ -41,7 +54,49 @@ export function SkillsSettings() {
   const setLoadHarnessAssets = useSettingsStore((state) => state.setLoadHarnessAssets);
   const [importOpen, setImportOpen] = React.useState(false);
   const [pendingRemove, setPendingRemove] = React.useState<SkillEntry | null>(null);
+  const [preview, setPreview] = React.useState<{ id: string; body: string } | null>(null);
   const [query, setQuery] = React.useState('');
+
+  const noticeToast = (notice: SkillMenuNotice) => {
+    switch (notice.kind) {
+      case 'copied':
+        return { type: 'success' as const, title: t('Copied') };
+      case 'copy-failed':
+        return { type: 'error' as const, title: t('Copy failed') };
+      case 'document-error':
+        return { type: 'error' as const, title: skillDocumentErrorText(notice.error, t) };
+      default:
+        return { type: 'error' as const, title: t('Could not show the file') };
+    }
+  };
+
+  // 菜单动作：复制 slug 用条目里的标识名，复制路径与预览都读 Main 推导的 SKILL.md
+  const runSkillAction = (skill: SkillMenuTarget, action: SkillMenuActionId) => {
+    if (action === 'preview' && preview?.id === skill.id) {
+      setPreview(null);
+      return;
+    }
+    void runSkillMenuAction(action, skill, {
+      copy: copyText,
+      readDocument: (id) => window.electronAPI.assets.readSkillDocument(id),
+      reveal: (id, rel) => window.electronAPI.assets.revealSkillFile(id, rel),
+      notify: (notice) => addToast(noticeToast(notice)),
+      openPreview: (target, body) => setPreview({ id: target.id, body }),
+    }).catch(() => {
+      // IPC 本身失败时也得有反馈，不能静默什么也不发生
+      addToast({ type: 'error', title: t('Could not complete the skill action') });
+    });
+  };
+
+  /** 右键菜单的条目与回调按行现算：预览开着时第四项以外的「预览」变成「收起预览」 */
+  const menuProps = (skill: SkillMenuTarget) => ({
+    entries: skillMenuItems({
+      t,
+      revealLabel: t(revealLabel()),
+      previewOpen: preview?.id === skill.id,
+    }),
+    onAction: (action: SkillMenuActionId) => runSkillAction(skill, action),
+  });
   const builtinSkills = React.useMemo(
     () => visibleBuiltinSkills(skills.map((skill) => skill.name)),
     [skills]
@@ -124,32 +179,38 @@ export function SkillsSettings() {
           {visibleBuiltins.map((skill) => {
             const enabled = !disabledBuiltinSkills.includes(skill.id);
             return (
-              <SettingsRow
-                key={skill.id}
-                rowId={`skills.${skill.id}`}
-                label={
-                  <span className={cn(!enabled && 'text-muted-foreground line-through')}>
-                    {skill.name}
-                  </span>
-                }
-                description={<span className="block truncate">{skill.description}</span>}
-                status={
-                  <>
-                    <Badge variant="secondary" className="shrink-0 text-[11px]">
-                      {t('Built-in')}
-                    </Badge>
-                    <OccupancyMark
-                      row={occupancy.rows[skill.id]}
-                      pending={occupancy.pending && !occupancy.rows[skill.id]}
+              <React.Fragment key={skill.id}>
+                <SkillContextMenu {...menuProps(skill)}>
+                  <SettingsRow
+                    rowId={`skills.${skill.id}`}
+                    label={
+                      <span className={cn(!enabled && 'text-muted-foreground line-through')}>
+                        {skill.name}
+                      </span>
+                    }
+                    description={<span className="block truncate">{skill.description}</span>}
+                    status={
+                      <>
+                        <Badge variant="secondary" className="shrink-0 text-[11px]">
+                          {t('Built-in')}
+                        </Badge>
+                        <OccupancyMark
+                          row={occupancy.rows[skill.id]}
+                          pending={occupancy.pending && !occupancy.rows[skill.id]}
+                        />
+                      </>
+                    }
+                  >
+                    <SettingsSwitch
+                      checked={enabled}
+                      onCheckedChange={(next) => toggleBuiltinSkill(skill.id, next)}
                     />
-                  </>
-                }
-              >
-                <SettingsSwitch
-                  checked={enabled}
-                  onCheckedChange={(next) => toggleBuiltinSkill(skill.id, next)}
-                />
-              </SettingsRow>
+                  </SettingsRow>
+                </SkillContextMenu>
+                {preview?.id === skill.id && (
+                  <SkillPreviewPanel body={preview.body} onClose={() => setPreview(null)} />
+                )}
+              </React.Fragment>
             );
           })}
         </SettingsSection>
@@ -194,49 +255,59 @@ export function SkillsSettings() {
               />
             ) : (
               visible.map((skill) => (
-                <SettingsRow
-                  key={skill.id}
-                  rowId={`skills.${skill.id}`}
-                  leading={
-                    <Checkbox
-                      checked={selection.isSelected(skill.id)}
-                      onCheckedChange={(checked) => selection.toggleOne(skill.id, checked)}
-                    />
-                  }
-                  label={
-                    <span className={cn(!skill.enabled && 'text-muted-foreground line-through')}>
-                      {skill.name}
-                    </span>
-                  }
-                  description={
-                    <span className="block truncate">{skill.description || skill.path}</span>
-                  }
-                  status={
-                    <>
-                      <Badge variant="secondary" className="shrink-0 text-[11px]">
-                        {skill.source}
-                      </Badge>
-                      <OccupancyMark
-                        row={occupancy.rows[skill.id]}
-                        pending={occupancy.pending && !occupancy.rows[skill.id]}
-                      />
-                    </>
-                  }
-                >
-                  <SettingsSwitch
-                    checked={skill.enabled}
-                    onCheckedChange={(enabled) => updateSkill(skill.id, { enabled })}
-                  />
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-7 text-muted-foreground hover:text-destructive"
-                    aria-label={t('Delete')}
-                    onClick={() => setPendingRemove(skill)}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
-                </SettingsRow>
+                <React.Fragment key={skill.id}>
+                  <SkillContextMenu {...menuProps(skill)}>
+                    <div className="contents">
+                      <SettingsRow
+                        rowId={`skills.${skill.id}`}
+                        leading={
+                          <Checkbox
+                            checked={selection.isSelected(skill.id)}
+                            onCheckedChange={(checked) => selection.toggleOne(skill.id, checked)}
+                          />
+                        }
+                        label={
+                          <span
+                            className={cn(!skill.enabled && 'text-muted-foreground line-through')}
+                          >
+                            {skill.name}
+                          </span>
+                        }
+                        description={
+                          <span className="block truncate">{skill.description || skill.path}</span>
+                        }
+                        status={
+                          <>
+                            <Badge variant="secondary" className="shrink-0 text-[11px]">
+                              {skill.source}
+                            </Badge>
+                            <OccupancyMark
+                              row={occupancy.rows[skill.id]}
+                              pending={occupancy.pending && !occupancy.rows[skill.id]}
+                            />
+                          </>
+                        }
+                      >
+                        <SettingsSwitch
+                          checked={skill.enabled}
+                          onCheckedChange={(enabled) => updateSkill(skill.id, { enabled })}
+                        />
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="size-7 text-muted-foreground hover:text-destructive"
+                          aria-label={t('Delete')}
+                          onClick={() => setPendingRemove(skill)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </SettingsRow>
+                    </div>
+                  </SkillContextMenu>
+                  {preview?.id === skill.id && (
+                    <SkillPreviewPanel body={preview.body} onClose={() => setPreview(null)} />
+                  )}
+                </React.Fragment>
               ))
             )}
           </>

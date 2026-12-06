@@ -764,6 +764,8 @@ export const IPC_PRODUCT_COVERAGE = {
     'Side panel workflow preset list; runs go through conversations.send.'
   ),
   ASSETS_SKILL_OCCUPANCY: excluded('Settings occupancy estimate from local skill files.'),
+  ASSETS_SKILL_READ: surfaces('skills.read-document'),
+  ASSETS_SKILL_REVEAL: surfaces('skills.reveal'),
   ASSETS_INSTRUCTION_OCCUPANCY: excluded('Settings occupancy estimate from instruction files.'),
   ASSETS_MCP_OCCUPANCY: excluded('Settings occupancy estimate from MCP listTools.'),
   ASSETS_BUILTIN_TOOL_OCCUPANCY: excluded('Settings occupancy estimate from builtin tool schemas.'),
