@@ -182,4 +182,43 @@ describe('Composer 草稿持久化', () => {
     for (const value of writes) expect(JSON.parse(value).slashes).toEqual([]);
     expect(stored('a').slashes).toEqual(['/plan']);
   });
+
+  it('预填后光标停在开场白末尾，且没有发送', async () => {
+    const prompt = 'Create a new EnsoCode plugin that ';
+    const placed: { offset: number; text: string }[] = [];
+    // linkedom 的 Range 没有 setStart。这里只记录代码请求的落点。
+    document.createRange = () => {
+      const range = {
+        startOffset: 0,
+        startContainer: { textContent: '' },
+        setStart(node: Node, offset: number) {
+          this.startOffset = offset;
+          this.startContainer = { textContent: node.textContent ?? '' };
+        },
+        setStartAfter() {
+          this.startOffset = -1;
+          this.startContainer = { textContent: '' };
+        },
+        collapse() {},
+      };
+      return range as unknown as Range;
+    };
+    window.getSelection = () =>
+      ({
+        rangeCount: 0,
+        removeAllRanges() {},
+        addRange(range: Range) {
+          placed.push({
+            offset: range.startOffset,
+            text: range.startContainer.textContent ?? '',
+          });
+        },
+      }) as unknown as Selection;
+    const onSend = vi.fn(() => true);
+    prefillDraft('b', prompt);
+    await render('b', onSend);
+    expect(editorText()).toBe(prompt);
+    expect(placed.at(-1)).toEqual({ offset: prompt.length, text: prompt });
+    expect(onSend).not.toHaveBeenCalled();
+  });
 });

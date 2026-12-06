@@ -2445,6 +2445,8 @@ export const zhTranslations: Record<string, string> = {
   'Install from zip': '从压缩包安装',
   'Install from URL': '从链接安装',
   Marketplace: '插件市场',
+  'New plugin': '新建插件',
+  'Create a new EnsoCode plugin that ': '新建一个 EnsoCode 插件，用来',
   'Search plugins': '搜索插件',
   'China mirror': '国内镜像',
   'Usage guide': '使用说明',

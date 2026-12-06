@@ -6,6 +6,8 @@ export interface DraftTarget {
   segments(): readonly MentionSegment[];
   insertText(text: string): void;
   setText(text: string): void;
+  /** 预填之后把光标放到正文末尾。输入框还没挂上时可以没有 */
+  focusAtEnd?(): void;
   /** 输入法组字中或被审批锁定 */
   busy(): boolean;
 }
@@ -42,9 +44,15 @@ export function registerDraftTarget(target: DraftTarget): () => void {
 export function prefillDraft(key: string, text: string): void {
   if (current?.key === key && !current.busy()) {
     current.setText(text);
+    current.focusAtEnd?.();
     return;
   }
   pending.set(key, text);
+}
+
+/** 设置页关掉、工作区不再 inert 之后，把已预填会话的光标放到末尾 */
+export function focusDraftAtEnd(key: string): void {
+  if (current?.key === key) current.focusAtEnd?.();
 }
 
 export function takePendingDraft(key: string): string | undefined {

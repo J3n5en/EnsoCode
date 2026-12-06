@@ -1,10 +1,13 @@
 import { pluginInstallSettingsLink } from '@shared/extensionPlugins/pluginProtocol';
+import { translate } from '@shared/i18n';
 import { MotionGlobalConfig } from 'framer-motion';
 import { parseHTML } from 'linkedom';
 import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { takePendingDraft } from '@/plugins/draftBridge';
 import { EnsoPluginsSettings as PluginsSettings } from './PluginsSettings';
+import { PLUGIN_CREATE_PROMPT_KEY } from './pluginCreate';
 
 const harness = vi.hoisted(() => ({
   logs: vi.fn(),
@@ -22,21 +25,55 @@ const harness = vi.hoisted(() => ({
   pluginLoggingEnabled: true,
   setPluginLoggingEnabled: vi.fn(),
   openSettings: vi.fn(),
+  projects: [] as { id: string }[],
+  activeId: null as string | null,
+  activeProjectId: undefined as string | undefined,
+  newConversation: vi.fn(async () => 'new-plugin-conversation' as string | null),
+  closeSettings: vi.fn(),
+  showCode: vi.fn(),
 }));
 
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock('@/components/ui/toast', () => ({ addToast: harness.addToast }));
 vi.mock('@/stores/settings', () => ({
-  useSettingsStore: (select: (state: unknown) => unknown) =>
-    select({
-      pluginAutoUpdate: true,
-      setPluginAutoUpdate: vi.fn(),
-      pluginLoggingEnabled: harness.pluginLoggingEnabled,
-      setPluginLoggingEnabled: harness.setPluginLoggingEnabled,
-    }),
+  useSettingsStore: Object.assign(
+    (select: (state: unknown) => unknown) =>
+      select({
+        pluginAutoUpdate: true,
+        setPluginAutoUpdate: vi.fn(),
+        pluginLoggingEnabled: harness.pluginLoggingEnabled,
+        setPluginLoggingEnabled: harness.setPluginLoggingEnabled,
+        projects: harness.projects,
+      }),
+    {
+      getState: () => ({
+        projects: harness.projects,
+      }),
+    }
+  ),
 }));
+vi.mock('@/stores/sessions', () => {
+  const snapshot = () => ({
+    activeId: harness.activeId,
+    conversations:
+      harness.activeId && harness.activeProjectId
+        ? { [harness.activeId]: { projectId: harness.activeProjectId } }
+        : {},
+    newConversation: harness.newConversation,
+  });
+  return {
+    useSessionsStore: Object.assign(
+      (select: (state: ReturnType<typeof snapshot>) => unknown) => select(snapshot()),
+      { getState: snapshot }
+    ),
+  };
+});
 vi.mock('@/stores/appView', () => ({
   openSettings: (...args: unknown[]) => harness.openSettings(...args),
+  closeSettings: () => harness.closeSettings(),
+}));
+vi.mock('@/stores/bots/mode', () => ({
+  showLocalCodeView: () => harness.showCode(),
 }));
 vi.mock('@/components/ui/button', () => ({
   Button: ({
@@ -807,5 +844,69 @@ describe('enso://install-plugin 深链', () => {
     expect(focused).toContain(input);
     expect(stageFromUrl).toHaveBeenCalledWith(source);
     focus.mockRestore();
+  });
+});
+
+describe('新建插件', () => {
+  afterEach(() => {
+    harness.projects = [];
+    harness.activeId = null;
+    harness.activeProjectId = undefined;
+    takePendingDraft('new-plugin-conversation');
+  });
+
+  it('没有项目时按钮不可用，点击也不会建会话', async () => {
+    harness.projects = [];
+    harness.activeId = null;
+    harness.activeProjectId = undefined;
+    await render();
+    const button = byText('New plugin');
+    expect(button.hasAttribute('disabled')).toBe(true);
+    await act(async () => button.click());
+    expect(harness.newConversation).not.toHaveBeenCalled();
+    expect(harness.closeSettings).not.toHaveBeenCalled();
+  });
+
+  it('用当前会话的项目新建对话，输入框只收到开场白，不发送', async () => {
+    harness.activeId = 'current';
+    harness.activeProjectId = 'proj-active';
+    harness.projects = [{ id: 'proj-fallback' }];
+    await render();
+    const button = byText('New plugin');
+    expect(button.hasAttribute('disabled')).toBe(false);
+    await act(async () => button.click());
+    expect(harness.newConversation).toHaveBeenCalledTimes(1);
+    expect(harness.newConversation).toHaveBeenCalledWith('proj-active');
+    expect(takePendingDraft('new-plugin-conversation')).toBe(PLUGIN_CREATE_PROMPT_KEY);
+    expect(harness.showCode).toHaveBeenCalledTimes(1);
+    expect(harness.closeSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('没有当前会话时用设置里的第一个项目', async () => {
+    harness.activeId = null;
+    harness.activeProjectId = undefined;
+    harness.projects = [{ id: 'proj-fallback' }];
+    await render();
+    await act(async () => byText('New plugin').click());
+    expect(harness.newConversation).toHaveBeenCalledWith('proj-fallback');
+    expect(takePendingDraft('new-plugin-conversation')).toBe('Create a new EnsoCode plugin that ');
+  });
+
+  it('创建失败时不预填，也不离开设置页', async () => {
+    harness.activeId = 'current';
+    harness.activeProjectId = 'proj-active';
+    harness.newConversation.mockResolvedValueOnce(null);
+    await render();
+    await act(async () => byText('New plugin').click());
+    expect(takePendingDraft('new-plugin-conversation')).toBeUndefined();
+    expect(harness.closeSettings).not.toHaveBeenCalled();
+    expect(harness.showCode).not.toHaveBeenCalled();
+  });
+
+  it('中文开场白与按钮文案', () => {
+    expect(translate('zh', 'New plugin')).toBe('新建插件');
+    expect(translate('en', 'New plugin')).toBe('New plugin');
+    expect(translate('zh', PLUGIN_CREATE_PROMPT_KEY)).toBe('新建一个 EnsoCode 插件，用来');
+    expect(translate('en', PLUGIN_CREATE_PROMPT_KEY)).toBe('Create a new EnsoCode plugin that ');
   });
 });

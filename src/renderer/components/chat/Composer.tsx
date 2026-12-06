@@ -248,6 +248,7 @@ export function Composer({
       segments: () => editorRef.current?.getSegments() ?? [],
       insertText: (text) => editorRef.current?.insertText(text),
       setText: (text) => editorRef.current?.setSegments(text ? [{ type: 'text', text }] : []),
+      focusAtEnd: () => editorRef.current?.focusAtEnd(),
       busy: () => composingRef.current || lockedRef.current || !editorRef.current,
     });
   }, [isolated, focusKey]);
@@ -337,6 +338,7 @@ export function Composer({
   // biome-ignore lint/correctness/useExhaustiveDependencies: focusKey is a switch signal; values are captured at switch time.
   useEffect(() => {
     const previous = prevFocusKeyRef.current;
+    let prefill: string | undefined;
     if (previous !== focusKey) {
       if (previous) {
         const saved = {
@@ -351,7 +353,7 @@ export function Composer({
       const draft = focusKey ? drafts.get(focusKey) : undefined;
       // 存着的草稿回到编辑器，由下面按编辑器内容报
       if (focusKey) setUnsentDraft(`draft:${focusKey}`, false);
-      const prefill = focusKey ? takePendingDraft(focusKey) : undefined;
+      prefill = focusKey ? takePendingDraft(focusKey) : undefined;
       prevFocusKeyRef.current = focusKey;
       // 预填会经 handleEditorState 写进新会话，先换成新会话的元数据，免得带上上一个会话的
       draftMetaRef.current = {
@@ -381,6 +383,8 @@ export function Composer({
       setFolderIndex(0);
     }
     if (autoFocus) editorRef.current?.focus();
+    // focus() 在没有前置胶囊时不会移动光标。预填要停在开场白末尾，方便接着写。
+    if (prefill) editorRef.current?.focusAtEnd();
   }, [focusKey]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: injected content is an external one-shot signal.
