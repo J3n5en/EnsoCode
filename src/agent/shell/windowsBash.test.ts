@@ -92,23 +92,52 @@ describe('probeWindowsBash', () => {
     expect(calls).toContain(`reg ${REG_GIT.join(' ')}`);
   });
 
-  it('where git.exe 的第一个结果反推出 <安装根>\\bin\\bash.exe', () => {
-    const { value } = resolve({
-      files: [GIT_BASH_OTHER_DRIVE],
-      run: (file, args) =>
-        file === 'where' && args[0] === 'git.exe'
-          ? 'D:\\Git\\cmd\\git.exe\r\nC:\\Program Files\\Git\\cmd\\git.exe\r\n'
-          : undefined,
+  it.each([
+    ['cmd', 'D:\\Git\\cmd'],
+    ['bin', 'D:\\Git\\bin'],
+    ['mingw64\\bin', 'D:\\Git\\mingw64\\bin'],
+    ['mingw64\\libexec\\git-core', 'D:\\Git\\mingw64\\libexec\\git-core'],
+  ])('PATH 上的 git.exe 在 %s 布局下都找回 <安装根>\\bin\\bash.exe', (_layout, gitDir) => {
+    const { value, calls } = resolve({
+      env: { Path: `C:\\Windows\\System32;${gitDir}` },
+      files: [`${gitDir}\\git.exe`, GIT_BASH_OTHER_DRIVE, WSL_BASH],
     });
-    expect(value).toEqual({ shellPath: GIT_BASH_OTHER_DRIVE, wsl: false, source: 'where-git' });
+    expect(value).toEqual({ shellPath: GIT_BASH_OTHER_DRIVE, wsl: false, source: 'path-git' });
+    // 已在 PATH 上找到就不再 spawn 任何子进程（reg / where 都会同步阻塞）
+    expect(calls).toEqual([]);
+  });
+
+  it('中文、带空格的安装路径不经子进程输出解码，原样命中', () => {
+    const bash = 'E:\\软件 工具\\Git\\bin\\bash.exe';
+    const { value } = resolve({
+      env: { PATH: '"E:\\软件 工具\\Git\\cmd"' },
+      files: ['E:\\软件 工具\\Git\\cmd\\git.exe', bash],
+    });
+    expect(value).toEqual({ shellPath: bash, wsl: false, source: 'path-git' });
+  });
+
+  it('PATH 上第一个 git.exe 旁边没有 bash 时继续看后面的', () => {
+    const { value } = resolve({
+      env: { Path: 'C:\\Users\\u\\scoop\\shims;D:\\Git\\cmd' },
+      files: ['C:\\Users\\u\\scoop\\shims\\git.exe', 'D:\\Git\\cmd\\git.exe', GIT_BASH_OTHER_DRIVE],
+    });
+    expect(value.shellPath).toBe(GIT_BASH_OTHER_DRIVE);
+  });
+
+  it('PATH 目录里没有 git.exe 时不把旁边的 bin\\bash.exe 当成 Git Bash', () => {
+    const { value } = resolve({
+      env: { Path: 'C:\\tools\\bin' },
+      files: ['C:\\tools\\bin\\bash.exe'],
+    });
+    expect(value).toEqual({ wsl: false, source: 'path' });
   });
 
   it('只找到 WSL bash 时不指定路径，但标记 wsl（告警依据）', () => {
     const { value } = resolve({
-      run: (file, args) =>
-        file === 'where' && args[0] === 'bash.exe'
-          ? `${WSL_BASH}\r\nC:\\Users\\u\\AppData\\Local\\Microsoft\\WindowsApps\\bash.exe\r\n`
-          : undefined,
+      env: {
+        Path: 'C:\\Windows\\System32;C:\\Users\\u\\AppData\\Local\\Microsoft\\WindowsApps',
+      },
+      files: [WSL_BASH, 'C:\\Users\\u\\AppData\\Local\\Microsoft\\WindowsApps\\bash.exe'],
     });
     // 不传 shellPath：这里保持既有行为，由 pi 自己解析 PATH 上的 bash
     expect(value).toEqual({ wsl: true, source: 'path' });
@@ -116,8 +145,8 @@ describe('probeWindowsBash', () => {
 
   it('PATH 上是 Cygwin/MSYS2 的真 bash 时不算 WSL', () => {
     const { value } = resolve({
-      run: (file, args) =>
-        file === 'where' && args[0] === 'bash.exe' ? 'C:\\cygwin64\\bin\\bash.exe\r\n' : undefined,
+      env: { Path: 'C:\\cygwin64\\bin;C:\\Windows\\System32' },
+      files: ['C:\\cygwin64\\bin\\bash.exe', WSL_BASH],
     });
     expect(value).toEqual({ wsl: false, source: 'path' });
   });

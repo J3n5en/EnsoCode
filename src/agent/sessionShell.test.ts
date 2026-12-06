@@ -189,7 +189,7 @@ describe('createSessionCommandTool', () => {
         resolveBashShell: () => ({
           shellPath: '/nonexistent/git-bash',
           wsl: false,
-          source: 'where-git',
+          source: 'path-git',
         }),
       });
       await expect(run(tool, 'true')).rejects.toThrow(

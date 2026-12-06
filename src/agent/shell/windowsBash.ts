@@ -26,8 +26,8 @@ export type WindowsBashSource =
   | 'program-files'
   | 'program-files-x86'
   | 'local-appdata'
+  | 'path-git'
   | 'registry'
-  | 'where-git'
   | 'path'
   | 'none';
 
@@ -44,7 +44,7 @@ export interface WindowsBashProbe {
   env: Record<string, string | undefined>;
   /** 文件存在；Windows 上用 access 而不是 existsSync（后者会拒掉商店别名） */
   exists: (path: string) => boolean;
-  /** 跑 reg / where 这类系统命令，失败或无输出返回 undefined */
+  /** 跑 reg 这类系统命令，失败或无输出返回 undefined */
   run: (file: string, args: string[]) => string | undefined;
 }
 
@@ -58,17 +58,42 @@ export function parseGitForWindowsInstallPath(stdout: string | undefined): strin
   return undefined;
 }
 
-function firstLine(stdout: string | undefined): string | undefined {
-  return stdout
-    ?.split(/\r?\n/)
-    .map((line) => line.trim())
-    .find(Boolean);
+/**
+ * PATH 目录，按 Windows 的方式读（键名不分大小写、条目可带引号）。直接读环境变量而不是
+ * spawn `where`：不阻塞进程，也不用猜 `where` 输出的代码页（中文系统是 GBK，按 utf8 解码会乱码）。
+ */
+function pathDirs(env: Record<string, string | undefined>): string[] {
+  const key = Object.keys(env).find((name) => name.toUpperCase() === 'PATH');
+  return (key ? (env[key] ?? '') : '')
+    .split(';')
+    .map((dir) => dir.trim().replace(/^"(.*)"$/, '$1'))
+    .filter(Boolean);
 }
 
-/** `where git.exe` 第一个结果反推：git 落在 <安装根>\cmd 或 <安装根>\bin，bash 在 <安装根>\bin */
-function gitBashNextToGit(probe: WindowsBashProbe): string | undefined {
-  const git = firstLine(probe.run('where', ['git.exe']));
-  return git ? win32.join(win32.dirname(git), '..', 'bin', 'bash.exe') : undefined;
+function findOnPath(probe: WindowsBashProbe, file: string): string[] {
+  return pathDirs(probe.env)
+    .map((dir) => win32.join(dir, file))
+    .filter((path) => probe.exists(path));
+}
+
+/** Git for Windows 里 git.exe 所在目录相对安装根的位置；bash 固定在 <安装根>\bin */
+const GIT_EXE_DIRS = [
+  'cmd',
+  'bin',
+  'mingw64\\bin',
+  'mingw32\\bin',
+  'clangarm64\\bin',
+  'mingw64\\libexec\\git-core',
+];
+
+/** PATH 上每个 git.exe 按已知布局反推安装根，得到 bash 候选，逐个由调用方查存在 */
+function gitBashCandidatesOnPath(probe: WindowsBashProbe): string[] {
+  return findOnPath(probe, 'git.exe').flatMap((git) => {
+    const dir = win32.dirname(git);
+    return GIT_EXE_DIRS.filter((layout) => dir.toLowerCase().endsWith(`\\${layout}`)).map(
+      (layout) => win32.join(dir.slice(0, -layout.length - 1), 'bin', 'bash.exe')
+    );
+  });
 }
 
 function gitForWindowsInstallPath(probe: WindowsBashProbe): string | undefined {
@@ -84,18 +109,20 @@ function under(root: string | undefined, ...rest: string[]): string | undefined 
 export function probeWindowsBash(probe: WindowsBashProbe): WindowsBashResolution {
   if ((probe.platform ?? process.platform) !== 'win32') return { wsl: false, source: 'none' };
   const { env } = probe;
-  const candidates: Array<[WindowsBashSource, string | undefined]> = [
-    ['program-files', under(env.ProgramFiles, 'Git', 'bin', 'bash.exe')],
-    ['program-files-x86', under(env['ProgramFiles(x86)'], 'Git', 'bin', 'bash.exe')],
-    ['local-appdata', under(env.LOCALAPPDATA, 'Programs', 'Git', 'bin', 'bash.exe')],
-    ['registry', under(gitForWindowsInstallPath(probe), 'bin', 'bash.exe')],
-    ['where-git', gitBashNextToGit(probe)],
+  // 惰性求值：前面命中就不再往后算，注册表要 spawn reg，放在最后
+  const candidates: Array<[WindowsBashSource, () => Array<string | undefined>]> = [
+    ['program-files', () => [under(env.ProgramFiles, 'Git', 'bin', 'bash.exe')]],
+    ['program-files-x86', () => [under(env['ProgramFiles(x86)'], 'Git', 'bin', 'bash.exe')]],
+    ['local-appdata', () => [under(env.LOCALAPPDATA, 'Programs', 'Git', 'bin', 'bash.exe')]],
+    ['path-git', () => gitBashCandidatesOnPath(probe)],
+    ['registry', () => [under(gitForWindowsInstallPath(probe), 'bin', 'bash.exe')]],
   ];
-  for (const [source, path] of candidates) {
-    if (path && probe.exists(path)) return { shellPath: path, wsl: false, source };
+  for (const [source, paths] of candidates) {
+    const shellPath = paths().find((path) => path && probe.exists(path));
+    if (shellPath) return { shellPath, wsl: false, source };
   }
   // 没有 Git Bash：pi 的回退是 PATH 上第一个 bash.exe，认下来才能判断要不要告警
-  const onPath = firstLine(probe.run('where', ['bash.exe']));
+  const onPath = findOnPath(probe, 'bash.exe')[0];
   return { wsl: onPath ? isWslBashPath(onPath) : false, source: onPath ? 'path' : 'none' };
 }
 
@@ -130,7 +157,7 @@ export function windowsBashProbe(overrides: Partial<WindowsBashProbe> = {}): Win
   };
 }
 
-/** 探测要 spawn reg / where；命令工具、RTK、后台任务都会问，进程内缓存一小段时间 */
+/** 探测可能要 spawn reg；命令工具、RTK、后台任务都会问，进程内缓存一小段时间 */
 const CACHE_MS = 30_000;
 let cache: { at: number; value: WindowsBashResolution } | undefined;
 
