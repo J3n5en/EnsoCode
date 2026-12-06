@@ -33,9 +33,9 @@
 
 `mountMain(activate, options?)` 读清单，用假的 `enso` 调用 `activate`，再把已经注册的处理函数交还给测试。`options` 可以带 `manifest`、`dir`、`config`、`host`、`pluginId`、`dataDir`。
 
-清单按这个顺序找。`options.manifest` 是对象时直接用它，不读磁盘。否则读 `options.dir`（目录路径或 `file:` URL）下的 `enso-plugin.json`。两个都没给，就读 `enso-testing.mjs` 所在目录。找不到或解析不了会抛错，错误里有路径，也有 `options.manifest` 和 `options.dir` 这两个名字。读法与插件进程一样宽松，不跑 `plugin validate`。`permissions` 只保留字符串项。`pluginId` 缺省用清单里的 `id`。
+清单按这个顺序找。`options.manifest` 是对象时直接用它，不读磁盘。否则读 `options.dir`（目录路径、`file:` 字符串或 `URL` 对象）下的 `enso-plugin.json`。两个都没给，就读 `enso-testing.mjs` 所在目录。找不到或解析不了会抛错，错误里有路径，也有 `options.manifest` 和 `options.dir` 这两个名字。读法与插件进程一样宽松，不跑 `plugin validate`。`permissions` 只保留字符串项。`pluginId` 缺省用清单里的 `id`。
 
-没声明的权限让对应调用返回一个被拒绝的 Promise。`code` 是 `PERMISSION_DENIED`，文案是 `插件未获授权：<权限>`，和真宿主相同。满足列出的任意一项即通过。`session.readAll` 涵盖需要 `session.read` 的读取。`session.list({ scope: 'all' })` 只认 `session.readAll`。被拒绝的调用不进 `calls`。
+没声明的权限让对应调用返回一个被拒绝的 Promise，`session.onTurnEnd` 除外。`code` 是 `PERMISSION_DENIED`，文案是 `插件未获授权：<权限>`，和真宿主相同。满足列出的任意一项即通过。`session.readAll` 涵盖需要 `session.read` 的读取。`session.list({ scope: 'all' })` 只认 `session.readAll`。被拒绝的调用不进 `calls`。
 
 通过的调用记成 `{ api, args }`。`api` 是公开名字，例如 `ui.status.update`，`args` 是插件传入的参数。返回值先看 `host` 里的同名函数，没有就用缺省值。`config.get()` 返回 `options.config`（缺省 `{}`）。`session.list()` 返回 `{ current: 'test-session', sessions: [] }`。`claims.list`、`threads.list`、`mcp.tools` 返回 `[]`。`ui.notify` 返回 `{ status: 'sent' }`。其余缺省是 `undefined`。
 
@@ -43,11 +43,11 @@
 
 单个插件的 `mounted.fire(event, data, ctx?, opts?)` 对拦截订阅走下面的合并链。其他事件调用那个处理函数并返回原值。没注册则抛 `未注册`。
 
-多个插件用导出的 `fire(mounts, event, data, ctx?, opts?)`。它只合并 `tool_call`、`tool_result`、`input`、`before_agent_start`。插件按 id 排序。后一个看到前一个改写后的数据。`block: true` 或 `input` 的 `handled` 之后不再询问。`before_agent_start` 的 `append` 按 id 用空行拼起来，合计不超过 16KB。工具订阅上的 `tools` 按最初的 payload 过滤。
+多个插件用导出的 `fire(mounts, event, data, ctx?, opts?)`。它只合并 `tool_call`、`tool_result`、`input`、`before_agent_start`。插件按 id 排序。后一个看到前一个改写后的数据。`block: true` 或 `input` 的 `handled` 之后不再询问。`before_agent_start` 的 `append` 按 id 用空行拼起来，合计不超过 16384 个字符。工具订阅上的 `tools` 按最初的 payload 过滤。
 
 每个插件的等待时间是 `opts.timeoutMs`（缺省 5 秒）和剩余总时间里较短的那个。总时间是 `opts.totalTimeoutMs`（缺省 25 秒）。处理函数抛错或超时，声明了 `failClosed: true` 的插件立刻返回拒绝结果，文案与真宿主的 `failClosedResult` 相同。没声明的跳过，保留前面的改写。没人改结果时，`input` 是 `{ action: 'continue' }`，其他事件是 `{}`。
 
-`mounted.exported(name, args, ctx?)` 调用 `exports.handle` 注册的函数。`turnEnd(sessionId)` 调用 `session.onTurnEnd` 的监听。有 `session.read` 或 `session.readAll` 时 `onTurnEnd` 同步返回取消函数，监听本身不进 `calls`。
+`mounted.exported(name, args, ctx?)` 调用 `exports.handle` 注册的函数。`turnEnd(sessionId)` 调用已经注册的 `session.onTurnEnd` 监听。`onTurnEnd` 同步返回取消函数。有 `session.read` 或 `session.readAll` 时才注册监听，并在 `calls` 里记 `{ api: 'session.onTurnEnd', args: [] }`，监听函数不放进 `args`。没有这两项权限时不注册，`turnEnd` 不会调用它，并往 `mounted.logs` 追加 `{ level: 'error', args: ['session.onTurnEnd 订阅失败：', error] }`。`error.code` 是 `PERMISSION_DENIED`。
 
 `enso-testing.d.mts` 把 `enso` 标成 `EnsoMain`，并补上 `session.focusSubagent` 和 `session.openChildRun`。`jsconfig.json` 的 `paths` 指向 `enso-plugin` 时，把测试文件放进 `include`，`tsc -p jsconfig.json` 就能检查这些调用。
 
@@ -57,13 +57,12 @@
 
 - 熔断。同一事件连续失败不会在 30 秒内跳过该插件。
 - 子会话单独的拦截预算，以及子会话只拦 `tool_call`。
-- 文件路径是否在 `fs.read` / `fs.write` 范围内，网络域名，MCP 工具是否在清单里，`interop.call` 是否允许调用那个插件。
+- 文件路径是否在 `fs.read` / `fs.write` 范围内，网络域名，MCP 工具是否在清单里，清单 `interop.call` 是否允许 `enso.plugins.call` 调用那个插件。
 - 清单 schema。用 `enso-server plugin validate`。
 - `ui.notify` 的 `open.viewId` 还要有 `ui.view`，以及通知节流和会话静音。
 - 用户手势、必须处于某次宿主调用、会话是否存在、跨会话注入。
 - 参数校验，例如 `session.list` 的 `scope` 只能是 `project` 或 `all`。缺权限仍会拒绝。
 - 真实的 5 秒和 25 秒只是缺省值。测试传入更小的 `timeoutMs` 和 `totalTimeoutMs`。计时用真实时钟。
-- `session.onTurnEnd` 没权限时，真宿主仍返回取消函数，并把拒绝写进插件日志。夹具让返回的 Promise 拒绝，测试才能断言 `PERMISSION_DENIED`。
 - 动态注册不会把 `contrib.register` 记进 `calls`。配额、名字和 `meta` 检查仍在。
 
 ## 清单 `enso-plugin.json`

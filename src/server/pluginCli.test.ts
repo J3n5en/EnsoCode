@@ -536,9 +536,11 @@ import { activate } from '../main.mjs';
 export async function typecheckMount() {
   const plugin = await mountMain(activate, {
     manifest: { permissions: ['session.focus', 'session.read'] },
+    dir: new URL('.', import.meta.url),
   });
   const stop = plugin.enso.session.onTurnEnd(() => {});
   stop();
+  plugin.logs.map((entry) => entry.level + entry.args.length);
   await plugin.enso.session.focusSubagent('parent', 'agent');
   await plugin.enso.session.openChildRun('parent', 'child');
   await plugin.exported('noop', {});

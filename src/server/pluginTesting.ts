@@ -55,6 +55,7 @@ function loadRaw(options) {
   }
   let dir = options.dir;
   if (dir === undefined) dir = dirname(fileURLToPath(import.meta.url));
+  else if (dir instanceof URL) dir = fileURLToPath(dir);
   else if (typeof dir !== 'string') {
     throw new Error('options.dir 必须是路径或 file URL。也可以传 options.manifest。');
   } else if (dir.startsWith('file:')) dir = fileURLToPath(dir);
@@ -256,6 +257,7 @@ export async function mountMain(activate, options = {}) {
   const pluginId = options.pluginId ?? declared.id ?? 'test.plugin';
   const name = declared.name ?? pluginId;
   const calls = [];
+  const logs = [];
   const host = options.host ?? {};
   const tools = new Map();
   const commands = new Map();
@@ -437,7 +439,10 @@ export async function mountMain(activate, options = {}) {
       onTurnEnd: (listener) => {
         if (typeof listener !== 'function') throw new TypeError('onTurnEnd 需要函数');
         const error = deny('session.watchTurnEnd');
-        if (error) return Promise.reject(error);
+        if (error) {
+          logs.push({ level: 'error', args: ['session.onTurnEnd 订阅失败：', error] });
+          return () => {};
+        }
         calls.push({ api: 'session.onTurnEnd', args: [] });
         const entry = (event) => listener(event);
         turnEndListeners.add(entry);
@@ -515,6 +520,7 @@ export async function mountMain(activate, options = {}) {
   const mounted = {
     enso,
     calls,
+    logs,
     tool: (toolName, args, ctx) => invoke(tools, 'tool', toolName, [args, ctxOr(ctx)]),
     command: (id, ctx) => invoke(commands, 'command', id, [ctxOr(ctx)]),
     fire: (event, data, ctx, opts) => {
@@ -562,6 +568,11 @@ export interface TestingCall {
   args: unknown[];
 }
 
+export interface TestingLog {
+  level: 'error';
+  args: unknown[];
+}
+
 export interface FireOptions {
   timeoutMs?: number;
   totalTimeoutMs?: number;
@@ -570,6 +581,8 @@ export interface FireOptions {
 export interface Mounted {
   enso: TestingEnso;
   calls: TestingCall[];
+  /** 夹具记下的宿主日志。没权限的 session.onTurnEnd 记成 error。 */
+  logs: TestingLog[];
   tool(name: string, args: unknown, ctx?: Partial<EnsoCallContext>): Promise<unknown>;
   command(id: string, ctx?: Partial<EnsoCallContext>): Promise<unknown>;
   fire(
@@ -587,8 +600,8 @@ export interface Mounted {
 export interface MountOptions {
   /** 清单对象。有它就不读磁盘。 */
   manifest?: object;
-  /** 含 enso-plugin.json 的目录，或 file: URL。缺省是 enso-testing.mjs 所在目录。 */
-  dir?: string;
+  /** 含 enso-plugin.json 的目录。可以是路径、file: 字符串或 URL 对象。缺省是 enso-testing.mjs 所在目录。 */
+  dir?: string | URL;
   config?: Record<string, unknown>;
   /** 按公开名字覆盖宿主调用的返回值，例如 host['ui.status.update']。 */
   host?: { [api: string]: any };

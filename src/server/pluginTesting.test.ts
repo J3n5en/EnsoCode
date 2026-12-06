@@ -54,6 +54,7 @@ interface Mounted {
     [key: string]: unknown;
   };
   calls: { api: string; args: unknown[] }[];
+  logs: { level: string; args: unknown[] }[];
   tool: (name: string, args: unknown, ctx?: TestCtx) => Promise<unknown>;
   command: (id: string, ctx?: TestCtx) => Promise<unknown>;
   fire: (event: string, data: unknown, ctx?: TestCtx, opts?: FireOptions) => Promise<unknown>;
@@ -73,7 +74,7 @@ interface Harness {
     activate: (enso: Mounted['enso']) => unknown,
     options?: {
       manifest?: object;
-      dir?: string;
+      dir?: string | URL;
       config?: Record<string, unknown>;
       host?: Record<string, (...args: any[]) => unknown>;
       pluginId?: string;
@@ -338,6 +339,10 @@ describe('PLUGIN_TESTING_SOURCE', () => {
     expect(fromDir.enso.pluginId).toBe('from.dir');
     const fromUrl = await mountMain(async () => {}, { dir: pathToFileURL(dir).href });
     expect(fromUrl.enso.pluginId).toBe('from.dir');
+    const fromUrlObject = await mountMain(async () => {}, {
+      dir: new URL('./', pathToFileURL(`${dir}/`)),
+    });
+    expect(fromUrlObject.enso.pluginId).toBe('from.dir');
     const override = await mountMain(async () => {}, {
       dir,
       pluginId: 'override.id',
@@ -481,23 +486,37 @@ describe('PLUGIN_TESTING_SOURCE', () => {
     await turned.turnEnd('s1');
     expect(seen).toBe(1);
     expect(turned.calls).toContainEqual({ api: 'session.onTurnEnd', args: [] });
+    expect(turned.logs).toEqual([]);
     expect(JSON.stringify(turned.calls)).not.toContain('function');
 
-    await expect(
-      mountMain(
-        (enso) => {
-          const stop = enso.session.onTurnEnd(() => {
-            seen += 1;
-          });
-          return stop;
-        },
-        { manifest: { permissions: [] } }
-      )
-    ).rejects.toMatchObject({
-      code: 'PERMISSION_DENIED',
-      message: permissionDeniedMessage('session.read'),
-    });
+    let fired = 0;
+    let stop: unknown;
+    const deniedTurn = await mountMain(
+      (enso) => {
+        stop = enso.session.onTurnEnd(() => {
+          fired += 1;
+        });
+      },
+      { manifest: { permissions: [] } }
+    );
+    expect(typeof stop).toBe('function');
+    await deniedTurn.turnEnd('s-denied');
+    expect(fired).toBe(0);
     expect(seen).toBe(1);
+    expect(deniedTurn.calls).not.toContainEqual({ api: 'session.onTurnEnd', args: [] });
+    expect(deniedTurn.logs).toEqual([
+      {
+        level: 'error',
+        args: [
+          'session.onTurnEnd 订阅失败：',
+          expect.objectContaining({
+            code: 'PERMISSION_DENIED',
+            message: permissionDeniedMessage('session.read'),
+          }),
+        ],
+      },
+    ]);
+    (stop as () => void)();
   });
 
   it('enso 上的每个宿主调用都按权限表拒绝，表里的 API 也都能对上', async () => {
@@ -522,6 +541,21 @@ describe('PLUGIN_TESTING_SOURCE', () => {
       if (REGISTRATION.has(name)) continue;
       const api = PUBLIC_API[name];
       if (!api) continue;
+      if (name === 'session.onTurnEnd') {
+        const end = invokeLeaf(name, fn);
+        expect(typeof end, name).toBe('function');
+        expect(mounted.logs).toContainEqual({
+          level: 'error',
+          args: [
+            'session.onTurnEnd 订阅失败：',
+            expect.objectContaining({
+              code: 'PERMISSION_DENIED',
+              message: permissionDeniedMessage('session.read'),
+            }),
+          ],
+        });
+        continue;
+      }
       const required = PLUGIN_API_PERMISSIONS[api];
       const settled = await settle(invokeLeaf(name, fn));
       if (required.length === 0) {
