@@ -46,7 +46,7 @@ import {
   resolveSpaceIds,
 } from '../memory/space';
 import { GLOBAL_SPACE, parseSpaceId, projectSpaceId } from '../memory/types';
-import { runAgenticDreamCycle } from './agenticDream';
+import { MAX_AGENTIC_STEPS, runAgenticDreamCycle } from './agenticDream';
 import { markSessionPendingDream, runDreamCycle } from './dream';
 import { cleanupLegacyV1Models, getV1MigrationStatus, migrateV1ToV2 } from './migrateV1';
 import {
@@ -832,7 +832,7 @@ export class MemoryV2Service {
           totalSpaces: targetSpaceId ? 1 : 0,
           ...(targetSpaceId ? { currentSpaceId: targetSpaceId } : {}),
           currentStep: 0,
-          maxSteps: 8,
+          maxSteps: MAX_AGENTIC_STEPS,
           codeChecks: 0,
           appliedChanges: 0,
           startedAt: new Date().toISOString(),

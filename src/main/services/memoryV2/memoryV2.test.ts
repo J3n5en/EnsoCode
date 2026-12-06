@@ -4594,22 +4594,23 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
       if (sp === 'proj:secretary') {
         secStep += 1;
         if (secStep === 1) {
-          // 虽已 25 篇 >= 24 软上限，但存在存量流水账 -> 允许先新建干净承接主题
+          // 同一回合内：先新建干净承接主题（即使已满 24 篇），紧接着无 body 废弃旧日记并保留原正文
           return JSON.stringify({
-            action: 'memory_write',
-            path: 'experiences/release-tooling.md',
-            title: '发版与工具经验',
-            body: '提炼后的发版与工具规则。',
-          });
-        }
-        if (secStep === 2) {
-          return JSON.stringify({
-            action: 'memory_write',
-            path: 'experiences/2026-12-05-evening-pr-batch.md',
-            title: '12-05 晚流水账',
-            body: '已归并至 [[experiences/release-tooling.md]]。',
-            status: 'deprecated',
-            supersededBy: 'experiences/release-tooling.md',
+            actions: [
+              {
+                action: 'memory_write',
+                path: 'experiences/release-tooling.md',
+                title: '发版与工具经验',
+                body: '提炼后的发版与工具规则。',
+              },
+              {
+                action: 'memory_write',
+                path: 'experiences/2026-12-05-evening-pr-batch.md',
+                status: 'deprecated',
+                supersededBy: 'experiences/release-tooling.md',
+                reason: 'folded into release-tooling',
+              },
+            ],
           });
         }
       }
@@ -4629,6 +4630,7 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
     const dep = store.readDoc('proj:secretary', 'experiences/2026-12-05-evening-pr-batch.md')!;
     expect(dep.status).toBe('deprecated');
     expect(dep.supersededBy).toBe('experiences/release-tooling.md');
+    expect(dep.body).toBe('记录若干发版与工具经验。');
     store.close();
   });
 });

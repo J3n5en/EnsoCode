@@ -258,13 +258,13 @@ export function parseStage2Response(raw: string): Stage2Plan | null {
     if (!op || !normPath) continue;
     if (op === 'upsert') {
       const body = typeof entry.body === 'string' ? entry.body.trim() : '';
-      if (!body) continue;
-      const keywords = Array.isArray(entry.keywords)
-        ? entry.keywords.map((k) => String(k).trim()).filter(Boolean)
-        : undefined;
       const rawStatus =
         typeof entry.status === 'string' ? entry.status.trim().toLowerCase() : undefined;
       const status = isMemoryV2Status(rawStatus) ? rawStatus : undefined;
+      if (!body && status !== 'deprecated') continue;
+      const keywords = Array.isArray(entry.keywords)
+        ? entry.keywords.map((k) => String(k).trim()).filter(Boolean)
+        : undefined;
       const rawSuperseded =
         typeof entry.supersededBy === 'string'
           ? entry.supersededBy
@@ -1096,7 +1096,9 @@ export async function runDreamStage2(
         let finalTitle = op.title;
         let finalAbstract = op.abstract;
         let finalKeywords = op.keywords;
-        let finalBody = op.body ?? '';
+        let finalBody =
+          op.body?.trim() || (op.status === 'deprecated' && existingDoc ? existingDoc.body : '');
+        if (!finalBody) continue;
         let finalSource: MemoryV2Source =
           existingDoc?.source === 'user_stated' ? 'user_stated' : 'observed';
         let finalReason = op.reason;

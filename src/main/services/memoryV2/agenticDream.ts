@@ -43,15 +43,15 @@ import type { MemoryV2Store } from './store';
 /**
  * 深度 Agentic Dream 引擎（默认关闭，按需开启或手动触发）：
  * 对齐 Anthropic《The components of agent memory》中的离线多轮整理 Agent 思路：
- * - 多轮自主决策循环（硬上限 MAX_AGENTIC_STEPS = 8 步，单步最多 4 个并行动作）；
+ * - 多轮自主决策循环（硬上限 MAX_AGENTIC_STEPS = 12 步，单步最多 6 个并行动作）；
  * - 可按需读取旧记忆正文、检索 L2 原始会话证据，并针对项目空间调用「只读沙箱代码工具」
  *   （code_find / code_grep / code_read）核验代码库现状，主动发现并修正过时路径/架构决策；
  * - 严格守住所有安全与防膨胀边界：单锁 dream_leases、Tombstone 禁复活、空间软上限、
  *   路径越界/符号链接逃逸拦截、敏感文件（.env / 密钥）屏蔽、所有写入归档进可一键撤回 Diff。
  */
 
-export const MAX_AGENTIC_STEPS = 8;
-const MAX_ACTIONS_PER_STEP = 4;
+export const MAX_AGENTIC_STEPS = 12;
+const MAX_ACTIONS_PER_STEP = 6;
 const MAX_TOOL_OUTPUT_CHARS = 3_200;
 /** 深度整理 `memory_read` 单页正文切片上限（低于 MAX_TOOL_OUTPUT_CHARS，确保头部大纲与尾部翻页标记不被二次截断） */
 export const AGENTIC_MEMORY_READ_CHUNK_CHARS = 2_400;
@@ -320,7 +320,7 @@ Available tools (return ONLY a single JSON object per turn — either {"action":
 Memory & Evidence Tools:
 - {"action":"memory_list"} — list full catalog of existing memories in this space (paths, abstracts, links, reads, retrievals, [DEPRECATED], [VERIFIED], [STALE_VERIFICATION], [DATED_LOG], [OVERSIZED_TOPIC], [STALE_CANDIDATE], [LOW_ADOPTION], [LARGE_AGGREGATE]).
 - {"action":"memory_read","path":"<relPath>","offset":0} — read an existing memory file. Long files return a bounded chunk with [CHUNK start..end/total | hasMore=true, nextOffset=N]; pass offset=N on the next step to page through the rest before splitting or pruning.
-- {"action":"memory_write","path":"<relPath>","title":"...","abstract":"<=120 chars","keywords":["中文","English",...],"body":"markdown with [[other/topic.md]] links","reason":"why","contested":false,"status":"active","supersededBy":"<optional replacement relPath>","verified":false} — create or update a memory in place. Set "contested":true when preserving a "## Pending Conflict" section; set "status":"deprecated" + "supersededBy" when preserving a superseded historical decision instead of deleting; set "verified":true after confirming facts against current code or evidence. Allowed paths: profile.md, context.md, preferences/<slug>.md, decisions/<slug>.md, experiences/<slug>.md, or clean 1-3 level domain folders like release/<slug>.md, architecture/<slug>.md.
+- {"action":"memory_write","path":"<relPath>","title":"...","abstract":"<=120 chars","keywords":["中文","English",...],"body":"markdown with [[other/topic.md]] links","reason":"why","contested":false,"status":"active","supersededBy":"<optional replacement relPath>","verified":false} — create or update a memory in place. Set "contested":true when preserving a "## Pending Conflict" section; set "status":"deprecated" + "supersededBy" when preserving a superseded historical decision instead of deleting (for an existing file being marked "deprecated", you may OMIT "body" — the host preserves the original body verbatim); set "verified":true after confirming facts against current code or evidence. Allowed paths: profile.md, context.md, preferences/<slug>.md, decisions/<slug>.md, experiences/<slug>.md, or clean 1-3 level domain folders like release/<slug>.md, architecture/<slug>.md.
 - {"action":"memory_delete","path":"<relPath>","reason":"why"} — delete obsolete, contradicted, or duplicate memory. NEVER delete source="user_stated" unless the user explicitly asked to forget it.
 - {"action":"session_search","query":"<keywords>","after":"<optional ISO date>","before":"<optional ISO date>"} — search raw L2 session transcripts to double-check exact commands, flags, or user wording.${codeToolDocs}
 - {"action":"finish","summary":"1 concise sentence in the user's primary language describing what was verified and changed"} — end the session.
@@ -329,7 +329,7 @@ Strict rules:
 1. MERGE FIRST & STAY CONCISE: Keep the space <= ${DREAM_SPACE_SOFT_CAP} files (at most ${DREAM_MAX_NEW_DOCS_PER_CYCLE} new files per run; prefer updating existing files in place). Keep each topic file focused (soft target <= ${DREAM_TOPIC_SOFT_MAX_CHARS} chars): rewrite rules concisely instead of appending per-PR case logs or ephemeral review chatter.
 2. SLIM [LARGE_AGGREGATE] / [OVERSIZED_TOPIC] & FOLD [DATED_LOG]:
    - NEVER create new date-stamped diary or PR-batch files (e.g. YYYY-MM-DD-*.md, *-pr-batch-*.md).
-   - For existing [DATED_LOG] files: extract durable rules/decisions into clean topic files first, then mark the old dated log "status":"deprecated" + "supersededBy":"<target/topic.md>" (preserves history losslessly while cleaning L1 index).
+   - For existing [DATED_LOG] files: fold incrementally instead of reading every file first! Read 2-4 dated logs, then in the SAME {"actions":[...]} batch write/update the target topic file first and immediately follow with {"action":"memory_write","path":"<dated-log>","status":"deprecated","supersededBy":"<target/topic.md>","reason":"folded"} (omitting "body" so the host preserves the original text verbatim and saves steps/tokens). Do NOT leave dated logs active after extracting their content into topic files.
    - For [OVERSIZED_TOPIC: ...] (> 3000c) or [LARGE_AGGREGATE: ...] (> ${DREAM_LARGE_AGGREGATE_CHARS}c): NEVER append to them. Distill and rewrite concisely toward <= ${DREAM_TOPIC_SOFT_MAX_CHARS} chars by dropping one-off PR numbers/event logs while keeping every durable rule, command, and invariant intact.
 3. CONFLICT DISCIPLINE (PROTECT HIGH-AUTHORITY MEMORIES): For high-authority memories (source="user_stated", decisions/*, preferences/*, profile.md):
    - Only overwrite in place when a newer session contains an explicit user reversal ("改为/换成/改用/不再使用/废弃/推翻/actually switch to/stop using"), and concisely note the superseded choice.
@@ -645,10 +645,20 @@ export async function runAgenticDream(
           const p = typeof act.path === 'string' ? act.path : '';
           const norm = normalizeMemoryRelPath(p);
           if (!norm) return { done: false, output: `Error: invalid memory path "${p}".` };
-          const body = typeof act.body === 'string' ? act.body.trim() : '';
+
+          const rawStatus =
+            typeof act.status === 'string' ? act.status.trim().toLowerCase() : undefined;
+          const requestedStatus: MemoryV2Status | undefined = isMemoryV2Status(rawStatus)
+            ? rawStatus
+            : undefined;
+          const isNewFile = !existingPathSet.has(norm);
+          const existingDoc = isNewFile ? null : store.readDoc(spaceId, norm);
+          const rawBody = typeof act.body === 'string' ? act.body.trim() : '';
+          // 对已有文档仅做 status="deprecated" 归档时允许省略 body，宿主直接保留原正文，省 token 且不丢历史
+          const body =
+            rawBody || (requestedStatus === 'deprecated' && existingDoc ? existingDoc.body : '');
           if (!body) return { done: false, output: 'Error: body is required for memory_write.' };
 
-          const isNewFile = !existingPathSet.has(norm);
           if (isNewFile && isDatedLogMemoryPath(norm)) {
             return {
               done: false,
@@ -671,7 +681,6 @@ export async function runAgenticDream(
             ? act.keywords.map((k) => String(k).trim()).filter(Boolean)
             : undefined;
           const rawReason = typeof act.reason === 'string' ? act.reason.trim() : undefined;
-          const existingDoc = isNewFile ? null : store.readDoc(spaceId, norm);
           let finalTitle = typeof act.title === 'string' ? act.title.trim() : undefined;
           let finalAbstract = typeof act.abstract === 'string' ? act.abstract.trim() : undefined;
           let finalKeywords = keywords;
@@ -681,11 +690,6 @@ export async function runAgenticDream(
           let finalReason = rawReason;
           let conflictGuarded = false;
 
-          const rawStatus =
-            typeof act.status === 'string' ? act.status.trim().toLowerCase() : undefined;
-          const requestedStatus: MemoryV2Status | undefined = isMemoryV2Status(rawStatus)
-            ? rawStatus
-            : undefined;
           const rawSuperseded =
             typeof act.supersededBy === 'string'
               ? act.supersededBy
