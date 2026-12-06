@@ -165,7 +165,7 @@ Enso 安装插件时只复制目录，不会执行 `npm install`，也不会在�
 - `methods`：`{ name, timeoutMs }`，给 `renderer.handle` 注册的方法声明更长的超时，1000 到 120000 毫秒的整数。没声明的方法 2 秒超时。
 - `configuration`：`{ key, title, description?, secret?, type?, default?, options?, min?, max?, pathKind? }`，最多 20 项。`key` 匹配 `^[A-Za-z][A-Za-z0-9_]{0,31}$`，`title` 最长 60 字符。`type` 是 `string`（缺省）、`number`（可带 `min` / `max`）、`boolean`、`enum`（必须带 `options`）、`path`（可带 `pathKind: 'file' | 'directory'`）或 `model`（`default` 只能是 `session` 或 `title`，每个插件最多一个，决定 `agent.run` 用的模型，见「只读代理」）；只有 `string` 能设 `secret`。用户在设置页或命令行里填写，插件用 `enso.config.get()` 读取。
 - `events`：`{ event, mode?, failClosed?, tools? }`，订阅会话事件，见下文「会话事件」。
-- `schedules`：`{ id, intervalSeconds, timeoutMs? }`，最多 10 个。间隔 60 到 86400 秒，单次缺省 60 秒超时。
+- `schedules`：`{ id, intervalSeconds, timeoutMs? }`，最多 10 个。间隔 60 到 86400 秒，单次缺省 60 秒超时。只支持固定间隔；按日历时间（cron）运行由插件自己实现，如 `enso.scheduler`。计时规则见「常驻与定时任务」。
 - `exports`：`{ name, timeoutMs? }`，允许其他插件调用的方法。
 - `dynamic`：`{ tools?, commands? }`，运行期最多能额外注册多少工具（0–50）和命令（0–20），缺省都是 0。
 - `contactChannels`：`{ id, title, icon?, settingsView? }`，需要 `secretary.contact`。秘书联系方式页多一张渠道卡片；`settingsView` 是插件内的 `.html` 登录页（如扫码），嵌在卡片里，需要 `ui.view`。见「秘书联系方式」。
@@ -502,6 +502,8 @@ export function activate(enso) {
 ### 常驻与定时任务
 
 `resident: true` 的插件启用后就拉起进程并一直运行，意外退出 5 秒后重启；同时最多 5 个常驻插件，超出的不启动并在设置页显示原因。清单 `schedules` 声明的任务按间隔执行，同一个任务上一次没跑完时跳过这一次；设置页显示最近一次的运行时间和错误。停用插件后常驻进程退出、定时任务停止。崩溃停用规则同样适用。
+
+宿主按（插件，任务 id）把每次开始运行的时间记在本地，应用重启不会让计时归零。应用启动或插件启用时：从没跑过、或距上次开始已满一个间隔的任务立刻跑一次，错过多少次都只补这一次；没满的只等剩下的时间。之后按固定间隔继续。停用保留这份记录，卸载时一起删掉，重装后按从没跑过处理。
 
 ### 插件间调用
 

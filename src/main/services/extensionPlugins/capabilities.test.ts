@@ -57,9 +57,13 @@ function createService(
     notify?: (input: unknown) => boolean;
     sessionKind?: (sessionId: string) => 'normal' | 'secretary';
     sharedHost?: boolean;
+    /** 沿用同一个目录模拟应用重启 */
+    root?: string;
+    /** 插件进程空闲多久退出；拨钟跨小时的用例要让进程一直在，免得重拉进程的真 I/O 跟不上假时钟 */
+    idleMs?: number;
   } = {}
 ) {
-  const root = temp('plugins-root-');
+  const root = extra.root ?? temp('plugins-root-');
   const bridge = vi.fn(() => ({ ok: true as const }));
   const service = new ExtensionPluginService({
     root,
@@ -70,6 +74,7 @@ function createService(
     sessionBridge: () => ({ inject: bridge, abort: vi.fn(() => ({ ok: true as const })) }),
     ...(extra.sessionKind ? { sessionKind: extra.sessionKind } : {}),
     ...(extra.sharedHost !== undefined ? { sharedHost: extra.sharedHost } : {}),
+    ...(extra.idleMs !== undefined ? { idleMs: extra.idleMs, backgroundIdleMs: extra.idleMs } : {}),
     fork: fork as never,
     pluginLoggingEnabled: () => true,
     gate: {
@@ -1159,7 +1164,7 @@ describe('插件能力', () => {
   });
 
   it('权限不变的更新改了定时任务间隔，旧计时器撤掉并按新间隔重排', async () => {
-    const { service, root } = createService();
+    const { service, root } = createService(undefined, { idleMs: 3600_000 });
     const plugin = (version: string, intervalSeconds: number) => ({
       'enso-plugin.json': manifest({
         version,
@@ -1191,10 +1196,109 @@ describe('插件能力', () => {
     await install(service, plugin('1.1.0', 120));
     await warmUp();
     const ticks = join(pluginDataPath(root, 'example.demo'), 'ticks.txt');
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(existsSync(ticks)).toBe(false);
+    // 从没跑过的任务一排上就跑；旧版 60 秒的计时器已撤掉，只剩新版按 120 秒走
     await vi.advanceTimersByTimeAsync(60_000);
     expect(readFileSync(ticks, 'utf8')).toBe('1.1.0;');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(readFileSync(ticks, 'utf8')).toBe('1.1.0;1.1.0;');
+  });
+
+  describe('定时任务跨重启不从零计时', () => {
+    const HOUR = 3600_000;
+    const DAY = 24 * HOUR;
+    const tickPlugin = () => ({
+      'enso-plugin.json': manifest({
+        permissions: ['agent.tool', 'process.background'],
+        contributes: {
+          agentTools: [{ name: 'lookup', description: '查询', parameters: { type: 'object' } }],
+          schedules: [{ id: 'tick', intervalSeconds: 3600 }],
+        },
+      }),
+      'main.mjs': `import { appendFileSync } from 'node:fs';
+        export function activate(enso) {
+          enso.schedules.register('tick', () => { appendFileSync(enso.dataDir + '/ticks.txt', 'x'); });
+          enso.tools.register('lookup', async () => 'ok');
+        }`,
+    });
+    const warmUp = (service: ExtensionPluginService) =>
+      service.callTool({
+        toolName: 'plugin_example-demo__lookup',
+        args: {},
+        sessionId: 's',
+        projectRoot: null,
+      });
+    const ticksOf = (root: string) => {
+      const file = join(pluginDataPath(root, 'example.demo'), 'ticks.txt');
+      return existsSync(file) ? readFileSync(file, 'utf8') : '';
+    };
+    /** 首次启动：装好启用后起后台，从没跑过的任务立刻跑一次 */
+    async function firstBoot() {
+      const { service, root } = createService(undefined, { idleMs: DAY });
+      await install(service, tickPlugin());
+      await service.setEnabled('example.demo', true);
+      await warmUp(service);
+      vi.useFakeTimers();
+      service.startBackground();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ticksOf(root)).toBe('x');
+      return { service, root };
+    }
+    /** 关掉旧实例，拨钟后在同一目录起新实例 */
+    async function restart(previous: ExtensionPluginService, root: string, elapsedMs: number) {
+      await previous.dispose();
+      vi.setSystemTime(Date.now() + elapsedMs);
+      const { service } = createService(undefined, { root, idleMs: DAY });
+      await warmUp(service);
+      service.startBackground();
+      return service;
+    }
+
+    it('首次启动立刻跑一次，之后按完整间隔', async () => {
+      const { root } = await firstBoot();
+      await vi.advanceTimersByTimeAsync(HOUR - 1);
+      expect(ticksOf(root)).toBe('x');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ticksOf(root)).toBe('xx');
+    });
+
+    it('重启时已过期：立刻补跑，错过多次也只补一次，之后按完整间隔', async () => {
+      const first = await firstBoot();
+      await restart(first.service, first.root, 5 * HOUR);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ticksOf(first.root)).toBe('xx');
+      await vi.advanceTimersByTimeAsync(HOUR - 1);
+      expect(ticksOf(first.root)).toBe('xx');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ticksOf(first.root)).toBe('xxx');
+    });
+
+    it('重启时未过期：只等剩余时间，不从零等一个完整间隔', async () => {
+      const first = await firstBoot();
+      await restart(first.service, first.root, 20 * 60_000);
+      await vi.advanceTimersByTimeAsync(40 * 60_000 - 1);
+      expect(ticksOf(first.root)).toBe('x');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ticksOf(first.root)).toBe('xx');
+    });
+
+    it('停用保留上次运行时间；卸载撤掉计时器并清掉它，重装按没跑过处理', async () => {
+      const { service, root } = await firstBoot();
+      await service.setEnabled('example.demo', false);
+      await service.setEnabled('example.demo', true);
+      await warmUp(service);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ticksOf(root)).toBe('x');
+
+      expect((await service.uninstall('example.demo')).ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(2 * HOUR);
+      expect(ticksOf(root)).toBe('');
+
+      await install(service, tickPlugin());
+      await service.setEnabled('example.demo', true);
+      await warmUp(service);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ticksOf(root)).toBe('x');
+    });
   });
 
   it('常驻不超过 5 个，意外退出 5 秒后重拉', async () => {

@@ -139,6 +139,7 @@ import {
   readRegistry,
   writeRegistry,
 } from './registry';
+import { firstRunDelayMs, ScheduleRunStore } from './scheduleRuns';
 import { SessionBadgeBoard } from './sessionBadges';
 import { SessionMetadataStore } from './sessionMetadata';
 import { SharedPluginHost } from './sharedHost';
@@ -408,6 +409,8 @@ export class ExtensionPluginService {
   private badgeTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly sessionMetadata: SessionMetadataStore;
   private readonly injectGrants: PluginInjectGrantStore;
+  /** 定时任务上次开始运行的时间，落盘；重启后按它补跑或排剩余时间 */
+  private readonly scheduleStarts: ScheduleRunStore;
   private readonly progressTaps = new Map<string, (text: string) => void>();
   private readonly gateManifests = new Map<string, ExtensionPluginManifest>();
   private readonly trialing = new Set<string>();
@@ -420,17 +423,7 @@ export class ExtensionPluginService {
   private readonly starting = new Set<string>();
   private readonly residentTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly restartGen = new Map<string, number>();
-  private readonly scheduleRuns = new Map<
-    string,
-    {
-      running: boolean;
-      timer: ReturnType<typeof setInterval>;
-      /** 当前生效的定义；换版后由 armSchedules 就地替换，计时器触发时读这里而不是闭包里的旧定义 */
-      schedule: ExtensionPluginManifest['contributes']['schedules'][number];
-      lastRunAt?: number;
-      lastError?: string;
-    }
-  >();
+  private readonly scheduleRuns = new Map<string, ScheduleRunState>();
   private githubPoll: ReturnType<typeof createGithubPollQuiet> | null = null;
 
   private pollQuiet(): ReturnType<typeof createGithubPollQuiet> {
@@ -461,6 +454,7 @@ export class ExtensionPluginService {
     this.viewState = new ViewStateStore(options.root);
     this.sessionMetadata = new SessionMetadataStore(options.root);
     this.injectGrants = new PluginInjectGrantStore(options.root);
+    this.scheduleStarts = new ScheduleRunStore(options.root);
     const registry = readRegistry(options.root);
     this.records = registry.plugins;
     this.gate = new PluginHostGate({
@@ -1121,6 +1115,7 @@ export class ExtensionPluginService {
     this.viewState.remove(id);
     this.sessionMetadata.remove(id);
     this.injectGrants.remove(id);
+    this.scheduleStarts.remove(id);
   }
 
   /**
@@ -2951,7 +2946,7 @@ export class ExtensionPluginService {
 
   private armSchedules(): void {
     if (this.isDisposed) {
-      for (const state of this.scheduleRuns.values()) clearInterval(state.timer);
+      for (const state of this.scheduleRuns.values()) clearTimeout(state.timer);
       this.scheduleRuns.clear();
       return;
     }
@@ -2968,26 +2963,31 @@ export class ExtensionPluginService {
               existing.schedule = schedule;
               continue;
             }
-            clearInterval(existing.timer);
+            clearTimeout(existing.timer);
             this.scheduleRuns.delete(key);
           }
-          const state: NonNullable<ReturnType<typeof this.scheduleRuns.get>> = {
-            running: false,
-            schedule,
-            timer: setInterval(
-              () => void this.runSchedule(id, state.schedule),
-              schedule.intervalSeconds * 1000
-            ),
-          };
+          const state: ScheduleRunState = { running: false, schedule };
           this.scheduleRuns.set(key, state);
+          // 不从零计时：按落盘的上次开始时间补跑一次或只等剩余时间
+          const lastRunAt = this.scheduleStarts.lastRunAt(id, schedule.id);
+          const intervalMs = schedule.intervalSeconds * 1000;
+          this.armScheduleTimer(id, state, firstRunDelayMs(lastRunAt, intervalMs, Date.now()));
         }
       }
     }
     for (const [key, state] of this.scheduleRuns) {
       if (wanted.has(key)) continue;
-      clearInterval(state.timer);
+      clearTimeout(state.timer);
       this.scheduleRuns.delete(key);
     }
+  }
+
+  /** 每次触发先排下一次，固定节拍不受这次跑多久影响；撤掉任务时清的总是最新这个计时器 */
+  private armScheduleTimer(pluginId: string, state: ScheduleRunState, delayMs: number): void {
+    state.timer = setTimeout(() => {
+      this.armScheduleTimer(pluginId, state, state.schedule.intervalSeconds * 1000);
+      void this.runSchedule(pluginId, state.schedule);
+    }, delayMs);
   }
 
   private async runSchedule(
@@ -3001,6 +3001,7 @@ export class ExtensionPluginService {
     let proc: PluginProcessHandle | undefined;
     try {
       proc = this.processFor(pluginId);
+      this.scheduleStarts.markStarted(pluginId, schedule.id, Date.now());
       await this.invoke(
         pluginId,
         'schedule.run',
@@ -3351,6 +3352,15 @@ const lastErrorField = (lastError: { at: number; message: string } | undefined) 
   lastError ? { lastError: { at: lastError.at, message: lastError.message } } : {};
 
 const scheduleKey = (pluginId: string, id: string) => `${pluginId}\n${id}`;
+
+interface ScheduleRunState {
+  running: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+  /** 当前生效的定义；换版后由 armSchedules 就地替换，计时器触发时读这里而不是闭包里的旧定义 */
+  schedule: ExtensionPluginManifest['contributes']['schedules'][number];
+  lastRunAt?: number;
+  lastError?: string;
+}
 
 const observeLaneKey = (
   id: string,
