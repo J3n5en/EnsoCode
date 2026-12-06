@@ -40,7 +40,7 @@ export const PLUGIN_USAGE = `用法: enso-server plugin <action>
   config <id> key=value ...    设置；key= 留空则在终端里输入（不进 shell 历史）
            [--unset key]       清除某项
   validate <目录>              校验 enso-plugin.json，并确认 main / renderer 入口存在
-  init <目录> [--id <id>]      生成最小插件（清单、带 hello 工具的 main.mjs、测试、类型引用）
+  init <目录> [--id <id>]      生成最小插件（清单、带 hello 工具的 main.mjs、示例 skill、测试、类型引用）
            [--ui] [--view]     --ui 加渲染模块 ui.js，--view 加侧栏页面
   pack <目录> [--out <zip>]    校验后打成确定性 zip（排除隐藏文件、node_modules、test/），输出 sha256
   testing <目录>               写入 enso-testing.mjs 与 test/main.test.mjs，用 node --test 测 main.mjs`;
@@ -54,6 +54,8 @@ export interface PluginCliDeps {
   log(line: string): void;
   cwd: string;
   interactive: boolean;
+  /** init 成功后的下一步。缺省仍打印 enso-server 的命令。 */
+  afterInit?(dir: string): void;
 }
 
 const list = (items: readonly string[]) => (items.length ? items.join(', ') : '无');
@@ -321,6 +323,20 @@ function lstatOrNull(path: string): ReturnType<typeof lstatSync> | null {
 
 const pathTaken = (path: string): boolean => lstatOrNull(path) !== null;
 
+/** 每一级父目录必须不存在，或是普通目录。中间的符号链接会把文件写到插件目录以外。 */
+function assertOrdinaryDirectory(root: string, relFile: string): void {
+  const relDir = dirname(relFile);
+  if (relDir === '.') return;
+  const parts = relDir.split(/[/\\]/).filter((part) => part.length > 0 && part !== '.');
+  let acc = '';
+  for (const part of parts) {
+    acc = acc.length > 0 ? `${acc}/${part}` : part;
+    const stat = lstatOrNull(join(root, acc));
+    if (!stat) return;
+    if (!stat.isDirectory()) throw new Error(`${acc} 不是普通目录（可能是符号链接）`);
+  }
+}
+
 function readManifestFile(dir: string): unknown {
   let text: string;
   try {
@@ -438,6 +454,23 @@ function displayName(id: string): string {
   return (last.charAt(0).toUpperCase() + last.slice(1)).slice(0, 60);
 }
 
+/** 示例 skill 的目录名。取插件 id 的最后一段，和 frontmatter 的 name 相同。 */
+function skillSlug(id: string): string {
+  return id.split('.').pop() ?? 'plugin';
+}
+
+function exampleSkill(slug: string): string {
+  return `---
+name: ${slug}
+description: Example skill for this plugin. Rewrite this line to say when the agent should use it.
+---
+
+# ${slug}
+
+Replace this with the steps the agent should follow.
+`;
+}
+
 /** init 生成的 jsconfig.json；`include` 只放能在 strict 下通过类型检查的源码 */
 export function pluginJsconfig(typesPath: string, include: readonly string[]) {
   return {
@@ -535,6 +568,7 @@ function scaffoldFiles(
   { ui, view }: InitOptions
 ): [string, string][] {
   const name = displayName(id);
+  const slug = skillSlug(id);
   const manifest = {
     schemaVersion: 1,
     id,
@@ -555,6 +589,7 @@ function scaffoldFiles(
           },
         },
       ],
+      skills: [`skills/${slug}`],
       ...(view ? { views: [{ id: 'main', title: name.slice(0, 40), entry: 'view.html' }] } : {}),
     },
   };
@@ -563,6 +598,7 @@ function scaffoldFiles(
   return [
     ['enso-plugin.json', json(manifest)],
     ['main.mjs', mainSource(view)],
+    [`skills/${slug}/SKILL.md`, exampleSkill(slug)],
     ...(ui ? ([['ui.js', UI_SOURCE]] as [string, string][]) : []),
     ...(view
       ? ([
@@ -588,10 +624,7 @@ function runInit(target: string, flags: string[], deps: PluginCliDeps): void {
   // lstat 而不是 existsSync：悬空的符号链接也算已有，否则 writeFileSync 会顺着它写到目录外
   const clash = files.find(([name]) => pathTaken(join(dir, name)));
   if (clash) throw new Error(`目录里已经有 ${clash[0]}`);
-  for (const sub of new Set(files.map(([name]) => dirname(name)).filter((sub) => sub !== '.'))) {
-    const stat = lstatOrNull(join(dir, sub));
-    if (stat && !stat.isDirectory()) throw new Error(`${sub} 不是普通目录（可能是符号链接）`);
-  }
+  for (const [name] of files) assertOrdinaryDirectory(dir, name);
   for (const [name, text] of files) {
     mkdirSync(dirname(join(dir, name)), { recursive: true });
     writeFileSync(join(dir, name), text, { flag: 'wx' });
@@ -601,6 +634,10 @@ function runInit(target: string, flags: string[], deps: PluginCliDeps): void {
     deps.log(
       '⚠ 没找到 types/enso-plugin.d.ts：类型检查前把 jsconfig.json 里 paths.enso-plugin 改成 EnsoCode 仓库里这份声明的路径'
     );
+  if (deps.afterInit) {
+    deps.afterInit(dir);
+    return;
+  }
   deps.log('下一步：');
   deps.log(`  cd ${dir}`);
   deps.log('  npx -p typescript tsc -p jsconfig.json   类型检查');
