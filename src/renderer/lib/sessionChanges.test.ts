@@ -256,6 +256,28 @@ describe('aggregateSessionChanges', () => {
     expect(result.createdPaths).toEqual(['empty-added.ts']);
   });
 
+  // 记录里的 path 就是工具真正落盘的名字：pi write / apply_patch 都不解 git 引号，
+  // 模型传 `"notes.md"` 时磁盘上新建的是带引号的那个文件。把它解成 notes.md，
+  // 「删除文件」就会删掉用户原有的 notes.md
+  it('引号包住的记录路径按字面归一化，新建判定落在工具写出的那个文件上', () => {
+    const quoted = '"notes.md"';
+    const result = aggregateSessionChanges({
+      tools: [
+        {
+          path: quoted,
+          edits: null,
+          writeContent: null,
+          fileChange: { path: quoted, oldText: '', newText: 'x', type: 'add' },
+        },
+      ],
+      snapshots: {},
+      currentByPath: { [quoted]: 'x' },
+      workspaceRoot: '/ws',
+    });
+    expect(result.files.map((file) => file.path)).toEqual([quoted]);
+    expect(result.createdPaths).toEqual([quoted]);
+  });
+
   it('引号写法与真实写法折成同一行，快照 key 一起归一化', () => {
     const result = aggregateSessionChanges({
       tools: [
@@ -969,6 +991,15 @@ describe('toChangeRelativePath', () => {
     expect(toChangeRelativePath(literal, '/ws')).toBe(literal);
     expect(toChangeRelativePath(`/ws/${literal}`, '/ws')).toBe(literal);
     expect(toChangeRelativePath('PHP-\\351\\253\\230', '/ws')).toBe('PHP-\\351\\253\\230');
+  });
+
+  // pi write 收到 `"PHP-\351\253\230.md"` 会在磁盘上建一个名字就是这串字符的文件，
+  // 读盘/打开/还原必须指向它，而不是另一个叫 PHP-高.md 的文件
+  it('整串带引号的记录路径同样按字面返回', () => {
+    expect(toChangeRelativePath('"PHP-\\351\\253\\230.md"', '/ws')).toBe(
+      '"PHP-\\351\\253\\230.md"'
+    );
+    expect(toChangeRelativePath('"notes.md"', '/ws')).toBe('"notes.md"');
   });
 
   // 读盘也走这里：引号形态不解开，读 current 全文就永远拿不到内容
