@@ -13,6 +13,8 @@
  * 秘书 / Bot 的人设由 personaExtension 换进 pi 的开头角色段，那里不带标签，上面的取段认不出来；
  * 它由调用方从人设本身传进来，作为 `<role>` 段放在最前。
  */
+import path from 'node:path';
+
 /** 与 pi 的 CatalogSkill 同形。shared 不引用 agent，所以在这里另声明一份。 */
 export interface EnsoAppendSkill {
   name: string;
@@ -133,13 +135,24 @@ function wrapSkills(body: string): string {
   return `<skills>\n${body}\n</skills>`;
 }
 
+function visibleSkills(skills: readonly EnsoAppendSkill[]): EnsoAppendSkill[] {
+  return skills.filter((item) => !item.disableModelInvocation);
+}
+
+/**
+ * 列给模型的技能必须读得到：agy 的读文件走 fs/read_text_file，只放行这些根。
+ * SKILL.md 放开所在目录（技能内相对路径按它解析）；单文件技能只放开文件本身，免得把它的上级目录整个放开。
+ */
+export function skillReadRoots(skills: readonly EnsoAppendSkill[]): string[] {
+  return visibleSkills(skills).map((item) =>
+    path.basename(item.filePath) === 'SKILL.md' ? path.dirname(item.filePath) : item.filePath
+  );
+}
+
 /** 按名字排序后整行截断。放不下一整行，或没有任何可见技能时，不输出空标签。 */
 function renderSkillsBlock(skills: readonly EnsoAppendSkill[], limit: number): string {
   if (limit <= 0) return '';
-  const visible = skills
-    .filter((item) => !item.disableModelInvocation)
-    .slice()
-    .sort((a, b) => a.name.localeCompare(b.name, 'en'));
+  const visible = visibleSkills(skills).sort((a, b) => a.name.localeCompare(b.name, 'en'));
   if (visible.length === 0) return '';
   const rows = visible.map(skillLine);
   const kept: string[] = [];

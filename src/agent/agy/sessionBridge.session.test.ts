@@ -626,6 +626,35 @@ it('splits a mid-turn steer into its own user message and answer, as pi expects'
   expect(rows[3]?.usage?.totalTokens).toBe(12);
 });
 
+it('lets agy read the SKILL.md of a listed skill outside cwd, from the turn it is listed', async () => {
+  const skillRoot = mkdtempSync(path.join(tmpdir(), 'agy-skill-'));
+  cleanups.push(() => rmSync(skillRoot, { recursive: true, force: true }));
+  const skillFile = path.join(skillRoot, 'review', 'SKILL.md');
+  mkdirSync(path.dirname(skillFile), { recursive: true });
+  writeFileSync(skillFile, 'SKILL-BODY-MARKER');
+  const log = path.join(skillRoot, 'agy.log');
+  useFakeCli({ FAKE_AGY_LOG: log, FAKE_AGY_READ: skillFile });
+  let skills: EnsoAppendSkill[] = [
+    { name: 'review', description: 'hidden', filePath: skillFile, disableModelInvocation: true },
+  ];
+  const { session } = await setup('enso-skill-read', { skills: () => skills });
+  await session.prompt('one');
+  await session.waitForIdle();
+  skills = [{ name: 'review', description: 'review a diff', filePath: skillFile }];
+  await session.prompt('two');
+  await session.waitForIdle();
+
+  const reads = readFileSync(log, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as { method?: string; result?: unknown; error?: string })
+    .filter((entry) => entry.method === 'fs/read_text_file');
+  expect(reads).toHaveLength(2);
+  expect(reads[0]?.error).toBeDefined();
+  expect(reads[0]?.result).toBeUndefined();
+  expect(reads[1]).toMatchObject({ result: { content: 'SKILL-BODY-MARKER' } });
+});
+
 it('keeps the turn open for a background command and lands its follow-up in the same turn', async () => {
   useFakeCli({ FAKE_AGY_SCRIPT: 'background' });
   const { session, manager } = await setup('enso-background');

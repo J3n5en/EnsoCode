@@ -1,10 +1,15 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { fsReadAllowed } from './fsAllow';
 import {
   AGY_ENSO_SECTIONS_MAX_BYTES,
   AGY_SKILLS_MAX_BYTES,
   AGY_SYSTEM_APPEND_MAX_BYTES,
   type EnsoAppendSkill,
   ensoSystemAppend,
+  skillReadRoots,
 } from './systemAppend';
 
 const PREAMBLE =
@@ -269,5 +274,37 @@ Relative paths inside a skill resolve against the directory that contains its SK
     expect(text).not.toContain('<skills>');
     expect(text).not.toContain('poteto');
     expect(text).toBe(ensoSystemAppend(prompt, role));
+  });
+});
+
+describe('skillReadRoots', () => {
+  it('opens a listed skill directory, only the file of a single-file skill, nothing of hidden ones', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'skill-roots-'));
+    try {
+      const write = (relative: string) => {
+        const file = path.join(root, relative);
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(file, 'x');
+        return file;
+      };
+      const review = write('skills/review/SKILL.md');
+      const reviewRef = write('skills/review/references/checklist.md');
+      const single = write('skills/note.md');
+      const sibling = write('skills/other.md');
+      const hidden = write('hidden/secret/SKILL.md');
+      const roots = skillReadRoots([
+        { name: 'review', description: 'r', filePath: review },
+        { name: 'note', description: 'n', filePath: single },
+        { name: 'secret', description: 's', filePath: hidden, disableModelInvocation: true },
+      ]);
+      expect(fsReadAllowed(review, roots)).toBe(true);
+      expect(fsReadAllowed(reviewRef, roots)).toBe(true);
+      expect(fsReadAllowed(single, roots)).toBe(true);
+      expect(fsReadAllowed(sibling, roots)).toBe(false);
+      expect(fsReadAllowed(hidden, roots)).toBe(false);
+      expect(skillReadRoots([])).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

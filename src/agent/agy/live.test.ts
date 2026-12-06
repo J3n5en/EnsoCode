@@ -44,7 +44,7 @@ export async function openLive(
     cwd,
     env: agyChildEnv(process.env),
     clientVersion: '0.3.14',
-    readRoots: [cwd],
+    readRoots: () => [cwd],
     timeoutMs: 90_000,
     ...extra,
   });
