@@ -81,8 +81,20 @@ const OPTIMISTIC_RESYNC_EVENT: Readonly<Record<string, string>> = {
 };
 /** 本次 iframe 生命周期内已完成首次乐观返回的通道 key（同一通道仅首读走乐观，重读直接走线上校对） */
 const optimisticServedKeys = new Set<string>();
-/** 正在后台校对中的持久化 store 名：校对落地前拒收对应 SETTINGS_WRITE_KEY，防止用本地旧缓存覆盖宿主新状态 */
+/** 正在后台校对中的持久化 store 名：校对落地前对应 SETTINGS_WRITE_KEY 先暂存，防止用本地旧缓存覆盖宿主新状态 */
 const pendingOptimisticStores = new Set<string>();
+/**
+ * 校对期间暂存的写入。每次写入都是该 store 的整份值，只留最后一份，期间所有调用方共享一个结果。
+ * 校对迟迟不落地时有界返回失败，调用方按写入失败处理。
+ */
+interface StagedWrite {
+  send: () => Promise<unknown>;
+  done: Promise<unknown>;
+  settle: (result: unknown) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+const stagedWrites = new Map<string, StagedWrite>();
+const STAGED_WRITE_WAIT_MS = 15_000;
 /** 后台校对刚拿到变更后暂存的新鲜 JSON，紧随其后的 resync 重读可直接消费一次，免再打一轮 RPC */
 const optimisticFreshJson = new Map<string, string>();
 
@@ -124,6 +136,40 @@ function emitLocalChannel(channel: string, args: unknown[]): void {
   for (const fn of [...listeners]) fn(...args);
 }
 
+function stageWrite(storeKey: string, send: () => Promise<unknown>): Promise<unknown> {
+  const existing = stagedWrites.get(storeKey);
+  if (existing) {
+    existing.send = send;
+    return existing.done;
+  }
+  let settle!: (result: unknown) => void;
+  const done = new Promise<unknown>((resolve) => {
+    settle = resolve;
+  });
+  const staged: StagedWrite = {
+    send,
+    done,
+    settle,
+    timer: setTimeout(() => {
+      if (stagedWrites.get(storeKey) !== staged) return;
+      stagedWrites.delete(storeKey);
+      settle(false);
+    }, STAGED_WRITE_WAIT_MS),
+  };
+  stagedWrites.set(storeKey, staged);
+  return done;
+}
+
+/** 校对落地，解除写入门禁：渲染层将整份重读宿主值时暂存写入作废，否则照常发出 */
+function openOptimisticWriteGate(storeKey: string, discardStaged: boolean): void {
+  pendingOptimisticStores.delete(storeKey);
+  const staged = stagedWrites.get(storeKey);
+  if (!staged) return;
+  stagedWrites.delete(storeKey);
+  clearTimeout(staged.timer);
+  staged.settle(discardStaged ? true : staged.send());
+}
+
 function startOptimisticVerify(
   channel: string,
   key: string,
@@ -146,7 +192,7 @@ function startOptimisticVerify(
       if (reread) {
         optimisticFreshJson.set(key, freshJson);
       }
-      pendingOptimisticStores.delete(storeKey);
+      openOptimisticWriteGate(storeKey, reread);
       remoteBridge.optimistic?.onVerified?.(channel, changed);
       if (reread) {
         const eventChannel = OPTIMISTIC_RESYNC_EVENT[channel];
@@ -154,7 +200,7 @@ function startOptimisticVerify(
       }
     })
     .catch(() => {
-      pendingOptimisticStores.delete(storeKey);
+      openOptimisticWriteGate(storeKey, false);
       remoteBridge.optimistic?.onVerified?.(channel, false);
     });
 }
@@ -210,17 +256,19 @@ function startOptimisticTailVerify(
 async function invokeEncoded(channel: string, args: unknown[]): Promise<unknown> {
   const encoded = encodeRemoteValue(args) as unknown[];
   if (channel === IPC_CHANNELS.SETTINGS_WRITE_KEY && typeof args[0] === 'string') {
-    if (pendingOptimisticStores.has(args[0])) return false;
     // 第三个参数是会话写回的确认号，丢了宿主会当它什么补丁都没应用
-    return writes.write(args[0], args[1] === undefined ? undefined : encoded[1], async (arg) =>
-      decodeRemoteValue(
-        await rawInvoke(channel, [
-          encoded[0],
-          arg === undefined ? encoded[1] : arg,
-          ...encoded.slice(2),
-        ])
-      )
-    );
+    const name = args[0];
+    const send = () =>
+      writes.write(name, args[1] === undefined ? undefined : encoded[1], async (arg) =>
+        decodeRemoteValue(
+          await rawInvoke(channel, [
+            encoded[0],
+            arg === undefined ? encoded[1] : arg,
+            ...encoded.slice(2),
+          ])
+        )
+      );
+    return pendingOptimisticStores.has(name) ? stageWrite(name, send) : send();
   }
   const key = `${channel}\0${JSON.stringify(encoded)}`;
   if (CACHED_READS.has(channel)) {
