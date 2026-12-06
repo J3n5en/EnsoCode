@@ -274,6 +274,47 @@ describe('aggregateSessionChanges', () => {
     expect(result.snapshots).toEqual({ 'PHP-高.md': 'a' });
   });
 
+  // 缺陷现场：write('') 让 old/new 都是 ''，用「内容相等」推断「没变化」就把整条吞掉，
+  // 文件在列表里彻底消失，与文件名是 ASCII 还是中文无关
+  it('write 空内容的新建空文件仍列出，不因新旧都是空串而消失', () => {
+    const result = aggregateSessionChanges({
+      tools: [{ path: 'empty.txt', edits: null, writeContent: '' }],
+      snapshots: {},
+      currentByPath: { 'empty.txt': '' },
+    });
+    expect(result.files).toEqual([{ path: 'empty.txt', oldText: '', newText: '' }]);
+    expect(result.incompletePaths).toBeUndefined();
+  });
+
+  it('非 ASCII 名字的空文件同样列出', () => {
+    const result = aggregateSessionChanges({
+      tools: [{ path: '空文件.md', edits: null, writeContent: '' }],
+      snapshots: {},
+      currentByPath: { '空文件.md': '' },
+    });
+    expect(result.files.map((file) => file.path)).toEqual(['空文件.md']);
+  });
+
+  // 第一次聚合会把 '' 快照落盘；第二次聚合不能因此又把它判成「没变化」
+  it('空快照落盘后再次聚合仍然列出', () => {
+    const result = aggregateSessionChanges({
+      tools: [{ path: 'empty.txt', edits: null, writeContent: '' }],
+      snapshots: { 'empty.txt': '' },
+      currentByPath: { 'empty.txt': '' },
+    });
+    expect(result.files.map((file) => file.path)).toEqual(['empty.txt']);
+  });
+
+  // 反方向：不能把所有空内容都当变化。基线出自记录、内容真的没变时仍然不列
+  it('基线出自记录且内容真没变时不列出', () => {
+    const result = aggregateSessionChanges({
+      tools: [{ path: 'same.ts', edits: [{ oldText: 'x', newText: 'x' }], writeContent: null }],
+      snapshots: {},
+      currentByPath: { 'same.ts': 'x' },
+    });
+    expect(result).toEqual({ files: [], snapshots: {} });
+  });
+
   it('truncated 预览不作为完整 snapshot 聚合，也不污染持久快照', () => {
     const result = aggregateSessionChanges({
       tools: [
