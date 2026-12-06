@@ -279,11 +279,11 @@ export function MemoryLayeredMap({
             </div>
           )}
 
-          {/* 2. 横向治理与常驻规范层（profile + preferences） */}
+          {/* 2. 偏好与常驻规则层（profile + preferences） */}
           {data.governanceDocs.length > 0 && (
             <div className="space-y-2 pt-1">
               <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                <span>横向治理与常驻规范（{data.governanceDocs.length} 张）</span>
+                <span>偏好与常驻规则（{data.governanceDocs.length} 篇）</span>
               </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
                 {data.governanceDocs.map((doc) => (
@@ -323,7 +323,7 @@ export function MemoryLayeredMap({
             <div className="space-y-2 pt-1">
               <div className="flex items-center gap-1.5 text-[11px] font-semibold text-rose-700 dark:text-rose-300">
                 <span>
-                  废弃降权库（{data.deprecatedDocs.length} 张 · 0.25× 降权并指向替代活笔记）
+                  已废弃归档（{data.deprecatedDocs.length} 篇 · 0.25× 降权，指向替代记忆）
                 </span>
               </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">

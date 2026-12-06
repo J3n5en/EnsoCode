@@ -101,8 +101,8 @@ describe('MemoryLayeredMap & buildMemoryLayeredMap', () => {
     expect(html).toContain('架构与系统');
     expect(html).toContain('架构与决策');
     expect(html).toContain('踩坑与经验');
-    expect(html).toContain('横向治理与常驻规范（2 张）');
-    expect(html).toContain('废弃降权库（1 张 · 0.25× 降权并指向替代活笔记）');
+    expect(html).toContain('偏好与常驻规则（2 篇）');
+    expect(html).toContain('已废弃归档（1 篇 · 0.25× 降权，指向替代记忆）');
     expect(html).toContain('流水账');
     expect(html).toContain('检测到 1 篇历史按日期命名的流水账笔记');
     expect(html).toContain('AI 自动归并流水账');
