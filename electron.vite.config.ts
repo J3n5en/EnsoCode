@@ -2,6 +2,7 @@ import path from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'electron-vite';
+import { build, type Plugin } from 'vite';
 import pkg from './package.json';
 
 // 合并说明：dev 曾为手工 multi-input 显式复刻默认 external（nodeExternal）。
@@ -25,8 +26,33 @@ function rendererDevServer(): { host: string; port: number; strictPort: true } |
 
 const rendererServer = rendererDevServer();
 
+/**
+ * 作者 CLI 不能进 main 的 rollup input。main 必须保持官方单入口，
+ * 否则 `?modulePath` 的独立构建会把启动入口摇成空文件。
+ * 这里在 main 构建开始时另跑 vite.plugin-author.config.ts，产物落到 out/plugin-author/。
+ */
+function pluginAuthorCli(): Plugin {
+  let pending: Promise<void> | null = null;
+  return {
+    name: 'enso:plugin-author-cli',
+    apply: 'build',
+    buildStart() {
+      pending ??= build({
+        configFile: path.resolve(__dirname, 'vite.plugin-author.config.ts'),
+      })
+        .then(() => undefined)
+        .catch((error: unknown) => {
+          pending = null;
+          throw error;
+        });
+      return pending;
+    },
+  };
+}
+
 export default defineConfig({
   main: {
+    plugins: [pluginAuthorCli()],
     // ws 打进产物后，可选的 bufferutil / utf-8-validate 被换成空对象，关掉防止首个入站帧崩溃
     define: {
       'process.env.WS_NO_BUFFER_UTIL': '"1"',
