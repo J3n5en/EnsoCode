@@ -4594,6 +4594,14 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
       if (sp === 'proj:secretary') {
         secStep += 1;
         if (secStep === 1) {
+          // 确认无新信号且含流水账时，明确下发了 PRIORITY CLEANUP MISSION 而非仅代码核验
+          expect(text).toContain('PRIORITY CLEANUP MISSION');
+          expect(text).toContain('experiences/2026-12-05-evening-pr-batch.md');
+          // 模拟首次输出被截断为非法 JSON -> 引擎应自修复重试而非静默退出
+          return '{"actions":[{"action":"memory_write","path":"experiences/release-tooling.md","body":"truncated';
+        }
+        if (secStep === 2) {
+          expect(text).toContain('not valid JSON or was truncated');
           // 同一回合内：先新建干净承接主题（即使已满 24 篇），紧接着无 body 废弃旧日记并保留原正文
           return JSON.stringify({
             actions: [

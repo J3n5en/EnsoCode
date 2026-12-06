@@ -7,6 +7,7 @@ import {
   isDatedLogMemoryPath,
   isMemoryV2Status,
   isMemoryVerificationFresh,
+  isOversizedTopicDoc,
   type MemoryV2DiffOp,
   type MemoryV2Doc,
   type MemoryV2DreamProgress,
@@ -551,9 +552,11 @@ export async function runAgenticDream(
     const systemPrompt = buildAgenticSystemPrompt(hasCodeTools);
 
     const existingPathSet = new Set(existingDocs.map((d) => d.relPath));
-    const hasActiveDatedLogs = existingDocs.some(
+    const activeDatedLogs = existingDocs.filter(
       (d) => d.status !== 'deprecated' && isDatedLogMemoryPath(d.relPath)
     );
+    const hasActiveDatedLogs = activeDatedLogs.length > 0;
+    const oversizedDocs = existingDocs.filter((d) => isOversizedTopicDoc(d));
     let currentDocCount = existingDocs.filter((d) => d.status !== 'deprecated').length;
     let newDocsCreatedThisCycle = 0;
     const maxNewDocs = Math.max(
@@ -575,7 +578,24 @@ export async function runAgenticDream(
         ? `BUDGET WARNING: Workspace currently has ${existingDocs.length}/${DREAM_SPACE_SOFT_CAP} files. Merge or prune obsolete [STALE_CANDIDATE] files (at most ${maxNewDocs} new files this run).`
         : `Workspace files: ${existingDocs.length}/${DREAM_SPACE_SOFT_CAP} (at most ${maxNewDocs} new files this run).`;
 
-    const signalsSection =
+    const idleAuditDirective = (() => {
+      if (activeDatedLogs.length > 0) {
+        const listed = activeDatedLogs.map((d) => d.relPath).join(', ');
+        return (
+          `PRIORITY CLEANUP MISSION: No new session signals, but this space has ${activeDatedLogs.length} active legacy [DATED_LOG] diary files: ${listed}.\n` +
+          `Do NOT call finish early while these dated logs remain active! Work in small batches: read 2-4 dated logs, then in the SAME {"actions":[...]} batch write/update the clean replacement topic file(s) and immediately mark each folded dated log {"action":"memory_write","path":"<dated-log>","status":"deprecated","supersededBy":"<target/topic.md>","reason":"folded"} (omit "body" on deprecated writes — the host preserves original text verbatim). ` +
+          `If a dated log's durable facts are ALREADY covered by an existing non-dated topic file in the catalog (e.g. created in an earlier run), mark that dated log deprecated immediately pointing to that topic.`
+        );
+      }
+      if (oversizedDocs.length > 0) {
+        return `(No new session signals — audit and slim oversized notes (${oversizedDocs.map((d) => d.relPath).join(', ')}), fix any WORKSPACE LINT issues, and add missing [[Wiki]] cross-links.)`;
+      }
+      return hasCodeTools
+        ? '(No new session signals — perform a codebase-verified audit of existing memories: repair outdated paths/decisions, add missing [[Wiki]] cross-links, and prune obsolete [STALE_CANDIDATE] noise.)'
+        : '(No new session signals — audit existing memories: resolve WORKSPACE LINT issues, add missing [[Wiki]] cross-links, and prune obsolete [STALE_CANDIDATE] noise.)';
+    })();
+
+    const rawSignalsText =
       pendingRows.length > 0
         ? pendingRows
             .map(
@@ -583,7 +603,8 @@ export async function runAgenticDream(
                 `### SESSION ${i + 1} (${r.session_id} · ${r.updated_at})\nSummary: ${r.rollout_summary ?? ''}\nSignals:\n${r.raw_memory ?? ''}`
             )
             .join('\n\n')
-        : '(No new session signals — perform a codebase-verified audit of existing memories: repair outdated paths/decisions, add missing [[Wiki]] cross-links, and prune obsolete [STALE_CANDIDATE] noise.)';
+        : '';
+    const signalsSection = rawSignalsText || idleAuditDirective;
 
     const lintSection = formatMemoryLintForDream(lintMemoryWorkspace(existingDocs));
 
@@ -709,7 +730,7 @@ export async function runAgenticDream(
             shouldBlockHighAuthorityDeprecate(
               existingDoc,
               rawReason,
-              signalsSection,
+              rawSignalsText,
               validReplacement
             )
           ) {
@@ -735,7 +756,7 @@ export async function runAgenticDream(
               existing: existingDoc,
               proposedBody: body,
               reason: rawReason,
-              signalContext: signalsSection,
+              signalContext: rawSignalsText,
               contested: act.contested === true,
               sessionIds,
               nowIso: new Date(nowMs).toISOString(),
@@ -808,7 +829,7 @@ export async function runAgenticDream(
           if (isPlaceholderDeleteReason(reason)) {
             return { done: false, output: `Skipped placeholder delete for ${norm}.` };
           }
-          if (prev && shouldBlockHighAuthorityDelete(prev, reason, signalsSection)) {
+          if (prev && shouldBlockHighAuthorityDelete(prev, reason, rawSignalsText)) {
             return {
               done: false,
               output: `Blocked: cannot delete user_stated memory "${norm}" without an explicit user forget request (reason: ${reason}). Keep it intact or record any conflicting observation under ## Pending Conflict via memory_write.`,
@@ -902,6 +923,7 @@ export async function runAgenticDream(
       }
     };
 
+    let consecutiveParseFailures = 0;
     for (let step = 1; step <= maxSteps; step++) {
       stepsExecuted = step;
       opts.onStepProgress?.({
@@ -912,7 +934,7 @@ export async function runAgenticDream(
       });
       const latestUserPrompt = messages[messages.length - 1]?.content ?? initialContext;
       const raw = await complete(systemPrompt, latestUserPrompt, {
-        maxTokens: 1600,
+        maxTokens: 4096,
         stage: 'consolidate',
         messages: [...messages],
         cacheSessionId,
@@ -921,8 +943,18 @@ export async function runAgenticDream(
 
       const actions = parseAgentActions(raw);
       if (actions.length === 0) {
-        break;
+        consecutiveParseFailures += 1;
+        if (consecutiveParseFailures >= 2 || step >= maxSteps) {
+          break;
+        }
+        messages.push({ role: 'assistant', content: raw.slice(0, 600) || '(empty)' });
+        messages.push({
+          role: 'user',
+          content: `[STEP ${step + 1}/${maxSteps} — Your previous response was not valid JSON or was truncated. Return ONLY a compact valid JSON object with 1-3 actions (omit "body" when setting status="deprecated" on an existing file).]`,
+        });
+        continue;
       }
+      consecutiveParseFailures = 0;
 
       let finished = false;
       let lastActionLabel: string | undefined;
