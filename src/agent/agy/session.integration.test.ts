@@ -34,7 +34,7 @@ describe('agy session against the fake CLI', () => {
       cwd: dir,
       env: { ...process.env, FAKE_AGY_LOG: log, FAKE_AGY_READ: file },
       clientVersion: '0.3.14',
-      readRoots: [dir],
+      readRoots: () => [dir],
       timeoutMs: 8_000,
     });
     openSessions.push(session);
@@ -119,7 +119,7 @@ describe('agy session against the fake CLI', () => {
       cwd: dir,
       env: { ...process.env, FAKE_AGY_LOG: log },
       clientVersion: '0.3.14',
-      readRoots: [dir],
+      readRoots: () => [dir],
       timeoutMs: 8_000,
     });
     openSessions.push(session);
@@ -152,7 +152,7 @@ describe('agy session against the fake CLI', () => {
       cwd: dir,
       env: { ...process.env, FAKE_AGY_LOG: log },
       clientVersion: '0.3.14',
-      readRoots: [dir],
+      readRoots: () => [dir],
       resumeSessionId: 'saved-session',
       timeoutMs: 8_000,
     });
@@ -212,7 +212,7 @@ describe('agy session against the fake CLI', () => {
       cwd: dir,
       env: { ...process.env, FAKE_AGY_LOG: log, FAKE_AGY_MCP_PERMISSION: 'todo' },
       clientVersion: '0.3.14',
-      readRoots: [dir],
+      readRoots: () => [dir],
       timeoutMs: 8_000,
       hostMcp: { tools: ['todo'], issue: async () => ({ server, revoke: () => (revoked += 1) }) },
     });
@@ -265,7 +265,7 @@ describe('agy session against the fake CLI', () => {
       cwd: dir,
       env: { ...process.env, FAKE_AGY_LOG: log, FAKE_AGY_VERSION: '1.5.10' },
       clientVersion: '0.3.14',
-      readRoots: [dir],
+      readRoots: () => [dir],
       timeoutMs: 8_000,
       hostMcp: {
         tools: ['todo'],
@@ -297,7 +297,7 @@ describe('agy session carries the Enso system append', () => {
       cwd: dir,
       env: { ...process.env, FAKE_AGY_LOG: log, ...env },
       clientVersion: '0.3.14',
-      readRoots: [dir],
+      readRoots: () => [dir],
       timeoutMs: 8_000,
       systemAppend: APPEND,
       ...extra,
@@ -385,7 +385,7 @@ describe('agy session carries the Enso system append', () => {
       cwd: dir,
       env: { ...process.env, FAKE_AGY_LOG: log },
       clientVersion: '0.3.14',
-      readRoots: [dir],
+      readRoots: () => [dir],
       timeoutMs: 8_000,
       systemAppend: '',
     });
@@ -420,7 +420,7 @@ describe('agy session mid-turn steer and background work', () => {
       cwd: dir,
       env: { ...process.env, FAKE_AGY_LOG: log, ...env },
       clientVersion: '0.3.14',
-      readRoots: [dir],
+      readRoots: () => [dir],
       timeoutMs: 8_000,
     });
     openSessions.push(session);

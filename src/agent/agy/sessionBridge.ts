@@ -18,7 +18,7 @@ import {
   mcpContent,
   searchLazyTools,
 } from '@shared/agy/hostTools';
-import { ensoSystemAppend } from '@shared/agy/systemAppend';
+import { type EnsoAppendSkill, ensoSystemAppend, skillReadRoots } from '@shared/agy/systemAppend';
 import type { AgyToolCard, PromptMessage, TranslatorEffect } from '@shared/agy/types';
 import { emptyUsage } from '@shared/providers/piProviderTypes';
 import type { ApprovalMode } from '@shared/types/agentConstants';
@@ -71,11 +71,16 @@ export function attachAgyBridgeToSession(
     resumable?: boolean;
     /** 当轮人设（秘书规则、Bot 人设）；它换的是 pi 不带标签的开头角色段，ensoSystemAppend 取不到，从这里给 */
     persona?: () => string;
+    /** 当轮技能。不从 pi 的 skills 段拆，每轮现取，重载后下一轮跟上 */
+    skills?: () => readonly EnsoAppendSkill[];
   }
 ): AgySessionBridge {
   const tools = new Map<string, Card>();
   const storeFile = `${options.sessionDir}/agy-sessions.json`;
   const resumable = options.resumable !== false;
+  /** 本轮列给 agy 的技能所在目录；agy 进程跨轮复用，读权限随它现取 */
+  let skillRoots: readonly string[] = [];
+  const readRoots = () => [...options.readRoots(), ...skillRoots];
   let turn: AgyTurnHooks | undefined;
   /** 最近一次打开的 agy 会话：插话要发给它。换模型 / dispose 时 registry 会关掉它，steer 随之返回 false */
   let live: AgySession | undefined;
@@ -196,15 +201,19 @@ export function attachAgyBridgeToSession(
 
   const bridge: AgySessionBridge = {
     async runTurn(input) {
-      // pi 这一轮的系统提示词（含 Enso 扩展追加的段）在上下文的 system 消息里；只取 Enso 自有段
+      // pi 这一轮的系统提示词在上下文的 system 消息里；只取 Enso 自有段。技能每轮从调用方现取
+      const skills = options.skills?.() ?? [];
+      // 列出的 SKILL.md 多在 cwd 外（内置、插件、用户目录）：同一份列表放开读取
+      skillRoots = skillReadRoots(skills);
       const systemAppend = ensoSystemAppend(
         getCurrentSystemPrompt(input.messages),
-        options.persona?.()
+        options.persona?.(),
+        skills
       );
       const runtime = await openBoundAgySession({
         ensoSessionId: options.ensoSessionId,
         cwd: options.cwd,
-        readRoots: options.readRoots(),
+        readRoots,
         clientVersion: options.clientVersion,
         resumeSessionId: resumable ? readAgySessionId(storeFile, options.ensoSessionId) : undefined,
         hostMcp: hostMcpFor(agyHostTools(session.agent.state.tools)),

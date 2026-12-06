@@ -15,7 +15,7 @@ export function setAgySessionOpener(next: Opener | undefined): void {
 export function openBoundAgySession(input: {
   ensoSessionId: string;
   cwd: string;
-  readRoots: readonly string[];
+  readRoots: () => readonly string[];
   clientVersion: string;
   resumeSessionId?: string;
   hostMcp?: AgyHostMcp;

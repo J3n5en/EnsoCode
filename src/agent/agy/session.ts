@@ -60,7 +60,7 @@ export interface AgyTurnInput {
   modelId: string;
   thinkingLevel: string;
   modelLabel: string;
-  /** 本轮 pi 系统提示词里的 EnsoCode 自有段（见 ensoSystemAppend）；和 agy 已有的不同时随指令重发 */
+  /** 本轮交给 agy 的 Enso 段（自有说明、人设、技能目录）；和已发给 agy 的不同时随指令重发 */
   systemAppend?: string;
   signal?: AbortSignal;
   ask: (request: AgyPermissionRequest, signal: AbortSignal) => Promise<UserPermissionDecision>;
@@ -133,7 +133,8 @@ export async function openAgySession(options: {
   cwd: string;
   env?: NodeJS.ProcessEnv;
   clientVersion: string;
-  readRoots: readonly string[];
+  /** fs/read_text_file 放行的根；每次读时现取，技能重载后同一进程也跟上 */
+  readRoots: () => readonly string[];
   resumeSessionId?: string;
   hostMcp?: AgyHostMcp;
   /** EnsoCode 自有系统提示词段：agy 通告能 append 时放进 session/new、session/resume 的 _meta */
@@ -270,7 +271,7 @@ export async function openAgySession(options: {
     }
   });
   proc.rpc.setRequestHandler(async (method, params) => {
-    if (method === 'fs/read_text_file') return readAllowed(params, options.readRoots, served);
+    if (method === 'fs/read_text_file') return readAllowed(params, options.readRoots(), served);
     if (method === 'session/request_permission' || method === 'request_permission') {
       return answerPermission(params, await sinkFor(owner()), ensoTools);
     }
