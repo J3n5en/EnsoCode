@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { formatMemoryLintForDream, lintMemoryWorkspace } from '@shared/memory/lint';
 import {
   computeEffectiveMemoryWeight,
+  isDatedLogMemoryPath,
   isHighAuthorityMemoryDoc,
   isLowAdoptionNoiseDoc,
   isMemoryV2Status,
   isMemoryVerificationFresh,
+  isOversizedTopicDoc,
   type MemoryV2DiffOp,
   type MemoryV2Doc,
   type MemoryV2DreamResult,
@@ -89,7 +91,9 @@ Strict consolidation rules:
    - Files marked [STALE_CANDIDATE] have 0 reads and 0 retrievals for >30 days and were not explicitly user-stated. When the workspace has >= 18 files or a candidate is obsolete/one-off, merge it into a broader topic or optionally emit {"op":"delete","path":"...","reason":"..."}.
    - Files marked [LOW_ADOPTION: N retrievals, 0 reads] are retrieved repeatedly by search but NEVER explicitly opened by the agent — a strong signal of overly broad keywords or vague, low-value prose. Tighten their title/keywords/body into concrete actionable facts, merge into a sharper topic, or prune obsolete noise. Never delete user_stated files unless the user explicitly asked to forget them.
    - If a WORKSPACE LINT section is provided, repair broken [[wiki]] links or stale syntheses when touching related notes. Set "verified": true only when a note's claims are directly confirmed by the new evidence.
-4. SLIM [LARGE_AGGREGATE] LEGACY DUMPS: Files marked [LARGE_AGGREGATE: ...] (e.g. v1-*.md) are oversized legacy bundles. NEVER append new notes into them; when relevant, extract durable topics into clean focused files and trim obsolete one-off entries while preserving unmigrated unique facts.
+4. SLIM [LARGE_AGGREGATE], [OVERSIZED_TOPIC] & FOLD [DATED_LOG]:
+   - Files marked [LARGE_AGGREGATE: ...] or [OVERSIZED_TOPIC: ...] (> 3000c) have snowballed. NEVER append chronological PR logs to them; distill and rewrite concisely toward <= ${DREAM_TOPIC_SOFT_MAX_CHARS} chars while preserving every durable rule, command, and invariant.
+   - NEVER create new date-stamped diary or PR-batch paths (e.g. YYYY-MM-DD-*.md, *-pr-batch-*.md). For existing legacy [DATED_LOG] files, extract durable facts into clean topic files and mark the old dated log "status": "deprecated" + "supersededBy": "<topic/path.md>".
 5. WIKI CROSS-LINKS: Actively include 1-3 \`[[target/file.md]]\` Wiki links inside the body whenever the note relates to existing files in the catalog (use exact relative paths from the catalog).
 6. Preserve exact commands, flags, file paths, and key constraints verbatim rather than vague summaries.
 7. Provide 4-6 clean bilingual (Chinese + English) search keywords per file (no 1-2 char truncated fragments) so full-text search catches paraphrases and cross-lingual queries.
@@ -254,13 +258,13 @@ export function parseStage2Response(raw: string): Stage2Plan | null {
     if (!op || !normPath) continue;
     if (op === 'upsert') {
       const body = typeof entry.body === 'string' ? entry.body.trim() : '';
-      if (!body) continue;
-      const keywords = Array.isArray(entry.keywords)
-        ? entry.keywords.map((k) => String(k).trim()).filter(Boolean)
-        : undefined;
       const rawStatus =
         typeof entry.status === 'string' ? entry.status.trim().toLowerCase() : undefined;
       const status = isMemoryV2Status(rawStatus) ? rawStatus : undefined;
+      if (!body && status !== 'deprecated') continue;
+      const keywords = Array.isArray(entry.keywords)
+        ? entry.keywords.map((k) => String(k).trim()).filter(Boolean)
+        : undefined;
       const rawSuperseded =
         typeof entry.supersededBy === 'string'
           ? entry.supersededBy
@@ -572,9 +576,14 @@ export function shouldBlockHighAuthorityDelete(
 export function shouldBlockHighAuthorityDeprecate(
   doc: Pick<MemoryV2Doc, 'relPath' | 'category' | 'source' | 'status'> | null | undefined,
   reason?: string,
-  signalsText?: string
+  signalsText?: string,
+  supersededBy?: string
 ): boolean {
   if (!doc || doc.status === 'deprecated') return false;
+  // 历史按日期/批次命名的流水账（如 experiences/2026-12-05-pr-batch.md）允许在归并到正式主题后无损标为 deprecated
+  if (isDatedLogMemoryPath(doc.relPath) && supersededBy && !isDatedLogMemoryPath(supersededBy)) {
+    return false;
+  }
   if (!isHighAuthorityMemoryDoc(doc)) return false;
   if (hasExplicitUserReversal(undefined, signalsText)) return false;
   if (doc.source === 'user_stated' && !shouldBlockHighAuthorityDelete(doc, reason, signalsText)) {
@@ -846,10 +855,16 @@ export function formatBoundedWorkspaceCatalog(
     const lowAdoptionTag = isLowAdoptionNoiseDoc(d)
       ? ` [LOW_ADOPTION: ${appearances} retrievals, 0 reads]`
       : '';
+    const datedTag =
+      d.status !== 'deprecated' && isDatedLogMemoryPath(d.relPath) ? ' [DATED_LOG]' : '';
     const largeTag =
-      d.body.length > DREAM_LARGE_AGGREGATE_CHARS ? ` [LARGE_AGGREGATE: ${d.body.length}c]` : '';
+      d.body.length > DREAM_LARGE_AGGREGATE_CHARS
+        ? ` [LARGE_AGGREGATE: ${d.body.length}c]`
+        : isOversizedTopicDoc(d)
+          ? ` [OVERSIZED_TOPIC: ${d.body.length}c]`
+          : '';
     const linksTag = d.links && d.links.length > 0 ? ` | links=[${d.links.join(', ')}]` : '';
-    return `- ${d.relPath} | ${d.title} | ${d.abstract} | source=${d.source} | reads=${d.usageCount} | retrievals=${appearances} | updated=${d.updatedAt.slice(0, 10)}${linksTag}${lifecycleTag}${largeTag}${lowAdoptionTag}${staleTag}`;
+    return `- ${d.relPath} | ${d.title} | ${d.abstract} | source=${d.source} | reads=${d.usageCount} | retrievals=${appearances} | updated=${d.updatedAt.slice(0, 10)}${linksTag}${lifecycleTag}${datedTag}${largeTag}${lowAdoptionTag}${staleTag}`;
   };
 
   if (allDocs.length <= maxEntries) {
@@ -1036,7 +1051,7 @@ export async function runDreamStage2(
       ...plan.operations.filter((o) => o.op === 'upsert'),
     ];
 
-    let currentDocCount = allDocs.length;
+    let currentDocCount = allDocs.filter((d) => d.status !== 'deprecated').length;
     let newDocsCreatedThisCycle = 0;
     const blockedDeletePaths: string[] = [];
 
@@ -1051,7 +1066,9 @@ export async function runDreamStage2(
         const del = store.deleteDoc(spaceId, op.path, op.reason ?? 'dream_prune');
         if (del.deleted) {
           existingPathSet.delete(op.path);
-          currentDocCount = Math.max(0, currentDocCount - 1);
+          if (prev?.status !== 'deprecated') {
+            currentDocCount = Math.max(0, currentDocCount - 1);
+          }
           diffOps.push({
             op: 'delete',
             spaceId,
@@ -1064,7 +1081,10 @@ export async function runDreamStage2(
         }
       } else {
         const isNewFile = !existingPathSet.has(op.path);
-        // 代码级防膨胀硬闸门：单轮最多新建 2 篇，且满 24 篇时不许继续无节制新建
+        if (isNewFile && isDatedLogMemoryPath(op.path)) {
+          continue;
+        }
+        // 代码级防膨胀硬闸门：单轮最多新建 2 篇，且满 24 篇活跃记忆时不许继续无节制新建
         if (
           isNewFile &&
           (newDocsCreatedThisCycle >= DREAM_MAX_NEW_DOCS_PER_CYCLE ||
@@ -1076,18 +1096,29 @@ export async function runDreamStage2(
         let finalTitle = op.title;
         let finalAbstract = op.abstract;
         let finalKeywords = op.keywords;
-        let finalBody = op.body ?? '';
+        let finalBody =
+          op.body?.trim() || (op.status === 'deprecated' && existingDoc ? existingDoc.body : '');
+        if (!finalBody) continue;
         let finalSource: MemoryV2Source =
           existingDoc?.source === 'user_stated' ? 'user_stated' : 'observed';
         let finalReason = op.reason;
         let finalStatus = op.status;
         let finalSupersededBy = op.supersededBy;
         let finalVerify = op.verified === true;
+        const validReplacement =
+          finalSupersededBy && existingPathSet.has(finalSupersededBy)
+            ? finalSupersededBy
+            : undefined;
 
         if (
           existingDoc &&
           finalStatus === 'deprecated' &&
-          shouldBlockHighAuthorityDeprecate(existingDoc, op.reason, signalTextForSearch)
+          shouldBlockHighAuthorityDeprecate(
+            existingDoc,
+            op.reason,
+            signalTextForSearch,
+            validReplacement
+          )
         ) {
           finalStatus = existingDoc.status;
           finalSupersededBy = undefined;
@@ -1096,7 +1127,16 @@ export async function runDreamStage2(
             : 'deprecate-guarded: blocked high-authority deprecation without explicit user reversal';
         }
 
-        if (existingDoc) {
+        const isAuthorizedDatedFold = Boolean(
+          existingDoc &&
+            finalStatus === 'deprecated' &&
+            validReplacement &&
+            isDatedLogMemoryPath(existingDoc.relPath)
+        );
+        if (existingDoc && isAuthorizedDatedFold) {
+          // 归并旧日记只改状态与替代指向，正文原样保留，替代主题未必已收齐其中的规则
+          finalBody = existingDoc.body;
+        } else if (existingDoc) {
           const guard = detectHighAuthorityConflictGuard({
             existing: existingDoc,
             proposedBody: finalBody,
@@ -1140,8 +1180,10 @@ export async function runDreamStage2(
         if (res.status === 'written') {
           if (isNewFile) {
             existingPathSet.add(res.doc.relPath);
-            currentDocCount += 1;
+            if (res.doc.status !== 'deprecated') currentDocCount += 1;
             newDocsCreatedThisCycle += 1;
+          } else if (existingDoc?.status !== 'deprecated' && res.doc.status === 'deprecated') {
+            currentDocCount = Math.max(0, currentDocCount - 1);
           }
           diffOps.push({
             op: res.beforeMarkdown === null ? 'add' : 'update',

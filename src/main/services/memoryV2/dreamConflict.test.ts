@@ -811,3 +811,117 @@ describe('review #811 regressions', () => {
     expect(droppedCondition.body).toContain('仅在本地调试阶段');
   });
 });
+
+describe('review #876 dated-log fold', () => {
+  const RULE = '合并前必须跑 `pnpm test:changed`，严禁 force push。';
+
+  function seedDatedLog(store: MemoryV2Store, spaceId: string) {
+    store.writeDoc({
+      spaceId,
+      relPath: 'preferences/pr-workflow.md',
+      title: 'PR 流程',
+      abstract: 'PR 合并流程',
+      keywords: ['pr', 'workflow'],
+      body: 'PR 默认非草稿。',
+      source: 'observed',
+      allowResurrect: true,
+    });
+    store.writeDoc({
+      spaceId,
+      relPath: 'preferences/2026-11-30-pr-batch.md',
+      title: '11-30 流水账',
+      abstract: '当日 PR 规则',
+      keywords: ['pr'],
+      body: RULE,
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+  }
+
+  function expectLosslessFoldAndUndo(store: MemoryV2Store, spaceId: string, diffId: string | null) {
+    const folded = store.readDoc(spaceId, 'preferences/2026-11-30-pr-batch.md');
+    expect(folded?.status).toBe('deprecated');
+    expect(folded?.supersededBy).toBe('preferences/pr-workflow.md');
+    expect(folded?.source).toBe('user_stated');
+    expect(folded?.body).toContain(RULE);
+
+    expect(diffId).not.toBeNull();
+    expect(store.undoDiff(diffId!).ok).toBe(true);
+    const restored = store.readDoc(spaceId, 'preferences/2026-11-30-pr-batch.md');
+    expect(restored?.status ?? 'active').toBe('active');
+    expect(restored?.supersededBy).toBeUndefined();
+    expect(restored?.body).toContain(RULE);
+  }
+
+  it('runDreamStage2 deprecates a user_stated dated log without replacing its body', async () => {
+    const store = new MemoryV2Store(makeTempDir());
+    seedDatedLog(store, 'global');
+    markSessionPendingDream(store, {
+      sessionId: 'sess-fold-1',
+      spaceId: 'global',
+      sessionFile: 'sess-fold-1.jsonl',
+      lastEntryId: 'e1',
+    });
+    store.db
+      .prepare(
+        "UPDATE session_cursors SET stage1_status = 'done', rollout_summary = 'Routine', raw_memory = 'Routine work', consumed_in_s2 = 0 WHERE session_id = 'sess-fold-1'"
+      )
+      .run();
+
+    const res = await runDreamStage2(
+      store,
+      'global',
+      async () =>
+        JSON.stringify({
+          summary: 'Fold dated log',
+          operations: [
+            {
+              op: 'upsert',
+              path: 'preferences/2026-11-30-pr-batch.md',
+              title: '11-30 流水账',
+              abstract: '已归并',
+              keywords: ['pr'],
+              body: '已归并至 [[preferences/pr-workflow.md]]。',
+              status: 'deprecated',
+              supersededBy: 'preferences/pr-workflow.md',
+              reason: 'fold legacy dated log',
+            },
+          ],
+        }),
+      { nowMs: Date.parse('2026-12-01T10:00:00.000Z') }
+    );
+
+    expectLosslessFoldAndUndo(store, 'global', res.diffId);
+    store.close();
+  });
+
+  it('runAgenticDream deprecates a user_stated dated log without replacing its body', async () => {
+    const store = new MemoryV2Store(makeTempDir());
+    seedDatedLog(store, 'proj:enso');
+    let turn = 0;
+    const complete: Complete = async () => {
+      turn += 1;
+      if (turn === 1) {
+        return JSON.stringify({
+          action: 'memory_write',
+          path: 'preferences/2026-11-30-pr-batch.md',
+          title: '11-30 流水账',
+          body: '已归并至 [[preferences/pr-workflow.md]]。',
+          status: 'deprecated',
+          supersededBy: 'preferences/pr-workflow.md',
+          reason: 'fold legacy dated log',
+        });
+      }
+      return JSON.stringify({ action: 'finish', summary: 'Folded' });
+    };
+
+    const res = await runAgenticDream(store, 'proj:enso', complete, {
+      sessionsDir: makeTempDir('enso-fold-sessions-'),
+      allowWithoutSignals: true,
+      nowMs: Date.parse('2026-12-01T10:00:00.000Z'),
+    });
+
+    expectLosslessFoldAndUndo(store, 'proj:enso', res.diffId);
+    store.close();
+  });
+});

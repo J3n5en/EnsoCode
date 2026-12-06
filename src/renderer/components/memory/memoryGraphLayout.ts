@@ -1,6 +1,8 @@
 import {
+  isDatedLogMemoryPath,
   type MemoryV2Category,
   type MemoryV2SpaceSummary,
+  normalizeMemoryRelPath,
   topFolderFromRelPath,
 } from '@shared/memory/v2';
 import { CATEGORY_ORDER, CATEGORY_THEME, type SpaceDocSummary } from './memoryPalette';
@@ -81,6 +83,207 @@ export function buildMemoryFileTree(
 }
 
 export type GraphLayoutMode = 'clustered' | 'nebula';
+export type ConstellationViewMode = 'layered' | GraphLayoutMode;
+
+export interface MemoryLayeredColumn {
+  key: string;
+  label: string;
+  docs: SpaceDocSummary[];
+}
+
+export interface MemoryLayeredEdge {
+  key: string;
+  sourceId: string;
+  targetId: string;
+  kind: 'wiki' | 'governance' | 'supersedes';
+}
+
+export interface MemoryLayeredMapData {
+  domainColumns: MemoryLayeredColumn[];
+  governanceDocs: SpaceDocSummary[];
+  deprecatedDocs: SpaceDocSummary[];
+  edges: MemoryLayeredEdge[];
+  neighborsById: Map<string, Set<string>>;
+  datedLogCount: number;
+  datedLogSpaceIds: string[];
+}
+
+const DOMAIN_FOLDER_ORDER: readonly string[] = [
+  'architecture',
+  'decisions',
+  'experiences',
+  'release',
+  'infra',
+  'context',
+];
+
+const DOMAIN_FOLDER_LABELS: Record<string, string> = {
+  architecture: '架构与系统',
+  decisions: '架构与决策',
+  experiences: '踩坑与经验',
+  release: '发布与交付',
+  infra: '基础设施',
+  context: '背景与总览',
+};
+
+/**
+ * 构建三层结构分层图数据（核心主题域分列 + 横向治理与常驻规范 + 废弃降权库），
+ * 让零出链的记忆也能按清晰领域结构一目了然，并保留显式 Wiki / 替代连线。
+ */
+export function buildMemoryLayeredMap(
+  docs: readonly SpaceDocSummary[],
+  opts: {
+    groupBy?: 'folder' | 'space';
+    filterCategory?: MemoryV2Category | 'all';
+  } = {}
+): MemoryLayeredMapData {
+  const groupBy = opts.groupBy ?? 'folder';
+  const filterCat = opts.filterCategory ?? 'all';
+  const filtered =
+    filterCat === 'all' ? [...docs] : docs.filter((doc) => doc.category === filterCat);
+
+  const deprecatedDocs: SpaceDocSummary[] = [];
+  const governanceDocs: SpaceDocSummary[] = [];
+  const domainDocs: SpaceDocSummary[] = [];
+  const governanceIds = new Set<string>();
+  let datedLogCount = 0;
+  const datedLogSpaceSet = new Set<string>();
+
+  for (const doc of filtered) {
+    if (doc.status === 'deprecated') {
+      deprecatedDocs.push(doc);
+      continue;
+    }
+    if (isDatedLogMemoryPath(doc.relPath)) {
+      datedLogCount += 1;
+      datedLogSpaceSet.add(doc.spaceId);
+    }
+    if (
+      doc.category === 'profile' ||
+      doc.category === 'preferences' ||
+      doc.relPath === 'profile.md' ||
+      doc.relPath.startsWith('preferences/')
+    ) {
+      governanceDocs.push(doc);
+      governanceIds.add(doc.id);
+    } else {
+      domainDocs.push(doc);
+    }
+  }
+
+  const sortTopicDocs = (a: SpaceDocSummary, b: SpaceDocSummary) => {
+    const aDated = isDatedLogMemoryPath(a.relPath) ? 1 : 0;
+    const bDated = isDatedLogMemoryPath(b.relPath) ? 1 : 0;
+    if (aDated !== bDated) return aDated - bDated;
+    if (b.usageCount !== a.usageCount) return b.usageCount - a.usageCount;
+    return a.title.localeCompare(b.title);
+  };
+
+  governanceDocs.sort((a, b) => {
+    if (a.relPath === 'profile.md' && b.relPath !== 'profile.md') return -1;
+    if (b.relPath === 'profile.md' && a.relPath !== 'profile.md') return 1;
+    return sortTopicDocs(a, b);
+  });
+  deprecatedDocs.sort((a, b) => (b.updatedAt > a.updatedAt ? 1 : -1));
+
+  const columnMap = new Map<string, MemoryLayeredColumn>();
+  for (const doc of domainDocs) {
+    const key = groupBy === 'space' ? doc.spaceId : topFolderFromRelPath(doc.relPath) || 'context';
+    const label = groupBy === 'space' ? doc.spaceLabel : (DOMAIN_FOLDER_LABELS[key] ?? key);
+    let col = columnMap.get(key);
+    if (!col) {
+      col = { key, label, docs: [] };
+      columnMap.set(key, col);
+    }
+    col.docs.push(doc);
+  }
+
+  for (const col of columnMap.values()) {
+    col.docs.sort(sortTopicDocs);
+  }
+
+  const domainColumns = [...columnMap.values()].sort((a, b) => {
+    if (groupBy === 'space') {
+      if (a.key === 'global') return -1;
+      if (b.key === 'global') return 1;
+      return b.docs.length - a.docs.length || a.label.localeCompare(b.label);
+    }
+    const ai = DOMAIN_FOLDER_ORDER.indexOf(a.key);
+    const bi = DOMAIN_FOLDER_ORDER.indexOf(b.key);
+    if (ai >= 0 && bi >= 0) return ai - bi;
+    if (ai >= 0) return -1;
+    if (bi >= 0) return 1;
+    return b.docs.length - a.docs.length || a.label.localeCompare(b.label);
+  });
+
+  // 构建同空间显式关系边（[[Wiki]] 互链 + superseded_by 替代边）
+  const docBySpaceRel = new Map<string, SpaceDocSummary>();
+  for (const doc of filtered) {
+    docBySpaceRel.set(`${doc.spaceId}/${doc.relPath}`, doc);
+  }
+
+  const edges: MemoryLayeredEdge[] = [];
+  const seenUndirected = new Set<string>();
+  const neighborsById = new Map<string, Set<string>>();
+  const addNeighbor = (a: string, b: string) => {
+    let sa = neighborsById.get(a);
+    if (!sa) {
+      sa = new Set<string>();
+      neighborsById.set(a, sa);
+    }
+    sa.add(b);
+    let sb = neighborsById.get(b);
+    if (!sb) {
+      sb = new Set<string>();
+      neighborsById.set(b, sb);
+    }
+    sb.add(a);
+  };
+
+  for (const doc of filtered) {
+    if (doc.status === 'deprecated' && doc.supersededBy) {
+      const supRel = normalizeMemoryRelPath(doc.supersededBy);
+      const target = supRel ? docBySpaceRel.get(`${doc.spaceId}/${supRel}`) : undefined;
+      if (target && target.id !== doc.id) {
+        edges.push({
+          key: `sup:${doc.id}->${target.id}`,
+          sourceId: doc.id,
+          targetId: target.id,
+          kind: 'supersedes',
+        });
+        addNeighbor(doc.id, target.id);
+      }
+    }
+
+    for (const rawTarget of doc.links ?? []) {
+      const targetRel = normalizeMemoryRelPath(rawTarget);
+      if (!targetRel || targetRel === doc.relPath) continue;
+      const target = docBySpaceRel.get(`${doc.spaceId}/${targetRel}`);
+      if (!target || target.id === doc.id) continue;
+      const pairKey = doc.id < target.id ? `${doc.id}|${target.id}` : `${target.id}|${doc.id}`;
+      if (seenUndirected.has(pairKey)) continue;
+      seenUndirected.add(pairKey);
+      const isGov = governanceIds.has(doc.id) || governanceIds.has(target.id);
+      edges.push({
+        key: `link:${pairKey}`,
+        sourceId: doc.id,
+        targetId: target.id,
+        kind: isGov ? 'governance' : 'wiki',
+      });
+      addNeighbor(doc.id, target.id);
+    }
+  }
+
+  return {
+    domainColumns,
+    governanceDocs,
+    deprecatedDocs,
+    edges,
+    neighborsById,
+    datedLogCount,
+    datedLogSpaceIds: [...datedLogSpaceSet],
+  };
+}
 export type CosmosRelationKind = 'wikilink' | 'lineage' | 'keyword' | 'concept';
 
 export const COSMOS_SPACE_SIZE = 4096;

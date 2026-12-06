@@ -13,9 +13,12 @@ import { lintMemoryWorkspace, stripBrokenMemoryLinks } from '@shared/memory/lint
 import type { MemoryRecallHit } from '@shared/memory/recall';
 import {
   extractMarkdownHeadings,
+  isDatedLogMemoryPath,
   isMemoryV2Status,
   isMemoryVerificationFresh,
+  isOversizedTopicDoc,
   MEMORY_V2_CATEGORIES,
+  MEMORY_V2_TOPIC_OVERSIZE_CHARS,
   type MemoryV2Category,
   type MemoryV2CleanupModelsResult,
   type MemoryV2DiffOp,
@@ -43,7 +46,7 @@ import {
   resolveSpaceIds,
 } from '../memory/space';
 import { GLOBAL_SPACE, parseSpaceId, projectSpaceId } from '../memory/types';
-import { runAgenticDreamCycle } from './agenticDream';
+import { MAX_AGENTIC_STEPS, runAgenticDreamCycle } from './agenticDream';
 import { markSessionPendingDream, runDreamCycle } from './dream';
 import { cleanupLegacyV1Models, getV1MigrationStatus, migrateV1ToV2 } from './migrateV1';
 import {
@@ -526,6 +529,13 @@ export class MemoryV2Service {
       const abstract = asNonEmptyString(params.abstract);
 
       const isNewPath = !store.docExists(spaceId, relPath);
+      if (isNewPath && isDatedLogMemoryPath(relPath)) {
+        return {
+          status: 'rejected',
+          error:
+            'Dated diary/batch paths (e.g. YYYY-MM-DD-*.md, *-pr-batch-*.md) are disallowed. Write into a durable topic path (e.g. decisions/<topic>.md, preferences/<topic>.md, experiences/<topic>.md) and update existing topic files in place.',
+        };
+      }
       const similarExisting = isNewPath
         ? store.findSimilarDocs({
             spaceId,
@@ -579,6 +589,11 @@ export class MemoryV2Service {
         ...(res.doc.status === 'deprecated' ? { docStatus: 'deprecated' as const } : {}),
         ...(res.doc.supersededBy ? { supersededBy: res.doc.supersededBy } : {}),
         ...(res.doc.verifiedAt ? { verifiedAt: res.doc.verifiedAt } : {}),
+        ...(isOversizedTopicDoc(res.doc)
+          ? {
+              oversizedWarning: `Note body is ${res.doc.body.length} chars (over ${MEMORY_V2_TOPIC_OVERSIZE_CHARS}c limit); distill durable rules concisely instead of appending chronological logs.`,
+            }
+          : {}),
         ...(res.conflictExposed ? { conflictExposed: true, conflict: res.conflict } : {}),
         ...(similarExisting.length > 0 ? { similarExisting } : {}),
       };
@@ -817,7 +832,7 @@ export class MemoryV2Service {
           totalSpaces: targetSpaceId ? 1 : 0,
           ...(targetSpaceId ? { currentSpaceId: targetSpaceId } : {}),
           currentStep: 0,
-          maxSteps: 8,
+          maxSteps: MAX_AGENTIC_STEPS,
           codeChecks: 0,
           appliedChanges: 0,
           startedAt: new Date().toISOString(),
