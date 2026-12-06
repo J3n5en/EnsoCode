@@ -39,12 +39,12 @@ ELECTRON_RUN_AS_NODE=1 "<Electron 二进制>" --test
 - `main.mjs`，里面注册名为 `hello` 的工具
 - `skills/<名称>/SKILL.md`
 - `jsconfig.json`，其中 `paths.enso-plugin` 指向类型声明
-- `enso-testing.mjs`
+- `enso-testing.mjs` 和它的类型声明 `enso-testing.d.mts`
 - `test/main.test.mjs`
 
 `<名称>` 是插件 id 的最后一段。目录名和 frontmatter 里的 `name` 都是这一段。id `enso.example.notes` 得到 `skills/notes/SKILL.md`，其中第一行名称是 `name: notes`。清单的 `contributes.skills` 包含 `skills/notes`。
 
-已有插件要补测试桩时运行 `plugin testing`。它写入 `enso-testing.mjs`。`test/main.test.mjs` 还不存在时也写入示例。
+已有插件要补测试桩时运行 `plugin testing`。它写入 `enso-testing.mjs` 和 `enso-testing.d.mts`。`test/main.test.mjs` 还不存在时也写入示例。
 
 ## 清单和权限
 
@@ -75,4 +75,4 @@ ELECTRON_RUN_AS_NODE=1 "<Electron 二进制>" --test
 
 `main.mjs` 导出 `activate(enso)`。`enso.tools.register` 的名字必须和清单里的工具名一致。处理函数返回字符串，或返回 `{ content, details }`。`content` 交给模型。`details` 只给界面。
 
-测试从 `enso-testing.mjs` 引入 `mountMain`，用它调用 `activate`，再用返回对象上的 `tool` 调用工具。
+测试从 `enso-testing.mjs` 引入 `mountMain`，用它调用 `activate`，再用返回对象上的 `tool` 调用工具。测试桩读同目录的 `enso-plugin.json`：清单没声明的权限，调用会以 `PERMISSION_DENIED` 被拒绝；没声明的事件、定时任务和导出，注册时直接抛错。

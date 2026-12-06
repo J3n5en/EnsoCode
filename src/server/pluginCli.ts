@@ -43,7 +43,7 @@ export const PLUGIN_USAGE = `用法: enso-server plugin <action>
   init <目录> [--id <id>]      生成最小插件（清单、带 hello 工具的 main.mjs、示例 skill、测试、类型引用）
            [--ui] [--view]     --ui 加渲染模块 ui.js，--view 加侧栏页面
   pack <目录> [--out <zip>]    校验后打成确定性 zip（排除隐藏文件、node_modules、test/），输出 sha256
-  testing <目录>               写入 enso-testing.mjs 与 test/main.test.mjs，用 node --test 测 main.mjs`;
+  testing <目录>               写入 enso-testing.mjs、enso-testing.d.mts 与 test/main.test.mjs，用 node --test 测 main.mjs`;
 
 type Reply = Record<string, unknown> & { ok?: boolean; error?: string };
 
