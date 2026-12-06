@@ -128,6 +128,17 @@ describe('electronShim 设置写入', () => {
 });
 
 describe('electronShim 秘书状态', () => {
+  it('标题栏配色在浏览器里是空操作，但照样回 { ok: true }，调用方读 .ok 不抛错', async () => {
+    const { ipcRenderer } = await import('./electronShim');
+    invoke.mockClear();
+    const result = await ipcRenderer.invoke(IPC_CHANNELS.WINDOW_SET_TITLE_BAR_APPEARANCE, {
+      color: '#ffffff',
+      symbolColor: '#000000',
+    });
+    expect(result).toEqual({ ok: true });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it('宿主只发重读通知：shim 走缓存重读，同一秘书的连发合并后再分发整份状态', async () => {
     const { ipcRenderer } = await import('./electronShim');
     const received: unknown[] = [];
