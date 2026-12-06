@@ -255,6 +255,69 @@ describe('aggregateSessionChanges', () => {
     expect(result.createdPaths).toEqual(['empty-added.ts']);
   });
 
+  // 记录里的 path 就是工具真正落盘的名字：pi write / apply_patch 都不解 git 引号，
+  // 模型传 `"notes.md"` 时磁盘上新建的是带引号的那个文件。把它解成 notes.md，
+  // 「删除文件」就会删掉用户原有的 notes.md
+  it('引号包住的记录路径按字面归一化，新建判定落在工具写出的那个文件上', () => {
+    const quoted = '"notes.md"';
+    const result = aggregateSessionChanges({
+      tools: [
+        {
+          path: quoted,
+          edits: null,
+          writeContent: null,
+          fileChange: { path: quoted, oldText: '', newText: 'x', type: 'add' },
+        },
+      ],
+      snapshots: {},
+      currentByPath: { [quoted]: 'x' },
+      workspaceRoot: '/ws',
+    });
+    expect(result.files.map((file) => file.path)).toEqual([quoted]);
+    expect(result.createdPaths).toEqual([quoted]);
+  });
+
+  // 缺陷现场：write('') 让 old/new 都是 ''，用「内容相等」推断「没变化」就把整条吞掉，
+  // 文件在列表里彻底消失，与文件名是 ASCII 还是中文无关
+  it('write 空内容的新建空文件仍列出，不因新旧都是空串而消失', () => {
+    const result = aggregateSessionChanges({
+      tools: [{ path: 'empty.txt', edits: null, writeContent: '' }],
+      snapshots: {},
+      currentByPath: { 'empty.txt': '' },
+    });
+    expect(result.files).toEqual([{ path: 'empty.txt', oldText: '', newText: '' }]);
+    expect(result.incompletePaths).toBeUndefined();
+  });
+
+  it('非 ASCII 名字的空文件同样列出', () => {
+    const result = aggregateSessionChanges({
+      tools: [{ path: '空文件.md', edits: null, writeContent: '' }],
+      snapshots: {},
+      currentByPath: { '空文件.md': '' },
+    });
+    expect(result.files.map((file) => file.path)).toEqual(['空文件.md']);
+  });
+
+  // 第一次聚合会把 '' 快照落盘；第二次聚合不能因此又把它判成「没变化」
+  it('空快照落盘后再次聚合仍然列出', () => {
+    const result = aggregateSessionChanges({
+      tools: [{ path: 'empty.txt', edits: null, writeContent: '' }],
+      snapshots: { 'empty.txt': '' },
+      currentByPath: { 'empty.txt': '' },
+    });
+    expect(result.files.map((file) => file.path)).toEqual(['empty.txt']);
+  });
+
+  // 反方向：不能把所有空内容都当变化。基线出自记录、内容真的没变时仍然不列
+  it('基线出自记录且内容真没变时不列出', () => {
+    const result = aggregateSessionChanges({
+      tools: [{ path: 'same.ts', edits: [{ oldText: 'x', newText: 'x' }], writeContent: null }],
+      snapshots: {},
+      currentByPath: { 'same.ts': 'x' },
+    });
+    expect(result).toEqual({ files: [], snapshots: {} });
+  });
+
   it('truncated 预览不作为完整 snapshot 聚合，也不污染持久快照', () => {
     const result = aggregateSessionChanges({
       tools: [
@@ -849,6 +912,15 @@ describe('toChangeRelativePath', () => {
     expect(toChangeRelativePath(literal, '/ws')).toBe(literal);
     expect(toChangeRelativePath(`/ws/${literal}`, '/ws')).toBe(literal);
     expect(toChangeRelativePath('PHP-\\351\\253\\230', '/ws')).toBe('PHP-\\351\\253\\230');
+  });
+
+  // pi write 收到 `"PHP-\351\253\230.md"` 会在磁盘上建一个名字就是这串字符的文件，
+  // 读盘/打开/还原必须指向它，而不是另一个叫 PHP-高.md 的文件
+  it('整串带引号的记录路径同样按字面返回', () => {
+    expect(toChangeRelativePath('"PHP-\\351\\253\\230.md"', '/ws')).toBe(
+      '"PHP-\\351\\253\\230.md"'
+    );
+    expect(toChangeRelativePath('"notes.md"', '/ws')).toBe('"notes.md"');
   });
 
   it('Windows 根下反斜杠仍折成 `/` 以便命中同一行', () => {

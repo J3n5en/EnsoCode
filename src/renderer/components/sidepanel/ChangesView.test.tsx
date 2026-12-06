@@ -29,6 +29,7 @@ const harness = vi.hoisted(() => {
   });
   return {
     storage,
+    tool,
     toolItems: [tool('src/a.ts'), tool('src/b.ts')],
     state: {
       activeId: 'c1' as string | null,
@@ -228,5 +229,24 @@ describe('Changes 折叠态跨视图切换保持', () => {
     await render();
     expect(itemState('diff:src/a.ts')).toBe('false');
     expect(itemState('diff:src/b.ts')).toBe('false');
+  });
+});
+
+describe('会话新建的空文件', () => {
+  // write('') 写出来的文件 old/new 都是空串：旧逻辑按「内容相等 = 没变化」把它整条丢掉，
+  // 用户在列表里完全看不到这个文件
+  it('写空内容的文件仍占一行，不会从列表里消失', async () => {
+    const originalItems = harness.toolItems;
+    harness.toolItems = [harness.tool('src/empty.ts')];
+    const windowWithApi = dom.window as unknown as {
+      electronAPI: { files: { read: () => Promise<string> } };
+    };
+    windowWithApi.electronAPI.files.read = async () => '';
+    try {
+      await render();
+      expect(itemState('diff:src/empty.ts')).toBe('false');
+    } finally {
+      harness.toolItems = originalItems;
+    }
   });
 });

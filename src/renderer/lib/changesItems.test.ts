@@ -34,6 +34,14 @@ describe('buildChangeItems', () => {
     expect(items[0].fileDiff).toBeDefined();
   });
 
+  // 会话新建的空文件：old/new 都是空串，没有任何内容差异，但仍要占一行，不能抛错
+  it('新旧都是空串的空文件仍产出一行空 diff', () => {
+    const items = buildChangeItems([file('empty.txt', '', '')], new Set(), new Map());
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ id: 'diff:empty.txt', type: 'diff' });
+    expect(items[0].fileDiff.hunks).toHaveLength(0);
+  });
+
   it('内容与折叠状态都不变时 version 与 fileDiff 引用不变', () => {
     const memo: ChangeItemMemo = new Map();
     const files = [file('a.ts', 'x', 'y')];
