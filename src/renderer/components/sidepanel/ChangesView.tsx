@@ -30,6 +30,7 @@ import { buildChangeItems, type ChangeItemMemo } from '@/lib/changesItems';
 import { copyText } from '@/lib/copyText';
 import {
   aggregateSessionChanges,
+  normalizedRelativePath,
   type SessionChangeFile,
   type SessionChangeTool,
   sameRecord,
@@ -277,7 +278,9 @@ export function ChangesView({
   // 工作区外（或拿不到 root）时没有相对路径：复制原样路径，不提供面板内打开
   const relOf = useCallback(
     (path: string) => {
-      const rel = toChangeRelativePath(path, root);
+      // 这里的 path 已经是 aggregateSessionChanges 归一化过的键（git 引号形态解过一次），
+      // 再走 toChangeRelativePath 会二次解码，把真实文件名里的引号形状改写掉
+      const rel = normalizedRelativePath(path, root);
       return rel ? rel : null;
     },
     [root]
