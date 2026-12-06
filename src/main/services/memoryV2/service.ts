@@ -9,6 +9,7 @@ import type {
   MemoryMutationResult,
   MemoryStats,
 } from '@shared/memory/dto';
+import { lintMemoryWorkspace, stripBrokenMemoryLinks } from '@shared/memory/lint';
 import type { MemoryRecallHit } from '@shared/memory/recall';
 import {
   extractMarkdownHeadings,
@@ -17,6 +18,7 @@ import {
   MEMORY_V2_CATEGORIES,
   type MemoryV2Category,
   type MemoryV2CleanupModelsResult,
+  type MemoryV2DiffOp,
   type MemoryV2DiffRecord,
   type MemoryV2Doc,
   type MemoryV2DreamProgress,
@@ -24,6 +26,7 @@ import {
   type MemoryV2MigrationProgress,
   type MemoryV2MigrationResult,
   type MemoryV2MigrationStatus,
+  type MemoryV2RepairBrokenLinksResult,
   type MemoryV2SearchHit,
   type MemoryV2SpaceSummary,
   type MemoryV2Stats,
@@ -944,6 +947,105 @@ export class MemoryV2Service {
     const res = this.getStore().undoDiff(diffId);
     if (res.ok) this.notify();
     return res;
+  }
+
+  /**
+   * 零 Token 本地一键清理失效断链：
+   * 将指向同空间不存在路径的 `[[target]]` / `[label](target.md)` 脱链为纯文本，并清空失效 `superseded_by`；
+   * 保留文档原有权威 source 与新鲜核验态，并按空间记录可一键撤回的 Diff。
+   */
+  repairBrokenLinks(spaceId?: string): MemoryV2RepairBrokenLinksResult {
+    const store = this.getStore();
+    const docs = store.listDocs(spaceId);
+    const report = lintMemoryWorkspace(docs);
+    if (report.brokenLinks.length === 0) {
+      return { ok: true, repairedDocs: 0, removedLinks: 0, diffIds: [] };
+    }
+
+    const targetsByDoc = new Map<
+      string,
+      { spaceId: string; relPath: string; missingWiki: Set<string>; clearSupersededBy: boolean }
+    >();
+    for (const issue of report.brokenLinks) {
+      const key = `${issue.spaceId}/${issue.relPath}`;
+      let entry = targetsByDoc.get(key);
+      if (!entry) {
+        entry = {
+          spaceId: issue.spaceId,
+          relPath: issue.relPath,
+          missingWiki: new Set<string>(),
+          clearSupersededBy: false,
+        };
+        targetsByDoc.set(key, entry);
+      }
+      if (issue.kind === 'superseded_by') {
+        entry.clearSupersededBy = true;
+      } else {
+        entry.missingWiki.add(issue.target);
+      }
+    }
+
+    let repairedDocs = 0;
+    let removedLinks = 0;
+    const opsBySpace = new Map<string, MemoryV2DiffOp[]>();
+
+    for (const entry of targetsByDoc.values()) {
+      const doc = store.readDoc(entry.spaceId, entry.relPath);
+      if (!doc) continue;
+      const stripped = stripBrokenMemoryLinks(doc.body, entry.missingWiki);
+      const removedHere = stripped.removedCount + (entry.clearSupersededBy ? 1 : 0);
+      if (removedHere === 0) continue;
+
+      const keepFresh = isMemoryVerificationFresh(doc);
+      const writeRes = store.writeDoc({
+        spaceId: doc.spaceId,
+        relPath: doc.relPath,
+        title: doc.title,
+        abstract: doc.abstract,
+        keywords: doc.keywords,
+        aliases: doc.aliases,
+        body: stripped.body,
+        source: doc.source,
+        ...(doc.status ? { status: doc.status } : {}),
+        ...(entry.clearSupersededBy
+          ? { supersededBy: null }
+          : doc.supersededBy
+            ? { supersededBy: doc.supersededBy }
+            : {}),
+        ...(keepFresh ? { verify: true } : {}),
+        derivedFrom: doc.derivedFrom,
+        allowResurrect: true,
+      });
+      if (writeRes.status !== 'written') continue;
+
+      repairedDocs += 1;
+      removedLinks += removedHere;
+      const list = opsBySpace.get(doc.spaceId) ?? [];
+      list.push({
+        op: 'update',
+        spaceId: doc.spaceId,
+        relPath: doc.relPath,
+        title: writeRes.doc.title,
+        beforeMarkdown: writeRes.beforeMarkdown,
+        afterMarkdown: writeRes.afterMarkdown,
+        reason: `auto-clean ${removedHere} broken link(s)`,
+      });
+      opsBySpace.set(doc.spaceId, list);
+    }
+
+    const diffIds: string[] = [];
+    for (const [sp, operations] of opsBySpace) {
+      const diff = store.recordDiff({
+        spaceId: sp,
+        trigger: 'manual',
+        summary: `清理失效断链：自动修复 ${operations.length} 篇记忆`,
+        operations,
+      });
+      diffIds.push(diff.id);
+    }
+
+    if (repairedDocs > 0) this.notify();
+    return { ok: true, repairedDocs, removedLinks, diffIds };
   }
 
   getMigrationStatus(): MemoryV2MigrationStatus {

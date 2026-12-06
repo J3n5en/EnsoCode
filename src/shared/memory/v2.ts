@@ -242,6 +242,14 @@ export interface MemoryV2DreamResult {
   summary: string;
 }
 
+export interface MemoryV2RepairBrokenLinksResult {
+  ok: boolean;
+  error?: string;
+  repairedDocs: number;
+  removedLinks: number;
+  diffIds: string[];
+}
+
 export interface SessionSearchHit {
   sessionId: string;
   projectId: string | null;

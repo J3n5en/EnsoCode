@@ -1,4 +1,8 @@
-import { lintMemoryWorkspace } from '@shared/memory/lint';
+import {
+  collectActionableLintSpaces,
+  countActionableLintIssues,
+  lintMemoryWorkspace,
+} from '@shared/memory/lint';
 import {
   computeEffectiveMemoryWeight,
   isLowAdoptionNoiseDoc,
@@ -14,6 +18,7 @@ import {
   ChevronRight,
   Flame,
   GitCommitHorizontal,
+  Link2Off,
   Loader2,
   RotateCcw,
   ShieldCheck,
@@ -39,10 +44,32 @@ export interface MemoryTelemetryProps {
   stats: MemoryV2Stats | null;
   diffs: readonly MemoryV2DiffRecord[];
   undoingId: string | null;
+  fixingLint?: boolean;
+  cleaningBrokenLinks?: boolean;
   onUndoDiff: (diffId: string) => void;
   onOpenDoc: (spaceId: string, relPath: string) => void;
   onSearchKeyword: (keyword: string) => void;
   onJumpCategory: (category: MemoryV2Category) => void;
+  onAutoFixLint?: (spaceIds: string[]) => void;
+  onCleanBrokenLinks?: () => void;
+}
+
+type LintFilterKind = 'actionable' | 'broken' | 'verify' | 'dep' | 'synth' | 'orphan';
+
+function formatVerificationMismatch(verifiedAt: string, updatedAt: string): string {
+  const vDate = verifiedAt.slice(0, 10);
+  const uDate = updatedAt.slice(0, 10);
+  if (vDate !== uDate) {
+    return `核验于 ${vDate}，早于文档更新 (${uDate})`;
+  }
+  const fmtTime = (iso: string) => {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso.slice(11, 16) || iso.slice(0, 10);
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return `${vDate.slice(5)} ${hh}:${mm}`;
+  };
+  return `核验于 ${fmtTime(verifiedAt)}，早于同日更新 (${fmtTime(updatedAt)})`;
 }
 
 interface PipelineStage {
@@ -61,15 +88,21 @@ export function MemoryTelemetry({
   stats,
   diffs,
   undoingId,
+  fixingLint = false,
+  cleaningBrokenLinks = false,
   onUndoDiff,
   onOpenDoc,
   onSearchKeyword,
   onJumpCategory,
+  onAutoFixLint,
+  onCleanBrokenLinks,
 }: MemoryTelemetryProps) {
   const [activeStageId, setActiveStageId] = React.useState<string>('store');
   const [hoveredCat, setHoveredCat] = React.useState<MemoryV2Category | null>(null);
   const [hoveredDay, setHoveredDay] = React.useState<number | null>(null);
   const [expandedDiffId, setExpandedDiffId] = React.useState<string | null>(diffs[0]?.id ?? null);
+  const [lintFilter, setLintFilter] = React.useState<LintFilterKind>('actionable');
+  const [lintExpanded, setLintExpanded] = React.useState(false);
 
   const totalReads = React.useMemo(() => docs.reduce((sum, d) => sum + d.usageCount, 0), [docs]);
   const totalRetrievals = React.useMemo(
@@ -206,11 +239,24 @@ export function MemoryTelemetry({
     ...hotDocs.map((d) => computeEffectiveMemoryWeight(d.usageCount, d.appearances))
   );
   const topKeywords = React.useMemo(() => aggregateTopKeywords(docs, 20), [docs]);
+  const spaceLabelById = React.useMemo(() => {
+    const map = new Map<string, string>();
+    for (const d of docs) {
+      if (!map.has(d.spaceId)) map.set(d.spaceId, d.spaceLabel);
+    }
+    return map;
+  }, [docs]);
   const lint = React.useMemo(() => lintMemoryWorkspace(docs), [docs]);
-  const lintPreview = React.useMemo(() => {
+  const actionableLintCount = React.useMemo(() => countActionableLintIssues(lint), [lint]);
+  const actionableLintSpaces = React.useMemo(() => collectActionableLintSpaces(lint), [lint]);
+  const backgroundLintCount = lint.staleSyntheses.length + lint.orphans.length;
+  const allLintItems = React.useMemo(() => {
     const items: {
       key: string;
+      kind: Exclude<LintFilterKind, 'actionable'>;
+      actionable: boolean;
       spaceId: string;
+      spaceLabel: string;
       relPath: string;
       title: string;
       badge: string;
@@ -220,7 +266,10 @@ export function MemoryTelemetry({
     for (const item of lint.brokenLinks) {
       items.push({
         key: `broken:${item.spaceId}:${item.relPath}:${item.target}`,
+        kind: 'broken',
+        actionable: true,
         spaceId: item.spaceId,
+        spaceLabel: spaceLabelById.get(item.spaceId) ?? item.spaceId,
         relPath: item.relPath,
         title: item.title,
         badge: item.kind === 'superseded_by' ? '替代断链' : '断链',
@@ -231,18 +280,24 @@ export function MemoryTelemetry({
     for (const item of lint.staleVerifications) {
       items.push({
         key: `verify:${item.spaceId}:${item.relPath}`,
+        kind: 'verify',
+        actionable: true,
         spaceId: item.spaceId,
+        spaceLabel: spaceLabelById.get(item.spaceId) ?? item.spaceId,
         relPath: item.relPath,
         title: item.title,
         badge: '核验过期',
         badgeClass: 'bg-amber-500/12 text-amber-700 dark:text-amber-300',
-        detail: `核验于 ${item.verifiedAt.slice(0, 10)}，早于其后的文档更新 (${item.updatedAt.slice(0, 10)})`,
+        detail: formatVerificationMismatch(item.verifiedAt, item.updatedAt),
       });
     }
     for (const item of lint.deprecatedWithoutReplacement) {
       items.push({
         key: `dep:${item.spaceId}:${item.relPath}`,
+        kind: 'dep',
+        actionable: true,
         spaceId: item.spaceId,
+        spaceLabel: spaceLabelById.get(item.spaceId) ?? item.spaceId,
         relPath: item.relPath,
         title: item.title,
         badge: '缺替代路径',
@@ -253,27 +308,41 @@ export function MemoryTelemetry({
     for (const item of lint.staleSyntheses) {
       items.push({
         key: `synth:${item.spaceId}:${item.relPath}:${item.targetRelPath}`,
+        kind: 'synth',
+        actionable: false,
         spaceId: item.spaceId,
+        spaceLabel: spaceLabelById.get(item.spaceId) ?? item.spaceId,
         relPath: item.relPath,
         title: item.title,
         badge: '汇总漂移',
-        badgeClass: 'bg-orange-500/12 text-orange-700 dark:text-orange-300',
+        badgeClass: 'bg-slate-500/12 text-slate-700 dark:text-slate-300',
         detail: `引用的 ${item.targetRelPath} 更新于 ${item.targetUpdatedAt.slice(0, 10)}`,
       });
     }
     for (const item of lint.orphans) {
       items.push({
         key: `orphan:${item.spaceId}:${item.relPath}`,
+        kind: 'orphan',
+        actionable: false,
         spaceId: item.spaceId,
+        spaceLabel: spaceLabelById.get(item.spaceId) ?? item.spaceId,
         relPath: item.relPath,
         title: item.title,
         badge: '孤岛笔记',
         badgeClass: 'bg-slate-500/12 text-slate-700 dark:text-slate-300',
-        detail: '同空间无任何入链与出链',
+        detail: '同空间暂无入链与出链（后台整理自动补链）',
       });
     }
-    return items.slice(0, 8);
-  }, [lint]);
+    return items;
+  }, [lint, spaceLabelById]);
+  const filteredLintItems = React.useMemo(
+    () =>
+      lintFilter === 'actionable'
+        ? allLintItems.filter((item) => item.actionable)
+        : allLintItems.filter((item) => item.kind === lintFilter),
+    [allLintItems, lintFilter]
+  );
+  const visibleLintItems = lintExpanded ? filteredLintItems : filteredLintItems.slice(0, 8);
 
   return (
     <div className="space-y-4 p-4" data-enso="memory-telemetry">
@@ -732,71 +801,185 @@ export function MemoryTelemetry({
         </div>
       </div>
 
-      {/* 3.5. 静态健康体检（零 LLM Token） */}
+      {/* 3.5. 静态健康体检（零 LLM Token，仅暴露硬故障，提供一键自动修复） */}
       <div
         className="rounded-xl bg-muted/20 p-4 ring-1 ring-inset ring-border/75"
         data-enso="memory-static-lint"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-[12px] font-semibold text-foreground">
-            {lint.totalIssues === 0 ? (
-              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-            ) : (
-              <AlertTriangle className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
-            )}
-            <span>静态健康体检（零 Token）</span>
-          </div>
-          <span
-            className={cn(
-              'rounded-full px-2 py-0.5 font-mono text-[10px] font-medium',
-              lint.totalIssues === 0
-                ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                : 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
-            )}
-          >
-            {lint.totalIssues === 0 ? '全部健康' : `${lint.totalIssues} 项待关注`}
-          </span>
-        </div>
-
-        <div className="mt-2.5 flex flex-wrap gap-1.5 text-[11px]">
-          {[
-            { label: '断链', count: lint.brokenLinks.length, warn: true },
-            { label: '核验过期', count: lint.staleVerifications.length, warn: true },
-            { label: '汇总漂移', count: lint.staleSyntheses.length, warn: false },
-            { label: '孤岛笔记', count: lint.orphans.length, warn: false },
-            {
-              label: '缺替代路径',
-              count: lint.deprecatedWithoutReplacement.length,
-              warn: false,
-            },
-          ].map((m) => (
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5 text-[12px] font-semibold text-foreground">
+              {actionableLintCount === 0 ? (
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <AlertTriangle className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+              )}
+              <span>静态健康体检（零 Token）</span>
+            </div>
             <span
-              key={m.label}
               className={cn(
-                'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 ring-1 ring-inset',
-                m.count > 0
-                  ? m.warn
-                    ? 'bg-rose-500/[0.08] text-rose-700 ring-rose-500/25 dark:text-rose-300'
-                    : 'bg-amber-500/[0.08] text-amber-700 ring-amber-500/25 dark:text-amber-300'
-                  : 'bg-background/70 text-muted-foreground ring-border/65'
+                'rounded-full px-2 py-0.5 font-mono text-[10px] font-medium',
+                actionableLintCount === 0
+                  ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
               )}
             >
-              <span>{m.label}</span>
-              <span className="font-mono font-semibold">{m.count}</span>
+              {actionableLintCount === 0 ? '核心健康' : `${actionableLintCount} 项待修复`}
             </span>
-          ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {lint.brokenLinks.length > 0 && onCleanBrokenLinks && (
+              <button
+                type="button"
+                disabled={cleaningBrokenLinks || fixingLint}
+                onClick={onCleanBrokenLinks}
+                className="inline-flex items-center gap-1 rounded-lg bg-background px-2.5 py-1 text-[11px] font-medium text-foreground ring-1 ring-inset ring-border transition-colors hover:bg-muted disabled:opacity-50"
+                title="零 Token 本地清理：去掉失效 [[断链]] 链接语法保留原文，可一键撤回"
+              >
+                {cleaningBrokenLinks ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Link2Off className="h-3 w-3 text-rose-600 dark:text-rose-400" />
+                )}
+                <span>
+                  {cleaningBrokenLinks ? '清理中…' : `清理断链 (${lint.brokenLinks.length})`}
+                </span>
+              </button>
+            )}
+            {actionableLintCount > 0 && onAutoFixLint && (
+              <button
+                type="button"
+                disabled={fixingLint || cleaningBrokenLinks}
+                onClick={() => onAutoFixLint(actionableLintSpaces)}
+                className="inline-flex items-center gap-1 rounded-lg bg-teal-600 px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-teal-700 disabled:opacity-50 dark:bg-teal-600 dark:hover:bg-teal-500"
+                title={`对受影响的 ${actionableLintSpaces.length} 个空间运行深度整理，自动修复断链与重新核验（所有改动可撤回）`}
+              >
+                {fixingLint ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3 w-3" />
+                )}
+                <span>{fixingLint ? 'AI 修复中…' : 'AI 自动修复'}</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        {lintPreview.length > 0 && (
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                {
+                  kind: 'actionable' as const,
+                  label: '待修复',
+                  count: actionableLintCount,
+                  warn: false,
+                },
+                {
+                  kind: 'broken' as const,
+                  label: '断链',
+                  count: lint.brokenLinks.length,
+                  warn: true,
+                },
+                {
+                  kind: 'verify' as const,
+                  label: '核验过期',
+                  count: lint.staleVerifications.length,
+                  warn: true,
+                },
+                {
+                  kind: 'dep' as const,
+                  label: '缺替代路径',
+                  count: lint.deprecatedWithoutReplacement.length,
+                  warn: false,
+                },
+              ] as const
+            ).map((m) => {
+              const active = lintFilter === m.kind;
+              return (
+                <button
+                  key={m.kind}
+                  type="button"
+                  onClick={() => {
+                    setLintFilter(m.kind);
+                    setLintExpanded(false);
+                  }}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 ring-1 ring-inset transition-colors',
+                    active
+                      ? 'bg-background text-foreground ring-foreground/30 shadow-xs'
+                      : m.count > 0
+                        ? m.warn
+                          ? 'bg-rose-500/[0.08] text-rose-700 ring-rose-500/25 hover:bg-rose-500/[0.14] dark:text-rose-300'
+                          : 'bg-amber-500/[0.08] text-amber-700 ring-amber-500/25 hover:bg-amber-500/[0.14] dark:text-amber-300'
+                        : 'bg-background/70 text-muted-foreground ring-border/65 hover:bg-muted/50'
+                  )}
+                >
+                  <span>{m.label}</span>
+                  <span className="font-mono font-semibold">{m.count}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-muted-foreground">
+            <span>后台参考（深度整理自动优化）：</span>
+            {(
+              [
+                { kind: 'synth' as const, label: '汇总漂移', count: lint.staleSyntheses.length },
+                { kind: 'orphan' as const, label: '孤岛笔记', count: lint.orphans.length },
+              ] as const
+            ).map((m) => {
+              const active = lintFilter === m.kind;
+              return (
+                <button
+                  key={m.kind}
+                  type="button"
+                  onClick={() => {
+                    setLintFilter(active ? 'actionable' : m.kind);
+                    setLintExpanded(false);
+                  }}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-md px-2 py-0.5 ring-1 ring-inset transition-colors',
+                    active
+                      ? 'bg-background text-foreground ring-foreground/30'
+                      : 'bg-background/50 text-muted-foreground ring-border/60 hover:bg-muted/60 hover:text-foreground'
+                  )}
+                >
+                  <span>{m.label}</span>
+                  <span className="font-mono">{m.count}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {visibleLintItems.length === 0 ? (
+          <div className="mt-3 rounded-lg bg-background/60 px-3 py-2 text-[11px] text-muted-foreground ring-1 ring-inset ring-border/50">
+            {lintFilter === 'actionable' ? (
+              backgroundLintCount > 0 ? (
+                <>
+                  核心记忆无断链或核验异常；另有 {lint.staleSyntheses.length} 项汇总漂移、
+                  {lint.orphans.length} 篇孤岛笔记将在后续深度整理时自动优化，无需手动处理。
+                </>
+              ) : (
+                '所有记忆链接与核验状态均保持健康，无需处理。'
+              )
+            ) : (
+              '当前分类下暂无项目。'
+            )}
+          </div>
+        ) : (
           <div className="mt-3 space-y-1">
-            {lintPreview.map((item) => (
+            {visibleLintItems.map((item) => (
               <button
                 key={item.key}
                 type="button"
                 onClick={() => onOpenDoc(item.spaceId, item.relPath)}
                 className="flex w-full items-center justify-between gap-2 rounded-lg bg-background/80 px-2.5 py-1.5 text-left text-[11.5px] ring-1 ring-inset ring-border/60 transition-colors hover:bg-muted/65"
               >
-                <span className="flex min-w-0 items-center gap-2">
+                <span className="flex min-w-0 items-center gap-1.5">
                   <span
                     className={cn(
                       'shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-medium',
@@ -805,8 +988,11 @@ export function MemoryTelemetry({
                   >
                     {item.badge}
                   </span>
+                  <span className="hidden shrink-0 rounded bg-muted/80 px-1.5 py-0.5 text-[9.5px] text-muted-foreground sm:inline">
+                    {item.spaceLabel}
+                  </span>
                   <span className="truncate font-medium text-foreground">{item.title}</span>
-                  <span className="hidden truncate font-mono text-[10px] text-muted-foreground sm:inline">
+                  <span className="hidden truncate font-mono text-[10px] text-muted-foreground md:inline">
                     {item.relPath}
                   </span>
                 </span>
@@ -815,6 +1001,17 @@ export function MemoryTelemetry({
                 </span>
               </button>
             ))}
+            {filteredLintItems.length > 8 && (
+              <button
+                type="button"
+                onClick={() => setLintExpanded((prev) => !prev)}
+                className="mt-1 w-full rounded-lg py-1 text-center text-[11px] text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
+              >
+                {lintExpanded
+                  ? '收起列表'
+                  : `展开全部 ${filteredLintItems.length} 项（还有 ${filteredLintItems.length - 8} 项）`}
+              </button>
+            )}
           </div>
         )}
       </div>

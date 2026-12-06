@@ -19,6 +19,7 @@ import type {
   MemoryV2DreamResult,
   MemoryV2MigrationResult,
   MemoryV2MigrationStatus,
+  MemoryV2RepairBrokenLinksResult,
   MemoryV2SearchHit,
   MemoryV2SpaceSummary,
   MemoryV2Stats,
@@ -274,6 +275,18 @@ export function registerMemoryHandlers(): void {
       const diffId = asNonEmptyString(req?.diffId);
       if (!diffId) return { ok: false, error: 'diffId is required.', restored: 0 };
       return getMemoryV2Service().undoDiff(diffId);
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.MEMORY_V2_REPAIR_BROKEN_LINKS,
+    async (event, raw?: unknown): Promise<MemoryV2RepairBrokenLinksResult> => {
+      if (!isTrustedWindow(event.sender.id)) {
+        return { ok: false, error: 'Unauthorized.', repairedDocs: 0, removedLinks: 0, diffIds: [] };
+      }
+      const req = asRecord(raw);
+      const spaceId = asNonEmptyString(req?.spaceId) ?? undefined;
+      return getMemoryV2Service().repairBrokenLinks(spaceId);
     }
   );
 

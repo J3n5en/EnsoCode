@@ -4247,4 +4247,77 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
     expect(rebuiltIndex).not.toContain('decisions/retired.md');
     store.close();
   });
+
+  it('MemoryV2Service.repairBrokenLinks 零 Token 清理断链并保留原 source、新鲜核验态且支持一键撤回', () => {
+    const root = makeTempDir('enso-repair-broken-');
+    const svc = new MemoryV2Service({
+      memoryRoot: () => root,
+      sessionsDir: () => path.join(root, 'sessions'),
+      llmResolver: async () => null,
+      transcriptReader: async () => [],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+    });
+    const store = svc.getStore();
+    const t = new Date('2026-12-06T08:00:00.000Z');
+
+    store.writeDoc({
+      spaceId: 'proj:fix',
+      relPath: 'decisions/valid.md',
+      title: '有效决策',
+      body: '保持有效。',
+      source: 'user_stated',
+      allowResurrect: true,
+      now: t,
+    });
+    store.writeDoc({
+      spaceId: 'proj:fix',
+      relPath: 'experiences/with-broken.md',
+      title: '含断链经验',
+      body: '关联 [[decisions/valid.md]] 与已删除的 [[decisions/deleted.md]]。',
+      source: 'observed',
+      verify: true,
+      allowResurrect: true,
+      now: t,
+    });
+    store.writeDoc({
+      spaceId: 'proj:fix',
+      relPath: 'decisions/old-broken-sup.md',
+      title: '失效替代链',
+      body: '历史草稿。',
+      source: 'observed',
+      status: 'deprecated',
+      supersededBy: 'decisions/nonexistent.md',
+      allowResurrect: true,
+      now: t,
+    });
+
+    const res = svc.repairBrokenLinks();
+    expect(res.ok).toBe(true);
+    expect(res.repairedDocs).toBe(2);
+    expect(res.removedLinks).toBe(2);
+    expect(res.diffIds).toHaveLength(1);
+
+    const fixedExp = svc.readDoc('proj:fix', 'experiences/with-broken.md')!;
+    expect(fixedExp.source).toBe('observed');
+    expect(fixedExp.body).toContain('[[decisions/valid.md]]');
+    expect(fixedExp.body).not.toContain('[[decisions/deleted.md]]');
+    expect(fixedExp.body).toContain('decisions/deleted.md');
+    expect(isMemoryVerificationFresh(fixedExp)).toBe(true);
+
+    const fixedDep = svc.readDoc('proj:fix', 'decisions/old-broken-sup.md')!;
+    expect(fixedDep.status).toBe('deprecated');
+    expect(fixedDep.supersededBy).toBeUndefined();
+
+    // 幂等：再次清理无剩余断链
+    const again = svc.repairBrokenLinks();
+    expect(again).toEqual({ ok: true, repairedDocs: 0, removedLinks: 0, diffIds: [] });
+
+    // 可一键撤回恢复原内容
+    const undone = svc.undoDiff(res.diffIds[0]);
+    expect(undone.ok).toBe(true);
+    const restoredExp = svc.readDoc('proj:fix', 'experiences/with-broken.md')!;
+    expect(restoredExp.body).toContain('[[decisions/deleted.md]]');
+    svc.close();
+  });
 });

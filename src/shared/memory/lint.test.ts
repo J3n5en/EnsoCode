@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { formatMemoryLintForDream, lintMemoryWorkspace, type MemoryV2LintDocInput } from './lint';
+import {
+  collectActionableLintSpaces,
+  countActionableLintIssues,
+  formatMemoryLintForDream,
+  lintMemoryWorkspace,
+  type MemoryV2LintDocInput,
+  stripBrokenMemoryLinks,
+} from './lint';
 
 const doc = (
   overrides: Partial<MemoryV2LintDocInput> & { relPath: string }
@@ -239,5 +246,49 @@ describe('lintMemoryWorkspace', () => {
     expect(formatted).toContain('... +1 more');
     expect(formatted).toContain('Stale verifications (1):');
     expect(formatted).toContain('Deprecated missing superseded_by (1):');
+  });
+
+  it('countActionableLintIssues 与 collectActionableLintSpaces 仅统计硬故障，忽略孤岛与汇总漂移', () => {
+    const report = lintMemoryWorkspace([
+      doc({ spaceId: 'proj:bg', relPath: 'decisions/a.md', title: 'A' }),
+      doc({ spaceId: 'proj:bg', relPath: 'decisions/b.md', title: 'B' }),
+      doc({ spaceId: 'proj:bg', relPath: 'decisions/c.md', title: 'C' }),
+      doc({
+        spaceId: 'proj:hard',
+        relPath: 'decisions/d.md',
+        title: 'D',
+        links: ['decisions/missing.md'],
+      }),
+      doc({
+        spaceId: 'proj:verify',
+        relPath: 'decisions/e.md',
+        title: 'E',
+        verifiedAt: '2026-12-01T08:00:00.000Z',
+        updatedAt: '2026-12-01T12:00:00.000Z',
+      }),
+    ]);
+
+    expect(report.orphans).toHaveLength(3);
+    expect(countActionableLintIssues(report)).toBe(2);
+    expect(collectActionableLintSpaces(report)).toEqual(['proj:hard', 'proj:verify']);
+  });
+
+  it('stripBrokenMemoryLinks 安全脱链缺失目标，保留别名、有效链接与围栏代码块', () => {
+    const body = [
+      '参见 [[decisions/missing.md]] 以及 [[decisions/missing.md|旧设计]]。',
+      '行内代码 `[[decisions/missing.md]]` 与 Markdown [说明](decisions/missing.md#s1) 也会脱链。',
+      '保留有效链接 [[decisions/keep.md]] 和外链 [docs](https://example.com/a.md)。',
+      '```md',
+      '[[decisions/missing.md]]',
+      '```',
+    ].join('\n');
+
+    const res = stripBrokenMemoryLinks(body, new Set(['decisions/missing.md']));
+    expect(res.removedCount).toBe(4);
+    expect(res.body).toContain('参见 decisions/missing.md 以及 旧设计。');
+    expect(res.body).toContain('行内代码 `decisions/missing.md` 与 Markdown 说明 也会脱链。');
+    expect(res.body).toContain('[[decisions/keep.md]]');
+    expect(res.body).toContain('[docs](https://example.com/a.md)');
+    expect(res.body).toContain('```md\n[[decisions/missing.md]]\n```');
   });
 });
