@@ -921,6 +921,8 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
             docs={scopedDocs}
             allDocs={allDocs}
             spaceLabel={activeSpace?.label ?? '全部空间'}
+            consolidatingDatedLogs={fixingLint || isSpaceDreamRunning}
+            onConsolidateDatedLogs={(spaceIds) => void handleAutoFixLint(spaceIds)}
             onOpenDoc={openDocFromVisual}
             onSearchKeyword={searchKeywordFromVisual}
           />

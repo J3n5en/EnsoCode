@@ -3,7 +3,7 @@ import {
   isMemoryVerificationFresh,
   type MemoryV2Category,
 } from '@shared/memory/v2';
-import { ArrowRight, ArrowUpRight, Flame, ShieldAlert, Tag } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, Flame, Loader2, ShieldAlert, Sparkles, Tag } from 'lucide-react';
 import * as React from 'react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -19,6 +19,8 @@ export interface MemoryLayeredMapProps {
   docs: readonly SpaceDocSummary[];
   groupBy: 'folder' | 'space';
   filterCategory: MemoryV2Category | 'all';
+  consolidatingDatedLogs?: boolean;
+  onConsolidateDatedLogs?: (spaceIds: string[]) => void;
   onOpenDoc: (spaceId: string, relPath: string) => void;
   onSearchKeyword: (keyword: string) => void;
 }
@@ -37,6 +39,8 @@ export function MemoryLayeredMap({
   docs,
   groupBy,
   filterCategory,
+  consolidatingDatedLogs = false,
+  onConsolidateDatedLogs,
   onOpenDoc,
   onSearchKeyword,
 }: MemoryLayeredMapProps) {
@@ -357,15 +361,32 @@ export function MemoryLayeredMap({
             </div>
           )}
 
-          {/* 存量流水账提示（如有） */}
+          {/* 存量流水账提示（如有，提供一键自动归并按钮） */}
           {data.datedLogCount > 0 && (
-            <div className="flex items-center gap-1.5 rounded-lg bg-amber-500/[0.06] px-3 py-1.5 text-[11px] text-amber-800 ring-1 ring-inset ring-amber-500/20 dark:text-amber-300">
-              <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-              <span>
-                检测到 {data.datedLogCount}{' '}
-                篇历史按日期命名的流水账笔记：点击上方「深度整理此空间」可由 AI
-                自动提炼归并到正式主题，并将旧日记无损移入废弃降权库（全程可撤回）。
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-500/[0.06] px-3 py-2 text-[11px] text-amber-800 ring-1 ring-inset ring-amber-500/20 dark:text-amber-300">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  检测到 {data.datedLogCount} 篇历史按日期命名的流水账笔记（分布在{' '}
+                  {data.datedLogSpaceIds.length} 个空间）：AI
+                  可自动提炼归并到正式主题，并将旧日记无损移入废弃降权库（全程可撤回）。
+                </span>
               </span>
+              {onConsolidateDatedLogs && data.datedLogSpaceIds.length > 0 && (
+                <button
+                  type="button"
+                  disabled={consolidatingDatedLogs}
+                  onClick={() => onConsolidateDatedLogs(data.datedLogSpaceIds)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md bg-teal-600 px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-teal-700 disabled:opacity-50 dark:bg-teal-600 dark:hover:bg-teal-500"
+                >
+                  {consolidatingDatedLogs ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3 w-3" />
+                  )}
+                  <span>{consolidatingDatedLogs ? '归并整理中…' : 'AI 自动归并流水账'}</span>
+                </button>
+              )}
             </div>
           )}
         </div>

@@ -39,6 +39,8 @@ export interface MemoryConstellationProps {
   /** 可选全部空间记忆列表，用于「当前空间 / 全部空间」联视切换 */
   allDocs?: readonly SpaceDocSummary[];
   spaceLabel: string;
+  consolidatingDatedLogs?: boolean;
+  onConsolidateDatedLogs?: (spaceIds: string[]) => void;
   onOpenDoc: (spaceId: string, relPath: string) => void;
   onSearchKeyword: (keyword: string) => void;
 }
@@ -103,6 +105,8 @@ export function MemoryConstellation({
   docs,
   allDocs,
   spaceLabel,
+  consolidatingDatedLogs,
+  onConsolidateDatedLogs,
   onOpenDoc,
   onSearchKeyword,
 }: MemoryConstellationProps) {
@@ -884,6 +888,8 @@ export function MemoryConstellation({
             docs={effectiveDocs}
             groupBy={scopeMode === 'all' ? 'space' : 'folder'}
             filterCategory={filterCat}
+            consolidatingDatedLogs={consolidatingDatedLogs}
+            onConsolidateDatedLogs={onConsolidateDatedLogs}
             onOpenDoc={onOpenDoc}
             onSearchKeyword={onSearchKeyword}
           />

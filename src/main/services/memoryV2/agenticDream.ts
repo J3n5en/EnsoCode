@@ -551,6 +551,9 @@ export async function runAgenticDream(
     const systemPrompt = buildAgenticSystemPrompt(hasCodeTools);
 
     const existingPathSet = new Set(existingDocs.map((d) => d.relPath));
+    const hasActiveDatedLogs = existingDocs.some(
+      (d) => d.status !== 'deprecated' && isDatedLogMemoryPath(d.relPath)
+    );
     let currentDocCount = existingDocs.filter((d) => d.status !== 'deprecated').length;
     let newDocsCreatedThisCycle = 0;
     const maxNewDocs = Math.max(
@@ -652,9 +655,11 @@ export async function runAgenticDream(
               output: `Rejected: dated diary/batch path "${norm}" is disallowed. Write durable rules into a clean topic path (e.g. decisions/<topic>.md, preferences/<topic>.md, experiences/<topic>.md) instead.`,
             };
           }
+          // 存在存量 [DATED_LOG] 时放开 24 篇软上限对新建干净承接主题的死锁（仍受单轮 maxNewDocs 硬限约束）
           if (
             isNewFile &&
-            (newDocsCreatedThisCycle >= maxNewDocs || currentDocCount >= DREAM_SPACE_SOFT_CAP)
+            (newDocsCreatedThisCycle >= maxNewDocs ||
+              (!hasActiveDatedLogs && currentDocCount >= DREAM_SPACE_SOFT_CAP))
           ) {
             return {
               done: false,
@@ -1049,8 +1054,15 @@ export async function runAgenticDreamCycle(
     const spaces = store
       .listSpaces()
       .filter((sp) => sp.docCount > 0)
-      // 优先核验有本地项目代码库的空间，其次 global
+      // 优先整理含存量日期流水账的空间，其次有本地代码库的空间，最后按文档数排序
       .sort((a, b) => {
+        const aDated = a.docs.some(
+          (d) => d.status !== 'deprecated' && isDatedLogMemoryPath(d.relPath)
+        );
+        const bDated = b.docs.some(
+          (d) => d.status !== 'deprecated' && isDatedLogMemoryPath(d.relPath)
+        );
+        if (aDated !== bDated) return aDated ? -1 : 1;
         const aHasCode = Boolean(opts.projectRootResolver?.(a.spaceId));
         const bHasCode = Boolean(opts.projectRootResolver?.(b.spaceId));
         if (aHasCode !== bHasCode) return aHasCode ? -1 : 1;
@@ -1081,14 +1093,16 @@ export async function runAgenticDreamCycle(
     const projectRoot = opts.projectRootResolver?.(spaceId) ?? null;
     const baseApplied = stage2Applied;
     const baseCodeChecks = totalCodeChecks;
-    const hasLargeAggregate =
-      Boolean(explicitSpaceId) &&
-      store.listDocs(spaceId).some((d) => d.body.length > DREAM_LARGE_AGGREGATE_CHARS);
+    const spaceDocs = store.listDocs(spaceId);
+    const needsSplitQuota =
+      spaceDocs.some((d) => d.status !== 'deprecated' && isDatedLogMemoryPath(d.relPath)) ||
+      (Boolean(explicitSpaceId) &&
+        spaceDocs.some((d) => d.body.length > DREAM_LARGE_AGGREGATE_CHARS));
     const res = await runAgenticDream(store, spaceId, complete, {
       sessionsDir: opts.sessionsDir,
       projectRoot,
       maxSteps: opts.maxStepsPerSpace,
-      maxNewDocsPerCycle: hasLargeAggregate
+      maxNewDocsPerCycle: needsSplitQuota
         ? DREAM_LARGE_SPLIT_MAX_NEW_DOCS
         : DREAM_MAX_NEW_DOCS_PER_CYCLE,
       allowWithoutSignals,

@@ -20,6 +20,7 @@ import {
   formatAgenticMemoryReadChunk,
   resolveSafeProjectPath,
   runAgenticDream,
+  runAgenticDreamCycle,
   sandboxCodeFind,
   sandboxCodeGrep,
   sandboxCodeRead,
@@ -4545,5 +4546,89 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
     expect(folded.supersededBy).toBe('preferences/pr-workflow.md');
     expect(folded.body).not.toContain('## Pending Conflict');
     svc.close();
+  });
+
+  it('满 24 篇含流水账不死锁，且空闲全局深度整理优先选中含流水账的非代码库空间', async () => {
+    const dir = makeTempDir('enso-dated-cap-priority-');
+    const store = new MemoryV2Store(dir);
+
+    // 4 个带代码库的普通项目空间（不含流水账）
+    for (let i = 1; i <= 4; i++) {
+      store.writeDoc({
+        spaceId: `proj:code-${i}`,
+        relPath: 'decisions/arch.md',
+        title: `Code Space ${i}`,
+        body: `Architecture note ${i}`,
+        source: 'observed',
+        allowResurrect: true,
+      });
+    }
+    // 1 个无代码库的秘书空间，已达 25 篇活跃笔记且含日期流水账
+    for (let i = 1; i <= 24; i++) {
+      store.writeDoc({
+        spaceId: 'proj:secretary',
+        relPath: `decisions/topic-${i}.md`,
+        title: `Topic ${i}`,
+        body: `Body ${i}`,
+        source: 'observed',
+        allowResurrect: true,
+      });
+    }
+    store.writeDoc({
+      spaceId: 'proj:secretary',
+      relPath: 'experiences/2026-12-05-evening-pr-batch.md',
+      title: '12-05 晚流水账',
+      body: '记录若干发版与工具经验。',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+
+    const visitedSpaces: string[] = [];
+    let secStep = 0;
+    const mockComplete: Complete = async (_sys, userPrompt, opts) => {
+      const text = opts?.messages ? opts.messages.map((m) => m.content).join('\n') : userPrompt;
+      const m = text.match(/^SPACE:\s*(\S+)/m);
+      const sp = m?.[1] ?? '';
+      if (sp && !visitedSpaces.includes(sp)) visitedSpaces.push(sp);
+
+      if (sp === 'proj:secretary') {
+        secStep += 1;
+        if (secStep === 1) {
+          // 虽已 25 篇 >= 24 软上限，但存在存量流水账 -> 允许先新建干净承接主题
+          return JSON.stringify({
+            action: 'memory_write',
+            path: 'experiences/release-tooling.md',
+            title: '发版与工具经验',
+            body: '提炼后的发版与工具规则。',
+          });
+        }
+        if (secStep === 2) {
+          return JSON.stringify({
+            action: 'memory_write',
+            path: 'experiences/2026-12-05-evening-pr-batch.md',
+            title: '12-05 晚流水账',
+            body: '已归并至 [[experiences/release-tooling.md]]。',
+            status: 'deprecated',
+            supersededBy: 'experiences/release-tooling.md',
+          });
+        }
+      }
+      return JSON.stringify({ action: 'finish', summary: 'done' });
+    };
+
+    const res = await runAgenticDreamCycle(store, async () => [], mockComplete, {
+      sessionsDir: dir,
+      auditExistingWhenIdle: true,
+      projectRootResolver: (spaceId) => (spaceId.startsWith('proj:code-') ? dir : null),
+    });
+
+    expect(res.ok).toBe(true);
+    // 即使 proj:secretary 没有本地代码库，也因为含流水账排在第 1 位被选中
+    expect(visitedSpaces[0]).toBe('proj:secretary');
+    expect(store.readDoc('proj:secretary', 'experiences/release-tooling.md')).not.toBeNull();
+    const dep = store.readDoc('proj:secretary', 'experiences/2026-12-05-evening-pr-batch.md')!;
+    expect(dep.status).toBe('deprecated');
+    expect(dep.supersededBy).toBe('experiences/release-tooling.md');
+    store.close();
   });
 });

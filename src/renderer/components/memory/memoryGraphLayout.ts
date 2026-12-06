@@ -105,6 +105,7 @@ export interface MemoryLayeredMapData {
   edges: MemoryLayeredEdge[];
   neighborsById: Map<string, Set<string>>;
   datedLogCount: number;
+  datedLogSpaceIds: string[];
 }
 
 const DOMAIN_FOLDER_ORDER: readonly string[] = [
@@ -146,6 +147,7 @@ export function buildMemoryLayeredMap(
   const domainDocs: SpaceDocSummary[] = [];
   const governanceIds = new Set<string>();
   let datedLogCount = 0;
+  const datedLogSpaceSet = new Set<string>();
 
   for (const doc of filtered) {
     if (doc.status === 'deprecated') {
@@ -154,6 +156,7 @@ export function buildMemoryLayeredMap(
     }
     if (isDatedLogMemoryPath(doc.relPath)) {
       datedLogCount += 1;
+      datedLogSpaceSet.add(doc.spaceId);
     }
     if (
       doc.category === 'profile' ||
@@ -278,6 +281,7 @@ export function buildMemoryLayeredMap(
     edges,
     neighborsById,
     datedLogCount,
+    datedLogSpaceIds: [...datedLogSpaceSet],
   };
 }
 export type CosmosRelationKind = 'wikilink' | 'lineage' | 'keyword' | 'concept';
