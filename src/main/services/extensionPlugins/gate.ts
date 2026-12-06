@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import {
+  missingPermission,
+  permissionDeniedMessage,
+} from '@shared/extensionPlugins/apiPermissions';
 import type { PluginSessionState, PluginSessionStatus } from '@shared/extensionPlugins/events';
 import {
   type ExtensionPluginManifest,
-  type ExtensionPluginPermission,
   isPluginRelativePath,
   pluginDomainAllowed,
 } from '@shared/extensionPlugins/manifest';
@@ -739,15 +742,9 @@ export class PluginHostGate {
   ) {
     const manifest = this.deps.manifest(pluginId);
     if (!manifest) throw pluginError('PLUGIN_DISABLED', '插件未启用');
+    const denied = missingPermission(api, args, manifest.permissions);
+    if (denied) throw pluginError('PERMISSION_DENIED', permissionDeniedMessage(denied));
     const a = isRecord(args) ? args : {};
-    const permit = (permission: ExtensionPluginPermission) => {
-      if (!manifest.permissions.includes(permission))
-        throw pluginError('PERMISSION_DENIED', `插件未获授权：${permission}`);
-    };
-    /** session.readAll 涵盖本项目的读取 */
-    const permitRead = () => {
-      if (!manifest.permissions.includes('session.readAll')) permit('session.read');
-    };
     const invocation = () => {
       const inv = this.invocations.get(invocationId);
       if (!inv || inv.pluginId !== pluginId)
@@ -775,7 +772,6 @@ export class PluginHostGate {
 
     switch (api) {
       case 'fs.readText': {
-        permit('fs.read');
         const target = await this.resolveProjectPath(invocation(), a.path, manifest.fs.read, false);
         const info = await stat(target);
         if (!info.isFile()) throw pluginError('INVALID_ARGS', '不是文件');
@@ -783,7 +779,6 @@ export class PluginHostGate {
         return readFile(target, 'utf8');
       }
       case 'fs.writeText': {
-        permit('fs.write');
         if (typeof a.text !== 'string' || utf8Bytes(a.text) > MAX_FILE_BYTES)
           throw pluginError('INVALID_ARGS', 'text 不合法或过大');
         const inv = invocation();
@@ -793,10 +788,8 @@ export class PluginHostGate {
         return null;
       }
       case 'net.fetch':
-        permit('net.fetch');
         return this.fetch(manifest, a, this.invocations.get(invocationId)?.controller.signal);
       case 'ui.notify': {
-        permit('ui.notify');
         if (typeof a.title !== 'string' || a.title.length === 0 || a.title.length > 200)
           throw pluginError('INVALID_ARGS', 'title 不合法');
         const body = typeof a.body === 'string' ? a.body.slice(0, 1000) : '';
@@ -830,7 +823,6 @@ export class PluginHostGate {
         return { status };
       }
       case 'ui.viewEvent': {
-        permit('ui.view');
         if (typeof a.name !== 'string' || !VIEW_EVENT_NAME.test(a.name))
           throw pluginError('INVALID_ARGS', 'name 不合法');
         let targetSessionId: string | undefined;
@@ -877,7 +869,6 @@ export class PluginHostGate {
       }
       case 'ui.viewOpen':
       case 'ui.viewClose': {
-        permit('ui.view');
         const inv = invocation();
         const current = sessionOf(inv);
         const views = manifest.contributes.views;
@@ -917,7 +908,6 @@ export class PluginHostGate {
       case 'composer.readDraft':
       case 'composer.insertText':
       case 'composer.replaceDraft': {
-        permit('composer.draft');
         const inv = invocation();
         if (!inv.gesture || this.deps.now() - inv.createdAt > GESTURE_TTL_MS)
           throw pluginError('GESTURE_REQUIRED', '只能在用户操作触发的调用里读写草稿');
@@ -942,7 +932,6 @@ export class PluginHostGate {
         return { ok: true };
       }
       case 'mcp.tools': {
-        permit('mcp.call');
         const inv = invocation();
         const allowed = new Set(manifest.mcp.tools);
         const tools = await this.deps.mcpTools(
@@ -955,7 +944,6 @@ export class PluginHostGate {
         return tools.filter((t) => allowed.has(t.name));
       }
       case 'mcp.call': {
-        permit('mcp.call');
         if (typeof a.tool !== 'string' || !manifest.mcp.tools.includes(a.tool))
           throw pluginError('PERMISSION_DENIED', `清单没有声明 MCP 工具：${String(a.tool)}`);
         const inv = invocation();
@@ -986,7 +974,6 @@ export class PluginHostGate {
         return await this.deps.writeArtifact(pluginId, a);
       }
       case 'session.inject': {
-        permit('agent.inject');
         const injectInv = optionalInvocation();
         const sessionId = this.targetSession(pluginId, a, injectInv, true);
         if (
@@ -1048,7 +1035,6 @@ export class PluginHostGate {
         };
       }
       case 'agent.run': {
-        permit('agent.run');
         const inv = invocation();
         const sessionId = sessionOf(inv);
         if (typeof a.runId !== 'string' || !PLUGIN_AGENT_RUN_ID.test(a.runId))
@@ -1099,12 +1085,10 @@ export class PluginHostGate {
         return null;
       }
       case 'agent.cancel':
-        permit('agent.run');
         if (typeof a.runId !== 'string' || !PLUGIN_AGENT_RUN_ID.test(a.runId))
           throw pluginError('INVALID_ARGS', 'runId 不合法');
         return this.deps.agentCancel?.(pluginId, a.runId) ?? false;
       case 'session.abort': {
-        permit('agent.inject');
         const sessionId = this.targetSession(pluginId, a, optionalInvocation());
         if (!this.deps.abort) throw pluginError('UNSUPPORTED', '当前环境不能中止会话');
         const result = this.deps.abort(pluginId, sessionId);
@@ -1113,7 +1097,6 @@ export class PluginHostGate {
         return null;
       }
       case 'session.answerAsk': {
-        permit('agent.inject');
         const sessionId = this.targetSession(pluginId, a, optionalInvocation());
         if (typeof a.requestId !== 'string' || a.requestId.length === 0 || a.requestId.length > 128)
           throw pluginError('INVALID_ARGS', 'requestId 不合法');
@@ -1138,7 +1121,6 @@ export class PluginHostGate {
       case 'threads.list':
         return this.threadsApi(pluginId, api, a, optionalInvocation());
       case 'plugin.call': {
-        permit('plugin.call');
         const inv = invocation();
         if ((inv.depth ?? 0) >= MAX_CALL_DEPTH) throw pluginError('CALL_DEPTH', '插件调用嵌套过深');
         if (typeof a.pluginId !== 'string' || typeof a.name !== 'string' || a.name.length === 0)
@@ -1156,7 +1138,6 @@ export class PluginHostGate {
         });
       }
       case 'ui.clipboard': {
-        permit('ui.clipboard');
         const inv = invocation();
         if (!inv.gesture || this.deps.now() - inv.createdAt > GESTURE_TTL_MS)
           throw pluginError('GESTURE_REQUIRED', '只能在用户操作触发的调用里写剪贴板');
@@ -1168,7 +1149,6 @@ export class PluginHostGate {
         return null;
       }
       case 'ui.openExternal': {
-        permit('ui.openExternal');
         const inv = invocation();
         if (!inv.gesture || this.deps.now() - inv.createdAt > GESTURE_TTL_MS)
           throw pluginError('GESTURE_REQUIRED', '只能在用户操作触发的调用里打开链接');
@@ -1195,7 +1175,6 @@ export class PluginHostGate {
       case 'contact.register':
       case 'contact.inbound':
       case 'contact.setStatus': {
-        permit('secretary.contact');
         const contact = this.deps.contact;
         if (!contact) throw pluginError('UNSUPPORTED', '当前环境没有秘书联系方式');
         const local = typeof a.channelId === 'string' ? a.channelId : '';
@@ -1291,7 +1270,6 @@ export class PluginHostGate {
         if (a.includeSecretary !== undefined && typeof a.includeSecretary !== 'boolean')
           throw pluginError('INVALID_ARGS', 'includeSecretary 必须是布尔值');
         if (a.scope === 'all') {
-          permit('session.readAll');
           if (!this.deps.sessions?.listAll)
             throw pluginError('UNSUPPORTED', '当前环境不能列出会话');
           return {
@@ -1303,13 +1281,11 @@ export class PluginHostGate {
         }
         if (a.scope !== undefined && a.scope !== 'project')
           throw pluginError('INVALID_ARGS', 'scope 只能是 project 或 all');
-        permitRead();
         const current = sessionOf(invocation());
         if (!this.deps.sessions) throw pluginError('UNSUPPORTED', '当前环境不能列出会话');
         return { current, sessions: this.deps.sessions.list(current) };
       }
       case 'session.status': {
-        permitRead();
         const sessions = this.deps.sessions;
         if (!sessions?.status) throw pluginError('UNSUPPORTED', '当前环境不能读取会话状态');
         if (
@@ -1331,11 +1307,9 @@ export class PluginHostGate {
         return sessions.status(target);
       }
       case 'session.watchTurnEnd':
-        permitRead();
         if (typeof a.on !== 'boolean') throw pluginError('INVALID_ARGS', 'on 必须是布尔值');
         return a.on;
       case 'session.focus': {
-        permit('session.focus');
         const inv = gestured('切换会话');
         // 有 readAll 的插件能看到所有项目与秘书会话，全局面板（不属于任何会话）也能跳
         const readAll = manifest.permissions.includes('session.readAll');
@@ -1365,7 +1339,6 @@ export class PluginHostGate {
         return null;
       }
       case 'session.focusSubagent': {
-        permit('session.focus');
         const inv = gestured('查看干员');
         const current = sessionOf(inv);
         const target = a.sessionId;
@@ -1382,7 +1355,6 @@ export class PluginHostGate {
         return null;
       }
       case 'session.openChildRun': {
-        permit('session.focus');
         const inv = gestured('查看干员历史');
         const current = sessionOf(inv);
         const parentId = a.parentId;
@@ -1399,7 +1371,6 @@ export class PluginHostGate {
         return null;
       }
       case 'session.create': {
-        permit('session.create');
         const inv = gestured('新建会话');
         const current = sessionOf(inv);
         if (
@@ -1425,7 +1396,6 @@ export class PluginHostGate {
         return { sessionId: id };
       }
       case 'session.setBadges': {
-        permit('session.badge');
         const parsed = parseBadgeUpdates(manifest.contributes.sessionBadges ?? [], a.updates);
         if (!parsed.ok) throw pluginError('INVALID_ARGS', parsed.error);
         if (!this.deps.sessionBadges) throw pluginError('UNSUPPORTED', '当前环境不能更新会话徽标');
@@ -1440,7 +1410,6 @@ export class PluginHostGate {
       }
       case 'session.getMetadata':
       case 'session.setMetadata': {
-        permit('session.metadata');
         const store = this.deps.sessionMetadata;
         if (!store) throw pluginError('UNSUPPORTED', '当前环境不能保存会话元数据');
         const sessionId = parseBadgeSessionId(a.sessionId);
@@ -1462,7 +1431,6 @@ export class PluginHostGate {
         return null;
       }
       case 'session.listMetadata': {
-        permit('session.metadata');
         const store = this.deps.sessionMetadata;
         if (!store) throw pluginError('UNSUPPORTED', '当前环境不能保存会话元数据');
         return store.list(pluginId);
@@ -1562,8 +1530,6 @@ export class PluginHostGate {
     args: Record<string, unknown>,
     inv: Invocation | null
   ): EventClaimAcquireResult | EventClaimView | EventClaimView[] | boolean | null {
-    const permit = this.deps.manifest(pluginId)?.permissions.includes('agent.inject');
-    if (!permit) throw pluginError('PERMISSION_DENIED', '插件未获授权：agent.inject');
     const claims = this.deps.claims;
     if (!claims) throw pluginError('UNSUPPORTED', '当前环境不能认领对象');
     if (api === 'claims.list') {
@@ -1618,9 +1584,6 @@ export class PluginHostGate {
     | DemandPrRouteResult
     | Promise<DemandPrRouteResult>
     | null {
-    if (!this.deps.manifest(pluginId)?.permissions.includes('agent.inject')) {
-      throw pluginError('PERMISSION_DENIED', '插件未获授权：agent.inject');
-    }
     const threads = this.deps.threads;
     if (!threads) throw pluginError('UNSUPPORTED', '当前环境没有需求线程');
     if (api === 'threads.list') return threads.list(this.threadFilter(args));
