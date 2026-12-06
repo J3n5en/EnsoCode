@@ -1,5 +1,6 @@
+import { RemoteWriteBases } from '@shared/remoteDelta';
 import { IPC_CHANNELS } from '@shared/types/ipc';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { encodeRemoteValue } from '../../packages/pair/src/remote';
 
 const invoke = vi.fn(async (_channel: string, _payload: string) => 'true');
@@ -26,6 +27,15 @@ vi.stubGlobal('window', {
 
 const push = (channel: string, args: unknown[]) =>
   frameHandlers.get(channel)?.(JSON.stringify(encodeRemoteValue(args)));
+
+/** 宿主实际收到的写入：按宿主同款解码器还原成 [store 名, 值, 确认号] */
+const writesReceived = () =>
+  invoke.mock.calls
+    .filter(([ch]) => ch === IPC_CHANNELS.SETTINGS_WRITE_KEY)
+    .map(([, payload]) => {
+      const [name, arg, ackSeq] = JSON.parse(payload) as [string, unknown, number?];
+      return [name, new RemoteWriteBases().resolve(name, arg).value, ackSeq] as const;
+    });
 
 describe('electronShim 设置写入', () => {
   it('会话写回把确认号带给宿主', async () => {
@@ -118,6 +128,17 @@ describe('electronShim 设置写入', () => {
 });
 
 describe('electronShim 秘书状态', () => {
+  it('标题栏配色在浏览器里是空操作，但照样回 { ok: true }，调用方读 .ok 不抛错', async () => {
+    const { ipcRenderer } = await import('./electronShim');
+    invoke.mockClear();
+    const result = await ipcRenderer.invoke(IPC_CHANNELS.WINDOW_SET_TITLE_BAR_APPEARANCE, {
+      color: '#ffffff',
+      symbolColor: '#000000',
+    });
+    expect(result).toEqual({ ok: true });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it('宿主只发重读通知：shim 走缓存重读，同一秘书的连发合并后再分发整份状态', async () => {
     const { ipcRenderer } = await import('./electronShim');
     const received: unknown[] = [];
@@ -244,23 +265,20 @@ describe('electronShim 乐观缓存水合与写入门禁', () => {
     expect(cRes).toEqual({ seq: 0, value: { state: { order: ['c1'], conversations: {} } } });
     expect(onOptimistic).toHaveBeenCalled();
 
-    // 后台校对尚未完成前，写回 SETTINGS_WRITE_KEY 必须被门禁拒绝（绝不发给宿主覆盖最新状态）
+    // 后台校对尚未完成前，写回 SETTINGS_WRITE_KEY 先暂存（绝不发给宿主覆盖最新状态）
     const writeCallsBefore = invoke.mock.calls.filter(
       ([ch]) => ch === IPC_CHANNELS.SETTINGS_WRITE_KEY
     ).length;
-    const blockedSettings = await ipcRenderer.invoke(
-      IPC_CHANNELS.SETTINGS_WRITE_KEY,
-      'enso-settings',
-      { state: { theme: 'stale' } }
-    );
-    const blockedConv = await ipcRenderer.invoke(
+    const stagedSettings = ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_WRITE_KEY, 'enso-settings', {
+      state: { theme: 'during-verify' },
+    });
+    const stagedConv = ipcRenderer.invoke(
       IPC_CHANNELS.SETTINGS_WRITE_KEY,
       'enso-conversations',
       { state: { order: [] } },
       5
     );
-    expect(blockedSettings).toBe(false);
-    expect(blockedConv).toBe(false);
+    await Promise.resolve();
     expect(invoke.mock.calls.filter(([ch]) => ch === IPC_CHANNELS.SETTINGS_WRITE_KEY).length).toBe(
       writeCallsBefore
     );
@@ -277,6 +295,12 @@ describe('electronShim 乐观缓存水合与写入门禁', () => {
     );
 
     await vi.waitFor(() => expect(onVerified).toHaveBeenCalledTimes(2));
+    // settings 没变：暂存的写入照常发出；conversations 变了：暂存写入作废，调用方照样拿到成功
+    expect(await stagedSettings).toBe(true);
+    expect(await stagedConv).toBe(true);
+    expect(writesReceived().slice(writeCallsBefore)).toEqual([
+      ['enso-settings', { state: { theme: 'during-verify' } }, undefined],
+    ]);
     // settings same → 无需重读；conversations 变了 → 通知渲染层静默 resync
     expect(settingsChanged).not.toHaveBeenCalled();
     expect(convResync).toHaveBeenCalledTimes(1);
@@ -300,12 +324,191 @@ describe('electronShim 乐观缓存水合与写入门禁', () => {
     });
     expect(allowed).toBe(true);
     expect(invoke.mock.calls.filter(([ch]) => ch === IPC_CHANNELS.SETTINGS_WRITE_KEY).length).toBe(
-      writeCallsBefore + 1
+      writeCallsBefore + 2
     );
 
     ipcRenderer.removeListener(IPC_CHANNELS.SETTINGS_CHANGED, settingsChanged);
     ipcRenderer.removeListener(IPC_CHANNELS.CONVERSATIONS_RESYNC, convResync);
     remoteBridge.optimistic = undefined;
+  });
+
+  const SETTINGS_KEY = `${IPC_CHANNELS.SETTINGS_READ}\0[]`;
+  const CONV_KEY = `${IPC_CHANNELS.CONVERSATIONS_READ}\0[]`;
+
+  afterEach(() => {
+    vi.useRealTimers();
+    invoke.mockReset();
+    invoke.mockImplementation(async () => 'true');
+  });
+
+  /** 从缓存乐观水合一个读通道，后台校对挂起，返回放行/失败校对的把手 */
+  async function hydrateFromCache(channel: string, key: string, cached: unknown, hash: string) {
+    vi.resetModules();
+    const shim = await import('./electronShim');
+    const reads = (
+      window.parent as unknown as { __ensoRemoteReads: Map<string, { h: string; json: string }> }
+    ).__ensoRemoteReads;
+    reads.set(key, { h: hash, json: JSON.stringify(cached) });
+    let settle!: { resolve: (v: string) => void; reject: (e: unknown) => void };
+    invoke.mockReset();
+    invoke.mockImplementation((ch: string) =>
+      ch === channel
+        ? new Promise<string>((resolve, reject) => {
+            settle = { resolve, reject };
+          })
+        : Promise.resolve('true')
+    );
+    const onVerified = vi.fn();
+    shim.remoteBridge.optimistic = { enabled: true, onVerified };
+    await shim.ipcRenderer.invoke(channel);
+    return { ...shim, settle, onVerified };
+  }
+
+  const writeSettings = (
+    ipcRenderer: typeof import('./electronShim')['ipcRenderer'],
+    theme: string
+  ) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_WRITE_KEY, 'enso-settings', {
+      state: { theme },
+      version: 1,
+    });
+
+  it('设置未变：校对期间的多次写入只把最后一份发给宿主，调用方都拿到成功', async () => {
+    const cached = { 'enso-settings': { state: { theme: 'light' }, version: 1 } };
+    const { ipcRenderer, settle, onVerified } = await hydrateFromCache(
+      IPC_CHANNELS.SETTINGS_READ,
+      SETTINGS_KEY,
+      cached,
+      'h-same-1'
+    );
+    const first = writeSettings(ipcRenderer, 'dark');
+    const second = writeSettings(ipcRenderer, 'system');
+    await Promise.resolve();
+    expect(writesReceived()).toEqual([]);
+
+    settle.resolve(JSON.stringify({ __ensoCached: { h: 'h-same-1', same: 1 } }));
+    expect(await first).toBe(true);
+    expect(await second).toBe(true);
+    expect(onVerified).toHaveBeenCalledWith(IPC_CHANNELS.SETTINGS_READ, false);
+    expect(writesReceived()).toEqual([
+      ['enso-settings', { state: { theme: 'system' }, version: 1 }, undefined],
+    ]);
+  });
+
+  it('设置已变（桌面更新）：暂存写入作废不发给宿主，调用方不报错，渲染层收到重读通知', async () => {
+    const cached = { 'enso-settings': { state: { theme: 'light' }, version: 1 } };
+    const { ipcRenderer, settle } = await hydrateFromCache(
+      IPC_CHANNELS.SETTINGS_READ,
+      SETTINGS_KEY,
+      cached,
+      'h-old'
+    );
+    const changed = vi.fn();
+    ipcRenderer.on(IPC_CHANNELS.SETTINGS_CHANGED, changed);
+    const staged = writeSettings(ipcRenderer, 'dark');
+
+    settle.resolve(
+      JSON.stringify({
+        __ensoCached: {
+          h: 'h-new',
+          v: { 'enso-settings': { state: { theme: 'solarized' }, version: 1 } },
+        },
+      })
+    );
+    expect(await staged).toBe(true);
+    expect(writesReceived()).toEqual([]);
+    expect(changed).toHaveBeenCalledTimes(1);
+    ipcRenderer.removeListener(IPC_CHANNELS.SETTINGS_CHANGED, changed);
+  });
+
+  it('校对失败：暂存写入随门禁打开照常发出，不挂死', async () => {
+    const cached = { 'enso-settings': { state: { theme: 'light' }, version: 1 } };
+    const { ipcRenderer, settle } = await hydrateFromCache(
+      IPC_CHANNELS.SETTINGS_READ,
+      SETTINGS_KEY,
+      cached,
+      'h-fail'
+    );
+    const staged = writeSettings(ipcRenderer, 'dark');
+    settle.reject(new Error('tunnel closed'));
+    expect(await staged).toBe(true);
+    expect(writesReceived()).toEqual([
+      ['enso-settings', { state: { theme: 'dark' }, version: 1 }, undefined],
+    ]);
+  });
+
+  it('校对迟迟不回：暂存写入有界返回失败，不发给宿主', async () => {
+    const cached = { 'enso-settings': { state: { theme: 'light' }, version: 1 } };
+    const { ipcRenderer } = await hydrateFromCache(
+      IPC_CHANNELS.SETTINGS_READ,
+      SETTINGS_KEY,
+      cached,
+      'h-hang'
+    );
+    vi.useFakeTimers();
+    const outcome = vi.fn();
+    void writeSettings(ipcRenderer, 'dark').then(outcome);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(outcome).toHaveBeenCalledWith(false);
+    expect(writesReceived()).toEqual([]);
+  });
+
+  it('刷新时会话表从缓存水合：校对期间的会话写回不再报「写入失败」', async () => {
+    const cached = { seq: 4, value: { state: { order: ['c1'], conversations: {} } } };
+    const { ipcRenderer, settle } = await hydrateFromCache(
+      IPC_CHANNELS.CONVERSATIONS_READ,
+      CONV_KEY,
+      cached,
+      'h-conv-same'
+    );
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const win = window as unknown as { electronAPI?: unknown };
+    win.electronAPI = {
+      settings: {
+        writeKey: (name: string, value: unknown, ackSeq?: number) =>
+          ackSeq === undefined
+            ? ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_WRITE_KEY, name, value)
+            : ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_WRITE_KEY, name, value, ackSeq),
+      },
+    };
+    try {
+      const { createElectronPersistStorage, openPersistWriteGate } = await import(
+        '@/stores/settings/storage'
+      );
+      openPersistWriteGate('enso-conversations');
+      const storage = createElectronPersistStorage<{ order: string[] }>({ ackSeq: () => 0 });
+      const done = storage.setItem('enso-conversations', { state: { order: ['c1', 'c2'] } });
+
+      settle.resolve(JSON.stringify({ __ensoCached: { h: 'h-conv-same', same: 1, seq: 9 } }));
+      await expect(done).resolves.toBeUndefined();
+      expect(errors).not.toHaveBeenCalled();
+    } finally {
+      errors.mockRestore();
+      delete win.electronAPI;
+    }
+  });
+
+  it('会话表校对后总要整份重读：暂存的会话写回作废，不拿清零的确认号去碰宿主', async () => {
+    const cached = { seq: 4, value: { state: { order: ['c1'], conversations: {} } } };
+    const { ipcRenderer, settle } = await hydrateFromCache(
+      IPC_CHANNELS.CONVERSATIONS_READ,
+      CONV_KEY,
+      cached,
+      'h-conv-same-2'
+    );
+    const resync = vi.fn();
+    ipcRenderer.on(IPC_CHANNELS.CONVERSATIONS_RESYNC, resync);
+    const staged = ipcRenderer.invoke(
+      IPC_CHANNELS.SETTINGS_WRITE_KEY,
+      'enso-conversations',
+      { state: { order: ['c1', 'c2'], conversations: {} } },
+      0
+    );
+    settle.resolve(JSON.stringify({ __ensoCached: { h: 'h-conv-same-2', same: 1, seq: 9 } }));
+    expect(await staged).toBe(true);
+    expect(writesReceived()).toEqual([]);
+    expect(resync).toHaveBeenCalledTimes(1);
+    ipcRenderer.removeListener(IPC_CHANNELS.CONVERSATIONS_RESYNC, resync);
   });
 
   it('会话表校对没变也整份重读一次：乐观水合清零的确认号换回真实序号', async () => {
