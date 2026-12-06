@@ -718,7 +718,10 @@ export async function runAgenticDream(
               validReplacement &&
               isDatedLogMemoryPath(existingDoc.relPath)
           );
-          if (existingDoc && !isAuthorizedDatedFold) {
+          if (existingDoc && isAuthorizedDatedFold) {
+            // 归并旧日记只改状态与替代指向，正文原样保留，替代主题未必已收齐其中的规则
+            finalBody = existingDoc.body;
+          } else if (existingDoc) {
             const guard = detectHighAuthorityConflictGuard({
               existing: existingDoc,
               proposedBody: body,
