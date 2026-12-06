@@ -1,5 +1,5 @@
-import { IPC_CHANNELS } from '@shared/types/ipc';
 import { RemoteWriteBases } from '@shared/remoteDelta';
+import { IPC_CHANNELS } from '@shared/types/ipc';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { encodeRemoteValue } from '../../packages/pair/src/remote';
 
@@ -365,7 +365,7 @@ describe('electronShim 乐观缓存水合与写入门禁', () => {
   }
 
   const writeSettings = (
-    ipcRenderer: { invoke: (...args: unknown[]) => Promise<unknown> },
+    ipcRenderer: typeof import('./electronShim')['ipcRenderer'],
     theme: string
   ) =>
     ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_WRITE_KEY, 'enso-settings', {
