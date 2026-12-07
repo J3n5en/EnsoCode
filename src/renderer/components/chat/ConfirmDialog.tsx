@@ -51,6 +51,8 @@ export function ConfirmDialog({
             variant="destructive"
             size="sm"
             onClick={() => {
+              // 退出动画期间按钮仍挂载且保有焦点，连按 Enter 会再次激活；只认打开态的那一次
+              if (!open) return;
               onConfirm();
               onOpenChange(false);
             }}
