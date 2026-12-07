@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto';
 import { addAbortListener } from 'node:events';
+import path from 'node:path';
 import { net, type PlatformSession, session } from '@platform';
+import { AGENT_PROVIDER_FAILURES_LOG } from '@shared/agentWorkerExit';
+import { isAppLoggingEnabled } from '@shared/appLogFile';
+import { appendCappedLog } from '@shared/cappedLog';
 import { CURSOR_SDK_API_ID } from '@shared/cursorSdk/constants';
 import { positiveFiniteNumber } from '@shared/modelCatalog';
 import {
@@ -17,6 +21,7 @@ import {
   providerProxyDispatcher,
   providerProxyFetch,
 } from '@shared/providers/providerProxyDispatcher';
+import { redactLogText } from '@shared/redactSecrets';
 import type {
   FetchedModel,
   ListModelsResult,
@@ -25,6 +30,7 @@ import type {
   TestProviderResult,
 } from '@shared/types';
 import { isCursorSdkInstalled, loadCursorSdkModule } from '../../agent/cursorSdk/sdkLoader';
+import { userDataPath } from './appPaths';
 import { cursorSdkAgentDataDir } from './cursorSdkInstall';
 import { createSecretSet } from './secretRedactor';
 
@@ -157,6 +163,109 @@ function httpError(response: Response): string {
   return `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`;
 }
 
+/**
+ * 失败响应体写进日志的长度上限。常见供应商错误 JSON 在 300–800 字符（message + type + code），
+ * 2KB 能容纳带 request-id 的长错误，又让 512KB 上限的日志至少存 250 条；
+ * 同时低于 pi-ai 自身保留的 4000 字符，不比 SDK 已知的更多。
+ */
+const ERROR_BODY_LOG_MAX_CHARS = 2048;
+
+/**
+ * 为写日志读失败响应体的上限：request() 拿到响应头就清掉超时，之后读 body 没有任何时限。
+ * 迟迟不结束的 body 会让「拉取模型 / 测试连通性」等不到结果，无尽的 body 会被整个读进 Main 内存。
+ */
+const ERROR_BODY_READ_MAX_BYTES = 16 * 1024;
+const ERROR_BODY_READ_TIMEOUT_MS = 2000;
+
+async function readBodyForLog(response: Response): Promise<string> {
+  const stream = response.body;
+  if (!stream) return await response.text();
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  let complete = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), ERROR_BODY_READ_TIMEOUT_MS);
+  });
+  try {
+    while (size < ERROR_BODY_READ_MAX_BYTES) {
+      const next = await Promise.race([reader.read(), deadline]);
+      if (next === 'timeout') break;
+      if (next.done) {
+        complete = true;
+        break;
+      }
+      chunks.push(next.value);
+      size += next.value.byteLength;
+    }
+  } finally {
+    clearTimeout(timer);
+    reader.cancel().catch(() => {});
+  }
+  const text = new TextDecoder().decode(
+    Buffer.concat(chunks).subarray(0, ERROR_BODY_READ_MAX_BYTES)
+  );
+  // 没读完时末尾那段可能是被切开的密钥：已知值与模式都认不出半截，整段丢掉
+  return complete ? text : text.replace(/[^\s"',;&]*$/, '');
+}
+
+/** 日志里的 URL 只留 origin + path：Google 协议把 key 放在 query 上，query 一律不进日志 */
+function loggableUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return '[unparsable-url]';
+  }
+}
+
+function summarizeBody(body: string): string {
+  const oneLine = body.replace(/\s+/g, ' ').trim();
+  if (oneLine.length <= ERROR_BODY_LOG_MAX_CHARS) return oneLine;
+  return `${oneLine.slice(0, ERROR_BODY_LOG_MAX_CHARS)}…[truncated ${oneLine.length - ERROR_BODY_LOG_MAX_CHARS} chars]`;
+}
+
+/**
+ * 服务商请求失败只落日志、绝不回显给 UI：失败响应体可能是恶意 HTML，也可能回显收到的密钥。
+ * 返回值仍是 `HTTP <status> <statusText>`，界面文案语义不变。
+ * 开关关着就不读响应体——读它除了写日志没有别的用途，这条边界由单测钉住。
+ */
+async function logProviderFailure(
+  config: ProviderApiConfig,
+  facts: {
+    phase: 'list' | 'test';
+    url: string;
+    status?: number;
+    error?: string;
+    response?: Response;
+  }
+): Promise<void> {
+  try {
+    if (!isAppLoggingEnabled()) return;
+    const dataDir = path.join(userDataPath(), 'agent');
+    let body = '';
+    if (facts.response) {
+      try {
+        body = await readBodyForLog(facts.response);
+      } catch {}
+    }
+    const proxyUrl = config.proxy?.mode === 'custom' ? config.proxy.url : undefined;
+    const secrets = createSecretSet([config.apiKey], proxyUrl);
+    const parts = [
+      `provider-failure phase=${facts.phase}`,
+      `api=${config.api}`,
+      `url=${secrets.redact(loggableUrl(facts.url))}`,
+      `status=${facts.status ?? 'none'}`,
+    ];
+    if (facts.error) parts.push(`error=${JSON.stringify(secrets.redact(facts.error))}`);
+    // 模式脱敏必须在截断前：截断点落在密钥中间时，剩下的半截不再匹配任何模式
+    if (body)
+      parts.push(`body=${JSON.stringify(summarizeBody(redactLogText(secrets.redact(body))))}`);
+    appendCappedLog(path.join(dataDir, AGENT_PROVIDER_FAILURES_LOG), parts.join(' '));
+  } catch {}
+}
+
 export function toMessage(error: unknown): string {
   if (error instanceof Error) {
     return error.name === 'AbortError' ? 'Request timed out' : error.message;
@@ -179,6 +288,8 @@ export async function listModels(
   const base = resolveBase(config);
   const signalWithTimeout = signal && AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]);
   const key = config.apiKey.trim();
+  // 提到 try 外：失败日志要带上是哪个地址挂了
+  let url = '';
   try {
     if (isClassifierOnlyProvider(config)) {
       const { typesafeProvider } = await import('@earendil-works/pi-ai/providers/typesafe');
@@ -190,7 +301,6 @@ export async function listModels(
     if (config.api === CURSOR_SDK_API_ID) {
       return await listCursorSdkModels(config, signalWithTimeout);
     }
-    let url: string;
     let headers: Record<string, string> = {};
     let usesDefaultModelsList = false;
     switch (config.api) {
@@ -239,6 +349,12 @@ export async function listModels(
     }
 
     if (!response.ok) {
+      await logProviderFailure(config, {
+        phase: 'list',
+        url,
+        status: response.status,
+        response,
+      });
       const error =
         response.status === 404 && usesDefaultModelsList
           ? 'GET /models returned 404: the provider may not support /models, or the Base URL may be wrong (e.g. missing /v1). If the Base URL is correct, add models manually in the model center.'
@@ -253,7 +369,9 @@ export async function listModels(
     const models = extractModelEntries(config.api, data as Record<string, unknown>);
     return { ok: true, models };
   } catch (error) {
-    return { ok: false, models: [], error: redactFailure(config, toMessage(error)) };
+    const message = redactFailure(config, toMessage(error));
+    await logProviderFailure(config, { phase: 'list', url, error: message });
+    return { ok: false, models: [], error: message };
   }
 }
 
@@ -424,8 +542,8 @@ export async function testProvider(
 
   const base = resolveBase(config);
   const key = config.apiKey.trim();
+  let url = '';
   try {
-    let url: string;
     let headers: Record<string, string> = { 'Content-Type': 'application/json' };
     let body: unknown;
 
@@ -472,13 +590,23 @@ export async function testProvider(
       config.proxy
     );
     const latencyMs = Date.now() - started;
-    if (!response.ok) return { ok: false, latencyMs, message: httpError(response) };
+    if (!response.ok) {
+      await logProviderFailure(config, {
+        phase: 'test',
+        url,
+        status: response.status,
+        response,
+      });
+      return { ok: false, latencyMs, message: httpError(response) };
+    }
     return { ok: true, latencyMs, message: model };
   } catch (error) {
+    const message = redactFailure(config, toMessage(error));
+    await logProviderFailure(config, { phase: 'test', url, error: message });
     return {
       ok: false,
       latencyMs: Date.now() - started,
-      message: redactFailure(config, toMessage(error)),
+      message,
     };
   }
 }

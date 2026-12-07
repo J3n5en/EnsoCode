@@ -1,11 +1,17 @@
 /** worker 致命异常时同步落盘的记录（相对 ENSO_AGENT_DATA_DIR），Main 在 exit 时取走 */
 export const AGENT_WORKER_CRASH_FILE = 'worker-crash.json';
+/** 取走后的崩溃记录留档：下次崩溃覆盖，磁盘上最多两份（未取走的 + 已留档的） */
+export const AGENT_WORKER_CRASH_REPORTED_FILE = 'worker-crash.reported.json';
 /** Main 追加写的 worker 退出日志（相对 ENSO_AGENT_DATA_DIR） */
 export const AGENT_WORKER_EXIT_LOG = 'worker-exits.log';
 /** worker 吞下的逃逸取消异常（相对 ENSO_AGENT_DATA_DIR），用于观察发生次数 */
 export const AGENT_WORKER_ABORT_LOG = 'worker-aborts.log';
 /** worker 追加写的压缩取消日志（相对 ENSO_AGENT_DATA_DIR） */
 export const AGENT_COMPACTION_LOG = 'compaction.log';
+/** worker 追加写的轮次失败记录（相对 ENSO_AGENT_DATA_DIR），带会话/模型/轮次与堆栈 */
+export const AGENT_TURN_FAILURES_LOG = 'turn-failures.log';
+/** Main 追加写的模型服务商请求失败记录（相对 ENSO_AGENT_DATA_DIR），含数字状态码与脱敏后的响应体摘要 */
+export const AGENT_PROVIDER_FAILURES_LOG = 'provider-failures.log';
 
 export interface AgentWorkerCrash {
   pid: number;

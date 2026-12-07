@@ -88,7 +88,7 @@ it('退出应用 / 安装更新时终止 worker 的非 0 退出不算错误', as
   expect(exitEntries().at(-1)?.level).toBe('info');
 });
 
-// worker-crash.json 读完即删:应用日志关着还把栈丢掉,现场就彻底没了
+// worker-crash.json 只留一份且会被下次崩溃覆盖:应用日志关着还把栈丢掉,现场就彻底没了
 it('应用日志关着时崩溃栈照样落盘,并出现在那一行里', () => {
   const dataDir = path.join(fork.userData, 'agent');
   rmSync(path.join(dataDir, AGENT_WORKER_EXIT_LOG), { force: true });

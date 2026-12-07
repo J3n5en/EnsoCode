@@ -95,6 +95,24 @@ describe('installCrashRecord', () => {
     expect(existsSync(path.join(dir, AGENT_WORKER_ABORT_LOG))).toBe(false);
   });
 
+  // worker-crash.json 不走 appendCappedLog，脱敏必须在这条路径上自己做
+  it('崩溃消息与堆栈落盘前脱敏：密钥与 Authorization 原文不进 worker-crash.json', () => {
+    const target = new EventEmitter();
+    installCrashRecord(dir, { target, exit: vi.fn() });
+    const key = 'sk-live-crash-1234567890';
+    crash(
+      target,
+      new Error(`request failed Authorization: Bearer ${key} url=https://api.test/v1?key=${key}`)
+    );
+    const raw = readFileSync(path.join(dir, AGENT_WORKER_CRASH_FILE), 'utf8');
+    expect(raw).not.toContain(key);
+    expect(raw).toContain('[REDACTED]');
+    const record = JSON.parse(raw);
+    expect(record.message).toContain('request failed');
+    // 栈照旧保留，否则崩溃现场就只剩一句消息
+    expect(record.stack).toContain('Error');
+  });
+
   it('非取消类异常写到 stderr 的内容和 Node 默认一样带上 code 与 cause', () => {
     const target = new EventEmitter();
     installCrashRecord(dir, { target, exit: vi.fn() });
