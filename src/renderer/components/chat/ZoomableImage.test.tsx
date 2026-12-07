@@ -59,6 +59,61 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+/** 点开预览层；返回这次渲染的宿主（方便断言它挂在哪儿） */
+async function openLightbox(wrapper?: (image: ReactElement) => ReactElement) {
+  const image = <ZoomableImage src="data:image/png;base64,AQID" />;
+  await act(async () => root.render(wrapper ? wrapper(image) : image));
+  const trigger = container.querySelector('button:not([role])') as HTMLElement;
+  await act(async () => {
+    trigger.dispatchEvent(new window.Event('click', { bubbles: true }));
+  });
+  return document.body.querySelector('[data-enso="image-lightbox"]');
+}
+
+async function pressEscape() {
+  const event = new window.Event('keydown');
+  Object.defineProperty(event, 'key', { value: 'Escape' });
+  await act(async () => {
+    window.dispatchEvent(event);
+  });
+}
+
+describe('图片预览层挂到 body', () => {
+  it('预览层是 body 的直接子节点，不在消息容器里', async () => {
+    const lightbox = await openLightbox();
+    expect(lightbox).not.toBeNull();
+    expect(lightbox?.parentElement).toBe(document.body);
+    expect(container.querySelector('[data-enso="image-lightbox"]')).toBeNull();
+  });
+
+  it('祖先是 clip-path / transform 容器时也不影响预览层挂点', async () => {
+    const lightbox = await openLightbox((image) => (
+      <div style={{ clipPath: 'inset(0 0 44px 0)' }} data-testid="clipping-ancestor">
+        <div style={{ transform: 'translateX(24px)' }}>{image}</div>
+      </div>
+    ));
+    expect(lightbox).not.toBeNull();
+    expect(lightbox?.parentElement).toBe(document.body);
+    expect(
+      document.querySelector('[data-testid="clipping-ancestor"]')?.contains(lightbox as Node)
+    ).toBe(false);
+  });
+
+  it('Esc 关闭预览层', async () => {
+    await openLightbox();
+    await pressEscape();
+    expect(document.body.querySelector('[data-enso="image-lightbox"]')).toBeNull();
+  });
+
+  it('点遮罩关闭预览层', async () => {
+    const lightbox = await openLightbox();
+    await act(async () => {
+      lightbox?.dispatchEvent(new window.Event('click', { bubbles: true }));
+    });
+    expect(document.body.querySelector('[data-enso="image-lightbox"]')).toBeNull();
+  });
+});
+
 describe('消息图片右键复制', () => {
   it('PNG data URL 原样解码写入剪贴板', async () => {
     await copy('data:image/png;base64,AQID');
