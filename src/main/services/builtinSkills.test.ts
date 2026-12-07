@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { app } from '@platform';
 import { ENSO_CONFIG_SKILL_ID, ENSO_PLUGIN_SKILL_ID } from '@shared/builtinSkills';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PLUGIN_USAGE } from '../../server/pluginCli';
 import {
   enabledBuiltinSkillPaths,
@@ -72,12 +72,9 @@ describe('builtinSkills service', () => {
     const userData = makeTempUserData();
     const appRoot = makeTempUserData();
     const bundle = path.join(appRoot, 'out', 'plugin-author', 'plugin-author.mjs');
-    const types = path.join(appRoot, 'out', 'plugin-author', 'types', 'enso-plugin.d.ts');
-    mkdirSync(path.dirname(types), { recursive: true });
+    mkdirSync(path.dirname(bundle), { recursive: true });
     const scriptBody = 'export {}\n';
-    const typesBody = 'export {}\n';
     writeFileSync(bundle, scriptBody);
-    writeFileSync(types, typesBody);
 
     const mutableApp = app as { getAppPath: () => string };
     const previous = mutableApp.getAppPath;
@@ -95,8 +92,9 @@ describe('builtinSkills service', () => {
       );
       expect(content).not.toContain('{{CLI}}');
       expect(readFileSync(scriptFile, 'utf8')).toBe(scriptBody);
+      const repoTypes = fileURLToPath(new URL('../../../types/enso-plugin.d.ts', import.meta.url));
       expect(readFileSync(path.join(pluginDir, 'types', 'enso-plugin.d.ts'), 'utf8')).toBe(
-        typesBody
+        readFileSync(repoTypes, 'utf8')
       );
 
       const actions = new Set(
@@ -127,6 +125,52 @@ describe('builtinSkills service', () => {
       ).toEqual([configDir]);
     } finally {
       mutableApp.getAppPath = previous;
+    }
+  });
+
+  it('materializes the whole enso-plugin skill when the packaged app root ships no types file', () => {
+    // electron-builder 默认把 **/*.d.ts 排除在 asar 外（app-builder-lib fileMatcher 的 excludedExts），
+    // 安装版 appRoot 下根本读不到 out/plugin-author/types/enso-plugin.d.ts；技能仍须完整物化。
+    const userData = makeTempUserData();
+    const appRoot = makeTempUserData();
+    const bundle = path.join(appRoot, 'out', 'plugin-author', 'plugin-author.mjs');
+    mkdirSync(path.dirname(bundle), { recursive: true });
+    writeFileSync(bundle, 'export {}\n');
+
+    const mutableApp = app as { getAppPath: () => string };
+    const previous = mutableApp.getAppPath;
+    mutableApp.getAppPath = () => appRoot;
+    try {
+      const pluginDir = materializeBuiltinSkill(ENSO_PLUGIN_SKILL_ID, userData);
+      expect(pluginDir).toBe(path.join(userData, 'builtin-skills', 'enso-plugin'));
+      expect(existsSync(path.join(appRoot, 'out', 'plugin-author', 'types'))).toBe(false);
+
+      const typesFile = path.join(pluginDir!, 'types', 'enso-plugin.d.ts');
+      const repoTypes = fileURLToPath(new URL('../../../types/enso-plugin.d.ts', import.meta.url));
+      expect(readFileSync(typesFile, 'utf8')).toBe(readFileSync(repoTypes, 'utf8'));
+    } finally {
+      mutableApp.getAppPath = previous;
+    }
+  });
+
+  it('names the missing bundled file when it gives up on enso-plugin', () => {
+    const userData = makeTempUserData();
+    const appRoot = makeTempUserData();
+    const mutableApp = app as { getAppPath: () => string };
+    const previous = mutableApp.getAppPath;
+    mutableApp.getAppPath = () => appRoot;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(materializeBuiltinSkill(ENSO_PLUGIN_SKILL_ID, userData)).toBeNull();
+      const logged = warn.mock.calls
+        .flat()
+        .map((part) => String(part))
+        .join(' ');
+      expect(logged).toContain(ENSO_PLUGIN_SKILL_ID);
+      expect(logged).toContain(path.join('out', 'plugin-author', 'plugin-author.mjs'));
+    } finally {
+      mutableApp.getAppPath = previous;
+      warn.mockRestore();
     }
   });
 
