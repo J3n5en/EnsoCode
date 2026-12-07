@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { AGENT_WORKER_EXIT_LOG } from '@shared/agentWorkerExit';
+import { AGENT_WORKER_CRASH_FILE, AGENT_WORKER_EXIT_LOG } from '@shared/agentWorkerExit';
 import { classifyWorkerExitLevel, parseStampedLog } from '@shared/appLog';
 import { setAppLoggingEnabled } from '@shared/appLogFile';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -86,4 +86,35 @@ it('退出应用 / 安装更新时终止 worker 的非 0 退出不算错误', as
   child?.emit('exit', 15);
   expect(error).not.toHaveBeenCalled();
   expect(exitEntries().at(-1)?.level).toBe('info');
+});
+
+// worker-crash.json 读完即删:应用日志关着还把栈丢掉,现场就彻底没了
+it('应用日志关着时崩溃栈照样落盘,并出现在那一行里', () => {
+  const dataDir = path.join(fork.userData, 'agent');
+  rmSync(path.join(dataDir, AGENT_WORKER_EXIT_LOG), { force: true });
+  setAppLoggingEnabled(false);
+  try {
+    startAgentWorker({ eager: true });
+    const child = fork.children.at(-1);
+    const pid = (child as unknown as { pid: number }).pid;
+    writeFileSync(
+      path.join(dataDir, AGENT_WORKER_CRASH_FILE),
+      JSON.stringify({
+        pid,
+        at: Date.now(),
+        origin: 'uncaughtException',
+        message: 'RangeError: Invalid string length',
+        stack: 'RangeError: Invalid string length\n    at Socket.<anonymous> (core.js:103:13)',
+        rss: 909 * 1024 ** 2,
+      })
+    );
+    child?.emit('spawn');
+    child?.emit('exit', 1);
+    const logged = readFileSync(path.join(dataDir, AGENT_WORKER_EXIT_LOG), 'utf8');
+    expect(logged).toContain('RangeError: Invalid string length');
+    expect(logged).toContain('at Socket.<anonymous> (core.js:103:13)');
+    expect(error.mock.calls.flat().join(' ')).toContain('Socket.<anonymous>');
+  } finally {
+    setAppLoggingEnabled(true);
+  }
 });

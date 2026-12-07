@@ -82,12 +82,15 @@ describe('installConsoleLog', () => {
 });
 
 describe('appendCappedLog', () => {
-  it('worker-exits / compaction 这类纯日志跟随应用日志开关', () => {
+  it('纯日志跟随应用日志开关，force 的现场不受开关约束', () => {
     const file = path.join(temp(), 'worker-exits.log');
     appendCappedLog(file, 'off');
     expect(existsSync(file)).toBe(false);
+    // worker 崩溃栈是「开关关着就等于没记录」的现场:必须强制落盘
+    appendCappedLog(file, 'forced', 512 * 1024, { force: true });
+    expect(readFileSync(file, 'utf8')).toMatch(/^\[[^\]]+\] forced\n$/);
     setAppLoggingEnabled(true);
     appendCappedLog(file, 'on');
-    expect(readFileSync(file, 'utf8')).toMatch(/^\[[^\]]+\] on\n$/);
+    expect(readFileSync(file, 'utf8')).toMatch(/forced\n\[[^\]]+\] on\n$/);
   });
 });

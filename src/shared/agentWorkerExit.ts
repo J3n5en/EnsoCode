@@ -48,11 +48,30 @@ function formatExitCode(code: unknown): string {
   return meaning ? `code=${hex} ${meaning}` : `code=${hex}`;
 }
 
-/** 一行可读的退出原因：有崩溃记录优先给异常首行，否则只有退出码 */
+/** 栈帧截断上限：一行问题报告不该被一条超长路径撑爆 */
+const FRAME_MAX_CHARS = 200;
+/** 只在栈开头找首帧：真正的崩点和报错在最上面几行 */
+const FRAME_SCAN_LINES = 12;
+
+/** stack 的第一条 `at ...`：异常首行只说类型，指到崩点的是它 */
+function firstStackFrame(stack: string | undefined): string | undefined {
+  if (!stack) return undefined;
+  for (const line of stack.split('\n', FRAME_SCAN_LINES)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('at ')) continue;
+    const frame = trimmed.slice(3).trim();
+    if (!frame) continue;
+    return frame.length > FRAME_MAX_CHARS ? `${frame.slice(0, FRAME_MAX_CHARS - 1)}…` : frame;
+  }
+  return undefined;
+}
+
+/** 一行可读的退出原因：有崩溃记录就给异常首行 + 首帧栈，否则只有退出码 */
 export function describeAgentWorkerExit(code: unknown, crash: AgentWorkerCrash | null): string {
   const exit = formatExitCode(code);
   if (!crash) return exit;
   const first = crash.message.split('\n', 1)[0].trim();
+  const frame = firstStackFrame(crash.stack);
   const rss = crash.rss === undefined ? '' : `, rss=${Math.round(crash.rss / 1024 ** 2)}MB`;
-  return `${crash.origin}: ${first} (${exit}${rss})`;
+  return `${crash.origin}: ${first}${frame ? ` (${frame})` : ''} (${exit}${rss})`;
 }
