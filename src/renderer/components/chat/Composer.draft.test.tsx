@@ -161,6 +161,19 @@ describe('Composer 草稿持久化', () => {
     act(() => otherRoot.unmount());
   });
 
+  it('退回输入框的句首顿号/全角斜杠正文，重发时逐字不变', async () => {
+    // 这些文本当初是原样发出的（不是命令），回退/发送失败退回输入框后不能被改写成 /命令
+    for (const text of ['、React 和 Vue 都要', '／Hello 世界']) {
+      const onSend = await render(text, undefined, { injectedDraft: text });
+      await act(async () => {
+        (document.querySelector('button[aria-label="Send"]') as unknown as HTMLElement).click();
+      });
+      expect(onSend).toHaveBeenCalledTimes(1);
+      const [payload] = onSend.mock.calls[0] as unknown as [{ text: string }];
+      expect(payload.text).toBe(text);
+    }
+  });
+
   it('切到带预填的新会话时，上一个会话的斜杠命令不会写进新会话', async () => {
     await render('a', undefined, { injectedDraft: '/plan 先想一想' });
     expect(stored('a').slashes).toEqual(['/plan']);
