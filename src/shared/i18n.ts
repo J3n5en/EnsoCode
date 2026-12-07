@@ -668,6 +668,10 @@ export const zhTranslations: Record<string, string> = {
   'Not installed': '未安装',
   Install: '安装',
   Uninstall: '卸载',
+  'Uninstall "{{name}}"?': '卸载「{{name}}」？',
+  'After uninstalling, "{{name}}" no longer loads. Its local files, saved data, configuration and logs are deleted.':
+    '卸载后「{{name}}」不再加载，本地安装文件、已保存的数据、配置和日志一并删除。',
+  'Uninstall failed': '卸载失败',
   OK: '好',
   Integrations: '集成',
   "Install 'enso' Command in PATH": '在 PATH 中安装 enso 命令',
