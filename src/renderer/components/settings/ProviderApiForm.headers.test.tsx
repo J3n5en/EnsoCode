@@ -62,6 +62,25 @@ describe('ProviderApiForm 自定义请求头', () => {
     expect(html).not.toContain(ERROR);
     expect(saveIsDisabled(html)).toBe(false);
   });
+
+  it('非 OAuth 表单在请求头行提供常用预设入口，OAuth 表单没有', () => {
+    const render = (oauth: boolean) =>
+      renderToStaticMarkup(
+        <ProviderApiForm
+          initialValue={{ ...provider, headers: { 'X-Title': 'Enso' } }}
+          oauth={oauth}
+          onCancel={vi.fn()}
+          onSave={vi.fn()}
+        />
+      );
+    const custom = render(false);
+    expect(custom).toContain('Common presets');
+    expect(custom).toContain('Add header');
+    // 已有请求头时高级区默认展开：OAuth 下代理行可见，确认不是因为折叠才没有预设入口
+    const oauth = render(true);
+    expect(oauth).toContain('Proxy');
+    expect(oauth).not.toContain('Common presets');
+  });
 });
 
 describe('ProviderApiForm model refresh interval', () => {
