@@ -22,4 +22,21 @@ describe('splitSlashChain', () => {
     expect(splitSlashChain('/goal 跑完')).toEqual({ slashes: ['/goal'], rest: '跑完' });
     expect(splitSlashChain('做事')).toEqual({ slashes: [], rest: '做事' });
   });
+
+  it('中文输入法的全角斜杠与顿号同样拆得出命令，正文原样', () => {
+    // 全角标点模式下 / 打成全角 ／，有的键盘打成顿号 、
+    expect(splitSlashChain('／goal 跑完')).toEqual({ slashes: ['/goal'], rest: '跑完' });
+    expect(splitSlashChain('、goal 跑完')).toEqual({ slashes: ['/goal'], rest: '跑完' });
+    expect(splitSlashChain('／goal 他、她都要')).toEqual({
+      slashes: ['/goal'],
+      rest: '他、她都要',
+    });
+    expect(splitSlashChain('、goal')).toEqual({ slashes: ['/goal'], rest: '' });
+  });
+
+  it('正文里的顿号不被当成命令', () => {
+    expect(splitSlashChain('他、她')).toEqual({ slashes: [], rest: '他、她' });
+    expect(splitSlashChain('、他、她')).toEqual({ slashes: [], rest: '、他、她' });
+    expect(splitSlashChain('／天气不错')).toEqual({ slashes: [], rest: '／天气不错' });
+  });
 });
