@@ -11,6 +11,14 @@ import {
   normalizeProviderModelRefreshIntervalHours,
 } from '@shared/providers/modelRefreshInterval';
 import {
+  applyHeaderPreset,
+  type HeaderPresetGroup,
+  PROVIDER_HEADER_PRESETS,
+  type ProviderHeaderPreset,
+  presetCompanionNames,
+  presetUserAgent,
+} from '@shared/providers/providerHeaderPresets';
+import {
   HEADER_NAME_RE,
   isSendableHeaderValue,
   normalizeProviderHeaders,
@@ -25,6 +33,7 @@ import { isValidProxyUrl } from '@shared/proxy';
 import type { CursorSdkStatus, ModelEntry, ModelMeta, ModelProvider } from '@shared/types';
 import { MODEL_API_KINDS } from '@shared/types/llm';
 import {
+  ChevronDown,
   CircleCheck,
   CircleX,
   Download,
@@ -49,6 +58,15 @@ import {
 } from '@/components/ui/dialog';
 import { Field, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
+import {
+  Menu,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
+} from '@/components/ui/menu';
 import {
   Select,
   SelectItem,
@@ -115,6 +133,19 @@ const refreshIntervalRange = {
 
 type HeaderDraft = { key: string; name: string; value: string };
 
+const HEADER_PRESET_GROUPS = [
+  { group: 'client', label: 'Client identity' },
+  { group: 'attribution', label: 'Attribution' },
+] as const satisfies readonly { group: HeaderPresetGroup; label: string }[];
+
+/** 配套头连同值一起列出，用户点之前就能看出这一项会插几条、插什么。 */
+function presetCompanionLines(preset: ProviderHeaderPreset): string[] {
+  const headers: readonly { name: string; value: string }[] = preset.headers;
+  return presetCompanionNames(preset).map(
+    (name) => `+ ${name}: ${headers.find((header) => header.name === name)?.value ?? ''}`
+  );
+}
+
 const PROXY_MODES = ['global', 'none', 'custom'] as const satisfies readonly ProviderProxyMode[];
 const PROXY_MODE_LABELS: Record<ProviderProxyMode, string> = {
   global: 'Follow global proxy',
@@ -176,6 +207,7 @@ export function ProviderApiForm({
     () => new Set(initialValue.models.map((model) => model.id))
   );
   const [headerRows, setHeaderRows] = React.useState(() => headerDrafts(initialValue.headers));
+  const [headerNotice, setHeaderNotice] = React.useState<string | null>(null);
   const initialProxy = normalizeProviderProxy(initialValue.proxy);
   const [proxyMode, setProxyMode] = React.useState<ProviderProxyMode>(
     initialProxy?.mode ?? 'global'
@@ -435,6 +467,16 @@ export function ProviderApiForm({
     );
     setTestModel((current) => current || value);
     setNewModel('');
+  };
+
+  const applyPreset = (preset: ProviderHeaderPreset) => {
+    const { rows, skipped } = applyHeaderPreset(headerRows, preset, () => crypto.randomUUID());
+    setHeaderRows(rows);
+    setHeaderNotice(
+      skipped.length > 0
+        ? t('{{names}} already set; skipped.', { names: skipped.join(', ') })
+        : null
+    );
   };
 
   return (
@@ -720,19 +762,73 @@ export function ProviderApiForm({
               {!oauth && !isCursorSdk && (
                 <>
                   <SettingsSubRow rowId="providers.request-headers" label={t('Request headers')}>
-                    <SettingsButton
-                      variant="ghost"
-                      onClick={() =>
-                        setHeaderRows((current) => [
-                          ...current,
-                          { key: crypto.randomUUID(), name: '', value: '' },
-                        ])
-                      }
-                    >
-                      + {t('Add header')}
-                    </SettingsButton>
+                    <div className="flex items-center gap-1">
+                      <Menu>
+                        <MenuTrigger render={<SettingsButton variant="ghost" />}>
+                          {t('Common presets')}
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        </MenuTrigger>
+                        <MenuPopup align="end" zIndex={Z_INDEX.DROPDOWN_IN_MODAL} className="w-80">
+                          {HEADER_PRESET_GROUPS.map(({ group, label }, index) => (
+                            <React.Fragment key={group}>
+                              {index > 0 && <MenuSeparator />}
+                              <MenuGroup>
+                                <MenuGroupLabel>{t(label)}</MenuGroupLabel>
+                                {PROVIDER_HEADER_PRESETS.filter(
+                                  (preset) => preset.group === group
+                                ).map((preset) => {
+                                  const userAgent = presetUserAgent(preset);
+                                  return (
+                                    <MenuItem
+                                      key={preset.id}
+                                      data-preset={preset.id}
+                                      className="flex-col items-stretch gap-0.5 whitespace-normal"
+                                      onClick={() => applyPreset(preset)}
+                                    >
+                                      <span className="font-medium">{preset.label}</span>
+                                      {userAgent && (
+                                        <span
+                                          className="truncate font-mono text-muted-foreground text-xs"
+                                          title={userAgent}
+                                        >
+                                          {userAgent}
+                                        </span>
+                                      )}
+                                      {presetCompanionLines(preset).map((line) => (
+                                        <span
+                                          key={line}
+                                          className="truncate font-mono text-muted-foreground text-xs"
+                                          title={line}
+                                        >
+                                          {line}
+                                        </span>
+                                      ))}
+                                      <span className="text-muted-foreground text-xs">
+                                        {t(preset.note)}
+                                      </span>
+                                    </MenuItem>
+                                  );
+                                })}
+                              </MenuGroup>
+                            </React.Fragment>
+                          ))}
+                        </MenuPopup>
+                      </Menu>
+                      <SettingsButton
+                        variant="ghost"
+                        onClick={() => {
+                          setHeaderNotice(null);
+                          setHeaderRows((current) => [
+                            ...current,
+                            { key: crypto.randomUUID(), name: '', value: '' },
+                          ]);
+                        }}
+                      >
+                        + {t('Add header')}
+                      </SettingsButton>
+                    </div>
                   </SettingsSubRow>
-                  {(headerRows.length > 0 || headerValueInvalid) && (
+                  {(headerRows.length > 0 || headerValueInvalid || headerNotice !== null) && (
                     <div className="space-y-2 border-border border-b py-2 pl-10">
                       {headerRows.map((row) => {
                         const nameInvalid =
@@ -778,17 +874,23 @@ export function ProviderApiForm({
                               size="icon"
                               className="shrink-0"
                               aria-label={t('Remove header')}
-                              onClick={() =>
+                              onClick={() => {
+                                setHeaderNotice(null);
                                 setHeaderRows((current) =>
                                   current.filter((entry) => entry.key !== row.key)
-                                )
-                              }
+                                );
+                              }}
                             >
                               <X className="h-4 w-4" />
                             </Button>
                           </div>
                         );
                       })}
+                      {headerNotice !== null && (
+                        <p role="status" className="text-muted-foreground text-xs">
+                          {headerNotice}
+                        </p>
+                      )}
                       {headerValueInvalid ? (
                         <p role="alert" className="text-destructive-text text-xs">
                           {t(

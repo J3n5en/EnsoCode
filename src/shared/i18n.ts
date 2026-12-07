@@ -2999,6 +2999,19 @@ export const zhTranslations: Record<string, string> = {
   'Remove header': '移除请求头',
   'Header values can only contain tab and single-byte characters (no Chinese, newlines, or NUL).':
     '请求头的值只能包含制表符和单字节字符（不能有中文、换行或空字符）。',
+  'Common presets': '常用预设',
+  'Client identity': '客户端标识',
+  Attribution: '归属统计',
+  '{{names}} already set; skipped.': '{{names}} 已存在，已跳过。',
+  'Sends the User-Agent and x-app header Claude Code itself sends.':
+    '填入 Claude Code 自己发出的 User-Agent 与 x-app 头。',
+  'Sends the User-Agent and originator header the Codex CLI sends.':
+    '填入 Codex CLI 发出的 User-Agent 与 originator 头。',
+  'Sends the User-Agent Gemini CLI sends from a terminal.':
+    '填入 Gemini CLI 在终端里发出的 User-Agent。',
+  'Sends the User-Agent OpenCode sends.': '填入 OpenCode 发出的 User-Agent。',
+  'Shows this app in OpenRouter app rankings and analytics.':
+    '让 OpenRouter 把用量归到这个应用（排行榜与分析）。',
   'Rewrites the role paragraph or appends text to the system prompt.':
     '改写角色段落，或往系统提示词末尾追加内容。',
   'Import URL': '从 URL 导入',
