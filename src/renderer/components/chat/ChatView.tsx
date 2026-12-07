@@ -505,11 +505,7 @@ export function ChatView() {
                 approvalMode={chrome.approvalMode ?? 'full'}
               />
             )}
-            <MessageQueue
-              conversationId={chrome.id}
-              queued={chrome.queuedMessages ?? []}
-              awaitingApproval={awaitingApproval}
-            />
+            <MessageQueue conversationId={chrome.id} queued={chrome.queuedMessages ?? []} />
             {chrome.goal ? (
               <GoalBar
                 conversationId={chrome.id}

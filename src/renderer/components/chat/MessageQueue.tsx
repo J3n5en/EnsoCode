@@ -17,16 +17,18 @@ import {
 export function MessageQueue({
   conversationId,
   queued,
-  awaitingApproval = false,
 }: {
   conversationId: string;
   queued: QueuedMessage[];
-  /** 有待审批：「立即发送」会 steer 进等审批的那一轮，审批结束前禁用 */
-  awaitingApproval?: boolean;
 }) {
   const { t } = useI18n();
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
+  // 有待审批：「立即发送」会 steer 进等审批的那一轮，审批结束前禁用。
+  // 读 store 而不是收 prop：输入框与队列两处渲染（ChatView / BtwView）都自动生效。
+  const awaitingApproval = useSessionsStore(
+    (state) => (state.conversations[conversationId]?.pendingApprovals?.length ?? 0) > 0
+  );
   if (queued.length === 0) return null;
 
   const saveEdit = (message: QueuedMessage) => {

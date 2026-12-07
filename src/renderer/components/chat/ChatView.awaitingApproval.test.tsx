@@ -147,16 +147,14 @@ async function renderWith(chrome: Record<string, unknown>) {
   await act(async () => root.render(<ChatView />));
   return {
     composer: h.props.Composer,
-    queue: h.props.MessageQueue,
     imageButton: h.props.ComposerImageButton,
   };
 }
 
 describe('ChatView composer gate', () => {
   it('a pending approval keeps the composer usable and marks it as awaiting approval', async () => {
-    const { composer, queue, imageButton } = await renderWith({ pendingApprovals: [approval] });
+    const { composer, imageButton } = await renderWith({ pendingApprovals: [approval] });
     expect(composer).toMatchObject({ locked: false, awaitingApproval: true });
-    expect(queue).toMatchObject({ awaitingApproval: true });
     expect(imageButton).toMatchObject({ disabled: false });
   });
 
@@ -172,8 +170,7 @@ describe('ChatView composer gate', () => {
   });
 
   it('no pending approval leaves the composer unlocked and not awaiting', async () => {
-    const { composer, queue } = await renderWith({ pendingApprovals: [] });
+    const { composer } = await renderWith({ pendingApprovals: [] });
     expect(composer).toMatchObject({ locked: false, awaitingApproval: false });
-    expect(queue).toMatchObject({ awaitingApproval: false });
   });
 });

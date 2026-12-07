@@ -34,6 +34,7 @@ import {
   agentPrompt,
   agentRelease,
   agentSpawn,
+  agentSteer,
   bindSessionProjection,
   installSessionGlobals,
   loadSessionModules,
@@ -736,6 +737,76 @@ describe('typed Agent child projection', () => {
     expect(
       sessionsModule.useSessionsStore.getState().conversations.parent.queuedMessages
     ).toHaveLength(0);
+  });
+
+  it('审批待定时「立即发送」与空输入 steer 都不越过队列插进等审批的那一轮', async () => {
+    sessionsModule.useSessionsStore.setState((state) => ({
+      conversations: {
+        ...state.conversations,
+        parent: {
+          ...state.conversations.parent,
+          started: true,
+          status: 'running' as const,
+          generation: 'pg1',
+          pendingApprovals: [pendingApproval],
+          queuedMessages: [
+            { id: 'q1', text: 'first' },
+            { id: 'q2', text: 'second' },
+          ],
+        },
+      },
+    }));
+    agentSteer.mockClear();
+    agentPrompt.mockClear();
+
+    const store = sessionsModule.useSessionsStore.getState();
+    store.sendQueuedNow('parent', 'q1');
+    store.steerQueued('parent');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(agentSteer).not.toHaveBeenCalled();
+    expect(agentPrompt).not.toHaveBeenCalled();
+    const conversation = sessionsModule.useSessionsStore.getState().conversations.parent;
+    expect(conversation.queuedMessages).toEqual([
+      { id: 'q1', text: 'first' },
+      { id: 'q2', text: 'second' },
+    ]);
+    expect(conversation.messages.some((message) => message.optimistic)).toBe(false);
+  });
+
+  it('审批结束后的「立即发送」照旧 steer，并带走对应那条排队消息', async () => {
+    sessionsModule.useSessionsStore.setState((state) => ({
+      conversations: {
+        ...state.conversations,
+        parent: {
+          ...state.conversations.parent,
+          started: true,
+          status: 'running' as const,
+          generation: 'pg1',
+          pendingApprovals: [],
+          queuedMessages: [
+            { id: 'q1', text: 'first' },
+            { id: 'q2', text: 'second' },
+          ],
+        },
+      },
+    }));
+    agentSteer.mockClear();
+
+    sessionsModule.useSessionsStore.getState().sendQueuedNow('parent', 'q1');
+
+    await vi.waitFor(() =>
+      expect(agentSteer).toHaveBeenCalledWith(
+        'parent',
+        'first',
+        undefined,
+        expect.any(String),
+        'q1'
+      )
+    );
+    expect(sessionsModule.useSessionsStore.getState().conversations.parent.queuedMessages).toEqual([
+      { id: 'q2', text: 'second' },
+    ]);
   });
 
   it('压缩结束时已有投递在途（worker 等压完才起轮）：不再泵下一条', async () => {
