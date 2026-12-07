@@ -1285,4 +1285,46 @@ describe('服务商请求失败落日志', () => {
       error: 'HTTP 402 Payment Required',
     });
   });
+
+  // request() 拿到响应头就清掉 15s 超时：之后读响应体没有任何时限。
+  // 只为写日志去读它，不能让「拉取模型 / 测试连通性」永远等不到结果，也不能把无尽的 body 读进 Main 内存
+  it.each([
+    [
+      '响应体迟迟不结束',
+      () =>
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"error":"upstream stalled"'));
+          },
+        }),
+    ],
+    [
+      '响应体无穷无尽',
+      () =>
+        new ReadableStream<Uint8Array>({
+          // 按网络节奏一块块来（让出事件循环），而不是同步灌满
+          async pull(controller) {
+            await new Promise((resolve) => setTimeout(resolve, 1));
+            controller.enqueue(new TextEncoder().encode(`{"error":"flood"}${' '.repeat(65_536)}`));
+          },
+        }),
+    ],
+  ])(
+    '%s时请求结果照常返回',
+    async (_label, makeBody) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(makeBody(), { status: 502, statusText: 'Bad Gateway' }))
+      );
+
+      const outcome = await Promise.race([
+        listModels(config),
+        new Promise((resolve) => setTimeout(() => resolve('hung'), 5_000)),
+      ]);
+      expect(outcome).toEqual({ ok: false, models: [], error: 'HTTP 502 Bad Gateway' });
+      expect(logLine()).toContain('status=502');
+      expect(logLine()).toContain('error');
+    },
+    15_000
+  );
 });
