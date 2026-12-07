@@ -1327,4 +1327,31 @@ describe('服务商请求失败落日志', () => {
     },
     15_000
   );
+
+  // 已知值替换兜不住「不是本次配置的那把 key」（网关回显上游 key 等），只能靠模式；
+  // 模式必须在截断之前跑，否则截断点落在 key 中间时剩下的半截不再匹配任何模式
+  it.each([
+    ['AIza 前缀', 'AIzaSyD4f9Kq2LmN8pR3sT6vW1xY5zA7bC0dE2g', '"google":"'],
+    ['JSON token 字段', 'plainUpstreamTokenValue0123456789abcdef', '"token":"'],
+  ])('截断点落在未知密钥中间（%s）也不留半截', async (_label, leaked, field) => {
+    const head = '{"pad":"';
+    const tail = `",${field}`;
+    // 让 2048 字符的截断点落在密钥第 30 个字符处
+    const pad = 'x'.repeat(2048 - 30 - head.length - tail.length);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: false,
+        status: 401,
+        statusText: 'Unauthorized',
+        text: async () => `${head}${pad}${tail}${leaked}"}`,
+      }))
+    );
+
+    await listModels(config);
+
+    const line = logLine();
+    expect(line).toContain('status=401');
+    expect(line).not.toContain(leaked.slice(0, 12));
+  });
 });
