@@ -1,7 +1,13 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { AGENT_PROVIDER_FAILURES_LOG } from '@shared/agentWorkerExit';
+import { setAppLoggingEnabled } from '@shared/appLogFile';
 import { withVersionSegment } from '@shared/providerCatalog';
 import type { ModelApiKind } from '@shared/types';
 import { net, session } from 'electron';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setUserDataDir } from './appPaths';
 import {
   extractModelEntries,
   isOfficialAnthropicHost,
@@ -1140,5 +1146,143 @@ describe('proxySessions eviction cleanup', () => {
     expect(created[0]?.clearCache).toHaveBeenCalledOnce();
     expect(created[0]?.closeAllConnections).toHaveBeenCalledOnce();
     expect(created[1]?.clearCache).not.toHaveBeenCalled();
+  });
+});
+
+describe('服务商请求失败落日志', () => {
+  const secret = 'sk-provider-failure-1234567890';
+  const config = {
+    api: 'openai-completions' as const,
+    apiKey: secret,
+    baseUrl: 'https://example.test/v1',
+  };
+  let userData: string;
+
+  const logText = () =>
+    readFileSync(path.join(userData, 'agent', AGENT_PROVIDER_FAILURES_LOG), 'utf8');
+  const logLine = () => logText().trim().split('\n').at(-1) ?? '';
+
+  beforeEach(() => {
+    userData = mkdtempSync(path.join(tmpdir(), 'enso-provider-failure-'));
+    mkdirSync(path.join(userData, 'agent'), { recursive: true });
+    setUserDataDir(userData);
+    setAppLoggingEnabled(true);
+  });
+
+  afterEach(() => {
+    setAppLoggingEnabled(false);
+    setUserDataDir(null);
+    vi.unstubAllGlobals();
+    net.fetch = originalNetFetch;
+    rmSync(userData, { recursive: true, force: true });
+  });
+
+  it('4xx 记录数字 statusCode 与脱敏后的响应体摘要，返回给 UI 的文案不变', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: false,
+        status: 401,
+        statusText: 'Unauthorized',
+        text: async () =>
+          JSON.stringify({
+            error: { message: `Incorrect API key provided: ${secret}`, code: 'invalid_api_key' },
+            echo: `Authorization: Bearer ${secret}`,
+          }),
+      }))
+    );
+
+    await expect(listModels(config)).resolves.toEqual({
+      ok: false,
+      models: [],
+      error: 'HTTP 401 Unauthorized',
+    });
+
+    const line = logLine();
+    expect(line).toContain('status=401');
+    expect(line).toContain('invalid_api_key');
+    // Google 协议把 key 放在 query 上，日志只留 origin + path
+    expect(line).toContain('url=https://example.test/v1/models');
+    expect(line).not.toContain(secret);
+    expect(line).not.toContain(`Bearer ${secret}`);
+  });
+
+  it('5xx 同样记录；超长响应体摘要截断，不因一条失败把日志撑爆', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: false,
+        status: 503,
+        statusText: 'Service Unavailable',
+        text: async () => JSON.stringify({ error: { message: 'x'.repeat(10_000) } }),
+      }))
+    );
+
+    await expect(testProvider(config, 'model-1')).resolves.toMatchObject({
+      ok: false,
+      message: 'HTTP 503 Service Unavailable',
+    });
+
+    const line = logLine();
+    expect(line).toContain('status=503');
+    expect(line).toContain('[truncated');
+    expect(line.length).toBeLessThan(3000);
+  });
+
+  it('传输层失败也记录，status=none，密钥不外泄', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new Error(`connect ECONNREFUSED https://example.test/v1?key=${secret}`);
+      })
+    );
+
+    const result = await testProvider(config, 'model-1');
+    expect(result.ok).toBe(false);
+    expect(result.message).not.toContain(secret);
+
+    const line = logLine();
+    expect(line).toContain('status=none');
+    expect(line).not.toContain(secret);
+  });
+
+  // 既有安全边界：失败响应体不读取、不回显。开关关着时连日志都不写，就没有读它的理由
+  it('应用日志关着时不读响应体，也不写日志文件', async () => {
+    setAppLoggingEnabled(false);
+    const text = vi.fn(async () => `leak ${secret}`);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: false, status: 500, statusText: 'Internal Server Error', text }))
+    );
+
+    await expect(listModels(config)).resolves.toEqual({
+      ok: false,
+      models: [],
+      error: 'HTTP 500 Internal Server Error',
+    });
+    expect(text).not.toHaveBeenCalled();
+    expect(existsSync(path.join(userData, 'agent', AGENT_PROVIDER_FAILURES_LOG))).toBe(false);
+  });
+
+  it('日志写不进去时请求失败照常返回，主流程不受影响', async () => {
+    // 把 userData 指到一个普通文件上：日志路径必然不可写
+    const blocker = path.join(userData, 'blocker');
+    writeFileSync(blocker, 'x');
+    setUserDataDir(blocker);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: false,
+        status: 402,
+        statusText: 'Payment Required',
+        text: async () => JSON.stringify({ error: { message: 'quota' } }),
+      }))
+    );
+
+    await expect(listModels(config)).resolves.toEqual({
+      ok: false,
+      models: [],
+      error: 'HTTP 402 Payment Required',
+    });
   });
 });

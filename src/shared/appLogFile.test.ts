@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -92,5 +100,26 @@ describe('appendCappedLog', () => {
     setAppLoggingEnabled(true);
     appendCappedLog(file, 'on');
     expect(readFileSync(file, 'utf8')).toMatch(/forced\n\[[^\]]+\] on\n$/);
+  });
+
+  // 唯一的写盘点，所有调用方（含 force 的崩溃栈）都必须经过同一层脱敏
+  it('落盘前统一脱敏：API Key 与 Authorization 原文不写进文件', () => {
+    const file = path.join(temp(), 'turn-failures.log');
+    setAppLoggingEnabled(true);
+    const key = 'sk-live-9f8e7d6c5b4a3210';
+    appendCappedLog(file, `req Authorization: Bearer ${key} url=https://x.test/v1?key=${key}`);
+    appendCappedLog(file, `crash api_key=${key}`, 512 * 1024, { force: true });
+    const text = readFileSync(file, 'utf8');
+    expect(text).not.toContain(key);
+    expect(text).not.toContain(`Bearer ${key}`);
+    expect(text).toContain('[REDACTED]');
+    expect(text).toContain('crash');
+  });
+
+  it('写日志失败不影响调用方：路径不可写时静默跳过', () => {
+    // 把日志目录指到一个普通文件上，appendFileSync 必然抛 ENOTDIR
+    const blocker = path.join(temp(), 'blocker');
+    writeFileSync(blocker, 'x');
+    expect(() => appendCappedLog(path.join(blocker, 'deep', 'x.log'), 'boom')).not.toThrow();
   });
 });

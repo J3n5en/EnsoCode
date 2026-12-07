@@ -36,7 +36,7 @@ import {
   SessionManager,
   type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
-import { AGENT_COMPACTION_LOG } from '@shared/agentWorkerExit';
+import { AGENT_COMPACTION_LOG, AGENT_TURN_FAILURES_LOG } from '@shared/agentWorkerExit';
 import { AGY_PROVIDER_ID } from '@shared/agy/constants';
 import { setAppLoggingEnabled } from '@shared/appLogFile';
 import type { ApprovalAllowThreshold } from '@shared/approvalReviewRecord';
@@ -6749,6 +6749,7 @@ export class SessionSupervisor {
     const aborted = managed.turnAborted === true;
     const run = managed.agentRun;
     const continues = run && run.id !== turnId ? run.id : undefined;
+    this.logTurnFailure(managed, { turnId, error, retryExhausted, aborted });
     this.releaseRun(managed);
     if (!quiet && managed.identity.sessionId.includes('::'))
       this.reminders.cancelAll(managed.identity.sessionId);
@@ -6792,6 +6793,35 @@ export class SessionSupervisor {
       });
     this.flushPendingReminders(managed);
     this.fireDueReminders(managed);
+  }
+
+  /**
+   * 轮次失败是「用户报告坏了但现场什么都没有」的高发点：落一条带堆栈的记录。
+   * 只写白名单字段（会话/模型/轮次/错误文本/堆栈），不 dump 消息，用户正文不进磁盘。
+   * 日志写失败绝不能带崩失败收口，所以整段吞错。
+   */
+  private logTurnFailure(
+    managed: ManagedSession,
+    facts: { turnId: string; error: string; retryExhausted: boolean; aborted: boolean }
+  ): void {
+    try {
+      const { dataDir } = this.options;
+      if (!dataDir) return;
+      const model = managed.session.model;
+      const record = {
+        event: 'turn-failed',
+        session: managed.identity.sessionId,
+        ...(model?.provider ? { provider: model.provider } : {}),
+        ...(model?.id ? { model: model.id } : {}),
+        turn: facts.turnId,
+        ...(facts.retryExhausted ? { retryExhausted: true } : {}),
+        ...(facts.aborted ? { aborted: true } : {}),
+        error: facts.error,
+        // 这里拿到的是「哪条路径把这一轮判死」的调用栈：桩方法本身只有一行，栈指向真正的失败收口点
+        stack: new Error(facts.error).stack,
+      };
+      appendCappedLog(path.join(dataDir, AGENT_TURN_FAILURES_LOG), JSON.stringify(record));
+    } catch {}
   }
 
   private emitStatus(managed: ManagedSession, error?: string, silent = false): void {

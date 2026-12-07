@@ -95,3 +95,18 @@ export function redactSecrets(text: string, options: RedactSecretsOptions = {}):
 
   return out;
 }
+
+/** 脱敏本身失败时的占位：宁可丢这一行，也不把可能含密钥的原文写盘 */
+export const REDACTION_FAILED_PLACEHOLDER = '[log line dropped: redaction failed]';
+
+/**
+ * 日志落盘前的唯一脱敏入口。`redactSecrets` 是纯正则、正常不会抛；
+ * 但崩溃路径（uncaughtExceptionMonitor）上任何二次抛错都会盖掉真正的现场，所以这里兜底成占位行。
+ */
+export function redactLogText(text: string, options?: RedactSecretsOptions): string {
+  try {
+    return redactSecrets(text, options);
+  } catch {
+    return REDACTION_FAILED_PLACEHOLDER;
+  }
+}

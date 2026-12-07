@@ -28,6 +28,8 @@ const EXTRA_EXPORT_LOGS = [
   'agent/compaction.log',
   'agent/interrupted-turns.log',
   'agent/worker-aborts.log',
+  'agent/turn-failures.log',
+  'agent/provider-failures.log',
 ];
 const SUMMARY_TAIL_BYTES = 512 * 1024;
 export const ERROR_SUMMARY_LIMIT = 50;
