@@ -4928,6 +4928,34 @@ export const zhTranslations: Record<string, string> = {
   'This permanently deletes the "{{name}}" preset. This cannot be undone.':
     '将永久删除预设「{{name}}」，且无法恢复。',
   'Delete SSH connection?': '删除 SSH 连接？',
+  'Delete subagent model?': '删除子代理模型？',
+  'This removes "{{name}}" from the models the agent can pick for subagents. This cannot be undone.':
+    '将从主 agent 可挑选的子代理模型中移除「{{name}}」，且无法恢复。',
+  'Delete virtual model?': '删除虚拟模型？',
+  'This removes the "{{name}}" virtual model and its routing settings. This cannot be undone.':
+    '将删除虚拟模型「{{name}}」及其路由配置，且无法恢复。',
+  'Delete workflow preset?': '删除工作流预设？',
+  'This permanently deletes the "{{name}}" workflow preset. This cannot be undone.':
+    '将永久删除工作流预设「{{name}}」，且无法恢复。',
+  'Revoke pairing?': '撤销配对？',
+  'Revoke pairing': '撤销配对',
+  'This signs "{{name}}" out of this computer right away. To connect it again you have to generate a new pairing code and scan it there.':
+    '会立刻把「{{name}}」从这台电脑登出。要重新连接，得重新生成配对码并在那台设备上重新扫码。',
+  'Disconnect from this node?': '断开与这个节点的连接？',
+  'This removes "{{name}}" and its conversations from this computer. To connect again you have to paste a new pairing code from that desktop.':
+    '会把「{{name}}」及其对话从这台电脑移除。要重新连接，得重新粘贴那台桌面的配对码。',
+  'Delete scheduled task?': '删除定时任务？',
+  '{{name}} will stop running at its schedule. This cannot be undone.':
+    '「{{name}}」将不再按计划运行，且无法恢复。',
+  'Remove trigger?': '删除触发器？',
+  'Events sent to the "{{name}}" URLs stop waking the secretary right away, and its bearer token stops working. This cannot be undone.':
+    '发往「{{name}}」这两个地址的事件会立刻不再唤醒秘书，它的 Bearer token 也随之失效，且无法恢复。',
+  'Delete this memory?': '删除这条记忆？',
+  'The file is deleted and a tombstone is written, so background tidying will not bring it back. This cannot be undone.':
+    '文件会被删除并写入 Tombstone（防止后台整理复活），且无法恢复。',
+  'Clear finished workflow runs?': '清除已完成的工作流运行？',
+  'This removes {{count}} finished runs and their agent results from this panel. Running workflows and the sessions they started are not affected.':
+    '将从本面板移除 {{count}} 条已完成的运行及其子代理结果。正在运行的工作流和它们已开启的会话不受影响。',
   Metric: '指标',
   'Add project ({{shortcut}})': '添加项目（{{shortcut}}）',
   'Local triggers': '本机触发器',

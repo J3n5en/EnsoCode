@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import * as React from 'react';
+import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -373,6 +374,7 @@ export function WorkflowsSettings() {
   const { t } = useI18n();
   const [all, setAll] = React.useState<WorkflowPresetSummary[]>([]);
   const [editing, setEditing] = React.useState<string | 'new' | null>(null);
+  const [pendingRemove, setPendingRemove] = React.useState<WorkflowPresetSummary | null>(null);
   const disabled = useSettingsStore((state) => state.disabledWorkflowPresets);
   const toggleWorkflowPreset = useSettingsStore((state) => state.toggleWorkflowPreset);
   const reload = React.useCallback(() => {
@@ -442,9 +444,7 @@ export function WorkflowsSettings() {
                 size="icon"
                 className="size-7 text-muted-foreground hover:text-destructive"
                 aria-label={t('Delete')}
-                onClick={() =>
-                  void window.electronAPI.workflowPresets.delete(preset.id).then(reload)
-                }
+                onClick={() => setPendingRemove(preset)}
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </Button>
@@ -489,6 +489,25 @@ export function WorkflowsSettings() {
       )}
 
       <WorkflowPresetDialog target={editing} onClose={() => setEditing(null)} onSaved={reload} />
+      <ConfirmDialog
+        open={pendingRemove !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingRemove(null);
+        }}
+        title={t('Delete workflow preset?')}
+        description={
+          pendingRemove
+            ? t('This permanently deletes the "{{name}}" workflow preset. This cannot be undone.', {
+                name: pendingRemove.name,
+              })
+            : undefined
+        }
+        confirmLabel={t('Delete')}
+        onConfirm={() => {
+          if (!pendingRemove) return;
+          void window.electronAPI.workflowPresets.delete(pendingRemove.id).then(reload);
+        }}
+      />
     </SettingsPage>
   );
 }

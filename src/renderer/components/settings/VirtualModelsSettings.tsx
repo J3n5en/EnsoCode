@@ -13,6 +13,7 @@ import {
 } from '@shared/virtualModels';
 import { ArrowDown, ArrowUp, Plus, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
 import { MODEL_PICKER_FORM_TRIGGER_CLASS, ModelPicker } from '@/components/chat/ModelPicker';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -328,6 +329,7 @@ function VirtualModelCard({
   const { t } = useI18n();
   const updateEntry = useSettingsStore((state) => state.updateVirtualModel);
   const removeEntry = useSettingsStore((state) => state.removeVirtualModel);
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const allProviders = useMaterializedProviders();
   const broken = virtualModelBrokenRefs(entry, allProviders);
   const unavailableNote = (show: boolean) =>
@@ -364,7 +366,7 @@ function VirtualModelCard({
               size="icon-sm"
               aria-label={t('Delete')}
               className="text-muted-foreground hover:text-destructive"
-              onClick={() => removeEntry(entry.id)}
+              onClick={() => setConfirmRemove(true)}
             >
               <Trash2 className="h-3.5 w-3.5" />
             </Button>
@@ -524,6 +526,17 @@ function VirtualModelCard({
           </div>
         </SettingsSubRow>
       </SettingsExpandableRow>
+      <ConfirmDialog
+        open={confirmRemove}
+        onOpenChange={setConfirmRemove}
+        title={t('Delete virtual model?')}
+        description={t(
+          'This removes the "{{name}}" virtual model and its routing settings. This cannot be undone.',
+          { name: entry.name }
+        )}
+        confirmLabel={t('Delete')}
+        onConfirm={() => removeEntry(entry.id)}
+      />
     </div>
   );
 }

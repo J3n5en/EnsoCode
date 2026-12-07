@@ -2,6 +2,7 @@ import type { SubagentModelEntry } from '@shared/types';
 import { isVirtualRef, selectableVirtualModels, VIRTUAL_PROVIDER_ID } from '@shared/virtualModels';
 import { ArrowDown, ArrowUp, Pencil, Plus, Trash2, Wand2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
@@ -86,6 +87,7 @@ export function SubagentModelsSettings() {
   const candidates = useUsableProviders();
   const [wizardOpen, setWizardOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [pendingRemove, setPendingRemove] = useState<SubagentModelEntry | null>(null);
 
   const selectableVirtual = useMemo(
     () => selectableVirtualModels(virtualModels, candidates),
@@ -223,7 +225,7 @@ export function SubagentModelsSettings() {
               size="icon-sm"
               aria-label={t('Delete')}
               className="text-muted-foreground hover:text-destructive"
-              onClick={() => removeEntry(entry.id)}
+              onClick={() => setPendingRemove(entry)}
             >
               <Trash2 className="h-3.5 w-3.5" />
             </Button>
@@ -400,6 +402,25 @@ export function SubagentModelsSettings() {
       )}
 
       {wizardOpen && <SubagentModelsWizard onClose={() => setWizardOpen(false)} />}
+      <ConfirmDialog
+        open={pendingRemove !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingRemove(null);
+        }}
+        title={t('Delete subagent model?')}
+        description={
+          pendingRemove
+            ? t(
+                'This removes "{{name}}" from the models the agent can pick for subagents. This cannot be undone.',
+                { name: displayName(pendingRemove) }
+              )
+            : undefined
+        }
+        confirmLabel={t('Delete')}
+        onConfirm={() => {
+          if (pendingRemove) removeEntry(pendingRemove.id);
+        }}
+      />
     </SettingsSection>
   );
 }
