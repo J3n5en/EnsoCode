@@ -32,5 +32,5 @@ export function filterComposerCommands(
           command.name.slice('/skill:'.length).toLowerCase().includes(needle)
         : command.name.toLowerCase().includes(needle)
     )
-  ).slice(0, 10);
+  );
 }
