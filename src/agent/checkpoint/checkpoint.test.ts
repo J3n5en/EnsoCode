@@ -614,7 +614,9 @@ describe('未跟踪名单只存摘要', () => {
     expect(message.length).toBeLessThan(64 * 1024);
   });
 
-  it('名单被截断时还原不动未跟踪文件:不知道全名单就一个都不删', async () => {
+  // 截断的只是 message 里的名单;快照前的未跟踪文件全在快照树里,还原后都在 index 中,
+  // 不会被当成「快照后新建」。回退仍要删掉快照后新建的文件,且不碰名单外的旧文件
+  it('名单被截断时还原仍删快照后新建的文件,名单外的旧未跟踪文件全部保留', async () => {
     fillUntracked(12, 90);
     await createCheckpoint({ root, id: 'tool-s1-big2', sessionId: 's1', trigger: 'tool' });
     const stored = await loadCheckpointFromRef(root, 'tool-s1-big2');
@@ -627,7 +629,12 @@ describe('未跟踪名单只存摘要', () => {
     await restoreCheckpoint(root, stored);
 
     expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('v1\n');
-    expect(existsSync(join(root, 'created-after.txt'))).toBe(true);
+    expect(existsSync(join(root, 'created-after.txt'))).toBe(false);
+    for (let d = 0; d < 12; d++) {
+      for (let f = 0; f < 90; f++) {
+        expect(existsSync(join(root, `gen-${d}`, `f-${f}.txt`))).toBe(true);
+      }
+    }
   });
 });
 
