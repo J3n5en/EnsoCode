@@ -72,12 +72,9 @@ describe('builtinSkills service', () => {
     const userData = makeTempUserData();
     const appRoot = makeTempUserData();
     const bundle = path.join(appRoot, 'out', 'plugin-author', 'plugin-author.mjs');
-    const types = path.join(appRoot, 'out', 'plugin-author', 'types', 'enso-plugin.d.ts');
-    mkdirSync(path.dirname(types), { recursive: true });
+    mkdirSync(path.dirname(bundle), { recursive: true });
     const scriptBody = 'export {}\n';
-    const typesBody = 'export {}\n';
     writeFileSync(bundle, scriptBody);
-    writeFileSync(types, typesBody);
 
     const mutableApp = app as { getAppPath: () => string };
     const previous = mutableApp.getAppPath;
@@ -95,8 +92,9 @@ describe('builtinSkills service', () => {
       );
       expect(content).not.toContain('{{CLI}}');
       expect(readFileSync(scriptFile, 'utf8')).toBe(scriptBody);
+      const repoTypes = fileURLToPath(new URL('../../../types/enso-plugin.d.ts', import.meta.url));
       expect(readFileSync(path.join(pluginDir, 'types', 'enso-plugin.d.ts'), 'utf8')).toBe(
-        typesBody
+        readFileSync(repoTypes, 'utf8')
       );
 
       const actions = new Set(
