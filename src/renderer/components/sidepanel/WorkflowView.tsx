@@ -10,6 +10,7 @@ import {
 import { buildWorkflowPresetMessage } from '@shared/workflowPresetMessage';
 import { Eraser, Play, RefreshCw, Settings2, Square } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { addToast } from '@/components/ui/toast';
@@ -286,6 +287,8 @@ export function WorkflowView({ conversationId }: { conversationId: string }) {
   const runs = useWorkflowRunsStore((state) => state.byConversation[conversationId]) ?? EMPTY_RUNS;
   const clearFinished = useWorkflowRunsStore((state) => state.clearFinished);
   const hasFinished = runs.some((run) => run.status !== 'running');
+  const finishedCount = runs.filter((run) => run.status !== 'running').length;
+  const [confirmClear, setConfirmClear] = useState(false);
   return (
     <div className="h-full overflow-auto bg-background p-3">
       <div className="space-y-3">
@@ -297,13 +300,24 @@ export function WorkflowView({ conversationId }: { conversationId: string }) {
               variant="ghost"
               size="xs"
               className="text-muted-foreground"
-              onClick={() => clearFinished(conversationId)}
+              onClick={() => setConfirmClear(true)}
             >
               <Eraser />
               {t('Clear finished runs')}
             </Button>
           </div>
         ) : null}
+        <ConfirmDialog
+          open={confirmClear}
+          onOpenChange={setConfirmClear}
+          title={t('Clear finished workflow runs?')}
+          description={t(
+            'This removes {{count}} finished runs and their agent results from this panel. Running workflows and the sessions they started are not affected.',
+            { count: finishedCount }
+          )}
+          confirmLabel={t('Clear')}
+          onConfirm={() => clearFinished(conversationId)}
+        />
         {runs.length === 0 ? (
           <p className="py-4 text-center text-sm text-muted-foreground">{t('No workflow runs')}</p>
         ) : null}

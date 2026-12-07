@@ -5,6 +5,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/components/ui/toast', () => ({ addToast: () => {} }));
+// 删除确认框读 i18n，i18n 在模块顶层读设置 store（要 window.electronAPI），与本次按钮计数无关
+vi.mock('@/i18n', () => ({
+  useI18n: () => ({ t: (key: string) => key, locale: 'en' }),
+}));
 // settings/kit 在模块顶层读设置 store（要 window.electronAPI），这里只验证内容
 vi.mock('@/components/settings/kit', () => ({
   SettingsSection: ({ children }: { children?: ReactNode }) => <div>{children}</div>,

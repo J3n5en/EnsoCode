@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import * as React from 'react';
+import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
 import { NodeDot } from '@/components/nodes/NodeSwitcher';
 import { PairNodeDialog } from '@/components/nodes/PairNodeDialog';
 import { Button } from '@/components/ui/button';
@@ -266,6 +267,7 @@ function TransportBadge({ transport, rttMs }: { transport?: 'relay' | 'direct'; 
 function PairedDeviceRow({ device }: { device: PairStatus['devices'][number] }) {
   const { t } = useI18n();
   const [draft, setDraft] = React.useState<string | null>(null);
+  const [pendingRevoke, setPendingRevoke] = React.useState(false);
 
   const commit = async () => {
     if (draft === null) return;
@@ -330,11 +332,25 @@ function PairedDeviceRow({ device }: { device: PairStatus['devices'][number] }) 
           variant="ghost"
           size="icon"
           className={cn(ICON_BUTTON, 'hover:text-destructive')}
-          onClick={() => void window.electronAPI.pair.revoke(device.pairId)}
+          title={t('Revoke pairing')}
+          onClick={() => setPendingRevoke(true)}
         >
           <Trash2 className="h-3.5 w-3.5" />
         </Button>
       </div>
+      <ConfirmDialog
+        open={pendingRevoke}
+        onOpenChange={setPendingRevoke}
+        title={t('Revoke pairing?')}
+        description={t(
+          'This signs "{{name}}" out of this computer right away. To connect it again you have to generate a new pairing code and scan it there.',
+          { name: device.deviceName }
+        )}
+        confirmLabel={t('Revoke pairing')}
+        onConfirm={() => {
+          void window.electronAPI.pair.revoke(device.pairId);
+        }}
+      />
     </div>
   );
 }
@@ -342,6 +358,7 @@ function PairedDeviceRow({ device }: { device: PairStatus['devices'][number] }) 
 function NodeRow({ node, onChanged }: { node: RemoteNodeStatus; onChanged: () => void }) {
   const { t } = useI18n();
   const [draft, setDraft] = React.useState<string | null>(null);
+  const [pendingDisconnect, setPendingDisconnect] = React.useState(false);
 
   const commit = async () => {
     if (draft === null) return;
@@ -402,13 +419,24 @@ function NodeRow({ node, onChanged }: { node: RemoteNodeStatus; onChanged: () =>
           size="icon"
           className={cn(ICON_BUTTON, 'hover:text-destructive')}
           title={t('Disconnect')}
-          onClick={() => {
-            void window.electronAPI.nodes.remove(node.nodeId).then(onChanged);
-          }}
+          onClick={() => setPendingDisconnect(true)}
         >
           <Trash2 className="h-3.5 w-3.5" />
         </Button>
       </div>
+      <ConfirmDialog
+        open={pendingDisconnect}
+        onOpenChange={setPendingDisconnect}
+        title={t('Disconnect from this node?')}
+        description={t(
+          'This removes "{{name}}" and its conversations from this computer. To connect again you have to paste a new pairing code from that desktop.',
+          { name: node.label }
+        )}
+        confirmLabel={t('Disconnect')}
+        onConfirm={() => {
+          void window.electronAPI.nodes.remove(node.nodeId).then(onChanged);
+        }}
+      />
     </div>
   );
 }

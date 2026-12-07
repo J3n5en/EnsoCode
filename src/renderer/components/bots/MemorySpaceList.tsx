@@ -1,6 +1,7 @@
 import type { MemoryListItem } from '@shared/memory/dto';
 import { Loader2, Pencil, Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { MemoryDeleteDialog } from '@/components/memory/MemoryActionDialogs';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -43,6 +44,9 @@ function MemoryRow({ item, onDeleted }: { item: MemoryListItem; onDeleted: () =>
   const { t } = useI18n();
   const [draft, setDraft] = useState<{ title: string; content: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  // 稳定引用：MemoryDeleteDialog 用 [ids] 当依赖拉删除预览，每次渲染新建数组会重复预览
+  const deleteIds = useMemo(() => (confirmDelete ? [item.id] : null), [confirmDelete, item.id]);
 
   // 列表只带摘要，编辑要拿全文
   const startEdit = async () => {
@@ -118,17 +122,17 @@ function MemoryRow({ item, onDeleted }: { item: MemoryListItem; onDeleted: () =>
           type="button"
           title={t('Delete')}
           aria-label={t('Delete')}
-          onClick={() =>
-            void window.electronAPI.memory.delete(item.id).then((result) => {
-              if (result.ok) onDeleted();
-              else addToast({ type: 'error', title: result.error ?? t('Delete failed') });
-            })
-          }
+          onClick={() => setConfirmDelete(true)}
           className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-destructive"
         >
           <Trash2 className="h-3.5 w-3.5" />
         </button>
       </div>
+      <MemoryDeleteDialog
+        ids={deleteIds}
+        onClose={() => setConfirmDelete(false)}
+        onDeleted={onDeleted}
+      />
     </div>
   );
 }
