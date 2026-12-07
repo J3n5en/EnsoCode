@@ -496,6 +496,24 @@ describe('git 输出上限', () => {
     }
   });
 
+  // status 读不全(超限或别的失败)时若当作「工作树干净」:快照里没有改动、未跟踪名单为空,
+  // 回退时 reset --hard 抹掉未提交改动、safeClean 删掉全部未跟踪文件。宁可这一轮没有快照
+  it('status 失败时不打快照,而不是记一个空工作树', async () => {
+    writeFileSync(join(root, 'keep.txt'), 'user work\n');
+    const host: CheckpointHost = {
+      ...localCheckpointHost,
+      git: (cmd, cwd, opts) =>
+        cmd.startsWith('status')
+          ? Promise.reject(new Error('git status produced more than 64 MiB of output'))
+          : localCheckpointHost.git(cmd, cwd, opts),
+    };
+
+    await expect(
+      createCheckpoint({ root, id: 'tool-s1-1', sessionId: 's1', trigger: 'tool' }, host)
+    ).rejects.toThrow('64 MiB');
+    expect(runGit(root, 'for-each-ref', 'refs/enso-checkpoints/')).toBe('');
+  });
+
   it('裁剪与过期清理只读 ref 名与 committer date,不取 commit message', async () => {
     const now = Math.floor(Date.now() / 1000);
     const gitFn = vi.fn(async (cmd: string) => {
