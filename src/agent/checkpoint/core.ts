@@ -713,15 +713,11 @@ export async function loadAllCheckpoints(
   const patterns = sessionId
     ? [`${prefix}tool-${sessionId}-*`, `${prefix}before-restore-${sessionId}-*`]
     : [prefix];
-  let out = '';
-  try {
-    out = await host.git(
-      `for-each-ref --format=%(refname)%00%(contents)%00 ${patterns.join(' ')}`,
-      root
-    );
-  } catch {
-    return [];
-  }
+  // 失败上抛:没有匹配的 ref 时 for-each-ref 照样成功;吞成 [] 会让还原误报「无需还原」
+  const out = await host.git(
+    `for-each-ref --format=%(refname)%00%(contents)%00 ${patterns.join(' ')}`,
+    root
+  );
   const parts = out.split('\0');
   const results: CheckpointData[] = [];
   for (let i = 0; i + 1 < parts.length; i += 2) {
