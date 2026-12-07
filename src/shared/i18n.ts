@@ -1994,6 +1994,7 @@ export const zhTranslations: Record<string, string> = {
   'Compacted summary': '压缩摘要',
   'System reminders': '系统提醒',
   'Message will queue until this round finishes…': '消息将排队,本轮结束后发送…',
+  'Message will queue until the approval is resolved…': '消息将排队,审批结束后发送…',
   'Press {{key}} to steer the next queued message into this round…':
     '按 {{key}} 将下一条排队消息插入本轮…',
   Queued: '排队',
@@ -2007,6 +2008,7 @@ export const zhTranslations: Record<string, string> = {
   attachments: '个附件',
   Edit: '编辑',
   'Send now': '立即发送',
+  'Queued — sends after the approval is resolved': '已排队，审批结束后发送',
   'Interrupt and send now': '打断并立即发送',
   Remove: '移除',
   'Agent types': '子代理类型',
@@ -2819,7 +2821,6 @@ export const zhTranslations: Record<string, string> = {
   'Assistant review': '代审',
   'Let the assistant decide': '交给助手代审',
   'Always allow this session': '本会话总是允许',
-  'Resolve the pending approval to continue': '请先处理待审批的操作',
   Supervised: '全程审批',
   'Approve every command and file change': '每条命令与文件改动都需确认',
   'Auto-accept edits': '自动接受编辑',

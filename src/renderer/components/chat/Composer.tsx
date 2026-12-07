@@ -103,6 +103,8 @@ interface ComposerProps {
    */
   hideBuiltinImageButton?: boolean;
   locked?: boolean;
+  /** 有待审批：输入照常，发送进队列，审批结束前不 steer */
+  awaitingApproval?: boolean;
   injectedDraft?: string;
   injectedImages?: AttachedImage[];
   injectedDraftAppend?: boolean;
@@ -121,7 +123,7 @@ interface ComposerProps {
    * 主会话必须保持默认 false。
    */
   isolated?: boolean;
-  /** 覆盖默认「Type @ …」占位；slash / locked / agent 文案仍优先 */
+  /** 覆盖默认「Type @ …」占位；slash / agent / 待审批文案仍优先 */
   placeholder?: string;
   /** Plan 模式：边框提示当前只读规划 */
   planMode?: boolean;
@@ -144,6 +146,7 @@ export function Composer({
   toolbar,
   hideBuiltinImageButton = false,
   locked = false,
+  awaitingApproval = false,
   injectedDraft,
   injectedImages,
   injectedDraftAppend,
@@ -589,7 +592,8 @@ export function Composer({
   // 仅快捷键触发，无绑定时不提示
   const steerAvailable =
     running && queuedCount > 0 && onSteerQueued !== undefined && enterToSend && !!sendBinding;
-  const steerable = steerAvailable && !hasContent && !agentRecipient && !locked;
+  const steerable =
+    steerAvailable && !hasContent && !agentRecipient && !locked && !awaitingApproval;
   const privacyScan = useMemo(
     () => (privacyMasking.enabled && content ? scanUserInput(content, privacyMasking) : null),
     [content, privacyMasking]
@@ -904,10 +908,10 @@ export function Composer({
             placeholder={
               slashes.length > 0
                 ? ''
-                : locked
-                  ? t('Resolve the pending approval to continue')
-                  : agentRecipient
-                    ? t('Message the selected Agent…')
+                : agentRecipient
+                  ? t('Message the selected Agent…')
+                  : awaitingApproval
+                    ? t('Message will queue until the approval is resolved…')
                     : steerAvailable
                       ? t('Press {{key}} to steer the next queued message into this round…', {
                           key: formatBinding(sendBinding),
