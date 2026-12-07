@@ -21,6 +21,7 @@ import {
   providerProxyDispatcher,
   providerProxyFetch,
 } from '@shared/providers/providerProxyDispatcher';
+import { redactLogText } from '@shared/redactSecrets';
 import type {
   FetchedModel,
   ListModelsResult,
@@ -258,7 +259,9 @@ async function logProviderFailure(
       `status=${facts.status ?? 'none'}`,
     ];
     if (facts.error) parts.push(`error=${JSON.stringify(secrets.redact(facts.error))}`);
-    if (body) parts.push(`body=${JSON.stringify(summarizeBody(secrets.redact(body)))}`);
+    // 模式脱敏必须在截断前：截断点落在密钥中间时，剩下的半截不再匹配任何模式
+    if (body)
+      parts.push(`body=${JSON.stringify(summarizeBody(redactLogText(secrets.redact(body))))}`);
     appendCappedLog(path.join(dataDir, AGENT_PROVIDER_FAILURES_LOG), parts.join(' '));
   } catch {}
 }
