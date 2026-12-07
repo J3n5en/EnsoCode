@@ -249,7 +249,7 @@ it('a turn whose model calls sum past the window reports the billed counters, no
   expect(assistant.usage).toMatchObject({
     input: 5_357_142,
     cacheRead: 2,
-    totalTokens: 5_357_146,
+    totalTokens: 30_000,
     contextTokens: 30_000,
   });
   // pi 的静默溢出判断看 input + cacheRead，这一轮会判成溢出；agy 会话关掉了自动压缩，所以压不了

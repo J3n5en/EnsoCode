@@ -115,10 +115,10 @@ export interface AgyTurnUsage {
  * 一轮回复给 pi 的 usage，两组数各归各位。
  * 计费/统计取 PromptResponse.usage：它是一轮 agy 内部所有模型调用的累加，inputTokens 是未缓存输入、
  * cachedReadTokens/cachedWriteTokens 是缓存读写、outputTokens 是输出。input 只放未缓存输入，缓存走
- * cacheRead/cacheWrite（anthropic/qoder 的字段约定）；totalTokens 按 input + output 计，与 agy 自己含缓存的
- * totalTokens 是两个数，缓存量记在 cacheRead/cacheWrite。
- * 上下文占用另取最后一个 usage_update 的 used（真实会话里整轮累加能到 5.3M，当占用会误判溢出），
- * 放进 contextTokens；Enso 的 calculateContextTokens / calculatePromptTokens 优先读它。
+ * cacheRead/cacheWrite（anthropic/qoder 的字段约定）。Enso 的计费与统计只读这四项。
+ * 上下文占用取最后一个 usage_update 的 used（真实会话里整轮累加能到 5.3M，当占用会误判溢出）：
+ * Enso 的 calculateContextTokens / calculatePromptTokens 读 contextTokens；pi 的 getContextUsage、
+ * 切模型后的阈值压缩和持续记忆的进度时钟读 totalTokens，所以 totalTokens 也放 used。
  * 没有 usage_update（或 used 为 0）时全给 0：pi 和 Enso 都会跳过这条、回落到估算。
  */
 type AgyUsageKey = 'inputTokens' | 'outputTokens' | 'cachedReadTokens' | 'cachedWriteTokens';
@@ -137,14 +137,12 @@ export function agyTurnUsage(
     }
     return total;
   };
-  const input = sum('inputTokens');
-  const output = sum('outputTokens');
   return {
-    input,
-    output,
+    input: sum('inputTokens'),
+    output: sum('outputTokens'),
     cacheRead: sum('cachedReadTokens'),
     cacheWrite: sum('cachedWriteTokens'),
-    totalTokens: input + output,
+    totalTokens: used,
     contextTokens: used,
   };
 }

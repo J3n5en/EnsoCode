@@ -624,8 +624,9 @@ it('splits a mid-turn steer into its own user message and answer, as pi expects'
     Row & { usage?: { totalTokens: number; contextTokens?: number } }
   >;
   expect(JSON.stringify(rows[2]?.content)).toContain('Stop. Reply steered');
-  // 第二段的计费取 PromptResponse.usage：未缓存输入 30 + 输出 40；占用另存 usage_update(12)，不是整轮累加 90
-  expect(rows[3]?.usage?.totalTokens).toBe(70);
+  // 第二段的计费取 PromptResponse.usage（未缓存输入 30、缓存 20、输出 40）；占用是 usage_update(12)，不是整轮累加 90
+  expect(rows[3]?.usage).toMatchObject({ input: 30, cacheRead: 20, output: 40 });
+  expect(rows[3]?.usage?.totalTokens).toBe(12);
   expect(rows[3]?.usage?.contextTokens).toBe(12);
 });
 

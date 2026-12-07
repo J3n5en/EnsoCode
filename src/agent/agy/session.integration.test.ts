@@ -464,7 +464,7 @@ describe('agy session mid-turn steer and background work', () => {
     expect(first.stopReason).toBe('stop');
     expect(first.text).toBe('Once upon a time.');
     // 被插话的段没有 PromptResponse.usage，计费数为 0，但以 usage_update(10) 收口保住占用
-    expect(first.usage).toMatchObject({ input: 0, output: 0, totalTokens: 0, contextTokens: 10 });
+    expect(first.usage).toMatchObject({ input: 0, output: 0, totalTokens: 10, contextTokens: 10 });
 
     const secondEvents: unknown[] = [];
     const second = await session.turn(
@@ -483,7 +483,7 @@ describe('agy session mid-turn steer and background work', () => {
       input: 30,
       cacheRead: 20,
       output: 40,
-      totalTokens: 70,
+      totalTokens: 12,
       contextTokens: 12,
     });
     expect(secondEvents).toEqual([{ type: 'text', delta: 'steered' }]);
@@ -509,7 +509,7 @@ describe('agy session mid-turn steer and background work', () => {
       output: 4,
       cacheRead: 2,
       cacheWrite: 0,
-      totalTokens: 5_357_146,
+      totalTokens: 30_000,
       contextTokens: 30_000,
     });
   });

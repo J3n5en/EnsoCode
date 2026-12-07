@@ -56,7 +56,7 @@ describe('agyTurnUsage', () => {
       output: 464,
       cacheRead: 50_853,
       cacheWrite: 0,
-      totalTokens: 27_263,
+      totalTokens: 26_459,
       contextTokens: 26_459,
     });
   });
@@ -70,7 +70,7 @@ describe('agyTurnUsage', () => {
       output: 464,
       cacheRead: 25_739,
       cacheWrite: 0,
-      totalTokens: 464,
+      totalTokens: 26_203,
       contextTokens: 26_203,
     });
   });
@@ -102,7 +102,7 @@ describe('agyTurnUsage', () => {
       output: 7,
       cacheRead: 900,
       cacheWrite: 20,
-      totalTokens: 1_207,
+      totalTokens: 4_000,
       contextTokens: 4_000,
     });
   });
