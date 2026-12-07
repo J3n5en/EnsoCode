@@ -1,3 +1,4 @@
+import { normalizeSlashToken } from '@shared/slashInput';
 import type {
   AgentTypeMentionCandidate,
   ChatMentionCandidate,
@@ -773,12 +774,10 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         if (mentionQuery === null) skillQuery = extractSkillQuery(before, before.length);
         if (mentionQuery === null && skillQuery === null) pluginQuery = extractTriggerQuery(before);
         // slash 仅当光标在首个正文文本节点、且 token 从 0 开始
-        if (
-          mentionQuery === null &&
-          caret.node === firstContentChild(root) &&
-          /^\/[^\s]*$/.test(before)
-        ) {
-          slashQuery = before.slice(1);
+        if (mentionQuery === null && caret.node === firstContentChild(root)) {
+          // 归一化副本只用于判定和筛选；正文里的全角 ／ 原样保留
+          const token = normalizeSlashToken(before);
+          if (/^\/[^\s]*$/.test(token)) slashQuery = token.slice(1);
         }
       }
       onStateChange({
@@ -839,7 +838,11 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
           if (query === null) return null;
           return { node: caret.node, start: before.length - query.length - 1, end: caret.offset };
         }
-        if (caret.node !== firstContentChild(root) || !/^\/[^\s]*$/.test(before)) return null;
+        if (
+          caret.node !== firstContentChild(root) ||
+          !/^\/[^\s]*$/.test(normalizeSlashToken(before))
+        )
+          return null;
         return { node: caret.node, start: 0, end: caret.offset };
       },
       []

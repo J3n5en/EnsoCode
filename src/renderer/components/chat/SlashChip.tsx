@@ -1,3 +1,4 @@
+import { asciiSlashAtStart } from '@shared/slashInput';
 import { type LucideIcon, SlashSquare, Sparkles, Target } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { cn } from '@/lib/utils';
@@ -17,9 +18,11 @@ export function slashLabel(name: string): string {
 
 /** 句首 /cmd 拆成胶囊名 + 其余正文 */
 export function splitSlashCommand(text: string): { slash: string | null; rest: string } {
-  const skill = /^\/skill:(\S+)(?:\s+([\s\S]*))?$/.exec(text);
+  // 全角 ／ 与顿号 、 只在判定时当 /，捕获组取自等长副本，正文原样
+  const head = asciiSlashAtStart(text);
+  const skill = /^\/skill:(\S+)(?:\s+([\s\S]*))?$/.exec(head);
   if (skill) return { slash: `/skill:${skill[1]}`, rest: skill[2] ?? '' };
-  const command = /^\/([A-Za-z][\w:-]*)(?:\s+([\s\S]*))?$/.exec(text);
+  const command = /^\/([A-Za-z][\w:-]*)(?:\s+([\s\S]*))?$/.exec(head);
   if (command) return { slash: `/${command[1]}`, rest: command[2] ?? '' };
   return { slash: null, rest: text };
 }

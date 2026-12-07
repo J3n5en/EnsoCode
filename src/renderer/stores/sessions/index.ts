@@ -20,6 +20,7 @@ import {
 } from '@shared/planMode';
 import type { QueuedStart } from '@shared/secretary/queuedSession';
 import { unwrapUntrustedForDisplay } from '@shared/secretary/transcript';
+import { asciiSlashAtStart } from '@shared/slashInput';
 import { isContinuationTurn } from '@shared/titleContinuation';
 import type {
   AgentActionResult,
@@ -3632,7 +3633,7 @@ export const useSessionsStore = create<SessionsState>()(
             return null;
           }
           // /plan 应用级命令：开关 Plan 模式；带正文则开启后照常发送
-          const planMatch = /^\/plan(?:\s+([\s\S]+))?$/.exec(text.trim());
+          const planMatch = /^\/plan(?:\s+([\s\S]+))?$/.exec(asciiSlashAtStart(text.trim()));
           if (planMatch && !conversation.parentId && !conversation.btwParentId) {
             const arg = planMatch[1]?.trim();
             if (arg === 'off') {
@@ -3647,7 +3648,7 @@ export const useSessionsStore = create<SessionsState>()(
             text = arg;
           }
           // /goal 应用级命令:设定/暂停/继续/清除会话目标,不发给 agent
-          const goalMatch = /^\/goal(?:\s+([\s\S]+))?$/.exec(text.trim());
+          const goalMatch = /^\/goal(?:\s+([\s\S]+))?$/.exec(asciiSlashAtStart(text.trim()));
           let spawnTitle: string | undefined;
           if (goalMatch) {
             const arg = goalMatch[1]?.trim();
