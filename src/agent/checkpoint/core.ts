@@ -117,8 +117,9 @@ export function git(cmd: string, cwd: string, opts: GitRunOptions = {}): Promise
       env: opts.env ? { ...process.env, ...opts.env } : undefined,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
-    let stdout = '';
-    let stderr = '';
+    // 按字节收块、close 时一次解码:逐块转字符串会把跨块的多字节字符拆坏
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
     let seenBytes = 0;
     let settled = false;
     const fail = (error: Error) => {
@@ -135,16 +136,20 @@ export function git(cmd: string, cwd: string, opts: GitRunOptions = {}): Promise
         fail(gitOutputTooLargeError(args, seenBytes));
         return;
       }
-      if (stream === 'stdout') stdout += chunk;
-      else stderr += chunk;
+      (stream === 'stdout' ? stdout : stderr).push(chunk);
     };
     proc.stdout.on('data', collect('stdout'));
     proc.stderr.on('data', collect('stderr'));
     proc.on('close', (code) => {
       if (settled) return;
       settled = true;
-      if (code === 0) resolve(stdout.trim());
-      else reject(new Error(stderr || `git ${args[0]} failed (code ${code})`));
+      if (code === 0) resolve(Buffer.concat(stdout).toString('utf8').trim());
+      else
+        reject(
+          new Error(
+            Buffer.concat(stderr).toString('utf8') || `git ${args[0]} failed (code ${code})`
+          )
+        );
     });
     proc.on('error', fail);
     if (opts.input && proc.stdin) {
