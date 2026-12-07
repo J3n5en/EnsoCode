@@ -19,9 +19,11 @@ import {
   type PiTextContent,
   type PiThinkingContent,
   type PiToolCall,
+  type PiUsage,
   type ProviderConfigInput,
 } from '@shared/providers/piProviderTypes';
 import { AgyRpcError } from './connection';
+import type { AgyTurnUsage } from './protocol';
 import { getAgyBridge } from './sessionBridge';
 import { getAgyWorkerConfig } from './workerConfig';
 
@@ -103,14 +105,7 @@ export function streamAgy(model: PiModel, context: PiContext, options?: PiStream
         onTool: (tool) => appendToolCall(stream, output, tool),
       });
       endBlocks(stream, output);
-      output.usage = {
-        ...emptyUsage(),
-        input: result.usage.input,
-        output: result.usage.output,
-        cacheRead: result.usage.cacheRead,
-        cacheWrite: result.usage.cacheWrite,
-        totalTokens: result.usage.totalTokens,
-      };
+      output.usage = agyUsage(result.usage);
       if (result.stopReason === 'aborted' || result.stopReason === 'error') {
         output.stopReason = result.stopReason;
         output.errorMessage = result.stopReason === 'aborted' ? 'aborted' : 'agy turn failed';
@@ -136,6 +131,18 @@ export function streamAgy(model: PiModel, context: PiContext, options?: PiStream
     }
   })();
   return stream;
+}
+
+function agyUsage(usage: AgyTurnUsage): PiUsage {
+  return {
+    ...emptyUsage(),
+    input: usage.input,
+    output: usage.output,
+    cacheRead: usage.cacheRead,
+    cacheWrite: usage.cacheWrite,
+    totalTokens: usage.totalTokens,
+    ...(usage.contextTokens !== undefined ? { contextTokens: usage.contextTokens } : {}),
+  };
 }
 
 function agyErrorMessage(error: unknown): string {
