@@ -14,7 +14,7 @@ import type {
   MentionCandidate,
   UiElementMentionCandidate,
 } from '@shared/types/mentions';
-import { ArrowUp, CircleStop, ImagePlus, Shield, ShieldX, SlashSquare, X } from 'lucide-react';
+import { ArrowUp, CircleStop, ImagePlus, Shield, ShieldX, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
@@ -46,6 +46,7 @@ import {
   pickPluginCandidate,
   usePluginTriggerCandidates,
 } from '../../plugins/triggers';
+import { ComposerCommandList } from './ComposerCommandList';
 import {
   registerComposerFocus,
   registerComposerIngestFiles,
@@ -819,44 +820,16 @@ export function Composer({
         </div>
       )}
       {(popupKind === 'slash' || popupKind === 'slash-sub') && (
-        <div
-          ref={slashListRef}
-          role="listbox"
-          aria-label={t('Command suggestions')}
-          className="absolute bottom-full left-0 z-10 mb-1.5 max-h-64 w-full overflow-y-auto rounded-lg border bg-popover p-1 shadow-md"
-        >
-          {(popupKind === 'slash' ? slashResults : subResults).map((item, index) => (
-            <button
-              key={item.name}
-              type="button"
-              role="option"
-              aria-selected={index === activeIndex}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => {
-                setActiveIndex(index);
-                if (popupKind === 'slash') {
-                  pickSlash(item.name);
-                } else {
-                  applySlashSubcommand(item.name, false);
-                }
-              }}
-              onMouseMove={() => setActiveIndex(index)}
-              className={cn(
-                'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs',
-                // 同 MentionPicker：浅色主题下 bg-muted 在纯白 popover 上不可见
-                index === activeIndex && 'bg-foreground/10'
-              )}
-            >
-              <SlashSquare className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-              <span className="shrink-0 font-mono font-medium">
-                {skillQuery !== null ? `$${item.name.slice('/skill:'.length)}` : item.name}
-              </span>
-              <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                {t(item.description)}
-              </span>
-            </button>
-          ))}
-        </div>
+        <ComposerCommandList
+          items={popupKind === 'slash' ? slashResults : subResults}
+          activeIndex={activeIndex}
+          skillQuery={skillQuery}
+          onActiveIndexChange={setActiveIndex}
+          onPick={(item) => {
+            if (popupKind === 'slash') pickSlash(item.name);
+            else applySlashSubcommand(item.name, false);
+          }}
+        />
       )}
 
       <div
