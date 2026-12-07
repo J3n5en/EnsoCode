@@ -169,6 +169,46 @@ function httpError(response: Response): string {
  */
 const ERROR_BODY_LOG_MAX_CHARS = 2048;
 
+/**
+ * 为写日志读失败响应体的上限：request() 拿到响应头就清掉超时，之后读 body 没有任何时限。
+ * 迟迟不结束的 body 会让「拉取模型 / 测试连通性」等不到结果，无尽的 body 会被整个读进 Main 内存。
+ */
+const ERROR_BODY_READ_MAX_BYTES = 16 * 1024;
+const ERROR_BODY_READ_TIMEOUT_MS = 2000;
+
+async function readBodyForLog(response: Response): Promise<string> {
+  const stream = response.body;
+  if (!stream) return await response.text();
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  let complete = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), ERROR_BODY_READ_TIMEOUT_MS);
+  });
+  try {
+    while (size < ERROR_BODY_READ_MAX_BYTES) {
+      const next = await Promise.race([reader.read(), deadline]);
+      if (next === 'timeout') break;
+      if (next.done) {
+        complete = true;
+        break;
+      }
+      chunks.push(next.value);
+      size += next.value.byteLength;
+    }
+  } finally {
+    clearTimeout(timer);
+    reader.cancel().catch(() => {});
+  }
+  const text = new TextDecoder().decode(
+    Buffer.concat(chunks).subarray(0, ERROR_BODY_READ_MAX_BYTES)
+  );
+  // 没读完时末尾那段可能是被切开的密钥：已知值与模式都认不出半截，整段丢掉
+  return complete ? text : text.replace(/[^\s"',;&]*$/, '');
+}
+
 /** 日志里的 URL 只留 origin + path：Google 协议把 key 放在 query 上，query 一律不进日志 */
 function loggableUrl(url: string): string {
   try {
@@ -206,7 +246,7 @@ async function logProviderFailure(
     let body = '';
     if (facts.response) {
       try {
-        body = await facts.response.text();
+        body = await readBodyForLog(facts.response);
       } catch {}
     }
     const proxyUrl = config.proxy?.mode === 'custom' ? config.proxy.url : undefined;
