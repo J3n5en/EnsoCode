@@ -479,6 +479,23 @@ describe('git 输出上限', () => {
     }
   );
 
+  // 管道按块交付:一个多字节字符的字节可能落在两个 data 块里。逐块转字符串会把它拆成两个 U+FFFD,
+  // 快照 message 里的未跟踪名单就对不上真实文件名,还原时 safeClean 会把这个本该保留的文件删掉
+  it.skipIf(process.platform === 'win32')('多字节字符跨块到达时输出原样还原', async () => {
+    const bin = mkdtempSync(join(tmpdir(), 'enso-cp-fakegit-'));
+    // 「中」= E4 B8 AD:第一个字节和后两个字节分两次写,中间停一下让它们成为两个 data 块
+    writeFileSync(join(bin, 'git'), "#!/bin/sh\nprintf 'a\\344'\nsleep 0.3\nprintf '\\270\\255b'\n", {
+      mode: 0o755,
+    });
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? ''}`);
+    try {
+      expect(await git('status', root)).toBe('a中b');
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(bin, { recursive: true, force: true });
+    }
+  });
+
   it('裁剪与过期清理只读 ref 名与 committer date,不取 commit message', async () => {
     const now = Math.floor(Date.now() / 1000);
     const gitFn = vi.fn(async (cmd: string) => {
