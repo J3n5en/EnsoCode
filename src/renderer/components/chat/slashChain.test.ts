@@ -23,15 +23,10 @@ describe('splitSlashChain', () => {
     expect(splitSlashChain('做事')).toEqual({ slashes: [], rest: '做事' });
   });
 
-  it('中文输入法的全角斜杠与顿号同样拆得出命令，正文原样', () => {
-    // 全角标点模式下 / 打成全角 ／，有的键盘打成顿号 、
-    expect(splitSlashChain('／goal 跑完')).toEqual({ slashes: ['/goal'], rest: '跑完' });
-    expect(splitSlashChain('、goal 跑完')).toEqual({ slashes: ['/goal'], rest: '跑完' });
-    expect(splitSlashChain('／goal 他、她都要')).toEqual({
-      slashes: ['/goal'],
-      rest: '他、她都要',
-    });
-    expect(splitSlashChain('、goal')).toEqual({ slashes: ['/goal'], rest: '' });
+  it('句首全角斜杠与顿号原样留在正文，不拆成命令胶囊', () => {
+    // 拆分对象是已原样发出或退回输入框的文本；/goal 这类应用命令由发送侧再认
+    expect(splitSlashChain('／goal 跑完')).toEqual({ slashes: [], rest: '／goal 跑完' });
+    expect(splitSlashChain('、React 和 Vue')).toEqual({ slashes: [], rest: '、React 和 Vue' });
   });
 
   it('正文里的顿号不被当成命令', () => {
