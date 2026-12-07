@@ -2226,6 +2226,20 @@ describe('投递结算', () => {
 
   it('这一批没进 worker（delivery-rejected）时按失败重投，别的投递的回执不算', () => {
     const h = harness({ file: { ...pending(), inflight: { ...inflight, started: false } } });
+    // 秘书会话还在：在途批次有可解析的目标，才谈得上「等它」与重投
+    h.ports.projects = () =>
+      [
+        {
+          projectId: 'sec',
+          canonicalPath: '/tmp/sec',
+          state: 'active',
+          kind: 'secretary',
+          version: 1,
+        },
+      ] as never;
+    h.ports.conversations = () =>
+      [{ conversationId: 'sec1', projectId: 'sec', kind: 'root', version: 1 }] as never;
+    h.state.rows.sec1 = { id: 'sec1', title: '秘书', projectId: 'sec', lastActiveAt: 1 };
     const receipt = (type: string, deliveryId: string) =>
       ({
         type,

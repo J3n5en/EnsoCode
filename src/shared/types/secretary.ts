@@ -589,6 +589,10 @@ export interface SecretaryDispatchFile {
      * 再来的失败（turn-failed 与 worker-exited）不再加次数。
      */
     failed?: true;
+    /** 目标还在跑上一批时推迟过几次：次数用完就不再等它，批次交回 outbox 等目标空下来 */
+    deferrals?: number;
+    /** 第一次推迟的时间：等太久也不再等它，避免一条在途把整个队列钉住 */
+    deferredSince?: number;
   };
 }
 

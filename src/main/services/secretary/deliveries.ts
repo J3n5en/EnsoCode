@@ -25,6 +25,10 @@ export const RETRY_BASE_MS = 30_000;
 export const MAX_ATTEMPTS = 6;
 /** status=idle 先于 turn-completed。到点时先等收口，避免把正常结束当成丢事件重投同一条 */
 export const DELIVERY_IDLE_GRACE_MS = 2_000;
+/** 目标确实在跑上一批时才推迟；次数用完就不再等它，批次交回 outbox */
+export const DELIVERY_DEFER_MAX = 20;
+/** 同上，按总时长兜底：两次 tick 之间可能隔很久，光靠次数不够 */
+export const DELIVERY_DEFER_MAX_MS = 15 * 60_000;
 
 /** 回传投递用到的 Main 侧能力；全部同步读写，读改写之间不留 await */
 export interface DeliveryPorts {
@@ -52,6 +56,81 @@ export interface DeliveryPorts {
 
 function retryDelay(attempt: number): number {
   return RETRY_BASE_MS * 2 ** (attempt - 1);
+}
+
+/** 在途批次到点后的判定 */
+type InflightVerdict =
+  /** 目标空下来了：按原批次重投（交给紧随其后的 turn-completed 的宽限期已过） */
+  | { kind: 'resend' }
+  /** 目标确实还在跑上一批：推迟 */
+  | { kind: 'defer' }
+  /** 目标不在等它跑完：拆掉在途，keys 留在 outbox */
+  | { kind: 'abandon'; reason: string };
+
+type Inflight = NonNullable<SecretaryDispatchFile['inflight']>;
+
+/**
+ * 只有 running 才算「在等它跑完」。error（回合失败、worker 退出）、waiting（等提问/审批）、
+ * 已归档或已删除都不属于在等，推迟只会把整个队列一起钉住。
+ */
+function inflightVerdict(ports: DeliveryPorts, inflight: Inflight, now: number): InflightVerdict {
+  if (resolveTarget(ports, inflight.secretaryConversationId) !== inflight.secretaryConversationId)
+    return { kind: 'abandon', reason: 'target-gone' };
+  const { state } = ports.status(inflight.secretaryConversationId);
+  if (state === 'idle') return { kind: 'resend' };
+  if (state !== 'running') return { kind: 'abandon', reason: state };
+  if ((inflight.deferrals ?? 0) >= DELIVERY_DEFER_MAX)
+    return { kind: 'abandon', reason: 'defer-limit' };
+  if (inflight.deferredSince !== undefined && now - inflight.deferredSince >= DELIVERY_DEFER_MAX_MS)
+    return { kind: 'abandon', reason: 'defer-timeout' };
+  return { kind: 'defer' };
+}
+
+function auditInflight(
+  ports: DeliveryPorts,
+  inflight: Inflight,
+  now: number,
+  op: string,
+  reason: string
+): void {
+  ports.audit?.({
+    at: now,
+    secretaryConversationId: inflight.secretaryConversationId,
+    op,
+    ok: true,
+    detail: `${reason} keys=${inflight.keys.length}`,
+  });
+}
+
+/** 目标还在跑上一批：只把看门狗往后推，不算一次失败，但次数与首次时间都要前进 */
+function deferInflight(ports: DeliveryPorts, inflight: Inflight, now: number): void {
+  const file = ports.file();
+  if (!file.inflight || file.inflight.deliveryId !== inflight.deliveryId) return;
+  const deferrals = (inflight.deferrals ?? 0) + 1;
+  file.inflight = {
+    ...file.inflight,
+    deferrals,
+    deferredSince: inflight.deferredSince ?? now,
+    // 推迟不是失败：按固定步长重看，不跟 attempt 的指数退避混在一起
+    nextAttemptAt: now + RETRY_BASE_MS,
+  };
+  ports.save(file);
+  // 第一轮记一笔就够：后面每轮都是同一件事，逐轮记只会刷屏
+  if (deferrals === 1) auditInflight(ports, inflight, now, 'delivery_deferred', 'running');
+}
+
+/** 拆掉在途：keys 还在 outbox，目标恢复到 idle 时按正常批次重新投 */
+function abandonInflight(
+  ports: DeliveryPorts,
+  inflight: Inflight,
+  now: number,
+  reason: string
+): void {
+  const file = ports.file();
+  if (!file.inflight || file.inflight.deliveryId !== inflight.deliveryId) return;
+  delete file.inflight;
+  ports.save(file);
+  auditInflight(ports, inflight, now, 'delivery_abandoned', reason);
 }
 
 /** 只读地看一眼派发记录：dispatch.json 近 1MB，每次 file() 都是一次整份深拷贝 */
@@ -231,17 +310,21 @@ function dropDuplicateResults(ports: DeliveryPorts, now: number): void {
   ports.save(file);
 }
 
-/** 启动时：已经开始的投递等它结束，没开始的按原批次重发 */
+/** 启动时：目标确实在跑的等它结束，其余按原批次重发或交回 outbox */
 export function recoverDeliveries(ports: DeliveryPorts, now: number): void {
-  const file = ports.file();
-  const inflight = file.inflight;
+  const inflight = view(ports).inflight;
   if (!inflight) return;
-  if (ports.status(inflight.secretaryConversationId).state !== 'idle') {
-    file.inflight = { ...inflight, nextAttemptAt: now + retryDelay(inflight.attempt) };
-    ports.save(file);
+  const verdict = inflightVerdict(ports, inflight, now);
+  if (verdict.kind === 'defer') {
+    deferInflight(ports, inflight, now);
     return;
   }
-  delete file.inflight;
+  if (verdict.kind === 'abandon') {
+    abandonInflight(ports, inflight, now, verdict.reason);
+    return;
+  }
+  const file = ports.file();
+  if (file.inflight) delete file.inflight;
   ports.save(file);
 }
 
@@ -320,33 +403,35 @@ async function flushOnce(ports: DeliveryPorts, now: number): Promise<void> {
   const pending = view(ports).inflight;
   if (pending) {
     if (now < pending.nextAttemptAt) return;
-    if (ports.status(pending.secretaryConversationId).state !== 'idle') {
+    const verdict = inflightVerdict(ports, pending, now);
+    if (verdict.kind === 'defer') {
       // 秘书还在跑上一批：只把看门狗往后推，不算一次失败
-      const file = ports.file();
-      if (file.inflight) {
-        file.inflight = {
-          ...file.inflight,
-          nextAttemptAt: now + retryDelay(file.inflight.attempt),
-        };
-        ports.save(file);
-      }
+      deferInflight(ports, pending, now);
       return;
     }
-    // 会话还活着才可能有紧跟着的 turn-completed。worker 已经不在就不必等
-    if (pending.idleGraceUntil === undefined && ports.alive(pending.secretaryConversationId)) {
+    if (verdict.kind === 'abandon') {
+      // 目标已删除/归档，或停在 error、waiting：不是在等它跑完，拆掉在途交给下面的 planGroups
+      abandonInflight(ports, pending, now, verdict.reason);
+    } else if (
+      pending.idleGraceUntil === undefined &&
+      ports.alive(pending.secretaryConversationId)
+    ) {
+      // 会话还活着才可能有紧跟着的 turn-completed。worker 已经不在就不必等
       const file = ports.file();
       if (file.inflight) {
         file.inflight = { ...file.inflight, idleGraceUntil: now + DELIVERY_IDLE_GRACE_MS };
         ports.save(file);
       }
       return;
+    } else if (pending.idleGraceUntil !== undefined && now < pending.idleGraceUntil) {
+      return;
+    } else {
+      // 轮次结束事件丢了（重启等）：批次还在 outbox 里，按原次数重投
+      attempt = pending.attempt;
+      const file = ports.file();
+      delete file.inflight;
+      ports.save(file);
     }
-    if (pending.idleGraceUntil !== undefined && now < pending.idleGraceUntil) return;
-    // 轮次结束事件丢了（重启等）：批次还在 outbox 里，按原次数重投
-    attempt = pending.attempt;
-    const file = ports.file();
-    delete file.inflight;
-    ports.save(file);
   }
 
   if (ports.startConversation && needsNewConversation(ports, now)) {

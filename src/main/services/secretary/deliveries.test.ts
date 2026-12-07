@@ -6,6 +6,8 @@ import type {
 } from '@shared/types/secretary';
 import { describe, expect, it } from 'vitest';
 import {
+  DELIVERY_DEFER_MAX,
+  DELIVERY_DEFER_MAX_MS,
   DELIVERY_IDLE_GRACE_MS,
   type DeliveryPorts,
   flushDeliveries,
@@ -497,6 +499,174 @@ describe('成功判定与重投', () => {
     expect(h.state.prompts).toHaveLength(1);
     expect(h.state.prompts[0].text).toContain('要你看');
     expect(h.state.prompts[0].text).toContain('line');
+  });
+});
+
+describe('在途批次遇到不再运行的目标', () => {
+  const error = { state: 'error' as const, pendingAsks: 0, pendingApprovals: 0 };
+  const waiting = { state: 'waiting' as const, pendingAsks: 1, pendingApprovals: 0 };
+  const stuckInflight = (extra: Partial<NonNullable<SecretaryDispatchFile['inflight']>> = {}) => ({
+    deliveryId: 'd0',
+    secretaryConversationId: 'sec1',
+    keys: ['a'],
+    attempt: 2,
+    nextAttemptAt: 1_000,
+    started: true as const,
+    ...extra,
+  });
+
+  it('目标变成 error：不再推迟，在途拆掉，别的秘书照常收到', async () => {
+    const h = harness({
+      file: {
+        outbox: [
+          update({ key: 'a', kind: 'goal-complete', text: '派出会话 · 完成 · A' }),
+          update({
+            key: 'b',
+            secretaryConversationId: 'sec2',
+            conversationId: 'c2',
+            kind: 'goal-complete',
+            text: '派出会话 · 完成 · B',
+          }),
+        ],
+        inflight: stuckInflight({ attempt: 3, failed: true }),
+      },
+      statuses: { sec1: error, sec2: idle },
+    });
+    await flushDeliveries(h.ports, 2_000);
+    expect(h.state.prompts.map((prompt) => prompt.conversationId)).toEqual(['sec2']);
+    expect(h.state.file.inflight?.secretaryConversationId).toBe('sec2');
+    // 卡住的那批不丢：留在队列里等 sec1 恢复
+    expect(h.state.file.outbox.map((entry) => entry.key)).toContain('a');
+    // 再来几次也不原地推迟
+    await flushDeliveries(h.ports, 4_000);
+    expect(h.state.prompts).toHaveLength(1);
+
+    settleDelivery(h.ports, 'sec2', 'done', 4_000);
+    h.state.statuses.sec1 = idle;
+    await flushDeliveries(h.ports, 60_000);
+    expect(h.state.prompts.map((prompt) => prompt.conversationId)).toEqual(['sec2', 'sec1']);
+    expect(h.state.prompts[1].text).toContain('完成 · A');
+  });
+
+  it('目标已归档：在途拆掉，改投还活着的秘书会话', async () => {
+    const h = harness({
+      file: { outbox: [update({ key: 'a', kind: 'goal-complete' })], inflight: stuckInflight() },
+      rows: {
+        sec1: { id: 'sec1', projectId: 'sec', archived: true, lastActiveAt: 99 },
+        sec2: { id: 'sec2', projectId: 'sec', lastActiveAt: 20 },
+      },
+    });
+    await flushDeliveries(h.ports, 2_000);
+    expect(h.state.prompts.map((prompt) => prompt.conversationId)).toEqual(['sec2']);
+    expect(h.state.file.inflight?.secretaryConversationId).toBe('sec2');
+    expect(h.state.prompts[0].text).toContain('line');
+  });
+
+  it('目标在等审批：不算在等它跑完，别人不被堵，它空下来后照样投', async () => {
+    const h = harness({
+      file: {
+        outbox: [
+          update({ key: 'a', kind: 'goal-complete' }),
+          update({
+            key: 'b',
+            secretaryConversationId: 'sec2',
+            conversationId: 'c2',
+            kind: 'goal-complete',
+            text: '另一条',
+          }),
+        ],
+        inflight: stuckInflight({ failed: true }),
+      },
+      statuses: { sec1: waiting, sec2: idle },
+    });
+    await flushDeliveries(h.ports, 2_000);
+    expect(h.state.prompts.map((prompt) => prompt.conversationId)).toEqual(['sec2']);
+    expect(h.state.file.inflight?.keys).toEqual(['b']);
+    expect(h.state.file.outbox.map((entry) => entry.key)).toContain('a');
+  });
+
+  it('目标确实在跑：推迟但计数前进，超过上限就拆掉交回队列', async () => {
+    const h = harness({
+      file: { outbox: [update({ key: 'a', kind: 'goal-complete' })], inflight: stuckInflight() },
+      statuses: { sec1: running, sec2: idle },
+    });
+    let now = 1_000;
+    for (let round = 1; round <= DELIVERY_DEFER_MAX; round += 1) {
+      await flushDeliveries(h.ports, now);
+      expect(h.state.prompts).toHaveLength(0);
+      expect(h.state.file.inflight?.deferrals).toBe(round);
+      now = h.state.file.inflight?.nextAttemptAt ?? now;
+    }
+    await flushDeliveries(h.ports, now);
+    expect(h.state.file.inflight).toBeUndefined();
+    expect(h.state.file.outbox.map((entry) => entry.key)).toEqual(['a']);
+    expect(h.state.prompts).toHaveLength(0);
+
+    h.state.statuses.sec1 = idle;
+    await flushDeliveries(h.ports, now + 1);
+    expect(h.state.prompts.map((prompt) => prompt.conversationId)).toEqual(['sec1']);
+  });
+
+  it('推迟超过最长等待时间就拆掉，即使次数没到上限', async () => {
+    const h = harness({
+      file: {
+        outbox: [update({ key: 'a' })],
+        inflight: stuckInflight({ deferrals: 2, deferredSince: 5_000 }),
+      },
+      statuses: { sec1: running, sec2: idle },
+    });
+    await flushDeliveries(h.ports, 5_000 + DELIVERY_DEFER_MAX_MS);
+    expect(h.state.file.inflight).toBeUndefined();
+    expect(h.state.file.outbox.map((entry) => entry.key)).toEqual(['a']);
+  });
+
+  it('重启恢复到在途：目标 error 时不再钉住，交回队列', () => {
+    const h = harness({
+      file: { outbox: [update({ key: 'a' })], inflight: stuckInflight({ failed: true }) },
+      statuses: { sec1: error, sec2: idle },
+    });
+    recoverDeliveries(h.ports, 5_000);
+    expect(h.state.file.inflight).toBeUndefined();
+    expect(h.state.file.outbox.map((entry) => entry.key)).toEqual(['a']);
+  });
+
+  it('resume 失败不写 started，目标随后停在 error 也不再钉住队列', async () => {
+    const h = harness({
+      file: { outbox: [update({ key: 'a', kind: 'goal-complete' })] },
+      alive: { sec1: false, sec2: true },
+    });
+    h.ports.resume = async () => ({ ok: false, error: 'worker gone' });
+    await flushDeliveries(h.ports, 1_000);
+    expect(h.state.prompts).toHaveLength(0);
+    expect(h.state.file.inflight).toMatchObject({ attempt: 2, failed: true });
+    expect(h.state.file.inflight?.started).toBeUndefined();
+
+    h.state.statuses.sec1 = error;
+    await flushDeliveries(h.ports, 31_000);
+    expect(h.state.file.inflight).toBeUndefined();
+    expect(h.state.file.outbox.map((entry) => entry.key)).toEqual(['a']);
+  });
+
+  it('推迟与拆掉各记一条审计，推迟不刷屏', async () => {
+    const h = harness({
+      file: { outbox: [update({ key: 'a' })], inflight: stuckInflight() },
+      statuses: { sec1: running, sec2: idle },
+    });
+    const audits: SecretaryAuditEntry[] = [];
+    h.ports = { ...h.ports, audit: (entry) => audits.push(entry) };
+    let now = 1_000;
+    for (let round = 0; round < 3; round += 1) {
+      await flushDeliveries(h.ports, now);
+      now = h.state.file.inflight?.nextAttemptAt ?? now;
+    }
+    expect(audits.filter((entry) => entry.op === 'delivery_deferred')).toHaveLength(1);
+
+    h.state.statuses.sec1 = error;
+    await flushDeliveries(h.ports, now);
+    const abandoned = audits.filter((entry) => entry.op === 'delivery_abandoned');
+    expect(abandoned).toHaveLength(1);
+    expect(abandoned[0]).toMatchObject({ secretaryConversationId: 'sec1', ok: true });
+    expect(abandoned[0].detail).toContain('error');
   });
 });
 
