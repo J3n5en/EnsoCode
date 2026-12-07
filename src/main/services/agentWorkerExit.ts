@@ -46,11 +46,15 @@ export function takeAgentWorkerCrash(
   return crash;
 }
 
-/** 打包后 stdout/stderr 不可见，退出原因只能靠这份日志事后查 */
+/**
+ * 打包后 stdout/stderr 不可见，退出原因只能靠这份日志事后查。
+ * 强制写盘: 崩溃栈是这条日志存在的唯一理由,跟随可选的「记录应用日志」开关就等于现场被静默丢弃
+ * ——worker-crash.json 读完即删,不会留下第二份。
+ */
 export function appendAgentWorkerExitLog(
   dataDir: string,
   text: string,
   maxBytes = 512 * 1024
 ): void {
-  appendCappedLog(path.join(dataDir, AGENT_WORKER_EXIT_LOG), text, maxBytes);
+  appendCappedLog(path.join(dataDir, AGENT_WORKER_EXIT_LOG), text, maxBytes, { force: true });
 }

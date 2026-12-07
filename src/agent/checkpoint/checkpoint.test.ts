@@ -14,9 +14,13 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import {
   type CheckpointHost,
   createCheckpoint,
+  GIT_OUTPUT_MAX_BYTES,
+  git,
   loadAllCheckpoints,
   localCheckpointHost,
   MAX_UNTRACKED_FILE_SIZE,
+  parseCheckpointRefName,
+  pruneCheckpoints,
   pruneStaleCheckpoints,
   restoreCheckpoint,
 } from './core';
@@ -357,6 +361,21 @@ describe('CheckpointManager', () => {
     }
   });
 
+  // 读不到快照列表(例如超过 git 输出上限)不是「目标之后没写过盘」:返回 false 等于告诉调用方
+  // 工作树已是目标状态,回退照常完成、文件却没还原,连一行日志都没有
+  it('restoreForEntry:快照列表读失败时抛错,不当成无需还原', async () => {
+    const host: CheckpointHost = {
+      ...localCheckpointHost,
+      git: (cmd, cwd, opts) =>
+        cmd.startsWith('for-each-ref')
+          ? Promise.reject(new Error('git for-each-ref produced more than 64 MiB of output'))
+          : localCheckpointHost.git(cmd, cwd, opts),
+    };
+    const manager = new CheckpointManager(root, 's1', () => ({}), host);
+
+    await expect(manager.restoreForEntry('e1', 1000)).rejects.toThrow('64 MiB');
+  });
+
   it('非 git 目录静默降级,不抛错', async () => {
     const plain = mkdtempSync(join(tmpdir(), 'enso-cp-plain-'));
     try {
@@ -435,5 +454,123 @@ describe('CheckpointManager', () => {
       warn.mockRestore();
       rmSync(gone, { recursive: true, force: true });
     }
+  });
+});
+
+describe('git 输出上限', () => {
+  const emptyHost = (gitFn: CheckpointHost['git']): CheckpointHost => ({
+    git: gitFn,
+    statBatch: async () => new Map(),
+    mkdtemp: async () => '/tmp',
+    rmrf: async () => {},
+    join: (...parts) => parts.join('/'),
+  });
+
+  // 无上限时 `for-each-ref --format=%(contents)` 会把每条 message 拼成一个串,
+  // 累积到 V8 单串上限就在 data 监听里抛 RangeError: Invalid string length,worker 直接退出。
+  it.skipIf(process.platform === 'win32')(
+    '输出超过上限时整条命令失败,错误里带上限与已读字节数',
+    async () => {
+      const bin = mkdtempSync(join(tmpdir(), 'enso-cp-fakegit-'));
+      const bytes = GIT_OUTPUT_MAX_BYTES + 1024;
+      writeFileSync(join(bin, 'git'), `#!/bin/sh\nhead -c ${bytes} /dev/zero | tr '\\0' x\n`, {
+        mode: 0o755,
+      });
+      vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? ''}`);
+      try {
+        const error = await git('for-each-ref --format=%(refname)', root).catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(Error);
+        expect(error).not.toBeInstanceOf(RangeError);
+        const message = (error as Error).message;
+        expect(message).toContain('produced more than 64 MiB of output');
+        // 报出的是真实读到的字节数:不小于发出的量,且没有无限增长
+        const reported = Number(/\((\d+) bytes read\)/.exec(message)?.[1]);
+        expect(reported).toBeGreaterThanOrEqual(bytes);
+        expect(reported).toBeLessThan(bytes + GIT_OUTPUT_MAX_BYTES);
+      } finally {
+        vi.unstubAllEnvs();
+        rmSync(bin, { recursive: true, force: true });
+      }
+    }
+  );
+
+  // 管道按块交付:一个多字节字符的字节可能落在两个 data 块里。逐块转字符串会把它拆成两个 U+FFFD,
+  // 快照 message 里的未跟踪名单就对不上真实文件名,还原时 safeClean 会把这个本该保留的文件删掉
+  it.skipIf(process.platform === 'win32')('多字节字符跨块到达时输出原样还原', async () => {
+    const bin = mkdtempSync(join(tmpdir(), 'enso-cp-fakegit-'));
+    // 「中」= E4 B8 AD:第一个字节和后两个字节分两次写,中间停一下让它们成为两个 data 块
+    writeFileSync(
+      join(bin, 'git'),
+      "#!/bin/sh\nprintf 'a\\344'\nsleep 0.3\nprintf '\\270\\255b'\n",
+      {
+        mode: 0o755,
+      }
+    );
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? ''}`);
+    try {
+      expect(await git('status', root)).toBe('a中b');
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(bin, { recursive: true, force: true });
+    }
+  });
+
+  // status 读不全(超限或别的失败)时若当作「工作树干净」:快照里没有改动、未跟踪名单为空,
+  // 回退时 reset --hard 抹掉未提交改动、safeClean 删掉全部未跟踪文件。宁可这一轮没有快照
+  it('status 失败时不打快照,而不是记一个空工作树', async () => {
+    writeFileSync(join(root, 'keep.txt'), 'user work\n');
+    const host: CheckpointHost = {
+      ...localCheckpointHost,
+      git: (cmd, cwd, opts) =>
+        cmd.startsWith('status')
+          ? Promise.reject(new Error('git status produced more than 64 MiB of output'))
+          : localCheckpointHost.git(cmd, cwd, opts),
+    };
+
+    await expect(
+      createCheckpoint({ root, id: 'tool-s1-1', sessionId: 's1', trigger: 'tool' }, host)
+    ).rejects.toThrow('64 MiB');
+    expect(runGit(root, 'for-each-ref', 'refs/enso-checkpoints/')).toBe('');
+  });
+
+  it('裁剪与过期清理只读 ref 名与 committer date,不取 commit message', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const gitFn = vi.fn(async (cmd: string) => {
+      if (cmd.startsWith('for-each-ref')) {
+        // message 里内联完整未跟踪文件列表:取回它就是那条会崩的路径
+        expect(cmd).not.toContain('contents');
+        expect(cmd).toContain('committerdate');
+        return [
+          `refs/enso-checkpoints/tool-s1-1\0${now}\0`,
+          `refs/enso-checkpoints/tool-s1-2\0${now}\0`,
+          `refs/enso-checkpoints/before-restore-s1-3\0${now}\0`,
+          `refs/enso-checkpoints/tool-s2-4\0${now}\0`,
+        ].join('');
+      }
+      if (cmd.startsWith('update-ref -d')) return '';
+      throw new Error(`unexpected git ${cmd}`);
+    });
+    const host = emptyHost(gitFn);
+
+    // 只裁本会话最旧的 tool 快照:不动 before-restore,不动别的会话
+    expect(await pruneCheckpoints('/repo', 's1', 1, host)).toBe(1);
+    expect(
+      gitFn.mock.calls.map(([cmd]) => cmd).filter((cmd) => cmd.startsWith('update-ref'))
+    ).toEqual(['update-ref -d refs/enso-checkpoints/tool-s1-1']);
+  });
+
+  it('ref 名解析:trigger / sessionId / 时刻,解析不出来的名字返回 null', () => {
+    expect(parseCheckpointRefName('tool-abc-1700000000000')).toEqual({
+      id: 'tool-abc-1700000000000',
+      sessionId: 'abc',
+      trigger: 'tool',
+      timestamp: 1700000000000,
+    });
+    expect(parseCheckpointRefName('before-restore-a-b-1700000000000')).toMatchObject({
+      sessionId: 'a-b',
+      trigger: 'before-restore',
+    });
+    expect(parseCheckpointRefName('tool-abc')).toBeNull();
+    expect(parseCheckpointRefName('nonsense')).toBeNull();
   });
 });
