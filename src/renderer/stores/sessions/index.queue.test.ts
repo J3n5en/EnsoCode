@@ -665,6 +665,79 @@ describe('typed Agent child projection', () => {
     ).toBeUndefined();
   });
 
+  const pendingApproval = {
+    requestId: 'r1',
+    tool: 'bash',
+    kind: 'command' as const,
+    summary: 'rm -rf build',
+  };
+
+  it('审批待定时发送：消息入队，不 prompt 进等审批的那一轮', async () => {
+    sessionsModule.useSessionsStore.setState((state) => ({
+      conversations: {
+        ...state.conversations,
+        parent: {
+          ...state.conversations.parent,
+          started: true,
+          status: 'running' as const,
+          generation: 'pg1',
+          pendingApprovals: [pendingApproval],
+          queuedMessages: [],
+        },
+      },
+      activeId: 'parent',
+    }));
+    agentPrompt.mockClear();
+
+    const error = await sessionsModule.useSessionsStore
+      .getState()
+      .send('after approval', { providerId: 'p', modelId: 'm', cwd: '/workspace' });
+
+    expect(error).toBeNull();
+    expect(agentPrompt).not.toHaveBeenCalled();
+    expect(sessionsModule.useSessionsStore.getState().conversations.parent.queuedMessages).toEqual([
+      expect.objectContaining({ text: 'after approval' }),
+    ]);
+  });
+
+  it('审批结束、轮次收束到空闲后才投递排队消息，且只投一次', async () => {
+    sessionsModule.useSessionsStore.setState((state) => ({
+      conversations: {
+        ...state.conversations,
+        parent: {
+          ...state.conversations.parent,
+          started: true,
+          status: 'running' as const,
+          generation: 'pg1',
+          pendingApprovals: [pendingApproval],
+          queuedMessages: [{ id: 'q1', text: 'after approval' }],
+        },
+      },
+    }));
+    agentPrompt.mockClear();
+    const identity = { sessionId: 'parent', generation: 'pg1' };
+
+    onAgentEvent?.({ type: 'approval-resolved', identity, seq: 1, requestId: 'r1' });
+    await Promise.resolve();
+    expect(agentPrompt).not.toHaveBeenCalled();
+
+    onAgentEvent?.({ type: 'status', identity, seq: 2, status: 'idle' });
+    onAgentEvent?.({ type: 'turn-completed', identity, seq: 3, turnId: 't1' });
+    await vi.waitFor(() =>
+      expect(agentPrompt).toHaveBeenCalledWith(
+        'parent',
+        'after approval',
+        undefined,
+        expect.any(String),
+        expect.any(String)
+      )
+    );
+    expect(agentPrompt).toHaveBeenCalledTimes(1);
+    expect(
+      sessionsModule.useSessionsStore.getState().conversations.parent.queuedMessages
+    ).toHaveLength(0);
+  });
+
   it('压缩结束时已有投递在途（worker 等压完才起轮）：不再泵下一条', async () => {
     sessionsModule.useSessionsStore.setState((state) => ({
       conversations: {

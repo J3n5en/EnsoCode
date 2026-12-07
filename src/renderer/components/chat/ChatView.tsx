@@ -379,9 +379,8 @@ export function ChatView() {
     );
   }
 
-  const composerLocked =
-    (chrome.pendingApprovals ?? []).length > 0 ||
-    Boolean(chrome.rewinding || chrome.restoringFiles);
+  const locked = Boolean(chrome.rewinding || chrome.restoringFiles);
+  const awaitingApproval = (chrome.pendingApprovals ?? []).length > 0;
 
   const statusDot = (
     <StatusDot
@@ -506,7 +505,11 @@ export function ChatView() {
                 approvalMode={chrome.approvalMode ?? 'full'}
               />
             )}
-            <MessageQueue conversationId={chrome.id} queued={chrome.queuedMessages ?? []} />
+            <MessageQueue
+              conversationId={chrome.id}
+              queued={chrome.queuedMessages ?? []}
+              awaitingApproval={awaitingApproval}
+            />
             {chrome.goal ? (
               <GoalBar
                 conversationId={chrome.id}
@@ -537,7 +540,8 @@ export function ChatView() {
             commands={slashCommands}
             running={running}
             busy={busy}
-            locked={composerLocked}
+            locked={locked}
+            awaitingApproval={awaitingApproval}
             hideBuiltinImageButton={!chrome.displayedParentId}
             focusKey={chrome.id}
             pluginPresetIds={pluginPresetIds}
@@ -630,7 +634,7 @@ export function ChatView() {
                         hasMessages && learnButtonEnabled ? (
                           <LearnButton conversationId={chrome.id} />
                         ) : null,
-                      'add-image': <ComposerImageButton disabled={composerLocked} />,
+                      'add-image': <ComposerImageButton disabled={locked} />,
                     }}
                   />
                 )}
