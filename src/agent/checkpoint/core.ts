@@ -24,6 +24,23 @@ export const MAX_UNTRACKED_DIR_FILES = 200;
 export const DEFAULT_MAX_CHECKPOINTS = 50;
 
 /**
+ * 全仓库 checkpoint 上限（跨会话安全阀）。
+ * 按会话 50 只管单会话；一个 7 天窗口里几百个会话就能堆出上千个 ref，
+ * 而每次启动和每轮裁剪都要把它们列一遍。这里按仓库再兜一层，最旧的先删。
+ */
+export const MAX_CHECKPOINTS_PER_REPO = 1000;
+
+/**
+ * 写进 commit message 的未跟踪路径条数上限。
+ *
+ * 快照把所有未跟踪路径 JSON 进**每条** message：未跟踪文件多时单条 ref 约 1MB，
+ * 上千条 ref 就是几百 MB，是这条 git 输出被撑到 V8 单串上限的体积来源。
+ * 超出只记数量（untracked-count）。名单不全不影响还原：快照前的未跟踪文件都在快照树里，
+ * read-tree -u 之后它们在 index 中，safeClean 列的 --others 本来就不含它们。
+ */
+export const MAX_INLINE_UNTRACKED = 1000;
+
+/**
  * 单条 git 命令在内存里保留的 stdout/stderr 上限（字节,两路合计）。
  *
  * git 的输出每个调用方都要整体解析（写树、列 ref、解析 porcelain），所以超限只能整条失败,
@@ -72,6 +89,10 @@ export interface CheckpointData {
   timestamp: number;
   /** 快照时已存在的未跟踪文件(safe-clean 保护名单) */
   preexistingUntrackedFiles?: string[];
+  /** 快照时的未跟踪文件总数；大于 preexistingUntrackedFiles.length 说明名单被截断 */
+  untrackedCount?: number;
+  /** message 里的名单被截断(只是元数据;还原靠快照树保护旧文件,不依赖名单完整) */
+  untrackedTruncated?: boolean;
   skippedLargeFiles?: string[];
   skippedLargeDirs?: string[];
 }
@@ -435,6 +456,12 @@ export async function createCheckpoint(
       if (isPathWithinAny(f, largeDirsSet)) return false;
       return true;
     });
+    const untrackedCount = preexistingUntrackedFiles.length;
+    // message 只留摘要:全量名单会让每条 ref 长到 MB 级,叠加到上千条就是几百 MB
+    const inlineUntracked =
+      untrackedCount > MAX_INLINE_UNTRACKED
+        ? preexistingUntrackedFiles.slice(0, MAX_INLINE_UNTRACKED)
+        : preexistingUntrackedFiles;
 
     // 临时 index 以 HEAD 为底,叠加改动与未跟踪文件后 write-tree
     if (headSha !== ZEROS) {
@@ -464,7 +491,8 @@ export async function createCheckpoint(
       `index-tree ${indexTreeSha}`,
       `worktree-tree ${worktreeTreeSha}`,
       `created ${iso}`,
-      `untracked ${JSON.stringify(preexistingUntrackedFiles)}`,
+      `untracked ${JSON.stringify(inlineUntracked)}`,
+      `untracked-count ${untrackedCount}`,
       `largeFiles ${JSON.stringify(skippedLargeFiles)}`,
       `largeDirs ${JSON.stringify(skippedLargeDirs)}`,
     ]
@@ -498,6 +526,9 @@ export async function createCheckpoint(
       worktreeTreeSha,
       timestamp,
       preexistingUntrackedFiles,
+      ...(untrackedCount > MAX_INLINE_UNTRACKED
+        ? { untrackedCount, untrackedTruncated: true as const }
+        : {}),
       skippedLargeFiles: skippedLargeFiles.length > 0 ? skippedLargeFiles : undefined,
       skippedLargeDirs: skippedLargeDirs.length > 0 ? skippedLargeDirs : undefined,
     };
@@ -606,6 +637,9 @@ function parseCheckpointMessage(refName: string, msg: string): CheckpointData | 
   };
   const created = get('created');
   const entryTs = get('entryTimestamp');
+  const untracked = parseJson('untracked');
+  const untrackedCount = Number(get('untracked-count'));
+  const countKnown = Number.isFinite(untrackedCount) && untrackedCount >= 0;
   return {
     id: refName,
     sessionId: sid,
@@ -618,7 +652,11 @@ function parseCheckpointMessage(refName: string, msg: string): CheckpointData | 
     indexTreeSha: idx,
     worktreeTreeSha: wt,
     timestamp: created ? new Date(created).getTime() : 0,
-    preexistingUntrackedFiles: parseJson('untracked'),
+    preexistingUntrackedFiles: untracked,
+    ...(countKnown && untrackedCount > 0 ? { untrackedCount } : {}),
+    ...(countKnown && untrackedCount > (untracked?.length ?? 0)
+      ? { untrackedTruncated: true as const }
+      : {}),
     skippedLargeFiles: parseJson('largeFiles'),
     skippedLargeDirs: parseJson('largeDirs'),
   };
@@ -750,6 +788,30 @@ export async function pruneCheckpoints(
   const prunable = all.filter((cp) => cp.trigger !== 'before-restore');
   if (prunable.length <= max) return 0;
   const toDelete = prunable.slice(0, prunable.length - max);
+  for (const cp of toDelete) {
+    await deleteCheckpoint(root, cp.id, host);
+  }
+  return toDelete.length;
+}
+
+/**
+ * 全仓库安全阀：ref 总数超过 max 时删最旧的。
+ * 与按会话裁剪一样只靠 ref 名 + committerdate —— 必须能在「内容大到读不动」时也删得掉，
+ * 否则旧 ref 永远清不掉，每次启动都重演同一个超限。
+ * before-restore 安全快照不动。
+ */
+export async function pruneRepositoryCheckpoints(
+  root: string,
+  max: number = MAX_CHECKPOINTS_PER_REPO,
+  host: CheckpointHost = localCheckpointHost
+): Promise<number> {
+  const all = await listCheckpointSummaries(root, undefined, host);
+  if (all.length <= max) return 0;
+  all.sort((a, b) => a.timestamp - b.timestamp);
+  const prunable = all.filter((cp) => cp.trigger !== 'before-restore');
+  const overflow = Math.min(all.length - max, prunable.length);
+  if (overflow <= 0) return 0;
+  const toDelete = prunable.slice(0, overflow);
   for (const cp of toDelete) {
     await deleteCheckpoint(root, cp.id, host);
   }

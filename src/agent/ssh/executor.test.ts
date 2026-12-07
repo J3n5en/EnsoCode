@@ -8,6 +8,7 @@ import {
   createSshExecutor,
   resolveSshControlPath,
   type SpawnLike,
+  SSH_EXEC_MAX_OUTPUT_BYTES,
   sshPasswordEnv,
   writeSshAskpassHelper,
 } from './executor';
@@ -126,6 +127,30 @@ describe('SshExecutor', () => {
     controller.abort();
     expect(procs[0].proc.kill).toHaveBeenCalled();
     await rejection;
+  });
+
+  // 没有上限时 data 监听里的累积会撞 V8 单串上限,抛出的是 uncaughtException:
+  // 外面 await 的 .catch() 接不住,整个 agent worker 退出
+  it('输出超过内存上限时以可捕获错误失败,并杀掉 ssh', async () => {
+    const { procs, executor } = setup();
+    const pending = executor.exec(['git', 'for-each-ref']);
+    const { proc } = procs[0];
+    const chunk = Buffer.alloc(1024 * 1024, 0x78);
+    for (let fed = 0; fed <= SSH_EXEC_MAX_OUTPUT_BYTES; fed += chunk.length) {
+      proc.stdout.emit('data', chunk);
+    }
+    // 守卫生效时这里早已 reject;不生效时 close 会让它带着 64MB+ 的结果 resolve
+    proc.emit('close', 0);
+
+    const outcome = await pending.catch((error: unknown) => error);
+    expect(outcome).toBeInstanceOf(Error);
+    const message = (outcome as Error).message;
+    expect(message).toContain('produced more than 64 MiB of output');
+    expect(message).toMatch(/\(\d+ bytes read\)/);
+    expect(Number(/\((\d+) bytes read\)/.exec(message)?.[1])).toBeGreaterThanOrEqual(
+      SSH_EXEC_MAX_OUTPUT_BYTES
+    );
+    expect(proc.killed).toBe(true);
   });
 
   it('execStream:stdout/stderr 合流逐块回调,返回 exitCode', async () => {

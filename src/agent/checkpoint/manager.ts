@@ -6,6 +6,7 @@ import {
   loadAllCheckpoints,
   localCheckpointHost,
   pruneCheckpoints,
+  pruneRepositoryCheckpoints,
   pruneStaleCheckpoints,
   restoreCheckpoint,
 } from './core';
@@ -157,7 +158,10 @@ export class CheckpointManager {
   /** spawn 后清理过期快照(fire-and-forget;不按会话清,同 repo 多会话并存) */
   cleanupOldSessions(): void {
     void this.resolveRoot().then((root) => {
-      if (root) void pruneStaleCheckpoints(root, undefined, this.host).catch(() => {});
+      if (!root) return;
+      // 两条都只读 ref 名与 committerdate:即便历史 ref 的内容大到读不动,也必须能删掉它们
+      void pruneStaleCheckpoints(root, undefined, this.host).catch(() => {});
+      void pruneRepositoryCheckpoints(root, undefined, this.host).catch(() => {});
     });
   }
 }

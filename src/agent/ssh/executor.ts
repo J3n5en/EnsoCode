@@ -39,6 +39,31 @@ export interface SshStreamOptions {
   cwd?: string;
 }
 
+/**
+ * 单次非流式 ssh 命令在内存里保留的输出上限（stdout + stderr 合计，字节）。
+ *
+ * 累积发生在 data 监听里，没有上限时一路涨到 V8 单串上限（约 512M 字符）才抛
+ * RangeError: Invalid string length —— 那是回调里的同步异常，外面 await 的 .catch() 接不住，
+ * 直接变成 uncaughtException，整个 agent worker 退出（不是某次 checkpoint 失败）。
+ * 取值：git 类命令的正常输出在几 MiB 量级，64 MiB 留足余量，又低一个数量级于崩溃点。
+ */
+export const SSH_EXEC_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+
+function describeSshCommand(command: string[] | string): string {
+  const text = Array.isArray(command) ? command.slice(0, 3).join(' ') : command;
+  const line = text.split('\n', 1)[0] ?? '';
+  return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+}
+
+/** 超限错误必须是普通的可捕获错误：绝不能在 data 回调里抛出去变成 uncaughtException */
+function sshOutputTooLargeError(command: string[] | string, bytes: number): Error {
+  const limitMiB = Math.round(SSH_EXEC_MAX_OUTPUT_BYTES / 1024 ** 2);
+  return new Error(
+    `ssh ${describeSshCommand(command)} produced more than ${limitMiB} MiB of output (${bytes} bytes read); ` +
+      'refusing to buffer it in memory'
+  );
+}
+
 export type SpawnLike = (
   command: string,
   args: readonly string[],
@@ -143,6 +168,7 @@ export function createSshExecutor(
       const proc = spawnImpl('ssh', args, env ? { env } : undefined);
       const stdout: Buffer[] = [];
       const stderr: Buffer[] = [];
+      let seenBytes = 0;
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -170,8 +196,17 @@ export function createSshExecutor(
         options.signal.addEventListener('abort', onAbort, { once: true });
       }
 
-      proc.stdout?.on('data', (chunk: Buffer) => stdout.push(chunk));
-      proc.stderr?.on('data', (chunk: Buffer) => stderr.push(chunk));
+      const collect = (target: Buffer[]) => (chunk: Buffer) => {
+        if (settled) return;
+        seenBytes += chunk.length;
+        if (seenBytes > SSH_EXEC_MAX_OUTPUT_BYTES) {
+          fail(sshOutputTooLargeError(command, seenBytes));
+          return;
+        }
+        target.push(chunk);
+      };
+      proc.stdout?.on('data', collect(stdout));
+      proc.stderr?.on('data', collect(stderr));
       proc.on('error', (error) => fail(new Error(`failed to spawn ssh: ${error.message}`)));
       proc.on('close', (code) => {
         if (settled) return;

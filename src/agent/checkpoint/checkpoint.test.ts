@@ -14,13 +14,18 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import {
   type CheckpointHost,
   createCheckpoint,
+  DEFAULT_MAX_CHECKPOINTS,
   GIT_OUTPUT_MAX_BYTES,
   git,
   loadAllCheckpoints,
+  loadCheckpointFromRef,
   localCheckpointHost,
+  MAX_CHECKPOINTS_PER_REPO,
+  MAX_INLINE_UNTRACKED,
   MAX_UNTRACKED_FILE_SIZE,
   parseCheckpointRefName,
   pruneCheckpoints,
+  pruneRepositoryCheckpoints,
   pruneStaleCheckpoints,
   restoreCheckpoint,
 } from './core';
@@ -28,6 +33,15 @@ import { CheckpointManager, withCheckpoint } from './manager';
 
 const runGit = (cwd: string, ...args: string[]): string =>
   execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+
+/** 只实现 git 的 host:用来断言某条路径到底发了哪些 git 命令 */
+const stubHost = (gitFn: CheckpointHost['git']): CheckpointHost => ({
+  git: gitFn,
+  statBatch: async () => new Map(),
+  mkdtemp: async () => '/tmp',
+  rmrf: async () => {},
+  join: (...parts) => parts.join('/'),
+});
 
 // 每个用例都要建临时 git 仓库，一次 checkpoint 又要 spawn 十几个 git 进程，
 // 单例常跑到数秒，5s 默认超时不够。只放宽本文件，避免掩盖别处真正的卡死。
@@ -458,14 +472,6 @@ describe('CheckpointManager', () => {
 });
 
 describe('git 输出上限', () => {
-  const emptyHost = (gitFn: CheckpointHost['git']): CheckpointHost => ({
-    git: gitFn,
-    statBatch: async () => new Map(),
-    mkdtemp: async () => '/tmp',
-    rmrf: async () => {},
-    join: (...parts) => parts.join('/'),
-  });
-
   // 无上限时 `for-each-ref --format=%(contents)` 会把每条 message 拼成一个串,
   // 累积到 V8 单串上限就在 data 监听里抛 RangeError: Invalid string length,worker 直接退出。
   it.skipIf(process.platform === 'win32')(
@@ -550,7 +556,7 @@ describe('git 输出上限', () => {
       if (cmd.startsWith('update-ref -d')) return '';
       throw new Error(`unexpected git ${cmd}`);
     });
-    const host = emptyHost(gitFn);
+    const host = stubHost(gitFn);
 
     // 只裁本会话最旧的 tool 快照:不动 before-restore,不动别的会话
     expect(await pruneCheckpoints('/repo', 's1', 1, host)).toBe(1);
@@ -572,5 +578,117 @@ describe('git 输出上限', () => {
     });
     expect(parseCheckpointRefName('tool-abc')).toBeNull();
     expect(parseCheckpointRefName('nonsense')).toBeNull();
+  });
+});
+
+describe('未跟踪名单只存摘要', () => {
+  /** 每个目录少于 MAX_UNTRACKED_DIR_FILES(200),否则整目录被跳过、名单根本进不了 message */
+  const fillUntracked = (dirs: number, per: number) => {
+    for (let d = 0; d < dirs; d++) {
+      const dir = join(root, `gen-${d}`);
+      mkdirSync(dir);
+      for (let f = 0; f < per; f++) writeFileSync(join(dir, `f-${f}.txt`), 'x\n');
+    }
+  };
+
+  it('超过上限时 message 只留前 N 条并记下总数,不再随未跟踪文件数膨胀', async () => {
+    fillUntracked(12, 90);
+    const total = 12 * 90;
+
+    const cp = await createCheckpoint({
+      root,
+      id: 'tool-s1-big',
+      sessionId: 's1',
+      trigger: 'tool',
+    });
+    expect(cp.preexistingUntrackedFiles).toHaveLength(total);
+    expect(cp.untrackedTruncated).toBe(true);
+
+    const stored = await loadCheckpointFromRef(root, 'tool-s1-big');
+    expect(stored?.untrackedCount).toBe(total);
+    expect(stored?.untrackedTruncated).toBe(true);
+    expect(stored?.preexistingUntrackedFiles).toHaveLength(MAX_INLINE_UNTRACKED);
+
+    // 旧实现每条 message 都内联全量名单(未跟踪文件多时约 1MB),上千条 ref 就是几百 MB
+    const message = runGit(root, 'cat-file', 'commit', 'refs/enso-checkpoints/tool-s1-big');
+    expect(message.length).toBeLessThan(64 * 1024);
+  });
+
+  // 截断的只是 message 里的名单;快照前的未跟踪文件全在快照树里,还原后都在 index 中,
+  // 不会被当成「快照后新建」。回退仍要删掉快照后新建的文件,且不碰名单外的旧文件
+  it('名单被截断时还原仍删快照后新建的文件,名单外的旧未跟踪文件全部保留', async () => {
+    fillUntracked(12, 90);
+    await createCheckpoint({ root, id: 'tool-s1-big2', sessionId: 's1', trigger: 'tool' });
+    const stored = await loadCheckpointFromRef(root, 'tool-s1-big2');
+    expect(stored?.untrackedTruncated).toBe(true);
+    if (!stored) throw new Error('checkpoint ref not found');
+
+    writeFileSync(join(root, 'a.txt'), 'v2\n');
+    writeFileSync(join(root, 'created-after.txt'), 'new\n');
+
+    await restoreCheckpoint(root, stored);
+
+    expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('v1\n');
+    expect(existsSync(join(root, 'created-after.txt'))).toBe(false);
+    for (let d = 0; d < 12; d++) {
+      for (let f = 0; f < 90; f++) {
+        expect(existsSync(join(root, `gen-${d}`, `f-${f}.txt`))).toBe(true);
+      }
+    }
+  });
+});
+
+describe('清理只靠 ref 名,不读 commit message', () => {
+  const now = Math.floor(Date.now() / 1000);
+  const old = now - 30 * 24 * 60 * 60;
+  /** 一次读回所有 message 正是把 worker 打崩的那条路径:这里一旦取 contents 就失败 */
+  const fakeGit = () =>
+    vi.fn(async (cmd: string) => {
+      if (cmd.startsWith('for-each-ref')) {
+        expect(cmd).not.toContain('contents');
+        expect(cmd).toContain('committerdate');
+        return [
+          `refs/enso-checkpoints/tool-s1-${old}\0${old}\0`,
+          `refs/enso-checkpoints/tool-s2-${now}\0${now}\0`,
+        ].join('');
+      }
+      if (cmd.startsWith('update-ref -d')) return '';
+      throw new Error(`unexpected git ${cmd}`);
+    });
+  const deleted = (gitFn: ReturnType<typeof fakeGit>) =>
+    gitFn.mock.calls.map(([cmd]) => cmd).filter((cmd) => cmd.startsWith('update-ref'));
+
+  it('过期清理与仓库上限都能在「内容读不动」时删掉过期 ref', async () => {
+    const staleGit = fakeGit();
+    expect(await pruneStaleCheckpoints('/repo', undefined, stubHost(staleGit))).toBe(1);
+    expect(deleted(staleGit)).toEqual([`update-ref -d refs/enso-checkpoints/tool-s1-${old}`]);
+
+    const cappedGit = fakeGit();
+    expect(await pruneRepositoryCheckpoints('/repo', 1, stubHost(cappedGit))).toBe(1);
+    expect(deleted(cappedGit)).toEqual([`update-ref -d refs/enso-checkpoints/tool-s1-${old}`]);
+  });
+
+  it('仓库上限是额外的跨会话安全阀,不是把每会话 50 改大', () => {
+    expect(DEFAULT_MAX_CHECKPOINTS).toBe(50);
+    expect(MAX_CHECKPOINTS_PER_REPO).toBeGreaterThan(DEFAULT_MAX_CHECKPOINTS);
+  });
+
+  // 会话一就绪就会跑这条清理(supervisor 调 cleanupOldSessions),
+  // 所以它读不了 message 只是清理失效,一读就崩才是「0 步就崩」
+  it('会话启动时的清理不读 message,也不往外抛', async () => {
+    const calls: string[] = [];
+    const host = stubHost(async (cmd) => {
+      calls.push(cmd);
+      expect(cmd).not.toContain('contents');
+      if (cmd.startsWith('rev-parse --show-toplevel')) return '/repo';
+      if (cmd.startsWith('for-each-ref')) return `refs/enso-checkpoints/tool-s1-${old}\0${old}\0`;
+      return '';
+    });
+    const manager = new CheckpointManager('/repo', 's1', () => ({}), host);
+
+    manager.cleanupOldSessions();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(calls.some((cmd) => cmd.startsWith('for-each-ref'))).toBe(true);
   });
 });
