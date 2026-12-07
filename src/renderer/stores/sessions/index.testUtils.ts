@@ -64,6 +64,7 @@ export const agentWithdrawSteer = vi.fn(
   })
 );
 export const agentSpawn = vi.fn(async () => ({ ok: true }));
+export const agentSteer = vi.fn(async () => ({ ok: true }));
 export const reloadConversation = vi.fn(
   async (_conversationId: string): Promise<ConversationReloadResult> => ({
     ok: false,
@@ -283,7 +284,7 @@ export function installSessionGlobals(options?: { captureAsks?: boolean }) {
         release: agentRelease,
         rewind: agentRewind,
         fork: agentFork,
-        steer: vi.fn(async () => ({ ok: true })),
+        steer: agentSteer,
         withdrawSteer: agentWithdrawSteer,
         setPlanMode: agentSetPlanMode,
         setApprovalMode: agentSetApprovalMode,
