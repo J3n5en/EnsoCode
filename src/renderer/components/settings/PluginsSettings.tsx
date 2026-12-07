@@ -26,6 +26,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import * as React from 'react';
+import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -738,6 +739,7 @@ function ExtensionPluginRow({
   onOpenSettingsPage?: (pluginId: string) => void;
 }) {
   const { t } = useI18n();
+  const [pendingUninstall, setPendingUninstall] = React.useState(false);
   const summary = capabilitySummary(plugin);
   const canOpenPage =
     plugin.state === 'enabled' &&
@@ -903,7 +905,7 @@ function ExtensionPluginRow({
               aria-label={t('Uninstall')}
               title={t('Uninstall')}
               className="text-muted-foreground hover:text-destructive"
-              onClick={() => void window.electronAPI.extensionPlugins.uninstall(plugin.id)}
+              onClick={() => setPendingUninstall(true)}
             >
               <Trash2 className="size-4" />
             </SettingsButton>
@@ -997,6 +999,21 @@ function ExtensionPluginRow({
           </div>
         )}
       </SettingsExpandableRow>
+      <ConfirmDialog
+        open={pendingUninstall}
+        onOpenChange={setPendingUninstall}
+        title={t('Uninstall "{{name}}"?', { name: plugin.name })}
+        description={t(
+          'After uninstalling, "{{name}}" no longer loads. Its local files, saved data, configuration and logs are deleted.',
+          { name: plugin.name }
+        )}
+        confirmLabel={t('Uninstall')}
+        onConfirm={() => {
+          void window.electronAPI.extensionPlugins.uninstall(plugin.id).then((res) => {
+            if (!res.ok) addToast({ type: 'error', title: res.error ?? t('Uninstall failed') });
+          });
+        }}
+      />
     </div>
   );
 }
