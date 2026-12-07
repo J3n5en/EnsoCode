@@ -14,8 +14,9 @@ const SECRET_NAME =
 
 const PEM_PRIVATE_KEY =
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
-const URL_USER_PASS = /\b([a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)[^\s/@]+@/gi;
-const URL_ANY_CRED = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi;
+// scheme 只从「整段 scheme 字符」的起点开始匹配：用 \b 时 a.a.a… 里每个点后都是新起点，各自扫到段尾，二次方回溯
+const URL_USER_PASS = /(?<![a-z0-9+.-])([a-z0-9+.-]+:\/\/[^\s/:@]+:)[^\s/@]+@/gi;
+const URL_ANY_CRED = /(?<![a-z0-9+.-])([a-z0-9+.-]+:\/\/)[^\s/@]+@/gi;
 const COOKIE_HEADER = /(\b(?:Set-)?Cookie\s*:\s*)[^\r\n]+/gi;
 const AUTH_SCHEME = /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
 
