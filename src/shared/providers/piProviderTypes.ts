@@ -43,7 +43,11 @@ export function currentSystemPrompt(context: PiContext): string {
 export function currentTools(context: PiContext): PiTool[] {
   return getCurrentTools(context.messages);
 }
-export type PiUsage = PiAssistantMessage['usage'];
+/**
+ * pi 的 usage 里没有上下文占用：provider 报的占用和计费累加不是一个数（agy 一轮多次内部调用）时放这里，
+ * Enso 的 calculateContextTokens / calculatePromptTokens 优先读它。pi 自己不读，按计数处理不会受影响。
+ */
+export type PiUsage = PiAssistantMessage['usage'] & { contextTokens?: number };
 export type PiStopReason = PiAssistantMessage['stopReason'];
 
 /** 全零 usage：订阅计费，成本一律 0 */

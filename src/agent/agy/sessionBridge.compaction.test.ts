@@ -18,6 +18,7 @@ import {
 import { AGY_PROVIDER_ID } from '@shared/agy/constants';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ApprovalGate } from '../approval';
+import { calculateContextTokens } from '../contextUsage';
 import { continuousMemoryInlineExtension } from '../continuousMemory/extension';
 import { takeCompactCancel } from '../ensoCompact/cancel';
 import { smartCompactInlineExtension } from '../smartCompact';
@@ -230,8 +231,9 @@ it('standard strategy: manual compaction is local, persisted, and the session ke
   expect(prompts()).toEqual([expect.stringContaining('first'), 'second', 'third']);
 }, 30_000);
 
-it('a turn whose model calls sum past the window is not a context overflow', async () => {
-  // 真实会话：一轮里 agy 内部多次调用，PromptResponse.usage 累加到 5.3M；usage_update.used 才是上下文
+it('a turn whose model calls sum past the window reports the billed counters, not the occupancy', async () => {
+  // 真实会话：一轮里 agy 内部多次调用，PromptResponse.usage 累加到 5.3M，那是这一轮的计费量；
+  // 上下文占用是 usage_update.used，单独走 contextTokens
   const { session, prompts, starts } = await setup('enso-aggregate', {
     autoCompact: true,
     reserveTokens: 16_384,
@@ -243,8 +245,15 @@ it('a turn whose model calls sum past the window is not a context overflow', asy
   const last = session.messages.filter((message) => message.role === 'assistant').at(-1);
   expect(last?.role).toBe('assistant');
   const assistant = last as AssistantMessage;
-  expect(assistant.usage).toMatchObject({ input: 30_000, cacheRead: 0, totalTokens: 30_000 });
-  expect(isContextOverflow(assistant, 1_000_000)).toBe(false);
+  expect(assistant.usage).toMatchObject({
+    input: 5_357_142,
+    cacheRead: 2,
+    totalTokens: 5_357_146,
+    contextTokens: 30_000,
+  });
+  // pi 的静默溢出判断看 input + cacheRead，这一轮会判成溢出；agy 会话关掉了自动压缩，所以压不了
+  expect(isContextOverflow(assistant, 1_000_000)).toBe(true);
+  expect(calculateContextTokens(assistant.usage)).toBe(30_000);
   expect(starts).toEqual([]);
   expect(prompts()).toHaveLength(2);
 }, 30_000);

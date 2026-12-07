@@ -61,13 +61,15 @@ describe('agy session against the fake CLI', () => {
 
     expect(result.text).toBe('Hello from agy');
     expect(result.thinking).toBe('thinking');
-    // 上下文占用取 usage_update.used，不取 PromptResponse.usage 的整轮累加
+    // 计费取 PromptResponse.usage（inputTokens 是未缓存输入、cachedReadTokens 是缓存命中），
+    // 上下文占用另取 usage_update.used，不取这一轮的累加
     expect(result.usage).toEqual({
-      input: 7,
+      input: 3,
       output: 4,
-      cacheRead: 0,
+      cacheRead: 2,
       cacheWrite: 0,
       totalTokens: 7,
+      contextTokens: 7,
     });
     expect(events).toEqual(
       expect.arrayContaining([
@@ -461,8 +463,8 @@ describe('agy session mid-turn steer and background work', () => {
     expect(steered).toBe(true);
     expect(first.stopReason).toBe('stop');
     expect(first.text).toBe('Once upon a time.');
-    // 被插话的段没有 PromptResponse.usage，但以 usage_update(10) 收口
-    expect(first.usage).toMatchObject({ input: 10, output: 0, totalTokens: 10 });
+    // 被插话的段没有 PromptResponse.usage，计费数为 0，但以 usage_update(10) 收口保住占用
+    expect(first.usage).toMatchObject({ input: 0, output: 0, totalTokens: 0, contextTokens: 10 });
 
     const secondEvents: unknown[] = [];
     const second = await session.turn(
@@ -477,7 +479,13 @@ describe('agy session mid-turn steer and background work', () => {
       )
     );
     expect(second.text).toBe('steered');
-    expect(second.usage).toMatchObject({ input: 12, cacheRead: 0, output: 40, totalTokens: 12 });
+    expect(second.usage).toMatchObject({
+      input: 30,
+      cacheRead: 20,
+      output: 40,
+      totalTokens: 70,
+      contextTokens: 12,
+    });
     expect(secondEvents).toEqual([{ type: 'text', delta: 'steered' }]);
     const sent = prompts();
     expect(sent).toHaveLength(2);
@@ -490,18 +498,19 @@ describe('agy session mid-turn steer and background work', () => {
     expect(session.steer([{ role: 'user', content: 'late' }])).toBe(false);
   });
 
-  it('reports the context agy is at, not the sum of its model calls in the turn', async () => {
+  it('reports the billed turn counters apart from the context agy is at', async () => {
     const { session, dir } = await open({
       FAKE_AGY_INPUT_TOKENS: '5357142',
       FAKE_AGY_CONTEXT_USED: '30000',
     });
     const result = await session.turn(input(dir, [{ role: 'user', content: 'big task' }]));
     expect(result.usage).toEqual({
-      input: 30_000,
+      input: 5_357_142,
       output: 4,
-      cacheRead: 0,
+      cacheRead: 2,
       cacheWrite: 0,
-      totalTokens: 30_000,
+      totalTokens: 5_357_146,
+      contextTokens: 30_000,
     });
   });
 

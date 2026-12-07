@@ -620,10 +620,13 @@ it('splits a mid-turn steer into its own user message and answer, as pi expects'
   const expected = ['user', 'assistant[text:Once upon a time.]', 'user', 'assistant[text:steered]'];
   expect(shape(persisted(file))).toEqual(expected);
   expect(shape(session.messages.filter((m) => (m as Row).role !== 'system'))).toEqual(expected);
-  const rows = persisted(file) as Array<Row & { usage?: { totalTokens: number } }>;
+  const rows = persisted(file) as Array<
+    Row & { usage?: { totalTokens: number; contextTokens?: number } }
+  >;
   expect(JSON.stringify(rows[2]?.content)).toContain('Stop. Reply steered');
-  // 第二段以 usage_update(12) 收口：占用是 agy 当前上下文，不是 PromptResponse 的整轮累加 90
-  expect(rows[3]?.usage?.totalTokens).toBe(12);
+  // 第二段的计费取 PromptResponse.usage：未缓存输入 30 + 输出 40；占用另存 usage_update(12)，不是整轮累加 90
+  expect(rows[3]?.usage?.totalTokens).toBe(70);
+  expect(rows[3]?.usage?.contextTokens).toBe(12);
 });
 
 it('lets agy read the SKILL.md of a listed skill outside cwd, from the turn it is listed', async () => {
