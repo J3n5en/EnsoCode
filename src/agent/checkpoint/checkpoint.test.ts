@@ -14,9 +14,13 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import {
   type CheckpointHost,
   createCheckpoint,
+  GIT_OUTPUT_MAX_BYTES,
+  git,
   loadAllCheckpoints,
   localCheckpointHost,
   MAX_UNTRACKED_FILE_SIZE,
+  parseCheckpointRefName,
+  pruneCheckpoints,
   pruneStaleCheckpoints,
   restoreCheckpoint,
 } from './core';
@@ -435,5 +439,84 @@ describe('CheckpointManager', () => {
       warn.mockRestore();
       rmSync(gone, { recursive: true, force: true });
     }
+  });
+});
+
+describe('git 输出上限', () => {
+  const emptyHost = (gitFn: CheckpointHost['git']): CheckpointHost => ({
+    git: gitFn,
+    statBatch: async () => new Map(),
+    mkdtemp: async () => '/tmp',
+    rmrf: async () => {},
+    join: (...parts) => parts.join('/'),
+  });
+
+  // 无上限时 `for-each-ref --format=%(contents)` 会把每条 message 拼成一个串,
+  // 累积到 V8 单串上限就在 data 监听里抛 RangeError: Invalid string length,worker 直接退出。
+  it.skipIf(process.platform === 'win32')(
+    '输出超过上限时整条命令失败,错误里带上限与已读字节数',
+    async () => {
+      const bin = mkdtempSync(join(tmpdir(), 'enso-cp-fakegit-'));
+      const bytes = GIT_OUTPUT_MAX_BYTES + 1024;
+      writeFileSync(join(bin, 'git'), `#!/bin/sh\nhead -c ${bytes} /dev/zero | tr '\\0' x\n`, {
+        mode: 0o755,
+      });
+      vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? ''}`);
+      try {
+        const error = await git('for-each-ref --format=%(refname)', root).catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(Error);
+        expect(error).not.toBeInstanceOf(RangeError);
+        const message = (error as Error).message;
+        expect(message).toContain('produced more than 64 MiB of output');
+        // 报出的是真实读到的字节数:不小于发出的量,且没有无限增长
+        const reported = Number(/\((\d+) bytes read\)/.exec(message)?.[1]);
+        expect(reported).toBeGreaterThanOrEqual(bytes);
+        expect(reported).toBeLessThan(bytes + GIT_OUTPUT_MAX_BYTES);
+      } finally {
+        vi.unstubAllEnvs();
+        rmSync(bin, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it('裁剪与过期清理只读 ref 名与 committer date,不取 commit message', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const gitFn = vi.fn(async (cmd: string) => {
+      if (cmd.startsWith('for-each-ref')) {
+        // message 里内联完整未跟踪文件列表:取回它就是那条会崩的路径
+        expect(cmd).not.toContain('contents');
+        expect(cmd).toContain('committerdate');
+        return [
+          `refs/enso-checkpoints/tool-s1-1\0${now}\0`,
+          `refs/enso-checkpoints/tool-s1-2\0${now}\0`,
+          `refs/enso-checkpoints/before-restore-s1-3\0${now}\0`,
+          `refs/enso-checkpoints/tool-s2-4\0${now}\0`,
+        ].join('');
+      }
+      if (cmd.startsWith('update-ref -d')) return '';
+      throw new Error(`unexpected git ${cmd}`);
+    });
+    const host = emptyHost(gitFn);
+
+    // 只裁本会话最旧的 tool 快照:不动 before-restore,不动别的会话
+    expect(await pruneCheckpoints('/repo', 's1', 1, host)).toBe(1);
+    expect(
+      gitFn.mock.calls.map(([cmd]) => cmd).filter((cmd) => cmd.startsWith('update-ref'))
+    ).toEqual(['update-ref -d refs/enso-checkpoints/tool-s1-1']);
+  });
+
+  it('ref 名解析:trigger / sessionId / 时刻,解析不出来的名字返回 null', () => {
+    expect(parseCheckpointRefName('tool-abc-1700000000000')).toEqual({
+      id: 'tool-abc-1700000000000',
+      sessionId: 'abc',
+      trigger: 'tool',
+      timestamp: 1700000000000,
+    });
+    expect(parseCheckpointRefName('before-restore-a-b-1700000000000')).toMatchObject({
+      sessionId: 'a-b',
+      trigger: 'before-restore',
+    });
+    expect(parseCheckpointRefName('tool-abc')).toBeNull();
+    expect(parseCheckpointRefName('nonsense')).toBeNull();
   });
 });
