@@ -33,40 +33,84 @@ describe('parsePermissionRequest', () => {
 });
 
 describe('agyTurnUsage', () => {
-  // 真实会话：一轮 agy 内部多次模型调用，PromptResponse.usage 是整轮累加（5.3M），不是当前上下文
-  const aggregate = {
+  // 真机一轮（agy 1.5.22，一轮 3 次内部模型调用）：
+  // 26799 = 25739 + 179 + 881，各次调用的未缓存输入之和；
+  // 50853 = 0 + 25739 + 25114，各次命中的缓存之和；
+  // 26459 = 881 + 25114 + 464，最后一次调用的输入 + 缓存 + 输出，也就是 agy 当时的上下文占用
+  const context = { used: 26_459, size: 1_048_576 };
+  const partiallyCached = {
     stopReason: 'end_turn',
     usage: {
-      inputTokens: 222_434,
-      cachedReadTokens: 5_134_708,
-      outputTokens: 34_467,
-      totalTokens: 5_391_609,
+      inputTokens: 26_799,
+      outputTokens: 464,
+      cachedReadTokens: 50_853,
+      cachedWriteTokens: 0,
+      thoughtTokens: 0,
+      totalTokens: 78_116,
     },
   };
 
-  it('takes the context size from usage_update, never the whole-turn sum', () => {
-    expect(agyTurnUsage({ used: 30_000, size: 1_048_576 }, [aggregate])).toEqual({
-      input: 30_000,
-      output: 34_467,
-      cacheRead: 0,
+  it('keeps the cache hit agy reports in cacheRead and only the uncached part in input', () => {
+    expect(agyTurnUsage(context, [partiallyCached])).toEqual({
+      input: 26_799,
+      output: 464,
+      cacheRead: 50_853,
       cacheWrite: 0,
-      totalTokens: 30_000,
+      totalTokens: 27_263,
+      contextTokens: 26_459,
     });
   });
 
-  it('sums the output of every prompt of the turn (a steer adds one)', () => {
+  it('reports a fully cached turn as cacheRead, with no input', () => {
+    const fullyCached = {
+      usage: { inputTokens: 0, cachedReadTokens: 25_739, cachedWriteTokens: 0, outputTokens: 464 },
+    };
+    expect(agyTurnUsage({ used: 26_203 }, [fullyCached])).toEqual({
+      input: 0,
+      output: 464,
+      cacheRead: 25_739,
+      cacheWrite: 0,
+      totalTokens: 464,
+      contextTokens: 26_203,
+    });
+  });
+
+  it('reports a turn without cache hits as input only', () => {
+    const uncached = {
+      usage: { inputTokens: 25_739, cachedReadTokens: 0, cachedWriteTokens: 0, outputTokens: 120 },
+    };
+    expect(agyTurnUsage({ used: 25_859 }, [uncached])).toEqual({
+      input: 25_739,
+      output: 120,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 25_859,
+      contextTokens: 25_859,
+    });
+  });
+
+  it('sums every prompt of the turn (a steer adds one)', () => {
     const early = { stopReason: 'end_turn' };
-    expect(agyTurnUsage({ used: 12 }, [early, aggregate, undefined]).output).toBe(34_467);
-    expect(
-      agyTurnUsage({ used: 12 }, [{ usage: { outputTokens: 3 } }, { usage: { outputTokens: 4 } }])
-        .output
-    ).toBe(7);
+    const first = {
+      usage: { inputTokens: 1_000, cachedReadTokens: 0, cachedWriteTokens: 20, outputTokens: 3 },
+    };
+    const second = {
+      usage: { inputTokens: 200, cachedReadTokens: 900, cachedWriteTokens: 0, outputTokens: 4 },
+    };
+    expect(agyTurnUsage({ used: 4_000 }, [early, first, second, undefined])).toEqual({
+      input: 1_200,
+      output: 7,
+      cacheRead: 900,
+      cacheWrite: 20,
+      totalTokens: 1_207,
+      contextTokens: 4_000,
+    });
   });
 
   it('reports nothing without a usage_update, or when agy says the context is empty', () => {
     const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
-    expect(agyTurnUsage(undefined, [aggregate])).toEqual(zero);
-    expect(agyTurnUsage({ used: 0, size: 1_048_576 }, [aggregate])).toEqual(zero);
+    expect(agyTurnUsage(undefined, [partiallyCached])).toEqual(zero);
+    expect(agyTurnUsage({ used: 0, size: 1_048_576 }, [partiallyCached])).toEqual(zero);
     expect(agyTurnUsage(undefined, [])).toEqual(zero);
   });
 });
