@@ -99,6 +99,7 @@ async function setup(name: string, options: SetupOptions = {}) {
   });
   registerAgyProvider(runtime, []);
   vi.spyOn(runtime, 'hasConfiguredAuth').mockReturnValue(true);
+  vi.spyOn(runtime, 'checkAuth').mockResolvedValue({ type: 'api_key' });
   const otherCalls: string[] = [];
   const fakeOther = (model: { id: string }) => {
     otherCalls.push(model.id);
@@ -256,6 +257,27 @@ it('a turn whose model calls sum past the window reports the billed counters, no
   expect(calculateContextTokens(assistant.usage)).toBe(30_000);
   expect(starts).toEqual([]);
   expect(prompts()).toHaveLength(2);
+}, 30_000);
+
+it('switching away from agy after a turn billed past the window measures the agy occupancy, not the bill', async () => {
+  // pi 的 getContextUsage 与切模型后的阈值压缩都按 totalTokens 量上下文，不认 contextTokens：
+  // 真实会话一轮计费 5.3M、占用 30k，切到 128k 窗口的模型不能因此压缩
+  const { session, starts, otherCalls } = await setup('enso-aggregate-switch', {
+    autoCompact: true,
+    reserveTokens: 16_384,
+    extensions: standard,
+    env: { FAKE_AGY_INPUT_TOKENS: '5357142', FAKE_AGY_CONTEXT_USED: '30000' },
+  });
+  await chat(session, ['first']);
+  await session.waitForIdle();
+  await session.setModel(other);
+  const usage = session.getContextUsage();
+  expect(usage?.contextWindow).toBe(other.contextWindow);
+  expect(usage?.tokens).toBeGreaterThanOrEqual(30_000);
+  expect(usage?.tokens).toBeLessThan(other.contextWindow - 16_384);
+  await chat(session, ['next']);
+  expect(starts).toEqual([]);
+  expect(otherCalls).toHaveLength(1);
 }, 30_000);
 
 it('agy sessions run no automatic compaction: a context past the threshold starts none', async () => {
