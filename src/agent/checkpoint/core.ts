@@ -257,9 +257,8 @@ async function captureStatusSnapshot(root: string, host: CheckpointHost): Promis
     untrackedDirs: [],
     skippedLargeFiles: [],
   };
-  const output = await host
-    .git('status --porcelain=2 -z --untracked-files=all', root)
-    .catch(() => '');
+  // 失败必须上抛:当成空输出会把快照记成「工作树干净」,回退时抹掉未提交改动、删光未跟踪文件
+  const output = await host.git('status --porcelain=2 -z --untracked-files=all', root);
   if (!output) return snap;
 
   const entries = output.split('\0').filter(Boolean);
