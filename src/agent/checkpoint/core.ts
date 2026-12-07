@@ -35,7 +35,8 @@ export const MAX_CHECKPOINTS_PER_REPO = 1000;
  *
  * 快照把所有未跟踪路径 JSON 进**每条** message：未跟踪文件多时单条 ref 约 1MB，
  * 上千条 ref 就是几百 MB，是这条 git 输出被撑到 V8 单串上限的体积来源。
- * 超出只记数量（untracked-count）；恢复时据此保守处理——名单不全就一个未跟踪文件都不删。
+ * 超出只记数量（untracked-count）。名单不全不影响还原：快照前的未跟踪文件都在快照树里，
+ * read-tree -u 之后它们在 index 中，safeClean 列的 --others 本来就不含它们。
  */
 export const MAX_INLINE_UNTRACKED = 1000;
 
@@ -90,7 +91,7 @@ export interface CheckpointData {
   preexistingUntrackedFiles?: string[];
   /** 快照时的未跟踪文件总数；大于 preexistingUntrackedFiles.length 说明名单被截断 */
   untrackedCount?: number;
-  /** 名单被截断：恢复时无法区分快照前后的未跟踪文件，一律不删 */
+  /** message 里的名单被截断(只是元数据;还原靠快照树保护旧文件,不依赖名单完整) */
   untrackedTruncated?: boolean;
   skippedLargeFiles?: string[];
   skippedLargeDirs?: string[];
@@ -560,16 +561,13 @@ export async function restoreCheckpoint(
     await host.git(`reset --hard ${cp.headSha}`, root);
   }
   await host.git(`read-tree --reset -u ${cp.worktreeTreeSha}`, root);
-  // 名单被截断时无法判断哪些未跟踪文件是快照前就有的:一个都不删,绝不误删用户文件
-  if (!cp.untrackedTruncated) {
-    await safeClean(
-      root,
-      cp.preexistingUntrackedFiles || [],
-      cp.skippedLargeFiles || [],
-      cp.skippedLargeDirs || [],
-      host
-    );
-  }
+  await safeClean(
+    root,
+    cp.preexistingUntrackedFiles || [],
+    cp.skippedLargeFiles || [],
+    cp.skippedLargeDirs || [],
+    host
+  );
   // 恢复暂存区状态,不再动文件
   await host.git(`read-tree --reset ${cp.indexTreeSha}`, root);
 }
