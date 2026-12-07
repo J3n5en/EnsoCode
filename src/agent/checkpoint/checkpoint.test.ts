@@ -361,6 +361,21 @@ describe('CheckpointManager', () => {
     }
   });
 
+  // 读不到快照列表(例如超过 git 输出上限)不是「目标之后没写过盘」:返回 false 等于告诉调用方
+  // 工作树已是目标状态,回退照常完成、文件却没还原,连一行日志都没有
+  it('restoreForEntry:快照列表读失败时抛错,不当成无需还原', async () => {
+    const host: CheckpointHost = {
+      ...localCheckpointHost,
+      git: (cmd, cwd, opts) =>
+        cmd.startsWith('for-each-ref')
+          ? Promise.reject(new Error('git for-each-ref produced more than 64 MiB of output'))
+          : localCheckpointHost.git(cmd, cwd, opts),
+    };
+    const manager = new CheckpointManager(root, 's1', () => ({}), host);
+
+    await expect(manager.restoreForEntry('e1', 1000)).rejects.toThrow('64 MiB');
+  });
+
   it('非 git 目录静默降级,不抛错', async () => {
     const plain = mkdtempSync(join(tmpdir(), 'enso-cp-plain-'));
     try {
