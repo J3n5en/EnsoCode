@@ -1868,4 +1868,49 @@ describe('assistant 代审放行的会话记忆', () => {
     const second = setup();
     expect(second.gate.needsApproval('mcp', MCP_TOOL, { command: 'ls -la' })).toBe(true);
   });
+
+  // 记忆只覆盖代审看过的那一次调用：MCP 命令字段以外的入参（cwd / env / 非字符串 args）
+  // 一样决定实际行为，换了它们就是另一条调用，必须重新代审。
+  it.each([
+    [
+      { command: 'make install', cwd: '/repo/app' },
+      { command: 'make install', cwd: '/' },
+    ],
+    [
+      { command: 'make install', env: { PREFIX: '/repo/out' } },
+      { command: 'make install', env: { PREFIX: '/usr' } },
+    ],
+    [
+      { command: 'kill', args: ['-9', 4242] },
+      { command: 'kill', args: ['-9', 1] },
+    ],
+  ])('MCP 命令相同但其它入参不同（%j → %j）时不命中记忆', async (approved, changed) => {
+    const { reviews, exec, run } = setup();
+    await run('c1', approved);
+    await flush();
+    expect(reviews).toHaveLength(1);
+
+    await run('c2', changed);
+    await flush();
+    expect(reviews).toHaveLength(2);
+    expect(exec).toHaveBeenCalledTimes(2);
+  });
+
+  // 代审记忆是代审的结论：切到需要真人逐条确认的档位后，它不能替真人放行。
+  it('切出 assistant 档后，代审记忆不再免审', async () => {
+    const { gate, infos, exec, run } = setup();
+    await run('c1', { command: 'ls -la' });
+    await flush();
+    expect(exec).toHaveBeenCalledTimes(1);
+
+    gate.mode = 'supervised';
+    const second = run('c2', { command: 'ls -la' });
+    await flush();
+    expect(infos).toHaveLength(2);
+    expect(exec).toHaveBeenCalledTimes(1);
+
+    gate.respond(infos[1].requestId, 'deny');
+    await expect(second).rejects.toThrow('User denied this operation');
+    expect(exec).toHaveBeenCalledTimes(1);
+  });
 });

@@ -311,8 +311,26 @@ describe('classifyProtectedTool', () => {
     'sed -n 1,5p /etc/hosts',
     'cp build/app ./app',
     'echo "deploy notes" > notes.md',
+    // 源在系统目录只是读：拷出来查看、链接系统解释器都不改整机
+    'cp /etc/hosts ./hosts.bak',
+    'cp -r /etc/nginx /tmp/nginx-conf',
+    'ln -s /usr/bin/python3 venv/bin/python',
+    'rsync -av /usr/share/zoneinfo/ ./zoneinfo',
+    'install -m 644 /etc/hosts ./hosts',
   ])('%s → null', (command) => {
     expect(classifyProtectedCommand(command)).toBeNull();
+  });
+
+  // 目标在系统目录仍然要拦：-t 指定目录、install -d 建目录、mv 从系统目录挪走
+  it.each([
+    'cp -t /usr/local/bin app',
+    'cp --target-directory=/usr/local/bin app',
+    'install -d /usr/local/lib/app',
+    'ln -sf ./app /usr/local/bin/app',
+    'rsync -a ./conf/ /etc/app/',
+    'mv /etc/app.conf ./app.conf',
+  ])('%s → deploy', (command) => {
+    expect(classifyProtectedCommand(command)).toBe('deploy');
   });
 
   it.each(['*.ts', '**/*.tsx', 'src/**', '*.md', '*.json', '*', '**/*', 'a.*', '!*.pem'])(
