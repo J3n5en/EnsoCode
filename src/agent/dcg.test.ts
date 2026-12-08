@@ -10,6 +10,7 @@ import {
   deletesTempRoot,
   isBlockingGuardHit,
   isTempSubpathExemptibleHit,
+  mcpCommandDialect,
   parseDcgVerdict,
   resolveSessionCommandGuard,
   stripSafeTempSubpathDeletes,
@@ -725,5 +726,50 @@ describe.skipIf(process.platform === 'win32')('createDcgGuard', () => {
     );
     expect(missing?.ruleId).toBe(DCG_INVALID_VERDICT_RULE_ID);
     expect(missing?.decision).toBe('ask');
+  });
+});
+
+// MCP 工具没有自己的 shell 方言：命令入参由调用方显式指定方言，规则本身不复制一份。
+describe('MCP 命令入参的方言', () => {
+  it('mcpCommandDialect 按本机默认 shell 给方言', () => {
+    expect(mcpCommandDialect()).toBe(process.platform === 'win32' ? 'ps' : 'posix');
+  });
+
+  it('withTempRootGuard 用调用方指定的方言，MCP 工具名也能命中 Temp 根删除', async () => {
+    const guard = withTempRootGuard(undefined);
+    expect(await guard('mcp__x__terminal_execute', 'rm -rf /tmp')).toBeNull();
+    expect(
+      (await guard('mcp__x__terminal_execute', 'rm -rf /tmp', undefined, { dialect: 'posix' }))
+        ?.ruleId
+    ).toBe(TEMP_ROOT_RULE_ID);
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('createDcgGuard 方言参数', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'enso-dcg-mcp-'));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('MCP 工具带 dialect 时才调用 dcg，并沿用现有规则', async () => {
+    const argsLog = join(dir, 'args.txt');
+    const bin = join(dir, 'deny');
+    writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsLog}'\necho '${DENY}'\nexit 1\n`);
+    chmodSync(bin, 0o755);
+
+    const command = 'systemctl restart gtld';
+    // 不给方言：MCP 工具名不是 bash / powershell，维持原行为（不检查）
+    expect(await createDcgGuard(bin)('mcp__x__terminal_execute', command)).toBeNull();
+
+    const hit = await createDcgGuard(bin)('mcp__x__terminal_execute', command, undefined, {
+      dialect: 'posix',
+    });
+    expect(hit?.ruleId).toBe('core.git:reset-hard');
+    const { readFileSync } = await import('node:fs');
+    expect(readFileSync(argsLog, 'utf8').trim().split('\n')).toEqual([
+      '--robot',
+      'test',
+      '--dialect',
+      'posix',
+      command,
+    ]);
   });
 });
