@@ -1662,3 +1662,210 @@ describe('withMandatoryApproval：秘书资料里信任的插件', () => {
     void pending.catch(() => {});
   });
 });
+
+// 复现：assistant 档同工具同参数连调 3 次 = 3 次代审（auto_allow 放行后立刻 return，
+// 没有写会话记忆）。修复后代审放行的「这一次调用」要记账，但受保护 / 强制审批绝不记账。
+describe('assistant 代审放行的会话记忆', () => {
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const MCP_TOOL = 'mcp__x__terminal_execute';
+  const SYSTEMD = 'systemctl restart gtld';
+
+  const setup = (protectedFloor = true, mode: GateMode = 'assistant') => {
+    const infos: ApprovalRequestInfo[] = [];
+    const reviews: ApprovalRequestInfo[] = [];
+    const options: { protectedFloor: boolean; review: ReviewFn } = {
+      protectedFloor,
+      review: (info) => {
+        reviews.push(info);
+        return Promise.resolve({ decision: 'auto_allow' as const });
+      },
+    };
+    const gate = new ApprovalGate(
+      mode,
+      (info) => infos.push(info),
+      () => {},
+      options
+    );
+    const exec = vi.fn(async () => ({
+      content: [{ type: 'text' as const, text: 'ok' }],
+      details: undefined,
+    }));
+    const wrapped = withApproval(gate, 'mcp', {
+      name: MCP_TOOL,
+      label: 'terminal_execute',
+      description: '',
+      parameters: {} as never,
+      execute: exec,
+    });
+    const run = (id: string, params: unknown) =>
+      wrapped.execute(id, params, undefined, undefined, {} as never);
+    return { gate, infos, reviews, options, exec, run };
+  };
+
+  it('同一工具同一命令第二次调用不再触发代审', async () => {
+    const { infos, reviews, exec, run } = setup();
+    await run('c1', { command: 'ls -la' });
+    await flush();
+    expect(reviews).toHaveLength(1);
+
+    await run('c2', { command: 'ls -la' });
+    await flush();
+    expect(reviews).toHaveLength(1);
+    expect(infos).toHaveLength(1);
+    expect(exec).toHaveBeenCalledTimes(2);
+  });
+
+  // 关键负例：记忆只对这一条命令生效，换成 systemctl restart 必须重新走真人确认，
+  // 不得因「这个工具被代审放行过」就自动放行。
+  it('换成 systemctl restart 仍然必须审，且不走代审自动放行', async () => {
+    const { gate, infos, reviews, exec, run } = setup();
+    await run('c1', { command: 'ls -la' });
+    await flush();
+    expect(reviews).toHaveLength(1);
+
+    const second = run('c2', { command: SYSTEMD });
+    await flush();
+    expect(reviews).toHaveLength(1);
+    expect(infos).toHaveLength(2);
+    expect(infos[1]).toMatchObject({ protected: 'deploy' });
+    expect(infos[1]?.phase).toBeUndefined();
+    expect(exec).toHaveBeenCalledTimes(1);
+
+    gate.respond(infos[1].requestId, 'deny');
+    await expect(second).rejects.toThrow('User denied this operation');
+  });
+
+  // 关键负例：受保护动作即使被代审（真人点的「代审」）放行，也不写记忆，下次照审。
+  it('受保护调用即使被代审放行也不写记忆', async () => {
+    const { gate, infos, reviews, run } = setup();
+    const command = 'rm -rf /repo/data';
+    const first = run('c1', { command });
+    await flush();
+    expect(infos[0]).toMatchObject({ protected: 'delete' });
+    expect(reviews).toHaveLength(0);
+
+    gate.respond(infos[0].requestId, 'review');
+    await expect(first).resolves.toBeDefined();
+    expect(reviews).toHaveLength(1);
+    expect(gate.needsApproval('mcp', MCP_TOOL, { command })).toBe(true);
+
+    const second = run('c2', { command });
+    await flush();
+    expect(reviews).toHaveLength(1);
+    gate.respond(gate.snapshot()[0].requestId, 'allow');
+    await expect(second).resolves.toBeDefined();
+  });
+
+  it('强制审批调用即使被代审放行也不写记忆', async () => {
+    const infos: ApprovalRequestInfo[] = [];
+    let reviews = 0;
+    const gate = new ApprovalGate(
+      'assistant',
+      (info) => infos.push(info),
+      () => {},
+      {
+        review: () => {
+          reviews += 1;
+          return Promise.resolve({ decision: 'auto_allow' as const });
+        },
+      }
+    );
+    const exec = vi.fn(async () => ({
+      content: [{ type: 'text' as const, text: 'ok' }],
+      details: undefined,
+    }));
+    const wrapped = withMandatoryApproval(gate, 'mcp', {
+      name: 'plugin_x__send',
+      label: 'send',
+      description: '',
+      parameters: {} as never,
+      execute: exec,
+    });
+    const run = (id: string) => wrapped.execute(id, {}, undefined, undefined, {} as never);
+
+    const first = run('c1');
+    expect(infos[0]).toMatchObject({ mandatory: true });
+    gate.respond(infos[0].requestId, 'review');
+    await expect(first).resolves.toBeDefined();
+    expect(reviews).toBe(1);
+    expect(gate.needsApproval('mcp', 'plugin_x__send', {})).toBe(true);
+
+    const second = run('c2');
+    expect(gate.snapshot()).toHaveLength(1);
+    gate.respond(gate.snapshot()[0].requestId, 'deny');
+    await expect(second).rejects.toThrow('User denied this operation');
+    expect(exec).toHaveBeenCalledTimes(1);
+  });
+
+  // 写入闸门单独的证明：底线关闭、只装了 dcg 时，受保护类别只来自 guard 命中，
+  // needsApproval 的重判按底线开关短路，唯一挡住「记忆吃掉受保护调用」的就是写入闸门。
+  it('dcg 命中的调用即使被代审放行也不写记忆，下一次照样重判', async () => {
+    const infos: ApprovalRequestInfo[] = [];
+    let hits = 1;
+    const reviews: ApprovalRequestInfo[] = [];
+    const gate = new ApprovalGate(
+      'assistant',
+      (info) => infos.push(info),
+      () => {},
+      {
+        commandGuard: async () =>
+          hits-- > 0
+            ? { ruleId: 'core.filesystem:rm-rf-root-home', reason: 'destructive rm' }
+            : null,
+        review: (info) => {
+          reviews.push(info);
+          return Promise.resolve({ decision: 'auto_allow' as const });
+        },
+      }
+    );
+    const command = 'systemctl restart gtld';
+    const exec = vi.fn(async () => ({
+      content: [{ type: 'text' as const, text: 'ok' }],
+      details: undefined,
+    }));
+    const wrapped = withApproval(gate, 'mcp', {
+      name: MCP_TOOL,
+      label: 'terminal_execute',
+      description: '',
+      parameters: {} as never,
+      execute: exec,
+    });
+    const run = (id: string) => wrapped.execute(id, { command }, undefined, undefined, {} as never);
+
+    const first = run('c1');
+    await flush();
+    expect(infos[0]).toMatchObject({ protected: 'destructive' });
+    gate.respond(infos[0].requestId, 'review');
+    await expect(first).resolves.toBeDefined();
+    expect(reviews).toHaveLength(1);
+    expect(gate.needsApproval('mcp', MCP_TOOL, { command })).toBe(true);
+
+    // 底线关闭：第二次没被记忆吃掉就会重新交给代审判，而不是因为「放行过一次」直接执行
+    await run('c2');
+    await flush();
+    expect(reviews).toHaveLength(2);
+    expect(exec).toHaveBeenCalledTimes(2);
+  });
+
+  // 记忆命中也要重判：底线在记忆写入之后才生效时，同一条命令不能被旧记忆绕过。
+  it('记忆命中仍重跑受保护判定', async () => {
+    const { gate, options, run } = setup(false);
+    const command = 'rm -rf /repo/data';
+    await run('c1', { command });
+    await flush();
+    expect(gate.needsApproval('mcp', MCP_TOOL, { command })).toBe(false);
+
+    options.protectedFloor = true;
+    expect(gate.needsApproval('mcp', MCP_TOOL, { command })).toBe(true);
+  });
+
+  it('记忆是会话级：新会话不继承', async () => {
+    const first = setup();
+    await first.run('c1', { command: 'ls -la' });
+    await flush();
+    expect(first.gate.needsApproval('mcp', MCP_TOOL, { command: 'ls -la' })).toBe(false);
+
+    const second = setup();
+    expect(second.gate.needsApproval('mcp', MCP_TOOL, { command: 'ls -la' })).toBe(true);
+  });
+});

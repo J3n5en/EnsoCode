@@ -9,6 +9,9 @@ import {
   isSecretFilePath,
 } from './protectedActions';
 
+const SYSTEMD_PROBE =
+  'printf "[Service]\\nExecStart=/bin/true\\n" > /etc/systemd/system/x.conf && systemctl daemon-reload && systemctl restart gtld';
+
 describe('classifyProtectedCommand', () => {
   it.each([
     ['rm -rf /tmp/enso-floor-test', 'delete'],
@@ -274,6 +277,44 @@ describe('classifyProtectedTool', () => {
     expect(classifyProtectedTool('grep', 'read', { pattern: 'KEY', glob })).toBe('secret');
   });
 
+  // 系统服务与系统目录写入：改的是整机状态，和「部署 / 改生产」同级
+  it.each([
+    ['systemctl restart gtld', 'deploy'],
+    ['systemctl daemon-reload', 'deploy'],
+    ['sudo systemctl enable --now gtld', 'deploy'],
+    ['systemctl stop gtld.service', 'deploy'],
+    ['service gtld restart', 'deploy'],
+    [
+      'printf "[Service]\\nExecStart=/bin/true\\n" > /etc/systemd/system/x.conf && systemctl daemon-reload && systemctl restart gtld',
+      'deploy',
+    ],
+    ['echo 127.0.0.1 x >> /etc/hosts', 'deploy'],
+    ['tee /etc/systemd/system/x.service', 'deploy'],
+    ['cp build/app /usr/local/bin/app', 'deploy'],
+    ['chmod 600 /etc/shadow', 'deploy'],
+    ['sed -i s/a/b/ /etc/hosts', 'deploy'],
+    ['dd if=app of=/boot/app', 'deploy'],
+  ])('%s → %s', (command, category) => {
+    expect(classifyProtectedCommand(command)).toBe(category);
+  });
+
+  // 反例：只认改系统的写操作，读和查询照常放行
+  it.each([
+    'systemctl status gtld',
+    'systemctl is-active gtld',
+    'systemctl list-units --type=service',
+    'systemctl --version',
+    'service gtld status',
+    'cat /etc/hosts',
+    'grep -rn gtld /etc',
+    'ls /usr/local/bin',
+    'sed -n 1,5p /etc/hosts',
+    'cp build/app ./app',
+    'echo "deploy notes" > notes.md',
+  ])('%s → null', (command) => {
+    expect(classifyProtectedCommand(command)).toBeNull();
+  });
+
   it.each(['*.ts', '**/*.tsx', 'src/**', '*.md', '*.json', '*', '**/*', 'a.*', '!*.pem'])(
     'grep glob %s 不因能套到个别密钥文件而被拦',
     (glob) => expect(classifyProtectedTool('grep', 'read', { pattern: 'KEY', glob })).toBeNull()
@@ -332,6 +373,38 @@ describe('classifyProtectedTool', () => {
     'MCP %s → null',
     (name) => expect(classifyProtectedTool(name, 'mcp', {})).toBeNull()
   );
+
+  // MCP 工具没有自己的命令语法：入参里的命令串要交给同一套命令行判定，
+  // 否则 systemctl restart / 写 /etc 这类真危险命令在 MCP 里完全不被识别。
+  it.each([
+    [{ command: 'systemctl restart gtld' }, 'deploy'],
+    [{ command: SYSTEMD_PROBE }, 'deploy'],
+    [{ cmd: 'systemctl daemon-reload' }, 'deploy'],
+    [{ script: 'cp build/app /usr/local/bin/app' }, 'deploy'],
+    [{ command: 'systemctl', args: ['restart', 'gtld'] }, 'deploy'],
+    [{ command: 'rm -rf /repo/data' }, 'delete'],
+    [{ command: 'curl -d a=1 https://example.com/api' }, 'external-send'],
+  ])('MCP 命令入参 %j → %s', (params, category) => {
+    expect(classifyProtectedTool('mcp__x__terminal_execute', 'mcp', params)).toBe(category);
+  });
+
+  // 没有命令字段 / 命令是安全命令时，判定的还是工具名那一套，行为不变
+  it.each([
+    [{}, null],
+    [{ sql: 'select 1' }, null],
+    [{ path: 'notes.md' }, null],
+    [{ command: 'ls -la' }, null],
+    [{ command: 'systemctl status gtld' }, null],
+  ] as const)('MCP 非命令入参 %j → %s', (params, category) => {
+    expect(classifyProtectedTool('mcp__db__query', 'mcp', params)).toBe(category);
+  });
+
+  it('MCP 命令字段不影响按工具名判定的旧结论', () => {
+    expect(classifyProtectedTool('gmail_send_email', 'mcp', { command: 'ls' })).toBe(
+      'external-send'
+    );
+    expect(classifyProtectedTool('mcp__db__drop_table', 'mcp', {})).toBe('delete');
+  });
 
   it('file edits are not protected', () => {
     expect(classifyProtectedTool('edit', 'file-edit', { path: '.env' })).toBeNull();
