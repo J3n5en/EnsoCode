@@ -1,3 +1,6 @@
+import { BUILTIN_THEMES } from '@shared/theme/builtinThemes';
+import { deriveThemeTokens } from '@shared/theme/derive';
+import { THEME_MODES, type ThemeMode, type ThemeTokens } from '@shared/theme/types';
 import { MotionGlobalConfig } from 'framer-motion';
 import { parseHTML } from 'linkedom';
 import * as React from 'react';
@@ -428,6 +431,56 @@ describe('SettingsSegmented', () => {
 });
 
 describe('SettingsEmptyState & SettingsSection', () => {
+  /** 主题 token 的 OKLCH 明度；color-mix(in oklch, …) 按比例线性插值 */
+  const lightness = (value: string): number => {
+    const plain = /^oklch\(([\d.]+)/.exec(value);
+    if (plain) return Number(plain[1]);
+    const mix = /^color-mix\(in oklch, (.+) ([\d.]+)%, (.+)\)$/.exec(value);
+    if (!mix) throw new Error(`无法解析颜色 ${value}`);
+    const p = Number(mix[2]) / 100;
+    return p * lightness(mix[1]) + (1 - p) * lightness(mix[3]);
+  };
+  /** 元素在某模式下生效的 bg-<token>[/N]：dark: 变体优先 */
+  const background = (className: string, mode: ThemeMode, tokens: ThemeTokens) => {
+    const pick = (prefix: string) =>
+      className
+        .split(/\s+/)
+        .map((c) => new RegExp(`^${prefix}bg-([a-z-]+)(?:/(\\d+))?$`).exec(c))
+        .filter((m): m is RegExpExecArray => m !== null && tokens[`--${m[1]}`] !== undefined)
+        .at(-1);
+    const m = (mode === 'dark' && pick('dark:')) || pick('');
+    expect(m, `${mode} 下没有 bg 令牌：${className}`).toBeDefined();
+    return { L: lightness(tokens[`--${m?.[1]}`]), alpha: m?.[2] ? Number(m[2]) / 100 : 1 };
+  };
+
+  it('分组里的分段控件轨道和分组底色看得出差别（全部内置主题、深浅两种模式）', async () => {
+    await render(
+      <SettingsSection title="Appearance">
+        <SettingsSegmented
+          value="a"
+          onValueChange={() => undefined}
+          options={[
+            { value: 'a', label: 'Light' },
+            { value: 'b', label: 'Dark' },
+          ]}
+        />
+      </SettingsSection>
+    );
+    const group = container.querySelector('[data-slot="settings-group"]') as HTMLElement;
+    const track = container.querySelector('[role="radiogroup"]') as HTMLElement;
+    for (const theme of BUILTIN_THEMES) {
+      for (const mode of THEME_MODES) {
+        const tokens = deriveThemeTokens(theme[mode], mode);
+        const page = lightness(tokens['--background']);
+        const g = background(group.className, mode, tokens);
+        const groupL = g.alpha * g.L + (1 - g.alpha) * page;
+        const t = background(track.className, mode, tokens);
+        const trackL = t.alpha * t.L + (1 - t.alpha) * groupL;
+        expect(Math.abs(trackL - groupL), `${theme.id}/${mode}`).toBeGreaterThanOrEqual(0.01);
+      }
+    }
+  });
+
   it('SettingsEmptyState 渲染图标、标题、说明与操作，SettingsSection bare 不包分组容器', async () => {
     const DummyIcon = () => <svg data-testid="empty-icon" />;
     await render(
