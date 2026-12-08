@@ -1553,6 +1553,32 @@ describe('代审优先、人类兜底', () => {
     expect(decisions).toMatchObject([{ decider: 'auto-reject', verdict: 'no-approver' }]);
   });
 
+  // 底线默认关（protectedActionsInCode 缺省 false，`enso run` 也不开）。有人值守的 supervised
+  // 下每条都由真人看，底线关着无所谓；代审顶替真人后，受保护类别仍必须只认真人。
+  it.each([
+    ['supervised', 'command', 'bash'],
+    ['auto-edits', 'command', 'bash'],
+    ['supervised', 'mcp', 'mcp__x__terminal_execute'],
+  ] as const)(
+    '无人值守 + %s + 底线未开 + %s 受保护命令 → 代审不参与，仍拒绝',
+    async (mode, kind, name) => {
+      const review = vi.fn(async () => ({ decision: 'auto_allow' as const }));
+      const { gate, decisions } = setup(mode, { review, autoReject: true });
+      const execute = vi.fn(async () => ({ content: [] }));
+      const error = (await run(
+        withApproval(gate, kind, { ...bashTool(execute), name }),
+        'call-floor-off',
+        'systemctl restart gtld'
+      )) as Error;
+      expect(review).not.toHaveBeenCalled();
+      expect(execute).not.toHaveBeenCalled();
+      expect(error.message).toMatch(/no user available to approve/i);
+      expect(decisions).toMatchObject([
+        { category: 'deploy', decider: 'auto-reject', verdict: 'no-approver' },
+      ]);
+    }
+  );
+
   it('无人值守 + 代审 block：拒绝，理由写明代审不通过、没人可问、别重试', async () => {
     const review = vi.fn(async () => ({ decision: 'block' as const, rationale: 'critical' }));
     const { gate, decisions } = setup('assistant', { review, autoReject: true });
