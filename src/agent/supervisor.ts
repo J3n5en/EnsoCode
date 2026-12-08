@@ -39,6 +39,11 @@ import {
 import { AGENT_COMPACTION_LOG, AGENT_TURN_FAILURES_LOG } from '@shared/agentWorkerExit';
 import { AGY_PROVIDER_ID } from '@shared/agy/constants';
 import { setAppLoggingEnabled } from '@shared/appLogFile';
+import {
+  APPROVAL_DECISIONS_LOG,
+  type ApprovalDecisionLogEntry,
+  formatApprovalDecision,
+} from '@shared/approvalDecisionLog';
 import type { ApprovalAllowThreshold } from '@shared/approvalReviewRecord';
 import { autoRetryOverrides, DEFAULT_AUTO_RETRY_LIMIT } from '@shared/autoRetry';
 import { snapshotMainConversation } from '@shared/btw';
@@ -3359,6 +3364,10 @@ export class SessionSupervisor {
       },
       {
         review: (info, signal) => this.reviewApproval(info, signal),
+        // 没配代审模型时 reviewApproval 只能交人工：无人值守下那等于一律拒绝，
+        // 所以让门自己知道代审是否可用，走「没人能批」那条明确的拒绝路径
+        reviewerAvailable: () => Boolean(this.approvalReviewer),
+        onDecision: this.approvalDecisionLogger(sessionId),
         protectedFloor,
         autoReject: autoRejectApprovals,
         ...(botMode ? { exemptFull: true, humanTimeoutMs: HUMAN_REQUEST_TIMEOUT_MS } : {}),
@@ -4902,7 +4911,7 @@ export class SessionSupervisor {
           outcome,
         });
       },
-      parent.gate.floorOptions
+      { ...parent.gate.floorOptions, onDecision: this.approvalDecisionLogger(identity.sessionId) }
     );
     const askManager = this.createAskManager(identity, gate.humanTimeoutMs);
     const result = await factory.createChildSession({
@@ -5093,7 +5102,7 @@ export class SessionSupervisor {
           });
         }
       },
-      parent.gate.floorOptions
+      { ...parent.gate.floorOptions, onDecision: this.approvalDecisionLogger(identity.sessionId) }
     );
     const askManager = this.createAskManager(identity, gate.humanTimeoutMs);
     const { session, modelId, toolIds, runawayGuard, requestBudget, pluginTools, pluginEvents } =
@@ -7597,6 +7606,16 @@ export class SessionSupervisor {
       clearTimeout(timeout);
       signal?.removeEventListener('abort', onAbort);
     }
+  }
+
+  private approvalDecisionLogger(sessionId: string) {
+    return (entry: ApprovalDecisionLogEntry): void => {
+      if (!this.options.dataDir) return;
+      appendCappedLog(
+        path.join(this.options.dataDir, APPROVAL_DECISIONS_LOG),
+        `session=${sessionId} ${formatApprovalDecision(entry)}`
+      );
+    };
   }
 
   private async reviewApproval(
