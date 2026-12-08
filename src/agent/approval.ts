@@ -13,12 +13,14 @@ import { rememberApprovalReview } from './approvalReviewRecords';
 import {
   type CommandGuard,
   type CommandGuardHit,
+  type DcgDialect,
   isBlockingGuardHit,
   isTempSubpathExemptibleHit,
+  mcpCommandDialect,
   stripSafeTempSubpathDeletes,
   TEMP_ROOT_RULE_ID,
 } from './dcg';
-import { classifyProtectedTool } from './protectedActions';
+import { classifyProtectedTool, mcpCommandText } from './protectedActions';
 import { extractWriteTargetPaths } from './writeScope';
 
 /** no-approver：需要确认但本会话没人能确认（无人值守），不是用户拒绝 */
@@ -61,11 +63,62 @@ interface PendingApproval {
   settle(result: ApprovalResult, denial?: Error): void;
   /** 真人把这一条交给助手代审 */
   startReview(): void;
+  /** 代审放行记忆的键；null / 缺省表示这次调用不可记忆 */
+  memoKey?: string | null;
 }
 
 /** 受保护动作与强制审批只能单次真人放行：不随档位、不随会话白名单 */
 function alwaysHuman(info: ApprovalRequestInfo): boolean {
   return Boolean(info.protected) || info.mandatory === true;
+}
+
+/** 记忆条目上限：会话级，不持久化，超出按写入顺序淘汰最旧的 */
+const MEMO_MAX_ENTRIES = 200;
+/** 没有命令时退到参数序列化做签名，过长的参数不记忆 */
+const MEMO_SIGNATURE_MAX = 2048;
+
+function commandParam(params: unknown): string | null {
+  const command = (params as { command?: unknown } | undefined)?.command;
+  return typeof command === 'string' ? command : null;
+}
+
+/** 命令签名：超长的命令不记账，避免记忆把内存吃满 */
+function commandMemoKey(tool: string, command: string | null): string | null {
+  if (!command || command.trim() === '' || command.length > MEMO_SIGNATURE_MAX) return null;
+  return `${tool}\u0000${command}`;
+}
+
+/**
+ * 代审放行记忆的键：工具 + 这一次调用的签名。
+ *
+ * 只按工具名记账等于「这个工具被放行过一次就永远放行」，换一条危险命令也会被吃掉；
+ * 所以签名取这一次的命令原文（MCP 工具的命令入参同样取得出来）。没有命令的调用
+ * （file-edit 每次内容都不同）返回 null，不记忆 —— 拿不准就不记，宁可多问一次。
+ */
+function approvalMemoKey(tool: string, kind: ApprovalKind, params: unknown): string | null {
+  if (kind === 'command') return commandMemoKey(tool, commandParam(params));
+  if (kind !== 'mcp') return null;
+  const command = mcpCommandText(params);
+  if (command) return commandMemoKey(tool, command);
+  let signature: string | undefined;
+  try {
+    signature = JSON.stringify(params ?? null);
+  } catch {
+    return null;
+  }
+  if (typeof signature !== 'string' || signature.length > MEMO_SIGNATURE_MAX) return null;
+  return `${tool}\u0000${signature}`;
+}
+
+/** 交给 dcg 的命令：bash / powershell 取 command 参数，MCP 取命令类入参 */
+function guardCommand(kind: ApprovalKind, params: unknown): string | null {
+  if (kind === 'command') return commandParam(params);
+  return kind === 'mcp' ? mcpCommandText(params) : null;
+}
+
+/** MCP 命令没有自己的方言：显式给 dcg 指定本机默认方言，规则本身不复制 */
+function guardDialect(kind: ApprovalKind): DcgDialect | undefined {
+  return kind === 'mcp' ? mcpCommandDialect() : undefined;
 }
 
 export type ApprovalReviewResult =
@@ -96,12 +149,21 @@ export interface ApprovalGateOptions {
   sessionTempDir?: string | null;
 }
 
+export interface ApprovalAskFlags {
+  /** 每次都要真人：不走代审、不随切档放行、不记「本会话总是允许」 */
+  mandatory?: boolean;
+  /** 代审放行记忆的键：工具 + 这一次调用的签名，由 withApproval 计算 */
+  memoKey?: string | null;
+}
+
 /**
  * 会话级审批门：worker 侧持有 pending 与「本会话总是允许」记忆。
  * fail-closed：cancelAll / abort 一律按取消收尾，绝不放行。
  */
 export class ApprovalGate {
   private sessionAllowed = new Set<string>();
+  /** 代审放行记忆：工具 + 调用签名 → 已由代审判定为安全的那一次调用。会话级，不持久化 */
+  private autoAllowed = new Set<string>();
   private pending = new Map<string, PendingApproval>();
   private counter = 0;
   /** 与 mode 一样可运行期切换：切换后 reconsider() 立即重判挂起请求 */
@@ -155,10 +217,24 @@ export class ApprovalGate {
     return this.options?.humanTimeoutMs;
   }
 
-  needsApproval(kind: ApprovalKind, tool: string): boolean {
+  needsApproval(kind: ApprovalKind, tool: string, params?: unknown): boolean {
     if (this.mode === 'full') return false;
     if (this.mode === 'auto-edits' && (kind === 'file-edit' || kind === 'file-write')) return false;
-    return !this.sessionAllowed.has(tool);
+    if (this.sessionAllowed.has(tool)) return false;
+    const memoKey = approvalMemoKey(tool, kind, params);
+    if (!memoKey || !this.autoAllowed.has(memoKey)) return true;
+    // 记忆命中也重跑一遍受保护判定：底线在记忆写入之后才生效时，旧记忆不能绕过它
+    return this.protectedFloor && classifyProtectedTool(tool, kind, params) !== null;
+  }
+
+  /** 代审 auto_allow 之后记账：受保护动作与强制审批永远不记账（单次放行） */
+  private rememberAutoAllowed(info: ApprovalRequestInfo, memoKey: string | null): void {
+    if (!memoKey || alwaysHuman(info)) return;
+    this.autoAllowed.add(memoKey);
+    if (this.autoAllowed.size > MEMO_MAX_ENTRIES) {
+      const oldest = this.autoAllowed.values().next().value;
+      if (oldest !== undefined) this.autoAllowed.delete(oldest);
+    }
   }
 
   /** 挂起等待用户决策；signal abort → cancel */
@@ -171,12 +247,12 @@ export class ApprovalGate {
     filePaths?: string[],
     protectedCategory?: ProtectedActionCategory,
     guard?: CommandGuardHit,
-    mandatory?: boolean
+    flags?: ApprovalAskFlags
   ): Promise<ApprovalResult> {
     // 无人值守：不建卡片、不占人。代审能给出结论时仍先问代审（见下方 review 分支），
     // 只有「本来要问人」的路径才落到这里直接拒绝。
-    const wantsHuman =
-      this.mode !== 'assistant' || Boolean(protectedCategory) || mandatory === true;
+    const mandatory = flags?.mandatory === true;
+    const wantsHuman = this.mode !== 'assistant' || Boolean(protectedCategory) || mandatory;
     if (this.autoReject && wantsHuman) return Promise.resolve('no-approver');
     const requestId = `apr-${++this.counter}-${Date.now()}`;
     const info: ApprovalRequestInfo = {
@@ -240,7 +316,12 @@ export class ApprovalGate {
             else askHuman(source === 'explicit' ? 'error' : undefined);
           });
       };
-      entry = { info, settle, startReview: () => startReview('explicit') };
+      entry = {
+        info,
+        settle,
+        startReview: () => startReview('explicit'),
+        memoKey: flags?.memoKey ?? null,
+      };
       this.pending.set(requestId, entry);
       signal?.addEventListener('abort', onAbort, { once: true });
       if (signal?.aborted) {
@@ -288,6 +369,7 @@ export class ApprovalGate {
       rememberApprovalReview(entry.info.toolCallId, result.record);
     }
     if (result.decision === 'auto_allow') {
+      this.rememberAutoAllowed(entry.info, entry.memoKey ?? null);
       entry.settle('allow');
       return;
     }
@@ -393,12 +475,16 @@ export function withApproval(
       const floorCategory = gate.protectedFloor
         ? classifyProtectedTool(definition.name, kind, params)
         : null;
-      const command = (params as { command?: unknown } | undefined)?.command;
-      let hit =
-        kind === 'command' && typeof command === 'string'
-          ? await gate.commandGuard?.(definition.name, command, signal)
-          : undefined;
-      if (gate.mode === 'full' && hit && typeof command === 'string' && command.length > 0) {
+      // MCP 工具的命令入参走同一条 dcg 判定，只是方言由本机决定
+      const command = guardCommand(kind, params);
+      const dialect = guardDialect(kind);
+      let hit: CommandGuardHit | null | undefined =
+        command === null
+          ? undefined
+          : dialect
+            ? await gate.commandGuard?.(definition.name, command, signal, { dialect })
+            : await gate.commandGuard?.(definition.name, command, signal);
+      if (gate.mode === 'full' && hit && command !== null && command.length > 0) {
         const exemptScope = isTempSubpathExemptibleHit(hit);
         if (exemptScope) {
           const stripped = stripSafeTempSubpathDeletes(definition.name, command, {
@@ -424,7 +510,7 @@ export function withApproval(
       const guard = hit && isBlockingGuardHit(hit) ? hit : undefined;
       const warning = hit && !guard ? hit : undefined;
       const protectedCategory = floorCategory ?? (guard ? 'destructive' : null);
-      if (protectedCategory || gate.needsApproval(kind, definition.name)) {
+      if (protectedCategory || gate.needsApproval(kind, definition.name, params)) {
         const filePaths =
           kind === 'file-edit' || kind === 'file-write'
             ? extractWriteTargetPaths(definition.name, params)
@@ -437,7 +523,8 @@ export function withApproval(
           toolCallId,
           filePaths,
           protectedCategory ?? undefined,
-          hit ?? undefined
+          hit ?? undefined,
+          { memoKey: approvalMemoKey(definition.name, kind, params) }
         );
         // 无人值守的拒绝要点名动作，让模型知道是哪一条被拦、别原样重试
         if (result === 'no-approver') {
@@ -494,7 +581,7 @@ export function withMandatoryApproval(
         undefined,
         undefined,
         undefined,
-        true
+        { mandatory: true }
       );
       if (result === 'no-approver') {
         throw new Error(approvalNoUserMessage(definition.label || definition.name, gate.mode));

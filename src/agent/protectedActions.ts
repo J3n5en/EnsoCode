@@ -482,12 +482,125 @@ function firstPositional(args: string[]): string | undefined {
   return args.find((t) => !t.startsWith('-'));
 }
 
+/**
+ * 改整机状态的服务管理子命令。读操作（status / list-units / show / cat）不在其中，
+ * 否则 `systemctl status` 这类只读查询会被强制确认。
+ */
+const SERVICE_MUTATE = new Set([
+  'start',
+  'stop',
+  'restart',
+  'reload',
+  'reload-or-restart',
+  'reload-or-try-restart',
+  'try-restart',
+  'force-reload',
+  'daemon-reload',
+  'daemon-reexec',
+  'enable',
+  'disable',
+  'reenable',
+  'mask',
+  'unmask',
+  'preset',
+  'preset-all',
+  'link',
+  'revert',
+  'edit',
+  'set-property',
+  'isolate',
+  'kill',
+  'freeze',
+  'thaw',
+  'reset-failed',
+  'condrestart',
+  'force-stop',
+]);
+
+/** 系统目录：写进去等于改整机配置，和「部署 / 改生产」同级 */
+const SYSTEM_WRITE_ROOTS = [
+  '/etc',
+  '/usr',
+  '/bin',
+  '/sbin',
+  '/lib',
+  '/lib64',
+  '/boot',
+  '/opt/homebrew',
+  '/private/etc',
+  '/System',
+  '/Library',
+  '/var/lib',
+  '/var/spool',
+  '/snap',
+];
+const WINDOWS_SYSTEM_ROOT =
+  /^[a-z]:[\\/](windows|program files|program files \(x86\)|programdata)([\\/]|$)/i;
+
+function isSystemWriteTarget(raw: string): boolean {
+  const target = unquote(raw).replace(/\\/g, '/');
+  if (WINDOWS_SYSTEM_ROOT.test(target)) return true;
+  // 只认绝对路径：相对路径落在哪个目录取决于 cwd，不猜
+  if (!target.startsWith('/')) return false;
+  const fold = (value: string) => (process.platform === 'linux' ? value : value.toLowerCase());
+  const folded = fold(target);
+  return SYSTEM_WRITE_ROOTS.some((root) => {
+    const dir = fold(root);
+    return folded === dir || folded.startsWith(`${dir}/`);
+  });
+}
+
+/** 会写文件的命令：只有目标是系统目录时才升级，读写混合的命令按文件参数判断 */
+const SYSTEM_WRITE_PROGRAMS = new Set([
+  'cp',
+  'mv',
+  'install',
+  'ln',
+  'rsync',
+  'tee',
+  'truncate',
+  'touch',
+  'mkdir',
+  'chmod',
+  'chown',
+  'chgrp',
+]);
+
+/**
+ * 写系统路径：重定向（`> /etc/x`）与写文件类命令（cp / tee / chmod …）。
+ * 读命令（cat / grep / ls）不在此列，避免把查询也变成强制确认。
+ */
+function classifySystemWrite(
+  segment: string,
+  program: string,
+  args: string[]
+): ProtectedActionCategory | null {
+  for (const match of segment.matchAll(/>>?\s*([^\s|;&<>()]+)/g)) {
+    if (isSystemWriteTarget(match[1])) return 'deploy';
+  }
+  // sed 只有 -i（就地改写）才写文件，只读打印不算
+  if (program === 'sed') {
+    if (!args.some((t) => /^-[a-zA-Z]*i/.test(t))) return null;
+    return args.some((t) => !t.startsWith('-') && isSystemWriteTarget(t)) ? 'deploy' : null;
+  }
+  if (program === 'dd') {
+    return args.some((t) => t.startsWith('of=') && isSystemWriteTarget(t.slice(3)))
+      ? 'deploy'
+      : null;
+  }
+  if (!SYSTEM_WRITE_PROGRAMS.has(program)) return null;
+  return args.some((t) => !t.startsWith('-') && isSystemWriteTarget(t)) ? 'deploy' : null;
+}
+
 function classifySegment(segment: string, depth: number): ProtectedActionCategory | null {
   const tokens = programTokens(segment);
   if (tokens.length === 0) return null;
   const program = basename(tokens[0]);
   const args = tokens.slice(1);
   const sub = firstPositional(args);
+
+  const systemWrite = classifySystemWrite(segment, program, args);
+  if (systemWrite) return systemWrite;
 
   if (SHELLS.has(program)) {
     const c = args.indexOf('-c');
@@ -513,6 +626,13 @@ function classifySegment(segment: string, depth: number): ProtectedActionCategor
       return 'delete';
     case 'dd':
       return args.some((t) => t.startsWith('of=/dev/')) ? 'delete' : null;
+    case 'systemctl':
+      return sub && SERVICE_MUTATE.has(sub) ? 'deploy' : null;
+    case 'service': {
+      // service <name> <action>：动作在最后，不是第一个位置参数
+      const action = args.filter((t) => !t.startsWith('-')).at(-1);
+      return action && SERVICE_MUTATE.has(action) ? 'deploy' : null;
+    }
     case 'git':
       return classifyGit(args);
     case 'kubectl':
@@ -715,6 +835,36 @@ function classifyMcpTool(name: string): ProtectedActionCategory | null {
   return null;
 }
 
+/**
+ * MCP 入参里指向「要执行的命令」的字段名。各家 shell / exec 服务器命名不一，
+ * 只认明确是命令的键，认不出命令就保持原有判定（按工具名）。
+ */
+const MCP_COMMAND_FIELDS = ['command', 'cmd', 'script', 'shell_command', 'shellCommand'] as const;
+
+/**
+ * 从 MCP 工具入参取命令串，喂给和 bash 同一条命令行判定。
+ * `{command:'systemctl', args:['restart','gtld']}` 这种拆分写法和单串命令等价。
+ * 认不出命令字段时返回 null，调用方回落到按工具名分类。
+ */
+export function mcpCommandText(params: unknown): string | null {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return null;
+  const record = params as Record<string, unknown>;
+  for (const field of MCP_COMMAND_FIELDS) {
+    const value = record[field];
+    if (typeof value !== 'string' || value.trim() === '') continue;
+    const extra = field === 'command' || field === 'cmd' ? record.args : undefined;
+    if (
+      Array.isArray(extra) &&
+      extra.length > 0 &&
+      extra.every((item) => typeof item === 'string')
+    ) {
+      return [value, ...(extra as string[])].join(' ');
+    }
+    return value;
+  }
+  return null;
+}
+
 /** read 不是 ApprovalKind：只读工具（read/grep）只有底线会拦（读取密钥文件），平时免审 */
 export function classifyProtectedTool(
   toolName: string,
@@ -734,6 +884,10 @@ export function classifyProtectedTool(
     // grep 的 --glob 会越过 .gitignore，glob 直接点名密钥文件等同显式读取它
     return typeof record.glob === 'string' && globTargetsSecrets(record.glob) ? 'secret' : null;
   }
-  if (kind === 'mcp') return classifyMcpTool(toolName);
+  if (kind === 'mcp') {
+    // 命令参数优先按命令行判定；认不出或判定安全时仍按工具名兜底，保持旧行为
+    const command = mcpCommandText(params);
+    return (command ? classifyProtectedCommand(command) : null) ?? classifyMcpTool(toolName);
+  }
   return null;
 }
