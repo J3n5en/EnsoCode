@@ -284,6 +284,14 @@ export class ApprovalGate {
     return this.options.reviewerAvailable?.() ?? true;
   }
 
+  /**
+   * 无人值守的非 assistant 档：代审顶替的是本该看每一张卡的真人。底线关着时真人自己会看到
+   * 受保护动作，代审顶上来就没人看了，所以这时受保护类别照判，交回「只认真人」。
+   */
+  get reviewerReplacesHuman(): boolean {
+    return this.autoReject && this.mode !== 'assistant';
+  }
+
   needsApproval(kind: ApprovalKind, tool: string, params?: unknown): boolean {
     if (this.mode === 'full') return false;
     if (this.mode === 'auto-edits' && (kind === 'file-edit' || kind === 'file-write')) return false;
@@ -650,8 +658,11 @@ export function withApproval(
       // warn 只提示：不升级为受保护动作，卡片本来要弹时顺带展示
       const guard = hit && isBlockingGuardHit(hit) ? hit : undefined;
       const warning = hit && !guard ? hit : undefined;
-      const protectedCategory = floorCategory ?? (guard ? 'destructive' : null);
+      let protectedCategory = floorCategory ?? (guard ? 'destructive' : null);
       if (protectedCategory || gate.needsApproval(kind, definition.name, params)) {
+        if (!protectedCategory && gate.reviewerReplacesHuman) {
+          protectedCategory = classifyProtectedTool(definition.name, kind, params);
+        }
         const filePaths =
           kind === 'file-edit' || kind === 'file-write'
             ? extractWriteTargetPaths(definition.name, params)
