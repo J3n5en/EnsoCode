@@ -202,9 +202,7 @@ export function SettingsSection({
           data-slot="settings-group"
           data-tone={tone}
           className={cn(
-            // bg-muted/35 叠在白底上只有 ~1% 亮度差，一组看起来不像一组；直接用 muted 这一档。
-            // 背景图模式下 globals.css 会把 settings-group 置透明，所以这一档不会叠出实心块。
-            'empty:hidden overflow-hidden rounded-[12px] border border-border/80 bg-muted',
+            'empty:hidden overflow-hidden rounded-[12px] border border-border/80 bg-muted/35 dark:bg-card',
             'shadow-[0_1px_2px_0_oklch(0_0_0/0.025)] dark:shadow-none',
             tone === 'danger' &&
               'border-destructive/30 bg-destructive/[0.03] dark:bg-destructive/[0.06]'
