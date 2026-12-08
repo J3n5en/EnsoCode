@@ -92,14 +92,13 @@ function commandMemoKey(tool: string, command: string | null): string | null {
  * 代审放行记忆的键：工具 + 这一次调用的签名。
  *
  * 只按工具名记账等于「这个工具被放行过一次就永远放行」，换一条危险命令也会被吃掉；
- * 所以签名取这一次的命令原文（MCP 工具的命令入参同样取得出来）。没有命令的调用
- * （file-edit 每次内容都不同）返回 null，不记忆 —— 拿不准就不记，宁可多问一次。
+ * 所以 bash / powershell 签名取这一次的命令原文；MCP 的 cwd / env / args 同样决定
+ * 实际行为，签名取整份入参。file-edit 每次内容都不同，返回 null 不记忆 ——
+ * 拿不准就不记，宁可多问一次。
  */
 function approvalMemoKey(tool: string, kind: ApprovalKind, params: unknown): string | null {
   if (kind === 'command') return commandMemoKey(tool, commandParam(params));
   if (kind !== 'mcp') return null;
-  const command = mcpCommandText(params);
-  if (command) return commandMemoKey(tool, command);
   let signature: string | undefined;
   try {
     signature = JSON.stringify(params ?? null);
@@ -221,6 +220,8 @@ export class ApprovalGate {
     if (this.mode === 'full') return false;
     if (this.mode === 'auto-edits' && (kind === 'file-edit' || kind === 'file-write')) return false;
     if (this.sessionAllowed.has(tool)) return false;
+    // 代审记忆是代审的结论，只在 assistant 档替代审免审；切到真人档后不能替真人放行
+    if (this.mode !== 'assistant') return true;
     const memoKey = approvalMemoKey(tool, kind, params);
     if (!memoKey || !this.autoAllowed.has(memoKey)) return true;
     // 记忆命中也重跑一遍受保护判定：底线在记忆写入之后才生效时，旧记忆不能绕过它

@@ -566,6 +566,26 @@ const SYSTEM_WRITE_PROGRAMS = new Set([
   'chgrp',
 ]);
 
+/** 拷贝 / 链接类命令只写目标，源在系统目录只是读 */
+const COPY_PROGRAMS = new Set(['cp', 'install', 'ln', 'rsync']);
+
+/** 拷贝类命令真正写入的路径：-t 指定的目录，install -d 的全部目录，否则最后一个位置参数 */
+function copyWriteTargets(program: string, args: string[]): string[] {
+  const positional = args.filter((t) => !t.startsWith('-'));
+  if (program !== 'rsync') {
+    for (let i = 0; i < args.length; i++) {
+      const t = args[i];
+      if (t.startsWith('--target-directory=')) return [t.slice('--target-directory='.length)];
+      if (t === '--target-directory' || /^-[A-Za-z]*t$/.test(t)) return [args[i + 1] ?? ''];
+      if (/^-t./.test(t)) return [t.slice(2)];
+    }
+  }
+  if (program === 'install' && args.some((t) => t === '--directory' || /^-[A-Za-z]*d/.test(t))) {
+    return positional;
+  }
+  return positional.slice(-1);
+}
+
 /**
  * 写系统路径：重定向（`> /etc/x`）与写文件类命令（cp / tee / chmod …）。
  * 读命令（cat / grep / ls）不在此列，避免把查询也变成强制确认。
@@ -589,7 +609,10 @@ function classifySystemWrite(
       : null;
   }
   if (!SYSTEM_WRITE_PROGRAMS.has(program)) return null;
-  return args.some((t) => !t.startsWith('-') && isSystemWriteTarget(t)) ? 'deploy' : null;
+  const targets = COPY_PROGRAMS.has(program)
+    ? copyWriteTargets(program, args)
+    : args.filter((t) => !t.startsWith('-'));
+  return targets.some(isSystemWriteTarget) ? 'deploy' : null;
 }
 
 function classifySegment(segment: string, depth: number): ProtectedActionCategory | null {
