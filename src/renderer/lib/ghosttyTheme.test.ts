@@ -24,6 +24,13 @@ describe('同步终端主题', () => {
     }
   });
 
+  it('卡片描边走 --border 并跟随边框不透明度，与内置主题同一规则', () => {
+    applyTerminalThemeToApp(themeName);
+    const surface = props.get('--elevation-surface') ?? '';
+    expect(surface).toContain('var(--border)');
+    expect(surface).toContain('var(--ui-border-opacity, 1)');
+  });
+
   it('清除时撤掉应用写入的全部变量', () => {
     applyTerminalThemeToApp(themeName);
     expect(props.size).toBeGreaterThan(0);

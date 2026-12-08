@@ -3,6 +3,14 @@ import type { ThemeDefinition, ThemeMode, ThemePalette, ThemeTokens } from './ty
 const mix = (color: string, percent: number, base: string) =>
   `color-mix(in oklch, ${color} ${percent}%, ${base})`;
 
+/**
+ * 卡片 1px 描边：与其余分割线同用 --border，并跟随「边框不透明度」滑块。
+ * 不写前景色 6/7% 的自制淡影：同一屏里卡片边缘会比分组容器、输入框边缘更淡，
+ * 侧栏 / 主区 / 右侧面板的分区就随之消失。
+ */
+const SURFACE_EDGE =
+  'color-mix(in oklab, var(--border) calc(100% * var(--ui-border-opacity, 1)), transparent)';
+
 /** 状态色与浮层阴影不进调色板，主题需要时用 tokens 覆盖 */
 const FIXED_TOKENS: Record<ThemeMode, ThemeTokens> = {
   light: {
@@ -64,8 +72,8 @@ export function deriveThemeTokens(
     '--brand': brand,
     '--brand-foreground': dark ? canvas : 'oklch(0.985 0 0)',
     '--elevation-surface': dark
-      ? `0 0 0 1px color-mix(in oklch, ${text} calc(6% * var(--ui-border-opacity, 1)), transparent), 0 2px 8px rgb(0 0 0 / 0.3)`
-      : `0 0 0 1px color-mix(in oklch, ${text} calc(7% * var(--ui-border-opacity, 1)), transparent), 0 1px 3px rgb(0 0 0 / 0.04)`,
+      ? `0 0 0 1px ${SURFACE_EDGE}, 0 2px 8px rgb(0 0 0 / 0.3)`
+      : `0 0 0 1px ${SURFACE_EDGE}, 0 1px 3px rgb(0 0 0 / 0.04)`,
     ...FIXED_TOKENS[mode],
   };
 }
