@@ -7,66 +7,24 @@ import {
   resolvePluginInjectDelivery,
 } from './injectTrust';
 
-const market = (id: string) => ({ kind: 'market' as const, id });
-
 describe('resolveInjectTrust', () => {
   it('声明了 agent.injectTrusted 的插件，带 trusted 才免包裹', () => {
     const permissions = ['agent.inject', 'agent.injectTrusted'] as const;
-    expect(
-      resolveInjectTrust({ pluginId: 'a.b', requested: true, permissions: [...permissions] })
-    ).toEqual({ trusted: true, ignored: false });
-    expect(
-      resolveInjectTrust({ pluginId: 'a.b', requested: false, permissions: [...permissions] })
-    ).toEqual({ trusted: false, ignored: false });
+    expect(resolveInjectTrust({ requested: true, permissions: [...permissions] })).toEqual({
+      trusted: true,
+      ignored: false,
+    });
+    expect(resolveInjectTrust({ requested: false, permissions: [...permissions] })).toEqual({
+      trusted: false,
+      ignored: false,
+    });
   });
 
   it('没有这项权限的插件带了 trusted：忽略并要求记日志', () => {
-    expect(
-      resolveInjectTrust({ pluginId: 'a.b', requested: true, permissions: ['agent.inject'] })
-    ).toEqual({ trusted: false, ignored: true });
-  });
-
-  it('过渡白名单：从市场装的旧版 scheduler / kanban / bridge 不带参数也视为可信', () => {
-    for (const pluginId of ['enso.scheduler', 'enso.kanban', 'enso.bridge']) {
-      expect(
-        resolveInjectTrust({
-          pluginId,
-          requested: false,
-          permissions: ['agent.inject'],
-          source: market(pluginId),
-        })
-      ).toEqual({ trusted: true, ignored: false });
-    }
-  });
-
-  it('白名单不认本地装的同名插件，也不覆盖其他官方插件', () => {
-    expect(
-      resolveInjectTrust({
-        pluginId: 'enso.scheduler',
-        requested: true,
-        permissions: ['agent.inject'],
-        source: { kind: 'dir', path: '/tmp/x' },
-      })
-    ).toEqual({ trusted: false, ignored: true });
-    expect(
-      resolveInjectTrust({
-        pluginId: 'enso.github',
-        requested: false,
-        permissions: ['agent.inject'],
-        source: market('enso.github'),
-      }).trusted
-    ).toBe(false);
-  });
-
-  it('插件升级到声明了这项权限的版本后，白名单不再兜底，按 trusted 参数走', () => {
-    expect(
-      resolveInjectTrust({
-        pluginId: 'enso.bridge',
-        requested: false,
-        permissions: ['agent.inject', 'agent.injectTrusted'],
-        source: market('enso.bridge'),
-      }).trusted
-    ).toBe(false);
+    expect(resolveInjectTrust({ requested: true, permissions: ['agent.inject'] })).toEqual({
+      trusted: false,
+      ignored: true,
+    });
   });
 });
 
@@ -150,35 +108,6 @@ describe('resolvePluginInjectDelivery', () => {
     expect(untrusted.origin).toBe('owner');
     expect(untrusted.unwrapped).toBe(false);
     expect(untrusted.text).toContain('role="owner"');
-  });
-
-  it('没有发送者的旧插件按可信资格决定来源；scheduler 过渡白名单在普通会话免包', () => {
-    expect(
-      delivery({
-        pluginId: 'enso.github',
-        requestedTrusted: false,
-        permissions: ['agent.inject'],
-        sender: undefined,
-      })
-    ).toMatchObject({ origin: 'external', unwrapped: false });
-    expect(
-      delivery({
-        pluginId: 'enso.scheduler',
-        text: '跑一遍测试',
-        requestedTrusted: false,
-        permissions: ['agent.inject'],
-        source: { kind: 'market', id: 'enso.scheduler' },
-        sender: undefined,
-      })
-    ).toEqual({
-      text: '跑一遍测试',
-      origin: 'owner',
-      unwrapped: true,
-      trustedIgnored: false,
-      trustedOverriddenByExternal: false,
-      senderIsOwner: false,
-      ownerConfirm: false,
-    });
   });
 
   it('秘书会话一律脱敏并包裹，owner 与 trusted 都不免包', () => {
@@ -267,6 +196,30 @@ describe('resolvePluginInjectDelivery', () => {
     expect(decision.origin).toBe('external');
     expect(decision.unwrapped).toBe(false);
     expect(decision.text).toContain('role="external"');
+  });
+
+  it('没声明 agent.injectTrusted 的市场版 scheduler / kanban / bridge 注入：普通会话里也按外部来源包裹', () => {
+    for (const pluginId of ['enso.scheduler', 'enso.kanban', 'enso.bridge']) {
+      for (const requestedTrusted of [false, true]) {
+        const decision = delivery({
+          pluginId,
+          text: '跑一遍测试',
+          requestedTrusted,
+          permissions: ['agent.inject'],
+          source: { kind: 'market', id: pluginId },
+          sender: undefined,
+        });
+        expect(decision, `${pluginId} trusted=${requestedTrusted}`).toEqual({
+          text: `<untrusted-content source="plugin:${pluginId}" role="external">跑一遍测试</untrusted-content>`,
+          origin: 'external',
+          unwrapped: false,
+          trustedIgnored: requestedTrusted,
+          trustedOverriddenByExternal: false,
+          senderIsOwner: false,
+          ownerConfirm: false,
+        });
+      }
+    }
   });
 
   it('externalConfirm 只要求外部投递确认，主人投递不要求', () => {
