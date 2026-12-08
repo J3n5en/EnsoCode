@@ -1,4 +1,9 @@
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
+import type {
+  ApprovalDecider,
+  ApprovalDecisionCategory,
+  ApprovalDecisionLogEntry,
+} from '@shared/approvalDecisionLog';
 import type { ApprovalReviewFallback, ApprovalReviewRecord } from '@shared/approvalReviewRecord';
 import { APPROVAL_TIMEOUT_ERROR } from '@shared/humanRequestTimeout';
 import type {
@@ -29,6 +34,15 @@ type ApprovalResult = ApprovalOutcome;
 const APPROVAL_REVISE_ERROR =
   'User asked for a safer command; this one was not run. Do not retry the same command. Use a safer command that still accomplishes the task, and say what you changed.';
 
+const NO_APPROVER_TAIL =
+  'Do not retry the same call, and do not ask in prose and wait. ' +
+  'Use an action that needs no approval, or make the most reasonable assumption and continue. ' +
+  'Stop only if the action is unavoidable and irreversible — then say what is blocked and why.';
+
+const FULL_MODE_TAIL =
+  ' Full access is on: nearly all actions run without confirmation, only always-confirm ' +
+  'or high-risk actions still require approval, and those are auto-denied here.';
+
 /**
  * 无人值守下的拒绝文案（对齐 factory 的 delegatedToolDenied）：点名动作、说明没人能批准、
  * 要求不要重试、并给出替代做法——否则模型会原地重试同一条调用。
@@ -48,14 +62,39 @@ export function approvalNoUserMessage(
       : '';
   const base =
     `Blocked: ${label} requires approval${guardDetail}, but this session has no user available to approve it. ` +
-    `Do not retry the same call, and do not ask in prose and wait.${tempHint} ` +
-    'Use an action that needs no approval, or make the most reasonable assumption and continue. ' +
-    'Stop only if the action is unavoidable and irreversible — then say what is blocked and why.';
+    `${NO_APPROVER_TAIL}${tempHint}`;
   if (mode !== 'full') return base;
-  return (
-    `${base} Full access is on: nearly all actions run without confirmation, only always-confirm ` +
-    'or high-risk actions still require approval, and those are auto-denied here.'
-  );
+  return `${base}${FULL_MODE_TAIL}`;
+}
+
+export type ApprovalReviewNoUserVerdict = 'block' | 'deny' | 'undecided';
+
+/**
+ * 无人值守 + 代审没通过时的拒绝文案：说清是代审拒的（带判定类别）还是代审拿不准，
+ * 再说清没人可问。判定只写类别与概率（分类器原始输出），不转述模型的自由文本理由。
+ */
+export function approvalReviewNoUserMessage(params: {
+  tool: string;
+  mode: ApprovalMode;
+  verdict: ApprovalReviewNoUserVerdict;
+  record?: ApprovalReviewRecord;
+  fallback?: ApprovalReviewFallback;
+}): string {
+  const { tool, mode, verdict, record, fallback } = params;
+  const verdictText =
+    verdict === 'block'
+      ? `was blocked by assistant auto-review (verdict: block)`
+      : verdict === 'deny'
+        ? `was denied by managed auto-review (verdict: deny)`
+        : `was not approved by assistant auto-review (${fallback ?? 'needs human judgment'})`;
+  const detail = record
+    ? ` Reviewer ${record.model}: allow ${record.allow.toFixed(2)}, ask ${record.ask.toFixed(2)}, block ${record.block.toFixed(2)}${record.reason ? `, impact ${record.reason}` : ''}.`
+    : '';
+  const base =
+    `Blocked: ${tool} ${verdictText}.${detail} ` +
+    `This session has no user available to approve it. ${NO_APPROVER_TAIL}`;
+  if (mode !== 'full') return base;
+  return `${base}${FULL_MODE_TAIL}`;
 }
 
 interface PendingApproval {
@@ -70,6 +109,14 @@ interface PendingApproval {
 /** 受保护动作与强制审批只能单次真人放行：不随档位、不随会话白名单 */
 function alwaysHuman(info: ApprovalRequestInfo): boolean {
   return Boolean(info.protected) || info.mandatory === true;
+}
+
+function decisionCategory(
+  protectedCategory: ProtectedActionCategory | undefined,
+  mandatory: boolean
+): ApprovalDecisionCategory {
+  if (protectedCategory) return protectedCategory;
+  return mandatory ? 'mandatory' : 'none';
 }
 
 /** 记忆条目上限：会话级，不持久化，超出按写入顺序淘汰最旧的 */
@@ -134,6 +181,13 @@ export type ApprovalReviewFn = (
 
 export interface ApprovalGateOptions {
   review?: ApprovalReviewFn;
+  /**
+   * 代审模型是否可用：宿主可能在会话中途改设置，所以每次判定时取值。
+   * 省略时按「给了 review 就有代审」处理（旧调用方与测试）。
+   */
+  reviewerAvailable?: () => boolean;
+  /** 审批判定日志：谁批的、批的哪个工具。宿主落盘；不传就不记 */
+  onDecision?: (entry: ApprovalDecisionLogEntry) => void;
   /** 无人值守：需要人工确认的请求不建卡片、不等真人，直接按「没人能批准」拒绝 */
   autoReject?: boolean;
   /** 受保护动作底线：开启时对外发送 / 删除 / 付款 / 部署 / 密钥类动作无视档位与会话白名单，强制真人确认 */
@@ -182,7 +236,11 @@ export class ApprovalGate {
     return !(this.options.exemptFull === true && this.mode === 'full');
   }
 
-  /** 子会话沿用底线配置，再按自身档位判断 */
+  /**
+   * 子会话沿用底线配置，再按自身档位判断。
+   * 无人值守时一并沿用父会话的代审：否则「代审优先」只在父会话成立，子代理里照样一律拒绝。
+   * 有人值守时不沿用——子会话该按父会话的档位问真人。
+   */
   get floorOptions(): Pick<
     ApprovalGateOptions,
     | 'protectedFloor'
@@ -191,6 +249,8 @@ export class ApprovalGate {
     | 'commandGuard'
     | 'autoReject'
     | 'sessionTempDir'
+    | 'review'
+    | 'reviewerAvailable'
   > {
     return {
       protectedFloor: this.options?.protectedFloor === true,
@@ -200,6 +260,9 @@ export class ApprovalGate {
       // 子会话沿用父会话的无人值守状态：否则子会话里仍会弹卡片等人
       autoReject: this.autoReject,
       sessionTempDir: this.options?.sessionTempDir,
+      ...(this.autoReject && this.canReview
+        ? { review: this.options?.review, reviewerAvailable: this.options?.reviewerAvailable }
+        : {}),
     };
   }
 
@@ -214,6 +277,11 @@ export class ApprovalGate {
 
   get humanTimeoutMs(): number | undefined {
     return this.options?.humanTimeoutMs;
+  }
+
+  private get canReview(): boolean {
+    if (!this.options?.review) return false;
+    return this.options.reviewerAvailable?.() ?? true;
   }
 
   needsApproval(kind: ApprovalKind, tool: string, params?: unknown): boolean {
@@ -250,11 +318,23 @@ export class ApprovalGate {
     guard?: CommandGuardHit,
     flags?: ApprovalAskFlags
   ): Promise<ApprovalResult> {
-    // 无人值守：不建卡片、不占人。代审能给出结论时仍先问代审（见下方 review 分支），
-    // 只有「本来要问人」的路径才落到这里直接拒绝。
     const mandatory = flags?.mandatory === true;
-    const wantsHuman = this.mode !== 'assistant' || Boolean(protectedCategory) || mandatory;
-    if (this.autoReject && wantsHuman) return Promise.resolve('no-approver');
+    const humanOnly = Boolean(protectedCategory) || mandatory;
+    // 代审优先：assistant 档本来就把代审放在真人前面；无人值守时它顶替「不存在的真人」。
+    // 受保护/强制动作永远不交给代审。
+    const review =
+      !humanOnly && (this.mode === 'assistant' || this.autoReject) && this.canReview
+        ? this.options?.review
+        : undefined;
+    // 没人能批、也没有代审兜底：受保护/强制动作，或压根没配代审模型 —— 维持 fail-closed
+    if (this.autoReject && !review) {
+      this.logDecision(
+        { tool, kind, protected: protectedCategory, mandatory },
+        'auto-reject',
+        'no-approver'
+      );
+      return Promise.resolve('no-approver');
+    }
     const requestId = `apr-${++this.counter}-${Date.now()}`;
     const info: ApprovalRequestInfo = {
       requestId,
@@ -313,8 +393,15 @@ export class ApprovalGate {
           })
           .catch(() => {
             if (settled) return;
-            if (this.autoReject) settle('no-approver');
-            else askHuman(source === 'explicit' ? 'error' : undefined);
+            if (this.autoReject) {
+              this.logDecision(entry.info, 'reviewer', 'no-approver');
+              settle(
+                'no-approver',
+                this.unattendedReviewDenial(entry, 'undecided', undefined, 'error')
+              );
+              return;
+            }
+            askHuman(source === 'explicit' ? 'error' : undefined);
           });
       };
       entry = {
@@ -329,17 +416,7 @@ export class ApprovalGate {
         settle('cancel');
         return;
       }
-      // 受保护动作不自动交给代审；真人点「代审」才逐条移交
-      const review =
-        this.mode === 'assistant' && !info.protected && !info.mandatory
-          ? this.options?.review
-          : undefined;
       if (!review) {
-        // assistant 档没配代审模型时本来会退回真人；无人值守下没人可退，直接拒绝
-        if (this.autoReject) {
-          settle('no-approver');
-          return;
-        }
         askHuman();
         return;
       }
@@ -354,11 +431,9 @@ export class ApprovalGate {
     source: 'auto' | 'explicit',
     askHuman: (fallback?: ApprovalReviewFallback) => void
   ): void {
-    if (source === 'auto' && this.mode !== 'assistant') {
-      if (this.autoReject) {
-        entry.settle('no-approver');
-        return;
-      }
+    // 档位在代审期间被改走：旧结论不再算数，回到档位判定。
+    // 无人值守下不存在「改回真人」这回事，代审结论照用。
+    if (source === 'auto' && !this.autoReject && this.mode !== 'assistant') {
       if (!alwaysHuman(entry.info) && !this.needsApproval(entry.info.kind, entry.info.tool)) {
         entry.settle('allow');
         return;
@@ -371,22 +446,80 @@ export class ApprovalGate {
     }
     if (result.decision === 'auto_allow') {
       this.rememberAutoAllowed(entry.info, entry.memoKey ?? null);
+      this.logDecision(entry.info, 'reviewer', 'allow');
       entry.settle('allow');
       return;
     }
     if (result.decision === 'block') {
-      entry.settle('block');
+      this.logDecision(entry.info, 'reviewer', 'block');
+      entry.settle('block', this.unattendedReviewDenial(entry, 'block', result.record));
       return;
     }
     if (result.decision === 'deny') {
-      entry.settle('block', new Error(result.message));
+      this.logDecision(entry.info, 'reviewer', 'block');
+      entry.settle(
+        'block',
+        this.unattendedReviewDenial(entry, 'deny', result.record) ?? new Error(result.message)
+      );
       return;
     }
     if (this.autoReject) {
-      entry.settle('no-approver');
+      this.logDecision(entry.info, 'reviewer', 'no-approver');
+      entry.settle(
+        'no-approver',
+        this.unattendedReviewDenial(
+          entry,
+          'undecided',
+          undefined,
+          result.decision === 'ask_user' ? result.fallback : undefined
+        )
+      );
       return;
     }
     askHuman(result.decision === 'ask_user' ? result.fallback : undefined);
+  }
+
+  /**
+   * 无人值守 + 代审没通过：交回模型的错误要说清是代审拒的（带判定类别）还是没人可问。
+   * 有人值守时返回 undefined，由调用方走原有路径（转人工 / 既有拒绝文案）。
+   */
+  private unattendedReviewDenial(
+    entry: PendingApproval,
+    verdict: ApprovalReviewNoUserVerdict,
+    record?: ApprovalReviewRecord,
+    fallback?: ApprovalReviewFallback
+  ): Error | undefined {
+    if (!this.autoReject) return undefined;
+    return new Error(
+      approvalReviewNoUserMessage({
+        tool: entry.info.tool,
+        mode: this.mode,
+        verdict,
+        ...(record ? { record } : {}),
+        ...(fallback ? { fallback } : {}),
+      })
+    );
+  }
+
+  private logDecision(
+    target: {
+      requestId?: string;
+      tool: string;
+      kind: ApprovalKind;
+      protected?: ProtectedActionCategory;
+      mandatory?: boolean;
+    },
+    decider: ApprovalDecider,
+    verdict: ApprovalOutcome
+  ): void {
+    this.options?.onDecision?.({
+      ...(target.requestId ? { requestId: target.requestId } : {}),
+      tool: target.tool,
+      kind: target.kind,
+      category: decisionCategory(target.protected, target.mandatory === true),
+      decider,
+      verdict,
+    });
   }
 
   /** 渲染层决策入口 */
@@ -398,16 +531,20 @@ export class ApprovalGate {
         entry.startReview();
         return;
       case 'revise':
+        this.logDecision(entry.info, 'human', 'revise');
         entry.settle('revise');
         return;
       case 'deny':
+        this.logDecision(entry.info, 'human', 'deny');
         entry.settle('deny');
         return;
       case 'allowSession':
+        this.logDecision(entry.info, 'human', 'allow');
         if (!alwaysHuman(entry.info)) this.sessionAllowed.add(entry.info.tool);
         entry.settle('allow');
         return;
       case 'allow':
+        this.logDecision(entry.info, 'human', 'allow');
         entry.settle('allow');
         return;
     }
@@ -415,7 +552,10 @@ export class ApprovalGate {
 
   /** Main 判定等人超时：按超时拒绝（区别于用户主动拒绝） */
   expire(requestId: string): void {
-    this.pending.get(requestId)?.settle('timeout');
+    const entry = this.pending.get(requestId);
+    if (!entry) return;
+    this.logDecision(entry.info, 'human', 'timeout');
+    entry.settle('timeout');
   }
 
   /** abort / 会话终止：全部按取消收尾 */
