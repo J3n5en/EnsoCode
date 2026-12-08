@@ -23,6 +23,9 @@ describe('deriveThemeTokens', () => {
     for (const mode of THEME_MODES) {
       const tokens = deriveThemeTokens(enso[mode], mode);
       expect(tokens['--elevation-surface']).toContain('var(--ui-border-opacity, 1)');
+      // 描边取主题 border token 本身，和其余 1px 分割线同色；不退回前景色低透明度淡影
+      expect(tokens['--elevation-surface']).toContain('var(--border)');
+      expect(tokens['--elevation-surface']).not.toContain(enso[mode].text);
       expect(tokens['--foreground']).toBe(enso[mode].text);
       expect(tokens['--elevation-float']).not.toContain('--ui-border-opacity');
     }
