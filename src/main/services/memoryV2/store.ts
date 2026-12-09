@@ -615,6 +615,30 @@ function normalizeWhitespaceLower(text: string): string {
   return text.toLowerCase().replace(/\s+/g, ' ').trim();
 }
 
+/** 挂起冲突条目只增不减：incoming 漏掉的旧条目按原文接回，incoming 新加的条目排在其后 */
+export function mergePendingConflictSections(
+  existingConflict: string,
+  incomingConflict: string
+): string {
+  if (!incomingConflict) return existingConflict;
+  const entryLines = (section: string) =>
+    section
+      .split('\n')
+      .slice(1)
+      .map((line) => line.trim())
+      .filter(Boolean);
+  const existingEntries = entryLines(existingConflict);
+  const incomingNorm = normalizeWhitespaceLower(incomingConflict);
+  if (existingEntries.every((entry) => incomingNorm.includes(normalizeWhitespaceLower(entry)))) {
+    return incomingConflict;
+  }
+  const existingNorms = new Set(existingEntries.map(normalizeWhitespaceLower));
+  const addedEntries = entryLines(incomingConflict).filter(
+    (line) => !existingNorms.has(normalizeWhitespaceLower(line))
+  );
+  return [incomingConflict.split('\n')[0].trim(), ...existingEntries, ...addedEntries].join('\n');
+}
+
 function appendPendingConflictBlock(
   existingBody: string,
   incomingBody: string,
@@ -1542,9 +1566,12 @@ export class MemoryV2Store {
               'Preserved existing user_stated memory and appended conflicting observation under ## Pending Conflict.',
           };
           conflictWith = [normRel];
-        } else if (existingConflict && !PENDING_CONFLICT_HEADING_RE.test(safeBody)) {
+        } else if (existingConflict) {
           // 挂起冲突只有用户明确裁决（user_stated 写入）才能解除
-          finalBody = `${safeBody.trim()}\n\n${existingConflict}`;
+          const { coreBody: incomingCore, conflictSection: incomingConflict } =
+            splitPendingConflictSection(safeBody);
+          const conflict = mergePendingConflictSections(existingConflict, incomingConflict);
+          if (conflict !== incomingConflict) finalBody = `${incomingCore}\n\n${conflict}`;
         }
       } else if (
         beforeMarkdown === null &&

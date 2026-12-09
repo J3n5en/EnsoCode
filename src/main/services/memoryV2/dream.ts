@@ -18,7 +18,7 @@ import {
 import { redactSecrets } from '@shared/redactSecrets';
 import { type Complete, looseParse, type TranscriptMessage } from '../memory/distill';
 import { parseSearchQuery } from './fts';
-import type { MemoryV2Store } from './store';
+import { type MemoryV2Store, mergePendingConflictSections } from './store';
 
 /**
  * Memory v2 两阶段睡眠整理引擎（Dreaming）：
@@ -893,20 +893,30 @@ export function detectHighAuthorityConflictGuard(
   );
   const modelWroteConflict = PENDING_CONFLICT_HEADING_RE.test(proposedBody);
 
-  // 1. 模型已自行产出 ## Pending Conflict：校验原文未被丢弃，避免双重包裹
+  // 1. 模型已自行产出 ## Pending Conflict：校验原文与旧冲突条目都未被丢弃，避免双重包裹
   if (modelWroteConflict) {
     const { coreBody: propCore, conflictSection: propConflict } =
       splitPendingConflictSection(proposedBody);
+    const conflict = mergePendingConflictSections(existingConflict, propConflict);
     const drop = detectCoreContentDrop(existingCore, propCore, input.linkTargets);
     if (!drop.dropped) {
+      if (conflict === propConflict) {
+        return {
+          guarded: false,
+          contested: true,
+          body: proposedBody,
+          preservedSource,
+        };
+      }
       return {
-        guarded: false,
+        guarded: true,
         contested: true,
-        body: proposedBody,
+        body: `${propCore}\n\n${conflict}`,
         preservedSource,
+        guardReason: 'model_conflict_section_dropped_prior_entries',
       };
     }
-    const rescued = `${existingCore}\n\n${propConflict}`;
+    const rescued = `${existingCore}\n\n${conflict}`;
     return {
       guarded: true,
       contested: true,
