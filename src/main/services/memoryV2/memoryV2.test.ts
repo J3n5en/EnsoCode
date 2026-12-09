@@ -3586,6 +3586,40 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
     store.close();
   });
 
+  it('writeDoc：observed 写入保留 user_stated 原文但删掉 Pending Conflict 时，挂起冲突原样保留', () => {
+    const dir = makeTempDir('enso-write-guard-conflict-');
+    const store = new MemoryV2Store(dir);
+    const base = {
+      spaceId: 'proj:guard',
+      relPath: 'preferences/reply-language.md',
+      title: '回复语言',
+      keywords: ['中文', '回复'],
+    };
+    const conflict = '## Pending Conflict\n- [2026-12-01] Unconfirmed conflicting observation: 改用英文';
+    store.writeDoc({
+      ...base,
+      body: `- 回复一律使用中文。\n\n${conflict}`,
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+
+    store.writeDoc({ ...base, body: '- 回复一律使用中文。', source: 'observed' });
+    const afterObserved = store.readDoc('proj:guard', 'preferences/reply-language.md');
+    expect(afterObserved?.source).toBe('user_stated');
+    expect(afterObserved?.body).toContain('- 回复一律使用中文。');
+    expect(afterObserved?.body).toContain(conflict);
+
+    store.writeDoc({
+      ...base,
+      body: '- 回复一律使用中文。',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+    const afterUser = store.readDoc('proj:guard', 'preferences/reply-language.md');
+    expect(afterUser?.body).not.toContain('## Pending Conflict');
+    store.close();
+  });
+
   it('内存增量倒排索引在 write / update / delete / rebuildIndexFromDisk 全生命周期保持严格一致', () => {
     const dir = makeTempDir('enso-memidx-sync-');
     const store = new MemoryV2Store(dir);
