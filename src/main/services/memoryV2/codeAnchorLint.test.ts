@@ -434,6 +434,38 @@ describe('lintCodeAnchors & formatCodeAnchorDriftForDream', () => {
     expect(prompt).toContain('[MISSING]');
   });
 
+  it('redacts secrets in code anchor excerpts before persisting them', () => {
+    const storeRoot = makeTempDir('enso-store-redact-');
+    const secret = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
+    const store = new MemoryV2Store(storeRoot);
+    try {
+      const written = store.writeDoc({
+        spaceId: 'proj:demo',
+        relPath: 'decisions/github-client.md',
+        title: 'GitHub client',
+        abstract: 'GitHub client is created in src/client.ts',
+        keywords: ['github', 'client'],
+        body: 'The GitHub client is created in `src/client.ts`.',
+        codeAnchors: [
+          {
+            path: 'src/client.ts',
+            hash: 'h',
+            lines: [1, 2],
+            excerpt: `export const client = createClient({\n  githubToken: '${secret}',`,
+          },
+        ],
+      });
+      expect(written.status).toBe('written');
+      if (written.status !== 'written') return;
+      expect(written.doc.codeAnchors?.[0]?.excerpt).not.toContain(secret);
+      expect(written.afterMarkdown).toContain('code_anchors:');
+      expect(written.afterMarkdown).not.toContain(secret);
+      expect(JSON.stringify(store.listDocs('proj:demo'))).not.toContain(secret);
+    } finally {
+      store.close();
+    }
+  });
+
   it('roundtrips codeAnchors through MemoryV2Store writeDoc -> listDocs -> lintCodeAnchors', () => {
     const storeRoot = makeTempDir('enso-store-');
     const projectRoot = makeTempDir('enso-proj-e2e-');
