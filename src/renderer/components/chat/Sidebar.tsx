@@ -242,6 +242,7 @@ import {
   writeSidebarOrder,
 } from '@/stores/settings/sidebarOrderStorage';
 import { SessionTabCounts } from './SessionTabCounts';
+import { SidebarFoldSection, useStoredSectionFold } from './SidebarFoldSection';
 import {
   GROUP_EDIT_BUTTON_CLASS,
   PROJECT_ROW_ACTION_CLASS,
@@ -253,7 +254,6 @@ import { WorktreeRenameDialog } from './WorktreeRenameDialog';
 const ARCHIVE_PURGE_DAYS = [7, 15, 30] as const;
 const SHOW_MORE_CLASS =
   'h-6.5 rounded-lg px-2 text-xs text-subtle-foreground transition-colors hover:bg-foreground/5 hover:text-foreground';
-const SCRATCH_COLLAPSED_KEY = 'enso-collapsed-scratch';
 const SECRETARY_COLLAPSED_KEY = 'enso-collapsed-secretary';
 /** 多个秘书时整块折叠的记录；单个秘书沿用上面那条，升级前后行为不变 */
 const SECRETARY_GROUP_COLLAPSED_KEY = 'enso-collapsed-secretary-group';
@@ -369,34 +369,8 @@ export function Sidebar({
       return next;
     });
   };
-  const [scratchCollapsed, setScratchCollapsed] = useState(() => {
-    try {
-      return localStorage.getItem(SCRATCH_COLLAPSED_KEY) === '1';
-    } catch {
-      return false;
-    }
-  });
-  const persistScratchCollapsed = (collapsed: boolean) => {
-    try {
-      localStorage.setItem(SCRATCH_COLLAPSED_KEY, collapsed ? '1' : '0');
-    } catch {
-      // 隐私模式或配额满时只保留本次内存状态
-    }
-  };
-  const toggleScratchCollapsed = () => {
-    setScratchCollapsed((prev) => {
-      const next = !prev;
-      persistScratchCollapsed(next);
-      return next;
-    });
-  };
-  const expandScratch = () => {
-    setScratchCollapsed((prev) => {
-      if (!prev) return prev;
-      persistScratchCollapsed(false);
-      return false;
-    });
-  };
+  const scratchFold = useStoredSectionFold('scratch');
+  const pinnedFold = useStoredSectionFold('pinned');
 
   // 项目自定义顺序(拖拽重排,存 localStorage;新项目追加末尾)
   const [projectOrderIds, setProjectOrderIds] = useState<string[]>(() =>
@@ -930,7 +904,6 @@ export function Sidebar({
   const scratchVisibleIds = scratchProject
     ? projectConversationIds(order, conversations, scratchProject.id)
     : [];
-  const scratchFolded = scratchCollapsed;
   const scratchShownCount = shownConversationCount(scratchVisibleIds.length, scratchRevealedExtra);
   const scratchHiddenIds = scratchVisibleIds.slice(scratchShownCount);
   const inActiveGroup = (id: string) => {
@@ -945,6 +918,7 @@ export function Sidebar({
     projectIds: activeProjectIds,
     archivedProjectIds,
     collapsedProjects,
+    pinnedFolded: pinnedFold.folded,
     revealedExtras,
     leadingIds: visibleActiveIds,
   });
@@ -974,7 +948,7 @@ export function Sidebar({
     if (index < 0) return undefined;
     const owner: 'active' | 'pinned' | 'project' = visibleActiveSet.has(id)
       ? 'active'
-      : visiblePinnedSet.has(id)
+      : !pinnedFold.folded && visiblePinnedSet.has(id)
         ? 'pinned'
         : 'project';
     if (owner !== surface) return undefined;
@@ -1440,7 +1414,7 @@ export function Sidebar({
             <button
               type="button"
               onClick={() => {
-                expandScratch();
+                scratchFold.expand();
                 void newConversation(scratchProject.id);
               }}
               className="mt-1 w-full rounded-lg px-3 py-2 text-center text-sm text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
@@ -1496,106 +1470,32 @@ export function Sidebar({
           )}
           {visiblePinnedIds.length > 0 && (
             <PinnedDropZone data-slot="pinned-section">
-              <SidebarSectionLabel section="pinned">{t('Pinned')}</SidebarSectionLabel>
-              <div className="flex flex-col">
-                <SortableContext
-                  items={visiblePinnedIds.map((id) => pinnedChatDragId(id))}
-                  strategy={verticalListSortingStrategy}
-                >
-                  {visiblePinnedIds.map((id) => (
-                    <SortablePinnedChat key={id} id={id} conversation={conversations[id]}>
-                      <ConversationRow
-                        id={id}
-                        conversation={conversations[id]}
-                        active={activeId === id}
-                        switchHint={switchHintFor(id, 'pinned')}
-                        locale={locale}
-                        nowTick={nowTick}
-                        hoverTitle={hoverProjectName(projects, conversations[id].projectId)}
-                        worktreeStatus={
-                          conversations[id].worktree ? worktreeStatuses[id] : undefined
-                        }
-                        isolated={Boolean(conversations[id].worktree)}
-                        onSelect={selectConversation}
-                        onTogglePin={togglePinConversation}
-                        onToggleArchive={(conversationId) =>
-                          void handleToggleArchive(conversationId)
-                        }
-                        onCleanupWorktree={(conversationId) =>
-                          void handleCleanupWorktree(conversationId)
-                        }
-                        onMoveToWorktree={(conversationId) =>
-                          void handleMoveToWorktree(conversationId)
-                        }
-                        onRemove={(conversationId) => void openRemoveConversation(conversationId)}
-                      />
-                    </SortablePinnedChat>
-                  ))}
-                </SortableContext>
-              </div>
-            </PinnedDropZone>
-          )}
-          {scratchSessionsEnabled && scratchProject && (
-            <div data-slot="scratch-section">
-              <div
-                data-enso="section-header"
-                data-section="scratch"
-                className="group flex items-center gap-1 pt-3.5 pr-1 pb-1 pl-2 text-[0.8214rem] font-medium text-subtle-foreground"
+              <SidebarFoldSection
+                section="pinned"
+                title={t('Pinned')}
+                count={visiblePinnedIds.length}
+                folded={pinnedFold.folded}
+                onToggle={pinnedFold.toggle}
               >
-                <button
-                  type="button"
-                  onClick={toggleScratchCollapsed}
-                  aria-expanded={!scratchFolded}
-                  className="flex min-w-0 flex-1 items-center gap-1 text-left transition-colors hover:text-foreground"
-                >
-                  <span className="min-w-0 truncate">{t('Temporary chats')}</span>
-                  <ChevronRight
-                    data-enso="tree-chevron"
-                    data-expanded={!scratchFolded || undefined}
-                    className={cn(
-                      'size-3 shrink-0 text-subtle-foreground transition-[opacity,transform] duration-150',
-                      !scratchFolded
-                        ? 'rotate-90 opacity-70 group-hover:opacity-100'
-                        : 'opacity-100'
-                    )}
-                  />
-                  <span className="ml-auto shrink-0 font-normal text-[0.7857rem] tabular-nums">
-                    {scratchVisibleIds.length}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className={SECTION_ACTION_CLASS}
-                  title={t('Start a temporary chat')}
-                  aria-label={t('Start a temporary chat')}
-                  onClick={() => {
-                    expandScratch();
-                    void newConversation(scratchProject.id);
-                  }}
-                >
-                  <Plus className="size-3.25" />
-                </button>
-              </div>
-              <AnimatePresence initial={false}>
-                {!scratchFolded && (
-                  <motion.div
-                    key="scratch-conversations"
-                    initial="initial"
-                    animate="animate"
-                    exit="exit"
-                    variants={heightVariants}
-                    className="overflow-hidden"
+                <div className="flex flex-col">
+                  <SortableContext
+                    items={visiblePinnedIds.map((id) => pinnedChatDragId(id))}
+                    strategy={verticalListSortingStrategy}
                   >
-                    <div className="flex flex-col">
-                      {scratchVisibleIds.slice(0, scratchShownCount).map((id) => (
+                    {visiblePinnedIds.map((id) => (
+                      <SortablePinnedChat key={id} id={id} conversation={conversations[id]}>
                         <ConversationRow
-                          key={id}
                           id={id}
                           conversation={conversations[id]}
                           active={activeId === id}
-                          switchHint={switchHintFor(id, 'project')}
+                          switchHint={switchHintFor(id, 'pinned')}
                           locale={locale}
                           nowTick={nowTick}
+                          hoverTitle={hoverProjectName(projects, conversations[id].projectId)}
+                          worktreeStatus={
+                            conversations[id].worktree ? worktreeStatuses[id] : undefined
+                          }
+                          isolated={Boolean(conversations[id].worktree)}
                           onSelect={selectConversation}
                           onTogglePin={togglePinConversation}
                           onToggleArchive={(conversationId) =>
@@ -1609,55 +1509,104 @@ export function Sidebar({
                           }
                           onRemove={(conversationId) => void openRemoveConversation(conversationId)}
                         />
-                      ))}
-                      {scratchVisibleIds.length > COLLAPSED_SESSION_LIMIT && (
-                        <div className="flex items-center gap-1 pl-2">
-                          {scratchHiddenIds.length > 0 && (
-                            <ContextMenu>
-                              <ContextMenuTrigger
-                                render={
-                                  (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setScratchRevealedExtra((prev) =>
-                                          nextRevealedExtra(scratchVisibleIds.length, prev)
-                                        )
-                                      }
-                                      className={SHOW_MORE_CLASS}
-                                    >
-                                      {t('Show {{n}} more', { n: scratchHiddenIds.length })}
-                                    </button>
-                                  ) as React.ReactElement<Record<string, unknown>>
-                                }
-                              />
-                              <ContextMenuPopup className="min-w-36">
-                                <ContextMenuItem
-                                  onClick={() => void handleArchiveMany(scratchHiddenIds)}
+                      </SortablePinnedChat>
+                    ))}
+                  </SortableContext>
+                </div>
+              </SidebarFoldSection>
+            </PinnedDropZone>
+          )}
+          {scratchSessionsEnabled && scratchProject && (
+            <div data-slot="scratch-section">
+              <SidebarFoldSection
+                section="scratch"
+                title={t('Temporary chats')}
+                count={scratchVisibleIds.length}
+                folded={scratchFold.folded}
+                onToggle={scratchFold.toggle}
+                actions={
+                  <button
+                    type="button"
+                    className={SECTION_ACTION_CLASS}
+                    title={t('Start a temporary chat')}
+                    aria-label={t('Start a temporary chat')}
+                    onClick={() => {
+                      scratchFold.expand();
+                      void newConversation(scratchProject.id);
+                    }}
+                  >
+                    <Plus className="size-3.25" />
+                  </button>
+                }
+              >
+                <div className="flex flex-col">
+                  {scratchVisibleIds.slice(0, scratchShownCount).map((id) => (
+                    <ConversationRow
+                      key={id}
+                      id={id}
+                      conversation={conversations[id]}
+                      active={activeId === id}
+                      switchHint={switchHintFor(id, 'project')}
+                      locale={locale}
+                      nowTick={nowTick}
+                      onSelect={selectConversation}
+                      onTogglePin={togglePinConversation}
+                      onToggleArchive={(conversationId) => void handleToggleArchive(conversationId)}
+                      onCleanupWorktree={(conversationId) =>
+                        void handleCleanupWorktree(conversationId)
+                      }
+                      onMoveToWorktree={(conversationId) =>
+                        void handleMoveToWorktree(conversationId)
+                      }
+                      onRemove={(conversationId) => void openRemoveConversation(conversationId)}
+                    />
+                  ))}
+                  {scratchVisibleIds.length > COLLAPSED_SESSION_LIMIT && (
+                    <div className="flex items-center gap-1 pl-2">
+                      {scratchHiddenIds.length > 0 && (
+                        <ContextMenu>
+                          <ContextMenuTrigger
+                            render={
+                              (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setScratchRevealedExtra((prev) =>
+                                      nextRevealedExtra(scratchVisibleIds.length, prev)
+                                    )
+                                  }
+                                  className={SHOW_MORE_CLASS}
                                 >
-                                  <Archive />
-                                  {t('Archive {{n}} conversations', {
-                                    n: scratchHiddenIds.length,
-                                  })}
-                                </ContextMenuItem>
-                              </ContextMenuPopup>
-                            </ContextMenu>
-                          )}
-                          {scratchRevealedExtra > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => setScratchRevealedExtra(prevRevealedExtra)}
-                              className={SHOW_MORE_CLASS}
+                                  {t('Show {{n}} more', { n: scratchHiddenIds.length })}
+                                </button>
+                              ) as React.ReactElement<Record<string, unknown>>
+                            }
+                          />
+                          <ContextMenuPopup className="min-w-36">
+                            <ContextMenuItem
+                              onClick={() => void handleArchiveMany(scratchHiddenIds)}
                             >
-                              {t('Collapse')}
-                            </button>
-                          )}
-                        </div>
+                              <Archive />
+                              {t('Archive {{n}} conversations', {
+                                n: scratchHiddenIds.length,
+                              })}
+                            </ContextMenuItem>
+                          </ContextMenuPopup>
+                        </ContextMenu>
+                      )}
+                      {scratchRevealedExtra > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setScratchRevealedExtra(prevRevealedExtra)}
+                          className={SHOW_MORE_CLASS}
+                        >
+                          {t('Collapse')}
+                        </button>
                       )}
                     </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
+                  )}
+                </div>
+              </SidebarFoldSection>
             </div>
           )}
           {orderedProjects.length > 0 && (
@@ -3585,14 +3534,14 @@ function ProjectOverflowMenu({ actions }: { actions: ProjectAction[] }) {
   );
 }
 
-/** 区块标签:纯文字,不占图标列(对应不可折叠的 Active / Pinned 等分区);actions 悬停才显示 */
+/** 区块标签:纯文字,不占图标列(对应不可折叠的 Active / Projects 等分区);actions 悬停才显示 */
 function SidebarSectionLabel({
   section,
   children,
   actions,
 }: {
   /** 主题用的稳定分区 id，写到 data-section */
-  section: 'active' | 'pinned' | 'projects' | 'pinned-projects';
+  section: 'active' | 'projects' | 'pinned-projects';
   children: React.ReactNode;
   actions?: React.ReactNode;
 }) {

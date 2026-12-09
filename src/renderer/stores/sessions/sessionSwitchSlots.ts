@@ -48,6 +48,8 @@ export function sessionSwitchSlotIds(input: {
   projectIds: readonly string[];
   archivedProjectIds?: readonly string[];
   collapsedProjects?: Record<string, boolean>;
+  /** 侧栏 Pinned 分组整块折叠：置顶行看不见，不占槽 */
+  pinnedFolded?: boolean;
   /** 该项目已额外露出的条数；缺省 0 = 只露折叠上限 */
   revealedExtras?: Record<string, number>;
   /** 侧栏「活跃中」可见行，占 Cmd+1… 最前槽 */
@@ -60,6 +62,7 @@ export function sessionSwitchSlotIds(input: {
     projectIds,
     archivedProjectIds = [],
     collapsedProjects = {},
+    pinnedFolded = false,
     revealedExtras = {},
     leadingIds = [],
   } = input;
@@ -74,8 +77,10 @@ export function sessionSwitchSlotIds(input: {
 
   for (const id of leadingIds) push(id);
 
-  const pinned = pinnedConversationIds(order, conversations, pinnedOrderIds, archivedProjectIds);
-  for (const id of pinned) push(id);
+  if (!pinnedFolded) {
+    const pinned = pinnedConversationIds(order, conversations, pinnedOrderIds, archivedProjectIds);
+    for (const id of pinned) push(id);
+  }
 
   for (const projectId of projectIds) {
     if (slots.length >= SESSION_SWITCH_SLOT_LIMIT) break;
