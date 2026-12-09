@@ -403,45 +403,48 @@ function stripMarkdownCode(markdown: string): string {
       if (close && close[0] === fence[0] && close.length >= fence.length) fence = null;
       continue;
     }
-    const backtickOpen = line.match(/^ {0,3}(`{3,})[^`]*$/)?.[1];
-    if (backtickOpen) {
-      fence = backtickOpen;
-      continue;
-    }
-    const tildeOpen = line.match(/^ {0,3}(~{3,})/)?.[1];
-    if (tildeOpen) {
-      fence = tildeOpen;
+    const open =
+      line.match(/^ {0,3}(`{3,})[^`]*$/)?.[1] ?? line.match(/^ {0,3}(~{3,})/)?.[1];
+    if (open) {
+      fence = open;
+      // 围栏会打断段落：留一个空行当块边界，免得围栏前后的落单反引号被配成一对
+      keptLines.push('');
       continue;
     }
     keptLines.push(line);
   }
   const withoutFences = keptLines.join('\n');
   if (!withoutFences.includes('`')) return withoutFences;
+  // 行内代码段不跨段落：按空行分块各自配对
+  return withoutFences.split(/(\n[ \t]*\n)/).map(stripInlineCode).join('');
+}
 
+function stripInlineCode(text: string): string {
+  if (!text.includes('`')) return text;
   let out = '';
   let i = 0;
-  const len = withoutFences.length;
+  const len = text.length;
   while (i < len) {
-    if (withoutFences[i] !== '`') {
-      const nextTick = withoutFences.indexOf('`', i);
+    if (text[i] !== '`') {
+      const nextTick = text.indexOf('`', i);
       if (nextTick === -1) {
-        out += withoutFences.slice(i);
+        out += text.slice(i);
         break;
       }
-      out += withoutFences.slice(i, nextTick);
+      out += text.slice(i, nextTick);
       i = nextTick;
     }
     let openEnd = i;
-    while (openEnd < len && withoutFences[openEnd] === '`') openEnd++;
+    while (openEnd < len && text[openEnd] === '`') openEnd++;
     const tickCount = openEnd - i;
 
     let j = openEnd;
     let closeStart = -1;
     while (j < len) {
-      const next = withoutFences.indexOf('`', j);
+      const next = text.indexOf('`', j);
       if (next === -1) break;
       let runEnd = next;
-      while (runEnd < len && withoutFences[runEnd] === '`') runEnd++;
+      while (runEnd < len && text[runEnd] === '`') runEnd++;
       if (runEnd - next === tickCount) {
         closeStart = next;
         j = runEnd;
@@ -454,7 +457,7 @@ function stripMarkdownCode(markdown: string): string {
       out += ' ';
       i = j;
     } else {
-      out += withoutFences.slice(i, openEnd);
+      out += text.slice(i, openEnd);
       i = openEnd;
     }
   }

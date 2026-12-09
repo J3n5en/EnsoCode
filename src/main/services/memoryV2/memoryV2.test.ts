@@ -138,9 +138,12 @@ describe('shared/memory/v2 pure helpers', () => {
       '',
       '真实链接 [[decisions/memory-v2.md]]。',
       '',
-      '结尾再提一次 ` 字符，同段 `[[x.md]]` 仍是示例。',
+      '结尾再提一次 ` 字符。',
     ].join('\n');
     expect(extractWikiLinks(md)).toEqual(['decisions/memory-v2.md']);
+
+    const aroundFence = ['前文 ` 落单', '```', 'code', '```', '[[decisions/a.md]] 后文 ` 落单'].join('\n');
+    expect(extractWikiLinks(aroundFence)).toEqual(['decisions/a.md']);
   });
 
   it('frontmatter 编解码可无损往返', () => {
