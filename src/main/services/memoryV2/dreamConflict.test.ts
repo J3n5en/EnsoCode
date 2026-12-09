@@ -389,6 +389,44 @@ describe('detectHighAuthorityConflictGuard', () => {
       expect(resolved.body).toBe('- 回复一律使用英文。');
     }
   });
+
+  it('keeps every prior Pending Conflict entry when Dream writes its own conflict section', () => {
+    const core = '- 回复一律使用中文。';
+    const oldEntries = [
+      '- [2026-12-01 (sess-9)] Unconfirmed conflicting claim: 回复使用英文',
+      '- [2026-12-03 (sess-12)] Unconfirmed conflicting claim: 中英混合回复',
+    ];
+    const newEntry = '- 2026-12-10: 某次会话要求日文回复，待确认。';
+    for (const source of ['user_stated', 'observed'] as const) {
+      const existing = makeDoc({
+        relPath: 'preferences/lang.md',
+        category: 'preferences',
+        source,
+        body: `${core}\n\n## Pending Conflict\n${oldEntries.join('\n')}`,
+      });
+      for (const proposedCore of [core, '- 回复一律使用日文。']) {
+        const res = detectHighAuthorityConflictGuard({
+          existing,
+          proposedBody: `${proposedCore}\n\n## Pending Conflict\n${newEntry}`,
+          contested: true,
+          reason: '整理冲突',
+        });
+        expect(res.contested).toBe(true);
+        expect(res.body).toContain(core);
+        expect(res.body.match(/## Pending Conflict/g)).toHaveLength(1);
+        for (const entry of [...oldEntries, newEntry]) expect(res.body).toContain(entry);
+      }
+
+      const keepsAll = `${core}\n\n## Pending Conflict\n${[...oldEntries, newEntry].join('\n')}`;
+      const passthrough = detectHighAuthorityConflictGuard({
+        existing,
+        proposedBody: keepsAll,
+        contested: true,
+      });
+      expect(passthrough.guarded).toBe(false);
+      expect(passthrough.body).toBe(keepsAll);
+    }
+  });
 });
 
 describe('isStaleCandidateDoc with appearances', () => {
