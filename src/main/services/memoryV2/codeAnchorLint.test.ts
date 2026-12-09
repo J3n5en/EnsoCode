@@ -294,6 +294,43 @@ describe('lintCodeAnchors & formatCodeAnchorDriftForDream', () => {
     }
   });
 
+  it('never reads secret files or leaks secrets from anchored code into the Dream prompt', () => {
+    const projectRoot = makeTempDir('enso-proj-secret-');
+    fs.mkdirSync(path.join(projectRoot, 'src'), { recursive: true });
+    const envSecret = 'sk-livesecretvalue1234567890';
+    fs.writeFileSync(
+      path.join(projectRoot, '.env'),
+      `NODE_ENV=production\nOPENAI_API_KEY=${envSecret}\n`,
+      'utf8'
+    );
+    const codeSecret = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
+    fs.writeFileSync(
+      path.join(projectRoot, 'src/client.ts'),
+      `export const client = createClient({\n  githubToken: '${codeSecret}',\n  retries: 3,\n});\n`,
+      'utf8'
+    );
+
+    const doc = makeDoc({
+      codeAnchors: [
+        { path: '.env', hash: 'stale', lines: [2, 2], excerpt: 'OPENAI_API_KEY=sk-oldvalue' },
+        {
+          path: 'src/client.ts',
+          hash: 'stale',
+          lines: [1, 4],
+          excerpt: "export const client = createClient({\n  githubToken: '',\n  retries: 2,\n});",
+        },
+      ],
+    });
+
+    const items = lintCodeAnchors([doc], projectRoot);
+    const envItem = items.find((item) => item.anchor.path === '.env');
+    expect(envItem?.currentText).toBeUndefined();
+    const prompt = formatCodeAnchorDriftForDream(items);
+    expect(prompt).toContain('src/client.ts');
+    expect(prompt).not.toContain(envSecret);
+    expect(prompt).not.toContain(codeSecret);
+  });
+
   it('keeps intact, moved, and deprecated docs silent while reporting changed and missing clearly', () => {
     const projectRoot = makeTempDir('enso-proj-');
     fs.mkdirSync(path.join(projectRoot, 'src'), { recursive: true });
