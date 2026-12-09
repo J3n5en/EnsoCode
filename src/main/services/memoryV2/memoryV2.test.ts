@@ -1905,6 +1905,44 @@ describe('L2 sessionSearch & v1→v2 Migration', () => {
     svc.close();
   });
 
+  it('memory_read 不传 offset/heading 读短文档时返回形状与分页前一致', async () => {
+    const dir = makeTempDir('enso-read-compat-');
+    const svc = new MemoryV2Service({
+      memoryRoot: () => dir,
+      sessionsDir: () => path.join(dir, 'sessions'),
+      llmResolver: async () => null,
+      transcriptReader: async () => [],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+    });
+    svc.getStore().writeDoc({
+      spaceId: 'proj:compat',
+      relPath: 'decisions/short.md',
+      title: '短决策',
+      body: '保持极简。',
+      source: 'observed',
+      allowResurrect: true,
+    });
+    const res = (await svc.invokeTool(
+      'read',
+      { path: 'decisions/short.md' },
+      { projectId: 'compat' }
+    )) as Record<string, unknown>;
+    expect(res.content).toBe('保持极简。');
+    for (const key of [
+      'truncated',
+      'totalChars',
+      'offset',
+      'nextOffset',
+      'hasMore',
+      'contentHash',
+      'headings',
+    ]) {
+      expect(res).not.toHaveProperty(key);
+    }
+    svc.close();
+  });
+
   it('memory_read 截断不切开 UTF-16 代理对（emoji / CJK 扩展 B）', () => {
     const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
     for (const body of ['😀'.repeat(4000), `x${'😀'.repeat(4000)}`, `x${'𠀀'.repeat(4000)}`]) {
