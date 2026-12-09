@@ -285,7 +285,7 @@ class UnusableToolCallError extends Error {
 function invalidToolArguments(state: ToolCallState): Error {
   return new UnusableToolCallError(
     `Invalid or incomplete tool-call JSON (characters=${state.argumentLength})`,
-    !state.complete,
+    state.objectRoot === true && !state.complete,
   );
 }
 
