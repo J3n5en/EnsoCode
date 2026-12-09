@@ -1401,7 +1401,7 @@ describe('review #907: unchanged body with new metadata is not a no-op', () => {
 });
 
 describe('conflict-guard false-positive polish for merges & broken-link repairs', () => {
-  it('allows merging another doc into a high-authority doc (growing ~700c -> ~1300c) while removing a dead link', () => {
+  it('allows merging another doc into a high-authority doc that keeps every prior rule while removing a dead link', () => {
     const existingBody = [
       '## 视觉验收标准',
       '- 任何 UI 改动完成后必须通过 CDP 截图目视检查，严禁仅靠单测或口头确认直接宣称完成。',
@@ -1429,17 +1429,7 @@ describe('conflict-guard false-positive polish for merges & broken-link repairs'
     ]);
 
     const mergedBody = [
-      '## 视觉验收标准（整合版）',
-      '- 任何 UI 改动完成后必须通过 CDP 截图目视检查，严禁仅靠单测或口头确认直接宣称完成。',
-      '- 重点核对布局对齐、对比度、暗色主题与窗口缩放边界，确认无遮挡、无溢出、无闪烁。',
-      '- 截图证据覆盖默认态、悬停态与错误态，关联参考 [[preferences/cdp-guide.md]]（已清理失效旧链）。',
-      '- 发现视觉回归时必须先定位对应组件样式与状态流，禁止使用 `!important` 或硬编码像素值敷衍。',
-      '- 验收前确认运行 `pnpm dev` 启动当前工作区最新构建，避免旧进程缓存造成误判。',
-      '- 弹窗与滚动容器需同步检查键盘焦点、ESC 关闭行为与滚动条遮挡情况，确保交互与视觉一致。',
-      '- 保留原有间距比例与信息层级，不要引入多余阴影、边框或动画噪音。',
-      '- 暗色与浅色主题切换后复查文本可读性、分割线对比度与图标高亮状态，避免硬编码浅色背景残留。',
-      '- 列表虚拟滚动与长文本截断场景验证省略号、tooltip 提示与窄窗口换行表现，避免横向溢出。',
-      '- 动效过渡保持克制且响应迅速，严禁在高频交互路径叠加卡顿动画或重排抖动。',
+      ...existingBody.replace('[[preferences/deleted.md]] 与 ', '').split('\n'),
       '',
       '## 合并补充：PR 截图上传规范',
       '- 提交 PR 附带视觉证据时，统一通过 `gh pr edit <n> --body-file body.md --attach ./shot.png#说明` 真实上传。',
@@ -1480,7 +1470,7 @@ describe('conflict-guard false-positive polish for merges & broken-link repairs'
     expect(resMergeOnly.body).toBe(mergedBody);
   });
 
-  it('allows fixing a broken link while adding verified details even when length grows or a stale backtick anchor is corrected', () => {
+  it('allows replacing a broken link and appending details, but keeps a user_stated backtick anchor', () => {
     const existingBody = [
       '## 在正确层级做验证',
       '- 排查状态不更新或输入无响应时，不要只盯着当前组件猜测，必须沿完整链路逐层验证。',
@@ -1500,11 +1490,9 @@ describe('conflict-guard false-positive polish for merges & broken-link repairs'
     ]);
 
     const repairedBody = [
-      '## 在正确层级做验证',
-      '- 排查状态不更新或输入无响应时，不要只盯着当前组件猜测，必须沿 UI -> store -> preload -> IPC -> Main -> worker 完整链路验证。',
-      '- 优先使用 CDP 截图、IPC 返回值与持久化文件核对可观察事实，参考 [[preferences/verification-isolation.md]]。',
-      '- 启动隔离实例时已核实环境变量为 `ENSO_USER_DATA_DIR`，避免污染本机日常配置目录。',
-      '- 严禁在未复现真实链路的情况下直接宣称根因已修复，每次回归都应留下可复现的验证步骤与边界条件记录。',
+      ...existingBody
+        .replace('[[experiences/removed-old-note.md]]', '[[preferences/verification-isolation.md]]')
+        .split('\n'),
       '- 新增核验：对于跨进程时序问题，需同时检查 worker 事件落盘顺序与 renderer reducer 的 seq 丢弃逻辑。',
     ].join('\n');
     expect(repairedBody.length).toBeGreaterThan(existingBody.length);
@@ -1512,7 +1500,7 @@ describe('conflict-guard false-positive polish for merges & broken-link repairs'
     const res = detectHighAuthorityConflictGuard({
       existing,
       proposedBody: repairedBody,
-      reason: 'update verified env var and replace broken link',
+      reason: 'replace broken link',
       linkTargets,
       nowIso: '2026-12-09T00:00:00.000Z',
     });
@@ -1520,6 +1508,16 @@ describe('conflict-guard false-positive polish for merges & broken-link repairs'
     expect(res.contested).toBe(false);
     expect(res.body).toBe(repairedBody);
     expect(res.body).not.toContain('removed-old-note.md');
+
+    const envVarRewrite = detectHighAuthorityConflictGuard({
+      existing,
+      proposedBody: repairedBody.replace('`ENSO_OLD_PROFILE_DIR`', '`ENSO_USER_DATA_DIR`'),
+      reason: 'update verified env var and replace broken link',
+      linkTargets,
+      nowIso: '2026-12-09T00:00:00.000Z',
+    });
+    expect(envVarRewrite.guarded).toBe(true);
+    expect(envVarRewrite.body.split('## Pending Conflict')[0]).toContain('`ENSO_OLD_PROFILE_DIR`');
   });
 
   it('still guards true contradictions (PostgreSQL->MySQL or dropping --frozen-lockfile without merge/broken-link context)', () => {
