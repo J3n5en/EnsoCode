@@ -80,7 +80,7 @@ import type { PlanRespondAction } from '@shared/planMode';
 import type { PresetImportDraft } from '@shared/presetImport';
 import type { PrivacyMaskRecord } from '@shared/privacyMask/report';
 import type { ProjectIconInfo } from '@shared/projectIcon';
-import type { SessionReminderSummary } from '@shared/reminders';
+import type { ReminderDraft, SessionReminder, SessionReminderSummary } from '@shared/reminders';
 import type { RemoteApi } from '@shared/remoteBridge';
 import { PARENT_HISTORY_TAIL_REFRESHED_CHANNEL } from '@shared/remoteDelta';
 import type {
@@ -1744,6 +1744,22 @@ const electronAPI = {
       ipcRenderer.invoke(IPC_CHANNELS.AGENT_REMINDERS_LIST),
     cancelReminders: (sessionId: string, reminderId?: string): Promise<AgentActionResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.AGENT_REMINDERS_CANCEL, sessionId, reminderId),
+    saveReminder: (
+      sessionId: string,
+      draft: ReminderDraft,
+      reminderId?: string
+    ): Promise<AgentActionResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.AGENT_REMINDERS_SAVE, sessionId, { reminderId, draft }),
+    pauseReminder: (
+      sessionId: string,
+      reminderId: string,
+      paused: boolean
+    ): Promise<AgentActionResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.AGENT_REMINDERS_PAUSE, sessionId, reminderId, paused),
+    runReminderNow: (sessionId: string, reminderId: string): Promise<AgentActionResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.AGENT_REMINDERS_RUN_NOW, sessionId, reminderId),
+    reminderDetail: (sessionId: string): Promise<SessionReminder[]> =>
+      ipcRenderer.invoke(IPC_CHANNELS.AGENT_REMINDERS_DETAIL, sessionId),
     onRemindersChanged: (
       callback: (push: { sessionId: string; reminders: SessionReminderSummary[] }) => void
     ): (() => void) => {

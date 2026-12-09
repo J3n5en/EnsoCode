@@ -11,7 +11,13 @@ import { normalizeLocale } from '@shared/i18n';
 import { type PersistedPairConversation, planPairResume } from '@shared/pair/headlessResume';
 import { treeWorkRunning } from '@shared/pair/sessionActivity';
 import { providerKeyFor } from '@shared/providers/providerKey';
-import { isValidReminderId } from '@shared/reminders';
+import {
+  isValidReminderId,
+  parseReminderDraft,
+  type ReminderDraft,
+  reminderDraftError,
+  type SessionReminder,
+} from '@shared/reminders';
 import { projectSafeJournal } from '@shared/safeJournalProjection';
 import { appendInboundImageLines } from '@shared/secretary/inboundImages';
 import { resolveSecretaryOps, type SecretaryOp } from '@shared/secretary/tools';
@@ -107,6 +113,7 @@ import {
   forkSession,
   isAgentWorkerReady,
   keepBackgroundTask,
+  pauseSessionReminder,
   promptChildSession,
   promptSession,
   providersFromSettings,
@@ -127,6 +134,8 @@ import {
   retrySession,
   rewindSession,
   rotateSession,
+  runSessionReminderNow,
+  saveSessionReminder,
   sendAgentCommand,
   sendBrowserResultToSession,
   sendComputerResultToSession,
@@ -315,7 +324,7 @@ import {
   readExternalSession,
 } from '../services/sessionImport';
 import { setSessionMuteOverride } from '../services/sessionMuteGate';
-import { readAllSessionReminders } from '../services/sessionReminders';
+import { readAllSessionReminders, readSessionReminders } from '../services/sessionReminders';
 import { SourceAuthorityRegistry } from '../services/sourceAuthorityRegistry';
 import { getSshConnectionStore, sshExecOptionsFromSecret } from '../services/sshConnectionStore';
 import { SubagentProgressPush } from '../services/subagentProgressPush';
@@ -364,6 +373,23 @@ function discardForkWorktree(conversationId: string): void {
 
 const isNonEmptyString = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0;
+
+/** 提醒管理按根会话寻址：子会话的提醒不在界面上管理 */
+const isReminderRootId = (value: unknown): value is string =>
+  isNonEmptyString(value) && !value.includes('::');
+
+/** 设置页保存提醒的入参：只认 reminderId / draft 两个键，草稿形状不对一律拒绝 */
+function parseReminderSaveRequest(
+  value: unknown
+): { reminderId?: string; draft: ReminderDraft } | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { reminderId, draft, ...rest } = value as Record<string, unknown>;
+  if (Object.keys(rest).length > 0) return undefined;
+  if (reminderId !== undefined && !isValidReminderId(reminderId)) return undefined;
+  const parsed = parseReminderDraft(draft);
+  if (!parsed) return undefined;
+  return { ...(reminderId !== undefined ? { reminderId } : {}), draft: parsed };
+}
 
 const isValidImages = (value: unknown): value is { data: string; mimeType: string }[] | undefined =>
   value === undefined ||
@@ -4398,6 +4424,48 @@ export function registerAgentHandlers(): void {
       // reminders.json 只由 worker 写：worker 没起或没就绪时命令排队，起来后照样生效
       const sent = clearSessionReminders(sessionId, reminderId);
       return sent.ok ? { ok: true } : { ok: false, error: sent.error ?? 'cancel failed' };
+    }
+  );
+
+  // 文件由 worker 写、Main 只读：冷会话也能看到完整提示词
+  ipcMain.handle(
+    IPC_CHANNELS.AGENT_REMINDERS_DETAIL,
+    (_event, sessionId: unknown): SessionReminder[] =>
+      isReminderRootId(sessionId) ? readSessionReminders(sessionId) : []
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.AGENT_REMINDERS_SAVE,
+    (_event, sessionId: unknown, request: unknown): AgentActionResult => {
+      if (!isReminderRootId(sessionId)) return { ok: false, error: 'invalid session id' };
+      const parsed = parseReminderSaveRequest(request);
+      if (!parsed) return { ok: false, error: 'invalid reminder' };
+      // 范围限制当场报给界面：worker 收到不合规的草稿只会静默丢弃
+      const rejected = reminderDraftError(parsed.draft, Date.now());
+      if (rejected) return { ok: false, error: rejected };
+      const sent = saveSessionReminder(sessionId, parsed.draft, parsed.reminderId);
+      return sent.ok ? { ok: true } : { ok: false, error: sent.error ?? 'save failed' };
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.AGENT_REMINDERS_PAUSE,
+    (_event, sessionId: unknown, reminderId: unknown, paused: unknown): AgentActionResult => {
+      if (!isReminderRootId(sessionId)) return { ok: false, error: 'invalid session id' };
+      if (!isValidReminderId(reminderId)) return { ok: false, error: 'invalid reminder id' };
+      if (typeof paused !== 'boolean') return { ok: false, error: 'invalid paused flag' };
+      const sent = pauseSessionReminder(sessionId, reminderId, paused);
+      return sent.ok ? { ok: true } : { ok: false, error: sent.error ?? 'pause failed' };
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.AGENT_REMINDERS_RUN_NOW,
+    (_event, sessionId: unknown, reminderId: unknown): AgentActionResult => {
+      if (!isReminderRootId(sessionId)) return { ok: false, error: 'invalid session id' };
+      if (!isValidReminderId(reminderId)) return { ok: false, error: 'invalid reminder id' };
+      const sent = runSessionReminderNow(sessionId, reminderId);
+      return sent.ok ? { ok: true } : { ok: false, error: sent.error ?? 'run failed' };
     }
   );
 
