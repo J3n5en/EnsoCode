@@ -373,10 +373,13 @@ function skipWrapperOptions(tokens: string[], start: number, wrapper: string): n
   return i;
 }
 
-/** 把一段命令拆成去引号的 token，并剥掉 shell 保留字、env 赋值与 sudo/xargs 之类的包装程序 */
-export function programTokens(segment: string): string[] {
+/**
+ * 把一段命令拆成去引号的 token，并剥掉 shell 保留字、env 赋值与 sudo/xargs 之类的包装程序。
+ * 默认按空白切；quoted 只给系统目录判定叠加用，见 classifySegment。
+ */
+export function programTokens(segment: string, quoted = false): string[] {
   // 被 unquote 清空的 token（{}、""）先占位，选项值才能和原命令行对齐（xargs -I {} rm …）
-  const tokens = splitTokens(segment).map(unquote);
+  const tokens = (quoted ? splitTokens(segment) : segment.trim().split(/\s+/)).map(unquote);
   let i = 0;
   for (;;) {
     while (
@@ -632,9 +635,12 @@ function classifySystemWrite(
   program: string,
   args: string[]
 ): ProtectedActionCategory | null {
-  // 重定向目标可能带引号且含空格（> "/mnt/c/Program Files/x"），整段取出来再判定
-  for (const match of segment.matchAll(/>>?\s*("[^"]*"|'[^']*'|[^\s|;&<>()]+)/g)) {
-    if (isSystemWriteTarget(match[1])) return 'deploy';
+  // 重定向目标可能带引号且含空格（> "/mnt/c/Program Files/x"），再整段取一次引号；
+  // 只叠加不替换，否则 > ""/etc/hosts 只取到空引号
+  for (const pattern of [/>>?\s*([^\s|;&<>()]+)/g, />>?\s*("[^"]*"|'[^']*')/g]) {
+    for (const match of segment.matchAll(pattern)) {
+      if (isSystemWriteTarget(match[1])) return 'deploy';
+    }
   }
   // sed 只有 -i（就地改写）才写文件，只读打印不算
   if (program === 'sed') {
@@ -660,7 +666,12 @@ function classifySegment(segment: string, depth: number): ProtectedActionCategor
   const args = tokens.slice(1);
   const sub = firstPositional(args);
 
-  const systemWrite = classifySystemWrite(segment, program, args);
+  // 带空格的引号路径（"C:\Program Files\x"）只有按引号切才认得出，但分段会切出不成对的引号，
+  // 按引号切会吞掉后面的参数：两种切法各判一次，任一判出就拦，只会比按空白切更严
+  const quoted = programTokens(segment, true);
+  const systemWrite =
+    classifySystemWrite(segment, program, args) ??
+    classifySystemWrite(segment, basename(quoted[0] ?? ''), quoted.slice(1));
   if (systemWrite) return systemWrite;
 
   if (SHELLS.has(program)) {

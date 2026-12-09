@@ -79,7 +79,9 @@ describe('classifyOwnerGatedCommand', () => {
 
   // 分段在 $( ) 处切开，引号成了不成对的半边；不能因此把后面的 git push 吞进一个 token
   it('命令替换赋值后的推送仍拦截', () => {
-    expect(classifyOwnerGatedCommand('v="$(git rev-parse HEAD)" git push origin main')).not.toBeNull();
+    expect(
+      classifyOwnerGatedCommand('v="$(git rev-parse HEAD)" git push origin main')
+    ).not.toBeNull();
   });
 });
 
