@@ -1,3 +1,4 @@
+import nodePath from 'node:path';
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type {
   ApprovalDecider,
@@ -15,6 +16,7 @@ import type {
   ProtectedActionCategory,
 } from '@shared/types/agent';
 import { rememberApprovalReview } from './approvalReviewRecords';
+import { readCurrentBranch } from './currentBranch';
 import {
   type CommandGuard,
   type CommandGuardHit,
@@ -25,7 +27,7 @@ import {
   stripSafeTempSubpathDeletes,
   TEMP_ROOT_RULE_ID,
 } from './dcg';
-import { classifyProtectedTool, mcpCommandText } from './protectedActions';
+import { classifyProtectedTool, implicitPushDirs, mcpCommandText } from './protectedActions';
 import { extractWriteTargetPaths } from './writeScope';
 
 /** no-approver：需要确认但本会话没人能确认（无人值守），不是用户拒绝 */
@@ -165,6 +167,36 @@ function guardCommand(kind: ApprovalKind, params: unknown): string | null {
 /** MCP 命令没有自己的方言：显式给 dcg 指定本机默认方言，规则本身不复制 */
 function guardDialect(kind: ApprovalKind): DcgDialect | undefined {
   return kind === 'mcp' ? mcpCommandDialect() : undefined;
+}
+
+/**
+ * 受保护类别，加上分类器看不出的一条：目标由当前分支决定的 git push（裸 `git push`、
+ * `git push origin HEAD`）在 main/master 上执行时算外发。分支按会话 cwd 现读；
+ * 读不到（不是仓库、分离 HEAD、超时、MCP 不知道 cwd）按受保护处理：
+ * 派出的会话都在特性分支 worktree 上能读到分支，不会因此被拦，被拦时写明目标分支即可。
+ */
+async function protectedCategoryAt(
+  tool: string,
+  kind: ApprovalKind,
+  params: unknown,
+  cwd: string | undefined
+): Promise<ProtectedActionCategory | null> {
+  const category = classifyProtectedTool(tool, kind, params);
+  if (category) return category;
+  const command = guardCommand(kind, params);
+  if (!command) return null;
+  const sessionCwd = kind === 'command' ? cwd : undefined;
+  for (const parts of implicitPushDirs(command)) {
+    const dir = parts && sessionCwd ? nodePath.resolve(sessionCwd, ...parts) : null;
+    const branch = dir ? await readCurrentBranch(dir) : null;
+    if (!branch || /^(main|master)$/i.test(branch)) return 'external-send';
+  }
+  return null;
+}
+
+function contextCwd(ctx: unknown): string | undefined {
+  const cwd = (ctx as { cwd?: unknown } | undefined)?.cwd;
+  return typeof cwd === 'string' && cwd ? cwd : undefined;
 }
 
 export type ApprovalReviewResult =
@@ -635,7 +667,7 @@ export function withApproval(
     ...definition,
     async execute(toolCallId, params, signal, onUpdate, ctx) {
       const floorCategory = gate.protectedFloor
-        ? classifyProtectedTool(definition.name, kind, params)
+        ? await protectedCategoryAt(definition.name, kind, params, contextCwd(ctx))
         : null;
       // MCP 工具的命令入参走同一条 dcg 判定，只是方言由本机决定
       const command = guardCommand(kind, params);
@@ -674,7 +706,12 @@ export function withApproval(
       let protectedCategory = floorCategory ?? (guard ? 'destructive' : null);
       if (protectedCategory || gate.needsApproval(kind, definition.name, params)) {
         if (!protectedCategory && gate.reviewerReplacesHuman) {
-          protectedCategory = classifyProtectedTool(definition.name, kind, params);
+          protectedCategory = await protectedCategoryAt(
+            definition.name,
+            kind,
+            params,
+            contextCwd(ctx)
+          );
         }
         const filePaths =
           kind === 'file-edit' || kind === 'file-write'

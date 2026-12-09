@@ -890,6 +890,97 @@ export function classifyProtectedCommand(command: string): ProtectedActionCatego
   return classifyCommandText(command, 0);
 }
 
+/** 换目录的命令（含 PowerShell 别名）：其后的 git push 在那个目录里执行 */
+const CD_PROGRAMS = new Set(['cd', 'pushd', 'chdir', 'set-location', 'sl', 'push-location']);
+/** git push 自己带值的选项：值不是 remote / refspec */
+const PUSH_VALUE_OPTIONS = new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec']);
+
+/**
+ * 目录参数的路径片段（相对会话 cwd，绝对路径由 path.resolve 覆盖）；含变量、通配或 `cd -` 时无法确定，返回 null。
+ */
+function literalDir(token: string | undefined): string[] | null {
+  if (token === undefined) return [os.homedir()];
+  if (!token || token === '-' || /[$`*?]/.test(token)) return null;
+  if (token === '~') return [os.homedir()];
+  if (token.startsWith('~/')) return [os.homedir(), token.slice(2)];
+  return [token];
+}
+
+/**
+ * 目标由当前分支决定的 git push：没有 refspec，或 refspec 是 HEAD / @ / HEAD:。
+ * 返回它执行的目录片段（`-C` 叠加，`--git-dir` / `--work-tree` 无法确定时为 null）；不是这种 push 返回 undefined。
+ */
+function implicitPushDir(args: string[]): string[] | null | undefined {
+  let dir: string[] | null = [];
+  let i = 0;
+  while (i < args.length && args[i].startsWith('-')) {
+    const token = args[i];
+    if (token === '-C') {
+      const next = literalDir(args[i + 1] ?? '');
+      dir = dir && next ? [...dir, ...next] : null;
+      i += 2;
+    } else if (token === '-c' || token === '--git-dir' || token === '--work-tree') {
+      if (token !== '-c') dir = null;
+      i += 2;
+    } else {
+      if (/^--(git-dir|work-tree)=/.test(token)) dir = null;
+      i++;
+    }
+  }
+  if (args[i] !== 'push') return undefined;
+  const positional: string[] = [];
+  const rest = args.slice(i + 1);
+  for (let j = 0; j < rest.length; j++) {
+    if (PUSH_VALUE_OPTIONS.has(rest[j])) j++;
+    else if (!rest[j].startsWith('-')) positional.push(rest[j]);
+  }
+  const refspecs = positional.slice(1);
+  const implicit = refspecs.length === 0 || refspecs.some((r) => /^\+?(HEAD|@):?$/.test(r));
+  return implicit ? dir : undefined;
+}
+
+function scanImplicitPush(
+  command: string,
+  depth: number,
+  found: { pushes: (string[] | null)[]; cds: (string[] | null)[] }
+): void {
+  let cumulative: string[] | null = [];
+  for (const segment of command.split(/\|\|?|&&?|;|\n|\$\(|`|\)/)) {
+    const tokens = programTokens(segment);
+    if (tokens.length === 0) continue;
+    const program = basename(tokens[0]).toLowerCase();
+    const args = tokens.slice(1);
+    if (SHELLS.has(program)) {
+      const c = args.indexOf('-c');
+      if (c !== -1 && depth < 3) scanImplicitPush(args.slice(c + 1).join(' '), depth + 1, found);
+    } else if (CD_PROGRAMS.has(program)) {
+      const target = literalDir(firstPositional(args));
+      cumulative = cumulative && target ? [...cumulative, ...target] : null;
+      found.cds.push(target, cumulative);
+    } else if (program === 'git') {
+      const dir = implicitPushDir(args);
+      if (dir !== undefined) found.pushes.push(dir);
+    }
+  }
+}
+
+/**
+ * 目标由当前分支决定的 git push（裸 `git push`、`git push origin HEAD`）可能在哪些目录执行。
+ * 分类器只看文本、不知道当前分支，交给有会话 cwd 的审批层去读分支。
+ * 每项是相对会话 cwd 的路径片段，null 表示无法确定；命令里出现过的每个 cd 目标都算候选，宁可多查。
+ * 没有这种 push 时返回空数组。
+ */
+export function implicitPushDirs(command: string): (string[] | null)[] {
+  const found = { pushes: [] as (string[] | null)[], cds: [] as (string[] | null)[] };
+  scanImplicitPush(command, 0, found);
+  const candidates: (string[] | null)[] = [];
+  for (const push of found.pushes) {
+    candidates.push(push);
+    for (const cd of found.cds) candidates.push(cd && push ? [...cd, ...push] : null);
+  }
+  return candidates;
+}
+
 const READ_VERBS = new Set([
   'get',
   'list',
