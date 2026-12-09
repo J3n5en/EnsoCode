@@ -25,6 +25,15 @@ export const MEMORY_V2_MAX_SNAPSHOT_LINES = 150;
 export const MEMORY_V2_MAX_ABSTRACT_CHARS = 160;
 export const MEMORY_V2_MAX_KEYWORDS = 8;
 export const MEMORY_V2_MAX_ALIASES = 8;
+export const MEMORY_V2_MAX_CODE_ANCHORS = 5;
+export const MEMORY_V2_MAX_ANCHOR_EXCERPT_CHARS = 300;
+
+export interface MemoryV2CodeAnchor {
+  path: string;
+  hash: string;
+  lines: [number, number];
+  excerpt: string;
+}
 
 export interface MemoryV2Frontmatter {
   title: string;
@@ -41,6 +50,8 @@ export interface MemoryV2Frontmatter {
   createdAt: string;
   updatedAt: string;
   derivedFrom?: string[];
+  /** 代码库锚点（最多 5 条），用于 0-token 静态漂移检测与行号重定位 */
+  codeAnchors?: MemoryV2CodeAnchor[];
 }
 
 export interface MemoryV2DerivedSessionMeta {
@@ -71,6 +82,7 @@ export interface MemoryV2Doc {
   createdAt: string;
   updatedAt: string;
   derivedFrom?: string[];
+  codeAnchors?: MemoryV2CodeAnchor[];
   /** 来源会话的提炼摘要元数据（从 session_cursors 关联，用于展示人类可读血缘信息） */
   derivedSessions?: MemoryV2DerivedSessionMeta[];
   usageCount: number;
@@ -656,6 +668,61 @@ export function deriveAbstractFromBody(body: string, title: string): string {
     : `${chars.slice(0, MEMORY_V2_MAX_ABSTRACT_CHARS - 1).join('')}…`;
 }
 
+/**
+ * 规范化代码锚点中的项目内相对 POSIX 路径，拒绝绝对路径、`..` 穿越、NUL 字节与盘符。
+ */
+export function normalizeCodeAnchorPath(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  let cleaned = raw.trim().replace(/\\/g, '/');
+  if (!cleaned || cleaned.includes('\0') || cleaned.startsWith('/') || cleaned.startsWith('~')) {
+    return null;
+  }
+  if (/^[a-zA-Z]:/.test(cleaned) || cleaned.includes(':')) return null;
+  while (cleaned.startsWith('./')) {
+    cleaned = cleaned.slice(2);
+  }
+  const rawParts = cleaned.split('/');
+  const parts: string[] = [];
+  for (const seg of rawParts) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') return null;
+    parts.push(seg);
+  }
+  return parts.length > 0 ? parts.join('/') : null;
+}
+
+/** 校验并归一化代码锚点数组（最多 5 条，excerpt 上限 300 字符，严格校验相对路径与行区间） */
+export function normalizeCodeAnchors(raw: unknown): MemoryV2CodeAnchor[] {
+  if (!Array.isArray(raw)) return [];
+  const out: MemoryV2CodeAnchor[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (out.length >= MEMORY_V2_MAX_CODE_ANCHORS) break;
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const path = normalizeCodeAnchorPath(obj.path);
+    if (!path) continue;
+    if (typeof obj.excerpt !== 'string') continue;
+    const normalizedExcerpt = obj.excerpt.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    if (!normalizedExcerpt.trim()) continue;
+    const excerpt = normalizedExcerpt.slice(0, MEMORY_V2_MAX_ANCHOR_EXCERPT_CHARS);
+
+    if (!Array.isArray(obj.lines) || obj.lines.length !== 2) continue;
+    const rawStart = Number(obj.lines[0]);
+    const rawEnd = Number(obj.lines[1]);
+    if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd)) continue;
+    const start = Math.max(1, Math.floor(rawStart));
+    const end = Math.max(start, Math.floor(rawEnd));
+
+    const hash = typeof obj.hash === 'string' ? obj.hash.trim().slice(0, 128) : '';
+    const dedupKey = `${path}:${start}-${end}:${excerpt}`;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    out.push({ path, hash, lines: [start, end], excerpt });
+  }
+  return out;
+}
+
 export function serializeMemoryMarkdown(frontmatter: MemoryV2Frontmatter, body: string): string {
   const keywords = [...new Set(frontmatter.keywords.map((k) => k.trim()).filter(Boolean))].slice(
     0,
@@ -695,6 +762,10 @@ export function serializeMemoryMarkdown(frontmatter: MemoryV2Frontmatter, body: 
   );
   if (frontmatter.derivedFrom && frontmatter.derivedFrom.length > 0) {
     lines.push(`derived_from: ${JSON.stringify([...new Set(frontmatter.derivedFrom)])}`);
+  }
+  const codeAnchors = normalizeCodeAnchors(frontmatter.codeAnchors);
+  if (codeAnchors.length > 0) {
+    lines.push(`code_anchors: ${JSON.stringify(codeAnchors)}`);
   }
   lines.push('---', '', body.trim(), '');
   return lines.join('\n');
@@ -745,6 +816,13 @@ export function parseMemoryMarkdown(
   const createdAt = unquoteYaml(kv.get('created_at') ?? '') || fallbackNow;
   const updatedAt = unquoteYaml(kv.get('updated_at') ?? '') || createdAt;
   const derivedFrom = parseYamlStringArray(kv.get('derived_from') ?? '');
+  const rawCodeAnchors = kv.get('code_anchors') ?? '';
+  let codeAnchors: MemoryV2CodeAnchor[] = [];
+  if (rawCodeAnchors.startsWith('[') && rawCodeAnchors.endsWith(']')) {
+    try {
+      codeAnchors = normalizeCodeAnchors(JSON.parse(rawCodeAnchors));
+    } catch {}
+  }
 
   return {
     frontmatter: {
@@ -759,6 +837,7 @@ export function parseMemoryMarkdown(
       createdAt,
       updatedAt,
       ...(derivedFrom.length > 0 ? { derivedFrom } : {}),
+      ...(codeAnchors.length > 0 ? { codeAnchors } : {}),
     },
     body,
   };

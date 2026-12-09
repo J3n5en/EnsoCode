@@ -18,7 +18,7 @@ function loadBetterSqlite3(): typeof Database {
  *   消除冗余写入与潜在重复 posting 风险，同时加速写盘与全量重建。
  * - 零 sqlite-vec、零向量 BLOB、零 KG 实体与关系表。
  */
-export const MEMORY_V2_INDEX_SCHEMA_VERSION = 8;
+export const MEMORY_V2_INDEX_SCHEMA_VERSION = 9;
 
 export function openMemoryV2IndexDb(dbPath: string): Database.Database {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -50,6 +50,7 @@ export function openMemoryV2IndexDb(dbPath: string): Database.Database {
           superseded_by TEXT,
           verified_at   TEXT,
           derived_json  TEXT NOT NULL DEFAULT '[]',
+          code_anchors_json TEXT NOT NULL DEFAULT '[]',
           content_hash  TEXT NOT NULL,
           created_at    TEXT NOT NULL,
           updated_at    TEXT NOT NULL,
@@ -169,6 +170,10 @@ export function openMemoryV2IndexDb(dbPath: string): Database.Database {
       }
       if (!docCols.has('verified_at')) {
         db.exec('ALTER TABLE docs ADD COLUMN verified_at TEXT');
+      }
+      // v8 -> v9：补齐防漂移代码锚点 code_anchors_json
+      if (!docCols.has('code_anchors_json')) {
+        db.exec("ALTER TABLE docs ADD COLUMN code_anchors_json TEXT NOT NULL DEFAULT '[]'");
       }
       // v5 -> v6：移除已无读者的只写 FTS5 表 docs_fts（检索由内存 BM25F 倒排索引承担）
       if (currentVersion > 0 && currentVersion < 6) {

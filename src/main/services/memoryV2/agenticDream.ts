@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { formatMemoryLintForDream, lintMemoryWorkspace } from '@shared/memory/lint';
@@ -14,6 +14,7 @@ import {
   type MemoryV2DreamResult,
   type MemoryV2Source,
   type MemoryV2Status,
+  normalizeCodeAnchors,
   normalizeMemoryRelPath,
 } from '@shared/memory/v2';
 import { redactSecrets } from '@shared/redactSecrets';
@@ -23,6 +24,7 @@ import {
   looseParse,
   type TranscriptMessage,
 } from '../memory/distill';
+import { formatCodeAnchorDriftForDream, lintCodeAnchors } from './codeAnchorLint';
 import {
   acquireDreamLease,
   collectWikiLinkTargets,
@@ -41,6 +43,7 @@ import {
   shouldBlockHighAuthorityDelete,
   shouldBlockHighAuthorityDeprecate,
 } from './dream';
+import { isSensitiveRelPath, resolveCanonicalRoot, resolveSafeProjectPath } from './projectSandbox';
 import { searchSessionTranscripts, sessionFilesInSpaces } from './sessionSearch';
 import type { MemoryV2Store } from './store';
 
@@ -97,56 +100,8 @@ const IGNORED_DIRS = new Set([
   'venv',
 ]);
 
-const SENSITIVE_FILE_RE =
-  /(^|\/)(\.env(\..*)?|\.npmrc|\.netrc|id_rsa(\..*)?|id_ed25519(\..*)?|.*\.(pem|key|p12|pfx|jks|keystore|sqlite|sqlite3|db)|.*secrets?\.[^/]+|.*credentials?\.[^/]+)$/i;
-
-function resolveCanonicalRoot(projectRoot: string | null | undefined): string | null {
-  if (!projectRoot?.trim()) return null;
-  try {
-    const real = fs.realpathSync(projectRoot);
-    return fs.statSync(real).isDirectory() ? real : null;
-  } catch {
-    return null;
-  }
-}
-
-function isSensitiveRelPath(relPath: string): boolean {
-  const normalized = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
-  return SENSITIVE_FILE_RE.test(normalized);
-}
-
-/** 严格解析并校验目标路径是否位于 projectRoot 之内（防 ../ 与 symlink 逃逸 + 屏蔽密钥文件） */
-export function resolveSafeProjectPath(
-  projectRoot: string,
-  relPath: string
-): { ok: true; fullPath: string; relPath: string } | { ok: false; error: string } {
-  const rootReal = resolveCanonicalRoot(projectRoot);
-  if (!rootReal) return { ok: false, error: 'Project root is unavailable.' };
-  const cleaned = relPath.replace(/\\/g, '/').trim();
-  if (!cleaned || cleaned.includes('\0') || path.isAbsolute(cleaned)) {
-    return { ok: false, error: 'Path must be a safe relative path inside the project root.' };
-  }
-  const candidate = path.resolve(rootReal, cleaned);
-  if (candidate !== rootReal && !candidate.startsWith(`${rootReal}${path.sep}`)) {
-    return { ok: false, error: 'Path escapes the project root.' };
-  }
-  if (!fs.existsSync(candidate)) {
-    return { ok: false, error: `Path does not exist: ${cleaned}` };
-  }
-  let realTarget: string;
-  try {
-    realTarget = fs.realpathSync(candidate);
-  } catch {
-    return { ok: false, error: `Cannot resolve path: ${cleaned}` };
-  }
-  if (realTarget !== rootReal && !realTarget.startsWith(`${rootReal}${path.sep}`)) {
-    return { ok: false, error: 'Symlink target escapes the project root.' };
-  }
-  const safeRel = path.relative(rootReal, realTarget).replace(/\\/g, '/');
-  if (isSensitiveRelPath(safeRel)) {
-    return { ok: false, error: 'Access to sensitive/secret files is blocked.' };
-  }
-  return { ok: true, fullPath: realTarget, relPath: safeRel };
+function sha256Body(body: string): string {
+  return createHash('sha256').update(body.trim(), 'utf8').digest('hex');
 }
 
 /** 只读沙箱工具：按子串/后缀查找项目文件 */
@@ -340,7 +295,7 @@ Strict rules:
    - Only overwrite in place when a newer session contains an explicit user reversal ("改为/换成/改用/不再使用/废弃/推翻/actually switch to/stop using"), and concisely note the superseded choice.
    - If a newer session contradicts a high-authority memory WITHOUT clear explicit user reversal (e.g. an experimental session or conflicting observation), DO NOT silently erase the prior constraint. Preserve it, append/maintain a concise "## Pending Conflict" section documenting both sides with date/session context, and set "contested": true.
 4. PRUNE [STALE_CANDIDATE] & TIGHTEN [LOW_ADOPTION]: Files marked [LOW_ADOPTION: N retrievals, 0 reads] are retrieved repeatedly by search but never opened by the agent (likely overly broad keywords or vague prose). Inspect and tighten their title/keywords/body into concrete facts, merge into a sharper topic, or delete obsolete non-user_stated noise.
-5. VERIFY BEFORE TRUSTING & RESOLVE WORKSPACE LINT:${hasCodeTools ? ' When an existing memory or new signal mentions specific file paths, scripts, or architecture, use code_find/code_grep/code_read to confirm it matches reality. Stamp "verified": true on notes you directly verified against the codebase. Fix stale paths in place, deprecate superseded decisions with "status":"deprecated" + "supersededBy", or delete defunct notes.' : ' Read relevant existing memories before modifying them so you never lose valid prior constraints.'} When a WORKSPACE LINT section lists broken links, stale syntheses, stale verifications, deprecated notes missing supersededBy, or unlinked mentions, address high-signal items concisely.
+5. VERIFY BEFORE TRUSTING & RESOLVE WORKSPACE LINT:${hasCodeTools ? ' When an existing memory or new signal mentions specific file paths, scripts, or architecture, use code_find/code_grep/code_read to confirm it matches reality. Stamp "verified": true on notes you directly verified against the codebase. Fix stale paths in place, deprecate superseded decisions with "status":"deprecated" + "supersededBy", or delete defunct notes.' : ' Read relevant existing memories before modifying them so you never lose valid prior constraints.'} When WORKSPACE LINT reports CODE ANCHOR DRIFT (\`[CHANGED]\`/\`[MISSING]\`), prioritize inspecting and updating or deprecating those drifted memories first; also address broken links, stale syntheses, stale verifications, deprecated notes missing supersededBy, or unlinked mentions concisely.
 6. WIKI CROSS-LINKS: Actively link 1-3 closely related catalog notes with \`[[target/file.md]]\` using exact relative paths.
 7. Preserve exact commands, flags, and file paths verbatim. Include 4-6 clean bilingual (Chinese + English) keywords without 1-2 char truncated fragments.
 8. Be token-efficient: batch read/verify calls together using {"actions":[...]}, and call {"action":"finish","summary":"..."} as soon as consolidation is complete. If nothing needs changing, finish immediately.
@@ -556,6 +511,9 @@ export async function runAgenticDream(
     const systemPrompt = buildAgenticSystemPrompt(hasCodeTools);
 
     const existingPathSet = new Set(existingDocs.map((d) => d.relPath));
+    const observedContentHashes = new Map<string, string>(
+      existingDocs.map((d) => [d.relPath, sha256Body(d.body)])
+    );
     const linkTargets = collectWikiLinkTargets(store.listDocs());
     const activeDatedLogs = existingDocs.filter(
       (d) => d.status !== 'deprecated' && isDatedLogMemoryPath(d.relPath)
@@ -611,7 +569,11 @@ export async function runAgenticDream(
         : '';
     const signalsSection = rawSignalsText || idleAuditDirective;
 
-    const lintSection = formatMemoryLintForDream(lintMemoryWorkspace(existingDocs));
+    const workspaceLintSection = formatMemoryLintForDream(lintMemoryWorkspace(existingDocs));
+    const codeAnchorDriftSection = projectRoot
+      ? formatCodeAnchorDriftForDream(lintCodeAnchors(existingDocs, projectRoot))
+      : '';
+    const lintSection = [workspaceLintSection, codeAnchorDriftSection].filter(Boolean).join('\n\n');
 
     const initialContext = [
       `SPACE: ${spaceId}`,
@@ -662,6 +624,7 @@ export async function runAgenticDream(
           if (!norm) return { done: false, output: `Error: invalid memory path "${p}".` };
           const doc = store.readDoc(spaceId, norm);
           if (!doc) return { done: false, output: `Not found: ${norm}` };
+          observedContentHashes.set(norm, sha256Body(doc.body));
           return {
             done: false,
             output: formatAgenticMemoryReadChunk(doc, act.offset),
@@ -822,6 +785,16 @@ export async function runAgenticDream(
             }
           }
 
+          const requestedCodeAnchors =
+            act.codeAnchors !== undefined
+              ? normalizeCodeAnchors(act.codeAnchors)
+              : act.code_anchors !== undefined
+                ? normalizeCodeAnchors(act.code_anchors)
+                : undefined;
+          const expectedContentHash = existingDoc
+            ? (observedContentHashes.get(norm) ?? sha256Body(existingDoc.body))
+            : undefined;
+
           const res = store.writeDoc({
             spaceId,
             relPath: norm,
@@ -833,13 +806,16 @@ export async function runAgenticDream(
             ...(requestedStatus ? { status: requestedStatus } : {}),
             ...(supersededBy ? { supersededBy } : {}),
             ...(!conflictGuarded && requestedVerify ? { verify: true } : {}),
+            ...(requestedCodeAnchors !== undefined ? { codeAnchors: requestedCodeAnchors } : {}),
             derivedFrom: sessionIds,
             allowResurrect: false,
             expectedSpaceGeneration: spaceGeneration,
+            ...(expectedContentHash ? { expectedContentHash } : {}),
           });
           if (res.status !== 'written') {
             return { done: false, output: `Blocked (${res.status}): ${res.reason}` };
           }
+          observedContentHashes.set(res.doc.relPath, sha256Body(res.doc.body));
           if (isNewFile) {
             existingPathSet.add(res.doc.relPath);
             if (res.doc.status !== 'deprecated') currentDocCount += 1;
@@ -884,6 +860,7 @@ export async function runAgenticDream(
           const del = store.deleteDoc(spaceId, norm, reason);
           if (!del.deleted) return { done: false, output: `Not found: ${norm}` };
           existingPathSet.delete(norm);
+          observedContentHashes.delete(norm);
           if (prev?.status !== 'deprecated') {
             currentDocCount = Math.max(0, currentDocCount - 1);
           }
