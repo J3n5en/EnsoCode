@@ -198,6 +198,16 @@ describe('HtmlVizRenderer 全屏预览顶栏', () => {
     expect(bar.className).toContain('justify-end');
   });
 
+  it('Windows：标题左右按原生窗口按钮占位对称让开，长标题不会画到关闭按钮上', () => {
+    chromeKind = 'windows';
+    const bar = openFullscreen();
+    const label = bar.querySelector('span') as HTMLElement | null;
+    expect(label).toBeTruthy();
+    // 顶栏右侧让出了原生按钮占位，标题右侧留白至少要同样大，左侧等量才能保持居中
+    expect(label?.style.right).toBe('137px');
+    expect(label?.style.left).toBe('137px');
+  });
+
   it('内联标题栏保持原布局：左侧标题、右侧按钮，标题不居中', () => {
     chromeKind = 'mac';
     const bar = container.querySelector('[data-enso="html-viz"] > div');
