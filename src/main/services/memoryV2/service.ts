@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -143,46 +144,148 @@ function readIdleDreamRuns(raw: string | null): { day: string; count: number } {
   return { day: '', count: 0 };
 }
 
+export interface FormatBoundedMemoryReadOptions {
+  maxChars?: number;
+  offset?: number;
+  heading?: string;
+}
+
 export interface BoundedMemoryReadContent {
   content: string;
   truncated: boolean;
   totalChars: number;
+  offset: number;
+  nextOffset: number | null;
+  hasMore: boolean;
   headings?: string[];
+  contentHash: string;
+}
+
+function sha256Hex(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+/** 在代码块之外查找匹配 Markdown `#`/`##`/`###` 标题的行首字符偏移（大小写不敏感子串匹配） */
+function findMarkdownHeadingOffset(body: string, headingQuery: string): number | null {
+  const needle = headingQuery
+    .trim()
+    .replace(/^#{1,3}\s+/, '')
+    .toLowerCase();
+  if (!needle) return null;
+
+  let fence: string | null = null;
+  let pos = 0;
+  while (pos < body.length) {
+    const nl = body.indexOf('\n', pos);
+    const lineEnd = nl === -1 ? body.length : nl;
+    const line = body.slice(pos, lineEnd);
+
+    if (fence !== null) {
+      const close = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/)?.[1];
+      if (close && close[0] === fence[0] && close.length >= fence.length) fence = null;
+    } else {
+      const open = line.match(/^ {0,3}(`{3,}|~{3,})/)?.[1];
+      if (open) {
+        fence = open;
+      } else {
+        const headingText = line.match(/^#{1,3}\s+(.+?)\s*$/)?.[1]?.trim();
+        if (headingText?.toLowerCase().includes(needle)) {
+          return pos;
+        }
+      }
+    }
+
+    if (nl === -1) break;
+    pos = nl + 1;
+  }
+  return null;
 }
 
 /**
- * 对 Agent `memory_read` 返回的正文做有界截断保护：
- * - 普通文档（<= maxChars）原样直出，零额外开销；
- * - 超长历史汇总（如 20k+ 字的 v1-decisions.md）优先在换行处截断、绝不切开代理对，
- *   章节大纲只放在 `headings` 字段，正文只追加定长提示，保证 content 不超过上限。
+ * 对 Agent `memory_read` 返回的正文做渐进式分页与有界截断保护：
+ * - 支持 `offset` 字符偏移续读与 `heading` 章节直跳（忽略围栏代码块中的 `#` 注释）；
+ * - 未超限时原样直出，超限时优先在换行处截断、绝不切开代理对，并给出 `nextOffset` / `hasMore` / `headings` / `contentHash`。
  */
 export function formatBoundedMemoryReadContent(
   body: string,
-  maxChars = MEMORY_READ_MAX_CHARS
+  maxCharsOrOpts: number | FormatBoundedMemoryReadOptions = MEMORY_READ_MAX_CHARS,
+  extraOpts?: Omit<FormatBoundedMemoryReadOptions, 'maxChars'>
 ): BoundedMemoryReadContent {
+  const maxChars =
+    typeof maxCharsOrOpts === 'number'
+      ? maxCharsOrOpts
+      : (maxCharsOrOpts.maxChars ?? MEMORY_READ_MAX_CHARS);
+  const rawOffset = typeof maxCharsOrOpts === 'number' ? extraOpts?.offset : maxCharsOrOpts.offset;
+  const rawHeading =
+    typeof maxCharsOrOpts === 'number' ? extraOpts?.heading : maxCharsOrOpts.heading;
+
   const totalChars = body.length;
-  if (totalChars <= maxChars) {
-    return { content: body, truncated: false, totalChars };
+  const contentHash = sha256Hex(body.trim());
+
+  let startOffset =
+    typeof rawOffset === 'number' && Number.isFinite(rawOffset)
+      ? Math.max(0, Math.floor(rawOffset))
+      : 0;
+  if (typeof rawHeading === 'string' && rawHeading.trim()) {
+    const headingPos = findMarkdownHeadingOffset(body, rawHeading);
+    if (headingPos !== null) startOffset = headingPos;
+  }
+  if (startOffset > totalChars) startOffset = totalChars;
+  if (startOffset > 0 && startOffset < totalChars) {
+    const cur = body.charCodeAt(startOffset);
+    const prev = body.charCodeAt(startOffset - 1);
+    if (cur >= 0xdc00 && cur <= 0xdfff && prev >= 0xd800 && prev <= 0xdbff) {
+      startOffset -= 1;
+    }
+  }
+
+  const remaining = totalChars - startOffset;
+  if (remaining <= maxChars) {
+    return {
+      content: startOffset === 0 ? body : body.slice(startOffset),
+      truncated: false,
+      totalChars,
+      offset: startOffset,
+      nextOffset: null,
+      hasMore: false,
+      contentHash,
+    };
   }
 
   const headings = extractMarkdownHeadings(body);
-  const notice =
-    `\n\n...[truncated: showing first section of ${totalChars} chars to protect context window. ` +
+  const buildNotice = (nextPos: number) =>
+    `\n\n...[truncated: showing chars ${startOffset}-${nextPos} of ${totalChars} to protect context window. ` +
     (headings.length > 0 ? 'See `headings` for the section outline. ' : '') +
-    `Use memory_search with specific keywords to fetch targeted sections.]`;
+    `Pass offset=${nextPos} or heading to read further.]`;
 
-  const sliceBudget = Math.max(0, maxChars - notice.length);
-  let cut = body.lastIndexOf('\n', sliceBudget);
-  if (cut < Math.floor(sliceBudget * 0.7)) {
-    cut = sliceBudget;
+  const maxNoticeLen = buildNotice(totalChars).length;
+  const sliceBudget = Math.max(0, maxChars - maxNoticeLen);
+  let cut = Math.min(totalChars, startOffset + sliceBudget);
+  const lastNl = body.lastIndexOf('\n', cut);
+  if (lastNl >= startOffset + Math.floor(sliceBudget * 0.7) && lastNl > startOffset) {
+    cut = lastNl;
+  } else if (cut > startOffset && cut < totalChars) {
     const prev = body.charCodeAt(cut - 1);
     if (prev >= 0xd800 && prev <= 0xdbff) cut -= 1;
   }
+  if (cut <= startOffset && sliceBudget > 0 && startOffset < totalChars) {
+    const code = body.charCodeAt(startOffset);
+    cut = Math.min(totalChars, startOffset + (code >= 0xd800 && code <= 0xdbff ? 2 : 1));
+  }
+
+  const nextOffset =
+    cut < totalChars ? (body.charCodeAt(cut) === 10 && cut + 1 < totalChars ? cut + 1 : cut) : null;
+  const hasMore = nextOffset !== null && nextOffset < totalChars;
+  const notice = buildNotice(nextOffset ?? cut);
 
   return {
-    content: `${body.slice(0, cut).trimEnd()}${notice}`,
+    content: `${body.slice(startOffset, cut).trimEnd()}${notice}`,
     truncated: true,
     totalChars,
+    offset: startOffset,
+    nextOffset,
+    hasMore,
+    contentHash,
     ...(headings.length > 0 ? { headings } : {}),
   };
 }
@@ -406,11 +509,19 @@ export class MemoryV2Service {
     if (op === 'read') {
       const rawPath = asNonEmptyString(params.path);
       if (!rawPath) throw new Error('path is required');
+      const offset =
+        typeof params.offset === 'number' && Number.isFinite(params.offset)
+          ? Math.max(0, Math.floor(params.offset))
+          : undefined;
+      const heading = asNonEmptyString(params.heading);
       const spaceIds = resolveTargetSpace(params.spaceId, params.projectId, ctx, false);
       for (const sp of spaceIds) {
         const doc = store.readDoc(sp, rawPath, { recordUsage: true });
         if (doc) {
-          const bounded = formatBoundedMemoryReadContent(doc.body);
+          const bounded = formatBoundedMemoryReadContent(doc.body, {
+            ...(offset !== undefined ? { offset } : {}),
+            ...(heading ? { heading } : {}),
+          });
           return {
             found: true,
             id: doc.id,
@@ -435,13 +546,13 @@ export class MemoryV2Service {
               : {}),
             updatedAt: doc.updatedAt,
             content: bounded.content,
-            ...(bounded.truncated
-              ? {
-                  truncated: true,
-                  totalChars: bounded.totalChars,
-                  ...(bounded.headings ? { headings: bounded.headings } : {}),
-                }
-              : {}),
+            totalChars: bounded.totalChars,
+            offset: bounded.offset,
+            nextOffset: bounded.nextOffset,
+            hasMore: bounded.hasMore,
+            contentHash: bounded.contentHash,
+            ...(bounded.truncated ? { truncated: true } : {}),
+            ...(bounded.headings ? { headings: bounded.headings } : {}),
           };
         }
       }

@@ -16,6 +16,7 @@ import {
   MEMORY_V2_MAX_KEYWORDS,
   MEMORY_V2_MAX_SNAPSHOT_LINES,
   type MemoryV2Category,
+  type MemoryV2CodeAnchor,
   type MemoryV2DiffOp,
   type MemoryV2DiffRecord,
   type MemoryV2Doc,
@@ -24,6 +25,7 @@ import {
   type MemoryV2Source,
   type MemoryV2SpaceSummary,
   type MemoryV2Status,
+  normalizeCodeAnchors,
   normalizeMemoryRelPath,
   parseMemoryMarkdown,
   renderIndexMarkdown,
@@ -61,6 +63,8 @@ export interface WriteMemoryV2Input {
   /** 便捷标记：true 时以本次写入时间作为 verifiedAt，表示已通过人工或代码核验 */
   verify?: boolean;
   derivedFrom?: string[];
+  /** 防漂移代码锚点（最多 5 条）；缺省沿用旧值，传数组时归一化覆盖 */
+  codeAnchors?: MemoryV2CodeAnchor[];
   /** true 表示用户显式主动写入，可覆盖同名墓碑；后台异步整理必须传 false（默认） */
   allowResurrect?: boolean;
   /** 写审计原因（可选） */
@@ -70,6 +74,11 @@ export interface WriteMemoryV2Input {
    * 与当前代次不一致（期间空间被删）时写入被拒绝；普通写入不传。
    */
   expectedSpaceGeneration?: number;
+  /**
+   * 乐观锁期望内容哈希（SHA-256 of existing body.trim()）。
+   * 若目标文档已存在且其当前 contentHash 与之不一致，则拒绝写入且不修改磁盘与索引。
+   */
+  expectedContentHash?: string;
 }
 
 export interface WriteMemoryV2ConflictInfo {
@@ -91,6 +100,7 @@ export type WriteMemoryV2Result =
       similarExisting?: SimilarMemoryHint[];
     }
   | { status: 'blocked_by_tombstone'; reason: string }
+  | { status: 'blocked'; reason: string }
   | { status: 'rejected'; reason: string };
 
 export interface SearchMemoryV2Input {
@@ -119,6 +129,26 @@ export interface SimilarMemoryHint {
   score: number;
 }
 
+export interface CosineSimilarityTarget {
+  relPath?: string;
+  text?: string;
+  title?: string;
+  keywords?: string[];
+}
+
+export interface CosineSimilarityOptions {
+  limit?: number;
+  minSimilarity?: number;
+  excludeRelPath?: string;
+}
+
+export interface CosineSimilarityHit {
+  relPath: string;
+  title: string;
+  similarity: number;
+  sharedTerms: string[];
+}
+
 interface DocRow {
   rowid?: number;
   id: string;
@@ -136,6 +166,7 @@ interface DocRow {
   superseded_by?: string | null;
   verified_at?: string | null;
   derived_json: string;
+  code_anchors_json?: string;
   content_hash: string;
   created_at: string;
   updated_at: string;
@@ -470,6 +501,15 @@ function parseStringArrayJson(raw: string | undefined): string[] {
   }
 }
 
+function parseCodeAnchorsJson(raw: string | undefined): MemoryV2CodeAnchor[] {
+  if (!raw || raw === '[]') return [];
+  try {
+    return normalizeCodeAnchors(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
 function rowToDoc(
   r: DocRow,
   pending?: { delta: number; lastUsedAt: string } | undefined
@@ -478,6 +518,7 @@ function rowToDoc(
   const aliases = parseStringArrayJson(r.aliases_json);
   const links = parseStringArrayJson(r.links_json);
   const derivedFrom = parseStringArrayJson(r.derived_json);
+  const codeAnchors = parseCodeAnchorsJson(r.code_anchors_json);
   const appearances = (r.appearances ?? 0) + (pending?.delta ?? 0);
   const lastUsedAt = maxIsoTimestamp(r.last_used_at, pending?.lastUsedAt);
   return {
@@ -498,6 +539,7 @@ function rowToDoc(
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     ...(derivedFrom.length > 0 ? { derivedFrom } : {}),
+    ...(codeAnchors.length > 0 ? { codeAnchors } : {}),
     usageCount: r.usage_count,
     appearances,
     lastUsedAt,
@@ -524,14 +566,28 @@ function dirSizeBytes(target: string): number {
   return total;
 }
 
+function extractRelPathSegmentText(relPath: string | undefined): string {
+  if (!relPath) return '';
+  return relPath
+    .replace(/\.md$/i, '')
+    .split(/[/\-_]+/)
+    .filter(Boolean)
+    .join(' ');
+}
+
 function buildKeywordsIndexSource(doc: {
+  relPath?: string;
   keywords: readonly string[];
   aliases?: readonly string[];
   abstract: string;
 }): string {
-  return doc.aliases && doc.aliases.length > 0
-    ? `${doc.keywords.join(' ')} ${doc.aliases.join(' ')} ${doc.abstract}`
-    : `${doc.keywords.join(' ')} ${doc.abstract}`;
+  const parts: string[] = [];
+  const pathText = extractRelPathSegmentText(doc.relPath);
+  if (pathText) parts.push(pathText);
+  if (doc.keywords.length > 0) parts.push(doc.keywords.join(' '));
+  if (doc.aliases && doc.aliases.length > 0) parts.push(doc.aliases.join(' '));
+  if (doc.abstract) parts.push(doc.abstract);
+  return parts.join(' ');
 }
 
 function buildPackedTokenMap(
@@ -733,9 +789,9 @@ export class MemoryV2Store {
       upsertDocReturningRowid: this.db.prepare(
         `INSERT INTO docs (
            id, space_id, rel_path, category, title, abstract, keywords_json, aliases_json, links_json,
-           body, source, status, superseded_by, verified_at, derived_json, content_hash, created_at, updated_at,
+           body, source, status, superseded_by, verified_at, derived_json, code_anchors_json, content_hash, created_at, updated_at,
            usage_count, appearances, last_used_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            category = excluded.category,
            title = excluded.title,
@@ -749,6 +805,7 @@ export class MemoryV2Store {
            superseded_by = excluded.superseded_by,
            verified_at = excluded.verified_at,
            derived_json = excluded.derived_json,
+           code_anchors_json = excluded.code_anchors_json,
            content_hash = excluded.content_hash,
            updated_at = excluded.updated_at,
            appearances = excluded.appearances,
@@ -758,9 +815,9 @@ export class MemoryV2Store {
       insertDocWithRowid: this.db.prepare(
         `INSERT INTO docs (
            rowid, id, space_id, rel_path, category, title, abstract, keywords_json, aliases_json, links_json,
-           body, source, status, superseded_by, verified_at, derived_json, content_hash, created_at, updated_at,
+           body, source, status, superseded_by, verified_at, derived_json, code_anchors_json, content_hash, created_at, updated_at,
            usage_count, appearances, last_used_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ),
       selectSpaceIndexRows: this.db.prepare(
         `SELECT rel_path, category, title, abstract, updated_at, usage_count, appearances, status
@@ -771,7 +828,7 @@ export class MemoryV2Store {
       ),
       selectDocSyncRow: this.db.prepare(
         `SELECT rowid, title, abstract, keywords_json, aliases_json, links_json, source, status, superseded_by, verified_at, derived_json,
-                content_hash, usage_count, appearances, last_used_at
+                code_anchors_json, content_hash, usage_count, appearances, last_used_at
          FROM docs WHERE id = ?`
       ),
       selectDocRowid: this.db.prepare('SELECT rowid FROM docs WHERE id = ?'),
@@ -834,6 +891,7 @@ export class MemoryV2Store {
         doc.supersededBy ?? null,
         doc.verifiedAt ?? null,
         doc.derivedFrom && doc.derivedFrom.length > 0 ? JSON.stringify(doc.derivedFrom) : '[]',
+        doc.codeAnchors && doc.codeAnchors.length > 0 ? JSON.stringify(doc.codeAnchors) : '[]',
         contentHash,
         doc.createdAt,
         doc.updatedAt,
@@ -1418,9 +1476,6 @@ export class MemoryV2Store {
         reason: 'Memory was explicitly deleted and is blocked from background write-back.',
       };
     }
-    if (allowResurrect) {
-      this.clearMatchingTombstones(input.spaceId, normRel, safeBody);
-    }
 
     const nowIso = (input.now ?? new Date()).toISOString();
     let beforeMarkdown: string | null = null;
@@ -1441,6 +1496,20 @@ export class MemoryV2Store {
     } else {
       beforeMarkdown = readFileIfExists(absPath);
       prevParsed = beforeMarkdown ? parseMemoryMarkdown(beforeMarkdown, normRel, nowIso) : null;
+    }
+
+    if (input.expectedContentHash !== undefined && prevParsed !== null) {
+      const existingHash = sha256(prevParsed.body.trim());
+      if (existingHash !== input.expectedContentHash) {
+        return {
+          status: 'blocked',
+          reason: 'Concurrent modification detected (contentHash mismatch).',
+        };
+      }
+    }
+
+    if (allowResurrect) {
+      this.clearMatchingTombstones(input.spaceId, normRel, safeBody);
     }
 
     const incomingSource: MemoryV2Source =
@@ -1570,6 +1639,11 @@ export class MemoryV2Store {
             ? input.verifiedAt.trim() || undefined
             : prevParsed?.frontmatter.verifiedAt;
 
+    const finalCodeAnchors =
+      input.codeAnchors !== undefined
+        ? normalizeCodeAnchors(input.codeAnchors)
+        : (prevParsed?.frontmatter.codeAnchors ?? []);
+
     const frontmatter: MemoryV2Frontmatter = {
       title: finalTitle,
       abstract: finalAbstract,
@@ -1582,6 +1656,7 @@ export class MemoryV2Store {
       createdAt: prevParsed?.frontmatter.createdAt ?? nowIso,
       updatedAt: nowIso,
       ...(mergedDerived.length > 0 ? { derivedFrom: mergedDerived } : {}),
+      ...(finalCodeAnchors.length > 0 ? { codeAnchors: finalCodeAnchors } : {}),
     };
 
     const afterMarkdown = serializeMemoryMarkdown(frontmatter, finalBody);
@@ -1645,6 +1720,9 @@ export class MemoryV2Store {
       createdAt: frontmatter.createdAt,
       updatedAt: frontmatter.updatedAt,
       ...(frontmatter.derivedFrom ? { derivedFrom: frontmatter.derivedFrom } : {}),
+      ...(frontmatter.codeAnchors && frontmatter.codeAnchors.length > 0
+        ? { codeAnchors: frontmatter.codeAnchors }
+        : {}),
       usageCount,
       appearances,
       lastUsedAt,
@@ -1698,6 +1776,7 @@ export class MemoryV2Store {
       supersededBy: parsed.frontmatter.supersededBy ?? null,
       verifiedAt: parsed.frontmatter.verifiedAt ?? null,
       derivedFrom: parsed.frontmatter.derivedFrom,
+      codeAnchors: parsed.frontmatter.codeAnchors ?? [],
       allowResurrect: true,
     });
   }
@@ -1735,6 +1814,7 @@ export class MemoryV2Store {
           superseded_by?: string | null;
           verified_at?: string | null;
           derived_json: string;
+          code_anchors_json?: string;
           content_hash: string;
           usage_count: number;
           appearances: number;
@@ -1752,6 +1832,7 @@ export class MemoryV2Store {
     const derivedSessions =
       derivedFrom && derivedFrom.length > 0 ? this.lookupDerivedSessions(derivedFrom) : undefined;
     const aliases = parsed.frontmatter.aliases;
+    const codeAnchors = parsed.frontmatter.codeAnchors;
     const doc: MemoryV2Doc = {
       id,
       spaceId,
@@ -1770,6 +1851,7 @@ export class MemoryV2Store {
       createdAt: parsed.frontmatter.createdAt,
       updatedAt: parsed.frontmatter.updatedAt,
       ...(derivedFrom ? { derivedFrom } : {}),
+      ...(codeAnchors && codeAnchors.length > 0 ? { codeAnchors } : {}),
       ...(derivedSessions && derivedSessions.length > 0 ? { derivedSessions } : {}),
       usageCount,
       appearances,
@@ -1789,7 +1871,8 @@ export class MemoryV2Store {
       row.keywords_json !== JSON.stringify(doc.keywords) ||
       (row.aliases_json ?? '[]') !== JSON.stringify(doc.aliases ?? []) ||
       (row.links_json ?? '[]') !== JSON.stringify(doc.links ?? []) ||
-      (row.derived_json ?? '[]') !== JSON.stringify(doc.derivedFrom ?? []);
+      (row.derived_json ?? '[]') !== JSON.stringify(doc.derivedFrom ?? []) ||
+      (row.code_anchors_json ?? '[]') !== JSON.stringify(doc.codeAnchors ?? []);
 
     if (needsSync) {
       if (pending) this.pendingAppearances.delete(id);
@@ -2799,6 +2882,154 @@ export class MemoryV2Store {
     return out;
   }
 
+  /**
+   * 基于进程内 SpaceInvertedIndex 的归一化 TF-IDF 余弦相似度检索（零磁盘 IO）：
+   * - 加权 TF：`2.5 * title + 1.5 * kw + 1.0 * body`，亚线性缩放 `1 + Math.log(wtf)`；
+   * - 平滑 IDF：`Math.log(1 + (N - df + 0.5) / (df + 0.5))`，当 `N >= 8` 时跳过 `df / N > 0.65` 的空间停用词；
+   * - L2 归一化余弦相似度落在 `[0, 1]`，附带按贡献排序的 Top-5 非冗余共享词 `sharedTerms`。
+   */
+  findSimilarByCosine(
+    spaceId: string,
+    target: CosineSimilarityTarget,
+    opts?: CosineSimilarityOptions
+  ): CosineSimilarityHit[] {
+    this.ensureSearchIndexLoaded();
+    const spaceIdx = this.spaceIndexes.get(spaceId);
+    if (!spaceIdx || spaceIdx.docs.size === 0) return [];
+
+    const N = spaceIdx.docs.size;
+    const limit = Math.max(1, Math.min(50, opts?.limit ?? 5));
+    const minSimilarity = Math.max(0, Math.min(1, opts?.minSimilarity ?? 0));
+    const targetNormRel = target.relPath ? normalizeMemoryRelPath(target.relPath) : null;
+    const excludeNorm = opts?.excludeRelPath ? normalizeMemoryRelPath(opts.excludeRelPath) : null;
+    const selfExclude = excludeNorm === null ? targetNormRel : null;
+
+    let targetPackedTf: Map<string, number> | null = null;
+    const hasExplicitContent =
+      target.text !== undefined || target.title !== undefined || target.keywords !== undefined;
+
+    if (targetNormRel && !hasExplicitContent) {
+      const existing = spaceIdx.docs.get(`${spaceId}/${targetNormRel}`);
+      if (!existing) return [];
+      targetPackedTf = existing.tokenPackedTf;
+    } else {
+      const titleToks = target.title ? tokenizeToArray(target.title) : [];
+      const kwParts: string[] = [];
+      const pathText = extractRelPathSegmentText(targetNormRel ?? target.relPath);
+      if (pathText) kwParts.push(pathText);
+      if (target.keywords && target.keywords.length > 0) {
+        kwParts.push(target.keywords.join(' '));
+      }
+      const kwToks = kwParts.length > 0 ? tokenizeToArray(kwParts.join(' ')) : [];
+      const bodyToks = target.text ? tokenizeToArray(target.text) : [];
+      targetPackedTf = buildPackedTokenMap(titleToks, kwToks, bodyToks);
+    }
+
+    if (targetPackedTf.size === 0) return [];
+
+    const isSpaceStop = (df: number): boolean => N >= 8 && df / N > 0.65;
+    const calcIdf = (df: number): number => Math.log(1 + (N - df + 0.5) / (df + 0.5));
+    const calcWeightedTf = (packed: number): number =>
+      2.5 * (packed >>> 20) + 1.5 * ((packed >>> 10) & 0x3ff) + (packed & 0x3ff);
+
+    let targetNormSq = 0;
+    const activeTerms: Array<{
+      tok: string;
+      tw: number;
+      idf: number;
+      posting: PostingList;
+    }> = [];
+
+    for (const [tok, packed] of targetPackedTf) {
+      const posting = spaceIdx.postings.get(tok);
+      const df = posting ? posting.docs.length : 0;
+      if (isSpaceStop(df)) continue;
+      const wtf = calcWeightedTf(packed);
+      if (wtf <= 0) continue;
+      const idf = calcIdf(df);
+      const tw = (1 + Math.log(wtf)) * idf;
+      targetNormSq += tw * tw;
+      if (posting) {
+        activeTerms.push({ tok, tw, idf, posting });
+      }
+    }
+
+    if (targetNormSq <= 0 || activeTerms.length === 0) return [];
+    const targetNorm = Math.sqrt(targetNormSq);
+
+    const accByDoc = new Map<
+      IndexedDoc,
+      { dot: number; terms: Array<{ tok: string; contrib: number }> }
+    >();
+
+    for (let i = 0; i < activeTerms.length; i++) {
+      const { tok, tw, idf, posting } = activeTerms[i];
+      const pDocs = posting.docs;
+      const pTfs = posting.packedTfs;
+      for (let k = 0; k < pDocs.length; k++) {
+        const doc = pDocs[k];
+        if (excludeNorm && doc.relPath === excludeNorm) continue;
+        if (selfExclude && doc.relPath === selfExclude) continue;
+        const dWtf = calcWeightedTf(pTfs[k]);
+        if (dWtf <= 0) continue;
+        const dw = (1 + Math.log(dWtf)) * idf;
+        const contrib = tw * dw;
+        let acc = accByDoc.get(doc);
+        if (!acc) {
+          acc = { dot: contrib, terms: [{ tok, contrib }] };
+          accByDoc.set(doc, acc);
+        } else {
+          acc.dot += contrib;
+          acc.terms.push({ tok, contrib });
+        }
+      }
+    }
+
+    if (accByDoc.size === 0) return [];
+
+    const results: CosineSimilarityHit[] = [];
+    for (const [doc, acc] of accByDoc) {
+      let docNormSq = 0;
+      for (const [tok, packed] of doc.tokenPackedTf) {
+        const posting = spaceIdx.postings.get(tok);
+        const df = posting ? posting.docs.length : 0;
+        if (isSpaceStop(df)) continue;
+        const dWtf = calcWeightedTf(packed);
+        if (dWtf <= 0) continue;
+        const idf = calcIdf(df);
+        const dw = (1 + Math.log(dWtf)) * idf;
+        docNormSq += dw * dw;
+      }
+      if (docNormSq <= 0) continue;
+
+      const rawSim = acc.dot / (targetNorm * Math.sqrt(docNormSq));
+      const clamped = Math.max(0, Math.min(1, rawSim));
+      if (clamped < minSimilarity) continue;
+
+      acc.terms.sort((a, b) => b.contrib - a.contrib || a.tok.localeCompare(b.tok));
+      const sharedTerms: string[] = [];
+      for (let i = 0; i < acc.terms.length && sharedTerms.length < 5; i++) {
+        const cand = acc.terms[i].tok;
+        const redundant = sharedTerms.some(
+          (s) =>
+            s === cand ||
+            (s.length >= 3 && cand.length >= 3 && (s.includes(cand) || cand.includes(s)))
+        );
+        if (!redundant) sharedTerms.push(cand);
+      }
+
+      results.push({
+        relPath: doc.relPath,
+        title: doc.title,
+        similarity: Number(clamped.toFixed(4)),
+        sharedTerms,
+      });
+    }
+
+    results.sort((a, b) => b.similarity - a.similarity || a.relPath.localeCompare(b.relPath));
+    return results.slice(0, limit);
+  }
+
   /** 会话启动热前缀（Frozen Snapshot）：带磁盘 stat 校验的内存缓存，未变更时零磁盘读取 */
   getHotSnapshot(
     spaces: readonly { spaceId: string; label?: string }[],
@@ -2991,6 +3222,9 @@ export class MemoryV2Store {
               ...(parsed.frontmatter.derivedFrom
                 ? { derivedFrom: parsed.frontmatter.derivedFrom }
                 : {}),
+              ...(parsed.frontmatter.codeAnchors && parsed.frontmatter.codeAnchors.length > 0
+                ? { codeAnchors: parsed.frontmatter.codeAnchors }
+                : {}),
               usageCount: 0,
               appearances: 0,
               lastUsedAt: null,
@@ -3064,6 +3298,7 @@ export class MemoryV2Store {
             doc.supersededBy ?? null,
             doc.verifiedAt ?? null,
             doc.derivedFrom && doc.derivedFrom.length > 0 ? JSON.stringify(doc.derivedFrom) : '[]',
+            doc.codeAnchors && doc.codeAnchors.length > 0 ? JSON.stringify(doc.codeAnchors) : '[]',
             contentHash,
             doc.createdAt,
             doc.updatedAt,
@@ -3237,6 +3472,7 @@ export class MemoryV2Store {
             ? { verify: true }
             : { verifiedAt: fm.verifiedAt ?? null }),
           derivedFrom: fm.derivedFrom,
+          codeAnchors: fm.codeAnchors ?? [],
           allowResurrect: true,
         });
         if (res.status === 'written') restored += 1;

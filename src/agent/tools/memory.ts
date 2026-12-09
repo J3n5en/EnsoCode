@@ -203,10 +203,14 @@ const normalizeReadParams = (raw: unknown, secretary: boolean): Record<string, u
   const path = trimStr(o.path) ?? trimStr(o.topic);
   const spaceId = inEnum(trimStr(o.spaceId) ?? trimStr(o.space), MEMORY_SEARCH_SPACES);
   const projectId = secretary ? trimStr(o.projectId) : undefined;
+  const offset = asClampedInt(o.offset, 0, Number.MAX_SAFE_INTEGER);
+  const heading = trimStr(o.heading);
   return {
     ...(path ? { path } : {}),
     ...(spaceId ? { spaceId } : {}),
     ...(projectId ? { projectId } : {}),
+    ...(offset !== undefined ? { offset } : {}),
+    ...(heading ? { heading } : {}),
   };
 };
 
@@ -358,7 +362,8 @@ export function createMemoryTools(
       'memory_read',
       'Memory read',
       'Read a full long-term memory Markdown file listed in the <long_term_memory> index ' +
-        '(for example `profile.md`, `preferences/workflow.md`, `decisions/storage.md`, or `experiences/preload.md`).',
+        '(for example `profile.md`, `preferences/workflow.md`, `decisions/storage.md`, or `experiences/preload.md`). ' +
+        'For long/truncated notes, pass `offset` (from `nextOffset`) or `heading` to read progressively.',
       schema(
         {
           path: {
@@ -369,6 +374,17 @@ export function createMemoryTools(
             type: 'string',
             enum: [...MEMORY_SEARCH_SPACES],
             description: "Optional space scope ('all' default, 'global', 'project', 'bot', 'chat')",
+          },
+          offset: {
+            type: 'integer',
+            minimum: 0,
+            description:
+              'Optional 0-based character offset to resume reading a truncated memory file',
+          },
+          heading: {
+            type: 'string',
+            description:
+              'Optional Markdown heading substring (case-insensitive) to jump directly to a section',
           },
           ...(secretary ? secretaryProjectId('read from a specific visible project space.') : {}),
         },

@@ -4,8 +4,8 @@ import type { MemoryV2Category } from '@shared/memory/v2';
  * Memory v2 双语分词、意图识别与通用查询解析。
  *
  * 设计要点：
- * 1. 索引仅切「英文词（按 . : / - _ 拆分，跳过单字符）+ CJK 2-gram」，去掉查询端不使用的 CJK 3-gram，
- *    索引体积与写入/重建耗时大幅下降；
+ * 1. 索引仅切「英文词（含代码标识符双轨切分：保留完整小写标识符 + 按 `_`/camelCase/PascalCase/字母数字边界拆出的 >=2 字符子词）+ CJK 2-gram」，
+ *    去掉查询端不使用的 CJK 3-gram，索引体积与写入/重建耗时大幅下降；
  * 2. 先做零成本规则意图识别，再在保留核心主题词的前提下剥离自然语言意图壳词（如「为什么决定用」「报错怎么修」），
  *    避免壳词碎片污染覆盖度门控；
  * 3. 对连续 CJK 片段的重叠 2-gram 按片段长度与整句上限压缩分母权重，
@@ -199,21 +199,28 @@ export function detectQueryIntent(query: string): QueryIntentResult {
     : { categories, boost: 1 };
 }
 
+function isAsciiUpper(c: number): boolean {
+  return c >= 65 && c <= 90;
+}
+
 function isAsciiLower(c: number): boolean {
   return c >= 97 && c <= 122;
 }
 
+function isAsciiAlpha(c: number): boolean {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+}
+
+function isAsciiDigit(c: number): boolean {
+  return c >= 48 && c <= 57;
+}
+
 function isAsciiAlnum(c: number): boolean {
-  return (c >= 97 && c <= 122) || (c >= 48 && c <= 57);
+  return isAsciiAlpha(c) || isAsciiDigit(c);
 }
 
-function isIndexSep(c: number): boolean {
-  // '.'=46, ':'=58, '/'=47, '-'=45, '_'=95
-  return c === 46 || c === 58 || c === 47 || c === 45 || c === 95;
-}
-
-function isIndexCont(c: number): boolean {
-  return isAsciiAlnum(c) || isIndexSep(c);
+function isAsciiIdentChar(c: number): boolean {
+  return isAsciiAlnum(c) || c === 95;
 }
 
 function isCjk(c: number): boolean {
@@ -223,58 +230,141 @@ function isCjk(c: number): boolean {
 function isStrongSingleTerm(term: string): boolean {
   if (term.length < 4 || GENERIC_SINGLE_TERMS.has(term)) return false;
   for (let i = 0; i < term.length; i++) {
-    if (!isAsciiAlnum(term.charCodeAt(i))) return false;
+    if (!isAsciiIdentChar(term.charCodeAt(i))) return false;
   }
   return true;
 }
 
+function isValidIndexToken(hasLetter: boolean, length: number): boolean {
+  return (hasLetter && length >= 2) || (!hasLetter && length >= 4);
+}
+
+/**
+ * 将保留原始大小写的代码标识符（仅含 `[A-Za-z0-9_]` 且无首尾 `_`）按 `_`、camelCase、
+ * PascalCase 与字母/数字边界切分为子 token，并追加到 `out`（去重跳过与 `fullLower` 相同的单段）。
+ *
+ * 边界规则：
+ * - `_` 分隔（`validate_permission` -> `validate`, `permission`）
+ * - `lower -> Upper`（`searchSessionTranscripts` -> `search`, `session`, `transcripts`）
+ * - `UPPER -> Upper + lower`（`HTTPServer` -> `http`, `server`）
+ * - `digit -> alpha`（`MemoryV2Store` -> `memory`, `v2`, `store`）
+ * - `alpha -> digit` 仅在当前子段长度 >= 2 时切分（保留 `v2` / `s3`，切分 `http2Server` -> `http`, `server`）
+ */
+function emitCodeIdentifierSubTokens(
+  text: string,
+  start: number,
+  end: number,
+  fullLower: string,
+  out: string[]
+): void {
+  let segStart = start;
+  while (segStart < end) {
+    while (segStart < end && text.charCodeAt(segStart) === 95) segStart += 1;
+    if (segStart >= end) break;
+    let segEnd = segStart;
+    while (segEnd < end && text.charCodeAt(segEnd) !== 95) segEnd += 1;
+
+    let partStart = segStart;
+    let partHasLetter = isAsciiAlpha(text.charCodeAt(partStart));
+    for (let j = segStart + 1; j <= segEnd; j++) {
+      let isBoundary = j === segEnd;
+      if (!isBoundary) {
+        const prev = text.charCodeAt(j - 1);
+        const curr = text.charCodeAt(j);
+        if (isAsciiLower(prev) && isAsciiUpper(curr)) {
+          isBoundary = true;
+        } else if (
+          isAsciiUpper(prev) &&
+          isAsciiUpper(curr) &&
+          j + 1 < segEnd &&
+          isAsciiLower(text.charCodeAt(j + 1))
+        ) {
+          isBoundary = true;
+        } else if (isAsciiDigit(prev) && isAsciiAlpha(curr)) {
+          isBoundary = true;
+        } else if (isAsciiAlpha(prev) && isAsciiDigit(curr) && j - partStart >= 2) {
+          isBoundary = true;
+        }
+      }
+
+      if (isBoundary) {
+        const partLen = j - partStart;
+        if (isValidIndexToken(partHasLetter, partLen)) {
+          const sub = text.slice(partStart, j).toLowerCase();
+          if (sub !== fullLower) {
+            out.push(sub);
+          }
+        }
+        partStart = j;
+        if (j < segEnd) {
+          partHasLetter = isAsciiAlpha(text.charCodeAt(j));
+        }
+      } else if (!partHasLetter && isAsciiAlpha(text.charCodeAt(j))) {
+        partHasLetter = true;
+      }
+    }
+
+    segStart = segEnd + 1;
+  }
+}
+
 /**
  * 从文本提取用于 FTS5 unicode61 与内存倒排索引的 token 数组：
- * - 英文词按 `. : / - _` 拆分，仅保留含字母且长度>=2 或 纯数字且长度>=4 的词；
+ * - 英文词与代码标识符双轨切分：在 `.toLowerCase()` 破坏大小写边界前保留完整小写标识符
+ *   （如 `memoryv2store`、`validate_permission`），并额外输出按 `_`/camelCase/PascalCase/字母数字边界
+ *   拆出的子词（仅保留含字母且长度>=2 或 纯数字且长度>=4 的词）；
  * - 中文连续串切 2-gram（单字仅在 runLen===1 时保留）；不再输出未使用的 3-gram。
  */
 export function tokenizeToArray(text: string): string[] {
   if (!text) return [];
-  const lower = text.toLowerCase();
-  const len = lower.length;
+  const len = text.length;
   const out: string[] = [];
 
   let i = 0;
   while (i < len) {
-    const c = lower.charCodeAt(i);
+    const c = text.charCodeAt(i);
     if (isAsciiAlnum(c)) {
       const start = i;
-      let hasLetter = isAsciiLower(c);
-      let hasSep = false;
+      let hasLetter = isAsciiAlpha(c);
+      let hasUnderscore = false;
+      let hasMixedBoundary = false;
+      let prev = c;
       i += 1;
       while (i < len) {
-        const nc = lower.charCodeAt(i);
-        if (!isIndexCont(nc)) break;
-        if (!hasLetter && isAsciiLower(nc)) hasLetter = true;
-        if (!hasSep && isIndexSep(nc)) hasSep = true;
-        i += 1;
-      }
-      if (!hasSep) {
-        const wLen = i - start;
-        if ((hasLetter && wLen >= 2) || (!hasLetter && wLen >= 4)) {
-          out.push(lower.slice(start, i));
-        }
-      } else {
-        let segStart = start;
-        let segHasLetter = false;
-        for (let k = start; k <= i; k++) {
-          const isEnd = k === i || isIndexSep(lower.charCodeAt(k));
-          if (isEnd) {
-            const segLen = k - segStart;
-            if ((segHasLetter && segLen >= 2) || (!segHasLetter && segLen >= 4)) {
-              out.push(lower.slice(segStart, k));
+        const nc = text.charCodeAt(i);
+        if (!isAsciiIdentChar(nc)) break;
+        if (nc === 95) {
+          hasUnderscore = true;
+        } else {
+          if (!hasLetter && isAsciiAlpha(nc)) hasLetter = true;
+          if (!hasMixedBoundary && prev !== 95) {
+            if (
+              (isAsciiLower(prev) && isAsciiUpper(nc)) ||
+              (isAsciiUpper(prev) && isAsciiLower(nc)) ||
+              (isAsciiDigit(prev) && isAsciiAlpha(nc)) ||
+              (isAsciiAlpha(prev) && isAsciiDigit(nc))
+            ) {
+              hasMixedBoundary = true;
             }
-            segStart = k + 1;
-            segHasLetter = false;
-          } else if (!segHasLetter && isAsciiLower(lower.charCodeAt(k))) {
-            segHasLetter = true;
           }
         }
+        prev = nc;
+        i += 1;
+      }
+
+      // 去掉末尾悬挂下划线（如 "foo_" -> "foo"）
+      let end = i;
+      while (end > start && text.charCodeAt(end - 1) === 95) {
+        end -= 1;
+      }
+
+      const wLen = end - start;
+      const fullLower = text.slice(start, end).toLowerCase();
+      if (isValidIndexToken(hasLetter, wLen)) {
+        out.push(fullLower);
+      }
+      if (hasUnderscore || hasMixedBoundary) {
+        emitCodeIdentifierSubTokens(text, start, end, fullLower, out);
       }
       continue;
     }
@@ -282,13 +372,13 @@ export function tokenizeToArray(text: string): string[] {
     if (isCjk(c)) {
       const start = i;
       i += 1;
-      while (i < len && isCjk(lower.charCodeAt(i))) i += 1;
+      while (i < len && isCjk(text.charCodeAt(i))) i += 1;
       const runLen = i - start;
       if (runLen === 1) {
-        out.push(lower.slice(start, i));
+        out.push(text.slice(start, i));
       } else {
         for (let k = start; k + 1 < i; k++) {
-          out.push(lower.slice(k, k + 2));
+          out.push(text.slice(k, k + 2));
         }
       }
       continue;
@@ -406,13 +496,17 @@ function extractUnitsAndConceptGroups(lower: string): ExtractedUnitsAndGroups {
       i += 1;
       while (i < len) {
         const nc = lower.charCodeAt(i);
-        if (!isAsciiAlnum(nc)) break;
+        if (!isAsciiIdentChar(nc)) break;
         if (!hasLetter && isAsciiLower(nc)) hasLetter = true;
         i += 1;
       }
-      const wLen = i - start;
-      if ((hasLetter && wLen >= 2) || (!hasLetter && wLen >= 4)) {
-        const w = lower.slice(start, i);
+      let end = i;
+      while (end > start && lower.charCodeAt(end - 1) === 95) {
+        end -= 1;
+      }
+      const wLen = end - start;
+      if (isValidIndexToken(hasLetter, wLen)) {
+        const w = lower.slice(start, end);
         if (!EN_STOPWORDS.has(w)) {
           pushToken(w, isStrongSingleTerm(w), 1, 'ascii');
         }
