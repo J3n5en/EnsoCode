@@ -370,7 +370,7 @@ describe('SessionSupervisor compact failure', () => {
           estimatedAfter: 130_000,
           tokensBefore: 140_000,
         },
-        'manual'
+        { trigger: 'manual', branch: [], threshold: 0 }
       );
       parentSession.emit({ type: 'compaction_end', aborted: true });
       throw new Error('Compaction cancelled');

@@ -17,6 +17,7 @@ export interface CompactBranchEntry {
       output?: number;
       cacheRead?: number;
       cacheWrite?: number;
+      contextTokens?: number;
     };
     stopReason?: string;
   };

@@ -77,7 +77,11 @@ async function stuckSession() {
   vi.spyOn(runtime, 'streamSimple').mockImplementation(() => {
     chatCalls += 1;
     contextTokens += 200;
-    const message = replies.shift() ?? reply('ok', contextTokens);
+    // 回复晚于发请求前落下的压缩：pi 按 timestamp <= 压缩时刻跳过旧回复，同一毫秒会被误跳
+    const message = {
+      ...(replies.shift() ?? reply('ok', contextTokens)),
+      timestamp: Date.now() + 1,
+    };
     const stream = createAssistantMessageEventStream();
     stream.push(
       message.stopReason === 'error'
@@ -107,7 +111,8 @@ async function stuckSession() {
   await resourceLoader.reload();
   const manager = SessionManager.create(cwd, path.join(root, 'sessions'));
   manager.appendMessage(user('earlier question'));
-  manager.appendMessage(reply('earlier answer', 2_000));
+  // 之前的回复也在阈值之上：回退后能重新报，只能是因为检查点不在分支上了
+  manager.appendMessage(reply('earlier answer', 112_000));
   manager.appendMessage(user('dump the big file'));
   manager.appendMessage(reply('x'.repeat(420_000), contextTokens));
   const { session } = await createAgentSession({
@@ -143,6 +148,7 @@ async function stuckSession() {
   const compactions = () => manager.getEntries().filter((entry) => entry.type === 'compaction');
   return {
     session,
+    manager,
     replies,
     starts,
     ends,
@@ -229,4 +235,48 @@ it('an overflow that cannot be compacted is reported even while threshold cancel
   await session.waitForIdle();
   expect(ends.at(-1)).toMatchObject({ reason: 'overflow', aborted: true });
   expect(reported).toHaveLength(2);
+}, 30_000);
+
+it('after the context drops below the threshold, the next stuck stretch reports again', async () => {
+  const { session, replies, reported } = await stuckSession();
+  await chat(session, 2);
+  expect(reported).toHaveLength(1);
+  // 一轮回复的占用回到阈值以下（例如用户切了个轻量任务、提供方缓存口径变化），这段卡顿已经结束
+  replies.push(reply('ok', 60_000));
+  await chat(session, 1);
+  expect(reported).toHaveLength(1);
+  // 再次停在阈值之上压不动：这是新的一段，用户要重新看到一条
+  await chat(session, 2);
+  expect(reported).toEqual([
+    expect.objectContaining({ reason: 'no_saving' }),
+    expect.objectContaining({ reason: 'no_saving' }),
+  ]);
+}, 30_000);
+
+it('after a rewind past the reported check, the next stuck stretch reports again', async () => {
+  const { session, manager, reported } = await stuckSession();
+  await chat(session, 2);
+  expect(reported).toHaveLength(1);
+  // 回退到那条大回复：之后的轮次都不在当前分支上了
+  const big = manager
+    .getBranch()
+    .find(
+      (entry) =>
+        entry.type === 'message' &&
+        entry.message.role === 'assistant' &&
+        JSON.stringify(entry.message.content).length > 400_000
+    );
+  manager.branch(big!.id);
+  await chat(session, 1);
+  expect(reported).toHaveLength(2);
+}, 30_000);
+
+it('after switching to a model with another window, the next stuck stretch reports again', async () => {
+  const { session, reported } = await stuckSession();
+  await chat(session, 2);
+  expect(reported).toHaveLength(1);
+  await session.setModel({ ...model!, contextWindow: 125_000 });
+  await chat(session, 1);
+  expect(reported).toHaveLength(2);
+  expect(reported[1]).toMatchObject({ contextWindow: 125_000 });
 }, 30_000);
