@@ -507,6 +507,21 @@ export function computeConversationSubtitle(input: {
   return parts.length > 0 ? parts.join(' · ') : undefined;
 }
 
+/**
+ * 项目视图里一个项目的会话。shown 受筛选影响，只管显示；removable 是该项目全部未归档根会话，
+ * 移除项目时必须连被筛掉的一起删，否则会留下项目已不存在的孤儿会话。
+ */
+export function projectViewConversationIds(
+  all: readonly string[],
+  filteredIdSet: ReadonlySet<string>,
+  filtering: boolean
+): { shown: string[]; removable: string[] } {
+  return {
+    shown: filtering ? all.filter((id) => filteredIdSet.has(id)) : [...all],
+    removable: [...all],
+  };
+}
+
 /** 找出所有未读的根会话（用于「全部标为已读」） */
 export function unreadConversationIds(
   order: readonly string[],

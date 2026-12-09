@@ -235,6 +235,7 @@ import {
   isInboxViewActive,
   listSidebarEnvironments,
   projectEnvironmentId,
+  projectViewConversationIds,
   type SidebarSectionBucket,
   sortConversationIds,
   sortProjectsByPreference,
@@ -2037,14 +2038,12 @@ export function Sidebar({
               >
                 {(() => {
                   const projectNode = (project: Project) => {
-                    const rawProjectConversations = projectConversationIds(
-                      order,
-                      conversations,
-                      project.id
-                    );
-                    const projectConversations = hasProjectViewFilter
-                      ? rawProjectConversations.filter((id) => filteredIdSet.has(id))
-                      : rawProjectConversations;
+                    const { shown: projectConversations, removable: removableConversations } =
+                      projectViewConversationIds(
+                        projectConversationIds(order, conversations, project.id),
+                        filteredIdSet,
+                        hasProjectViewFilter
+                      );
                     const onlyArchived = projectHasOnlyArchivedConversations(
                       order,
                       conversations,
@@ -2152,7 +2151,7 @@ export function Sidebar({
                           setPendingRemove({
                             kind: 'project',
                             project,
-                            conversationIds: projectConversations,
+                            conversationIds: removableConversations,
                           }),
                       },
                     ];
