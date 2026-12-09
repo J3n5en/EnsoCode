@@ -181,6 +181,31 @@ describe('HtmlVizRenderer 全屏预览顶栏', () => {
     chromeKind = 'linux';
     expect(openFullscreen().style.paddingRight).toBe('');
   });
+
+  it('全屏顶栏的标题水平居中，按钮仍贴右', () => {
+    chromeKind = 'mac';
+    const bar = openFullscreen();
+    const label = bar.querySelector('span');
+    expect(label).toBeTruthy();
+    const classes = label?.className ?? '';
+    // 脱离文档流 + text-center：标题落在窗口水平中线上，不被左右两侧内容宽度带偏
+    expect(classes).toContain('absolute');
+    expect(classes).toContain('text-center');
+    // 左右等量留白（inset-x）避开右侧按钮，标题过长时省略而不是压在按钮上
+    expect(classes).toContain('inset-x-14');
+    expect(classes).toContain('truncate');
+    // 标题脱离文档流后，弹性布局只剩按钮，得靠 justify-end 把它留在右端
+    expect(bar.className).toContain('justify-end');
+  });
+
+  it('内联标题栏保持原布局：左侧标题、右侧按钮，标题不居中', () => {
+    chromeKind = 'mac';
+    const bar = container.querySelector('[data-enso="html-viz"] > div');
+    expect(bar?.className).toContain('justify-between');
+    const classes = bar?.querySelector('span')?.className ?? '';
+    expect(classes).not.toContain('absolute');
+    expect(classes).not.toContain('text-center');
+  });
 });
 
 describe('HtmlVizRenderer 保存图片', () => {
