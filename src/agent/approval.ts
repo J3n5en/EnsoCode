@@ -304,9 +304,12 @@ export class ApprovalGate {
     return this.protectedFloor && classifyProtectedTool(tool, kind, params) !== null;
   }
 
-  /** 代审 auto_allow 之后记账：受保护动作与强制审批永远不记账（单次放行） */
+  /**
+   * 代审 auto_allow 之后记账：受保护动作与强制审批永远不记账（单次放行）。
+   * 记忆只在 assistant 档被查，也只在 assistant 档写：别的档位里代审是顶替真人，那次放行不能留到切档之后
+   */
   private rememberAutoAllowed(info: ApprovalRequestInfo, memoKey: string | null): void {
-    if (!memoKey || alwaysHuman(info)) return;
+    if (!memoKey || alwaysHuman(info) || this.mode !== 'assistant') return;
     this.autoAllowed.add(memoKey);
     if (this.autoAllowed.size > MEMO_MAX_ENTRIES) {
       const oldest = this.autoAllowed.values().next().value;
