@@ -159,6 +159,8 @@ export interface BoundedMemoryReadContent {
   hasMore: boolean;
   headings?: string[];
   contentHash: string;
+  /** 传了 heading 但正文里没有匹配的章节标题；此时 content 只有提示与可用标题，不含正文 */
+  headingNotFound?: true;
 }
 
 function sha256Hex(text: string): string {
@@ -228,7 +230,27 @@ export function formatBoundedMemoryReadContent(
       : 0;
   if (typeof rawHeading === 'string' && rawHeading.trim()) {
     const headingPos = findMarkdownHeadingOffset(body, rawHeading);
-    if (headingPos !== null) startOffset = headingPos;
+    if (headingPos === null) {
+      const headings = extractMarkdownHeadings(body);
+      const query = rawHeading.trim();
+      return {
+        content:
+          `[heading not found: "${query}". ` +
+          (headings.length > 0
+            ? `Available headings: ${headings.join(' | ')}. Pass one of them as heading, `
+            : 'This note has no section headings. ') +
+          'or pass offset=0 to read from the start.]',
+        truncated: false,
+        totalChars,
+        offset: 0,
+        nextOffset: totalChars > 0 ? 0 : null,
+        hasMore: totalChars > 0,
+        contentHash,
+        headingNotFound: true,
+        ...(headings.length > 0 ? { headings } : {}),
+      };
+    }
+    startOffset = headingPos;
   }
   if (startOffset > totalChars) startOffset = totalChars;
   if (startOffset > 0 && startOffset < totalChars) {
@@ -555,6 +577,7 @@ export class MemoryV2Service {
                   hasMore: bounded.hasMore,
                   contentHash: bounded.contentHash,
                   ...(bounded.truncated ? { truncated: true } : {}),
+                  ...(bounded.headingNotFound ? { headingNotFound: true } : {}),
                   ...(bounded.headings ? { headings: bounded.headings } : {}),
                 }
               : {}),
