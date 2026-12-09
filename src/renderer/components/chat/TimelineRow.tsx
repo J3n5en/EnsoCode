@@ -407,6 +407,21 @@ function itemEqual(prev: TimelineRowProps, next: TimelineRowProps): boolean {
         a.messages.every((text, i) => text === b.messages[i]) &&
         a.tools.length === b.tools.length
       );
+    case 'reminder-turns':
+      return (
+        b.kind === 'reminder-turns' &&
+        a.expanded === b.expanded &&
+        a.label === b.label &&
+        a.turns.length === b.turns.length &&
+        a.turns.every(
+          (turn, i) =>
+            turn === b.turns[i] ||
+            (turn.key === b.turns[i]?.key &&
+              turn.at === b.turns[i]?.at &&
+              turn.durationMs === b.turns[i]?.durationMs)
+        ) &&
+        a.children.length === b.children.length
+      );
   }
 }
 
@@ -842,6 +857,77 @@ function RawSyntheticNotice({ tag, body }: { tag: string; body: string }) {
         <pre className="mt-1.5 max-h-80 overflow-auto font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words">
           {trimmed.slice(nl + 1)}
         </pre>
+      )}
+    </div>
+  );
+}
+
+/**
+ * 同一个提醒连续触发的轮次：默认一行（label · 触发时间 · 次数），
+ * 点开才平铺每次的完整注入原文与用时；每次触发仍可复制原文、回退到那一轮。
+ */
+function ReminderTurnsRow({
+  item,
+  onToggle,
+}: {
+  item: Extract<TimelineItem, { kind: 'reminder-turns' }>;
+  onToggle?: (key: string) => void;
+}) {
+  const { t } = useI18n();
+  const last = item.turns[item.turns.length - 1];
+  const label = item.label ?? t('Reminder');
+  return (
+    <div
+      data-enso="reminder-turns"
+      data-open={item.expanded ? 'true' : 'false'}
+      className={cn('my-1 w-full min-w-0', NOTICE_FRAME)}
+    >
+      <button
+        type="button"
+        aria-expanded={item.expanded}
+        onClick={() => onToggle?.(item.key)}
+        className="flex w-full min-w-0 items-start gap-2 text-left text-muted-foreground enabled:hover:text-foreground"
+      >
+        <ChevronRight
+          className={cn(
+            'mt-0.5 h-3 w-3 shrink-0 transition-transform',
+            item.expanded && 'rotate-90'
+          )}
+        />
+        <AlarmClock className={NOTICE_ICON} />
+        <span className="min-w-0 flex-1 truncate text-foreground">
+          {typeof last?.at === 'number'
+            ? t('{{label}} · triggered {{time}} · {{count}} times', {
+                label,
+                time: formatClock(last.at),
+                count: item.turns.length,
+              })
+            : t('{{label}} · {{count}} times', { label, count: item.turns.length })}
+        </span>
+      </button>
+      {item.expanded && (
+        <div className="mt-1.5 space-y-2 border-t border-border/60 pt-1.5">
+          {item.turns.map((turn) => (
+            <div key={turn.key} data-enso="reminder-turn" className="space-y-1">
+              <div className="flex min-w-0 items-center gap-2 text-[11px]">
+                {typeof turn.at === 'number' && <span>{formatClock(turn.at)}</span>}
+                {turn.durationMs !== undefined && (
+                  <span>
+                    · {t('took {{duration}}', { duration: formatDuration(turn.durationMs) })}
+                  </span>
+                )}
+                {/* 换代前的旧段 key 带前缀，不是消息下标：那里不给回退入口 */}
+                {Number.isFinite(Number(turn.key)) && (
+                  <RewindButton messageIndex={Number(turn.key)} />
+                )}
+                <UserPromptCopy text={turn.text} />
+              </div>
+              <pre className="max-h-64 overflow-auto font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-foreground">
+                {turn.text}
+              </pre>
+            </div>
+          ))}
+        </div>
       )}
     </div>
   );
@@ -1745,6 +1831,8 @@ export const TimelineRow = memo(function TimelineRow({
       return <DiscardedTurnRow item={item} onToggle={onToggleGroup} />;
     case 'resumed-reply':
       return <ResumedReplyRow item={item} onToggle={onToggleGroup} />;
+    case 'reminder-turns':
+      return <ReminderTurnsRow item={item} onToggle={onToggleGroup} />;
     case 'divider':
       return (
         <div className="flex items-center gap-3 text-[11px] text-muted-foreground">

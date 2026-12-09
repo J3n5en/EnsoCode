@@ -469,3 +469,75 @@ export function buildReminder(
   }
   return { ok: true, reminder: base };
 }
+
+/** 到点注入里的一条提醒：分组与标题用它，正文不在这里 */
+export interface InjectedReminder {
+  id: string;
+  label?: string;
+  /** 会话自己写的那条 note（注入头之后的原文） */
+  prompt: string;
+}
+
+/** 一次提醒注入（`<agent-notification>` 包裹的一整条 user 消息） */
+export interface ReminderInjection {
+  /** 合批注入时有多条；聚合按第一条的 reminderSeriesKey 认身份 */
+  reminders: InjectedReminder[];
+  /** 包裹层内部的原文，展开时按原样展示 */
+  body: string;
+}
+
+/** worker 拼的到点文本：reminderNotice 的头部（localIso 带时区偏移） */
+const NOTICE_CLOCK = String.raw`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d`;
+const NOTICE_HEAD = new RegExp(
+  '^Reminder (r[0-9a-f]{8})(?: "([\\s\\S]*?)")? is due: ' +
+    // 会话自己定的、用户在设置里建的，来源不同但都是到点注入
+    '(?:you set it yourself with remind_me |the user set it in Settings )' +
+    `at ${NOTICE_CLOCK}, due ${NOTICE_CLOCK}\\.` +
+    // 延迟投递、重复提醒、来源说明都拼在同一行里（agent/reminders.ts 的 reminderNotice），
+    // 都不跨行；引导句随版本从「Your note:」改成「The note:」，两种都认，旧历史才聚得起来
+    '(?:[^\\n]*)? (?:Your|The) note:\\n'
+);
+/** 合批（多条提醒、提醒与后台任务通知同轮投递）用同一个分隔符 */
+const BUNDLE_SEPARATOR = '\n\n---\n\n';
+const INJECTION_WRAP = /^<agent-notification>\n([\s\S]*)\n<\/agent-notification>$/;
+/** 快速排除：不是注入包裹就不必跑正则 */
+const INJECTION_HEAD = '<agent-notification>';
+
+function parseNotice(chunk: string): InjectedReminder | null {
+  const head = NOTICE_HEAD.exec(chunk);
+  if (!head) return null;
+  const label = head[2];
+  return {
+    id: head[1] as string,
+    ...(label ? { label } : {}),
+    prompt: chunk.slice(head[0].length),
+  };
+}
+
+/**
+ * 认出一条「提醒到点注入」的 user 消息；不是这种形态返回 null。
+ * 只认 worker 自己拼的完整形态（包裹层 + 固定头部 + 时区时间），不做用户正文的猜测式匹配：
+ * 正文里出现 Reminder 字样、或提醒和别人合批的轮次都不算。
+ */
+export function parseReminderInjection(text: string): ReminderInjection | null {
+  if (!text.startsWith(INJECTION_HEAD)) return null;
+  const wrap = INJECTION_WRAP.exec(text);
+  if (!wrap) return null;
+  const body = wrap[1] as string;
+  const reminders: InjectedReminder[] = [];
+  for (const chunk of body.split(BUNDLE_SEPARATOR)) {
+    const notice = parseNotice(chunk);
+    if (!notice) return null;
+    reminders.push(notice);
+  }
+  return reminders.length > 0 ? { reminders, body } : null;
+}
+
+/**
+ * 聚合身份：同一个提醒连续触发的轮次合成一行。
+ * id 不能当身份——自动续期的重复提醒 id 不变，但会话手动用 remind_me 重新挂下一条时
+ * 每次都是新的随机 id（agent/reminders.ts 的 newId）。稳定标识是 label，没 label 的退回 note 原文。
+ */
+export function reminderSeriesKey(reminder: InjectedReminder): string {
+  return reminder.label === undefined ? `note:${reminder.prompt}` : `label:${reminder.label}`;
+}

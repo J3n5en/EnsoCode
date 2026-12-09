@@ -5,6 +5,12 @@ import { liveActivityFoldDelayMs } from '@shared/liveActivityFoldDelay';
 import { IMAGE_EXTENSIONS, mediaExtension } from '@shared/localImage';
 import { type MaskReport, mergeMaskReports } from '@shared/privacyMask/report';
 import { firstProgram, isReadOnlyCommand } from '@shared/readOnlyCommand';
+import {
+  type InjectedReminder,
+  parseReminderInjection,
+  type ReminderInjection,
+  reminderSeriesKey,
+} from '@shared/reminders';
 import type { RtkToolStats } from '@shared/rtk';
 import { isPureSessionUpdate, isSilentMarker, SILENCE_TURN_TOOL } from '@shared/secretary/silence';
 import { unwrapUntrustedForDisplay } from '@shared/secretary/transcript';
@@ -236,6 +242,27 @@ export type TimelineItem =
       text: string;
       tools: { name: string; summary: string }[];
       expanded: boolean;
+    }
+  /**
+   * 同一个提醒连续触发的轮次：默认一行（label · 触发时间 · 次数），
+   * 点开才平铺每次的注入原文与用时。
+   */
+  | {
+      kind: 'reminder-turns';
+      key: string;
+      /** 聚合身份（label 或 note 原文，见 reminderSeriesKey）；不是提醒 id */
+      seriesKey: string;
+      label?: string;
+      expanded: boolean;
+      /** 每次触发：原用户行 key（回退/复制用）、触发时间、整轮用时、注入原文 */
+      turns: {
+        key: string;
+        at?: number;
+        durationMs?: number;
+        text: string;
+      }[];
+      /** 这些轮次的回复行，展开时平铺回时间线 */
+      children: TimelineItem[];
     }
   /** 插件投递被 turn_discard 丢弃的一轮：收成一行，展开看投递原文 */
   | {
@@ -1096,7 +1123,9 @@ function buildMessageTimeline(
         while (messages[next]?.role === 'system' || messages[next]?.optimistic) next++;
         const hasNextReply = next < messages.length && !isTurnInput(messages[next]);
         const isLastTurn = messageIndex === lastUserMessageIndex;
-        const canCollapse = hasNextReply && !(running && isLastTurn);
+        // 提醒注入的轮次不走单轮折叠：它由 foldReminderTurns 按同一提醒聚合成一行
+        const canCollapse =
+          hasNextReply && !(running && isLastTurn) && parseReminderInjection(text) === null;
         const userItem: Extract<TimelineItem, { kind: 'user' }> = {
           kind: 'user',
           key: `${absIndex}`,
@@ -2220,6 +2249,104 @@ function isActivityMember(item: TimelineItem, readableCards: boolean): boolean {
   return item.state === 'ok' && !item.name.startsWith('goal_') && item.name !== 'submit_plan';
 }
 
+/** 整条消息都是 worker 拼的到点注入（没有别的正文，也没和别的通知合批）才算提醒轮次 */
+function reminderInjectionOf(item: TimelineItem): ReminderInjection | null {
+  if (item.kind !== 'user' || item.deliveryState || item.images.length > 0) return null;
+  return item.text ? parseReminderInjection(item.text) : null;
+}
+
+const REMINDER_TURNS_PREFIX = 'reminder-turns:';
+
+/** 会话状态行：提醒轮次不跨过它们合并，也不收进聚合行里藏起来 */
+const REMINDER_RUN_BREAKERS = new Set<TimelineItem['kind']>([
+  'generation',
+  'divider',
+  'compaction',
+  'compaction-notice',
+  'compaction-progress',
+  'error',
+  'interrupted',
+  'plugin-message',
+  'discarded-turn',
+]);
+
+/**
+ * 同一个提醒连续触发的轮次合成一行（半小时巡检一晚上能刷几十块，正常对话被淹）。
+ * - 身份用 reminderSeriesKey（label，没 label 退回 note 原文）：自动续期的重复提醒 id 不变，
+ *   但会话手动重新 remind_me 挂的那条 id 每次都换，拿 id 分组会把同一件事拆成一堆。
+ * - 只合并相邻轮次：别的用户轮次一来就断开，不同提醒不混。
+ * - 单次触发保持原样；进行中的最后一轮也不折。聚合行默认收起，展开才平铺每次的原文与回复。
+ * 纯函数。
+ */
+function foldReminderTurns(
+  items: TimelineItem[],
+  running: boolean,
+  expandedKeys: ReadonlySet<string>
+): TimelineItem[] {
+  const lastUserIndex = items.findLastIndex((item) => item.kind === 'user' && !item.deliveryState);
+  const result: TimelineItem[] = [];
+  let index = 0;
+  while (index < items.length) {
+    const injection = reminderInjectionOf(items[index]);
+    const first: InjectedReminder | undefined = injection?.reminders[0];
+    if (!first) {
+      result.push(items[index]);
+      index += 1;
+      continue;
+    }
+    const seriesKey = reminderSeriesKey(first);
+    const rows: TimelineItem[] = [];
+    const turns: Extract<TimelineItem, { kind: 'reminder-turns' }>['turns'] = [];
+    let end = index;
+    while (end < items.length) {
+      const row = items[end];
+      if (row.kind === 'user') {
+        if (running && end === lastUserIndex) break;
+        const own = reminderInjectionOf(row);
+        const ownFirst = own?.reminders[0];
+        if (!own || !ownFirst || reminderSeriesKey(ownFirst) !== seriesKey) break;
+        turns.push({
+          key: row.key,
+          ...(row.timestamp !== undefined ? { at: row.timestamp } : {}),
+          ...(row.turnDurationMs !== undefined ? { durationMs: row.turnDurationMs } : {}),
+          text: own.body,
+        });
+      } else if (REMINDER_RUN_BREAKERS.has(row.kind)) {
+        break;
+      }
+      rows.push(row);
+      end += 1;
+    }
+    if (turns.length < 2) {
+      // 单次触发就是现在这一块，别为它多造一层；也是「进行中的那一轮」的出口
+      if (rows.length === 0) {
+        result.push(items[index] as TimelineItem);
+        index += 1;
+      } else {
+        result.push(...rows);
+        index = end;
+      }
+      continue;
+    }
+    const key = `${REMINDER_TURNS_PREFIX}${turns[0]?.key}`;
+    const expanded = expandedKeys.has(key);
+    const children = rows.filter((row) => row.kind !== 'user');
+    const { label } = first;
+    result.push({
+      kind: 'reminder-turns',
+      key,
+      seriesKey,
+      ...(label ? { label } : {}),
+      expanded,
+      turns,
+      children,
+    });
+    if (expanded) result.push(...children);
+    index = end;
+  }
+  return result;
+}
+
 function prepareTimeline(
   rawItems: TimelineItem[],
   running: boolean,
@@ -2264,6 +2391,7 @@ function prepareTimeline(
     }
     sourceItems = nextItems;
   }
+  sourceItems = foldReminderTurns(sourceItems, running, expandedKeys);
   sourceItems = pairExploreFolds(sourceItems, expandedKeys, prep.compact === true);
   const lastUserIndex = sourceItems.findLastIndex(
     (item) => item.kind === 'user' && !item.deliveryState
