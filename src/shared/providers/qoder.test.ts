@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { normalizeContext } from '@earendil-works/pi-ai';
+import { isRetryableAssistantError, normalizeContext } from '@earendil-works/pi-ai';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { afterEach, expect, it, vi } from 'vitest';
 import { qoderProviderConfig } from './qoder';
@@ -523,6 +523,66 @@ it('连接结束时解析未换行的尾块，截断的工具参数按可重试�
   );
   expect(cut.stopReason).toBe('error');
   expect(cut.errorMessage).toMatch(/cut off/);
+});
+
+it('输出上限截断时保留 length，未写完的工具参数不再报 invalid JSON', async () => {
+  setupDir();
+  const config = qoderProviderConfig();
+  const body =
+    `${sse({
+      choices: [
+        {
+          delta: {
+            tool_calls: [
+              {
+                index: 0,
+                id: 'c1',
+                function: { name: 'memory_write', arguments: '{"path":"a","content":"unfinished' },
+              },
+            ],
+          },
+        },
+      ],
+    })}\n\n` + `${sse({ choices: [{ delta: {}, finish_reason: 'length' }] })}\n\ndata: [DONE]\n\n`;
+  const result = await config.streamSimple!(staticModels[0], normalizeContext({ messages: [] }), {
+    apiKey: chatKey(config),
+    fetch: (async () => new Response(body)) as typeof fetch,
+  }).result();
+  expect(result.stopReason).toBe('length');
+  expect(result.errorMessage).toBeUndefined();
+  expect(result.content.some((block) => block.type === 'toolCall')).toBe(false);
+});
+
+it('参数未闭合且没有丢失载荷时按可重试的服务器错误结束', async () => {
+  setupDir();
+  const config = qoderProviderConfig();
+  const run = (body: string) =>
+    config.streamSimple!(staticModels[0], normalizeContext({ messages: [] }), {
+      apiKey: chatKey(config),
+      fetch: (async () => new Response(body)) as typeof fetch,
+    }).result();
+  const toolCall = (args: string) =>
+    sse({
+      choices: [
+        {
+          delta: {
+            tool_calls: [
+              { index: 0, id: 'c1', function: { name: 'memory_write', arguments: args } },
+            ],
+          },
+        },
+      ],
+    });
+  // Every SSE line parses: nothing is dropped, the arguments simply stop short.
+  const unclosed = await run(`${toolCall('{"path":"a","content":"unfinished')}\n\n`);
+  expect(unclosed.stopReason).toBe('error');
+  expect(unclosed.errorMessage).toMatch(/cut off/);
+  expect(isRetryableAssistantError(unclosed)).toBe(true);
+  // A closed object with bad JSON is the model's mistake, not a cut stream.
+  const malformed = await run(`${toolCall('{"path":}')}\n\ndata: [DONE]\n\n`);
+  expect(malformed.stopReason).toBe('error');
+  expect(malformed.errorMessage).toMatch(/Invalid or incomplete tool-call JSON/);
+  expect(isRetryableAssistantError(malformed)).toBe(false);
 });
 
 it('CN 副账号用量标记为 qoder-cn', async () => {
