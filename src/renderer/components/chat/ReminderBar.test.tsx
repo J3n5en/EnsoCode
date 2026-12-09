@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useAppViewStore } from '@/stores/appView';
 import { useSessionRemindersStore } from '@/stores/sessionReminders';
 import { ReminderBar } from './ReminderBar';
 
@@ -101,5 +102,71 @@ describe('ReminderBar', () => {
 
     expect(cancelReminders).toHaveBeenCalledWith('conv-2', 'r00000002');
     expect(useSessionRemindersStore.getState().byConversation['conv-2']).toHaveLength(1);
+  });
+
+  it('点提醒名打开设置里的会话提醒页，展开/收起仍走 +N', async () => {
+    useAppViewStore.setState({ settings: null });
+    useSessionRemindersStore.getState().replace('conv-3', [
+      { id: 'r00000001', dueAt: new Date(2026, 4, 1, 14, 25, 0).getTime(), label: '巡检' },
+      { id: 'r00000002', dueAt: new Date(2026, 4, 1, 14, 40, 0).getTime(), label: '二' },
+    ]);
+    act(() => {
+      root.render(<ReminderBar conversationId="conv-3" sessionStatus="idle" />);
+    });
+
+    const toggle = container.querySelector(
+      '[data-enso="reminder-bar-toggle"]'
+    ) as HTMLButtonElement;
+    act(() => toggle.click());
+    expect(container.querySelector('[data-enso="reminder-bar-list"]')).toBeTruthy();
+    expect(useAppViewStore.getState().settings).toBeNull();
+
+    const open = container.querySelector('[data-enso="reminder-bar-open"]') as HTMLButtonElement;
+    act(() => open.click());
+    expect(useAppViewStore.getState().settings?.link).toEqual({
+      category: 'reminders',
+      rowId: 'reminders.list',
+    });
+    // 打开设置不等于取消
+    expect(cancelReminders).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-enso="reminder-bar-list"]')).toBeTruthy();
+  });
+
+  it('暂停的提醒显示「已暂停」且不显示倒计时；同会话还有未暂停的就以它为主行', () => {
+    useSessionRemindersStore.getState().replace('conv-4', [
+      // 暂停中且已过点很久：仍要显示
+      {
+        id: 'r00000001',
+        dueAt: new Date(2026, 4, 1, 12, 0, 0).getTime(),
+        label: '暂停的',
+        paused: true,
+      },
+    ]);
+    act(() => {
+      root.render(<ReminderBar conversationId="conv-4" sessionStatus="idle" />);
+    });
+    expect(container.textContent).toContain('暂停的');
+    expect(container.querySelector('[data-enso="reminder-bar-paused"]')?.textContent).toBe(
+      'Paused'
+    );
+    expect(container.querySelector('[data-enso="reminder-bar-next"]')).toBeNull();
+
+    act(() => {
+      useSessionRemindersStore.getState().replace('conv-4', [
+        {
+          id: 'r00000001',
+          dueAt: new Date(2026, 4, 1, 12, 0, 0).getTime(),
+          label: '暂停的',
+          paused: true,
+        },
+        { id: 'r00000002', dueAt: new Date(2026, 4, 1, 14, 30, 0).getTime(), label: '在跑的' },
+      ]);
+    });
+    const open = container.querySelector('[data-enso="reminder-bar-open"]');
+    expect(open?.textContent).toContain('在跑的');
+    expect(container.querySelector('[data-enso="reminder-bar-paused"]')).toBeNull();
+    expect(container.querySelector('[data-enso="reminder-bar-next"]')?.textContent).toContain(
+      '14:30'
+    );
   });
 });
