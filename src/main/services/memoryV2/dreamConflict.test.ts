@@ -1290,3 +1290,101 @@ describe('review #907: links memory_read can still resolve are not broken', () =
     store.close();
   });
 });
+
+describe('review #907: unchanged body with new metadata is not a no-op', () => {
+  const body = '构建前先运行 `pnpm install --frozen-lockfile`，再执行 `pnpm build`。';
+
+  function seedStore(): MemoryV2Store {
+    const store = new MemoryV2Store(makeTempDir());
+    store.writeDoc({
+      spaceId: 'proj:enso',
+      relPath: 'experiences/build.md',
+      title: '构建步骤',
+      keywords: ['build'],
+      body,
+      source: 'observed',
+      allowResurrect: true,
+    });
+    return store;
+  }
+
+  it('runDreamStage2 applies keyword tightening and verified stamps on an unchanged body', async () => {
+    const store = seedStore();
+    const complete: Complete = async (sys) => {
+      if (sys === DREAM_STAGE1_SYSTEM_PROMPT) {
+        return JSON.stringify({
+          noop: false,
+          rollout_summary: '核对构建',
+          raw_memory: '- 核对构建步骤',
+        });
+      }
+      return JSON.stringify({
+        summary: '收紧关键词',
+        operations: [
+          {
+            op: 'upsert',
+            path: 'experiences/build.md',
+            title: '构建步骤',
+            keywords: ['build', '构建', 'frozen-lockfile'],
+            body,
+            verified: true,
+            reason: 'LOW_ADOPTION: tighten keywords',
+          },
+        ],
+      });
+    };
+    await runDreamStage1(
+      store,
+      {
+        sessionId: 'sess-meta-1',
+        spaceId: 'proj:enso',
+        sessionFile: 'sess-meta-1.jsonl',
+        messages: [
+          {
+            role: 'user',
+            text: '我刚按 pnpm install --frozen-lockfile 再 pnpm build 的步骤构建成功了。',
+          },
+        ],
+      },
+      complete
+    );
+    await runDreamStage2(store, 'proj:enso', complete, {
+      nowMs: Date.parse('2026-12-05T00:00:00.000Z'),
+    });
+
+    const doc = store.readDoc('proj:enso', 'experiences/build.md');
+    expect(doc?.keywords).toEqual(expect.arrayContaining(['构建', 'frozen-lockfile']));
+    expect(doc?.verifiedAt).toBeTruthy();
+    store.close();
+  });
+
+  it('runAgenticDream applies keyword tightening and verified stamps on an unchanged body', async () => {
+    const store = seedStore();
+    let turn = 0;
+    const complete: Complete = async () => {
+      turn += 1;
+      if (turn === 1) {
+        return JSON.stringify({
+          action: 'memory_write',
+          path: 'experiences/build.md',
+          title: '构建步骤',
+          keywords: ['build', '构建', 'frozen-lockfile'],
+          body,
+          verified: true,
+          reason: 'verified against package.json',
+        });
+      }
+      return JSON.stringify({ action: 'finish', summary: 'Done' });
+    };
+    await runAgenticDream(store, 'proj:enso', complete, {
+      sessionsDir: makeTempDir('enso-meta-sessions-'),
+      allowWithoutSignals: true,
+      nowMs: Date.parse('2026-12-05T00:00:00.000Z'),
+    });
+
+    const doc = store.readDoc('proj:enso', 'experiences/build.md');
+    expect(doc?.keywords).toEqual(expect.arrayContaining(['构建', 'frozen-lockfile']));
+    expect(doc?.verifiedAt).toBeTruthy();
+    store.close();
+  });
+});
