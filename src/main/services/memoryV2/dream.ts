@@ -597,7 +597,8 @@ export interface HighAuthorityConflictGuardInput {
   contested?: boolean;
   sessionIds?: readonly string[];
   nowIso?: string;
-  existingPaths?: ReadonlySet<string>;
+  /** 由 collectWikiLinkTargets 生成；缺省时所有 [[wiki]] 链接都按有效处理 */
+  linkTargets?: ReadonlySet<string>;
 }
 
 export interface HighAuthorityConflictGuardResult {
@@ -684,24 +685,31 @@ const SLIM_OR_CLEANUP_REASON_RE =
   /压缩|精简|瘦身|去重|断链|slim|compress|distill|dedup|broken link/i;
 const MAX_PENDING_CONFLICT_BULLETS = 3;
 
-function stripBrokenWikiLinks(text: string, existingPaths: ReadonlySet<string>): string {
-  return text.replace(/\[\[([^\]\n]{1,160})\]\]/g, (full, inner: string) => {
-    const targetPart = inner.split('|')[0].split('#')[0].trim();
-    const normPath = normalizeMemoryRelPath(targetPart);
-    return normPath && existingPaths.has(normPath) ? full : '';
-  });
+/**
+ * 断链判定要和 memory_read 的解析口径一致：它默认跨 space 查找，macOS 文件系统又不分大小写，
+ * 所以收集所有 space 的路径并统一小写；宁可把死链当有效（继续护栏），不能把有效链接当死链放行删除。
+ */
+export function collectWikiLinkTargets(docs: readonly Pick<MemoryV2Doc, 'relPath'>[]): Set<string> {
+  return new Set(docs.map((d) => d.relPath.toLowerCase()));
 }
 
-function extractHardAnchors(text: string, existingPaths?: ReadonlySet<string>): string[] {
+function isResolvableWikiLink(inner: string, linkTargets: ReadonlySet<string>): boolean {
+  const normPath = normalizeMemoryRelPath(inner.split('|')[0].split('#')[0].trim());
+  return normPath !== null && linkTargets.has(normPath.toLowerCase());
+}
+
+function stripBrokenWikiLinks(text: string, linkTargets: ReadonlySet<string>): string {
+  return text.replace(/\[\[([^\]\n]{1,160})\]\]/g, (full, inner: string) =>
+    isResolvableWikiLink(inner, linkTargets) ? full : ''
+  );
+}
+
+function extractHardAnchors(text: string, linkTargets?: ReadonlySet<string>): string[] {
   const anchors = new Set<string>();
   for (const m of text.matchAll(HARD_ANCHOR_RE)) {
     const isWiki = m[1] === undefined && m[2] !== undefined;
-    if (isWiki && existingPaths) {
-      const targetPart = m[2].split('|')[0].split('#')[0].trim();
-      const normPath = normalizeMemoryRelPath(targetPart);
-      if (!normPath || !existingPaths.has(normPath)) {
-        continue;
-      }
+    if (isWiki && linkTargets && !isResolvableWikiLink(m[2], linkTargets)) {
+      continue;
     }
     const raw = (m[1] ?? m[2] ?? '').trim().toLowerCase();
     if (raw.length >= 4 && /[a-z0-9\u4e00-\u9fff]/i.test(raw)) {
@@ -714,7 +722,7 @@ function extractHardAnchors(text: string, existingPaths?: ReadonlySet<string>): 
 function detectCoreContentDrop(
   existingCore: string,
   proposedBody: string,
-  existingPaths?: ReadonlySet<string>
+  linkTargets?: ReadonlySet<string>
 ): {
   dropped: boolean;
   retention: number;
@@ -722,8 +730,8 @@ function detectCoreContentDrop(
   /** 反引号命令/路径、有效 [[wiki]] 链接与否定约束一个都没丢 */
   keptHardConstraints: boolean;
 } {
-  const effectiveExistingCore = existingPaths
-    ? stripBrokenWikiLinks(existingCore, existingPaths)
+  const effectiveExistingCore = linkTargets
+    ? stripBrokenWikiLinks(existingCore, linkTargets)
     : existingCore;
   const coreNorm = normalizeCompact(effectiveExistingCore);
   const propNorm = normalizeCompact(proposedBody);
@@ -732,7 +740,7 @@ function detectCoreContentDrop(
   }
 
   // WMem Memory Damage Guard 1：检查反引号精确命令/路径/flag 与有效 [[wiki]] 链接是否被静默删掉
-  const droppedAnchors = extractHardAnchors(effectiveExistingCore, existingPaths).filter(
+  const droppedAnchors = extractHardAnchors(effectiveExistingCore, linkTargets).filter(
     (a) => !propNorm.includes(a)
   );
   // WMem Memory Damage Guard 2：检查适用条件/否定约束（仅在/除非/严禁/never 等）是否从有变无
@@ -839,7 +847,7 @@ export function detectHighAuthorityConflictGuard(
   if (modelWroteConflict) {
     const { coreBody: propCore, conflictSection: propConflict } =
       splitPendingConflictSection(proposedBody);
-    const drop = detectCoreContentDrop(existingCore, propCore, input.existingPaths);
+    const drop = detectCoreContentDrop(existingCore, propCore, input.linkTargets);
     if (!drop.dropped) {
       return {
         guarded: false,
@@ -874,7 +882,7 @@ export function detectHighAuthorityConflictGuard(
   }
 
   // 3. 纯增量补充（未丢弃既有核心约束）：直接放行
-  const drop = detectCoreContentDrop(existingCore, proposedBody, input.existingPaths);
+  const drop = detectCoreContentDrop(existingCore, proposedBody, input.linkTargets);
   if (!drop.dropped) {
     return {
       guarded: false,
@@ -1098,6 +1106,7 @@ export async function runDreamStage2(
     const nowMs = opts.nowMs ?? Date.now();
     const allDocs = store.listDocs(spaceId);
     const existingPathSet = new Set(allDocs.map((d) => d.relPath));
+    const linkTargets = collectWikiLinkTargets(store.listDocs());
 
     // 1. 有界轻量目录（最多 60 行，含引用次数与冷记忆标记，防重复建文件也防极端大库爆上下文）
     const catalogSection = formatBoundedWorkspaceCatalog(allDocs, nowMs);
@@ -1271,7 +1280,7 @@ export async function runDreamStage2(
             contested: op.contested,
             sessionIds,
             nowIso: new Date(nowMs).toISOString(),
-            existingPaths: existingPathSet,
+            linkTargets,
           });
           finalBody = guard.body;
           finalSource = guard.preservedSource;

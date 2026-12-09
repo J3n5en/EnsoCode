@@ -7,6 +7,7 @@ import type { Complete } from '../memory/distill';
 import { buildAgenticSystemPrompt, runAgenticDream } from './agenticDream';
 import {
   appendPendingConflictEntry,
+  collectWikiLinkTargets,
   DREAM_STAGE1_SYSTEM_PROMPT,
   DREAM_STAGE2_SYSTEM_PROMPT,
   detectHighAuthorityConflictGuard,
@@ -931,20 +932,23 @@ describe('review #876 dated-log fold', () => {
 });
 
 describe('conflict-guard slimming, broken-link, anti-journal gates & all-noop last_dream_at', () => {
-  it('allows removing broken [[wiki]] links when existingPaths does not contain them, while still guarding valid links', () => {
+  it('allows removing broken [[wiki]] links when no memory resolves them, while still guarding valid links', () => {
     const existing = makeDoc({
       relPath: 'decisions/release.md',
       category: 'decisions',
       source: 'user_stated',
       body: '发版前必须运行 `pnpm build`，参考 [[release/notarization.md]] 与 [[experiences/missing-old.md]]。',
     });
-    const existingPaths = new Set(['decisions/release.md', 'release/notarization.md']);
+    const linkTargets = collectWikiLinkTargets([
+      { relPath: 'decisions/release.md' },
+      { relPath: 'release/notarization.md' },
+    ]);
 
     const removeBroken = detectHighAuthorityConflictGuard({
       existing,
       proposedBody: '发版前必须运行 `pnpm build`，参考 [[release/notarization.md]]。',
       reason: '修复断链',
-      existingPaths,
+      linkTargets,
     });
     expect(removeBroken.guarded).toBe(false);
     expect(removeBroken.contested).toBe(false);
@@ -954,7 +958,7 @@ describe('conflict-guard slimming, broken-link, anti-journal gates & all-noop la
       existing,
       proposedBody: '发版前必须运行 `pnpm build`，参考 [[experiences/missing-old.md]]。',
       reason: '精简文案',
-      existingPaths,
+      linkTargets,
       nowIso: '2026-12-05T00:00:00.000Z',
     });
     expect(removeValid.guarded).toBe(true);

@@ -25,6 +25,7 @@ import {
 } from '../memory/distill';
 import {
   acquireDreamLease,
+  collectWikiLinkTargets,
   DREAM_LARGE_AGGREGATE_CHARS,
   DREAM_MAX_NEW_DOCS_PER_CYCLE,
   DREAM_SPACE_MERGE_PRESSURE,
@@ -555,6 +556,7 @@ export async function runAgenticDream(
     const systemPrompt = buildAgenticSystemPrompt(hasCodeTools);
 
     const existingPathSet = new Set(existingDocs.map((d) => d.relPath));
+    const linkTargets = collectWikiLinkTargets(store.listDocs());
     const activeDatedLogs = existingDocs.filter(
       (d) => d.status !== 'deprecated' && isDatedLogMemoryPath(d.relPath)
     );
@@ -770,7 +772,7 @@ export async function runAgenticDream(
               contested: act.contested === true,
               sessionIds,
               nowIso: new Date(nowMs).toISOString(),
-              existingPaths: existingPathSet,
+              linkTargets,
             });
             finalBody = guard.body;
             finalSource = guard.preservedSource;
