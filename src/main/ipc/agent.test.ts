@@ -12,7 +12,11 @@ import path from 'node:path';
 import { DUPLICATE_QUEUED_DELIVERY } from '@shared/types/agent';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { pluginSessionKind, setPluginOwnerBindingsProbe } from '../services/extensionPlugins';
+import {
+  pluginSessionKind,
+  pluginSessionProjectRemote,
+  setPluginOwnerBindingsProbe,
+} from '../services/extensionPlugins';
 
 const mocks = vi.hoisted(() => ({
   dispatchHost: { resolveSubagentModel: undefined as unknown },
@@ -50,6 +54,7 @@ const mocks = vi.hoisted(() => ({
   sessionWorktree: vi.fn(),
   sessionWorktreeBusy: vi.fn(() => false),
   workspaceRoot: vi.fn((id: string) => id),
+  btwParent: vi.fn((_id: string): string | undefined => undefined),
   shareSessionWorktree: vi.fn(),
   removeRegisteredWorktree: vi.fn(async () => {}),
   cleanupSessionFiles: vi.fn(),
@@ -198,6 +203,7 @@ vi.mock('./sessionIndex', () => ({
     isAlive: vi.fn(() => false),
     isDetached: mocks.isDetached,
     workspaceRoot: mocks.workspaceRoot,
+    btwParent: mocks.btwParent,
   },
 }));
 vi.mock('./settings', () => ({
@@ -247,6 +253,7 @@ import {
   applySessionRotated,
   getAgentService,
   getSourceAuthorityRegistry,
+  pluginProjectRoot,
   registerAgentHandlers,
   spawnRootFromMain,
 } from './agent';
@@ -368,6 +375,70 @@ describe('agent IPC Main identity boundary', () => {
 
     expect(abandonOwner).toHaveBeenCalledWith('conv-1');
     expect(abandonOwner).toHaveBeenCalledWith('conv-2');
+  });
+
+  it('插件上下文 projectRemote：SSH 项目会话为 true，本地与无项目会话为 false，projectRoot 取值不变', () => {
+    const authority = getSourceAuthorityRegistry()!;
+    vi.spyOn(authority, 'conversation').mockImplementation((id) =>
+      id === 'conv-ssh' || id === 'conv-local'
+        ? {
+            conversationId: id,
+            projectId: id === 'conv-ssh' ? 'p-ssh' : 'p-local',
+            kind: 'root',
+            lifecycle: 'ready',
+            version: 1,
+          }
+        : undefined
+    );
+    vi.spyOn(authority, 'project').mockImplementation((id) =>
+      id === 'p-ssh'
+        ? { projectId: id, canonicalPath: '/remote/repo', state: 'active', version: 1, kind: 'ssh' }
+        : id === 'p-local'
+          ? { projectId: id, canonicalPath: '/repo', state: 'active', version: 1 }
+          : undefined
+    );
+
+    expect(pluginSessionProjectRemote('conv-ssh')).toBe(true);
+    expect(pluginSessionProjectRemote('conv-local')).toBe(false);
+    // 解析不到会话归属：留 undefined 让插件按「未知」处理，不能冒充本地
+    expect(pluginSessionProjectRemote('conv-none')).toBeUndefined();
+    expect(pluginProjectRoot('conv-ssh')).toBeNull();
+    expect(pluginProjectRoot('conv-local')).toBe('/repo');
+  });
+
+  it('btw 旁路会话的插件上下文跟随主会话：projectRoot 用主会话项目根，projectRemote 与主会话一致', () => {
+    const authority = getSourceAuthorityRegistry()!;
+    vi.spyOn(authority, 'conversation').mockImplementation((id) =>
+      id === 'conv-ssh' || id === 'conv-local'
+        ? {
+            conversationId: id,
+            projectId: id === 'conv-ssh' ? 'p-ssh' : 'p-local',
+            kind: 'root',
+            lifecycle: 'ready',
+            version: 1,
+          }
+        : undefined
+    );
+    vi.spyOn(authority, 'project').mockImplementation((id) =>
+      id === 'p-ssh'
+        ? { projectId: id, canonicalPath: '/remote/repo', state: 'active', version: 1, kind: 'ssh' }
+        : id === 'p-local'
+          ? { projectId: id, canonicalPath: '/repo', state: 'active', version: 1 }
+          : undefined
+    );
+    const parents: Record<string, string> = { 'btw-ssh': 'conv-ssh', 'btw-local': 'conv-local' };
+    mocks.btwParent.mockImplementation((id) => parents[id]);
+    try {
+      expect(pluginSessionProjectRemote('btw-ssh')).toBe(true);
+      expect(pluginProjectRoot('btw-ssh')).toBeNull();
+      expect(pluginSessionProjectRemote('btw-local')).toBe(false);
+      expect(pluginProjectRoot('btw-local')).toBe('/repo');
+      // 父会话登记已不在：归属未知
+      expect(pluginSessionProjectRemote('btw-gone')).toBeUndefined();
+      expect(pluginProjectRoot('btw-gone')).toBeNull();
+    } finally {
+      mocks.btwParent.mockReset().mockReturnValue(undefined);
+    }
   });
 
   it('插件投递进任意会话都包成不可信内容；trusted 只在普通会话免包，秘书会话一律包', () => {

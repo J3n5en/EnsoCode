@@ -318,7 +318,7 @@ export async function activate(enso) {
 | `config.set(patch)` | 改本插件的配置，只能在用户手势触发的调用里用（如命令、侧栏操作）。键须在 `configuration` 里声明，值为字符串、数字、布尔或 `null`（清除）；校验与落盘同设置页，返回 `{ ok: true }`，不合法报 `INVALID_ARGS` / `PLUGIN_ERROR` |
 | `mcp.tools()` / `mcp.call(server, tool, args?)` | 见下 |
 
-每次 `register` 都返回一个取消函数。`ctx` 含 `sessionId`（可能为 `null`）、`sessionKind`（`'secretary'` 是秘书会话，`'normal'` 是普通会话，子会话随所属主会话，没有会话时为 `null`；由宿主按会话的真实类型填写，插件传的参数改不了它）、`projectRoot`（当前会话的本机项目绝对路径，没有本机项目时为 `null`）、`agent`（来自子会话时的来源，主会话和非会话调用为 `null`，见「子代理与 coworker」）、`invocationId`、`signal`（调用被取消或超时时 abort）和 `progress(text)`（只在工具调用里有效，见下）。
+每次 `register` 都返回一个取消函数。`ctx` 含 `sessionId`（可能为 `null`）、`sessionKind`（`'secretary'` 是秘书会话，`'normal'` 是普通会话，子会话随所属主会话，没有会话时为 `null`；由宿主按会话的真实类型填写，插件传的参数改不了它）、`projectRoot`（当前会话的本机项目绝对路径，SSH 会话和没有本机项目时为 `null`）、`projectRemote`（会话所属项目在远端 SSH 时为 `true`，本地项目、没开文件夹、scratch、秘书、Bot 会话和没有会话的调用为 `false`；btw 旁路会话跟随所属主会话，`projectRoot` 也取主会话的；旧宿主没有该字段，宿主解析不到会话归属时也没有，插件应把 `undefined` 当「未知」，不要据此推断是本地会话）、`agent`（来自子会话时的来源，主会话和非会话调用为 `null`，见「子代理与 coworker」）、`invocationId`、`signal`（调用被取消或超时时 abort）和 `progress(text)`（只在工具调用里有效，见下）。
 
 插件进程不继承 Enso 的环境变量，只保留 `PATH`、`HOME` 等运行必需项、`HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`（含小写写法）和清单 `env` 里声明的变量。上面这些宿主接口每次调用都回到主进程校验，校验失败抛带 `code` 的错误，见文末错误码。
 
@@ -411,7 +411,7 @@ Agent 用 `subagent` 工具派出的子代理和 coworker（下称子会话）�
 
 - **工具**：子会话拿到主会话的全部插件工具，不按 agent 类型另设白名单。例外：只读类型（`tools: readonly`，如 scout）不拿——插件工具可能有副作用，Plan 模式靠只读子代理保证不写；内置 Enso 系统代理（锁定档）不拿任何插件能力。启用、停用插件只对之后新开的主会话生效，子会话沿用所属主会话拿到的那一份。
 - **审批**：走子会话自己的审批，审批条出现在子会话里，档位继承自主会话。在主会话里选的「本会话内允许」不带到子会话，反之亦然，与 MCP 工具一致。
-- **来源**：子会话里的工具调用和事件，`ctx.sessionId` 与 `ctx.projectRoot` 仍是所属主会话的（`session.inject` 缺省也发到主会话），`ctx.agent` 标明来源：`{ kind: 'subagent' | 'coworker', sessionId, name, agentType? }`。`sessionId` 是子会话 id（形如 `<主会话 id>::…`），`name` 是子代理实例名或 coworker 名，`agentType` 是类型名（未指定类型的 coworker 没有）。主会话的 `ctx.agent` 是 `null`。
+- **来源**：子会话里的工具调用和事件，`ctx.sessionId`、`ctx.projectRoot` 与 `ctx.projectRemote` 仍是所属主会话的（`session.inject` 缺省也发到主会话），`ctx.agent` 标明来源：`{ kind: 'subagent' | 'coworker', sessionId, name, agentType? }`。`sessionId` 是子会话 id（形如 `<主会话 id>::…`），`name` 是子代理实例名或 coworker 名，`agentType` 是类型名（未指定类型的 coworker 没有）。主会话的 `ctx.agent` 是 `null`。
 - **只拦 `tool_call`**：主会话里能拦下的工具调用，派给子会话同样拦得下：`mode: 'intercept'` 的 `tool_call` 订阅会收到子会话的工具调用（`ctx.agent` 标明来源），可以拦下或改写参数，`tools` 过滤、合并顺序与主会话相同。`tool_result` 与 `input` 在子会话里不拦截，只投给 `mode: 'observe'` 的订阅。子会话的拦截单独计时：每个插件限时 2 秒，一次拦截合计不超过 5 秒，从这次拦截自己开始时算起，不占主会话或其他子会话的时间。超时与报错按 `failClosed` 处理，与主会话一致；熔断规则也一致，但与主会话分开计数：子会话里连续失败只放行子会话，主会话照常询问（设置页显示为「tool_call（子代理与 coworker）」）。插件自己把事件串行处理时，子会话的一次检查最多给别的会话增加约 5 秒延迟；超时时 `ctx.signal` 会 abort，请据此尽早结束。
 - **其余事件只通知**：`before_compact` 在子会话里只是通知，不等插件处理完就压缩。子会话也不接受注入。
 - **生命周期**：子会话建好后发 `session_start`（`reason` 是 `startup` 或 `resume`）；被解雇时发 `session_end`（`reason: 'dismissed'`），所属主会话被释放时发 `session_end`（`reason: 'parent_ended'`）。Agent 进程退出时不再发事件。

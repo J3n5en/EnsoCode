@@ -56,6 +56,7 @@ function createService(
     };
     notify?: (input: unknown) => boolean;
     sessionKind?: (sessionId: string) => 'normal' | 'secretary';
+    projectRemote?: (sessionId: string) => boolean | undefined;
     sharedHost?: boolean;
     /** 沿用同一个目录模拟应用重启 */
     root?: string;
@@ -73,6 +74,7 @@ function createService(
     sourceEnv: extra.sourceEnv,
     sessionBridge: () => ({ inject: bridge, abort: vi.fn(() => ({ ok: true as const })) }),
     ...(extra.sessionKind ? { sessionKind: extra.sessionKind } : {}),
+    ...(extra.projectRemote ? { projectRemote: extra.projectRemote } : {}),
     ...(extra.sharedHost !== undefined ? { sharedHost: extra.sharedHost } : {}),
     ...(extra.idleMs !== undefined ? { idleMs: extra.idleMs, backgroundIdleMs: extra.idleMs } : {}),
     fork: fork as never,
@@ -1839,5 +1841,64 @@ describe('ctx.sessionKind：宿主按会话真实类型填写', () => {
     expect(await view('sec')).toBe('secretary');
     expect(await view('s1')).toBe('normal');
     expect(await view(null)).toBeNull();
+  });
+});
+
+describe('ctx.projectRemote：宿主按会话项目是否在远端（SSH）填写', () => {
+  it('tool_call 拦截与工具调用都带严格布尔；子会话随主会话；没有会话为 false', async () => {
+    const { service } = createService(undefined, {
+      projectRemote: (sessionId) =>
+        sessionId === 'ssh' ? true : sessionId === 'local' ? false : undefined,
+    });
+    await install(service, {
+      'enso-plugin.json': manifest({
+        permissions: ['agent.tool', 'agent.intercept', 'ui.view'],
+        contributes: {
+          agentTools: [{ name: 'lookup', description: '查询', parameters: { type: 'object' } }],
+          events: [{ event: 'tool_call', mode: 'intercept' }],
+          views: [{ id: 'v', title: 'V', entry: 'v.html' }],
+        },
+      }),
+      'v.html': '<p>v</p>',
+      'main.mjs': `export function activate(enso) {
+        enso.events.on('tool_call', (data, ctx) => ({ input: { remote: ctx.projectRemote } }));
+        enso.tools.register('lookup', (_args, ctx) => String(ctx.projectRemote));
+        enso.renderer.handle('remote', (_args, ctx) => ctx.projectRemote);
+      }`,
+    });
+    await service.setEnabled('example.demo', true);
+    const intercepted = async (sessionId: string) =>
+      service.intercept({
+        sessionId,
+        projectRoot: null,
+        event: 'tool_call',
+        payload: { toolCallId: '1', toolName: 'write', input: {} },
+      });
+    expect(await intercepted('ssh')).toEqual({ input: { remote: true } });
+    expect(await intercepted('local')).toEqual({ input: { remote: false } });
+    const tool = async (sessionId: string) =>
+      (
+        await service.callTool({
+          toolName: 'plugin_example-demo__lookup',
+          args: {},
+          sessionId,
+          projectRoot: null,
+        })
+      ).content;
+    expect(await tool('ssh')).toBe('true');
+    expect(await tool('ssh::agent-1')).toBe('true');
+    expect(await tool('local')).toBe('false');
+    // 宿主解析不到会话归属：插件看到的是 undefined（未知），不是 false
+    expect(await tool('orphan')).toBe('undefined');
+    const view = (sessionId: string | null) =>
+      service.callUi({
+        pluginId: 'example.demo',
+        method: 'renderer.call',
+        payload: { method: 'remote', args: {} },
+        sessionId,
+        projectRoot: null,
+      });
+    expect(await view('ssh')).toBe(true);
+    expect(await view(null)).toBe(false);
   });
 });

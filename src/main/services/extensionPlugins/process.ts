@@ -66,6 +66,8 @@ export interface PluginCallOptions {
   sessionId: string | null;
   sessionKind?: PluginSessionKind;
   projectRoot: string | null;
+  /** 会话所属项目在远端（SSH）；undefined 表示归属未知，原样不发给插件 */
+  projectRemote?: boolean;
   agent?: PluginAgentSource;
   timeoutMs: number;
   /** 被动事件（如 observe）传 false：不重置空闲计时器，避免高频事件无限续命 */
@@ -127,18 +129,7 @@ export class PluginProcess implements PluginProcessHandle {
   async call(
     method: PluginCallMethod,
     payload: unknown,
-    options: {
-      invocationId: string;
-      sessionId: string | null;
-      sessionKind?: PluginSessionKind;
-      projectRoot: string | null;
-      agent?: PluginAgentSource;
-      timeoutMs: number;
-      /** 为 false 时不刷新空闲计时（例如被动 observe 事件），进行中仍不因空闲停进程 */
-      touchIdle?: boolean;
-      /** 本次调用结束后的空闲宽限；缺省用进程配置，不缩短已有更长宽限 */
-      idleMs?: number;
-    }
+    options: PluginCallOptions
   ): Promise<unknown> {
     await this.ensureCallable();
     if (!this.child || this.stopping) throw pluginError('PLUGIN_EXITED', '插件进程已退出');
@@ -175,6 +166,7 @@ export class PluginProcess implements PluginProcessHandle {
         sessionId: options.sessionId,
         ...(options.sessionKind ? { sessionKind: options.sessionKind } : {}),
         projectRoot: options.projectRoot,
+        ...(options.projectRemote !== undefined ? { projectRemote: options.projectRemote } : {}),
         ...(options.agent ? { agent: options.agent } : {}),
       });
     });

@@ -452,6 +452,11 @@ export class AgentSessionIndex {
     this.btwParents.delete(sessionId);
   }
 
+  /** btw 旁路会话登记的父会话；不是 btw 或已关闭时为 undefined */
+  btwParent(sessionId: string): string | undefined {
+    return this.btwParents.get(sessionId);
+  }
+
   /** 挂在 rootId 工作区树下、worker 里还活着的 btw 旁路会话 */
   btwSessionIds(rootId: string): string[] {
     return [...this.btwParents]
