@@ -2500,6 +2500,25 @@ export const zhTranslations: Record<string, string> = {
   'This update asks for more than {{version}}. {{version}} keeps running until you allow the update in the plugin list.':
     '这次更新申请的权限比 {{version}} 多。确认后 {{version}} 继续运行，在插件列表里点「允许」才会切到新版。',
   'Awaiting approval': '待授权',
+  'Select {{name}}': '选择 {{name}}',
+  'Install selected ({{count}})': '安装所选（{{count}}）',
+  'Install {{count}} plugin(s)': '安装 {{count}} 个插件',
+  'Updates that ask for more permissions wait for your approval in the plugin list.':
+    '扩大授权的更新会在插件列表里另行等待授权，旧版本照常运行。',
+  'No special permissions': '无特殊权限',
+  'Installing {{index}}/{{total}} · {{name}}': '正在安装 {{index}}/{{total}} · {{name}}',
+  '{{succeeded}}/{{total}} installed': '已安装 {{succeeded}}/{{total}}',
+  'Retry failed ({{count}})': '重试失败的（{{count}}）',
+  '{{count}} plugin(s) installed': '已安装 {{count}} 个插件',
+  '{{failed}} of {{total}} plugin(s) failed to install':
+    '{{total}} 个插件中有 {{failed}} 个安装失败',
+  '{{count}} update(s) wait for your approval in the plugin list':
+    '{{count}} 个更新在插件列表里等待授权',
+  'Asks for permissions the marketplace did not list: {{permissions}}':
+    '申请了市场未列出的权限：{{permissions}}，已跳过',
+  'environment variables {{names}}': '透传环境变量 {{names}}',
+  'theme CSS that can restyle any screen': '可改任意界面的主题 CSS',
+  'Installed, but could not turn it on: {{error}}': '已安装，但未能启用：{{error}}',
   'Keep current': '保持现状',
   'Stopped after crashes': '多次崩溃后已停止',
   'Plugin command failed': '插件命令执行失败',
