@@ -99,6 +99,7 @@ import {
 import { readMaterializedProviders } from '@/stores/modelDirectory/useProviders';
 import { oauthCredentialContext, useOauthCredentialStore } from '@/stores/oauthCredentials';
 import { useSettingsStore } from '@/stores/settings';
+import { readSidebarCustomize } from '@/stores/settings/sidebarCustomizeStorage';
 import { createElectronPersistStorage, openPersistWriteGate } from '@/stores/settings/storage';
 import { purgeConversationAuthority } from './authorityCleanup';
 import { shouldFocusChildReservation } from './childReservationFocus';
@@ -348,6 +349,8 @@ export interface Conversation extends SessionProjection {
    * 重启后侧栏排序靠它——否则回落 createdAt，「昨晚建、今早用」的会话会掉序消失
    */
   lastActiveAt?: number;
+  /** 最近一次用户提问时刻（用于侧栏按「最近提问」排序）；随 partialize 持久化 */
+  lastUserPromptAt?: number;
   /** 当前模型上下文窗口（session-meta 下发；未知则水位表显示 ?） */
   contextWindow?: number;
   /** Worker 拆账单；未 spawn 时缺省 */
@@ -500,6 +503,10 @@ interface SessionsState {
   selectConversation(id: string): void;
   /** 手机打开会话时清未读，不改桌面选中 */
   markConversationRead(id: string): void;
+  /** 批量清除所有未读根会话，返回本次被清除的会话 id 列表（供撤销使用） */
+  markAllAsRead(): string[];
+  /** 撤销「全部标为已读」时恢复未读标记 */
+  restoreUnread(ids: readonly string[]): void;
   removeConversation(id: string): void;
   /** 切换会话置顶 */
   togglePinConversation(id: string): void;
@@ -3143,6 +3150,40 @@ export const useSessionsStore = create<SessionsState>()(
           set((state) => patch(state, id, { unread: false }));
         },
 
+        markAllAsRead() {
+          const state = get();
+          const ids = state.order.filter((id) => {
+            const c = state.conversations[id];
+            return c && !c.parentId && c.archived !== true && c.unread === true;
+          });
+          if (ids.length === 0) return [];
+          set((prev) => {
+            const next = { ...prev.conversations };
+            for (const id of ids) {
+              const c = next[id];
+              if (c) next[id] = { ...c, unread: false };
+            }
+            return { conversations: next };
+          });
+          return ids;
+        },
+
+        restoreUnread(ids) {
+          if (ids.length === 0) return;
+          set((prev) => {
+            const next = { ...prev.conversations };
+            let changed = false;
+            for (const id of ids) {
+              const c = next[id];
+              if (c && !c.unread) {
+                next[id] = { ...c, unread: true };
+                changed = true;
+              }
+            }
+            return changed ? { conversations: next } : prev;
+          });
+        },
+
         selectConversation(id) {
           if (!get().conversations[id]) return;
           const local = get().conversations[id];
@@ -3685,6 +3726,16 @@ export const useSessionsStore = create<SessionsState>()(
             text = `${injectedWorkspaceNote}\n\n${text}`;
             set((state) => patch(state, id, { pendingWorkspaceNote: undefined }));
           }
+          const promptAt = Date.now();
+          const customize = readSidebarCustomize();
+          const shouldAutoPin =
+            customize.autoPin &&
+            !customize.inboxMode &&
+            !conversation.pinned &&
+            !conversation.archived &&
+            !conversation.parentId &&
+            !conversation.btwParentId &&
+            !conversation.secretaryOrigin;
           // agent 干活或压缩中消息进队列(不打断);收束后自动投递。压缩时 status 仍是 idle，
           // 立刻 prompt 会撞上 isStreaming 僵尸轮报错。
           if (
@@ -3694,6 +3745,8 @@ export const useSessionsStore = create<SessionsState>()(
             const queuedId = crypto.randomUUID();
             set((state) =>
               patch(state, id, {
+                lastUserPromptAt: promptAt,
+                ...(shouldAutoPin ? { pinned: true } : {}),
                 queuedMessages: [
                   ...(state.conversations[id].queuedMessages ?? []),
                   { id: queuedId, text, ...(images?.length ? { images } : {}) },
@@ -3730,6 +3783,8 @@ export const useSessionsStore = create<SessionsState>()(
             patch(state, id, {
               // 用户主动发新消息：上一次停止的抑制标记到此失效
               abortRequested: false,
+              lastUserPromptAt: promptAt,
+              ...(shouldAutoPin ? { pinned: true } : {}),
               messages: [
                 ...state.conversations[id].messages,
                 optimisticUserMessage(text, images, deliveryId),

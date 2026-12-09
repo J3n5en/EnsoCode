@@ -43,6 +43,7 @@ import {
   ArchiveRestore,
   Bell,
   BellOff,
+  CheckCircle2,
   ChevronRight,
   CircleAlert,
   Ellipsis,
@@ -67,6 +68,7 @@ import {
   Search,
   Settings,
   Trash2,
+  X,
 } from 'lucide-react';
 import type * as React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -80,6 +82,7 @@ import { CollapsedActiveProjectRail } from '@/components/chat/CollapsedActivePro
 import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
 import { ConversationStatusIndicator } from '@/components/chat/ConversationStatusIndicator';
 import { ConversationTitleEdit } from '@/components/chat/ConversationTitleEdit';
+import { CustomizeSidebarMenu } from '@/components/chat/CustomizeSidebarMenu';
 import { matchesQuery } from '@/components/chat/chatSearch';
 import {
   type CollapsedActiveProject,
@@ -195,7 +198,7 @@ import { openSecretarySettings } from '@/lib/secretarySettingsLink';
 import { formatRelativeTime } from '@/lib/time';
 import { cn } from '@/lib/utils';
 import { Z_INDEX } from '@/lib/z-index';
-import { PluginSessionBadges } from '@/plugins/sessionBadges';
+import { PluginSessionBadges, useKnownBadgePlugins } from '@/plugins/sessionBadges';
 import { openSettings } from '@/stores/appView';
 import { closeBackgroundTasks } from '@/stores/backgroundTasksView';
 import { useSecretaryStore } from '@/stores/secretary';
@@ -222,6 +225,23 @@ import {
   shownConversationCount,
 } from '@/stores/sessions/sessionSwitchSlots';
 import { publishSessionSwitch, useSessionSwitchState } from '@/stores/sessions/sessionSwitchState';
+import {
+  buildInboxSections,
+  buildLocationSections,
+  buildStatusSections,
+  computeConversationSubtitle,
+  effectiveGroupBy,
+  filterSidebarConversationIds,
+  isInboxViewActive,
+  listSidebarEnvironments,
+  projectEnvironmentId,
+  projectViewConversationIds,
+  type SidebarSectionBucket,
+  sortConversationIds,
+  sortProjectsByPreference,
+  toggleInboxResolution,
+  unreadConversationIds,
+} from '@/stores/sessions/sidebarCustomize';
 import { selectSidebarConversations } from '@/stores/sessions/sidebarDirectory';
 import { DIRTY_MAIN_TREE, worktreeHasPendingWork } from '@/stores/sessions/worktree';
 import { useSettingsStore } from '@/stores/settings';
@@ -232,6 +252,10 @@ import {
   projectReorderScope,
   togglePinnedProjectId,
 } from '@/stores/settings/projectOrder';
+import {
+  updateSidebarCustomize,
+  useSidebarCustomize,
+} from '@/stores/settings/sidebarCustomizeStorage';
 import {
   ARCHIVED_PROJECTS_KEY,
   PINNED_ORDER_KEY,
@@ -373,10 +397,32 @@ export function Sidebar({
   const pinnedFold = useStoredSectionFold('pinned');
 
   // 项目自定义顺序(拖拽重排,存 localStorage;新项目追加末尾)
+  const customize = useSidebarCustomize();
+  const knownBadgePlugins = useKnownBadgePlugins();
   const [projectOrderIds, setProjectOrderIds] = useState<string[]>(() =>
     readSidebarOrder(PROJECT_ORDER_KEY)
   );
-  const orderedProjects = applyProjectOrder(sidebarProjects(projects), projectOrderIds);
+  const baseOrderedProjects = applyProjectOrder(sidebarProjects(projects), projectOrderIds);
+  const environments = useMemo(() => listSidebarEnvironments(projects), [projects]);
+  const hasRemote = environments.length > 1;
+  const activeGroupBy = effectiveGroupBy(customize, hasRemote);
+  const inboxActive = isInboxViewActive(customize);
+  const isCustomListView = customize.archivedOnly || inboxActive || activeGroupBy !== 'project';
+  const orderedProjects = useMemo(() => {
+    const envFiltered =
+      customize.environmentFilter === 'all'
+        ? baseOrderedProjects
+        : baseOrderedProjects.filter(
+            (project) => projectEnvironmentId(project) === customize.environmentFilter
+          );
+    return sortProjectsByPreference(envFiltered, order, conversations, customize.projectSortBy);
+  }, [
+    baseOrderedProjects,
+    conversations,
+    customize.environmentFilter,
+    customize.projectSortBy,
+    order,
+  ]);
   const scratchProject = projects.find((project) => project.kind === 'scratch');
 
   // 秘书是置顶伪项目：单独渲染，不参与分组筛选与项目设置；多个秘书时可拖拽排序，顺序存 Main
@@ -642,7 +688,7 @@ export function Sidebar({
       if (!action) return;
       switch (action.kind) {
         case 'move-project-to-group': {
-          if (recentView && action.beforeProjectId) break;
+          if ((recentView || customize.projectSortBy !== 'manual') && action.beforeProjectId) break;
           setProjectGroupId(action.projectId, action.groupId);
           if (action.beforeProjectId) {
             const next = moveProject(
@@ -660,7 +706,7 @@ export function Sidebar({
           reorderProjectGroups(action.activeId, action.overId);
           break;
         case 'reorder-projects': {
-          if (recentView) break;
+          if (recentView || customize.projectSortBy !== 'manual') break;
           const scope = projectReorderScope(action.activeId, action.overId, pinnedProjectIds);
           if (scope === 'pinned') {
             const next = moveProject(
@@ -1162,6 +1208,183 @@ export function Sidebar({
     return parts.join('; ');
   };
 
+  // 自定义侧边栏视图：筛选、分节、副标题、显示项与全部标为已读
+  const [sectionExpandedAll, setSectionExpandedAll] = useState<Record<string, boolean>>({});
+  const projectsById = useMemo(
+    () => new Map(projects.map((project) => [project.id, project])),
+    [projects]
+  );
+  const archivedProjectSet = useMemo(() => new Set(archivedProjectIds), [archivedProjectIds]);
+  const hiddenDecorations = useMemo(
+    () => new Set(customize.hiddenDecorations),
+    [customize.hiddenDecorations]
+  );
+  const hasWorktrees = useMemo(
+    () => Object.values(conversations).some((c) => Boolean(c.worktree)),
+    [conversations]
+  );
+  const filteredConversationIds = useMemo(
+    () =>
+      filterSidebarConversationIds({
+        order,
+        conversations,
+        projectsById,
+        archivedProjectIds: archivedProjectSet,
+        state: customize,
+        now: nowTick,
+      }),
+    [order, conversations, projectsById, archivedProjectSet, customize, nowTick]
+  );
+  const filteredIdSet = useMemo(() => new Set(filteredConversationIds), [filteredConversationIds]);
+  const hasProjectViewFilter =
+    customize.lastActivityDays > 0 ||
+    customize.environmentFilter !== 'all' ||
+    !customize.showSecretary ||
+    !customize.showScratch;
+  const unreadIds = useMemo(
+    () => unreadConversationIds(order, conversations),
+    [order, conversations]
+  );
+  const handleMarkAllAsRead = useCallback(() => {
+    const cleared = useSessionsStore.getState().markAllAsRead();
+    if (cleared.length === 0) return;
+    addToast({
+      type: 'info',
+      title: t('Marked {{n}} conversations as read', { n: cleared.length }),
+      actions: [
+        {
+          label: t('Undo'),
+          onClick: () => useSessionsStore.getState().restoreUnread(cleared),
+        },
+      ],
+    });
+  }, [t]);
+  const toggleSectionCollapsed = useCallback((sectionId: string) => {
+    updateSidebarCustomize((prev) => ({
+      ...prev,
+      collapsedSections: {
+        ...prev.collapsedSections,
+        [sectionId]: !prev.collapsedSections[sectionId],
+      },
+    }));
+  }, []);
+  const toggleInboxResolve = useCallback((id: string, currentlyResolved: boolean) => {
+    updateSidebarCustomize((prev) =>
+      toggleInboxResolution(prev, id, currentlyResolved, Date.now())
+    );
+  }, []);
+  const resetToProjectView = useCallback(() => {
+    updateSidebarCustomize((prev) => ({
+      ...prev,
+      groupBy: 'project',
+      archivedOnly: false,
+      inboxMode: false,
+    }));
+  }, []);
+  const customSections: SidebarSectionBucket[] = useMemo(() => {
+    if (!isCustomListView) return [];
+    if (customize.archivedOnly) {
+      if (activeGroupBy === 'status') {
+        return buildStatusSections(filteredConversationIds, conversations, pendingReminderIds);
+      }
+      if (activeGroupBy === 'location') {
+        return buildLocationSections(
+          filteredConversationIds,
+          conversations,
+          projects,
+          projectsById,
+          customize.sortBy,
+          customize.conversationOrder
+        );
+      }
+      const sorted = sortConversationIds(
+        filteredConversationIds,
+        conversations,
+        customize.sortBy,
+        customize.conversationOrder
+      );
+      return sorted.length > 0
+        ? [{ id: 'archived-only', kind: 'none', label: 'Archived', ids: sorted }]
+        : [];
+    }
+    if (inboxActive) {
+      return buildInboxSections(
+        filteredConversationIds,
+        conversations,
+        pendingReminderIds,
+        customize,
+        nowTick
+      );
+    }
+    if (activeGroupBy === 'status') {
+      return buildStatusSections(filteredConversationIds, conversations, pendingReminderIds);
+    }
+    if (activeGroupBy === 'location') {
+      return buildLocationSections(
+        filteredConversationIds,
+        conversations,
+        projects,
+        projectsById,
+        customize.sortBy,
+        customize.conversationOrder
+      );
+    }
+    const sorted = sortConversationIds(
+      filteredConversationIds,
+      conversations,
+      customize.sortBy,
+      customize.conversationOrder
+    );
+    return sorted.length > 0
+      ? [{ id: 'none-all', kind: 'none', label: 'Conversations', ids: sorted }]
+      : [];
+  }, [
+    isCustomListView,
+    customize,
+    activeGroupBy,
+    inboxActive,
+    filteredConversationIds,
+    conversations,
+    pendingReminderIds,
+    projects,
+    projectsById,
+    nowTick,
+  ]);
+  const subtitleForConversation = useCallback(
+    (id: string) => {
+      const conversation = conversations[id];
+      if (!conversation) return undefined;
+      return computeConversationSubtitle({
+        conversation,
+        project: projectsById.get(conversation.projectId),
+        groupBy: activeGroupBy,
+        showSubtitle: customize.showSubtitle,
+        inboxActive,
+      });
+    },
+    [conversations, projectsById, activeGroupBy, customize.showSubtitle, inboxActive]
+  );
+  const customViewTitle = customize.archivedOnly
+    ? t('Archived Only')
+    : inboxActive
+      ? t('Inbox')
+      : activeGroupBy === 'status'
+        ? t('Status')
+        : activeGroupBy === 'location'
+          ? t('Environment')
+          : t('Conversations');
+  const customizeMenu = (
+    <CustomizeSidebarMenu
+      state={customize}
+      environments={environments}
+      hasWorktrees={hasWorktrees}
+      knownBadgePlugins={knownBadgePlugins}
+      unreadCount={unreadIds.length}
+      onUpdate={updateSidebarCustomize}
+      onMarkAllAsRead={handleMarkAllAsRead}
+    />
+  );
+
   return (
     <motion.aside
       initial={false}
@@ -1246,160 +1469,163 @@ export function Sidebar({
 
         {/* 右侧不留 padding：8px 滚动条槽就是右边距，滚动条不再多占一列、挤到卡片边上 */}
         <div className="min-h-0 flex-1 overflow-y-auto pt-0.5 pb-2 pl-1.5 [scrollbar-gutter:stable]">
-          {multiSecretary && secretaryEntries.length > 0 ? (
-            <div>
-              <SecretaryGroupHeader
-                count={secretaryEntries.length}
-                folded={secretaryGroupFolded}
-                needsYou={secretaryEntries.reduce((sum, entry) => sum + entry.view.needsYou, 0)}
-                onToggleFold={toggleSecretaryGroupFolded}
-                onCreate={() => {
-                  void useSecretaryStore.getState().createSecretary();
-                }}
-              />
-              {/* 秘书块渲染在项目分组/「最近」筛选之外，重排在每个视图都可用；项目重排在最近视图里禁用 */}
-              {!secretaryGroupFolded && (
-                <SortableContext
-                  items={secretaryEntries.map((entry) => secretaryDragId(entry.id))}
-                  strategy={verticalListSortingStrategy}
-                >
-                  {secretaryEntries.map((entry, index) => {
-                    const folded = secretaryFolds.includes(entry.id);
-                    const ids = secretaryConversationIds(entry.projectId, order, conversations);
-                    const revealed = Boolean(secretaryRevealedIds[entry.id]);
-                    const shown = folded
-                      ? []
-                      : revealed
-                        ? ids
-                        : ids.slice(0, SECRETARY_VISIBLE_LIMIT);
-                    return (
-                      <SortableSecretarySection key={entry.id} id={entry.id}>
-                        <SecretarySidebarSection
-                          view={entry.view}
-                          folded={folded}
-                          divider={index === secretaryEntries.length - 1}
-                          onToggleFold={() => toggleSecretaryFold(entry.id)}
-                          onOpen={() => openSecretary(entry.id)}
-                          onNewConversation={() => {
-                            void useSecretaryStore
-                              .getState()
-                              .newSecretaryConversation({ secretaryId: entry.id });
-                          }}
-                          onOpenSettings={() => openSecretarySettings(entry.id)}
-                          onReset={() => setSecretaryResetId(entry.id)}
-                          secretaryId={entry.id}
-                          keepAvatar
-                          runningOrigins={runningLink(secretaryRunning.byId[entry.id])}
-                        >
-                          {shown.map((id) => (
-                            <ConversationRow
-                              key={id}
-                              id={id}
-                              conversation={conversations[id]}
-                              active={activeId === id}
-                              dispatchRunning={secretaryRunning.byId[entry.id]?.counts[id]}
-                              switchHint={switchHintFor(id, 'project')}
-                              locale={locale}
-                              nowTick={nowTick}
-                              hoverTitle={entry.view.name}
-                              onSelect={selectConversation}
-                              onTogglePin={togglePinConversation}
-                              onToggleArchive={(conversationId) =>
-                                void handleToggleArchive(conversationId)
-                              }
-                              onCleanupWorktree={(conversationId) =>
-                                void handleCleanupWorktree(conversationId)
-                              }
-                              onMoveToWorktree={(conversationId) =>
-                                void handleMoveToWorktree(conversationId)
-                              }
-                              onRemove={(conversationId) =>
-                                void openRemoveConversation(conversationId)
-                              }
-                            />
-                          ))}
-                          {!folded && ids.length > SECRETARY_VISIBLE_LIMIT && (
-                            <div className="flex items-center gap-1 px-2">
-                              <button
-                                type="button"
-                                data-enso="secretary-show-more"
-                                onClick={() => toggleSecretaryRevealed(entry.id)}
-                                className={SHOW_MORE_CLASS}
-                              >
-                                {revealed
-                                  ? t('Collapse')
-                                  : t('Show {{n}} more', {
-                                      n: ids.length - SECRETARY_VISIBLE_LIMIT,
-                                    })}
-                              </button>
-                            </div>
-                          )}
-                        </SecretarySidebarSection>
-                      </SortableSecretarySection>
-                    );
-                  })}
-                </SortableContext>
-              )}
-            </div>
-          ) : (
-            secretaryView && (
-              <SecretarySidebarSection
-                view={secretaryView}
-                folded={secretaryFolded}
-                onToggleFold={toggleSecretaryFolded}
-                onOpen={openSecretary}
-                onNewConversation={() => {
-                  void useSecretaryStore.getState().newSecretaryConversation();
-                }}
-                onOpenSettings={() =>
-                  openSettings({
-                    category: 'secretary',
-                    rowId: 'secretary.root',
-                  })
-                }
-                onReset={() => setSecretaryResetId('default')}
-                secretaryId={secretaryList[0]?.id ?? 'default'}
-                runningOrigins={runningLink(secretaryRunning.single)}
-              >
-                {shownSecretaryIds.map((id) => (
-                  <ConversationRow
-                    key={id}
-                    id={id}
-                    conversation={conversations[id]}
-                    active={activeId === id}
-                    dispatchRunning={secretaryRunning.single.counts[id]}
-                    switchHint={switchHintFor(id, 'project')}
-                    locale={locale}
-                    nowTick={nowTick}
-                    hoverTitle={secretaryView.name}
-                    onSelect={selectConversation}
-                    onTogglePin={togglePinConversation}
-                    onToggleArchive={(conversationId) => void handleToggleArchive(conversationId)}
-                    onCleanupWorktree={(conversationId) =>
-                      void handleCleanupWorktree(conversationId)
-                    }
-                    onMoveToWorktree={(conversationId) => void handleMoveToWorktree(conversationId)}
-                    onRemove={(conversationId) => void openRemoveConversation(conversationId)}
-                  />
-                ))}
-                {!secretaryFolded && secretaryIds.length > SECRETARY_VISIBLE_LIMIT && (
-                  <div className="flex items-center gap-1 px-2">
-                    <button
-                      type="button"
-                      onClick={() => setSecretaryRevealed((prev) => !prev)}
-                      className={SHOW_MORE_CLASS}
-                    >
-                      {secretaryRevealed
-                        ? t('Collapse')
-                        : t('Show {{n}} more', {
-                            n: secretaryIds.length - SECRETARY_VISIBLE_LIMIT,
-                          })}
-                    </button>
-                  </div>
+          {customize.showSecretary &&
+            (multiSecretary && secretaryEntries.length > 0 ? (
+              <div>
+                <SecretaryGroupHeader
+                  count={secretaryEntries.length}
+                  folded={secretaryGroupFolded}
+                  needsYou={secretaryEntries.reduce((sum, entry) => sum + entry.view.needsYou, 0)}
+                  onToggleFold={toggleSecretaryGroupFolded}
+                  onCreate={() => {
+                    void useSecretaryStore.getState().createSecretary();
+                  }}
+                />
+                {/* 秘书块渲染在项目分组/「最近」筛选之外，重排在每个视图都可用；项目重排在最近视图里禁用 */}
+                {!secretaryGroupFolded && (
+                  <SortableContext
+                    items={secretaryEntries.map((entry) => secretaryDragId(entry.id))}
+                    strategy={verticalListSortingStrategy}
+                  >
+                    {secretaryEntries.map((entry, index) => {
+                      const folded = secretaryFolds.includes(entry.id);
+                      const ids = secretaryConversationIds(entry.projectId, order, conversations);
+                      const revealed = Boolean(secretaryRevealedIds[entry.id]);
+                      const shown = folded
+                        ? []
+                        : revealed
+                          ? ids
+                          : ids.slice(0, SECRETARY_VISIBLE_LIMIT);
+                      return (
+                        <SortableSecretarySection key={entry.id} id={entry.id}>
+                          <SecretarySidebarSection
+                            view={entry.view}
+                            folded={folded}
+                            divider={index === secretaryEntries.length - 1}
+                            onToggleFold={() => toggleSecretaryFold(entry.id)}
+                            onOpen={() => openSecretary(entry.id)}
+                            onNewConversation={() => {
+                              void useSecretaryStore
+                                .getState()
+                                .newSecretaryConversation({ secretaryId: entry.id });
+                            }}
+                            onOpenSettings={() => openSecretarySettings(entry.id)}
+                            onReset={() => setSecretaryResetId(entry.id)}
+                            secretaryId={entry.id}
+                            keepAvatar
+                            runningOrigins={runningLink(secretaryRunning.byId[entry.id])}
+                          >
+                            {shown.map((id) => (
+                              <ConversationRow
+                                key={id}
+                                id={id}
+                                conversation={conversations[id]}
+                                active={activeId === id}
+                                dispatchRunning={secretaryRunning.byId[entry.id]?.counts[id]}
+                                switchHint={switchHintFor(id, 'project')}
+                                locale={locale}
+                                nowTick={nowTick}
+                                hoverTitle={entry.view.name}
+                                onSelect={selectConversation}
+                                onTogglePin={togglePinConversation}
+                                onToggleArchive={(conversationId) =>
+                                  void handleToggleArchive(conversationId)
+                                }
+                                onCleanupWorktree={(conversationId) =>
+                                  void handleCleanupWorktree(conversationId)
+                                }
+                                onMoveToWorktree={(conversationId) =>
+                                  void handleMoveToWorktree(conversationId)
+                                }
+                                onRemove={(conversationId) =>
+                                  void openRemoveConversation(conversationId)
+                                }
+                              />
+                            ))}
+                            {!folded && ids.length > SECRETARY_VISIBLE_LIMIT && (
+                              <div className="flex items-center gap-1 px-2">
+                                <button
+                                  type="button"
+                                  data-enso="secretary-show-more"
+                                  onClick={() => toggleSecretaryRevealed(entry.id)}
+                                  className={SHOW_MORE_CLASS}
+                                >
+                                  {revealed
+                                    ? t('Collapse')
+                                    : t('Show {{n}} more', {
+                                        n: ids.length - SECRETARY_VISIBLE_LIMIT,
+                                      })}
+                                </button>
+                              </div>
+                            )}
+                          </SecretarySidebarSection>
+                        </SortableSecretarySection>
+                      );
+                    })}
+                  </SortableContext>
                 )}
-              </SecretarySidebarSection>
-            )
-          )}
+              </div>
+            ) : (
+              secretaryView && (
+                <SecretarySidebarSection
+                  view={secretaryView}
+                  folded={secretaryFolded}
+                  onToggleFold={toggleSecretaryFolded}
+                  onOpen={openSecretary}
+                  onNewConversation={() => {
+                    void useSecretaryStore.getState().newSecretaryConversation();
+                  }}
+                  onOpenSettings={() =>
+                    openSettings({
+                      category: 'secretary',
+                      rowId: 'secretary.root',
+                    })
+                  }
+                  onReset={() => setSecretaryResetId('default')}
+                  secretaryId={secretaryList[0]?.id ?? 'default'}
+                  runningOrigins={runningLink(secretaryRunning.single)}
+                >
+                  {shownSecretaryIds.map((id) => (
+                    <ConversationRow
+                      key={id}
+                      id={id}
+                      conversation={conversations[id]}
+                      active={activeId === id}
+                      dispatchRunning={secretaryRunning.single.counts[id]}
+                      switchHint={switchHintFor(id, 'project')}
+                      locale={locale}
+                      nowTick={nowTick}
+                      hoverTitle={secretaryView.name}
+                      onSelect={selectConversation}
+                      onTogglePin={togglePinConversation}
+                      onToggleArchive={(conversationId) => void handleToggleArchive(conversationId)}
+                      onCleanupWorktree={(conversationId) =>
+                        void handleCleanupWorktree(conversationId)
+                      }
+                      onMoveToWorktree={(conversationId) =>
+                        void handleMoveToWorktree(conversationId)
+                      }
+                      onRemove={(conversationId) => void openRemoveConversation(conversationId)}
+                    />
+                  ))}
+                  {!secretaryFolded && secretaryIds.length > SECRETARY_VISIBLE_LIMIT && (
+                    <div className="flex items-center gap-1 px-2">
+                      <button
+                        type="button"
+                        onClick={() => setSecretaryRevealed((prev) => !prev)}
+                        className={SHOW_MORE_CLASS}
+                      >
+                        {secretaryRevealed
+                          ? t('Collapse')
+                          : t('Show {{n}} more', {
+                              n: secretaryIds.length - SECRETARY_VISIBLE_LIMIT,
+                            })}
+                      </button>
+                    </div>
+                  )}
+                </SecretarySidebarSection>
+              )
+            ))}
           {orderedProjects.length === 0 && (
             <button
               type="button"
@@ -1441,6 +1667,8 @@ export function Sidebar({
                       locale={locale}
                       nowTick={nowTick}
                       hoverTitle={activeHoverTitle(id)}
+                      subtitleLine={subtitleForConversation(id)}
+                      hiddenDecorations={hiddenDecorations}
                       worktreeStatus={conversations[id].worktree ? worktreeStatuses[id] : undefined}
                       isolated={Boolean(conversations[id].worktree)}
                       onSelect={selectConversation}
@@ -1492,6 +1720,8 @@ export function Sidebar({
                           locale={locale}
                           nowTick={nowTick}
                           hoverTitle={hoverProjectName(projects, conversations[id].projectId)}
+                          subtitleLine={subtitleForConversation(id)}
+                          hiddenDecorations={hiddenDecorations}
                           worktreeStatus={
                             conversations[id].worktree ? worktreeStatuses[id] : undefined
                           }
@@ -1516,7 +1746,7 @@ export function Sidebar({
               </SidebarFoldSection>
             </PinnedDropZone>
           )}
-          {scratchSessionsEnabled && scratchProject && (
+          {scratchSessionsEnabled && customize.showScratch && scratchProject && (
             <div data-slot="scratch-section">
               <SidebarFoldSection
                 section="scratch"
@@ -1609,477 +1839,640 @@ export function Sidebar({
               </SidebarFoldSection>
             </div>
           )}
-          {orderedProjects.length > 0 && (
+          {(orderedProjects.length > 0 || isCustomListView) && (
             <SidebarSectionLabel
               section="projects"
               actions={
-                <button
-                  type="button"
-                  onClick={() => setAddOpen(true)}
-                  className={SECTION_ACTION_PERSISTENT_CLASS}
-                  title={addProjectTitle}
-                  aria-label={addProjectTitle}
-                >
-                  <FolderPlus className="size-3.25" />
-                </button>
+                <div className="flex items-center gap-0.5">
+                  {isCustomListView && (
+                    <button
+                      type="button"
+                      onClick={resetToProjectView}
+                      className={SECTION_ACTION_PERSISTENT_CLASS}
+                      title={t('Back to Projects')}
+                      aria-label={t('Back to Projects')}
+                    >
+                      <X className="size-3.25" />
+                    </button>
+                  )}
+                  {customizeMenu}
+                  <button
+                    type="button"
+                    onClick={() => setAddOpen(true)}
+                    className={SECTION_ACTION_PERSISTENT_CLASS}
+                    title={addProjectTitle}
+                    aria-label={addProjectTitle}
+                  >
+                    <FolderPlus className="size-3.25" />
+                  </button>
+                </div>
               }
             >
-              {t('Projects')}
+              {isCustomListView ? customViewTitle : t('Projects')}
             </SidebarSectionLabel>
           )}
-          {pendingProject && (
-            <div className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-muted-foreground">
-              <span className="flex size-4 shrink-0 items-center justify-center">
-                <Loader2 className="size-4 animate-spin" />
-              </span>
-              <span
-                className="min-w-0 flex-1 truncate text-[0.9286rem] font-medium"
-                title={pendingProject.path}
-              >
-                {pendingProject.name}
-                {pendingProject.sshHost && (
-                  <span className="ml-1.5 rounded bg-muted px-1 py-0.5 text-[10px] font-normal">
-                    {pendingProject.sshHost}
-                  </span>
-                )}
-              </span>
-              <span className="shrink-0 text-xs">{t('Adding...')}</span>
+          {isCustomListView ? (
+            <div className="flex flex-col" data-enso="custom-sidebar-list">
+              {customSections.length === 0 ? (
+                <p className="px-3 py-6 text-center text-xs text-muted-foreground">
+                  {customize.archivedOnly
+                    ? t('No archived conversations')
+                    : t('No matching conversations')}
+                </p>
+              ) : (
+                customSections.map((section) => {
+                  const sectionFolded = customize.collapsedSections[section.id] === true;
+                  const defaultLimit =
+                    section.kind.startsWith('status-') || section.kind.startsWith('inbox-')
+                      ? 6
+                      : 30;
+                  const expandedAll = sectionExpandedAll[section.id] === true;
+                  const shownIds = expandedAll ? section.ids : section.ids.slice(0, defaultLimit);
+                  const remainingCount = section.ids.length - shownIds.length;
+                  const sectionTitle =
+                    section.kind === 'location-ssh' ? section.label : t(section.label);
+                  const resolvedSection = section.kind === 'inbox-resolved';
+
+                  return (
+                    <div
+                      key={section.id}
+                      data-slot={section.id}
+                      className={cn(section.stickyBottom && 'mt-2 border-t border-border/60 pt-1')}
+                    >
+                      <div
+                        data-enso="section-header"
+                        data-section={section.id}
+                        className="group flex items-center gap-1 pt-2.5 pr-1 pb-1 pl-2 text-[0.8214rem] font-medium text-subtle-foreground"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => toggleSectionCollapsed(section.id)}
+                          aria-expanded={!sectionFolded}
+                          className="flex min-w-0 flex-1 items-center gap-1 text-left transition-colors hover:text-foreground"
+                        >
+                          <span className="min-w-0 truncate">{sectionTitle}</span>
+                          <ChevronRight
+                            data-enso="tree-chevron"
+                            data-expanded={!sectionFolded || undefined}
+                            className={cn(
+                              'size-3 shrink-0 text-subtle-foreground transition-[opacity,transform] duration-150',
+                              !sectionFolded
+                                ? 'rotate-90 opacity-70 group-hover:opacity-100'
+                                : 'opacity-100'
+                            )}
+                          />
+                          <span className="ml-auto shrink-0 font-normal text-[0.7857rem] tabular-nums">
+                            {section.ids.length}
+                          </span>
+                        </button>
+                      </div>
+                      {!sectionFolded && (
+                        <div className="flex flex-col">
+                          {shownIds.length === 0 ? (
+                            <p className="py-1.5 pl-4 text-xs text-subtle-foreground">
+                              {t('All caught up')}
+                            </p>
+                          ) : (
+                            shownIds.map((id) => (
+                              <ConversationRow
+                                key={id}
+                                id={id}
+                                conversation={conversations[id]}
+                                active={activeId === id}
+                                locale={locale}
+                                nowTick={nowTick}
+                                hoverTitle={hoverProjectName(projects, conversations[id].projectId)}
+                                subtitleLine={subtitleForConversation(id)}
+                                hiddenDecorations={hiddenDecorations}
+                                inboxResolved={inboxActive ? resolvedSection : undefined}
+                                onToggleInboxResolve={
+                                  inboxActive
+                                    ? (conversationId) =>
+                                        toggleInboxResolve(conversationId, resolvedSection)
+                                    : undefined
+                                }
+                                worktreeStatus={
+                                  conversations[id].worktree ? worktreeStatuses[id] : undefined
+                                }
+                                isolated={Boolean(conversations[id].worktree)}
+                                onSelect={selectConversation}
+                                onTogglePin={togglePinConversation}
+                                onToggleArchive={(conversationId) =>
+                                  void handleToggleArchive(conversationId)
+                                }
+                                onCleanupWorktree={(conversationId) =>
+                                  void handleCleanupWorktree(conversationId)
+                                }
+                                onMoveToWorktree={(conversationId) =>
+                                  void handleMoveToWorktree(conversationId)
+                                }
+                                onRemove={(conversationId) =>
+                                  void openRemoveConversation(conversationId)
+                                }
+                              />
+                            ))
+                          )}
+                          {section.ids.length > defaultLimit && (
+                            <div className="flex items-center gap-1 pl-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSectionExpandedAll((prev) => ({
+                                    ...prev,
+                                    [section.id]: !prev[section.id],
+                                  }))
+                                }
+                                className={SHOW_MORE_CLASS}
+                              >
+                                {remainingCount > 0
+                                  ? t('See all ({{n}})', { n: section.ids.length })
+                                  : t('See less')}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
             </div>
-          )}
-          <SortableContext
-            items={[
-              ...(resolvedGroupId === ALL_GROUP_ID
-                ? groupSections.map((section) =>
-                    section.groupId === UNGROUPED_GROUP_ID
-                      ? UNGROUPED_GROUP_DROP_ID
-                      : projectGroupDragId(section.groupId)
-                  )
-                : []),
-              ...activeProjectIds.map((id) => projectDragId(id)),
-            ]}
-            strategy={verticalListSortingStrategy}
-          >
-            {(() => {
-              const projectNode = (project: Project) => {
-                const projectConversations = projectConversationIds(
-                  order,
-                  conversations,
-                  project.id
-                );
-                const onlyArchived = projectHasOnlyArchivedConversations(
-                  order,
-                  conversations,
-                  project.id
-                );
-                const folded = collapsedProjects[project.id] === true;
-                const revealedExtra = revealedExtras[project.id] ?? 0;
-                const shownCount = shownConversationCount(
-                  projectConversations.length,
-                  revealedExtra
-                );
-                const hiddenIds = projectConversations.slice(shownCount);
-                // 项目右键菜单项;抽成数据是为了把动态分组列表与固定项平铺在一起
-                const projectPinned = pinnedProjectIds.includes(project.id);
-                const projectActions: ProjectAction[] = [
-                  {
-                    kind: 'item',
-                    key: 'pin',
-                    label: projectPinned ? t('Unpin project') : t('Pin project'),
-                    icon: projectPinned ? <PinOff /> : <Pin />,
-                    onSelect: () => togglePinProject(project.id),
-                  },
-                  {
-                    kind: 'item',
-                    key: 'settings',
-                    label: t('Project settings'),
-                    icon: <Settings />,
-                    onSelect: () => setProjectSettingsId(project.id),
-                  },
-                  ...(project.kind !== 'ssh'
-                    ? [
-                        {
-                          kind: 'item' as const,
-                          key: 'reveal',
-                          label: t(openDirectoryLabel(window.electronAPI.env.platform)),
-                          icon: <FolderOpen />,
-                          onSelect: () => openDirectoryFromMenu({ projectId: project.id }, t),
-                        },
-                      ]
+          ) : (
+            <>
+              {pendingProject && (
+                <div className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-muted-foreground">
+                  <span className="flex size-4 shrink-0 items-center justify-center">
+                    <Loader2 className="size-4 animate-spin" />
+                  </span>
+                  <span
+                    className="min-w-0 flex-1 truncate text-[0.9286rem] font-medium"
+                    title={pendingProject.path}
+                  >
+                    {pendingProject.name}
+                    {pendingProject.sshHost && (
+                      <span className="ml-1.5 rounded bg-muted px-1 py-0.5 text-[10px] font-normal">
+                        {pendingProject.sshHost}
+                      </span>
+                    )}
+                  </span>
+                  <span className="shrink-0 text-xs">{t('Adding...')}</span>
+                </div>
+              )}
+              <SortableContext
+                items={[
+                  ...(resolvedGroupId === ALL_GROUP_ID
+                    ? groupSections.map((section) =>
+                        section.groupId === UNGROUPED_GROUP_ID
+                          ? UNGROUPED_GROUP_DROP_ID
+                          : projectGroupDragId(section.groupId)
+                      )
                     : []),
-                  {
-                    kind: 'item',
-                    key: 'import',
-                    label: t('Import session'),
-                    icon: <HardDriveDownload />,
-                    onSelect: () => setImportProject(project),
-                  },
-                  ...(project.kind !== 'scratch' && project.kind !== 'secretary'
-                    ? [
-                        {
-                          kind: 'item' as const,
-                          key: 'import-project-sessions',
-                          label: t('Import conversations from another project…'),
-                          icon: <FolderInput />,
-                          onSelect: () => setImportSessionsProject(project),
-                        },
-                      ]
-                    : []),
-                  { kind: 'separator', key: 'sep-group' },
-                  // 分组列表是动态的,收进二级菜单,否则分组一多主菜单就被撑长
-                  {
-                    kind: 'submenu',
-                    key: 'move-to-group',
-                    label: t('Move to group'),
-                    icon: <GroupGlyph />,
-                    items: [
+                  ...activeProjectIds.map((id) => projectDragId(id)),
+                ]}
+                strategy={verticalListSortingStrategy}
+              >
+                {(() => {
+                  const projectNode = (project: Project) => {
+                    const { shown: projectConversations, removable: removableConversations } =
+                      projectViewConversationIds(
+                        projectConversationIds(order, conversations, project.id),
+                        filteredIdSet,
+                        hasProjectViewFilter
+                      );
+                    const onlyArchived = projectHasOnlyArchivedConversations(
+                      order,
+                      conversations,
+                      project.id
+                    );
+                    const folded = collapsedProjects[project.id] === true;
+                    const revealedExtra = revealedExtras[project.id] ?? 0;
+                    const shownCount = shownConversationCount(
+                      projectConversations.length,
+                      revealedExtra
+                    );
+                    const hiddenIds = projectConversations.slice(shownCount);
+                    // 项目右键菜单项;抽成数据是为了把动态分组列表与固定项平铺在一起
+                    const projectPinned = pinnedProjectIds.includes(project.id);
+                    const projectActions: ProjectAction[] = [
                       {
                         kind: 'item',
-                        key: 'ungrouped',
-                        label: t('Ungrouped'),
-                        icon: <GroupGlyph />,
-                        onSelect: () => setProjectGroupId(project.id, null),
+                        key: 'pin',
+                        label: projectPinned ? t('Unpin project') : t('Pin project'),
+                        icon: projectPinned ? <PinOff /> : <Pin />,
+                        onSelect: () => togglePinProject(project.id),
                       },
-                      ...projectGroups.map<ProjectAction>((group) => ({
+                      {
                         kind: 'item',
-                        key: `group-${group.id}`,
-                        label: group.name,
-                        icon: <GroupGlyph emoji={group.emoji} color={group.color} />,
-                        onSelect: () => setProjectGroupId(project.id, group.id),
-                      })),
-                    ],
-                  },
-                  {
-                    kind: 'item',
-                    key: 'new-group',
-                    label: t('New group'),
-                    icon: <FolderPlus />,
-                    onSelect: () => setGroupEditor({ mode: 'create' }),
-                  },
-                  { kind: 'separator', key: 'sep-danger' },
-                  {
-                    kind: 'item',
-                    key: 'archive',
-                    label: t('Archive project'),
-                    icon: <Archive />,
-                    onSelect: () => toggleArchiveProject(project.id),
-                  },
-                  {
-                    kind: 'item',
-                    key: 'remove',
-                    label: t('Remove project'),
-                    icon: <Trash2 />,
-                    destructive: true,
-                    onSelect: () =>
-                      setPendingRemove({
-                        kind: 'project',
-                        project,
-                        conversationIds: projectConversations,
-                      }),
-                  },
-                ];
-                return (
-                  <SortableProject key={project.id} project={project} activitySorted={recentView}>
-                    {(drag) => (
-                      <ContextMenu>
-                        <ContextMenuTrigger
-                          render={
-                            (
-                              <div ref={drag.setNodeRef} style={drag.style}>
-                                <div
-                                  data-enso="project-row"
-                                  data-expanded={!folded || undefined}
-                                  className="group flex h-8 w-full items-center gap-1 rounded-lg px-2 transition-colors hover:bg-foreground/5"
-                                  {...drag.handleProps}
-                                >
-                                  <button
-                                    type="button"
-                                    onClick={() => toggleProject(project.id)}
-                                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                                    title={project.path}
-                                  >
-                                    <ProjectRowMark
-                                      projectId={project.id}
-                                      displayName={projectDisplayName(project)}
-                                      folded={folded}
-                                    />
-                                    <span
-                                      className="min-w-0 flex-1 truncate text-[0.9286rem] font-medium text-foreground"
-                                      title={
-                                        project.kind === 'ssh'
-                                          ? `${project.sshHost}:${project.path}`
-                                          : project.path
-                                      }
+                        key: 'settings',
+                        label: t('Project settings'),
+                        icon: <Settings />,
+                        onSelect: () => setProjectSettingsId(project.id),
+                      },
+                      ...(project.kind !== 'ssh'
+                        ? [
+                            {
+                              kind: 'item' as const,
+                              key: 'reveal',
+                              label: t(openDirectoryLabel(window.electronAPI.env.platform)),
+                              icon: <FolderOpen />,
+                              onSelect: () => openDirectoryFromMenu({ projectId: project.id }, t),
+                            },
+                          ]
+                        : []),
+                      {
+                        kind: 'item',
+                        key: 'import',
+                        label: t('Import session'),
+                        icon: <HardDriveDownload />,
+                        onSelect: () => setImportProject(project),
+                      },
+                      ...(project.kind !== 'scratch' && project.kind !== 'secretary'
+                        ? [
+                            {
+                              kind: 'item' as const,
+                              key: 'import-project-sessions',
+                              label: t('Import conversations from another project…'),
+                              icon: <FolderInput />,
+                              onSelect: () => setImportSessionsProject(project),
+                            },
+                          ]
+                        : []),
+                      { kind: 'separator', key: 'sep-group' },
+                      // 分组列表是动态的,收进二级菜单,否则分组一多主菜单就被撑长
+                      {
+                        kind: 'submenu',
+                        key: 'move-to-group',
+                        label: t('Move to group'),
+                        icon: <GroupGlyph />,
+                        items: [
+                          {
+                            kind: 'item',
+                            key: 'ungrouped',
+                            label: t('Ungrouped'),
+                            icon: <GroupGlyph />,
+                            onSelect: () => setProjectGroupId(project.id, null),
+                          },
+                          ...projectGroups.map<ProjectAction>((group) => ({
+                            kind: 'item',
+                            key: `group-${group.id}`,
+                            label: group.name,
+                            icon: <GroupGlyph emoji={group.emoji} color={group.color} />,
+                            onSelect: () => setProjectGroupId(project.id, group.id),
+                          })),
+                        ],
+                      },
+                      {
+                        kind: 'item',
+                        key: 'new-group',
+                        label: t('New group'),
+                        icon: <FolderPlus />,
+                        onSelect: () => setGroupEditor({ mode: 'create' }),
+                      },
+                      { kind: 'separator', key: 'sep-danger' },
+                      {
+                        kind: 'item',
+                        key: 'archive',
+                        label: t('Archive project'),
+                        icon: <Archive />,
+                        onSelect: () => toggleArchiveProject(project.id),
+                      },
+                      {
+                        kind: 'item',
+                        key: 'remove',
+                        label: t('Remove project'),
+                        icon: <Trash2 />,
+                        destructive: true,
+                        onSelect: () =>
+                          setPendingRemove({
+                            kind: 'project',
+                            project,
+                            conversationIds: removableConversations,
+                          }),
+                      },
+                    ];
+                    return (
+                      <SortableProject
+                        key={project.id}
+                        project={project}
+                        activitySorted={recentView || customize.projectSortBy !== 'manual'}
+                      >
+                        {(drag) => (
+                          <ContextMenu>
+                            <ContextMenuTrigger
+                              render={
+                                (
+                                  <div ref={drag.setNodeRef} style={drag.style}>
+                                    <div
+                                      data-enso="project-row"
+                                      data-expanded={!folded || undefined}
+                                      className="group flex h-8 w-full items-center gap-1 rounded-lg px-2 transition-colors hover:bg-foreground/5"
+                                      {...drag.handleProps}
                                     >
-                                      {projectDisplayName(project)}
-                                      {project.kind === 'ssh' && (
-                                        <span className="ml-1.5 rounded bg-muted px-1 py-0.5 text-[10px] font-normal text-muted-foreground">
-                                          {project.sshConnectionName ?? project.sshHost}
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleProject(project.id)}
+                                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                                        title={project.path}
+                                      >
+                                        <ProjectRowMark
+                                          projectId={project.id}
+                                          displayName={projectDisplayName(project)}
+                                          folded={folded}
+                                        />
+                                        <span
+                                          className="min-w-0 flex-1 truncate text-[0.9286rem] font-medium text-foreground"
+                                          title={
+                                            project.kind === 'ssh'
+                                              ? `${project.sshHost}:${project.path}`
+                                              : project.path
+                                          }
+                                        >
+                                          {projectDisplayName(project)}
+                                          {project.kind === 'ssh' && (
+                                            <span className="ml-1.5 rounded bg-muted px-1 py-0.5 text-[10px] font-normal text-muted-foreground">
+                                              {project.sshConnectionName ?? project.sshHost}
+                                            </span>
+                                          )}
+                                          {recentView && (
+                                            <span className="ml-1.5 font-normal text-[0.7857rem] text-subtle-foreground">
+                                              {projectGroups.find(
+                                                (group) => group.id === project.groupId
+                                              )?.name ?? t('Ungrouped')}
+                                            </span>
+                                          )}
                                         </span>
-                                      )}
-                                      {recentView && (
-                                        <span className="ml-1.5 font-normal text-[0.7857rem] text-subtle-foreground">
-                                          {projectGroups.find(
-                                            (group) => group.id === project.groupId
-                                          )?.name ?? t('Ungrouped')}
-                                        </span>
-                                      )}
-                                    </span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => togglePinProject(project.id)}
-                                    className="hidden shrink-0 rounded-md p-1 text-muted-foreground group-hover:block hover:bg-muted hover:text-foreground"
-                                    title={projectPinned ? t('Unpin project') : t('Pin project')}
-                                  >
-                                    {projectPinned ? (
-                                      <PinOff className="h-3.5 w-3.5" />
-                                    ) : (
-                                      <Pin className="h-3.5 w-3.5" />
-                                    )}
-                                  </button>
-                                  {/* 操作悬停才显示，常驻会让每个项目都挂两枚图标;用 opacity 占位,名称截断不随悬停跳动 */}
-                                  <button
-                                    type="button"
-                                    onClick={() => void newConversation(project.id)}
-                                    className={PROJECT_ROW_ACTION_CLASS}
-                                    title={t('New conversation')}
-                                  >
-                                    <MessageSquarePlus className="h-3.5 w-3.5" />
-                                  </button>
-                                  <ProjectOverflowMenu actions={projectActions} />
-                                  {/*
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => togglePinProject(project.id)}
+                                        className="hidden shrink-0 rounded-md p-1 text-muted-foreground group-hover:block hover:bg-muted hover:text-foreground"
+                                        title={
+                                          projectPinned ? t('Unpin project') : t('Pin project')
+                                        }
+                                      >
+                                        {projectPinned ? (
+                                          <PinOff className="h-3.5 w-3.5" />
+                                        ) : (
+                                          <Pin className="h-3.5 w-3.5" />
+                                        )}
+                                      </button>
+                                      {/* 操作悬停才显示，常驻会让每个项目都挂两枚图标;用 opacity 占位,名称截断不随悬停跳动 */}
+                                      <button
+                                        type="button"
+                                        onClick={() => void newConversation(project.id)}
+                                        className={PROJECT_ROW_ACTION_CLASS}
+                                        title={t('New conversation')}
+                                      >
+                                        <MessageSquarePlus className="h-3.5 w-3.5" />
+                                      </button>
+                                      <ProjectOverflowMenu actions={projectActions} />
+                                      {/*
                                     置顶标记在最右侧保留占位，避免菜单遮罩使项目行失去悬停时挤动触发器，导致松开鼠标即关闭菜单。
                                   */}
-                                  {(projectPinned || folded) && (
-                                    <span
-                                      className="flex shrink-0 items-center justify-center gap-1 py-1 text-[0.7857rem] text-subtle-foreground tabular-nums group-hover:opacity-0"
-                                      aria-hidden
-                                    >
-                                      {projectPinned && <Pin className="h-3.5 w-3.5" />}
-                                      {folded && projectConversations.length}
-                                    </span>
-                                  )}
-                                </div>
-                                <AnimatePresence initial={false}>
-                                  {!folded && (
-                                    <motion.div
-                                      initial="initial"
-                                      animate="animate"
-                                      exit="exit"
-                                      variants={heightVariants}
-                                      className="overflow-hidden"
-                                    >
-                                      <div className="flex flex-col">
-                                        {projectConversations.slice(0, shownCount).map((id) => (
-                                          <motion.div
-                                            key={id}
-                                            layout={
-                                              dragPayload?.type === 'project' ? false : 'position'
-                                            }
-                                            transition={springStandard}
-                                          >
-                                            <DraggableChat id={id} conversation={conversations[id]}>
-                                              <ConversationRow
-                                                id={id}
-                                                conversation={conversations[id]}
-                                                active={activeId === id}
-                                                switchHint={switchHintFor(id, 'project')}
-                                                locale={locale}
-                                                nowTick={nowTick}
-                                                worktreeStatus={
-                                                  conversations[id].worktree
-                                                    ? worktreeStatuses[id]
-                                                    : undefined
+                                      {(projectPinned || folded) && (
+                                        <span
+                                          className="flex shrink-0 items-center justify-center gap-1 py-1 text-[0.7857rem] text-subtle-foreground tabular-nums group-hover:opacity-0"
+                                          aria-hidden
+                                        >
+                                          {projectPinned && <Pin className="h-3.5 w-3.5" />}
+                                          {folded && projectConversations.length}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <AnimatePresence initial={false}>
+                                      {!folded && (
+                                        <motion.div
+                                          initial="initial"
+                                          animate="animate"
+                                          exit="exit"
+                                          variants={heightVariants}
+                                          className="overflow-hidden"
+                                        >
+                                          <div className="flex flex-col">
+                                            {projectConversations.slice(0, shownCount).map((id) => (
+                                              <motion.div
+                                                key={id}
+                                                layout={
+                                                  dragPayload?.type === 'project'
+                                                    ? false
+                                                    : 'position'
                                                 }
-                                                isolated={Boolean(conversations[id].worktree)}
-                                                onSelect={selectConversation}
-                                                onTogglePin={togglePinConversation}
-                                                onToggleArchive={(conversationId) =>
-                                                  void handleToggleArchive(conversationId)
-                                                }
-                                                onCleanupWorktree={(conversationId) =>
-                                                  void handleCleanupWorktree(conversationId)
-                                                }
-                                                onMoveToWorktree={(conversationId) =>
-                                                  void handleMoveToWorktree(conversationId)
-                                                }
-                                                onRemove={(conversationId) =>
-                                                  void openRemoveConversation(conversationId)
-                                                }
-                                              />
-                                            </DraggableChat>
-                                          </motion.div>
-                                        ))}
-                                        {projectConversations.length > COLLAPSED_SESSION_LIMIT && (
-                                          <div className="flex items-center gap-1 pl-6">
-                                            {hiddenIds.length > 0 && (
-                                              <ContextMenu>
-                                                <ContextMenuTrigger
-                                                  render={
-                                                    (
-                                                      <button
-                                                        type="button"
+                                                transition={springStandard}
+                                              >
+                                                <DraggableChat
+                                                  id={id}
+                                                  conversation={conversations[id]}
+                                                >
+                                                  <ConversationRow
+                                                    id={id}
+                                                    conversation={conversations[id]}
+                                                    active={activeId === id}
+                                                    switchHint={switchHintFor(id, 'project')}
+                                                    locale={locale}
+                                                    nowTick={nowTick}
+                                                    subtitleLine={subtitleForConversation(id)}
+                                                    hiddenDecorations={hiddenDecorations}
+                                                    worktreeStatus={
+                                                      conversations[id].worktree
+                                                        ? worktreeStatuses[id]
+                                                        : undefined
+                                                    }
+                                                    isolated={Boolean(conversations[id].worktree)}
+                                                    onSelect={selectConversation}
+                                                    onTogglePin={togglePinConversation}
+                                                    onToggleArchive={(conversationId) =>
+                                                      void handleToggleArchive(conversationId)
+                                                    }
+                                                    onCleanupWorktree={(conversationId) =>
+                                                      void handleCleanupWorktree(conversationId)
+                                                    }
+                                                    onMoveToWorktree={(conversationId) =>
+                                                      void handleMoveToWorktree(conversationId)
+                                                    }
+                                                    onRemove={(conversationId) =>
+                                                      void openRemoveConversation(conversationId)
+                                                    }
+                                                  />
+                                                </DraggableChat>
+                                              </motion.div>
+                                            ))}
+                                            {projectConversations.length >
+                                              COLLAPSED_SESSION_LIMIT && (
+                                              <div className="flex items-center gap-1 pl-6">
+                                                {hiddenIds.length > 0 && (
+                                                  <ContextMenu>
+                                                    <ContextMenuTrigger
+                                                      render={
+                                                        (
+                                                          <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                              setRevealedExtras((prev) => ({
+                                                                ...prev,
+                                                                [project.id]: nextRevealedExtra(
+                                                                  projectConversations.length,
+                                                                  prev[project.id] ?? 0
+                                                                ),
+                                                              }))
+                                                            }
+                                                            className={SHOW_MORE_CLASS}
+                                                          >
+                                                            {t('Show {{n}} more', {
+                                                              n: hiddenIds.length,
+                                                            })}
+                                                          </button>
+                                                        ) as React.ReactElement<
+                                                          Record<string, unknown>
+                                                        >
+                                                      }
+                                                    />
+                                                    <ContextMenuPopup className="min-w-36">
+                                                      <ContextMenuItem
                                                         onClick={() =>
-                                                          setRevealedExtras((prev) => ({
-                                                            ...prev,
-                                                            [project.id]: nextRevealedExtra(
-                                                              projectConversations.length,
-                                                              prev[project.id] ?? 0
-                                                            ),
-                                                          }))
+                                                          void handleArchiveMany(hiddenIds)
                                                         }
-                                                        className={SHOW_MORE_CLASS}
                                                       >
-                                                        {t('Show {{n}} more', {
+                                                        <Archive />
+                                                        {t('Archive {{n}} conversations', {
                                                           n: hiddenIds.length,
                                                         })}
-                                                      </button>
-                                                    ) as React.ReactElement<Record<string, unknown>>
-                                                  }
-                                                />
-                                                <ContextMenuPopup className="min-w-36">
-                                                  <ContextMenuItem
+                                                      </ContextMenuItem>
+                                                    </ContextMenuPopup>
+                                                  </ContextMenu>
+                                                )}
+                                                {revealedExtra > 0 && (
+                                                  <button
+                                                    type="button"
                                                     onClick={() =>
-                                                      void handleArchiveMany(hiddenIds)
+                                                      setRevealedExtras((prev) => ({
+                                                        ...prev,
+                                                        [project.id]: prevRevealedExtra(
+                                                          prev[project.id] ?? 0
+                                                        ),
+                                                      }))
                                                     }
+                                                    className={SHOW_MORE_CLASS}
                                                   >
-                                                    <Archive />
-                                                    {t('Archive {{n}} conversations', {
-                                                      n: hiddenIds.length,
-                                                    })}
-                                                  </ContextMenuItem>
-                                                </ContextMenuPopup>
-                                              </ContextMenu>
+                                                    {t('Collapse')}
+                                                  </button>
+                                                )}
+                                              </div>
                                             )}
-                                            {revealedExtra > 0 && (
-                                              <button
-                                                type="button"
-                                                onClick={() =>
-                                                  setRevealedExtras((prev) => ({
-                                                    ...prev,
-                                                    [project.id]: prevRevealedExtra(
-                                                      prev[project.id] ?? 0
-                                                    ),
-                                                  }))
+                                            {projectConversations.length === 0 && (
+                                              <p
+                                                className={
+                                                  onlyArchived
+                                                    ? 'py-1.5 pl-8 text-xs text-muted-foreground'
+                                                    : 'py-1.5 pl-8 text-xs text-subtle-foreground'
                                                 }
-                                                className={SHOW_MORE_CLASS}
                                               >
-                                                {t('Collapse')}
-                                              </button>
+                                                {onlyArchived
+                                                  ? t(
+                                                      'All conversations in this project are archived'
+                                                    )
+                                                  : t('No conversations yet')}
+                                              </p>
                                             )}
                                           </div>
-                                        )}
-                                        {projectConversations.length === 0 && (
-                                          <p
-                                            className={
-                                              onlyArchived
-                                                ? 'py-1.5 pl-8 text-xs text-muted-foreground'
-                                                : 'py-1.5 pl-8 text-xs text-subtle-foreground'
-                                            }
-                                          >
-                                            {onlyArchived
-                                              ? t('All conversations in this project are archived')
-                                              : t('No conversations yet')}
-                                          </p>
-                                        )}
-                                      </div>
-                                    </motion.div>
-                                  )}
-                                </AnimatePresence>
-                              </div>
-                            ) as React.ReactElement<Record<string, unknown>>
-                          }
-                        />
-                        <ContextMenuPopup className="min-w-40">
-                          {renderProjectActions(projectActions)}
-                        </ContextMenuPopup>
-                      </ContextMenu>
-                    )}
-                  </SortableProject>
-                );
-              };
-              if (recentView && activeProjects.length === 0) {
-                return (
-                  <p className="px-2 py-6 text-center text-xs text-muted-foreground">
-                    {t('No projects active in the last {{n}} days', {
-                      n: RECENT_PROJECT_WINDOW_DAYS,
-                    })}
-                  </p>
-                );
-              }
-              if (orderedProjects.length > 0 && activeProjects.length === 0) {
-                return (
-                  <p className="px-2 py-1.5 text-xs text-subtle-foreground">
-                    {t('No projects in this group yet')}
-                  </p>
-                );
-              }
-              if (resolvedGroupId === ALL_GROUP_ID && projectGroups.length > 0) {
-                return (
-                  <div>
-                    {pinnedProjects.length > 0 && (
+                                        </motion.div>
+                                      )}
+                                    </AnimatePresence>
+                                  </div>
+                                ) as React.ReactElement<Record<string, unknown>>
+                              }
+                            />
+                            <ContextMenuPopup className="min-w-40">
+                              {renderProjectActions(projectActions)}
+                            </ContextMenuPopup>
+                          </ContextMenu>
+                        )}
+                      </SortableProject>
+                    );
+                  };
+                  if (recentView && activeProjects.length === 0) {
+                    return (
+                      <p className="px-2 py-6 text-center text-xs text-muted-foreground">
+                        {t('No projects active in the last {{n}} days', {
+                          n: RECENT_PROJECT_WINDOW_DAYS,
+                        })}
+                      </p>
+                    );
+                  }
+                  if (orderedProjects.length > 0 && activeProjects.length === 0) {
+                    return (
+                      <p className="px-2 py-1.5 text-xs text-subtle-foreground">
+                        {t('No projects in this group yet')}
+                      </p>
+                    );
+                  }
+                  if (resolvedGroupId === ALL_GROUP_ID && projectGroups.length > 0) {
+                    return (
                       <div>
-                        <SidebarSectionLabel section="pinned-projects">
-                          {t('Pinned projects')}
-                        </SidebarSectionLabel>
-                        <div>{pinnedProjects.map(projectNode)}</div>
+                        {pinnedProjects.length > 0 && (
+                          <div>
+                            <SidebarSectionLabel section="pinned-projects">
+                              {t('Pinned projects')}
+                            </SidebarSectionLabel>
+                            <div>{pinnedProjects.map(projectNode)}</div>
+                          </div>
+                        )}
+                        {groupSections.map((section) => {
+                          const foldedSection = collapsedGroupIds[section.groupId] === true;
+                          return (
+                            <div key={section.groupId}>
+                              <ProjectGroupHeader
+                                groupId={section.groupId}
+                                name={section.group?.name ?? t('Ungrouped')}
+                                emoji={section.group?.emoji}
+                                color={section.group?.color}
+                                count={section.projects.length}
+                                folded={foldedSection}
+                                sortable={section.groupId !== UNGROUPED_GROUP_ID}
+                                onToggle={() => toggleGroupSection(section.groupId)}
+                                onEdit={
+                                  section.group
+                                    ? () => setGroupEditor({ mode: 'edit', id: section.groupId })
+                                    : undefined
+                                }
+                              />
+                              <AnimatePresence initial={false}>
+                                {!foldedSection && (
+                                  <motion.div
+                                    key={`content-${section.groupId}`}
+                                    initial="initial"
+                                    animate="animate"
+                                    exit="exit"
+                                    variants={heightVariants}
+                                    className="overflow-hidden"
+                                  >
+                                    <div>{section.projects.map(projectNode)}</div>
+                                  </motion.div>
+                                )}
+                              </AnimatePresence>
+                            </div>
+                          );
+                        })}
                       </div>
-                    )}
-                    {groupSections.map((section) => {
-                      const foldedSection = collapsedGroupIds[section.groupId] === true;
-                      return (
-                        <div key={section.groupId}>
-                          <ProjectGroupHeader
-                            groupId={section.groupId}
-                            name={section.group?.name ?? t('Ungrouped')}
-                            emoji={section.group?.emoji}
-                            color={section.group?.color}
-                            count={section.projects.length}
-                            folded={foldedSection}
-                            sortable={section.groupId !== UNGROUPED_GROUP_ID}
-                            onToggle={() => toggleGroupSection(section.groupId)}
-                            onEdit={
-                              section.group
-                                ? () => setGroupEditor({ mode: 'edit', id: section.groupId })
-                                : undefined
-                            }
-                          />
-                          <AnimatePresence initial={false}>
-                            {!foldedSection && (
-                              <motion.div
-                                key={`content-${section.groupId}`}
-                                initial="initial"
-                                animate="animate"
-                                exit="exit"
-                                variants={heightVariants}
-                                className="overflow-hidden"
-                              >
-                                <div>{section.projects.map(projectNode)}</div>
-                              </motion.div>
-                            )}
-                          </AnimatePresence>
+                    );
+                  }
+                  if (pinnedProjects.length > 0 && unpinnedProjects.length > 0) {
+                    return (
+                      <div className="space-y-2">
+                        <div>
+                          <SidebarSectionLabel section="pinned-projects">
+                            {t('Pinned projects')}
+                          </SidebarSectionLabel>
+                          <div>{pinnedProjects.map(projectNode)}</div>
                         </div>
-                      );
-                    })}
-                  </div>
-                );
-              }
-              if (pinnedProjects.length > 0 && unpinnedProjects.length > 0) {
-                return (
-                  <div className="space-y-2">
-                    <div>
-                      <SidebarSectionLabel section="pinned-projects">
-                        {t('Pinned projects')}
-                      </SidebarSectionLabel>
-                      <div>{pinnedProjects.map(projectNode)}</div>
-                    </div>
-                    <div>{unpinnedProjects.map(projectNode)}</div>
-                  </div>
-                );
-              }
-              return activeProjects.map(projectNode);
-            })()}
-          </SortableContext>
+                        <div>{unpinnedProjects.map(projectNode)}</div>
+                      </div>
+                    );
+                  }
+                  return activeProjects.map(projectNode);
+                })()}
+              </SortableContext>
+            </>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5 p-1.5">
@@ -2919,6 +3312,14 @@ interface ConversationRowProps {
   hoverTitle?: string;
   /** 已归档栏目里内联展示的项目名 */
   subtitle?: string;
+  /** 副标题（第二行展示项目/worktree/环境信息） */
+  subtitleLine?: string;
+  /** 显示项开关：隐藏指定的内置标记或插件徽标 */
+  hiddenDecorations?: ReadonlySet<string>;
+  /** Inbox Mode 下是否处于已解决状态 */
+  inboxResolved?: boolean;
+  /** Inbox Mode 下切换解决/移回收件箱 */
+  onToggleInboxResolve?: (id: string) => void;
   /** 秘书会话派出、仍在跑的件数 */
   dispatchRunning?: number;
   /** 隔离会话（有 worktree 绑定） */
@@ -2949,6 +3350,10 @@ function ConversationRow({
   nowTick,
   hoverTitle,
   subtitle,
+  subtitleLine,
+  hiddenDecorations,
+  inboxResolved,
+  onToggleInboxResolve,
   dispatchRunning,
   isolated,
   worktreeStatus,
@@ -3036,7 +3441,8 @@ function ConversationRow({
       data-unread={conversation.unread || undefined}
       data-muted={muted || undefined}
       className={cn(
-        'group flex h-8 cursor-pointer items-center gap-2 rounded-lg px-2 text-[0.9286rem] transition-colors',
+        'group flex cursor-pointer items-center gap-2 rounded-lg px-2 text-[0.9286rem] transition-colors',
+        subtitleLine ? 'min-h-8 py-1.5' : 'h-8',
         active
           ? 'bg-foreground/[0.075] text-foreground dark:bg-foreground/10'
           : 'text-foreground/88 hover:bg-foreground/5 hover:text-foreground'
@@ -3074,10 +3480,17 @@ function ConversationRow({
               onCancel={() => setRenaming(false)}
             />
           ) : (
-            <span className="min-w-0 flex-1 truncate">
-              {displayTitle}
-              {subtitle && (
-                <span className="ml-1.5 text-[0.7857rem] text-subtle-foreground">{subtitle}</span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate">
+                {displayTitle}
+                {subtitle && (
+                  <span className="ml-1.5 text-[0.7857rem] text-subtle-foreground">{subtitle}</span>
+                )}
+              </span>
+              {subtitleLine && (
+                <span className="block truncate text-[0.75rem] leading-tight text-subtle-foreground">
+                  {subtitleLine}
+                </span>
               )}
             </span>
           )}
@@ -3099,11 +3512,13 @@ function ConversationRow({
         {!conversation.secretaryOrigin && takenOver && (
           <SecretaryTakeoverBadge conversationId={id} />
         )}
-        {isolated && worktree && <WorktreeBadge worktree={worktree} status={worktreeStatus} />}
+        {isolated && worktree && !hiddenDecorations?.has('worktree') && (
+          <WorktreeBadge worktree={worktree} status={worktreeStatus} />
+        )}
         <SessionTabCounts conversationId={id} />
-        <SubagentMarker conversationId={id} />
-        <BackgroundTaskMarker conversationId={id} />
-        <PluginSessionBadges conversationId={id} />
+        {!hiddenDecorations?.has('subagents') && <SubagentMarker conversationId={id} />}
+        {!hiddenDecorations?.has('backgroundTasks') && <BackgroundTaskMarker conversationId={id} />}
+        <PluginSessionBadges conversationId={id} hiddenPluginIds={hiddenDecorations} />
         <SecretaryDispatchBadge count={dispatchRunning} />
         {!renaming && goalMismatch && (
           <span
@@ -3114,11 +3529,13 @@ function ConversationRow({
             {t('Goal not closed')}
           </span>
         )}
-        <ReminderMarker
-          conversationId={id}
-          running={conversation.status === 'running' || Boolean(conversation.spawning)}
-          hidden={renaming || isUpstreamWaitingGoal(conversation.goal)}
-        />
+        {!hiddenDecorations?.has('reminders') && (
+          <ReminderMarker
+            conversationId={id}
+            running={conversation.status === 'running' || Boolean(conversation.spawning)}
+            hidden={renaming || isUpstreamWaitingGoal(conversation.goal)}
+          />
+        )}
         {!renaming && isUpstreamWaitingGoal(conversation.goal) && (
           <span
             data-enso="sidebar-upstream-waiting"
@@ -3180,6 +3597,23 @@ function ConversationRow({
                   nowTick
                 )}
               </span>
+              {onToggleInboxResolve && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleInboxResolve(id);
+                  }}
+                  className="hidden shrink-0 rounded p-0.5 text-muted-foreground group-hover:block hover:text-foreground"
+                  title={inboxResolved ? t('Move to Inbox') : t('Resolve')}
+                >
+                  {inboxResolved ? (
+                    <RotateCcw className="h-3.5 w-3.5" />
+                  ) : (
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              )}
               {!archived && (
                 <button
                   type="button"
