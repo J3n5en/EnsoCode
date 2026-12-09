@@ -143,6 +143,8 @@ describe('AgentSessionIndex generation and reservation authority', () => {
     expect(sessions.btwTreeRunning('unrelated')).toBe(false);
     expect(sessions.workspaceTreeRunning(parent.sessionId)).toBe(false);
     expect(sessions.btwSessionIds(parent.sessionId)).toEqual([btw.sessionId]);
+    expect(sessions.btwParent(btw.sessionId)).toBe(parent.sessionId);
+    expect(sessions.btwParent(parent.sessionId)).toBeUndefined();
     sessions.observe({ type: 'status', identity: btw, seq: 3, status: 'idle' });
     expect(sessions.btwTreeRunning(parent.sessionId)).toBe(false);
     sessions.observe({ type: 'status', identity: btw, seq: 4, status: 'running' });
@@ -150,6 +152,7 @@ describe('AgentSessionIndex generation and reservation authority', () => {
     expect(sessions.btwTreeRunning(parent.sessionId)).toBe(false);
     expect(sessions.btwSessionIds(parent.sessionId)).toEqual([]);
     sessions.unlinkBtw(btw.sessionId);
+    expect(sessions.btwParent(btw.sessionId)).toBeUndefined();
     sessions.prepareParent({ ...btw, generation: '22222222-2222-4222-8222-222222222222' });
     expect(sessions.btwTreeRunning(parent.sessionId)).toBe(false);
   });

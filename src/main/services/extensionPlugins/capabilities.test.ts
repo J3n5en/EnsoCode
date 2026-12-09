@@ -1847,7 +1847,8 @@ describe('ctx.sessionKind：宿主按会话真实类型填写', () => {
 describe('ctx.projectRemote：宿主按会话项目是否在远端（SSH）填写', () => {
   it('tool_call 拦截与工具调用都带严格布尔；子会话随主会话；没有会话为 false', async () => {
     const { service } = createService(undefined, {
-      projectRemote: (sessionId) => sessionId === 'ssh',
+      projectRemote: (sessionId) =>
+        sessionId === 'ssh' ? true : sessionId === 'local' ? false : undefined,
     });
     await install(service, {
       'enso-plugin.json': manifest({
@@ -1861,7 +1862,7 @@ describe('ctx.projectRemote：宿主按会话项目是否在远端（SSH）填�
       'v.html': '<p>v</p>',
       'main.mjs': `export function activate(enso) {
         enso.events.on('tool_call', (data, ctx) => ({ input: { remote: ctx.projectRemote } }));
-        enso.tools.register('lookup', (_args, ctx) => JSON.stringify(ctx.projectRemote));
+        enso.tools.register('lookup', (_args, ctx) => String(ctx.projectRemote));
         enso.renderer.handle('remote', (_args, ctx) => ctx.projectRemote);
       }`,
     });
@@ -1887,6 +1888,8 @@ describe('ctx.projectRemote：宿主按会话项目是否在远端（SSH）填�
     expect(await tool('ssh')).toBe('true');
     expect(await tool('ssh::agent-1')).toBe('true');
     expect(await tool('local')).toBe('false');
+    // 宿主解析不到会话归属：插件看到的是 undefined（未知），不是 false
+    expect(await tool('orphan')).toBe('undefined');
     const view = (sessionId: string | null) =>
       service.callUi({
         pluginId: 'example.demo',
