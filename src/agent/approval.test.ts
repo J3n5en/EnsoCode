@@ -1579,6 +1579,46 @@ describe('代审优先、人类兜底', () => {
     }
   );
 
+  // #894 评审：git push origin main 不算受保护时，无人值守的 supervised 会话由代审直接放行
+  it.each([
+    ['supervised', false],
+    ['supervised', true],
+    ['auto-edits', false],
+    ['assistant', true],
+  ] as const)(
+    '无人值守 + %s + 底线 %s：推主干只认真人，代审不参与',
+    async (mode, protectedFloor) => {
+      const review = vi.fn(async () => ({ decision: 'auto_allow' as const }));
+      const { gate, decisions } = setup(mode, { review, autoReject: true, protectedFloor });
+      const execute = vi.fn(async () => ({ content: [] }));
+      const error = (await run(
+        withApproval(gate, 'command', bashTool(execute)),
+        'call-push-main',
+        'git push origin HEAD:main'
+      )) as Error;
+      expect(review).not.toHaveBeenCalled();
+      expect(execute).not.toHaveBeenCalled();
+      expect(error.message).toMatch(/no user available to approve/i);
+      expect(decisions).toMatchObject([
+        { category: 'external-send', decider: 'auto-reject', verdict: 'no-approver' },
+      ]);
+    }
+  );
+
+  it('无人值守 supervised：推自己的特性分支仍由代审放行', async () => {
+    const review = vi.fn(async () => ({ decision: 'auto_allow' as const }));
+    const { gate } = setup('supervised', { review, autoReject: true });
+    const execute = vi.fn(async () => ({ content: [] }));
+    const error = await run(
+      withApproval(gate, 'command', bashTool(execute)),
+      'call-push-feat',
+      'git push -u origin feat/git-push-floor'
+    );
+    expect(error).toBeUndefined();
+    expect(review).toHaveBeenCalledOnce();
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
   it('无人值守 + 代审 block：拒绝，理由写明代审不通过、没人可问、别重试', async () => {
     const review = vi.fn(async () => ({ decision: 'block' as const, rationale: 'critical' }));
     const { gate, decisions } = setup('assistant', { review, autoReject: true });
