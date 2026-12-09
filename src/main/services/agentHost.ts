@@ -59,7 +59,7 @@ import { parseProviderHeaders } from '@shared/providers/providerHeaders';
 import { providerKeyFor } from '@shared/providers/providerKey';
 import { type ProviderProxyConfig, parseProviderProxy } from '@shared/providers/providerProxy';
 import { proxyEnvPatchFromEnv } from '@shared/proxy';
-import { reminderReviveDelay } from '@shared/reminders';
+import { type ReminderDraft, reminderReviveDelay } from '@shared/reminders';
 import { appUserImageDirs } from '@shared/secretary/imageView';
 import {
   SECRETARY_ALWAYS_ENABLED_TOOLS,
@@ -479,9 +479,7 @@ export function startAgentWorker(
   if (worker || quitStopped) return;
   workerStartupAllowed = true;
   const dataDir = agentDataDir();
-  const dueAts = Object.values(readAllSessionReminders(path.join(dataDir, 'sessions')))
-    .flat()
-    .map((item) => item.dueAt);
+  const dueAts = activeReminderDueAts(path.join(dataDir, 'sessions'));
   const hasOverdueReminder = dueAts.length > 0 && Math.min(...dueAts) <= Date.now();
   const shouldForkNow =
     options.eager === true ||
@@ -773,10 +771,16 @@ function forkAgentWorker(options: { restartCheckpointFile?: string } = {}): void
   });
 }
 
-function scheduleReminderRevive(): void {
-  const dueAts = Object.values(readAllSessionReminders(path.join(agentDataDir(), 'sessions')))
+/** 会叫醒会话的提醒到点时间：用户暂停的不算，不能为它拉起 worker */
+function activeReminderDueAts(sessionDir: string): number[] {
+  return Object.values(readAllSessionReminders(sessionDir))
     .flat()
+    .filter((item) => item.paused !== true)
     .map((item) => item.dueAt);
+}
+
+function scheduleReminderRevive(): void {
+  const dueAts = activeReminderDueAts(path.join(agentDataDir(), 'sessions'));
   const delay = reminderReviveDelay(dueAts, Date.now());
   if (delay === undefined) return;
   clearTimeout(reminderRevive);
@@ -3336,6 +3340,36 @@ export function clearSessionReminders(
 /** 把已到点的自定提醒交给会话（会话已在 worker 里） */
 export function fireSessionReminders(sessionId: string): { ok: boolean; error?: string } {
   return sendAgentCommand({ type: 'reminders-fire', sessionId });
+}
+
+/** 界面新建（不带 reminderId）或编辑根会话的一条提醒；reminders.json 只由 worker 写 */
+export function saveSessionReminder(
+  sessionId: string,
+  draft: ReminderDraft,
+  reminderId?: string
+): { ok: boolean; error?: string } {
+  return sendAgentCommand({
+    type: 'reminders-save',
+    sessionId,
+    ...(reminderId !== undefined ? { reminderId } : {}),
+    draft,
+  });
+}
+
+export function pauseSessionReminder(
+  sessionId: string,
+  reminderId: string,
+  paused: boolean
+): { ok: boolean; error?: string } {
+  return sendAgentCommand({ type: 'reminders-pause', sessionId, reminderId, paused });
+}
+
+/** 立即投一次提醒内容，不动排期；会话没打开时 worker 请 Main 打开后补投 */
+export function runSessionReminderNow(
+  sessionId: string,
+  reminderId: string
+): { ok: boolean; error?: string } {
+  return sendAgentCommand({ type: 'reminders-fire-now', sessionId, reminderId });
 }
 
 export function backgroundForegroundTool(

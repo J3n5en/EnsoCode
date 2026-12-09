@@ -225,6 +225,26 @@ async function spawnParent(supervisor: SessionSupervisor, events: AgentWorkerEve
 
 const NOW = Date.parse('2026-01-01T00:00:00Z');
 
+type DiskReminders = {
+  reminders: Array<{
+    id: string;
+    sessionId: string;
+    label?: string;
+    dueAt: number;
+    prompt?: string;
+    everyMs?: number;
+    expiresAt?: number;
+    paused?: boolean;
+    pausedAt?: number;
+    origin?: string;
+  }>;
+  chains: Record<string, number>;
+};
+
+/** 所有注入文本里某段内容出现的次数（判断只投了一次） */
+const countIn = (texts: string[], needle: string) =>
+  texts.reduce((sum, text) => sum + text.split(needle).length - 1, 0);
+
 describe('会话自定提醒', () => {
   let cleanup: Array<() => Promise<void>> = [];
   beforeEach(() => {
@@ -275,10 +295,7 @@ describe('会话自定提醒', () => {
     const file = path.join(sessionDir, 'reminders.json');
     const disk = () =>
       existsSync(file)
-        ? (JSON.parse(readFileSync(file, 'utf8')) as {
-            reminders: Array<{ id: string; sessionId: string; label?: string; dueAt: number }>;
-            chains: Record<string, number>;
-          })
+        ? (JSON.parse(readFileSync(file, 'utf8')) as DiskReminders)
         : { reminders: [], chains: {} };
     const parentToolResult = () => {
       const extension = mocks.loaderOptions
@@ -613,5 +630,257 @@ describe('会话自定提醒', () => {
     await round(ctx.parentSession, 'all done');
     const last = ofType(ctx.events, 'turn-completed').at(-1);
     expect(last).not.toHaveProperty('awaitingBackground');
+  });
+
+  describe('界面管理', () => {
+    const minutes = (count: number) => count * 60_000;
+
+    it('暂停：到点不叫醒；恢复按暂停时剩下的时间重排，到点照常叫醒', async () => {
+      const ctx = await setup();
+      fakeClock();
+      await round(ctx.parentSession, '定好了', () =>
+        ctx.parentRemind.execute('c1', { in: '5m', prompt: 'PAUSE-PING' })
+      );
+      const [created] = ctx.disk().reminders;
+      await vi.advanceTimersByTimeAsync(minutes(1));
+      ctx.supervisor.handleCommand({
+        type: 'reminders-pause',
+        sessionId: 'parent',
+        reminderId: created.id,
+        paused: true,
+      });
+      expect(ctx.disk().reminders[0]).toMatchObject({
+        paused: true,
+        pausedAt: NOW + minutes(1),
+        dueAt: NOW + minutes(5),
+      });
+      expect(ofType(ctx.events, 'session-reminders-changed').at(-1)?.reminders).toEqual([
+        expect.objectContaining({ id: created.id, paused: true }),
+      ]);
+
+      await vi.advanceTimersByTimeAsync(minutes(10));
+      expect(ofType(ctx.events, 'session-reminder-due')).toEqual([]);
+      expect(promptTexts(ctx.parentSession).some((text) => text.includes('PAUSE-PING'))).toBe(
+        false
+      );
+
+      ctx.supervisor.handleCommand({
+        type: 'reminders-pause',
+        sessionId: 'parent',
+        reminderId: created.id,
+        paused: false,
+      });
+      const resumed = ctx.disk().reminders[0];
+      expect(resumed.dueAt).toBe(NOW + minutes(11) + minutes(4));
+      expect(resumed).not.toHaveProperty('paused');
+      expect(resumed).not.toHaveProperty('pausedAt');
+      await vi.advanceTimersByTimeAsync(minutes(4) - 1_000);
+      expect(ofType(ctx.events, 'session-reminder-due')).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(ofType(ctx.events, 'session-reminder-due')).toHaveLength(1);
+      ctx.supervisor.handleCommand({ type: 'reminders-fire', sessionId: 'parent' });
+      await until(() => promptTexts(ctx.parentSession).some((text) => text.includes('PAUSE-PING')));
+      expect(ctx.disk().reminders).toEqual([]);
+    });
+
+    it('立即运行重复提醒：投一次提示词，dueAt / everyMs / expiresAt 不变，原排期照常触发', async () => {
+      const ctx = await setup();
+      fakeClock();
+      await round(ctx.parentSession, '定好了', () =>
+        ctx.parentRemind.execute('c1', { every: '10m', prompt: 'NOW-PING' })
+      );
+      const before = ctx.disk().reminders[0];
+      await vi.advanceTimersByTimeAsync(minutes(2));
+      ctx.supervisor.handleCommand({
+        type: 'reminders-fire-now',
+        sessionId: 'parent',
+        reminderId: before.id,
+      });
+      await until(() => promptTexts(ctx.parentSession).some((text) => text.includes('NOW-PING')));
+      await vi.advanceTimersByTimeAsync(200);
+      expect(countIn(promptTexts(ctx.parentSession), 'NOW-PING')).toBe(1);
+      expect(ctx.disk().reminders).toEqual([before]);
+      expect(ofType(ctx.events, 'session-reminder-due')).toEqual([]);
+
+      // 原排期没被推后：第 10 分钟照常到点
+      endRound(ctx.parentSession, '看过了');
+      await vi.advanceTimersByTimeAsync(minutes(8) - 1_000);
+      expect(ofType(ctx.events, 'session-reminder-due')).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(ofType(ctx.events, 'session-reminder-due')).toHaveLength(1);
+    });
+
+    it('立即运行单次提醒：不消费，它到点还会再来一次', async () => {
+      const ctx = await setup();
+      fakeClock();
+      await round(ctx.parentSession, '定好了', () =>
+        ctx.parentRemind.execute('c1', { in: '5m', prompt: 'ONCE-PING' })
+      );
+      const [created] = ctx.disk().reminders;
+      ctx.supervisor.handleCommand({
+        type: 'reminders-fire-now',
+        sessionId: 'parent',
+        reminderId: created.id,
+      });
+      await until(() => countIn(promptTexts(ctx.parentSession), 'ONCE-PING') === 1);
+      expect(ctx.disk().reminders).toEqual([created]);
+      endRound(ctx.parentSession, '先看一眼');
+      await vi.advanceTimersByTimeAsync(minutes(5));
+      ctx.supervisor.handleCommand({ type: 'reminders-fire', sessionId: 'parent' });
+      await until(() => countIn(promptTexts(ctx.parentSession), 'ONCE-PING') === 2);
+      expect(ctx.disk().reminders).toEqual([]);
+    });
+
+    it('立即运行不认识的提醒 id：什么都不投', async () => {
+      const ctx = await setup();
+      fakeClock();
+      const before = ctx.parentSession.prompt.mock.calls.length;
+      ctx.supervisor.handleCommand({
+        type: 'reminders-fire-now',
+        sessionId: 'parent',
+        reminderId: 'r0000dead',
+      });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(ctx.parentSession.prompt.mock.calls.length).toBe(before);
+      expect(ofType(ctx.events, 'session-reminder-due')).toEqual([]);
+    });
+
+    it('界面新建：落盘带 origin=user，到点叫醒，通知写明是用户在设置里定的', async () => {
+      const ctx = await setup();
+      fakeClock();
+      ctx.supervisor.handleCommand({
+        type: 'reminders-save',
+        sessionId: 'parent',
+        draft: {
+          prompt: '  USER-PING: run the nightly check  ',
+          label: 'nightly',
+          inMs: minutes(2),
+        },
+      });
+      expect(ctx.disk().reminders).toEqual([
+        expect.objectContaining({
+          sessionId: 'parent',
+          prompt: 'USER-PING: run the nightly check',
+          label: 'nightly',
+          dueAt: NOW + minutes(2),
+          origin: 'user',
+        }),
+      ]);
+      await vi.advanceTimersByTimeAsync(minutes(2));
+      expect(ofType(ctx.events, 'session-reminder-due')).toHaveLength(1);
+      ctx.supervisor.handleCommand({ type: 'reminders-fire', sessionId: 'parent' });
+      await until(() => promptTexts(ctx.parentSession).some((text) => text.includes('USER-PING')));
+      const injected = promptTexts(ctx.parentSession).find((text) => text.includes('USER-PING'));
+      expect(injected).toContain('the user set it in Settings');
+      expect(ctx.disk().reminders).toEqual([]);
+    });
+
+    it('界面编辑：同一条原地改；空提示词、不合规的间隔、找不到的 id 都不改存储', async () => {
+      const ctx = await setup();
+      fakeClock();
+      ctx.supervisor.handleCommand({
+        type: 'reminders-save',
+        sessionId: 'parent',
+        draft: { prompt: 'EDIT-PING', everyMs: minutes(30) },
+      });
+      const [created] = ctx.disk().reminders;
+      expect(created).toMatchObject({ everyMs: minutes(30), dueAt: NOW + minutes(30) });
+
+      await vi.advanceTimersByTimeAsync(minutes(5));
+      ctx.supervisor.handleCommand({
+        type: 'reminders-save',
+        sessionId: 'parent',
+        reminderId: created.id,
+        draft: { prompt: 'EDITED-PING', label: 'ci', everyMs: minutes(30) },
+      });
+      const edited = ctx.disk().reminders;
+      expect(edited).toHaveLength(1);
+      // 只改提示词 / 名字不动排期
+      expect(edited[0]).toMatchObject({
+        id: created.id,
+        prompt: 'EDITED-PING',
+        label: 'ci',
+        dueAt: created.dueAt,
+        expiresAt: created.expiresAt,
+      });
+
+      for (const draft of [
+        { prompt: '', everyMs: minutes(30) },
+        { prompt: '   ', everyMs: minutes(30) },
+        { prompt: 'TOO-FAST', everyMs: 1_000 },
+      ])
+        ctx.supervisor.handleCommand({
+          type: 'reminders-save',
+          sessionId: 'parent',
+          reminderId: created.id,
+          draft,
+        });
+      ctx.supervisor.handleCommand({
+        type: 'reminders-save',
+        sessionId: 'parent',
+        reminderId: 'r0000dead',
+        draft: { prompt: 'GHOST', inMs: minutes(1) },
+      });
+      expect(ctx.disk().reminders).toEqual(edited);
+    });
+
+    it('界面新建到上限就拒绝，编辑已有的不受上限影响', async () => {
+      const ctx = await setup();
+      fakeClock();
+      for (let index = 0; index < 6; index += 1)
+        ctx.supervisor.handleCommand({
+          type: 'reminders-save',
+          sessionId: 'parent',
+          draft: { prompt: `LIMIT-${index}`, inMs: minutes(index + 1) },
+        });
+      const stored = ctx.disk().reminders;
+      expect(stored.map((item) => item.prompt)).toEqual([
+        'LIMIT-0',
+        'LIMIT-1',
+        'LIMIT-2',
+        'LIMIT-3',
+        'LIMIT-4',
+      ]);
+      ctx.supervisor.handleCommand({
+        type: 'reminders-save',
+        sessionId: 'parent',
+        reminderId: stored[0].id,
+        draft: { prompt: 'LIMIT-0-edited', inMs: minutes(1) },
+      });
+      expect(ctx.disk().reminders.map((item) => item.prompt)).toContain('LIMIT-0-edited');
+      expect(ctx.disk().reminders).toHaveLength(5);
+    });
+
+    it('会话没打开时立即运行：请 Main 打开，就绪后投一次，排期不变', async () => {
+      fakeClock();
+      const cwd = realpathSync(mkdtempSync(path.join(tmpdir(), 'enso-reminder-')));
+      const sessionDir = path.join(cwd, 'sessions');
+      const { events, supervisor } = makeSupervisor(sessionDir, path.join(cwd, 'agent'));
+      cleanup.push(() => supervisor.shutdown());
+      supervisor.handleCommand({
+        type: 'reminders-save',
+        sessionId: 'parent',
+        draft: { prompt: 'COLD-PING', everyMs: minutes(10) },
+      });
+      const file = path.join(sessionDir, 'reminders.json');
+      const read = () => JSON.parse(readFileSync(file, 'utf8')) as DiskReminders;
+      const before = read().reminders;
+      expect(before).toEqual([expect.objectContaining({ prompt: 'COLD-PING', origin: 'user' })]);
+
+      supervisor.handleCommand({
+        type: 'reminders-fire-now',
+        sessionId: 'parent',
+        reminderId: before[0].id,
+      });
+      expect(ofType(events, 'session-reminder-due')).toEqual([
+        { type: 'session-reminder-due', sessionId: 'parent' },
+      ]);
+      await spawnParent(supervisor, events, cwd);
+      const opened = mocks.sessions[0] as unknown as FakeSession;
+      await until(() => promptTexts(opened).some((text) => text.includes('COLD-PING')));
+      await vi.advanceTimersByTimeAsync(200);
+      expect(countIn(promptTexts(opened), 'COLD-PING')).toBe(1);
+      expect(read().reminders).toEqual(before);
+    });
   });
 });
