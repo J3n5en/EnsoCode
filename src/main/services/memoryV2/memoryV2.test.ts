@@ -3595,7 +3595,8 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
       title: '回复语言',
       keywords: ['中文', '回复'],
     };
-    const conflict = '## Pending Conflict\n- [2026-12-01] Unconfirmed conflicting observation: 改用英文';
+    const conflict =
+      '## Pending Conflict\n- [2026-12-01] Unconfirmed conflicting observation: 改用英文';
     store.writeDoc({
       ...base,
       body: `- 回复一律使用中文。\n\n${conflict}`,
