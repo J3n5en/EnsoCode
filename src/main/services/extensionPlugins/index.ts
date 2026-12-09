@@ -69,6 +69,18 @@ export function pluginSessionKind(sessionId: string): PluginSessionKind {
   return sessionKindProbe?.(sessionId) ?? 'normal';
 }
 
+let projectRemoteProbe: ((sessionId: string) => boolean) | null = null;
+
+/** 会话项目是否在远端（SSH）由持有会话权威记录的 agent IPC 注入；没接上时一律按 false */
+export function setPluginProjectRemoteProbe(probe: ((sessionId: string) => boolean) | null): void {
+  projectRemoteProbe = probe;
+}
+
+/** 插件调用上下文里的 projectRemote；子会话由调用方先换成所属主会话 id */
+export function pluginSessionProjectRemote(sessionId: string): boolean {
+  return projectRemoteProbe?.(sessionId) ?? false;
+}
+
 /** 秘书把 GitHub 轮询静音记进 audit.jsonl。没接上时插件服务改记插件日志 */
 export function setPluginQuietAudit(
   audit: ((entry: GithubPollAudit) => boolean | undefined) | null
@@ -302,6 +314,7 @@ export function getExtensionPlugins(): ExtensionPluginService {
     capabilities,
     sessionBridge: () => sessionBridge,
     sessionKind: pluginSessionKind,
+    projectRemote: pluginSessionProjectRemote,
     fork: (modulePath, args, options) => utilityProcess.fork(modulePath, args, options),
     // 开发时插件 stdout 也照常出现在终端；打包后只进日志
     mirrorPluginOutput: !app.isPackaged,

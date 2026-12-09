@@ -537,7 +537,13 @@ export interface EnsoCallContext {
   sessionId: string | null;
   /** 没有会话时为 null。由宿主填写，插件传参改不了 */
   sessionKind: EnsoSessionKind | null;
+  /** 当前会话的本机项目绝对路径；SSH 会话、没有本机项目时为 null */
   projectRoot: string | null;
+  /**
+   * 会话所属项目在远端（SSH）时为 true；本地项目、没开文件夹、scratch、秘书、Bot 会话和没有会话的调用为 false。
+   * 由宿主填写。旧宿主没有该字段（undefined），插件应把 undefined 当「未知」，不要据此推断是本地会话
+   */
+  projectRemote?: boolean;
   agent: PluginAgentSource | null;
   invocationId: string;
   signal: AbortSignal;

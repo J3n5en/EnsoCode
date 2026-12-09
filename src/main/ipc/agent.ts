@@ -205,6 +205,7 @@ import {
   pluginOwnerBindings,
   setPluginAskAnswerer,
   setPluginPhonePush,
+  setPluginProjectRemoteProbe,
   setPluginSessionDirectory,
   setPluginSessionKindProbe,
   setPluginSessionResume,
@@ -750,11 +751,16 @@ function authoritativeSpawnCwd(sessionId: string): string | null {
   return spawnCwdFromAuthority(sourceAuthority, (id) => sessionWorktree(id)?.path, sessionId);
 }
 
+/** 会话所属项目在远端（SSH）：只认权威记录；没有会话或项目时为 false */
+function sessionProjectRemote(sessionId: string): boolean {
+  const conversation = sourceAuthority?.conversation(sessionId);
+  if (!conversation) return false;
+  return sourceAuthority?.project(conversation.projectId)?.kind === 'ssh';
+}
+
 /** 插件 fs 代办的项目根：只认权威记录；SSH 会话的目录不在本机，返回 null */
 export function pluginProjectRoot(sessionId: string): string | null {
-  const conversation = sourceAuthority?.conversation(sessionId);
-  const project = conversation ? sourceAuthority?.project(conversation.projectId) : undefined;
-  if (project?.kind === 'ssh') return null;
+  if (sessionProjectRemote(sessionId)) return null;
   return authoritativeSpawnCwd(sessionId);
 }
 
@@ -2432,6 +2438,7 @@ export function registerAgentHandlers(): void {
   setPluginSessionKindProbe((sessionId) =>
     isSecretaryConversation(sessionId) ? 'secretary' : 'normal'
   );
+  setPluginProjectRemoteProbe(sessionProjectRemote);
   setDemandSessionReassignedHook(releaseReassignedDemandClaims);
   getDemandThreadStore();
   setPreferredClaimOwnerResolver(

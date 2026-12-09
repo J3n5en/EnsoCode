@@ -266,6 +266,8 @@ export interface ExtensionPluginServiceOptions {
   sessionBridge?: () => PluginSessionBridge | null;
   /** 会话的真实类型；子会话传进来的是所属主会话 id */
   sessionKind?: (sessionId: string) => PluginSessionKind;
+  /** 会话所属项目在远端（SSH）；子会话传进来的是所属主会话 id */
+  projectRemote?: (sessionId: string) => boolean;
   fork(modulePath: string, args: string[], options: WorkerForkOptions): WorkerProcess;
   gate: Omit<GateDeps, 'manifest' | 'config' | 'setConfig'>;
   market?: PluginMarket;
@@ -2418,18 +2420,18 @@ export class ExtensionPluginService {
       proc.cancel(invocationId);
     };
     signal?.addEventListener('abort', onAbort, { once: true });
+    const rootSessionId = ctx.sessionId ? (ctx.sessionId.split('::')[0] ?? ctx.sessionId) : null;
     try {
       return await proc.call(method, payload, {
         invocationId,
         sessionId: ctx.sessionId,
-        ...(ctx.sessionId
-          ? {
-              sessionKind:
-                this.options.sessionKind?.(ctx.sessionId.split('::')[0] ?? ctx.sessionId) ??
-                'normal',
-            }
+        ...(rootSessionId
+          ? { sessionKind: this.options.sessionKind?.(rootSessionId) ?? 'normal' }
           : {}),
         projectRoot: ctx.projectRoot,
+        projectRemote: rootSessionId
+          ? (this.options.projectRemote?.(rootSessionId) ?? false)
+          : false,
         ...(ctx.agent ? { agent: ctx.agent } : {}),
         timeoutMs: ctx.timeoutMs,
         ...(ctx.touchIdle === false ? { touchIdle: false } : {}),

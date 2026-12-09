@@ -12,7 +12,11 @@ import path from 'node:path';
 import { DUPLICATE_QUEUED_DELIVERY } from '@shared/types/agent';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { pluginSessionKind, setPluginOwnerBindingsProbe } from '../services/extensionPlugins';
+import {
+  pluginSessionKind,
+  pluginSessionProjectRemote,
+  setPluginOwnerBindingsProbe,
+} from '../services/extensionPlugins';
 
 const mocks = vi.hoisted(() => ({
   dispatchHost: { resolveSubagentModel: undefined as unknown },
@@ -247,6 +251,7 @@ import {
   applySessionRotated,
   getAgentService,
   getSourceAuthorityRegistry,
+  pluginProjectRoot,
   registerAgentHandlers,
   spawnRootFromMain,
 } from './agent';
@@ -368,6 +373,34 @@ describe('agent IPC Main identity boundary', () => {
 
     expect(abandonOwner).toHaveBeenCalledWith('conv-1');
     expect(abandonOwner).toHaveBeenCalledWith('conv-2');
+  });
+
+  it('插件上下文 projectRemote：SSH 项目会话为 true，本地与无项目会话为 false，projectRoot 取值不变', () => {
+    const authority = getSourceAuthorityRegistry()!;
+    vi.spyOn(authority, 'conversation').mockImplementation((id) =>
+      id === 'conv-ssh' || id === 'conv-local'
+        ? {
+            conversationId: id,
+            projectId: id === 'conv-ssh' ? 'p-ssh' : 'p-local',
+            kind: 'root',
+            lifecycle: 'ready',
+            version: 1,
+          }
+        : undefined
+    );
+    vi.spyOn(authority, 'project').mockImplementation((id) =>
+      id === 'p-ssh'
+        ? { projectId: id, canonicalPath: '/remote/repo', state: 'active', version: 1, kind: 'ssh' }
+        : id === 'p-local'
+          ? { projectId: id, canonicalPath: '/repo', state: 'active', version: 1 }
+          : undefined
+    );
+
+    expect(pluginSessionProjectRemote('conv-ssh')).toBe(true);
+    expect(pluginSessionProjectRemote('conv-local')).toBe(false);
+    expect(pluginSessionProjectRemote('conv-none')).toBe(false);
+    expect(pluginProjectRoot('conv-ssh')).toBeNull();
+    expect(pluginProjectRoot('conv-local')).toBe('/repo');
   });
 
   it('插件投递进任意会话都包成不可信内容；trusted 只在普通会话免包，秘书会话一律包', () => {
