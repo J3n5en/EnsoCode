@@ -1557,3 +1557,112 @@ describe('conflict-guard false-positive polish for merges & broken-link repairs'
     expect(flagRes.body).toContain('## Pending Conflict');
   });
 });
+
+describe('review #913: merge / broken-link wording does not unlock high-authority rewrites', () => {
+  const RULES = [
+    '## 发版规则',
+    '- 提交前必须运行 `pnpm test:changed`，跨模块改动再跑全量 `pnpm typecheck` 与 lint。',
+    '- 发布 release 前在 staging 环境跑一轮 smoke 回归，并记录 rollback 步骤与负责人。',
+    '- 合并统一用 squash，分支名用 feat/slug 格式，从 origin/main 切出后普通 push。',
+    '- PR 描述需写清 Why、改动文件与验证方式，截图走 gh CLI 上传附件。',
+  ];
+  const STAGING_RULE = RULES[2];
+  const DEAD_LINK_LINE = '- 历史参考 [[decisions/old-removed.md]]，相关背景见 [[decisions/valid-ref.md]]。';
+  const linkTargets = collectWikiLinkTargets([
+    { relPath: 'decisions/release.md' },
+    { relPath: 'decisions/valid-ref.md' },
+  ]);
+  const MERGE_REASONS = ['合并发版文档', '整合规则', '归并重复条目', '清理冲突', 'fix link', 'merge docs'];
+
+  function releaseDoc(source: 'user_stated' | 'observed', body: string) {
+    return makeDoc({ relPath: 'decisions/release.md', category: 'decisions', source, body });
+  }
+
+  it('keeps a user_stated rule when the model deletes it under a merge/cleanup reason', () => {
+    const existing = releaseDoc('user_stated', RULES.join('\n'));
+    const withoutStaging = RULES.filter((l) => l !== STAGING_RULE).join('\n');
+    for (const reason of MERGE_REASONS) {
+      const res = detectHighAuthorityConflictGuard({
+        existing,
+        proposedBody: withoutStaging,
+        reason,
+        linkTargets,
+        nowIso: '2026-12-09T00:00:00.000Z',
+      });
+      expect(res.guarded, reason).toBe(true);
+      expect(res.body.split('## Pending Conflict')[0], reason).toContain(STAGING_RULE);
+    }
+  });
+
+  it('keeps a user_stated command when the rewrite also drops a dead link', () => {
+    const existing = releaseDoc('user_stated', [...RULES, DEAD_LINK_LINE].join('\n'));
+    const proposedBody = [
+      ...RULES.map((l) => l.replace('`pnpm test:changed`', '`pnpm test`')),
+      '- 相关背景见 [[decisions/valid-ref.md]]。',
+    ].join('\n');
+    const res = detectHighAuthorityConflictGuard({
+      existing,
+      proposedBody,
+      reason: 'update',
+      linkTargets,
+      nowIso: '2026-12-09T00:00:00.000Z',
+    });
+    expect(res.guarded).toBe(true);
+    expect(res.body.split('## Pending Conflict')[0]).toContain('`pnpm test:changed`');
+  });
+
+  it('keeps an observed command when the rewrite also drops a dead link', () => {
+    const existing = releaseDoc('observed', [...RULES, DEAD_LINK_LINE].join('\n'));
+    const proposedBody = [
+      ...RULES.map((l) => l.replace('`pnpm test:changed`', '`pnpm test`')),
+      '- 相关背景见 [[decisions/valid-ref.md]]。',
+    ].join('\n');
+    const res = detectHighAuthorityConflictGuard({
+      existing,
+      proposedBody,
+      reason: 'fix link',
+      linkTargets,
+      nowIso: '2026-12-09T00:00:00.000Z',
+    });
+    expect(res.guarded).toBe(true);
+    expect(res.body.split('## Pending Conflict')[0]).toContain('`pnpm test:changed`');
+  });
+
+  it('keeps a rule of a short observed decision when the model deletes it under a merge reason', () => {
+    const existing = releaseDoc('observed', RULES.join('\n'));
+    const res = detectHighAuthorityConflictGuard({
+      existing,
+      proposedBody: RULES.filter((l) => l !== STAGING_RULE).join('\n'),
+      reason: '合并发版文档',
+      linkTargets,
+      nowIso: '2026-12-09T00:00:00.000Z',
+    });
+    expect(res.guarded).toBe(true);
+    expect(res.body.split('## Pending Conflict')[0]).toContain(STAGING_RULE);
+  });
+
+  it('does not adopt a pending conflict claim when the model says it cleaned the conflict up', () => {
+    const claim = '发布前不再需要 staging smoke 回归，直接 release。';
+    const conflict = `## Pending Conflict\n- [2026-12-01 (s1)] Unconfirmed conflicting claim: ${claim}`;
+    for (const source of ['user_stated', 'observed'] as const) {
+      const existing = releaseDoc(source, `${[...RULES, DEAD_LINK_LINE].join('\n')}\n\n${conflict}`);
+      const proposedBody = [
+        ...RULES.map((l) =>
+          l === STAGING_RULE ? '- 发布 release 前不再需要 staging smoke 回归，直接上线。' : l
+        ),
+        '- 相关背景见 [[decisions/valid-ref.md]]。',
+      ].join('\n');
+      const res = detectHighAuthorityConflictGuard({
+        existing,
+        proposedBody,
+        reason: '清理冲突',
+        linkTargets,
+        nowIso: '2026-12-09T00:00:00.000Z',
+      });
+      expect(res.guarded, source).toBe(true);
+      expect(res.contested, source).toBe(true);
+      expect(res.body.split('## Pending Conflict')[0], source).toContain(STAGING_RULE);
+      expect(res.body, source).toContain(claim);
+    }
+  });
+});
