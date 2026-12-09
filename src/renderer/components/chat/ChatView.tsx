@@ -59,6 +59,7 @@ import { ProjectCodeTrustBar } from './ProjectCodeTrustBar';
 import { ReminderBar } from './ReminderBar';
 import { RetryBar } from './RetryBar';
 import { StatsLine } from './StatsLine';
+import { sentHistory } from './sentHistory';
 import { resolveSessionUsageAccount } from './sessionUsageAccount';
 import { dedupeSlashCommands } from './skillCompletion';
 import { TaskBar } from './TaskBar';
@@ -555,6 +556,7 @@ export function ChatView() {
             onDraftConsumed={() => useSessionsStore.getState().clearDraft(chrome.id)}
             queuedCount={chrome.queuedMessages?.length ?? 0}
             onSteerQueued={() => useSessionsStore.getState().steerQueued(chrome.id)}
+            getSentHistory={() => sentHistory(useSessionsStore.getState().conversations[chrome.id])}
             toolbar={
               <>
                 {!chrome.displayedParentId && (

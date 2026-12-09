@@ -24,6 +24,7 @@ import { CHAT_COL, type MessageTimelineHandle } from '@/components/chat/MessageT
 import { ModelPicker } from '@/components/chat/ModelPicker';
 import { RetryBar } from '@/components/chat/RetryBar';
 import { StatsLine } from '@/components/chat/StatsLine';
+import { sentHistory } from '@/components/chat/sentHistory';
 import { resolveSessionUsageAccount } from '@/components/chat/sessionUsageAccount';
 import { TaskBar } from '@/components/chat/TaskBar';
 import { addToast } from '@/components/ui/toast';
@@ -305,6 +306,7 @@ export function BtwView({
             onDraftConsumed={() => useSessionsStore.getState().clearDraft(sessionId)}
             queuedCount={conversation?.queuedMessages?.length ?? 0}
             onSteerQueued={() => useSessionsStore.getState().steerQueued(sessionId)}
+            getSentHistory={() => sentHistory(useSessionsStore.getState().conversations[sessionId])}
             autoFocus={false}
             placeholder={t('Ask aside…')}
             toolbar={
