@@ -703,6 +703,34 @@ const CONDITION_GUARD_RE =
 const SLIM_OR_CLEANUP_REASON_RE =
   /压缩|精简|瘦身|去重|断链|合并|并入|整合|归并|清理|slim|compress|distill|dedup|merge|consolidat|fold|clean|broken link|fix.*link/i;
 const MAX_PENDING_CONFLICT_BULLETS = 3;
+const CJK_RUN_RE = /[\u3400-\u9fff]{2,}/g;
+
+/**
+ * 中文没有空格分词，重叠 2-gram 约半数跨词界：重排、插字只会丢孤立的跨界 2-gram，字都还在。
+ * 连丢 3 个以上相邻 2-gram（整词被删），或 2-gram 里有字在新正文中彻底消失（换字），
+ * 才算丢了实词，与英文丢掉非泛化单词同等对待。
+ */
+function extractDroppedCjkWords(existingCore: string, propNorm: string): string[] {
+  const dropped = new Set<string>();
+  for (const [run] of existingCore.matchAll(CJK_RUN_RE)) {
+    let streak: string[] = [];
+    const flushStreak = () => {
+      if (streak.length >= 3) for (const bigram of streak) dropped.add(bigram);
+      streak = [];
+    };
+    for (let k = 0; k + 1 < run.length; k++) {
+      const bigram = run.slice(k, k + 2);
+      if (propNorm.includes(bigram)) {
+        flushStreak();
+        continue;
+      }
+      streak.push(bigram);
+      if (!propNorm.includes(bigram[0]) || !propNorm.includes(bigram[1])) dropped.add(bigram);
+    }
+    flushStreak();
+  }
+  return [...dropped];
+}
 
 /**
  * 断链判定要和 memory_read 的解析口径一致：它默认跨 space 查找，macOS 文件系统又不分大小写，
@@ -781,7 +809,10 @@ function detectCoreContentDrop(
   }
 
   let kept = 0;
-  const droppedDistinctive: string[] = [...droppedAnchors];
+  const droppedDistinctive: string[] = [
+    ...droppedAnchors,
+    ...extractDroppedCjkWords(effectiveExistingCore, propNorm),
+  ];
   for (const term of existingTerms) {
     if (propNorm.includes(term)) {
       kept += 1;
@@ -900,9 +931,9 @@ export function detectHighAuthorityConflictGuard(
     };
   }
 
-  // 3. 纯增量补充（未丢弃既有核心约束）：直接放行
+  // 3. 纯增量补充（未丢弃既有核心约束，也没丢挂起冲突）：直接放行
   const drop = detectCoreContentDrop(existingCore, proposedBody, input.linkTargets);
-  if (!drop.dropped) {
+  if (!drop.dropped && !existingConflict) {
     return {
       guarded: false,
       contested: false,
@@ -918,6 +949,17 @@ export function detectHighAuthorityConflictGuard(
       contested: false,
       body: proposedBody,
       preservedSource,
+    };
+  }
+
+  // 4.1 核心约束都在、只丢了 ## Pending Conflict：挂起冲突只有用户明确裁决才能解除，原样接回
+  if (!drop.dropped) {
+    return {
+      guarded: true,
+      contested: true,
+      body: `${proposedBody}\n\n${existingConflict}`,
+      preservedSource,
+      guardReason: 'dropped_pending_conflict',
     };
   }
 
