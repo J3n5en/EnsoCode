@@ -996,14 +996,16 @@ html.bg-image-enabled [data-slot='settings-sub-group'] {
   overflow: hidden;
   z-index: 2;
 }
+/*
+ * 值只有输入框自己画一份。输入框被 Input 包在 span 里，所以只能按 [data-slot='input'] 选。
+ * 镜像层仅用于清除动画：那时输入框已清空，镜像层代显示那段要飞走的文字，
+ * 两层不会同时有可见文字——不再靠 -webkit-text-fill-color 藏真实文字。
+ */
 .t-clear-mirror { opacity: 0; }
-.t-clear.has-value .t-clear-mirror,
 .t-clear.is-clearing .t-clear-mirror { opacity: 1; }
-.t-clear.has-value > input,
-.t-clear.is-clearing > input {
+.t-clear.is-clearing [data-slot='input'] {
   -webkit-text-fill-color: transparent;
 }
-.t-clear.has-value .t-clear-placeholder { opacity: 0; }
 .t-clear-glow {
   position: absolute;
   inset: 0;
@@ -1017,10 +1019,6 @@ html.bg-image-enabled [data-slot='settings-sub-group'] {
   .t-clear-glow { opacity: 0 !important; }
 }
 
-.autocomplete-clear-dissolve.has-value [data-slot='input'],
-.autocomplete-clear-dissolve.is-clearing [data-slot='input'] {
-  -webkit-text-fill-color: transparent;
-}
 .autocomplete-clear-dissolve [data-slot='autocomplete-trigger'],
 .autocomplete-clear-dissolve [data-slot='autocomplete-clear'] {
   z-index: 4;
