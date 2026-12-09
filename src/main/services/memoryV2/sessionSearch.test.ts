@@ -1055,6 +1055,25 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
     expect(tokens).toContain(filePath);
   });
 
+  it('keeps long but readable identifiers, branch names and paths searchable while stripping random blobs', () => {
+    const readable = [
+      'test_session_search_returns_hits_when_query_has_identifier_tokens_v2',
+      'SessionSearchPanelIdentifierTokenizerDiversifiedRerankingHelperV2Impl',
+      'ENSO_MEMORY_V2_SESSION_SEARCH_USERDATA_DIRECTORY_OVERRIDE_FOR_TESTS_ONLY',
+      'feat-Identifier-Tokenizer-Diversified-Reranking-For-Memory-V2-Session2',
+      'src/renderer/SessionSearchPanel2/IdentifierTokenizerDiversifiedRerank.tsx',
+    ];
+    const randomBlob =
+      'eo9StU_xoya6HMht4syXuysMuCanNC_4wc89iA40_6tEIOOeD-fOmqOp2QtDDkSkEPV88ebq8sIcpEPIGbK7jI';
+
+    const tokens = buildFtsSearchTokens(`讨论 ${readable.join(' 和 ')} 以及 ${randomBlob}`);
+
+    for (const value of readable) {
+      expect(tokens).toContain(value);
+    }
+    expect(tokens).not.toContain(randomBlob);
+  });
+
   it('ranks rare error code in a short turn above generic words in a long turn via FTS5 bm25()', async () => {
     const dir = makeTempDir();
     // Seed background turns containing "timeout" so "timeout" has low IDF while "ECONNRESET_9472" is rare
