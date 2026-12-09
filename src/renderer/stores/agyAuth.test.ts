@@ -113,16 +113,19 @@ describe('agy 账号变化同步', () => {
     expect(agyModelsFromState(useAgyAuthStore.getState())).toEqual([]);
   });
 
-  it('窗口聚焦时用 refresh=false 重检，TTL 是否真探测由 Main 决定', async () => {
+  it('窗口聚焦只走 revalidateAuth（Main 只重探过期的 signed-in），绝不调用 authStatus', async () => {
     const listeners = new Map<string, () => void>();
+    const authStatus = vi.fn(async () => ({ status: 'signed-out', version: '1.5.18' }));
+    const revalidateAuth = vi.fn(async () => ({
+      status: 'signed-in',
+      version: '1.5.18',
+      models,
+    }));
     vi.stubGlobal('window', {
       electronAPI: {
         agy: {
-          authStatus: vi.fn(async () => ({
-            status: 'signed-in',
-            version: '1.5.18',
-            models,
-          })),
+          authStatus,
+          revalidateAuth,
           cachedModels: vi.fn(async () => []),
           onChanged: vi.fn(() => () => {}),
         },
@@ -131,17 +134,12 @@ describe('agy 账号变化同步', () => {
     });
     const { bootstrapAgyModels, useAgyAuthStore, agyModelsFromState } = await loadStore();
     bootstrapAgyModels();
-    const api = (
-      globalThis as unknown as {
-        window: { electronAPI: { agy: { authStatus: ReturnType<typeof vi.fn> } } };
-      }
-    ).window.electronAPI.agy.authStatus;
-    expect(api).not.toHaveBeenCalled();
+    expect(revalidateAuth).not.toHaveBeenCalled();
 
     listeners.get('focus')!();
     await vi.waitFor(() => expect(agyModelsFromState(useAgyAuthStore.getState())).toEqual(models));
-    expect(api).toHaveBeenCalledWith(false);
-    expect(api).not.toHaveBeenCalledWith(true);
+    expect(revalidateAuth).toHaveBeenCalledOnce();
+    expect(authStatus).not.toHaveBeenCalled();
   });
 
   it('preload 没有 onChanged / window 没有 addEventListener 时静默降级', async () => {

@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
   order: [] as string[],
   detect: vi.fn(),
+  revalidate: vi.fn(),
   cachedModels: vi.fn(),
   push: vi.fn(),
   broadcast: vi.fn(),
@@ -20,6 +21,7 @@ vi.mock('@platform', () => ({
 vi.mock('./settings', () => ({ readSettingsState: () => ({ agy: { binaryPath: '/opt/agy' } }) }));
 vi.mock('../services/agyProbe', () => ({
   detectAgyAuth: (...args: unknown[]) => mocks.detect(...args),
+  revalidateAgyAuth: (...args: unknown[]) => mocks.revalidate(...args),
   cachedAgyModels: () => mocks.cachedModels(),
   cachedAgyAuth: () => mocks.cachedAuth,
 }));
@@ -40,6 +42,7 @@ function handler(channel: string) {
 beforeEach(() => {
   mocks.order.length = 0;
   mocks.detect.mockReset();
+  mocks.revalidate.mockReset();
   mocks.cachedModels.mockReset();
   mocks.push.mockReset();
   mocks.broadcast.mockReset();
@@ -63,6 +66,15 @@ describe('agy IPC', () => {
     mocks.detect.mockResolvedValue({ status: 'unknown' });
     await handler(IPC_CHANNELS.AGY_AUTH_STATUS)({}, 'yes');
     expect(mocks.detect).toHaveBeenCalledWith('/opt/agy', false);
+  });
+
+  it('聚焦重检走 revalidate，不走会在缓存未知时探测的 detect', async () => {
+    const status = { status: 'signed-in', version: '1.5.18', models: [{ id: 'm', name: 'M' }] };
+    mocks.revalidate.mockResolvedValue(status);
+    await expect(handler(IPC_CHANNELS.AGY_AUTH_STATUS)({}, 'revalidate')).resolves.toEqual(status);
+    expect(mocks.revalidate).toHaveBeenCalledWith('/opt/agy');
+    expect(mocks.detect).not.toHaveBeenCalled();
+    expect(mocks.broadcast).toHaveBeenCalledWith(IPC_CHANNELS.AGY_AUTH_CHANGED, status);
   });
 
   it('缓存清单通道只读缓存，不探测也不推送', async () => {
