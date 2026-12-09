@@ -6,7 +6,12 @@ import type {
 import { AGY_API_ID, AGY_PROVIDER_ID } from '@shared/agy/constants';
 import { CURSOR_SDK_API_ID } from '@shared/cursorSdk/constants';
 import { directModelFor } from '../virtualModels';
-import { type EvictedItem, selectKeptBoundary } from './budget';
+import {
+  DEFAULT_CONTEXT_WINDOW,
+  type EvictedItem,
+  RESERVE_TOKENS,
+  selectKeptBoundary,
+} from './budget';
 import { recordCompactCancel, resetCompactCancel } from './cancel';
 import { BUDGETS, type CompactMode, chunkMessages, type MessageChunk } from './chunk';
 import { extractCompactFacts } from './extract';
@@ -170,7 +175,13 @@ export function createEnsoCompactHandler(options: EnsoCompactOptions = {}) {
             tokensBefore,
             ...(contextWindow ? { contextWindow } : {}),
           },
-          event.reason
+          {
+            trigger: event.reason,
+            branch,
+            threshold:
+              (contextWindow ?? DEFAULT_CONTEXT_WINDOW) -
+              (preparation.settings?.reserveTokens ?? RESERVE_TOKENS),
+          }
         );
         return { cancel: true };
       }

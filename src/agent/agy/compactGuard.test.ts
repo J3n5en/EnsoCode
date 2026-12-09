@@ -88,7 +88,7 @@ describe('agy compact guard', () => {
       tokensBefore: 3,
     };
     const cancelWithReason = enso(() => {
-      recordCompactCancel(sessionManager, reason, 'manual');
+      recordCompactCancel(sessionManager, reason, { trigger: 'manual', branch: [], threshold: 0 });
       return { cancel: true };
     });
     await hook(cancelWithReason)({ ...event, reason: 'overflow' }, ctx(agy));
