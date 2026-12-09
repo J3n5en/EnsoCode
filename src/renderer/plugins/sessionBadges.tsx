@@ -9,9 +9,42 @@ import { cn } from '@/lib/utils';
 import { useSessionsStore } from '@/stores/sessions';
 
 const EMPTY: readonly SessionBadgeView[] = [];
+const EMPTY_PLUGINS: readonly string[] = [];
 /** 会话 → 徽标；key 是内容指纹，没变的会话不通知 */
 const store = new Map<string, { key: string; badges: readonly SessionBadgeView[] }>();
 const listeners = new Map<string, Set<() => void>>();
+const pluginListListeners = new Set<() => void>();
+let knownPluginIds: readonly string[] = EMPTY_PLUGINS;
+
+function refreshKnownPluginIds(): void {
+  const seen = new Set<string>();
+  for (const entry of store.values()) {
+    for (const badge of entry.badges) seen.add(badge.pluginId);
+  }
+  const next = [...seen].sort();
+  if (
+    next.length === knownPluginIds.length &&
+    next.every((id, index) => id === knownPluginIds[index])
+  ) {
+    return;
+  }
+  knownPluginIds = next.length > 0 ? next : EMPTY_PLUGINS;
+  for (const listener of pluginListListeners) listener();
+}
+
+export function useKnownBadgePlugins(): readonly string[] {
+  const subscribe = useCallback((listener: () => void) => {
+    pluginListListeners.add(listener);
+    return () => {
+      pluginListListeners.delete(listener);
+    };
+  }, []);
+  return useSyncExternalStore(
+    subscribe,
+    () => knownPluginIds,
+    () => EMPTY_PLUGINS
+  );
+}
 
 /** 套用 Main 推来的全量快照，只通知内容变了（含被清空）的会话行 */
 export function applySessionBadges(snapshot: SessionBadgeSnapshot): void {
@@ -32,6 +65,7 @@ export function applySessionBadges(snapshot: SessionBadgeSnapshot): void {
   }
   for (const sessionId of changed)
     for (const listener of listeners.get(sessionId) ?? []) listener();
+  if (changed.length > 0) refreshKnownPluginIds();
 }
 
 export function sessionBadgesOf(sessionId: string): readonly SessionBadgeView[] {
@@ -90,8 +124,18 @@ const TONE: Record<StatusTone, string> = {
 };
 
 /** 侧栏会话行上的插件徽标；声明了 view 的可点，切到该会话并打开插件侧栏页面 */
-export function PluginSessionBadges({ conversationId }: { conversationId: string }) {
-  const badges = useSessionBadges(conversationId);
+export function PluginSessionBadges({
+  conversationId,
+  hiddenPluginIds,
+}: {
+  conversationId: string;
+  hiddenPluginIds?: ReadonlySet<string>;
+}) {
+  const allBadges = useSessionBadges(conversationId);
+  const badges =
+    hiddenPluginIds && hiddenPluginIds.size > 0
+      ? allBadges.filter((badge) => !hiddenPluginIds.has(`plugin:${badge.pluginId}`))
+      : allBadges;
   if (badges.length === 0) return null;
   return (
     <span data-enso="session-plugin-badges" className="flex shrink-0 items-center gap-1">

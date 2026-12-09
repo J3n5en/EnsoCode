@@ -20,6 +20,7 @@ export interface SidebarDirectoryEntry {
   createdAt: number;
   projectId: string;
   lastActiveAt?: number;
+  lastUserPromptAt?: number;
   messages: { timestamp?: number }[];
   forkedFromConversationId?: string;
   unread?: boolean;
@@ -33,7 +34,7 @@ export interface SidebarDirectoryEntry {
   backgroundTasks?: readonly { status: string }[];
   parentId?: string;
   sessionFile?: string;
-  worktree?: { path?: string };
+  worktree?: { path?: string; branch?: string };
   /** 由秘书派出；只用于显示标记 */
   secretaryOrigin?: { secretaryConversationId: string; secretaryId?: string };
   /** 有 queuedStart 且尚未失败 */
@@ -56,6 +57,7 @@ type Source = {
   createdAt: number;
   projectId: string;
   lastActiveAt?: number;
+  lastUserPromptAt?: number;
   messages: { timestamp?: number }[];
   forkedFromConversationId?: string;
   unread?: boolean;
@@ -69,7 +71,7 @@ type Source = {
   backgroundTasks?: readonly { status: string }[];
   parentId?: string;
   sessionFile?: string;
-  worktree?: { path?: string };
+  worktree?: { path?: string; branch?: string };
   reloading?: boolean;
   btwParentId?: string;
   secretaryOrigin?: { secretaryConversationId: string; secretaryId?: string };
@@ -96,6 +98,9 @@ function project(conversation: Source, hasRunningChild: boolean): SidebarDirecto
     createdAt: conversation.createdAt,
     projectId: conversation.projectId,
     lastActiveAt: lastActiveAt(conversation),
+    ...(conversation.lastUserPromptAt !== undefined
+      ? { lastUserPromptAt: conversation.lastUserPromptAt }
+      : {}),
     messages: [],
     forkedFromConversationId: conversation.forkedFromConversationId,
     unread: conversation.unread,
@@ -109,7 +114,12 @@ function project(conversation: Source, hasRunningChild: boolean): SidebarDirecto
     backgroundTasks: conversation.backgroundTasks?.map(({ status }) => ({ status })),
     parentId: conversation.parentId,
     sessionFile: conversation.sessionFile,
-    worktree: conversation.worktree,
+    worktree: conversation.worktree
+      ? {
+          ...(conversation.worktree.path ? { path: conversation.worktree.path } : {}),
+          ...(conversation.worktree.branch ? { branch: conversation.worktree.branch } : {}),
+        }
+      : undefined,
     secretaryOrigin: conversation.secretaryOrigin,
     ...(conversation.goal
       ? {

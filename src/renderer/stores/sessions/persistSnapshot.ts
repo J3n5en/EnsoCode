@@ -66,7 +66,13 @@ export const RUNTIME_CONVERSATION_KEYS = [
  * 或慢窗口到期、进托盘 / 更新 / 卸载页面时写）。崩溃至多丢最后一个慢窗口里的这几项：
  * 活跃时刻只影响重启后的排序，计时随新一代归零，用量与占用在会话再 spawn 时由 worker 重发。
  */
-const VOLATILE_PERSIST_KEYS = ['lastActiveAt', 'activeMs', 'usageTotals', 'occupancy'] as const;
+const VOLATILE_PERSIST_KEYS = [
+  'lastActiveAt',
+  'lastUserPromptAt',
+  'activeMs',
+  'usageTotals',
+  'occupancy',
+] as const;
 /** 实质变化（归档、改名、新会话、排队消息……）：空闲后第一笔立即写，之后 1 秒内的变化合并 */
 const STABLE_WRITE_INTERVAL_MS = 1_000;
 /** 只有上面几项变化时的落盘间隔 */
