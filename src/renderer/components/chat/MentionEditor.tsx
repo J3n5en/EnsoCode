@@ -70,6 +70,11 @@ export interface MentionEditorHandle {
   insertQuote(quote: QuoteSegment): void;
   /** 活动 @ token 首字符的视口矩形，给 mention 弹窗锚点用 */
   getMentionAnchorRect(): DOMRect | null;
+  placeCaret(edge: 'start' | 'end'): void;
+  /** 折叠光标相对正文的位置；没有可用选区时当作中间，避免误翻历史 */
+  caretEdge(): 'start' | 'end' | 'middle';
+  /** 含换行，或量到了不同行的矩形。不排版的环境只认换行符 */
+  singleLine(): boolean;
 }
 
 interface MentionEditorProps {
@@ -450,6 +455,78 @@ function placeCaretAtContentEnd(root: HTMLElement): void {
   range.collapse(true);
   selection.removeAllRanges();
   selection.addRange(range);
+}
+
+function caretPoint(root: HTMLElement, edge: 'start' | 'end'): { node: Node; offset: number } {
+  if (edge === 'start') {
+    const first = firstContentChild(root);
+    if (first?.nodeType === Node.TEXT_NODE) return { node: first, offset: 0 };
+    return { node: root, offset: prefixChildCount(root) };
+  }
+  let last: ChildNode | null = null;
+  for (let node = firstContentChild(root); node; node = node.nextSibling) last = node;
+  if (last?.nodeType === Node.TEXT_NODE) {
+    return { node: last, offset: last.textContent?.length ?? 0 };
+  }
+  if (last?.parentNode) {
+    return {
+      node: last.parentNode,
+      offset: Array.prototype.indexOf.call(last.parentNode.childNodes, last) + 1,
+    };
+  }
+  return { node: root, offset: prefixChildCount(root) };
+}
+
+function sameCaretPoint(selection: Selection, point: { node: Node; offset: number }): boolean {
+  const probe = document.createRange();
+  try {
+    probe.setStart(point.node, point.offset);
+  } catch {
+    return false;
+  }
+  probe.collapse(true);
+  return selection.getRangeAt(0).compareBoundaryPoints(Range.START_TO_START, probe) === 0;
+}
+
+function readCaretEdge(root: HTMLElement): 'start' | 'end' | 'middle' {
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0 || !selection.isCollapsed) return 'middle';
+  const anchor = selection.anchorNode;
+  if (!anchor || (anchor !== root && !root.contains(anchor))) return 'middle';
+  const atStart = sameCaretPoint(selection, caretPoint(root, 'start'));
+  const atEnd = sameCaretPoint(selection, caretPoint(root, 'end'));
+  if (atStart) return 'start';
+  if (atEnd) return 'end';
+  return 'middle';
+}
+
+function readSingleLine(root: HTMLElement): boolean {
+  const text = walkSegments(root)
+    .map((segment) => (segment.type === 'text' ? segment.text : ''))
+    .join('');
+  if (text.includes('\n')) return false;
+  const first = firstContentChild(root);
+  if (!first) return true;
+  let last: ChildNode = first;
+  for (let node: ChildNode | null = first; node; node = node.nextSibling) last = node;
+  const range = document.createRange();
+  try {
+    if (first.nodeType === Node.TEXT_NODE) range.setStart(first, 0);
+    else range.setStart(root, prefixChildCount(root));
+    if (last.nodeType === Node.TEXT_NODE) range.setEnd(last, last.textContent?.length ?? 0);
+    else range.setEndAfter(last);
+  } catch {
+    return true;
+  }
+  const rects = typeof range.getClientRects === 'function' ? range.getClientRects() : [];
+  let top: number | null = null;
+  for (const rect of rects) {
+    if (rect.width === 0 && rect.height === 0) continue;
+    const y = Math.round(rect.top);
+    if (top === null) top = y;
+    else if (Math.abs(y - top) > 1) return false;
+  }
+  return true;
 }
 
 /**
@@ -994,6 +1071,21 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
           range.setStart(token.node, token.start);
           range.setEnd(token.node, Math.min(token.start + 1, token.node.length));
           return range.getBoundingClientRect();
+        },
+        placeCaret: (edge) => {
+          const root = rootRef.current;
+          if (!root) return;
+          root.focus();
+          if (edge === 'start') placeCaretAtContentStart(root);
+          else placeCaretAtContentEnd(root);
+        },
+        caretEdge: () => {
+          const root = rootRef.current;
+          return root ? readCaretEdge(root) : 'middle';
+        },
+        singleLine: () => {
+          const root = rootRef.current;
+          return root ? readSingleLine(root) : true;
         },
       }),
       [activeTokenRange, emitState, insertNodeAtCaret]

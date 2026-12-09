@@ -65,6 +65,7 @@ import { MentionPicker } from './MentionPicker';
 import { requestOpenChatModelPicker } from './ModelPicker';
 import type { ComposerPayload, MentionSegment } from './mentionComposer';
 import { createEditorPayload, mentionPopupLayout, resolvePopupKeyAction } from './mentionComposer';
+import { type HistoryCursor, nextHistoryCursor } from './sentHistory';
 import { filterComposerCommands } from './skillCompletion';
 import { pushSlash } from './slashChain';
 
@@ -129,6 +130,11 @@ interface ComposerProps {
   planMode?: boolean;
   /** 超长纯文本粘贴落盘为 txt；不传（如 ssh 项目）则保持插入正文 */
   savePastedText?: (text: string) => Promise<PastedTextFileResult>;
+  /**
+   * 按键瞬间读取本会话用户打过的文本，最新在前。
+   * 不订阅消息流，避免流式输出把输入框打回去重渲染。不传则 ↑/↓ 仍是原生光标。
+   */
+  getSentHistory?: () => readonly string[];
 }
 
 const isTouchRemote = (): boolean =>
@@ -161,6 +167,7 @@ export function Composer({
   placeholder: placeholderText,
   planMode = false,
   savePastedText,
+  getSentHistory,
 }: ComposerProps) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
@@ -243,6 +250,7 @@ export function Composer({
   const composerRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const composingRef = useRef(false);
+  const historyCursorRef = useRef<HistoryCursor>({ kind: 'idle' });
   const lockedRef = useRef(locked);
   lockedRef.current = locked;
   useEffect(() => {
@@ -297,6 +305,16 @@ export function Composer({
       if (state.plainText.trim() || state.hasMentions) onActivate?.();
       setEditorPlain(state.plainText);
       setEditorHasMentions(state.hasMentions);
+      if (historyCursorRef.current.kind === 'browsing') {
+        const meta = draftMetaRef.current;
+        const emptied =
+          state.plainText.replaceAll('\uFFFC', '').trim().length === 0 &&
+          !state.hasMentions &&
+          meta.images.length === 0 &&
+          meta.slashes.length === 0 &&
+          meta.recipient === undefined;
+        if (emptied) historyCursorRef.current = { kind: 'idle' };
+      }
       const nextBound = new Set(
         state.segments
           .filter((segment) => segment.type === 'ui-element' && segment.imageId)
@@ -344,6 +362,7 @@ export function Composer({
     const previous = prevFocusKeyRef.current;
     let prefill: string | undefined;
     if (previous !== focusKey) {
+      historyCursorRef.current = { kind: 'idle' };
       if (previous) {
         const saved = {
           segments: editorRef.current?.getSegments() ?? [],
@@ -623,6 +642,7 @@ export function Composer({
       return;
     }
     if (onSend(payload) === false) return;
+    historyCursorRef.current = { kind: 'idle' };
     editorRef.current?.clear();
     setImages([]);
     setSlashes([]);
@@ -731,6 +751,41 @@ export function Composer({
       }
     }
     if (isComposing) return;
+    if (
+      !popupKind &&
+      (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey
+    ) {
+      const draft = (editorRef.current?.getSegments() ?? [])
+        .map((segment) => (segment.type === 'text' ? segment.text : ''))
+        .join('');
+      const result = nextHistoryCursor({
+        key: event.key,
+        cursor: historyCursorRef.current,
+        history: getSentHistory?.() ?? [],
+        canEnter: !hasContent && !agentRecipient,
+        caret: editorRef.current?.caretEdge() ?? 'middle',
+        singleLine: editorRef.current?.singleLine() ?? true,
+        draft,
+      });
+      if (result.type !== 'ignore') {
+        event.preventDefault();
+        if (result.type === 'stay') return;
+        if (result.type === 'exit') {
+          historyCursorRef.current = { kind: 'idle' };
+          editorRef.current?.clear();
+          editorRef.current?.placeCaret('end');
+          return;
+        }
+        historyCursorRef.current = result.cursor;
+        editorRef.current?.setSegments([{ type: 'text', text: result.text }]);
+        editorRef.current?.placeCaret(result.caret);
+        return;
+      }
+    }
     const pressed = eventToBinding(event);
     if (
       !isolated &&
