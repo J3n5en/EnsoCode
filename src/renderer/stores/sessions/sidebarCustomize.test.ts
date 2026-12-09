@@ -10,6 +10,7 @@ import {
   effectiveGroupBy,
   filterSidebarConversationIds,
   isSortLocked,
+  projectViewConversationIds,
   sortConversationIds,
   sortProjectsByPreference,
   unreadConversationIds,
@@ -277,5 +278,27 @@ describe('sidebarCustomize pure selectors', () => {
     };
     expect(unreadConversationIds(Object.keys(conversations), conversations)).toEqual(['u1']);
     expect(DEFAULT_SIDEBAR_CUSTOMIZE.showSubtitle).toBe(false);
+  });
+
+  it('keeps filtered-out conversations in the project removal set', () => {
+    const conversations: Record<string, CustomizeConversation> = {
+      recent: makeConv('recent', { lastActiveAt: NOW - DAY_MS }),
+      old: makeConv('old', { lastActiveAt: NOW - 30 * DAY_MS }),
+    };
+    const filtered = filterSidebarConversationIds({
+      order: ['recent', 'old'],
+      conversations,
+      projectsById: new Map([[LOCAL_PROJECT.id, LOCAL_PROJECT]]),
+      archivedProjectIds: new Set(),
+      state: { ...DEFAULT_SIDEBAR_CUSTOMIZE, lastActivityDays: 7 },
+      now: NOW,
+    });
+    const view = projectViewConversationIds(['recent', 'old'], new Set(filtered), true);
+    expect(view.shown).toEqual(['recent']);
+    expect(view.removable).toEqual(['recent', 'old']);
+
+    const unfiltered = projectViewConversationIds(['recent', 'old'], new Set(filtered), false);
+    expect(unfiltered.shown).toEqual(['recent', 'old']);
+    expect(unfiltered.removable).toEqual(['recent', 'old']);
   });
 });
