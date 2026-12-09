@@ -1093,3 +1093,83 @@ describe('conflict-guard slimming, broken-link, anti-journal gates & all-noop la
     store.close();
   });
 });
+
+describe('review #907: slimming must not let background dreaming rewrite user rules', () => {
+  const rules =
+    '## 规则\n- 汇报一律使用中文，不要用英文。\n- 提交前必须运行 `pnpm test:changed`。\n- 严禁对 main 执行 force push。\n- 回复保持简短，最多三条要点。';
+  const filler = '所有变更保持最小范围，不附带无关重构，合并前确认类型检查、Lint 与单测全绿。';
+  const journal = '历史 PR 流水记录：某次提交调整了若干样式与临时测试脚本，无长期约束。'.repeat(55);
+  const conflict =
+    '## Pending Conflict\n- [2026-12-01] Unconfirmed conflicting claim: 改用 `pnpm test` — reason: observed';
+  const nowIso = '2026-12-05T00:00:00.000Z';
+
+  it('keeps an oversized user_stated doc guarded when a "slim" drops or rewrites a user rule', () => {
+    const existing = makeDoc({
+      relPath: 'preferences/workflow.md',
+      category: 'preferences',
+      source: 'user_stated',
+      body: `${rules}\n\n${journal}`,
+    });
+    const proposals = [
+      `${rules.replace('- 汇报一律使用中文，不要用英文。\n', '')}\n${filler}`,
+      `${rules.replace('pnpm test:changed', 'pnpm test')}\n${filler}`,
+      `## 规则\n- 汇报使用英文即可，不要啰嗦。\n- 可以直接 force push。\n${filler}${filler}`,
+    ];
+    for (const proposedBody of proposals) {
+      const res = detectHighAuthorityConflictGuard({
+        existing,
+        proposedBody,
+        reason: '瘦身压缩超长主题',
+        nowIso,
+      });
+      expect(res.guarded).toBe(true);
+      expect(res.body).toContain('汇报一律使用中文，不要用英文。');
+      expect(res.body).toContain('`pnpm test:changed`');
+    }
+  });
+
+  it('does not let a "clean conflict" reason adopt the pending conflicting claim', () => {
+    const existing = makeDoc({
+      relPath: 'preferences/workflow.md',
+      category: 'preferences',
+      source: 'user_stated',
+      body: `${rules}\n\n${conflict}`,
+    });
+    const res = detectHighAuthorityConflictGuard({
+      existing,
+      proposedBody: `${rules.replace('pnpm test:changed', 'pnpm test')}\n${filler}`,
+      reason: '清理冲突',
+      nowIso,
+    });
+    expect(res.guarded).toBe(true);
+    expect(res.body).toContain('`pnpm test:changed`');
+  });
+
+  it('slims an oversized observed decision only when commands survive, keeping its pending conflicts', () => {
+    const existing = makeDoc({
+      relPath: 'decisions/workflow.md',
+      category: 'decisions',
+      source: 'observed',
+      body: `${rules}\n\n${journal}\n\n${conflict}`,
+    });
+
+    const droppedCommand = detectHighAuthorityConflictGuard({
+      existing,
+      proposedBody: `${rules.replace('提交前必须运行 `pnpm test:changed`。', '提交前跑一遍测试。')}\n${filler}${filler}`,
+      reason: '瘦身压缩超长主题',
+      nowIso,
+    });
+    expect(droppedCommand.guarded).toBe(true);
+    expect(droppedCommand.body).toContain('`pnpm test:changed`');
+
+    const slim = detectHighAuthorityConflictGuard({
+      existing,
+      proposedBody: `${rules}\n${filler}`,
+      reason: '瘦身压缩超长主题',
+      nowIso,
+    });
+    expect(slim.guarded).toBe(false);
+    expect(slim.body).not.toContain('历史 PR 流水记录');
+    expect(slim.body).toContain('Unconfirmed conflicting claim: 改用 `pnpm test`');
+  });
+});
