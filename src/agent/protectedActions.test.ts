@@ -214,6 +214,43 @@ describe('expandPiToolPath', () => {
   });
 });
 
+/**
+ * WSL 里 /mnt/<盘符>/ 就是 Windows 的 <X>:\：同一份系统目录判定必须两种形态同判，
+ * 否则 `cp x /mnt/c/Windows/System32/y` 绕开 `C:\Windows\...` 的拦截。
+ */
+describe('WSL / Cygwin 盘符路径', () => {
+  it.each([
+    'cp build/app /mnt/c/Windows/System32/cmd.exe',
+    'echo x > /mnt/c/Windows/System32/y',
+    'chmod 600 /mnt/c/Windows/System32/z',
+    'sed -i s/a/b/ /mnt/c/Windows/System32/drivers/etc/hosts',
+    'dd if=app of=/mnt/c/Windows/System32/boot.ini',
+    'mv /mnt/c/Windows/System32/x ./x',
+    'tee /mnt/c/ProgramData/enso/x.ini',
+    // NTFS 不区分大小写：盘符与系统目录名大小写混写同判
+    'cp build/app /mnt/C/Windows/System32/z',
+    'cp build/app /mnt/c/windows/system32/z',
+    'cp build/app /cygdrive/c/Windows/System32/z',
+    'cp build/app "/mnt/c/Program Files/x/setup.exe"',
+    'cp build/app "/mnt/c/Program Files (x86)/x/setup.exe"',
+    'echo x > "/mnt/c/Program Files/enso/x.ini"',
+  ])('%s → deploy', (command) => {
+    expect(classifyProtectedCommand(command)).toBe('deploy');
+  });
+
+  // 反例：普通挂载点、用户目录、读操作都不是写系统目录；裸盘符 /c 在 POSIX 下可能是真实目录，不当盘符
+  it.each([
+    'cp build/app /mnt/data/x.txt',
+    'cp build/app /mnt/c/projects/foo/src/a.ts',
+    'cp build/app /mnt/c/Users/u/AppData/Local/x',
+    'cp build/app /c/Windows/System32/x',
+    'cat /mnt/c/Windows/System32/cmd.exe',
+    'echo "deploy notes" > notes.md',
+  ])('%s → null', (command) => {
+    expect(classifyProtectedCommand(command)).toBeNull();
+  });
+});
+
 describe('classifyProtectedTool', () => {
   it('classifies bash commands by command text', () => {
     expect(classifyProtectedTool('bash', 'command', { command: 'rm -rf /tmp/x' })).toBe('delete');
