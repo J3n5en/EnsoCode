@@ -40,7 +40,6 @@ function syncAutocompleteClearLayers(wrap: HTMLElement) {
     clearing: wrap.classList.contains('is-clearing'),
   });
   if (state.superseded) stopAutocompleteClear(wrap);
-  wrap.classList.toggle('has-value', state.hasValue);
   mirror.textContent = state.mirrorText;
 }
 
@@ -49,14 +48,14 @@ function animateAutocompleteClear(button: HTMLElement) {
   const input = wrap?.querySelector('input');
   const mirror = wrap?.querySelector<HTMLElement>('.t-clear-mirror');
   const placeholder = wrap?.querySelector<HTMLElement>('.t-clear-placeholder');
-  if (!wrap || !input || !mirror || !placeholder || !input.value) return;
+  if (!wrap || !input || !mirror || !placeholder) return;
 
-  const previousTimer = clearTimers.get(wrap);
-  if (previousTimer !== undefined) window.clearTimeout(previousTimer);
+  // 上一段清除动画连同它的收尾定时器一起作废：否则它的 forwards 定格会留在占位层上
+  stopAutocompleteClear(wrap);
+  if (!input.value) return;
 
   mirror.textContent = input.value.replace(/ /g, '\u00a0');
   placeholder.textContent = input.placeholder;
-  wrap.classList.remove('has-value');
   wrap.classList.add('is-clearing');
 
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
