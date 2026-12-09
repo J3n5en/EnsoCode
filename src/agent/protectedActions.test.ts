@@ -251,6 +251,22 @@ describe('WSL / Cygwin 盘符路径', () => {
   });
 });
 
+/**
+ * 引号感知切 token 只为认出带空格的路径，既有判定不能因此变松。分段先按 $( ) ; 等切开，
+ * 引号常被切成不成对；转义引号、$'..' 也不是普通引号。按引号吞 token 会把后面的危险参数吞掉。
+ */
+describe('引号不放宽既有判定', () => {
+  it.each([
+    ['x="$(pwd)" rm -rf /tmp/a', 'delete'],
+    ['rm \\"x -rf /tmp/a', 'delete'],
+    ["rm $'it\\'s' -rf /tmp/a", 'delete'],
+    ['d="$(date)" cp app /etc/x', 'deploy'],
+    ['echo x > ""/etc/hosts', 'deploy'],
+  ])('%s → %s', (command, category) => {
+    expect(classifyProtectedCommand(command)).toBe(category);
+  });
+});
+
 describe('classifyProtectedTool', () => {
   it('classifies bash commands by command text', () => {
     expect(classifyProtectedTool('bash', 'command', { command: 'rm -rf /tmp/x' })).toBe('delete');

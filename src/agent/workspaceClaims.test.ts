@@ -128,6 +128,9 @@ describe('isWorkspaceWideCommand', () => {
   ])('条件、循环或带参包装器里的全局命令 %s 仍独占工作区', (command) =>
     expect(isWorkspaceWideCommand(command)).toBe(true)
   );
+
+  it('命令替换赋值后的全局命令仍独占工作区', () =>
+    expect(isWorkspaceWideCommand('msg="$(date)" git commit -am wip')).toBe(true));
 });
 
 describe('工具包装', () => {
