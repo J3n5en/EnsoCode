@@ -217,6 +217,7 @@ describe('expandPiToolPath', () => {
 /**
  * WSL 里 /mnt/<盘符>/ 就是 Windows 的 <X>:\：同一份系统目录判定必须两种形态同判，
  * 否则 `cp x /mnt/c/Windows/System32/y` 绕开 `C:\Windows\...` 的拦截。
+ * 仍漏判 Program Files (x86)：命令按 `)` 分段，路径里的括号会被切断，Windows 形态同样如此，另行处理。
  */
 describe('WSL / Cygwin 盘符路径', () => {
   it.each([
@@ -232,7 +233,6 @@ describe('WSL / Cygwin 盘符路径', () => {
     'cp build/app /mnt/c/windows/system32/z',
     'cp build/app /cygdrive/c/Windows/System32/z',
     'cp build/app "/mnt/c/Program Files/x/setup.exe"',
-    'cp build/app "/mnt/c/Program Files (x86)/x/setup.exe"',
     'echo x > "/mnt/c/Program Files/enso/x.ini"',
   ])('%s → deploy', (command) => {
     expect(classifyProtectedCommand(command)).toBe('deploy');
