@@ -42,7 +42,7 @@ import { startAgentWorker, stopAgentWorker } from './agentHost';
 
 const NOW = Date.UTC(2026, 10, 24, 4, 0, 0);
 
-function writeReminders(dueAts: number[]): void {
+function writeReminders(dueAts: number[], paused: readonly boolean[] = []): void {
   const dir = path.join(fork.userData, 'agent', 'sessions');
   mkdirSync(dir, { recursive: true });
   writeFileSync(
@@ -57,6 +57,7 @@ function writeReminders(dueAts: number[]): void {
         prompt: 'check CI',
         ifIdle: true,
         chain: 1,
+        ...(paused[index] ? { paused: true, pausedAt: NOW - 30_000 } : {}),
       })),
       chains: {},
     })
@@ -106,6 +107,22 @@ it('worker 崩溃但没有提醒：不主动拉起，照旧等下一条命令', 
   crashWorker();
   await vi.advanceTimersByTimeAsync(24 * 3_600_000);
   expect(fork.children).toHaveLength(1);
+});
+
+it('worker 崩溃时只剩暂停的提醒：不为它拉起；还有没暂停的按那一条的到点时间拉起', async () => {
+  writeReminders([NOW - 60_000, NOW + 2 * 60_000], [true, true]);
+  crashWorker();
+  await vi.advanceTimersByTimeAsync(24 * 3_600_000);
+  expect(fork.children).toHaveLength(1);
+
+  startAgentWorker({ eager: true });
+  fork.children[1].emit('spawn');
+  writeReminders([NOW + 24 * 3_600_000 + 60_000, NOW + 24 * 3_600_000 + 5 * 60_000], [true]);
+  crashWorker();
+  await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
+  expect(fork.children).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fork.children).toHaveLength(3);
 });
 
 it('等着拉起期间已被别的命令拉起：到点不再多起一个', async () => {

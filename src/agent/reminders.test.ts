@@ -1,11 +1,13 @@
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   REMINDER_MAX_CHAIN,
   REMINDER_MAX_DELAY_MS,
   REMINDER_MAX_PER_OWNER,
+  REMINDER_MIN_DELAY_MS,
   REMINDERS_FILE,
+  type SessionReminder,
 } from '@shared/reminders';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createReminderTools, ReminderStore, reminderNotice } from './reminders';
@@ -55,6 +57,17 @@ function setup(owner = 'root', maxDelayMs = REMINDER_MAX_DELAY_MS) {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+const reminder = (overrides: Partial<SessionReminder> = {}): SessionReminder => ({
+  id: 'r0000000a',
+  sessionId: 'root',
+  dueAt: NOW + 10 * 60_000,
+  createdAt: NOW,
+  prompt: 'check the nightly build',
+  ifIdle: true,
+  chain: 1,
+  ...overrides,
 });
 
 describe('remind_me', () => {
@@ -294,5 +307,124 @@ describe('ReminderStore', () => {
     expect(ctx.store.clear('root', r1.id)).toBe(true);
     expect(ctx.store.list('root').map((x) => x.id)).toEqual([r2.id]);
     ctx.store.dispose();
+  });
+
+  it('upsert：新 id 追加，同 id 原地替换；落盘后新实例读到替换后的内容', () => {
+    const file = path.join(mkdtempSync(path.join(tmpdir(), 'enso-reminders-')), REMINDERS_FILE);
+    const onChange = vi.fn();
+    const store = new ReminderStore(file, vi.fn(), onChange);
+    store.upsert(reminder({ origin: 'user' }));
+    store.upsert(reminder({ id: 'r0000000b', dueAt: NOW + 60_000 }));
+    expect(store.list('root').map((item) => item.id)).toEqual(['r0000000b', 'r0000000a']);
+    store.upsert(reminder({ prompt: 'check the release build', everyMs: 5 * 60_000 }));
+    expect(store.list('root')).toHaveLength(2);
+    expect(store.find('root', 'r0000000a')).toMatchObject({
+      prompt: 'check the release build',
+      everyMs: 5 * 60_000,
+    });
+    // 同 id 但归属不同的会话不算同一条
+    expect(store.find('other', 'r0000000a')).toBeUndefined();
+    expect(onChange).toHaveBeenLastCalledWith(['root']);
+    store.dispose();
+
+    const reloaded = new ReminderStore(file, vi.fn());
+    expect(reloaded.find('root', 'r0000000a')?.prompt).toBe('check the release build');
+    expect(reloaded.list('root')).toHaveLength(2);
+    reloaded.dispose();
+  });
+
+  it('setPaused：暂停不动 dueAt，到点不回调；恢复按暂停时剩下的时间重排，到点再回调', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: NOW });
+    const dir = mkdtempSync(path.join(tmpdir(), 'enso-reminders-'));
+    const onTick = vi.fn();
+    const store = new ReminderStore(path.join(dir, REMINDERS_FILE), onTick);
+    store.upsert(reminder({ dueAt: NOW + 10 * 60_000 }));
+    expect(store.setPaused('root', 'r0000000x', true)).toBe(false);
+
+    vi.advanceTimersByTime(2 * 60_000);
+    expect(store.setPaused('root', 'r0000000a', true)).toBe(true);
+    expect(store.find('root', 'r0000000a')).toMatchObject({
+      paused: true,
+      pausedAt: NOW + 2 * 60_000,
+      dueAt: NOW + 10 * 60_000,
+    });
+    // 再暂停一次不改暂停时刻
+    vi.advanceTimersByTime(60_000);
+    store.setPaused('root', 'r0000000a', true);
+    expect(store.find('root', 'r0000000a')?.pausedAt).toBe(NOW + 2 * 60_000);
+
+    vi.advanceTimersByTime(60 * 60_000);
+    expect(onTick).not.toHaveBeenCalled();
+    expect(store.due(Date.now())).toEqual([]);
+
+    const resumedAt = Date.now();
+    expect(store.setPaused('root', 'r0000000a', false)).toBe(true);
+    const resumed = store.find('root', 'r0000000a');
+    expect(resumed?.paused).toBeUndefined();
+    expect(resumed?.pausedAt).toBeUndefined();
+    expect(resumed?.dueAt).toBe(resumedAt + 8 * 60_000);
+    vi.advanceTimersByTime(8 * 60_000 - 1);
+    expect(onTick).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(onTick).toHaveBeenCalledTimes(1);
+    expect(store.due(Date.now()).map((item) => item.id)).toEqual(['r0000000a']);
+    store.dispose();
+  });
+
+  it('暂停时已过点：恢复后至少再等 REMINDER_MIN_DELAY_MS，不恢复即触发', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: NOW });
+    const dir = mkdtempSync(path.join(tmpdir(), 'enso-reminders-'));
+    const onTick = vi.fn();
+    const store = new ReminderStore(path.join(dir, REMINDERS_FILE), onTick);
+    store.upsert(reminder({ dueAt: NOW - 5 * 60_000, paused: true, pausedAt: NOW - 60_000 }));
+    vi.advanceTimersByTime(60 * 60_000);
+    expect(onTick).not.toHaveBeenCalled();
+    store.setPaused('root', 'r0000000a', false);
+    expect(store.find('root', 'r0000000a')?.dueAt).toBe(Date.now() + REMINDER_MIN_DELAY_MS);
+    vi.advanceTimersByTime(REMINDER_MIN_DELAY_MS - 1);
+    expect(onTick).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(onTick).toHaveBeenCalledTimes(1);
+    store.dispose();
+  });
+
+  it('只有暂停的提醒时不挂定时器；有未暂停的照常按它的到点时间回调', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: NOW });
+    const dir = mkdtempSync(path.join(tmpdir(), 'enso-reminders-'));
+    const onTick = vi.fn();
+    const store = new ReminderStore(path.join(dir, REMINDERS_FILE), onTick);
+    store.upsert(reminder({ dueAt: NOW + 60_000, paused: true, pausedAt: NOW }));
+    expect(vi.getTimerCount()).toBe(0);
+    store.upsert(reminder({ id: 'r0000000b', dueAt: NOW + 5 * 60_000 }));
+    vi.advanceTimersByTime(5 * 60_000 - 1);
+    expect(onTick).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(onTick).toHaveBeenCalledTimes(1);
+    expect(store.due(Date.now()).map((item) => item.id)).toEqual(['r0000000b']);
+    store.take('r0000000b');
+    expect(vi.getTimerCount()).toBe(0);
+    store.dispose();
+  });
+
+  it('重新加载时已过点：未暂停的标为停机期间错过，暂停的不标', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'enso-reminders-'));
+    const file = path.join(dir, REMINDERS_FILE);
+    const past = Date.now() - 10 * 60_000;
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        reminders: [
+          reminder({ id: 'r0000000a', dueAt: past }),
+          reminder({ id: 'r0000000b', dueAt: past, paused: true, pausedAt: past - 60_000 }),
+        ],
+        chains: {},
+      })
+    );
+    const store = new ReminderStore(file, vi.fn());
+    expect(store.missedWhileDown('r0000000a')).toBe(true);
+    expect(store.missedWhileDown('r0000000b')).toBe(false);
+    expect(store.due(Date.now()).map((item) => item.id)).toEqual(['r0000000a']);
+    store.dispose();
   });
 });

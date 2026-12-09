@@ -103,7 +103,7 @@ import { type PrivacyMaskSettings, parsePrivacyMaskSettings } from '../privacyMa
 import { PRODUCT_SURFACE_INVENTORY, type ProductSurfaceId } from '../productSurfaces';
 import { parseProviderHeaders } from '../providers/providerHeaders';
 import { type ProviderProxyConfig, parseProviderProxy } from '../providers/providerProxy';
-import type { SessionReminderSummary } from '../reminders';
+import { parseReminderDraft, type ReminderDraft, type SessionReminderSummary } from '../reminders';
 import { parseRequestBodyUsage, type RequestBodyUsage } from '../requestBodyUsage';
 import { parseRtkToolStats, type RtkToolStats } from '../rtk';
 import { parseSecretaryToolDescriptors } from '../secretary/customTools';
@@ -1825,6 +1825,12 @@ export type AgentCommand =
   | { type: 'reminders-fire'; sessionId: string }
   /** 清掉根会话及其子会话的自定提醒与链计数（用户停止、删除、归档）；传 reminderId 时只取消该条 */
   | { type: 'reminders-clear'; sessionId: string; reminderId?: string }
+  /** 界面新建（不带 reminderId）或编辑一条根会话提醒；限制不过或找不到要改的就不动 */
+  | { type: 'reminders-save'; sessionId: string; reminderId?: string; draft: ReminderDraft }
+  /** 界面暂停 / 恢复一条根会话提醒 */
+  | { type: 'reminders-pause'; sessionId: string; reminderId: string; paused: boolean }
+  /** 界面「立即运行」：投一次提醒内容，不动排期、不消费单次提醒；会话没打开先请 Main 打开 */
+  | { type: 'reminders-fire-now'; sessionId: string; reminderId: string }
   | { type: 'tool-background'; identity: SessionIdentity; toolCallId: string }
   | { type: 'workflow-stop'; identity: SessionIdentity; runId: string }
   | { type: 'subagent-stop'; identity: SessionIdentity; agentId: string }
@@ -5111,6 +5117,37 @@ const agentCommandParsers = {
     return hasOnlyKeys(value, ['type', 'sessionId', 'reminderId']) &&
       isNonEmptyString(value.sessionId) &&
       (value.reminderId === undefined || isNonEmptyString(value.reminderId))
+      ? (value as unknown as AgentCommand)
+      : null;
+  },
+  'reminders-save': (value: Record<string, unknown>): AgentCommand | null => {
+    if (
+      !hasOnlyKeys(value, ['type', 'sessionId', 'reminderId', 'draft']) ||
+      !isNonEmptyString(value.sessionId) ||
+      (value.reminderId !== undefined && !isNonEmptyString(value.reminderId))
+    )
+      return null;
+    const draft = parseReminderDraft(value.draft);
+    if (!draft) return null;
+    return {
+      type: 'reminders-save',
+      sessionId: value.sessionId,
+      ...(value.reminderId !== undefined ? { reminderId: value.reminderId } : {}),
+      draft,
+    };
+  },
+  'reminders-pause': (value: Record<string, unknown>): AgentCommand | null => {
+    return hasExactKeys(value, ['type', 'sessionId', 'reminderId', 'paused']) &&
+      isNonEmptyString(value.sessionId) &&
+      isNonEmptyString(value.reminderId) &&
+      typeof value.paused === 'boolean'
+      ? (value as unknown as AgentCommand)
+      : null;
+  },
+  'reminders-fire-now': (value: Record<string, unknown>): AgentCommand | null => {
+    return hasExactKeys(value, ['type', 'sessionId', 'reminderId']) &&
+      isNonEmptyString(value.sessionId) &&
+      isNonEmptyString(value.reminderId)
       ? (value as unknown as AgentCommand)
       : null;
   },
