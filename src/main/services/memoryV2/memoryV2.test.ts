@@ -132,6 +132,17 @@ describe('shared/memory/v2 pure helpers', () => {
     expect(extractWikiLinks(md)).toEqual(['decisions/memory-v2.md', 'architecture/overview.md']);
   });
 
+  it('extractWikiLinks 不把不同段落里的落单反引号配成代码段吞掉中间的真实链接', () => {
+    const md = [
+      '分隔符用 ` 字符。',
+      '',
+      '真实链接 [[decisions/memory-v2.md]]。',
+      '',
+      '结尾再提一次 ` 字符，同段 `[[x.md]]` 仍是示例。',
+    ].join('\n');
+    expect(extractWikiLinks(md)).toEqual(['decisions/memory-v2.md']);
+  });
+
   it('frontmatter 编解码可无损往返', () => {
     const raw = serializeMemoryMarkdown(
       {
