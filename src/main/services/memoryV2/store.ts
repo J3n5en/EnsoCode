@@ -1472,7 +1472,8 @@ export class MemoryV2Store {
     if (input.source !== 'user_stated' && !allowResurrect) {
       if (prevParsed && prevParsed.frontmatter.source === 'user_stated') {
         // Case A：试图覆写已有 user_stated 记忆 -> 保留原核心正文与 user_stated 权威，幂等追加 Pending Conflict
-        const { coreBody: existingCore } = splitPendingConflictSection(prevParsed.body);
+        const { coreBody: existingCore, conflictSection: existingConflict } =
+          splitPendingConflictSection(prevParsed.body);
         const existingNorm = normalizeWhitespaceLower(existingCore);
         const incomingNorm = normalizeWhitespaceLower(safeBody);
         finalSource = 'user_stated';
@@ -1492,6 +1493,9 @@ export class MemoryV2Store {
               'Preserved existing user_stated memory and appended conflicting observation under ## Pending Conflict.',
           };
           conflictWith = [normRel];
+        } else if (existingConflict && !PENDING_CONFLICT_HEADING_RE.test(safeBody)) {
+          // 挂起冲突只有用户明确裁决（user_stated 写入）才能解除
+          finalBody = `${safeBody.trim()}\n\n${existingConflict}`;
         }
       } else if (
         beforeMarkdown === null &&
