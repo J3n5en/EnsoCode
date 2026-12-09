@@ -13,37 +13,31 @@ import { redactProxyUrlCredentials } from '@shared/providers/providerProxy';
 import { isValidProxyUrl, PROXY_MODES } from '@shared/proxy';
 import { isRecentModelList, MAX_RECENT_MODELS } from '@shared/recentModels';
 import { THINKING_LEVELS } from '@shared/types/agentConstants';
+import { CLI_FIELD_POLICY, type CliFieldPolicy } from './fieldPolicy';
 
 /**
  * 本机配置 CLI 的键策略：键 = `<state 字段>[.<子键>…]`，数组段按元素 id（或下标）定位。
- * 默认允许，黑名单拒绝：密钥/凭据、文件路径、命令执行、插件/技能装卸、项目数据。
+ * 默认允许，黑名单拒绝：密钥/凭据、文件路径、命令执行、插件/技能装卸、项目数据。字段级规则登记在 fieldPolicy.ts。
  */
 
 export const HIDDEN = '***';
 
+const fieldsWhere = (match: (policy: CliFieldPolicy) => boolean): Set<string> =>
+  new Set(
+    Object.entries(CLI_FIELD_POLICY)
+      .filter(([, policy]) => match(policy))
+      .map(([field]) => field)
+  );
+
 const SECRET_NAME =
   /api[-_]?key|secret|passw(?:or)?d|credential|authorization|cookie|token$|(?:^|[-_])token(?:[-_]|$)|^env$/i;
-/** 名字里含 secret 字样但不是密钥的字段（`secret` 子串匹配会误伤） */
-const NOT_SECRET_FIELDS = new Set(['secretaryEnabled', 'secretaryContextGenerationsEnabled']);
+const NOT_SECRET_FIELDS = fieldsWhere((policy) => policy === 'not-secret');
 const PATH_OR_EXEC_NAME = /^(?:path|dir|root|cwd|command|args)$|(?:Path|Dir|Root)$/;
 const UNSAFE_SEGMENT = new Set(['__proto__', 'prototype', 'constructor']);
 
-/** 项目/会话数据由 Main 权威投影维护，CLI 不读不写 */
-const READ_DENIED = new Set(['projects', 'projectGroups']);
-/** 写入即改文件路径或可执行入口；或与 Main 管理的本机文件配对、只能经设置页专用 IPC 改的标记 */
-const WRITE_DENIED = new Set([
-  'worktreeRoot',
-  'agy',
-  'backgroundImagePath',
-  'backgroundFolderPath',
-  'terminalShell',
-  'windowsLocalShell',
-  'fileOpenRules',
-  'contextMenuOpen',
-  'gitCommitPromptCustomized',
-]);
-/** 整体替换或增删条目等同安装/卸载；条目内字段（如 enabled）仍可写 */
-const ENTRY_LEVEL_DENIED = new Set(['skills', 'instructions']);
+const READ_DENIED = fieldsWhere((policy) => policy === 'hidden');
+const WRITE_DENIED = fieldsWhere((policy) => policy === 'read-only');
+const ENTRY_LEVEL_DENIED = fieldsWhere((policy) => policy === 'entries-read-only');
 /**
  * 决定 API Key 发往哪里的 provider 字段只能在设置页改：CLI 可被任意本机进程或代理调用，
  * 改了端点或代理会让自动拉取立刻带着 key 请求新地址 / 经新出口。
@@ -51,13 +45,11 @@ const ENTRY_LEVEL_DENIED = new Set(['skills', 'instructions']);
 const PROVIDER_ENDPOINT_FIELDS = new Set(['api', 'baseUrl', 'headers', 'proxy']);
 const isProviderEndpointPath = (segs: readonly string[]): boolean =>
   segs[0] === 'providers' && segs.length >= 3 && PROVIDER_ENDPOINT_FIELDS.has(segs[2]);
-/** 启动时读入、UI 另走专用 IPC 的项：只改设置不会生效 */
-const RESTART_REQUIRED: Record<string, string> = {
-  autoUpdate: 'The updater reads this at startup; toggle it in Settings or restart the app.',
-  autoRestartForUpdate:
-    'The updater reads this at startup; change it in Settings or restart the app.',
-  updateChannel: 'The updater reads this at startup; switch it in Settings or restart the app.',
-};
+const RESTART_REQUIRED: Record<string, string> = Object.fromEntries(
+  Object.entries(CLI_FIELD_POLICY).flatMap(([field, policy]) =>
+    typeof policy === 'object' ? [[field, policy.restart]] : []
+  )
+);
 
 export type GetResult =
   | { ok: true; key: string; value: unknown }

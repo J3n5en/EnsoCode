@@ -61,7 +61,7 @@ enso config get providers.<id>            # apiKey、Authorization 等显示为 
 
 | 类别 | 规则 | get / list | set |
 | --- | --- | --- | --- |
-| 密钥和凭据 | 任一段键名匹配 `apiKey`、`api_key`、`secret`、`password`、`credential`、`authorization`、`cookie`、`*token`，或键名就是 `env`（MCP 环境变量）。例如 `providers.<id>.apiKey`、`providers.<id>.headers.Authorization`、`mcpServers.<id>.env`。名字含 `secret` 字样但不是密钥的字段（`secretaryEnabled`、`secretaryContextGenerationsEnabled`）在 `policy.ts` 的 `NOT_SECRET_FIELDS` 里豁免 | `get` 返回 `{ ok: false, hidden: true }`；`list` 和父对象中显示为 `***` | 拒绝 |
+| 密钥和凭据 | 任一段键名匹配 `apiKey`、`api_key`、`secret`、`password`、`credential`、`authorization`、`cookie`、`*token`，或键名就是 `env`（MCP 环境变量）。例如 `providers.<id>.apiKey`、`providers.<id>.headers.Authorization`、`mcpServers.<id>.env`。名字含 `secret` 字样但不是密钥的字段（`secretaryEnabled`、`secretaryContextGenerationsEnabled`）在 `fieldPolicy.ts` 登记为 `not-secret` 豁免 | `get` 返回 `{ ok: false, hidden: true }`；`list` 和父对象中显示为 `***` | 拒绝 |
 | 文件路径 | `worktreeRoot`、`backgroundImagePath`、`backgroundFolderPath`，以及任一段是 `path`、`dir`、`root`、`cwd` 或以 `Path`、`Dir`、`Root` 结尾的键 | 可读 | 拒绝 |
 | 执行命令 | `terminalShell`、`windowsLocalShell`、`fileOpenRules`、`contextMenuOpen`、`agy`（整个对象，含 `binaryPath` 与 `skipPermissions`），以及任一段是 `command` 或 `args` 的键（例如 MCP 的启动命令） | 可读 | 拒绝 |
 | 本机文件配对标记 | `gitCommitPromptCustomized`：自定义 Git Commit 提示词正文存在 `<userData>/git-commit-prompt.txt`，由设置页经专用 IPC 写入 / 删除，标记必须与文件同步 | 可读 | 拒绝，只能在设置页编辑或恢复默认 |
@@ -85,15 +85,15 @@ enso config get providers.<id>            # apiKey、Authorization 等显示为 
 3. 把模型目录、web 搜索、审批、压缩、重试、工具开关等配置推给 agent worker，同时同步记忆、托盘快捷键和界面语言；
 4. 写 `proxyMode` 或 `customProxyUrl` 后，再调用设置页使用的代理应用逻辑（会话代理、进程环境、worker 环境）。
 
-`memoryReconcileEnabled` 只控制写入新记忆后是否自动复核，写入后立即生效；设置页的「立即复核」不受它限制。它是普通布尔开关，不是密钥、路径或执行入口，也不在启动时一次性读取，所以 `policy.ts` 不需要为它加规则。
+`memoryReconcileEnabled` 只控制写入新记忆后是否自动复核，写入后立即生效；设置页的「立即复核」不受它限制。它是普通布尔开关，不是密钥、路径或执行入口，也不在启动时一次性读取，所以在 `fieldPolicy.ts` 登记为 `default`。
 
-`memoryDispatchRecallEnabled`（缺省关）控制秘书派发会话时是否按任务内容检索本机记忆库并把相关经验注入首条 prompt。写入后立即生效（在派发时读取）；注入失败或超时静默降级，不阻塞派发。它只作用于本机记忆库，不参与配置同步；同样是普通布尔开关，`policy.ts` 不需要为它加规则。
+`memoryDispatchRecallEnabled`（缺省关）控制秘书派发会话时是否按任务内容检索本机记忆库并把相关经验注入首条 prompt。写入后立即生效（在派发时读取）；注入失败或超时静默降级，不阻塞派发。它只作用于本机记忆库，不参与配置同步；同样是普通布尔开关，在 `fieldPolicy.ts` 登记为 `default`。
 
 `memoryDeepDreamEnabled`（布尔，缺省 `false`）控制自动睡眠整理是否启用多轮工具调用与只读代码核对的深度 Agentic Dream 模式（开启后按独立的 24 小时 / 10 个待整理会话节律触发；手动触发不受此开关限制）。只接受布尔值，热生效，无需重启，不参与配置同步。
 
 `memoryDistillReasoning`（`null` / `"off"` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`，缺省 `null`）控制记忆整理模型（睡眠整理、深度整理与智能浓缩迁移）的推理深度；`null` 表示跟随模型默认，`"off"` 表示显式关闭推理。热生效，无需重启，不参与配置同步。
 
-秘书的「完全放行时信任这个插件」不在 `settings.json` 里，CLI 读不到也写不了：它存在秘书档案 `profile.json` 的 `trustedPluginIds`（插件 id 列表，缺省或空表示一个都不信任），只能在「设置 → 秘书 → 插件」里勾，秘书自己的配置提案也改不了。`set trustedPluginIds …` 按未登记字段拒绝，所以 `policy.ts` 不需要为它加规则。打开后，只要秘书会话是「完全放行」档，这个插件的非只读工具就不再逐次确认，不论这一轮由谁触发（owner 本人、会话回传、触发器、定时，或群成员等外部消息）；受保护动作底线照常生效（打开「受保护动作确认」时，`telegram_reply` 这类外发工具仍按底线弹卡）。改动在秘书会话空闲后重建时生效，正在跑的一轮沿用旧名单。
+秘书的「完全放行时信任这个插件」不在 `settings.json` 里，CLI 读不到也写不了：它存在秘书档案 `profile.json` 的 `trustedPluginIds`（插件 id 列表，缺省或空表示一个都不信任），只能在「设置 → 秘书 → 插件」里勾，秘书自己的配置提案也改不了。`set trustedPluginIds …` 按未登记字段拒绝，所以 `fieldPolicy.ts` 里没有它。打开后，只要秘书会话是「完全放行」档，这个插件的非只读工具就不再逐次确认，不论这一轮由谁触发（owner 本人、会话回传、触发器、定时，或群成员等外部消息）；受保护动作底线照常生效（打开「受保护动作确认」时，`telegram_reply` 这类外发工具仍按底线弹卡）。改动在秘书会话空闲后重建时生效，正在跑的一轮沿用旧名单。
 
 部分设置本来就只对新会话生效，例如 `subagentModels`、`subagentAllowedModes`、`editMode`、`rtkEnabled`。CLI 写入后，它们的行为与在设置页修改一致。
 
@@ -125,7 +125,7 @@ enso config get providers.<id>            # apiKey、Authorization 等显示为 
 
 所有落盘日志在写入前统一脱敏（API Key、`Authorization`、URL 里的凭据与 query 一律不进磁盘）。
 
-`secretaryContextGenerationsEnabled`（布尔，缺省 `false`）是「实验功能 → 秘书」下的上下文分代开关：开启后秘书家会话在上下文超过阈值时自动执行静默 flush 并就地换代；关闭后停止触发新换代（退回单文件追加 + pi 原生压缩），已有旧代历史依然完整可读、可检索。热生效，无需重启，仅限本机，不参与配置同步。因字段名含 `secret` 子串，已在 `policy.ts` 的 `NOT_SECRET_FIELDS` 豁免。
+`secretaryContextGenerationsEnabled`（布尔，缺省 `false`）是「实验功能 → 秘书」下的上下文分代开关：开启后秘书家会话在上下文超过阈值时自动执行静默 flush 并就地换代；关闭后停止触发新换代（退回单文件追加 + pi 原生压缩），已有旧代历史依然完整可读、可检索。热生效，无需重启，仅限本机，不参与配置同步。因字段名含 `secret` 子串，在 `fieldPolicy.ts` 登记为 `not-secret` 豁免。
 
 `toolBatchLabelEnabled`（布尔，缺省 `false`）控制每批工具调用完成后是否用总结模型生成一句话标签并显示在时间线折叠工具组头部（与会话标题总结共用 `titleSummaryModel` 回退链）。只接受布尔值，热生效（下一次工具批次完成时读取），无需重启，参与配置同步。
 
@@ -148,14 +148,14 @@ enso config get providers.<id>            # apiKey、Authorization 等显示为 
 
 ## 新增设置项时必须同步
 
-新增或修改 `SETTINGS_STATE_FIELDS` 中的字段时逐条检查：
+`SETTINGS_STATE_FIELDS` 里的每个字段都必须在 `src/main/services/configCli/fieldPolicy.ts` 的 `CLI_FIELD_POLICY` 登记一个字段级策略，漏登记 `pnpm typecheck` 失败。`policy.ts` 的黑名单和需重启清单都从它派生。新增或修改字段时逐条检查：
 
-1. **自动出现**：新字段无需手动登记，会自动出现在 `enso config list` 与 `enso config help --json` 的 `keys` 里（从 state 生成），`writable` / `secret` / `requiresRestart` 按 `policy.ts` 规则计算。
-2. **密钥 / 路径 / 执行类**：键名不被 `SECRET_NAME`、`PATH_OR_EXEC_NAME` 命中但实际存放凭据、文件路径或可执行入口时，必须加进 `src/main/services/configCli/policy.ts` 的 `WRITE_DENIED`（或调整正则）；项目/会话数据加进 `READ_DENIED`；条目增删等同安装卸载的加进 `ENTRY_LEVEL_DENIED`。
-3. **启动时读入**：只在启动时读取、或设置页另走专用 IPC 才生效的字段，必须加进 `RESTART_REQUIRED` 并写明原因。
+1. **自动出现**：新字段会自动出现在 `enso config list` 与 `enso config help --json` 的 `keys` 里（从 state 生成），`writable` / `secret` / `requiresRestart` 按 `fieldPolicy.ts` 登记与 `policy.ts` 的键名规则计算。
+2. **密钥 / 路径 / 执行类**：键名不被 `SECRET_NAME`、`PATH_OR_EXEC_NAME` 命中但实际存放凭据、文件路径或可执行入口时，登记为 `read-only`（或调整正则）；项目/会话数据登记为 `hidden`；条目增删等同安装卸载的登记为 `entries-read-only`；名字含 `secret` 但不是密钥的登记为 `not-secret`；其余登记为 `default`。
+3. **启动时读入**：只在启动时读取、或设置页另走专用 IPC 才生效的字段，登记为 `{ restart: '<原因>' }`。
 4. **取值校验**：有枚举或格式约束的字段，在 `validateField` 中补校验。
 5. **单测**：在 `src/main/services/configCli/server.test.ts` 补一条断言，新字段可被 `set` 并生效，或按上述规则被拒（`schema` 中对应 `writable` / `secret` / `requiresRestart` 正确）。
-6. **文档**：本文黑名单表或「热生效与需重启」列表随之更新。
+6. **文档**：本文黑名单表或「热生效与需重启」列表随之更新；`policy.test.ts` 校验这两处与 `CLI_FIELD_POLICY` 一致，漏改测试失败。
 
 ## 秘书本机触发器（`enso trigger`）
 
