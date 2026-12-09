@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { AgyAuthStatus } from '@shared/agy/types';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   userData: '',
@@ -39,6 +39,150 @@ beforeEach(() => {
   mocks.userData = mkdtempSync(path.join(tmpdir(), 'enso-agy-models-'));
   mocks.binary = '/usr/local/bin/agy';
   mocks.probe.mockReset();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('登录态缓存 TTL', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+  });
+
+  it('过了 TTL 的 signed-in 缓存在 refresh=false 时也会重探，拿到新账号的模型', async () => {
+    const first = [{ id: 'acc-a-model', name: 'Account A Model' }];
+    mocks.probe.mockResolvedValue({ status: 'signed-in', version: '1.5.18', models: first });
+    const probe = await boot();
+    await probe.detectAgyAuth('', false);
+    expect(probe.cachedAgyModels()).toEqual(first);
+
+    mocks.probe.mockClear();
+    const next = [{ id: 'acc-b-model', name: 'Account B Model' }];
+    mocks.probe.mockResolvedValue({ status: 'signed-in', version: '1.5.18', models: next });
+    vi.setSystemTime(1_000_000 + probe.AGY_AUTH_TTL_MS + 1);
+    const status = await probe.detectAgyAuth('', false);
+    expect(mocks.probe).toHaveBeenCalledOnce();
+    expect(status).toMatchObject({ status: 'signed-in', models: next });
+    expect(probe.cachedAgyModels()).toEqual(next);
+  });
+
+  it('TTL 过期后探测到登出：状态转为 signed-out，清单为空，落盘文件不动', async () => {
+    mocks.probe.mockResolvedValue({ status: 'signed-in', version: '1.5.18', models });
+    const probe = await boot();
+    await probe.detectAgyAuth('', false);
+    const before = readFileSync(cacheFile(), 'utf8');
+
+    mocks.probe.mockResolvedValue({ status: 'signed-out', version: '1.5.18' });
+    vi.setSystemTime(1_000_000 + probe.AGY_AUTH_TTL_MS + 1);
+    await expect(probe.detectAgyAuth('', false)).resolves.toEqual({
+      status: 'signed-out',
+      version: '1.5.18',
+    });
+    expect(probe.cachedAgyModels()).toEqual([]);
+    expect(readFileSync(cacheFile(), 'utf8')).toBe(before);
+  });
+
+  it('TTL 过期后探测超时（unknown）：缓存回退到 unknown，清单仍用上次落盘的', async () => {
+    mocks.probe.mockResolvedValue({ status: 'signed-in', version: '1.5.18', models });
+    const probe = await boot();
+    await probe.detectAgyAuth('', false);
+
+    mocks.probe.mockResolvedValue({ status: 'unknown' });
+    vi.setSystemTime(1_000_000 + probe.AGY_AUTH_TTL_MS + 1);
+    await expect(probe.detectAgyAuth('', false)).resolves.toEqual({ status: 'unknown' });
+    expect(probe.cachedAgyModels()).toEqual(models);
+  });
+
+  it('TTL 窗口内的 refresh=false 不重新探测', async () => {
+    mocks.probe.mockResolvedValue({ status: 'signed-in', version: '1.5.18', models });
+    const probe = await boot();
+    await probe.detectAgyAuth('', true);
+    mocks.probe.mockClear();
+    vi.setSystemTime(1_000_000 + probe.AGY_AUTH_TTL_MS - 1000);
+    const first = await probe.detectAgyAuth('', false);
+    const second = await probe.detectAgyAuth('', false);
+    expect(mocks.probe).not.toHaveBeenCalled();
+    expect(first).toMatchObject({ status: 'signed-in' });
+    expect(second).toBe(first);
+  });
+
+  it('signed-out 缓存不过期：登出状态不会自动重探', async () => {
+    mocks.probe.mockResolvedValue({ status: 'signed-out', version: '1.5.18' });
+    const probe = await boot();
+    await probe.detectAgyAuth('', true);
+    mocks.probe.mockClear();
+    vi.setSystemTime(1_000_000 + probe.AGY_AUTH_TTL_MS + 1);
+    await expect(probe.detectAgyAuth('', false)).resolves.toEqual({
+      status: 'signed-out',
+      version: '1.5.18',
+    });
+    expect(mocks.probe).not.toHaveBeenCalled();
+  });
+});
+
+describe('窗口聚焦重检（revalidate）只重探过期的 signed-in', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+  });
+
+  it('启动后缓存未知：反复聚焦也不拉起 agy', async () => {
+    mocks.probe.mockResolvedValue({ status: 'signed-out', version: '1.5.18' });
+    const probe = await boot();
+    await expect(probe.revalidateAgyAuth('')).resolves.toEqual({ status: 'unknown' });
+    await expect(probe.revalidateAgyAuth('')).resolves.toEqual({ status: 'unknown' });
+    expect(mocks.probe).not.toHaveBeenCalled();
+  });
+
+  it('agy 未添加（缓存每次被 forget 清空）：聚焦不拉起 agy', async () => {
+    mocks.probe.mockResolvedValue({ status: 'signed-in', version: '1.5.18', models });
+    const probe = await boot();
+    await probe.detectAgyAuth('', true);
+    mocks.probe.mockClear();
+    probe.forgetAgyProbe();
+    vi.setSystemTime(1_000_000 + probe.AGY_AUTH_TTL_MS + 1);
+    await probe.revalidateAgyAuth('');
+    await probe.revalidateAgyAuth('');
+    expect(mocks.probe).not.toHaveBeenCalled();
+  });
+
+  it('过期 signed-in 重探超时后回到未知：之后聚焦不再反复重探', async () => {
+    mocks.probe.mockResolvedValue({ status: 'signed-in', version: '1.5.18', models });
+    const probe = await boot();
+    await probe.detectAgyAuth('', true);
+    mocks.probe.mockClear();
+    mocks.probe.mockResolvedValue({ status: 'unknown' });
+    vi.setSystemTime(1_000_000 + probe.AGY_AUTH_TTL_MS + 1);
+    await expect(probe.revalidateAgyAuth('')).resolves.toEqual({ status: 'unknown' });
+    await probe.revalidateAgyAuth('');
+    await probe.revalidateAgyAuth('');
+    expect(mocks.probe).toHaveBeenCalledOnce();
+    expect(probe.cachedAgyModels()).toEqual(models);
+  });
+
+  it('过期 signed-in：多窗口同时聚焦只拉起一次 agy，拿到新账号清单', async () => {
+    mocks.probe.mockResolvedValue({ status: 'signed-in', version: '1.5.18', models });
+    const probe = await boot();
+    await probe.detectAgyAuth('', true);
+    mocks.probe.mockClear();
+    const next = [{ id: 'acc-b-model', name: 'Account B Model' }];
+    mocks.probe.mockResolvedValue({ status: 'signed-in', version: '1.5.18', models: next });
+    vi.setSystemTime(1_000_000 + probe.AGY_AUTH_TTL_MS - 1);
+    await probe.revalidateAgyAuth('');
+    expect(mocks.probe).not.toHaveBeenCalled();
+
+    vi.setSystemTime(1_000_000 + probe.AGY_AUTH_TTL_MS + 1);
+    const results = await Promise.all([
+      probe.revalidateAgyAuth(''),
+      probe.revalidateAgyAuth(''),
+      probe.revalidateAgyAuth(''),
+    ]);
+    expect(mocks.probe).toHaveBeenCalledOnce();
+    for (const status of results) expect(status).toMatchObject({ models: next });
+    expect(probe.cachedAgyModels()).toEqual(next);
+  });
 });
 
 describe('agy 模型清单落盘', () => {

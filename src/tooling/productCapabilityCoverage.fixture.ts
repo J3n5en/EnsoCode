@@ -1345,6 +1345,7 @@ export const IPC_PRODUCT_COVERAGE = {
   ),
   AGY_AUTH_STATUS: excluded('本机 agy 登录探测，只在设置页打开或重新检测时调用。'),
   AGY_CACHED_MODELS: excluded('本机 agy 模型清单的只读缓存，启动时填 picker，不探测。'),
+  AGY_AUTH_CHANGED: excluded('本机 agy 登录态或模型清单变化的跨窗口推送。'),
   MEMORY_V2_SPACES: excluded('Memory v2 双栏记忆本：列出各空间及语义目录树。'),
   MEMORY_V2_READ: excluded('Memory v2 双栏记忆本：读取单篇 Markdown 笔记。'),
   MEMORY_V2_WRITE: excluded('Memory v2 双栏记忆本：保存/编辑单篇 Markdown 笔记。'),
