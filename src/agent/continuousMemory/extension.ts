@@ -10,12 +10,18 @@ import {
   type ContinuousMemoryTrigger,
   DEFAULT_CONTINUOUS_MEMORY_TRIGGER,
 } from '@shared/continuousMemoryTrigger';
+import { redactSecrets } from '@shared/redactSecrets';
 import type { SmartCompactMode } from '@shared/smartCompactMode';
 import type { SpawnModelConfig } from '@shared/types/agent';
 import { createEnsoCompactFallback } from '../ensoCompact/extension';
 import type { EnsoCompactOptions } from '../ensoCompact/types';
 import { formatSmartCompactSummaryModel, parseSmartCompactSummaryRef } from '../smartCompact';
 import { recordContinuousMemoryTrigger, takeContinuousMemoryTrigger } from './triggerRecord';
+import {
+  resolveWorkerStreamSimple,
+  type StreamableModelRegistry,
+  type WorkerStreamSimple,
+} from './vendor/agents/worker-stream.js';
 import { resolveCompactAfterTokens } from './vendor/config.js';
 import { registerCompactionTrigger } from './vendor/hooks/compaction-trigger.js';
 import { registerConsolidationTrigger } from './vendor/hooks/consolidation-trigger.js';
@@ -40,8 +46,13 @@ export interface ContinuousMemoryOptions {
   onReflectionsRecorded?: () => void;
 }
 
-/** 上游 consolidation 无跨会话 abort 句柄；关机路径仍调用以保持 supervisor 签名。 */
-export function cancelContinuousMemory(_manager: object): void {}
+/** 每个会话在途整理的中止句柄，键是 sessionManager（与 supervisor 手里的是同一个对象） */
+const inflightConsolidations = new WeakMap<object, AbortController>();
+
+/** 中止该会话在途的整理：worker 的模型请求收到 abort，这一轮之后不再往会话写任何条目 */
+export function cancelContinuousMemory(manager: object): void {
+  inflightConsolidations.get(manager)?.abort();
+}
 
 const TRIGGER_KEYS = ['compactAfterTokens', 'compactAfterTokensMode', 'compactAfterTokensRatio'];
 
@@ -91,6 +102,17 @@ function overlayEnsoConfig(
   return { userTrigger: () => userTrigger };
 }
 
+/** Proxy 转发到原对象：自有 getter、原型 getter 与方法的 this 都保持不变，只替换 overrides 里的键 */
+function withOverrides<T extends object>(target: T, overrides: Record<PropertyKey, unknown>): T {
+  return new Proxy(target, {
+    get: (source, key) => {
+      if (Object.hasOwn(overrides, key)) return overrides[key];
+      const value: unknown = Reflect.get(source, key, source);
+      return typeof value === 'function' ? value.bind(source) : value;
+    },
+  });
+}
+
 /** vendor 触发器调 ctx.compact 前记下估算值与阈值，压缩日志才分得清是它还是用户手动 */
 function recordingTriggerApi(
   pi: ExtensionAPI,
@@ -120,14 +142,7 @@ function recordingTriggerApi(
         throw error;
       }
     };
-    // Proxy 转发到原 ctx：自有 getter、原型 getter 与方法的 this 都保持不变，只替换 compact
-    return new Proxy(ctx, {
-      get: (target, key) => {
-        if (key === 'compact') return compact;
-        const value: unknown = Reflect.get(target, key, target);
-        return typeof value === 'function' ? value.bind(target) : value;
-      },
-    });
+    return withOverrides(ctx, { compact });
   };
   type Handler = (payload: unknown, ctx: ExtensionContext) => unknown;
   const api = Object.create(pi) as ExtensionAPI;
@@ -149,6 +164,78 @@ export function notifyingReflectionsApi(
   api.appendEntry = ((customType: string, data: unknown) => {
     pi.appendEntry(customType, data);
     if (customType === OM_REFLECTIONS_RECORDED) onReflectionsRecorded();
+  }) as ExtensionAPI['appendEntry'];
+  return api;
+}
+
+/** observations / reflections 的正文落盘前脱敏；会话 jsonl、压缩摘要与 recall 都只见脱敏后的文本 */
+function scrubMemoryEntry(data: unknown): unknown {
+  if (typeof data !== 'object' || data === null) return data;
+  const scrubbed: Record<string, unknown> = { ...data };
+  for (const key of ['observations', 'reflections']) {
+    const items = scrubbed[key];
+    if (!Array.isArray(items)) continue;
+    scrubbed[key] = items.map((item: unknown) =>
+      typeof item === 'object' &&
+      item !== null &&
+      'content' in item &&
+      typeof item.content === 'string'
+        ? { ...item, content: redactSecrets(item.content) }
+        : item
+    );
+  }
+  return scrubbed;
+}
+
+/** worker 经 modelRegistry 发起的每个模型请求都带上本轮整理的 signal */
+function registryWithSignal(registry: object, signal: () => AbortSignal | undefined): object {
+  const streamSimple: WorkerStreamSimple = (model, context, options) => {
+    const own = signal();
+    const merged =
+      own && options?.signal ? AbortSignal.any([own, options.signal]) : (own ?? options?.signal);
+    return resolveWorkerStreamSimple(model, registry as StreamableModelRegistry)(model, context, {
+      ...options,
+      signal: merged,
+    });
+  };
+  return withOverrides(registry, { streamSimple });
+}
+
+/**
+ * vendor 整理流水线的 api：每轮整理一个 AbortController，按 sessionManager 登记给 cancelContinuousMemory；
+ * 中止后丢掉这一轮剩下的写入（不写到已释放/删除的会话里），写入的正文先脱敏。
+ */
+function abortableConsolidationApi(pi: ExtensionAPI, runtime: Runtime): ExtensionAPI {
+  let current: AbortController | undefined;
+  const launch = runtime.launchConsolidationTask.bind(runtime);
+  runtime.launchConsolidationTask = (ctx, work) => {
+    const controller = new AbortController();
+    current = controller;
+    const manager = (ctx as { sessionManager?: unknown }).sessionManager;
+    const key = typeof manager === 'object' && manager !== null ? manager : undefined;
+    if (key) inflightConsolidations.set(key, controller);
+    return launch(ctx, work).finally(() => {
+      if (key && inflightConsolidations.get(key) === controller) inflightConsolidations.delete(key);
+    });
+  };
+  const signal = () => current?.signal;
+  type Handler = (payload: unknown, ctx: ExtensionContext) => unknown;
+  const api = Object.create(pi) as ExtensionAPI;
+  api.on = ((event: string, handler: Handler) =>
+    pi.on(
+      event as never,
+      ((payload: unknown, ctx: ExtensionContext) => {
+        const registry: unknown = ctx.modelRegistry;
+        if (typeof registry !== 'object' || registry === null) return handler(payload, ctx);
+        return handler(
+          payload,
+          withOverrides(ctx, { modelRegistry: registryWithSignal(registry, signal) })
+        );
+      }) as never
+    )) as ExtensionAPI['on'];
+  api.appendEntry = ((customType: string, data: unknown) => {
+    if (current?.signal.aborted) return;
+    pi.appendEntry(customType, scrubMemoryEntry(data));
   }) as ExtensionAPI['appendEntry'];
   return api;
 }
@@ -216,7 +303,10 @@ export function createContinuousMemoryFactory(options: ContinuousMemoryOptions =
       options.trigger ?? (() => DEFAULT_CONTINUOUS_MEMORY_TRIGGER)
     );
     registerConsolidationTrigger(
-      notifyingReflectionsApi(pi, options.onReflectionsRecorded),
+      abortableConsolidationApi(
+        notifyingReflectionsApi(pi, options.onReflectionsRecorded),
+        runtime
+      ),
       runtime
     );
     registerCompactionTrigger(recordingTriggerApi(pi, runtime, userTrigger), runtime);
