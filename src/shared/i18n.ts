@@ -668,6 +668,10 @@ export const zhTranslations: Record<string, string> = {
   'Not installed': '未安装',
   Install: '安装',
   Uninstall: '卸载',
+  'Uninstall "{{name}}"?': '卸载「{{name}}」？',
+  'After uninstalling, "{{name}}" no longer loads. Its local files, saved data, configuration and logs are deleted.':
+    '卸载后「{{name}}」不再加载，本地安装文件、已保存的数据、配置和日志一并删除。',
+  'Uninstall failed': '卸载失败',
   OK: '好',
   Integrations: '集成',
   "Install 'enso' Command in PATH": '在 PATH 中安装 enso 命令',
@@ -1990,6 +1994,7 @@ export const zhTranslations: Record<string, string> = {
   'Compacted summary': '压缩摘要',
   'System reminders': '系统提醒',
   'Message will queue until this round finishes…': '消息将排队,本轮结束后发送…',
+  'Message will queue until the approval is resolved…': '消息将排队,审批结束后发送…',
   'Press {{key}} to steer the next queued message into this round…':
     '按 {{key}} 将下一条排队消息插入本轮…',
   Queued: '排队',
@@ -2003,6 +2008,7 @@ export const zhTranslations: Record<string, string> = {
   attachments: '个附件',
   Edit: '编辑',
   'Send now': '立即发送',
+  'Queued — sends after the approval is resolved': '已排队，审批结束后发送',
   'Interrupt and send now': '打断并立即发送',
   Remove: '移除',
   'Agent types': '子代理类型',
@@ -2494,6 +2500,25 @@ export const zhTranslations: Record<string, string> = {
   'This update asks for more than {{version}}. {{version}} keeps running until you allow the update in the plugin list.':
     '这次更新申请的权限比 {{version}} 多。确认后 {{version}} 继续运行，在插件列表里点「允许」才会切到新版。',
   'Awaiting approval': '待授权',
+  'Select {{name}}': '选择 {{name}}',
+  'Install selected ({{count}})': '安装所选（{{count}}）',
+  'Install {{count}} plugin(s)': '安装 {{count}} 个插件',
+  'Updates that ask for more permissions wait for your approval in the plugin list.':
+    '扩大授权的更新会在插件列表里另行等待授权，旧版本照常运行。',
+  'No special permissions': '无特殊权限',
+  'Installing {{index}}/{{total}} · {{name}}': '正在安装 {{index}}/{{total}} · {{name}}',
+  '{{succeeded}}/{{total}} installed': '已安装 {{succeeded}}/{{total}}',
+  'Retry failed ({{count}})': '重试失败的（{{count}}）',
+  '{{count}} plugin(s) installed': '已安装 {{count}} 个插件',
+  '{{failed}} of {{total}} plugin(s) failed to install':
+    '{{total}} 个插件中有 {{failed}} 个安装失败',
+  '{{count}} update(s) wait for your approval in the plugin list':
+    '{{count}} 个更新在插件列表里等待授权',
+  'Asks for permissions the marketplace did not list: {{permissions}}':
+    '申请了市场未列出的权限：{{permissions}}，已跳过',
+  'environment variables {{names}}': '透传环境变量 {{names}}',
+  'theme CSS that can restyle any screen': '可改任意界面的主题 CSS',
+  'Installed, but could not turn it on: {{error}}': '已安装，但未能启用：{{error}}',
   'Keep current': '保持现状',
   'Stopped after crashes': '多次崩溃后已停止',
   'Plugin command failed': '插件命令执行失败',
@@ -2815,7 +2840,6 @@ export const zhTranslations: Record<string, string> = {
   'Assistant review': '代审',
   'Let the assistant decide': '交给助手代审',
   'Always allow this session': '本会话总是允许',
-  'Resolve the pending approval to continue': '请先处理待审批的操作',
   Supervised: '全程审批',
   'Approve every command and file change': '每条命令与文件改动都需确认',
   'Auto-accept edits': '自动接受编辑',
@@ -2995,6 +3019,19 @@ export const zhTranslations: Record<string, string> = {
   'Remove header': '移除请求头',
   'Header values can only contain tab and single-byte characters (no Chinese, newlines, or NUL).':
     '请求头的值只能包含制表符和单字节字符（不能有中文、换行或空字符）。',
+  'Common presets': '常用预设',
+  'Client identity': '客户端标识',
+  Attribution: '归属统计',
+  '{{names}} already set; skipped.': '{{names}} 已存在，已跳过。',
+  'Sends the User-Agent and x-app header Claude Code itself sends.':
+    '填入 Claude Code 自己发出的 User-Agent 与 x-app 头。',
+  'Sends the User-Agent and originator header the Codex CLI sends.':
+    '填入 Codex CLI 发出的 User-Agent 与 originator 头。',
+  'Sends the User-Agent Gemini CLI sends from a terminal.':
+    '填入 Gemini CLI 在终端里发出的 User-Agent。',
+  'Sends the User-Agent OpenCode sends.': '填入 OpenCode 发出的 User-Agent。',
+  'Shows this app in OpenRouter app rankings and analytics.':
+    '让 OpenRouter 把用量归到这个应用（排行榜与分析）。',
   'Rewrites the role paragraph or appends text to the system prompt.':
     '改写角色段落，或往系统提示词末尾追加内容。',
   'Import URL': '从 URL 导入',
@@ -4928,6 +4965,34 @@ export const zhTranslations: Record<string, string> = {
   'This permanently deletes the "{{name}}" preset. This cannot be undone.':
     '将永久删除预设「{{name}}」，且无法恢复。',
   'Delete SSH connection?': '删除 SSH 连接？',
+  'Delete subagent model?': '删除子代理模型？',
+  'This removes "{{name}}" from the models the agent can pick for subagents. This cannot be undone.':
+    '将从主 agent 可挑选的子代理模型中移除「{{name}}」，且无法恢复。',
+  'Delete virtual model?': '删除虚拟模型？',
+  'This removes the "{{name}}" virtual model and its routing settings. This cannot be undone.':
+    '将删除虚拟模型「{{name}}」及其路由配置，且无法恢复。',
+  'Delete workflow preset?': '删除工作流预设？',
+  'This permanently deletes the "{{name}}" workflow preset. This cannot be undone.':
+    '将永久删除工作流预设「{{name}}」，且无法恢复。',
+  'Revoke pairing?': '撤销配对？',
+  'Revoke pairing': '撤销配对',
+  'This signs "{{name}}" out of this computer right away. To connect it again you have to generate a new pairing code and scan it there.':
+    '会立刻把「{{name}}」从这台电脑登出。要重新连接，得重新生成配对码并在那台设备上重新扫码。',
+  'Disconnect from this node?': '断开与这个节点的连接？',
+  'This removes "{{name}}" and its conversations from this computer. To connect again you have to paste a new pairing code from that desktop.':
+    '会把「{{name}}」及其对话从这台电脑移除。要重新连接，得重新粘贴那台桌面的配对码。',
+  'Delete scheduled task?': '删除定时任务？',
+  '{{name}} will stop running at its schedule. This cannot be undone.':
+    '「{{name}}」将不再按计划运行，且无法恢复。',
+  'Remove trigger?': '删除触发器？',
+  'Events sent to the "{{name}}" URLs stop waking the secretary right away, and its bearer token stops working. This cannot be undone.':
+    '发往「{{name}}」这两个地址的事件会立刻不再唤醒秘书，它的 Bearer token 也随之失效，且无法恢复。',
+  'Delete this memory?': '删除这条记忆？',
+  'The file is deleted and a tombstone is written, so background tidying will not bring it back. This cannot be undone.':
+    '文件会被删除并写入 Tombstone（防止后台整理复活），且无法恢复。',
+  'Clear finished workflow runs?': '清除已完成的工作流运行？',
+  'This removes {{count}} finished runs and their agent results from this panel. Running workflows and the sessions they started are not affected.':
+    '将从本面板移除 {{count}} 条已完成的运行及其子代理结果。正在运行的工作流和它们已开启的会话不受影响。',
   Metric: '指标',
   'Add project ({{shortcut}})': '添加项目（{{shortcut}}）',
   'Local triggers': '本机触发器',

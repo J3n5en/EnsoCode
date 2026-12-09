@@ -220,14 +220,6 @@ function mixColors(color1: string, color2: string, weight: number): string {
   return rgbToHex(c1.r * (1 - w) + c2.r * w, c1.g * (1 - w) + c2.g * w, c1.b * (1 - w) + c2.b * w);
 }
 
-export function hexToRgba(color: string, opacity: number): string {
-  const rgba = parseColorWithAlpha(color);
-  if (!rgba) return color;
-  const newAlpha = Math.max(0, Math.min(1, opacity / 100));
-  const finalAlpha = rgba.a * newAlpha;
-  return `rgba(${rgba.r}, ${rgba.g}, ${rgba.b}, ${finalAlpha})`;
-}
-
 function getLuminance(hex: string): number {
   const rgb = hexToRgb(hex);
   if (!rgb) return 0;
@@ -297,11 +289,14 @@ export function applyTerminalThemeToApp(themeName: string, syncDarkMode = true):
 
   root.style.setProperty('--canvas', mixColors(theme.background, '#000000', isDark ? 0.2 : 0.04));
   root.style.setProperty('--sunken', mixColors(theme.background, '#000000', isDark ? 0.12 : 0.03));
+  // 卡片描边跟 --border 同源（与 derive.ts 的内置主题一致），不另做前景色淡影
+  const surfaceEdge =
+    'color-mix(in oklab, var(--border) calc(100% * var(--ui-border-opacity, 1)), transparent)';
   root.style.setProperty(
     '--elevation-surface',
     isDark
-      ? `0 0 0 1px ${hexToRgba(theme.foreground, 6)}, 0 2px 8px rgb(0 0 0 / 0.3)`
-      : `0 0 0 1px ${hexToRgba(theme.foreground, 7)}, 0 1px 3px rgb(0 0 0 / 0.04)`
+      ? `0 0 0 1px ${surfaceEdge}, 0 2px 8px rgb(0 0 0 / 0.3)`
+      : `0 0 0 1px ${surfaceEdge}, 0 1px 3px rgb(0 0 0 / 0.04)`
   );
 
   // Accent：用蓝色与背景混合，观感更柔和

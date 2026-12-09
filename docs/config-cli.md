@@ -119,7 +119,11 @@ enso config get providers.<id>            # apiKey、Authorization 等显示为 
 
 `pluginLoggingEnabled`（布尔，缺省 `false`）控制是否记录插件控制台输出与运行日志。关闭时不采集、不进缓冲、不写盘，启动失败和崩溃等错误状态仍然显示。只接受布尔值，热生效，无需重启插件或应用，不参与配置同步。
 
-`appLoggingEnabled`（布尔，缺省 `false`）控制是否记录应用日志：`agent/logs/main.log`、`agent/logs/agent.log`、`agent/worker-exits.log`、`agent/compaction.log`、`agent/interrupted-turns.log`。关闭时这些文件不写盘，console 照常输出到 stdout/stderr；重启恢复等功能性文件（如 `interrupted-turns.json`、`worker-crash.json`、后台任务输出）照常写，已有日志不删除，仍可在设置 → 日志查看和导出。只接受布尔值，主进程与 agent worker 热生效，无需重启，不参与配置同步。与 `pluginLoggingEnabled` 相互独立。
+`appLoggingEnabled`（布尔，缺省 `false`）控制是否记录应用日志：`agent/logs/main.log`、`agent/logs/agent.log`、`agent/worker-exits.log`、`agent/compaction.log`、`agent/interrupted-turns.log`、`agent/turn-failures.log`（轮次失败：会话 id、模型、轮次号、错误文本与堆栈）、`agent/provider-failures.log`（模型服务商请求失败：数字状态码与脱敏后的响应体摘要，摘要截断 2KB）、`agent/approval-decisions.log`（每条审批收尾一行：会话 id、工具名、审批类别、判定结果，以及这一次是代审模型、真人还是无人值守下的自动拒绝批的；不写命令原文与参数）。关闭时这些文件不写盘，console 照常输出到 stdout/stderr；重启恢复等功能性文件（`interrupted-turns.json`、后台任务输出）照常写，已有日志不删除，仍可在设置 → 日志查看和导出。
+
+`worker-crash.json` 与上面两类不同，它由 agent worker 在致命异常时同步落盘，专门给 Main 在 worker 退出时读取，**不受这个开关控制**，且内容（消息与堆栈）写盘前必过脱敏。Main 读到与自身 pid 匹配的记录后不会删除它，而是改名为 `worker-crash.reported.json` 留档：同一份现场下次崩溃时被覆盖，磁盘上恒为一份；这次退出的原因同时强制写入 `agent/worker-exits.log`（同样不受开关控制）。因此关掉日志不会丢掉崩溃现场，而被覆盖的是上一次崩溃的记录。
+
+所有落盘日志在写入前统一脱敏（API Key、`Authorization`、URL 里的凭据与 query 一律不进磁盘）。
 
 `secretaryContextGenerationsEnabled`（布尔，缺省 `false`）是「实验功能 → 秘书」下的上下文分代开关：开启后秘书家会话在上下文超过阈值时自动执行静默 flush 并就地换代；关闭后停止触发新换代（退回单文件追加 + pi 原生压缩），已有旧代历史依然完整可读、可检索。热生效，无需重启，仅限本机，不参与配置同步。因字段名含 `secret` 子串，已在 `policy.ts` 的 `NOT_SECRET_FIELDS` 豁免。
 

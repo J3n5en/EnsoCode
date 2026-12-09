@@ -7,6 +7,7 @@ import {
   offeredAgyModels,
   parseAgyAuthStatus,
   parseAgyModels,
+  sameAgyAuth,
 } from './catalog';
 
 const session = {
@@ -141,5 +142,62 @@ describe('offeredAgyModels', () => {
     expect(offeredAgyModels({ status: 'signed-out', version: '1.5.18' }, persisted)).toEqual([]);
     expect(offeredAgyModels({ status: 'not-installed' }, persisted)).toEqual([]);
     expect(offeredAgyModels({ status: 'too-old', version: '1.4.0' }, persisted)).toEqual([]);
+  });
+});
+
+describe('sameAgyAuth', () => {
+  const signedIn = {
+    status: 'signed-in' as const,
+    version: '1.5.18',
+    models: [
+      { id: 'a', name: 'A' },
+      { id: 'b', name: 'B' },
+    ],
+  };
+
+  it('same status and list are equal, order of models does not matter', () => {
+    expect(sameAgyAuth(signedIn, { ...signedIn })).toBe(true);
+    expect(sameAgyAuth(signedIn, { ...signedIn, models: [...signedIn.models].reverse() })).toBe(
+      true
+    );
+    expect(
+      sameAgyAuth(
+        { status: 'signed-out', version: '1.5.18' },
+        { status: 'signed-out', version: '1.5.18' }
+      )
+    ).toBe(true);
+    expect(sameAgyAuth({ status: 'unknown' }, { status: 'unknown' })).toBe(true);
+    expect(sameAgyAuth({ status: 'not-installed' }, { status: 'not-installed' })).toBe(true);
+  });
+
+  it('model added, removed or renamed is not equal', () => {
+    expect(
+      sameAgyAuth(signedIn, { ...signedIn, models: [...signedIn.models, { id: 'c', name: 'C' }] })
+    ).toBe(false);
+    expect(sameAgyAuth(signedIn, { ...signedIn, models: [signedIn.models[0]] })).toBe(false);
+    expect(
+      sameAgyAuth(signedIn, {
+        ...signedIn,
+        models: [
+          { id: 'a', name: 'Renamed' },
+          { id: 'b', name: 'B' },
+        ],
+      })
+    ).toBe(false);
+  });
+
+  it('different kinds are never equal', () => {
+    expect(sameAgyAuth(signedIn, { status: 'signed-out', version: '1.5.18' })).toBe(false);
+    expect(sameAgyAuth({ status: 'unknown' }, { status: 'not-installed' })).toBe(false);
+  });
+
+  it('version change alone makes versioned kinds unequal', () => {
+    expect(sameAgyAuth(signedIn, { ...signedIn, version: '1.5.19' })).toBe(false);
+    expect(
+      sameAgyAuth(
+        { status: 'signed-out', version: '1.5.18' },
+        { status: 'signed-out', version: '1.5.19' }
+      )
+    ).toBe(false);
   });
 });

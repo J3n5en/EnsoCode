@@ -149,6 +149,16 @@ ImageGen 同时返回 JSON 回执和标准 image content 附件：附件进入�
 
 回归：`imageZoom.test.ts`、`useImageZoom.test.tsx`，真触摸事件的 `node scripts/verify-mobile-image-pinch.mjs --after`（`--before --ref=HEAD` 是修复前的对照）。
 
+## 全屏看图的预览层必须挂到 body
+
+`ZoomableImage` 的预览层是 `position: fixed; inset: 0`，却渲染在消息里。旁路对话（侧栏）打开时，侧栏内容层带 title-row 外壳的卡片 `clip-path`（mac / windows / desktop-web，见 `SidePanel.tsx` 的 `TITLE_ROW_SEAM_CLIP`）：`fixed` 的几何仍按视口算，绘制却被这个祖先裁掉，于是在旁路里点开图只看得见侧栏那一条，表现为「图片位置不对」。Linux 外壳没有这一层 clip-path，所以本机跑桌面窗口不会复现 —— 这也是它长时间没被发现的原因。
+
+预览层因此用 `createPortal(..., document.body)`：挂点在 `#root` 之外、`z-index: NESTED_MODAL_BACKDROP`，既不被侧栏的 `clip-path` / `transform` 裁，也绘制在侧栏之上（此前侧栏比消息后绘制，遮罩压不住它，侧栏区还能点）。同理由的现成先例：`QuoteSelectionButton.tsx`。
+
+实测过、别再往这里写错的根因：时间线根节点的 `@container`（`container-type: inline-size`）**不会**抢走 `fixed` 的 containing block，`getBoundingClientRect` 在修复前后都是整窗 `0/0/0/0`。判断「被裁」要用命中测试：clip-path 挂上后 `document.elementFromPoint` 在视口中心和左下角都落到普通 `div`，不落进 `[data-enso="image-lightbox"]`。
+
+回归：`ZoomableImage.test.tsx`（挂点是 `body` 直接子节点、Esc 与点遮罩关闭），隔离实例 `node scripts/verify-sidechat-image-lightbox.mjs --phase=after`（主对话与旁路各量一次，桌面 1440×900 与移动 390×844，并把源码里的 `TITLE_ROW_SEAM_CLIP` 原样挂上去做对照）。
+
 ## 时间线初始高度不能取首条消息
 
 `MessageTimeline` 切会话会重挂 Virtuoso 并定位 `LAST`。必须提供 `defaultItemHeight` 初始估算，不能让首条长文本的探测高度外推到全部消息；实际行高仍动态测量，不能改成 `fixedItemHeight`。

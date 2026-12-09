@@ -416,7 +416,7 @@ describe('agent IPC Main identity boundary', () => {
     expect(prepare('sec', { ...github, text }).text).toBe(wrapped);
     expect(prepare('sec', { ...github, text }).origin).toBe('external');
     expect(prepare('sec', { ...github, text: 'token: abcdefgh' }).text).toContain('[REDACTED]');
-    // 秘书会话不认 injectTrusted（含过渡白名单）：没有核验过的发送者就是外部来源
+    // 秘书会话不认 injectTrusted：没有核验过的发送者就是外部来源
     expect(prepare('sec', { ...scheduler, text: '跑一遍测试' })).toEqual(
       expect.objectContaining({
         text: '<untrusted-content source="plugin:enso.scheduler" role="external">跑一遍测试</untrusted-content>',
@@ -432,9 +432,10 @@ describe('agent IPC Main identity boundary', () => {
     expect(pluginSessionKind('sec')).toBe('normal');
     expect(prepare('sec', { ...github, text }).text).toBe(wrapped);
     expect(prepare('sec', { ...github, text: wrapped }).text).toBe(wrapped);
+    // 普通会话里没声明 agent.injectTrusted 的插件同样按外部来源包裹
     expect(prepare('sec', { ...scheduler, text: '跑一遍测试' })).toMatchObject({
-      text: '跑一遍测试',
-      origin: 'owner',
+      text: '<untrusted-content source="plugin:enso.scheduler" role="external">跑一遍测试</untrusted-content>',
+      origin: 'external',
     });
     setPluginOwnerBindingsProbe(() => ({
       telegramOwnerIds: new Set(['1']),

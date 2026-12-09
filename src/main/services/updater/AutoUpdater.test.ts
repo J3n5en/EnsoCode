@@ -13,6 +13,8 @@ const m = vi.hoisted(() => ({
   order: [] as string[],
   quitAndInstall: vi.fn(),
   check: vi.fn(),
+  download: vi.fn(),
+  api: null as null | { autoDownload?: boolean; autoInstallOnAppQuit?: boolean },
   prepare: vi.fn(),
   cancel: vi.fn(),
   needsCheckpoint: true,
@@ -29,7 +31,7 @@ vi.mock('node:fs', async (importActual) => {
 });
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }));
 vi.mock('electron', () => ({
-  app: { getPath: () => m.userData, on: vi.fn() },
+  app: { getPath: () => m.userData, getVersion: () => '0.3.16-beta.50', on: vi.fn() },
   BaseWindow: { getAllWindows: () => [{}], getFocusedWindow: () => null },
   BrowserWindow: { getAllWindows: () => [{}], getFocusedWindow: () => null },
   autoUpdater: {
@@ -37,16 +39,18 @@ vi.mock('electron', () => ({
   },
   dialog: { showMessageBox: m.showMessageBox },
 }));
-vi.mock('electron-updater', () => ({
-  default: {
-    autoUpdater: {
-      on: (event: string, handler: (...args: unknown[]) => void) => m.handlers.set(event, handler),
-      quitAndInstall: m.quitAndInstall,
-      checkForUpdates: m.check,
-      downloadUpdate: vi.fn(),
-    },
-  },
-}));
+vi.mock('electron-updater', () => {
+  const autoUpdater = {
+    on: (event: string, handler: (...args: unknown[]) => void) => m.handlers.set(event, handler),
+    quitAndInstall: m.quitAndInstall,
+    checkForUpdates: m.check,
+    downloadUpdate: m.download,
+    autoDownload: true,
+    autoInstallOnAppQuit: true,
+  };
+  m.api = autoUpdater;
+  return { default: { autoUpdater } };
+});
 vi.mock('../../ipc/sessionIndex', () => ({
   needsQuitCheckpoint: () => m.needsCheckpoint,
 }));
@@ -94,6 +98,8 @@ beforeEach(() => {
   m.order.length = 0;
   m.quitAndInstall.mockReset().mockImplementation(() => m.order.push('quitAndInstall'));
   m.check.mockReset();
+  m.download.mockReset().mockResolvedValue([]);
+  m.showMessageBox.mockClear();
   m.sent.length = 0;
   m.observation = {};
   m.cancel.mockReset().mockImplementation(() => m.order.push('cancel'));
@@ -567,5 +573,141 @@ describe('安装前复查远端版本', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// 复查一旦在 autoDownload 开着时问远端，electron-updater 就会把同一个包再下一次、
+// 关掉旧本地代理换新代理再交给 Squirrel.Mac：前一次还在跑的 ditto 被清掉，报 ENOENT 的假失败。
+describe('同一份包不二次交给原生安装器', () => {
+  function squirrelArchiverError() {
+    return Object.assign(
+      new Error(
+        'ditto: /Library/Caches/com.j3n5en.enso-code.ShipIt/update.CZ6fqrJ/EnsoCode.app: ' +
+          'No such file or directory'
+      ),
+      { code: 1, domain: 'SQRLZipArchiverErrorDomain' }
+    );
+  }
+
+  async function downloaded(version: string, autoUpdate = true) {
+    vi.resetModules();
+    const { autoUpdaterService: service } = await import('./AutoUpdater');
+    m.prepare.mockReset().mockResolvedValue('checkpointed');
+    service.init({ on: vi.fn(), once: vi.fn() } as never, autoUpdate, 'off');
+    m.handlers.get('update-downloaded')?.({ version });
+    m.sent.length = 0;
+    return service;
+  }
+
+  it('交接在途：checkForUpdates 不再问 electron-updater；交接结束（下载失败）后恢复', async () => {
+    vi.resetModules();
+    const { autoUpdaterService: service } = await import('./AutoUpdater');
+    service.init({ on: vi.fn(), once: vi.fn() } as never, true, 'off');
+    m.handlers.get('update-available')?.({ version: '0.3.16-beta.57' });
+    m.check.mockResolvedValue({ updateInfo: { version: '0.3.16-beta.57' } });
+
+    // 下载还在跑：再问一次远端就要重新下载同一个包、再交接一次
+    await expect(service.checkForUpdates()).resolves.toEqual({ ok: true, status: 'available' });
+    expect(m.check).not.toHaveBeenCalled();
+
+    // 下载失败：闸门放掉，检查照常
+    m.handlers.get('error')?.(new Error('net::ERR_INTERNET_DISCONNECTED'));
+    await expect(service.checkForUpdates()).resolves.toEqual({ ok: true, status: 'available' });
+    expect(m.check).toHaveBeenCalledOnce();
+  });
+
+  it('安装前复查只问版本：期间 autoDownload 关着、结束后恢复，同一版本不重新下载不重新交接', async () => {
+    const service = await downloaded('0.3.16-beta.36');
+    const seen: unknown[] = [];
+    m.check.mockImplementation(async () => {
+      seen.push(m.api?.autoDownload);
+      return { updateInfo: { version: '0.3.16-beta.36' } };
+    });
+
+    await expect(service.requestRestart()).resolves.toEqual({ ok: true });
+    expect(seen).toEqual([false]);
+    expect(m.api?.autoDownload).toBe(true);
+    expect(m.api?.autoInstallOnAppQuit).toBe(true);
+    expect(m.download).not.toHaveBeenCalled();
+    expect(m.quitAndInstall).toHaveBeenCalledOnce();
+  });
+
+  it('复查发现更高版本：恢复 autoDownload 之后才下载最新版', async () => {
+    const service = await downloaded('0.3.16-beta.34');
+    const seen: unknown[] = [];
+    m.check.mockResolvedValue({ updateInfo: { version: '0.3.16-beta.36' } });
+    m.download.mockImplementation(() => {
+      seen.push(m.api?.autoDownload);
+      return Promise.resolve([]);
+    });
+
+    await expect(service.requestRestart()).resolves.toEqual({ ok: false, reason: 'superseded' });
+    expect(seen).toEqual([true]);
+    expect(m.sent.at(-1)).toMatchObject({
+      status: 'downloading',
+      info: { version: '0.3.16-beta.36' },
+      supersededFrom: '0.3.16-beta.34',
+    });
+  });
+
+  it('复查超时：那次检查还在跑就先不让它自动下载，等它落地才恢复', async () => {
+    vi.useFakeTimers();
+    try {
+      const service = await downloaded('0.3.16-beta.36');
+      let releaseCheck!: (value: { updateInfo: { version: string } }) => void;
+      m.check.mockImplementation(() => new Promise((resolve) => (releaseCheck = resolve)));
+
+      const pending = service.requestRestart();
+      await vi.advanceTimersByTimeAsync(15_000);
+      // 超时不该挡住安装
+      await expect(pending).resolves.toEqual({ ok: true });
+      expect(m.quitAndInstall).toHaveBeenCalledOnce();
+      expect(m.api?.autoDownload).toBe(false);
+
+      releaseCheck({ updateInfo: { version: '0.3.16-beta.36' } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(m.api?.autoDownload).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('被后续交接取代的 Squirrel 解档错误：只记日志，不报失败也不撤掉手里的包', async () => {
+    const service = await downloaded('0.3.16-beta.34');
+    m.check.mockResolvedValue({ updateInfo: { version: '0.3.16-beta.36' } });
+    m.download.mockImplementation(() => new Promise(() => {}));
+    await expect(service.requestRestart()).resolves.toEqual({ ok: false, reason: 'superseded' });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      // 前一次交接的 ditto 在后一次接手时找不到文件：这是陈旧错误，不是安装失败
+      m.handlers.get('error')?.(squirrelArchiverError());
+      expect(m.sent.some((status) => status.status === 'error')).toBe(false);
+      expect(m.showMessageBox).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('[updater]'));
+
+      // 后一次交接成功：状态照常落到已下载
+      m.handlers.get('update-downloaded')?.({ version: '0.3.16-beta.36' });
+      expect(m.sent.at(-1)).toMatchObject({
+        status: 'downloaded',
+        info: { version: '0.3.16-beta.36' },
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('没有被取代的 Squirrel 解档错误：照常报错，真失败不会被吞掉', async () => {
+    const service = await downloaded('0.3.16-beta.36');
+    m.check.mockResolvedValue({ updateInfo: { version: '0.3.16-beta.36' } });
+    await expect(service.requestRestart()).resolves.toEqual({ ok: true });
+    expect(m.quitAndInstall).toHaveBeenCalledOnce();
+
+    m.handlers.get('error')?.(squirrelArchiverError());
+    expect(service.isQuittingForUpdate()).toBe(false);
+    await vi.waitFor(() =>
+      expect(m.showMessageBox).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining('重启失败') })
+      )
+    );
   });
 });

@@ -330,10 +330,24 @@ function HtmlVizPreview({ code }: { code: string }) {
           data-enso-float=""
         >
           <div
-            className="flex shrink-0 items-center justify-between border-b border-border bg-muted/30 px-4 py-2"
+            className="relative flex shrink-0 items-center justify-end border-b border-border bg-muted/30 px-4 py-2"
             style={windows ? { paddingRight: nativeCaptionInsetCss('1rem') } : undefined}
           >
-            <span className="text-sm font-medium text-muted-foreground">{title}</span>
+            {/* 标题脱离文档流居中，左右等量留白让开右侧按钮；过长时省略而不是盖住按钮。
+                Windows 上留白再加原生窗口按钮占位（3.5rem = 1rem 内边距 + 1.75rem 按钮 + 0.75rem 间距） */}
+            <span
+              className="pointer-events-none absolute inset-x-14 top-1/2 -translate-y-1/2 truncate text-center text-sm font-medium text-muted-foreground"
+              style={
+                windows
+                  ? {
+                      left: nativeCaptionInsetCss('3.5rem'),
+                      right: nativeCaptionInsetCss('3.5rem'),
+                    }
+                  : undefined
+              }
+            >
+              {title}
+            </span>
             <button
               type="button"
               onClick={() => setFullscreen(false)}

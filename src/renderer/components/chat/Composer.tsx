@@ -14,7 +14,7 @@ import type {
   MentionCandidate,
   UiElementMentionCandidate,
 } from '@shared/types/mentions';
-import { ArrowUp, CircleStop, ImagePlus, Shield, ShieldX, SlashSquare, X } from 'lucide-react';
+import { ArrowUp, CircleStop, ImagePlus, Shield, ShieldX, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
@@ -46,6 +46,7 @@ import {
   pickPluginCandidate,
   usePluginTriggerCandidates,
 } from '../../plugins/triggers';
+import { ComposerCommandList } from './ComposerCommandList';
 import {
   registerComposerFocus,
   registerComposerIngestFiles,
@@ -102,6 +103,8 @@ interface ComposerProps {
    */
   hideBuiltinImageButton?: boolean;
   locked?: boolean;
+  /** 有待审批：输入照常，发送进队列，审批结束前不 steer */
+  awaitingApproval?: boolean;
   injectedDraft?: string;
   injectedImages?: AttachedImage[];
   injectedDraftAppend?: boolean;
@@ -120,7 +123,7 @@ interface ComposerProps {
    * 主会话必须保持默认 false。
    */
   isolated?: boolean;
-  /** 覆盖默认「Type @ …」占位；slash / locked / agent 文案仍优先 */
+  /** 覆盖默认「Type @ …」占位；slash / agent / 待审批文案仍优先 */
   placeholder?: string;
   /** Plan 模式：边框提示当前只读规划 */
   planMode?: boolean;
@@ -143,6 +146,7 @@ export function Composer({
   toolbar,
   hideBuiltinImageButton = false,
   locked = false,
+  awaitingApproval = false,
   injectedDraft,
   injectedImages,
   injectedDraftAppend,
@@ -588,7 +592,8 @@ export function Composer({
   // 仅快捷键触发，无绑定时不提示
   const steerAvailable =
     running && queuedCount > 0 && onSteerQueued !== undefined && enterToSend && !!sendBinding;
-  const steerable = steerAvailable && !hasContent && !agentRecipient && !locked;
+  const steerable =
+    steerAvailable && !hasContent && !agentRecipient && !locked && !awaitingApproval;
   const privacyScan = useMemo(
     () => (privacyMasking.enabled && content ? scanUserInput(content, privacyMasking) : null),
     [content, privacyMasking]
@@ -819,44 +824,16 @@ export function Composer({
         </div>
       )}
       {(popupKind === 'slash' || popupKind === 'slash-sub') && (
-        <div
-          ref={slashListRef}
-          role="listbox"
-          aria-label={t('Command suggestions')}
-          className="absolute bottom-full left-0 z-10 mb-1.5 max-h-64 w-full overflow-y-auto rounded-lg border bg-popover p-1 shadow-md"
-        >
-          {(popupKind === 'slash' ? slashResults : subResults).map((item, index) => (
-            <button
-              key={item.name}
-              type="button"
-              role="option"
-              aria-selected={index === activeIndex}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => {
-                setActiveIndex(index);
-                if (popupKind === 'slash') {
-                  pickSlash(item.name);
-                } else {
-                  applySlashSubcommand(item.name, false);
-                }
-              }}
-              onMouseMove={() => setActiveIndex(index)}
-              className={cn(
-                'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs',
-                // 同 MentionPicker：浅色主题下 bg-muted 在纯白 popover 上不可见
-                index === activeIndex && 'bg-foreground/10'
-              )}
-            >
-              <SlashSquare className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-              <span className="shrink-0 font-mono font-medium">
-                {skillQuery !== null ? `$${item.name.slice('/skill:'.length)}` : item.name}
-              </span>
-              <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                {t(item.description)}
-              </span>
-            </button>
-          ))}
-        </div>
+        <ComposerCommandList
+          items={popupKind === 'slash' ? slashResults : subResults}
+          activeIndex={activeIndex}
+          skillQuery={skillQuery}
+          onActiveIndexChange={setActiveIndex}
+          onPick={(item) => {
+            if (popupKind === 'slash') pickSlash(item.name);
+            else applySlashSubcommand(item.name, false);
+          }}
+        />
       )}
 
       <div
@@ -931,10 +908,10 @@ export function Composer({
             placeholder={
               slashes.length > 0
                 ? ''
-                : locked
-                  ? t('Resolve the pending approval to continue')
-                  : agentRecipient
-                    ? t('Message the selected Agent…')
+                : agentRecipient
+                  ? t('Message the selected Agent…')
+                  : awaitingApproval
+                    ? t('Message will queue until the approval is resolved…')
                     : steerAvailable
                       ? t('Press {{key}} to steer the next queued message into this round…', {
                           key: formatBinding(sendBinding),

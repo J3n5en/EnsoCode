@@ -227,11 +227,20 @@ export function expandPiToolPath(
   return normalized;
 }
 
-/** pi 的 normalizeWindowsShellPath：/c/x、/mnt/c/x、/cygdrive/c/x → C:\x */
-function windowsShellPath(filePath: string): string {
+/** 裸盘符也算盘符：pi 在 win32 上就按这个规则展开 /c/x */
+const SHELL_DRIVE_PATH = /^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i;
+/** 只认挂载前缀：WSL 的 /mnt/<盘符>、Cygwin 的 /cygdrive/<盘符> */
+const WSL_DRIVE_PATH = /^\/(?:mnt|cygdrive)\/([a-z])(?:\/(.*))?$/i;
+
+/**
+ * pi 的 normalizeWindowsShellPath：/c/x、/mnt/c/x、/cygdrive/c/x → C:\x。
+ * bareDrive 关掉裸盘符 `/c/x`：那是 MSYS 的写法，POSIX 下 `/c` 可能是真实目录，
+ * 拿来当盘符会误拦（WSL 只挂 /mnt/<盘符>，Cygwin 只挂 /cygdrive/<盘符>）。
+ */
+function windowsShellPath(filePath: string, bareDrive = true): string {
   if (!filePath.startsWith('/') || filePath.startsWith('//') || filePath.includes('\\'))
     return filePath;
-  const match = /^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i.exec(filePath);
+  const match = (bareDrive ? SHELL_DRIVE_PATH : WSL_DRIVE_PATH).exec(filePath);
   if (!match) return filePath;
   return `${match[1].toUpperCase()}:\\${match[2]?.replaceAll('/', '\\') ?? ''}`;
 }
@@ -364,10 +373,13 @@ function skipWrapperOptions(tokens: string[], start: number, wrapper: string): n
   return i;
 }
 
-/** 把一段命令拆成去引号的 token，并剥掉 shell 保留字、env 赋值与 sudo/xargs 之类的包装程序 */
-export function programTokens(segment: string): string[] {
+/**
+ * 把一段命令拆成去引号的 token，并剥掉 shell 保留字、env 赋值与 sudo/xargs 之类的包装程序。
+ * 默认按空白切；quoted 只给系统目录判定叠加用，见 classifySegment。
+ */
+export function programTokens(segment: string, quoted = false): string[] {
   // 被 unquote 清空的 token（{}、""）先占位，选项值才能和原命令行对齐（xargs -I {} rm …）
-  const tokens = segment.trim().split(/\s+/).map(unquote);
+  const tokens = (quoted ? splitTokens(segment) : segment.trim().split(/\s+/)).map(unquote);
   let i = 0;
   for (;;) {
     while (
@@ -388,6 +400,32 @@ export function programTokens(segment: string): string[] {
     }
     return tokens.slice(i).filter(Boolean);
   }
+}
+
+/**
+ * 按空白切 token，但引号内的空白不切：Windows 系统目录名自带空格（Program Files），
+ * 切开后 "/mnt/c/Program Files/x/setup.exe" 变成两段，路径判定和盘符归一都必然失效。
+ */
+function splitTokens(segment: string): string[] {
+  const tokens: string[] = [];
+  let current = '';
+  let quote: string | null = null;
+  for (const char of segment.trim()) {
+    if (quote) {
+      current += char;
+      if (char === quote) quote = null;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+      current += char;
+    } else if (/\s/.test(char)) {
+      if (current) tokens.push(current);
+      current = '';
+    } else {
+      current += char;
+    }
+  }
+  if (current) tokens.push(current);
+  return tokens;
 }
 
 function basename(token: string): string {
@@ -482,12 +520,159 @@ function firstPositional(args: string[]): string | undefined {
   return args.find((t) => !t.startsWith('-'));
 }
 
+/**
+ * 改整机状态的服务管理子命令。读操作（status / list-units / show / cat）不在其中，
+ * 否则 `systemctl status` 这类只读查询会被强制确认。
+ */
+const SERVICE_MUTATE = new Set([
+  'start',
+  'stop',
+  'restart',
+  'reload',
+  'reload-or-restart',
+  'reload-or-try-restart',
+  'try-restart',
+  'force-reload',
+  'daemon-reload',
+  'daemon-reexec',
+  'enable',
+  'disable',
+  'reenable',
+  'mask',
+  'unmask',
+  'preset',
+  'preset-all',
+  'link',
+  'revert',
+  'edit',
+  'set-property',
+  'isolate',
+  'kill',
+  'freeze',
+  'thaw',
+  'reset-failed',
+  'condrestart',
+  'force-stop',
+]);
+
+/** 系统目录：写进去等于改整机配置，和「部署 / 改生产」同级 */
+const SYSTEM_WRITE_ROOTS = [
+  '/etc',
+  '/usr',
+  '/bin',
+  '/sbin',
+  '/lib',
+  '/lib64',
+  '/boot',
+  '/opt/homebrew',
+  '/private/etc',
+  '/System',
+  '/Library',
+  '/var/lib',
+  '/var/spool',
+  '/snap',
+];
+const WINDOWS_SYSTEM_ROOT =
+  /^[a-z]:[\\/](windows|program files|program files \(x86\)|programdata)([\\/]|$)/i;
+
+function isSystemWriteTarget(raw: string): boolean {
+  // WSL / Cygwin 上的 /mnt/c/Windows 与 NTFS 上的 C:\Windows 是同一个目录：
+  // 先归一到 Windows 形态，再走下面同一份系统目录规则
+  const target = windowsShellPath(unquote(raw), false).replace(/\\/g, '/');
+  if (WINDOWS_SYSTEM_ROOT.test(target)) return true;
+  // 只认绝对路径：相对路径落在哪个目录取决于 cwd，不猜
+  if (!target.startsWith('/')) return false;
+  const fold = (value: string) => (process.platform === 'linux' ? value : value.toLowerCase());
+  const folded = fold(target);
+  return SYSTEM_WRITE_ROOTS.some((root) => {
+    const dir = fold(root);
+    return folded === dir || folded.startsWith(`${dir}/`);
+  });
+}
+
+/** 会写文件的命令：只有目标是系统目录时才升级，读写混合的命令按文件参数判断 */
+const SYSTEM_WRITE_PROGRAMS = new Set([
+  'cp',
+  'mv',
+  'install',
+  'ln',
+  'rsync',
+  'tee',
+  'truncate',
+  'touch',
+  'mkdir',
+  'chmod',
+  'chown',
+  'chgrp',
+]);
+
+/** 拷贝 / 链接类命令只写目标，源在系统目录只是读 */
+const COPY_PROGRAMS = new Set(['cp', 'install', 'ln', 'rsync']);
+
+/** 拷贝类命令真正写入的路径：-t 指定的目录，install -d 的全部目录，否则最后一个位置参数 */
+function copyWriteTargets(program: string, args: string[]): string[] {
+  const positional = args.filter((t) => !t.startsWith('-'));
+  if (program !== 'rsync') {
+    for (let i = 0; i < args.length; i++) {
+      const t = args[i];
+      if (t.startsWith('--target-directory=')) return [t.slice('--target-directory='.length)];
+      if (t === '--target-directory' || /^-[A-Za-z]*t$/.test(t)) return [args[i + 1] ?? ''];
+      if (/^-t./.test(t)) return [t.slice(2)];
+    }
+  }
+  if (program === 'install' && args.some((t) => t === '--directory' || /^-[A-Za-z]*d/.test(t))) {
+    return positional;
+  }
+  return positional.slice(-1);
+}
+
+/**
+ * 写系统路径：重定向（`> /etc/x`）与写文件类命令（cp / tee / chmod …）。
+ * 读命令（cat / grep / ls）不在此列，避免把查询也变成强制确认。
+ */
+function classifySystemWrite(
+  segment: string,
+  program: string,
+  args: string[]
+): ProtectedActionCategory | null {
+  // 重定向目标可能带引号且含空格（> "/mnt/c/Program Files/x"），再整段取一次引号；
+  // 只叠加不替换，否则 > ""/etc/hosts 只取到空引号
+  for (const pattern of [/>>?\s*([^\s|;&<>()]+)/g, />>?\s*("[^"]*"|'[^']*')/g]) {
+    for (const match of segment.matchAll(pattern)) {
+      if (isSystemWriteTarget(match[1])) return 'deploy';
+    }
+  }
+  // sed 只有 -i（就地改写）才写文件，只读打印不算
+  if (program === 'sed') {
+    if (!args.some((t) => /^-[a-zA-Z]*i/.test(t))) return null;
+    return args.some((t) => !t.startsWith('-') && isSystemWriteTarget(t)) ? 'deploy' : null;
+  }
+  if (program === 'dd') {
+    return args.some((t) => t.startsWith('of=') && isSystemWriteTarget(t.slice(3)))
+      ? 'deploy'
+      : null;
+  }
+  if (!SYSTEM_WRITE_PROGRAMS.has(program)) return null;
+  const targets = COPY_PROGRAMS.has(program)
+    ? copyWriteTargets(program, args)
+    : args.filter((t) => !t.startsWith('-'));
+  return targets.some(isSystemWriteTarget) ? 'deploy' : null;
+}
+
 function classifySegment(segment: string, depth: number): ProtectedActionCategory | null {
   const tokens = programTokens(segment);
   if (tokens.length === 0) return null;
   const program = basename(tokens[0]);
   const args = tokens.slice(1);
   const sub = firstPositional(args);
+
+  // 带空格的引号路径（"C:\Program Files\x"）只有按引号切才认得出，但分段会切出不成对的引号，
+  // 按引号切会吞掉后面的参数：两种切法各判一次，任一判出就拦，只会比按空白切更严
+  const quoted = programTokens(segment, true);
+  const systemWrite =
+    classifySystemWrite(segment, program, args) ??
+    classifySystemWrite(segment, basename(quoted[0] ?? ''), quoted.slice(1));
+  if (systemWrite) return systemWrite;
 
   if (SHELLS.has(program)) {
     const c = args.indexOf('-c');
@@ -513,6 +698,13 @@ function classifySegment(segment: string, depth: number): ProtectedActionCategor
       return 'delete';
     case 'dd':
       return args.some((t) => t.startsWith('of=/dev/')) ? 'delete' : null;
+    case 'systemctl':
+      return sub && SERVICE_MUTATE.has(sub) ? 'deploy' : null;
+    case 'service': {
+      // service <name> <action>：动作在最后，不是第一个位置参数
+      const action = args.filter((t) => !t.startsWith('-')).at(-1);
+      return action && SERVICE_MUTATE.has(action) ? 'deploy' : null;
+    }
     case 'git':
       return classifyGit(args);
     case 'kubectl':
@@ -715,6 +907,36 @@ function classifyMcpTool(name: string): ProtectedActionCategory | null {
   return null;
 }
 
+/**
+ * MCP 入参里指向「要执行的命令」的字段名。各家 shell / exec 服务器命名不一，
+ * 只认明确是命令的键，认不出命令就保持原有判定（按工具名）。
+ */
+const MCP_COMMAND_FIELDS = ['command', 'cmd', 'script', 'shell_command', 'shellCommand'] as const;
+
+/**
+ * 从 MCP 工具入参取命令串，喂给和 bash 同一条命令行判定。
+ * `{command:'systemctl', args:['restart','gtld']}` 这种拆分写法和单串命令等价。
+ * 认不出命令字段时返回 null，调用方回落到按工具名分类。
+ */
+export function mcpCommandText(params: unknown): string | null {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return null;
+  const record = params as Record<string, unknown>;
+  for (const field of MCP_COMMAND_FIELDS) {
+    const value = record[field];
+    if (typeof value !== 'string' || value.trim() === '') continue;
+    const extra = field === 'command' || field === 'cmd' ? record.args : undefined;
+    if (
+      Array.isArray(extra) &&
+      extra.length > 0 &&
+      extra.every((item) => typeof item === 'string')
+    ) {
+      return [value, ...(extra as string[])].join(' ');
+    }
+    return value;
+  }
+  return null;
+}
+
 /** read 不是 ApprovalKind：只读工具（read/grep）只有底线会拦（读取密钥文件），平时免审 */
 export function classifyProtectedTool(
   toolName: string,
@@ -734,6 +956,10 @@ export function classifyProtectedTool(
     // grep 的 --glob 会越过 .gitignore，glob 直接点名密钥文件等同显式读取它
     return typeof record.glob === 'string' && globTargetsSecrets(record.glob) ? 'secret' : null;
   }
-  if (kind === 'mcp') return classifyMcpTool(toolName);
+  if (kind === 'mcp') {
+    // 命令参数优先按命令行判定；认不出或判定安全时仍按工具名兜底，保持旧行为
+    const command = mcpCommandText(params);
+    return (command ? classifyProtectedCommand(command) : null) ?? classifyMcpTool(toolName);
+  }
   return null;
 }

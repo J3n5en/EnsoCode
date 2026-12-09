@@ -13,6 +13,9 @@ import {
 import { ENSO_COMMAND_TARGET } from '@shared/shellIntegration';
 import type { SkillEntry } from '@shared/types';
 import ensoCliSource from '../../../scripts/enso-cli.mjs?raw';
+// 类型声明文本随 main 产物内联：electron-builder 默认丢弃 **/*.d.ts（asar 里没有这份文件），
+// 运行时再去 appRoot 读会给整份 enso-plugin 技能带来一个装不上就消失的依赖。
+import ensoPluginTypes from '../../../types/enso-plugin.d.ts?raw';
 import { writeAtomic } from './bots/files';
 import ensoPluginSkillTemplate from './enso-plugin.skill.md?raw';
 
@@ -22,7 +25,6 @@ const CLI_RELATIVE_PATH = path.join('scripts', 'enso-cli.mjs');
 const PLUGIN_AUTHOR_REL = 'plugin-author.mjs';
 const PLUGIN_AUTHOR_BUNDLE = path.join('out', 'plugin-author', 'plugin-author.mjs');
 const PLUGIN_TYPES_REL = path.join('types', 'enso-plugin.d.ts');
-const PLUGIN_TYPES_BUNDLE = path.join('out', 'plugin-author', 'types', 'enso-plugin.d.ts');
 
 function defaultUserDataDir(): string {
   return app.getPath('userData');
@@ -173,7 +175,7 @@ const BUILTIN_SKILL_FILES: Record<
         content: readBundled(PLUGIN_AUTHOR_BUNDLE),
         executable: true,
       },
-      { relPath: PLUGIN_TYPES_REL, content: readBundled(PLUGIN_TYPES_BUNDLE) },
+      { relPath: PLUGIN_TYPES_REL, content: ensoPluginTypes },
       {
         relPath: SKILL_FILE,
         content: renderEnsoPluginSkill(skill, pluginAuthorCommand(scriptPath)),

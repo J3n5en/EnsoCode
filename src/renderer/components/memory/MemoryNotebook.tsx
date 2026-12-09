@@ -41,6 +41,7 @@ import {
   Zap,
 } from 'lucide-react';
 import * as React from 'react';
+import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
 import { SettingsSection } from '@/components/settings/kit';
 import { Button } from '@/components/ui/button';
 import {
@@ -56,6 +57,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { addToast } from '@/components/ui/toast';
+import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { MemoryConstellation } from './MemoryConstellation';
 import { MemoryDiffOperationsList } from './MemoryDiffOperationsList';
@@ -80,6 +82,7 @@ type StudioView = 'workbench' | 'constellation' | 'telemetry';
 type SidebarListMode = 'cards' | 'tree';
 
 export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
+  const { t } = useI18n();
   const [view, setView] = React.useState<StudioView>('workbench');
   const [sidebarMode, setSidebarMode] = React.useState<SidebarListMode>('cards');
   const [collapsedDirs, setCollapsedDirs] = React.useState<Record<string, boolean>>({});
@@ -106,6 +109,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
   const [bodyDraft, setBodyDraft] = React.useState('');
   const [saving, setSaving] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
+  const [confirmDelete, setConfirmDelete] = React.useState(false);
 
   // 顶部全文检索
   const [query, setQuery] = React.useState('');
@@ -1355,11 +1359,21 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                         variant="ghost"
                         className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
                         disabled={deleting}
-                        onClick={() => void handleDelete()}
+                        onClick={() => setConfirmDelete(true)}
                         title="删除并写入 Tombstone（防止自动复活）"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </Button>
+                      <ConfirmDialog
+                        open={confirmDelete}
+                        onOpenChange={setConfirmDelete}
+                        title={t('Delete this memory?')}
+                        description={t(
+                          'The file is deleted and a tombstone is written, so background tidying will not bring it back. This cannot be undone.'
+                        )}
+                        confirmLabel={t('Delete')}
+                        onConfirm={() => void handleDelete()}
+                      />
                     </div>
                   </div>
 

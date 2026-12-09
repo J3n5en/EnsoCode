@@ -4809,6 +4809,9 @@ export const useSessionsStore = create<SessionsState>()(
           const item = conversation?.queuedMessages?.find((message) => message.id === messageId);
           if (!conversation || conversation.workspaceMigrating || !item) return;
           if (conversation.compaction) return;
+          // 待审批：这一轮停在等用户上，插话会绕过 flushQueue 的先进先出直接进那一轮，
+          // 让排队顺序失效。审批结束前一律拒收（输入框的 steer 与队列「立即发送」共用这里）。
+          if ((conversation.pendingApprovals ?? []).length > 0) return;
           const running = conversation.status === 'running';
           // 出队并乐观回显。optimistic 标记使其浮在权威消息之后：running 时 steer
           // 要到下一个循环边界才送达，期间当前轮的 assistant upsert 若按裸 index

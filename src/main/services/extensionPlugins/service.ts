@@ -2746,10 +2746,8 @@ export class ExtensionPluginService {
     });
     const source = this.records.find((record) => record.id === pluginId)?.source;
     const trust = resolveInjectTrust({
-      pluginId,
       requested: input.trusted,
       permissions: manifest.permissions,
-      source,
     });
     if (trust.ignored)
       this.appendLog(pluginId, 'warn', 'trusted 已忽略：清单没有声明 agent.injectTrusted');

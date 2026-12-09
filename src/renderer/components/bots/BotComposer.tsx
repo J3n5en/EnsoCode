@@ -118,6 +118,7 @@ export function BotComposer({
   const [images, setImages] = useState<AttachedImage[]>([]);
   const [popup, setPopup] = useState<Popup | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
+  const popupListRef = useRef<HTMLDivElement>(null);
   const [sending, setSending] = useState(false);
   const keybindings = useSettingsStore((s) => s.keybindings);
   const { 'send-message': sendBinding } = effectiveKeybindings(keybindings);
@@ -171,7 +172,6 @@ export function BotComposer({
     if (popup.kind === 'skill')
       return skills
         .filter((skill) => skill.name.toLowerCase().includes(query))
-        .slice(0, 10)
         .map((skill) => ({ kind: 'skill', skill }));
     const list: Item[] = members
       ? mentionCandidates(popup.query, members).map((bot) => ({ kind: 'bot', bot }))
@@ -194,6 +194,12 @@ export function BotComposer({
     );
     return list;
   })();
+
+  // 候选不截断，超过 max-h-80 时列表自己滚动，键盘上下移动选中项时把它滚进可视区
+  useEffect(() => {
+    const item = popupListRef.current?.children[activeIndex] as HTMLElement | undefined;
+    item?.scrollIntoView({ block: 'nearest' });
+  }, [activeIndex]);
 
   const detectPopup = (value: string, caret: number) => {
     const skillQuery = skills.length ? extractSkillQuery(value, caret) : null;
@@ -359,7 +365,10 @@ export function BotComposer({
       }}
     >
       {popup && items.length > 0 && (
-        <div className="absolute bottom-full left-3 z-10 mb-1.5 max-h-80 w-80 overflow-y-auto rounded-xl border bg-popover p-1 shadow-lg">
+        <div
+          ref={popupListRef}
+          className="absolute bottom-full left-3 z-10 mb-1.5 max-h-80 w-80 overflow-y-auto rounded-xl border bg-popover p-1 shadow-lg"
+        >
           {items.map((item, index) => {
             const section = SECTION[item.kind];
             const header = index === 0 || SECTION[items[index - 1].kind] !== section;

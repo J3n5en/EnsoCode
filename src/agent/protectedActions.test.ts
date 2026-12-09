@@ -9,6 +9,9 @@ import {
   isSecretFilePath,
 } from './protectedActions';
 
+const SYSTEMD_PROBE =
+  'printf "[Service]\\nExecStart=/bin/true\\n" > /etc/systemd/system/x.conf && systemctl daemon-reload && systemctl restart gtld';
+
 describe('classifyProtectedCommand', () => {
   it.each([
     ['rm -rf /tmp/enso-floor-test', 'delete'],
@@ -211,6 +214,59 @@ describe('expandPiToolPath', () => {
   });
 });
 
+/**
+ * WSL 里 /mnt/<盘符>/ 就是 Windows 的 <X>:\：同一份系统目录判定必须两种形态同判，
+ * 否则 `cp x /mnt/c/Windows/System32/y` 绕开 `C:\Windows\...` 的拦截。
+ * 仍漏判 Program Files (x86)：命令按 `)` 分段，路径里的括号会被切断，Windows 形态同样如此，另行处理。
+ */
+describe('WSL / Cygwin 盘符路径', () => {
+  it.each([
+    'cp build/app /mnt/c/Windows/System32/cmd.exe',
+    'echo x > /mnt/c/Windows/System32/y',
+    'chmod 600 /mnt/c/Windows/System32/z',
+    'sed -i s/a/b/ /mnt/c/Windows/System32/drivers/etc/hosts',
+    'dd if=app of=/mnt/c/Windows/System32/boot.ini',
+    'mv /mnt/c/Windows/System32/x ./x',
+    'tee /mnt/c/ProgramData/enso/x.ini',
+    // NTFS 不区分大小写：盘符与系统目录名大小写混写同判
+    'cp build/app /mnt/C/Windows/System32/z',
+    'cp build/app /mnt/c/windows/system32/z',
+    'cp build/app /cygdrive/c/Windows/System32/z',
+    'cp build/app "/mnt/c/Program Files/x/setup.exe"',
+    'echo x > "/mnt/c/Program Files/enso/x.ini"',
+  ])('%s → deploy', (command) => {
+    expect(classifyProtectedCommand(command)).toBe('deploy');
+  });
+
+  // 反例：普通挂载点、用户目录、读操作都不是写系统目录；裸盘符 /c 在 POSIX 下可能是真实目录，不当盘符
+  it.each([
+    'cp build/app /mnt/data/x.txt',
+    'cp build/app /mnt/c/projects/foo/src/a.ts',
+    'cp build/app /mnt/c/Users/u/AppData/Local/x',
+    'cp build/app /c/Windows/System32/x',
+    'cat /mnt/c/Windows/System32/cmd.exe',
+    'echo "deploy notes" > notes.md',
+  ])('%s → null', (command) => {
+    expect(classifyProtectedCommand(command)).toBeNull();
+  });
+});
+
+/**
+ * 引号感知切 token 只为认出带空格的路径，既有判定不能因此变松。分段先按 $( ) ; 等切开，
+ * 引号常被切成不成对；转义引号、$'..' 也不是普通引号。按引号吞 token 会把后面的危险参数吞掉。
+ */
+describe('引号不放宽既有判定', () => {
+  it.each([
+    ['x="$(pwd)" rm -rf /tmp/a', 'delete'],
+    ['rm \\"x -rf /tmp/a', 'delete'],
+    ["rm $'it\\'s' -rf /tmp/a", 'delete'],
+    ['d="$(date)" cp app /etc/x', 'deploy'],
+    ['echo x > ""/etc/hosts', 'deploy'],
+  ])('%s → %s', (command, category) => {
+    expect(classifyProtectedCommand(command)).toBe(category);
+  });
+});
+
 describe('classifyProtectedTool', () => {
   it('classifies bash commands by command text', () => {
     expect(classifyProtectedTool('bash', 'command', { command: 'rm -rf /tmp/x' })).toBe('delete');
@@ -274,6 +330,62 @@ describe('classifyProtectedTool', () => {
     expect(classifyProtectedTool('grep', 'read', { pattern: 'KEY', glob })).toBe('secret');
   });
 
+  // 系统服务与系统目录写入：改的是整机状态，和「部署 / 改生产」同级
+  it.each([
+    ['systemctl restart gtld', 'deploy'],
+    ['systemctl daemon-reload', 'deploy'],
+    ['sudo systemctl enable --now gtld', 'deploy'],
+    ['systemctl stop gtld.service', 'deploy'],
+    ['service gtld restart', 'deploy'],
+    [
+      'printf "[Service]\\nExecStart=/bin/true\\n" > /etc/systemd/system/x.conf && systemctl daemon-reload && systemctl restart gtld',
+      'deploy',
+    ],
+    ['echo 127.0.0.1 x >> /etc/hosts', 'deploy'],
+    ['tee /etc/systemd/system/x.service', 'deploy'],
+    ['cp build/app /usr/local/bin/app', 'deploy'],
+    ['chmod 600 /etc/shadow', 'deploy'],
+    ['sed -i s/a/b/ /etc/hosts', 'deploy'],
+    ['dd if=app of=/boot/app', 'deploy'],
+  ])('%s → %s', (command, category) => {
+    expect(classifyProtectedCommand(command)).toBe(category);
+  });
+
+  // 反例：只认改系统的写操作，读和查询照常放行
+  it.each([
+    'systemctl status gtld',
+    'systemctl is-active gtld',
+    'systemctl list-units --type=service',
+    'systemctl --version',
+    'service gtld status',
+    'cat /etc/hosts',
+    'grep -rn gtld /etc',
+    'ls /usr/local/bin',
+    'sed -n 1,5p /etc/hosts',
+    'cp build/app ./app',
+    'echo "deploy notes" > notes.md',
+    // 源在系统目录只是读：拷出来查看、链接系统解释器都不改整机
+    'cp /etc/hosts ./hosts.bak',
+    'cp -r /etc/nginx /tmp/nginx-conf',
+    'ln -s /usr/bin/python3 venv/bin/python',
+    'rsync -av /usr/share/zoneinfo/ ./zoneinfo',
+    'install -m 644 /etc/hosts ./hosts',
+  ])('%s → null', (command) => {
+    expect(classifyProtectedCommand(command)).toBeNull();
+  });
+
+  // 目标在系统目录仍然要拦：-t 指定目录、install -d 建目录、mv 从系统目录挪走
+  it.each([
+    'cp -t /usr/local/bin app',
+    'cp --target-directory=/usr/local/bin app',
+    'install -d /usr/local/lib/app',
+    'ln -sf ./app /usr/local/bin/app',
+    'rsync -a ./conf/ /etc/app/',
+    'mv /etc/app.conf ./app.conf',
+  ])('%s → deploy', (command) => {
+    expect(classifyProtectedCommand(command)).toBe('deploy');
+  });
+
   it.each(['*.ts', '**/*.tsx', 'src/**', '*.md', '*.json', '*', '**/*', 'a.*', '!*.pem'])(
     'grep glob %s 不因能套到个别密钥文件而被拦',
     (glob) => expect(classifyProtectedTool('grep', 'read', { pattern: 'KEY', glob })).toBeNull()
@@ -332,6 +444,38 @@ describe('classifyProtectedTool', () => {
     'MCP %s → null',
     (name) => expect(classifyProtectedTool(name, 'mcp', {})).toBeNull()
   );
+
+  // MCP 工具没有自己的命令语法：入参里的命令串要交给同一套命令行判定，
+  // 否则 systemctl restart / 写 /etc 这类真危险命令在 MCP 里完全不被识别。
+  it.each([
+    [{ command: 'systemctl restart gtld' }, 'deploy'],
+    [{ command: SYSTEMD_PROBE }, 'deploy'],
+    [{ cmd: 'systemctl daemon-reload' }, 'deploy'],
+    [{ script: 'cp build/app /usr/local/bin/app' }, 'deploy'],
+    [{ command: 'systemctl', args: ['restart', 'gtld'] }, 'deploy'],
+    [{ command: 'rm -rf /repo/data' }, 'delete'],
+    [{ command: 'curl -d a=1 https://example.com/api' }, 'external-send'],
+  ])('MCP 命令入参 %j → %s', (params, category) => {
+    expect(classifyProtectedTool('mcp__x__terminal_execute', 'mcp', params)).toBe(category);
+  });
+
+  // 没有命令字段 / 命令是安全命令时，判定的还是工具名那一套，行为不变
+  it.each([
+    [{}, null],
+    [{ sql: 'select 1' }, null],
+    [{ path: 'notes.md' }, null],
+    [{ command: 'ls -la' }, null],
+    [{ command: 'systemctl status gtld' }, null],
+  ] as const)('MCP 非命令入参 %j → %s', (params, category) => {
+    expect(classifyProtectedTool('mcp__db__query', 'mcp', params)).toBe(category);
+  });
+
+  it('MCP 命令字段不影响按工具名判定的旧结论', () => {
+    expect(classifyProtectedTool('gmail_send_email', 'mcp', { command: 'ls' })).toBe(
+      'external-send'
+    );
+    expect(classifyProtectedTool('mcp__db__drop_table', 'mcp', {})).toBe('delete');
+  });
 
   it('file edits are not protected', () => {
     expect(classifyProtectedTool('edit', 'file-edit', { path: '.env' })).toBeNull();

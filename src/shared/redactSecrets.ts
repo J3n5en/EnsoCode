@@ -14,8 +14,9 @@ const SECRET_NAME =
 
 const PEM_PRIVATE_KEY =
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
-const URL_USER_PASS = /\b([a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)[^\s/@]+@/gi;
-const URL_ANY_CRED = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi;
+// scheme 只从「整段 scheme 字符」的起点开始匹配：用 \b 时 a.a.a… 里每个点后都是新起点，各自扫到段尾，二次方回溯
+const URL_USER_PASS = /(?<![a-z0-9+.-])([a-z0-9+.-]+:\/\/[^\s/:@]+:)[^\s/@]+@/gi;
+const URL_ANY_CRED = /(?<![a-z0-9+.-])([a-z0-9+.-]+:\/\/)[^\s/@]+@/gi;
 const COOKIE_HEADER = /(\b(?:Set-)?Cookie\s*:\s*)[^\r\n]+/gi;
 const AUTH_SCHEME = /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
 
@@ -94,4 +95,19 @@ export function redactSecrets(text: string, options: RedactSecretsOptions = {}):
   }
 
   return out;
+}
+
+/** 脱敏本身失败时的占位：宁可丢这一行，也不把可能含密钥的原文写盘 */
+export const REDACTION_FAILED_PLACEHOLDER = '[log line dropped: redaction failed]';
+
+/**
+ * 日志落盘前的唯一脱敏入口。`redactSecrets` 是纯正则、正常不会抛；
+ * 但崩溃路径（uncaughtExceptionMonitor）上任何二次抛错都会盖掉真正的现场，所以这里兜底成占位行。
+ */
+export function redactLogText(text: string, options?: RedactSecretsOptions): string {
+  try {
+    return redactSecrets(text, options);
+  } catch {
+    return REDACTION_FAILED_PLACEHOLDER;
+  }
 }

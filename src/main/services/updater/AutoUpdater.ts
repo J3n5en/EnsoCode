@@ -83,6 +83,12 @@ class AutoUpdaterService {
   /** 已下载的旧包被远端更高版本替代：这一轮下载要说明是「重新下载」，以及在下哪个版本 */
   private superseded: { from: string; to: string } | undefined;
   private revalidatePromise: Promise<boolean> | null = null;
+  /**
+   * 已经下好、正把 zip 交给原生安装器（macOS 上是 Squirrel.Mac，经 electron-updater 起的本地代理）的下载次数。
+   * 交接在途时再问远端，electron-updater 会照 autoDownload 把同一个包再下一次、关旧代理起新代理、
+   * 再把同一份 zip 交给 Squirrel.Mac，前一次还在跑的 ditto 被清掉就报 ENOENT 的假失败。
+   */
+  private handoffsInFlight = 0;
 
   init(
     window: BaseWindow,
@@ -102,6 +108,8 @@ class AutoUpdaterService {
     autoUpdater.on('checking-for-update', () => this.sendStatus({ status: 'checking' }));
     autoUpdater.on('update-available', (info) => {
       this.availableInfo = info;
+      // 自动下载紧接着就会把包交给原生安装器：从这里到 update-downloaded / error 之间不再问远端
+      if (autoUpdater.autoDownload) this.beginHandoff();
       this.sendStatus({
         status: 'available',
         info: projectInfo(info),
@@ -126,6 +134,7 @@ class AutoUpdaterService {
       });
     });
     autoUpdater.on('update-downloaded', (info) => {
+      this.settleHandoff();
       // 复查时 electron-updater 会把手里这个包按 sha512 再校验一遍，然后照样发一次 update-downloaded：
       // 同一个版本不要重置空闲计时，也不要把用户关掉的横幅又弹回来
       if (this.updateDownloaded && this.downloadedInfo?.version === info.version) return;
@@ -143,6 +152,15 @@ class AutoUpdaterService {
       this.notifyIdleStateChanged();
     });
     autoUpdater.on('error', (error) => {
+      // Squirrel 解档报错时，若还有别的下载在途，这个错只能来自更早那次交接：
+      // 后一次接手会清掉前一次还在跑的 ditto，前一次报的 ENOENT 是陈旧错误，
+      // 只记日志；真失败（没有别的交接接手）照下面正常报错
+      const superseded = this.handoffsInFlight > 0 && isSquirrelArchiverError(error);
+      this.settleHandoff();
+      if (superseded) {
+        console.warn(`[updater] 已被后续交接取代的 Squirrel 解档错误，忽略: ${error.message}`);
+        return;
+      }
       const installing = this.quittingForUpdate;
       const errorKind = classifyUpdateCheckError(error);
       const manualInstall =
@@ -282,6 +300,16 @@ class AutoUpdaterService {
     autoUpdater.autoInstallOnAppQuit = auto;
   }
 
+  /** 下载开始（electron-updater 按 autoDownload 起的，或用户点下载）：之后它会把包交给原生安装器 */
+  private beginHandoff(): void {
+    this.handoffsInFlight += 1;
+  }
+
+  /** 这次交接有结果了（原生安装器收下，或下载/交接报错） */
+  private settleHandoff(): void {
+    if (this.handoffsInFlight > 0) this.handoffsInFlight -= 1;
+  }
+
   /**
    * 手里的包可能已经过时：它躺在硬盘上等重启、或者等退出时静默安装的这段时间里，远端可能已经发了更高的版本。
    * 真装之前、以及它待在硬盘上的时候再问一次远端；远端更高就丢掉旧的、改下最新版。
@@ -302,20 +330,34 @@ class AutoUpdaterService {
     // 已经在等安全点准备安装：这时一问远端，electron-updater 就会按 autoDownload 下起新版、清掉手里的安装包
     if (!this.updateDownloaded || !downloaded || this.quittingForUpdate) return false;
     this.lastCheckTime = Date.now();
+    // 复查只取远端版本号：autoDownload 开着时 electron-updater 会在这次检查里把同一个包再下一次、
+    // 再把同一份 zip 交给 Squirrel.Mac，正在跑的 ditto 就被清掉
+    const autoDownload = autoUpdater.autoDownload;
+    autoUpdater.autoDownload = false;
+    const restoreAutoDownload = () => {
+      autoUpdater.autoDownload = autoDownload;
+    };
+    const check = autoUpdater.checkForUpdates();
     let raced: { value: Awaited<ReturnType<typeof autoUpdater.checkForUpdates>> } | null;
     try {
-      raced = await withinMs(autoUpdater.checkForUpdates(), RECHECK_TIMEOUT_MS);
+      raced = await withinMs(check, RECHECK_TIMEOUT_MS);
     } catch (error) {
+      restoreAutoDownload();
       // 断网或 feed 挂了：手里这个包照装，复查失败不该挡住用户
       console.warn('[updater] 复查远端失败，继续用已下载的包:', error);
       return false;
     }
     if (raced === null) {
+      // 这次检查还在跑：等它落地再恢复，否则它随后会在 autoDownload 开着时把同一个包再下一次
+      void Promise.resolve(check)
+        .catch(() => {})
+        .finally(restoreAutoDownload);
       console.warn(
         `[updater] 复查远端超过 ${RECHECK_TIMEOUT_MS}ms 没有结果，继续用已下载的 ${downloaded}`
       );
       return false;
     }
+    restoreAutoDownload();
     // 期间安装已经开始、或者包已经被别的路径撤掉：不再动它
     if (!this.updateDownloaded) return false;
     const latest = raced.value?.updateInfo?.version;
@@ -328,8 +370,8 @@ class AutoUpdaterService {
 
   /**
    * 手里的包落后于远端：撤掉「已下载」和退出安装，让最新版接到同一个位置。
-   * autoDownload 开着时 electron-updater 已经在这次检查里下起新版本了（缓存按 sha512 校验，旧文件会自动清掉），
-   * 这里只把状态讲清楚；关着时改成「发现新版本」，等用户点下载。
+   * autoDownload 开着时在这里起一次下载（缓存按 sha512 校验，旧文件会自动清掉），
+   * 关着时改成「发现新版本」，等用户点下载。
    */
   private discardDownloadedUpdate(from: string, latest: string): void {
     this.updateDownloaded = false;
@@ -345,6 +387,24 @@ class AutoUpdaterService {
     }
     this.superseded = { from, to: latest };
     this.sendStatus({ status: 'downloading', info: { version: latest }, supersededFrom: from });
+    // 复查期间关着 autoDownload，这次检查不会自己下新版：恢复设置后自己起一次
+    this.startDownload();
+  }
+
+  private startDownload(): void {
+    if (this.handoffsInFlight > 0) return;
+    this.beginHandoff();
+    const countAfterBegin = this.handoffsInFlight;
+    void Promise.resolve(autoUpdater.downloadUpdate()).catch((error: unknown) => {
+      // 失败时 electron-updater 自己发 error（闸门在那边放）；没有事件可等的拒绝在这里兜
+      this.settleHandoffOnceUnsettled(countAfterBegin);
+      console.error('[updater] 下载最新版失败:', error);
+    });
+  }
+
+  /** 只在没有别处放过这次交接时才放：error 事件已经放过的不要重复扣 */
+  private settleHandoffOnceUnsettled(countAfterBegin: number): void {
+    if (this.handoffsInFlight === countAfterBegin) this.settleHandoff();
   }
 
   private sendStatus(status: UpdateStatus): void {
@@ -361,6 +421,8 @@ class AutoUpdaterService {
 
   async checkForUpdates(): Promise<UpdateCheckResult> {
     if (this.updateDownloaded) return { ok: true, status: 'downloaded' };
+    // 下载/交接在途：这时再问远端，electron-updater 会把同一个包再下一次、二次交接，见 handoffsInFlight
+    if (this.handoffsInFlight > 0) return { ok: true, status: 'available' };
     try {
       this.lastCheckTime = Date.now();
       if (this.localBuildReady) await this.localBuildReady;
@@ -416,9 +478,14 @@ class AutoUpdaterService {
 
   async downloadUpdate(): Promise<void> {
     if (this.manualInstallOnly) return;
+    // 已经在下载/交接：electron-updater 会复用同一次下载，别在这里再加一次交接
+    if (this.handoffsInFlight > 0) return;
+    this.beginHandoff();
+    const countAfterBegin = this.handoffsInFlight;
     try {
       await autoUpdater.downloadUpdate();
     } catch (error) {
+      this.settleHandoffOnceUnsettled(countAfterBegin);
       console.error('Failed to download update:', error);
       throw error;
     }
@@ -617,6 +684,15 @@ function publicCheckError(error: unknown): string {
   return text.length > UPDATE_CHECK_ERROR_MAX
     ? `${text.slice(0, UPDATE_CHECK_ERROR_MAX - 1)}…`
     : text;
+}
+
+/** Squirrel.Mac 解档失败（ShipIt 的 ditto 找不到文件）：同一份 zip 被后一次交接接管时会报在陈旧的那次上 */
+function isSquirrelArchiverError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const domain = (error as Error & { domain?: unknown }).domain;
+  return (
+    domain === 'SQRLZipArchiverErrorDomain' || error.message.includes('SQRLZipArchiverErrorDomain')
+  );
 }
 
 export const autoUpdaterService = new AutoUpdaterService();

@@ -1,5 +1,7 @@
 import type { SecretaryScheduleView } from '@shared/types/secretary';
 import { AlarmClock, Clock, Repeat, Sparkles, Sunrise, Trash2 } from 'lucide-react';
+import * as React from 'react';
+import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
 import { HOVER_ROW_CLASS, HoverActions } from '@/components/ui/hover-actions';
 import { useI18n } from '@/i18n';
 import { formatClock, formatRelativeTime } from '@/lib/time';
@@ -91,6 +93,7 @@ export function SecretarySchedulePanel({
   const { t } = useI18n();
   const system = schedules.filter((schedule) => schedule.system !== undefined);
   const mine = schedules.filter((schedule) => schedule.system === undefined);
+  const [pendingRemove, setPendingRemove] = React.useState<SecretaryScheduleView | null>(null);
   const remove = (id: string) => {
     void window.electronAPI.secretary.removeSchedule(id, secretaryId).then(onReload);
   };
@@ -110,13 +113,35 @@ export function SecretarySchedulePanel({
             {t('Scheduled by {{name}}', { name })}
           </h3>
           {mine.map((schedule) => (
-            <ScheduleRow key={schedule.id} schedule={schedule} onRemove={remove} />
+            <ScheduleRow
+              key={schedule.id}
+              schedule={schedule}
+              onRemove={() => setPendingRemove(schedule)}
+            />
           ))}
         </section>
       )}
       <p className="px-1.5 pt-2 text-[11.5px] text-subtle-foreground">
         {t('To add a schedule, just tell {{name}}', { name })}
       </p>
+      <ConfirmDialog
+        open={pendingRemove !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingRemove(null);
+        }}
+        title={t('Delete scheduled task?')}
+        description={
+          pendingRemove
+            ? t('{{name}} will stop running at its schedule. This cannot be undone.', {
+                name: pendingRemove.name,
+              })
+            : undefined
+        }
+        confirmLabel={t('Delete')}
+        onConfirm={() => {
+          if (pendingRemove) remove(pendingRemove.id);
+        }}
+      />
     </div>
   );
 }

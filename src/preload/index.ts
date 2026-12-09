@@ -1182,9 +1182,18 @@ const electronAPI = {
     /** refresh=true 才重新探测。设置页打开用缓存，重新检测传 true。不要在窗口聚焦时调用。 */
     authStatus: (refresh = false): Promise<AgyAuthStatus> =>
       ipcRenderer.invoke(IPC_CHANNELS.AGY_AUTH_STATUS, refresh),
+    /** 窗口聚焦用：Main 只重探过了 TTL 的 signed-in 缓存，其余状态只读缓存、不启动 agy。 */
+    revalidateAuth: (): Promise<AgyAuthStatus> =>
+      ipcRenderer.invoke(IPC_CHANNELS.AGY_AUTH_STATUS, 'revalidate'),
     /** 只读 Main 缓存的模型清单，不启动 agy。启动时用它填 picker。 */
     cachedModels: (): Promise<AgyModelOption[]> =>
       ipcRenderer.invoke(IPC_CHANNELS.AGY_CACHED_MODELS),
+    /** 探测结果与上次缓存不同时 Main 推给每个窗口；返回退订函数 */
+    onChanged: (callback: (status: AgyAuthStatus) => void): (() => void) => {
+      const listener = (_: unknown, status: AgyAuthStatus) => callback(status);
+      ipcRenderer.on(IPC_CHANNELS.AGY_AUTH_CHANGED, listener);
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.AGY_AUTH_CHANGED, listener);
+    },
   },
 
   assets: {

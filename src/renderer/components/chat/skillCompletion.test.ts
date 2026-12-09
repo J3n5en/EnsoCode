@@ -56,14 +56,26 @@ describe('filterComposerCommands', () => {
     expect(filterComposerCommands(commands, null, '100')).toEqual([]);
   });
 
-  it('limits suggestions after filtering out commands and templates', () => {
+  it('suggests every matching skill with no count cap', () => {
     const skills = Array.from({ length: 12 }, (_, i) => ({
       name: `/skill:test-${i}`,
       description: '',
     }));
-    expect(filterComposerCommands([...commands.slice(0, 2), ...skills], null, '')).toEqual(
-      skills.slice(0, 10)
-    );
+    expect(filterComposerCommands([...commands.slice(0, 2), ...skills], null, '')).toEqual(skills);
+  });
+
+  it('keeps all of a few hundred candidates in registration order', () => {
+    const skills = Array.from({ length: 300 }, (_, i) => ({
+      name: `/skill:bulk-${String(i).padStart(3, '0')}`,
+      description: `skill ${i}`,
+    }));
+    const picked = filterComposerCommands(skills, null, 'bulk');
+    expect(picked).toHaveLength(300);
+    expect(picked.map((command) => command.name)).toEqual(skills.map((command) => command.name));
+  });
+
+  it('returns nothing when no skill is registered at all', () => {
+    expect(filterComposerCommands([], null, '')).toEqual([]);
   });
 
   it('keeps the first command when the same skill is registered more than once', () => {

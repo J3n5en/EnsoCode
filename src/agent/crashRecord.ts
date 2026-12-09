@@ -7,6 +7,7 @@ import {
   type AgentWorkerCrash,
 } from '@shared/agentWorkerExit';
 import { appendCappedLog } from '@shared/cappedLog';
+import { redactLogText } from '@shared/redactSecrets';
 
 /**
  * 只认 AbortSignal 链路产生的两种形态：Node 内部 AbortError（code=ABORT_ERR）与 DOMException 的
@@ -49,8 +50,9 @@ export function installCrashRecord(dataDir: string, options: CrashRecordOptions 
         pid: process.pid,
         at: Date.now(),
         origin,
-        message: describeError(error),
-        stack: error instanceof Error ? error.stack : undefined,
+        // 崩溃消息与栈常带 URL 里的 key 或 SDK 错误里的 Authorization：这条路径不走 appendCappedLog，必须自己脱敏
+        message: redactLogText(describeError(error)),
+        stack: error instanceof Error && error.stack ? redactLogText(error.stack) : undefined,
         rss: memory.rss,
         heapUsed: memory.heapUsed,
       };

@@ -315,6 +315,8 @@ export const IPC_CHANNELS = {
   AGY_AUTH_STATUS: 'agy:authStatus',
   /** Main 当前提供的 agy 模型（含上次登录探测落盘的清单）。只读缓存，不探测。 */
   AGY_CACHED_MODELS: 'agy:cachedModels',
+  /** main → 全部 renderer：探测结果与上一次缓存不同（账号或模型清单变了） */
+  AGY_AUTH_CHANGED: 'agy:authChanged',
   OAUTH_LOGIN: 'oauth-providers:login',
   OAUTH_LOGIN_RESPOND: 'oauth-providers:login-respond',
   OAUTH_LOGIN_CANCEL: 'oauth-providers:login-cancel',

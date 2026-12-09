@@ -24,6 +24,11 @@ export function MessageQueue({
   const { t } = useI18n();
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
+  // 有待审批：「立即发送」会 steer 进等审批的那一轮，审批结束前禁用。
+  // 读 store 而不是收 prop：输入框与队列两处渲染（ChatView / BtwView）都自动生效。
+  const awaitingApproval = useSessionsStore(
+    (state) => (state.conversations[conversationId]?.pendingApprovals?.length ?? 0) > 0
+  );
   if (queued.length === 0) return null;
 
   const saveEdit = (message: QueuedMessage) => {
@@ -35,6 +40,11 @@ export function MessageQueue({
 
   return (
     <div className="mb-1 flex flex-col gap-0.5">
+      {awaitingApproval && (
+        <span className="px-2.5 text-[10px] text-muted-foreground">
+          {t('Queued — sends after the approval is resolved')}
+        </span>
+      )}
       {queued.map((message) => (
         <div
           key={message.id}
@@ -110,11 +120,16 @@ export function MessageQueue({
               )}
               <button
                 type="button"
-                title={t('Send now')}
+                title={
+                  awaitingApproval
+                    ? t('Queued — sends after the approval is resolved')
+                    : t('Send now')
+                }
+                disabled={awaitingApproval}
                 onClick={() =>
                   useSessionsStore.getState().sendQueuedNow(conversationId, message.id)
                 }
-                className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+                className="rounded p-0.5 text-muted-foreground hover:text-foreground disabled:opacity-50"
               >
                 <Send className="h-3 w-3" />
               </button>

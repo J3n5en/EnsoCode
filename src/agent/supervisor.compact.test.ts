@@ -1,8 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { AGENT_COMPACTION_LOG } from '@shared/agentWorkerExit';
+import { AGENT_COMPACTION_LOG, AGENT_TURN_FAILURES_LOG } from '@shared/agentWorkerExit';
 import { setAppLoggingEnabled } from '@shared/appLogFile';
 import type { AgentWorkerEvent } from '@shared/types/agent';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1080,5 +1080,109 @@ describe('SessionSupervisor failTurn compaction cleanup', () => {
     );
 
     await supervisor.shutdown();
+  });
+});
+
+describe('SessionSupervisor failTurn 失败记录', () => {
+  beforeEach(() => {
+    mocks.sessions.length = 0;
+    mocks.managers.length = 0;
+    mocks.createAgentSession.mockReset();
+    rmSync(path.join(tmpdir(), 'enso-compact-sessions'), { recursive: true, force: true });
+    mocks.mcpToolsFor.mockReset().mockResolvedValue([]);
+    mocks.createAgentSession.mockImplementation(async (options: Record<string, unknown>) => ({
+      session: session(options),
+    }));
+  });
+
+  function failTurnViaAgentEnd(parentSession: ReturnType<typeof session>): void {
+    parentSession.messages.push({
+      role: 'assistant',
+      content: [],
+      stopReason: 'error',
+      errorMessage: 'model down',
+    });
+    parentSession.emit({ type: 'agent_end', willRetry: false });
+    parentSession.emit({ type: 'agent_settled' });
+  }
+
+  it('轮次失败落一条带堆栈的记录：含会话/模型/轮次，不含用户正文', async () => {
+    const dataDir = mkdtempSync(path.join(tmpdir(), 'enso-turn-failures-'));
+    const events: AgentWorkerEvent[] = [];
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-compact-')),
+      dataDir,
+    });
+    supervisor.handleCommand({
+      type: 'spawn-parent',
+      identity: parent,
+      cwd: '/workspace',
+      model,
+    });
+    await waitFor(events, 'parent-ready');
+    const parentSession = mocks.sessions[0] as ReturnType<typeof session>;
+
+    // 用户正文只存在于会话消息里，失败记录不该把它带出去
+    parentSession.messages.push({
+      role: 'user',
+      content: [{ type: 'text', text: 'PROMPT-THAT-MUST-NOT-LEAK' }],
+    });
+    failTurnViaAgentEnd(parentSession);
+    await settle();
+    await settle();
+
+    const lines = readFileSync(path.join(dataDir, AGENT_TURN_FAILURES_LOG), 'utf8')
+      .trim()
+      .split('\n');
+    expect(lines).toHaveLength(1);
+    // 行格式是 `[ISO] <json>`，剥掉时间戳前缀再解析
+    const record = JSON.parse(lines[0]!.slice(lines[0]!.indexOf('] ') + 2));
+    expect(record).toMatchObject({
+      event: 'turn-failed',
+      session: 'parent',
+      model: 'model',
+      error: 'model down',
+    });
+    expect(record.turn).toMatch(/^[0-9a-f-]{36}$/);
+    // 没堆栈的记录等于没有诊断价值：这是这条日志存在的理由
+    expect(record.stack).toContain('Error: model down');
+    expect(record.stack).toContain('at ');
+    expect(JSON.stringify(record)).not.toContain('PROMPT-THAT-MUST-NOT-LEAK');
+
+    await supervisor.shutdown();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it('日志写不进去时失败收口照旧：状态与事件不受影响', async () => {
+    const dataDir = mkdtempSync(path.join(tmpdir(), 'enso-turn-blocker-'));
+    // 把日志文件本身做成目录：append 必然 EISDIR，但 dataDir 下其它功能性文件照常可写
+    mkdirSync(path.join(dataDir, AGENT_TURN_FAILURES_LOG));
+    const events: AgentWorkerEvent[] = [];
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-compact-')),
+      dataDir,
+    });
+    supervisor.handleCommand({
+      type: 'spawn-parent',
+      identity: parent,
+      cwd: '/workspace',
+      model,
+    });
+    await waitFor(events, 'parent-ready');
+    const parentSession = mocks.sessions[0] as ReturnType<typeof session>;
+
+    expect(() => failTurnViaAgentEnd(parentSession)).not.toThrow();
+    await settle();
+    await settle();
+
+    expect(events.some((event) => event.type === 'turn-failed')).toBe(true);
+    expect(events.some((event) => event.type === 'status' && event.status === 'failed')).toBe(true);
+
+    await supervisor.shutdown();
+    rmSync(dataDir, { recursive: true, force: true });
   });
 });

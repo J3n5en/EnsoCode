@@ -15,18 +15,29 @@ import {
 export { TEMP_ROOT_RULE_ID };
 export type CommandGuardHit = DcgGuardHit;
 
+/** dcg 只认两种 shell 方言；MCP 这类没有自己方言的命令串由调用方显式指定 */
+export type DcgDialect = 'posix' | 'ps';
+
 /** 命令守卫：命中返回规则与原因；出错 / 超时 / 不适用一律 null（fail-open，交回原审批逻辑） */
 export type CommandGuard = (
   tool: string,
   command: string,
   signal?: AbortSignal,
-  options?: { failClosedOnError?: boolean }
+  options?: { failClosedOnError?: boolean; dialect?: DcgDialect }
 ) => Promise<CommandGuardHit | null>;
 
-export function dcgDialect(tool: string): 'posix' | 'ps' | null {
+export function dcgDialect(tool: string): DcgDialect | null {
   if (tool === 'bash') return 'posix';
   if (tool === 'powershell') return 'ps';
   return null;
+}
+
+/**
+ * MCP 工具没有自己的 shell 方言：命令入参按本机默认 shell 解析，
+ * 复用同一条 dcg 规则，不另写一份危险命令清单。
+ */
+export function mcpCommandDialect(): DcgDialect {
+  return process.platform === 'win32' ? 'ps' : 'posix';
 }
 
 /** warn 只提示不拦；缺省 decision 视同 deny */
@@ -843,7 +854,7 @@ export function stripSafeTempSubpathDeletes(
 /** 内置 Temp 根删除规则先于 dcg 判定；仅在开启受保护操作确认或 dcg 时挂载 */
 export function withTempRootGuard(inner: CommandGuard | undefined): CommandGuard {
   return (tool, command, signal, options) => {
-    if (dcgDialect(tool) && deletesTempRoot(command)) {
+    if ((options?.dialect ?? dcgDialect(tool)) && deletesTempRoot(command)) {
       return Promise.resolve({ ruleId: TEMP_ROOT_RULE_ID, reason: TEMP_ROOT_REASON });
     }
     return inner ? inner(tool, command, signal, options) : Promise.resolve(null);
@@ -876,7 +887,7 @@ export function createDcgGuard(
   extraPacks: readonly string[] = []
 ): CommandGuard {
   return (tool, command, signal, options) => {
-    const dialect = dcgDialect(tool);
+    const dialect = options?.dialect ?? dcgDialect(tool);
     const failClosed = options?.failClosedOnError === true;
     const errorResult = (): CommandGuardHit | null =>
       failClosed

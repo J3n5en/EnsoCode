@@ -2,6 +2,7 @@ import { DEFAULT_TRIGGER_COALESCE_MS, DEFAULT_TRIGGER_PORT } from '@shared/secre
 import type { SecretaryTriggerServerState, SecretaryTriggerView } from '@shared/types/secretary';
 import { Check, Copy, Play, RefreshCw, Trash2 } from 'lucide-react';
 import * as React from 'react';
+import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
 import {
   SettingsButton,
   SettingsExpandableRow,
@@ -85,6 +86,7 @@ function TriggerItemRow({
   const [tokenCopied, setTokenCopied] = React.useState(false);
   const [testMessage, setTestMessage] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  const [confirmRemove, setConfirmRemove] = React.useState(false);
 
   const [instruction, setInstruction] = React.useState(trigger.instruction ?? '');
   const [coalesceSec, setCoalesceSec] = React.useState(
@@ -302,12 +304,23 @@ function TriggerItemRow({
           variant="ghost"
           disabled={busy}
           className="text-destructive hover:text-destructive"
-          onClick={() => void handleRemove()}
+          onClick={() => setConfirmRemove(true)}
         >
           <Trash2 className="size-3.5" />
           {t('Remove')}
         </SettingsButton>
       </SettingsSubRow>
+      <ConfirmDialog
+        open={confirmRemove}
+        onOpenChange={setConfirmRemove}
+        title={t('Remove trigger?')}
+        description={t(
+          'Events sent to the "{{name}}" URLs stop waking the secretary right away, and its bearer token stops working. This cannot be undone.',
+          { name: trigger.name }
+        )}
+        confirmLabel={t('Remove')}
+        onConfirm={() => void handleRemove()}
+      />
     </SettingsExpandableRow>
   );
 }

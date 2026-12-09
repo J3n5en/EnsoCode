@@ -16,6 +16,7 @@ import type {
 import * as React from 'react';
 import { AvatarCropDialog } from '@/components/bots/AvatarCropDialog';
 import { dataUrlBytes, readDataUrl } from '@/components/bots/avatarRaster';
+import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
 import { declaresGif, secretaryAvatarUploadError } from '@/components/secretary/avatarColor';
 import {
   type AvatarUploadProblem,
@@ -817,6 +818,8 @@ function SecretaryProfileSettings({ onDelete }: { onDelete?: () => void }) {
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [resetOpen, setResetOpen] = React.useState(false);
+  const [pendingRemoveSchedule, setPendingRemoveSchedule] =
+    React.useState<SecretaryScheduleView | null>(null);
   const [avatar, dispatchAvatar] = React.useReducer(avatarUpload, IDLE_AVATAR_UPLOAD);
   const { status: profileSaved, mark: markProfileSaved } = useSavedFlash();
   const fileRef = React.useRef<HTMLInputElement>(null);
@@ -1215,7 +1218,10 @@ function SecretaryProfileSettings({ onDelete }: { onDelete?: () => void }) {
                     {t('Built-in')}
                   </span>
                 ) : (
-                  <SettingsButton variant="ghost" onClick={() => void removeSchedule(schedule.id)}>
+                  <SettingsButton
+                    variant="ghost"
+                    onClick={() => setPendingRemoveSchedule(schedule)}
+                  >
                     {t('Remove')}
                   </SettingsButton>
                 )}
@@ -1246,6 +1252,25 @@ function SecretaryProfileSettings({ onDelete }: { onDelete?: () => void }) {
           }}
         />
       </SettingsSection>
+
+      <ConfirmDialog
+        open={pendingRemoveSchedule !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingRemoveSchedule(null);
+        }}
+        title={t('Delete scheduled task?')}
+        description={
+          pendingRemoveSchedule
+            ? t('{{name}} will stop running at its schedule. This cannot be undone.', {
+                name: pendingRemoveSchedule.name,
+              })
+            : undefined
+        }
+        confirmLabel={t('Delete')}
+        onConfirm={() => {
+          if (pendingRemoveSchedule) void removeSchedule(pendingRemoveSchedule.id);
+        }}
+      />
 
       {onDelete ? (
         <SettingsSection rowId="secretary.danger-zone" tone="danger" title={t('Danger zone')}>

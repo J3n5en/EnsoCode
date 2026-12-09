@@ -1,11 +1,17 @@
 /** worker 致命异常时同步落盘的记录（相对 ENSO_AGENT_DATA_DIR），Main 在 exit 时取走 */
 export const AGENT_WORKER_CRASH_FILE = 'worker-crash.json';
+/** 取走后的崩溃记录留档：下次崩溃覆盖，磁盘上最多两份（未取走的 + 已留档的） */
+export const AGENT_WORKER_CRASH_REPORTED_FILE = 'worker-crash.reported.json';
 /** Main 追加写的 worker 退出日志（相对 ENSO_AGENT_DATA_DIR） */
 export const AGENT_WORKER_EXIT_LOG = 'worker-exits.log';
 /** worker 吞下的逃逸取消异常（相对 ENSO_AGENT_DATA_DIR），用于观察发生次数 */
 export const AGENT_WORKER_ABORT_LOG = 'worker-aborts.log';
 /** worker 追加写的压缩取消日志（相对 ENSO_AGENT_DATA_DIR） */
 export const AGENT_COMPACTION_LOG = 'compaction.log';
+/** worker 追加写的轮次失败记录（相对 ENSO_AGENT_DATA_DIR），带会话/模型/轮次与堆栈 */
+export const AGENT_TURN_FAILURES_LOG = 'turn-failures.log';
+/** Main 追加写的模型服务商请求失败记录（相对 ENSO_AGENT_DATA_DIR），含数字状态码与脱敏后的响应体摘要 */
+export const AGENT_PROVIDER_FAILURES_LOG = 'provider-failures.log';
 
 export interface AgentWorkerCrash {
   pid: number;
@@ -48,11 +54,30 @@ function formatExitCode(code: unknown): string {
   return meaning ? `code=${hex} ${meaning}` : `code=${hex}`;
 }
 
-/** 一行可读的退出原因：有崩溃记录优先给异常首行，否则只有退出码 */
+/** 栈帧截断上限：一行问题报告不该被一条超长路径撑爆 */
+const FRAME_MAX_CHARS = 200;
+/** 只在栈开头找首帧：真正的崩点和报错在最上面几行 */
+const FRAME_SCAN_LINES = 12;
+
+/** stack 的第一条 `at ...`：异常首行只说类型，指到崩点的是它 */
+function firstStackFrame(stack: string | undefined): string | undefined {
+  if (!stack) return undefined;
+  for (const line of stack.split('\n', FRAME_SCAN_LINES)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('at ')) continue;
+    const frame = trimmed.slice(3).trim();
+    if (!frame) continue;
+    return frame.length > FRAME_MAX_CHARS ? `${frame.slice(0, FRAME_MAX_CHARS - 1)}…` : frame;
+  }
+  return undefined;
+}
+
+/** 一行可读的退出原因：有崩溃记录就给异常首行 + 首帧栈，否则只有退出码 */
 export function describeAgentWorkerExit(code: unknown, crash: AgentWorkerCrash | null): string {
   const exit = formatExitCode(code);
   if (!crash) return exit;
   const first = crash.message.split('\n', 1)[0].trim();
+  const frame = firstStackFrame(crash.stack);
   const rss = crash.rss === undefined ? '' : `, rss=${Math.round(crash.rss / 1024 ** 2)}MB`;
-  return `${crash.origin}: ${first} (${exit}${rss})`;
+  return `${crash.origin}: ${first}${frame ? ` (${frame})` : ''} (${exit}${rss})`;
 }

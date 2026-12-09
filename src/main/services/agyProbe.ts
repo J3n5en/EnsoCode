@@ -14,6 +14,10 @@ import { readJson, writeJsonAtomic } from './bots/files';
 const MODELS_CACHE_NAME = 'agy-models-cache.json';
 
 let cached: AgyAuthStatus = { status: 'unknown' };
+/** 上次得出明确结论的时间；探测超时（unknown）不算结论，下次调用照常重探。 */
+let cachedAt = 0;
+/** 已登录缓存的保鲜期：App 外的账号切换最多滞后这么久。 */
+export const AGY_AUTH_TTL_MS = 60_000;
 let inflight: Promise<AgyAuthStatus> | undefined;
 let persisted: AgyModelOption[] | undefined;
 
@@ -48,6 +52,7 @@ export function cachedAgyAuth(): AgyAuthStatus {
 /** agy cli 被移除：丢掉登录态与落盘清单。每次设置写入都会调，已清过就不再碰盘。 */
 export function forgetAgyProbe(): void {
   cached = { status: 'unknown' };
+  cachedAt = 0;
   if (persisted !== undefined && persisted.length === 0) return;
   persisted = [];
   try {
@@ -63,16 +68,29 @@ export function cachedAgyModels(): AgyModelOption[] {
 }
 
 /**
- * 显式探测。设置页打开、重新检测、会话 -32000 才能调用。
- * 不在窗口聚焦时调用：未登录的 agy 会反复尝试打开浏览器。
+ * 显式探测。设置页打开、重新检测、会话 -32000 才能调用；缓存未知时会真的 spawn agy。
+ * 窗口聚焦用 revalidateAgyAuth。
  */
 export function detectAgyAuth(binaryPath: string, refresh: boolean): Promise<AgyAuthStatus> {
-  if (!refresh && cached.status !== 'unknown') return Promise.resolve(cached);
+  if (!refresh && cached.status !== 'unknown' && !staleSignedIn()) return Promise.resolve(cached);
   if (inflight) return inflight;
   inflight = run(binaryPath).finally(() => {
     inflight = undefined;
   });
   return inflight;
+}
+
+/**
+ * 窗口聚焦重检：只重探过了 TTL 的 signed-in 缓存（约 1 秒，只有 initialize + session/new，
+ * 不发 prompt、不占额度），多窗口同时聚焦共用一次探测。缓存未知、已登出、未安装一律只读缓存：
+ * 未登录的 agy 会反复尝试打开浏览器，agy 未添加时缓存每次被 forgetAgyProbe 清空。
+ */
+export function revalidateAgyAuth(binaryPath: string): Promise<AgyAuthStatus> {
+  return staleSignedIn() ? detectAgyAuth(binaryPath, true) : Promise.resolve(cached);
+}
+
+function staleSignedIn(): boolean {
+  return cached.status === 'signed-in' && Date.now() - cachedAt >= AGY_AUTH_TTL_MS;
 }
 
 async function run(binaryPath: string): Promise<AgyAuthStatus> {
@@ -84,6 +102,7 @@ async function run(binaryPath: string): Promise<AgyAuthStatus> {
   });
   if (!binary) {
     cached = { status: 'not-installed' };
+    cachedAt = Date.now();
     return cached;
   }
   cached = await probeAgyAuth({
@@ -92,6 +111,7 @@ async function run(binaryPath: string): Promise<AgyAuthStatus> {
     env: agyChildEnv(process.env),
     clientVersion: version,
   });
+  if (cached.status !== 'unknown') cachedAt = Date.now();
   if (cached.status === 'signed-in') persistModels(cached.models);
   return cached;
 }

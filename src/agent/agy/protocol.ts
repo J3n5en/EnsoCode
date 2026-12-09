@@ -107,27 +107,44 @@ export interface AgyTurnUsage {
   cacheRead: number;
   cacheWrite: number;
   totalTokens: number;
+  /** agy 报的当前上下文占用（最后一个 usage_update.used），与这一轮的计费累加不是同一个数 */
+  contextTokens?: number;
 }
 
 /**
- * 一轮回复给 pi 的 usage。PromptResponse.usage 是这一轮 agy 内部所有模型调用的累加（真实会话一轮 5.3M），
- * 拿它当上下文占用会让 pi 判成溢出去压缩；占用只认最后一个 usage_update 的 used。
- * pi 的溢出判断看 input + cacheRead，阈值看 totalTokens，Enso 的占用看 input + cacheRead + cacheWrite：
- * 三处都只放 used。output 取各 prompt 的 outputTokens 之和，只进状态栏的输出量和速度，不参与占用。
- * 没收到 usage_update（或 used 为 0）就全给 0，pi 和 Enso 都会跳过这条、回落到估算。
+ * 一轮回复给 pi 的 usage，两组数各归各位。
+ * 计费/统计取 PromptResponse.usage：它是一轮 agy 内部所有模型调用的累加，inputTokens 是未缓存输入、
+ * cachedReadTokens/cachedWriteTokens 是缓存读写、outputTokens 是输出。input 只放未缓存输入，缓存走
+ * cacheRead/cacheWrite（anthropic/qoder 的字段约定）。Enso 的计费与统计只读这四项。
+ * 上下文占用取最后一个 usage_update 的 used（真实会话里整轮累加能到 5.3M，当占用会误判溢出）：
+ * Enso 的 calculateContextTokens / calculatePromptTokens 读 contextTokens；pi 的 getContextUsage、
+ * 切模型后的阈值压缩和持续记忆的进度时钟读 totalTokens，所以 totalTokens 也放 used。
+ * 没有 usage_update（或 used 为 0）时全给 0：pi 和 Enso 都会跳过这条、回落到估算。
  */
+type AgyUsageKey = 'inputTokens' | 'outputTokens' | 'cachedReadTokens' | 'cachedWriteTokens';
+
 export function agyTurnUsage(
   context: AgyContextUsage | undefined,
   responses: readonly unknown[]
 ): AgyTurnUsage {
   const used = context?.used ?? 0;
   if (!(used > 0)) return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
-  let output = 0;
-  for (const response of responses) {
-    const value = record(record(response)?.usage)?.outputTokens;
-    if (typeof value === 'number' && Number.isFinite(value) && value > 0) output += value;
-  }
-  return { input: used, output, cacheRead: 0, cacheWrite: 0, totalTokens: used };
+  const sum = (key: AgyUsageKey) => {
+    let total = 0;
+    for (const response of responses) {
+      const value = record(record(response)?.usage)?.[key];
+      if (typeof value === 'number' && Number.isFinite(value) && value > 0) total += value;
+    }
+    return total;
+  };
+  return {
+    input: sum('inputTokens'),
+    output: sum('outputTokens'),
+    cacheRead: sum('cachedReadTokens'),
+    cacheWrite: sum('cachedWriteTokens'),
+    totalTokens: used,
+    contextTokens: used,
+  };
 }
 
 export function parsePermissionRequest(params: unknown): AgyPermissionRequest | undefined {

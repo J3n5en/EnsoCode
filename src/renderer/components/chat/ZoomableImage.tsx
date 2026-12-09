@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ContextMenu,
   ContextMenuItem,
@@ -51,10 +52,17 @@ async function copyImageToClipboard(src: string): Promise<void> {
   await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
 }
 
-/** 全屏预览层：捏合/滚轮缩放、放大后拖动平移，单击或 Esc 关闭 */
+/**
+ * 全屏预览层：捏合/滚轮缩放、放大后拖动平移，单击或 Esc 关闭。
+ *
+ * 挂到 body：旁路对话（侧栏）打开时，侧栏内容层带着 title-row 外壳的卡片 `clip-path`。
+ * `position: fixed` 的几何仍按视口算，绘制却被这个祖先裁掉 —— 在旁路里点开图只看得到
+ * 侧栏那一条，看起来就是「图片位置不对」。挂在消息里还意味着预览层排在侧栏之前绘制，
+ * 遮罩压不住侧栏。挂到 body 一次解决裁切、层级和定位，和 `QuoteSelectionButton` 同理。
+ */
 function ImageLightbox({ src, onClose }: { src: string; onClose: () => void }) {
   const { viewportRef, imageRef, view } = useImageZoom(onClose);
-  return (
+  return createPortal(
     <div
       ref={viewportRef}
       role="dialog"
@@ -77,7 +85,8 @@ function ImageLightbox({ src, onClose }: { src: string; onClose: () => void }) {
         className="max-h-[92vh] max-w-[92vw] rounded-lg object-contain"
         style={{ transform: zoomTransform(view) }}
       />
-    </div>
+    </div>,
+    document.body
   );
 }
 

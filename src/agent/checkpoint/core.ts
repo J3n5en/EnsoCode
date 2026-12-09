@@ -23,6 +23,35 @@ export const MAX_UNTRACKED_DIR_FILES = 200;
 /** 每会话 checkpoint 上限,超出裁剪最旧的 */
 export const DEFAULT_MAX_CHECKPOINTS = 50;
 
+/**
+ * 全仓库 checkpoint 上限（跨会话安全阀）。
+ * 按会话 50 只管单会话；一个 7 天窗口里几百个会话就能堆出上千个 ref，
+ * 而每次启动和每轮裁剪都要把它们列一遍。这里按仓库再兜一层，最旧的先删。
+ */
+export const MAX_CHECKPOINTS_PER_REPO = 1000;
+
+/**
+ * 写进 commit message 的未跟踪路径条数上限。
+ *
+ * 快照把所有未跟踪路径 JSON 进**每条** message：未跟踪文件多时单条 ref 约 1MB，
+ * 上千条 ref 就是几百 MB，是这条 git 输出被撑到 V8 单串上限的体积来源。
+ * 超出只记数量（untracked-count）。名单不全不影响还原：快照前的未跟踪文件都在快照树里，
+ * read-tree -u 之后它们在 index 中，safeClean 列的 --others 本来就不含它们。
+ */
+export const MAX_INLINE_UNTRACKED = 1000;
+
+/**
+ * 单条 git 命令在内存里保留的 stdout/stderr 上限（字节,两路合计）。
+ *
+ * git 的输出每个调用方都要整体解析（写树、列 ref、解析 porcelain），所以超限只能整条失败,
+ * 不能截断: 截断的 status 会算错树、截断的 safe-clean 名单会误删文件。
+ * 不设上限时,`for-each-ref --format=%(contents)` 会把所有 checkpoint 的 commit message 拼成
+ * 一个串,而每条 message 都内联完整未跟踪文件列表,累积到 V8 单串上限（约 512M 字符）就在
+ * data 监听里抛 RangeError: Invalid string length —— 那是 uncaughtException,整个 worker 直接退出。
+ * 取值: 十万级未跟踪文件的 `git status -uall` 也就几 MiB,64 MiB 留足余量,同时远低于把进程打崩的规模。
+ */
+export const GIT_OUTPUT_MAX_BYTES = 64 * 1024 * 1024;
+
 /** 快照排除的目录名(命中任一路径分量即跳过) */
 export const IGNORED_DIR_NAMES = new Set([
   'node_modules',
@@ -60,6 +89,10 @@ export interface CheckpointData {
   timestamp: number;
   /** 快照时已存在的未跟踪文件(safe-clean 保护名单) */
   preexistingUntrackedFiles?: string[];
+  /** 快照时的未跟踪文件总数；大于 preexistingUntrackedFiles.length 说明名单被截断 */
+  untrackedCount?: number;
+  /** message 里的名单被截断(只是元数据;还原靠快照树保护旧文件,不依赖名单完整) */
+  untrackedTruncated?: boolean;
   skippedLargeFiles?: string[];
   skippedLargeDirs?: string[];
 }
@@ -88,6 +121,14 @@ export interface CheckpointHost {
   join(...parts: string[]): string;
 }
 
+function gitOutputTooLargeError(args: string[], bytes: number): Error {
+  const limitMiB = Math.round(GIT_OUTPUT_MAX_BYTES / 1024 ** 2);
+  return new Error(
+    `git ${args[0] ?? ''} produced more than ${limitMiB} MiB of output (${bytes} bytes read); ` +
+      'refusing to buffer it in one string, which is how the worker used to crash'
+  );
+}
+
 /** 经 spawn 跑 git(无 shell 注入),cmd 按引号感知拆参 */
 export function git(cmd: string, cwd: string, opts: GitRunOptions = {}): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -97,19 +138,41 @@ export function git(cmd: string, cwd: string, opts: GitRunOptions = {}): Promise
       env: opts.env ? { ...process.env, ...opts.env } : undefined,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
-    let stdout = '';
-    let stderr = '';
-    proc.stdout.on('data', (d) => {
-      stdout += d;
-    });
-    proc.stderr.on('data', (d) => {
-      stderr += d;
-    });
+    // 按字节收块、close 时一次解码:逐块转字符串会把跨块的多字节字符拆坏
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let seenBytes = 0;
+    let settled = false;
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      // 超限是主动放弃: 先杀掉 git,别让它继续往没人再读的管道里写
+      proc.kill('SIGKILL');
+      reject(error);
+    };
+    const collect = (stream: 'stdout' | 'stderr') => (chunk: Buffer) => {
+      if (settled) return;
+      seenBytes += chunk.length;
+      if (seenBytes > GIT_OUTPUT_MAX_BYTES) {
+        fail(gitOutputTooLargeError(args, seenBytes));
+        return;
+      }
+      (stream === 'stdout' ? stdout : stderr).push(chunk);
+    };
+    proc.stdout.on('data', collect('stdout'));
+    proc.stderr.on('data', collect('stderr'));
     proc.on('close', (code) => {
-      if (code === 0) resolve(stdout.trim());
-      else reject(new Error(stderr || `git ${args[0]} failed (code ${code})`));
+      if (settled) return;
+      settled = true;
+      if (code === 0) resolve(Buffer.concat(stdout).toString('utf8').trim());
+      else
+        reject(
+          new Error(
+            Buffer.concat(stderr).toString('utf8') || `git ${args[0]} failed (code ${code})`
+          )
+        );
     });
-    proc.on('error', reject);
+    proc.on('error', fail);
     if (opts.input && proc.stdin) {
       proc.stdin.write(opts.input);
       proc.stdin.end();
@@ -215,9 +278,8 @@ async function captureStatusSnapshot(root: string, host: CheckpointHost): Promis
     untrackedDirs: [],
     skippedLargeFiles: [],
   };
-  const output = await host
-    .git('status --porcelain=2 -z --untracked-files=all', root)
-    .catch(() => '');
+  // 失败必须上抛:当成空输出会把快照记成「工作树干净」,回退时抹掉未提交改动、删光未跟踪文件
+  const output = await host.git('status --porcelain=2 -z --untracked-files=all', root);
   if (!output) return snap;
 
   const entries = output.split('\0').filter(Boolean);
@@ -394,6 +456,12 @@ export async function createCheckpoint(
       if (isPathWithinAny(f, largeDirsSet)) return false;
       return true;
     });
+    const untrackedCount = preexistingUntrackedFiles.length;
+    // message 只留摘要:全量名单会让每条 ref 长到 MB 级,叠加到上千条就是几百 MB
+    const inlineUntracked =
+      untrackedCount > MAX_INLINE_UNTRACKED
+        ? preexistingUntrackedFiles.slice(0, MAX_INLINE_UNTRACKED)
+        : preexistingUntrackedFiles;
 
     // 临时 index 以 HEAD 为底,叠加改动与未跟踪文件后 write-tree
     if (headSha !== ZEROS) {
@@ -423,7 +491,8 @@ export async function createCheckpoint(
       `index-tree ${indexTreeSha}`,
       `worktree-tree ${worktreeTreeSha}`,
       `created ${iso}`,
-      `untracked ${JSON.stringify(preexistingUntrackedFiles)}`,
+      `untracked ${JSON.stringify(inlineUntracked)}`,
+      `untracked-count ${untrackedCount}`,
       `largeFiles ${JSON.stringify(skippedLargeFiles)}`,
       `largeDirs ${JSON.stringify(skippedLargeDirs)}`,
     ]
@@ -457,6 +526,9 @@ export async function createCheckpoint(
       worktreeTreeSha,
       timestamp,
       preexistingUntrackedFiles,
+      ...(untrackedCount > MAX_INLINE_UNTRACKED
+        ? { untrackedCount, untrackedTruncated: true as const }
+        : {}),
       skippedLargeFiles: skippedLargeFiles.length > 0 ? skippedLargeFiles : undefined,
       skippedLargeDirs: skippedLargeDirs.length > 0 ? skippedLargeDirs : undefined,
     };
@@ -565,6 +637,9 @@ function parseCheckpointMessage(refName: string, msg: string): CheckpointData | 
   };
   const created = get('created');
   const entryTs = get('entryTimestamp');
+  const untracked = parseJson('untracked');
+  const untrackedCount = Number(get('untracked-count'));
+  const countKnown = Number.isFinite(untrackedCount) && untrackedCount >= 0;
   return {
     id: refName,
     sessionId: sid,
@@ -577,7 +652,11 @@ function parseCheckpointMessage(refName: string, msg: string): CheckpointData | 
     indexTreeSha: idx,
     worktreeTreeSha: wt,
     timestamp: created ? new Date(created).getTime() : 0,
-    preexistingUntrackedFiles: parseJson('untracked'),
+    preexistingUntrackedFiles: untracked,
+    ...(countKnown && untrackedCount > 0 ? { untrackedCount } : {}),
+    ...(countKnown && untrackedCount > (untracked?.length ?? 0)
+      ? { untrackedTruncated: true as const }
+      : {}),
     skippedLargeFiles: parseJson('largeFiles'),
     skippedLargeDirs: parseJson('largeDirs'),
   };
@@ -599,6 +678,70 @@ export async function listCheckpointRefs(
   }
 }
 
+/** 只靠 ref 名就能得到的 checkpoint 摘要（trigger / sessionId / 创建时刻） */
+export interface CheckpointSummary {
+  id: string;
+  sessionId: string;
+  trigger: 'tool' | 'before-restore';
+  timestamp: number;
+}
+
+const REF_NAME = /^(tool|before-restore)-(.+)-(\d+)$/;
+
+/**
+ * 从 ref 名还原摘要: 名字形如 `<trigger>-<sessionId>-<Date.now()>`。
+ * 建名与建 message 用的是同一个 timestamp，所以这里的时间与 message 里的 created 一致。
+ * 解析不出来的名字返回 null —— 调用方据此跳过，绝不猜测该删不该删。
+ */
+export function parseCheckpointRefName(id: string): CheckpointSummary | null {
+  const match = REF_NAME.exec(id);
+  if (!match) return null;
+  const [, trigger, sessionId, stamp] = match;
+  if (!sessionId) return null;
+  return {
+    id,
+    sessionId,
+    trigger: trigger === 'before-restore' ? 'before-restore' : 'tool',
+    timestamp: Number(stamp),
+  };
+}
+
+/**
+ * 列 checkpoint 摘要：ref 名 + committer date，绝不取 commit message。
+ * 裁剪 / 过期清理只要 trigger、sessionId、时间戳 —— 而 message 里内联着完整未跟踪文件列表，
+ * 把所有 message 一起取回正是撞上 V8 单串上限、拖垮整个 worker 的那条路径。
+ * 时间以 committer date 为准（快照时与 id 用同一个时刻写入），名字里的后缀只是兜底。
+ */
+export async function listCheckpointSummaries(
+  root: string,
+  sessionId?: string,
+  host: CheckpointHost = localCheckpointHost
+): Promise<CheckpointSummary[]> {
+  let raw: string;
+  try {
+    raw = await host.git(
+      `for-each-ref --format=%(refname)%00%(committerdate:unix)%00 ${REF_BASE}/`,
+      root
+    );
+  } catch {
+    return [];
+  }
+  const summaries: CheckpointSummary[] = [];
+  const parts = raw.split('\0');
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const ref = parts[i]?.trim();
+    if (!ref) continue;
+    const summary = parseCheckpointRefName(ref.replace(`${REF_BASE}/`, ''));
+    if (!summary) continue;
+    if (sessionId !== undefined && summary.sessionId !== sessionId) continue;
+    const seconds = Number(parts[i + 1]?.trim());
+    summaries.push(
+      Number.isFinite(seconds) && seconds > 0 ? { ...summary, timestamp: seconds * 1000 } : summary
+    );
+  }
+  return summaries;
+}
+
 export async function loadAllCheckpoints(
   root: string,
   sessionId?: string,
@@ -608,15 +751,11 @@ export async function loadAllCheckpoints(
   const patterns = sessionId
     ? [`${prefix}tool-${sessionId}-*`, `${prefix}before-restore-${sessionId}-*`]
     : [prefix];
-  let out = '';
-  try {
-    out = await host.git(
-      `for-each-ref --format=%(refname)%00%(contents)%00 ${patterns.join(' ')}`,
-      root
-    );
-  } catch {
-    return [];
-  }
+  // 失败上抛:没有匹配的 ref 时 for-each-ref 照样成功;吞成 [] 会让还原误报「无需还原」
+  const out = await host.git(
+    `for-each-ref --format=%(refname)%00%(contents)%00 ${patterns.join(' ')}`,
+    root
+  );
   const parts = out.split('\0');
   const results: CheckpointData[] = [];
   for (let i = 0; i + 1 < parts.length; i += 2) {
@@ -644,11 +783,35 @@ export async function pruneCheckpoints(
   max: number = DEFAULT_MAX_CHECKPOINTS,
   host: CheckpointHost = localCheckpointHost
 ): Promise<number> {
-  const all = await loadAllCheckpoints(root, sessionId, host);
+  const all = await listCheckpointSummaries(root, sessionId, host);
   all.sort((a, b) => a.timestamp - b.timestamp);
   const prunable = all.filter((cp) => cp.trigger !== 'before-restore');
   if (prunable.length <= max) return 0;
   const toDelete = prunable.slice(0, prunable.length - max);
+  for (const cp of toDelete) {
+    await deleteCheckpoint(root, cp.id, host);
+  }
+  return toDelete.length;
+}
+
+/**
+ * 全仓库安全阀：ref 总数超过 max 时删最旧的。
+ * 与按会话裁剪一样只靠 ref 名 + committerdate —— 必须能在「内容大到读不动」时也删得掉，
+ * 否则旧 ref 永远清不掉，每次启动都重演同一个超限。
+ * before-restore 安全快照不动。
+ */
+export async function pruneRepositoryCheckpoints(
+  root: string,
+  max: number = MAX_CHECKPOINTS_PER_REPO,
+  host: CheckpointHost = localCheckpointHost
+): Promise<number> {
+  const all = await listCheckpointSummaries(root, undefined, host);
+  if (all.length <= max) return 0;
+  all.sort((a, b) => a.timestamp - b.timestamp);
+  const prunable = all.filter((cp) => cp.trigger !== 'before-restore');
+  const overflow = Math.min(all.length - max, prunable.length);
+  if (overflow <= 0) return 0;
+  const toDelete = prunable.slice(0, overflow);
   for (const cp of toDelete) {
     await deleteCheckpoint(root, cp.id, host);
   }
@@ -662,7 +825,7 @@ export async function pruneStaleCheckpoints(
   maxAgeMs: number = 7 * 24 * 60 * 60 * 1000,
   host: CheckpointHost = localCheckpointHost
 ): Promise<number> {
-  const all = await loadAllCheckpoints(root, undefined, host);
+  const all = await listCheckpointSummaries(root, undefined, host);
   const cutoff = Date.now() - maxAgeMs;
   let deleted = 0;
   for (const cp of all) {

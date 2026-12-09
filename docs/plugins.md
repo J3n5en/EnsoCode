@@ -467,7 +467,6 @@ export function activate(enso) {
 
 - `trusted: true`：声明了 `agent.injectTrusted` 的插件，可以给普通会话发不包裹的消息，用于转达用户自己定的任务（定时任务、看板任务等），这类消息按 owner 处理。秘书会话不认这个参数：照常包裹，标 `role="external"`，主人打开「外部消息必须确认」时，其中的派发、推送等动作要先问主人。没有声明这项权限时传了也不生效，照常包裹，插件日志里记一行。
 - 秘书会话里的 `role="owner"` 只有两个来源：`sender` 经秘书联系方式里绑定的主人核验通过；或者用户在宿主确认条上亲手点了发送（侧栏页面的 `enso.submitAsOwner`，标 `via="ui"`）。插件不能自己设 `via`。
-- 过渡：`enso.scheduler`、`enso.kanban`、`enso.bridge` 三个从市场安装的旧版本，没有声明这项权限时也按 `trusted` 处理。它们发了声明这项权限的新版以后，宿主会删掉这条过渡。
 
 - `sessionId` 缺省取当前调用所属的会话，都没有则返回 `NO_SESSION`。目标会话当前未运行时，宿主会尝试拉起并恢复该会话再投递；拉起失败或超时仍返回 `INJECT_FAILED`。
 - 定时任务与常驻进程在宿主会话调用之外（如 `schedules` 回调或自己的轮询循环）也能用 `session.inject` / `session.abort`，但必须指明 `sessionId`。调用里排下的定时器、回调在这次调用结束后才触发时也按调用之外处理；只能在调用内用的接口这时照样返回 `NO_INVOCATION`。

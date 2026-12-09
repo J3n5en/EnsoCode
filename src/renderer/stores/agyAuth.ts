@@ -1,4 +1,4 @@
-import { offeredAgyModels, parseAgyModels } from '@shared/agy/catalog';
+import { offeredAgyModels, parseAgyAuthStatus, parseAgyModels } from '@shared/agy/catalog';
 import type { AgyAuthStatus, AgyModelOption } from '@shared/agy/types';
 import { create } from 'zustand';
 
@@ -42,4 +42,26 @@ export function bootstrapAgyModels(): void {
       useAgyAuthStore.setState({ cachedModels: parseAgyModels(raw) });
     })
     .catch(() => {});
+  // 账号或模型清单变了 Main 会推给每个窗口，这里同步进 store，不用等下次探测
+  if (typeof api.onChanged === 'function') {
+    try {
+      api.onChanged((status) => {
+        useAgyAuthStore.getState().setStatus(parseAgyAuthStatus(status));
+      });
+    } catch {
+      // preload 实现缺失时静默降级
+    }
+  }
+  // 用户多半是在终端里切换账号再切回来的：窗口聚焦是最便宜的重检时机。
+  // Main 只重探过了 TTL 的 signed-in 缓存，反复聚焦不会重复拉起 agy 进程。
+  if (typeof window.addEventListener === 'function' && typeof api.revalidateAuth === 'function') {
+    window.addEventListener('focus', () => {
+      void api
+        .revalidateAuth()
+        .then((status) => {
+          useAgyAuthStore.getState().setStatus(parseAgyAuthStatus(status));
+        })
+        .catch(() => {});
+    });
+  }
 }
