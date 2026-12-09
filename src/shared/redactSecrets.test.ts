@@ -32,7 +32,7 @@ describe('redactSecrets：代码片段与普通文字不误伤', () => {
     'function login(password: string) {}',
     'type Creds = { password: string; token: string };',
     'if (token === undefined) return;',
-    'const auth = token => token.trim();',
+    'const names = tokens.map(token => token.trim());',
     'const apiKey = process.env.OPENAI_API_KEY;',
     'headers.authorization = this.token;',
     'refresh token 过期后要重新登录，password 字段在 schema 里',

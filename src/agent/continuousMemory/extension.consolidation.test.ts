@@ -3,7 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Observation, Reflection } from './vendor/session-ledger/index.js';
-import { OM_OBSERVATIONS_RECORDED, OM_REFLECTIONS_RECORDED } from './vendor/session-ledger/index.js';
+import {
+  OM_OBSERVATIONS_RECORDED,
+  OM_REFLECTIONS_RECORDED,
+} from './vendor/session-ledger/index.js';
 
 const mocks = vi.hoisted(() => ({ runObserver: vi.fn(), runReflector: vi.fn() }));
 vi.mock('./vendor/agents/observer/agent.js', async (importOriginal) => ({
@@ -133,10 +136,15 @@ describe('continuous memory 落盘脱敏', () => {
     const written = JSON.stringify(appended);
     expect(written).not.toContain(FAKE_PAT);
     expect(written).not.toContain(FAKE_PEM_BODY);
-    const [recorded] = (appended[0]?.data as { observations: Observation[] }).observations;
-    expect(recorded).toMatchObject({ id: 'aaaaaaaaaaaa', sourceEntryIds: ['u1'], relevance: 'high' });
+    const [first, second] = appended as [Appended, Appended];
+    const [recorded] = (first.data as { observations: Observation[] }).observations;
+    expect(recorded).toMatchObject({
+      id: 'aaaaaaaaaaaa',
+      sourceEntryIds: ['u1'],
+      relevance: 'high',
+    });
     expect(recorded?.content).toContain('用户给了部署 token [REDACTED]');
-    const [reflected] = (appended[1]?.data as { reflections: Reflection[] }).reflections;
+    const [reflected] = (second.data as { reflections: Reflection[] }).reflections;
     expect(reflected).toEqual({ ...reflection, content: '部署依赖 [REDACTED]' });
   });
 });

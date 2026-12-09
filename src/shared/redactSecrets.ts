@@ -49,7 +49,15 @@ const QUOTED_KV = new RegExp(
   `(${SECRET_NAME}["']?\\s*[:=]\\s*)(["'])(?:\\\\[\\s\\S]|(?!\\2)[^\\\\])*\\2`,
   'gi'
 );
-const BARE_KV = new RegExp(`(${SECRET_NAME}["']?\\s*[:=]\\s*)([^\\s"'&,;}{\\]]+)`, 'gi');
+// `=` 后面紧跟 `=`/`>` 是比较或箭头函数（token === x、token => …），不是赋值
+const BARE_KV = new RegExp(`(${SECRET_NAME}["']?\\s*[:=](?![=>])\\s*)([^\\s"'&,;}{\\]]+)`, 'gi');
+/**
+ * 裸值其实是代码、不是密钥：类型名/关键字（password: string、token = await …）、
+ * 从常见代码根出发的成员访问（process.env.X、this.token、config.apiKey）、函数调用（getToken()）。
+ * 成员访问只认这些根：token=abc.def.ghi 这类点分值仍按密钥处理。
+ */
+const CODE_VALUE =
+  /^(?:(?:await|new|typeof|string|number|boolean|unknown|any|never|void|object|bigint|symbol)\)*$|(?:this|self|process\.env|import\.meta\.env|os\.environ|env|config|settings|options|opts|ctx|props|args|params|req|request|headers)(?:\.[A-Za-z_$][\w$]*)+\)*$|[a-z][\w$]*(?:\.[A-Za-z_$][\w$]*)*\()/;
 
 const POSIX_USER_DIR = /(^|[^\w])(\/(?:Users|home)\/)[^/\s"'`<>|]+(?=\/|\\|$|[\s"'`<>|])/g;
 const WIN_USER_DIR_ESCAPED =
@@ -79,7 +87,8 @@ export function redactSecrets(text: string, options: RedactSecretsOptions = {}):
     if (
       value === mask ||
       src.startsWith(mask, offset + prefix.length) ||
-      NON_SECRET_LITERALS.has(value.toLowerCase())
+      NON_SECRET_LITERALS.has(value.toLowerCase()) ||
+      CODE_VALUE.test(value)
     ) {
       return full;
     }
