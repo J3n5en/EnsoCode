@@ -69,16 +69,18 @@ export function pluginSessionKind(sessionId: string): PluginSessionKind {
   return sessionKindProbe?.(sessionId) ?? 'normal';
 }
 
-let projectRemoteProbe: ((sessionId: string) => boolean) | null = null;
+let projectRemoteProbe: ((sessionId: string) => boolean | undefined) | null = null;
 
-/** 会话项目是否在远端（SSH）由持有会话权威记录的 agent IPC 注入；没接上时一律按 false */
-export function setPluginProjectRemoteProbe(probe: ((sessionId: string) => boolean) | null): void {
+/** 会话项目是否在远端（SSH）由持有会话权威记录的 agent IPC 注入；没接上或解析不到归属时为 undefined */
+export function setPluginProjectRemoteProbe(
+  probe: ((sessionId: string) => boolean | undefined) | null
+): void {
   projectRemoteProbe = probe;
 }
 
 /** 插件调用上下文里的 projectRemote；子会话由调用方先换成所属主会话 id */
-export function pluginSessionProjectRemote(sessionId: string): boolean {
-  return projectRemoteProbe?.(sessionId) ?? false;
+export function pluginSessionProjectRemote(sessionId: string): boolean | undefined {
+  return projectRemoteProbe?.(sessionId);
 }
 
 /** 秘书把 GitHub 轮询静音记进 audit.jsonl。没接上时插件服务改记插件日志 */

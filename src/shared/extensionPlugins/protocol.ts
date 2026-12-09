@@ -412,7 +412,7 @@ export type MainToPluginHost =
       sessionKind?: PluginSessionKind;
       /** Main 推导的项目根；无本机项目为 null */
       projectRoot: string | null;
-      /** 会话所属项目在远端（SSH）；旧版 Main 不带 */
+      /** 会话所属项目在远端（SSH）；归属未知或旧版 Main 不带 */
       projectRemote?: boolean;
       /** 来自子会话时的来源；主会话不带 */
       agent?: PluginAgentSource;

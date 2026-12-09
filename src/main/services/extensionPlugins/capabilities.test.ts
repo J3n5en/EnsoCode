@@ -56,7 +56,7 @@ function createService(
     };
     notify?: (input: unknown) => boolean;
     sessionKind?: (sessionId: string) => 'normal' | 'secretary';
-    projectRemote?: (sessionId: string) => boolean;
+    projectRemote?: (sessionId: string) => boolean | undefined;
     sharedHost?: boolean;
     /** 沿用同一个目录模拟应用重启 */
     root?: string;

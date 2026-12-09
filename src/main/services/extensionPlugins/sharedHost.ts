@@ -346,7 +346,7 @@ export class SharedPluginSlot implements PluginProcessHandle {
         sessionId: options.sessionId,
         ...(options.sessionKind ? { sessionKind: options.sessionKind } : {}),
         projectRoot: options.projectRoot,
-        projectRemote: options.projectRemote === true,
+        ...(options.projectRemote !== undefined ? { projectRemote: options.projectRemote } : {}),
         ...(options.agent ? { agent: options.agent } : {}),
       });
     });

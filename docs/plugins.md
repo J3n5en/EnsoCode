@@ -318,7 +318,7 @@ export async function activate(enso) {
 | `config.set(patch)` | 改本插件的配置，只能在用户手势触发的调用里用（如命令、侧栏操作）。键须在 `configuration` 里声明，值为字符串、数字、布尔或 `null`（清除）；校验与落盘同设置页，返回 `{ ok: true }`，不合法报 `INVALID_ARGS` / `PLUGIN_ERROR` |
 | `mcp.tools()` / `mcp.call(server, tool, args?)` | 见下 |
 
-每次 `register` 都返回一个取消函数。`ctx` 含 `sessionId`（可能为 `null`）、`sessionKind`（`'secretary'` 是秘书会话，`'normal'` 是普通会话，子会话随所属主会话，没有会话时为 `null`；由宿主按会话的真实类型填写，插件传的参数改不了它）、`projectRoot`（当前会话的本机项目绝对路径，SSH 会话和没有本机项目时为 `null`）、`projectRemote`（会话所属项目在远端 SSH 时为 `true`，本地项目、没开文件夹、scratch、秘书、Bot 会话和没有会话的调用为 `false`；旧宿主没有该字段，插件应把 `undefined` 当「未知」，不要据此推断是本地会话）、`agent`（来自子会话时的来源，主会话和非会话调用为 `null`，见「子代理与 coworker」）、`invocationId`、`signal`（调用被取消或超时时 abort）和 `progress(text)`（只在工具调用里有效，见下）。
+每次 `register` 都返回一个取消函数。`ctx` 含 `sessionId`（可能为 `null`）、`sessionKind`（`'secretary'` 是秘书会话，`'normal'` 是普通会话，子会话随所属主会话，没有会话时为 `null`；由宿主按会话的真实类型填写，插件传的参数改不了它）、`projectRoot`（当前会话的本机项目绝对路径，SSH 会话和没有本机项目时为 `null`）、`projectRemote`（会话所属项目在远端 SSH 时为 `true`，本地项目、没开文件夹、scratch、秘书、Bot 会话和没有会话的调用为 `false`；btw 旁路会话跟随所属主会话，`projectRoot` 也取主会话的；旧宿主没有该字段，宿主解析不到会话归属时也没有，插件应把 `undefined` 当「未知」，不要据此推断是本地会话）、`agent`（来自子会话时的来源，主会话和非会话调用为 `null`，见「子代理与 coworker」）、`invocationId`、`signal`（调用被取消或超时时 abort）和 `progress(text)`（只在工具调用里有效，见下）。
 
 插件进程不继承 Enso 的环境变量，只保留 `PATH`、`HOME` 等运行必需项、`HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`（含小写写法）和清单 `env` 里声明的变量。上面这些宿主接口每次调用都回到主进程校验，校验失败抛带 `code` 的错误，见文末错误码。
 

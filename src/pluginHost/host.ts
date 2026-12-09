@@ -71,8 +71,8 @@ interface HandlerContext {
   /** 宿主按会话真实类型填写；没有会话时为 null */
   sessionKind: PluginSessionKind | null;
   projectRoot: string | null;
-  /** 会话所属项目在远端（SSH）；没有会话为 false */
-  projectRemote: boolean;
+  /** 会话所属项目在远端（SSH）；没有会话为 false，归属未知为 undefined */
+  projectRemote: boolean | undefined;
   /** 来自子会话时的来源；主会话与非会话调用为 null */
   agent: PluginAgentSource | null;
   invocationId: string;
@@ -734,7 +734,7 @@ export function runPluginHost(transport: HostTransport, options?: RunPluginHostO
       sessionId: message.sessionId,
       sessionKind: message.sessionId ? (message.sessionKind ?? 'normal') : null,
       projectRoot: message.projectRoot ?? null,
-      projectRemote: message.projectRemote === true,
+      projectRemote: message.projectRemote,
       agent: message.agent ?? null,
       invocationId: invocation.id,
       signal: invocation.controller.signal,

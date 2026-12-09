@@ -66,7 +66,7 @@ export interface PluginCallOptions {
   sessionId: string | null;
   sessionKind?: PluginSessionKind;
   projectRoot: string | null;
-  /** 会话所属项目在远端（SSH）；缺省按 false 发给插件 */
+  /** 会话所属项目在远端（SSH）；undefined 表示归属未知，原样不发给插件 */
   projectRemote?: boolean;
   agent?: PluginAgentSource;
   timeoutMs: number;
@@ -166,7 +166,7 @@ export class PluginProcess implements PluginProcessHandle {
         sessionId: options.sessionId,
         ...(options.sessionKind ? { sessionKind: options.sessionKind } : {}),
         projectRoot: options.projectRoot,
-        projectRemote: options.projectRemote === true,
+        ...(options.projectRemote !== undefined ? { projectRemote: options.projectRemote } : {}),
         ...(options.agent ? { agent: options.agent } : {}),
       });
     });

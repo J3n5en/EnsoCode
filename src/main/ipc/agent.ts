@@ -751,17 +751,23 @@ function authoritativeSpawnCwd(sessionId: string): string | null {
   return spawnCwdFromAuthority(sourceAuthority, (id) => sessionWorktree(id)?.path, sessionId);
 }
 
-/** 会话所属项目在远端（SSH）：只认权威记录；没有会话或项目时为 false */
-function sessionProjectRemote(sessionId: string): boolean {
-  const conversation = sourceAuthority?.conversation(sessionId);
-  if (!conversation) return false;
+/** 插件上下文按哪条会话的权威记录取项目：btw 旁路不落盘，跟随 Main 登记的主会话 */
+function pluginContextSessionId(sessionId: string): string {
+  return agentSessionIndex.btwParent(sessionId) ?? sessionId;
+}
+
+/** 会话所属项目在远端（SSH）：只认权威记录；解析不到会话归属时为 undefined（未知），不冒充本地 */
+function sessionProjectRemote(sessionId: string): boolean | undefined {
+  const conversation = sourceAuthority?.conversation(pluginContextSessionId(sessionId));
+  if (!conversation) return undefined;
   return sourceAuthority?.project(conversation.projectId)?.kind === 'ssh';
 }
 
 /** 插件 fs 代办的项目根：只认权威记录；SSH 会话的目录不在本机，返回 null */
 export function pluginProjectRoot(sessionId: string): string | null {
-  if (sessionProjectRemote(sessionId)) return null;
-  return authoritativeSpawnCwd(sessionId);
+  const contextId = pluginContextSessionId(sessionId);
+  if (sessionProjectRemote(contextId)) return null;
+  return authoritativeSpawnCwd(contextId);
 }
 
 /** 拉起声明了动态工具的插件；失败不阻塞会话启动 */
