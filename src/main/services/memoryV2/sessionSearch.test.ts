@@ -1396,8 +1396,19 @@ describe('sessionSearch: 会话原文落索引前脱敏', () => {
     try {
       expect(indexedTurns(reopened).length).toBeGreaterThan(0);
       expectNoSecret(indexedTurns(reopened));
+      // 模拟迁移提交前崩溃留下的 v9 标记：重跑迁移照样收敛，索引可再次重建
+      reopened.pragma('user_version = 9');
     } finally {
       reopened.close();
+    }
+    const rerun = openMemoryV2IndexDb(dbPath);
+    try {
+      expect(indexedTurns(rerun)).toEqual([]);
+      const hits = await searchHits({ sessionsDir: dir, query: 'deploy', db: rerun });
+      expect(hits.map((h) => h.entryId).sort()).toEqual(['a1', 'u1']);
+      expectNoSecret(indexedTurns(rerun));
+    } finally {
+      rerun.close();
     }
   });
 });

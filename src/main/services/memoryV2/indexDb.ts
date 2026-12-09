@@ -18,7 +18,10 @@ function loadBetterSqlite3(): typeof Database {
  *   消除冗余写入与潜在重复 posting 风险，同时加速写盘与全量重建。
  * - 零 sqlite-vec、零向量 BLOB、零 KG 实体与关系表。
  */
-export const MEMORY_V2_INDEX_SCHEMA_VERSION = 9;
+export const MEMORY_V2_INDEX_SCHEMA_VERSION = 10;
+
+/** v10 起会话原文落索引前脱敏；更早版本的会话 FTS 可能含密钥原文 */
+const SESSION_FTS_REDACTED_SINCE_VERSION = 10;
 
 export function openMemoryV2IndexDb(dbPath: string): Database.Database {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -32,7 +35,18 @@ export function openMemoryV2IndexDb(dbPath: string): Database.Database {
 
   const currentVersion = Number(db.pragma('user_version', { simple: true }) ?? 0);
   if (currentVersion < MEMORY_V2_INDEX_SCHEMA_VERSION) {
+    const purgeSessionFts =
+      currentVersion > 0 && currentVersion < SESSION_FTS_REDACTED_SINCE_VERSION;
+    // 删掉的旧行要清零，不能以空闲页形式留在库文件里
+    if (purgeSessionFts) db.pragma('secure_delete = ON');
     db.transaction(() => {
+      // v9 -> v10：丢弃未脱敏的会话 FTS（.jsonl 是权威源，下次检索按脱敏原文增量重建）
+      if (purgeSessionFts) {
+        db.exec(`
+          DROP TABLE IF EXISTS session_turns_fts;
+          DROP TABLE IF EXISTS session_fts_files;
+        `);
+      }
       db.exec(`
         CREATE TABLE IF NOT EXISTS docs (
           id            TEXT PRIMARY KEY,
@@ -181,6 +195,7 @@ export function openMemoryV2IndexDb(dbPath: string): Database.Database {
       }
       db.pragma(`user_version = ${MEMORY_V2_INDEX_SCHEMA_VERSION}`);
     }).immediate();
+    if (purgeSessionFts) db.pragma('secure_delete = OFF');
   }
 
   return db;
