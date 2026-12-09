@@ -102,6 +102,7 @@ const EVERY_SETTINGS_CATEGORY = {
   botTemplates: true,
   secretary: true,
   contacts: true,
+  reminders: true,
 } satisfies Record<SettingsCategory, true>;
 
 describe('SETTINGS_GROUPS', () => {

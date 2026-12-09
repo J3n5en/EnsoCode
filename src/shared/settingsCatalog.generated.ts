@@ -768,6 +768,14 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     description:
       'A virtual model appears as one model in the picker and routes each request to a real model: fallbacks on rate limits or outages, image-capable or larger-context members when needed, and the fast model for summaries.',
   },
+  { id: 'reminders.list', category: 'reminders', title: 'Scheduled reminders' },
+  {
+    id: 'reminders.root',
+    category: 'reminders',
+    title: 'Session reminders',
+    description:
+      'Reminders wake a conversation with a note. Agents set them with remind_me; you can add, pause or change them here.',
+  },
   {
     id: 'resources.root',
     category: 'resources',
