@@ -1619,6 +1619,29 @@ describe('代审优先、人类兜底', () => {
     expect(execute).toHaveBeenCalledOnce();
   });
 
+  // 代审记忆只在 assistant 档替代审免审；无人值守 supervised 的放行不能记账，
+  // 否则会话之后切到 assistant 档，这条从没在 assistant 档审过的调用直接免审
+  it('无人值守 supervised 的代审放行不写会话记忆：切到 assistant 档后同一命令仍要代审', async () => {
+    const review = vi.fn(async () => ({ decision: 'auto_allow' as const }));
+    const { gate } = setup('supervised', { review, autoReject: true });
+    const execute = vi.fn(async () => ({ content: [] }));
+    const tool = withApproval(gate, 'command', bashTool(execute));
+    expect(await run(tool, 'call-memo-1', 'make')).toBeUndefined();
+    gate.mode = 'assistant';
+    expect(await run(tool, 'call-memo-2', 'make')).toBeUndefined();
+    expect(review).toHaveBeenCalledTimes(2);
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it('assistant 档的代审放行照旧记账：同一命令第二次免审', async () => {
+    const review = vi.fn(async () => ({ decision: 'auto_allow' as const }));
+    const { gate } = setup('assistant', { review, autoReject: true });
+    const tool = withApproval(gate, 'command', bashTool());
+    expect(await run(tool, 'call-memo-3', 'make')).toBeUndefined();
+    expect(await run(tool, 'call-memo-4', 'make')).toBeUndefined();
+    expect(review).toHaveBeenCalledOnce();
+  });
+
   it('无人值守 + 代审 block：拒绝，理由写明代审不通过、没人可问、别重试', async () => {
     const review = vi.fn(async () => ({ decision: 'block' as const, rationale: 'critical' }));
     const { gate, decisions } = setup('assistant', { review, autoReject: true });
