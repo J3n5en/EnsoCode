@@ -1641,7 +1641,10 @@ export class MemoryV2Store {
 
     const finalCodeAnchors =
       input.codeAnchors !== undefined
-        ? normalizeCodeAnchors(input.codeAnchors)
+        ? normalizeCodeAnchors(input.codeAnchors).map((anchor) => ({
+            ...anchor,
+            excerpt: redactSecrets(anchor.excerpt),
+          }))
         : (prevParsed?.frontmatter.codeAnchors ?? []);
 
     const frontmatter: MemoryV2Frontmatter = {
