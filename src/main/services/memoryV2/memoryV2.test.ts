@@ -142,7 +142,13 @@ describe('shared/memory/v2 pure helpers', () => {
     ].join('\n');
     expect(extractWikiLinks(md)).toEqual(['decisions/memory-v2.md']);
 
-    const aroundFence = ['前文 ` 落单', '```', 'code', '```', '[[decisions/a.md]] 后文 ` 落单'].join('\n');
+    const aroundFence = [
+      '前文 ` 落单',
+      '```',
+      'code',
+      '```',
+      '[[decisions/a.md]] 后文 ` 落单',
+    ].join('\n');
     expect(extractWikiLinks(aroundFence)).toEqual(['decisions/a.md']);
   });
 

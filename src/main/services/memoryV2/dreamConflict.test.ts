@@ -1565,12 +1565,20 @@ describe('review #913: merge / broken-link wording does not unlock high-authorit
     '- PR 描述需写清 Why、改动文件与验证方式，截图走 gh CLI 上传附件。',
   ];
   const STAGING_RULE = RULES[2];
-  const DEAD_LINK_LINE = '- 历史参考 [[decisions/old-removed.md]]，相关背景见 [[decisions/valid-ref.md]]。';
+  const DEAD_LINK_LINE =
+    '- 历史参考 [[decisions/old-removed.md]]，相关背景见 [[decisions/valid-ref.md]]。';
   const linkTargets = collectWikiLinkTargets([
     { relPath: 'decisions/release.md' },
     { relPath: 'decisions/valid-ref.md' },
   ]);
-  const MERGE_REASONS = ['合并发版文档', '整合规则', '归并重复条目', '清理冲突', 'fix link', 'merge docs'];
+  const MERGE_REASONS = [
+    '合并发版文档',
+    '整合规则',
+    '归并重复条目',
+    '清理冲突',
+    'fix link',
+    'merge docs',
+  ];
 
   function releaseDoc(source: 'user_stated' | 'observed', body: string) {
     return makeDoc({ relPath: 'decisions/release.md', category: 'decisions', source, body });
@@ -1643,7 +1651,10 @@ describe('review #913: merge / broken-link wording does not unlock high-authorit
     const claim = '发布前不再需要 staging smoke 回归，直接 release。';
     const conflict = `## Pending Conflict\n- [2026-12-01 (s1)] Unconfirmed conflicting claim: ${claim}`;
     for (const source of ['user_stated', 'observed'] as const) {
-      const existing = releaseDoc(source, `${[...RULES, DEAD_LINK_LINE].join('\n')}\n\n${conflict}`);
+      const existing = releaseDoc(
+        source,
+        `${[...RULES, DEAD_LINK_LINE].join('\n')}\n\n${conflict}`
+      );
       const proposedBody = [
         ...RULES.map((l) =>
           l === STAGING_RULE ? '- 发布 release 前不再需要 staging smoke 回归，直接上线。' : l

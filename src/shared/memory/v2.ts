@@ -403,8 +403,7 @@ function stripMarkdownCode(markdown: string): string {
       if (close && close[0] === fence[0] && close.length >= fence.length) fence = null;
       continue;
     }
-    const open =
-      line.match(/^ {0,3}(`{3,})[^`]*$/)?.[1] ?? line.match(/^ {0,3}(~{3,})/)?.[1];
+    const open = line.match(/^ {0,3}(`{3,})[^`]*$/)?.[1] ?? line.match(/^ {0,3}(~{3,})/)?.[1];
     if (open) {
       fence = open;
       // 围栏会打断段落：留一个空行当块边界，免得围栏前后的落单反引号被配成一对
@@ -416,7 +415,10 @@ function stripMarkdownCode(markdown: string): string {
   const withoutFences = keptLines.join('\n');
   if (!withoutFences.includes('`')) return withoutFences;
   // 行内代码段不跨段落：按空行分块各自配对
-  return withoutFences.split(/(\n[ \t]*\n)/).map(stripInlineCode).join('');
+  return withoutFences
+    .split(/(\n[ \t]*\n)/)
+    .map(stripInlineCode)
+    .join('');
 }
 
 function stripInlineCode(text: string): string {
