@@ -50,6 +50,14 @@ describe('sidebarCustomizeStorage', () => {
     });
   });
 
+  it('keeps valid move-back-to-inbox timestamps and drops bad ones', () => {
+    const sanitized = sanitizeSidebarCustomize({
+      inboxReopenedAt: { a: 2000, bad: 0, text: 'x' },
+    });
+    expect(sanitized.inboxReopenedAt).toEqual({ a: 2000 });
+    expect(sanitizeSidebarCustomize({}).inboxReopenedAt).toEqual({});
+  });
+
   it('persists updates to localStorage and notifies subscribers', () => {
     let notified = 0;
     const unsubscribe = subscribeSidebarCustomize(() => {

@@ -9,10 +9,12 @@ import {
   computeConversationSubtitle,
   effectiveGroupBy,
   filterSidebarConversationIds,
+  isConversationInboxResolved,
   isSortLocked,
   projectViewConversationIds,
   sortConversationIds,
   sortProjectsByPreference,
+  toggleInboxResolution,
   unreadConversationIds,
 } from './sidebarCustomize';
 
@@ -300,5 +302,22 @@ describe('sidebarCustomize pure selectors', () => {
     const unfiltered = projectViewConversationIds(['recent', 'old'], new Set(filtered), false);
     expect(unfiltered.shown).toEqual(['recent', 'old']);
     expect(unfiltered.removable).toEqual(['recent', 'old']);
+  });
+
+  it('moves an auto-resolved conversation back to the inbox and lets it auto-resolve later', () => {
+    const stale = makeConv('stale', { lastActiveAt: NOW - 5 * DAY_MS });
+    const conversations: Record<string, CustomizeConversation> = { stale };
+    const resolvedAt = (state: typeof DEFAULT_SIDEBAR_CUSTOMIZE, now: number) =>
+      isConversationInboxResolved('stale', stale, conversations, new Set(), state, now);
+
+    let state = { ...DEFAULT_SIDEBAR_CUSTOMIZE, inboxAutoResolveDays: 3 as const };
+    expect(resolvedAt(state, NOW)).toBe(true);
+
+    state = toggleInboxResolution(state, 'stale', true, NOW);
+    expect(resolvedAt(state, NOW)).toBe(false);
+    expect(resolvedAt(state, NOW + 4 * DAY_MS)).toBe(true);
+
+    state = toggleInboxResolution(state, 'stale', false, NOW + DAY_MS);
+    expect(resolvedAt(state, NOW + DAY_MS)).toBe(true);
   });
 });
