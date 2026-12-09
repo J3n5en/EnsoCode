@@ -7,7 +7,7 @@ import { AGY_API_ID, AGY_PROVIDER_ID } from '@shared/agy/constants';
 import { CURSOR_SDK_API_ID } from '@shared/cursorSdk/constants';
 import { directModelFor } from '../virtualModels';
 import { type EvictedItem, selectKeptBoundary } from './budget';
-import { recordCompactCancel } from './cancel';
+import { recordCompactCancel, resetCompactCancel } from './cancel';
 import { BUDGETS, type CompactMode, chunkMessages, type MessageChunk } from './chunk';
 import { extractCompactFacts } from './extract';
 import {
@@ -161,18 +161,23 @@ export function createEnsoCompactHandler(options: EnsoCompactOptions = {}) {
         savingBaseline: event.reason === 'manual' ? undefined : tokensBefore,
       });
       if ('fail' in cut) {
-        recordCompactCancel(ctx.sessionManager, {
-          reason: cut.fail,
-          budget: cut.budget,
-          estimatedAfter: cut.estimatedAfter,
-          tokensBefore,
-          ...(contextWindow ? { contextWindow } : {}),
-        });
+        recordCompactCancel(
+          ctx.sessionManager,
+          {
+            reason: cut.fail,
+            budget: cut.budget,
+            estimatedAfter: cut.estimatedAfter,
+            tokensBefore,
+            ...(contextWindow ? { contextWindow } : {}),
+          },
+          event.reason
+        );
         return { cancel: true };
       }
       keptId = cut.firstKeptEntryId;
       evicted = cut.evicted;
     }
+    resetCompactCancel(ctx.sessionManager);
     const keptIndex = branch.findIndex((entry) => entry.id === keptId);
     const extra = origin >= 0 && keptIndex > origin ? branch.slice(origin, keptIndex) : [];
     let prepared: { facts: CompactFacts; transcript: string; chunks: MessageChunk[] };
