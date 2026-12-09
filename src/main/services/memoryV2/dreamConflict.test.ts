@@ -1387,4 +1387,15 @@ describe('review #907: unchanged body with new metadata is not a no-op', () => {
     expect(doc?.verifiedAt).toBeTruthy();
     store.close();
   });
+
+  it('still skips a write that changes neither body nor metadata', () => {
+    const existing = makeDoc({ relPath: 'experiences/build.md', category: 'experiences', body });
+    expect(
+      isLowValueOrBloatingUpsert({
+        existing,
+        proposedBody: ` ${body}\n`,
+        metadata: { title: existing.title, keywords: existing.keywords },
+      })
+    ).toEqual({ blocked: true, code: 'noop_update' });
+  });
 });

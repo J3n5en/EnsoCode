@@ -146,27 +146,46 @@ export function isSinglePrLogMemoryPath(relPath: string): boolean {
 
 /**
  * 拦截低价值空改与对已超长主题的继续追加膨胀：
- * - 正文归一化后与原文完全一致 -> `noop_update`；
- * - 理由仅为“再次确认/重申现有规则”且长度变化 < 120 字符 -> `noop_update`；
+ * - 元数据不变且正文归一化后与原文完全一致 -> `noop_update`；
+ * - 元数据不变且理由仅为“再次确认/重申现有规则”、长度变化 < 120 字符 -> `noop_update`；
  * - 目标已是超长主题（> 3000 字符）且非 contested 却继续写得更长 -> `oversized_append`。
+ * 收紧关键词、打 verified 核验戳这类正文不变的写入是真更新，不算空改。
  */
 export function isLowValueOrBloatingUpsert(input: {
   existing?: MemoryV2Doc | null;
   proposedBody: string;
   reason?: string;
   contested?: boolean;
+  metadata?: {
+    title?: string;
+    abstract?: string;
+    keywords?: readonly string[];
+    status?: string;
+    supersededBy?: string;
+    verify?: boolean;
+  };
 }): { blocked: boolean; code?: 'noop_update' | 'oversized_append' } {
-  const { existing, proposedBody, reason, contested } = input;
+  const { existing, proposedBody, reason, contested, metadata = {} } = input;
   if (!existing) return { blocked: false };
 
   const trimmedProposed = proposedBody.trim();
   const trimmedExisting = existing.body.trim();
+  const metadataChanged =
+    metadata.verify === true ||
+    Boolean(metadata.title && metadata.title !== existing.title) ||
+    Boolean(metadata.abstract && metadata.abstract !== existing.abstract) ||
+    Boolean(
+      metadata.keywords?.length && metadata.keywords.join('\n') !== existing.keywords.join('\n')
+    ) ||
+    Boolean(metadata.status && metadata.status !== (existing.status ?? 'active')) ||
+    Boolean(metadata.supersededBy && metadata.supersededBy !== existing.supersededBy);
 
-  if (normalizeCompact(trimmedProposed) === normalizeCompact(trimmedExisting)) {
+  if (!metadataChanged && normalizeCompact(trimmedProposed) === normalizeCompact(trimmedExisting)) {
     return { blocked: true, code: 'noop_update' };
   }
 
   if (
+    !metadataChanged &&
     CONFIRM_EXISTING_REASON_RE.test((reason ?? '').trim()) &&
     Math.abs(trimmedProposed.length - trimmedExisting.length) < 120
   ) {
@@ -1267,6 +1286,14 @@ export async function runDreamStage2(
               proposedBody: finalBody,
               reason: op.reason,
               contested: op.contested,
+              metadata: {
+                title: finalTitle,
+                abstract: finalAbstract,
+                keywords: finalKeywords,
+                status: finalStatus,
+                supersededBy: finalSupersededBy,
+                verify: finalVerify,
+              },
             });
             if (upsertGate.blocked) {
               continue;

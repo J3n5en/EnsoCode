@@ -798,6 +798,14 @@ export async function runAgenticDream(
               proposedBody: finalBody,
               reason: finalReason,
               contested: act.contested === true || conflictGuarded,
+              metadata: {
+                title: finalTitle,
+                abstract: finalAbstract,
+                keywords: finalKeywords,
+                status: requestedStatus,
+                supersededBy: validReplacement,
+                verify: requestedVerify,
+              },
             });
             if (valueGate.blocked) {
               if (valueGate.code === 'noop_update') {
