@@ -4077,6 +4077,45 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
     upgraded.close();
   });
 
+  it('SQLite 索引库 v8 -> v9：补 code_anchors_json，重复启动与半途迁移都幂等，旧版写法仍可写入', () => {
+    const dir = makeTempDir('enso-schema-v8-v9-');
+    const dbPath = path.join(dir, 'index.db');
+    const seeded = openMemoryV2IndexDb(dbPath);
+    seeded.exec(`
+      ALTER TABLE docs DROP COLUMN code_anchors_json;
+      INSERT INTO docs (id, space_id, rel_path, category, title, abstract, body, source, content_hash, created_at, updated_at)
+      VALUES ('proj:m/decisions/a.md', 'proj:m', 'decisions/a.md', 'decisions', 'A', 'abs', 'body', 'observed', 'hash1', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z');
+      PRAGMA user_version = 8;
+    `);
+    seeded.close();
+
+    const readAnchors = (db: ReturnType<typeof openMemoryV2IndexDb>) =>
+      db.prepare('SELECT code_anchors_json FROM docs WHERE id = ?').get('proj:m/decisions/a.md');
+
+    const upgraded = openMemoryV2IndexDb(dbPath);
+    expect(upgraded.pragma('user_version', { simple: true })).toBe(MEMORY_V2_INDEX_SCHEMA_VERSION);
+    expect(readAnchors(upgraded)).toEqual({ code_anchors_json: '[]' });
+    // 模拟迁移提交前崩溃：列已存在但 user_version 仍为 8
+    upgraded.pragma('user_version = 8');
+    upgraded.close();
+
+    const reopened = openMemoryV2IndexDb(dbPath);
+    expect(reopened.pragma('user_version', { simple: true })).toBe(MEMORY_V2_INDEX_SCHEMA_VERSION);
+    expect(readAnchors(reopened)).toEqual({ code_anchors_json: '[]' });
+    // 回退到旧版（v8 写法不带 code_anchors_json）后对 v9 库写入不报错
+    reopened
+      .prepare(
+        `INSERT INTO docs (id, space_id, rel_path, category, title, abstract, body, source, content_hash, created_at, updated_at)
+         VALUES ('proj:m/decisions/b.md', 'proj:m', 'decisions/b.md', 'decisions', 'B', 'abs', 'body', 'observed', 'hash2', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`
+      )
+      .run();
+    reopened.close();
+
+    const again = openMemoryV2IndexDb(dbPath);
+    expect(again.prepare('SELECT COUNT(*) AS n FROM docs').get()).toEqual({ n: 2 });
+    again.close();
+  });
+
   it('检索生命周期语义：默认隐藏 deprecated、includeDeprecated 降权、排除 1-hop 扩展、新鲜核验微幅提权', () => {
     const dir = makeTempDir('enso-lifecycle-search-');
     const store = new MemoryV2Store(dir);
