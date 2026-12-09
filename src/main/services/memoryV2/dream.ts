@@ -701,7 +701,7 @@ const HARD_ANCHOR_RE = /`([^`\n]{4,80})`|\[\[([^\]\n]{3,80})\]\]/g;
 const CONDITION_GUARD_RE =
   /(?:仅在|除非|严禁|禁止|不得|不要|切勿|不能|\bonly\s+(?:when|if|in|for)\b|\bunless\b|\bnever\b|\bmust\s+not\b|\bdo\s+not\b|\bdon't\b)/i;
 const SLIM_OR_CLEANUP_REASON_RE =
-  /压缩|精简|瘦身|去重|断链|slim|compress|distill|dedup|broken link/i;
+  /压缩|精简|瘦身|去重|断链|合并|并入|整合|归并|清理|slim|compress|distill|dedup|merge|consolidat|fold|clean|broken link|fix.*link/i;
 const MAX_PENDING_CONFLICT_BULLETS = 3;
 
 /**

@@ -391,13 +391,94 @@ const MARKDOWN_MD_LINK_RE = /\[[^\]]{1,120}\]\(([^)\s]{1,180}\.md(?:#[^)]*)?)\)/
 const EXTERNAL_LINK_RE = /^(https?:|mailto:|file:|#)/i;
 
 /**
+ * 剥离 Markdown 围栏代码块（``` / ~~~）与行内反引号代码段（`...`），
+ * 避免示例语法被误判为真实站内 Wiki 互链。行内代码段替换为单个空格以保留 `` [`label`](target.md) `` 类链接。
+ */
+function stripMarkdownCode(markdown: string): string {
+  const keptLines: string[] = [];
+  let fence: string | null = null;
+  for (const line of markdown.split(/\r?\n/)) {
+    if (fence !== null) {
+      const close = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/)?.[1];
+      if (close && close[0] === fence[0] && close.length >= fence.length) fence = null;
+      continue;
+    }
+    const open = line.match(/^ {0,3}(`{3,})[^`]*$/)?.[1] ?? line.match(/^ {0,3}(~{3,})/)?.[1];
+    if (open) {
+      fence = open;
+      // 围栏会打断段落：留一个空行当块边界，免得围栏前后的落单反引号被配成一对
+      keptLines.push('');
+      continue;
+    }
+    keptLines.push(line);
+  }
+  const withoutFences = keptLines.join('\n');
+  if (!withoutFences.includes('`')) return withoutFences;
+  // 行内代码段不跨段落：按空行分块各自配对
+  return withoutFences
+    .split(/(\n[ \t]*\n)/)
+    .map(stripInlineCode)
+    .join('');
+}
+
+function stripInlineCode(text: string): string {
+  if (!text.includes('`')) return text;
+  let out = '';
+  let i = 0;
+  const len = text.length;
+  while (i < len) {
+    if (text[i] !== '`') {
+      const nextTick = text.indexOf('`', i);
+      if (nextTick === -1) {
+        out += text.slice(i);
+        break;
+      }
+      out += text.slice(i, nextTick);
+      i = nextTick;
+    }
+    let openEnd = i;
+    while (openEnd < len && text[openEnd] === '`') openEnd++;
+    const tickCount = openEnd - i;
+
+    let j = openEnd;
+    let closeStart = -1;
+    while (j < len) {
+      const next = text.indexOf('`', j);
+      if (next === -1) break;
+      let runEnd = next;
+      while (runEnd < len && text[runEnd] === '`') runEnd++;
+      if (runEnd - next === tickCount) {
+        closeStart = next;
+        j = runEnd;
+        break;
+      }
+      j = runEnd;
+    }
+
+    if (closeStart !== -1) {
+      out += ' ';
+      i = j;
+    } else {
+      out += text.slice(i, openEnd);
+      i = openEnd;
+    }
+  }
+  return out;
+}
+
+/**
  * 从 Markdown 正文提取站内 Wiki 互链（同时支持 `[[target]]` / `[[target|别名]]` 与 `[文案](target.md)`）。
- * 自动过滤外链（http/https/mailto）、纯锚点与自引用，并归一化为安全 relPath。
+ * 自动忽略围栏代码块与行内反引号代码段中的示例语法，过滤外链（http/https/mailto）、纯锚点与自引用，并归一化为安全 relPath。
  */
 export function extractWikiLinks(markdown: string, currentRelPath?: string): string[] {
   if (!markdown) return [];
-  const hasWiki = markdown.includes('[[');
-  const hasMd = markdown.includes('.md') || markdown.includes('.MD');
+  if (!markdown.includes('[[') && !markdown.includes('.md') && !markdown.includes('.MD')) {
+    return [];
+  }
+
+  const prose = stripMarkdownCode(markdown);
+  const hasWiki = prose.includes('[[');
+  const hasMd = prose.includes('.md') || prose.includes('.MD');
   if (!hasWiki && !hasMd) return [];
 
   const found = new Set<string>();
@@ -412,18 +493,18 @@ export function extractWikiLinks(markdown: string, currentRelPath?: string): str
 
   if (hasWiki) {
     WIKI_BRACKET_LINK_RE.lastIndex = 0;
-    let m = WIKI_BRACKET_LINK_RE.exec(markdown);
+    let m = WIKI_BRACKET_LINK_RE.exec(prose);
     while (m !== null) {
       pushTarget(m[1]);
-      m = WIKI_BRACKET_LINK_RE.exec(markdown);
+      m = WIKI_BRACKET_LINK_RE.exec(prose);
     }
   }
   if (hasMd) {
     MARKDOWN_MD_LINK_RE.lastIndex = 0;
-    let m = MARKDOWN_MD_LINK_RE.exec(markdown);
+    let m = MARKDOWN_MD_LINK_RE.exec(prose);
     while (m !== null) {
       pushTarget(m[1]);
-      m = MARKDOWN_MD_LINK_RE.exec(markdown);
+      m = MARKDOWN_MD_LINK_RE.exec(prose);
     }
   }
 

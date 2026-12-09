@@ -116,6 +116,42 @@ describe('shared/memory/v2 pure helpers', () => {
     ]);
   });
 
+  it('extractWikiLinks 忽略围栏代码块与行内反引号代码段中的示例链接，同时保留正文真实链接', () => {
+    const md = [
+      '语法对比：`[[x.md]]` vs `[[x]]`，以及 `` `[[double.md]]` `` 和 `[inline](inline.md)`。',
+      '```markdown',
+      '[[foo.md]]',
+      '[a](bar.md)',
+      '```',
+      '~~~md',
+      '[[tilde-foo.md]]',
+      '[b](tilde-bar.md)',
+      '~~~',
+      '正文真实链接：[[decisions/memory-v2.md]] 与 [`架构`](architecture/overview.md)。',
+    ].join('\n');
+    expect(extractWikiLinks(md)).toEqual(['decisions/memory-v2.md', 'architecture/overview.md']);
+  });
+
+  it('extractWikiLinks 不把不同段落里的落单反引号配成代码段吞掉中间的真实链接', () => {
+    const md = [
+      '分隔符用 ` 字符。',
+      '',
+      '真实链接 [[decisions/memory-v2.md]]。',
+      '',
+      '结尾再提一次 ` 字符。',
+    ].join('\n');
+    expect(extractWikiLinks(md)).toEqual(['decisions/memory-v2.md']);
+
+    const aroundFence = [
+      '前文 ` 落单',
+      '```',
+      'code',
+      '```',
+      '[[decisions/a.md]] 后文 ` 落单',
+    ].join('\n');
+    expect(extractWikiLinks(aroundFence)).toEqual(['decisions/a.md']);
+  });
+
   it('frontmatter 编解码可无损往返', () => {
     const raw = serializeMemoryMarkdown(
       {

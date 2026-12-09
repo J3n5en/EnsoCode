@@ -1399,3 +1399,279 @@ describe('review #907: unchanged body with new metadata is not a no-op', () => {
     ).toEqual({ blocked: true, code: 'noop_update' });
   });
 });
+
+describe('conflict-guard false-positive polish for merges & broken-link repairs', () => {
+  it('allows merging another doc into a high-authority doc that keeps every prior rule while removing a dead link', () => {
+    const existingBody = [
+      '## 视觉验收标准',
+      '- 任何 UI 改动完成后必须通过 CDP 截图目视检查，严禁仅靠单测或口头确认直接宣称完成。',
+      '- 重点核对布局对齐、对比度、暗色主题与窗口缩放边界，确认无遮挡、无溢出、无闪烁。',
+      '- 截图证据需覆盖默认态、悬停态与错误态，关联参考 [[preferences/deleted.md]] 与 [[preferences/cdp-guide.md]]。',
+      '- 发现视觉回归时必须先定位对应组件样式与状态流，禁止使用 `!important` 或硬编码像素值糊弄。',
+      '- 每次验收前确认运行 `pnpm dev` 启动的是当前工作区最新构建，避免旧进程缓存造成误判。',
+      '- 遇到复杂弹窗或滚动容器时，额外检查键盘焦点、ESC 关闭行为与滚动条遮挡情况，确保交互体验与视觉呈现保持一致。',
+      '- 对齐设计稿细节时保留原有间距比例与信息层级，不要引入多余的阴影、边框或动画噪音，保证界面克制耐看。',
+      '- 暗色与浅色主题切换后必须复查文本可读性、分割线对比度与图标高亮状态，避免硬编码浅色背景残留。',
+      '- 列表虚拟滚动与长文本截断场景需要验证省略号、tooltip 提示以及窄窗口下的换行表现，确保不出现横向溢出。',
+      '- 动效与过渡保持克制且响应迅速，严禁在高频交互路径上叠加卡顿动画或导致重排抖动。',
+    ].join('\n');
+    expect(existingBody.length).toBeGreaterThan(450);
+
+    const existing = makeDoc({
+      relPath: 'preferences/ui-visual-acceptance.md',
+      category: 'preferences',
+      source: 'user_stated',
+      body: existingBody,
+    });
+    const linkTargets = collectWikiLinkTargets([
+      { relPath: 'preferences/ui-visual-acceptance.md' },
+      { relPath: 'preferences/cdp-guide.md' },
+    ]);
+
+    const mergedBody = [
+      ...existingBody.replace('[[preferences/deleted.md]] 与 ', '').split('\n'),
+      '',
+      '## 合并补充：PR 截图上传规范',
+      '- 提交 PR 附带视觉证据时，统一通过 `gh pr edit <n> --body-file body.md --attach ./shot.png#说明` 真实上传。',
+      '- 严禁提交本地绝对路径、禁止创建图床分支或借助浏览器手工粘贴图片链接。',
+      '- 正文中使用相同相对路径引用截图，由 gh CLI 自动改写为公开可访问的 GitHub 附件 URL。',
+      '- 若 uploads.github.com 出现服务端 500/502 故障，等待恢复后重试同一命令即可，无需切换方案。',
+      '- 截图命名遵循 `<feature>-<state>.png`，便于评审快速对照修改前后的真实渲染效果。',
+    ].join('\n');
+    expect(mergedBody.length).toBeGreaterThan(existingBody.length);
+
+    const resWithDeadLink = detectHighAuthorityConflictGuard({
+      existing,
+      proposedBody: mergedBody,
+      reason: '合并 PR 截图规范并清理失效链接',
+      linkTargets,
+      nowIso: '2026-12-09T00:00:00.000Z',
+    });
+    expect(resWithDeadLink.guarded).toBe(false);
+    expect(resWithDeadLink.contested).toBe(false);
+    expect(resWithDeadLink.body).toBe(mergedBody);
+
+    // Same merge without any broken link in existing still passes via merge/consolidation exemption
+    const existingWithoutDeadLink = makeDoc({
+      relPath: 'preferences/ui-visual-acceptance.md',
+      category: 'preferences',
+      source: 'user_stated',
+      body: existingBody.replace('[[preferences/deleted.md]] 与 ', ''),
+    });
+    const resMergeOnly = detectHighAuthorityConflictGuard({
+      existing: existingWithoutDeadLink,
+      proposedBody: mergedBody,
+      reason: '合并 PR 截图规范到视觉验收文档',
+      linkTargets,
+      nowIso: '2026-12-09T00:00:00.000Z',
+    });
+    expect(resMergeOnly.guarded).toBe(false);
+    expect(resMergeOnly.contested).toBe(false);
+    expect(resMergeOnly.body).toBe(mergedBody);
+  });
+
+  it('allows replacing a broken link and appending details, but keeps a user_stated backtick anchor', () => {
+    const existingBody = [
+      '## 在正确层级做验证',
+      '- 排查状态不更新或输入无响应时，不要只盯着当前组件猜测，必须沿完整链路逐层验证。',
+      '- 优先使用 CDP 截图、IPC 返回值与持久化文件核对可观察事实，参考 [[experiences/removed-old-note.md]]。',
+      '- 启动隔离实例时曾误记旧环境变量 `ENSO_OLD_PROFILE_DIR`，实际需确认与当前版本启动参数一致。',
+      '- 严禁在未复现真实链路的情况下直接宣称根因已修复，每次回归都应留下可复现的验证步骤与边界条件记录。',
+    ].join('\n');
+    const existing = makeDoc({
+      relPath: 'experiences/verify-the-right-layer.md',
+      category: 'experiences',
+      source: 'user_stated',
+      body: existingBody,
+    });
+    const linkTargets = collectWikiLinkTargets([
+      { relPath: 'experiences/verify-the-right-layer.md' },
+      { relPath: 'preferences/verification-isolation.md' },
+    ]);
+
+    const repairedBody = [
+      ...existingBody
+        .replace('[[experiences/removed-old-note.md]]', '[[preferences/verification-isolation.md]]')
+        .split('\n'),
+      '- 新增核验：对于跨进程时序问题，需同时检查 worker 事件落盘顺序与 renderer reducer 的 seq 丢弃逻辑。',
+    ].join('\n');
+    expect(repairedBody.length).toBeGreaterThan(existingBody.length);
+
+    const res = detectHighAuthorityConflictGuard({
+      existing,
+      proposedBody: repairedBody,
+      reason: 'replace broken link',
+      linkTargets,
+      nowIso: '2026-12-09T00:00:00.000Z',
+    });
+    expect(res.guarded).toBe(false);
+    expect(res.contested).toBe(false);
+    expect(res.body).toBe(repairedBody);
+    expect(res.body).not.toContain('removed-old-note.md');
+
+    const envVarRewrite = detectHighAuthorityConflictGuard({
+      existing,
+      proposedBody: repairedBody.replace('`ENSO_OLD_PROFILE_DIR`', '`ENSO_USER_DATA_DIR`'),
+      reason: 'update verified env var and replace broken link',
+      linkTargets,
+      nowIso: '2026-12-09T00:00:00.000Z',
+    });
+    expect(envVarRewrite.guarded).toBe(true);
+    expect(envVarRewrite.body.split('## Pending Conflict')[0]).toContain('`ENSO_OLD_PROFILE_DIR`');
+  });
+
+  it('still guards true contradictions (PostgreSQL->MySQL or dropping --frozen-lockfile without merge/broken-link context)', () => {
+    const dbDoc = makeDoc({
+      body: 'Use PostgreSQL 16 as the primary relational database across all production and staging environments. Never migrate to MySQL without explicit sign-off.',
+    });
+    const dbRes = detectHighAuthorityConflictGuard({
+      existing: dbDoc,
+      proposedBody:
+        'Use MySQL 8 as the primary relational database across all production and staging environments. Never migrate to SQLite without explicit sign-off.',
+      reason: 'observed MySQL 8 in recent local test container',
+      nowIso: '2026-12-09T00:00:00.000Z',
+    });
+    expect(dbRes.guarded).toBe(true);
+    expect(dbRes.contested).toBe(true);
+    expect(dbRes.body).toContain('PostgreSQL 16');
+    expect(dbRes.body).toContain('## Pending Conflict');
+
+    const flagDoc = makeDoc({
+      relPath: 'decisions/release.md',
+      category: 'decisions',
+      source: 'user_stated',
+      body: '每次发版前先运行完整构建、静态类型检查、代码规范检查与打包脚本，安装依赖时固定使用 `--frozen-lockfile` 保持锁文件一致，严禁跳过校验直接推送，仅在本地调试阶段可跳过签名步骤。',
+    });
+    const flagRes = detectHighAuthorityConflictGuard({
+      existing: flagDoc,
+      proposedBody:
+        '每次发版前先运行完整构建、静态类型检查、代码规范检查与打包脚本，安装依赖时保持锁文件一致并加速本地构建流程，严禁跳过校验直接推送，仅在本地调试阶段可跳过签名步骤，同时记录构建耗时便于后续排查性能退化。',
+      reason: '合并发版步骤并整理文案',
+      nowIso: '2026-12-09T00:00:00.000Z',
+    });
+    expect(flagRes.guarded).toBe(true);
+    expect(flagRes.contested).toBe(true);
+    expect(flagRes.body).toContain('`--frozen-lockfile`');
+    expect(flagRes.body).toContain('## Pending Conflict');
+  });
+});
+
+describe('review #913: merge / broken-link wording does not unlock high-authority rewrites', () => {
+  const RULES = [
+    '## 发版规则',
+    '- 提交前必须运行 `pnpm test:changed`，跨模块改动再跑全量 `pnpm typecheck` 与 lint。',
+    '- 发布 release 前在 staging 环境跑一轮 smoke 回归，并记录 rollback 步骤与负责人。',
+    '- 合并统一用 squash，分支名用 feat/slug 格式，从 origin/main 切出后普通 push。',
+    '- PR 描述需写清 Why、改动文件与验证方式，截图走 gh CLI 上传附件。',
+  ];
+  const STAGING_RULE = RULES[2];
+  const DEAD_LINK_LINE =
+    '- 历史参考 [[decisions/old-removed.md]]，相关背景见 [[decisions/valid-ref.md]]。';
+  const linkTargets = collectWikiLinkTargets([
+    { relPath: 'decisions/release.md' },
+    { relPath: 'decisions/valid-ref.md' },
+  ]);
+  const MERGE_REASONS = [
+    '合并发版文档',
+    '整合规则',
+    '归并重复条目',
+    '清理冲突',
+    'fix link',
+    'merge docs',
+  ];
+
+  function releaseDoc(source: 'user_stated' | 'observed', body: string) {
+    return makeDoc({ relPath: 'decisions/release.md', category: 'decisions', source, body });
+  }
+
+  it('keeps a user_stated rule when the model deletes it under a merge/cleanup reason', () => {
+    const existing = releaseDoc('user_stated', RULES.join('\n'));
+    const withoutStaging = RULES.filter((l) => l !== STAGING_RULE).join('\n');
+    for (const reason of MERGE_REASONS) {
+      const res = detectHighAuthorityConflictGuard({
+        existing,
+        proposedBody: withoutStaging,
+        reason,
+        linkTargets,
+        nowIso: '2026-12-09T00:00:00.000Z',
+      });
+      expect(res.guarded, reason).toBe(true);
+      expect(res.body.split('## Pending Conflict')[0], reason).toContain(STAGING_RULE);
+    }
+  });
+
+  it('keeps a user_stated command when the rewrite also drops a dead link', () => {
+    const existing = releaseDoc('user_stated', [...RULES, DEAD_LINK_LINE].join('\n'));
+    const proposedBody = [
+      ...RULES.map((l) => l.replace('`pnpm test:changed`', '`pnpm test`')),
+      '- 相关背景见 [[decisions/valid-ref.md]]。',
+    ].join('\n');
+    const res = detectHighAuthorityConflictGuard({
+      existing,
+      proposedBody,
+      reason: 'update',
+      linkTargets,
+      nowIso: '2026-12-09T00:00:00.000Z',
+    });
+    expect(res.guarded).toBe(true);
+    expect(res.body.split('## Pending Conflict')[0]).toContain('`pnpm test:changed`');
+  });
+
+  it('keeps an observed command when the rewrite also drops a dead link', () => {
+    const existing = releaseDoc('observed', [...RULES, DEAD_LINK_LINE].join('\n'));
+    const proposedBody = [
+      ...RULES.map((l) => l.replace('`pnpm test:changed`', '`pnpm test`')),
+      '- 相关背景见 [[decisions/valid-ref.md]]。',
+    ].join('\n');
+    const res = detectHighAuthorityConflictGuard({
+      existing,
+      proposedBody,
+      reason: 'fix link',
+      linkTargets,
+      nowIso: '2026-12-09T00:00:00.000Z',
+    });
+    expect(res.guarded).toBe(true);
+    expect(res.body.split('## Pending Conflict')[0]).toContain('`pnpm test:changed`');
+  });
+
+  it('keeps a rule of a short observed decision when the model deletes it under a merge reason', () => {
+    const existing = releaseDoc('observed', RULES.join('\n'));
+    const res = detectHighAuthorityConflictGuard({
+      existing,
+      proposedBody: RULES.filter((l) => l !== STAGING_RULE).join('\n'),
+      reason: '合并发版文档',
+      linkTargets,
+      nowIso: '2026-12-09T00:00:00.000Z',
+    });
+    expect(res.guarded).toBe(true);
+    expect(res.body.split('## Pending Conflict')[0]).toContain(STAGING_RULE);
+  });
+
+  it('does not adopt a pending conflict claim when the model says it cleaned the conflict up', () => {
+    const claim = '发布前不再需要 staging smoke 回归，直接 release。';
+    const conflict = `## Pending Conflict\n- [2026-12-01 (s1)] Unconfirmed conflicting claim: ${claim}`;
+    for (const source of ['user_stated', 'observed'] as const) {
+      const existing = releaseDoc(
+        source,
+        `${[...RULES, DEAD_LINK_LINE].join('\n')}\n\n${conflict}`
+      );
+      const proposedBody = [
+        ...RULES.map((l) =>
+          l === STAGING_RULE ? '- 发布 release 前不再需要 staging smoke 回归，直接上线。' : l
+        ),
+        '- 相关背景见 [[decisions/valid-ref.md]]。',
+      ].join('\n');
+      const res = detectHighAuthorityConflictGuard({
+        existing,
+        proposedBody,
+        reason: '清理冲突',
+        linkTargets,
+        nowIso: '2026-12-09T00:00:00.000Z',
+      });
+      expect(res.guarded, source).toBe(true);
+      expect(res.contested, source).toBe(true);
+      expect(res.body.split('## Pending Conflict')[0], source).toContain(STAGING_RULE);
+      expect(res.body, source).toContain(claim);
+    }
+  });
+});
