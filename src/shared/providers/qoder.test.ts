@@ -583,6 +583,13 @@ it('参数未闭合且没有丢失载荷时按可重试的服务器错误结束'
   expect(malformed.stopReason).toBe('error');
   expect(malformed.errorMessage).toMatch(/Invalid or incomplete tool-call JSON/);
   expect(isRetryableAssistantError(malformed)).toBe(false);
+  // Arguments that never opened an object cannot be a cut-off object either.
+  for (const args of ['path=a', 'abc}', '[1,']) {
+    const garbage = await run(`${toolCall(args)}\n\ndata: [DONE]\n\n`);
+    expect(garbage.stopReason).toBe('error');
+    expect(garbage.errorMessage).toMatch(/Invalid or incomplete tool-call JSON/);
+    expect(isRetryableAssistantError(garbage)).toBe(false);
+  }
 });
 
 it('CN 副账号用量标记为 qoder-cn', async () => {
