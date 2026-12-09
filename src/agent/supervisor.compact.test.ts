@@ -362,12 +362,16 @@ describe('SessionSupervisor compact failure', () => {
     const parentSession = mocks.sessions[0] as ReturnType<typeof session>;
     parentSession.compact.mockImplementation(async () => {
       parentSession.emit({ type: 'compaction_start' });
-      recordCompactCancel(parentSession.sessionManager as object, {
-        reason: 'uncompressible',
-        budget: 111_616,
-        estimatedAfter: 130_000,
-        tokensBefore: 140_000,
-      });
+      recordCompactCancel(
+        parentSession.sessionManager as object,
+        {
+          reason: 'uncompressible',
+          budget: 111_616,
+          estimatedAfter: 130_000,
+          tokensBefore: 140_000,
+        },
+        'manual'
+      );
       parentSession.emit({ type: 'compaction_end', aborted: true });
       throw new Error('Compaction cancelled');
     });

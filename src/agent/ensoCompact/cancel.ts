@@ -10,9 +10,26 @@ export interface CompactCancel {
 
 /** pi 对扩展取消只给 aborted、不带原因；钩子按会话暂存，supervisor 在 compaction_end 取走 */
 const pending = new WeakMap<object, CompactCancel>();
+/** 报过取消原因、之后还没放行过压缩的会话 */
+const reported = new WeakSet<object>();
 
-export function recordCompactCancel(sessionManager: object, cancel: CompactCancel): void {
+/**
+ * pi 的阈值检查没有冷却：会话停在阈值之上压不动时，每轮开跑前、跑完后都会再发起一次，
+ * 每次的原因都会弹成「压缩失败」。阈值触发的取消只报这一段里的第一次；手动和溢出照报。
+ */
+export function recordCompactCancel(
+  sessionManager: object,
+  cancel: CompactCancel,
+  trigger: 'manual' | 'threshold' | 'overflow'
+): void {
+  if (trigger === 'threshold' && reported.has(sessionManager)) return;
+  reported.add(sessionManager);
   pending.set(sessionManager, cancel);
+}
+
+/** 钩子放行了一次压缩：之后再压不动时重新报 */
+export function resetCompactCancel(sessionManager: object): void {
+  reported.delete(sessionManager);
 }
 
 export function takeCompactCancel(sessionManager: object): CompactCancel | undefined {
