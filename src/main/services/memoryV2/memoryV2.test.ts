@@ -62,6 +62,8 @@ import {
   type V1MemoryRow,
 } from './migrateV1';
 import {
+  AUTO_DREAM_MIN_COOLDOWN_MS,
+  AUTO_DREAM_THRESHOLD,
   decideDreamRun,
   formatBoundedMemoryReadContent,
   IDLE_DREAM_DAILY_CAP,
@@ -1302,7 +1304,7 @@ describe('L2 sessionSearch & v1→v2 Migration', () => {
     store.close();
   });
 
-  it('自动睡眠整理与深度整理周期解耦：3 会话走快速整理，满 24 小时才升级为深度整理', async () => {
+  it('自动睡眠整理与深度整理周期解耦：6 会话走快速整理，满 24 小时才升级为深度整理', async () => {
     const root = makeTempDir('enso-svc-cadence-');
     const sessionsDir = makeTempDir('enso-svc-sessions-');
     const triggeredModes: string[] = [];
@@ -1333,11 +1335,11 @@ describe('L2 sessionSearch & v1→v2 Migration', () => {
     };
     void origRunDreamNow;
 
-    // 刚跑过深度整理（1 小时前）：累积 3 个新会话应只触发 fast，而不是 deep
+    // 刚跑过深度整理（1 小时前）：累积 AUTO_DREAM_THRESHOLD (6) 个新会话应只触发 fast，而不是 deep
     service
       .getStore()
       .setMeta('last_deep_dream_at', new Date(Date.now() - 3_600_000).toISOString());
-    for (let i = 1; i <= 3; i++) {
+    for (let i = 1; i <= AUTO_DREAM_THRESHOLD; i++) {
       await service.scheduleSessionDream({
         sessionId: `s-${i}`,
         sessionFile: path.join(sessionsDir, `s-${i}.jsonl`),
@@ -1352,10 +1354,10 @@ describe('L2 sessionSearch & v1→v2 Migration', () => {
       .getStore()
       .setMeta('last_deep_dream_at', new Date(Date.now() - 25 * 3_600_000).toISOString());
     await service.scheduleSessionDream({
-      sessionId: 's-4',
-      sessionFile: path.join(sessionsDir, 's-4.jsonl'),
+      sessionId: `s-${AUTO_DREAM_THRESHOLD + 1}`,
+      sessionFile: path.join(sessionsDir, `s-${AUTO_DREAM_THRESHOLD + 1}.jsonl`),
       projectId: 'enso',
-      toEntryId: 'e-4',
+      toEntryId: `e-${AUTO_DREAM_THRESHOLD + 1}`,
     });
     expect(triggeredModes).toEqual(['fast', 'deep']);
     service.close();
@@ -2331,20 +2333,58 @@ describe('Dream 触发：门槛判定、空闲定时检查与并发去重', () =
   it('decideDreamRun 在会话数与时间门槛的边界上精确判定', () => {
     const now = Date.UTC(2026, 0, 10, 12);
     const recent = now - HOUR;
+    const cooledDown = now - AUTO_DREAM_MIN_COOLDOWN_MS;
     expect(decideDreamRun({ ...base, pendingCount: 0, lastFastAt: now - 99 * HOUR, now })).toEqual({
       kind: 'none',
     });
-    expect(decideDreamRun({ ...base, pendingCount: 2, lastFastAt: recent, now })).toEqual({
+    expect(
+      decideDreamRun({
+        ...base,
+        pendingCount: AUTO_DREAM_THRESHOLD - 1,
+        lastFastAt: cooledDown,
+        now,
+      })
+    ).toEqual({
       kind: 'none',
     });
-    expect(decideDreamRun({ ...base, pendingCount: 3, lastFastAt: recent, now })).toEqual({
+    expect(
+      decideDreamRun({ ...base, pendingCount: AUTO_DREAM_THRESHOLD, lastFastAt: cooledDown, now })
+    ).toEqual({
       kind: 'fast',
     });
+    // 4h 成功冷却期内，即使会话数达标也不自动触发 fast
     expect(
-      decideDreamRun({ ...base, pendingCount: 3, lastFastAt: recent, cooldownUntil: now + 1, now })
+      decideDreamRun({ ...base, pendingCount: AUTO_DREAM_THRESHOLD, lastFastAt: recent, now })
+    ).toEqual({
+      kind: 'none',
+    });
+    expect(
+      decideDreamRun({
+        ...base,
+        pendingCount: 99,
+        lastFastAt: now - AUTO_DREAM_MIN_COOLDOWN_MS + 1,
+        now,
+      })
+    ).toEqual({
+      kind: 'none',
+    });
+    expect(
+      decideDreamRun({
+        ...base,
+        pendingCount: AUTO_DREAM_THRESHOLD,
+        lastFastAt: cooledDown,
+        cooldownUntil: now + 1,
+        now,
+      })
     ).toEqual({ kind: 'none' });
     expect(
-      decideDreamRun({ ...base, pendingCount: 3, lastFastAt: recent, cooldownUntil: now, now })
+      decideDreamRun({
+        ...base,
+        pendingCount: AUTO_DREAM_THRESHOLD,
+        lastFastAt: cooledDown,
+        cooldownUntil: now,
+        now,
+      })
     ).toEqual({ kind: 'fast' });
     expect(
       decideDreamRun({ ...base, pendingCount: 1, lastFastAt: now - 12 * HOUR + 1, now })
@@ -2361,15 +2401,50 @@ describe('Dream 触发：门槛判定、空闲定时检查与并发去重', () =
         now,
       })
     ).toEqual({ kind: 'fast' });
-    const deep = { ...base, deepEnabled: true, lastFastAt: recent, lastDeepAt: recent, now };
+    const deep = {
+      ...base,
+      deepEnabled: true,
+      lastFastAt: cooledDown,
+      lastDeepAt: cooledDown,
+      now,
+    };
     expect(decideDreamRun({ ...deep, pendingCount: 9 })).toEqual({ kind: 'fast' });
     expect(decideDreamRun({ ...deep, pendingCount: 10 })).toEqual({ kind: 'deep' });
+    // 4h 成功冷却期内不重复触发 deep；若 fast 也在冷却期内则返回 none
+    expect(
+      decideDreamRun({ ...deep, pendingCount: 10, lastDeepAt: recent, lastFastAt: recent })
+    ).toEqual({ kind: 'none' });
+    expect(
+      decideDreamRun({
+        ...deep,
+        pendingCount: 10,
+        lastDeepAt: now - AUTO_DREAM_MIN_COOLDOWN_MS + 1,
+      })
+    ).toEqual({ kind: 'fast' });
     expect(decideDreamRun({ ...deep, pendingCount: 1, lastDeepAt: now - 24 * HOUR })).toEqual({
       kind: 'deep',
     });
     expect(decideDreamRun({ ...deep, deepEnabled: false, pendingCount: 10 })).toEqual({
       kind: 'fast',
     });
+  });
+
+  it('4h 成功冷却期内自动整理被抑制，手动 runDreamNow() 不受限', async () => {
+    const { svc, calls, markPending } = makeIdleService({ value: true });
+    const now = Date.now();
+    svc.getStore().setMeta('last_dream_at', new Date(now - HOUR).toISOString());
+    for (let i = 0; i < AUTO_DREAM_THRESHOLD; i++) {
+      markPending(`cool-${i}`);
+    }
+
+    expect(await svc.runIdleDreamTick(now)).toBeNull();
+    expect(calls.extract).toBe(0);
+
+    const res = await svc.runDreamNow({ mode: 'fast' });
+    expect(res.ok).toBe(true);
+    expect(res.sessionsScanned).toBe(AUTO_DREAM_THRESHOLD);
+    expect(calls.extract).toBeGreaterThan(0);
+    svc.close();
   });
 
   function makeIdleService(enabled: { value: boolean }) {
@@ -2432,17 +2507,19 @@ describe('Dream 触发：门槛判定、空闲定时检查与并发去重', () =
     const { svc, calls, markPending } = makeIdleService({ value: true });
     const day1 = new Date(2026, 0, 10, 12).getTime();
     const day2 = new Date(2026, 0, 11, 9).getTime();
-    svc.getStore().setMeta('last_dream_at', new Date(day1 - 13 * HOUR).toISOString());
 
     const ran: boolean[] = [];
     for (let i = 0; i <= IDLE_DREAM_DAILY_CAP; i++) {
+      const tickNow = day1 + i * 60_000;
+      svc.getStore().setMeta('last_dream_at', new Date(tickNow - 13 * HOUR).toISOString());
       markPending(`day1-${i}`);
-      ran.push((await svc.runIdleDreamTick(day1 + i * 60_000)) !== null);
+      ran.push((await svc.runIdleDreamTick(tickNow)) !== null);
     }
     expect(ran).toEqual([...Array(IDLE_DREAM_DAILY_CAP).fill(true), false]);
     expect(calls.extract).toBe(IDLE_DREAM_DAILY_CAP);
     expect(svc.getStats().pendingSessions).toBe(1);
 
+    svc.getStore().setMeta('last_dream_at', new Date(day2 - 13 * HOUR).toISOString());
     expect(await svc.runIdleDreamTick(day2)).not.toBeNull();
     expect(calls.extract).toBe(IDLE_DREAM_DAILY_CAP + 1);
     expect(svc.getStats().pendingSessions).toBe(0);

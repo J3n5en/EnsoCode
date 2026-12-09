@@ -6,13 +6,18 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { Complete } from '../memory/distill';
 import { buildAgenticSystemPrompt, runAgenticDream } from './agenticDream';
 import {
+  appendPendingConflictEntry,
+  collectWikiLinkTargets,
   DREAM_STAGE1_SYSTEM_PROMPT,
   DREAM_STAGE2_SYSTEM_PROMPT,
   detectHighAuthorityConflictGuard,
   formatBoundedWorkspaceCatalog,
+  isLowValueOrBloatingUpsert,
+  isSinglePrLogMemoryPath,
   isStaleCandidateDoc,
   markSessionPendingDream,
   parseStage2Response,
+  runDreamCycle,
   runDreamStage1,
   runDreamStage2,
   shouldBlockHighAuthorityDelete,
@@ -923,5 +928,474 @@ describe('review #876 dated-log fold', () => {
 
     expectLosslessFoldAndUndo(store, 'proj:enso', res.diffId);
     store.close();
+  });
+});
+
+describe('conflict-guard slimming, broken-link, anti-journal gates & all-noop last_dream_at', () => {
+  it('allows removing broken [[wiki]] links when no memory resolves them, while still guarding valid links', () => {
+    const existing = makeDoc({
+      relPath: 'decisions/release.md',
+      category: 'decisions',
+      source: 'user_stated',
+      body: '发版前必须运行 `pnpm build`，参考 [[release/notarization.md]] 与 [[experiences/missing-old.md]]。',
+    });
+    const linkTargets = collectWikiLinkTargets([
+      { relPath: 'decisions/release.md' },
+      { relPath: 'release/notarization.md' },
+    ]);
+
+    const removeBroken = detectHighAuthorityConflictGuard({
+      existing,
+      proposedBody: '发版前必须运行 `pnpm build`，参考 [[release/notarization.md]]。',
+      reason: '修复断链',
+      linkTargets,
+    });
+    expect(removeBroken.guarded).toBe(false);
+    expect(removeBroken.contested).toBe(false);
+    expect(removeBroken.body).not.toContain('missing-old.md');
+
+    const removeValid = detectHighAuthorityConflictGuard({
+      existing,
+      proposedBody: '发版前必须运行 `pnpm build`，参考 [[experiences/missing-old.md]]。',
+      reason: '精简文案',
+      linkTargets,
+      nowIso: '2026-12-05T00:00:00.000Z',
+    });
+    expect(removeValid.guarded).toBe(true);
+    expect(removeValid.body).toContain('## Pending Conflict');
+  });
+
+  it('allows slimming an oversized (>1500c) observed high-authority doc without triggering conflict-guarded, unless condition guards are lost', () => {
+    const repeatedNoise =
+      '历史 PR 流水记录：某次提交调整了若干样式与临时测试脚本，无长期约束。'.repeat(55);
+    const oversizedDoc = makeDoc({
+      relPath: 'decisions/workflow.md',
+      category: 'decisions',
+      source: 'observed',
+      body: `核心规则：提交前必须运行 \`pnpm test:changed\`，严禁对 main 分支执行 force push。\n\n${repeatedNoise}`,
+    });
+    expect(oversizedDoc.body.length).toBeGreaterThan(1500);
+
+    const slimmedBody =
+      '核心规则：提交前必须运行 `pnpm test:changed`，严禁对 main 分支执行 force push。所有变更保持最小范围，不附带无关重构，合并前确认类型检查、Lint 与单测全绿，相关跨层改动须同步更新协议、校验边界与回归测试。';
+    expect(slimmedBody.length).toBeGreaterThanOrEqual(120);
+
+    const allowed = detectHighAuthorityConflictGuard({
+      existing: oversizedDoc,
+      proposedBody: slimmedBody,
+      reason: '瘦身压缩超长主题并去重历史流水账',
+    });
+    expect(allowed.guarded).toBe(false);
+    expect(allowed.contested).toBe(false);
+    expect(allowed.body).toBe(slimmedBody);
+
+    // Stripping all negation/condition guards must still be blocked
+    const droppedGuardsBody =
+      '核心规则：提交前可以运行 `pnpm test:changed`，日常协作对 main 分支保持同步即可。所有变更保持最小范围，合并前查看类型检查与 Lint 状态，记录清晰的变更描述并补充对应测试用例，随后在评审通过后完成合并并通知团队成员。';
+    expect(droppedGuardsBody.length).toBeGreaterThanOrEqual(120);
+    const blocked = detectHighAuthorityConflictGuard({
+      existing: oversizedDoc,
+      proposedBody: droppedGuardsBody,
+      reason: '瘦身压缩超长主题',
+      nowIso: '2026-12-05T00:00:00.000Z',
+    });
+    expect(blocked.guarded).toBe(true);
+    expect(blocked.body).toContain('## Pending Conflict');
+  });
+
+  it('appendPendingConflictEntry caps Pending Conflict bullets at the 3 most recent entries', () => {
+    let body = 'Primary rule: always use pnpm.';
+    for (let i = 1; i <= 5; i++) {
+      body = appendPendingConflictEntry(body, `Conflicting claim #${i} using tool-${i}`, {
+        dateTag: `2026-12-0${i}`,
+        sessionIds: [`sess-${i}`],
+        reason: `observation ${i}`,
+      });
+    }
+    const bullets = body.split('\n').filter((l) => l.trim().startsWith('- ['));
+    expect(bullets).toHaveLength(3);
+    expect(body).not.toContain('Conflicting claim #1');
+    expect(body).not.toContain('Conflicting claim #2');
+    expect(body).toContain('Conflicting claim #3');
+    expect(body).toContain('Conflicting claim #4');
+    expect(body).toContain('Conflicting claim #5');
+  });
+
+  it('isSinglePrLogMemoryPath blocks single-PR numbered filenames while allowing topic files', () => {
+    expect(isSinglePrLogMemoryPath('decisions/enso-pr-85-fix.md')).toBe(true);
+    expect(isSinglePrLogMemoryPath('experiences/pr-901.md')).toBe(true);
+    expect(isSinglePrLogMemoryPath('reviews/pr-108-fileguard.md')).toBe(true);
+    expect(isSinglePrLogMemoryPath('decisions/pr_42_notes.md')).toBe(true);
+
+    expect(isSinglePrLogMemoryPath('preferences/pr-workflow.md')).toBe(false);
+    expect(isSinglePrLogMemoryPath('decisions/storage-v2.md')).toBe(false);
+    expect(isSinglePrLogMemoryPath('experiences/compress-1.md')).toBe(false);
+  });
+
+  it('isLowValueOrBloatingUpsert blocks noop_update and oversized_append while allowing genuine slimming', () => {
+    const normalDoc = makeDoc({
+      body: 'Always run pnpm test:changed before commit.',
+    });
+    expect(
+      isLowValueOrBloatingUpsert({
+        existing: normalDoc,
+        proposedBody: '  always   run pnpm test:changed before commit. ',
+        reason: 'minor edit',
+      })
+    ).toEqual({ blocked: true, code: 'noop_update' });
+
+    expect(
+      isLowValueOrBloatingUpsert({
+        existing: normalDoc,
+        proposedBody: 'Always run pnpm test:changed before commit (confirmed in latest session).',
+        reason: '再次确认现有规则',
+      })
+    ).toEqual({ blocked: true, code: 'noop_update' });
+
+    const oversized = makeDoc({
+      body: 'A'.repeat(3200),
+    });
+    expect(
+      isLowValueOrBloatingUpsert({
+        existing: oversized,
+        proposedBody: `${oversized.body}\n- PR #999 extra log`,
+        reason: 'append new PR note',
+      })
+    ).toEqual({ blocked: true, code: 'oversized_append' });
+
+    expect(
+      isLowValueOrBloatingUpsert({
+        existing: oversized,
+        proposedBody: 'A'.repeat(1000),
+        reason: '瘦身压缩超长主题',
+      })
+    ).toEqual({ blocked: false });
+  });
+
+  it('runDreamCycle advances last_dream_at when all scanned sessions are noop', async () => {
+    const store = new MemoryV2Store(makeTempDir());
+    expect(store.getMeta('last_dream_at')).toBeNull();
+
+    markSessionPendingDream(store, {
+      sessionId: 'sess-noop-1',
+      spaceId: 'global',
+      sessionFile: 'sess-noop-1.jsonl',
+      lastEntryId: 'e1',
+    });
+
+    const res = await runDreamCycle(
+      store,
+      async () => [{ entryId: 'e1', role: 'user', text: '帮我看一下这个 PR #123 的 CI 状态。' }],
+      async () => JSON.stringify({ noop: true, rollout_summary: '', raw_memory: '' })
+    );
+
+    expect(res.ok).toBe(true);
+    expect(res.sessionsScanned).toBe(1);
+    expect(res.stage1Noop).toBe(1);
+    expect(res.stage2Applied).toBe(0);
+    expect(store.getMeta('last_dream_at')).toBeTruthy();
+    store.close();
+  });
+});
+
+describe('review #907: slimming must not let background dreaming rewrite user rules', () => {
+  const rules =
+    '## 规则\n- 汇报一律使用中文，不要用英文。\n- 提交前必须运行 `pnpm test:changed`。\n- 严禁对 main 执行 force push。\n- 回复保持简短，最多三条要点。';
+  const filler = '所有变更保持最小范围，不附带无关重构，合并前确认类型检查、Lint 与单测全绿。';
+  const journal = '历史 PR 流水记录：某次提交调整了若干样式与临时测试脚本，无长期约束。'.repeat(55);
+  const conflict =
+    '## Pending Conflict\n- [2026-12-01] Unconfirmed conflicting claim: 改用 `pnpm test` — reason: observed';
+  const nowIso = '2026-12-05T00:00:00.000Z';
+
+  it('keeps an oversized user_stated doc guarded when a "slim" drops or rewrites a user rule', () => {
+    const existing = makeDoc({
+      relPath: 'preferences/workflow.md',
+      category: 'preferences',
+      source: 'user_stated',
+      body: `${rules}\n\n${journal}`,
+    });
+    const proposals = [
+      `${rules.replace('- 汇报一律使用中文，不要用英文。\n', '')}\n${filler}`,
+      `${rules.replace('pnpm test:changed', 'pnpm test')}\n${filler}`,
+      `## 规则\n- 汇报使用英文即可，不要啰嗦。\n- 可以直接 force push。\n${filler}${filler}`,
+    ];
+    for (const proposedBody of proposals) {
+      const res = detectHighAuthorityConflictGuard({
+        existing,
+        proposedBody,
+        reason: '瘦身压缩超长主题',
+        nowIso,
+      });
+      expect(res.guarded).toBe(true);
+      expect(res.body).toContain('汇报一律使用中文，不要用英文。');
+      expect(res.body).toContain('`pnpm test:changed`');
+    }
+  });
+
+  it('does not let a "clean conflict" reason adopt the pending conflicting claim', () => {
+    const existing = makeDoc({
+      relPath: 'preferences/workflow.md',
+      category: 'preferences',
+      source: 'user_stated',
+      body: `${rules}\n\n${conflict}`,
+    });
+    const res = detectHighAuthorityConflictGuard({
+      existing,
+      proposedBody: `${rules.replace('pnpm test:changed', 'pnpm test')}\n${filler}`,
+      reason: '清理冲突',
+      nowIso,
+    });
+    expect(res.guarded).toBe(true);
+    expect(res.body).toContain('`pnpm test:changed`');
+  });
+
+  it('slims an oversized observed decision only when commands survive, keeping its pending conflicts', () => {
+    const existing = makeDoc({
+      relPath: 'decisions/workflow.md',
+      category: 'decisions',
+      source: 'observed',
+      body: `${rules}\n\n${journal}\n\n${conflict}`,
+    });
+
+    const droppedCommand = detectHighAuthorityConflictGuard({
+      existing,
+      proposedBody: `${rules.replace('提交前必须运行 `pnpm test:changed`。', '提交前跑一遍测试。')}\n${filler}${filler}`,
+      reason: '瘦身压缩超长主题',
+      nowIso,
+    });
+    expect(droppedCommand.guarded).toBe(true);
+    expect(droppedCommand.body).toContain('`pnpm test:changed`');
+
+    const slim = detectHighAuthorityConflictGuard({
+      existing,
+      proposedBody: `${rules}\n${filler}`,
+      reason: '瘦身压缩超长主题',
+      nowIso,
+    });
+    expect(slim.guarded).toBe(false);
+    expect(slim.body).not.toContain('历史 PR 流水记录');
+    expect(slim.body).toContain('Unconfirmed conflicting claim: 改用 `pnpm test`');
+  });
+});
+
+describe('review #907: links memory_read can still resolve are not broken', () => {
+  const rulesText =
+    '提交前必须运行 `pnpm test:changed`，严禁对 main 执行 force push，所有变更保持最小范围，不附带无关重构，合并前确认类型检查、Lint 与单测全绿。';
+  const linkedBody = `${rulesText}参考 [[preferences/communication-style.md]] 与 [[Decisions/Release.md]]。`;
+  const strippedBody = rulesText;
+
+  function seedLinkedStore(): MemoryV2Store {
+    const store = new MemoryV2Store(makeTempDir());
+    // 跨 space：memory_read 默认搜 all，项目文档可以引用全局空间里的主题
+    store.writeDoc({
+      spaceId: 'global',
+      relPath: 'preferences/communication-style.md',
+      title: '沟通风格',
+      body: '回复保持简短。',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+    store.writeDoc({
+      spaceId: 'proj:enso',
+      relPath: 'decisions/release.md',
+      title: '发版',
+      body: '发版前打附注 tag。',
+      source: 'observed',
+      allowResurrect: true,
+    });
+    store.writeDoc({
+      spaceId: 'proj:enso',
+      relPath: 'preferences/workflow.md',
+      title: '工作流',
+      body: linkedBody,
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+    return store;
+  }
+
+  it('runDreamStage2 keeps cross-space and case-variant links guarded', async () => {
+    const store = seedLinkedStore();
+    const complete: Complete = async (sys) => {
+      if (sys === DREAM_STAGE1_SYSTEM_PROMPT) {
+        return JSON.stringify({
+          noop: false,
+          rollout_summary: '整理链接',
+          raw_memory: '- 整理链接',
+        });
+      }
+      return JSON.stringify({
+        summary: '修复断链',
+        operations: [
+          {
+            op: 'upsert',
+            path: 'preferences/workflow.md',
+            title: '工作流',
+            body: strippedBody,
+            reason: '修复断链',
+          },
+        ],
+      });
+    };
+    await runDreamStage1(
+      store,
+      {
+        sessionId: 'sess-links-1',
+        spaceId: 'proj:enso',
+        sessionFile: 'sess-links-1.jsonl',
+        messages: [
+          {
+            role: 'user',
+            text: '我在这个分支跑了一下 pnpm test:changed，顺手整理发版流程文档里的链接。',
+          },
+        ],
+      },
+      complete
+    );
+    await runDreamStage2(store, 'proj:enso', complete, {
+      nowMs: Date.parse('2026-12-05T00:00:00.000Z'),
+    });
+
+    const doc = store.readDoc('proj:enso', 'preferences/workflow.md');
+    expect(doc?.body).toContain('[[preferences/communication-style.md]]');
+    expect(doc?.body).toContain('[[Decisions/Release.md]]');
+    store.close();
+  });
+
+  it('runAgenticDream keeps cross-space and case-variant links guarded', async () => {
+    const store = seedLinkedStore();
+    let turn = 0;
+    const complete: Complete = async () => {
+      turn += 1;
+      if (turn === 1) {
+        return JSON.stringify({
+          action: 'memory_write',
+          path: 'preferences/workflow.md',
+          title: '工作流',
+          body: strippedBody,
+          reason: '修复断链',
+        });
+      }
+      return JSON.stringify({ action: 'finish', summary: 'Done' });
+    };
+    await runAgenticDream(store, 'proj:enso', complete, {
+      sessionsDir: makeTempDir('enso-links-sessions-'),
+      allowWithoutSignals: true,
+      nowMs: Date.parse('2026-12-05T00:00:00.000Z'),
+    });
+
+    const doc = store.readDoc('proj:enso', 'preferences/workflow.md');
+    expect(doc?.body).toContain('[[preferences/communication-style.md]]');
+    expect(doc?.body).toContain('[[Decisions/Release.md]]');
+    store.close();
+  });
+});
+
+describe('review #907: unchanged body with new metadata is not a no-op', () => {
+  const body = '构建前先运行 `pnpm install --frozen-lockfile`，再执行 `pnpm build`。';
+
+  function seedStore(): MemoryV2Store {
+    const store = new MemoryV2Store(makeTempDir());
+    store.writeDoc({
+      spaceId: 'proj:enso',
+      relPath: 'experiences/build.md',
+      title: '构建步骤',
+      keywords: ['build'],
+      body,
+      source: 'observed',
+      allowResurrect: true,
+    });
+    return store;
+  }
+
+  it('runDreamStage2 applies keyword tightening and verified stamps on an unchanged body', async () => {
+    const store = seedStore();
+    const complete: Complete = async (sys) => {
+      if (sys === DREAM_STAGE1_SYSTEM_PROMPT) {
+        return JSON.stringify({
+          noop: false,
+          rollout_summary: '核对构建',
+          raw_memory: '- 核对构建步骤',
+        });
+      }
+      return JSON.stringify({
+        summary: '收紧关键词',
+        operations: [
+          {
+            op: 'upsert',
+            path: 'experiences/build.md',
+            title: '构建步骤',
+            keywords: ['build', '构建', 'frozen-lockfile'],
+            body,
+            verified: true,
+            reason: 'LOW_ADOPTION: tighten keywords',
+          },
+        ],
+      });
+    };
+    await runDreamStage1(
+      store,
+      {
+        sessionId: 'sess-meta-1',
+        spaceId: 'proj:enso',
+        sessionFile: 'sess-meta-1.jsonl',
+        messages: [
+          {
+            role: 'user',
+            text: '我刚按 pnpm install --frozen-lockfile 再 pnpm build 的步骤构建成功了。',
+          },
+        ],
+      },
+      complete
+    );
+    await runDreamStage2(store, 'proj:enso', complete, {
+      nowMs: Date.parse('2026-12-05T00:00:00.000Z'),
+    });
+
+    const doc = store.readDoc('proj:enso', 'experiences/build.md');
+    expect(doc?.keywords).toEqual(expect.arrayContaining(['构建', 'frozen-lockfile']));
+    expect(doc?.verifiedAt).toBeTruthy();
+    store.close();
+  });
+
+  it('runAgenticDream applies keyword tightening and verified stamps on an unchanged body', async () => {
+    const store = seedStore();
+    let turn = 0;
+    const complete: Complete = async () => {
+      turn += 1;
+      if (turn === 1) {
+        return JSON.stringify({
+          action: 'memory_write',
+          path: 'experiences/build.md',
+          title: '构建步骤',
+          keywords: ['build', '构建', 'frozen-lockfile'],
+          body,
+          verified: true,
+          reason: 'verified against package.json',
+        });
+      }
+      return JSON.stringify({ action: 'finish', summary: 'Done' });
+    };
+    await runAgenticDream(store, 'proj:enso', complete, {
+      sessionsDir: makeTempDir('enso-meta-sessions-'),
+      allowWithoutSignals: true,
+      nowMs: Date.parse('2026-12-05T00:00:00.000Z'),
+    });
+
+    const doc = store.readDoc('proj:enso', 'experiences/build.md');
+    expect(doc?.keywords).toEqual(expect.arrayContaining(['构建', 'frozen-lockfile']));
+    expect(doc?.verifiedAt).toBeTruthy();
+    store.close();
+  });
+
+  it('still skips a write that changes neither body nor metadata', () => {
+    const existing = makeDoc({ relPath: 'experiences/build.md', category: 'experiences', body });
+    expect(
+      isLowValueOrBloatingUpsert({
+        existing,
+        proposedBody: ` ${body}\n`,
+        metadata: { title: existing.title, keywords: existing.keywords },
+      })
+    ).toEqual({ blocked: true, code: 'noop_update' });
   });
 });
