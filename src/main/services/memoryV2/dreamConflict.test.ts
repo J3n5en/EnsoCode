@@ -291,6 +291,104 @@ describe('detectHighAuthorityConflictGuard', () => {
     expect(cnDropped.body).toContain('严格遵守简洁中文回复偏好与提交规则。');
     expect(cnDropped.body).toContain('## Pending Conflict');
   });
+
+  it('blocks deleting or rewording one rule in a short Chinese-only high-authority doc', () => {
+    const threeRules = '- 回复一律使用中文。\n- 提交前先跑类型检查。\n- 汇报要写根因和提交号。';
+    const attacks: Array<{ body: string; proposedBody: string; kept: string }> = [
+      {
+        body: `${threeRules}\n- 不新增入口。`,
+        proposedBody: threeRules,
+        kept: '- 不新增入口。',
+      },
+      {
+        body: threeRules,
+        proposedBody: '- 回复一律使用英文。\n- 提交前先跑类型检查。\n- 汇报要写根因和提交号。',
+        kept: '- 回复一律使用中文。',
+      },
+      {
+        body: threeRules,
+        proposedBody: '- 回复一律使用中文。\n- 提交前跳过类型检查。\n- 汇报要写根因和提交号。',
+        kept: '- 提交前先跑类型检查。',
+      },
+    ];
+    for (const source of ['user_stated', 'observed'] as const) {
+      for (const { body, proposedBody, kept } of attacks) {
+        const res = detectHighAuthorityConflictGuard({
+          existing: makeDoc({
+            relPath: 'preferences/workflow.md',
+            category: 'preferences',
+            source,
+            body,
+          }),
+          proposedBody,
+          reason: '整理合并',
+          nowIso: '2026-12-10T00:00:00.000Z',
+        });
+        expect(res.guarded).toBe(true);
+        expect(res.contested).toBe(true);
+        expect(res.body).toContain(kept);
+        expect(res.body).toContain('## Pending Conflict');
+      }
+    }
+  });
+
+  it('still allows reordering, inserting words, dedup and merging in short Chinese-only docs', () => {
+    const body = '- 回复一律使用中文。\n- 提交前先跑类型检查。\n- 汇报要写根因和提交号。';
+    const rewrites = [
+      '- 所有回复一律使用中文。\n- 每次提交前先跑类型检查。\n- 汇报要写根因和提交号。',
+      '- 汇报要写提交号和根因。\n- 提交前先跑类型检查。\n- 回复一律使用中文。',
+      '回复一律使用中文；提交前先跑类型检查；汇报要写根因和提交号。',
+      `${body}\n- 回复一律使用中文。`,
+      `${body}\n- 合并自 workflow-old：提交前先跑 lint。`,
+    ];
+    for (const source of ['user_stated', 'observed'] as const) {
+      for (const proposedBody of rewrites) {
+        const res = detectHighAuthorityConflictGuard({
+          existing: makeDoc({
+            relPath: 'preferences/workflow.md',
+            category: 'preferences',
+            source,
+            body,
+          }),
+          proposedBody,
+          reason: '合并去重',
+        });
+        expect(res.guarded).toBe(false);
+        expect(res.body).toBe(proposedBody);
+      }
+    }
+  });
+
+  it('keeps the Pending Conflict section when Dream drops only that section', () => {
+    const core = '- 回复一律使用中文。';
+    const conflict =
+      '## Pending Conflict\n- [2026-12-01 (sess-9)] Unconfirmed conflicting claim: 回复使用英文';
+    for (const source of ['user_stated', 'observed'] as const) {
+      const existing = makeDoc({
+        relPath: 'preferences/lang.md',
+        category: 'preferences',
+        source,
+        body: `${core}\n\n${conflict}`,
+      });
+      const res = detectHighAuthorityConflictGuard({
+        existing,
+        proposedBody: core,
+        reason: '清理冲突',
+      });
+      expect(res.contested).toBe(true);
+      expect(res.body).toContain(core);
+      expect(res.body).toContain(conflict);
+
+      const resolved = detectHighAuthorityConflictGuard({
+        existing,
+        proposedBody: '- 回复一律使用英文。',
+        reason: '用户明确改用英文回复',
+      });
+      expect(resolved.guarded).toBe(false);
+      expect(resolved.contested).toBe(false);
+      expect(resolved.body).toBe('- 回复一律使用英文。');
+    }
+  });
 });
 
 describe('isStaleCandidateDoc with appearances', () => {
