@@ -65,8 +65,10 @@ import { MemoryV2Store, splitDocId } from './store';
  *   以及新版双栏记忆本 + 既有 Bot/秘书面板。
  */
 
-const AUTO_DREAM_THRESHOLD = 3;
+export const AUTO_DREAM_THRESHOLD = 6;
 const AUTO_DREAM_INTERVAL_MS = 12 * 3_600_000;
+/** 成功自动整理后的最小冷却窗口：即使待整理会话数达标，4 小时内也不再自动触发 */
+export const AUTO_DREAM_MIN_COOLDOWN_MS = 4 * 3_600_000;
 /** 深度 Agentic Dream 独立长周期：默认满 10 个待整理会话或距上次深度整理满 24 小时才自动触发 */
 export const AUTO_DEEP_DREAM_THRESHOLD = 10;
 export const AUTO_DEEP_DREAM_INTERVAL_MS = 24 * 3_600_000;
@@ -98,14 +100,22 @@ function dueSince(refMs: number | null, now: number, intervalMs: number): boolea
   return refMs !== null && Number.isFinite(refMs) && now - refMs >= intervalMs;
 }
 
-/** 快速整理：≥3 个待整理会话或距上次整理 ≥12h；深度整理（开启时）：≥10 个或距上次深度整理 ≥24h */
+function withinCooldown(refMs: number | null, now: number, cooldownMs: number): boolean {
+  return refMs !== null && Number.isFinite(refMs) && now - refMs < cooldownMs;
+}
+
+/** 快速整理：距上次整理 ≥4h 冷却后，≥6 个待整理会话或 ≥12h；深度整理（开启时）：距上次深度整理 ≥4h 冷却后，≥10 个或 ≥24h */
 export function decideDreamRun(input: DreamRunInput): DreamRunDecision {
   if (input.pendingCount < 1 || input.now < input.cooldownUntil) return { kind: 'none' };
   const deepDue =
     input.deepEnabled &&
+    !withinCooldown(input.lastDeepAt, input.now, AUTO_DREAM_MIN_COOLDOWN_MS) &&
     (input.pendingCount >= AUTO_DEEP_DREAM_THRESHOLD ||
       dueSince(input.lastDeepAt ?? input.oldestPendingAt, input.now, AUTO_DEEP_DREAM_INTERVAL_MS));
   if (deepDue) return { kind: 'deep' };
+  if (withinCooldown(input.lastFastAt, input.now, AUTO_DREAM_MIN_COOLDOWN_MS)) {
+    return { kind: 'none' };
+  }
   const fastDue =
     input.pendingCount >= AUTO_DREAM_THRESHOLD ||
     dueSince(input.lastFastAt ?? input.oldestPendingAt, input.now, AUTO_DREAM_INTERVAL_MS);

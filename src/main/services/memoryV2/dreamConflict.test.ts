@@ -6,13 +6,17 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { Complete } from '../memory/distill';
 import { buildAgenticSystemPrompt, runAgenticDream } from './agenticDream';
 import {
+  appendPendingConflictEntry,
   DREAM_STAGE1_SYSTEM_PROMPT,
   DREAM_STAGE2_SYSTEM_PROMPT,
   detectHighAuthorityConflictGuard,
   formatBoundedWorkspaceCatalog,
+  isLowValueOrBloatingUpsert,
+  isSinglePrLogMemoryPath,
   isStaleCandidateDoc,
   markSessionPendingDream,
   parseStage2Response,
+  runDreamCycle,
   runDreamStage1,
   runDreamStage2,
   shouldBlockHighAuthorityDelete,
@@ -922,6 +926,170 @@ describe('review #876 dated-log fold', () => {
     });
 
     expectLosslessFoldAndUndo(store, 'proj:enso', res.diffId);
+    store.close();
+  });
+});
+
+describe('conflict-guard slimming, broken-link, anti-journal gates & all-noop last_dream_at', () => {
+  it('allows removing broken [[wiki]] links when existingPaths does not contain them, while still guarding valid links', () => {
+    const existing = makeDoc({
+      relPath: 'decisions/release.md',
+      category: 'decisions',
+      source: 'user_stated',
+      body: '发版前必须运行 `pnpm build`，参考 [[release/notarization.md]] 与 [[experiences/missing-old.md]]。',
+    });
+    const existingPaths = new Set(['decisions/release.md', 'release/notarization.md']);
+
+    const removeBroken = detectHighAuthorityConflictGuard({
+      existing,
+      proposedBody: '发版前必须运行 `pnpm build`，参考 [[release/notarization.md]]。',
+      reason: '修复断链',
+      existingPaths,
+    });
+    expect(removeBroken.guarded).toBe(false);
+    expect(removeBroken.contested).toBe(false);
+    expect(removeBroken.body).not.toContain('missing-old.md');
+
+    const removeValid = detectHighAuthorityConflictGuard({
+      existing,
+      proposedBody: '发版前必须运行 `pnpm build`，参考 [[experiences/missing-old.md]]。',
+      reason: '精简文案',
+      existingPaths,
+      nowIso: '2026-12-05T00:00:00.000Z',
+    });
+    expect(removeValid.guarded).toBe(true);
+    expect(removeValid.body).toContain('## Pending Conflict');
+  });
+
+  it('allows slimming an oversized (>1500c) high-authority doc without triggering conflict-guarded, unless condition guards are lost', () => {
+    const repeatedNoise =
+      '历史 PR 流水记录：某次提交调整了若干样式与临时测试脚本，无长期约束。'.repeat(55);
+    const oversizedDoc = makeDoc({
+      relPath: 'decisions/workflow.md',
+      category: 'decisions',
+      source: 'user_stated',
+      body: `核心规则：提交前必须运行 \`pnpm test:changed\`，严禁对 main 分支执行 force push。\n\n${repeatedNoise}`,
+    });
+    expect(oversizedDoc.body.length).toBeGreaterThan(1500);
+
+    const slimmedBody =
+      '核心规则：提交前必须运行 `pnpm test:changed`，严禁对 main 分支执行 force push。所有变更保持最小范围，不附带无关重构，合并前确认类型检查、Lint 与单测全绿，相关跨层改动须同步更新协议、校验边界与回归测试。';
+    expect(slimmedBody.length).toBeGreaterThanOrEqual(120);
+
+    const allowed = detectHighAuthorityConflictGuard({
+      existing: oversizedDoc,
+      proposedBody: slimmedBody,
+      reason: '瘦身压缩超长主题并去重历史流水账',
+    });
+    expect(allowed.guarded).toBe(false);
+    expect(allowed.contested).toBe(false);
+    expect(allowed.body).toBe(slimmedBody);
+
+    // Stripping all negation/condition guards must still be blocked
+    const droppedGuardsBody =
+      '核心规则：提交前可以运行 `pnpm test:changed`，日常协作对 main 分支保持同步即可。所有变更保持最小范围，合并前查看类型检查与 Lint 状态，记录清晰的变更描述并补充对应测试用例，随后在评审通过后完成合并并通知团队成员。';
+    expect(droppedGuardsBody.length).toBeGreaterThanOrEqual(120);
+    const blocked = detectHighAuthorityConflictGuard({
+      existing: oversizedDoc,
+      proposedBody: droppedGuardsBody,
+      reason: '瘦身压缩超长主题',
+      nowIso: '2026-12-05T00:00:00.000Z',
+    });
+    expect(blocked.guarded).toBe(true);
+    expect(blocked.body).toContain('## Pending Conflict');
+  });
+
+  it('appendPendingConflictEntry caps Pending Conflict bullets at the 3 most recent entries', () => {
+    let body = 'Primary rule: always use pnpm.';
+    for (let i = 1; i <= 5; i++) {
+      body = appendPendingConflictEntry(body, `Conflicting claim #${i} using tool-${i}`, {
+        dateTag: `2026-12-0${i}`,
+        sessionIds: [`sess-${i}`],
+        reason: `observation ${i}`,
+      });
+    }
+    const bullets = body.split('\n').filter((l) => l.trim().startsWith('- ['));
+    expect(bullets).toHaveLength(3);
+    expect(body).not.toContain('Conflicting claim #1');
+    expect(body).not.toContain('Conflicting claim #2');
+    expect(body).toContain('Conflicting claim #3');
+    expect(body).toContain('Conflicting claim #4');
+    expect(body).toContain('Conflicting claim #5');
+  });
+
+  it('isSinglePrLogMemoryPath blocks single-PR numbered filenames while allowing topic files', () => {
+    expect(isSinglePrLogMemoryPath('decisions/enso-pr-85-fix.md')).toBe(true);
+    expect(isSinglePrLogMemoryPath('experiences/pr-901.md')).toBe(true);
+    expect(isSinglePrLogMemoryPath('reviews/pr-108-fileguard.md')).toBe(true);
+    expect(isSinglePrLogMemoryPath('decisions/pr_42_notes.md')).toBe(true);
+
+    expect(isSinglePrLogMemoryPath('preferences/pr-workflow.md')).toBe(false);
+    expect(isSinglePrLogMemoryPath('decisions/storage-v2.md')).toBe(false);
+    expect(isSinglePrLogMemoryPath('experiences/compress-1.md')).toBe(false);
+  });
+
+  it('isLowValueOrBloatingUpsert blocks noop_update and oversized_append while allowing genuine slimming', () => {
+    const normalDoc = makeDoc({
+      body: 'Always run pnpm test:changed before commit.',
+    });
+    expect(
+      isLowValueOrBloatingUpsert({
+        existing: normalDoc,
+        proposedBody: '  always   run pnpm test:changed before commit. ',
+        reason: 'minor edit',
+      })
+    ).toEqual({ blocked: true, code: 'noop_update' });
+
+    expect(
+      isLowValueOrBloatingUpsert({
+        existing: normalDoc,
+        proposedBody: 'Always run pnpm test:changed before commit (confirmed in latest session).',
+        reason: '再次确认现有规则',
+      })
+    ).toEqual({ blocked: true, code: 'noop_update' });
+
+    const oversized = makeDoc({
+      body: 'A'.repeat(3200),
+    });
+    expect(
+      isLowValueOrBloatingUpsert({
+        existing: oversized,
+        proposedBody: `${oversized.body}\n- PR #999 extra log`,
+        reason: 'append new PR note',
+      })
+    ).toEqual({ blocked: true, code: 'oversized_append' });
+
+    expect(
+      isLowValueOrBloatingUpsert({
+        existing: oversized,
+        proposedBody: 'A'.repeat(1000),
+        reason: '瘦身压缩超长主题',
+      })
+    ).toEqual({ blocked: false });
+  });
+
+  it('runDreamCycle advances last_dream_at when all scanned sessions are noop', async () => {
+    const store = new MemoryV2Store(makeTempDir());
+    expect(store.getMeta('last_dream_at')).toBeNull();
+
+    markSessionPendingDream(store, {
+      sessionId: 'sess-noop-1',
+      spaceId: 'global',
+      sessionFile: 'sess-noop-1.jsonl',
+      lastEntryId: 'e1',
+    });
+
+    const res = await runDreamCycle(
+      store,
+      async () => [{ entryId: 'e1', role: 'user', text: '帮我看一下这个 PR #123 的 CI 状态。' }],
+      async () => JSON.stringify({ noop: true, rollout_summary: '', raw_memory: '' })
+    );
+
+    expect(res.ok).toBe(true);
+    expect(res.sessionsScanned).toBe(1);
+    expect(res.stage1Noop).toBe(1);
+    expect(res.stage2Applied).toBe(0);
+    expect(store.getMeta('last_dream_at')).toBeTruthy();
     store.close();
   });
 });

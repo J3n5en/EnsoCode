@@ -60,7 +60,8 @@ What is worth capturing (holistic — not just failures; keep exact paths, comma
 
 What to skip (NO-OP):
 - Pure small talk, generic language/docs Q&A easily answered from general knowledge, one-off typo chatter.
-- Ephemeral single-PR review status, pending A/B merge choices, temporary branch/HEAD snapshots, or one-off CI retry logs — extract ONLY reusable cross-PR rules or committed architectural decisions.
+- Single-PR / issue / commit journals: PR numbers (e.g. #123), branch names, commit SHAs, CI pass/retry status, pending A/B merge choices, or single-PR implementation details — extract ONLY reusable cross-PR rules or committed architectural decisions. Litmus test: if removing the PR number leaves only "we did X in this task", return {"noop":true,"rollout_summary":"","raw_memory":""}.
+- Re-confirming existing rules or preferences that were merely followed without any new constraint or change.
 - Unadopted brainstorming or transient in-progress noise.
 - Secrets, tokens, passwords (never store them).
 
@@ -81,7 +82,7 @@ Organize topics into a clean Markdown Wiki (1-3 levels deep):
 - Cross-link related notes naturally using \`[[other/topic.md]]\` Wiki links.
 
 Strict consolidation rules:
-1. MERGE FIRST & STAY CONCISE (NO SNOWBALLING): Check the FULL WORKSPACE CATALOG before creating any new file. Strongly prefer updating an existing topic file IN PLACE over creating a new file. Keep each topic file concise (soft target <= ${DREAM_TOPIC_SOFT_MAX_CHARS} chars): rewrite and distill principles cleanly rather than appending chronological per-PR case logs.
+1. MERGE FIRST & STAY CONCISE (NO SNOWBALLING): Check the FULL WORKSPACE CATALOG before creating any new file. Strongly prefer updating an existing topic file IN PLACE over creating a new file. Keep each topic file concise (soft target <= ${DREAM_TOPIC_SOFT_MAX_CHARS} chars): rewrite and distill principles cleanly rather than appending chronological per-PR case logs. NEVER maintain PR index tables (e.g. \`| #85 | ... |\`) or append per-PR entries to topic files.
 2. CONFLICT DISCIPLINE (PROTECT HIGH-AUTHORITY MEMORIES):
    - For ordinary observed facts/experiences, update or overwrite outdated facts in place when newer sessions clearly supersede them.
    - For high-authority memories (source="user_stated", decisions/*, preferences/*, profile.md):
@@ -92,12 +93,12 @@ Strict consolidation rules:
    - Files marked [LOW_ADOPTION: N retrievals, 0 reads] are retrieved repeatedly by search but NEVER explicitly opened by the agent — a strong signal of overly broad keywords or vague, low-value prose. Tighten their title/keywords/body into concrete actionable facts, merge into a sharper topic, or prune obsolete noise. Never delete user_stated files unless the user explicitly asked to forget them.
    - If a WORKSPACE LINT section is provided, repair broken [[wiki]] links or stale syntheses when touching related notes. Set "verified": true only when a note's claims are directly confirmed by the new evidence.
 4. SLIM [LARGE_AGGREGATE], [OVERSIZED_TOPIC] & FOLD [DATED_LOG]:
-   - Files marked [LARGE_AGGREGATE: ...] or [OVERSIZED_TOPIC: ...] (> 3000c) have snowballed. NEVER append chronological PR logs to them; distill and rewrite concisely toward <= ${DREAM_TOPIC_SOFT_MAX_CHARS} chars while preserving every durable rule, command, and invariant.
-   - NEVER create new date-stamped diary or PR-batch paths (e.g. YYYY-MM-DD-*.md, *-pr-batch-*.md). For existing legacy [DATED_LOG] files, extract durable facts into clean topic files and mark the old dated log "status": "deprecated" + "supersededBy": "<topic/path.md>".
+   - Files marked [LARGE_AGGREGATE: ...] or [OVERSIZED_TOPIC: ...] (> 3000c) have snowballed. NEVER append chronological PR logs or extra entries to them; distill and rewrite concisely toward <= ${DREAM_TOPIC_SOFT_MAX_CHARS} chars while preserving every durable rule, command, and invariant.
+   - NEVER create new date-stamped diary, PR-batch, or single-PR log paths (e.g. YYYY-MM-DD-*.md, *-pr-batch-*.md, pr-123-*.md). For existing legacy [DATED_LOG] files, extract durable facts into clean topic files and mark the old dated log "status": "deprecated" + "supersededBy": "<topic/path.md>".
 5. WIKI CROSS-LINKS: Actively include 1-3 \`[[target/file.md]]\` Wiki links inside the body whenever the note relates to existing files in the catalog (use exact relative paths from the catalog).
 6. Preserve exact commands, flags, file paths, and key constraints verbatim rather than vague summaries.
 7. Provide 4-6 clean bilingual (Chinese + English) search keywords per file (no 1-2 char truncated fragments) so full-text search catches paraphrases and cross-lingual queries.
-8. If nothing genuinely improves the memory workspace, return {"summary":"No changes needed","operations":[]}.
+8. NO-OP OVER CHURN: If nothing genuinely improves the memory workspace, return {"summary":"No changes needed","operations":[]}. NEVER emit no-change "re-confirming existing rules" edits.
 9. ONLY output operations you genuinely want executed immediately. NEVER emit placeholder, dry-run, or "keep / do not delete" entries — every item in operations WILL be executed.
 10. Write in the user's primary language.
 
@@ -127,6 +128,60 @@ const PLACEHOLDER_DELETE_REASON_RE =
 /** 防止模型为了“凑示例格式”输出写着“占位/不执行/保留不删”的 delete 导致误删文件 */
 export function isPlaceholderDeleteReason(reason: string | undefined): boolean {
   return typeof reason === 'string' && PLACEHOLDER_DELETE_REASON_RE.test(reason);
+}
+
+const SINGLE_PR_LOG_FILENAME_RE = /(?:^|[-_])pr[-_]?\d+(?:[-_.]|$)/i;
+const CONFIRM_EXISTING_REASON_RE = /再次确认|确认现有|重申现有|confirm(?:ed|ing)? existing/i;
+
+/**
+ * 判定路径是否为单 PR 编号流水账文件名（如 `decisions/enso-pr-85-fix.md`、`experiences/pr-901.md`）。
+ * 禁止后台整理新建此类文件；历史遗留文件仍允许原地瘦身或合并。
+ */
+export function isSinglePrLogMemoryPath(relPath: string): boolean {
+  const norm = normalizeMemoryRelPath(relPath);
+  if (!norm) return false;
+  const base = norm.slice(norm.lastIndexOf('/') + 1);
+  return SINGLE_PR_LOG_FILENAME_RE.test(base);
+}
+
+/**
+ * 拦截低价值空改与对已超长主题的继续追加膨胀：
+ * - 正文归一化后与原文完全一致 -> `noop_update`；
+ * - 理由仅为“再次确认/重申现有规则”且长度变化 < 120 字符 -> `noop_update`；
+ * - 目标已是超长主题（> 3000 字符）且非 contested 却继续写得更长 -> `oversized_append`。
+ */
+export function isLowValueOrBloatingUpsert(input: {
+  existing?: MemoryV2Doc | null;
+  proposedBody: string;
+  reason?: string;
+  contested?: boolean;
+}): { blocked: boolean; code?: 'noop_update' | 'oversized_append' } {
+  const { existing, proposedBody, reason, contested } = input;
+  if (!existing) return { blocked: false };
+
+  const trimmedProposed = proposedBody.trim();
+  const trimmedExisting = existing.body.trim();
+
+  if (normalizeCompact(trimmedProposed) === normalizeCompact(trimmedExisting)) {
+    return { blocked: true, code: 'noop_update' };
+  }
+
+  if (
+    CONFIRM_EXISTING_REASON_RE.test((reason ?? '').trim()) &&
+    Math.abs(trimmedProposed.length - trimmedExisting.length) < 120
+  ) {
+    return { blocked: true, code: 'noop_update' };
+  }
+
+  if (
+    isOversizedTopicDoc(existing) &&
+    trimmedProposed.length > trimmedExisting.length &&
+    !contested
+  ) {
+    return { blocked: true, code: 'oversized_append' };
+  }
+
+  return { blocked: false };
 }
 
 /** 剥离此前会话注入的 `<long_term_memory>` 快照，彻底切断召回反馈环 */
@@ -542,6 +597,7 @@ export interface HighAuthorityConflictGuardInput {
   contested?: boolean;
   sessionIds?: readonly string[];
   nowIso?: string;
+  existingPaths?: ReadonlySet<string>;
 }
 
 export interface HighAuthorityConflictGuardResult {
@@ -624,10 +680,29 @@ function hasExplicitUserReversal(reason?: string, signalContext?: string): boole
 const HARD_ANCHOR_RE = /`([^`\n]{4,80})`|\[\[([^\]\n]{3,80})\]\]/g;
 const CONDITION_GUARD_RE =
   /(?:仅在|除非|严禁|禁止|不得|不要|切勿|不能|\bonly\s+(?:when|if|in|for)\b|\bunless\b|\bnever\b|\bmust\s+not\b|\bdo\s+not\b|\bdon't\b)/i;
+const SLIM_OR_CLEANUP_REASON_RE =
+  /压缩|精简|瘦身|清理.*(?:conflict|冲突)|合并.*(?:conflict|冲突)|去重|修复.*断链|断链|slim|compress|distill|dedup|broken link|clean.*conflict/i;
+const MAX_PENDING_CONFLICT_BULLETS = 3;
 
-function extractHardAnchors(text: string): string[] {
+function stripBrokenWikiLinks(text: string, existingPaths: ReadonlySet<string>): string {
+  return text.replace(/\[\[([^\]\n]{1,160})\]\]/g, (full, inner: string) => {
+    const targetPart = inner.split('|')[0].split('#')[0].trim();
+    const normPath = normalizeMemoryRelPath(targetPart);
+    return normPath && existingPaths.has(normPath) ? full : '';
+  });
+}
+
+function extractHardAnchors(text: string, existingPaths?: ReadonlySet<string>): string[] {
   const anchors = new Set<string>();
   for (const m of text.matchAll(HARD_ANCHOR_RE)) {
+    const isWiki = m[1] === undefined && m[2] !== undefined;
+    if (isWiki && existingPaths) {
+      const targetPart = m[2].split('|')[0].split('#')[0].trim();
+      const normPath = normalizeMemoryRelPath(targetPart);
+      if (!normPath || !existingPaths.has(normPath)) {
+        continue;
+      }
+    }
     const raw = (m[1] ?? m[2] ?? '').trim().toLowerCase();
     if (raw.length >= 4 && /[a-z0-9\u4e00-\u9fff]/i.test(raw)) {
       anchors.add(raw);
@@ -638,21 +713,32 @@ function extractHardAnchors(text: string): string[] {
 
 function detectCoreContentDrop(
   existingCore: string,
-  proposedBody: string
-): { dropped: boolean; retention: number; droppedDistinctive: string[] } {
-  const coreNorm = normalizeCompact(existingCore);
+  proposedBody: string,
+  existingPaths?: ReadonlySet<string>
+): {
+  dropped: boolean;
+  retention: number;
+  droppedDistinctive: string[];
+  lostConditionGuard: boolean;
+} {
+  const effectiveExistingCore = existingPaths
+    ? stripBrokenWikiLinks(existingCore, existingPaths)
+    : existingCore;
+  const coreNorm = normalizeCompact(effectiveExistingCore);
   const propNorm = normalizeCompact(proposedBody);
   if (!coreNorm || propNorm.includes(coreNorm)) {
-    return { dropped: false, retention: 1, droppedDistinctive: [] };
+    return { dropped: false, retention: 1, droppedDistinctive: [], lostConditionGuard: false };
   }
 
-  // WMem Memory Damage Guard 1：检查反引号精确命令/路径/flag 与 [[wiki]] 链接是否被静默删掉
-  const droppedAnchors = extractHardAnchors(existingCore).filter((a) => !propNorm.includes(a));
+  // WMem Memory Damage Guard 1：检查反引号精确命令/路径/flag 与有效 [[wiki]] 链接是否被静默删掉
+  const droppedAnchors = extractHardAnchors(effectiveExistingCore, existingPaths).filter(
+    (a) => !propNorm.includes(a)
+  );
   // WMem Memory Damage Guard 2：检查适用条件/否定约束（仅在/除非/严禁/never 等）是否从有变无
   const lostConditionGuard =
-    CONDITION_GUARD_RE.test(existingCore) && !CONDITION_GUARD_RE.test(proposedBody);
+    CONDITION_GUARD_RE.test(effectiveExistingCore) && !CONDITION_GUARD_RE.test(proposedBody);
 
-  const existingTerms = parseSearchQuery(existingCore, {
+  const existingTerms = parseSearchQuery(effectiveExistingCore, {
     stripIntentScaffolding: false,
     buildFtsMatch: false,
   }).substantiveTerms;
@@ -661,6 +747,7 @@ function detectCoreContentDrop(
       dropped: droppedAnchors.length > 0 || lostConditionGuard,
       retention: droppedAnchors.length > 0 || lostConditionGuard ? 0.5 : 1,
       droppedDistinctive: droppedAnchors,
+      lostConditionGuard,
     };
   }
 
@@ -681,10 +768,10 @@ function detectCoreContentDrop(
     lostConditionGuard ||
     retention < 0.72 ||
     (droppedDistinctive.length > 0 && retention < 0.95);
-  return { dropped, retention, droppedDistinctive };
+  return { dropped, retention, droppedDistinctive, lostConditionGuard };
 }
 
-function appendPendingConflictEntry(
+export function appendPendingConflictEntry(
   existingBody: string,
   proposedBody: string,
   opts: { dateTag: string; sessionIds?: readonly string[]; reason?: string }
@@ -706,10 +793,15 @@ function appendPendingConflictEntry(
   const reasonSuffix = opts.reason?.trim() ? ` — reason: ${opts.reason.trim().slice(0, 140)}` : '';
   const bullet = `- [${sourceTag}] Unconfirmed conflicting claim: ${compactProposal}${reasonSuffix}`;
 
-  if (conflictSection) {
-    return `${coreBody}\n\n${conflictSection}\n${bullet}`;
-  }
-  return `${coreBody}\n\n## Pending Conflict\n${bullet}`;
+  const existingBullets = conflictSection
+    ? conflictSection
+        .split('\n')
+        .slice(1)
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith('- '))
+    : [];
+  const cappedBullets = [...existingBullets, bullet].slice(-MAX_PENDING_CONFLICT_BULLETS);
+  return `${coreBody}\n\n## Pending Conflict\n${cappedBullets.join('\n')}`;
 }
 
 /**
@@ -743,7 +835,7 @@ export function detectHighAuthorityConflictGuard(
   if (modelWroteConflict) {
     const { coreBody: propCore, conflictSection: propConflict } =
       splitPendingConflictSection(proposedBody);
-    const drop = detectCoreContentDrop(existingCore, propCore);
+    const drop = detectCoreContentDrop(existingCore, propCore, input.existingPaths);
     if (!drop.dropped) {
       return {
         guarded: false,
@@ -778,7 +870,7 @@ export function detectHighAuthorityConflictGuard(
   }
 
   // 3. 纯增量补充（未丢弃既有核心约束）：直接放行
-  const drop = detectCoreContentDrop(existingCore, proposedBody);
+  const drop = detectCoreContentDrop(existingCore, proposedBody, input.existingPaths);
   if (!drop.dropped) {
     return {
       guarded: false,
@@ -790,6 +882,24 @@ export function detectHighAuthorityConflictGuard(
 
   // 4. 存在明确用户推翻/改用指令：允许原地覆写并解除旧冲突
   if (hasExplicitUserReversal(reason, signalContext)) {
+    return {
+      guarded: false,
+      contested: false,
+      body: proposedBody,
+      preservedSource,
+    };
+  }
+
+  // 4.5 已发胖或已挂冲突的高权威文档允许真正瘦身 / 清理冲突 / 修断链，打破 [conflict-guarded] 死循环
+  if (
+    (existingCore.length > DREAM_TOPIC_SOFT_MAX_CHARS ||
+      PENDING_CONFLICT_HEADING_RE.test(existing.body)) &&
+    proposedBody.length < existing.body.length &&
+    !input.contested &&
+    SLIM_OR_CLEANUP_REASON_RE.test((reason ?? '').trim()) &&
+    !drop.lostConditionGuard &&
+    proposedBody.length >= 120
+  ) {
     return {
       guarded: false,
       contested: false,
@@ -1081,7 +1191,7 @@ export async function runDreamStage2(
         }
       } else {
         const isNewFile = !existingPathSet.has(op.path);
-        if (isNewFile && isDatedLogMemoryPath(op.path)) {
+        if (isNewFile && (isDatedLogMemoryPath(op.path) || isSinglePrLogMemoryPath(op.path))) {
           continue;
         }
         // 代码级防膨胀硬闸门：单轮最多新建 2 篇，且满 24 篇活跃记忆时不许继续无节制新建
@@ -1137,6 +1247,17 @@ export async function runDreamStage2(
           // 归并旧日记只改状态与替代指向，正文原样保留，替代主题未必已收齐其中的规则
           finalBody = existingDoc.body;
         } else if (existingDoc) {
+          if (!(finalStatus === 'deprecated' && existingDoc.status !== 'deprecated')) {
+            const upsertGate = isLowValueOrBloatingUpsert({
+              existing: existingDoc,
+              proposedBody: finalBody,
+              reason: op.reason,
+              contested: op.contested,
+            });
+            if (upsertGate.blocked) {
+              continue;
+            }
+          }
           const guard = detectHighAuthorityConflictGuard({
             existing: existingDoc,
             proposedBody: finalBody,
@@ -1145,6 +1266,7 @@ export async function runDreamStage2(
             contested: op.contested,
             sessionIds,
             nowIso: new Date(nowMs).toISOString(),
+            existingPaths: existingPathSet,
           });
           finalBody = guard.body;
           finalSource = guard.preservedSource;
@@ -1420,6 +1542,10 @@ export async function runDreamCycle(
     stage2Applied += res.applied;
     if (res.diffId) lastDiffId = res.diffId;
     if (res.summary) summaries.push(`${spaceId}: ${res.summary}`);
+  }
+
+  if (s1.sessionsScanned > 0 && s1.dirtySpaceIds.length === 0) {
+    store.setMeta('last_dream_at', new Date().toISOString());
   }
 
   return {

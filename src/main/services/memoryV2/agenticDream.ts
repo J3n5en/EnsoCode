@@ -32,7 +32,9 @@ import {
   DREAM_TOPIC_SOFT_MAX_CHARS,
   detectHighAuthorityConflictGuard,
   formatBoundedWorkspaceCatalog,
+  isLowValueOrBloatingUpsert,
   isPlaceholderDeleteReason,
+  isSinglePrLogMemoryPath,
   releaseDreamLease,
   runDreamStage1Pending,
   shouldBlockHighAuthorityDelete,
@@ -329,7 +331,8 @@ Memory & Evidence Tools:
 Strict rules:
 1. MERGE FIRST & STAY CONCISE: Keep the space <= ${DREAM_SPACE_SOFT_CAP} files (at most ${DREAM_MAX_NEW_DOCS_PER_CYCLE} new files per run; prefer updating existing files in place). Keep each topic file focused (soft target <= ${DREAM_TOPIC_SOFT_MAX_CHARS} chars): rewrite rules concisely instead of appending per-PR case logs or ephemeral review chatter.
 2. SLIM [LARGE_AGGREGATE] / [OVERSIZED_TOPIC] & FOLD [DATED_LOG]:
-   - NEVER create new date-stamped diary or PR-batch files (e.g. YYYY-MM-DD-*.md, *-pr-batch-*.md).
+   - NEVER create new date-stamped diary, single-PR journal, or PR-batch files (e.g. YYYY-MM-DD-*.md, *-pr-batch-*.md, pr-85-*.md). NEVER append per-PR journal entries or PR index tables (\`| #85 | ... |\`) into topic files.
+   - Skip no-change rule re-confirmations: if a session only confirms an existing rule without new facts or changes, do NOT rewrite that file.
    - For existing [DATED_LOG] files: fold incrementally instead of reading every file first! Read 2-4 dated logs, then in the SAME {"actions":[...]} batch write/update the target topic file first and immediately follow with {"action":"memory_write","path":"<dated-log>","status":"deprecated","supersededBy":"<target/topic.md>","reason":"folded"} (omitting "body" so the host preserves the original text verbatim and saves steps/tokens). Do NOT leave dated logs active after extracting their content into topic files.
    - For [OVERSIZED_TOPIC: ...] (> 3000c) or [LARGE_AGGREGATE: ...] (> ${DREAM_LARGE_AGGREGATE_CHARS}c): NEVER append to them. Distill and rewrite concisely toward <= ${DREAM_TOPIC_SOFT_MAX_CHARS} chars by dropping one-off PR numbers/event logs while keeping every durable rule, command, and invariant intact.
 3. CONFLICT DISCIPLINE (PROTECT HIGH-AUTHORITY MEMORIES): For high-authority memories (source="user_stated", decisions/*, preferences/*, profile.md):
@@ -686,6 +689,13 @@ export async function runAgenticDream(
               output: `Rejected: dated diary/batch path "${norm}" is disallowed. Write durable rules into a clean topic path (e.g. decisions/<topic>.md, preferences/<topic>.md, experiences/<topic>.md) instead.`,
             };
           }
+          if (isNewFile && isSinglePrLogMemoryPath(norm)) {
+            return {
+              done: false,
+              output:
+                'Blocked: do not create single-PR journal files; distill cross-session rules into an existing topic file instead.',
+            };
+          }
           // 存在存量 [DATED_LOG] 时放开 24 篇软上限对新建干净承接主题的死锁（仍受单轮 maxNewDocs 硬限约束）
           if (
             isNewFile &&
@@ -760,6 +770,7 @@ export async function runAgenticDream(
               contested: act.contested === true,
               sessionIds,
               nowIso: new Date(nowMs).toISOString(),
+              existingPaths: existingPathSet,
             });
             finalBody = guard.body;
             finalSource = guard.preservedSource;
@@ -773,6 +784,31 @@ export async function runAgenticDream(
                 : 'conflict-guarded: preserved high-authority memory under Pending Conflict';
             } else if (guard.contested && !finalReason?.includes('contested')) {
               finalReason = finalReason ? `${finalReason} [contested]` : 'contested';
+            }
+          }
+
+          const isStatusTransitionToDeprecated = Boolean(
+            existingDoc && requestedStatus === 'deprecated' && existingDoc.status !== 'deprecated'
+          );
+          if (!isStatusTransitionToDeprecated) {
+            const valueGate = isLowValueOrBloatingUpsert({
+              existing: existingDoc,
+              proposedBody: finalBody,
+              reason: finalReason,
+              contested: act.contested === true || conflictGuarded,
+            });
+            if (valueGate.blocked) {
+              if (valueGate.code === 'noop_update') {
+                return {
+                  done: false,
+                  output: 'Skipped: no substantive change to existing memory.',
+                };
+              }
+              return {
+                done: false,
+                output:
+                  'Blocked: target doc is already oversized (>3000 chars); slim/distill it shorter instead of appending.',
+              };
             }
           }
 
@@ -1174,6 +1210,9 @@ export async function runAgenticDreamCycle(
   }
 
   if (targetSpaces.length === 0) {
+    if (s1.sessionsScanned > 0) {
+      store.setMeta('last_dream_at', new Date().toISOString());
+    }
     emit({ phase: 'finalizing', completedSpaces: 0, totalSpaces: 0 });
   }
 
