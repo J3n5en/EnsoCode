@@ -354,7 +354,10 @@ export function isConversationInboxResolved(
   conversation: CustomizeConversation,
   conversations: Conversations,
   pendingReminderIds: ReadonlySet<string>,
-  state: Pick<SidebarCustomizeState, 'inboxResolvedAt' | 'inboxAutoResolveDays'>,
+  state: Pick<
+    SidebarCustomizeState,
+    'inboxResolvedAt' | 'inboxReopenedAt' | 'inboxAutoResolveDays'
+  >,
   now: number
 ): boolean {
   const tone = sidebarConversationTone(conversation, conversations, pendingReminderIds.has(id));
@@ -377,9 +380,23 @@ export function isConversationInboxResolved(
   }
   if (state.inboxAutoResolveDays > 0) {
     const cutoff = now - state.inboxAutoResolveDays * DAY_MS;
-    if (updatedAt <= cutoff) return true;
+    if (Math.max(updatedAt, state.inboxReopenedAt[id] ?? 0) <= cutoff) return true;
   }
   return false;
+}
+
+/** 行内「标为已解决 / 移回收件箱」：两种手动标记互斥，移回后自动解决从移回时刻重新计时 */
+export function toggleInboxResolution(
+  state: SidebarCustomizeState,
+  id: string,
+  currentlyResolved: boolean,
+  now: number
+): SidebarCustomizeState {
+  const { [id]: _resolved, ...inboxResolvedAt } = state.inboxResolvedAt;
+  const { [id]: _reopened, ...inboxReopenedAt } = state.inboxReopenedAt;
+  return currentlyResolved
+    ? { ...state, inboxResolvedAt, inboxReopenedAt: { ...inboxReopenedAt, [id]: now } }
+    : { ...state, inboxResolvedAt: { ...inboxResolvedAt, [id]: now }, inboxReopenedAt };
 }
 
 /** Inbox Mode 三桶：Inbox / Working / Resolved */
@@ -389,7 +406,7 @@ export function buildInboxSections(
   pendingReminderIds: ReadonlySet<string>,
   state: Pick<
     SidebarCustomizeState,
-    'inboxFoldWorking' | 'inboxResolvedAt' | 'inboxAutoResolveDays'
+    'inboxFoldWorking' | 'inboxResolvedAt' | 'inboxReopenedAt' | 'inboxAutoResolveDays'
   >,
   now: number
 ): SidebarSectionBucket[] {

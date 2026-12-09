@@ -1,6 +1,9 @@
 import type { Project } from '@shared/types';
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_SIDEBAR_CUSTOMIZE } from '@/stores/settings/sidebarCustomizeStorage';
+import {
+  DEFAULT_SIDEBAR_CUSTOMIZE,
+  type SidebarCustomizeState,
+} from '@/stores/settings/sidebarCustomizeStorage';
 import {
   buildInboxSections,
   buildLocationSections,
@@ -174,6 +177,7 @@ describe('sidebarCustomize pure selectors', () => {
           manualResolved: NOW - DAY_MS,
           reopenedAfterResolve: NOW - 5000,
         },
+        inboxReopenedAt: {},
       },
       NOW
     );
@@ -307,10 +311,10 @@ describe('sidebarCustomize pure selectors', () => {
   it('moves an auto-resolved conversation back to the inbox and lets it auto-resolve later', () => {
     const stale = makeConv('stale', { lastActiveAt: NOW - 5 * DAY_MS });
     const conversations: Record<string, CustomizeConversation> = { stale };
-    const resolvedAt = (state: typeof DEFAULT_SIDEBAR_CUSTOMIZE, now: number) =>
+    const resolvedAt = (state: SidebarCustomizeState, now: number) =>
       isConversationInboxResolved('stale', stale, conversations, new Set(), state, now);
 
-    let state = { ...DEFAULT_SIDEBAR_CUSTOMIZE, inboxAutoResolveDays: 3 as const };
+    let state: SidebarCustomizeState = { ...DEFAULT_SIDEBAR_CUSTOMIZE, inboxAutoResolveDays: 3 };
     expect(resolvedAt(state, NOW)).toBe(true);
 
     state = toggleInboxResolution(state, 'stale', true, NOW);

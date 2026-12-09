@@ -17,6 +17,8 @@ export interface SidebarCustomizeState {
   inboxAutoResolveDays: SidebarInboxAutoResolveDays;
   /** 手动标记为已解决的会话 id → 解决时间戳 */
   inboxResolvedAt: Record<string, number>;
+  /** 手动移回收件箱的会话 id → 移回时间戳；自动解决从这一刻重新计时 */
+  inboxReopenedAt: Record<string, number>;
   lastActivityDays: SidebarLastActivityDays;
   /** 'all' | 'local' | 'ssh:<host>' */
   environmentFilter: string;
@@ -43,6 +45,7 @@ export const DEFAULT_SIDEBAR_CUSTOMIZE: SidebarCustomizeState = {
   inboxFoldWorking: true,
   inboxAutoResolveDays: 3,
   inboxResolvedAt: {},
+  inboxReopenedAt: {},
   lastActivityDays: 0,
   environmentFilter: 'all',
   showSecretary: true,
@@ -115,6 +118,7 @@ export function sanitizeSidebarCustomize(raw: unknown): SidebarCustomizeState {
       ? (raw.inboxAutoResolveDays as SidebarInboxAutoResolveDays)
       : DEFAULT_SIDEBAR_CUSTOMIZE.inboxAutoResolveDays,
     inboxResolvedAt: sanitizeNumberRecord(raw.inboxResolvedAt),
+    inboxReopenedAt: sanitizeNumberRecord(raw.inboxReopenedAt),
     lastActivityDays: VALID_ACTIVITY_DAYS.has(raw.lastActivityDays as SidebarLastActivityDays)
       ? (raw.lastActivityDays as SidebarLastActivityDays)
       : DEFAULT_SIDEBAR_CUSTOMIZE.lastActivityDays,

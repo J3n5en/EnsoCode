@@ -239,6 +239,7 @@ import {
   type SidebarSectionBucket,
   sortConversationIds,
   sortProjectsByPreference,
+  toggleInboxResolution,
   unreadConversationIds,
 } from '@/stores/sessions/sidebarCustomize';
 import { selectSidebarConversations } from '@/stores/sessions/sidebarDirectory';
@@ -1268,15 +1269,9 @@ export function Sidebar({
     }));
   }, []);
   const toggleInboxResolve = useCallback((id: string, currentlyResolved: boolean) => {
-    updateSidebarCustomize((prev) => {
-      const nextResolved = { ...prev.inboxResolvedAt };
-      if (currentlyResolved) {
-        delete nextResolved[id];
-      } else {
-        nextResolved[id] = Date.now();
-      }
-      return { ...prev, inboxResolvedAt: nextResolved };
-    });
+    updateSidebarCustomize((prev) =>
+      toggleInboxResolution(prev, id, currentlyResolved, Date.now())
+    );
   }, []);
   const resetToProjectView = useCallback(() => {
     updateSidebarCustomize((prev) => ({
