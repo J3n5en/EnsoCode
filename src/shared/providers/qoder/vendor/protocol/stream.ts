@@ -226,6 +226,18 @@ interface ToolCallAggregation {
   lastToolState?: ToolCallState;
 }
 
+/**
+ * Terminal state of the attempt that last ran, for the QODER_DEBUG log in the
+ * outer catch, which cannot see the attempt's locals. A cut argument stream and
+ * a dropped payload end in the same user-facing message, so these fields are the
+ * only way to tell them apart after the fact.
+ */
+interface AttemptTrace {
+  finishReason: string;
+  sawDone: boolean;
+  argumentLength: number;
+}
+
 function refreshToolIndexes(output: AssistantMessage, toolCalls: ToolCallAggregation): void {
   const lastToolState = toolCalls.lastToolState;
   if (!lastToolState || output.content[lastToolState.contentIndex] === lastToolState.block) return;
@@ -256,14 +268,25 @@ const NON_JSON_WHITESPACE = /[^ \t\r\n]/;
 
 /**
  * A tool call that cannot be turned into an executable call: arguments that
- * never parse, or an identity that never arrived. When a payload was also
- * dropped, the caller treats it as the transport failure it is; without one it
- * stays the plain argument error it always was.
+ * never parse, or an identity that never arrived. `truncatedArguments` marks the
+ * one shape that is a transport failure rather than a malformed call: the
+ * argument stream stopped before its root object closed, so the caller replays
+ * the turn instead of ending the session on an unretryable argument error.
  */
-class UnusableToolCallError extends Error {}
+class UnusableToolCallError extends Error {
+  readonly truncatedArguments: boolean;
+
+  constructor(message: string, truncatedArguments = false) {
+    super(message);
+    this.truncatedArguments = truncatedArguments;
+  }
+}
 
 function invalidToolArguments(state: ToolCallState): Error {
-  return new UnusableToolCallError(`Invalid or incomplete tool-call JSON (characters=${state.argumentLength})`);
+  return new UnusableToolCallError(
+    `Invalid or incomplete tool-call JSON (characters=${state.argumentLength})`,
+    !state.complete,
+  );
 }
 
 /**
@@ -533,6 +556,13 @@ export function streamQoder(
   // Shared with the outer catch so every path that gives up on a tool call can
   // tell a truncated stream from a genuinely bad call.
   let droppedPayloads = 0;
+  // Diagnostics for the same outer catch. Reset per attempt because an attempt
+  // that throws before the stream ends must not report the previous one's state.
+  let attemptTrace: AttemptTrace = {
+    finishReason: "",
+    sawDone: false,
+    argumentLength: 0,
+  };
   let secretToken = "";
 
   (async () => {
@@ -857,6 +887,7 @@ export function streamQoder(
         // shortens tool-call arguments, and the turn must not die as an
         // unrelated argument error.
         droppedPayloads = 0;
+        attemptTrace = { finishReason: "", sawDone: false, argumentLength: 0 };
 
         // `data: [DONE]` is the end of the response. Break the read loop too, not
         // just the line loop: Qoder's gateway keeps the HTTP body open after the
@@ -1213,6 +1244,15 @@ export function streamQoder(
           }
         }
 
+        // Snapshot what the outer catch reports under QODER_DEBUG. `stopReason`
+        // still holds the upstream finish_reason here; "toolUse" overwrites it
+        // further down.
+        attemptTrace.finishReason = String(output.stopReason);
+        attemptTrace.sawDone = sawDone;
+        for (const state of toolCalls?.states ?? []) {
+          attemptTrace.argumentLength = Math.max(attemptTrace.argumentLength, state.argumentLength);
+        }
+
         if (thinkingParser) {
           thinkingParser.finalize();
           if (toolCalls?.lastToolState) refreshToolIndexes(output, toolCalls);
@@ -1228,17 +1268,40 @@ export function streamQoder(
           });
         }
 
+        // Calls a turn truncated at the output limit never finished. Declared
+        // outside the block so the done event can publish a copy without them.
+        const droppedToolCallBlocks = new Set<ToolCall>();
+
         if (toolCalls) {
           // Validate the whole batch before publishing any successful end event.
+          //
+          // A turn the model stopped at its output limit never finished writing
+          // its arguments. That is truncation, not malformed JSON, so length
+          // outranks the argument error: the host only renders "hit output
+          // limit" for a 'length' stopReason, and an argument error escaping
+          // here would replace the real cause with an unretryable message.
+          const truncated = output.stopReason === "length";
           for (const state of toolCalls.states) {
-            if (!state.id || !state.name) {
-              throw new UnusableToolCallError(`Unresolved tool-call identity (characters=${state.argumentLength})`);
+            let usable = Boolean(state.id) && Boolean(state.name);
+            if (!usable) {
+              if (!truncated) {
+                throw new UnusableToolCallError(`Unresolved tool-call identity (characters=${state.argumentLength})`);
+              }
+            } else {
+              // Validation only: the terminal classification happens once, in the
+              // stream's outer catch, so every site that gives up on a call — this
+              // loop, the identity check above, and the mid-stream argument
+              // accumulator — reports the same failure the same way.
+              try {
+                parseToolArguments(state);
+              } catch (error) {
+                if (!truncated) throw error;
+                usable = false;
+              }
             }
-            // Validation only: the terminal classification happens once, in the
-            // stream's outer catch, so every site that gives up on a call — this
-            // loop, the identity check above, and the mid-stream argument
-            // accumulator — reports the same failure the same way.
-            parseToolArguments(state);
+            if (usable || !state.block) continue;
+            droppedToolCallBlocks.add(state.block);
+            toolCalls.statesByBlock.delete(state.block);
           }
           // Map insertion order is the order calls first became identifiable,
           // independent of sparse/reused upstream indexes and provisional buffers.
@@ -1277,7 +1340,18 @@ export function streamQoder(
         stream.push({
           type: "done",
           reason: output.stopReason as Extract<AssistantMessage["stopReason"], "stop" | "length" | "toolUse">,
-          message: output,
+          // Queued toolcall_start/delta events already reference `output`; a copy
+          // without the dropped calls leaves their contentIndex pointing at the
+          // same blocks, which dropping them from `output` would not.
+          message:
+            droppedToolCallBlocks.size === 0
+              ? output
+              : {
+                  ...output,
+                  content: output.content.filter(
+                    (block) => block.type !== "toolCall" || !droppedToolCallBlocks.has(block),
+                  ),
+                },
         });
         stream.end();
       };
@@ -1344,7 +1418,12 @@ export function streamQoder(
       }
     } catch (e: unknown) {
       const aborted = options?.signal?.aborted === true;
-      if (!aborted && droppedPayloads > 0 && e instanceof UnusableToolCallError) {
+      // A tool call we could not turn into anything executable came from a
+      // transport the gateway cut, in one of two shapes: an SSE payload that
+      // never parsed (`droppedPayloads`), or arguments still arriving when the
+      // stream ended (`truncatedArguments`, with no dropped payload to point at
+      // it). Both leave nothing executable, so both replay the turn.
+      if (!aborted && e instanceof UnusableToolCallError && (droppedPayloads > 0 || e.truncatedArguments)) {
         // Nothing executable has been published either way, so a lost payload is
         // a transport failure whether or not the turn already streamed text. A
         // host that replays a classified error drops the failed assistant turn
@@ -1357,7 +1436,11 @@ export function streamQoder(
         // undefined. Publish a tool-call-free copy and leave `output` alone.
         if (process.env.QODER_DEBUG) {
           console.error(
-            `[pi-provider-qoder] lost tool-call argument stream: ${e.message}, droppedPayloads=${droppedPayloads}`,
+            `[pi-provider-qoder] lost tool-call argument stream: ${e.message}, finishReason=${
+              attemptTrace.finishReason || "(none)"
+            }, argumentLength=${attemptTrace.argumentLength}, argumentsClosed=${
+              !e.truncatedArguments
+            }, droppedPayloads=${droppedPayloads}, sawDone=${attemptTrace.sawDone}`,
           );
         }
         const terminal: AssistantMessage = {
