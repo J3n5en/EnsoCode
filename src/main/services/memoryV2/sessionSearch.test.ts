@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openMemoryV2IndexDb } from './indexDb';
 import { MemoryV2Service } from './service';
 import {
+  buildFtsSearchTokens,
   clearSessionSearchCache,
   getSessionSearchCacheStats,
   listSessionTranscripts,
@@ -1024,6 +1025,251 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
         ).toEqual(expect.arrayContaining([...entryIds]));
       }
       expect(await searchHits({ sessionsDir: dir, query: 'Kepler exoplanet', db })).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('strips base64 data URIs, inline SVGs, and >=64-char hex/base64/JWT blobs in buildFtsSearchTokens while keeping paths and text', () => {
+    const dataUri = `data:image/png;base64,${'iVBORw0KGgoAAAANSUhEUgAA'.repeat(6)}`;
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M1 1 L20 20"/></svg>';
+    const sha256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+    const jwt =
+      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
+    const sriHash = `sha512-${'AbCdEf0123456789+/'.repeat(5)}==`;
+    const filePath = '/Users/j3n5en/project/enso-code/src/main/services/memoryV2/sessionSearch.ts';
+
+    const tokens = buildFtsSearchTokens(
+      `排查图片渲染失败 ${dataUri} 图标 ${svg} 校验和 ${sha256} token ${jwt} lock ${sriHash} 路径 ${filePath}`
+    );
+
+    expect(tokens).not.toContain('iVBORw0KGgo');
+    expect(tokens).not.toContain('viewBox');
+    expect(tokens).not.toContain('<svg');
+    expect(tokens).not.toContain(sha256);
+    expect(tokens).not.toContain('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9');
+    expect(tokens).not.toContain('AbCdEf0123456789');
+    expect(tokens).toContain('排查');
+    expect(tokens).toContain('图片渲染失败');
+    expect(tokens).toContain(filePath);
+  });
+
+  it('keeps long but readable identifiers, branch names and paths searchable while stripping random blobs', () => {
+    const readable = [
+      'test_session_search_returns_hits_when_query_has_identifier_tokens_v2',
+      'SessionSearchPanelIdentifierTokenizerDiversifiedRerankingHelperV2Impl',
+      'ENSO_MEMORY_V2_SESSION_SEARCH_USERDATA_DIRECTORY_OVERRIDE_FOR_TESTS_ONLY',
+      'feat-Identifier-Tokenizer-Diversified-Reranking-For-Memory-V2-Session2',
+      'src/renderer/SessionSearchPanel2/IdentifierTokenizerDiversifiedRerank.tsx',
+    ];
+    const randomBlob =
+      'eo9StU_xoya6HMht4syXuysMuCanNC_4wc89iA40_6tEIOOeD-fOmqOp2QtDDkSkEPV88ebq8sIcpEPIGbK7jI';
+
+    const tokens = buildFtsSearchTokens(`讨论 ${readable.join(' 和 ')} 以及 ${randomBlob}`);
+
+    for (const value of readable) {
+      expect(tokens).toContain(value);
+    }
+    expect(tokens).not.toContain(randomBlob);
+  });
+
+  it('ranks rare error code in a short turn above generic words in a long turn via FTS5 bm25()', async () => {
+    const dir = makeTempDir();
+    // Seed background turns containing "timeout" so "timeout" has low IDF while "ECONNRESET_9472" is rare
+    const bgEntries: Record<string, unknown>[] = [];
+    for (let i = 0; i < 12; i++) {
+      bgEntries.push({
+        id: `bg-${i}`,
+        type: 'message',
+        timestamp: `2026-11-20T10:${String(i).padStart(2, '0')}:00Z`,
+        message: {
+          role: 'assistant',
+          content: `Observed transient network timeout on worker pool iteration ${i} during health check.`,
+        },
+      });
+    }
+    writeJsonl(path.join(dir, 'bg-session.jsonl'), bgEntries);
+
+    // Long turn with generic "timeout" repeated in verbose log (1/2 query term match, long doc)
+    const longVerbose = `${'verbose diagnostic build output line '.repeat(40)} network timeout retry timeout`;
+    writeJsonl(path.join(dir, 'long-generic.jsonl'), [
+      {
+        id: 'long-generic-hit',
+        type: 'message',
+        timestamp: '2026-11-25T10:00:00Z',
+        message: { role: 'assistant', content: longVerbose },
+      },
+    ]);
+
+    // Short turn with the rare error code (1/2 query term match, short doc, high IDF)
+    writeJsonl(path.join(dir, 'rare-short.jsonl'), [
+      {
+        id: 'rare-short-hit',
+        type: 'message',
+        timestamp: '2026-11-25T10:05:00Z',
+        message: { role: 'assistant', content: 'Upstream socket failed with ECONNRESET_9472.' },
+      },
+    ]);
+
+    const db = openMemoryV2IndexDb(path.join(dir, 'index.db'));
+    try {
+      const hits = await searchHits({
+        sessionsDir: dir,
+        query: 'ECONNRESET_9472 timeout',
+        db,
+        limit: 5,
+      });
+      expect(hits.length).toBeGreaterThanOrEqual(2);
+      expect(hits[0].entryId).toBe('rare-short-hit');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('prevents a single noisy session from monopolizing Top-K via session-level Round-Robin interleaving', async () => {
+    const dir = makeTempDir();
+    // Noisy session with 6 distinct user turns matching the query
+    const noisyEntries: Record<string, unknown>[] = [
+      {
+        id: 'noisy-0',
+        type: 'message',
+        timestamp: '2026-11-25T10:00:00Z',
+        message: { role: 'user', content: 'wal checkpoint latency spike on ledger table' },
+      },
+      {
+        id: 'noisy-1',
+        type: 'message',
+        timestamp: '2026-11-25T10:01:00Z',
+        message: { role: 'user', content: 'wal checkpoint frame count grew during vacuum' },
+      },
+      {
+        id: 'noisy-2',
+        type: 'message',
+        timestamp: '2026-11-25T10:02:00Z',
+        message: { role: 'user', content: 'wal checkpoint autocheckpoint threshold tuning' },
+      },
+      {
+        id: 'noisy-3',
+        type: 'message',
+        timestamp: '2026-11-25T10:03:00Z',
+        message: { role: 'user', content: 'wal checkpoint passive vs truncate mode benchmark' },
+      },
+      {
+        id: 'noisy-4',
+        type: 'message',
+        timestamp: '2026-11-25T10:04:00Z',
+        message: { role: 'user', content: 'wal checkpoint reader snapshot blocking writer' },
+      },
+      {
+        id: 'noisy-5',
+        type: 'message',
+        timestamp: '2026-11-25T10:05:00Z',
+        message: { role: 'user', content: 'wal checkpoint disk fsync stall investigation' },
+      },
+    ];
+    writeJsonl(path.join(dir, 'noisy-session.jsonl'), noisyEntries);
+    writeJsonl(path.join(dir, 'session-b.jsonl'), [
+      {
+        id: 'b-0',
+        type: 'message',
+        timestamp: '2026-11-25T11:00:00Z',
+        message: {
+          role: 'assistant',
+          content: 'Adjusted wal checkpoint pragma after electron crash recovery.',
+        },
+      },
+    ]);
+    writeJsonl(path.join(dir, 'session-c.jsonl'), [
+      {
+        id: 'c-0',
+        type: 'message',
+        timestamp: '2026-11-25T12:00:00Z',
+        message: {
+          role: 'assistant',
+          content: 'Scheduled background wal checkpoint on idle timer.',
+        },
+      },
+    ]);
+
+    const db = openMemoryV2IndexDb(path.join(dir, 'index.db'));
+    try {
+      const hits = await searchHits({
+        sessionsDir: dir,
+        query: 'wal checkpoint',
+        db,
+        limit: 4,
+      });
+      expect(hits).toHaveLength(4);
+      const noisyCount = hits.filter((h) => h.sessionId === 'noisy-session').length;
+      const distinctSessions = new Set(hits.map((h) => h.sessionId));
+      expect(noisyCount).toBeLessThanOrEqual(2);
+      expect(distinctSessions.has('session-b')).toBe(true);
+      expect(distinctSessions.has('session-c')).toBe(true);
+
+      // When explicitly filtering to noisy-session, single-session cap does not apply
+      const singleSessionHits = await searchHits({
+        sessionsDir: dir,
+        query: 'wal checkpoint',
+        db,
+        sessionId: 'noisy-session',
+        limit: 4,
+      });
+      expect(singleSessionHits).toHaveLength(4);
+      expect(singleSessionHits.every((h) => h.sessionId === 'noisy-session')).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('demotes near-duplicate turns via incremental Cholesky DPP diversification while keeping #1 top hit first', async () => {
+    const dir = makeTempDir();
+    const sharedTrace =
+      'TypeError: Cannot read properties of undefined reading dispatchEvent at RendererBridge.handleFrame (bridge.ts:142) at IpcRouter.invoke (router.ts:88) at preload.ts:51';
+    writeJsonl(path.join(dir, 'dpp-session.jsonl'), [
+      {
+        id: 'dup-top',
+        type: 'message',
+        timestamp: '2026-11-25T10:00:00Z',
+        message: {
+          role: 'user',
+          content: `${sharedTrace} dispatchEvent crash attempt 1`,
+        },
+      },
+      {
+        id: 'dup-near',
+        type: 'message',
+        timestamp: '2026-11-25T10:01:00Z',
+        message: {
+          role: 'user',
+          content: `${sharedTrace} dispatchEvent crash attempt 2`,
+        },
+      },
+      {
+        id: 'distinct-root-cause',
+        type: 'message',
+        timestamp: '2026-11-25T10:02:00Z',
+        message: {
+          role: 'assistant',
+          content:
+            'Fixed dispatchEvent regression by validating window lifecycle before mounting preload listener.',
+        },
+      },
+    ]);
+
+    const db = openMemoryV2IndexDb(path.join(dir, 'index.db'));
+    try {
+      const hits = await searchHits({
+        sessionsDir: dir,
+        query: 'dispatchEvent',
+        db,
+        limit: 3,
+      });
+      expect(hits).toHaveLength(3);
+      // #1 is one of the top-scored user turns; #2 must be the distinct assistant root-cause fix, demoting the near-duplicate to #3
+      expect(['dup-top', 'dup-near']).toContain(hits[0].entryId);
+      expect(hits[1].entryId).toBe('distinct-root-cause');
+      expect(['dup-top', 'dup-near']).toContain(hits[2].entryId);
     } finally {
       db.close();
     }
