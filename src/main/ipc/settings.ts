@@ -122,6 +122,7 @@ export const SETTINGS_STATE_FIELDS = [
   'autoCollapseTurns',
   'quoteSelectionButton',
   'learnButtonEnabled',
+  'reminderBarVisible',
   'composerToolbar',
   'collapseCompletedActivity',
   'collapseLiveActivity',

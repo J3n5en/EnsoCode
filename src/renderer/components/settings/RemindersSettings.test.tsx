@@ -17,11 +17,18 @@ const harness = vi.hoisted(() => ({
     } as Record<string, Record<string, unknown>>,
     order: ['conv-a', 'conv-b', 'conv-child'],
   },
+  settings: {
+    reminderBarVisible: true,
+    setReminderBarVisible: vi.fn(),
+  },
 }));
 
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: harness.t, locale: 'en' }) }));
 vi.mock('@/stores/sessions', () => ({
   useSessionsStore: (select: (state: unknown) => unknown) => select(harness.sessions),
+}));
+vi.mock('@/stores/settings', () => ({
+  useSettingsStore: (select: (state: object) => unknown) => select(harness.settings),
 }));
 /** 弹窗与下拉换成同语义的普通节点：只验证行为，不验证 base-ui 的浮层定位 */
 vi.mock('@/components/ui/dialog', () => {
@@ -149,6 +156,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   useSessionRemindersStore.setState({ byConversation: {} });
+  harness.settings.reminderBarVisible = true;
+  harness.settings.setReminderBarVisible.mockClear();
   (window as unknown as { electronAPI: unknown }).electronAPI = { agent: api };
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -163,6 +172,18 @@ afterEach(async () => {
 });
 
 describe('设置 → 会话提醒', () => {
+  it('顶部「显示」区提供提醒条开关，点开关写设置', async () => {
+    await mount();
+    const display = container.querySelector<HTMLElement>('[data-settings-row="reminders.showBar"]');
+    expect(display?.textContent).toContain('Show the reminder bar above the composer');
+    const toggle = display?.querySelector<HTMLElement>('[data-slot="switch"]') as HTMLElement;
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+
+    await act(async () => toggle.click());
+    // base-ui 的 Switch 会在布尔值之后再带一个事件详情参数，只看第一个
+    expect(harness.settings.setReminderBarVisible.mock.calls[0]?.[0]).toBe(false);
+  });
+
   it('列出全部会话的提醒：会话名、周期、倒计时、暂停态与创建者', async () => {
     await mount();
     expect(api.listReminders).toHaveBeenCalledTimes(1);

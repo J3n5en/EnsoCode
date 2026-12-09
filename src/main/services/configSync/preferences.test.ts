@@ -220,6 +220,14 @@ describe('config sync portable preference contract', () => {
     expect(() => validateBundle(bundle({ smartCompactMode: 'aggressive' as never }))).toThrow();
   });
 
+  it('提醒条显示开关随配置包导入，关闭状态不丢，非布尔值被拒', () => {
+    const incoming = validateBundle(bundle({ reminderBarVisible: false }));
+    expect(planImport({ ...baseState() }, incoming, 'replace').state.reminderBarVisible).toBe(
+      false
+    );
+    expect(() => validateBundle(bundle({ reminderBarVisible: 'no' as never }))).toThrow();
+  });
+
   it('接受旧配置包里已移除的按住说话快捷键，但不写回', () => {
     const input = bundle({
       keybindings: { 'voice-hold': 'mod+shift+v', 'open-settings': 'mod+o' },

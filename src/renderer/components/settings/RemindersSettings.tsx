@@ -55,12 +55,15 @@ import {
   useSessionRemindersStore,
 } from '@/stores/sessionReminders';
 import { useSessionsStore } from '@/stores/sessions';
+import { useSettingsStore } from '@/stores/settings';
 import {
   SettingsButton,
   SettingsEmptyState,
   SettingsPage,
+  SettingsRow,
   SettingsSection,
   SettingsSegmented,
+  SettingsSwitch,
 } from './kit';
 
 type Translate = (key: string, params?: Record<string, string | number>) => string;
@@ -198,6 +201,8 @@ function useConversationOptions(withReminders: readonly string[]): ConversationO
 export function RemindersSettings() {
   const { t } = useI18n();
   const { items, now } = useAllReminders();
+  const reminderBarVisible = useSettingsStore((state) => state.reminderBarVisible);
+  const setReminderBarVisible = useSettingsStore((state) => state.setReminderBarVisible);
   const [editor, setEditor] = React.useState<EditorInitial | null>(null);
   const [pendingDelete, setPendingDelete] = React.useState<ListedReminder | null>(null);
   const [busyId, setBusyId] = React.useState<string | null>(null);
@@ -317,6 +322,18 @@ export function RemindersSettings() {
         </SettingsButton>
       }
     >
+      <SettingsSection rowId="reminders.display" title={t('Display')}>
+        <SettingsRow
+          rowId="reminders.showBar"
+          label={t('Show the reminder bar above the composer')}
+          description={t(
+            'Only hides the bar. Reminders still fire on time, and you can still add, pause or run them here.'
+          )}
+        >
+          <SettingsSwitch checked={reminderBarVisible} onCheckedChange={setReminderBarVisible} />
+        </SettingsRow>
+      </SettingsSection>
+
       <SettingsSection rowId="reminders.list" title={t('Scheduled reminders')}>
         {items.length === 0 ? (
           <SettingsEmptyState

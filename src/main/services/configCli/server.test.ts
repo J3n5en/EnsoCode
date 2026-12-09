@@ -442,6 +442,16 @@ describe('config CLI socket', () => {
     expect((await state()).quoteSelectionButton).toBe(false);
   });
 
+  it('提醒条显示开关热生效可写，只接受布尔值', async () => {
+    expect(
+      await config({ action: 'set', key: 'reminderBarVisible', value: 'false' })
+    ).toMatchObject({ ok: false });
+    expect(await config({ action: 'set', key: 'reminderBarVisible', value: false })).toEqual({
+      ok: true,
+    });
+    expect((await state()).reminderBarVisible).toBe(false);
+  });
+
   it('应用日志与插件日志开关热生效可写，只接受布尔值', async () => {
     expect(await config({ action: 'set', key: 'appLoggingEnabled', value: 'true' })).toMatchObject({
       ok: false,

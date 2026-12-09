@@ -291,6 +291,8 @@ function validateField(field: string, value: unknown): string | null {
     return 'quoteSelectionButton must be a boolean';
   if (field === 'learnButtonEnabled' && typeof value !== 'boolean')
     return 'learnButtonEnabled must be a boolean';
+  if (field === 'reminderBarVisible' && typeof value !== 'boolean')
+    return 'reminderBarVisible must be a boolean';
   if (field === 'composerToolbar' && !isStoredComposerToolbar(value))
     return 'composerToolbar must be { order, pinned } arrays of known toolbar item ids; order may also contain up to 5 unique spacer keys';
   if (field === 'pluginLoggingEnabled' && typeof value !== 'boolean')

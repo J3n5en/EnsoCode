@@ -3861,6 +3861,10 @@ export const zhTranslations: Record<string, string> = {
     '提醒会在到点时带着一段内容叫醒会话。智能体用 remind_me 设定，你也可以在这里新建、暂停或修改。',
   'New reminder': '新建提醒',
   'Scheduled reminders': '已排定的提醒',
+  Display: '显示',
+  'Show the reminder bar above the composer': '在输入框上方显示提醒条',
+  'Only hides the bar. Reminders still fire on time, and you can still add, pause or run them here.':
+    '只隐藏这条提醒条。提醒仍会照常到点触发，也仍然可以在这里新建、暂停或立即运行。',
   'No reminders yet': '还没有提醒',
   'Create one here, or ask an agent to check back later.': '在这里新建，或让智能体稍后回来看看。',
   'Delete reminder?': '删除提醒？',

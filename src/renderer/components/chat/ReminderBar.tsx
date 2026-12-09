@@ -10,6 +10,7 @@ import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { openSettings } from '@/stores/appView';
 import { cancelSessionReminder, usePendingReminders } from '@/stores/sessionReminders';
+import { useSettingsStore } from '@/stores/settings';
 import { GOAL_FRAME } from './injectedVisual';
 
 const PAUSED_CHIP =
@@ -21,6 +22,7 @@ const openRemindersPage = () => openSettings({ category: 'reminders', rowId: 're
  * 非 Goal 会话的输入框上方提醒条：挂着单次或重复提醒且会话未在运行时显示。
  * 点名字进设置里的「会话提醒」管理页；多条时点 +N 展开逐条取消，× 单条取消或一键清空。
  * 有 GoalBar 时不渲染（由 GoalBar 内部胶囊承载，避免输入区上方叠条）。
+ * 设置里关掉「显示提醒条」后整条不渲染，也不订阅列表（不挂倒计时定时器）；提醒照常到点触发。
  */
 export function ReminderBar({
   conversationId,
@@ -30,8 +32,13 @@ export function ReminderBar({
   sessionStatus?: string;
 }) {
   const { t } = useI18n();
+  const visible = useSettingsStore((state) => state.reminderBarVisible);
   const [expanded, setExpanded] = useState(false);
-  const { reminders, now } = usePendingReminders(conversationId, sessionStatus !== 'running');
+  const { reminders, now } = usePendingReminders(
+    conversationId,
+    visible && sessionStatus !== 'running'
+  );
+  if (!visible) return null;
   if (reminders.length === 0) return null;
 
   // 主行展示最早一条未暂停的；全部暂停时展示第一条并标「已暂停」

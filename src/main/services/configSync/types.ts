@@ -163,6 +163,7 @@ export interface ConfigSyncState {
   expandLiveReasoning?: boolean;
   autoCollapseTurns?: boolean;
   quoteSelectionButton?: boolean;
+  reminderBarVisible?: boolean;
   collapseCompletedActivity?: boolean;
   collapseLiveActivity?: boolean;
   liveActivityFoldDelaySec?: number;
