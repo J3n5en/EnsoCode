@@ -1102,28 +1102,24 @@ const INLINE_SVG_RE = /<svg\b[\s\S]*?<\/svg>/gi;
 const JWT_BLOB_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
 const LONG_BLOB_RE = /[A-Za-z0-9+/=_-]{64,}/g;
 const HEX_BLOB_RE = /^[0-9a-fA-F]{64,}$/;
+/** 相邻字符类别（小写/大写/数字/分隔符）切换比例：随机 base64 约 0.5–0.8，可读标识符与路径约 0.3 */
+const RANDOM_BLOB_MIN_CLASS_SWITCH_RATIO = 0.45;
+
+function charClass(c: number): number {
+  if (c >= 97 && c <= 122) return 0;
+  if (c >= 65 && c <= 90) return 1;
+  if (c >= 48 && c <= 57) return 2;
+  return 3;
+}
 
 function isOpaqueNoiseBlob(token: string): boolean {
   if (HEX_BLOB_RE.test(token)) return true;
-  if (token.includes('/')) {
-    if (token.includes('+') || token.includes('=')) return true;
-    if (token.startsWith('/')) return false;
-    let slashCount = 0;
-    for (let i = 0; i < token.length; i++) {
-      if (token.charCodeAt(i) === 47) slashCount += 1;
-    }
-    return (
-      slashCount <= Math.ceil(token.length / 20) &&
-      /[A-Z]/.test(token) &&
-      /[a-z]/.test(token) &&
-      /[0-9]/.test(token)
-    );
+  if (token.includes('+') || token.includes('=')) return true;
+  let switches = 0;
+  for (let i = 1; i < token.length; i++) {
+    if (charClass(token.charCodeAt(i)) !== charClass(token.charCodeAt(i - 1))) switches += 1;
   }
-  if (token.includes('-')) {
-    if (token.includes('+') || token.includes('=')) return true;
-    return /[A-Z]/.test(token) && /[a-z]/.test(token) && /[0-9]/.test(token);
-  }
-  return true;
+  return switches / (token.length - 1) >= RANDOM_BLOB_MIN_CLASS_SWITCH_RATIO;
 }
 
 /** 索引前剥离 base64 data URI、内联 SVG 与 >=64 字符的 hex/base64/JWT 噪声块，防止膨胀索引和扭曲 BM25 avgdl */
