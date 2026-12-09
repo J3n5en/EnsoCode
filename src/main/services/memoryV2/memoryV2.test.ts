@@ -18,7 +18,6 @@ import type { Complete } from '../memory/distill';
 import {
   AGENTIC_MEMORY_READ_CHUNK_CHARS,
   formatAgenticMemoryReadChunk,
-  resolveSafeProjectPath,
   runAgenticDream,
   runAgenticDreamCycle,
   sandboxCodeFind,
@@ -61,6 +60,7 @@ import {
   selectHighSignalV1Rows,
   type V1MemoryRow,
 } from './migrateV1';
+import { resolveSafeProjectPath } from './projectSandbox';
 import {
   AUTO_DREAM_MIN_COOLDOWN_MS,
   AUTO_DREAM_THRESHOLD,

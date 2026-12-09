@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import path from 'node:path';
 import { type CodeAnchorCheckResult, relocateCodeAnchor } from '@shared/memory/anchorRelocate';
 import type { MemoryV2CodeAnchor, MemoryV2Doc } from '@shared/memory/v2';
+import { redactSecrets } from '@shared/redactSecrets';
+import { resolveCanonicalRoot, resolveSafeProjectPath } from './projectSandbox';
 
 /**
  * Main 侧 0-token 代码锚点磁盘校验器与 Deep Dream 漂移提示格式化。
- * - 严格路径包含校验（拒绝绝对路径、`..` 穿越与逃逸出 projectRoot 的符号链接）；
+ * - 读文件走与 code_read 相同的沙箱 resolveSafeProjectPath（越界、符号链接逃逸、密钥文件一律不读）；
+ * - 注入 Dream 提示的代码片段与 code_read 一样先 redactSecrets；
  * - 单次运行内按文件缓存读取结果与 sha256；
  * - 跳过 deprecated 笔记；仅上报 `changed` 与 `missing`（`intact` / `moved` 零噪音）。
  */
@@ -31,17 +33,6 @@ interface CachedFileRead {
   hash: string | null;
 }
 
-function resolveCanonicalProjectRoot(projectRoot: string | null | undefined): string | null {
-  if (!projectRoot?.trim()) return null;
-  try {
-    const resolved = path.resolve(projectRoot);
-    const real = fs.realpathSync(resolved);
-    return fs.statSync(real).isDirectory() ? real : null;
-  } catch {
-    return null;
-  }
-}
-
 function readContainedProjectFile(
   rootReal: string,
   anchorPath: string,
@@ -51,31 +42,12 @@ function readContainedProjectFile(
   if (cached) return cached;
 
   const miss: CachedFileRead = { text: null, hash: null };
-  const cleaned = anchorPath.replace(/\\/g, '/').trim();
-  if (!cleaned || cleaned.includes('\0') || path.isAbsolute(cleaned)) {
+  const safe = resolveSafeProjectPath(rootReal, anchorPath);
+  if (!safe.ok) {
     cache.set(anchorPath, miss);
     return miss;
   }
-
-  const rootPrefix = rootReal.endsWith(path.sep) ? rootReal : `${rootReal}${path.sep}`;
-  const candidate = path.resolve(rootReal, cleaned);
-  if (!candidate.startsWith(rootPrefix)) {
-    cache.set(anchorPath, miss);
-    return miss;
-  }
-
-  let realTarget: string;
-  try {
-    realTarget = fs.realpathSync(candidate);
-  } catch {
-    cache.set(anchorPath, miss);
-    return miss;
-  }
-
-  if (!realTarget.startsWith(rootPrefix)) {
-    cache.set(anchorPath, miss);
-    return miss;
-  }
+  const realTarget = safe.fullPath;
 
   let stat: fs.Stats;
   try {
@@ -116,7 +88,7 @@ export function lintCodeAnchors(
   docs: readonly MemoryV2Doc[],
   projectRoot: string | null
 ): CodeAnchorDriftItem[] {
-  const rootReal = resolveCanonicalProjectRoot(projectRoot);
+  const rootReal = resolveCanonicalRoot(projectRoot);
   if (!rootReal) return [];
 
   const fileCache = new Map<string, CachedFileRead>();
@@ -149,7 +121,7 @@ export function lintCodeAnchors(
 }
 
 function formatSnippetPreview(text: string): string {
-  const compact = text.replace(/\r?\n/g, ' ↵ ').trim();
+  const compact = redactSecrets(text).replace(/\r?\n/g, ' ↵ ').trim();
   if (compact.length <= PREVIEW_MAX_CHARS) return compact;
   return `${compact.slice(0, PREVIEW_MAX_CHARS - 1)}…`;
 }
