@@ -1173,3 +1173,116 @@ describe('review #907: slimming must not let background dreaming rewrite user ru
     expect(slim.body).toContain('Unconfirmed conflicting claim: 改用 `pnpm test`');
   });
 });
+
+describe('review #907: links memory_read can still resolve are not broken', () => {
+  const rulesText =
+    '提交前必须运行 `pnpm test:changed`，严禁对 main 执行 force push，所有变更保持最小范围，不附带无关重构，合并前确认类型检查、Lint 与单测全绿。';
+  const linkedBody = `${rulesText}参考 [[preferences/communication-style.md]] 与 [[Decisions/Release.md]]。`;
+  const strippedBody = rulesText;
+
+  function seedLinkedStore(): MemoryV2Store {
+    const store = new MemoryV2Store(makeTempDir());
+    // 跨 space：memory_read 默认搜 all，项目文档可以引用全局空间里的主题
+    store.writeDoc({
+      spaceId: 'global',
+      relPath: 'preferences/communication-style.md',
+      title: '沟通风格',
+      body: '回复保持简短。',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+    store.writeDoc({
+      spaceId: 'proj:enso',
+      relPath: 'decisions/release.md',
+      title: '发版',
+      body: '发版前打附注 tag。',
+      source: 'observed',
+      allowResurrect: true,
+    });
+    store.writeDoc({
+      spaceId: 'proj:enso',
+      relPath: 'preferences/workflow.md',
+      title: '工作流',
+      body: linkedBody,
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+    return store;
+  }
+
+  it('runDreamStage2 keeps cross-space and case-variant links guarded', async () => {
+    const store = seedLinkedStore();
+    const complete: Complete = async (sys) => {
+      if (sys === DREAM_STAGE1_SYSTEM_PROMPT) {
+        return JSON.stringify({
+          noop: false,
+          rollout_summary: '整理链接',
+          raw_memory: '- 整理链接',
+        });
+      }
+      return JSON.stringify({
+        summary: '修复断链',
+        operations: [
+          {
+            op: 'upsert',
+            path: 'preferences/workflow.md',
+            title: '工作流',
+            body: strippedBody,
+            reason: '修复断链',
+          },
+        ],
+      });
+    };
+    await runDreamStage1(
+      store,
+      {
+        sessionId: 'sess-links-1',
+        spaceId: 'proj:enso',
+        sessionFile: 'sess-links-1.jsonl',
+        messages: [
+          {
+            role: 'user',
+            text: '我在这个分支跑了一下 pnpm test:changed，顺手整理发版流程文档里的链接。',
+          },
+        ],
+      },
+      complete
+    );
+    await runDreamStage2(store, 'proj:enso', complete, {
+      nowMs: Date.parse('2026-12-05T00:00:00.000Z'),
+    });
+
+    const doc = store.readDoc('proj:enso', 'preferences/workflow.md');
+    expect(doc?.body).toContain('[[preferences/communication-style.md]]');
+    expect(doc?.body).toContain('[[Decisions/Release.md]]');
+    store.close();
+  });
+
+  it('runAgenticDream keeps cross-space and case-variant links guarded', async () => {
+    const store = seedLinkedStore();
+    let turn = 0;
+    const complete: Complete = async () => {
+      turn += 1;
+      if (turn === 1) {
+        return JSON.stringify({
+          action: 'memory_write',
+          path: 'preferences/workflow.md',
+          title: '工作流',
+          body: strippedBody,
+          reason: '修复断链',
+        });
+      }
+      return JSON.stringify({ action: 'finish', summary: 'Done' });
+    };
+    await runAgenticDream(store, 'proj:enso', complete, {
+      sessionsDir: makeTempDir('enso-links-sessions-'),
+      allowWithoutSignals: true,
+      nowMs: Date.parse('2026-12-05T00:00:00.000Z'),
+    });
+
+    const doc = store.readDoc('proj:enso', 'preferences/workflow.md');
+    expect(doc?.body).toContain('[[preferences/communication-style.md]]');
+    expect(doc?.body).toContain('[[Decisions/Release.md]]');
+    store.close();
+  });
+});
