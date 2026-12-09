@@ -7,6 +7,7 @@ import type {
   SessionReadTurn,
   SessionSearchHit,
 } from '@shared/memory/v2';
+import { redactSecrets } from '@shared/redactSecrets';
 import { parseSearchQuery, passesRelevanceGate } from './fts';
 import type { MemoryV2Store } from './store';
 
@@ -540,7 +541,8 @@ function extractEntryFromJsonlLine(line: string): CachedMessageEntry | null {
     rawText = obj.text;
   }
 
-  const text = stripLongTermMemoryBlock(rawText);
+  // 条目文本的唯一出口：FTS 落盘、内存扫描片段与原文窗口都从这里取，统一在此脱敏
+  const text = redactSecrets(stripLongTermMemoryBlock(rawText));
   if (!text) return null;
 
   const timestamp =

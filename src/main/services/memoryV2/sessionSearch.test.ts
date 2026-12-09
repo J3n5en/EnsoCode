@@ -1275,3 +1275,140 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
     }
   });
 });
+
+describe('sessionSearch: 会话原文落索引前脱敏', () => {
+  // 运行时拼出的假凭据，形状与真实 key/token 一致，能命中 redactSecrets 的前缀规则
+  const fakeApiKey = ['sk', 'proj', 'FAKEonlyForTest0123456789abcdef'].join('-');
+  const fakeGithubToken = `ghp_${'Fk7q'.repeat(9)}`;
+  const secrets = [fakeApiKey, fakeGithubToken];
+
+  function writeSecretTranscript(dir: string): void {
+    writeJsonl(path.join(dir, 'leaky.jsonl'), [
+      {
+        id: 'u1',
+        type: 'message',
+        timestamp: '2026-12-01T10:00:00Z',
+        message: {
+          role: 'user',
+          content: `deploy 脚本里用的 OpenAI key 是 ${fakeApiKey}，记一下`,
+        },
+      },
+      {
+        id: 'a1',
+        type: 'message',
+        timestamp: '2026-12-01T10:01:00Z',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: `deploy 前先 export GITHUB_TOKEN=${fakeGithubToken}` }],
+        },
+      },
+    ]);
+  }
+
+  function expectNoSecret(texts: readonly string[]): void {
+    for (const t of texts) {
+      for (const s of secrets) {
+        expect(t.toLowerCase()).not.toContain(s.toLowerCase());
+      }
+    }
+  }
+
+  function indexedTurns(db: ReturnType<typeof openMemoryV2IndexDb>): string[] {
+    const rows = db.prepare('SELECT text, search_tokens FROM session_turns_fts').all() as {
+      text: string;
+      search_tokens: string;
+    }[];
+    return rows.flatMap((r) => [r.text, r.search_tokens]);
+  }
+
+  it('FTS 索引库、检索片段与原文窗口都不出现密钥原文，正文仍可检索', async () => {
+    const dir = makeTempDir();
+    writeSecretTranscript(dir);
+    const dbPath = path.join(dir, 'index.db');
+    const db = openMemoryV2IndexDb(dbPath);
+    try {
+      const ftsHits = await searchHits({ sessionsDir: dir, query: 'deploy', db });
+      expect(ftsHits.map((h) => h.entryId).sort()).toEqual(['a1', 'u1']);
+      expectNoSecret(ftsHits.map((h) => h.snippet));
+
+      const turns = indexedTurns(db);
+      expect(turns.length).toBeGreaterThan(0);
+      expectNoSecret(turns);
+    } finally {
+      db.close();
+    }
+    expectNoSecret([fs.readFileSync(dbPath).toString('latin1')]);
+
+    const scanHits = await searchHits({ sessionsDir: dir, query: 'deploy' });
+    expect(scanHits.map((h) => h.entryId).sort()).toEqual(['a1', 'u1']);
+    expectNoSecret(scanHits.map((h) => h.snippet));
+
+    const read = await readSessionTranscriptWindow({
+      sessionsDir: dir,
+      allowedFiles: [
+        { sessionId: 'leaky', projectId: null, filePath: path.join(dir, 'leaky.jsonl') },
+      ],
+      sessionId: 'leaky',
+    });
+    expect(read.found).toBe(true);
+    expectNoSecret(read.found ? read.turns.map((t) => t.text) : []);
+  });
+
+  it('升级时清掉旧版本留下的未脱敏会话索引，重复打开幂等，之后按脱敏原文重建', async () => {
+    const dir = makeTempDir();
+    writeSecretTranscript(dir);
+    const dbPath = path.join(dir, 'index.db');
+
+    // 模拟旧版本写下的未脱敏索引行，并把库标回上一个 schema 版本
+    const legacy = openMemoryV2IndexDb(dbPath);
+    const leakyText = `deploy 脚本里用的 OpenAI key 是 ${fakeApiKey}`;
+    legacy
+      .prepare(
+        `INSERT INTO session_fts_files (session_id, space_id, file_path, mtime_ms, size)
+         VALUES (?, 'global', ?, ?, ?)`
+      )
+      .run('leaky', path.join(dir, 'leaky.jsonl'), 1, 1);
+    legacy
+      .prepare(
+        `INSERT INTO session_turns_fts (session_id, space_id, entry_id, seq, role, ts, text, search_tokens)
+         VALUES ('leaky', 'global', 'u1', 0, 'user', '2026-12-01T10:00:00Z', ?, ?)`
+      )
+      .run(leakyText, leakyText);
+    // v9 是会话索引尚未脱敏的最后一个 schema 版本
+    legacy.pragma('user_version = 9');
+    legacy.close();
+
+    const upgraded = openMemoryV2IndexDb(dbPath);
+    try {
+      expect(indexedTurns(upgraded)).toEqual([]);
+      const hits = await searchHits({ sessionsDir: dir, query: 'deploy', db: upgraded });
+      expect(hits.map((h) => h.entryId).sort()).toEqual(['a1', 'u1']);
+      expectNoSecret(hits.map((h) => h.snippet));
+      expectNoSecret(indexedTurns(upgraded));
+    } finally {
+      upgraded.close();
+    }
+    // 被删掉的旧行不能以空闲页的形式留在库文件里
+    expectNoSecret([fs.readFileSync(dbPath).toString('latin1')]);
+
+    // 已升级的库再次打开不再清空：重建好的索引原样保留
+    const reopened = openMemoryV2IndexDb(dbPath);
+    try {
+      expect(indexedTurns(reopened).length).toBeGreaterThan(0);
+      expectNoSecret(indexedTurns(reopened));
+      // 模拟迁移提交前崩溃留下的 v9 标记：重跑迁移照样收敛，索引可再次重建
+      reopened.pragma('user_version = 9');
+    } finally {
+      reopened.close();
+    }
+    const rerun = openMemoryV2IndexDb(dbPath);
+    try {
+      expect(indexedTurns(rerun)).toEqual([]);
+      const hits = await searchHits({ sessionsDir: dir, query: 'deploy', db: rerun });
+      expect(hits.map((h) => h.entryId).sort()).toEqual(['a1', 'u1']);
+      expectNoSecret(indexedTurns(rerun));
+    } finally {
+      rerun.close();
+    }
+  });
+});
