@@ -701,7 +701,7 @@ const HARD_ANCHOR_RE = /`([^`\n]{4,80})`|\[\[([^\]\n]{3,80})\]\]/g;
 const CONDITION_GUARD_RE =
   /(?:仅在|除非|严禁|禁止|不得|不要|切勿|不能|\bonly\s+(?:when|if|in|for)\b|\bunless\b|\bnever\b|\bmust\s+not\b|\bdo\s+not\b|\bdon't\b)/i;
 const SLIM_OR_CLEANUP_REASON_RE =
-  /压缩|精简|瘦身|去重|断链|slim|compress|distill|dedup|broken link/i;
+  /压缩|精简|瘦身|去重|断链|合并|并入|整合|归并|清理|slim|compress|distill|dedup|merge|consolidat|fold|clean|broken link|fix.*link/i;
 const MAX_PENDING_CONFLICT_BULLETS = 3;
 
 /**
@@ -721,6 +721,21 @@ function stripBrokenWikiLinks(text: string, linkTargets: ReadonlySet<string>): s
   return text.replace(/\[\[([^\]\n]{1,160})\]\]/g, (full, inner: string) =>
     isResolvableWikiLink(inner, linkTargets) ? full : ''
   );
+}
+
+function hasRemovedBrokenWikiLink(
+  existingCore: string,
+  proposedBody: string,
+  linkTargets?: ReadonlySet<string>
+): boolean {
+  if (!linkTargets) return false;
+  const propNorm = normalizeCompact(proposedBody);
+  for (const m of existingCore.matchAll(/\[\[([^\]\n]{1,160})\]\]/g)) {
+    if (!isResolvableWikiLink(m[1], linkTargets) && !propNorm.includes(m[0].toLowerCase())) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function extractHardAnchors(text: string, linkTargets?: ReadonlySet<string>): string[] {
@@ -748,6 +763,7 @@ function detectCoreContentDrop(
   droppedDistinctive: string[];
   /** 反引号命令/路径、有效 [[wiki]] 链接与否定约束一个都没丢 */
   keptHardConstraints: boolean;
+  lostConditionGuard: boolean;
 } {
   const effectiveExistingCore = linkTargets
     ? stripBrokenWikiLinks(existingCore, linkTargets)
@@ -755,7 +771,13 @@ function detectCoreContentDrop(
   const coreNorm = normalizeCompact(effectiveExistingCore);
   const propNorm = normalizeCompact(proposedBody);
   if (!coreNorm || propNorm.includes(coreNorm)) {
-    return { dropped: false, retention: 1, droppedDistinctive: [], keptHardConstraints: true };
+    return {
+      dropped: false,
+      retention: 1,
+      droppedDistinctive: [],
+      keptHardConstraints: true,
+      lostConditionGuard: false,
+    };
   }
 
   // WMem Memory Damage Guard 1：检查反引号精确命令/路径/flag 与有效 [[wiki]] 链接是否被静默删掉
@@ -777,6 +799,7 @@ function detectCoreContentDrop(
       retention: droppedAnchors.length > 0 || lostConditionGuard ? 0.5 : 1,
       droppedDistinctive: droppedAnchors,
       keptHardConstraints,
+      lostConditionGuard,
     };
   }
 
@@ -797,7 +820,7 @@ function detectCoreContentDrop(
     lostConditionGuard ||
     retention < 0.72 ||
     (droppedDistinctive.length > 0 && retention < 0.95);
-  return { dropped, retention, droppedDistinctive, keptHardConstraints };
+  return { dropped, retention, droppedDistinctive, keptHardConstraints, lostConditionGuard };
 }
 
 export function appendPendingConflictEntry(
@@ -936,6 +959,38 @@ export function detectHighAuthorityConflictGuard(
       guarded: false,
       contested: Boolean(existingConflict),
       body: existingConflict ? `${proposedBody}\n\n${existingConflict}` : proposedBody,
+      preservedSource,
+    };
+  }
+
+  // 4.6 断链修复 / 含断链清理的合并改写：原文存在至少一条已失效 [[wiki]] 链且在新正文中已移除/替换，
+  // 保留否定约束且核心词保留率 >= 55%，即使新正文因补充内容变长也放行。
+  if (
+    !drop.lostConditionGuard &&
+    proposedBody.length >= 120 &&
+    hasRemovedBrokenWikiLink(existingCore, proposedBody, input.linkTargets) &&
+    drop.retention >= 0.55
+  ) {
+    return {
+      guarded: false,
+      contested: false,
+      body: proposedBody,
+      preservedSource,
+    };
+  }
+
+  // 4.7 合并/整合/清理冲突/修断链改写：reason 表明维护整合意图，硬锚点与否定约束完整保留，
+  // 且核心词保留率 >= 65% 时放行，避免合并文档或润色重组误触发 [conflict-guarded]。
+  if (
+    drop.keptHardConstraints &&
+    proposedBody.length >= 120 &&
+    SLIM_OR_CLEANUP_REASON_RE.test((reason ?? '').trim()) &&
+    drop.retention >= 0.65
+  ) {
+    return {
+      guarded: false,
+      contested: false,
+      body: proposedBody,
       preservedSource,
     };
   }

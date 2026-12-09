@@ -1399,3 +1399,161 @@ describe('review #907: unchanged body with new metadata is not a no-op', () => {
     ).toEqual({ blocked: true, code: 'noop_update' });
   });
 });
+
+describe('conflict-guard false-positive polish for merges & broken-link repairs', () => {
+  it('allows merging another doc into a high-authority doc (growing ~700c -> ~1300c) while removing a dead link', () => {
+    const existingBody = [
+      '## 视觉验收标准',
+      '- 任何 UI 改动完成后必须通过 CDP 截图目视检查，严禁仅靠单测或口头确认直接宣称完成。',
+      '- 重点核对布局对齐、对比度、暗色主题与窗口缩放边界，确认无遮挡、无溢出、无闪烁。',
+      '- 截图证据需覆盖默认态、悬停态与错误态，关联参考 [[preferences/deleted.md]] 与 [[preferences/cdp-guide.md]]。',
+      '- 发现视觉回归时必须先定位对应组件样式与状态流，禁止使用 `!important` 或硬编码像素值糊弄。',
+      '- 每次验收前确认运行 `pnpm dev` 启动的是当前工作区最新构建，避免旧进程缓存造成误判。',
+      '- 遇到复杂弹窗或滚动容器时，额外检查键盘焦点、ESC 关闭行为与滚动条遮挡情况，确保交互体验与视觉呈现保持一致。',
+      '- 对齐设计稿细节时保留原有间距比例与信息层级，不要引入多余的阴影、边框或动画噪音，保证界面克制耐看。',
+      '- 暗色与浅色主题切换后必须复查文本可读性、分割线对比度与图标高亮状态，避免硬编码浅色背景残留。',
+      '- 列表虚拟滚动与长文本截断场景需要验证省略号、tooltip 提示以及窄窗口下的换行表现，确保不出现横向溢出。',
+      '- 动效与过渡保持克制且响应迅速，严禁在高频交互路径上叠加卡顿动画或导致重排抖动。',
+    ].join('\n');
+    expect(existingBody.length).toBeGreaterThan(450);
+
+    const existing = makeDoc({
+      relPath: 'preferences/ui-visual-acceptance.md',
+      category: 'preferences',
+      source: 'user_stated',
+      body: existingBody,
+    });
+    const linkTargets = collectWikiLinkTargets([
+      { relPath: 'preferences/ui-visual-acceptance.md' },
+      { relPath: 'preferences/cdp-guide.md' },
+    ]);
+
+    const mergedBody = [
+      '## 视觉验收标准（整合版）',
+      '- 任何 UI 改动完成后必须通过 CDP 截图目视检查，严禁仅靠单测或口头确认直接宣称完成。',
+      '- 重点核对布局对齐、对比度、暗色主题与窗口缩放边界，确认无遮挡、无溢出、无闪烁。',
+      '- 截图证据覆盖默认态、悬停态与错误态，关联参考 [[preferences/cdp-guide.md]]（已清理失效旧链）。',
+      '- 发现视觉回归时必须先定位对应组件样式与状态流，禁止使用 `!important` 或硬编码像素值敷衍。',
+      '- 验收前确认运行 `pnpm dev` 启动当前工作区最新构建，避免旧进程缓存造成误判。',
+      '- 弹窗与滚动容器需同步检查键盘焦点、ESC 关闭行为与滚动条遮挡情况，确保交互与视觉一致。',
+      '- 保留原有间距比例与信息层级，不要引入多余阴影、边框或动画噪音。',
+      '- 暗色与浅色主题切换后复查文本可读性、分割线对比度与图标高亮状态，避免硬编码浅色背景残留。',
+      '- 列表虚拟滚动与长文本截断场景验证省略号、tooltip 提示与窄窗口换行表现，避免横向溢出。',
+      '- 动效过渡保持克制且响应迅速，严禁在高频交互路径叠加卡顿动画或重排抖动。',
+      '',
+      '## 合并补充：PR 截图上传规范',
+      '- 提交 PR 附带视觉证据时，统一通过 `gh pr edit <n> --body-file body.md --attach ./shot.png#说明` 真实上传。',
+      '- 严禁提交本地绝对路径、禁止创建图床分支或借助浏览器手工粘贴图片链接。',
+      '- 正文中使用相同相对路径引用截图，由 gh CLI 自动改写为公开可访问的 GitHub 附件 URL。',
+      '- 若 uploads.github.com 出现服务端 500/502 故障，等待恢复后重试同一命令即可，无需切换方案。',
+      '- 截图命名遵循 `<feature>-<state>.png`，便于评审快速对照修改前后的真实渲染效果。',
+    ].join('\n');
+    expect(mergedBody.length).toBeGreaterThan(existingBody.length);
+
+    const resWithDeadLink = detectHighAuthorityConflictGuard({
+      existing,
+      proposedBody: mergedBody,
+      reason: '合并 PR 截图规范并清理失效链接',
+      linkTargets,
+      nowIso: '2026-12-09T00:00:00.000Z',
+    });
+    expect(resWithDeadLink.guarded).toBe(false);
+    expect(resWithDeadLink.contested).toBe(false);
+    expect(resWithDeadLink.body).toBe(mergedBody);
+
+    // Same merge without any broken link in existing still passes via merge/consolidation exemption
+    const existingWithoutDeadLink = makeDoc({
+      relPath: 'preferences/ui-visual-acceptance.md',
+      category: 'preferences',
+      source: 'user_stated',
+      body: existingBody.replace('[[preferences/deleted.md]] 与 ', ''),
+    });
+    const resMergeOnly = detectHighAuthorityConflictGuard({
+      existing: existingWithoutDeadLink,
+      proposedBody: mergedBody,
+      reason: '合并 PR 截图规范到视觉验收文档',
+      linkTargets,
+      nowIso: '2026-12-09T00:00:00.000Z',
+    });
+    expect(resMergeOnly.guarded).toBe(false);
+    expect(resMergeOnly.contested).toBe(false);
+    expect(resMergeOnly.body).toBe(mergedBody);
+  });
+
+  it('allows fixing a broken link while adding verified details even when length grows or a stale backtick anchor is corrected', () => {
+    const existingBody = [
+      '## 在正确层级做验证',
+      '- 排查状态不更新或输入无响应时，不要只盯着当前组件猜测，必须沿完整链路逐层验证。',
+      '- 优先使用 CDP 截图、IPC 返回值与持久化文件核对可观察事实，参考 [[experiences/removed-old-note.md]]。',
+      '- 启动隔离实例时曾误记旧环境变量 `ENSO_OLD_PROFILE_DIR`，实际需确认与当前版本启动参数一致。',
+      '- 严禁在未复现真实链路的情况下直接宣称根因已修复，每次回归都应留下可复现的验证步骤与边界条件记录。',
+    ].join('\n');
+    const existing = makeDoc({
+      relPath: 'experiences/verify-the-right-layer.md',
+      category: 'experiences',
+      source: 'user_stated',
+      body: existingBody,
+    });
+    const linkTargets = collectWikiLinkTargets([
+      { relPath: 'experiences/verify-the-right-layer.md' },
+      { relPath: 'preferences/verification-isolation.md' },
+    ]);
+
+    const repairedBody = [
+      '## 在正确层级做验证',
+      '- 排查状态不更新或输入无响应时，不要只盯着当前组件猜测，必须沿 UI -> store -> preload -> IPC -> Main -> worker 完整链路验证。',
+      '- 优先使用 CDP 截图、IPC 返回值与持久化文件核对可观察事实，参考 [[preferences/verification-isolation.md]]。',
+      '- 启动隔离实例时已核实环境变量为 `ENSO_USER_DATA_DIR`，避免污染本机日常配置目录。',
+      '- 严禁在未复现真实链路的情况下直接宣称根因已修复，每次回归都应留下可复现的验证步骤与边界条件记录。',
+      '- 新增核验：对于跨进程时序问题，需同时检查 worker 事件落盘顺序与 renderer reducer 的 seq 丢弃逻辑。',
+    ].join('\n');
+    expect(repairedBody.length).toBeGreaterThan(existingBody.length);
+
+    const res = detectHighAuthorityConflictGuard({
+      existing,
+      proposedBody: repairedBody,
+      reason: 'update verified env var and replace broken link',
+      linkTargets,
+      nowIso: '2026-12-09T00:00:00.000Z',
+    });
+    expect(res.guarded).toBe(false);
+    expect(res.contested).toBe(false);
+    expect(res.body).toBe(repairedBody);
+    expect(res.body).not.toContain('removed-old-note.md');
+  });
+
+  it('still guards true contradictions (PostgreSQL->MySQL or dropping --frozen-lockfile without merge/broken-link context)', () => {
+    const dbDoc = makeDoc({
+      body: 'Use PostgreSQL 16 as the primary relational database across all production and staging environments. Never migrate to MySQL without explicit sign-off.',
+    });
+    const dbRes = detectHighAuthorityConflictGuard({
+      existing: dbDoc,
+      proposedBody:
+        'Use MySQL 8 as the primary relational database across all production and staging environments. Never migrate to SQLite without explicit sign-off.',
+      reason: 'observed MySQL 8 in recent local test container',
+      nowIso: '2026-12-09T00:00:00.000Z',
+    });
+    expect(dbRes.guarded).toBe(true);
+    expect(dbRes.contested).toBe(true);
+    expect(dbRes.body).toContain('PostgreSQL 16');
+    expect(dbRes.body).toContain('## Pending Conflict');
+
+    const flagDoc = makeDoc({
+      relPath: 'decisions/release.md',
+      category: 'decisions',
+      source: 'user_stated',
+      body: '每次发版前先运行完整构建、静态类型检查、代码规范检查与打包脚本，安装依赖时固定使用 `--frozen-lockfile` 保持锁文件一致，严禁跳过校验直接推送，仅在本地调试阶段可跳过签名步骤。',
+    });
+    const flagRes = detectHighAuthorityConflictGuard({
+      existing: flagDoc,
+      proposedBody:
+        '每次发版前先运行完整构建、静态类型检查、代码规范检查与打包脚本，安装依赖时保持锁文件一致并加速本地构建流程，严禁跳过校验直接推送，仅在本地调试阶段可跳过签名步骤，同时记录构建耗时便于后续排查性能退化。',
+      reason: '合并发版步骤并整理文案',
+      nowIso: '2026-12-09T00:00:00.000Z',
+    });
+    expect(flagRes.guarded).toBe(true);
+    expect(flagRes.contested).toBe(true);
+    expect(flagRes.body).toContain('`--frozen-lockfile`');
+    expect(flagRes.body).toContain('## Pending Conflict');
+  });
+});
