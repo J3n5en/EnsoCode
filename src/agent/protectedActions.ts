@@ -477,12 +477,16 @@ function classifyGit(args: string[]): ProtectedActionCategory | null {
   const shortHas = (letters: RegExp) => rest.some((t) => /^-[A-Za-z]+$/.test(t) && letters.test(t));
   switch (sub) {
     case 'push':
-      return shortHas(/[fd]/) ||
+      if (
+        shortHas(/[fd]/) ||
         rest.some((t) =>
           /^--(force|force-with-lease|force-if-includes|delete|mirror|prune)(=|$)/.test(t)
         ) ||
         rest.some((t) => /^[+:]/.test(t))
-        ? 'delete'
+      )
+        return 'delete';
+      return rest.some((t) => /^--(all|branches|tags)$/.test(t)) || rest.some(pushesToTrunk)
+        ? 'external-send'
         : null;
     case 'branch':
     case 'tag':
@@ -494,6 +498,17 @@ function classifyGit(args: string[]): ProtectedActionCategory | null {
     default:
       return null;
   }
+}
+
+/**
+ * refspec 的目标是主干：main / master，含 HEAD:main、refs/heads/main 写法。
+ * 分类器只看命令文本、不知道仓库的默认分支与当前分支，所以裸 `git push` / `git push origin HEAD`
+ * 不在此列；派出去的会话靠它们推自己的特性分支开 PR。
+ */
+function pushesToTrunk(token: string): boolean {
+  if (token.startsWith('-')) return false;
+  const target = token.slice(token.lastIndexOf(':') + 1).replace(/^refs\/heads\//, '');
+  return /^(main|master)$/i.test(target);
 }
 
 const KUBE_DELETE = new Set(['delete']);

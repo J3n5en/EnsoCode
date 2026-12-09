@@ -122,6 +122,56 @@ describe('classifyProtectedCommand', () => {
     expect(classifyProtectedCommand(command)).toBeNull();
   });
 
+  // 推主干、整库推（--all/--branches/--tags）是对外发布：代审顶替真人时也只能交给真人。
+  // 强推、删远端分支、--mirror 早已判为 delete，这里补的是不带这些选项的写法
+  it.each([
+    'git push origin main',
+    'git push origin master',
+    'git push upstream main --no-verify',
+    'git push -u origin main',
+    'git push origin HEAD:main',
+    'git push origin HEAD:refs/heads/main',
+    'git push origin refs/heads/master',
+    'git push origin feat/x:main',
+    'git push origin feat/x main',
+    "git push origin 'main'",
+    'git -C repo push origin main',
+    'cd repo && git push origin main',
+    'pnpm test && git push origin main',
+    'git commit -m wip; git push origin main',
+    'git push origin main | tee push.log',
+    'x="$(pwd)" git push origin main',
+    '(git push origin main)',
+    'bash -c "git push origin main"',
+    'if true; then git push origin master; fi',
+    'git push --all origin',
+    'git push origin --branches',
+    'git push --tags',
+    'git push origin --tags',
+  ])('推主干或整库推 %s → external-send', (command) => {
+    expect(classifyProtectedCommand(command)).toBe('external-send');
+  });
+
+  // 派出去的会话要自己推特性分支、开 PR：这些推送不能被拦
+  it.each([
+    'git push -u origin feat/git-push-floor',
+    'git push origin fix/main-menu',
+    'git push origin main-fix',
+    'git push origin feat/main',
+    'git push origin HEAD:feat/x',
+    'git push origin main:feat/x',
+    'git push',
+    'git push origin HEAD',
+    'git pull origin main',
+    'git fetch origin main',
+    'git checkout main',
+    'git rebase origin/main',
+    'git merge origin/main',
+    'git log origin/main..HEAD',
+  ])('特性分支推送与读主干 %s → null', (command) => {
+    expect(classifyProtectedCommand(command)).toBeNull();
+  });
+
   // 审计实测：then/do/! 等保留字、sudo -u USER / nice -n N 等选项值被当成程序名，这些写法曾漏判为 null
   it.each([
     ['if [ -d dist ]; then rm -rf dist; fi', 'delete'],

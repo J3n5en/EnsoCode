@@ -938,6 +938,109 @@ describe('切档即时生效：reconsider 重判挂起请求', () => {
   });
 });
 
+// 每条审批收尾都要落 approval-decisions.log：切档重判、取消、中止以前不写，日志里看不出这一条去哪了
+describe('收尾判定日志：reconsider / cancelAll / abort', () => {
+  const logged = (mode: GateMode = 'supervised') => {
+    const decisions: ApprovalDecisionLogEntry[] = [];
+    const { gate } = makeGate(mode, { onDecision: (entry) => decisions.push(entry) });
+    return { gate, decisions };
+  };
+
+  it('切档放行写 system / allow，仍挂起的不写', async () => {
+    const { gate, decisions } = logged();
+    const edit = gate.ask('edit', 'file-edit', 'src/a.ts', undefined);
+    const command = gate.ask('bash', 'command', 'make', undefined);
+    gate.mode = 'auto-edits';
+    gate.reconsider();
+    expect(await edit).toBe('allow');
+    expect(decisions).toEqual([
+      {
+        requestId: expect.stringMatching(/^apr-/),
+        tool: 'edit',
+        kind: 'file-edit',
+        category: 'none',
+        decider: 'system',
+        verdict: 'allow',
+      },
+    ]);
+    gate.cancelAll();
+    expect(await command).toBe('cancel');
+  });
+
+  it('切到无人值守后重判写 auto-reject / no-approver', async () => {
+    const { gate, decisions } = logged();
+    const pending = gate.ask('bash', 'command', 'make', undefined);
+    gate.autoReject = true;
+    gate.reconsider();
+    expect(await pending).toBe('no-approver');
+    expect(decisions).toMatchObject([
+      { tool: 'bash', category: 'none', decider: 'auto-reject', verdict: 'no-approver' },
+    ]);
+  });
+
+  it('cancelAll 每条挂起写一行 system / cancel，受保护类别照写', async () => {
+    const { gate, decisions } = logged();
+    const a = gate.ask('bash', 'command', 'make', undefined);
+    const b = gate.ask('bash', 'command', 'rm -rf x', undefined, 'c', undefined, 'delete');
+    gate.cancelAll();
+    expect([await a, await b]).toEqual(['cancel', 'cancel']);
+    expect(decisions).toMatchObject([
+      { category: 'none', decider: 'system', verdict: 'cancel' },
+      { category: 'delete', decider: 'system', verdict: 'cancel' },
+    ]);
+  });
+
+  it('abort 写一行 system / cancel；已收尾的再 abort 不重复写', async () => {
+    const { gate, decisions } = logged();
+    const controller = new AbortController();
+    const pending = gate.ask('bash', 'command', 'make', controller.signal);
+    controller.abort();
+    expect(await pending).toBe('cancel');
+    gate.cancelAll();
+    expect(decisions).toMatchObject([{ tool: 'bash', decider: 'system', verdict: 'cancel' }]);
+    expect(decisions).toHaveLength(1);
+  });
+
+  it('代审进行中被 abort 也写 system / cancel', async () => {
+    const decisions: ApprovalDecisionLogEntry[] = [];
+    const { gate } = makeGate('assistant', {
+      review: () => new Promise(() => {}),
+      onDecision: (entry) => decisions.push(entry),
+    });
+    const controller = new AbortController();
+    const pending = gate.ask('bash', 'command', 'make', controller.signal);
+    controller.abort();
+    expect(await pending).toBe('cancel');
+    expect(decisions).toMatchObject([{ decider: 'system', verdict: 'cancel' }]);
+  });
+
+  it('signal 已 abort 时立即收尾也写 system / cancel', async () => {
+    const { gate, decisions } = logged();
+    const controller = new AbortController();
+    controller.abort();
+    expect(await gate.ask('bash', 'command', 'make', controller.signal)).toBe('cancel');
+    expect(decisions).toMatchObject([{ decider: 'system', verdict: 'cancel' }]);
+  });
+
+  it('代审期间切到 full：旧结论作废、按新档放行，写 system / allow', async () => {
+    const decisions: ApprovalDecisionLogEntry[] = [];
+    let release!: (value: { decision: 'block' }) => void;
+    const { gate } = makeGate('assistant', {
+      review: () =>
+        new Promise<{ decision: 'block' }>((resolve) => {
+          release = resolve;
+        }),
+      onDecision: (entry) => decisions.push(entry),
+    });
+    const pending = gate.ask('bash', 'command', 'make', undefined);
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    gate.mode = 'full';
+    release({ decision: 'block' });
+    expect(await pending).toBe('allow');
+    expect(decisions).toMatchObject([{ decider: 'system', verdict: 'allow' }]);
+  });
+});
+
 describe('代审期间切档：旧档结论不再算数', () => {
   it('assistant 代审中切到 supervised，auto_allow 结论被丢弃并转人工', async () => {
     const infos: ApprovalRequestInfo[] = [];
@@ -1578,6 +1681,69 @@ describe('代审优先、人类兜底', () => {
       ]);
     }
   );
+
+  // #894 评审：git push origin main 不算受保护时，无人值守的 supervised 会话由代审直接放行
+  it.each([
+    ['supervised', false],
+    ['supervised', true],
+    ['auto-edits', false],
+    ['assistant', true],
+  ] as const)(
+    '无人值守 + %s + 底线 %s：推主干只认真人，代审不参与',
+    async (mode, protectedFloor) => {
+      const review = vi.fn(async () => ({ decision: 'auto_allow' as const }));
+      const { gate, decisions } = setup(mode, { review, autoReject: true, protectedFloor });
+      const execute = vi.fn(async () => ({ content: [] }));
+      const error = (await run(
+        withApproval(gate, 'command', bashTool(execute)),
+        'call-push-main',
+        'git push origin HEAD:main'
+      )) as Error;
+      expect(review).not.toHaveBeenCalled();
+      expect(execute).not.toHaveBeenCalled();
+      expect(error.message).toMatch(/no user available to approve/i);
+      expect(decisions).toMatchObject([
+        { category: 'external-send', decider: 'auto-reject', verdict: 'no-approver' },
+      ]);
+    }
+  );
+
+  it('无人值守 supervised：推自己的特性分支仍由代审放行', async () => {
+    const review = vi.fn(async () => ({ decision: 'auto_allow' as const }));
+    const { gate } = setup('supervised', { review, autoReject: true });
+    const execute = vi.fn(async () => ({ content: [] }));
+    const error = await run(
+      withApproval(gate, 'command', bashTool(execute)),
+      'call-push-feat',
+      'git push -u origin feat/git-push-floor'
+    );
+    expect(error).toBeUndefined();
+    expect(review).toHaveBeenCalledOnce();
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
+  // 代审记忆只在 assistant 档替代审免审；无人值守 supervised 的放行不能记账，
+  // 否则会话之后切到 assistant 档，这条从没在 assistant 档审过的调用直接免审
+  it('无人值守 supervised 的代审放行不写会话记忆：切到 assistant 档后同一命令仍要代审', async () => {
+    const review = vi.fn(async () => ({ decision: 'auto_allow' as const }));
+    const { gate } = setup('supervised', { review, autoReject: true });
+    const execute = vi.fn(async () => ({ content: [] }));
+    const tool = withApproval(gate, 'command', bashTool(execute));
+    expect(await run(tool, 'call-memo-1', 'make')).toBeUndefined();
+    gate.mode = 'assistant';
+    expect(await run(tool, 'call-memo-2', 'make')).toBeUndefined();
+    expect(review).toHaveBeenCalledTimes(2);
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it('assistant 档的代审放行照旧记账：同一命令第二次免审', async () => {
+    const review = vi.fn(async () => ({ decision: 'auto_allow' as const }));
+    const { gate } = setup('assistant', { review, autoReject: true });
+    const tool = withApproval(gate, 'command', bashTool());
+    expect(await run(tool, 'call-memo-3', 'make')).toBeUndefined();
+    expect(await run(tool, 'call-memo-4', 'make')).toBeUndefined();
+    expect(review).toHaveBeenCalledOnce();
+  });
 
   it('无人值守 + 代审 block：拒绝，理由写明代审不通过、没人可问、别重试', async () => {
     const review = vi.fn(async () => ({ decision: 'block' as const, rationale: 'critical' }));

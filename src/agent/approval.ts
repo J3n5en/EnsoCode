@@ -304,9 +304,12 @@ export class ApprovalGate {
     return this.protectedFloor && classifyProtectedTool(tool, kind, params) !== null;
   }
 
-  /** 代审 auto_allow 之后记账：受保护动作与强制审批永远不记账（单次放行） */
+  /**
+   * 代审 auto_allow 之后记账：受保护动作与强制审批永远不记账（单次放行）。
+   * 记忆只在 assistant 档被查，也只在 assistant 档写：别的档位里代审是顶替真人，那次放行不能留到切档之后
+   */
   private rememberAutoAllowed(info: ApprovalRequestInfo, memoKey: string | null): void {
-    if (!memoKey || alwaysHuman(info)) return;
+    if (!memoKey || alwaysHuman(info) || this.mode !== 'assistant') return;
     this.autoAllowed.add(memoKey);
     if (this.autoAllowed.size > MEMO_MAX_ENTRIES) {
       const oldest = this.autoAllowed.values().next().value;
@@ -367,7 +370,11 @@ export class ApprovalGate {
         if (denial) reject(denial);
         else resolve(result);
       };
-      const onAbort = () => settle('cancel');
+      const onAbort = () => {
+        if (settled) return;
+        this.logDecision(entry.info, 'system', 'cancel');
+        settle('cancel');
+      };
       const askHuman = (fallback?: ApprovalReviewFallback) => {
         const {
           phase: _phase,
@@ -421,7 +428,7 @@ export class ApprovalGate {
       this.pending.set(requestId, entry);
       signal?.addEventListener('abort', onAbort, { once: true });
       if (signal?.aborted) {
-        settle('cancel');
+        onAbort();
         return;
       }
       if (!review) {
@@ -443,6 +450,7 @@ export class ApprovalGate {
     // 无人值守下不存在「改回真人」这回事，代审结论照用。
     if (source === 'auto' && !this.autoReject && this.mode !== 'assistant') {
       if (!alwaysHuman(entry.info) && !this.needsApproval(entry.info.kind, entry.info.tool)) {
+        this.logDecision(entry.info, 'system', 'allow');
         entry.settle('allow');
         return;
       }
@@ -568,7 +576,10 @@ export class ApprovalGate {
 
   /** abort / 会话终止：全部按取消收尾 */
   cancelAll(): void {
-    for (const entry of [...this.pending.values()]) entry.settle('cancel');
+    for (const entry of [...this.pending.values()]) {
+      this.logDecision(entry.info, 'system', 'cancel');
+      entry.settle('cancel');
+    }
   }
 
   /** 档位变更后重判挂起请求：切档即时生效，不让卡片一直等到超时 */
@@ -576,8 +587,10 @@ export class ApprovalGate {
     for (const entry of [...this.pending.values()]) {
       // 受保护动作与强制审批永远要真人，不随档位放行
       if (!alwaysHuman(entry.info) && !this.needsApproval(entry.info.kind, entry.info.tool)) {
+        this.logDecision(entry.info, 'system', 'allow');
         entry.settle('allow');
       } else if (this.autoReject) {
+        this.logDecision(entry.info, 'auto-reject', 'no-approver');
         entry.settle('no-approver');
       }
     }
