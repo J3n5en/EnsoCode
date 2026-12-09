@@ -133,6 +133,33 @@ describe('sessionSwitchSlotIds', () => {
     ).toEqual(['pin', 'a', 'b']);
   });
 
+  it('Pinned 分组折叠后不再抢前排槽位，置顶会话按所在项目的位置占槽', () => {
+    const conversations = {
+      a: conv('p1', 1, 20),
+      pin: conv('p2', 2, 30, { pinned: true }),
+      b: conv('p2', 3, 10),
+    };
+    const input = { order: ['a', 'pin', 'b'], conversations, projectIds: ['p1', 'p2'] };
+    expect(sessionSwitchSlotIds(input)).toEqual(['pin', 'a', 'b']);
+    expect(sessionSwitchSlotIds({ ...input, pinnedFolded: true })).toEqual(['a', 'pin', 'b']);
+  });
+
+  it('Pinned 折叠且所在项目也折起时，置顶会话不占槽', () => {
+    const conversations = {
+      pin: conv('p1', 1, 30, { pinned: true }),
+      b: conv('p2', 2, 10),
+    };
+    expect(
+      sessionSwitchSlotIds({
+        order: ['pin', 'b'],
+        conversations,
+        projectIds: ['p1', 'p2'],
+        collapsedProjects: { p1: true },
+        pinnedFolded: true,
+      })
+    ).toEqual(['b']);
+  });
+
   it('归档项目的会话（含置顶）不占槽位', () => {
     const conversations = {
       pin: conv('p1', 1, 30, { pinned: true }),
