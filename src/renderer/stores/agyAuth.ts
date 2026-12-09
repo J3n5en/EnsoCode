@@ -53,12 +53,11 @@ export function bootstrapAgyModels(): void {
     }
   }
   // 用户多半是在终端里切换账号再切回来的：窗口聚焦是最便宜的重检时机。
-  // 聚焦只问 Main（refresh=false），要不要真的 spawn agy 由 Main 的 TTL 决定，
-  // renderer 永远不会因为反复聚焦而重复拉起 agy 进程。
-  if (typeof window.addEventListener === 'function' && typeof api.authStatus === 'function') {
+  // Main 只重探过了 TTL 的 signed-in 缓存，反复聚焦不会重复拉起 agy 进程。
+  if (typeof window.addEventListener === 'function' && typeof api.revalidateAuth === 'function') {
     window.addEventListener('focus', () => {
       void api
-        .authStatus(false)
+        .revalidateAuth()
         .then((status) => {
           useAgyAuthStore.getState().setStatus(parseAgyAuthStatus(status));
         })

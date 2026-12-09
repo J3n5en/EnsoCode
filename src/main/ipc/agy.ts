@@ -2,7 +2,12 @@ import { ipcMain } from '@platform';
 import { sameAgyAuth } from '@shared/agy/catalog';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { pushAgyConfig } from '../services/agentHost';
-import { cachedAgyAuth, cachedAgyModels, detectAgyAuth } from '../services/agyProbe';
+import {
+  cachedAgyAuth,
+  cachedAgyModels,
+  detectAgyAuth,
+  revalidateAgyAuth,
+} from '../services/agyProbe';
 import { broadcastToRenderers } from '../services/renderers';
 import { readSettingsState } from './settings';
 
@@ -14,7 +19,10 @@ function binaryPathFromSettings(): string {
 export function registerAgyHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.AGY_AUTH_STATUS, async (_event, refresh: unknown) => {
     const before = cachedAgyAuth();
-    const status = await detectAgyAuth(binaryPathFromSettings(), refresh === true);
+    const binaryPath = binaryPathFromSettings();
+    const status = await (refresh === 'revalidate'
+      ? revalidateAgyAuth(binaryPath)
+      : detectAgyAuth(binaryPath, refresh === true));
     // worker 的 agy provider / 子代理模型枚举只认 set-agy-config；探测后立即同步
     pushAgyConfig();
     // 账号或模型清单真的变了才推给全部窗口；renderer 已死不能拖垮探测结果

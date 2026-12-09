@@ -68,20 +68,29 @@ export function cachedAgyModels(): AgyModelOption[] {
 }
 
 /**
- * 显式探测。设置页打开、重新检测、窗口聚焦、会话 -32000 都能调用。
- * 折衷：聚焦一次最多问 Main 一回，Main 在一个 TTL 窗口内最多 spawn 一次 agy
- * （约 1 秒，只有 initialize + session/new，不发 prompt、不占额度）；
- * 只有 signed-in 缓存会被自动重探——已登出的 agy 会反复尝试打开浏览器，
- * 那种状态维持现状，留在设置页「重新检测」按钮后面。
+ * 显式探测。设置页打开、重新检测、会话 -32000 才能调用；缓存未知时会真的 spawn agy。
+ * 窗口聚焦用 revalidateAgyAuth。
  */
 export function detectAgyAuth(binaryPath: string, refresh: boolean): Promise<AgyAuthStatus> {
-  const staleSignedIn = cached.status === 'signed-in' && Date.now() - cachedAt >= AGY_AUTH_TTL_MS;
-  if (!refresh && cached.status !== 'unknown' && !staleSignedIn) return Promise.resolve(cached);
+  if (!refresh && cached.status !== 'unknown' && !staleSignedIn()) return Promise.resolve(cached);
   if (inflight) return inflight;
   inflight = run(binaryPath).finally(() => {
     inflight = undefined;
   });
   return inflight;
+}
+
+/**
+ * 窗口聚焦重检：只重探过了 TTL 的 signed-in 缓存（约 1 秒，只有 initialize + session/new，
+ * 不发 prompt、不占额度），多窗口同时聚焦共用一次探测。缓存未知、已登出、未安装一律只读缓存：
+ * 未登录的 agy 会反复尝试打开浏览器，agy 未添加时缓存每次被 forgetAgyProbe 清空。
+ */
+export function revalidateAgyAuth(binaryPath: string): Promise<AgyAuthStatus> {
+  return staleSignedIn() ? detectAgyAuth(binaryPath, true) : Promise.resolve(cached);
+}
+
+function staleSignedIn(): boolean {
+  return cached.status === 'signed-in' && Date.now() - cachedAt >= AGY_AUTH_TTL_MS;
 }
 
 async function run(binaryPath: string): Promise<AgyAuthStatus> {
