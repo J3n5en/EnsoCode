@@ -681,7 +681,7 @@ const HARD_ANCHOR_RE = /`([^`\n]{4,80})`|\[\[([^\]\n]{3,80})\]\]/g;
 const CONDITION_GUARD_RE =
   /(?:仅在|除非|严禁|禁止|不得|不要|切勿|不能|\bonly\s+(?:when|if|in|for)\b|\bunless\b|\bnever\b|\bmust\s+not\b|\bdo\s+not\b|\bdon't\b)/i;
 const SLIM_OR_CLEANUP_REASON_RE =
-  /压缩|精简|瘦身|清理.*(?:conflict|冲突)|合并.*(?:conflict|冲突)|去重|修复.*断链|断链|slim|compress|distill|dedup|broken link|clean.*conflict/i;
+  /压缩|精简|瘦身|去重|断链|slim|compress|distill|dedup|broken link/i;
 const MAX_PENDING_CONFLICT_BULLETS = 3;
 
 function stripBrokenWikiLinks(text: string, existingPaths: ReadonlySet<string>): string {
@@ -719,7 +719,8 @@ function detectCoreContentDrop(
   dropped: boolean;
   retention: number;
   droppedDistinctive: string[];
-  lostConditionGuard: boolean;
+  /** 反引号命令/路径、有效 [[wiki]] 链接与否定约束一个都没丢 */
+  keptHardConstraints: boolean;
 } {
   const effectiveExistingCore = existingPaths
     ? stripBrokenWikiLinks(existingCore, existingPaths)
@@ -727,7 +728,7 @@ function detectCoreContentDrop(
   const coreNorm = normalizeCompact(effectiveExistingCore);
   const propNorm = normalizeCompact(proposedBody);
   if (!coreNorm || propNorm.includes(coreNorm)) {
-    return { dropped: false, retention: 1, droppedDistinctive: [], lostConditionGuard: false };
+    return { dropped: false, retention: 1, droppedDistinctive: [], keptHardConstraints: true };
   }
 
   // WMem Memory Damage Guard 1：检查反引号精确命令/路径/flag 与有效 [[wiki]] 链接是否被静默删掉
@@ -737,6 +738,7 @@ function detectCoreContentDrop(
   // WMem Memory Damage Guard 2：检查适用条件/否定约束（仅在/除非/严禁/never 等）是否从有变无
   const lostConditionGuard =
     CONDITION_GUARD_RE.test(effectiveExistingCore) && !CONDITION_GUARD_RE.test(proposedBody);
+  const keptHardConstraints = droppedAnchors.length === 0 && !lostConditionGuard;
 
   const existingTerms = parseSearchQuery(effectiveExistingCore, {
     stripIntentScaffolding: false,
@@ -747,7 +749,7 @@ function detectCoreContentDrop(
       dropped: droppedAnchors.length > 0 || lostConditionGuard,
       retention: droppedAnchors.length > 0 || lostConditionGuard ? 0.5 : 1,
       droppedDistinctive: droppedAnchors,
-      lostConditionGuard,
+      keptHardConstraints,
     };
   }
 
@@ -768,7 +770,7 @@ function detectCoreContentDrop(
     lostConditionGuard ||
     retention < 0.72 ||
     (droppedDistinctive.length > 0 && retention < 0.95);
-  return { dropped, retention, droppedDistinctive, lostConditionGuard };
+  return { dropped, retention, droppedDistinctive, keptHardConstraints };
 }
 
 export function appendPendingConflictEntry(
@@ -828,7 +830,9 @@ export function detectHighAuthorityConflictGuard(
     };
   }
 
-  const { coreBody: existingCore } = splitPendingConflictSection(existing.body);
+  const { coreBody: existingCore, conflictSection: existingConflict } = splitPendingConflictSection(
+    existing.body
+  );
   const modelWroteConflict = PENDING_CONFLICT_HEADING_RE.test(proposedBody);
 
   // 1. 模型已自行产出 ## Pending Conflict：校验原文未被丢弃，避免双重包裹
@@ -890,20 +894,21 @@ export function detectHighAuthorityConflictGuard(
     };
   }
 
-  // 4.5 已发胖或已挂冲突的高权威文档允许真正瘦身 / 清理冲突 / 修断链，打破 [conflict-guarded] 死循环
+  // 4.5 已发胖的 observed 高权威文档允许真正瘦身，打破 [conflict-guarded] 死循环：
+  // 命令/路径/有效链接与否定约束一个不丢，挂起冲突原样保留。user_stated 是用户亲口定的规则，
+  // 代码分不清「删流水账」与「删规则」，后台整理一律不瘦身；超长追加另由 isLowValueOrBloatingUpsert 拦住。
   if (
-    (existingCore.length > DREAM_TOPIC_SOFT_MAX_CHARS ||
-      PENDING_CONFLICT_HEADING_RE.test(existing.body)) &&
-    proposedBody.length < existing.body.length &&
-    !input.contested &&
+    existing.source !== 'user_stated' &&
+    existingCore.length > DREAM_TOPIC_SOFT_MAX_CHARS &&
+    proposedBody.length < existingCore.length &&
     SLIM_OR_CLEANUP_REASON_RE.test((reason ?? '').trim()) &&
-    !drop.lostConditionGuard &&
+    drop.keptHardConstraints &&
     proposedBody.length >= 120
   ) {
     return {
       guarded: false,
-      contested: false,
-      body: proposedBody,
+      contested: Boolean(existingConflict),
+      body: existingConflict ? `${proposedBody}\n\n${existingConflict}` : proposedBody,
       preservedSource,
     };
   }

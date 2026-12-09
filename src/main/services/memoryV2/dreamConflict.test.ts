@@ -961,13 +961,13 @@ describe('conflict-guard slimming, broken-link, anti-journal gates & all-noop la
     expect(removeValid.body).toContain('## Pending Conflict');
   });
 
-  it('allows slimming an oversized (>1500c) high-authority doc without triggering conflict-guarded, unless condition guards are lost', () => {
+  it('allows slimming an oversized (>1500c) observed high-authority doc without triggering conflict-guarded, unless condition guards are lost', () => {
     const repeatedNoise =
       '历史 PR 流水记录：某次提交调整了若干样式与临时测试脚本，无长期约束。'.repeat(55);
     const oversizedDoc = makeDoc({
       relPath: 'decisions/workflow.md',
       category: 'decisions',
-      source: 'user_stated',
+      source: 'observed',
       body: `核心规则：提交前必须运行 \`pnpm test:changed\`，严禁对 main 分支执行 force push。\n\n${repeatedNoise}`,
     });
     expect(oversizedDoc.body.length).toBeGreaterThan(1500);
