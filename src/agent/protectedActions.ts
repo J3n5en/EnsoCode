@@ -227,11 +227,20 @@ export function expandPiToolPath(
   return normalized;
 }
 
-/** pi 的 normalizeWindowsShellPath：/c/x、/mnt/c/x、/cygdrive/c/x → C:\x */
-function windowsShellPath(filePath: string): string {
+/** 裸盘符也算盘符：pi 在 win32 上就按这个规则展开 /c/x */
+const SHELL_DRIVE_PATH = /^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i;
+/** 只认挂载前缀：WSL 的 /mnt/<盘符>、Cygwin 的 /cygdrive/<盘符> */
+const WSL_DRIVE_PATH = /^\/(?:mnt|cygdrive)\/([a-z])(?:\/(.*))?$/i;
+
+/**
+ * pi 的 normalizeWindowsShellPath：/c/x、/mnt/c/x、/cygdrive/c/x → C:\x。
+ * bareDrive 关掉裸盘符 `/c/x`：那是 MSYS 的写法，POSIX 下 `/c` 可能是真实目录，
+ * 拿来当盘符会误拦（WSL 只挂 /mnt/<盘符>，Cygwin 只挂 /cygdrive/<盘符>）。
+ */
+function windowsShellPath(filePath: string, bareDrive = true): string {
   if (!filePath.startsWith('/') || filePath.startsWith('//') || filePath.includes('\\'))
     return filePath;
-  const match = /^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i.exec(filePath);
+  const match = (bareDrive ? SHELL_DRIVE_PATH : WSL_DRIVE_PATH).exec(filePath);
   if (!match) return filePath;
   return `${match[1].toUpperCase()}:\\${match[2]?.replaceAll('/', '\\') ?? ''}`;
 }
@@ -364,10 +373,13 @@ function skipWrapperOptions(tokens: string[], start: number, wrapper: string): n
   return i;
 }
 
-/** 把一段命令拆成去引号的 token，并剥掉 shell 保留字、env 赋值与 sudo/xargs 之类的包装程序 */
-export function programTokens(segment: string): string[] {
+/**
+ * 把一段命令拆成去引号的 token，并剥掉 shell 保留字、env 赋值与 sudo/xargs 之类的包装程序。
+ * 默认按空白切；quoted 只给系统目录判定叠加用，见 classifySegment。
+ */
+export function programTokens(segment: string, quoted = false): string[] {
   // 被 unquote 清空的 token（{}、""）先占位，选项值才能和原命令行对齐（xargs -I {} rm …）
-  const tokens = segment.trim().split(/\s+/).map(unquote);
+  const tokens = (quoted ? splitTokens(segment) : segment.trim().split(/\s+/)).map(unquote);
   let i = 0;
   for (;;) {
     while (
@@ -388,6 +400,32 @@ export function programTokens(segment: string): string[] {
     }
     return tokens.slice(i).filter(Boolean);
   }
+}
+
+/**
+ * 按空白切 token，但引号内的空白不切：Windows 系统目录名自带空格（Program Files），
+ * 切开后 "/mnt/c/Program Files/x/setup.exe" 变成两段，路径判定和盘符归一都必然失效。
+ */
+function splitTokens(segment: string): string[] {
+  const tokens: string[] = [];
+  let current = '';
+  let quote: string | null = null;
+  for (const char of segment.trim()) {
+    if (quote) {
+      current += char;
+      if (char === quote) quote = null;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+      current += char;
+    } else if (/\s/.test(char)) {
+      if (current) tokens.push(current);
+      current = '';
+    } else {
+      current += char;
+    }
+  }
+  if (current) tokens.push(current);
+  return tokens;
 }
 
 function basename(token: string): string {
@@ -538,7 +576,9 @@ const WINDOWS_SYSTEM_ROOT =
   /^[a-z]:[\\/](windows|program files|program files \(x86\)|programdata)([\\/]|$)/i;
 
 function isSystemWriteTarget(raw: string): boolean {
-  const target = unquote(raw).replace(/\\/g, '/');
+  // WSL / Cygwin 上的 /mnt/c/Windows 与 NTFS 上的 C:\Windows 是同一个目录：
+  // 先归一到 Windows 形态，再走下面同一份系统目录规则
+  const target = windowsShellPath(unquote(raw), false).replace(/\\/g, '/');
   if (WINDOWS_SYSTEM_ROOT.test(target)) return true;
   // 只认绝对路径：相对路径落在哪个目录取决于 cwd，不猜
   if (!target.startsWith('/')) return false;
@@ -595,8 +635,12 @@ function classifySystemWrite(
   program: string,
   args: string[]
 ): ProtectedActionCategory | null {
-  for (const match of segment.matchAll(/>>?\s*([^\s|;&<>()]+)/g)) {
-    if (isSystemWriteTarget(match[1])) return 'deploy';
+  // 重定向目标可能带引号且含空格（> "/mnt/c/Program Files/x"），再整段取一次引号；
+  // 只叠加不替换，否则 > ""/etc/hosts 只取到空引号
+  for (const pattern of [/>>?\s*([^\s|;&<>()]+)/g, />>?\s*("[^"]*"|'[^']*')/g]) {
+    for (const match of segment.matchAll(pattern)) {
+      if (isSystemWriteTarget(match[1])) return 'deploy';
+    }
   }
   // sed 只有 -i（就地改写）才写文件，只读打印不算
   if (program === 'sed') {
@@ -622,7 +666,12 @@ function classifySegment(segment: string, depth: number): ProtectedActionCategor
   const args = tokens.slice(1);
   const sub = firstPositional(args);
 
-  const systemWrite = classifySystemWrite(segment, program, args);
+  // 带空格的引号路径（"C:\Program Files\x"）只有按引号切才认得出，但分段会切出不成对的引号，
+  // 按引号切会吞掉后面的参数：两种切法各判一次，任一判出就拦，只会比按空白切更严
+  const quoted = programTokens(segment, true);
+  const systemWrite =
+    classifySystemWrite(segment, program, args) ??
+    classifySystemWrite(segment, basename(quoted[0] ?? ''), quoted.slice(1));
   if (systemWrite) return systemWrite;
 
   if (SHELLS.has(program)) {
