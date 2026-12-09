@@ -1,5 +1,7 @@
 /** 插件市场多选批量安装的纯逻辑：选中集合、串行队列、结果汇总。不碰 React 与 IPC。 */
 
+import type { ExtensionPluginInstallPreview } from '@shared/extensionPlugins/types';
+
 export interface BatchInstallOutcome {
   ok: boolean;
   error?: string;
@@ -110,4 +112,16 @@ export function missingPermissions(
 ): string[] {
   const shown = new Set(confirmed);
   return staged.filter((perm) => !shown.has(perm));
+}
+
+/**
+ * 确认面板只列权限名，而环境变量透传与主题 CSS 不归任何权限管，面板里看不到。
+ * 新装会连同它们一并授予并启用，所以批量遇到就跳过，交给单装的完整预览。
+ * 更新不查：这两项变多时 Main 判为扩大授权，等插件页同意（grantExpands）。
+ */
+export function grantsOutsidePermissions(
+  staged: Pick<ExtensionPluginInstallPreview, 'env' | 'styles' | 'existingVersion'>
+): { env: string[]; styles: boolean } {
+  if (staged.existingVersion !== undefined) return { env: [], styles: false };
+  return { env: [...staged.env], styles: staged.styles };
 }

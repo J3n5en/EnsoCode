@@ -2516,6 +2516,8 @@ export const zhTranslations: Record<string, string> = {
     '{{count}} 个更新在插件列表里等待授权',
   'Asks for permissions the marketplace did not list: {{permissions}}':
     '申请了市场未列出的权限：{{permissions}}，已跳过',
+  'environment variables {{names}}': '透传环境变量 {{names}}',
+  'theme CSS that can restyle any screen': '可改任意界面的主题 CSS',
   'Installed, but could not turn it on: {{error}}': '已安装，但未能启用：{{error}}',
   'Keep current': '保持现状',
   'Stopped after crashes': '多次崩溃后已停止',

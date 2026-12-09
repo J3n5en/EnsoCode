@@ -24,6 +24,7 @@ import {
   type BatchInstallOutcome,
   type BatchInstallResult,
   createBatchInstaller,
+  grantsOutsidePermissions,
   missingPermissions,
   removeFromSelection,
   summarizeBatchResults,
@@ -82,7 +83,14 @@ async function installFromMarket(
   const staged = await api.marketStage(id);
   if (!staged.ok) return { ok: false, error: staged.error };
   const { preview } = staged;
-  const unlisted = missingPermissions(confirmedPermissions, preview.permissions);
+  const outside = grantsOutsidePermissions(preview);
+  const unlisted = [
+    ...missingPermissions(confirmedPermissions, preview.permissions),
+    ...(outside.env.length > 0
+      ? [t('environment variables {{names}}', { names: outside.env.join(', ') })]
+      : []),
+    ...(outside.styles ? [t('theme CSS that can restyle any screen')] : []),
+  ];
   if (unlisted.length > 0) {
     void api.discard(preview.token);
     return {
