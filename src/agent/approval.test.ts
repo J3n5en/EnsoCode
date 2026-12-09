@@ -938,6 +938,109 @@ describe('切档即时生效：reconsider 重判挂起请求', () => {
   });
 });
 
+// 每条审批收尾都要落 approval-decisions.log：切档重判、取消、中止以前不写，日志里看不出这一条去哪了
+describe('收尾判定日志：reconsider / cancelAll / abort', () => {
+  const logged = (mode: GateMode = 'supervised') => {
+    const decisions: ApprovalDecisionLogEntry[] = [];
+    const { gate } = makeGate(mode, { onDecision: (entry) => decisions.push(entry) });
+    return { gate, decisions };
+  };
+
+  it('切档放行写 system / allow，仍挂起的不写', async () => {
+    const { gate, decisions } = logged();
+    const edit = gate.ask('edit', 'file-edit', 'src/a.ts', undefined);
+    const command = gate.ask('bash', 'command', 'make', undefined);
+    gate.mode = 'auto-edits';
+    gate.reconsider();
+    expect(await edit).toBe('allow');
+    expect(decisions).toEqual([
+      {
+        requestId: expect.stringMatching(/^apr-/),
+        tool: 'edit',
+        kind: 'file-edit',
+        category: 'none',
+        decider: 'system',
+        verdict: 'allow',
+      },
+    ]);
+    gate.cancelAll();
+    expect(await command).toBe('cancel');
+  });
+
+  it('切到无人值守后重判写 auto-reject / no-approver', async () => {
+    const { gate, decisions } = logged();
+    const pending = gate.ask('bash', 'command', 'make', undefined);
+    gate.autoReject = true;
+    gate.reconsider();
+    expect(await pending).toBe('no-approver');
+    expect(decisions).toMatchObject([
+      { tool: 'bash', category: 'none', decider: 'auto-reject', verdict: 'no-approver' },
+    ]);
+  });
+
+  it('cancelAll 每条挂起写一行 system / cancel，受保护类别照写', async () => {
+    const { gate, decisions } = logged();
+    const a = gate.ask('bash', 'command', 'make', undefined);
+    const b = gate.ask('bash', 'command', 'rm -rf x', undefined, 'c', undefined, 'delete');
+    gate.cancelAll();
+    expect([await a, await b]).toEqual(['cancel', 'cancel']);
+    expect(decisions).toMatchObject([
+      { category: 'none', decider: 'system', verdict: 'cancel' },
+      { category: 'delete', decider: 'system', verdict: 'cancel' },
+    ]);
+  });
+
+  it('abort 写一行 system / cancel；已收尾的再 abort 不重复写', async () => {
+    const { gate, decisions } = logged();
+    const controller = new AbortController();
+    const pending = gate.ask('bash', 'command', 'make', controller.signal);
+    controller.abort();
+    expect(await pending).toBe('cancel');
+    gate.cancelAll();
+    expect(decisions).toMatchObject([{ tool: 'bash', decider: 'system', verdict: 'cancel' }]);
+    expect(decisions).toHaveLength(1);
+  });
+
+  it('代审进行中被 abort 也写 system / cancel', async () => {
+    const decisions: ApprovalDecisionLogEntry[] = [];
+    const { gate } = makeGate('assistant', {
+      review: () => new Promise(() => {}),
+      onDecision: (entry) => decisions.push(entry),
+    });
+    const controller = new AbortController();
+    const pending = gate.ask('bash', 'command', 'make', controller.signal);
+    controller.abort();
+    expect(await pending).toBe('cancel');
+    expect(decisions).toMatchObject([{ decider: 'system', verdict: 'cancel' }]);
+  });
+
+  it('signal 已 abort 时立即收尾也写 system / cancel', async () => {
+    const { gate, decisions } = logged();
+    const controller = new AbortController();
+    controller.abort();
+    expect(await gate.ask('bash', 'command', 'make', controller.signal)).toBe('cancel');
+    expect(decisions).toMatchObject([{ decider: 'system', verdict: 'cancel' }]);
+  });
+
+  it('代审期间切到 full：旧结论作废、按新档放行，写 system / allow', async () => {
+    const decisions: ApprovalDecisionLogEntry[] = [];
+    let release!: (value: { decision: 'block' }) => void;
+    const { gate } = makeGate('assistant', {
+      review: () =>
+        new Promise<{ decision: 'block' }>((resolve) => {
+          release = resolve;
+        }),
+      onDecision: (entry) => decisions.push(entry),
+    });
+    const pending = gate.ask('bash', 'command', 'make', undefined);
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    gate.mode = 'full';
+    release({ decision: 'block' });
+    expect(await pending).toBe('allow');
+    expect(decisions).toMatchObject([{ decider: 'system', verdict: 'allow' }]);
+  });
+});
+
 describe('代审期间切档：旧档结论不再算数', () => {
   it('assistant 代审中切到 supervised，auto_allow 结论被丢弃并转人工', async () => {
     const infos: ApprovalRequestInfo[] = [];
