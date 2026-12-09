@@ -546,13 +546,18 @@ export class MemoryV2Service {
               : {}),
             updatedAt: doc.updatedAt,
             content: bounded.content,
-            totalChars: bounded.totalChars,
-            offset: bounded.offset,
-            nextOffset: bounded.nextOffset,
-            hasMore: bounded.hasMore,
-            contentHash: bounded.contentHash,
-            ...(bounded.truncated ? { truncated: true } : {}),
-            ...(bounded.headings ? { headings: bounded.headings } : {}),
+            // 短文档且未翻页时保持分页前的返回形状，不给每次读取都加分页字段
+            ...(bounded.truncated || offset !== undefined || heading
+              ? {
+                  totalChars: bounded.totalChars,
+                  offset: bounded.offset,
+                  nextOffset: bounded.nextOffset,
+                  hasMore: bounded.hasMore,
+                  contentHash: bounded.contentHash,
+                  ...(bounded.truncated ? { truncated: true } : {}),
+                  ...(bounded.headings ? { headings: bounded.headings } : {}),
+                }
+              : {}),
           };
         }
       }
