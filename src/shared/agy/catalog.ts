@@ -131,6 +131,21 @@ export function parseAgyAuthStatus(value: unknown): AgyAuthStatus {
   return { status: 'unknown' };
 }
 
+/**
+ * 两次探测结果是否等价：状态种类相同；带版本的种类版本也相同；
+ * signed-in 还要模型清单相同（按 id+name 比较，与顺序无关——账号切换只换内容不换顺序时也算同一账号）。
+ */
+export function sameAgyAuth(a: AgyAuthStatus, b: AgyAuthStatus): boolean {
+  if (a.status !== b.status) return false;
+  if ('version' in a && 'version' in b && a.version !== b.version) return false;
+  if (a.status === 'signed-in' && b.status === 'signed-in') {
+    if (a.models.length !== b.models.length) return false;
+    const names = new Map(b.models.map((model) => [model.id, model.name]));
+    return a.models.every((model) => names.get(model.id) === model.name);
+  }
+  return true;
+}
+
 /** 模型清单（IPC 返回值、落盘缓存）按 unknown 收窄：不是数组当空，坏条目丢掉。 */
 export function parseAgyModels(value: unknown): AgyModelOption[] {
   const models: AgyModelOption[] = [];

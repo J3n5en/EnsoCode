@@ -14,6 +14,10 @@ import { readJson, writeJsonAtomic } from './bots/files';
 const MODELS_CACHE_NAME = 'agy-models-cache.json';
 
 let cached: AgyAuthStatus = { status: 'unknown' };
+/** 上次得出明确结论的时间；探测超时（unknown）不算结论，下次调用照常重探。 */
+let cachedAt = 0;
+/** 已登录缓存的保鲜期：App 外的账号切换最多滞后这么久。 */
+export const AGY_AUTH_TTL_MS = 60_000;
 let inflight: Promise<AgyAuthStatus> | undefined;
 let persisted: AgyModelOption[] | undefined;
 
@@ -48,6 +52,7 @@ export function cachedAgyAuth(): AgyAuthStatus {
 /** agy cli 被移除：丢掉登录态与落盘清单。每次设置写入都会调，已清过就不再碰盘。 */
 export function forgetAgyProbe(): void {
   cached = { status: 'unknown' };
+  cachedAt = 0;
   if (persisted !== undefined && persisted.length === 0) return;
   persisted = [];
   try {
@@ -63,11 +68,15 @@ export function cachedAgyModels(): AgyModelOption[] {
 }
 
 /**
- * 显式探测。设置页打开、重新检测、会话 -32000 才能调用。
- * 不在窗口聚焦时调用：未登录的 agy 会反复尝试打开浏览器。
+ * 显式探测。设置页打开、重新检测、窗口聚焦、会话 -32000 都能调用。
+ * 折衷：聚焦一次最多问 Main 一回，Main 在一个 TTL 窗口内最多 spawn 一次 agy
+ * （约 1 秒，只有 initialize + session/new，不发 prompt、不占额度）；
+ * 只有 signed-in 缓存会被自动重探——已登出的 agy 会反复尝试打开浏览器，
+ * 那种状态维持现状，留在设置页「重新检测」按钮后面。
  */
 export function detectAgyAuth(binaryPath: string, refresh: boolean): Promise<AgyAuthStatus> {
-  if (!refresh && cached.status !== 'unknown') return Promise.resolve(cached);
+  const staleSignedIn = cached.status === 'signed-in' && Date.now() - cachedAt >= AGY_AUTH_TTL_MS;
+  if (!refresh && cached.status !== 'unknown' && !staleSignedIn) return Promise.resolve(cached);
   if (inflight) return inflight;
   inflight = run(binaryPath).finally(() => {
     inflight = undefined;
@@ -84,6 +93,7 @@ async function run(binaryPath: string): Promise<AgyAuthStatus> {
   });
   if (!binary) {
     cached = { status: 'not-installed' };
+    cachedAt = Date.now();
     return cached;
   }
   cached = await probeAgyAuth({
@@ -92,6 +102,7 @@ async function run(binaryPath: string): Promise<AgyAuthStatus> {
     env: agyChildEnv(process.env),
     clientVersion: version,
   });
+  if (cached.status !== 'unknown') cachedAt = Date.now();
   if (cached.status === 'signed-in') persistModels(cached.models);
   return cached;
 }

@@ -79,3 +79,86 @@ describe('agy 模型 store', () => {
     expect(agyModelsFromState(useAgyAuthStore.getState())).toEqual(live);
   });
 });
+
+describe('agy 账号变化同步', () => {
+  beforeEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('onChanged 推送直接替换 store 状态与模型清单', async () => {
+    let pushed: ((status: unknown) => void) | undefined;
+    installApi({
+      authStatus: vi.fn(),
+      cachedModels: vi.fn(async () => []),
+      onChanged: vi.fn((callback: (status: unknown) => void) => {
+        pushed = callback;
+        return () => {};
+      }),
+    });
+    const { bootstrapAgyModels, useAgyAuthStore, agyModelsFromState } = await loadStore();
+    bootstrapAgyModels();
+    expect(typeof pushed).toBe('function');
+
+    const next = [{ id: 'acc-b', name: 'Account B' }];
+    pushed!({ status: 'signed-in', version: '1.5.18', models: next });
+    expect(useAgyAuthStore.getState().status).toEqual({
+      status: 'signed-in',
+      version: '1.5.18',
+      models: next,
+    });
+    expect(agyModelsFromState(useAgyAuthStore.getState())).toEqual(next);
+
+    pushed!({ status: 'signed-out', version: '1.5.18' });
+    expect(useAgyAuthStore.getState().status).toEqual({ status: 'signed-out', version: '1.5.18' });
+    expect(agyModelsFromState(useAgyAuthStore.getState())).toEqual([]);
+  });
+
+  it('窗口聚焦时用 refresh=false 重检，TTL 是否真探测由 Main 决定', async () => {
+    const listeners = new Map<string, () => void>();
+    vi.stubGlobal('window', {
+      electronAPI: {
+        agy: {
+          authStatus: vi.fn(async () => ({
+            status: 'signed-in',
+            version: '1.5.18',
+            models,
+          })),
+          cachedModels: vi.fn(async () => []),
+          onChanged: vi.fn(() => () => {}),
+        },
+      },
+      addEventListener: (type: string, fn: () => void) => listeners.set(type, fn),
+    });
+    const { bootstrapAgyModels, useAgyAuthStore, agyModelsFromState } = await loadStore();
+    bootstrapAgyModels();
+    const api = (
+      globalThis as unknown as {
+        window: { electronAPI: { agy: { authStatus: ReturnType<typeof vi.fn> } } };
+      }
+    ).window.electronAPI.agy.authStatus;
+    expect(api).not.toHaveBeenCalled();
+
+    listeners.get('focus')!();
+    await vi.waitFor(() => expect(agyModelsFromState(useAgyAuthStore.getState())).toEqual(models));
+    expect(api).toHaveBeenCalledWith(false);
+    expect(api).not.toHaveBeenCalledWith(true);
+  });
+
+  it('preload 没有 onChanged / window 没有 addEventListener 时静默降级', async () => {
+    installApi({ authStatus: vi.fn(), cachedModels: vi.fn(async () => models) });
+    const first = await loadStore();
+    expect(() => first.bootstrapAgyModels()).not.toThrow();
+
+    vi.resetModules();
+    vi.stubGlobal('window', {
+      electronAPI: {
+        agy: {
+          authStatus: vi.fn(async () => models),
+          cachedModels: vi.fn(async () => []),
+        },
+      },
+    });
+    const second = await import('./agyAuth');
+    expect(() => second.bootstrapAgyModels()).not.toThrow();
+  });
+});

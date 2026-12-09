@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   detect: vi.fn(),
   cachedModels: vi.fn(),
   push: vi.fn(),
+  broadcast: vi.fn(),
+  cachedAuth: { status: 'unknown' } as unknown,
 }));
 
 vi.mock('@platform', () => ({
@@ -19,8 +21,12 @@ vi.mock('./settings', () => ({ readSettingsState: () => ({ agy: { binaryPath: '/
 vi.mock('../services/agyProbe', () => ({
   detectAgyAuth: (...args: unknown[]) => mocks.detect(...args),
   cachedAgyModels: () => mocks.cachedModels(),
+  cachedAgyAuth: () => mocks.cachedAuth,
 }));
 vi.mock('../services/agentHost', () => ({ pushAgyConfig: () => mocks.push() }));
+vi.mock('../services/renderers', () => ({
+  broadcastToRenderers: (...args: unknown[]) => mocks.broadcast(...args),
+}));
 
 const { registerAgyHandlers } = await import('./agy');
 registerAgyHandlers();
@@ -36,6 +42,8 @@ beforeEach(() => {
   mocks.detect.mockReset();
   mocks.cachedModels.mockReset();
   mocks.push.mockReset();
+  mocks.broadcast.mockReset();
+  mocks.cachedAuth = { status: 'unknown' };
   mocks.push.mockImplementation(() => mocks.order.push('push'));
 });
 
@@ -65,5 +73,50 @@ describe('agy IPC', () => {
     ).resolves.toEqual(models);
     expect(mocks.detect).not.toHaveBeenCalled();
     expect(mocks.push).not.toHaveBeenCalled();
+  });
+
+  it('探测结果与上次缓存不同时推送给全部窗口，detect → push 顺序不变', async () => {
+    mocks.cachedAuth = { status: 'unknown' };
+    const status = { status: 'signed-in', version: '1.5.18', models: [{ id: 'm', name: 'M' }] };
+    mocks.detect.mockImplementation(async () => {
+      mocks.order.push('detect');
+      return status;
+    });
+    await handler(IPC_CHANNELS.AGY_AUTH_STATUS)({}, false);
+    expect(mocks.order).toEqual(['detect', 'push']);
+    expect(mocks.broadcast).toHaveBeenCalledWith(IPC_CHANNELS.AGY_AUTH_CHANGED, status);
+  });
+
+  it('结果没变化时不重复推送', async () => {
+    mocks.cachedAuth = { status: 'signed-out', version: '1.5.18' };
+    mocks.detect.mockResolvedValue({ status: 'signed-out', version: '1.5.18' });
+    await handler(IPC_CHANNELS.AGY_AUTH_STATUS)({}, true);
+    expect(mocks.broadcast).not.toHaveBeenCalled();
+  });
+
+  it('换账号（版本相同、模型清单不同）也算变化', async () => {
+    mocks.cachedAuth = {
+      status: 'signed-in',
+      version: '1.5.18',
+      models: [{ id: 'old', name: 'Old' }],
+    };
+    const status = {
+      status: 'signed-in',
+      version: '1.5.18',
+      models: [{ id: 'new', name: 'New' }],
+    };
+    mocks.detect.mockResolvedValue(status);
+    await handler(IPC_CHANNELS.AGY_AUTH_STATUS)({}, false);
+    expect(mocks.broadcast).toHaveBeenCalledWith(IPC_CHANNELS.AGY_AUTH_CHANGED, status);
+  });
+
+  it('广播抛错不影响探测返回值', async () => {
+    mocks.cachedAuth = { status: 'unknown' };
+    const status = { status: 'signed-in', version: '1.5.18', models: [] };
+    mocks.detect.mockResolvedValue(status);
+    mocks.broadcast.mockImplementation(() => {
+      throw new Error('renderer gone');
+    });
+    await expect(handler(IPC_CHANNELS.AGY_AUTH_STATUS)({}, false)).resolves.toEqual(status);
   });
 });
