@@ -91,12 +91,15 @@ describe('Progressive memory_read (offset & heading)', () => {
     expect(byH3.hasMore).toBe(false);
     expect(byH3.nextOffset).toBeNull();
 
-    // 代码块里的伪标题不会被命中，回退到 offset=0
+    // 代码块里的伪标题不会被命中，明确告知未找到并列出可用标题，不静默从头读正文
     const fakeHeading = formatBoundedMemoryReadContent(sections, {
       maxChars: 1200,
       heading: 'Fake Heading Inside Code',
     });
-    expect(fakeHeading.offset).toBe(0);
+    expect(fakeHeading.headingNotFound).toBe(true);
+    expect(fakeHeading.content).toContain('heading not found');
+    expect(fakeHeading.content).not.toContain('概览说明内容');
+    expect(fakeHeading.headings).toEqual(['Release Notarization Checklist', 'Rollback Plan']);
   });
 
   it('MemoryV2Service.invokeTool(read) 透传 offset/heading 并返回 nextOffset/hasMore/contentHash', async () => {
@@ -169,6 +172,21 @@ describe('Progressive memory_read (offset & heading)', () => {
     expect(jumped.hasMore).toBe(false);
     expect(jumped.nextOffset).toBeNull();
     expect(jumped.truncated).toBeUndefined();
+
+    const missing = (await svc.invokeTool(
+      'read',
+      { path: 'decisions/long-spec.md', heading: 'no such section' },
+      { projectId: 'p1' }
+    )) as typeof first & { headingNotFound?: boolean; headings?: string[] };
+    expect(missing.found).toBe(true);
+    expect(missing.headingNotFound).toBe(true);
+    expect(missing.content).toContain('heading not found: "no such section"');
+    expect(missing.content).toContain('Target Section Alpha');
+    expect(missing.content).not.toContain('第一部分详细背景');
+    expect(missing.headings).toEqual(['Part One', 'Target Section Alpha']);
+    expect(missing.offset).toBe(0);
+    expect(missing.nextOffset).toBe(0);
+    expect(missing.hasMore).toBe(true);
 
     svc.close();
   });
