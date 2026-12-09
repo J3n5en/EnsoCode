@@ -370,7 +370,11 @@ export class ApprovalGate {
         if (denial) reject(denial);
         else resolve(result);
       };
-      const onAbort = () => settle('cancel');
+      const onAbort = () => {
+        if (settled) return;
+        this.logDecision(entry.info, 'system', 'cancel');
+        settle('cancel');
+      };
       const askHuman = (fallback?: ApprovalReviewFallback) => {
         const {
           phase: _phase,
@@ -424,7 +428,7 @@ export class ApprovalGate {
       this.pending.set(requestId, entry);
       signal?.addEventListener('abort', onAbort, { once: true });
       if (signal?.aborted) {
-        settle('cancel');
+        onAbort();
         return;
       }
       if (!review) {
@@ -446,6 +450,7 @@ export class ApprovalGate {
     // 无人值守下不存在「改回真人」这回事，代审结论照用。
     if (source === 'auto' && !this.autoReject && this.mode !== 'assistant') {
       if (!alwaysHuman(entry.info) && !this.needsApproval(entry.info.kind, entry.info.tool)) {
+        this.logDecision(entry.info, 'system', 'allow');
         entry.settle('allow');
         return;
       }
@@ -571,7 +576,10 @@ export class ApprovalGate {
 
   /** abort / 会话终止：全部按取消收尾 */
   cancelAll(): void {
-    for (const entry of [...this.pending.values()]) entry.settle('cancel');
+    for (const entry of [...this.pending.values()]) {
+      this.logDecision(entry.info, 'system', 'cancel');
+      entry.settle('cancel');
+    }
   }
 
   /** 档位变更后重判挂起请求：切档即时生效，不让卡片一直等到超时 */
@@ -579,8 +587,10 @@ export class ApprovalGate {
     for (const entry of [...this.pending.values()]) {
       // 受保护动作与强制审批永远要真人，不随档位放行
       if (!alwaysHuman(entry.info) && !this.needsApproval(entry.info.kind, entry.info.tool)) {
+        this.logDecision(entry.info, 'system', 'allow');
         entry.settle('allow');
       } else if (this.autoReject) {
+        this.logDecision(entry.info, 'auto-reject', 'no-approver');
         entry.settle('no-approver');
       }
     }

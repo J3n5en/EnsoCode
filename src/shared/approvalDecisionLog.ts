@@ -3,8 +3,8 @@ import type { ApprovalKind, ApprovalOutcome, ProtectedActionCategory } from './t
 /** 追加写的审批判定日志（相对 ENSO_AGENT_DATA_DIR）：这一次是谁批的、批的哪个工具 */
 export const APPROVAL_DECISIONS_LOG = 'approval-decisions.log';
 
-/** 这一次是谁批的：代审模型 / 真人 / 无人值守下的自动拒绝 */
-export const APPROVAL_DECIDERS = ['reviewer', 'human', 'auto-reject'] as const;
+/** 这一次是谁批的：代审模型 / 真人 / 无人值守下的自动拒绝 / 宿主收尾（切档重判放行、取消、中止） */
+export const APPROVAL_DECIDERS = ['reviewer', 'human', 'auto-reject', 'system'] as const;
 export type ApprovalDecider = (typeof APPROVAL_DECIDERS)[number];
 
 /** 判定类别：受保护动作类别；mandatory = 逐次强制确认的插件工具；none = 普通操作 */
