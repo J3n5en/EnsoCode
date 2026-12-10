@@ -1,3 +1,8 @@
+import {
+  GOOGLE_AI_ULTRA_MONTHLY_QUOTA_ERROR_KEY,
+  matchGoogleAiUltraMonthlyQuotaError,
+} from './providers/googleAiUltra';
+
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
 
@@ -166,6 +171,19 @@ function parseResetAt(text: string, now: number): number | undefined {
     const parsed = Date.parse(iso[1]!);
     if (Number.isFinite(parsed)) return parsed;
   }
+  const compound =
+    /\b(?:try\s+again|resets?|available|retry)\s+in\s+(?:(\d+)\s*d\s+(\d+)\s*h|(\d+)\s*h\s+(\d+)\s*m|(\d+)\s*m)\b/i.exec(
+      text
+    );
+  if (compound) {
+    if (compound[1] && compound[2]) {
+      return now + Number(compound[1]) * 24 * HOUR_MS + Number(compound[2]) * HOUR_MS;
+    }
+    if (compound[3] && compound[4]) {
+      return now + Number(compound[3]) * HOUR_MS + Number(compound[4]) * MINUTE_MS;
+    }
+    if (compound[5]) return now + Number(compound[5]) * MINUTE_MS;
+  }
   const rel =
     /\b(?:try\s+again|resets?|available|retry)\s+in\s+(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?)\b/i.exec(
       text
@@ -193,6 +211,17 @@ export function classifyUpstreamError(
 ): UpstreamErrorClassification {
   const text = input.error?.trim() ?? '';
   const status = extractStatusCode(input);
+
+  const monthly = matchGoogleAiUltraMonthlyQuotaError(text);
+  if (monthly) {
+    const resetAt = parseResetAt(text, now);
+    return {
+      kind: 'quota',
+      reason: 'google-ai-ultra-monthly-allowance',
+      hint: GOOGLE_AI_ULTRA_MONTHLY_QUOTA_ERROR_KEY,
+      ...(resetAt !== undefined ? { resetAt } : {}),
+    };
+  }
 
   // 1. 先判配额：避免 403 weekly usage limit 或 429 insufficient_quota 被误归为永久/普通瞬态
   if (status === 402 || matchesAny(text, QUOTA_PATTERNS)) {

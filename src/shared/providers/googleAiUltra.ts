@@ -1,3 +1,5 @@
+import { providerIdOfAccountKey } from '../types/oauthProviders';
+
 /**
  * Google AI Ultra 订阅通道。
  *
@@ -20,3 +22,61 @@ export const GOOGLE_AI_ULTRA_NOTICE = {
   termsLinkLabel: 'Unpaid Services terms',
   relogin: 'The plan sign-in expires after 7 days. Sign in again to keep using it.',
 } as const;
+
+export const GOOGLE_AI_ULTRA_MONTHLY_QUOTA_ERROR_KEY =
+  'Monthly Google AI Ultra third-party allowance is exhausted. Switch to a Gemini API key to continue.';
+
+export const GOOGLE_AI_ULTRA_MONTHLY_QUOTA_ERROR_WITH_RESET_KEY =
+  'Monthly Google AI Ultra third-party allowance is exhausted (resets in {{remaining}}). Switch to a Gemini API key to continue.';
+
+export interface GoogleAiUltraMonthlyQuotaMatch {
+  resetsIn?: string;
+}
+
+const MONTHLY_ALLOWANCE_NAMED = /monthly google ai ultra allowance reached/i;
+const REACHED_ULTRA_ALLOWANCE =
+  /reached\s+(?:your\s+monthly|today's)\s+.*?google\s+ai\s+ultra.*?(?:allowance|limit)/i;
+const REACHED_GENERIC_ALLOWANCE = /reached\s+(?:your\s+monthly|today's)\s+.*?(?:allowance|limit)/i;
+const RESET_IN =
+  /resets?\s+in\s+(\d+d\s+\d+h|\d+h\s+\d+m|\d+m|\d+\s*(?:days?|hours?|hrs?|minutes?|mins?))/i;
+const CONNECT_GUIDE = /ai\.dev\/connect/i;
+
+function isUltraProvider(providerId: string | undefined): boolean {
+  return (
+    providerId !== undefined && providerIdOfAccountKey(providerId) === GOOGLE_AI_ULTRA_PROVIDER_ID
+  );
+}
+
+/** 月度额度用完。按分钟突发、计划外模型、其它 provider 的额度文案都返回 null。 */
+export function matchGoogleAiUltraMonthlyQuotaError(
+  errorMessage: string | undefined,
+  providerId?: string
+): GoogleAiUltraMonthlyQuotaMatch | null {
+  if (!errorMessage) return null;
+  const named = MONTHLY_ALLOWANCE_NAMED.test(errorMessage);
+  const ultra = REACHED_ULTRA_ALLOWANCE.test(errorMessage);
+  const generic = REACHED_GENERIC_ALLOWANCE.test(errorMessage);
+  const matched =
+    named ||
+    ultra ||
+    (generic && (isUltraProvider(providerId) || CONNECT_GUIDE.test(errorMessage)));
+  if (!matched) return null;
+  const resets = RESET_IN.exec(errorMessage);
+  return resets?.[1] ? { resetsIn: resets[1] } : {};
+}
+
+/**
+ * 命中月度额度时换成可翻译文案。未命中走 t(原文)，时间线行若要保留未翻译原文，调用前先判断是否命中。
+ */
+export function formatSessionErrorMessage(
+  errorMessage: string,
+  t: (key: string, params?: Record<string, string | number>) => string,
+  providerId?: string
+): string {
+  const match = matchGoogleAiUltraMonthlyQuotaError(errorMessage, providerId);
+  if (!match) return t(errorMessage);
+  if (match.resetsIn) {
+    return t(GOOGLE_AI_ULTRA_MONTHLY_QUOTA_ERROR_WITH_RESET_KEY, { remaining: match.resetsIn });
+  }
+  return t(GOOGLE_AI_ULTRA_MONTHLY_QUOTA_ERROR_KEY);
+}

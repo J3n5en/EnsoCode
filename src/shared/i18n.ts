@@ -3221,6 +3221,10 @@ export const zhTranslations: Record<string, string> = {
   'Session time': '会话时长',
   'Subscription usage': '订阅额度',
   'resets in {{remaining}}': '{{remaining}} 后重置',
+  'Monthly Google AI Ultra third-party allowance is exhausted. Switch to a Gemini API key to continue.':
+    '本月 Google AI Ultra 第三方额度已用完，可以改连 Gemini API key 继续。',
+  'Monthly Google AI Ultra third-party allowance is exhausted (resets in {{remaining}}). Switch to a Gemini API key to continue.':
+    '本月 Google AI Ultra 第三方额度已用完（{{remaining}} 后重置），可以改连 Gemini API key 继续。',
   // 状态栏预设名（'Default' 已有译文「默认」，'Full access' 是审批档位、与 'Full' 不同 key）
   Minimal: '简洁',
   Full: '完整',
