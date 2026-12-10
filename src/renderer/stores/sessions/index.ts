@@ -243,6 +243,7 @@ const reloadInFlight = new Map<
   { promise: Promise<string | null>; buffered: RendererAgentEvent[] }
 >();
 const restartInFlight = new Set<string>();
+const presetRestartPending = new Set<string>();
 let evictTimer: ReturnType<typeof setTimeout> | null = null;
 /** 正文脱节时向 worker 补要 snapshot 的去抖：同一会话一轮重叠的 upsert 不重复要 */
 const snapshotResyncAt: Record<string, number> = {};
@@ -597,8 +598,8 @@ interface SessionsState {
   setReasoning(id: string, enabled: boolean): void;
   /** 设置推理档位；已 spawn 的会话即时生效 */
   setThinking(id: string, level: ThinkingLevel): void;
-  /** 设置注入预设；下次 spawn 生效 */
-  setPreset(id: string, presetId: string): void;
+  /** 设置注入预设。未启动只改记忆；已启动的空闲根会话立刻重启 worker，运行中记下、下一轮再重启。 */
+  setPreset(id: string, presetId: string): Promise<string | null> | undefined;
   /** 记忆会话选用的模型（选择器读写;send/resume 沿用） */
   setModel(id: string, providerId: string, modelId: string): void;
   /** 设置审批档位；已 spawn 的会话即时下发 */
@@ -2525,6 +2526,7 @@ export const useSessionsStore = create<SessionsState>()(
         const conversation = get().conversations[id];
         const goal = conversation?.goal;
         if (conversation?.driver === 'main') return;
+        if (presetRestartPending.has(id)) return;
         if (
           !conversation?.started ||
           conversation.workspaceMigrating ||
@@ -2602,6 +2604,19 @@ export const useSessionsStore = create<SessionsState>()(
         );
         void deliver(id, text, undefined, 'prompt', { deliveryId, restore: { kind: 'goal' } });
       }
+      function reapplyPreset(id: string): Promise<string | null> {
+        if (!presetRestartPending.has(id)) return Promise.resolve(null);
+        const presetId = get().conversations[id]?.presetId;
+        return get()
+          .restartConversation(id)
+          .then((error) => {
+            const current = get().conversations[id];
+            if (!error && (!current || current.presetId === presetId)) {
+              presetRestartPending.delete(id);
+            }
+            return error;
+          });
+      }
       /** 逐条投递排队消息:每次轮次收束只发队首一条(每条获得完整一轮),下轮结束再发下一条 */
       function flushQueue(id: string): boolean {
         const conversation = get().conversations[id];
@@ -2614,14 +2629,21 @@ export const useSessionsStore = create<SessionsState>()(
           return false;
         // 压缩排队/进行中先等压完：上下文还没换形就发下一条会打在旧占用上
         if (conversation.compaction) return false;
-        const [next, ...rest] = conversation.queuedMessages ?? [];
-        if (!next) return false;
         if (
           (conversation.pendingApprovals ?? []).length > 0 ||
           (conversation.pendingAsks ?? []).length > 0
         ) {
           return false;
         }
+        if (presetRestartPending.has(id)) {
+          void reapplyPreset(id).then((error) => {
+            if (error) return;
+            if (!flushQueue(id)) continueGoal(id);
+          });
+          return true;
+        }
+        const [next, ...rest] = conversation.queuedMessages ?? [];
+        if (!next) return false;
         missedLeaderFlushIds.delete(id);
         const deliveryId = crypto.randomUUID();
         set((state) =>
@@ -3790,6 +3812,41 @@ export const useSessionsStore = create<SessionsState>()(
             );
             return null;
           }
+          if (presetRestartPending.has(id)) {
+            const live = get().conversations[id];
+            if (!live?.started) {
+              presetRestartPending.delete(id);
+            } else if (
+              !live.parentId &&
+              !live.btwParentId &&
+              live.driver !== 'main' &&
+              live.status !== 'running' &&
+              !live.spawning &&
+              !live.workspaceMigrating &&
+              !live.compaction
+            ) {
+              const error = await reapplyPreset(id);
+              if (error) {
+                set((state) => {
+                  const current = state.conversations[id];
+                  if (!current) return state;
+                  return patch(state, id, {
+                    error,
+                    ...restoredWorkspaceNote(current, injectedWorkspaceNote),
+                    ...(images?.length
+                      ? {
+                          queuedMessages: [
+                            { id: crypto.randomUUID(), text: submittedText, images },
+                            ...(current.queuedMessages ?? []),
+                          ],
+                        }
+                      : { draftText: submittedText }),
+                  });
+                });
+                return error;
+              }
+            }
+          }
           // 乐观回显：立即上屏，不等 spawn/prompt 往返。optimistic 标记使其作为
           // 未确认尾巴浮在权威消息之后，同文本 user upsert 到达时被消费；
           // 文本被 worker/pi 改写对不上时，由 worker 的 delivery-settled 回执按 deliveryId 收回。
@@ -4263,8 +4320,27 @@ export const useSessionsStore = create<SessionsState>()(
         },
 
         setPreset(id, presetId) {
-          if (!get().conversations[id]) return;
+          const conversation = get().conversations[id];
+          if (!conversation || conversation.presetId === presetId) return;
           set((state) => patch(state, id, { presetId }));
+          if (
+            !conversation.started ||
+            conversation.parentId ||
+            conversation.btwParentId ||
+            conversation.driver === 'main'
+          ) {
+            return;
+          }
+          presetRestartPending.add(id);
+          if (
+            conversation.status === 'running' ||
+            conversation.spawning ||
+            conversation.workspaceMigrating ||
+            conversation.compaction
+          ) {
+            return;
+          }
+          return reapplyPreset(id);
         },
         setModel(id, providerId, modelId) {
           const conversation = get().conversations[id];
