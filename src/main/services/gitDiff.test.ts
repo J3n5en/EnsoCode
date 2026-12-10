@@ -255,3 +255,78 @@ describe('runGit 保留 spawn 失败的原始信息', () => {
     }
   });
 });
+
+describe('runGit 对 git 自己退出的归类', () => {
+  afterEach(() => {
+    setGitExecutablePath('');
+  });
+
+  function installFakeGit(body: string): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-fake-git-'));
+    fs.writeFileSync(path.join(dir, 'git'), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    setGitExecutablePath(path.join(dir, 'git'));
+    return dir;
+  }
+
+  it.skipIf(process.platform === 'win32')(
+    'git 以 128 退出并报 dubious ownership 时，runGit 与 diffHead 都是 dubious-ownership',
+    async () => {
+      const binDir = installFakeGit(
+        `printf '%s\\n' "fatal: detected dubious ownership in repository at '/srv/repo'" >&2; exit 128`
+      );
+      const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-fake-git-cwd-'));
+      try {
+        const result = await runGit(['rev-parse', '--is-inside-work-tree'], cwd);
+        expect(result.code).toBe(128);
+        expect(result.failure).toBe('dubious-ownership');
+        expect(await diffHead(cwd, localGitDiffHost())).toEqual({
+          ok: false,
+          error: 'dubious-ownership',
+        });
+      } finally {
+        fs.rmSync(cwd, { recursive: true, force: true });
+        fs.rmSync(binDir, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'git 以 128 退出并报英文 not a git repository 时，runGit.failure 是 not-repo',
+    async () => {
+      const binDir = installFakeGit(
+        `printf '%s\\n' "fatal: not a git repository (or any of the parent directories): .git" >&2; exit 128`
+      );
+      const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-fake-git-cwd-'));
+      try {
+        const result = await runGit(['rev-parse', '--is-inside-work-tree'], cwd);
+        expect(result.code).toBe(128);
+        expect(result.failure).toBe('not-repo');
+      } finally {
+        fs.rmSync(cwd, { recursive: true, force: true });
+        fs.rmSync(binDir, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    '非英文 git 措辞不归成 not-repo，diffHead 交给 git-error',
+    async () => {
+      const binDir = installFakeGit(
+        `printf '%s\\n' "fatal: kein Git-Repository (oder irgendeines der Elternverzeichnisse): .git" >&2; exit 128`
+      );
+      const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-fake-git-cwd-'));
+      try {
+        const result = await runGit(['rev-parse', '--is-inside-work-tree'], cwd);
+        expect(result.code).toBe(128);
+        expect(result.failure).toBe('git-error');
+        expect(await diffHead(cwd, localGitDiffHost())).toEqual({
+          ok: false,
+          error: 'git-error',
+        });
+      } finally {
+        fs.rmSync(cwd, { recursive: true, force: true });
+        fs.rmSync(binDir, { recursive: true, force: true });
+      }
+    }
+  );
+});
