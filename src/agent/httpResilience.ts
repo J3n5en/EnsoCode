@@ -824,7 +824,7 @@ export function providerChainMarked(provider: object, marks: WeakSet<object>): b
     ) {
       return true;
     }
-    const inner = (current as { [providerLayerInner]?: unknown })[providerLayerInner];
+    const inner: unknown = (current as { [providerLayerInner]?: unknown })[providerLayerInner];
     current = typeof inner === 'object' && inner !== null ? (inner as object) : undefined;
   }
   return false;
