@@ -576,6 +576,8 @@ interface ManagedSession {
   lastRetryError?: string;
   /** 首次自动重试的静默延迟定时器：窗口内结束或进入下一次重试时取消 */
   silentRetryTimer?: ReturnType<typeof setTimeout>;
+  /** 15s 静默窗口已补发 turn-retry，下一次 status 清掉渲染层的条之前为 true */
+  lateRetryBar?: boolean;
   /** 无人值守开关翻转后待告知模型的一条提示（只追加，不重开会话） */
   unattendedNote?: string;
   /** 回合收尾时还有没表态的后台任务：清单搭下一条工具结果或进模型的消息，不另起一轮 */
@@ -5727,8 +5729,7 @@ export class SessionSupervisor {
           managed.requestStartMs = undefined;
         }
         this.upsertLocalMessage(managed, message);
-        // 重试尝试已经写出可见正文：静默窗口结束也不再补「正在重试」
-        if (this.retryProducedText(message)) this.clearSilentRetryTimer(managed);
+        this.noteRetryRecovery(managed, message);
         if (deliveryId) {
           this.options.emit({
             type: 'delivery-settled',
@@ -5763,7 +5764,7 @@ export class SessionSupervisor {
           }
         }
         this.replaceLastMessage(managed, projected, true);
-        if (this.retryProducedText(projected)) this.clearSilentRetryTimer(managed);
+        this.noteRetryRecovery(managed, projected);
         return;
       }
       case 'message_end': {
@@ -5779,7 +5780,7 @@ export class SessionSupervisor {
         if (event.message.role === 'assistant' && managed.forkBase && !managed.forkBase.reply)
           managed.forkBase.reply = event.message;
         const projected = projectMessage(event.message);
-        if (this.retryProducedText(projected)) this.clearSilentRetryTimer(managed);
+        this.noteRetryRecovery(managed, projected);
         if (projected?.role === 'assistant' && managed.pendingPrivacyMask) {
           projected.privacyMask = managed.pendingPrivacyMask;
           managed.pendingPrivacyMask = undefined;
@@ -5812,6 +5813,7 @@ export class SessionSupervisor {
             managed.silentRetryTimer = undefined;
             if (this.sessions.get(managed.identity.sessionId) !== managed) return;
             if (managed.status !== 'running') return;
+            managed.lateRetryBar = true;
             // 静默窗口已经过去的退避不再重数，否则 30s 的重试在第 15s 仍显示 30s
             emitRetry(Math.max(0, event.delayMs - SILENT_FIRST_RETRY_DELAY_MS));
           }, SILENT_FIRST_RETRY_DELAY_MS);
@@ -6359,12 +6361,25 @@ export class SessionSupervisor {
     }
   }
 
-  /** 空白正文不算恢复：思考或空 message_start 仍可能在静默窗口结束后补发重试条。 */
-  private retryProducedText(message: ProjectedMessage | null): boolean {
-    return (
-      message?.role === 'assistant' &&
-      message.content.some((part) => part.type === 'text' && part.text.trim().length > 0)
-    );
+  /**
+   * 重试尝试写出了可见内容就不再挂「正在重试」。
+   * 非空正文、非空思考、工具调用都算。失败尝试的 errorMessage 不在 content 里，
+   * 那些事件也发生在 auto_retry_start 之前，碰不到这里。
+   */
+  private retryProducedOutput(message: ProjectedMessage | null): boolean {
+    if (message?.role !== 'assistant') return false;
+    return message.content.some((part) => {
+      if (part.type === 'text' || part.type === 'thinking') return part.text.trim().length > 0;
+      return part.type === 'toolCall';
+    });
+  }
+
+  /** 取消还没补发的首重条。条已经在屏上时补一条 status:running，渲染层只认 status / turn-* 清条。 */
+  private noteRetryRecovery(managed: ManagedSession, message: ProjectedMessage | null): void {
+    if (!this.retryProducedOutput(message)) return;
+    this.clearSilentRetryTimer(managed);
+    if (!managed.lateRetryBar) return;
+    this.emitStatus(managed);
   }
 
   private flushStreamingUpsert(managed: ManagedSession): void {
@@ -6963,6 +6978,7 @@ export class SessionSupervisor {
         ? { turnId: managed.currentTurnId }
         : {}),
     });
+    managed.lateRetryBar = false;
     if (managed.status !== 'running') this.settleRound(managed);
     this.scheduleRestartCheck();
   }
