@@ -265,6 +265,7 @@ const initialState = {
   appLoggingEnabled: false,
   proxyMode: 'system' as ProxyMode,
   customProxyUrl: '',
+  networkResilience: false,
   customCaCertPath: '',
   gitExecutablePath: '',
   openChangesOnFileEdit: false,
@@ -548,6 +549,8 @@ export const useSettingsStore = create<SettingsState>()(
         set({ appLoggingEnabled: appLoggingEnabled === true }),
       setProxyMode: (proxyMode) => set({ proxyMode: normalizeProxyMode(proxyMode) }),
       setCustomProxyUrl: (customProxyUrl) => set({ customProxyUrl }),
+      setNetworkResilience: (networkResilience) =>
+        set({ networkResilience: networkResilience === true }),
       setCustomCaCertPath: (customCaCertPath) => set({ customCaCertPath }),
       setGitExecutablePath: (gitExecutablePath) => set({ gitExecutablePath }),
       setOpenChangesOnFileEdit: (openChangesOnFileEdit) => set({ openChangesOnFileEdit }),

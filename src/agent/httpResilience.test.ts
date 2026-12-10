@@ -8,7 +8,7 @@ import {
 } from '@earendil-works/pi-ai';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { type Dispatcher, getGlobalDispatcher, setGlobalDispatcher } from 'undici';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CredentialConcurrencyLimiter,
   createResilientFetch,
@@ -25,12 +25,17 @@ import {
   normalizeOrigin,
   parseRetryAfterMs,
   resetHttpResilienceForTests,
+  setNetworkResilienceEnabled,
   withHttpResilience,
 } from './httpResilience';
 import { withCodexPoolEvidence } from './oauthAccountPool';
 import { installProviderProxyRouter } from './proxyEnv';
 import { withRequestBodyBudget } from './requestBodyBudget';
 import { resolveBaseModel } from './supervisor';
+
+beforeEach(() => {
+  setNetworkResilienceEnabled(true);
+});
 
 function mockModel(overrides: Partial<Model<Api>> = {}): Model<Api> {
   return {

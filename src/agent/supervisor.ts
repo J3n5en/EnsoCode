@@ -294,7 +294,7 @@ import {
   parseGoalVerdict,
 } from './goalVerifier';
 import { readHarnessRuleFiles, resolveHarnessSkillRoots } from './harnessAssets';
-import { withHttpResilience } from './httpResilience';
+import { setNetworkResilienceEnabled, withHttpResilience } from './httpResilience';
 import { type ContextMessage, sanitizeContextMessages } from './imageContext';
 import { localReadOperations } from './localReadOperations';
 import {
@@ -2116,6 +2116,10 @@ export class SessionSupervisor {
     }
     if (command.type === 'set-long-cache-retention') {
       this.longCacheRetention = command.enabled;
+      return;
+    }
+    if (command.type === 'set-network-resilience') {
+      setNetworkResilienceEnabled(command.enabled);
       return;
     }
     if (command.type === 'set-agy-config') {

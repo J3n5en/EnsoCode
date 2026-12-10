@@ -369,6 +369,13 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
   },
   { id: 'general.network', category: 'general', title: 'Network' },
   {
+    id: 'general.networkResilience',
+    category: 'general',
+    title: 'Large-request downgrade and adaptive concurrency',
+    description:
+      'After a 429, slow that credential down. Requests of 256 KiB or more, or sites that just failed over HTTP/2, use HTTP/1.1. Applies on the next request.',
+  },
+  {
     id: 'general.notifyMainAgentOnly',
     category: 'general',
     title: 'Notify only for the main agent',

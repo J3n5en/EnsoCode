@@ -707,7 +707,22 @@ export class CredentialConcurrencyLimiter {
 export const defaultHttp1DowngradeTracker = new Http1DowngradeTracker();
 export const defaultCredentialConcurrencyLimiter = new CredentialConcurrencyLimiter();
 
+/**
+ * 「大请求自动降级与并发自适应」。缺省关。
+ * 关时 provider 流和大请求都走原来的通道，不排队，也不降到 HTTP/1.1。
+ */
+let networkResilienceEnabled = false;
+
+export function isNetworkResilienceEnabled(): boolean {
+  return networkResilienceEnabled;
+}
+
+export function setNetworkResilienceEnabled(enabled: boolean): void {
+  networkResilienceEnabled = enabled;
+}
+
 export function resetHttpResilienceForTests(): void {
+  networkResilienceEnabled = false;
   defaultHttp1DowngradeTracker.clear();
   defaultCredentialConcurrencyLimiter.reset();
   if (http1DirectDispatcher) {
@@ -745,6 +760,7 @@ export function createResilientFetch(options: ResilientFetchOptions = {}): typeo
   const limiter = options.concurrencyLimiter ?? defaultCredentialConcurrencyLimiter;
 
   return async (input, init) => {
+    if (!networkResilienceEnabled) return baseFetch(input, init);
     const url = requestUrlOf(input);
     const body = init?.body !== undefined ? init.body : undefined;
     const headers = init?.headers ?? (input instanceof Request ? input.headers : undefined);
@@ -799,8 +815,10 @@ interface RequestEvidence {
 const resilientStreams = new WeakSet<object>();
 
 /**
- * 包装链的内层 provider。可枚举，目录克隆的 Object.assign 会带走；对象展开不会，
- * 所以每个会换掉 stream 的包装都要自己挂上。
+ * 包装链的内层 provider。符号可枚举，Object.assign 和对象展开都会拷走它。
+ * 展开拷到的链接指向更内一层：providerChainMarked 最多跳过被展开的那一层
+ * （漏检，与没有这条链接相同），不会把另一条链判成已标记。
+ * 换掉 stream 的包装仍要自己挂上直接内层，避免这次漏检。
  */
 export const providerLayerInner = Symbol('enso.providerLayerInner');
 
@@ -939,6 +957,7 @@ export function withHttpResilience(
 
   const wrapStream = <M extends Provider['streamSimple']>(invoke: M): M =>
     ((model, context, options) => {
+      if (!networkResilienceEnabled) return invoke(model, context, options);
       const key = resolveKey(model, options);
       const evidence: RequestEvidence = { concurrencyLimited: false };
       const immediate = limiter.tryAcquire(key);

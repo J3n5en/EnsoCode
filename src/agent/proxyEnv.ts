@@ -7,6 +7,7 @@ import {
   defaultHttp1DowngradeTracker,
   estimateBodyBytes,
   http1ProxyDispatcher,
+  isNetworkResilienceEnabled,
   wrapDispatchHandlerForH2Detection,
 } from './httpResilience';
 
@@ -34,7 +35,7 @@ function resolveGlobalHttp1Dispatcher(): Dispatcher {
 /**
  * pi-ai 的 Google 适配器拒绝自定义 options.fetch，单商代理只能在全局 dispatcher 层分流：
  * 按 AsyncLocalStorage 里的服务商代理选直连 Agent / ProxyAgent，没有上下文时走全局代理；
- * 大请求（>= 256 KiB）或已记忆 H2 故障的 origin 自动切到独立 HTTP/1.1 传输。
+ * 「网络韧性」打开时，大请求（>= 256 KiB）或已记忆 H2 故障的 origin 才切到独立 HTTP/1.1 传输。
  */
 class ProviderProxyRouter extends Dispatcher {
   override dispatch(
@@ -43,12 +44,16 @@ class ProviderProxyRouter extends Dispatcher {
   ): boolean {
     const proxy = providerProxyContext.getStore();
     const bodyBytes = estimateBodyBytes(options.body, options.headers);
-    if (defaultHttp1DowngradeTracker.shouldUseHttp1(options.origin, bodyBytes)) {
+    if (
+      isNetworkResilienceEnabled() &&
+      defaultHttp1DowngradeTracker.shouldUseHttp1(options.origin, bodyBytes)
+    ) {
       const http1Target = proxy ? http1ProxyDispatcher(proxy) : resolveGlobalHttp1Dispatcher();
       return http1Target.dispatch(options, handler);
     }
     globalDispatcher ??= new Agent(TIMEOUTS);
     const target = proxy ? providerProxyDispatcher(proxy) : globalDispatcher;
+    if (!isNetworkResilienceEnabled()) return target.dispatch(options, handler);
     return target.dispatch(
       options,
       wrapDispatchHandlerForH2Detection(handler, options.origin, defaultHttp1DowngradeTracker)

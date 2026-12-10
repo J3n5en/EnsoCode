@@ -5,6 +5,7 @@ import type { AppExitReason } from '@shared/types/ipc';
 import { DEFAULT_UPDATE_CHANNEL, isUpdateChannel } from '@shared/updater/channel';
 import { resolveAutoRestartMode } from '@shared/updater/idleRestart';
 import { app, BaseWindow, type BrowserWindow, crashReporter, dialog } from 'electron';
+import { setNetworkResilienceEnabled } from '../agent/httpResilience';
 import { syncDropShelf } from './desktop/dropShelf';
 import {
   registerLocalImageProtocolHandler,
@@ -158,6 +159,7 @@ app.setPath(
 setUserDataDir(app.getPath('userData'));
 // 打包版 stdout 无人接收：开启「记录应用日志」时 console 同步落结构化滚动日志，供设置 → 日志汇总与导出
 setAppLoggingEnabled(readSettingsState().appLoggingEnabled === true);
+setNetworkResilienceEnabled(readSettingsState().networkResilience === true);
 installConsoleLog(appLogFile(app.getPath('userData'), 'main'), 'main');
 
 // 未启动 crashpad 时子进程 native 崩溃只剩 0xFFFF7003，真实异常码与现场全丢。

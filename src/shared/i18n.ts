@@ -399,6 +399,9 @@ export const zhTranslations: Record<string, string> = {
   'Network proxy': '网络代理',
   'Used by model requests, the built-in browser, and agent tools':
     '作用于模型请求、内嵌浏览器和 agent 工具',
+  'Large-request downgrade and adaptive concurrency': '大请求自动降级与并发自适应',
+  'After a 429, slow that credential down. Requests of 256 KiB or more, or sites that just failed over HTTP/2, use HTTP/1.1. Applies on the next request.':
+    '收到 429 后降低该凭据的并发。256 KiB 及以上的请求，以及刚在 HTTP/2 上失败的站点，改走 HTTP/1.1。下一次请求起生效。',
   'Proxy mode': '代理模式',
   'Follow system proxy': '跟随系统代理',
   'No proxy': '不使用代理',

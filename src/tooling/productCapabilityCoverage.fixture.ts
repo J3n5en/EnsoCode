@@ -129,6 +129,9 @@ export const SETTINGS_DATA_COVERAGE = {
   ),
   proxyMode: surfaces('general.proxy-mode'),
   customProxyUrl: surfaces('general.custom-proxy-url'),
+  networkResilience: excluded(
+    'Device-local HTTP transport resilience (concurrency and HTTP/1.1 downgrade).'
+  ),
   customCaCertPath: excluded('Device-local CA certificate file path for TLS trust.'),
   gitExecutablePath: excluded('Device-local git executable path; not an Enso capability.'),
   openChangesOnFileEdit: excluded('Renderer side-panel preference; not an Enso capability.'),
@@ -362,6 +365,9 @@ export const SETTINGS_ACTION_COVERAGE = {
   ),
   setProxyMode: surfaces('general.proxy-mode'),
   setCustomProxyUrl: surfaces('general.custom-proxy-url'),
+  setNetworkResilience: excluded(
+    'Device-local HTTP transport resilience (concurrency and HTTP/1.1 downgrade).'
+  ),
   setCustomCaCertPath: excluded('Device-local CA certificate file path for TLS trust.'),
   setGitExecutablePath: excluded('Device-local git executable path; not an Enso capability.'),
   setOpenChangesOnFileEdit: excluded('Renderer side-panel preference; not an Enso capability.'),

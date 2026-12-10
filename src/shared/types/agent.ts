@@ -1752,6 +1752,8 @@ export type AgentCommand =
   | { type: 'set-auto-retry-limit'; limit: number }
   /** 长缓存：会话请求对 Anthropic Messages 模型用 1h prompt cache，下一次请求生效 */
   | { type: 'set-long-cache-retention'; enabled: boolean }
+  /** 网络韧性：大请求 HTTP/1.1 降级与按凭据并发自适应，下一次请求生效 */
+  | { type: 'set-network-resilience'; enabled: boolean }
   /** agy CLI：二进制路径、跳过权限、探测缓存的模型。空路径表示从 PATH 查找。 */
   | {
       type: 'set-agy-config';
@@ -4917,6 +4919,11 @@ const agentCommandParsers = {
       : null;
   },
   'set-long-cache-retention': (value: Record<string, unknown>): AgentCommand | null => {
+    return hasExactKeys(value, ['type', 'enabled']) && typeof value.enabled === 'boolean'
+      ? (value as unknown as AgentCommand)
+      : null;
+  },
+  'set-network-resilience': (value: Record<string, unknown>): AgentCommand | null => {
     return hasExactKeys(value, ['type', 'enabled']) && typeof value.enabled === 'boolean'
       ? (value as unknown as AgentCommand)
       : null;

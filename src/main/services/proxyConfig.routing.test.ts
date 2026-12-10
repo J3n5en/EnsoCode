@@ -2,7 +2,10 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { resetHttpResilienceForTests } from '../../agent/httpResilience';
+import {
+  resetHttpResilienceForTests,
+  setNetworkResilienceEnabled,
+} from '../../agent/httpResilience';
 import { runWithProviderProxy } from '../../agent/proxyEnv';
 
 vi.mock('electron', () => ({
@@ -105,6 +108,7 @@ describe('Main 的 HTTP/1.1 降级仍走已配置的全局代理', () => {
 
   beforeEach(async () => {
     globalProxy.hits.length = 0;
+    setNetworkResilienceEnabled(true);
     const config = new ProxyConfig();
     config.initFromConfig('custom', globalProxy.url);
     await config.whenReady();

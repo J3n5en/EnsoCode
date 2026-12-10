@@ -7,11 +7,12 @@ import {
   type TranscriptContext,
 } from '@earendil-works/pi-ai';
 import { type Dispatcher, getGlobalDispatcher, setGlobalDispatcher } from 'undici';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CredentialConcurrencyLimiter,
   defaultHttp1DowngradeTracker,
   resetHttpResilienceForTests,
+  setNetworkResilienceEnabled,
   withHttpResilience,
 } from './httpResilience';
 import { installProviderProxyRouter } from './proxyEnv';
@@ -33,6 +34,10 @@ function model(): Model<Api> {
 
 describe('传输韧性默认关闭', () => {
   const previousDispatcher = getGlobalDispatcher();
+
+  beforeEach(() => {
+    setNetworkResilienceEnabled(false);
+  });
 
   afterEach(() => {
     setGlobalDispatcher(previousDispatcher);
@@ -117,5 +122,44 @@ describe('传输韧性默认关闭', () => {
       'https://relay.example.com/v1/large',
       'https://relay.example.com/v1/small',
     ]);
+  });
+
+  it('打开后 >=256KiB 请求改走 HTTP/1.1 dispatcher，小请求仍走主通道', () => {
+    setNetworkResilienceEnabled(true);
+    const primaryDispatches: string[] = [];
+    const http1Dispatches: string[] = [];
+    const primary = {
+      dispatch(options: Dispatcher.DispatchOptions) {
+        primaryDispatches.push(`${String(options.origin)}${options.path}`);
+        return true;
+      },
+      close: async () => {},
+    } as unknown as Dispatcher;
+    const http1 = {
+      dispatch(options: Dispatcher.DispatchOptions) {
+        http1Dispatches.push(`${String(options.origin)}${options.path}`);
+        return true;
+      },
+      close: async () => {},
+    } as unknown as Dispatcher;
+
+    installProviderProxyRouter(primary, () => http1);
+    const router = getGlobalDispatcher();
+    router.dispatch(
+      {
+        origin: 'https://relay.example.com',
+        path: '/v1/large',
+        method: 'POST',
+        body: 'x'.repeat(256 * 1024),
+      },
+      {}
+    );
+    router.dispatch(
+      { origin: 'https://relay.example.com', path: '/v1/small', method: 'POST', body: 'hi' },
+      {}
+    );
+
+    expect(http1Dispatches).toEqual(['https://relay.example.com/v1/large']);
+    expect(primaryDispatches).toEqual(['https://relay.example.com/v1/small']);
   });
 });
