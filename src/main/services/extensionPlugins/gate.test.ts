@@ -1474,6 +1474,25 @@ describe('PluginHostGate', () => {
     expect(inject.mock.calls.map(([, input]) => input.trusted)).toEqual([true, false]);
   });
 
+  it('kind 只认 alert，缺省和非法值都不传给注入', async () => {
+    const inject = vi.fn((_pluginId: string, _input: { kind?: string }) => ({
+      ok: true as const,
+    }));
+    deps.inject = inject;
+    deps.manifest = () => manifest({ permissions: ['agent.inject'] });
+    gate = new PluginHostGate(deps);
+    await gate.handle('a.b', 'session.inject', { text: 'hi', kind: 'alert' }, agentCall());
+    await gate.handle('a.b', 'session.inject', { text: 'hi' }, agentCall());
+    await gate.handle('a.b', 'session.inject', { text: 'hi', kind: 'notice' }, agentCall());
+    await gate.handle('a.b', 'session.inject', { text: 'hi', kind: 123 }, agentCall());
+    const inputs = inject.mock.calls.map(([, input]) => input);
+    expect(inputs).toHaveLength(4);
+    expect(inputs[0].kind).toBe('alert');
+    expect('kind' in inputs[1]).toBe(false);
+    expect('kind' in inputs[2]).toBe(false);
+    expect('kind' in inputs[3]).toBe(false);
+  });
+
   it('sender 非法拒绝，合法字段原样交给注入并丢掉自报的 owner', async () => {
     const inject = vi.fn((_pluginId: string, input: { sender?: { userId?: string } }) => ({
       ok: true as const,
