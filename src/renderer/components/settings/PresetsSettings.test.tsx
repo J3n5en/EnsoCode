@@ -828,6 +828,19 @@ describe('PresetsSettings 未保存改动不随切换选中静默丢失', () => 
     expect(nameValue()).toBe('Alpha draft');
   });
 
+  it('新建草稿有内容时点窄屏「返回列表」先确认，确认才丢', async () => {
+    await act(async () => findButtonByText('New preset')!.click());
+    await editName('Draft preset');
+    await act(async () => findButtonByText('Back to list')!.click());
+    expect(dialogTitle()).toBe('Unsaved changes');
+    expect(nameValue()).toBe('Draft preset');
+
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-confirm-accept]')!.click()
+    );
+    expect(nameValue()).toBe('Alpha');
+  });
+
   it('有改动时筛选掉正在编辑的预设，详情仍留在它上面，改动不丢', async () => {
     await editName('Alpha draft');
     const searchInput = container.querySelector<HTMLInputElement>(

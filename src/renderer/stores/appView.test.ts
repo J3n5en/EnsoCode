@@ -106,3 +106,23 @@ describe('关闭设置前的离开守卫', () => {
     expect(state().settings).toBeNull();
   });
 });
+
+describe('窄屏退回分类列表同样经离开守卫', () => {
+  it('从分区详情退回列表先交给守卫，放行才退；进入详情不拦', () => {
+    const pending: Array<() => void> = [];
+    const release = setSettingsCloseGuard((leave) => pending.push(leave));
+    openSettings({ category: 'presets', rowId: 'presets.root' });
+    expect(state().mobileDetail).toBe(true);
+
+    setSettingsMobileDetail(false);
+    expect(state().mobileDetail).toBe(true);
+    expect(pending).toHaveLength(1);
+    pending[0]();
+    expect(state().mobileDetail).toBe(false);
+
+    setSettingsMobileDetail(true);
+    expect(state().mobileDetail).toBe(true);
+    expect(pending).toHaveLength(1);
+    release();
+  });
+});
