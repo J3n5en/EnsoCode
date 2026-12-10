@@ -7,6 +7,7 @@ import {
   type Provider,
   type ProviderRequestOptions,
 } from '@earendil-works/pi-ai';
+import { classifyCodexPoolFailure } from '@shared/oauthAccountPool';
 import type { ProviderProxyConfig } from '@shared/providers/providerProxy';
 import { Agent, type Dispatcher, ProxyAgent } from 'undici';
 
@@ -313,8 +314,34 @@ export function deriveCredentialKey(params: {
   return `${scope}:key:${digest}`;
 }
 
+/**
+ * 硬额度用既有 codex 分类（usage_limit_reached），不用文案。
+ * 分类器要求账号 key，这里只借它对响应体的判定，不采用返回的账号。
+ */
+const USAGE_QUOTA_CLASSIFY_KEY = 'openai-codex';
+
+function isHardUsageQuota(status: number, bodyText: string | undefined): boolean {
+  if (!bodyText) return false;
+  try {
+    return (
+      classifyCodexPoolFailure(status, JSON.parse(bodyText), USAGE_QUOTA_CLASSIFY_KEY)?.reason ===
+      'quota-exhausted'
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function responseTextSnippet(response: Response): Promise<string | undefined> {
+  try {
+    return (await response.clone().text()).slice(0, 2048);
+  } catch {
+    return undefined;
+  }
+}
+
 export function isConcurrencyLimitStatus(status: number, bodyText?: string): boolean {
-  if (status === 429) return true;
+  if (status === 429) return !isHardUsageQuota(status, bodyText);
   if ((status === 503 || status === 529 || status === 400 || status === 403) && bodyText) {
     return CONCURRENCY_LIMIT_PATTERN.test(bodyText);
   }
@@ -733,15 +760,8 @@ export function createResilientFetch(options: ResilientFetchOptions = {}): typeo
     try {
       const response = await chosenFetch(input, init);
       if (lease) {
-        if (response.status === 429) {
-          lease.reportConcurrencyLimit({ retryAfterMs: parseRetryAfterMs(response.headers) });
-        } else if (response.status === 503 || response.status === 529) {
-          let bodyText: string | undefined;
-          try {
-            bodyText = (await response.clone().text()).slice(0, 2048);
-          } catch {
-            bodyText = undefined;
-          }
+        if (response.status === 429 || response.status === 503 || response.status === 529) {
+          const bodyText = await responseTextSnippet(response);
           if (isConcurrencyLimitStatus(response.status, bodyText)) {
             lease.reportConcurrencyLimit({ retryAfterMs: parseRetryAfterMs(response.headers) });
           } else {
@@ -895,16 +915,8 @@ export function withHttpResilience(
       const url = requestUrlOf(input);
       try {
         const response = await delegateFetch(input, init);
-        if (response.status === 429) {
-          evidence.concurrencyLimited = true;
-          evidence.retryAfterMs = parseRetryAfterMs(response.headers);
-        } else if (response.status === 503 || response.status === 529) {
-          let bodyText: string | undefined;
-          try {
-            bodyText = (await response.clone().text()).slice(0, 2048);
-          } catch {
-            bodyText = undefined;
-          }
+        if (response.status === 429 || response.status === 503 || response.status === 529) {
+          const bodyText = await responseTextSnippet(response);
           if (isConcurrencyLimitStatus(response.status, bodyText)) {
             evidence.concurrencyLimited = true;
             evidence.retryAfterMs = parseRetryAfterMs(response.headers);
