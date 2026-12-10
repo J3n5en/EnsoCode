@@ -8,12 +8,10 @@ import type {
 } from '@shared/extensionPlugins/types';
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
-  BookOpen,
   Check,
   Copy,
-  Files,
-  FileText,
   FolderOpen,
   Link2,
   Package,
@@ -24,19 +22,12 @@ import {
   Settings2,
   Store,
   Trash2,
+  X,
 } from 'lucide-react';
 import * as React from 'react';
 import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogPanel,
-  DialogTitle,
-} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import {
@@ -64,18 +55,18 @@ import { useSettingsStore } from '@/stores/settings';
 import {
   SettingsButton,
   SettingsEmptyState,
-  SettingsExpandableRow,
   SettingsPage,
   SettingsRow,
+  SettingsSearch,
   SettingsSection,
   SettingsSegmented,
   SettingsSubRow,
   SettingsSwitch,
 } from './kit';
 import { NewSessionBadge } from './NewSessionBadge';
-import { PluginMarket } from './PluginMarket';
+import { MarketInspectorPane, MarketMasterPane, usePluginMarket } from './PluginMarket';
 import { PluginModelConfigField } from './PluginModelConfigField';
-import { PluginReadmeDialog } from './PluginReadmeDialog';
+import { PluginReadmeBody } from './PluginReadmeDialog';
 import {
   openNewPluginConversation,
   PLUGIN_CREATE_PROMPT_KEY,
@@ -89,6 +80,17 @@ import {
   withSortKey,
   writePluginSortChoice,
 } from './pluginSorting';
+import {
+  availableInstalledTabs,
+  countAttentionPlugins,
+  filterInstalledPlugins,
+  type InstalledInspectorTab,
+  type PluginStatusTone,
+  type PluginWorkspaceMode,
+  pluginStatusTone,
+  resolveInspectorState,
+  resolveSelectedId,
+} from './pluginWorkspaceModel';
 import { RegistryNoticeBanner } from './RegistryNoticeBanner';
 
 /** 插件配置表单：密钥不回显，留空保持不变 */
@@ -147,15 +149,17 @@ export function ExtensionPluginConfigForm({ pluginId }: { pluginId: string }) {
   };
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-4">
       {fields.map((field) => (
-        <div key={field.key} className="space-y-1">
-          <p className="text-sm">
+        <div key={field.key} className="space-y-1.5">
+          <p className="font-medium text-[13px] leading-5">
             {field.title}
-            <span className="ml-2 font-mono text-muted-foreground text-xs">{field.key}</span>
+            <span className="ml-2 font-mono font-normal text-[11px] text-muted-foreground">
+              {field.key}
+            </span>
           </p>
           {field.description && (
-            <p className="text-muted-foreground text-xs">{field.description}</p>
+            <p className="text-[12px] text-muted-foreground leading-[18px]">{field.description}</p>
           )}
           {field.multiline && field.type === 'string' ? (
             <div className="flex items-start gap-2">
@@ -260,13 +264,20 @@ export function ExtensionPluginConfigForm({ pluginId }: { pluginId: string }) {
         </div>
       ))}
       {message && (
-        <p className={cn('text-xs', message.error ? 'text-destructive' : 'text-muted-foreground')}>
+        <p
+          className={cn(
+            'text-[12px]',
+            message.error ? 'text-destructive' : 'text-muted-foreground'
+          )}
+        >
           {message.text}
         </p>
       )}
-      <Button size="sm" disabled={Object.keys(draft).length === 0} onClick={() => void save()}>
-        {t('Save')}
-      </Button>
+      <div className="pt-1">
+        <Button size="sm" disabled={Object.keys(draft).length === 0} onClick={() => void save()}>
+          {t('Save')}
+        </Button>
+      </div>
     </div>
   );
 }
@@ -298,7 +309,6 @@ function parseLogLines(text: string): LogLine[] | null {
   });
 }
 
-/** Enso 自己的插件：安装时展示权限并征得同意，更新扩大授权要重新同意 */
 function ExtensionPluginLogs({ pluginId }: { pluginId: string }) {
   const { t } = useI18n();
   const pluginLoggingEnabled = useSettingsStore((state) => state.pluginLoggingEnabled === true);
@@ -333,12 +343,12 @@ function ExtensionPluginLogs({ pluginId }: { pluginId: string }) {
     if (box && text) box.scrollTop = box.scrollHeight;
   }, [text]);
   return (
-    <div className="space-y-2">
+    <div className="space-y-3">
       {!pluginLoggingEnabled && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-amber-500/8 px-4 py-3">
           <div className="min-w-0">
-            <p className="text-sm">{t('Plugin logging is off')}</p>
-            <p className="text-muted-foreground text-xs">
+            <p className="font-medium text-[13px]">{t('Plugin logging is off')}</p>
+            <p className="mt-0.5 text-[12px] text-muted-foreground">
               {t(
                 'Only recent logs are kept in memory while off and are lost on restart. Existing log files are kept.'
               )}
@@ -349,21 +359,20 @@ function ExtensionPluginLogs({ pluginId }: { pluginId: string }) {
           </SettingsButton>
         </div>
       )}
-      <div className="flex items-center justify-between">
-        <p className="text-sm">{t('Plugin logs')}</p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <SettingsSegmented
+          value={source}
+          onValueChange={(next) => {
+            setText(null);
+            setSource(next);
+          }}
+          aria-label={t('Log source')}
+          options={[
+            { value: 'recent', label: t('Recent (memory)') },
+            { value: 'file', label: t('Log file') },
+          ]}
+        />
         <div className="flex items-center gap-1">
-          <SettingsSegmented
-            value={source}
-            onValueChange={(next) => {
-              setText(null);
-              setSource(next);
-            }}
-            aria-label={t('Log source')}
-            options={[
-              { value: 'recent', label: t('Recent (memory)') },
-              { value: 'file', label: t('Log file') },
-            ]}
-          />
           <Button
             size="icon"
             variant="ghost"
@@ -383,12 +392,14 @@ function ExtensionPluginLogs({ pluginId }: { pluginId: string }) {
         </div>
       </div>
       {showBody && text && !lines && (
-        <p className="text-muted-foreground text-xs">{t('Log too large, showing plain text')}</p>
+        <p className="text-[12px] text-muted-foreground">
+          {t('Log too large, showing plain text')}
+        </p>
       )}
       {showBody && (
         <div
           ref={scrollRef}
-          className="max-h-96 select-text overflow-auto font-mono text-muted-foreground text-xs"
+          className="max-h-[min(62vh,560px)] min-h-[240px] select-text overflow-auto rounded-xl bg-muted/35 p-3.5 font-mono text-[12px] text-muted-foreground leading-relaxed"
         >
           {lines ? (
             lines.map((line, index) => (
@@ -422,10 +433,10 @@ function ExtensionPluginLogs({ pluginId }: { pluginId: string }) {
 function PluginErrorText({ message }: { message: string }) {
   const [open, setOpen] = React.useState(false);
   return (
-    <span className="mt-1 block space-y-0.5">
+    <span className="block space-y-1">
       <span
         className={cn(
-          'block select-text break-all font-mono text-destructive text-xs',
+          'block select-text break-all font-mono text-[12px] text-destructive leading-relaxed',
           open ? 'max-h-48 overflow-auto whitespace-pre-wrap' : 'line-clamp-2'
         )}
       >
@@ -434,7 +445,7 @@ function PluginErrorText({ message }: { message: string }) {
       {message.length > 120 && (
         <button
           type="button"
-          className="text-muted-foreground text-xs hover:text-foreground"
+          className="text-[12px] text-muted-foreground hover:text-foreground"
           onClick={() => setOpen((value) => !value)}
         >
           {open ? '收起' : '展开全部'}
@@ -456,25 +467,37 @@ function PermissionLines({
 }) {
   const { t } = useI18n();
   if (permissions.length === 0)
-    return styles ? null : <p className="text-muted-foreground text-xs">无特殊权限</p>;
+    return styles ? null : <p className="text-[12px] text-muted-foreground">无特殊权限</p>;
   return (
-    <ul className="space-y-0.5">
+    <ul className="divide-y divide-border/40 rounded-xl bg-muted/25 px-4">
       {permissions.map((permission) => {
         const isAdded = added.includes(permission);
         return (
           <li
             key={permission}
-            className={cn('text-xs', isAdded && 'font-medium text-amber-700 dark:text-amber-400')}
-          >
-            {isAdded && (
-              <Badge variant="warning" className="mr-1.5 text-[11px]">
-                {t('Added')}
-              </Badge>
+            className={cn(
+              'flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 py-2.5 text-[13px]',
+              isAdded && 'font-medium text-amber-700 dark:text-amber-400'
             )}
-            <span className={cn('font-mono', !isAdded && 'text-muted-foreground')}>
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              {isAdded && (
+                <Badge variant="warning" className="shrink-0 text-[11px]">
+                  {t('Added')}
+                </Badge>
+              )}
+              <span className={!isAdded ? 'text-foreground/90' : undefined}>
+                {pluginPermissionLabel(permission)}
+              </span>
+            </span>
+            <span
+              className={cn(
+                'shrink-0 font-mono text-[11.5px]',
+                !isAdded && 'text-muted-foreground/80'
+              )}
+            >
               {permission}
             </span>
-            <span className="ml-2">{pluginPermissionLabel(permission)}</span>
           </li>
         );
       })}
@@ -496,7 +519,6 @@ function scheduleLine(item: {
   return `${item.id} · ${every}${last}${item.lastError ? ` · ${item.lastError}` : ''}`;
 }
 
-/** 折叠状态下的一行摘要：不展开也能看出这个插件要了多少能力 */
 function capabilitySummary(plugin: ExtensionPluginSummary): string {
   return [
     plugin.permissions.length > 0 ? `${plugin.permissions.length} 项权限` : '',
@@ -538,49 +560,78 @@ function PluginCapabilityBlock({
     lastError?: string;
   }[];
 }) {
+  const hasExtras =
+    Boolean(trustedUi) ||
+    Boolean(resident) ||
+    Boolean(styles) ||
+    (env?.length ?? 0) > 0 ||
+    (interop?.length ?? 0) > 0 ||
+    (events?.length ?? 0) > 0 ||
+    (schedules?.length ?? 0) > 0;
+
   return (
-    <div className="space-y-1">
+    <div className="space-y-3">
       <PermissionLines
         permissions={permissions}
         styles={styles || trustedUi}
         added={addedPermissions}
       />
-      {trustedUi && <TrustedUiLine />}
-      {resident && (
-        <p className="text-xs">
-          常驻进程
-          {running === undefined ? '' : running ? '：运行中' : '：未运行'}
-        </p>
+      {hasExtras && (
+        <div className="space-y-1.5">
+          {trustedUi && <TrustedUiLine />}
+          {resident && (
+            <p className="text-[12px] text-foreground/85">
+              常驻进程
+              {running === undefined ? '' : running ? '：运行中' : '：未运行'}
+            </p>
+          )}
+          {styles && (
+            <p className="text-[12px] text-foreground/85">
+              修改界面样式：主题 CSS 可以改变应用的任意界面
+            </p>
+          )}
+          {(env?.length ?? 0) > 0 && (
+            <p className="text-[12px] text-foreground/85">
+              环境变量：<span className="font-mono">{env?.join(', ')}</span>
+            </p>
+          )}
+          {(interop?.length ?? 0) > 0 && (
+            <p className="text-[12px] text-foreground/85">
+              可调用插件：<span className="font-mono">{interop?.join(', ')}</span>
+            </p>
+          )}
+          {events && events.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 pt-0.5">
+              {events.map((event) => (
+                <span
+                  key={`${event.event}:${event.mode}`}
+                  className={cn(
+                    'inline-flex items-center rounded-md px-2.5 py-1 text-[12px] leading-4',
+                    event.mode === 'intercept'
+                      ? 'bg-amber-500/10 text-amber-700 dark:text-amber-400'
+                      : 'bg-muted/45 text-muted-foreground'
+                  )}
+                >
+                  事件 {event.event} · {event.mode === 'intercept' ? '拦截' : '观察'}
+                  {event.failClosed ? ' · 失败即拒绝' : ''}
+                </span>
+              ))}
+            </div>
+          )}
+          {schedules?.map((item) => (
+            <p key={item.id} className="text-[12px] text-foreground/85">
+              定时任务 {scheduleLine(item)}
+            </p>
+          ))}
+        </div>
       )}
-      {styles && <p className="text-xs">修改界面样式：主题 CSS 可以改变应用的任意界面</p>}
-      {(env?.length ?? 0) > 0 && (
-        <p className="text-xs">
-          环境变量：<span className="font-mono">{env?.join(', ')}</span>
-        </p>
-      )}
-      {(interop?.length ?? 0) > 0 && (
-        <p className="text-xs">
-          可调用插件：<span className="font-mono">{interop?.join(', ')}</span>
-        </p>
-      )}
-      {events?.map((event) => (
-        <p key={`${event.event}:${event.mode}`} className="text-xs">
-          事件 {event.event} · {event.mode === 'intercept' ? '拦截' : '观察'}
-          {event.failClosed ? ' · 失败即拒绝' : ''}
-        </p>
-      ))}
-      {schedules?.map((item) => (
-        <p key={item.id} className="text-xs">
-          定时任务 {scheduleLine(item)}
-        </p>
-      ))}
     </div>
   );
 }
 
 function TrustedUiLine() {
   return (
-    <p className="text-amber-700 text-xs dark:text-amber-400">
+    <p className="rounded-lg bg-amber-500/8 px-3 py-2 text-[12px] text-amber-700 dark:text-amber-400">
       界面代码：运行在主界面里，可读写页面内容、调用界面能力，不受上面权限清单约束；只安装信任的插件
     </p>
   );
@@ -590,9 +641,12 @@ function InstallPreviewTitle({ preview }: { preview: ExtensionPluginInstallPrevi
   const { t } = useI18n();
   return (
     <>
-      {preview.name} {preview.version}
+      {preview.name}{' '}
+      <span className="font-mono font-normal text-[14px] text-muted-foreground tabular-nums">
+        {preview.version}
+      </span>
       {preview.existingVersion && (
-        <span className="ml-2 text-base text-muted-foreground">
+        <span className="ml-2 font-normal text-[13px] text-muted-foreground">
           {t('updating from {{version}}', { version: preview.existingVersion })}
         </span>
       )}
@@ -605,7 +659,7 @@ function InstallPreviewDetails({ preview }: { preview: ExtensionPluginInstallPre
   return (
     <>
       {preview.existingVersion && preview.expands && (
-        <p className="rounded-md bg-amber-500/10 px-2 py-1.5 text-amber-700 text-xs dark:text-amber-400">
+        <p className="rounded-xl bg-amber-500/8 px-4 py-3 text-[12px] text-amber-700 dark:text-amber-400">
           {t(
             'This update asks for more than {{version}}. {{version}} keeps running until you allow the update in the plugin list.',
             { version: preview.existingVersion }
@@ -624,29 +678,29 @@ function InstallPreviewDetails({ preview }: { preview: ExtensionPluginInstallPre
         schedules={preview.schedules}
       />
       {preview.mcpServers.map((server) => (
-        <p key={server.name} className="font-mono text-xs">
+        <p key={server.name} className="font-mono text-[12px]">
           {server.command} {server.args.join(' ')}
         </p>
       ))}
       {preview.mcpTools.length > 0 && (
-        <p className="text-muted-foreground text-xs">
+        <p className="text-[12px] text-muted-foreground">
           {t('Host MCP tools it may call')}：
           <span className="font-mono">{preview.mcpTools.join(', ')}</span>
         </p>
       )}
       {preview.viewEmbeds.length > 0 && (
-        <p className="text-xs">
+        <p className="text-[12px]">
           嵌入的外部页面：<span className="font-mono">{preview.viewEmbeds.join(', ')}</span>
         </p>
       )}
       {preview.sessionOpen && describeSessionOpen(preview.sessionOpen) && (
-        <p className="text-xs">
+        <p className="text-[12px]">
           会话打开时按会话追加：
           <span className="font-mono">{describeSessionOpen(preview.sessionOpen)}</span>
         </p>
       )}
       {preview.warnings.map((warning) => (
-        <p key={warning} className="text-muted-foreground text-xs">
+        <p key={warning} className="text-[12px] text-muted-foreground">
           {warning}
         </p>
       ))}
@@ -679,6 +733,49 @@ function ConfirmInstallButton({
   );
 }
 
+function InstallPreviewPane({
+  preview,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  preview: ExtensionPluginInstallPreview;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div
+      data-plugin-install-preview=""
+      role="region"
+      aria-label={t('Install preview')}
+      className="flex min-h-0 flex-1 flex-col overflow-hidden"
+    >
+      <div className="shrink-0 border-border/60 border-b px-7 pt-6 pb-4 max-sm:px-4">
+        <p className="font-medium text-[11px] text-muted-foreground uppercase tracking-wider">
+          {t('Install preview')}
+        </p>
+        <h2 className="mt-1 font-semibold text-[17px] leading-6 tracking-[-0.015em]">
+          <InstallPreviewTitle preview={preview} />
+        </h2>
+        <p className="mt-0.5 font-mono text-[12px] text-muted-foreground">{preview.id}</p>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-7 py-5 max-sm:px-4">
+        <div className="max-w-3xl space-y-4">
+          <InstallPreviewDetails preview={preview} />
+        </div>
+      </div>
+      <div className="flex shrink-0 items-center justify-end gap-2 border-border/60 border-t px-7 py-3.5 max-sm:px-4">
+        <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>
+          {t('Cancel')}
+        </Button>
+        <ConfirmInstallButton token={preview.token} busy={busy} onConfirm={onConfirm} />
+      </div>
+    </div>
+  );
+}
+
 function ExtensionPluginArtifacts({ pluginId }: { pluginId: string }) {
   const [items, setItems] = React.useState<PluginArtifactInfo[] | null>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -693,14 +790,14 @@ function ExtensionPluginArtifacts({ pluginId }: { pluginId: string }) {
     void load();
   }, [load]);
   return (
-    <div className="space-y-2">
+    <div className="space-y-3">
       <div className="flex items-center justify-between">
-        <p className="text-sm">产出文件</p>
+        <p className="font-medium text-[13px]">产出文件</p>
         <SettingsButton size="icon" variant="ghost" aria-label="刷新" onClick={() => void load()}>
           <RefreshCw className="size-4" />
         </SettingsButton>
       </div>
-      {error && <p className="text-destructive text-xs">{error}</p>}
+      {error && <p className="text-[12px] text-destructive">{error}</p>}
       <PluginArtifactList
         artifacts={items ?? []}
         onDelete={(id) => {
@@ -714,137 +811,221 @@ function ExtensionPluginArtifacts({ pluginId }: { pluginId: string }) {
   );
 }
 
-function ExtensionPluginRow({
+const STATUS_DOT_CLASS: Record<PluginStatusTone, string> = {
+  enabled: 'bg-emerald-500',
+  pending: 'bg-amber-500',
+  update: 'bg-primary',
+  crashed: 'bg-destructive',
+  disabled: 'bg-muted-foreground/35',
+};
+
+function InstalledPluginListItem({
   plugin,
+  selected,
+  onSelect,
+}: {
+  plugin: ExtensionPluginSummary;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const { t } = useI18n();
+  const tone = pluginStatusTone(plugin);
+  const summary = capabilitySummary(plugin);
+  const hint = plugin.pendingVersion
+    ? '待授权'
+    : plugin.availableVersion
+      ? t('Update')
+      : plugin.state === 'crashed'
+        ? t('Stopped after crashes')
+        : summary;
+
+  return (
+    <button
+      type="button"
+      data-plugin-id={plugin.id}
+      aria-current={selected ? 'true' : undefined}
+      onClick={onSelect}
+      className={cn(
+        'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors duration-150',
+        selected ? 'bg-accent/80 text-foreground' : 'hover:bg-accent/40'
+      )}
+    >
+      <span
+        className={cn(
+          'flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/60 ring-1 ring-foreground/[0.06] ring-inset',
+          plugin.state === 'enabled' ? 'text-foreground' : 'text-muted-foreground'
+        )}
+      >
+        <PluginIcon pluginId={plugin.id} icon={plugin.icon} className="size-4" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span
+          className={cn(
+            'block truncate font-medium text-[13px] leading-4',
+            plugin.state === 'crashed' && 'text-destructive'
+          )}
+        >
+          {plugin.name}
+        </span>
+        <span className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-muted-foreground leading-4">
+          <span className="shrink-0 font-mono tabular-nums">v{plugin.version}</span>
+          {hint && (
+            <span
+              className={cn(
+                'truncate',
+                plugin.pendingVersion && 'text-amber-600 dark:text-amber-400',
+                !plugin.pendingVersion && plugin.availableVersion && 'text-primary',
+                plugin.state === 'crashed' && 'text-destructive'
+              )}
+            >
+              · {hint}
+            </span>
+          )}
+        </span>
+      </span>
+      <span
+        aria-hidden="true"
+        className={cn('size-1.5 shrink-0 rounded-full', STATUS_DOT_CLASS[tone])}
+      />
+    </button>
+  );
+}
+
+function InstalledPluginInspector({
+  plugin,
+  tab,
   themeErrors,
   busy,
   downloading,
-  forceOpen,
+  onTabChange,
   onUpdate,
   onReinstall,
-  onPanel,
-  onGuide,
   onOpenSettingsPage,
+  onMobileBack,
 }: {
   plugin: ExtensionPluginSummary;
+  tab: InstalledInspectorTab;
   themeErrors?: readonly string[];
   busy: boolean;
   downloading: boolean;
-  /** 深链点到这一行时展开；之后由行内开关自己记 */
-  forceOpen: boolean;
+  onTabChange: (tab: InstalledInspectorTab) => void;
   onUpdate: () => void;
   onReinstall: () => void;
-  onPanel: (kind: 'config' | 'logs' | 'artifacts') => void;
-  onGuide: () => void;
   onOpenSettingsPage?: (pluginId: string) => void;
+  onMobileBack: () => void;
 }) {
   const { t } = useI18n();
   const [pendingUninstall, setPendingUninstall] = React.useState(false);
-  const summary = capabilitySummary(plugin);
   const canOpenPage =
     plugin.state === 'enabled' &&
     plugin.settingsPage !== undefined &&
     onOpenSettingsPage !== undefined;
+  const tabs = availableInstalledTabs(plugin, canOpenPage);
+  const summary = capabilitySummary(plugin);
+  const hasRuntimeControls =
+    plugin.crossSessionInject !== undefined ||
+    plugin.phonePush !== undefined ||
+    plugin.devWatch !== undefined;
+
+  const tabLabel = (item: InstalledInspectorTab): string => {
+    switch (item) {
+      case 'overview':
+        return t('Overview');
+      case 'config':
+        return t('Configure');
+      case 'logs':
+        return t('Plugin logs');
+      case 'artifacts':
+        return '产出文件';
+      case 'guide':
+        return t('Usage guide');
+      default: {
+        const _exhaustive: never = item;
+        return _exhaustive;
+      }
+    }
+  };
+
   return (
-    <div data-plugin-id={plugin.id}>
-      <SettingsExpandableRow
-        key={forceOpen ? 'open' : 'closed'}
-        defaultOpen={forceOpen}
-        label={
-          <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <span
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="shrink-0 border-border/50 border-b px-4 py-2 md:hidden">
+        <SettingsButton size="xs" variant="ghost" onClick={onMobileBack}>
+          <ArrowLeft className="size-3.5" />
+          {t('Back to list')}
+        </SettingsButton>
+      </div>
+
+      <div className="shrink-0 border-border/60 border-b px-7 pt-6 pb-4 max-sm:px-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex min-w-0 flex-1 items-start gap-3.5">
+            <div
               className={cn(
-                'flex size-6 shrink-0 items-center justify-center rounded-md bg-muted',
+                'flex size-11 shrink-0 items-center justify-center rounded-xl bg-muted/60 ring-1 ring-foreground/[0.06] ring-inset',
                 plugin.state === 'enabled' ? 'text-foreground' : 'text-muted-foreground'
               )}
             >
-              <PluginIcon pluginId={plugin.id} icon={plugin.icon} className="size-3.5" />
-            </span>
-            <span className={cn('truncate', plugin.state === 'crashed' && 'text-destructive')}>
-              {plugin.name}
-            </span>
-            <Badge variant="outline" className="font-normal text-[11px]">
-              {plugin.version}
-            </Badge>
-            {plugin.state === 'crashed' && (
-              <Badge variant="destructive" className="font-normal text-[11px]">
-                {t('Stopped after crashes')}
-              </Badge>
-            )}
-            {plugin.availableVersion && (
-              <Badge className="font-normal text-[11px]">{t('Update')}</Badge>
-            )}
-            {plugin.pendingVersion && (
-              <Badge variant="warning" className="font-normal text-[11px]">
-                待授权
-              </Badge>
-            )}
-            {plugin.hasRenderer && (
-              <Badge variant="outline" className="font-normal text-[11px]">
-                受信任界面
-              </Badge>
-            )}
-            {plugin.devWatch && (
-              <Badge variant="secondary" className="font-normal text-[11px]">
-                开发模式
-              </Badge>
-            )}
-            {plugin.resident && (
-              <Badge
-                variant={plugin.running ? 'secondary' : 'outline'}
-                className="font-normal text-[11px]"
+              <PluginIcon pluginId={plugin.id} icon={plugin.icon} className="size-5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2
+                  className={cn(
+                    'truncate font-semibold text-[17px] leading-6 tracking-[-0.015em]',
+                    plugin.state === 'crashed' && 'text-destructive'
+                  )}
+                >
+                  {plugin.name}
+                </h2>
+                {plugin.state === 'crashed' && (
+                  <Badge variant="destructive" className="font-normal text-[11px]">
+                    {t('Stopped after crashes')}
+                  </Badge>
+                )}
+                {plugin.availableVersion && (
+                  <Badge className="font-normal text-[11px]">{t('Update')}</Badge>
+                )}
+                {plugin.pendingVersion && (
+                  <Badge variant="warning" className="font-normal text-[11px]">
+                    待授权
+                  </Badge>
+                )}
+                {plugin.hasRenderer && (
+                  <Badge variant="outline" className="font-normal text-[11px]">
+                    受信任界面
+                  </Badge>
+                )}
+                {plugin.devWatch && (
+                  <Badge variant="secondary" className="font-normal text-[11px]">
+                    开发模式
+                  </Badge>
+                )}
+                {plugin.resident && (
+                  <Badge
+                    variant={plugin.running ? 'secondary' : 'outline'}
+                    className="font-normal text-[11px]"
+                  >
+                    {plugin.running ? '常驻运行中' : '常驻未运行'}
+                  </Badge>
+                )}
+              </div>
+              <p className="mt-0.5 truncate font-mono text-[12px] text-muted-foreground tabular-nums">
+                {plugin.id} · v{plugin.version}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            {canOpenPage && (
+              <SettingsButton
+                size="sm"
+                variant="outline"
+                aria-label={t('Configure')}
+                onClick={() => onOpenSettingsPage(plugin.id)}
               >
-                {plugin.running ? '常驻运行中' : '常驻未运行'}
-              </Badge>
+                <Settings2 className="size-3.5" />
+                {t('Configure')}
+              </SettingsButton>
             )}
-          </span>
-        }
-        description={
-          <>
-            <span className="block truncate font-mono">{plugin.id}</span>
-            {summary && <span className="mt-0.5 block">{summary}</span>}
-            {plugin.availableVersion && (
-              <span className="mt-1 flex flex-wrap items-center gap-2 text-primary">
-                {t('Version {{version}} is available', { version: plugin.availableVersion })}
-                <SettingsButton size="xs" disabled={busy || downloading} onClick={onUpdate}>
-                  {downloading ? <Spinner /> : t('Update')}
-                </SettingsButton>
-              </span>
-            )}
-            {plugin.updateCheckError && (
-              <span className="mt-1 block">
-                {t('Update check failed: {{reason}}', { reason: plugin.updateCheckError })}
-              </span>
-            )}
-            {plugin.lastError && <PluginErrorText message={plugin.lastError.message} />}
-            {themeErrors?.map((item) => (
-              <PluginErrorText key={item} message={`主题加载失败：${item}`} />
-            ))}
-            {plugin.pendingVersion && (
-              <span className="mt-1 flex flex-wrap items-center gap-2 rounded-md bg-amber-500/10 px-2 py-1.5 text-amber-700 dark:text-amber-400">
-                {t('{{version}} asks for more and is waiting for approval', {
-                  version: plugin.pendingVersion,
-                })}
-                <SettingsButton
-                  size="xs"
-                  variant="default"
-                  onClick={() => void window.electronAPI.extensionPlugins.approvePending(plugin.id)}
-                >
-                  {t('Allow')}
-                </SettingsButton>
-                <SettingsButton
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => void window.electronAPI.extensionPlugins.rejectPending(plugin.id)}
-                >
-                  {t('Keep current')}
-                </SettingsButton>
-              </span>
-            )}
-          </>
-        }
-        control={
-          <>
             {plugin.source && (
               <SettingsButton
                 size="icon"
@@ -864,44 +1045,6 @@ function ExtensionPluginRow({
             <SettingsButton
               size="icon"
               variant="ghost"
-              aria-label="产出文件"
-              title="产出文件"
-              onClick={() => onPanel('artifacts')}
-            >
-              <Files className="size-4" />
-            </SettingsButton>
-            <SettingsButton
-              size="icon"
-              variant="ghost"
-              aria-label={t('Usage guide')}
-              title={t('Usage guide')}
-              onClick={onGuide}
-            >
-              <BookOpen className="size-4" />
-            </SettingsButton>
-            <SettingsButton
-              size="icon"
-              variant="ghost"
-              aria-label={t('Plugin logs')}
-              title={t('Plugin logs')}
-              onClick={() => onPanel('logs')}
-            >
-              <FileText className="size-4" />
-            </SettingsButton>
-            {(plugin.configurable || canOpenPage) && (
-              <SettingsButton
-                size="icon"
-                variant="ghost"
-                aria-label={t('Configure')}
-                title={t('Configure')}
-                onClick={() => (canOpenPage ? onOpenSettingsPage?.(plugin.id) : onPanel('config'))}
-              >
-                <Settings2 className="size-4" />
-              </SettingsButton>
-            )}
-            <SettingsButton
-              size="icon"
-              variant="ghost"
               aria-label={t('Uninstall')}
               title={t('Uninstall')}
               className="text-muted-foreground hover:text-destructive"
@@ -909,96 +1052,252 @@ function ExtensionPluginRow({
             >
               <Trash2 className="size-4" />
             </SettingsButton>
-            <div className="mx-1.5 h-5 w-px bg-border" />
+            <div className="mx-1 h-5 w-px bg-border/70" />
             <SettingsSwitch
               checked={plugin.state === 'enabled'}
               onCheckedChange={(enabled) =>
                 void window.electronAPI.extensionPlugins.setEnabled(plugin.id, enabled)
               }
             />
-          </>
-        }
-      >
-        {plugin.interceptBreakers?.map((breaker) => (
-          <p
-            key={breaker.event}
-            className="px-4 py-2 pl-10 text-amber-600 text-xs dark:text-amber-400 max-sm:pr-3 max-sm:pl-7"
-          >
-            {breaker.event} 检查连续失败，临时放行到 {new Date(breaker.until).toLocaleTimeString()}
-          </p>
-        ))}
-        <div className="px-4 py-3 pl-10 max-sm:pr-3 max-sm:pl-7">
-          <PluginCapabilityBlock
-            permissions={plugin.permissions}
-            resident={plugin.resident}
-            running={plugin.running}
-            styles={plugin.themes.some((theme) => theme.css !== undefined)}
-            trustedUi={plugin.hasRenderer}
-            events={plugin.events}
-            schedules={plugin.schedules}
-          />
+          </div>
         </div>
-        {plugin.crossSessionInject !== undefined && (
-          <SettingsSubRow
-            rowId={`plugins.crossSessionInject-${plugin.id}`}
-            label="允许向任意运行中的会话发送消息"
-            description="关闭时只能发到发起调用的会话；开启后定时任务、常驻进程也能向其他项目和窗口的会话发消息并触发执行"
-          >
-            <SettingsSwitch
-              checked={plugin.crossSessionInject}
-              onCheckedChange={(allowed) =>
-                void window.electronAPI.extensionPlugins.setCrossSessionInject(plugin.id, allowed)
-              }
-            />
-          </SettingsSubRow>
-        )}
-        {plugin.phonePush !== undefined && (
-          <SettingsSubRow
-            rowId={`plugins.phonePush-${plugin.id}`}
-            label="通知推到手机"
-            description="手机离线或在后台时，把这个插件的通知推到已配对的手机"
-          >
-            <SettingsSwitch
-              checked={plugin.phonePush}
-              onCheckedChange={(on) =>
-                void window.electronAPI.extensionPlugins.setPhonePush(plugin.id, on).then((res) => {
-                  if (!res.ok && res.error) addToast({ title: res.error });
-                })
-              }
-            />
-          </SettingsSubRow>
-        )}
-        {plugin.devWatch !== undefined && (
-          <SettingsSubRow
-            rowId={`plugins.devWatch-${plugin.id}`}
-            label="开发模式：目录改动后自动重装"
-            description="授权没扩大时直接替换；扩大时停下，需要从来源重新安装并同意。重启应用后关闭"
-          >
-            <SettingsSwitch
-              checked={plugin.devWatch}
-              onCheckedChange={(on) =>
-                void window.electronAPI.extensionPlugins.setDevWatch(plugin.id, on).then((res) => {
-                  if (!res.ok && res.error) addToast({ title: res.error });
-                })
-              }
-            />
-          </SettingsSubRow>
-        )}
-        {((plugin.pendingPermissions?.length ?? 0) > 0 || plugin.pendingRenderer) && (
-          <div className="space-y-1 px-4 py-3 pl-10 max-sm:pr-3 max-sm:pl-7">
-            <p className="text-muted-foreground text-xs">待同意</p>
-            <PermissionLines
-              permissions={plugin.pendingPermissions ?? []}
-              styles={plugin.pendingRenderer}
-            />
-            {plugin.pendingRenderer && (
-              <p className="text-amber-700 text-xs dark:text-amber-400">
-                新增界面代码：运行在主界面里，不受权限清单约束
+      </div>
+
+      <div
+        role="tablist"
+        aria-label={plugin.name}
+        className="flex shrink-0 items-center gap-5 overflow-x-auto border-border/60 border-b px-7 max-sm:px-4"
+      >
+        {tabs.map((item) => {
+          const active = tab === item;
+          return (
+            <button
+              key={item}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => onTabChange(item)}
+              className={cn(
+                '-mb-px shrink-0 border-b-2 py-2.5 text-[13px] transition-colors duration-150',
+                active
+                  ? 'border-foreground font-medium text-foreground'
+                  : 'border-transparent text-muted-foreground hover:text-foreground'
+              )}
+            >
+              {tabLabel(item)}
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-7 py-5 max-sm:px-4">
+        {tab === 'overview' && (
+          <div className="max-w-3xl space-y-6">
+            {plugin.pendingVersion && (
+              <div className="space-y-3 rounded-xl bg-amber-500/8 px-4 py-3.5 text-amber-700 dark:text-amber-400">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-medium text-[13px]">
+                    {t('{{version}} asks for more and is waiting for approval', {
+                      version: plugin.pendingVersion,
+                    })}
+                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <SettingsButton
+                      size="xs"
+                      variant="default"
+                      onClick={() =>
+                        void window.electronAPI.extensionPlugins.approvePending(plugin.id)
+                      }
+                    >
+                      {t('Allow')}
+                    </SettingsButton>
+                    <SettingsButton
+                      size="xs"
+                      variant="ghost"
+                      onClick={() =>
+                        void window.electronAPI.extensionPlugins.rejectPending(plugin.id)
+                      }
+                    >
+                      {t('Keep current')}
+                    </SettingsButton>
+                  </div>
+                </div>
+                {((plugin.pendingPermissions?.length ?? 0) > 0 || plugin.pendingRenderer) && (
+                  <div className="space-y-1 border-amber-500/20 border-t pt-2.5">
+                    <p className="text-[12px] text-muted-foreground">待同意</p>
+                    <PermissionLines
+                      permissions={plugin.pendingPermissions ?? []}
+                      styles={plugin.pendingRenderer}
+                    />
+                    {plugin.pendingRenderer && (
+                      <p className="text-[12px] text-amber-700 dark:text-amber-400">
+                        新增界面代码：运行在主界面里，不受权限清单约束
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {plugin.availableVersion && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-primary/6 px-4 py-3">
+                <span className="font-medium text-[13px] text-primary">
+                  {t('Version {{version}} is available', { version: plugin.availableVersion })}
+                </span>
+                <SettingsButton
+                  size="xs"
+                  variant="default"
+                  disabled={busy || downloading}
+                  onClick={onUpdate}
+                >
+                  {downloading ? <Spinner /> : t('Update')}
+                </SettingsButton>
+              </div>
+            )}
+
+            {plugin.updateCheckError && (
+              <p className="text-[12px] text-muted-foreground">
+                {t('Update check failed: {{reason}}', { reason: plugin.updateCheckError })}
               </p>
+            )}
+
+            {plugin.lastError && (
+              <div className="rounded-xl bg-destructive/8 px-4 py-3">
+                <PluginErrorText message={plugin.lastError.message} />
+              </div>
+            )}
+
+            {themeErrors && themeErrors.length > 0 && (
+              <div className="space-y-2 rounded-xl bg-destructive/8 px-4 py-3">
+                {themeErrors.map((item) => (
+                  <PluginErrorText key={item} message={`主题加载失败：${item}`} />
+                ))}
+              </div>
+            )}
+
+            {plugin.interceptBreakers && plugin.interceptBreakers.length > 0 && (
+              <div className="space-y-1 rounded-xl bg-amber-500/8 px-4 py-3 text-[12px] text-amber-700 dark:text-amber-400">
+                {plugin.interceptBreakers.map((breaker) => (
+                  <p key={breaker.event}>
+                    {breaker.event} 检查连续失败，临时放行到{' '}
+                    {new Date(breaker.until).toLocaleTimeString()}
+                  </p>
+                ))}
+              </div>
+            )}
+
+            {(plugin.description || summary) && (
+              <div className="space-y-1">
+                {plugin.description && (
+                  <p className="text-[13px] text-foreground/90 leading-relaxed">
+                    {plugin.description}
+                  </p>
+                )}
+                {summary && <p className="text-[12px] text-muted-foreground">{summary}</p>}
+              </div>
+            )}
+
+            <section className="space-y-2.5">
+              <h3 className="font-semibold text-[12px] text-foreground/80 tracking-tight">
+                {t('Permissions & capabilities')}
+              </h3>
+              <PluginCapabilityBlock
+                permissions={plugin.permissions}
+                resident={plugin.resident}
+                running={plugin.running}
+                styles={plugin.themes.some((theme) => theme.css !== undefined)}
+                trustedUi={plugin.hasRenderer}
+                events={plugin.events}
+                schedules={plugin.schedules}
+              />
+            </section>
+
+            {hasRuntimeControls && (
+              <section className="space-y-2">
+                <h3 className="font-semibold text-[12px] text-foreground/80 tracking-tight">
+                  {t('Runtime controls')}
+                </h3>
+                <div className="divide-y divide-border/50 rounded-xl bg-muted/25">
+                  {plugin.crossSessionInject !== undefined && (
+                    <SettingsSubRow
+                      rowId={`plugins.crossSessionInject-${plugin.id}`}
+                      label="允许向任意运行中的会话发送消息"
+                      description="关闭时只能发到发起调用的会话；开启后定时任务、常驻进程也能向其他项目和窗口的会话发消息并触发执行"
+                    >
+                      <SettingsSwitch
+                        checked={plugin.crossSessionInject}
+                        onCheckedChange={(allowed) =>
+                          void window.electronAPI.extensionPlugins.setCrossSessionInject(
+                            plugin.id,
+                            allowed
+                          )
+                        }
+                      />
+                    </SettingsSubRow>
+                  )}
+                  {plugin.phonePush !== undefined && (
+                    <SettingsSubRow
+                      rowId={`plugins.phonePush-${plugin.id}`}
+                      label="通知推到手机"
+                      description="手机离线或在后台时，把这个插件的通知推到已配对的手机"
+                    >
+                      <SettingsSwitch
+                        checked={plugin.phonePush}
+                        onCheckedChange={(on) =>
+                          void window.electronAPI.extensionPlugins
+                            .setPhonePush(plugin.id, on)
+                            .then((res) => {
+                              if (!res.ok && res.error) addToast({ title: res.error });
+                            })
+                        }
+                      />
+                    </SettingsSubRow>
+                  )}
+                  {plugin.devWatch !== undefined && (
+                    <SettingsSubRow
+                      rowId={`plugins.devWatch-${plugin.id}`}
+                      label="开发模式：目录改动后自动重装"
+                      description="授权没扩大时直接替换；扩大时停下，需要从来源重新安装并同意。重启应用后关闭"
+                    >
+                      <SettingsSwitch
+                        checked={plugin.devWatch}
+                        onCheckedChange={(on) =>
+                          void window.electronAPI.extensionPlugins
+                            .setDevWatch(plugin.id, on)
+                            .then((res) => {
+                              if (!res.ok && res.error) addToast({ title: res.error });
+                            })
+                        }
+                      />
+                    </SettingsSubRow>
+                  )}
+                </div>
+              </section>
             )}
           </div>
         )}
-      </SettingsExpandableRow>
+
+        {tab === 'config' && (
+          <div className="max-w-2xl">
+            <ExtensionPluginConfigForm key={plugin.id} pluginId={plugin.id} />
+          </div>
+        )}
+
+        {tab === 'logs' && <ExtensionPluginLogs key={plugin.id} pluginId={plugin.id} />}
+
+        {tab === 'artifacts' && (
+          <div className="max-w-3xl">
+            <ExtensionPluginArtifacts key={plugin.id} pluginId={plugin.id} />
+          </div>
+        )}
+
+        {tab === 'guide' && (
+          <div className="max-w-3xl">
+            <PluginReadmeBody key={plugin.id} pluginId={plugin.id} from="installed" />
+          </div>
+        )}
+      </div>
+
       <ConfirmDialog
         open={pendingUninstall}
         onOpenChange={setPendingUninstall}
@@ -1018,6 +1317,75 @@ function ExtensionPluginRow({
   );
 }
 
+function MarketSplitBody({
+  installedKey,
+  initialQuery,
+  disabled,
+  preview,
+  busy,
+  mobileShowDetail,
+  onSelectMobileDetail,
+  onMobileBack,
+  onInstall,
+  onCancelPreview,
+  onConfirmPreview,
+}: {
+  installedKey: string;
+  initialQuery: string;
+  disabled: boolean;
+  preview: ExtensionPluginInstallPreview | null;
+  busy: boolean;
+  mobileShowDetail: boolean;
+  onSelectMobileDetail: () => void;
+  onMobileBack: () => void;
+  onInstall: (id: string) => void;
+  onCancelPreview: () => void;
+  onConfirmPreview: () => void;
+}) {
+  const market = usePluginMarket({ installedKey, initialQuery });
+  return (
+    <>
+      <div
+        data-market=""
+        data-installed={installedKey}
+        className={cn(
+          'flex min-h-0 flex-col bg-muted/20 md:col-start-1 md:row-start-2 md:border-border/60 md:border-r',
+          mobileShowDetail && 'max-md:hidden'
+        )}
+      >
+        <MarketMasterPane
+          market={market}
+          disabled={disabled || preview !== null}
+          onSelectPlugin={onSelectMobileDetail}
+        />
+      </div>
+      <div
+        className={cn(
+          'flex min-h-0 flex-col overflow-hidden bg-background md:col-start-2 md:row-span-2 md:row-start-1',
+          !mobileShowDetail && 'max-md:hidden'
+        )}
+      >
+        {preview !== null && (
+          <InstallPreviewPane
+            preview={preview}
+            busy={busy}
+            onCancel={onCancelPreview}
+            onConfirm={onConfirmPreview}
+          />
+        )}
+        <div hidden={preview !== null} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <MarketInspectorPane
+            market={market}
+            disabled={disabled}
+            onInstall={onInstall}
+            onMobileBack={onMobileBack}
+          />
+        </div>
+      </div>
+    </>
+  );
+}
+
 /** Enso 自己的插件：安装时展示权限并征得同意，更新扩大授权要重新同意 */
 const stagingInstallUrls = new Set<string>();
 
@@ -1034,10 +1402,8 @@ export function EnsoPluginsSettings({
   onRequestedInstallUrlConsumed?: () => void;
   focusPluginId?: string | null;
   onFocusPluginConsumed?: () => void;
-  /** 深链带搜索词：直接打开市场并按它筛选 */
   requestedMarketQuery?: string | null;
   onRequestedMarketQueryConsumed?: () => void;
-  /** 点插件行的齿轮：有设置页时打开它，而不是弹配置对话框 */
   onOpenSettingsPage?: (pluginId: string) => void;
 } = {}) {
   const { t } = useI18n();
@@ -1054,21 +1420,23 @@ export function EnsoPluginsSettings({
     setSortChoice(next);
     writePluginSortChoice(next);
   };
-  const shownPlugins = React.useMemo(() => sortPlugins(plugins, sortChoice), [plugins, sortChoice]);
+  const [installedQuery, setInstalledQuery] = React.useState('');
+  const shownPlugins = React.useMemo(
+    () => filterInstalledPlugins(sortPlugins(plugins, sortChoice), installedQuery),
+    [plugins, sortChoice, installedQuery]
+  );
   const sortDirectionLabel = sortChoice.direction === 'asc' ? t('Ascending') : t('Descending');
+  const attentionCount = React.useMemo(() => countAttentionPlugins(plugins), [plugins]);
   const themeErrors = usePluginThemesStore((state) => state.errors);
+
+  const [mode, setMode] = React.useState<PluginWorkspaceMode>('installed');
+  const [selectedPluginId, setSelectedPluginId] = React.useState<string | null>(null);
+  const [installedTab, setInstalledTab] = React.useState<InstalledInspectorTab>('overview');
+  const [mobileDetail, setMobileDetail] = React.useState(false);
+
   const [preview, setPreview] = React.useState<ExtensionPluginInstallPreview | null>(null);
-  /** 当前暂存来自市场弹窗：确认卡片就地显示在市场里，市场不关 */
-  const [previewInMarket, setPreviewInMarket] = React.useState(false);
-  /** 每关一次市场自增，用来识别关掉后才回来的市场暂存结果 */
-  const marketSession = React.useRef(0);
-  const [panel, setPanel] = React.useState<{
-    kind: 'config' | 'logs' | 'artifacts';
-    pluginId: string;
-    pluginName: string;
-  } | null>(null);
-  /** 深链点名的插件：挂上后展开一次，之后交给行自己的开关 */
-  const [forcedOpen, setForcedOpen] = React.useState<readonly string[]>([]);
+  const [previewOrigin, setPreviewOrigin] = React.useState<PluginWorkspaceMode>('installed');
+  const marketStageGeneration = React.useRef(0);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [url, setUrl] = React.useState('');
@@ -1076,21 +1444,15 @@ export function EnsoPluginsSettings({
   const [checking, setChecking] = React.useState(false);
   const [checkResult, setCheckResult] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<RegistryNotice | null>(null);
-  const [marketOpen, setMarketOpen] = React.useState(false);
   const [marketQuery, setMarketQuery] = React.useState('');
 
   React.useEffect(() => {
     if (!requestedMarketQuery) return;
     setMarketQuery(requestedMarketQuery);
-    setMarketOpen(true);
+    setMode('market');
+    setMobileDetail(false);
     onRequestedMarketQueryConsumed?.();
   }, [requestedMarketQuery, onRequestedMarketQueryConsumed]);
-  const [guide, setGuide] = React.useState<{
-    id: string;
-    name: string;
-    from: 'installed' | 'market';
-    homepage?: string;
-  } | null>(null);
 
   const refresh = React.useCallback(async () => {
     try {
@@ -1109,23 +1471,41 @@ export function EnsoPluginsSettings({
     return window.electronAPI.extensionPlugins.onChanged(() => void refresh());
   }, [refresh]);
 
+  const invalidateMarketStaging = React.useCallback(() => {
+    marketStageGeneration.current += 1;
+    if (preview && previewOrigin === 'market') {
+      void window.electronAPI.extensionPlugins.discard(preview.token);
+      setPreview(null);
+      setPreviewOrigin('installed');
+    }
+  }, [preview, previewOrigin]);
+
   React.useEffect(() => {
     if (!focusPluginId) return;
-    setForcedOpen((prev) => (prev.includes(focusPluginId) ? prev : [...prev, focusPluginId]));
+    if (mode === 'market') {
+      invalidateMarketStaging();
+      setMode('installed');
+      return;
+    }
+    setInstalledQuery('');
+    setSelectedPluginId(focusPluginId);
+    setInstalledTab('overview');
+    setMobileDetail(true);
     if (!plugins.some((plugin) => plugin.id === focusPluginId)) return;
     const id = focusPluginId;
     window.requestAnimationFrame(() => {
-      document.querySelector(`[data-plugin-id="${CSS.escape(id)}"]`)?.scrollIntoView({
+      document.querySelector(`[data-plugin-id="${CSS.escape(id)}"]`)?.scrollIntoView?.({
         block: 'center',
       });
     });
     onFocusPluginConsumed?.();
-  }, [focusPluginId, plugins, onFocusPluginConsumed]);
+  }, [focusPluginId, plugins, mode, invalidateMarketStaging, onFocusPluginConsumed]);
 
   const stage = async (kind: 'dir' | 'zip') => {
     setError(null);
     if (preview) void window.electronAPI.extensionPlugins.discard(preview.token);
     setPreview(null);
+    setPreviewOrigin('installed');
     const result = await window.electronAPI.extensionPlugins.pickAndStage(kind);
     if (!result.ok) setError(result.error);
     else if (!('cancelled' in result)) setPreview(result.preview);
@@ -1138,6 +1518,7 @@ export function EnsoPluginsSettings({
     setDownloading(true);
     if (preview) void window.electronAPI.extensionPlugins.discard(preview.token);
     setPreview(null);
+    setPreviewOrigin('installed');
     const result = await window.electronAPI.extensionPlugins.stageFromUrl(value).finally(() => {
       setDownloading(false);
     });
@@ -1173,14 +1554,14 @@ export function EnsoPluginsSettings({
     setError(null);
     if (preview) void window.electronAPI.extensionPlugins.discard(preview.token);
     setPreview(null);
-    setPreviewInMarket(inMarket);
+    setPreviewOrigin(inMarket ? 'market' : 'installed');
     setDownloading(true);
-    const session = marketSession.current;
+    const generation = marketStageGeneration.current;
     const api = window.electronAPI.extensionPlugins;
     const result = await (fromMarket ? api.marketStage(id) : api.restage(id)).finally(() => {
       setDownloading(false);
     });
-    if (inMarket && session !== marketSession.current) {
+    if (inMarket && generation !== marketStageGeneration.current) {
       if (result.ok) void api.discard(result.preview.token);
       return;
     }
@@ -1207,46 +1588,156 @@ export function EnsoPluginsSettings({
 
   const commit = async () => {
     if (!preview) return;
+    const committedPreview = preview;
+    const origin = previewOrigin;
     setBusy(true);
-    const result = await window.electronAPI.extensionPlugins.commit(preview.token);
+    const result = await window.electronAPI.extensionPlugins.commit(committedPreview.token);
     setBusy(false);
     if (!result.ok) {
       setError(result.error ?? t('Install failed'));
     } else {
       setUrl('');
       // 扩大授权的更新只是暂存待授权：Main 会发「需要授权」通知，这里不报已安装
-      if (!preview.existingVersion || !preview.expands) {
-        const enabled = preview.existingVersion
+      if (!committedPreview.existingVersion || !committedPreview.expands) {
+        const enabled = committedPreview.existingVersion
           ? { ok: true }
-          : await window.electronAPI.extensionPlugins.setEnabled(preview.id, true);
+          : await window.electronAPI.extensionPlugins.setEnabled(committedPreview.id, true);
         addToast({
           type: enabled.ok ? 'success' : 'warning',
-          title: t('{{name}} installed', { name: preview.name }),
+          title: t('{{name}} installed', { name: committedPreview.name }),
           description: enabled.ok ? undefined : enabled.error,
         });
+      }
+      if (origin === 'installed') {
+        setSelectedPluginId(committedPreview.id);
+        setInstalledTab('overview');
       }
       void refresh();
     }
     setPreview(null);
-    setPreviewInMarket(false);
+    setPreviewOrigin('installed');
   };
 
   const discard = () => {
     if (preview) void window.electronAPI.extensionPlugins.discard(preview.token);
     setPreview(null);
-    setPreviewInMarket(false);
+    setPreviewOrigin('installed');
   };
 
-  const closeMarket = () => {
-    if (busy) return;
-    marketSession.current += 1;
-    if (previewInMarket) discard();
-    setMarketOpen(false);
+  const switchMode = (next: PluginWorkspaceMode) => {
+    if (next === mode) return;
+    if (mode === 'market') {
+      if (busy) return;
+      invalidateMarketStaging();
+    }
+    setError(null);
+    setMode(next);
+    setMobileDetail(false);
   };
-  const marketPreview = previewInMarket ? preview : null;
+
+  const resolvedSelectedId = resolveSelectedId(shownPlugins, selectedPluginId);
+  const selectedPlugin = resolvedSelectedId
+    ? (shownPlugins.find((item) => item.id === resolvedSelectedId) ?? null)
+    : null;
+  const selectedHasExternalPage = Boolean(
+    selectedPlugin &&
+      selectedPlugin.state === 'enabled' &&
+      selectedPlugin.settingsPage !== undefined &&
+      onOpenSettingsPage !== undefined
+  );
+  const inspector = resolveInspectorState({
+    mode,
+    preview,
+    previewOrigin,
+    selectedPlugin,
+    tab: installedTab,
+    hasExternalSettingsPage: selectedHasExternalPage,
+  });
+  const installedKey = plugins
+    .map((p) => `${p.id}@${p.version}${p.pendingVersion ? `>${p.pendingVersion}` : ''}`)
+    .join(',');
+  const mobileShowDetail = mobileDetail || preview !== null;
+
+  const renderInstalledInspector = () => {
+    switch (inspector.kind) {
+      case 'install-preview':
+        return (
+          <InstallPreviewPane
+            preview={inspector.preview}
+            busy={busy}
+            onCancel={discard}
+            onConfirm={() => void commit()}
+          />
+        );
+      case 'installed':
+        return (
+          <InstalledPluginInspector
+            key={inspector.plugin.id}
+            plugin={inspector.plugin}
+            tab={inspector.tab}
+            themeErrors={themeErrors[inspector.plugin.id]}
+            busy={busy}
+            downloading={downloading}
+            onTabChange={setInstalledTab}
+            onUpdate={() =>
+              void restage(inspector.plugin.id, inspector.plugin.source?.kind !== 'url')
+            }
+            onReinstall={() => void restage(inspector.plugin.id)}
+            onOpenSettingsPage={onOpenSettingsPage}
+            onMobileBack={() => setMobileDetail(false)}
+          />
+        );
+      case 'empty-installed':
+        return (
+          <div className="flex flex-1 items-center justify-center p-8">
+            {plugins.length > 0 ? (
+              <SettingsEmptyState
+                icon={Puzzle}
+                title={t('No matching plugins')}
+                actions={
+                  <SettingsButton variant="ghost" onClick={() => setInstalledQuery('')}>
+                    {t('Clear search')}
+                  </SettingsButton>
+                }
+              />
+            ) : (
+              <SettingsEmptyState
+                icon={Puzzle}
+                title={t('No Enso plugins installed')}
+                description={t(
+                  'Browse the marketplace or install from a GitHub URL, folder or zip.'
+                )}
+                actions={
+                  <>
+                    <SettingsButton variant="default" onClick={() => switchMode('market')}>
+                      <Store className="size-3.5" />
+                      {t('Browse marketplace')}
+                    </SettingsButton>
+                    <SettingsButton
+                      disabled={!canCreatePlugin}
+                      onClick={() => void openNewPluginConversation(t(PLUGIN_CREATE_PROMPT_KEY))}
+                    >
+                      <PackagePlus className="size-3.5" />
+                      {t('New plugin')}
+                    </SettingsButton>
+                  </>
+                }
+              />
+            )}
+          </div>
+        );
+      case 'market':
+        return null;
+      default: {
+        const _exhaustive: never = inspector;
+        return _exhaustive;
+      }
+    }
+  };
 
   return (
     <SettingsPage
+      fullBleed
       rowId="plugins.enso"
       title={t('Enso plugins')}
       badge={<NewSessionBadge />}
@@ -1255,139 +1746,74 @@ export function EnsoPluginsSettings({
       )}
       actions={
         <>
+          <div data-settings-row="plugins.installUrl" className="flex items-center gap-1.5">
+            <InputGroup className="w-[196px] transition-[width] duration-150 focus-within:w-[248px] sm:w-[216px]">
+              <InputGroupAddon>
+                <Link2 className="size-3.5 text-muted-foreground" />
+              </InputGroupAddon>
+              <InputGroupInput
+                ref={urlInputRef}
+                size="sm"
+                value={url}
+                placeholder={t('https://github.com/owner/repo')}
+                onChange={(event) => setUrl(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') void stageUrl();
+                }}
+              />
+            </InputGroup>
+            <SettingsButton
+              disabled={busy || downloading || url.trim() === ''}
+              onClick={() => void stageUrl()}
+            >
+              {downloading ? <Spinner /> : t('Install from URL')}
+            </SettingsButton>
+          </div>
+          <div className="hidden h-4 w-px bg-border/60 sm:block" />
+          <div className="flex items-center gap-0.5">
+            <SettingsButton
+              size="icon"
+              variant="ghost"
+              disabled={busy || downloading}
+              aria-label={t('Install from folder')}
+              title={t('Install from folder')}
+              onClick={() => void stage('dir')}
+            >
+              <FolderOpen className="size-4" />
+            </SettingsButton>
+            <SettingsButton
+              size="icon"
+              variant="ghost"
+              disabled={busy || downloading}
+              aria-label={t('Install from zip')}
+              title={t('Install from zip')}
+              onClick={() => void stage('zip')}
+            >
+              <Package className="size-4" />
+            </SettingsButton>
+            {plugins.length > 0 && (
+              <SettingsButton
+                size="icon"
+                variant="ghost"
+                disabled={checking}
+                aria-label={t('Check for updates')}
+                title={t('Check for updates')}
+                onClick={() => void checkUpdates()}
+              >
+                {checking ? <Spinner /> : <RefreshCw className="size-4" />}
+              </SettingsButton>
+            )}
+          </div>
           <SettingsButton
             disabled={!canCreatePlugin}
             onClick={() => void openNewPluginConversation(t(PLUGIN_CREATE_PROMPT_KEY))}
           >
-            <PackagePlus className="size-4" />
+            <PackagePlus className="size-3.5" />
             {t('New plugin')}
-          </SettingsButton>
-          {plugins.length > 0 && (
-            <SettingsButton disabled={checking} onClick={() => void checkUpdates()}>
-              {checking ? <Spinner /> : <RefreshCw className="size-4" />}
-              {t('Check for updates')}
-            </SettingsButton>
-          )}
-          <SettingsButton
-            variant="default"
-            onClick={() => {
-              setMarketQuery('');
-              setMarketOpen(true);
-            }}
-          >
-            <Store className="size-4" />
-            {t('Marketplace')}
           </SettingsButton>
         </>
       }
     >
-      <SettingsSection>
-        <SettingsRow
-          rowId="plugins.update-plugins-automatically"
-          label={t('Update plugins automatically')}
-          description={t(
-            'Marketplace updates that do not ask for new permissions install on their own.'
-          )}
-        >
-          <SettingsSwitch checked={pluginAutoUpdate} onCheckedChange={setPluginAutoUpdate} />
-        </SettingsRow>
-        <div
-          data-settings-row="plugins.installUrl"
-          className="flex flex-wrap items-center gap-2 px-4 py-3 max-sm:px-3"
-        >
-          <InputGroup className="min-w-40 flex-1">
-            <InputGroupAddon>
-              <Link2 className="size-4 text-muted-foreground" />
-            </InputGroupAddon>
-            <InputGroupInput
-              ref={urlInputRef}
-              size="sm"
-              value={url}
-              placeholder={t('https://github.com/owner/repo')}
-              onChange={(event) => setUrl(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') void stageUrl();
-              }}
-            />
-          </InputGroup>
-          <SettingsButton
-            disabled={busy || downloading || url.trim() === ''}
-            onClick={() => void stageUrl()}
-          >
-            {downloading ? <Spinner /> : t('Install from URL')}
-          </SettingsButton>
-        </div>
-        <div className="flex flex-wrap items-center gap-1 px-4 py-2.5 text-muted-foreground text-xs max-sm:px-3">
-          <span className="mr-1">{t('Or install from')}</span>
-          <SettingsButton
-            size="xs"
-            variant="ghost"
-            disabled={busy || downloading}
-            onClick={() => void stage('dir')}
-          >
-            <FolderOpen className="size-3.5" />
-            {t('Install from folder')}
-          </SettingsButton>
-          <SettingsButton
-            size="xs"
-            variant="ghost"
-            disabled={busy || downloading}
-            onClick={() => void stage('zip')}
-          >
-            <Package className="size-3.5" />
-            {t('Install from zip')}
-          </SettingsButton>
-        </div>
-      </SettingsSection>
-      {error && <p className="text-destructive text-sm">{error}</p>}
-      <Dialog
-        open={marketOpen}
-        onOpenChange={(open) => (open ? setMarketOpen(true) : closeMarket())}
-      >
-        <DialogContent className="max-w-5xl">
-          <DialogHeader>
-            <DialogTitle>{t('Marketplace')}</DialogTitle>
-          </DialogHeader>
-          <DialogPanel className="space-y-3">
-            {error && <p className="text-destructive text-sm">{error}</p>}
-            {marketPreview && (
-              <div className="flex h-[min(72vh,720px)] min-h-0 flex-col gap-3">
-                <p className="font-medium text-base">
-                  <InstallPreviewTitle preview={marketPreview} />
-                </p>
-                <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
-                  <InstallPreviewDetails preview={marketPreview} />
-                </div>
-                <div className="flex justify-end gap-2">
-                  <Button size="sm" variant="ghost" disabled={busy} onClick={discard}>
-                    {t('Cancel')}
-                  </Button>
-                  <ConfirmInstallButton
-                    token={marketPreview.token}
-                    busy={busy}
-                    onConfirm={() => void commit()}
-                  />
-                </div>
-              </div>
-            )}
-            {/* 确认期间只隐藏不卸载，回到列表时保留搜索词、分类与详情位置 */}
-            <div hidden={marketPreview !== null}>
-              <PluginMarket
-                key={marketQuery}
-                initialQuery={marketQuery}
-                disabled={busy || downloading}
-                installedKey={plugins
-                  .map(
-                    (p) => `${p.id}@${p.version}${p.pendingVersion ? `>${p.pendingVersion}` : ''}`
-                  )
-                  .join(',')}
-                onInstall={(id) => void restage(id, true, true)}
-              />
-            </div>
-          </DialogPanel>
-        </DialogContent>
-      </Dialog>
-      {checkResult && <p className="text-muted-foreground text-sm">{checkResult}</p>}
       {notice && (
         <RegistryNoticeBanner
           notice={notice}
@@ -1400,119 +1826,179 @@ export function EnsoPluginsSettings({
           }
         />
       )}
-      <Dialog
-        open={preview !== null && !previewInMarket}
-        onOpenChange={(open) => !open && !busy && discard()}
-      >
-        <DialogContent>
-          {preview && !previewInMarket && (
-            <>
-              <DialogHeader>
-                <DialogTitle>
-                  <InstallPreviewTitle preview={preview} />
-                </DialogTitle>
-              </DialogHeader>
-              <DialogPanel className="space-y-3">
-                <InstallPreviewDetails preview={preview} />
-              </DialogPanel>
-              <DialogFooter>
-                <Button size="sm" variant="ghost" disabled={busy} onClick={discard}>
-                  {t('Cancel')}
-                </Button>
-                <ConfirmInstallButton
-                  token={preview.token}
-                  busy={busy}
-                  onConfirm={() => void commit()}
-                />
-              </DialogFooter>
-            </>
+      {checkResult && (
+        <div className="flex shrink-0 items-center justify-between gap-3 border-border/50 border-b bg-muted/30 px-6 py-2 text-[12px] text-muted-foreground max-sm:px-4">
+          <span>{checkResult}</span>
+          <button
+            type="button"
+            aria-label={t('Close')}
+            onClick={() => setCheckResult(null)}
+            className="text-muted-foreground/70 transition-colors hover:text-foreground"
+          >
+            <X className="size-3.5" />
+          </button>
+        </div>
+      )}
+      {error && (
+        <div className="flex shrink-0 items-center justify-between gap-3 border-destructive/20 border-b bg-destructive/6 px-6 py-2 text-[12px] text-destructive max-sm:px-4">
+          <span>{error}</span>
+          <button
+            type="button"
+            aria-label={t('Close')}
+            onClick={() => setError(null)}
+            className="text-destructive/70 transition-colors hover:text-destructive"
+          >
+            <X className="size-3.5" />
+          </button>
+        </div>
+      )}
+
+      <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] md:grid-cols-[296px_minmax(0,1fr)] md:overflow-hidden xl:grid-cols-[320px_minmax(0,1fr)]">
+        <div
+          className={cn(
+            'shrink-0 border-border/60 border-b bg-muted/20 px-3 py-2.5 md:col-start-1 md:row-start-1 md:border-r',
+            mobileShowDetail && 'max-md:hidden'
           )}
-        </DialogContent>
-      </Dialog>
-      {plugins.length === 0 && !preview && (
-        <SettingsSection>
-          <SettingsEmptyState
-            icon={Puzzle}
-            title={t('No Enso plugins installed')}
-            description={t('Browse the marketplace or install from a GitHub URL, folder or zip.')}
-          />
-        </SettingsSection>
-      )}
-      {plugins.length > 0 && (
-        <SettingsSection
-          rowId="plugins.installed"
-          title={t('Installed plugins')}
-          actions={
-            <>
-              <SettingsSegmented
-                value={sortChoice.key}
-                onValueChange={(key) => changeSort(withSortKey(sortChoice, key))}
-                aria-label={t('Sort plugins by')}
-                options={[
-                  { value: 'name', label: t('Name') },
-                  { value: 'installed', label: t('Install time') },
-                  { value: 'state', label: t('Enabled state') },
-                ]}
-              />
-              <SettingsButton
-                size="icon"
-                variant="ghost"
-                aria-label={sortDirectionLabel}
-                title={sortDirectionLabel}
-                onClick={() => changeSort(toggleSortDirection(sortChoice))}
-              >
-                {sortChoice.direction === 'asc' ? (
-                  <ArrowUp className="size-4" />
-                ) : (
-                  <ArrowDown className="size-4" />
-                )}
-              </SettingsButton>
-            </>
-          }
         >
-          {shownPlugins.map((plugin) => (
-            <ExtensionPluginRow
-              key={plugin.id}
-              plugin={plugin}
-              themeErrors={themeErrors[plugin.id]}
-              busy={busy}
-              downloading={downloading}
-              forceOpen={forcedOpen.includes(plugin.id)}
-              onUpdate={() => void restage(plugin.id, plugin.source?.kind !== 'url')}
-              onReinstall={() => void restage(plugin.id)}
-              onPanel={(kind) => setPanel({ kind, pluginId: plugin.id, pluginName: plugin.name })}
-              onGuide={() => setGuide({ id: plugin.id, name: plugin.name, from: 'installed' })}
-              onOpenSettingsPage={onOpenSettingsPage}
-            />
-          ))}
-        </SettingsSection>
-      )}
-      <Dialog open={panel !== null} onOpenChange={(open) => !open && setPanel(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>
-              {panel?.kind === 'config'
-                ? t('Configure')
-                : panel?.kind === 'logs'
-                  ? t('Plugin logs')
-                  : '产出文件'}
-              {panel ? ` · ${panel.pluginName}` : ''}
-            </DialogTitle>
-          </DialogHeader>
-          <DialogPanel className="space-y-4">
-            {panel?.kind === 'config' && <ExtensionPluginConfigForm pluginId={panel.pluginId} />}
-            {panel?.kind === 'logs' && <ExtensionPluginLogs pluginId={panel.pluginId} />}
-            {panel?.kind === 'artifacts' && <ExtensionPluginArtifacts pluginId={panel.pluginId} />}
-          </DialogPanel>
-        </DialogContent>
-      </Dialog>
-      <PluginReadmeDialog
-        pluginId={guide?.id ?? null}
-        name={guide?.name ?? ''}
-        from={guide?.from ?? 'installed'}
-        homepage={guide?.homepage}
-        onClose={() => setGuide(null)}
-      />
+          <SettingsSegmented
+            fullWidth
+            value={mode}
+            onValueChange={switchMode}
+            aria-label={t('Workspace view')}
+            options={[
+              {
+                value: 'installed',
+                label:
+                  plugins.length > 0
+                    ? t('Installed ({{count}})', { count: plugins.length })
+                    : t('Installed'),
+                dot: attentionCount > 0,
+              },
+              {
+                value: 'market',
+                label: t('Marketplace'),
+              },
+            ]}
+          />
+        </div>
+
+        {mode === 'market' ? (
+          <MarketSplitBody
+            installedKey={installedKey}
+            initialQuery={marketQuery}
+            disabled={busy || downloading}
+            preview={preview}
+            busy={busy}
+            mobileShowDetail={mobileShowDetail}
+            onSelectMobileDetail={() => setMobileDetail(true)}
+            onMobileBack={() => setMobileDetail(false)}
+            onInstall={(id) => void restage(id, true, true)}
+            onCancelPreview={discard}
+            onConfirmPreview={() => void commit()}
+          />
+        ) : (
+          <>
+            <div
+              className={cn(
+                'flex min-h-0 flex-col bg-muted/20 md:col-start-1 md:row-start-2 md:border-border/60 md:border-r',
+                mobileShowDetail && 'max-md:hidden'
+              )}
+            >
+              {plugins.length > 0 && (
+                <div className="shrink-0 space-y-2 border-border/50 border-b px-3 py-2.5">
+                  <SettingsSearch
+                    value={installedQuery}
+                    onValueChange={setInstalledQuery}
+                    placeholder={t('Filter installed plugins')}
+                  />
+                  <div className="flex items-center justify-between gap-1.5">
+                    <SettingsSegmented
+                      value={sortChoice.key}
+                      onValueChange={(key) => changeSort(withSortKey(sortChoice, key))}
+                      aria-label={t('Sort plugins by')}
+                      options={[
+                        { value: 'name', label: t('Name') },
+                        { value: 'installed', label: t('Install time') },
+                        { value: 'state', label: t('Enabled state') },
+                      ]}
+                    />
+                    <SettingsButton
+                      size="icon"
+                      variant="ghost"
+                      className="size-7 shrink-0"
+                      aria-label={sortDirectionLabel}
+                      title={sortDirectionLabel}
+                      onClick={() => changeSort(toggleSortDirection(sortChoice))}
+                    >
+                      {sortChoice.direction === 'asc' ? (
+                        <ArrowUp className="size-3.5" />
+                      ) : (
+                        <ArrowDown className="size-3.5" />
+                      )}
+                    </SettingsButton>
+                  </div>
+                </div>
+              )}
+
+              <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+                <SettingsSection
+                  bare
+                  flush
+                  srOnlyTitle
+                  rowId="plugins.installed"
+                  title={t('Installed plugins')}
+                >
+                  {plugins.length === 0 ? null : shownPlugins.length === 0 ? (
+                    <p className="px-2.5 py-6 text-center text-[12px] text-muted-foreground">
+                      {t('No matching plugins')}
+                    </p>
+                  ) : (
+                    <div className="space-y-0.5">
+                      {shownPlugins.map((plugin) => (
+                        <InstalledPluginListItem
+                          key={plugin.id}
+                          plugin={plugin}
+                          selected={resolvedSelectedId === plugin.id && preview === null}
+                          onSelect={() => {
+                            if (preview) discard();
+                            setSelectedPluginId(plugin.id);
+                            setMobileDetail(true);
+                          }}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </SettingsSection>
+              </div>
+
+              <div className="shrink-0 border-border/60 border-t">
+                <SettingsRow
+                  compact
+                  rowId="plugins.update-plugins-automatically"
+                  label={t('Update plugins automatically')}
+                  description={t(
+                    'Marketplace updates that do not ask for new permissions install on their own.'
+                  )}
+                >
+                  <SettingsSwitch
+                    checked={pluginAutoUpdate}
+                    onCheckedChange={setPluginAutoUpdate}
+                  />
+                </SettingsRow>
+              </div>
+            </div>
+
+            <div
+              className={cn(
+                'flex min-h-0 flex-col overflow-hidden bg-background md:col-start-2 md:row-span-2 md:row-start-1',
+                !mobileShowDetail && 'max-md:hidden'
+              )}
+            >
+              {renderInstalledInspector()}
+            </div>
+          </>
+        )}
+      </div>
     </SettingsPage>
   );
 }

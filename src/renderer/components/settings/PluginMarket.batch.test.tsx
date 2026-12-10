@@ -63,6 +63,21 @@ vi.mock('./kit', () => ({
   }: ComponentProps<'button'> & { variant?: string; size?: string }) => (
     <button type="button" {...props} />
   ),
+  SettingsSearch: ({
+    value,
+    onValueChange,
+    placeholder,
+  }: {
+    value: string;
+    onValueChange: (next: string) => void;
+    placeholder?: string;
+  }) => (
+    <input
+      value={value}
+      placeholder={placeholder}
+      onChange={(event) => onValueChange(event.target.value)}
+    />
+  ),
   SettingsSwitch: () => null,
 }));
 vi.mock('./PluginReadmeDialog', () => ({

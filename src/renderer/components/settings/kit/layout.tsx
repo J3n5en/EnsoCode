@@ -120,6 +120,7 @@ export function SettingsPage({
   badge,
   actions,
   rowId,
+  fullBleed = false,
   children,
 }: {
   title: React.ReactNode;
@@ -127,12 +128,28 @@ export function SettingsPage({
   badge?: React.ReactNode;
   actions?: React.ReactNode;
   rowId?: string;
+  fullBleed?: boolean;
   children?: React.ReactNode;
 }) {
   return (
-    <div data-slot="settings-page" className="mx-auto w-full max-w-(--settings-content-max) pb-12">
+    <div
+      data-slot="settings-page"
+      className={
+        fullBleed
+          ? 'flex h-full min-h-0 w-full flex-col max-md:h-auto'
+          : 'mx-auto w-full max-w-(--settings-content-max) pb-12'
+      }
+    >
       {/* 标题区按 280px 参与换行：操作按钮放不下时整组换到标题下面，标题不被挤成竖排 */}
-      <header data-settings-row={rowId} className="flex flex-wrap items-start gap-x-6 gap-y-3">
+      <header
+        data-settings-row={rowId}
+        className={cn(
+          'flex flex-wrap gap-x-6 gap-y-3',
+          fullBleed
+            ? 'shrink-0 items-center justify-between border-border/60 border-b px-6 py-4 max-sm:px-4'
+            : 'items-start'
+        )}
+      >
         <div className="min-w-[min(100%,280px)] grow basis-[280px]">
           <h1 className="flex flex-wrap items-baseline gap-x-2 gap-y-1 font-semibold text-[19px] leading-[26px] tracking-[-0.015em]">
             {title}
@@ -148,7 +165,7 @@ export function SettingsPage({
           </div>
         )}
       </header>
-      {children}
+      {fullBleed ? <div className="flex min-h-0 flex-1 flex-col">{children}</div> : children}
     </div>
   );
 }
@@ -159,6 +176,8 @@ export function SettingsSection({
   actions,
   tone,
   bare = false,
+  flush = false,
+  srOnlyTitle = false,
   rowId,
   children,
 }: {
@@ -167,16 +186,22 @@ export function SettingsSection({
   actions?: React.ReactNode;
   tone?: 'danger';
   bare?: boolean;
+  flush?: boolean;
+  srOnlyTitle?: boolean;
   rowId?: string;
   children?: React.ReactNode;
 }) {
-  const hasHead = title || description || actions;
+  const hasVisibleHead = (!srOnlyTitle && title) || description || actions;
   return (
-    <section data-settings-row={rowId} className="mt-(--settings-section-gap)">
-      {hasHead && (
+    <section
+      data-settings-row={rowId}
+      className={flush ? 'min-h-0' : 'mt-(--settings-section-gap)'}
+    >
+      {srOnlyTitle && title && <h2 className="sr-only">{title}</h2>}
+      {hasVisibleHead && (
         <div className="mb-2 flex flex-wrap items-end gap-x-4 gap-y-2 px-1">
           <div className="min-w-0 flex-1">
-            {title && (
+            {!srOnlyTitle && title && (
               <h2
                 className={cn(
                   'font-semibold text-[13px] leading-5 tracking-[-0.005em] text-foreground/85',
@@ -225,6 +250,7 @@ export interface SettingsRowProps {
   leading?: React.ReactNode;
   indent?: boolean;
   interactive?: boolean;
+  compact?: boolean;
   /** stack：标签一行在上，控件独占下方整行（多行文本框用，免得被收缩宽度压成窄条） */
   layout?: 'row' | 'stack';
   children?: React.ReactNode;
@@ -238,6 +264,7 @@ export function SettingsRow({
   leading,
   indent = false,
   interactive = false,
+  compact = false,
   layout = 'row',
   children,
 }: SettingsRowProps) {
@@ -254,14 +281,23 @@ export function SettingsRow({
   );
   const trailing = status || children;
   const head = (
-    <div className="flex min-w-[min(100%,12rem)] flex-1 items-center gap-2">
+    <div
+      className={cn(
+        'flex flex-1 items-center gap-2',
+        compact ? 'min-w-0' : 'min-w-[min(100%,12rem)]'
+      )}
+    >
       {leading}
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
           <label
             id={context.labelId}
             htmlFor={context.controlId}
-            className={cn('block text-[13px] leading-5', !indent && 'font-medium')}
+            className={cn(
+              'block',
+              compact ? 'text-[12px] leading-4' : 'text-[13px] leading-5',
+              !indent && 'font-medium'
+            )}
           >
             {label}
           </label>
@@ -271,7 +307,10 @@ export function SettingsRow({
           // div：说明里可能放额度条这类块级内容
           <div
             id={context.descriptionId}
-            className="mt-0.5 text-[12px] text-muted-foreground leading-[18px]"
+            className={cn(
+              'mt-0.5 text-muted-foreground',
+              compact ? 'text-[11px] leading-4' : 'text-[12px] leading-[18px]'
+            )}
           >
             {description}
           </div>
@@ -286,11 +325,14 @@ export function SettingsRow({
         data-slot="settings-row"
         data-settings-row={rowId}
         className={cn(
-          'flex gap-x-6 gap-y-2 transition-colors duration-150',
-          stack ? 'flex-col' : 'flex-wrap items-center',
-          indent
-            ? 'min-h-[44px] py-2.5 pl-10 pr-4 max-sm:pl-7 max-sm:pr-3'
-            : 'min-h-(--settings-row-min) px-4 py-3 max-sm:px-3',
+          'flex transition-colors duration-150',
+          compact ? 'gap-x-3 gap-y-1.5' : 'gap-x-6 gap-y-2',
+          stack ? 'flex-col' : compact ? 'items-center' : 'flex-wrap items-center',
+          compact
+            ? 'min-h-0 px-3 py-2.5'
+            : indent
+              ? 'min-h-[44px] py-2.5 pl-10 pr-4 max-sm:pl-7 max-sm:pr-3'
+              : 'min-h-(--settings-row-min) px-4 py-3 max-sm:px-3',
           interactive && 'hover:bg-accent/35'
         )}
       >

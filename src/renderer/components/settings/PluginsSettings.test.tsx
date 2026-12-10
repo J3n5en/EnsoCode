@@ -13,6 +13,13 @@ const harness = vi.hoisted(() => ({
   logs: vi.fn(),
   artifacts: vi.fn(),
   list: vi.fn(),
+  readme: vi.fn(async () => ({ ok: true as const, markdown: '# Mission Guide' })),
+  marketList: vi.fn(async () => ({
+    ok: true as const,
+    stale: false,
+    chinaMirror: false,
+    plugins: [] as unknown[],
+  })),
   setDevWatch: vi.fn(async () => ({ ok: true })),
   setPhonePush: vi.fn(async () => ({ ok: true })),
   configGet: vi.fn(async () => ({ ok: true as const, fields: [] as unknown[] })),
@@ -121,23 +128,9 @@ vi.mock('@/components/ui/select', () => ({
   SelectTrigger: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
   SelectValue: () => null,
 }));
-// 弹窗层：只有 open 时才渲染内容，这样"开弹窗"与"插进页面"能被测试区分开；dialog-dismiss 模拟 ESC/点遮罩
 vi.mock('@/components/ui/dialog', () => ({
-  Dialog: ({
-    open,
-    onOpenChange,
-    children,
-  }: {
-    open?: boolean;
-    onOpenChange?: (open: boolean) => void;
-    children?: React.ReactNode;
-  }) =>
-    open ? (
-      <div data-dialog="open">
-        <button type="button" data-dismiss="" onClick={() => onOpenChange?.(false)} />
-        {children}
-      </div>
-    ) : null,
+  Dialog: ({ open, children }: { open?: boolean; children?: React.ReactNode }) =>
+    open ? <div data-dialog="open">{children}</div> : null,
   DialogContent: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
   DialogHeader: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
   DialogTitle: ({ children }: { children?: React.ReactNode }) => <h2>{children}</h2>,
@@ -145,22 +138,40 @@ vi.mock('@/components/ui/dialog', () => ({
   DialogFooter: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
 }));
 vi.mock('./PluginMarket', () => ({
-  PluginMarket: ({
-    disabled,
+  usePluginMarket: ({
     installedKey,
+    initialQuery = '',
+  }: {
+    installedKey: string;
+    initialQuery?: string;
+  }) => ({ installedKey, query: initialQuery }),
+  MarketMasterPane: ({ market }: { market: { installedKey: string; query: string } }) => (
+    <div data-market-master="" data-query={market.query} data-installed={market.installedKey} />
+  ),
+  MarketInspectorPane: ({
+    market,
+    disabled,
     onInstall,
   }: {
+    market: { installedKey: string; query: string };
     disabled: boolean;
-    installedKey: string;
     onInstall: (id: string) => void;
   }) => (
-    <div data-market="" data-installed={installedKey}>
+    <div data-market-inspector="" data-query={market.query} data-installed={market.installedKey}>
       <button
         type="button"
         aria-label="market-install"
         disabled={disabled}
         onClick={() => onInstall('market.a')}
       />
+    </div>
+  ),
+  PluginMarket: () => null,
+}));
+vi.mock('./PluginReadmeDialog', () => ({
+  PluginReadmeBody: ({ pluginId, from }: { pluginId: string; from: string }) => (
+    <div data-readme-body={pluginId} data-readme-from={from}>
+      readme:{pluginId}
     </div>
   ),
 }));
@@ -176,9 +187,19 @@ const plugin = {
   id: 'local.missionops',
   name: 'Mission Ops',
   version: '0.1.0',
+  build: 'b1',
   installedAt: 1,
+  description: 'Coordinates background operations',
   state: 'enabled' as const,
   permissions: ['agent.tool', 'agent.observe'],
+  tools: [],
+  commands: [],
+  views: [],
+  fileViewers: [],
+  statusItems: [],
+  triggers: [],
+  presets: [],
+  hasRenderer: false,
   events: [
     { event: 'tool_call', mode: 'intercept' },
     { event: 'tool_result', mode: 'observe' },
@@ -199,7 +220,11 @@ const stagedPreview = {
   id: 'market.a',
   name: 'Market A',
   version: '1.0.0',
+  description: '',
   permissions: ['agent.tool'],
+  fsRead: [],
+  fsWrite: [],
+  netDomains: [],
   env: [],
   interop: [],
   resident: false,
@@ -207,10 +232,12 @@ const stagedPreview = {
   hasRenderer: false,
   events: [],
   schedules: [],
+  tools: [],
   mcpServers: [],
   mcpTools: [],
   viewEmbeds: [],
   warnings: [],
+  expands: true,
 };
 
 const render = async () => {
@@ -226,7 +253,7 @@ const byLabel = (label: string) => {
     [...element.querySelectorAll('label')].some((node) => node.textContent === label)
   );
   const button = row?.querySelector('button');
-  expect(button).not.toBeUndefined();
+  expect(button, `button for label ${label}`).not.toBeUndefined();
   return button as HTMLElement;
 };
 
@@ -234,13 +261,23 @@ const byText = (text: string) => {
   const found = [...container.querySelectorAll('button')].find((element) =>
     element.textContent?.startsWith(text)
   );
-  expect(found).not.toBeUndefined();
+  expect(found, `button starting with ${text}`).not.toBeUndefined();
   return found as HTMLElement;
 };
 
-const detailsToggle = () => {
-  const found = container.querySelector('button[aria-expanded]') as HTMLElement | null;
-  expect(found).not.toBeNull();
+const tabByText = (text: string) => {
+  const found = [...container.querySelectorAll('[role="tab"]')].find(
+    (element) => element.textContent?.trim() === text
+  );
+  expect(found, `tab ${text}`).not.toBeUndefined();
+  return found as HTMLElement;
+};
+
+const modeRadio = (prefix: string) => {
+  const found = [...container.querySelectorAll('[role="radio"]')].find((element) =>
+    element.textContent?.startsWith(prefix)
+  );
+  expect(found, `mode radio ${prefix}`).not.toBeUndefined();
   return found as HTMLElement;
 };
 
@@ -249,7 +286,12 @@ beforeEach(async () => {
   vi.stubGlobal('window', dom.window);
   vi.stubGlobal('document', dom.document);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('CSS', { escape: (s: string) => s });
   Object.assign(dom.window, {
+    requestAnimationFrame: (cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    },
     electronAPI: {
       extensionPlugins: {
         list: harness.list,
@@ -257,6 +299,8 @@ beforeEach(async () => {
         onChanged: () => () => {},
         logs: harness.logs,
         artifactsList: harness.artifacts,
+        readme: harness.readme,
+        marketList: harness.marketList,
         configGet: harness.configGet,
         setDevWatch: harness.setDevWatch,
         setPhonePush: harness.setPhonePush,
@@ -288,18 +332,33 @@ afterEach(async () => {
 });
 
 describe('ExtensionPluginsSection', () => {
-  it('能力详情默认折叠，点开后显示权限与事件', async () => {
-    expect(container.textContent).toContain('Mission Ops');
-    expect(container.textContent).not.toContain('agent.tool');
-    expect(container.textContent).toContain('2 项权限');
+  it('默认选中第一个已安装插件并在右侧详情展示权限、事件与运行控制，点选另一插件切换详情', async () => {
+    const second = {
+      ...plugin,
+      id: 'local.second',
+      name: 'Second Tool',
+      installedAt: 2,
+      permissions: ['ui.view'],
+      events: [],
+      schedules: [],
+      resident: false,
+      running: false,
+      crossSessionInject: undefined,
+    };
+    harness.list.mockResolvedValue([plugin, second]);
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render();
 
-    await act(async () => detailsToggle().click());
+    expect(container.textContent).toContain('Mission Ops');
     expect(container.textContent).toContain('agent.tool');
     expect(container.textContent).toContain('事件 tool_call · 拦截');
     expect(container.textContent).toContain('允许向任意运行中的会话发送消息');
 
-    await act(async () => detailsToggle().click());
-    expect(container.textContent).not.toContain('agent.tool');
+    const secondItem = container.querySelector('[data-plugin-id="local.second"]') as HTMLElement;
+    await act(async () => secondItem.click());
+    expect(container.textContent).toContain('ui.view');
+    expect(container.textContent).not.toContain('事件 tool_call · 拦截');
   });
 
   it('只带主题 CSS 的插件不再声称无特殊权限', async () => {
@@ -310,7 +369,6 @@ describe('ExtensionPluginsSection', () => {
     root = createRoot(container);
     await render();
 
-    await act(async () => detailsToggle().click());
     expect(container.textContent).toContain('修改界面样式');
     expect(container.textContent).not.toContain('无特殊权限');
   });
@@ -323,7 +381,6 @@ describe('ExtensionPluginsSection', () => {
 
     expect(container.textContent).toContain('受信任界面');
     expect(container.textContent).toContain('界面代码');
-    await act(async () => detailsToggle().click());
     expect(container.textContent).toContain('界面代码：运行在主界面里');
     expect(container.textContent).not.toContain('无特殊权限');
   });
@@ -336,19 +393,17 @@ describe('ExtensionPluginsSection', () => {
     root = createRoot(container);
     await render();
 
-    await act(async () => detailsToggle().click());
     expect(container.textContent).toContain('待同意');
     expect(container.textContent).toContain('新增界面代码');
   });
 
-  it('目录来源的插件可开开发模式，开着时卡片标出', async () => {
+  it('目录来源的插件可开开发模式，开着时标出并可切换', async () => {
     harness.list.mockResolvedValue([{ ...plugin, source: { kind: 'dir' }, devWatch: true }]);
     await act(async () => root.unmount());
     root = createRoot(container);
     await render();
 
     expect(container.textContent).toContain('开发模式');
-    await act(async () => detailsToggle().click());
     await act(async () => byLabel('开发模式：目录改动后自动重装').click());
     expect(harness.setDevWatch).toHaveBeenCalledWith('local.missionops', false);
   });
@@ -358,7 +413,6 @@ describe('ExtensionPluginsSection', () => {
     await act(async () => root.unmount());
     root = createRoot(container);
     await render();
-    await act(async () => detailsToggle().click());
     await act(async () => byLabel('通知推到手机').click());
     expect(harness.setPhonePush).toHaveBeenCalledWith('local.missionops', false);
 
@@ -366,32 +420,40 @@ describe('ExtensionPluginsSection', () => {
     await act(async () => root.unmount());
     root = createRoot(container);
     await render();
-    await act(async () => detailsToggle().click());
     expect(container.textContent).not.toContain('通知推到手机');
   });
 
-  it('日志、配置、产出都开在弹窗层，不插进页面', async () => {
+  it('日志、配置、产出与使用说明都在右侧详情标签页就地展示，不开弹窗', async () => {
     expect(container.querySelector('[data-dialog="open"]')).toBeNull();
 
-    await act(async () => byLabel('Plugin logs').click());
+    await act(async () => tabByText('Plugin logs').click());
     expect(harness.logs).toHaveBeenCalledWith('local.missionops');
-    expect(container.querySelector('[data-dialog="open"]')).not.toBeNull();
+    expect(container.querySelector('[data-dialog="open"]')).toBeNull();
     expect(container.textContent).toContain('plugin log line');
 
-    await act(async () => byLabel('Configure').click());
+    await act(async () => tabByText('Configure').click());
+    expect(container.querySelector('[data-dialog="open"]')).toBeNull();
     expect(container.textContent).toContain('Save');
 
-    await act(async () => byLabel('产出文件').click());
+    await act(async () => tabByText('产出文件').click());
     expect(harness.artifacts).toHaveBeenCalledWith('local.missionops');
+    expect(container.querySelector('[data-dialog="open"]')).toBeNull();
+
+    await act(async () => tabByText('Usage guide').click());
+    expect(container.querySelector('[data-readme-body="local.missionops"]')).not.toBeNull();
+    expect(container.querySelector('[data-dialog="open"]')).toBeNull();
   });
 
-  it('有设置页的插件点齿轮打开设置页，不弹配置框；停用后不再给入口', async () => {
+  it('有设置页的插件在顶栏提供配置入口打开设置页，不显示内嵌配置标签；停用后入口消失', async () => {
     const open = vi.fn();
     const settingsPage = { title: 'Ops', entry: 'page.html' };
-    harness.list.mockResolvedValue([{ ...plugin, configurable: false, settingsPage }]);
+    harness.list.mockResolvedValue([{ ...plugin, configurable: true, settingsPage }]);
     await act(async () => root.unmount());
     root = createRoot(container);
     await act(async () => root.render(<PluginsSettings onOpenSettingsPage={open} />));
+
+    const tabLabels = [...container.querySelectorAll('[role="tab"]')].map((el) => el.textContent);
+    expect(tabLabels).not.toContain('Configure');
     await act(async () => byLabel('Configure').click());
     expect(open).toHaveBeenCalledWith('local.missionops');
     expect(container.querySelector('[data-dialog="open"]')).toBeNull();
@@ -433,15 +495,64 @@ describe('ExtensionPluginsSection', () => {
       ],
     });
 
-    await act(async () => byLabel('Configure').click());
-    const dialog = container.querySelector('[data-dialog="open"]');
-    expect(dialog?.querySelector('input')?.getAttribute('type')).toBe('text');
-    expect(dialog?.querySelector('textarea')?.getAttribute('data-value')).toBe('line1\nline2');
+    await act(async () => tabByText('Configure').click());
+    expect(container.querySelector('input[type="text"]')).not.toBeNull();
+    expect(container.querySelector('textarea')?.getAttribute('data-value')).toBe('line1\nline2');
   });
 
   it('插件日志开关只在设置 → 日志页，插件页不再重复', async () => {
     await render();
     expect(container.textContent).not.toContain('Record plugin logs');
+  });
+
+  it('focusPluginId 深链切回已安装模式并选中目标插件的概览页', async () => {
+    const second = { ...plugin, id: 'local.second', name: 'Second Tool', installedAt: 2 };
+    harness.list.mockResolvedValue([plugin, second]);
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render();
+
+    await act(async () => modeRadio('Marketplace').click());
+    expect(container.querySelector('[data-market-inspector]')).not.toBeNull();
+
+    const scrolled: string[] = [];
+    const proto = Object.getPrototypeOf(container) as { scrollIntoView?: unknown };
+    const prevScroll = proto.scrollIntoView;
+    proto.scrollIntoView = function (this: HTMLElement) {
+      scrolled.push(this.getAttribute('data-plugin-id') ?? '');
+    };
+    const consumed = vi.fn();
+    try {
+      await act(async () =>
+        root.render(
+          <PluginsSettings focusPluginId="local.second" onFocusPluginConsumed={consumed} />
+        )
+      );
+    } finally {
+      proto.scrollIntoView = prevScroll;
+    }
+    expect(consumed).toHaveBeenCalledTimes(1);
+    expect(scrolled).toContain('local.second');
+    expect(container.querySelector('[data-market-inspector]')).toBeNull();
+    expect(
+      container.querySelector('[data-plugin-id="local.second"]')?.getAttribute('aria-current')
+    ).toBe('true');
+  });
+
+  it('requestedMarketQuery 深链直接切到市场模式并预填搜索词', async () => {
+    const consumed = vi.fn();
+    await act(async () =>
+      root.render(
+        <PluginsSettings
+          requestedMarketQuery="telegram"
+          onRequestedMarketQueryConsumed={consumed}
+        />
+      )
+    );
+    expect(consumed).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-market-master]')?.getAttribute('data-query')).toBe(
+      'telegram'
+    );
   });
 });
 
@@ -456,7 +567,7 @@ describe('ExtensionPluginLogs', () => {
 
   const openLogs = async (text: string) => {
     harness.logs.mockResolvedValue({ ok: true, text });
-    await act(async () => byLabel('Plugin logs').click());
+    await act(async () => tabByText('Plugin logs').click());
   };
   const lines = () => [...container.querySelectorAll('[data-log-level]')];
 
@@ -550,20 +661,19 @@ describe('ExtensionPluginLogs', () => {
 });
 
 describe('插件市场安装', () => {
-  const marketDialog = () =>
-    [...container.querySelectorAll('[data-dialog="open"]')].find((dialog) =>
-      dialog.querySelector('[data-market]')
-    ) as HTMLElement | undefined;
-  const marketList = () => marketDialog()?.querySelector('[data-market]')?.parentElement;
-  const dialogButton = (text: string) => {
-    const found = [...(marketDialog()?.querySelectorAll('button') ?? [])].find(
+  const previewPane = () =>
+    container.querySelector('[data-plugin-install-preview]') as HTMLElement | null;
+  const marketInspectorWrapper = () =>
+    container.querySelector('[data-market-inspector]')?.parentElement ?? null;
+  const previewButton = (text: string) => {
+    const found = [...(previewPane()?.querySelectorAll('button') ?? [])].find(
       (element) => element.textContent === text
     );
-    expect(found).not.toBeUndefined();
+    expect(found, `preview button ${text}`).not.toBeUndefined();
     return found as HTMLElement;
   };
   const openAndInstall = async () => {
-    await act(async () => byText('Marketplace').click());
+    await act(async () => modeRadio('Marketplace').click());
     await act(async () => byLabel('market-install').click());
   };
   /** 确认按钮出现后要等一小会儿才可点，防止连点/按住回车误确认 */
@@ -582,59 +692,61 @@ describe('插件市场安装', () => {
     vi.useRealTimers();
   });
 
-  it('点安装后市场仍开着，权限确认就地显示在市场里', async () => {
+  it('点安装后留在市场模式，权限审查就地展示在右侧详情而不开弹窗', async () => {
     await openAndInstall();
     expect(harness.marketStage).toHaveBeenCalledWith('market.a');
-    expect(marketDialog()).not.toBeUndefined();
-    expect(container.querySelectorAll('[data-dialog="open"]')).toHaveLength(1);
-    expect(marketDialog()?.textContent).toContain('Market A');
-    expect(marketDialog()?.textContent).toContain('label:agent.tool');
-    expect(marketList()?.hasAttribute('hidden')).toBe(true);
+    expect(container.querySelector('[data-dialog="open"]')).toBeNull();
+    expect(previewPane()).not.toBeNull();
+    expect(previewPane()?.textContent).toContain('Market A');
+    expect(previewPane()?.textContent).toContain('label:agent.tool');
+    expect(marketInspectorWrapper()?.hasAttribute('hidden')).toBe(true);
   });
 
-  it('暂存失败时错误显示在市场里，市场不关', async () => {
+  it('暂存失败时错误内联显示，市场详情保持可见', async () => {
     harness.marketStage.mockResolvedValue({ ok: false, error: '下载失败 boom' });
     await openAndInstall();
-    expect(marketDialog()?.textContent).toContain('下载失败 boom');
-    expect(marketList()?.hasAttribute('hidden')).toBe(false);
+    expect(container.textContent).toContain('下载失败 boom');
+    expect(previewPane()).toBeNull();
+    expect(marketInspectorWrapper()?.hasAttribute('hidden')).toBe(false);
   });
 
-  it('确认安装后回到市场列表并刷新已装状态，可接着装下一个', async () => {
+  it('确认安装后回到市场详情并刷新已装状态，可接着装下一个', async () => {
     await openAndInstall();
     harness.list.mockResolvedValue([
       plugin,
       { ...plugin, id: 'market.a', name: 'Market A', version: '1.0.0' },
     ]);
     await armConfirm();
-    await act(async () => dialogButton('Install').click());
+    await act(async () => previewButton('Install').click());
     expect(harness.commit).toHaveBeenCalledWith('tok-1');
     expect(harness.setEnabled).toHaveBeenCalledWith('market.a', true);
-    expect(marketDialog()).not.toBeUndefined();
-    expect(marketList()?.hasAttribute('hidden')).toBe(false);
+    expect(previewPane()).toBeNull();
+    expect(marketInspectorWrapper()?.hasAttribute('hidden')).toBe(false);
     expect(
-      marketDialog()?.querySelector('[data-market]')?.getAttribute('data-installed')
+      container.querySelector('[data-market-inspector]')?.getAttribute('data-installed')
     ).toContain('market.a@1.0.0');
     expect(byLabel('market-install').hasAttribute('disabled')).toBe(false);
   });
 
-  it('提交失败时错误留在市场里', async () => {
+  it('提交失败时错误内联显示，市场详情恢复可见', async () => {
     harness.commit.mockResolvedValue({ ok: false, error: '试载失败' });
     await openAndInstall();
     await armConfirm();
-    await act(async () => dialogButton('Install').click());
-    expect(marketDialog()?.textContent).toContain('试载失败');
-    expect(marketList()?.hasAttribute('hidden')).toBe(false);
+    await act(async () => previewButton('Install').click());
+    expect(container.textContent).toContain('试载失败');
+    expect(previewPane()).toBeNull();
+    expect(marketInspectorWrapper()?.hasAttribute('hidden')).toBe(false);
   });
 
   it('确认按钮刚出现时点不动，连点或按住回车不会直接装上；取消随时可点', async () => {
     await openAndInstall();
-    const install = dialogButton('Install');
+    const install = previewButton('Install');
     expect(install.hasAttribute('disabled')).toBe(true);
     await act(async () => install.click());
     expect(harness.commit).not.toHaveBeenCalled();
-    expect(dialogButton('Cancel').hasAttribute('disabled')).toBe(false);
+    expect(previewButton('Cancel').hasAttribute('disabled')).toBe(false);
     await armConfirm();
-    await act(async () => dialogButton('Install').click());
+    await act(async () => previewButton('Install').click());
     expect(harness.commit).toHaveBeenCalledWith('tok-1');
   });
 
@@ -651,12 +763,12 @@ describe('插件市场安装', () => {
       },
     });
     await openAndInstall();
-    const items = [...(marketDialog()?.querySelectorAll('li') ?? [])];
+    const items = [...(previewPane()?.querySelectorAll('li') ?? [])];
     const line = (permission: string) =>
       items.find((item) => item.textContent?.includes(permission))?.textContent;
     expect(line('session.readAll')).toContain('Added');
     expect(line('agent.tool')).not.toContain('Added');
-    expect(marketDialog()?.textContent).toContain('This update asks for more than');
+    expect(previewPane()?.textContent).toContain('This update asks for more than');
   });
 
   it('安装确认里列出要嵌入的外部页面 origin 与 ui.embed 权限', async () => {
@@ -669,8 +781,8 @@ describe('插件市场安装', () => {
       },
     });
     await openAndInstall();
-    expect(marketDialog()?.textContent).toContain('label:ui.embed');
-    expect(marketDialog()?.textContent).toContain('http://127.0.0.1:6080');
+    expect(previewPane()?.textContent).toContain('label:ui.embed');
+    expect(previewPane()?.textContent).toContain('http://127.0.0.1:6080');
   });
 
   it('安装确认列出 sessionOpen 声明的工具、MCP 与环境变量名', async () => {
@@ -682,7 +794,7 @@ describe('插件市场安装', () => {
       },
     });
     await openAndInstall();
-    const text = marketDialog()?.textContent ?? '';
+    const text = previewPane()?.textContent ?? '';
     expect(text).toContain('会话打开时按会话追加');
     for (const name of ['board_post', 'board', 'BOARD_ID']) expect(text).toContain(name);
   });
@@ -698,45 +810,43 @@ describe('插件市场安装', () => {
       { ...plugin, id: 'market.a', version: '1.0.0', pendingVersion: '2.0.0' },
     ]);
     await armConfirm();
-    await act(async () => dialogButton('Install').click());
+    await act(async () => previewButton('Install').click());
     expect(harness.setEnabled).not.toHaveBeenCalled();
     // 还没装上新版：不报「已安装」，由 Main 的待授权通知提示去允许
     expect(harness.addToast).not.toHaveBeenCalled();
     expect(
-      marketDialog()?.querySelector('[data-market]')?.getAttribute('data-installed')
+      container.querySelector('[data-market-inspector]')?.getAttribute('data-installed')
     ).toContain('market.a@1.0.0>2.0.0');
   });
 
-  it('取消确认丢弃暂存并回到市场列表', async () => {
+  it('取消确认丢弃暂存并回到市场详情', async () => {
     await openAndInstall();
-    await act(async () => dialogButton('Cancel').click());
+    await act(async () => previewButton('Cancel').click());
     expect(harness.discard).toHaveBeenCalledWith('tok-1');
-    expect(marketDialog()).not.toBeUndefined();
-    expect(marketList()?.hasAttribute('hidden')).toBe(false);
+    expect(previewPane()).toBeNull();
+    expect(marketInspectorWrapper()?.hasAttribute('hidden')).toBe(false);
   });
 
-  it('有未确认的暂存时关闭市场会丢弃它', async () => {
+  it('有未确认的市场暂存时切回已安装模式会丢弃它', async () => {
     await openAndInstall();
-    const dismiss = marketDialog()?.querySelector('[data-dismiss]') as HTMLElement;
-    await act(async () => dismiss.click());
-    expect(marketDialog()).toBeUndefined();
+    await act(async () => modeRadio('Installed').click());
     expect(harness.discard).toHaveBeenCalledWith('tok-1');
-    expect(container.querySelector('[data-dialog="open"]')).toBeNull();
+    expect(previewPane()).toBeNull();
+    expect(container.querySelector('[data-market-inspector]')).toBeNull();
   });
 
-  it('暂存途中关掉市场，晚到的结果被丢弃而不弹确认', async () => {
+  it('市场暂存途中切回已安装模式，晚到的结果被丢弃而不显示确认面板', async () => {
     let resolve: (value: unknown) => void = () => {};
     harness.marketStage.mockReturnValue(new Promise((r) => (resolve = r)));
     await openAndInstall();
     expect(byLabel('market-install').hasAttribute('disabled')).toBe(true);
-    const dismiss = marketDialog()?.querySelector('[data-dismiss]') as HTMLElement;
-    await act(async () => dismiss.click());
+    await act(async () => modeRadio('Installed').click());
     await act(async () => resolve({ ok: true, preview: stagedPreview }));
     expect(harness.discard).toHaveBeenCalledWith('tok-1');
-    expect(container.querySelector('[data-dialog="open"]')).toBeNull();
+    expect(previewPane()).toBeNull();
   });
 
-  it('从已装列表重装仍走页面上的确认弹窗', async () => {
+  it('从已装列表重装就地展示权限审查面板，不弹多余对话框', async () => {
     harness.list.mockResolvedValue([{ ...plugin, source: { kind: 'dir' } }]);
     harness.restage.mockResolvedValue({ ok: true, preview: { ...stagedPreview, id: plugin.id } });
     await act(async () => root.unmount());
@@ -745,8 +855,8 @@ describe('插件市场安装', () => {
 
     await act(async () => byLabel('Reinstall from source').click());
     expect(harness.restage).toHaveBeenCalledWith('local.missionops');
-    expect(marketDialog()).toBeUndefined();
-    expect(container.querySelector('[data-dialog="open"]')?.textContent).toContain('Market A');
+    expect(container.querySelector('[data-dialog="open"]')).toBeNull();
+    expect(previewPane()?.textContent).toContain('Market A');
   });
 });
 
@@ -821,7 +931,7 @@ describe('已安装插件排序', () => {
 });
 
 describe('enso://install-plugin 深链', () => {
-  it('高亮落在「从链接安装」那一行：链接已填入输入框并聚焦，不是页头', async () => {
+  it('高亮落在「从链接安装」那一行：链接已填入输入框并聚焦，不是页头，且提交按钮是该区最后一个按钮', async () => {
     const source = 'https://github.com/owner/repo';
     const link = pluginInstallSettingsLink(source);
     const stageFromUrl = vi.fn(async () => ({ ok: false as const, error: 'offline' }));
@@ -843,6 +953,8 @@ describe('enso://install-plugin 深链', () => {
     expect((input as HTMLInputElement | null | undefined)?.value).toBe(source);
     expect(focused).toContain(input);
     expect(stageFromUrl).toHaveBeenCalledWith(source);
+    const buttons = [...(row?.querySelectorAll('button') ?? [])];
+    expect(buttons.at(-1)?.textContent).toBe('Install from URL');
     focus.mockRestore();
   });
 });
