@@ -40,6 +40,7 @@ describe('configCli 字段策略', () => {
         'contextMenuOpen',
         'customCaCertPath',
         'fileOpenRules',
+        'gitExecutablePath',
         'gitCommitPromptCustomized',
         'instructions',
         'skills',

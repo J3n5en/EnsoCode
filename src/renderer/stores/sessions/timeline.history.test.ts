@@ -233,6 +233,95 @@ describe('buildTimeline', () => {
       });
     });
 
+    it('被取消（aborted）后换模型重试：回复头用真正作答那条的模型', () => {
+      const timeline = buildTimeline(
+        [
+          user('一轮'),
+          {
+            role: 'assistant',
+            content: [],
+            model: 'broken',
+            stopReason: 'aborted',
+            timestamp: 10,
+          },
+          {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'ok' }],
+            model: 'backup',
+            timestamp: 20,
+          },
+        ],
+        false
+      );
+      expect(timeline.find((item) => item.kind === 'user')).toMatchObject({
+        replyModel: 'backup',
+        replyAt: 10,
+      });
+      // 回复头画在 user 行之后的第一条回复行上方：那条必须是新模型的回答
+      expect(timeline[timeline.findIndex((item) => item.kind === 'user') + 1]).toMatchObject({
+        kind: 'text',
+        text: 'ok',
+      });
+    });
+
+    it('被取消那次已经写出正文时，回复头仍标它的模型，重试不抢标签', () => {
+      const timeline = buildTimeline(
+        [
+          user('一轮'),
+          {
+            role: 'assistant',
+            content: [{ type: 'text', text: '写到一半' }],
+            model: 'broken',
+            stopReason: 'aborted',
+            timestamp: 10,
+          },
+          {
+            role: 'assistant',
+            content: [{ type: 'text', text: '重试后的完整回答' }],
+            model: 'backup',
+            timestamp: 20,
+          },
+        ],
+        false
+      );
+      expect(timeline.find((item) => item.kind === 'user')).toMatchObject({
+        replyModel: 'broken',
+        replyAt: 10,
+      });
+    });
+
+    it('重试只改本轮回复头，历史轮次的模型名不变', () => {
+      const timeline = buildTimeline(
+        [
+          user('第一轮'),
+          {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'a' }],
+            model: 'model-a',
+            timestamp: 10,
+          },
+          user('第二轮'),
+          {
+            role: 'assistant',
+            content: [],
+            model: 'broken',
+            stopReason: 'aborted',
+            timestamp: 20,
+          },
+          {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'b' }],
+            model: 'backup',
+            timestamp: 30,
+          },
+        ],
+        false
+      );
+      const [first, second] = users(timeline);
+      expect(first).toMatchObject({ replyModel: 'model-a', replyAt: 10 });
+      expect(second).toMatchObject({ replyModel: 'backup', replyAt: 20 });
+    });
+
     it('user 消息保留发送时间戳 timestamp', () => {
       const timeline = buildTimeline(
         [{ role: 'user', content: [{ type: 'text', text: '你好' }], timestamp: 1726700000000 }],

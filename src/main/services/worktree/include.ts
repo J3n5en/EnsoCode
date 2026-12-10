@@ -29,6 +29,7 @@ import { constants, type Stats } from 'node:fs';
 import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { gitCommand } from '../gitExecutable';
 
 export const WORKTREE_INCLUDE_FILE = '.worktreeinclude';
 
@@ -198,7 +199,7 @@ const GIT_CONFIG_ARGS = ['-c', 'core.fsmonitor=false', '-c', 'safe.bareRepositor
 function git(cwd: string, args: string[], input = ''): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = execFile(
-      'git',
+      gitCommand(),
       [...GIT_CONFIG_ARGS, ...args],
       // 超时：慢文件系统上卡住的 git 不能让 worktree 创建永远等下去
       { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 60_000 },

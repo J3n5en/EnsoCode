@@ -18,6 +18,12 @@ import { constants as osConstants } from 'node:os';
 import path from 'node:path';
 import { type BashOperations, getShellConfig } from '@earendil-works/pi-coding-agent';
 import { signalProcessTree } from '../killTree';
+import {
+  type ShellCommandConfig,
+  type ShellCommandTransport,
+  shellCommandArgs,
+  shellCommandEnv,
+} from './commandTransport';
 
 /**
  * 能活过 worker 的命令进程（本地 POSIX）：detached 独立会话，stdin 关闭，stdout/stderr 直写
@@ -285,6 +291,7 @@ function writeRunMeta(dir: string, run: DetachedRunFiles): void {
 export function spawnFileBacked(input: {
   shell: string;
   args: readonly string[];
+  commandTransport?: ShellCommandTransport;
   command: string;
   cwd: string;
   env?: NodeJS.ProcessEnv;
@@ -294,12 +301,18 @@ export function spawnFileBacked(input: {
   const runId = randomUUID();
   const { outputFile, exitFile } = runFiles(input.dir, runId);
   const out = openSync(outputFile, 'a');
+  const config: ShellCommandConfig = {
+    shell: input.shell,
+    args: input.args,
+    commandTransport: input.commandTransport,
+  };
+  const command = withExitTrap(input.command, exitFile);
   let child: ReturnType<typeof spawn>;
   try {
-    child = spawn(input.shell, [...input.args, withExitTrap(input.command, exitFile)], {
+    child = spawn(input.shell, shellCommandArgs(config, command), {
       cwd: input.cwd,
       detached: true,
-      env: { ...(input.env ?? process.env), [RUN_ID_ENV]: runId },
+      env: shellCommandEnv(config, command, { ...(input.env ?? process.env), [RUN_ID_ENV]: runId }),
       stdio: ['ignore', out, out],
     });
   } finally {
@@ -530,8 +543,7 @@ export function requestFileBackedRun(signal: AbortSignal, request: FileBackedReq
  */
 export function withFileBackedExec(
   inner: BashOperations,
-  resolveShell: () => { shell: string; args: string[]; commandTransport?: 'argv' | 'stdin' } = () =>
-    getShellConfig()
+  resolveShell: () => ShellCommandConfig = () => getShellConfig()
 ): BashOperations {
   return {
     async exec(command, cwd, options) {
@@ -549,6 +561,7 @@ export function withFileBackedExec(
       const run = spawnFileBacked({
         shell: shell.shell,
         args: shell.args,
+        commandTransport: shell.commandTransport,
         command,
         cwd,
         env,

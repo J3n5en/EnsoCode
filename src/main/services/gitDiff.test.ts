@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { diffHead, type GitDiffHost, localGitDiffHost, runGit } from './gitDiff';
+import { diffHead, type GitDiffHost, type GitRunResult, localGitDiffHost, runGit } from './gitDiff';
+import { setGitExecutablePath } from './gitExecutable';
 
 function host(opts: {
   inside?: boolean;
@@ -11,12 +12,14 @@ function host(opts: {
   others?: string;
   show?: Record<string, string | null>;
   files?: Record<string, string | null>;
+  revParse?: GitRunResult;
 }): GitDiffHost {
   return {
     isDir: () => true,
     async run(args) {
       const key = args.join(' ');
       if (key.startsWith('rev-parse --is-inside-work-tree')) {
+        if (opts.revParse) return opts.revParse;
         return opts.inside === false
           ? { code: 128, stdout: '', stderr: 'not a git repo' }
           : { code: 0, stdout: 'true\n', stderr: '' };
@@ -47,6 +50,57 @@ describe('diffHead', () => {
   it('非仓库返回 not-repo', async () => {
     const result = await diffHead('/repo', host({ inside: false }));
     expect(result).toEqual({ ok: false, error: 'not-repo' });
+  });
+
+  // 用户报「有 .git 却被显示不是 Git 仓库」：git 不在 PATH 时旧实现把 spawn 失败
+  // 伪装成 code:1 + 'spawn failed'，和真正的非仓库混成同一个 not-repo
+  it('git 缺失返回 missing-git，不是 not-repo', async () => {
+    const result = await diffHead(
+      '/repo',
+      host({
+        revParse: {
+          code: null,
+          stdout: '',
+          stderr: '',
+          failure: 'missing-git',
+          errorCode: 'ENOENT',
+          errorMessage: 'spawn git ENOENT',
+        },
+      })
+    );
+    expect(result).toEqual({ ok: false, error: 'missing-git' });
+  });
+
+  it('git 超时返回 timeout，不是 not-repo', async () => {
+    const result = await diffHead(
+      '/repo',
+      host({
+        revParse: {
+          code: null,
+          stdout: '',
+          stderr: 'git timed out',
+          failure: 'timeout',
+          errorMessage: 'git 在 30000ms 内没有结束',
+        },
+      })
+    );
+    expect(result).toEqual({ ok: false, error: 'timeout' });
+  });
+
+  it('dubious ownership 返回 dubious-ownership，不是 not-repo', async () => {
+    const result = await diffHead(
+      '/repo',
+      host({
+        revParse: {
+          code: 128,
+          stdout: '',
+          stderr:
+            "fatal: detected dubious ownership in repository at '/repo'\nTo add an exception for this directory, call:\n\n\tgit config --global --add safe.directory /repo\n",
+          failure: 'dubious-ownership',
+        },
+      })
+    );
+    expect(result).toEqual({ ok: false, error: 'dubious-ownership' });
   });
 
   it('含已暂存 modified 与 untracked', async () => {
@@ -170,4 +224,109 @@ describe('diffHead 真实仓库', () => {
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain('maxBuffer');
   });
+});
+
+describe('runGit 保留 spawn 失败的原始信息', () => {
+  it('git 不在 PATH 时不伪造退出码，原始 error.code 与 message 都在', async () => {
+    const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-no-git-'));
+    vi.stubEnv('PATH', emptyDir);
+    try {
+      const result = await runGit(['--version'], emptyDir);
+      expect(result.code).toBeNull();
+      expect(result.failure).toBe('missing-git');
+      expect(result.errorCode).toBe('ENOENT');
+      expect(result.errorMessage).toContain('ENOENT');
+      expect(result.stderr).not.toContain('spawn failed');
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(emptyDir, { recursive: true, force: true });
+    }
+  });
+
+  it('设置里的 Git 路径被 runGit 用上', async () => {
+    setGitExecutablePath('/nonexistent/enso-git-binary');
+    try {
+      const result = await runGit(['--version'], os.tmpdir());
+      expect(result.code).toBeNull();
+      expect(result.failure).toBe('missing-git');
+      expect(result.errorMessage).toContain('ENOENT');
+    } finally {
+      setGitExecutablePath('');
+    }
+  });
+});
+
+describe('runGit 对 git 自己退出的归类', () => {
+  afterEach(() => {
+    setGitExecutablePath('');
+  });
+
+  function installFakeGit(body: string): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-fake-git-'));
+    fs.writeFileSync(path.join(dir, 'git'), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    setGitExecutablePath(path.join(dir, 'git'));
+    return dir;
+  }
+
+  it.skipIf(process.platform === 'win32')(
+    'git 以 128 退出并报 dubious ownership 时，runGit 与 diffHead 都是 dubious-ownership',
+    async () => {
+      const binDir = installFakeGit(
+        `printf '%s\\n' "fatal: detected dubious ownership in repository at '/srv/repo'" >&2; exit 128`
+      );
+      const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-fake-git-cwd-'));
+      try {
+        const result = await runGit(['rev-parse', '--is-inside-work-tree'], cwd);
+        expect(result.code).toBe(128);
+        expect(result.failure).toBe('dubious-ownership');
+        expect(await diffHead(cwd, localGitDiffHost())).toEqual({
+          ok: false,
+          error: 'dubious-ownership',
+        });
+      } finally {
+        fs.rmSync(cwd, { recursive: true, force: true });
+        fs.rmSync(binDir, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'git 以 128 退出并报英文 not a git repository 时，runGit.failure 是 not-repo',
+    async () => {
+      const binDir = installFakeGit(
+        `printf '%s\\n' "fatal: not a git repository (or any of the parent directories): .git" >&2; exit 128`
+      );
+      const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-fake-git-cwd-'));
+      try {
+        const result = await runGit(['rev-parse', '--is-inside-work-tree'], cwd);
+        expect(result.code).toBe(128);
+        expect(result.failure).toBe('not-repo');
+      } finally {
+        fs.rmSync(cwd, { recursive: true, force: true });
+        fs.rmSync(binDir, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    '非英文 git 措辞不归成 not-repo，diffHead 交给 git-error',
+    async () => {
+      const binDir = installFakeGit(
+        `printf '%s\\n' "fatal: kein Git-Repository (oder irgendeines der Elternverzeichnisse): .git" >&2; exit 128`
+      );
+      const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-fake-git-cwd-'));
+      try {
+        const result = await runGit(['rev-parse', '--is-inside-work-tree'], cwd);
+        expect(result.code).toBe(128);
+        expect(result.failure).toBe('git-error');
+        expect(await diffHead(cwd, localGitDiffHost())).toEqual({
+          ok: false,
+          error: 'git-error',
+        });
+      } finally {
+        fs.rmSync(cwd, { recursive: true, force: true });
+        fs.rmSync(binDir, { recursive: true, force: true });
+      }
+    }
+  );
 });

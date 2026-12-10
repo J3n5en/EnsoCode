@@ -307,6 +307,106 @@ describe('注入时静音 GitHub 轮询失败', () => {
     });
     expect(await logged.logs('enso.github')).toContain('github_poll_quiet transient');
   });
+
+  it('kind 为 alert 时不静音，缺省和非法 kind 仍按旧文案静音', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gh-quiet-kind-'));
+    temps.push(root);
+    const audits: GithubPollAudit[] = [];
+    const clock = new FakeClock();
+    const calls: { sessionId: string; triggerTurn: boolean; deliverAs: string; text: string }[] =
+      [];
+    let kindForwarded = false;
+    const bridge = {
+      inject: (sessionId: unknown, message: unknown) => {
+        const body = message as { triggerTurn: boolean; deliverAs: string; text: string };
+        kindForwarded ||= 'kind' in (message as object);
+        calls.push({ sessionId: String(sessionId), ...body });
+        return { ok: true as const };
+      },
+      abort: () => ({ ok: true as const }),
+    };
+    const service = new ExtensionPluginService({
+      root,
+      hostVersion: '0.2.12',
+      hostPath: '/unused',
+      env: {},
+      fork: () => new InProcessChild() as never,
+      sessionBridge: () => bridge,
+      githubPollClock: clock,
+      quietAudit: (entry) => {
+        audits.push(entry);
+        return true;
+      },
+      gate: {
+        fetch: () => Promise.reject(new Error('unused')),
+        notify: () => true,
+        composer: async () => null,
+        mcpTools: async () => [],
+        mcpCall: async () => ({ content: '', isError: false }),
+        now: () => Date.now(),
+      },
+    } satisfies ExtensionPluginServiceOptions);
+    services.push(service);
+
+    const src = mkdtempSync(join(tmpdir(), 'gh-plugin-kind-'));
+    temps.push(src);
+    mkdirSync(src, { recursive: true });
+    writeFileSync(join(src, 'enso-plugin.json'), readPluginManifest());
+    writeFileSync(join(src, 'main.mjs'), 'export function activate() {}');
+    const preview = await service.stage({ kind: 'dir', path: src });
+    if (!preview.ok) throw new Error(preview.error);
+    const committed = await service.commit(preview.preview.token);
+    if (!committed.ok) throw new Error(committed.error);
+    await service.setEnabled('enso.github', true);
+
+    const invocation = service.gate.invocations.create({
+      pluginId: 'enso.github',
+      sessionId: 'sec1',
+      projectRoot: root,
+      gesture: false,
+    });
+    const text = alert();
+    const before = audits.length;
+
+    await service.gate.handle(
+      'enso.github',
+      'session.inject',
+      { text, kind: 'alert', triggerTurn: true },
+      invocation
+    );
+    expect(calls.at(-1)).toMatchObject({ triggerTurn: true, text });
+    expect(audits).toHaveLength(before);
+
+    await service.gate.handle(
+      'enso.github',
+      'session.inject',
+      { text, triggerTurn: true },
+      invocation
+    );
+    expect(calls.at(-1)).toMatchObject({ triggerTurn: false, text });
+    expect(audits).toHaveLength(before + 1);
+
+    await service.gate.handle(
+      'enso.github',
+      'session.inject',
+      { text, kind: 'notice', triggerTurn: true },
+      invocation
+    );
+    expect(calls.at(-1)).toMatchObject({ triggerTurn: false, text });
+    expect(audits).toHaveLength(before + 2);
+
+    await service.gate.handle(
+      'enso.github',
+      'session.inject',
+      { text, kind: 'alert', triggerTurn: true },
+      invocation
+    );
+    expect(calls.at(-1)).toMatchObject({ triggerTurn: true, text });
+    expect(audits).toHaveLength(before + 2);
+    clock.advance(GITHUB_POLL_SUSTAINED_MS);
+    expect(calls.filter((call) => call.text.startsWith('GitHub 轮询持续失败：'))).toEqual([]);
+    expect(kindForwarded).toBe(false);
+  });
 });
 
 function readPluginManifest(): string {

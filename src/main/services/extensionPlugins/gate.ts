@@ -280,6 +280,8 @@ export interface GateDeps {
       images: PluginInjectImage[];
       deliverAs: 'steer' | 'followUp' | 'nextTurn';
       triggerTurn: boolean;
+      /** 插件自报的消息种类；只认 'alert'（提醒类事件），宿主据此跳过 githubPollQuiet 的旧文案兼容 */
+      kind?: 'alert';
       /** 插件请求免包裹；是否生效由服务按 agent.injectTrusted 判 */
       trusted: boolean;
       claimKey?: string;
@@ -999,6 +1001,7 @@ export class PluginHostGate {
         const claim = this.readClaimRequest(a);
         const sender = parsePluginInjectSender(a.sender);
         if (sender === null) throw pluginError('INVALID_ARGS', 'sender 不合法');
+        const kind = a.kind === 'alert' ? 'alert' : undefined;
         const bridge = this.deps.inject;
         if (!bridge) throw pluginError('UNSUPPORTED', '当前环境不能注入消息');
         this.admitInject(pluginId);
@@ -1011,6 +1014,7 @@ export class PluginHostGate {
           trusted: a.trusted === true,
           ...claim,
           ...(sender ? { sender } : {}),
+          ...(kind ? { kind } : {}),
         };
         const result = await this.untilRunning(
           () => bridge(pluginId, input),

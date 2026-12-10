@@ -7,6 +7,10 @@ import { interruptNotice } from '@shared/exitInterrupt';
 import { toLocalImageUrl } from '@shared/localImage';
 import { type PlanNoteKind, parsePlanMessage, splitPlanPrefix } from '@shared/planMode';
 import type { MaskReport } from '@shared/privacyMask/report';
+import {
+  formatSessionErrorMessage,
+  matchGoogleAiUltraMonthlyQuotaError,
+} from '@shared/providers/googleAiUltra';
 import { quotesAsMarkdown } from '@shared/quoteBlock';
 import { parseInboundMessage } from '@shared/secretary/inbound';
 import { splitInboundImageBlock } from '@shared/secretary/inboundImages';
@@ -409,6 +413,27 @@ function itemEqual(prev: TimelineRowProps, next: TimelineRowProps): boolean {
         a.messages.length === b.messages.length &&
         a.messages.every((text, i) => text === b.messages[i]) &&
         a.tools.length === b.tools.length
+      );
+    case 'reminder-turns':
+      return (
+        b.kind === 'reminder-turns' &&
+        a.expanded === b.expanded &&
+        a.label === b.label &&
+        a.turns.length === b.turns.length &&
+        a.turns.every(
+          (turn, i) =>
+            turn === b.turns[i] ||
+            (turn.key === b.turns[i]?.key &&
+              turn.at === b.turns[i]?.at &&
+              turn.durationMs === b.turns[i]?.durationMs)
+        )
+      );
+    case 'reminder-turn':
+      return (
+        b.kind === 'reminder-turn' &&
+        a.at === b.at &&
+        a.durationMs === b.durationMs &&
+        a.text === b.text
       );
   }
 }
@@ -846,6 +871,75 @@ function RawSyntheticNotice({ tag, body }: { tag: string; body: string }) {
           {trimmed.slice(nl + 1)}
         </pre>
       )}
+    </div>
+  );
+}
+
+/** 同一个提醒连续触发的历史轮次：一行（label · 最近一次触发钟点 · 次数），点开才逐次展开 */
+function ReminderTurnsRow({
+  item,
+  onToggle,
+}: {
+  item: Extract<TimelineItem, { kind: 'reminder-turns' }>;
+  onToggle?: (key: string) => void;
+}) {
+  const { t } = useI18n();
+  const last = item.turns[item.turns.length - 1];
+  const label = item.label ?? t('Reminder');
+  return (
+    <div
+      data-enso="reminder-turns"
+      data-open={item.expanded ? 'true' : 'false'}
+      className={cn('my-1 w-full min-w-0', NOTICE_FRAME)}
+    >
+      <button
+        type="button"
+        aria-expanded={item.expanded}
+        onClick={() => onToggle?.(item.key)}
+        className="flex w-full min-w-0 items-start gap-2 text-left text-muted-foreground enabled:hover:text-foreground"
+      >
+        <ChevronRight
+          className={cn(
+            'mt-0.5 h-3 w-3 shrink-0 transition-transform',
+            item.expanded && 'rotate-90'
+          )}
+        />
+        <AlarmClock className={NOTICE_ICON} />
+        <span className="min-w-0 flex-1 truncate text-foreground">
+          {typeof last?.at === 'number'
+            ? t('{{label}} · triggered {{time}} · {{count}} times', {
+                label,
+                time: formatClock(last.at),
+                count: item.turns.length,
+              })
+            : t('{{label}} · {{count}} times', { label, count: item.turns.length })}
+        </span>
+      </button>
+    </div>
+  );
+}
+
+/** 聚合行展开后的一次触发：触发时间、整轮用时、完整注入原文；原文可复制，那一轮可回退 */
+function ReminderTurnRow({ item }: { item: Extract<TimelineItem, { kind: 'reminder-turn' }> }) {
+  const { t } = useI18n();
+  return (
+    <div data-enso="reminder-turn" className="my-1.5 w-full min-w-0 text-xs">
+      <div
+        data-quote-skip=""
+        className="flex min-w-0 items-center gap-2 text-[11px] text-muted-foreground/80 select-none"
+      >
+        <AlarmClock className="h-3 w-3 shrink-0" />
+        {typeof item.at === 'number' && <span>{formatClock(item.at)}</span>}
+        {item.durationMs !== undefined && (
+          <span>· {t('took {{duration}}', { duration: formatDuration(item.durationMs) })}</span>
+        )}
+        {/* 换代前的旧段 key 带前缀，不是消息下标：那里不给回退入口 */}
+        {Number.isFinite(Number(item.key)) && <RewindButton messageIndex={Number(item.key)} />}
+        <UserPromptCopy text={item.text} />
+      </div>
+      <pre className="mt-1 max-h-64 overflow-auto rounded-md bg-muted/30 px-2 py-1.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-foreground">
+        {item.text}
+      </pre>
     </div>
   );
 }
@@ -1631,6 +1725,7 @@ export const TimelineRow = memo(function TimelineRow({
   const searchQuery = search.query;
   const activeNth = search.activeKey === item.key ? search.activeNth : -1;
   const secretaryChat = secretarySession;
+  const { t } = useI18n();
   switch (item.kind) {
     case 'user': {
       const fromMain = item.text ? isFromMainAgent(item.text) : false;
@@ -1738,14 +1833,22 @@ export const TimelineRow = memo(function TimelineRow({
     }
     case 'tool-group':
       return <ToolGroupRow item={item} onToggle={onToggleGroup} />;
-    case 'error':
+    case 'error': {
+      const monthly = matchGoogleAiUltraMonthlyQuotaError(item.text);
+      const text = monthly ? formatSessionErrorMessage(item.text, t) : item.text;
       return (
-        <div className="flex items-start gap-2 text-sm text-destructive">
+        <div
+          className="flex items-start gap-2 text-sm text-destructive"
+          data-enso={monthly ? 'google-ultra-quota-error' : undefined}
+        >
           <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <p className="min-w-0 flex-1 whitespace-pre-wrap">{item.text}</p>
+          <p className="min-w-0 flex-1 whitespace-pre-wrap" title={monthly ? item.text : undefined}>
+            {text}
+          </p>
           <RetryTurnButton />
         </div>
       );
+    }
     case 'interrupted':
       return <InterruptedRow item={item} />;
     case 'task-note':
@@ -1763,6 +1866,10 @@ export const TimelineRow = memo(function TimelineRow({
       return <DiscardedTurnRow item={item} onToggle={onToggleGroup} />;
     case 'resumed-reply':
       return <ResumedReplyRow item={item} onToggle={onToggleGroup} />;
+    case 'reminder-turns':
+      return <ReminderTurnsRow item={item} onToggle={onToggleGroup} />;
+    case 'reminder-turn':
+      return <ReminderTurnRow item={item} />;
     case 'divider':
       return (
         <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
@@ -2181,7 +2288,7 @@ function canRewindDisplayedSession(
 const userActionClass =
   'flex items-center gap-1 text-[11px] text-muted-foreground transition-opacity hover:text-foreground';
 
-/** 分叉入口：与回退并列；idle 且分支层级未到上限时显示，冷会话点击时由 store 先唤醒 */
+/** 分叉入口：与回退并列。热主会话 idle 或 running 都可显示，但只画在已结束的轮次上；冷会话点击时由 store 先唤醒 */
 function ForkButton({ messageIndex }: { messageIndex: number }) {
   const { t } = useI18n();
   const host = useChatHost();

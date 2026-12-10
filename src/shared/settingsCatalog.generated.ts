@@ -350,6 +350,14 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     description:
       'Abort and retry the run when no tokens or tool results arrive for this long. Thinking counts as output.',
   },
+  { id: 'general.git', category: 'general', title: 'Git' },
+  {
+    id: 'general.git-executable-path',
+    category: 'general',
+    title: 'Git executable path',
+    description:
+      'Leave empty to detect git automatically. Set it when EnsoCode cannot find git, for example a Git for Windows install that was not added to PATH. The app uses it right away; the agent picks it up from PATH after a restart.',
+  },
   { id: 'general.integrations', category: 'general', title: 'Integrations' },
   { id: 'general.language', category: 'general', title: 'Language' },
   {
@@ -767,6 +775,22 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     title: 'Virtual models',
     description:
       'A virtual model appears as one model in the picker and routes each request to a real model: fallbacks on rate limits or outages, image-capable or larger-context members when needed, and the fast model for summaries.',
+  },
+  { id: 'reminders.display', category: 'reminders', title: 'Display' },
+  { id: 'reminders.list', category: 'reminders', title: 'Scheduled reminders' },
+  {
+    id: 'reminders.root',
+    category: 'reminders',
+    title: 'Session reminders',
+    description:
+      'Reminders wake a conversation with a note. Agents set them with remind_me; you can add, pause or change them here.',
+  },
+  {
+    id: 'reminders.showBar',
+    category: 'reminders',
+    title: 'Show the reminder bar above the composer',
+    description:
+      'Only hides the bar. Reminders still fire on time, and you can still add, pause or run them here.',
   },
   {
     id: 'resources.root',

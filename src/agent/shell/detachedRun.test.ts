@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { SHELL_COMMAND_ENV_VAR } from '@earendil-works/pi-coding-agent';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   attachFileBacked,
@@ -84,6 +85,27 @@ describe.runIf(posix)('文件直写输出的前台执行', () => {
     expect(existsSync(files.outputFile)).toBe(false);
     expect(existsSync(files.exitFile)).toBe(false);
     expect(existsSync(files.metaFile)).toBe(false);
+  });
+
+  it('env 传输：命令整段经 SHELL_COMMAND_ENV_VAR 到达 shell，带换行的长命令也跑完并结算退出码', async () => {
+    // pi 1.8 起 Windows Git Bash 用这套 runner：args 只有 runner，命令在 SHELL_COMMAND_ENV_VAR 里
+    const envRunner = `: "\${${SHELL_COMMAND_ENV_VAR}?pi: the command was not passed in ${SHELL_COMMAND_ENV_VAR}}"; eval -- "unset ${SHELL_COMMAND_ENV_VAR}; $${SHELL_COMMAND_ENV_VAR}"`;
+    const dir = mkdtempSync(path.join(tmpdir(), 'enso-run-env-'));
+    const lines = Array.from({ length: 400 }, (_, i) => `echo line${i}`);
+    const run = spawnFileBacked({
+      shell: '/bin/bash',
+      args: ['-c', envRunner],
+      commandTransport: 'env',
+      command: `${lines.join('\n')}\nexit 5`,
+      cwd: process.cwd(),
+      dir,
+    });
+    pids.push(run.pid);
+    const seen: string[] = [];
+    run.sink((chunk) => seen.push(chunk.toString()));
+    await expect(run.done).resolves.toEqual({ code: 5, signal: null });
+    expect(seen.join('').trim().split('\n')).toHaveLength(400);
+    expect(seen.join('')).toContain('line399');
   });
 
   it('被信号杀掉按 128+n；中止杀整个进程组并抛 aborted', async () => {

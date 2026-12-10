@@ -244,6 +244,12 @@ export interface SettingsState {
   /** 额外信任的 CA 证书文件路径（NODE_EXTRA_CA_CERTS），只存路径 */
   customCaCertPath: string;
 
+  /**
+   * git 可执行文件路径（主进程所有 git 调用都用它）；留空 = 自动探测。
+   * Windows 上自动探测会看常见安装目录与注册表，改完不用重启 App。
+   */
+  gitExecutablePath: string;
+
   /** agent 新完成文件改动时打开右侧 Changes；缺省 false */
   openChangesOnFileEdit: boolean;
   /** 只读工具（read/grep/find/ls）一行化 + 进行中的轮也折组；缺省 true */
@@ -258,6 +264,8 @@ export interface SettingsState {
   quoteSelectionButton: boolean;
   /** composer 工具行显示「复盘」按钮，点击开旁路复盘会话；缺省 true */
   learnButtonEnabled: boolean;
+  /** 输入框上方的提醒条；缺省 true。只控制这条 UI，不影响提醒到点触发 */
+  reminderBarVisible: boolean;
   /** composer 工具行按钮的 pin/排序；默认 preset/分支/权限/模型 pin 在外面，其余折叠进「更多」popover */
   composerToolbar: ComposerToolbarSettings;
   /** 回答完成后把连续的思考与工具调用折成一行过程摘要 */
@@ -491,6 +499,7 @@ export interface SettingsState {
   setProxyMode: (mode: ProxyMode) => void;
   setCustomProxyUrl: (url: string) => void;
   setCustomCaCertPath: (path: string) => void;
+  setGitExecutablePath: (path: string) => void;
   setOpenChangesOnFileEdit: (value: boolean) => void;
   setCompactReadOnlyTools: (value: boolean) => void;
   setExpandLiveEdits: (value: boolean) => void;
@@ -498,6 +507,7 @@ export interface SettingsState {
   setAutoCollapseTurns: (value: boolean) => void;
   setQuoteSelectionButton: (value: boolean) => void;
   setLearnButtonEnabled: (value: boolean) => void;
+  setReminderBarVisible: (value: boolean) => void;
   setComposerToolbar: (value: ComposerToolbarSettings) => void;
   setCollapseCompletedActivity: (value: boolean) => void;
   setCollapseLiveActivity: (value: boolean) => void;

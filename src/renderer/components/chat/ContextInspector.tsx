@@ -8,9 +8,10 @@ import { openSidePanelFile } from '@/lib/sidePanelDock';
 import { cn } from '@/lib/utils';
 import { openSettings } from '@/stores/appView';
 import { useSessionsStore } from '@/stores/sessions';
-import { forkDepth, MAX_FORK_DEPTH } from '@/stores/sessions/conversationRewind';
+import { canShowConversationFork, forkDepth } from '@/stores/sessions/conversationRewind';
 import { formatTokens } from '@/stores/sessions/stats';
 import { CONTEXT_BAR_WARN_PERCENT, ContextBar, SEGMENT_COLOR } from './ContextMeter';
+import { useChatHost } from './chatHost';
 import {
   type ContextItemTarget,
   contextBarSegments,
@@ -99,8 +100,16 @@ export function ContextInspector({
   const [highlight, setHighlight] = useState<ContextPartKind | undefined>();
   /** undefined = 还没手动点过，默认展开占用最大且有明细的一类；null = 全部收起 */
   const [open, setOpen] = useState<ContextPartKind | null | undefined>();
-  const canFork = useSessionsStore(
-    (s) => !conversationId || forkDepth(s.conversations, conversationId) < MAX_FORK_DEPTH
+  const host = useChatHost();
+  const canFork = useSessionsStore((s) =>
+    Boolean(
+      conversationId &&
+        canShowConversationFork(
+          s.conversations[conversationId],
+          host,
+          forkDepth(s.conversations, conversationId)
+        )
+    )
   );
   if (!occupancy) {
     return (

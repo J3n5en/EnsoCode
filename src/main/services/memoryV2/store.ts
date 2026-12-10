@@ -16,6 +16,7 @@ import {
   MEMORY_V2_MAX_KEYWORDS,
   MEMORY_V2_MAX_SNAPSHOT_LINES,
   type MemoryV2Category,
+  type MemoryV2CodeAnchor,
   type MemoryV2DiffOp,
   type MemoryV2DiffRecord,
   type MemoryV2Doc,
@@ -24,6 +25,7 @@ import {
   type MemoryV2Source,
   type MemoryV2SpaceSummary,
   type MemoryV2Status,
+  normalizeCodeAnchors,
   normalizeMemoryRelPath,
   parseMemoryMarkdown,
   renderIndexMarkdown,
@@ -61,6 +63,8 @@ export interface WriteMemoryV2Input {
   /** 便捷标记：true 时以本次写入时间作为 verifiedAt，表示已通过人工或代码核验 */
   verify?: boolean;
   derivedFrom?: string[];
+  /** 防漂移代码锚点（最多 5 条）；缺省沿用旧值，传数组时归一化覆盖 */
+  codeAnchors?: MemoryV2CodeAnchor[];
   /** true 表示用户显式主动写入，可覆盖同名墓碑；后台异步整理必须传 false（默认） */
   allowResurrect?: boolean;
   /** 写审计原因（可选） */
@@ -70,6 +74,11 @@ export interface WriteMemoryV2Input {
    * 与当前代次不一致（期间空间被删）时写入被拒绝；普通写入不传。
    */
   expectedSpaceGeneration?: number;
+  /**
+   * 乐观锁期望内容哈希（SHA-256 of existing body.trim()）。
+   * 若目标文档已存在且其当前 contentHash 与之不一致，则拒绝写入且不修改磁盘与索引。
+   */
+  expectedContentHash?: string;
 }
 
 export interface WriteMemoryV2ConflictInfo {
@@ -91,6 +100,7 @@ export type WriteMemoryV2Result =
       similarExisting?: SimilarMemoryHint[];
     }
   | { status: 'blocked_by_tombstone'; reason: string }
+  | { status: 'blocked'; reason: string }
   | { status: 'rejected'; reason: string };
 
 export interface SearchMemoryV2Input {
@@ -136,6 +146,7 @@ interface DocRow {
   superseded_by?: string | null;
   verified_at?: string | null;
   derived_json: string;
+  code_anchors_json?: string;
   content_hash: string;
   created_at: string;
   updated_at: string;
@@ -470,6 +481,15 @@ function parseStringArrayJson(raw: string | undefined): string[] {
   }
 }
 
+function parseCodeAnchorsJson(raw: string | undefined): MemoryV2CodeAnchor[] {
+  if (!raw || raw === '[]') return [];
+  try {
+    return normalizeCodeAnchors(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
 function rowToDoc(
   r: DocRow,
   pending?: { delta: number; lastUsedAt: string } | undefined
@@ -478,6 +498,7 @@ function rowToDoc(
   const aliases = parseStringArrayJson(r.aliases_json);
   const links = parseStringArrayJson(r.links_json);
   const derivedFrom = parseStringArrayJson(r.derived_json);
+  const codeAnchors = parseCodeAnchorsJson(r.code_anchors_json);
   const appearances = (r.appearances ?? 0) + (pending?.delta ?? 0);
   const lastUsedAt = maxIsoTimestamp(r.last_used_at, pending?.lastUsedAt);
   return {
@@ -498,6 +519,7 @@ function rowToDoc(
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     ...(derivedFrom.length > 0 ? { derivedFrom } : {}),
+    ...(codeAnchors.length > 0 ? { codeAnchors } : {}),
     usageCount: r.usage_count,
     appearances,
     lastUsedAt,
@@ -524,14 +546,28 @@ function dirSizeBytes(target: string): number {
   return total;
 }
 
+function extractRelPathSegmentText(relPath: string | undefined): string {
+  if (!relPath) return '';
+  return relPath
+    .replace(/\.md$/i, '')
+    .split(/[/\-_]+/)
+    .filter(Boolean)
+    .join(' ');
+}
+
 function buildKeywordsIndexSource(doc: {
+  relPath?: string;
   keywords: readonly string[];
   aliases?: readonly string[];
   abstract: string;
 }): string {
-  return doc.aliases && doc.aliases.length > 0
-    ? `${doc.keywords.join(' ')} ${doc.aliases.join(' ')} ${doc.abstract}`
-    : `${doc.keywords.join(' ')} ${doc.abstract}`;
+  const parts: string[] = [];
+  const pathText = extractRelPathSegmentText(doc.relPath);
+  if (pathText) parts.push(pathText);
+  if (doc.keywords.length > 0) parts.push(doc.keywords.join(' '));
+  if (doc.aliases && doc.aliases.length > 0) parts.push(doc.aliases.join(' '));
+  if (doc.abstract) parts.push(doc.abstract);
+  return parts.join(' ');
 }
 
 function buildPackedTokenMap(
@@ -577,6 +613,30 @@ function splitPendingConflictSection(body: string): {
 
 function normalizeWhitespaceLower(text: string): string {
   return text.toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+/** 挂起冲突条目只增不减：incoming 漏掉的旧条目按原文接回，incoming 新加的条目排在其后 */
+export function mergePendingConflictSections(
+  existingConflict: string,
+  incomingConflict: string
+): string {
+  if (!incomingConflict) return existingConflict;
+  const entryLines = (section: string) =>
+    section
+      .split('\n')
+      .slice(1)
+      .map((line) => line.trim())
+      .filter(Boolean);
+  const existingEntries = entryLines(existingConflict);
+  const incomingNorm = normalizeWhitespaceLower(incomingConflict);
+  if (existingEntries.every((entry) => incomingNorm.includes(normalizeWhitespaceLower(entry)))) {
+    return incomingConflict;
+  }
+  const existingNorms = new Set(existingEntries.map(normalizeWhitespaceLower));
+  const addedEntries = entryLines(incomingConflict).filter(
+    (line) => !existingNorms.has(normalizeWhitespaceLower(line))
+  );
+  return [incomingConflict.split('\n')[0].trim(), ...existingEntries, ...addedEntries].join('\n');
 }
 
 function appendPendingConflictBlock(
@@ -733,9 +793,9 @@ export class MemoryV2Store {
       upsertDocReturningRowid: this.db.prepare(
         `INSERT INTO docs (
            id, space_id, rel_path, category, title, abstract, keywords_json, aliases_json, links_json,
-           body, source, status, superseded_by, verified_at, derived_json, content_hash, created_at, updated_at,
+           body, source, status, superseded_by, verified_at, derived_json, code_anchors_json, content_hash, created_at, updated_at,
            usage_count, appearances, last_used_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            category = excluded.category,
            title = excluded.title,
@@ -749,6 +809,7 @@ export class MemoryV2Store {
            superseded_by = excluded.superseded_by,
            verified_at = excluded.verified_at,
            derived_json = excluded.derived_json,
+           code_anchors_json = excluded.code_anchors_json,
            content_hash = excluded.content_hash,
            updated_at = excluded.updated_at,
            appearances = excluded.appearances,
@@ -758,9 +819,9 @@ export class MemoryV2Store {
       insertDocWithRowid: this.db.prepare(
         `INSERT INTO docs (
            rowid, id, space_id, rel_path, category, title, abstract, keywords_json, aliases_json, links_json,
-           body, source, status, superseded_by, verified_at, derived_json, content_hash, created_at, updated_at,
+           body, source, status, superseded_by, verified_at, derived_json, code_anchors_json, content_hash, created_at, updated_at,
            usage_count, appearances, last_used_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ),
       selectSpaceIndexRows: this.db.prepare(
         `SELECT rel_path, category, title, abstract, updated_at, usage_count, appearances, status
@@ -771,7 +832,7 @@ export class MemoryV2Store {
       ),
       selectDocSyncRow: this.db.prepare(
         `SELECT rowid, title, abstract, keywords_json, aliases_json, links_json, source, status, superseded_by, verified_at, derived_json,
-                content_hash, usage_count, appearances, last_used_at
+                code_anchors_json, content_hash, usage_count, appearances, last_used_at
          FROM docs WHERE id = ?`
       ),
       selectDocRowid: this.db.prepare('SELECT rowid FROM docs WHERE id = ?'),
@@ -834,6 +895,7 @@ export class MemoryV2Store {
         doc.supersededBy ?? null,
         doc.verifiedAt ?? null,
         doc.derivedFrom && doc.derivedFrom.length > 0 ? JSON.stringify(doc.derivedFrom) : '[]',
+        doc.codeAnchors && doc.codeAnchors.length > 0 ? JSON.stringify(doc.codeAnchors) : '[]',
         contentHash,
         doc.createdAt,
         doc.updatedAt,
@@ -1418,9 +1480,6 @@ export class MemoryV2Store {
         reason: 'Memory was explicitly deleted and is blocked from background write-back.',
       };
     }
-    if (allowResurrect) {
-      this.clearMatchingTombstones(input.spaceId, normRel, safeBody);
-    }
 
     const nowIso = (input.now ?? new Date()).toISOString();
     let beforeMarkdown: string | null = null;
@@ -1441,6 +1500,20 @@ export class MemoryV2Store {
     } else {
       beforeMarkdown = readFileIfExists(absPath);
       prevParsed = beforeMarkdown ? parseMemoryMarkdown(beforeMarkdown, normRel, nowIso) : null;
+    }
+
+    if (input.expectedContentHash !== undefined && prevParsed !== null) {
+      const existingHash = sha256(prevParsed.body.trim());
+      if (existingHash !== input.expectedContentHash) {
+        return {
+          status: 'blocked',
+          reason: 'Concurrent modification detected (contentHash mismatch).',
+        };
+      }
+    }
+
+    if (allowResurrect) {
+      this.clearMatchingTombstones(input.spaceId, normRel, safeBody);
     }
 
     const incomingSource: MemoryV2Source =
@@ -1472,7 +1545,8 @@ export class MemoryV2Store {
     if (input.source !== 'user_stated' && !allowResurrect) {
       if (prevParsed && prevParsed.frontmatter.source === 'user_stated') {
         // Case A：试图覆写已有 user_stated 记忆 -> 保留原核心正文与 user_stated 权威，幂等追加 Pending Conflict
-        const { coreBody: existingCore } = splitPendingConflictSection(prevParsed.body);
+        const { coreBody: existingCore, conflictSection: existingConflict } =
+          splitPendingConflictSection(prevParsed.body);
         const existingNorm = normalizeWhitespaceLower(existingCore);
         const incomingNorm = normalizeWhitespaceLower(safeBody);
         finalSource = 'user_stated';
@@ -1492,6 +1566,12 @@ export class MemoryV2Store {
               'Preserved existing user_stated memory and appended conflicting observation under ## Pending Conflict.',
           };
           conflictWith = [normRel];
+        } else if (existingConflict) {
+          // 挂起冲突只有用户明确裁决（user_stated 写入）才能解除
+          const { coreBody: incomingCore, conflictSection: incomingConflict } =
+            splitPendingConflictSection(safeBody);
+          const conflict = mergePendingConflictSections(existingConflict, incomingConflict);
+          if (conflict !== incomingConflict) finalBody = `${incomingCore}\n\n${conflict}`;
         }
       } else if (
         beforeMarkdown === null &&
@@ -1570,6 +1650,14 @@ export class MemoryV2Store {
             ? input.verifiedAt.trim() || undefined
             : prevParsed?.frontmatter.verifiedAt;
 
+    const finalCodeAnchors =
+      input.codeAnchors !== undefined
+        ? normalizeCodeAnchors(input.codeAnchors).map((anchor) => ({
+            ...anchor,
+            excerpt: redactSecrets(anchor.excerpt),
+          }))
+        : (prevParsed?.frontmatter.codeAnchors ?? []);
+
     const frontmatter: MemoryV2Frontmatter = {
       title: finalTitle,
       abstract: finalAbstract,
@@ -1582,6 +1670,7 @@ export class MemoryV2Store {
       createdAt: prevParsed?.frontmatter.createdAt ?? nowIso,
       updatedAt: nowIso,
       ...(mergedDerived.length > 0 ? { derivedFrom: mergedDerived } : {}),
+      ...(finalCodeAnchors.length > 0 ? { codeAnchors: finalCodeAnchors } : {}),
     };
 
     const afterMarkdown = serializeMemoryMarkdown(frontmatter, finalBody);
@@ -1645,6 +1734,9 @@ export class MemoryV2Store {
       createdAt: frontmatter.createdAt,
       updatedAt: frontmatter.updatedAt,
       ...(frontmatter.derivedFrom ? { derivedFrom: frontmatter.derivedFrom } : {}),
+      ...(frontmatter.codeAnchors && frontmatter.codeAnchors.length > 0
+        ? { codeAnchors: frontmatter.codeAnchors }
+        : {}),
       usageCount,
       appearances,
       lastUsedAt,
@@ -1698,6 +1790,7 @@ export class MemoryV2Store {
       supersededBy: parsed.frontmatter.supersededBy ?? null,
       verifiedAt: parsed.frontmatter.verifiedAt ?? null,
       derivedFrom: parsed.frontmatter.derivedFrom,
+      codeAnchors: parsed.frontmatter.codeAnchors ?? [],
       allowResurrect: true,
     });
   }
@@ -1735,6 +1828,7 @@ export class MemoryV2Store {
           superseded_by?: string | null;
           verified_at?: string | null;
           derived_json: string;
+          code_anchors_json?: string;
           content_hash: string;
           usage_count: number;
           appearances: number;
@@ -1752,6 +1846,7 @@ export class MemoryV2Store {
     const derivedSessions =
       derivedFrom && derivedFrom.length > 0 ? this.lookupDerivedSessions(derivedFrom) : undefined;
     const aliases = parsed.frontmatter.aliases;
+    const codeAnchors = parsed.frontmatter.codeAnchors;
     const doc: MemoryV2Doc = {
       id,
       spaceId,
@@ -1770,6 +1865,7 @@ export class MemoryV2Store {
       createdAt: parsed.frontmatter.createdAt,
       updatedAt: parsed.frontmatter.updatedAt,
       ...(derivedFrom ? { derivedFrom } : {}),
+      ...(codeAnchors && codeAnchors.length > 0 ? { codeAnchors } : {}),
       ...(derivedSessions && derivedSessions.length > 0 ? { derivedSessions } : {}),
       usageCount,
       appearances,
@@ -1789,7 +1885,8 @@ export class MemoryV2Store {
       row.keywords_json !== JSON.stringify(doc.keywords) ||
       (row.aliases_json ?? '[]') !== JSON.stringify(doc.aliases ?? []) ||
       (row.links_json ?? '[]') !== JSON.stringify(doc.links ?? []) ||
-      (row.derived_json ?? '[]') !== JSON.stringify(doc.derivedFrom ?? []);
+      (row.derived_json ?? '[]') !== JSON.stringify(doc.derivedFrom ?? []) ||
+      (row.code_anchors_json ?? '[]') !== JSON.stringify(doc.codeAnchors ?? []);
 
     if (needsSync) {
       if (pending) this.pendingAppearances.delete(id);
@@ -2991,6 +3088,9 @@ export class MemoryV2Store {
               ...(parsed.frontmatter.derivedFrom
                 ? { derivedFrom: parsed.frontmatter.derivedFrom }
                 : {}),
+              ...(parsed.frontmatter.codeAnchors && parsed.frontmatter.codeAnchors.length > 0
+                ? { codeAnchors: parsed.frontmatter.codeAnchors }
+                : {}),
               usageCount: 0,
               appearances: 0,
               lastUsedAt: null,
@@ -3064,6 +3164,7 @@ export class MemoryV2Store {
             doc.supersededBy ?? null,
             doc.verifiedAt ?? null,
             doc.derivedFrom && doc.derivedFrom.length > 0 ? JSON.stringify(doc.derivedFrom) : '[]',
+            doc.codeAnchors && doc.codeAnchors.length > 0 ? JSON.stringify(doc.codeAnchors) : '[]',
             contentHash,
             doc.createdAt,
             doc.updatedAt,
@@ -3237,6 +3338,7 @@ export class MemoryV2Store {
             ? { verify: true }
             : { verifiedAt: fm.verifiedAt ?? null }),
           derivedFrom: fm.derivedFrom,
+          codeAnchors: fm.codeAnchors ?? [],
           allowResurrect: true,
         });
         if (res.status === 'written') restored += 1;

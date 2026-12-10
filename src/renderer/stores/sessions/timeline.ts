@@ -5,6 +5,12 @@ import { liveActivityFoldDelayMs } from '@shared/liveActivityFoldDelay';
 import { IMAGE_EXTENSIONS, mediaExtension } from '@shared/localImage';
 import { type MaskReport, mergeMaskReports } from '@shared/privacyMask/report';
 import { firstProgram, isReadOnlyCommand } from '@shared/readOnlyCommand';
+import {
+  type InjectedReminder,
+  parseReminderInjection,
+  type ReminderInjection,
+  reminderInjectionKey,
+} from '@shared/reminders';
 import type { RtkToolStats } from '@shared/rtk';
 import { isPureSessionUpdate, isSilentMarker, SILENCE_TURN_TOOL } from '@shared/secretary/silence';
 import { unwrapUntrustedForDisplay } from '@shared/secretary/transcript';
@@ -236,6 +242,33 @@ export type TimelineItem =
       text: string;
       tools: { name: string; summary: string }[];
       expanded: boolean;
+    }
+  /**
+   * 同一个提醒连续触发的历史轮次：默认一行（label · 触发时间 · 次数），
+   * 点开才逐次平铺注入原文与那一轮的回复。最新一轮不折，与自动折叠轮次的约定一致。
+   */
+  | {
+      kind: 'reminder-turns';
+      key: string;
+      label?: string;
+      expanded: boolean;
+      /** 每次触发：原用户行 key（回退/复制用）、触发时间、整轮用时、注入原文、这一轮的回复行 */
+      turns: {
+        key: string;
+        at?: number;
+        durationMs?: number;
+        text: string;
+        rows: TimelineItem[];
+      }[];
+    }
+  /** 聚合行展开后的一次触发：触发时间、整轮用时、完整注入原文，下面跟这一轮的回复行 */
+  | {
+      kind: 'reminder-turn';
+      /** 就是那一轮的原始行 key：导航条与搜索都按消息行 key 定位，展开后要落回同一行 */
+      key: string;
+      at?: number;
+      durationMs?: number;
+      text: string;
     }
   /** 插件投递被 turn_discard 丢弃的一轮：收成一行，展开看投递原文 */
   | {
@@ -1043,8 +1076,8 @@ function buildMessageTimeline(
   // 整轮计时只累计模型请求与非交互工具的真实执行耗时；用户回答、审批、排队等空档不计。
   let turnActiveMs = 0;
   let turnSteps = 0;
-  // 首个 step 失败后被重试（虚拟模型会换成员）时，回复头改用随后成功的那条的模型
-  let replyModelFailed = false;
+  // 本轮回复头是否已认领：谁渲染出本轮第一条回复行，谁就是标签上的模型
+  let replyHeadClaimed = false;
   let turnUserTimestamp: number | undefined;
   let turnHadAskUser = false;
   let currentTurnUserItem: Extract<TimelineItem, { kind: 'user' }> | undefined;
@@ -1073,7 +1106,7 @@ function buildMessageTimeline(
       turnHadAskUser = false;
       turnActiveMs = 0;
       turnSteps = 0;
-      replyModelFailed = false;
+      replyHeadClaimed = false;
       const text = partText(message);
       const images = message.content.filter((part) => part.type === 'image');
       // 后台任务完成的合成注入：不按用户气泡渲染，转为系统通知行
@@ -1118,7 +1151,7 @@ function buildMessageTimeline(
         turnHadAskUser = false;
         turnActiveMs = 0;
         turnSteps = 0;
-        replyModelFailed = false;
+        replyHeadClaimed = false;
         currentTurnUserItem = undefined;
         items.push({
           kind: 'plugin-message',
@@ -1158,10 +1191,7 @@ function buildMessageTimeline(
 
     // 本轮末 step（后面只剩 toolResult 或已到新一轮 user）且轮内有多个 step 时，正文读数附带活跃总耗时。
     turnSteps += 1;
-    if (currentTurnUserItem && message.model && (turnSteps === 1 || replyModelFailed)) {
-      currentTurnUserItem.replyModel = message.model;
-      replyModelFailed = message.stopReason === 'error';
-    }
+    // 回复时间取本轮第一次请求的时间戳：重试换了模型也不改，标的是这一轮什么时候开始的。
     if (turnSteps === 1 && currentTurnUserItem && message.timestamp !== undefined) {
       currentTurnUserItem.replyAt = message.timestamp;
     }
@@ -1203,6 +1233,7 @@ function buildMessageTimeline(
     }
     // 「流式中」= 最后一个有内容的 part：pi 流式时 thinking/text 后面常已跟着
     // 空占位 part，按「最后一个 part」判会把正在生成的块误判为已完结
+    const replyRowsBefore = items.length;
     const lastActiveIndex = findLastActivePartIndex(message.content);
     message.content.forEach((part, partIndex) => {
       const key = `${absIndex}-${partIndex}`;
@@ -1414,6 +1445,12 @@ function buildMessageTimeline(
           return;
       }
     });
+    // 回复头画在本轮第一条回复行上方，标签认产出那一行的请求。没产出任何回复行的请求
+    // （失败 / 取消且没有内容）不占标签，否则换模型重试后标签会停在一个没人看见的模型上。
+    if (items.length > replyRowsBefore && currentTurnUserItem && !replyHeadClaimed) {
+      replyHeadClaimed = true;
+      if (message.model) currentTurnUserItem.replyModel = message.model;
+    }
     if (message.errorMessage) {
       // 瞬态错误不渲染：后面紧跟另一条 assistant = 已重试过（覆盖 resume 回放；重启续跑前可能插了 system）；
       // 末条且 running = 重试倒计时中（错误文本展示在 RetryBar 上，先渲染再删会抽搐）。
@@ -2220,6 +2257,116 @@ function isActivityMember(item: TimelineItem, readableCards: boolean): boolean {
   return item.state === 'ok' && !item.name.startsWith('goal_') && item.name !== 'submit_plan';
 }
 
+/** 整条消息都是 worker 拼的到点注入（没有别的正文，也没和别的通知合批）才算提醒轮次 */
+function reminderInjectionOf(item: TimelineItem): ReminderInjection | null {
+  if (item.kind !== 'user' || item.deliveryState || item.images.length > 0) return null;
+  return item.text ? parseReminderInjection(item.text) : null;
+}
+
+const REMINDER_TURNS_PREFIX = 'reminder-turns:';
+
+/** 会话状态行：提醒轮次不跨过它们合并，也不收进聚合行里藏起来 */
+const REMINDER_RUN_BREAKERS = new Set<TimelineItem['kind']>([
+  'generation',
+  'divider',
+  'compaction',
+  'compaction-notice',
+  'compaction-progress',
+  'error',
+  'interrupted',
+  'plugin-message',
+  'discarded-turn',
+]);
+
+/**
+ * 同一个提醒连续触发的历史轮次合成一行（半小时巡检一晚上能刷几十块，正常对话被淹）。
+ * - 身份用 reminderSeriesKey（label，没 label 退回 note 原文）：自动续期的重复提醒 id 不变，
+ *   但会话手动重新 remind_me 挂的那条 id 每次都换，拿 id 分组会把同一件事拆成一堆。
+ * - 只合并相邻轮次：别的用户轮次一来就断开，不同提醒不混。
+ * - 最新一轮不折，和自动折叠轮次的约定一致：刚跑完那轮的回复不能在看的时候被收走；
+ *   下一次触发时它才并进聚合行、计数 +1。单次触发同理保持原样。
+ * - 聚合行默认收起，展开才逐次平铺原文与那一轮的回复。
+ * 纯函数。
+ */
+function foldReminderTurns(
+  items: TimelineItem[],
+  expandedKeys: ReadonlySet<string>
+): TimelineItem[] {
+  const lastUserIndex = items.findLastIndex((item) => item.kind === 'user' && !item.deliveryState);
+  const result: TimelineItem[] = [];
+  let index = 0;
+  while (index < items.length) {
+    const injection = reminderInjectionOf(items[index]);
+    const first: InjectedReminder | undefined = injection?.reminders[0];
+    if (!injection || !first) {
+      result.push(items[index]);
+      index += 1;
+      continue;
+    }
+    const seriesKey = reminderInjectionKey(injection);
+    const flat: TimelineItem[] = [];
+    const turns: Extract<TimelineItem, { kind: 'reminder-turns' }>['turns'] = [];
+    let end = index;
+    while (end < items.length) {
+      const row = items[end];
+      if (row.kind === 'user') {
+        if (end === lastUserIndex) break;
+        const own = reminderInjectionOf(row);
+        const ownFirst = own?.reminders[0];
+        if (!own || !ownFirst || reminderInjectionKey(own) !== seriesKey) break;
+        turns.push({
+          key: row.key,
+          ...(row.timestamp !== undefined ? { at: row.timestamp } : {}),
+          ...(row.turnDurationMs !== undefined ? { durationMs: row.turnDurationMs } : {}),
+          text: own.body,
+          rows: [],
+        });
+      } else if (REMINDER_RUN_BREAKERS.has(row.kind)) {
+        break;
+      } else {
+        turns.at(-1)?.rows.push(row);
+      }
+      flat.push(row);
+      end += 1;
+    }
+    if (turns.length < 2) {
+      // 单次触发就是现在这一块，别为它多造一层；也是「最新一轮」的出口
+      if (flat.length === 0) {
+        result.push(items[index] as TimelineItem);
+        index += 1;
+      } else {
+        result.push(...flat);
+        index = end;
+      }
+      continue;
+    }
+    // key 取最后一条触发：往前加载历史只在这串前面续，key 不变才不会整段重挂
+    const key = `${REMINDER_TURNS_PREFIX}${turns[turns.length - 1]?.key}`;
+    const expanded = expandedKeys.has(key);
+    const { label } = first;
+    result.push({
+      kind: 'reminder-turns',
+      key,
+      ...(label ? { label } : {}),
+      expanded,
+      turns,
+    });
+    if (expanded)
+      for (const turn of turns) {
+        result.push({
+          kind: 'reminder-turn',
+          key: turn.key,
+          ...(turn.at !== undefined ? { at: turn.at } : {}),
+          ...(turn.durationMs !== undefined ? { durationMs: turn.durationMs } : {}),
+          text: turn.text,
+        });
+        result.push(...turn.rows);
+      }
+    index = end;
+  }
+  return result;
+}
+
 function prepareTimeline(
   rawItems: TimelineItem[],
   running: boolean,
@@ -2230,18 +2377,19 @@ function prepareTimeline(
   const items = pairTurnDiscards(rawItems, expandedKeys);
   const autoCollapse = prep.autoCollapseCompletedTurns === true;
   const turnOverrides = prep.turnOverrides;
-  const origLastUserIndex = items.findLastIndex(
-    (item) => item.kind === 'user' && !item.deliveryState
-  );
+  // 提醒轮次先聚合：聚合行本身就是「一轮已经收好了」，轮次折叠既不碰它也吞不掉它
+  let sourceItems: TimelineItem[] = foldReminderTurns(items, expandedKeys);
   // 正在生成的最新一轮不折叠。自动折叠只作用于历史轮次。压缩标记和错误行不随轮次隐藏。
-  let sourceItems: TimelineItem[] = items;
   if (autoCollapse || (turnOverrides && turnOverrides.size > 0)) {
+    const lastUserIndex = sourceItems.findLastIndex(
+      (item) => item.kind === 'user' && !item.deliveryState
+    );
     const nextItems: TimelineItem[] = [];
     let idx = 0;
-    while (idx < items.length) {
-      const item = items[idx];
+    while (idx < sourceItems.length) {
+      const item = sourceItems[idx];
       if (item.kind === 'user') {
-        const isLastUser = idx === origLastUserIndex;
+        const isLastUser = idx === lastUserIndex;
         const defaultCollapsed = autoCollapse && !isLastUser && item.canCollapse === true;
         const isCollapsed =
           !item.deliveryState &&
@@ -2251,8 +2399,8 @@ function prepareTimeline(
         nextItems.push(isCollapsed ? { ...item, collapsed: true } : item);
         idx += 1;
         if (isCollapsed) {
-          while (idx < items.length && items[idx].kind !== 'user') {
-            const hidden = items[idx];
+          while (idx < sourceItems.length && !isTurnBoundary(sourceItems[idx])) {
+            const hidden = sourceItems[idx];
             if (!isTurnSwallowable(hidden)) nextItems.push(hidden);
             idx += 1;
           }
@@ -2532,6 +2680,11 @@ function foldPrepared(
  * - foldToolOnlyTurns：秘书会话里没有实质回复的一轮，工具卡片也收成「已工作」一行。有回复或失败则保持展开。
  * 纯函数。
  */
+/** 轮次边界：user 行开始一轮；提醒聚合行也是一轮已经收好的边界，不被上一轮连坐吞掉 */
+function isTurnBoundary(item: TimelineItem): boolean {
+  return item.kind === 'user' || item.kind === 'reminder-turns';
+}
+
 function isTurnStart(item: TimelineItem, previous: TimelineItem | undefined): boolean {
   if (item.kind === 'plugin-message') return previous?.kind !== 'plugin-message';
   return item.kind === 'user' && !item.deliveryState;

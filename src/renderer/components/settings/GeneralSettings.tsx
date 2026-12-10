@@ -14,6 +14,7 @@ import {
 } from '@shared/updater/channel';
 import { CHANNEL_METADATA_MISSING_TEXT } from '@shared/updater/checkError';
 import { isAutoRestartMode } from '@shared/updater/idleRestart';
+import { isAbsolutePathLike } from '@shared/worktreeRoot';
 import { AnimatePresence, MotionGlobalConfig, motion, useReducedMotion } from 'framer-motion';
 import * as React from 'react';
 import { ManualInstallActions } from '@/components/app/ManualInstallActions';
@@ -73,6 +74,10 @@ export function GeneralSettings() {
           />
         </SettingsRow>
         <NotificationSection />
+      </SettingsSection>
+
+      <SettingsSection rowId="general.git" title={t('Git')}>
+        <GitExecutableSection />
       </SettingsSection>
 
       <SettingsSection rowId="general.network" title={t('Network')}>
@@ -295,6 +300,53 @@ function ProxySection() {
         </AnimatePresence>
       )}
     </div>
+  );
+}
+
+/**
+ * git 可执行文件路径：留空 = 自动探测（Windows 会看常见安装目录与注册表）。
+ * 改完立即生效，主进程所有 git 调用都走这个解析，不用重启 App。
+ */
+function GitExecutableSection() {
+  const { t } = useI18n();
+  const gitExecutablePath = useSettingsStore((state) => state.gitExecutablePath);
+  const setGitExecutablePath = useSettingsStore((state) => state.setGitExecutablePath);
+  const [draft, setDraft] = React.useState(gitExecutablePath);
+  const [error, setError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    setDraft(gitExecutablePath);
+  }, [gitExecutablePath]);
+
+  const commit = (value: string) => {
+    const next = value.trim();
+    if (next && !isAbsolutePathLike(next)) {
+      setError(t('Enter an absolute path'));
+      return;
+    }
+    setError(null);
+    setGitExecutablePath(next);
+  };
+
+  return (
+    <SettingsRow
+      rowId="general.git-executable-path"
+      label={t('Git executable path')}
+      description={t(
+        'Leave empty to detect git automatically. Set it when EnsoCode cannot find git, for example a Git for Windows install that was not added to PATH. The app uses it right away; the agent picks it up from PATH after a restart.'
+      )}
+    >
+      <RowTextInput
+        value={draft}
+        placeholder={t('Automatic')}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={() => commit(draft)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') commit(draft);
+        }}
+      />
+      {error && <p className="w-full text-right text-[12px] text-destructive">{error}</p>}
+    </SettingsRow>
   );
 }
 

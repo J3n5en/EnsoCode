@@ -87,6 +87,7 @@ import {
   startRunningSessionsHeartbeat,
 } from './services/exitInterruptHost';
 import { extensionPluginsQuitStep } from './services/extensionPlugins';
+import { setGitExecutablePath } from './services/gitExecutable';
 import {
   closeMemoryDb,
   memoryServiceActive,
@@ -169,7 +170,9 @@ registerLocalImageSchemePrivileges();
 
 // GUI 启动（Dock/Finder）继承 launchd 极简 PATH，pi 的 bash / MCP 子进程会
 // 找不到 node/git。打包版立即前插保底目录；dev 从终端启动，环境本就完整。
-if (app.isPackaged && process.platform !== 'win32') {
+// Windows 不会继承极简 PATH，但 Git for Windows 安装时可以勾掉「add to PATH」，
+// 那边只补探测到的 git.exe 目录（seedPathEntries 按平台区分）。
+if (app.isPackaged) {
   seedProcessPath();
 }
 
@@ -405,12 +408,16 @@ if (!gotTheLock) {
             proxyMode?: unknown;
             customProxyUrl?: unknown;
             customCaCertPath?: unknown;
+            gitExecutablePath?: unknown;
             autoUpdate?: boolean;
           };
         }
       | undefined;
     getProxyConfig().initFromConfig(persisted?.state?.proxyMode, persisted?.state?.customProxyUrl);
     getCaCertConfig().initFromConfig(persisted?.state?.customCaCertPath);
+    setGitExecutablePath(persisted?.state?.gitExecutablePath);
+    // 覆盖路径要等设置读出来才知道，读到了再种一次 PATH（去重，可重复调用）
+    if (app.isPackaged) seedProcessPath();
     startProviderModelRefresh();
     const persistedState = (
       persisted?.state && typeof persisted.state === 'object' ? persisted.state : {}

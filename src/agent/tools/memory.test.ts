@@ -286,10 +286,25 @@ describe('Memory v2 agent tools', () => {
     const readPrepared = regularTools.memory_read.prepareArguments?.({
       topic: 'profile.md',
       space: 'global',
+      offset: '1200.9',
+      heading: '  ## Release Checklist  ',
       projectId: 'strip-me',
     }) as Record<string, unknown>;
-    expect(readPrepared).toEqual({ path: 'profile.md', spaceId: 'global' });
+    expect(readPrepared).toEqual({
+      path: 'profile.md',
+      spaceId: 'global',
+      offset: 1200,
+      heading: '## Release Checklist',
+    });
     assertConformsToSchema(regularTools.memory_read, readPrepared);
+
+    const readNegativeOffset = regularTools.memory_read.prepareArguments?.({
+      path: 'decisions/big.md',
+      offset: -50,
+      heading: '   ',
+    }) as Record<string, unknown>;
+    expect(readNegativeOffset).toEqual({ path: 'decisions/big.md', offset: 0 });
+    assertConformsToSchema(regularTools.memory_read, readNegativeOffset);
 
     const sessionPrepared = regularTools.session_search.prepareArguments?.({
       q: 'ECONNREFUSED',

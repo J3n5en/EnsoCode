@@ -5,6 +5,7 @@ import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { RtkToolStats } from '@shared/rtk';
 import { attachBackgroundCommandHooks, type PreparedBackgroundCommand } from '../backgroundTasks';
 import { ForegroundDetachedError } from '../foregroundCommand';
+import type { ShellCommandTransport } from '../shell/commandTransport';
 import { isWslBashPath, sessionBashConfig } from '../shell/windowsBash';
 import {
   bindPowerShellRtk,
@@ -22,7 +23,7 @@ const MAX_PROCESS_OUTPUT = 1_000_000;
 
 interface BashShellConfig {
   shell: string;
-  commandTransport?: 'argv' | 'stdin';
+  commandTransport?: ShellCommandTransport;
 }
 
 export interface RtkOptimizationOptions {

@@ -42,6 +42,7 @@ import { ChildRunsButton } from './ChildRunsButton';
 import { Composer } from './Composer';
 import { ComposerImageButton } from './ComposerImageButton';
 import { ComposerToolbarItems } from './ComposerToolbarItems';
+import { ConfirmDialog } from './ConfirmDialog';
 import { ConversationStatusIndicator } from './ConversationStatusIndicator';
 import { CoworkerTabs } from './CoworkerTabs';
 import { insertComposerText, requestFocusComposer } from './composerMentionBridge';
@@ -241,6 +242,11 @@ export function ChatView() {
   const project = projects.find((p) => p.id === chrome?.projectId);
   const pickerId = chrome?.id;
   const [localBranch, setLocalBranch] = useState<{ id: string; branch: string }>();
+  const [presetSwitch, setPresetSwitch] = useState<{
+    conversationId: string;
+    presetId: string;
+    model?: { providerId: string; modelId: string };
+  } | null>(null);
   const handleBranchChange = useCallback(
     (branch: string | undefined) =>
       setLocalBranch(pickerId && branch ? { id: pickerId, branch } : undefined),
@@ -398,6 +404,26 @@ export function ChatView() {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <WorktreeMissingDialog conversationId={chrome.parentId} />
+      <ConfirmDialog
+        open={presetSwitch?.conversationId === chrome.id}
+        onOpenChange={(open) => {
+          if (!open) setPresetSwitch(null);
+        }}
+        title={t('Switch preset?')}
+        description={t(
+          'Switching preset changes the system prompt and tools. Prompt cache will miss, and the next turn will be billed for the full context.'
+        )}
+        confirmLabel={t('Switch preset')}
+        onConfirm={() => {
+          if (presetSwitch?.conversationId !== chrome.id) return;
+          useSessionsStore.getState().setPreset(chrome.id, presetSwitch.presetId);
+          if (presetSwitch.model) {
+            useSessionsStore
+              .getState()
+              .setModel(chrome.id, presetSwitch.model.providerId, presetSwitch.model.modelId);
+          }
+        }}
+      />
       <CoworkerTabs
         parentId={chrome.parentId}
         displayedId={chrome.id}
@@ -565,15 +591,22 @@ export function ChatView() {
                       preset: (
                         <PresetPicker
                           presetId={chrome.presetId ?? 'default'}
-                          disabled={chrome.started}
-                          onSelect={(presetId) =>
-                            useSessionsStore.getState().setPreset(chrome.id, presetId)
-                          }
-                          onModel={(model) =>
-                            useSessionsStore
-                              .getState()
-                              .setModel(chrome.id, model.providerId, model.modelId)
-                          }
+                          onSelect={(presetId, model) => {
+                            const apply = () => {
+                              useSessionsStore.getState().setPreset(chrome.id, presetId);
+                              if (model) {
+                                useSessionsStore
+                                  .getState()
+                                  .setModel(chrome.id, model.providerId, model.modelId);
+                              }
+                            };
+                            if (presetId === (chrome.presetId ?? 'default')) return;
+                            if (!hasMessages && !chrome.sessionFile) {
+                              apply();
+                              return;
+                            }
+                            setPresetSwitch({ conversationId: chrome.id, presetId, model });
+                          }}
                         />
                       ),
                       worktree: (

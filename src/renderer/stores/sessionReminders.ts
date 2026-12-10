@@ -1,13 +1,43 @@
 import {
   nextPendingReminder,
   type PendingReminderView,
-  pendingRemindersOf,
+  REMINDER_OVERDUE_GRACE_MS,
   type SessionReminderSummary,
 } from '@shared/reminders';
 import { useEffect, useState } from 'react';
 import { create } from 'zustand';
 
 const TICK_MS = 30_000;
+
+/**
+ * 界面要列出的提醒：未超宽限期的，以及暂停中的（暂停不动 dueAt，过点后仍要能恢复/删除）。
+ * 排序与 pendingRemindersOf 一致：按到点时间升序。
+ */
+export function listedRemindersOf<T extends SessionReminderSummary>(
+  reminders: readonly T[],
+  now: number
+): T[] {
+  return reminders
+    .filter((item) => item.paused === true || item.dueAt > now - REMINDER_OVERDUE_GRACE_MS)
+    .sort((a, b) => a.dueAt - b.dueAt);
+}
+
+export interface ListedReminder {
+  conversationId: string;
+  reminder: SessionReminderSummary;
+}
+
+/** 跨会话的全部提醒，按到点时间升序（暂停的同样按 dueAt 排） */
+export function allListedReminders(
+  byConversation: Record<string, SessionReminderSummary[]>,
+  now: number
+): ListedReminder[] {
+  return Object.entries(byConversation)
+    .flatMap(([conversationId, list]) =>
+      listedRemindersOf(list, now).map((reminder) => ({ conversationId, reminder }))
+    )
+    .sort((a, b) => a.reminder.dueAt - b.reminder.dueAt);
+}
 
 interface SessionRemindersState {
   /** 根会话 id → 提醒摘要列表；启动全量拉取与增量变更推送均按会话整体替换 */
@@ -68,7 +98,21 @@ export function usePendingReminders(
   }, [hasItems]);
   const now = Date.now();
   if (!enabled || !list || list.length === 0) return { reminders: [], now };
-  return { reminders: pendingRemindersOf(list, now), now };
+  return { reminders: listedRemindersOf(list, now), now };
+}
+
+/** 订阅全部会话的提醒（设置页「会话提醒」用），有提醒时 30s 刷新倒计时 */
+export function useAllReminders(): { items: ListedReminder[]; now: number } {
+  const byConversation = useSessionRemindersStore((state) => state.byConversation);
+  const [, setTick] = useState(0);
+  const hasItems = Object.keys(byConversation).length > 0;
+  useEffect(() => {
+    if (!hasItems) return;
+    const timer = setInterval(() => setTick((n) => n + 1), TICK_MS);
+    return () => clearInterval(timer);
+  }, [hasItems]);
+  const now = Date.now();
+  return { items: allListedReminders(byConversation, now), now };
 }
 
 /** 订阅单个会话的下一条未到点提醒；只在有提醒时启 30s 刷新定时器以更新剩余时间与过期退出 */

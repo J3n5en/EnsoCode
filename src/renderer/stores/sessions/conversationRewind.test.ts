@@ -101,10 +101,13 @@ describe('canWakeConversationForRewind', () => {
 });
 
 describe('canShowConversationFork', () => {
-  it('已 spawn 主会话仅 idle 且非 spawning 显示', () => {
+  it('已 spawn 主会话 idle 或 running 且非 spawning 显示，failed 不显示', () => {
     expect(canShowConversationFork(root({ started: true }))).toBe(true);
     expect(canShowConversationFork(root({ started: true, spawning: true }))).toBe(false);
-    expect(canShowConversationFork(root({ started: true, status: 'running' }))).toBe(false);
+    expect(canShowConversationFork(root({ started: true, status: 'running' }))).toBe(true);
+    expect(
+      canShowConversationFork(root({ started: true, status: 'running', spawning: true }))
+    ).toBe(false);
     expect(canShowConversationFork(root({ started: true, status: 'failed' }))).toBe(false);
   });
 

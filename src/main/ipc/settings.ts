@@ -29,6 +29,7 @@ import { normalizeSshTimeoutSeconds } from '@shared/sshTimeout';
 import { isEditMode, resolveEditMode } from '@shared/types/editMode';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { appDesktop } from '../services/desktopHooks';
+import { setGitExecutablePath } from '../services/gitExecutable';
 import { readStoredOauthCredentialKeys } from '../services/oauthProviders';
 import {
   parseTrayPreventDisplaySleep,
@@ -113,6 +114,7 @@ export const SETTINGS_STATE_FIELDS = [
   'proxyMode',
   'customProxyUrl',
   'customCaCertPath',
+  'gitExecutablePath',
   'openChangesOnFileEdit',
   'fileOpenRules',
   'contextMenuOpen',
@@ -122,6 +124,7 @@ export const SETTINGS_STATE_FIELDS = [
   'autoCollapseTurns',
   'quoteSelectionButton',
   'learnButtonEnabled',
+  'reminderBarVisible',
   'composerToolbar',
   'collapseCompletedActivity',
   'collapseLiveActivity',
@@ -264,6 +267,8 @@ const CONFIG_SYNC_EXCLUDED_STATE_FIELDS = new Set<SettingsStateField>([
   'proxyMode',
   'customProxyUrl',
   'customCaCertPath',
+  // 本机 git 安装位置：同一台机器上的绝对路径，跨机同步没有意义
+  'gitExecutablePath',
   'sshTimeoutSeconds',
   'backgroundImageEnabled',
   'backgroundSourceType',
@@ -819,6 +824,10 @@ export function patchSettingsState(
     targetValue = config;
   } else if (targetField === 'agy') {
     targetValue = parseAgySettings(value);
+  } else if (targetField === 'gitExecutablePath') {
+    if (typeof value !== 'string') return { ok: false, error: 'Invalid git executable path' };
+    // 留空 = 自动探测；有值就是个命令路径，解析见 services/gitExecutable
+    targetValue = value.trim();
   }
   const current = readSettings() ?? {};
   const persisted =
@@ -839,15 +848,29 @@ export function patchSettingsState(
       state: nextState,
     },
   };
-  return scheduleWrite(next, sender, broadcast)
-    ? { ok: true, previous, value: targetValue }
-    : { ok: false, error: `Failed to write settings field: ${field}` };
+  if (!scheduleWrite(next, sender, broadcast)) {
+    return { ok: false, error: `Failed to write settings field: ${field}` };
+  }
+  // 路径改了立刻生效：git 调用点每次都用当前的解析结果，用户不用重启 App
+  if (targetField === 'gitExecutablePath') setGitExecutablePath(targetValue);
+  return { ok: true, previous, value: targetValue };
 }
 
 function objectRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
+}
+
+/**
+ * 需要即时生效的本机副作用。renderer 的整份设置写走 SETTINGS_WRITE_KEY，不经
+ * patchSettingsState，所以两条路都要同步一次，否则用户改完路径得重启 App 才生效。
+ * 字段缺席（局部写）时不动，避免把已设置的值清掉。
+ */
+function syncGitExecutablePath(settingsValue: unknown): void {
+  const state = objectRecord(objectRecord(settingsValue)?.state);
+  if (!state || !('gitExecutablePath' in state)) return;
+  setGitExecutablePath(state.gitExecutablePath);
 }
 
 /** 当前设置 state 快照（本机配置 CLI 读取用） */
@@ -1320,6 +1343,7 @@ export function registerSettingsHandlers(): void {
       else next[name] = merged;
       // 内容没变（流式中 renderer 的确认号写回、同值重写）：不重写整份 settings.json、不广播
       if (!kept && isDeepStrictEqual(merged, current[name])) return true;
+      if (name === 'enso-settings') syncGitExecutablePath(kept ?? merged);
       // 补回了后台模型时 sender 也要重读，否则它的旧快照下次又会写回
       return scheduleWrite(
         next,
@@ -1333,6 +1357,7 @@ export function registerSettingsHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.SETTINGS_WRITE, async (event, data: unknown) => {
     const record = objectRecord(data);
     if (!record) return false;
+    syncGitExecutablePath(record['enso-settings']);
     const kept = withRefreshedProviderModels(readSettings(), record['enso-settings']);
     return kept
       ? scheduleWrite({ ...record, 'enso-settings': kept }, event.sender, 'all-renderers')

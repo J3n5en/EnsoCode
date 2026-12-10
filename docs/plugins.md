@@ -461,7 +461,7 @@ export function activate(enso) {
 
 ### 向会话发消息
 
-`session.inject({ text, images?, sessionId?, deliverAs?, triggerTurn?, trusted? })` 把一条消息加进会话。需要 `agent.inject`。消息在会话里单独成行，标明「来自插件 <名称>」和插件 id，样式与用户消息、模型回复都不同，正文按 markdown 显示，不显示包裹标签。
+`session.inject({ text, images?, sessionId?, deliverAs?, triggerTurn?, kind?, trusted? })` 把一条消息加进会话。需要 `agent.inject`。消息在会话里单独成行，标明「来自插件 <名称>」和插件 id，样式与用户消息、模型回复都不同，正文按 markdown 显示，不显示包裹标签。
 
 模型侧按用户角色收到，整段包在 `<untrusted-content source="plugin:<插件 id>">…</untrusted-content>` 里。正文里的开始、结束标签会被转义，不能提前闭合，也不能伪造新的一层。插件不用自己再包。旧版插件已经把整段包成同来源的一层时，宿主不会再叠一层。
 
@@ -474,6 +474,7 @@ export function activate(enso) {
 - 每个插件 10 秒内最多 5 条，超过返回 `RATE_LIMITED`。只有参数不合法和目标未授权被拒的不计入；目标会话没在运行（`INJECT_FAILED`）也计入。
 - `deliverAs`：`nextTurn`（缺省，并入下一轮）、`steer`（插入正在进行的回复）、`followUp`（当前回复结束后排队）。
 - `triggerTurn: true` 时会话空闲也会立即开始一轮。
+- `kind: 'alert'`：插件声明这条消息是提醒类事件。宿主只认这个值，其它值和缺省一样按普通消息投递；声明为 `alert` 后不再按 enso.github 的旧文案做兼容静音，`triggerTurn` 按插件给的原样生效。
 - 文本不超过 32K 字符。
 - `images` 是 `[{ data, mimeType }]`，`data` 为 base64，`mimeType` 只能是 `image/png`、`image/jpeg`、`image/webp`、`image/gif`；最多 10 张，每张 base64 不超过 7M 字符。图片随文字一起交给模型，不合法返回 `INVALID_ARGS`。
 
@@ -539,7 +540,7 @@ export function activate(enso) {
 
 ### 常驻与定时任务
 
-`resident: true` 的插件启用后就拉起进程并一直运行，意外退出 5 秒后重启；同时最多 5 个常驻插件，超出的不启动并在设置页显示原因。清单 `schedules` 声明的任务按间隔执行，同一个任务上一次没跑完时跳过这一次；设置页显示最近一次的运行时间和错误。停用插件后常驻进程退出、定时任务停止。崩溃停用规则同样适用。
+`resident: true` 的插件启用后就拉起进程并一直运行，意外退出 5 秒后重启。清单 `schedules` 声明的任务按间隔执行，同一个任务上一次没跑完时跳过这一次；设置页显示最近一次的运行时间和错误。停用插件后常驻进程退出、定时任务停止。崩溃停用规则同样适用。
 
 宿主按（插件，任务 id）把每次开始运行的时间记在本地，应用重启不会让计时归零。应用启动或插件启用时：从没跑过、或距上次开始已满一个间隔的任务立刻跑一次，错过多少次都只补这一次；没满的只等剩下的时间。之后按固定间隔继续。停用保留这份记录，卸载时一起删掉，重装后按从没跑过处理。
 
@@ -802,7 +803,7 @@ const { status } = await enso.ui.notify('构建完成', 'main 分支 #128 通过
 | 剪贴板 | 1MB |
 | 动态注册 | 工具 50 个，命令 20 个 |
 | 定时任务 | 最多 10 个，间隔 60–86400 秒，单次缺省 60 秒 |
-| 常驻插件 | 同时 5 个，意外退出 5 秒后重启 |
+| 常驻插件 | 已启用的全部拉起，意外退出 5 秒后重启 |
 | 插件间调用 | 嵌套 3 层 |
 | 透传环境变量 | 20 个 |
 | 界面调用 | 参数与返回值各 1MB；命令 60 秒，声明过的渲染方法按声明（最长 120 秒），其余 2 秒 |

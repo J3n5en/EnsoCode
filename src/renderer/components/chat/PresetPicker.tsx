@@ -10,15 +10,11 @@ import { useSettingsStore } from '@/stores/settings';
 
 interface PresetPickerProps {
   presetId: string;
-  onSelect: (presetId: string) => void;
-  /** 插件预设声明了模型时，把输入框模型切过去 */
-  onModel?: (model: { providerId: string; modelId: string }) => void;
-  /** 会话已开始后预设固化，不能中途替换（skill/MCP/指令在 spawn 时注入） */
+  onSelect: (presetId: string, model?: { providerId: string; modelId: string }) => void;
   disabled?: boolean;
 }
 
-/** composer 工具行的预设选择：pill 触发 + 默认/自定义预设列表（会话开始前可选，之后只读） */
-export function PresetPicker({ presetId, onSelect, onModel, disabled }: PresetPickerProps) {
+export function PresetPicker({ presetId, onSelect, disabled }: PresetPickerProps) {
   const { t } = useI18n();
   const presets = useSettingsStore((state) => state.presets);
   const pluginPresets = useEnabledPluginPresets();
@@ -64,11 +60,10 @@ export function PresetPicker({ presetId, onSelect, onModel, disabled }: PresetPi
               key={option.id}
               type="button"
               onClick={() => {
-                onSelect(option.id);
                 const preset = presets.find((item) => item.id === option.id);
                 const overlays = presetOverlayIds(preset);
                 const model = pluginPresetModel(overlays.at(-1) ?? option.id, pluginPresets);
-                if (model) onModel?.(model);
+                onSelect(option.id, model ?? undefined);
                 setOpen(false);
               }}
               className={cn(

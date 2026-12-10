@@ -1303,7 +1303,60 @@ describe('插件能力', () => {
     });
   });
 
-  it('常驻不超过 5 个，意外退出 5 秒后重拉', async () => {
+  it('启用超过 5 个常驻插件时全部拉起，且都能收到通知', async () => {
+    const ids = ['a.a', 'a.b', 'a.c', 'a.d', 'a.e', 'a.f'];
+    const { service } = createService();
+    for (const id of ids) {
+      await install(service, {
+        'enso-plugin.json': manifest({
+          id,
+          name: id,
+          permissions: ['agent.tool', 'agent.observe', 'process.background'],
+          resident: true,
+          contributes: {
+            agentTools: [{ name: 'lookup', description: '查询', parameters: { type: 'object' } }],
+            events: [{ event: 'agent_end', mode: 'observe' }],
+          },
+        }),
+        'main.mjs': `const hits = [];
+          export function activate(enso) {
+            enso.events.on('agent_end', (data) => { hits.push(data.text); });
+            enso.tools.register('lookup', async () => hits.join(','));
+          }`,
+      });
+      await service.setEnabled(id, true);
+    }
+    service.startBackground();
+    await vi.waitFor(() => {
+      const listed = service.list();
+      expect(
+        listed
+          .filter((item) => item.running)
+          .map((item) => item.id)
+          .sort()
+      ).toEqual(ids);
+      expect(listed.map((item) => item.lastError)).toEqual(ids.map(() => undefined));
+    });
+    await service.dispatchEvent({
+      sessionId: 's',
+      projectRoot: null,
+      event: 'agent_end',
+      data: { text: 'done' },
+    });
+    await vi.waitFor(async () => {
+      for (const id of ids) {
+        const result = await service.callTool({
+          toolName: `plugin_${id.replaceAll('.', '-')}__lookup`,
+          args: {},
+          sessionId: 's',
+          projectRoot: null,
+        });
+        expect(result.content).toBe('done');
+      }
+    });
+  });
+
+  it('常驻插件意外退出 5 秒后重拉', async () => {
     vi.useFakeTimers();
     const children: EventEmitter[] = [];
     const { service } = createService(
@@ -1341,36 +1394,28 @@ describe('插件能力', () => {
       },
       { sharedHost: false }
     );
-    for (const id of ['a.a', 'a.b', 'a.c', 'a.d', 'a.e', 'a.f']) {
-      await install(service, {
-        'enso-plugin.json': manifest({
-          id,
-          name: id,
-          permissions: ['process.background'],
-          resident: true,
-          contributes: {},
-        }),
-        'main.mjs': 'export function activate() {}',
-      });
-      await service.setEnabled(id, true);
-    }
+    await install(service, {
+      'enso-plugin.json': manifest({
+        id: 'a.a',
+        name: 'a.a',
+        permissions: ['process.background'],
+        resident: true,
+        contributes: {},
+      }),
+      'main.mjs': 'export function activate() {}',
+    });
+    await service.setEnabled('a.a', true);
     const offset = children.length;
     service.startBackground();
     await vi.advanceTimersByTimeAsync(0);
-    const running = () =>
-      service
-        .list()
-        .filter((item) => item.running)
-        .map((item) => item.id);
-    expect(running()).toEqual(['a.a', 'a.b', 'a.c', 'a.d', 'a.e']);
-    expect(service.list().find((item) => item.id === 'a.f')?.lastError?.message).toContain('上限');
+    expect(service.list().find((item) => item.id === 'a.a')?.running).toBe(true);
     children[offset]?.emit('exit', 1);
     const crashLog = await service.logs('a.a');
     expect(crashLog).toContain('[warn] [lifecycle] 进程意外退出 code=1');
     expect(crashLog).toContain('[lifecycle] 常驻进程将在 5 秒后重启');
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(children.length).toBe(offset + 6);
-    expect(running()).toContain('a.a');
+    expect(children.length).toBe(offset + 2);
+    expect(service.list().find((item) => item.id === 'a.a')?.running).toBe(true);
   });
 
   describe('子会话来源', () => {

@@ -670,3 +670,61 @@ describe('GitChangesView AI 生成提交信息', () => {
     expect(textarea().value).toBe('feat: generated');
   });
 });
+
+describe('GitChangesView 按失败原因给文案', () => {
+  // 用户报「有 .git 却被显示不是 Git 仓库」：面板旧实现直接贴 Main 的原始 message，
+  // 不看 code，找不到 git 和真的不是仓库看起来一模一样
+  it('找不到 git 时提示安装或设置路径，不说不是仓库', async () => {
+    harness.git.status.mockResolvedValue({
+      ok: false,
+      code: 'missing-git',
+      error: '找不到 git 可执行文件，请在设置里指定 Git 路径。',
+    });
+    await render();
+    const text = container.textContent ?? '';
+    expect(text).toContain('Git was not found');
+    expect(text).toContain('Git executable path');
+    expect(text).not.toContain('Not a git repository');
+  });
+
+  it('真正不是仓库时才说不是仓库', async () => {
+    harness.git.status.mockResolvedValue({
+      ok: false,
+      code: 'not-repo',
+      error: 'fatal: not a git repository (or any of the parent directories): .git',
+    });
+    await render();
+    expect(container.textContent).toContain('Not a git repository');
+  });
+
+  it('dubious ownership 显示原因与可手动执行的修复命令', async () => {
+    harness.git.status.mockResolvedValue({
+      ok: false,
+      code: 'dubious-ownership',
+      error:
+        'git 拒绝了该仓库：它的所有者与当前用户不一致（/srv/repo）。可在终端运行 git config --global --add safe.directory "/srv/repo" 修复后重试。',
+    });
+    await render();
+    const text = container.textContent ?? '';
+    expect(text).toContain('owned by another user');
+    expect(text).toContain('git config --global --add safe.directory "/srv/repo"');
+  });
+
+  it('超时给出超时说明', async () => {
+    harness.git.status.mockResolvedValue({ ok: false, code: 'timeout', error: 'git timed out' });
+    await render();
+    const text = container.textContent ?? '';
+    expect(text).toContain('did not respond in time');
+    expect(text).not.toContain('Not a git repository');
+  });
+
+  it('未识别的失败仍显示原始错误', async () => {
+    harness.git.status.mockResolvedValue({
+      ok: false,
+      code: 'git-error',
+      error: 'fatal: something else broke',
+    });
+    await render();
+    expect(container.textContent).toContain('fatal: something else broke');
+  });
+});

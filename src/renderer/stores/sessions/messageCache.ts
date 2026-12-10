@@ -144,13 +144,14 @@ export function chatSurfaceBusy(conversation: {
   status?: string;
   historyLoadAttempted?: boolean;
   syncStalled?: boolean;
+  historyLoadFailed?: boolean;
   queuedStart?: unknown;
 }): boolean {
   if (conversation.queuedStart) return false;
   if (conversation.status === 'running') return true;
   if (hasAuthoritativeMessages(conversation.messages, conversation.priorGenerations)) return false;
-  // 准备超时降级：读历史不再锁输入；spawn 仍在途时发出去不会真正投递，继续锁到重试
-  if (conversation.syncStalled) return conversation.spawning;
+  // 准备超时或读历史失败降级：读历史不再锁输入；spawn 仍在途时发出去不会真正投递，继续锁到重试
+  if (conversation.syncStalled || conversation.historyLoadFailed) return conversation.spawning;
   return needsHistoryHydration(conversation) || conversation.spawning;
 }
 
@@ -168,11 +169,13 @@ export function chatTimelineActivity(conversation: {
   historyLoadAttempted?: boolean;
   historyLoading?: boolean;
   syncStalled?: boolean;
+  historyLoadFailed?: boolean;
   queuedStart?: unknown;
 }): 'working' | 'loading' | null {
   if (conversation.queuedStart) return null;
   if (conversation.status === 'running') return 'working';
-  if (conversation.syncStalled) return null;
+  // 降级态（等超时 / 读失败）：空态给文案 + 重试入口，不冒充「正在读取历史…」
+  if (conversation.syncStalled || conversation.historyLoadFailed) return null;
   if (conversation.historyLoading) return 'loading';
   if (
     conversation.spawning ||
@@ -210,6 +213,8 @@ type EvictableConversation = {
   priorGenerations?: { pages: readonly unknown[] };
   lastActiveAt?: number;
   status?: string;
+  syncStalled?: boolean;
+  historyLoadFailed?: boolean;
   toolOutputs?: Record<string, unknown>;
   toolTodos?: Record<string, unknown>;
   toolStartedAt?: Record<string, unknown>;
@@ -320,6 +325,8 @@ function evictColdMessageBodies<T extends EvictableConversation>(
       historyBaseIndex: undefined,
       historyLoading: undefined,
       historyLoadAttempted: undefined,
+      ...(conversation.syncStalled ? { syncStalled: undefined } : {}),
+      ...(conversation.historyLoadFailed ? { historyLoadFailed: undefined } : {}),
       ...(keepToolRuntime
         ? {}
         : {

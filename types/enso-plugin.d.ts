@@ -157,6 +157,8 @@ export interface EnsoInjectInput {
   sessionId?: string;
   deliverAs?: 'nextTurn' | 'steer' | 'followUp';
   triggerTurn?: boolean;
+  /** 插件自报的消息种类。宿主只认 `'alert'`（提醒类事件），其它值当作没传 */
+  kind?: 'alert';
   /** 同一外部对象只投给认领它的会话，例如 `github:acme/app#1:review` */
   claimKey?: string;
   claimLabel?: string;

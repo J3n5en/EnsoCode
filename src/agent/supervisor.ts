@@ -102,7 +102,14 @@ import {
   qoderProviderConfig,
 } from '@shared/providers/qoder';
 import { looksLikeRefusal } from '@shared/refusalRetry';
-import { REMINDER_MAX_DELAY_MS, REMINDERS_FILE, toReminderSummary } from '@shared/reminders';
+import {
+  buildReminder,
+  REMINDER_MAX_DELAY_MS,
+  REMINDER_MAX_PER_OWNER,
+  REMINDERS_FILE,
+  type SessionReminder,
+  toReminderSummary,
+} from '@shared/reminders';
 import type { RequestBodyUsage } from '@shared/requestBodyUsage';
 import { SECRETARY_BRIEF_CUSTOM_TYPE } from '@shared/secretary/generation';
 import { turnCalledSilenceTurn, turnRequestedSilence } from '@shared/secretary/silence';
@@ -370,7 +377,7 @@ import {
   type EvictionCandidate,
   selectEvictable,
 } from './sessionEviction';
-import { branchSessionFromPersistedFile, resolveForkLeafId } from './sessionFork';
+import { branchSessionFromPersistedFile, leafInOpenTurn, resolveForkLeafId } from './sessionFork';
 import { createSessionCommandTool } from './sessionShell';
 import { sessionTempDir } from './sessionTempDir';
 import { killRunGroup, sweepOrphanRuns } from './shell/detachedRun';
@@ -1248,6 +1255,8 @@ export class SessionSupervisor {
   private readonly reminders: ReminderStore;
   /** 已请 Main 叫醒的根会话：同一会话在途只发一次，收到 fire/clear 或隔 60 秒才重发 */
   private readonly reminderDueSent = new Map<string, number>();
+  /** 界面「立即运行」时会话还没打开：记下提醒 id，打开后随到点提醒一起投（不动排期） */
+  private readonly reminderFireNow = new Map<string, Set<string>>();
   /** 已请 Main 打开、打开后要把待投递通知交给新一轮的会话 */
   private readonly wakeOnOpen = new Set<string>();
   /** spawn 尚未注册完就到达的内置工具开关，注册后补用 */
@@ -1452,6 +1461,14 @@ export class SessionSupervisor {
     const now = Date.now();
     const texts: string[] = [];
     let chain = 0;
+    const fireNow = this.reminderFireNow.get(id);
+    if (fireNow) {
+      this.reminderFireNow.delete(id);
+      for (const reminderId of fireNow) {
+        const item = this.reminders.find(id, reminderId);
+        if (item) texts.push(this.fireNowNotice(item));
+      }
+    }
     for (const item of this.reminders.due(now)) {
       if (item.sessionId !== id) continue;
       if (child && !managed.agentRun) {
@@ -1480,6 +1497,30 @@ export class SessionSupervisor {
       return;
     }
     this.deliverNotification(id, text);
+  }
+
+  /** 立即运行的通知：重复提醒附上原排期的下一次时间，单次提醒保持原样等到点 */
+  private fireNowNotice(item: SessionReminder): string {
+    return reminderNotice(item, undefined, {
+      nextDueAt: item.everyMs !== undefined ? item.dueAt : undefined,
+      expired: false,
+    });
+  }
+
+  /** 界面「立即运行」：投一次提醒内容，不改 dueAt / everyMs / expiresAt，也不消费单次提醒 */
+  private fireReminderNow(sessionId: string, reminderId: string): void {
+    const item = this.reminders.find(sessionId, reminderId);
+    if (!item) return;
+    if (this.sessions.has(sessionId)) {
+      this.deliverNotification(sessionId, this.fireNowNotice(item));
+      return;
+    }
+    const pending = this.reminderFireNow.get(sessionId) ?? new Set<string>();
+    pending.add(reminderId);
+    this.reminderFireNow.set(sessionId, pending);
+    // 正在打开：就绪时 wakeAfterOpen 会补投
+    if (this.spawning.has(sessionId)) return;
+    this.options.emit({ type: 'session-reminder-due', sessionId });
   }
 
   private restartDataDir(): string {
@@ -2215,7 +2256,31 @@ export class SessionSupervisor {
     }
     if (command.type === 'reminders-clear') {
       this.reminderDueSent.delete(command.sessionId);
+      this.reminderFireNow.delete(command.sessionId);
       this.reminders.clear(command.sessionId, command.reminderId);
+      return;
+    }
+    if (command.type === 'reminders-save') {
+      const existing = command.reminderId
+        ? this.reminders.find(command.sessionId, command.reminderId)
+        : undefined;
+      if (command.reminderId && !existing) return;
+      if (!existing && this.reminders.list(command.sessionId).length >= REMINDER_MAX_PER_OWNER)
+        return;
+      const built = buildReminder(
+        { id: this.reminders.newId(), sessionId: command.sessionId, now: Date.now(), existing },
+        command.draft
+      );
+      if (!built.ok) return;
+      this.reminders.upsert(built.reminder);
+      return;
+    }
+    if (command.type === 'reminders-pause') {
+      this.reminders.setPaused(command.sessionId, command.reminderId, command.paused);
+      return;
+    }
+    if (command.type === 'reminders-fire-now') {
+      this.fireReminderNow(command.sessionId, command.reminderId);
       return;
     }
     const identity =
@@ -2878,7 +2943,8 @@ export class SessionSupervisor {
         return;
       case 'fork': {
         const managed = this.must(command.identity);
-        if (managed.status !== 'idle' || managed.childIdentity) {
+        // 子会话和 failed 不能分叉。running 可以，但只从已经写完的轮次。
+        if (managed.childIdentity || managed.status === 'failed') {
           this.options.emit({
             type: 'fork-done',
             identity: managed.identity,
@@ -2888,13 +2954,14 @@ export class SessionSupervisor {
           });
           return;
         }
+        const branch = managed.session.sessionManager.getBranch();
         const entryId = resolveForkLeafId(
-          managed.session.sessionManager.getBranch(),
+          branch,
           command.entryId
             ? { entryId: command.entryId }
             : { turnIndexFromEnd: command.turnIndexFromEnd ?? 0 }
         );
-        if (!entryId) {
+        if (!entryId || leafInOpenTurn(managed.status, branch, entryId)) {
           this.options.emit({
             type: 'fork-done',
             identity: managed.identity,
@@ -2904,10 +2971,13 @@ export class SessionSupervisor {
           });
           return;
         }
+        // pi 1.8 起 SessionManager.open 不带 sessionDir 时，新会话（这里是分叉产物）落在
+        // cwd 的默认会话目录，而不是源文件所在目录；用父会话自己的自定义目录，保持分叉落在同一处
         const branched = branchSessionFromPersistedFile(
           managed.session.sessionManager,
           entryId,
-          (sessionFile) => SessionManager.open(sessionFile)
+          (sessionFile) =>
+            SessionManager.open(sessionFile, managed.session.sessionManager.getCustomSessionDir())
         );
         this.options.emit({
           type: 'fork-done',

@@ -288,7 +288,7 @@ export const PLUGIN_HOST_APIS = [
   'tool.progress',
   /** 写一份产出文件；args { name, text | base64, mime? }，返回 { id, name, size, mime } */
   'artifact.write',
-  /** 向会话注入消息；args { sessionId?, text, images?, deliverAs?, triggerTurn?, trusted? } */
+  /** 向会话注入消息；args { sessionId?, text, images?, deliverAs?, triggerTurn?, kind?, trusted? } */
   'session.inject',
   /** 认领一个外部对象；args { key, sessionId?, label?, group?, subscribedAt?, candidates? } */
   'claims.claim',

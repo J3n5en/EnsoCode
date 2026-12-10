@@ -3,9 +3,12 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 import {
+  formatReminderDuration,
   formatReminderInterval,
   ownedByRoot,
+  parseReminderDelay,
   parseReminderFile,
+  pauseReminder,
   REMINDER_DEFAULT_EXPIRES_MS,
   REMINDER_LABEL_MAX,
   REMINDER_LATE_MS,
@@ -16,6 +19,7 @@ import {
   REMINDER_MIN_EVERY_MS,
   REMINDER_PROMPT_MAX,
   type ReminderFile,
+  resumeReminder,
   rootIdOfReminder,
   type SessionReminder,
 } from '@shared/reminders';
@@ -46,7 +50,7 @@ export class ReminderStore {
     const loadedAt = Date.now();
     this.lateAtLoad = new Set(
       this.data.reminders
-        .filter((item) => loadedAt - item.dueAt > REMINDER_LATE_MS)
+        .filter((item) => !item.paused && loadedAt - item.dueAt > REMINDER_LATE_MS)
         .map((item) => item.id)
     );
     this.arm();
@@ -67,10 +71,21 @@ export class ReminderStore {
     return this.data.reminders.filter((item) => ownedByRoot(item.sessionId, rootId));
   }
 
+  /** 到点的提醒；暂停的一律不算到点 */
   due(now: number): SessionReminder[] {
     return this.data.reminders
-      .filter((item) => item.dueAt <= now)
+      .filter((item) => !item.paused && item.dueAt <= now)
       .sort((a, b) => a.dueAt - b.dueAt);
+  }
+
+  /**
+   * 按根会话归属查找：界面按根会话列出自己与子代理的提醒，管理动作也得按同一边界找到它们。
+   * id 在整个文件里唯一（newId 不重复），不会和别的会话串。
+   */
+  find(rootId: string, id: string): SessionReminder | undefined {
+    return this.data.reminders.find(
+      (item) => item.id === id && ownedByRoot(item.sessionId, rootId)
+    );
   }
 
   newId(): string {
@@ -83,6 +98,30 @@ export class ReminderStore {
   add(reminder: SessionReminder): void {
     this.data.reminders.push(reminder);
     this.commit([rootIdOfReminder(reminder.sessionId)]);
+  }
+
+  /** 界面新建或编辑：同 id 原地替换，否则追加 */
+  upsert(reminder: SessionReminder): void {
+    const index = this.data.reminders.findIndex(
+      (item) => item.id === reminder.id && item.sessionId === reminder.sessionId
+    );
+    if (index === -1) this.data.reminders.push(reminder);
+    else {
+      const next = [...this.data.reminders];
+      next[index] = reminder;
+      this.data.reminders = next;
+    }
+    this.commit([rootIdOfReminder(reminder.sessionId)]);
+  }
+
+  /** 界面暂停 / 恢复；恢复时按剩余时间重排下一次 */
+  setPaused(owner: string, id: string, paused: boolean, now = Date.now()): boolean {
+    const found = this.find(owner, id);
+    if (!found) return false;
+    const next = paused ? pauseReminder(found, now) : resumeReminder(found, now);
+    if (next === found) return true;
+    this.upsert(next);
+    return true;
   }
 
   cancel(owner: string, id: string): boolean {
@@ -219,8 +258,16 @@ export class ReminderStore {
     }
     const now = Date.now();
     let next = Number.POSITIVE_INFINITY;
-    for (const item of this.data.reminders)
+    let armed = false;
+    for (const item of this.data.reminders) {
+      if (item.paused) continue;
+      armed = true;
       next = Math.min(next, item.dueAt > now ? item.dueAt : (this.retryAt ?? now));
+    }
+    if (!armed) {
+      this.retryAt = undefined;
+      return;
+    }
     this.timer = setTimeout(() => this.tick(), Math.min(Math.max(0, next - now), MAX_TIMER_MS));
     this.timer.unref?.();
   }
@@ -234,34 +281,6 @@ export class ReminderStore {
       this.arm();
     }
   }
-}
-
-const DURATION_RE =
-  /^(\d+(?:\.\d+)?)\s*(s|sec|secs|seconds?|m|min|mins|minutes?|h|hr|hrs|hours?|d|days?)?$/i;
-
-/** "90s" / "5m" / "2h" / "7d"，裸数字按秒 */
-export function parseReminderDelay(value: string): number | undefined {
-  const match = DURATION_RE.exec(value.trim());
-  if (!match) return undefined;
-  const amount = Number(match[1]);
-  const unit = (match[2] ?? 's').toLowerCase()[0];
-  const factor =
-    unit === 'd' ? 86_400_000 : unit === 'h' ? 3_600_000 : unit === 'm' ? 60_000 : 1_000;
-  const ms = amount * factor;
-  return Number.isFinite(ms) ? Math.round(ms) : undefined;
-}
-
-export function formatReminderDuration(ms: number): string {
-  const seconds = Math.max(0, Math.round(ms / 1000));
-  if (seconds < 120) return `${seconds} seconds`;
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 120) return `${minutes} minutes`;
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  if (hours < 48) return rest ? `${hours} hours ${rest} minutes` : `${hours} hours`;
-  const days = Math.floor(hours / 24);
-  const remHours = hours % 24;
-  return remHours ? `${days} days ${remHours} hours` : `${days} days`;
 }
 
 /** 本地时区的 ISO 时间（带偏移） */
@@ -563,9 +582,11 @@ export function reminderNotice(
       : repeat?.expired
         ? ` This repeating reminder (every ${formatReminderInterval(reminder.everyMs)}) has reached its expiry and will not fire again.`
         : ` This is a repeating reminder (every ${formatReminderInterval(reminder.everyMs)}, automatically re-armed${repeat?.nextDueAt ? ` for ${localIso(repeat.nextDueAt)}` : ''}): do NOT call remind_me again to re-arm it; call turn_discard if nothing changed, or reminder_cancel(id="${reminder.id}") once done.`;
-  return [
-    `Reminder ${reminder.id}${reminder.label ? ` "${reminder.label}"` : ''} is due: you set it yourself with remind_me ` +
-      `at ${localIso(reminder.createdAt)}, due ${localIso(reminder.dueAt)}.${late}${repeatNote} Your note:`,
-    reminder.prompt,
-  ].join('\n');
+  const origin =
+    reminder.origin === 'user'
+      ? `Reminder ${reminder.id}${reminder.label ? ` "${reminder.label}"` : ''} is due: the user set it in Settings ` +
+        `at ${localIso(reminder.createdAt)}, due ${localIso(reminder.dueAt)}. Do not cancel it unless it is done with its purpose.`
+      : `Reminder ${reminder.id}${reminder.label ? ` "${reminder.label}"` : ''} is due: you set it yourself with remind_me ` +
+        `at ${localIso(reminder.createdAt)}, due ${localIso(reminder.dueAt)}.`;
+  return [`${origin}${late}${repeatNote} The note:`, reminder.prompt].join('\n');
 }

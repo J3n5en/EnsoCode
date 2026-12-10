@@ -1067,7 +1067,7 @@ describe('rewind 在 failed 状态放行、running 仍拦截', () => {
       expect(agentFork).toHaveBeenCalledTimes(1);
     });
 
-    it('非 idle 或 historyOnly 的分支会话仍不能分支', async () => {
+    it('运行中的最后一轮与 historyOnly 不能分支', async () => {
       seedLineage({ second: 'parent' }, { status: 'running' });
       await expect(
         sessionsModule.useSessionsStore.getState().forkFromMessage('second', 0)
@@ -1077,6 +1077,17 @@ describe('rewind 在 failed 状态放行、running 仍拦截', () => {
         sessionsModule.useSessionsStore.getState().forkFromMessage('second', 0)
       ).resolves.toBe(null);
       expect(agentFork).not.toHaveBeenCalled();
+    });
+
+    it('运行中可以从更早的轮次分支，来源会话保持 running', async () => {
+      seedLineage({ second: 'parent' }, { status: 'running' });
+      await expect(
+        sessionsModule.useSessionsStore.getState().forkFromMessage('second', 1)
+      ).resolves.toBe('forked');
+      expect(agentFork).toHaveBeenCalledWith('second', 'forked', { turnIndexFromEnd: 1 });
+      expect(sessionsModule.useSessionsStore.getState().conversations.second.status).toBe(
+        'running'
+      );
     });
 
     it('分支会话可以回退，回退后仍保留分支来源', () => {
@@ -1143,17 +1154,31 @@ describe('rewind 在 failed 状态放行、running 仍拦截', () => {
         expect(agentFork).toHaveBeenCalledWith('parent', 'forked', { turnIndexFromEnd: 1 });
       });
 
-      it('层级上限、非 idle、定位不到时仍拒绝', async () => {
+      it('层级上限、failed、定位不到时仍拒绝', async () => {
         seedLineage(
           { parent: undefined, second: 'parent', third: 'second' },
           { messages: compacted() }
         );
         const store = sessionsModule.useSessionsStore.getState();
         await expect(store.forkFromTurn('third', 1)).resolves.toBe(null);
-        seedLineage({ parent: undefined }, { messages: compacted(), status: 'running' });
+        seedLineage({ parent: undefined }, { messages: compacted(), status: 'failed' });
         await expect(store.forkFromTurn('parent', 1)).resolves.toBe(null);
         seedLineage({ parent: undefined }, { messages: [summary('S')] });
         await expect(store.forkFromTurn('parent', 0)).resolves.toBe(null);
+        expect(agentFork).not.toHaveBeenCalled();
+      });
+
+      it('运行中可以从更早轮次分叉，最后一轮不行，来源保持 running', async () => {
+        seedLineage({ parent: undefined }, { messages: compacted(), status: 'running' });
+        const store = sessionsModule.useSessionsStore.getState();
+        await expect(store.forkFromTurn('parent', 1)).resolves.toBe('forked');
+        expect(agentFork).toHaveBeenCalledWith('parent', 'forked', { entryId: 'u1' });
+        expect(sessionsModule.useSessionsStore.getState().conversations.parent.status).toBe(
+          'running'
+        );
+        agentFork.mockClear();
+        nextConversationId = 'forked-open';
+        await expect(store.forkFromTurn('parent', 7)).resolves.toBe(null);
         expect(agentFork).not.toHaveBeenCalled();
       });
 

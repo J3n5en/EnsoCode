@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
 import { win32 } from 'node:path';
 import { type BashOperations, getShellConfig } from '@earendil-works/pi-coding-agent';
+import { parseGitForWindowsInstallPath } from '../../shared/gitForWindows';
 
 /**
  * Windows 上「本地命令壳 = bash」到底是哪个 bash.exe。
@@ -48,15 +49,8 @@ export interface WindowsBashProbe {
   run: (file: string, args: string[]) => string | undefined;
 }
 
-/** `reg query ... /v InstallPath` 输出里取出 InstallPath；其它行与非 REG_SZ 一律忽略 */
-export function parseGitForWindowsInstallPath(stdout: string | undefined): string | undefined {
-  if (!stdout) return undefined;
-  for (const line of stdout.split(/\r?\n/)) {
-    const match = /^\s*InstallPath\s+REG_[A-Z_]+\s+(\S.*?)\s*$/i.exec(line);
-    if (match?.[1]) return match[1];
-  }
-  return undefined;
-}
+/** 与 main 侧找 git.exe 共用同一份注册表解析 */
+export { parseGitForWindowsInstallPath };
 
 /**
  * PATH 目录，按 Windows 的方式读（键名不分大小写、条目可带引号）。直接读环境变量而不是

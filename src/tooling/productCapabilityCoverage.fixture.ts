@@ -130,6 +130,7 @@ export const SETTINGS_DATA_COVERAGE = {
   proxyMode: surfaces('general.proxy-mode'),
   customProxyUrl: surfaces('general.custom-proxy-url'),
   customCaCertPath: excluded('Device-local CA certificate file path for TLS trust.'),
+  gitExecutablePath: excluded('Device-local git executable path; not an Enso capability.'),
   openChangesOnFileEdit: excluded('Renderer side-panel preference; not an Enso capability.'),
   fileOpenRules: excluded('Device-local user file opening preferences; not an Enso capability.'),
   contextMenuOpen: excluded('Device-local preference for right-clicking chat file links.'),
@@ -145,6 +146,9 @@ export const SETTINGS_DATA_COVERAGE = {
     'Renderer floating quote button preference; not an Enso capability.'
   ),
   learnButtonEnabled: excluded('Renderer composer button preference; not an Enso capability.'),
+  reminderBarVisible: excluded(
+    'Renderer reminder bar visibility preference; scheduling is unaffected.'
+  ),
   composerToolbar: excluded(
     'Renderer composer toolbar pin/order preference; not an Enso capability.'
   ),
@@ -359,6 +363,7 @@ export const SETTINGS_ACTION_COVERAGE = {
   setProxyMode: surfaces('general.proxy-mode'),
   setCustomProxyUrl: surfaces('general.custom-proxy-url'),
   setCustomCaCertPath: excluded('Device-local CA certificate file path for TLS trust.'),
+  setGitExecutablePath: excluded('Device-local git executable path; not an Enso capability.'),
   setOpenChangesOnFileEdit: excluded('Renderer side-panel preference; not an Enso capability.'),
   setFileOpenRules: excluded('Device-local user file opening preferences; not an Enso capability.'),
   setContextMenuOpen: excluded('Device-local preference for right-clicking chat file links.'),
@@ -377,6 +382,9 @@ export const SETTINGS_ACTION_COVERAGE = {
     'Renderer floating quote button preference; not an Enso capability.'
   ),
   setLearnButtonEnabled: excluded('Renderer composer button preference; not an Enso capability.'),
+  setReminderBarVisible: excluded(
+    'Renderer reminder bar visibility preference; scheduling is unaffected.'
+  ),
   setComposerToolbar: excluded(
     'Renderer composer toolbar pin/order preference; not an Enso capability.'
   ),
@@ -866,6 +874,18 @@ export const IPC_PRODUCT_COVERAGE = {
   ),
   AGENT_REMINDERS_CANCEL: excluded(
     'Desktop ReminderBar, GoalBar and /goal clear control to cancel pending session reminders; renderer-only, not an Enso capability.'
+  ),
+  AGENT_REMINDERS_SAVE: excluded(
+    'Desktop Settings control to create or edit a session reminder; renderer-only, not an Enso capability.'
+  ),
+  AGENT_REMINDERS_PAUSE: excluded(
+    'Desktop Settings and ReminderBar control to pause or resume a session reminder; renderer-only, not an Enso capability.'
+  ),
+  AGENT_REMINDERS_RUN_NOW: excluded(
+    'Desktop Settings control to deliver a session reminder once without changing its schedule; renderer-only, not an Enso capability.'
+  ),
+  AGENT_REMINDERS_DETAIL: excluded(
+    'Read-only full reminder records (including prompts) for the desktop Settings editor; renderer-only, not an Enso capability.'
   ),
   AGENT_REMINDERS_CHANGED: excluded(
     'Main-to-renderer push of pending session reminder updates for the desktop sidebar and GoalBar.'

@@ -186,7 +186,6 @@ class InterceptDeadlineError extends Error {
     super('拦截总时长已用尽');
   }
 }
-const RESIDENT_LIMIT = 5;
 const RESIDENT_RESTART_MS = 5_000;
 /** 定时任务 / session_open 唤醒的非驻留插件空闲宽限，短于交互调用默认 5 分钟 */
 const BACKGROUND_IDLE_MS = 60_000;
@@ -2739,10 +2738,12 @@ export class ExtensionPluginService {
     const manifest = this.enabledManifest(pluginId) ?? this.gateManifests.get(pluginId);
     const bridge = this.options.sessionBridge?.() ?? null;
     if (!manifest || !bridge) return { ok: false, error: '当前环境不能注入消息' };
+    // githubPollQuiet 的文案解析只对 enso.github < 0.6.2 的老消息生效，等老用户基本升级后再整块删掉。
     const quiet = this.pollQuiet().apply({
       pluginId,
       sessionId: input.sessionId,
       text: input.text,
+      ...(input.kind ? { kind: input.kind } : {}),
     });
     const source = this.records.find((record) => record.id === pluginId)?.source;
     const trust = resolveInjectTrust({
@@ -2864,9 +2865,9 @@ export class ExtensionPluginService {
     if (this.isDisposed) return;
     this.armSchedules();
     if (!this.background) return;
-    const residents = this.enabled()
-      .filter((entry) => entry.manifest.resident && entry.manifest.main)
-      .sort((a, b) => (a.id < b.id ? -1 : 1));
+    const residents = this.enabled().filter(
+      (entry) => entry.manifest.resident && entry.manifest.main
+    );
     for (const entry of residents) {
       const live = this.processes.get(entry.id)?.running === true || this.starting.has(entry.id);
       if (live || this.residentTimers.has(entry.id)) continue;
@@ -2874,25 +2875,8 @@ export class ExtensionPluginService {
     }
   }
 
-  private residentCount(): number {
-    let count = 0;
-    for (const [id, proc] of this.processes) {
-      if (this.enabledManifest(id)?.resident && (proc.running || this.starting.has(id))) count += 1;
-    }
-    for (const id of this.residentTimers.keys()) {
-      if (this.starting.has(id) || this.processes.get(id)?.running) continue;
-      if (this.enabledManifest(id)?.resident) count += 1;
-    }
-    return count;
-  }
-
   private startResident(id: string): void {
     if (this.isDisposed) return;
-    if (this.residentCount() >= RESIDENT_LIMIT) {
-      this.recordError(id, '常驻插件已达上限（5），未启动');
-      this.touch();
-      return;
-    }
     if (this.processes.get(id)?.running || this.starting.has(id)) return;
     this.starting.add(id);
     void this.bootResident(id);

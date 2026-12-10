@@ -152,6 +152,9 @@ export function ChatSessionTimeline({
   const syncStalled = useSessionsStore(
     (state) => state.conversations[conversationId]?.syncStalled === true
   );
+  const historyLoadFailed = useSessionsStore(
+    (state) => state.conversations[conversationId]?.historyLoadFailed === true
+  );
   const queuedStart = useSessionsStore((state) => state.conversations[conversationId]?.queuedStart);
   /** 应用退出打断的一轮：正文里被吞掉的模型错误不再渲染，底部钉系统提示 */
   const interrupted = useSessionsStore((state) => state.conversations[conversationId]?.interrupted);
@@ -229,6 +232,7 @@ export function ChatSessionTimeline({
     historyLoadAttempted,
     historyLoading,
     syncStalled,
+    historyLoadFailed,
   });
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState('');
@@ -378,7 +382,7 @@ export function ChatSessionTimeline({
               : undefined
           }
           onRetrySync={
-            !readOnly && syncStalled && !running
+            !readOnly && (syncStalled || historyLoadFailed) && !running
               ? () => useSessionsStore.getState().retrySessionSync(conversationId)
               : undefined
           }

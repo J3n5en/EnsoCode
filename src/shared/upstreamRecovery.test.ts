@@ -157,6 +157,57 @@ describe('classifyUpstreamError', () => {
       }).kind
     ).toBe('permanent');
   });
+
+  it('把 Google AI Ultra 月度额度用完的 429 标成 quota，并解析紧凑重置时间', () => {
+    const now = Date.parse('2026-09-04T00:00:00Z');
+    const monthly = classifyUpstreamError(
+      {
+        statusCode: 429,
+        error:
+          "429 You've reached your monthly Google AI Ultra allowance in third-party apps. Resets in 12d 4h. Learn more: https://ai.dev/connect",
+      },
+      now
+    );
+    expect(monthly.kind).toBe('quota');
+    expect(monthly.reason).toBe('google-ai-ultra-monthly-allowance');
+    expect(monthly.hint).toBe(
+      'Monthly Google AI Ultra third-party allowance is exhausted. Switch to a Gemini API key to continue.'
+    );
+    expect(monthly.resetAt).toBe(now + (12 * 24 + 4) * HOUR);
+
+    const synthesized = classifyUpstreamError(
+      {
+        error:
+          '429 Monthly Google AI Ultra allowance reached (resets in 5h 18m). Use a Gemini API key until then. Learn more: https://ai.dev/connect',
+      },
+      now
+    );
+    expect(synthesized.kind).toBe('quota');
+    expect(synthesized.reason).toBe('google-ai-ultra-monthly-allowance');
+    expect(synthesized.resetAt).toBe(now + 5 * HOUR + 18 * MIN);
+
+    const minutes = classifyUpstreamError(
+      {
+        error: '429 Monthly Google AI Ultra allowance reached (resets in 7m).',
+      },
+      now
+    );
+    expect(minutes.kind).toBe('quota');
+    expect(minutes.resetAt).toBe(now + 7 * MIN);
+  });
+
+  it('按分钟突发 429 和计划外模型 429 不标成月度额度用完', () => {
+    for (const error of [
+      '429 Resource has been exhausted (e.g. check quota).',
+      '429 Rate limit exceeded',
+      '429 Too Many Requests',
+      '429 gemini-4-neon is not available on the Google AI Ultra plan. Choose another model.',
+    ]) {
+      const result = classifyUpstreamError({ statusCode: 429, error });
+      expect(result.kind, error).toBe('transient');
+      expect(result.reason, error).not.toBe('google-ai-ultra-monthly-allowance');
+    }
+  });
 });
 
 describe('nextUpstreamRetryAt', () => {

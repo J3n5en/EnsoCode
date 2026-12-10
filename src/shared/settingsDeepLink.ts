@@ -29,6 +29,7 @@ export const SETTINGS_CATEGORIES = [
   'botTemplates',
   'secretary',
   'contacts',
+  'reminders',
 ] as const;
 
 export type SettingsCategory = (typeof SETTINGS_CATEGORIES)[number];

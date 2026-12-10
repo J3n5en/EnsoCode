@@ -7,6 +7,7 @@ import type {
   SessionReadTurn,
   SessionSearchHit,
 } from '@shared/memory/v2';
+import { redactSecrets } from '@shared/redactSecrets';
 import { parseSearchQuery, passesRelevanceGate } from './fts';
 import type { MemoryV2Store } from './store';
 
@@ -540,7 +541,8 @@ function extractEntryFromJsonlLine(line: string): CachedMessageEntry | null {
     rawText = obj.text;
   }
 
-  const text = stripLongTermMemoryBlock(rawText);
+  // 条目文本的唯一出口：FTS 落盘、内存扫描片段与原文窗口都从这里取，统一在此脱敏
+  const text = redactSecrets(stripLongTermMemoryBlock(rawText));
   if (!text) return null;
 
   const timestamp =
@@ -591,7 +593,7 @@ function parseTranscriptFileForCache(
     const entryIdx = entries.length;
     entries.push(entry);
     charCount += entry.text.length;
-    indexEntryTokens(entryIdx, entry.text.toLowerCase(), tokenIndex, asciiWords);
+    indexEntryTokens(entryIdx, stripIndexNoise(entry.text).toLowerCase(), tokenIndex, asciiWords);
     if (entry.timestampMs !== null) {
       if (minTsMs === null || entry.timestampMs < minTsMs) minTsMs = entry.timestampMs;
       if (maxTsMs === null || entry.timestampMs > maxTsMs) maxTsMs = entry.timestampMs;
@@ -913,6 +915,7 @@ export async function searchSessionTranscripts(
       afterMs,
       beforeMs,
       limit,
+      hasSessionIdFilter: Boolean(sessionIdFilter),
     });
     // FTS5 只做整词/前缀匹配；零命中时回落内存扫描，保住 ASCII 子串（"socket" ⊂ "websocket"）等召回
     if (ftsRes && ftsRes.hits.length > 0) return ftsRes;
@@ -1058,9 +1061,9 @@ export async function searchSessionTranscripts(
     if (!matchedInSession) scoreSummary(target);
   }
 
-  scored.sort((a, b) => b.score - a.score);
+  const selected = rankAndDiversifyCandidates(scored, limit, Boolean(sessionIdFilter));
   return {
-    hits: scored.slice(0, limit).map((item) => ({
+    hits: selected.map((item) => ({
       sessionId: item.target.sessionId,
       projectId: item.target.projectId,
       role: item.role,
@@ -1091,30 +1094,283 @@ function clipTurnText(text: string, maxChars: number): { text: string; truncated
 }
 
 const FTS_MAX_CANDIDATES = 200;
+const INTERLEAVE_MAX_PER_SESSION = 2;
+const DPP_MAX_POOL = 20;
+const DPP_TOP_TERMS = 32;
+
+const DATA_URI_BASE64_RE =
+  /data:(?:image|font|audio|video|application)\/[^;\s"']+;base64,[A-Za-z0-9+/=]{64,}/gi;
+const INLINE_SVG_RE = /<svg\b[\s\S]*?<\/svg>/gi;
+const JWT_BLOB_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
+const LONG_BLOB_RE = /[A-Za-z0-9+/=_-]{64,}/g;
+const HEX_BLOB_RE = /^[0-9a-fA-F]{64,}$/;
+/** 相邻字符类别（小写/大写/数字/分隔符）切换比例：随机 base64 约 0.5–0.8，可读标识符与路径约 0.3 */
+const RANDOM_BLOB_MIN_CLASS_SWITCH_RATIO = 0.45;
+
+function charClass(c: number): number {
+  if (c >= 97 && c <= 122) return 0;
+  if (c >= 65 && c <= 90) return 1;
+  if (c >= 48 && c <= 57) return 2;
+  return 3;
+}
+
+function isOpaqueNoiseBlob(token: string): boolean {
+  if (HEX_BLOB_RE.test(token)) return true;
+  if (token.includes('+') || token.includes('=')) return true;
+  let switches = 0;
+  for (let i = 1; i < token.length; i++) {
+    if (charClass(token.charCodeAt(i)) !== charClass(token.charCodeAt(i - 1))) switches += 1;
+  }
+  return switches / (token.length - 1) >= RANDOM_BLOB_MIN_CLASS_SWITCH_RATIO;
+}
+
+/** 索引前剥离 base64 data URI、内联 SVG 与 >=64 字符的 hex/base64/JWT 噪声块，防止膨胀索引和扭曲 BM25 avgdl */
+function stripIndexNoise(text: string): string {
+  let out = text;
+  if (out.includes('base64,') || out.includes('BASE64,')) {
+    out = out.replace(DATA_URI_BASE64_RE, ' ');
+  }
+  if (out.includes('<svg') || out.includes('<SVG')) {
+    out = out.replace(INLINE_SVG_RE, ' ');
+  }
+  if (out.length >= 64) {
+    out = out.replace(JWT_BLOB_RE, ' ');
+    out = out.replace(LONG_BLOB_RE, (m) => (isOpaqueNoiseBlob(m) ? ' ' : m));
+  }
+  return out;
+}
 
 /** 中英粘连处（"用pnpm跑"）补空格：unicode61 会把整段当一个 token，ASCII 词就检索不到 */
 const CJK_ASCII_BOUNDARY_RE =
   /(?<=[\u3400-\u9fff])(?=[A-Za-z0-9])|(?<=[A-Za-z0-9])(?=[\u3400-\u9fff])/g;
 
-/** 为 FTS5 构造双语可检索 token 串：原文本在中英边界断开（供 unicode61 分词）并追加 CJK 2-gram */
-function buildFtsSearchTokens(text: string): string {
+/** 为 FTS5 构造双语可检索 token 串：先剥离噪声，再在中英边界断开（供 unicode61 分词）并追加 CJK 2-gram */
+export function buildFtsSearchTokens(text: string): string {
+  const cleaned = stripIndexNoise(text);
   const bigrams: string[] = [];
-  const len = text.length;
+  const len = cleaned.length;
   let i = 0;
   while (i < len) {
-    if (isCjk(text.charCodeAt(i))) {
+    if (isCjk(cleaned.charCodeAt(i))) {
       const start = i;
       i += 1;
-      while (i < len && isCjk(text.charCodeAt(i))) i += 1;
+      while (i < len && isCjk(cleaned.charCodeAt(i))) i += 1;
       for (let k = start; k + 1 < i; k++) {
-        bigrams.push(text.slice(k, k + 2));
+        bigrams.push(cleaned.slice(k, k + 2));
       }
       continue;
     }
     i += 1;
   }
-  const spaced = text.replace(CJK_ASCII_BOUNDARY_RE, ' ');
+  const spaced = cleaned.replace(CJK_ASCII_BOUNDARY_RE, ' ');
   return bigrams.length > 0 ? `${spaced}\n${bigrams.join(' ')}` : spaced;
+}
+
+interface RankableCandidate {
+  target: TargetFile;
+  text: string;
+  score: number;
+}
+
+function interleaveBySession<T extends RankableCandidate>(
+  sorted: readonly T[],
+  limit: number,
+  hasSessionIdFilter: boolean
+): T[] {
+  const poolLimit = Math.min(DPP_MAX_POOL, limit * 3);
+  if (hasSessionIdFilter || sorted.length <= 1) {
+    return sorted.slice(0, poolLimit);
+  }
+  const buckets = new Map<string, T[]>();
+  for (let i = 0; i < sorted.length; i++) {
+    const item = sorted[i];
+    const sid = item.target.sessionId;
+    const bucket = buckets.get(sid);
+    if (bucket) {
+      bucket.push(item);
+    } else {
+      buckets.set(sid, [item]);
+    }
+  }
+  if (buckets.size < 2) {
+    return sorted.slice(0, poolLimit);
+  }
+
+  const orderedBuckets = [...buckets.values()];
+  const out: T[] = [];
+  for (let round = 0; round < INTERLEAVE_MAX_PER_SESSION && out.length < poolLimit; round++) {
+    for (let b = 0; b < orderedBuckets.length && out.length < poolLimit; b++) {
+      const bucket = orderedBuckets[b];
+      if (round < bucket.length) out.push(bucket[round]);
+    }
+  }
+  for (let round = INTERLEAVE_MAX_PER_SESSION; out.length < limit; round++) {
+    let added = false;
+    for (let b = 0; b < orderedBuckets.length && out.length < limit; b++) {
+      const bucket = orderedBuckets[b];
+      if (round < bucket.length) {
+        out.push(bucket[round]);
+        added = true;
+      }
+    }
+    if (!added) break;
+  }
+  return out;
+}
+
+function extractTermCounts(text: string): Map<string, number> {
+  const lower = stripIndexNoise(text).toLowerCase();
+  const counts = new Map<string, number>();
+  const len = lower.length;
+  let i = 0;
+  while (i < len) {
+    const c = lower.charCodeAt(i);
+    if (isAsciiAlnum(c)) {
+      const start = i;
+      let hasLetter = isAsciiLower(c);
+      i += 1;
+      while (i < len) {
+        const nc = lower.charCodeAt(i);
+        if (!isAsciiAlnum(nc)) break;
+        if (!hasLetter && isAsciiLower(nc)) hasLetter = true;
+        i += 1;
+      }
+      const wLen = i - start;
+      if ((hasLetter && wLen >= 2) || (!hasLetter && wLen >= 4)) {
+        const w = lower.slice(start, i);
+        counts.set(w, (counts.get(w) ?? 0) + 1);
+      }
+      continue;
+    }
+    if (isCjk(c)) {
+      const start = i;
+      i += 1;
+      while (i < len && isCjk(lower.charCodeAt(i))) i += 1;
+      for (let k = start; k + 1 < i; k++) {
+        const bg = lower.slice(k, k + 2);
+        counts.set(bg, (counts.get(bg) ?? 0) + 1);
+      }
+      continue;
+    }
+    i += 1;
+  }
+  return counts;
+}
+
+function buildNormalizedTfIdfVectors(
+  candidates: readonly RankableCandidate[]
+): Map<string, number>[] {
+  const n = candidates.length;
+  const termCounts = candidates.map((c) => extractTermCounts(c.text));
+  const df = new Map<string, number>();
+  for (const counts of termCounts) {
+    for (const term of counts.keys()) {
+      df.set(term, (df.get(term) ?? 0) + 1);
+    }
+  }
+  return termCounts.map((counts) => {
+    const weighted: [string, number][] = [];
+    for (const [term, tf] of counts) {
+      const idf = Math.log((n + 1) / ((df.get(term) ?? 0) + 1)) + 1;
+      weighted.push([term, (1 + Math.log(tf)) * idf]);
+    }
+    if (weighted.length > DPP_TOP_TERMS) {
+      weighted.sort((a, b) => b[1] - a[1]);
+      weighted.length = DPP_TOP_TERMS;
+    }
+    let normSq = 0;
+    for (let i = 0; i < weighted.length; i++) normSq += weighted[i][1] * weighted[i][1];
+    const norm = Math.sqrt(normSq);
+    const vec = new Map<string, number>();
+    if (norm > 0) {
+      for (let i = 0; i < weighted.length; i++) vec.set(weighted[i][0], weighted[i][1] / norm);
+    }
+    return vec;
+  });
+}
+
+function sparseCosine(a: Map<string, number>, b: Map<string, number>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  const [small, large] = a.size <= b.size ? [a, b] : [b, a];
+  let dot = 0;
+  for (const [term, w] of small) {
+    const lw = large.get(term);
+    if (lw !== undefined) dot += w * lw;
+  }
+  return dot;
+}
+
+/** 轻量增量 Cholesky DPP 多样化：首位必保最高分，后续惩罚近重复栈帧与上下文 */
+function diversifyWithCholeskyDpp<T extends RankableCandidate>(
+  candidates: readonly T[],
+  limit: number
+): T[] {
+  const n = candidates.length;
+  if (n <= 1 || limit <= 0) return candidates.slice(0, Math.max(0, limit));
+  let maxScore = 0;
+  for (let i = 0; i < n; i++) {
+    if (candidates[i].score > maxScore) maxScore = candidates[i].score;
+  }
+  if (maxScore <= 0) return candidates.slice(0, limit);
+
+  const s = candidates.map((c) => Math.max(0, c.score) / maxScore);
+  const vecs = buildNormalizedTfIdfVectors(candidates);
+  const d2 = s.map((v) => v * v);
+  const c: number[][] = Array.from({ length: n }, () => []);
+  const used = new Uint8Array(n);
+  const selected: T[] = [];
+  const targetCount = Math.min(limit, n);
+
+  for (let step = 0; step < targetCount; step++) {
+    let best = -1;
+    let bestVal = -1;
+    for (let i = 0; i < n; i++) {
+      if (!used[i] && d2[i] > bestVal) {
+        bestVal = d2[i];
+        best = i;
+      }
+    }
+    if (best < 0) break;
+    if (bestVal <= 1e-12) {
+      // 剩余候选与已选几乎完全重复：按原始分数补齐，避免截断或除零
+      let fallback = best;
+      for (let i = 0; i < n; i++) {
+        if (!used[i] && candidates[i].score > candidates[fallback].score) fallback = i;
+      }
+      used[fallback] = 1;
+      selected.push(candidates[fallback]);
+      continue;
+    }
+
+    used[best] = 1;
+    selected.push(candidates[best]);
+    if (selected.length >= targetCount) break;
+
+    const dBest = Math.sqrt(bestVal);
+    const cBest = c[best];
+    for (let i = 0; i < n; i++) {
+      if (used[i]) continue;
+      const ci = c[i];
+      let dot = 0;
+      for (let t = 0; t < cBest.length; t++) dot += cBest[t] * ci[t];
+      const kernel = s[best] * s[i] * sparseCosine(vecs[best], vecs[i]);
+      const e = (kernel - dot) / dBest;
+      ci.push(e);
+      d2[i] = Math.max(0, d2[i] - e * e);
+    }
+  }
+  return selected;
+}
+
+function rankAndDiversifyCandidates<T extends RankableCandidate>(
+  scored: T[],
+  limit: number,
+  hasSessionIdFilter: boolean
+): T[] {
+  if (scored.length === 0) return [];
+  scored.sort((a, b) => b.score - a.score);
+  const interleaved = interleaveBySession(scored, limit, hasSessionIdFilter);
+  return diversifyWithCholeskyDpp(interleaved, limit);
 }
 
 function buildFtsMatchParts(terms: readonly string[], termKinds: readonly TermKind[]): string[] {
@@ -1229,6 +1485,7 @@ async function searchSessionTranscriptsViaFts(opts: {
   afterMs: number | undefined;
   beforeMs: number | undefined;
   limit: number;
+  hasSessionIdFilter: boolean;
 }): Promise<SessionSearchResult | null> {
   const parts = buildFtsMatchParts(opts.terms, opts.termKinds);
   if (parts.length === 0 || opts.targets.length === 0) return null;
@@ -1239,10 +1496,10 @@ async function searchSessionTranscriptsViaFts(opts: {
   const ids = [...targetById.keys()];
   const placeholders = ids.map(() => '?').join(',');
   const stmt = opts.db.prepare(
-    `SELECT session_id, entry_id, seq, role, ts, text
+    `SELECT session_id, entry_id, seq, role, ts, text, bm25(session_turns_fts) AS rank
      FROM session_turns_fts
      WHERE session_turns_fts MATCH ? AND session_id IN (${placeholders})
-     ORDER BY bm25(session_turns_fts)
+     ORDER BY rank
      LIMIT ?`
   );
 
@@ -1253,6 +1510,7 @@ async function searchSessionTranscriptsViaFts(opts: {
     role: 'user' | 'assistant';
     ts: string;
     text: string;
+    rank: number | null;
   };
 
   // 先跑 AND 交集（极快且高精度）；仅当结果不足 limit 且多词时回退 OR 补齐部分匹配
@@ -1291,6 +1549,9 @@ async function searchSessionTranscriptsViaFts(opts: {
     const gate = passesRelevanceGate(opts.terms, lowerText);
     if (!gate.pass) continue;
     matchedSessions.add(target.sessionId);
+    const bm25Pos = Math.max(0, -(r.rank ?? 0));
+    const score =
+      (1 + Math.log1p(bm25Pos)) * (0.4 + gate.coverage * 1.2) * (r.role === 'user' ? 1.08 : 1.0);
     scored.push({
       target,
       role: r.role,
@@ -1299,7 +1560,7 @@ async function searchSessionTranscriptsViaFts(opts: {
       ...(r.entry_id ? { entryId: r.entry_id } : {}),
       seq: r.seq,
       ...(r.ts ? { timestamp: r.ts } : {}),
-      score: gate.coverage * 10 + gate.matchedCount + (r.role === 'user' ? 0.5 : 0),
+      score,
     });
   }
 
@@ -1320,13 +1581,13 @@ async function searchSessionTranscriptsViaFts(opts: {
       text: summary,
       lowerText: lower,
       timestamp: target.updatedAt ?? new Date(target.mtimeMs).toISOString(),
-      score: gate.coverage * 8 + gate.matchedCount * 0.8,
+      score: (0.4 + gate.coverage * 1.2) * 0.8,
     });
   }
 
-  scored.sort((a, b) => b.score - a.score);
+  const selected = rankAndDiversifyCandidates(scored, opts.limit, opts.hasSessionIdFilter);
   return {
-    hits: scored.slice(0, opts.limit).map((item) => ({
+    hits: selected.map((item) => ({
       sessionId: item.target.sessionId,
       projectId: item.target.projectId,
       role: item.role,

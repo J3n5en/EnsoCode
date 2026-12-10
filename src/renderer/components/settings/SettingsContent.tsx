@@ -1,5 +1,6 @@
 import type { SettingsDeepLink } from '@shared/settingsDeepLink';
 import {
+  AlarmClock,
   ArrowLeft,
   BarChart3,
   Bot,
@@ -61,6 +62,7 @@ import { EnsoPluginsSettings } from './PluginsSettings';
 import { PresetsSettings } from './PresetsSettings';
 import { PrivacySettings } from './PrivacySettings';
 import { ProvidersSettings } from './ProvidersSettings';
+import { RemindersSettings } from './RemindersSettings';
 import { ResourcesSettings } from './ResourcesSettings';
 import { RuntimeSettings } from './RuntimeSettings';
 import { SecretarySettings } from './SecretarySettings';
@@ -337,6 +339,7 @@ export function SettingsContent({
     { id: 'conversation', icon: MessageSquareText, label: SETTINGS_CATEGORY_LABELS.conversation },
     { id: 'terminal', icon: SquareTerminal, label: SETTINGS_CATEGORY_LABELS.terminal },
     { id: 'runtime', icon: Timer, label: SETTINGS_CATEGORY_LABELS.runtime },
+    { id: 'reminders', icon: AlarmClock, label: SETTINGS_CATEGORY_LABELS.reminders },
     { id: 'providers', icon: Server, label: SETTINGS_CATEGORY_LABELS.providers },
     { id: 'presets', icon: Layers, label: SETTINGS_CATEGORY_LABELS.presets },
     { id: 'agents', icon: Bot, label: SETTINGS_CATEGORY_LABELS.agents },
@@ -638,6 +641,7 @@ export function SettingsContent({
             {activeCategory === 'botTemplates' && <BotTemplatesSettings />}
             {activeCategory === 'secretary' && <SecretarySettings />}
             {activeCategory === 'contacts' && <ContactsSettings />}
+            {activeCategory === 'reminders' && <RemindersSettings />}
           </div>
         </div>
       )}

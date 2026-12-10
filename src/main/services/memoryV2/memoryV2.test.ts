@@ -18,7 +18,6 @@ import type { Complete } from '../memory/distill';
 import {
   AGENTIC_MEMORY_READ_CHUNK_CHARS,
   formatAgenticMemoryReadChunk,
-  resolveSafeProjectPath,
   runAgenticDream,
   runAgenticDreamCycle,
   sandboxCodeFind,
@@ -61,6 +60,7 @@ import {
   selectHighSignalV1Rows,
   type V1MemoryRow,
 } from './migrateV1';
+import { resolveSafeProjectPath } from './projectSandbox';
 import {
   AUTO_DREAM_MIN_COOLDOWN_MS,
   AUTO_DREAM_THRESHOLD,
@@ -1905,6 +1905,44 @@ describe('L2 sessionSearch & v1→v2 Migration', () => {
     svc.close();
   });
 
+  it('memory_read 不传 offset/heading 读短文档时返回形状与分页前一致', async () => {
+    const dir = makeTempDir('enso-read-compat-');
+    const svc = new MemoryV2Service({
+      memoryRoot: () => dir,
+      sessionsDir: () => path.join(dir, 'sessions'),
+      llmResolver: async () => null,
+      transcriptReader: async () => [],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+    });
+    svc.getStore().writeDoc({
+      spaceId: 'proj:compat',
+      relPath: 'decisions/short.md',
+      title: '短决策',
+      body: '保持极简。',
+      source: 'observed',
+      allowResurrect: true,
+    });
+    const res = (await svc.invokeTool(
+      'read',
+      { path: 'decisions/short.md' },
+      { projectId: 'compat' }
+    )) as Record<string, unknown>;
+    expect(res.content).toBe('保持极简。');
+    for (const key of [
+      'truncated',
+      'totalChars',
+      'offset',
+      'nextOffset',
+      'hasMore',
+      'contentHash',
+      'headings',
+    ]) {
+      expect(res).not.toHaveProperty(key);
+    }
+    svc.close();
+  });
+
   it('memory_read 截断不切开 UTF-16 代理对（emoji / CJK 扩展 B）', () => {
     const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
     for (const body of ['😀'.repeat(4000), `x${'😀'.repeat(4000)}`, `x${'𠀀'.repeat(4000)}`]) {
@@ -3586,6 +3624,77 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
     store.close();
   });
 
+  it('writeDoc：observed 写入保留 user_stated 原文但删掉 Pending Conflict 时，挂起冲突原样保留', () => {
+    const dir = makeTempDir('enso-write-guard-conflict-');
+    const store = new MemoryV2Store(dir);
+    const base = {
+      spaceId: 'proj:guard',
+      relPath: 'preferences/reply-language.md',
+      title: '回复语言',
+      keywords: ['中文', '回复'],
+    };
+    const conflict =
+      '## Pending Conflict\n- [2026-12-01] Unconfirmed conflicting observation: 改用英文';
+    store.writeDoc({
+      ...base,
+      body: `- 回复一律使用中文。\n\n${conflict}`,
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+
+    store.writeDoc({ ...base, body: '- 回复一律使用中文。', source: 'observed' });
+    const afterObserved = store.readDoc('proj:guard', 'preferences/reply-language.md');
+    expect(afterObserved?.source).toBe('user_stated');
+    expect(afterObserved?.body).toContain('- 回复一律使用中文。');
+    expect(afterObserved?.body).toContain(conflict);
+
+    store.writeDoc({
+      ...base,
+      body: '- 回复一律使用中文。',
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+    const afterUser = store.readDoc('proj:guard', 'preferences/reply-language.md');
+    expect(afterUser?.body).not.toContain('## Pending Conflict');
+    store.close();
+  });
+
+  it('writeDoc：observed 写入自带 Pending Conflict 节时，旧冲突条目原样保留', () => {
+    const dir = makeTempDir('enso-write-guard-conflict-replace-');
+    const store = new MemoryV2Store(dir);
+    const base = {
+      spaceId: 'proj:guard',
+      relPath: 'preferences/reply-language.md',
+      title: '回复语言',
+      keywords: ['中文', '回复'],
+    };
+    const oldEntry = '- [2026-12-01] Unconfirmed conflicting observation: 改用英文';
+    const newEntry = '- [2026-12-10] 某次会话要求日文回复';
+    store.writeDoc({
+      ...base,
+      body: `- 回复一律使用中文。\n\n## Pending Conflict\n${oldEntry}`,
+      source: 'user_stated',
+      allowResurrect: true,
+    });
+
+    store.writeDoc({
+      ...base,
+      body: `- 回复一律使用中文。\n\n## Pending Conflict\n${newEntry}`,
+      source: 'observed',
+    });
+    const afterObserved = store.readDoc('proj:guard', 'preferences/reply-language.md');
+    expect(afterObserved?.source).toBe('user_stated');
+    expect(afterObserved?.body).toContain('- 回复一律使用中文。');
+    expect(afterObserved?.body).toContain(oldEntry);
+    expect(afterObserved?.body).toContain(newEntry);
+    expect(afterObserved?.body.match(/## Pending Conflict/g)).toHaveLength(1);
+
+    const userBody = `- 回复一律使用中文。\n\n## Pending Conflict\n${newEntry}`;
+    store.writeDoc({ ...base, body: userBody, source: 'user_stated', allowResurrect: true });
+    expect(store.readDoc('proj:guard', 'preferences/reply-language.md')?.body).toBe(userBody);
+    store.close();
+  });
+
   it('内存增量倒排索引在 write / update / delete / rebuildIndexFromDisk 全生命周期保持严格一致', () => {
     const dir = makeTempDir('enso-memidx-sync-');
     const store = new MemoryV2Store(dir);
@@ -4037,6 +4146,45 @@ describe('Memory v2 Core Quality & Performance Upgrades', () => {
     };
     expect(row).toEqual({ status: 'active', superseded_by: null, verified_at: null });
     upgraded.close();
+  });
+
+  it('SQLite 索引库 v8 -> v9：补 code_anchors_json，重复启动与半途迁移都幂等，旧版写法仍可写入', () => {
+    const dir = makeTempDir('enso-schema-v8-v9-');
+    const dbPath = path.join(dir, 'index.db');
+    const seeded = openMemoryV2IndexDb(dbPath);
+    seeded.exec(`
+      ALTER TABLE docs DROP COLUMN code_anchors_json;
+      INSERT INTO docs (id, space_id, rel_path, category, title, abstract, body, source, content_hash, created_at, updated_at)
+      VALUES ('proj:m/decisions/a.md', 'proj:m', 'decisions/a.md', 'decisions', 'A', 'abs', 'body', 'observed', 'hash1', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z');
+      PRAGMA user_version = 8;
+    `);
+    seeded.close();
+
+    const readAnchors = (db: ReturnType<typeof openMemoryV2IndexDb>) =>
+      db.prepare('SELECT code_anchors_json FROM docs WHERE id = ?').get('proj:m/decisions/a.md');
+
+    const upgraded = openMemoryV2IndexDb(dbPath);
+    expect(upgraded.pragma('user_version', { simple: true })).toBe(MEMORY_V2_INDEX_SCHEMA_VERSION);
+    expect(readAnchors(upgraded)).toEqual({ code_anchors_json: '[]' });
+    // 模拟迁移提交前崩溃：列已存在但 user_version 仍为 8
+    upgraded.pragma('user_version = 8');
+    upgraded.close();
+
+    const reopened = openMemoryV2IndexDb(dbPath);
+    expect(reopened.pragma('user_version', { simple: true })).toBe(MEMORY_V2_INDEX_SCHEMA_VERSION);
+    expect(readAnchors(reopened)).toEqual({ code_anchors_json: '[]' });
+    // 回退到旧版（v8 写法不带 code_anchors_json）后对 v9 库写入不报错
+    reopened
+      .prepare(
+        `INSERT INTO docs (id, space_id, rel_path, category, title, abstract, body, source, content_hash, created_at, updated_at)
+         VALUES ('proj:m/decisions/b.md', 'proj:m', 'decisions/b.md', 'decisions', 'B', 'abs', 'body', 'observed', 'hash2', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`
+      )
+      .run();
+    reopened.close();
+
+    const again = openMemoryV2IndexDb(dbPath);
+    expect(again.prepare('SELECT COUNT(*) AS n FROM docs').get()).toEqual({ n: 2 });
+    again.close();
   });
 
   it('检索生命周期语义：默认隐藏 deprecated、includeDeprecated 降权、排除 1-hop 扩展、新鲜核验微幅提权', () => {
