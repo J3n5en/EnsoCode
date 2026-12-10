@@ -244,8 +244,8 @@ export type TimelineItem =
       expanded: boolean;
     }
   /**
-   * 同一个提醒连续触发的轮次：默认一行（label · 触发时间 · 次数），
-   * 点开才平铺每次的注入原文与用时。
+   * 同一个提醒连续触发的历史轮次：默认一行（label · 触发时间 · 次数），
+   * 点开才逐次平铺注入原文与那一轮的回复。最新一轮不折，与自动折叠轮次的约定一致。
    */
   | {
       kind: 'reminder-turns';
@@ -254,15 +254,24 @@ export type TimelineItem =
       seriesKey: string;
       label?: string;
       expanded: boolean;
-      /** 每次触发：原用户行 key（回退/复制用）、触发时间、整轮用时、注入原文 */
+      /** 每次触发：原用户行 key（回退/复制用）、触发时间、整轮用时、注入原文、这一轮的回复行 */
       turns: {
         key: string;
         at?: number;
         durationMs?: number;
         text: string;
+        rows: TimelineItem[];
       }[];
-      /** 这些轮次的回复行，展开时平铺回时间线 */
-      children: TimelineItem[];
+    }
+  /** 聚合行展开后的一次触发：触发时间、整轮用时、完整注入原文，下面跟这一轮的回复行 */
+  | {
+      kind: 'reminder-turn';
+      key: string;
+      /** 原用户行 key，回退与复制用它 */
+      messageKey: string;
+      at?: number;
+      durationMs?: number;
+      text: string;
     }
   /** 插件投递被 turn_discard 丢弃的一轮：收成一行，展开看投递原文 */
   | {
@@ -1123,9 +1132,7 @@ function buildMessageTimeline(
         while (messages[next]?.role === 'system' || messages[next]?.optimistic) next++;
         const hasNextReply = next < messages.length && !isTurnInput(messages[next]);
         const isLastTurn = messageIndex === lastUserMessageIndex;
-        // 提醒注入的轮次不走单轮折叠：它由 foldReminderTurns 按同一提醒聚合成一行
-        const canCollapse =
-          hasNextReply && !(running && isLastTurn) && parseReminderInjection(text) === null;
+        const canCollapse = hasNextReply && !(running && isLastTurn);
         const userItem: Extract<TimelineItem, { kind: 'user' }> = {
           kind: 'user',
           key: `${absIndex}`,
@@ -2256,6 +2263,8 @@ function reminderInjectionOf(item: TimelineItem): ReminderInjection | null {
 }
 
 const REMINDER_TURNS_PREFIX = 'reminder-turns:';
+/** 展开后「某一次触发」的行：前缀与聚合行分开，否则最后一条触发的 key 会和聚合行撞 */
+const REMINDER_FIRE_PREFIX = 'reminder-fire:';
 
 /** 会话状态行：提醒轮次不跨过它们合并，也不收进聚合行里藏起来 */
 const REMINDER_RUN_BREAKERS = new Set<TimelineItem['kind']>([
@@ -2271,16 +2280,17 @@ const REMINDER_RUN_BREAKERS = new Set<TimelineItem['kind']>([
 ]);
 
 /**
- * 同一个提醒连续触发的轮次合成一行（半小时巡检一晚上能刷几十块，正常对话被淹）。
+ * 同一个提醒连续触发的历史轮次合成一行（半小时巡检一晚上能刷几十块，正常对话被淹）。
  * - 身份用 reminderSeriesKey（label，没 label 退回 note 原文）：自动续期的重复提醒 id 不变，
  *   但会话手动重新 remind_me 挂的那条 id 每次都换，拿 id 分组会把同一件事拆成一堆。
  * - 只合并相邻轮次：别的用户轮次一来就断开，不同提醒不混。
- * - 单次触发保持原样；进行中的最后一轮也不折。聚合行默认收起，展开才平铺每次的原文与回复。
+ * - 最新一轮不折，和自动折叠轮次的约定一致：刚跑完那轮的回复不能在看的时候被收走；
+ *   下一次触发时它才并进聚合行、计数 +1。单次触发同理保持原样。
+ * - 聚合行默认收起，展开才逐次平铺原文与那一轮的回复。
  * 纯函数。
  */
 function foldReminderTurns(
   items: TimelineItem[],
-  running: boolean,
   expandedKeys: ReadonlySet<string>
 ): TimelineItem[] {
   const lastUserIndex = items.findLastIndex((item) => item.kind === 'user' && !item.deliveryState);
@@ -2295,13 +2305,13 @@ function foldReminderTurns(
       continue;
     }
     const seriesKey = reminderSeriesKey(first);
-    const rows: TimelineItem[] = [];
+    const flat: TimelineItem[] = [];
     const turns: Extract<TimelineItem, { kind: 'reminder-turns' }>['turns'] = [];
     let end = index;
     while (end < items.length) {
       const row = items[end];
       if (row.kind === 'user') {
-        if (running && end === lastUserIndex) break;
+        if (end === lastUserIndex) break;
         const own = reminderInjectionOf(row);
         const ownFirst = own?.reminders[0];
         if (!own || !ownFirst || reminderSeriesKey(ownFirst) !== seriesKey) break;
@@ -2310,27 +2320,30 @@ function foldReminderTurns(
           ...(row.timestamp !== undefined ? { at: row.timestamp } : {}),
           ...(row.turnDurationMs !== undefined ? { durationMs: row.turnDurationMs } : {}),
           text: own.body,
+          rows: [],
         });
       } else if (REMINDER_RUN_BREAKERS.has(row.kind)) {
         break;
+      } else {
+        turns.at(-1)?.rows.push(row);
       }
-      rows.push(row);
+      flat.push(row);
       end += 1;
     }
     if (turns.length < 2) {
-      // 单次触发就是现在这一块，别为它多造一层；也是「进行中的那一轮」的出口
-      if (rows.length === 0) {
+      // 单次触发就是现在这一块，别为它多造一层；也是「最新一轮」的出口
+      if (flat.length === 0) {
         result.push(items[index] as TimelineItem);
         index += 1;
       } else {
-        result.push(...rows);
+        result.push(...flat);
         index = end;
       }
       continue;
     }
-    const key = `${REMINDER_TURNS_PREFIX}${turns[0]?.key}`;
+    // key 取最后一条触发：往前加载历史只在这串前面续，key 不变才不会整段重挂
+    const key = `${REMINDER_TURNS_PREFIX}${turns[turns.length - 1]?.key}`;
     const expanded = expandedKeys.has(key);
-    const children = rows.filter((row) => row.kind !== 'user');
     const { label } = first;
     result.push({
       kind: 'reminder-turns',
@@ -2339,9 +2352,19 @@ function foldReminderTurns(
       ...(label ? { label } : {}),
       expanded,
       turns,
-      children,
     });
-    if (expanded) result.push(...children);
+    if (expanded)
+      for (const turn of turns) {
+        result.push({
+          kind: 'reminder-turn',
+          key: `${REMINDER_FIRE_PREFIX}${turn.key}`,
+          messageKey: turn.key,
+          ...(turn.at !== undefined ? { at: turn.at } : {}),
+          ...(turn.durationMs !== undefined ? { durationMs: turn.durationMs } : {}),
+          text: turn.text,
+        });
+        result.push(...turn.rows);
+      }
     index = end;
   }
   return result;
@@ -2357,18 +2380,19 @@ function prepareTimeline(
   const items = pairTurnDiscards(rawItems, expandedKeys);
   const autoCollapse = prep.autoCollapseCompletedTurns === true;
   const turnOverrides = prep.turnOverrides;
-  const origLastUserIndex = items.findLastIndex(
-    (item) => item.kind === 'user' && !item.deliveryState
-  );
+  // 提醒轮次先聚合：聚合行本身就是「一轮已经收好了」，轮次折叠既不碰它也吞不掉它
+  let sourceItems: TimelineItem[] = foldReminderTurns(items, expandedKeys);
   // 正在生成的最新一轮不折叠。自动折叠只作用于历史轮次。压缩标记和错误行不随轮次隐藏。
-  let sourceItems: TimelineItem[] = items;
   if (autoCollapse || (turnOverrides && turnOverrides.size > 0)) {
+    const lastUserIndex = sourceItems.findLastIndex(
+      (item) => item.kind === 'user' && !item.deliveryState
+    );
     const nextItems: TimelineItem[] = [];
     let idx = 0;
-    while (idx < items.length) {
-      const item = items[idx];
+    while (idx < sourceItems.length) {
+      const item = sourceItems[idx];
       if (item.kind === 'user') {
-        const isLastUser = idx === origLastUserIndex;
+        const isLastUser = idx === lastUserIndex;
         const defaultCollapsed = autoCollapse && !isLastUser && item.canCollapse === true;
         const isCollapsed =
           !item.deliveryState &&
@@ -2378,8 +2402,8 @@ function prepareTimeline(
         nextItems.push(isCollapsed ? { ...item, collapsed: true } : item);
         idx += 1;
         if (isCollapsed) {
-          while (idx < items.length && items[idx].kind !== 'user') {
-            const hidden = items[idx];
+          while (idx < sourceItems.length && !isTurnBoundary(sourceItems[idx])) {
+            const hidden = sourceItems[idx];
             if (!isTurnSwallowable(hidden)) nextItems.push(hidden);
             idx += 1;
           }
@@ -2391,7 +2415,6 @@ function prepareTimeline(
     }
     sourceItems = nextItems;
   }
-  sourceItems = foldReminderTurns(sourceItems, running, expandedKeys);
   sourceItems = pairExploreFolds(sourceItems, expandedKeys, prep.compact === true);
   const lastUserIndex = sourceItems.findLastIndex(
     (item) => item.kind === 'user' && !item.deliveryState
@@ -2660,6 +2683,11 @@ function foldPrepared(
  * - foldToolOnlyTurns：秘书会话里没有实质回复的一轮，工具卡片也收成「已工作」一行。有回复或失败则保持展开。
  * 纯函数。
  */
+/** 轮次边界：user 行开始一轮；提醒聚合行也是一轮已经收好的边界，不被上一轮连坐吞掉 */
+function isTurnBoundary(item: TimelineItem): boolean {
+  return item.kind === 'user' || item.kind === 'reminder-turns';
+}
+
 function isTurnStart(item: TimelineItem, previous: TimelineItem | undefined): boolean {
   if (item.kind === 'plugin-message') return previous?.kind !== 'plugin-message';
   return item.kind === 'user' && !item.deliveryState;

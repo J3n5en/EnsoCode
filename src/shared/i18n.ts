@@ -924,7 +924,6 @@ export const zhTranslations: Record<string, string> = {
   '{{count}} times': '{{count}} 次',
   '{{label}} · triggered {{time}} · {{count}} times': '{{label}} · {{time}} 触发 · 共 {{count}} 次',
   '{{label}} · {{count}} times': '{{label}} · 共 {{count}} 次',
-  Reminder: '提醒',
   '{{count}} day': '{{count}} 天',
   '{{count}} days': '{{count}} 天',
   'Archive idle conversations': '归档闲置会话',

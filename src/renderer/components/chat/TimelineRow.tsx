@@ -419,8 +419,15 @@ function itemEqual(prev: TimelineRowProps, next: TimelineRowProps): boolean {
             (turn.key === b.turns[i]?.key &&
               turn.at === b.turns[i]?.at &&
               turn.durationMs === b.turns[i]?.durationMs)
-        ) &&
-        a.children.length === b.children.length
+        )
+      );
+    case 'reminder-turn':
+      return (
+        b.kind === 'reminder-turn' &&
+        a.messageKey === b.messageKey &&
+        a.at === b.at &&
+        a.durationMs === b.durationMs &&
+        a.text === b.text
       );
   }
 }
@@ -862,10 +869,7 @@ function RawSyntheticNotice({ tag, body }: { tag: string; body: string }) {
   );
 }
 
-/**
- * 同一个提醒连续触发的轮次：默认一行（label · 触发时间 · 次数），
- * 点开才平铺每次的完整注入原文与用时；每次触发仍可复制原文、回退到那一轮。
- */
+/** 同一个提醒连续触发的历史轮次：一行（label · 最近一次触发钟点 · 次数），点开才逐次展开 */
 function ReminderTurnsRow({
   item,
   onToggle,
@@ -905,30 +909,33 @@ function ReminderTurnsRow({
             : t('{{label}} · {{count}} times', { label, count: item.turns.length })}
         </span>
       </button>
-      {item.expanded && (
-        <div className="mt-1.5 space-y-2 border-t border-border/60 pt-1.5">
-          {item.turns.map((turn) => (
-            <div key={turn.key} data-enso="reminder-turn" className="space-y-1">
-              <div className="flex min-w-0 items-center gap-2 text-[11px]">
-                {typeof turn.at === 'number' && <span>{formatClock(turn.at)}</span>}
-                {turn.durationMs !== undefined && (
-                  <span>
-                    · {t('took {{duration}}', { duration: formatDuration(turn.durationMs) })}
-                  </span>
-                )}
-                {/* 换代前的旧段 key 带前缀，不是消息下标：那里不给回退入口 */}
-                {Number.isFinite(Number(turn.key)) && (
-                  <RewindButton messageIndex={Number(turn.key)} />
-                )}
-                <UserPromptCopy text={turn.text} />
-              </div>
-              <pre className="max-h-64 overflow-auto font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-foreground">
-                {turn.text}
-              </pre>
-            </div>
-          ))}
-        </div>
-      )}
+    </div>
+  );
+}
+
+/** 聚合行展开后的一次触发：触发时间、整轮用时、完整注入原文；原文可复制，那一轮可回退 */
+function ReminderTurnRow({ item }: { item: Extract<TimelineItem, { kind: 'reminder-turn' }> }) {
+  const { t } = useI18n();
+  return (
+    <div data-enso="reminder-turn" className="my-1.5 w-full min-w-0 text-xs">
+      <div
+        data-quote-skip=""
+        className="flex min-w-0 items-center gap-2 text-[11px] text-muted-foreground/80 select-none"
+      >
+        <AlarmClock className="h-3 w-3 shrink-0" />
+        {typeof item.at === 'number' && <span>{formatClock(item.at)}</span>}
+        {item.durationMs !== undefined && (
+          <span>· {t('took {{duration}}', { duration: formatDuration(item.durationMs) })}</span>
+        )}
+        {/* 换代前的旧段 key 带前缀，不是消息下标：那里不给回退入口 */}
+        {Number.isFinite(Number(item.messageKey)) && (
+          <RewindButton messageIndex={Number(item.messageKey)} />
+        )}
+        <UserPromptCopy text={item.text} />
+      </div>
+      <pre className="mt-1 max-h-64 overflow-auto rounded-md bg-muted/30 px-2 py-1.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-foreground">
+        {item.text}
+      </pre>
     </div>
   );
 }
@@ -1833,6 +1840,8 @@ export const TimelineRow = memo(function TimelineRow({
       return <ResumedReplyRow item={item} onToggle={onToggleGroup} />;
     case 'reminder-turns':
       return <ReminderTurnsRow item={item} onToggle={onToggleGroup} />;
+    case 'reminder-turn':
+      return <ReminderTurnRow item={item} />;
     case 'divider':
       return (
         <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
