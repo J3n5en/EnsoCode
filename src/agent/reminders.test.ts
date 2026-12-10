@@ -10,6 +10,7 @@ import {
   REMINDERS_FILE,
   reminderSeriesKey,
   type SessionReminder,
+  toReminderSummary,
 } from '@shared/reminders';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createReminderTools, ReminderStore, reminderNotice } from './reminders';
@@ -475,6 +476,24 @@ describe('到点注入文本与渲染层的聚合约定', () => {
       wrap(reminderNotice(repeating, undefined, { expired: true }))
     );
     expect(expired?.reminders[0]?.id).toBe(repeating.id);
+  });
+
+  it('同一条重复提醒：ReminderBar 的摘要与时间线的解析各取所需，互不改写', () => {
+    const item = reminder({ origin: 'user', everyMs: 30 * 60_000, label: '喝水' });
+    // 输入框上方提醒条（以及侧栏、GoalBar）读的是摘要：id / label / 间隔都在
+    expect(toReminderSummary(item)).toEqual({
+      id: item.id,
+      dueAt: item.dueAt,
+      label: '喝水',
+      everyMs: 30 * 60_000,
+      origin: 'user',
+    });
+    // 时间线解析的是同一条记录的注入原文：两者不互相裁剪
+    const notice = reminderNotice(item);
+    expect(parseReminderInjection(wrap(notice))?.reminders).toEqual([
+      { id: item.id, label: '喝水', prompt: item.prompt },
+    ]);
+    expect(notice).toContain(' The note:');
   });
 
   it('用户在设置里建的提醒（origin=user）注入同样认得', () => {

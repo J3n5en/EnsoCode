@@ -11,11 +11,22 @@ const msg = (role: string, text: string, timestamp: number): ProjectedMessage =>
   timestamp,
 });
 
-/** worker 拼的到点注入（与 src/agent/reminders.ts reminderNotice 一致） */
-const injection = (id: string, label?: string, prompt = '巡检 GTD 半小时'): string =>
-  `<agent-notification>\nReminder ${id}${label === undefined ? '' : ` "${label}"`} is due: you set it yourself with remind_me ` +
-  'at 2026-01-01T06:00:00+08:00, due 2026-01-01T06:30:00+08:00. Your note:\n' +
-  `${prompt}\n</agent-notification>`;
+/**
+ * worker 拼的到点注入（与 src/agent/reminders.ts reminderNotice 一致）：
+ * 会话自己定的 / 用户在设置里建的两种来源，引导句是 `The note:`。
+ */
+const injection = (
+  id: string,
+  label?: string,
+  prompt = '巡检 GTD 半小时',
+  fromSettings = false
+): string =>
+  `<agent-notification>\nReminder ${id}${label === undefined ? '' : ` "${label}"`} is due: ` +
+  (fromSettings
+    ? 'the user set it in Settings at 2026-01-01T06:00:00+08:00, due 2026-01-01T06:30:00+08:00.' +
+      ' Do not cancel it unless it is done with its purpose.'
+    : 'you set it yourself with remind_me at 2026-01-01T06:00:00+08:00, due 2026-01-01T06:30:00+08:00.') +
+  ` The note:\n${prompt}\n</agent-notification>`;
 
 /** 一次提醒轮次：注入 + 一条回复（整轮用时按时间戳差算） */
 const reminderTurn = (
@@ -238,5 +249,22 @@ describe('聚合行与展开行的 key', () => {
     const opened = fold(messages, { expanded: [groups(folded)[0]!.key] });
     const keys = opened.map((item) => item.key);
     expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it('当前注入形态（用户在设置里建的重复提醒）同样聚合成一行', () => {
+    const settingsTurn = (id: string, at: number): ProjectedMessage[] => [
+      msg('user', injection(id, '喝水', '每半小时喝水', true), at),
+      msg('assistant', '好', at + 2_000),
+    ];
+    const folded = fold([
+      ...settingsTurn('r00000110', 1_000),
+      ...settingsTurn('r00000111', 2_000),
+      ...settingsTurn('r00000112', 3_000),
+    ]);
+    const [group] = groups(folded);
+    expect(group?.label).toBe('喝水');
+    expect(group?.turns.map((turn) => turn.at)).toEqual([1_000, 2_000]);
+    // 最新一轮仍展开，与 ReminderBar 的显示开关无关（聚合只读时间线）
+    expect(userRows(folded)).toHaveLength(1);
   });
 });

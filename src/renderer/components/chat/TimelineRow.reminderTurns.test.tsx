@@ -19,7 +19,7 @@ vi.mock('./Markdown', () => ({ Markdown: ({ text }: { text: string }) => text })
 const AT = Date.parse('2026-01-01T07:30:00+08:00');
 const fullText = (id: string, time: string): string =>
   `Reminder ${id} "gtd 半小时巡检" is due: you set it yourself with remind_me at ${time}, due ${time}. ` +
-  'Your note:\n巡检 GTD 半小时，把新进的事项按项目归类。';
+  'The note:\n巡检 GTD 半小时，把新进的事项按项目归类。';
 
 /** 钟点按本机时区渲染，断言用同一个算法算期望值 */
 const clock = (ms: number): string => {
