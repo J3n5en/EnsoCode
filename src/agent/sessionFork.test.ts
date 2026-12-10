@@ -259,6 +259,18 @@ describe('分叉落盘的会话目录', () => {
     manager.appendMessage({
       role: 'assistant',
       content: [{ type: 'text', text: 'done' }],
+      api: 'openai-completions',
+      provider: 'test',
+      model: 'test',
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: 'stop',
       timestamp: 2,
     });
     const sessionFile = manager.getSessionFile();
