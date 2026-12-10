@@ -31,6 +31,8 @@ export interface StatusLineFitInput {
   moreWidth?: number;
   /** 手机布局：没有悬停，所有段都按顺序争取常驻，上下文保底 */
   mobile: boolean;
+  /** 额外常驻段。放得下时和默认常驻段一起留在行内 */
+  pinned?: readonly StatusLineSegmentId[];
 }
 
 /** 手机输入框工具栏已显示模型名：段位仍是默认预设（没改过）时状态栏不再重复，
@@ -57,10 +59,13 @@ export function fitStatusLine({
   triggerWidth = 0,
   moreWidth = triggerWidth,
   mobile,
+  pinned: extraPinned,
 }: StatusLineFitInput): StatusLineFit {
   const pinned = mobile
     ? [...segments]
-    : segments.filter((id, index) => isStatusLineSegmentPinned(id, index));
+    : segments.filter(
+        (id, index) => isStatusLineSegmentPinned(id, index) || extraPinned?.includes(id)
+      );
   const rest = segments.filter((id) => !pinned.includes(id));
   const measured = widths && available !== undefined && segments.every((id) => widths[id] != null);
   if (!measured) return { inline: pinned, hoverable: rest, collapsed: false };

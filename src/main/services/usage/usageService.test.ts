@@ -8,7 +8,9 @@ vi.mock('../oauthProviders', () => ({ getRuntime: vi.fn() }));
 import { costOf, type PricingTable } from '@shared/usage/pricing';
 import { app } from 'electron';
 import { getRuntime } from '../oauthProviders';
+import * as usageAliases from './aliases';
 import { clearLedgerMemory } from './ledgerStore';
+import { buildUsageProjectAliases } from './projectLabel';
 import * as usageServiceModule from './usageService';
 import {
   buildPricingTable,
@@ -233,7 +235,7 @@ describe('getUsageSummary — 时间一致性快照', () => {
     );
 
     const result = await getUsageSummary(1);
-    expect(result.ok).toBe(true);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     if (!result.ok) throw new Error(result.error);
 
     // 单次调用若以调用起点 t1 为唯一时间快照：
@@ -254,6 +256,9 @@ describe('getProviderMonthlyUsage', () => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-usage-monthly-'));
     vi.spyOn(app, 'getPath').mockReturnValue(tmp);
     vi.mocked(getRuntime).mockResolvedValue({ getModels: () => [] } as never);
+    // 同一文件里上一个用例已经把 worktree registry 绑死在另一份 userData 上。
+    // 别名不影响本用例要看的 jsonl / 账本去重。
+    vi.spyOn(usageAliases, 'loadUsageProjectAliases').mockReturnValue(buildUsageProjectAliases());
     clearLedgerMemory();
   });
   afterEach(() => {

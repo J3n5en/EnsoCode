@@ -92,3 +92,33 @@ export interface UsageSummary {
 }
 
 export type UsageSummaryResult = { ok: true; summary: UsageSummary } | { ok: false; error: string };
+
+export interface ProviderMonthlyUsageTotals {
+  input: number;
+  cacheRead: number;
+  output: number;
+  reasoning: number;
+  /** input + cacheRead + output + cacheWrite（output 已含 reasoning） */
+  tokens: number;
+  messages: number;
+}
+
+export interface ProviderMonthlyModelUsage extends ProviderMonthlyUsageTotals {
+  model: string;
+}
+
+export interface ProviderMonthlyUsage {
+  provider: string;
+  /** 本地自然月 YYYY-MM */
+  month: string;
+  /** [monthStart, monthEnd)，本地时区 epoch ms */
+  monthStart: number;
+  monthEnd: number;
+  totals: ProviderMonthlyUsageTotals;
+  /** tokens 降序，相同则 model 升序 */
+  byModel: ProviderMonthlyModelUsage[];
+}
+
+export type ProviderMonthlyUsageResult =
+  | { ok: true; usage: ProviderMonthlyUsage }
+  | { ok: false; error: string };

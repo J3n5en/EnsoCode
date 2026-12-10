@@ -1,5 +1,7 @@
+import { GOOGLE_AI_ULTRA_PROVIDER_ID } from '@shared/providers/googleAiUltra';
 import type { ModelProvider } from '@shared/types';
 import type { AgentSessionCustomEntry } from '@shared/types/agent';
+import { providerIdOfAccountKey } from '@shared/types/oauthProviders';
 
 export interface SessionUsageAccount {
   providerId: string;
@@ -47,6 +49,22 @@ export function resolveSessionUsageAccount(
   };
   const pool = providers.find((entry) => entry.id === actual.providerId);
   return pool?.oauthAccountPool && usageAccountKeyForProvider(pool, actual) ? actual : undefined;
+}
+
+/** 当前会话走 Google AI Ultra 订阅（含 `#n` 账号），而不是 Gemini API key。 */
+export function isGoogleAiUltraSession(
+  providers: readonly ModelProvider[],
+  conversation: UsageAccountConversation | undefined
+): boolean {
+  if (!conversation?.lastProviderId) return false;
+  const provider = providers.find((entry) => entry.id === conversation.lastProviderId);
+  if (
+    provider?.oauthAccountKey &&
+    providerIdOfAccountKey(provider.oauthAccountKey) === GOOGLE_AI_ULTRA_PROVIDER_ID
+  ) {
+    return true;
+  }
+  return providerIdOfAccountKey(conversation.lastProviderId) === GOOGLE_AI_ULTRA_PROVIDER_ID;
 }
 
 /**

@@ -216,6 +216,7 @@ export const IPC_CHANNELS = {
 
   // 本地 token 用量统计
   USAGE_SUMMARY: 'usage:summary',
+  USAGE_PROVIDER_MONTHLY: 'usage:provider-monthly',
 
   // 隐私脱敏记录（只读，不含原值）
   PRIVACY_MASK_RECORDS: 'privacy-mask:records',

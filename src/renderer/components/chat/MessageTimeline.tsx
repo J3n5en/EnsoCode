@@ -1,3 +1,7 @@
+import {
+  formatSessionErrorMessage,
+  matchGoogleAiUltraMonthlyQuotaError,
+} from '@shared/providers/googleAiUltra';
 import { withoutQuoteBlocks } from '@shared/quoteBlock';
 import { ArrowDown, LoaderCircle } from 'lucide-react';
 import type { CSSProperties, KeyboardEvent, ReactNode, Ref } from 'react';
@@ -78,6 +82,20 @@ function EmptyReveal({ className, children }: { className?: string; children: Re
     return () => cancelAnimationFrame(raf);
   }, []);
   return <div className={cn('t-stagger', shown && 'is-shown', className)}>{children}</div>;
+}
+
+function SessionErrorText({ error, className }: { error: string; className: string }) {
+  const { t } = useI18n();
+  const monthly = matchGoogleAiUltraMonthlyQuotaError(error);
+  return (
+    <p
+      className={className}
+      data-enso={monthly ? 'google-ultra-quota-error' : undefined}
+      title={monthly ? error : undefined}
+    >
+      {formatSessionErrorMessage(error, t)}
+    </p>
+  );
 }
 
 /** 贴底判定阈值（px）：与旧实现一致，离底 40px 内视为贴底 */
@@ -910,9 +928,10 @@ export function MessageTimeline({
                 </p>
                 {error ? (
                   <>
-                    <p className="t-stagger-line t-stagger-line--2 max-w-md text-sm text-destructive whitespace-pre-wrap">
-                      {t(error)}
-                    </p>
+                    <SessionErrorText
+                      error={error}
+                      className="t-stagger-line t-stagger-line--2 max-w-md text-sm text-destructive whitespace-pre-wrap"
+                    />
                     {onRetryResume && (
                       <Button size="sm" variant="outline" onClick={onRetryResume}>
                         {t('Retry resume')}
@@ -948,9 +967,10 @@ export function MessageTimeline({
               </EmptyReveal>
             ) : items.length === 0 && error ? (
               <EmptyReveal className="flex h-full flex-col items-center justify-center gap-2 text-center">
-                <p className="t-stagger-line t-stagger-line--1 max-w-md text-sm text-destructive whitespace-pre-wrap">
-                  {t(error)}
-                </p>
+                <SessionErrorText
+                  error={error}
+                  className="t-stagger-line t-stagger-line--1 max-w-md text-sm text-destructive whitespace-pre-wrap"
+                />
                 {onRetryResume && (
                   <Button size="sm" variant="outline" onClick={onRetryResume}>
                     {t('Retry resume')}
@@ -1167,7 +1187,10 @@ function TimelineFooter({ context }: { context: TimelineChrome }) {
       )}
       {error && (
         <div className="flex items-start gap-2">
-          <p className="min-w-0 flex-1 text-sm text-destructive whitespace-pre-wrap">{t(error)}</p>
+          <SessionErrorText
+            error={error}
+            className="min-w-0 flex-1 text-sm text-destructive whitespace-pre-wrap"
+          />
           <RetryTurnButton />
           {onRetryResume && (
             <Button size="sm" variant="outline" onClick={onRetryResume}>
