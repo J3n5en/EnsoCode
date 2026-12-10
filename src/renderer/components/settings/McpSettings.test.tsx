@@ -528,4 +528,41 @@ describe('McpSettings', () => {
     expect(activeTab()).toBe('JSON source');
     expect(container.querySelector('[data-mcp-editor]')?.getAttribute('data-mode')).toBe('json');
   });
+
+  it('在「已就绪」筛选下关掉当前服务器，详情仍停在它上面', async () => {
+    harness.servers = [fsServer, linearServer];
+    harness.statuses = {
+      'mcp-1': { state: 'ready', toolCount: 3 },
+      'mcp-2': { state: 'ready', toolCount: 5 },
+    };
+    await act(async () => root.render(<McpSettings />));
+    const readyPill = [...container.querySelectorAll('button[aria-pressed]')].find((btn) =>
+      btn.textContent?.includes('Ready')
+    ) as HTMLButtonElement;
+    await act(async () => readyPill.click());
+    await act(async () =>
+      (container.querySelector('[data-settings-row="mcp.mcp-2"]') as HTMLElement).click()
+    );
+    expect(container.querySelector('h2')?.textContent).toBe('Linear');
+
+    harness.servers = [fsServer, { ...linearServer, enabled: false }];
+    await act(async () => root.render(<McpSettings />));
+
+    expect(container.querySelector('[data-settings-row="mcp.mcp-2"]')).toBeNull();
+    expect(container.querySelector('h2')?.textContent).toBe('Linear');
+  });
+
+  it('主动换筛选时，被筛掉的选中项仍回落到列表里的第一项', async () => {
+    harness.servers = [fsServer, linearServer];
+    harness.statuses = { 'mcp-1': { state: 'ready', toolCount: 3 } };
+    await act(async () => root.render(<McpSettings />));
+    await act(async () =>
+      (container.querySelector('[data-settings-row="mcp.mcp-2"]') as HTMLElement).click()
+    );
+    const readyPill = [...container.querySelectorAll('button[aria-pressed]')].find((btn) =>
+      btn.textContent?.includes('Ready')
+    ) as HTMLButtonElement;
+    await act(async () => readyPill.click());
+    expect(container.querySelector('h2')?.textContent).toBe('Filesystem');
+  });
 });

@@ -434,4 +434,23 @@ describe('Skills Split Master-Detail 工作区', () => {
       container.querySelector('[data-skill-scope="external"]')?.getAttribute('aria-pressed')
     ).toBe('true');
   });
+
+  /** 详情面板标题（列表里的「内置」分组也有个屏幕阅读器用的 h2） */
+  const inspectedSkill = () =>
+    [...container.querySelectorAll('h2')]
+      .map((h) => h.textContent?.trim())
+      .find((text) => text !== 'Built-in');
+
+  it('在「已启用」筛选下关掉当前技能，详情仍停在它上面', async () => {
+    await click('[data-skill-scope="enabled"]');
+    await click('[data-settings-row="skills.skill-1"]');
+    expect(inspectedSkill()).toBe('my-skill.v2');
+
+    harness.skills = [{ ...harness.skills[0], enabled: false }];
+    await act(async () => root.render(<SkillsSettings />));
+    await settle();
+
+    expect(container.querySelector('[data-settings-row="skills.skill-1"]')).toBeNull();
+    expect(inspectedSkill()).toBe('my-skill.v2');
+  });
 });
