@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ModelHealthTracker } from './modelHealth';
 import { OauthAccountPool } from './oauthAccountPool';
 
 const keys = ['openai-codex', 'openai-codex#2', 'openai-codex#3'];
@@ -67,5 +68,25 @@ describe('Main ChatGPT 顺序池', () => {
       keys[1]
     );
     expect(pool.select('a', keys, keys)).toBe(keys[2]);
+  });
+
+  it('接入 ModelHealthTracker 时同一池内 >=2 个账号熔断会暂停整池，恢复后可重新选择', () => {
+    let now = 1000;
+    const health = new ModelHealthTracker({ now: () => now, failureThreshold: 1 });
+    const pool = new OauthAccountPool(() => now, health);
+
+    expect(
+      pool.select('pool', keys, keys, { accountKey: keys[0], reason: 'quota-exhausted' })
+    ).toBe(keys[1]);
+    // 第二个账号也失败后触发整池暂停，即使第 3 个账号未直接失败也不可选
+    expect(
+      pool.select('pool', keys, keys, { accountKey: keys[1], reason: 'quota-exhausted' })
+    ).toBeUndefined();
+    expect(health.isProviderSuspended('pool')).toBe(true);
+
+    // 任一账号恢复后，整池解除暂停
+    pool.recordSuccess('pool', keys[0]);
+    now += 300_001;
+    expect(pool.select('pool', keys, keys)).toBeDefined();
   });
 });

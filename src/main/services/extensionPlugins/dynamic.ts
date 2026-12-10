@@ -1,6 +1,7 @@
 import type { ExtensionPluginManifest } from '@shared/extensionPlugins/manifest';
 import { MAX_TOOL_TIMEOUT_MS } from '@shared/extensionPlugins/manifest';
 import { pluginToolName } from '@shared/extensionPlugins/toolName';
+import { normalizeRoutePriority } from './commandRouter';
 import { pluginError } from './process';
 
 const TOOL = /^[a-z][a-z0-9_]*$/;
@@ -18,6 +19,8 @@ export interface DynamicCommand {
   pluginId: string;
   id: string;
   title: string;
+  scope: string;
+  priority: number;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -74,6 +77,16 @@ export class DynamicContribs {
 
   commandsFor(pluginId: string): DynamicCommand[] {
     return this.commands.filter((c) => c.pluginId === pluginId);
+  }
+
+  /** 按作用域和命令 id 选取唯一最高优先级命令（同作用域同优先级在注册期已禁止冲突） */
+  resolveCommand(id: string, scope: string): DynamicCommand | undefined {
+    let best: DynamicCommand | undefined;
+    for (const command of this.commands) {
+      if (command.scope !== scope || command.id !== id) continue;
+      if (!best || command.priority > best.priority) best = command;
+    }
+    return best;
   }
 
   private registerTool(
@@ -154,17 +167,38 @@ export class DynamicContribs {
     const name = input.name;
     if (typeof name !== 'string' || !LOCAL_ID.test(name))
       throw pluginError('INVALID_ARGS', `命令 id 不合法：${String(name)}`);
+    const priority = normalizeRoutePriority(input.priority);
+    let scope = pluginId;
+    if (input.scope !== undefined) {
+      if (
+        typeof input.scope !== 'string' ||
+        !input.scope.trim() ||
+        input.scope.trim().length > 64
+      ) {
+        throw pluginError('INVALID_ARGS', `命令 ${name} 的 scope 不合法`);
+      }
+      scope = input.scope.trim();
+    }
     if (manifest.contributes.commands.some((command) => command.id === name))
       throw pluginError('INVALID_ARGS', `命令 ${name} 已在清单里`);
-    if (
-      checkStore &&
-      this.commands.some((command) => command.pluginId === pluginId && command.id === name)
-    )
-      throw pluginError('INVALID_ARGS', `命令 ${name} 已注册`);
+    if (checkStore) {
+      const conflict = this.commands.find(
+        (command) => command.scope === scope && command.id === name && command.priority === priority
+      );
+      if (conflict) {
+        throw pluginError(
+          'ROUTE_PRIORITY_CONFLICT',
+          `命令路由冲突：scope="${scope}" command="${name}" priority=${priority} 已被插件 "${conflict.pluginId}" 注册`
+        );
+      }
+      if (this.commands.some((command) => command.pluginId === pluginId && command.id === name)) {
+        throw pluginError('INVALID_ARGS', `命令 ${name} 已注册`);
+      }
+    }
     if (used >= manifest.contributes.dynamic.commands)
       throw pluginError('QUOTA', '动态命令已达上限');
     if (typeof input.title !== 'string' || !input.title.trim() || input.title.length > 60)
       throw pluginError('INVALID_ARGS', `命令 ${name} 的 title 不合法`);
-    return { pluginId, id: name, title: input.title };
+    return { pluginId, id: name, title: input.title, scope, priority };
   }
 }

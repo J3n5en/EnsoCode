@@ -1,4 +1,5 @@
 import type { OauthPoolFailure } from '@shared/oauthAccountPool';
+import type { ModelHealthTracker } from './modelHealth';
 
 export const OAUTH_POOL_EXHAUSTED =
   'No available ChatGPT OAuth accounts in the sequential pool. Re-authenticate an account or wait for its quota reset.';
@@ -10,7 +11,10 @@ export class OauthAccountPool {
   private readonly current = new Map<string, string>();
   private readonly blocked = new Map<string, number>();
 
-  constructor(private readonly now: () => number = Date.now) {}
+  constructor(
+    private readonly now: () => number = Date.now,
+    private readonly health?: ModelHealthTracker
+  ) {}
 
   select(
     poolId: string,
@@ -30,12 +34,25 @@ export class OauthAccountPool {
         failed.accountKey,
         Math.max(this.blocked.get(failed.accountKey) ?? 0, until)
       );
+      this.health?.recordFailure(poolId, failed.accountKey, {
+        reason: failed.reason,
+        ...(failed.resetAt && failed.resetAt > now ? { retryAfterMs: failed.resetAt - now } : {}),
+      });
     }
     const previous = this.current.get(poolId);
     const start = Math.max(0, orderedKeys.indexOf(previous ?? ''));
     const ordered = [...orderedKeys.slice(start), ...orderedKeys.slice(0, start)];
-    const selected = ordered.find((key) => eligibleKeys.includes(key) && !this.blocked.has(key));
+    const selected = ordered.find(
+      (key) =>
+        eligibleKeys.includes(key) &&
+        !this.blocked.has(key) &&
+        (this.health ? this.health.isAvailable(poolId, key) : true)
+    );
     if (selected) this.current.set(poolId, selected);
     return selected;
+  }
+
+  recordSuccess(poolId: string, accountKey: string): void {
+    this.health?.recordSuccess(poolId, accountKey);
   }
 }

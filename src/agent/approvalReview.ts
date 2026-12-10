@@ -8,6 +8,11 @@ import {
   parseApprovalAllowThreshold,
 } from '@shared/approvalReviewRecord';
 import type { ProjectedMessage } from '@shared/types/agent';
+import {
+  type CouncilReviewResult,
+  type RunApprovalCouncilOptions,
+  runApprovalCouncil,
+} from './approvalCouncil';
 
 export const APPROVAL_REVIEW_TIMEOUT_MS = 30_000;
 export const APPROVAL_REVIEW_MAX_RECENT_MESSAGES = 8;
@@ -337,4 +342,32 @@ export function decideManagedApproval(
     'Do not retry the same action. Take a different approach, or tell the user why this action is needed.',
   ].join(' ');
   return { decision: 'deny', record: { verdict: 'deny', ...base }, message };
+}
+
+/**
+ * 可选多模型 Council 挂接入口：
+ * - 默认（未传 council）保持现有单模型分类器行为不变；
+ * - 显式传入 council 配置时，交由多模型并行只读 Council 按最低分门禁决策。
+ */
+export async function decideWithOptionalCouncil(params: {
+  singleClassifierAnswer?: unknown;
+  allowThreshold?: unknown;
+  council?: RunApprovalCouncilOptions;
+}): Promise<{
+  decision: ApprovalReviewDecision;
+  rationale: string;
+  councilResult?: CouncilReviewResult;
+}> {
+  if (!params.council) {
+    return decideFromApprovalClassifier(params.singleClassifierAnswer, params.allowThreshold);
+  }
+  const councilResult = await runApprovalCouncil({
+    ...params.council,
+    allowThreshold: params.council.allowThreshold ?? params.allowThreshold,
+  });
+  return {
+    decision: councilResult.decision,
+    rationale: councilResult.rationale,
+    councilResult,
+  };
 }
