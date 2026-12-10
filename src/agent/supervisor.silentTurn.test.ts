@@ -97,7 +97,7 @@ vi.mock('@earendil-works/pi-coding-agent', async (importOriginal) => {
   };
 });
 
-import { SessionSupervisor } from './supervisor';
+import { SessionSupervisor, SILENT_FIRST_RETRY_DELAY_MS } from './supervisor';
 
 const parent = {
   sessionId: 'parent',
@@ -831,6 +831,141 @@ describe('SessionSupervisor terminal turn handling', () => {
     });
 
     await supervisor.shutdown();
+  });
+
+  describe('瞬态自动重试首重静默', () => {
+    it('第 1 次自动重试在 15s 内结束时不向 UI 推送 turn-retry', async () => {
+      const { events, supervisor, parentSession } = await spawn();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        parentSession.emit({ type: 'agent_start' });
+        parentSession.emit({ type: 'agent_end', willRetry: true });
+        parentSession.emit({
+          type: 'auto_retry_start',
+          attempt: 1,
+          maxAttempts: 3,
+          delayMs: 2000,
+          errorMessage: '503 Service Unavailable',
+        });
+
+        expect(events.filter((event) => event.type === 'turn-retry')).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(SILENT_FIRST_RETRY_DELAY_MS - 1);
+        expect(events.filter((event) => event.type === 'turn-retry')).toHaveLength(0);
+
+        parentSession.emit({ type: 'auto_retry_end', success: true, attempt: 1 });
+        await vi.advanceTimersByTimeAsync(SILENT_FIRST_RETRY_DELAY_MS);
+        expect(events.filter((event) => event.type === 'turn-retry')).toHaveLength(0);
+      } finally {
+        vi.useRealTimers();
+      }
+      await supervisor.shutdown();
+    });
+
+    it('第 1 次自动重试超过 15s 仍未结束时补发 turn-retry（即使已发出重试 agent_start）', async () => {
+      const { events, supervisor, parentSession } = await spawn();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        parentSession.emit({ type: 'agent_start' });
+        parentSession.emit({ type: 'agent_end', willRetry: true });
+        parentSession.emit({
+          type: 'auto_retry_start',
+          attempt: 1,
+          maxAttempts: 3,
+          delayMs: 2000,
+          errorMessage: '503 Service Unavailable',
+        });
+        // 退避结束重新发起请求，但上游仍未返回（尚未 auto_retry_end）
+        await vi.advanceTimersByTimeAsync(2000);
+        parentSession.emit({ type: 'agent_start' });
+        expect(events.filter((event) => event.type === 'turn-retry')).toHaveLength(0);
+
+        await vi.advanceTimersByTimeAsync(SILENT_FIRST_RETRY_DELAY_MS - 2000);
+        expect(events.filter((event) => event.type === 'turn-retry')).toEqual([
+          expect.objectContaining({
+            type: 'turn-retry',
+            attempt: 1,
+            maxAttempts: 3,
+            delayMs: 2000,
+            error: '503 Service Unavailable',
+          }),
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+      await supervisor.shutdown();
+    });
+
+    it('进入第 2 次重试时立即展示 turn-retry，并取消第 1 次的静默定时器', async () => {
+      const { events, supervisor, parentSession } = await spawn();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        parentSession.emit({ type: 'agent_start' });
+        parentSession.emit({ type: 'agent_end', willRetry: true });
+        parentSession.emit({
+          type: 'auto_retry_start',
+          attempt: 1,
+          maxAttempts: 3,
+          delayMs: 2000,
+          errorMessage: '503 first',
+        });
+        expect(events.filter((event) => event.type === 'turn-retry')).toHaveLength(0);
+
+        await vi.advanceTimersByTimeAsync(3000);
+        parentSession.emit({
+          type: 'auto_retry_start',
+          attempt: 2,
+          maxAttempts: 3,
+          delayMs: 4000,
+          errorMessage: '503 second',
+        });
+        const retries = events.filter((event) => event.type === 'turn-retry');
+        expect(retries).toHaveLength(1);
+        expect(retries[0]).toMatchObject({
+          attempt: 2,
+          maxAttempts: 3,
+          delayMs: 4000,
+          error: '503 second',
+        });
+
+        await vi.advanceTimersByTimeAsync(SILENT_FIRST_RETRY_DELAY_MS);
+        expect(events.filter((event) => event.type === 'turn-retry')).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+      await supervisor.shutdown();
+    });
+
+    it('首重静默期间被中断：保留原始错误按失败收口，超时后不再补发过期 turn-retry', async () => {
+      const { events, supervisor, parentSession } = await spawn();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        parentSession.emit({ type: 'agent_start' });
+        parentSession.emit({ type: 'agent_end', willRetry: true });
+        parentSession.emit({
+          type: 'auto_retry_start',
+          attempt: 1,
+          maxAttempts: 3,
+          delayMs: 2000,
+          errorMessage: '503 transient',
+        });
+        parentSession.isRetrying = true;
+
+        supervisor.handleCommand({ type: 'abort', identity: parent });
+        expect(events.filter((event) => event.type === 'turn-failed')).toEqual([
+          expect.objectContaining({
+            type: 'turn-failed',
+            aborted: true,
+            error: '503 transient',
+          }),
+        ]);
+
+        await vi.advanceTimersByTimeAsync(SILENT_FIRST_RETRY_DELAY_MS + 1000);
+        expect(events.filter((event) => event.type === 'turn-retry')).toHaveLength(0);
+      } finally {
+        vi.useRealTimers();
+      }
+      await supervisor.shutdown();
+    });
   });
 
   it('willRetry 与终态错误优先，不走空轮次恢复', async () => {
