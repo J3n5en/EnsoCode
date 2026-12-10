@@ -9,7 +9,7 @@ import {
   type InjectedReminder,
   parseReminderInjection,
   type ReminderInjection,
-  reminderSeriesKey,
+  reminderInjectionKey,
 } from '@shared/reminders';
 import type { RtkToolStats } from '@shared/rtk';
 import { isPureSessionUpdate, isSilentMarker, SILENCE_TURN_TOOL } from '@shared/secretary/silence';
@@ -2299,12 +2299,12 @@ function foldReminderTurns(
   while (index < items.length) {
     const injection = reminderInjectionOf(items[index]);
     const first: InjectedReminder | undefined = injection?.reminders[0];
-    if (!first) {
+    if (!injection || !first) {
       result.push(items[index]);
       index += 1;
       continue;
     }
-    const seriesKey = reminderSeriesKey(first);
+    const seriesKey = reminderInjectionKey(injection);
     const flat: TimelineItem[] = [];
     const turns: Extract<TimelineItem, { kind: 'reminder-turns' }>['turns'] = [];
     let end = index;
@@ -2314,7 +2314,7 @@ function foldReminderTurns(
         if (end === lastUserIndex) break;
         const own = reminderInjectionOf(row);
         const ownFirst = own?.reminders[0];
-        if (!own || !ownFirst || reminderSeriesKey(ownFirst) !== seriesKey) break;
+        if (!own || !ownFirst || reminderInjectionKey(own) !== seriesKey) break;
         turns.push({
           key: row.key,
           ...(row.timestamp !== undefined ? { at: row.timestamp } : {}),

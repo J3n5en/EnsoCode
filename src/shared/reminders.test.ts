@@ -18,6 +18,7 @@ import {
   REMINDER_OVERDUE_GRACE_MS,
   type ReminderDraft,
   reminderDraftError,
+  reminderInjectionKey,
   reminderSeriesKey,
   remindersOf,
   resumeDueAt,
@@ -464,5 +465,25 @@ describe('到点注入的识别（渲染层据此聚合提醒轮次）', () => {
     const c = parseReminderInjection(inject(notice('r00000016', { prompt: '看部署' })));
     expect(reminderSeriesKey(a!.reminders[0]!)).toBe(reminderSeriesKey(b!.reminders[0]!));
     expect(reminderSeriesKey(a!.reminders[0]!)).not.toBe(reminderSeriesKey(c!.reminders[0]!));
+  });
+});
+
+describe('合批注入的聚合身份', () => {
+  const inject = (...bodies: string[]): string =>
+    `<agent-notification>\n${bodies.join('\n\n---\n\n')}\n</agent-notification>`;
+  const notice = (id: string, label: string): string =>
+    `Reminder ${id} "${label}" is due: you set it yourself with remind_me at 2026-01-01T06:00:00+08:00, ` +
+    'due 2026-01-01T06:30:00+08:00. Your note:\n巡检';
+
+  it('同一批的组成相同才算同一条，[A,B] 不会和 [A] 混在一起', () => {
+    const ab = reminderInjectionKey(
+      parseReminderInjection(inject(notice('r00000021', 'A'), notice('r00000022', 'B')))!
+    );
+    const abAgain = reminderInjectionKey(
+      parseReminderInjection(inject(notice('r00000023', 'A'), notice('r00000024', 'B')))!
+    );
+    const onlyA = reminderInjectionKey(parseReminderInjection(inject(notice('r00000025', 'A')))!);
+    expect(abAgain).toBe(ab);
+    expect(onlyA).not.toBe(ab);
   });
 });

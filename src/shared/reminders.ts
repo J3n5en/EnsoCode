@@ -534,10 +534,16 @@ export function parseReminderInjection(text: string): ReminderInjection | null {
 }
 
 /**
- * 聚合身份：同一个提醒连续触发的轮次合成一行。
+ * 聚合身份：同一个提醒连续触发的轮次合成一行。合批注入按整批的组成算，
+ * 免得 [A,B] 与 [A] 被当成同一件事。
  * id 不能当身份——自动续期的重复提醒 id 不变，但会话手动用 remind_me 重新挂下一条时
  * 每次都是新的随机 id（agent/reminders.ts 的 newId）。稳定标识是 label，没 label 的退回 note 原文。
  */
 export function reminderSeriesKey(reminder: InjectedReminder): string {
   return reminder.label === undefined ? `note:${reminder.prompt}` : `label:${reminder.label}`;
+}
+
+/** 一次注入的聚合身份：合批里每条都算上 */
+export function reminderInjectionKey(injection: ReminderInjection): string {
+  return injection.reminders.map(reminderSeriesKey).join('\u0000');
 }
