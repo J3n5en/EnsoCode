@@ -93,4 +93,75 @@ describe('applyPairPowerTaskEvent', () => {
     } as RendererAgentEvent);
     expect(next).toEqual(prev);
   });
+
+  it('父会话回到空闲后，仍在跑的后台子代理继续持锁，全部结束后释放', () => {
+    let running = applyPairPowerTaskEvent(new Set<string>(), {
+      type: 'status',
+      identity: identity('parent'),
+      seq: 1,
+      status: 'running',
+    });
+    running = applyPairPowerTaskEvent(running, subagentUpdate('parent', 'bg-a', 'running'));
+    running = applyPairPowerTaskEvent(running, subagentUpdate('parent', 'bg-b', 'running'));
+    running = applyPairPowerTaskEvent(running, {
+      type: 'status',
+      identity: identity('parent'),
+      seq: 2,
+      status: 'idle',
+    });
+    expect(shouldHoldPairPowerKeepAlive('when-agent-running', running.size)).toBe(true);
+
+    running = applyPairPowerTaskEvent(running, subagentUpdate('parent', 'bg-a', 'done'));
+    expect(shouldHoldPairPowerKeepAlive('when-agent-running', running.size)).toBe(true);
+
+    running = applyPairPowerTaskEvent(running, subagentUpdate('parent', 'bg-b', 'failed'));
+    expect(shouldHoldPairPowerKeepAlive('when-agent-running', running.size)).toBe(false);
+  });
+
+  it('worker 退出或会话消失时释放后台子代理持锁', () => {
+    const held = applyPairPowerTaskEvent(new Set<string>(), subagentUpdate('parent', 'bg', 'running'));
+    expect(shouldHoldPairPowerKeepAlive('when-agent-running', held.size)).toBe(true);
+
+    const exited = applyPairPowerTaskEvent(held, { type: 'worker-exited' });
+    expect(shouldHoldPairPowerKeepAlive('when-agent-running', exited.size)).toBe(false);
+
+    const ended = applyPairPowerTaskEvent(held, {
+      type: 'parent-ended',
+      identity: identity('parent'),
+      seq: 3,
+      reason: 'closed',
+    });
+    expect(shouldHoldPairPowerKeepAlive('when-agent-running', ended.size)).toBe(false);
+
+    const cleared = applyPairPowerTaskEvent(held, { type: 'snapshot', sessions: [] });
+    expect(shouldHoldPairPowerKeepAlive('when-agent-running', cleared.size)).toBe(false);
+  });
+
+  it('全量快照没列出子代理时不丢掉仍在跑的后台子代理；列出空列表则释放', () => {
+    const held = applyPairPowerTaskEvent(new Set<string>(), subagentUpdate('parent', 'bg', 'running'));
+    const kept = applyPairPowerTaskEvent(held, {
+      type: 'snapshot',
+      sessions: [snapshot('parent', 'idle'), snapshot('other', 'idle')],
+    });
+    expect(shouldHoldPairPowerKeepAlive('when-agent-running', kept.size)).toBe(true);
+
+    const released = applyPairPowerTaskEvent(held, {
+      type: 'snapshot',
+      partial: true,
+      sessions: [{ ...snapshot('parent', 'idle'), subagents: [] }],
+    });
+    expect(shouldHoldPairPowerKeepAlive('when-agent-running', released.size)).toBe(false);
+  });
 });
+
+const subagentUpdate = (
+  sessionId: string,
+  agentId: string,
+  status: 'running' | 'done' | 'failed'
+): RendererAgentEvent =>
+  ({
+    type: 'subagent-update',
+    identity: identity(sessionId),
+    seq: 1,
+    agent: { id: agentId, status },
+  }) as RendererAgentEvent;
