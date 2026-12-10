@@ -72,7 +72,7 @@ export function canShowConversationRewind(
   return canWakeConversationForRewind(conversation);
 }
 
-/** 分支入口：热主会话需 idle 且非 spawning；未激活的冷主会话由 store 先唤醒再分叉；层级到上限不显示 */
+/** 分支入口：热主会话可以是 idle 或 running，按钮仍只出现在已完成轮次；spawning / failed 不显示。未激活的冷主会话由 store 先唤醒再分叉；层级到上限不显示 */
 export function canShowConversationFork(
   conversation: ConversationRewindView | null | undefined,
   host?: ForkHost | null,
@@ -81,7 +81,7 @@ export function canShowConversationFork(
   if (host && (!host.canRewind || host.canFork === false)) return false;
   if (depth >= MAX_FORK_DEPTH) return false;
   if (!conversation || conversation.parentId || conversation.historyOnly) return false;
-  if (conversation.status !== 'idle') return false;
+  if (conversation.status !== 'idle' && conversation.status !== 'running') return false;
   if (conversation.started) return !conversation.spawning;
   return canWakeConversationForRewind(conversation);
 }
@@ -187,6 +187,21 @@ type TurnInputCandidate = {
 export function isTurnInput(message: TurnInputCandidate): boolean {
   if (message.optimistic) return false;
   return message.role === 'user' || (message.role === 'custom' && Boolean(message.pluginSource));
+}
+
+/** 运行中的锚点如果是最后一轮，或落在最后一条轮次输入上及其后，这一轮还没结束。 */
+export function forkAnchorIsOpenTurn(
+  messages: readonly TurnInputCandidate[],
+  anchor: { entryId: string } | { turnIndexFromEnd: number }
+): boolean {
+  if ('turnIndexFromEnd' in anchor) return anchor.turnIndexFromEnd === 0;
+  let lastTurn = -1;
+  for (let i = 0; i < messages.length; i++) {
+    if (isTurnInput(messages[i])) lastTurn = i;
+  }
+  if (lastTurn < 0) return false;
+  const at = messages.findIndex((message) => message.entryId === anchor.entryId);
+  return at >= lastTurn;
 }
 
 /**

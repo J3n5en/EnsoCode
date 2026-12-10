@@ -2270,7 +2270,7 @@ function canRewindDisplayedSession(
 const userActionClass =
   'flex items-center gap-1 text-[11px] text-muted-foreground transition-opacity hover:text-foreground';
 
-/** 分叉入口：与回退并列；idle 且分支层级未到上限时显示，冷会话点击时由 store 先唤醒 */
+/** 分叉入口：与回退并列。热主会话 idle 或 running 都可显示，但只画在已结束的轮次上；冷会话点击时由 store 先唤醒 */
 function ForkButton({ messageIndex }: { messageIndex: number }) {
   const { t } = useI18n();
   const host = useChatHost();
