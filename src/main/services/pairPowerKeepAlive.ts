@@ -1,4 +1,7 @@
 import type { RendererAgentEvent } from '@shared/types/agent';
+import { type PowerSaveBlockerKind, powerSaveBlockerKind } from './powerKeepAlive';
+
+export { type PowerSaveBlockerKind, powerSaveBlockerKind };
 
 export type TraySleepPolicy = 'when-agent-running' | 'never';
 
@@ -9,12 +12,6 @@ export function parseTraySleepPolicy(value: unknown): TraySleepPolicy {
 /** 只有用户显式打开才在持锁期间阻止息屏。 */
 export function parseTrayPreventDisplaySleep(value: unknown): boolean {
   return value === true;
-}
-
-export type PowerSaveBlockerKind = 'prevent-app-suspension' | 'prevent-display-sleep';
-
-export function powerSaveBlockerKind(preventDisplaySleep: boolean): PowerSaveBlockerKind {
-  return preventDisplaySleep ? 'prevent-display-sleep' : 'prevent-app-suspension';
 }
 
 /** 托盘策略：有 agent 在跑，或用户选了永远不休眠。 */

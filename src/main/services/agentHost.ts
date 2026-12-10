@@ -200,6 +200,7 @@ import {
   type RuntimeAgentType,
   withPluginAgentTypes,
 } from './pluginRuntime';
+import { AgentPowerKeepAliveTracker, PowerKeepAliveService } from './powerKeepAlive';
 import { recordPrivacyMaskLedger } from './privacyMask';
 import { killAndWaitExit } from './processExit';
 import {
@@ -356,6 +357,8 @@ let workerIdle = false;
 /** 因闲置自动停掉的旧 worker：exit 时按预期退出处理，不发 worker-exited 告警 */
 const idleStoppingChildren = new WeakSet<WorkerProcess>();
 const gracefulRestart = new GracefulWorkerRestart<WorkerProcess>();
+const agentPowerKeepAlive = new PowerKeepAliveService({ defaultReason: 'agent-long-task' });
+const agentPowerKeepAliveTracker = new AgentPowerKeepAliveTracker(agentPowerKeepAlive);
 /** 不可闲置回收的会话，按来源（桌面查看 / 手机订阅）分桶；worker 重启后需重发并集 */
 const pinnedBySource = new Map<string, readonly string[]>();
 let lastPinnedKey = '';
@@ -438,6 +441,7 @@ function stopAgentWorkerForIdle(): void {
   clearIdleExitTimer();
   workerIdle = false;
   gracefulRestart.reset();
+  agentPowerKeepAliveTracker.releaseAll();
   workspaceLocks.failAll('agent worker stopped');
   pluginMcp.failAll('agent worker stopped');
   pluginAgents.failAll('agent worker stopped');
@@ -688,12 +692,14 @@ function forkAgentWorker(options: { restartCheckpointFile?: string } = {}): void
         settleIdleRelease(event)
       )
         return;
+      if (worker === child) agentPowerKeepAliveTracker.observe(event);
       onEvent?.(event);
     }
   });
   child.on('exit', (code: unknown) => {
     const idleStop = idleStoppingChildren.delete(child);
     if (idleStop) {
+      if (worker === child || !worker) agentPowerKeepAliveTracker.releaseAll();
       const dataDir = agentDataDir();
       sweepMcpServers(childPid);
       const detail = `${describeAgentWorkerExit(code, null)} (idle exit)`;
@@ -709,6 +715,7 @@ function forkAgentWorker(options: { restartCheckpointFile?: string } = {}): void
     if (worker === child) quitCheckpoint?.settle('skipped');
     if (worker === child) detachAck?.();
     if (worker === child) {
+      agentPowerKeepAliveTracker.releaseAll();
       clearIdleExitTimer();
       workerIdle = false;
       worker = null;
@@ -837,6 +844,7 @@ export function stopAgentWorker(): void {
   workerIdle = false;
   workerStartupAllowed = false;
   gracefulRestart.reset();
+  agentPowerKeepAliveTracker.releaseAll();
   keepBackgroundOnQuit = false;
   quitStopped = false;
   workspaceLocks.failAll('agent worker stopped');
@@ -903,6 +911,7 @@ export async function stopAgentWorkerForQuit(
   if (pending?.timedOut && !pending.manifestWritten) pending.late = gracefulRestart.snapshot();
   // 退出应用时不再换代
   gracefulRestart.reset();
+  agentPowerKeepAliveTracker.releaseAll();
   if (child) {
     // 应用会重新打开：先让 worker 把能脱离的后台命令交出去、写好恢复清单，再终止它
     if (keepBackgroundOnQuit || options.keepBackgroundTasks)
