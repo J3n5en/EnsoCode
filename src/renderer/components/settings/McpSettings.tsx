@@ -340,10 +340,24 @@ export function McpSettings({ revealRowId = null }: { revealRowId?: string | nul
     .map((server) => server.id);
   const deferredSavedTokens = enabledOccupancyTotal(deferredEnabledIds, occupancy.rows);
 
-  const resolvedSelectedId = resolveSelectedMcpId(visible, selectedId);
-  const selectedServer = resolvedSelectedId
-    ? (visible.find((server) => server.id === resolvedSelectedId) ?? null)
-    : null;
+  // 选中项因自身变化（停用、状态变了）掉出筛选时详情仍停在它上面；只有主动换筛选才回落
+  const resolvedSelectedId =
+    selectedId !== null && mcpServers.some((server) => server.id === selectedId)
+      ? selectedId
+      : resolveSelectedMcpId(visible, null);
+  const selectedServer = mcpServers.find((server) => server.id === resolvedSelectedId) ?? null;
+  const applyFilter = (next: { scope?: McpFilterScope; query?: string }) => {
+    const nextScope = next.scope ?? scope;
+    const nextQuery = next.query ?? query;
+    setScope(nextScope);
+    setQuery(nextQuery);
+    setSelectedId(
+      resolveSelectedMcpId(
+        filterMcpServers(mcpServers, statuses, { scope: nextScope, query: nextQuery }),
+        resolvedSelectedId
+      )
+    );
+  };
   const inspector = resolveMcpInspectorView({ creating, selectedServer, tab });
   const mobileShowDetail = mobileDetail || creating || mcpServers.length === 0;
 
@@ -748,10 +762,7 @@ export function McpSettings({ revealRowId = null }: { revealRowId?: string | nul
                   (query.length > 0 || scope !== 'all') && (
                     <SettingsButton
                       variant="ghost"
-                      onClick={() => {
-                        setQuery('');
-                        setScope('all');
-                      }}
+                      onClick={() => applyFilter({ scope: 'all', query: '' })}
                     >
                       {t('Clear filter')}
                     </SettingsButton>
@@ -813,7 +824,7 @@ export function McpSettings({ revealRowId = null }: { revealRowId?: string | nul
             <div className="shrink-0 space-y-2.5 border-border/50 border-b px-3 py-2.5">
               <SettingsSearch
                 value={query}
-                onValueChange={setQuery}
+                onValueChange={(value) => applyFilter({ query: value })}
                 placeholder={t('Filter MCP servers...')}
               />
               <nav aria-label={t('MCP Servers')} className="flex flex-wrap items-center gap-1">
@@ -825,7 +836,7 @@ export function McpSettings({ revealRowId = null }: { revealRowId?: string | nul
                       key={item}
                       type="button"
                       aria-pressed={isActive}
-                      onClick={() => setScope(item)}
+                      onClick={() => applyFilter({ scope: item })}
                       className={cn(
                         'inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[11px] leading-5 transition-colors duration-150',
                         isActive
@@ -860,10 +871,7 @@ export function McpSettings({ revealRowId = null }: { revealRowId?: string | nul
                   <SettingsButton
                     size="xs"
                     variant="ghost"
-                    onClick={() => {
-                      setQuery('');
-                      setScope('all');
-                    }}
+                    onClick={() => applyFilter({ scope: 'all', query: '' })}
                   >
                     {t('Clear filter')}
                   </SettingsButton>

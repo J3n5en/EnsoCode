@@ -511,12 +511,26 @@ export function SkillsSettings({ revealRowId = null }: { revealRowId?: string | 
     }
   }, [revealRowId, visibleBuiltins.length]);
 
-  const resolvedSelectedId = resolveSelectedSkillId(filteredSkills, selectedSkillId);
+  // 选中项因自身变化（停用）掉出筛选时详情仍停在它上面；只有主动换筛选才回落
+  const resolvedSelectedId =
+    selectedSkillId !== null && allSkills.some((item) => item.id === selectedSkillId)
+      ? selectedSkillId
+      : resolveSelectedSkillId(filteredSkills, null);
   const resolvedSelectedIdRef = React.useRef(resolvedSelectedId);
   resolvedSelectedIdRef.current = resolvedSelectedId;
-  const selectedSkill = resolvedSelectedId
-    ? (filteredSkills.find((item) => item.id === resolvedSelectedId) ?? null)
-    : null;
+  const selectedSkill = allSkills.find((item) => item.id === resolvedSelectedId) ?? null;
+  const applyFilter = (next: { scope?: SkillFilterScope; query?: string }) => {
+    const nextScope = next.scope ?? scope;
+    const nextQuery = next.query ?? query;
+    setScope(nextScope);
+    setQuery(nextQuery);
+    setSelectedSkillId(
+      resolveSelectedSkillId(
+        filterSkills(allSkills, { scope: nextScope, query: nextQuery }),
+        resolvedSelectedId
+      )
+    );
+  };
   const previewHidden = resolvedSelectedId !== null && hiddenPreviewSkillId === resolvedSelectedId;
   const mobileShowDetail = mobileDetail && selectedSkill !== null;
 
@@ -709,7 +723,7 @@ export function SkillsSettings({ revealRowId = null }: { revealRowId?: string | 
           <div className="shrink-0 space-y-2.5 border-border/50 border-b px-3 py-2.5">
             <SettingsSearch
               value={query}
-              onValueChange={setQuery}
+              onValueChange={(value) => applyFilter({ query: value })}
               placeholder={t('Filter skills...')}
             />
             <nav aria-label={t('Skills')} className="flex flex-wrap items-center gap-1">
@@ -721,7 +735,7 @@ export function SkillsSettings({ revealRowId = null }: { revealRowId?: string | 
                     type="button"
                     data-skill-scope={item}
                     aria-pressed={isActive}
-                    onClick={() => setScope(item)}
+                    onClick={() => applyFilter({ scope: item })}
                     className={cn(
                       'inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[11px] leading-5 transition-colors duration-150',
                       isActive
@@ -882,10 +896,7 @@ export function SkillsSettings({ revealRowId = null }: { revealRowId?: string | 
                   actions={
                     <SettingsButton
                       variant="ghost"
-                      onClick={() => {
-                        setQuery('');
-                        setScope('all');
-                      }}
+                      onClick={() => applyFilter({ scope: 'all', query: '' })}
                     >
                       {t('Clear filter')}
                     </SettingsButton>
