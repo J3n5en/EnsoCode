@@ -631,10 +631,9 @@ export function MessageTimeline({
   const foldedIndexOf = (key: string): number =>
     folded.findIndex(
       (item) =>
-        item.key === key ||
-        (item.kind === 'tool-group' && groupContainsKey(item, key)) ||
-        (item.kind === 'reminder-turns' &&
-          item.turns.some((turn) => turn.key === key || `reminder-fire:${turn.key}` === key))
+        // 聚合行不算命中：它排在自己展开出来的那些行前面，命中它就会滚到组头而不是目标
+        item.kind !== 'reminder-turns' &&
+        (item.key === key || (item.kind === 'tool-group' && groupContainsKey(item, key)))
     );
   const scrollToFoldedKey = (key: string): void => {
     if (!virtualize) {
@@ -656,10 +655,10 @@ export function MessageTimeline({
   const pendingJumpRef = useRef<string | null>(null);
   const jumpTo = (key: string) => {
     releaseFollow();
-    // 目标在那串提醒里且还收着：先展开，等 folded 重算后滚到具体那一次
+    // 目标在那串提醒里且还收着：先展开，等 folded 重算后滚到那一行（那一次触发或它的回复）
     const reminderGroup = folded.find(
       (item): item is Extract<TimelineItem, { kind: 'reminder-turns' }> =>
-        item.kind === 'reminder-turns' && item.turns.some((turn) => turn.key === key)
+        item.kind === 'reminder-turns' && reminderGroupHoldsKey(item, key)
     );
     if (reminderGroup && !reminderGroup.expanded) {
       pendingJumpRef.current = key;
@@ -1090,6 +1089,20 @@ function groupContainsKey(
 ): boolean {
   return group.children.some(
     (child) => child.key === key || (child.kind === 'tool-group' && groupContainsKey(child, key))
+  );
+}
+
+/** 提醒聚合行收着这个 key：某一次触发的行，或那一轮的回复行 */
+function reminderGroupHoldsKey(
+  group: Extract<TimelineItem, { kind: 'reminder-turns' }>,
+  key: string
+): boolean {
+  return group.turns.some(
+    (turn) =>
+      turn.key === key ||
+      turn.rows.some(
+        (row) => row.key === key || (row.kind === 'tool-group' && groupContainsKey(row, key))
+      )
   );
 }
 

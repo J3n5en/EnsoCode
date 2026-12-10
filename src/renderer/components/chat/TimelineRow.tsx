@@ -424,7 +424,6 @@ function itemEqual(prev: TimelineRowProps, next: TimelineRowProps): boolean {
     case 'reminder-turn':
       return (
         b.kind === 'reminder-turn' &&
-        a.messageKey === b.messageKey &&
         a.at === b.at &&
         a.durationMs === b.durationMs &&
         a.text === b.text
@@ -928,9 +927,7 @@ function ReminderTurnRow({ item }: { item: Extract<TimelineItem, { kind: 'remind
           <span>· {t('took {{duration}}', { duration: formatDuration(item.durationMs) })}</span>
         )}
         {/* 换代前的旧段 key 带前缀，不是消息下标：那里不给回退入口 */}
-        {Number.isFinite(Number(item.messageKey)) && (
-          <RewindButton messageIndex={Number(item.messageKey)} />
-        )}
+        {Number.isFinite(Number(item.key)) && <RewindButton messageIndex={Number(item.key)} />}
         <UserPromptCopy text={item.text} />
       </div>
       <pre className="mt-1 max-h-64 overflow-auto rounded-md bg-muted/30 px-2 py-1.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-foreground">

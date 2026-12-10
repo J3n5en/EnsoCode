@@ -250,8 +250,6 @@ export type TimelineItem =
   | {
       kind: 'reminder-turns';
       key: string;
-      /** 聚合身份（label / note 原文的组合，见 reminderInjectionKey）；不是提醒 id */
-      seriesKey: string;
       label?: string;
       expanded: boolean;
       /** 每次触发：原用户行 key（回退/复制用）、触发时间、整轮用时、注入原文、这一轮的回复行 */
@@ -266,9 +264,8 @@ export type TimelineItem =
   /** 聚合行展开后的一次触发：触发时间、整轮用时、完整注入原文，下面跟这一轮的回复行 */
   | {
       kind: 'reminder-turn';
+      /** 就是那一轮的原始行 key：导航条与搜索都按消息行 key 定位，展开后要落回同一行 */
       key: string;
-      /** 原用户行 key，回退与复制用它 */
-      messageKey: string;
       at?: number;
       durationMs?: number;
       text: string;
@@ -2263,8 +2260,6 @@ function reminderInjectionOf(item: TimelineItem): ReminderInjection | null {
 }
 
 const REMINDER_TURNS_PREFIX = 'reminder-turns:';
-/** 展开后「某一次触发」的行：前缀与聚合行分开，否则最后一条触发的 key 会和聚合行撞 */
-const REMINDER_FIRE_PREFIX = 'reminder-fire:';
 
 /** 会话状态行：提醒轮次不跨过它们合并，也不收进聚合行里藏起来 */
 const REMINDER_RUN_BREAKERS = new Set<TimelineItem['kind']>([
@@ -2348,7 +2343,6 @@ function foldReminderTurns(
     result.push({
       kind: 'reminder-turns',
       key,
-      seriesKey,
       ...(label ? { label } : {}),
       expanded,
       turns,
@@ -2357,8 +2351,7 @@ function foldReminderTurns(
       for (const turn of turns) {
         result.push({
           kind: 'reminder-turn',
-          key: `${REMINDER_FIRE_PREFIX}${turn.key}`,
-          messageKey: turn.key,
+          key: turn.key,
           ...(turn.at !== undefined ? { at: turn.at } : {}),
           ...(turn.durationMs !== undefined ? { durationMs: turn.durationMs } : {}),
           text: turn.text,

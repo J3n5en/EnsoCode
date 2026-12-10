@@ -30,7 +30,6 @@ const clock = (ms: number): string => {
 const group = (expanded: boolean): TimelineItem => ({
   kind: 'reminder-turns',
   key: 'reminder-turns:7',
-  seriesKey: 'label:gtd 半小时巡检',
   label: 'gtd 半小时巡检',
   expanded,
   turns: [
@@ -47,8 +46,7 @@ const group = (expanded: boolean): TimelineItem => ({
 
 const occurrence = (): TimelineItem => ({
   kind: 'reminder-turn',
-  key: 'reminder-turns:7',
-  messageKey: '7',
+  key: '7',
   at: AT,
   durationMs: 26_500,
   text: fullText('r000000b', '07:30'),
