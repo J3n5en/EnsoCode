@@ -369,11 +369,15 @@ export function PresetsSettings() {
   };
 
   const handleMobileBack = () => {
-    if (creating) {
+    if (!creating) {
+      setMobileDetail(false);
+      return;
+    }
+    leaveEditor(() => {
       setCreating(false);
       setDraft(null);
-    }
-    setMobileDetail(false);
+      setMobileDetail(false);
+    });
   };
 
   const renderInspector = () => {

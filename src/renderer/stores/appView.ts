@@ -43,7 +43,7 @@ export function openSettings(link?: SettingsDeepLink | null): void {
 
 type SettingsCloseGuard = (close: () => void) => void;
 
-/** 设置页有未保存改动时登记：关闭设置（返回、Esc、⌘, 等）先交给它，它调 close 才真正关 */
+/** 设置页有未保存改动时登记：关闭设置（返回、Esc、⌘, 等）或窄屏退回分类列表都会卸载当前页，先交给它，它调 close 才真正执行 */
 let closeGuard: SettingsCloseGuard | null = null;
 
 export function setSettingsCloseGuard(guard: SettingsCloseGuard): () => void {
@@ -69,7 +69,9 @@ export function setSettingsCategory(category: SettingsCategory): void {
 }
 
 export function setSettingsMobileDetail(mobileDetail: boolean): void {
-  useAppViewStore.setState({ mobileDetail });
+  const apply = () => useAppViewStore.setState({ mobileDetail });
+  if (!mobileDetail && useAppViewStore.getState().mobileDetail && closeGuard) closeGuard(apply);
+  else apply();
 }
 
 export function setWorkbenchCovered(workbenchCovered: boolean): void {
