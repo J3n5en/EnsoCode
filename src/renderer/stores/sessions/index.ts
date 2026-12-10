@@ -20,7 +20,6 @@ import {
 } from '@shared/planMode';
 import type { QueuedStart } from '@shared/secretary/queuedSession';
 import { unwrapUntrustedForDisplay } from '@shared/secretary/transcript';
-import { parseSkillCommands } from '@shared/skillCommands';
 import { isContinuationTurn } from '@shared/titleContinuation';
 import type {
   AgentActionResult,
@@ -104,6 +103,7 @@ import { readSidebarCustomize } from '@/stores/settings/sidebarCustomizeStorage'
 import { createElectronPersistStorage, openPersistWriteGate } from '@/stores/settings/storage';
 import { purgeConversationAuthority } from './authorityCleanup';
 import { shouldFocusChildReservation } from './childReservationFocus';
+import { commandUsageError, GOAL_RE } from './commandUsage';
 import {
   canWakeConversationForRewind,
   extractRewindDraft,
@@ -3744,13 +3744,8 @@ export const useSessionsStore = create<SessionsState>()(
             return 'this Agent instance has ended — its history is read-only';
           }
           if (compactCommand) {
-            // 技能链只能待在 wire 头部（expandSkillCommands 遇到非 /skill: 就停），
-            // 写进 /compact 的参数里等于既不压缩也不展开技能
-            if (parseSkillCommands(compactCommand.instructions ?? '').names.length > 0) {
-              return rejectUsage(
-                'usage: /compact [instructions] — a /skill: chain cannot go inside /compact; send the skills in their own message'
-              );
-            }
+            const usage = commandUsageError(text);
+            if (usage) return rejectUsage(usage);
             get().compact(id, compactCommand.instructions);
             return null;
           }
@@ -3770,17 +3765,12 @@ export const useSessionsStore = create<SessionsState>()(
             text = arg;
           }
           // /goal 应用级命令:设定/暂停/继续/清除会话目标,不发给 agent
-          const goalMatch = /^\/goal(?:\s+([\s\S]+))?$/.exec(text.trim());
+          const goalMatch = GOAL_RE.exec(text.trim());
           let spawnTitle: string | undefined;
           if (goalMatch) {
-            const arg = goalMatch[1]?.trim();
-            if (!arg) return rejectUsage('usage: /goal <objective> | /goal pause|resume|clear');
-            // 同上：整条消息会被当成目标吞掉，技能永不展开，目标文本还被 /skill: 污染
-            if (parseSkillCommands(arg).names.length > 0) {
-              return rejectUsage(
-                'usage: /goal <objective> — a /skill: chain cannot go inside /goal; send the skills in their own message'
-              );
-            }
+            const usage = commandUsageError(text);
+            if (usage) return rejectUsage(usage);
+            const arg = goalMatch[1]?.trim() ?? '';
             if (arg === 'clear') {
               get().clearGoal(id);
               return null;
