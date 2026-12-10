@@ -56,6 +56,8 @@ export interface McpServerEditorProps {
   server: McpServerEntry | 'new';
   initialMode?: McpEditorMode;
   modeControl?: React.Ref<McpEditorModeControl>;
+  /** 有没有未保存改动；卸载时报 false */
+  onDirtyChange?: (dirty: boolean) => void;
   onSaved?: (serverId?: string) => void;
   onCancel?: () => void;
   dropdownZIndex?: number;
@@ -110,6 +112,20 @@ const specFromServer = (server: McpServerEntry): Record<string, unknown> => {
     if (server.headers && Object.keys(server.headers).length > 0) spec.headers = server.headers;
   }
   return spec;
+};
+
+/** 比较用：键排序、去掉空值，表单与 JSON 两种写法得出同一个形状 */
+const canonicalSpec = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(canonicalSpec);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([, item]) => item !== '' && item !== undefined)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, item]) => [key, canonicalSpec(item)])
+    );
+  }
+  return value;
 };
 
 const formatServerJson = (server: McpServerEntry | 'new' | null): string =>
@@ -332,6 +348,35 @@ function useMcpServerEditor({
     setError(null);
   };
 
+  // 与打开时的服务器比：表单、JSON 两种模式都换算成同一形状，只切模式不算改动
+  const fieldsKey = [
+    name,
+    description,
+    oauthClientName,
+    oauthMetadataUrl,
+    connectTimeout,
+    callTimeout,
+  ].map((value) => value.trim());
+  const baseFieldsKey = [
+    base?.name ?? '',
+    base?.description ?? '',
+    base?.oauthClientName ?? '',
+    base?.oauthMetadataUrl ?? '',
+    base?.connectTimeoutSec?.toString() ?? '',
+    base?.callTimeoutSec?.toString() ?? '',
+  ].map((value) => value.trim());
+  const draftSpec = (): unknown => {
+    if (mode === 'form') return canonicalSpec(JSON.parse(formToJson()));
+    if (!jsonText.trim()) return canonicalSpec({ type: 'stdio' });
+    const parsed = parseMcpImportJson(jsonText);
+    return parsed.ok && parsed.servers.length === 1
+      ? canonicalSpec(specFromDiscovered(parsed.servers[0]))
+      : { raw: jsonText };
+  };
+  const isDirty =
+    JSON.stringify([fieldsKey, draftSpec()]) !==
+    JSON.stringify([baseFieldsKey, canonicalSpec(base ? specFromServer(base) : { type: 'stdio' })]);
+
   const formCanSave =
     Boolean(name.trim()) && (transport === 'stdio' ? Boolean(command.trim()) : Boolean(url.trim()));
   const canSave = mode === 'json' ? Boolean(jsonText.trim()) : formCanSave;
@@ -455,6 +500,7 @@ function useMcpServerEditor({
     error,
     savedFlash,
     canSave,
+    isDirty,
     switchMode,
     formatJson,
     handleSave,
@@ -653,6 +699,7 @@ export function McpServerEditor({
   server,
   initialMode,
   modeControl,
+  onDirtyChange,
   onSaved,
   onCancel,
   dropdownZIndex,
@@ -665,6 +712,10 @@ export function McpServerEditor({
     onSaved,
   });
   React.useImperativeHandle(modeControl, () => ({ switchMode: editor.switchMode }));
+  React.useEffect(() => {
+    onDirtyChange?.(editor.isDirty);
+    return () => onDirtyChange?.(false);
+  }, [editor.isDirty, onDirtyChange]);
 
   return (
     <div className="space-y-5">

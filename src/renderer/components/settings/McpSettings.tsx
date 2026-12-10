@@ -49,6 +49,7 @@ import {
   OccupancyMark,
   useOccupancyRows,
 } from './OccupancyMark';
+import { useConfirmLeave, useSettingsLeaveGuard } from './settingsLeaveGuard';
 
 const FILTER_SCOPES: readonly McpFilterScope[] = ['all', 'ready', 'attention', 'deferred'];
 const INSPECTOR_TABS: readonly McpInspectorTab[] = ['overview', 'config', 'json'];
@@ -280,6 +281,23 @@ export function McpSettings({ revealRowId = null }: { revealRowId?: string | nul
   const [creating, setCreating] = React.useState(false);
   const [mobileDetail, setMobileDetail] = React.useState(false);
   const [checkedIds, setCheckedIds] = React.useState<ReadonlySet<string>>(() => new Set());
+  /** 编辑器（新建或连接配置 / JSON 源码）里有没有未保存的改动 */
+  const [editorDirty, setEditorDirty] = React.useState(false);
+  const leaveMessage = editorDirty
+    ? t('Your edits to this MCP server have not been saved. Discard them?')
+    : null;
+  useSettingsLeaveGuard(leaveMessage);
+  const { confirmLeave, leaveDialog } = useConfirmLeave();
+  /** 换掉编辑器前，有未保存改动先确认 */
+  const leaveEditor = React.useCallback(
+    (action: () => void) => {
+      confirmLeave(leaveMessage, () => {
+        setEditorDirty(false);
+        action();
+      });
+    },
+    [confirmLeave, leaveMessage]
+  );
 
   const runAuthorize = async (serverId: string) => {
     await authorize(serverId);
@@ -307,14 +325,16 @@ export function McpSettings({ revealRowId = null }: { revealRowId?: string | nul
     if (revealRowId === revealedRowId.current) return;
     revealedRowId.current = revealRowId;
     if (revealRowId !== 'mcp.load-mode') return;
-    setCreating(false);
-    setTab('overview');
-    setMobileDetail(true);
-    if (visible.length === 0) {
-      setQuery('');
-      setScope('all');
-    }
-  }, [revealRowId, visible.length]);
+    leaveEditor(() => {
+      setCreating(false);
+      setTab('overview');
+      setMobileDetail(true);
+      if (visible.length === 0) {
+        setQuery('');
+        setScope('all');
+      }
+    });
+  }, [revealRowId, visible.length, leaveEditor]);
 
   const toggleChecked = (id: string, checked: boolean) => {
     setCheckedIds((prev) => {
@@ -351,11 +371,14 @@ export function McpSettings({ revealRowId = null }: { revealRowId?: string | nul
     const nextQuery = next.query ?? query;
     setScope(nextScope);
     setQuery(nextQuery);
+    // 正在编辑的服务器被筛掉时详情仍留在它上面，否则编辑器会被换掉
     setSelectedId(
-      resolveSelectedMcpId(
-        filterMcpServers(mcpServers, statuses, { scope: nextScope, query: nextQuery }),
-        resolvedSelectedId
-      )
+      editorDirty
+        ? resolvedSelectedId
+        : resolveSelectedMcpId(
+            filterMcpServers(mcpServers, statuses, { scope: nextScope, query: nextQuery }),
+            resolvedSelectedId
+          )
     );
   };
   const inspector = resolveMcpInspectorView({ creating, selectedServer, tab });
@@ -364,15 +387,34 @@ export function McpSettings({ revealRowId = null }: { revealRowId?: string | nul
   // 连接配置与 JSON 源码共用一个编辑器：两者互切经编辑器转换改动，JSON 不合法时留在原标签
   const editorControl = React.useRef<McpEditorModeControl>(null);
   const selectTab = (next: McpInspectorTab) => {
-    if (next !== 'overview' && tab !== 'overview' && next !== tab) {
-      if (editorControl.current?.switchMode(editorMode(next)) === false) return;
+    if (next === tab) return;
+    if (next === 'overview') {
+      leaveEditor(() => setTab('overview'));
+      return;
     }
+    if (tab !== 'overview' && editorControl.current?.switchMode(editorMode(next)) === false) return;
     setTab(next);
   };
 
   const startCreate = () => {
-    setCreating(true);
-    setMobileDetail(true);
+    if (creating) {
+      setMobileDetail(true);
+      return;
+    }
+    leaveEditor(() => {
+      setCreating(true);
+      setMobileDetail(true);
+    });
+  };
+
+  const selectServer = (id: string) => {
+    const open = () => {
+      setCreating(false);
+      setSelectedId(id);
+      setMobileDetail(true);
+    };
+    if (!creating && id === resolvedSelectedId) open();
+    else leaveEditor(open);
   };
 
   const cancelCreate = () => {
@@ -418,7 +460,7 @@ export function McpSettings({ revealRowId = null }: { revealRowId?: string | nul
         return (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <div className="shrink-0 border-border/50 border-b px-4 py-2 md:hidden">
-              <SettingsButton size="xs" variant="ghost" onClick={cancelCreate}>
+              <SettingsButton size="xs" variant="ghost" onClick={() => leaveEditor(cancelCreate)}>
                 <ArrowLeft className="size-3.5" />
                 {t('Back to list')}
               </SettingsButton>
@@ -436,6 +478,7 @@ export function McpSettings({ revealRowId = null }: { revealRowId?: string | nul
                 <McpServerEditor
                   key="create"
                   server="new"
+                  onDirtyChange={setEditorDirty}
                   onCancel={cancelCreate}
                   onSaved={(createdId) => {
                     setCreating(false);
@@ -721,6 +764,7 @@ export function McpSettings({ revealRowId = null }: { revealRowId?: string | nul
                     server={server}
                     initialMode={editorMode(inspector.tab)}
                     modeControl={editorControl}
+                    onDirtyChange={setEditorDirty}
                   />
                 </div>
               )}
@@ -886,11 +930,7 @@ export function McpSettings({ revealRowId = null }: { revealRowId?: string | nul
                   active={!creating && resolvedSelectedId === server.id}
                   checked={checkedIds.has(server.id)}
                   anySelected={anySelected}
-                  onSelect={() => {
-                    setCreating(false);
-                    setSelectedId(server.id);
-                    setMobileDetail(true);
-                  }}
+                  onSelect={() => selectServer(server.id)}
                   onToggleChecked={(checked) => toggleChecked(server.id, checked)}
                 />
               ))
@@ -956,6 +996,7 @@ export function McpSettings({ revealRowId = null }: { revealRowId?: string | nul
       </div>
 
       <LocalAssetImportDialog kind="mcp" open={importOpen} onOpenChange={setImportOpen} />
+      {leaveDialog}
       <ConfirmDialog
         open={pendingRemove !== null}
         onOpenChange={(open) => {
