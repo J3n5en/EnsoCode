@@ -22,9 +22,11 @@ let router: ProviderProxyRouter | undefined;
 
 function resolveGlobalHttp1Dispatcher(): Dispatcher {
   if (!globalHttp1Dispatcher) {
-    globalHttp1Dispatcher = globalHttp1Factory
-      ? globalHttp1Factory()
-      : new Agent({ ...TIMEOUTS, allowH2: false });
+    const create = globalHttp1Factory;
+    if (!create) {
+      throw new Error('installProviderProxyRouter requires an HTTP/1.1 dispatcher factory');
+    }
+    globalHttp1Dispatcher = create();
   }
   return globalHttp1Dispatcher;
 }
@@ -129,7 +131,7 @@ export function bootstrapWorkerProxyFromEnv(): void {
 /** worker 与 Main 共用：fallback 是没有服务商上下文时的全局出口 */
 export function installProviderProxyRouter(
   fallback: Dispatcher,
-  http1FallbackFactory?: () => Dispatcher
+  http1FallbackFactory: () => Dispatcher
 ): void {
   globalDispatcher = fallback;
   if (globalHttp1Dispatcher) {
