@@ -1076,8 +1076,8 @@ function buildMessageTimeline(
   // 整轮计时只累计模型请求与非交互工具的真实执行耗时；用户回答、审批、排队等空档不计。
   let turnActiveMs = 0;
   let turnSteps = 0;
-  // 首个 step 失败后被重试（虚拟模型会换成员）时，回复头改用随后成功的那条的模型
-  let replyModelFailed = false;
+  // 本轮回复头是否已认领：谁渲染出本轮第一条回复行，谁就是标签上的模型
+  let replyHeadClaimed = false;
   let turnUserTimestamp: number | undefined;
   let turnHadAskUser = false;
   let currentTurnUserItem: Extract<TimelineItem, { kind: 'user' }> | undefined;
@@ -1106,7 +1106,7 @@ function buildMessageTimeline(
       turnHadAskUser = false;
       turnActiveMs = 0;
       turnSteps = 0;
-      replyModelFailed = false;
+      replyHeadClaimed = false;
       const text = partText(message);
       const images = message.content.filter((part) => part.type === 'image');
       // 后台任务完成的合成注入：不按用户气泡渲染，转为系统通知行
@@ -1151,7 +1151,7 @@ function buildMessageTimeline(
         turnHadAskUser = false;
         turnActiveMs = 0;
         turnSteps = 0;
-        replyModelFailed = false;
+        replyHeadClaimed = false;
         currentTurnUserItem = undefined;
         items.push({
           kind: 'plugin-message',
@@ -1191,10 +1191,7 @@ function buildMessageTimeline(
 
     // 本轮末 step（后面只剩 toolResult 或已到新一轮 user）且轮内有多个 step 时，正文读数附带活跃总耗时。
     turnSteps += 1;
-    if (currentTurnUserItem && message.model && (turnSteps === 1 || replyModelFailed)) {
-      currentTurnUserItem.replyModel = message.model;
-      replyModelFailed = message.stopReason === 'error';
-    }
+    // 回复时间取本轮第一次请求的时间戳：重试换了模型也不改，标的是这一轮什么时候开始的。
     if (turnSteps === 1 && currentTurnUserItem && message.timestamp !== undefined) {
       currentTurnUserItem.replyAt = message.timestamp;
     }
@@ -1236,6 +1233,7 @@ function buildMessageTimeline(
     }
     // 「流式中」= 最后一个有内容的 part：pi 流式时 thinking/text 后面常已跟着
     // 空占位 part，按「最后一个 part」判会把正在生成的块误判为已完结
+    const replyRowsBefore = items.length;
     const lastActiveIndex = findLastActivePartIndex(message.content);
     message.content.forEach((part, partIndex) => {
       const key = `${absIndex}-${partIndex}`;
@@ -1447,6 +1445,12 @@ function buildMessageTimeline(
           return;
       }
     });
+    // 回复头画在本轮第一条回复行上方，标签认产出那一行的请求。没产出任何回复行的请求
+    // （失败 / 取消且没有内容）不占标签，否则换模型重试后标签会停在一个没人看见的模型上。
+    if (items.length > replyRowsBefore && currentTurnUserItem && !replyHeadClaimed) {
+      replyHeadClaimed = true;
+      if (message.model) currentTurnUserItem.replyModel = message.model;
+    }
     if (message.errorMessage) {
       // 瞬态错误不渲染：后面紧跟另一条 assistant = 已重试过（覆盖 resume 回放；重启续跑前可能插了 system）；
       // 末条且 running = 重试倒计时中（错误文本展示在 RetryBar 上，先渲染再删会抽搐）。
