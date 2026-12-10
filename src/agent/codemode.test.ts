@@ -19,17 +19,28 @@ import {
 
 type Handler = (event: Record<string, unknown>) => unknown;
 
-function fakePi(activeTools: string[] = []) {
+function fakePi(activeTools?: string[]) {
   const handlers = new Map<string, Handler[]>();
   const registered: ToolDefinition[] = [];
+  const active = activeTools ? [...activeTools] : [];
+  const trackActive = activeTools === undefined;
+  const setActiveTools = vi.fn((next: string[]) => {
+    active.splice(0, active.length, ...next);
+  });
   const pi = {
     on: (event: string, handler: Handler) => {
       handlers.set(event, [...(handlers.get(event) ?? []), handler]);
     },
-    registerTool: (tool: ToolDefinition) => registered.push(tool),
+    registerTool: (tool: ToolDefinition) => {
+      registered.push(tool);
+      if (trackActive && tool.defaultActive && !active.includes(tool.name)) {
+        active.push(tool.name);
+      }
+    },
     appendEntry: () => {},
-    getAllTools: () => [],
-    getActiveTools: () => activeTools,
+    getAllTools: () => registered,
+    getActiveTools: () => [...active],
+    setActiveTools,
     getSettings: () => ({}),
   } as unknown as ExtensionAPI;
   const emit = async (event: string, payload: Record<string, unknown>) => {
@@ -37,7 +48,7 @@ function fakePi(activeTools: string[] = []) {
     for (const handler of handlers.get(event) ?? []) result = (await handler(payload)) ?? result;
     return result as { block?: boolean; reason?: string } | undefined;
   };
-  return { pi, registered, emit, handlers };
+  return { pi, registered, emit, handlers, setActiveTools };
 }
 
 const server = (name: string, toolNames?: string[]): McpServerSpawnConfig => ({
@@ -245,7 +256,9 @@ describe('renderMcpServersSection', () => {
     const section = renderMcpServersSection([server('my docs', ['search', 'get'])], 'codemode');
     expect(section).toContain('- mcp__my_docs: search, get');
     expect(section).toContain('searchTools');
-    expect(renderMcpServersSection([server('a')], 'tool_search')).toContain('tool_search');
+    const searchSection = renderMcpServersSection([server('a')], 'tool_search');
+    expect(searchSection).toContain('tool_search');
+    expect(searchSection).toContain('call_tool');
   });
 
   it('配置了 description 的 server 带一行摘要，超长截断', () => {
@@ -272,8 +285,8 @@ describe('CodemodeHost', () => {
     ]);
 
     const search = new CodemodeHost({ codemode: false, deferredServers: [server('a')] });
-    expect(search.activeToolNames()).toEqual(['tool_search']);
-    expect(install(search).registered.map((t) => t.name)).toEqual(['tool_search']);
+    expect(search.activeToolNames()).toEqual(['tool_search', 'call_tool']);
+    expect(install(search).registered.map((t) => t.name)).toEqual(['tool_search', 'call_tool']);
 
     const off = new CodemodeHost({ codemode: false, deferredServers: [] });
     expect(off.activeToolNames()).toEqual([]);
@@ -596,5 +609,115 @@ describe('CodemodeHost', () => {
     const sections: Record<string, string> = {};
     await emit('before_agent_start', { systemPromptOptions: { sections } });
     expect(sections.mcp_servers).toContain('- mcp__a: x');
+  });
+
+  it('非 codemode 下 tool_search 返回 turn context 且保持顶部 tool schema 不变，经 call_tool 代理调用', async () => {
+    const host = new CodemodeHost({
+      codemode: false,
+      deferredServers: [server('docs', ['search'])],
+    });
+    const docsTool = {
+      name: 'mcp__docs__search',
+      label: 'mcp__docs__search',
+      description: 'Search internal docs',
+      parameters: {
+        type: 'object',
+        properties: { q: { type: 'string', description: 'Search keywords' } },
+        required: ['q'],
+      },
+      execute: async () => ({ content: [{ type: 'text', text: 'ok' }], details: undefined }),
+    } as unknown as ToolDefinition;
+    const load = vi.fn(async () => [docsTool]);
+    host.bindDeferredTools(load);
+
+    const { pi, registered, emit, setActiveTools } = install(host);
+    const snapshotTopLevelSchemas = () => {
+      const activeNames = pi.getActiveTools();
+      const byName = new Map(registered.map((t) => [t.name, t]));
+      return JSON.stringify(
+        activeNames.map((name) => {
+          const def = byName.get(name);
+          return def
+            ? { name: def.name, description: def.description, parameters: def.parameters }
+            : { name };
+        })
+      );
+    };
+
+    const beforeSchemas = snapshotTopLevelSchemas();
+    expect(pi.getActiveTools()).toEqual(['tool_search', 'call_tool']);
+
+    // 首次 tool_search 触发按需连接
+    await emit('tool_call', {
+      toolName: 'tool_search',
+      toolCallId: 'ts-1',
+      input: { query: 'docs search' },
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+
+    const toolSearchDef = registered.find((t) => t.name === 'tool_search')!;
+    const searchRes = await toolSearchDef.execute(
+      'ts-1',
+      { query: 'docs search' },
+      undefined,
+      undefined,
+      {} as never
+    );
+    const searchText = searchRes.content
+      .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+      .map((p) => p.text)
+      .join('\n');
+    expect(searchText).toContain('mcp__docs__search');
+    expect(searchText).toContain('"required":["q"]');
+    expect(searchText).toContain('call_tool');
+
+    // 关键不变量：tool_search 绝不调用 setActiveTools，顶部 tool schema 字节级完全不变
+    expect(setActiveTools).not.toHaveBeenCalled();
+    expect(pi.getActiveTools()).toEqual(['tool_search', 'call_tool']);
+    expect(snapshotTopLevelSchemas()).toBe(beforeSchemas);
+
+    // 经 call_tool 代理调用 deferred 工具
+    const callToolDef = registered.find((t) => t.name === 'call_tool')!;
+    const executeTool = vi.fn(async (name: string, args: unknown) => ({
+      isError: false,
+      result: {
+        content: [{ type: 'text' as const, text: `called:${name}:${JSON.stringify(args)}` }],
+        details: { ok: true },
+      },
+    }));
+    const callRes = await callToolDef.execute(
+      'ct-1',
+      { name: 'mcp__docs__search', arguments: '{"q":"cache"}' },
+      undefined,
+      undefined,
+      { executeTool } as never
+    );
+    expect(executeTool).toHaveBeenCalledWith(
+      'mcp__docs__search',
+      { q: 'cache' },
+      { signal: undefined, onUpdate: undefined }
+    );
+    expect(callRes.content).toEqual([
+      { type: 'text', text: 'called:mcp__docs__search:{"q":"cache"}' },
+    ]);
+    expect(snapshotTopLevelSchemas()).toBe(beforeSchemas);
+  });
+
+  it('非 codemode 下直接调用 call_tool 也会触发按需 server 连接', async () => {
+    const host = new CodemodeHost({
+      codemode: false,
+      deferredServers: [server('a', ['x'])],
+    });
+    const load = vi.fn(async () => [tool('mcp__a__x')]);
+    host.bindDeferredTools(load);
+    const { emit, registered } = install(host);
+    expect(load).not.toHaveBeenCalled();
+    await emit('tool_call', {
+      toolName: 'call_tool',
+      toolCallId: 'ct-1',
+      input: { name: 'mcp__a__x', arguments: {} },
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(registered.some((t) => t.name === 'mcp__a__x' && t.exposure === 'deferred')).toBe(true);
   });
 });
