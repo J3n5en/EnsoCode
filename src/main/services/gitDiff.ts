@@ -262,7 +262,21 @@ export function runGit(
         });
         return;
       }
-      finish({ code, stdout: stdoutText, stderr: stderrText });
+      if (code === 0) {
+        finish({ code, stdout: stdoutText, stderr: stderrText });
+        return;
+      }
+      const kind =
+        classifyGitFailure({
+          stderr: stderrText,
+          message: stderrText,
+        }) ?? 'git-error';
+      finish({
+        code,
+        stdout: stdoutText,
+        stderr: stderrText,
+        failure: kind,
+      });
     });
   });
 }
