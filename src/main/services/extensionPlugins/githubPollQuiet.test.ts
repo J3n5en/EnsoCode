@@ -312,11 +312,14 @@ describe('注入时静音 GitHub 轮询失败', () => {
     const root = mkdtempSync(join(tmpdir(), 'gh-quiet-kind-'));
     temps.push(root);
     const audits: GithubPollAudit[] = [];
+    const clock = new FakeClock();
     const calls: { sessionId: string; triggerTurn: boolean; deliverAs: string; text: string }[] =
       [];
+    let kindForwarded = false;
     const bridge = {
       inject: (sessionId: unknown, message: unknown) => {
         const body = message as { triggerTurn: boolean; deliverAs: string; text: string };
+        kindForwarded ||= 'kind' in (message as object);
         calls.push({ sessionId: String(sessionId), ...body });
         return { ok: true as const };
       },
@@ -329,7 +332,7 @@ describe('注入时静音 GitHub 轮询失败', () => {
       env: {},
       fork: () => new InProcessChild() as never,
       sessionBridge: () => bridge,
-      githubPollClock: new FakeClock(),
+      githubPollClock: clock,
       quietAudit: (entry) => {
         audits.push(entry);
         return true;
@@ -391,6 +394,18 @@ describe('注入时静音 GitHub 轮询失败', () => {
     );
     expect(calls.at(-1)).toMatchObject({ triggerTurn: false, text });
     expect(audits).toHaveLength(before + 2);
+
+    await service.gate.handle(
+      'enso.github',
+      'session.inject',
+      { text, kind: 'alert', triggerTurn: true },
+      invocation
+    );
+    expect(calls.at(-1)).toMatchObject({ triggerTurn: true, text });
+    expect(audits).toHaveLength(before + 2);
+    clock.advance(GITHUB_POLL_SUSTAINED_MS);
+    expect(calls.filter((call) => call.text.startsWith('GitHub 轮询持续失败：'))).toEqual([]);
+    expect(kindForwarded).toBe(false);
   });
 });
 
