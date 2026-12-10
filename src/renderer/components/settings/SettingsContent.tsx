@@ -570,7 +570,12 @@ export function SettingsContent({
             ref={scrollRef}
             data-enso="settings-scroll"
             onScroll={rememberScroll}
-            className={cn('min-h-0 flex-1 overflow-y-auto', isMobile ? 'px-4 pb-6' : 'p-6')}
+            className={cn(
+              'min-h-0 flex-1',
+              activeCategory === 'plugins' && !activePluginPage && !isMobile
+                ? 'flex flex-col overflow-hidden p-0'
+                : cn('overflow-y-auto', isMobile ? 'px-4 pb-6' : 'p-6')
+            )}
           >
             {isMobile && (
               <button
@@ -605,6 +610,7 @@ export function SettingsContent({
                   requestedMarketQuery={marketQuery}
                   onRequestedMarketQueryConsumed={() => setMarketQuery(null)}
                   onOpenSettingsPage={openPluginPage}
+                  revealRowId={flashRowId}
                 />
               ))}
             {activeCategory === 'mcp' && <McpSettings />}

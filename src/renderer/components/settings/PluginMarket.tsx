@@ -6,18 +6,17 @@ import type {
   ExtensionPluginMarketEntry,
   ExtensionPluginMarketList,
 } from '@shared/extensionPlugins/types';
-import { ArrowLeft, ExternalLink, Puzzle } from 'lucide-react';
+import { ArrowLeft, ExternalLink, Puzzle, RefreshCw } from 'lucide-react';
 import * as React from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Input } from '@/components/ui/input';
 import { Progress } from '@/components/ui/progress';
 import { Spinner } from '@/components/ui/spinner';
 import { addToast } from '@/components/ui/toast';
 import { type TFunction, useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { pluginPermissionLabel } from '@/plugins/pluginMeta';
-import { SettingsButton, SettingsSwitch } from './kit';
+import { SettingsButton, SettingsSearch, SettingsSwitch } from './kit';
 import { nextMarketLoadRequest, openMarketLoadRequest } from './marketLoad';
 import { httpHomepage, PluginReadmeBody } from './PluginReadmeDialog';
 import {
@@ -36,6 +35,7 @@ import {
   marketInstallAction,
   marketSections,
 } from './pluginMarketFilter';
+import { resolveSelectedId } from './pluginWorkspaceModel';
 
 const SECTION_LABELS: Record<'all' | 'installed' | 'updates' | 'other', string> = {
   all: '全部',
@@ -52,7 +52,7 @@ export const marketSectionLabel = (section: MarketSection): string =>
 type MarketApi = typeof window.electronAPI.extensionPlugins;
 
 /** plugins 是确认时的快照：名字、版本与用户看过的权限都以它为准，重试也沿用 */
-type BatchState =
+export type BatchState =
   | { phase: 'idle' }
   | { phase: 'confirm'; plugins: ExtensionPluginMarketEntry[] }
   | {
@@ -65,7 +65,7 @@ type BatchState =
 
 type BatchCardStatus = 'installing' | BatchInstallResult;
 
-const batchable = (plugin: ExtensionPluginMarketEntry) => {
+const isBatchable = (plugin: ExtensionPluginMarketEntry) => {
   const action = marketInstallAction(plugin);
   return action === 'install' || action === 'update';
 };
@@ -115,24 +115,55 @@ async function installFromMarket(
       };
 }
 
-export function PluginMarket({
-  disabled,
-  installedKey,
-  onInstall,
-  initialQuery = '',
-}: {
-  /** 打开时预填的搜索词；按 id、名称、描述与标签匹配 */
-  initialQuery?: string;
-  disabled: boolean;
-  /** 已装插件版本变化时刷新安装状态 */
+export interface UsePluginMarketOptions {
   installedKey: string;
-  onInstall: (id: string) => void;
-}) {
+  initialQuery?: string;
+}
+
+export interface PluginMarketController {
+  list: ExtensionPluginMarketList | null;
+  loading: boolean;
+  query: string;
+  setQuery: (next: string) => void;
+  sections: { id: MarketSection; count: number }[];
+  activeSection: MarketSection;
+  setSection: (section: MarketSection) => void;
+  plugins: ExtensionPluginMarketEntry[];
+  selectedId: string | null;
+  selectedPlugin: ExtensionPluginMarketEntry | null;
+  selectPlugin: (id: string) => void;
+  selection: ReadonlySet<string>;
+  chosen: ExtensionPluginMarketEntry[];
+  toggleSelection: (id: string) => void;
+  clearSelection: () => void;
+  batch: BatchState;
+  running: boolean;
+  statuses: ReadonlyMap<string, BatchCardStatus>;
+  startBatchConfirm: () => void;
+  cancelBatchConfirm: () => void;
+  confirmBatch: (snapshot: ExtensionPluginMarketEntry[]) => void;
+  retryBatchFailures: () => void;
+  closeBatchSummary: () => void;
+  refresh: () => Promise<void>;
+  setChinaMirror: (on: boolean) => Promise<void>;
+}
+
+export function usePluginMarket({
+  installedKey,
+  initialQuery = '',
+}: UsePluginMarketOptions): PluginMarketController {
   const { t } = useI18n();
   const api = window.electronAPI.extensionPlugins;
   const [list, setList] = React.useState<ExtensionPluginMarketList | null>(null);
   const [loading, setLoading] = React.useState(false);
   const [query, setQuery] = React.useState(initialQuery);
+  const prevInitialQuery = React.useRef(initialQuery);
+  React.useEffect(() => {
+    if (prevInitialQuery.current !== initialQuery) {
+      prevInitialQuery.current = initialQuery;
+      setQuery(initialQuery);
+    }
+  }, [initialQuery]);
   const [section, setSection] = React.useState<MarketSection>('all');
   const [selected, setSelected] = React.useState<string | null>(null);
   const [loadRequest, setLoadRequest] = React.useState(() => openMarketLoadRequest(installedKey));
@@ -172,19 +203,23 @@ export function PluginMarket({
     void load(loadRequest.refresh);
   }, [load, loadRequest]);
 
-  const setMirror = async (on: boolean) => {
-    await api.setMarketChinaMirror(on);
-    await load(true);
-  };
+  const setChinaMirror = React.useCallback(
+    async (on: boolean) => {
+      await api.setMarketChinaMirror(on);
+      await load(true);
+    },
+    [api, load]
+  );
 
   const all = list?.ok === true ? list.plugins : [];
   const sections = marketSections(all);
-  const active = sections.some((item) => item.id === section) ? section : 'all';
-  const plugins = filterMarketPlugins(all, { query, section: active });
-  const detail = selected ? all.find((p) => p.id === selected) : undefined;
+  const activeSection = sections.some((item) => item.id === section) ? section : 'all';
+  const plugins = filterMarketPlugins(all, { query, section: activeSection });
+  const selectedId = resolveSelectedId(plugins, selected);
+  const selectedPlugin = selectedId ? (plugins.find((p) => p.id === selectedId) ?? null) : null;
   const chosen = [...selection].flatMap((id) => {
     const plugin = all.find((p) => p.id === id);
-    return plugin && batchable(plugin) ? [plugin] : [];
+    return plugin && isBatchable(plugin) ? [plugin] : [];
   });
   const running = batch.phase === 'running';
   const statuses = new Map<string, BatchCardStatus>();
@@ -247,140 +282,270 @@ export function PluginMarket({
     void runBatch(snapshot, ids);
   };
 
+  return {
+    list,
+    loading,
+    query,
+    setQuery: (next: string) => setQuery(next),
+    sections,
+    activeSection,
+    setSection: (next: MarketSection) => setSection(next),
+    plugins,
+    selectedId,
+    selectedPlugin,
+    selectPlugin: (id: string) => setSelected(id),
+    selection,
+    chosen,
+    toggleSelection: (id: string) => setSelection((prev) => togglePluginSelection(prev, id)),
+    clearSelection: () => setSelection(new Set()),
+    batch,
+    running,
+    statuses,
+    startBatchConfirm: () => setBatch({ phase: 'confirm', plugins: chosen }),
+    cancelBatchConfirm: () => setBatch({ phase: 'idle' }),
+    confirmBatch,
+    retryBatchFailures: () => {
+      if (batch.phase !== 'done') return;
+      void runBatch(
+        batch.plugins,
+        summarizeBatchResults(batch.results).failures.map((f) => f.id)
+      );
+    },
+    closeBatchSummary: () => setBatch({ phase: 'idle' }),
+    refresh: () => load(true),
+    setChinaMirror,
+  };
+}
+
+export function MarketMasterPane({
+  market,
+  disabled,
+  onSelectPlugin,
+}: {
+  market: PluginMarketController;
+  disabled: boolean;
+  onSelectPlugin?: (id: string) => void;
+}) {
+  const { t } = useI18n();
+  const anySelected = market.chosen.length > 0;
+  const interactionDisabled = disabled || market.running;
+
   return (
-    <div className="flex h-[min(72vh,720px)] min-h-0 flex-col gap-3 sm:flex-row sm:gap-4">
-      <nav
-        aria-label="插件分类"
-        className="flex shrink-0 gap-1 overflow-x-auto pb-1 sm:block sm:w-36 sm:space-y-0.5 sm:overflow-y-auto sm:pb-0"
-      >
-        {sections.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            aria-pressed={active === item.id}
-            onClick={() => {
-              setSection(item.id);
-              setSelected(null);
-            }}
-            className={cn(
-              'flex shrink-0 items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent sm:w-full',
-              active === item.id && 'bg-accent font-medium'
-            )}
-          >
-            <span className="truncate whitespace-nowrap">{marketSectionLabel(item.id)}</span>
-            <span className="text-muted-foreground text-xs tabular-nums">{item.count}</span>
-          </button>
-        ))}
-      </nav>
-      <div className="flex min-w-0 flex-1 flex-col gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <Input
-            className="min-w-40 flex-1"
-            value={query}
-            placeholder={t('Search plugins')}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setSelected(null);
-            }}
-          />
-          <label className="flex shrink-0 items-center gap-1.5 text-muted-foreground text-xs">
-            <SettingsSwitch
-              checked={list?.chinaMirror ?? false}
-              disabled={loading}
-              onCheckedChange={(on) => void setMirror(on)}
-            />
-            {t('China mirror')}
-          </label>
-          <SettingsButton variant="ghost" disabled={loading} onClick={() => void load(true)}>
-            {loading ? <Spinner /> : t('Refresh')}
-          </SettingsButton>
-          {chosen.length > 0 && (
-            <>
-              <SettingsButton
-                variant="default"
-                disabled={disabled || batch.phase === 'confirm' || running}
-                onClick={() => setBatch({ phase: 'confirm', plugins: chosen })}
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="shrink-0 space-y-2.5 border-border/50 border-b px-3 py-2.5">
+        <SettingsSearch
+          value={market.query}
+          onValueChange={market.setQuery}
+          placeholder={t('Search plugins')}
+        />
+        <nav aria-label="插件分类" className="flex flex-wrap items-center gap-1">
+          {market.sections.map((item) => {
+            const isActive = market.activeSection === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-pressed={isActive}
+                onClick={() => market.setSection(item.id)}
+                className={cn(
+                  'inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[11px] leading-5 transition-colors duration-150',
+                  isActive
+                    ? 'bg-accent font-medium text-foreground'
+                    : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
+                )}
               >
-                {t('Install selected ({{count}})', { count: chosen.length })}
-              </SettingsButton>
-              <SettingsButton
-                variant="ghost"
-                disabled={batch.phase === 'confirm' || running}
-                onClick={() => setSelection(new Set())}
-              >
-                {t('Clear selection')}
-              </SettingsButton>
-            </>
-          )}
-        </div>
-        {list?.ok === false && <p className="text-destructive text-sm">{list.error}</p>}
-        {list?.ok === true && list.stale && (
-          <p className="text-muted-foreground text-xs">
-            {t('Could not reach the marketplace; showing the last saved list.')}
+                <span className="whitespace-nowrap">{marketSectionLabel(item.id)}</span>
+                <span className="text-[10px] tabular-nums opacity-65">{item.count}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+
+      <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 py-2">
+        {market.loading && market.list === null ? (
+          <div className="flex items-center justify-center py-10 text-muted-foreground">
+            <Spinner />
+          </div>
+        ) : market.list?.ok === true && market.plugins.length === 0 ? (
+          <p className="px-2.5 py-8 text-center text-[12px] text-muted-foreground">
+            {t('No matching plugins')}
           </p>
+        ) : (
+          market.plugins.map((plugin) => (
+            <MarketListItem
+              key={plugin.id}
+              plugin={plugin}
+              active={market.selectedId === plugin.id && market.batch.phase !== 'confirm'}
+              disabled={interactionDisabled}
+              selected={isBatchable(plugin) ? market.selection.has(plugin.id) : undefined}
+              anySelected={anySelected}
+              status={market.statuses.get(plugin.id)}
+              onToggle={() => market.toggleSelection(plugin.id)}
+              onOpen={() => {
+                market.selectPlugin(plugin.id);
+                onSelectPlugin?.(plugin.id);
+              }}
+            />
+          ))
         )}
-        {batch.phase === 'running' && (
-          <div className="space-y-1.5">
-            <p className="text-muted-foreground text-xs">
-              {t('Installing {{index}}/{{total}} · {{name}}', {
-                index: batch.current.index + 1,
-                total: batch.current.total,
-                name: nameOf(batch.plugins, batch.current.id),
-              })}
-            </p>
-            <Progress value={batch.results.length} max={batch.current.total} />
+      </div>
+
+      <div className="shrink-0 space-y-2 border-border/60 border-t px-3 py-2.5">
+        {market.chosen.length > 0 && (
+          <div className="flex items-center gap-1.5">
+            <SettingsButton
+              variant="default"
+              className="flex-1 justify-center"
+              disabled={disabled || market.batch.phase === 'confirm' || market.running}
+              onClick={market.startBatchConfirm}
+            >
+              {t('Install selected ({{count}})', { count: market.chosen.length })}
+            </SettingsButton>
+            <SettingsButton
+              variant="ghost"
+              disabled={market.batch.phase === 'confirm' || market.running}
+              onClick={market.clearSelection}
+            >
+              {t('Clear selection')}
+            </SettingsButton>
           </div>
         )}
-        {batch.phase === 'done' && (
+        <div className="flex items-center justify-between gap-2">
+          <label className="flex cursor-pointer select-none items-center gap-2 text-[12px] text-muted-foreground">
+            <SettingsSwitch
+              checked={market.list?.chinaMirror ?? false}
+              disabled={market.loading}
+              onCheckedChange={(on) => void market.setChinaMirror(on)}
+            />
+            <span>{t('China mirror')}</span>
+          </label>
+          <SettingsButton
+            size="xs"
+            variant="ghost"
+            disabled={market.loading}
+            onClick={() => void market.refresh()}
+          >
+            {market.loading ? <Spinner className="size-3.5" /> : <RefreshCw className="size-3.5" />}
+            {t('Refresh')}
+          </SettingsButton>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function MarketInspectorPane({
+  market,
+  disabled,
+  onInstall,
+  onMobileBack,
+}: {
+  market: PluginMarketController;
+  disabled: boolean;
+  onInstall: (id: string) => void;
+  onMobileBack?: () => void;
+}) {
+  const { t } = useI18n();
+  const interactionDisabled = disabled || market.running;
+
+  const { batch } = market;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {market.list?.ok === false && (
+        <div className="shrink-0 border-destructive/20 border-b bg-destructive/6 px-7 py-2.5 text-[12px] text-destructive max-sm:px-4">
+          {market.list.error}
+        </div>
+      )}
+      {market.list?.ok === true && market.list.stale && (
+        <div className="shrink-0 border-border/50 border-b bg-muted/30 px-7 py-2 text-[12px] text-muted-foreground max-sm:px-4">
+          {t('Could not reach the marketplace; showing the last saved list.')}
+        </div>
+      )}
+      {batch.phase === 'running' && (
+        <div className="shrink-0 space-y-1.5 border-border/60 border-b bg-muted/25 px-7 py-3 max-sm:px-4">
+          <p className="text-[12px] text-muted-foreground tabular-nums">
+            {t('Installing {{index}}/{{total}} · {{name}}', {
+              index: batch.current.index + 1,
+              total: batch.current.total,
+              name: nameOf(batch.plugins, batch.current.id),
+            })}
+          </p>
+          <Progress value={batch.results.length} max={batch.current.total} />
+        </div>
+      )}
+      {batch.phase === 'done' && (
+        <div className="shrink-0 border-border/60 border-b bg-muted/25 px-7 py-3 max-sm:px-4">
           <BatchSummary
             plugins={batch.plugins}
             results={batch.results}
             disabled={disabled}
-            onClose={() => setBatch({ phase: 'idle' })}
-            onRetry={() =>
-              void runBatch(
-                batch.plugins,
-                summarizeBatchResults(batch.results).failures.map((f) => f.id)
-              )
-            }
+            onClose={market.closeBatchSummary}
+            onRetry={market.retryBatchFailures}
           />
-        )}
-        {batch.phase === 'confirm' && (
-          <BatchConfirm
-            plugins={batch.plugins}
-            disabled={disabled}
-            onCancel={() => setBatch({ phase: 'idle' })}
-            onConfirm={() => confirmBatch(batch.plugins)}
-          />
-        )}
-        {/* 确认期间只隐藏不卸载，取消后回到原来的滚动位置 */}
-        <div hidden={batch.phase === 'confirm'} className="min-h-0 flex-1 overflow-y-auto pr-1">
-          {detail ? (
-            <MarketDetail
-              plugin={detail}
-              disabled={disabled || running}
-              onBack={() => setSelected(null)}
-              onInstall={onInstall}
-            />
-          ) : list?.ok === true && plugins.length === 0 ? (
-            <p className="text-muted-foreground text-sm">{t('No matching plugins')}</p>
+        </div>
+      )}
+
+      {batch.phase === 'confirm' ? (
+        <BatchConfirm
+          plugins={batch.plugins}
+          disabled={disabled}
+          onCancel={market.cancelBatchConfirm}
+          onConfirm={() => market.confirmBatch(batch.plugins)}
+        />
+      ) : market.selectedPlugin ? (
+        <MarketDetail
+          key={market.selectedPlugin.id}
+          plugin={market.selectedPlugin}
+          disabled={interactionDisabled}
+          onMobileBack={onMobileBack}
+          onInstall={onInstall}
+        />
+      ) : (
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-muted-foreground">
+          {market.loading && market.list === null ? (
+            <Spinner />
           ) : (
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {plugins.map((p) => (
-                <MarketCard
-                  key={p.id}
-                  plugin={p}
-                  disabled={disabled || running}
-                  selected={batchable(p) ? selection.has(p.id) : undefined}
-                  status={statuses.get(p.id)}
-                  onToggle={() => setSelection((prev) => togglePluginSelection(prev, p.id))}
-                  onOpen={() => setSelected(p.id)}
-                  onInstall={onInstall}
-                />
-              ))}
-            </div>
+            <>
+              <div className="flex size-10 items-center justify-center rounded-full bg-muted/70">
+                <Puzzle className="size-4.5" />
+              </div>
+              <p className="text-[13px]">
+                {market.list?.ok === true && market.plugins.length === 0
+                  ? t('No matching plugins')
+                  : t('Select a plugin to inspect')}
+              </p>
+            </>
           )}
         </div>
+      )}
+    </div>
+  );
+}
+
+export function PluginMarket({
+  disabled,
+  installedKey,
+  onInstall,
+  initialQuery = '',
+}: {
+  initialQuery?: string;
+  disabled: boolean;
+  installedKey: string;
+  onInstall: (id: string) => void;
+}) {
+  const market = usePluginMarket({ installedKey, initialQuery });
+  return (
+    <div
+      data-market=""
+      data-installed={installedKey}
+      className="flex h-[min(72vh,720px)] min-h-0 flex-col overflow-hidden sm:flex-row"
+    >
+      <div className="flex min-h-0 shrink-0 flex-col border-border/60 bg-muted/20 sm:w-[280px] sm:border-r">
+        <MarketMasterPane market={market} disabled={disabled} />
+      </div>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+        <MarketInspectorPane market={market} disabled={disabled} onInstall={onInstall} />
       </div>
     </div>
   );
@@ -407,44 +572,56 @@ function BatchConfirm({
     return () => clearTimeout(timer);
   }, []);
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3">
-      <p className="font-medium text-base">
-        {t('Install {{count}} plugin(s)', { count: plugins.length })}
-      </p>
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
-        {plugins.some((p) => p.installedVersion !== undefined) && (
-          <p className="rounded-md bg-amber-500/10 px-2 py-1.5 text-amber-700 text-xs dark:text-amber-400">
-            {t('Updates that ask for more permissions wait for your approval in the plugin list.')}
-          </p>
-        )}
-        <ul className="space-y-3">
-          {plugins.map((plugin) => (
-            <li key={plugin.id} className="space-y-1">
-              <p className="text-sm">
-                <span className="font-medium">{plugin.name}</span> {plugin.latest}
-                {plugin.installedVersion && (
-                  <span className="ml-2 text-muted-foreground text-xs">
-                    {t('updating from {{version}}', { version: plugin.installedVersion })}
-                  </span>
-                )}
-              </p>
-              {plugin.permissions.length === 0 ? (
-                <p className="text-muted-foreground text-xs">{t('No special permissions')}</p>
-              ) : (
-                <ul className="space-y-0.5">
-                  {plugin.permissions.map((perm) => (
-                    <li key={perm} className="text-xs">
-                      <span className="font-mono text-muted-foreground">{perm}</span>
-                      <span className="ml-2">{pluginPermissionLabel(perm)}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </li>
-          ))}
-        </ul>
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="shrink-0 border-border/60 border-b px-7 pt-6 pb-4 max-sm:px-4">
+        <p className="font-medium text-[11px] text-muted-foreground uppercase tracking-wider">
+          {t('Install preview')}
+        </p>
+        <h2 className="mt-1 font-semibold text-[17px] leading-6 tracking-[-0.015em]">
+          {t('Install {{count}} plugin(s)', { count: plugins.length })}
+        </h2>
       </div>
-      <div className="flex justify-end gap-2">
+      <div className="min-h-0 flex-1 overflow-y-auto px-7 py-5 max-sm:px-4">
+        <div className="max-w-3xl space-y-4">
+          {plugins.some((p) => p.installedVersion !== undefined) && (
+            <p className="rounded-xl bg-amber-500/8 px-4 py-3 text-[12px] text-amber-700 dark:text-amber-400">
+              {t(
+                'Updates that ask for more permissions wait for your approval in the plugin list.'
+              )}
+            </p>
+          )}
+          <ul className="divide-y divide-border/50">
+            {plugins.map((plugin) => (
+              <li key={plugin.id} className="space-y-1.5 py-3.5 first:pt-0">
+                <p className="text-[13px]">
+                  <span className="font-medium">{plugin.name}</span>{' '}
+                  <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
+                    {plugin.latest}
+                  </span>
+                  {plugin.installedVersion && (
+                    <span className="ml-2 text-[12px] text-muted-foreground">
+                      {t('updating from {{version}}', { version: plugin.installedVersion })}
+                    </span>
+                  )}
+                </p>
+                {plugin.permissions.length === 0 ? (
+                  <p className="text-[12px] text-muted-foreground">{t('No special permissions')}</p>
+                ) : (
+                  <ul className="space-y-1 pt-0.5">
+                    {plugin.permissions.map((perm) => (
+                      <li key={perm} className="text-[12px]">
+                        <span className="font-mono text-muted-foreground">{perm}</span>
+                        <span className="ml-2">{pluginPermissionLabel(perm)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+      <div className="flex shrink-0 justify-end gap-2 border-border/60 border-t px-7 py-3.5 max-sm:px-4">
         <SettingsButton variant="ghost" onClick={onCancel}>
           {t('Cancel')}
         </SettingsButton>
@@ -472,40 +649,42 @@ function BatchSummary({
   const { t } = useI18n();
   const summary = summarizeBatchResults(results);
   return (
-    <div className="space-y-2 rounded-lg bg-muted/30 p-3">
-      <p className="text-sm">
-        {t('{{succeeded}}/{{total}} installed', {
-          succeeded: summary.succeeded,
-          total: summary.total,
-        })}
-        {summary.needsApproval > 0 && (
-          <span className="ml-2 text-amber-700 text-xs dark:text-amber-400">
-            {t('{{count}} update(s) wait for your approval in the plugin list', {
-              count: summary.needsApproval,
-            })}
-          </span>
-        )}
-      </p>
+    <div className="max-w-3xl space-y-2 rounded-xl bg-muted/40 p-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="font-medium text-[13px] tabular-nums">
+          {t('{{succeeded}}/{{total}} installed', {
+            succeeded: summary.succeeded,
+            total: summary.total,
+          })}
+          {summary.needsApproval > 0 && (
+            <span className="ml-2 font-normal text-[12px] text-amber-700 dark:text-amber-400">
+              {t('{{count}} update(s) wait for your approval in the plugin list', {
+                count: summary.needsApproval,
+              })}
+            </span>
+          )}
+        </p>
+        <div className="flex items-center gap-1.5">
+          <SettingsButton size="xs" variant="ghost" onClick={onClose}>
+            {t('Close')}
+          </SettingsButton>
+          {summary.failed > 0 && (
+            <SettingsButton size="xs" variant="default" disabled={disabled} onClick={onRetry}>
+              {t('Retry failed ({{count}})', { count: summary.failed })}
+            </SettingsButton>
+          )}
+        </div>
+      </div>
       {summary.failures.length > 0 && (
-        <ul className="max-h-32 space-y-0.5 overflow-y-auto">
+        <ul className="max-h-32 space-y-1 overflow-y-auto pt-1">
           {summary.failures.map((failure) => (
-            <li key={failure.id} className="text-xs">
+            <li key={failure.id} className="text-[12px]">
               <span className="font-medium">{nameOf(plugins, failure.id)}</span>
               <span className="ml-2 text-destructive">{failure.error ?? t('Install failed')}</span>
             </li>
           ))}
         </ul>
       )}
-      <div className="flex justify-end gap-2">
-        <SettingsButton size="xs" variant="ghost" onClick={onClose}>
-          {t('Close')}
-        </SettingsButton>
-        {summary.failed > 0 && (
-          <SettingsButton size="xs" variant="default" disabled={disabled} onClick={onRetry}>
-            {t('Retry failed ({{count}})', { count: summary.failed })}
-          </SettingsButton>
-        )}
-      </div>
     </div>
   );
 }
@@ -514,19 +693,36 @@ function BatchStatusLabel({ status }: { status: BatchCardStatus }) {
   const { t } = useI18n();
   if (status === 'installing')
     return (
-      <span className="flex shrink-0 items-center gap-1 text-muted-foreground text-xs">
+      <span className="flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground">
         <Spinner className="size-3" />
         {t('Installing…')}
       </span>
     );
-  if (!status.ok) return <span className="shrink-0 text-destructive text-xs">{t('Failed')}</span>;
+  if (!status.ok)
+    return <span className="shrink-0 text-[11px] text-destructive">{t('Failed')}</span>;
   if (status.needsApproval)
     return (
-      <span className="shrink-0 text-amber-700 text-xs dark:text-amber-400">
+      <span className="shrink-0 text-[11px] text-amber-700 dark:text-amber-400">
         {t('Awaiting approval')}
       </span>
     );
-  return <span className="shrink-0 text-muted-foreground text-xs">{t('Installed')}</span>;
+  return <span className="shrink-0 text-[11px] text-muted-foreground">{t('Installed')}</span>;
+}
+
+function MarketListStatus({ plugin }: { plugin: ExtensionPluginMarketEntry }) {
+  const { t } = useI18n();
+  const action = marketInstallAction(plugin);
+  if (action === 'installed')
+    return <span className="shrink-0 text-[11px] text-muted-foreground/80">{t('Installed')}</span>;
+  if (action === 'pending')
+    return (
+      <span className="shrink-0 font-medium text-[11px] text-amber-700 dark:text-amber-400">
+        {t('Awaiting approval')}
+      </span>
+    );
+  if (action === 'update')
+    return <span className="shrink-0 font-medium text-[11px] text-primary">{t('Update')}</span>;
+  return null;
 }
 
 function InstallAction({
@@ -541,17 +737,21 @@ function InstallAction({
   const { t } = useI18n();
   const action = marketInstallAction(plugin);
   if (action === 'installed')
-    return <span className="shrink-0 text-muted-foreground text-xs">{t('Installed')}</span>;
+    return (
+      <Badge variant="secondary" className="shrink-0 font-normal text-[11px]">
+        {t('Installed')}
+      </Badge>
+    );
   if (action === 'pending')
     return (
-      <span className="shrink-0 text-amber-700 text-xs dark:text-amber-400">
+      <Badge variant="warning" className="shrink-0 font-normal text-[11px]">
         {t('Awaiting approval')}
-      </span>
+      </Badge>
     );
   return (
     <SettingsButton
-      size="xs"
-      variant={action === 'update' ? 'default' : 'outline'}
+      size="sm"
+      variant="default"
       disabled={disabled}
       onClick={(event) => {
         event.stopPropagation();
@@ -566,29 +766,34 @@ function InstallAction({
 function TierBadge({ tier }: { tier: ExtensionPluginMarketEntry['tier'] }) {
   const { t } = useI18n();
   return (
-    <Badge variant={tier === 'official' ? 'secondary' : 'outline'} className="text-[11px]">
+    <Badge
+      variant={tier === 'official' ? 'secondary' : 'outline'}
+      className="font-normal text-[11px]"
+    >
       {tier === 'official' ? t('Official') : t('Community')}
     </Badge>
   );
 }
 
-function MarketCard({
+function MarketListItem({
   plugin,
+  active,
   disabled,
   selected,
+  anySelected,
   status,
   onToggle,
   onOpen,
-  onInstall,
 }: {
   plugin: ExtensionPluginMarketEntry;
+  active: boolean;
   disabled: boolean;
   /** undefined：既不能装也不能更新，不参与多选 */
   selected: boolean | undefined;
+  anySelected: boolean;
   status: BatchCardStatus | undefined;
   onToggle: () => void;
   onOpen: () => void;
-  onInstall: (id: string) => void;
 }) {
   const { t } = useI18n();
   const failure = status && status !== 'installing' && !status.ok ? status.error : undefined;
@@ -597,6 +802,7 @@ function MarketCard({
       role="button"
       tabIndex={0}
       aria-label={plugin.name}
+      aria-current={active ? 'true' : undefined}
       onClick={onOpen}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;
@@ -605,42 +811,50 @@ function MarketCard({
           onOpen();
         }
       }}
-      className="flex cursor-pointer flex-col gap-2 rounded-lg bg-muted/30 p-3 text-left transition-colors hover:bg-accent/50"
+      className={cn(
+        'group flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors duration-150',
+        active ? 'bg-accent/80 text-foreground' : 'hover:bg-accent/40'
+      )}
     >
-      <div className="flex items-start gap-3">
-        <div className="relative shrink-0">
-          <MarketIcon src={plugin.icon} />
-          {selected !== undefined && (
-            <Checkbox
-              className="-top-1.5 -left-1.5 absolute"
-              checked={selected}
-              disabled={disabled}
-              aria-label={t('Select {{name}}', { name: plugin.name })}
-              onClick={(event) => event.stopPropagation()}
-              onCheckedChange={onToggle}
-            />
-          )}
-        </div>
-        <div className="min-w-0 flex-1">
-          <p className="flex items-center gap-1.5 text-sm">
-            <span className="truncate font-medium">{plugin.name}</span>
-            <TierBadge tier={plugin.tier} />
-          </p>
-          <p className="text-muted-foreground text-xs">
-            {plugin.latest}
-            {plugin.category ? ` · ${MARKET_CATEGORY_LABELS[plugin.category]}` : ''}
-          </p>
-        </div>
-        {status ? (
-          <BatchStatusLabel status={status} />
-        ) : (
-          <InstallAction plugin={plugin} disabled={disabled} onInstall={onInstall} />
+      <div className="relative shrink-0">
+        <MarketIcon src={plugin.icon} />
+        {selected !== undefined && (!disabled || selected) && (
+          <Checkbox
+            className={cn(
+              '-top-1.5 -left-1.5 absolute transition-opacity duration-150',
+              selected || anySelected
+                ? 'opacity-100'
+                : 'opacity-0 focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-0'
+            )}
+            checked={selected}
+            disabled={disabled}
+            aria-label={t('Select {{name}}', { name: plugin.name })}
+            onClick={(event) => event.stopPropagation()}
+            onCheckedChange={onToggle}
+          />
         )}
       </div>
-      {failure && <p className="line-clamp-2 text-destructive text-xs">{failure}</p>}
-      {plugin.description && (
-        <p className="line-clamp-2 text-muted-foreground text-xs">{plugin.description}</p>
-      )}
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5">
+          <span className="truncate font-medium text-[13px] leading-4">{plugin.name}</span>
+          {plugin.tier === 'official' && (
+            <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground leading-none">
+              {t('Official')}
+            </span>
+          )}
+        </div>
+        <p
+          className={cn(
+            'mt-0.5 truncate text-[11px] leading-4 tabular-nums',
+            failure ? 'text-destructive' : 'text-muted-foreground'
+          )}
+        >
+          {failure
+            ? failure
+            : `${plugin.latest}${plugin.category ? ` · ${MARKET_CATEGORY_LABELS[plugin.category]}` : ''}`}
+        </p>
+      </div>
+      {status ? <BatchStatusLabel status={status} /> : <MarketListStatus plugin={plugin} />}
     </div>
   );
 }
@@ -648,113 +862,144 @@ function MarketCard({
 function MarketDetail({
   plugin,
   disabled,
-  onBack,
+  onMobileBack,
   onInstall,
 }: {
   plugin: ExtensionPluginMarketEntry;
   disabled: boolean;
-  onBack: () => void;
+  onMobileBack?: () => void;
   onInstall: (id: string) => void;
 }) {
   const { t } = useI18n();
   const homepage = httpHomepage(plugin.homepage);
   return (
-    <div className="space-y-4">
-      <SettingsButton size="xs" variant="ghost" onClick={onBack}>
-        <ArrowLeft className="size-3.5" />
-        返回
-      </SettingsButton>
-      <div className="flex items-start gap-3">
-        <MarketIcon src={plugin.icon} large />
-        <div className="min-w-0 flex-1 space-y-1">
-          <p className="flex flex-wrap items-center gap-1.5">
-            <span className="font-medium text-base">{plugin.name}</span>
-            <TierBadge tier={plugin.tier} />
-            {plugin.category && (
-              <Badge variant="outline" className="text-[11px]">
-                {MARKET_CATEGORY_LABELS[plugin.category]}
-              </Badge>
-            )}
-          </p>
-          <p className="font-mono text-muted-foreground text-xs">
-            {plugin.id} · {plugin.latest}
-            {plugin.installedVersion ? ` · 已装 ${plugin.installedVersion}` : ''}
-          </p>
-          {plugin.description && <p className="text-sm">{plugin.description}</p>}
-          {homepage && (
-            <a
-              href={homepage}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 text-primary text-xs hover:underline"
-            >
-              <ExternalLink className="size-3" />
-              {t('Homepage')}
-            </a>
-          )}
-        </div>
-        <InstallAction plugin={plugin} disabled={disabled} onInstall={onInstall} />
-      </div>
-      {plugin.screenshots && plugin.screenshots.length > 0 && (
-        <div className="flex gap-2 overflow-x-auto pb-1">
-          {plugin.screenshots.map((shot) => (
-            <img
-              key={shot.url}
-              src={shot.url}
-              alt={shot.alt}
-              title={shot.alt}
-              loading="lazy"
-              className="h-44 shrink-0 rounded-md object-cover"
-            />
-          ))}
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {onMobileBack && (
+        <div className="shrink-0 border-border/50 border-b px-4 py-2 md:hidden">
+          <SettingsButton size="xs" variant="ghost" onClick={onMobileBack}>
+            <ArrowLeft className="size-3.5" />
+            {t('Back to list')}
+          </SettingsButton>
         </div>
       )}
-      <section className="space-y-1">
-        <h3 className="font-medium text-sm">权限</h3>
-        {plugin.permissions.length === 0 ? (
-          <p className="text-muted-foreground text-xs">无特殊权限</p>
-        ) : (
-          <ul className="space-y-0.5">
-            {plugin.permissions.map((perm) => (
-              <li key={perm} className="text-xs">
-                <span className="font-mono text-muted-foreground">{perm}</span>
-                <span className="ml-2">{pluginPermissionLabel(perm)}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-      <section className="space-y-1">
-        <h3 className="font-medium text-sm">{t('Usage guide')}</h3>
-        <PluginReadmeBody
-          pluginId={plugin.id}
-          from="market"
-          homepage={plugin.homepage}
-          showLink={false}
-        />
-      </section>
+      <div className="shrink-0 border-border/60 border-b px-7 pt-6 pb-5 max-sm:px-4">
+        <div className="flex max-w-3xl flex-wrap items-start justify-between gap-4">
+          <div className="flex min-w-0 flex-1 items-start gap-3.5">
+            <MarketIcon src={plugin.icon} large />
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-semibold text-[17px] leading-6 tracking-[-0.015em]">
+                  {plugin.name}
+                </h2>
+                <TierBadge tier={plugin.tier} />
+                {plugin.category && (
+                  <Badge variant="outline" className="font-normal text-[11px]">
+                    {MARKET_CATEGORY_LABELS[plugin.category]}
+                  </Badge>
+                )}
+              </div>
+              <p className="font-mono text-[12px] text-muted-foreground tabular-nums">
+                {plugin.id} · v{plugin.latest}
+                {plugin.installedVersion ? ` · 已装 ${plugin.installedVersion}` : ''}
+              </p>
+              {plugin.description && (
+                <p className="pt-0.5 text-[13px] text-foreground/85 leading-relaxed">
+                  {plugin.description}
+                </p>
+              )}
+              {homepage && (
+                <a
+                  href={homepage}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 pt-0.5 text-[12px] text-primary hover:underline"
+                >
+                  <ExternalLink className="size-3" />
+                  {t('Homepage')}
+                </a>
+              )}
+            </div>
+          </div>
+          <InstallAction plugin={plugin} disabled={disabled} onInstall={onInstall} />
+        </div>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-7 py-6 max-sm:px-4">
+        <div className="max-w-3xl space-y-7">
+          {plugin.screenshots && plugin.screenshots.length > 0 && (
+            <div className="flex gap-3 overflow-x-auto pb-1">
+              {plugin.screenshots.map((shot) => (
+                <img
+                  key={shot.url}
+                  src={shot.url}
+                  alt={shot.alt}
+                  title={shot.alt}
+                  loading="lazy"
+                  className="h-48 shrink-0 rounded-lg bg-muted/40 object-cover"
+                />
+              ))}
+            </div>
+          )}
+
+          <section className="space-y-2.5">
+            <h3 className="font-semibold text-[12px] text-foreground/80 tracking-tight">
+              {t('Permissions & capabilities')}
+            </h3>
+            {plugin.permissions.length === 0 ? (
+              <p className="text-[12px] text-muted-foreground">{t('No special permissions')}</p>
+            ) : (
+              <ul className="divide-y divide-border/40 rounded-xl bg-muted/25 px-4">
+                {plugin.permissions.map((perm) => (
+                  <li
+                    key={perm}
+                    className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 py-2.5 text-[13px]"
+                  >
+                    <span className="text-foreground/90">{pluginPermissionLabel(perm)}</span>
+                    <span className="shrink-0 font-mono text-[11.5px] text-muted-foreground/80">
+                      {perm}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className="space-y-2.5">
+            <h3 className="font-semibold text-[12px] text-foreground/80 tracking-tight">
+              {t('Usage guide')}
+            </h3>
+            <PluginReadmeBody
+              pluginId={plugin.id}
+              from="market"
+              homepage={plugin.homepage}
+              showLink={false}
+            />
+          </section>
+        </div>
+      </div>
     </div>
   );
 }
 
 function MarketIcon({ src, large }: { src?: string; large?: boolean }) {
-  const [broken, setBroken] = React.useState(false);
+  const [brokenSrc, setBrokenSrc] = React.useState<string | undefined>(undefined);
+  const broken = src !== undefined && brokenSrc === src;
   return (
     <div
       className={cn(
-        'flex shrink-0 items-center justify-center rounded-md bg-muted',
-        large ? 'size-12' : 'size-9'
+        'flex shrink-0 items-center justify-center bg-muted/60 ring-1 ring-foreground/[0.06] ring-inset',
+        large ? 'size-12 rounded-xl' : 'size-8 rounded-lg'
       )}
     >
       {src && !broken ? (
         <img
           src={src}
           alt=""
-          className={large ? 'size-7 object-contain' : 'size-5 object-contain'}
-          onError={() => setBroken(true)}
+          className={large ? 'size-7 object-contain' : 'size-4.5 object-contain'}
+          onError={() => setBrokenSrc(src)}
         />
       ) : (
-        <Puzzle className="size-4 text-muted-foreground" />
+        <Puzzle className={cn(large ? 'size-5' : 'size-4', 'text-muted-foreground')} />
       )}
     </div>
   );

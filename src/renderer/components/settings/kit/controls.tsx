@@ -26,6 +26,7 @@ export interface SettingsOption<T extends string> {
   value: T;
   label: string;
   icon?: React.ElementType;
+  dot?: boolean;
   /** 行为测试与验收钩子 */
   dataEnso?: string;
 }
@@ -107,11 +108,13 @@ export function SettingsSegmented<T extends string>({
   value,
   onValueChange,
   options,
+  fullWidth = false,
   'aria-label': ariaLabel,
 }: {
   value: T;
   onValueChange: (value: T) => void;
   options: readonly SettingsOption<T>[];
+  fullWidth?: boolean;
   'aria-label'?: string;
 }) {
   const a11y = useSettingsRowControl();
@@ -167,12 +170,18 @@ export function SettingsSegmented<T extends string>({
       role="radiogroup"
       {...a11y}
       aria-label={ariaLabel}
-      className="inline-flex h-(--settings-control-h) max-w-full items-center rounded-[8px] bg-muted/85 p-0.5 dark:bg-muted/70"
+      className={cn(
+        'h-(--settings-control-h) max-w-full items-center rounded-[8px] bg-muted/85 p-0.5 dark:bg-muted/70',
+        fullWidth ? 'flex w-full' : 'inline-flex'
+      )}
     >
       {/* 触屏热区高 44px：滚动框会把它上下裁掉，用 padding 放出、负 margin 抵消，布局不变 */}
       <div
         ref={trackRef}
-        className="relative flex min-w-0 items-center gap-0.5 overflow-x-auto pointer-coarse:-my-[12px] pointer-coarse:py-[12px]"
+        className={cn(
+          'relative flex min-w-0 items-center gap-0.5 overflow-x-auto pointer-coarse:-my-[12px] pointer-coarse:py-[12px]',
+          fullWidth && 'w-full'
+        )}
       >
         {indicator && (
           <span
@@ -210,6 +219,7 @@ export function SettingsSegmented<T extends string>({
               onKeyDown={(event) => move(event, index)}
               className={cn(
                 'relative z-10 inline-flex h-6 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] px-2.5 text-[12px] outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-w-[44px]',
+                fullWidth && 'min-w-0 flex-1',
                 on
                   ? cn(
                       'font-medium text-foreground',
@@ -219,7 +229,10 @@ export function SettingsSegmented<T extends string>({
               )}
             >
               {Icon && <Icon className="size-3.5 shrink-0" />}
-              {option.label}
+              <span className="truncate">{option.label}</span>
+              {option.dot && (
+                <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-amber-500" />
+              )}
             </button>
           );
         })}
