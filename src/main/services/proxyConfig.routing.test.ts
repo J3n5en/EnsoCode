@@ -1,7 +1,8 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { getGlobalDispatcher, setGlobalDispatcher } from 'undici';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetHttpResilienceForTests } from '../../agent/httpResilience';
 import { runWithProviderProxy } from '../../agent/proxyEnv';
 
 vi.mock('electron', () => ({
@@ -84,5 +85,48 @@ describe('Main 的全局 dispatcher 按服务商代理分流', () => {
     expect(await runWithProviderProxy({ mode: 'custom', url: custom.url }, get)).toBe('custom');
     expect(custom.hits).toEqual(['provider.invalid']);
     expect(globalProxy.hits).toEqual([]);
+  }, 10_000);
+});
+
+describe('Main 的 HTTP/1.1 降级仍走已配置的全局代理', () => {
+  let globalProxy: Awaited<ReturnType<typeof startProxy>>;
+  const previous = getGlobalDispatcher();
+  const savedEnv: Record<string, string | undefined> = {};
+
+  beforeAll(async () => {
+    for (const key of ENV_KEYS) savedEnv[key] = process.env[key];
+    globalProxy = await startProxy('global');
+  });
+
+  afterAll(async () => {
+    setGlobalDispatcher(previous);
+    await close(globalProxy.server);
+  });
+
+  beforeEach(async () => {
+    globalProxy.hits.length = 0;
+    const config = new ProxyConfig();
+    config.initFromConfig('custom', globalProxy.url);
+    await config.whenReady();
+  });
+
+  afterEach(() => {
+    setGlobalDispatcher(previous);
+    resetHttpResilienceForTests();
+    for (const key of ENV_KEYS) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+  });
+
+  it('请求体达到 256 KiB 时仍把绝对 URI 交给全局代理', async () => {
+    const response = await fetch(TARGET, {
+      method: 'POST',
+      body: 'x'.repeat(256 * 1024),
+      signal: AbortSignal.timeout(3000),
+    }).catch(() => undefined);
+    expect(globalProxy.hits).toEqual(['provider.invalid']);
+    expect(response?.ok).toBe(true);
+    expect(await response?.text()).toBe('global');
   }, 10_000);
 });
