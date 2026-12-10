@@ -228,6 +228,18 @@ describe('parent/child commands', () => {
     ).toBeNull();
   });
 
+  it('set-network-resilience 只接受布尔 enabled', () => {
+    expect(parseAgentCommand({ type: 'set-network-resilience', enabled: false })).toEqual({
+      type: 'set-network-resilience',
+      enabled: false,
+    });
+    expect(parseAgentCommand({ type: 'set-network-resilience', enabled: 'true' })).toBeNull();
+    expect(parseAgentCommand({ type: 'set-network-resilience' })).toBeNull();
+    expect(
+      parseAgentCommand({ type: 'set-network-resilience', enabled: true, extra: 1 })
+    ).toBeNull();
+  });
+
   it('set-app-logging 只接受布尔 enabled', () => {
     expect(parseAgentCommand({ type: 'set-app-logging', enabled: false })).toEqual({
       type: 'set-app-logging',

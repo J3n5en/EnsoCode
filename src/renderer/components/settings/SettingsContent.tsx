@@ -614,6 +614,7 @@ export function SettingsContent({
                   requestedMarketQuery={marketQuery}
                   onRequestedMarketQueryConsumed={() => setMarketQuery(null)}
                   onOpenSettingsPage={openPluginPage}
+                  revealRowId={flashRowId}
                 />
               ))}
             {activeCategory === 'mcp' && <McpSettings revealRowId={flashRowId} />}

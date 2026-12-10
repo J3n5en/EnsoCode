@@ -60,6 +60,7 @@ import { nodeFrameCodec } from './pairFrameCodec';
 import { startPairNetworkWatch } from './pairNetworkWatch';
 import { parsePhoneCommand } from './pairPolicy';
 import {
+  applyPairPowerSubagentRuns,
   applyPairPowerTaskEvent,
   powerSaveBlockerKind,
   shouldHoldPairPowerKeepAlive,
@@ -1055,4 +1056,10 @@ export function forwardAgentEvent(event: RendererAgentEvent): void {
     );
     if (payload) void sendPush(conn.device.pairId, payload);
   }
+}
+
+/** 父会话名下仍未结束的子代理 Run。与会话 status 共用同一把锁，空列表释放该会话的租约。 */
+export function notePairPowerSubagents(sessionId: string, runIds: readonly string[]): void {
+  runningTaskIds = applyPairPowerSubagentRuns(runningTaskIds, sessionId, runIds);
+  syncPowerBlocker();
 }

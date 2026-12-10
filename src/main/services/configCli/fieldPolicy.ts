@@ -65,6 +65,7 @@ export const CLI_FIELD_POLICY = {
   appLoggingEnabled: 'default',
   proxyMode: 'default',
   customProxyUrl: 'default',
+  networkResilience: 'default',
   customCaCertPath: 'default',
   gitExecutablePath: 'default',
   openChangesOnFileEdit: 'default',

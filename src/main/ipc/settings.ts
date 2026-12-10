@@ -113,6 +113,7 @@ export const SETTINGS_STATE_FIELDS = [
   'appLoggingEnabled',
   'proxyMode',
   'customProxyUrl',
+  'networkResilience',
   'customCaCertPath',
   'gitExecutablePath',
   'openChangesOnFileEdit',
@@ -266,6 +267,7 @@ const CONFIG_SYNC_EXCLUDED_STATE_FIELDS = new Set<SettingsStateField>([
   'appLoggingEnabled',
   'proxyMode',
   'customProxyUrl',
+  'networkResilience',
   'customCaCertPath',
   // 本机 git 安装位置：同一台机器上的绝对路径，跨机同步没有意义
   'gitExecutablePath',
@@ -624,6 +626,7 @@ function scheduleWrite(
           pushMaxActiveCoworkers,
           pushAutoRetryLimit,
           pushLongCacheRetention,
+          pushNetworkResilience,
           pushAgyConfig,
           pushPrivacyMasking,
           pushShellLimits,
@@ -639,6 +642,7 @@ function scheduleWrite(
           pushMaxActiveCoworkers();
           pushAutoRetryLimit();
           pushLongCacheRetention();
+          pushNetworkResilience();
           pushAgyConfig();
           pushPrivacyMasking();
           pushShellLimits();
@@ -764,6 +768,7 @@ export function commitSettingsTransaction(
         pushMaxActiveCoworkers,
         pushAutoRetryLimit,
         pushLongCacheRetention,
+        pushNetworkResilience,
         pushAgyConfig,
         pushPrivacyMasking,
         pushShellLimits,
@@ -779,6 +784,7 @@ export function commitSettingsTransaction(
         pushMaxActiveCoworkers();
         pushAutoRetryLimit();
         pushLongCacheRetention();
+        pushNetworkResilience();
         pushAgyConfig();
         pushPrivacyMasking();
         pushShellLimits();

@@ -399,6 +399,9 @@ export const zhTranslations: Record<string, string> = {
   'Network proxy': '网络代理',
   'Used by model requests, the built-in browser, and agent tools':
     '作用于模型请求、内嵌浏览器和 agent 工具',
+  'Large-request downgrade and adaptive concurrency': '大请求自动降级与并发自适应',
+  'After a 429, slow that credential down. Requests of 256 KiB or more, or sites that just failed over HTTP/2, use HTTP/1.1. Applies on the next request.':
+    '收到 429 后降低该凭据的并发。256 KiB 及以上的请求，以及刚在 HTTP/2 上失败的站点，改走 HTTP/1.1。下一次请求起生效。',
   'Proxy mode': '代理模式',
   'Follow system proxy': '跟随系统代理',
   'No proxy': '不使用代理',
@@ -3625,6 +3628,15 @@ export const zhTranslations: Record<string, string> = {
   '{{name}} is working; your message joins the current turn':
     '{{name}}正在工作，新消息会插入当前这一轮',
   'Message not sent': '消息未发送',
+  'Cannot combine commands and skills': '命令和技能不能同时用',
+  'Picking {{next}} would drop {{lost}}. Remove it first.':
+    '选 {{next}} 会丢掉 {{lost}}，请先删掉它。',
+  'usage: /goal <objective> — a /skill: chain cannot go inside /goal; send the skills in their own message':
+    '用法：/goal <目标> —— /skill: 技能链不能写在 /goal 里，技能请单独发一条消息。',
+  'usage: /compact [instructions] — a /skill: chain cannot go inside /compact; send the skills in their own message':
+    '用法：/compact [指令] —— /skill: 技能链不能写在 /compact 里，技能请单独发一条消息。',
+  'usage: /goal <objective> | /goal pause|resume|clear':
+    '用法：/goal <目标> | /goal pause|resume|clear',
   '{{n}} members · Owner {{name}}': '{{n}} 名成员 · 群主 {{name}}',
   'Group info': '群信息',
   'Member profile': '成员资料',
