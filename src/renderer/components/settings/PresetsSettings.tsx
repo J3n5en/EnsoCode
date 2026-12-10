@@ -58,6 +58,7 @@ import {
   resolvePresetInspectorView,
   resolveSelectedPresetId,
 } from './presetsWorkspaceModel';
+import { useConfirmLeave, useSettingsLeaveGuard } from './settingsLeaveGuard';
 
 function sameStringList(a: readonly string[], b: readonly string[]): boolean {
   if (a.length !== b.length) return false;
@@ -281,7 +282,11 @@ export function PresetsSettings() {
   const [pendingRemove, setPendingRemove] = React.useState<Preset | null>(null);
   /** 内联编辑器里有未保存改动的预设；presetId 为 null 表示新建草稿 */
   const [unsaved, setUnsaved] = React.useState<{ presetId: string | null } | null>(null);
-  const [pendingLeave, setPendingLeave] = React.useState<(() => void) | null>(null);
+  const leaveMessage = unsaved
+    ? t('Your edits to this preset have not been saved. Discard them?')
+    : null;
+  useSettingsLeaveGuard(leaveMessage);
+  const { confirmLeave, leaveDialog } = useConfirmLeave();
   const reportDirty = React.useCallback((presetId: string | null, dirty: boolean) => {
     setUnsaved(dirty ? { presetId } : null);
   }, []);
@@ -334,8 +339,10 @@ export function PresetsSettings() {
 
   /** 换掉当前编辑器前，有未保存改动先确认 */
   const leaveEditor = (action: () => void) => {
-    if (unsaved) setPendingLeave(() => action);
-    else action();
+    confirmLeave(leaveMessage, () => {
+      setUnsaved(null);
+      action();
+    });
   };
 
   const requestSelect = (id: string) => {
@@ -634,19 +641,7 @@ export function PresetsSettings() {
           if (pendingRemove) removePreset(pendingRemove.id);
         }}
       />
-      <ConfirmDialog
-        open={pendingLeave !== null}
-        onOpenChange={(open) => {
-          if (!open) setPendingLeave(null);
-        }}
-        title={t('Unsaved changes')}
-        description={t('Your edits to this preset have not been saved. Discard them?')}
-        confirmLabel={t('Discard changes')}
-        onConfirm={() => {
-          setUnsaved(null);
-          pendingLeave?.();
-        }}
-      />
+      {leaveDialog}
     </SettingsPage>
   );
 }
