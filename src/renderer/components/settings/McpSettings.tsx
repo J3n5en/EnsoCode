@@ -29,7 +29,7 @@ import {
   SettingsSwitch,
 } from './kit';
 import { LocalAssetImportDialog } from './LocalAssetImportDialog';
-import { McpServerEditor } from './McpEditDialog';
+import { type McpEditorMode, type McpEditorModeControl, McpServerEditor } from './McpEditDialog';
 import {
   canAuthorizeMcpServer,
   filterMcpServers,
@@ -255,6 +255,8 @@ function McpServerListItem({
   );
 }
 
+const editorMode = (tab: McpInspectorTab): McpEditorMode => (tab === 'json' ? 'json' : 'form');
+
 export function McpSettings({ revealRowId = null }: { revealRowId?: string | null } = {}) {
   const { t } = useI18n();
   const mcpServers = useSettingsStore((state) => state.mcpServers);
@@ -344,6 +346,15 @@ export function McpSettings({ revealRowId = null }: { revealRowId?: string | nul
     : null;
   const inspector = resolveMcpInspectorView({ creating, selectedServer, tab });
   const mobileShowDetail = mobileDetail || creating || mcpServers.length === 0;
+
+  // 连接配置与 JSON 源码共用一个编辑器：两者互切经编辑器转换改动，JSON 不合法时留在原标签
+  const editorControl = React.useRef<McpEditorModeControl>(null);
+  const selectTab = (next: McpInspectorTab) => {
+    if (next !== 'overview' && tab !== 'overview' && next !== tab) {
+      if (editorControl.current?.switchMode(editorMode(next)) === false) return;
+    }
+    setTab(next);
+  };
 
   const startCreate = () => {
     setCreating(true);
@@ -532,7 +543,7 @@ export function McpSettings({ revealRowId = null }: { revealRowId?: string | nul
                     type="button"
                     role="tab"
                     aria-selected={active}
-                    onClick={() => setTab(item)}
+                    onClick={() => selectTab(item)}
                     className={cn(
                       '-mb-px shrink-0 border-b-2 py-2.5 text-[13px] transition-colors duration-150',
                       active
@@ -689,15 +700,14 @@ export function McpSettings({ revealRowId = null }: { revealRowId?: string | nul
                 </div>
               )}
 
-              {inspector.tab === 'config' && (
+              {inspector.tab !== 'overview' && (
                 <div className="max-w-2xl">
-                  <McpServerEditor key={`${server.id}:form`} server={server} lockedMode="form" />
-                </div>
-              )}
-
-              {inspector.tab === 'json' && (
-                <div className="max-w-2xl">
-                  <McpServerEditor key={`${server.id}:json`} server={server} lockedMode="json" />
+                  <McpServerEditor
+                    key={server.id}
+                    server={server}
+                    initialMode={editorMode(inspector.tab)}
+                    modeControl={editorControl}
+                  />
                 </div>
               )}
             </div>

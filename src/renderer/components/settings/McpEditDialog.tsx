@@ -47,9 +47,15 @@ interface McpEditDialogProps {
 
 export type McpEditorMode = 'form' | 'json';
 
+/** 外层自己画表单/JSON 标签时，经它切模式：改动会带过去，JSON 不合法时拒绝并返回 false */
+export interface McpEditorModeControl {
+  switchMode: (next: McpEditorMode) => boolean;
+}
+
 export interface McpServerEditorProps {
   server: McpServerEntry | 'new';
-  lockedMode?: McpEditorMode;
+  initialMode?: McpEditorMode;
+  modeControl?: React.Ref<McpEditorModeControl>;
   onSaved?: (serverId?: string) => void;
   onCancel?: () => void;
   dropdownZIndex?: number;
@@ -120,12 +126,12 @@ function resolveAddedId(entries: readonly McpServerEntry[]): string | undefined 
 
 function useMcpServerEditor({
   server,
-  lockedMode,
+  initialMode = 'form',
   onSaved,
   resetOnServerRefChange = false,
 }: {
   server: McpServerEntry | 'new' | null;
-  lockedMode?: McpEditorMode;
+  initialMode?: McpEditorMode;
   onSaved?: (serverId?: string) => void;
   resetOnServerRefChange?: boolean;
 }) {
@@ -135,8 +141,7 @@ function useMcpServerEditor({
   const creating = server === 'new';
   const base = server && server !== 'new' ? server : null;
 
-  const [ownMode, setOwnMode] = React.useState<McpEditorMode>(lockedMode ?? 'form');
-  const mode = lockedMode ?? ownMode;
+  const [mode, setMode] = React.useState<McpEditorMode>(initialMode);
 
   const [name, setName] = React.useState(() => base?.name ?? '');
   const [description, setDescription] = React.useState(() => base?.description ?? '');
@@ -184,7 +189,7 @@ function useMcpServerEditor({
     prevResetKey.current = resetKey;
     if (!server) return;
     const nextBase = server === 'new' ? null : server;
-    setOwnMode(lockedMode ?? 'form');
+    setMode(initialMode);
     setName(nextBase?.name ?? '');
     setDescription(nextBase?.description ?? '');
     setOauthClientName(nextBase?.oauthClientName ?? '');
@@ -201,7 +206,7 @@ function useMcpServerEditor({
     setJsonEpoch((n) => n + 1);
     setError(null);
     setSavedFlash(false);
-  }, [resetKey, server, lockedMode]);
+  }, [resetKey, server, initialMode]);
 
   const serverOptionsFor = (targetTransport: McpTransport) => ({
     description: description.trim() || undefined,
@@ -268,37 +273,35 @@ function useMcpServerEditor({
   const importError = (kind: 'invalid-json' | 'empty') =>
     kind === 'invalid-json' ? t('Invalid JSON') : t('No MCP servers found in JSON');
 
-  const setActiveMode = (next: McpEditorMode) => {
-    if (lockedMode === undefined) setOwnMode(next);
-  };
-
-  const switchMode = (next: McpEditorMode) => {
-    if (next === mode) return;
+  /** 换模式时把未保存的改动转过去；JSON 不合法或不止一台服务器时留在 JSON 并返回 false */
+  const switchMode = (next: McpEditorMode): boolean => {
+    if (next === mode) return true;
     if (next === 'json') {
       setJsonText(formToJson());
       setJsonEpoch((n) => n + 1);
       setError(null);
-      setActiveMode('json');
-      return;
+      setMode('json');
+      return true;
     }
     const parsed = parseMcpImportJson(jsonText);
     if (!parsed.ok) {
       if (parsed.error === 'invalid-json' && jsonText.trim()) {
         setError(importError(parsed.error));
-        return;
+        return false;
       }
       setError(null);
-      setActiveMode('form');
-      return;
+      setMode('form');
+      return true;
     }
     if (parsed.servers.length !== 1) {
       setError(t('JSON must describe a single MCP server to switch to the form'));
-      return;
+      return false;
     }
     const entry = parsed.servers[0];
     applyDiscovered({ ...entry, name: name.trim() || entry.name });
     setError(null);
-    setActiveMode('form');
+    setMode('form');
+    return true;
   };
 
   const formatJson = () => {
@@ -648,7 +651,8 @@ function McpServerEditorFields({
 
 export function McpServerEditor({
   server,
-  lockedMode,
+  initialMode,
+  modeControl,
   onSaved,
   onCancel,
   dropdownZIndex,
@@ -657,15 +661,16 @@ export function McpServerEditor({
   const { t } = useI18n();
   const editor = useMcpServerEditor({
     server,
-    lockedMode,
+    initialMode,
     onSaved,
   });
+  React.useImperativeHandle(modeControl, () => ({ switchMode: editor.switchMode }));
 
   return (
     <div className="space-y-5">
       <McpServerEditorFields
         editor={editor}
-        showModeTabs={lockedMode === undefined}
+        showModeTabs={modeControl === undefined}
         dropdownZIndex={dropdownZIndex}
         editorHeightClassName={editorHeightClassName}
       />
