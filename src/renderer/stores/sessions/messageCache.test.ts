@@ -75,7 +75,15 @@ describe('messageCache', () => {
   });
 
   it('冷缓存驱逐正文时一并清掉残留的 syncStalled / historyLoadFailed', () => {
-    const conversations = {
+    const conversations: Record<
+      string,
+      {
+        messages: { timestamp?: number }[];
+        customEntries: unknown[];
+        syncStalled?: boolean;
+        historyLoadFailed?: boolean;
+      }
+    > = {
       hot: { messages: [{}], customEntries: [] },
       stale: {
         messages: [{ timestamp: 3 }],

@@ -213,6 +213,8 @@ type EvictableConversation = {
   priorGenerations?: { pages: readonly unknown[] };
   lastActiveAt?: number;
   status?: string;
+  syncStalled?: boolean;
+  historyLoadFailed?: boolean;
   toolOutputs?: Record<string, unknown>;
   toolTodos?: Record<string, unknown>;
   toolStartedAt?: Record<string, unknown>;
@@ -323,6 +325,8 @@ function evictColdMessageBodies<T extends EvictableConversation>(
       historyBaseIndex: undefined,
       historyLoading: undefined,
       historyLoadAttempted: undefined,
+      ...(conversation.syncStalled ? { syncStalled: undefined } : {}),
+      ...(conversation.historyLoadFailed ? { historyLoadFailed: undefined } : {}),
       ...(keepToolRuntime
         ? {}
         : {

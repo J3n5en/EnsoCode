@@ -420,6 +420,9 @@ describe('新会话 Preparing 收敛', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(parent().historyLoadAttempted).toBe(true);
       expect(parent().syncStalled).toBeUndefined();
+      const callsAfterEmpty = readParentHistoryTail.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(readParentHistoryTail.mock.calls.length).toBe(callsAfterEmpty);
       expect(vi.getTimerCount()).toBe(0);
     });
 
@@ -460,7 +463,9 @@ describe('新会话 Preparing 收敛', () => {
       // 切走再切回：新一轮读在途时应回到 loading 态
       sessionsModule.useSessionsStore.setState({ activeId: null });
       await vi.advanceTimersByTimeAsync(0);
-      readParentHistoryTail.mockImplementation(() => new Promise<ParentHistoryTailResult>(() => {}));
+      readParentHistoryTail.mockImplementation(
+        () => new Promise<ParentHistoryTailResult>(() => {})
+      );
       sessionsModule.useSessionsStore.getState().selectConversation('parent');
       expect(parent().historyLoadFailed).toBeUndefined();
       expect(parent().syncStalled).toBeUndefined();
@@ -500,14 +505,13 @@ describe('新会话 Preparing 收敛', () => {
       expect(parent().historyLoadFailed).toBeUndefined();
 
       // 已有正文时更早挂住的读迟到失败，同样不能写回 historyLoadFailed
+      resolvers.length = 0;
       sessionsModule.useSessionsStore.setState((state) => ({
         conversations: {
           ...state.conversations,
           parent: { ...state.conversations.parent, messages: [] },
         },
       }));
-      resolvers.length = 0;
-      sessionsModule.useSessionsStore.getState().retrySessionSync('parent');
       await vi.advanceTimersByTimeAsync(PARENT_TAIL_RETRY_MS + 100);
       expect(resolvers).toHaveLength(2);
       resolvers[1]({ ok: true, messages: [tailMessage], baseIndex: 0 });
@@ -558,7 +562,9 @@ describe('新会话 Preparing 收敛', () => {
 
     it('worker 快照补回正文或确认空活会话时清掉降级标记，避免空态残留或冷驱逐后复活', async () => {
       vi.useFakeTimers();
-      readParentHistoryTail.mockImplementation(() => new Promise<ParentHistoryTailResult>(() => {}));
+      readParentHistoryTail.mockImplementation(
+        () => new Promise<ParentHistoryTailResult>(() => {})
+      );
       sessionsModule.useSessionsStore.setState((state) => ({
         conversations: {
           ...state.conversations,
@@ -629,7 +635,9 @@ describe('新会话 Preparing 收敛', () => {
       await vi.waitFor(() => expect(parent().historyLoadFailed).toBe(true));
 
       readParentHistoryTail.mockReset();
-      readParentHistoryTail.mockImplementation(() => new Promise<ParentHistoryTailResult>(() => {}));
+      readParentHistoryTail.mockImplementation(
+        () => new Promise<ParentHistoryTailResult>(() => {})
+      );
       sessionsModule.useSessionsStore.getState().retrySessionSync('parent');
       sessionsModule.useSessionsStore.getState().retrySessionSync('parent');
       expect(readParentHistoryTail).toHaveBeenCalledTimes(1);

@@ -211,6 +211,16 @@ function hotSessionIds(
 const parentTailInFlight = new Set<string>();
 /** 上一次给远端/主进程触发尾窗读的时刻：避免单次挂起永久占坑，切回或自动恢复都能重发 */
 const parentTailInFlightAt = new Map<string, number>();
+/** 每次尾窗读的单调序号：区分同毫秒连点与旧尝试迟到回包 */
+let parentTailAttemptCounter = 0;
+const parentTailLatestAttempt = new Map<string, number>();
+
+function hasFreshParentTailInFlight(conversationId: string): boolean {
+  if (!parentTailInFlight.has(conversationId)) return false;
+  const startedAt = parentTailInFlightAt.get(conversationId);
+  const elapsed = startedAt !== undefined ? Date.now() - startedAt : PARENT_TAIL_RETRY_MS;
+  return elapsed >= 0 && elapsed < PARENT_TAIL_RETRY_MS;
+}
 const olderHistoryInFlight = new Set<string>();
 /** 在途超过此时间仍未回包则视为挂起：自动重试一次，不让用户干等 20s 才出重试按钮 */
 const PARENT_TAIL_RETRY_MS = 6_000;
@@ -255,6 +265,15 @@ function forgetUnknownSessionClocks(conversations: Record<string, unknown>): voi
   const known = new Set(Object.keys(conversations));
   pruneSessionClocks(lastViewedAt, known);
   pruneSessionClocks(snapshotResyncAt, known);
+  for (const id of parentTailInFlight) {
+    if (!known.has(id)) {
+      parentTailInFlight.delete(id);
+      parentTailInFlightAt.delete(id);
+      parentTailLatestAttempt.delete(id);
+    }
+  }
+  for (const id of parentTailLatestAttempt.keys())
+    if (!known.has(id)) parentTailLatestAttempt.delete(id);
 }
 
 /** task 子代理结束后 tab 先只读停留这么久再收进历史，避免一完成就消失 */
@@ -1512,6 +1531,11 @@ export const useSessionsStore = create<SessionsState>()(
                   started: true,
                   spawning: false,
                   error: undefined,
+                  syncStalled: undefined,
+                  ...(keepBody &&
+                  (snapshot.messages.length > 0 || hasAuthoritativeMessages(next.messages))
+                    ? { historyLoadFailed: undefined }
+                    : {}),
                 };
                 continue;
               }
@@ -2125,6 +2149,9 @@ export const useSessionsStore = create<SessionsState>()(
             spawning: false,
             // worker 已回话：超时降级作废，由真实状态接管
             syncStalled: undefined,
+            ...(hasAuthoritativeMessages(next.messages, next.priorGenerations)
+              ? { historyLoadFailed: undefined }
+              : {}),
             // 撤回成功的插话：reducer 已移除回显，原文与附件退回输入框
             ...(event.type === 'delivery-rejected'
               ? withdrawnDraftPatch(
@@ -3456,6 +3483,9 @@ export const useSessionsStore = create<SessionsState>()(
           composerDrafts.delete(id);
           for (const coworkerId of conversation.coworkerIds ?? [])
             composerDrafts.delete(coworkerId);
+          parentTailInFlight.delete(id);
+          parentTailInFlightAt.delete(id);
+          parentTailLatestAttempt.delete(id);
           // 轮次折叠态按会话存：会话删掉就一起清，别在 localStorage 里留孤儿记录
           useTurnCollapseStore.getState().forgetConversation(id);
           for (const coworkerId of conversation.coworkerIds ?? []) {
@@ -4084,9 +4114,18 @@ export const useSessionsStore = create<SessionsState>()(
         retrySessionSync(id) {
           const conversation = get().conversations[id];
           if (!conversation) return;
+          const stuckSpawn = conversation.spawning && !conversation.started;
+          // 连点防抖：降级态已在第一次点击时清掉并进入新一轮在途读，不重复发并发请求
+          if (
+            !conversation.syncStalled &&
+            !conversation.historyLoadFailed &&
+            !stuckSpawn &&
+            hasFreshParentTailInFlight(id)
+          ) {
+            return;
+          }
           parentTailInFlight.delete(id);
           parentTailInFlightAt.delete(id);
-          const stuckSpawn = conversation.spawning && !conversation.started;
           set((state) =>
             patch(state, id, {
               syncStalled: undefined,
@@ -4124,7 +4163,16 @@ export const useSessionsStore = create<SessionsState>()(
                 const current = state.conversations[id];
                 if (!current) return state;
                 const next = applyConversationReload(current, id, result, entry.buffered);
-                return next === current ? state : patch(state, id, next as Conversation);
+                if (next === current) return state;
+                const restored = hasAuthoritativeMessages(next.messages, next.priorGenerations);
+                return patch(state, id, {
+                  ...(next as Conversation),
+                  ...(restored
+                    ? { syncStalled: undefined, historyLoadFailed: undefined }
+                    : current.syncStalled
+                      ? { syncStalled: undefined }
+                      : {}),
+                });
               });
               return null;
             } catch (error) {
@@ -5047,9 +5095,8 @@ useSettingsStore.subscribe((state, previous) => {
 let lastReportedViewedId: string | null = null;
 
 async function hydrateParentHistoryTail(conversationId: string): Promise<void> {
-  const startedAt = parentTailInFlightAt.get(conversationId);
   if (parentTailInFlight.has(conversationId)) {
-    if (startedAt !== undefined && Date.now() - startedAt < PARENT_TAIL_RETRY_MS) return;
+    if (hasFreshParentTailInFlight(conversationId)) return;
     // 在途超时（如手机切后台丢响应或慢链路卡住）：放行并发再拉一次，避免永久卡在「正在读取历史…」
     parentTailInFlight.delete(conversationId);
     parentTailInFlightAt.delete(conversationId);
@@ -5063,6 +5110,15 @@ async function hydrateParentHistoryTail(conversationId: string): Promise<void> {
     return;
   const read = window.electronAPI.agent.readParentHistoryTail;
   if (!read) return;
+  const beforeGeneration = current.generation;
+  const beforeSessionFile = current.sessionFile;
+  const sameSessionGeneration = (latest: Conversation | undefined): latest is Conversation =>
+    Boolean(
+      latest &&
+        !latest.parentId &&
+        (beforeGeneration === undefined || latest.generation === beforeGeneration) &&
+        (beforeSessionFile === undefined || latest.sessionFile === beforeSessionFile)
+    );
   // 重新发读：上次的失败降级作废，回到「正在读取历史…」，避免拿着旧结论等这一次回包
   if (current.historyLoadFailed) {
     useSessionsStore.setState((state) =>
@@ -5071,9 +5127,10 @@ async function hydrateParentHistoryTail(conversationId: string): Promise<void> {
         : state
     );
   }
+  const attemptId = ++parentTailAttemptCounter;
   parentTailInFlight.add(conversationId);
-  const attemptAt = Date.now();
-  parentTailInFlightAt.set(conversationId, attemptAt);
+  parentTailInFlightAt.set(conversationId, Date.now());
+  parentTailLatestAttempt.set(conversationId, attemptId);
   try {
     const result = await read(conversationId);
     const hasPrior = Boolean(
@@ -5081,22 +5138,28 @@ async function hydrateParentHistoryTail(conversationId: string): Promise<void> {
         result.priorGenerations &&
         (result.priorGenerations.pages.length > 0 || result.priorGenerations.cursor !== null)
     );
+    const latest = useSessionsStore.getState().conversations[conversationId];
+    // 会话已删、已切换代际/文件、或已有权威正文：本次结果不再写回
+    if (
+      !sameSessionGeneration(latest) ||
+      hasAuthoritativeMessages(latest.messages, latest.priorGenerations)
+    ) {
+      return;
+    }
     // 读失败不是「没有历史」：置永久位会让会话变成静默空态，重挂载也不再重读
     if (!result.ok) {
-      markParentHistoryFailed(conversationId);
+      // 已被更新的尝试取代时，旧尝试迟到的失败不能打断在途重试
+      if (parentTailLatestAttempt.get(conversationId) === attemptId) {
+        markParentHistoryFailed(conversationId);
+      }
       return;
     }
     if (result.messages.length === 0 && !hasPrior) {
-      markParentHistoryAttempted(conversationId);
+      if (parentTailLatestAttempt.get(conversationId) === attemptId) {
+        markParentHistoryAttempted(conversationId);
+      }
       return;
     }
-    const latest = useSessionsStore.getState().conversations[conversationId];
-    if (
-      !latest ||
-      latest.parentId ||
-      hasAuthoritativeMessages(latest.messages, latest.priorGenerations)
-    )
-      return;
     const optimistic = latest.messages.filter((message) => message.optimistic);
     useSessionsStore.setState({
       conversations: {
@@ -5116,9 +5179,16 @@ async function hydrateParentHistoryTail(conversationId: string): Promise<void> {
     });
   } catch {
     // 尾巴失败不挡 resume，但也不能当成「没有历史」：留可重试降级态，重挂载会重读
-    markParentHistoryFailed(conversationId);
+    const latest = useSessionsStore.getState().conversations[conversationId];
+    if (
+      parentTailLatestAttempt.get(conversationId) === attemptId &&
+      sameSessionGeneration(latest) &&
+      !hasAuthoritativeMessages(latest.messages, latest.priorGenerations)
+    ) {
+      markParentHistoryFailed(conversationId);
+    }
   } finally {
-    if (parentTailInFlightAt.get(conversationId) === attemptAt) {
+    if (parentTailLatestAttempt.get(conversationId) === attemptId) {
       parentTailInFlight.delete(conversationId);
       parentTailInFlightAt.delete(conversationId);
     }
@@ -5129,8 +5199,19 @@ async function hydrateParentHistoryTail(conversationId: string): Promise<void> {
 function markParentHistoryAttempted(conversationId: string): void {
   useSessionsStore.setState((state) => {
     const conversation = state.conversations[conversationId];
-    if (!conversation || conversation.historyLoadAttempted) return state;
-    return patch(state, conversationId, { historyLoadAttempted: true });
+    if (!conversation) return state;
+    if (
+      conversation.historyLoadAttempted &&
+      !conversation.syncStalled &&
+      !conversation.historyLoadFailed
+    ) {
+      return state;
+    }
+    return patch(state, conversationId, {
+      historyLoadAttempted: true,
+      syncStalled: undefined,
+      historyLoadFailed: undefined,
+    });
   });
 }
 
@@ -5141,10 +5222,15 @@ function markParentHistoryAttempted(conversationId: string): void {
 function markParentHistoryFailed(conversationId: string): void {
   useSessionsStore.setState((state) => {
     const conversation = state.conversations[conversationId];
-    if (!conversation || conversation.historyLoadAttempted || conversation.historyLoadFailed) {
+    if (
+      !conversation ||
+      conversation.historyLoadAttempted ||
+      hasAuthoritativeMessages(conversation.messages, conversation.priorGenerations)
+    ) {
       return state;
     }
-    return patch(state, conversationId, { historyLoadFailed: true });
+    if (conversation.historyLoadFailed && !conversation.syncStalled) return state;
+    return patch(state, conversationId, { historyLoadFailed: true, syncStalled: undefined });
   });
 }
 
@@ -5185,6 +5271,8 @@ window.electronAPI?.agent?.onParentHistoryTailRefreshed?.((conversationId, resul
         historyBaseIndex: result.baseIndex > 0 ? result.baseIndex : undefined,
         ...(result.priorGenerations ? { priorGenerations: result.priorGenerations } : {}),
         ...(result.messages.length === 0 && hasPrior ? { historyLoadAttempted: true } : {}),
+        syncStalled: undefined,
+        historyLoadFailed: undefined,
       },
     },
   });
@@ -5248,7 +5336,7 @@ function hydrateViewedOnTransition(conversationId: string, conversation: Convers
     conversation.historyLoadFailed ||
     conversation.status === 'running' ||
     conversation.messages.length > 0 ||
-    parentTailInFlight.has(conversationId) ||
+    hasFreshParentTailInFlight(conversationId) ||
     !needsHistoryHydration(conversation)
   ) {
     return;
@@ -5290,9 +5378,14 @@ type PreparingPhase = 'loading' | 'running' | 'stalled';
  * 答复，不留在候选里，否则会对「文件不存在」这类答复无限重拉。
  */
 function preparingPhase(conversation: Conversation): PreparingPhase | null {
-  if (conversation.messages.length > 0) return null;
+  if (hasAuthoritativeMessages(conversation.messages, conversation.priorGenerations)) {
+    return null;
+  }
   if (conversation.historyLoadFailed) return null;
-  if (conversation.syncStalled) return 'stalled';
+  if (conversation.syncStalled) {
+    // 只有确有待补水尾窗的父会话才在降级后 6s 续拉；spawn 卡住、子会话或已收口空历史不再空转定时器
+    return !conversation.parentId && needsHistoryHydration(conversation) ? 'stalled' : null;
+  }
   if (isPreparingStallCandidate(conversation)) return 'loading';
   if (isRunningEmptyCandidate(conversation)) return 'running';
   return null;
@@ -5303,6 +5396,7 @@ function preparingPhase(conversation: Conversation): PreparingPhase | null {
  * 就要用户切走再切回。每一次到点只要还在候选里就继续续拉，直到有答复。
  */
 function armParentTailAutoRetry(candidate: string, repeat: boolean): void {
+  if (preparingAutoRetryTimer) clearTimeout(preparingAutoRetryTimer);
   preparingAutoRetryTimer = setTimeout(() => {
     preparingAutoRetryTimer = null;
     const current = useSessionsStore.getState();
@@ -5318,7 +5412,17 @@ function armParentTailAutoRetry(candidate: string, repeat: boolean): void {
     if (phase !== 'stalled' && needsWorkerSnapshot(latest)) {
       void window.electronAPI.agent.requestSnapshot(candidate);
     }
-    if (repeat) armParentTailAutoRetry(candidate, true);
+    if (repeat && !preparingAutoRetryTimer) {
+      const after = useSessionsStore.getState();
+      const afterLatest = after.conversations[candidate];
+      if (
+        viewedFromState(after) === candidate &&
+        afterLatest &&
+        preparingPhase(afterLatest) !== null
+      ) {
+        armParentTailAutoRetry(candidate, true);
+      }
+    }
   }, PARENT_TAIL_RETRY_MS);
 }
 
@@ -5342,10 +5446,10 @@ function watchPreparingStall(state: SessionsState, viewed: string | null): void 
   if (phase !== 'loading') return;
   preparingStallTimer = setTimeout(() => {
     preparingStallTimer = null;
-    preparingStallId = null;
     const current = useSessionsStore.getState();
     const latest = current.conversations[candidate];
     if (viewedFromState(current) !== candidate || !latest || preparingPhase(latest) !== 'loading') {
+      preparingStallId = null;
       return;
     }
     // 挂住的尾窗读（远程隧道断线）不能继续占着去重位，否则重试也被吞掉
@@ -5356,6 +5460,13 @@ function watchPreparingStall(state: SessionsState, viewed: string | null): void 
 }
 
 useSessionsStore.subscribe((state) => {
+  for (const id of parentTailInFlight) {
+    if (!state.conversations[id]) {
+      parentTailInFlight.delete(id);
+      parentTailInFlightAt.delete(id);
+      parentTailLatestAttempt.delete(id);
+    }
+  }
   const viewed = viewedFromState(state);
   watchPreparingStall(state, viewed);
   if (viewed === lastReportedViewedId) {
