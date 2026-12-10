@@ -942,6 +942,14 @@ export const zhTranslations: Record<string, string> = {
   'Collapse all': '全部折叠',
   'Expand all': '全部展开',
   'Not a git repository.': '不是 git 仓库。',
+  'Git was not found. Install Git, or set the Git executable path in Settings.':
+    '找不到 Git。请安装 Git，或在设置里填写「Git 可执行文件路径」。',
+  'Git refused this repository because it is owned by another user.':
+    'Git 拒绝了这个仓库：它的所有者与当前用户不一致。',
+  'Git did not respond in time. Try again.': 'Git 响应超时，请重试。',
+  'Git executable path': 'Git 可执行文件路径',
+  'Leave empty to detect git automatically. Set it when EnsoCode cannot find git, for example a Git for Windows install that was not added to PATH. The app uses it right away; the agent picks it up from PATH after a restart.':
+    '留空则自动探测。EnsoCode 找不到 Git 时填写，例如安装 Git for Windows 时没勾选「加入 PATH」。应用立即使用该路径；agent 需要重启后从 PATH 拿到。',
   'Git diff is not available for this workspace.': '当前工作区不支持 Git diff。',
   'Terminal appearance': '终端外观',
   'Color scheme, font, size and weight of side panel terminals':

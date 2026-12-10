@@ -14,7 +14,12 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { GitRepository, parseGitStatus, validateGitPath } from './gitVersionControl';
+import {
+  GitOperationError,
+  GitRepository,
+  parseGitStatus,
+  validateGitPath,
+} from './gitVersionControl';
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -431,4 +436,34 @@ describe('Git 版本管理', () => {
     await expect(repository.pull()).rejects.toThrow();
     expect(git(repo, 'rev-parse', 'HEAD')).toBe(before);
   }, 30_000);
+});
+
+describe('Git 失败归码', () => {
+  // 用户报「有 .git 却被显示不是 Git 仓库」：git 没跑起来（PATH 上没有 git）时，
+  // 旧实现只把 stderr 拼成一句 message，调用方拿不到原因，UI 只能当「不是仓库」
+  it('PATH 上没有 git 时抛 missing-git，并保留 ENOENT 原始信息', async () => {
+    const emptyDir = mkdtempSync(join(tmpdir(), 'enso-no-git-'));
+    vi.stubEnv('PATH', emptyDir);
+    try {
+      const error = await GitRepository.open(repo).catch((error_: unknown) => error_);
+      expect(error).toBeInstanceOf(GitOperationError);
+      expect((error as GitOperationError).code).toBe('missing-git');
+      expect((error as GitOperationError).detail).toContain('ENOENT');
+    } finally {
+      rmSync(emptyDir, { recursive: true, force: true });
+    }
+  });
+
+  it('真正不是仓库时才抛 not-repo', async () => {
+    const plain = mkdtempSync(join(tmpdir(), 'enso-not-a-repo-'));
+    try {
+      const error = await GitRepository.open(plain).catch((error_: unknown) => error_);
+      expect(error).toBeInstanceOf(GitOperationError);
+      expect((error as GitOperationError).code).toBe('not-repo');
+    } finally {
+      rmSync(plain, { recursive: true, force: true });
+    }
+  });
+
+
 });

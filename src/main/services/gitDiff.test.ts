@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { diffHead, type GitDiffHost, localGitDiffHost, runGit } from './gitDiff';
+import { diffHead, type GitDiffHost, type GitRunResult, localGitDiffHost, runGit } from './gitDiff';
 
 function host(opts: {
   inside?: boolean;
@@ -11,12 +11,14 @@ function host(opts: {
   others?: string;
   show?: Record<string, string | null>;
   files?: Record<string, string | null>;
+  revParse?: GitRunResult;
 }): GitDiffHost {
   return {
     isDir: () => true,
     async run(args) {
       const key = args.join(' ');
       if (key.startsWith('rev-parse --is-inside-work-tree')) {
+        if (opts.revParse) return opts.revParse;
         return opts.inside === false
           ? { code: 128, stdout: '', stderr: 'not a git repo' }
           : { code: 0, stdout: 'true\n', stderr: '' };
@@ -47,6 +49,57 @@ describe('diffHead', () => {
   it('非仓库返回 not-repo', async () => {
     const result = await diffHead('/repo', host({ inside: false }));
     expect(result).toEqual({ ok: false, error: 'not-repo' });
+  });
+
+  // 用户报「有 .git 却被显示不是 Git 仓库」：git 不在 PATH 时旧实现把 spawn 失败
+  // 伪装成 code:1 + 'spawn failed'，和真正的非仓库混成同一个 not-repo
+  it('git 缺失返回 missing-git，不是 not-repo', async () => {
+    const result = await diffHead(
+      '/repo',
+      host({
+        revParse: {
+          code: null,
+          stdout: '',
+          stderr: '',
+          failure: 'missing-git',
+          errorCode: 'ENOENT',
+          errorMessage: 'spawn git ENOENT',
+        },
+      })
+    );
+    expect(result).toEqual({ ok: false, error: 'missing-git' });
+  });
+
+  it('git 超时返回 timeout，不是 not-repo', async () => {
+    const result = await diffHead(
+      '/repo',
+      host({
+        revParse: {
+          code: null,
+          stdout: '',
+          stderr: 'git timed out',
+          failure: 'timeout',
+          errorMessage: 'git 在 30000ms 内没有结束',
+        },
+      })
+    );
+    expect(result).toEqual({ ok: false, error: 'timeout' });
+  });
+
+  it('dubious ownership 返回 dubious-ownership，不是 not-repo', async () => {
+    const result = await diffHead(
+      '/repo',
+      host({
+        revParse: {
+          code: 128,
+          stdout: '',
+          stderr:
+            "fatal: detected dubious ownership in repository at '/repo'\nTo add an exception for this directory, call:\n\n\tgit config --global --add safe.directory /repo\n",
+          failure: 'dubious-ownership',
+        },
+      })
+    );
+    expect(result).toEqual({ ok: false, error: 'dubious-ownership' });
   });
 
   it('含已暂存 modified 与 untracked', async () => {
@@ -169,5 +222,46 @@ describe('diffHead 真实仓库', () => {
     const result = await runGit(['show', 'HEAD:./big.txt'], repo, { maxBuffer: 512 });
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain('maxBuffer');
+  });
+});
+
+describe('runGit 保留 spawn 失败的原始信息', () => {
+  it('git 不在 PATH 时不伪造退出码，原始 error.code 与 message 都在', async () => {
+    const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-no-git-'));
+    vi.stubEnv('PATH', emptyDir);
+    try {
+      const result = await runGit(['--version'], emptyDir);
+      expect(result.code).toBeNull();
+      expect(result.failure).toBe('missing-git');
+      expect(result.errorCode).toBe('ENOENT');
+      expect(result.errorMessage).toContain('ENOENT');
+      expect(result.stderr).not.toContain('spawn failed');
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(emptyDir, { recursive: true, force: true });
+    }
+  });
+
+
+  // git 真的跑完了但拒绝执行时，原因在 stderr 里；不归码就会一路变成「不是仓库」
+  it('git 拒绝执行（不是仓库）时按 stderr 归码，退出码保持真实值', async () => {
+    const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-not-a-repo-'));
+    try {
+      const result = await runGit(['rev-parse', '--is-inside-work-tree'], plain);
+      expect(result.code).toBe(128);
+      expect(result.failure).toBe('not-repo');
+      expect(result.stderr).toContain('not a git repository');
+    } finally {
+      fs.rmSync(plain, { recursive: true, force: true });
+    }
+  });
+
+  it('普通目录上 diffHead 走真实 git 仍是 not-repo', async () => {
+    const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-not-a-repo-'));
+    try {
+      expect(await diffHead(plain, localGitDiffHost())).toEqual({ ok: false, error: 'not-repo' });
+    } finally {
+      fs.rmSync(plain, { recursive: true, force: true });
+    }
   });
 });

@@ -10,6 +10,7 @@ import type {
   GitHistoryResult,
   GitStatusResult,
 } from '@shared/types/git';
+import { classifyGitFailure, gitFailureNotice } from './gitFailure';
 
 const MAX_TEXT_BYTES = 2_000_000;
 const MAX_OUTPUT_BYTES = 8_000_000;
@@ -17,7 +18,9 @@ const MAX_OUTPUT_BYTES = 8_000_000;
 export class GitOperationError extends Error {
   constructor(
     readonly code: GitErrorCode,
-    message: string
+    message: string,
+    /** git 的原始 stderr / spawn 错误；只进日志，不送到 UI */
+    readonly detail?: string
   ) {
     super(message);
   }
@@ -82,11 +85,34 @@ function run(cwd: string, args: string[], maxBuffer = MAX_OUTPUT_BYTES): Promise
         env,
       },
       (error, stdout, stderr) => {
-        if (error) reject(new Error(stderr.toString('utf8').trim() || error.message));
-        else resolve(stdout);
+        if (!error) {
+          resolve(stdout);
+          return;
+        }
+        const stderrText = stderr.toString('utf8').trim();
+        const raw = stderrText || error.message;
+        // spawn 失败（git 不在 PATH）时 stderr 是空的，原因只在 error.code/message 里；
+        // 一律归成 git-error 会让「找不到 git」和「不是仓库」在 UI 上长一个样
+        const kind = classifyGitFailure({
+          errorCode: errorCodeOf(error),
+          // execFile 只在自己的 timeout 到点时杀进程，此时没有退出码
+          timedOut: error.killed === true,
+          stderr: stderrText,
+          message: error.message,
+        });
+        reject(
+          kind
+            ? new GitOperationError(kind, gitFailureNotice(kind, raw), raw)
+            : new GitOperationError('git-error', raw)
+        );
       }
     );
   });
+}
+
+function errorCodeOf(error: Error): string | number | undefined {
+  const code = (error as NodeJS.ErrnoException).code;
+  return typeof code === 'string' || typeof code === 'number' ? code : undefined;
 }
 
 const text = async (cwd: string, args: string[]) => (await run(cwd, args)).toString('utf8');

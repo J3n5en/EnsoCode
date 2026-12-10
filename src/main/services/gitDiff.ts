@@ -2,16 +2,27 @@ import { spawn } from 'node:child_process';
 import { lstatSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { GitDiffFile, GitDiffResult } from '@shared/types/gitDiff';
+import { classifyGitFailure, type GitFailureKind } from './gitFailure';
 
 export type { GitDiffFile, GitDiffResult };
 
 const MAX_BYTES = 2_000_000;
 
 export interface GitRunResult {
-  code: number;
+  /** 真实退出码；spawn 失败或被我们杀掉时为 null——绝不伪造 1 */
+  code: number | null;
   stdout: string;
   stderr: string;
+  /** 进程没正常跑完的原因。正常退出（无论退出码）时没有 */
+  failure?: GitRunFailure;
+  /** 原始 error.code（ENOENT 等），排障用 */
+  errorCode?: string;
+  /** 原始 error.message */
+  errorMessage?: string;
 }
+
+/** runGit 能给出的失败原因；git 自己说清楚的措辞也归到具体码上 */
+export type GitRunFailure = GitFailureKind | 'git-error';
 
 export interface GitDiffHost {
   isDir(dir: string): boolean;
@@ -53,7 +64,7 @@ export async function diffHead(cwd: string, host: GitDiffHost): Promise<GitDiffR
 
   const inside = await host.run(['rev-parse', '--is-inside-work-tree'], cwd);
   if (inside.code !== 0 || inside.stdout.trim() !== 'true') {
-    return { ok: false, error: 'not-repo' };
+    return { ok: false, error: diffFailureOf(inside) };
   }
 
   // 项目可能是仓库子目录：diff 默认输出相对仓库根、且含子目录外的改动，而 ls-files 输出相对 cwd；
@@ -82,6 +93,23 @@ export async function diffHead(cwd: string, host: GitDiffHost): Promise<GitDiffR
   }
 
   return { ok: true, files };
+}
+
+/**
+ * rev-parse 失败的原因：只有 git 真的答了「不是仓库」才算 not-repo，其余（找不到 git、
+ * 被 dubious ownership 拒绝、超时）各有各的码，UI 上才不用一句「不是仓库」打发用户。
+ */
+function diffFailureOf(run: GitRunResult): Extract<GitDiffResult, { ok: false }>['error'] {
+  switch (run.failure) {
+    case 'missing-git':
+    case 'dubious-ownership':
+    case 'timeout':
+      return run.failure;
+    case 'git-error':
+      return 'git-error';
+    default:
+      return 'not-repo';
+  }
 }
 
 async function loadFile(
@@ -167,7 +195,13 @@ export function runGit(
       try {
         child.kill('SIGKILL');
       } catch {}
-      finish({ code: 1, stdout: '', stderr: 'git timed out' });
+      finish({
+        code: null,
+        stdout: '',
+        stderr: 'git timed out',
+        failure: 'timeout',
+        errorMessage: `git 在 ${timeoutMs}ms 内没有结束`,
+      });
     }, timeoutMs);
     timer.unref?.();
 
@@ -178,7 +212,13 @@ export function runGit(
         try {
           child.kill('SIGKILL');
         } catch {}
-        finish({ code: 1, stdout: '', stderr: 'git output exceeded maxBuffer' });
+        finish({
+          code: null,
+          stdout: '',
+          stderr: 'git output exceeded maxBuffer',
+          failure: 'git-error',
+          errorMessage: `git 输出超过 ${maxBuffer} 字节`,
+        });
         return;
       }
       stdout.push(chunk);
@@ -190,13 +230,44 @@ export function runGit(
         stderrBytes += chunk.length;
       }
     });
-    child.on('error', () => finish({ code: 1, stdout: '', stderr: 'spawn failed' }));
-    child.on('close', (code) =>
+    // spawn 失败（git 不在 PATH）没有退出码，也没有 stderr：原样保留 error.code/message
+    child.on('error', (error: NodeJS.ErrnoException) => {
+      const errorCode = typeof error.code === 'string' ? error.code : undefined;
+      const kind =
+        classifyGitFailure({ errorCode, stderr: '', message: error.message }) ?? 'git-error';
       finish({
-        code: code ?? 1,
-        stdout: Buffer.concat(stdout).toString('utf8'),
+        code: null,
+        stdout: '',
         stderr: Buffer.concat(stderr).toString('utf8'),
-      })
-    );
+        failure: kind,
+        ...(errorCode ? { errorCode } : {}),
+        errorMessage: error.message,
+      });
+    });
+    child.on('close', (code, signal) => {
+      const stdoutText = Buffer.concat(stdout).toString('utf8');
+      const stderrText = Buffer.concat(stderr).toString('utf8');
+      if (code === null && signal) {
+        // 被外部信号杀掉：没有退出码，不给它编一个
+        const kind =
+          classifyGitFailure({ stderr: stderrText, message: `git 被信号 ${signal} 终止` }) ??
+          'git-error';
+        finish({
+          code: null,
+          stdout: stdoutText,
+          stderr: stderrText,
+          failure: kind,
+          errorMessage: `git 被信号 ${signal} 终止`,
+        });
+        return;
+      }
+      // git 正常跑完但拒绝执行（dubious ownership、不是仓库）：原因在 stderr 里
+      const kind = code === 0 ? null : classifyGitFailure({ stderr: stderrText });
+      if (kind) {
+        finish({ code, stdout: stdoutText, stderr: stderrText, failure: kind });
+        return;
+      }
+      finish({ code, stdout: stdoutText, stderr: stderrText });
+    });
   });
 }
