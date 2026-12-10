@@ -2,13 +2,17 @@ import { EventEmitter } from 'node:events';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { SHELL_COMMAND_ENV_VAR, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { SHELL_LIMITS } from '@shared/shellLimits';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BackgroundTaskManager, type TaskEvents, withBackground } from './backgroundTasks';
 import { withRtkOptimization } from './rtk';
 
-type ShellConfig = { shell: string; args: string[]; commandTransport?: 'argv' | 'stdin' };
+type ShellConfig = {
+  shell: string;
+  args: string[];
+  commandTransport?: 'argv' | 'stdin' | 'env';
+};
 
 const h = vi.hoisted(() => ({
   shell: undefined as ShellConfig | undefined,
@@ -64,7 +68,14 @@ vi.mock('node:child_process', async (importOriginal) => {
   return { ...actual, default: { ...actual, spawn }, spawn };
 });
 
-const GIT_BASH = { shell: 'C:\\Program Files\\Git\\bin\\bash.exe', args: ['-c'] };
+// pi 1.8 起 Git Bash 的命令不再拼进 args，而是走 SHELL_COMMAND_ENV_VAR（Cygwin 命令行约 8 KB 上限）
+const ENV_RUNNER = `: "\${${SHELL_COMMAND_ENV_VAR}?pi: the command was not passed in ${SHELL_COMMAND_ENV_VAR}}"; eval -- "unset ${SHELL_COMMAND_ENV_VAR}; $${SHELL_COMMAND_ENV_VAR}"`;
+const GIT_BASH = {
+  shell: 'C:\\Program Files\\Git\\bin\\bash.exe',
+  args: ['-c', ENV_RUNNER],
+  commandTransport: 'env' as const,
+};
+const GIT_BASH_ARGV = { shell: 'C:\\Program Files\\Git\\bin\\bash.exe', args: ['-c'] };
 const MSYS2 = { shell: 'C:\\msys64\\usr\\bin\\bash.exe', args: ['-c'] };
 const WSL = {
   shell: 'C:\\Windows\\System32\\bash.exe',
@@ -141,14 +152,19 @@ function bashTool(): ToolDefinition {
   } as unknown as ToolDefinition;
 }
 
-/** pi 前台 createLocalShellOperations 的起法：argv 追加命令；stdin 只给 args，命令写进 stdin */
+/**
+ * pi 前台 bash 工具的起法：argv 追加命令，stdin 写进 stdin，env 放进 SHELL_COMMAND_ENV_VAR
+ * （见 pi-coding-agent dist/core/tools/bash.ts）。
+ */
 function foregroundSpawn(config: ShellConfig, command: string) {
-  const stdin = config.commandTransport === 'stdin';
+  const transport = config.commandTransport ?? 'argv';
+  const stdin = transport === 'stdin';
   return {
     file: config.shell,
-    args: stdin ? config.args : [...config.args, command],
+    args: transport === 'argv' ? [...config.args, command] : [...config.args],
     stdio: [stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     stdinText: stdin ? [command] : [],
+    envCommand: transport === 'env' ? command : undefined,
   };
 }
 
@@ -156,7 +172,8 @@ describe('Windows 本地 bash 后台任务与前台同一 shell', () => {
   const command = "export A=1 && echo '$A' | cat";
 
   it.each([
-    ['Git Bash', GIT_BASH],
+    ['Git Bash（env 传命令）', GIT_BASH],
+    ['Git Bash（argv 传命令）', GIT_BASH_ARGV],
     ['MSYS2', MSYS2],
     ['WSL（stdin 传命令）', WSL],
   ] as const)('%s：spawn 的 shell 与参数和前台一致，不经 cmd.exe', async (_name, config) => {
@@ -175,6 +192,10 @@ describe('Windows 本地 bash 后台任务与前台同一 shell', () => {
       windowsHide: true,
       stdio: expected.stdio,
     });
+    // env 传输时命令整段在环境变量里，命令行里不出现，避免被 Cygwin 截断
+    const env = call.options.env as NodeJS.ProcessEnv;
+    expect(env[SHELL_COMMAND_ENV_VAR]).toBe(expected.envCommand);
+    expect(call.args.join(' ')).not.toContain('\n');
     expect(h.stdin).toEqual(expected.stdinText);
   });
 
@@ -210,7 +231,7 @@ describe('Windows 本地 bash 后台任务与前台同一 shell', () => {
   });
 
   it('RTK 改写后的命令在后台路径上交给 bash', async () => {
-    h.shell = GIT_BASH;
+    h.shell = GIT_BASH_ARGV;
     const home = tempDir('enso-rtk-bin-');
     const binaryPath = path.join(home, 'rtk');
     writeFileSync(
@@ -229,7 +250,7 @@ if (process.argv[2] === 'rewrite') { process.stdout.write('rtk git status'); pro
     await run('git status');
     expect(h.fakes).toHaveLength(1);
     const [call] = h.fakes;
-    expect(call.file).toBe(GIT_BASH.shell);
+    expect(call.file).toBe(GIT_BASH_ARGV.shell);
     expect(call.args[0]).toBe('-c');
     expect(call.args[1]).toMatch(/rtk\(\) \{/);
     expect(call.options.shell).toBeUndefined();

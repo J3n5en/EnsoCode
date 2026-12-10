@@ -1184,6 +1184,14 @@ export const zhTranslations: Record<string, string> = {
   'Choose how to connect': '选择连接方式',
   Subscription: '订阅',
   'Provider subscription': '服务商订阅',
+  'Google AI Ultra plan': 'Google AI Ultra 计划',
+  "Usage comes from your Google AI Ultra plan's monthly allowance.":
+    '用量来自你的 Google AI Ultra 计划月度额度。',
+  "Plan requests follow Google's Unpaid Services terms: Google may log and review prompts and responses.":
+    '计划内的请求按 Google 的 Unpaid Services 条款处理：Google 可能记录并审阅 prompt 与回复。',
+  'Unpaid Services terms': 'Unpaid Services 条款',
+  'The plan sign-in expires after 7 days. Sign in again to keep using it.':
+    '计划登录 7 天后失效，需要重新登录才能继续使用。',
   'ChatGPT (PI login)': 'ChatGPT（PI 登录）',
   'Sign in in your browser and use your subscription account.': '在浏览器中登录并使用订阅账号。',
   'Configure an endpoint and key, then fetch or test its models.':

@@ -2962,10 +2962,13 @@ export class SessionSupervisor {
           });
           return;
         }
+        // pi 1.8 起 SessionManager.open 不带 sessionDir 时，新会话（这里是分叉产物）落在
+        // cwd 的默认会话目录，而不是源文件所在目录；用父会话自己的自定义目录，保持分叉落在同一处
         const branched = branchSessionFromPersistedFile(
           managed.session.sessionManager,
           entryId,
-          (sessionFile) => SessionManager.open(sessionFile)
+          (sessionFile) =>
+            SessionManager.open(sessionFile, managed.session.sessionManager.getCustomSessionDir())
         );
         this.options.emit({
           type: 'fork-done',

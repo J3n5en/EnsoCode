@@ -1,0 +1,12 @@
+diff --git a/dist/utils/retry.js b/dist/utils/retry.js
+index ddbcc38781fd1d2e07734c67256827ad306cf323..0db53cd632a4544c4ebdb082eefdc0113438f0c6 100644
+--- a/dist/utils/retry.js
++++ b/dist/utils/retry.js
+@@ -120,6 +120,7 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
+     "ended without",
+     "stream ended before message_stop",
+     "stream ended before a terminal response event",
++    "upstream stream ended before the response was complete",
+     "http2 request did not get a response",
+     // An OpenAI-compatible stream that ended with `finish_reason: "error"`, which OpenRouter
+     // sends when its provider fails mid-stream; see `mapStopReason` in openai-completions.ts.

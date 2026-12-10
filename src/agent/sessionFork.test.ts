@@ -1,5 +1,10 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { UserMessage } from '@earendil-works/pi-ai';
+import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { PLUGIN_MESSAGE_TYPE } from '@shared/extensionPlugins/protocol';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   branchSessionAtLeaf,
   branchSessionFromPersistedFile,
@@ -146,5 +151,47 @@ describe('resolveForkLeafId', () => {
     expect(resolveForkLeafId(branch(history), { turnIndexFromEnd: 1 })).toBe('p2');
     expect(resolveForkLeafId(branch(history), { turnIndexFromEnd: 0 })).toBe('a3');
     expect(resolveForkLeafId(branch(history), { turnIndexFromEnd: 4 })).toBe(undefined);
+  });
+});
+
+/**
+ * pi 1.8 起 SessionManager.open(path) 不带 sessionDir 时，新会话（/new、分叉）落在 cwd 的默认会话
+ * 目录，而不是被打开文件所在目录。supervisor 分叉时因此要带上父会话自己的会话目录。
+ */
+describe('分叉落盘的会话目录', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'enso-fork-dir-'));
+  const sessionDir = path.join(root, 'sessions');
+  const cwd = path.join(root, 'project');
+
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  const seeded = () => {
+    const manager = SessionManager.create(cwd, sessionDir);
+    const message: UserMessage = {
+      role: 'user',
+      content: [{ type: 'text', text: 'hi' }],
+      timestamp: 1,
+    };
+    manager.appendMessage(message);
+    const sessionFile = manager.getSessionFile();
+    const leaf = manager.getBranch().at(-1);
+    if (!sessionFile || !leaf) throw new Error('seed failed');
+    return { manager, sessionFile, leafId: leaf.id };
+  };
+
+  it('不带 sessionDir 打开：沿用默认会话目录，不是源文件目录', () => {
+    const { sessionFile } = seeded();
+    const reopened = SessionManager.open(sessionFile);
+    expect(reopened.usesDefaultSessionDir()).toBe(true);
+    expect(reopened.getCustomSessionDir()).toBeUndefined();
+  });
+
+  it('带上父会话的 getCustomSessionDir()：分叉落回源文件所在目录', () => {
+    const { manager, sessionFile, leafId } = seeded();
+    const reopened = SessionManager.open(sessionFile, manager.getCustomSessionDir());
+    expect(reopened.getCustomSessionDir()).toBe(sessionDir);
+    const branched = reopened.createBranchedSession(leafId);
+    expect(branched).toBeDefined();
+    expect(path.dirname(branched as string)).toBe(path.dirname(sessionFile));
   });
 });

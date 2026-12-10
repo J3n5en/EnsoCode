@@ -559,6 +559,9 @@ export function codemodeToolSnapshot(): ToolDefinition {
     registerTool: (tool: ToolDefinition) => {
       captured = withInputsDoc(tool);
     },
+    // pi 1.9 起 codemode 扩展在这里订阅 before_agent_start（写 codemode 系统提示段）；
+    // 快照只要工具定义，订阅本身不需要在本进程生效
+    on: () => {},
   } as unknown as ExtensionAPI);
   if (!captured) throw new Error('codemode extension did not register its tool');
   return captured;
