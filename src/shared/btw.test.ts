@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BTW_INCREMENTAL_MAX_BYTES,
   BTW_TITLE_MAX_CHARS,
   btwDisabledTools,
+  btwMessageCursorId,
   btwModelCandidates,
   btwTabTitle,
   buildBtwSystemPrompt,
+  buildIncrementalBtwContext,
   buildLearnFirstMessage,
   buildLearnPrompt,
   flattenBtwUserText,
@@ -15,6 +18,7 @@ import {
   parseBtwDisposeRequest,
   parseBtwPromptRequest,
   parseBtwSpawnRequest,
+  prependBtwIncrementalContext,
   snapshotMainConversation,
 } from './btw';
 
@@ -345,5 +349,175 @@ describe('parseBtwSpawnRequest forkFrom', () => {
     });
     expect(parseBtwSpawnRequest({ ...valid, forkFrom: '' })).toBeNull();
     expect(parseBtwSpawnRequest({ ...valid, forkFrom: 1 })).toBeNull();
+  });
+});
+
+describe('buildIncrementalBtwContext', () => {
+  const msg = (
+    role: string,
+    value: string,
+    extra: Partial<{
+      id: string;
+      entryId: string;
+      messageId: string;
+      deliveryId: string;
+      optimistic: boolean;
+      streaming: boolean;
+      stopReason: string;
+    }> = {}
+  ) => ({
+    role,
+    content: [{ type: 'text' as const, text: value }],
+    ...extra,
+  });
+
+  it('无 seenId 时返回当前已完成消息并推进游标，后续无新增返回空', () => {
+    const messages = [
+      msg('user', '第一问', { entryId: 'u1' }),
+      msg('assistant', '第一答', { id: 'a1' }),
+    ];
+    const first = buildIncrementalBtwContext({ messages });
+    expect(first).toEqual({
+      context: 'User: 第一问\nAssistant: 第一答',
+      nextSeenId: 'a1',
+      newMessageCount: 2,
+      hasStreaming: false,
+      truncated: false,
+    });
+
+    const second = buildIncrementalBtwContext({ messages, seenId: first.nextSeenId });
+    expect(second).toEqual({
+      context: '',
+      nextSeenId: 'a1',
+      newMessageCount: 0,
+      hasStreaming: false,
+      truncated: false,
+    });
+  });
+
+  it('按 seenId 只取新增消息，并支持无显式 ID 的 index 光标', () => {
+    const initial = [msg('user', 'u1'), msg('assistant', 'a1')];
+    const cursor = buildIncrementalBtwContext({ messages: initial }).nextSeenId;
+    expect(cursor).toBe(btwMessageCursorId(initial[1]!, 1));
+
+    const updated = [
+      ...initial,
+      { role: 'toolResult', content: [{ type: 'text', text: 'ignored tool output' }] },
+      msg('user', 'u2'),
+      msg('assistant', 'a2'),
+    ];
+    const delta = buildIncrementalBtwContext({ messages: updated, seenId: cursor });
+    expect(delta.context).toBe('User: u2\nAssistant: a2');
+    expect(delta.newMessageCount).toBe(2);
+    expect(delta.hasStreaming).toBe(false);
+    expect(delta.nextSeenId).toBe('idx:4:assistant');
+  });
+
+  it('running 状态下附带末尾流式 assistant 输出，且游标不越过流式消息', () => {
+    const messages = [
+      msg('user', '修登录', { entryId: 'u1' }),
+      msg('assistant', '先看 Auth.tsx', { id: 'a1' }),
+      msg('user', '继续修测试', { entryId: 'u2' }),
+      msg('assistant', '正在跑单测...'),
+    ];
+
+    const step1 = buildIncrementalBtwContext({
+      messages,
+      seenId: 'a1',
+      running: true,
+    });
+    expect(step1.context).toBe('User: 继续修测试\nAssistant (streaming): 正在跑单测...');
+    expect(step1.nextSeenId).toBe('u2');
+    expect(step1.newMessageCount).toBe(1);
+    expect(step1.hasStreaming).toBe(true);
+
+    // 流式输出完成后，下次同步能拿到完整 assistant 回复并推进游标
+    const completed = [
+      ...messages.slice(0, 3),
+      msg('assistant', '正在跑单测...全部通过', { stopReason: 'stop' }),
+    ];
+    const step2 = buildIncrementalBtwContext({
+      messages: completed,
+      seenId: step1.nextSeenId,
+      running: false,
+    });
+    expect(step2.context).toBe('Assistant: 正在跑单测...全部通过');
+    expect(step2.newMessageCount).toBe(1);
+    expect(step2.hasStreaming).toBe(false);
+    expect(step2.nextSeenId).toBe('idx:3:assistant');
+  });
+
+  it('支持显式 streamingText 且跳过 optimistic 未确认消息', () => {
+    const messages = [
+      msg('user', '已落盘', { entryId: 'u1' }),
+      msg('user', '本地乐观', { deliveryId: 'd1', optimistic: true }),
+    ];
+    const res = buildIncrementalBtwContext({
+      messages,
+      seenId: 'u1',
+      streamingText: '正在思考方案',
+    });
+    expect(res.context).toBe('Assistant (streaming): 正在思考方案');
+    expect(res.nextSeenId).toBe('u1');
+    expect(res.newMessageCount).toBe(0);
+    expect(res.hasStreaming).toBe(true);
+  });
+
+  it('严格遵守 24 KiB UTF-8 字节上限，优先保留最新进展且不破坏多字节字符', () => {
+    expect(BTW_INCREMENTAL_MAX_BYTES).toBe(24 * 1024);
+    const messages = [
+      msg('user', 'anchor', { entryId: 'u0' }),
+      msg('user', '旧消息 '.repeat(4000), { entryId: 'u1' }),
+      msg('assistant', '最新回复-中文🔥'.repeat(100), { id: 'a2' }),
+    ];
+    const res = buildIncrementalBtwContext({ messages, seenId: 'u0' });
+    expect(res.truncated).toBe(true);
+    expect(new TextEncoder().encode(res.context).byteLength).toBeLessThanOrEqual(
+      BTW_INCREMENTAL_MAX_BYTES
+    );
+    expect(res.context).toContain('最新回复-中文🔥');
+    expect(res.context).not.toContain('旧消息');
+
+    // 单条超长流式输出也严格按 UTF-8 字节截断尾部，不产生孤立代理对
+    const hugeStream = '测🚀'.repeat(10000);
+    const clipped = buildIncrementalBtwContext({
+      messages: [msg('user', 'anchor', { entryId: 'u0' })],
+      seenId: 'u0',
+      streamingText: hugeStream,
+    });
+    expect(clipped.truncated).toBe(true);
+    expect(clipped.hasStreaming).toBe(true);
+    expect(new TextEncoder().encode(clipped.context).byteLength).toBeLessThanOrEqual(
+      BTW_INCREMENTAL_MAX_BYTES
+    );
+    expect(clipped.context.startsWith('...[truncated]\n')).toBe(true);
+    expect(clipped.context.includes('\uFFFD')).toBe(false);
+  });
+
+  it('主线程回退变短或翻页滚动时安全处理游标', () => {
+    const shortened = buildIncrementalBtwContext({
+      messages: [msg('user', 'only one')],
+      seenId: 'idx:10:assistant',
+    });
+    expect(shortened.context).toBe('');
+    expect(shortened.nextSeenId).toBe('idx:0:user');
+
+    const paged = buildIncrementalBtwContext({
+      messages: [msg('user', 'newer')],
+      seenId: 'idx:2:assistant',
+      baseIndex: 10,
+    });
+    expect(paged.context).toBe('User: newer');
+    expect(paged.nextSeenId).toBe('idx:10:user');
+  });
+});
+
+describe('prependBtwIncrementalContext', () => {
+  it('无增量时原样返回问题，有增量时附带更新块', () => {
+    expect(prependBtwIncrementalContext('', '下一步怎么做？')).toBe('下一步怎么做？');
+    expect(prependBtwIncrementalContext('  ', '下一步怎么做？')).toBe('下一步怎么做？');
+    expect(prependBtwIncrementalContext('Assistant: 已修复', '下一步怎么做？')).toBe(
+      '<main-conversation-updates>\nAssistant: 已修复\n</main-conversation-updates>\n\n下一步怎么做？'
+    );
   });
 });
