@@ -980,6 +980,10 @@ export const zhTranslations: Record<string, string> = {
   'No results': '无匹配结果',
   'Semantic similarity': '语义相似度',
   'Preset is locked after the conversation starts': '对话开始后预设已锁定，不能中途替换',
+  'Switch preset?': '切换预设？',
+  'Switch preset': '切换预设',
+  'Switching preset changes the system prompt and tools. Prompt cache will miss, and the next turn will be billed for the full context.':
+    '切换预设会改变系统提示和工具，提示词缓存会失效，下一轮将重新计费整段上下文。',
   Path: '路径',
   // 首次运行引导
   'Welcome to EnsoCode': '欢迎使用 EnsoCode',
