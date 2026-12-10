@@ -241,6 +241,8 @@ export interface SettingsState {
   proxyMode: ProxyMode;
   /** 自定义代理 URL，仅 custom 模式使用 */
   customProxyUrl: string;
+  /** 大请求 HTTP/1.1 降级与按凭据并发自适应；缺省关，下一次请求生效。只在本机。 */
+  networkResilience: boolean;
   /** 额外信任的 CA 证书文件路径（NODE_EXTRA_CA_CERTS），只存路径 */
   customCaCertPath: string;
 
@@ -498,6 +500,7 @@ export interface SettingsState {
   setAppLoggingEnabled: (enabled: boolean) => void;
   setProxyMode: (mode: ProxyMode) => void;
   setCustomProxyUrl: (url: string) => void;
+  setNetworkResilience: (value: boolean) => void;
   setCustomCaCertPath: (path: string) => void;
   setGitExecutablePath: (path: string) => void;
   setOpenChangesOnFileEdit: (value: boolean) => void;

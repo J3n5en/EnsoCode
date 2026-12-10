@@ -187,6 +187,7 @@ vi.mock('../services/agentDispatchService', async () => {
 });
 vi.mock('../services/pairHost', () => ({
   forwardAgentEvent: vi.fn(),
+  notePairPowerSubagents: vi.fn(),
   pushToBackgroundPhones: vi.fn(),
   setPairPushContext: mocks.setPairPushContext,
   refreshPowerKeepAlive: vi.fn(),

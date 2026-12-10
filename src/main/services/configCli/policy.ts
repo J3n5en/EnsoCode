@@ -283,6 +283,8 @@ function validateField(field: string, value: unknown): string | null {
   if (field === 'language' && value !== 'en' && value !== 'zh') return 'language must be en or zh';
   if (field === 'longCacheRetention' && typeof value !== 'boolean')
     return 'longCacheRetention must be a boolean';
+  if (field === 'networkResilience' && typeof value !== 'boolean')
+    return 'networkResilience must be a boolean';
   if (field === 'continuousMemoryTrigger' && parseContinuousMemoryTrigger(value) === null)
     return 'continuousMemoryTrigger must be { mode: "ratio" | "calibrated", ratio: number in (0, 1), tokens: positive integer }';
   if (field === 'secretaryContextGenerationsEnabled' && typeof value !== 'boolean')

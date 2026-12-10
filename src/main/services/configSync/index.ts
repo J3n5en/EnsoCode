@@ -147,6 +147,10 @@ export const CONFIG_SYNC_FIELD_POLICY = {
   appLoggingEnabled: { mode: 'excluded', reason: 'device-local app logging diagnostics' },
   proxyMode: { mode: 'excluded', reason: 'device network configuration' },
   customProxyUrl: { mode: 'excluded', reason: 'device network configuration may contain secrets' },
+  networkResilience: {
+    mode: 'excluded',
+    reason: 'device-local HTTP transport resilience',
+  },
   customCaCertPath: { mode: 'excluded', reason: 'device-local certificate file path' },
   gitExecutablePath: { mode: 'excluded', reason: 'device-local git executable path' },
   sshTimeoutSeconds: { mode: 'excluded', reason: 'device network configuration' },

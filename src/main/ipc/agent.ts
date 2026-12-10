@@ -246,6 +246,7 @@ import {
 import { readStoredOauthCredentialKeys } from '../services/oauthProviders';
 import {
   forwardAgentEvent,
+  notePairPowerSubagents,
   pushToBackgroundPhones,
   setPairPushContext,
 } from '../services/pairHost';
@@ -2700,7 +2701,13 @@ export function registerAgentHandlers(): void {
       const identity = rootIdentity(context.owner.ownerId);
       if (identity) sendAgentCommand({ type: 'agent-notify', identity, text, urgent });
     },
-    onProgress: (ownerId, runs) => subagentProgressPush.update(ownerId, runs),
+    onProgress: (ownerId, runs) => {
+      notePairPowerSubagents(
+        ownerId,
+        runs.map((run) => run.runId)
+      );
+      subagentProgressPush.update(ownerId, runs);
+    },
     childTasks: (sessionId) => backgroundTaskStates.tasks(sessionId),
     allowedModes: (context) => {
       const state = readSettingsState() ?? {};
