@@ -24,13 +24,13 @@ describe('ImageGen 真实 SDK 会话附件', () => {
   it.each([
     ['openai', 'gpt-4o-mini', 'ImageGen'],
     ['openai', 'gpt-4o-mini', 'codemode'],
-    ['anthropic', 'claude-sonnet-4-5', 'ImageGen'],
-    ['anthropic', 'claude-sonnet-4-5', 'codemode'],
+    ['anthropic', 'claude-sonnet-5-5', 'ImageGen'],
+    ['anthropic', 'claude-sonnet-5-5', 'codemode'],
   ] as const)('%s / %s 经 %s 后续请求和重开历史都有图片', async (provider, modelId, toolName) => {
     const model =
       provider === 'openai'
         ? getModel('openai', 'gpt-4o-mini')
-        : getModel('anthropic', 'claude-sonnet-4-5');
+        : getModel('anthropic', 'claude-sonnet-5-5');
     if (!model) throw new Error(`Missing catalog model ${provider}/${modelId}`);
     const root = mkdtempSync(path.join(tmpdir(), 'enso-imagegen-session-'));
     const agentDir = path.join(root, 'agent');

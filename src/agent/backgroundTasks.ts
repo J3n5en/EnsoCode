@@ -37,6 +37,13 @@ import {
 import { killProcessTree } from './killTree';
 import { ensureSessionTempDir, sessionTempDir } from './sessionTempDir';
 import {
+  type ShellCommandConfig,
+  type ShellCommandTransport,
+  shellCommandArgs,
+  shellCommandEnv,
+  shellCommandTransport,
+} from './shell/commandTransport';
+import {
   attachFileBacked,
   defaultRunProbe,
   type FileBackedRun,
@@ -313,8 +320,8 @@ export class BackgroundTaskManager {
     spawnOpts?: {
       file?: string;
       argsPrefix?: string[];
-      /** stdin：命令写进 stdin 而不是追加在 argv（WSL 的 System32\bash.exe，与前台一致） */
-      commandTransport?: 'argv' | 'stdin';
+      /** 命令怎么进 shell（WSL 的 System32\bash.exe 是 stdin，Windows Git Bash 是 env），与前台一致 */
+      commandTransport?: ShellCommandTransport;
       displayCommand?: string;
       details?: unknown;
       finalize?: () => Promise<unknown>;
@@ -336,6 +343,7 @@ export class BackgroundTaskManager {
         ? spawnFileBacked({
             shell: spawnOpts.file,
             args: spawnOpts.argsPrefix ?? [],
+            commandTransport: spawnOpts.commandTransport,
             command,
             cwd,
             env: spawnOpts.env,
@@ -1408,7 +1416,7 @@ function spawnBackground(
   spawnOpts?: {
     file?: string;
     argsPrefix?: string[];
-    commandTransport?: 'argv' | 'stdin';
+    commandTransport?: ShellCommandTransport;
     env?: NodeJS.ProcessEnv;
   }
 ) {
@@ -1416,11 +1424,16 @@ function spawnBackground(
   // stdin 关闭与前台（pi bash）一致：读 stdin 立即 EOF，交互提示 fail-fast 而不是挂到让位点；远程包装即 ssh -n
   const mode = backgroundSpawnMode(process.platform);
   if (spawnOpts?.file) {
-    const viaStdin = spawnOpts.commandTransport === 'stdin';
-    const args = spawnOpts.argsPrefix ?? [];
-    const child = spawn(spawnOpts.file, viaStdin ? [...args] : [...args, command], {
+    // 起法与前台 pi bash 一致，走同一套 commandTransport 规则（argv 拼末尾 / stdin 写入 / env 变量）
+    const config: ShellCommandConfig = {
+      shell: spawnOpts.file,
+      args: spawnOpts.argsPrefix ?? [],
+      commandTransport: spawnOpts.commandTransport,
+    };
+    const viaStdin = shellCommandTransport(config) === 'stdin';
+    const child = spawn(spawnOpts.file, shellCommandArgs(config, command), {
       cwd,
-      env,
+      env: shellCommandEnv(config, command, env),
       ...mode,
       stdio: [viaStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     });
@@ -1440,10 +1453,10 @@ export type BackgroundLaunch = {
   cwd: string;
   file?: string;
   argsPrefix?: string[];
-  commandTransport?: 'argv' | 'stdin';
+  commandTransport?: ShellCommandTransport;
 };
 
-type ShellConfig = { shell: string; args: string[]; commandTransport?: 'argv' | 'stdin' };
+type ShellConfig = { shell: string; args: string[]; commandTransport?: ShellCommandTransport };
 
 export function resolveBackgroundLaunch(
   toolName: string,
