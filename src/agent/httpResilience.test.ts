@@ -6,11 +6,13 @@ import {
   type Provider,
   type TranscriptContext,
 } from '@earendil-works/pi-ai';
+import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { type Dispatcher, getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CredentialConcurrencyLimiter,
   createResilientFetch,
+  defaultCredentialConcurrencyLimiter,
   defaultHttp1DowngradeTracker,
   deriveCredentialKey,
   estimateBodyBytes,
@@ -25,7 +27,10 @@ import {
   resetHttpResilienceForTests,
   withHttpResilience,
 } from './httpResilience';
+import { withCodexPoolEvidence } from './oauthAccountPool';
 import { installProviderProxyRouter } from './proxyEnv';
+import { withRequestBodyBudget } from './requestBodyBudget';
+import { resolveBaseModel } from './supervisor';
 
 function mockModel(overrides: Partial<Model<Api>> = {}): Model<Api> {
   return {
@@ -580,5 +585,168 @@ describe('createResilientFetch 与 withHttpResilience 集成', () => {
     expect((await s3.result()).stopReason).toBe('stop');
     // 连续 2 次成功（s2 + s3），上限探测恢复 1 -> 2
     expect(limiter.getState(credKey)).toMatchObject({ limit: 2, inFlight: 0, queued: 0 });
+  });
+});
+
+describe('交错包装后的传输韧性', () => {
+  afterEach(() => {
+    resetHttpResilienceForTests();
+  });
+
+  function completingProvider(onStart: () => void): Provider {
+    return {
+      id: 'custom:nested',
+      name: 'Nested',
+      auth: { mode: 'api-key' },
+      getModels: () => [],
+      stream: () => createAssistantMessageEventStream(),
+      streamSimple: (model: Model<Api>) => {
+        onStart();
+        const stream = createAssistantMessageEventStream();
+        const message = assistantMsg(model);
+        stream.push({ type: 'done', reason: 'stop', message });
+        stream.end(message);
+        return stream;
+      },
+    } as unknown as Provider;
+  }
+
+  it('预算层夹在两层传输韧性之间时，limit 为 1 的请求仍能结束，且再包一次不新增层', async () => {
+    const limiter = new CredentialConcurrencyLimiter({
+      initialConcurrency: 1,
+      maxConcurrency: 1,
+    });
+    const model = mockModel({ api: 'anthropic-messages', provider: 'custom:nested' });
+    const emptyContext = { messages: [] } as unknown as TranscriptContext;
+    let started = 0;
+    const provider = completingProvider(() => {
+      started += 1;
+    });
+    const once = withHttpResilience(withRequestBodyBudget(provider), {
+      concurrencyLimiter: limiter,
+    });
+    const wrapped = withHttpResilience(withRequestBodyBudget(once), {
+      concurrencyLimiter: limiter,
+    });
+    const signal = new AbortController();
+    try {
+      const stream = wrapped.streamSimple(model, emptyContext, {
+        apiKey: 'sk-nested',
+        signal: signal.signal,
+      });
+      const outcome = await Promise.race([
+        stream.result().then((message) => message.stopReason),
+        new Promise<string>((resolve) => setTimeout(() => resolve('pending'), 300)),
+      ]);
+      expect(outcome).toBe('stop');
+      expect(started).toBe(1);
+      expect(wrapped).toBe(once);
+    } finally {
+      signal.abort();
+    }
+  });
+
+  it('池证据层夹在外面时，再套预算和传输韧性不新增层，limit 为 1 仍能结束', async () => {
+    const limiter = new CredentialConcurrencyLimiter({
+      initialConcurrency: 1,
+      maxConcurrency: 1,
+    });
+    const model = mockModel({ api: 'openai-responses', provider: 'openai-codex' });
+    const emptyContext = { messages: [] } as unknown as TranscriptContext;
+    let started = 0;
+    const provider = completingProvider(() => {
+      started += 1;
+    });
+    const pooled = withCodexPoolEvidence(
+      withHttpResilience(withRequestBodyBudget(provider), { concurrencyLimiter: limiter })
+    );
+    const rewrapped = withHttpResilience(withRequestBodyBudget(pooled), {
+      concurrencyLimiter: limiter,
+    });
+    const signal = new AbortController();
+    try {
+      const stream = rewrapped.streamSimple(model, emptyContext, {
+        apiKey: 'sk-pool',
+        signal: signal.signal,
+      });
+      const outcome = await Promise.race([
+        stream.result().then((message) => message.stopReason),
+        new Promise<string>((resolve) => setTimeout(() => resolve('pending'), 300)),
+      ]);
+      expect(outcome).toBe('stop');
+      expect(started).toBe(1);
+      expect(rewrapped).toBe(pooled);
+    } finally {
+      signal.abort();
+    }
+  });
+
+  it('resolveBaseModel 连续两次不再叠加传输层，一次请求只占一个并发槽', async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const base = {
+      id: 'anthropic',
+      name: 'Anthropic',
+      auth: { mode: 'oauth' },
+      getModels: () => [],
+      stream: () => createAssistantMessageEventStream(),
+      streamSimple: (model: Model<Api>) => {
+        const stream = createAssistantMessageEventStream();
+        void held.then(() => {
+          const message = assistantMsg(model);
+          stream.push({ type: 'done', reason: 'stop', message });
+          stream.end(message);
+        });
+        return stream;
+      },
+    } as unknown as Provider;
+    let registered = base;
+    const oauthModel = {
+      id: 'claude-sonnet-4-5',
+      provider: 'anthropic',
+      api: 'anthropic-messages',
+    };
+    const runtime = {
+      getProvider: (id: string) => (id === 'anthropic' ? registered : undefined),
+      registerNativeProvider: (provider: Provider) => {
+        registered = provider;
+      },
+      getModel: (providerId: string, modelId: string) =>
+        providerId === 'anthropic' && modelId === oauthModel.id ? oauthModel : undefined,
+      getModels: () => [],
+    } as unknown as ModelRuntime;
+    const spawn = {
+      api: 'anthropic-messages' as const,
+      baseUrl: '',
+      apiKey: '',
+      modelId: oauthModel.id,
+      settingsProviderId: 'settings-provider',
+      oauthAccountKey: 'anthropic',
+    };
+    resolveBaseModel(runtime, spawn);
+    const first = registered;
+    resolveBaseModel(runtime, spawn);
+    const model = mockModel({
+      api: 'anthropic-messages',
+      provider: 'anthropic',
+      baseUrl: 'https://api.anthropic.com',
+    });
+    const stream = registered.streamSimple(model, { messages: [] } as unknown as TranscriptContext, {
+      apiKey: 'sk-oauth',
+    });
+    const key = deriveCredentialKey({
+      provider: model.provider,
+      baseUrl: model.baseUrl,
+      apiKey: 'sk-oauth',
+    });
+    try {
+      expect(defaultCredentialConcurrencyLimiter.getState(key).inFlight).toBe(1);
+      expect(registered).toBe(first);
+    } finally {
+      release();
+      await stream.result();
+    }
   });
 });
