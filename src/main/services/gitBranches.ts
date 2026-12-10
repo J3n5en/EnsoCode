@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { WorkspaceBranchErrorCode } from '@shared/types/worktree';
+import { gitCommand } from './gitExecutable';
 
 export function workspaceIdentityPath(cwd: string): string {
   let canonical: string;
@@ -38,7 +39,7 @@ function git(cwd: string, ...args: string[]): Promise<string> {
 function gitRun(cwd: string, args: string[], timeoutMs?: number): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
-      'git',
+      gitCommand(),
       args,
       {
         cwd,

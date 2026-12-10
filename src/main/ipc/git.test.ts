@@ -288,3 +288,27 @@ describe('Git IPC 授权和工作区操作门', () => {
     });
   });
 });
+
+describe('Git 失败进日志并保留失败码', () => {
+  it('失败码与原始错误信息写进 console.warn，不再静默', async () => {
+    const { GitOperationError } = await import('../services/gitVersionControl');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      mocks.status.mockRejectedValue(
+        new GitOperationError(
+          'missing-git',
+          '找不到 git 可执行文件，请在设置里指定 Git 路径。',
+          'spawn git ENOENT'
+        )
+      );
+      expect(await invoke('git:status', request)).toMatchObject({
+        ok: false,
+        code: 'missing-git',
+      });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('missing-git'));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('spawn git ENOENT'));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});

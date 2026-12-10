@@ -7,7 +7,7 @@
 import { execFile } from 'node:child_process';
 import { mkdir, readdir, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
-
+import { gitCommand } from '../gitExecutable';
 import { stopProcessesUnder } from './procs';
 
 export const TRASH_DIR_NAME = '.trash';
@@ -93,7 +93,7 @@ function execQuiet(command: string, args: readonly string[], timeout = 0): Promi
 const gitRunner =
   (timeout: number): TrashGit =>
   async (cwd, args) => ({
-    code: await execQuiet('git', ['-C', cwd, ...args], timeout).catch(() => 127),
+    code: await execQuiet(gitCommand(), ['-C', cwd, ...args], timeout).catch(() => 127),
   });
 
 /** 后台删除压低优先级：macOS 用 background QoS（限 CPU 与磁盘），其他 POSIX 用 nice */

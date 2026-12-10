@@ -61,6 +61,14 @@ export type GitErrorCode =
   | 'too-large'
   | 'unsupported'
   | 'invalid-encoding'
+  /** git 可执行文件不存在（spawn ENOENT）：不是「不是仓库」 */
+  | 'missing-git'
+  /** git 因仓库所有者与当前用户不一致而拒绝（detected dubious ownership） */
+  | 'dubious-ownership'
+  /** 真正不是 Git 仓库 */
+  | 'not-repo'
+  /** 超过等待上限被我们杀掉 */
+  | 'timeout'
   | 'git-error';
 
 export type GitFailure = { ok: false; code?: GitErrorCode; error: string; unavailable?: true };

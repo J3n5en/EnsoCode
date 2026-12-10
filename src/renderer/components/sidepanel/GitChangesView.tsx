@@ -1,4 +1,5 @@
 import type {
+  GitErrorCode,
   GitFile,
   GitFileDiffResult,
   GitOperationResult,
@@ -42,7 +43,7 @@ import {
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from '@/components/ui/menu';
 import { Textarea } from '@/components/ui/textarea';
-import { useI18n } from '@/i18n';
+import { type TFunction, useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { useSessionsStore } from '@/stores/sessions';
 import { GitCommitAiButton } from './GitCommitAiButton';
@@ -54,6 +55,28 @@ import { GitPanelLayout } from './GitPanelLayout';
 import { usePanelVisibility } from './panelVisibility';
 
 type Status = Extract<GitStatusResult, { ok: true }>;
+/** 读状态失败：保留失败码，文案按码给，原始消息留作兜底 */
+type ReadFailure = { code?: GitErrorCode; message: string };
+
+/**
+ * 读 Git 状态失败的文案。「找不到 git」和「不是 Git 仓库」是两件事，不能都显示成不是仓库；
+ * dubious ownership 还要把 git 报的仓库路径和手动修复命令一起显示——改全局 git 配置由用户
+ * 自己决定，应用只给命令，不代跑。
+ */
+function readFailureText(failure: ReadFailure, t: TFunction): string {
+  switch (failure.code) {
+    case 'missing-git':
+      return t('Git was not found. Install Git, or set the Git executable path in Settings.');
+    case 'dubious-ownership':
+      return `${t('Git refused this repository because it is owned by another user.')} ${failure.message}`;
+    case 'not-repo':
+      return t('Not a git repository.');
+    case 'timeout':
+      return t('Git did not respond in time. Try again.');
+    default:
+      return failure.message;
+  }
+}
 type Selection = { path: string; staged: boolean };
 type BulkDiscard = {
   kind: 'all' | 'untracked';
@@ -82,7 +105,7 @@ export function GitChangesView({
   const request = useMemo(() => ({ conversationId, projectId }), [conversationId, projectId]);
   const [status, setStatus] = useState<Status | null>(null);
   const [loading, setLoading] = useState(true);
-  const [readError, setReadError] = useState<string | null>(null);
+  const [readFailure, setReadFailure] = useState<ReadFailure | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [view, setView] = useState<'changes' | 'history'>('changes');
@@ -123,15 +146,15 @@ export function GitChangesView({
         if (!alive.current || sequence !== readSequence.current) return;
         if (result.ok) {
           setStatus(result);
-          setReadError(null);
+          setReadFailure(null);
         } else {
           setStatus(null);
-          setReadError(result.error);
+          setReadFailure({ code: result.code, message: result.error });
         }
       } catch {
         if (alive.current && sequence === readSequence.current) {
           setStatus(null);
-          setReadError('Could not read Git status.');
+          setReadFailure({ message: 'Could not read Git status.' });
         }
       } finally {
         if (readInFlight.current === sequence) readInFlight.current = 0;
@@ -322,7 +345,7 @@ export function GitChangesView({
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
       <div className="flex h-[36px] shrink-0 items-center gap-1 border-b px-2">
-        {status && !disabled && !unavailable && !readError && (
+        {status && !disabled && !unavailable && !readFailure && (
           <div
             className="flex shrink-0 items-center gap-1"
             role="tablist"
@@ -418,18 +441,18 @@ export function GitChangesView({
           {t(error)}
         </p>
       )}
-      {unavailable || disabled || readError || !status ? (
+      {unavailable || disabled || readFailure || !status ? (
         <div
           role="status"
           className="m-3 flex min-h-0 flex-1 items-center justify-center rounded-md border border-dashed p-4 text-center text-xs text-muted-foreground"
         >
-          {t(
-            unavailable
-              ? 'Git diff is not available for this workspace.'
-              : disabled
-                ? 'Workspace is changing. Please wait.'
-                : (readError ?? 'Loading...')
-          )}
+          {unavailable
+            ? t('Git diff is not available for this workspace.')
+            : disabled
+              ? t('Workspace is changing. Please wait.')
+              : readFailure
+                ? readFailureText(readFailure, t)
+                : t('Loading...')}
         </div>
       ) : view === 'history' ? (
         <GitHistoryView

@@ -10,6 +10,7 @@ import type {
   SecretaryProjectDraft,
   SecretaryProposal,
 } from '@shared/types/secretary';
+import { gitCommand } from '../gitExecutable';
 import { appendAudit } from './audit';
 import type { SecretaryContext } from './secretaries';
 import { SecretaryStore } from './store';
@@ -137,7 +138,7 @@ export function projectLeafName(url: string): string | null {
 export function gitInitDirectory(dir: string): Promise<void> {
   return new Promise((resolve, reject) => {
     execFile(
-      'git',
+      gitCommand(),
       ['init'],
       { cwd: dir, timeout: 30_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
       (error) => {

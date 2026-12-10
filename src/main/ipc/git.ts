@@ -148,9 +148,18 @@ function register<T extends GitRequest, R>(
         return result;
       });
     } catch (error) {
+      const code = error instanceof GitOperationError ? error.code : 'git-error';
+      const detail =
+        error instanceof GitOperationError
+          ? (error.detail ?? error.message)
+          : error instanceof Error
+            ? error.message
+            : String(error);
+      // 失败默认没有任何输出，用户只看到一句结论；这里至少让 main.log 里有码和原始错误
+      console.warn(`[git] ${channel} 失败 (${code}): ${detail}`);
       return {
         ok: false,
-        code: error instanceof GitOperationError ? error.code : 'git-error',
+        code,
         error: error instanceof Error ? error.message : String(error),
         ...(error instanceof GitPreviewUnavailable ? { unavailable: true } : {}),
       };
@@ -214,7 +223,9 @@ export function registerGitHandlers(): void {
         exists: isDirectory,
       });
       if (!cwd) return { ok: false, error: 'unavailable' };
-      return diffHead(cwd, localGitDiffHost());
+      const result = await diffHead(cwd, localGitDiffHost());
+      if (!result.ok) console.warn(`[git] diff-head 失败 (${result.error})`);
+      return result;
     }
   );
 }

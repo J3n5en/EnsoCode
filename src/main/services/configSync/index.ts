@@ -148,6 +148,7 @@ export const CONFIG_SYNC_FIELD_POLICY = {
   proxyMode: { mode: 'excluded', reason: 'device network configuration' },
   customProxyUrl: { mode: 'excluded', reason: 'device network configuration may contain secrets' },
   customCaCertPath: { mode: 'excluded', reason: 'device-local certificate file path' },
+  gitExecutablePath: { mode: 'excluded', reason: 'device-local git executable path' },
   sshTimeoutSeconds: { mode: 'excluded', reason: 'device network configuration' },
   openChangesOnFileEdit: { mode: 'portable' },
   compactReadOnlyTools: { mode: 'portable' },

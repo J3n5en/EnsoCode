@@ -7,6 +7,13 @@ export interface GitDiffFile {
   newText: string;
 }
 
-export type GitDiffResult =
-  | { ok: true; files: GitDiffFile[] }
-  | { ok: false; error: 'not-repo' | 'unavailable' };
+export type GitDiffResult = { ok: true; files: GitDiffFile[] } | { ok: false; error: GitDiffError };
+
+/** 读 diff 失败的原因：区分「找不到 git」「被 git 拒绝」「真的不是仓库」 */
+export type GitDiffError =
+  | 'not-repo'
+  | 'unavailable'
+  | 'missing-git'
+  | 'dubious-ownership'
+  | 'timeout'
+  | 'git-error';

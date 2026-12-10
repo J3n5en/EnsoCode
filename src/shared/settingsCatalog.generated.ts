@@ -350,6 +350,14 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     description:
       'Abort and retry the run when no tokens or tool results arrive for this long. Thinking counts as output.',
   },
+  { id: 'general.git', category: 'general', title: 'Git' },
+  {
+    id: 'general.git-executable-path',
+    category: 'general',
+    title: 'Git executable path',
+    description:
+      'Leave empty to detect git automatically. Set it when EnsoCode cannot find git, for example a Git for Windows install that was not added to PATH. The app uses it right away; the agent picks it up from PATH after a restart.',
+  },
   { id: 'general.integrations', category: 'general', title: 'Integrations' },
   { id: 'general.language', category: 'general', title: 'Language' },
   {

@@ -244,6 +244,12 @@ export interface SettingsState {
   /** 额外信任的 CA 证书文件路径（NODE_EXTRA_CA_CERTS），只存路径 */
   customCaCertPath: string;
 
+  /**
+   * git 可执行文件路径（主进程所有 git 调用都用它）；留空 = 自动探测。
+   * Windows 上自动探测会看常见安装目录与注册表，改完不用重启 App。
+   */
+  gitExecutablePath: string;
+
   /** agent 新完成文件改动时打开右侧 Changes；缺省 false */
   openChangesOnFileEdit: boolean;
   /** 只读工具（read/grep/find/ls）一行化 + 进行中的轮也折组；缺省 true */
@@ -493,6 +499,7 @@ export interface SettingsState {
   setProxyMode: (mode: ProxyMode) => void;
   setCustomProxyUrl: (url: string) => void;
   setCustomCaCertPath: (path: string) => void;
+  setGitExecutablePath: (path: string) => void;
   setOpenChangesOnFileEdit: (value: boolean) => void;
   setCompactReadOnlyTools: (value: boolean) => void;
   setExpandLiveEdits: (value: boolean) => void;

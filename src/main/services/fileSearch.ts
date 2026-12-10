@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
+import { gitCommand } from './gitExecutable';
 
 export interface FileSearchResult {
   /** 相对 root 的路径 */
@@ -58,7 +59,7 @@ function entryName(relativePath: string): string {
 
 function listGitFiles(root: string): string[] | null {
   try {
-    const inside = execFileSync('git', ['rev-parse', '--is-inside-work-tree'], {
+    const inside = execFileSync(gitCommand(), ['rev-parse', '--is-inside-work-tree'], {
       cwd: root,
       encoding: 'utf8',
       timeout: 2000,
@@ -67,7 +68,7 @@ function listGitFiles(root: string): string[] | null {
     }).trim();
     if (inside !== 'true') return null;
     const raw = execFileSync(
-      'git',
+      gitCommand(),
       ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', '.'],
       {
         cwd: root,

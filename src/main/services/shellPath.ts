@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { delimiter } from 'node:path';
+import { gitPathSeedEntries } from './gitExecutable';
 
 /**
  * macOS/Linux GUI 启动的 Electron 继承的是 launchd/桌面会话的极简环境，
@@ -52,9 +53,24 @@ export function mergePathSegments(segments: string[], currentPath: string): stri
   return merged.join(delimiter);
 }
 
-/** 打包版保底目录：homebrew / usr-local / nix / 用户级 bin */
-export function seedPathEntries(platform: NodeJS.Platform, home: string): string[] {
-  const entries = ['/opt/homebrew/bin', '/opt/homebrew/sbin', '/usr/local/bin', '/usr/local/sbin'];
+/**
+ * 打包版保底目录：POSIX 是 homebrew / usr-local / nix / 用户级 bin，Windows 只有 git 目录。
+ * Windows GUI 进程从 Explorer 拿到的是完整用户 PATH，缺的只是「装了 Git 但没勾 add to PATH」，
+ * 塞 POSIX 路径没有意义；gitDirs 放最前，保证解析出来的 git 优先于 PATH 上的旧版本。
+ */
+export function seedPathEntries(
+  platform: NodeJS.Platform,
+  home: string,
+  gitDirs: string[] = []
+): string[] {
+  if (platform === 'win32') return [...gitDirs];
+  const entries = [
+    ...gitDirs,
+    '/opt/homebrew/bin',
+    '/opt/homebrew/sbin',
+    '/usr/local/bin',
+    '/usr/local/sbin',
+  ];
   if (platform === 'linux') entries.push('/snap/bin', '/home/linuxbrew/.linuxbrew/bin');
   entries.push('/nix/var/nix/profiles/default/bin');
   if (home) {
@@ -63,10 +79,10 @@ export function seedPathEntries(platform: NodeJS.Platform, home: string): string
   return entries;
 }
 
-/** 同步前插保底目录到 process.env.PATH（仅打包版、非 Windows 调用） */
+/** 同步前插保底目录 + git 目录到 process.env.PATH（仅打包版调用；去重，可重复调用） */
 export function seedProcessPath(): void {
   const seeded = mergePathSegments(
-    seedPathEntries(process.platform, process.env.HOME ?? ''),
+    seedPathEntries(process.platform, process.env.HOME ?? '', gitPathSeedEntries()),
     process.env.PATH ?? ''
   );
   process.env.PATH = seeded;
