@@ -5658,6 +5658,8 @@ export class SessionSupervisor {
           managed.requestStartMs = undefined;
         }
         this.upsertLocalMessage(managed, message);
+        // 重试尝试已经写出可见正文：静默窗口结束也不再补「正在重试」
+        if (this.retryProducedText(message)) this.clearSilentRetryTimer(managed);
         if (deliveryId) {
           this.options.emit({
             type: 'delivery-settled',
@@ -5692,6 +5694,7 @@ export class SessionSupervisor {
           }
         }
         this.replaceLastMessage(managed, projected, true);
+        if (this.retryProducedText(projected)) this.clearSilentRetryTimer(managed);
         return;
       }
       case 'message_end': {
@@ -5707,6 +5710,7 @@ export class SessionSupervisor {
         if (event.message.role === 'assistant' && managed.forkBase && !managed.forkBase.reply)
           managed.forkBase.reply = event.message;
         const projected = projectMessage(event.message);
+        if (this.retryProducedText(projected)) this.clearSilentRetryTimer(managed);
         if (projected?.role === 'assistant' && managed.pendingPrivacyMask) {
           projected.privacyMask = managed.pendingPrivacyMask;
           managed.pendingPrivacyMask = undefined;
@@ -5722,14 +5726,14 @@ export class SessionSupervisor {
         managed.lastRetryError = error;
         managed.turnRetried = true;
         const maxAttempts = Number.isFinite(event.maxAttempts) ? event.maxAttempts : 0;
-        const emitRetry = () => {
+        const emitRetry = (delayMs: number) => {
           this.options.emit({
             type: 'turn-retry',
             identity: managed.identity,
             seq: ++managed.seq,
             attempt: event.attempt,
             maxAttempts,
-            delayMs: event.delayMs,
+            delayMs,
             error,
           });
         };
@@ -5739,11 +5743,12 @@ export class SessionSupervisor {
             managed.silentRetryTimer = undefined;
             if (this.sessions.get(managed.identity.sessionId) !== managed) return;
             if (managed.status !== 'running') return;
-            emitRetry();
+            // 静默窗口已经过去的退避不再重数，否则 30s 的重试在第 15s 仍显示 30s
+            emitRetry(Math.max(0, event.delayMs - SILENT_FIRST_RETRY_DELAY_MS));
           }, SILENT_FIRST_RETRY_DELAY_MS);
           managed.silentRetryTimer.unref?.();
         } else {
-          emitRetry();
+          emitRetry(event.delayMs);
         }
         return;
       }
@@ -6283,6 +6288,14 @@ export class SessionSupervisor {
       clearTimeout(managed.silentRetryTimer);
       managed.silentRetryTimer = undefined;
     }
+  }
+
+  /** 空白正文不算恢复：思考或空 message_start 仍可能在静默窗口结束后补发重试条。 */
+  private retryProducedText(message: ProjectedMessage | null): boolean {
+    return (
+      message?.role === 'assistant' &&
+      message.content.some((part) => part.type === 'text' && part.text.trim().length > 0)
+    );
   }
 
   private flushStreamingUpsert(managed: ManagedSession): void {

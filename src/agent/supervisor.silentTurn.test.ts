@@ -885,7 +885,8 @@ describe('SessionSupervisor terminal turn handling', () => {
             type: 'turn-retry',
             attempt: 1,
             maxAttempts: 3,
-            delayMs: 2000,
+            // 2s 退避已被静默窗口吃完，条仍出现，倒计时不再从原始 delay 重数
+            delayMs: 0,
             error: '503 Service Unavailable',
           }),
         ]);
