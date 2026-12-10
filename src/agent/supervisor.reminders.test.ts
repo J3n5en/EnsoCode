@@ -882,5 +882,65 @@ describe('会话自定提醒', () => {
       expect(countIn(promptTexts(opened), 'COLD-PING')).toBe(1);
       expect(read().reminders).toEqual(before);
     });
+
+    it('子代理定的提醒：管理页同样能暂停 / 恢复 / 编辑 / 立即运行', async () => {
+      const ctx = await setup(true);
+      fakeClock();
+      ctx.supervisor.handleCommand({
+        type: 'prompt-child',
+        identity: child,
+        requestId: 'run-1',
+        requestBudget: true,
+        task: { text: 'wait for deploy', images: [], fileMentions: [] },
+      });
+      await until(() => ctx.childSession.prompt.mock.calls.length > 0);
+      await round(ctx.childSession, '子代理定好了', () =>
+        ctx.childRemind.execute('c2', { in: '5m', prompt: 'CHILD-PING' })
+      );
+      await round(ctx.parentSession, '父会话空转');
+      const [created] = ctx.disk().reminders;
+      // 子代理的提醒挂在 parent::cw-worker 上，界面按根会话 parent 管理
+      expect(created.sessionId).toBe('parent::cw-worker');
+
+      ctx.supervisor.handleCommand({
+        type: 'reminders-pause',
+        sessionId: 'parent',
+        reminderId: created.id,
+        paused: true,
+      });
+      expect(ctx.disk().reminders[0]).toMatchObject({ paused: true });
+      ctx.supervisor.handleCommand({
+        type: 'reminders-pause',
+        sessionId: 'parent',
+        reminderId: created.id,
+        paused: false,
+      });
+      expect(ctx.disk().reminders[0]).not.toHaveProperty('paused');
+
+      ctx.supervisor.handleCommand({
+        type: 'reminders-save',
+        sessionId: 'parent',
+        reminderId: created.id,
+        draft: { prompt: 'CHILD-PING-EDITED', inMs: minutes(5) },
+      });
+      expect(ctx.disk().reminders).toEqual([
+        expect.objectContaining({
+          id: created.id,
+          sessionId: 'parent::cw-worker',
+          prompt: 'CHILD-PING-EDITED',
+        }),
+      ]);
+
+      ctx.supervisor.handleCommand({
+        type: 'reminders-fire-now',
+        sessionId: 'parent',
+        reminderId: created.id,
+      });
+      await until(() =>
+        promptTexts(ctx.parentSession).some((text) => text.includes('CHILD-PING-EDITED'))
+      );
+      // 立即运行不消费也不改排期
+      expect(ctx.disk().reminders[0]).toMatchObject({ prompt: 'CHILD-PING-EDITED' });
+    });
   });
 });

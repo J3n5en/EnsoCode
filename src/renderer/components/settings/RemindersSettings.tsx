@@ -85,6 +85,12 @@ interface ConversationOption {
   title: string;
 }
 
+/** 行内失败提示：本地化的一句话在外，后端原文只在 title 里 */
+interface RowError {
+  message: string;
+  detail?: string;
+}
+
 const agentApi = () => window.electronAPI.agent;
 
 /** 把全量提醒重新拉一遍：写操作的权威结果本应由推送收敛，这里兜底推送迟到 */
@@ -131,10 +137,13 @@ function errorMessage(code: FormError, t: Translate): string {
   }
 }
 
-/** 后端回的 error 若是草稿错误码就翻译，否则原样展示 */
+/** 后端回的 error 若是已知错误码就翻译，否则原样展示 */
 function saveErrorMessage(error: string | undefined, t: Translate): string {
-  if (error && (REMINDER_DRAFT_ERRORS as readonly string[]).includes(error))
-    return errorMessage(error as ReminderDraftError, t);
+  if (
+    error &&
+    (error === 'limit-reached' || (REMINDER_DRAFT_ERRORS as readonly string[]).includes(error))
+  )
+    return errorMessage(error as FormError, t);
   return error ? t('Could not save: {{error}}', { error }) : t('Could not save the reminder.');
 }
 
@@ -160,6 +169,9 @@ function initialFromRecord(
   now: number
 ): EditorInitial {
   const repeating = record.everyMs !== undefined;
+  // 暂停不推进 dueAt，剩余时间要从暂停那一刻算，否则暂停一久就预填成 1m
+  const remainingFrom =
+    record.paused === true && record.pausedAt !== undefined ? record.pausedAt : now;
   return {
     conversationId,
     reminderId: record.id,
@@ -169,7 +181,7 @@ function initialFromRecord(
     // 单次提醒按剩余分钟预填；保存会从此刻重新计时
     timing: repeating
       ? formatReminderInterval(record.everyMs as number)
-      : `${Math.max(1, Math.ceil((record.dueAt - now) / 60_000))}m`,
+      : `${Math.max(1, Math.ceil((record.dueAt - remainingFrom) / 60_000))}m`,
   };
 }
 
@@ -206,8 +218,8 @@ export function RemindersSettings() {
   const [editor, setEditor] = React.useState<EditorInitial | null>(null);
   const [pendingDelete, setPendingDelete] = React.useState<ListedReminder | null>(null);
   const [busyId, setBusyId] = React.useState<string | null>(null);
-  const [rowErrors, setRowErrors] = React.useState<Record<string, string>>({});
-  const [editBlocked, setEditBlocked] = React.useState<ReadonlySet<string>>(new Set());
+  /** 行内失败提示：message 是本地化的一句话，detail 是后端原文，只放 title 里 */
+  const [rowErrors, setRowErrors] = React.useState<Record<string, RowError>>({});
 
   React.useEffect(() => {
     void refreshReminders();
@@ -228,15 +240,15 @@ export function RemindersSettings() {
     return map;
   }, [items]);
 
-  const setRowError = (id: string, message: string | undefined) =>
+  const setRowError = (id: string, message: string | undefined, detail?: string) =>
     setRowErrors((current) => {
       const next = { ...current };
-      if (message) next[id] = message;
+      if (message) next[id] = detail === undefined ? { message } : { message, detail };
       else delete next[id];
       return next;
     });
 
-  /** 一次写操作：失败把原因挂在该行，成功后重拉兜底 */
+  /** 一次写操作：失败把原因挂在该行（后端原文只进 title），成功后重拉兜底 */
   const run = async (
     item: ListedReminder,
     action: () => Promise<{ ok: boolean; error?: string } | undefined>,
@@ -246,12 +258,12 @@ export function RemindersSettings() {
     setRowError(item.reminder.id, undefined);
     try {
       const result = await action();
-      if (!result?.ok)
-        setRowError(item.reminder.id, result?.error ? `${failure} ${result.error}` : failure);
+      if (!result?.ok) setRowError(item.reminder.id, failure, result?.error);
     } catch (error) {
       setRowError(
         item.reminder.id,
-        `${failure} ${error instanceof Error ? error.message : String(error)}`
+        failure,
+        error instanceof Error ? error.message : String(error)
       );
     } finally {
       setBusyId(null);
@@ -291,8 +303,7 @@ export function RemindersSettings() {
     }
     setBusyId(null);
     if (!record) {
-      // 读不到完整内容就不让编辑，避免提交一个丢了提示词的草稿
-      setEditBlocked((current) => new Set(current).add(id));
+      // 读不到完整内容不打开弹窗（否则会提交丢掉提示词的草稿），但保持可点：下次点击重试
       setRowError(id, t('Could not load this reminder, so it cannot be edited.'));
       return;
     }
@@ -359,7 +370,6 @@ export function RemindersSettings() {
               conversationTitle={titleOf(item.conversationId)}
               busy={busyId === item.reminder.id}
               error={rowErrors[item.reminder.id]}
-              editDisabled={editBlocked.has(item.reminder.id)}
               onTogglePause={() => void togglePause(item)}
               onRunNow={() => void runNow(item)}
               onEdit={() => void openEdit(item)}
@@ -414,7 +424,6 @@ function ReminderRow({
   conversationTitle,
   busy,
   error,
-  editDisabled,
   onTogglePause,
   onRunNow,
   onEdit,
@@ -424,8 +433,7 @@ function ReminderRow({
   now: number;
   conversationTitle: string;
   busy: boolean;
-  error?: string;
-  editDisabled: boolean;
+  error?: RowError;
   onTogglePause: () => void;
   onRunNow: () => void;
   onEdit: () => void;
@@ -516,7 +524,7 @@ function ReminderRow({
           data-reminder-action="edit"
           aria-label={t('Edit')}
           title={t('Edit')}
-          disabled={busy || editDisabled}
+          disabled={busy}
           className="text-muted-foreground"
           onClick={onEdit}
         >
@@ -536,8 +544,13 @@ function ReminderRow({
         </Button>
       </div>
       {error && (
-        <p role="alert" data-reminder-error="" className="mt-1 pl-6 text-destructive text-xs">
-          {error}
+        <p
+          role="alert"
+          data-reminder-error=""
+          title={error.detail}
+          className="mt-1 pl-6 text-destructive text-xs"
+        >
+          {error.message}
         </p>
       )}
     </div>

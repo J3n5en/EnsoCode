@@ -14,6 +14,7 @@ import { providerKeyFor } from '@shared/providers/providerKey';
 import {
   isValidReminderId,
   parseReminderDraft,
+  REMINDER_MAX_PER_OWNER,
   type ReminderDraft,
   reminderDraftError,
   type SessionReminder,
@@ -4456,6 +4457,12 @@ export function registerAgentHandlers(): void {
       // 范围限制当场报给界面：worker 收到不合规的草稿只会静默丢弃
       const rejected = reminderDraftError(parsed.draft, Date.now());
       if (rejected) return { ok: false, error: rejected };
+      // 每会话上限也在 worker 侧，超了同样只会静默丢弃：新建前按界面的数量当场回绝
+      if (
+        parsed.reminderId === undefined &&
+        readSessionReminders(sessionId).length >= REMINDER_MAX_PER_OWNER
+      )
+        return { ok: false, error: 'limit-reached' };
       const sent = saveSessionReminder(sessionId, parsed.draft, parsed.reminderId);
       return sent.ok ? { ok: true } : { ok: false, error: sent.error ?? 'save failed' };
     }

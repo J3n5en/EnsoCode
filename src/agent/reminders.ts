@@ -78,8 +78,14 @@ export class ReminderStore {
       .sort((a, b) => a.dueAt - b.dueAt);
   }
 
-  find(owner: string, id: string): SessionReminder | undefined {
-    return this.data.reminders.find((item) => item.sessionId === owner && item.id === id);
+  /**
+   * 按根会话归属查找：界面按根会话列出自己与子代理的提醒，管理动作也得按同一边界找到它们。
+   * id 在整个文件里唯一（newId 不重复），不会和别的会话串。
+   */
+  find(rootId: string, id: string): SessionReminder | undefined {
+    return this.data.reminders.find(
+      (item) => item.id === id && ownedByRoot(item.sessionId, rootId)
+    );
   }
 
   newId(): string {
