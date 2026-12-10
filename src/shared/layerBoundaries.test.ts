@@ -412,7 +412,8 @@ describe('TypeScript 架构分层依赖边界', () => {
     expect(hasCycle(ALLOWED_LAYER_IMPORTS)).toBe(false);
   });
 
-  it('全仓生产源码严格遵守分层 DAG，无未豁免越界导入且无陈旧豁免', () => {
+  // 同步扫全仓源码：单跑约 0.6s，全量并发时实测 9.4s，默认 5s 会误报超时
+  it('全仓生产源码严格遵守分层 DAG，无未豁免越界导入且无陈旧豁免', { timeout: 60_000 }, () => {
     const edges = collectRepoCrossLayerEdges();
     expect(edges.length).toBeGreaterThan(0);
 
