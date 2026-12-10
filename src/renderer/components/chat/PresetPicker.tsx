@@ -14,7 +14,6 @@ interface PresetPickerProps {
   disabled?: boolean;
 }
 
-/** composer 工具行的预设选择：pill 触发 + 默认/自定义预设列表 */
 export function PresetPicker({ presetId, onSelect, disabled }: PresetPickerProps) {
   const { t } = useI18n();
   const presets = useSettingsStore((state) => state.presets);

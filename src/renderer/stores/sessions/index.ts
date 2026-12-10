@@ -243,7 +243,6 @@ const reloadInFlight = new Map<
   { promise: Promise<string | null>; buffered: RendererAgentEvent[] }
 >();
 const restartInFlight = new Set<string>();
-/** 已启动会话的预设改了，活着的 worker 仍是旧预设。空闲重启成功后删除。 */
 const presetRestartPending = new Set<string>();
 let evictTimer: ReturnType<typeof setTimeout> | null = null;
 /** 正文脱节时向 worker 补要 snapshot 的去抖：同一会话一轮重叠的 upsert 不重复要 */
@@ -2527,7 +2526,6 @@ export const useSessionsStore = create<SessionsState>()(
         const conversation = get().conversations[id];
         const goal = conversation?.goal;
         if (conversation?.driver === 'main') return;
-        // 预设还没重开：这一轮续跑会打在旧 worker 上，等 flushQueue 重启后再续
         if (presetRestartPending.has(id)) return;
         if (
           !conversation?.started ||
@@ -2606,7 +2604,6 @@ export const useSessionsStore = create<SessionsState>()(
         );
         void deliver(id, text, undefined, 'prompt', { deliveryId, restore: { kind: 'goal' } });
       }
-      /** 把挂起的预设重开做完。预设在重启期间又变了就留着，下一轮再重开。 */
       function reapplyPreset(id: string): Promise<string | null> {
         if (!presetRestartPending.has(id)) return Promise.resolve(null);
         const presetId = get().conversations[id]?.presetId;
@@ -2638,7 +2635,6 @@ export const useSessionsStore = create<SessionsState>()(
         ) {
           return false;
         }
-        // 下一条（排队或 goal 续跑）必须打在新预设上。重启完成后再泵。
         if (presetRestartPending.has(id)) {
           void reapplyPreset(id).then((error) => {
             if (error) return;
@@ -3816,7 +3812,6 @@ export const useSessionsStore = create<SessionsState>()(
             );
             return null;
           }
-          // 活着的 worker 还是旧预设：先重启再发，这一轮才用上新的系统提示和工具。
           if (presetRestartPending.has(id)) {
             const live = get().conversations[id];
             if (!live?.started) {
