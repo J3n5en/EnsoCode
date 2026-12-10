@@ -966,6 +966,65 @@ describe('SessionSupervisor terminal turn handling', () => {
       }
       await supervisor.shutdown();
     });
+
+    it('第 1 次自动重试已产出助手正文后，静默窗口结束也不再补发 turn-retry', async () => {
+      const { events, supervisor, parentSession } = await spawn();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        parentSession.emit({ type: 'agent_start' });
+        parentSession.emit({ type: 'agent_end', willRetry: true });
+        parentSession.emit({
+          type: 'auto_retry_start',
+          attempt: 1,
+          maxAttempts: 3,
+          delayMs: 2000,
+          errorMessage: '503 Service Unavailable',
+        });
+        await vi.advanceTimersByTimeAsync(2000);
+        parentSession.emit({ type: 'agent_start' });
+        const assistant = (text: string) => ({
+          role: 'assistant',
+          content: [{ type: 'text', text }],
+          stopReason: 'stop',
+        });
+        parentSession.emit({ type: 'message_start', message: assistant('') });
+        parentSession.emit({ type: 'message_update', message: assistant('partial') });
+        await vi.advanceTimersByTimeAsync(13_000);
+        expect(events.filter((event) => event.type === 'turn-retry')).toHaveLength(0);
+      } finally {
+        vi.useRealTimers();
+      }
+      await supervisor.shutdown();
+    });
+
+    it('首重静默窗口晚于退避时，补发的 turn-retry 携带剩余延迟', async () => {
+      const { events, supervisor, parentSession } = await spawn();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        parentSession.emit({ type: 'agent_start' });
+        parentSession.emit({ type: 'agent_end', willRetry: true });
+        parentSession.emit({
+          type: 'auto_retry_start',
+          attempt: 1,
+          maxAttempts: 3,
+          delayMs: 30_000,
+          errorMessage: '503 Service Unavailable',
+        });
+        await vi.advanceTimersByTimeAsync(SILENT_FIRST_RETRY_DELAY_MS);
+        expect(events.filter((event) => event.type === 'turn-retry')).toEqual([
+          expect.objectContaining({
+            type: 'turn-retry',
+            attempt: 1,
+            maxAttempts: 3,
+            delayMs: 30_000 - SILENT_FIRST_RETRY_DELAY_MS,
+            error: '503 Service Unavailable',
+          }),
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+      await supervisor.shutdown();
+    });
   });
 
   it('willRetry 与终态错误优先，不走空轮次恢复', async () => {
