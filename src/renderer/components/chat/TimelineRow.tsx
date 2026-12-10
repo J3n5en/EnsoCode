@@ -70,6 +70,7 @@ import {
   MessagesSquare,
   PackageMinus,
   Pause,
+  Pencil,
   RefreshCw,
   RotateCcw,
   SkipForward,
@@ -131,8 +132,10 @@ import { useSessionsStore } from '@/stores/sessions';
 import {
   canShowConversationFork,
   canShowConversationRewind,
+  forkAnchorForTurnKey,
   forkDepth,
   resolveRewindConfirm,
+  rewindDraftText,
 } from '@/stores/sessions/conversationRewind';
 import { canRequestWithdraw, canWithdrawMessage } from '@/stores/sessions/reducer';
 import { formatDuration, formatTokens } from '@/stores/sessions/stats';
@@ -2194,6 +2197,73 @@ function ForkButton({ messageIndex }: { messageIndex: number }) {
   );
 }
 
+/** 编辑并分叉：分叉到该用户消息之前（exclusive）的新会话，并把该消息纯文本回填到新会话输入框，不改动原会话 */
+function EditAndForkButton({ messageIndex, text }: { messageIndex: number; text: string }) {
+  const { t } = useI18n();
+  const host = useChatHost();
+  const [forking, setForking] = useState(false);
+  const canEditAndFork = useSessionsStore((state) => {
+    if (!text.trim()) return false;
+    const conversation = displayedConversation(state);
+    if (
+      !canShowConversationFork(
+        conversation,
+        host,
+        conversation ? forkDepth(state.conversations, conversation.id) : 1
+      ) ||
+      !conversation
+    ) {
+      return false;
+    }
+    const localIndex = messageIndex - (conversation.historyBaseIndex ?? 0);
+    const message = conversation.messages[localIndex];
+    return Boolean(message && message.role === 'user' && !message.optimistic);
+  });
+  if (!canEditAndFork) return null;
+  return (
+    <button
+      type="button"
+      data-enso="edit-and-fork"
+      disabled={forking}
+      className={userActionClass}
+      title={t('Fork a new session before this message and edit the prompt')}
+      onClick={() => {
+        if (forking) return;
+        const state = useSessionsStore.getState();
+        const conversation = displayedConversation(state);
+        if (!conversation) return;
+        const draftText = rewindDraftText(text);
+        const prevTurnKey = messageIndex - 1;
+        const hasPriorTurn = forkAnchorForTurnKey(conversation, prevTurnKey) !== null;
+        setForking(true);
+        void (async () => {
+          try {
+            const targetId = hasPriorTurn
+              ? await state.forkFromTurn(conversation.id, prevTurnKey)
+              : await state.newConversation(conversation.projectId);
+            if (!targetId || !draftText) return;
+            useSessionsStore.setState((current) => {
+              const target = current.conversations[targetId];
+              if (!target) return current;
+              return {
+                conversations: {
+                  ...current.conversations,
+                  [targetId]: { ...target, draftText, draftAppend: false },
+                },
+              };
+            });
+          } finally {
+            setForking(false);
+          }
+        })();
+      }}
+    >
+      <Pencil className="h-3 w-3" />
+      {t('Edit & Fork')}
+    </button>
+  );
+}
+
 function WithdrawButton({ messageIndex }: { messageIndex: number }) {
   const { t } = useI18n();
   const host = useChatHost();
@@ -2481,6 +2551,7 @@ function UserMeta({
       className="flex items-center gap-2 text-[11px] text-muted-foreground/75 select-none"
     >
       <RewindButton messageIndex={messageIndex} />
+      <EditAndForkButton messageIndex={messageIndex} text={text} />
       <ResendButton messageIndex={messageIndex} />
       <WithdrawButton messageIndex={messageIndex} />
       <UserPromptCopy text={text} />

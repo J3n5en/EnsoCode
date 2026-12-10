@@ -1,10 +1,12 @@
 import type { BtwMode } from '@shared/btw';
 import {
   buildBtwSystemPrompt,
+  buildIncrementalBtwContext,
   buildLearnFirstMessage,
   buildLearnPrompt,
   formatBtwHandoff,
   lastAssistantText,
+  prependBtwIncrementalContext,
   snapshotMainConversation,
 } from '@shared/btw';
 import { resolveChatModel, scopedDefaultModels } from '@shared/defaultModel';
@@ -56,11 +58,20 @@ export function BtwView({
   const enabledProviders = useUsableProviders();
   const [mode, setMode] = useState<BtwMode>('contextual');
   const [resetting, setResetting] = useState(false);
-  const [snapshot] = useState(() =>
-    snapshotMainConversation(
-      useSessionsStore.getState().conversations[parentConversationId]?.messages ?? []
-    )
-  );
+  const [initialContext] = useState(() => {
+    const parent = useSessionsStore.getState().conversations[parentConversationId];
+    const messages = parent?.messages ?? [];
+    return {
+      snapshot: snapshotMainConversation(messages),
+      seenId: buildIncrementalBtwContext({
+        messages,
+        running: parent?.status === 'running',
+        baseIndex: parent?.historyBaseIndex ?? 0,
+      }).nextSeenId,
+    };
+  });
+  const snapshot = initialContext.snapshot;
+  const seenIdRef = useRef<string | null>(initialContext.seenId);
   const conversation = useSessionsStore(
     useShallow((state) => state.conversations[sessionId] ?? null)
   );
@@ -190,6 +201,7 @@ export function BtwView({
       await useSessionsStore
         .getState()
         .resetBtwSession(sessionId, buildBtwSystemPrompt(next, snapshot));
+      seenIdRef.current = initialContext.seenId;
       setMode(next);
       panelApi.setTitle(t('Btw'));
       setResetting(false);
@@ -332,8 +344,22 @@ export function BtwView({
             onSend={(payload) => {
               if (!selectedProviderId || !effectiveModelId || !project) return false;
               timelineRef.current?.scrollToBottom();
+              let textToSend = payload.text;
+              if (!learn && mode === 'contextual') {
+                const parent = useSessionsStore.getState().conversations[parentConversationId];
+                if (parent) {
+                  const incremental = buildIncrementalBtwContext({
+                    messages: parent.messages,
+                    seenId: seenIdRef.current,
+                    running: parent.status === 'running',
+                    baseIndex: parent.historyBaseIndex ?? 0,
+                  });
+                  seenIdRef.current = incremental.nextSeenId;
+                  textToSend = prependBtwIncrementalContext(incremental.context, payload.text);
+                }
+              }
               void useSessionsStore.getState().send(
-                payload.text,
+                textToSend,
                 {
                   providerId: selectedProviderId,
                   modelId: effectiveModelId,

@@ -4,6 +4,7 @@ import { APPROVAL_MODES, THINKING_LEVELS } from './types/agentConstants';
 
 export const BTW_SNAPSHOT_LIMIT = 40;
 export const BTW_TITLE_MAX_CHARS = 32;
+export const BTW_INCREMENTAL_MAX_BYTES = 24 * 1024;
 export const BTW_DISABLED_TOOLS = ['subagent', 'coworker', 'workflow', 'plan', 'computer'] as const;
 
 export type BtwMode = 'contextual' | 'tangent';
@@ -15,6 +16,38 @@ export type BtwSourcePart = { type: string; text?: string };
 export type BtwSourceMessage = {
   role: string;
   content: readonly BtwSourcePart[];
+};
+
+export type BtwIncrementalMessage = BtwSourceMessage & {
+  id?: string;
+  entryId?: string;
+  messageId?: string;
+  deliveryId?: string;
+  optimistic?: boolean;
+  streaming?: boolean;
+  stopReason?: string;
+};
+
+export type BuildIncrementalBtwContextInput = {
+  messages: readonly BtwIncrementalMessage[];
+  /** 上次同步到的消息游标 ID；缺省表示尚未同步过 */
+  seenId?: string | null;
+  /** 主线程是否正在运行（用于识别末尾尚未完成的 assistant 流式输出） */
+  running?: boolean;
+  /** 显式传入的当前流式输出正文（可选） */
+  streamingText?: string;
+  /** messages[0] 对应的会话绝对下标（如 historyBaseIndex），默认 0 */
+  baseIndex?: number;
+  /** 增量上下文 UTF-8 字节上限，默认 BTW_INCREMENTAL_MAX_BYTES（24 KiB） */
+  maxBytes?: number;
+};
+
+export type IncrementalBtwContext = {
+  context: string;
+  nextSeenId: string | null;
+  newMessageCount: number;
+  hasStreaming: boolean;
+  truncated: boolean;
 };
 
 export type BtwPromptRequest = {
@@ -86,6 +119,224 @@ export function snapshotMainConversation(messages: readonly BtwSourceMessage[]):
     lines.push(`${message.role === 'user' ? 'User' : 'Assistant'}: ${text}`);
   }
   return lines.slice(-BTW_SNAPSHOT_LIMIT).join('\n');
+}
+
+const utf8Encoder = new TextEncoder();
+const TRUNCATED_PREFIX = '...[truncated]\n';
+const INDEX_CURSOR_RE = /^idx:(\d+):(?:user|assistant)$/;
+
+function utf8ByteLength(text: string): number {
+  return utf8Encoder.encode(text).byteLength;
+}
+
+function truncateTailUtf8(text: string, maxBytes: number): { text: string; truncated: boolean } {
+  if (maxBytes <= 0) return { text: '', truncated: text.length > 0 };
+  if (utf8ByteLength(text) <= maxBytes) return { text, truncated: false };
+  const prefixBytes = utf8ByteLength(TRUNCATED_PREFIX);
+  const usePrefix = maxBytes > prefixBytes;
+  const budget = usePrefix ? maxBytes - prefixBytes : maxBytes;
+  const chars = Array.from(text);
+  const kept: string[] = [];
+  let used = 0;
+  for (let i = chars.length - 1; i >= 0; i -= 1) {
+    const ch = chars[i]!;
+    const bytes = utf8ByteLength(ch);
+    if (used + bytes > budget) break;
+    kept.push(ch);
+    used += bytes;
+  }
+  kept.reverse();
+  return {
+    text: `${usePrefix ? TRUNCATED_PREFIX : ''}${kept.join('')}`,
+    truncated: true,
+  };
+}
+
+export function btwMessageCursorId(
+  message: BtwIncrementalMessage,
+  index: number,
+  baseIndex = 0
+): string {
+  if (nonEmptyString(message.id)) return message.id.trim();
+  if (nonEmptyString(message.entryId)) return message.entryId.trim();
+  if (nonEmptyString(message.messageId)) return message.messageId.trim();
+  if (nonEmptyString(message.deliveryId)) return message.deliveryId.trim();
+  return `idx:${baseIndex + index}:${message.role}`;
+}
+
+export function buildIncrementalBtwContext(
+  input: BuildIncrementalBtwContextInput
+): IncrementalBtwContext {
+  const baseIndex = input.baseIndex ?? 0;
+  const maxBytes = input.maxBytes ?? BTW_INCREMENTAL_MAX_BYTES;
+  const seenId = nonEmptyString(input.seenId) ? input.seenId.trim() : null;
+
+  let lastConversationalIndex = -1;
+  for (let i = input.messages.length - 1; i >= 0; i -= 1) {
+    const role = input.messages[i]?.role;
+    if (role === 'user' || role === 'assistant') {
+      lastConversationalIndex = i;
+      break;
+    }
+  }
+
+  type SettledEntry = {
+    cursorId: string;
+    role: 'user' | 'assistant';
+    text: string;
+    absIndex: number;
+  };
+  const settled: SettledEntry[] = [];
+  let inferredStreamingText = '';
+
+  for (let i = 0; i < input.messages.length; i += 1) {
+    const message = input.messages[i];
+    if (!message || (message.role !== 'user' && message.role !== 'assistant')) continue;
+    if (message.optimistic) continue;
+    const text = messageText(message);
+    if (!text) continue;
+
+    const isStreamingAssistant =
+      message.role === 'assistant' &&
+      (message.streaming === true ||
+        (input.running === true &&
+          i === lastConversationalIndex &&
+          !nonEmptyString(message.stopReason)));
+
+    if (isStreamingAssistant) {
+      inferredStreamingText = text;
+      continue;
+    }
+
+    settled.push({
+      cursorId: btwMessageCursorId(message, i, baseIndex),
+      role: message.role,
+      text,
+      absIndex: baseIndex + i,
+    });
+  }
+
+  let nextSeenId: string | null =
+    settled.length > 0 ? settled[settled.length - 1]!.cursorId : seenId;
+  let deltaSettled: SettledEntry[];
+
+  if (seenId === null) {
+    deltaSettled = settled.slice(-BTW_SNAPSHOT_LIMIT);
+  } else {
+    let matchIndex = -1;
+    for (let i = settled.length - 1; i >= 0; i -= 1) {
+      if (settled[i]!.cursorId === seenId) {
+        matchIndex = i;
+        break;
+      }
+    }
+    if (matchIndex >= 0) {
+      deltaSettled = settled.slice(matchIndex + 1);
+    } else {
+      const idxMatch = INDEX_CURSOR_RE.exec(seenId);
+      if (idxMatch) {
+        const seenAbsIndex = Number(idxMatch[1]);
+        if (seenAbsIndex < baseIndex) {
+          deltaSettled = settled.slice(-BTW_SNAPSHOT_LIMIT);
+        } else if (seenAbsIndex >= baseIndex + input.messages.length) {
+          deltaSettled = [];
+          nextSeenId = settled.length > 0 ? settled[settled.length - 1]!.cursorId : null;
+        } else {
+          deltaSettled = settled.filter((entry) => entry.absIndex > seenAbsIndex);
+        }
+      } else {
+        deltaSettled = settled.slice(-BTW_SNAPSHOT_LIMIT);
+        nextSeenId = settled.length > 0 ? settled[settled.length - 1]!.cursorId : null;
+      }
+    }
+  }
+
+  const explicitStreaming =
+    typeof input.streamingText === 'string' ? input.streamingText.trim() : '';
+  const streamingBody = explicitStreaming || inferredStreamingText;
+
+  const lines: { text: string; isSettled: boolean }[] = deltaSettled.map((entry) => ({
+    text: `${entry.role === 'user' ? 'User' : 'Assistant'}: ${entry.text}`,
+    isSettled: true,
+  }));
+  if (streamingBody) {
+    lines.push({ text: `Assistant (streaming): ${streamingBody}`, isSettled: false });
+  }
+
+  if (lines.length === 0) {
+    return {
+      context: '',
+      nextSeenId,
+      newMessageCount: 0,
+      hasStreaming: false,
+      truncated: false,
+    };
+  }
+
+  const fullText = lines.map((line) => line.text).join('\n');
+  if (utf8ByteLength(fullText) <= maxBytes) {
+    return {
+      context: fullText,
+      nextSeenId,
+      newMessageCount: deltaSettled.length,
+      hasStreaming: Boolean(streamingBody),
+      truncated: false,
+    };
+  }
+
+  // 超出字节上限：优先保留最新的增量行与进行中流式输出
+  const prefixBytes = utf8ByteLength(TRUNCATED_PREFIX);
+  const keptReversed: { text: string; isSettled: boolean }[] = [];
+  let usedBytes = 0;
+
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i]!;
+    const separatorBytes = keptReversed.length > 0 ? 1 : 0;
+    const lineBytes = utf8ByteLength(line.text);
+    const needsPrefix = i > 0;
+    const reservedPrefix = needsPrefix && maxBytes > prefixBytes ? prefixBytes : 0;
+    if (usedBytes + separatorBytes + lineBytes + reservedPrefix <= maxBytes) {
+      keptReversed.push(line);
+      usedBytes += separatorBytes + lineBytes;
+    } else {
+      break;
+    }
+  }
+
+  if (keptReversed.length === 0) {
+    const last = lines[lines.length - 1]!;
+    const clipped = truncateTailUtf8(last.text, maxBytes);
+    return {
+      context: clipped.text,
+      nextSeenId,
+      newMessageCount: last.isSettled ? 1 : 0,
+      hasStreaming: Boolean(streamingBody),
+      truncated: true,
+    };
+  }
+
+  keptReversed.reverse();
+  const joined = keptReversed.map((line) => line.text).join('\n');
+  const withPrefix =
+    maxBytes > prefixBytes && utf8ByteLength(TRUNCATED_PREFIX) + utf8ByteLength(joined) <= maxBytes
+      ? `${TRUNCATED_PREFIX}${joined}`
+      : joined;
+
+  return {
+    context: withPrefix,
+    nextSeenId,
+    newMessageCount: keptReversed.filter((line) => line.isSettled).length,
+    hasStreaming: Boolean(streamingBody),
+    truncated: true,
+  };
+}
+
+export function prependBtwIncrementalContext(incrementalContext: string, question: string): string {
+  const updates = incrementalContext.trim();
+  const prompt = question.trim();
+  if (!updates) return question;
+  if (!prompt) return `<main-conversation-updates>\n${updates}\n</main-conversation-updates>`;
+  return `<main-conversation-updates>\n${updates}\n</main-conversation-updates>\n\n${question}`;
 }
 
 export function lastAssistantText(messages: readonly BtwSourceMessage[]): string {
