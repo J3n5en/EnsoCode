@@ -130,6 +130,19 @@ describe('provider catalog', () => {
     expect(merged.find((definition) => definition.id === 'cursor')?.oauthProviderId).toBe('cursor');
   });
 
+  it('pi 自带的 google-ai-ultra 订阅通道照常进向导，且和隐藏的 antigravity 区分开', () => {
+    const merged = mergeProviderDefinitions([
+      { id: 'google-antigravity', name: 'Antigravity' },
+      { id: 'google-ai-ultra', name: 'Google AI Ultra plan' },
+    ]);
+    expect(merged.find((definition) => definition.id === 'google-ai-ultra')).toMatchObject({
+      label: 'Google AI Ultra plan',
+      oauthProviderId: 'google-ai-ultra',
+      supportsApiKey: false,
+    });
+    expect(merged.some((definition) => definition.id === 'google-antigravity')).toBe(false);
+  });
+
   it.each([
     ['anthropic-messages', 'https://api.deepseek.com', 'https://api.deepseek.com/anthropic'],
     ['anthropic-messages', 'https://api.deepseek.com/v1/', 'https://api.deepseek.com/anthropic'],

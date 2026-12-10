@@ -1,5 +1,6 @@
 import { parseAgySettings } from '@shared/agy/settings';
 import { isClassifierOnlyProvider, mergeProviderDefinitions } from '@shared/providerCatalog';
+import { GOOGLE_AI_ULTRA_PROVIDER_ID } from '@shared/providers/googleAiUltra';
 import type { OauthAccount, OauthProviderInfo } from '@shared/types';
 import { ArrowLeft, BadgeCheck, KeyRound, Puzzle, SquareTerminal } from 'lucide-react';
 import * as React from 'react';
@@ -20,6 +21,7 @@ import {
 import { useI18n } from '@/i18n';
 import { useSettingsStore } from '@/stores/settings';
 import { AgyCliSettings } from './AgyCliSettings';
+import { GoogleAiUltraNotice } from './GoogleAiUltraNotice';
 import { autoProviderName, OauthProviderAccounts } from './OauthProvidersDialog';
 import { ProviderApiForm } from './ProviderApiForm';
 import { resolveProviderLogo } from './providerLogos';
@@ -321,6 +323,7 @@ export function ProviderSetupWizard({ open, onOpenChange }: ProviderSetupWizardP
               {page.step === 'method' && selected && (
                 <DialogPanel bare className="space-y-3">
                   <p className="text-sm font-medium">{t('Choose how to connect')}</p>
+                  {selectedOauth?.id === GOOGLE_AI_ULTRA_PROVIDER_ID && <GoogleAiUltraNotice />}
                   {isClassifierOnlyProvider({ catalogId: selected.id }) && (
                     <p className="text-xs text-muted-foreground">
                       {t('Classification only, not for chat')}

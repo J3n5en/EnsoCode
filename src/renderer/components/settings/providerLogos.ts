@@ -40,6 +40,7 @@ const ALIASES: Readonly<Record<string, string>> = {
   'qoder-cn': 'qoder',
   'openai-codex': 'openai',
   'google-antigravity': 'google',
+  'google-ai-ultra': 'google',
   'google-gemini-cli': 'google',
   'google-vertex': 'google',
   'kimi-coding': 'moonshot',
