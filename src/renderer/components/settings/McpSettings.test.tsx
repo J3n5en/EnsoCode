@@ -39,6 +39,10 @@ const harness = vi.hoisted(() => ({
   setMcpServersEnabled: vi.fn(),
   authorize: vi.fn(async (_id: string) => {}),
   revoke: vi.fn(async (_id: string) => {}),
+  /** 编辑器替身：切模式是否放行、切过哪些模式、挂载过几次 */
+  switchOk: true,
+  switchCalls: [] as string[],
+  editorMounts: 0,
 }));
 
 vi.mock('@/i18n', () => ({
@@ -81,39 +85,58 @@ vi.mock('@/stores/mcpStatus', () => {
 });
 
 vi.mock('./LocalAssetImportDialog', () => ({ LocalAssetImportDialog: () => null }));
-vi.mock('./McpEditDialog', () => ({
-  McpEditDialog: () => null,
-  McpServerEditor: ({
-    server,
-    lockedMode,
-    onSaved,
-    onCancel,
-  }: {
-    server: McpServerEntry | 'new';
-    lockedMode?: 'form' | 'json';
-    onSaved?: (serverId?: string) => void;
-    onCancel?: () => void;
-  }) => (
-    <div
-      data-mcp-editor=""
-      data-server={server === 'new' ? 'new' : server.id}
-      data-mode={lockedMode ?? 'auto'}
-    >
-      <button
-        type="button"
-        data-editor-save=""
-        onClick={() => onSaved?.(server === 'new' ? 'mcp-new' : server.id)}
-      >
-        Save
-      </button>
-      {onCancel && (
-        <button type="button" data-editor-cancel="" onClick={onCancel}>
-          Cancel
-        </button>
-      )}
-    </div>
-  ),
-}));
+vi.mock('./McpEditDialog', async () => {
+  const React = await import('react');
+  type Mode = 'form' | 'json';
+  return {
+    McpEditDialog: () => null,
+    McpServerEditor: ({
+      server,
+      initialMode,
+      modeControl,
+      onSaved,
+      onCancel,
+    }: {
+      server: McpServerEntry | 'new';
+      initialMode?: Mode;
+      modeControl?: React.Ref<{ switchMode: (next: Mode) => boolean }>;
+      onSaved?: (serverId?: string) => void;
+      onCancel?: () => void;
+    }) => {
+      const [mode, setMode] = React.useState<Mode>(initialMode ?? 'form');
+      React.useEffect(() => {
+        harness.editorMounts += 1;
+      }, []);
+      React.useImperativeHandle(modeControl, () => ({
+        switchMode: (next: Mode) => {
+          harness.switchCalls.push(next);
+          if (harness.switchOk) setMode(next);
+          return harness.switchOk;
+        },
+      }));
+      return (
+        <div
+          data-mcp-editor=""
+          data-server={server === 'new' ? 'new' : server.id}
+          data-mode={modeControl ? mode : 'auto'}
+        >
+          <button
+            type="button"
+            data-editor-save=""
+            onClick={() => onSaved?.(server === 'new' ? 'mcp-new' : server.id)}
+          >
+            Save
+          </button>
+          {onCancel && (
+            <button type="button" data-editor-cancel="" onClick={onCancel}>
+              Cancel
+            </button>
+          )}
+        </div>
+      );
+    },
+  };
+});
 vi.mock('./NewSessionBadge', () => ({ NewSessionBadge: () => null }));
 vi.mock('./OccupancyMark', () => ({
   enabledOccupancyTotal: (ids: readonly string[], rows: Record<string, AssetOccupancyRow>) =>
@@ -226,6 +249,9 @@ beforeEach(() => {
   harness.setMcpServersEnabled.mockReset();
   harness.authorize.mockReset();
   harness.revoke.mockReset();
+  harness.switchOk = true;
+  harness.switchCalls = [];
+  harness.editorMounts = 0;
   const dom = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
   vi.stubGlobal('window', dom.window);
   vi.stubGlobal('document', dom.document);
@@ -474,6 +500,32 @@ describe('McpSettings', () => {
     await act(async () => root.render(<McpSettings />));
     await clickButton('JSON source');
     await act(async () => root.render(<McpSettings revealRowId="mcp.root" />));
+    expect(container.querySelector('[data-mcp-editor]')?.getAttribute('data-mode')).toBe('json');
+  });
+
+  const activeTab = () =>
+    container.querySelector('button[role="tab"][aria-selected="true"]')?.textContent?.trim();
+
+  it('连接配置与 JSON 源码共用一个编辑器，切标签经编辑器换模式而不是重挂', async () => {
+    await act(async () => root.render(<McpSettings />));
+    await clickButton('Connection config');
+    await clickButton('JSON source');
+    await clickButton('Connection config');
+
+    expect(harness.switchCalls).toEqual(['json', 'form']);
+    expect(harness.editorMounts).toBe(1);
+    expect(activeTab()).toBe('Connection config');
+    expect(container.querySelector('[data-mcp-editor]')?.getAttribute('data-mode')).toBe('form');
+  });
+
+  it('编辑器拒绝换模式（JSON 不合法）时停在原标签', async () => {
+    await act(async () => root.render(<McpSettings />));
+    await clickButton('JSON source');
+    harness.switchOk = false;
+    await clickButton('Connection config');
+
+    expect(harness.switchCalls).toEqual(['form']);
+    expect(activeTab()).toBe('JSON source');
     expect(container.querySelector('[data-mcp-editor]')?.getAttribute('data-mode')).toBe('json');
   });
 });
