@@ -7,6 +7,7 @@ import {
   formatReminderTooltip,
   hasPendingReminder,
   nextPendingReminder,
+  parseReminderDraft,
   parseReminderDelay,
   parseReminderFile,
   pauseReminder,
@@ -14,6 +15,7 @@ import {
   REMINDER_MIN_DELAY_MS,
   REMINDER_MIN_EVERY_MS,
   REMINDER_OVERDUE_GRACE_MS,
+  type ReminderDraft,
   reminderDraftError,
   remindersOf,
   resumeDueAt,
@@ -282,5 +284,32 @@ describe('间隔文案', () => {
     expect(parseReminderDelay('nope')).toBeUndefined();
     expect(formatReminderDuration(30 * 60_000)).toBe('30 minutes');
     expect(formatReminderDuration(2 * 3_600_000)).toBe('2 hours');
+  });
+});
+
+describe('落盘往返', () => {
+  it('界面草稿落到存储上的记录一定能被重新读回', () => {
+    const now = 1_000_000;
+    for (const draft of [
+      { prompt: 'repeat', everyMs: 90_000.4 },
+      { prompt: 'once', inMs: 30_000.7 },
+      { prompt: 'label', label: 'x', everyMs: 60_000 },
+    ]) {
+      const parsed = parseReminderDraft(draft);
+      expect(parsed).toBeDefined();
+      const built = buildReminder(
+        { id: 'r00000001', sessionId: 'root', now },
+        parsed as ReminderDraft
+      );
+      expect(built.ok).toBe(true);
+      if (!built.ok) continue;
+      const reloaded = parseReminderFile({
+        version: 1,
+        reminders: [built.reminder],
+        chains: {},
+      });
+      // 写进去的被读回时丢掉 = 用户建的提醒在 worker 重启后静默消失
+      expect(reloaded.reminders).toHaveLength(1);
+    }
   });
 });
