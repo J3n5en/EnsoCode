@@ -9,6 +9,11 @@ import {
 import type { EnsoCompactOptions } from './ensoCompact/types';
 
 export { providerKeyFor } from '@shared/providers/providerKey';
+export {
+  clearDefaultNativeCompactionCache,
+  defaultNativeCompactionCache,
+  NativeCompactionCapabilityCache,
+} from './ensoCompact/nativeCompaction';
 
 export function formatSmartCompactSummaryModel(model: SpawnModelConfig): string {
   const provider = model.oauthAccountKey ?? providerKeyFor(model);
@@ -28,6 +33,7 @@ export function smartCompactInlineExtension(
   route?: {
     summaryModel?: SpawnModelConfig | null;
     mode?: 'auto' | 'fast' | 'balanced' | 'thorough';
+    nativeCompaction?: EnsoCompactOptions['nativeCompaction'];
   } | null,
   codexNative = false,
   /** 已打开会话与后来的设置共用这一份；压缩时读，不在装载时拷走 */
@@ -39,6 +45,7 @@ export function smartCompactInlineExtension(
     summaryModel: route?.summaryModel
       ? parseSmartCompactSummaryRef(formatSmartCompactSummaryModel(route.summaryModel))
       : undefined,
+    ...(route?.nativeCompaction !== undefined ? { nativeCompaction: route.nativeCompaction } : {}),
   };
   return {
     name: codexNative ? 'enso-codex-compact' : 'enso-compact',
@@ -51,10 +58,14 @@ export function smartCompactInlineExtension(
 export function assignCompactRoute(
   route: EnsoCompactOptions,
   model: SpawnModelConfig | undefined,
-  mode: SmartCompactMode | undefined
+  mode: SmartCompactMode | undefined,
+  nativeCompaction?: EnsoCompactOptions['nativeCompaction']
 ): void {
   route.mode = mode;
   route.summaryModel = model
     ? parseSmartCompactSummaryRef(formatSmartCompactSummaryModel(model))
     : undefined;
+  if (nativeCompaction !== undefined) {
+    route.nativeCompaction = nativeCompaction;
+  }
 }

@@ -15,6 +15,7 @@ import {
 import { recordCompactCancel, resetCompactCancel } from './cancel';
 import { BUDGETS, type CompactMode, chunkMessages, type MessageChunk } from './chunk';
 import { extractCompactFacts } from './extract';
+import { attemptNativeCompaction, resolveNativeCompactionOptions } from './nativeCompaction';
 import {
   estimateTextTokens,
   normalizeMessages,
@@ -210,11 +211,12 @@ export function createEnsoCompactHandler(options: EnsoCompactOptions = {}) {
       return;
     }
     const { facts, transcript, chunks } = prepared;
-    const finish = (drafted: string) => ({
+    const finish = (drafted: string, details?: Record<string, unknown>) => ({
       compaction: {
         summary: patchCompactSummary(drafted, facts, evicted),
         firstKeptEntryId: keptId,
         tokensBefore,
+        ...(details ? { details } : {}),
       },
     });
     // agy 不接摘要请求；cursor-sdk 会话自己管上下文，未显式指定外部摘要模型时直接本地确定性兜底
@@ -249,7 +251,45 @@ export function createEnsoCompactHandler(options: EnsoCompactOptions = {}) {
         )
       );
     const maxTokens = MAX_TOKENS[mode];
+    const nativeConfig = resolveNativeCompactionOptions(options.nativeCompaction);
     try {
+      if (nativeConfig) {
+        const registry = ctx.modelRegistry as typeof ctx.modelRegistry & {
+          getApiKeyAndHeaders?: (m: typeof model) => Promise<{
+            ok: boolean;
+            apiKey?: string;
+            headers?: Record<string, string>;
+            baseUrl?: string;
+          }>;
+        };
+        const nativeResult = await attemptNativeCompaction({
+          model,
+          prompt: compactSummaryPrompt(facts, transcript, previousSummary),
+          instructions:
+            'Compact this coding agent conversation into a structured continuation summary preserving verified files, decisions, errors, and next steps.',
+          maxTokens,
+          signal,
+          resolveAuth: registry.getApiKeyAndHeaders
+            ? () => registry.getApiKeyAndHeaders!(model)
+            : undefined,
+          fetch: nativeConfig.fetch,
+          capabilityCache: nativeConfig.capabilityCache,
+        });
+        if (event.signal.aborted) return;
+        if (nativeResult.ok) {
+          const drafted = nativeResult.summary || assembleFallback(facts, [], previousSummary);
+          return finish(drafted, {
+            nativeCompaction: {
+              api: nativeResult.api,
+              endpoint: nativeResult.endpoint,
+              modelId: nativeResult.modelId,
+              ...(nativeResult.encryptedContent
+                ? { encryptedContent: nativeResult.encryptedContent }
+                : {}),
+            },
+          });
+        }
+      }
       let drafted: string;
       if (preferSingle) {
         try {

@@ -62,4 +62,18 @@ describe('assignCompactRoute', () => {
     expect(route.summaryModel).toBeUndefined();
     expect(route.mode).toBeUndefined();
   });
+
+  it('nativeCompaction 可选透传且缺省不覆盖现有配置', () => {
+    const route: {
+      summaryModel?: { provider: string; id: string };
+      mode?: 'fast';
+      nativeCompaction?: boolean;
+    } = {};
+    assignCompactRoute(route, model, 'fast', true);
+    expect(route.nativeCompaction).toBe(true);
+    assignCompactRoute(route, model, 'fast');
+    expect(route.nativeCompaction).toBe(true);
+    assignCompactRoute(route, undefined, undefined, false);
+    expect(route.nativeCompaction).toBe(false);
+  });
 });
