@@ -267,7 +267,6 @@ describe('expandPiToolPath', () => {
 /**
  * WSL 里 /mnt/<盘符>/ 就是 Windows 的 <X>:\：同一份系统目录判定必须两种形态同判，
  * 否则 `cp x /mnt/c/Windows/System32/y` 绕开 `C:\Windows\...` 的拦截。
- * 仍漏判 Program Files (x86)：命令按 `)` 分段，路径里的括号会被切断，Windows 形态同样如此，另行处理。
  */
 describe('WSL / Cygwin 盘符路径', () => {
   it.each([
@@ -298,6 +297,77 @@ describe('WSL / Cygwin 盘符路径', () => {
     'echo "deploy notes" > notes.md',
   ])('%s → null', (command) => {
     expect(classifyProtectedCommand(command)).toBeNull();
+  });
+});
+
+/**
+ * 路径里自带的括号不是 shell 分组：按 `)` 分段会把 `Program Files (x86)` 截成半截，
+ * 后半截不再是绝对路径，系统目录判定随之失效。分段要成对看括号。
+ */
+describe('路径里的括号不断段', () => {
+  it.each([
+    'cp build/app /mnt/c/Program Files (x86)/x',
+    'cp build/app /mnt/c/Program Files (x86)/Enso/x.dll',
+    'cp build/app /mnt/c/Program Files (x86)',
+    'cp build/app /MNT/C/PROGRAM FILES (X86)/x.dll',
+    'cp build/app "/mnt/c/Program Files (x86)/Enso/x.dll"',
+    'cp build/app C:\\Program Files (x86)\\Enso\\x.dll',
+    'cp build/app "C:\\Program Files (x86)\\Enso\\x.dll"',
+    'cp build/app /cygdrive/c/Program Files (x86)/Enso/x.dll',
+    'echo x > /mnt/c/Program Files (x86)/enso/x.ini',
+    'echo x > "/mnt/c/Program Files (x86)/enso/x.ini"',
+    'mkdir "/mnt/c/Program Files (x86)/Enso"',
+    'tee /mnt/c/Program Files (x86)/enso/x.ini',
+    'sed -i s/a/b/ /mnt/c/Program Files (x86)/enso/conf.ini',
+    // 不加引号的 POSIX 写法：空格与括号都靠反斜杠转义，转义还原后是同一个目录
+    'cp build/app /mnt/c/Program\\ Files\\ \\(x86\\)/Enso/x.dll',
+    'echo x > /mnt/c/Program\\ Files\\ \\(x86\\)/enso/x.ini',
+  ])('%s → deploy', (command) => {
+    expect(classifyProtectedCommand(command)).toBe('deploy');
+  });
+
+  // 反例：括号只是普通文字或参数，不是系统路径；用户目录里的同名目录、相对路径照旧不拦
+  it.each([
+    'echo "(x86)"',
+    "ls '(x86)'",
+    'ls (x86)',
+    'echo "build (backup) done"',
+    'cp build/app /mnt/c/Users/u/Program Files (x86)/x',
+    'cp build/app ./build/Program Files (x86)/x',
+    'rm -rf ./build (backup)',
+    'grep -r foo /mnt/c/Program\\ Files\\ \\(x86\\)/x',
+    'cp build/app "Program\\ Files"',
+  ])('%s → 不是写系统目录', (command) => {
+    expect(classifyProtectedCommand(command)).not.toBe('deploy');
+  });
+});
+
+/**
+ * 括号成对识别不能丢掉既有的 `)` 分段：子 shell、命令替换里的危险命令仍要判出来。
+ */
+describe('括号分段不放宽既有判定', () => {
+  it.each([
+    ['(rm -rf /tmp/a)', 'delete'],
+    ['cd build && (rm -rf ./out)', 'delete'],
+    ['x=$(pwd); rm -rf /tmp/a', 'delete'],
+    ['(cd /etc && cp app /etc/x)', 'deploy'],
+    ["echo it's fine; rm -rf /tmp/a", 'delete'],
+    ['echo (x86) > /etc/hosts', 'deploy'],
+    // 整条脚本带引号交给 shell、命令替换在引号里：括号分段不能把里面的命令看丢
+    ['bash -c "echo hi; cp a /etc/y"', 'deploy'],
+    ['echo "$(rm -rf /tmp/x)"', 'delete'],
+    ['echo `rm -rf /tmp/x`', 'delete'],
+    // 函数定义体、case 的括号模式：`(` 前有词、括号里只有一个词（甚至空）时也不能并段，
+    // 否则 `f() { rm -rf x; }` 里的 rm 会被当成 f 的参数，`case … in (a) cp a /etc/y` 里的 cp 同样漏判
+    ['f() { rm -rf /tmp/x; }', 'delete'],
+    ['f(){rm -rf /tmp/x;}', 'delete'],
+    ['f() { rm -rf /tmp/x; }; f', 'delete'],
+    ['clean() { rm -rf ./out; }', 'delete'],
+    ['deploy() { cp a /etc/y; }', 'deploy'],
+    ['case x in (a) rm -rf /tmp/x;; esac', 'delete'],
+    ['case /etc/x in (a) cp a /etc/y;; esac', 'deploy'],
+  ])('%s → %s', (command, category) => {
+    expect(classifyProtectedCommand(command)).toBe(category);
   });
 });
 
