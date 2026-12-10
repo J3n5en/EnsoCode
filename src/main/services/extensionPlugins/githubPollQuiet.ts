@@ -157,7 +157,13 @@ export function createGithubPollQuiet(ports: {
   deliverSummary(sessionId: string, pluginId: string, text: string): void;
   audit(entry: GithubPollAudit): void;
 }): {
-  apply(input: { pluginId: string; sessionId: string; text: string }): GithubPollDecision | null;
+  apply(input: {
+    pluginId: string;
+    sessionId: string;
+    text: string;
+    /** 插件自报的消息种类；alert 表示插件自己负责失败审计与汇总 */
+    kind?: 'alert' | undefined;
+  }): GithubPollDecision | null;
   dispose(): void;
 } {
   const outages = new Map<string, Outage>();
@@ -174,8 +180,15 @@ export function createGithubPollQuiet(ports: {
     pluginId: string;
     sessionId: string;
     text: string;
+    kind?: 'alert' | undefined;
   }): GithubPollDecision | null {
     if (input.pluginId !== GITHUB_POLL_PLUGIN_ID) return null;
+    if (input.kind === 'alert') {
+      // 插件自报提醒类事件后，审计与持续失败汇总都归插件管：清掉宿主为旧文案攒的状态，
+      // 否则已经恢复的会话仍会在 6 小时后收到一条「没有恢复迹象」的误报。
+      reset(input.sessionId, input.pluginId);
+      return null;
+    }
     if (stripUntrustedWrappers(input.text).startsWith(SUMMARY_PREFIX)) return null;
     const alert = classifyGithubPollAlert(input.pluginId, input.text);
     if (!alert) {

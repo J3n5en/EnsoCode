@@ -2740,14 +2740,12 @@ export class ExtensionPluginService {
     const bridge = this.options.sessionBridge?.() ?? null;
     if (!manifest || !bridge) return { ok: false, error: '当前环境不能注入消息' };
     // githubPollQuiet 的文案解析只对 enso.github < 0.6.2 的老消息生效，等老用户基本升级后再整块删掉。
-    const quiet =
-      input.kind === 'alert'
-        ? null
-        : this.pollQuiet().apply({
-            pluginId,
-            sessionId: input.sessionId,
-            text: input.text,
-          });
+    const quiet = this.pollQuiet().apply({
+      pluginId,
+      sessionId: input.sessionId,
+      text: input.text,
+      ...(input.kind ? { kind: input.kind } : {}),
+    });
     const source = this.records.find((record) => record.id === pluginId)?.source;
     const trust = resolveInjectTrust({
       requested: input.trusted,
