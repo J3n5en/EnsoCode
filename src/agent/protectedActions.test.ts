@@ -352,6 +352,15 @@ describe('括号分段不放宽既有判定', () => {
     ['bash -c "echo hi; cp a /etc/y"', 'deploy'],
     ['echo "$(rm -rf /tmp/x)"', 'delete'],
     ['echo `rm -rf /tmp/x`', 'delete'],
+    // 函数定义体、case 的括号模式：`(` 前有词、括号里只有一个词（甚至空）时也不能并段，
+    // 否则 `f() { rm -rf x; }` 里的 rm 会被当成 f 的参数，`case … in (a) cp a /etc/y` 里的 cp 同样漏判
+    ['f() { rm -rf /tmp/x; }', 'delete'],
+    ['f(){rm -rf /tmp/x;}', 'delete'],
+    ['f() { rm -rf /tmp/x; }; f', 'delete'],
+    ['clean() { rm -rf ./out; }', 'delete'],
+    ['deploy() { cp a /etc/y; }', 'deploy'],
+    ['case x in (a) rm -rf /tmp/x;; esac', 'delete'],
+    ['case /etc/x in (a) cp a /etc/y;; esac', 'deploy'],
   ])('%s → %s', (command, category) => {
     expect(classifyProtectedCommand(command)).toBe(category);
   });
