@@ -1500,6 +1500,45 @@ describe('agent IPC Main identity boundary', () => {
         error: 'worker gone',
       });
     });
+
+    it('新建第 6 条时当场回 limit-reached，不下发命令（worker 只会静默丢弃）', () => {
+      const userData = mkdtempSync(path.join(os.tmpdir(), 'enso-reminder-limit-'));
+      const dir = path.join(userData, 'agent', 'sessions');
+      mkdirSync(dir, { recursive: true });
+      const base = { createdAt: 1, ifIdle: true, chain: 1, dueAt: 60_000 };
+      writeFileSync(
+        path.join(dir, 'reminders.json'),
+        JSON.stringify({
+          version: 1,
+          reminders: [1, 2, 3, 4, 5].map((index) => ({
+            ...base,
+            id: `r0000000${index}`,
+            sessionId: 'conv-1',
+            prompt: `p${index}`,
+          })),
+          chains: {},
+        })
+      );
+      vi.mocked(app.getPath).mockReturnValue(userData);
+      try {
+        expect(
+          invoke(IPC_CHANNELS.AGENT_REMINDERS_SAVE, 'conv-1', {
+            draft: { prompt: 'sixth', everyMs: 5 * 60_000 },
+          })
+        ).toEqual({ ok: false, error: 'limit-reached' });
+        expect(mocks.saveSessionReminder).not.toHaveBeenCalled();
+        // 编辑已有的不受上限影响
+        expect(
+          invoke(IPC_CHANNELS.AGENT_REMINDERS_SAVE, 'conv-1', {
+            reminderId: 'r00000001',
+            draft: { prompt: 'edited', everyMs: 5 * 60_000 },
+          })
+        ).toEqual({ ok: true });
+      } finally {
+        vi.mocked(app.getPath).mockReturnValue('/tmp');
+        rmSync(userData, { recursive: true, force: true });
+      }
+    });
   });
 
   describe('撤回未读插话', () => {

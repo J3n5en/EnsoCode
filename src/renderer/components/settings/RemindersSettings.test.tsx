@@ -227,12 +227,13 @@ describe('设置 → 会话提醒', () => {
   });
 
   it('接口失败时把原因挂在该行', async () => {
-    api.runReminderNow.mockResolvedValueOnce({ ok: false, error: 'session busy' } as never);
+    api.runReminderNow.mockResolvedValueOnce({ ok: false, error: 'invalid reminder id' } as never);
     await mount();
     await act(async () => action('r0000000a', 'run').click());
-    expect(row('r0000000a').querySelector('[data-reminder-error]')?.textContent).toBe(
-      'Could not run the reminder. session busy'
-    );
+    const alert = row('r0000000a').querySelector('[data-reminder-error]') as HTMLElement;
+    // 后端错误码不进正文：正文只有本地化的一句话，原文留在 title 里
+    expect(alert.textContent).toBe('Could not run the reminder.');
+    expect(alert.getAttribute('title')).toBe('invalid reminder id');
   });
 
   it('删除先确认，取消不删，确认后才调用 cancelReminders 删点中的那条', async () => {
@@ -338,17 +339,55 @@ describe('设置 → 会话提醒', () => {
     );
   });
 
-  it('读不到完整提醒时禁用该行编辑并提示，不打开弹窗', async () => {
+  it('读不到完整提醒时提示，再点一次会重试并打开弹窗', async () => {
     api.reminderDetail.mockRejectedValueOnce(new Error('worker gone'));
+    api.reminderDetail.mockResolvedValueOnce([
+      {
+        id: 'r0000000b',
+        sessionId: 'conv-b',
+        dueAt: NOW - 60 * 60_000,
+        pausedAt: NOW - 70 * 60_000,
+        createdAt: NOW - 3_600_000,
+        prompt: 'Check CI',
+        ifIdle: true,
+        chain: 1,
+        paused: true,
+      },
+    ]);
     await mount();
     await act(async () => action('r0000000b', 'edit').click());
 
     expect(container.querySelector('[data-dialog]')).toBeNull();
-    expect(action('r0000000b', 'edit').disabled).toBe(true);
+    // worker 重启这类临时失败不能让这一行一直不能编辑
+    expect(action('r0000000b', 'edit').disabled).toBe(false);
     expect(row('r0000000b').querySelector('[data-reminder-error]')?.textContent).toBe(
       'Could not load this reminder, so it cannot be edited.'
     );
     expect(action('r0000000a', 'edit').disabled).toBe(false);
+    await act(async () => action('r0000000b', 'edit').click());
+    expect(api.reminderDetail).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[data-dialog] h2')?.textContent).toBe('Edit reminder');
+
     expect(api.saveReminder).not.toHaveBeenCalled();
+  });
+
+  it('暂停中的单次提醒：编辑按暂停那一刻剩下的时间预填', async () => {
+    api.reminderDetail.mockResolvedValueOnce([
+      {
+        id: 'r0000000b',
+        sessionId: 'conv-b',
+        // 暂停 10 分钟后到点，暂停期间时间不该继续跑
+        dueAt: NOW - 5 * 60_000,
+        pausedAt: NOW - 10 * 60_000,
+        createdAt: NOW - 3_600_000,
+        prompt: 'Check CI',
+        ifIdle: true,
+        chain: 1,
+        paused: true,
+      },
+    ]);
+    await mount();
+    await act(async () => action('r0000000b', 'edit').click());
+    expect(field('timing').value).toBe('5m');
   });
 });
