@@ -74,6 +74,30 @@ describe('messageCache', () => {
     });
   });
 
+  it('冷缓存驱逐正文时一并清掉残留的 syncStalled / historyLoadFailed', () => {
+    const conversations: Record<
+      string,
+      {
+        messages: { timestamp?: number }[];
+        customEntries: unknown[];
+        syncStalled?: boolean;
+        historyLoadFailed?: boolean;
+      }
+    > = {
+      hot: { messages: [{}], customEntries: [] },
+      stale: {
+        messages: [{ timestamp: 3 }],
+        customEntries: [],
+        syncStalled: true,
+        historyLoadFailed: true,
+      },
+    };
+    const next = evictColdMessages(conversations, 'hot', { stale: 0 }, MESSAGE_CACHE_TTL_MS);
+    expect(next.stale.messages).toEqual([]);
+    expect(next.stale.syncStalled).toBeUndefined();
+    expect(next.stale.historyLoadFailed).toBeUndefined();
+  });
+
   it('丢正文时留下最后活跃时刻，侧栏不回落到 createdAt', () => {
     type Body = {
       messages: { timestamp?: number }[];
