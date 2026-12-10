@@ -1,5 +1,8 @@
-import type { ExtensionPluginManifest } from '@shared/extensionPlugins/manifest';
-import { MAX_TOOL_TIMEOUT_MS } from '@shared/extensionPlugins/manifest';
+import {
+  type ExtensionPluginManifest,
+  isPluginId,
+  MAX_TOOL_TIMEOUT_MS,
+} from '@shared/extensionPlugins/manifest';
 import { pluginToolName } from '@shared/extensionPlugins/toolName';
 import { normalizeRoutePriority } from './commandRouter';
 import { pluginError } from './process';
@@ -179,9 +182,17 @@ export class DynamicContribs {
       }
       scope = input.scope.trim();
     }
+    // 插件 id 形如 a.b，是该插件自己的命名空间。共享 scope 必须不是任何插件 id，
+    // 否则别的插件可以抢先占用本插件的默认 scope。
+    if (isPluginId(scope) && scope !== pluginId) {
+      throw pluginError('INVALID_ARGS', `命令 ${name} 的 scope 不能占用其它插件的命名空间`);
+    }
     if (manifest.contributes.commands.some((command) => command.id === name))
       throw pluginError('INVALID_ARGS', `命令 ${name} 已在清单里`);
     if (checkStore) {
+      if (this.commands.some((command) => command.pluginId === pluginId && command.id === name)) {
+        throw pluginError('INVALID_ARGS', `命令 ${name} 已注册`);
+      }
       const conflict = this.commands.find(
         (command) => command.scope === scope && command.id === name && command.priority === priority
       );
@@ -190,9 +201,6 @@ export class DynamicContribs {
           'ROUTE_PRIORITY_CONFLICT',
           `命令路由冲突：scope="${scope}" command="${name}" priority=${priority} 已被插件 "${conflict.pluginId}" 注册`
         );
-      }
-      if (this.commands.some((command) => command.pluginId === pluginId && command.id === name)) {
-        throw pluginError('INVALID_ARGS', `命令 ${name} 已注册`);
       }
     }
     if (used >= manifest.contributes.dynamic.commands)
