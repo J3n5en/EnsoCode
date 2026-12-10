@@ -50,7 +50,10 @@ export function bindSettingsHistory(
       reconcile();
       return;
     }
-    if (view.depth() !== depth) view.apply(depth);
+    if (view.depth() === depth) return;
+    view.apply(depth);
+    // 视图可能拒绝（有未保存改动在等确认）：把历史补回到视图的层级，下次后退仍落在本页
+    reconcile();
   };
 
   win.addEventListener('popstate', onPopState);

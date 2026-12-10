@@ -2,8 +2,10 @@ import type { SkillEntry } from '@shared/types';
 import { parseHTML } from 'linkedom';
 import {
   act,
+  type ComponentProps,
   cloneElement,
   createContext,
+  type MouseEvent,
   type ReactElement,
   type ReactNode,
   useContext,
@@ -20,13 +22,77 @@ const harness = vi.hoisted(() => ({
   readSkillDocument: vi.fn(),
   revealSkillFile: vi.fn(async () => ({ ok: true as const })),
   skillOccupancy: vi.fn(async () => []),
+  toggleBuiltinSkill: vi.fn(),
+  updateSkill: vi.fn(),
+  setSkillsEnabled: vi.fn(),
+  removeSkill: vi.fn(),
   skills: [] as SkillEntry[],
 }));
 
-vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
+vi.mock('@/i18n', () => ({
+  useI18n: () => ({
+    t: (key: string, params?: Record<string, string | number>) =>
+      params ? key.replace(/\{\{(\w+)\}\}/g, (_, k) => String(params[k] ?? '')) : key,
+  }),
+}));
+vi.mock('@/components/chat/ConfirmDialog', () => ({
+  ConfirmDialog: ({
+    open,
+    title,
+    description,
+    confirmLabel,
+    onConfirm,
+    onOpenChange,
+  }: {
+    open: boolean;
+    title: string;
+    description?: string;
+    confirmLabel: string;
+    onConfirm: () => void;
+    onOpenChange: (open: boolean) => void;
+  }) =>
+    open ? (
+      <div data-confirm-dialog="">
+        <h2>{title}</h2>
+        <p>{description}</p>
+        <button
+          type="button"
+          data-confirm-accept=""
+          onClick={() => {
+            onConfirm();
+            onOpenChange(false);
+          }}
+        >
+          {confirmLabel}
+        </button>
+      </div>
+    ) : null,
+}));
 vi.mock('@/lib/copyText', () => ({ copyText: harness.copyText }));
 vi.mock('@/components/ui/toast', () => ({ addToast: harness.toast }));
-// 预览面板的真实渲染由 SkillPreviewPanel.test.tsx 覆盖，这里只看接线
+vi.mock('@/components/ui/checkbox', () => ({
+  Checkbox: ({
+    checked,
+    onCheckedChange,
+    onClick,
+    ...props
+  }: Omit<ComponentProps<'button'>, 'onClick'> & {
+    checked?: boolean;
+    onCheckedChange?: (checked: boolean) => void;
+    onClick?: (event: MouseEvent) => void;
+  }) => (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={checked === true}
+      onClick={(event) => {
+        onClick?.(event);
+        onCheckedChange?.(checked !== true);
+      }}
+      {...props}
+    />
+  ),
+}));
 vi.mock('@/components/chat/Markdown', () => ({
   Markdown: ({ text }: { text: string }) => <span data-test-markdown="">{text}</span>,
 }));
@@ -35,17 +101,16 @@ vi.mock('@/stores/settings', () => ({
     select({
       skills: harness.skills,
       disabledBuiltinSkills: [],
-      toggleBuiltinSkill: vi.fn(),
-      updateSkill: vi.fn(),
-      setSkillsEnabled: vi.fn(),
-      removeSkill: vi.fn(),
+      toggleBuiltinSkill: harness.toggleBuiltinSkill,
+      updateSkill: harness.updateSkill,
+      setSkillsEnabled: harness.setSkillsEnabled,
+      removeSkill: harness.removeSkill,
       loadLocalSkills: false,
       setLoadLocalSkills: vi.fn(),
       loadHarnessAssets: false,
       setLoadHarnessAssets: vi.fn(),
     }),
 }));
-// 有状态的右键菜单桩：右键只拦下列表行，点击条目把 id 交给回调
 vi.mock('@/components/ui/context-menu', () => {
   const State = createContext({ open: false, show: () => {} });
   return {
@@ -147,7 +212,6 @@ afterEach(async () => {
 
 describe('Skills 列表右键菜单', () => {
   it('只有列表行上的右键才弹菜单', async () => {
-    // 页面别处（这里是标题区）不挂触发器，右键什么也不发生
     await click('[data-slot="settings-page"]', 'contextmenu');
     expect(container.querySelector('[role="menu"]')).toBeNull();
 
@@ -182,7 +246,6 @@ describe('Skills 列表右键菜单', () => {
     await click('[data-skill-menu-action="preview"]');
     expect(container.querySelector('[data-enso="skill-preview"]')).not.toBeNull();
     expect(container.querySelector('[data-test-markdown]')?.textContent).toBe('# 正文\n');
-    // 预览区不是卡片套卡片：设置页内容已经在主区那层框里
     expect(findNestedBoxes(container)).toEqual([]);
 
     await click('[data-settings-row="skills.skill-1"]', 'contextmenu');
@@ -227,5 +290,167 @@ describe('Skills 列表右键菜单', () => {
       type: 'error',
       title: 'Could not complete the skill action',
     });
+  });
+});
+
+describe('Skills Split Master-Detail 工作区', () => {
+  it('保留关键 rowId 并在初始选中内置技能时自动加载文档且无嵌套卡片', async () => {
+    expect(container.querySelector('[data-settings-row="skills.root"]')).not.toBeNull();
+    expect(container.querySelector('[data-settings-row="skills.built-in"]')).not.toBeNull();
+    expect(
+      container.querySelector('[data-settings-row="skills.load-local-skills"]')
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-settings-row="skills.load-project-harness-assets"]')
+    ).not.toBeNull();
+    expect(container.textContent).toContain('Built-in read-only skill');
+    expect(container.querySelector('[aria-label="Delete"]')).toBeNull();
+    expect(container.querySelector('[data-enso="skill-preview"]')).not.toBeNull();
+    expect(findNestedBoxes(container)).toEqual([]);
+  });
+
+  it('切换选中外部技能时展示引用路径、复制命令与全文、显示文件夹和删除入口', async () => {
+    await click('[data-settings-row="skills.skill-1"]');
+    expect(container.textContent).toContain('Referenced in place; original file stays untouched');
+    expect(container.textContent).toContain('/home/u/.agents/skills/my-skill.v2/SKILL.md');
+    expect(container.querySelector('[data-test-markdown]')?.textContent).toBe('# 正文\n');
+
+    await click('[aria-label="Copy command"]');
+    expect(harness.copyText).toHaveBeenCalledWith('/my-skill.v2');
+
+    const copyBodyBtn = [...container.querySelectorAll('button')].find((btn) =>
+      btn.textContent?.includes('Copy full text')
+    );
+    expect(copyBodyBtn).not.toBeUndefined();
+    await act(async () => {
+      copyBodyBtn?.dispatchEvent(new window.Event('click', { bubbles: true }));
+    });
+    await settle();
+    expect(harness.copyText).toHaveBeenCalledWith('# 正文\n');
+
+    await click('[aria-label="Open Containing Folder"]');
+    expect(harness.revealSkillFile).toHaveBeenCalledWith('skill-1', undefined);
+
+    await click('[aria-label="Delete"]');
+    expect(container.querySelector('[data-confirm-dialog]')?.textContent).toContain('my-skill.v2');
+    await click('[data-confirm-accept]');
+    expect(harness.removeSkill).toHaveBeenCalledWith('skill-1');
+  });
+
+  it('快速切换技能时丢弃过期 SKILL.md 响应，防止串台', async () => {
+    let resolveSlow!: (value: { ok: true; filePath: string; body: string }) => void;
+    harness.readSkillDocument.mockImplementation((id: string) => {
+      if (id === 'builtin:enso-plugin') {
+        return new Promise((resolve) => {
+          resolveSlow = resolve;
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        filePath: `/skills/${id}/SKILL.md`,
+        body: `# doc:${id}`,
+      });
+    });
+
+    await click('[data-settings-row="skills.builtin:enso-plugin"]');
+    await click('[data-settings-row="skills.skill-1"]');
+    expect(container.querySelector('[data-test-markdown]')?.textContent).toBe('# doc:skill-1');
+
+    await act(async () => {
+      resolveSlow({
+        ok: true,
+        filePath: '/skills/builtin:enso-plugin/SKILL.md',
+        body: '# stale-plugin-doc',
+      });
+    });
+    await settle();
+    expect(container.querySelector('[data-test-markdown]')?.textContent).toBe('# doc:skill-1');
+  });
+
+  it('按作用域 pill 筛选列表并支持外部技能批量启用/禁用与清除选择', async () => {
+    expect(container.querySelector('[aria-label="Select enso-config"]')).toBeNull();
+    await click('[data-skill-scope="external"]');
+    expect(container.querySelector('[data-settings-row="skills.builtin:enso-config"]')).toBeNull();
+    expect(container.querySelector('[data-settings-row="skills.skill-1"]')).not.toBeNull();
+
+    await click('[aria-label="Select my-skill.v2"]');
+
+    const batchBar = container.querySelector('[data-skills-batch-bar]');
+    expect(batchBar).not.toBeNull();
+    expect(batchBar?.textContent).toContain('1 selected');
+
+    const enableBtn = [...(batchBar?.querySelectorAll('button') ?? [])].find(
+      (btn) => btn.textContent === 'Enable'
+    );
+    expect(enableBtn).not.toBeUndefined();
+    await act(async () => {
+      enableBtn?.dispatchEvent(new window.Event('click', { bubbles: true }));
+    });
+    await settle();
+    expect(harness.setSkillsEnabled).toHaveBeenCalledWith(['skill-1'], true);
+
+    const disableBtn = [...(batchBar?.querySelectorAll('button') ?? [])].find(
+      (btn) => btn.textContent === 'Disable'
+    );
+    expect(disableBtn).not.toBeUndefined();
+    await act(async () => {
+      disableBtn?.dispatchEvent(new window.Event('click', { bubbles: true }));
+    });
+    await settle();
+    expect(harness.setSkillsEnabled).toHaveBeenCalledWith(['skill-1'], false);
+
+    const clearBtn = [...(batchBar?.querySelectorAll('button') ?? [])].find(
+      (btn) => btn.textContent === 'Clear selection'
+    );
+    expect(clearBtn).not.toBeUndefined();
+    await act(async () => {
+      clearBtn?.dispatchEvent(new window.Event('click', { bubbles: true }));
+    });
+    await settle();
+    expect(container.querySelector('[data-skills-batch-bar]')).toBeNull();
+  });
+
+  it('设置搜索命中 skills.built-in 时清掉藏住内置技能的作用域筛选', async () => {
+    await click('[data-skill-scope="external"]');
+    expect(container.querySelector('[data-settings-row="skills.built-in"]')).toBeNull();
+
+    await act(async () => root.render(<SkillsSettings revealRowId="skills.built-in" />));
+    await settle();
+    expect(container.querySelector('[data-settings-row="skills.built-in"]')).not.toBeNull();
+    expect(container.querySelector('[data-skill-scope="all"]')?.getAttribute('aria-pressed')).toBe(
+      'true'
+    );
+
+    // 行 id 定位后仍保留，用户之后照样能再筛
+    await click('[data-skill-scope="external"]');
+    expect(container.querySelector('[data-settings-row="skills.built-in"]')).toBeNull();
+  });
+
+  it('其他行的搜索命中不改作用域筛选', async () => {
+    await click('[data-skill-scope="external"]');
+    await act(async () => root.render(<SkillsSettings revealRowId="skills.load-local-skills" />));
+    await settle();
+    expect(
+      container.querySelector('[data-skill-scope="external"]')?.getAttribute('aria-pressed')
+    ).toBe('true');
+  });
+
+  /** 详情面板标题（列表里的「内置」分组也有个屏幕阅读器用的 h2） */
+  const inspectedSkill = () =>
+    [...container.querySelectorAll('h2')]
+      .map((h) => h.textContent?.trim())
+      .find((text) => text !== 'Built-in');
+
+  it('在「已启用」筛选下关掉当前技能，详情仍停在它上面', async () => {
+    await click('[data-skill-scope="enabled"]');
+    await click('[data-settings-row="skills.skill-1"]');
+    expect(inspectedSkill()).toBe('my-skill.v2');
+
+    harness.skills = [{ ...harness.skills[0], enabled: false }];
+    await act(async () => root.render(<SkillsSettings />));
+    await settle();
+
+    expect(container.querySelector('[data-settings-row="skills.skill-1"]')).toBeNull();
+    expect(inspectedSkill()).toBe('my-skill.v2');
   });
 });

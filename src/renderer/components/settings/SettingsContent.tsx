@@ -40,6 +40,7 @@ import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { PluginIcon } from '@/plugins/PluginIcon';
 import { usePluginSettingsPages } from '@/plugins/settingsPages';
+import { setSettingsCloseGuard } from '@/stores/appView';
 import { useSettingsStore } from '@/stores/settings';
 import { AgentTypesSettings } from './AgentTypesSettings';
 import { AppearanceSettings } from './AppearanceSettings';
@@ -76,6 +77,7 @@ import {
   settingsEntryPath,
   visibleCategories,
 } from './settingsCategories';
+import { SettingsLeaveGuardProvider, useConfirmLeave } from './settingsLeaveGuard';
 import { TerminalSettings } from './TerminalSettings';
 import { UsageSettings } from './UsageSettings';
 
@@ -221,15 +223,30 @@ export function SettingsContent({
   const [sshConnections, setSshConnections] = React.useState<Array<{ id: string; name: string }>>(
     []
   );
-  const openCategory = (category: SettingsCategory) => {
-    setActiveCategory(category);
-    setPluginPageId(null);
-    setMobileList(false);
+  // 当前页登记的离开提示：换分类会卸载它，未保存的改动先确认
+  const [leaveMessage, setLeaveMessage] = React.useState<string | null>(null);
+  const { confirmLeave, leaveDialog } = useConfirmLeave();
+  // 关掉整个设置（返回、Esc 等）同样会卸载当前页
+  React.useEffect(() => {
+    if (leaveMessage === null) return;
+    return setSettingsCloseGuard((close) => confirmLeave(leaveMessage, close));
+  }, [leaveMessage, confirmLeave]);
+  const openCategory = (category: SettingsCategory, rowId?: string) => {
+    const open = () => {
+      setActiveCategory(category);
+      setPluginPageId(null);
+      setMobileList(false);
+      if (rowId) setFlashRowId(rowId);
+    };
+    if (category === activeCategory && pluginPageId === null) open();
+    else confirmLeave(leaveMessage, open);
   };
   const openPluginPage = (pluginId: string) => {
-    setActiveCategory('plugins');
-    setPluginPageId(pluginId);
-    setMobileList(false);
+    confirmLeave(leaveMessage, () => {
+      setActiveCategory('plugins');
+      setPluginPageId(pluginId);
+      setMobileList(false);
+    });
   };
   const pluginPages = usePluginSettingsPages();
   const activePluginPage =
@@ -254,12 +271,16 @@ export function SettingsContent({
   // biome-ignore lint/correctness/useExhaustiveDependencies: 按 linkSeq 触发
   React.useEffect(() => {
     if (!link) return;
-    setActiveCategory(link.category);
-    setPluginPageId(null);
-    setFlashRowId(link.rowId);
-    if (link.pluginInstallUrl) setPluginInstallUrl(link.pluginInstallUrl);
-    setFocusPluginId(link.pluginId ?? null);
-    setMarketQuery(link.marketQuery ?? null);
+    const follow = () => {
+      setActiveCategory(link.category);
+      setPluginPageId(null);
+      setFlashRowId(link.rowId);
+      if (link.pluginInstallUrl) setPluginInstallUrl(link.pluginInstallUrl);
+      setFocusPluginId(link.pluginId ?? null);
+      setMarketQuery(link.marketQuery ?? null);
+    };
+    if (link.category === activeCategory && pluginPageId === null) follow();
+    else confirmLeave(leaveMessage, follow);
   }, [linkSeq]);
 
   const onCategoryChange = embedded.onCategoryChange;
@@ -399,258 +420,267 @@ export function SettingsContent({
   };
 
   return (
-    <div className="flex h-full w-full">
-      {/* 左侧：分类列表 */}
-      {showList && (
-        <nav
-          data-enso="settings-nav"
-          className={cn('flex min-h-0 shrink-0 flex-col', isMobile && 'w-full')}
-          style={isMobile ? undefined : { width: embedded.navWidth }}
-        >
-          <div className={cn('flex shrink-0 items-center px-2', isMobile ? 'h-12' : 'h-9')}>
-            <button
-              type="button"
-              data-enso="settings-back"
-              onClick={embedded.onBack}
-              className={cn(
-                'flex w-full min-w-0 items-center gap-2 rounded-md px-3 text-sm font-medium text-foreground transition-colors hover:bg-background/60',
-                isMobile ? 'h-11' : 'h-8'
-              )}
-              title={t('Back to workspace')}
-              aria-label={t('Back to workspace')}
-            >
-              <ArrowLeft className="h-4 w-4 shrink-0 text-muted-foreground" />
-              <span className="truncate">{t('Settings')}</span>
-              {!isMobile && (
-                <span className="ml-auto shrink-0 text-[11px] font-normal text-muted-foreground">
-                  Esc
-                </span>
-              )}
-            </button>
-          </div>
-          <div className="sticky top-0 z-10 px-2 pt-2">
-            <SettingsSearch
-              inputRef={searchInputRef}
-              value={settingsQuery}
-              onValueChange={setSettingsQuery}
-              placeholder={t('Search settings')}
-              onArrowDown={() => focusHit(0)}
-            />
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto p-2">
-            {settingsQuery.trim() && groupedCategories.length === 0 ? (
-              <div className="flex flex-col items-start gap-2 px-3 py-2">
-                <span className="text-xs text-muted-foreground">{t('No results')}</span>
-                <SettingsButton variant="ghost" size="xs" onClick={() => setSettingsQuery('')}>
-                  {t('Clear search')}
-                </SettingsButton>
-              </div>
-            ) : (
-              groupedCategories.map((group, index) => (
-                <div key={group.id} className={cn(index > 0 && 'mt-4')}>
-                  <div className="px-2 pb-1.5 text-xs font-semibold text-foreground/55">
-                    {t(group.label)}
-                  </div>
-                  <div className="space-y-0.5">
-                    {group.items.map((category) => (
-                      <div key={category.id}>
-                        <button
-                          type="button"
-                          onClick={() => openCategory(category.id)}
-                          className={cn(
-                            'flex w-full items-center gap-2 rounded-md px-3 text-sm transition-colors',
-                            isMobile ? 'py-3' : 'py-1.5',
-                            category.sub && 'pl-8',
-                            activeCategory === category.id && !activePluginPage && !isMobile
-                              ? 'bg-background text-foreground shadow-xs'
-                              : 'text-muted-foreground hover:bg-background/60 hover:text-foreground'
-                          )}
-                        >
-                          <category.icon className="h-4 w-4" />
-                          {t(category.label)}
-                          {isMobile && <ChevronRight className="ml-auto h-4 w-4 opacity-60" />}
-                        </button>
-                        {category.id === 'plugins' &&
-                          !settingsQuery.trim() &&
-                          pluginPages.map((page) => (
-                            <button
-                              type="button"
-                              key={page.pluginId}
-                              data-enso="settings-plugin-page"
-                              data-plugin-id={page.pluginId}
-                              onClick={() => openPluginPage(page.pluginId)}
-                              className={cn(
-                                'mt-0.5 flex w-full items-center gap-2 rounded-md px-3 pl-8 text-sm transition-colors',
-                                isMobile ? 'py-3' : 'py-1.5',
-                                activePluginPage?.pluginId === page.pluginId && !isMobile
-                                  ? 'bg-background text-foreground shadow-xs'
-                                  : 'text-muted-foreground hover:bg-background/60 hover:text-foreground'
-                              )}
-                            >
-                              <PluginIcon
-                                pluginId={page.pluginId}
-                                icon={page.icon}
-                                className="h-4 w-4 shrink-0"
-                              />
-                              <span className="truncate">{page.title}</span>
-                              {isMobile && (
-                                <ChevronRight className="ml-auto h-4 w-4 shrink-0 opacity-60" />
-                              )}
-                            </button>
-                          ))}
-                        {category.hits.map((hit) => (
-                          <button
-                            type="button"
-                            key={hit.id}
-                            ref={(node) => {
-                              if (node) hitButtonRefs.current.set(hit.id, node);
-                              else hitButtonRefs.current.delete(hit.id);
-                            }}
-                            onKeyDown={(event) => {
-                              const index = flatHits.findIndex((item) => item.id === hit.id);
-                              if (event.key === 'ArrowDown') {
-                                event.preventDefault();
-                                if (index >= 0 && index < flatHits.length - 1) focusHit(index + 1);
-                              } else if (event.key === 'ArrowUp') {
-                                event.preventDefault();
-                                if (index <= 0) searchInputRef.current?.focus();
-                                else focusHit(index - 1);
-                              } else if (event.key === 'Escape') {
-                                // 与搜索框一致：有字时 Esc 只清空并回到搜索框，不冒泡成「退出设置」
-                                event.preventDefault();
-                                event.stopPropagation();
-                                setSettingsQuery('');
-                                searchInputRef.current?.focus();
-                              }
-                            }}
-                            onClick={() => {
-                              openCategory(category.id);
-                              setFlashRowId(hit.id);
-                            }}
-                            className={cn(
-                              'block w-full rounded-md pr-3 text-left text-xs text-muted-foreground hover:bg-background/60 hover:text-foreground',
-                              category.sub ? 'pl-14' : 'pl-9',
-                              isMobile ? 'py-2' : 'py-1'
-                            )}
-                          >
-                            <span className="block truncate">{t(hit.title)}</span>
-                            <span className="block truncate text-[10px] text-muted-foreground/70">
-                              {settingsEntryPath(hit, t, false)}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-          {embedded.footer}
-        </nav>
-      )}
-      {/* 和工作区侧栏同一个手柄、同一个宽度值：在哪边拖，另一边都跟着变 */}
-      {showList && embedded.onNavResize && !isMobile && (
-        <div data-enso="settings-nav-resize" className="flex shrink-0">
-          <ResizeHandle edge onResize={embedded.onNavResize} />
-        </div>
-      )}
-
-      {/* 右侧：设置面板 */}
-      {showContent && (
-        <div
-          data-enso="settings-content"
-          className={cn(
-            'flex min-w-0 flex-1 flex-col',
-            !isMobile &&
-              'mr-[8px] mb-[8px] overflow-hidden rounded-[10px] bg-background shadow-surface'
-          )}
-        >
-          <div
-            ref={scrollRef}
-            data-enso="settings-scroll"
-            onScroll={rememberScroll}
-            className={cn(
-              'min-h-0 flex-1',
-              activeCategory === 'plugins' && !activePluginPage && !isMobile
-                ? 'flex flex-col overflow-hidden p-0'
-                : cn('overflow-y-auto', isMobile ? 'px-4 pb-6' : 'p-6')
-            )}
+    <SettingsLeaveGuardProvider value={setLeaveMessage}>
+      <div className="flex h-full w-full">
+        {/* 左侧：分类列表 */}
+        {showList && (
+          <nav
+            data-enso="settings-nav"
+            className={cn('flex min-h-0 shrink-0 flex-col', isMobile && 'w-full')}
+            style={isMobile ? undefined : { width: embedded.navWidth }}
           >
-            {isMobile && (
+            <div className={cn('flex shrink-0 items-center px-2', isMobile ? 'h-12' : 'h-9')}>
               <button
                 type="button"
-                data-enso="settings-detail-back"
-                onClick={() => setMobileList(true)}
-                className="sticky top-0 z-10 -mx-4 mb-3 flex min-h-11 w-[calc(100%+2rem)] items-center gap-1 border-b border-border/70 bg-background/95 px-2 py-2.5 text-sm font-medium backdrop-blur-md"
+                data-enso="settings-back"
+                onClick={embedded.onBack}
+                className={cn(
+                  'flex w-full min-w-0 items-center gap-2 rounded-md px-3 text-sm font-medium text-foreground transition-colors hover:bg-background/60',
+                  isMobile ? 'h-11' : 'h-8'
+                )}
+                title={t('Back to workspace')}
+                aria-label={t('Back to workspace')}
               >
-                <ChevronLeft className="h-5 w-5 text-muted-foreground" />
-                {activePluginPage?.title ?? (activeLabel ? t(activeLabel) : null)}
+                <ArrowLeft className="h-4 w-4 shrink-0 text-muted-foreground" />
+                <span className="truncate">{t('Settings')}</span>
+                {!isMobile && (
+                  <span className="ml-auto shrink-0 text-[11px] font-normal text-muted-foreground">
+                    Esc
+                  </span>
+                )}
               </button>
-            )}
-            {activeCategory === 'general' && <GeneralSettings />}
-            {activeCategory === 'shortcuts' && <KeybindingsSettings />}
-            {activeCategory === 'appearance' && (
-              <AppearanceSettings onOpenPlugins={() => openCategory('plugins')} />
-            )}
-            {activeCategory === 'conversation' && <ConversationSettings revealRowId={flashRowId} />}
-            {activeCategory === 'terminal' && <TerminalSettings />}
-            {activeCategory === 'runtime' && <RuntimeSettings />}
-            {activeCategory === 'providers' && <ProvidersSettings revealRowId={flashRowId} />}
-            {activeCategory === 'skills' && <SkillsSettings />}
-            {activeCategory === 'plugins' &&
-              (activePluginPage ? (
-                <PluginSettingsPage page={activePluginPage} />
+            </div>
+            <div className="sticky top-0 z-10 px-2 pt-2">
+              <SettingsSearch
+                inputRef={searchInputRef}
+                value={settingsQuery}
+                onValueChange={setSettingsQuery}
+                placeholder={t('Search settings')}
+                onArrowDown={() => focusHit(0)}
+              />
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto p-2">
+              {settingsQuery.trim() && groupedCategories.length === 0 ? (
+                <div className="flex flex-col items-start gap-2 px-3 py-2">
+                  <span className="text-xs text-muted-foreground">{t('No results')}</span>
+                  <SettingsButton variant="ghost" size="xs" onClick={() => setSettingsQuery('')}>
+                    {t('Clear search')}
+                  </SettingsButton>
+                </div>
               ) : (
-                <EnsoPluginsSettings
-                  requestedInstallUrl={pluginInstallUrl}
-                  onRequestedInstallUrlConsumed={() => setPluginInstallUrl(null)}
-                  focusPluginId={focusPluginId}
-                  onFocusPluginConsumed={() => setFocusPluginId(null)}
-                  requestedMarketQuery={marketQuery}
-                  onRequestedMarketQueryConsumed={() => setMarketQuery(null)}
-                  onOpenSettingsPage={openPluginPage}
-                  revealRowId={flashRowId}
-                />
-              ))}
-            {activeCategory === 'mcp' && <McpSettings />}
-            {activeCategory === 'instructions' && <InstructionsSettings />}
-            {activeCategory === 'presets' && <PresetsSettings />}
-            {activeCategory === 'agents' && <AgentTypesSettings />}
-            {activeCategory === 'workflows' && (
-              <React.Suspense fallback={null}>
-                <WorkflowsSettings />
-              </React.Suspense>
-            )}
-            {activeCategory === 'tools' && <BuiltinToolsSettings />}
-            {activeCategory === 'memory' && (
-              <MemorySettings onLibraryChanged={() => setMemoryRevision((n) => n + 1)}>
-                <React.Suspense fallback={null}>
-                  <MemoryNotebook revision={memoryRevision} />
-                </React.Suspense>
-              </MemorySettings>
-            )}
-            {activeCategory === 'phone' && (
-              <React.Suspense fallback={null}>
-                <DevicesSettings />
-              </React.Suspense>
-            )}
-            {activeCategory === 'ssh' && <SshSettings />}
-            {activeCategory === 'usage' && <UsageSettings />}
-            {activeCategory === 'privacy' && <PrivacySettings />}
-            {activeCategory === 'resources' && <ResourcesSettings />}
-            {activeCategory === 'logs' && <LogsSettings />}
-            {activeCategory === 'experimental' && (
-              <ExperimentalSettings onOpenBots={() => setActiveCategory('bots')} />
-            )}
-            {activeCategory === 'bots' && <BotSettings />}
-            {activeCategory === 'botTemplates' && <BotTemplatesSettings />}
-            {activeCategory === 'secretary' && <SecretarySettings />}
-            {activeCategory === 'contacts' && <ContactsSettings />}
-            {activeCategory === 'reminders' && <RemindersSettings />}
+                groupedCategories.map((group, index) => (
+                  <div key={group.id} className={cn(index > 0 && 'mt-4')}>
+                    <div className="px-2 pb-1.5 text-xs font-semibold text-foreground/55">
+                      {t(group.label)}
+                    </div>
+                    <div className="space-y-0.5">
+                      {group.items.map((category) => (
+                        <div key={category.id}>
+                          <button
+                            type="button"
+                            onClick={() => openCategory(category.id)}
+                            className={cn(
+                              'flex w-full items-center gap-2 rounded-md px-3 text-sm transition-colors',
+                              isMobile ? 'py-3' : 'py-1.5',
+                              category.sub && 'pl-8',
+                              activeCategory === category.id && !activePluginPage && !isMobile
+                                ? 'bg-background text-foreground shadow-xs'
+                                : 'text-muted-foreground hover:bg-background/60 hover:text-foreground'
+                            )}
+                          >
+                            <category.icon className="h-4 w-4" />
+                            {t(category.label)}
+                            {isMobile && <ChevronRight className="ml-auto h-4 w-4 opacity-60" />}
+                          </button>
+                          {category.id === 'plugins' &&
+                            !settingsQuery.trim() &&
+                            pluginPages.map((page) => (
+                              <button
+                                type="button"
+                                key={page.pluginId}
+                                data-enso="settings-plugin-page"
+                                data-plugin-id={page.pluginId}
+                                onClick={() => openPluginPage(page.pluginId)}
+                                className={cn(
+                                  'mt-0.5 flex w-full items-center gap-2 rounded-md px-3 pl-8 text-sm transition-colors',
+                                  isMobile ? 'py-3' : 'py-1.5',
+                                  activePluginPage?.pluginId === page.pluginId && !isMobile
+                                    ? 'bg-background text-foreground shadow-xs'
+                                    : 'text-muted-foreground hover:bg-background/60 hover:text-foreground'
+                                )}
+                              >
+                                <PluginIcon
+                                  pluginId={page.pluginId}
+                                  icon={page.icon}
+                                  className="h-4 w-4 shrink-0"
+                                />
+                                <span className="truncate">{page.title}</span>
+                                {isMobile && (
+                                  <ChevronRight className="ml-auto h-4 w-4 shrink-0 opacity-60" />
+                                )}
+                              </button>
+                            ))}
+                          {category.hits.map((hit) => (
+                            <button
+                              type="button"
+                              key={hit.id}
+                              ref={(node) => {
+                                if (node) hitButtonRefs.current.set(hit.id, node);
+                                else hitButtonRefs.current.delete(hit.id);
+                              }}
+                              onKeyDown={(event) => {
+                                const index = flatHits.findIndex((item) => item.id === hit.id);
+                                if (event.key === 'ArrowDown') {
+                                  event.preventDefault();
+                                  if (index >= 0 && index < flatHits.length - 1)
+                                    focusHit(index + 1);
+                                } else if (event.key === 'ArrowUp') {
+                                  event.preventDefault();
+                                  if (index <= 0) searchInputRef.current?.focus();
+                                  else focusHit(index - 1);
+                                } else if (event.key === 'Escape') {
+                                  // 与搜索框一致：有字时 Esc 只清空并回到搜索框，不冒泡成「退出设置」
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  setSettingsQuery('');
+                                  searchInputRef.current?.focus();
+                                }
+                              }}
+                              onClick={() => {
+                                openCategory(category.id, hit.id);
+                              }}
+                              className={cn(
+                                'block w-full rounded-md pr-3 text-left text-xs text-muted-foreground hover:bg-background/60 hover:text-foreground',
+                                category.sub ? 'pl-14' : 'pl-9',
+                                isMobile ? 'py-2' : 'py-1'
+                              )}
+                            >
+                              <span className="block truncate">{t(hit.title)}</span>
+                              <span className="block truncate text-[10px] text-muted-foreground/70">
+                                {settingsEntryPath(hit, t, false)}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+            {embedded.footer}
+          </nav>
+        )}
+        {/* 和工作区侧栏同一个手柄、同一个宽度值：在哪边拖，另一边都跟着变 */}
+        {showList && embedded.onNavResize && !isMobile && (
+          <div data-enso="settings-nav-resize" className="flex shrink-0">
+            <ResizeHandle edge onResize={embedded.onNavResize} />
           </div>
-        </div>
-      )}
-    </div>
+        )}
+
+        {/* 右侧：设置面板 */}
+        {showContent && (
+          <div
+            data-enso="settings-content"
+            className={cn(
+              'flex min-w-0 flex-1 flex-col',
+              !isMobile &&
+                'mr-[8px] mb-[8px] overflow-hidden rounded-[10px] bg-background shadow-surface'
+            )}
+          >
+            <div
+              ref={scrollRef}
+              data-enso="settings-scroll"
+              onScroll={rememberScroll}
+              className={cn(
+                'min-h-0 flex-1',
+                !isMobile &&
+                  ((activeCategory === 'plugins' && !activePluginPage) ||
+                    activeCategory === 'skills' ||
+                    activeCategory === 'mcp' ||
+                    activeCategory === 'presets')
+                  ? 'flex flex-col overflow-hidden p-0'
+                  : cn('overflow-y-auto', isMobile ? 'px-4 pb-6' : 'p-6')
+              )}
+            >
+              {isMobile && (
+                <button
+                  type="button"
+                  data-enso="settings-detail-back"
+                  onClick={() => setMobileList(true)}
+                  className="sticky top-0 z-10 -mx-4 mb-3 flex min-h-11 w-[calc(100%+2rem)] items-center gap-1 border-b border-border/70 bg-background/95 px-2 py-2.5 text-sm font-medium backdrop-blur-md"
+                >
+                  <ChevronLeft className="h-5 w-5 text-muted-foreground" />
+                  {activePluginPage?.title ?? (activeLabel ? t(activeLabel) : null)}
+                </button>
+              )}
+              {activeCategory === 'general' && <GeneralSettings />}
+              {activeCategory === 'shortcuts' && <KeybindingsSettings />}
+              {activeCategory === 'appearance' && (
+                <AppearanceSettings onOpenPlugins={() => openCategory('plugins')} />
+              )}
+              {activeCategory === 'conversation' && (
+                <ConversationSettings revealRowId={flashRowId} />
+              )}
+              {activeCategory === 'terminal' && <TerminalSettings />}
+              {activeCategory === 'runtime' && <RuntimeSettings />}
+              {activeCategory === 'providers' && <ProvidersSettings revealRowId={flashRowId} />}
+              {activeCategory === 'skills' && <SkillsSettings revealRowId={flashRowId} />}
+              {activeCategory === 'plugins' &&
+                (activePluginPage ? (
+                  <PluginSettingsPage page={activePluginPage} />
+                ) : (
+                  <EnsoPluginsSettings
+                    requestedInstallUrl={pluginInstallUrl}
+                    onRequestedInstallUrlConsumed={() => setPluginInstallUrl(null)}
+                    focusPluginId={focusPluginId}
+                    onFocusPluginConsumed={() => setFocusPluginId(null)}
+                    requestedMarketQuery={marketQuery}
+                    onRequestedMarketQueryConsumed={() => setMarketQuery(null)}
+                    onOpenSettingsPage={openPluginPage}
+                    revealRowId={flashRowId}
+                  />
+                ))}
+              {activeCategory === 'mcp' && <McpSettings revealRowId={flashRowId} />}
+              {activeCategory === 'instructions' && <InstructionsSettings />}
+              {activeCategory === 'presets' && <PresetsSettings />}
+              {activeCategory === 'agents' && <AgentTypesSettings />}
+              {activeCategory === 'workflows' && (
+                <React.Suspense fallback={null}>
+                  <WorkflowsSettings />
+                </React.Suspense>
+              )}
+              {activeCategory === 'tools' && <BuiltinToolsSettings />}
+              {activeCategory === 'memory' && (
+                <MemorySettings onLibraryChanged={() => setMemoryRevision((n) => n + 1)}>
+                  <React.Suspense fallback={null}>
+                    <MemoryNotebook revision={memoryRevision} />
+                  </React.Suspense>
+                </MemorySettings>
+              )}
+              {activeCategory === 'phone' && (
+                <React.Suspense fallback={null}>
+                  <DevicesSettings />
+                </React.Suspense>
+              )}
+              {activeCategory === 'ssh' && <SshSettings />}
+              {activeCategory === 'usage' && <UsageSettings />}
+              {activeCategory === 'privacy' && <PrivacySettings />}
+              {activeCategory === 'resources' && <ResourcesSettings />}
+              {activeCategory === 'logs' && <LogsSettings />}
+              {activeCategory === 'experimental' && (
+                <ExperimentalSettings onOpenBots={() => openCategory('bots')} />
+              )}
+              {activeCategory === 'bots' && <BotSettings />}
+              {activeCategory === 'botTemplates' && <BotTemplatesSettings />}
+              {activeCategory === 'secretary' && <SecretarySettings />}
+              {activeCategory === 'contacts' && <ContactsSettings />}
+              {activeCategory === 'reminders' && <RemindersSettings />}
+            </div>
+          </div>
+        )}
+      </div>
+      {leaveDialog}
+    </SettingsLeaveGuardProvider>
   );
 }
