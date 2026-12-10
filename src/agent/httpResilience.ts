@@ -778,6 +778,38 @@ interface RequestEvidence {
 
 const resilientStreams = new WeakSet<object>();
 
+/**
+ * 包装链的内层 provider。可枚举，目录克隆的 Object.assign 会带走；对象展开不会，
+ * 所以每个会换掉 stream 的包装都要自己挂上。
+ */
+export const providerLayerInner = Symbol('enso.providerLayerInner');
+
+export function linkProviderLayer<T extends object>(wrapper: T, inner: object): T {
+  Object.defineProperty(wrapper, providerLayerInner, { value: inner, enumerable: true });
+  return wrapper;
+}
+
+/** 当前 provider 或其内层的 stream / streamSimple 是否已经进过这个标记集。 */
+export function providerChainMarked(provider: object, marks: WeakSet<object>): boolean {
+  const seen = new Set<object>();
+  let current: object | undefined = provider;
+  while (current && !seen.has(current)) {
+    seen.add(current);
+    const layer = current as { stream?: unknown; streamSimple?: unknown };
+    if (
+      typeof layer.stream === 'function' &&
+      typeof layer.streamSimple === 'function' &&
+      marks.has(layer.stream) &&
+      marks.has(layer.streamSimple)
+    ) {
+      return true;
+    }
+    const inner = (current as { [providerLayerInner]?: unknown })[providerLayerInner];
+    current = typeof inner === 'object' && inner !== null ? (inner as object) : undefined;
+  }
+  return false;
+}
+
 function buildFailureAssistantMessage(
   model: Model<Api>,
   aborted: boolean,
@@ -838,7 +870,7 @@ export function withHttpResilience(
   provider: Provider,
   config: WithHttpResilienceOptions = {}
 ): Provider {
-  if (resilientStreams.has(provider.stream) && resilientStreams.has(provider.streamSimple)) {
+  if (providerChainMarked(provider, resilientStreams)) {
     return provider;
   }
   const tracker = config.http1Tracker ?? defaultHttp1DowngradeTracker;
@@ -969,6 +1001,7 @@ export function withHttpResilience(
     ) as Provider['stream'],
     streamSimple: wrapStream(provider.streamSimple.bind(provider)),
   };
+  linkProviderLayer(wrapped, provider);
   resilientStreams.add(wrapped.stream);
   resilientStreams.add(wrapped.streamSimple);
   return wrapped;

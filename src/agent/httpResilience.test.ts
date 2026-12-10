@@ -733,9 +733,13 @@ describe('交错包装后的传输韧性', () => {
       provider: 'anthropic',
       baseUrl: 'https://api.anthropic.com',
     });
-    const stream = registered.streamSimple(model, { messages: [] } as unknown as TranscriptContext, {
-      apiKey: 'sk-oauth',
-    });
+    const stream = registered.streamSimple(
+      model,
+      { messages: [] } as unknown as TranscriptContext,
+      {
+        apiKey: 'sk-oauth',
+      }
+    );
     const key = deriveCredentialKey({
       provider: model.provider,
       baseUrl: model.baseUrl,
