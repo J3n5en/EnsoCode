@@ -71,18 +71,18 @@ describe('queryModelMeta', () => {
     const { queryModelMeta } = await import('./modelMeta');
     const { getRuntime } = await import('./oauthProviders');
     const runtime = await getRuntime();
-    const catalog = runtime.getModel('anthropic', 'claude-sonnet-4-5');
+    const catalog = runtime.getModel('anthropic', 'claude-sonnet-5-5');
     expect(catalog).toBeDefined();
 
     const result = await queryModelMeta({
       oauthAccountKey: 'anthropic',
-      modelIds: ['claude-sonnet-4-5'],
+      modelIds: ['claude-sonnet-5-5'],
     });
     expect(result.ok).toBe(true);
     expect(result.models).toHaveLength(1);
     const meta = result.models[0];
     expect(meta.source).toBe('catalog');
-    expect(meta.modelId).toBe('claude-sonnet-4-5');
+    expect(meta.modelId).toBe('claude-sonnet-5-5');
     expect(meta.contextWindow).toBe(catalog?.contextWindow);
     expect(meta.maxTokens).toBe(catalog?.maxTokens);
     expect(typeof meta.reasoning).toBe('boolean');
@@ -93,14 +93,15 @@ describe('queryModelMeta', () => {
     const { queryModelMeta } = await import('./modelMeta');
     const { getRuntime } = await import('./oauthProviders');
     const runtime = await getRuntime();
-    const catalog = runtime.getModels().find((entry) => entry.id === 'claude-sonnet-4-5');
+    const catalog = runtime.getModels().find((entry) => entry.id === 'claude-sonnet-5-5');
     expect(catalog).toBeDefined();
 
-    const result = await queryModelMeta({ modelIds: ['claude-sonnet-4-5'] });
+    const result = await queryModelMeta({ modelIds: ['claude-sonnet-5-5'] });
     expect(result.ok).toBe(true);
     expect(result.models[0]?.source).toBe('catalog-fallback');
     expect(result.models[0]?.reasoning).toBe(catalog?.reasoning);
-    expect(result.models[0]?.thinkingLevels).toEqual(['minimal', 'low', 'medium', 'high']);
+    // 与 spawn 同一张 catalog 表（pi 1.9 里 claude-sonnet-5-5 的档位）
+    expect(result.models[0]?.thinkingLevels).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
     expect(result.models[0]?.contextWindow).toBe(catalog?.contextWindow);
   });
 

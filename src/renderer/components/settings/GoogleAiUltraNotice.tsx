@@ -6,10 +6,7 @@ import { useI18n } from '@/i18n';
 export function GoogleAiUltraNotice() {
   const { t } = useI18n();
   return (
-    <div
-      data-enso="google-ai-ultra-notice"
-      className="space-y-1.5 rounded-md border border-border/60 bg-muted/30 px-4 py-3 text-xs text-muted-foreground"
-    >
+    <div data-enso="google-ai-ultra-notice" className="space-y-1.5 text-xs text-muted-foreground">
       <p>{t(GOOGLE_AI_ULTRA_NOTICE.allowance)}</p>
       <p>{t(GOOGLE_AI_ULTRA_NOTICE.terms)}</p>
       <a

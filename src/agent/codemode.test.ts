@@ -389,7 +389,11 @@ describe('CodemodeHost', () => {
       codemodeToolSnapshot().description,
     ]) {
       expect(description).toContain('cannot be called from codemode scripts');
-      for (const name of CODEMODE_FORBIDDEN_TOOLS) expect(description).not.toContain(`\`${name}\``);
+      // pi 1.9 的基础描述会提到 `codemode` 系统提示段（工具自己的名字），其余禁用工具仍然一个都不许点名
+      for (const name of CODEMODE_FORBIDDEN_TOOLS) {
+        if (name === 'codemode') continue;
+        expect(description).not.toContain(`\`${name}\``);
+      }
     }
   });
 
