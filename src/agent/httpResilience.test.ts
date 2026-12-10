@@ -586,6 +586,146 @@ describe('createResilientFetch 与 withHttpResilience 集成', () => {
     // 连续 2 次成功（s2 + s3），上限探测恢复 1 -> 2
     expect(limiter.getState(credKey)).toMatchObject({ limit: 2, inFlight: 0, queued: 0 });
   });
+
+  it('usage_limit_reached 的 429 不压缩并发，随后两个请求仍能同时开始', async () => {
+    const limiter = new CredentialConcurrencyLimiter({
+      initialConcurrency: 2,
+      maxConcurrency: 2,
+      decreaseCooldownMs: 0,
+    });
+    const model = mockModel({ api: 'openai-responses', provider: 'openai-codex' });
+    const emptyContext = { messages: [] } as unknown as TranscriptContext;
+    const releases: Array<() => void> = [];
+    let started = 0;
+    const provider = {
+      id: 'openai-codex',
+      name: 'Codex',
+      auth: { mode: 'oauth' },
+      getModels: () => [model],
+      stream: () => createAssistantMessageEventStream(),
+      streamSimple: (
+        requestModel: Model<Api>,
+        _ctx: TranscriptContext,
+        opts?: Parameters<Provider['streamSimple']>[2]
+      ) => {
+        const index = ++started;
+        const stream = createAssistantMessageEventStream();
+        void (async () => {
+          if (index === 1) {
+            await opts?.fetch?.('https://fixture.invalid/error');
+            const failed = assistantMsg(requestModel, {
+              stopReason: 'error',
+              errorMessage: 'You have hit your ChatGPT usage limit.',
+            });
+            stream.push({ type: 'error', reason: 'error', error: failed });
+            stream.end(failed);
+            return;
+          }
+          await new Promise<void>((resolve) => releases.push(resolve));
+          const ok = assistantMsg(requestModel);
+          stream.push({ type: 'done', reason: 'stop', message: ok });
+          stream.end(ok);
+        })();
+        return stream;
+      },
+    } as unknown as Provider;
+    const wrapped = withHttpResilience(provider, { concurrencyLimiter: limiter });
+    const quotaFetch: typeof fetch = async () =>
+      Response.json(
+        { error: { code: 'usage_limit_reached', resets_at: 1_700_000_000 } },
+        { status: 429 }
+      );
+    const okFetch: typeof fetch = async () => new Response('ok', { status: 200 });
+    const probe = wrapped.streamSimple(model, emptyContext, {
+      apiKey: 'sk-quota',
+      fetch: quotaFetch,
+    });
+    try {
+      expect((await probe.result()).stopReason).toBe('error');
+      const left = wrapped.streamSimple(model, emptyContext, {
+        apiKey: 'sk-quota',
+        fetch: okFetch,
+      });
+      const right = wrapped.streamSimple(model, emptyContext, {
+        apiKey: 'sk-quota',
+        fetch: okFetch,
+      });
+      expect(started).toBe(3);
+      for (const release of releases.splice(0)) release();
+      expect((await left.result()).stopReason).toBe('stop');
+      expect((await right.result()).stopReason).toBe('stop');
+    } finally {
+      for (const release of releases.splice(0)) release();
+    }
+  });
+
+  it('rate_limit_exceeded 的 429 仍把并发收到 1，第二个请求要等第一个结束', async () => {
+    const limiter = new CredentialConcurrencyLimiter({
+      initialConcurrency: 2,
+      maxConcurrency: 2,
+      decreaseCooldownMs: 0,
+    });
+    const model = mockModel({ api: 'openai-responses', provider: 'openai-codex' });
+    const emptyContext = { messages: [] } as unknown as TranscriptContext;
+    const releases: Array<() => void> = [];
+    let started = 0;
+    const provider = {
+      id: 'openai-codex',
+      name: 'Codex',
+      auth: { mode: 'oauth' },
+      getModels: () => [model],
+      stream: () => createAssistantMessageEventStream(),
+      streamSimple: (
+        requestModel: Model<Api>,
+        _ctx: TranscriptContext,
+        opts?: Parameters<Provider['streamSimple']>[2]
+      ) => {
+        const index = ++started;
+        const stream = createAssistantMessageEventStream();
+        void (async () => {
+          if (index === 1) {
+            await opts?.fetch?.('https://fixture.invalid/error');
+            const failed = assistantMsg(requestModel, {
+              stopReason: 'error',
+              errorMessage: 'HTTP 429 Too Many Requests',
+            });
+            stream.push({ type: 'error', reason: 'error', error: failed });
+            stream.end(failed);
+            return;
+          }
+          await new Promise<void>((resolve) => releases.push(resolve));
+          const ok = assistantMsg(requestModel);
+          stream.push({ type: 'done', reason: 'stop', message: ok });
+          stream.end(ok);
+        })();
+        return stream;
+      },
+    } as unknown as Provider;
+    const wrapped = withHttpResilience(provider, { concurrencyLimiter: limiter });
+    const rateFetch: typeof fetch = async () =>
+      Response.json({ error: { code: 'rate_limit_exceeded' } }, { status: 429 });
+    const okFetch: typeof fetch = async () => new Response('ok', { status: 200 });
+    const probe = wrapped.streamSimple(model, emptyContext, {
+      apiKey: 'sk-rate',
+      fetch: rateFetch,
+    });
+    try {
+      expect((await probe.result()).stopReason).toBe('error');
+      const left = wrapped.streamSimple(model, emptyContext, { apiKey: 'sk-rate', fetch: okFetch });
+      const right = wrapped.streamSimple(model, emptyContext, {
+        apiKey: 'sk-rate',
+        fetch: okFetch,
+      });
+      expect(started).toBe(2);
+      releases.shift()?.();
+      await vi.waitFor(() => expect(started).toBe(3));
+      releases.shift()?.();
+      expect((await left.result()).stopReason).toBe('stop');
+      expect((await right.result()).stopReason).toBe('stop');
+    } finally {
+      for (const release of releases.splice(0)) release();
+    }
+  });
 });
 
 describe('交错包装后的传输韧性', () => {
