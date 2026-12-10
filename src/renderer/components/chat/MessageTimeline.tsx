@@ -108,9 +108,10 @@ function expandedCollapsibleTurns(folded: TimelineItem[]): TurnSpans {
     if (turn && last) ends.set(last, turn);
   };
   for (const item of folded) {
-    if (item.kind === 'user') {
+    if (item.kind === 'user' || item.kind === 'reminder-turns') {
+      // 提醒聚合行自己就是一轮的边界：它和展开后的内容不属于上面的轮次
       close();
-      turn = !item.collapsed && item.canCollapse === true ? item.key : null;
+      turn = item.kind === 'user' && !item.collapsed && item.canCollapse === true ? item.key : null;
       last = null;
       if (turn) owners.set(item.key, turn);
     } else if (turn) {
@@ -626,9 +627,13 @@ export function MessageTimeline({
     [pinToBottom, scrollToBottom]
   );
   useEffect(() => () => observerRef.current?.disconnect(), []);
+  /** 目标藏在收起的一行里也定位得到：滚到那一行，展开就由 jumpTo 负责 */
   const foldedIndexOf = (key: string): number =>
     folded.findIndex(
-      (item) => item.key === key || (item.kind === 'tool-group' && groupContainsKey(item, key))
+      (item) =>
+        // 聚合行不算命中：它排在自己展开出来的那些行前面，命中它就会滚到组头而不是目标
+        item.kind !== 'reminder-turns' &&
+        (item.key === key || (item.kind === 'tool-group' && groupContainsKey(item, key)))
     );
   const scrollToFoldedKey = (key: string): void => {
     if (!virtualize) {
@@ -650,6 +655,16 @@ export function MessageTimeline({
   const pendingJumpRef = useRef<string | null>(null);
   const jumpTo = (key: string) => {
     releaseFollow();
+    // 目标在那串提醒里且还收着：先展开，等 folded 重算后滚到那一行（那一次触发或它的回复）
+    const reminderGroup = folded.find(
+      (item): item is Extract<TimelineItem, { kind: 'reminder-turns' }> =>
+        item.kind === 'reminder-turns' && reminderGroupHoldsKey(item, key)
+    );
+    if (reminderGroup && !reminderGroup.expanded) {
+      pendingJumpRef.current = key;
+      toggleGroup(reminderGroup.key);
+      return;
+    }
     if (foldedIndexOf(key) >= 0) {
       pendingJumpRef.current = null;
       scrollToFoldedKey(key);
@@ -1074,6 +1089,20 @@ function groupContainsKey(
 ): boolean {
   return group.children.some(
     (child) => child.key === key || (child.kind === 'tool-group' && groupContainsKey(child, key))
+  );
+}
+
+/** 提醒聚合行收着这个 key：某一次触发的行，或那一轮的回复行 */
+function reminderGroupHoldsKey(
+  group: Extract<TimelineItem, { kind: 'reminder-turns' }>,
+  key: string
+): boolean {
+  return group.turns.some(
+    (turn) =>
+      turn.key === key ||
+      turn.rows.some(
+        (row) => row.key === key || (row.kind === 'tool-group' && groupContainsKey(row, key))
+      )
   );
 }
 

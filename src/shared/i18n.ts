@@ -922,6 +922,8 @@ export const zhTranslations: Record<string, string> = {
     '把 prompt 缓存有效期从 5 分钟延长到 1 小时。轮次间隔超过 5 分钟时能省很多（缓存不再每轮过期重写），但缓存写入单价从 1.25× 涨到 2×，间隔几十秒的快速连续追问反而更贵。仅对 Anthropic 系模型生效，从下一次请求起生效。',
   Unlimited: '无限',
   '{{count}} times': '{{count}} 次',
+  '{{label}} · triggered {{time}} · {{count}} times': '{{label}} · {{time}} 触发 · 共 {{count}} 次',
+  '{{label}} · {{count}} times': '{{label}} · 共 {{count}} 次',
   '{{count}} day': '{{count}} 天',
   '{{count}} days': '{{count}} 天',
   'Archive idle conversations': '归档闲置会话',
