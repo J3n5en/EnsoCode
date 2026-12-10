@@ -1,6 +1,6 @@
 import type { McpServerEntry } from '@shared/types';
 import { parseHTML } from 'linkedom';
-import { act, type ComponentProps, createRef, type ReactNode } from 'react';
+import { act, type ChangeEvent, type ComponentProps, createRef, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type McpEditorModeControl, McpServerEditor } from './McpEditDialog';
@@ -33,11 +33,19 @@ vi.mock('@/components/ui/field', () => ({
   Field: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   FieldLabel: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
 }));
+// linkedom 下 React 的 onChange 收不到 input 事件，替身改用 onInput 转发
 vi.mock('@/components/ui/input', () => ({
-  Input: (props: ComponentProps<'input'>) => <input {...props} />,
+  Input: ({ onChange, ...props }: ComponentProps<'input'>) => (
+    <input {...props} onInput={(event) => onChange?.(event as ChangeEvent<HTMLInputElement>)} />
+  ),
 }));
 vi.mock('@/components/ui/textarea', () => ({
-  Textarea: (props: ComponentProps<'textarea'>) => <textarea {...props} />,
+  Textarea: ({ onChange, ...props }: ComponentProps<'textarea'>) => (
+    <textarea
+      {...props}
+      onInput={(event) => onChange?.(event as ChangeEvent<HTMLTextAreaElement>)}
+    />
+  ),
 }));
 vi.mock('@/components/ui/select', () => ({
   Select: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
@@ -51,9 +59,14 @@ vi.mock('@/components/ui/tabs', () => ({
   TabsList: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   TabsTab: ({ children }: { children?: ReactNode }) => <button type="button">{children}</button>,
 }));
+// linkedom 的 textarea 首次挂载拿不到受控值，用单行 input 代替代码编辑器
 vi.mock('./CodeEditor', () => ({
   CodeEditor: ({ value, onChange }: { value: string; onChange: (value: string) => void }) => (
-    <textarea data-code-editor="" value={value} onChange={(e) => onChange(e.target.value)} />
+    <input
+      data-code-editor=""
+      value={value}
+      onInput={(event) => onChange(event.currentTarget.value)}
+    />
   ),
 }));
 vi.mock('./kit', () => ({ SettingsSaved: () => null }));
@@ -71,11 +84,10 @@ const fsServer: McpServerEntry = {
 let root: Root;
 let container: HTMLElement;
 
-const codeEditor = () => container.querySelector<HTMLTextAreaElement>('[data-code-editor]');
+const codeEditor = () => container.querySelector<HTMLInputElement>('[data-code-editor]');
 const commandInput = () => container.querySelector<HTMLInputElement>('input[placeholder="npx"]');
-const typeInto = async (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
-  const proto = Object.getPrototypeOf(el);
-  Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(el, value);
+const typeInto = async (el: HTMLInputElement, value: string) => {
+  el.value = value;
   await act(async () => {
     el.dispatchEvent(new window.Event('input', { bubbles: true }));
   });
@@ -96,6 +108,11 @@ beforeEach(() => {
   vi.stubGlobal('document', dom.document);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
+  vi.stubGlobal('HTMLInputElement', dom.window.HTMLInputElement);
+  vi.stubGlobal('HTMLTextAreaElement', dom.window.HTMLTextAreaElement);
+  vi.stubGlobal('Element', dom.window.Element);
+  vi.stubGlobal('Node', dom.window.Node);
+  vi.stubGlobal('Event', dom.window.Event);
   container = dom.document.getElementById('root') as unknown as HTMLElement;
   root = createRoot(container);
 });
