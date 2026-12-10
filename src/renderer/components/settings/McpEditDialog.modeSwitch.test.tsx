@@ -36,14 +36,21 @@ vi.mock('@/components/ui/field', () => ({
 // linkedom 下 React 的 onChange 收不到 input 事件，替身改用 onInput 转发
 vi.mock('@/components/ui/input', () => ({
   Input: ({ onChange, ...props }: ComponentProps<'input'>) => (
-    <input {...props} onInput={(event) => onChange?.(event as ChangeEvent<HTMLInputElement>)} />
+    <input
+      {...props}
+      onInput={(event) =>
+        onChange?.({ ...event, target: event.currentTarget } as ChangeEvent<HTMLInputElement>)
+      }
+    />
   ),
 }));
 vi.mock('@/components/ui/textarea', () => ({
   Textarea: ({ onChange, ...props }: ComponentProps<'textarea'>) => (
     <textarea
       {...props}
-      onInput={(event) => onChange?.(event as ChangeEvent<HTMLTextAreaElement>)}
+      onInput={(event) =>
+        onChange?.({ ...event, target: event.currentTarget } as ChangeEvent<HTMLTextAreaElement>)
+      }
     />
   ),
 }));
