@@ -1388,6 +1388,11 @@ function MarketSplitBody({
 
 /** Enso 自己的插件：安装时展示权限并征得同意，更新扩大授权要重新同意 */
 const stagingInstallUrls = new Set<string>();
+/** 只在「已安装」模式里挂载的可搜索行：搜索命中时要先切回已安装，行才找得到 */
+const INSTALLED_MODE_ROWS: ReadonlySet<string> = new Set([
+  'plugins.installed',
+  'plugins.update-plugins-automatically',
+]);
 
 export function EnsoPluginsSettings({
   requestedInstallUrl = null,
@@ -1397,6 +1402,7 @@ export function EnsoPluginsSettings({
   requestedMarketQuery = null,
   onRequestedMarketQueryConsumed,
   onOpenSettingsPage,
+  revealRowId = null,
 }: {
   requestedInstallUrl?: string | null;
   onRequestedInstallUrlConsumed?: () => void;
@@ -1405,6 +1411,7 @@ export function EnsoPluginsSettings({
   requestedMarketQuery?: string | null;
   onRequestedMarketQueryConsumed?: () => void;
   onOpenSettingsPage?: (pluginId: string) => void;
+  revealRowId?: string | null;
 } = {}) {
   const { t } = useI18n();
   const pluginAutoUpdate = useSettingsStore((state) => state.pluginAutoUpdate !== false);
@@ -1500,6 +1507,20 @@ export function EnsoPluginsSettings({
     });
     onFocusPluginConsumed?.();
   }, [focusPluginId, plugins, mode, invalidateMarketStaging, onFocusPluginConsumed]);
+
+  // revealRowId 在定位后仍保留，只对新值切一次模式，之后用户可以再切回市场
+  const revealedRowId = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (revealRowId === revealedRowId.current) return;
+    revealedRowId.current = revealRowId;
+    if (!revealRowId || !INSTALLED_MODE_ROWS.has(revealRowId)) return;
+    if (mode === 'market') {
+      if (busy) return;
+      invalidateMarketStaging();
+    }
+    setMode('installed');
+    setMobileDetail(false);
+  }, [revealRowId, mode, busy, invalidateMarketStaging]);
 
   const stage = async (kind: 'dir' | 'zip') => {
     setError(null);
