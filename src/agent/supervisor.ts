@@ -287,6 +287,7 @@ import {
   parseGoalVerdict,
 } from './goalVerifier';
 import { readHarnessRuleFiles, resolveHarnessSkillRoots } from './harnessAssets';
+import { withHttpResilience } from './httpResilience';
 import { type ContextMessage, sanitizeContextMessages } from './imageContext';
 import { localReadOperations } from './localReadOperations';
 import {
@@ -8612,7 +8613,7 @@ export function resolveBaseModel(runtime: ModelRuntime, model: SpawnModelConfig)
     }
     const provider = runtime.getProvider(registered.provider);
     if (!provider) throw new Error(`oauth provider not found: ${registered.provider}`);
-    runtime.registerNativeProvider(withRequestBodyBudget(provider));
+    runtime.registerNativeProvider(withHttpResilience(withRequestBodyBudget(provider)));
     return registered;
   }
   if (model.settingsProviderId === AGY_PROVIDER_ID) {
