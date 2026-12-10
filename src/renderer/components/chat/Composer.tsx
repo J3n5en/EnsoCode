@@ -67,7 +67,7 @@ import type { ComposerPayload, MentionSegment } from './mentionComposer';
 import { createEditorPayload, mentionPopupLayout, resolvePopupKeyAction } from './mentionComposer';
 import { type HistoryCursor, nextHistoryCursor } from './sentHistory';
 import { filterComposerCommands } from './skillCompletion';
-import { pushSlash } from './slashChain';
+import { pickSlashChip } from './slashChain';
 
 const NO_PLUGIN_PRESETS: readonly string[] = [];
 
@@ -546,7 +546,21 @@ export function Composer({
       setSkillQuery(null);
       const command = pluginCommandFor(name);
       if (!command) {
-        setSlashes((current) => pushSlash(current, name));
+        // pushSlash 有意让「一个应用级命令」和「技能链」互斥；互斥不能让用户已选的芯片
+        // 无声消失，所以先拒绝并说清代价，等他删掉再选。
+        const picked = pickSlashChip(slashes, name);
+        if (picked.dropped.length > 0) {
+          addToast({
+            type: 'info',
+            title: t('Cannot combine commands and skills'),
+            description: t('Picking {{next}} would drop {{lost}}. Remove it first.', {
+              next: name,
+              lost: picked.dropped.join(' '),
+            }),
+          });
+          return;
+        }
+        setSlashes(picked.slashes);
         return;
       }
       void runPluginCommand(command, isolated ? null : (focusKey ?? null)).then((error) => {
@@ -554,7 +568,7 @@ export function Composer({
           addToast({ type: 'error', title: t('Plugin command failed'), description: error });
       });
     },
-    [skillQuery, isolated, focusKey, t]
+    [skillQuery, slashes, isolated, focusKey, t]
   );
 
   const pickActive = useCallback(

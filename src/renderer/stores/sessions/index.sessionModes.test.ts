@@ -302,3 +302,71 @@ describe('无人值守开关：已启动即时下发，未启动随 spawn', () =
     expect(agentSpawn).toHaveBeenCalledWith(expect.objectContaining({ autoRejectApprovals: true }));
   });
 });
+
+describe('/goal、/compact 不吃掉技能链', () => {
+  beforeAll(async () => {
+    await loadSessionModules();
+  });
+
+  const target = { providerId: 'provider-1', modelId: 'model-1', cwd: '/workspace' };
+  const conv = () => sessionsModule.useSessionsStore.getState().conversations['goal-parent'];
+
+  beforeEach(async () => {
+    nextConversationId = 'goal-parent';
+    sourceProjection = {
+      projects: [
+        { projectId: 'project', canonicalPath: '/workspace', state: 'active', version: 1 },
+      ],
+      conversations: [],
+    };
+    sessionsModule.useSessionsStore.setState({
+      conversations: {},
+      order: [],
+      activeId: null,
+    });
+    settingsModule.useSettingsStore.setState({
+      projects: [{ id: 'project', name: 'Project', path: '/workspace' }],
+    });
+    await seedParent();
+    agentSpawn.mockClear();
+    agentPrompt.mockClear();
+  });
+
+  // 技能链只能待在 wire 头部：整条消息会被当成目标吞掉，技能永远不展开
+  it('/goal 带头部技能链：报用法错误，不设目标也不吃掉消息', async () => {
+    const result = await sessionsModule.useSessionsStore
+      .getState()
+      .send('/goal /skill:poteto-mode 修登录', target);
+    expect(result).toMatch(/^usage: \/goal/);
+    expect(conv()?.goal).toBeUndefined();
+    expect(agentSpawn).not.toHaveBeenCalled();
+    expect(agentPrompt).not.toHaveBeenCalled();
+  });
+
+  it('/compact 带头部技能链：报用法错误，不启动压缩', async () => {
+    const compact = vi.spyOn(sessionsModule.useSessionsStore.getState(), 'compact');
+    const result = await sessionsModule.useSessionsStore
+      .getState()
+      .send('/compact /skill:poteto-mode 只保留接口契约', target);
+    expect(result).toMatch(/^usage: \/compact/);
+    expect(compact).not.toHaveBeenCalled();
+  });
+
+  it('正文中间出现 /skill: 不算技能链，/goal 照常设定', async () => {
+    const result = await sessionsModule.useSessionsStore
+      .getState()
+      .send('/goal 修登录 /skill:poteto-mode', target);
+    expect(result).toBeNull();
+    expect(conv()?.goal?.text).toBe('修登录 /skill:poteto-mode');
+  });
+
+  it('换行和多余空格不改变判定', async () => {
+    expect(
+      await sessionsModule.useSessionsStore.getState().send('/goal\n/skill:a', target)
+    ).toMatch(/^usage: \/goal/);
+    expect(
+      await sessionsModule.useSessionsStore.getState().send('/goal    /skill:a 修登录', target)
+    ).toMatch(/^usage: \/goal/);
+    expect(conv()?.goal).toBeUndefined();
+  });
+});
