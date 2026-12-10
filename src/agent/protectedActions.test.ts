@@ -319,6 +319,9 @@ describe('路径里的括号不断段', () => {
     'mkdir "/mnt/c/Program Files (x86)/Enso"',
     'tee /mnt/c/Program Files (x86)/enso/x.ini',
     'sed -i s/a/b/ /mnt/c/Program Files (x86)/enso/conf.ini',
+    // 不加引号的 POSIX 写法：空格与括号都靠反斜杠转义，转义还原后是同一个目录
+    'cp build/app /mnt/c/Program\\ Files\\ \\(x86\\)/Enso/x.dll',
+    'echo x > /mnt/c/Program\\ Files\\ \\(x86\\)/enso/x.ini',
   ])('%s → deploy', (command) => {
     expect(classifyProtectedCommand(command)).toBe('deploy');
   });
@@ -332,6 +335,8 @@ describe('路径里的括号不断段', () => {
     'cp build/app /mnt/c/Users/u/Program Files (x86)/x',
     'cp build/app ./build/Program Files (x86)/x',
     'rm -rf ./build (backup)',
+    'grep -r foo /mnt/c/Program\\ Files\\ \\(x86\\)/x',
+    'cp build/app "Program\\ Files"',
   ])('%s → 不是写系统目录', (command) => {
     expect(classifyProtectedCommand(command)).not.toBe('deploy');
   });
