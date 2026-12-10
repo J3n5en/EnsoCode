@@ -3,17 +3,36 @@ import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { ProviderProxyConfig } from '@shared/providers/providerProxy';
 import { providerProxyDispatcher } from '@shared/providers/providerProxyDispatcher';
 import { Agent, Dispatcher, EnvHttpProxyAgent, setGlobalDispatcher } from 'undici';
+import {
+  defaultHttp1DowngradeTracker,
+  estimateBodyBytes,
+  http1ProxyDispatcher,
+  wrapDispatchHandlerForH2Detection,
+} from './httpResilience';
 
 const TIMEOUTS = { headersTimeout: 0, bodyTimeout: 0 } as const;
 
 const providerProxyContext = new AsyncLocalStorage<ProviderProxyConfig | undefined>();
 /** 全局代理（随 set-proxy-env 热切换）；路由器无服务商上下文时转发到这里。 */
 let globalDispatcher: Dispatcher | undefined;
+/** 全局独立 HTTP/1.1 降级连接池（惰性创建，随代理热切换失效并关闭旧实例）。 */
+let globalHttp1Dispatcher: Dispatcher | undefined;
+let globalHttp1Factory: (() => Dispatcher) | undefined;
 let router: ProviderProxyRouter | undefined;
+
+function resolveGlobalHttp1Dispatcher(): Dispatcher {
+  if (!globalHttp1Dispatcher) {
+    globalHttp1Dispatcher = globalHttp1Factory
+      ? globalHttp1Factory()
+      : new Agent({ ...TIMEOUTS, allowH2: false });
+  }
+  return globalHttp1Dispatcher;
+}
 
 /**
  * pi-ai 的 Google 适配器拒绝自定义 options.fetch，单商代理只能在全局 dispatcher 层分流：
- * 按 AsyncLocalStorage 里的服务商代理选直连 Agent / ProxyAgent，没有上下文时走全局代理。
+ * 按 AsyncLocalStorage 里的服务商代理选直连 Agent / ProxyAgent，没有上下文时走全局代理；
+ * 大请求（>= 256 KiB）或已记忆 H2 故障的 origin 自动切到独立 HTTP/1.1 传输。
  */
 class ProviderProxyRouter extends Dispatcher {
   override dispatch(
@@ -21,9 +40,17 @@ class ProviderProxyRouter extends Dispatcher {
     handler: Dispatcher.DispatchHandler
   ): boolean {
     const proxy = providerProxyContext.getStore();
+    const bodyBytes = estimateBodyBytes(options.body, options.headers);
+    if (defaultHttp1DowngradeTracker.shouldUseHttp1(options.origin, bodyBytes)) {
+      const http1Target = proxy ? http1ProxyDispatcher(proxy) : resolveGlobalHttp1Dispatcher();
+      return http1Target.dispatch(options, handler);
+    }
     globalDispatcher ??= new Agent(TIMEOUTS);
     const target = proxy ? providerProxyDispatcher(proxy) : globalDispatcher;
-    return target.dispatch(options, handler);
+    return target.dispatch(
+      options,
+      wrapDispatchHandlerForH2Detection(handler, options.origin, defaultHttp1DowngradeTracker)
+    );
   }
 }
 
@@ -100,8 +127,17 @@ export function bootstrapWorkerProxyFromEnv(): void {
 }
 
 /** worker 与 Main 共用：fallback 是没有服务商上下文时的全局出口 */
-export function installProviderProxyRouter(fallback: Dispatcher): void {
+export function installProviderProxyRouter(
+  fallback: Dispatcher,
+  http1FallbackFactory?: () => Dispatcher
+): void {
   globalDispatcher = fallback;
+  if (globalHttp1Dispatcher) {
+    const stale = globalHttp1Dispatcher;
+    globalHttp1Dispatcher = undefined;
+    void stale.close().catch(() => {});
+  }
+  globalHttp1Factory = http1FallbackFactory;
   router ??= new ProviderProxyRouter();
   setGlobalDispatcher(router);
 }
@@ -112,15 +148,26 @@ export function applyWorkerProxyEnv(env: Record<string, string | null>): void {
     else process.env[key] = value;
   }
   const proxyUrl = process.env.HTTP_PROXY ?? process.env.http_proxy ?? null;
+  const httpsProxyUrl = process.env.HTTPS_PROXY ?? process.env.https_proxy ?? proxyUrl;
   const noProxy = process.env.NO_PROXY ?? process.env.no_proxy ?? '';
   installProviderProxyRouter(
     proxyUrl
       ? new EnvHttpProxyAgent({
           httpProxy: proxyUrl,
-          httpsProxy: process.env.HTTPS_PROXY ?? process.env.https_proxy ?? proxyUrl,
+          httpsProxy: httpsProxyUrl ?? proxyUrl,
           noProxy,
           ...TIMEOUTS,
         })
-      : new Agent(TIMEOUTS)
+      : new Agent(TIMEOUTS),
+    () =>
+      proxyUrl
+        ? new EnvHttpProxyAgent({
+            httpProxy: proxyUrl,
+            httpsProxy: httpsProxyUrl ?? proxyUrl,
+            noProxy,
+            ...TIMEOUTS,
+            allowH2: false,
+          })
+        : new Agent({ ...TIMEOUTS, allowH2: false })
   );
 }
