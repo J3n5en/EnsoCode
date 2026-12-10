@@ -409,4 +409,29 @@ describe('Skills Split Master-Detail 工作区', () => {
     await settle();
     expect(container.querySelector('[data-skills-batch-bar]')).toBeNull();
   });
+
+  it('设置搜索命中 skills.built-in 时清掉藏住内置技能的作用域筛选', async () => {
+    await click('[data-skill-scope="external"]');
+    expect(container.querySelector('[data-settings-row="skills.built-in"]')).toBeNull();
+
+    await act(async () => root.render(<SkillsSettings revealRowId="skills.built-in" />));
+    await settle();
+    expect(container.querySelector('[data-settings-row="skills.built-in"]')).not.toBeNull();
+    expect(container.querySelector('[data-skill-scope="all"]')?.getAttribute('aria-pressed')).toBe(
+      'true'
+    );
+
+    // 行 id 定位后仍保留，用户之后照样能再筛
+    await click('[data-skill-scope="external"]');
+    expect(container.querySelector('[data-settings-row="skills.built-in"]')).toBeNull();
+  });
+
+  it('其他行的搜索命中不改作用域筛选', async () => {
+    await click('[data-skill-scope="external"]');
+    await act(async () => root.render(<SkillsSettings revealRowId="skills.load-local-skills" />));
+    await settle();
+    expect(
+      container.querySelector('[data-skill-scope="external"]')?.getAttribute('aria-pressed')
+    ).toBe('true');
+  });
 });

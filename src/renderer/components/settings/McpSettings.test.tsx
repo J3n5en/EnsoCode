@@ -425,4 +425,55 @@ describe('McpSettings', () => {
     expect(container.textContent).toContain('Add MCP server');
     expect(container.textContent).toContain('Import from local apps');
   });
+
+  const clickButton = async (label: string) => {
+    const btn = [...container.querySelectorAll('button')].find(
+      (item) => item.textContent?.trim() === label
+    ) as HTMLButtonElement | undefined;
+    expect(btn, label).not.toBeUndefined();
+    await act(async () => btn?.click());
+  };
+  const loadModeRow = () => container.querySelector('[data-settings-row="mcp.load-mode"]');
+
+  it('设置搜索命中 mcp.load-mode 时从 JSON 标签切回概览，选中项不变', async () => {
+    harness.servers = [fsServer, linearServer];
+    await act(async () => root.render(<McpSettings />));
+    await act(async () =>
+      (container.querySelector('[data-settings-row="mcp.mcp-2"]') as HTMLElement).click()
+    );
+    await clickButton('JSON source');
+    expect(loadModeRow()).toBeNull();
+
+    await act(async () => root.render(<McpSettings revealRowId="mcp.load-mode" />));
+    expect(loadModeRow()).not.toBeNull();
+    expect(container.querySelector('h2')?.textContent).toBe('Linear');
+
+    // 行 id 定位后仍保留，用户之后照样能切走
+    await clickButton('JSON source');
+    expect(container.querySelector('[data-mcp-editor]')?.getAttribute('data-mode')).toBe('json');
+  });
+
+  it('设置搜索命中 mcp.load-mode 时退出新建并清掉藏住全部服务器的筛选', async () => {
+    harness.servers = [fsServer];
+    await act(async () => root.render(<McpSettings />));
+    const deferredPill = [...container.querySelectorAll('button[aria-pressed]')].find((btn) =>
+      btn.textContent?.includes('On demand')
+    ) as HTMLButtonElement;
+    await act(async () => deferredPill.click());
+    expect(container.textContent).toContain('No results');
+    await clickButton('Add MCP server');
+    expect(loadModeRow()).toBeNull();
+
+    await act(async () => root.render(<McpSettings revealRowId="mcp.load-mode" />));
+    expect(container.querySelector('[data-mcp-editor]')).toBeNull();
+    expect(loadModeRow()).not.toBeNull();
+    expect(container.querySelector('h2')?.textContent).toBe('Filesystem');
+  });
+
+  it('其他行的搜索命中不打断当前标签', async () => {
+    await act(async () => root.render(<McpSettings />));
+    await clickButton('JSON source');
+    await act(async () => root.render(<McpSettings revealRowId="mcp.root" />));
+    expect(container.querySelector('[data-mcp-editor]')?.getAttribute('data-mode')).toBe('json');
+  });
 });
