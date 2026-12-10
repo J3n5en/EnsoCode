@@ -175,3 +175,73 @@ describe('MCP 编辑器在连接配置与 JSON 源码之间切换', () => {
     expect(container.querySelector('.text-destructive')?.textContent).toBe('Invalid JSON');
   });
 });
+
+describe('MCP 编辑器的未保存改动', () => {
+  const nameInput = () =>
+    [...container.querySelectorAll<HTMLInputElement>('input')].find(
+      (input) => input.value === 'Filesystem'
+    );
+  const renderTracked = async (server: McpServerEntry | 'new', initialMode: 'form' | 'json') => {
+    const dirty = vi.fn();
+    const control = createRef<McpEditorModeControl>();
+    await act(async () =>
+      root.render(
+        <McpServerEditor
+          server={server}
+          initialMode={initialMode}
+          modeControl={control}
+          onDirtyChange={dirty}
+        />
+      )
+    );
+    return { dirty, control };
+  };
+
+  it('表单改了才算有改动，改回原值又算没改', async () => {
+    const { dirty } = await renderTracked(fsServer, 'form');
+    expect(dirty).toHaveBeenLastCalledWith(false);
+    await typeInto(commandInput()!, 'uvx');
+    expect(dirty).toHaveBeenLastCalledWith(true);
+    await typeInto(commandInput()!, 'npx');
+    expect(dirty).toHaveBeenLastCalledWith(false);
+  });
+
+  it('只切 JSON 与表单、不改内容不算有改动', async () => {
+    const { dirty, control } = await renderTracked(fsServer, 'json');
+    expect(dirty).toHaveBeenLastCalledWith(false);
+    await act(async () => {
+      control.current!.switchMode('form');
+    });
+    expect(dirty).toHaveBeenLastCalledWith(false);
+    await act(async () => {
+      control.current!.switchMode('json');
+    });
+    expect(dirty).toHaveBeenLastCalledWith(false);
+  });
+
+  it('JSON 改坏了也算有改动', async () => {
+    const { dirty } = await renderTracked(fsServer, 'json');
+    await typeInto(codeEditor()!, '{ "type": ');
+    expect(dirty).toHaveBeenLastCalledWith(true);
+  });
+
+  it('名称改了算有改动', async () => {
+    const { dirty } = await renderTracked(fsServer, 'form');
+    await typeInto(nameInput()!, 'Files');
+    expect(dirty).toHaveBeenLastCalledWith(true);
+  });
+
+  it('新建表单空着不算有改动，填了才算', async () => {
+    const { dirty } = await renderTracked('new', 'form');
+    expect(dirty).toHaveBeenLastCalledWith(false);
+    await typeInto(commandInput()!, 'npx');
+    expect(dirty).toHaveBeenLastCalledWith(true);
+  });
+
+  it('卸载时撤销改动标记', async () => {
+    const { dirty } = await renderTracked(fsServer, 'form');
+    await typeInto(commandInput()!, 'uvx');
+    await act(async () => root.render(<div />));
+    expect(dirty).toHaveBeenLastCalledWith(false);
+  });
+});

@@ -6,6 +6,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { McpServerStatus } from '@/stores/mcpStatus';
 import { McpSettings } from './McpSettings';
+import { SettingsLeaveGuardProvider } from './settingsLeaveGuard';
 
 const fsServer: McpServerEntry = {
   id: 'mcp-1',
@@ -94,19 +95,26 @@ vi.mock('./McpEditDialog', async () => {
       server,
       initialMode,
       modeControl,
+      onDirtyChange,
       onSaved,
       onCancel,
     }: {
       server: McpServerEntry | 'new';
       initialMode?: Mode;
       modeControl?: React.Ref<{ switchMode: (next: Mode) => boolean }>;
+      onDirtyChange?: (dirty: boolean) => void;
       onSaved?: (serverId?: string) => void;
       onCancel?: () => void;
     }) => {
       const [mode, setMode] = React.useState<Mode>(initialMode ?? 'form');
+      const [dirty, setDirty] = React.useState(false);
       React.useEffect(() => {
         harness.editorMounts += 1;
       }, []);
+      React.useEffect(() => {
+        onDirtyChange?.(dirty);
+        return () => onDirtyChange?.(false);
+      }, [dirty, onDirtyChange]);
       React.useImperativeHandle(modeControl, () => ({
         switchMode: (next: Mode) => {
           harness.switchCalls.push(next);
@@ -126,6 +134,9 @@ vi.mock('./McpEditDialog', async () => {
             onClick={() => onSaved?.(server === 'new' ? 'mcp-new' : server.id)}
           >
             Save
+          </button>
+          <button type="button" data-editor-edit="" onClick={() => setDirty(true)}>
+            Edit
           </button>
           {onCancel && (
             <button type="button" data-editor-cancel="" onClick={onCancel}>
@@ -564,5 +575,114 @@ describe('McpSettings', () => {
     ) as HTMLButtonElement;
     await act(async () => readyPill.click());
     expect(container.querySelector('h2')?.textContent).toBe('Filesystem');
+  });
+
+  const editInEditor = () =>
+    act(async () => (container.querySelector('[data-editor-edit]') as HTMLElement).click());
+  const confirmTitle = () => container.querySelector('[data-confirm-dialog] p')?.textContent;
+  const accept = () =>
+    act(async () => (container.querySelector('[data-confirm-accept]') as HTMLElement).click());
+  const cancel = () =>
+    act(async () => (container.querySelector('[data-confirm-cancel]') as HTMLElement).click());
+
+  it('编辑器有未保存改动时切回概览先确认：取消留在原标签，确认才切走', async () => {
+    await act(async () => root.render(<McpSettings />));
+    await clickButton('Connection config');
+    await editInEditor();
+    await clickButton('Overview');
+    expect(confirmTitle()).toBe('Unsaved changes');
+    expect(container.querySelector('[data-mcp-editor]')).not.toBeNull();
+
+    await cancel();
+    expect(activeTab()).toBe('Connection config');
+    expect(container.querySelector('[data-mcp-editor]')).not.toBeNull();
+
+    await clickButton('Overview');
+    await accept();
+    expect(activeTab()).toBe('Overview');
+    expect(container.querySelector('[data-mcp-editor]')).toBeNull();
+  });
+
+  it('没改动时切回概览不弹确认', async () => {
+    await act(async () => root.render(<McpSettings />));
+    await clickButton('Connection config');
+    await clickButton('Overview');
+    expect(confirmTitle()).toBeUndefined();
+    expect(activeTab()).toBe('Overview');
+  });
+
+  it('编辑器有未保存改动时换服务器、新建都先确认', async () => {
+    harness.servers = [fsServer, linearServer];
+    await act(async () => root.render(<McpSettings />));
+    await clickButton('JSON source');
+    await editInEditor();
+
+    await act(async () =>
+      (container.querySelector('[data-settings-row="mcp.mcp-2"]') as HTMLElement).click()
+    );
+    expect(confirmTitle()).toBe('Unsaved changes');
+    expect(container.querySelector('h2')?.textContent).toBe('Filesystem');
+    await cancel();
+
+    await clickButton('Add MCP server');
+    expect(confirmTitle()).toBe('Unsaved changes');
+    expect(container.querySelector('[data-mcp-editor]')?.getAttribute('data-server')).toBe('mcp-1');
+
+    await accept();
+    expect(container.querySelector('[data-mcp-editor]')?.getAttribute('data-server')).toBe('new');
+  });
+
+  it('新建表单有改动时点别的服务器也先确认', async () => {
+    await act(async () => root.render(<McpSettings />));
+    await clickButton('Add MCP server');
+    await editInEditor();
+    await act(async () =>
+      (container.querySelector('[data-settings-row="mcp.mcp-1"]') as HTMLElement).click()
+    );
+    expect(confirmTitle()).toBe('Unsaved changes');
+    expect(container.querySelector('[data-mcp-editor]')?.getAttribute('data-server')).toBe('new');
+  });
+
+  it('编辑器有未保存改动时换筛选把它筛掉，详情仍留在它上面', async () => {
+    harness.servers = [fsServer, linearServer];
+    await act(async () => root.render(<McpSettings />));
+    await clickButton('Connection config');
+    await editInEditor();
+    const deferredPill = [...container.querySelectorAll('button[aria-pressed]')].find((btn) =>
+      btn.textContent?.includes('On demand')
+    ) as HTMLButtonElement;
+    await act(async () => deferredPill.click());
+    expect(container.querySelector('[data-mcp-editor]')?.getAttribute('data-server')).toBe('mcp-1');
+  });
+
+  it('编辑器有未保存改动时，设置搜索命中 mcp.load-mode 也先确认', async () => {
+    await act(async () => root.render(<McpSettings />));
+    await clickButton('Connection config');
+    await editInEditor();
+    await act(async () => root.render(<McpSettings revealRowId="mcp.load-mode" />));
+    expect(confirmTitle()).toBe('Unsaved changes');
+    expect(container.querySelector('[data-mcp-editor]')).not.toBeNull();
+    await accept();
+    expect(container.querySelector('[data-settings-row="mcp.load-mode"]')).not.toBeNull();
+  });
+
+  it('有未保存改动时向设置导航登记离开提示，改动没了就撤销', async () => {
+    const register = vi.fn();
+    await act(async () =>
+      root.render(
+        <SettingsLeaveGuardProvider value={register}>
+          <McpSettings />
+        </SettingsLeaveGuardProvider>
+      )
+    );
+    await clickButton('Connection config');
+    expect(register).toHaveBeenLastCalledWith(null);
+    await editInEditor();
+    expect(register).toHaveBeenLastCalledWith(
+      'Your edits to this MCP server have not been saved. Discard them?'
+    );
+    await clickButton('Overview');
+    await accept();
+    expect(register).toHaveBeenLastCalledWith(null);
   });
 });
