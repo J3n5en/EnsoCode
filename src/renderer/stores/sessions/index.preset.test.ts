@@ -104,7 +104,6 @@ async function seed(overrides: Record<string, unknown> = {}): Promise<string> {
     presetId: 'default',
     ...overrides,
   };
-  if (next.sessionFile == null) delete next.sessionFile;
   sessionsModule.useSessionsStore.setState({
     conversations: { [id]: next },
     order: [id],
