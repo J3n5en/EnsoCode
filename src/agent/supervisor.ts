@@ -376,7 +376,7 @@ import {
   type EvictionCandidate,
   selectEvictable,
 } from './sessionEviction';
-import { branchSessionFromPersistedFile, resolveForkLeafId } from './sessionFork';
+import { branchSessionFromPersistedFile, leafInOpenTurn, resolveForkLeafId } from './sessionFork';
 import { createSessionCommandTool } from './sessionShell';
 import { sessionTempDir } from './sessionTempDir';
 import { killRunGroup, sweepOrphanRuns } from './shell/detachedRun';
@@ -2936,7 +2936,8 @@ export class SessionSupervisor {
         return;
       case 'fork': {
         const managed = this.must(command.identity);
-        if (managed.status !== 'idle' || managed.childIdentity) {
+        // 子会话和 failed 不能分叉。running 可以，但只从已经写完的轮次。
+        if (managed.childIdentity || managed.status === 'failed') {
           this.options.emit({
             type: 'fork-done',
             identity: managed.identity,
@@ -2946,13 +2947,14 @@ export class SessionSupervisor {
           });
           return;
         }
+        const branch = managed.session.sessionManager.getBranch();
         const entryId = resolveForkLeafId(
-          managed.session.sessionManager.getBranch(),
+          branch,
           command.entryId
             ? { entryId: command.entryId }
             : { turnIndexFromEnd: command.turnIndexFromEnd ?? 0 }
         );
-        if (!entryId) {
+        if (!entryId || leafInOpenTurn(managed.status, branch, entryId)) {
           this.options.emit({
             type: 'fork-done',
             identity: managed.identity,

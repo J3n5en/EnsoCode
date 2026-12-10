@@ -8,7 +8,11 @@ export type ForkBranchEntry = {
   id: string;
   type: string;
   customType?: string;
-  message?: { role: string };
+  message?: {
+    role: string;
+    content?: unknown;
+    toolCallId?: string;
+  };
 };
 
 /** 轮次输入：用户消息或插件投递，都开启新一轮并进入模型上下文 */
@@ -42,6 +46,47 @@ export function resolveForkLeafId(
     if (branch[i].type === 'message' || branch[i].type === 'custom_message') leaf = i;
   }
   return branch[leaf]?.id;
+}
+
+/**
+ * 运行中只拒绝「叶子落在最后一轮，且这一轮还没写完」。
+ * 没写完：最后一条轮次输入之后没有 assistant / 上下文消息，或 assistant 里的 toolCall 没有对应 toolResult。
+ * 当前用户消息还没落盘时，磁盘上的最后一轮是上一轮完整轮，可以分叉。idle 不拦。
+ */
+export function leafInOpenTurn(
+  status: string,
+  branch: readonly ForkBranchEntry[],
+  leafId: string
+): boolean {
+  if (status !== 'running') return false;
+  let lastInput = -1;
+  for (let i = 0; i < branch.length; i++) {
+    if (isTurnInputEntry(branch[i])) lastInput = i;
+  }
+  if (lastInput < 0) return false;
+  const leafIndex = branch.findIndex((entry) => entry.id === leafId);
+  if (leafIndex < lastInput) return false;
+  let hasContext = false;
+  const calls: string[] = [];
+  const results = new Set<string>();
+  for (let i = lastInput + 1; i < branch.length; i++) {
+    const entry = branch[i];
+    if (entry.type !== 'message' && entry.type !== 'custom_message') continue;
+    hasContext = true;
+    const message = entry.message;
+    if (!message || entry.type !== 'message') continue;
+    if (message.role === 'assistant' && Array.isArray(message.content)) {
+      for (const part of message.content) {
+        if (!part || typeof part !== 'object') continue;
+        const block = part as { type?: string; id?: string; toolCallId?: string };
+        if (block.type !== 'toolCall') continue;
+        calls.push(block.id ?? block.toolCallId ?? '');
+      }
+    }
+    if (message.role === 'toolResult' && message.toolCallId) results.add(message.toolCallId);
+  }
+  if (!hasContext) return true;
+  return calls.some((id) => !id || !results.has(id));
 }
 
 export function branchSessionAtLeaf(

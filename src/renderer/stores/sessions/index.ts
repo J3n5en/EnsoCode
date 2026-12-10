@@ -107,6 +107,7 @@ import {
   canWakeConversationForRewind,
   extractRewindDraft,
   forkAnchorForTurnKey,
+  forkAnchorIsOpenTurn,
   forkDepth,
   MAX_FORK_DEPTH,
   resolveRewindTarget,
@@ -5619,13 +5620,15 @@ async function forkConversation(
   const source = get().conversations[sourceId];
   if (
     !source?.started ||
-    source.status !== 'idle' ||
+    source.spawning ||
+    (source.status !== 'idle' && source.status !== 'running') ||
     source.parentId ||
     source.historyOnly ||
     forkDepth(get().conversations, sourceId) >= MAX_FORK_DEPTH
   ) {
     return null;
   }
+  if (source.status === 'running' && forkAnchorIsOpenTurn(source.messages, anchor)) return null;
   const targetId = await get().newConversation(source.projectId, {
     forkedFrom: {
       conversationId: source.id,

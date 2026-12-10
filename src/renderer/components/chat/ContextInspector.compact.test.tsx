@@ -63,7 +63,12 @@ describe('ContextInspector 压缩按钮', () => {
 describe('ContextInspector 从摘要分支', () => {
   const html = (others: Record<string, Record<string, unknown>>, forkedFrom?: string) => {
     harness.others = others;
-    harness.conversation = { started: true, forkedFromConversationId: forkedFrom };
+    harness.conversation = {
+      started: true,
+      status: 'idle',
+      sessionFile: '/tmp/session.jsonl',
+      forkedFromConversationId: forkedFrom,
+    };
     return renderToStaticMarkup(
       createElement(ContextInspector, {
         occupancy: { ...occupancy, compactedMessageCount: 3, compactionEntryId: 'e1' },
@@ -80,5 +85,34 @@ describe('ContextInspector 从摘要分支', () => {
     expect(html({ a: {}, b: { forkedFromConversationId: 'a' } }, 'b')).not.toContain(
       '>Conversation branch<'
     );
+  });
+
+  it('运行中且层级未到上限时显示，failed 与 spawning 不显示', () => {
+    harness.conversation = {
+      started: true,
+      status: 'running',
+      sessionFile: '/tmp/session.jsonl',
+    };
+    const running = renderToStaticMarkup(
+      createElement(ContextInspector, {
+        occupancy: { ...occupancy, compactedMessageCount: 3, compactionEntryId: 'e1' },
+        conversationId: 'c',
+      })
+    );
+    expect(running).toContain('>Conversation branch<');
+
+    for (const conversation of [
+      { started: true, status: 'failed', sessionFile: '/tmp/session.jsonl' },
+      { started: true, status: 'idle', spawning: true, sessionFile: '/tmp/session.jsonl' },
+    ]) {
+      harness.conversation = conversation;
+      const hidden = renderToStaticMarkup(
+        createElement(ContextInspector, {
+          occupancy: { ...occupancy, compactedMessageCount: 3, compactionEntryId: 'e1' },
+          conversationId: 'c',
+        })
+      );
+      expect(hidden).not.toContain('>Conversation branch<');
+    }
   });
 });
