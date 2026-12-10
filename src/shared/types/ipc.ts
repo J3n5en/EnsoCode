@@ -454,6 +454,7 @@ export const IPC_CHANNELS = {
   WORKTREE_REMOVE: 'worktree:remove',
   WORKTREE_REBUILD: 'worktree:rebuild',
   WORKTREE_REPO_CLEAN: 'worktree:repo-clean',
+  WORKTREE_MERGE: 'worktree:merge',
 
   // Agent 类型注册表 + 绑定 sender 的确定性 child 派发
   AGENT_TYPES_REGISTRY_LIST: 'agent-types:registry-list',

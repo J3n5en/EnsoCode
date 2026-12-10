@@ -901,6 +901,7 @@ export const IPC_PRODUCT_COVERAGE = {
   WORKTREE_REMOVE: surfaces('conversations.worktree.remove'),
   WORKTREE_REBUILD: surfaces('conversations.worktree.rebuild'),
   WORKTREE_REPO_CLEAN: surfaces('conversations.worktree.status'),
+  WORKTREE_MERGE: excluded('Desktop local safe worktree merge; no Enso capability.'),
   AGENT_TYPES_REGISTRY_LIST: surfaces('agent-types.list'),
   AGENT_MODEL_SELECTION_REGISTER: excluded(
     'Renderer submits only model selector ids; Main validates and signs selection binding.'

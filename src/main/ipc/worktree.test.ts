@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   btwRunning: vi.fn((_id: string) => false),
   remove: vi.fn(async () => {}),
   create: vi.fn(),
+  merge: vi.fn(),
   status: vi.fn(async (_record: SessionWorktree) => ({ exists: true, dirty: false, ahead: 0 })),
   rebuild: vi.fn(async (record: SessionWorktree) => ({ ...record, path: '/rebuilt' })),
 }));
@@ -56,6 +57,7 @@ vi.mock('../services/worktree/service', async (importOriginal) => ({
   collectWorktreeStatuses: (await importOriginal<typeof import('../services/worktree/service')>())
     .collectWorktreeStatuses,
   createSessionWorktree: mocks.create,
+  mergeWorktreeIntoBase: mocks.merge,
   rebuildSessionWorktree: mocks.rebuild,
   removeSessionWorktree: mocks.remove,
   repoIsClean: vi.fn(),
@@ -353,5 +355,102 @@ describe('move guard', () => {
     unbindSessionWorktree('target');
     expect(readRegistry().list()).toEqual([]);
     expect(mocks.remove).not.toHaveBeenCalled();
+  });
+});
+
+describe('worktree merge IPC', () => {
+  const mergedOk = (overrides?: Partial<{ worktreeRemoved: boolean; branchDeleted: boolean }>) => ({
+    ok: true as const,
+    value: {
+      sourceBranch: record.branch,
+      targetBranch: 'main',
+      strategy: 'fast-forward' as const,
+      previousHead: 'aaa',
+      mergedHead: 'bbb',
+      commitsMerged: 1,
+      worktreeRemoved: overrides?.worktreeRemoved ?? false,
+      branchDeleted: overrides?.branchDeleted ?? false,
+    },
+  });
+
+  it('rejects malformed payloads, non-main renderers and unknown conversations', async () => {
+    for (const bad of [
+      null,
+      'source',
+      [],
+      {},
+      { conversationId: '' },
+      { conversationId: 'source', targetBranch: 123 },
+      { conversationId: 'source', cleanup: 'yes' },
+    ]) {
+      expect(await invoke(IPC_CHANNELS.WORKTREE_MERGE, bad)).toMatchObject({
+        ok: false,
+        code: 'unavailable',
+      });
+    }
+    expect(
+      await mocks.handlers.get(IPC_CHANNELS.WORKTREE_MERGE)!(
+        { sender: { id: 2 } },
+        {
+          conversationId: 'source',
+        }
+      )
+    ).toMatchObject({ ok: false, code: 'unavailable' });
+    expect(await invoke(IPC_CHANNELS.WORKTREE_MERGE, { conversationId: 'unknown' })).toMatchObject({
+      ok: false,
+      code: 'unavailable',
+    });
+    expect(mocks.merge).not.toHaveBeenCalled();
+  });
+
+  it('uses authoritative worktree record, ignores attacker-supplied paths, and blocks when running', async () => {
+    mocks.treeRunning.mockImplementation((id: string) => id === 'source');
+    expect(await invoke(IPC_CHANNELS.WORKTREE_MERGE, { conversationId: 'source' })).toMatchObject({
+      ok: false,
+      code: 'running',
+    });
+    expect(mocks.merge).not.toHaveBeenCalled();
+    mocks.treeRunning.mockReturnValue(false);
+
+    mocks.merge.mockResolvedValueOnce(mergedOk());
+    const result = await invoke(IPC_CHANNELS.WORKTREE_MERGE, {
+      conversationId: 'source',
+      repoPath: '/attacker/repo',
+      path: '/attacker/wt',
+      targetBranch: 'main',
+    });
+    expect(result).toEqual(mergedOk());
+    expect(mocks.merge).toHaveBeenCalledWith(
+      record,
+      expect.objectContaining({ targetBranch: 'main', cleanup: false })
+    );
+    expect(readRegistry().get('source')).toEqual(record);
+  });
+
+  it('deletes registry binding on cleanup only when unshared, and preserves shared worktrees', async () => {
+    await invoke('worktree:bind', 'target', 'source');
+    mocks.merge.mockResolvedValueOnce(mergedOk());
+    const shared = await invoke(IPC_CHANNELS.WORKTREE_MERGE, {
+      conversationId: 'source',
+      cleanup: true,
+    });
+    expect(shared.ok).toBe(true);
+    expect(mocks.merge).toHaveBeenCalledWith(record, expect.objectContaining({ cleanup: false }));
+    expect(shared.value.cleanupWarning).toMatch(/share/i);
+    expect(readRegistry().get('source')).toEqual(record);
+
+    // 移除另一个绑定后，单独占用的 worktree 允许物理清理并注销登记
+    await invoke(IPC_CHANNELS.WORKTREE_REMOVE, 'target');
+    mocks.merge.mockResolvedValueOnce(mergedOk({ worktreeRemoved: true, branchDeleted: true }));
+    const cleaned = await invoke(IPC_CHANNELS.WORKTREE_MERGE, {
+      conversationId: 'source',
+      cleanup: true,
+    });
+    expect(cleaned).toEqual(mergedOk({ worktreeRemoved: true, branchDeleted: true }));
+    expect(mocks.merge).toHaveBeenLastCalledWith(
+      record,
+      expect.objectContaining({ cleanup: true })
+    );
+    expect(readRegistry().get('source')).toBeUndefined();
   });
 });

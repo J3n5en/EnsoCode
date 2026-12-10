@@ -17,6 +17,8 @@ import { stopProcessesUnder } from './procs';
 import { seedWorktreeDependencies } from './seed';
 import { worktreeTrash } from './trash';
 
+export { deleteMergedBranch, type MergeWorktreeOptions, mergeWorktreeIntoBase } from './merge';
+
 function git(cwd: string, ...args: string[]): Promise<string> {
   return gitRun(cwd, args);
 }

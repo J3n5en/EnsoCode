@@ -91,3 +91,46 @@ export interface WorkspaceBranchSwitchRequest {
 export type WorkspaceBranchSwitchResult =
   | { ok: true; value: WorkspaceBranchChange }
   | WorkspaceBranchFailure;
+
+export type WorktreeMergeErrorCode =
+  | 'unavailable'
+  | 'invalid-branch'
+  | 'busy'
+  | 'running'
+  | 'worktree-missing'
+  | 'worktree-dirty'
+  | 'repo-dirty'
+  | 'target-branch-missing'
+  | 'same-branch'
+  | 'no-commits-ahead'
+  | 'merge-conflict'
+  | 'git-error';
+
+export interface WorktreeMergeRequest {
+  conversationId: string;
+  /** 目标本地分支，缺省使用 worktree 创建时的 baseBranch */
+  targetBranch?: string;
+  /** 合并成功后是否安全清理 worktree 与已合并分支（默认 false） */
+  cleanup?: boolean;
+}
+
+export interface WorktreeMergeSuccess {
+  sourceBranch: string;
+  targetBranch: string;
+  strategy: 'fast-forward' | 'merge-commit';
+  previousHead: string;
+  mergedHead: string;
+  commitsMerged: number;
+  worktreeRemoved: boolean;
+  branchDeleted: boolean;
+  cleanupWarning?: string;
+}
+
+export interface WorktreeMergeFailure {
+  ok: false;
+  code: WorktreeMergeErrorCode;
+  error: string;
+  conflictedFiles?: string[];
+}
+
+export type WorktreeMergeResult = { ok: true; value: WorktreeMergeSuccess } | WorktreeMergeFailure;

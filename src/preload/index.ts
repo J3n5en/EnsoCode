@@ -338,6 +338,8 @@ import type {
   WorkspaceBranchesResult,
   WorkspaceBranchSwitchRequest,
   WorkspaceBranchSwitchResult,
+  WorktreeMergeRequest,
+  WorktreeMergeResult,
   WorktreeStatus,
 } from '@shared/types/worktree';
 import type { UpdateChannel } from '@shared/updater/channel';
@@ -1877,6 +1879,8 @@ const electronAPI = {
       projectId: string
     ): Promise<{ ok: true; value: boolean } | { ok: false; error: string }> =>
       ipcRenderer.invoke(IPC_CHANNELS.WORKTREE_REPO_CLEAN, projectId),
+    merge: (request: WorktreeMergeRequest): Promise<WorktreeMergeResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.WORKTREE_MERGE, request),
   },
   mcp: {
     authorize: (serverId: string): Promise<{ ok: boolean; error?: string }> =>

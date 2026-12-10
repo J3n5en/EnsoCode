@@ -15,6 +15,7 @@ import type {
   WorkspaceBranchesResult,
   WorkspaceBranchFailure,
   WorkspaceBranchSwitchResult,
+  WorktreeMergeResult,
   WorktreeStatus,
 } from '@shared/types/worktree';
 import { resolveWorktreeRoot } from '@shared/worktreeRoot';
@@ -40,6 +41,7 @@ import {
   collectWorktreeStatuses,
   createSessionWorktree,
   deleteUntouchedSessionBranch,
+  mergeWorktreeIntoBase,
   rebuildSessionWorktree,
   removeSessionWorktree,
   repoIsClean,
@@ -302,7 +304,7 @@ function workspaceContext(conversationId: string) {
 }
 
 function workspaceRoots(cwd: string): string[] {
-  return (getSourceAuthorityRegistry()?.projection().conversations ?? [])
+  return (getSourceAuthorityRegistry()?.projection?.().conversations ?? [])
     .filter((conversation) => {
       const context = workspaceContext(conversation.conversationId);
       return context && physicalPath(context.path) === physicalPath(cwd);
@@ -823,6 +825,121 @@ export function registerWorktreeHandlers(): void {
         return { ok: true, value: await repoIsClean(repoPath) };
       } catch (error) {
         return fail(error);
+      }
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.WORKTREE_MERGE,
+    async (event, request: unknown): Promise<WorktreeMergeResult> => {
+      if (
+        !isMainRenderer(event.sender.id) ||
+        !request ||
+        typeof request !== 'object' ||
+        Array.isArray(request) ||
+        !('conversationId' in request) ||
+        !isNonEmptyString(request.conversationId) ||
+        ('targetBranch' in request &&
+          request.targetBranch !== undefined &&
+          typeof request.targetBranch !== 'string') ||
+        ('cleanup' in request &&
+          request.cleanup !== undefined &&
+          typeof request.cleanup !== 'boolean')
+      ) {
+        return { ok: false, code: 'unavailable', error: 'Invalid worktree merge request.' };
+      }
+      const conversationId = request.conversationId;
+      const targetBranch =
+        'targetBranch' in request && typeof request.targetBranch === 'string'
+          ? request.targetBranch
+          : undefined;
+      const cleanup = 'cleanup' in request && request.cleanup === true;
+
+      const record = ensureRegistry().get(conversationId);
+      const authority = activeRoot(conversationId);
+      const repoPath = record ? resolveRepoPath(record.projectId) : null;
+      if (
+        !record ||
+        !authority ||
+        !repoPath ||
+        authority.projectId !== record.projectId ||
+        physicalPath(repoPath) !== physicalPath(record.repoPath)
+      ) {
+        return {
+          ok: false,
+          code: 'unavailable',
+          error: 'Worktree is unavailable for this conversation.',
+        };
+      }
+
+      const bindings = ensureRegistry().bindings(record);
+      const affectedRoots = [
+        ...new Set([
+          conversationId,
+          ...bindings.map((binding) => binding.conversationId),
+          ...workspaceRoots(record.path),
+          ...workspaceRoots(record.repoPath),
+        ]),
+      ];
+      if (
+        bindingConversations.has(conversationId) ||
+        workspaceOperation(record.path) ||
+        workspaceOperation(record.repoPath) ||
+        affectedRoots.some(sessionWorktreeBusy)
+      ) {
+        return { ok: false, code: 'busy', error: 'Workspace operation in progress.' };
+      }
+      if (
+        affectedRoots.some(
+          (id) => agentSessionIndex.workspaceTreeRunning(id) || agentSessionIndex.btwTreeRunning(id)
+        )
+      ) {
+        return {
+          ok: false,
+          code: 'running',
+          error: 'A session using this workspace is running.',
+        };
+      }
+
+      const releaseWorktree = lockWorktree(record.path);
+      const releaseRepo =
+        physicalPath(record.repoPath) !== physicalPath(record.path)
+          ? lockWorktree(record.repoPath)
+          : undefined;
+      try {
+        const currentBindings = ensureRegistry().bindings(record);
+        const sharedWithOthers = currentBindings.length > 1;
+        const allowPhysicalCleanup = cleanup && !sharedWithOthers;
+        const result = await mergeWorktreeIntoBase(record, {
+          ...(targetBranch !== undefined ? { targetBranch } : {}),
+          cleanup: allowPhysicalCleanup,
+          root: worktreesRoot(),
+        });
+        if (result.ok) {
+          if (allowPhysicalCleanup && result.value.worktreeRemoved) {
+            ensureRegistry().delete(conversationId);
+          } else if (cleanup && sharedWithOthers) {
+            return {
+              ok: true,
+              value: {
+                ...result.value,
+                cleanupWarning:
+                  'Merged successfully; worktree kept because other conversations still share it.',
+              },
+            };
+          }
+        }
+        return result;
+      } catch (error) {
+        return {
+          ok: false,
+          code: 'git-error',
+          error: error instanceof Error ? error.message : String(error),
+        };
+      } finally {
+        invalidateStatusCache();
+        releaseRepo?.();
+        releaseWorktree();
       }
     }
   );
