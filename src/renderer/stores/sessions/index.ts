@@ -403,6 +403,11 @@ export interface Conversation extends SessionProjection {
   historyLoading?: boolean;
   /** 准备（spawn / 读历史 / 等快照）超时降级：显示空态 + 重试，不代表已同步；不持久化 */
   syncStalled?: boolean;
+  /**
+   * 读历史明确失败（ok:false 或 invoke reject）：可重试降级态，显示空态 + 重试，
+   * 但不写 historyLoadAttempted，所以重挂载/重试仍会重新发读。不持久化。
+   */
+  historyLoadFailed?: boolean;
   /** 手动重读在途（菜单项禁用 / 反馈）；不持久化 */
   reloading?: boolean;
   /** 父会话专有：在编 coworker id 列表（驱动 tab 条） */
@@ -4085,6 +4090,7 @@ export const useSessionsStore = create<SessionsState>()(
           set((state) =>
             patch(state, id, {
               syncStalled: undefined,
+              historyLoadFailed: undefined,
               historyLoadAttempted: undefined,
               ...(stuckSpawn ? { spawning: false } : {}),
             })
@@ -5057,6 +5063,14 @@ async function hydrateParentHistoryTail(conversationId: string): Promise<void> {
     return;
   const read = window.electronAPI.agent.readParentHistoryTail;
   if (!read) return;
+  // 重新发读：上次的失败降级作废，回到「正在读取历史…」，避免拿着旧结论等这一次回包
+  if (current.historyLoadFailed) {
+    useSessionsStore.setState((state) =>
+      state.conversations[conversationId]
+        ? patch(state, conversationId, { historyLoadFailed: undefined })
+        : state
+    );
+  }
   parentTailInFlight.add(conversationId);
   const attemptAt = Date.now();
   parentTailInFlightAt.set(conversationId, attemptAt);
@@ -5067,7 +5081,12 @@ async function hydrateParentHistoryTail(conversationId: string): Promise<void> {
         result.priorGenerations &&
         (result.priorGenerations.pages.length > 0 || result.priorGenerations.cursor !== null)
     );
-    if (!result.ok || (result.messages.length === 0 && !hasPrior)) {
+    // 读失败不是「没有历史」：置永久位会让会话变成静默空态，重挂载也不再重读
+    if (!result.ok) {
+      markParentHistoryFailed(conversationId);
+      return;
+    }
+    if (result.messages.length === 0 && !hasPrior) {
       markParentHistoryAttempted(conversationId);
       return;
     }
@@ -5089,12 +5108,15 @@ async function hydrateParentHistoryTail(conversationId: string): Promise<void> {
           historyBaseIndex: result.baseIndex > 0 ? result.baseIndex : undefined,
           ...(result.priorGenerations ? { priorGenerations: result.priorGenerations } : {}),
           ...(result.messages.length === 0 && hasPrior ? { historyLoadAttempted: true } : {}),
+          // 晚到的读成功：降级标记一起作废，否则时间线停在空态直到用户切走再切回
+          syncStalled: undefined,
+          historyLoadFailed: undefined,
         },
       },
     });
   } catch {
-    // 尾巴失败不挡 resume；worker 快照仍能补回正文
-    markParentHistoryAttempted(conversationId);
+    // 尾巴失败不挡 resume，但也不能当成「没有历史」：留可重试降级态，重挂载会重读
+    markParentHistoryFailed(conversationId);
   } finally {
     if (parentTailInFlightAt.get(conversationId) === attemptAt) {
       parentTailInFlight.delete(conversationId);
@@ -5109,6 +5131,20 @@ function markParentHistoryAttempted(conversationId: string): void {
     const conversation = state.conversations[conversationId];
     if (!conversation || conversation.historyLoadAttempted) return state;
     return patch(state, conversationId, { historyLoadAttempted: true });
+  });
+}
+
+/**
+ * 尾窗读失败：降级成可重试空态（文案 + 重新同步），但不置 historyLoadAttempted。
+ * 置了那次永久位就是静默且永久：普通空态、无文案无重试、重挂载也不重读。
+ */
+function markParentHistoryFailed(conversationId: string): void {
+  useSessionsStore.setState((state) => {
+    const conversation = state.conversations[conversationId];
+    if (!conversation || conversation.historyLoadAttempted || conversation.historyLoadFailed) {
+      return state;
+    }
+    return patch(state, conversationId, { historyLoadFailed: true });
   });
 }
 
@@ -5209,6 +5245,7 @@ function hydrateViewedOnTransition(conversationId: string, conversation: Convers
   if (
     conversation.parentId ||
     conversation.syncStalled ||
+    conversation.historyLoadFailed ||
     conversation.status === 'running' ||
     conversation.messages.length > 0 ||
     parentTailInFlight.has(conversationId) ||
@@ -5245,13 +5282,52 @@ function isRunningEmptyCandidate(conversation: Conversation): boolean {
   );
 }
 
+type PreparingPhase = 'loading' | 'running' | 'stalled';
+
+/**
+ * 空正文待补水的三种态。降级（syncStalled）仍留在候选里：超时只该是「等不动了」，
+ * 不该是终态，晚到的读或下一次重拉还能把它救回来。读失败（historyLoadFailed）有明确
+ * 答复，不留在候选里，否则会对「文件不存在」这类答复无限重拉。
+ */
+function preparingPhase(conversation: Conversation): PreparingPhase | null {
+  if (conversation.messages.length > 0) return null;
+  if (conversation.historyLoadFailed) return null;
+  if (conversation.syncStalled) return 'stalled';
+  if (isPreparingStallCandidate(conversation)) return 'loading';
+  if (isRunningEmptyCandidate(conversation)) return 'running';
+  return null;
+}
+
+/**
+ * 尾窗自动重拉：挂住的读没有「settle 一次就够」的道理，只武装一次的话链路抖一下
+ * 就要用户切走再切回。每一次到点只要还在候选里就继续续拉，直到有答复。
+ */
+function armParentTailAutoRetry(candidate: string, repeat: boolean): void {
+  preparingAutoRetryTimer = setTimeout(() => {
+    preparingAutoRetryTimer = null;
+    const current = useSessionsStore.getState();
+    const latest = current.conversations[candidate];
+    const phase = latest ? preparingPhase(latest) : null;
+    if (viewedFromState(current) !== candidate || !latest || phase === null) return;
+    if (!latest.parentId && needsHistoryHydration(latest)) {
+      parentTailInFlight.delete(candidate);
+      parentTailInFlightAt.delete(candidate);
+      void hydrateParentHistoryTail(candidate);
+    }
+    // 降级后只续拉 jsonl 尾窗（幂等、便宜）；快照在降级前已要过一次，不再按 6s 轮询 worker
+    if (phase !== 'stalled' && needsWorkerSnapshot(latest)) {
+      void window.electronAPI.agent.requestSnapshot(candidate);
+    }
+    if (repeat) armParentTailAutoRetry(candidate, true);
+  }, PARENT_TAIL_RETRY_MS);
+}
+
 /** 兜底：准备超时降级为空态 + 重试；生成态（running）空正文只自动重拉、不降级 */
 function watchPreparingStall(state: SessionsState, viewed: string | null): void {
   const conversation = viewed ? state.conversations[viewed] : undefined;
-  const stalling = conversation ? isPreparingStallCandidate(conversation) : false;
-  const runningEmpty = conversation ? isRunningEmptyCandidate(conversation) : false;
-  const candidate = viewed && (stalling || runningEmpty) ? viewed : null;
-  const key = candidate ? `${candidate}\0${stalling ? 'loading' : 'running'}` : null;
+  const phase = conversation ? preparingPhase(conversation) : null;
+  const candidate = viewed && phase ? viewed : null;
+  const key = candidate ? `${candidate}\0${phase}` : null;
   if (key === preparingStallId) return;
   if (preparingStallTimer) clearTimeout(preparingStallTimer);
   if (preparingAutoRetryTimer) clearTimeout(preparingAutoRetryTimer);
@@ -5259,33 +5335,17 @@ function watchPreparingStall(state: SessionsState, viewed: string | null): void 
   preparingAutoRetryTimer = null;
   preparingStallId = key;
   if (!candidate) return;
-  const stillCandidate = (latest: Conversation) =>
-    stalling ? isPreparingStallCandidate(latest) : isRunningEmptyCandidate(latest);
-  // 6s 仍在准备且没正文：自动清掉可能挂死的尾窗去重位并静默补拉一次尾窗 + 快照，
-  // 等价于用户手动切走再切回，避免远程链路切后台恢复后一直停在「正在读取历史…」
-  preparingAutoRetryTimer = setTimeout(() => {
-    preparingAutoRetryTimer = null;
-    const current = useSessionsStore.getState();
-    const latest = current.conversations[candidate];
-    if (viewedFromState(current) !== candidate || !latest || !stillCandidate(latest)) {
-      return;
-    }
-    if (!latest.parentId && needsHistoryHydration(latest)) {
-      parentTailInFlight.delete(candidate);
-      parentTailInFlightAt.delete(candidate);
-      void hydrateParentHistoryTail(candidate);
-    }
-    if (needsWorkerSnapshot(latest)) {
-      void window.electronAPI.agent.requestSnapshot(candidate);
-    }
-  }, PARENT_TAIL_RETRY_MS);
-  if (!stalling) return;
+  // 6s 仍在准备且没正文：自动清掉可能挂死的尾窗去重位并静默补拉尾窗 + 快照，
+  // 等价于用户手动切走再切回，避免远程链路切后台恢复后一直停在「正在读取历史…」。
+  // 挂住（无答复）就一轮轮续拉到底；生成态只是补一次快照，不做长期重拉。
+  armParentTailAutoRetry(candidate, phase !== 'running');
+  if (phase !== 'loading') return;
   preparingStallTimer = setTimeout(() => {
     preparingStallTimer = null;
     preparingStallId = null;
     const current = useSessionsStore.getState();
     const latest = current.conversations[candidate];
-    if (viewedFromState(current) !== candidate || !latest || !isPreparingStallCandidate(latest)) {
+    if (viewedFromState(current) !== candidate || !latest || preparingPhase(latest) !== 'loading') {
       return;
     }
     // 挂住的尾窗读（远程隧道断线）不能继续占着去重位，否则重试也被吞掉
