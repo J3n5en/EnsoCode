@@ -1,9 +1,5 @@
-import { providerIdOfAccountKey } from '../types/oauthProviders';
 import { costOf, type PricingTable, resolvePricing } from './pricing';
 import type {
-  ProviderMonthlyModelUsage,
-  ProviderMonthlyUsage,
-  ProviderMonthlyUsageTotals,
   UsageDailyPoint,
   UsageModelRow,
   UsageProjectRow,
@@ -200,70 +196,5 @@ export function aggregateUsage(
     byProject: projectRows,
     unpricedModels: [...unpriced],
     pricing,
-  };
-}
-
-/** output 已含 reasoning。只在 output 小于 reasoning 时补上差额，避免把思考 token 算两次。 */
-function monthlyTokensOf(record: UsageRecord): number {
-  return (
-    record.input + record.cacheRead + record.cacheWrite + Math.max(record.output, record.reasoning)
-  );
-}
-
-function emptyMonthlyTotals(): ProviderMonthlyUsageTotals {
-  return { input: 0, cacheRead: 0, output: 0, reasoning: 0, tokens: 0, messages: 0 };
-}
-
-/**
- * 本地自然月 [月初, 下月初) 内，某个 provider（含 `#n` 账号）的 token 用量。
- * 不读网络，也不另存一份账。
- */
-export function aggregateProviderMonthlyUsage(
-  records: readonly UsageRecord[],
-  opts: { provider: string; now?: number }
-): ProviderMonthlyUsage {
-  const now = opts.now ?? Date.now();
-  const cursor = new Date(now);
-  const monthStartDate = new Date(cursor.getFullYear(), cursor.getMonth(), 1, 0, 0, 0, 0);
-  const monthEndDate = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1, 0, 0, 0, 0);
-  const monthStart = monthStartDate.getTime();
-  const monthEnd = monthEndDate.getTime();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const totals = emptyMonthlyTotals();
-  const byModel = new Map<string, ProviderMonthlyModelUsage>();
-
-  for (const record of records) {
-    if (providerIdOfAccountKey(record.provider) !== opts.provider) continue;
-    if (record.ts < monthStart || record.ts >= monthEnd) continue;
-    const tokens = monthlyTokensOf(record);
-    totals.input += record.input;
-    totals.cacheRead += record.cacheRead;
-    totals.output += record.output;
-    totals.reasoning += record.reasoning;
-    totals.tokens += tokens;
-    totals.messages += 1;
-
-    const row = byModel.get(record.model) ?? {
-      model: record.model,
-      ...emptyMonthlyTotals(),
-    };
-    row.input += record.input;
-    row.cacheRead += record.cacheRead;
-    row.output += record.output;
-    row.reasoning += record.reasoning;
-    row.tokens += tokens;
-    row.messages += 1;
-    byModel.set(record.model, row);
-  }
-
-  return {
-    provider: opts.provider,
-    month: `${monthStartDate.getFullYear()}-${pad(monthStartDate.getMonth() + 1)}`,
-    monthStart,
-    monthEnd,
-    totals,
-    byModel: [...byModel.values()].sort(
-      (a, b) => b.tokens - a.tokens || (a.model < b.model ? -1 : a.model > b.model ? 1 : 0)
-    ),
   };
 }

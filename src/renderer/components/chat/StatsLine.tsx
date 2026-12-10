@@ -1,14 +1,11 @@
-import { GOOGLE_AI_ULTRA_PROVIDER_ID } from '@shared/providers/googleAiUltra';
 import { lastStepInputSplit, type SessionStats, toUsageTotals } from '@shared/sessionStats';
 import {
   DEFAULT_STATUS_LINE_SEGMENTS,
   STATUS_LINE_SEGMENT_IDS,
   type StatusLineSegmentId,
-  statusLinePresetOf,
 } from '@shared/statusLine';
 import type { ModelProvider, OauthAccountUsage, Project } from '@shared/types';
 import type { ApprovalMode, ProjectedMessage, ThinkingLevel } from '@shared/types/agent';
-import type { ProviderMonthlyUsage } from '@shared/usage/types';
 import { VIRTUAL_PROVIDER_ID } from '@shared/virtualModels';
 import {
   Clock,
@@ -35,7 +32,6 @@ import {
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Popover, PopoverPopup, PopoverTrigger } from '@/components/ui/popover';
 import { fetchAccountUsage, USAGE_CACHE_TTL_MS, usageCache } from '@/hooks/useAccountUsage';
-import { useProviderMonthlyUsage } from '@/hooks/useProviderMonthlyUsage';
 import { useIsMobile } from '@/hooks/useViewport';
 import { type TFunction, useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
@@ -44,15 +40,15 @@ import { useMaterializedProviders } from '@/stores/modelDirectory/useProviders';
 import type { Conversation } from '@/stores/sessions';
 import { useSessionsStore } from '@/stores/sessions';
 import { chatProjectRoot } from '@/stores/sessions/chatChrome';
-import { computeStats, formatDuration, formatTokens } from '@/stores/sessions/stats';
+import { computeStats, formatDuration } from '@/stores/sessions/stats';
 import { useSettingsStore } from '@/stores/settings';
 import { ContextInspector } from './ContextInspector';
 import { CONTEXT_BAR_WARN_PERCENT, ContextBar, ContextMeter } from './ContextMeter';
 import { contextBarSegments } from './contextBreakdown';
 import { buildRequestBodySegment } from './requestBodySegment';
-import { CostDetail, GoogleAiUltraUsageDetail, ThroughputDetail } from './StatsDetails';
+import { CostDetail, ThroughputDetail } from './StatsDetails';
 import { StatusLineSettings } from './StatusLineSettings';
-import { isGoogleAiUltraSession, resolveSessionUsageAccount } from './sessionUsageAccount';
+import { resolveSessionUsageAccount } from './sessionUsageAccount';
 import {
   fitStatusLine,
   STATUS_LINE_GEAR_RESERVE_PX,
@@ -322,8 +318,7 @@ function buildSegmentValues(
   providers: readonly ModelProvider[],
   projects: readonly Project[],
   now: number,
-  usageData: OauthAccountUsage | undefined,
-  ultraUsage: ProviderMonthlyUsage | undefined
+  usageData: OauthAccountUsage | undefined
 ): Record<StatusLineSegmentId, SegmentValue | undefined> {
   const values: Record<StatusLineSegmentId, SegmentValue | undefined> = {
     model: undefined,
@@ -417,15 +412,7 @@ function buildSegmentValues(
   }
 
   // API-key 条目没有额度概念、拉取失败也不报错在状态栏上，两种情况都整段不产值
-  if (ultraUsage) {
-    values.usage = {
-      compact: t('Mo {{tokens}}', { tokens: formatTokens(ultraUsage.totals.tokens) }),
-      full: t('{{month}} · {{tokens}} (local estimate)', {
-        month: ultraUsage.month,
-        tokens: formatTokens(ultraUsage.totals.tokens),
-      }),
-    };
-  } else if (usageData && !usageData.error && usageData.windows.length > 0) {
+  if (usageData && !usageData.error && usageData.windows.length > 0) {
     const windows = usageData.windows;
     const maxPercent = Math.max(...windows.map((w) => w.usedPercent));
     const primary = windows[0];
@@ -483,7 +470,6 @@ export function StatsLine({ conversationId, cwd }: StatsLineProps) {
   // 渲染层第二道防线：见 sanitizeStatusLineSegments 注释；useMemo 保持引用稳定，
   // 只在 store 里的原始值真的变化时才重新计算，不会每次 render 都产生新数组打断记忆化。
   const enabledSegments = useMemo(() => sanitizeStatusLineSegments(rawSegments), [rawSegments]);
-  const isUltraSession = isGoogleAiUltraSession(providers, conversation);
   const [hoveredId, setHoveredId] = useState<StatusLineSegmentId | null>(null);
   // 上下文弹层打开期间保持展开：否则鼠标移向弹层时悬停段收起，居中的锚点横移，弹层跟着跳
   const [contextOpen, setContextOpen] = useState(false);
@@ -494,10 +480,9 @@ export function StatsLine({ conversationId, cwd }: StatsLineProps) {
   const [metrics, setMetrics] = useState<StatusLineMetrics>();
 
   const accountKey = useMemo(() => {
-    if (isUltraSession) return undefined;
     if (!enabledSegments.includes('usage')) return undefined;
     return resolveSessionUsageAccount(providers, conversation)?.accountKey;
-  }, [isUltraSession, enabledSegments, providers, conversation]);
+  }, [enabledSegments, providers, conversation]);
 
   // 只在真的需要走时钟的时候起 interval：duration 要 running 中才跳，sessionTime 只要启用就跳
   // （含空闲），usage 只要启用且能解析出账号就跳（驱动 TTL 到期重新拉取，不依赖"已经有数据"，
@@ -521,13 +506,6 @@ export function StatsLine({ conversationId, cwd }: StatsLineProps) {
     [conversation]
   );
   const stats = useMemo(() => computeStats(messages), [messages]);
-  const shouldShowUltra =
-    isUltraSession &&
-    (enabledSegments.includes('usage') || statusLinePresetOf(enabledSegments) === 'default');
-  const ultraUsage = useProviderMonthlyUsage(
-    shouldShowUltra ? GOOGLE_AI_ULTRA_PROVIDER_ID : undefined,
-    stats.steps
-  );
   const inputSplit = useMemo(() => lastStepInputSplit(messages), [messages]);
   const values = useMemo(
     () =>
@@ -540,19 +518,12 @@ export function StatsLine({ conversationId, cwd }: StatsLineProps) {
             labelProviders,
             projects,
             now,
-            usageData,
-            ultraUsage
+            usageData
           )
         : null,
-    [t, conversation, messages, stats, labelProviders, projects, now, usageData, ultraUsage]
+    [t, conversation, messages, stats, labelProviders, projects, now, usageData]
   );
-  const baseLayout = statusLineLayoutSegments(enabledSegments, isMobile);
-  const layoutSegments: readonly StatusLineSegmentId[] =
-    isUltraSession &&
-    !baseLayout.includes('usage') &&
-    statusLinePresetOf(enabledSegments) === 'default'
-      ? [...baseLayout, 'usage']
-      : baseLayout;
+  const layoutSegments = statusLineLayoutSegments(enabledSegments, isMobile);
   const visibleKey = values ? layoutSegments.filter((id) => values[id]).join(',') : '';
 
   // 隐藏测量层给出每段自然宽度；容器或文字宽度变化时重算，绘制前生效不闪
@@ -600,7 +571,6 @@ export function StatsLine({ conversationId, cwd }: StatsLineProps) {
     triggerWidth: metrics?.triggerWidth,
     moreWidth: metrics?.moreWidth,
     mobile: isMobile,
-    pinned: isUltraSession && values.usage ? ['usage'] : undefined,
   });
   const rowSegments = visibleSegments.filter(
     (id) => fit.inline.includes(id) || fit.hoverable.includes(id)
@@ -615,11 +585,9 @@ export function StatsLine({ conversationId, cwd }: StatsLineProps) {
       return <ThroughputDetail throughput={stats.throughput} />;
     if (id === 'tokens' && stats.costUsd !== undefined)
       return <CostDetail costUsd={stats.costUsd} />;
-    if (id === 'usage' && ultraUsage) return <GoogleAiUltraUsageDetail usage={ultraUsage} />;
     return null;
   };
   const segmentText = (id: StatusLineSegmentId, value: SegmentValue, detail: ReactNode) => {
-    if (id === 'usage' && ultraUsage && detail) return formatTokens(ultraUsage.totals.tokens);
     if (id !== 'speed' || !detail) return value.full;
     return stats.ttftAvgMs !== null ? formatTtftFull(t, stats.ttftAvgMs) : '';
   };
@@ -686,12 +654,11 @@ export function StatsLine({ conversationId, cwd }: StatsLineProps) {
         </div>
       )}
       {(rowSegments.length > 0 || showDetails) && (
-        <div className="flex min-w-0 flex-nowrap items-center gap-3">
+        <div className="flex min-w-0 flex-nowrap items-center gap-3 overflow-hidden">
           {rowSegments.map((id) => {
             const value = values[id];
             if (!value) return null;
             const detail = hoveredId === id ? segmentDetail(id) : null;
-            const alignEnd = rowSegments.length > 1 && id === rowSegments[rowSegments.length - 1];
             const segment = (
               <span
                 title={`${t(SEGMENT_LABEL_KEYS[id])} · ${value.full}`}
@@ -704,9 +671,8 @@ export function StatsLine({ conversationId, cwd }: StatsLineProps) {
                   <div
                     style={{ zIndex: Z_INDEX.TOOLTIP }}
                     className={cn(
-                      'pointer-events-none absolute bottom-full mb-1.5 overflow-hidden rounded-md border bg-popover px-2.5 py-1.5 text-popover-foreground shadow-md',
-                      alignEnd ? 'right-0' : '-translate-x-1/2 left-1/2',
-                      detail ? 'w-64' : 'w-max max-w-56'
+                      '-translate-x-1/2 pointer-events-none absolute bottom-full left-1/2 mb-1.5 overflow-hidden rounded-md border bg-popover px-2 py-1 text-popover-foreground shadow-md',
+                      detail ? 'w-60' : 'w-max max-w-56'
                     )}
                   >
                     <span className="break-words font-medium">{t(SEGMENT_LABEL_KEYS[id])}</span>

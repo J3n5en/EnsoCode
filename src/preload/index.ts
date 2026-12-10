@@ -344,11 +344,7 @@ import type { UpdateChannel } from '@shared/updater/channel';
 import type { AutoRestartMode } from '@shared/updater/idleRestart';
 import type { GoalUpstreamRetry, ProviderHealthSnapshot } from '@shared/upstreamRecovery';
 import type { BotUsageOverviewResult, BotUsageSummaryResult } from '@shared/usage/botUsage';
-import type {
-  ProviderMonthlyUsageResult,
-  UsageRangeDays,
-  UsageSummaryResult,
-} from '@shared/usage/types';
+import type { UsageRangeDays, UsageSummaryResult } from '@shared/usage/types';
 import type { TitleBarAppearance } from '@shared/windowControls';
 import type {
   WorkspaceSearchQueryRequest,
@@ -914,8 +910,6 @@ const electronAPI = {
   usage: {
     summary: (days: UsageRangeDays): Promise<UsageSummaryResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.USAGE_SUMMARY, days),
-    providerMonthly: (provider: string): Promise<ProviderMonthlyUsageResult> =>
-      ipcRenderer.invoke(IPC_CHANNELS.USAGE_PROVIDER_MONTHLY, provider),
   },
 
   privacyMask: {

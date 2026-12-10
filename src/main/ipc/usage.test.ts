@@ -4,10 +4,6 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   getUsageSummary: vi.fn(async () => ({ ok: true, summary: {} })),
-  getProviderMonthlyUsage: vi.fn(async () => ({
-    ok: true,
-    usage: { provider: 'google-ai-ultra' },
-  })),
 }));
 
 vi.mock('electron', () => ({
@@ -18,10 +14,7 @@ vi.mock('electron', () => ({
   },
 }));
 
-vi.mock('../services/usage/usageService', () => ({
-  getUsageSummary: mocks.getUsageSummary,
-  getProviderMonthlyUsage: mocks.getProviderMonthlyUsage,
-}));
+vi.mock('../services/usage/usageService', () => ({ getUsageSummary: mocks.getUsageSummary }));
 
 import { registerUsageHandlers } from './usage';
 
@@ -37,7 +30,6 @@ beforeAll(() => {
 
 beforeEach(() => {
   mocks.getUsageSummary.mockClear();
-  mocks.getProviderMonthlyUsage.mockClear();
 });
 
 describe('usage:summary 参数校验', () => {
@@ -53,39 +45,5 @@ describe('usage:summary 参数校验', () => {
     const result = await summaryHandler()({}, 7);
     expect(mocks.getUsageSummary).toHaveBeenCalledWith(7);
     expect(result).toEqual({ ok: true, summary: {} });
-  });
-});
-
-describe('usage:provider-monthly 参数校验', () => {
-  function monthlyHandler(): (...args: unknown[]) => unknown {
-    expect(IPC_CHANNELS.USAGE_PROVIDER_MONTHLY).toBe('usage:provider-monthly');
-    const handler = mocks.handlers.get(IPC_CHANNELS.USAGE_PROVIDER_MONTHLY);
-    expect(handler, 'provider monthly handler').toEqual(expect.any(Function));
-    return handler as (...args: unknown[]) => unknown;
-  }
-
-  it.each([
-    [''],
-    [' '],
-    ['google ai'],
-    ['../x'],
-    ['-nope'],
-    ['a'.repeat(65)],
-    [7],
-    [null],
-    [undefined],
-    [{}],
-  ])('非法 provider=%j 时直接拒绝，不调用 service', async (provider) => {
-    expect(await monthlyHandler()({}, provider)).toEqual({
-      ok: false,
-      error: 'Invalid provider',
-    });
-    expect(mocks.getProviderMonthlyUsage).not.toHaveBeenCalled();
-  });
-
-  it('合法 provider 透传给 service 并原样返回结果', async () => {
-    const result = await monthlyHandler()({}, 'google-ai-ultra');
-    expect(mocks.getProviderMonthlyUsage).toHaveBeenCalledWith('google-ai-ultra');
-    expect(result).toEqual({ ok: true, usage: { provider: 'google-ai-ultra' } });
   });
 });

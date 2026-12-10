@@ -8,10 +8,6 @@ vi.mock('../oauthProviders', () => ({ getRuntime: vi.fn() }));
 import { costOf, type PricingTable } from '@shared/usage/pricing';
 import { app } from 'electron';
 import { getRuntime } from '../oauthProviders';
-import * as usageAliases from './aliases';
-import { clearLedgerMemory } from './ledgerStore';
-import { buildUsageProjectAliases } from './projectLabel';
-import * as usageServiceModule from './usageService';
 import {
   buildPricingTable,
   getUsageSummary,
@@ -235,7 +231,7 @@ describe('getUsageSummary — 时间一致性快照', () => {
     );
 
     const result = await getUsageSummary(1);
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(result.error);
 
     // 单次调用若以调用起点 t1 为唯一时间快照：
@@ -243,130 +239,5 @@ describe('getUsageSummary — 时间一致性快照', () => {
     expect(result.summary.totals.messages).toBe(1);
     // 2) 计费使用 t1 时刻的促销价（$4.50），而非撕裂状态下的其它结果
     expect(result.summary.totals.cost).toBeCloseTo(4.5);
-  });
-});
-
-describe('getProviderMonthlyUsage', () => {
-  let tmp: string;
-  const now = new Date(2026, 8, 15, 12, 0, 0, 0).getTime();
-  const inMonth = new Date(2026, 8, 4, 9, 0, 0, 0).getTime();
-  const prevMonth = new Date(2026, 7, 31, 23, 0, 0, 0).getTime();
-
-  beforeEach(() => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-usage-monthly-'));
-    vi.spyOn(app, 'getPath').mockReturnValue(tmp);
-    vi.mocked(getRuntime).mockResolvedValue({ getModels: () => [] } as never);
-    // 同一文件里上一个用例已经把 worktree registry 绑死在另一份 userData 上。
-    // 别名不影响本用例要看的 jsonl / 账本去重。
-    vi.spyOn(usageAliases, 'loadUsageProjectAliases').mockReturnValue(buildUsageProjectAliases());
-    clearLedgerMemory();
-  });
-  afterEach(() => {
-    clearLedgerMemory();
-    vi.restoreAllMocks();
-    fs.rmSync(tmp, { recursive: true, force: true });
-  });
-
-  it('合并 jsonl 与账本，fork 共用的 entry id 只计一次，其它 provider 与上月不计', async () => {
-    const getProviderMonthlyUsage = (
-      usageServiceModule as {
-        getProviderMonthlyUsage?: (
-          provider: string,
-          now?: number
-        ) => Promise<{
-          ok: boolean;
-          usage?: { totals: { input: number; messages: number }; month: string };
-          error?: string;
-        }>;
-      }
-    ).getProviderMonthlyUsage;
-    expect(getProviderMonthlyUsage, 'getProviderMonthlyUsage').toEqual(expect.any(Function));
-
-    const sessionsDir = path.join(tmp, 'agent', 'sessions');
-    const ledgerDir = path.join(tmp, 'agent', 'usage-ledger');
-    fs.mkdirSync(sessionsDir, { recursive: true });
-    fs.mkdirSync(ledgerDir, { recursive: true });
-    const header = (id: string) =>
-      JSON.stringify({
-        type: 'session',
-        version: 3,
-        id,
-        timestamp: new Date(inMonth).toISOString(),
-        cwd: '/p/demo',
-      });
-    const line = (id: string, ts: number, provider: string, model: string, input: number) =>
-      JSON.stringify({
-        type: 'message',
-        id,
-        timestamp: new Date(ts).toISOString(),
-        message: {
-          role: 'assistant',
-          model,
-          provider,
-          content: [{ type: 'text', text: 'x' }],
-          usage: { input, output: 1, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
-          timestamp: ts,
-        },
-      });
-    const live = [
-      header('s-live'),
-      line('shared', inMonth, 'google-ai-ultra', 'gemini-4-neon', 100),
-      line('old', prevMonth, 'google-ai-ultra', 'gemini-4-neon', 999),
-      line('other', inMonth, 'google', 'gemini-2.5-pro', 999),
-    ].join('\n');
-    fs.writeFileSync(path.join(sessionsDir, 'live.jsonl'), `${live}\n`);
-    const fork = [
-      header('s-fork'),
-      line('shared', inMonth, 'google-ai-ultra', 'gemini-4-neon', 800),
-    ].join('\n');
-    fs.writeFileSync(path.join(sessionsDir, 'fork.jsonl'), `${fork}\n`);
-    fs.writeFileSync(
-      path.join(ledgerDir, 's-ledger.json'),
-      JSON.stringify({
-        sessionId: 's-ledger',
-        project: 'demo',
-        records: [
-          {
-            id: 'shared',
-            ts: inMonth,
-            model: 'gemini-4-neon',
-            provider: 'google-ai-ultra',
-            project: 'demo',
-            sessionId: 's-ledger',
-            input: 5_000,
-            output: 1,
-            cacheRead: 0,
-            cacheWrite: 0,
-            reasoning: 0,
-          },
-          {
-            id: 'ledger-only',
-            ts: inMonth,
-            model: 'gemini-4-hydrogen',
-            provider: 'google-ai-ultra#2',
-            project: 'demo',
-            sessionId: 's-ledger',
-            input: 7,
-            output: 1,
-            cacheRead: 0,
-            cacheWrite: 0,
-            reasoning: 0,
-          },
-        ],
-        spans: [],
-        activeMs: 0,
-        userMessages: 0,
-      })
-    );
-
-    const result = await getProviderMonthlyUsage!('google-ai-ultra', now);
-    expect(result.ok).toBe(true);
-    if (!result.ok || !result.usage) throw new Error(result.error);
-    expect(result.usage.month).toBe('2026-09');
-    // live 的 shared 只留一份（100 或 fork 的 800），账本同 id 的 5000 与上月/其它 provider 都不进
-    expect([100 + 7, 800 + 7]).toContain(result.usage.totals.input);
-    expect(result.usage.totals.messages).toBe(2);
-    expect(result.usage.totals.input).not.toBe(100 + 800 + 7);
-    expect(result.usage.totals.input).not.toBe(5_000 + 7);
   });
 });

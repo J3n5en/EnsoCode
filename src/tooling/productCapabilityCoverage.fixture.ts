@@ -1163,9 +1163,6 @@ export const IPC_PRODUCT_COVERAGE = {
   USAGE_SUMMARY: excluded(
     'Read-only local token usage aggregation for the Settings → Usage panel.'
   ),
-  USAGE_PROVIDER_MONTHLY: excluded(
-    'Read-only local monthly token usage for subscription status bar display.'
-  ),
   PRIVACY_MASK_RECORDS: excluded(
     'Read-only local privacy masking records for the Settings → Privacy panel.'
   ),

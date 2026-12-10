@@ -3221,13 +3221,6 @@ export const zhTranslations: Record<string, string> = {
   'Session time': '会话时长',
   'Subscription usage': '订阅额度',
   'resets in {{remaining}}': '{{remaining}} 后重置',
-  'Mo {{tokens}}': '本月 {{tokens}}',
-  '{{month}} · {{tokens}} (local estimate)': '{{month}} · {{tokens}}（本地统计）',
-  'Local estimate, not official Google remaining quota': '本地统计，非 Google 官方剩余额度',
-  'No usage yet this month': '本月暂无用量',
-  'In {{input}} · Cache {{cache}} · Out {{output}}':
-    '输入 {{input}} · 缓存 {{cache}} · 输出 {{output}}',
-  'Think {{reasoning}}': '思考 {{reasoning}}',
   'Monthly Google AI Ultra third-party allowance is exhausted. Switch to a Gemini API key to continue.':
     '本月 Google AI Ultra 第三方额度已用完，可以改连 Gemini API key 继续。',
   'Monthly Google AI Ultra third-party allowance is exhausted (resets in {{remaining}}). Switch to a Gemini API key to continue.':

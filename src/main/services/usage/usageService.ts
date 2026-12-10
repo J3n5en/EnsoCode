@@ -1,14 +1,10 @@
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { app } from '@platform';
-import { aggregateProviderMonthlyUsage, aggregateUsage } from '@shared/usage/aggregate';
+import { aggregateUsage } from '@shared/usage/aggregate';
 import { mergeUsageSources } from '@shared/usage/ledger';
 import { type ModelPricing, mergePricingTable, type PricingTable } from '@shared/usage/pricing';
-import type {
-  ProviderMonthlyUsageResult,
-  UsageRangeDays,
-  UsageSummaryResult,
-} from '@shared/usage/types';
+import type { UsageRangeDays, UsageSummaryResult } from '@shared/usage/types';
 import { getModelsDevModels } from '../modelsDevCatalog';
 import { getRuntime } from '../oauthProviders';
 import { loadUsageModelPricing, loadUsageProjectAliases } from './aliases';
@@ -168,25 +164,6 @@ export async function getUsageSummary(days: UsageRangeDays): Promise<UsageSummar
         { days, now }
       ),
     };
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
-  }
-}
-
-/** 某个订阅 provider 的本地自然月 token 用量。复用会话 jsonl + 账本，不另存。 */
-export async function getProviderMonthlyUsage(
-  provider: string,
-  now = Date.now()
-): Promise<ProviderMonthlyUsageResult> {
-  try {
-    const dir = sessionDir();
-    const [sessions, ledger] = await Promise.all([loadSessionsOnce(), loadLedger(dir)]);
-    const aliases = loadUsageProjectAliases();
-    const { records } = mergeUsageSources(
-      sessions.map((session) => applyUsageProjectAliases(session, aliases)),
-      ledger.map((session) => applyUsageProjectAliases(session, aliases))
-    );
-    return { ok: true, usage: aggregateProviderMonthlyUsage(records, { provider, now }) };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
