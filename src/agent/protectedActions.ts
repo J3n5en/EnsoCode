@@ -432,6 +432,55 @@ function basename(token: string): string {
   return token.slice(token.lastIndexOf('/') + 1);
 }
 
+const SEGMENT_BREAKS = new Set(['|', '&', ';', '\n', '`']);
+
+/**
+ * 分段：`||`、`&&`、`;`、换行、`$(`、反引号照旧切开，`(` `)` 只在真的收掉 shell 分组时才切。
+ * 路径里自带的括号（`/mnt/c/Program Files (x86)/x`）不是分组，切开会把路径截成半截，
+ * 后半截不再是绝对路径，系统目录判定随之失效。
+ */
+function splitSegments(command: string): string[] {
+  const segments: string[] = [];
+  // 未闭合的 `(`：在当前段里的位置，以及括号前这一段是否已经有词（子 shell 的 `(` 前面只有空白）
+  const open: { at: number; afterWord: boolean }[] = [];
+  let current = '';
+  const flush = () => {
+    segments.push(current);
+    current = '';
+    open.length = 0;
+  };
+  for (let i = 0; i < command.length; i++) {
+    const char = command[i];
+    if (char === '$' && command[i + 1] === '(') {
+      flush();
+      i++;
+      continue;
+    }
+    if (SEGMENT_BREAKS.has(char)) {
+      flush();
+      continue;
+    }
+    if (char === '(') {
+      open.push({ at: current.length, afterWord: /\S/.test(current) });
+      current += char;
+      continue;
+    }
+    if (char === ')') {
+      const group = open.pop();
+      // 段中间、内容只有一个词的括号是路径的一部分（Program Files (x86)），不是分组
+      if (group?.afterWord && !/[\s|&;<>()`]/.test(current.slice(group.at + 1))) {
+        current += char;
+      } else {
+        flush();
+      }
+      continue;
+    }
+    current += char;
+  }
+  segments.push(current);
+  return segments;
+}
+
 function hostOf(url: string): string | null {
   const match = /^(?:[a-z][\w+.-]*:\/\/)?(?:[^@/\s]*@)?(\[[^\]]+\]|[^:/\s?#]+)/i.exec(url);
   return match ? match[1].toLowerCase() : null;
@@ -605,6 +654,43 @@ function isSystemWriteTarget(raw: string): boolean {
   });
 }
 
+/** 路径没加引号时按空白切会把目录名劈成几段，单看每一段都不是系统根 */
+const SPACED_SYSTEM_DIRS = ['program files', 'program files (x86)'];
+
+function isSpacedSystemDirPrefix(raw: string): boolean {
+  const target = windowsShellPath(unquote(raw), false).replace(/\\/g, '/').toLowerCase();
+  const drive = /^[a-z]:\//.exec(target);
+  if (!drive) return false;
+  const rest = target.slice(drive[0].length);
+  return rest.length > 0 && SPACED_SYSTEM_DIRS.some((dir) => dir.startsWith(rest));
+}
+
+/**
+ * 没加引号的带空格系统路径：只有第一段落在带空格系统目录名里，才把后面的词拼回来，
+ * 拼出的每个前缀都判一次（`/mnt/c/Program Files (x86)/x`）。`/etc/hosts ./backup` 的第一段
+ * 本身已经是完整系统目录，不参与拼接，源和目标不会被连成一个假路径。
+ */
+function spacedSystemPathCandidates(tokens: string[]): string[] {
+  const candidates: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    if (!isSpacedSystemDirPrefix(tokens[i])) continue;
+    let merged = tokens[i];
+    for (let j = i + 1; j < tokens.length && j - i <= 3; j++) {
+      merged = `${merged} ${tokens[j]}`;
+      candidates.push(merged);
+      if (isSystemWriteTarget(merged)) break;
+    }
+  }
+  return candidates;
+}
+
+function systemWriteInArgs(args: string[]): boolean {
+  return (
+    args.some((t) => !t.startsWith('-') && isSystemWriteTarget(t)) ||
+    spacedSystemPathCandidates(args).some(isSystemWriteTarget)
+  );
+}
+
 /** 会写文件的命令：只有目标是系统目录时才升级，读写混合的命令按文件参数判断 */
 const SYSTEM_WRITE_PROGRAMS = new Set([
   'cp',
@@ -657,10 +743,15 @@ function classifySystemWrite(
       if (isSystemWriteTarget(match[1])) return 'deploy';
     }
   }
+  // 目标没加引号时还会被空白切散（> /mnt/c/Program Files (x86)/x.ini），从 `>` 之后拼回来再判
+  for (const match of segment.matchAll(/>>?\s*/g)) {
+    const target = segment.slice((match.index ?? 0) + match[0].length);
+    if (spacedSystemPathCandidates(splitTokens(target)).some(isSystemWriteTarget)) return 'deploy';
+  }
   // sed 只有 -i（就地改写）才写文件，只读打印不算
   if (program === 'sed') {
     if (!args.some((t) => /^-[a-zA-Z]*i/.test(t))) return null;
-    return args.some((t) => !t.startsWith('-') && isSystemWriteTarget(t)) ? 'deploy' : null;
+    return systemWriteInArgs(args) ? 'deploy' : null;
   }
   if (program === 'dd') {
     return args.some((t) => t.startsWith('of=') && isSystemWriteTarget(t.slice(3)))
@@ -668,10 +759,13 @@ function classifySystemWrite(
       : null;
   }
   if (!SYSTEM_WRITE_PROGRAMS.has(program)) return null;
-  const targets = COPY_PROGRAMS.has(program)
-    ? copyWriteTargets(program, args)
-    : args.filter((t) => !t.startsWith('-'));
-  return targets.some(isSystemWriteTarget) ? 'deploy' : null;
+  if (!COPY_PROGRAMS.has(program)) return systemWriteInArgs(args) ? 'deploy' : null;
+  // 拷贝类的目标靠位置挑，带空格的目标被空白切散后挑不出目标，只能对全部参数拼一遍：
+  // 源也落在带空格系统目录里时会多拦一次（这类命令不加引号本来就不是合法 shell），宁可多问
+  return copyWriteTargets(program, args).some(isSystemWriteTarget) ||
+    spacedSystemPathCandidates(args).some(isSystemWriteTarget)
+    ? 'deploy'
+    : null;
 }
 
 function classifySegment(segment: string, depth: number): ProtectedActionCategory | null {
@@ -872,7 +966,7 @@ function secretInText(text: string): boolean {
 
 function classifyCommandText(command: string, depth: number): ProtectedActionCategory | null {
   if (secretInText(command)) return 'secret';
-  const segments = command.split(/\|\|?|&&?|;|\n|\$\(|`|\)/);
+  const segments = splitSegments(command);
   const programs = segments.map((s) => basename(programTokens(s)[0] ?? ''));
   if (programs.some((p) => DB_CLIENTS.has(p)) && SQL_DESTRUCTIVE.test(command)) return 'delete';
   const found = segments.map((s) => classifySegment(s, depth)).filter((c) => c !== null);
