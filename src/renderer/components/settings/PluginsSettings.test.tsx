@@ -554,6 +554,25 @@ describe('ExtensionPluginsSection', () => {
       'telegram'
     );
   });
+
+  it.each([
+    'plugins.installed',
+    'plugins.update-plugins-automatically',
+  ])('设置搜索命中 %s 时从市场模式切回已安装，让目标行挂出来', async (rowId) => {
+    await act(async () => modeRadio('Marketplace').click());
+    expect(container.querySelector(`[data-settings-row="${rowId}"]`)).toBeNull();
+
+    await act(async () => root.render(<PluginsSettings revealRowId={rowId} />));
+
+    expect(container.querySelector('[data-market-inspector]')).toBeNull();
+    expect(container.querySelector(`[data-settings-row="${rowId}"]`)).not.toBeNull();
+  });
+
+  it('其他行的搜索命中不打断市场模式', async () => {
+    await act(async () => modeRadio('Marketplace').click());
+    await act(async () => root.render(<PluginsSettings revealRowId="plugins.installUrl" />));
+    expect(container.querySelector('[data-market-inspector]')).not.toBeNull();
+  });
 });
 
 describe('ExtensionPluginLogs', () => {
