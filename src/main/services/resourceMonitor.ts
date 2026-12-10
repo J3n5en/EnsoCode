@@ -5,6 +5,13 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import type { Worker } from 'node:worker_threads';
 import { app, processMetrics, session } from '@platform';
+import {
+  getMemoryGovernor,
+  type MemoryGovernor,
+  type MemoryGovernorStats,
+  type MemorySweepLevel,
+  type MemorySweepReport,
+} from '@shared/memoryGovernor';
 import { projectDisplayName } from '@shared/projectName';
 import {
   AGENT_SERVICE_NAME,
@@ -40,6 +47,68 @@ const execFileAsync = promisify(execFile);
 let prevSystem: { idle: number; total: number } | null = null;
 let prevPs: { at: number; cpu: Map<number, number> } | null = null;
 let listing: Promise<PsRow[]> | null = null;
+
+const MAX_GOVERNANCE_HISTORY = 20;
+const governanceHistory: MemorySweepReport[] = [];
+let governanceSubscribed = false;
+
+export interface MainMemoryGovernanceStats {
+  governor: MemoryGovernorStats;
+  recentReports: MemorySweepReport[];
+}
+
+function ensureGovernanceObserver(): MemoryGovernor {
+  const gov = getMemoryGovernor();
+  if (!governanceSubscribed) {
+    governanceSubscribed = true;
+    gov.subscribe((report) => {
+      governanceHistory.push(report);
+      if (governanceHistory.length > MAX_GOVERNANCE_HISTORY) {
+        governanceHistory.splice(0, governanceHistory.length - MAX_GOVERNANCE_HISTORY);
+      }
+    });
+  }
+  return gov;
+}
+
+/** 获取主进程共享 MemoryGovernor，并确保治理统计监听已挂接。 */
+export function getMainMemoryGovernor(): MemoryGovernor {
+  return ensureGovernanceObserver();
+}
+
+/** 启动主进程两级内存治理（周期 Idle 轻清扫 + 堆净增 Pressure 降压回收）。 */
+export function startMemoryGovernance(): void {
+  ensureGovernanceObserver().start();
+}
+
+/** 停止主进程周期内存治理定时器。 */
+export function stopMemoryGovernance(): void {
+  getMemoryGovernor().stop();
+}
+
+/** 向主进程 MemoryGovernor 上报一次堆内存采样，超阈值且不在冷却期时联动降压清理注册缓存。 */
+export function observeMainMemory(heapUsed?: number): MemorySweepReport | null {
+  return ensureGovernanceObserver().observe(heapUsed);
+}
+
+/** 手动触发主进程内存清扫并记录结构化治理统计。 */
+export function triggerMemorySweep(level: MemorySweepLevel = 'pressure'): MemorySweepReport {
+  return ensureGovernanceObserver().sweep(level);
+}
+
+/** 读取主进程内存治理累计统计与最近清扫记录。 */
+export function getMemoryGovernanceStats(): MainMemoryGovernanceStats {
+  const gov = ensureGovernanceObserver();
+  return {
+    governor: gov.stats(),
+    recentReports: [...governanceHistory],
+  };
+}
+
+/** 清空内存治理历史记录（供测试隔离使用）。 */
+export function clearMemoryGovernanceHistory(): void {
+  governanceHistory.length = 0;
+}
 
 function systemCpuTimes(): { idle: number; total: number } {
   let idle = 0;
@@ -161,6 +230,8 @@ export async function sampleResources(): Promise<ResourceSnapshot> {
     });
   }
   prevPs = { at: now, cpu: nextCpu };
+
+  observeMainMemory();
 
   const total = os.totalmem();
   return {

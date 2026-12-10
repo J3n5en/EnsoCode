@@ -1,3 +1,4 @@
+import { createMemoryGovernor } from '@shared/memoryGovernor';
 import { describe, expect, it, vi } from 'vitest';
 import { createFileMemo } from './sessionHistoryCache';
 
@@ -139,8 +140,57 @@ describe('createFileMemo', () => {
       vi.advanceTimersByTime(60_001);
       memo.get('c', 'k', load);
       expect(load).toHaveBeenCalledTimes(7);
+      memo.dispose();
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('接入 MemoryGovernor：onIdle 清理过期条目，onPressure 立即降压清空全部缓存', () => {
+    let now = 1_000;
+    let heap = 40 * 1024 * 1024;
+    const gov = createMemoryGovernor({
+      pressureDeltaBytes: 16 * 1024 * 1024,
+      pressureCooldownMs: 1_000,
+      readHeapUsed: () => heap,
+      now: () => now,
+    });
+    const files = new Map<string, { mtimeMs: number; size: number }>([
+      ['a', { mtimeMs: 1, size: 100 }],
+      ['b', { mtimeMs: 1, size: 200 }],
+    ]);
+    const load = vi.fn((file: string) => `${file}@${files.get(file)?.mtimeMs}`);
+    const memo = createFileMemo<string>({
+      stat: (file) => files.get(file) ?? null,
+      idleMs: 1_000,
+      governor: gov,
+      name: 'test:history-cache',
+      now: () => now,
+    });
+
+    memo.get('a', 'k', load);
+    now += 600;
+    memo.get('b', 'k', load);
+    expect(memo.stats()).toEqual({ entries: 2, bytes: 300 });
+
+    // a 距上次访问已满 1000ms，b 仅 400ms：Idle 轻清扫只淘汰 a
+    now += 400;
+    const idleReport = gov.sweep('idle');
+    expect(idleReport.reclaimed).toBe(1);
+    expect(memo.stats()).toEqual({ entries: 1, bytes: 200 });
+
+    // 堆净增触发 Pressure：立即清空剩余缓存 b
+    heap += 20 * 1024 * 1024;
+    const pressureReport = gov.observe();
+    expect(pressureReport?.level).toBe('pressure');
+    expect(pressureReport?.reclaimed).toBe(1);
+    expect(memo.stats()).toEqual({ entries: 0, bytes: 0 });
+
+    // 再次访问 b 触发重新加载
+    memo.get('b', 'k', load);
+    expect(load).toHaveBeenCalledTimes(3);
+
+    memo.dispose();
+    expect(gov.stats().registeredCount).toBe(0);
   });
 });
