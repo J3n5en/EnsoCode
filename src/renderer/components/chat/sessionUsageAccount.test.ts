@@ -2,6 +2,7 @@ import type { ModelProvider } from '@shared/types';
 import type { AgentSessionCustomEntry } from '@shared/types/agent';
 import { VIRTUAL_PROVIDER_ID } from '@shared/virtualModels';
 import { describe, expect, it } from 'vitest';
+import * as sessionUsageAccount from './sessionUsageAccount';
 import { resolveSessionUsageAccount } from './sessionUsageAccount';
 
 const pool: ModelProvider = {
@@ -89,5 +90,54 @@ describe('会话实际订阅额度账号', () => {
       lastModelId: 'auto',
     };
     expect(resolveSessionUsageAccount([pool], virtualConversation)).toBeUndefined();
+  });
+});
+
+describe('isGoogleAiUltraSession', () => {
+  const ultra = (oauthAccountKey: string, id = oauthAccountKey): ModelProvider => ({
+    id,
+    name: 'Google AI Ultra',
+    api: 'google-generative-ai',
+    baseUrl: '',
+    apiKey: '',
+    enabled: true,
+    oauthAccountKey,
+    models: [{ id: 'gemini-4-neon' }],
+  });
+
+  it('账号键或 provider id 落到 google-ai-ultra 才算，普通 Gemini API key 不算', () => {
+    const isUltra = (
+      sessionUsageAccount as {
+        isGoogleAiUltraSession?: (
+          providers: readonly ModelProvider[],
+          conversation: { lastProviderId?: string } | undefined
+        ) => boolean;
+      }
+    ).isGoogleAiUltraSession;
+    expect(isUltra, 'isGoogleAiUltraSession').toEqual(expect.any(Function));
+    const check = isUltra as NonNullable<typeof isUltra>;
+    expect(check([ultra('google-ai-ultra')], { lastProviderId: 'google-ai-ultra' })).toBe(true);
+    expect(check([ultra('google-ai-ultra#2', 'g-ultra')], { lastProviderId: 'g-ultra' })).toBe(
+      true
+    );
+    expect(check([], { lastProviderId: 'google-ai-ultra#2' })).toBe(true);
+    expect(
+      check(
+        [
+          {
+            id: 'google',
+            name: 'Gemini',
+            api: 'google-generative-ai',
+            baseUrl: '',
+            apiKey: 'key',
+            enabled: true,
+            models: [{ id: 'gemini-2.5-pro' }],
+          },
+        ],
+        { lastProviderId: 'google' }
+      )
+    ).toBe(false);
+    expect(check([pool], { lastProviderId: 'pool' })).toBe(false);
+    expect(check([ultra('google-ai-ultra')], undefined)).toBe(false);
   });
 });

@@ -150,3 +150,24 @@ describe('fitStatusLine 手机布局', () => {
     }
   });
 });
+
+describe('fitStatusLine 额外常驻段', () => {
+  it('pinned 里的段在放得下时进入常驻，而不是只在悬停时出现', () => {
+    const pinnedSegments: StatusLineSegmentId[] = ['model', 'tokens', 'cache', 'turns', 'usage'];
+    const pinnedWidths = { model: 100, tokens: 100, cache: 100, turns: 100, usage: 80 };
+    const available = 600;
+    expect(
+      fitStatusLine({ segments: pinnedSegments, widths: pinnedWidths, available, mobile: false })
+        .inline
+    ).not.toContain('usage');
+    expect(
+      fitStatusLine({
+        segments: pinnedSegments,
+        widths: pinnedWidths,
+        available,
+        mobile: false,
+        pinned: ['usage'],
+      }).inline
+    ).toEqual(['model', 'tokens', 'cache', 'usage']);
+  });
+});
