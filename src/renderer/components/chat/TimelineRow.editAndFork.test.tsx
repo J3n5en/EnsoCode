@@ -198,25 +198,24 @@ describe('TimelineRow 编辑历史 Prompt 原地 Rewind 分叉（Edit & Fork）'
     expect(storeState.conversations['conv-1']?.messages).toHaveLength(4);
   });
 
-  it('运行中、乐观消息、空白正文或达到分叉深度上限时不渲染 Edit & Fork 按钮', async () => {
-    // 1. 运行中
+  it('运行中与分叉入口一致（#929）：已结束的前序轮次仍可 Edit & Fork', async () => {
     storeState.conversations['conv-1']!.status = 'running';
-    let container = await renderRow(userItem('2', '第二条提问'));
-    expect(container.querySelector('[data-enso="edit-and-fork"]')).toBeNull();
-    await act(async () => root?.unmount());
+    const container = await renderRow(userItem('2', '第二条提问'));
+    expect(container.querySelector('[data-enso="edit-and-fork"]')).toBeTruthy();
+  });
 
-    // 2. 乐观未落盘消息
-    storeState.conversations['conv-1']!.status = 'idle';
+  it('乐观消息、空白正文或达到分叉深度上限时不渲染 Edit & Fork 按钮', async () => {
+    // 1. 乐观未落盘消息
     storeState.conversations['conv-1']!.messages[2] = {
       role: 'user',
       optimistic: true,
       content: [{ type: 'text', text: '未确认' }],
     };
-    container = await renderRow(userItem('2', '未确认'));
+    let container = await renderRow(userItem('2', '未确认'));
     expect(container.querySelector('[data-enso="edit-and-fork"]')).toBeNull();
     await act(async () => root?.unmount());
 
-    // 3. 空白正文
+    // 2. 空白正文
     storeState.conversations['conv-1']!.messages[2] = {
       role: 'user',
       entryId: 'u2',
@@ -226,7 +225,7 @@ describe('TimelineRow 编辑历史 Prompt 原地 Rewind 分叉（Edit & Fork）'
     expect(container.querySelector('[data-enso="edit-and-fork"]')).toBeNull();
     await act(async () => root?.unmount());
 
-    // 4. 分叉深度已达上限（3 层）
+    // 3. 分叉深度已达上限（3 层）
     storeState.conversations['root-0'] = {
       id: 'root-0',
       projectId: 'proj-1',
