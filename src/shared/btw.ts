@@ -339,6 +339,14 @@ export function prependBtwIncrementalContext(incrementalContext: string, questio
   return `<main-conversation-updates>\n${updates}\n</main-conversation-updates>\n\n${question}`;
 }
 
+const BTW_INCREMENTAL_CONTEXT =
+  /^<main-conversation-updates>\n[\s\S]*?\n<\/main-conversation-updates>(?:\n\n)?/;
+
+/** 增量块只发给模型。用户气泡去掉它，乐观回显和历史重载走同一处。 */
+export function stripBtwIncrementalContext(text: string): string {
+  return text.replace(BTW_INCREMENTAL_CONTEXT, '');
+}
+
 export function lastAssistantText(messages: readonly BtwSourceMessage[]): string {
   for (const message of [...messages].reverse()) {
     if (message.role !== 'assistant') continue;

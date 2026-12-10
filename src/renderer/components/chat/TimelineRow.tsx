@@ -2,7 +2,7 @@ import { splitChatReferences } from '@shared/bots/composerRefs';
 import { parseBotInjectedMessage } from '@shared/bots/injectedMessage';
 import { stripBotNotesUpdate } from '@shared/bots/notes';
 import { stripBrowserElementBlocks } from '@shared/browser/designAnnotation';
-import { isBtwIsolationPrompt } from '@shared/btw';
+import { isBtwIsolationPrompt, stripBtwIncrementalContext } from '@shared/btw';
 import { interruptNotice } from '@shared/exitInterrupt';
 import { toLocalImageUrl } from '@shared/localImage';
 import { type PlanNoteKind, parsePlanMessage, splitPlanPrefix } from '@shared/planMode';
@@ -1299,6 +1299,21 @@ function UserText({
   const { t } = useI18n();
   const host = useChatHost();
   const botHost = Boolean(host?.speaker || host?.botSession);
+  const withoutUpdates = stripBtwIncrementalContext(text);
+  if (withoutUpdates !== text) {
+    if (!withoutUpdates.trim()) return null;
+    return (
+      <UserText
+        text={withoutUpdates}
+        searchQuery={searchQuery}
+        activeNth={activeNth}
+        thumbnails={thumbnails}
+        align={align}
+        hostTaskWrapUp={hostTaskWrapUp}
+        at={at}
+      />
+    );
+  }
   // 秘书贴图 / 转图时正文末尾追加的路径行：不露原文，换成缩略图 / 标签 / 提示
   const attached = splitInboundImageBlock(text, thumbnails);
   if (attached) {
