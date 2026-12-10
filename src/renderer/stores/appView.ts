@@ -41,8 +41,22 @@ export function openSettings(link?: SettingsDeepLink | null): void {
   });
 }
 
+type SettingsCloseGuard = (close: () => void) => void;
+
+/** 设置页有未保存改动时登记：关闭设置（返回、Esc、⌘, 等）先交给它，它调 close 才真正关 */
+let closeGuard: SettingsCloseGuard | null = null;
+
+export function setSettingsCloseGuard(guard: SettingsCloseGuard): () => void {
+  closeGuard = guard;
+  return () => {
+    if (closeGuard === guard) closeGuard = null;
+  };
+}
+
 export function closeSettings(): void {
-  useAppViewStore.setState({ settings: null, mobileDetail: false });
+  const close = () => useAppViewStore.setState({ settings: null, mobileDetail: false });
+  if (closeGuard) closeGuard(close);
+  else close();
 }
 
 export function toggleSettings(): void {

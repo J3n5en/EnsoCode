@@ -40,6 +40,7 @@ import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { PluginIcon } from '@/plugins/PluginIcon';
 import { usePluginSettingsPages } from '@/plugins/settingsPages';
+import { setSettingsCloseGuard } from '@/stores/appView';
 import { useSettingsStore } from '@/stores/settings';
 import { AgentTypesSettings } from './AgentTypesSettings';
 import { AppearanceSettings } from './AppearanceSettings';
@@ -225,6 +226,11 @@ export function SettingsContent({
   // 当前页登记的离开提示：换分类会卸载它，未保存的改动先确认
   const [leaveMessage, setLeaveMessage] = React.useState<string | null>(null);
   const { confirmLeave, leaveDialog } = useConfirmLeave();
+  // 关掉整个设置（返回、Esc 等）同样会卸载当前页
+  React.useEffect(() => {
+    if (leaveMessage === null) return;
+    return setSettingsCloseGuard((close) => confirmLeave(leaveMessage, close));
+  }, [leaveMessage, confirmLeave]);
   const openCategory = (category: SettingsCategory, rowId?: string) => {
     const open = () => {
       setActiveCategory(category);
