@@ -572,7 +572,11 @@ export function SettingsContent({
             onScroll={rememberScroll}
             className={cn(
               'min-h-0 flex-1',
-              activeCategory === 'plugins' && !activePluginPage && !isMobile
+              !isMobile &&
+                ((activeCategory === 'plugins' && !activePluginPage) ||
+                  activeCategory === 'skills' ||
+                  activeCategory === 'mcp' ||
+                  activeCategory === 'presets')
                 ? 'flex flex-col overflow-hidden p-0'
                 : cn('overflow-y-auto', isMobile ? 'px-4 pb-6' : 'p-6')
             )}

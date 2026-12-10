@@ -38,14 +38,23 @@ import { useI18n } from '@/i18n';
 import { Z_INDEX } from '@/lib/z-index';
 import { useSettingsStore } from '@/stores/settings';
 import { CodeEditor } from './CodeEditor';
+import { SettingsSaved } from './kit';
 
 interface McpEditDialogProps {
-  /** 'new' 表示手动新建 */
   server: McpServerEntry | 'new' | null;
   onClose: () => void;
 }
 
-type EditorMode = 'form' | 'json';
+export type McpEditorMode = 'form' | 'json';
+
+export interface McpServerEditorProps {
+  server: McpServerEntry | 'new';
+  lockedMode?: McpEditorMode;
+  onSaved?: (serverId?: string) => void;
+  onCancel?: () => void;
+  dropdownZIndex?: number;
+  editorHeightClassName?: string;
+}
 
 const parseLines = (text: string): string[] | undefined => {
   const lines = text
@@ -84,33 +93,120 @@ const specFromDiscovered = (entry: DiscoveredMcpServer): Record<string, unknown>
   return spec;
 };
 
-export function McpEditDialog({ server, onClose }: McpEditDialogProps) {
+const specFromServer = (server: McpServerEntry): Record<string, unknown> => {
+  const spec: Record<string, unknown> = { type: server.transport };
+  if (server.transport === 'stdio') {
+    spec.command = server.command ?? '';
+    if (server.args && server.args.length > 0) spec.args = server.args;
+    if (server.env && Object.keys(server.env).length > 0) spec.env = server.env;
+  } else {
+    spec.url = server.url ?? '';
+    if (server.headers && Object.keys(server.headers).length > 0) spec.headers = server.headers;
+  }
+  return spec;
+};
+
+const formatServerJson = (server: McpServerEntry | 'new' | null): string =>
+  server && server !== 'new' ? JSON.stringify(specFromServer(server), null, 2) : '';
+
+function resolveAddedId(entries: readonly McpServerEntry[]): string | undefined {
+  const ids = new Set(entries.map((entry) => entry.id));
+  if (typeof useSettingsStore.getState === 'function') {
+    const matched = useSettingsStore.getState().mcpServers.find((item) => ids.has(item.id));
+    if (matched) return matched.id;
+  }
+  return entries[0]?.id;
+}
+
+function useMcpServerEditor({
+  server,
+  lockedMode,
+  onSaved,
+  resetOnServerRefChange = false,
+}: {
+  server: McpServerEntry | 'new' | null;
+  lockedMode?: McpEditorMode;
+  onSaved?: (serverId?: string) => void;
+  resetOnServerRefChange?: boolean;
+}) {
   const { t } = useI18n();
   const addMcpServers = useSettingsStore((state) => state.addMcpServers);
   const updateMcpServer = useSettingsStore((state) => state.updateMcpServer);
   const creating = server === 'new';
+  const base = server && server !== 'new' ? server : null;
 
-  const [mode, setMode] = React.useState<EditorMode>('form');
-  const [name, setName] = React.useState('');
-  const [description, setDescription] = React.useState('');
-  const [oauthClientName, setOauthClientName] = React.useState('');
-  const [oauthMetadataUrl, setOauthMetadataUrl] = React.useState('');
-  const [transport, setTransport] = React.useState<McpTransport>('stdio');
-  const [command, setCommand] = React.useState('');
-  const [argsText, setArgsText] = React.useState('');
-  const [envText, setEnvText] = React.useState('');
-  const [url, setUrl] = React.useState('');
-  const [headersText, setHeadersText] = React.useState('');
-  const [connectTimeout, setConnectTimeout] = React.useState('');
-  const [callTimeout, setCallTimeout] = React.useState('');
-  const [jsonText, setJsonText] = React.useState('');
+  const [ownMode, setOwnMode] = React.useState<McpEditorMode>(lockedMode ?? 'form');
+  const mode = lockedMode ?? ownMode;
+
+  const [name, setName] = React.useState(() => base?.name ?? '');
+  const [description, setDescription] = React.useState(() => base?.description ?? '');
+  const [oauthClientName, setOauthClientName] = React.useState(() => base?.oauthClientName ?? '');
+  const [oauthMetadataUrl, setOauthMetadataUrl] = React.useState(
+    () => base?.oauthMetadataUrl ?? ''
+  );
+  const [transport, setTransport] = React.useState<McpTransport>(() => base?.transport ?? 'stdio');
+  const [command, setCommand] = React.useState(() => base?.command ?? '');
+  const [argsText, setArgsText] = React.useState(() => (base?.args ?? []).join('\n'));
+  const [envText, setEnvText] = React.useState(() => formatEnv(base?.env));
+  const [url, setUrl] = React.useState(() => base?.url ?? '');
+  const [headersText, setHeadersText] = React.useState(() => formatMcpHeaderLines(base?.headers));
+  const [connectTimeout, setConnectTimeout] = React.useState(
+    () => base?.connectTimeoutSec?.toString() ?? ''
+  );
+  const [callTimeout, setCallTimeout] = React.useState(
+    () => base?.callTimeoutSec?.toString() ?? ''
+  );
+  const [jsonText, setJsonText] = React.useState(() => formatServerJson(server));
   const [jsonEpoch, setJsonEpoch] = React.useState(0);
   const [error, setError] = React.useState<string | null>(null);
+  const [savedFlash, setSavedFlash] = React.useState(false);
+  const savedTimerRef = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  const serverOptions = () => ({
+  React.useEffect(() => () => clearTimeout(savedTimerRef.current), []);
+
+  const flashSaved = () => {
+    setSavedFlash(true);
+    clearTimeout(savedTimerRef.current);
+    savedTimerRef.current = setTimeout(() => setSavedFlash(false), 1500);
+  };
+
+  const resetKey = resetOnServerRefChange
+    ? server
+    : server === null
+      ? null
+      : server === 'new'
+        ? 'new'
+        : server.id;
+  const prevResetKey = React.useRef(resetKey);
+
+  React.useEffect(() => {
+    if (prevResetKey.current === resetKey) return;
+    prevResetKey.current = resetKey;
+    if (!server) return;
+    const nextBase = server === 'new' ? null : server;
+    setOwnMode(lockedMode ?? 'form');
+    setName(nextBase?.name ?? '');
+    setDescription(nextBase?.description ?? '');
+    setOauthClientName(nextBase?.oauthClientName ?? '');
+    setOauthMetadataUrl(nextBase?.oauthMetadataUrl ?? '');
+    setTransport(nextBase?.transport ?? 'stdio');
+    setCommand(nextBase?.command ?? '');
+    setArgsText((nextBase?.args ?? []).join('\n'));
+    setEnvText(formatEnv(nextBase?.env));
+    setUrl(nextBase?.url ?? '');
+    setHeadersText(formatMcpHeaderLines(nextBase?.headers));
+    setConnectTimeout(nextBase?.connectTimeoutSec?.toString() ?? '');
+    setCallTimeout(nextBase?.callTimeoutSec?.toString() ?? '');
+    setJsonText(formatServerJson(server));
+    setJsonEpoch((n) => n + 1);
+    setError(null);
+    setSavedFlash(false);
+  }, [resetKey, server, lockedMode]);
+
+  const serverOptionsFor = (targetTransport: McpTransport) => ({
     description: description.trim() || undefined,
-    oauthClientName: (transport !== 'stdio' && oauthClientName.trim()) || undefined,
-    oauthMetadataUrl: (transport !== 'stdio' && oauthMetadataUrl.trim()) || undefined,
+    oauthClientName: (targetTransport !== 'stdio' && oauthClientName.trim()) || undefined,
+    oauthMetadataUrl: (targetTransport !== 'stdio' && oauthMetadataUrl.trim()) || undefined,
     connectTimeoutSec: parseMcpTimeoutSec(connectTimeout, MAX_MCP_CONNECT_TIMEOUT_SEC),
     callTimeoutSec: parseMcpTimeoutSec(callTimeout, MAX_MCP_CALL_TIMEOUT_SEC),
   });
@@ -154,7 +250,7 @@ export function McpEditDialog({ server, onClose }: McpEditDialogProps) {
           env,
           url: undefined,
           headers: undefined,
-          ...serverOptions(),
+          ...serverOptionsFor(entry.transport),
         }
       : {
           name: nextName,
@@ -165,41 +261,24 @@ export function McpEditDialog({ server, onClose }: McpEditDialogProps) {
           command: undefined,
           args: undefined,
           env: undefined,
-          ...serverOptions(),
+          ...serverOptionsFor(entry.transport),
         };
   };
-
-  React.useEffect(() => {
-    if (!server) return;
-    const base = server === 'new' ? null : server;
-    setMode('form');
-    setName(base?.name ?? '');
-    setDescription(base?.description ?? '');
-    setOauthClientName(base?.oauthClientName ?? '');
-    setOauthMetadataUrl(base?.oauthMetadataUrl ?? '');
-    setTransport(base?.transport ?? 'stdio');
-    setCommand(base?.command ?? '');
-    setArgsText((base?.args ?? []).join('\n'));
-    setEnvText(formatEnv(base?.env));
-    setUrl(base?.url ?? '');
-    setHeadersText(formatMcpHeaderLines(base?.headers));
-    setConnectTimeout(base?.connectTimeoutSec?.toString() ?? '');
-    setCallTimeout(base?.callTimeoutSec?.toString() ?? '');
-    setJsonText('');
-    setJsonEpoch((n) => n + 1);
-    setError(null);
-  }, [server]);
 
   const importError = (kind: 'invalid-json' | 'empty') =>
     kind === 'invalid-json' ? t('Invalid JSON') : t('No MCP servers found in JSON');
 
-  const switchMode = (next: EditorMode) => {
+  const setActiveMode = (next: McpEditorMode) => {
+    if (lockedMode === undefined) setOwnMode(next);
+  };
+
+  const switchMode = (next: McpEditorMode) => {
     if (next === mode) return;
     if (next === 'json') {
       setJsonText(formToJson());
       setJsonEpoch((n) => n + 1);
       setError(null);
-      setMode('json');
+      setActiveMode('json');
       return;
     }
     const parsed = parseMcpImportJson(jsonText);
@@ -209,7 +288,7 @@ export function McpEditDialog({ server, onClose }: McpEditDialogProps) {
         return;
       }
       setError(null);
-      setMode('form');
+      setActiveMode('form');
       return;
     }
     if (parsed.servers.length !== 1) {
@@ -219,7 +298,7 @@ export function McpEditDialog({ server, onClose }: McpEditDialogProps) {
     const entry = parsed.servers[0];
     applyDiscovered({ ...entry, name: name.trim() || entry.name });
     setError(null);
-    setMode('form');
+    setActiveMode('form');
   };
 
   const formatJson = () => {
@@ -269,26 +348,29 @@ export function McpEditDialog({ server, onClose }: McpEditDialogProps) {
       }
       if (creating) {
         const single = parsed.servers.length === 1;
-        const added = addMcpServers(
-          parsed.servers.map((entry) => ({
-            ...toPayload(entry, single && name.trim() ? name : entry.name),
-            ...(single ? {} : { description: undefined }),
-            id: crypto.randomUUID(),
-            source: 'Manual',
-            enabled: true,
-          }))
-        );
+        const entries: McpServerEntry[] = parsed.servers.map((entry) => ({
+          ...toPayload(entry, single && name.trim() ? name : entry.name),
+          ...(single ? {} : { description: undefined }),
+          id: crypto.randomUUID(),
+          source: 'Manual',
+          enabled: true,
+        }));
+        const added = addMcpServers(entries);
         if (added === 0) {
           setError(t('This MCP server already exists'));
           return;
         }
-      } else {
-        updateMcpServer(
-          server.id,
-          toPayload(parsed.servers[0], name.trim() || parsed.servers[0].name)
-        );
+        setError(null);
+        onSaved?.(resolveAddedId(entries));
+        return;
       }
-      onClose();
+      updateMcpServer(
+        server.id,
+        toPayload(parsed.servers[0], name.trim() || parsed.servers[0].name)
+      );
+      setError(null);
+      flashSaved();
+      onSaved?.(server.id);
       return;
     }
 
@@ -302,7 +384,7 @@ export function McpEditDialog({ server, onClose }: McpEditDialogProps) {
             env: parseEnv(envText),
             url: undefined,
             headers: undefined,
-            ...serverOptions(),
+            ...serverOptionsFor(transport),
           }
         : {
             name: name.trim(),
@@ -312,199 +394,324 @@ export function McpEditDialog({ server, onClose }: McpEditDialogProps) {
             command: undefined,
             args: undefined,
             env: undefined,
-            ...serverOptions(),
+            ...serverOptionsFor(transport),
           };
 
     if (creating) {
-      const added = addMcpServers([
-        { ...data, id: crypto.randomUUID(), source: 'Manual', enabled: true },
-      ]);
+      const entry: McpServerEntry = {
+        ...data,
+        id: crypto.randomUUID(),
+        source: 'Manual',
+        enabled: true,
+      };
+      const added = addMcpServers([entry]);
       if (added === 0) {
         setError(t('This MCP server already exists'));
         return;
       }
-    } else {
-      updateMcpServer(server.id, data);
+      setError(null);
+      onSaved?.(resolveAddedId([entry]));
+      return;
     }
-    onClose();
+    updateMcpServer(server.id, data);
+    setError(null);
+    flashSaved();
+    onSaved?.(server.id);
   };
 
+  return {
+    creating,
+    mode,
+    name,
+    setName,
+    description,
+    setDescription,
+    oauthClientName,
+    setOauthClientName,
+    oauthMetadataUrl,
+    setOauthMetadataUrl,
+    transport,
+    setTransport,
+    command,
+    setCommand,
+    argsText,
+    setArgsText,
+    envText,
+    setEnvText,
+    url,
+    setUrl,
+    headersText,
+    setHeadersText,
+    connectTimeout,
+    setConnectTimeout,
+    callTimeout,
+    setCallTimeout,
+    jsonText,
+    setJsonText,
+    jsonEpoch,
+    error,
+    savedFlash,
+    canSave,
+    switchMode,
+    formatJson,
+    handleSave,
+  };
+}
+
+type EditorController = ReturnType<typeof useMcpServerEditor>;
+
+function McpServerEditorFields({
+  editor,
+  showModeTabs,
+  dropdownZIndex,
+  editorHeightClassName,
+}: {
+  editor: EditorController;
+  showModeTabs: boolean;
+  dropdownZIndex?: number;
+  editorHeightClassName?: string;
+}) {
+  const { t } = useI18n();
+
   return (
-    <Dialog open={server !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{creating ? t('Add MCP Server') : t('Edit MCP Server')}</DialogTitle>
-        </DialogHeader>
+    <div className="space-y-4">
+      {showModeTabs && (
+        <Tabs
+          value={editor.mode}
+          onValueChange={(value) => editor.switchMode(value as McpEditorMode)}
+        >
+          <TabsList>
+            <TabsTab value="form">{t('Form')}</TabsTab>
+            <TabsTab value="json">{t('JSON')}</TabsTab>
+          </TabsList>
+        </Tabs>
+      )}
 
-        <DialogPanel className="space-y-4">
-          <Tabs value={mode} onValueChange={(value) => switchMode(value as EditorMode)}>
-            <TabsList>
-              <TabsTab value="form">{t('Form')}</TabsTab>
-              <TabsTab value="json">{t('JSON')}</TabsTab>
-            </TabsList>
-          </Tabs>
+      <Field>
+        <FieldLabel>{t('Name')}</FieldLabel>
+        <Input value={editor.name} onChange={(e) => editor.setName(e.target.value)} />
+      </Field>
+      <Field>
+        <FieldLabel>{t('Description (optional)')}</FieldLabel>
+        <Input
+          value={editor.description}
+          onChange={(e) => editor.setDescription(e.target.value)}
+          placeholder={t('One line telling the model what this server is for')}
+        />
+      </Field>
 
+      {editor.mode === 'json' ? (
+        <Field>
+          <div className="flex w-full items-center justify-between">
+            <FieldLabel>{t('JSON configuration')}</FieldLabel>
+            <Button variant="ghost" size="sm" className="h-7 px-2" onClick={editor.formatJson}>
+              {t('Format')}
+            </Button>
+          </div>
+          <CodeEditor
+            fileName="mcp.json"
+            value={editor.jsonText}
+            epoch={editor.jsonEpoch}
+            onChange={editor.setJsonText}
+            className={editorHeightClassName}
+          />
+          <p className="text-muted-foreground text-xs">
+            {t('Paste a server object or mcpServers JSON from Cursor / Claude Desktop')}
+          </p>
+        </Field>
+      ) : (
+        <>
           <Field>
-            <FieldLabel>{t('Name')}</FieldLabel>
-            <Input value={name} onChange={(e) => setName(e.target.value)} />
-          </Field>
-          <Field>
-            <FieldLabel>{t('Description (optional)')}</FieldLabel>
-            <Input
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder={t('One line telling the model what this server is for')}
-            />
+            <FieldLabel>{t('Transport')}</FieldLabel>
+            <Select
+              items={MCP_TRANSPORTS.map((kind) => ({ value: kind, label: kind }))}
+              value={editor.transport}
+              onValueChange={(v) => editor.setTransport(v as McpTransport)}
+            >
+              <SelectTrigger className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectPopup zIndex={dropdownZIndex}>
+                {MCP_TRANSPORTS.map((kind) => (
+                  <SelectItem key={kind} value={kind}>
+                    {kind}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
           </Field>
 
-          {mode === 'json' ? (
-            <Field>
-              <div className="flex w-full items-center justify-between">
-                <FieldLabel>{t('JSON configuration')}</FieldLabel>
-                <Button variant="ghost" size="sm" className="h-7 px-2" onClick={formatJson}>
-                  {t('Format')}
-                </Button>
-              </div>
-              <CodeEditor
-                fileName="mcp.json"
-                value={jsonText}
-                epoch={jsonEpoch}
-                onChange={setJsonText}
-              />
-              <p className="text-muted-foreground text-xs">
-                {t('Paste a server object or mcpServers JSON from Cursor / Claude Desktop')}
-              </p>
-            </Field>
-          ) : (
+          {editor.transport === 'stdio' ? (
             <>
               <Field>
-                <FieldLabel>{t('Transport')}</FieldLabel>
-                <Select
-                  items={MCP_TRANSPORTS.map((kind) => ({ value: kind, label: kind }))}
-                  value={transport}
-                  onValueChange={(v) => setTransport(v as McpTransport)}
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectPopup zIndex={Z_INDEX.DROPDOWN_IN_MODAL}>
-                    {MCP_TRANSPORTS.map((kind) => (
-                      <SelectItem key={kind} value={kind}>
-                        {kind}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              </Field>
-
-              {transport === 'stdio' ? (
-                <>
-                  <Field>
-                    <FieldLabel>{t('Command')}</FieldLabel>
-                    <Input
-                      value={command}
-                      onChange={(e) => setCommand(e.target.value)}
-                      placeholder="npx"
-                      className="font-mono text-xs"
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel>{t('Arguments (one per line)')}</FieldLabel>
-                    <Textarea
-                      value={argsText}
-                      onChange={(e) => setArgsText(e.target.value)}
-                      rows={3}
-                      className="font-mono text-xs"
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel>{t('Environment variables (KEY=VALUE, one per line)')}</FieldLabel>
-                    <Textarea
-                      value={envText}
-                      onChange={(e) => setEnvText(e.target.value)}
-                      rows={3}
-                      className="font-mono text-xs"
-                    />
-                  </Field>
-                </>
-              ) : (
-                <>
-                  <Field>
-                    <FieldLabel>{t('URL')}</FieldLabel>
-                    <Input
-                      value={url}
-                      onChange={(e) => setUrl(e.target.value)}
-                      placeholder="https://..."
-                      className="font-mono text-xs"
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel>{t('Headers (Name: value, one per line)')}</FieldLabel>
-                    <Textarea
-                      value={headersText}
-                      onChange={(e) => setHeadersText(e.target.value)}
-                      rows={2}
-                      placeholder="Authorization: Bearer <token>"
-                      className="font-mono text-xs"
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel>{t('OAuth client name (optional)')}</FieldLabel>
-                    <Input
-                      value={oauthClientName}
-                      onChange={(e) => setOauthClientName(e.target.value)}
-                      placeholder={t('For servers that only accept known OAuth clients')}
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel>
-                      {t('OAuth authorization server metadata URL (optional)')}
-                    </FieldLabel>
-                    <Input
-                      value={oauthMetadataUrl}
-                      onChange={(e) => setOauthMetadataUrl(e.target.value)}
-                      placeholder={t(
-                        'Use when the server advertises a wrong authorization server or none'
-                      )}
-                      className="font-mono text-xs"
-                    />
-                  </Field>
-                </>
-              )}
-
-              <Field>
-                <FieldLabel>{t('Connection timeout (seconds)')}</FieldLabel>
+                <FieldLabel>{t('Command')}</FieldLabel>
                 <Input
-                  inputMode="numeric"
-                  value={connectTimeout}
-                  onChange={(e) => setConnectTimeout(e.target.value)}
-                  placeholder={String(DEFAULT_MCP_CONNECT_TIMEOUT_MS / 1000)}
+                  value={editor.command}
+                  onChange={(e) => editor.setCommand(e.target.value)}
+                  placeholder="npx"
+                  className="font-mono text-xs"
                 />
               </Field>
               <Field>
-                <FieldLabel>{t('Tool call timeout (seconds)')}</FieldLabel>
+                <FieldLabel>{t('Arguments (one per line)')}</FieldLabel>
+                <Textarea
+                  value={editor.argsText}
+                  onChange={(e) => editor.setArgsText(e.target.value)}
+                  rows={3}
+                  className="font-mono text-xs"
+                />
+              </Field>
+              <Field>
+                <FieldLabel>{t('Environment variables (KEY=VALUE, one per line)')}</FieldLabel>
+                <Textarea
+                  value={editor.envText}
+                  onChange={(e) => editor.setEnvText(e.target.value)}
+                  rows={3}
+                  className="font-mono text-xs"
+                />
+              </Field>
+            </>
+          ) : (
+            <>
+              <Field>
+                <FieldLabel>{t('URL')}</FieldLabel>
                 <Input
-                  inputMode="numeric"
-                  value={callTimeout}
-                  onChange={(e) => setCallTimeout(e.target.value)}
-                  placeholder={String(DEFAULT_MCP_CALL_TIMEOUT_MS / 1000)}
+                  value={editor.url}
+                  onChange={(e) => editor.setUrl(e.target.value)}
+                  placeholder="https://..."
+                  className="font-mono text-xs"
+                />
+              </Field>
+              <Field>
+                <FieldLabel>{t('Headers (Name: value, one per line)')}</FieldLabel>
+                <Textarea
+                  value={editor.headersText}
+                  onChange={(e) => editor.setHeadersText(e.target.value)}
+                  rows={2}
+                  placeholder="Authorization: Bearer <token>"
+                  className="font-mono text-xs"
+                />
+              </Field>
+              <Field>
+                <FieldLabel>{t('OAuth client name (optional)')}</FieldLabel>
+                <Input
+                  value={editor.oauthClientName}
+                  onChange={(e) => editor.setOauthClientName(e.target.value)}
+                  placeholder={t('For servers that only accept known OAuth clients')}
+                />
+              </Field>
+              <Field>
+                <FieldLabel>{t('OAuth authorization server metadata URL (optional)')}</FieldLabel>
+                <Input
+                  value={editor.oauthMetadataUrl}
+                  onChange={(e) => editor.setOauthMetadataUrl(e.target.value)}
+                  placeholder={t(
+                    'Use when the server advertises a wrong authorization server or none'
+                  )}
+                  className="font-mono text-xs"
                 />
               </Field>
             </>
           )}
 
-          {error && (
-            <p key={error} className="t-shake-in text-destructive text-xs">
-              {error}
-            </p>
-          )}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field>
+              <FieldLabel>{t('Connection timeout (seconds)')}</FieldLabel>
+              <Input
+                inputMode="numeric"
+                value={editor.connectTimeout}
+                onChange={(e) => editor.setConnectTimeout(e.target.value)}
+                placeholder={String(DEFAULT_MCP_CONNECT_TIMEOUT_MS / 1000)}
+              />
+            </Field>
+            <Field>
+              <FieldLabel>{t('Tool call timeout (seconds)')}</FieldLabel>
+              <Input
+                inputMode="numeric"
+                value={editor.callTimeout}
+                onChange={(e) => editor.setCallTimeout(e.target.value)}
+                placeholder={String(DEFAULT_MCP_CALL_TIMEOUT_MS / 1000)}
+              />
+            </Field>
+          </div>
+        </>
+      )}
+
+      {editor.error && (
+        <p key={editor.error} className="t-shake-in text-destructive text-xs">
+          {editor.error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function McpServerEditor({
+  server,
+  lockedMode,
+  onSaved,
+  onCancel,
+  dropdownZIndex,
+  editorHeightClassName = 'h-72',
+}: McpServerEditorProps) {
+  const { t } = useI18n();
+  const editor = useMcpServerEditor({
+    server,
+    lockedMode,
+    onSaved,
+  });
+
+  return (
+    <div className="space-y-5">
+      <McpServerEditorFields
+        editor={editor}
+        showModeTabs={lockedMode === undefined}
+        dropdownZIndex={dropdownZIndex}
+        editorHeightClassName={editorHeightClassName}
+      />
+      <div className="flex items-center gap-2 pt-1">
+        <Button size="sm" disabled={!editor.canSave} onClick={editor.handleSave}>
+          {t('Save')}
+        </Button>
+        {onCancel && (
+          <Button variant="outline" size="sm" onClick={onCancel}>
+            {t('Cancel')}
+          </Button>
+        )}
+        {editor.savedFlash && <SettingsSaved />}
+      </div>
+    </div>
+  );
+}
+
+export function McpEditDialog({ server, onClose }: McpEditDialogProps) {
+  const { t } = useI18n();
+  const editor = useMcpServerEditor({
+    server,
+    onSaved: () => onClose(),
+    resetOnServerRefChange: true,
+  });
+
+  return (
+    <Dialog open={server !== null} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{editor.creating ? t('Add MCP Server') : t('Edit MCP Server')}</DialogTitle>
+        </DialogHeader>
+
+        <DialogPanel>
+          <McpServerEditorFields
+            editor={editor}
+            showModeTabs
+            dropdownZIndex={Z_INDEX.DROPDOWN_IN_MODAL}
+          />
         </DialogPanel>
 
         <DialogFooter>
           <Button variant="outline" size="sm" onClick={onClose}>
             {t('Cancel')}
           </Button>
-          <Button size="sm" disabled={!canSave} onClick={handleSave}>
+          <Button size="sm" disabled={!editor.canSave} onClick={editor.handleSave}>
             {t('Save')}
           </Button>
         </DialogFooter>
