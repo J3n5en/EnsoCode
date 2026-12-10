@@ -772,3 +772,71 @@ describe('PresetsSettings 分栏主从工作区行为', () => {
     expect(findButtonByText('Save changes')?.disabled).toBe(true);
   });
 });
+
+describe('PresetsSettings 未保存改动不随切换选中静默丢失', () => {
+  const nameValue = () =>
+    container.querySelector<HTMLInputElement>('input[aria-label="Name"]')?.value;
+  const clickRow = async (id: string) =>
+    act(async () =>
+      container.querySelector<HTMLButtonElement>(`button[data-preset-id="${id}"]`)!.click()
+    );
+  const dialogTitle = () => container.querySelector('[data-confirm-dialog] h2')?.textContent;
+  const editName = (value: string) =>
+    act(async () =>
+      setInputValue(container.querySelector<HTMLInputElement>('input[aria-label="Name"]')!, value)
+    );
+
+  beforeEach(async () => {
+    harness.presets = [
+      { id: 'alpha', name: 'Alpha', skillIds: [], mcpServerIds: [] },
+      { id: 'beta', name: 'Beta', skillIds: [], mcpServerIds: [] },
+    ];
+    await act(async () => root.render(<PresetsSettings />));
+    await clickRow('alpha');
+  });
+
+  it('没改动时点别的预设直接切换，不弹确认', async () => {
+    await clickRow('beta');
+    expect(dialogTitle()).toBeUndefined();
+    expect(nameValue()).toBe('Beta');
+  });
+
+  it('有改动时点别的预设先确认：取消留在原预设且改动还在，确认才切走', async () => {
+    await editName('Alpha draft');
+    await clickRow('beta');
+    expect(dialogTitle()).toBe('Unsaved changes');
+    expect(nameValue()).toBe('Alpha draft');
+
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-confirm-cancel]')!.click()
+    );
+    expect(dialogTitle()).toBeUndefined();
+    expect(nameValue()).toBe('Alpha draft');
+
+    await clickRow('beta');
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-confirm-accept]')!.click()
+    );
+    expect(nameValue()).toBe('Beta');
+    expect(harness.updatePreset).not.toHaveBeenCalled();
+  });
+
+  it('有改动时点「新建预设」也先确认', async () => {
+    await editName('Alpha draft');
+    await act(async () => findButtonByText('New preset')!.click());
+    expect(dialogTitle()).toBe('Unsaved changes');
+    expect(nameValue()).toBe('Alpha draft');
+  });
+
+  it('有改动时筛选掉正在编辑的预设，详情仍留在它上面，改动不丢', async () => {
+    await editName('Alpha draft');
+    const searchInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Filter presets..."]'
+    );
+    await act(async () => setInputValue(searchInput!, 'beta'));
+    expect(nameValue()).toBe('Alpha draft');
+
+    await act(async () => setInputValue(searchInput!, ''));
+    expect(nameValue()).toBe('Alpha draft');
+  });
+});
