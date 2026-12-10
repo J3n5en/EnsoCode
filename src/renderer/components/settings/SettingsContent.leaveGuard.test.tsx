@@ -3,6 +3,7 @@ import { parseHTML } from 'linkedom';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { closeSettings, openSettings, useAppViewStore } from '@/stores/appView';
 import { SettingsContent } from './SettingsContent';
 import { useSettingsLeaveGuard } from './settingsLeaveGuard';
 
@@ -127,7 +128,7 @@ const render = (link: SettingsDeepLink | null = null, linkSeq = 0) =>
           onCategoryChange: noop,
           mobileDetail: true,
           onMobileDetailChange: noop,
-          onBack: noop,
+          onBack: closeSettings,
           navWidth: 260,
         }}
       />
@@ -211,5 +212,38 @@ describe('设置分类导航的离开守卫', () => {
       (container.querySelector('[data-confirm-accept]') as HTMLElement).click()
     );
     expect(page()).toBe('mcp');
+  });
+
+  const settingsOpen = () => useAppViewStore.getState().settings !== null;
+
+  it('有未保存改动时点返回关闭设置先确认：取消留在设置，确认才关', async () => {
+    harness.dirty = true;
+    openSettings();
+    await render();
+    await act(async () =>
+      (container.querySelector('[data-enso="settings-back"]') as HTMLElement).click()
+    );
+    expect(dialog()?.querySelector('h2')?.textContent).toBe('Unsaved changes');
+    expect(settingsOpen()).toBe(true);
+
+    await act(async () =>
+      (container.querySelector('[data-confirm-cancel]') as HTMLElement).click()
+    );
+    expect(settingsOpen()).toBe(true);
+    expect(page()).toBe('presets');
+
+    await act(async () => closeSettings());
+    await act(async () =>
+      (container.querySelector('[data-confirm-accept]') as HTMLElement).click()
+    );
+    expect(settingsOpen()).toBe(false);
+  });
+
+  it('没有未保存改动时直接关闭设置', async () => {
+    openSettings();
+    await render();
+    await act(async () => closeSettings());
+    expect(dialog()).toBeNull();
+    expect(settingsOpen()).toBe(false);
   });
 });
