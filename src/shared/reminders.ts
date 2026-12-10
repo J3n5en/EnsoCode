@@ -338,7 +338,10 @@ export interface ReminderDraft {
 
 const DRAFT_KEYS = ['prompt', 'label', 'everyMs', 'inMs', 'expiresAt', 'ifIdle'] as const;
 
-/** 界面 / 命令入参的形状校验：不认识的键一律拒绝，范围限制交给 reminderDraftError */
+/**
+ * 界面 / 命令入参的形状校验：不认识的键一律拒绝，范围限制交给 reminderDraftError。
+ * 毫秒在这里取整：`parseReminderFile` 只收整数 `everyMs`，不取整就会写下去、下次加载被当坏条目丢掉。
+ */
 export function parseReminderDraft(value: unknown): ReminderDraft | undefined {
   if (!isRecord(value)) return undefined;
   if (Object.keys(value).some((key) => !(DRAFT_KEYS as readonly string[]).includes(key)))
@@ -353,9 +356,9 @@ export function parseReminderDraft(value: unknown): ReminderDraft | undefined {
   return {
     prompt,
     ...(label !== undefined ? { label } : {}),
-    ...(everyMs !== undefined ? { everyMs } : {}),
-    ...(inMs !== undefined ? { inMs } : {}),
-    ...(expiresAt !== undefined ? { expiresAt } : {}),
+    ...(everyMs !== undefined ? { everyMs: Math.round(everyMs) } : {}),
+    ...(inMs !== undefined ? { inMs: Math.round(inMs) } : {}),
+    ...(expiresAt !== undefined ? { expiresAt: Math.round(expiresAt) } : {}),
     ...(ifIdle !== undefined ? { ifIdle } : {}),
   };
 }
