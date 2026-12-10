@@ -220,9 +220,12 @@ describe('运行中从已完成轮次分叉', () => {
   const rolesOf = (file: string) => {
     const real = mocks.realSessionManager;
     if (!real) throw new Error('real SessionManager missing');
-    return real.open(file).getBranch().flatMap((entry) =>
-      entry.type === 'message' && entry.message?.role ? [entry.message.role] : []
-    );
+    return real
+      .open(file)
+      .getBranch()
+      .flatMap((entry) =>
+        entry.type === 'message' && entry.message?.role ? [entry.message.role] : []
+      );
   };
 
   async function spawnParent() {
@@ -236,9 +239,9 @@ describe('运行中从已完成轮次分叉', () => {
     });
     supervisor.handleCommand({ type: 'spawn-parent', identity: parent, cwd: '/workspace', model });
     await waitFor(events, 'parent-ready');
-    const managed = (
-      supervisor as unknown as { sessions: Map<string, Managed> }
-    ).sessions.get(parent.sessionId);
+    const managed = (supervisor as unknown as { sessions: Map<string, Managed> }).sessions.get(
+      parent.sessionId
+    );
     if (!managed) throw new Error('missing parent');
     return { events, supervisor, managed };
   }
