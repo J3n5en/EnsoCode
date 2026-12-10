@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { UserMessage } from '@earendil-works/pi-ai';
@@ -8,6 +8,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   branchSessionAtLeaf,
   branchSessionFromPersistedFile,
+  leafInOpenTurn,
   resolveForkLeafId,
 } from './sessionFork';
 
@@ -154,6 +155,59 @@ describe('resolveForkLeafId', () => {
   });
 });
 
+describe('leafInOpenTurn', () => {
+  const user = (id: string) => ({ id, type: 'message', message: { role: 'user' } });
+  const assistant = (
+    id: string,
+    content: readonly { type: string; id?: string; text?: string }[] = [
+      { type: 'text', text: 'ok' },
+    ]
+  ) => ({ id, type: 'message', message: { role: 'assistant', content } });
+  const toolResult = (id: string, toolCallId: string) => ({
+    id,
+    type: 'message',
+    message: { role: 'toolResult', toolCallId, content: [{ type: 'text', text: 'ok' }] },
+  });
+
+  it('运行中，叶子落在未完成的最后一轮则拒绝，更早的完整轮可以', () => {
+    const history = [user('u1'), assistant('a1'), user('u2')];
+    expect(leafInOpenTurn('running', history, 'u2')).toBe(true);
+    expect(leafInOpenTurn('running', history, 'a1')).toBe(false);
+  });
+
+  it('idle 的最后一轮可以分叉', () => {
+    const history = [user('u1'), assistant('a1')];
+    expect(leafInOpenTurn('idle', history, 'a1')).toBe(false);
+    expect(leafInOpenTurn('idle', history, 'u1')).toBe(false);
+  });
+
+  it('最后一轮有未配对的 toolCall 则拒绝，配上 toolResult 后可以', () => {
+    const open = [
+      user('u1'),
+      assistant('a1'),
+      user('u2'),
+      assistant('a2', [{ type: 'toolCall', id: 'call-1' }]),
+    ];
+    expect(leafInOpenTurn('running', open, 'a2')).toBe(true);
+    expect(leafInOpenTurn('running', open, 'a1')).toBe(false);
+    expect(leafInOpenTurn('running', [...open, toolResult('t2', 'call-1')], 't2')).toBe(false);
+  });
+
+  it('运行中只有用户消息的最后一轮拒绝', () => {
+    expect(leafInOpenTurn('running', [user('u1')], 'u1')).toBe(true);
+  });
+
+  it('当前用户消息还没落盘时，磁盘上的最后一轮已完成，运行中也可以分叉', () => {
+    const persisted = [
+      user('u1'),
+      assistant('a1', [{ type: 'toolCall', id: 'call-1' }]),
+      toolResult('t1', 'call-1'),
+    ];
+    expect(leafInOpenTurn('running', persisted, 't1')).toBe(false);
+    expect(leafInOpenTurn('running', persisted, 'a1')).toBe(false);
+  });
+});
+
 /**
  * pi 1.8 起 SessionManager.open(path) 不带 sessionDir 时，新会话（/new、分叉）落在 cwd 的默认会话
  * 目录，而不是被打开文件所在目录。supervisor 分叉时因此要带上父会话自己的会话目录。
@@ -193,5 +247,37 @@ describe('分叉落盘的会话目录', () => {
     const branched = reopened.createBranchedSession(leafId);
     expect(branched).toBeDefined();
     expect(path.dirname(branched as string)).toBe(path.dirname(sessionFile));
+  });
+
+  it('末行写到一半时仍能打开，并且能从已完成的叶子分叉', () => {
+    const manager = SessionManager.create(cwd, sessionDir);
+    manager.appendMessage({
+      role: 'user',
+      content: [{ type: 'text', text: 'hi' }],
+      timestamp: 1,
+    });
+    manager.appendMessage({
+      role: 'assistant',
+      content: [{ type: 'text', text: 'done' }],
+      timestamp: 2,
+    });
+    const sessionFile = manager.getSessionFile();
+    const leaf = manager.getBranch().at(-1);
+    if (!sessionFile || !leaf) throw new Error('seed failed');
+    const completeIds = new Set(manager.getBranch().map((entry) => entry.id));
+    appendFileSync(sessionFile, '{"type":"message","id":"half"');
+
+    const reopened = SessionManager.open(sessionFile, manager.getCustomSessionDir());
+    expect(reopened.getBranch().map((entry) => entry.id)).toEqual([...completeIds]);
+    expect(reopened.getBranch().some((entry) => entry.id === 'half')).toBe(false);
+
+    const branched = branchSessionFromPersistedFile(manager, leaf.id, (file) =>
+      SessionManager.open(file, manager.getCustomSessionDir())
+    );
+    expect(branched.ok).toBe(true);
+    if (!branched.ok) return;
+    const copy = SessionManager.open(branched.sessionFile);
+    expect(copy.getEntry(leaf.id)).toBeDefined();
+    expect(copy.getBranch().some((entry) => entry.id === 'half')).toBe(false);
   });
 });
