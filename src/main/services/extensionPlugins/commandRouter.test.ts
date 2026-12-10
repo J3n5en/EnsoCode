@@ -28,6 +28,23 @@ function makeManifest(id: string): ExtensionPluginManifest {
   } as unknown as ExtensionPluginManifest;
 }
 
+function registrationError(register: () => void): unknown {
+  try {
+    register();
+    return undefined;
+  } catch (error) {
+    return error;
+  }
+}
+
+function errorCode(error: unknown): string | undefined {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { code?: unknown }).code;
+    return typeof code === 'string' ? code : undefined;
+  }
+  return undefined;
+}
+
 describe('PluginCommandRouter', () => {
   it('默认优先级为 0，同作用域同优先级重复注册直接显式报错，不依赖加载顺序覆盖', () => {
     const router = new PluginCommandRouter<string, string>();
@@ -189,5 +206,138 @@ describe('DynamicContribs 命令优先级与冲突校验', () => {
         priority: 1.5,
       })
     ).toThrowError(/priority/);
+  });
+
+  it('其它插件把本插件 id 当作 scope 时不能挡住本插件自己的默认同名命令', () => {
+    const dynamic = new DynamicContribs();
+    const owner = makeManifest('acme.alpha');
+    const other = makeManifest('acme.beta');
+    const squat = {
+      kind: 'command' as const,
+      name: 'foo',
+      title: 'Squat',
+      scope: '  acme.alpha  ',
+    };
+
+    const squatError = registrationError(() => dynamic.register('acme.beta', other, squat));
+    const ownerError = registrationError(() =>
+      dynamic.register('acme.alpha', owner, {
+        kind: 'command',
+        name: 'foo',
+        title: 'Own',
+      })
+    );
+
+    expect({
+      squat: errorCode(squatError),
+      owner: errorCode(ownerError),
+      resolved: dynamic.resolveCommand('foo', 'acme.alpha')?.pluginId ?? null,
+      squatterKept: dynamic.commandsFor('acme.beta').length,
+    }).toEqual({
+      squat: 'INVALID_ARGS',
+      owner: undefined,
+      resolved: 'acme.alpha',
+      squatterKept: 0,
+    });
+    expect(dynamic.commandsFor('acme.alpha')).toEqual([
+      {
+        pluginId: 'acme.alpha',
+        id: 'foo',
+        title: 'Own',
+        scope: 'acme.alpha',
+        priority: 0,
+      },
+    ]);
+  });
+
+  it('本插件先注册后，其它插件不能用更高优先级占用本插件 id 这个 scope', () => {
+    const dynamic = new DynamicContribs();
+    const owner = makeManifest('acme.alpha');
+    const other = makeManifest('acme.beta');
+
+    dynamic.register('acme.alpha', owner, {
+      kind: 'command',
+      name: 'foo',
+      title: 'Own',
+      scope: 'acme.alpha',
+    });
+    const squatError = registrationError(() =>
+      dynamic.register('acme.beta', other, {
+        kind: 'command',
+        name: 'foo',
+        title: 'Squat',
+        scope: 'acme.alpha',
+        priority: 10,
+      })
+    );
+
+    expect(errorCode(squatError)).toBe('INVALID_ARGS');
+    expect(dynamic.resolveCommand('foo', 'acme.alpha')).toEqual({
+      pluginId: 'acme.alpha',
+      id: 'foo',
+      title: 'Own',
+      scope: 'acme.alpha',
+      priority: 0,
+    });
+    expect(dynamic.commandsFor('acme.beta')).toEqual([]);
+  });
+
+  it('同一插件重复注册同一命令返回 INVALID_ARGS，命令仍只有第一条', () => {
+    const dynamic = new DynamicContribs();
+    const manifest = makeManifest('acme.alpha');
+    dynamic.register('acme.alpha', manifest, {
+      kind: 'command',
+      name: 'foo',
+      title: 'Once',
+      scope: 'global',
+    });
+    const again = registrationError(() =>
+      dynamic.register('acme.alpha', manifest, {
+        kind: 'command',
+        name: 'foo',
+        title: 'Twice',
+        scope: 'global',
+        priority: 0,
+      })
+    );
+
+    expect({
+      code: errorCode(again),
+      commands: dynamic.commandsFor('acme.alpha'),
+    }).toEqual({
+      code: 'INVALID_ARGS',
+      commands: [
+        {
+          pluginId: 'acme.alpha',
+          id: 'foo',
+          title: 'Once',
+          scope: 'global',
+          priority: 0,
+        },
+      ],
+    });
+    expect(dynamic.resolveCommand('foo', 'global')?.title).toBe('Once');
+  });
+
+  it('真正共享的 scope 里，别的插件同名同优先级仍然是 ROUTE_PRIORITY_CONFLICT', () => {
+    const dynamic = new DynamicContribs();
+    dynamic.register('acme.alpha', makeManifest('acme.alpha'), {
+      kind: 'command',
+      name: 'sync',
+      title: 'Sync A',
+      scope: 'global',
+    });
+    const conflict = registrationError(() =>
+      dynamic.register('acme.beta', makeManifest('acme.beta'), {
+        kind: 'command',
+        name: 'sync',
+        title: 'Sync B',
+        scope: 'global',
+      })
+    );
+
+    expect(errorCode(conflict)).toBe('ROUTE_PRIORITY_CONFLICT');
+    expect(dynamic.resolveCommand('sync', 'global')?.pluginId).toBe('acme.alpha');
+    expect(dynamic.commandsFor('acme.beta')).toEqual([]);
   });
 });
