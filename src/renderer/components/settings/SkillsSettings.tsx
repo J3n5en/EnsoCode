@@ -423,7 +423,14 @@ function SkillInspectorPane({
   );
 }
 
-export function SkillsSettings() {
+/** 挂在左栏的可搜索行：窄屏详情页会把左栏藏起来，内置分组还会被作用域与关键词筛掉 */
+const LIST_COLUMN_ROWS: ReadonlySet<string> = new Set([
+  'skills.built-in',
+  'skills.load-local-skills',
+  'skills.load-project-harness-assets',
+]);
+
+export function SkillsSettings({ revealRowId = null }: { revealRowId?: string | null } = {}) {
   const { t } = useI18n();
   const skills = useSettingsStore((state) => state.skills);
   const disabledBuiltinSkills = useSettingsStore((state) => state.disabledBuiltinSkills);
@@ -490,6 +497,19 @@ export function SkillsSettings() {
   const visibleExternalIds = visibleExternals.map((skill) => skill.id);
   const selection = useVisibleSelection(visibleExternalIds);
   const anySelected = selection.selectedIds.length > 0;
+
+  // revealRowId 在定位后仍保留，只对新值动一次，之后用户可以再筛
+  const revealedRowId = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (revealRowId === revealedRowId.current) return;
+    revealedRowId.current = revealRowId;
+    if (!revealRowId || !LIST_COLUMN_ROWS.has(revealRowId)) return;
+    setMobileDetail(false);
+    if (revealRowId === 'skills.built-in' && visibleBuiltins.length === 0) {
+      setScope('all');
+      setQuery('');
+    }
+  }, [revealRowId, visibleBuiltins.length]);
 
   const resolvedSelectedId = resolveSelectedSkillId(filteredSkills, selectedSkillId);
   const resolvedSelectedIdRef = React.useRef(resolvedSelectedId);

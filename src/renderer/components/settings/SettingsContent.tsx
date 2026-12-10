@@ -601,7 +601,7 @@ export function SettingsContent({
             {activeCategory === 'terminal' && <TerminalSettings />}
             {activeCategory === 'runtime' && <RuntimeSettings />}
             {activeCategory === 'providers' && <ProvidersSettings revealRowId={flashRowId} />}
-            {activeCategory === 'skills' && <SkillsSettings />}
+            {activeCategory === 'skills' && <SkillsSettings revealRowId={flashRowId} />}
             {activeCategory === 'plugins' &&
               (activePluginPage ? (
                 <PluginSettingsPage page={activePluginPage} />
@@ -616,7 +616,7 @@ export function SettingsContent({
                   onOpenSettingsPage={openPluginPage}
                 />
               ))}
-            {activeCategory === 'mcp' && <McpSettings />}
+            {activeCategory === 'mcp' && <McpSettings revealRowId={flashRowId} />}
             {activeCategory === 'instructions' && <InstructionsSettings />}
             {activeCategory === 'presets' && <PresetsSettings />}
             {activeCategory === 'agents' && <AgentTypesSettings />}

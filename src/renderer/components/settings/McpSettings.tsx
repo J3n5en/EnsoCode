@@ -255,7 +255,7 @@ function McpServerListItem({
   );
 }
 
-export function McpSettings() {
+export function McpSettings({ revealRowId = null }: { revealRowId?: string | null } = {}) {
   const { t } = useI18n();
   const mcpServers = useSettingsStore((state) => state.mcpServers);
   const updateMcpServer = useSettingsStore((state) => state.updateMcpServer);
@@ -298,6 +298,21 @@ export function McpSettings() {
     [visible, checkedIds]
   );
   const anySelected = selectedBatchIds.length > 0;
+
+  // mcp.load-mode 只挂在选中服务器的概览标签里；revealRowId 定位后仍保留，只对新值切一次
+  const revealedRowId = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (revealRowId === revealedRowId.current) return;
+    revealedRowId.current = revealRowId;
+    if (revealRowId !== 'mcp.load-mode') return;
+    setCreating(false);
+    setTab('overview');
+    setMobileDetail(true);
+    if (visible.length === 0) {
+      setQuery('');
+      setScope('all');
+    }
+  }, [revealRowId, visible.length]);
 
   const toggleChecked = (id: string, checked: boolean) => {
     setCheckedIds((prev) => {
