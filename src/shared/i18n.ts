@@ -2496,6 +2496,8 @@ export const zhTranslations: Record<string, string> = {
   'Save changes': '保存更改',
   'Default role description': '默认开场角色描述',
   'Select a preset to inspect': '选择一个预设查看详情',
+  'Your edits to this preset have not been saved. Discard them?':
+    '这个预设的改动还没保存，确定丢弃吗？',
   'No extra instruction file': '不使用额外指令文件',
   'Built-in global preset': '内置全局预设',
   'Sort plugins by': '排序方式',

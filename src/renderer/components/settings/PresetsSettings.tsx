@@ -279,6 +279,12 @@ export function PresetsSettings() {
   const [importing, setImporting] = React.useState(false);
   const [importError, setImportError] = React.useState('');
   const [pendingRemove, setPendingRemove] = React.useState<Preset | null>(null);
+  /** 内联编辑器里有未保存改动的预设；presetId 为 null 表示新建草稿 */
+  const [unsaved, setUnsaved] = React.useState<{ presetId: string | null } | null>(null);
+  const [pendingLeave, setPendingLeave] = React.useState<(() => void) | null>(null);
+  const reportDirty = React.useCallback((presetId: string | null, dirty: boolean) => {
+    setUnsaved(dirty ? { presetId } : null);
+  }, []);
 
   const builtinLabel = t('Global');
   const allItems = React.useMemo(
@@ -287,8 +293,14 @@ export function PresetsSettings() {
   );
   const filteredItems = React.useMemo(() => filterPresetList(allItems, query), [allItems, query]);
   const grouped = React.useMemo(() => groupPresetList(filteredItems), [filteredItems]);
-  const resolvedSelectedId = resolveSelectedPresetId(filteredItems, selectedId);
-  const selectedItem = filteredItems.find((item) => item.id === resolvedSelectedId) ?? null;
+  // 正在编辑且没保存的预设被筛选掉时仍留在详情里，否则编辑器会被换掉、改动丢失
+  const pinnedItem =
+    !creating && unsaved?.presetId
+      ? allItems.find((item) => item.id === unsaved.presetId)
+      : undefined;
+  const resolvedSelectedId = pinnedItem?.id ?? resolveSelectedPresetId(filteredItems, selectedId);
+  const selectedItem =
+    pinnedItem ?? filteredItems.find((item) => item.id === resolvedSelectedId) ?? null;
 
   const hasOverlaysTab =
     pluginPresets.length > 0 ||
@@ -320,6 +332,17 @@ export function PresetsSettings() {
     setMobileDetail(true);
   };
 
+  /** 换掉当前编辑器前，有未保存改动先确认 */
+  const leaveEditor = (action: () => void) => {
+    if (unsaved) setPendingLeave(() => action);
+    else action();
+  };
+
+  const requestSelect = (id: string) => {
+    if (!creating && id === resolvedSelectedId) selectPreset(id);
+    else leaveEditor(() => selectPreset(id));
+  };
+
   const importFromUrl = async () => {
     const url = importUrl.trim();
     if (!url || importing) return;
@@ -331,7 +354,7 @@ export function PresetsSettings() {
         setImportError(result.error);
         return;
       }
-      startCreate(result.draft);
+      leaveEditor(() => startCreate(result.draft));
       setImportUrl('');
     } finally {
       setImporting(false);
@@ -393,6 +416,7 @@ export function PresetsSettings() {
             isDefault={false}
             onTabChange={setActiveTab}
             onSetDefault={() => {}}
+            onDirtyChange={reportDirty}
             onSaved={(createdId) => {
               setCreating(false);
               setDraft(null);
@@ -421,6 +445,7 @@ export function PresetsSettings() {
             isDefault={defaultPresetId === inspectorView.preset.id}
             onTabChange={setActiveTab}
             onSetDefault={() => setDefaultPresetId(inspectorView.preset.id)}
+            onDirtyChange={reportDirty}
             onSaved={() => {}}
             onDiscard={() => setDiscardNonce((value) => value + 1)}
             onRequestDelete={(target) => setPendingRemove(target)}
@@ -469,7 +494,7 @@ export function PresetsSettings() {
             </SettingsButton>
           </div>
           <div className="hidden h-4 w-px bg-border/60 sm:block" />
-          <SettingsButton variant="default" onClick={() => startCreate(null)}>
+          <SettingsButton variant="default" onClick={() => leaveEditor(() => startCreate(null))}>
             <Plus className="size-3.5" />
             {t('New preset')}
           </SettingsButton>
@@ -532,7 +557,7 @@ export function PresetsSettings() {
                           item={item}
                           selected={!creating && resolvedSelectedId === item.id}
                           isDefault={defaultPresetId === item.id}
-                          onSelect={() => selectPreset(item.id)}
+                          onSelect={() => requestSelect(item.id)}
                         />
                       ))}
                     </div>
@@ -551,7 +576,7 @@ export function PresetsSettings() {
                           item={item}
                           selected={!creating && resolvedSelectedId === item.id}
                           isDefault={defaultPresetId === item.id}
-                          onSelect={() => selectPreset(item.id)}
+                          onSelect={() => requestSelect(item.id)}
                         />
                       ))}
                     </div>
@@ -570,7 +595,7 @@ export function PresetsSettings() {
                           item={item}
                           selected={!creating && resolvedSelectedId === item.id}
                           isDefault={defaultPresetId === item.id}
-                          onSelect={() => selectPreset(item.id)}
+                          onSelect={() => requestSelect(item.id)}
                         />
                       ))}
                     </div>
@@ -607,6 +632,19 @@ export function PresetsSettings() {
         confirmLabel={t('Delete')}
         onConfirm={() => {
           if (pendingRemove) removePreset(pendingRemove.id);
+        }}
+      />
+      <ConfirmDialog
+        open={pendingLeave !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingLeave(null);
+        }}
+        title={t('Unsaved changes')}
+        description={t('Your edits to this preset have not been saved. Discard them?')}
+        confirmLabel={t('Discard changes')}
+        onConfirm={() => {
+          setUnsaved(null);
+          pendingLeave?.();
         }}
       />
     </SettingsPage>
@@ -887,6 +925,7 @@ function CustomPresetInspector({
   isDefault,
   onTabChange,
   onSetDefault,
+  onDirtyChange,
   onSaved,
   onDiscard,
   onRequestDelete,
@@ -899,6 +938,7 @@ function CustomPresetInspector({
   isDefault: boolean;
   onTabChange: (tab: PresetEditorTab) => void;
   onSetDefault: () => void;
+  onDirtyChange: (presetId: string | null, dirty: boolean) => void;
   onSaved: (savedId: string | null) => void;
   onDiscard: () => void;
   onRequestDelete: (preset: Preset) => void;
@@ -911,6 +951,12 @@ function CustomPresetInspector({
 
   const form = usePresetFormState({ preset, draft });
   const isCreating = preset === null;
+  const presetId = preset?.id ?? null;
+
+  React.useEffect(() => {
+    onDirtyChange(presetId, form.isDirty);
+    return () => onDirtyChange(presetId, false);
+  }, [presetId, form.isDirty, onDirtyChange]);
 
   React.useEffect(() => {
     if (form.promptsFailed) onTabChange('prompts');
