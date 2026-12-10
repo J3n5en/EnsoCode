@@ -2,6 +2,7 @@ import type { SessionIdentity } from '@shared/builtinAgents';
 import type { RendererAgentEvent, SessionSnapshot } from '@shared/types/agent';
 import { describe, expect, it } from 'vitest';
 import {
+  applyPairPowerSubagentRuns,
   applyPairPowerTaskEvent,
   parseTrayPreventDisplaySleep,
   parseTraySleepPolicy,
@@ -119,7 +120,10 @@ describe('applyPairPowerTaskEvent', () => {
   });
 
   it('worker 退出或会话消失时释放后台子代理持锁', () => {
-    const held = applyPairPowerTaskEvent(new Set<string>(), subagentUpdate('parent', 'bg', 'running'));
+    const held = applyPairPowerTaskEvent(
+      new Set<string>(),
+      subagentUpdate('parent', 'bg', 'running')
+    );
     expect(shouldHoldPairPowerKeepAlive('when-agent-running', held.size)).toBe(true);
 
     const exited = applyPairPowerTaskEvent(held, { type: 'worker-exited' });
@@ -138,7 +142,10 @@ describe('applyPairPowerTaskEvent', () => {
   });
 
   it('全量快照没列出子代理时不丢掉仍在跑的后台子代理；列出空列表则释放', () => {
-    const held = applyPairPowerTaskEvent(new Set<string>(), subagentUpdate('parent', 'bg', 'running'));
+    const held = applyPairPowerTaskEvent(
+      new Set<string>(),
+      subagentUpdate('parent', 'bg', 'running')
+    );
     const kept = applyPairPowerTaskEvent(held, {
       type: 'snapshot',
       sessions: [snapshot('parent', 'idle'), snapshot('other', 'idle')],
@@ -151,6 +158,78 @@ describe('applyPairPowerTaskEvent', () => {
       sessions: [{ ...snapshot('parent', 'idle'), subagents: [] }],
     });
     expect(shouldHoldPairPowerKeepAlive('when-agent-running', released.size)).toBe(false);
+  });
+});
+
+describe('applyPairPowerSubagentRuns', () => {
+  it('父会话空闲时，未结束的子代理 Run 仍持锁，替换为空后释放', () => {
+    let running = applyPairPowerTaskEvent(new Set<string>(), {
+      type: 'status',
+      identity: identity('parent'),
+      seq: 1,
+      status: 'idle',
+    });
+    running = applyPairPowerSubagentRuns(running, 'parent', ['run-1', 'run-2']);
+    running = applyPairPowerSubagentRuns(running, 'other', ['run-3']);
+    expect(shouldHoldPairPowerKeepAlive('when-agent-running', running.size)).toBe(true);
+
+    running = applyPairPowerSubagentRuns(running, 'parent', ['run-2']);
+    expect(shouldHoldPairPowerKeepAlive('when-agent-running', running.size)).toBe(true);
+
+    running = applyPairPowerSubagentRuns(running, 'parent', []);
+    expect(shouldHoldPairPowerKeepAlive('when-agent-running', running.size)).toBe(true);
+
+    running = applyPairPowerTaskEvent(running, {
+      type: 'status',
+      identity: identity('other'),
+      seq: 2,
+      status: 'idle',
+    });
+    expect(shouldHoldPairPowerKeepAlive('when-agent-running', running.size)).toBe(true);
+
+    running = applyPairPowerSubagentRuns(running, 'other', []);
+    expect(shouldHoldPairPowerKeepAlive('when-agent-running', running.size)).toBe(false);
+  });
+
+  it('worker 退出、会话结束、空全量快照都会放掉进度租约', () => {
+    const held = applyPairPowerSubagentRuns(new Set<string>(), 'parent', ['run-1']);
+    expect(shouldHoldPairPowerKeepAlive('when-agent-running', held.size)).toBe(true);
+
+    expect(
+      shouldHoldPairPowerKeepAlive(
+        'when-agent-running',
+        applyPairPowerTaskEvent(held, { type: 'worker-exited' }).size
+      )
+    ).toBe(false);
+    expect(
+      shouldHoldPairPowerKeepAlive(
+        'when-agent-running',
+        applyPairPowerTaskEvent(held, {
+          type: 'parent-ended',
+          identity: identity('parent'),
+          seq: 4,
+          reason: 'closed',
+        }).size
+      )
+    ).toBe(false);
+    expect(
+      shouldHoldPairPowerKeepAlive(
+        'when-agent-running',
+        applyPairPowerTaskEvent(held, { type: 'snapshot', sessions: [] }).size
+      )
+    ).toBe(false);
+  });
+
+  it('放掉子代理租约时，仍在跑的父会话继续持锁', () => {
+    let running = applyPairPowerTaskEvent(new Set<string>(), {
+      type: 'status',
+      identity: identity('parent'),
+      seq: 1,
+      status: 'running',
+    });
+    running = applyPairPowerSubagentRuns(running, 'parent', ['run-1']);
+    running = applyPairPowerSubagentRuns(running, 'parent', []);
+    expect(shouldHoldPairPowerKeepAlive('when-agent-running', running.size)).toBe(true);
   });
 });
 
