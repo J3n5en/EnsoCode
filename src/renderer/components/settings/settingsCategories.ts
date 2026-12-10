@@ -29,6 +29,7 @@ export const SETTINGS_CATEGORY_LABELS: Record<SettingsCategory, string> = {
   botTemplates: 'Bot templates',
   secretary: 'Secretary',
   contacts: 'Contacts & owner',
+  reminders: 'Session reminders',
 };
 
 export function categoryGroup(
@@ -89,7 +90,15 @@ export const SETTINGS_GROUPS: readonly {
   {
     id: 'agent',
     label: 'Models & agents',
-    categories: ['providers', 'presets', 'agents', 'instructions', 'memory', 'runtime'],
+    categories: [
+      'providers',
+      'presets',
+      'agents',
+      'instructions',
+      'memory',
+      'runtime',
+      'reminders',
+    ],
   },
   {
     id: 'extensions',

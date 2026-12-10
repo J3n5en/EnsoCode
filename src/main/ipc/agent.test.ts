@@ -43,6 +43,9 @@ const mocks = vi.hoisted(() => ({
   withdrawSteerSession: vi.fn(),
   abortSession: vi.fn(),
   clearSessionReminders: vi.fn(),
+  saveSessionReminder: vi.fn(() => ({ ok: true })),
+  pauseSessionReminder: vi.fn(() => ({ ok: true })),
+  runSessionReminderNow: vi.fn(() => ({ ok: true })),
   setPairPushContext: vi.fn(),
   configurePairSessionHost: vi.fn(),
   respondApproval: vi.fn(),
@@ -97,6 +100,9 @@ vi.mock('../services/agentHost', () => ({
   abortSession: mocks.abortSession,
   clearSessionReminders: mocks.clearSessionReminders,
   fireSessionReminders: vi.fn(),
+  saveSessionReminder: mocks.saveSessionReminder,
+  pauseSessionReminder: mocks.pauseSessionReminder,
+  runSessionReminderNow: mocks.runSessionReminderNow,
   compactSession: mocks.compactSession,
   completeText: mocks.completeText,
   forgetParentToolProfile: vi.fn(),
@@ -1354,6 +1360,145 @@ describe('agent IPC Main identity boundary', () => {
       mocks.currentIdentity.mockReturnValue(parent);
       abortRootFromMain('conv-1');
       expect(mocks.clearSessionReminders).toHaveBeenCalledWith('conv-1');
+    });
+  });
+
+  describe('设置页管理自定提醒', () => {
+    const invoke = (channel: string, ...args: unknown[]) =>
+      mocks.handlers.get(channel)?.(event, ...args);
+    const draft = { prompt: 'check CI', everyMs: 5 * 60_000 };
+    beforeEach(() => {
+      mocks.saveSessionReminder.mockClear();
+      mocks.pauseSessionReminder.mockClear();
+      mocks.runSessionReminderNow.mockClear();
+    });
+
+    it('详情读 worker 落的文件：只回该根会话（含子会话）的完整记录；坏 id 回空', () => {
+      const userData = mkdtempSync(path.join(os.tmpdir(), 'enso-reminder-detail-'));
+      const dir = path.join(userData, 'agent', 'sessions');
+      mkdirSync(dir, { recursive: true });
+      const base = { createdAt: 1, ifIdle: true, chain: 1 };
+      writeFileSync(
+        path.join(dir, 'reminders.json'),
+        JSON.stringify({
+          version: 1,
+          reminders: [
+            { ...base, id: 'r00000001', sessionId: 'conv-1', dueAt: 20, prompt: 'nightly' },
+            {
+              ...base,
+              id: 'r00000002',
+              sessionId: 'conv-1',
+              dueAt: 10,
+              prompt: 'paused one',
+              paused: true,
+              pausedAt: 5,
+              origin: 'user',
+            },
+            { ...base, id: 'r00000003', sessionId: 'conv-2', dueAt: 5, prompt: 'other' },
+            { ...base, id: 'bad-id', sessionId: 'conv-1', dueAt: 1, prompt: 'dropped' },
+          ],
+          chains: {},
+        })
+      );
+      vi.mocked(app.getPath).mockReturnValue(userData);
+      try {
+        const detail = invoke(IPC_CHANNELS.AGENT_REMINDERS_DETAIL, 'conv-1') as Array<{
+          id: string;
+          prompt: string;
+        }>;
+        expect(detail.map((item) => [item.id, item.prompt])).toEqual([
+          ['r00000002', 'paused one'],
+          ['r00000001', 'nightly'],
+        ]);
+        expect(detail[0]).toMatchObject({ paused: true, pausedAt: 5, origin: 'user' });
+        for (const bad of [undefined, '', 'conv-1::cw-a', 42, { sessionId: 'conv-1' }])
+          expect(invoke(IPC_CHANNELS.AGENT_REMINDERS_DETAIL, bad)).toEqual([]);
+        expect(invoke(IPC_CHANNELS.AGENT_REMINDERS_DETAIL, 'conv-missing')).toEqual([]);
+      } finally {
+        vi.mocked(app.getPath).mockReturnValue('/tmp');
+        rmSync(userData, { recursive: true, force: true });
+      }
+    });
+
+    it('保存：收窄后的草稿交给 worker；形状不对、范围不合规（含空提示词）当场拒绝', () => {
+      expect(invoke(IPC_CHANNELS.AGENT_REMINDERS_SAVE, 'conv-1', { draft })).toEqual({ ok: true });
+      expect(mocks.saveSessionReminder).toHaveBeenLastCalledWith('conv-1', draft, undefined);
+      expect(
+        invoke(IPC_CHANNELS.AGENT_REMINDERS_SAVE, 'conv-1', {
+          reminderId: 'r00000001',
+          draft: { ...draft, label: 'ci' },
+        })
+      ).toEqual({ ok: true });
+      expect(mocks.saveSessionReminder).toHaveBeenLastCalledWith(
+        'conv-1',
+        { ...draft, label: 'ci' },
+        'r00000001'
+      );
+      mocks.saveSessionReminder.mockClear();
+
+      expect(
+        invoke(IPC_CHANNELS.AGENT_REMINDERS_SAVE, 'conv-1', {
+          draft: { prompt: '', everyMs: 5 * 60_000 },
+        })
+      ).toEqual({
+        ok: false,
+        error: 'prompt-required',
+      });
+      expect(
+        invoke(IPC_CHANNELS.AGENT_REMINDERS_SAVE, 'conv-1', {
+          draft: { prompt: 'x', everyMs: 1_000 },
+        })
+      ).toEqual({ ok: false, error: 'every-too-short' });
+      for (const [sessionId, request] of [
+        ['conv-1::cw-a', { draft }],
+        ['', { draft }],
+        [7, { draft }],
+        ['conv-1', undefined],
+        ['conv-1', [draft]],
+        ['conv-1', { draft, extra: true }],
+        ['conv-1', { reminderId: 'nope', draft }],
+        ['conv-1', { draft: { ...draft, sessionId: 'conv-2' } }],
+        ['conv-1', { draft: { ...draft, everyMs: '5m' } }],
+      ] as const)
+        expect(invoke(IPC_CHANNELS.AGENT_REMINDERS_SAVE, sessionId, request)).toMatchObject({
+          ok: false,
+        });
+      expect(mocks.saveSessionReminder).not.toHaveBeenCalled();
+    });
+
+    it('暂停与立即运行：按根会话 + 合法提醒 id 下发，其余拒绝', () => {
+      expect(invoke(IPC_CHANNELS.AGENT_REMINDERS_PAUSE, 'conv-1', 'r00000001', true)).toEqual({
+        ok: true,
+      });
+      expect(mocks.pauseSessionReminder).toHaveBeenLastCalledWith('conv-1', 'r00000001', true);
+      expect(invoke(IPC_CHANNELS.AGENT_REMINDERS_RUN_NOW, 'conv-1', 'r00000001')).toEqual({
+        ok: true,
+      });
+      expect(mocks.runSessionReminderNow).toHaveBeenLastCalledWith('conv-1', 'r00000001');
+      mocks.pauseSessionReminder.mockClear();
+      mocks.runSessionReminderNow.mockClear();
+
+      for (const args of [
+        ['conv-1::cw-a', 'r00000001', true],
+        ['conv-1', 'r1', true],
+        ['conv-1', 'r00000001', 'true'],
+        ['conv-1', 'r00000001'],
+      ])
+        expect(invoke(IPC_CHANNELS.AGENT_REMINDERS_PAUSE, ...args)).toMatchObject({ ok: false });
+      for (const args of [
+        ['conv-1::cw-a', 'r00000001'],
+        ['', 'r00000001'],
+        ['conv-1', undefined],
+      ])
+        expect(invoke(IPC_CHANNELS.AGENT_REMINDERS_RUN_NOW, ...args)).toMatchObject({ ok: false });
+      expect(mocks.pauseSessionReminder).not.toHaveBeenCalled();
+      expect(mocks.runSessionReminderNow).not.toHaveBeenCalled();
+
+      mocks.runSessionReminderNow.mockReturnValueOnce({ ok: false, error: 'worker gone' } as never);
+      expect(invoke(IPC_CHANNELS.AGENT_REMINDERS_RUN_NOW, 'conv-1', 'r00000001')).toEqual({
+        ok: false,
+        error: 'worker gone',
+      });
     });
   });
 

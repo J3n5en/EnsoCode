@@ -801,6 +801,50 @@ describe('后台任务控制命令', () => {
     }
   });
 
+  it('界面管理提醒的命令：保存带收窄后的草稿，暂停 / 立即运行要求完整字段', () => {
+    const draft = { prompt: 'check CI', label: 'ci', everyMs: 300_000, ifIdle: false };
+    expect(
+      parseAgentCommand({
+        type: 'reminders-save',
+        sessionId: 's1',
+        draft: { prompt: 'x', inMs: 60_000 },
+      })
+    ).toEqual({ type: 'reminders-save', sessionId: 's1', draft: { prompt: 'x', inMs: 60_000 } });
+    expect(
+      parseAgentCommand({ type: 'reminders-save', sessionId: 's1', reminderId: 'r00000001', draft })
+    ).toEqual({ type: 'reminders-save', sessionId: 's1', reminderId: 'r00000001', draft });
+    // 形状校验在这一层，范围限制交给 worker：空提示词照样能过形状校验
+    expect(
+      parseAgentCommand({ type: 'reminders-save', sessionId: 's1', draft: { prompt: '' } })
+    ).toEqual({ type: 'reminders-save', sessionId: 's1', draft: { prompt: '' } });
+    for (const bad of [
+      { type: 'reminders-save', sessionId: 's1' },
+      { type: 'reminders-save', sessionId: '', draft },
+      { type: 'reminders-save', sessionId: 's1', reminderId: '', draft },
+      { type: 'reminders-save', sessionId: 's1', draft, extra: 1 },
+      { type: 'reminders-save', sessionId: 's1', draft: { ...draft, path: '/etc' } },
+      { type: 'reminders-save', sessionId: 's1', draft: { ...draft, everyMs: '5m' } },
+      { type: 'reminders-save', sessionId: 's1', draft: { ...draft, inMs: -1 } },
+      { type: 'reminders-save', sessionId: 's1', draft: { label: 'no prompt' } },
+      { type: 'reminders-save', sessionId: 's1', draft: 'check CI' },
+    ])
+      expect(parseAgentCommand(bad)).toBeNull();
+
+    const pause = { type: 'reminders-pause', sessionId: 's1', reminderId: 'r00000001' };
+    expect(parseAgentCommand({ ...pause, paused: true })).toEqual({ ...pause, paused: true });
+    expect(parseAgentCommand({ ...pause, paused: false })).toEqual({ ...pause, paused: false });
+    expect(parseAgentCommand(pause)).toBeNull();
+    expect(parseAgentCommand({ ...pause, paused: 'true' })).toBeNull();
+    expect(parseAgentCommand({ ...pause, reminderId: '', paused: true })).toBeNull();
+    expect(parseAgentCommand({ ...pause, paused: true, extra: 1 })).toBeNull();
+
+    const runNow = { type: 'reminders-fire-now', sessionId: 's1', reminderId: 'r00000001' };
+    expect(parseAgentCommand(runNow)).toEqual(runNow);
+    expect(parseAgentCommand({ ...runNow, reminderId: undefined })).toBeNull();
+    expect(parseAgentCommand({ ...runNow, sessionId: '' })).toBeNull();
+    expect(parseAgentCommand({ ...runNow, extra: 1 })).toBeNull();
+  });
+
   it('收尾提醒条目校验计数', () => {
     expect(parseAgentSessionCustomEntry({ kind: 'task-wrap-up-nudge', count: 2, at: 1 })).toEqual({
       kind: 'task-wrap-up-nudge',

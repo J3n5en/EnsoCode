@@ -273,6 +273,7 @@ const initialState = {
   autoCollapseTurns: false,
   quoteSelectionButton: true,
   learnButtonEnabled: true,
+  reminderBarVisible: true,
   composerToolbar: normalizeComposerToolbar(undefined),
   collapseCompletedActivity: true,
   collapseLiveActivity: false,
@@ -558,6 +559,7 @@ export const useSettingsStore = create<SettingsState>()(
       },
       setQuoteSelectionButton: (quoteSelectionButton) => set({ quoteSelectionButton }),
       setLearnButtonEnabled: (learnButtonEnabled) => set({ learnButtonEnabled }),
+      setReminderBarVisible: (reminderBarVisible) => set({ reminderBarVisible }),
       setComposerToolbar: (value) => set({ composerToolbar: normalizeComposerToolbar(value) }),
       setCollapseCompletedActivity: (collapseCompletedActivity) =>
         set({ collapseCompletedActivity }),

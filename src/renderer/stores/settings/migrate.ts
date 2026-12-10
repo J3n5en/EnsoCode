@@ -42,6 +42,11 @@ const REMOVED_VOICE_FIELDS = [
   'voiceGeminiApiKey',
 ];
 
+/** 提醒条显示开关：只认布尔，落盘被改成字符串等坏值时按默认（开）处理 */
+export function normalizeReminderBarVisible(value: unknown): boolean {
+  return typeof value === 'boolean' ? value : true;
+}
+
 export function mergeSettingsState<T extends { editMode: EditMode; accentColor: AccentColor }>(
   persisted: unknown,
   current: T
@@ -78,6 +83,11 @@ export function mergeSettingsState<T extends { editMode: EditMode; accentColor: 
     'chatTypography' in source || 'chatTypography' in current
       ? { chatTypography: normalizeChatTypography(source.chatTypography) }
       : {};
+  // 提醒条显示开关只认布尔：手改 settings.json 写进字符串等坏值时落回默认（开）
+  const reminderBar =
+    'reminderBarVisible' in source
+      ? { reminderBarVisible: normalizeReminderBarVisible(source.reminderBarVisible) }
+      : {};
   return {
     ...current,
     ...rest,
@@ -85,6 +95,7 @@ export function mergeSettingsState<T extends { editMode: EditMode; accentColor: 
     ...fileOpening,
     ...contextMenuOpening,
     ...chatTypography,
+    ...reminderBar,
     ...theme,
     ...('borderOpacity' in source
       ? {

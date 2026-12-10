@@ -156,6 +156,7 @@ export const CONFIG_SYNC_FIELD_POLICY = {
   autoCollapseTurns: { mode: 'portable' },
   quoteSelectionButton: { mode: 'portable' },
   learnButtonEnabled: { mode: 'portable' },
+  reminderBarVisible: { mode: 'portable' },
   composerToolbar: { mode: 'portable' },
   collapseCompletedActivity: { mode: 'portable' },
   collapseLiveActivity: { mode: 'portable' },

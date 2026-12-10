@@ -58,6 +58,7 @@ vi.mock('./PluginsSettings', () => ({ EnsoPluginsSettings: harness.page('plugins
 vi.mock('./PresetsSettings', () => ({ PresetsSettings: harness.page('presets') }));
 vi.mock('./PrivacySettings', () => ({ PrivacySettings: harness.page('privacy') }));
 vi.mock('./ProvidersSettings', () => ({ ProvidersSettings: harness.page('providers') }));
+vi.mock('./RemindersSettings', () => ({ RemindersSettings: harness.page('reminders') }));
 vi.mock('./ResourcesSettings', () => ({ ResourcesSettings: harness.page('resources') }));
 vi.mock('./SecretarySettings', () => ({ SecretarySettings: harness.page('secretary') }));
 vi.mock('./SkillsSettings', () => ({ SkillsSettings: harness.page('skills') }));

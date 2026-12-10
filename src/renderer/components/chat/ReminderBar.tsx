@@ -8,13 +8,21 @@ import { ChevronDown, ChevronRight, Clock, Repeat, X } from 'lucide-react';
 import { useState } from 'react';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
+import { openSettings } from '@/stores/appView';
 import { cancelSessionReminder, usePendingReminders } from '@/stores/sessionReminders';
+import { useSettingsStore } from '@/stores/settings';
 import { GOAL_FRAME } from './injectedVisual';
 
+const PAUSED_CHIP =
+  'shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-400';
+
+const openRemindersPage = () => openSettings({ category: 'reminders', rowId: 'reminders.list' });
+
 /**
- * 非 Goal 会话的输入框上方提醒条：挂着单次或重复提醒且会话未在运行时显示，
- * 单条直接点 × 取消，多条可展开逐条取消或一键清空。
+ * 非 Goal 会话的输入框上方提醒条：挂着单次或重复提醒且会话未在运行时显示。
+ * 点名字进设置里的「会话提醒」管理页；多条时点 +N 展开逐条取消，× 单条取消或一键清空。
  * 有 GoalBar 时不渲染（由 GoalBar 内部胶囊承载，避免输入区上方叠条）。
+ * 设置里关掉「显示提醒条」后整条不渲染，也不订阅列表（不挂倒计时定时器）；提醒照常到点触发。
  */
 export function ReminderBar({
   conversationId,
@@ -24,14 +32,24 @@ export function ReminderBar({
   sessionStatus?: string;
 }) {
   const { t } = useI18n();
+  const visible = useSettingsStore((state) => state.reminderBarVisible);
   const [expanded, setExpanded] = useState(false);
-  const { reminders, now } = usePendingReminders(conversationId, sessionStatus !== 'running');
+  const { reminders, now } = usePendingReminders(
+    conversationId,
+    visible && sessionStatus !== 'running'
+  );
+  if (!visible) return null;
   if (reminders.length === 0) return null;
 
-  const first = reminders[0];
+  // 主行展示最早一条未暂停的；全部暂停时展示第一条并标「已暂停」
+  const first = reminders.find((item) => item.paused !== true) ?? reminders[0];
   const more = reminders.length - 1;
   const isRepeating = first.everyMs !== undefined;
-  const tooltip = formatReminderTooltip({ ...first, count: reminders.length }, now, t);
+  const paused = first.paused === true;
+  const label = first.label ?? (isRepeating ? t('Repeating reminder') : t('Reminder'));
+  const tooltip = paused
+    ? [t('Paused'), first.label].filter(Boolean).join(' — ')
+    : formatReminderTooltip({ ...first, count: reminders.length }, now, t);
   const Icon = isRepeating ? Repeat : Clock;
 
   return (
@@ -39,42 +57,50 @@ export function ReminderBar({
       <div className="flex items-center gap-2">
         <button
           type="button"
-          aria-expanded={more > 0 ? expanded : undefined}
-          disabled={more === 0}
-          onClick={() => more > 0 && setExpanded((value) => !value)}
+          data-enso="reminder-bar-open"
+          onClick={openRemindersPage}
           title={tooltip}
-          className={cn(
-            'flex min-w-0 flex-1 items-center gap-1.5 text-left',
-            more > 0 ? 'cursor-pointer' : 'cursor-default'
-          )}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
         >
           <Icon className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" aria-hidden />
-          <span className="min-w-0 truncate font-medium">
-            {first.label ?? (isRepeating ? t('Repeating reminder') : t('Reminder'))}
-          </span>
+          <span className="min-w-0 truncate font-medium hover:underline">{label}</span>
           {isRepeating && first.everyMs !== undefined && (
             <span className="shrink-0 rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-600 tabular-nums dark:text-sky-400">
               {t('Every {{interval}}', { interval: formatReminderInterval(first.everyMs) })}
             </span>
           )}
-          {more > 0 && (
-            <span className="inline-flex shrink-0 items-center gap-0.5 rounded border border-border/60 px-1 py-0.5 font-mono text-[10px] text-muted-foreground tabular-nums">
-              +{more}
-              {expanded ? (
-                <ChevronDown className="h-2.5 w-2.5" aria-hidden />
-              ) : (
-                <ChevronRight className="h-2.5 w-2.5" aria-hidden />
-              )}
+          {paused && (
+            <span data-enso="reminder-bar-paused" className={PAUSED_CHIP}>
+              {t('Paused')}
             </span>
           )}
         </button>
-        <span
-          data-enso="reminder-bar-next"
-          title={tooltip}
-          className="shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums"
-        >
-          {formatReminderClock(first.dueAt)} · {formatReminderRemaining(first.dueAt, now, t)}
-        </span>
+        {more > 0 && (
+          <button
+            type="button"
+            data-enso="reminder-bar-toggle"
+            aria-expanded={expanded}
+            aria-label={expanded ? t('Hide reminders') : t('Show all reminders')}
+            onClick={() => setExpanded((value) => !value)}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded border border-border/60 px-1 py-0.5 font-mono text-[10px] text-muted-foreground tabular-nums"
+          >
+            +{more}
+            {expanded ? (
+              <ChevronDown className="h-2.5 w-2.5" aria-hidden />
+            ) : (
+              <ChevronRight className="h-2.5 w-2.5" aria-hidden />
+            )}
+          </button>
+        )}
+        {!paused && (
+          <span
+            data-enso="reminder-bar-next"
+            title={tooltip}
+            className="shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums"
+          >
+            {formatReminderClock(first.dueAt)} · {formatReminderRemaining(first.dueAt, now, t)}
+          </span>
+        )}
         <button
           type="button"
           data-enso="reminder-bar-cancel"
@@ -95,18 +121,26 @@ export function ReminderBar({
             return (
               <div key={item.id} className="flex items-center gap-1.5 text-[11px]">
                 <ItemIcon className="h-3 w-3 shrink-0 text-sky-600 dark:text-sky-400" aria-hidden />
-                <span className="min-w-0 flex-1 truncate">
+                <button
+                  type="button"
+                  onClick={openRemindersPage}
+                  className="min-w-0 flex-1 cursor-pointer truncate text-left hover:underline"
+                >
                   {item.label ??
                     (item.everyMs !== undefined ? t('Repeating reminder') : t('Reminder'))}
-                </span>
+                </button>
                 {item.everyMs !== undefined && (
                   <span className="shrink-0 font-mono text-[10px] text-sky-600 dark:text-sky-400">
                     {t('Every {{interval}}', { interval: formatReminderInterval(item.everyMs) })}
                   </span>
                 )}
-                <span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums">
-                  {formatReminderClock(item.dueAt)}
-                </span>
+                {item.paused === true ? (
+                  <span className={PAUSED_CHIP}>{t('Paused')}</span>
+                ) : (
+                  <span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums">
+                    {formatReminderClock(item.dueAt)}
+                  </span>
+                )}
                 <button
                   type="button"
                   data-enso={`reminder-bar-cancel-${item.id}`}

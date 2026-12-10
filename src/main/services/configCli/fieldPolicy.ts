@@ -75,6 +75,7 @@ export const CLI_FIELD_POLICY = {
   autoCollapseTurns: 'default',
   quoteSelectionButton: 'default',
   learnButtonEnabled: 'default',
+  reminderBarVisible: 'default',
   composerToolbar: 'default',
   collapseCompletedActivity: 'default',
   collapseLiveActivity: 'default',
