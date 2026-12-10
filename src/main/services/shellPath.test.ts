@@ -89,4 +89,23 @@ describe('打包版 PATH seed', () => {
       expect(entry.startsWith('/')).toBe(true);
     }
   });
+
+  // Windows GUI 进程从 Explorer 继承完整用户 PATH，缺的是「装了 Git 但没勾选加入 PATH」，
+  // 所以只补 git.exe 所在目录，不塞 POSIX 的 homebrew/nix 路径
+  it('Windows 只补 git 目录，不放 POSIX 保底目录', () => {
+    expect(seedPathEntries('win32', 'C:\\Users\\me', ['C:\\Program Files\\Git\\cmd'])).toEqual([
+      'C:\\Program Files\\Git\\cmd',
+    ]);
+  });
+
+  it('Windows 没探测到 git 目录时为空，不塞无关路径', () => {
+    expect(seedPathEntries('win32', 'C:\\Users\\me')).toEqual([]);
+  });
+
+  it('POSIX 把 git 目录放在最前，保底目录照旧', () => {
+    const entries = seedPathEntries('darwin', '/Users/me', ['/opt/git/bin']);
+    expect(entries[0]).toBe('/opt/git/bin');
+    expect(entries).toContain('/opt/homebrew/bin');
+    expect(entries.slice(1)).toEqual(seedPathEntries('darwin', '/Users/me'));
+  });
 });

@@ -66,6 +66,7 @@ export const CLI_FIELD_POLICY = {
   proxyMode: 'default',
   customProxyUrl: 'default',
   customCaCertPath: 'default',
+  gitExecutablePath: 'default',
   openChangesOnFileEdit: 'default',
   fileOpenRules: 'read-only',
   contextMenuOpen: 'read-only',

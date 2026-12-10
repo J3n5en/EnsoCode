@@ -807,6 +807,12 @@ exports[`应用组设置迁移前后行为一致 > 展开所有折叠子项后�
     "row": "general.generationStallTimeout",
   },
   {
+    "current": "",
+    "effects": [],
+    "kind": "input",
+    "row": "general.git-executable-path",
+  },
+  {
     "current": {
       "language": "en",
     },
@@ -2159,6 +2165,12 @@ exports[`应用组设置迁移前后行为一致 > 每个控件的当前值（�
     "row": "general.generationStallTimeout",
   },
   {
+    "current": "",
+    "effects": [],
+    "kind": "input",
+    "row": "general.git-executable-path",
+  },
+  {
     "current": {
       "language": "en",
     },
@@ -2399,6 +2411,8 @@ exports[`应用组设置迁移前后行为一致 > 深链行 id 一个不少 1`]
   "general.ensoCommand",
   "general.finderQuickAction",
   "general.generationStallTimeout",
+  "general.git",
+  "general.git-executable-path",
   "general.integrations",
   "general.language",
   "general.longCacheRetention",

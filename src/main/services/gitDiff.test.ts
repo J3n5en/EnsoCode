@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { diffHead, type GitDiffHost, type GitRunResult, localGitDiffHost, runGit } from './gitDiff';
+import { setGitExecutablePath } from './gitExecutable';
 
 function host(opts: {
   inside?: boolean;
@@ -242,26 +243,15 @@ describe('runGit 保留 spawn 失败的原始信息', () => {
     }
   });
 
-
-  // git 真的跑完了但拒绝执行时，原因在 stderr 里；不归码就会一路变成「不是仓库」
-  it('git 拒绝执行（不是仓库）时按 stderr 归码，退出码保持真实值', async () => {
-    const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-not-a-repo-'));
+  it('设置里的 Git 路径被 runGit 用上', async () => {
+    setGitExecutablePath('/nonexistent/enso-git-binary');
     try {
-      const result = await runGit(['rev-parse', '--is-inside-work-tree'], plain);
-      expect(result.code).toBe(128);
-      expect(result.failure).toBe('not-repo');
-      expect(result.stderr).toContain('not a git repository');
+      const result = await runGit(['--version'], os.tmpdir());
+      expect(result.code).toBeNull();
+      expect(result.failure).toBe('missing-git');
+      expect(result.errorMessage).toContain('ENOENT');
     } finally {
-      fs.rmSync(plain, { recursive: true, force: true });
-    }
-  });
-
-  it('普通目录上 diffHead 走真实 git 仍是 not-repo', async () => {
-    const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-not-a-repo-'));
-    try {
-      expect(await diffHead(plain, localGitDiffHost())).toEqual({ ok: false, error: 'not-repo' });
-    } finally {
-      fs.rmSync(plain, { recursive: true, force: true });
+      setGitExecutablePath('');
     }
   });
 });

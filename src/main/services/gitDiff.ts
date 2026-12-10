@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { lstatSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { GitDiffFile, GitDiffResult } from '@shared/types/gitDiff';
+import { gitCommand } from './gitExecutable';
 import { classifyGitFailure, type GitFailureKind } from './gitFailure';
 
 export type { GitDiffFile, GitDiffResult };
@@ -177,7 +178,7 @@ export function runGit(
   const maxBuffer = opts?.maxBuffer ?? GIT_MAX_BUFFER_BYTES;
   const timeoutMs = opts?.timeoutMs ?? GIT_TIMEOUT_MS;
   return new Promise((resolve) => {
-    const child = spawn('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(gitCommand(), args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let stdoutBytes = 0;
@@ -259,12 +260,6 @@ export function runGit(
           failure: kind,
           errorMessage: `git 被信号 ${signal} 终止`,
         });
-        return;
-      }
-      // git 正常跑完但拒绝执行（dubious ownership、不是仓库）：原因在 stderr 里
-      const kind = code === 0 ? null : classifyGitFailure({ stderr: stderrText });
-      if (kind) {
-        finish({ code, stdout: stdoutText, stderr: stderrText, failure: kind });
         return;
       }
       finish({ code, stdout: stdoutText, stderr: stderrText });

@@ -14,6 +14,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setGitExecutablePath } from './gitExecutable';
 import {
   GitOperationError,
   GitRepository,
@@ -465,5 +466,16 @@ describe('Git 失败归码', () => {
     }
   });
 
-
+  // 设置里的路径必须真的走到 spawn 上：指到一个不存在的 git，失败码也得是 missing-git
+  it('设置里的 Git 路径被调用点用上，指错时报 missing-git', async () => {
+    setGitExecutablePath('/nonexistent/enso-git-binary');
+    try {
+      const error = await GitRepository.open(repo).catch((error_: unknown) => error_);
+      expect(error).toBeInstanceOf(GitOperationError);
+      expect((error as GitOperationError).code).toBe('missing-git');
+      expect((error as GitOperationError).detail).toContain('ENOENT');
+    } finally {
+      setGitExecutablePath('');
+    }
+  });
 });

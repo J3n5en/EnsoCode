@@ -8,6 +8,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { gitCommand } from '../gitExecutable';
 
 const GIT_TIMEOUT_MS = 10_000;
 const GIT_MAX_BUFFER = 4 * 1024 * 1024;
@@ -39,7 +40,7 @@ export interface RepoStatusDeps {
 export const runGit: GitRunner = (cwd, args) =>
   new Promise((resolve) => {
     execFile(
-      'git',
+      gitCommand(),
       ['--no-optional-locks', '-C', cwd, ...args],
       { encoding: 'utf8', timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, windowsHide: true },
       (error, stdout, stderr) => {

@@ -12,6 +12,7 @@ import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { mapLimited } from '../../../shared/coalesceRuns';
 import type { SessionWorktree, WorktreeStatus } from '../../../shared/types/worktree';
+import { gitCommand } from '../gitExecutable';
 import { copyWorktreeIncludes } from './include';
 import { stopProcessesUnder } from './procs';
 import { seedWorktreeDependencies } from './seed';
@@ -29,7 +30,7 @@ class GitTimeoutError extends Error {}
 function gitRun(cwd: string, args: string[], timeoutMs?: number): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
-      'git',
+      gitCommand(),
       args,
       {
         cwd,

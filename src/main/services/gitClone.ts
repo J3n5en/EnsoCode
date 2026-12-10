@@ -3,6 +3,7 @@ import { lstatSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { GitCloneRequest, GitCloneResult } from '@shared/types';
+import { gitCommand } from './gitExecutable';
 
 const CLONE_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_ERROR_CHARS = 500;
@@ -103,7 +104,7 @@ function runClone(cloneUrl: string, target: string): Promise<GitCloneResult> {
   return new Promise((resolve) => {
     let child: ChildProcess;
     try {
-      child = spawn('git', ['clone', cloneUrl, target], {
+      child = spawn(gitCommand(), ['clone', cloneUrl, target], {
         stdio: ['ignore', 'ignore', 'pipe'],
         windowsHide: true,
         env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },

@@ -10,6 +10,7 @@ import type {
   GitHistoryResult,
   GitStatusResult,
 } from '@shared/types/git';
+import { gitCommand } from './gitExecutable';
 import { classifyGitFailure, gitFailureNotice } from './gitFailure';
 
 const MAX_TEXT_BYTES = 2_000_000;
@@ -74,7 +75,7 @@ function run(cwd: string, args: string[], maxBuffer = MAX_OUTPUT_BYTES): Promise
     delete env[key];
   return new Promise((resolve, reject) => {
     execFile(
-      'git',
+      gitCommand(),
       ['--literal-pathspecs', ...args],
       {
         cwd,
