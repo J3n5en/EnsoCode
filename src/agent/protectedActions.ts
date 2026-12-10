@@ -435,19 +435,17 @@ function basename(token: string): string {
 const SEGMENT_BREAKS = new Set(['|', '&', ';', '\n', '`']);
 
 /**
- * 分段：`||`、`&&`、`;`、换行、`$(`、反引号照旧切开，`(` `)` 只在真的收掉 shell 分组时才切。
- * 路径里自带的括号（`/mnt/c/Program Files (x86)/x`）不是分组，切开会把路径截成半截，
- * 后半截不再是绝对路径，系统目录判定随之失效。
+ * 分段：`||`、`&&`、`;`、换行、`$(`、反引号一律切开。keepParens 时 `)` 不切，
+ * 路径里自带的括号（`/mnt/c/Program Files (x86)/x`）才不会被截成半截，后半截不再是绝对路径，
+ * 系统目录判定随之失效。但 `)` 也是子 shell、函数定义体、case 模式的边界，括号留在段内会让
+ * 括号后面的命令并进同一段、当成上一个程序的参数，所以两种分段都要判，见 classifyCommandText。
  */
-function splitSegments(command: string): string[] {
+function splitSegments(command: string, keepParens: boolean): string[] {
   const segments: string[] = [];
-  // 未闭合的 `(`：在当前段里的位置，以及括号前这一段是否已经有词（子 shell 的 `(` 前面只有空白）
-  const open: { at: number; afterWord: boolean }[] = [];
   let current = '';
   const flush = () => {
     segments.push(current);
     current = '';
-    open.length = 0;
   };
   for (let i = 0; i < command.length; i++) {
     const char = command[i];
@@ -456,23 +454,8 @@ function splitSegments(command: string): string[] {
       i++;
       continue;
     }
-    if (SEGMENT_BREAKS.has(char)) {
+    if (SEGMENT_BREAKS.has(char) || (char === ')' && !keepParens)) {
       flush();
-      continue;
-    }
-    if (char === '(') {
-      open.push({ at: current.length, afterWord: /\S/.test(current) });
-      current += char;
-      continue;
-    }
-    if (char === ')') {
-      const group = open.pop();
-      // 段中间、内容只有一个词的括号是路径的一部分（Program Files (x86)），不是分组
-      if (group?.afterWord && !/[\s|&;<>()`]/.test(current.slice(group.at + 1))) {
-        current += char;
-      } else {
-        flush();
-      }
       continue;
     }
     current += char;
@@ -966,7 +949,9 @@ function secretInText(text: string): boolean {
 
 function classifyCommandText(command: string, depth: number): ProtectedActionCategory | null {
   if (secretInText(command)) return 'secret';
-  const segments = splitSegments(command);
+  // 两种分段都判：括号成对保留才认得出带括号的系统路径，`)` 一律切开才不丢函数体、case 模式、
+  // 子 shell 里的命令。任一判出就拦，只会比改动前更严
+  const segments = [...splitSegments(command, false), ...splitSegments(command, true)];
   const programs = segments.map((s) => basename(programTokens(s)[0] ?? ''));
   if (programs.some((p) => DB_CLIENTS.has(p)) && SQL_DESTRUCTIVE.test(command)) return 'delete';
   const found = segments.map((s) => classifySegment(s, depth)).filter((c) => c !== null);
