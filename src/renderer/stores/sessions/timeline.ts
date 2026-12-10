@@ -250,7 +250,7 @@ export type TimelineItem =
   | {
       kind: 'reminder-turns';
       key: string;
-      /** 聚合身份（label 或 note 原文，见 reminderSeriesKey）；不是提醒 id */
+      /** 聚合身份（label / note 原文的组合，见 reminderInjectionKey）；不是提醒 id */
       seriesKey: string;
       label?: string;
       expanded: boolean;
