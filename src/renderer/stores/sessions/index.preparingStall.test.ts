@@ -391,4 +391,248 @@ describe('新会话 Preparing 收敛', () => {
       expect(parent().historyLoadFailed).toBeUndefined();
     });
   });
+
+  describe('评审回归：定时器收敛、竞态防护与快照自愈', () => {
+    const tailMessage = {
+      role: 'assistant' as const,
+      content: [{ type: 'text' as const, text: '恢复的正文' }],
+    };
+
+    it('真·空历史在超时降级后晚到返回：清掉 syncStalled 并停止 6s 自动重拉', async () => {
+      vi.useFakeTimers();
+      let resolveRead: (value: ParentHistoryTailResult) => void = () => {};
+      readParentHistoryTail.mockImplementation(
+        () =>
+          new Promise<ParentHistoryTailResult>((resolve) => {
+            resolveRead = resolve;
+          })
+      );
+      sessionsModule.useSessionsStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          parent: { ...state.conversations.parent, started: true },
+        },
+      }));
+      await vi.advanceTimersByTimeAsync(PREPARING_STALL_MS + 100);
+      expect(parent().syncStalled).toBe(true);
+
+      resolveRead({ ok: true, messages: [], baseIndex: 0 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(parent().historyLoadAttempted).toBe(true);
+      expect(parent().syncStalled).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('spawn 超时降级后没有待补水尾窗：不再空转 6s 定时器', async () => {
+      vi.useFakeTimers();
+      sessionsModule.useSessionsStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          parent: { ...state.conversations.parent, spawning: true },
+        },
+      }));
+      await vi.advanceTimersByTimeAsync(PREPARING_STALL_MS + 100);
+      expect(parent().syncStalled).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('超时降级后再明确失败：清掉旧 syncStalled，切走再切回回到 loading 而非残留 stalled', async () => {
+      vi.useFakeTimers();
+      let call = 0;
+      readParentHistoryTail.mockImplementation(() => {
+        call += 1;
+        if (call <= 4) return new Promise<ParentHistoryTailResult>(() => {});
+        return Promise.resolve({ ok: false, code: 'not-found', error: 'missing' });
+      });
+      sessionsModule.useSessionsStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          parent: { ...state.conversations.parent, started: true },
+        },
+      }));
+      await vi.advanceTimersByTimeAsync(PREPARING_STALL_MS + 100);
+      expect(parent().syncStalled).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(PARENT_TAIL_RETRY_MS + 100);
+      expect(parent().historyLoadFailed).toBe(true);
+      expect(parent().syncStalled).toBeUndefined();
+
+      // 切走再切回：新一轮读在途时应回到 loading 态
+      sessionsModule.useSessionsStore.setState({ activeId: null });
+      await vi.advanceTimersByTimeAsync(0);
+      readParentHistoryTail.mockImplementation(() => new Promise<ParentHistoryTailResult>(() => {}));
+      sessionsModule.useSessionsStore.getState().selectConversation('parent');
+      expect(parent().historyLoadFailed).toBeUndefined();
+      expect(parent().syncStalled).toBeUndefined();
+      expect(chatTimelineActivity(parent())).toBe('loading');
+    });
+
+    it('旧尾窗读迟到失败：不打断已在途的新一次重试，也不污染已恢复的正文', async () => {
+      vi.useFakeTimers();
+      const resolvers: Array<(value: ParentHistoryTailResult) => void> = [];
+      readParentHistoryTail.mockImplementation(
+        () =>
+          new Promise<ParentHistoryTailResult>((resolve) => {
+            resolvers.push(resolve);
+          })
+      );
+      sessionsModule.useSessionsStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          parent: { ...state.conversations.parent, started: true },
+        },
+      }));
+      expect(resolvers).toHaveLength(1);
+      // 6s 自动重拉发出第 2 次
+      await vi.advanceTimersByTimeAsync(PARENT_TAIL_RETRY_MS + 100);
+      expect(resolvers).toHaveLength(2);
+
+      // 第 1 次迟到返回失败：第 2 次仍在途，不应置 historyLoadFailed
+      resolvers[0]({ ok: false, code: 'unavailable', error: 'stale failure' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(parent().historyLoadFailed).toBeUndefined();
+      expect(chatTimelineActivity(parent())).toBe('loading');
+
+      // 第 2 次成功上屏
+      resolvers[1]({ ok: true, messages: [tailMessage], baseIndex: 0 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(parent().messages).toHaveLength(1);
+      expect(parent().historyLoadFailed).toBeUndefined();
+
+      // 已有正文时更早挂住的读迟到失败，同样不能写回 historyLoadFailed
+      sessionsModule.useSessionsStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          parent: { ...state.conversations.parent, messages: [] },
+        },
+      }));
+      resolvers.length = 0;
+      sessionsModule.useSessionsStore.getState().retrySessionSync('parent');
+      await vi.advanceTimersByTimeAsync(PARENT_TAIL_RETRY_MS + 100);
+      expect(resolvers).toHaveLength(2);
+      resolvers[1]({ ok: true, messages: [tailMessage], baseIndex: 0 });
+      await vi.advanceTimersByTimeAsync(0);
+      resolvers[0]({ ok: false, code: 'unavailable', error: 'too late' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(parent().messages).toHaveLength(1);
+      expect(parent().historyLoadFailed).toBeUndefined();
+    });
+
+    it('读在途期间发生换代（sessionFile 变化）：旧代晚到成功不覆盖新代正文、不清掉新代降级', async () => {
+      vi.useFakeTimers();
+      let resolveOld: (value: ParentHistoryTailResult) => void = () => {};
+      readParentHistoryTail.mockImplementationOnce(
+        () =>
+          new Promise<ParentHistoryTailResult>((resolve) => {
+            resolveOld = resolve;
+          })
+      );
+      sessionsModule.useSessionsStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          parent: {
+            ...state.conversations.parent,
+            started: true,
+            generation: 'g1',
+            sessionFile: '/tmp/g1.jsonl',
+          },
+        },
+      }));
+      // 期间换代并进入新的降级态
+      sessionsModule.useSessionsStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          parent: {
+            ...state.conversations.parent,
+            generation: 'g2',
+            sessionFile: '/tmp/g2.jsonl',
+            syncStalled: true,
+          },
+        },
+      }));
+      resolveOld({ ok: true, messages: [tailMessage], baseIndex: 0 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(parent().messages).toHaveLength(0);
+      expect(parent().syncStalled).toBe(true);
+    });
+
+    it('worker 快照补回正文或确认空活会话时清掉降级标记，避免空态残留或冷驱逐后复活', async () => {
+      vi.useFakeTimers();
+      readParentHistoryTail.mockImplementation(() => new Promise<ParentHistoryTailResult>(() => {}));
+      sessionsModule.useSessionsStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          parent: { ...state.conversations.parent, started: true },
+        },
+      }));
+      await vi.advanceTimersByTimeAsync(PREPARING_STALL_MS + 100);
+      expect(parent().syncStalled).toBe(true);
+
+      // worker 快照补回正文：syncStalled 与 historyLoadFailed 一并清掉
+      sessionsModule.useSessionsStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          parent: { ...state.conversations.parent, historyLoadFailed: true },
+        },
+      }));
+      onAgentEvent?.({
+        type: 'snapshot',
+        partial: true,
+        sessionId: 'parent',
+        sessions: [
+          {
+            identity: { sessionId: 'parent', generation: 'g1' },
+            messages: [tailMessage],
+            status: 'idle',
+          },
+        ],
+      } as never);
+      expect(parent().messages).toHaveLength(1);
+      expect(parent().syncStalled).toBeUndefined();
+      expect(parent().historyLoadFailed).toBeUndefined();
+
+      // 空活快照同样证明 worker 已响应：清掉 syncStalled
+      sessionsModule.useSessionsStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          parent: {
+            ...state.conversations.parent,
+            messages: [],
+            syncStalled: true,
+            historyLoadAttempted: true,
+          },
+        },
+      }));
+      onAgentEvent?.({
+        type: 'snapshot',
+        partial: true,
+        sessionId: 'parent',
+        sessions: [
+          {
+            identity: { sessionId: 'parent', generation: 'g1' },
+            messages: [],
+            status: 'idle',
+          },
+        ],
+      } as never);
+      expect(parent().syncStalled).toBeUndefined();
+    });
+
+    it('手动连点「重新同步」不会并发发出两次尾窗读', async () => {
+      readParentHistoryTail.mockResolvedValue({ ok: false, code: 'unavailable', error: 'boom' });
+      sessionsModule.useSessionsStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          parent: { ...state.conversations.parent, started: true },
+        },
+      }));
+      await vi.waitFor(() => expect(parent().historyLoadFailed).toBe(true));
+
+      readParentHistoryTail.mockReset();
+      readParentHistoryTail.mockImplementation(() => new Promise<ParentHistoryTailResult>(() => {}));
+      sessionsModule.useSessionsStore.getState().retrySessionSync('parent');
+      sessionsModule.useSessionsStore.getState().retrySessionSync('parent');
+      expect(readParentHistoryTail).toHaveBeenCalledTimes(1);
+    });
+  });
 });
