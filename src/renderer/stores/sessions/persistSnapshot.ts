@@ -43,6 +43,7 @@ export const RUNTIME_CONVERSATION_KEYS = [
   'historyLoadAttempted',
   'historyLoading',
   'syncStalled',
+  'historyLoadFailed',
   'reloading',
   'backgroundTasks',
   'subagents',

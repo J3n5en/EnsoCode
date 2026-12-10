@@ -988,6 +988,10 @@ export const zhTranslations: Record<string, string> = {
   'No results': '无匹配结果',
   'Semantic similarity': '语义相似度',
   'Preset is locked after the conversation starts': '对话开始后预设已锁定，不能中途替换',
+  'Switch preset?': '切换预设？',
+  'Switch preset': '切换预设',
+  'Switching preset changes the system prompt and tools. Prompt cache will miss, and the next turn will be billed for the full context.':
+    '切换预设会改变系统提示和工具，提示词缓存会失效，下一轮将重新计费整段上下文。',
   Path: '路径',
   // 首次运行引导
   'Welcome to EnsoCode': '欢迎使用 EnsoCode',
@@ -2884,7 +2888,7 @@ export const zhTranslations: Record<string, string> = {
   'Load earlier messages': '加载更早的消息',
   'Beginning of conversation': '已到对话开头',
   'Retry resume': '重新恢复',
-  'Session is not ready yet — no history to show.': '会话准备超时，暂无可显示的历史。',
+  'Session is not ready yet — no history to show.': '会话还没准备好，暂无可显示的历史。',
   'Retry sync': '重新同步',
   Todos: '任务清单',
   'Todo list cleared': '已清空',
@@ -3229,6 +3233,10 @@ export const zhTranslations: Record<string, string> = {
   'Session time': '会话时长',
   'Subscription usage': '订阅额度',
   'resets in {{remaining}}': '{{remaining}} 后重置',
+  'Monthly Google AI Ultra third-party allowance is exhausted. Switch to a Gemini API key to continue.':
+    '本月 Google AI Ultra 第三方额度已用完，可以改连 Gemini API key 继续。',
+  'Monthly Google AI Ultra third-party allowance is exhausted (resets in {{remaining}}). Switch to a Gemini API key to continue.':
+    '本月 Google AI Ultra 第三方额度已用完（{{remaining}} 后重置），可以改连 Gemini API key 继续。',
   // 状态栏预设名（'Default' 已有译文「默认」，'Full access' 是审批档位、与 'Full' 不同 key）
   Minimal: '简洁',
   Full: '完整',

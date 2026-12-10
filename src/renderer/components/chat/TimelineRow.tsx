@@ -7,6 +7,10 @@ import { interruptNotice } from '@shared/exitInterrupt';
 import { toLocalImageUrl } from '@shared/localImage';
 import { type PlanNoteKind, parsePlanMessage, splitPlanPrefix } from '@shared/planMode';
 import type { MaskReport } from '@shared/privacyMask/report';
+import {
+  formatSessionErrorMessage,
+  matchGoogleAiUltraMonthlyQuotaError,
+} from '@shared/providers/googleAiUltra';
 import { quotesAsMarkdown } from '@shared/quoteBlock';
 import { parseInboundMessage } from '@shared/secretary/inbound';
 import { splitInboundImageBlock } from '@shared/secretary/inboundImages';
@@ -1703,6 +1707,7 @@ export const TimelineRow = memo(function TimelineRow({
   const searchQuery = search.query;
   const activeNth = search.activeKey === item.key ? search.activeNth : -1;
   const secretaryChat = secretarySession;
+  const { t } = useI18n();
   switch (item.kind) {
     case 'user': {
       const fromMain = item.text ? isFromMainAgent(item.text) : false;
@@ -1810,14 +1815,22 @@ export const TimelineRow = memo(function TimelineRow({
     }
     case 'tool-group':
       return <ToolGroupRow item={item} onToggle={onToggleGroup} />;
-    case 'error':
+    case 'error': {
+      const monthly = matchGoogleAiUltraMonthlyQuotaError(item.text);
+      const text = monthly ? formatSessionErrorMessage(item.text, t) : item.text;
       return (
-        <div className="flex items-start gap-2 text-sm text-destructive">
+        <div
+          className="flex items-start gap-2 text-sm text-destructive"
+          data-enso={monthly ? 'google-ultra-quota-error' : undefined}
+        >
           <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <p className="min-w-0 flex-1 whitespace-pre-wrap">{item.text}</p>
+          <p className="min-w-0 flex-1 whitespace-pre-wrap" title={monthly ? item.text : undefined}>
+            {text}
+          </p>
           <RetryTurnButton />
         </div>
       );
+    }
     case 'interrupted':
       return <InterruptedRow item={item} />;
     case 'task-note':
