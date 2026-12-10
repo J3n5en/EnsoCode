@@ -353,6 +353,15 @@ function unquote(token: string): string {
   return token.replace(/^[({'"]+|[)}'";]+$/g, '');
 }
 
+/**
+ * 不加引号时的反斜杠转义：`/mnt/c/Program\ Files\ \(x86\)/x` 与带引号的是同一个目录。
+ * 只还原因空白、括号、引号和 shell 元字符转义的字符（末尾的反斜杠转义的是后面的空白，
+ * 按空白切 token 时它留在前一个 token 末尾），Windows 路径里的 `\P`、`\E` 不受影响。
+ */
+function unescapeShell(text: string): string {
+  return text.replace(/\\([\s()'"\\;&|<>$`]|$)/g, '$1');
+}
+
 /** 跳过包装程序自己的选项及其值，返回第一个非选项 token 的下标 */
 function skipWrapperOptions(tokens: string[], start: number, wrapper: string): number {
   const spec = WRAPPER_VALUE_OPTIONS[wrapper];
@@ -625,7 +634,7 @@ const WINDOWS_SYSTEM_ROOT =
 function isSystemWriteTarget(raw: string): boolean {
   // WSL / Cygwin 上的 /mnt/c/Windows 与 NTFS 上的 C:\Windows 是同一个目录：
   // 先归一到 Windows 形态，再走下面同一份系统目录规则
-  const target = windowsShellPath(unquote(raw), false).replace(/\\/g, '/');
+  const target = windowsShellPath(unescapeShell(unquote(raw)), false).replace(/\\/g, '/');
   if (WINDOWS_SYSTEM_ROOT.test(target)) return true;
   // 只认绝对路径：相对路径落在哪个目录取决于 cwd，不猜
   if (!target.startsWith('/')) return false;
@@ -641,7 +650,9 @@ function isSystemWriteTarget(raw: string): boolean {
 const SPACED_SYSTEM_DIRS = ['program files', 'program files (x86)'];
 
 function isSpacedSystemDirPrefix(raw: string): boolean {
-  const target = windowsShellPath(unquote(raw), false).replace(/\\/g, '/').toLowerCase();
+  const target = windowsShellPath(unescapeShell(unquote(raw)), false)
+    .replace(/\\/g, '/')
+    .toLowerCase();
   const drive = /^[a-z]:\//.exec(target);
   if (!drive) return false;
   const rest = target.slice(drive[0].length);
