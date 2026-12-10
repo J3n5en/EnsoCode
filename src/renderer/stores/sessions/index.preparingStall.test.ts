@@ -13,6 +13,8 @@ import {
 } from './index.testUtils';
 import { chatSurfaceBusy, chatTimelineActivity, PREPARING_STALL_MS } from './messageCache';
 
+const PARENT_TAIL_RETRY_MS = 6_000;
+
 let sourceProjection: SourceAuthorityProjection = { projects: [], conversations: [] };
 let nextConversationId = 'parent';
 bindSessionProjection({
@@ -242,5 +244,151 @@ describe('新会话 Preparing 收敛', () => {
     requestSnapshot.mockClear();
     await vi.advanceTimersByTimeAsync(6_100);
     expect(requestSnapshot).not.toHaveBeenCalled();
+  });
+
+  /**
+   * 冷开长会话：尾窗读的第一次机会错过（远程隧道切后台/断链），旧实现 20s 降级成空态后
+   * 自动重拉停摆、晚到的读成功也不清 syncStalled，只能靠用户切走再切回。
+   */
+  describe('尾窗读挂住后仍能自愈（无需切走再切回）', () => {
+    const tailMessage = {
+      role: 'assistant' as const,
+      content: [{ type: 'text' as const, text: '恢复的正文' }],
+    };
+
+    it('降级后晚到的读成功：清掉 syncStalled 并上屏正文', async () => {
+      vi.useFakeTimers();
+      let resolveRead: (value: ParentHistoryTailResult) => void = () => {};
+      readParentHistoryTail.mockImplementation(
+        () =>
+          new Promise<ParentHistoryTailResult>((resolve) => {
+            resolveRead = resolve;
+          })
+      );
+      sessionsModule.useSessionsStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          parent: { ...state.conversations.parent, started: true },
+        },
+      }));
+      await vi.advanceTimersByTimeAsync(PREPARING_STALL_MS + 100);
+      expect(parent().syncStalled).toBe(true);
+      expect(chatTimelineActivity(parent())).toBeNull();
+
+      // 晚到的回包：正文照常落地，降级标记必须跟着作废，否则时间线继续停在空态
+      resolveRead({ ok: true, messages: [tailMessage], baseIndex: 0 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(parent().messages).toHaveLength(1);
+      expect(parent().syncStalled).toBeUndefined();
+      expect(parent().historyLoadAttempted).toBeUndefined();
+      expect(chatTimelineActivity(parent())).toBeNull();
+    });
+
+    it('6 秒自动重拉重复武装，20s 降级后仍继续重拉并自愈', async () => {
+      vi.useFakeTimers();
+      let call = 0;
+      readParentHistoryTail.mockImplementation(() => {
+        call += 1;
+        // 前四次都没回音（含降级那一次），第五次才回
+        if (call <= 4) return new Promise<ParentHistoryTailResult>(() => {});
+        return Promise.resolve({ ok: true, messages: [tailMessage], baseIndex: 0 });
+      });
+      sessionsModule.useSessionsStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          parent: { ...state.conversations.parent, started: true },
+        },
+      }));
+      expect(readParentHistoryTail).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(PARENT_TAIL_RETRY_MS + 100);
+      expect(readParentHistoryTail).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(PARENT_TAIL_RETRY_MS);
+      expect(readParentHistoryTail).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(PARENT_TAIL_RETRY_MS);
+      expect(readParentHistoryTail).toHaveBeenCalledTimes(4);
+
+      // 越过 20s：仍应继续重拉，而不是把降级当终态停在空态
+      await vi.advanceTimersByTimeAsync(PREPARING_STALL_MS - PARENT_TAIL_RETRY_MS * 3);
+      expect(parent().syncStalled).toBe(true);
+      await vi.advanceTimersByTimeAsync(PARENT_TAIL_RETRY_MS + 100);
+      expect(readParentHistoryTail.mock.calls.length).toBeGreaterThan(4);
+      expect(parent().messages).toHaveLength(1);
+      expect(parent().syncStalled).toBeUndefined();
+    });
+  });
+
+  /**
+   * 尾窗读明确失败（ok:false / invoke reject）不是「没有历史」：旧实现把它写进
+   * historyLoadAttempted，会话就变成普通空态——无文案、无重试入口、重挂载也不重读。
+   */
+  describe('尾窗读失败可重试，且不置永久尝试位', () => {
+    const tailMessage = {
+      role: 'assistant' as const,
+      content: [{ type: 'text' as const, text: '恢复的正文' }],
+    };
+
+    it('ok:false 给出可重试降级态，重试按钮重读并恢复', async () => {
+      readParentHistoryTail.mockResolvedValue({ ok: false, code: 'unavailable', error: 'boom' });
+      sessionsModule.useSessionsStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          parent: { ...state.conversations.parent, started: true },
+        },
+      }));
+      await vi.waitFor(() => expect(parent().historyLoadFailed).toBe(true));
+      // 不置永久位：重挂载/重试都还能再读
+      expect(parent().historyLoadAttempted).toBeUndefined();
+      // 空态给文案 + 重新同步入口，且不锁输入
+      expect(chatTimelineActivity(parent())).toBeNull();
+      expect(chatSurfaceBusy(parent())).toBe(false);
+
+      readParentHistoryTail.mockResolvedValue({
+        ok: true,
+        messages: [tailMessage],
+        baseIndex: 0,
+      });
+      sessionsModule.useSessionsStore.getState().retrySessionSync('parent');
+      await vi.waitFor(() => expect(parent().messages).toHaveLength(1));
+      expect(parent().syncStalled).toBeUndefined();
+      expect(parent().historyLoadFailed).toBeUndefined();
+      expect(parent().historyLoadAttempted).toBeUndefined();
+    });
+
+    it('invoke reject 不置永久位：有答复就停重拉，切走再切回会重新发读', async () => {
+      vi.useFakeTimers();
+      readParentHistoryTail.mockRejectedValue(new Error('ipc down'));
+      sessionsModule.useSessionsStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          parent: { ...state.conversations.parent, started: true },
+        },
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(parent().historyLoadFailed).toBe(true);
+      expect(parent().historyLoadAttempted).toBeUndefined();
+      expect(chatTimelineActivity(parent())).toBeNull();
+      expect(chatSurfaceBusy(parent())).toBe(false);
+
+      // 已经有明确答复（reject）：不再无限重拉
+      const attemptsAfterFailure = readParentHistoryTail.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(PREPARING_STALL_MS * 3);
+      expect(readParentHistoryTail.mock.calls.length).toBe(attemptsAfterFailure);
+
+      // 重挂载：切走再切回要重新发读
+      sessionsModule.useSessionsStore.setState({ activeId: null });
+      await vi.advanceTimersByTimeAsync(0);
+      readParentHistoryTail.mockReset();
+      readParentHistoryTail.mockResolvedValue({
+        ok: true,
+        messages: [tailMessage],
+        baseIndex: 0,
+      });
+      sessionsModule.useSessionsStore.getState().selectConversation('parent');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(readParentHistoryTail).toHaveBeenCalledWith('parent');
+      await vi.waitFor(() => expect(parent().messages).toHaveLength(1));
+      expect(parent().syncStalled).toBeUndefined();
+      expect(parent().historyLoadFailed).toBeUndefined();
+    });
   });
 });
