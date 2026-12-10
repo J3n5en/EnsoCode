@@ -109,6 +109,13 @@ import { appendAudit } from './audit';
 import { archivedBySecretary } from './autoArchive';
 import { applyCleanup, type CleanupPorts, cleanupReportText, realCleanupPorts } from './cleanup';
 import { appendDailyRecord } from './dailyLog';
+import {
+  type DeliveryRevisionConflict,
+  DeliveryRevisionFence,
+  type DeliveryTurnRecord,
+  formatDeliveryConflict,
+  parseDeliveryRevisionKey,
+} from './deliveryRevision';
 import { todoDispatchPrompt } from './dispatchBrief';
 import {
   followDepsFor,
@@ -394,6 +401,8 @@ export interface SecretaryDispatchPorts {
   nextSweepAt?(): MaybePromise<number | undefined>;
   /** 最近一次待办巡检（定时或手动）的时刻：派发限额按这一轮的批次计数 */
   lastSweepAt?(): MaybePromise<number | undefined>;
+  /** 可选：跨会话派发与追问的 delivery revision 幂等栅栏；缺省在 handler 内自动创建 */
+  deliveryFence?: DeliveryRevisionFence<SecretaryOpResult>;
 }
 
 const DISPATCH_OPS = [
@@ -2015,6 +2024,68 @@ async function markResultOp(
 export function createSecretaryDispatchHandlers(
   ports: SecretaryDispatchPorts
 ): SecretaryDispatchHandlers {
+  const deliveryFence =
+    ports.deliveryFence ?? new DeliveryRevisionFence<SecretaryOpResult>({ now: () => ports.now() });
+
+  const conflictResult = (
+    op: string,
+    ctx: SecretaryOpContext,
+    targetId: string,
+    conflict: DeliveryRevisionConflict
+  ): SecretaryOpResult => {
+    ports.audit({
+      at: ports.now(),
+      secretaryConversationId: ctx.secretaryConversationId,
+      op,
+      targetId,
+      ok: false,
+      detail: `${conflict.code}:${conflict.reason}`,
+    });
+    const result = {
+      ok: false as const,
+      error: formatDeliveryConflict(conflict),
+      conflict,
+    };
+    return result;
+  };
+
+  const withDeliveryMeta = (
+    opResult: SecretaryOpResult,
+    record: DeliveryTurnRecord<SecretaryOpResult>,
+    replayed: boolean
+  ): SecretaryOpResult => {
+    if (!opResult.ok || !opResult.result || typeof opResult.result !== 'object') {
+      return opResult;
+    }
+    return {
+      ok: true,
+      result: {
+        ...(opResult.result as Record<string, unknown>),
+        ...(replayed ? { replayed: true } : {}),
+        taskId: record.taskId,
+        deliveryRevision: record.deliveryRevision,
+        turnId: record.turnId,
+      },
+    };
+  };
+
+  const replayedResult = (
+    op: string,
+    ctx: SecretaryOpContext,
+    targetId: string,
+    record: DeliveryTurnRecord<SecretaryOpResult>
+  ): SecretaryOpResult => {
+    ports.audit({
+      at: ports.now(),
+      secretaryConversationId: ctx.secretaryConversationId,
+      op,
+      targetId,
+      ok: true,
+      detail: `replayed (taskId=${record.taskId}, rev=${record.deliveryRevision}, turnId=${record.turnId})`,
+    });
+    return withDeliveryMeta(record.result, record, true);
+  };
+
   const handlers: SecretaryDispatchHandlers = {
     async session_create(params, ctx) {
       const draft = draftFromParams(params);
@@ -2022,12 +2093,71 @@ export function createSecretaryDispatchHandlers(
       const paths = attachmentPaths(params.attachments);
       if (!paths.ok) return paths;
       if (paths.value.length > 0) draft.attachments = paths.value;
-      const outcome = await dispatchDraft(ports, ctx.secretaryConversationId, draft);
-      return outcomeResult(ports, ctx, 'session_create', outcome, draft.projectId);
+      const fenceKey = parseDeliveryRevisionKey(params, {
+        fallbackTaskId: draft.todoId,
+        maxTaskIdLength: SECRETARY_ID_MAX,
+      });
+      if (!fenceKey.ok) return fenceKey;
+      const secretaryConversationId = ctx.secretaryConversationId;
+      if (!fenceKey.key) {
+        const outcome = await dispatchDraft(ports, secretaryConversationId, draft);
+        return outcomeResult(ports, ctx, 'session_create', outcome, draft.projectId);
+      }
+      const key = fenceKey.key;
+      const fenced = await deliveryFence.execute<SecretaryOpResult>(
+        {
+          taskId: key.taskId,
+          deliveryRevision: key.deliveryRevision,
+          payload: { op: 'session_create', draft },
+        },
+        async () => {
+          const outcome = await dispatchDraft(ports, secretaryConversationId, draft);
+          const result = outcomeResult(ports, ctx, 'session_create', outcome, draft.projectId);
+          if (!result.ok) {
+            return { commit: false, result };
+          }
+          const conversationId =
+            outcome.kind === 'created' || outcome.kind === 'queued'
+              ? outcome.conversationId
+              : undefined;
+          const turnId = conversationId
+            ? `${conversationId}:0`
+            : outcome.kind === 'pending'
+              ? outcome.pendingId
+              : `${key.taskId}:rev-${key.deliveryRevision}`;
+          return {
+            commit: true,
+            turnId,
+            ...(conversationId ? { conversationId } : {}),
+            result,
+          };
+        }
+      );
+      if (fenced.status === 'conflict') {
+        return conflictResult('session_create', ctx, draft.projectId, fenced.conflict);
+      }
+      if (fenced.status === 'replayed') {
+        return replayedResult(
+          'session_create',
+          ctx,
+          fenced.record.conversationId ?? draft.projectId,
+          fenced.record
+        );
+      }
+      if (fenced.status === 'uncommitted') {
+        return fenced.result;
+      }
+      return withDeliveryMeta(fenced.record.result, fenced.record, false);
     },
 
     async session_send(params, ctx) {
-      const fields = sessionFields(params, [
+      const fenceKey = parseDeliveryRevisionKey(params, {
+        fallbackTaskId: stringParam(params, 'conversationId'),
+        maxTaskIdLength: SECRETARY_ID_MAX,
+      });
+      if (!fenceKey.ok) return fenceKey;
+      const { taskId: _fenceTaskId, deliveryRevision: _fenceRev, ...sendParams } = params;
+      const fields = sessionFields(sendParams, [
         'conversationId',
         'message',
         'mode',
@@ -2036,69 +2166,123 @@ export function createSecretaryDispatchHandlers(
       ]);
       if (!fields.ok) return fields;
       const { conversationId, message: text, mode, attachments, goal } = fields.value;
-      const profile = await profileOf(ports);
-      const check = await checkOperate(ports, conversationId, profile);
-      if (!check.ok) return deny(ports, ctx, 'session_send', check.code, conversationId);
-      const targetRow = (await ports.rows())[conversationId];
-      if (queuedStartOf(targetRow))
-        return deny(ports, ctx, 'session_send', 'session-queued', conversationId);
-      const source = check.source;
-      // 权限过了再读文件：图片全部校验通过才投递，任何一张不合法都在发出之前拒绝
-      const forwarded = await loadAttachments(attachments);
-      if (!forwarded.ok)
-        return auditFailure(ports, ctx, 'session_send', forwarded.error, conversationId);
-      const images = forwarded.value;
-      const imageNote = images.length > 0 ? `; images: ${describeForwardedImages(images)}` : '';
-      // 能不能看图要等会话就绪才知道：在每条投递路径上、真正发出前再拼
-      const message = () => sendableMessage(ports, conversationId, text, images);
-      const track = async () => {
-        if (source === 'scope')
-          await trackScopeSession(ports, conversationId, check.projectId, ctx);
-      };
-      const status = await ports.status(conversationId);
-      // 秘书不能替用户回答提问或审批工具调用：两种模式都拒绝
-      if (status.pendingAsks + status.pendingApprovals > 0) {
-        return deny(ports, ctx, 'session_send', 'needs-user', conversationId);
-      }
-      // 带目标时先挂上再发：受阻、暂停的旧目标不会再续跑，可以替换；
-      // 正在跑或在等外部条件的目标拒绝，不能把进行中的目标盖掉
-      if (goal) {
-        const attached = await ports.attachGoal?.(conversationId, goal, REPLACEABLE_GOAL_STATUSES);
-        if (!attached?.ok) return deny(ports, ctx, 'session_send', 'goal-active', conversationId);
-        if (attached.replaced) {
-          ports.audit({
-            at: ports.now(),
-            secretaryConversationId: ctx.secretaryConversationId,
-            op: 'session_goal_replace',
-            targetId: conversationId,
-            ok: true,
-            detail: `${attached.replaced.status}: ${redactSecrets(attached.replaced.text).slice(0, 500)}`,
-          });
+      const executeSend = async (): Promise<{
+        result: SecretaryOpResult;
+        turnId?: string;
+      }> => {
+        const profile = await profileOf(ports);
+        const check = await checkOperate(ports, conversationId, profile);
+        if (!check.ok) {
+          return { result: deny(ports, ctx, 'session_send', check.code, conversationId) };
         }
-        const file = ports.dispatchFile();
-        const record = file.dispatched[conversationId];
-        if (record) {
-          record.goal = goal;
-          ports.saveDispatch(file);
+        const targetRow = (await ports.rows())[conversationId];
+        if (queuedStartOf(targetRow)) {
+          return { result: deny(ports, ctx, 'session_send', 'session-queued', conversationId) };
         }
-      }
-      // 没带 goal 而会话本身也没有活目标：跑完这一轮就没人牵引，提醒秘书而不是默默放行
-      const noGoalWarning =
-        goal || rowHasGoalTraction(targetRow) ? undefined : NO_GOAL_TRACTION_WARNING;
-      const ownStatus = ports.ownStatus ? await ports.ownStatus(conversationId) : status;
-      if (ownStatus.state === 'running') {
-        // 插话复用用户自己的 steer 通道：pi 在当前工具调用结束后读到它，不等整轮结束
-        if (mode === 'steer') {
+        const source = check.source;
+        // 权限过了再读文件：图片全部校验通过才投递，任何一张不合法都在发出之前拒绝
+        const forwarded = await loadAttachments(attachments);
+        if (!forwarded.ok) {
+          return {
+            result: auditFailure(ports, ctx, 'session_send', forwarded.error, conversationId),
+          };
+        }
+        const images = forwarded.value;
+        const imageNote = images.length > 0 ? `; images: ${describeForwardedImages(images)}` : '';
+        // 能不能看图要等会话就绪才知道：在每条投递路径上、真正发出前再拼
+        const message = () => sendableMessage(ports, conversationId, text, images);
+        const track = async () => {
+          if (source === 'scope')
+            await trackScopeSession(ports, conversationId, check.projectId, ctx);
+        };
+        const status = await ports.status(conversationId);
+        // 秘书不能替用户回答提问或审批工具调用：两种模式都拒绝
+        if (status.pendingAsks + status.pendingApprovals > 0) {
+          return { result: deny(ports, ctx, 'session_send', 'needs-user', conversationId) };
+        }
+        // 带目标时先挂上再发：受阻、暂停的旧目标不会再续跑，可以替换；
+        // 正在跑或在等外部条件的目标拒绝，不能把进行中的目标盖掉
+        if (goal) {
+          const attached = await ports.attachGoal?.(
+            conversationId,
+            goal,
+            REPLACEABLE_GOAL_STATUSES
+          );
+          if (!attached?.ok) {
+            return { result: deny(ports, ctx, 'session_send', 'goal-active', conversationId) };
+          }
+          if (attached.replaced) {
+            ports.audit({
+              at: ports.now(),
+              secretaryConversationId: ctx.secretaryConversationId,
+              op: 'session_goal_replace',
+              targetId: conversationId,
+              ok: true,
+              detail: `${attached.replaced.status}: ${redactSecrets(attached.replaced.text).slice(0, 500)}`,
+            });
+          }
+          const file = ports.dispatchFile();
+          const record = file.dispatched[conversationId];
+          if (record) {
+            record.goal = goal;
+            ports.saveDispatch(file);
+          }
+        }
+        // 没带 goal 而会话本身也没有活目标：跑完这一轮就没人牵引，提醒秘书而不是默默放行
+        const noGoalWarning =
+          goal || rowHasGoalTraction(targetRow) ? undefined : NO_GOAL_TRACTION_WARNING;
+        const ownStatus = ports.ownStatus ? await ports.ownStatus(conversationId) : status;
+        if (ownStatus.state === 'running') {
+          // 插话复用用户自己的 steer 通道：pi 在当前工具调用结束后读到它，不等整轮结束
+          if (mode === 'steer') {
+            const body = await message();
+            const deliveryId = ports.newId();
+            const steered = await ports.steer(conversationId, body.text, deliveryId, body.images);
+            if (!steered.ok) {
+              return {
+                result: auditFailure(
+                  ports,
+                  ctx,
+                  'session_send',
+                  steered.error ?? 'steer-failed',
+                  conversationId
+                ),
+              };
+            }
+            await track();
+            await noteDispatchResumed(ports, conversationId, { newGoal: Boolean(goal) });
+            ports.audit({
+              at: ports.now(),
+              secretaryConversationId: ctx.secretaryConversationId,
+              op: 'session_send',
+              targetId: conversationId,
+              ok: true,
+              detail: `steered (${source})${imageNote}`,
+            });
+            notifySecretaryChanged();
+            return {
+              turnId: deliveryId,
+              result: {
+                ok: true,
+                result: {
+                  status: 'steered',
+                  ...(noGoalWarning ? { warning: noGoalWarning } : {}),
+                },
+              },
+            };
+          }
           const body = await message();
-          const steered = await ports.steer(conversationId, body.text, ports.newId(), body.images);
-          if (!steered.ok) {
-            return auditFailure(
-              ports,
-              ctx,
-              'session_send',
-              steered.error ?? 'steer-failed',
-              conversationId
-            );
+          const deliveryId = ports.newId();
+          const queued = await ports.appendQueued(conversationId, {
+            id: deliveryId,
+            text: body.text,
+            ...(body.images ? { images: body.images } : {}),
+            origin: 'secretary',
+            ...(ctx.secretaryConversationId ? { by: ctx.secretaryConversationId } : {}),
+            at: ports.now(),
+          });
+          if (!queued) {
+            return { result: deny(ports, ctx, 'session_send', 'not-found', conversationId) };
           }
           await track();
           await noteDispatchResumed(ports, conversationId, { newGoal: Boolean(goal) });
@@ -2108,83 +2292,105 @@ export function createSecretaryDispatchHandlers(
             op: 'session_send',
             targetId: conversationId,
             ok: true,
-            detail: `steered (${source})${imageNote}`,
+            detail: `queued (${source})${imageNote}`,
           });
           notifySecretaryChanged();
           return {
-            ok: true,
+            turnId: deliveryId,
             result: {
-              status: 'steered',
-              ...(noGoalWarning ? { warning: noGoalWarning } : {}),
+              ok: true,
+              result: { status: 'queued', ...(noGoalWarning ? { warning: noGoalWarning } : {}) },
             },
           };
         }
+        if (!(await ports.alive(conversationId))) {
+          const resumed = await ports.resume(conversationId);
+          if (!resumed.ok) {
+            return {
+              result: auditFailure(
+                ports,
+                ctx,
+                'session_send',
+                resumed.error ?? 'resume-failed',
+                conversationId
+              ),
+            };
+          }
+        }
         const body = await message();
-        const queued = await ports.appendQueued(conversationId, {
-          id: ports.newId(),
-          text: body.text,
-          ...(body.images ? { images: body.images } : {}),
-          origin: 'secretary',
-          ...(ctx.secretaryConversationId ? { by: ctx.secretaryConversationId } : {}),
-          at: ports.now(),
-        });
-        if (!queued) {
-          return deny(ports, ctx, 'session_send', 'not-found', conversationId);
+        const deliveryId = ports.newId();
+        const prompted = await ports.prompt(conversationId, body.text, deliveryId, body.images);
+        if (!prompted.ok) {
+          return {
+            result: auditFailure(
+              ports,
+              ctx,
+              'session_send',
+              prompted.error ?? 'prompt-failed',
+              conversationId
+            ),
+          };
         }
         await track();
-        await noteDispatchResumed(ports, conversationId, { newGoal: Boolean(goal) });
         ports.audit({
           at: ports.now(),
           secretaryConversationId: ctx.secretaryConversationId,
           op: 'session_send',
           targetId: conversationId,
           ok: true,
-          detail: `queued (${source})${imageNote}`,
+          detail: `sent (${source})${imageNote}`,
         });
+        await noteDispatchResumed(ports, conversationId, { newGoal: Boolean(goal) });
         notifySecretaryChanged();
         return {
-          ok: true,
-          result: { status: 'queued', ...(noGoalWarning ? { warning: noGoalWarning } : {}) },
+          turnId: deliveryId,
+          result: {
+            ok: true,
+            result: { status: 'sent', ...(noGoalWarning ? { warning: noGoalWarning } : {}) },
+          },
         };
-      }
-      if (!(await ports.alive(conversationId))) {
-        const resumed = await ports.resume(conversationId);
-        if (!resumed.ok) {
-          return auditFailure(
-            ports,
-            ctx,
-            'session_send',
-            resumed.error ?? 'resume-failed',
-            conversationId
-          );
-        }
-      }
-      const body = await message();
-      const prompted = await ports.prompt(conversationId, body.text, ports.newId(), body.images);
-      if (!prompted.ok) {
-        return auditFailure(
-          ports,
-          ctx,
-          'session_send',
-          prompted.error ?? 'prompt-failed',
-          conversationId
-        );
-      }
-      await track();
-      ports.audit({
-        at: ports.now(),
-        secretaryConversationId: ctx.secretaryConversationId,
-        op: 'session_send',
-        targetId: conversationId,
-        ok: true,
-        detail: `sent (${source})${imageNote}`,
-      });
-      await noteDispatchResumed(ports, conversationId, { newGoal: Boolean(goal) });
-      notifySecretaryChanged();
-      return {
-        ok: true,
-        result: { status: 'sent', ...(noGoalWarning ? { warning: noGoalWarning } : {}) },
       };
+
+      if (!fenceKey.key) {
+        return (await executeSend()).result;
+      }
+      const key = fenceKey.key;
+      const fenced = await deliveryFence.execute<SecretaryOpResult>(
+        {
+          taskId: key.taskId,
+          deliveryRevision: key.deliveryRevision,
+          payload: {
+            op: 'session_send',
+            conversationId,
+            message: text,
+            mode,
+            attachments,
+            goal,
+          },
+        },
+        async () => {
+          const sent = await executeSend();
+          if (!sent.result.ok) {
+            return { commit: false, result: sent.result };
+          }
+          return {
+            commit: true,
+            ...(sent.turnId ? { turnId: sent.turnId } : {}),
+            conversationId,
+            result: sent.result,
+          };
+        }
+      );
+      if (fenced.status === 'conflict') {
+        return conflictResult('session_send', ctx, conversationId, fenced.conflict);
+      }
+      if (fenced.status === 'replayed') {
+        return replayedResult('session_send', ctx, conversationId, fenced.record);
+      }
+      if (fenced.status === 'uncommitted') {
+        return fenced.result;
+      }
+      return withDeliveryMeta(fenced.record.result, fenced.record, false);
     },
 
     async session_queue_list(params, ctx) {

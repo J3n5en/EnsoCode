@@ -16,6 +16,7 @@ import {
 } from '@shared/types/agent';
 import { type BlockingWait, detachedWaitNote } from './backgroundTasks';
 import { CHILD_THINKING_LEVELS, resolveChildThinkingInput } from './childReasoning';
+import { WriteScopeLock, type WriteScopeLockAcquireOptions } from './writeScopeLock';
 
 export interface UnifiedSubagentDeps {
   agentTypes: AgentTypeSpawnConfig[];
@@ -27,6 +28,10 @@ export interface UnifiedSubagentDeps {
   ): Promise<AgentControlToolResponse>;
   /** 登记阻塞等待，供插话 / 用户「不等了」提前结束 */
   trackWait?(toolCallId: string): BlockingWait;
+  /** 可选：多子代理写范围并发锁；缺省在工具实例内自动创建 */
+  writeScopeLock?: WriteScopeLock;
+  /** 可选：等待写范围锁超时（ms） */
+  writeScopeLockTimeoutMs?: number;
 }
 
 const WAIT_TIMEOUT_NOTE =
@@ -150,6 +155,26 @@ export function createUnifiedSubagentTool(deps: UnifiedSubagentDeps): ToolDefini
   const modelNames = deps.models.map((model) => model.name);
   const modelNotes = describeSubagentModels(deps.models);
   const typeNames = deps.agentTypes.map((agentType) => agentType.name);
+  const writeScopeLock = deps.writeScopeLock ?? new WriteScopeLock();
+  const spawnLockOptions = (
+    request: AgentControlToolRequest,
+    toolCallId: string,
+    signal: AbortSignal | undefined
+  ): WriteScopeLockAcquireOptions | undefined => {
+    if (request.operation !== 'spawn') return undefined;
+    const agentType = request.agentType
+      ? deps.agentTypes.find((candidate) => candidate.name === request.agentType)
+      : undefined;
+    return {
+      readOnly: agentType?.tools === 'readonly',
+      writeScope: agentType?.writeScope,
+      signal,
+      ...(deps.writeScopeLockTimeoutMs !== undefined
+        ? { timeoutMs: deps.writeScopeLockTimeoutMs }
+        : {}),
+      ownerId: toolCallId,
+    };
+  };
   const normalize = (params: Record<string, unknown>): AgentControlToolRequest | null => {
     const operation = params.operation;
     if (operation === 'spawn') {
@@ -399,12 +424,15 @@ export function createUnifiedSubagentTool(deps: UnifiedSubagentDeps): ToolDefini
         request.operation === 'wait' ||
         ((request.operation === 'spawn' || request.operation === 'send') && request.wait);
       const blocking = waits ? deps.trackWait?.(toolCallId) : undefined;
+      const lockOptions = spawnLockOptions(request, toolCallId, signal);
+      const runInvoke = () =>
+        blocking ? deps.invoke(request, signal, blocking.signal) : deps.invoke(request, signal);
       // spawn/send 被 abort 时 invoker 只让 Main 打断附带的等待，仍等权威 receipt，不丢 agentId/runId
       let response: AgentControlToolResponse;
       try {
-        response = blocking
-          ? await deps.invoke(request, signal, blocking.signal)
-          : await deps.invoke(request, signal);
+        response = lockOptions
+          ? await writeScopeLock.runExclusive(lockOptions, runInvoke)
+          : await runInvoke();
       } finally {
         blocking?.untrack();
       }

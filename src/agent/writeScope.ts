@@ -36,6 +36,86 @@ export function isPathInWriteScope(
   return scope.some((glob) => globToRegExp(glob).test(rel));
 }
 
+const GLOB_META_RE = /[*?[{]/;
+
+/**
+ * 将 writeScope 的单条 glob/路径模式规整为静态路径前缀，用于并发写范围重叠检测。
+ * 返回空串 `""` 表示工作区根（无限制写范围，与任意写范围重叠）。
+ */
+export function normalizeWriteScopePrefix(pattern: string): string {
+  const slash = pattern.trim().replace(/\\/g, '/');
+  if (!slash) return '';
+  const metaIndex = slash.search(GLOB_META_RE);
+  let staticPart: string;
+  if (metaIndex === 0) {
+    return '';
+  } else if (metaIndex > 0) {
+    const lastSlash = slash.lastIndexOf('/', metaIndex - 1);
+    if (lastSlash < 0) return '';
+    staticPart = slash.slice(0, lastSlash);
+  } else {
+    staticPart = slash;
+  }
+  const driveMatch = /^([A-Za-z]:)(\/.*)?$/.exec(staticPart);
+  if (driveMatch) {
+    const drive = driveMatch[1].toLowerCase();
+    const rest = path.posix.normalize(driveMatch[2] || '/').replace(/\/+$/, '');
+    return rest === '' || rest === '/' ? `${drive}/` : `${drive}${rest}`;
+  }
+  const normalized = path.posix.normalize(staticPart).replace(/^\/+/, '').replace(/\/+$/, '');
+  if (normalized === '' || normalized === '.') return '';
+  return normalized;
+}
+
+/** 两条已规范化路径前缀是否按路径段边界重叠；空串代表根，与任意前缀重叠 */
+export function writeScopePrefixesOverlap(a: string, b: string): boolean {
+  if (a === '' || b === '') return true;
+  if (a === b) return true;
+  const aWithSlash = a.endsWith('/') ? a : `${a}/`;
+  const bWithSlash = b.endsWith('/') ? b : `${b}/`;
+  return a.startsWith(bWithSlash) || b.startsWith(aWithSlash);
+}
+
+/**
+ * 规整一组 writeScope 模式为去重且折叠冗余子前缀的最小前缀集合。
+ * 缺省或空数组表示不限写范围，返回 `['']`。
+ */
+export function normalizeWriteScopePrefixes(scope?: readonly string[]): string[] {
+  if (!scope || scope.length === 0) return [''];
+  const prefixes: string[] = [];
+  for (const raw of scope) {
+    const prefix = normalizeWriteScopePrefix(raw);
+    if (prefix === '') return [''];
+    if (!prefixes.includes(prefix)) prefixes.push(prefix);
+  }
+  if (prefixes.length === 0) return [''];
+  // 折叠已被更宽祖先前缀覆盖的子前缀（按长度升序，父前缀一定短于子前缀）
+  prefixes.sort((a, b) => a.length - b.length || a.localeCompare(b));
+  const minimal: string[] = [];
+  for (const prefix of prefixes) {
+    if (minimal.some((ancestor) => writeScopePrefixesOverlap(ancestor, prefix))) {
+      continue;
+    }
+    minimal.push(prefix);
+  }
+  return minimal;
+}
+
+/** 判断两组 writeScope 是否存在写范围重叠 */
+export function writeScopesOverlap(
+  scopeA?: readonly string[],
+  scopeB?: readonly string[]
+): boolean {
+  const prefixesA = normalizeWriteScopePrefixes(scopeA);
+  const prefixesB = normalizeWriteScopePrefixes(scopeB);
+  for (const a of prefixesA) {
+    for (const b of prefixesB) {
+      if (writeScopePrefixesOverlap(a, b)) return true;
+    }
+  }
+  return false;
+}
+
 export function withWritePreflight<T extends ToolDefinition>(
   def: T,
   preflight: (params: unknown, signal: AbortSignal | undefined) => Promise<unknown>
