@@ -19,6 +19,7 @@ import {
 } from '@shared/cursorSdk/promptBuilder';
 import { buildCursorSdkToolSpecs, type ExposableCursorSdkTool } from '@shared/cursorSdk/tools';
 import { emptyUsage } from '@shared/providers/piProviderTypes';
+import { type ContextRecoveryStore, slicePriorHistoryMessages } from '../contextRecovery';
 import {
   type CursorSdkCustomTool,
   type CursorSdkCustomToolContent,
@@ -111,6 +112,8 @@ export function attachCursorSdkBridgeToSession(
     loadSdk?: () => Promise<CursorSdkModule>;
     /** 当轮技能。不从 pi 的 skills 段拆，每轮现取，重载后下一轮跟上 */
     skills?: () => readonly EnsoAppendSkill[];
+    /** 可选：跨 Harness / 跨账号切换时的幂等上下文恢复存储 */
+    contextRecovery?: ContextRecoveryStore;
   }
 ): CursorSdkSessionBridge {
   const tools = new Map<string, ToolCard>();
@@ -225,9 +228,21 @@ export function attachCursorSdkBridgeToSession(
       const keyFingerprint = fingerprintCursorApiKey(input.apiKey);
       const priorTurns = countPriorAssistantTurns(input.messages);
       const saved = resumable ? readCursorSdkSession(storeFile, options.ensoSessionId) : undefined;
+      const trailingUser = [...input.messages].reverse().find((msg) => msg.role === 'user');
+      const isSlashCommand = trailingUser
+        ? textOfContent(trailingUser.content).trimStart().startsWith('/')
+        : false;
+      const recovery = !isSlashCommand
+        ? options.contextRecovery?.preparePayload(
+            options.ensoSessionId,
+            slicePriorHistoryMessages(input.messages),
+            { toHarness: 'cursorSdk' }
+          )
+        : undefined;
 
-      // 满足同一 API Key 且会话未发生回滚（当前前置轮数 >= 已存轮数）时才复用 SDK agentId
+      // 满足同一 API Key、无待恢复上下文边界且会话未发生回滚（当前前置轮数 >= 已存轮数）时才复用 SDK agentId
       const canResume =
+        !recovery &&
         Boolean(saved) &&
         saved!.keyFingerprint === keyFingerprint &&
         priorTurns >= saved!.assistantTurns;
@@ -277,7 +292,7 @@ export function attachCursorSdkBridgeToSession(
         saved?.needsInstructionsReinject === true ||
         saved?.sentMode !== mode ||
         saved?.sentAppend !== systemAppend;
-      const includePriorHistory = !resumedExisting && priorTurns > 0;
+      const includePriorHistory = !resumedExisting && priorTurns > 0 && !recovery?.promptBlock;
       const builtPrompt = buildCursorSdkPrompt({
         messages: input.messages,
         planMode,
@@ -285,6 +300,10 @@ export function attachCursorSdkBridgeToSession(
         includePriorHistory,
         systemAppend,
       });
+      const promptText =
+        !builtPrompt.passthrough && recovery?.promptBlock
+          ? injectRecoveryBlock(builtPrompt.text, recovery.promptBlock)
+          : builtPrompt.text;
 
       ensureSteerHooked();
       activeTurn = input;
@@ -295,8 +314,8 @@ export function attachCursorSdkBridgeToSession(
       try {
         const payload =
           builtPrompt.images.length > 0
-            ? { text: builtPrompt.text, images: builtPrompt.images }
-            : builtPrompt.text;
+            ? { text: promptText, images: builtPrompt.images }
+            : promptText;
 
         const run = await sdkAgent.send(payload, {
           model: { id: input.modelId },
@@ -393,6 +412,9 @@ export function attachCursorSdkBridgeToSession(
               sentAppend: sent ? sent.sentAppend : systemAppend,
               ...(needsReinject ? { needsInstructionsReinject: true } : {}),
             });
+          }
+          if (recovery && !builtPrompt.passthrough && sdkAgent.agentId) {
+            options.contextRecovery?.ack(options.ensoSessionId, sdkAgent.agentId);
           }
           return { stopReason: 'stop', usage };
         } finally {
@@ -558,4 +580,13 @@ function liveMessages(session: AgentSession): unknown[] | undefined {
   const nested = (session as { agent?: { state?: { messages?: unknown[] } } }).agent?.state
     ?.messages;
   return Array.isArray(nested) ? nested : undefined;
+}
+
+function injectRecoveryBlock(promptText: string, recoveryBlock: string): string {
+  const marker = '<user_request>\n';
+  const idx = promptText.indexOf(marker);
+  if (idx >= 0) {
+    return `${promptText.slice(0, idx)}${recoveryBlock}\n\n${promptText.slice(idx)}`;
+  }
+  return promptText ? `${recoveryBlock}\n\n${promptText}` : recoveryBlock;
 }

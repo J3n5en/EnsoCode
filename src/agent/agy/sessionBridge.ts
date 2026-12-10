@@ -23,6 +23,7 @@ import type { AgyToolCard, PromptMessage, TranslatorEffect } from '@shared/agy/t
 import { emptyUsage } from '@shared/providers/piProviderTypes';
 import type { ApprovalMode } from '@shared/types/agentConstants';
 import type { ApprovalGate } from '../approval';
+import { type ContextRecoveryStore, slicePriorHistoryMessages } from '../contextRecovery';
 import { type HostMcpResult, issueHostMcp } from './hostMcp';
 import { closeAgySession } from './registry';
 import { openBoundAgySession } from './runtimeHost';
@@ -73,6 +74,8 @@ export function attachAgyBridgeToSession(
     persona?: () => string;
     /** 当轮技能。不从 pi 的 skills 段拆，每轮现取，重载后下一轮跟上 */
     skills?: () => readonly EnsoAppendSkill[];
+    /** 可选：跨 Harness / 跨账号切换时的幂等上下文恢复存储 */
+    contextRecovery?: ContextRecoveryStore;
   }
 ): AgySessionBridge {
   const tools = new Map<string, Card>();
@@ -210,21 +213,32 @@ export function attachAgyBridgeToSession(
         options.persona?.(),
         skills
       );
+      const recovery = !isSlashUserPrompt(input.messages)
+        ? options.contextRecovery?.preparePayload(
+            options.ensoSessionId,
+            slicePriorHistoryMessages(input.messages),
+            { toHarness: 'agy' }
+          )
+        : undefined;
       const runtime = await openBoundAgySession({
         ensoSessionId: options.ensoSessionId,
         cwd: options.cwd,
         readRoots,
         clientVersion: options.clientVersion,
-        resumeSessionId: resumable ? readAgySessionId(storeFile, options.ensoSessionId) : undefined,
+        resumeSessionId:
+          resumable && !recovery ? readAgySessionId(storeFile, options.ensoSessionId) : undefined,
         hostMcp: hostMcpFor(agyHostTools(session.agent.state.tools)),
         systemAppend,
       });
       live = runtime;
       hookAgySession();
       turn = input;
+      const turnMessages = recovery?.promptBlock
+        ? prependRecoveryBlockToLastUser(input.messages, recovery.promptBlock)
+        : input.messages;
       const result = await runtime
         .turn({
-          messages: input.messages,
+          messages: turnMessages,
           planMode: options.planActive(),
           approvalMode: options.gate.mode as ApprovalMode,
           workspaceRoot: options.cwd,
@@ -252,6 +266,14 @@ export function attachAgyBridgeToSession(
           turn = undefined;
         });
       if (resumable) writeAgySessionId(storeFile, options.ensoSessionId, result.sessionId);
+      if (
+        recovery &&
+        result.stopReason !== 'error' &&
+        result.stopReason !== 'aborted' &&
+        result.sessionId
+      ) {
+        options.contextRecovery?.ack(options.ensoSessionId, result.sessionId);
+      }
       return result;
     },
   };
@@ -458,4 +480,49 @@ function liveMessages(session: AgentSession): unknown[] | undefined {
   const nested = (session as { agent?: { state?: { messages?: unknown[] } } }).agent?.state
     ?.messages;
   return Array.isArray(nested) ? nested : undefined;
+}
+
+function lastUserIndex(messages: readonly PromptMessage[]): number {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]?.role === 'user') return i;
+  }
+  return -1;
+}
+
+function isSlashUserPrompt(messages: readonly PromptMessage[]): boolean {
+  const idx = lastUserIndex(messages);
+  if (idx < 0) return false;
+  const content = messages[idx]?.content;
+  if (typeof content === 'string') return content.trimStart().startsWith('/');
+  if (!Array.isArray(content)) return false;
+  const text = content
+    .map((block) =>
+      block &&
+      typeof block === 'object' &&
+      (block as { type?: unknown }).type === 'text' &&
+      typeof (block as { text?: unknown }).text === 'string'
+        ? ((block as { text: string }).text ?? '')
+        : ''
+    )
+    .filter(Boolean)
+    .join('\n');
+  return text.trimStart().startsWith('/');
+}
+
+function prependRecoveryBlockToLastUser(
+  messages: readonly PromptMessage[],
+  recoveryBlock: string
+): PromptMessage[] {
+  const idx = lastUserIndex(messages);
+  if (idx < 0) return [...messages];
+  const target = messages[idx]!;
+  const nextContent =
+    typeof target.content === 'string'
+      ? `${recoveryBlock}\n\n${target.content}`
+      : Array.isArray(target.content)
+        ? [{ type: 'text', text: recoveryBlock }, ...target.content]
+        : recoveryBlock;
+  const copy = [...messages];
+  copy[idx] = { ...target, content: nextContent };
+  return copy;
 }

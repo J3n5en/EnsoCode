@@ -4,6 +4,7 @@ import path from 'node:path';
 import { normalizeContext } from '@earendil-works/pi-ai';
 import { CURSOR_SDK_API_ID } from '@shared/cursorSdk/constants';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createContextRecoveryStore } from '../contextRecovery';
 import {
   configureCursorSdkAgentDataDir,
   setCursorSdkOneShotLoaderForTests,
@@ -847,5 +848,144 @@ describe('cursorSdk one-shot completion', () => {
     const abortedResult = await pending;
     expect(cancelSpy).toHaveBeenCalledTimes(1);
     expect(abortedResult.stopReason).toBe('aborted');
+  });
+
+  it('replays pending contextRecovery across failed turns and acks only after native agentId persists', async () => {
+    const dir = makeTempDir();
+    const recovery = createContextRecoveryStore({
+      filePath: path.join(dir, 'context-recovery.json'),
+    });
+    const sentPrompts: string[] = [];
+    const createdAgents: string[] = [];
+    const resumedAgents: string[] = [];
+    let callCount = 0;
+
+    const fakeModule: CursorSdkModule = {
+      JsonlLocalAgentStore: class {},
+      configureCursorSdk: () => {},
+      Cursor: {
+        me: async () => ({ apiKeyName: 'test' }),
+        models: { list: async () => [] },
+      },
+      Agent: {
+        async create() {
+          const agentId = `cursor-recovered-${createdAgents.length + 1}`;
+          createdAgents.push(agentId);
+          return makeAgent(agentId);
+        },
+        async resume(agentId) {
+          resumedAgents.push(agentId);
+          return makeAgent(agentId);
+        },
+      },
+    };
+
+    function makeAgent(agentId: string): CursorSdkAgent {
+      return {
+        agentId,
+        close: () => {},
+        summarize: async () => {
+          throw new Error('unused');
+        },
+        async send(msg) {
+          callCount += 1;
+          sentPrompts.push(typeof msg === 'string' ? msg : msg.text);
+          const attempt = callCount;
+          const run: CursorSdkRun = {
+            id: `run-${attempt}`,
+            agentId,
+            status: 'running',
+            cancel: async () => {},
+            stream: () =>
+              ({
+                async *[Symbol.asyncIterator]() {
+                  yield { type: 'done' };
+                },
+              })[Symbol.asyncIterator](),
+            wait: async () =>
+              attempt === 1
+                ? { id: `run-${attempt}`, status: 'error', error: { message: 'transient boom' } }
+                : { id: `run-${attempt}`, status: 'finished', result: `reply-${attempt}` },
+          };
+          return run;
+        },
+      };
+    }
+
+    const { session } = createFakeSession([]);
+    const bridge = attachCursorSdkBridgeToSession(session as never, {
+      ensoSessionId: 'enso-cursor-rec',
+      cwd: dir,
+      sessionDir: path.join(dir, 'sessions'),
+      agentDataDir: path.join(dir, 'agent-data'),
+      planActive: () => false,
+      loadSdk: async () => fakeModule,
+      contextRecovery: recovery,
+    });
+
+    recovery.markPending({
+      sessionId: 'enso-cursor-rec',
+      fromHarness: 'agy',
+      toHarness: 'cursorSdk',
+    });
+
+    const baseMessages = [
+      { role: 'user', content: 'old question' },
+      { role: 'assistant', content: 'old answer from agy' },
+      { role: 'user', content: 'continue on cursor' },
+    ];
+
+    // Turn 1 fails -> recovery must remain pending and not be acked
+    const first = await bridge.runTurn({
+      messages: baseMessages,
+      modelId: 'claude-4-sonnet',
+      providerId: 'cursor',
+      apiKey: 'key-1',
+      onText: () => {},
+      onThinking: () => {},
+      onTool: () => {},
+    });
+    expect(first.stopReason).toBe('error');
+    expect(recovery.hasPending('enso-cursor-rec')).toBe(true);
+    expect(recovery.getPending('enso-cursor-rec')?.attemptCount).toBe(1);
+    expect(sentPrompts[0]).toContain(
+      '<context_recovery from_harness="agy" to_harness="cursorSdk" attempt="1">'
+    );
+    expect(sentPrompts[0]).toContain('old answer from agy');
+    expect(sentPrompts[0]).not.toContain('<prior_conversation>');
+
+    // Turn 2 succeeds -> ack clears pending recovery with new native agentId
+    const second = await bridge.runTurn({
+      messages: baseMessages,
+      modelId: 'claude-4-sonnet',
+      providerId: 'cursor',
+      apiKey: 'key-1',
+      onText: () => {},
+      onThinking: () => {},
+      onTool: () => {},
+    });
+    expect(second.stopReason).toBe('stop');
+    expect(recovery.hasPending('enso-cursor-rec')).toBe(false);
+    expect(sentPrompts[1]).toContain(
+      '<context_recovery from_harness="agy" to_harness="cursorSdk" attempt="2">'
+    );
+
+    // Turn 3 resumes the newly persisted native agentId without injecting recovery block
+    const third = await bridge.runTurn({
+      messages: [
+        ...baseMessages,
+        { role: 'assistant', content: 'reply-2' },
+        { role: 'user', content: 'next turn' },
+      ],
+      modelId: 'claude-4-sonnet',
+      providerId: 'cursor',
+      apiKey: 'key-1',
+      onText: () => {},
+      onThinking: () => {},
+      onTool: () => {},
+    });
+    expect(third.stopReason).toBe('stop');
+    expect(resumedAgents).toEqual(['cursor-recovered-2']);
+    expect(sentPrompts[2]).not.toContain('<context_recovery');
   });
 });

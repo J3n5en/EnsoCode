@@ -26,6 +26,7 @@ import {
   SUBAGENT_CONTRACT_PROMPT,
   tailSystemPromptSection,
 } from '../childContract';
+import { type ContextRecoveryStore, createContextRecoveryStore } from '../contextRecovery';
 import { type PersonaHolder, personaExtension } from '../personaExtension';
 import { batchSteering, steerActiveSession } from '../sessionAdapter';
 import { createTodoTool } from '../todo';
@@ -92,6 +93,8 @@ interface SetupOptions {
   persona?: PersonaHolder;
   /** 当轮技能，照 supervisor 那样从资源加载器现取 */
   skills?: () => readonly EnsoAppendSkill[];
+  /** 可选：跨 Harness 幂等上下文恢复存储 */
+  contextRecovery?: ContextRecoveryStore;
 }
 
 const other = getModel('openai', 'gpt-4o-mini');
@@ -197,6 +200,7 @@ async function setup(ensoSessionId = 'enso-1', options: SetupOptions = {}) {
     readRoots: () => [cwd],
     ...(options.persona ? { persona: () => options.persona!.current } : {}),
     ...(options.skills ? { skills: options.skills } : {}),
+    ...(options.contextRecovery ? { contextRecovery: options.contextRecovery } : {}),
   });
   let disposed = false;
   const dispose = () => {
@@ -1004,6 +1008,81 @@ describe('Enso system append handed to agy', () => {
     expect(atTurn[1]).toContain('- beta [/skills/beta/SKILL.md] — second playbook');
     expect(atTurn[1]).not.toContain('/skills/alpha/SKILL.md');
     expect(atTurn[1]).toContain('<preset_tail>\nPRESET-TAIL-MARKER\n</preset_tail>');
+  });
+
+  it('replays pending contextRecovery until first successful agy turn acks a native sessionId', async () => {
+    const recovery = createContextRecoveryStore();
+    const resumeIds: Array<string | undefined> = [];
+    const seenUserTexts: string[] = [];
+    let attempt = 0;
+
+    setAgySessionOpener(async (opts) => {
+      resumeIds.push(opts.resumeSessionId);
+      return fakeAgy(async (input) => {
+        attempt += 1;
+        const last = [...input.messages].reverse().find((m) => m.role === 'user');
+        const text =
+          typeof last?.content === 'string'
+            ? last.content
+            : Array.isArray(last?.content)
+              ? last.content
+                  .map((p) =>
+                    p && typeof p === 'object' && 'text' in p
+                      ? String((p as { text: unknown }).text)
+                      : ''
+                  )
+                  .join('\n')
+              : '';
+        seenUserTexts.push(text);
+        if (attempt === 1) {
+          return { ...result(''), stopReason: 'error', sessionId: '' };
+        }
+        return { ...result(`ok-${attempt}`), sessionId: 'agy-recovered-1' };
+      });
+    });
+
+    const { session, agyModel } = await setup('enso-recovery', {
+      startOn: 'other',
+      plans: [reply([{ type: 'text', text: 'pi-prior-reply' }])],
+      contextRecovery: recovery,
+    });
+
+    // Turn 1 on pi harness
+    await session.prompt('pi-prior-question');
+    await session.waitForIdle();
+
+    // Switch to agy with pending recovery boundary
+    await session.setModel(agyModel);
+    recovery.markPending({
+      sessionId: 'enso-recovery',
+      fromHarness: 'pi',
+      toHarness: 'agy',
+    });
+
+    // Attempt 1 fails with stopReason='error' -> must NOT ack
+    await session.prompt('continue on agy');
+    await session.waitForIdle();
+    expect(recovery.hasPending('enso-recovery')).toBe(true);
+    expect(recovery.getPending('enso-recovery')?.attemptCount).toBe(1);
+    expect(seenUserTexts[0]).toContain(
+      '<context_recovery from_harness="pi" to_harness="agy" attempt="1">'
+    );
+    expect(seenUserTexts[0]).toContain('pi-prior-reply');
+
+    // Attempt 2 succeeds with native sessionId -> acks and clears pending record
+    await session.prompt('retry on agy');
+    await session.waitForIdle();
+    expect(recovery.hasPending('enso-recovery')).toBe(false);
+    expect(seenUserTexts[1]).toContain(
+      '<context_recovery from_harness="pi" to_harness="agy" attempt="2">'
+    );
+    expect(seenUserTexts[1]).toContain('pi-prior-reply');
+
+    // Attempt 3 after ack -> no recovery block injected
+    await session.prompt('normal follow-up');
+    await session.waitForIdle();
+    expect(seenUserTexts[2]).not.toContain('<context_recovery');
+    expect(resumeIds[0]).toBeUndefined();
   });
 });
 
