@@ -359,4 +359,14 @@ describe('/goal、/compact 不吃掉技能链', () => {
     expect(result).toBeNull();
     expect(conv()?.goal?.text).toBe('修登录 /skill:poteto-mode');
   });
+
+  it('换行和多余空格不改变判定', async () => {
+    expect(
+      await sessionsModule.useSessionsStore.getState().send('/goal\n/skill:a', target)
+    ).toMatch(/^usage: \/goal/);
+    expect(
+      await sessionsModule.useSessionsStore.getState().send('/goal    /skill:a 修登录', target)
+    ).toMatch(/^usage: \/goal/);
+    expect(conv()?.goal).toBeUndefined();
+  });
 });
