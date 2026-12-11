@@ -262,7 +262,7 @@ const enso = /** @type {any} */ (window).enso;
 
 清单用 `import('enso-plugin').EnsoPluginManifest`（作者写的 JSON，版本约束是 `engines.enso`）。解析之后的形状是 `ExtensionPluginManifest`（`ensoRange`）。
 
-`enso-server plugin init <目录> [--id <id>] [--ui] [--view]` 生成带上述引用的最小插件：清单、带 `hello` 工具的 `main.mjs`、`jsconfig.json`，以及能直接 `node --test` 的 `enso-testing.mjs`、`enso-testing.d.mts` 和 `test/main.test.mjs`。`--ui` 加渲染模块 `ui.js`，`--view` 加侧栏页面（`view.html` 引用 `view.js`）和它调用的 `renderer.handle` 方法。不覆盖已有文件；找不到 `types/enso-plugin.d.ts`（不在 EnsoCode 仓库里）时提示手改 `jsconfig.json` 的 `paths`。写插件的流程和常见坑见仓库里的 [`enso-plugin` skill](../.agents/skills/enso-plugin/SKILL.md)。`enso-server plugin validate <目录>` 用同一套清单校验检查 `enso-plugin.json`，并确认 `main` / `renderer` 指向的文件存在；失败时错误打到 stderr，退出码为 1。
+`enso-server plugin init <目录> [--id <id>] [--ui] [--view]` 生成带上述引用的最小插件：清单、带 `hello` 工具的 `main.mjs`、`jsconfig.json`，以及能直接 `node --test` 的 `enso-testing.mjs`、`enso-testing.d.mts` 和 `test/main.test.mjs`。`--ui` 加渲染模块 `ui.js`，`--view` 加侧栏页面（`view.html` 引用 `view.js`）和它调用的 `renderer.handle` 方法。不覆盖已有文件；找不到 `types/enso-plugin.d.ts`（不在 EnsoCode 仓库里）时提示手改 `jsconfig.json` 的 `paths`。写插件的流程和常见坑见应用内置的 `enso-plugin` skill（源文件 [`src/main/services/enso-plugin.skill.md`](../src/main/services/enso-plugin.skill.md)）。`enso-server plugin validate <目录>` 用同一套清单校验检查 `enso-plugin.json`，并确认 `main` / `renderer` 指向的文件存在；失败时错误打到 stderr，退出码为 1。
 
 ## `main.mjs`
 
