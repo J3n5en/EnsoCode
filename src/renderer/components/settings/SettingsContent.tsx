@@ -598,7 +598,9 @@ export function SettingsContent({
                   ((activeCategory === 'plugins' && !activePluginPage) ||
                     activeCategory === 'skills' ||
                     activeCategory === 'mcp' ||
-                    activeCategory === 'presets')
+                    activeCategory === 'presets' ||
+                    activeCategory === 'providers' ||
+                    activeCategory === 'agents')
                   ? 'flex flex-col overflow-hidden p-0'
                   : cn('overflow-y-auto', isMobile ? 'px-4 pb-6' : 'p-6')
               )}
@@ -644,7 +646,13 @@ export function SettingsContent({
               {activeCategory === 'mcp' && <McpSettings revealRowId={flashRowId} />}
               {activeCategory === 'instructions' && <InstructionsSettings />}
               {activeCategory === 'presets' && <PresetsSettings />}
-              {activeCategory === 'agents' && <AgentTypesSettings />}
+              {activeCategory === 'agents' && (
+                <AgentTypesSettings
+                  onOpenSubagentModels={() =>
+                    openCategory('providers', 'providers.let-the-agent-pick-subagent-models')
+                  }
+                />
+              )}
               {activeCategory === 'workflows' && (
                 <React.Suspense fallback={null}>
                   <WorkflowsSettings />

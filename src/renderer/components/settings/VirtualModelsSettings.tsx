@@ -11,10 +11,11 @@ import {
   type VirtualModelEntry,
   virtualModelBrokenRefs,
 } from '@shared/virtualModels';
-import { ArrowDown, ArrowUp, Plus, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, GitBranch, Plus, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
 import { MODEL_PICKER_FORM_TRIGGER_CLASS, ModelPicker } from '@/components/chat/ModelPicker';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -26,6 +27,7 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { useI18n } from '@/i18n';
+import { cn } from '@/lib/utils';
 import {
   useMaterializedProviders,
   useUsableClassifierProviders,
@@ -37,7 +39,6 @@ import { SettingsButton, SettingsExpandableRow, SettingsSection, SettingsSubRow 
 const noop = () => undefined;
 const OFF = 'off';
 
-/** 换来源/模型时沿用已有时限，用户设过的标记一并保留 */
 const keepTimeout = (classifier: VirtualClassifierConfig | undefined) => ({
   timeoutMs: classifier?.timeoutMs ?? VIRTUAL_CLASSIFIER_DEFAULT_TIMEOUT_MS,
   ...(classifier?.timeoutSet && { timeoutSet: true as const }),
@@ -317,19 +318,18 @@ function ClassifierField({
   );
 }
 
-function VirtualModelCard({
+function VirtualModelFields({
   entry,
   providers,
   classifierProviders,
+  update,
 }: {
   entry: VirtualModelEntry;
   providers: ModelProvider[];
   classifierProviders: ModelProvider[];
+  update: (updates: Partial<Omit<VirtualModelEntry, 'id'>>) => void;
 }) {
   const { t } = useI18n();
-  const updateEntry = useSettingsStore((state) => state.updateVirtualModel);
-  const removeEntry = useSettingsStore((state) => state.removeVirtualModel);
-  const [confirmRemove, setConfirmRemove] = useState(false);
   const allProviders = useMaterializedProviders();
   const broken = virtualModelBrokenRefs(entry, allProviders);
   const unavailableNote = (show: boolean) =>
@@ -349,9 +349,175 @@ function VirtualModelCard({
       break;
     }
   }
+  const memberColumn = 'flex w-[280px] max-w-full items-center gap-1';
+
+  return (
+    <>
+      <SettingsSubRow rowId="providers.name" label={t('Name')}>
+        <Input
+          value={entry.name}
+          maxLength={60}
+          placeholder="Auto"
+          size="sm"
+          className="w-[280px] max-w-full"
+          onChange={(event) => update({ name: event.target.value })}
+        />
+      </SettingsSubRow>
+      <SettingsSubRow
+        rowId="providers.primary-model"
+        label={t('Primary model')}
+        description={t('Default for each new turn')}
+      >
+        <div className="flex w-[280px] max-w-full flex-col gap-1">
+          <div className={memberColumn}>
+            <MemberPicker
+              providers={providers}
+              value={entry.primary}
+              onSelect={(primary) =>
+                update({
+                  primary,
+                  fallbacks: entry.fallbacks.filter(
+                    (ref) =>
+                      ref.providerId !== primary.providerId || ref.modelId !== primary.modelId
+                  ),
+                })
+              }
+            />
+          </div>
+          {unavailableNote(broken.primary)}
+        </div>
+      </SettingsSubRow>
+      <SettingsSubRow
+        rowId="providers.fast-model"
+        label={t('Fast model')}
+        description={t('Summaries and simple turns')}
+      >
+        <div className="flex w-[280px] max-w-full flex-col gap-1">
+          <div className={memberColumn}>
+            <MemberPicker
+              providers={providers}
+              value={entry.fast}
+              emptyLabel={t('Not used')}
+              onSelect={(fast) => update({ fast })}
+            />
+            {entry.fast && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t('Clear')}
+                className="text-muted-foreground"
+                onClick={() => update({ fast: undefined })}
+              >
+                <X className="h-3.5 w-3.5" />
+              </Button>
+            )}
+          </div>
+          {unavailableNote(broken.fast)}
+        </div>
+      </SettingsSubRow>
+      <SettingsSubRow
+        rowId="providers.fallback-models"
+        label={t('Fallback models')}
+        description={t('Used in order when a model is rate limited or down')}
+      >
+        <div className="flex w-[280px] max-w-full flex-col items-stretch gap-1">
+          {entry.fallbacks.map((ref, index) => (
+            <div key={`${ref.providerId}/${ref.modelId}`} className="flex flex-col gap-0.5">
+              <div className="flex items-center gap-1">
+                {entry.fallbacks.length > 1 && (
+                  <>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={t('Move up')}
+                      disabled={index === 0}
+                      onClick={() =>
+                        update({ fallbacks: moveFallback(entry.fallbacks, index, -1) })
+                      }
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={t('Move down')}
+                      disabled={index === entry.fallbacks.length - 1}
+                      onClick={() => update({ fallbacks: moveFallback(entry.fallbacks, index, 1) })}
+                    >
+                      <ArrowDown className="h-3.5 w-3.5" />
+                    </Button>
+                  </>
+                )}
+                <MemberPicker
+                  providers={providers}
+                  value={ref}
+                  onSelect={(next) =>
+                    update({
+                      fallbacks: entry.fallbacks.map((item, at) => (at === index ? next : item)),
+                    })
+                  }
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t('Delete')}
+                  className="text-muted-foreground hover:text-destructive"
+                  onClick={() =>
+                    update({ fallbacks: entry.fallbacks.filter((_, at) => at !== index) })
+                  }
+                >
+                  <X className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+              {unavailableNote(broken.fallbacks[index] === true)}
+            </div>
+          ))}
+          <SettingsButton
+            className="self-start"
+            disabled={!nextFallback || entry.fallbacks.length >= 8}
+            onClick={() => {
+              if (nextFallback) update({ fallbacks: [...entry.fallbacks, nextFallback] });
+            }}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            {t('Add fallback')}
+          </SettingsButton>
+        </div>
+      </SettingsSubRow>
+      <SettingsSubRow rowId="providers.difficulty-routing" label={t('Difficulty routing')}>
+        <div className="w-[280px] max-w-full">
+          <ClassifierField
+            entry={entry}
+            providers={providers}
+            classifierProviders={classifierProviders}
+            update={update}
+          />
+        </div>
+      </SettingsSubRow>
+    </>
+  );
+}
+
+function VirtualModelCard({
+  entry,
+  providers,
+  classifierProviders,
+}: {
+  entry: VirtualModelEntry;
+  providers: ModelProvider[];
+  classifierProviders: ModelProvider[];
+}) {
+  const { t } = useI18n();
+  const updateEntry = useSettingsStore((state) => state.updateVirtualModel);
+  const removeEntry = useSettingsStore((state) => state.removeVirtualModel);
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const update = (updates: Partial<Omit<VirtualModelEntry, 'id'>>) =>
     updateEntry(entry.id, updates);
-  const memberColumn = 'flex w-[280px] max-w-full items-center gap-1';
+
   return (
     <div data-slot="virtual-model-card">
       <SettingsExpandableRow
@@ -378,153 +544,12 @@ function VirtualModelCard({
           </>
         }
       >
-        <SettingsSubRow rowId="providers.name" label={t('Name')}>
-          <Input
-            value={entry.name}
-            maxLength={60}
-            placeholder="Auto"
-            size="sm"
-            className="w-[280px] max-w-full"
-            onChange={(event) => update({ name: event.target.value })}
-          />
-        </SettingsSubRow>
-        <SettingsSubRow
-          rowId="providers.primary-model"
-          label={t('Primary model')}
-          description={t('Default for each new turn')}
-        >
-          <div className="flex w-[280px] max-w-full flex-col gap-1">
-            <div className={memberColumn}>
-              <MemberPicker
-                providers={providers}
-                value={entry.primary}
-                onSelect={(primary) =>
-                  update({
-                    primary,
-                    fallbacks: entry.fallbacks.filter(
-                      (ref) =>
-                        ref.providerId !== primary.providerId || ref.modelId !== primary.modelId
-                    ),
-                  })
-                }
-              />
-            </div>
-            {unavailableNote(broken.primary)}
-          </div>
-        </SettingsSubRow>
-        <SettingsSubRow
-          rowId="providers.fast-model"
-          label={t('Fast model')}
-          description={t('Summaries and simple turns')}
-        >
-          <div className="flex w-[280px] max-w-full flex-col gap-1">
-            <div className={memberColumn}>
-              <MemberPicker
-                providers={providers}
-                value={entry.fast}
-                emptyLabel={t('Not used')}
-                onSelect={(fast) => update({ fast })}
-              />
-              {entry.fast && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={t('Clear')}
-                  className="text-muted-foreground"
-                  onClick={() => update({ fast: undefined })}
-                >
-                  <X className="h-3.5 w-3.5" />
-                </Button>
-              )}
-            </div>
-            {unavailableNote(broken.fast)}
-          </div>
-        </SettingsSubRow>
-        <SettingsSubRow
-          rowId="providers.fallback-models"
-          label={t('Fallback models')}
-          description={t('Used in order when a model is rate limited or down')}
-        >
-          <div className="flex w-[280px] max-w-full flex-col items-stretch gap-1">
-            {entry.fallbacks.map((ref, index) => (
-              <div key={`${ref.providerId}/${ref.modelId}`} className="flex flex-col gap-0.5">
-                <div className="flex items-center gap-1">
-                  {entry.fallbacks.length > 1 && (
-                    <>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={t('Move up')}
-                        disabled={index === 0}
-                        onClick={() =>
-                          update({ fallbacks: moveFallback(entry.fallbacks, index, -1) })
-                        }
-                      >
-                        <ArrowUp className="h-3.5 w-3.5" />
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={t('Move down')}
-                        disabled={index === entry.fallbacks.length - 1}
-                        onClick={() =>
-                          update({ fallbacks: moveFallback(entry.fallbacks, index, 1) })
-                        }
-                      >
-                        <ArrowDown className="h-3.5 w-3.5" />
-                      </Button>
-                    </>
-                  )}
-                  <MemberPicker
-                    providers={providers}
-                    value={ref}
-                    onSelect={(next) =>
-                      update({
-                        fallbacks: entry.fallbacks.map((item, at) => (at === index ? next : item)),
-                      })
-                    }
-                  />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={t('Delete')}
-                    className="text-muted-foreground hover:text-destructive"
-                    onClick={() =>
-                      update({ fallbacks: entry.fallbacks.filter((_, at) => at !== index) })
-                    }
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-                {unavailableNote(broken.fallbacks[index] === true)}
-              </div>
-            ))}
-            <SettingsButton
-              className="self-start"
-              disabled={!nextFallback || entry.fallbacks.length >= 8}
-              onClick={() => {
-                if (nextFallback) update({ fallbacks: [...entry.fallbacks, nextFallback] });
-              }}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              {t('Add fallback')}
-            </SettingsButton>
-          </div>
-        </SettingsSubRow>
-        <SettingsSubRow rowId="providers.difficulty-routing" label={t('Difficulty routing')}>
-          <div className="w-[280px] max-w-full">
-            <ClassifierField
-              entry={entry}
-              providers={providers}
-              classifierProviders={classifierProviders}
-              update={update}
-            />
-          </div>
-        </SettingsSubRow>
+        <VirtualModelFields
+          entry={entry}
+          providers={providers}
+          classifierProviders={classifierProviders}
+          update={update}
+        />
       </SettingsExpandableRow>
       <ConfirmDialog
         open={confirmRemove}
@@ -541,18 +566,13 @@ function VirtualModelCard({
   );
 }
 
-/**
- * 虚拟模型：在模型选择器里出现为一个模型，每次请求由路由挑真实成员。
- * 成员不含 Cursor（不经 pi 请求管线）。
- */
-export function VirtualModelsSettings() {
-  const { t } = useI18n();
-  const entries = useSettingsStore((state) => state.virtualModels);
-  const addEntry = useSettingsStore((state) => state.addVirtualModel);
+export function useVirtualModelSeed(): {
+  candidates: ModelProvider[];
+  seed: DefaultModelRef | null;
+} {
   const defaultModel = useSettingsStore((state) => state.defaultModel);
   const usable = useUsableProviders();
   const candidates = useMemo(() => usable.filter(canBeVirtualMember), [usable]);
-  const classifierProviders = useUsableClassifierProviders();
   const seed = useMemo((): DefaultModelRef | null => {
     if (defaultModel) {
       const provider = candidates.find((entry) => entry.id === defaultModel.providerId);
@@ -566,6 +586,135 @@ export function VirtualModelsSettings() {
     }
     return null;
   }, [candidates, defaultModel]);
+  return { candidates, seed };
+}
+
+interface VirtualModelInspectorPanelProps {
+  entry: VirtualModelEntry;
+  onMobileBack?: () => void;
+}
+
+export function VirtualModelInspectorPanel({
+  entry,
+  onMobileBack,
+}: VirtualModelInspectorPanelProps) {
+  const { t } = useI18n();
+  const updateEntry = useSettingsStore((state) => state.updateVirtualModel);
+  const removeEntry = useSettingsStore((state) => state.removeVirtualModel);
+  const { candidates } = useVirtualModelSeed();
+  const classifierProviders = useUsableClassifierProviders();
+  const [confirmRemove, setConfirmRemove] = useState(false);
+
+  const update = (updates: Partial<Omit<VirtualModelEntry, 'id'>>) =>
+    updateEntry(entry.id, updates);
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {onMobileBack && (
+        <div className="shrink-0 border-border/50 border-b px-4 py-2 md:hidden">
+          <SettingsButton size="xs" variant="ghost" onClick={onMobileBack}>
+            <ArrowLeft className="size-3.5" />
+            {t('Back to list')}
+          </SettingsButton>
+        </div>
+      )}
+
+      <div className="shrink-0 border-border/60 border-b px-7 pt-6 pb-4 max-sm:px-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex min-w-0 flex-1 items-start gap-3.5">
+            <span
+              className={cn(
+                'flex size-10 shrink-0 items-center justify-center rounded-xl bg-muted/60 ring-1 ring-foreground/[0.06] ring-inset',
+                entry.enabled ? 'text-foreground/85' : 'text-muted-foreground/70'
+              )}
+            >
+              <GitBranch className="size-4" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2
+                  className={cn(
+                    'truncate font-semibold text-[17px] leading-6 tracking-[-0.015em]',
+                    !entry.enabled && 'text-muted-foreground'
+                  )}
+                >
+                  {entry.name || 'Auto'}
+                </h2>
+                <Badge variant="secondary" className="font-normal text-[11px]">
+                  {t('Virtual')}
+                </Badge>
+                {!entry.enabled && (
+                  <Badge variant="outline" className="font-normal text-[11px]">
+                    {t('Disabled')}
+                  </Badge>
+                )}
+              </div>
+              <p className="mt-0.5 text-[12px] text-muted-foreground leading-relaxed">
+                {t(
+                  'A virtual model appears as one model in the picker and routes each request to a real model: fallbacks on rate limits or outages, image-capable or larger-context members when needed, and the fast model for summaries.'
+                )}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <SettingsButton
+              size="icon"
+              variant="ghost"
+              aria-label={t('Delete')}
+              title={t('Delete')}
+              className="text-muted-foreground hover:text-destructive"
+              onClick={() => setConfirmRemove(true)}
+            >
+              <Trash2 className="size-4" />
+            </SettingsButton>
+            <div className="mx-1 h-5 w-px bg-border/70" />
+            <Switch
+              aria-label={t('Enable virtual model')}
+              checked={entry.enabled}
+              onCheckedChange={(enabled) => update({ enabled })}
+            />
+          </div>
+        </div>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-7 py-5 max-sm:px-4">
+        <div className="max-w-3xl space-y-3" data-slot="virtual-model-card">
+          <SettingsSection flush rowId="providers.virtual-models">
+            <VirtualModelFields
+              entry={entry}
+              providers={candidates}
+              classifierProviders={classifierProviders}
+              update={update}
+            />
+          </SettingsSection>
+          <p className="px-1 text-[12px] text-muted-foreground">
+            {t('Applies to newly started conversations.')}
+          </p>
+        </div>
+      </div>
+
+      <ConfirmDialog
+        open={confirmRemove}
+        onOpenChange={setConfirmRemove}
+        title={t('Delete virtual model?')}
+        description={t(
+          'This removes the "{{name}}" virtual model and its routing settings. This cannot be undone.',
+          { name: entry.name }
+        )}
+        confirmLabel={t('Delete')}
+        onConfirm={() => removeEntry(entry.id)}
+      />
+    </div>
+  );
+}
+
+export function VirtualModelsSettings() {
+  const { t } = useI18n();
+  const entries = useSettingsStore((state) => state.virtualModels);
+  const addEntry = useSettingsStore((state) => state.addVirtualModel);
+  const { candidates, seed } = useVirtualModelSeed();
+  const classifierProviders = useUsableClassifierProviders();
 
   return (
     <SettingsSection

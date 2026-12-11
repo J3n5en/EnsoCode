@@ -31,7 +31,7 @@ export interface SettingsOption<T extends string> {
   dataEnso?: string;
 }
 
-const WIDTH = { default: 'w-[220px]', wide: 'w-[280px]' } as const;
+const WIDTH = { compact: 'w-[72px] min-w-0', default: 'w-[220px]', wide: 'w-[280px]' } as const;
 
 export function SettingsSwitch({
   checked,

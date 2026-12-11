@@ -1111,15 +1111,6 @@ html.bg-image-enabled [data-slot='settings-sub-group'] {
   .t-page-slide .t-page { transition: none !important; }
 }
 
-.provider-setup-pages {
-  display: grid;
-  min-height: 0;
-}
-.provider-setup-pages .t-page {
-  position: relative;
-  inset: auto;
-  grid-area: 1 / 1;
-}
 
 /* 窄屏触屏没有 hover：悬停才出现的行内操作直接显示，否则点不到 */
 @media (hover: none) and (max-width: 767px) {

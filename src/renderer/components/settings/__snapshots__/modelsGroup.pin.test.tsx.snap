@@ -37,333 +37,64 @@ exports[`模型与服务商组设置迁移前后行为一致 > 关掉标题总�
     "row": "presets.root",
   },
   {
-    "current": "",
-    "effects": [],
-    "kind": "input",
-    "row": "providers.agy-binary-path",
-  },
-  {
     "current": "false",
     "effects": [
       {
         "api": [],
-        "store": {
-          "agy": {
-            "added": true,
-            "binaryPath": "",
-            "skipPermissions": true,
-          },
-        },
+        "store": {},
       },
     ],
-    "kind": "switch",
-    "row": "providers.agy-skip-permissions",
+    "kind": "checkbox",
+    "row": null,
   },
   {
     "current": "true",
     "effects": [
       {
         "api": [],
-        "store": {
-          "providers": [
-            {
-              "api": "openai-completions",
-              "apiKey": "secret",
-              "baseUrl": "https://example.test/v1",
-              "enabled": false,
-              "id": "api",
-              "models": [
-                {
-                  "enabled": true,
-                  "id": "fast",
-                  "label": "Fast",
-                },
-                {
-                  "enabled": true,
-                  "id": "smart",
-                  "label": "Smart",
-                },
-              ],
-              "name": "API entry",
-            },
-            {
-              "api": "anthropic-messages",
-              "apiKey": "secret",
-              "baseUrl": "https://other.test",
-              "enabled": false,
-              "id": "off",
-              "models": [
-                {
-                  "enabled": true,
-                  "id": "claude",
-                },
-              ],
-              "name": "Disabled entry",
-            },
-          ],
-        },
+        "store": {},
       },
     ],
-    "kind": "switch",
-    "row": "providers.api",
-  },
-  {
-    "current": {
-      "approvalReviewer": null,
-    },
-    "effects": [
-      "{"store":{"approvalReviewer":{"providerId":"api","modelId":"fast"}},"api":[]}",
-      "{"store":{"approvalReviewer":{"providerId":"api","modelId":"smart"}},"api":[]}",
-    ],
-    "kind": "choice",
-    "row": "providers.assistant-approval-model",
-  },
-  {
-    "current": "false",
-    "effects": [
-      {
-        "api": [],
-        "store": {
-          "titleSummaryEnabled": true,
-        },
-      },
-    ],
-    "kind": "switch",
-    "row": "providers.conversation-title-summary",
-  },
-  {
-    "current": {
-      "defaultModel": {
-        "modelId": "smart",
-        "providerId": "api",
-      },
-    },
-    "effects": [
-      "{"store":{"defaultModel":{"providerId":"agy-cli","modelId":"default"}},"api":[]}",
-      "{"store":{"defaultModel":{"providerId":"api","modelId":"fast"}},"api":[]}",
-    ],
-    "kind": "choice",
-    "row": "providers.default-model",
-  },
-  {
-    "current": {
-      "virtualModels": [
-        {
-          "enabled": true,
-          "fallbacks": [
-            {
-              "modelId": "fast",
-              "providerId": "api",
-            },
-          ],
-          "fast": {
-            "modelId": "fast",
-            "providerId": "api",
-          },
-          "id": "auto",
-          "name": "Auto",
-          "primary": {
-            "modelId": "smart",
-            "providerId": "api",
-          },
-        },
-      ],
-    },
-    "effects": [
-      "{"store":{"virtualModels":[{"id":"auto","name":"Auto","enabled":true,"primary":{"providerId":"api","modelId":"smart"},"fast":{"providerId":"api","modelId":"fast"},"fallbacks":[{"providerId":"api","modelId":"fast"}],"classifier":{"source":"judge","model":{"providerId":"api","modelId":"fast"},"timeoutMs":3000}}]},"api":[]}",
-    ],
-    "kind": "choice",
-    "row": "providers.difficulty-routing",
-  },
-  {
-    "current": {
-      "virtualModels": [
-        {
-          "enabled": true,
-          "fallbacks": [
-            {
-              "modelId": "fast",
-              "providerId": "api",
-            },
-          ],
-          "fast": {
-            "modelId": "fast",
-            "providerId": "api",
-          },
-          "id": "auto",
-          "name": "Auto",
-          "primary": {
-            "modelId": "smart",
-            "providerId": "api",
-          },
-        },
-      ],
-    },
-    "effects": [
-      "{"store":{"virtualModels":[{"id":"auto","name":"Auto","enabled":true,"primary":{"providerId":"api","modelId":"smart"},"fast":{"providerId":"api","modelId":"smart"},"fallbacks":[{"providerId":"api","modelId":"fast"}]}]},"api":[]}",
-    ],
-    "kind": "choice",
-    "row": "providers.fast-model",
-  },
-  {
-    "current": "false",
-    "effects": [
-      {
-        "api": [],
-        "store": {
-          "defaultModelFollowLast": true,
-        },
-      },
-    ],
-    "kind": "switch",
-    "row": "providers.follow-last-selection",
-  },
-  {
-    "current": "false",
-    "effects": [
-      {
-        "api": [],
-        "store": {
-          "subagentModelsEnabled": true,
-        },
-      },
-    ],
-    "kind": "switch",
-    "row": "providers.let-the-agent-pick-subagent-models",
-  },
-  {
-    "current": "Auto",
-    "effects": [],
-    "kind": "input",
-    "row": "providers.name",
-  },
-  {
-    "current": "false",
-    "effects": [
-      {
-        "api": [],
-        "store": {
-          "providers": [
-            {
-              "api": "openai-completions",
-              "apiKey": "secret",
-              "baseUrl": "https://example.test/v1",
-              "enabled": true,
-              "id": "api",
-              "models": [
-                {
-                  "enabled": true,
-                  "id": "fast",
-                  "label": "Fast",
-                },
-                {
-                  "enabled": true,
-                  "id": "smart",
-                  "label": "Smart",
-                },
-              ],
-              "name": "API entry",
-            },
-            {
-              "api": "anthropic-messages",
-              "apiKey": "secret",
-              "baseUrl": "https://other.test",
-              "enabled": true,
-              "id": "off",
-              "models": [
-                {
-                  "enabled": true,
-                  "id": "claude",
-                },
-              ],
-              "name": "Disabled entry",
-            },
-          ],
-        },
-      },
-    ],
-    "kind": "switch",
-    "row": "providers.off",
-  },
-  {
-    "current": {
-      "virtualModels": [
-        {
-          "enabled": true,
-          "fallbacks": [
-            {
-              "modelId": "fast",
-              "providerId": "api",
-            },
-          ],
-          "fast": {
-            "modelId": "fast",
-            "providerId": "api",
-          },
-          "id": "auto",
-          "name": "Auto",
-          "primary": {
-            "modelId": "smart",
-            "providerId": "api",
-          },
-        },
-      ],
-    },
-    "effects": [
-      "{"store":{"virtualModels":[{"id":"auto","name":"Auto","enabled":true,"primary":{"providerId":"api","modelId":"fast"},"fast":{"providerId":"api","modelId":"fast"},"fallbacks":[]}]},"api":[]}",
-    ],
-    "kind": "choice",
-    "row": "providers.primary-model",
-  },
-  {
-    "current": "false",
-    "effects": [
-      {
-        "api": [],
-        "store": {
-          "toolBatchLabelEnabled": true,
-        },
-      },
-    ],
-    "kind": "switch",
-    "row": "providers.tool-batch-label",
+    "kind": "checkbox",
+    "row": null,
   },
   {
     "current": "true",
     "effects": [
       {
         "api": [],
-        "store": {
-          "virtualModels": [
-            {
-              "enabled": false,
-              "fallbacks": [
-                {
-                  "modelId": "fast",
-                  "providerId": "api",
-                },
-              ],
-              "fast": {
-                "modelId": "fast",
-                "providerId": "api",
-              },
-              "id": "auto",
-              "name": "Auto",
-              "primary": {
-                "modelId": "smart",
-                "providerId": "api",
-              },
-            },
-          ],
-        },
+        "store": {},
       },
     ],
-    "kind": "switch",
-    "row": "providers.virtual-models",
+    "kind": "checkbox",
+    "row": null,
+  },
+  {
+    "current": "true",
+    "effects": [
+      {
+        "api": [],
+        "store": {},
+      },
+    ],
+    "kind": "checkbox",
+    "row": null,
+  },
+  {
+    "current": "true",
+    "effects": [
+      {
+        "api": [],
+        "store": {},
+      },
+    ],
+    "kind": "checkbox",
+    "row": null,
   },
   {
     "current": {},
     "effects": [
+      "{"store":{},"api":[]}",
       "{"store":{},"api":[]}",
     ],
     "kind": "choice",
@@ -376,30 +107,46 @@ exports[`模型与服务商组设置迁移前后行为一致 > 关掉标题总�
     "row": null,
   },
   {
-    "current": "true",
+    "current": "",
+    "effects": [],
+    "kind": "input",
+    "row": null,
+  },
+  {
+    "current": "",
+    "effects": [],
+    "kind": "input",
+    "row": null,
+  },
+  {
+    "current": "",
+    "effects": [],
+    "kind": "input",
+    "row": null,
+  },
+  {
+    "current": "",
+    "effects": [],
+    "kind": "input",
+    "row": null,
+  },
+  {
+    "current": "false",
     "effects": [
       {
         "api": [],
-        "store": {
-          "disabledBuiltinAgentTypes": [
-            "browser",
-          ],
-        },
+        "store": {},
       },
     ],
     "kind": "switch",
     "row": null,
   },
   {
-    "current": "true",
+    "current": "false",
     "effects": [
       {
         "api": [],
-        "store": {
-          "disabledBuiltinAgentTypes": [
-            "reviewer",
-          ],
-        },
+        "store": {},
       },
     ],
     "kind": "switch",
@@ -426,23 +173,41 @@ exports[`模型与服务商组设置迁移前后行为一致 > 关掉标题总�
       {
         "api": [],
         "store": {
-          "disabledBuiltinAgentTypes": [
-            "tester",
-          ],
-        },
-      },
-    ],
-    "kind": "switch",
-    "row": null,
-  },
-  {
-    "current": "true",
-    "effects": [
-      {
-        "api": [],
-        "store": {
-          "disabledBuiltinAgentTypes": [
-            "worker",
+          "providers": [
+            {
+              "api": "openai-completions",
+              "apiKey": "secret",
+              "baseUrl": "https://example.test/v1",
+              "enabled": false,
+              "id": "api",
+              "models": [
+                {
+                  "enabled": true,
+                  "id": "fast",
+                  "label": "Fast",
+                },
+                {
+                  "enabled": true,
+                  "id": "smart",
+                  "label": "Smart",
+                },
+              ],
+              "name": "API entry",
+            },
+            {
+              "api": "anthropic-messages",
+              "apiKey": "secret",
+              "baseUrl": "https://other.test",
+              "enabled": false,
+              "id": "off",
+              "models": [
+                {
+                  "enabled": true,
+                  "id": "claude",
+                },
+              ],
+              "name": "Disabled entry",
+            },
           ],
         },
       },
@@ -496,342 +261,59 @@ exports[`模型与服务商组设置迁移前后行为一致 > 每个控件的�
     "row": "presets.root",
   },
   {
-    "current": "",
-    "effects": [],
-    "kind": "input",
-    "row": "providers.agy-binary-path",
+    "current": "false",
+    "effects": [
+      {
+        "api": [],
+        "store": {},
+      },
+    ],
+    "kind": "checkbox",
+    "row": null,
   },
   {
     "current": "false",
     "effects": [
       {
         "api": [],
-        "store": {
-          "agy": {
-            "added": true,
-            "binaryPath": "",
-            "skipPermissions": true,
-          },
-        },
+        "store": {},
       },
     ],
-    "kind": "switch",
-    "row": "providers.agy-skip-permissions",
-  },
-  {
-    "current": "true",
-    "effects": [
-      {
-        "api": [],
-        "store": {
-          "providers": [
-            {
-              "api": "openai-completions",
-              "apiKey": "secret",
-              "baseUrl": "https://example.test/v1",
-              "enabled": false,
-              "id": "api",
-              "models": [
-                {
-                  "enabled": true,
-                  "id": "fast",
-                  "label": "Fast",
-                },
-                {
-                  "enabled": true,
-                  "id": "smart",
-                  "label": "Smart",
-                },
-              ],
-              "name": "API entry",
-            },
-            {
-              "api": "anthropic-messages",
-              "apiKey": "secret",
-              "baseUrl": "https://other.test",
-              "enabled": false,
-              "id": "off",
-              "models": [
-                {
-                  "enabled": true,
-                  "id": "claude",
-                },
-              ],
-              "name": "Disabled entry",
-            },
-          ],
-        },
-      },
-    ],
-    "kind": "switch",
-    "row": "providers.api",
-  },
-  {
-    "current": {
-      "approvalReviewer": null,
-    },
-    "effects": [
-      "{"store":{"approvalReviewer":{"providerId":"api","modelId":"fast"}},"api":[]}",
-      "{"store":{"approvalReviewer":{"providerId":"api","modelId":"smart"}},"api":[]}",
-    ],
-    "kind": "choice",
-    "row": "providers.assistant-approval-model",
-  },
-  {
-    "current": "true",
-    "effects": [
-      {
-        "api": [],
-        "store": {
-          "titleSummaryEnabled": false,
-        },
-      },
-    ],
-    "kind": "switch",
-    "row": "providers.conversation-title-summary",
-  },
-  {
-    "current": {
-      "defaultModel": {
-        "modelId": "smart",
-        "providerId": "api",
-      },
-    },
-    "effects": [
-      "{"store":{"defaultModel":{"providerId":"agy-cli","modelId":"default"}},"api":[]}",
-      "{"store":{"defaultModel":{"providerId":"api","modelId":"fast"}},"api":[]}",
-    ],
-    "kind": "choice",
-    "row": "providers.default-model",
-  },
-  {
-    "current": {
-      "virtualModels": [
-        {
-          "enabled": true,
-          "fallbacks": [
-            {
-              "modelId": "fast",
-              "providerId": "api",
-            },
-          ],
-          "fast": {
-            "modelId": "fast",
-            "providerId": "api",
-          },
-          "id": "auto",
-          "name": "Auto",
-          "primary": {
-            "modelId": "smart",
-            "providerId": "api",
-          },
-        },
-      ],
-    },
-    "effects": [
-      "{"store":{"virtualModels":[{"id":"auto","name":"Auto","enabled":true,"primary":{"providerId":"api","modelId":"smart"},"fast":{"providerId":"api","modelId":"fast"},"fallbacks":[{"providerId":"api","modelId":"fast"}],"classifier":{"source":"judge","model":{"providerId":"api","modelId":"fast"},"timeoutMs":3000}}]},"api":[]}",
-    ],
-    "kind": "choice",
-    "row": "providers.difficulty-routing",
-  },
-  {
-    "current": {
-      "virtualModels": [
-        {
-          "enabled": true,
-          "fallbacks": [
-            {
-              "modelId": "fast",
-              "providerId": "api",
-            },
-          ],
-          "fast": {
-            "modelId": "fast",
-            "providerId": "api",
-          },
-          "id": "auto",
-          "name": "Auto",
-          "primary": {
-            "modelId": "smart",
-            "providerId": "api",
-          },
-        },
-      ],
-    },
-    "effects": [
-      "{"store":{"virtualModels":[{"id":"auto","name":"Auto","enabled":true,"primary":{"providerId":"api","modelId":"smart"},"fast":{"providerId":"api","modelId":"smart"},"fallbacks":[{"providerId":"api","modelId":"fast"}]}]},"api":[]}",
-    ],
-    "kind": "choice",
-    "row": "providers.fast-model",
+    "kind": "checkbox",
+    "row": null,
   },
   {
     "current": "false",
     "effects": [
       {
         "api": [],
-        "store": {
-          "defaultModelFollowLast": true,
-        },
+        "store": {},
       },
     ],
-    "kind": "switch",
-    "row": "providers.follow-last-selection",
+    "kind": "checkbox",
+    "row": null,
   },
   {
     "current": "true",
     "effects": [
       {
         "api": [],
-        "store": {
-          "subagentModelsEnabled": false,
-        },
+        "store": {},
       },
     ],
-    "kind": "switch",
-    "row": "providers.let-the-agent-pick-subagent-models",
-  },
-  {
-    "current": "Auto",
-    "effects": [],
-    "kind": "input",
-    "row": "providers.name",
-  },
-  {
-    "current": "false",
-    "effects": [
-      {
-        "api": [],
-        "store": {
-          "providers": [
-            {
-              "api": "openai-completions",
-              "apiKey": "secret",
-              "baseUrl": "https://example.test/v1",
-              "enabled": true,
-              "id": "api",
-              "models": [
-                {
-                  "enabled": true,
-                  "id": "fast",
-                  "label": "Fast",
-                },
-                {
-                  "enabled": true,
-                  "id": "smart",
-                  "label": "Smart",
-                },
-              ],
-              "name": "API entry",
-            },
-            {
-              "api": "anthropic-messages",
-              "apiKey": "secret",
-              "baseUrl": "https://other.test",
-              "enabled": true,
-              "id": "off",
-              "models": [
-                {
-                  "enabled": true,
-                  "id": "claude",
-                },
-              ],
-              "name": "Disabled entry",
-            },
-          ],
-        },
-      },
-    ],
-    "kind": "switch",
-    "row": "providers.off",
-  },
-  {
-    "current": {
-      "virtualModels": [
-        {
-          "enabled": true,
-          "fallbacks": [
-            {
-              "modelId": "fast",
-              "providerId": "api",
-            },
-          ],
-          "fast": {
-            "modelId": "fast",
-            "providerId": "api",
-          },
-          "id": "auto",
-          "name": "Auto",
-          "primary": {
-            "modelId": "smart",
-            "providerId": "api",
-          },
-        },
-      ],
-    },
-    "effects": [
-      "{"store":{"virtualModels":[{"id":"auto","name":"Auto","enabled":true,"primary":{"providerId":"api","modelId":"fast"},"fast":{"providerId":"api","modelId":"fast"},"fallbacks":[]}]},"api":[]}",
-    ],
-    "kind": "choice",
-    "row": "providers.primary-model",
-  },
-  {
-    "current": {
-      "titleSummaryModel": {
-        "modelId": "fast",
-        "providerId": "api",
-      },
-    },
-    "effects": [
-      "{"store":{"titleSummaryModel":{"providerId":"api","modelId":"smart"}},"api":[]}",
-    ],
-    "kind": "choice",
-    "row": "providers.titleSummaryModel",
-  },
-  {
-    "current": "false",
-    "effects": [
-      {
-        "api": [],
-        "store": {
-          "toolBatchLabelEnabled": true,
-        },
-      },
-    ],
-    "kind": "switch",
-    "row": "providers.tool-batch-label",
+    "kind": "checkbox",
+    "row": null,
   },
   {
     "current": "true",
     "effects": [
       {
         "api": [],
-        "store": {
-          "virtualModels": [
-            {
-              "enabled": false,
-              "fallbacks": [
-                {
-                  "modelId": "fast",
-                  "providerId": "api",
-                },
-              ],
-              "fast": {
-                "modelId": "fast",
-                "providerId": "api",
-              },
-              "id": "auto",
-              "name": "Auto",
-              "primary": {
-                "modelId": "smart",
-                "providerId": "api",
-              },
-            },
-          ],
-        },
+        "store": {},
       },
     ],
-    "kind": "switch",
-    "row": "providers.virtual-models",
+    "kind": "checkbox",
+    "row": null,
   },
   {
     "current": {},
@@ -848,33 +330,27 @@ exports[`模型与服务商组设置迁移前后行为一致 > 每个控件的�
     "row": null,
   },
   {
-    "current": "true",
-    "effects": [
-      {
-        "api": [],
-        "store": {
-          "disabledBuiltinAgentTypes": [
-            "browser",
-          ],
-        },
-      },
-    ],
-    "kind": "switch",
+    "current": "",
+    "effects": [],
+    "kind": "input",
     "row": null,
   },
   {
-    "current": "true",
-    "effects": [
-      {
-        "api": [],
-        "store": {
-          "disabledBuiltinAgentTypes": [
-            "reviewer",
-          ],
-        },
-      },
-    ],
-    "kind": "switch",
+    "current": "",
+    "effects": [],
+    "kind": "input",
+    "row": null,
+  },
+  {
+    "current": "",
+    "effects": [],
+    "kind": "input",
+    "row": null,
+  },
+  {
+    "current": "",
+    "effects": [],
+    "kind": "input",
     "row": null,
   },
   {
@@ -898,46 +374,65 @@ exports[`模型与服务商组设置迁移前后行为一致 > 每个控件的�
       {
         "api": [],
         "store": {
-          "disabledBuiltinAgentTypes": [
-            "tester",
-          ],
-        },
-      },
-    ],
-    "kind": "switch",
-    "row": null,
-  },
-  {
-    "current": "true",
-    "effects": [
-      {
-        "api": [],
-        "store": {
-          "disabledBuiltinAgentTypes": [
-            "worker",
-          ],
-        },
-      },
-    ],
-    "kind": "switch",
-    "row": null,
-  },
-  {
-    "current": "true",
-    "effects": [
-      {
-        "api": [],
-        "store": {
-          "subagentModels": [
+          "providers": [
             {
-              "description": "cheap",
+              "api": "openai-completions",
+              "apiKey": "secret",
+              "baseUrl": "https://example.test/v1",
               "enabled": false,
-              "id": "sub",
-              "modelId": "fast",
-              "providerId": "api",
+              "id": "api",
+              "models": [
+                {
+                  "enabled": true,
+                  "id": "fast",
+                  "label": "Fast",
+                },
+                {
+                  "enabled": true,
+                  "id": "smart",
+                  "label": "Smart",
+                },
+              ],
+              "name": "API entry",
+            },
+            {
+              "api": "anthropic-messages",
+              "apiKey": "secret",
+              "baseUrl": "https://other.test",
+              "enabled": false,
+              "id": "off",
+              "models": [
+                {
+                  "enabled": true,
+                  "id": "claude",
+                },
+              ],
+              "name": "Disabled entry",
             },
           ],
         },
+      },
+    ],
+    "kind": "switch",
+    "row": null,
+  },
+  {
+    "current": "true",
+    "effects": [
+      {
+        "api": [],
+        "store": {},
+      },
+    ],
+    "kind": "switch",
+    "row": null,
+  },
+  {
+    "current": "true",
+    "effects": [
+      {
+        "api": [],
+        "store": {},
       },
     ],
     "kind": "switch",
@@ -957,28 +452,9 @@ exports[`模型与服务商组设置迁移前后行为一致 > 深链行 id 一�
   "agents.maxActiveCoworkers",
   "agents.root",
   "presets.root",
-  "providers.agy-binary-path",
-  "providers.agy-cli",
-  "providers.agy-skip-permissions",
   "providers.api",
-  "providers.assistant-approval-model",
-  "providers.conversation-title-summary",
-  "providers.default-image-generation-model",
-  "providers.default-model",
-  "providers.difficulty-routing",
-  "providers.fallback-models",
-  "providers.fast-model",
-  "providers.follow-last-selection",
-  "providers.gitCommit",
-  "providers.let-the-agent-pick-subagent-models",
-  "providers.models-used-by-features",
-  "providers.name",
   "providers.off",
-  "providers.primary-model",
   "providers.providers",
   "providers.root",
-  "providers.titleSummaryModel",
-  "providers.tool-batch-label",
-  "providers.virtual-models",
 ]
 `;
