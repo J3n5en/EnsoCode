@@ -103,14 +103,16 @@ describe('分层与运行时依赖边界', () => {
 
   it('新增 main/services 业务模块不得耦合 ipcMain', () => {
     const offenders: string[] = [];
+    const offendingFiles = new Set<string>();
     for (const file of sourceFiles(path.join(SRC, 'main/services'))) {
       const rel = path.relative(SRC, file).replaceAll('\\', '/');
-      if (SERVICES_IPC_MAIN_ALLOWLIST.has(rel)) continue;
-      if (/\bipcMain\b/.test(readFileSync(file, 'utf8'))) {
-        offenders.push(rel);
-      }
+      if (!/\bipcMain\b/.test(readFileSync(file, 'utf8'))) continue;
+      offendingFiles.add(rel);
+      if (!SERVICES_IPC_MAIN_ALLOWLIST.has(rel)) offenders.push(rel);
     }
     expect(offenders).toEqual([]);
+    const stale = [...SERVICES_IPC_MAIN_ALLOWLIST].filter((rel) => !offendingFiles.has(rel));
+    expect(stale, 'allowlisted service no longer touches ipcMain; remove it').toEqual([]);
   });
 
   it('源码不含 TEMP-DEBUG 调试残留', () => {

@@ -105,8 +105,10 @@ describe('i18n 译文完整性契约', () => {
     expect(missing.sort()).toEqual([]);
   });
 
-  it('已补齐译文的历史白名单条目须及时清理', () => {
-    const stale = [...LEGACY_UNTRANSLATED_KEYS].filter((key) => Object.hasOwn(zhTranslations, key));
+  it('已补齐译文或已不再使用的历史白名单条目须及时清理', () => {
+    const stale = [...LEGACY_UNTRANSLATED_KEYS].filter(
+      (key) => Object.hasOwn(zhTranslations, key) || !used.has(key)
+    );
     expect(stale).toEqual([]);
   });
 });

@@ -127,22 +127,30 @@ describe('渲染层组件与窗口约束', () => {
 
   it('新增 diff 组件不得禁用 worker 高亮池', () => {
     const offenders: string[] = [];
+    const offendingFiles = new Set<string>();
     for (const file of rendererFiles(RENDERER)) {
       const rel = path.relative(RENDERER, file).replaceAll('\\', '/');
-      if (DISABLE_WORKER_POOL_ALLOWLIST.has(rel)) continue;
-      if (readFileSync(file, 'utf8').includes('disableWorkerPool')) offenders.push(rel);
+      if (!readFileSync(file, 'utf8').includes('disableWorkerPool')) continue;
+      offendingFiles.add(rel);
+      if (!DISABLE_WORKER_POOL_ALLOWLIST.has(rel)) offenders.push(rel);
     }
     expect(offenders).toEqual([]);
+    const stale = [...DISABLE_WORKER_POOL_ALLOWLIST].filter((rel) => !offendingFiles.has(rel));
+    expect(stale, 'allowlisted file no longer disables the worker pool; remove it').toEqual([]);
   });
 
   it('新增下拉控件不得使用裸 <select>', () => {
     const offenders: string[] = [];
+    const offendingFiles = new Set<string>();
     for (const file of rendererFiles(RENDERER)) {
       const rel = path.relative(RENDERER, file).replaceAll('\\', '/');
-      if (RAW_SELECT_ALLOWLIST.has(rel)) continue;
-      if (/<select\b/.test(readFileSync(file, 'utf8'))) offenders.push(rel);
+      if (!/<select\b/.test(readFileSync(file, 'utf8'))) continue;
+      offendingFiles.add(rel);
+      if (!RAW_SELECT_ALLOWLIST.has(rel)) offenders.push(rel);
     }
     expect(offenders).toEqual([]);
+    const stale = [...RAW_SELECT_ALLOWLIST].filter((rel) => !offendingFiles.has(rel));
+    expect(stale, 'allowlisted file no longer uses a raw <select>; remove it').toEqual([]);
   });
 
   it('macOS 恢复红绿灯可见性时必须重设 TRAFFIC_LIGHT_POSITION', () => {

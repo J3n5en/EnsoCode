@@ -76,6 +76,15 @@ describe('IPC 跨层契约', () => {
 
     expect(missingMain, 'IPC channel declared without Main/Server handler or emitter').toEqual([]);
     expect(missingPreload, 'IPC channel declared without Preload/Web exposure').toEqual([]);
+
+    const staleLegacy = [...LEGACY_MAIN_UNEMITTED_CHANNELS].filter(
+      (key) => !Object.hasOwn(IPC_CHANNELS, key) || mainSource.includes(`IPC_CHANNELS.${key}`)
+    );
+    const staleRemoteOnly = [...REMOTE_ONLY_CHANNELS].filter(
+      (key) => !Object.hasOwn(IPC_CHANNELS, key) || preloadSource.includes(`IPC_CHANNELS.${key}`)
+    );
+    expect(staleLegacy, 'allowlisted channel is now wired in Main or gone; remove it').toEqual([]);
+    expect(staleRemoteOnly, 'allowlisted channel is now in Preload or gone; remove it').toEqual([]);
   });
 
   it('src/main/ipc/*.ts 导出的所有 register* 均已注册', () => {
@@ -155,15 +164,19 @@ describe('IPC 跨层契约', () => {
 
   it('Main 不直接调 win.webContents.send（统一走 sendToWindow / sendToAllWindows）', () => {
     const offenders: string[] = [];
+    const offendingFiles = new Set<string>();
     for (const file of tsFiles(path.join(SRC, 'main'))) {
       const rel = path.relative(SRC, file).replaceAll('\\', '/');
-      if (DIRECT_WEBCONTENTS_SEND_ALLOWLIST.has(rel)) continue;
       const source = readFileSync(file, 'utf8');
       for (const match of source.matchAll(/\.webContents\.send\s*\(/g)) {
+        offendingFiles.add(rel);
+        if (DIRECT_WEBCONTENTS_SEND_ALLOWLIST.has(rel)) continue;
         const line = source.slice(0, match.index).split('\n').length;
         offenders.push(`${rel}:${line}`);
       }
     }
     expect(offenders).toEqual([]);
+    const stale = [...DIRECT_WEBCONTENTS_SEND_ALLOWLIST].filter((rel) => !offendingFiles.has(rel));
+    expect(stale, 'allowlisted file no longer calls webContents.send; remove it').toEqual([]);
   });
 });
