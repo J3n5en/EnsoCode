@@ -425,16 +425,58 @@ function isBareJsonNumber(text: string, start: number, end: number): boolean {
   if (prev === 58) {
     i--;
     while (i >= 0 && isSpaceCode(text.charCodeAt(i))) i--;
-    return i >= 0 && text.charCodeAt(i) === 34;
+    return i >= 0 && text.charCodeAt(i) === 34 && isNumericIdKey(jsonKeyEndingAt(text, i));
   }
   if (prev === 91 || prev === 44) {
     for (; i >= 0; i--) {
       const c = text.charCodeAt(i);
-      if (c === 91) return true;
+      if (c === 91) return isNumericIdKey(jsonKeyOfArray(text, i));
       if (!isJsonNumberArrayChar(c)) return false;
     }
   }
   return false;
+}
+
+// 只有字段名表明是 id/时间/计量的裸数字才放过；`"mobile": 186…`、`"card": 4111…`、
+// 无字段名的顶层数组照样按手机号/卡号遮
+const NUMERIC_ID_KEY_WORDS = new Set([
+  'id',
+  'ids',
+  'uuid',
+  'guid',
+  'seq',
+  'ts',
+  'ms',
+  'timestamp',
+  'time',
+  'count',
+  'total',
+  'size',
+  'bytes',
+  'length',
+  'len',
+  'offset',
+  'index',
+  'limit',
+]);
+
+function isNumericIdKey(key: string): boolean {
+  const words = splitNameWords(key);
+  return words.length > 0 && NUMERIC_ID_KEY_WORDS.has(words[words.length - 1]);
+}
+
+function jsonKeyEndingAt(text: string, closeQuote: number): string {
+  const open = text.lastIndexOf('"', closeQuote - 1);
+  return open < 0 ? '' : text.slice(open + 1, closeQuote);
+}
+
+function jsonKeyOfArray(text: string, bracket: number): string {
+  let i = bracket - 1;
+  while (i >= 0 && isSpaceCode(text.charCodeAt(i))) i--;
+  if (i < 0 || text.charCodeAt(i) !== 58) return '';
+  i--;
+  while (i >= 0 && isSpaceCode(text.charCodeAt(i))) i--;
+  return i >= 0 && text.charCodeAt(i) === 34 ? jsonKeyEndingAt(text, i) : '';
 }
 
 export function filterNumbers<T extends FilterSpan>(text: string, spans: readonly T[]): T[] {

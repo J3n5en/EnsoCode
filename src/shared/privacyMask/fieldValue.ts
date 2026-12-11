@@ -311,6 +311,44 @@ export function isSecretValue(value: string, minLen = 8): boolean {
   return false;
 }
 
+const ALL_DIGITS_RE = /^\d+$/;
+const HAS_LETTER_RE = /[A-Za-z]/;
+const TS_TYPE_WORDS = new Set([
+  'string',
+  'number',
+  'boolean',
+  'object',
+  'symbol',
+  'bigint',
+  'unknown',
+]);
+
+// 字段名已表明是凭据，值不必同时含字母和数字：纯数字 PIN、纯字母口令同样是秘密。
+// 不含数字的值才可能是标识符或赋值链，只在不像代码的位置收下：引号里、中文分隔符后、
+// 紧贴 `=` 的 env/命令行/查询串写法、`:` 后独占到行尾的 YAML 写法。
+function isCredentialValue(value: string, ctx: MatchContext): boolean {
+  if (value.length < 6 || !isNotVariable(value) || CJK_OR_FULLWIDTH_RE.test(value)) return false;
+  if (ALL_DIGITS_RE.test(value) || isSecretValue(value, 6)) return true;
+  if (!HAS_LETTER_RE.test(value) || value.includes('=')) return false;
+  if (isQuotedContext(ctx)) return !value.includes(':') && !SKILL_SLUG_RE.test(value);
+  const delim = detectDelimiter(ctx);
+  if (delim === 'cjk') return true;
+  if (delim === '=') return !isHorizontalSpace(ctx.text.charCodeAt(ctx.start - 1));
+  if (TS_TYPE_WORDS.has(value)) return false;
+  const after = skipHorizontalSpace(ctx.text, ctx.end);
+  return after >= ctx.text.length || ctx.text[after] === '\n' || ctx.text[after] === '\r';
+}
+
+export function isBearerValue(value: string): boolean {
+  if (isSecretValue(value, 16)) return true;
+  return (
+    value.length >= 16 &&
+    isNotVariable(value) &&
+    /[._~+/=-]/.test(value) &&
+    !IDENT_PATH_RE.test(value)
+  );
+}
+
 function isQuotedContext(ctx: MatchContext): boolean {
   if (ctx.quoted !== undefined) return ctx.quoted;
   if (ctx.start <= 0 || ctx.start > ctx.text.length) return false;
@@ -552,7 +590,7 @@ function isNextFieldSpillover(value: string, ctx: MatchContext): boolean {
 }
 
 export function isValidKvMatch(value: string, ctx: MatchContext): boolean {
-  if (!isSecretValue(value, 8)) return false;
+  if (!isCredentialValue(value, ctx)) return false;
   if (isNextFieldSpillover(value, ctx)) return false;
   if (!isNotCodeValue(value, ctx)) return false;
   const extractedKey = extractFieldBefore(ctx.text, ctx.start).name;
@@ -560,7 +598,7 @@ export function isValidKvMatch(value: string, ctx: MatchContext): boolean {
     return false;
   }
   if (isFileField(ctx.text, ctx.start)) return false;
-  if (LINE_REF_RE.test(value)) return false;
+  if (LINE_REF_RE.test(value) && !ALL_DIGITS_RE.test(value)) return false;
   if (isPathValue(value)) return false;
   if (namesASecret(value)) return false;
   if (VERSION_RANGE_RE.test(value)) return false;

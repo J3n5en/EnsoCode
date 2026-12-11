@@ -206,7 +206,8 @@ const EVAL_CASES: EvalCase[] = [
   {
     id: 'json-timestamps-and-bare-ints',
     text: '{"event":"tool_call","ts":1761379200,"ms":1761379200123,"phone_num":13812345678,"card_id":4111111111111111}',
-    keep: ['1761379200', '1761379200123', '13812345678', '4111111111111111'],
+    mask: [{ value: '13812345678', kind: 'PHONE' }],
+    keep: ['1761379200', '1761379200123', '4111111111111111'],
   },
   {
     id: 'metric-decimals-and-scientific',

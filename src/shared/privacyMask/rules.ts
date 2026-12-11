@@ -1,7 +1,7 @@
 import {
+  isBearerValue,
   isNotSlug,
   isRealUrlPassword,
-  isSecretValue,
   isValidKvMatch,
   type MatchContext,
 } from './fieldValue';
@@ -61,7 +61,6 @@ const OPTIONAL_CHAIN_IDENT =
 const TS_TYPE_UNION_INTERSECTION = /^[A-Za-z_$][A-Za-z0-9_$.]*(?:[|&][A-Za-z_$][A-Za-z0-9_$.]*)+$/;
 
 function validKv(value: string, ctx: MatchContext): boolean {
-  if (value.length < 8) return false;
   if (!ctx.quoted) {
     if (OPTIONAL_CHAIN_IDENT.test(value)) return false;
     if (ctx.delimiter === ':' && TS_TYPE_UNION_INTERSECTION.test(value)) return false;
@@ -110,7 +109,7 @@ const SECRET_RULES: Rule[] = [
     re: /\bBearer[ \t]+([A-Za-z0-9._~+/=-]{16,})/dg,
     group: 1,
     keep: 0,
-    validate: (v) => isSecretValue(v, 16),
+    validate: isBearerValue,
   },
   {
     kind: 'PASSWORD',
@@ -212,6 +211,12 @@ const CARD_NETWORKS: readonly CardNetwork[] = [
     matchesIin: (_p1, p2) => p2 === 50 || (p2 >= 56 && p2 <= 69),
     validLength: (len) => len >= 15 && len <= 19,
   },
+  {
+    // 工行 9558、农行 9559、招行 9555 等早期国内借记卡，不属于任何国际卡组织
+    name: 'China domestic',
+    matchesIin: (_p1, p2) => p2 === 95,
+    validLength: (len) => len >= 16 && len <= 19,
+  },
 ];
 
 function validCardIinAndLength(digits: string): boolean {
@@ -311,20 +316,20 @@ const PERSONAL_RULES: Record<PersonalKind, Rule> = {
   phone: {
     kind: 'PHONE',
     rule: 'cn-mobile',
-    re: /(?<![A-Za-z0-9_+-])(?:\+?86[- ]?)?1[3-9]\d{9}(?![A-Za-z0-9_-])/g,
+    re: /(?<![A-Za-z0-9+-])(?:\+?86[- ]?)?1[3-9]\d{9}(?![A-Za-z0-9-])/g,
     keep: 0,
   },
   idCard: {
     kind: 'ID_CARD',
     rule: 'cn-id',
-    re: /(?<![A-Za-z0-9_-])\d{17}[\dXx](?![A-Za-z0-9_-])/g,
+    re: /(?<![A-Za-z0-9-])\d{17}[\dXx](?![A-Za-z0-9-])/g,
     keep: 0,
     validate: validIdCard,
   },
   bankCard: {
     kind: 'BANK_CARD',
     rule: 'luhn',
-    re: /(?<![A-Za-z0-9_-])(?:[2-6]\d{13,18}|[2-6]\d{3,5}([ -])\d{4,6}(?:\1\d{4,6}){1,2}(?:\1\d{1,6})?)(?![A-Za-z0-9_-])/g,
+    re: /(?<![A-Za-z0-9-])(?:[2-69]\d{13,18}|[2-69]\d{3,5}([ -])\d{4,6}(?:\1\d{4,6}){1,2}(?:\1\d{1,6})?)(?![A-Za-z0-9-])/g,
     keep: 0,
     validate: validBankCard,
   },
