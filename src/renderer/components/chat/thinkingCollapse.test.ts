@@ -1,5 +1,6 @@
 import { parseHTML } from 'linkedom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { TimelineItem } from '@/stores/sessions/timeline';
 import {
   captureThinkingCollapseAnchor,
   findScrollContainer,
@@ -7,6 +8,7 @@ import {
   ThinkingToggleStore,
   thinkingCollapseScrollTop,
   thinkingToggleAtEpoch,
+  thinkingToggleIds,
 } from './thinkingCollapse';
 
 describe('thinkingToggleAtEpoch', () => {
@@ -239,15 +241,47 @@ describe('ThinkingToggleStore', () => {
     store.set('1-0', true);
     expect(store.get('1-0')).toBe(true);
   });
+});
 
-  it('reset 丢掉所有记录：行身份重编号后不会串到别的块上', () => {
-    const store = new ThinkingToggleStore();
-    store.set('1-0', true);
-    store.reset(1);
-    expect(store.get('1-0')).toBe(null);
-    // 同代次重复调用不再清空：之后用户重新展开的态留着
-    store.set('1-0', true);
-    store.reset(1);
-    expect(store.get('1-0')).toBe(true);
+describe('thinkingToggleIds', () => {
+  const user = (key: string, turnId?: string): TimelineItem =>
+    ({ kind: 'user', key, text: 'q', images: [], ...(turnId ? { turnId } : {}) }) as TimelineItem;
+  const think = (key: string): TimelineItem => ({
+    kind: 'thinking',
+    key,
+    text: 't',
+    streaming: false,
+    durationMs: null,
+  });
+
+  it('同一块换了行 key 身份不变，接手旧 key 的别的块身份不同', () => {
+    const before = thinkingToggleIds([user('prior-0-0', 'g3'), think('prior-0-1-0')]);
+    const after = thinkingToggleIds([
+      user('prior-0-0', 'g2'),
+      think('prior-0-1-0'),
+      user('prior-2-0', 'g3'),
+      think('prior-2-1-0'),
+    ]);
+    expect(after.get('prior-2-1-0')).toBe(before.get('prior-0-1-0'));
+    expect(after.get('prior-0-1-0')).not.toBe(before.get('prior-0-1-0'));
+  });
+
+  it('同轮多块按顺序区分，组内的思考行也算进所属轮次', () => {
+    const ids = thinkingToggleIds([
+      user('0', 'u1'),
+      think('1-0'),
+      {
+        kind: 'tool-group',
+        key: 'g',
+        count: 1,
+        children: [think('1-2')],
+      } as unknown as TimelineItem,
+    ]);
+    expect(new Set([ids.get('1-0'), ids.get('1-2')]).size).toBe(2);
+  });
+
+  it('没有所属用户行时退回行 key；空时间线没有身份', () => {
+    expect(thinkingToggleIds([think('5-0')]).get('5-0')).toBe('5-0');
+    expect(thinkingToggleIds([]).size).toBe(0);
   });
 });

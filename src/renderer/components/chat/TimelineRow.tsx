@@ -2809,8 +2809,8 @@ function ThinkingRow({
 }) {
   const { t } = useI18n();
   const expandLiveReasoning = useSettingsStore((s) => s.expandLiveReasoning);
-  const { toggles, collapseAll } = useThinkingCollapse();
-  const { toggled, setToggled } = useThinkingToggle(toggles, itemKey);
+  const { toggles, collapseAll, idOf } = useThinkingCollapse();
+  const { toggled, setToggled } = useThinkingToggle(toggles, idOf(itemKey));
   const expanded = thinkingRowExpanded(toggled, streaming, expandLiveReasoning);
   const rowRef = useRef<HTMLDivElement>(null);
   const anchorRef = useRef<ThinkingCollapseAnchor | null>(null);

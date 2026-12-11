@@ -880,7 +880,7 @@ export function MessageTimeline({
   return (
     <ChatSearchHighlightContext.Provider value={searchHighlight}>
       <ToolHoldProvider value={toolHold.current}>
-        <ThinkingCollapseProvider resetKey={rowEpoch.current}>
+        <ThinkingCollapseProvider items={items}>
           <div
             ref={rootRef}
             data-enso="timeline"
