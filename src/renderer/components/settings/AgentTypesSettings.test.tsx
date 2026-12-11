@@ -566,6 +566,22 @@ async function mountWorkspace(props: ComponentProps<typeof AgentTypesSettings> =
     if (value) vi.stubGlobal(name, value);
   }
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  // linkedom 没有焦点模型：focus() 记下元素，activeElement 读回它
+  let activeElement: Element | null = null;
+  Object.defineProperty(
+    (dom as unknown as { HTMLElement: { prototype: object } }).HTMLElement.prototype,
+    'focus',
+    {
+      configurable: true,
+      value(this: Element) {
+        activeElement = this;
+      },
+    }
+  );
+  Object.defineProperty(dom.document, 'activeElement', {
+    configurable: true,
+    get: () => activeElement,
+  });
   const container = dom.document.getElementById('root') as unknown as HTMLElement | null;
   if (!container) throw new Error('Missing test root');
   root = createRoot(container);
@@ -589,9 +605,9 @@ async function mountWorkspace(props: ComponentProps<typeof AgentTypesSettings> =
   return { container, rerender, findButton, clickRow };
 }
 
-describe('AgentTypesSettings Split Master-Detail 工作台', () => {
-  it('默认选中第一个内置类型（scout），底部常驻 maxActiveCoworkers 控件，支持复制内置提示词与开关', async () => {
-    const { container, findButton, rerender } = await mountWorkspace();
+describe('AgentTypesSettings 单列清单与全宽详情子视图', () => {
+  it('初始渲染单列清单与顶部 maxActiveCoworkers，支持列表行内开关及进入内置详情复制提示词并返回', async () => {
+    const { container, clickRow, findButton, rerender } = await mountWorkspace();
 
     expect(container.querySelector('[data-settings-row="agents.root"]')).not.toBeNull();
     const coworkerRow = container.querySelector('[data-settings-row="agents.maxActiveCoworkers"]');
@@ -599,6 +615,7 @@ describe('AgentTypesSettings Split Master-Detail 工作台', () => {
     expect(container.textContent).toContain(
       `Built-in ${1 + BUILTIN_AGENT_TYPES.length} · Custom 1`
     );
+    expect(findButton('Back to agent types')).toBeUndefined();
 
     const option8 = coworkerRow?.querySelector(
       '[data-select-option="8"]'
@@ -607,6 +624,24 @@ describe('AgentTypesSettings Split Master-Detail 工作台', () => {
     await act(async () => option8?.click());
     expect(harness.setMaxActiveCoworkers).toHaveBeenCalledWith(8);
 
+    const scoutRowSwitch = container.querySelector(
+      `[data-agent-row-id="${builtinAgentTypeId('scout')}"] button[role="switch"]`
+    ) as unknown as HTMLButtonElement | null;
+    expect(scoutRowSwitch?.getAttribute('aria-checked')).toBe('true');
+    await act(async () => scoutRowSwitch?.click());
+    expect(harness.toggleBuiltinAgentType).toHaveBeenCalledWith('scout', false);
+    expect(findButton('Back to agent types')).toBeUndefined();
+
+    await rerender();
+    expect(
+      container
+        .querySelector(`[data-agent-row-id="${builtinAgentTypeId('scout')}"] button[role="switch"]`)
+        ?.getAttribute('aria-checked')
+    ).toBe('false');
+
+    await clickRow(builtinAgentTypeId('scout'));
+    expect(findButton('Back to agent types')).toBeDefined();
+    expect(container.querySelector('[data-settings-row="agents.maxActiveCoworkers"]')).toBeNull();
     expect(container.textContent).toContain('agent_type="scout"');
     expect(container.textContent).toContain(BUILTIN_AGENT_TYPES[0]?.systemPrompt ?? '');
 
@@ -615,14 +650,17 @@ describe('AgentTypesSettings Split Master-Detail 工作台', () => {
     await act(async () => copyBtn?.click());
     expect(harness.copyText).toHaveBeenCalledWith(BUILTIN_AGENT_TYPES[0]?.systemPrompt);
 
-    const toggle = container.querySelector('button[role="switch"]') as unknown as HTMLButtonElement;
-    expect(toggle.getAttribute('aria-checked')).toBe('true');
-    await act(async () => toggle.click());
-    expect(harness.toggleBuiltinAgentType).toHaveBeenCalledWith('scout', false);
-    await rerender();
-    expect(container.querySelector('button[role="switch"]')?.getAttribute('aria-checked')).toBe(
-      'false'
-    );
+    const detailToggle = container.querySelector(
+      'button[role="switch"]'
+    ) as unknown as HTMLButtonElement;
+    expect(detailToggle.getAttribute('aria-checked')).toBe('false');
+    await act(async () => detailToggle.click());
+    expect(harness.toggleBuiltinAgentType).toHaveBeenCalledWith('scout', true);
+
+    await act(async () => findButton('Back to agent types')?.click());
+    expect(
+      container.querySelector('[data-settings-row="agents.maxActiveCoworkers"]')
+    ).not.toBeNull();
   });
 
   it('未配置子代理模型时顶部展示琥珀色警告条，点击跳转回调生效', async () => {
@@ -637,12 +675,14 @@ describe('AgentTypesSettings Split Master-Detail 工作台', () => {
     expect(onOpenSubagentModels).toHaveBeenCalledTimes(1);
   });
 
-  it('支持筛选胶囊、搜索与查看 general 只读详情', async () => {
+  it('支持筛选胶囊、搜索清空与查看 general 只读详情后返回', async () => {
     const { container, clickRow, findButton } = await mountWorkspace();
 
     await clickRow('general');
     expect(container.textContent).toContain('agent_type="general"');
     expect(container.textContent).toContain('Cannot be modified or disabled');
+
+    await act(async () => findButton('Back to agent types')?.click());
 
     const customFilter = container.querySelector(
       'button[data-agent-filter="custom"]'
@@ -665,9 +705,35 @@ describe('AgentTypesSettings Split Master-Detail 工作台', () => {
     );
   });
 
-  it('覆盖内置后自动选中新覆盖项，点 Restore built-in 确认删除覆盖并切回恢复的内置项', async () => {
+  it('列表行内删除自定义类型不进入详情页，且确认后移除条目', async () => {
     const { container, findButton, rerender } = await mountWorkspace();
 
+    const inlineDelete = container.querySelector(
+      `[data-agent-row-id="${FIXED_VIRTUAL_TYPE.id}"] button[aria-label="Delete"]`
+    ) as unknown as HTMLButtonElement | null;
+    expect(inlineDelete).not.toBeNull();
+    await act(async () => inlineDelete?.click());
+
+    expect(findButton('Back to agent types')).toBeUndefined();
+    expect(container.querySelector('[data-confirm-dialog] h2')?.textContent).toBe(
+      'Delete agent type?'
+    );
+    await act(async () => {
+      (container.querySelector('[data-confirm-accept]') as unknown as HTMLButtonElement).click();
+    });
+    expect(harness.removeAgentType).toHaveBeenCalledWith(FIXED_VIRTUAL_TYPE.id);
+
+    await rerender();
+    expect(container.querySelector(`[data-agent-row-id="${FIXED_VIRTUAL_TYPE.id}"]`)).toBeNull();
+    expect(
+      container.querySelector('[data-settings-row="agents.maxActiveCoworkers"]')
+    ).not.toBeNull();
+  });
+
+  it('覆盖内置后进入新覆盖详情页，点 Restore built-in 确认删除覆盖并切回恢复的内置详情页', async () => {
+    const { container, clickRow, findButton, rerender } = await mountWorkspace();
+
+    await clickRow(builtinAgentTypeId('scout'));
     const customizeBtn = findButton('Customize override');
     expect(customizeBtn).toBeDefined();
     await act(async () => customizeBtn?.click());
@@ -685,11 +751,6 @@ describe('AgentTypesSettings Split Master-Detail 工作台', () => {
     expect(harness.addAgentType.mock.calls[0]?.[0]).toMatchObject({ name: 'scout' });
 
     await rerender();
-    expect(
-      container
-        .querySelector('button[data-agent-type-id="created-agent-id"]')
-        ?.getAttribute('aria-current')
-    ).toBe('true');
     const restoreBtn = findButton('Restore built-in');
     expect(restoreBtn).toBeDefined();
     await act(async () => restoreBtn?.click());
@@ -703,15 +764,11 @@ describe('AgentTypesSettings Split Master-Detail 工作台', () => {
     expect(harness.removeAgentType).toHaveBeenCalledWith('created-agent-id');
 
     await rerender();
-    expect(
-      container
-        .querySelector(`button[data-agent-type-id="${builtinAgentTypeId('scout')}"]`)
-        ?.getAttribute('aria-current')
-    ).toBe('true');
+    expect(container.textContent).toContain('agent_type="scout"');
     expect(container.textContent).toContain('Built-in system prompt');
   });
 
-  it('自定义类型原位编辑三页签（基础与模型 / 提示词 / 技能与 MCP）并保留校验与未保存离开确认', async () => {
+  it('自定义类型原位编辑三页签（基础与模型 / 提示词 / 技能与 MCP）并保留校验、返回未保存确认与删除返回清单', async () => {
     harness.state.skills = SAMPLE_SKILLS;
     harness.state.mcpServers = SAMPLE_MCP;
     harness.state.agentTypes = [FOLLOW_TYPE, FIXED_VIRTUAL_TYPE];
@@ -738,7 +795,7 @@ describe('AgentTypesSettings Split Master-Detail 工作台', () => {
     ) as unknown as HTMLButtonElement;
     await act(async () => allToolsBtn.click());
 
-    await clickRow(FIXED_VIRTUAL_TYPE.id);
+    await act(async () => findButton('Back to agent types')?.click());
     expect(container.querySelector('[data-confirm-dialog] h2')?.textContent).toBe(
       'Unsaved changes'
     );
@@ -799,6 +856,12 @@ describe('AgentTypesSettings Split Master-Detail 工作台', () => {
       (container.querySelector('[data-confirm-accept]') as unknown as HTMLButtonElement).click();
     });
     expect(harness.removeAgentType).toHaveBeenCalledWith(FOLLOW_TYPE.id);
+
+    await rerender();
+    expect(findButton('Back to agent types')).toBeUndefined();
+    expect(
+      container.querySelector('[data-settings-row="agents.maxActiveCoworkers"]')
+    ).not.toBeNull();
   });
 
   it('缺少 modelMode 且未绑定固定模型的旧自定义条目在列表与编辑器统一按 follow 解析', async () => {
@@ -824,5 +887,88 @@ describe('AgentTypesSettings Split Master-Detail 工作台', () => {
     ).toBe('false');
     expect(findButton('Save changes')?.disabled).toBe(true);
     expect(findButton('Discard')).toBeUndefined();
+  });
+
+  it('新建子代理未输入任何改动时直接返回列表，输入后才触发未保存确认', async () => {
+    const { container, findButton } = await mountWorkspace();
+
+    await act(async () => findButton('New agent type')?.click());
+    expect(findButton('Create type')?.disabled).toBe(true);
+    expect(findButton('Discard')).toBeUndefined();
+
+    await act(async () => findButton('Back to agent types')?.click());
+    expect(container.querySelector('[data-confirm-dialog]')).toBeNull();
+    expect(
+      container.querySelector('[data-settings-row="agents.maxActiveCoworkers"]')
+    ).not.toBeNull();
+
+    await act(async () => findButton('New agent type')?.click());
+    const nameInput = container.querySelector(
+      'input[aria-label="Name (slug)"]'
+    ) as unknown as HTMLInputElement;
+    await act(async () => setControlValue(nameInput, 'my-agent'));
+    expect(findButton('Discard')).toBeDefined();
+
+    await act(async () => findButton('Back to agent types')?.click());
+    expect(container.querySelector('[data-confirm-dialog] h2')?.textContent).toBe(
+      'Unsaved changes'
+    );
+  });
+
+  it('详情页打开时设置搜索定位到清单行，回到清单并露出该行；同一定位只生效一次', async () => {
+    const { container, clickRow, findButton, rerender } = await mountWorkspace();
+
+    await clickRow(builtinAgentTypeId('scout'));
+    expect(container.querySelector('[data-settings-row="agents.maxActiveCoworkers"]')).toBeNull();
+
+    await rerender({ revealRowId: 'agents.maxActiveCoworkers' });
+    expect(findButton('Back to agent types')).toBeUndefined();
+    expect(
+      container.querySelector('[data-settings-row="agents.maxActiveCoworkers"]')
+    ).not.toBeNull();
+
+    await clickRow(builtinAgentTypeId('scout'));
+    await rerender({ revealRowId: 'agents.maxActiveCoworkers' });
+    expect(findButton('Back to agent types')).toBeDefined();
+  });
+
+  it('编辑器有未保存改动时，搜索定位到清单行先弹未保存确认，确认后回到清单', async () => {
+    harness.state.agentTypes = [FOLLOW_TYPE];
+    const { container, clickRow, findButton, rerender } = await mountWorkspace();
+
+    await clickRow(FOLLOW_TYPE.id);
+    const nameInput = container.querySelector(
+      'input[aria-label="Name (slug)"]'
+    ) as unknown as HTMLInputElement;
+    await act(async () => setControlValue(nameInput, 'renamed-scout'));
+
+    await rerender({ revealRowId: 'agents.root' });
+    expect(container.querySelector('[data-confirm-dialog] h2')?.textContent).toBe(
+      'Unsaved changes'
+    );
+    expect(findButton('Back to agent types')).toBeDefined();
+
+    await act(async () => {
+      (container.querySelector('[data-confirm-accept]') as unknown as HTMLButtonElement).click();
+    });
+    expect(findButton('Back to agent types')).toBeUndefined();
+    expect(
+      container.querySelector('[data-settings-row="agents.maxActiveCoworkers"]')
+    ).not.toBeNull();
+  });
+
+  it('点行进入详情时焦点落到返回按钮，返回后焦点回到原来那一行', async () => {
+    const { container, clickRow, findButton } = await mountWorkspace();
+    const scoutId = builtinAgentTypeId('scout');
+
+    await clickRow(scoutId);
+    const backBtn = findButton('Back to agent types');
+    expect(backBtn).toBeDefined();
+    expect(document.activeElement).toBe(backBtn);
+
+    await act(async () => backBtn?.click());
+    const row = container.querySelector(`button[data-agent-type-id="${scoutId}"]`);
+    expect(row).not.toBeNull();
+    expect(document.activeElement).toBe(row);
   });
 });

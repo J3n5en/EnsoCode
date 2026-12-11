@@ -1,6 +1,6 @@
 import { AGY_PROVIDER_ID } from '@shared/agy/constants';
 import { agySettingsProvider, parseAgySettings } from '@shared/agy/settings';
-import { EMPTY_AGY_SETTINGS } from '@shared/agy/types';
+import { type AgyAuthStatus, EMPTY_AGY_SETTINGS } from '@shared/agy/types';
 import { isClassifierOnlyProvider } from '@shared/providerCatalog';
 import { CUSTOM_VENDOR_ID, vendorLabel, vendorOf } from '@shared/providerGroups';
 import type { ModelProvider, OauthAccount, SubagentModelEntry } from '@shared/types';
@@ -11,7 +11,7 @@ import {
 } from '@shared/virtualModels';
 import {
   ArrowLeft,
-  Bot,
+  ChevronRight,
   GitBranch,
   HardDriveDownload,
   KeyRound,
@@ -19,7 +19,6 @@ import {
   Plus,
   RefreshCw,
   Server,
-  SlidersHorizontal,
   Terminal,
   Trash2,
 } from 'lucide-react';
@@ -27,6 +26,7 @@ import * as React from 'react';
 import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
 import { refreshOauthCredentialState } from '@/components/oauth/OauthCredentialBootstrap';
 import { Badge } from '@/components/ui/badge';
+import { Switch } from '@/components/ui/switch';
 import { addToast } from '@/components/ui/toast';
 import { useCachedAccountUsage } from '@/hooks/useAccountUsage';
 import { useI18n } from '@/i18n';
@@ -48,7 +48,6 @@ import {
   SettingsPage,
   SettingsSearch,
   SettingsSection,
-  SettingsSwitch,
 } from './kit';
 import { LocalImportDialog } from './LocalImportDialog';
 import { NewSessionBadge } from './NewSessionBadge';
@@ -65,15 +64,15 @@ import {
 import { ProviderGroupLabel } from './providerGroupLabel';
 import { resolveProviderLogo } from './providerLogos';
 import {
-  countProviderWorkspaceFilters,
+  countProviderListFilters,
   enabledModelStats,
-  filterProviderWorkspace,
-  isSameProviderTarget,
+  filterProviderList,
+  type ModelCenterReveal,
+  type ModelCenterTab,
+  type ProviderDetailTarget,
   type ProviderInspectorTab,
-  type ProviderMasterTarget,
-  type ProviderWorkspaceFilter,
-  resolveProviderTargetForRowId,
-  resolveSelectedProviderTarget,
+  type ProviderListFilter,
+  resolveModelCenterReveal,
 } from './providersWorkspaceModel';
 import { SubagentModelsInspectorPanel } from './SubagentModelsSettings';
 import { useConfirmLeave, useSettingsLeaveGuard } from './settingsLeaveGuard';
@@ -81,10 +80,42 @@ import { TitleSummaryPicker } from './TitleSummaryPicker';
 import { useOauthProviderInfos } from './useOauthProviderInfos';
 import { useVirtualModelSeed, VirtualModelInspectorPanel } from './VirtualModelsSettings';
 
-const FILTER_OPTIONS: readonly ProviderWorkspaceFilter[] = ['all', 'oauth', 'api', 'virtual'];
+const FILTER_OPTIONS: readonly ProviderListFilter[] = ['all', 'oauth', 'api'];
 const EMPTY_PROVIDERS: readonly ModelProvider[] = [];
 const EMPTY_VIRTUAL_MODELS: readonly VirtualModelEntry[] = [];
 const EMPTY_SUBAGENT_MODELS: readonly SubagentModelEntry[] = [];
+
+type ListOpener = {
+  attr: 'data-provider-open' | 'data-virtual-open' | 'data-settings-row';
+  value: string;
+};
+
+function isPartialVirtualFieldReveal(
+  rowId: string | null | undefined,
+  reveal: ModelCenterReveal | null
+): boolean {
+  return (
+    reveal !== null &&
+    reveal.tab === 'virtual' &&
+    reveal.virtualId === undefined &&
+    rowId !== 'providers.virtual-models'
+  );
+}
+
+function agyAuthStatusLabel(status: AgyAuthStatus, t: (key: string) => string): string {
+  switch (status.status) {
+    case 'signed-in':
+      return t('Signed in');
+    case 'signed-out':
+      return t('Not signed in');
+    case 'not-installed':
+      return t('agy is not installed');
+    case 'too-old':
+      return t('agy is older than 1.5.1');
+    default:
+      return t('Status unknown');
+  }
+}
 
 function ProviderLogoWell({
   vendorId,
@@ -102,7 +133,7 @@ function ProviderLogoWell({
     <span
       className={cn(
         'flex shrink-0 items-center justify-center bg-muted/60 ring-1 ring-foreground/[0.06] ring-inset',
-        large ? 'size-10 rounded-xl' : 'size-8 rounded-lg',
+        large ? 'size-10 rounded-xl' : 'size-9 rounded-lg',
         enabled ? 'text-foreground/85' : 'text-muted-foreground/70'
       )}
     >
@@ -115,19 +146,30 @@ function ProviderLogoWell({
           <path d={logo.path} />
         </svg>
       ) : logo?.kind === 'letter' ? (
-        <span className={cn('font-semibold', large ? 'text-sm' : 'text-[11px]')}>
-          {logo.letter}
-        </span>
+        <span className={cn('font-semibold', large ? 'text-sm' : 'text-xs')}>{logo.letter}</span>
       ) : (
-        <KeyRound className={large ? 'size-4' : 'size-3.5'} />
+        <KeyRound className="size-4" />
       )}
     </span>
   );
 }
 
-function SubscriptionUsage({ accountKey }: { accountKey: string }) {
+function SubscriptionUsage({
+  accountKey,
+  compact = false,
+}: {
+  accountKey: string;
+  compact?: boolean;
+}) {
   const info = useCachedAccountUsage(accountKey);
   if (!info || info.error) return null;
+  if (compact) {
+    return (
+      <div className="mt-1.5 max-w-md">
+        <AccountUsageBlock info={info} />
+      </div>
+    );
+  }
   return (
     <div className="rounded-xl bg-muted/25 px-4 py-3">
       <AccountUsageBlock info={info} />
@@ -137,9 +179,11 @@ function SubscriptionUsage({ accountKey }: { accountKey: string }) {
 
 function ProviderRefreshButton({
   provider,
+  compact = false,
   onStart,
 }: {
   provider: ModelProvider;
+  compact?: boolean;
   onStart: () => void;
 }) {
   const { t } = useI18n();
@@ -148,8 +192,8 @@ function ProviderRefreshButton({
   const title = error ? `${t('Refresh failed')}: ${error}` : t('Refresh provider models');
   return (
     <SettingsButton
-      size="sm"
-      variant="outline"
+      size={compact ? 'icon' : 'sm'}
+      variant={compact ? 'ghost' : 'outline'}
       className={cn(error && 'text-destructive')}
       disabled={refreshing}
       aria-label={t('Refresh provider models')}
@@ -165,7 +209,7 @@ function ProviderRefreshButton({
       ) : (
         <RefreshCw className={cn('size-3.5', error && 'text-destructive')} />
       )}
-      {t('Refresh models')}
+      {!compact && t('Refresh models')}
     </SettingsButton>
   );
 }
@@ -173,9 +217,11 @@ function ProviderRefreshButton({
 function ProviderFetchFailure({
   providerId,
   fetchOutcome,
+  compact = false,
 }: {
   providerId: string;
   fetchOutcome: ProviderFetchOutcome | undefined;
+  compact?: boolean;
 }) {
   const { t } = useI18n();
   const { error } = useProviderFetchState([providerId]);
@@ -184,34 +230,29 @@ function ProviderFetchFailure({
   return (
     <p
       role="status"
-      className="rounded-xl bg-destructive/8 px-4 py-2.5 text-destructive-text text-xs"
+      className={cn(
+        'text-destructive-text text-xs',
+        compact ? 'mt-1' : 'rounded-xl bg-destructive/8 px-4 py-2.5'
+      )}
     >
       {t('Fetch failed')}: {message}
     </p>
   );
 }
 
-function MobileBackBar({ onBack }: { onBack: () => void }) {
-  const { t } = useI18n();
-  return (
-    <div className="shrink-0 border-border/50 border-b px-4 py-2 md:hidden">
-      <SettingsButton size="xs" variant="ghost" onClick={onBack}>
-        <ArrowLeft className="size-3.5" />
-        {t('Back to list')}
-      </SettingsButton>
-    </div>
-  );
-}
-
-function ProviderMasterRow({
+function ProviderListRow({
   provider,
   vendorId,
   vendorName,
   account,
   modelCount,
   fetchOutcome,
-  active,
-  onSelect,
+  removeErrorMessage,
+  onOpen,
+  onToggleEnabled,
+  onRefreshStart,
+  onRetryRemove,
+  onDeleteAnyway,
 }: {
   provider: ModelProvider;
   vendorId: string;
@@ -219,12 +260,14 @@ function ProviderMasterRow({
   account?: OauthAccount;
   modelCount: number;
   fetchOutcome?: ProviderFetchOutcome;
-  active: boolean;
-  onSelect: () => void;
+  removeErrorMessage?: string;
+  onOpen: () => void;
+  onToggleEnabled: (enabled: boolean) => void;
+  onRefreshStart: () => void;
+  onRetryRemove: () => void;
+  onDeleteAnyway: () => void;
 }) {
   const { t } = useI18n();
-  const { error } = useProviderFetchState([provider.id]);
-  const hasError = Boolean(error) || fetchOutcome?.status === 'failed';
   const isSubscription = Boolean(provider.oauthAccountKey);
   const classifierOnly = isClassifierOnlyProvider(provider);
   const primaryLabel = provider.oauthAccountPool
@@ -233,71 +276,129 @@ function ProviderMasterRow({
       ? (account?.email ?? provider.oauthAccountKey ?? provider.name)
       : provider.name;
 
-  const badgeText = provider.oauthAccountPool
-    ? t('Pool')
-    : isSubscription
-      ? (account?.plan ?? t('Subscription'))
-      : 'API';
-  const badgeUppercase = Boolean(isSubscription && !provider.oauthAccountPool && account?.plan);
-
-  const subtitle = classifierOnly
+  const meta = classifierOnly
     ? t('Classification only, not for chat')
     : [
         provider.oauthAccountPool
           ? t('{{count}} accounts', { count: provider.oauthAccountPool.accountKeys.length })
-          : undefined,
+          : !isSubscription && provider.baseUrl
+            ? provider.baseUrl
+            : undefined,
         modelCount > 0 ? t('{{count}} models', { count: modelCount }) : undefined,
-        !isSubscription && modelCount === 0 ? provider.baseUrl : undefined,
       ]
         .filter(Boolean)
         .join(' · ');
 
-  const statusDotClass = hasError
-    ? 'bg-destructive'
-    : provider.enabled
-      ? 'bg-emerald-500'
-      : 'bg-muted-foreground/35';
-
   return (
-    <button
-      type="button"
+    <div
       data-settings-row={`providers.${provider.id}`}
-      aria-current={active ? 'true' : undefined}
-      onClick={onSelect}
-      className={cn(
-        'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors duration-150',
-        active ? 'bg-accent/80 text-foreground' : 'hover:bg-accent/40'
-      )}
+      className="transition-colors duration-150 hover:bg-accent/50"
     >
-      <ProviderLogoWell vendorId={vendorId} label={vendorName} enabled={provider.enabled} />
-      <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-1.5">
-          <span
-            className={cn(
-              'truncate font-medium text-[13px] leading-4',
-              !provider.enabled && 'text-muted-foreground line-through'
+      <div className="relative flex items-center justify-between gap-3 px-4 py-3.5 max-sm:px-3">
+        <div className="flex min-w-0 flex-1 items-center gap-3.5">
+          <ProviderLogoWell vendorId={vendorId} label={vendorName} enabled={provider.enabled} />
+          <div className="min-w-0 flex-1">
+            <button
+              type="button"
+              data-provider-open={provider.id}
+              onClick={onOpen}
+              className="block w-full cursor-pointer text-left outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
+            >
+              <span className="flex flex-wrap items-center gap-1.5">
+                <span
+                  className={cn(
+                    'truncate font-medium text-[13.5px] leading-5',
+                    !provider.enabled && 'text-muted-foreground line-through'
+                  )}
+                >
+                  {primaryLabel}
+                </span>
+                {provider.oauthAccountPool ? (
+                  <Badge
+                    variant="secondary"
+                    className="shrink-0 px-1.5 py-0 font-normal text-[10px]"
+                  >
+                    {t('Pool')}
+                  </Badge>
+                ) : isSubscription ? (
+                  account?.plan && (
+                    <Badge
+                      variant="secondary"
+                      className="shrink-0 px-1.5 py-0 font-medium text-[10px] uppercase"
+                    >
+                      {account.plan}
+                    </Badge>
+                  )
+                ) : (
+                  <Badge variant="outline" className="shrink-0 px-1.5 py-0 font-normal text-[10px]">
+                    {API_KIND_LABELS[provider.api] ?? provider.api}
+                  </Badge>
+                )}
+                {provider.importedFrom && (
+                  <Badge
+                    variant="secondary"
+                    className="shrink-0 px-1.5 py-0 font-normal text-[10px]"
+                  >
+                    {provider.importedFrom}
+                  </Badge>
+                )}
+              </span>
+              {meta && (
+                <span
+                  className={cn(
+                    'mt-0.5 block truncate text-[12px] text-muted-foreground',
+                    !isSubscription && !classifierOnly && 'font-mono text-[11.5px]'
+                  )}
+                >
+                  {meta}
+                </span>
+              )}
+            </button>
+            {provider.oauthAccountKey && !provider.oauthAccountPool && (
+              <SubscriptionUsage accountKey={provider.oauthAccountKey} compact />
             )}
-          >
-            {primaryLabel}
+            <ProviderFetchFailure providerId={provider.id} fetchOutcome={fetchOutcome} compact />
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <div className="relative z-10 flex items-center gap-2">
+            <ProviderRefreshButton provider={provider} compact onStart={onRefreshStart} />
+            <Switch
+              aria-label={primaryLabel}
+              checked={provider.enabled}
+              onCheckedChange={onToggleEnabled}
+            />
+          </div>
+          <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+        </div>
+      </div>
+
+      {removeErrorMessage && (
+        <div
+          role="alert"
+          data-settings-row="providers.sign-out-failed-message"
+          className="flex flex-wrap items-center justify-between gap-2 border-destructive/20 border-t bg-destructive/8 px-4 py-2.5 max-sm:px-3"
+        >
+          <span className="text-destructive-text text-xs">
+            {t('Sign-out failed: {{message}}', { message: removeErrorMessage })}
           </span>
-          <Badge
-            variant={isSubscription ? 'secondary' : 'outline'}
-            className={cn(
-              'shrink-0 px-1.5 py-0 font-normal text-[10px]',
-              badgeUppercase && 'uppercase'
-            )}
-          >
-            {badgeText}
-          </Badge>
-        </span>
-        {subtitle && (
-          <span className="mt-0.5 block truncate text-[11px] text-muted-foreground leading-4">
-            {subtitle}
-          </span>
-        )}
-      </span>
-      <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', statusDotClass)} />
-    </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <SettingsButton size="xs" onClick={onRetryRemove}>
+              {t('Retry')}
+            </SettingsButton>
+            <SettingsButton
+              size="xs"
+              variant="ghost"
+              className="text-destructive-text"
+              onClick={onDeleteAnyway}
+            >
+              {t('Delete anyway')}
+            </SettingsButton>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -312,6 +413,7 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
   const addProviders = useSettingsStore((state) => state.addProviders);
   const removeProvider = useSettingsStore((state) => state.removeProvider);
   const addVirtualModel = useSettingsStore((state) => state.addVirtualModel);
+  const updateVirtualModel = useSettingsStore((state) => state.updateVirtualModel);
   const agyAdded = parseAgySettings(useSettingsStore((state) => state.agy)).added;
   const setAgy = useSettingsStore((state) => state.setAgy);
   const agyStatus = useAgyAuthStore((state) => state.status);
@@ -334,17 +436,22 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
   > | null>(null);
 
   const [query, setQuery] = React.useState('');
-  const [filter, setFilter] = React.useState<ProviderWorkspaceFilter>('all');
+  const [filter, setFilter] = React.useState<ProviderListFilter>('all');
   const [initialReveal] = React.useState(() =>
-    resolveProviderTargetForRowId(revealRowId, providers, virtualModels, agyAdded)
+    resolveModelCenterReveal(revealRowId, providers, virtualModels, agyAdded)
   );
-  const [target, setTarget] = React.useState<ProviderMasterTarget | null>(
-    () => initialReveal?.target ?? null
+  const [activeTab, setActiveTab] = React.useState<ModelCenterTab>(
+    () => initialReveal?.tab ?? 'providers'
   );
-  const [activeTab, setActiveTab] = React.useState<ProviderInspectorTab>(
-    () => initialReveal?.tab ?? 'models'
+  const [providerDetail, setProviderDetail] = React.useState<ProviderDetailTarget | null>(() =>
+    initialReveal?.tab === 'providers' ? (initialReveal.detail ?? null) : null
   );
-  const [mobileDetail, setMobileDetail] = React.useState(() => initialReveal !== null);
+  const [providerInspectorTab, setProviderInspectorTab] = React.useState<ProviderInspectorTab>(
+    () => (initialReveal?.tab === 'providers' ? (initialReveal.providerTab ?? 'models') : 'models')
+  );
+  const [virtualDetailId, setVirtualDetailId] = React.useState<string | null>(() =>
+    initialReveal?.tab === 'virtual' ? (initialReveal.virtualId ?? null) : null
+  );
 
   const [unsavedProviderId, setUnsavedProviderId] = React.useState<string | null>(null);
   const leaveMessage = unsavedProviderId
@@ -367,59 +474,98 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
     [confirmLeave, leaveMessage]
   );
 
-  const revealedRowId = React.useRef<string | null>(initialReveal ? (revealRowId ?? null) : null);
+  const revealedRowId = React.useRef<string | null>(
+    initialReveal && !isPartialVirtualFieldReveal(revealRowId, initialReveal)
+      ? (revealRowId ?? null)
+      : null
+  );
+  const partialRevealRowId = React.useRef<string | null>(
+    isPartialVirtualFieldReveal(revealRowId, initialReveal) ? (revealRowId ?? null) : null
+  );
   React.useEffect(() => {
     if (!revealRowId) {
       revealedRowId.current = null;
+      partialRevealRowId.current = null;
       return;
     }
     if (revealRowId === revealedRowId.current) return;
-    const next = resolveProviderTargetForRowId(revealRowId, providers, virtualModels, agyAdded);
+    // 字段定位先落在 Virtual 列表；虚拟模型异步到达后只在用户仍停在原处时升级一次
+    if (
+      revealRowId === partialRevealRowId.current &&
+      (activeTab !== 'virtual' || virtualDetailId !== null)
+    ) {
+      revealedRowId.current = revealRowId;
+      return;
+    }
+    const next = resolveModelCenterReveal(revealRowId, providers, virtualModels, agyAdded);
     if (!next) return;
-    revealedRowId.current = revealRowId;
+    if (isPartialVirtualFieldReveal(revealRowId, next)) {
+      if (revealRowId === partialRevealRowId.current) return;
+      partialRevealRowId.current = revealRowId;
+    } else {
+      revealedRowId.current = revealRowId;
+      partialRevealRowId.current = null;
+    }
     const applyReveal = () => {
-      setFilter('all');
-      setQuery('');
-      setTarget(next.target);
-      if (next.tab) setActiveTab(next.tab);
-      setMobileDetail(true);
+      setActiveTab(next.tab);
+      switch (next.tab) {
+        case 'providers':
+          setFilter('all');
+          setQuery('');
+          setProviderDetail(next.detail ?? null);
+          if (next.providerTab) setProviderInspectorTab(next.providerTab);
+          setVirtualDetailId(null);
+          break;
+        case 'virtual':
+          setProviderDetail(null);
+          setVirtualDetailId(next.virtualId ?? null);
+          break;
+        case 'features':
+        case 'subagents':
+          setProviderDetail(null);
+          setVirtualDetailId(null);
+          break;
+        default: {
+          const _exhaustive: never = next;
+          return _exhaustive;
+        }
+      }
     };
-    if (next.target.kind === 'provider' && next.target.id === unsavedProviderId) {
+    if (
+      next.tab === 'providers' &&
+      next.detail?.kind === 'provider' &&
+      next.detail.id === unsavedProviderId
+    ) {
       applyReveal();
     } else {
       leaveEditor(applyReveal);
     }
-  }, [revealRowId, providers, virtualModels, agyAdded, unsavedProviderId, leaveEditor]);
+  }, [
+    revealRowId,
+    providers,
+    virtualModels,
+    agyAdded,
+    unsavedProviderId,
+    leaveEditor,
+    activeTab,
+    virtualDetailId,
+  ]);
 
   const filterCounts = React.useMemo(
-    () => countProviderWorkspaceFilters(providers, virtualModels, agyAdded),
-    [providers, virtualModels, agyAdded]
+    () => countProviderListFilters(providers, agyAdded),
+    [providers, agyAdded]
   );
 
   const filtered = React.useMemo(
     () =>
-      filterProviderWorkspace({
+      filterProviderList({
         providers,
-        virtualModels,
-        agyAdded,
         oauthInfos,
         query,
         filter,
+        agyAdded,
       }),
-    [providers, virtualModels, agyAdded, oauthInfos, query, filter]
-  );
-
-  const pinnedTarget = React.useMemo<ProviderMasterTarget | null>(
-    () =>
-      unsavedProviderId && providers.some((provider) => provider.id === unsavedProviderId)
-        ? { kind: 'provider', id: unsavedProviderId }
-        : null,
-    [unsavedProviderId, providers]
-  );
-  const preferEmptyState = providers.length === 0 && !query.trim() && filter === 'all';
-  const resolvedTarget = React.useMemo(
-    () => pinnedTarget ?? resolveSelectedProviderTarget(target, filtered, preferEmptyState),
-    [pinnedTarget, target, filtered, preferEmptyState]
+    [providers, oauthInfos, query, filter, agyAdded]
   );
 
   const stats = React.useMemo(
@@ -438,14 +584,53 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
     [subagentModels]
   );
 
-  const selectTarget = (next: ProviderMasterTarget) => {
-    if (isSameProviderTarget(resolvedTarget, next)) {
-      setMobileDetail(true);
+  const detailProvider =
+    activeTab === 'providers' && providerDetail?.kind === 'provider'
+      ? (providers.find((item) => item.id === providerDetail.id) ?? null)
+      : null;
+  const detailAgy = activeTab === 'providers' && providerDetail?.kind === 'agy' && agyAdded;
+  const detailVirtual =
+    activeTab === 'virtual' && virtualDetailId
+      ? (virtualModels.find((item) => item.id === virtualDetailId) ?? null)
+      : null;
+  const inDetailView = detailProvider !== null || detailAgy || detailVirtual !== null;
+
+  const detailRootRef = React.useRef<HTMLDivElement>(null);
+  const listScrollRef = React.useRef<HTMLDivElement>(null);
+  const listOpener = React.useRef<ListOpener | null>(null);
+  const pendingFocus = React.useRef<'detail' | 'list' | null>(null);
+  React.useEffect(() => {
+    const target = pendingFocus.current;
+    pendingFocus.current = null;
+    if (inDetailView) {
+      // 详情头部第一个按钮就是返回
+      if (target === 'detail') detailRootRef.current?.querySelector<HTMLElement>('button')?.focus();
       return;
     }
-    leaveEditor(() => {
-      setTarget(next);
-      setMobileDetail(true);
+    const opener = listOpener.current;
+    listOpener.current = null;
+    if (target !== 'list' || !opener) return;
+    const buttons = listScrollRef.current?.querySelectorAll<HTMLElement>(`[${opener.attr}]`) ?? [];
+    [...buttons].find((button) => button.getAttribute(opener.attr) === opener.value)?.focus();
+  }, [inDetailView]);
+
+  const openFromList = (opener: ListOpener, open: () => void) => {
+    listOpener.current = opener;
+    pendingFocus.current = 'detail';
+    open();
+  };
+
+  const backToList = (close: () => void) => {
+    pendingFocus.current = 'list';
+    close();
+  };
+
+  const clearFetchOutcome = (providerId: string) => {
+    setFetchOutcomes((current) => {
+      if (!current || !(providerId in current)) return current;
+      const next = { ...current };
+      delete next[providerId];
+      return next;
     });
   };
 
@@ -454,24 +639,24 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
     setQuery('');
   };
 
-  const hasAnyListItem =
-    filtered.showFeatures ||
-    filtered.showSubagents ||
-    filtered.virtualModels.length > 0 ||
-    filtered.groups.length > 0 ||
-    filtered.showAgy;
+  const openProviderDetail = (id: string, tab: ProviderInspectorTab = 'models') => {
+    setProviderDetail({ kind: 'provider', id });
+    setProviderInspectorTab(tab);
+  };
 
-  const showVirtualGroup =
-    filtered.virtualModels.length > 0 ||
-    ((filter === 'all' || filter === 'virtual') && !query.trim() && virtualSeed !== null);
-
-  const mobileShowDetail =
-    mobileDetail || (providers.length === 0 && resolvedTarget === null && !agyAdded);
+  const switchTopTab = (tab: ModelCenterTab) => {
+    leaveEditor(() => {
+      setActiveTab(tab);
+      setProviderDetail(null);
+      setVirtualDetailId(null);
+    });
+  };
 
   const performRemove = async (provider: ModelProvider, options?: { skipLogout?: boolean }) => {
     if (provider.id === AGY_PROVIDER_ID) {
       setAgy(EMPTY_AGY_SETTINGS);
       useAgyAuthStore.setState({ status: { status: 'unknown' }, cachedModels: [] });
+      setProviderDetail((current) => (current?.kind === 'agy' ? null : current));
       return;
     }
     setRemovingId(provider.id);
@@ -491,6 +676,9 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
     }
     setUnsavedProviderId((current) => (current === provider.id ? null : current));
     removeProvider(provider.id);
+    setProviderDetail((current) =>
+      current?.kind === 'provider' && current.id === provider.id ? null : current
+    );
     setRemovingId(null);
     setRemoveError(null);
   };
@@ -572,10 +760,8 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
         primary: virtualSeed,
         fallbacks: [],
       });
-      if (filter === 'oauth' || filter === 'api') setFilter('all');
-      setQuery('');
-      setTarget({ kind: 'virtual', id: created.id });
-      setMobileDetail(true);
+      setActiveTab('virtual');
+      setVirtualDetailId(created.id);
     });
   };
 
@@ -585,14 +771,13 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
       if (pool && addProviders([pool]) > 0) {
         setFilter('all');
         setQuery('');
-        setTarget({ kind: 'provider', id: pool.id });
-        setActiveTab('config');
-        setMobileDetail(true);
+        setActiveTab('providers');
+        openProviderDetail(pool.id, 'config');
       }
     });
   };
 
-  const filterLabel = (item: ProviderWorkspaceFilter): string => {
+  const filterLabel = (item: ProviderListFilter): string => {
     switch (item) {
       case 'all':
         return t('All');
@@ -600,8 +785,6 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
         return t('Subscription');
       case 'api':
         return t('API');
-      case 'virtual':
-        return t('Virtual');
       default: {
         const _exhaustive: never = item;
         return _exhaustive;
@@ -609,111 +792,309 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
     }
   };
 
+  const formatModelRef = (ref: { providerId: string; modelId: string }): string => {
+    const provider =
+      materializedById.get(ref.providerId) ??
+      providers.find((entry) => entry.id === ref.providerId);
+    if (!provider) return ref.modelId;
+    const model = provider.models.find((entry) => entry.id === ref.modelId);
+    return `${providerDisplayName(provider, t)} / ${model?.label || ref.modelId}`;
+  };
+
   const poolSources = chatgptPoolSources(providers);
   const showPoolCta = poolSources.length > 0 && !providers.some((p) => p.oauthAccountPool);
+  const totalProviderCount = providers.length + (agyAdded ? 1 : 0);
 
-  const renderInspector = () => {
-    if (resolvedTarget === null) {
-      const isWorkspaceEmpty = providers.length === 0 && virtualModels.length === 0 && !agyAdded;
-      return (
-        <div className="flex flex-1 items-center justify-center p-8">
-          {isWorkspaceEmpty && !query.trim() && filter === 'all' ? (
-            <SettingsEmptyState
-              icon={Server}
-              title={t('No providers yet')}
-              description={t(
-                'Import providers from local apps or use the unified setup to get started'
-              )}
-              actions={
-                <>
-                  <SettingsButton variant="default" onClick={() => setSetupOpen(true)}>
-                    <Plus className="size-3.5" />
-                    {t('Add model or provider')}
-                  </SettingsButton>
-                  <SettingsButton onClick={() => setImportOpen(true)}>
-                    <HardDriveDownload className="size-3.5" />
-                    {t('Import from local apps')}
-                  </SettingsButton>
-                </>
-              }
-            />
-          ) : (
-            <SettingsEmptyState
-              icon={Server}
-              title={t('No results')}
-              actions={
-                (query.length > 0 || filter !== 'all') && (
-                  <SettingsButton variant="ghost" onClick={clearFilter}>
-                    {t('Clear filter')}
-                  </SettingsButton>
-                )
-              }
-            />
-          )}
-        </div>
-      );
-    }
+  const sharedDialogs = (
+    <>
+      <LocalImportDialog open={importOpen} onOpenChange={setImportOpen} />
+      <ProviderSetupWizard open={setupOpen} onOpenChange={setSetupOpen} />
+      <ConfirmDialog
+        open={pendingRemove !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingRemove(null);
+        }}
+        title={t('Remove provider?')}
+        description={pendingRemove ? removeDescription(pendingRemove) : undefined}
+        confirmLabel={t('Remove')}
+        onConfirm={confirmRemove}
+      />
+      {leaveDialog}
+    </>
+  );
 
-    switch (resolvedTarget.kind) {
-      case 'features':
-        return (
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            <MobileBackBar onBack={() => setMobileDetail(false)} />
-            <div className="shrink-0 border-border/60 border-b px-7 pt-6 pb-4 max-sm:px-4">
-              <div className="flex min-w-0 items-start gap-3.5">
-                <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-muted/60 text-foreground/85 ring-1 ring-foreground/[0.06] ring-inset">
-                  <SlidersHorizontal className="size-4" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <h2 className="truncate font-semibold text-[17px] leading-6 tracking-[-0.015em]">
-                    {t('Feature models')}
-                  </h2>
-                  <p className="mt-0.5 text-[12px] text-muted-foreground">
-                    {t('Models used by features')}
-                  </p>
+  if (inDetailView) {
+    return (
+      <div
+        ref={detailRootRef}
+        data-slot="settings-page"
+        data-settings-row="providers.root"
+        className="flex h-full min-h-0 w-full flex-col max-md:h-auto"
+      >
+        {detailProvider &&
+          (() => {
+            const vendorId = vendorOf(detailProvider);
+            const vendorName =
+              vendorId === CUSTOM_VENDOR_ID ? t('Custom') : vendorLabel(vendorId, oauthInfos);
+            const oauthInfo = oauthInfos.find((info) => info.id === vendorId);
+            const isSubscription = Boolean(detailProvider.oauthAccountKey);
+            const account =
+              detailProvider.oauthAccountKey && !detailProvider.oauthAccountPool
+                ? oauthInfo?.accounts.find((a) => a.key === detailProvider.oauthAccountKey)
+                : undefined;
+            const primaryLabel = detailProvider.oauthAccountPool
+              ? providerDisplayName(detailProvider, t)
+              : isSubscription
+                ? (account?.email ?? detailProvider.oauthAccountKey ?? detailProvider.name)
+                : detailProvider.name;
+            const providerModels =
+              materializedById.get(detailProvider.id)?.models ?? detailProvider.models;
+            const totalModelCount = providerModels.length;
+            const enabledModelCount = providerModels.filter(
+              (model) => model.enabled !== false
+            ).length;
+            const fetchOutcome = fetchOutcomes?.[detailProvider.id];
+            const classifierOnly = isClassifierOnlyProvider(detailProvider);
+            const configTabLabel = detailProvider.oauthAccountPool
+              ? t('Pool members')
+              : isSubscription
+                ? t('Subscription & proxy')
+                : t('Connection & auth');
+            const subtitle = detailProvider.oauthAccountPool
+              ? t('{{count}} accounts', {
+                  count: detailProvider.oauthAccountPool.accountKeys.length,
+                })
+              : isSubscription
+                ? vendorName
+                : detailProvider.baseUrl;
+
+            return (
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                <div className="shrink-0 border-border/60 border-b px-6 pt-4 pb-0 max-sm:px-4">
+                  <div className="mx-auto w-full max-w-[920px]">
+                    <div className="flex flex-wrap items-center justify-between gap-3 pb-3">
+                      <SettingsButton
+                        size="xs"
+                        variant="ghost"
+                        className="-ml-2 text-muted-foreground hover:text-foreground"
+                        onClick={() => leaveEditor(() => backToList(() => setProviderDetail(null)))}
+                      >
+                        <ArrowLeft className="size-3.5" />
+                        {t('Back to providers')}
+                      </SettingsButton>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <ProviderRefreshButton
+                          provider={detailProvider}
+                          onStart={() => clearFetchOutcome(detailProvider.id)}
+                        />
+                        <SettingsButton
+                          size="icon"
+                          variant="ghost"
+                          disabled={removingId === detailProvider.id}
+                          aria-label={t('Remove')}
+                          title={t('Remove')}
+                          className="text-muted-foreground hover:text-destructive"
+                          onClick={() => setPendingRemove(detailProvider)}
+                        >
+                          {removingId === detailProvider.id ? (
+                            <Loader2 className="size-4 animate-spin" />
+                          ) : (
+                            <Trash2 className="size-4" />
+                          )}
+                        </SettingsButton>
+                        <div className="mx-1 h-5 w-px bg-border/70" />
+                        <Switch
+                          aria-label={primaryLabel}
+                          checked={detailProvider.enabled}
+                          onCheckedChange={(enabled) =>
+                            updateProvider(detailProvider.id, { enabled })
+                          }
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex items-start gap-3.5 pb-4">
+                      <ProviderLogoWell
+                        vendorId={vendorId}
+                        label={vendorName}
+                        enabled={detailProvider.enabled}
+                        large
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2
+                            className={cn(
+                              'truncate font-semibold text-[17px] leading-6 tracking-[-0.015em]',
+                              !detailProvider.enabled && 'text-muted-foreground'
+                            )}
+                          >
+                            {primaryLabel}
+                          </h2>
+                          {vendorName && vendorName !== primaryLabel && (
+                            <Badge variant="secondary" className="font-normal text-[11px]">
+                              {vendorName}
+                            </Badge>
+                          )}
+                          {detailProvider.oauthAccountPool ? (
+                            <Badge variant="outline" className="font-normal text-[11px]">
+                              {t('Pool')}
+                            </Badge>
+                          ) : isSubscription ? (
+                            account?.plan && (
+                              <Badge variant="outline" className="text-[10px] uppercase">
+                                {account.plan}
+                              </Badge>
+                            )
+                          ) : (
+                            <Badge variant="outline" className="font-normal text-[11px]">
+                              {API_KIND_LABELS[detailProvider.api] ?? detailProvider.api}
+                            </Badge>
+                          )}
+                          {detailProvider.importedFrom && (
+                            <Badge variant="secondary" className="font-normal text-[11px]">
+                              {detailProvider.importedFrom}
+                            </Badge>
+                          )}
+                        </div>
+                        {subtitle && (
+                          <p
+                            className={cn(
+                              'mt-0.5 truncate text-[12px] text-muted-foreground',
+                              !isSubscription && 'font-mono'
+                            )}
+                          >
+                            {subtitle}
+                          </p>
+                        )}
+                        {classifierOnly && (
+                          <p className="mt-0.5 text-[12px] text-muted-foreground">
+                            {t('Classification only, not for chat')}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div
+                      role="tablist"
+                      aria-label={primaryLabel}
+                      className="flex items-center gap-6 overflow-x-auto"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={providerInspectorTab === 'models'}
+                        onClick={() => setProviderInspectorTab('models')}
+                        className={cn(
+                          '-mb-px inline-flex shrink-0 items-center gap-1.5 rounded-t-md border-b-2 py-2.5 text-[13px] transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
+                          providerInspectorTab === 'models'
+                            ? 'border-foreground font-medium text-foreground'
+                            : 'border-transparent text-muted-foreground hover:text-foreground'
+                        )}
+                      >
+                        <span>{t('Models')}</span>
+                        <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground tabular-nums leading-none">
+                          {enabledModelCount}/{totalModelCount}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={providerInspectorTab === 'config'}
+                        onClick={() => setProviderInspectorTab('config')}
+                        className={cn(
+                          '-mb-px shrink-0 rounded-t-md border-b-2 py-2.5 text-[13px] transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
+                          providerInspectorTab === 'config'
+                            ? 'border-foreground font-medium text-foreground'
+                            : 'border-transparent text-muted-foreground hover:text-foreground'
+                        )}
+                      >
+                        {configTabLabel}
+                      </button>
+                    </div>
+                  </div>
                 </div>
+
+                {removeError?.providerId === detailProvider.id && (
+                  <div
+                    role="alert"
+                    data-settings-row="providers.sign-out-failed-message"
+                    className="shrink-0 border-destructive/20 border-b bg-destructive/8 px-6 py-2.5 max-sm:px-4"
+                  >
+                    <div className="mx-auto flex w-full max-w-[920px] flex-wrap items-center justify-between gap-2">
+                      <span className="text-destructive-text text-xs">
+                        {t('Sign-out failed: {{message}}', { message: removeError.message })}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <SettingsButton
+                          size="xs"
+                          onClick={() => void performRemove(detailProvider)}
+                        >
+                          {t('Retry')}
+                        </SettingsButton>
+                        <SettingsButton
+                          size="xs"
+                          variant="ghost"
+                          className="text-destructive-text"
+                          onClick={() => void performRemove(detailProvider, { skipLogout: true })}
+                        >
+                          {t('Delete anyway')}
+                        </SettingsButton>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <ProviderInlineEditor
+                  key={detailProvider.id}
+                  provider={detailProvider}
+                  activeTab={providerInspectorTab}
+                  onDirtyChange={reportDirty}
+                  onOpenConfig={() => setProviderInspectorTab('config')}
+                  onSaved={() => addToast({ type: 'success', title: t('Saved') })}
+                  headerSlot={
+                    <>
+                      <ProviderFetchFailure
+                        providerId={detailProvider.id}
+                        fetchOutcome={fetchOutcome}
+                      />
+                      {detailProvider.oauthAccountKey && !detailProvider.oauthAccountPool && (
+                        <SubscriptionUsage accountKey={detailProvider.oauthAccountKey} />
+                      )}
+                    </>
+                  }
+                />
               </div>
-            </div>
-            <div className="min-h-0 flex-1 overflow-y-auto px-7 py-5 max-sm:px-4">
-              <div className="max-w-3xl space-y-6">
-                <SettingsSection
-                  flush
-                  rowId="providers.models-used-by-features"
-                  title={t('Models used by features')}
-                >
-                  <DefaultModelPicker />
-                  <ImageGenerationPicker />
-                  <TitleSummaryPicker />
-                  <ApprovalReviewerPicker />
-                </SettingsSection>
-                <GitCommitSettings revealRowId={revealRowId} />
-              </div>
-            </div>
-          </div>
-        );
+            );
+          })()}
 
-      case 'subagents':
-        return <SubagentModelsInspectorPanel onMobileBack={() => setMobileDetail(false)} />;
-
-      case 'virtual': {
-        const entry = virtualModels.find((item) => item.id === resolvedTarget.id);
-        if (!entry) return null;
-        return (
-          <VirtualModelInspectorPanel
-            key={entry.id}
-            entry={entry}
-            onMobileBack={() => setMobileDetail(false)}
-          />
-        );
-      }
-
-      case 'agy':
-        return (
+        {detailAgy && (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            <MobileBackBar onBack={() => setMobileDetail(false)} />
-            <div className="shrink-0 border-border/60 border-b px-7 pt-6 pb-4 max-sm:px-4">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div className="flex min-w-0 flex-1 items-start gap-3.5">
+            <div className="shrink-0 border-border/60 border-b px-6 pt-4 pb-4 max-sm:px-4">
+              <div className="mx-auto w-full max-w-[920px]">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3">
+                  <SettingsButton
+                    size="xs"
+                    variant="ghost"
+                    className="-ml-2 text-muted-foreground hover:text-foreground"
+                    onClick={() => backToList(() => setProviderDetail(null))}
+                  >
+                    <ArrowLeft className="size-3.5" />
+                    {t('Back to providers')}
+                  </SettingsButton>
+                  <SettingsButton
+                    size="icon"
+                    variant="ghost"
+                    aria-label={t('Remove')}
+                    title={t('Remove')}
+                    className="text-muted-foreground hover:text-destructive"
+                    onClick={() => setPendingRemove(agySettingsProvider([]))}
+                  >
+                    <Trash2 className="size-4" />
+                  </SettingsButton>
+                </div>
+
+                <div className="flex items-start gap-3.5">
                   <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-muted/60 text-foreground/85 ring-1 ring-foreground/[0.06] ring-inset">
                     <Terminal className="size-4" />
                   </span>
@@ -728,253 +1109,32 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
                     </p>
                   </div>
                 </div>
-                <SettingsButton
-                  size="icon"
-                  variant="ghost"
-                  aria-label={t('Remove')}
-                  title={t('Remove')}
-                  className="text-muted-foreground hover:text-destructive"
-                  onClick={() => setPendingRemove(agySettingsProvider([]))}
-                >
-                  <Trash2 className="size-4" />
-                </SettingsButton>
               </div>
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto px-7 py-5 max-sm:px-4">
-              <div className="max-w-3xl">
+
+            <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6 max-sm:px-4">
+              <div className="mx-auto w-full max-w-[920px]">
                 <SettingsSection flush>
                   <AgyCliSettings />
                 </SettingsSection>
               </div>
             </div>
           </div>
-        );
+        )}
 
-      case 'provider': {
-        const provider = providers.find((item) => item.id === resolvedTarget.id);
-        if (!provider) return null;
-        const vendorId = vendorOf(provider);
-        const vendorName =
-          vendorId === CUSTOM_VENDOR_ID ? t('Custom') : vendorLabel(vendorId, oauthInfos);
-        const oauthInfo = oauthInfos.find((info) => info.id === vendorId);
-        const isSubscription = Boolean(provider.oauthAccountKey);
-        const account =
-          provider.oauthAccountKey && !provider.oauthAccountPool
-            ? oauthInfo?.accounts.find((a) => a.key === provider.oauthAccountKey)
-            : undefined;
-        const primaryLabel = provider.oauthAccountPool
-          ? providerDisplayName(provider, t)
-          : isSubscription
-            ? (account?.email ?? provider.oauthAccountKey ?? provider.name)
-            : provider.name;
-        const providerModels = materializedById.get(provider.id)?.models ?? provider.models;
-        const totalModelCount = providerModels.length;
-        const enabledModelCount = providerModels.filter((model) => model.enabled !== false).length;
-        const fetchOutcome = fetchOutcomes?.[provider.id];
-        const classifierOnly = isClassifierOnlyProvider(provider);
-        const configTabLabel = provider.oauthAccountPool
-          ? t('Pool members')
-          : isSubscription
-            ? t('Subscription & proxy')
-            : t('Connection & auth');
-        const subtitle = provider.oauthAccountPool
-          ? t('{{count}} accounts', { count: provider.oauthAccountPool.accountKeys.length })
-          : isSubscription
-            ? vendorName
-            : provider.baseUrl;
+        {detailVirtual && (
+          <VirtualModelInspectorPanel
+            key={detailVirtual.id}
+            entry={detailVirtual}
+            onBack={() => backToList(() => setVirtualDetailId(null))}
+            onDeleted={() => setVirtualDetailId(null)}
+          />
+        )}
 
-        return (
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            <MobileBackBar onBack={() => setMobileDetail(false)} />
-
-            <div className="shrink-0 border-border/60 border-b px-7 pt-6 pb-4 max-sm:px-4">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div className="flex min-w-0 flex-1 items-start gap-3.5">
-                  <ProviderLogoWell
-                    vendorId={vendorId}
-                    label={vendorName}
-                    enabled={provider.enabled}
-                    large
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2
-                        className={cn(
-                          'truncate font-semibold text-[17px] leading-6 tracking-[-0.015em]',
-                          !provider.enabled && 'text-muted-foreground'
-                        )}
-                      >
-                        {primaryLabel}
-                      </h2>
-                      {vendorName && vendorName !== primaryLabel && (
-                        <Badge variant="secondary" className="font-normal text-[11px]">
-                          {vendorName}
-                        </Badge>
-                      )}
-                      {provider.oauthAccountPool ? (
-                        <Badge variant="outline" className="font-normal text-[11px]">
-                          {t('Pool')}
-                        </Badge>
-                      ) : isSubscription ? (
-                        account?.plan && (
-                          <Badge variant="outline" className="text-[10px] uppercase">
-                            {account.plan}
-                          </Badge>
-                        )
-                      ) : (
-                        <Badge variant="outline" className="font-normal text-[11px]">
-                          {API_KIND_LABELS[provider.api] ?? provider.api}
-                        </Badge>
-                      )}
-                      {provider.importedFrom && (
-                        <Badge variant="secondary" className="font-normal text-[11px]">
-                          {provider.importedFrom}
-                        </Badge>
-                      )}
-                    </div>
-                    {subtitle && (
-                      <p
-                        className={cn(
-                          'mt-0.5 truncate text-[12px] text-muted-foreground',
-                          !isSubscription && 'font-mono'
-                        )}
-                      >
-                        {subtitle}
-                      </p>
-                    )}
-                    {classifierOnly && (
-                      <p className="mt-0.5 text-[12px] text-muted-foreground">
-                        {t('Classification only, not for chat')}
-                      </p>
-                    )}
-                  </div>
-                </div>
-
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <ProviderRefreshButton
-                    provider={provider}
-                    onStart={() =>
-                      setFetchOutcomes((current) => {
-                        if (!current || !(provider.id in current)) return current;
-                        const next = { ...current };
-                        delete next[provider.id];
-                        return next;
-                      })
-                    }
-                  />
-                  <SettingsButton
-                    size="icon"
-                    variant="ghost"
-                    disabled={removingId === provider.id}
-                    aria-label={t('Remove')}
-                    title={t('Remove')}
-                    className="text-muted-foreground hover:text-destructive"
-                    onClick={() => setPendingRemove(provider)}
-                  >
-                    {removingId === provider.id ? (
-                      <Loader2 className="size-4 animate-spin" />
-                    ) : (
-                      <Trash2 className="size-4" />
-                    )}
-                  </SettingsButton>
-                  <div className="mx-1 h-5 w-px bg-border/70" />
-                  <SettingsSwitch
-                    checked={provider.enabled}
-                    onCheckedChange={(enabled) => updateProvider(provider.id, { enabled })}
-                  />
-                </div>
-              </div>
-            </div>
-
-            {removeError?.providerId === provider.id && (
-              <div
-                role="alert"
-                data-settings-row="providers.sign-out-failed-message"
-                className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-destructive/20 border-b bg-destructive/8 px-7 py-2.5 max-sm:px-4"
-              >
-                <span className="text-destructive-text text-xs">
-                  {t('Sign-out failed: {{message}}', { message: removeError.message })}
-                </span>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <SettingsButton size="xs" onClick={() => void performRemove(provider)}>
-                    {t('Retry')}
-                  </SettingsButton>
-                  <SettingsButton
-                    size="xs"
-                    variant="ghost"
-                    className="text-destructive-text"
-                    onClick={() => void performRemove(provider, { skipLogout: true })}
-                  >
-                    {t('Delete anyway')}
-                  </SettingsButton>
-                </div>
-              </div>
-            )}
-
-            <div
-              role="tablist"
-              aria-label={primaryLabel}
-              className="flex shrink-0 items-center gap-5 overflow-x-auto border-border/60 border-b px-7 max-sm:px-4"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'models'}
-                onClick={() => setActiveTab('models')}
-                className={cn(
-                  '-mb-px inline-flex shrink-0 items-center gap-1.5 border-b-2 py-2.5 text-[13px] transition-colors duration-150',
-                  activeTab === 'models'
-                    ? 'border-foreground font-medium text-foreground'
-                    : 'border-transparent text-muted-foreground hover:text-foreground'
-                )}
-              >
-                <span>{t('Models')}</span>
-                <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground tabular-nums leading-none">
-                  {enabledModelCount}/{totalModelCount}
-                </span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'config'}
-                onClick={() => setActiveTab('config')}
-                className={cn(
-                  '-mb-px shrink-0 border-b-2 py-2.5 text-[13px] transition-colors duration-150',
-                  activeTab === 'config'
-                    ? 'border-foreground font-medium text-foreground'
-                    : 'border-transparent text-muted-foreground hover:text-foreground'
-                )}
-              >
-                {configTabLabel}
-              </button>
-            </div>
-
-            <ProviderInlineEditor
-              key={provider.id}
-              provider={provider}
-              activeTab={activeTab}
-              onDirtyChange={reportDirty}
-              onOpenConfig={() => setActiveTab('config')}
-              onSaved={() => addToast({ type: 'success', title: t('Saved') })}
-              headerSlot={
-                <>
-                  <ProviderFetchFailure providerId={provider.id} fetchOutcome={fetchOutcome} />
-                  {provider.oauthAccountKey && !provider.oauthAccountPool && (
-                    <SubscriptionUsage accountKey={provider.oauthAccountKey} />
-                  )}
-                </>
-              }
-            />
-          </div>
-        );
-      }
-
-      default: {
-        const _exhaustive: never = resolvedTarget;
-        return _exhaustive;
-      }
-    }
-  };
+        {sharedDialogs}
+      </div>
+    );
+  }
 
   return (
     <SettingsPage
@@ -1037,378 +1197,424 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
         </>
       }
     >
-      <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[300px_minmax(0,1fr)] md:overflow-hidden xl:grid-cols-[316px_minmax(0,1fr)]">
+      <div className="shrink-0 border-border/60 border-b px-6 max-sm:px-4">
         <div
-          className={cn(
-            'flex min-h-0 flex-col bg-muted/20 md:border-border/60 md:border-r',
-            mobileShowDetail && 'max-md:hidden'
-          )}
+          role="tablist"
+          aria-label={t('Model Providers')}
+          className="mx-auto flex w-full max-w-[920px] items-center gap-6 overflow-x-auto"
         >
-          <div className="shrink-0 space-y-2.5 border-border/50 border-b px-3 py-2.5">
-            <SettingsSearch
-              value={query}
-              onValueChange={setQuery}
-              placeholder={t('Filter providers or models...')}
-            />
-            <nav aria-label={t('Model Providers')} className="flex flex-wrap items-center gap-1">
-              {FILTER_OPTIONS.map((item) => {
-                const isActive = filter === item;
-                return (
-                  <button
-                    key={item}
-                    type="button"
-                    aria-pressed={isActive}
-                    onClick={() => setFilter(item)}
-                    className={cn(
-                      'inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[11px] leading-5 transition-colors duration-150',
-                      isActive
-                        ? 'bg-accent font-medium text-foreground'
-                        : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
-                    )}
-                  >
-                    <span className="whitespace-nowrap">{filterLabel(item)}</span>
-                    <span className="text-[10px] tabular-nums opacity-65">
-                      {filterCounts[item]}
-                    </span>
-                  </button>
-                );
-              })}
-            </nav>
-          </div>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'providers'}
+            onClick={() => switchTopTab('providers')}
+            className={cn(
+              '-mb-px inline-flex shrink-0 items-center gap-1.5 rounded-t-md border-b-2 py-2.5 text-[13px] transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
+              activeTab === 'providers'
+                ? 'border-foreground font-medium text-foreground'
+                : 'border-transparent text-muted-foreground hover:text-foreground'
+            )}
+          >
+            <span>{t('Providers')}</span>
+            <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground tabular-nums leading-none">
+              {totalProviderCount}
+            </span>
+          </button>
 
-          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2 py-2.5">
-            {!hasAnyListItem && !showVirtualGroup ? (
-              <div className="flex flex-col items-center gap-2 px-2.5 py-8 text-center">
-                <p className="text-[12px] text-muted-foreground">{t('No results')}</p>
-                {(query.length > 0 || filter !== 'all') && (
-                  <SettingsButton size="xs" variant="ghost" onClick={clearFilter}>
-                    {t('Clear filter')}
-                  </SettingsButton>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'features'}
+            onClick={() => switchTopTab('features')}
+            className={cn(
+              '-mb-px inline-flex shrink-0 items-center gap-1.5 rounded-t-md border-b-2 py-2.5 text-[13px] transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
+              activeTab === 'features'
+                ? 'border-foreground font-medium text-foreground'
+                : 'border-transparent text-muted-foreground hover:text-foreground'
+            )}
+          >
+            <span>{t('Feature models')}</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'virtual'}
+            onClick={() => switchTopTab('virtual')}
+            className={cn(
+              '-mb-px inline-flex shrink-0 items-center gap-1.5 rounded-t-md border-b-2 py-2.5 text-[13px] transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
+              activeTab === 'virtual'
+                ? 'border-foreground font-medium text-foreground'
+                : 'border-transparent text-muted-foreground hover:text-foreground'
+            )}
+          >
+            <span>{t('Virtual models')}</span>
+            <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground tabular-nums leading-none">
+              {virtualModels.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'subagents'}
+            onClick={() => switchTopTab('subagents')}
+            className={cn(
+              '-mb-px inline-flex shrink-0 items-center gap-1.5 rounded-t-md border-b-2 py-2.5 text-[13px] transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
+              activeTab === 'subagents'
+                ? 'border-foreground font-medium text-foreground'
+                : 'border-transparent text-muted-foreground hover:text-foreground'
+            )}
+          >
+            <span>{t('Subagent model pool')}</span>
+            <span className="inline-flex items-center gap-1 rounded-full bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground tabular-nums leading-none">
+              <span
+                aria-hidden="true"
+                className={cn(
+                  'size-1.5 rounded-full',
+                  subagentModelsEnabled ? 'bg-emerald-500' : 'bg-muted-foreground/40'
                 )}
-              </div>
+              />
+              {subagentModelsEnabled ? activeSubagentCount : t('Off')}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <div ref={listScrollRef} className="min-h-0 flex-1 overflow-y-auto px-6 py-6 max-sm:px-4">
+        <div className="mx-auto w-full max-w-[920px]">
+          {activeTab === 'providers' &&
+            (providers.length === 0 && !agyAdded ? (
+              <SettingsEmptyState
+                icon={Server}
+                title={t('No providers yet')}
+                description={t(
+                  'Import providers from local apps or use the unified setup to get started'
+                )}
+                actions={
+                  <>
+                    <SettingsButton variant="default" onClick={() => setSetupOpen(true)}>
+                      <Plus className="size-3.5" />
+                      {t('Add model or provider')}
+                    </SettingsButton>
+                    <SettingsButton onClick={() => setImportOpen(true)}>
+                      <HardDriveDownload className="size-3.5" />
+                      {t('Import from local apps')}
+                    </SettingsButton>
+                  </>
+                }
+              />
             ) : (
-              <>
-                {(filtered.showFeatures || filtered.showSubagents) && (
-                  <div>
-                    <p className="px-2.5 pb-1 font-medium text-[11px] text-muted-foreground">
-                      {t('Defaults & routing')}
-                    </p>
-                    <div className="space-y-0.5">
-                      {filtered.showFeatures && (
+              <div className="space-y-5" data-settings-row="providers.providers">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-[220px] max-w-[340px] flex-1">
+                    <SettingsSearch
+                      value={query}
+                      onValueChange={setQuery}
+                      placeholder={t('Filter providers or models...')}
+                    />
+                  </div>
+                  <nav aria-label={t('Providers')} className="flex flex-wrap items-center gap-1">
+                    {FILTER_OPTIONS.map((item) => {
+                      const isActive = filter === item;
+                      return (
                         <button
+                          key={item}
                           type="button"
-                          aria-current={
-                            isSameProviderTarget(resolvedTarget, { kind: 'features' })
-                              ? 'true'
-                              : undefined
-                          }
-                          onClick={() => selectTarget({ kind: 'features' })}
+                          aria-pressed={isActive}
+                          onClick={() => setFilter(item)}
                           className={cn(
-                            'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors duration-150',
-                            isSameProviderTarget(resolvedTarget, { kind: 'features' })
-                              ? 'bg-accent/80 text-foreground'
-                              : 'hover:bg-accent/40'
+                            'inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] leading-4 transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring',
+                            isActive
+                              ? 'bg-foreground font-medium text-background'
+                              : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground'
                           )}
                         >
-                          <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/60 text-foreground/85 ring-1 ring-foreground/[0.06] ring-inset">
-                            <SlidersHorizontal className="size-4" />
-                          </span>
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate font-medium text-[13px] leading-4">
-                              {t('Feature models')}
-                            </span>
-                            <span className="mt-0.5 block truncate text-[11px] text-muted-foreground leading-4">
-                              {t('Models used by features')}
-                            </span>
+                          <span className="whitespace-nowrap">{filterLabel(item)}</span>
+                          <span className="text-[10px] tabular-nums opacity-70">
+                            {filterCounts[item]}
                           </span>
                         </button>
-                      )}
-                      {filtered.showSubagents && (
-                        <button
-                          type="button"
-                          aria-current={
-                            isSameProviderTarget(resolvedTarget, { kind: 'subagents' })
-                              ? 'true'
-                              : undefined
-                          }
-                          onClick={() => selectTarget({ kind: 'subagents' })}
-                          className={cn(
-                            'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors duration-150',
-                            isSameProviderTarget(resolvedTarget, { kind: 'subagents' })
-                              ? 'bg-accent/80 text-foreground'
-                              : 'hover:bg-accent/40'
-                          )}
-                        >
-                          <span
-                            className={cn(
-                              'flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/60 ring-1 ring-foreground/[0.06] ring-inset',
-                              subagentModelsEnabled
-                                ? 'text-foreground/85'
-                                : 'text-muted-foreground/70'
-                            )}
-                          >
-                            <Bot className="size-4" />
-                          </span>
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate font-medium text-[13px] leading-4">
-                              {t('Subagent model pool')}
-                            </span>
-                            <span className="mt-0.5 block truncate text-[11px] text-muted-foreground leading-4">
-                              {subagentModelsEnabled
-                                ? t('{{count}} models', { count: activeSubagentCount })
-                                : t('Disabled')}
-                            </span>
-                          </span>
-                          <span
-                            aria-hidden="true"
-                            className={cn(
-                              'size-1.5 shrink-0 rounded-full',
-                              subagentModelsEnabled ? 'bg-emerald-500' : 'bg-muted-foreground/35'
-                            )}
-                          />
-                        </button>
-                      )}
+                      );
+                    })}
+                  </nav>
+                </div>
+
+                {showPoolCta && (
+                  <div
+                    data-settings-row="providers.create-chatgpt-account-pool"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-muted/25 px-4 py-3"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="font-medium text-[13px] text-foreground">
+                        {t('Create ChatGPT account pool')}
+                      </p>
+                      <p className="mt-0.5 text-[12px] text-muted-foreground">
+                        {t(
+                          'Pool entries do not show a single account quota. Fixed-account entries remain unchanged.'
+                        )}
+                      </p>
                     </div>
+                    <SettingsButton size="sm" onClick={createChatgptPool}>
+                      <Plus className="size-3.5" />
+                      {t('Create')}
+                    </SettingsButton>
                   </div>
                 )}
 
-                {showVirtualGroup && (
-                  <div>
-                    <div
-                      // 还没有虚拟模型时没有面板可开，搜索「虚拟模型」就定位到这里的「新建」
-                      data-settings-row={
-                        virtualModels.length === 0 ? 'providers.virtual-models' : undefined
-                      }
-                      className="flex items-center justify-between px-2.5 pb-1"
-                    >
-                      <p className="font-medium text-[11px] text-muted-foreground">
-                        {t('Virtual models')}
-                      </p>
-                      {virtualSeed && (
-                        <SettingsButton
-                          size="xs"
-                          variant="ghost"
-                          className="h-5 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
-                          onClick={createVirtualModel}
-                        >
-                          <Plus className="size-3" />
-                          {t('New')}
+                {filtered.groups.length === 0 && !filtered.showAgy ? (
+                  <SettingsEmptyState
+                    compact
+                    icon={Server}
+                    title={t('No results')}
+                    actions={
+                      (query.length > 0 || filter !== 'all') && (
+                        <SettingsButton variant="ghost" onClick={clearFilter}>
+                          {t('Clear filter')}
                         </SettingsButton>
-                      )}
-                    </div>
-                    {filtered.virtualModels.length > 0 && (
-                      <div className="space-y-0.5">
-                        {filtered.virtualModels.map((vm) => {
-                          const active = isSameProviderTarget(resolvedTarget, {
-                            kind: 'virtual',
-                            id: vm.id,
-                          });
-                          const summary =
-                            vm.fallbacks.length > 0
-                              ? `${vm.primary.modelId} · +${vm.fallbacks.length}`
-                              : vm.primary.modelId;
-                          return (
-                            <button
-                              key={vm.id}
-                              type="button"
-                              aria-current={active ? 'true' : undefined}
-                              onClick={() => selectTarget({ kind: 'virtual', id: vm.id })}
-                              className={cn(
-                                'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors duration-150',
-                                active ? 'bg-accent/80 text-foreground' : 'hover:bg-accent/40'
-                              )}
-                            >
-                              <span
-                                className={cn(
-                                  'flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/60 ring-1 ring-foreground/[0.06] ring-inset',
-                                  vm.enabled ? 'text-foreground/85' : 'text-muted-foreground/70'
-                                )}
-                              >
-                                <GitBranch className="size-4" />
+                      )
+                    }
+                  />
+                ) : (
+                  <div className="space-y-5">
+                    {filtered.groups.map((group) => {
+                      const oauthInfo = oauthInfos.find((info) => info.id === group.vendorId);
+                      const label = group.vendorId === CUSTOM_VENDOR_ID ? t('Custom') : group.label;
+                      return (
+                        <div key={group.vendorId}>
+                          <div className="px-1 pb-2 text-[12px]">
+                            <ProviderGroupLabel label={label} count={group.providers.length} />
+                          </div>
+                          <div className="divide-y divide-border/50 overflow-hidden rounded-xl bg-muted/25">
+                            {group.providers.map((provider) => {
+                              const account =
+                                provider.oauthAccountKey && !provider.oauthAccountPool
+                                  ? oauthInfo?.accounts.find(
+                                      (a) => a.key === provider.oauthAccountKey
+                                    )
+                                  : undefined;
+                              const modelCount =
+                                materializedById.get(provider.id)?.models.length ??
+                                provider.models.length;
+                              return (
+                                <ProviderListRow
+                                  key={provider.id}
+                                  provider={provider}
+                                  vendorId={group.vendorId}
+                                  vendorName={label}
+                                  account={account}
+                                  modelCount={modelCount}
+                                  fetchOutcome={fetchOutcomes?.[provider.id]}
+                                  removeErrorMessage={
+                                    removeError?.providerId === provider.id
+                                      ? removeError.message
+                                      : undefined
+                                  }
+                                  onOpen={() =>
+                                    openFromList(
+                                      { attr: 'data-provider-open', value: provider.id },
+                                      () => openProviderDetail(provider.id)
+                                    )
+                                  }
+                                  onToggleEnabled={(enabled) =>
+                                    updateProvider(provider.id, { enabled })
+                                  }
+                                  onRefreshStart={() => clearFetchOutcome(provider.id)}
+                                  onRetryRemove={() => void performRemove(provider)}
+                                  onDeleteAnyway={() =>
+                                    void performRemove(provider, { skipLogout: true })
+                                  }
+                                />
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {filtered.showAgy && (
+                      <div>
+                        <p className="px-1 pb-2 font-medium text-[12px] text-foreground/85">
+                          {t('Local CLI')}
+                        </p>
+                        <div className="divide-y divide-border/50 overflow-hidden rounded-xl bg-muted/25">
+                          <button
+                            type="button"
+                            data-settings-row="providers.agy-cli"
+                            onClick={() =>
+                              openFromList(
+                                { attr: 'data-settings-row', value: 'providers.agy-cli' },
+                                () => setProviderDetail({ kind: 'agy' })
+                              )
+                            }
+                            className="flex w-full cursor-pointer items-center justify-between gap-4 px-4 py-3.5 text-left transition-colors duration-150 hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset max-sm:px-3"
+                          >
+                            <span className="flex min-w-0 flex-1 items-center gap-3.5">
+                              <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted/60 text-foreground/85 ring-1 ring-foreground/[0.06] ring-inset">
+                                <Terminal className="size-4" />
                               </span>
                               <span className="min-w-0 flex-1">
-                                <span
-                                  className={cn(
-                                    'block truncate font-medium text-[13px] leading-4',
-                                    !vm.enabled && 'text-muted-foreground line-through'
-                                  )}
-                                >
-                                  {vm.name || 'Auto'}
+                                <span className="block truncate font-medium text-[13.5px] leading-5">
+                                  {t('agy cli (experimental)')}
                                 </span>
-                                <span className="mt-0.5 block truncate font-mono text-[11px] text-muted-foreground leading-4">
-                                  {summary}
+                                <span className="mt-0.5 block truncate text-[12px] text-muted-foreground">
+                                  {agyAuthStatusLabel(agyStatus, t)}
                                 </span>
                               </span>
-                              <span
-                                aria-hidden="true"
-                                className={cn(
-                                  'size-1.5 shrink-0 rounded-full',
-                                  vm.enabled ? 'bg-emerald-500' : 'bg-muted-foreground/35'
-                                )}
-                              />
-                            </button>
-                          );
-                        })}
+                            </span>
+                            <ChevronRight
+                              aria-hidden="true"
+                              className="size-4 shrink-0 text-muted-foreground"
+                            />
+                          </button>
+                        </div>
                       </div>
                     )}
                   </div>
                 )}
+              </div>
+            ))}
 
-                {(filtered.groups.length > 0 || filtered.showAgy) && (
-                  <div data-settings-row="providers.providers">
-                    <p className="px-2.5 pb-1 font-medium text-[11px] text-muted-foreground">
-                      {t('Providers')}
-                    </p>
-                    <div className="space-y-2.5">
-                      {filtered.groups.map((group) => {
-                        const oauthInfo = oauthInfos.find((info) => info.id === group.vendorId);
-                        const label =
-                          group.vendorId === CUSTOM_VENDOR_ID ? t('Custom') : group.label;
-                        return (
-                          <div key={group.vendorId}>
-                            <div className="px-2.5 pb-1 font-medium text-[11px] text-muted-foreground">
-                              <ProviderGroupLabel label={label} count={group.providers.length} />
-                            </div>
-                            <div className="space-y-0.5">
-                              {group.providers.map((provider) => {
-                                const account =
-                                  provider.oauthAccountKey && !provider.oauthAccountPool
-                                    ? oauthInfo?.accounts.find(
-                                        (a) => a.key === provider.oauthAccountKey
-                                      )
-                                    : undefined;
-                                const modelCount =
-                                  materializedById.get(provider.id)?.models.length ??
-                                  provider.models.length;
-                                return (
-                                  <ProviderMasterRow
-                                    key={provider.id}
-                                    provider={provider}
-                                    vendorId={group.vendorId}
-                                    vendorName={label}
-                                    account={account}
-                                    modelCount={modelCount}
-                                    fetchOutcome={fetchOutcomes?.[provider.id]}
-                                    active={isSameProviderTarget(resolvedTarget, {
-                                      kind: 'provider',
-                                      id: provider.id,
-                                    })}
-                                    onSelect={() =>
-                                      selectTarget({ kind: 'provider', id: provider.id })
-                                    }
-                                  />
-                                );
-                              })}
-                            </div>
-                          </div>
-                        );
-                      })}
-                      {filtered.showAgy && (
-                        <button
-                          type="button"
-                          aria-current={
-                            isSameProviderTarget(resolvedTarget, { kind: 'agy' })
-                              ? 'true'
-                              : undefined
-                          }
-                          onClick={() => selectTarget({ kind: 'agy' })}
-                          className={cn(
-                            'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors duration-150',
-                            isSameProviderTarget(resolvedTarget, { kind: 'agy' })
-                              ? 'bg-accent/80 text-foreground'
-                              : 'hover:bg-accent/40'
-                          )}
-                        >
-                          <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/60 text-foreground/85 ring-1 ring-foreground/[0.06] ring-inset">
-                            <Terminal className="size-4" />
-                          </span>
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate font-medium text-[13px] leading-4">
-                              {t('agy cli (experimental)')}
-                            </span>
-                            <span className="mt-0.5 block truncate text-[11px] text-muted-foreground leading-4">
-                              {agyStatus.status === 'signed-in'
-                                ? t('Signed in')
-                                : t('Not signed in')}
-                            </span>
-                          </span>
-                          <span
-                            aria-hidden="true"
-                            className={cn(
-                              'size-1.5 shrink-0 rounded-full',
-                              agyStatus.status === 'signed-in'
-                                ? 'bg-emerald-500'
-                                : 'bg-muted-foreground/35'
-                            )}
-                          />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </>
-            )}
-          </div>
+          {activeTab === 'features' && (
+            <div className="space-y-6">
+              <SettingsSection
+                flush
+                rowId="providers.models-used-by-features"
+                title={t('Models used by features')}
+              >
+                <DefaultModelPicker />
+                <ImageGenerationPicker />
+                <TitleSummaryPicker />
+                <ApprovalReviewerPicker />
+              </SettingsSection>
+              <GitCommitSettings revealRowId={revealRowId} />
+            </div>
+          )}
 
-          {(showPoolCta || providers.length > 0) && (
-            <div className="shrink-0 border-border/50 border-t px-3 py-2.5">
-              {showPoolCta ? (
-                <div
-                  data-settings-row="providers.create-chatgpt-account-pool"
-                  className="flex items-center justify-between gap-2"
-                >
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-medium text-[12px] text-foreground">
-                      {t('Create ChatGPT account pool')}
-                    </p>
-                    <p className="truncate text-[11px] text-muted-foreground">
-                      {t(
-                        'Pool entries do not show a single account quota. Fixed-account entries remain unchanged.'
-                      )}
-                    </p>
-                  </div>
-                  <SettingsButton size="xs" onClick={createChatgptPool}>
-                    <Plus className="size-3" />
-                    {t('Create')}
-                  </SettingsButton>
-                </div>
+          {activeTab === 'virtual' && (
+            <div className="space-y-4" data-settings-row="providers.virtual-models">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="min-w-0 flex-1 text-[12px] text-muted-foreground leading-relaxed">
+                  {t(
+                    'A virtual model appears as one model in the picker and routes each request to a real model: fallbacks on rate limits or outages, image-capable or larger-context members when needed, and the fast model for summaries.'
+                  )}
+                </p>
+                <SettingsButton disabled={!virtualSeed} onClick={createVirtualModel}>
+                  <Plus className="size-3.5" />
+                  {t('New virtual model')}
+                </SettingsButton>
+              </div>
+
+              {virtualModels.length === 0 ? (
+                <SettingsEmptyState
+                  icon={GitBranch}
+                  title={t('No virtual models yet')}
+                  description={
+                    virtualSeed
+                      ? t('Applies to newly started conversations.')
+                      : t('Enable a model and configure valid provider credentials first.')
+                  }
+                  actions={
+                    virtualSeed && (
+                      <SettingsButton variant="default" onClick={createVirtualModel}>
+                        <Plus className="size-3.5" />
+                        {t('New virtual model')}
+                      </SettingsButton>
+                    )
+                  }
+                />
               ) : (
-                <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
-                  <span className="truncate">
-                    {t('{{providers}} providers · {{models}} models enabled', {
-                      providers: stats.enabledProviders,
-                      models: stats.enabledModels,
+                <>
+                  <div className="divide-y divide-border/50 overflow-hidden rounded-xl bg-muted/25">
+                    {virtualModels.map((vm) => {
+                      const summaryParts = [`${t('Primary model')}: ${formatModelRef(vm.primary)}`];
+                      if (vm.fast) {
+                        summaryParts.push(`${t('Fast model')}: ${formatModelRef(vm.fast)}`);
+                      }
+                      const label = vm.name || 'Auto';
+                      return (
+                        <div
+                          key={vm.id}
+                          data-virtual-row={vm.id}
+                          className="relative flex items-center justify-between gap-3 px-4 py-3.5 transition-colors duration-150 hover:bg-accent/50 max-sm:px-3"
+                        >
+                          <button
+                            type="button"
+                            data-virtual-open={vm.id}
+                            onClick={() =>
+                              openFromList({ attr: 'data-virtual-open', value: vm.id }, () =>
+                                setVirtualDetailId(vm.id)
+                              )
+                            }
+                            className="flex min-w-0 flex-1 cursor-pointer items-center gap-3.5 text-left outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
+                          >
+                            <span
+                              className={cn(
+                                'flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted/60 ring-1 ring-foreground/[0.06] ring-inset',
+                                vm.enabled ? 'text-foreground/85' : 'text-muted-foreground/70'
+                              )}
+                            >
+                              <GitBranch className="size-4" />
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={cn(
+                                    'truncate font-medium text-[13.5px] leading-5',
+                                    !vm.enabled && 'text-muted-foreground line-through'
+                                  )}
+                                >
+                                  {label}
+                                </span>
+                                {vm.fallbacks.length > 0 && (
+                                  <Badge
+                                    variant="secondary"
+                                    className="shrink-0 px-1.5 py-0 font-normal text-[10px]"
+                                  >
+                                    {t('{{count}} fallbacks', { count: vm.fallbacks.length })}
+                                  </Badge>
+                                )}
+                              </span>
+                              <span className="mt-0.5 block truncate text-[12px] text-muted-foreground">
+                                {summaryParts.join(' · ')}
+                              </span>
+                            </span>
+                          </button>
+
+                          <div className="flex shrink-0 items-center gap-2">
+                            <div className="relative z-10 flex items-center">
+                              <Switch
+                                aria-label={label}
+                                checked={vm.enabled}
+                                onCheckedChange={(enabled) =>
+                                  updateVirtualModel(vm.id, { enabled })
+                                }
+                              />
+                            </div>
+                            <ChevronRight
+                              aria-hidden="true"
+                              className="size-4 shrink-0 text-muted-foreground"
+                            />
+                          </div>
+                        </div>
+                      );
                     })}
-                  </span>
-                </div>
+                  </div>
+                  {!virtualSeed && (
+                    <p className="px-1 text-[12px] text-muted-foreground">
+                      {t('Enable a model and configure valid provider credentials first.')}
+                    </p>
+                  )}
+                </>
               )}
             </div>
           )}
-        </div>
 
-        <div
-          className={cn(
-            'flex min-h-0 flex-col overflow-hidden bg-background',
-            !mobileShowDetail && 'max-md:hidden'
-          )}
-        >
-          {renderInspector()}
+          {activeTab === 'subagents' && <SubagentModelsInspectorPanel />}
         </div>
       </div>
 
-      <LocalImportDialog open={importOpen} onOpenChange={setImportOpen} />
-      <ProviderSetupWizard open={setupOpen} onOpenChange={setSetupOpen} />
-      <ConfirmDialog
-        open={pendingRemove !== null}
-        onOpenChange={(open) => {
-          if (!open) setPendingRemove(null);
-        }}
-        title={t('Remove provider?')}
-        description={pendingRemove ? removeDescription(pendingRemove) : undefined}
-        confirmLabel={t('Remove')}
-        onConfirm={confirmRemove}
-      />
-      {leaveDialog}
+      {sharedDialogs}
     </SettingsPage>
   );
 }
