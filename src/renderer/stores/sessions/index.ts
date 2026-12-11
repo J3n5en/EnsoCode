@@ -103,6 +103,7 @@ import { readSidebarCustomize } from '@/stores/settings/sidebarCustomizeStorage'
 import { createElectronPersistStorage, openPersistWriteGate } from '@/stores/settings/storage';
 import { purgeConversationAuthority } from './authorityCleanup';
 import { shouldFocusChildReservation } from './childReservationFocus';
+import { commandUsageError, GOAL_RE } from './commandUsage';
 import {
   canWakeConversationForRewind,
   extractRewindDraft,
@@ -3702,6 +3703,22 @@ export const useSessionsStore = create<SessionsState>()(
 
         async send(text, target, images, conversationId) {
           const submittedText = text;
+          // 命令级用法错误：send() 的字符串返回在 chat 发送链上没有消费方（ChatView 直接 void 掉），
+          // 不自己弹出来就等于消息凭空消失
+          const rejectUsage = (reason: string) => {
+            void import('@/components/ui/toast')
+              .then(({ addToast }) =>
+                addToast({
+                  type: 'error',
+                  description: translate(
+                    normalizeLocale(useSettingsStore.getState().language),
+                    reason
+                  ),
+                })
+              )
+              .catch(() => {});
+            return reason;
+          };
           const id =
             conversationId ??
             (() => {
@@ -3727,6 +3744,8 @@ export const useSessionsStore = create<SessionsState>()(
             return 'this Agent instance has ended — its history is read-only';
           }
           if (compactCommand) {
+            const usage = commandUsageError(text);
+            if (usage) return rejectUsage(usage);
             get().compact(id, compactCommand.instructions);
             return null;
           }
@@ -3746,11 +3765,12 @@ export const useSessionsStore = create<SessionsState>()(
             text = arg;
           }
           // /goal 应用级命令:设定/暂停/继续/清除会话目标,不发给 agent
-          const goalMatch = /^\/goal(?:\s+([\s\S]+))?$/.exec(text.trim());
+          const goalMatch = GOAL_RE.exec(text.trim());
           let spawnTitle: string | undefined;
           if (goalMatch) {
-            const arg = goalMatch[1]?.trim();
-            if (!arg) return 'usage: /goal <objective> | /goal pause|resume|clear';
+            const usage = commandUsageError(text);
+            if (usage) return rejectUsage(usage);
+            const arg = goalMatch[1]?.trim() ?? '';
             if (arg === 'clear') {
               get().clearGoal(id);
               return null;

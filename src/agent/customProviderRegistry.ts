@@ -25,6 +25,7 @@ import { version } from '../../package.json';
 import { streamCursorSdk } from './cursorSdk/provider';
 import { resolveCustomModelCompat, selectCatalogEntryForCompat } from './customModelCompat';
 import { withGeminiToolSchema } from './geminiToolSchema';
+import { withHttpResilience } from './httpResilience';
 import { modelsDevModelsFromEnv } from './modelsDevCache';
 import { withOpenAIResponsesRouting } from './openaiResponsesRouting';
 import { runWithProviderProxy, withCallerHooks } from './proxyEnv';
@@ -343,11 +344,10 @@ export function registerCustomProviderModels(
   const registered = runtime.getProvider(providerId);
   if (!registered) throw new Error(`provider not found after register: ${providerId}`);
   const proxied = withProviderProxy(registered, provider.proxy);
+  const resilient = withHttpResilience(withRequestBodyBudget(proxied));
   runtime.registerNativeProvider(
     withGeminiToolSchema(
-      provider.api === 'openai-responses'
-        ? withOpenAIResponsesRouting(withRequestBodyBudget(proxied))
-        : withRequestBodyBudget(proxied)
+      provider.api === 'openai-responses' ? withOpenAIResponsesRouting(resilient) : resilient
     )
   );
 }

@@ -3,6 +3,7 @@ import {
   closeSettings,
   openSettings,
   setSettingsCategory,
+  setSettingsCloseGuard,
   setSettingsMobileDetail,
   settingsHistoryDepth,
   toggleSettings,
@@ -73,5 +74,55 @@ describe('窄屏两级与浏览器历史深度', () => {
     setSettingsMobileDetail(true);
     expect(settingsHistoryDepth(state(), true)).toBe(2);
     expect(settingsHistoryDepth(state(), false)).toBe(1);
+  });
+});
+
+describe('关闭设置前的离开守卫', () => {
+  it('登记了守卫时，关闭（含 ⌘, 切换）先交给它，它放行才关', () => {
+    const pending: Array<() => void> = [];
+    const release = setSettingsCloseGuard((close) => pending.push(close));
+    openSettings();
+
+    closeSettings();
+    toggleSettings();
+    expect(state().settings).not.toBeNull();
+    expect(pending).toHaveLength(2);
+
+    pending[0]();
+    expect(state().settings).toBeNull();
+    release();
+  });
+
+  it('撤销守卫后直接关闭；旧守卫的撤销不会误删新守卫', () => {
+    const releaseOld = setSettingsCloseGuard(() => {});
+    const releaseNew = setSettingsCloseGuard(() => {});
+    releaseOld();
+    openSettings();
+    closeSettings();
+    expect(state().settings).not.toBeNull();
+
+    releaseNew();
+    closeSettings();
+    expect(state().settings).toBeNull();
+  });
+});
+
+describe('窄屏退回分类列表同样经离开守卫', () => {
+  it('从分区详情退回列表先交给守卫，放行才退；进入详情不拦', () => {
+    const pending: Array<() => void> = [];
+    const release = setSettingsCloseGuard((leave) => pending.push(leave));
+    openSettings({ category: 'presets', rowId: 'presets.root' });
+    expect(state().mobileDetail).toBe(true);
+
+    setSettingsMobileDetail(false);
+    expect(state().mobileDetail).toBe(true);
+    expect(pending).toHaveLength(1);
+    pending[0]();
+    expect(state().mobileDetail).toBe(false);
+
+    setSettingsMobileDetail(true);
+    expect(state().mobileDetail).toBe(true);
+    expect(pending).toHaveLength(1);
+    release();
   });
 });

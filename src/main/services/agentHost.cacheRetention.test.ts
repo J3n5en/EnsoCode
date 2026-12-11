@@ -38,6 +38,7 @@ vi.mock('../ipc/settings', async (importOriginal) => ({
   readSettings: () => ({ 'enso-settings': { state: fork.state } }),
 }));
 
+import { isNetworkResilienceEnabled } from '../../agent/httpResilience';
 import { pushLongCacheRetention, startAgentWorker, stopAgentWorker } from './agentHost';
 
 afterEach(() => stopAgentWorker());
@@ -52,6 +53,10 @@ const spawnWorker = (state: Record<string, unknown>) => {
 const longCacheCommands = () =>
   fork.posted.filter(
     (message) => (message as { type?: unknown }).type === 'set-long-cache-retention'
+  );
+const networkResilienceCommands = () =>
+  fork.posted.filter(
+    (message) => (message as { type?: unknown }).type === 'set-network-resilience'
   );
 
 it('worker 就绪后按设置下发长缓存开关，env 不注入进程级 PI_CACHE_RETENTION', () => {
@@ -78,4 +83,14 @@ it('设置变更后推送新值，无需重启 worker', () => {
   pushLongCacheRetention();
   expect(longCacheCommands().at(-1)).toEqual({ type: 'set-long-cache-retention', enabled: true });
   expect(fork.envs).toHaveLength(forks);
+});
+
+it('worker 就绪后按设置下发网络韧性，Main 同时换，缺省关闭', () => {
+  spawnWorker({ networkResilience: true });
+  expect(networkResilienceCommands()).toEqual([{ type: 'set-network-resilience', enabled: true }]);
+  expect(isNetworkResilienceEnabled()).toBe(true);
+  stopAgentWorker();
+  spawnWorker({});
+  expect(networkResilienceCommands()).toEqual([{ type: 'set-network-resilience', enabled: false }]);
+  expect(isNetworkResilienceEnabled()).toBe(false);
 });

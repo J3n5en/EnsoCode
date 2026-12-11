@@ -1,4 +1,5 @@
 import type { Api, Context, Model, Provider, ProviderRequestOptions } from '@earendil-works/pi-ai';
+import { linkProviderLayer, providerChainMarked } from './httpResilience';
 import { imagePlaceholder } from './imageContext';
 import { reportRequestBodyUsage } from './requestBodyTelemetry';
 
@@ -238,8 +239,8 @@ function budgetOptions<T extends ProviderRequestOptions | undefined>(
 /** raw / simple 两条出口均覆盖，摘要、缓存预热、自动与手动重试共用。 */
 export function withRequestBodyBudget(provider: Provider): Provider {
   // resolve / native refresh 会复用或浅拷贝 provider，不能每次再叠一层 guard。
-  if (guardedStreams.has(provider.stream) && guardedStreams.has(provider.streamSimple))
-    return provider;
+  // 外层若已是传输韧性或池证据，stream 身份变了，要沿内层链认出已有的预算层。
+  if (providerChainMarked(provider, guardedStreams)) return provider;
   const guarded: Provider = {
     ...provider,
     stream(model, context, options) {
@@ -249,6 +250,7 @@ export function withRequestBodyBudget(provider: Provider): Provider {
       return provider.streamSimple(model, context, budgetOptions(model, context, options));
     },
   };
+  linkProviderLayer(guarded, provider);
   guardedStreams.add(guarded.stream);
   guardedStreams.add(guarded.streamSimple);
   return guarded;

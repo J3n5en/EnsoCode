@@ -82,6 +82,7 @@ export function GeneralSettings() {
 
       <SettingsSection rowId="general.network" title={t('Network')}>
         <ProxySection />
+        <NetworkResilienceSection />
         <CaCertSection />
       </SettingsSection>
 
@@ -300,6 +301,23 @@ function ProxySection() {
         </AnimatePresence>
       )}
     </div>
+  );
+}
+
+function NetworkResilienceSection() {
+  const { t } = useI18n();
+  const networkResilience = useSettingsStore((state) => state.networkResilience);
+  const setNetworkResilience = useSettingsStore((state) => state.setNetworkResilience);
+  return (
+    <SettingsRow
+      rowId="general.networkResilience"
+      label={t('Large-request downgrade and adaptive concurrency')}
+      description={t(
+        'After a 429, slow that credential down. Requests of 256 KiB or more, or sites that just failed over HTTP/2, use HTTP/1.1. Applies on the next request.'
+      )}
+    >
+      <SettingsSwitch checked={networkResilience} onCheckedChange={setNetworkResilience} />
+    </SettingsRow>
   );
 }
 

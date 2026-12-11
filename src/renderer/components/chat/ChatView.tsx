@@ -30,6 +30,7 @@ import {
   selectChatChrome,
   selectEmptyChatState,
 } from '@/stores/sessions/chatChrome';
+import { commandUsageError } from '@/stores/sessions/commandUsage';
 import { selectChatCandidateConversations } from '@/stores/sessions/sidebarDirectory';
 import { useSettingsStore } from '@/stores/settings';
 import { usePluginSlashCommands } from '../../plugins/commands';
@@ -685,6 +686,12 @@ export function ChatView() {
             onActivate={activateParent}
             onSend={(payload) => {
               if (!payload.recipient && !project) return false;
+              // 不会发给 worker 的用法错误要在 Composer 清空草稿之前拒绝
+              const usage = payload.recipient ? null : commandUsageError(payload.text);
+              if (usage) {
+                addToast({ type: 'error', title: t('Message not sent'), description: t(usage) });
+                return false;
+              }
               if (
                 !payload.recipient &&
                 !chrome.displayedParentId &&

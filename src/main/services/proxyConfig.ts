@@ -18,15 +18,20 @@ const SYSTEM_PROBE_URL = 'https://www.google.com';
 
 /** 与 worker 同一个路由：订阅条目的 token 刷新与模型发现按服务商代理分流，其余走全局代理 */
 function installFetchDispatcher(proxyUrl: string | null, noProxy: string): void {
+  const viaProxy = proxyUrl
+    ? {
+        httpProxy: proxyUrl,
+        httpsProxy: proxyUrl,
+        noProxy,
+        ...FETCH_DISPATCHER_TIMEOUTS,
+      }
+    : null;
   installProviderProxyRouter(
-    proxyUrl
-      ? new EnvHttpProxyAgent({
-          httpProxy: proxyUrl,
-          httpsProxy: proxyUrl,
-          noProxy,
-          ...FETCH_DISPATCHER_TIMEOUTS,
-        })
-      : new Agent(FETCH_DISPATCHER_TIMEOUTS)
+    viaProxy ? new EnvHttpProxyAgent(viaProxy) : new Agent(FETCH_DISPATCHER_TIMEOUTS),
+    () =>
+      viaProxy
+        ? new EnvHttpProxyAgent({ ...viaProxy, allowH2: false })
+        : new Agent({ ...FETCH_DISPATCHER_TIMEOUTS, allowH2: false })
   );
 }
 

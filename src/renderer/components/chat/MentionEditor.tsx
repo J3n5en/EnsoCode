@@ -1038,10 +1038,17 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         consumeToken: (prefix) => {
           const token = activeTokenRange(prefix);
           if (!token) return;
+          const root = rootRef.current;
+          if (!root) return;
           const range = document.createRange();
           range.setStart(token.node, token.start);
           range.setEnd(token.node, token.end);
           range.deleteContents();
+          // 候选是 <button role="option">：点它时焦点可能已经离开编辑器，删掉查询词后
+          // 按钮跟着卸载，焦点掉回 body，之后敲 $ / @ 都不入字也不发 input。
+          // 与 insertNodeAtCaret 一致，改完 DOM 把焦点收回编辑器（前置胶囊的
+          // caret 复位也只在 activeElement===root 时才做）。
+          root.focus();
           emitState();
         },
         insertFileChip: (path, label) => {

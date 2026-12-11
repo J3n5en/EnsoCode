@@ -112,4 +112,19 @@ describe('设置与浏览器历史同步（/desk）', () => {
     h.back();
     expect(h.apply).not.toHaveBeenCalled();
   });
+
+  it('后退时视图没跟着退（有未保存改动在等确认），把历史补回去，下次后退仍停在本页', () => {
+    const h = setup();
+    h.set(1);
+    h.apply.mockImplementation(() => {});
+    h.back();
+    expect(h.apply).toHaveBeenCalledWith(0);
+    expect(h.depth()).toBe(1);
+    expect(h.stack()).toHaveLength(2);
+
+    // 用户确认放弃后视图才关，历史跟着退
+    h.set(0);
+    h.flush();
+    expect(h.stack()).toHaveLength(1);
+  });
 });

@@ -23,6 +23,7 @@ import {
 } from '@shared/oauthAccountPool';
 import { ensureAccountProvider } from '@shared/piAccounts';
 import type { SpawnModelConfig } from '@shared/types/agent';
+import { linkProviderLayer, withHttpResilience } from './httpResilience';
 import { OAUTH_POOL_TERMINAL_ERROR_ENTRY } from './sessionAdapter';
 
 /**
@@ -185,7 +186,7 @@ function ensurePoolProvider(runtime: ModelRuntime, key: string): void {
   const provider = runtime.getProvider(key);
   const native = runtime.getRegisteredNativeProvider(key);
   if (provider && !adapted.has(native ?? provider))
-    runtime.registerNativeProvider(withCodexPoolEvidence(provider));
+    runtime.registerNativeProvider(withCodexPoolEvidence(withHttpResilience(provider)));
 }
 
 /**
@@ -293,11 +294,16 @@ export function withCodexPoolEvidence(provider: Provider): Provider {
       })();
       return output;
     };
-  const clone = {
-    ...provider,
-    streamSimple: wrap(provider.streamSimple.bind(provider)),
-    stream: wrap(provider.stream.bind(provider) as Provider['streamSimple']) as Provider['stream'],
-  };
+  const clone = linkProviderLayer(
+    {
+      ...provider,
+      streamSimple: wrap(provider.streamSimple.bind(provider)),
+      stream: wrap(
+        provider.stream.bind(provider) as Provider['streamSimple']
+      ) as Provider['stream'],
+    },
+    provider
+  );
   adapted.add(clone);
   return clone;
 }

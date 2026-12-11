@@ -432,6 +432,17 @@ describe('config CLI socket', () => {
     expect((await state()).longCacheRetention).toBe(true);
   });
 
+  it('网络韧性开关热生效可写，只接受布尔值', async () => {
+    expect(await config({ action: 'set', key: 'networkResilience', value: 'true' })).toMatchObject({
+      ok: false,
+    });
+    expect((await state()).networkResilience).toBeUndefined();
+    expect(await config({ action: 'set', key: 'networkResilience', value: true })).toEqual({
+      ok: true,
+    });
+    expect((await state()).networkResilience).toBe(true);
+  });
+
   it('选中文字引用按钮开关热生效可写，只接受布尔值', async () => {
     expect(
       await config({ action: 'set', key: 'quoteSelectionButton', value: 'false' })

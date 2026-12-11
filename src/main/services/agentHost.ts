@@ -140,6 +140,7 @@ import {
 import { parseWebSearchChain, type WebSearchChainEntry } from '@shared/webSearchChain';
 import { parseWindowsLocalShell } from '@shared/windowsLocalShell';
 import { DETACHED_TASKS_FILE, INTERRUPTED_TASKS_FILE } from '../../agent/detachedTasksManifest';
+import { setNetworkResilienceEnabled } from '../../agent/httpResilience';
 import { MCP_SERVER_REGISTRY_DIR, sweepOrphanMcpServers } from '../../agent/mcpRegistry';
 import { readSettings } from '../ipc/settings';
 import { agentCommandDispatch } from './agentCommandDispatch';
@@ -542,6 +543,7 @@ function forkAgentWorker(options: { restartCheckpointFile?: string } = {}): void
       type: 'set-proxy-env',
       env: proxyEnvPatchFromEnv(process.env),
     } satisfies AgentCommand);
+    pushNetworkResilience();
     // 先于积压的 spawn 命令送达：新会话的工具描述按设置生成
     pushShellLimits();
     pushImageGenerationConfig();
@@ -3897,6 +3899,17 @@ export function pushLongCacheRetention(): void {
   worker.postMessage({
     type: 'set-long-cache-retention',
     enabled: readSettingsState()?.longCacheRetention === true,
+  } satisfies AgentCommand);
+}
+
+/** 网络韧性：Main 的路由器立刻换，worker 下一次请求换。worker 还没起来就只改 Main。 */
+export function pushNetworkResilience(): void {
+  const enabled = readSettingsState()?.networkResilience === true;
+  setNetworkResilienceEnabled(enabled);
+  if (!worker || !workerReady) return;
+  worker.postMessage({
+    type: 'set-network-resilience',
+    enabled,
   } satisfies AgentCommand);
 }
 

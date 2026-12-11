@@ -369,6 +369,13 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
   },
   { id: 'general.network', category: 'general', title: 'Network' },
   {
+    id: 'general.networkResilience',
+    category: 'general',
+    title: 'Large-request downgrade and adaptive concurrency',
+    description:
+      'After a 429, slow that credential down. Requests of 256 KiB or more, or sites that just failed over HTTP/2, use HTTP/1.1. Applies on the next request.',
+  },
+  {
     id: 'general.notifyMainAgentOnly',
     category: 'general',
     title: 'Notify only for the main agent',
@@ -481,9 +488,6 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
   },
   { id: 'logs.time-range', category: 'logs', title: 'Time range' },
   { id: 'logs.troubleshooting', category: 'logs', title: 'Troubleshooting' },
-  { id: 'mcp.authorize', category: 'mcp', title: 'Authorize' },
-  { id: 'mcp.delete', category: 'mcp', title: 'Delete' },
-  { id: 'mcp.edit', category: 'mcp', title: 'Edit' },
   {
     id: 'mcp.load-mode',
     category: 'mcp',
@@ -491,7 +495,6 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     description:
       'On demand: tool descriptions are not preloaded into context; the model connects through the mcp tool when needed. Suits servers with many or rarely used tools. Takes effect in new conversations.',
   },
-  { id: 'mcp.revoke-authorization', category: 'mcp', title: 'Revoke authorization' },
   {
     id: 'mcp.root',
     category: 'mcp',

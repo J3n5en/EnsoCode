@@ -370,6 +370,12 @@ exports[`模型与服务商组设置迁移前后行为一致 > 关掉标题总�
     "row": null,
   },
   {
+    "current": "",
+    "effects": [],
+    "kind": "input",
+    "row": null,
+  },
+  {
     "current": "true",
     "effects": [
       {
@@ -442,6 +448,12 @@ exports[`模型与服务商组设置迁移前后行为一致 > 关掉标题总�
       },
     ],
     "kind": "switch",
+    "row": null,
+  },
+  {
+    "current": "",
+    "effects": [],
+    "kind": "textarea",
     "row": null,
   },
 ]
@@ -830,6 +842,12 @@ exports[`模型与服务商组设置迁移前后行为一致 > 每个控件的�
     "row": null,
   },
   {
+    "current": "",
+    "effects": [],
+    "kind": "input",
+    "row": null,
+  },
+  {
     "current": "true",
     "effects": [
       {
@@ -923,6 +941,12 @@ exports[`模型与服务商组设置迁移前后行为一致 > 每个控件的�
       },
     ],
     "kind": "switch",
+    "row": null,
+  },
+  {
+    "current": "",
+    "effects": [],
+    "kind": "textarea",
     "row": null,
   },
 ]

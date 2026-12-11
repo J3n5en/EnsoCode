@@ -294,6 +294,7 @@ import {
   parseGoalVerdict,
 } from './goalVerifier';
 import { readHarnessRuleFiles, resolveHarnessSkillRoots } from './harnessAssets';
+import { setNetworkResilienceEnabled, withHttpResilience } from './httpResilience';
 import { type ContextMessage, sanitizeContextMessages } from './imageContext';
 import { localReadOperations } from './localReadOperations';
 import {
@@ -574,6 +575,10 @@ interface ManagedSession {
   ownerGate?: OwnerGate;
   /** 最近一次 auto_retry_start 携带的原始错误（取消重试时的终态错误文案） */
   lastRetryError?: string;
+  /** 首次自动重试的静默延迟定时器：窗口内结束或进入下一次重试时取消 */
+  silentRetryTimer?: ReturnType<typeof setTimeout>;
+  /** 15s 静默窗口已补发 turn-retry，下一次 status 清掉渲染层的条之前为 true */
+  lateRetryBar?: boolean;
   /** 无人值守开关翻转后待告知模型的一条提示（只追加，不重开会话） */
   unattendedNote?: string;
   /** 回合收尾时还有没表态的后台任务：清单搭下一条工具结果或进模型的消息，不另起一轮 */
@@ -1840,6 +1845,7 @@ export class SessionSupervisor {
         releaseOauthPoolSession(child.session.sessionId);
         child.session.dispose();
       } catch {}
+      this.clearSilentRetryTimer(child);
       this.sessions.delete(id);
       this.mcpHotplug.delete(id);
       this.settleRound(child);
@@ -1871,6 +1877,7 @@ export class SessionSupervisor {
       unregisterLongCacheSession(managed.session.sessionId);
       managed.session.dispose();
     } catch {}
+    this.clearSilentRetryTimer(managed);
     this.sessions.delete(parentId);
     this.mcpHotplug.delete(parentId);
     this.options.emit({
@@ -2111,6 +2118,10 @@ export class SessionSupervisor {
     }
     if (command.type === 'set-long-cache-retention') {
       this.longCacheRetention = command.enabled;
+      return;
+    }
+    if (command.type === 'set-network-resilience') {
+      setNetworkResilienceEnabled(command.enabled);
       return;
     }
     if (command.type === 'set-agy-config') {
@@ -3134,6 +3145,7 @@ export class SessionSupervisor {
             });
             this.releaseRun(managed);
           }
+          this.clearSilentRetryTimer(managed);
           managed.turnRetried = false;
           managed.status = 'idle';
           this.emitStatus(managed);
@@ -5729,6 +5741,7 @@ export class SessionSupervisor {
           managed.requestStartMs = undefined;
         }
         this.upsertLocalMessage(managed, message);
+        this.noteRetryRecovery(managed, message);
         if (deliveryId) {
           this.options.emit({
             type: 'delivery-settled',
@@ -5763,6 +5776,7 @@ export class SessionSupervisor {
           }
         }
         this.replaceLastMessage(managed, projected, true);
+        this.noteRetryRecovery(managed, projected);
         return;
       }
       case 'message_end': {
@@ -5778,6 +5792,7 @@ export class SessionSupervisor {
         if (event.message.role === 'assistant' && managed.forkBase && !managed.forkBase.reply)
           managed.forkBase.reply = event.message;
         const projected = projectMessage(event.message);
+        this.noteRetryRecovery(managed, projected);
         if (projected?.role === 'assistant' && managed.pendingPrivacyMask) {
           projected.privacyMask = managed.pendingPrivacyMask;
           managed.pendingPrivacyMask = undefined;
@@ -5787,20 +5802,41 @@ export class SessionSupervisor {
         this.emitSessionMeta(managed);
         return;
       }
-      case 'auto_retry_start':
-        managed.lastRetryError = event.errorMessage || 'Unknown error';
+      case 'auto_retry_start': {
+        this.clearSilentRetryTimer(managed);
+        const error = event.errorMessage || 'Unknown error';
+        managed.lastRetryError = error;
         managed.turnRetried = true;
-        this.options.emit({
-          type: 'turn-retry',
-          identity: managed.identity,
-          seq: ++managed.seq,
-          attempt: event.attempt,
-          maxAttempts: Number.isFinite(event.maxAttempts) ? event.maxAttempts : 0,
-          delayMs: event.delayMs,
-          error: event.errorMessage || 'Unknown error',
-        });
+        const maxAttempts = Number.isFinite(event.maxAttempts) ? event.maxAttempts : 0;
+        const emitRetry = (delayMs: number) => {
+          this.options.emit({
+            type: 'turn-retry',
+            identity: managed.identity,
+            seq: ++managed.seq,
+            attempt: event.attempt,
+            maxAttempts,
+            delayMs,
+            error,
+          });
+        };
+        if (event.attempt === 1) {
+          // 瞬态错误首次自动重试先静默执行；超过阈值仍未结束再补发 turn-retry
+          managed.silentRetryTimer = setTimeout(() => {
+            managed.silentRetryTimer = undefined;
+            if (this.sessions.get(managed.identity.sessionId) !== managed) return;
+            if (managed.status !== 'running') return;
+            managed.lateRetryBar = true;
+            // 静默窗口已经过去的退避不再重数，否则 30s 的重试在第 15s 仍显示 30s
+            emitRetry(Math.max(0, event.delayMs - SILENT_FIRST_RETRY_DELAY_MS));
+          }, SILENT_FIRST_RETRY_DELAY_MS);
+          managed.silentRetryTimer.unref?.();
+        } else {
+          emitRetry(event.delayMs);
+        }
         return;
+      }
       case 'auto_retry_end': {
+        this.clearSilentRetryTimer(managed);
         // 重试被取消（abortRetry）时没有后续 agent_end，在这里收口；
         // 重试耗尽已有 agent_end(willRetry=false)，交给 agent_settled 按末条错误收口
         if (event.success || managed.status !== 'running' || managed.settlePending) return;
@@ -6054,6 +6090,7 @@ export class SessionSupervisor {
     managed.currentTurnId = undefined;
     managed.abortedTurnId = undefined;
     managed.turnAborted = false;
+    this.clearSilentRetryTimer(managed);
     managed.turnRetried = false;
     // 预算只管一次 Run：收口即清零，之后用户自己发起的回合不计数；持有中的 Run 还没收口
     if (!awaitingTasks) managed.requestBudget?.disarm();
@@ -6327,6 +6364,34 @@ export class SessionSupervisor {
       this.emitUpsert(managed, index);
       this.armUpsertWindow(managed);
     }, STREAM_UPSERT_WINDOW_MS);
+  }
+
+  private clearSilentRetryTimer(managed: ManagedSession): void {
+    if (managed.silentRetryTimer) {
+      clearTimeout(managed.silentRetryTimer);
+      managed.silentRetryTimer = undefined;
+    }
+  }
+
+  /**
+   * 重试尝试写出了可见内容就不再挂「正在重试」。
+   * 非空正文、非空思考、工具调用都算。失败尝试的 errorMessage 不在 content 里，
+   * 那些事件也发生在 auto_retry_start 之前，碰不到这里。
+   */
+  private retryProducedOutput(message: ProjectedMessage | null): boolean {
+    if (message?.role !== 'assistant') return false;
+    return message.content.some((part) => {
+      if (part.type === 'text' || part.type === 'thinking') return part.text.trim().length > 0;
+      return part.type === 'toolCall';
+    });
+  }
+
+  /** 取消还没补发的首重条。条已经在屏上时补一条 status:running，渲染层只认 status / turn-* 清条。 */
+  private noteRetryRecovery(managed: ManagedSession, message: ProjectedMessage | null): void {
+    if (!this.retryProducedOutput(message)) return;
+    this.clearSilentRetryTimer(managed);
+    if (!managed.lateRetryBar) return;
+    this.emitStatus(managed);
   }
 
   private flushStreamingUpsert(managed: ManagedSession): void {
@@ -6841,6 +6906,7 @@ export class SessionSupervisor {
       this.reminders.cancelAll(managed.identity.sessionId);
     managed.currentTurnId = undefined;
     managed.abortedTurnId = undefined;
+    this.clearSilentRetryTimer(managed);
     managed.turnRetried = false;
     managed.turnAborted = false;
     managed.settlePending = false;
@@ -6924,6 +6990,7 @@ export class SessionSupervisor {
         ? { turnId: managed.currentTurnId }
         : {}),
     });
+    managed.lateRetryBar = false;
     if (managed.status !== 'running') this.settleRound(managed);
     this.scheduleRestartCheck();
   }
@@ -8141,6 +8208,8 @@ const ZOMBIE_TURN_WAIT_MS = 5_000;
 export const AGENT_RUN_HOLD_LIMIT_MS = 10 * 60_000;
 /** 流式增量下发间隔：约 20 帧/秒，肉眼连贯，长回复的 IPC 与 markdown 重算降一个量级 */
 const STREAM_UPSERT_WINDOW_MS = 50;
+/** 首次瞬态自动重试（attempt === 1）的静默窗口：15s 内结束不向 UI 推送 turn-retry 噪音 */
+export const SILENT_FIRST_RETRY_DELAY_MS = 15_000;
 /** 重启等安全点时回复在写：出 token 时刻按这个粒度重报给 Main（空闲阈值 20s，误差可忽略） */
 const RESTART_PROGRESS_REPORT_MS = 1_000;
 /** 重启时取消只剩等人回答的提问：告诉模型是重启打断的，不是用户拒绝 */
@@ -8654,7 +8723,7 @@ export function resolveBaseModel(runtime: ModelRuntime, model: SpawnModelConfig)
     }
     const provider = runtime.getProvider(registered.provider);
     if (!provider) throw new Error(`oauth provider not found: ${registered.provider}`);
-    runtime.registerNativeProvider(withRequestBodyBudget(provider));
+    runtime.registerNativeProvider(withHttpResilience(withRequestBodyBudget(provider)));
     return registered;
   }
   if (model.settingsProviderId === AGY_PROVIDER_ID) {

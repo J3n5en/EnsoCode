@@ -665,19 +665,23 @@ async function main() {
     const dialogText = await waitFor(
       () =>
         cdp.eval(
-          `(() => { const d = document.querySelector('[role="dialog"]'); return d && d.innerText.includes('嵌入的外部页面') ? d.innerText : null; })()`
+          `(() => { const d = document.querySelector('[data-plugin-install-preview]'); return d && d.innerText.includes('嵌入的外部页面') ? d.innerText : null; })()`
         ),
-      { timeout: 20_000, label: '安装预览对话框' }
+      { timeout: 20_000, label: '安装预览面板' }
     );
-    log(`  dialog ${JSON.stringify(dialogText.replace(/\s+/g, ' ').slice(0, 400))}`);
+    log(`  preview ${JSON.stringify(dialogText.replace(/\s+/g, ' ').slice(0, 400))}`);
     assert(dialogText.includes(granted.origin), '预览列出已声明的 origin');
     assert(dialogText.includes(rendererOrigin), '预览列出同源 embed 的 origin');
     await sleep(400);
     await shoot(cdp, `${PREFIX}install-preview.png`, 1280, 860);
     log(`  ${PREFIX}install-preview.png`);
     await cdp.eval(
-      `[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.innerText.trim() === '取消')?.click(), 'ok'`
+      `[...document.querySelectorAll('[data-plugin-install-preview] button')].find((b) => b.innerText.trim() === '取消')?.click(), 'ok'`
     );
+    await waitFor(() => cdp.eval(`!document.querySelector('[data-plugin-install-preview]')`), {
+      timeout: 5_000,
+      label: '取消后预览面板收起',
+    });
 
     log('== 用 API 装上并启用');
     const installed = JSON.parse(
