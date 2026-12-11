@@ -3,13 +3,14 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { ReadBuffer, serializeMessage } from '@modelcontextprotocol/sdk/shared/stdio.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
-import { listProcesses, signalProcessTree } from './killTree';
+import { killProcessTree, listProcesses, signalProcessTree } from './killTree';
 import {
   forgetMcpServer as forget,
   MCP_SERVER_REGISTRY_DIR,
   type McpServerRecord,
   recordMcpServer,
   startTimes,
+  startTimesAsync,
   sweepOrphanMcpServers,
 } from './mcpRegistry';
 
@@ -177,8 +178,118 @@ class ProcessTreeStdioTransport implements Transport {
   }
 }
 
-export function createStdioTransport(params: StdioServerParams, registryDir?: string): Transport {
-  // Windows 没有进程组；沿用 SDK（cross-spawn 解析 npx.cmd 等）
-  if (process.platform === 'win32') return new StdioClientTransport(params);
+/** SDK 的 StdioClientTransport 形状：加公开 pid 的 Transport；测试里注入同形状的假实现 */
+interface InnerStdioTransport extends Transport {
+  readonly pid: number | null;
+}
+
+/** WindowsStdioTransport 的可注入依赖；默认值就是真实实现，测试整套替换后在 Linux 上模拟 win32 分支 */
+export interface WindowsTransportDeps {
+  platform?: NodeJS.Platform;
+  createInner?: (params: StdioServerParams) => InnerStdioTransport;
+  startTimes?: (pids?: readonly number[]) => Promise<Map<number, string>>;
+  record?: (dir: string, record: McpServerRecord) => void;
+  forget?: (dir: string, pid: number) => void;
+  killTree?: (pid: number) => void;
+}
+
+/**
+ * Windows 的 stdio MCP transport：进程管理沿用 SDK 的 StdioClientTransport（cross-spawn 解析 npx.cmd 等），
+ * 外面只补两件事——登记 pid 让 Main 能清扫强杀后留下的孤儿；断开时先 taskkill /T /F 整棵树。
+ * 必须先于 inner.close()：taskkill 靠父子关系认树，SDK 先把直接子进程杀了，孙进程就认不出来、会留下来。
+ */
+class WindowsStdioTransport implements Transport {
+  onclose?: () => void;
+  onerror?: (error: Error) => void;
+  onmessage?: (message: JSONRPCMessage) => void;
+  private readonly deps: WindowsTransportDeps;
+  private readonly inner: InnerStdioTransport;
+  /** 登记过的 pid：SDK 在 onclose 之前就把 pid 置空，撤销登记只能靠这里记的 */
+  private registeredPid?: number;
+  private closed = false;
+  private unregistered = false;
+
+  constructor(
+    private readonly params: StdioServerParams,
+    private readonly registryDir?: string,
+    deps: WindowsTransportDeps = {}
+  ) {
+    this.deps = deps;
+    this.inner = (deps.createInner ?? ((p) => new StdioClientTransport(p)))(params);
+    this.inner.onclose = () => {
+      // server 自己退出时也要撤销登记，否则 Main 会把 pid 对不上的记录留到下次清扫才扔
+      this.unregister();
+      if (this.closed) return;
+      this.closed = true;
+      this.onclose?.();
+    };
+    this.inner.onerror = (error) => this.onerror?.(error);
+    this.inner.onmessage = (message) => this.onmessage?.(message);
+  }
+
+  async start(): Promise<void> {
+    await this.inner.start();
+    const pid = this.inner.pid;
+    if (!this.registryDir || pid == null) return;
+    // 登记只是强杀后的兜底，慢（Windows 上要起 PowerShell）或失败都不影响连接
+    void (async () => {
+      try {
+        const lookup = this.deps.startTimes ?? startTimesAsync;
+        const starts = await lookup([pid, process.pid]);
+        const started = starts.get(pid);
+        const ownerStarted = starts.get(process.pid);
+        // 查启动时间期间已经断开：别给已经死掉的 pid 写登记
+        if (!started || !ownerStarted || this.unregistered) return;
+        this.registeredPid = pid;
+        (this.deps.record ?? recordMcpServer)(this.registryDir as string, {
+          pid,
+          started,
+          owner: { pid: process.pid, started: ownerStarted },
+          command: this.params.command,
+        });
+      } catch {}
+    })();
+  }
+
+  send(message: JSONRPCMessage): Promise<void> {
+    return this.inner.send(message);
+  }
+
+  async close(): Promise<void> {
+    const pid = this.inner.pid;
+    if (pid != null) {
+      try {
+        (this.deps.killTree ?? killTreeWin32)(pid);
+      } catch {}
+    }
+    this.unregister(pid ?? undefined);
+    await this.inner.close();
+  }
+
+  private unregister(pid?: number): void {
+    if (this.unregistered) return;
+    // 先置位：撤销之后才落地的异步登记不会再写
+    this.unregistered = true;
+    if (!this.registryDir) return;
+    const target = pid ?? this.registeredPid;
+    if (target == null) return;
+    try {
+      (this.deps.forget ?? forget)(this.registryDir, target);
+    } catch {}
+  }
+}
+
+function killTreeWin32(pid: number): void {
+  killProcessTree({ pid, kill: () => false }, 'SIGKILL', { platform: 'win32' });
+}
+
+export function createStdioTransport(
+  params: StdioServerParams,
+  registryDir?: string,
+  deps: WindowsTransportDeps = {}
+): Transport {
+  const platform = deps.platform ?? process.platform;
+  // Windows 没有进程组：进程管理沿用 SDK，外面补登记与整树强杀
+  if (platform === 'win32') return new WindowsStdioTransport(params, registryDir, deps);
   return new ProcessTreeStdioTransport(params, registryDir);
 }
