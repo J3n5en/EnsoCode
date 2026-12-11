@@ -566,6 +566,22 @@ async function mountWorkspace(props: ComponentProps<typeof AgentTypesSettings> =
     if (value) vi.stubGlobal(name, value);
   }
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  // linkedom 没有焦点模型：focus() 记下元素，activeElement 读回它
+  let activeElement: Element | null = null;
+  Object.defineProperty(
+    (dom as unknown as { HTMLElement: { prototype: object } }).HTMLElement.prototype,
+    'focus',
+    {
+      configurable: true,
+      value(this: Element) {
+        activeElement = this;
+      },
+    }
+  );
+  Object.defineProperty(dom.document, 'activeElement', {
+    configurable: true,
+    get: () => activeElement,
+  });
   const container = dom.document.getElementById('root') as unknown as HTMLElement | null;
   if (!container) throw new Error('Missing test root');
   root = createRoot(container);
@@ -897,5 +913,62 @@ describe('AgentTypesSettings 单列清单与全宽详情子视图', () => {
     expect(container.querySelector('[data-confirm-dialog] h2')?.textContent).toBe(
       'Unsaved changes'
     );
+  });
+
+  it('详情页打开时设置搜索定位到清单行，回到清单并露出该行；同一定位只生效一次', async () => {
+    const { container, clickRow, findButton, rerender } = await mountWorkspace();
+
+    await clickRow(builtinAgentTypeId('scout'));
+    expect(container.querySelector('[data-settings-row="agents.maxActiveCoworkers"]')).toBeNull();
+
+    await rerender({ revealRowId: 'agents.maxActiveCoworkers' });
+    expect(findButton('Back to agent types')).toBeUndefined();
+    expect(
+      container.querySelector('[data-settings-row="agents.maxActiveCoworkers"]')
+    ).not.toBeNull();
+
+    await clickRow(builtinAgentTypeId('scout'));
+    await rerender({ revealRowId: 'agents.maxActiveCoworkers' });
+    expect(findButton('Back to agent types')).toBeDefined();
+  });
+
+  it('编辑器有未保存改动时，搜索定位到清单行先弹未保存确认，确认后回到清单', async () => {
+    harness.state.agentTypes = [FOLLOW_TYPE];
+    const { container, clickRow, findButton, rerender } = await mountWorkspace();
+
+    await clickRow(FOLLOW_TYPE.id);
+    const nameInput = container.querySelector(
+      'input[aria-label="Name (slug)"]'
+    ) as unknown as HTMLInputElement;
+    await act(async () => setControlValue(nameInput, 'renamed-scout'));
+
+    await rerender({ revealRowId: 'agents.root' });
+    expect(container.querySelector('[data-confirm-dialog] h2')?.textContent).toBe(
+      'Unsaved changes'
+    );
+    expect(findButton('Back to agent types')).toBeDefined();
+
+    await act(async () => {
+      (container.querySelector('[data-confirm-accept]') as unknown as HTMLButtonElement).click();
+    });
+    expect(findButton('Back to agent types')).toBeUndefined();
+    expect(
+      container.querySelector('[data-settings-row="agents.maxActiveCoworkers"]')
+    ).not.toBeNull();
+  });
+
+  it('点行进入详情时焦点落到返回按钮，返回后焦点回到原来那一行', async () => {
+    const { container, clickRow, findButton } = await mountWorkspace();
+    const scoutId = builtinAgentTypeId('scout');
+
+    await clickRow(scoutId);
+    const backBtn = findButton('Back to agent types');
+    expect(backBtn).toBeDefined();
+    expect(document.activeElement).toBe(backBtn);
+
+    await act(async () => backBtn?.click());
+    const row = container.querySelector(`button[data-agent-type-id="${scoutId}"]`);
+    expect(row).not.toBeNull();
+    expect(document.activeElement).toBe(row);
   });
 });
