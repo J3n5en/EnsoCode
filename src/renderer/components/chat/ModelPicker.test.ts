@@ -233,7 +233,11 @@ describe('ModelPicker reasoning controls mode', () => {
   const selectTokens = (size: 'sm' | 'default') =>
     triggerTokens(
       renderToStaticMarkup(
-        createElement(Select, { value: 'a' }, createElement(SelectTrigger, { size }, 'A'))
+        createElement(
+          Select,
+          { value: 'a', items: { a: 'A' } },
+          createElement(SelectTrigger, { size }, 'A')
+        )
       ),
       'data-slot="select-trigger"'
     );

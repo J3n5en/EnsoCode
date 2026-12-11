@@ -740,7 +740,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
 
               <div className="flex min-w-[220px] flex-1 items-center justify-end gap-2">
                 <div className="relative max-w-[300px] flex-1">
-                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 z-10 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     value={query}
                     onChange={(e) => {
@@ -748,7 +748,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                       if (e.target.value.trim() && view !== 'workbench') setView('workbench');
                     }}
                     placeholder="全文检索全空间记忆…"
-                    className="h-8 bg-background pl-8 pr-7 text-[12px]"
+                    className="h-8 bg-background text-[12px] [&_input]:pl-8 [&_input]:pr-7"
                   />
                   {query && (
                     <button

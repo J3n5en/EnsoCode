@@ -33,4 +33,14 @@ describe('Electron main build topology', () => {
   it('minifies renderer chunks (electron-vite defaults minify to false)', () => {
     expect(config.renderer?.build?.minify).toBe('esbuild');
   });
+
+  it('keeps preload externalized without custom rollup output overrides', () => {
+    // 自定义 preload rollupOptions.output 会覆盖 electron-vite 默认 external，把 electron 打进产物导致启动崩溃
+    expect(config.preload?.build?.externalizeDeps).toBe(true);
+    expect(config.preload?.build?.rollupOptions?.output).toBeUndefined();
+  });
+
+  it('builds renderer diff workers as ES modules', () => {
+    expect(config.renderer?.worker?.format).toBe('es');
+  });
 });

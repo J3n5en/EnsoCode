@@ -1,8 +1,10 @@
 'use client';
 
 import { Popover as PopoverPrimitive } from '@base-ui/react/popover';
+import * as React from 'react';
 
 import { cn } from '@/lib/utils';
+import { DropdownLayer, Z_INDEX } from '@/lib/z-index';
 
 const PopoverCreateHandle = PopoverPrimitive.createHandle;
 
@@ -21,6 +23,7 @@ function PopoverPopup({
   sideOffset = 4,
   alignOffset = 0,
   tooltipStyle = false,
+  zIndex,
   ...props
 }: PopoverPrimitive.Popup.Props & {
   side?: PopoverPrimitive.Positioner.Props['side'];
@@ -28,18 +31,22 @@ function PopoverPopup({
   sideOffset?: PopoverPrimitive.Positioner.Props['sideOffset'];
   alignOffset?: PopoverPrimitive.Positioner.Props['alignOffset'];
   tooltipStyle?: boolean;
-  /** 覆盖定位层样式（如在 Dialog 内需提升 z-index 越过 modal content） */
+  /** 覆盖定位层样式（弹窗内自动继承 DropdownLayer 越过 modal content） */
   positionerClassName?: string;
+  zIndex?: number;
 }) {
+  const inheritedLayer = React.useContext(DropdownLayer);
+  const resolvedZIndex = zIndex ?? Math.max(inheritedLayer, Z_INDEX.MODAL_BACKDROP);
   return (
     <PopoverPrimitive.Portal>
       <PopoverPrimitive.Positioner
         align={align}
         alignOffset={alignOffset}
         className={cn(
-          'z-50 h-(--positioner-height) max-h-(--available-height) w-(--positioner-width) max-w-(--available-width) transition-[top,left,right,bottom,transform] data-instant:transition-none',
+          'h-(--positioner-height) max-h-(--available-height) w-(--positioner-width) max-w-(--available-width) transition-[top,left,right,bottom,transform] data-instant:transition-none',
           positionerClassName
         )}
+        style={{ zIndex: resolvedZIndex }}
         data-slot="popover-positioner"
         side={side}
         sideOffset={sideOffset}

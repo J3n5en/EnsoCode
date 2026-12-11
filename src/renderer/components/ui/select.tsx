@@ -8,7 +8,14 @@ import { cn } from '@/lib/utils';
 import { DropdownLayer } from '@/lib/z-index';
 import { SelectChevron, type SelectTriggerSize, selectTriggerClassName } from './select-trigger';
 
-const Select = SelectPrimitive.Root;
+function Select<Value, Multiple extends boolean | undefined = false>(
+  props: SelectPrimitive.Root.Props<Value, Multiple> & {
+    /** Base UI SelectValue 在 popup 关闭时依赖 items 解析展示文案，必填 */
+    items: NonNullable<SelectPrimitive.Root.Props<Value, Multiple>['items']>;
+  }
+) {
+  return <SelectPrimitive.Root {...props} />;
+}
 
 function SelectTrigger({
   className,

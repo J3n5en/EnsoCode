@@ -122,6 +122,55 @@
         "src/main/services/appCloseConfirm.ts"
       ],
       "linter": { "rules": { "style": { "noRestrictedImports": "off" } } }
+    },
+    {
+      "includes": ["src/renderer/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "electron": "渲染层不能直接导入 electron，请通过 window.electronAPI 调用主进程",
+                  "@base-ui/react": "不要直接导入 @base-ui/react，请使用 @/components/ui/ 中的封装组件"
+                },
+                "patterns": [
+                  {
+                    "group": ["@base-ui/react/*"],
+                    "message": "不要直接导入 @base-ui/react 原语，请使用 @/components/ui/ 中的封装组件"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/renderer/components/ui/**",
+        "src/renderer/**/*.test.ts",
+        "src/renderer/**/*.test.tsx"
+      ],
+      "linter": { "rules": { "style": { "noRestrictedImports": "off" } } }
+    },
+    {
+      "includes": ["src/agent/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "electron": "agent worker 运行在独立进程，不能导入 electron"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   ]
 }
