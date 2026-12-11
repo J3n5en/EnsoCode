@@ -3,6 +3,8 @@ import { type EvictionCandidate, IDLE_SESSION_TTL_MS, selectEvictable } from './
 
 const now = 10_000_000;
 const stale = now - IDLE_SESSION_TTL_MS;
+/** 只打了字、没发送的预热会话：与 MCP 空闲回收同为 5 分钟 */
+const PREWARM_TTL = 5 * 60_000;
 
 function candidate(overrides: Partial<EvictionCandidate> = {}): EvictionCandidate {
   return {
@@ -12,6 +14,7 @@ function candidate(overrides: Partial<EvictionCandidate> = {}): EvictionCandidat
     lastActivityAt: stale,
     hasPendingWork: false,
     hasChildren: false,
+    warmOnly: false,
     ...overrides,
   };
 }
@@ -58,5 +61,36 @@ describe('selectEvictable', () => {
       now
     );
     expect(result).toEqual(['a']);
+  });
+
+  describe('预热会话（spawn/resume 后还没开过回合）', () => {
+    const warm = (overrides: Partial<EvictionCandidate> = {}) =>
+      candidate({ warmOnly: true, lastActivityAt: now - PREWARM_TTL, ...overrides });
+
+    it('正在查看（pinned）也在空闲满 5 分钟时回收', () => {
+      expect(selectEvictable([warm()], new Set(['p1']), now)).toEqual(['p1']);
+    });
+
+    it('空闲不足 5 分钟不回收', () => {
+      expect(
+        selectEvictable([warm({ lastActivityAt: now - PREWARM_TTL + 1 })], new Set(['p1']), now)
+      ).toEqual([]);
+    });
+
+    it('有挂起工作、有子会话、非 idle 或是子会话时照旧不回收', () => {
+      expect(selectEvictable([warm({ hasPendingWork: true })], new Set(['p1']), now)).toEqual([]);
+      expect(selectEvictable([warm({ hasChildren: true })], new Set(['p1']), now)).toEqual([]);
+      expect(selectEvictable([warm({ status: 'running' })], new Set(['p1']), now)).toEqual([]);
+      expect(
+        selectEvictable([warm({ sessionId: 'p1::cw-a', isChild: true })], new Set(), now)
+      ).toEqual([]);
+    });
+
+    it('开过回合的会话：正在查看时仍不回收，未查看时仍按 30 分钟', () => {
+      const used = candidate({ lastActivityAt: now - PREWARM_TTL });
+      expect(selectEvictable([used], new Set(['p1']), now)).toEqual([]);
+      expect(selectEvictable([used], new Set(), now)).toEqual([]);
+      expect(selectEvictable([candidate()], new Set(['p1']), now)).toEqual([]);
+    });
   });
 });
