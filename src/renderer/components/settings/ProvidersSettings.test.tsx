@@ -382,6 +382,19 @@ const renderPage = async (revealRowId?: string | null) => {
 const findTab = (label: string) =>
   [...container.querySelectorAll('[role="tab"]')].find((tab) => tab.textContent?.includes(label));
 
+const findButton = (label: string) =>
+  [...container.querySelectorAll('button')].find((btn) => btn.textContent?.includes(label));
+
+// linkedom 不跟踪 document.activeElement，用 focus() 调用记录最后获得焦点的元素
+const trackFocus = () => {
+  const state = { focused: null as Element | null, calls: 0 };
+  vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement) {
+    state.focused = this;
+    state.calls += 1;
+  });
+  return state;
+};
+
 beforeEach(() => {
   MotionGlobalConfig.skipAnimations = true;
   const dom = parseHTML('<html><body><div id="root"></div></body></html>');
@@ -442,6 +455,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -696,6 +710,90 @@ describe('ProvidersSettings top 4-tab workspace and detail sub-views', () => {
     const hydratedEditor = container.querySelector('[data-inline-editor="codex-1"]');
     expect(hydratedEditor).not.toBeNull();
     expect(hydratedEditor?.getAttribute('data-active-tab')).toBe('config');
+  });
+
+  it('does not pull the user back to Virtual models after a field reveal with no virtual models', async () => {
+    harness.virtualModels = [];
+    await renderPage('providers.primary-model');
+    expect(findTab('Virtual models')?.getAttribute('aria-selected')).toBe('true');
+
+    await click(findTab('Providers'));
+    await click(
+      container.querySelector('[data-settings-row="providers.openai-api"] [role="switch"]')
+    );
+    expect(harness.updateProvider).toHaveBeenCalledWith('openai-api', { enabled: false });
+    harness.providers = harness.providers.map((item) =>
+      item.id === 'openai-api' ? { ...item, enabled: false } : item
+    );
+    await renderPage('providers.primary-model');
+    expect(findTab('Providers')?.getAttribute('aria-selected')).toBe('true');
+    expect(container.querySelector('[data-settings-row="providers.openai-api"]')).not.toBeNull();
+
+    harness.virtualModels = [virtualModel];
+    await renderPage('providers.primary-model');
+    expect(findTab('Providers')?.getAttribute('aria-selected')).toBe('true');
+    expect(container.querySelector('[data-inspector="virtual"]')).toBeNull();
+  });
+
+  it('lets the user edit a provider after a Virtual models field reveal without a discard prompt', async () => {
+    harness.virtualModels = [];
+    await renderPage('providers.primary-model');
+
+    await click(findTab('Providers'));
+    await click(container.querySelector('[data-provider-open="openai-api"]'));
+    await click(container.querySelector('[data-mutate-draft]'));
+
+    expect(container.querySelector('[data-confirm-dialog]')).toBeNull();
+    expect(
+      container.querySelector('[data-inline-editor="openai-api"]')?.getAttribute('data-draft')
+    ).toBe('unsaved-edit');
+  });
+
+  it('opens the first virtual model once it hydrates while the user is still on the Virtual models list', async () => {
+    harness.virtualModels = [];
+    await renderPage('providers.primary-model');
+    expect(findTab('Virtual models')?.getAttribute('aria-selected')).toBe('true');
+    expect(container.querySelector('[data-inspector="virtual"]')).toBeNull();
+
+    harness.virtualModels = [virtualModel];
+    await renderPage('providers.primary-model');
+    expect(
+      container.querySelector('[data-inspector="virtual"]')?.getAttribute('data-virtual-id')
+    ).toBe('vm-1');
+
+    await click(container.querySelector('[data-virtual-back]'));
+    harness.virtualModels = [{ ...virtualModel, name: 'Renamed' }];
+    await renderPage('providers.primary-model');
+    expect(container.querySelector('[data-inspector="virtual"]')).toBeNull();
+    expect(container.querySelector('[data-virtual-row="vm-1"]')).not.toBeNull();
+  });
+
+  it('moves focus to the detail Back button on open and back to the row that opened it', async () => {
+    const focus = trackFocus();
+    await renderPage();
+
+    await click(container.querySelector('[data-provider-open="codex-1"]'));
+    expect(focus.focused).toBe(findButton('Back to providers'));
+    await click(findButton('Back to providers'));
+    expect(focus.focused).toBe(container.querySelector('[data-provider-open="codex-1"]'));
+
+    await click(container.querySelector('[data-settings-row="providers.agy-cli"]'));
+    expect(focus.focused).toBe(findButton('Back to providers'));
+    await click(findButton('Back to providers'));
+    expect(focus.focused).toBe(container.querySelector('[data-settings-row="providers.agy-cli"]'));
+
+    await click(findTab('Virtual models'));
+    await click(container.querySelector('[data-virtual-open="vm-1"]'));
+    expect(focus.focused).toBe(container.querySelector('[data-virtual-back]'));
+    await click(container.querySelector('[data-virtual-back]'));
+    expect(focus.focused).toBe(container.querySelector('[data-virtual-open="vm-1"]'));
+  });
+
+  it('does not move focus when a deep link opens a detail on mount', async () => {
+    const focus = trackFocus();
+    await renderPage('providers.proxy');
+    expect(container.querySelector('[data-inline-editor="openai-api"]')).not.toBeNull();
+    expect(focus.calls).toBe(0);
   });
 });
 
