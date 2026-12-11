@@ -22,6 +22,12 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     title: 'Accent color',
     description: 'Used for running state, checkmarks and plan mode',
   },
+  {
+    id: 'appearance.appIcon',
+    category: 'appearance',
+    title: 'App icon',
+    description: 'Changes the icon of the running app; the installed app is not modified',
+  },
   { id: 'appearance.auto-switch', category: 'appearance', title: 'Auto switch' },
   {
     id: 'appearance.autoCollapseTurns',

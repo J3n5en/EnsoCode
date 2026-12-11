@@ -33,6 +33,7 @@ import {
   type Theme,
   useSettingsStore,
 } from '@/stores/settings';
+import { AppIconSection } from './AppIconSection';
 import {
   SettingsButton,
   SettingsPage,
@@ -627,6 +628,8 @@ export function AppearanceSettings({ onOpenPlugins }: { onOpenPlugins?: () => vo
           onCommit={(v) => setBorderOpacity(v / 100)}
         />
       </SettingsSection>
+
+      <AppIconSection />
 
       <SettingsSection
         bare
