@@ -169,3 +169,66 @@ describe('MessageTimeline 收起全部思考过程', () => {
     expect(row(toolKey)?.outerHTML).toBe(toolBefore);
   });
 });
+
+const renderRows = (rows: TimelineItem[]) =>
+  act(async () =>
+    root.render(
+      createElement(MessageTimeline, {
+        items: rows,
+        busy: false,
+        running: false,
+        emptyTitle: 'Project',
+        virtualize: false,
+      })
+    )
+  );
+
+const headOf = (key: string) =>
+  container.querySelector(`[data-nav-key="${key}"] [data-enso="thinking"] > button`) as
+    | HTMLButtonElement
+    | null;
+
+/** 滚出渲染范围时 Virtuoso 直接卸掉这一行，滚回来才重新挂载：行重建只有这一步 */
+const scrolledAway = (rows: TimelineItem[], key: string) =>
+  rows.filter((item) => item.key !== key);
+
+describe('思考块展开态跟着块身份走，虚拟化重建不丢', () => {
+  it('手动展开后滚出渲染范围再滚回，仍保持展开', async () => {
+    const [thinkKey] = keyOf('thinking');
+    expect(thinkKey).toBeDefined();
+    await renderRows(items);
+    await act(async () => headOf(thinkKey)?.click());
+    expect(container.textContent).toContain(THINK_1);
+
+    await renderRows(scrolledAway(items, thinkKey));
+    expect(container.textContent).not.toContain(THINK_1);
+    await renderRows(items);
+    expect(container.textContent).toContain(THINK_1);
+  });
+
+  it('收起全部优先于个体状态：批量收起后滚出滚回不会被残留展开态翻回去', async () => {
+    const [thinkKey, otherKey] = keyOf('thinking');
+    await renderRows(items);
+    for (const key of [thinkKey, otherKey]) await act(async () => headOf(key)?.click());
+    expect(container.textContent).toContain(THINK_1);
+    expect(container.textContent).toContain(THINK_2);
+
+    const all = container.querySelector(
+      '[data-enso="thinking-collapse-all"]'
+    ) as HTMLButtonElement | null;
+    await act(async () => all?.click());
+    expect(container.textContent).not.toContain(THINK_1);
+    expect(container.textContent).not.toContain(THINK_2);
+
+    await renderRows(scrolledAway(items, thinkKey));
+    await renderRows(items);
+    expect(container.textContent).not.toContain(THINK_1);
+
+    // 批量之后用户重新手动展开：以新的手动状态为准，滚出滚回也保持
+    await act(async () => headOf(thinkKey)?.click());
+    expect(container.textContent).toContain(THINK_1);
+    await renderRows(scrolledAway(items, thinkKey));
+    await renderRows(items);
+    expect(container.textContent).toContain(THINK_1);
+  });
+});
