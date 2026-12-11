@@ -160,6 +160,31 @@ describe('Composer 粘贴 $技能名 变芯片', () => {
     expect(execCommand).toHaveBeenCalledWith('insertText', false, '$poteto-mode');
   });
 
+  it('选中文字后只粘贴 $技能名：选中的文字被替换掉，和普通粘贴一样', async () => {
+    await render({ injectedDraft: 'abc foo xyz' });
+    // 按 Chromium 语义替身：insertText 用给定文本（可为空）替换当前选区
+    execCommand.mockImplementation((command: string, _ui: boolean, value: string) => {
+      if (command !== 'insertText') return false;
+      const range = document.getSelection()?.getRangeAt(0);
+      if (!range) return false;
+      range.deleteContents();
+      if (value) range.insertNode(document.createTextNode(value));
+      return true;
+    });
+    const text = [...editor().childNodes].find((node) => node.nodeType === Node.TEXT_NODE);
+    if (!text) throw new Error('draft text missing');
+    const range = document.createRange();
+    range.setStart(text, 4);
+    range.setEnd(text, 7);
+    document.getSelection()?.removeAllRanges();
+    document.getSelection()?.addRange(range);
+
+    await paste('$poteto-mode');
+
+    expect(chips()).toEqual(['/skill:poteto-mode']);
+    expect(bodyText()).toBe('abc  xyz');
+  });
+
   it('超长文本仍然转成附件，不抽技能', async () => {
     const text = `$poteto-mode ${'x'.repeat(50_000)}`;
     const savePastedText = vi.fn(
