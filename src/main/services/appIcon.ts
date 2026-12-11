@@ -53,7 +53,9 @@ function writeStoredPng(userDataDir: string, png: Buffer): void {
 }
 
 function stateFor(png: Buffer | null): AppIconState {
-  return { custom: png !== null, preview: png && host ? host.previewDataUrl(png) : null };
+  // 解不出图（文件损坏）或没有宿主时不算自定义图标，界面不会显示一个空缩略图
+  const preview = png && host ? host.previewDataUrl(png) : null;
+  return { custom: preview !== null, preview };
 }
 
 export function readAppIconState(userDataDir: string): AppIconState {

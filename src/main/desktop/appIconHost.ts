@@ -19,7 +19,10 @@ function decode(png: Buffer): NativeImage | null {
   return image.isEmpty() ? null : image;
 }
 
-function defaultDockIcon(): NativeImage | null {
+/** 第一次换图标前抓到的 Dock 默认图标；之后 NSApplicationIcon 可能已经是自定义图标 */
+let capturedDockDefault: NativeImage | null | undefined;
+
+function loadDockDefault(): NativeImage | null {
   // 打包版的 NSApplicationIcon 就是包内图标；dev 下它是 Electron 图标，所以先用 build/icon.png
   const bundled = () => nativeImage.createFromNamedImage('NSApplicationIcon');
   const repo = () => nativeImage.createFromPath(join(app.getAppPath(), 'build', 'icon.png'));
@@ -28,6 +31,12 @@ function defaultDockIcon(): NativeImage | null {
     if (!image.isEmpty()) return image;
   }
   return null;
+}
+
+function defaultDockIcon(): NativeImage | null {
+  if (capturedDockDefault === undefined) capturedDockDefault = loadDockDefault();
+  // 抓不到时不缓存，下次再试
+  return capturedDockDefault ?? loadDockDefault();
 }
 
 function defaultWindowIcon(): string | null {
@@ -74,8 +83,13 @@ export const desktopAppIconHost: AppIconHost = {
       isPackaged: app.isPackaged,
     });
     if (targets.dock) {
-      const image = custom ?? defaultDockIcon();
-      if (image) app.dock?.setIcon(image);
+      if (custom) {
+        defaultDockIcon();
+        app.dock?.setIcon(custom);
+      } else {
+        const image = defaultDockIcon();
+        if (image) app.dock?.setIcon(image);
+      }
     }
     if (targets.windows) {
       const image = custom ?? defaultWindowIcon();

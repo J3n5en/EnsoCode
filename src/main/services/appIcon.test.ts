@@ -162,4 +162,13 @@ describe('app icon service', () => {
     expect(existsSync(service.appIconFilePath(userData))).toBe(false);
     expect(service.readAppIconState(userData)).toEqual({ custom: false, preview: null });
   });
+
+  it('解不出的图标文件不算自定义图标', async () => {
+    const service = await freshService();
+    service.setAppIconHost({ ...fakeHost(), previewDataUrl: () => null });
+    mkdirSync(join(userData, 'app-icon'), { recursive: true });
+    writeFileSync(service.appIconFilePath(userData), 'garbage');
+
+    expect(service.readAppIconState(userData)).toEqual({ custom: false, preview: null });
+  });
 });

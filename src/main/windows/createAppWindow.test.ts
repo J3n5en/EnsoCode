@@ -91,6 +91,9 @@ const mocks = vi.hoisted(() => {
     browserWindows,
     webContentsViews,
     theme,
+    isPackaged: false,
+    getActiveAppIconPng: vi.fn((): Buffer | null => null),
+    createFromBuffer: vi.fn((): { isEmpty: () => boolean } => ({ isEmpty: () => false })),
     MockBaseWindow,
     MockBrowserWindow,
     MockView,
@@ -100,13 +103,16 @@ const mocks = vi.hoisted(() => {
 vi.mock('electron', () => ({
   app: {
     getPath: () => '/tmp',
-    isPackaged: false,
+    get isPackaged() {
+      return mocks.isPackaged;
+    },
     getAppPath: () => '/tmp',
     getName: () => 'EnsoCode',
   },
   BaseWindow: mocks.MockBaseWindow,
   BrowserWindow: mocks.MockBrowserWindow,
   Menu: { buildFromTemplate: () => ({ popup: () => {} }) },
+  nativeImage: { createFromBuffer: mocks.createFromBuffer },
   nativeTheme: mocks.theme,
   screen: {
     getAllDisplays: () => [],
@@ -115,6 +121,10 @@ vi.mock('electron', () => ({
     removeListener: () => {},
   },
   WebContentsView: mocks.MockView,
+}));
+
+vi.mock('../services/appIcon', () => ({
+  getActiveAppIconPng: () => mocks.getActiveAppIconPng(),
 }));
 
 import {
@@ -165,6 +175,11 @@ describe('createAppWindow BaseWindow & dynamic transparency', () => {
     mocks.browserWindows.length = 0;
     mocks.webContentsViews.length = 0;
     mocks.theme.shouldUseDarkColors = false;
+    mocks.isPackaged = false;
+    mocks.getActiveAppIconPng.mockClear();
+    mocks.createFromBuffer.mockClear();
+    mocks.getActiveAppIconPng.mockReturnValue(null);
+    mocks.createFromBuffer.mockReturnValue({ isEmpty: () => false });
   });
 
   it('uses sandboxed preload-free BrowserWindow on macOS and native BaseWindow on Linux/Windows for pinWorkbenchView', () => {
@@ -252,6 +267,37 @@ describe('createAppWindow BaseWindow & dynamic transparency', () => {
       const secondary = createAppWindow({ entry: 'pdf', width: 900, height: 700 });
       expect(mocks.baseWindows).toEqual([main]);
       expect(mocks.browserWindows).toEqual([secondary]);
+    } finally {
+      if (original) Object.defineProperty(process, 'platform', original);
+    }
+  });
+
+  it('用户选过图标时新窗口用它，即使解析不到默认图标文件', () => {
+    const original = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    const custom = { isEmpty: () => false };
+    mocks.createFromBuffer.mockReturnValue(custom);
+    mocks.getActiveAppIconPng.mockReturnValue(Buffer.from('custom-icon-png'));
+    try {
+      createAppWindow({ entry: 'index', width: 1200, height: 800 });
+
+      expect(mocks.getActiveAppIconPng).toHaveBeenCalled();
+      expect(mocks.browserWindows[0]?.setIcon).toHaveBeenCalledWith(custom);
+    } finally {
+      if (original) Object.defineProperty(process, 'platform', original);
+    }
+  });
+
+  it('打包版 Windows 不给窗口设自定义图标，沿用 exe 内嵌图标', () => {
+    const original = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    mocks.isPackaged = true;
+    mocks.getActiveAppIconPng.mockReturnValue(Buffer.from('custom-icon-png'));
+    try {
+      createAppWindow({ entry: 'index', width: 1200, height: 800 });
+
+      expect(mocks.createFromBuffer).not.toHaveBeenCalled();
+      expect(mocks.browserWindows[0]?.setIcon).not.toHaveBeenCalled();
     } finally {
       if (original) Object.defineProperty(process, 'platform', original);
     }

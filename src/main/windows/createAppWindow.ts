@@ -318,8 +318,16 @@ function resolveWindowIcon(): string | undefined {
   );
 }
 
-/** 用户在设置里换过图标时，新开的窗口也用它 */
+/** 用户在设置里换过图标时，新开的窗口也用它；平台规则与默认图标一致 */
 function customWindowIcon(): NativeImage | undefined {
+  if (
+    !shouldSetWindowIcon({
+      platform: process.platform,
+      isPackaged: app.isPackaged,
+    })
+  ) {
+    return undefined;
+  }
   const png = getActiveAppIconPng();
   if (!png) return undefined;
   const image = nativeImage.createFromBuffer(png);
@@ -383,7 +391,8 @@ export function createAppWindow(options: CreateWindowOptions): BaseWindow {
   }
   windowSurfaceColors.set(win, surfaceColor);
 
-  if (icon) win.setIcon(customWindowIcon() ?? icon);
+  const windowIcon = customWindowIcon() ?? icon;
+  if (windowIcon) win.setIcon(windowIcon);
 
   // 任务栏图标按 AUMID → 开始菜单快捷方式查找。win-unpacked 必须使用独立的 AUMID，
   // 否则 Windows 会一直沿用已安装版的方形底板图标。
