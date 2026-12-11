@@ -1,19 +1,31 @@
 import { createHmac } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   type Api,
   type AssistantMessage,
   type AssistantMessageEvent,
+  type AssistantMessageEventStream,
   type Context,
   createAssistantMessageEventStream,
   type Model,
 } from '@earendil-works/pi-ai';
+import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import {
   DEFAULT_PRIVACY_MASK_SETTINGS,
   type PrivacyMaskSettings,
 } from '@shared/privacyMask/settings';
 import { MaskReportBuilder, PrivacyVault } from '@shared/privacyMask/vault';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { maskContext, restoreStream, wrapStreamFn } from './index';
+import {
+  configurePrivacyMasking,
+  currentPrivacyVault,
+  installPrivacyMasking,
+  releasePrivacyVault,
+  runWithPrivacyScope,
+} from './runtime';
 
 const KEY = 'sk-proj-AbCdEfGh1234567890IjKlMnOp';
 const settings = (patch: Partial<PrivacyMaskSettings> = {}): PrivacyMaskSettings => ({
@@ -114,6 +126,114 @@ describe('maskContext', () => {
     expect(thinking.thinking).not.toContain(KEY);
     expect(thinking.thinking).toContain('joe@corp.io');
   });
+
+  it('freezes Turn 1 tool_result and systemPrompt when Turn 2 learns a matching secret', () => {
+    const v = makeVault();
+    const systemPrompt = 'repo fixture tag: Zx9kq77abc';
+    const toolResultText = 'export function demo() { return "Zx9kq77abc"; }';
+
+    const turn1: Context = {
+      systemPrompt,
+      messages: [
+        { role: 'user', content: 'read demo.ts', timestamp: 1 },
+        assistant([{ type: 'toolCall', id: 'c1', name: 'read', arguments: { path: 'demo.ts' } }]),
+        {
+          role: 'toolResult',
+          toolCallId: 'c1',
+          toolName: 'read',
+          isError: false,
+          timestamp: 2,
+          content: [{ type: 'text', text: toolResultText }],
+        },
+      ],
+    };
+    const out1 = maskContext(v, turn1, new MaskReportBuilder());
+    expect(out1.systemPrompt).toBe(systemPrompt);
+    expect((out1.messages[2] as { content: Array<{ text: string }> }).content[0].text).toBe(
+      toolResultText
+    );
+
+    const turn2: Context = {
+      systemPrompt,
+      messages: [
+        ...turn1.messages,
+        assistant([{ type: 'text', text: 'I read demo.ts.' }]),
+        { role: 'user', content: 'my password="Zx9kq77abc"', timestamp: 3 },
+      ],
+    };
+    const out2 = maskContext(v, turn2, new MaskReportBuilder());
+    expect(out2.systemPrompt).toBe(systemPrompt);
+    expect((out2.messages[2] as { content: Array<{ text: string }> }).content[0].text).toBe(
+      toolResultText
+    );
+    expect((out2.messages[4] as { content: string }).content).toMatch(
+      /^my password="\{\{PASSWORD_[a-z2-7]{8}\}\}"$/
+    );
+
+    const turn3: Context = {
+      systemPrompt,
+      messages: [
+        ...turn2.messages,
+        assistant([{ type: 'text', text: 'noted Zx9kq77abc' }]),
+        { role: 'user', content: 'use Zx9kq77abc now', timestamp: 4 },
+      ],
+    };
+    const out3 = maskContext(v, turn3, new MaskReportBuilder());
+    expect(out3.systemPrompt).toBe(systemPrompt);
+    expect((out3.messages[2] as { content: Array<{ text: string }> }).content[0].text).toBe(
+      toolResultText
+    );
+    expect((out3.messages[5] as AssistantMessage).content[0]).toMatchObject({
+      type: 'text',
+      text: expect.stringMatching(/^noted \{\{PASSWORD_[a-z2-7]{8}\}\}$/),
+    });
+    expect((out3.messages[6] as { content: string }).content).toMatch(
+      /^use \{\{PASSWORD_[a-z2-7]{8}\}\} now$/
+    );
+  });
+
+  it('keeps Turn 1 plaintext frozen while Turn 3 identical text stays masked on Turn 4', () => {
+    const v = makeVault();
+    const repeated = 'note Zx9kq77abc';
+
+    const turn1: Context = {
+      messages: [{ role: 'user', content: repeated, timestamp: 1 }],
+    };
+    const out1 = maskContext(v, turn1, new MaskReportBuilder());
+    expect((out1.messages[0] as { content: string }).content).toBe(repeated);
+
+    const turn2: Context = {
+      messages: [
+        ...turn1.messages,
+        assistant([{ type: 'text', text: 'ok' }]),
+        { role: 'user', content: 'password="Zx9kq77abc"', timestamp: 2 },
+      ],
+    };
+    maskContext(v, turn2, new MaskReportBuilder());
+
+    const turn3: Context = {
+      messages: [
+        ...turn2.messages,
+        assistant([{ type: 'text', text: 'saved' }]),
+        { role: 'user', content: repeated, timestamp: 3 },
+      ],
+    };
+    const out3 = maskContext(v, turn3, new MaskReportBuilder());
+    expect((out3.messages[0] as { content: string }).content).toBe(repeated);
+    const maskedTurn3 = (out3.messages[4] as { content: string }).content;
+    expect(maskedTurn3).toMatch(/^note \{\{PASSWORD_[a-z2-7]{8}\}\}$/);
+
+    const turn4: Context = {
+      messages: [
+        ...turn3.messages,
+        assistant([{ type: 'text', text: 'noted' }]),
+        { role: 'user', content: 'continue', timestamp: 4 },
+      ],
+    };
+    const out4 = maskContext(v, turn4, new MaskReportBuilder());
+    expect((out4.messages[0] as { content: string }).content).toBe(repeated);
+    expect((out4.messages[4] as { content: string }).content).toBe(maskedTurn3);
+  });
 });
 
 async function collect(stream: AsyncIterable<AssistantMessageEvent>) {
@@ -197,6 +317,69 @@ describe('restoreStream', () => {
     expect(deltas.join('')).toBe(`k=${KEY}\n`);
     expect(deltas.some((d) => d.includes(fake.slice(0, 10)))).toBe(false);
   });
+
+  it('does not freeze stream when a chunk ends at an exact shape fake followed by alphanumeric chars', async () => {
+    const v = makeVault({ secrets: { enabled: true, action: 'mask', shape: true } });
+    const fake = v.mask(KEY, 'user', new MaskReportBuilder());
+    const out = restoreStream(
+      v,
+      fakeProvider(['k=', fake.slice(0, 10), fake.slice(10), 'X', ' after']),
+      new MaskReportBuilder(),
+      () => {}
+    );
+    const events = await collect(out);
+    const deltas = events.flatMap((e) => (e.type === 'text_delta' ? [e.delta] : []));
+    expect(deltas.join('')).toBe(`k=${fake}X after`);
+    expect(events.find((e) => e.type === 'text_end')).toMatchObject({
+      content: `k=${fake}X after`,
+    });
+  });
+
+  it('flushes shape fake cleanly at text_end when no trailing delimiter follows', async () => {
+    const v = makeVault({ secrets: { enabled: true, action: 'mask', shape: true } });
+    const fake = v.mask(KEY, 'user', new MaskReportBuilder());
+    const out = restoreStream(
+      v,
+      fakeProvider(['k=', fake.slice(0, 10), fake.slice(10)]),
+      new MaskReportBuilder(),
+      () => {}
+    );
+    const events = await collect(out);
+    const deltas = events.flatMap((e) => (e.type === 'text_delta' ? [e.delta] : []));
+    expect(deltas.join('')).toBe(`k=${KEY}`);
+    expect(events.find((e) => e.type === 'text_end')).toMatchObject({ content: `k=${KEY}` });
+  });
+
+  it('restores bare placeholders split across deltas without desync', async () => {
+    const v = makeVault();
+    const placeholder = v.mask(KEY, 'user', new MaskReportBuilder());
+    const bare = placeholder.slice(2, -2);
+    const out = restoreStream(
+      v,
+      fakeProvider(['use ', bare.slice(0, 10), bare.slice(10), ' ok']),
+      new MaskReportBuilder(),
+      () => {}
+    );
+    const events = await collect(out);
+    const deltas = events.flatMap((e) => (e.type === 'text_delta' ? [e.delta] : []));
+    expect(deltas.join('')).toBe(`use ${KEY} ok`);
+    expect(events.find((e) => e.type === 'text_end')).toMatchObject({ content: `use ${KEY} ok` });
+  });
+
+  it('preserves sanitized upstream error details without leaking secrets', async () => {
+    const v = makeVault();
+    v.mask(KEY, 'user', new MaskReportBuilder());
+    const failing = createAssistantMessageEventStream();
+    vi.spyOn(failing, Symbol.asyncIterator).mockImplementation(() => ({
+      next: () => Promise.reject(new Error(`upstream 502 with ${KEY}`)),
+    }));
+    const out = restoreStream(v, failing, new MaskReportBuilder(), () => {}, model);
+    const result = await out.result();
+    expect(result.stopReason).toBe('error');
+    expect(result.provider).toBe(model.provider);
+    expect(result.errorMessage).toContain('upstream 502');
+    expect(result.errorMessage).not.toContain(KEY);
+  });
 });
 
 describe('wrapStreamFn', () => {
@@ -264,6 +447,53 @@ describe('wrapStreamFn', () => {
     expect(blocked.stopReason).toBe('error');
   });
 
+  it('does not pollute sentKnown on a blocked request: retry masks and Turn 2 history stays masked', async () => {
+    const v = makeVault({ secrets: { enabled: true, action: 'block', shape: false } });
+    const sent: Context[] = [];
+    const inner = vi.fn((_m: Model<Api>, c: Context) => {
+      sent.push(c);
+      return fakeProvider(['ok']);
+    });
+    const wrapped = wrapStreamFn(() => v, inner, vi.fn());
+
+    const turn1: Context = {
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'note Zx9kq77abc' },
+            { type: 'text', text: 'password="Zx9kq77abc"' },
+          ],
+          timestamp: 1,
+        },
+      ],
+    };
+
+    const blocked = await wrapped(model, turn1, {}).result();
+    expect(blocked.stopReason).toBe('error');
+    expect(inner).not.toHaveBeenCalled();
+
+    const retried = await wrapped(model, turn1, {}).result();
+    expect(retried.stopReason).toBe('stop');
+    expect(inner).toHaveBeenCalledTimes(1);
+    const attempt2Parts = (sent[0].messages[0] as { content: Array<{ text: string }> }).content;
+    expect(attempt2Parts[0].text).toMatch(/^note \{\{PASSWORD_[a-z2-7]{8}\}\}$/);
+    expect(attempt2Parts[1].text).toMatch(/^password="\{\{PASSWORD_[a-z2-7]{8}\}\}"$/);
+
+    const turn2: Context = {
+      messages: [
+        ...turn1.messages,
+        assistant([{ type: 'text', text: 'ok' }]),
+        { role: 'user', content: 'next step', timestamp: 2 },
+      ],
+    };
+    const next = await wrapped(model, turn2, {}).result();
+    expect(next.stopReason).toBe('stop');
+    const turn2HistParts = (sent[1].messages[0] as { content: Array<{ text: string }> }).content;
+    expect(turn2HistParts[0].text).toBe(attempt2Parts[0].text);
+    expect(turn2HistParts[1].text).toBe(attempt2Parts[1].text);
+  });
+
   it('fails closed when masking throws', async () => {
     const v = makeVault();
     vi.spyOn(v, 'mask').mockImplementation(() => {
@@ -274,5 +504,150 @@ describe('wrapStreamFn', () => {
     expect(inner).not.toHaveBeenCalled();
     expect(result.stopReason).toBe('error');
     expect(result.errorMessage).not.toContain('503');
+  });
+});
+
+describe('per-session vault isolation (runtime)', () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    releasePrivacyVault('session-a');
+    releasePrivacyVault('session-b');
+    releasePrivacyVault('root-1');
+    for (const dir of tempDirs.splice(0)) {
+      configurePrivacyMasking(dir, DEFAULT_PRIVACY_MASK_SETTINGS);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('isolates known secrets between sessions and frees vaults on release', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-privacy-vault-'));
+    tempDirs.push(dir);
+    configurePrivacyMasking(dir, settings());
+
+    let vaultA: PrivacyVault | undefined;
+    runWithPrivacyScope(
+      () => {},
+      () => {
+        vaultA = currentPrivacyVault();
+        const masked = vaultA.mask('password="Zx9kq77abc"', 'user', new MaskReportBuilder());
+        expect(masked).toMatch(/^password="\{\{PASSWORD_[a-z2-7]{8}\}\}"$/);
+        expect(vaultA.maskKnown('saw Zx9kq77abc')).toMatch(/^saw \{\{PASSWORD_[a-z2-7]{8}\}\}$/);
+      },
+      'session-a'
+    );
+
+    runWithPrivacyScope(
+      () => {},
+      () => {
+        const vaultB = currentPrivacyVault();
+        expect(vaultB).not.toBe(vaultA);
+        expect(vaultB.mask('saw Zx9kq77abc', 'user', new MaskReportBuilder())).toBe(
+          'saw Zx9kq77abc'
+        );
+        expect(vaultB.maskKnown('saw Zx9kq77abc')).toBe('saw Zx9kq77abc');
+      },
+      'session-b'
+    );
+
+    releasePrivacyVault('session-a');
+    runWithPrivacyScope(
+      () => {},
+      () => {
+        const freshA = currentPrivacyVault();
+        expect(freshA).not.toBe(vaultA);
+        expect(freshA.maskKnown('saw Zx9kq77abc')).toBe('saw Zx9kq77abc');
+      },
+      'session-a'
+    );
+  });
+
+  it('routes installPrivacyMasking streams to per-session vaults via AsyncLocalStorage or options.sessionId', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-privacy-runtime-'));
+    tempDirs.push(dir);
+    configurePrivacyMasking(dir, settings());
+
+    const seenContexts: Context[] = [];
+    const runtime = {
+      stream: (_m: Model<Api>, c: Context) => {
+        seenContexts.push(c);
+        return fakeProvider(['ok']);
+      },
+    };
+    installPrivacyMasking(runtime as unknown as ModelRuntime, () => {});
+
+    await runWithPrivacyScope(
+      () => {},
+      () =>
+        runtime
+          .stream(model, {
+            messages: [{ role: 'user', content: 'password="Zx9kq77abc"', timestamp: 1 }],
+          })
+          .result(),
+      'session-a'
+    );
+    expect((seenContexts[0].messages[0] as { content: string }).content).toMatch(
+      /\{\{PASSWORD_[a-z2-7]{8}\}\}/
+    );
+
+    await (
+      runtime.stream as (
+        m: Model<Api>,
+        c: Context,
+        o?: { sessionId?: string }
+      ) => AssistantMessageEventStream
+    )(
+      model,
+      { messages: [{ role: 'user', content: 'mention Zx9kq77abc', timestamp: 2 }] },
+      { sessionId: 'session-b' }
+    ).result();
+    expect((seenContexts[1].messages[0] as { content: string }).content).toBe('mention Zx9kq77abc');
+  });
+
+  const scopedRuntime = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-privacy-tree-'));
+    tempDirs.push(dir);
+    configurePrivacyMasking(dir, settings());
+    const seen: string[] = [];
+    let reply = 'ok';
+    const runtime = {
+      stream: (_m: Model<Api>, c: Context) => {
+        seen.push((c.messages[0] as { content: string }).content);
+        return fakeProvider([reply]);
+      },
+    };
+    installPrivacyMasking(runtime as unknown as ModelRuntime, () => {});
+    const send = (text: string, sessionId?: string) => {
+      const run = () =>
+        runtime
+          .stream(model, { messages: [{ role: 'user', content: text, timestamp: 1 }] })
+          .result();
+      return sessionId ? runWithPrivacyScope(() => {}, run, sessionId) : run();
+    };
+    return { seen, send, setReply: (text: string) => (reply = text) };
+  };
+
+  it('不归属任何会话的旁路请求（压缩、goal 核验、btw）认得会话里学到的值，回包也能还原', async () => {
+    const { seen, send, setReply } = scopedRuntime();
+    await send('password="Zx9kq77abc"', 'session-a');
+    const placeholder = seen[0].match(/\{\{PASSWORD_[a-z2-7]{8}\}\}/)?.[0];
+    expect(placeholder).toBeDefined();
+
+    setReply(`summary: logged in with ${placeholder}`);
+    const result = await send('<conversation>assistant: logged in with Zx9kq77abc</conversation>');
+    expect(seen[1]).not.toContain('Zx9kq77abc');
+    expect(seen[1]).toContain(placeholder);
+    expect((result.content[0] as { text: string }).text).toBe('summary: logged in with Zx9kq77abc');
+  });
+
+  it('子代理/coworker 与父会话共用 vault；子会话收尾不丢父会话学到的值', async () => {
+    const { seen, send } = scopedRuntime();
+    await send('password="Zx9kq77abc"', 'root-1');
+    await send('brief: log in with Zx9kq77abc', 'root-1::cw-worker');
+    expect(seen[1]).toMatch(/^brief: log in with \{\{PASSWORD_[a-z2-7]{8}\}\}$/);
+
+    releasePrivacyVault('root-1::cw-worker');
+    await send('again Zx9kq77abc', 'root-1');
+    expect(seen[2]).toMatch(/^again \{\{PASSWORD_[a-z2-7]{8}\}\}$/);
   });
 });

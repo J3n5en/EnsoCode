@@ -1,5 +1,5 @@
 import { type MaskReport, MaskReportBuilder } from './report';
-import { compileRules, findSpans } from './rules';
+import { type CompiledRules, compileRules, findSpans } from './rules';
 import type { PrivacyMaskSettings } from './settings';
 import { PrivacyVault } from './vault';
 
@@ -17,6 +17,18 @@ function previewDigest(data: string): Uint8Array {
   return out;
 }
 
+let cachedSettingsKey = '';
+let cachedCompiled: CompiledRules | undefined;
+
+function getCompiledRules(settings: PrivacyMaskSettings): CompiledRules {
+  const key = JSON.stringify(settings);
+  if (cachedCompiled && key === cachedSettingsKey) return cachedCompiled;
+  const compiled = compileRules(settings);
+  cachedSettingsKey = key;
+  cachedCompiled = compiled;
+  return compiled;
+}
+
 export function previewMask(
   text: string,
   settings: PrivacyMaskSettings
@@ -32,7 +44,7 @@ export function scanUserInput(
   text: string,
   settings: PrivacyMaskSettings
 ): { masked: number; blocked: string[] } {
-  const spans = findSpans(text, compileRules(settings));
+  const spans = findSpans(text, getCompiledRules(settings));
   return {
     masked: spans.filter((s) => s.action === 'mask').length,
     blocked: [...new Set(spans.filter((s) => s.action === 'block').map((s) => s.kind))],

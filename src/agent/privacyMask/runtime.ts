@@ -6,19 +6,30 @@ import type { Api, AssistantMessageEventStream, Context, Model } from '@earendil
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { type MaskReport, MaskReportBuilder } from '@shared/privacyMask/report';
 import type { PrivacyMaskSettings } from '@shared/privacyMask/settings';
-import { PrivacyVault } from '@shared/privacyMask/vault';
+import { type KnownValue, PrivacyVault } from '@shared/privacyMask/vault';
 import { maskDeep, wrapStreamFn } from './index';
 
 export type PrivacyReportSink = (report: MaskReport, model: Model<Api>) => void;
 
-const sinks = new AsyncLocalStorage<PrivacyReportSink>();
-/** 会话 streamFunction 包一层 scope，runtime 出口据此把报告归到对应会话 */
-export const runWithPrivacySink = <T>(sink: PrivacyReportSink, work: () => T): T =>
-  sinks.run(sink, work);
+interface PrivacyScope {
+  readonly sink: PrivacyReportSink;
+  readonly sessionId?: string;
+}
+
+const scopes = new AsyncLocalStorage<PrivacyScope>();
+export const runWithPrivacyScope = <T>(
+  sink: PrivacyReportSink,
+  work: () => T,
+  sessionId?: string
+): T => scopes.run({ sink, sessionId }, work);
 
 const KEY_FILE = 'privacy-mask.key';
+const MAX_SESSION_VAULTS = 64;
 const inactive = new PrivacyVault({ digest: () => new Uint8Array(32) });
-let vault: PrivacyVault | undefined;
+let hmacKey: Buffer | undefined;
+let currentSettings: PrivacyMaskSettings | undefined;
+let detachedVault: PrivacyVault | undefined;
+const sessionVaults = new Map<string, PrivacyVault>();
 
 function loadKey(file: string): Buffer {
   try {
@@ -37,19 +48,59 @@ function loadKey(file: string): Buffer {
   return key;
 }
 
-/** 从未开启过就不建 key 文件；开过之后保留值表，关掉只停用规则 */
-export function configurePrivacyMasking(agentDir: string, settings: PrivacyMaskSettings): void {
-  if (!vault) {
-    if (!settings.enabled) return;
-    const key = loadKey(path.join(agentDir, KEY_FILE));
-    vault = new PrivacyVault({
-      digest: (data) => new Uint8Array(createHmac('sha256', key).update(data).digest()),
-    });
-  }
-  vault.configure(settings);
+function createVault(key: Buffer, onKnown?: (known: KnownValue) => void): PrivacyVault {
+  return new PrivacyVault({
+    digest: (data) => new Uint8Array(createHmac('sha256', key).update(data).digest()),
+    onKnown,
+  });
 }
 
-export const currentPrivacyVault = (): PrivacyVault => vault ?? inactive;
+/** 子代理、coworker 的会话键是 `${根会话}::…`：整棵会话树共用根会话的 vault */
+const vaultKeyOf = (sessionId: string) => sessionId.split('::')[0];
+
+/** 从未开启过就不建 key 文件；开过之后保留值表，关掉只停用规则 */
+export function configurePrivacyMasking(agentDir: string, settings: PrivacyMaskSettings): void {
+  if (!hmacKey) {
+    if (!settings.enabled) return;
+    hmacKey = loadKey(path.join(agentDir, KEY_FILE));
+    detachedVault = createVault(hmacKey);
+  }
+  currentSettings = settings;
+  detachedVault?.configure(settings);
+  for (const v of sessionVaults.values()) v.configure(settings);
+}
+
+export function currentPrivacyVault(sessionId?: string): PrivacyVault {
+  const scoped = sessionId || scopes.getStore()?.sessionId;
+  const sid = scoped ? vaultKeyOf(scoped) : undefined;
+  if (sid) {
+    const existing = sessionVaults.get(sid);
+    if (existing) {
+      sessionVaults.delete(sid);
+      sessionVaults.set(sid, existing);
+      return existing;
+    }
+    if (hmacKey && currentSettings?.enabled) {
+      // 压缩、goal 核验、btw 等旁路请求不归属会话，走 detachedVault：让它也认得各会话学到的值
+      const created = createVault(hmacKey, (known) => detachedVault?.adoptKnown(known));
+      created.configure(currentSettings);
+      sessionVaults.set(sid, created);
+      while (sessionVaults.size > MAX_SESSION_VAULTS) {
+        const oldest = sessionVaults.keys().next().value;
+        if (oldest === undefined) break;
+        sessionVaults.delete(oldest);
+      }
+      return created;
+    }
+  }
+  return detachedVault ?? inactive;
+}
+
+export function releasePrivacyVault(sessionId: string): void {
+  // 子会话借用根会话的 vault，随根会话一起释放
+  if (!sessionId || sessionId !== vaultKeyOf(sessionId)) return;
+  sessionVaults.delete(sessionId);
+}
 
 type StreamMethod = (
   model: Model<Api>,
@@ -73,19 +124,28 @@ export function installPrivacyMasking(runtime: ModelRuntime, fallback: PrivacyRe
     if (typeof method !== 'function') continue;
     const original: StreamMethod = method.bind(runtime);
     target[name] = (model, context, options) => {
+      const scope = scopes.getStore();
       // cache warmer（maxTokens:1）照样脱敏以命中缓存，但不重复记账
       const warm = (options as { maxTokens?: number } | undefined)?.maxTokens === 1;
-      const sink: PrivacyReportSink = warm ? () => {} : (sinks.getStore() ?? fallback);
-      return wrapStreamFn(currentPrivacyVault, original, sink)(model, context, options);
+      const sink: PrivacyReportSink = warm ? () => {} : (scope?.sink ?? fallback);
+      const optSessionId =
+        options &&
+        typeof options === 'object' &&
+        typeof (options as { sessionId?: unknown }).sessionId === 'string'
+          ? (options as { sessionId: string }).sessionId
+          : undefined;
+      const sid = scope?.sessionId ?? optSessionId;
+      return wrapStreamFn(() => currentPrivacyVault(sid), original, sink)(model, context, options);
     };
   }
   if (typeof target.classify !== 'function') return;
   const classify: ClassifyMethod = target.classify.bind(runtime);
   target.classify = (model, context, options) => {
-    const v = currentPrivacyVault();
+    const scope = scopes.getStore();
+    const v = currentPrivacyVault(scope?.sessionId);
     if (!v.active || !context || typeof context !== 'object')
       return classify(model, context, options);
-    const sink = sinks.getStore() ?? fallback;
+    const sink = scope?.sink ?? fallback;
     const report = new MaskReportBuilder();
     const ctx = context as { state?: unknown };
     const masked = { ...ctx, state: maskDeep(v, ctx.state, report, 'user') };

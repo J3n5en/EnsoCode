@@ -343,7 +343,8 @@ import { ReadLedger, withPathRecord, withPriorRead } from './priorRead';
 import {
   configurePrivacyMasking,
   installPrivacyMasking,
-  runWithPrivacySink,
+  releasePrivacyVault,
+  runWithPrivacyScope,
 } from './privacyMask/runtime';
 import { createProjectSettingsManager } from './projectCode';
 import { projectMessage, projectTodos } from './projection';
@@ -1878,6 +1879,8 @@ export class SessionSupervisor {
     try {
       releaseOauthPoolSession(managed.session.sessionId);
       unregisterLongCacheSession(managed.session.sessionId);
+      // vault 按会话身份建键，整棵子会话树共用，随根会话释放
+      releasePrivacyVault(parentId);
       managed.session.dispose();
     } catch {}
     this.clearSilentRetryTimer(managed);
@@ -4730,45 +4733,49 @@ export class SessionSupervisor {
         session.sessionManager.appendCustomEntry(PRIVACY_MASK_ENTRY, record);
       };
       session.agent.streamFunction = (model, rawContext, options) =>
-        runWithPrivacySink(privacySink, () => {
-          const context = withForkPrefix(managed.forkPrefix, rawContext);
-          if (
-            !session.isCompacting &&
-            options?.sessionId === session.sessionId &&
-            this.sessions.get(identity.sessionId) === managed
-          )
-            managed.forkBase = {
-              model,
-              messages: [...context.messages],
-              options,
-              stream: (m, c, o) => stream.call(session.agent, m, c, o),
-              // 选择模型：虚拟模型（Auto）路由后 model 是物理成员，
-              // 「换没换模型」只能按选择判定，否则虚拟选择永远对不上物理快照
-              selection: session.model
-                ? { provider: session.model.provider, id: session.model.id }
-                : { provider: model.provider, id: model.id },
-            };
-          return runWithRequestBodyObserver(
-            (usage) => {
-              // 共享 runtime/provider 不意味着共享会话；释放、换代或换模型后的尾回调不能污染新投影。
-              if (
-                this.sessions.get(identity.sessionId) !== managed ||
-                session.model?.id !== model.id ||
-                session.model?.provider !== model.provider
-              )
-                return;
-              managed.requestBody = usage;
-              this.options.emit({
-                type: 'request-body',
-                identity: managed.identity,
-                seq: ++managed.seq,
-                usage,
-              });
-            },
-            () => stream.call(session.agent, model, context, options),
-            { sessionId: session.sessionId, signal: options?.signal }
-          );
-        });
+        runWithPrivacyScope(
+          privacySink,
+          () => {
+            const context = withForkPrefix(managed.forkPrefix, rawContext);
+            if (
+              !session.isCompacting &&
+              options?.sessionId === session.sessionId &&
+              this.sessions.get(identity.sessionId) === managed
+            )
+              managed.forkBase = {
+                model,
+                messages: [...context.messages],
+                options,
+                stream: (m, c, o) => stream.call(session.agent, m, c, o),
+                // 选择模型：虚拟模型（Auto）路由后 model 是物理成员，
+                // 「换没换模型」只能按选择判定，否则虚拟选择永远对不上物理快照
+                selection: session.model
+                  ? { provider: session.model.provider, id: session.model.id }
+                  : { provider: model.provider, id: model.id },
+              };
+            return runWithRequestBodyObserver(
+              (usage) => {
+                // 共享 runtime/provider 不意味着共享会话；释放、换代或换模型后的尾回调不能污染新投影。
+                if (
+                  this.sessions.get(identity.sessionId) !== managed ||
+                  session.model?.id !== model.id ||
+                  session.model?.provider !== model.provider
+                )
+                  return;
+                managed.requestBody = usage;
+                this.options.emit({
+                  type: 'request-body',
+                  identity: managed.identity,
+                  seq: ++managed.seq,
+                  usage,
+                });
+              },
+              () => stream.call(session.agent, model, context, options),
+              { sessionId: session.sessionId, signal: options?.signal }
+            );
+          },
+          identity.sessionId
+        );
     }
     if (opts.resumeFile) {
       const raw = this.transcript(managed);
@@ -5380,6 +5387,7 @@ export class SessionSupervisor {
         cancelContinuousMemory(child.sessionManager);
         try {
           releaseOauthPoolSession(child.sessionId);
+          releasePrivacyVault(child.sessionId);
           child.dispose();
         } catch {}
       }
