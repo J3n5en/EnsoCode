@@ -85,6 +85,11 @@ const EMPTY_PROVIDERS: readonly ModelProvider[] = [];
 const EMPTY_VIRTUAL_MODELS: readonly VirtualModelEntry[] = [];
 const EMPTY_SUBAGENT_MODELS: readonly SubagentModelEntry[] = [];
 
+type ListOpener = {
+  attr: 'data-provider-open' | 'data-virtual-open' | 'data-settings-row';
+  value: string;
+};
+
 function isPartialVirtualFieldReveal(
   rowId: string | null | undefined,
   reveal: ModelCenterReveal | null
@@ -474,16 +479,32 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
       ? (revealRowId ?? null)
       : null
   );
+  const partialRevealRowId = React.useRef<string | null>(
+    isPartialVirtualFieldReveal(revealRowId, initialReveal) ? (revealRowId ?? null) : null
+  );
   React.useEffect(() => {
     if (!revealRowId) {
       revealedRowId.current = null;
+      partialRevealRowId.current = null;
       return;
     }
     if (revealRowId === revealedRowId.current) return;
+    // 字段定位先落在 Virtual 列表；虚拟模型异步到达后只在用户仍停在原处时升级一次
+    if (
+      revealRowId === partialRevealRowId.current &&
+      (activeTab !== 'virtual' || virtualDetailId !== null)
+    ) {
+      revealedRowId.current = revealRowId;
+      return;
+    }
     const next = resolveModelCenterReveal(revealRowId, providers, virtualModels, agyAdded);
     if (!next) return;
-    if (!isPartialVirtualFieldReveal(revealRowId, next)) {
+    if (isPartialVirtualFieldReveal(revealRowId, next)) {
+      if (revealRowId === partialRevealRowId.current) return;
+      partialRevealRowId.current = revealRowId;
+    } else {
       revealedRowId.current = revealRowId;
+      partialRevealRowId.current = null;
     }
     const applyReveal = () => {
       setActiveTab(next.tab);
@@ -519,7 +540,16 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
     } else {
       leaveEditor(applyReveal);
     }
-  }, [revealRowId, providers, virtualModels, agyAdded, unsavedProviderId, leaveEditor]);
+  }, [
+    revealRowId,
+    providers,
+    virtualModels,
+    agyAdded,
+    unsavedProviderId,
+    leaveEditor,
+    activeTab,
+    virtualDetailId,
+  ]);
 
   const filterCounts = React.useMemo(
     () => countProviderListFilters(providers, agyAdded),
@@ -564,6 +594,36 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
       ? (virtualModels.find((item) => item.id === virtualDetailId) ?? null)
       : null;
   const inDetailView = detailProvider !== null || detailAgy || detailVirtual !== null;
+
+  const detailRootRef = React.useRef<HTMLDivElement>(null);
+  const listScrollRef = React.useRef<HTMLDivElement>(null);
+  const listOpener = React.useRef<ListOpener | null>(null);
+  const pendingFocus = React.useRef<'detail' | 'list' | null>(null);
+  React.useEffect(() => {
+    const target = pendingFocus.current;
+    pendingFocus.current = null;
+    if (inDetailView) {
+      // 详情头部第一个按钮就是返回
+      if (target === 'detail') detailRootRef.current?.querySelector<HTMLElement>('button')?.focus();
+      return;
+    }
+    const opener = listOpener.current;
+    listOpener.current = null;
+    if (target !== 'list' || !opener) return;
+    const buttons = listScrollRef.current?.querySelectorAll<HTMLElement>(`[${opener.attr}]`) ?? [];
+    [...buttons].find((button) => button.getAttribute(opener.attr) === opener.value)?.focus();
+  }, [inDetailView]);
+
+  const openFromList = (opener: ListOpener, open: () => void) => {
+    listOpener.current = opener;
+    pendingFocus.current = 'detail';
+    open();
+  };
+
+  const backToList = (close: () => void) => {
+    pendingFocus.current = 'list';
+    close();
+  };
 
   const clearFetchOutcome = (providerId: string) => {
     setFetchOutcomes((current) => {
@@ -766,6 +826,7 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
   if (inDetailView) {
     return (
       <div
+        ref={detailRootRef}
         data-slot="settings-page"
         data-settings-row="providers.root"
         className="flex h-full min-h-0 w-full flex-col max-md:h-auto"
@@ -816,7 +877,7 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
                         size="xs"
                         variant="ghost"
                         className="-ml-2 text-muted-foreground hover:text-foreground"
-                        onClick={() => leaveEditor(() => setProviderDetail(null))}
+                        onClick={() => leaveEditor(() => backToList(() => setProviderDetail(null)))}
                       >
                         <ArrowLeft className="size-3.5" />
                         {t('Back to providers')}
@@ -1016,7 +1077,7 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
                     size="xs"
                     variant="ghost"
                     className="-ml-2 text-muted-foreground hover:text-foreground"
-                    onClick={() => setProviderDetail(null)}
+                    onClick={() => backToList(() => setProviderDetail(null))}
                   >
                     <ArrowLeft className="size-3.5" />
                     {t('Back to providers')}
@@ -1065,7 +1126,7 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
           <VirtualModelInspectorPanel
             key={detailVirtual.id}
             entry={detailVirtual}
-            onBack={() => setVirtualDetailId(null)}
+            onBack={() => backToList(() => setVirtualDetailId(null))}
             onDeleted={() => setVirtualDetailId(null)}
           />
         )}
@@ -1220,7 +1281,7 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6 max-sm:px-4">
+      <div ref={listScrollRef} className="min-h-0 flex-1 overflow-y-auto px-6 py-6 max-sm:px-4">
         <div className="mx-auto w-full max-w-[920px]">
           {activeTab === 'providers' &&
             (providers.length === 0 && !agyAdded ? (
@@ -1349,7 +1410,12 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
                                       ? removeError.message
                                       : undefined
                                   }
-                                  onOpen={() => openProviderDetail(provider.id)}
+                                  onOpen={() =>
+                                    openFromList(
+                                      { attr: 'data-provider-open', value: provider.id },
+                                      () => openProviderDetail(provider.id)
+                                    )
+                                  }
                                   onToggleEnabled={(enabled) =>
                                     updateProvider(provider.id, { enabled })
                                   }
@@ -1375,7 +1441,12 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
                           <button
                             type="button"
                             data-settings-row="providers.agy-cli"
-                            onClick={() => setProviderDetail({ kind: 'agy' })}
+                            onClick={() =>
+                              openFromList(
+                                { attr: 'data-settings-row', value: 'providers.agy-cli' },
+                                () => setProviderDetail({ kind: 'agy' })
+                              )
+                            }
                             className="flex w-full cursor-pointer items-center justify-between gap-4 px-4 py-3.5 text-left transition-colors duration-150 hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset max-sm:px-3"
                           >
                             <span className="flex min-w-0 flex-1 items-center gap-3.5">
@@ -1470,7 +1541,11 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
                           <button
                             type="button"
                             data-virtual-open={vm.id}
-                            onClick={() => setVirtualDetailId(vm.id)}
+                            onClick={() =>
+                              openFromList({ attr: 'data-virtual-open', value: vm.id }, () =>
+                                setVirtualDetailId(vm.id)
+                              )
+                            }
                             className="flex min-w-0 flex-1 cursor-pointer items-center gap-3.5 text-left outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
                           >
                             <span
