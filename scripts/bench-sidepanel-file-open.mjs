@@ -38,7 +38,7 @@ const LINKS = {
     line: 900,
   },
   tsBig: { label: 'agent.ts 入口', rel: 'src/main/ipc/agent.ts', line: 1 },
-  md: { label: '秘书实施计划', rel: 'docs/project-history/2026-11-13-secretary-impl-plan.md' },
+  md: { label: '插件编写指南', rel: 'docs/plugins.md' },
   tsLine2: {
     label: 'SidePanel.tsx 第 1200 行',
     rel: 'src/renderer/components/sidepanel/SidePanel.tsx',
@@ -390,7 +390,7 @@ function writeFixture(projectPath) {
     'src/renderer/components/sidepanel',
     'src/renderer/components/chat',
     'src/main/ipc',
-    'docs/project-history/2026-11-13-secretary-impl-plan.md',
+    'docs/plugins.md',
   ];
   const archive = spawnSync('git', ['archive', FIXTURE_REF, ...paths], {
     cwd: ROOT,
