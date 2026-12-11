@@ -2,13 +2,10 @@ import type { ModelProvider, OauthProviderInfo } from '@shared/types';
 import type { VirtualModelEntry } from '@shared/virtualModels';
 import { describe, expect, it } from 'vitest';
 import {
-  countProviderWorkspaceFilters,
+  countProviderListFilters,
   enabledModelStats,
-  filterProviderWorkspace,
-  isSameProviderTarget,
-  type ProviderMasterTarget,
-  resolveProviderTargetForRowId,
-  resolveSelectedProviderTarget,
+  filterProviderList,
+  resolveModelCenterReveal,
 } from './providersWorkspaceModel';
 
 const makeProvider = (over: Partial<ModelProvider> = {}): ModelProvider => ({
@@ -105,137 +102,103 @@ const virtualModels: VirtualModelEntry[] = [
 
 const allProviders = [oauthProvider, poolProvider, apiProvider, classifierProvider];
 
-describe('countProviderWorkspaceFilters', () => {
-  it('counts all, oauth, api, virtual including optional agy entry', () => {
-    expect(countProviderWorkspaceFilters(allProviders, virtualModels, false)).toEqual({
+describe('countProviderListFilters', () => {
+  it('counts all, oauth, and api providers with optional agy inclusion', () => {
+    expect(countProviderListFilters(allProviders)).toEqual({
+      all: 4,
+      oauth: 2,
+      api: 2,
+    });
+    expect(countProviderListFilters(allProviders, true)).toEqual({
       all: 5,
       oauth: 2,
       api: 2,
-      virtual: 1,
     });
-    expect(countProviderWorkspaceFilters(allProviders, virtualModels, true)).toEqual({
-      all: 6,
-      oauth: 2,
-      api: 2,
-      virtual: 1,
-    });
-    expect(countProviderWorkspaceFilters([], [], false)).toEqual({
+    expect(countProviderListFilters([])).toEqual({
       all: 0,
       oauth: 0,
       api: 0,
-      virtual: 0,
     });
   });
 });
 
-describe('filterProviderWorkspace', () => {
-  it('partitions entries by filter pill', () => {
-    const all = filterProviderWorkspace({
+describe('filterProviderList', () => {
+  it('partitions entries by filter pill and exposes showAgy only on all filter', () => {
+    const all = filterProviderList({
       providers: allProviders,
-      virtualModels,
-      agyAdded: true,
       oauthInfos,
       query: '',
       filter: 'all',
+      agyAdded: true,
     });
-    expect(all.showFeatures).toBe(true);
-    expect(all.showSubagents).toBe(true);
     expect(all.showAgy).toBe(true);
-    expect(all.virtualModels.map((entry) => entry.id)).toEqual(['vm-auto']);
+    expect(all.providers).toHaveLength(4);
     expect(all.groups.flatMap((group) => group.providers.map((p) => p.id))).toHaveLength(4);
 
-    const oauthOnly = filterProviderWorkspace({
+    const oauthOnly = filterProviderList({
       providers: allProviders,
-      virtualModels,
-      agyAdded: true,
       oauthInfos,
       query: '',
       filter: 'oauth',
+      agyAdded: true,
     });
-    expect(oauthOnly.showFeatures).toBe(false);
-    expect(oauthOnly.showSubagents).toBe(false);
     expect(oauthOnly.showAgy).toBe(false);
-    expect(oauthOnly.virtualModels).toEqual([]);
+    expect(oauthOnly.providers.map((p) => p.id)).toEqual(['sub-claude', 'pool-gpt']);
     expect(oauthOnly.groups.flatMap((group) => group.providers.map((p) => p.id))).toEqual([
       'pool-gpt',
       'sub-claude',
     ]);
 
-    const apiOnly = filterProviderWorkspace({
+    const apiOnly = filterProviderList({
       providers: allProviders,
-      virtualModels,
-      agyAdded: true,
       oauthInfos,
       query: '',
       filter: 'api',
+      agyAdded: true,
     });
+    expect(apiOnly.showAgy).toBe(false);
     expect(apiOnly.groups.flatMap((group) => group.providers.map((p) => p.id))).toEqual([
       'api-ds',
       'cls-ts',
     ]);
-
-    const virtualOnly = filterProviderWorkspace({
-      providers: allProviders,
-      virtualModels,
-      agyAdded: true,
-      oauthInfos,
-      query: '',
-      filter: 'virtual',
-    });
-    expect(virtualOnly.groups).toEqual([]);
-    expect(virtualOnly.virtualModels.map((entry) => entry.id)).toEqual(['vm-auto']);
   });
 
-  it('matches across provider names, vendor labels, baseUrl, account emails, model ids, virtual names, and strategy keywords', () => {
+  it('matches across provider names, vendor labels, baseUrl, account emails, model ids, strategy keywords, and agy', () => {
     const run = (query: string) =>
-      filterProviderWorkspace({
+      filterProviderList({
         providers: allProviders,
-        virtualModels,
-        agyAdded: true,
         oauthInfos,
         query,
         filter: 'all',
+        agyAdded: true,
       });
 
-    expect(run('ALICE@ACME.DEV').groups.flatMap((g) => g.providers.map((p) => p.id))).toEqual([
-      'sub-claude',
-    ]);
-    expect(run('team@acme.dev').groups.flatMap((g) => g.providers.map((p) => p.id))).toEqual([
-      'pool-gpt',
-    ]);
-    expect(run('api.deepseek.com').groups.flatMap((g) => g.providers.map((p) => p.id))).toEqual([
-      'api-ds',
-    ]);
-    expect(run('Claude').groups.flatMap((g) => g.providers.map((p) => p.id))).toEqual([
-      'sub-claude',
-    ]);
-    expect(run('jev-latest').groups.flatMap((g) => g.providers.map((p) => p.id))).toEqual([
-      'cls-ts',
-    ]);
-    expect(run('gpt-5-codex').groups.flatMap((g) => g.providers.map((p) => p.id))).toEqual([
-      'pool-gpt',
-    ]);
-    expect(run('Smart Auto').virtualModels.map((entry) => entry.id)).toEqual(['vm-auto']);
-    expect(run('failover').groups.flatMap((g) => g.providers.map((p) => p.id))).toEqual([
-      'pool-gpt',
-    ]);
-
-    const commitHit = run('git commit');
-    expect(commitHit.showFeatures).toBe(true);
-    expect(commitHit.showSubagents).toBe(false);
-    expect(commitHit.groups).toEqual([]);
-
-    const subagentHit = run('coworker');
-    expect(subagentHit.showSubagents).toBe(true);
-    expect(subagentHit.showFeatures).toBe(false);
+    expect(run('ALICE@ACME.DEV').providers.map((p) => p.id)).toEqual(['sub-claude']);
+    expect(run('team@acme.dev').providers.map((p) => p.id)).toEqual(['pool-gpt']);
+    expect(run('api.deepseek.com').providers.map((p) => p.id)).toEqual(['api-ds']);
+    expect(run('Claude').providers.map((p) => p.id)).toEqual(['sub-claude']);
+    expect(run('jev-latest').providers.map((p) => p.id)).toEqual(['cls-ts']);
+    expect(run('gpt-5-codex').providers.map((p) => p.id)).toEqual(['pool-gpt']);
+    expect(run('failover').providers.map((p) => p.id)).toEqual(['pool-gpt']);
 
     const agyHit = run('acp');
     expect(agyHit.showAgy).toBe(true);
+    expect(agyHit.providers).toEqual([]);
     expect(agyHit.groups).toEqual([]);
+
+    expect(
+      filterProviderList({
+        providers: allProviders,
+        oauthInfos,
+        query: 'acp',
+        filter: 'all',
+        agyAdded: false,
+      }).showAgy
+    ).toBe(false);
   });
 });
 
-describe('resolveProviderTargetForRowId', () => {
+describe('resolveModelCenterReveal', () => {
   it.each([
     'providers.default-model',
     'providers.follow-last-selection',
@@ -247,239 +210,134 @@ describe('resolveProviderTargetForRowId', () => {
     'providers.auto-manage-approvals',
     'providers.models-used-by-features',
     'providers.gitCommit',
-  ])('maps %s to features', (rowId) => {
-    expect(resolveProviderTargetForRowId(rowId, allProviders, virtualModels, true)).toEqual({
-      target: { kind: 'features' },
+  ])('maps %s to features tab', (rowId) => {
+    expect(resolveModelCenterReveal(rowId, allProviders, virtualModels, true)).toEqual({
+      tab: 'features',
     });
   });
 
   it.each(['providers.let-the-agent-pick-subagent-models', 'providers.subagent-models-disabled'])(
-    'maps %s to subagents',
+    'maps %s to subagents tab',
     (rowId) => {
-      expect(resolveProviderTargetForRowId(rowId, allProviders, virtualModels, true)).toEqual({
-        target: { kind: 'subagents' },
+      expect(resolveModelCenterReveal(rowId, allProviders, virtualModels, true)).toEqual({
+        tab: 'subagents',
       });
     }
   );
 
+  it('maps providers.virtual-models to virtual tab list even when empty', () => {
+    expect(
+      resolveModelCenterReveal('providers.virtual-models', allProviders, virtualModels, true)
+    ).toEqual({ tab: 'virtual' });
+    expect(resolveModelCenterReveal('providers.virtual-models', allProviders, [], true)).toEqual({
+      tab: 'virtual',
+    });
+  });
+
   it.each([
-    'providers.virtual-models',
     'providers.name',
     'providers.primary-model',
     'providers.fast-model',
     'providers.fallback-models',
     'providers.difficulty-routing',
-  ])('maps %s to the first virtual model when present, else null', (rowId) => {
-    expect(resolveProviderTargetForRowId(rowId, allProviders, virtualModels, true)).toEqual({
-      target: { kind: 'virtual', id: 'vm-auto' },
+  ])('maps %s to first virtual model detail when present, else virtual tab', (rowId) => {
+    expect(resolveModelCenterReveal(rowId, allProviders, virtualModels, true)).toEqual({
+      tab: 'virtual',
+      virtualId: 'vm-auto',
     });
-    expect(resolveProviderTargetForRowId(rowId, allProviders, [], true)).toBeNull();
+    expect(resolveModelCenterReveal(rowId, allProviders, [], true)).toEqual({
+      tab: 'virtual',
+    });
   });
 
   it.each(['providers.agy-cli', 'providers.agy-binary-path', 'providers.agy-skip-permissions'])(
-    'maps %s to agy only when agyAdded is true',
+    'maps %s to agy detail only when agyAdded is true',
     (rowId) => {
-      expect(resolveProviderTargetForRowId(rowId, allProviders, virtualModels, true)).toEqual({
-        target: { kind: 'agy' },
+      expect(resolveModelCenterReveal(rowId, allProviders, virtualModels, true)).toEqual({
+        tab: 'providers',
+        detail: { kind: 'agy' },
       });
-      expect(resolveProviderTargetForRowId(rowId, allProviders, virtualModels, false)).toBeNull();
+      expect(resolveModelCenterReveal(rowId, allProviders, virtualModels, false)).toBeNull();
     }
   );
 
   it.each(['providers.advanced', 'providers.proxy', 'providers.proxy-url'])(
-    'maps %s to the first non-pool provider on config tab, falling back to first provider',
+    'maps %s to first non-pool provider on config tab, falling back to first provider',
     (rowId) => {
       expect(
-        resolveProviderTargetForRowId(rowId, [poolProvider, oauthProvider, apiProvider], [], false)
+        resolveModelCenterReveal(rowId, [poolProvider, oauthProvider, apiProvider], [], false)
       ).toEqual({
-        target: { kind: 'provider', id: 'sub-claude' },
-        tab: 'config',
+        tab: 'providers',
+        detail: { kind: 'provider', id: 'sub-claude' },
+        providerTab: 'config',
       });
-      expect(resolveProviderTargetForRowId(rowId, [poolProvider], [], false)).toEqual({
-        target: { kind: 'provider', id: 'pool-gpt' },
-        tab: 'config',
+      expect(resolveModelCenterReveal(rowId, [poolProvider], [], false)).toEqual({
+        tab: 'providers',
+        detail: { kind: 'provider', id: 'pool-gpt' },
+        providerTab: 'config',
       });
-      expect(resolveProviderTargetForRowId(rowId, [], [], false)).toBeNull();
+      expect(resolveModelCenterReveal(rowId, [], [], false)).toBeNull();
     }
   );
 
-  it('maps providers.proxy-url to a provider whose proxy URL row is actually rendered', () => {
+  it('maps providers.proxy-url to a provider with custom proxy mode when present', () => {
     const customProxy = makeProvider({
       id: 'api-proxied',
       proxy: { mode: 'custom', url: 'http://127.0.0.1:7890' },
     });
     expect(
-      resolveProviderTargetForRowId(
+      resolveModelCenterReveal(
         'providers.proxy-url',
         [oauthProvider, apiProvider, customProxy],
         [],
         false
       )
-    ).toEqual({ target: { kind: 'provider', id: 'api-proxied' }, tab: 'config' });
+    ).toEqual({
+      tab: 'providers',
+      detail: { kind: 'provider', id: 'api-proxied' },
+      providerTab: 'config',
+    });
   });
 
-  it('maps providers.request-headers to the first non-OAuth non-Cursor provider on config tab', () => {
+  it('maps providers.request-headers to first non-OAuth non-Cursor provider on config tab', () => {
     expect(
-      resolveProviderTargetForRowId(
+      resolveModelCenterReveal(
         'providers.request-headers',
         [poolProvider, oauthProvider, cursorProvider, apiProvider],
         [],
         false
       )
     ).toEqual({
-      target: { kind: 'provider', id: 'api-ds' },
-      tab: 'config',
+      tab: 'providers',
+      detail: { kind: 'provider', id: 'api-ds' },
+      providerTab: 'config',
     });
     expect(
-      resolveProviderTargetForRowId(
+      resolveModelCenterReveal(
         'providers.request-headers',
         [oauthProvider, cursorProvider],
         [],
         false
       )
     ).toEqual({
-      target: { kind: 'provider', id: 'sub-claude' },
-      tab: 'config',
+      tab: 'providers',
+      detail: { kind: 'provider', id: 'sub-claude' },
+      providerTab: 'config',
     });
-    expect(resolveProviderTargetForRowId('providers.request-headers', [], [], false)).toBeNull();
+    expect(resolveModelCenterReveal('providers.request-headers', [], [], false)).toBeNull();
   });
 
-  it('maps providers.<id> to matching provider and returns null for unknown rows', () => {
+  it('maps providers.<id> to provider detail and returns null for unknown rows', () => {
     expect(
-      resolveProviderTargetForRowId('providers.api-ds', allProviders, virtualModels, false)
+      resolveModelCenterReveal('providers.api-ds', allProviders, virtualModels, false)
     ).toEqual({
-      target: { kind: 'provider', id: 'api-ds' },
+      tab: 'providers',
+      detail: { kind: 'provider', id: 'api-ds' },
     });
     expect(
-      resolveProviderTargetForRowId('providers.missing', allProviders, virtualModels, false)
+      resolveModelCenterReveal('providers.missing', allProviders, virtualModels, false)
     ).toBeNull();
-    expect(resolveProviderTargetForRowId(null, allProviders, virtualModels, false)).toBeNull();
-  });
-});
-
-describe('resolveSelectedProviderTarget', () => {
-  it('preserves current target while it remains visible in filtered results', () => {
-    const filtered = filterProviderWorkspace({
-      providers: allProviders,
-      virtualModels,
-      agyAdded: true,
-      oauthInfos,
-      query: '',
-      filter: 'all',
-    });
-    const current: ProviderMasterTarget = { kind: 'subagents' };
-    expect(resolveSelectedProviderTarget(current, filtered, false)).toEqual(current);
-  });
-
-  it('follows fallback order: provider -> virtual -> agy -> features -> subagents -> null', () => {
-    const withProvider = filterProviderWorkspace({
-      providers: [apiProvider],
-      virtualModels,
-      agyAdded: true,
-      oauthInfos,
-      query: '',
-      filter: 'all',
-    });
-    expect(resolveSelectedProviderTarget(null, withProvider, false)).toEqual({
-      kind: 'provider',
-      id: 'api-ds',
-    });
-
-    const virtualOnly = filterProviderWorkspace({
-      providers: [apiProvider],
-      virtualModels,
-      agyAdded: false,
-      oauthInfos,
-      query: '',
-      filter: 'virtual',
-    });
-    expect(
-      resolveSelectedProviderTarget({ kind: 'provider', id: 'api-ds' }, virtualOnly, false)
-    ).toEqual({
-      kind: 'virtual',
-      id: 'vm-auto',
-    });
-
-    const agyOnly = filterProviderWorkspace({
-      providers: [apiProvider],
-      virtualModels: [],
-      agyAdded: true,
-      oauthInfos,
-      query: 'acp',
-      filter: 'all',
-    });
-    expect(resolveSelectedProviderTarget(null, agyOnly, false)).toEqual({ kind: 'agy' });
-
-    const featuresOnly = filterProviderWorkspace({
-      providers: [apiProvider],
-      virtualModels: [],
-      agyAdded: false,
-      oauthInfos,
-      query: 'git commit',
-      filter: 'all',
-    });
-    expect(resolveSelectedProviderTarget(null, featuresOnly, false)).toEqual({
-      kind: 'features',
-    });
-
-    const subagentsOnly = filterProviderWorkspace({
-      providers: [apiProvider],
-      virtualModels: [],
-      agyAdded: false,
-      oauthInfos,
-      query: 'coworker',
-      filter: 'all',
-    });
-    expect(resolveSelectedProviderTarget(null, subagentsOnly, false)).toEqual({
-      kind: 'subagents',
-    });
-
-    const emptySearch = filterProviderWorkspace({
-      providers: [apiProvider],
-      virtualModels: [],
-      agyAdded: false,
-      oauthInfos,
-      query: 'does-not-exist',
-      filter: 'all',
-    });
-    expect(resolveSelectedProviderTarget(null, emptySearch, false)).toBeNull();
-  });
-
-  it('shows empty state when preferEmptyState is true, but resolves matching routing targets when searching an empty workspace', () => {
-    const emptyWorkspace = filterProviderWorkspace({
-      providers: [],
-      virtualModels: [],
-      agyAdded: false,
-      oauthInfos: [],
-      query: '',
-      filter: 'all',
-    });
-    expect(resolveSelectedProviderTarget(null, emptyWorkspace, true)).toBeNull();
-    expect(resolveSelectedProviderTarget({ kind: 'features' }, emptyWorkspace, true)).toEqual({
-      kind: 'features',
-    });
-
-    const commitQuery = filterProviderWorkspace({
-      providers: [],
-      virtualModels: [],
-      agyAdded: false,
-      oauthInfos: [],
-      query: 'git commit',
-      filter: 'all',
-    });
-    expect(resolveSelectedProviderTarget(null, commitQuery, false)).toEqual({ kind: 'features' });
-
-    const coworkerQuery = filterProviderWorkspace({
-      providers: [],
-      virtualModels: [],
-      agyAdded: false,
-      oauthInfos: [],
-      query: 'coworker',
-      filter: 'all',
-    });
-    expect(resolveSelectedProviderTarget(null, coworkerQuery, false)).toEqual({
-      kind: 'subagents',
-    });
+    expect(resolveModelCenterReveal(null, allProviders, virtualModels, false)).toBeNull();
   });
 });
 
@@ -508,22 +366,5 @@ describe('enabledModelStats', () => {
         enabledModels: 3,
       }
     );
-  });
-});
-
-describe('isSameProviderTarget', () => {
-  it('compares discriminated targets by kind and id', () => {
-    expect(isSameProviderTarget({ kind: 'features' }, { kind: 'features' })).toBe(true);
-    expect(isSameProviderTarget({ kind: 'provider', id: 'a' }, { kind: 'provider', id: 'a' })).toBe(
-      true
-    );
-    expect(isSameProviderTarget({ kind: 'provider', id: 'a' }, { kind: 'provider', id: 'b' })).toBe(
-      false
-    );
-    expect(isSameProviderTarget({ kind: 'virtual', id: 'a' }, { kind: 'provider', id: 'a' })).toBe(
-      false
-    );
-    expect(isSameProviderTarget(null, null)).toBe(true);
-    expect(isSameProviderTarget(null, { kind: 'agy' })).toBe(false);
   });
 });

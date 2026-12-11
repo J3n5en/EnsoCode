@@ -1,5 +1,5 @@
 import type { OauthAccount, OauthAccountUsage, OauthProviderInfo } from '@shared/types';
-import { BadgeCheck, CircleAlert, Download, Loader2, LogOut, Plus } from 'lucide-react';
+import { ArrowUpRight, CircleAlert, Download, Loader2, LogOut, Plus } from 'lucide-react';
 import * as React from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -15,11 +15,9 @@ interface OauthProviderAccountsProps {
   loginBusy: boolean;
   onStartLogin: () => void;
   onChanged: () => Promise<void>;
-  /** 从本机 Codex 登录态导入成功后的回调；只有 openai-codex 会用到 */
   onImported?: (account: OauthAccount) => Promise<void>;
 }
 
-/** 支持从本机应用复制已登录凭证的 provider */
 const CODEX_PROVIDER_ID = 'openai-codex';
 
 function importFailureMessage(
@@ -41,7 +39,6 @@ function importFailureMessage(
   }
 }
 
-/** 统一向导订阅分支里的账号详情；授权状态本身由 OauthLoginStep 单独承载。 */
 export function OauthProviderAccounts({
   provider,
   loginBusy,
@@ -89,6 +86,7 @@ export function OauthProviderAccounts({
   };
 
   const canAddAccount = provider.accounts.length === 0 || provider.supportsMultipleAccounts;
+  const showCodexImport = provider.id === CODEX_PROVIDER_ID && onImported !== undefined;
   const busy = loginBusy || loggingOut !== null || importing;
 
   const handleImport = async () => {
@@ -108,74 +106,29 @@ export function OauthProviderAccounts({
     }
   };
 
-  return (
-    <div className="space-y-4">
-      {provider.accounts.length === 0 ? (
-        <div className="flex flex-col items-center rounded-xl bg-muted/25 px-5 py-7 text-center">
-          <span className="mb-3 flex size-10 items-center justify-center rounded-xl bg-muted/60 text-muted-foreground ring-1 ring-foreground/[0.06] ring-inset">
-            <BadgeCheck className="size-4.5" />
-          </span>
-          <p className="font-medium text-[13px] text-foreground">
-            {t('No subscription account connected')}
-          </p>
-          <p className="mt-1 max-w-xs text-[12px] text-muted-foreground leading-relaxed">
-            {t('Authorize this provider to add its available models.')}
-          </p>
-        </div>
-      ) : (
-        <div className="divide-y divide-border/50 rounded-xl bg-muted/25">
-          {provider.accounts.map((account) => (
-            <div
-              key={account.key}
-              className="flex min-w-0 items-start justify-between gap-3 px-4 py-3 transition-colors first:rounded-t-xl last:rounded-b-xl hover:bg-accent/40"
-            >
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="truncate font-medium text-[13px] text-foreground">
-                    {account.email ?? account.key}
-                  </span>
-                  {account.plan && (
-                    <Badge variant="outline" className="shrink-0 text-[10px] uppercase">
-                      {account.plan}
-                    </Badge>
-                  )}
-                </div>
-                <AccountUsageBlock info={usage[account.key]} />
-              </div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="shrink-0 text-muted-foreground hover:text-foreground"
-                disabled={busy}
-                onClick={() => void handleLogout(account.key)}
-              >
-                {loggingOut === account.key ? (
-                  <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <LogOut className="mr-1.5 h-3.5 w-3.5" />
-                )}
-                {t('Log out')}
-              </Button>
-            </div>
-          ))}
-        </div>
-      )}
+  if (provider.accounts.length === 0) {
+    return (
+      <div className="flex flex-col items-center rounded-xl bg-muted/25 px-5 py-7 text-center">
+        <p className="font-medium text-[13.5px] text-foreground">
+          {t('No subscription account connected')}
+        </p>
+        <p className="mt-1 max-w-[340px] text-muted-foreground text-xs leading-relaxed">
+          {t('Authorize this provider to add its available models.')}
+        </p>
 
-      {error && (
-        <div className="flex items-start gap-2 rounded-xl bg-destructive/8 px-3.5 py-2.5 text-destructive-text text-xs">
-          <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span className="break-words">{error}</span>
-        </div>
-      )}
+        {error && (
+          <div className="mt-3 flex w-full max-w-[360px] items-start gap-2 rounded-lg bg-destructive/8 px-3 py-2 text-left text-destructive-text text-xs">
+            <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
+            <span className="break-words">{error}</span>
+          </div>
+        )}
 
-      {canAddAccount && (
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
           <Button type="button" size="sm" disabled={busy} onClick={onStartLogin}>
-            <Plus className="mr-1.5 h-3.5 w-3.5" />
-            {provider.accounts.length === 0 ? t('Connect subscription') : t('Add another account')}
+            {t('Connect subscription')}
+            <ArrowUpRight className="size-3.5" />
           </Button>
-          {provider.id === CODEX_PROVIDER_ID && onImported && (
+          {showCodexImport && (
             <Button
               type="button"
               variant="outline"
@@ -184,13 +137,94 @@ export function OauthProviderAccounts({
               onClick={() => void handleImport()}
             >
               {importing ? (
-                <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                <Loader2 className="size-3.5 animate-spin" />
               ) : (
-                <Download className="mr-1.5 h-3.5 w-3.5" />
+                <Download className="size-3.5" />
               )}
               {t('Import from Codex')}
             </Button>
           )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium text-muted-foreground text-xs">
+          {t('Connected accounts ({{count}})', { count: provider.accounts.length })}
+        </span>
+        {(showCodexImport || canAddAccount) && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {showCodexImport && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={busy}
+                onClick={() => void handleImport()}
+              >
+                {importing ? (
+                  <Loader2 className="size-3 animate-spin" />
+                ) : (
+                  <Download className="size-3" />
+                )}
+                {t('Import from Codex')}
+              </Button>
+            )}
+            {canAddAccount && (
+              <Button type="button" size="xs" disabled={busy} onClick={onStartLogin}>
+                <Plus className="size-3" />
+                {t('Add another account')}
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="divide-y divide-border/50 rounded-xl bg-muted/25">
+        {provider.accounts.map((account) => (
+          <div
+            key={account.key}
+            className="flex min-w-0 items-start justify-between gap-3 px-4 py-3 transition-colors first:rounded-t-xl last:rounded-b-xl hover:bg-accent/40"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <span className="truncate font-medium text-[13px] text-foreground">
+                  {account.email ?? account.key}
+                </span>
+                {account.plan && (
+                  <Badge variant="outline" className="shrink-0 text-[10px] uppercase">
+                    {account.plan}
+                  </Badge>
+                )}
+              </div>
+              <AccountUsageBlock info={usage[account.key]} />
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="shrink-0 text-muted-foreground hover:text-foreground"
+              disabled={busy}
+              onClick={() => void handleLogout(account.key)}
+            >
+              {loggingOut === account.key ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <LogOut className="size-3.5" />
+              )}
+              {t('Log out')}
+            </Button>
+          </div>
+        ))}
+      </div>
+
+      {error && (
+        <div className="flex items-start gap-2 rounded-xl bg-destructive/8 px-3.5 py-2.5 text-destructive-text text-xs">
+          <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
+          <span className="break-words">{error}</span>
         </div>
       )}
     </div>

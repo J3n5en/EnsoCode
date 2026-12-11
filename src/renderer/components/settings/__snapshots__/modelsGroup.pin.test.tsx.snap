@@ -37,137 +37,6 @@ exports[`模型与服务商组设置迁移前后行为一致 > 关掉标题总�
     "row": "presets.root",
   },
   {
-    "current": "false",
-    "effects": [
-      {
-        "api": [],
-        "store": {},
-      },
-    ],
-    "kind": "checkbox",
-    "row": null,
-  },
-  {
-    "current": "true",
-    "effects": [
-      {
-        "api": [],
-        "store": {},
-      },
-    ],
-    "kind": "checkbox",
-    "row": null,
-  },
-  {
-    "current": "true",
-    "effects": [
-      {
-        "api": [],
-        "store": {},
-      },
-    ],
-    "kind": "checkbox",
-    "row": null,
-  },
-  {
-    "current": "true",
-    "effects": [
-      {
-        "api": [],
-        "store": {},
-      },
-    ],
-    "kind": "checkbox",
-    "row": null,
-  },
-  {
-    "current": "true",
-    "effects": [
-      {
-        "api": [],
-        "store": {},
-      },
-    ],
-    "kind": "checkbox",
-    "row": null,
-  },
-  {
-    "current": {},
-    "effects": [
-      "{"store":{},"api":[]}",
-      "{"store":{},"api":[]}",
-    ],
-    "kind": "choice",
-    "row": null,
-  },
-  {
-    "current": "",
-    "effects": [],
-    "kind": "input",
-    "row": null,
-  },
-  {
-    "current": "",
-    "effects": [],
-    "kind": "input",
-    "row": null,
-  },
-  {
-    "current": "",
-    "effects": [],
-    "kind": "input",
-    "row": null,
-  },
-  {
-    "current": "",
-    "effects": [],
-    "kind": "input",
-    "row": null,
-  },
-  {
-    "current": "",
-    "effects": [],
-    "kind": "input",
-    "row": null,
-  },
-  {
-    "current": "false",
-    "effects": [
-      {
-        "api": [],
-        "store": {},
-      },
-    ],
-    "kind": "switch",
-    "row": null,
-  },
-  {
-    "current": "false",
-    "effects": [
-      {
-        "api": [],
-        "store": {},
-      },
-    ],
-    "kind": "switch",
-    "row": null,
-  },
-  {
-    "current": "true",
-    "effects": [
-      {
-        "api": [],
-        "store": {
-          "disabledBuiltinAgentTypes": [
-            "scout",
-          ],
-        },
-      },
-    ],
-    "kind": "switch",
-    "row": null,
-  },
-  {
     "current": "true",
     "effects": [
       {
@@ -208,6 +77,147 @@ exports[`模型与服务商组设置迁移前后行为一致 > 关掉标题总�
               ],
               "name": "Disabled entry",
             },
+          ],
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": "providers.api",
+  },
+  {
+    "current": "false",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "providers": [
+            {
+              "api": "openai-completions",
+              "apiKey": "secret",
+              "baseUrl": "https://example.test/v1",
+              "enabled": true,
+              "id": "api",
+              "models": [
+                {
+                  "enabled": true,
+                  "id": "fast",
+                  "label": "Fast",
+                },
+                {
+                  "enabled": true,
+                  "id": "smart",
+                  "label": "Smart",
+                },
+              ],
+              "name": "API entry",
+            },
+            {
+              "api": "anthropic-messages",
+              "apiKey": "secret",
+              "baseUrl": "https://other.test",
+              "enabled": true,
+              "id": "off",
+              "models": [
+                {
+                  "enabled": true,
+                  "id": "claude",
+                },
+              ],
+              "name": "Disabled entry",
+            },
+          ],
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": "providers.off",
+  },
+  {
+    "current": "",
+    "effects": [],
+    "kind": "input",
+    "row": "providers.providers",
+  },
+  {
+    "current": "",
+    "effects": [],
+    "kind": "input",
+    "row": null,
+  },
+  {
+    "current": "",
+    "effects": [],
+    "kind": "input",
+    "row": null,
+  },
+  {
+    "current": "true",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "disabledBuiltinAgentTypes": [
+            "browser",
+          ],
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": null,
+  },
+  {
+    "current": "true",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "disabledBuiltinAgentTypes": [
+            "reviewer",
+          ],
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": null,
+  },
+  {
+    "current": "true",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "disabledBuiltinAgentTypes": [
+            "scout",
+          ],
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": null,
+  },
+  {
+    "current": "true",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "disabledBuiltinAgentTypes": [
+            "tester",
+          ],
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": null,
+  },
+  {
+    "current": "true",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "disabledBuiltinAgentTypes": [
+            "worker",
           ],
         },
       },
@@ -261,114 +271,6 @@ exports[`模型与服务商组设置迁移前后行为一致 > 每个控件的�
     "row": "presets.root",
   },
   {
-    "current": "false",
-    "effects": [
-      {
-        "api": [],
-        "store": {},
-      },
-    ],
-    "kind": "checkbox",
-    "row": null,
-  },
-  {
-    "current": "false",
-    "effects": [
-      {
-        "api": [],
-        "store": {},
-      },
-    ],
-    "kind": "checkbox",
-    "row": null,
-  },
-  {
-    "current": "false",
-    "effects": [
-      {
-        "api": [],
-        "store": {},
-      },
-    ],
-    "kind": "checkbox",
-    "row": null,
-  },
-  {
-    "current": "true",
-    "effects": [
-      {
-        "api": [],
-        "store": {},
-      },
-    ],
-    "kind": "checkbox",
-    "row": null,
-  },
-  {
-    "current": "true",
-    "effects": [
-      {
-        "api": [],
-        "store": {},
-      },
-    ],
-    "kind": "checkbox",
-    "row": null,
-  },
-  {
-    "current": {},
-    "effects": [
-      "{"store":{},"api":[]}",
-    ],
-    "kind": "choice",
-    "row": null,
-  },
-  {
-    "current": "",
-    "effects": [],
-    "kind": "input",
-    "row": null,
-  },
-  {
-    "current": "",
-    "effects": [],
-    "kind": "input",
-    "row": null,
-  },
-  {
-    "current": "",
-    "effects": [],
-    "kind": "input",
-    "row": null,
-  },
-  {
-    "current": "",
-    "effects": [],
-    "kind": "input",
-    "row": null,
-  },
-  {
-    "current": "",
-    "effects": [],
-    "kind": "input",
-    "row": null,
-  },
-  {
-    "current": "true",
-    "effects": [
-      {
-        "api": [],
-        "store": {
-          "disabledBuiltinAgentTypes": [
-            "scout",
-          ],
-        },
-      },
-    ],
-    "kind": "switch",
-    "row": null,
-  },
-  {
     "current": "true",
     "effects": [
       {
@@ -414,6 +316,72 @@ exports[`模型与服务商组设置迁移前后行为一致 > 每个控件的�
       },
     ],
     "kind": "switch",
+    "row": "providers.api",
+  },
+  {
+    "current": "false",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "providers": [
+            {
+              "api": "openai-completions",
+              "apiKey": "secret",
+              "baseUrl": "https://example.test/v1",
+              "enabled": true,
+              "id": "api",
+              "models": [
+                {
+                  "enabled": true,
+                  "id": "fast",
+                  "label": "Fast",
+                },
+                {
+                  "enabled": true,
+                  "id": "smart",
+                  "label": "Smart",
+                },
+              ],
+              "name": "API entry",
+            },
+            {
+              "api": "anthropic-messages",
+              "apiKey": "secret",
+              "baseUrl": "https://other.test",
+              "enabled": true,
+              "id": "off",
+              "models": [
+                {
+                  "enabled": true,
+                  "id": "claude",
+                },
+              ],
+              "name": "Disabled entry",
+            },
+          ],
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": "providers.off",
+  },
+  {
+    "current": "",
+    "effects": [],
+    "kind": "input",
+    "row": "providers.providers",
+  },
+  {
+    "current": "",
+    "effects": [],
+    "kind": "input",
+    "row": null,
+  },
+  {
+    "current": "",
+    "effects": [],
+    "kind": "input",
     "row": null,
   },
   {
@@ -421,7 +389,11 @@ exports[`模型与服务商组设置迁移前后行为一致 > 每个控件的�
     "effects": [
       {
         "api": [],
-        "store": {},
+        "store": {
+          "disabledBuiltinAgentTypes": [
+            "browser",
+          ],
+        },
       },
     ],
     "kind": "switch",
@@ -432,7 +404,56 @@ exports[`模型与服务商组设置迁移前后行为一致 > 每个控件的�
     "effects": [
       {
         "api": [],
-        "store": {},
+        "store": {
+          "disabledBuiltinAgentTypes": [
+            "reviewer",
+          ],
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": null,
+  },
+  {
+    "current": "true",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "disabledBuiltinAgentTypes": [
+            "scout",
+          ],
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": null,
+  },
+  {
+    "current": "true",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "disabledBuiltinAgentTypes": [
+            "tester",
+          ],
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": null,
+  },
+  {
+    "current": "true",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "disabledBuiltinAgentTypes": [
+            "worker",
+          ],
+        },
       },
     ],
     "kind": "switch",
@@ -452,6 +473,7 @@ exports[`模型与服务商组设置迁移前后行为一致 > 深链行 id 一�
   "agents.maxActiveCoworkers",
   "agents.root",
   "presets.root",
+  "providers.agy-cli",
   "providers.api",
   "providers.off",
   "providers.providers",

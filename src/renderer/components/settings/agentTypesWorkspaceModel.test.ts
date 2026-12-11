@@ -7,8 +7,7 @@ import {
   countAgentTypeFilters,
   filterAgentTypeList,
   groupAgentTypeList,
-  resolveAgentTypeInspectorView,
-  resolveSelectedAgentTypeId,
+  resolveAgentTypeDetailView,
 } from './agentTypesWorkspaceModel';
 
 const makeCustom = (
@@ -123,75 +122,41 @@ describe('agentTypesWorkspaceModel', () => {
     expect(grouped.custom.map((item) => item.id)).toEqual(['c-1']);
   });
 
-  it('prefers currentId when present, else first builtin, else general, else first item or null', () => {
-    const custom = makeCustom('c-1', 'helper');
-    const items = buildAgentTypeList([custom]);
-
-    expect(resolveSelectedAgentTypeId(items, 'c-1')).toBe('c-1');
-    expect(resolveSelectedAgentTypeId(items, null)).toBe(builtinAgentTypeId('scout'));
-    expect(resolveSelectedAgentTypeId(items, 'deleted-id')).toBe(builtinAgentTypeId('scout'));
-
-    const allBuiltinsOverridden = buildAgentTypeList(
-      BUILTIN_AGENT_TYPES.map((type, index) => makeCustom(`ov-${index}`, type.name))
-    );
-    expect(resolveSelectedAgentTypeId(allBuiltinsOverridden, null)).toBe('general');
-
-    const customOnly = filterAgentTypeList(items, '', 'custom');
-    expect(resolveSelectedAgentTypeId(customOnly, 'general')).toBe('c-1');
-
-    expect(resolveSelectedAgentTypeId([], 'c-1')).toBeNull();
-  });
-
-  it('resolves inspector view for create, general, builtin, custom, and empty selection', () => {
+  it('resolves detail view for list, create, general, builtin, custom, and deleted routes', () => {
     const custom = makeCustom('c-1', 'scout');
     const items = buildAgentTypeList([custom]);
-    const generalItem = items.find((item) => item.kind === 'general') ?? null;
-    const workerItem = items.find((item) => item.id === builtinAgentTypeId('worker')) ?? null;
-    const customItem = items.find((item) => item.id === 'c-1') ?? null;
+
+    expect(resolveAgentTypeDetailView({ kind: 'list' }, items, 'general')).toBeNull();
+
+    expect(resolveAgentTypeDetailView({ kind: 'create' }, items, 'prompt')).toEqual({
+      kind: 'create',
+      tab: 'prompt',
+    });
 
     expect(
-      resolveAgentTypeInspectorView({
-        creating: true,
-        selectedItem: workerItem,
-        tab: 'prompt',
-      })
-    ).toEqual({ kind: 'create', tab: 'prompt' });
-
-    expect(
-      resolveAgentTypeInspectorView({
-        creating: true,
-        createDefaults: BUILTIN_AGENT_TYPES[0],
-        selectedItem: workerItem,
-        tab: 'general',
-      })
+      resolveAgentTypeDetailView(
+        { kind: 'create', defaults: BUILTIN_AGENT_TYPES[0] },
+        items,
+        'general'
+      )
     ).toEqual({ kind: 'create', defaults: BUILTIN_AGENT_TYPES[0], tab: 'general' });
 
-    expect(
-      resolveAgentTypeInspectorView({
-        creating: false,
-        selectedItem: generalItem,
-        tab: 'abilities',
-      })
-    ).toEqual({ kind: 'general' });
+    expect(resolveAgentTypeDetailView({ kind: 'item', id: 'general' }, items, 'abilities')).toEqual(
+      { kind: 'general' }
+    );
 
     expect(
-      resolveAgentTypeInspectorView({
-        creating: false,
-        selectedItem: workerItem,
-        tab: 'general',
-      })
+      resolveAgentTypeDetailView(
+        { kind: 'item', id: builtinAgentTypeId('worker') },
+        items,
+        'general'
+      )
     ).toEqual({
       kind: 'builtin',
       builtin: BUILTIN_AGENT_TYPES.find((type) => type.name === 'worker'),
     });
 
-    expect(
-      resolveAgentTypeInspectorView({
-        creating: false,
-        selectedItem: customItem,
-        tab: 'abilities',
-      })
-    ).toEqual({
+    expect(resolveAgentTypeDetailView({ kind: 'item', id: 'c-1' }, items, 'abilities')).toEqual({
       kind: 'custom',
       entry: custom,
       overridesBuiltin: true,
@@ -199,11 +164,15 @@ describe('agentTypesWorkspaceModel', () => {
     });
 
     expect(
-      resolveAgentTypeInspectorView({
-        creating: false,
-        selectedItem: null,
-        tab: 'general',
-      })
+      resolveAgentTypeDetailView({ kind: 'item', id: 'deleted-id' }, items, 'general')
+    ).toBeNull();
+
+    expect(
+      resolveAgentTypeDetailView(
+        { kind: 'item', id: builtinAgentTypeId('scout') },
+        items,
+        'general'
+      )
     ).toBeNull();
   });
 });

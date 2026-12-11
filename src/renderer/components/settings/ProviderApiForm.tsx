@@ -536,6 +536,7 @@ export function ProviderApiForm({
   const showConfig = activeSection === 'all' || activeSection === 'config';
   const showModels = activeSection === 'all' || activeSection === 'models';
   const isInline = layout === 'inline';
+  const inlineContainerClass = activeSection !== 'all' ? 'mx-auto w-full max-w-[920px]' : undefined;
 
   const configContent = (
     <>
@@ -1210,14 +1211,23 @@ export function ProviderApiForm({
   return (
     <>
       {isInline ? (
-        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5">{body}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 max-sm:px-4">
+          <div className={cn('space-y-5', inlineContainerClass)}>{body}</div>
+        </div>
       ) : (
         <DialogPanel className="space-y-4">{body}</DialogPanel>
       )}
 
       {isInline ? (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-border/60 border-t bg-background px-6 py-3">
-          {footerContent}
+        <div className="shrink-0 border-border/60 border-t bg-background px-6 py-3 max-sm:px-4">
+          <div
+            className={cn(
+              'flex flex-wrap items-center justify-between gap-2',
+              inlineContainerClass
+            )}
+          >
+            {footerContent}
+          </div>
         </div>
       ) : (
         <DialogFooter className="sm:justify-between">{footerContent}</DialogFooter>

@@ -118,7 +118,6 @@ function MemberPicker({
   );
 }
 
-/** 分类来源：关/默认 · 快模型裁判 · pi 分类器（只在有可用分类器 provider 时出现） */
 export function ClassifierSourceField({
   value,
   onChange,
@@ -591,12 +590,14 @@ export function useVirtualModelSeed(): {
 
 interface VirtualModelInspectorPanelProps {
   entry: VirtualModelEntry;
-  onMobileBack?: () => void;
+  onBack?: () => void;
+  onDeleted?: () => void;
 }
 
 export function VirtualModelInspectorPanel({
   entry,
-  onMobileBack,
+  onBack,
+  onDeleted,
 }: VirtualModelInspectorPanelProps) {
   const { t } = useI18n();
   const updateEntry = useSettingsStore((state) => state.updateVirtualModel);
@@ -608,78 +609,90 @@ export function VirtualModelInspectorPanel({
   const update = (updates: Partial<Omit<VirtualModelEntry, 'id'>>) =>
     updateEntry(entry.id, updates);
 
+  const controls = (
+    <div className="flex shrink-0 items-center gap-1.5">
+      <SettingsButton
+        size="icon"
+        variant="ghost"
+        aria-label={t('Delete')}
+        title={t('Delete')}
+        className="text-muted-foreground hover:text-destructive"
+        onClick={() => setConfirmRemove(true)}
+      >
+        <Trash2 className="size-4" />
+      </SettingsButton>
+      <div className="mx-1 h-5 w-px bg-border/70" />
+      <Switch
+        aria-label={t('Enable virtual model')}
+        checked={entry.enabled}
+        onCheckedChange={(enabled) => update({ enabled })}
+      />
+    </div>
+  );
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {onMobileBack && (
-        <div className="shrink-0 border-border/50 border-b px-4 py-2 md:hidden">
-          <SettingsButton size="xs" variant="ghost" onClick={onMobileBack}>
-            <ArrowLeft className="size-3.5" />
-            {t('Back to list')}
-          </SettingsButton>
-        </div>
-      )}
-
-      <div className="shrink-0 border-border/60 border-b px-7 pt-6 pb-4 max-sm:px-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="flex min-w-0 flex-1 items-start gap-3.5">
-            <span
-              className={cn(
-                'flex size-10 shrink-0 items-center justify-center rounded-xl bg-muted/60 ring-1 ring-foreground/[0.06] ring-inset',
-                entry.enabled ? 'text-foreground/85' : 'text-muted-foreground/70'
-              )}
-            >
-              <GitBranch className="size-4" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2
-                  className={cn(
-                    'truncate font-semibold text-[17px] leading-6 tracking-[-0.015em]',
-                    !entry.enabled && 'text-muted-foreground'
-                  )}
-                >
-                  {entry.name || 'Auto'}
-                </h2>
-                <Badge variant="secondary" className="font-normal text-[11px]">
-                  {t('Virtual')}
-                </Badge>
-                {!entry.enabled && (
-                  <Badge variant="outline" className="font-normal text-[11px]">
-                    {t('Disabled')}
-                  </Badge>
-                )}
-              </div>
-              <p className="mt-0.5 text-[12px] text-muted-foreground leading-relaxed">
-                {t(
-                  'A virtual model appears as one model in the picker and routes each request to a real model: fallbacks on rate limits or outages, image-capable or larger-context members when needed, and the fast model for summaries.'
-                )}
-              </p>
+      <div className="shrink-0 border-border/60 border-b px-6 pt-4 pb-4 max-sm:px-4">
+        <div className="mx-auto w-full max-w-[920px]">
+          {onBack && (
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3">
+              <SettingsButton
+                size="xs"
+                variant="ghost"
+                className="-ml-2 text-muted-foreground hover:text-foreground"
+                onClick={onBack}
+              >
+                <ArrowLeft className="size-3.5" />
+                {t('Back to virtual models')}
+              </SettingsButton>
+              {controls}
             </div>
-          </div>
+          )}
 
-          <div className="flex shrink-0 items-center gap-1.5">
-            <SettingsButton
-              size="icon"
-              variant="ghost"
-              aria-label={t('Delete')}
-              title={t('Delete')}
-              className="text-muted-foreground hover:text-destructive"
-              onClick={() => setConfirmRemove(true)}
-            >
-              <Trash2 className="size-4" />
-            </SettingsButton>
-            <div className="mx-1 h-5 w-px bg-border/70" />
-            <Switch
-              aria-label={t('Enable virtual model')}
-              checked={entry.enabled}
-              onCheckedChange={(enabled) => update({ enabled })}
-            />
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex min-w-0 flex-1 items-start gap-3.5">
+              <span
+                className={cn(
+                  'flex size-10 shrink-0 items-center justify-center rounded-xl bg-muted/60 ring-1 ring-foreground/[0.06] ring-inset',
+                  entry.enabled ? 'text-foreground/85' : 'text-muted-foreground/70'
+                )}
+              >
+                <GitBranch className="size-4" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2
+                    className={cn(
+                      'truncate font-semibold text-[17px] leading-6 tracking-[-0.015em]',
+                      !entry.enabled && 'text-muted-foreground'
+                    )}
+                  >
+                    {entry.name || 'Auto'}
+                  </h2>
+                  <Badge variant="secondary" className="font-normal text-[11px]">
+                    {t('Virtual')}
+                  </Badge>
+                  {!entry.enabled && (
+                    <Badge variant="outline" className="font-normal text-[11px]">
+                      {t('Disabled')}
+                    </Badge>
+                  )}
+                </div>
+                <p className="mt-0.5 text-[12px] text-muted-foreground leading-relaxed">
+                  {t(
+                    'A virtual model appears as one model in the picker and routes each request to a real model: fallbacks on rate limits or outages, image-capable or larger-context members when needed, and the fast model for summaries.'
+                  )}
+                </p>
+              </div>
+            </div>
+
+            {!onBack && controls}
           </div>
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-7 py-5 max-sm:px-4">
-        <div className="max-w-3xl space-y-3" data-slot="virtual-model-card">
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6 max-sm:px-4">
+        <div className="mx-auto w-full max-w-[920px] space-y-3" data-slot="virtual-model-card">
           <SettingsSection flush rowId="providers.virtual-models">
             <VirtualModelFields
               entry={entry}
@@ -703,7 +716,10 @@ export function VirtualModelInspectorPanel({
           { name: entry.name }
         )}
         confirmLabel={t('Delete')}
-        onConfirm={() => removeEntry(entry.id)}
+        onConfirm={() => {
+          removeEntry(entry.id);
+          onDeleted?.();
+        }}
       />
     </div>
   );

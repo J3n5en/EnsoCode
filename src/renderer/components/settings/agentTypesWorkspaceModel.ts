@@ -22,6 +22,11 @@ export type AgentTypeListItem =
   | { kind: 'builtin'; id: string; builtin: Omit<AgentTypeEntry, 'id'> }
   | { kind: 'custom'; id: string; entry: AgentTypeEntry; overridesBuiltin: boolean };
 
+export type AgentTypeDetailRoute =
+  | { kind: 'list' }
+  | { kind: 'item'; id: string }
+  | { kind: 'create'; defaults?: Omit<AgentTypeEntry, 'id'> };
+
 export type AgentTypeInspectorView =
   | { kind: 'general' }
   | { kind: 'builtin'; builtin: Omit<AgentTypeEntry, 'id'> }
@@ -168,44 +173,41 @@ export function groupAgentTypeList(items: readonly AgentTypeListItem[]): {
   return { builtin, custom };
 }
 
-export function resolveSelectedAgentTypeId(
-  items: readonly AgentTypeListItem[],
-  currentId: string | null
-): string | null {
-  if (currentId !== null && items.some((item) => item.id === currentId)) return currentId;
-  const firstBuiltin = items.find((item) => item.kind === 'builtin');
-  if (firstBuiltin) return firstBuiltin.id;
-  const general = items.find((item) => item.kind === 'general');
-  if (general) return general.id;
-  return items[0]?.id ?? null;
-}
-
-export function resolveAgentTypeInspectorView(input: {
-  creating: boolean;
-  createDefaults?: Omit<AgentTypeEntry, 'id'>;
-  selectedItem: AgentTypeListItem | null;
-  tab: AgentTypeEditorTab;
-}): AgentTypeInspectorView | null {
-  if (input.creating) {
-    return input.createDefaults !== undefined
-      ? { kind: 'create', defaults: input.createDefaults, tab: input.tab }
-      : { kind: 'create', tab: input.tab };
-  }
-  if (input.selectedItem === null) return null;
-  switch (input.selectedItem.kind) {
-    case 'general':
-      return { kind: 'general' };
-    case 'builtin':
-      return { kind: 'builtin', builtin: input.selectedItem.builtin };
-    case 'custom':
-      return {
-        kind: 'custom',
-        entry: input.selectedItem.entry,
-        overridesBuiltin: input.selectedItem.overridesBuiltin,
-        tab: input.tab,
-      };
+export function resolveAgentTypeDetailView(
+  route: AgentTypeDetailRoute,
+  allItems: readonly AgentTypeListItem[],
+  tab: AgentTypeEditorTab
+): AgentTypeInspectorView | null {
+  switch (route.kind) {
+    case 'list':
+      return null;
+    case 'create':
+      return route.defaults !== undefined
+        ? { kind: 'create', defaults: route.defaults, tab }
+        : { kind: 'create', tab };
+    case 'item': {
+      const item = allItems.find((candidate) => candidate.id === route.id);
+      if (!item) return null;
+      switch (item.kind) {
+        case 'general':
+          return { kind: 'general' };
+        case 'builtin':
+          return { kind: 'builtin', builtin: item.builtin };
+        case 'custom':
+          return {
+            kind: 'custom',
+            entry: item.entry,
+            overridesBuiltin: item.overridesBuiltin,
+            tab,
+          };
+        default: {
+          const _exhaustive: never = item;
+          return _exhaustive;
+        }
+      }
+    }
     default: {
-      const _exhaustive: never = input.selectedItem;
+      const _exhaustive: never = route;
       return _exhaustive;
     }
   }

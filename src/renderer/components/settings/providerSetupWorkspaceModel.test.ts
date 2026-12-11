@@ -1,8 +1,9 @@
-import type { ProviderDefinition } from '@shared/providerCatalog';
+import { type ProviderDefinition, STATIC_PROVIDER_DEFINITIONS } from '@shared/providerCatalog';
 import { describe, expect, it } from 'vitest';
 import {
-  countProviderSetupFilters,
-  filterProviderSetupCatalog,
+  orderProviderSetupDefinitions,
+  PRIMARY_PROVIDER_SETUP_IDS,
+  partitionProviderSetupCatalog,
   resolveProviderSetupMethod,
   resolveProviderSetupTarget,
 } from './providerSetupWorkspaceModel';
@@ -11,6 +12,15 @@ const customDef: ProviderDefinition = {
   id: '__custom',
   label: 'Custom',
   defaultApi: 'openai-completions',
+  supportsApiKey: true,
+};
+
+const anthropicDef: ProviderDefinition = {
+  id: 'anthropic',
+  label: 'Anthropic',
+  oauthProviderId: 'anthropic',
+  defaultApi: 'anthropic-messages',
+  defaultBaseUrl: 'https://api.anthropic.com',
   supportsApiKey: true,
 };
 
@@ -38,7 +48,22 @@ const ultraDef: ProviderDefinition = {
   supportsApiKey: false,
 };
 
-const catalog: readonly ProviderDefinition[] = [customDef, openaiDef, deepseekDef, ultraDef];
+const moonshotDef: ProviderDefinition = {
+  id: 'moonshot',
+  label: 'Moonshot',
+  defaultApi: 'openai-completions',
+  defaultBaseUrl: 'https://api.moonshot.ai/v1',
+  supportsApiKey: true,
+};
+
+const catalog: readonly ProviderDefinition[] = [
+  moonshotDef,
+  deepseekDef,
+  openaiDef,
+  ultraDef,
+  customDef,
+  anthropicDef,
+];
 
 const zhMap: Record<string, string> = {
   Custom: '自定义',
@@ -49,82 +74,100 @@ const zhMap: Record<string, string> = {
 };
 const translate = (label: string) => zhMap[label] ?? label;
 
-describe('countProviderSetupFilters', () => {
-  it('counts all, oauth, api-key, and local cli across mixed definitions', () => {
-    expect(countProviderSetupFilters(catalog)).toEqual({
-      all: 5,
-      oauth: 2,
-      'api-key': 3,
-      cli: 1,
-    });
-  });
-
-  it('still counts Agy CLI when definitions are empty', () => {
-    expect(countProviderSetupFilters([])).toEqual({
-      all: 1,
-      oauth: 0,
-      'api-key': 0,
-      cli: 1,
-    });
+describe('PRIMARY_PROVIDER_SETUP_IDS', () => {
+  it('puts Custom (__custom) first with 8 curated primary slots', () => {
+    expect(PRIMARY_PROVIDER_SETUP_IDS).toEqual([
+      '__custom',
+      'anthropic',
+      'openai',
+      'cursor',
+      'google',
+      'xai',
+      'deepseek',
+      'openrouter',
+    ]);
   });
 });
 
-describe('filterProviderSetupCatalog', () => {
-  it('filters by category accurately', () => {
-    expect(filterProviderSetupCatalog(catalog, '', 'all', translate)).toEqual({
-      definitions: [customDef, openaiDef, deepseekDef, ultraDef],
-      showAgy: true,
-    });
-    expect(filterProviderSetupCatalog(catalog, '', 'oauth', translate)).toEqual({
-      definitions: [openaiDef, ultraDef],
-      showAgy: false,
-    });
-    expect(filterProviderSetupCatalog(catalog, '', 'api-key', translate)).toEqual({
-      definitions: [customDef, openaiDef, deepseekDef],
-      showAgy: false,
-    });
-    expect(filterProviderSetupCatalog(catalog, '', 'cli', translate)).toEqual({
-      definitions: [],
-      showAgy: true,
+describe('orderProviderSetupDefinitions', () => {
+  it('places __custom first, followed by primary IDs in curated order, then remaining in catalog order', () => {
+    expect(orderProviderSetupDefinitions(catalog).map((d) => d.id)).toEqual([
+      '__custom',
+      'anthropic',
+      'openai',
+      'deepseek',
+      'moonshot',
+      'google-ai-ultra',
+    ]);
+  });
+});
+
+describe('partitionProviderSetupCatalog', () => {
+  it('partitions full static catalog into 8 primary slots (__custom first) and remaining more slots with Agy', () => {
+    const result = partitionProviderSetupCatalog(STATIC_PROVIDER_DEFINITIONS, '   ', translate);
+    expect(result.matches).toBeNull();
+    expect(result.showAgyInMore).toBe(true);
+    expect(result.primary.map((d) => d.id)).toEqual([...PRIMARY_PROVIDER_SETUP_IDS]);
+    expect(result.more.map((d) => d.id)).toContain('typesafe');
+    expect(result.more.map((d) => d.id)).toContain('moonshot');
+  });
+
+  it('partitions smaller mixed catalogs cleanly without promoting non-primary entries into primary', () => {
+    const result = partitionProviderSetupCatalog(catalog, '', translate);
+    expect(result).toEqual({
+      primary: [customDef, anthropicDef, openaiDef, deepseekDef],
+      more: [moonshotDef, ultraDef],
+      showAgyInMore: true,
+      matches: null,
     });
   });
 
-  it('matches id, oauthProviderId, raw label, translated label, method labels, and agy cli', () => {
+  it('falls back to up to 8 entries when no curated primary IDs exist in the catalog', () => {
+    const result = partitionProviderSetupCatalog([moonshotDef, ultraDef], '', translate);
+    expect(result).toEqual({
+      primary: [moonshotDef, ultraDef],
+      more: [],
+      showAgyInMore: true,
+      matches: null,
+    });
+  });
+
+  it('matches across all definitions and Agy CLI when query is non-empty', () => {
+    const byCodex = partitionProviderSetupCatalog(catalog, '  codex ', translate);
+    expect(byCodex.primary).toEqual([]);
+    expect(byCodex.more).toEqual([]);
+    expect(byCodex.showAgyInMore).toBe(false);
+    expect(byCodex.matches).toEqual({ definitions: [openaiDef], showAgy: false });
+
     expect(
-      filterProviderSetupCatalog(catalog, '  codex ', 'all', translate).definitions.map((d) => d.id)
-    ).toEqual(['openai']);
-    expect(
-      filterProviderSetupCatalog(catalog, '自定义', 'all', translate).definitions.map((d) => d.id)
+      partitionProviderSetupCatalog(catalog, '自定义', translate).matches?.definitions.map(
+        (d) => d.id
+      )
     ).toEqual(['__custom']);
-    expect(
-      filterProviderSetupCatalog(catalog, 'deepseek', 'all', translate).definitions.map((d) => d.id)
-    ).toEqual(['deepseek']);
-    expect(
-      filterProviderSetupCatalog(catalog, '订阅', 'all', translate).definitions.map((d) => d.id)
-    ).toEqual(['openai', 'google-ai-ultra']);
-    expect(
-      filterProviderSetupCatalog(catalog, 'api key', 'all', translate).definitions.map((d) => d.id)
-    ).toEqual(['__custom', 'openai', 'deepseek']);
-    expect(filterProviderSetupCatalog(catalog, 'agy cli', 'all', translate)).toEqual({
-      definitions: [],
-      showAgy: true,
-    });
-    expect(filterProviderSetupCatalog(catalog, '本地命令行', 'all', translate)).toEqual({
-      definitions: [],
-      showAgy: true,
-    });
-  });
 
-  it('intersects filter and query cleanly', () => {
-    expect(filterProviderSetupCatalog(catalog, 'agy', 'oauth', translate)).toEqual({
+    expect(
+      partitionProviderSetupCatalog(catalog, '订阅', translate).matches?.definitions.map(
+        (d) => d.id
+      )
+    ).toEqual(['anthropic', 'openai', 'google-ai-ultra']);
+
+    expect(
+      partitionProviderSetupCatalog(catalog, 'api key', translate).matches?.definitions.map(
+        (d) => d.id
+      )
+    ).toEqual(['__custom', 'anthropic', 'openai', 'deepseek', 'moonshot']);
+
+    expect(partitionProviderSetupCatalog(catalog, 'agy cli', translate).matches).toEqual({
       definitions: [],
-      showAgy: false,
+      showAgy: true,
     });
-    expect(filterProviderSetupCatalog(catalog, 'deepseek', 'oauth', translate)).toEqual({
+
+    expect(partitionProviderSetupCatalog(catalog, '本地命令行', translate).matches).toEqual({
       definitions: [],
-      showAgy: false,
+      showAgy: true,
     });
-    expect(filterProviderSetupCatalog(catalog, 'unknown-vendor', 'all', translate)).toEqual({
+
+    expect(partitionProviderSetupCatalog(catalog, 'unknown-vendor', translate).matches).toEqual({
       definitions: [],
       showAgy: false,
     });
@@ -132,41 +175,33 @@ describe('filterProviderSetupCatalog', () => {
 });
 
 describe('resolveProviderSetupTarget', () => {
-  it('keeps current definition target when still present in filtered list', () => {
+  it('keeps current target when still valid', () => {
     expect(
-      resolveProviderSetupTarget(
-        { kind: 'definition', id: 'deepseek' },
-        { definitions: [openaiDef, deepseekDef], showAgy: true }
-      )
+      resolveProviderSetupTarget({ kind: 'definition', id: 'deepseek' }, [customDef, deepseekDef])
     ).toEqual({ kind: 'definition', id: 'deepseek' });
+    expect(resolveProviderSetupTarget({ kind: 'agy' }, [customDef])).toEqual({ kind: 'agy' });
   });
 
-  it('keeps agy target when showAgy remains true', () => {
+  it('falls back to first definition, then agy, then null when agy is disallowed', () => {
     expect(
-      resolveProviderSetupTarget({ kind: 'agy' }, { definitions: [openaiDef], showAgy: true })
-    ).toEqual({ kind: 'agy' });
-  });
+      resolveProviderSetupTarget({ kind: 'definition', id: 'missing' }, [customDef, openaiDef])
+    ).toEqual({ kind: 'definition', id: '__custom' });
 
-  it('falls back to first definition, then agy, then null', () => {
-    expect(
-      resolveProviderSetupTarget(
-        { kind: 'definition', id: 'missing' },
-        { definitions: [openaiDef, deepseekDef], showAgy: true }
-      )
-    ).toEqual({ kind: 'definition', id: 'openai' });
+    expect(resolveProviderSetupTarget(null, [customDef, openaiDef])).toEqual({
+      kind: 'definition',
+      id: '__custom',
+    });
 
-    expect(
-      resolveProviderSetupTarget(
-        { kind: 'definition', id: 'openai' },
-        { definitions: [], showAgy: true }
-      )
-    ).toEqual({ kind: 'agy' });
+    expect(resolveProviderSetupTarget({ kind: 'definition', id: 'openai' }, [])).toEqual({
+      kind: 'agy',
+    });
 
-    expect(
-      resolveProviderSetupTarget({ kind: 'agy' }, { definitions: [openaiDef], showAgy: false })
-    ).toEqual({ kind: 'definition', id: 'openai' });
+    expect(resolveProviderSetupTarget({ kind: 'agy' }, [openaiDef], { allowAgy: false })).toEqual({
+      kind: 'definition',
+      id: 'openai',
+    });
 
-    expect(resolveProviderSetupTarget(null, { definitions: [], showAgy: false })).toBeNull();
+    expect(resolveProviderSetupTarget(null, [], { allowAgy: false })).toBeNull();
   });
 });
 

@@ -10,26 +10,22 @@ import { normalizeProviderProxy } from '@shared/providers/providerProxy';
 import type { ModelProvider, OauthProviderInfo } from '@shared/types';
 import type { VirtualModelEntry } from '@shared/virtualModels';
 
-export type ProviderWorkspaceFilter = 'all' | 'oauth' | 'api' | 'virtual';
+export type ModelCenterTab = 'providers' | 'features' | 'virtual' | 'subagents';
 
-export type ProviderMasterTarget =
-  | { kind: 'features' }
-  | { kind: 'subagents' }
-  | { kind: 'virtual'; id: string }
-  | { kind: 'provider'; id: string }
-  | { kind: 'agy' };
+export type ProviderListFilter = 'all' | 'oauth' | 'api';
+
+export type ProviderDetailTarget = { kind: 'provider'; id: string } | { kind: 'agy' };
 
 export type ProviderInspectorTab = 'models' | 'config';
 
-export interface ResolvedProviderRowTarget {
-  target: ProviderMasterTarget;
-  tab?: ProviderInspectorTab;
-}
+export type ModelCenterReveal =
+  | { tab: 'providers'; detail?: ProviderDetailTarget; providerTab?: ProviderInspectorTab }
+  | { tab: 'features' }
+  | { tab: 'virtual'; virtualId?: string }
+  | { tab: 'subagents' };
 
-export interface FilteredProviderWorkspace {
-  showFeatures: boolean;
-  showSubagents: boolean;
-  virtualModels: VirtualModelEntry[];
+export interface FilteredProviderList {
+  providers: ModelProvider[];
   groups: ProviderGroup[];
   showAgy: boolean;
 }
@@ -55,8 +51,9 @@ const SUBAGENT_ROW_IDS = new Set([
   'providers.subagent-models-disabled',
 ]);
 
-const VIRTUAL_ROW_IDS = new Set([
-  'providers.virtual-models',
+const VIRTUAL_LIST_ROW_ID = 'providers.virtual-models';
+
+const VIRTUAL_FIELD_ROW_IDS = new Set([
   'providers.name',
   'providers.primary-model',
   'providers.fast-model',
@@ -76,61 +73,26 @@ const PROVIDER_PROXY_ROW_IDS = new Set([
   'providers.proxy-url',
 ]);
 
+const PROVIDER_LIST_ROW_IDS = new Set([
+  'providers.providers',
+  'providers.create-chatgpt-account-pool',
+]);
+
 const REQUEST_HEADERS_ROW_ID = 'providers.request-headers';
 
-const FEATURE_KEYWORDS = [
-  'feature models',
-  'models used by features',
-  'defaults & routing',
-  'default model',
-  'follow last selection',
-  'image generation',
-  'title summary',
-  'tool batch',
-  'approval reviewer',
-  'assistant approval',
-  'git commit',
+const AGY_KEYWORDS = [
+  'agy',
+  'agy cli',
+  'agy cli (experimental)',
+  'acp',
+  'experimental',
+  'local cli',
 ];
 
-const SUBAGENT_KEYWORDS = [
-  'subagent model pool',
-  'subagent',
-  'coworker',
-  'defaults & routing',
-  'fallback',
-];
-
-const AGY_KEYWORDS = ['agy', 'agy cli', 'acp', 'experimental', 'local cli'];
-
-const VIRTUAL_KEYWORDS = ['virtual', 'routing', 'fallback', 'difficulty', 'classifier', 'auto'];
-
-export function isSameProviderTarget(
-  a: ProviderMasterTarget | null,
-  b: ProviderMasterTarget | null
-): boolean {
-  if (a === b) return true;
-  if (!a || !b || a.kind !== b.kind) return false;
-  switch (a.kind) {
-    case 'features':
-    case 'subagents':
-    case 'agy':
-      return true;
-    case 'provider':
-      return b.kind === 'provider' && a.id === b.id;
-    case 'virtual':
-      return b.kind === 'virtual' && a.id === b.id;
-    default: {
-      const _exhaustive: never = a;
-      return _exhaustive;
-    }
-  }
-}
-
-export function countProviderWorkspaceFilters(
+export function countProviderListFilters(
   providers: readonly ModelProvider[],
-  virtualModels: readonly VirtualModelEntry[],
-  agyAdded: boolean
-): Record<ProviderWorkspaceFilter, number> {
+  agyAdded = false
+): Record<ProviderListFilter, number> {
   let oauth = 0;
   let api = 0;
   for (const provider of providers) {
@@ -138,10 +100,9 @@ export function countProviderWorkspaceFilters(
     else api += 1;
   }
   return {
-    all: providers.length + virtualModels.length + (agyAdded ? 1 : 0),
+    all: providers.length + (agyAdded ? 1 : 0),
     oauth,
     api,
-    virtual: virtualModels.length,
   };
 }
 
@@ -198,61 +159,30 @@ function providerMatchesQuery(
   return matchesAny(fields, query);
 }
 
-function virtualModelMatchesQuery(entry: VirtualModelEntry, query: string): boolean {
-  if (!query) return true;
-  const fields: Array<string | undefined> = [
-    entry.name,
-    entry.id,
-    entry.primary.modelId,
-    entry.primary.providerId,
-    entry.fast?.modelId,
-    entry.fast?.providerId,
-    entry.classifier?.source,
-    entry.classifier?.model.modelId,
-    ...entry.fallbacks.flatMap((ref) => [ref.modelId, ref.providerId]),
-    ...VIRTUAL_KEYWORDS,
-  ];
-  return matchesAny(fields, query);
-}
-
-export function filterProviderWorkspace(input: {
+export function filterProviderList(input: {
   providers: readonly ModelProvider[];
-  virtualModels: readonly VirtualModelEntry[];
-  agyAdded: boolean;
   oauthInfos: readonly OauthProviderInfo[];
   query: string;
-  filter: ProviderWorkspaceFilter;
-}): FilteredProviderWorkspace {
+  filter: ProviderListFilter;
+  agyAdded?: boolean;
+}): FilteredProviderList {
   const query = input.query.trim().toLowerCase();
   const { filter } = input;
 
-  const showFeatures =
-    filter === 'all' && (!query || FEATURE_KEYWORDS.some((kw) => kw.includes(query)));
-  const showSubagents =
-    filter === 'all' && (!query || SUBAGENT_KEYWORDS.some((kw) => kw.includes(query)));
+  const providers = input.providers.filter((provider) => {
+    if (filter === 'oauth' && !provider.oauthAccountKey) return false;
+    if (filter === 'api' && provider.oauthAccountKey) return false;
+    return providerMatchesQuery(provider, input.oauthInfos, query);
+  });
+
   const showAgy =
-    filter === 'all' && input.agyAdded && (!query || AGY_KEYWORDS.some((kw) => kw.includes(query)));
-
-  const virtualModels =
-    filter === 'all' || filter === 'virtual'
-      ? input.virtualModels.filter((entry) => virtualModelMatchesQuery(entry, query))
-      : [];
-
-  let groups: ProviderGroup[] = [];
-  if (filter !== 'virtual') {
-    const filteredProviders = input.providers.filter((provider) => {
-      if (filter === 'oauth' && !provider.oauthAccountKey) return false;
-      if (filter === 'api' && provider.oauthAccountKey) return false;
-      return providerMatchesQuery(provider, input.oauthInfos, query);
-    });
-    groups = groupProviders(filteredProviders, input.oauthInfos);
-  }
+    filter === 'all' &&
+    Boolean(input.agyAdded) &&
+    (!query || AGY_KEYWORDS.some((kw) => kw.includes(query)));
 
   return {
-    showFeatures,
-    showSubagents,
-    virtualModels,
-    groups,
+    providers,
+    groups: groupProviders(providers, input.oauthInfos),
     showAgy,
   };
 }
@@ -263,26 +193,31 @@ function supportsRequestHeaders(provider: ModelProvider): boolean {
   );
 }
 
-export function resolveProviderTargetForRowId(
+export function resolveModelCenterReveal(
   rowId: string | null | undefined,
   providers: readonly ModelProvider[],
   virtualModels: readonly VirtualModelEntry[],
   agyAdded: boolean
-): ResolvedProviderRowTarget | null {
+): ModelCenterReveal | null {
   if (!rowId) return null;
-  if (FEATURE_ROW_IDS.has(rowId)) return { target: { kind: 'features' } };
-  if (SUBAGENT_ROW_IDS.has(rowId)) return { target: { kind: 'subagents' } };
-  if (VIRTUAL_ROW_IDS.has(rowId)) {
-    return virtualModels[0] ? { target: { kind: 'virtual', id: virtualModels[0].id } } : null;
+  if (FEATURE_ROW_IDS.has(rowId)) return { tab: 'features' };
+  if (SUBAGENT_ROW_IDS.has(rowId)) return { tab: 'subagents' };
+  if (rowId === VIRTUAL_LIST_ROW_ID) return { tab: 'virtual' };
+  if (VIRTUAL_FIELD_ROW_IDS.has(rowId)) {
+    const first = virtualModels[0];
+    return first ? { tab: 'virtual', virtualId: first.id } : { tab: 'virtual' };
   }
-  if (AGY_ROW_IDS.has(rowId)) return agyAdded ? { target: { kind: 'agy' } } : null;
+  if (AGY_ROW_IDS.has(rowId)) {
+    return agyAdded ? { tab: 'providers', detail: { kind: 'agy' } } : null;
+  }
 
   if (rowId === REQUEST_HEADERS_ROW_ID) {
     const match = providers.find(supportsRequestHeaders) ?? providers[0];
-    return match ? { target: { kind: 'provider', id: match.id }, tab: 'config' } : null;
+    return match
+      ? { tab: 'providers', detail: { kind: 'provider', id: match.id }, providerTab: 'config' }
+      : null;
   }
   if (PROVIDER_PROXY_ROW_IDS.has(rowId)) {
-    // 代理地址行只在自定义代理模式下渲染，优先落到真有这一行的服务商
     const customProxy =
       rowId === 'providers.proxy-url'
         ? providers.find(
@@ -293,58 +228,19 @@ export function resolveProviderTargetForRowId(
         : undefined;
     const match =
       customProxy ?? providers.find((provider) => !provider.oauthAccountPool) ?? providers[0];
-    return match ? { target: { kind: 'provider', id: match.id }, tab: 'config' } : null;
+    return match
+      ? { tab: 'providers', detail: { kind: 'provider', id: match.id }, providerTab: 'config' }
+      : null;
   }
+
+  if (PROVIDER_LIST_ROW_IDS.has(rowId)) return { tab: 'providers' };
 
   if (rowId.startsWith('providers.')) {
     const providerId = rowId.slice('providers.'.length);
     if (providers.some((provider) => provider.id === providerId)) {
-      return { target: { kind: 'provider', id: providerId } };
+      return { tab: 'providers', detail: { kind: 'provider', id: providerId } };
     }
   }
-  return null;
-}
-
-function isTargetValidInFiltered(
-  target: ProviderMasterTarget,
-  filtered: FilteredProviderWorkspace
-): boolean {
-  switch (target.kind) {
-    case 'features':
-      return filtered.showFeatures;
-    case 'subagents':
-      return filtered.showSubagents;
-    case 'agy':
-      return filtered.showAgy;
-    case 'virtual':
-      return filtered.virtualModels.some((entry) => entry.id === target.id);
-    case 'provider':
-      return filtered.groups.some((group) =>
-        group.providers.some((provider) => provider.id === target.id)
-      );
-    default: {
-      const _exhaustive: never = target;
-      return _exhaustive;
-    }
-  }
-}
-
-export function resolveSelectedProviderTarget(
-  current: ProviderMasterTarget | null,
-  filtered: FilteredProviderWorkspace,
-  preferEmptyState = false
-): ProviderMasterTarget | null {
-  if (current !== null && isTargetValidInFiltered(current, filtered)) {
-    return current;
-  }
-  const firstProvider = filtered.groups[0]?.providers[0];
-  if (firstProvider) return { kind: 'provider', id: firstProvider.id };
-  const firstVirtual = filtered.virtualModels[0];
-  if (firstVirtual) return { kind: 'virtual', id: firstVirtual.id };
-  if (filtered.showAgy) return { kind: 'agy' };
-  if (preferEmptyState) return null;
-  if (filtered.showFeatures) return { kind: 'features' };
-  if (filtered.showSubagents) return { kind: 'subagents' };
   return null;
 }
 
