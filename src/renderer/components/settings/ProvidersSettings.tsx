@@ -1174,7 +1174,13 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
 
                 {showVirtualGroup && (
                   <div>
-                    <div className="flex items-center justify-between px-2.5 pb-1">
+                    <div
+                      // 还没有虚拟模型时没有面板可开，搜索「虚拟模型」就定位到这里的「新建」
+                      data-settings-row={
+                        virtualModels.length === 0 ? 'providers.virtual-models' : undefined
+                      }
+                      className="flex items-center justify-between px-2.5 pb-1"
+                    >
                       <p className="font-medium text-[11px] text-muted-foreground">
                         {t('Virtual models')}
                       </p>

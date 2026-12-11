@@ -17,6 +17,7 @@ import {
   DialogContent,
   DialogDescription,
   DialogHeader,
+  DialogPanel,
   DialogTitle,
 } from '@/components/ui/dialog';
 import { useI18n } from '@/i18n';
@@ -287,7 +288,10 @@ export function ProviderSetupWizard({ open, onOpenChange }: ProviderSetupWizardP
           </DialogDescription>
         </DialogHeader>
 
-        <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden md:grid-cols-[268px_minmax(0,1fr)]">
+        <DialogPanel
+          flush
+          className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden md:grid-cols-[268px_minmax(0,1fr)]"
+        >
           <div
             className={cn(
               'flex min-h-0 flex-col bg-muted/20 md:border-border/60 md:border-r',
@@ -725,7 +729,7 @@ export function ProviderSetupWizard({ open, onOpenChange }: ProviderSetupWizardP
               </>
             )}
           </div>
-        </div>
+        </DialogPanel>
       </DialogContent>
     </Dialog>
   );

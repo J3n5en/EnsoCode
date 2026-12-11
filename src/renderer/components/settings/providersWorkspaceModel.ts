@@ -6,6 +6,7 @@ import {
   vendorLabel,
   vendorOf,
 } from '@shared/providerGroups';
+import { normalizeProviderProxy } from '@shared/providers/providerProxy';
 import type { ModelProvider, OauthProviderInfo } from '@shared/types';
 import type { VirtualModelEntry } from '@shared/virtualModels';
 
@@ -281,7 +282,17 @@ export function resolveProviderTargetForRowId(
     return match ? { target: { kind: 'provider', id: match.id }, tab: 'config' } : null;
   }
   if (PROVIDER_PROXY_ROW_IDS.has(rowId)) {
-    const match = providers.find((provider) => !provider.oauthAccountPool) ?? providers[0];
+    // 代理地址行只在自定义代理模式下渲染，优先落到真有这一行的服务商
+    const customProxy =
+      rowId === 'providers.proxy-url'
+        ? providers.find(
+            (provider) =>
+              !provider.oauthAccountPool &&
+              normalizeProviderProxy(provider.proxy)?.mode === 'custom'
+          )
+        : undefined;
+    const match =
+      customProxy ?? providers.find((provider) => !provider.oauthAccountPool) ?? providers[0];
     return match ? { target: { kind: 'provider', id: match.id }, tab: 'config' } : null;
   }
 

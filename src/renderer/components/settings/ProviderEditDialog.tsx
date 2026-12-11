@@ -34,12 +34,10 @@ interface ProviderEditorBodyProps {
   onSaved: () => void;
 }
 
-function sameStringList(left: readonly string[], right: readonly string[]): boolean {
-  if (left.length !== right.length) return false;
-  for (let i = 0; i < left.length; i += 1) {
-    if (left[i] !== right[i]) return false;
-  }
-  return true;
+// 池成员的顺序由列表派生（现有账号在前、已删服务商的在后），保存时才规整；
+// 是否改过只看勾选了哪些成员，否则只是打开池也会因顺序不同被判成未保存。
+function sameMembers(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((key) => right.includes(key));
 }
 
 function PoolProviderForm({
@@ -71,7 +69,7 @@ function PoolProviderForm({
     ...selected.filter((key) => !sources.some((source) => source.oauthAccountKey === key)),
   ];
   const orderedSelected = keys.filter((key) => selected.includes(key));
-  const poolDirty = !sameStringList(orderedSelected, initialAccountKeys);
+  const poolDirty = !sameMembers(selected, initialAccountKeys);
 
   return (
     <ProviderApiForm
