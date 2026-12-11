@@ -513,6 +513,7 @@ describe('per-session vault isolation (runtime)', () => {
   afterEach(() => {
     releasePrivacyVault('session-a');
     releasePrivacyVault('session-b');
+    releasePrivacyVault('root-1');
     for (const dir of tempDirs.splice(0)) {
       configurePrivacyMasking(dir, DEFAULT_PRIVACY_MASK_SETTINGS);
       fs.rmSync(dir, { recursive: true, force: true });
@@ -601,5 +602,52 @@ describe('per-session vault isolation (runtime)', () => {
       { sessionId: 'session-b' }
     ).result();
     expect((seenContexts[1].messages[0] as { content: string }).content).toBe('mention Zx9kq77abc');
+  });
+
+  const scopedRuntime = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-privacy-tree-'));
+    tempDirs.push(dir);
+    configurePrivacyMasking(dir, settings());
+    const seen: string[] = [];
+    let reply = 'ok';
+    const runtime = {
+      stream: (_m: Model<Api>, c: Context) => {
+        seen.push((c.messages[0] as { content: string }).content);
+        return fakeProvider([reply]);
+      },
+    };
+    installPrivacyMasking(runtime as unknown as ModelRuntime, () => {});
+    const send = (text: string, sessionId?: string) => {
+      const run = () =>
+        runtime
+          .stream(model, { messages: [{ role: 'user', content: text, timestamp: 1 }] })
+          .result();
+      return sessionId ? runWithPrivacyScope(() => {}, run, sessionId) : run();
+    };
+    return { seen, send, setReply: (text: string) => (reply = text) };
+  };
+
+  it('不归属任何会话的旁路请求（压缩、goal 核验、btw）认得会话里学到的值，回包也能还原', async () => {
+    const { seen, send, setReply } = scopedRuntime();
+    await send('password="Zx9kq77abc"', 'session-a');
+    const placeholder = seen[0].match(/\{\{PASSWORD_[a-z2-7]{8}\}\}/)?.[0];
+    expect(placeholder).toBeDefined();
+
+    setReply(`summary: logged in with ${placeholder}`);
+    const result = await send('<conversation>assistant: logged in with Zx9kq77abc</conversation>');
+    expect(seen[1]).not.toContain('Zx9kq77abc');
+    expect(seen[1]).toContain(placeholder);
+    expect((result.content[0] as { text: string }).text).toBe('summary: logged in with Zx9kq77abc');
+  });
+
+  it('子代理/coworker 与父会话共用 vault；子会话收尾不丢父会话学到的值', async () => {
+    const { seen, send } = scopedRuntime();
+    await send('password="Zx9kq77abc"', 'root-1');
+    await send('brief: log in with Zx9kq77abc', 'root-1::cw-worker');
+    expect(seen[1]).toMatch(/^brief: log in with \{\{PASSWORD_[a-z2-7]{8}\}\}$/);
+
+    releasePrivacyVault('root-1::cw-worker');
+    await send('again Zx9kq77abc', 'root-1');
+    expect(seen[2]).toMatch(/^again \{\{PASSWORD_[a-z2-7]{8}\}\}$/);
   });
 });
