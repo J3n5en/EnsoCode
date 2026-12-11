@@ -658,6 +658,12 @@ export const IPC_CHANNELS = {
   APPEARANCE_USER_CSS_OPEN: 'appearance:user-css:open',
   APPEARANCE_USER_CSS_CHANGED: 'appearance:user-css:changed',
 
+  // 自定义应用图标：userData/app-icon/icon.png 存在即生效，变化后广播
+  APP_ICON_GET: 'app-icon:get',
+  APP_ICON_SET: 'app-icon:set',
+  APP_ICON_RESET: 'app-icon:reset',
+  APP_ICON_CHANGED: 'app-icon:changed',
+
   // pi 全局 settings.json 的 compaction.reserveTokens
   COMPACTION_RESERVE_TOKENS_GET: 'compaction:reserve-tokens-get',
   COMPACTION_RESERVE_TOKENS_SET: 'compaction:reserve-tokens-set',

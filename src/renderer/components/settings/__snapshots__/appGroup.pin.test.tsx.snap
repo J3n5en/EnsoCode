@@ -2400,6 +2400,8 @@ exports[`应用组设置迁移前后行为一致 > 每个控件的当前值（�
 exports[`应用组设置迁移前后行为一致 > 深链行 id 一个不少 1`] = `
 [
   "appearance.accent",
+  "appearance.appIcon",
+  "appearance.appIcon.custom",
   "appearance.autoCollapseTurns",
   "appearance.background-image",
   "appearance.chatTypography",

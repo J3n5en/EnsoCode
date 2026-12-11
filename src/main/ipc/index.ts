@@ -2,6 +2,7 @@ import { registerAgentHandlers } from './agent';
 import { registerAgyHandlers } from './agy';
 import { registerAppBadgeHandlers } from './appBadge';
 import { registerAppearanceHandlers } from './appearance';
+import { registerAppIconHandlers } from './appIcon';
 import { registerAssetHandlers } from './assets';
 import { registerMemberAgentTypes } from './botAgentTypes';
 import { registerBotHandlers } from './bots';
@@ -73,6 +74,7 @@ export function registerIpcHandlers(): void {
   registerBotTemplateHandlers();
   registerMemberAgentTypes();
   registerAppBadgeHandlers();
+  registerAppIconHandlers();
   registerDcgHandlers();
   registerCursorSdkHandlers();
   registerElevationHandlers();

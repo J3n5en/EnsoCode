@@ -42,6 +42,7 @@ const pin = setupPin({
     'electronAPI.sourceAuthority.read': { projects: [], conversations: [] },
     'electronAPI.privacyMask.records': [],
     'electronAPI.window.shellIntegrationStatus': { installed: false },
+    'electronAPI.appIcon.get': { custom: false, preview: null },
   },
   props: { 'electronAPI.env.platform': 'darwin', 'electronAPI.remote': undefined },
 });

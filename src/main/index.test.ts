@@ -65,6 +65,8 @@ vi.mock('./ipc/settings', () => ({
 }));
 vi.mock('./ipc/desktop', () => ({ registerDesktopIpcHandlers: vi.fn() }));
 vi.mock('./desktop/dropShelf', () => ({ syncDropShelf: vi.fn() }));
+vi.mock('./desktop/appIconHost', () => ({ desktopAppIconHost: {} }));
+vi.mock('./services/appIcon', () => ({ setAppIconHost: vi.fn(), applyStoredAppIcon: vi.fn() }));
 vi.mock('./ipc/window', () => ({
   openPluginInstallFromProtocol: vi.fn(),
   noteOpenFolder: vi.fn(),
