@@ -49,6 +49,8 @@ describe('isRemoteChannelAllowed', () => {
       IPC_CHANNELS.DCG_RULE_REVOKE,
       IPC_CHANNELS.DCG_EXEMPTIONS_LIST,
       IPC_CHANNELS.DCG_EXEMPTIONS_CLEAR,
+      IPC_CHANNELS.APP_ICON_SET,
+      IPC_CHANNELS.APP_ICON_RESET,
       'computer:anything',
       'browser:navigate',
     ]) {

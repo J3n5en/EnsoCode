@@ -1,4 +1,5 @@
 import type { AgyAuthStatus, AgyModelOption } from '@shared/agy/types';
+import type { AppIconResult, AppIconState } from '@shared/appIcon';
 import type { AppLogEntry, LogExportResult, LogSummaryLevel } from '@shared/appLog';
 import type { BotTemplateLibrary } from '@shared/bots/templateLibrary';
 import type {
@@ -2006,6 +2007,19 @@ const electronAPI = {
       const listener = () => callback();
       ipcRenderer.on(IPC_CHANNELS.APPEARANCE_USER_CSS_CHANGED, listener);
       return () => ipcRenderer.removeListener(IPC_CHANNELS.APPEARANCE_USER_CSS_CHANGED, listener);
+    },
+  },
+
+  appIcon: {
+    get: (): Promise<AppIconState> => ipcRenderer.invoke(IPC_CHANNELS.APP_ICON_GET),
+    /** 路径来自 dialog.selectFile；Main 负责校验、裁切与持久化 */
+    setFromPath: (path: string): Promise<AppIconResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.APP_ICON_SET, path),
+    reset: (): Promise<AppIconResult> => ipcRenderer.invoke(IPC_CHANNELS.APP_ICON_RESET),
+    onChanged: (callback: () => void): (() => void) => {
+      const listener = () => callback();
+      ipcRenderer.on(IPC_CHANNELS.APP_ICON_CHANGED, listener);
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.APP_ICON_CHANGED, listener);
     },
   },
 

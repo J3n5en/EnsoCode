@@ -6,6 +6,7 @@ import { DEFAULT_UPDATE_CHANNEL, isUpdateChannel } from '@shared/updater/channel
 import { resolveAutoRestartMode } from '@shared/updater/idleRestart';
 import { app, BaseWindow, type BrowserWindow, crashReporter, dialog } from 'electron';
 import { setNetworkResilienceEnabled } from '../agent/httpResilience';
+import { desktopAppIconHost } from './desktop/appIconHost';
 import { syncDropShelf } from './desktop/dropShelf';
 import {
   registerLocalImageProtocolHandler,
@@ -51,6 +52,7 @@ import {
 } from './services/agentHost';
 import { appendAgentWorkerExitLog } from './services/agentWorkerExit';
 import { allowAppQuit, setBeforeConfirmedQuit } from './services/appCloseConfirm';
+import { applyStoredAppIcon, setAppIconHost } from './services/appIcon';
 import { appLogFile } from './services/appLogs';
 import { installAppMenu, setAppMenuActions } from './services/appMenu';
 import { setUserDataDir } from './services/appPaths';
@@ -320,6 +322,8 @@ if (!gotTheLock) {
     if (!app.isPackaged && process.platform === 'darwin' && !isVerifyLaunch()) {
       app.dock?.setIcon(path.join(app.getAppPath(), 'build', 'icon.png'));
     }
+    setAppIconHost(desktopAppIconHost);
+    applyStoredAppIcon(app.getPath('userData'));
     setAppMenuActions({
       restartApp: () => void appRestart.restart(),
       restartState: () => appRestart.state,
