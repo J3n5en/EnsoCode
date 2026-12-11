@@ -117,54 +117,107 @@ vi.mock('@/components/oauth/OauthLoginStep', () => ({
   ),
 }));
 
-vi.mock('./ProviderApiForm', () => ({
-  ProviderApiForm: ({
-    layout,
-    activeSection,
-    cancelLabel,
-    catalogId,
-    initialValue,
-    onCancel,
-    onSave,
+vi.mock('@/components/chat/ConfirmDialog', () => ({
+  ConfirmDialog: ({
+    open,
+    description,
+    confirmLabel,
+    onConfirm,
+    onOpenChange,
   }: {
-    layout?: string;
-    activeSection?: string;
-    cancelLabel?: string;
-    catalogId?: string;
-    initialValue: ProviderApiFormValue;
-    onCancel: () => void;
-    onSave: (value: ProviderApiFormValue, seenModelIds: ReadonlySet<string>) => void;
-  }) => (
-    <div
-      data-provider-api-form=""
-      data-layout={layout ?? ''}
-      data-active-section={activeSection ?? ''}
-      data-cancel-label={cancelLabel ?? ''}
-      data-catalog-id={catalogId ?? ''}
-      data-initial-name={initialValue.name}
-    >
-      <button type="button" data-form-cancel="" onClick={onCancel}>
-        {cancelLabel ?? 'Cancel'}
-      </button>
-      <button
-        type="button"
-        data-form-save=""
-        onClick={() =>
-          onSave(
-            {
-              ...initialValue,
-              name: initialValue.name || 'Saved Custom',
-              apiKey: 'sk-test',
-            },
-            new Set(['model-a'])
-          )
-        }
-      >
-        Save
-      </button>
-    </div>
-  ),
+    open: boolean;
+    description?: string;
+    confirmLabel: string;
+    onConfirm: () => void;
+    onOpenChange: (open: boolean) => void;
+  }) =>
+    open ? (
+      <div data-confirm-dialog="">
+        <p>{description}</p>
+        <button type="button" data-confirm-cancel="" onClick={() => onOpenChange(false)}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          data-confirm-accept=""
+          onClick={() => {
+            onConfirm();
+            onOpenChange(false);
+          }}
+        >
+          {confirmLabel}
+        </button>
+      </div>
+    ) : null,
 }));
+
+vi.mock('./ProviderApiForm', async () => {
+  const { useEffect, useState } = await vi.importActual<typeof import('react')>('react');
+  return {
+    ProviderApiForm: ({
+      layout,
+      activeSection,
+      cancelLabel,
+      catalogId,
+      initialValue,
+      onDirtyChange,
+      onCancel,
+      onSave,
+    }: {
+      layout?: string;
+      activeSection?: string;
+      cancelLabel?: string;
+      catalogId?: string;
+      initialValue: ProviderApiFormValue;
+      onDirtyChange?: (dirty: boolean) => void;
+      onCancel: () => void;
+      onSave: (value: ProviderApiFormValue, seenModelIds: ReadonlySet<string>) => void;
+    }) => {
+      const [apiKey, setApiKey] = useState(initialValue.apiKey);
+      const dirty = apiKey !== initialValue.apiKey;
+      useEffect(() => {
+        onDirtyChange?.(dirty);
+      }, [dirty, onDirtyChange]);
+      useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
+      return (
+        <div
+          data-provider-api-form=""
+          data-layout={layout ?? ''}
+          data-active-section={activeSection ?? ''}
+          data-cancel-label={cancelLabel ?? ''}
+          data-catalog-id={catalogId ?? ''}
+          data-initial-name={initialValue.name}
+        >
+          <input
+            data-form-api-key=""
+            value={apiKey}
+            onChange={(event) => setApiKey(event.target.value)}
+            onInput={(event) => setApiKey(event.currentTarget.value)}
+          />
+          <button type="button" data-form-cancel="" onClick={onCancel}>
+            {cancelLabel ?? 'Cancel'}
+          </button>
+          <button
+            type="button"
+            data-form-save=""
+            onClick={() =>
+              onSave(
+                {
+                  ...initialValue,
+                  name: initialValue.name || 'Saved Custom',
+                  apiKey: 'sk-test',
+                },
+                new Set(['model-a'])
+              )
+            }
+          >
+            Save
+          </button>
+        </div>
+      );
+    },
+  };
+});
 
 vi.mock('./AgyCliSettings', () => ({
   AgyCliSettings: () => <div data-agy-cli-settings="">AgyCliSettings</div>,
@@ -769,5 +822,103 @@ describe('ProviderSetupWizard', () => {
         .querySelector('button[data-provider-id="google-ai-ultra"]')
         ?.getAttribute('aria-pressed')
     ).toBe('true');
+  });
+
+  it('asks before Back or the step pill throws away a half-filled API form, and leaves an untouched form without asking', async () => {
+    await act(async () => {
+      root.render(<ProviderSetupWizard open onOpenChange={vi.fn()} />);
+    });
+    await flushMicrotasks();
+
+    const discardText = 'Your edits to this provider have not been saved. Discard them?';
+    const form = () => container.querySelector('[data-provider-api-form]');
+    const keyInput = () =>
+      container.querySelector('[data-form-api-key]') as HTMLInputElement | null;
+    const formBack = () => container.querySelector('[data-form-cancel]') as HTMLButtonElement;
+    const stepPill = () =>
+      container.querySelector('button[data-step="picker"]') as HTMLButtonElement;
+
+    await act(async () => findButtonByText('Next')?.click());
+    expect(form()).not.toBeNull();
+    await act(async () => formBack().click());
+    expect(container.querySelector('[data-confirm-dialog]')).toBeNull();
+    expect(form()).toBeNull();
+    expect(findButtonByText('Next')).toBeDefined();
+
+    await act(async () => findButtonByText('Next')?.click());
+    await act(async () => {
+      const input = keyInput();
+      if (input) setInputValue(input, 'sk-half-typed');
+    });
+    expect(keyInput()?.value).toBe('sk-half-typed');
+
+    await act(async () => formBack().click());
+    expect(container.querySelector('[data-confirm-dialog]')?.textContent).toContain(discardText);
+    await act(async () =>
+      (container.querySelector('[data-confirm-cancel]') as HTMLButtonElement).click()
+    );
+    expect(container.querySelector('[data-confirm-dialog]')).toBeNull();
+    expect(form()).not.toBeNull();
+    expect(keyInput()?.value).toBe('sk-half-typed');
+
+    await act(async () => stepPill().click());
+    expect(container.querySelector('[data-confirm-dialog]')?.textContent).toContain(discardText);
+    await act(async () =>
+      (container.querySelector('[data-confirm-cancel]') as HTMLButtonElement).click()
+    );
+    expect(keyInput()?.value).toBe('sk-half-typed');
+
+    await act(async () => formBack().click());
+    await act(async () =>
+      (container.querySelector('[data-confirm-accept]') as HTMLButtonElement).click()
+    );
+    await flushMicrotasks();
+    expect(container.querySelector('[data-confirm-dialog]')).toBeNull();
+    expect(form()).toBeNull();
+    expect(findButtonByText('Next')).toBeDefined();
+
+    await act(async () => findButtonByText('Next')?.click());
+    expect(keyInput()?.value).toBe('');
+    await act(async () => formBack().click());
+    expect(container.querySelector('[data-confirm-dialog]')).toBeNull();
+    expect(form()).toBeNull();
+  });
+
+  it('returns to the search-picked secondary provider after Back and clearing the search', async () => {
+    await act(async () => {
+      root.render(<ProviderSetupWizard open onOpenChange={vi.fn()} />);
+    });
+    await flushMicrotasks();
+
+    const searchInput = container.querySelector(
+      'input[aria-label="Search providers..."]'
+    ) as HTMLInputElement | null;
+    await act(async () => {
+      if (searchInput) setInputValue(searchInput, 'groq');
+    });
+    await act(async () => findButtonByText('Next')?.click());
+    expect(
+      container.querySelector('[data-provider-api-form]')?.getAttribute('data-catalog-id')
+    ).toBe('groq');
+
+    await act(async () =>
+      (container.querySelector('[data-form-cancel]') as HTMLButtonElement).click()
+    );
+    const searchAfterBack = container.querySelector(
+      'input[aria-label="Search providers..."]'
+    ) as HTMLInputElement | null;
+    expect(searchAfterBack?.value).toBe('groq');
+    await act(async () => {
+      if (searchAfterBack) setInputValue(searchAfterBack, '');
+    });
+    expect(
+      container.querySelector('button[data-provider-id="groq"]')?.getAttribute('aria-pressed')
+    ).toBe('true');
+    expect(container.querySelector('[data-more-providers]')?.hasAttribute('hidden')).toBe(false);
+
+    await act(async () => findButtonByText('Next')?.click());
+    expect(
+      container.querySelector('[data-provider-api-form]')?.getAttribute('data-catalog-id')
+    ).toBe('groq');
   });
 });
