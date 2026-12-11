@@ -952,7 +952,13 @@ describe('McpManager idle stdio cleanup', () => {
 
     const result = await tools[0].execute('call-1', {}, undefined, undefined, {} as never);
     expect(clientState.instances).toBe(2);
-    expect(result.content).toEqual([{ type: 'text', text: 'pong' }]);
+    // 重连后是一个全新的 server：之前开的页面、会话都没了，必须让模型知道，不能当成同一个进程的结果
+    expect(result.content[0]).toEqual({ type: 'text', text: 'pong' });
+    expect(result.content).toHaveLength(2);
+    expect(result.content[1]).toMatchObject({
+      type: 'text',
+      text: expect.stringContaining('restarted'),
+    });
     await manager.closeAll();
   });
 });

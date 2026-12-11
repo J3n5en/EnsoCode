@@ -138,4 +138,17 @@ describe('sweepOrphanMcpServers (win32, 注入依赖)', () => {
     expect(killed).toEqual([record.pid, record.pid]);
     expect(readdirSync(registry)).toEqual([]);
   });
+
+  it('查不到进程表（PowerShell / CIM 失败返回空表）→ 什么都不做，活着的登记不能被清掉', async () => {
+    const registry = tempDir();
+    const liveOwner = { pid: 777, started: '133400000000000000' };
+    recordMcpServer(registry, record);
+    recordMcpServer(registry, { ...record, pid: 5678, owner: liveOwner });
+    const { killed, deps } = harness(async () => new Map());
+
+    await sweepOrphanMcpServers(registry, undefined, deps);
+
+    expect(killed).toEqual([]);
+    expect(readdirSync(registry)).toHaveLength(2);
+  });
 });
