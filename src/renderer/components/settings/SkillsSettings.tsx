@@ -52,6 +52,7 @@ import {
 import { SkillContextMenu } from './SkillContextMenu';
 import {
   buildUnifiedSkills,
+  captureSkillOrder,
   filterSkills,
   resolveSelectedSkillId,
   SKILL_FILTER_SCOPES,
@@ -475,9 +476,11 @@ export function SkillsSettings({ revealRowId = null }: { revealRowId?: string | 
     [builtinSkills, disabledBuiltinSkills, skills, builtinLabel]
   );
   const counts = React.useMemo(() => skillScopeCounts(allSkills), [allSkills]);
+  // 只在换筛选或重新挂载时重排，开关技能不让行跳走
+  const [skillOrder, setSkillOrder] = React.useState(() => captureSkillOrder(allSkills));
   const filteredSkills = React.useMemo(
-    () => filterSkills(allSkills, { scope, query }),
-    [allSkills, scope, query]
+    () => filterSkills(allSkills, { scope, query, order: skillOrder }),
+    [allSkills, scope, query, skillOrder]
   );
   const visibleBuiltins = React.useMemo(
     () =>
@@ -508,8 +511,9 @@ export function SkillsSettings({ revealRowId = null }: { revealRowId?: string | 
     if (revealRowId === 'skills.built-in' && visibleBuiltins.length === 0) {
       setScope('all');
       setQuery('');
+      setSkillOrder(captureSkillOrder(allSkills));
     }
-  }, [revealRowId, visibleBuiltins.length]);
+  }, [revealRowId, visibleBuiltins.length, allSkills]);
 
   // 选中项因自身变化（停用）掉出筛选时详情仍停在它上面；只有主动换筛选才回落
   const resolvedSelectedId =
@@ -522,11 +526,13 @@ export function SkillsSettings({ revealRowId = null }: { revealRowId?: string | 
   const applyFilter = (next: { scope?: SkillFilterScope; query?: string }) => {
     const nextScope = next.scope ?? scope;
     const nextQuery = next.query ?? query;
+    const nextOrder = captureSkillOrder(allSkills);
     setScope(nextScope);
     setQuery(nextQuery);
+    setSkillOrder(nextOrder);
     setSelectedSkillId(
       resolveSelectedSkillId(
-        filterSkills(allSkills, { scope: nextScope, query: nextQuery }),
+        filterSkills(allSkills, { scope: nextScope, query: nextQuery, order: nextOrder }),
         resolvedSelectedId
       )
     );
