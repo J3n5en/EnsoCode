@@ -22,7 +22,13 @@ import { createStdioTransport } from './mcpStdio';
 
 const INSTRUCTIONS_MAX = 2000;
 
-export const MCP_STDIO_IDLE_TTL_MS = 15 * 60_000;
+/**
+ * stdio MCP 连接的空闲回收 TTL，与插件宿主常驻子进程的 idle 卸载同量级
+ * （extensionPlugins/process.ts 与 sharedHost.ts 的 DEFAULT_IDLE_MS = 5 分钟）。
+ * 计时从最近一次「使用」算起：列工具（toolsFor / pluginTools / resolve）与调用工具都算，
+ * 超过 TTL 且没有正在跑轮次的会话用时断开，下次要用按需重连。
+ */
+export const MCP_STDIO_IDLE_TTL_MS = 5 * 60_000;
 export const MCP_IDLE_SWEEP_INTERVAL_MS = 60_000;
 
 interface Connection {
@@ -32,6 +38,7 @@ interface Connection {
   /** 与 tools 同序的 MCP 原始工具名（插件按原始名调用） */
   rawNames: string[];
   descriptions: string[];
+  /** 最近一次使用（列工具 / 调用工具）的时间，空闲回收按它计时 */
   lastUsedAt: number;
 }
 
@@ -41,9 +48,9 @@ export interface McpManagerOptions {
   refreshOAuth?(serverId: string, rejected?: string): Promise<McpOAuthRefreshResult>;
   /** stdio server 的 pid 登记目录：worker 被强杀后 Main 据此清扫 */
   processRegistryDir?(): string | undefined;
-  /** 返回该 server 当前是否仍被活跃会话引用（有引用时不主动回收空闲 stdio 连接） */
+  /** 该 server 是否正被一个正在跑轮次的会话使用（只配置了它、空闲着的会话不算在用） */
   hasActiveSessionReferences?(server: McpServerSpawnConfig): boolean;
-  /** 空闲 stdio 回收 TTL（默认 15 分钟） */
+  /** 空闲 stdio 回收 TTL（默认 MCP_STDIO_IDLE_TTL_MS，5 分钟） */
   idleStdioTtlMs?: number;
   /** 空闲扫描周期（默认 60 秒；传 0 禁用定时扫描） */
   idleSweepIntervalMs?: number;
@@ -309,12 +316,13 @@ function withTimeout<T>(
   });
 }
 
-/**
- * MCP 连接管理：worker 级共享，按配置签名缓存（同配置只建一条连接，多会话复用）。
- * 连接保活到 worker 退出（closeAll）；不做引用计数，泄漏面由 worker 生命周期兜底。
- */
 const MCP_FAIL_TTL_MS = 15_000;
 
+/**
+ * MCP 连接管理：worker 级共享，按配置签名缓存（同配置只建一条连接，多会话复用）。
+ * 连接按需建立、空闲超时回收（sweepIdleStdio）：常开的会话不再让 MCP 子进程常驻。
+ * 会话手里的工具闭包跟着连接一起失效时走 reconnect 重连，worker 退出时 closeAll 收尾。
+ */
 export class McpManager {
   private readonly connections = new Map<string, Promise<Connection | null>>();
   /** 已建立完成的连接快照：用于同步更新 lastUsedAt 与空闲 stdio 回收 */

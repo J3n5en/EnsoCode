@@ -1112,10 +1112,12 @@ export class SessionSupervisor {
     refreshOAuth: (serverId, rejected) => this.requestMcpOAuthRefresh(serverId, rejected),
     processRegistryDir: () =>
       this.options.dataDir && path.join(this.options.dataDir, MCP_SERVER_REGISTRY_DIR),
+    // 只算「正在用」：会话开着但没在跑轮次时不算，否则每个常开会话都能让 MCP 子进程永不释放
     hasActiveSessionReferences: (server) => {
       const key = this.mcpServerKey(server);
       for (const [sessionId, plug] of this.mcpHotplug) {
-        if (this.sessions.has(sessionId) && plug.refs.has(key)) return true;
+        const managed = this.sessions.get(sessionId);
+        if (managed && plug.refs.has(key) && this.sessionInTurn(managed)) return true;
       }
       return false;
     },
@@ -5601,11 +5603,16 @@ export class SessionSupervisor {
     this.mcpHotplug.set(sessionId, { serverKeys, refs: new Set(refs), adopt, pending: [] });
   }
 
+  /** 会话正在跑轮次：此刻它的 MCP 连接不能回收，也不接受中途换工具表 */
+  private sessionInTurn(managed: ManagedSession): boolean {
+    if (managed.session.isStreaming) return true;
+    // agent_settled 时 SDK 已空闲，但 running 投影要到 completeTurn 才收口：以 SDK 的状态为准
+    return !(managed.session.isIdle ?? managed.status !== 'running');
+  }
+
   /** 会话正忙时先攒着：中途重建工具表会碰到还在执行的工具。 */
   private sessionAcceptsMcpTools(managed: ManagedSession): boolean {
-    if (managed.session.isStreaming) return false;
-    // agent_settled 时 SDK 已空闲，但 running 投影要到 completeTurn 才收口：以 SDK 的状态为准
-    return managed.session.isIdle ?? managed.status !== 'running';
+    return !this.sessionInTurn(managed);
   }
 
   private deliverMcpTools(sessionId: string, tools: readonly ToolDefinition[]): void {

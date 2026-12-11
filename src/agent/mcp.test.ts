@@ -928,4 +928,31 @@ describe('McpManager idle stdio cleanup', () => {
     expect(clientState.closed).toBe(1);
     await manager.closeAll();
   });
+
+  it('回收后会话手里已下发的工具闭包照样能用：命中 Not connected 后重连重试', async () => {
+    let now = 1_000_000;
+    clientState.listTools = vi.fn(async () => ({
+      tools: [{ name: 'ping', inputSchema: { type: 'object', properties: {} } }],
+    }));
+    // 回收后旧 client 上的调用会像真 SDK 一样报 Not connected
+    clientState.callTool = vi.fn(async () => {
+      if (clientState.instances === 1) throw new Error('Not connected');
+      return { content: [{ type: 'text', text: 'pong' }] };
+    }) as never;
+    const manager = new McpManager({
+      emit: () => {},
+      hasActiveSessionReferences: () => false,
+      idleSweepIntervalMs: 0,
+      now: () => now,
+    });
+    const tools = await manager.toolsFor([stdioServer]);
+
+    now += 5 * 60_000 + 1;
+    expect(await manager.sweepIdleStdio()).toBe(1);
+
+    const result = await tools[0].execute('call-1', {}, undefined, undefined, {} as never);
+    expect(clientState.instances).toBe(2);
+    expect(result.content).toEqual([{ type: 'text', text: 'pong' }]);
+    await manager.closeAll();
+  });
 });
