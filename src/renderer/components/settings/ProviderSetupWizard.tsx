@@ -43,6 +43,7 @@ import {
   resolveProviderSetupMethod,
   resolveProviderSetupTarget,
 } from './providerSetupWorkspaceModel';
+import { useConfirmLeave } from './settingsLeaveGuard';
 
 interface ProviderSetupWizardProps {
   open: boolean;
@@ -64,6 +65,8 @@ export function ProviderSetupWizard({ open, onOpenChange }: ProviderSetupWizardP
   } | null>(null);
   const [oauthProviders, setOauthProviders] = React.useState<OauthProviderInfo[]>([]);
   const [loadError, setLoadError] = React.useState<string | null>(null);
+  const [apiFormDirty, setApiFormDirty] = React.useState(false);
+  const { confirmLeave, leaveDialog } = useConfirmLeave();
   const loadSeqRef = React.useRef(0);
   const popupRef = React.useRef<HTMLDivElement>(null);
 
@@ -209,6 +212,8 @@ export function ProviderSetupWizard({ open, onOpenChange }: ProviderSetupWizardP
     if (flowActive) return;
     flow.reset();
     setSelectedTarget(target);
+    // 搜索时直接下一步选中的次要供应商，回到列表清空搜索后要仍然可见且选中
+    if (target.kind === 'agy' || !primaryDefinitionIds.has(target.id)) setShowMore(true);
     if (target.kind === 'definition') {
       const definition = orderedDefinitions.find((item) => item.id === target.id);
       const resolvedMethod = definition ? resolveProviderSetupMethod(definition, null) : null;
@@ -222,9 +227,14 @@ export function ProviderSetupWizard({ open, onOpenChange }: ProviderSetupWizardP
 
   const goBack = () => {
     if (flowActive) return;
-    flow.reset();
-    setStep('picker');
-    queueMicrotask(() => popupRef.current?.focus({ preventScroll: true }));
+    confirmLeave(
+      apiFormDirty ? t('Your edits to this provider have not been saved. Discard them?') : null,
+      () => {
+        flow.reset();
+        setStep('picker');
+        queueMicrotask(() => popupRef.current?.focus({ preventScroll: true }));
+      }
+    );
   };
 
   const selectPickerTarget = (target: ProviderSetupTarget) => {
@@ -741,6 +751,7 @@ export function ProviderSetupWizard({ open, onOpenChange }: ProviderSetupWizardP
                 catalogId={selected.id}
                 initialValue={initialProviderApiValue(selected)}
                 oauth={false}
+                onDirtyChange={setApiFormDirty}
                 onCancel={goBack}
                 onSave={(value, seenModelIds) => {
                   addProviders([
@@ -799,6 +810,7 @@ export function ProviderSetupWizard({ open, onOpenChange }: ProviderSetupWizardP
             </div>
           </>
         )}
+        {leaveDialog}
       </DialogContent>
     </Dialog>
   );
