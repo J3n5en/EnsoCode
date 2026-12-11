@@ -303,6 +303,21 @@ describe('resolveProviderTargetForRowId', () => {
     }
   );
 
+  it('maps providers.proxy-url to a provider whose proxy URL row is actually rendered', () => {
+    const customProxy = makeProvider({
+      id: 'api-proxied',
+      proxy: { mode: 'custom', url: 'http://127.0.0.1:7890' },
+    });
+    expect(
+      resolveProviderTargetForRowId(
+        'providers.proxy-url',
+        [oauthProvider, apiProvider, customProxy],
+        [],
+        false
+      )
+    ).toEqual({ target: { kind: 'provider', id: 'api-proxied' }, tab: 'config' });
+  });
+
   it('maps providers.request-headers to the first non-OAuth non-Cursor provider on config tab', () => {
     expect(
       resolveProviderTargetForRowId(

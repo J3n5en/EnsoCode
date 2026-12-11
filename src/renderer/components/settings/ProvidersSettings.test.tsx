@@ -638,6 +638,14 @@ describe('ProvidersSettings split master-detail workspace', () => {
     expect(container.querySelector('[data-inline-editor="openai-api"]')).not.toBeNull();
   });
 
+  it('keeps the Virtual models search target on screen before any virtual model exists', async () => {
+    harness.virtualModels = [];
+    await renderPage('providers.virtual-models');
+    expect(
+      container.querySelector('[data-settings-row="providers.virtual-models"]')
+    ).not.toBeNull();
+  });
+
   it('does not swallow revealRowId before providers finish hydrating', async () => {
     harness.providers = [];
     harness.materializedProviders = [];
