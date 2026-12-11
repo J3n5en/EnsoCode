@@ -230,7 +230,8 @@ class WindowsStdioTransport implements Transport {
   async start(): Promise<void> {
     await this.inner.start();
     const pid = this.inner.pid;
-    if (!this.registryDir || pid == null) return;
+    const registryDir = this.registryDir;
+    if (!registryDir || pid == null) return;
     // 登记只是强杀后的兜底，慢（Windows 上要起 PowerShell）或失败都不影响连接
     void (async () => {
       try {
@@ -241,7 +242,7 @@ class WindowsStdioTransport implements Transport {
         // 查启动时间期间已经断开：别给已经死掉的 pid 写登记
         if (!started || !ownerStarted || this.unregistered) return;
         this.registeredPid = pid;
-        (this.deps.record ?? recordMcpServer)(this.registryDir as string, {
+        (this.deps.record ?? recordMcpServer)(registryDir, {
           pid,
           started,
           owner: { pid: process.pid, started: ownerStarted },
