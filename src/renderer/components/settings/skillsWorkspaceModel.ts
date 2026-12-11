@@ -5,6 +5,9 @@ export type BuiltinSkillSummary = BuiltinSkillDefinition;
 
 export type SkillFilterScope = 'all' | 'enabled' | 'builtin' | 'external';
 
+/** 列表上次排序时每个技能的启用状态（id → enabled） */
+export type SkillOrderSnapshot = ReadonlyMap<string, boolean>;
+
 export type UnifiedSkillItem =
   | {
       kind: 'builtin';
@@ -97,9 +100,13 @@ function searchableFields(item: UnifiedSkillItem): readonly string[] {
   }
 }
 
+export function captureSkillOrder(items: readonly UnifiedSkillItem[]): SkillOrderSnapshot {
+  return new Map(items.map((item) => [item.id, item.enabled]));
+}
+
 export function filterSkills(
   items: readonly UnifiedSkillItem[],
-  options: { scope: SkillFilterScope; query: string }
+  options: { scope: SkillFilterScope; query: string; order?: SkillOrderSnapshot }
 ): UnifiedSkillItem[] {
   const normalized = options.query.trim().toLowerCase();
   return items.filter((item) => {
