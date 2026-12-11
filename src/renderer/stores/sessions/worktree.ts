@@ -1,6 +1,5 @@
 /**
  * 会话级 worktree 隔离的纯 helper（store 与 UI 共用）。
- * 产品决策见 docs/plans/2026-08-22-enso-code-design.md「trust 与 isolation」。
  */
 
 import type { WorktreeStatus } from '@shared/types/worktree';

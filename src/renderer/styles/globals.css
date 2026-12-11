@@ -475,7 +475,7 @@ html.bg-image-enabled [data-slot='bot-timeline'] [data-slot='bot-card'] {
   }
 }
 
-/* Wallpaper transparency rules (per docs/engineering-reference/renderer/styling.md):
+/* Wallpaper transparency rules:
    Under html.bg-image-enabled, bg-background is already transparent (alpha=0) over BackgroundLayer.
    Keep grouped containers & previews transparent with crisp border (following --ui-border-opacity),
    matching welcome-suggestion / tool-details / bot-card. Never double-stack panel alpha! */

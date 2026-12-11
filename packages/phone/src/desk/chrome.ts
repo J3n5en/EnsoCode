@@ -96,7 +96,7 @@ export function edgeColor(doc: Document, y: number): string | null {
  * 主题、壁纸、终端配色变化后都能对上；不然就是两条写死的深色边。
  *
  * iOS 独立 PWA 的状态栏底色只在启动时采样页面顶边，之后改底色或 theme-color 都不重采
- * （见 big-question/ios-pwa-header-blur.md、手机版放弃主题热更新）。所以记下本次颜色，
+ * （手机版因此放弃了主题热更新）。所以记下本次颜色，
  * 下次启动由 desk.html 在首帧前铺上。html 也要铺底：键盘弹起时页面上推，露出的是画布色。
  */
 export function paintDeskChrome(iframe: HTMLIFrameElement | undefined): void {

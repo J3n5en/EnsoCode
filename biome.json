@@ -67,7 +67,6 @@
       "!.hce",
       "!local-plugins",
       "!temp",
-      "!docs/project-history/**/*.html",
       "!packages/relay-go/frontend/assets",
       "!packages/relay-go/frontend/desk-bundle",
       "!packages/ios-app/.build",

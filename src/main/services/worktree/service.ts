@@ -1,8 +1,7 @@
 /**
  * 会话级 git worktree 的纯操作层（零 electron 依赖，可独立测试）。
  *
- * 设计决策见 docs/plans/2026-08-22-enso-code-design.md「trust 与 isolation」：
- * 默认本地、opt-in 隔离、不做应用内 merge、删除保留分支。
+ * 设计决策：默认本地、opt-in 隔离、不做应用内 merge、删除保留分支。
  * 实现经验参照 EnsoAI WorktreeService（无提交仓库预检、分支冲突预检、强删兜底）。
  */
 

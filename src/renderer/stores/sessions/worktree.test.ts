@@ -1,6 +1,5 @@
 /**
  * 会话级 worktree 隔离的 store 逻辑测试。
- * 产品决策见 docs/plans/2026-08-22-enso-code-design.md「trust 与 isolation」。
  */
 
 import type { RendererAgentEvent, SourceAuthorityProjection } from '@shared/types/agent';
