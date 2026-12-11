@@ -16,6 +16,15 @@ export interface PrivacyVaultDeps {
   /** 同步、带密钥的摘要（≥5 字节）；worker 用 HMAC，预览可用非密码学哈希 */
   digest(data: string): Uint8Array;
   maxValues?: number;
+  /** 新学到一个可复用的已知密钥值时回调 */
+  onKnown?(known: KnownValue): void;
+}
+
+export interface KnownValue {
+  kind: string;
+  value: string;
+  rule: string;
+  keep: number;
 }
 
 interface Entry {
@@ -114,6 +123,7 @@ export const previewOf = (value: string, keep: number) =>
 export class PrivacyVault {
   private readonly digest: PrivacyVaultDeps['digest'];
   private readonly maxValues: number;
+  private readonly onKnown: PrivacyVaultDeps['onKnown'];
   private compiled: CompiledRules = compileRules({
     enabled: false,
     secrets: { enabled: false, action: 'mask', shape: false },
@@ -141,6 +151,7 @@ export class PrivacyVault {
   constructor(deps: PrivacyVaultDeps) {
     this.digest = deps.digest;
     this.maxValues = deps.maxValues ?? 5000;
+    this.onKnown = deps.onKnown;
   }
 
   configure(settings: PrivacyMaskSettings): void {
@@ -408,8 +419,26 @@ export class PrivacyVault {
     ) {
       this.known.set(id, entry);
       this.knownRe = undefined;
+      this.onKnown?.({ kind: span.kind, value, rule: span.rule, keep: span.keep });
     }
     return entry;
+  }
+
+  /** 收下别的 vault 学到的已知密钥值（同一 digest 下占位符一致，回包可还原） */
+  adoptKnown(known: KnownValue): void {
+    if (!this.compiled.active || !isEligibleKnown(known.value, known.rule, 'secret')) return;
+    this.remember(
+      {
+        start: 0,
+        end: known.value.length,
+        kind: known.kind,
+        rule: known.rule,
+        action: 'mask',
+        category: 'secret',
+        keep: known.keep,
+      },
+      known.value
+    );
   }
 
   private fakeOf(kind: string, value: string, keep: number): string {

@@ -1847,7 +1847,6 @@ export class SessionSupervisor {
       child.unsubscribe();
       try {
         releaseOauthPoolSession(child.session.sessionId);
-        releasePrivacyVault(child.session.sessionId);
         child.session.dispose();
       } catch {}
       this.clearSilentRetryTimer(child);
@@ -1880,7 +1879,8 @@ export class SessionSupervisor {
     try {
       releaseOauthPoolSession(managed.session.sessionId);
       unregisterLongCacheSession(managed.session.sessionId);
-      releasePrivacyVault(managed.session.sessionId);
+      // vault 按会话身份建键，整棵子会话树共用，随根会话释放
+      releasePrivacyVault(parentId);
       managed.session.dispose();
     } catch {}
     this.clearSilentRetryTimer(managed);
@@ -4774,7 +4774,7 @@ export class SessionSupervisor {
               { sessionId: session.sessionId, signal: options?.signal }
             );
           },
-          session.sessionId
+          identity.sessionId
         );
     }
     if (opts.resumeFile) {
@@ -5413,7 +5413,6 @@ export class SessionSupervisor {
       managed.unsubscribe();
       try {
         releaseOauthPoolSession(managed.session.sessionId);
-        releasePrivacyVault(managed.session.sessionId);
         managed.session.dispose();
       } catch {}
       this.sessions.delete(coworkerId);
@@ -6575,7 +6574,6 @@ export class SessionSupervisor {
       // 释放旧 sessionId 的 OAuth 粘性与 1h 缓存集合，登记新 sessionId
       releaseOauthPoolSession(oldSessionId);
       unregisterLongCacheSession(oldSessionId);
-      releasePrivacyVault(oldSessionId);
       registerLongCacheSession(managed.session.sessionId, 'always');
 
       this.emitSessionMeta(managed);
