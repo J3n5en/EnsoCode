@@ -97,7 +97,6 @@ describe('Composer 粘贴 $技能名 变芯片', () => {
 
     expect(chips()).toEqual(['/skill:poteto-mode']);
     expect(bodyText()).toBe('');
-    expect(execCommand).not.toHaveBeenCalled();
     expect(addToast).not.toHaveBeenCalled();
   });
 

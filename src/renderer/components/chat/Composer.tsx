@@ -599,9 +599,11 @@ export function Composer({
         next = picked.slashes;
       }
       // 与 MentionEditor 默认粘贴同一条路：替换选区、进撤销栈，不像 insertText 那样补 nbsp。
+      // 只剩空白时插空串：选区照样被替换，光标折叠时是空操作。
       // 浏览器拒绝插入时退回直接插节点：芯片已经要加上去了，正文不能悄悄丢。
-      if (rest.trim() !== '' && !document.execCommand('insertText', false, rest))
-        editorRef.current?.insertText(rest);
+      const body = rest.trim() === '' ? '' : rest;
+      if (!document.execCommand('insertText', false, body) && body)
+        editorRef.current?.insertText(body);
       setSlashes(next);
       return true;
     },
