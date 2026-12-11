@@ -67,7 +67,7 @@ import type { ComposerPayload, MentionSegment } from './mentionComposer';
 import { createEditorPayload, mentionPopupLayout, resolvePopupKeyAction } from './mentionComposer';
 import { type HistoryCursor, nextHistoryCursor } from './sentHistory';
 import { filterComposerCommands } from './skillCompletion';
-import { pickSlashChip } from './slashChain';
+import { extractPastedSkills, pickSlashChip } from './slashChain';
 
 const NO_PLUGIN_PRESETS: readonly string[] = [];
 
@@ -571,6 +571,45 @@ export function Composer({
     [skillQuery, slashes, isolated, focusKey, t]
   );
 
+  // 已禁用的技能在 ChatView 里就被滤掉、到不了 commands，这里无需再筛一遍
+  const skillNames = useMemo(
+    () => commands.flatMap(({ name }) => (name.startsWith('/skill:') ? [name.slice(7)] : [])),
+    [commands]
+  );
+
+  /** 粘贴文本里的 $技能名 变芯片；会挤掉已有芯片时拒绝并原样粘贴 */
+  const applyPastedSkills = useCallback(
+    (text: string) => {
+      const { slashes: hits, rest } = extractPastedSkills(text, skillNames);
+      if (hits.length === 0) return false;
+      let next = slashes;
+      for (const name of hits) {
+        const picked = pickSlashChip(next, name);
+        if (picked.dropped.length > 0) {
+          addToast({
+            type: 'info',
+            title: t('Cannot combine commands and skills'),
+            description: t('Pasting {{names}} would drop {{lost}}. Remove it first.', {
+              names: hits.join(' '),
+              lost: picked.dropped.join(' '),
+            }),
+          });
+          return false;
+        }
+        next = picked.slashes;
+      }
+      // 与 MentionEditor 默认粘贴同一条路：替换选区、进撤销栈，不像 insertText 那样补 nbsp。
+      // 只剩空白时插空串：选区照样被替换，光标折叠时是空操作。
+      // 浏览器拒绝插入时退回直接插节点：芯片已经要加上去了，正文不能悄悄丢。
+      const body = rest.trim() === '' ? '' : rest;
+      if (!document.execCommand('insertText', false, body) && body)
+        editorRef.current?.insertText(body);
+      setSlashes(next);
+      return true;
+    },
+    [slashes, skillNames, t]
+  );
+
   const pickActive = useCallback(
     (submitSubcommand = false) => {
       if (popupKind === 'mention') {
@@ -1007,7 +1046,7 @@ export function Composer({
             }}
             onKeyDown={handleKeyDown}
             onPasteText={(text) => {
-              if (!savePastedText || !pastedTextFileContent(text)) return false;
+              if (!savePastedText || !pastedTextFileContent(text)) return applyPastedSkills(text);
               void savePastedText(text)
                 .catch((): PastedTextFileResult => ({ ok: false, error: 'unavailable' }))
                 .then((result) => {

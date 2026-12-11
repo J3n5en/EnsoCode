@@ -3633,6 +3633,8 @@ export const zhTranslations: Record<string, string> = {
   'Cannot combine commands and skills': '命令和技能不能同时用',
   'Picking {{next}} would drop {{lost}}. Remove it first.':
     '选 {{next}} 会丢掉 {{lost}}，请先删掉它。',
+  'Pasting {{names}} would drop {{lost}}. Remove it first.':
+    '粘贴 {{names}} 会丢掉 {{lost}}，请先删掉它。',
   'usage: /goal <objective> — a /skill: chain cannot go inside /goal; send the skills in their own message':
     '用法：/goal <目标> —— /skill: 技能链不能写在 /goal 里，技能请单独发一条消息。',
   'usage: /compact [instructions] — a /skill: chain cannot go inside /compact; send the skills in their own message':
