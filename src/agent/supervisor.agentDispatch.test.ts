@@ -3285,6 +3285,11 @@ describe('SessionSupervisor idle eviction', () => {
     supervisor.handleCommand({ type: 'spawn-parent', identity: parent, cwd: '/w', model });
     supervisor.handleCommand({ type: 'spawn-parent', identity: other, cwd: '/w', model });
     await settleUntil(() => events.filter((event) => event.type === 'parent-ready').length >= 2);
+    // 开过回合的会话才受 pin 保护；只预热没发送的会话另有 5 分钟规则
+    const otherSession = mocks.sessions[1] as ReturnType<typeof session>;
+    otherSession.emit({ type: 'agent_start' });
+    otherSession.emit({ type: 'agent_end', messages: [] });
+    otherSession.emit({ type: 'agent_settled' });
     supervisor.handleCommand({ type: 'pin-sessions', sessionIds: ['other'] });
 
     await vi.advanceTimersByTimeAsync(31 * 60_000);
@@ -3296,6 +3301,73 @@ describe('SessionSupervisor idle eviction', () => {
     ]);
     expect((mocks.sessions[0] as ReturnType<typeof session>).dispose).toHaveBeenCalled();
     expect((mocks.sessions[1] as ReturnType<typeof session>).dispose).not.toHaveBeenCalled();
+    await supervisor.shutdown();
+    vi.useRealTimers();
+  });
+
+  it('只预热没发送的会话即使正在查看，空闲 5 分钟也释放，随后上报 worker-idle=true', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-dispatch-')),
+    });
+    const idleSignals = () =>
+      (events as Array<{ type: string; idle?: boolean }>).filter(
+        (event) => event.type === 'worker-idle'
+      );
+    supervisor.handleCommand({
+      type: 'spawn-parent',
+      identity: parent,
+      cwd: '/w',
+      model,
+      resumeFile: '/tmp/history.jsonl',
+    });
+    await waitFor(events, 'parent-ready');
+    supervisor.handleCommand({ type: 'pin-sessions', sessionIds: [parent.sessionId] });
+
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    await settle();
+    expect(events.filter((event) => event.type === 'parent-ended')).toEqual([]);
+    expect(idleSignals().at(-1)).not.toEqual({ type: 'worker-idle', idle: true });
+
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    await settleUntil(() => events.some((event) => event.type === 'parent-ended'));
+    expect(events.filter((event) => event.type === 'parent-ended')).toEqual([
+      expect.objectContaining({ type: 'parent-ended', identity: parent, reason: 'evicted' }),
+    ]);
+    expect((mocks.sessions[0] as ReturnType<typeof session>).dispose).toHaveBeenCalled();
+    await settleUntil(() => idleSignals().at(-1)?.idle === true);
+    expect(idleSignals().at(-1)).toEqual({ type: 'worker-idle', idle: true });
+    await supervisor.shutdown();
+    vi.useRealTimers();
+  });
+
+  it('开过回合的会话正在查看时不被回收', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-dispatch-')),
+    });
+    supervisor.handleCommand({
+      type: 'spawn-parent',
+      identity: parent,
+      cwd: '/w',
+      model,
+      resumeFile: '/tmp/history.jsonl',
+    });
+    await waitFor(events, 'parent-ready');
+    supervisor.handleCommand({ type: 'pin-sessions', sessionIds: [parent.sessionId] });
+    const parentSession = mocks.sessions[0] as ReturnType<typeof session>;
+    parentSession.emit({ type: 'agent_start' });
+    parentSession.emit({ type: 'agent_end', messages: [] });
+    parentSession.emit({ type: 'agent_settled' });
+
+    await vi.advanceTimersByTimeAsync(31 * 60_000);
+    await settle();
+    expect(events.filter((event) => event.type === 'parent-ended')).toEqual([]);
+    expect(parentSession.dispose).not.toHaveBeenCalled();
     await supervisor.shutdown();
     vi.useRealTimers();
   });
@@ -3347,6 +3419,10 @@ describe('SessionSupervisor idle eviction', () => {
     supervisor.handleCommand({ type: 'spawn-parent', identity: parent, cwd: '/w', model });
     await waitFor(events, 'parent-ready');
     const parentSession = mocks.sessions[0] as ReturnType<typeof session>;
+    // 先开一轮：只预热没发送的会话走 5 分钟规则，这里验证的是开过回合之后的 30 分钟时钟
+    parentSession.emit({ type: 'agent_start' });
+    parentSession.emit({ type: 'agent_end', messages: [] });
+    parentSession.emit({ type: 'agent_settled' });
 
     await vi.advanceTimersByTimeAsync(20 * 60_000);
     parentSession.emit({ type: 'agent_start' });
